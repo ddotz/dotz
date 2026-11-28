@@ -22,6 +22,7 @@ const ANTHROPIC = { id: "anthropic", name: "Claude 구독", auth: "oauth" };
 let acc: Record<string, any> = body("auto");
 let providers: object[] = [ANTHROPIC];
 const calls = inbox<Call>();
+let refuseOnLimit = false;
 const hub = fakeHub({
 	stream: "fake",
 	api: async (req, url) => {
@@ -35,6 +36,7 @@ const hub = fakeHub({
 		if (req.method === "PUT" || (req.method === "POST" && p.startsWith("/api/providers/"))) {
 			const b = await req.json().catch(() => ({}));
 			calls.push([p, req.method, b]);
+			if (p === "/api/accounts/on-limit" && refuseOnLimit) return json({ error: "저장하지 못했어요" }, 500);
 			if (p === "/api/accounts/on-limit") acc = { ...acc, rules: { ...acc.rules, on_limit: (b as { on_limit: string | null }).on_limit } };
 			return json(p.startsWith("/api/accounts") ? acc : {});
 		}
@@ -279,6 +281,20 @@ test("물어보기: one menu with 한 번 묻기, 기다리기, 자동 전환 sh
 	await tap(v, ON_LIMIT);
 	await waitFor(v, MENU);
 	expect(await ev<string[]>(v, `[...${MENU}.querySelectorAll(".mi")].map(b => b.textContent.trim())`)).toEqual(["한 번 묻기", "기다리기", "자동 전환"]);
+});
+
+test("물어보기: a pick the gateway did not save goes back to the saved choice", async () => {
+	const v = await open(body("pinned", { rules: { on_limit: "wait" } }));
+	const saved = await ev<string>(v, `${ON_LIMIT}.textContent.trim()`);
+	refuseOnLimit = true;
+	try {
+		await pickLimit(v, "자동 전환");
+		await calls.until(c => c.length >= 1, 10_000, "on-limit write");
+		await waitFor(v, `document.querySelector(".snack")`);
+		await waitFor(v, `${ON_LIMIT}.textContent.trim() === ${JSON.stringify(saved)}`);
+	} finally {
+		refuseOnLimit = false;
+	}
 });
 
 test("물어보기: a pick writes PUT /api/accounts/on-limit and re-renders; 한 번 묻기 sends null so the next limit asks again", async () => {

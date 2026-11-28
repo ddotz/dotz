@@ -247,10 +247,11 @@ async function pushEnable(btn) {
 async function pushDisable(btn) {
   await busy(btn, async () => {
     const sub = PWA.sub;
+    if (sub) await api("/api/push/unsubscribe", "POST", { endpoint: sub.endpoint });
     PWA.sub = null;
     localStorage.removeItem(PUSH_ON);
     localStorage.setItem(PUSH_OFF, "1");
-    if (sub) { await api("/api/push/unsubscribe", "POST", { endpoint: sub.endpoint }); await sub.unsubscribe().catch(() => {}); }
+    if (sub) await sub.unsubscribe().catch(() => {});
     toast(TX("settings.app.alerts_off"));
   });
   await pushLoad();

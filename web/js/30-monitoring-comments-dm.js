@@ -17,9 +17,11 @@ async function dmLoadList() {
 async function dmRefresh() {
   if (DM.busy) return;
   DM.busy = true; if (CM.vis && CM.tab === "dm") dmPaintRooms();
+  let failed = "";
   try { await api("/api/ig-dm/refresh", "POST", {}); DM.error = ""; }
-  catch (e) { DM.error = appFail(e, TX("mon.dm.fail")); }
+  catch (e) { failed = appFail(e, TX("mon.dm.fail")); }
   await dmLoadList();
+  if (failed) DM.error = failed;
   DM.busy = false;
   if (CM.vis && CM.tab === "dm") { dmPaintRooms(); if (DM.open) dmReload(DM.seq); }
 }

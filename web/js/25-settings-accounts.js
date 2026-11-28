@@ -28,7 +28,7 @@ const accRulesRow = (pid, lines, resting) => el("div", { class: "li", "data-acc-
 const accLabel = id => { const a = ACC && ACC.accounts.find(x => x.name === id || x.alias === id); return a ? accName(a.label || a.alias || a.name) : id; };
 // `err` (a dialog's usErr note): a failure stays in that dialog; without it a failure is a toast
 const accMut = (btn, call, msg, close, err) => {
-  const run = async () => { ACC = await call(); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); };
+  const run = async () => { ACC = await call(); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); return true; };
   return err ? usRun(btn, err, run) : busy(btn, run);
 };
 async function accCopy(text) { try { await navigator.clipboard.writeText(text); toast(TX("connect.copied")); } catch { toast(TX("chat.att.copy_failed"), true); } }
@@ -125,7 +125,7 @@ function accountSection(p, g, conn) {
   const onLimitSub = onLimit === "switch" ? TX("connect.limit.switch_sub") : onLimit === "wait" ? TX("connect.limit.wait_sub") : TX("connect.limit.unset_sub");
   // three answers, so a menu (a pill toggles two): ask once (unset: the alert asks), wait, or switch to 자동 전환
   const setOnLimit = (btn, value) => accMut(btn, () => api("/api/accounts/on-limit", "PUT", { on_limit: value || null }), value === "wait" ? TX("connect.limit.wait_done") : value === "switch" ? TX("connect.limit.switch_done") : TX("connect.limit.unset_done"));
-  const limitSel = selectButton({ label: TX("connect.limit.ask"), items: [["", TX("connect.limit.ask_once")], ["wait", TX("connect.limit.wait")], ["switch", TX("connect.acc.auto")]].map(([value, label]) => ({ value, label })), value: onLimit, onPick: v => setOnLimit(limitSel, v) });
+  const limitSel = selectButton({ label: TX("connect.limit.ask"), items: [["", TX("connect.limit.ask_once")], ["wait", TX("connect.limit.wait")], ["switch", TX("connect.acc.auto")]].map(([value, label]) => ({ value, label })), value: onLimit, onPick: async v => (await setOnLimit(limitSel, v)) === true });
   if (!off) rows.splice(1, 0, el("div", { class: "li" }, tx(TX("connect.limit.ask"), onLimitSub), liEnd(limitSel)));
   if (!off) rows.push(accRulesRow("anthropic", lines, pinned));
   const run = sc && [sc.timeout_ms ? TX("connect.script.timeout", { n: Math.round(sc.timeout_ms / 1000) }) : "", sc.every_minutes ? TX("connect.script.every", { n: sc.every_minutes }) : ""].filter(Boolean).join(" · ");

@@ -86,7 +86,8 @@ async function cmUpdate(s, patch) {
   } catch (e) { toast(e.message, true); cmLoadSources(); }
 }
 async function cmPosts(s) {
-  if (CM.posts.has(s.key)) return;
+  const had = CM.posts.get(s.key);
+  if (had && !had.error) return;
   CM.posts.set(s.key, { loading: true, list: [] });
   cmPickPaint();
   try {

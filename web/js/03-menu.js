@@ -120,7 +120,7 @@ function selectButton({ label, items, value, onPick, text, frame = t => t }) {
     const t = typeof text === "function" ? text(v) : text ?? (list().find(o => o.value === v) || {}).label ?? String(v ?? "");
     val.textContent = frame(t); b.setAttribute("aria-label", `${label}: ${t}`);
   };
-  b.addEventListener("click", () => showMenu(b, list(), { value, onPick: v => { paint(v); if (onPick) onPick(v); } }));
+  b.addEventListener("click", () => showMenu(b, list(), { value, onPick: v => { const was = value; paint(v); if (onPick) Promise.resolve(onPick(v)).then(ok => { if (ok === false) paint(was); }, () => paint(was)); } }));
   paint(value);
   return b;
 }

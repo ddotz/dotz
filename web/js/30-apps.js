@@ -13,10 +13,12 @@ async function loadApps() {
     APPS.items = Array.isArray(r.items) ? r.items : [];
     APPS.errors = Array.isArray(r.errors) ? r.errors : [];
     APPS.loaded = true;
-  } catch { return; }
+  } catch { return false; }
   appsLoadIcons();
   monDirty();
+  return true;
 }
+const appsRecheck = btn => busy(btn, async () => { if (!(await loadApps())) throw new Error(TX("common.load_failed")); });
 // An app's icon: a name the icon set does not know (an app that sent none) takes the app list's file icon, never an empty box.
 const appsAv = ic => el("span", { class: "cv-av app-av", "aria-hidden": "true" }, icon(ICONS[ic] ? ic : "file"));
 const appsBadge = a => { const s = a.off ? APP_STATUS.off : APP_STATUS[a.status] || APP_STATUS.unknown; return [s[0], s[1]]; };
@@ -77,7 +79,7 @@ function appsBody(a) {
     return el("div", { class: "apps-card" },
       el("p", { class: "apps-note", text: a.reason ? TX("apps.body.no_response_why", { label: a.label, reason: a.reason }) : TX("apps.body.no_response", { label: a.label }) }),
       a.start ? el("p", { class: "apps-note", text: TX("apps.body.check_running") }) : null,
-      el("button", { class: "btn tonal sm", type: "button", text: TX("apps.recheck"), onclick: () => loadApps() }));
+      el("button", { class: "btn tonal sm", type: "button", text: TX("apps.recheck"), onclick: ev => appsRecheck(ev.currentTarget) }));
   }
   const frame = el("iframe", { class: "apps-frame", src: a.web.href, title: a.label, referrerpolicy: "same-origin", onload: () => appsFrameCheck(frame, a) });
   return frame;
@@ -87,7 +89,7 @@ function appsFailBody(e) {
     el("p", { class: "apps-note", text: TX("apps.err.title") }),
     el("p", { class: "apps-note", text: e.reason }),
     el("p", { class: "sup", text: e.dir }),
-    el("button", { class: "btn tonal sm", type: "button", text: TX("apps.recheck"), onclick: () => loadApps().then(() => { if (APPS.items.some(a => a.id === e.id)) go("monitoring", `x:${e.id}`); }) }));
+    el("button", { class: "btn tonal sm", type: "button", text: TX("apps.recheck"), onclick: ev => appsRecheck(ev.currentTarget).then(() => { if (APPS.items.some(a => a.id === e.id)) go("monitoring", `x:${e.id}`); }) }));
 }
 // The gateway answers a plain-text page ("not found", or why the app did not answer) when the app is not there; an app's own page is never plain text.
 // Say that in the app's words, with a way to open it again.
