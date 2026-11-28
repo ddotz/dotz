@@ -110,12 +110,13 @@ const LOG_MAX = 500;
 const PROPOSE_MS = 12_000;
 const SHOWN_MAX = 100;
 const ONCE = "이번만 반영했어요";
+const NOT_STORED = "저장하지 못해 이번에만 반영했어요. '앞으로도'를 누르면 다시 저장해요";
 const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
 
 type Keys = LearnInput["keys"];
 // `request`: the line is a line of that 자동 초안 규칙's 어떻게 (a ledger record of kind "request" in the mail app `key.app`), not of a tone profile.
 type Stored = { key: ToneKey; kind: LearnKind; line: string; request?: string };
-type Rec = { ref: string; at: string; source: LearnInput["source"]; line: string; asked?: LearnKind; state: Learnt["state"]; scope: LessonScope; keys: Keys; stored?: Stored; forbid: string[]; replaced: string[]; notes: string[] };
+type Rec = { ref: string; at: string; source: LearnInput["source"]; line: string; asked?: LearnKind; state: Learnt["state"]; failed?: true; scope: LessonScope; keys: Keys; stored?: Stored; forbid: string[]; replaced: string[]; notes: string[] };
 
 /** The profiles a draft's lesson may go to: its channel (`DraftRules.tone`), and the recipient's own (`DraftRules.key`) when the draft has a recipient with a file of his own. */
 export const keysOf = (r: DraftRules, d?: { rule?: { id: string; name: string; app?: string } }): Keys => ({ channel: r.tone, ...(r.key.to !== undefined && recipientFile(r.key.to) !== undefined ? { recipient: r.key } : {}), ...(d?.rule?.app ? { request: { app: d.rule.app, id: d.rule.id, name: d.rule.name } } : {}) });
@@ -136,7 +137,7 @@ function shown(r: Rec): Learnt {
 	const chars = [...r.line];
 	const line = chars.length > SHOWN_MAX ? `${chars.slice(0, SHOWN_MAX).join("")}…` : r.line;
 	const scopeLabel = labelOf(r.scope, r.keys);
-	const text = r.state === "once" ? ONCE : [`기억했어요: "${line}" · 범위: ${scopeLabel}`, ...r.notes].join(" · ");
+	const text = r.state === "once" ? (r.failed ? NOT_STORED : ONCE) : [`기억했어요: "${line}" · 범위: ${scopeLabel}`, ...r.notes].join(" · ");
 	return { ref: r.ref, state: r.state, line: r.line, scope: r.scope, scopeLabel, scopes: [...(r.keys.recipient ? ["recipient" as const] : []), "channel", ...(r.keys.request ? ["request" as const] : []), "everywhere"], text };
 }
 
@@ -233,6 +234,7 @@ async function store(rec: Rec, o: { kind?: LearnKind; forbid: string[]; evidence
 			console.error(`reply draft: forbidden wordings of ${key.app} not recorded: ${(e as Error).message}`);
 		}
 	}
+	if (recorded.status === "rejected" && !rec.forbid.length) Object.assign(rec, { state: "once", failed: true });
 	if (!learned?.stored || learned.kind !== "correction") return;
 	const call = deps.learnCall;
 	const clash = call ? await configConflicts(key, rec.line, call(key.app)).catch((e: Error) => (console.error(`reply draft: correction of ${key.app} not checked against its settings: ${e.message}`), { settings: [], other: [] })) : { settings: [], other: [] };
@@ -267,7 +269,7 @@ export async function flipLearnt(ref: string, to: LearnFlip, deps: Pick<FlowDeps
 		const scope = "scope" in to ? scopeIn(to.scope, rec.keys) : rec.scope;
 		const state: Rec["state"] = "once" in to ? "once" : "remembered";
 		if (state === rec.state && scope === rec.scope) return { all, out: shown(rec) };
-		const next: Rec = { ...rec, state, scope, stored: undefined };
+		const next: Rec = { ...rec, state, scope, stored: undefined, failed: undefined };
 		if (rec.stored) {
 			takeOut(rec.stored);
 			if (state === "once") {

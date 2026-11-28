@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commentAdapter } from "../../../hub/comments/reply-adapter.ts";
 import type { CommentAdapter, RawComment, SourceConfig } from "../../../hub/comments/contract.ts";
@@ -357,4 +357,13 @@ test("a compaction leaves every line on before on or marked after, and marks exa
 	expect(gone.length).toBeGreaterThan(0);
 	expect(now(marked!).state).toBe("off");
 	expect(ledger.filter(r => r.kind === "correction" && r.state !== "on")).toHaveLength(1 + gone.length);
+});
+
+test("a lesson the ledger could not store is not told as remembered, and 앞으로도 stores it once the ledger is writable", async () => {
+	mkdirSync(paths.ledger(), { recursive: true });
+	const said = await learn({ source: "revise", ref: "RF1", keys: { channel: { app: "mail" } }, words: "앞으로 끝인사는 한 줄로", proposal: { once: false, scope: "channel", forbid: [] } }, {});
+	rmSync(paths.ledger(), { recursive: true });
+	expect([said.state, said.text]).toEqual(["once", "저장하지 못해 이번에만 반영했어요. '앞으로도'를 누르면 다시 저장해요"]);
+	const kept = await flipLearnt("RF1", { keep: true });
+	expect([kept?.state, kept?.text, readLedger().map(r => r.text)]).toEqual(["remembered", expect.stringMatching(/^기억했어요: "앞으로 끝인사는 한 줄로"/), [expect.stringContaining("앞으로 끝인사는 한 줄로")]]);
 });
