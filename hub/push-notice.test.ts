@@ -22,6 +22,13 @@ test("a notification names the place its message lives in", () => {
 	expect(decisionPush(dec("auth:1")).url).toBe("/?m=2026-11-01T00%3A00%3A00Z&n=n1#chat/main");
 });
 
+test("a send approval's notification has no option button (its words are not on the lock screen), a plain question keeps its two", () => {
+	const options = [{ n: 1, label: "보내기", desc: "" }, { n: 2, label: "고치기", desc: "" }, { n: 3, label: "보내지 않기", desc: "" }];
+	const dec = (draft?: { to: string; body: string; ref: string }) => notice({ kind: "decision", tone: "ask", decision: { options, to: "main", group: 1, state: "open", ...(draft ? { draft } : {}) } });
+	expect(decisionPush(dec({ to: "kim@example.com", body: "본문", ref: "RAAAAAA" })).actions).toBeUndefined();
+	expect(decisionPush(dec()).actions).toEqual([{ action: "opt:1", title: "1) 보내기" }, { action: "opt:2", title: "2) 고치기" }]);
+});
+
 test("results, monitoring news, alerts and unread answers notify; progress, questions (decisionPush) and read items do not", () => {
 	expect(noticePush(notice({ kind: "result", tone: "done", title: "ui-pwa", open: "lane:ui-pwa", key: "lane:ui-pwa", text: "[done] 배포 끝" }))).toMatchObject({ kind: "result", title: "ui-pwa · 완료", url: "/?m=2026-11-01T00%3A00%3A00Z&i=n1#chat/lane:ui-pwa", tag: "lane:ui-pwa", ts: "2026-11-01T00:00:00Z" });
 	expect(noticePush(notice({ kind: "result", tone: "fail", title: "ui-pwa", open: "lane:ui-pwa" }))).toMatchObject({ title: "ui-pwa · 실패" });
