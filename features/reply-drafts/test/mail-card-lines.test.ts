@@ -2,9 +2,10 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { parseDraftApproval } from "../../../hub/draft-approval.ts";
 import { mailDraftBrief, postMail, type MailDeps } from "../../../hub/mail.ts";
+import { askText, buildDraft, reviseDraft } from "../lib/flow.ts";
 import { offerMailDraft } from "../lib/offer.ts";
 import { paths } from "../lib/settings.ts";
-import { listDrafts } from "../lib/store.ts";
+import { addDraft, getDraft, listDrafts } from "../lib/store.ts";
 import { enable, fakeModel, goodReply, j, mailFixture, setupEnv } from "./helpers.ts";
 
 // A mail's reply draft is added to its card: sender, summary, 할 일 and 직접 답할 것 stay on the card, on the web and in the messenger text. Made-up data.
@@ -43,4 +44,16 @@ test("a mail waiting on a reply is drafted when the model first says skip; anoth
 	expect(await offerMailDraft({ ...mailFixture, key: "lines-needs", needs: true }, { send: () => {}, call: model.call })).toBe("offered");
 	expect(model.calls).toHaveLength(2);
 	expect(await offerMailDraft({ ...mailFixture, key: "lines-maybe" }, { send: () => {}, call: fakeModel([j({ action: "skip", reason: "nothing to answer" })]).call })).toBe("skipped");
+});
+
+test("what only the draft call found stays on the card each time it is drawn again, and a rewrite without the claim drops it", async () => {
+	enable(env);
+	const claim = j({ ...goodReply, body: "자료는 어제 메일로 보내드렸습니다." });
+	const built = await buildDraft({ kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "회의", text: "회의 자료 있으신가요?" }, { source: "zele", mailId: "T9", ref: "zele-t9" }, { call: fakeModel([claim, claim]).call });
+	if (built.action !== "draft") throw new Error("no draft");
+	addDraft(built.rec);
+	const NOTE = "이미 보냈다고 썼는데 보낸 근거가 없어요";
+	expect([askText(built.rec, built.warnings).includes(NOTE), askText(getDraft(built.rec.id)!, []).includes(NOTE)]).toEqual([true, true]);
+	const revised = await reviseDraft(built.rec.id, "더 짧게", { call: fakeModel([j({ ...goodReply, body: "확인해 보고 말씀드릴게요." })]).call }, { learn: false });
+	expect(askText(getDraft(revised.id!)!, []).includes(NOTE)).toBe(false);
 });

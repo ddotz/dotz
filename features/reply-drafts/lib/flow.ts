@@ -9,7 +9,7 @@ import { withFileWords } from "../../../hub/auto-attach.ts";
 import { claimsAttachment, ownClaimText } from "../../../hub/attach-claim.ts";
 import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, LINT_REFUSED, approvalHash, asksForFile, briefLines, draftApprovalBlock, draftVerdict, type DraftVerdict, SPENT_REFUSED, WAITING_REFUSED } from "../../../hub/draft-approval.ts";
 import type { ReplyCall } from "../../../hub/reply-model.ts";
-import { addressesOf, asksFileOff, fileNameKey, generateChatReply, learnedOf, NO_RECIPIENT, reviseReply, withSenderAddress, type LessonScope, type ModelCall, type Recipient, type ReplyItem, type ReplyKind, type ReplyStyle } from "../../../hub/reply-draft.ts";
+import { addressesOf, asksFileOff, fileNameKey, generateChatReply, learnedOf, NO_RECIPIENT, RECIPIENT_FAILURE, reviseReply, SENT_CLAIM_FAILURE, withSenderAddress, type LessonScope, type ModelCall, type Recipient, type ReplyItem, type ReplyKind, type ReplyStyle } from "../../../hub/reply-draft.ts";
 import { lintCode, ownerWarning } from "./lint-findings.ts";
 import { styleJudgeOn } from "../../../hub/config.ts";
 import { judgeAsk, type JudgeAsk } from "../../../hub/style-judge.ts";
@@ -140,6 +140,13 @@ function toRec(item: ReplyItem, meta: Meta, r: { draft: { to: string; subject?: 
 // sees (hub/reply-draft.ts SYSTEM); what it still lists is what only the owner knows, asked inside the same approval card. A question a rule
 // settles (the recipient's address: the sender's own, recovered from the text, or filled by the source's reply screen) is dropped, never sent
 // back to the model.
+const CALL_NOTES = [SENT_CLAIM_FAILURE, RECIPIENT_FAILURE];
+/** `rec.notes`: the call's own findings of this text, after the notes `carried` from the draft it replaces that are about the mail (not about that draft's text). */
+function keepCallNotes(rec: DraftRec, warnings: readonly string[], carried: readonly string[] = []): void {
+	const notes = [...carried.filter(n => !CALL_NOTES.includes(n)), ...warnings.filter(w => CALL_NOTES.includes(w))];
+	if (notes.length) rec.notes = notes;
+}
+
 export async function buildDraft(item: ReplyItem, meta: Meta, deps: FlowDeps): Promise<Built> {
 	const trace = deps.trace ?? draftTrace();
 	const style = await draftRules({ ...item, ...meta }, item).examples(), traced = { ...deps, trace }, call = callOf(traced, item, meta.ref);
@@ -148,6 +155,7 @@ export async function buildDraft(item: ReplyItem, meta: Meta, deps: FlowDeps): P
 	const questions = item.kind === "mail" ? r.questions.filter(q => !ADDRESS_ASK.test(q)) : r.questions;
 	const rec = toRec(item, meta, { ...r, questions }, [], deps);
 	await checkDraft(rec, undefined, r.judged ?? []);
+	keepCallNotes(rec, r.warnings);
 	return { action: "draft", rec, warnings: r.warnings, ...(r.files ? { files: r.files } : {}) };
 }
 
@@ -174,6 +182,7 @@ const CANNOT = /못|없|불가|can'?not|can'?t|unable|not able|no access|don'?t 
 export const claimsNoFile = (q: string): boolean => fileWord().test(q) && CANNOT.test(q);
 // The owner's change is about the files of the draft (not its wording): the model then chooses the files again.
 const fileChange = withFileWords(({ document, audio }) => new RegExp(`${FILE_WORD}|음원|자료|사진${document}${audio}`, "i"));
+const ADDS_FILE = /붙[여이]|동봉|(?:같이|함께)\s*(?:보내|넣)/;
 type Revision = { /** Library files offered besides those on the draft. */ lib: LibraryFile[]; /** Names the model may choose from: the files on the draft, then the library matches. */ names: string[] };
 
 // Candidates for a revision whose change is about files: the files on the draft plus the library matches for the change. With no 첨부 파일 폴더
@@ -182,7 +191,6 @@ async function revisionCandidates(old: DraftRec, change: string): Promise<Revisi
 	if (old.kind !== "mail" || !canAttach(old.source) || !fileChange().test(change)) return undefined;
 	const folder = await attachFolder(old);
 	const held = stagedFiles(old.id).map(f => f.name);
-const ADDS_FILE = /붙[여이]|동봉|(?:같이|함께)\s*(?:보내|넣)/;
 	const lib = !folder ? [] : rankLibrary(listLibrary(folder), { subject: change, text: change }).filter(r => r.score >= MIN_SCORE && !held.includes(stagedName(basename(r.file.path)))).map(r => r.file).slice(0, Math.max(0, CANDIDATE_MAX - held.length));
 	const names = [...held, ...lib.map(f => f.rel)];
 	return names.length ? { lib, names } : undefined;
@@ -268,7 +276,7 @@ export function askText(draft: DraftRec, warnings: string[], headline = draft.co
 	const rec = withRecipient(draft);
 	if (rec !== draft) warnings = warnings.filter(w => w !== NO_RECIPIENT);
 	const check = readCheck(rec);
-	warnings = [...new Set([...check.refuse, ...check.warn, ...warnings])];
+	warnings = [...new Set([...check.refuse, ...check.warn, ...(rec.editedFrom === undefined ? (rec.notes ?? []) : []), ...warnings])];
 	// An account set in the meantime answers it: the send finds that one.
 	const hold = accountHold(rec);
 	if (hold) warnings = [...warnings, hold];
@@ -462,6 +470,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	// The change asked for other files and none came: the card says so instead of a rewritten body that only promises them.
 	if (rec.kind === "mail" && canAttach(rec.source) && fileChange().test(change) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && asksFileOff(change) ? { fileChangeWhy: "undecided" } : (await attachFolder(old)) ? {} : { fileChangeWhy: "no_folder" });
 	await checkDraft(rec, undefined, r.judged ?? []);
+	keepCallNotes(rec, r.warnings, old.notes);
 	const conflict = addRevision(rec, old.id);
 	if (conflict) {
 		for (let n = stagedFiles(rec.id).length; n > 0; n--) removeStagedFile(rec.id, n - 1);

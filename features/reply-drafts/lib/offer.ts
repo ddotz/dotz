@@ -402,7 +402,8 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		built.rec.mode = "reply";
 		ensureSwitch();
 		if (rule) built.rec.rule = { id: rule.id, name: rule.name, ...(boxRules(box) ? {} : { app: instance }) };
-		const warnings = [...built.warnings, ...(subjectOnly ? [SUBJECT_ONLY] : [])];
+		if (subjectOnly) built.rec.notes = [...(built.rec.notes ?? []), SUBJECT_ONLY];
+		const warnings = [...built.warnings];
 		const chosen = chosenFrom(cands, built.files);
 		const notStaged = (e: Error): string[] => (log(`reply draft: files for mail ${m.key} not staged: ${e.message}`), []);
 		if (given.length) {

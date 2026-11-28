@@ -64,6 +64,8 @@ export type DraftRec = {
 	questions: string[];
 	/** Stored by checkDraft before the card; the card and the send read it. */
 	check?: DraftCheck;
+	/** What the call that wrote the text found and no later check can find again (it says something was sent with nothing to show for it, its recipient has no evidence, only the subject was read): every drawing of the card shows them. */
+	notes?: string[];
 	item: ReplyItem;
 };
 type File = { drafts: DraftRec[]; keys: string[] };
