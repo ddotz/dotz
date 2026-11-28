@@ -15,11 +15,16 @@ test("an event that names its kind never gets a notification tag built from a mi
 	expect(tags.filter(t => t.includes("undefined"))).toEqual([]);
 });
 
-test("two reminders posted to 알림 as the same kind are two notifications on the phone, not one replacing the other", () => {
+test("a reminder posted to 알림 as a monitor report notifies once, from its bell row, and two of them are two notifications", () => {
+	resetNoticesForTest();
 	const [first] = events("watch", 1), [second] = events("watch", 2);
-	const a = classify(first as never), b = classify(second as never);
-	expect(a?.tag).toBeDefined();
-	expect(a?.tag).not.toBe(b?.tag);
+	expect([classify(first as never), classify(second as never)]).toEqual([undefined, undefined]);
+	emit("outbox", first!);
+	emit("outbox", { ...second!, text: "[fail] 곧 시작: 11/28 20:00 ~ 21:00 · 저녁" });
+	const tags = allNotices().filter(n => n.text.includes("곧 시작")).map(n => noticePush(n)?.tag);
+	expect(tags).toHaveLength(2);
+	expect(new Set(tags).size).toBe(2);
+	expect(tags.every(t => t?.startsWith("watch:") && !t.includes("undefined"))).toBe(true);
 });
 
 test("a bell row read or swiped away takes its own phone notification back, and so does opening a mail", () => {
@@ -32,4 +37,15 @@ test("a bell row read or swiped away takes its own phone notification back, and 
 	expect(dismissNotice(n.id).ok).toBe(true);
 	expect(staleTags({ kind: "notice_dismiss", id: n.id })).toEqual([`decision:${n.id}`, tag]);
 	expect(staleTags({ kind: "read", target: "mail:inbox-1" })).toEqual(["watch:mail:inbox-1"]);
+});
+
+test("a calendar reminder is news, not a warning, and the same title twice in a day is told twice", async () => {
+	resetNoticesForTest();
+	const { alert } = await import("./outbound.ts");
+	const { classOfNotice } = await import("./notice-class.ts");
+	alert("곧 시작: 11/28 10:00 ~ 11:00 · 주간 회의", "watch");
+	alert("곧 시작: 11/28 15:00 ~ 16:00 · 주간 회의", "watch");
+	const told = allNotices().filter(n => n.text.includes("주간 회의"));
+	expect(told.map(n => [n.title, classOfNotice(n).cls, n.read])).toEqual([["일정", "news", false], ["일정", "news", false]]);
+	expect(new Set(told.map(n => noticePush(n)?.tag)).size).toBe(2);
 });

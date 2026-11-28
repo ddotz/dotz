@@ -401,6 +401,7 @@ recoverOriginalDeletes(mailOriginal.pending, text => out("alert", text, undefine
 
 void startZele({
 	alert,
+	calendar: text => alert(text, "watch"),
 	// Only a mail that needs his reply (hub/mail-state.ts replyExpected: his address in To, no notice, a request) wakes the orchestrator;
 	// a copy (CC / BCC), list mail or a notice is listed in the mail app and nothing more.
 	mail: async m => {

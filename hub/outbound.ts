@@ -643,9 +643,9 @@ export function clearLeftWebProgress(): void {
 }
 
 // The same alert again (hub/alert-gate.ts) is marked on its event (the bell rewrites the first one, no push) and not posted to Discord again.
-export function alert(text: string): void {
-	const repeat = repeatAlert(text);
-	emit("outbox", { ts: now(), kind: "out", source: "gateway", target: "alert", text, nk: "alert", ...(repeat ? { repeat: true } : {}) });
+export function alert(text: string, nk: "alert" | "watch" = "alert"): void {
+	const repeat = nk === "alert" && repeatAlert(text);
+	emit("outbox", { ts: now(), kind: "out", source: "gateway", target: "alert", text, nk, ...(repeat ? { repeat: true } : {}) });
 	if (route({ target: "alert", text }).messengers.discord && !repeat) void send("alert", text).catch(e => log(`alert send failed: ${e}`));
 }
 

@@ -20,6 +20,7 @@ type State = { seeded: boolean; mail: string[]; threads: Record<string, ThreadSe
 export type NewMail = { id: string; message: string; account: string; from: string; to: string; /** 참조 (the list output carries it as `cc` when the account's Gmail/IMAP output has one). */ cc?: string; subject: string; snippet: string };
 type Hooks = {
 	alert: (text: string) => void;
+	calendar?: (text: string) => void;
 	mail: (m: NewMail) => Promise<void>;
 	/** A mail the owner wrote himself (its sender is one of his addresses): never a new mail, only a sign that the thread was answered. */
 	sent?: (m: NewMail) => Promise<void>;
@@ -417,7 +418,7 @@ export async function tick(h: Hooks, now = new Date(), list: (args: string[]) =>
 	for (const [id, e] of current) {
 		const prev = s.events[id];
 		if (!prev) fresh.push([id, e]);
-		else if (s.seeded && prev.summary && (prev.summary !== e.summary || ko(prev.start) !== ko(e.start) || ko(prev.end) !== ko(e.end))) h.alert(`일정 변경: ${whenSeen(prev)} · ${prev.summary} -> ${whenSeen(e)} · ${e.summary}`);
+		else if (s.seeded && prev.summary && (prev.summary !== e.summary || ko(prev.start) !== ko(e.start) || ko(prev.end) !== ko(e.end))) (h.calendar ?? h.alert)(`일정 변경: ${whenSeen(prev)} · ${prev.summary} -> ${whenSeen(e)} · ${e.summary}`);
 		s.events[id] = e;
 	}
 	for (const [id, e] of fresh) {
@@ -425,13 +426,13 @@ export async function tick(h: Hooks, now = new Date(), list: (args: string[]) =>
 		if (i >= 0) {
 			const [oldId, old] = vanished.splice(i, 1)[0];
 			delete s.events[oldId];
-			if (s.seeded) h.alert(`일정 변경: ${whenSeen(old)} · ${old.summary} -> ${whenSeen(e)} · ${e.summary}`);
-		} else if (s.seeded && !entered.has(id)) h.alert(`새 일정: ${whenSeen(e)} · ${e.summary}`);
+			if (s.seeded) (h.calendar ?? h.alert)(`일정 변경: ${whenSeen(old)} · ${old.summary} -> ${whenSeen(e)} · ${e.summary}`);
+		} else if (s.seeded && !entered.has(id)) (h.calendar ?? h.alert)(`새 일정: ${whenSeen(e)} · ${e.summary}`);
 	}
 	for (const [id, e] of vanished) {
 		const found = s.seeded ? await lookUp(id, e, calOnly) : "gone";
 		if (found === "gone") {
-			if (s.seeded) h.alert(`일정 취소: ${whenSeen(e)} · ${e.summary}`);
+			if (s.seeded) (h.calendar ?? h.alert)(`일정 취소: ${whenSeen(e)} · ${e.summary}`);
 			delete s.events[id];
 		} else s.events[id] = { ...e, missingSince: now.getTime() };
 	}
@@ -440,7 +441,7 @@ export async function tick(h: Hooks, now = new Date(), list: (args: string[]) =>
 		const key = `${ev.id}:${ev.start}`;
 		if (s.soon.includes(key)) continue;
 		s.soon.push(key);
-		if (s.seeded && !isAllDay(ev) && !isHoliday(ev)) h.alert(`곧 시작: ${when(ev)} · ${ev.summary}`);
+		if (s.seeded && !isAllDay(ev) && !isHoliday(ev)) (h.calendar ?? h.alert)(`곧 시작: ${when(ev)} · ${ev.summary}`);
 	}
 
 	if (s.seeded && now.getHours() >= BRIEF_HOUR && s.briefDate !== today) {

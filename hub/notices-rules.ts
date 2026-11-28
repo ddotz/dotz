@@ -92,6 +92,7 @@ export function systemTitle(text: string, fallback: string): string {
 	if (/^토큰 (누수 )?점검/.test(text)) return "토큰 점검";
 	if (text.includes("야간 정리")) return "야간 정리";
 	if (/^(닥터 점검|Doctor check)/.test(text)) return "닥터 점검";
+	if (/^(?:곧 시작|새 일정|일정 변경|일정 취소): /.test(text)) return "일정";
 	return fallback;
 }
 
