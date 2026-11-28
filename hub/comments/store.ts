@@ -24,7 +24,8 @@ export type Draft = { code: string; commentId: string; source: string; thread: s
 	replaces?: string;
 	/** The model's text before the owner's first direct edit (set by edit, never overwritten). */
 	editedFrom?: string };
-export type MailOutcome = { state: "sent" | "failed"; text: string };
+/** `sent`, `code`: a failed mail as its sender told it (surely not sent, or maybe), absent when the sender did not say. */
+export type MailOutcome = { state: "sent" | "failed"; text: string; sent?: "no" | "maybe"; code?: string };
 export type Reply = { id: string; commentId: string; source: string; thread: string; text: string; state: "sending" | "sent" | "failed" | "unsure"; reason?: string; at: number; draft: string; via: "owner" | "rule"; collector: string; ref?: string; mail?: MailOutcome;
 	/** Which try this is, set when a failed send is sent again (absent = the first). */
 	attempts?: number;

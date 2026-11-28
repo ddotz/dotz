@@ -31,7 +31,7 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 // A mail link that only records: `log` is shared with the adapter so the order reply -> mail is visible.
-function fakeMail(log: string[], o: { failSend?: string; issues?: string[]; lint?: string[] } = {}) {
+function fakeMail(log: string[], o: { failSend?: string; failAs?: { sent: "no" | "maybe"; code: string }; issues?: string[]; lint?: string[] } = {}) {
 	const drafts = new Map<string, MailView>();
 	let n = 0;
 	const link: MailLink = {
@@ -43,7 +43,7 @@ function fakeMail(log: string[], o: { failSend?: string; issues?: string[]; lint
 		},
 		issues: () => o.issues ?? [],
 		lint: () => o.lint ?? [],
-		send: async (id, opts) => (log.push(`send ${id}${opts?.asIs ? " as-is" : ""}${opts?.retry ? " retry" : ""}`), o.failSend ? { ok: false, text: o.failSend } : { ok: true, text: "메일을 보냈어요" }),
+		send: async (id, opts) => (log.push(`send ${id}${opts?.asIs ? " as-is" : ""}${opts?.retry ? " retry" : ""}`), o.failSend ? { ok: false, text: o.failSend, ...o.failAs } : { ok: true, text: "메일을 보냈어요" }),
 		drop: id => void (drafts.delete(id), log.push(`drop ${id}`)),
 		revise: async (id, change) => {
 			const v = drafts.get(id)!;
@@ -64,7 +64,7 @@ function fakeMail(log: string[], o: { failSend?: string; issues?: string[]; lint
 	return link;
 }
 
-function setup(o: { failSend?: string; issues?: string[]; lint?: string[]; noMail?: boolean; failReply?: string; sub?: string; answer?: string } = {}) {
+function setup(o: { failSend?: string; failAs?: { sent: "no" | "maybe"; code: string }; issues?: string[]; lint?: string[]; noMail?: boolean; failReply?: string; sub?: string; answer?: string } = {}) {
 	const root = o.sub ? join(dir, o.sub) : dir;
 	mkdirSync(root, { recursive: true });
 	writeFileSync(join(root, "config.json"), JSON.stringify({ enabled: true, sources: { youtube: source } }));
@@ -190,6 +190,20 @@ describe("the combined card", () => {
 		try {
 			const out = await runComments(["send", d.code], t.engine, t.inbox);
 			expect(outcomeOf({ code: out.code, out: out.lines.join("\n") })).toMatchObject({ sent: "partial", rest: "maybe", mail: "SMTP 거부" });
+		} finally {
+			delete process.env.DOTZ_GATEWAY_SEND;
+		}
+	});
+
+	test("a mail that surely did not go out (its login is gone) is told as not sent, so the queue can send that part again by itself", async () => {
+		const t = setup({ failSend: "로그인이 풀렸어요", failAs: { sent: "no", code: "login_expired" } });
+		const d = await withMail(t);
+		await pick(t, d.code, 1);
+		process.env.DOTZ_GATEWAY_SEND = "1";
+		try {
+			const out = await runComments(["send", d.code], t.engine, t.inbox);
+			expect(outcomeOf({ code: out.code, out: out.lines.join("\n") })).toMatchObject({ sent: "partial", rest: "no", code: "login_expired" });
+			expect(t.engine.store.replies()[0]!.mail).toEqual({ state: "failed", text: "로그인이 풀렸어요", sent: "no", code: "login_expired" });
 		} finally {
 			delete process.env.DOTZ_GATEWAY_SEND;
 		}

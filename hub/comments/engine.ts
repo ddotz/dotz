@@ -41,7 +41,7 @@ export type MailLink = {
 	/** A pending mail draft made for the comment `commentId` on its own (compose --origin comment:<id>). Missing = none is known. */
 	pendingFor?: (commentId: string) => string | undefined;
 	/** Sends the mail draft; the reply was just posted by the owner's pick, so no second pick is asked. A mail whose files disagree with its words is refused unless `asIs` (the owner picked 이대로 보내기). */
-	send: (id: string, opts?: { asIs?: true; retry?: true }) => Promise<{ ok: boolean; text: string }>;
+	send: (id: string, opts?: { asIs?: true; retry?: true }) => Promise<{ ok: boolean; text: string; sent?: "no" | "maybe"; code?: string }>;
 	/** Where the mail draft's words and files disagree; checked before the reply is posted. Missing = nothing to check. */
 	issues?: (id: string) => string[];
 	/** What the mail's send-time lint would refuse (placeholder, forbidden expression, recipient), as the owner reads it; checked before the reply is posted, also for 이대로 보내기. Missing = nothing to check. */
@@ -354,7 +354,7 @@ export function createEngine(deps: EngineDeps) {
 		let mail: MailOutcome;
 		try {
 			const m = deps.mail ? await deps.mail.send(mailId, asIs ? { asIs } : undefined) : { ok: false, text: "메일 보내기를 쓸 수 없어요" };
-			mail = { state: m.ok ? "sent" : "failed", text: m.text };
+			mail = { state: m.ok ? "sent" : "failed", text: m.text, ...(!m.ok && m.sent ? { sent: m.sent, ...(m.code ? { code: m.code } : {}) } : {}) };
 		} catch (e) {
 			mail = { state: "failed", text: e instanceof Error && e.message ? clip(e.message, 160) : "메일을 보내는 중 오류가 났어요" };
 		}

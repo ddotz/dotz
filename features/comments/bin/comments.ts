@@ -29,8 +29,8 @@ type Sent = "yes" | "no" | "maybe";
 const sendLine = (sent: Sent, part: Part, code?: string, detail?: string): string => `DOTZ_SEND ${JSON.stringify({ sent, ...(code ? { code } : {}), part, ...(detail ? { detail } : {}) })}`;
 // A refusal the engine gives before the gate (the linked mail's checks) has no code of its own: it is named by its first words.
 const refusalCode = (r: { reason: string; code?: string }): string => r.code ?? (r.reason.startsWith(ATTACH_REFUSED) ? "attach_mismatch" : r.reason.startsWith(LINT_REFUSED) ? "tool_before_send" : "mail_gone");
-// A mail that did not go out after its reply: only a file refusal is known to have sent nothing.
-const mailFailure = (text: string): [Sent, string] => (text.startsWith(ATTACH_REFUSED) ? ["no", "attach_mismatch"] : ["maybe", "unknown"]);
+// A mail that did not go out after its reply: what its sender told (login gone, offline: surely not sent), else only a file refusal is known to have sent nothing.
+const mailFailure = (m: { text: string; sent?: "no" | "maybe"; code?: string }): [Sent, string] => (m.text.startsWith(ATTACH_REFUSED) ? ["no", "attach_mismatch"] : m.sent ? [m.sent, m.code ?? "unknown"] : ["maybe", "unknown"]);
 
 export async function run(args: string[], engine: Engine = realEngine(dataDir()), inbox = join(dataDir(), "inbox.jsonl")): Promise<Out> {
 	const out = await runCmd(args, engine, inbox);
@@ -102,7 +102,7 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 				const m = await engine.sendMailOnly(d.code, { ...(args.includes("--retry") ? { retry: true as const } : {}), ...(picked === "send-as-is" ? { asIs: true as const } : {}) });
 				// A refusal for the files keeps its first words: the card opens again on them (hub/notices-drafts.ts markDraftSend).
 				if (!m.ok) {
-					const [sent, code] = mailFailure(m.text);
+					const [sent, code] = mailFailure(m);
 					return { ...fail(m.text.startsWith(ATTACH_REFUSED) ? m.text : `메일을 보내지 못했어요: ${m.text}`), send: [sendLine(sent, "mail", code)] };
 				}
 				void engine.learnSent(d.code, "mail");
@@ -126,7 +126,7 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 			const replyUp = sendLine("yes", "reply");
 			if (only === "reply" && d.mail) return { lines: [...said, `답글만 올렸어요 (${d.code}). 메일 초안 ${d.mail}은 따로 물어요: bun hub/mail-cli.ts ask --draft ${d.mail}`], code: 0, send: [replyUp], posted: d.code };
 			if (done.mail?.state === "failed") {
-				const [sent, code] = mailFailure(done.mail.text);
+				const [sent, code] = mailFailure(done.mail);
 				return { ...fail(`답글은 올렸지만 메일은 보내지 못했어요: ${done.mail.text} (메일 초안 ${d.mail}은 남아 있어요. 사용자에게 알려 주세요)`), send: [replyUp, sendLine(sent, "mail", code, done.mail.text)], posted: d.code };
 			}
 			if (done.mail?.state === "sent") void engine.learnSent(d.code, "mail");
