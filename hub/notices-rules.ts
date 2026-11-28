@@ -132,6 +132,7 @@ export function repostNote(i: Notice): string | undefined {
 	return `[dotz gateway] Your send-approval card "${i.title}" was not read as draft (${ref}): its words differ from the card the draft printed, or it shares a message with another card. The owner approves only the draft he sees, so it was closed and cannot be sent. Post the card again exactly as the draft output printed it, one card per message: the same recipient line, the full body and the same question. Do not shorten, re-word or merge it.`;
 }
 export const refOf = (e: HubEvent): string | undefined => (typeof e.reply_to === "string" && e.reply_to ? e.reply_to : undefined);
+export const rewrittenDraft = (i: Notice) => !!(i.decision?.draft && i.decision.hash);
 export const hasChoice = (i: Notice) => !!i.decision && i.decision.options.length > 0 && !i.decision.assumed;
 // Whether a typed message answers a decision that has real options: it points at an option's number ("2", "2)", "2번", "1번으로 해", "1로 하자",
 // "ㄱㄱ 1로", "1-1") or is the option's label (alone, or followed by a comma / full stop). A number counts only as its own word (or with 번 / 로 /

@@ -17,7 +17,7 @@ import { resolveItem, type WatchItem } from "./watchitem.ts";
 import type { Closing, Decision, DecisionOpt, Notice, NoticeKind, NoticeTone, OwnerSaid } from "./notices-types.ts";
 import { msg } from "./i18n.ts";
 import { appBlocked, appOf, closedHooks, decisionHooks, repostHooks, orchestratorUp, stampApp, summarizeWatch, unreadHooks, watchLabelOf } from "./notices-wiring.ts";
-import { BACKFILL_DAYS, DAY_MS, FOLD_MS, LOUD, MESSAGE_PREVIEW, NOTICE_CAP, REASK_MS, REPEATS_MAX, REPEAT_TEXT, RESTART_PREFIX, answeredNow, authorOf, clean, closedInfo, repostNote, shownAsStored, unreadDraftRef, coveredByRead, hasChoice, hasExpired, isAsking, isOpenDecision, keepWatchNewest, laneTone, laterOn, needsAnswer, originOf, refOf, systemTitle, twinOf, typedAnswer, waitKind, waitsOf, wordsClose, wordsOf } from "./notices-rules.ts";
+import { BACKFILL_DAYS, DAY_MS, FOLD_MS, LOUD, MESSAGE_PREVIEW, NOTICE_CAP, REASK_MS, REPEATS_MAX, REPEAT_TEXT, RESTART_PREFIX, answeredNow, authorOf, clean, closedInfo, repostNote, shownAsStored, unreadDraftRef, coveredByRead, hasChoice, hasExpired, isAsking, isOpenDecision, keepWatchNewest, laneTone, laterOn, needsAnswer, originOf, refOf, rewrittenDraft, systemTitle, twinOf, typedAnswer, waitKind, waitsOf, wordsClose, wordsOf } from "./notices-rules.ts";
 import { GENERIC_TITLES, channelLanes, channelTitle, laneExists, laneOfNotice, laneTitle, launchTitles, noteLaunch, readChannelMap, recordedCwd, stoppedSince } from "./notices-lanes.ts";
 import { snapshotResults } from "./files.ts";
 import { type ResultFile, type ResultLink, resultFiles, resultLinks } from "./result-refs.ts";
@@ -565,7 +565,7 @@ function rerenderPending(): number {
 		const fresh = items;
 		items = kept;
 		const was = (i: Notice) => JSON.stringify(i);
-		const asked = pending.filter(i => isOpenDecision(i) && i.decision!.reply_to === e.ts && !(i.decision!.draft && i.decision!.hash));   // a card rewritten since its post (an edited draft, its recipients, its files: `hash` is the version it shows) holds newer words than the outbox line
+		const asked = pending.filter(i => isOpenDecision(i) && i.decision!.reply_to === e.ts && !rewrittenDraft(i));
 		const drawn = fresh.filter(n => n.decision);
 		asked.forEach((i, idx) => {
 			const n = drawn.find(d => d.key === i.key) ?? (asked.length === drawn.length ? drawn[idx] : undefined);

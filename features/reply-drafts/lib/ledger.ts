@@ -173,7 +173,6 @@ export type Ruled = { text: string; kind: string; rank: number; at?: string; ref
 export type Clash = { a: number; b: number; why: "copy" | "ban-in-rule"; winner: number };
 const flat = (s: string): string => normText(s.normalize("NFC"));
 
-// A rule that names the banned phrase only to reject it ("'X' 대신 'Y'로", "X라는 말은 쓰지 마세요") agrees with the ban.
 // shortcut: Korean cue words within 8 characters after the phrase; ask the model instead once other phrasings are seen to unban.
 const rejects = (rule: string, phrase: string): boolean => new RegExp(`${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.{0,8}?(?:대신|말고|금지|빼|(?:쓰|넣|붙이|적|하)지 ?(?:마|말|않))`).test(rule);
 

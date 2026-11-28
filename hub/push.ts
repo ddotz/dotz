@@ -227,7 +227,6 @@ export function decisionPush(n: Notice): PushMessage {
 	const group = confirmGroup(n);
 	// The send approvals of one monitoring app are one notification that evolves (same tag): "메일 답장 확인 3건", with no button, since a button answers one item.
 	if (group && group.count > 1) return { ...m, body: `${group.label} ${group.count}건`, ...addrOf({ conv: "home", at: n.at, dec: n.id }), tag: `decision-group:${group.key}` };
-	// A send approval shows its recipient, words and files only on the card: a lock-screen button would send a version nobody read.
 	const actions = (d.draft ? [] : d.options).filter(o => o.action !== "form").slice(0, DECISION_ACTIONS).map(o => ({ action: `opt:${o.n}`, title: plain(`${o.n}) ${o.label}`, 40) }));
 	return { ...m, ...addrOf({ conv, at: n.at, dec: n.id }), ...(actions.length ? { actions } : {}) };
 }

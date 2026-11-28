@@ -141,7 +141,6 @@ function toRec(item: ReplyItem, meta: Meta, r: { draft: { to: string; subject?: 
 // settles (the recipient's address: the sender's own, recovered from the text, or filled by the source's reply screen) is dropped, never sent
 // back to the model.
 const CALL_NOTES = [SENT_CLAIM_FAILURE, RECIPIENT_FAILURE];
-/** `rec.notes`: the call's own findings of this text, after the notes `carried` from the draft it replaces that are about the mail (not about that draft's text). */
 function keepCallNotes(rec: DraftRec, warnings: readonly string[], carried: readonly string[] = []): void {
 	const notes = [...carried.filter(n => !CALL_NOTES.includes(n)), ...warnings.filter(w => CALL_NOTES.includes(w))];
 	if (notes.length) rec.notes = notes;

@@ -536,7 +536,9 @@ describe("sending one part of the card (send --only)", () => {
 		const { reason: _r, code: _c, ...cut } = await r.done;
 		t.engine.store.putReply({ ...cut, state: "sent" });
 		t.engine.store.setDraftStatus(d.code, "sent");
+		const told = t.events.length;
 		t.engine.leaveUnsure();
+		expect(t.events.length).toBe(told);
 		expect([t.engine.store.replies()[0]!.mail, mailOwed(t.engine, t.engine.store.drafts().find(x => x.code === d.code)!)]).toEqual([{ state: "failed", text: MAIL_UNKNOWN, sent: "maybe" }, true]);
 	});
 

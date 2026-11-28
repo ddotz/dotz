@@ -10,7 +10,7 @@
 .rq-lb { margin-top: var(--sp-2); color: var(--fg-3); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
 .rq-rcpt { display: flex; flex-wrap: wrap; gap: var(--sp-05) var(--sp-3); min-width: 0; margin-top: var(--sp-2); }
 .rq-rc { display: inline-flex; align-items: baseline; gap: var(--sp-1); min-width: 0; max-width: 100%; }
-.rq-rc .dr-k { font-size: var(--fs-meta); line-height: var(--lh-meta); }   /* the label is the value's size here, not the send sheet's 13px/20px (16-result-card.css .dr-k) */
+.rq-rc .dr-k { font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .rq-rv { min-width: 0; color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); overflow-wrap: anywhere; }
 .rq-sub { margin-top: var(--sp-15); }
 /* 원문: 회색·왼쪽 괘선·두 줄, 길면 원문 보기 (원칙 5: 남의 글은 조용한 인용, 초안과 눈에 띄게 나뉨) */
@@ -60,7 +60,7 @@
 .rq-recvfold .rq-recv[aria-expanded="true"] .ic { transform: rotate(180deg); }
 .rq-recvbox { align-self: stretch; min-width: 0; margin-top: var(--sp-3); }   /* clear of the fold button's tap area */
 .rq.cm.rq-ml .rq-brief { margin-top: var(--sp-2); display: grid; gap: var(--sp-1); }
-.bm.dr.rq-ml, #mon-tl > .bm.rc.dr.rq-ml { gap: 0; }   /* the parts carry their own margins; the id-qualified selector beats #mon-tl > .bm.rc.dr { gap } in 16-result-card.css */
+.bm.dr.rq-ml, #mon-tl > .bm.rc.dr.rq-ml { gap: 0; }
 .rq.cm.rq-ml .rq-og { padding-left: 0; }
 .rq.cm.rq-ml .dr-files { margin-top: var(--sp-2); }
 
@@ -108,7 +108,6 @@
 .rq-pane { --ff-fill: var(--layer); display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; border-radius: var(--r-card); background: var(--card); }
 #v-monitoring.rq-on .tl-in { max-width: none; }
 .bm.q-fold .md > :not(:first-child), .bm.q-fold .ra-inl { display: none; }
-/* a send approval whose card is drawn in the message (10-reply-actions.js raInline): the card is the draft, so the message keeps only its headline */
 .bm:has(> .ra-inl) > .md > blockquote, .bm:has(> .ra-inl) > .md > p.meta { display: none; }
 .rq-qm .sp { flex: 1; }
 .rq-qm[hidden], .rq-fast[hidden], .rq-chips:empty { display: none; }

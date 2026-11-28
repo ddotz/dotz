@@ -29,7 +29,6 @@ type Sent = "yes" | "no" | "maybe";
 const sendLine = (sent: Sent, part: Part, code?: string, detail?: string): string => `DOTZ_SEND ${JSON.stringify({ sent, ...(code ? { code } : {}), part, ...(detail ? { detail } : {}) })}`;
 // A refusal the engine gives before the gate (the linked mail's checks) has no code of its own: it is named by its first words.
 const refusalCode = (r: { reason: string; code?: string }): string => r.code ?? (r.reason.startsWith(ATTACH_REFUSED) ? "attach_mismatch" : r.reason.startsWith(LINT_REFUSED) ? "tool_before_send" : "mail_gone");
-// A mail that did not go out after its reply: what its sender told (login gone, offline: surely not sent), else only a file refusal is known to have sent nothing.
 const mailFailure = (m: { text: string; sent?: "no" | "maybe"; code?: string }): [Sent, string] => (m.text.startsWith(ATTACH_REFUSED) ? ["no", "attach_mismatch"] : m.sent ? [m.sent, m.code ?? "unknown"] : ["maybe", "unknown"]);
 
 export async function run(args: string[], engine: Engine = realEngine(dataDir()), inbox = join(dataDir(), "inbox.jsonl")): Promise<Out> {
