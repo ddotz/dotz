@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { banKey, contentBan, parseBan } from "../../../hub/ban.ts";
+import { readJsonOrQuarantine } from "../../../hub/config.ts";
 import { withLock } from "../../../hub/file-lock.ts";
 import { bullets, dataDir, HEADINGS, INSTALL, levelsOf, normText, paths, recipientFile, recipientOf, roomFile, unknownSections, writeAtomic, type ToneKey } from "./tone-key.ts";
 
@@ -24,12 +25,8 @@ const lines = (text: string): string[] => text.split("\n").map(oneLine).filter(B
 export const banKind = (text: string): "ban" | "content-ban" => (contentBan(parseBan(text)) !== undefined ? "content-ban" : "ban");
 
 function readDoc(dir: string): Doc {
-	try {
-		const v = JSON.parse(readFileSync(paths.ledger(dir), "utf8"));
-		return { records: Array.isArray(v?.records) ? v.records : [], asked: v?.asked && typeof v.asked === "object" ? v.asked : {} };
-	} catch {
-		return { records: [], asked: {} };
-	}
+	const v = readJsonOrQuarantine<Partial<Doc>>(paths.ledger(dir), () => ({}));
+	return { records: Array.isArray(v?.records) ? v.records : [], asked: v?.asked && typeof v.asked === "object" ? v.asked : {} };
 }
 export const readLedger = (dir: string = dataDir()): LedgerRecord[] => readDoc(dir).records;
 
@@ -337,7 +334,7 @@ export function undoLedger(dir: string = dataDir()): string[] | undefined {
 	if (!existsSync(manifest)) return undefined;
 	const { files } = JSON.parse(readFileSync(manifest, "utf8")) as { files: { file: string }[] };
 	for (const { file } of files) writeAtomic(join(dir, file), readFileSync(join(backupDir(dir), "files", file)), existsSync(join(dir, file)) ? statSync(join(dir, file)).mode & 0o777 : 0o600);
-	rmSync(paths.ledger(dir), { force: true });
+	for (const f of [paths.ledger(dir), `${paths.ledger(dir)}.good`]) rmSync(f, { force: true });
 	rmSync(backupDir(dir), { recursive: true, force: true });
 	return files.map(f => f.file);
 }

@@ -235,3 +235,14 @@ test("settings: 이어서 할 일 works the same way", () => {
 	writeSettings(env.dir, "mail-2", { followup: "" });
 	expect([field("mail-2"), field("mail"), followupText("mail-2")]).toEqual(["", "답이 오면 알려요", ""]);
 });
+
+test("an unreadable rules.json is set aside and its last good copy read, so the next learn keeps every rule", () => {
+	addRecord({ text: "항상 존댓말", kind: "tone", scope: { app: "mail" }, by: "test" });
+	const file = paths.ledger();
+	expect(readLedger().map(r => r.text)).toEqual(["항상 존댓말"]);
+	writeFileSync(file, readFileSync(file, "utf8").slice(0, -20));
+	expect(loadStyle({ app: "mail" }).rules).toEqual(["항상 존댓말"]);
+	addRecord({ text: "2026-11-28: 끝인사 짧게", kind: "correction", scope: { app: "mail" }, by: "test" });
+	expect(readLedger().map(r => r.text)).toEqual(["항상 존댓말", "2026-11-28: 끝인사 짧게"]);
+	expect(files(dirname(file)).filter(f => f.startsWith("rules.json.corrupt-"))).toHaveLength(1);
+});

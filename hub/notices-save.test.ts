@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
-import { readFileSync, statSync } from "node:fs";
-import { paths } from "./config.ts";
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { paths, takeRecoveries } from "./config.ts";
 import { emit } from "./events.ts";
 import { resetNoticesForTest, type Notice } from "./notices.ts";
+import { loadNotices } from "./notices-file.ts";
 import { flushNotices } from "./notices-store.ts";
 import { advance } from "./runtime/test-clock.ts";
 
@@ -49,4 +51,15 @@ test("flushNotices writes a waiting change at once, and writes nothing when noth
 	flushNotices();
 	await advance(1000);
 	expect(written()).toBe(flushed);
+});
+
+test("an unreadable notices.json is set aside under a .corrupt name and reported, not overwritten by the next save", () => {
+	writeFileSync(paths.notices, '[{"id":"open1","text":"x","kind":"decision"}, CUT');
+	expect(loadNotices()).toEqual([]);
+	const kept = readdirSync(dirname(paths.notices)).filter(f => f.startsWith("notices.json.corrupt-"));
+	expect(kept).toHaveLength(1);
+	expect(readFileSync(join(dirname(paths.notices), kept[0]!), "utf8")).toContain("open1");
+	expect(takeRecoveries().map(r => r.file)).toContain(paths.notices);
+	rmSync(join(dirname(paths.notices), kept[0]!));
+	resetNoticesForTest();
 });
