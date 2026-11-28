@@ -164,6 +164,13 @@ export const typedAnswer = (e: HubEvent, to: string) => {
 	return (i: Notice): boolean =>
 		agent ? i.decision!.to === to && !i.decision!.draft && !editChainCard(i) && hasChoice(i) && answers(i) && (!id || i.id === id) : id ? i.id === id : i.decision!.to === to && !i.decision!.draft && (!hasChoice(i) || answers(i) || quotesAsk(i));
 };
+/** Of the cards a message answers (`hit`), the ones it closes: all of them for a button's pick, which names its card. Words that name no card ("1") answer the newest question
+ * that has that option, so an older card with the same number waits for its own answer; a card without options is answered by any words. */
+export function answeredNow(hit: Notice[], byButton: boolean): Notice[] {
+	if (byButton) return hit;
+	const newest = hit.filter(hasChoice).reduce((at, i) => ((i.decision!.reply_to ?? "") > at ? i.decision!.reply_to! : at), "");
+	return hit.filter(i => !hasChoice(i) || (i.decision!.reply_to ?? "") === newest);
+}
 // Older items carry no `by`: a session's question shows in its decision target or lane key.
 export const originOf = (i: Notice): string | undefined => i.by ?? (i.decision?.to.startsWith("lane:") ? i.decision.to : i.key?.startsWith("lane:") ? i.key : undefined);
 export const isAsking = (i: Notice) => !i.dismissed && !i.decision?.to.startsWith("auth:") && (isOpenDecision(i) || (i.tone === "ask" && !i.read));

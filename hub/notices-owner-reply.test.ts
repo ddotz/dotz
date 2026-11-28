@@ -112,3 +112,19 @@ test("a gateway card stays open when the owner wrote back and another producer's
 	emit("outbox", { ts: ts(), kind: "out", source: "orchestrator", target: "web:alert", text: "[ask] 확인해 주세요\n결정: 적용할까요?\n**1) 적용**\n**2) 그대로 둬요**" });
 	expect(open().sort()).toEqual(["보고서를 언제 보내면 좋을까요? (근거 포함)", "디스크 공간 · 정리할까요?", "적용할까요?"].sort());
 });
+
+test("typed words answer the newest question only: an older card with the same option number stays open, and two cards of one message both close", () => {
+	const post = (text: string) => emit("outbox", { ts: ts(), kind: "out", source: "orchestrator", target: "web", text });
+	const one = (q: string) => `[ask] ${q}\n결정: ${q}\n**1) 진행**\n**2) 보류**`;
+	post(one("항목A를 진행할까요?"));
+	post(one("항목B를 진행할까요?"));
+	owner("1");
+	const states = () => Object.fromEntries(stored().filter(n => n.kind === "decision").map(n => [n.title, n.decision!.state]));
+	expect(states()).toEqual({ "항목A를 진행할까요?": "open", "항목B를 진행할까요?": "answered" });
+	owner("1");
+	expect(states()).toEqual({ "항목A를 진행할까요?": "answered", "항목B를 진행할까요?": "answered" });
+	resetNoticesForTest();
+	post("[ask] 둘을 정해 주세요.\n\n**1) 결정: 항목C를 진행할까요?**\n- **1) 진행**: 바로 해요.\n- **2) 보류**: 둬요.\n\n**2) 결정: 항목D를 진행할까요?**\n- **1) 진행**: 바로 해요.\n- **2) 보류**: 둬요.");
+	owner("1");
+	expect(Object.values(states())).toEqual(["answered", "answered"]);
+});
