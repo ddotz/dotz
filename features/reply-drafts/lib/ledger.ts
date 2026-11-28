@@ -173,6 +173,10 @@ export type Ruled = { text: string; kind: string; rank: number; at?: string; ref
 export type Clash = { a: number; b: number; why: "copy" | "ban-in-rule"; winner: number };
 const flat = (s: string): string => normText(s.normalize("NFC"));
 
+// A rule that names the banned phrase only to reject it ("'X' 대신 'Y'로", "X라는 말은 쓰지 마세요") agrees with the ban.
+// shortcut: Korean cue words within 8 characters after the phrase; ask the model instead once other phrasings are seen to unban.
+const rejects = (rule: string, phrase: string): boolean => new RegExp(`${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}.{0,8}?(?:대신|말고|금지|빼|(?:쓰|넣|붙이|적|하)지 ?(?:마|말|않))`).test(rule);
+
 /** Conflicts found by code alone, with the one that wins: "copy" = one text at two scopes; "ban-in-rule" = a literal ban whose phrase sits inside a tone, correction or instruction. The narrower rank wins, at equal rank the newer, then the later in the list. Two records of one lesson (same `ref`) never clash. */
 export function clashes(rs: Ruled[]): Clash[] {
 	const out: Clash[] = [];
@@ -187,7 +191,7 @@ export function clashes(rs: Ruled[]): Clash[] {
 		const parsed = ban.kind === "ban" ? parseBan(ban.text) : undefined;
 		if (parsed?.kind !== "literal") return;
 		rs.forEach((rule, j) => {
-			if ((rule.kind === "tone" || rule.kind === "correction" || rule.kind === "instruction") && flat(rule.text).includes(flat(parsed.text))) add(i, j, "ban-in-rule");
+			if ((rule.kind === "tone" || rule.kind === "correction" || rule.kind === "instruction") && flat(rule.text).includes(flat(parsed.text)) && !rejects(flat(rule.text), flat(parsed.text))) add(i, j, "ban-in-rule");
 		});
 	});
 	return out;

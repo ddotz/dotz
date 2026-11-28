@@ -59,6 +59,14 @@ test("the narrower scope wins a conflict, at equal scope the newer one", () => {
 	expect(loadStyle(mail).rules).not.toContain("첫 줄에 안녕하세요를 써요");
 });
 
+test("a newer rule that rejects the banned wording itself keeps the ban on; the wording it asks for instead is unbanned", () => {
+	const mail = { app: "mail" };
+	for (const text of ["수고하세요", "고맙습니다", "넵"]) addRecord({ text, kind: "ban", scope: mail, by: "test", at: at(0) });
+	addRecord({ text: "2026-11-20: 끝인사는 '수고하세요' 대신 '고맙습니다'로", kind: "correction", scope: mail, by: "test", at: at(10) });
+	addRecord({ text: "2026-11-20: '넵'이라는 말은 쓰지 마세요", kind: "correction", scope: mail, by: "test", at: at(20) });
+	expect(loadStyle(mail).forbidden).toEqual(["수고하세요", "넵"]);
+});
+
 test("effective rules are a view of the ledger and name the winner of a conflict", async () => {
 	addRecord({ text: "죄송", kind: "ban", scope: { app: "mail" }, by: "test", at: at(0) });
 	const box = addRecord({ text: "정중하게 죄송하다고 말해요", kind: "tone", scope: { app: "mail", room: "b1" }, by: "test", at: at(5) }).record;
