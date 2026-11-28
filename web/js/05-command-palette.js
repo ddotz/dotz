@@ -102,7 +102,7 @@ function openPalette() {
     else if (ev.key === "Tab") { const it = items[idx]; if (it && it.kind === "cmd") { ev.preventDefault(); inp.value = `${it.run} `; build(); } }
     else if (ev.key === "Enter") {
       ev.preventDefault();
-      if (items[idx]) exec(items[idx]);
+      if (items[idx] && !list.hidden) exec(items[idx]);
     }
   });
   d.addEventListener("click", ev => { if (ev.target === d) d.close(); });

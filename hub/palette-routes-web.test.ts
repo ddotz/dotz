@@ -144,6 +144,16 @@ describe("command list", () => {
 		expect(posted).toEqual(["/stop api"]);
 	}, 60_000);
 
+	test("Enter again while a command's result is on screen does not run the command a second time", async () => {
+		const v = await open(412);
+		posted.length = 0;
+		const enter = `document.querySelector(".pal-in").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));`;
+		await run(v, `__palette("/stop api"); ${enter} ${enter}`);
+		await waitFor(v, `document.querySelector(".pal-out .pal-rt")?.textContent === "됨"`);
+		await run(v, enter);
+		expect(posted).toEqual(["/stop api"]);
+	}, 60_000);
+
 	test("a typed /terminal command opens the terminal instead of reaching the gateway", async () => {
 		const v = await open(1280);
 		posted.length = 0;
