@@ -52,6 +52,7 @@
 
 /* 메일 초안 (10-reply-card.js rqMailParts): the 답장 확인 sheet, the 답장 대기 sheet and the mail's own card draw the same parts. 받는이 is one text button under the body (aria-expanded) that opens its rows in place. */
 .rq.cm .rq-recvfold { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; margin-top: var(--sp-1); }
+@media (pointer: coarse), (max-width: 639px) { .rq.cm .rq-og-wrap + .rq-recvfold { margin-top: var(--sp-4); } }
 .rq-recvfold[hidden], .rq-recvbox[hidden] { display: none; }
 .rq-recvfold .rq-recv { height: 28px; min-height: 0; padding: 0; gap: var(--sp-1); color: var(--fg-3); font-size: var(--fs-meta); font-weight: 400; max-width: 100%; }
 .rq-recvfold .rq-recv .rq-rs { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -59,7 +60,7 @@
 .rq-recvfold .rq-recv[aria-expanded="true"] .ic { transform: rotate(180deg); }
 .rq-recvbox { align-self: stretch; min-width: 0; margin-top: var(--sp-3); }   /* clear of the fold button's tap area */
 .rq.cm.rq-ml .rq-brief { margin-top: var(--sp-2); display: grid; gap: var(--sp-1); }
-.bm.dr.rq-ml { gap: 0; }   /* the parts carry their own margins, as in the sheet */
+.bm.dr.rq-ml, #mon-tl > .bm.rc.dr.rq-ml { gap: 0; }   /* the parts carry their own margins; the id-qualified selector beats #mon-tl > .bm.rc.dr { gap } in 16-result-card.css */
 .rq.cm.rq-ml .rq-og { padding-left: 0; }
 .rq.cm.rq-ml .dr-files { margin-top: var(--sp-2); }
 

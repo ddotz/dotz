@@ -37,6 +37,7 @@ test("a draft the queue holds is the queue's card with the three actions and the
 	await waitFor(`!!document.querySelector("#mp-test .dr-files .dr-fn")`);
 	expect(await ev(`(() => { const c = document.querySelector("#mp-test .ra-card"); return { ref: c.dataset.ref, nid: c.dataset.nid, mail: c.classList.contains("rq-ml"), recv: !!c.querySelector(".rq-recvfold .rq-recv"), files: [...c.querySelectorAll(".dr-files .dr-fn")].map(n => n.textContent), keys: [...c.querySelectorAll(".rq-acts [data-k]")].map(b => b.dataset.k) }; })()`))
 		.toEqual({ ref: REF, nid: "n1", mail: true, recv: true, files: ["견적서.pdf"], keys: ["send", "fix", "drop"] });
+	expect(await ev(`(c => { document.getElementById("mon-tl").append(c); const gap = getComputedStyle(c).rowGap; c.remove(); return gap; })(document.querySelector("#mp-test .ra-card").cloneNode(true))`)).toBe("0px");
 	await run(`document.querySelector("#mp-test .rq-recv").click()`);
 	expect(await ev(`[document.querySelector("#mp-test .rq-recvbox").hidden, [...document.querySelectorAll("#mp-test .dr-rcrow[data-row=to] .dr-rc-t")].map(n => n.textContent), document.querySelectorAll("#mp-test ${EDITABLE_ROW_CONTROLS}").length]`)).toEqual([false, ["kim@example.com"], 0]);
 });
