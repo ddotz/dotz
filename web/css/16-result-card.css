@@ -158,7 +158,7 @@ ul.mr-sum.mr-pts { display: block; margin: 0; padding: 0; list-style: none; }
 .dr-recv[hidden] { display: none; }
 .dr-seg { align-self: flex-start; flex-wrap: nowrap; }
 .dr-seg button { flex: none; padding: 0 var(--sp-3); }
-.dr-rcrow { align-items: flex-start; }
+.dr-rcrow { align-items: baseline; }
 .dr-rc-list { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); min-width: 0; }
 .dr-rc { display: inline-flex; align-items: center; gap: var(--sp-05); max-width: 100%; padding-right: var(--sp-05); }
 .dr-rc-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; }

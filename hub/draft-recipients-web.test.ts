@@ -100,6 +100,7 @@ test("전체 답장, a chip off and one added: each is one request and the card 
 	expect(await texts(v, ".fs-body .dr-seg button")).toEqual(["답장", "전체 답장"]);
 	expect(await v.evaluate(`document.querySelector(".fs-body .dr-seg button[data-k='mode-reply']").getAttribute("aria-pressed")`)).toBe("true");
 	expect(await chips(v, "to")).toEqual(["kim@example.com"]);
+	expect(await v.evaluate(`(r => Math.round(r.querySelector(".dr-k").getBoundingClientRect().top) - Math.round(r.querySelector(".dr-rc-t").getBoundingClientRect().top))(document.querySelector(".fs-body .dr-rcrow[data-row='to']"))`)).toBe(0);
 	expect(await chips(v, "cc")).toEqual([]);
 
 	await click(v, ".fs-body .dr-seg button[data-k='mode-all']");
