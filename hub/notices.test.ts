@@ -21,6 +21,7 @@ import { flushNotices } from "./notices-store.ts";
 import { routeNotices } from "./routes-notices.ts";
 
 const ts = () => new Date().toISOString();
+const soon = (ms: number) => new Date(Date.now() + ms).toISOString();
 const stored = (): Notice[] => (flushNotices(), JSON.parse(readFileSync(paths.notices, "utf8")));
 const post = (target: string, text: string, extra: Record<string, unknown> = {}) => emit("outbox", { ts: ts(), kind: "out", source: "orchestrator", target, text, ...extra });
 const byText = (text: string) => stored().filter(n => n.text === text);
@@ -986,7 +987,7 @@ test("an answer to a conversation nobody views is one message item, updated in p
 	expect(first).toMatchObject({ kind: "message", title: "프로젝트 엑스", open: "ch:77", src: "ch:77", read: false });
 	expect(first!.text.length).toBeLessThanOrEqual(120);
 	markNoticesRead({ ids: [first!.id] });
-	const at = ts();
+	const at = soon(5);
 	post("ch:77", "두 번째 답이에요", { ts: at });
 	expect(items()).toHaveLength(1);
 	expect(items()[0]).toMatchObject({ id: first!.id, text: "두 번째 답이에요", at, read: false });
@@ -1361,11 +1362,11 @@ test("a closing report posted to the session's own channel by the orchestrator k
 		laneFile("fin3", { status: "idle" });
 		post("ch:9301", "진행 결과예요");
 		markNoticesRead({ ids: [item().id] });
-		post("ch:9301", "새 질문 결과예요");
+		post("ch:9301", "새 질문 결과예요", { ts: soon(5) });
 		expect(item().read).toBe(false);
 		markNoticesRead({ ids: [item().id] });
 		laneFile("fin3", { status: "exited" });
-		post("ch:9301", "세션이 닫혔어요");
+		post("ch:9301", "세션이 닫혔어요", { ts: soon(10) });
 		expect(item()).toMatchObject({ text: "세션이 닫혔어요", read: true });
 	} finally {
 		rmSync(paths.channels, { force: true });

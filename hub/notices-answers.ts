@@ -14,7 +14,7 @@ import { finishOnStop } from "./shutdown.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
 import { laneExists } from "./notices-lanes.ts";
 import { escalations } from "./escalate.ts";
-import { items, orchTurnFrom, putDecision, resolveAsks, save, settleDecision, unreadCount } from "./notices-store.ts";
+import { items, orchTurnFrom, putDecision, readSources, resolveAsks, save, settleDecision, unreadCount } from "./notices-store.ts";
 import { noTurnLine, typedOption } from "./card-answer.ts";
 
 // A question whose time is up stops waiting on the owner: it is closed as resolved (no answer), marked `expired` so the card reads 기한 지남, read, saved
@@ -268,6 +268,7 @@ export function ignoreNotice(id: unknown): { status: number; body: Record<string
 		tellAsker(n, msg().asker.ignored(n.title));
 	}
 	announce(group, at);
+	readSources(group);
 	for (const n of group) if (n.decision?.state === "ignored") for (const fn of closedHooks) fn(n.decision.to, n.decision.draft?.ref, closedInfo(n, "ignored"));
 	return { status: 200, body: { ok: true, item, ids: group.map(n => n.id), unread: unreadCount() } };
 }

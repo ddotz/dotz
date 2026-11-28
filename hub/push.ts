@@ -133,13 +133,13 @@ function classifyEvent(e: HubEvent, sinceOwner?: number): Classified | undefined
 		// An all-clear, or the same alert again (hub/alert-gate.ts), was already as good as told: a record, not a warning.
 		const quiet = !!e.reply_to || tone === "done" || e.repeat === true || quietAlert(text) || (tone !== "fail" && src !== "gateway" && !CRITICAL.test(rest));
 		const nk = pick(noticeClass({ kind: "alert", tone: tone ?? "", text: rest, quiet, nk: named }).cls, { ask: "ask", alert: "alert" });
-		return nk ? made(nk, { name: NAME, conv: "alert", text: clean(text).text }, plain(rest.split("\n").some(l => DECISION_HEAD.test(l)) ? rest : doctorPreview(rest))) : undefined;
+		return nk ? made(nk, { name: NAME, conv: "alert", text: clean(text).text, id: String(e.ts) }, plain(rest.split("\n").some(l => DECISION_HEAD.test(l)) ? rest : doctorPreview(rest))) : undefined;
 	}
 	if (lane && (e.kind === "out" || e.kind === "lane_report")) {
 		// An untagged turn-end report that answers the owner, after a long turn, is the session's finished work, like the main chat's below.
 		const long = e.kind === "lane_report" && e.answering === true && !tone && (sinceOwner ?? 0) >= LONG_TURN_MS;
 		const nk = pick(noticeClass({ kind: "result", tone: long ? "done" : (tone ?? ""), nk: named }).cls, { ask: "session-ask", result: "session-done", alert: "session-fail" });
-		return nk ? made(nk, { name: laneNameKo(lane), conv: `lane:${lane}`, key: `lane:${lane}`, text: clean(text).text }, plain(rest)) : undefined;
+		return nk ? made(nk, { name: laneNameKo(lane), conv: `lane:${lane}`, key: `lane:${lane}`, text: clean(text).text, id: String(e.ts) }, plain(rest)) : undefined;
 	}
 	// The main chat's answers and a project's (work channel or one of its threads) are the same kind of message: one rule, each opening its own chat.
 	const chat = e.kind === "out" && e.source === "orchestrator" ? (e.target === "web" ? "main" : /^(?:ch:|settings:)/.test(eventTarget(e) ?? "") ? eventTarget(e) : undefined) : undefined;
@@ -148,7 +148,7 @@ function classifyEvent(e: HubEvent, sinceOwner?: number): Classified | undefined
 		const name = chat.startsWith("settings:") ? conversationTitle(chat) : NAME;
 		// A quick reply is not finished work: it reaches the owner as the conversation's unread answer (noticePush, class conv) when he is elsewhere.
 		const nk = pick(noticeClass({ kind: "result", tone: tone || ((sinceOwner ?? 0) >= LONG_TURN_MS ? "done" : ""), nk: named }).cls, { ask: "ask", result: "answer-done", alert: "answer-fail" });
-		return nk ? made(nk, { name, conv: chat, text: clean(text).text }, plain(rest)) : undefined;
+		return nk ? made(nk, { name, conv: chat, text: clean(text).text, id: String(e.ts) }, plain(rest)) : undefined;
 	}
 	return undefined;
 }

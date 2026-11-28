@@ -7,7 +7,7 @@ import { NOTICE_CAP, hasChoice, isOpenDecision, shownBy, waitsOf } from "./notic
 import { channelLanes, laneOfNotice } from "./notices-lanes.ts";
 import { broadcast, readable, withClass } from "./notices-read.ts";
 import { viewers } from "./notices-viewing.ts";
-import { items, markNoticesRead, readConversationNotices, retire, save, unreadCount } from "./notices-store.ts";
+import { items, markNoticesRead, readConversationNotices, readSources, retire, save, unreadCount } from "./notices-store.ts";
 
 // The alert / message twin of a decision: an [ask] item made by the same asking event, or by a repeat of the same text (a session's mid-turn line and its
 // turn-end report both post it), so it ends with the decision.
@@ -88,6 +88,7 @@ export function dismissNotice(id: unknown): { ok: boolean; held?: boolean; unrea
 		item.read = true;
 		save();
 		broadcast({ ts: now(), kind: "notice_dismiss", source: "gateway", id: item.id, unread: unreadCount() });
+		readSources([item]);
 	}
 	return { ok: true, unread: unreadCount() };
 }
@@ -102,6 +103,7 @@ export function handledNotice(id: unknown): { status: number; body: Record<strin
 	item.handled = at;
 	save();
 	broadcast({ ts: at, kind: "notice", source: "gateway", item, unread: unreadCount() });
+	readSources([item]);
 	return { status: 200, body: { ok: true, item: withClass(item, readable(item)), unread: unreadCount() } };
 }
 

@@ -286,6 +286,10 @@ function paintStrip() {
     gaugeNum(lab.sp, s); gaugeNum(upct.sp, s); sideBit(s);
   });
 }
+function appBadge(n) {
+  const set = n > 0 ? navigator.setAppBadge : navigator.clearAppBadge || navigator.setAppBadge;
+  if (set) Promise.resolve(set.call(navigator, n)).catch(() => {});
+}
 // 헤더의 종: the unread notice count, kept current by every notice change (30-notices.js ntPaint -> paintAttn).
 function paintBell() {
   const n0 = $("#bell-n");
@@ -296,7 +300,7 @@ function paintBell() {
   n0.hidden = !n;
   if (direct) n0.textContent = txt; else rollCount(n0, txt);
   if (n && direct && n0.dataset.seen) motionPop(n0);   // 0 -> n pops; the first draw, before the notices have loaded, only learns the number
-  try { if (NT.loaded) n0.dataset.seen = "1"; } catch {}
+  try { if (NT.loaded) { n0.dataset.seen = "1"; appBadge(n); } } catch {}
   const b = $("#bell");
   if (b) b.setAttribute("aria-label", n ? TX("home.attn.alerts_aria", { n }) : TX("common.alerts"));
 }

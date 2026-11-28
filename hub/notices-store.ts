@@ -30,6 +30,7 @@ import { en } from "./i18n-en.ts";
 import { ko } from "./i18n-ko.ts";
 import { coalescedWrite } from "./coalesced-write.ts";
 import { loadNotices } from "./notices-file.ts";
+import { markRead } from "./reads.ts";
 
 export let items: Notice[] = loadNotices();
 // True while backfillNotices replays old events: upsert then neither writes the file nor broadcasts per item.
@@ -445,6 +446,7 @@ export function settleDecision(item: Notice, answer: string, at = now(), resolve
 	if (replaying) return;
 	save();
 	broadcast({ ts: at, kind: "notice", source: "gateway", item, unread: unreadCount() });
+	if (!resolved) readSources([item]);
 	for (const fn of closedHooks) fn(d.to, d.draft?.ref, closedInfo(item, resolved ? "resolved" : "answered"));
 }
 
@@ -780,8 +782,21 @@ export function markNoticesRead(sel: { ids?: unknown; all?: unknown }, force = f
 		}
 		save();
 		broadcast({ ts: now(), kind: "notice_read", source: "gateway", ids: hit.map(i => i.id), unread: unreadCount() });
+		if (!force) readSources(hit);
 	}
 	return { unread: unreadCount() };
+}
+
+export function readSources(list: Notice[]): void {
+	if (replaying) return;
+	for (const i of list) {
+		if (!i.at) continue;
+		for (const conv of new Set([i.src ?? i.open, i.msg])) {
+			if (!conv || conv.startsWith("mail:")) continue;
+			const r = markRead({ target: conv, ts: i.at });
+			if (r.ok && r.moved) readConversationNotices(conv, r.ts, "viewed");
+		}
+	}
 }
 
 // Test hook: an empty store and no per-conversation memory, so a test does not depend on what an earlier test left behind.
