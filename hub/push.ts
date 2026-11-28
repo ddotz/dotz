@@ -11,6 +11,7 @@ import { classOfNotice, NOTICE_CLASSES, type NoticeClass, noticeClass } from "./
 import { type KindItem, kindOf, NOTICE_KINDS, type NoticeKindName, pushTitle } from "./notice-kinds.ts";
 import { clean, isOpenDecision, laterOn } from "./notices-rules.ts";
 import { RUN_DECISION, taskRunOf } from "./notices-schedule.ts";
+import { storedNotices } from "./notices-store.ts";
 import { pushClasses, route } from "./notify-route.ts";
 import { eventTarget, type HubEvent, onBroadcast, onEmit } from "./events.ts";
 import { dropForLine, orchestratorOnlyAsk } from "./forline.ts";
@@ -187,18 +188,27 @@ export function addrOf(a: PushAddr): Pick<PushMessage, "url" | "ts" | "nid" | "i
 
 // A bell notice that just became unread (hub/notices.ts onNoticeUnread) as a notification: results, monitoring news, alerts, unread answers.
 // Decisions push through decisionPush (onDecision), so an [ask] twin here stays quiet; [run] progress and the gateway's routine records never notify.
-export function noticePush(n: Notice & { nk?: unknown }): PushMessage | undefined {
-	if (n.read || n.dismissed) return undefined;
+function kindItemOf(n: Notice & { nk?: unknown }): { nk: NoticeKindName; cls: NoticeClass; item: KindItem } | undefined {
 	const { cls } = classOfNotice(n);
 	if (cls === "ask" || cls === "log") return undefined;
 	const conv = n.open || "main";
 	const nk = kindOf(n.nk) ?? guessedKind(n, cls, conv);
-	if (!nk || (cls === "news" && n.watch && watchPushOff(n.watch))) return undefined;
-	const result = nk === "schedule";
-	const item: KindItem = { name: result ? `${n.title} · ${plain(n.text)}` : n.title, conv, text: n.text, id: n.id, at: n.at, ...(n.key ? { key: n.key } : {}), ...(n.watch ? { watch: n.watch } : {}), folded: !!n.repeats?.length };
-	const { conv: open, ...m } = made(nk, item, result ? "" : plain(doctorPreview(n.text)) || plain(n.title));
-	return { ...m, ...addrOf({ conv: open, at: n.at, nid: n.id }), ...(cls === "news" && n.app ? { app: n.app } : {}) };
+	if (!nk) return undefined;
+	const name = nk === "schedule" ? `${n.title} · ${plain(n.text)}` : n.title;
+	return { nk, cls, item: { name, conv, text: n.text, id: n.id, at: n.at, ...(n.key ? { key: n.key } : {}), ...(n.watch ? { watch: n.watch } : {}), folded: !!n.repeats?.length } };
 }
+export function noticePush(n: Notice & { nk?: unknown }): PushMessage | undefined {
+	if (n.read || n.dismissed) return undefined;
+	const k = kindItemOf(n);
+	if (!k || (k.cls === "news" && n.watch && watchPushOff(n.watch))) return undefined;
+	const { conv: open, ...m } = made(k.nk, k.item, k.nk === "schedule" ? "" : plain(doctorPreview(n.text)) || plain(n.title));
+	return { ...m, ...addrOf({ conv: open, at: n.at, nid: n.id }), ...(k.cls === "news" && n.app ? { app: n.app } : {}) };
+}
+const noticeTags = (ids: unknown[]): string[] =>
+	ids.flatMap(id => {
+		const n = storedNotices().find(i => i.id === String(id)), k = n && kindItemOf(n);
+		return k ? [NOTICE_KINDS[k.nk].tag(k.item)] : [];
+	});
 function guessedKind(n: Notice, cls: NoticeClass, conv: string): NoticeKindName | undefined {
 	switch (cls) {
 		case "result":
@@ -322,7 +332,8 @@ export function viewConversation(id: unknown, conv: unknown): ReturnType<typeof 
 }
 /** The notification tags a settled matter makes stale: a decision answered or dismissed, a conversation read. */
 export function staleTags(e: Record<string, unknown>): string[] {
-	if (e.kind === "notice_dismiss" && e.id != null) return [`decision:${e.id}`];
+	if (e.kind === "notice_dismiss" && e.id != null) return [`decision:${e.id}`, ...noticeTags([e.id])];
+	if (e.kind === "notice_read" && Array.isArray(e.ids)) return noticeTags(e.ids);
 	if (e.kind === "notice") {
 		const n = e.item as Notice | undefined;
 		if (!n?.decision) return [];
@@ -338,6 +349,7 @@ export function staleTags(e: Record<string, unknown>): string[] {
 		if (t === "alert") return ["ask:alert", "alert", ...new Set([...shown.keys(), ...alertsSent.keys()].filter(tag => tag.startsWith("alert:")))];
 		if (t.startsWith("lane:")) return [`ask:${t.slice(5)}`, `lane:${t.slice(5)}`, `start:${t.slice(5)}`];
 		if (/^(?:ch|settings):/.test(t)) return [`answer:${t}`, `ask:${t}`];
+		if (t.startsWith("mail:")) return [NOTICE_KINDS.mail.tag({ name: "", conv: t })];
 	}
 	return [];
 }

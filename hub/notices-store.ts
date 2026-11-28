@@ -33,6 +33,7 @@ import { loadNotices } from "./notices-file.ts";
 import { markRead } from "./reads.ts";
 
 export let items: Notice[] = loadNotices();
+export const storedNotices = (): readonly Notice[] => items;
 // True while backfillNotices replays old events: upsert then neither writes the file nor broadcasts per item.
 let replaying = false;
 // The file paths on the chips of the stored notices (hub/listed-files.ts).
