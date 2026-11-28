@@ -2,6 +2,7 @@
 // owner's words, which is how 모니터링 files the ask under its app (hub/integrations.ts match.text).
 import { type DraftPart, draftApprovalBlock } from "../draft-approval.ts";
 import { type Comment, isUntitled, type SourceConfig } from "./contract.ts";
+import { MAIL_FAILED_NOTE, MAIL_NO_APP_NOTE, NO_MAIL_NOTE, NO_MAIL_REFUSED, promisesMail } from "./no-mail.ts";
 import type { Draft } from "./store.ts";
 
 const one = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -21,7 +22,9 @@ export function commentAsk(src: SourceConfig, c: Comment, d: Draft, headline = `
 	const note = [...new Set([...(mail ? ["메일 초안 작성됨"] : []), ...d.notes.filter(n => !n.startsWith(OPEN)).map(one), ...(mail?.notes ?? []).map(one)])].join(" / ");
 	// With a mail the one card asks about both: 보내기 posts the reply and then sends the mail; the send modes (답글만 / 메일만 / 직접 입력) send one part
 	// (features/comments/bin/comments.ts send --only).
-	const block = draftApprovalBlock({ to: `${c.author} 댓글`, toLabel: "대상", body: d.text, ref: d.code, question: mail ? "이 답글을 올리고 메일도 보낼까요?" : "이 답글 올릴까요?", decide: open, sendResult: mail ? `이 글을 답글로 올리고 ${one(mail.to)}에게 메일을 보내요` : "이 글을 답글로 올려요", ...(mail ? { mail, sendModes: true } : {}) });
+	// A reply that promises a mail none covers is refused on 보내기 (engine.ts send): the card says so before the press and carries 이대로 보내기 from the start.
+	const noMail = !mail && promisesMail(d.text) && d.notes.some(n => n.startsWith(NO_MAIL_NOTE) || n === MAIL_NO_APP_NOTE || n.startsWith(MAIL_FAILED_NOTE));
+	const block = draftApprovalBlock({ ...(noMail ? { attachIssues: [NO_MAIL_REFUSED] } : {}), to: `${c.author} 댓글`, toLabel: "대상", body: d.text, ref: d.code, question: mail ? "이 답글을 올리고 메일도 보낼까요?" : "이 답글 올릴까요?", decide: open, sendResult: mail ? `이 글을 답글로 올리고 ${one(mail.to)}에게 메일을 보내요` : "이 글을 답글로 올려요", ...(mail ? { mail, sendModes: true } : {}) });
 	const post = isUntitled(c) ? [] : [`> ${POST[src.kind]} ${one(c.postTitle)}`];
 	return [`[ask] ${headline}`, ...(note ? [`-# ${note}`] : []), ...post, `> 원댓글 ${one(c.author)} (${kstStamp(c.at)} KST): ${quote(c.text)}`, block].join("\n");
 }

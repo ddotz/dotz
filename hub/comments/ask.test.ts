@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import type { Comment, SourceConfig } from "./contract.ts";
+import { parseDraftApproval } from "../draft-approval.ts";
 import { commentAsk, kstStamp } from "./ask.ts";
+import { NO_MAIL_NOTE, NO_MAIL_REFUSED } from "./no-mail.ts";
 import type { Draft } from "./store.ts";
 
 // The send-approval card of a comment draft quotes the comment it answers: post title, author, time (KST) and the text clipped to 200 characters.
@@ -26,4 +28,12 @@ test("a card that carries a mail names the account the mail goes out from, or sa
 	expect(lines({ ...mail, account: "me@example.net" })).toContain("-# 보내는 계정: 함께 보낼 메일은 me@example.net");
 	expect(lines({ ...mail, accountHeld: true })).toContain("-# 보내는 계정: 함께 보낼 메일은 계정이 아직 정해지지 않았어요");
 	expect(lines(mail).some(l => l.includes("보내는 계정"))).toBe(false);
+});
+
+test("a reply that promises a mail no draft covers says so on the card before the press, and offers 이대로 보내기 with it", () => {
+	const promised = { ...draft, text: "자료는 메일로 보내 드릴게요.", notes: [`${NO_MAIL_NOTE} (메일 주소를 찾지 못했어요)`] } as Draft;
+	const card = (d: Draft) => parseDraftApproval(commentAsk(src, comment("자료 주세요"), d));
+	expect(card(promised)?.attachIssues).toEqual([NO_MAIL_REFUSED]);
+	expect(commentAsk(src, comment("자료 주세요"), promised)).toContain("이대로 보내기");
+	expect(card(draft)?.attachIssues).toBeUndefined();
 });

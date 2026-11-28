@@ -17,7 +17,7 @@ export const EXTRA_NOTE = "함께 할 일: ";
 export const NO_MAIL_REFUSED = "답글은 메일이나 파일을 보낸다고 하는데 함께 보낼 메일이 없어요";
 /** A mail address as a comment writes it. */
 export const ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/;
-const NO_MAIL_NOTE = "확인: 메일 초안이 없어요";
+export const NO_MAIL_NOTE = "확인: 메일 초안이 없어요";
 const CONDITION_WORD = /(?:시면|으면|다면|라면|하면|되면|[기리이니]면),?$|^(?:if|once|when|unless),?$/i;
 const EARLIER_MAIL = /(?:보내\s*드린|보내\s*드렸던|보낸|보냈던)\s*\S+|보내\s*주(?:신|셨던)\s*\S+/g;
 const ASKING_THEM = /(?:보내|전달해|발송해|전송해)\s*(?:주세요|주시|주십|주실|줘|줄래|달라)\S*/g;
