@@ -18,7 +18,7 @@ tone is learned per install, from that install's user, and lives only under `<DA
    mail rule matcher uses, in a fresh context that sees only the owner's rules in two numbered blocks (`styleConditions`: the standing
    rules of `## 말투` and the hand-added sections, then the corrections a prompt carries without their leading date and its colon, in
    the same order and budget, duplicates once and a correction equal to a standing rule left out; the numbers run on from the standing
-   rules into the corrections, and a standing rule beats a correction, a newer correction an older one), a revise's change in its own
+   rules into the corrections, and a correction beats a standing rule it disagrees with, a newer correction an older one), a revise's change in its own
    block that wins over every condition (`asked`), the received message (KakaoTalk: the last 1500 characters of the chat window from a
    line start, so the line the draft answers stays; mail and comments: the first 1500) and the draft, with the block markers taken out
    of all three texts. The judge checks wording only (tone, speech level, endings, set phrases, emoji, length, greeting, closing), since
