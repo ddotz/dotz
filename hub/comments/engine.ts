@@ -342,7 +342,7 @@ export function createEngine(deps: EngineDeps) {
 		const held = d && mailClaimRefusal(opts.text ?? d.text, owed);
 		if (held) return held;
 		if (d && !mailCovered(d) && (opts.by === "rule" || !opts.asIs) && promisesMail(opts.text ?? d.text)) return opts.by === "rule" ? { ok: false, code: "not_approved", reason: `${NO_MAIL_REFUSED}. 자동으로는 올리지 않아요` } : { ok: false, code: "attach_mismatch", reason: `${ATTACH_REFUSED} ${NO_MAIL_REFUSED}. 답글도 올리지 않았어요. ${ATTACH_AS_IS_HINT}` };
-		const r = (mailId ? mailLintRefusal(deps.mail, mailId) : undefined) ?? (mailId && !opts.asIs ? mailRefusal(deps.mail, mailId) : undefined) ?? dispatchReply({ code: codeOrId, approval: { by: opts.by }, ...(opts.text !== undefined ? { text: opts.text } : {}), ...(opts.resend ? { resend: true as const } : {}) }, gate);
+		const r = (mailId ? mailLintRefusal(deps.mail, mailId) : undefined) ?? (mailId && !opts.asIs ? mailRefusal(deps.mail, mailId) : undefined) ?? dispatchReply({ code: codeOrId, approval: { by: opts.by }, ...(opts.text !== undefined ? { text: opts.text } : {}), ...(opts.resend ? { resend: true as const } : {}), ...(mailId ? { mail: mailId } : {}) }, gate);
 		if (!r.ok) return r;
 		const done = mailId ? r.done.then(rep => sendMail(rep, mailId, opts.asIs)) : r.done;
 		track(done);

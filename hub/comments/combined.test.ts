@@ -12,7 +12,8 @@ import { type Comment, type CommentAdapter, commentId, type RawComment, type Sou
 import { outcomeOf } from "../approval-send.ts";
 import { createEngine, type Engine, type MailLink, type MailView } from "./engine.ts";
 import { approvalHash } from "../draft-approval.ts";
-import { commentAdapter } from "./reply-adapter.ts";
+import { MAIL_LEFT, MAIL_UNKNOWN } from "./recover.ts";
+import { commentAdapter, mailOwed } from "./reply-adapter.ts";
 import { createCommentsWeb } from "./web.ts";
 import { appendSealed } from "../approval-seal.ts";
 import { reasonOf } from "../reply-reasons.ts";
@@ -512,6 +513,31 @@ describe("sending one part of the card (send --only)", () => {
 		expect(after.status).toBe("pending");
 		expect(after.mail).toBeUndefined();
 		expect(r.lines.join("\n")).toContain("이 답글 올릴까요?");
+	});
+
+	test("a reply + mail send whose reply is confirmed only later (완료, or read back) still owes its mail: the card is not sent, and the mail alone goes out once", async () => {
+		const t = setup({ failReply: "연결이 끊겼어요" });
+		const d = await withMail(t);
+		const r = t.engine.send(d.code, { by: "owner" });
+		if (!r.ok) throw new Error(r.reason);
+		expect((await r.done).state).toBe("unsure");
+		expect(t.engine.markPosted(t.engine.store.replies()[0]!.id).ok).toBe(true);
+		const posted = t.engine.store.drafts().find(x => x.code === d.code)!;
+		expect([posted.status, t.engine.store.replies()[0]!.mail, mailOwed(t.engine, posted)]).toEqual(["sent", { state: "failed", text: MAIL_LEFT, sent: "no" }, true]);
+		expect((await t.engine.sendMailOnly(d.code)).ok).toBe(true);
+		expect([t.log, t.engine.store.replies()[0]!.mail?.state]).toEqual([["compose M1", "reply", "send M1"], "sent"]);
+	});
+
+	test("a reply recorded posted by a sender that stopped before its mail's outcome: on start the mail is told as unknown, never as sent", async () => {
+		const t = setup({ failReply: "연결이 끊겼어요" });
+		const d = await withMail(t);
+		const r = t.engine.send(d.code, { by: "owner" });
+		if (!r.ok) throw new Error(r.reason);
+		const { reason: _r, code: _c, ...cut } = await r.done;
+		t.engine.store.putReply({ ...cut, state: "sent" });
+		t.engine.store.setDraftStatus(d.code, "sent");
+		t.engine.leaveUnsure();
+		expect([t.engine.store.replies()[0]!.mail, mailOwed(t.engine, t.engine.store.drafts().find(x => x.code === d.code)!)]).toEqual([{ state: "failed", text: MAIL_UNKNOWN, sent: "maybe" }, true]);
 	});
 
 	test("a posted reply whose mail failed: --only mail --retry sends just the mail, once, and never posts the reply again", async () => {

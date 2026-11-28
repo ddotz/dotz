@@ -6,6 +6,8 @@ import { SEND_CLI_MS } from "../approval-send.ts";
 import { type CommentAdapter, type RawComment, repliedWith, type SourceKind } from "./contract.ts";
 import type { Reply, Store } from "./store.ts";
 
+export const MAIL_LEFT = "답글은 올라갔지만 함께 보낼 메일은 아직 보내지 않았어요";
+export const MAIL_UNKNOWN = "메일을 보내던 중에 멈춰서 나갔는지 알 수 없어요. 확인한 뒤 메일만 다시 보내 주세요";
 export const POST_UNKNOWN = "게이트웨이가 멈출 때 답글을 올리던 중이라 올라갔는지 알 수 없어요. 확인한 뒤 다시 보내기나 완료를 골라 주세요";
 
 /** A `sending` record older than this has no sender: the send CLI is killed at SEND_CLI_MS. */
@@ -17,7 +19,7 @@ export function createSendRecovery({ store, adapters, onState, now, inflight }: 
 	const stale = (r: Reply): boolean => r.state === "sending" && now() - r.at > STALE_SENDING_MS && !inflight.has(r.id);
 
 	const posted = ({ reason: _reason, code: _code, ...r }: Reply): void => {
-		const final: Reply = { ...r, state: "sent" };
+		const final: Reply = { ...r, state: "sent", ...(r.mailWith && !r.mail ? { mail: { state: "failed" as const, text: MAIL_LEFT, sent: "no" as const } } : {}) };
 		store.putReply(final);
 		store.setDraftStatus(r.draft, "sent");
 		onState(final);
@@ -35,6 +37,9 @@ export function createSendRecovery({ store, adapters, onState, now, inflight }: 
 	return {
 		/** On boot: the replies left sending have no sender in this process. */
 		leaveUnsure(sweep?: { live: (r: Reply) => boolean }): number {
+			const gone = (r: Reply): boolean => (sweep ? now() - r.at > STALE_SENDING_MS && !inflight.has(r.id) && !sweep.live(r) : true);
+			// No onState: the reply was announced when it was posted, and its follow-ups ran then.
+			for (const r of store.replies().filter(x => x.state === "sent" && x.mailWith && !x.mail && gone(x))) store.putReply({ ...r, mail: { state: "failed", text: MAIL_UNKNOWN, sent: "maybe" } });
 			const stuck = store.replies().filter(r => (sweep ? stale(r) && !sweep.live(r) : r.state === "sending"));
 			for (const r of stuck) {
 				const left: Reply = { ...r, state: "unsure", reason: POST_UNKNOWN, code: "interrupted" };

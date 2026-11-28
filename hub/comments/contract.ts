@@ -80,7 +80,7 @@ export function toComment(src: SourceConfig, r: RawComment, collector: string): 
 
 export type Approval = { by: "owner" } | { by: "rule" };
 /** `resend`: the owner's 다시 보내기 of a reply nobody can say went up, the only send that passes an unsure record. */
-export type ReplyRequest = { code: string; approval: Approval; text?: string; resend?: true };
+export type ReplyRequest = { code: string; approval: Approval; text?: string; resend?: true; mail?: string };
 export type GateDeps = { store: Store; adapters: Partial<Record<SourceKind, CommentAdapter>>; now: () => number; collector: string; inflight: Set<string>; claimFile: (draft: string) => string; onState?: (r: Reply) => void; log?: (line: string) => void };
 /** A refusal carries the reason code of hub/reply-reasons.ts when the gate gave it. */
 export type GateResult = { ok: true; reply: Reply; done: Promise<Posted> } | { ok: false; reason: string; code?: string };
@@ -172,7 +172,7 @@ export function dispatchReply(req: ReplyRequest, deps: GateDeps): GateResult {
 	if (!adapter) return refuse("이 댓글 종류를 보낼 수 없어요", "config");
 	if (comment.gone) return refuse(GONE_REASON, "original_gone");
 	if (answeredStored(store, comment, adapter)) return refuse(ANSWERED_REASON, "stale");
-	const record: Reply = { id: sendId, commentId: comment.id, source: src.key, thread: comment.thread, text, state: "sending", at: now(), draft: draft.code, via: req.approval.by, collector: deps.collector, ...(prior?.state === "failed" || prior?.state === "unsure" ? { attempts: (prior.attempts ?? 1) + 1 } : {}) };
+	const record: Reply = { id: sendId, commentId: comment.id, source: src.key, thread: comment.thread, text, state: "sending", at: now(), draft: draft.code, via: req.approval.by, collector: deps.collector, ...(req.mail ? { mailWith: req.mail } : {}), ...(prior?.state === "failed" || prior?.state === "unsure" ? { attempts: (prior.attempts ?? 1) + 1 } : {}) };
 	const release = claimSend(deps.claimFile(draft.code), true);
 	if (!release) return refuse("이미 보내는 중이에요", "already_sending");
 	const again = store.replies().find(r => r.id === sendId);
@@ -187,8 +187,8 @@ export function dispatchReply(req: ReplyRequest, deps: GateDeps): GateResult {
 			const stop = adapter.recheck ? await platformStop({ adapter, src, comment, store, now, ...(deps.log ? { log: deps.log } : {}), sendId, ...(prior?.state === "unsure" ? { proves: prior.text } : {}) }) : undefined;
 			if (stop && prior?.state === "unsure") {
 				if (!stop.proved) return { ...prior, reason: stop.reason, code: stop.code };
-				const { reason: _reason, code: _code, ...up } = prior;
-				const sent: Reply = { ...up, state: "sent" };
+				const { reason: _reason, code: _code, mailWith: _mail, ...up } = prior;
+				const sent: Reply = { ...up, state: "sent", ...(req.mail ? { mailWith: req.mail } : {}) };
 				store.putReply(sent);
 				store.setDraftStatus(draft.code, "sent");
 				deps.onState?.(sent);
