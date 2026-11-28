@@ -9,6 +9,7 @@ import { emit } from "./events.ts";
 import { postMail, type MailDeps } from "./mail.ts";
 import { setOwnAddresses } from "./mail-state.ts";
 import { listNotices, markNoticesRead, resetNoticesForTest, unreadCount } from "./notices.ts";
+import { redrawDraftCards } from "./notices-drafts.ts";
 import { fakeHub, json, waitFor, type View } from "./test-web.ts";
 
 // The send sheet of a mail reply draft (web/js/10-decision-card.js draftToNode): 답장 | 전체 답장, the 받는이·참조 chips, x to take one off and
@@ -67,6 +68,17 @@ afterAll(() => {
 	hub.stop();
 	// The draft flow also leaves the feature's personal switch (<data>/features/reply-drafts), which later tests read as a feature of the owner's.
 	for (const p of [paths.config(), paths.drafts(), join(dataDir(), "features", "reply-drafts")]) rmSync(p, { force: true, recursive: true });
+});
+
+test("a draft rewritten while its sheet is open is drawn again, so 보내기 never sends words the sheet does not show", async () => {
+	const v = await hub.view({ width: 390, height: 844 });
+	await v.navigate(base);
+	await openSheet(v);
+	const shown = () => v.evaluate(`document.querySelector(".fs-body .dc-dr-b").textContent`);
+	expect(await shown()).toBe(BODY);
+	expect(redrawDraftCards(draftId(), notice().text.split(BODY).join("다음 주에 다시 연락드리겠습니다."), "v2")).toBe(1);
+	await v.evaluate(`void loadNotices()`);
+	await waitFor(v, `document.querySelector(".fs-body .dc-dr-b").textContent === "다음 주에 다시 연락드리겠습니다."`);
 });
 
 test("전체 답장, a chip off and one added: each is one request and the card shows the same list", async () => {
