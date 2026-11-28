@@ -77,6 +77,7 @@ test("the card says who gets it, who is copied and the account it goes out from,
 	const line = (ref: string) => on(v).ev<string[]>(`[...document.querySelectorAll('#t [data-ref=${ref}] [data-k=rcpt] .rq-rc')].map(s => s.textContent)`);
 	expect(await line("RRCPT01")).toEqual(["받는이alice.long.address@example-company-name.com, bob@example.com", "참조boss@example.com, erin@example.com", "보내는 계정me.second.account@school.example"]);
 	expect(await line("RRCPT02")).toEqual(["받는이kim@example.com", "참조없음", "보내는 계정기본 계정"]);
+	expect(await on(v).ev(`[...document.querySelectorAll('#t [data-ref=RRCPT02] .rq-rc')].map(s => new Set([...s.children].map(c => [getComputedStyle(c).fontSize, Math.round(c.getBoundingClientRect().top), Math.round(c.getBoundingClientRect().height)].join())).size)`)).toEqual([1, 1, 1]);
 	expect(await on(v).ev(`document.documentElement.scrollWidth <= 360 && [...document.querySelectorAll("#t .rq-rcpt")].every(n => n.scrollWidth <= n.clientWidth)`)).toBe(true);
 });
 
