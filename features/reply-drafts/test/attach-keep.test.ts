@@ -9,7 +9,7 @@ import { addStagedFile, removeStagedFile, stagedFiles } from "../lib/staged.ts";
 import { paths } from "../lib/settings.ts";
 import { addDraft, getDraft, type DraftRec } from "../lib/store.ts";
 import type { Runner } from "../lib/tone.ts";
-import { fakeModel, j, setupEnv } from "./helpers.ts";
+import { enable, fakeModel, j, setupEnv } from "./helpers.ts";
 
 // A draft's files never go missing: they are carried through 고치기 (a new draft id), they are what the approval card lists, they are
 // removed only when the owner removes them, and both mailers (zele's --attach argv and a plugin's attachments) carry their exact bytes.
@@ -81,6 +81,15 @@ describe("the files of a draft stay on it", () => {
 		const step = await reviseDraft(first.id, "점검보고서 파일은 빼 주세요", { call: m.call });
 		expect(step.ok).toBe(true);
 		expect(stagedFiles(step.id!).map(f => f.name)).toEqual(["점수표.csv"]);
+	});
+
+	test("고치기 about the wording adds no file of the 첨부 폴더, though a word of the change is in a file's name", async () => {
+		enable(env, { attachFolders: { mail: lib } });
+		const first = rec();
+		addDraft(first);
+		addStagedFile(first.id, join(lib, "점검보고서.pdf"));
+		const step = await reviseDraft(first.id, "점수표 설명 문구를 더 공손하게", { call: fakeModel([j({ action: "draft", reason: "r", to: "kim@example.com", subject: "Re: 점검 결과", body: "점검보고서 보내드립니다.", questions: [] })]).call }, { learn: false });
+		expect(stagedFiles(step.id!).map(f => f.name)).toEqual(["점검보고서.pdf"]);
 	});
 
 	test("a file is gone only when the owner takes it off, and the card follows", () => {

@@ -182,6 +182,7 @@ async function revisionCandidates(old: DraftRec, change: string): Promise<Revisi
 	if (old.kind !== "mail" || !canAttach(old.source) || !fileChange().test(change)) return undefined;
 	const folder = await attachFolder(old);
 	const held = stagedFiles(old.id).map(f => f.name);
+const ADDS_FILE = /붙[여이]|동봉|(?:같이|함께)\s*(?:보내|넣)/;
 	const lib = !folder ? [] : rankLibrary(listLibrary(folder), { subject: change, text: change }).filter(r => r.score >= MIN_SCORE && !held.includes(stagedName(basename(r.file.path)))).map(r => r.file).slice(0, Math.max(0, CANDIDATE_MAX - held.length));
 	const names = [...held, ...lib.map(f => f.rel)];
 	return names.length ? { lib, names } : undefined;
@@ -394,7 +395,8 @@ async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps,
 	const folder = await attachFolder(rec);
 	if (!folder) return [];
 	const have = () => new Set(stagedFiles(rec.id).map(f => f.name));
-	const named = await matchLibrary(folder, { subject: change, text: change });
+	// shortcut: a file word or an attach verb says the change is about files; a file named by its title alone is added on the card's file sheet. Read the change with the model if owners keep naming files that way.
+	const named = fileChange().test(change) || ADDS_FILE.test(change) ? await matchLibrary(folder, { subject: change, text: change }) : [];
 	let found = named.filter(f => !have().has(stagedName(basename(f.path))));
 	const wants = asksForFile(rec.item.text) || claimsAttachment(ownClaimText(rec.subject, rec.body));
 	let missed = false;
