@@ -565,7 +565,7 @@ function rerenderPending(): number {
 		const fresh = items;
 		items = kept;
 		const was = (i: Notice) => JSON.stringify(i);
-		const asked = pending.filter(i => isOpenDecision(i) && i.decision!.reply_to === e.ts);
+		const asked = pending.filter(i => isOpenDecision(i) && i.decision!.reply_to === e.ts && !(i.decision!.draft && i.decision!.hash));   // a card rewritten since its post (an edited draft, its recipients, its files: `hash` is the version it shows) holds newer words than the outbox line
 		const drawn = fresh.filter(n => n.decision);
 		asked.forEach((i, idx) => {
 			const n = drawn.find(d => d.key === i.key) ?? (asked.length === drawn.length ? drawn[idx] : undefined);

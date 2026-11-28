@@ -4,7 +4,8 @@ import { paths } from "./config.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
 import { emit } from "./events.ts";
 import { msg } from "./i18n.ts";
-import { onDraftRepost, repostNote, resetNoticesForTest, setStoredDraft, type Notice } from "./notices.ts";
+import { onDraftRepost, redrawDraftCards, repostNote, resetNoticesForTest, setStoredDraft, type Notice } from "./notices.ts";
+import { refreshStoredDrafts } from "./notices-drafts.ts";
 import { flushNotices, reconcileStored } from "./notices-store.ts";
 import { storedDraftOf } from "./notices-wiring.ts";
 
@@ -89,4 +90,17 @@ test("a card read as its draft keeps it when the gateway redraws it on start aft
 	real = { ...DRAFT, body: "Hello there.\nSee you at noon." };
 	reconcileStored();
 	expect(view().map(v => [v.state, v.draft])).toEqual([["open", "m-a1"]]);
+});
+
+test("a card rewritten since its post (the owner edited the draft) keeps the rewritten words and recipient over a start, and the next one", () => {
+	const at = "2026-01-02T03:04:06.678Z";
+	post(card("m-a1"), at);
+	real = { to: "B <b@example.com>", body: "See you at noon." };
+	const edited = draftApprovalBlock({ ...real, subject: "Re: hello", ref: "m-a1", question: "이 답장 보낼까요?" });
+	expect(redrawDraftCards("m-a1", `[ask] ${edited}`, "hash-edited")).toBe(1);
+	const shown = () => cards().filter(n => n.decision!.draft).map(n => [n.text.includes("See you at noon."), n.decision!.draft!.to, n.decision!.hash]);
+	reconcileStored();
+	expect(shown()).toEqual([[true, "B <b@example.com>", "hash-edited"]]);
+	refreshStoredDrafts();
+	expect(shown()).toEqual([[true, "B <b@example.com>", "hash-edited"]]);
 });
