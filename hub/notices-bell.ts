@@ -7,7 +7,8 @@ import { NOTICE_CAP, hasChoice, isOpenDecision, shownBy, waitsOf } from "./notic
 import { channelLanes, laneOfNotice } from "./notices-lanes.ts";
 import { broadcast, readable, withClass } from "./notices-read.ts";
 import { viewers } from "./notices-viewing.ts";
-import { items, markNoticesRead, readConversationNotices, readSources, retire, save, unreadCount } from "./notices-store.ts";
+import { items, markNoticesRead, readConversationNotices, retire, save, unreadCount } from "./notices-store.ts";
+import { readNoticesByOwner, readSources } from "./notices-sources.ts";
 
 // The alert / message twin of a decision: an [ask] item made by the same asking event, or by a repeat of the same text (a session's mid-turn line and its
 // turn-end report both post it), so it ends with the decision.
@@ -31,7 +32,7 @@ export function setViewing(id: unknown, conv: unknown, nowMs = Date.now()): { ok
 export function readSeenMessage(conv: unknown, at: unknown): { ok: boolean; read?: number; unread?: number } {
 	if (typeof conv !== "string" || !CONV_RE.test(conv) || typeof at !== "string" || !at || at.length > 40) return { ok: false };
 	const ids = items.filter(i => shownBy(i, conv, at)).map(i => i.id);
-	if (ids.length) markNoticesRead({ ids });
+	if (ids.length) readNoticesByOwner({ ids });
 	return { ok: true, read: ids.length, unread: unreadCount() };
 }
 

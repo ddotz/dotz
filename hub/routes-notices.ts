@@ -3,7 +3,7 @@ import { log } from "./config.ts";
 import { draftActionOf } from "./draft-approval.ts";
 import { replies } from "./reply-wire.ts";
 import { viewConversation } from "./push.ts";
-import { type Notice, allNotices, cardAsked, clockText, dismissNotice, handledNotice, ignoreNotice, laterNotice, moreNotice, undismissNotice, markNoticesRead, readSeenMessage, reopenNotices, resolveNotices, unignoreNotice } from "./notices.ts";
+import { type Notice, allNotices, cardAsked, clockText, dismissNotice, handledNotice, ignoreNotice, laterNotice, moreNotice, undismissNotice, readNoticesByOwner, readSeenMessage, reopenNotices, resolveNotices, unignoreNotice } from "./notices.ts";
 import { unholdDecision } from "./notices-answers.ts";
 import { askAsker, convOfTarget } from "./outbound.ts";
 import { setAskExtra } from "./askbuttons.ts";
@@ -41,7 +41,7 @@ setAskExtra((target, question, act, shown) => {
 
 /** `agent`: the call came with the hub token (hub/entry-check.ts agentCall); it never settles, ignores or reopens a card only the owner may (hub/approval-wire.ts ownerOnlyCard). */
 export async function routeNotices(req: Request, url: URL, agent = false): Promise<Response | undefined> {
-	if (req.method === "POST" && url.pathname === "/api/notices/read") return json(markNoticesRead(await body(req)));
+	if (req.method === "POST" && url.pathname === "/api/notices/read") return json(readNoticesByOwner(await body(req)));
 	// The bot closes the questions whose matter is over (ids, match text, conv or all): they are answered, read and off 답변 필요.
 	if (req.method === "POST" && url.pathname === "/api/notices/resolve") return json(resolveNotices(await body(req), undefined, agent ? ownerOnlyCard : undefined));
 	// 되돌리기 after 보내지 않기 also puts the dropped draft back in its store through the one reply flow's restore (the peer act notice reopen lands here too).

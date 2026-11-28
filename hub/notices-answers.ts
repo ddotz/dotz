@@ -14,7 +14,8 @@ import { finishOnStop } from "./shutdown.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
 import { laneExists } from "./notices-lanes.ts";
 import { escalations } from "./escalate.ts";
-import { items, orchTurnFrom, putDecision, readSources, resolveAsks, save, settleDecision, unreadCount } from "./notices-store.ts";
+import { items, orchTurnFrom, putDecision, resolveAsks, save, settleDecision, unreadCount } from "./notices-store.ts";
+import { readSources } from "./notices-sources.ts";
 import { noTurnLine, typedOption } from "./card-answer.ts";
 
 // A question whose time is up stops waiting on the owner: it is closed as resolved (no answer), marked `expired` so the card reads 기한 지남, read, saved
@@ -33,7 +34,9 @@ export function settleExpiredQuestions(at = now()): number {
 /** The open card `id` answered by the gateway's own path (a batch answer, a send the gateway runs): its queue shows the next card. */
 export function settleOpenDecision(id: string, label: string): void {
 	const item = items.find(i => i.id === id);
-	if (item && isOpenDecision(item)) settleDecision(item, label);
+	if (!item || !isOpenDecision(item)) return;
+	settleDecision(item, label);
+	readSources([item]);
 }
 const OWN_WORDS_MAX = 1000;
 /** The asking session has ended, so an answer cannot reach it: the card stays open and offers the hand-off to the main conversation. */
@@ -86,6 +89,7 @@ async function deliverDecision(item: Notice, label: string, payload: Parameters<
 		await send(payload);
 		delete item.decision?.hold;
 		settleDecision(item, label);
+		readSources([item]);
 	} catch (err) {
 		if (err instanceof SessionEnded) return { status: 409, body: { code: err.code, error: err.message } };
 		const said = (err as Error).message;

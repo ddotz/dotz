@@ -71,7 +71,10 @@ test("a sample of every notice kind makes a bell item and a phone notification o
 });
 
 test("a writer that names its kind is classed by it, and a kind the registry does not know falls back to the guess", () => {
-	expect(classify({ ts: at(20), kind: "out", source: "gateway", target: "alert", text: `땃쥐: 보내지 못했어요 ${u}`, nk: "session-fail" })).toMatchObject({ kind: "alert" });
+	const named = { ts: at(20), kind: "out", source: "gateway", target: "alert", text: `땃쥐: 보내지 못했어요 ${u}`, nk: "session-fail" };
+	expect(classify(named)).toBeUndefined();
+	emit("outbox", named);
+	expect(noticePush(allNotices().find(n => n.at === named.ts)!)).toMatchObject({ kind: "alert", tag: expect.stringMatching(/^result:(?!undefined)/) });
 	expect(postClass("main", "[fail] 보내지 못했어요", { source: "gateway", nk: "alert" })).toBe("alert");
 	expect(postClass("main", "[fail] 보내지 못했어요", { source: "gateway", nk: "no-such-kind" })).toBeUndefined();
 	expect(noticePush({ id: "nk1", ts: at(21), updated: at(21), kind: "message", tone: "", title: "x", text: "본문", open: "main", at: at(21), read: false, nk: "alert" })).toMatchObject({ kind: "alert" });

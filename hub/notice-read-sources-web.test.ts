@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { conversationList } from "./conversations.ts";
 import { emit } from "./events.ts";
-import { listNotices, markNoticesRead, resetNoticesForTest, unreadCount } from "./notices.ts";
+import { listNotices, readNoticesByOwner, resetNoticesForTest, unreadCount } from "./notices.ts";
 import { fakeHub, idleState, json, on, type View } from "./test-web.ts";
 
 const hub = fakeHub({
@@ -36,7 +36,7 @@ test("a main answer read in the bell on another device clears the 채팅 badge, 
 	await on(view).run(`window.__app = "untouched"; navigator.setAppBadge = n => { window.__app = n; return Promise.resolve(); }; navigator.clearAppBadge = () => { window.__app = 0; return Promise.resolve(); }; paintBell()`);
 	await waitFor(`!document.querySelector("#nav-att").hidden`);
 	expect(await ev(BADGES)).toEqual({ chat: "1", bell: "1", title: true, app: 1 });
-	markNoticesRead({ ids: [listNotices(300).items.find(n => n.key === "msg:main")!.id] });
+	readNoticesByOwner({ ids: [listNotices(300).items.find(n => n.key === "msg:main")!.id] });
 	await waitFor(`document.querySelector("#nav-att").hidden && document.querySelector("#bell-n").hidden`);
 	expect(await ev(BADGES)).toEqual({ chat: "", bell: "", title: false, app: 0 });
 });

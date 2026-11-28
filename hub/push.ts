@@ -11,7 +11,7 @@ import { classOfNotice, NOTICE_CLASSES, type NoticeClass, noticeClass } from "./
 import { type KindItem, kindOf, NOTICE_KINDS, type NoticeKindName, pushTitle } from "./notice-kinds.ts";
 import { clean, isOpenDecision, laterOn } from "./notices-rules.ts";
 import { RUN_DECISION, taskRunOf } from "./notices-schedule.ts";
-import { storedNotices } from "./notices-store.ts";
+import { kindItemOf, noticeTags } from "./notice-kind-item.ts";
 import { pushClasses, route } from "./notify-route.ts";
 import { eventTarget, type HubEvent, onBroadcast, onEmit } from "./events.ts";
 import { dropForLine, orchestratorOnlyAsk } from "./forline.ts";
@@ -192,45 +192,13 @@ export function addrOf(a: PushAddr): Pick<PushMessage, "url" | "ts" | "nid" | "i
 
 // A bell notice that just became unread (hub/notices.ts onNoticeUnread) as a notification: results, monitoring news, alerts, unread answers.
 // Decisions push through decisionPush (onDecision), so an [ask] twin here stays quiet; [run] progress and the gateway's routine records never notify.
-function kindItemOf(n: Notice & { nk?: unknown }): { nk: NoticeKindName; cls: NoticeClass; item: KindItem } | undefined {
-	const { cls } = classOfNotice(n);
-	if (cls === "ask" || cls === "log") return undefined;
-	const conv = n.open || "main";
-	const nk = kindOf(n.nk) ?? guessedKind(n, cls, conv);
-	if (!nk) return undefined;
-	const name = nk === "schedule" ? `${n.title} · ${plain(n.text)}` : n.title;
-	return { nk, cls, item: { name, conv, text: n.text, id: n.id, at: n.at, ...(n.key ? { key: n.key } : {}), ...(n.watch ? { watch: n.watch } : {}), folded: !!n.repeats?.length } };
-}
 export function noticePush(n: Notice & { nk?: unknown }): PushMessage | undefined {
 	if (n.read || n.dismissed) return undefined;
 	const k = kindItemOf(n);
 	if (!k || (k.cls === "news" && n.watch && watchPushOff(n.watch))) return undefined;
-	const { conv: open, ...m } = made(k.nk, k.item, k.nk === "schedule" ? "" : plain(doctorPreview(n.text)) || plain(n.title));
+	const result = k.nk === "schedule", item = result ? { ...k.item, name: `${n.title} · ${plain(n.text)}` } : k.item;
+	const { conv: open, ...m } = made(k.nk, item, result ? "" : plain(doctorPreview(n.text)) || plain(n.title));
 	return { ...m, ...addrOf({ conv: open, at: n.at, nid: n.id }), ...(k.cls === "news" && n.app ? { app: n.app } : {}) };
-}
-const noticeTags = (ids: unknown[]): string[] =>
-	ids.flatMap(id => {
-		const n = storedNotices().find(i => i.id === String(id)), k = n && kindItemOf(n);
-		return k ? [NOTICE_KINDS[k.nk].tag(k.item)] : [];
-	});
-function guessedKind(n: Notice, cls: NoticeClass, conv: string): NoticeKindName | undefined {
-	switch (cls) {
-		case "result":
-			return n.kind === "worklog" ? "worklog-done" : "session-done";
-		case "alert":
-			return n.kind === "worklog" ? "worklog-fail" : n.kind === "result" ? "session-fail" : "alert";
-		case "news":
-			return n.key === "self-update" ? "self-update" : conv.startsWith("mail:") ? "mail" : "watch";
-		case "conv":
-			return "answer";
-		case "ask":
-		case "log":
-			return undefined;
-		default: {
-			const _exhaustive: never = cls;
-			return _exhaustive;
-		}
-	}
 }
 
 const DECISION_ACTIONS = 2;

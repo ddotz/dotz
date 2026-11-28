@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import { unreadOf } from "./conversations.ts";
 import { emit } from "./events.ts";
-import { allNotices, answerDecision, dismissNotice, ignoreNotice, markNoticesRead, type Notice, readSeenMessage, resetNoticesForTest, unreadCount } from "./notices.ts";
+import { allNotices, answerDecision, dismissNotice, ignoreNotice, readNoticesByOwner, type Notice, readSeenMessage, resetNoticesForTest, unreadCount } from "./notices.ts";
 import { settleExpiredQuestions } from "./notices-answers.ts";
 
 beforeEach(resetNoticesForTest);
@@ -20,7 +20,7 @@ const one = (conv: string, kind: Notice["kind"]) => allNotices().find(n => (n.sr
 test("a conversation's notice read in the bell reads that conversation up to its message", () => {
 	say("ch:9101", "프로젝트가 표를 만들었어요");
 	expect(unreadOf("ch:9101")).toBe(1);
-	markNoticesRead({ ids: [one("ch:9101", "message").id] });
+	readNoticesByOwner({ ids: [one("ch:9101", "message").id] });
 	expect(unreadOf("ch:9101")).toBe(0);
 });
 
@@ -28,7 +28,7 @@ test("read all in the bell reads every conversation its notices came from", () =
 	say("ch:9102", "첫 프로젝트 소식");
 	say("ch:9103", "둘째 프로젝트 소식");
 	say("alert", "디스크가 거의 찼어요");
-	markNoticesRead({ all: true });
+	readNoticesByOwner({ all: true });
 	expect([unreadOf("ch:9102"), unreadOf("ch:9103"), unreadOf("alert")]).toEqual([0, 0, 0]);
 });
 
@@ -62,7 +62,7 @@ test("a session result read in the bell reads the 작업내역 line it lives in 
 	const result = allNotices().find(n => n.key === "lane:src9107")!;
 	expect(result).toMatchObject({ kind: "result", msg: "worklog", read: false });
 	expect(unreadOf("worklog")).toBeGreaterThan(0);
-	markNoticesRead({ ids: [result.id] });
+	readNoticesByOwner({ ids: [result.id] });
 	expect(unreadOf("worklog")).toBe(0);
 });
 
