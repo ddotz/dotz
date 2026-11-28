@@ -610,6 +610,7 @@ function settleOmo(l: OmoLogin, done: () => boolean, maxMs: number): Promise<voi
 	return promise;
 }
 
+const OMO_PASTE_PROMPT_MS = 1500;
 const omoView = (l: OmoLogin): LoginView => ({ url: l.ask?.url || l.url, needs_code: Boolean(l.ask), ...(l.ask?.title ? { prompt: l.ask.title } : {}), ...(l.ask?.options ? { options: l.ask.options } : {}), ...(l.ask?.placeholder ? { placeholder: l.ask.placeholder } : {}) });
 
 async function startOmoLogin(provider: string): Promise<{ login_id: string } & LoginView> {
@@ -633,23 +634,25 @@ async function startOmoLogin(provider: string): Promise<{ login_id: string } & L
 		throw new ControlError(why ?? "로그인을 시작하지 못했어요. 잠시 후 다시 시도해 주세요", 502);
 	}
 	// The prompt for the pasted code follows the URL at once; wait a moment so the first answer already says a code is wanted.
-	if (!l.ask) await settleOmo(l, () => Boolean(l.ask), 1500);
+	if (!l.ask) await settleOmo(l, () => Boolean(l.ask), OMO_PASTE_PROMPT_MS);
 	return { login_id: l.id, ...omoView(l) };
 }
 
 async function completeOmoLogin(l: OmoLogin, rawCode: string): Promise<{ provider: string; status: "done" | "waiting" } & Partial<LoginView>> {
-	const ask = l.ask;
+	const ask = l.ask, urlBefore = l.url;
+	const newPage = () => l.url !== urlBefore;
 	if (ask) {
 		const code = rawCode.trim();
 		if (!code || code.length > 4096 || /[\r\n\0]/.test(code)) throw new ControlError("코드 형식이 올바르지 않아요", 400);
 		if (ask.options && !ask.options.includes(code)) throw new ControlError(`다음 중 하나를 골라 주세요: ${ask.options.join(", ")}`, 400);
 		l.ask = undefined;
 		l.rpc.send({ type: "extension_ui_response", id: ask.id, value: code });
-		await settleOmo(l, () => Boolean(l.ask), LOGIN_COMPLETE_MS);
+		await settleOmo(l, () => Boolean(l.ask) || newPage(), LOGIN_COMPLETE_MS);
+		if (!l.ask && newPage()) await settleOmo(l, () => Boolean(l.ask), OMO_PASTE_PROMPT_MS);
 	} else await settleOmo(l, () => false, LOGIN_COMPLETE_MS);
 	if (l.status === "done") return { provider: l.provider, status: "done", ...l.result };
 	if (l.exited) throw new ControlError(l.error ?? "로그인에 실패했어요", 400);
-	if (l.ask) return { provider: l.provider, status: "waiting", ...omoView(l) };
+	if (l.ask || newPage()) return { provider: l.provider, status: "waiting", ...omoView(l) };
 	throw new ControlError("아직 로그인이 끝나지 않았어요. 잠시 후 다시 확인해 주세요", 408);
 }
 

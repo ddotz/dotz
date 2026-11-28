@@ -151,6 +151,7 @@ async function startLogin(p, pending, { via, done } = {}) {
   const how = el("p", { class: "sup", hidden: true });   // where the code comes from, and what to do with it
   const picks = el("div", { class: "list", hidden: true });
   const ask = el("div", { class: "sup", hidden: true });
+  const wait = el("p", { class: "sup", role: "status", hidden: true, text: TX("settings.login.next_step") });
   // One filled button at a time: the page link leads until it was opened, then 완료 does.
   const open = el("a", { class: "btn", target: "_blank", rel: "noopener noreferrer" }, icon("open"), TX("settings.login.open_page"));
   const openBox = el("div", {}, open);
@@ -214,6 +215,7 @@ async function startLogin(p, pending, { via, done } = {}) {
     if (!v) { fail(TX("settings.login.need_code")); return; }
     msg.hidden = true;
     stop();
+    wait.hidden = false;
     try {
       const s = await api(`/api/providers/${enc(p.id)}/login/complete`, "POST", { login_id: r.login_id, code: v });
       // a sign-in with more than one step answers with the next question instead of finishing
@@ -221,10 +223,11 @@ async function startLogin(p, pending, { via, done } = {}) {
       await success(s);
     }
     catch (e) { fail(e.message); if (!finished) timer = setTimeout(poll, 2000); }
+    finally { wait.hidden = true; }
   });
   dlg = dialog({
     title: p.can_add_account || p.add_account ? TX("settings.login.title_add", { name }) : TX("settings.login.title", { name }),
-    body: [intro, how, openBox, field, ask, picks, msg], mid: true,
+    body: [intro, how, openBox, field, ask, picks, wait, msg], mid: true,
     onclose: () => { stop(); if (!finished) api(`/api/providers/${enc(p.id)}/login`, "DELETE").catch(() => {}); },
   });
   paintStep(r);

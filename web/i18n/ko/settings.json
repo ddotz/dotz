@@ -86,6 +86,7 @@
   "settings.login.done": "{name} 로그인했어요",
   "settings.login.failed": "로그인에 실패했어요",
   "settings.login.need_code": "코드나 주소를 붙여 넣어 주세요",
+  "settings.login.next_step": "다음 단계를 불러오는 중이에요…",
   "settings.login.title_add": "{name} 계정 추가",
   "settings.login.title": "{name} 로그인",
   "settings.reset.pair": "{a}와 {b}",

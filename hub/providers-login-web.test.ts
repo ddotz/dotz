@@ -19,6 +19,7 @@ let stepped = false, step = 0, sameAccount = false;
 // a login still open elsewhere (a closed tab, /login in the chat): a plain start answers 409 with it, `pending` picks resume or restart
 let openLogin = false;
 const METHODS = ["Browser login (default)", "Copy code login (headless)"];
+let methodStep = Promise.withResolvers<void>();
 const NAME_Q = "Name for this account (existing: default, work; press Enter to add account-3, or type an existing name to refresh it)";
 const MANUAL = "https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=stub";
 const providers = () => ({
@@ -84,7 +85,7 @@ const server = Bun.serve({
 			const b = (await req.json()) as { login_id: string; code: string };
 			calls.push(`complete ${b.login_id} ${b.code}`);
 			if (stepped && step === 0) { step++; return json({ ok: true, provider: "anthropic", status: "waiting", url: "", needs_code: true, prompt: "Select Anthropic login method:", options: METHODS }); }
-			if (stepped && step === 1) { step++; return json({ ok: true, provider: "anthropic", status: "waiting", url: MANUAL, needs_code: true, prompt: "Paste the code Anthropic shows after you sign in:" }); }
+			if (stepped && step === 1) { step++; await methodStep.promise; return json({ ok: true, provider: "anthropic", status: "waiting", url: MANUAL, needs_code: true, prompt: "Paste the code Anthropic shows after you sign in:" }); }
 			if (sameAccount) return json({ ok: true, provider: "anthropic", status: "done", outcome: "refreshed", account: "work" });
 			accounts = [...accounts, `login-${accounts.length + 1}`];
 			return json({ ok: true, provider: "anthropic", status: "done" });
@@ -200,8 +201,13 @@ for (const [label, w, h] of [["phone", 390, 844], ["desktop", 1280, 860]] as con
 			expect(await q(v, `return document.querySelector("dialog[open]").textContent.includes("Select Anthropic login method:")`)).toBe(true);
 			expect(await q(v, state)).toEqual([null, false]);
 			await shotThemes(v, `login-method-${w}`);
+			methodStep = Promise.withResolvers<void>();
+			const loading = `[...document.querySelectorAll("dialog[open] [role=status]")].some(s => s.offsetParent && s.textContent === "다음 단계를 불러오는 중이에요…")`;
 			await run(v, `[...document.querySelectorAll("dialog[open] .list .li")].find(x => x.textContent.includes("Copy code")).click()`);
+			await waitFor(v, loading);
+			methodStep.resolve();
 			await waitFor(v, `[...document.querySelectorAll("dialog[open] .sup")].some(s => s.textContent.includes("Paste the code"))`);
+			expect(await q(v, `return ${loading}`)).toBe(false);
 			expect(await q(v, state)).toEqual([MANUAL, true]);
 			expect(await q(v, seen)).toEqual({ label: "코드 또는 주소", value: "", rows: [], acts: ["취소", "완료"] });
 			// 완료 is off while the code field is empty and turns on when something is typed
