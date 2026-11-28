@@ -107,6 +107,8 @@
 .rq-pane { --ff-fill: var(--layer); display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; border-radius: var(--r-card); background: var(--card); }
 #v-monitoring.rq-on .tl-in { max-width: none; }
 .bm.q-fold .md > :not(:first-child), .bm.q-fold .ra-inl { display: none; }
+/* a send approval whose card is drawn in the message (10-reply-actions.js raInline): the card is the draft, so the message keeps only its headline */
+.bm:has(> .ra-inl) > .md > blockquote, .bm:has(> .ra-inl) > .md > p.meta { display: none; }
 .rq-qm .sp { flex: 1; }
 .rq-qm[hidden], .rq-fast[hidden], .rq-chips:empty { display: none; }
 .nsc-fb .n.err { color: var(--err); } .nsc-fb.on .n.err { color: inherit; }

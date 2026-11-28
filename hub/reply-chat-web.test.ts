@@ -40,6 +40,7 @@ test("a draft message draws the one card in the message, the dock holds no draft
 	await waitFor(`!!document.querySelector("#timeline .ra-inl .ra-card")`);
 	expect(await ev(`document.querySelector("#timeline .ra-inl .ra-card").dataset.ref`)).toBe(REF);
 	expect(await ev(`[document.querySelector("#dcard").hidden, document.querySelectorAll("#dcard .dc-row").length, DC.cur]`)).toEqual([true, 0, null]);
+	expect(await ev(`(m => [m.querySelector(".md > p").offsetHeight > 0, [...m.querySelectorAll(".md > blockquote")].map(q => q.offsetHeight)])(document.querySelector("#timeline .ra-inl").closest(".bm"))`)).toEqual([true, [0]]);
 	expect(await ev(`[...document.querySelectorAll("#timeline .ra-inl .rq-acts [data-k]")].map(b => b.dataset.k)`)).toEqual(["send", "fix", "drop"]);
 	await run(`document.querySelector("#timeline .ra-inl [data-k=send]").click()`);
 	await waitFor(`!RA.busy.has(${JSON.stringify(REF)})`);
