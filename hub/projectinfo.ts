@@ -29,6 +29,15 @@ export function loadProjectInfo(): Record<string, ProjectInfo> {
 }
 const save = (all: Record<string, ProjectInfo>) => writeAtomic(file(), `${JSON.stringify(all, null, 2)}\n`);
 
+const DAY = 24 * 3600_000;
+export type Stalled = { key: string; line: string; days: number };
+export function stalledBlocked(at: number, all = loadProjectInfo()): Stalled[] {
+	return Object.entries(all).flatMap(([key, info]) => {
+		const days = Math.floor((at - Date.parse(info.updated)) / DAY);
+		return days === 3 || (days >= 7 && days % 7 === 0) ? info.blocked.map(line => ({ key, line, days })) : [];
+	});
+}
+
 const EMPTY: Omit<ProjectInfo, "updated"> = { decided: [], next: [], blocked: [], results: [], files: [], prefs: [] };
 const added = (list: Item[], text: string, at: string, max: number): Item[] => (list.some(x => x.text === text) ? list : [...list, { text, at }].slice(-max));
 

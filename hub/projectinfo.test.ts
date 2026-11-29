@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
 import { fileRoute } from "./files.ts";
-import { loadProjectInfo, mergeProjectInfo, projectFiles, projectInfoContext, recordProjectInfo, removeProjectInfo } from "./projectinfo.ts";
+import { loadProjectInfo, mergeProjectInfo, projectFiles, projectInfoContext, recordProjectInfo, removeProjectInfo, stalledBlocked } from "./projectinfo.ts";
 import { stripHandoff } from "./tone.ts";
 import { channelContext } from "./workchannels.ts";
 
@@ -69,4 +69,13 @@ test("what every message carries stays small however much the project keeps", ()
 	const lines = Array.from({ length: 12 }, (_, n) => `pref: ${n}${long}`);
 	recordProjectInfo("ch:104", block(`summary: ${long}`, ...lines, "next: 다음", "blocked: 막힘"));
 	expect(projectInfoContext("ch:104").length).toBeLessThan(900);
+});
+
+test("a blocked line is said on day 3 and every 7th day, not in between, and a project with nothing blocked says nothing", () => {
+	const DAY = 24 * 3600_000, at = Date.parse("2026-11-29T08:00:00+09:00");
+	const info = (daysAgo: number, blocked: string[]) => ({ decided: [], next: [], blocked, results: [], files: [], prefs: [], updated: new Date(at - daysAgo * DAY - 3600_000).toISOString() });
+	const told = (daysAgo: number) => stalledBlocked(at, { "ch:1": info(daysAgo, ["LINE-A", "LINE-B"]), "ch:2": info(daysAgo, []) });
+	expect(told(3)).toEqual([{ key: "ch:1", line: "LINE-A", days: 3 }, { key: "ch:1", line: "LINE-B", days: 3 }]);
+	expect([0, 1, 2, 4, 5, 6, 8, 13, 15].flatMap(told)).toEqual([]);
+	expect([7, 14, 21].map(d => told(d).length)).toEqual([2, 2, 2]);
 });

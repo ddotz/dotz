@@ -45,15 +45,12 @@ const projectOf = (items: LedgerItem[]): string | undefined => {
 	return projects.size === 1 ? [...projects][0] : undefined;
 };
 
-/**
- * The ledger's part of the doctor's morning message: open items due today or earlier that the morning did not tell yet, and the approvals still waiting.
- * The commit marks the items; the caller runs it only after the message was delivered. Undefined when there is nothing to say.
- */
-export function morningExtra(store: Ledger, waiting: () => number, now: number): { text: string; commit: () => void } | undefined {
+/** The owner's part of the morning. Undefined when there is nothing to say. Call `commit` only after the message was delivered. */
+export function morningExtra(store: Ledger, waiting: () => number, now: number, stalled: () => string[] = () => []): { text: string; commit: () => void } | undefined {
 	const today = localDate(now), open = store.list().filter(x => x.state === "open" && x.due && !x.told?.morning);
-	const dueToday = open.filter(x => x.due === today), overdue = open.filter(x => x.due! < today), n = waiting();
-	if (!dueToday.length && !overdue.length && !n) return undefined;
-	return { text: msg().ledger.morning(lines(dueToday), lines(overdue), n), commit: () => store.mark([...dueToday, ...overdue].map(x => x.id), ["before", "morning"]) };
+	const dueToday = open.filter(x => x.due === today), overdue = open.filter(x => x.due! < today), n = waiting(), stuck = stalled();
+	if (!dueToday.length && !overdue.length && !n && !stuck.length) return undefined;
+	return { text: msg().ledger.morning(lines(dueToday), lines(overdue), n, stuck), commit: () => store.mark([...dueToday, ...overdue].map(x => x.id), ["before", "morning"]) };
 }
 
 /** One tick: tells what is due in one message and marks it once the send reports delivered. */

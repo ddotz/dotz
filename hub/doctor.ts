@@ -322,11 +322,17 @@ export async function runNight(d: Deps): Promise<void> {
 	d.log(`doctor: ${Object.keys(store.findings).length} finding(s) kept`);
 }
 
+async function tellOwnerPartFirst(d: Deps, part: { text: string; commit: () => void }): Promise<void> {
+	const told = await d.ledgerPart?.news(part.text);
+	if (told && !told.delivered) throw new Error(told.reason ?? "not delivered");
+	part.commit();
+}
+
 /**
  * The morning pass: runs the checks first when the last run is not fresh, then runs the file-only checks again (recheck) so what it posts still holds and
  * counts as of now, holds back a matter another gateway card covers (Deps.covered: not told and not marked told, so it comes once that card no longer
- * covers it), and posts the one item (or only a log line). The ledger's part (ledgerPart) is appended to the doctor's text in the same send, or goes alone
- * as news when the doctor has nothing. With the doctor off only the ledger's part is left.
+ * covers it), and posts the one item (or only a log line). The owner's part (ledgerPart) goes out first as news of its own, the doctor's item
+ * after it. With the doctor off only the owner's part is left.
  */
 export async function runMorning(d: Deps): Promise<void> {
 	if (off(d) && !d.ledgerPart) return;
@@ -340,14 +346,16 @@ export async function runMorning(d: Deps): Promise<void> {
 		save();
 		return store ? d.log("doctor: nothing notable, nothing posted") : undefined;
 	}
-	const text = [notice?.text, extra?.text].filter(Boolean).join("\n\n");
-	const sent = await (notice ? d.send(text, notice.decision, notice.open, notice.ids) : d.ledgerPart?.news(text));
+	if (extra) await tellOwnerPartFirst(d, extra);
+	if (!notice || !store) {
+		save();
+		return d.log("doctor: only the owner's part had something, told as news");
+	}
+	const sent = await d.send(notice.text, notice.decision, notice.open, notice.ids);
 	if (sent && !sent.delivered) throw new Error(sent.reason ?? "not delivered");
-	extra?.commit();
-	if (notice && store) for (const k of notice.keys) store.told[k] = { at: now, level: store.findings[k]!.level };
+	for (const k of notice.keys) store.told[k] = { at: now, level: store.findings[k]!.level };
 	save();
-	if (!notice) return d.log("doctor: only the ledger had something, told as news");
-	d.log(`doctor: told ${notice.keys.length} finding(s)${notice.decisions ? ` with ${notice.decisions} decision(s)` : ""}${extra ? " and the ledger" : ""}`);
+	d.log(`doctor: told ${notice.keys.length} finding(s)${notice.decisions ? ` with ${notice.decisions} decision(s)` : ""}${extra ? " after the owner's part" : ""}`);
 }
 
 // Local-time scheduling like the other nightly jobs: one timer per job, re-armed after each run. "off" arms nothing.
@@ -383,9 +391,9 @@ export const doctorPost = (out: (target: string, text: string, replyTo?: string,
 	};
 
 /** `covered`: whether another gateway card covers a finding's matter (cardCovers over the notice store). */
-export function startDoctor(send: Deps["send"], log: Deps["log"], briefHour: () => number | undefined, ledgerOut?: { send: Send; waiting: () => number }, covered?: Deps["covered"]): void {
+export function startDoctor(send: Deps["send"], log: Deps["log"], briefHour: () => number | undefined, ledgerOut?: { send: Send; waiting: () => number; stalled?: () => string[] }, covered?: Deps["covered"]): void {
 	const d: Deps = { now: Date.now, dataDir: DATA_DIR, home: HOME, at: () => String(conf.doctor_at ?? DEFAULTS.doctor_at), send, log, refresh: () => nightChild(log), ...(covered ? { covered } : {}) };
-	if (ledgerOut) d.ledgerPart = { morning: now => morningExtra(ledger, ledgerOut.waiting, now), news: ledgerOut.send };
+	if (ledgerOut) d.ledgerPart = { morning: now => morningExtra(ledger, ledgerOut.waiting, now, ledgerOut.stalled), news: ledgerOut.send };
 	loop("night", () => (off(d) ? undefined : nightTime(String(conf.token_audit_at ?? DEFAULTS.token_audit_at))), () => nightChild(log), log);
 	// With the doctor "off" the morning loop still runs for the ledger, at the "auto" time.
 	const morning = () => morningTime(off(d) && ledgerOut ? "auto" : d.at(), briefHour());

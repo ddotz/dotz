@@ -35,15 +35,29 @@ function rig(found: Finding[], waiting = 0, at = "auto", delivered = true) {
 }
 
 describe("the ledger in the doctor's morning", () => {
-	test("a doctor item and a due item go in ONE send, the text holds both", async () => {
+	test("a due item goes out first as news of its own, the doctor item after it with its lead on line 1", async () => {
 		store.add({ what: "WHAT-LEDGER", source, due: "2026-11-10" });
-		const r = rig([finding]);
+		const r = rig([finding]), order: string[] = [];
+		r.deps.send = text => (order.push("doctor"), r.state.doctor.push(text), { delivered: true });
+		r.deps.ledgerPart!.news = text => (order.push("news"), r.state.news.push(text), { delivered: true });
 		await runNight(r.deps);
 		await runMorning(r.deps);
-		expect(r.state.doctor).toHaveLength(1);
-		expect(r.state.news).toHaveLength(0);
+		expect(order).toEqual(["news", "doctor"]);
+		expect(r.state.news[0]).toContain("WHAT-LEDGER");
 		expect(r.state.doctor[0]).toContain("WHAT-DOCTOR");
-		expect(r.state.doctor[0]).toContain("WHAT-LEDGER");
+		expect(r.state.doctor[0]).not.toContain("WHAT-LEDGER");
+		expect(r.state.doctor[0]!.split("\n")[0]).toMatch(/^(닥터 점검:|Doctor check:)/);
+		await runMorning(r.deps);
+		expect(r.state.news).toHaveLength(1);
+	});
+
+	test("a blocked line that sat still is in the owner's part, alone or with a due item", async () => {
+		const alone = morningExtra(store, () => 0, NOW, () => ["- PROJECT: BLOCKED-LINE (3일째)"]);
+		expect(alone?.text).toContain("BLOCKED-LINE");
+		store.add({ what: "WHAT-TODAY", source, due: "2026-11-10" });
+		const both = morningExtra(store, () => 0, NOW, () => ["- PROJECT: BLOCKED-LINE (3일째)"])!.text;
+		expect(both.indexOf("WHAT-TODAY")).toBeLessThan(both.indexOf("BLOCKED-LINE"));
+		expect(morningExtra(createLedger({ file: join(dir, "none.json"), now: () => clock }), () => 0, NOW, () => [])).toBeUndefined();
 	});
 
 	test("a morning with only the ledger is one news send, told once", async () => {

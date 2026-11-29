@@ -63,6 +63,7 @@ import { channelTitle, laneTitle } from "./notices-lanes.ts";
 import { startDayNote } from "./day-note.ts";
 import { startReflection } from "./reflect.ts";
 import { recipeBlock } from "./recipes.ts";
+import { stalledBlocked } from "./projectinfo.ts";
 import { syncFeatureWatches } from "./features.ts";
 import { startSchedules, stopSchedules } from "./schedule.ts";
 import { fireSchedule, namingDeps, startRunWatch } from "./schedule-fire.ts";
@@ -73,7 +74,7 @@ import { CARD_AUDIT_ID, type CardAudit, legacyComments, runMigrations } from "./
 import { applyAndSave, defaultExec, onUpdateResolved, startSelfUpdate, updateBoot, diskCommit } from "./selfupdate.ts";
 import { createUpdateNow, setUpdateNow, updateNow } from "./update-now.ts";
 import { pendingBackups } from "./carryover.ts";
-import { clearChannel, endStanding, lapseStandings, nameWatches, setupChannel, wakeOnly, watchLabel, watchNoticeKind, watchWakeEvent } from "./workchannels.ts";
+import { clearChannel, endStanding, getSetup, lapseStandings, nameWatches, setupChannel, wakeOnly, watchLabel, watchNoticeKind, watchWakeEvent } from "./workchannels.ts";
 import { watchIssueLine, watchLine } from "./watchtext.ts";
 import { createWatchSummarizer } from "./watchsummary.ts";
 import { clearTrackedTimers, runShutdown, stopWorkBusy } from "./shutdown.ts";
@@ -597,7 +598,7 @@ for (const l of installDotzCommand({ dir: DATA_DIR, pkg: join(import.meta.dir, "
 startHarnessUpdate(...updateHooks(out, alert, restartGateway).harness);
 // The hidden doctor (hub/doctor.ts): one night run, at most one morning item: an alert when something is not fixed (a choice block when he must decide),
 // a work log entry when dotz fixed everything itself. The ledger's day-before notices (hub/ledger-tick.ts) start with it and go out as news.
-startDoctor(doctorPost(out), log, () => (zeleState() === "on" ? Number(cfg.zele?.brief_hour ?? DEFAULTS.zele_brief_hour) : undefined), { send: (text, project) => out(project ?? (discord.status.enabled ? "chat" : "web"), text, undefined, { source: "gateway", nk: "ledger", news: true }), waiting: () => draftCardCounts().open + approvals.held().length }, f => cardCovers(allNotices(), Date.now(), { watch: watchLabel, harness: harnessLabel })(f));
+startDoctor(doctorPost(out), log, () => (zeleState() === "on" ? Number(cfg.zele?.brief_hour ?? DEFAULTS.zele_brief_hour) : undefined), { send: (text, project) => out(project ?? (discord.status.enabled ? "chat" : "web"), text, undefined, { source: "gateway", nk: "ledger", news: true }), waiting: () => draftCardCounts().open + approvals.held().length, stalled: () => stalledBlocked(Date.now()).map(s => msg().ledger.stalled(getSetup(s.key.replace(/^ch:/, ""))?.name, s.line, s.days)) }, f => cardCovers(allNotices(), Date.now(), { watch: watchLabel, harness: harnessLabel })(f));
 // Settings → 업데이트: the daily check announces a new dotz version (push + a toast on open pages + one bell item); with self_update.auto_apply
 // on it applies it instead (worklog on success, alert with a choice block otherwise) and restarts through the idle restart gate.
 onUpdateResolved(updateResolved);
