@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "0d112d009c53";
+const WEB_BUILD = "8c178e920f13";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -2568,7 +2568,7 @@ function selectButton({ label, items, value, onPick, text, frame = t => t }) {
     const t = typeof text === "function" ? text(v) : text ?? (list().find(o => o.value === v) || {}).label ?? String(v ?? "");
     val.textContent = frame(t); b.setAttribute("aria-label", `${label}: ${t}`);
   };
-  b.addEventListener("click", () => showMenu(b, list(), { value, onPick: v => { paint(v); if (onPick) onPick(v); } }));
+  b.addEventListener("click", () => showMenu(b, list(), { value, onPick: v => { const was = value; paint(v); if (onPick) Promise.resolve(onPick(v)).then(ok => { if (ok === false) paint(was); }, () => paint(was)); } }));
   paint(value);
   return b;
 }
@@ -2982,7 +2982,7 @@ function openPalette() {
     else if (ev.key === "Tab") { const it = items[idx]; if (it && it.kind === "cmd") { ev.preventDefault(); inp.value = `${it.run} `; build(); } }
     else if (ev.key === "Enter") {
       ev.preventDefault();
-      if (items[idx]) exec(items[idx]);
+      if (items[idx] && !list.hidden) exec(items[idx]);
     }
   });
   d.addEventListener("click", ev => { if (ev.target === d) d.close(); });
@@ -4754,6 +4754,10 @@ function paintStrip() {
     gaugeNum(lab.sp, s); gaugeNum(upct.sp, s); sideBit(s);
   });
 }
+function appBadge(n) {
+  const set = n > 0 ? navigator.setAppBadge : navigator.clearAppBadge || navigator.setAppBadge;
+  if (set) Promise.resolve(set.call(navigator, n)).catch(() => {});
+}
 // 헤더의 종: the unread notice count, kept current by every notice change (30-notices.js ntPaint -> paintAttn).
 function paintBell() {
   const n0 = $("#bell-n");
@@ -4764,7 +4768,7 @@ function paintBell() {
   n0.hidden = !n;
   if (direct) n0.textContent = txt; else rollCount(n0, txt);
   if (n && direct && n0.dataset.seen) motionPop(n0);   // 0 -> n pops; the first draw, before the notices have loaded, only learns the number
-  try { if (NT.loaded) n0.dataset.seen = "1"; } catch {}
+  try { if (NT.loaded) { n0.dataset.seen = "1"; appBadge(n); } } catch {}
   const b = $("#bell");
   if (b) b.setAttribute("aria-label", n ? TX("home.attn.alerts_aria", { n }) : TX("common.alerts"));
 }
@@ -5385,7 +5389,7 @@ function draftNode(d, o) {
     draftBodyNode(d.body, "dc-dr-b", { tabindex: "0", role: "region", "aria-label": TX("decision.body_label") }), draftFilesNode(d, o), draftMailNode(d.mail, o));
 }
 // What the status line says after an answer: a 고치기 on a draft is the bot rewriting it.
-const dcStText = (dc, st) => (dc.draft && ((DC.picks[dc.key] || [])[0] || {}).label === DRAFT_EDIT ? TX("decision.pending.revise") : st === "sending" ? (((DC.picks[dc.key] || [])[0] || {}).label === "보내지 않기" ? TX("decision.pending.drop") : TX("decision.pending.send")) : TX("decision.st.sent_processing"));
+const dcStText = (dc, st) => (dc.draft && ((DC.picks[dc.key] || [])[0] || {}).label === DRAFT_EDIT ? TX("decision.pending.revise") : st === "sending" ? (["drop", "skip"].includes(draftAct(((DC.picks[dc.key] || [])[0] || {}).label)) ? TX("decision.pending.drop") : TX("decision.pending.send")) : TX("decision.st.sent_processing"));
 // 고치기 on a draft, or an option that needs detail (안 됨 …): the owner types the change / reason, then the answer goes out with it.
 // 고치기 on a draft asks "어떻게 고칠까요?" and the bot rewrites it. The owner's own text is saved as written only for a draft the queue holds, in the 고치기 panel of
 // its card (10-reply-actions.js rqFixNodes); a card with no reply-draft record (a session's own draft) is the bot's to change, so nothing here sends it the owner's text as a 고치기.
@@ -5554,7 +5558,7 @@ async function answerInline(nd, opt) {
     if (nd.decision.draft && !nd.pc) { DC.edit[`dk:${nd.id}`] = { bi: 0, opt }; ntDraftSheet(nd); return; }
     await noticeSheetOpen(nd.pc ? nd : nd.id); ntAnswer(nd, opt); return;
   }
-  const fk = rqNtKey(nd), act = opt.label === "보내기" ? "send" : opt.label === DRAFT_EDIT ? "fix" : "drop";
+  const fk = rqNtKey(nd), act = opt.label === "보내기" ? "send" : opt.label === DRAFT_EDIT ? "fix" : draftAct(opt.label) === "skip" ? "skip" : "drop";
   dcSending.add(nd.id); rqFail.delete(fk); rqPress.set(fk, act); syncInlineChoices(); let ok = true;
   try { dcAnswerToast(nd, opt, await ntPost(nd, opt.n, undefined, undefined, opt.label)); } catch (e) { ok = false; dcGoneFail(nd, e, opt); if (nd.decision.draft) rqFail.set(fk, rqFailOf(e, act)); else toast(e.message, true); }
   dcSending.delete(nd.id); rqPress.delete(fk); syncInlineChoices();
@@ -5566,7 +5570,8 @@ function dcAnswerToast(nd, opt, held) {
   if (!nd.decision.draft) return dcHeldToast(nd, held, false);
   if (opt.label === "보내기" && held && held.state === "undo") toast(TX("decision.toast.sending_soon"), false, null, held.left);
   else if (opt.label === "보내기") toast(TX("decision.sent"), false, to.startsWith("mail:") ? { label: TX("decision.mail.open"), onclick: () => go("monitoring", `c:${to}`) } : null);
-  else if (opt.label === "보내지 않기") toast(TX("decision.not_sent"), false, { label: TX("common.undo"), onclick: () => dcReopen(nd) });
+  else if (draftAct(opt.label) === "drop") toast(TX("decision.not_sent"), false, { label: TX("common.undo"), onclick: () => dcReopen(nd) });
+  else if (draftAct(opt.label) === "skip") toast(TX("decision.skipped"), false, { label: TX("common.undo"), onclick: () => dcReopen(nd) });
 }
 // Decision cards already docked: only one that really arrives rises in (not on the first paint, nor when another conversation opens).
 const DC_SEEN = new Set(); let dcShownT = "", dcLast = null;
@@ -5735,7 +5740,7 @@ function dcPointer(box, n) {
 // What a decision card shows; the card (docked or in the sheet) is redrawn only when this changes. A redraw replaces the reason field, and on
 // a phone the keyboard closes and reopens while the owner types (owner 2026-10-22), so a live update that changes none of it leaves the card alone.
 function dcSig(dc, picks, step) {
-  const dr = dc.draft ? [dc.draft.to, (dc.draft.cc || []).join(","), dc.draft.mode || ""] : 0;
+  const dr = dc.draft ? hashOf(JSON.stringify(dc.draft)) : 0;
   return JSON.stringify([dc.key, dc.question, dc.each ? dc.blocks.map(b => b.nd.id) : 0, picks.map(o => o && o.n), step, dcFolded(dc.t), DC.st[dc.key] || "", DC.edit[dc.key] ? DC.edit[dc.key].opt.n : 0, dr, dcGoneKey(), askSig(dc)]);
 }
 // What was decided stays in the conversation once the card is gone (owner 2026-11-03): the owner's answer message already carries the
@@ -6202,6 +6207,7 @@ async function raAct(item, action, args = {}) {
     const r = item.pc ? await api(pqProxy(item.pc, "/api/peer/act"), "POST", { action: "reply", args: body }, CARD_WAIT_MS) : await api("/api/reply/act", "POST", body, CARD_WAIT_MS);
     if (r && r.item && !item.pc) RA.items.set(ref, { ...RA.items.get(ref), ...r.item });
     else if (item.kind === "card" && (sends || action === "drop")) RA.answered.set(ref, item.draft.hash);
+    if (action === "skip") toast(TX("decision.skipped"), false, { label: TX("common.undo"), onclick: () => raAct(item, "restore", { reopen: true }) });
     return true;
   } catch (e) {
     const d = (e && e.data) || {};
@@ -6465,7 +6471,8 @@ function rqItemCard(item, opts = {}) {
       // A reply with its mail: 보내기 sends both, and the card also offers each part alone (hub/reply-actions.ts sendAction).
       only: (item.can.sends || []).filter(s => s !== "send").map(s => { const part = s === "send-main" ? "reply" : "mail"; return { k: s, text: part === "reply" ? TX("reply.only_reply") : TX("reply.only_mail"), fn: () => raAct(item, "send", { part }).then(ok => ok && opts.after && opts.after("send")) }; }),
       fix: raCanFix(item) ? () => raFixOpen(item) : null,
-      drop: item.can.drop ? () => raAct(item, "drop").then(ok => ok && opts.after && opts.after("drop")) : null },
+      drop: item.can.drop ? () => raAct(item, "drop").then(ok => ok && opts.after && opts.after("drop")) : null,
+      skip: item.can.skip ? () => raAct(item, "skip").then(ok => ok && opts.after && opts.after("drop")) : null },
   });
   raReg(ref, { node, opts });
   return node;
@@ -6508,7 +6515,7 @@ const RQ_OPEN = new Set();   // card keys whose long body was unfolded (펼치�
 // A press waits for its answer in the card itself: rqPress = the action in flight (its button says so, the others stay off in place), rqFail = the line a failed
 // action leaves right above the buttons (never a toast over the card's rows). Both are keyed by the notice (rqNtKey); a queue item keeps its own (RA.busy, RA.fail).
 const rqPress = new Map(), rqFail = new Map();
-const RQ_PRESS = { send: TX("decision.pending.send"), fix: TX("decision.pending.revise"), drop: TX("decision.pending.drop") };
+const RQ_PRESS = { send: TX("decision.pending.send"), fix: TX("decision.pending.revise"), drop: TX("decision.pending.drop"), skip: TX("decision.pending.drop") };
 const rqNtKey = n => `nt:${n.id}`;
 const rqFailOf = (e, act) => ((e && e.data) || {}).code === "changed" ? { text: TX("reply.changed"), code: "changed" } : ({ text: act === "send" ? (e instanceof TypeError ? TX("decision.fail.send_offline") : TX("decision.fail.send")) : e instanceof TypeError ? TX("decision.fail.act_offline") : TX("decision.fail.act"), why: e instanceof TypeError ? "" : String((e && e.message) || "") });   // changed: the hub refused a 보내기 of a version the card no longer shows
 // The app key of an instance id ("mail-2" -> "mail", a peer's "kakao~h1" -> "kakao").
@@ -6552,7 +6559,7 @@ function rqBodyNode(key, b) {
 // handler leaves its button disabled; `busy` disables them all. a.quiet: 보내기 is tonal (one filled control per screen: only the lead card's is filled).
 function rqActsNode(a) {
   const b = (cls, k, text, fn) => el("button", { class: cls, type: "button", "data-k": k, disabled: !!a.busy || !fn, text: a.busy && a.press === k ? RQ_PRESS[k] : text, onclick: fn });
-  return el("div", { class: "dr-act dr-row rq-acts" }, b(`btn${a.quiet ? " tonal" : ""} sm dr-send`, "send", TX("common.send"), a.send), ...(a.only || []).map(o => b("btn text sm", o.k, o.text, a.send && o.fn)), b("btn tonal sm", "fix", TX("decision.fix"), a.fix), b("btn text sm dr-drop", "drop", TX("decision.drop"), a.drop));
+  return el("div", { class: "dr-act dr-row rq-acts" }, b(`btn${a.quiet ? " tonal" : ""} sm dr-send`, "send", TX("common.send"), a.send), ...(a.only || []).map(o => b("btn text sm", o.k, o.text, a.send && o.fn)), b("btn tonal sm", "fix", TX("decision.fix"), a.fix), b("btn text sm dr-drop", "drop", TX("decision.drop"), a.drop), a.skip ? b("btn text sm", "skip", TX("decision.skip"), a.skip) : null);
 }
 // An AI-revised draft shows what changed against the draft it replaced (the item's draft.replaces.text): the words that came in are marked (<ins>), the ones that went
 // stand struck (<del>) where they were. rqDiffOps is the word-level diff as ops in the new text's order, ["=" | "+" | "-", word, the white space after it]; null when
@@ -12231,6 +12238,7 @@ async function startLogin(p, pending, { via, done } = {}) {
   const how = el("p", { class: "sup", hidden: true });   // where the code comes from, and what to do with it
   const picks = el("div", { class: "list", hidden: true });
   const ask = el("div", { class: "sup", hidden: true });
+  const wait = el("p", { class: "sup", role: "status", hidden: true, text: TX("settings.login.next_step") });
   // One filled button at a time: the page link leads until it was opened, then 완료 does.
   const open = el("a", { class: "btn", target: "_blank", rel: "noopener noreferrer" }, icon("open"), TX("settings.login.open_page"));
   const openBox = el("div", {}, open);
@@ -12294,6 +12302,7 @@ async function startLogin(p, pending, { via, done } = {}) {
     if (!v) { fail(TX("settings.login.need_code")); return; }
     msg.hidden = true;
     stop();
+    wait.hidden = false;
     try {
       const s = await api(`/api/providers/${enc(p.id)}/login/complete`, "POST", { login_id: r.login_id, code: v });
       // a sign-in with more than one step answers with the next question instead of finishing
@@ -12301,10 +12310,11 @@ async function startLogin(p, pending, { via, done } = {}) {
       await success(s);
     }
     catch (e) { fail(e.message); if (!finished) timer = setTimeout(poll, 2000); }
+    finally { wait.hidden = true; }
   });
   dlg = dialog({
     title: p.can_add_account || p.add_account ? TX("settings.login.title_add", { name }) : TX("settings.login.title", { name }),
-    body: [intro, how, openBox, field, ask, picks, msg], mid: true,
+    body: [intro, how, openBox, field, ask, picks, wait, msg], mid: true,
     onclose: () => { stop(); if (!finished) api(`/api/providers/${enc(p.id)}/login`, "DELETE").catch(() => {}); },
   });
   paintStep(r);
@@ -13142,10 +13152,11 @@ async function pushEnable(btn) {
 async function pushDisable(btn) {
   await busy(btn, async () => {
     const sub = PWA.sub;
+    if (sub) await api("/api/push/unsubscribe", "POST", { endpoint: sub.endpoint });
     PWA.sub = null;
     localStorage.removeItem(PUSH_ON);
     localStorage.setItem(PUSH_OFF, "1");
-    if (sub) { await api("/api/push/unsubscribe", "POST", { endpoint: sub.endpoint }); await sub.unsubscribe().catch(() => {}); }
+    if (sub) await sub.unsubscribe().catch(() => {});
     toast(TX("settings.app.alerts_off"));
   });
   await pushLoad();
@@ -13605,7 +13616,7 @@ const accRulesRow = (pid, lines, resting) => el("div", { class: "li", "data-acc-
 const accLabel = id => { const a = ACC && ACC.accounts.find(x => x.name === id || x.alias === id); return a ? accName(a.label || a.alias || a.name) : id; };
 // `err` (a dialog's usErr note): a failure stays in that dialog; without it a failure is a toast
 const accMut = (btn, call, msg, close, err) => {
-  const run = async () => { ACC = await call(); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); };
+  const run = async () => { ACC = await call(); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); return true; };
   return err ? usRun(btn, err, run) : busy(btn, run);
 };
 async function accCopy(text) { try { await navigator.clipboard.writeText(text); toast(TX("connect.copied")); } catch { toast(TX("chat.att.copy_failed"), true); } }
@@ -13702,7 +13713,7 @@ function accountSection(p, g, conn) {
   const onLimitSub = onLimit === "switch" ? TX("connect.limit.switch_sub") : onLimit === "wait" ? TX("connect.limit.wait_sub") : TX("connect.limit.unset_sub");
   // three answers, so a menu (a pill toggles two): ask once (unset: the alert asks), wait, or switch to 자동 전환
   const setOnLimit = (btn, value) => accMut(btn, () => api("/api/accounts/on-limit", "PUT", { on_limit: value || null }), value === "wait" ? TX("connect.limit.wait_done") : value === "switch" ? TX("connect.limit.switch_done") : TX("connect.limit.unset_done"));
-  const limitSel = selectButton({ label: TX("connect.limit.ask"), items: [["", TX("connect.limit.ask_once")], ["wait", TX("connect.limit.wait")], ["switch", TX("connect.acc.auto")]].map(([value, label]) => ({ value, label })), value: onLimit, onPick: v => setOnLimit(limitSel, v) });
+  const limitSel = selectButton({ label: TX("connect.limit.ask"), items: [["", TX("connect.limit.ask_once")], ["wait", TX("connect.limit.wait")], ["switch", TX("connect.acc.auto")]].map(([value, label]) => ({ value, label })), value: onLimit, onPick: async v => (await setOnLimit(limitSel, v)) === true });
   if (!off) rows.splice(1, 0, el("div", { class: "li" }, tx(TX("connect.limit.ask"), onLimitSub), liEnd(limitSel)));
   if (!off) rows.push(accRulesRow("anthropic", lines, pinned));
   const run = sc && [sc.timeout_ms ? TX("connect.script.timeout", { n: Math.round(sc.timeout_ms / 1000) }) : "", sc.every_minutes ? TX("connect.script.every", { n: sc.every_minutes }) : ""].filter(Boolean).join(" · ");
@@ -15809,10 +15820,12 @@ async function loadApps() {
     APPS.items = Array.isArray(r.items) ? r.items : [];
     APPS.errors = Array.isArray(r.errors) ? r.errors : [];
     APPS.loaded = true;
-  } catch { return; }
+  } catch { return false; }
   appsLoadIcons();
   monDirty();
+  return true;
 }
+const appsRecheck = btn => busy(btn, async () => { if (!(await loadApps())) throw new Error(TX("common.load_failed")); });
 // An app's icon: a name the icon set does not know (an app that sent none) takes the app list's file icon, never an empty box.
 const appsAv = ic => el("span", { class: "cv-av app-av", "aria-hidden": "true" }, icon(ICONS[ic] ? ic : "file"));
 const appsBadge = a => { const s = a.off ? APP_STATUS.off : APP_STATUS[a.status] || APP_STATUS.unknown; return [s[0], s[1]]; };
@@ -15873,7 +15886,7 @@ function appsBody(a) {
     return el("div", { class: "apps-card" },
       el("p", { class: "apps-note", text: a.reason ? TX("apps.body.no_response_why", { label: a.label, reason: a.reason }) : TX("apps.body.no_response", { label: a.label }) }),
       a.start ? el("p", { class: "apps-note", text: TX("apps.body.check_running") }) : null,
-      el("button", { class: "btn tonal sm", type: "button", text: TX("apps.recheck"), onclick: () => loadApps() }));
+      el("button", { class: "btn tonal sm", type: "button", text: TX("apps.recheck"), onclick: ev => appsRecheck(ev.currentTarget) }));
   }
   const frame = el("iframe", { class: "apps-frame", src: a.web.href, title: a.label, referrerpolicy: "same-origin", onload: () => appsFrameCheck(frame, a) });
   return frame;
@@ -15883,7 +15896,7 @@ function appsFailBody(e) {
     el("p", { class: "apps-note", text: TX("apps.err.title") }),
     el("p", { class: "apps-note", text: e.reason }),
     el("p", { class: "sup", text: e.dir }),
-    el("button", { class: "btn tonal sm", type: "button", text: TX("apps.recheck"), onclick: () => loadApps().then(() => { if (APPS.items.some(a => a.id === e.id)) go("monitoring", `x:${e.id}`); }) }));
+    el("button", { class: "btn tonal sm", type: "button", text: TX("apps.recheck"), onclick: ev => appsRecheck(ev.currentTarget).then(() => { if (APPS.items.some(a => a.id === e.id)) go("monitoring", `x:${e.id}`); }) }));
 }
 // The gateway answers a plain-text page ("not found", or why the app did not answer) when the app is not there; an app's own page is never plain text.
 // Say that in the app's words, with a way to open it again.
@@ -18665,9 +18678,11 @@ async function dmLoadList() {
 async function dmRefresh() {
   if (DM.busy) return;
   DM.busy = true; if (CM.vis && CM.tab === "dm") dmPaintRooms();
+  let failed = "";
   try { await api("/api/ig-dm/refresh", "POST", {}); DM.error = ""; }
-  catch (e) { DM.error = appFail(e, TX("mon.dm.fail")); }
+  catch (e) { failed = appFail(e, TX("mon.dm.fail")); }
   await dmLoadList();
+  if (failed) DM.error = failed;
   DM.busy = false;
   if (CM.vis && CM.tab === "dm") { dmPaintRooms(); if (DM.open) dmReload(DM.seq); }
 }
@@ -18836,7 +18851,8 @@ async function cmUpdate(s, patch) {
   } catch (e) { toast(e.message, true); cmLoadSources(); }
 }
 async function cmPosts(s) {
-  if (CM.posts.has(s.key)) return;
+  const had = CM.posts.get(s.key);
+  if (had && !had.error) return;
   CM.posts.set(s.key, { loading: true, list: [] });
   cmPickPaint();
   try {
@@ -19813,8 +19829,9 @@ const monTag = tone => { const t = MON_TONE[tone]; return t ? el("span", { class
 // (10-reply-actions.js rqItemCard); any other is answered through its notice (answerInline / ntPost), so the chat card and this one stay in step.
 // What each option of a send approval asks of the reply queue, by its label (hub/draft-approval.ts draftActionOf, hub/approval-wire.ts replyInputOf): [action, its arguments].
 // 직접 입력 is not here: its words go to the bot. The numbers move with the card (이대로 보내기 and 답글만 보내기 share the fourth place), so nothing reads them.
-const DRAFT_ACTS = { 보내기: ["send"], [DRAFT_EDIT]: ["revise"], "보내지 않기": ["drop"], "답글만 보내기": ["send", { part: "reply" }], "메일만 보내기": ["send", { part: "mail" }], "이대로 보내기": ["send", { asIs: true }] };
-const DR_STATE = { open: [TX("mon.dr.st.open"), "warn"], send: [TX("mon.dr.st.send"), "ok"], revise: [TX("mon.dr.st.revise"), "pri"], revising: [TX("mon.dr.st.revising"), "pri"], drop: [TX("mon.dr.st.drop"), ""], own: [TX("mon.dr.st.own"), "pri"], expired: [TX("mon.dr.st.expired"), ""], ignored: [TX("mon.dr.st.ignored"), ""] };
+const DRAFT_ACTS = { 보내기: ["send"], [DRAFT_EDIT]: ["revise"], "보내지 않기": ["drop"], "답글만 보내기": ["send", { part: "reply" }], "메일만 보내기": ["send", { part: "mail" }], "이대로 보내기": ["send", { asIs: true }], "답장 안 함": ["skip"] };
+const draftAct = label => (DRAFT_ACTS[label] || [])[0];
+const DR_STATE = { open: [TX("mon.dr.st.open"), "warn"], send: [TX("mon.dr.st.send"), "ok"], revise: [TX("mon.dr.st.revise"), "pri"], revising: [TX("mon.dr.st.revising"), "pri"], drop: [TX("mon.dr.st.drop"), ""], skip: [TX("mon.dr.st.skip"), ""], own: [TX("mon.dr.st.own"), "pri"], expired: [TX("mon.dr.st.expired"), ""], ignored: [TX("mon.dr.st.ignored"), ""] };
 function drState(d) {
   if (d.state === "open" || d.state === "ignored") return d.state;
   if (d.draft && ntRevising({ kind: "decision", decision: d })) return "revising";   // 고치기 answered, the new draft has not landed
@@ -19835,7 +19852,7 @@ const monInstLabel = t => { const pe = PQ.of.get(t); if (pe) return pe.label || 
 // o.bare: only the mail it sends (a handled draft unfolded inside its mail's conversation, 30-mail-sent.js).
 function draftCardNode(n, o = {}) {
   const d = n.decision, dr = d.draft, st = drState(d), open = st === "open", [stText, stTone] = DR_STATE[st], busy = dcSending.has(n.id);
-  const opt = k => d.options.find(o => o.label === k) || null, oSend = opt("보내기"), oDrop = opt("보내지 않기");
+  const opt = k => d.options.find(o => o.label === k) || null, oSend = d.options.find(o => draftAct(o.label) === "send" && DRAFT_ACTS[o.label].length === 1) || null, oDrop = d.options.find(o => draftAct(o.label) === "drop") || null;
   const when = ntTime(d.answered_at || n.updated || n.ts), mail = d.to.startsWith("mail:"), seen = mailLinesOpen(d.to);
   const q = ntPlain(n.title).replace(/\s*\([^()]*\)\s*$/, "");
   const gone = open && dcGone(d.to);
@@ -26831,7 +26848,7 @@ function rvMonitors(s) {
     // The drawn conversation stays as it is: loadTarget redraws it only when the read brought something new.
     // The first reset reads the open conversation again too when its history already came: what was sent between that answer and this stream is in neither.
     const reread = opened || ts(target).hLoaded;
-    if (opened) { refreshState(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
+    if (opened) { refreshState(); loadNotices(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
     if (reread) { loadTarget(target, hasCached(ts(target))); convLoad(); }
     opened = true;
   });

@@ -2667,7 +2667,8 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 .rq-hd .rc-time { flex: none; }
 .rq-lb { margin-top: var(--sp-2); color: var(--fg-3); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
 .rq-rcpt { display: flex; flex-wrap: wrap; gap: var(--sp-05) var(--sp-3); min-width: 0; margin-top: var(--sp-2); }
-.rq-rc { display: inline-flex; gap: var(--sp-1); min-width: 0; max-width: 100%; }
+.rq-rc { display: inline-flex; align-items: baseline; gap: var(--sp-1); min-width: 0; max-width: 100%; }
+.rq-rc .dr-k { font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .rq-rv { min-width: 0; color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); overflow-wrap: anywhere; }
 .rq-sub { margin-top: var(--sp-15); }
 /* 원문: 회색·왼쪽 괘선·두 줄, 길면 원문 보기 (원칙 5: 남의 글은 조용한 인용, 초안과 눈에 띄게 나뉨) */
@@ -2709,6 +2710,7 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 
 /* 메일 초안 (10-reply-card.js rqMailParts): the 답장 확인 sheet, the 답장 대기 sheet and the mail's own card draw the same parts. 받는이 is one text button under the body (aria-expanded) that opens its rows in place. */
 .rq.cm .rq-recvfold { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; margin-top: var(--sp-1); }
+@media (pointer: coarse), (max-width: 639px) { .rq.cm .rq-og-wrap + .rq-recvfold { margin-top: var(--sp-4); } }
 .rq-recvfold[hidden], .rq-recvbox[hidden] { display: none; }
 .rq-recvfold .rq-recv { height: 28px; min-height: 0; padding: 0; gap: var(--sp-1); color: var(--fg-3); font-size: var(--fs-meta); font-weight: 400; max-width: 100%; }
 .rq-recvfold .rq-recv .rq-rs { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2716,7 +2718,7 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 .rq-recvfold .rq-recv[aria-expanded="true"] .ic { transform: rotate(180deg); }
 .rq-recvbox { align-self: stretch; min-width: 0; margin-top: var(--sp-3); }   /* clear of the fold button's tap area */
 .rq.cm.rq-ml .rq-brief { margin-top: var(--sp-2); display: grid; gap: var(--sp-1); }
-.bm.dr.rq-ml { gap: 0; }   /* the parts carry their own margins, as in the sheet */
+.bm.dr.rq-ml, #mon-tl > .bm.rc.dr.rq-ml { gap: 0; }
 .rq.cm.rq-ml .rq-og { padding-left: 0; }
 .rq.cm.rq-ml .dr-files { margin-top: var(--sp-2); }
 
@@ -2764,6 +2766,7 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 .rq-pane { --ff-fill: var(--layer); display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; border-radius: var(--r-card); background: var(--card); }
 #v-monitoring.rq-on .tl-in { max-width: none; }
 .bm.q-fold .md > :not(:first-child), .bm.q-fold .ra-inl { display: none; }
+.bm:has(> .ra-inl) > .md > blockquote, .bm:has(> .ra-inl) > .md > p.meta { display: none; }
 .rq-qm .sp { flex: 1; }
 .rq-qm[hidden], .rq-fast[hidden], .rq-chips:empty { display: none; }
 .nsc-fb .n.err { color: var(--err); } .nsc-fb.on .n.err { color: inherit; }
@@ -3252,7 +3255,7 @@ ul.mr-sum.mr-pts { display: block; margin: 0; padding: 0; list-style: none; }
 .dr-recv[hidden] { display: none; }
 .dr-seg { align-self: flex-start; flex-wrap: nowrap; }
 .dr-seg button { flex: none; padding: 0 var(--sp-3); }
-.dr-rcrow { align-items: flex-start; }
+.dr-rcrow { align-items: baseline; }
 .dr-rc-list { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); min-width: 0; }
 .dr-rc { display: inline-flex; align-items: center; gap: var(--sp-05); max-width: 100%; padding-right: var(--sp-05); }
 .dr-rc-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; }
