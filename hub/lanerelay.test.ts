@@ -214,3 +214,17 @@ test("a report arriving in a busy conversation turn is steered into that session
 	expect(r.report("a", "[done] x", "/a", false, "ch:1")).toBe("steered");
 	expect(steered.map(([k]) => k)).toEqual(["ch:1"]);
 });
+
+test("the results a session's turn heard are handed over once, to the session that heard them, and a turn that ends without a word forgets them", () => {
+	const { r } = relay();
+	r.report("web", "[done] merged abc123", "/f");
+	r.report("api", "[fail] build broke", "/f");
+	r.report("ask-lane", "[ask] which one?\n결정: 무엇을 쓸까요?\n**1) A**\n**2) B**", "/f");
+	r.report("conv-lane", "[done] table ready", "/f", false, "ch:7");
+	expect(r.takeHeardResults(MAIN).sort()).toEqual(["api", "web"]);
+	expect(r.takeHeardResults(MAIN)).toEqual([]);
+	expect(r.takeHeardResults("ch:7")).toEqual(["conv-lane"]);
+	r.report("web", "[done] second result", "/f");
+	r.flush(MAIN);
+	expect(r.takeHeardResults(MAIN)).toEqual([]);
+});

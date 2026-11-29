@@ -96,8 +96,17 @@ export function createLaneRelay(deps: { busy: (key: string) => boolean; deliver:
 	const body = (items: Relay[]) => `${deps.lead(items.length)}\n${items.map(relayItem).join("\n\n")}`;
 	// The lanes whose question for the owner this session's turn heard (lane -> session key); the turn ends at the idle hook (flush).
 	const asked = new Map<string, string>();
+	const results = new Map<string, string>();
 	const heard = (items: Relay[]) => {
-		for (const r of items) if (r.tone === "ask" && !orchestratorOnlyAsk(parseTone(r.text).text)) asked.set(r.lane, r.from ?? MAIN);
+		for (const r of items) {
+			if (r.tone === "ask" && !orchestratorOnlyAsk(parseTone(r.text).text)) asked.set(r.lane, r.from ?? MAIN);
+			else if (r.tone === "done" || r.tone === "fail") results.set(r.lane, r.from ?? MAIN);
+		}
+	};
+	const takeHeardResults = (key: string): string[] => {
+		const lanes = [...results].filter(([, k]) => k === key).map(([lane]) => lane);
+		for (const lane of lanes) results.delete(lane);
+		return lanes;
 	};
 	const send = (key: string, items: Relay[]) => {
 		heard(items);
@@ -134,6 +143,7 @@ export function createLaneRelay(deps: { busy: (key: string) => boolean; deliver:
 	/** The session `key` went idle: what it held goes in as one prompt. */
 	function flush(key = MAIN): number {
 		for (const [lane, k] of asked) if (k === key) asked.delete(lane);
+		takeHeardResults(key);
 		if (deps.busy(key)) return 0;
 		const items = held.filter(h => (h.from ?? MAIN) === key);
 		if (!items.length) return 0;
@@ -145,5 +155,5 @@ export function createLaneRelay(deps: { busy: (key: string) => boolean; deliver:
 	/** Main wrote to the lane: its next report, even in the same words as the last relayed one, is news again. */
 	const forget = (lane: string): void => void last.delete(lane);
 
-	return { report, flush, forget, held: () => held.slice(), asked: () => [...asked.keys()] };
+	return { report, flush, forget, held: () => held.slice(), asked: () => [...asked.keys()], takeHeardResults };
 }

@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { log, now, paths } from "./config.ts";
 import * as discord from "./discord.ts";
 import { msg } from "./i18n.ts";
-import { emit, emitDelivery } from "./events.ts";
+import { emit, emitDelivery, eventTarget, type HubEvent, onEmit } from "./events.ts";
 import { escalations } from "./escalate.ts";
 import { lanes, sendToLane, setNoticeHandler as setLaneNoticeHandler, setOpenCardCheck, setOwnerNoteHandlers, setProgressHandler, setReportHandler, setVerifiedHandler } from "./lanes.ts";
-import { decisionsOf, laneHasOpenCard, laneVerified, onDraftRepost } from "./notices.ts";
+import { allNotices, decisionsOf, laneHasOpenCard, laneVerified, onDraftRepost, readNoticesByOwner } from "./notices.ts";
 import { orch, steer as steerOrchestrator } from "./orchestrator.ts";
 import { convs } from "./convsessions.ts";
 import { createLaneRelay, ownerAlone } from "./lanerelay.ts";
@@ -90,7 +90,18 @@ export function repostRefusal(target: string, text: string): string | undefined 
 	return msg().laneAskWaiting(open.join(", "));
 }
 
+export function relayedResultsRead(e: HubEvent, taken: (key: string) => string[] = laneRelay.takeHeardResults): string[] {
+	if (e.kind !== "out" || e.source !== "orchestrator" || e.update_key || e.reply_to) return [];
+	const key = typeof e.session === "string" && e.session ? e.session : MAIN;
+	if ((eventTarget(e) ?? MAIN) !== key) return [];
+	const lanes = taken(key).map(lane => `lane:${lane}`);
+	const ids = allNotices().filter(n => n.kind === "result" && !n.read && lanes.includes(n.key ?? "")).map(n => n.id);
+	if (ids.length) readNoticesByOwner({ ids });
+	return ids;
+}
+
 export function installLaneHandlers(): void {
+	onEmit(e => void relayedResultsRead(e));
 	onConvIdle(key => void laneRelay.flush(key));
 	// Main wrote to the lane: the same [wait] after that is a new wait, handed or relayed again (review-a G7).
 	setMainWroteHandler(name => {
