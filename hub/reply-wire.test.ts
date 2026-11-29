@@ -13,6 +13,7 @@ import { cfg, paths } from "./config.ts";
 import { draftApprovalBlock, draftVerdict } from "./draft-approval.ts";
 import { answerDecision, listNotices, markCardShown, markDraftPosted, stampDraftCard } from "./notices.ts";
 import { out } from "./outbound.ts";
+import { mailByKey, recordMail } from "./mail.ts";
 import { replyRoute } from "./reply-route.ts";
 import { replies, sender } from "./reply-wire.ts";
 import { discordGatewayAnswer, webAnswer } from "./approval-wire.ts";
@@ -78,6 +79,28 @@ test("되돌리기 after 보내지 않기 restores the dropped draft through the
 	expect(((await (await reopen(card.id))!.json()) as { reopened: string[] }).reopened).toEqual([card.id]);
 	expect(getDraft(id)?.status).toBe("pending");
 	expect(cardOf(id).decision.state).toBe("open");
+});
+
+test("답장 안 함 on the web card and on Discord drops the draft and closes the mail as the owner's pick; 되돌리기 brings both back", async () => {
+	const skipCard = (id: string) => `[ask] 답장 초안이에요\n${draftApprovalBlock({ to: "친구", toLabel: "받는이", body: "답", ref: id, question: "이 답장 보낼까요?", skip: true })}`;
+	const mailOf = (id: string) => mailByKey(`wt-${id.toLowerCase()}`)!;
+	const [web, discord] = [newId(), newId()];
+	for (const id of [web, discord]) {
+		mailDraft(id);
+		recordMail({ key: `wt-${id.toLowerCase()}`, source: "nowhere", id, subject: "문의", from: "friend@example.com", at: new Date(Date.now()).toISOString(), reply: "draft" });
+		await out(`mail:wire-skip-${id}`, skipCard(id));
+	}
+	const card = cardOf(web);
+	expect(card.decision.options.at(-1)).toMatchObject({ n: 4, label: "답장 안 함" });
+	expect((await webAnswer(card.id, { n: 4 }, "owner@example.com", async () => undefined)).status).toBe(200);
+	expect([getDraft(web)?.status, mailOf(web).reply, mailOf(web).reply_by]).toEqual(["dropped", "skipped", "owner"]);
+	expect(draftVerdict(paths.inbox, web, 0, undefined).verdict).toBe("skip");
+	expect(cardOf(web).decision.answer).toBe("4) 답장 안 함");
+	await reopen(card.id);
+	expect([getDraft(web)?.status, mailOf(web).reply]).toEqual(["pending", "needs"]);
+
+	expect(await discordGatewayAnswer("x", `mail:wire-skip-${discord}`, "4) 답장 안 함", [{ q: cardOf(discord).title, n: 4, label: "답장 안 함" }])).toEqual({});
+	expect([getDraft(discord)?.status, mailOf(discord).reply]).toEqual(["dropped", "skipped"]);
 });
 
 test("a reopen of a card answered 보내기 leaves the sent draft alone", async () => {

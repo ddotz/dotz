@@ -6,7 +6,7 @@
 // (`confirm`, the reply intent design 2026-11-16) sends nothing: it posts the card again to be pressed. Everything it touches is injected: it
 // imports no adapter, no notice code and no route.
 import { approvalHash, type SendJob, type SendResult } from "./approval-send.ts";
-import { DRAFT_HAND_EDIT, draftApprovalBlock, parseDraftApproval } from "./draft-approval.ts";
+import { DRAFT_DROP, DRAFT_HAND_EDIT, DRAFT_SKIP, draftApprovalBlock, parseDraftApproval } from "./draft-approval.ts";
 import { draftHead } from "./reply-chat.ts";
 import { policyOf, reasonOf } from "./reply-reasons.ts";
 import { sinceMidnight } from "./reply-route.ts";
@@ -17,7 +17,7 @@ import type { DraftView, FileShown, LearnFlip, LearnInput, Learnt, LessonScope, 
 export type ActCtx = { surface: "web" | "discord" | "chat" | "peer" | "cli"; login?: string; agent?: boolean; owner?: { mid: string; text: string }; notice?: string };
 /** `hash`: the draft.hash of the item the caller showed (a send act of another version is refused `changed`; "" = it showed none the hub can
  * name, refused the same). `scope`: where `learn-scope` moves what the card learned. `subject`: an edit's new subject (mail, or the bundled mail with part "mail"). */
-export type ActInput = { ref: string; action: string; change?: string; text?: string; subject?: string; part?: Part; scope?: LessonScope; asIs?: boolean; as?: "sent" | "retry"; hash?: string };
+export type ActInput = { ref: string; action: string; change?: string; text?: string; subject?: string; part?: Part; scope?: LessonScope; asIs?: boolean; as?: "sent" | "retry"; hash?: string; reopen?: true };
 export type ActResult = { status: number; body: { ok: true; item?: ReplyItem } | { ok: false; code: ReasonCode | "bad_request" | "unknown_ref" | "card_mismatch"; error: string; lint?: string[]; item?: ReplyItem } };
 type Sender = {
 	enqueue: (j: SendJob, approved?: (until: number) => void) => boolean;
@@ -60,7 +60,7 @@ export type ReplyDeps = {
 /** What a card closed by the bot's `[handled]` marker shows as its answer, before the reason. */
 export const HANDLED_LABEL = "이미 처리됨";
 const SEND_LABEL = { send: "보내기", "send-as-is": "이대로 보내기", "send-main": "답글만 보내기", "send-mail": "메일만 보내기" } as const;
-const ACTIONS = new Set(["send", "revise", "edit", "drop", "restore", "retry", "resolve", "undo", "learn-scope", "learn-once", "learn-keep"]);
+const ACTIONS = new Set(["send", "revise", "edit", "drop", "skip", "restore", "retry", "resolve", "undo", "learn-scope", "learn-once", "learn-keep"]);
 const fail = (status: number, code: ActResult["body"] extends infer B ? (B extends { ok: false; code: infer C } ? C : never) : never, error: string, lint?: string[]): ActResult => ({ status, body: { ok: false, code, error, ...(lint ? { lint } : {}) } });
 const refused = (status: number, code: ReasonCode, vars?: Record<string, string | number>): ActResult => fail(status, code, reasonOf(code, vars).text);
 const LIVE = new Set(["undo", "queued", "sending"]);
@@ -268,21 +268,18 @@ export function createReplyActions(deps: ReplyDeps) {
 		return { status: 200, body: { ok: true, item } };
 	}
 
-	async function drop(ctx: ActCtx, a: ReplyAdapter, view: DraftView, reason?: string): Promise<ActResult> {
+	async function drop(ctx: ActCtx, a: ReplyAdapter, view: DraftView, reason?: string, closeItem = false): Promise<ActResult> {
+		const mark = a.skip;
+		if (closeItem && !(view.can.skip && mark)) return refused(409, "not_supported");
 		const guard = editable(view);
 		if (guard) return guard;
 		const r = await a.drop(view.ref, reason);
 		if (!r.ok) return fail(409, r.reason.code, r.reason.text);
-		pick(deps, ctx, a, view, 3, "보내지 않기", reason ? { note: reason } : {});
+		const closed = closeItem && mark ? await mark(view.ref, true) : r;
+		if (!closed.ok) return fail(409, closed.reason.code, closed.reason.text);
+		pick(deps, ctx, a, view, closeItem ? 0 : 3, closeItem ? DRAFT_SKIP : DRAFT_DROP, reason ? { note: reason } : {});
 		deps.sender.forget(view.ref);
 		deps.cards.close(view.ref);
-		return { status: 200, body: { ok: true, item: itemOf((await announce(a, view.ref)) ?? view) } };
-	}
-
-	async function restore(a: ReplyAdapter, view: DraftView): Promise<ActResult> {
-		if (view.draft.state !== "dropped") return refused(409, "not_pending");
-		const r = await a.restore(view.ref);
-		if (!r.ok) return fail(409, r.reason.code, r.reason.text);
 		return { status: 200, body: { ok: true, item: itemOf((await announce(a, view.ref)) ?? view) } };
 	}
 
@@ -335,7 +332,8 @@ export function createReplyActions(deps: ReplyDeps) {
 			case "revise": return revise(ctx, a, view, input);
 			case "edit": return edit(ctx, a, view, input);
 			case "drop": return drop(ctx, a, view, input.change?.trim() || undefined);
-			case "restore": return restore(a, view);
+			case "skip": return drop(ctx, a, view, input.change?.trim() || undefined, true);
+			case "restore": return restore({ announce, itemOf }, a, view, input.reopen === true);
 			case "retry": return retry(ctx, a, view, input);
 			case "resolve": return resolveSend(ctx, a, view, input.as);
 			case "learn-scope":
@@ -439,6 +437,15 @@ async function handled(c: { deps: ReplyDeps; found: Resolved | undefined; editab
 	c.deps.sender.forget(input.ref);
 	c.deps.cards.close(input.ref, label);
 	return { status: 200, body: { ok: true, item: c.itemOf((await c.announce(adapter, input.ref)) ?? view) } };
+}
+
+async function restore(c: { announce: (a: ReplyAdapter, ref: string) => Promise<DraftView | undefined>; itemOf: (v: DraftView) => ReplyItem }, a: ReplyAdapter, view: DraftView, reopenItem: boolean): Promise<ActResult> {
+	if (view.draft.state !== "dropped") return refused(409, "not_pending");
+	const r = await a.restore(view.ref);
+	if (!r.ok) return fail(409, r.reason.code, r.reason.text);
+	const reopened = reopenItem && a.skip ? await a.skip(view.ref, false) : r;
+	if (!reopened.ok) return fail(409, reopened.reason.code, reopened.reason.text);
+	return { status: 200, body: { ok: true, item: c.itemOf((await c.announce(a, view.ref)) ?? view) } };
 }
 
 /** What the card says it learned, turned to another scope, once or kept: allowed on any draft state, since the lesson outlives the draft. */

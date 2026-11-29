@@ -607,8 +607,8 @@ The web app is a phone-first messenger plus status screens.
 - *Decisions*: choice buttons appear only on messages marked `[ask]`; answering by button gets a short quiet reply. A pending
   decision (toast, push or notice) opens only the bottom decision sheet over the current screen.
 - *Send approval*: every outgoing message (mail, SNS comment, reply or post, chat message) asks through one shared `[ask]`
-  format (`hub/draft-approval.ts`). The web opens a bottom sheet with the draft and 보내기 / 고치기 / 보내지 않기; nothing
-  is sent before 보내기.
+  format (`hub/draft-approval.ts`). The web opens a bottom sheet with the draft and 보내기 / 고치기 / 보내지 않기, plus 답장 안 함 on a draft that
+  answers a received mail, comment or KakaoTalk room (보내지 않기 leaves the item 답장 필요, 답장 안 함 closes it); nothing is sent before 보내기.
 - *Usage screen*: per-provider limits and windows, the Claude account in use with aliases (`/account`, `GET/PUT /api/accounts`),
   and the monthly API spend limit set on the Anthropic platform console: `$ spent / $ limit`, the percentage and the reset
   (`hub/api-budget.ts`). No API exposes the console limit (the Spend Limits API is Claude Enterprise only), so the limit is a

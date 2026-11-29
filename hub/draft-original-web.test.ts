@@ -229,17 +229,18 @@ describe("원문 보기 in the send sheet", () => {
 		expect((await box(v, ".rq-og-wrap .od-pane"))!.w).toBeGreaterThan(300);
 	});
 
-	test("the draft's buttons are one row: 보내기, 고치기 and 보내지 않기, and nothing more on a card the reply queue does not hold", async () => {
+	test("the draft's buttons are one row: 보내기, 고치기, 보내지 않기 and 답장 안 함, and nothing more on a card the reply queue does not hold", async () => {
 		for (const [w, h] of [[390, 844], [1280, 800]] as const) {
 			const v = await open(w, h);
 			await theme(v, "light");
 			await openSheet(v, drafts.plain!, "", ".rq-og");
-			expect(await v.evaluate(`[...document.querySelectorAll(".fs-ft .rq-acts button")].map(b => b.dataset.n).join()`)).toBe("1,2,3");
-			const row = (await box(v, ".fs-ft .rq-acts"))!, main = (await box(v, ".fs-ft .rq-acts .btn:nth-child(1)"))!, third = (await box(v, ".fs-ft .rq-acts .btn:nth-child(3)"))!;
+			expect(await v.evaluate(`[...document.querySelectorAll(".fs-ft .rq-acts button")].map(b => b.dataset.n).join()`)).toBe("1,2,3,4");
+			const row = (await box(v, ".fs-ft .rq-acts"))!, main = (await box(v, ".fs-ft .rq-acts .btn:nth-child(1)"))!, third = (await box(v, ".fs-ft .rq-acts .btn:nth-child(3)"))!, fourth = (await box(v, ".fs-ft .rq-acts .btn:nth-child(4)"))!;
 			expect(main.l).toBe(row.l);
 			expect((await box(v, ".fs-ft .rq-acts .btn:nth-child(2)"))!.l).toBeGreaterThan(main.r);
 			expect(main.t).toBe(third.t);
-			expect(third.r).toBeLessThanOrEqual(row.r);
+			expect(main.t).toBe(fourth.t);
+			expect(fourth.r).toBeLessThanOrEqual(row.r);
 			expect(row.r).toBeLessThanOrEqual(w);
 			await Bun.write(`${SNAP}/buttons-${w}-light.png`, await v.screenshot());
 			v.close();

@@ -20,3 +20,12 @@ test("보내지 않기 drops the mail draft; 보내기 and 고치기 leave it to
 	await dropAnsweredMailDraft(card("KJDJF"), 3);
 	expect([getDraft("RAAAAA2")!.status, getDraft("RBBBBB2")!.status]).toEqual(["dropped", "pending"]);
 });
+
+test("답장 안 함 drops the mail draft and closes its mail as the owner's 답장 안 함", async () => {
+	const { mailByKey, recordMail } = await import("./mail.ts");
+	addDraft(rec("RCCCCC2"));
+	recordMail({ key: "acme-RCCCCC2", source: "acme", id: "1", subject: "문의", from: "a@b.co", at: new Date(Date.now()).toISOString(), reply: "draft" });
+	const skipCard = { id: "n2", decision: { draft: { ref: "RCCCCC2" }, options: [...card("RCCCCC2").decision!.options, { n: 4, label: "답장 안 함" }] } } as unknown as Notice;
+	await dropAnsweredMailDraft(skipCard, 4);
+	expect([getDraft("RCCCCC2")!.status, mailByKey("acme-RCCCCC2")?.reply, mailByKey("acme-RCCCCC2")?.reply_by]).toEqual(["dropped", "skipped", "owner"]);
+});

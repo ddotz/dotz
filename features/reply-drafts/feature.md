@@ -21,7 +21,7 @@ setup: bun {repo}/features/reply-drafts/bin/onboard.ts on --to <asking target>
 - 댓글: `[revise <초안 id>] 존댓말로` (메일은 빼라는 말이면 `comments.ts revise <id> --change "<내용>" --no-mail`)
 - 카톡: `[revise <초안 코드>] 반말로`
 
-**drop**: 보내지 않아요. 카드의 `3) 보내지 않기`예요.
+**drop**: 보내지 않아요. 카드의 `3) 보내지 않기`예요. 카드 끝의 `답장 안 함`도 같은 drop이고, 게이트웨이가 받은 글을 답장 안 함으로 닫아요.
 - 메일: `drop <초안 id>`
 - 댓글: `comments.ts drop <초안 id>`
 - 카톡: 할 일이 없어요. 카드가 닫혀요.

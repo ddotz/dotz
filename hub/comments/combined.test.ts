@@ -124,7 +124,7 @@ describe("the combined card", () => {
 		expect(card?.mail?.warning).toBeUndefined();
 		expect(card?.mail?.ref).toBe("M1");   // the mail draft id its files are staged under: the card opens them at /api/drafts/M1/files/<n>
 		// The split send of `comments.ts send --only` is on the card itself: 4) 답글만 보내기, 5) 메일만 보내기, 6) 직접 입력 after the three.
-		expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기", "답글만 보내기", "메일만 보내기", "어떻게 보낼지 직접 입력"]);
+		expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기", "답글만 보내기", "메일만 보내기", "어떻게 보낼지 직접 입력", "답장 안 함"]);
 	});
 
 	test("a reply without a mail keeps the single-part block", async () => {
@@ -134,7 +134,7 @@ describe("the combined card", () => {
 		if (!s.ok) throw new Error(s.reason);
 		const text = commentAsk(source, t.engine.store.comments()[0]!, s.draft);
 		expect(parseDraftApproval(text)?.mail).toBeUndefined();
-		expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기"]);
+		expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기", "답장 안 함"]);
 	});
 
 	test("보내기 posts the reply and then sends the mail, once", async () => {
@@ -217,7 +217,7 @@ describe("the combined card", () => {
 		const text = commentAsk(source, t.engine.store.comments()[0]!, d, undefined, t.engine.mailView(d));
 		expect(text).toContain(`-# ⚠️ 첨부 확인: ${why}`);
 		expect(parseDraftApproval(text)?.attachIssues).toEqual([why]);
-		expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기", "이대로 보내기", "답글만 보내기", "메일만 보내기", "어떻게 보낼지 직접 입력"]);
+		expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기", "이대로 보내기", "답글만 보내기", "메일만 보내기", "어떻게 보낼지 직접 입력", "답장 안 함"]);
 
 		await pick(t, d.code, 1);
 		const refused = await runComments(["send", d.code], t.engine, t.inbox);

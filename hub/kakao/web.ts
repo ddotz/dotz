@@ -203,6 +203,13 @@ export function createKakaoWeb(deps: WebDeps) {
 		waiting = { at: now(), rooms: out };
 		return out;
 	};
+	const waveRoom = async (config: KakaoConfig, chatId: string, on: boolean): Promise<void> => {
+		const { [chatId]: _old, ...rest } = waved();
+		const logId = on ? (await waitingRooms(config, true).catch(() => new Map<string, string>())).get(chatId) : undefined;
+		writePrivate(unrepliedFile, `${JSON.stringify(logId ? { ...rest, [chatId]: logId } : rest, null, 1)}\n`);
+		waiting = undefined;
+		deps.broadcast({ kind: "kakao_unreplied" });
+	};
 	const draftFacts = {
 		drafts: async () => (await listDrafts({ paths, runner: deps.runner })).map(d => ({ code: d.code, chatId: d.chatId, status: d.status, created: d.created })),
 		idShape: KAKAO_CODE,
@@ -400,11 +407,7 @@ export function createKakaoWeb(deps: WebDeps) {
 			}
 
 			if (sub === "no-reply" && parts.length === 5 && (method === "POST" || method === "DELETE")) {
-				const { [chatId]: _old, ...rest } = waved();
-				const logId = method === "POST" ? (await waitingRooms(config!, true).catch(() => new Map<string, string>())).get(chatId) : undefined;
-				writePrivate(unrepliedFile, `${JSON.stringify(logId ? { ...rest, [chatId]: logId } : rest, null, 1)}\n`);
-				waiting = undefined;
-				deps.broadcast({ kind: "kakao_unreplied" });
+				await waveRoom(config!, chatId, method === "POST");
 				return json({ ok: true });
 			}
 
@@ -590,6 +593,12 @@ export function createKakaoWeb(deps: WebDeps) {
 			const config = readConfig(paths)!;
 			const cache = await allRooms(config, true);
 			return { paths, runner: deps.runner, now, lease: deps.lease, latestIncoming: (id: string) => latestIncoming(config, id), roomNames: async () => cache.all.map(({ chatId, name, kind, members }) => ({ chatId, name, kind, members })) };
+		},
+		noReply: async (chatId: string, on: boolean): Promise<boolean> => {
+			const config = readConfig(paths);
+			if (!config?.enabled) return false;
+			await waveRoom(config, chatId, on);
+			return true;
 		},
 		...(edits ? { edits } : {}),
 	};

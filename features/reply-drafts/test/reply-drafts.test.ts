@@ -43,7 +43,7 @@ test("off by default: with no config the offer does nothing and nothing is sent 
 	expect(await offerMailDraft(mailFixture, { send: out.send, call: model.call })).toBe("off");
 });
 
-test("an enabled install offers the draft as an [ask] with exactly the three choices", async () => {
+test("an enabled install offers the draft as an [ask] with the three choices and 답장 안 함", async () => {
 	const { out, result, rec } = await offered();
 	expect(result).toBe("offered");
 	expect(out.sent).toHaveLength(1);
@@ -51,7 +51,7 @@ test("an enabled install offers the draft as an [ask] with exactly the three cho
 	const text = out.sent[0]!.text;
 	expect(text.startsWith("[ask]")).toBe(true);
 	expect(parseDraftApproval(text)).toEqual({ brief: { from: "Kim <kim@example.com>" }, toLabel: "받는이", to: "kim@example.com", subject: "Re: 회의 일정 문의", body: goodReply.body, noAttachments: true, ref: rec!.id });
-	expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기"]);
+	expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기", "답장 안 함"]);
 	expect(rec).toMatchObject({ status: "pending", ref: "m-1", source: "zele", mailId: "msg-1" });
 });
 

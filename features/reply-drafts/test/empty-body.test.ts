@@ -14,14 +14,14 @@ test("a draft with an empty body is posted without the 보내기 option and says
 	addDraft(rec());
 	const card = askText(getDraft("REMPTY1")!, ["the body is empty"]);
 	const labels = parseDecisions(card).blocks[0]!.options.map(o => o.label);
-	expect(labels).toEqual(["고치기", "보내지 않기"]);
+	expect(labels).toEqual(["고치기", "보내지 않기", "답장 안 함"]);
 	expect(card).toContain("-# 보내기 없음: 본문이 비어 있어서 보낼 수 없어요");
 });
 
 test("a draft with a body keeps its 보내기 option", () => {
 	addDraft(rec({ id: "RFULL001", ref: "acme-10", body: "확인했습니다." }));
 	const labels = parseDecisions(askText(getDraft("RFULL001")!, [])).blocks[0]!.options.map(o => o.label);
-	expect(labels).toEqual(["보내기", "고치기", "보내지 않기"]);
+	expect(labels).toEqual(["보내기", "고치기", "보내지 않기", "답장 안 함"]);
 });
 
 test("a two-option block is a draft approval only with the no-send reason line", () => {

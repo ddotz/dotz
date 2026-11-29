@@ -12,14 +12,15 @@ import { ownerOnlyCard } from "./approval-wire.ts";
 import { reasonOf } from "./reply-reasons.ts";
 import { json, body } from "./routes-util.ts";
 
-// notice id -> draft ref, for the asked ids whose last answer was the drop option. Read before reopenNotices clears the answer.
-function droppedDraftRefs(items: Notice[], ids: unknown): Map<string, string> {
-	const want = new Set(Array.isArray(ids) ? ids.map(String) : []), out = new Map<string, string>();
+// notice id -> draft ref, for the asked ids whose last answer was a drop option (보내지 않기, 답장 안 함). Read before reopenNotices clears the answer.
+function droppedDraftRefs(items: Notice[], ids: unknown): Map<string, { ref: string; skipped: boolean }> {
+	const want = new Set(Array.isArray(ids) ? ids.map(String) : []), out = new Map<string, { ref: string; skipped: boolean }>();
 	for (const n of items) {
 		const d = n.decision, ref = d?.draft?.ref;
 		if (!want.has(n.id) || !d || !ref) continue;
 		const m = /^\s*(\d+)\)/.exec(String(d.answer ?? "")), o = m && d.options.find(x => x.n === Number(m[1]));
-		if (o && draftActionOf(o.label) === "drop") out.set(n.id, ref);
+		const a = o ? draftActionOf(o.label) : undefined;
+		if (a === "drop" || a === "skip") out.set(n.id, { ref, skipped: a === "skip" });
 	}
 	return out;
 }
@@ -50,8 +51,8 @@ export async function routeNotices(req: Request, url: URL, agent = false): Promi
 		const named = new Set(Array.isArray(ids) ? ids.map(String) : []);
 		if (agent && allNotices().some(n => named.has(n.id) && ownerOnlyCard(n))) return json(OWNER_ONLY, 403);
 		const r = reopenNotices(ids);
-		for (const ref of r.reopened.flatMap(id => refs.get(id) ?? [])) {
-			const back = await replies.act({ ref, action: "restore" }, { surface: "web" });
+		for (const { ref, skipped } of r.reopened.flatMap(id => refs.get(id) ?? [])) {
+			const back = await replies.act({ ref, action: "restore", ...(skipped ? { reopen: true as const } : {}) }, { surface: "web" });
 			if (!back.body.ok) log(`draft ${ref}: 되돌리기 not applied to the store: ${back.body.error}`);
 		}
 		return json(r);

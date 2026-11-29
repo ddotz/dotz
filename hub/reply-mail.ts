@@ -30,10 +30,12 @@ const sentAtOf = (rec: DraftRec): number | undefined => {
 };
 
 /** The mail and webmail adapter over the reply-drafts store; `deps` gives the model and tool runner of a revise (the real ones by default), `mailOf` the mail records. */
-export function mailAdapter(deps: () => FlowDeps = realFlowDeps, mailOf: MailOf = () => undefined): ReplyAdapter {
+export function mailAdapter(deps: () => FlowDeps = realFlowDeps, mailOf: MailOf = () => undefined, markNoReply?: (key: string, on: boolean) => boolean): ReplyAdapter {
+	const answersMail = (rec: DraftRec): boolean => !!markNoReply && !rec.compose && mailOf(rec.ref) !== undefined;
 	const viewOf = (rec: DraftRec): DraftView => {
-		const at = sentAtOf(rec);
-		return at === undefined ? mailView(rec, mailOf) : { ...mailView(rec, mailOf), sent: { at, how: "owner" } };
+		const at = sentAtOf(rec), view = mailView(rec, mailOf);
+		const shown = rec.status === "pending" && answersMail(rec) ? { ...view, can: { ...view.can, skip: true } } : view;
+		return at === undefined ? shown : { ...shown, sent: { at, how: "owner" } };
 	};
 	return {
 		kind: "mail",
@@ -70,6 +72,11 @@ export function mailAdapter(deps: () => FlowDeps = realFlowDeps, mailOf: MailOf 
 		restore: async ref => {
 			const r = await restoreDraft(ref, deps());
 			return done(r, r.code ?? "not_pending");
+		},
+		skip: async (ref, on) => {
+			const rec = known(ref);
+			if (!rec || !markNoReply || !answersMail(rec)) return { ok: false, reason: reasonOf("not_supported") };
+			return markNoReply(rec.ref, on) ? { ok: true } : { ok: false, reason: reasonOf("gone") };
 		},
 		markSent: async ref => {
 			const rec = known(ref);

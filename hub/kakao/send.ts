@@ -111,15 +111,14 @@ export async function createDraft(input: { chatId: string; roomName: string; tex
 }
 
 export function draftBlock(d: Draft): string {
-	return draftApprovalBlock({ to: d.roomName, toLabel: "대화방", body: d.text, ref: d.code, question: "카톡 답장 보낼까요?" });
+	return draftApprovalBlock({ to: d.roomName, toLabel: "대화방", body: d.text, ref: d.code, question: "카톡 답장 보낼까요?", skip: true });
 }
 
 const ms = (ts: string) => Date.parse(ts);
 
 type Verdict = "approved" | "cancelled" | "none" | "waiting" | "spent";
 
-// A draft card has three answers: 보내기 approves, 고치기 and 보내지 않기 cancel; the other draft actions say nothing here, and a 보내기 of another version approves nothing.
-const VERDICT_OF: Record<DraftVerdict["verdict"], Verdict> = { send: "approved", edit: "cancelled", drop: "cancelled", "send-main": "none", "send-mail": "none", own: "none", "send-as-is": "approved", undo: "none", none: "none", changed: "none", waiting: "waiting", spent: "spent" };
+const VERDICT_OF: Record<DraftVerdict["verdict"], Verdict> = { send: "approved", edit: "cancelled", drop: "cancelled", skip: "cancelled", "send-main": "none", "send-mail": "none", own: "none", "send-as-is": "approved", undo: "none", none: "none", changed: "none", waiting: "waiting", spent: "spent" };
 
 const STATE: Record<string, DraftView["draft"]["state"]> = { pending: "pending", dropped: "dropped", stale: "stale", sent: "sent" };
 /** A room draft as the one reply flow shows it (hub/kakao/reply-adapter.ts): the view its cards draw and its approvalHash reads; `drafts` holds the one it replaced. */

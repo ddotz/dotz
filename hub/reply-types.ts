@@ -65,7 +65,7 @@ export type ReplyItem = {
 	notice?: string;
 	at: number;
 	/** sends: the ways 보내기 can go when a mail rides along (POST /api/reply/act send with part "reply" / "mail"); absent: one 보내기. */
-	can: { send: boolean; revise: boolean; edit: boolean; drop: boolean; restore: boolean; sends?: ("send" | "send-main" | "send-mail")[] };
+	can: { send: boolean; revise: boolean; edit: boolean; drop: boolean; restore: boolean; skip?: boolean; sends?: ("send" | "send-main" | "send-mail")[] };
 	draft: {
 		state: "pending" | "dropped" | "stale" | "sent" | "closed";
 		toLabel: string;
@@ -134,6 +134,7 @@ export type ReplyAdapter = {
 	/** `reason`: what the owner wrote with 보내지 않기, which a kind may learn from (a mail: a correction of its tone). */
 	drop(ref: string, reason?: string): Promise<Done>;
 	restore(ref: string): Promise<Done>;
+	skip?(ref: string, on: boolean): Promise<Done>;
 	/** The owner says it went out: closed as sent, nothing is sent. */
 	markSent(ref: string): Promise<Done>;
 	/** Proof read back from the channel for an unsure send. It can say "sent", never "not sent". */

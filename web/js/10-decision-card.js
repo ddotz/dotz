@@ -429,7 +429,7 @@ function draftNode(d, o) {
     draftBodyNode(d.body, "dc-dr-b", { tabindex: "0", role: "region", "aria-label": TX("decision.body_label") }), draftFilesNode(d, o), draftMailNode(d.mail, o));
 }
 // What the status line says after an answer: a 고치기 on a draft is the bot rewriting it.
-const dcStText = (dc, st) => (dc.draft && ((DC.picks[dc.key] || [])[0] || {}).label === DRAFT_EDIT ? TX("decision.pending.revise") : st === "sending" ? (((DC.picks[dc.key] || [])[0] || {}).label === "보내지 않기" ? TX("decision.pending.drop") : TX("decision.pending.send")) : TX("decision.st.sent_processing"));
+const dcStText = (dc, st) => (dc.draft && ((DC.picks[dc.key] || [])[0] || {}).label === DRAFT_EDIT ? TX("decision.pending.revise") : st === "sending" ? (["drop", "skip"].includes(draftAct(((DC.picks[dc.key] || [])[0] || {}).label)) ? TX("decision.pending.drop") : TX("decision.pending.send")) : TX("decision.st.sent_processing"));
 // 고치기 on a draft, or an option that needs detail (안 됨 …): the owner types the change / reason, then the answer goes out with it.
 // 고치기 on a draft asks "어떻게 고칠까요?" and the bot rewrites it. The owner's own text is saved as written only for a draft the queue holds, in the 고치기 panel of
 // its card (10-reply-actions.js rqFixNodes); a card with no reply-draft record (a session's own draft) is the bot's to change, so nothing here sends it the owner's text as a 고치기.
@@ -598,7 +598,7 @@ async function answerInline(nd, opt) {
     if (nd.decision.draft && !nd.pc) { DC.edit[`dk:${nd.id}`] = { bi: 0, opt }; ntDraftSheet(nd); return; }
     await noticeSheetOpen(nd.pc ? nd : nd.id); ntAnswer(nd, opt); return;
   }
-  const fk = rqNtKey(nd), act = opt.label === "보내기" ? "send" : opt.label === DRAFT_EDIT ? "fix" : "drop";
+  const fk = rqNtKey(nd), act = opt.label === "보내기" ? "send" : opt.label === DRAFT_EDIT ? "fix" : draftAct(opt.label) === "skip" ? "skip" : "drop";
   dcSending.add(nd.id); rqFail.delete(fk); rqPress.set(fk, act); syncInlineChoices(); let ok = true;
   try { dcAnswerToast(nd, opt, await ntPost(nd, opt.n, undefined, undefined, opt.label)); } catch (e) { ok = false; dcGoneFail(nd, e, opt); if (nd.decision.draft) rqFail.set(fk, rqFailOf(e, act)); else toast(e.message, true); }
   dcSending.delete(nd.id); rqPress.delete(fk); syncInlineChoices();
@@ -610,7 +610,8 @@ function dcAnswerToast(nd, opt, held) {
   if (!nd.decision.draft) return dcHeldToast(nd, held, false);
   if (opt.label === "보내기" && held && held.state === "undo") toast(TX("decision.toast.sending_soon"), false, null, held.left);
   else if (opt.label === "보내기") toast(TX("decision.sent"), false, to.startsWith("mail:") ? { label: TX("decision.mail.open"), onclick: () => go("monitoring", `c:${to}`) } : null);
-  else if (opt.label === "보내지 않기") toast(TX("decision.not_sent"), false, { label: TX("common.undo"), onclick: () => dcReopen(nd) });
+  else if (draftAct(opt.label) === "drop") toast(TX("decision.not_sent"), false, { label: TX("common.undo"), onclick: () => dcReopen(nd) });
+  else if (draftAct(opt.label) === "skip") toast(TX("decision.skipped"), false, { label: TX("common.undo"), onclick: () => dcReopen(nd) });
 }
 // Decision cards already docked: only one that really arrives rises in (not on the first paint, nor when another conversation opens).
 const DC_SEEN = new Set(); let dcShownT = "", dcLast = null;

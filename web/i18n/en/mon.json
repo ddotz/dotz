@@ -78,6 +78,7 @@
   "mon.dr.st.revise": "Revised",
   "mon.dr.st.revising": "Revising…",
   "mon.dr.st.drop": "Not sent",
+  "mon.dr.st.skip": "No reply needed",
   "mon.dr.st.own": "Handled by you",
   "mon.dr.st.expired": "Expired",
   "mon.dr.st.ignored": "Ignored",

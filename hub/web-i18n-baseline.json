@@ -41,7 +41,7 @@
       "why": "server value comparison"
     },
     "web/js/10-decision-card.js": {
-      "count": 71,
+      "count": 67,
       "why": "agent-text parsing and fixed answer phrases"
     },
     "web/js/10-draft-original.js": {

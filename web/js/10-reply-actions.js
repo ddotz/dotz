@@ -105,6 +105,7 @@ async function raAct(item, action, args = {}) {
     const r = item.pc ? await api(pqProxy(item.pc, "/api/peer/act"), "POST", { action: "reply", args: body }, CARD_WAIT_MS) : await api("/api/reply/act", "POST", body, CARD_WAIT_MS);
     if (r && r.item && !item.pc) RA.items.set(ref, { ...RA.items.get(ref), ...r.item });
     else if (item.kind === "card" && (sends || action === "drop")) RA.answered.set(ref, item.draft.hash);
+    if (action === "skip") toast(TX("decision.skipped"), false, { label: TX("common.undo"), onclick: () => raAct(item, "restore", { reopen: true }) });
     return true;
   } catch (e) {
     const d = (e && e.data) || {};
@@ -368,7 +369,8 @@ function rqItemCard(item, opts = {}) {
       // A reply with its mail: 보내기 sends both, and the card also offers each part alone (hub/reply-actions.ts sendAction).
       only: (item.can.sends || []).filter(s => s !== "send").map(s => { const part = s === "send-main" ? "reply" : "mail"; return { k: s, text: part === "reply" ? TX("reply.only_reply") : TX("reply.only_mail"), fn: () => raAct(item, "send", { part }).then(ok => ok && opts.after && opts.after("send")) }; }),
       fix: raCanFix(item) ? () => raFixOpen(item) : null,
-      drop: item.can.drop ? () => raAct(item, "drop").then(ok => ok && opts.after && opts.after("drop")) : null },
+      drop: item.can.drop ? () => raAct(item, "drop").then(ok => ok && opts.after && opts.after("drop")) : null,
+      skip: item.can.skip ? () => raAct(item, "skip").then(ok => ok && opts.after && opts.after("drop")) : null },
   });
   raReg(ref, { node, opts });
   return node;

@@ -9,10 +9,10 @@ import { REF_ID } from "./draft-approval.ts";
 import type { ActCtx, ActInput, ActResult, OpenCard } from "./reply-actions.ts";
 import type { ReplyItem } from "./reply-types.ts";
 
-export type OwnerPick = { act: "send"; asIs?: true } | { act: "drop" } | { act: "revise"; change: string };
+export type OwnerPick = { act: "send"; asIs?: true } | { act: "drop" } | { act: "skip" } | { act: "revise"; change: string };
 export type OwnerIntent = OwnerPick & { ref: string };
 
-const CARD_LINE = { drop: "이 답장은 보내지 않을게요", revise: "고쳐서 카드에 다시 올릴게요" } as const;
+const CARD_LINE = { drop: "이 답장은 보내지 않을게요", skip: "답장 안 함으로 닫을게요", revise: "고쳐서 카드에 다시 올릴게요" } as const;
 const HEAD_CHARS = 40;
 /** The start of a draft's text on one line: what a send's gateway line, the confirm card and the model's card note show. */
 export function draftHead(text: string): string {
@@ -23,22 +23,25 @@ export function draftHead(text: string): string {
 export type LineCard = Pick<OpenCard, "title" | "draft">;
 /** The one gateway line after a typed answer acted on a card. A send says who gets what (the recipient and the start of the text) and how long the card can take it back; a drop names the reply it dropped. */
 export function cardLine(act: OwnerIntent["act"], item: Pick<ReplyItem, "draft" | "send"> | undefined, now: number, card?: LineCard): string {
-	if (act === "drop") return dropLine(item?.draft ?? (card?.draft && { toLabel: card.draft.toLabel, to: card.draft.to, text: card.draft.body }), card?.title);
+	if (act === "drop" || act === "skip") return dropLine(act, item?.draft ?? (card?.draft && { toLabel: card.draft.toLabel, to: card.draft.to, text: card.draft.body }), card?.title);
 	if (act !== "send") return CARD_LINE[act];
 	if (!item) return "보낼게요";
 	const left = item.send?.state === "undo" ? Math.max(1, Math.round((item.send.until - now) / 1000)) : 0;
 	return `보낼게요 - ${item.draft.toLabel} ${item.draft.to}: "${draftHead(item.draft.text)}"${left ? `. 카드에서 ${left}초 안에 되돌릴 수 있어요` : ""}`;
 }
-function dropLine(draft: Pick<ReplyItem["draft"], "toLabel" | "to" | "text"> | undefined, title: string | undefined): string {
-	if (draft?.to) return `보내지 않을게요 - ${draft.toLabel} ${draft.to}: "${draftHead(draft.text)}"`;
-	return title?.trim() ? `보내지 않을게요 - ${draftHead(title)}` : CARD_LINE.drop;
+function dropLine(act: "drop" | "skip", draft: Pick<ReplyItem["draft"], "toLabel" | "to" | "text"> | undefined, title: string | undefined): string {
+	const said = act === "skip" ? CARD_LINE.skip : "보내지 않을게요";
+	if (draft?.to) return `${said} - ${draft.toLabel} ${draft.to}: "${draftHead(draft.text)}"`;
+	return title?.trim() ? `${said} - ${draftHead(title)}` : CARD_LINE[act];
 }
 
 // The card's own options, typed out whole; number and name must agree ("2) 보내기" is no pick), and a 고치기 carries its change.
 const OPTION = /^\s*([1-4])\)\s*(보내기|고치기(?:\s*[-:：]\s*(.+?))?|보내지 않기|이대로 보내기)\s*$/s;
 const NAMED: Record<string, string> = { "1": "보내기", "3": "보내지 않기", "4": "이대로 보내기" };
+const SKIP_TYPED = /^\s*(?:[4-9]\)\s*)?답장 안 함\s*$/;
 /** The card option a message types out whole, or undefined: everything else is the model's to read. */
 export function ownerPick(text: string): OwnerPick | undefined {
+	if (SKIP_TYPED.test(text)) return { act: "skip" };
 	const [, n, label, change] = OPTION.exec(text) ?? [];
 	if (n === "2") return label?.startsWith("고치기") && change?.trim() ? { act: "revise", change: change.trim() } : undefined;
 	if (!n || NAMED[n] !== label) return undefined;

@@ -23,7 +23,7 @@ flowchart LR
     o_chat_rawdialog["rawdialog (1)"]
     o_chat_reveal["reveal (3)"]
     o_chat_select["select (1)"]
-    o_chat_toast["toast (62)"]
+    o_chat_toast["toast (63)"]
   end
   subgraph a_comments["comments"]
     c_comments(["comments code"])
@@ -141,7 +141,7 @@ flowchart LR
     o_reply_fsOpen["fsOpen (2)"]
     o_reply_overlay["overlay (1)"]
     o_reply_select["select (1)"]
-    o_reply_toast["toast (2)"]
+    o_reply_toast["toast (3)"]
   end
   subgraph a_settings["settings"]
     c_settings(["settings code"])

@@ -55,7 +55,7 @@ export function commentAdapter(engine: Engine, mailAnswered: () => (thread: stri
 			label: src.label,
 			conv: `${PLACE}${d.source}`,
 			at: d.created,
-			can: { send: pending, revise: pending, edit: pending, drop: pending, restore: d.status === "dropped" && !d.mail, ...(pending && mail ? { sends: ["send", "send-main", "send-mail"] as ("send" | "send-main" | "send-mail")[] } : mailLeft ? { sends: ["send-mail" as const] } : {}) },
+			can: { send: pending, revise: pending, edit: pending, drop: pending, restore: d.status === "dropped" && !d.mail, ...(pending ? { skip: true } : {}), ...(pending && mail ? { sends: ["send", "send-main", "send-mail"] as ("send" | "send-main" | "send-mail")[] } : mailLeft ? { sends: ["send-mail" as const] } : {}) },
 			draft: {
 				state: STATE[d.status] ?? "closed",
 				toLabel: "대상",
@@ -99,6 +99,10 @@ export function commentAdapter(engine: Engine, mailAnswered: () => (thread: stri
 		},
 		drop: async ref => done(engine.drop(ref)),
 		restore: async ref => done(engine.restore(ref)),
+		skip: async (ref, on) => {
+			const d = draftOf(ref);
+			return d && engine.noReply(d.commentId, on) ? { ok: true } : { ok: false, reason: reasonOf("gone") };
+		},
 		markSent: async ref => {
 			const r = engine.store.replies().filter(x => x.draft === ref).at(-1);
 			if (r?.state === "unsure") return done(engine.markPosted(r.id));

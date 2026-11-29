@@ -284,12 +284,12 @@ describe("the card every rendering carries", () => {
 		for (const text of [askText(rec, ["the subject must start with 'Re:'"]), askText(rec, [])]) {
 			expect(text).toContain("-# ⚠️ 첨부 확인: 본문에 문서 파일을 보낸다고 썼지만 첨부파일이 없어요");
 			expect(parseDraftApproval(text)?.attachIssues).toHaveLength(1);
-			expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기", "이대로 보내기"]);
+			expect(parseDecisions(text).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기", "이대로 보내기", "답장 안 함"]);
 		}
 		addStagedFile(rec.id, join(lib, "alpha-song.pdf"));
 		const fixed = askText(rec, []);
 		expect(fixed).not.toContain("첨부 확인");
-		expect(parseDecisions(fixed).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기"]);
+		expect(parseDecisions(fixed).blocks[0]!.options.map(o => o.label)).toEqual(["보내기", "고치기", "보내지 않기", "답장 안 함"]);
 	});
 });
 

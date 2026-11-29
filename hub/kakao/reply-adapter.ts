@@ -12,7 +12,7 @@ import type { KakaoPaths } from "./types.ts";
 
 /** What createKakaoWeb hands the adapter: the store, a revise through its own model call, and the deps of one send. */
 // original: the message a draft answers (absent in tests that build the adapter alone).
-export type KakaoKit = { paths: KakaoPaths; original?: (d: Draft) => Promise<DraftView["original"]>; revise: (chatId: string, revise: { code: string; draft: string; change: string; intent?: string }) => Promise<Made>; sendDeps: () => Promise<DispatchDeps>; edits?: EditLearning };
+export type KakaoKit = { paths: KakaoPaths; original?: (d: Draft) => Promise<DraftView["original"]>; revise: (chatId: string, revise: { code: string; draft: string; change: string; intent?: string }) => Promise<Made>; sendDeps: () => Promise<DispatchDeps>; edits?: EditLearning; noReply?: (chatId: string, on: boolean) => Promise<boolean> };
 /** What a sent draft the owner edited teaches (design 3.4): the chat lines the draft answered, the room's reply model, the lesson reader, and the learning entry it goes to (kakaoKeys: that room's profile). */
 export type EditLearning = { answered: (d: Draft) => Promise<string>; ask: (system: string, user: string, chatId: string) => Promise<string>; lessonOfEdit: LessonOfEdit; learn: (input: LearnInput) => void };
 
@@ -41,7 +41,8 @@ export function kakaoAdapter(kit: KakaoKit): ReplyAdapter {
 	const withOriginal = async (d: Draft): Promise<DraftView> => {
 		const v = kakaoView(d, readDrafts(kit.paths)), original = kit.original ? await kit.original(d).catch(() => undefined) : undefined;
 		const at = sentAtOf(d);
-		return { ...v, ...(original ? { original } : {}), ...(at === undefined ? {} : { sent: { at, how: "owner" as const } }) };
+		const closable = v.draft.state === "pending" && !!kit.noReply;
+		return { ...v, ...(closable ? { can: { ...v.can, skip: true } } : {}), ...(original ? { original } : {}), ...(at === undefined ? {} : { sent: { at, how: "owner" as const } }) };
 	};
 	const done = (r: SendResult) => (r.ok ? { ok: true as const } : { ok: false as const, reason: { code: codeOf(r.code), text: r.reason ?? "" } });
 	const learnEdit = (ref: string): void => {
@@ -85,6 +86,10 @@ export function kakaoAdapter(kit: KakaoKit): ReplyAdapter {
 		edit: async (ref, text) => done(editDraft(ref, text, { paths: kit.paths })),
 		drop: async ref => done(dropDraft(ref, { paths: kit.paths })),
 		restore: async ref => done(restoreDraft(ref, { paths: kit.paths })),
+		skip: async (ref, on) => {
+			const d = draftOf(ref);
+			return d && kit.noReply && (await kit.noReply(d.chatId, on)) ? { ok: true } : { ok: false, reason: { code: "not_supported", text: "이 대화방은 답장 안 함으로 닫을 수 없어요" } };
+		},
 		markSent: async ref => done(confirmSent(ref, { paths: kit.paths })),
 		prove: async ref => {
 			const d = draftOf(ref);

@@ -15,7 +15,7 @@ import { kakaoReply } from "./kakao/gateway.ts";
 import { linkedComment } from "./comments/linked.ts";
 import { isCommentPlace } from "./comments/reply-adapter.ts";
 import { claimFile, getDraft, listDrafts, mailAdapter, mailLane, replyLearning, unlessUnreadable } from "./reply-mail.ts";
-import { mailByKey, mailTarget } from "./mail.ts";
+import { mailByKey, mailTarget, setMailNoReply } from "./mail.ts";
 import { claimHolder } from "./draft-claim.ts";
 import { approvalHash, createApprovalSender, MAY_HAVE_GONE_OUT, refOfQuestion, runCli, type SendAction, type SendJob, type SendLook, type SendResult, type SendTarget } from "./approval-send.ts";
 import { readDrafts } from "./kakao/send.ts";
@@ -27,7 +27,7 @@ import { setAskLearned } from "./askbuttons.ts";
 import { createReplyActions, sendOf, setReplies } from "./reply-actions.ts";
 import type { ReplyAdapter } from "./reply-types.ts";
 
-const mail = mailAdapter(undefined, mailByKey);
+const mail = mailAdapter(undefined, mailByKey, setMailNoReply);
 const adapters: ReplyAdapter[] = [mail, commentReply, kakaoReply];
 /** The adapter whose store holds `ref`. */
 const adapterOf = (ref: string): ReplyAdapter | undefined => adapters.find(a => a.target(ref));
@@ -200,9 +200,10 @@ const cardOfRef = newestDraftCard;
 export const replies = createReplyActions({
 	adapters,
 	sender,
-	recordPick: ({ surface, conv, q, n, label, note, hash, until, from, notice }) => {
+	recordPick: ({ surface, conv, q, n: given, label, note, hash, until, from, notice }) => {
 		const ref = refOfQuestion(q);
 		const card = ref ? openCardOf(conv, ref, notice) : undefined;
+		const n = given || ((card && allNotices().find(x => x.id === card.id)?.decision?.options.find(o => o.label === label)?.n) ?? 0);
 		// A word that is no card option (직접 고치기, n 0) is written as its label alone.
 		const said = `${n ? `${n}) ` : ""}${label}`;
 		// A change (고치기, 직접 고치기) keeps its card open: the revise moves it to the new draft, the edit redraws it in place. Its record names no

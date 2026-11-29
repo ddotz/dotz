@@ -49,7 +49,16 @@ tone is learned per install, from that install's user, and lives only under `<DA
 
 The offer is a `[ask]` built by `draftApprovalBlock` (1) 보내기 / 2) 고치기 / 3) 보내지 않기). `draft.ts send <id>` goes out only
 when `draftVerdict` (hub/draft-approval.ts) finds the user's latest pick for exactly that id, made after the draft was created,
-to be 보내기. Without a pick, with a pick for another id, after 고치기 or 보내지 않기: refused.
+to be 보내기. Without a pick, with a pick for another id, after 고치기, 보내지 않기 or 답장 안 함: refused.
+
+보내지 않기 and 답장 안 함 are two answers (owner 2026-11-29: 4 of 10 mails whose draft was dropped sat as 답장 필요 for 3 to 16 days, and he
+could not tell "I will answer this myself" from "this needs no answer"). `3) 보내지 않기` keeps its number and meaning: the draft is dropped
+and the item keeps waiting for his own reply (`초안만 버려요. 답장 필요로 남아요`; hub/mail.ts `settleMailDrafts` turns the mail back to 답장 필요).
+A card whose draft answers a received item (a mail reply, not a mail he composes; a comment reply; a KakaoTalk room reply) also offers
+`답장 안 함` after every other option (`draftApprovalBlock` `skip`, action `skip`): the draft is dropped the same way and the item is marked
+답장 안 함 by the owner (mail `setMailNoReply`, comment `dismissed.json`, KakaoTalk the waved-off logId), so it leaves 답장 필요 and 미답장
+everywhere. His own reply later still makes the mail 답장함 (`nextReply`). 되돌리기 restores the draft and reopens the item (`restore` with `reopen`).
+A card drawn before this has no 답장 안 함 and reads and answers as before.
 
 The owner is asked once, with a complete draft (owner 2026-10-26): a draft that comes back with `questions` goes back to the model
 once (`buildDraft`, mail and comments) to settle them from the message, context and tone; what is still open is a fact only the owner

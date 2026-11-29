@@ -9,7 +9,7 @@ const RQ_OPEN = new Set();   // card keys whose long body was unfolded (펼치�
 // A press waits for its answer in the card itself: rqPress = the action in flight (its button says so, the others stay off in place), rqFail = the line a failed
 // action leaves right above the buttons (never a toast over the card's rows). Both are keyed by the notice (rqNtKey); a queue item keeps its own (RA.busy, RA.fail).
 const rqPress = new Map(), rqFail = new Map();
-const RQ_PRESS = { send: TX("decision.pending.send"), fix: TX("decision.pending.revise"), drop: TX("decision.pending.drop") };
+const RQ_PRESS = { send: TX("decision.pending.send"), fix: TX("decision.pending.revise"), drop: TX("decision.pending.drop"), skip: TX("decision.pending.drop") };
 const rqNtKey = n => `nt:${n.id}`;
 const rqFailOf = (e, act) => ((e && e.data) || {}).code === "changed" ? { text: TX("reply.changed"), code: "changed" } : ({ text: act === "send" ? (e instanceof TypeError ? TX("decision.fail.send_offline") : TX("decision.fail.send")) : e instanceof TypeError ? TX("decision.fail.act_offline") : TX("decision.fail.act"), why: e instanceof TypeError ? "" : String((e && e.message) || "") });   // changed: the hub refused a 보내기 of a version the card no longer shows
 // The app key of an instance id ("mail-2" -> "mail", a peer's "kakao~h1" -> "kakao").
@@ -53,7 +53,7 @@ function rqBodyNode(key, b) {
 // handler leaves its button disabled; `busy` disables them all. a.quiet: 보내기 is tonal (one filled control per screen: only the lead card's is filled).
 function rqActsNode(a) {
   const b = (cls, k, text, fn) => el("button", { class: cls, type: "button", "data-k": k, disabled: !!a.busy || !fn, text: a.busy && a.press === k ? RQ_PRESS[k] : text, onclick: fn });
-  return el("div", { class: "dr-act dr-row rq-acts" }, b(`btn${a.quiet ? " tonal" : ""} sm dr-send`, "send", TX("common.send"), a.send), ...(a.only || []).map(o => b("btn text sm", o.k, o.text, a.send && o.fn)), b("btn tonal sm", "fix", TX("decision.fix"), a.fix), b("btn text sm dr-drop", "drop", TX("decision.drop"), a.drop));
+  return el("div", { class: "dr-act dr-row rq-acts" }, b(`btn${a.quiet ? " tonal" : ""} sm dr-send`, "send", TX("common.send"), a.send), ...(a.only || []).map(o => b("btn text sm", o.k, o.text, a.send && o.fn)), b("btn tonal sm", "fix", TX("decision.fix"), a.fix), b("btn text sm dr-drop", "drop", TX("decision.drop"), a.drop), a.skip ? b("btn text sm", "skip", TX("decision.skip"), a.skip) : null);
 }
 // An AI-revised draft shows what changed against the draft it replaced (the item's draft.replaces.text): the words that came in are marked (<ins>), the ones that went
 // stand struck (<del>) where they were. rqDiffOps is the word-level diff as ops in the new text's order, ["=" | "+" | "-", word, the white space after it]; null when
