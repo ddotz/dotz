@@ -118,6 +118,8 @@ mailActions(source) { return source === "work" ? ["read", "unread", "trash"] : u
 
 zele's mail that waits for an answer is checked against its real thread, and a mail the owner answered from another app or script becomes 답장함 (`POST /api/mail/reconcile`, and every 10 minutes at most 20 threads). For a plugin's source that needs `mailThread`:
 
+A new mail the owner sends through dotz (a mail he composes, or the mail that goes with a comment reply) can answer a received mail without being its reply: it has another subject and sits in no thread of it. Right after such a send (`hub/after-sent.ts`), when its recipient has mail still waiting (답장 필요 or 초안 있음, received before it, inside the 30-day window), one short call on the mail app's reply model sees the sent mail and those waiting mails and answers the numbers it answers (`hub/answered-by-new-mail.ts`). A mail it names becomes 답장함 and its conversation gets one gateway line saying so; 0, anything that is not only numbers, a number outside the list, a failed or late call (15 s) change nothing. No call when nobody waits, and none in a process without the gateway's wiring.
+
 ```ts
 async mailThread(mail) { // mail: { source, id, account? }, the id the mail was posted with
 	if (mail.source !== "work") return undefined; // not mine

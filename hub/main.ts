@@ -96,6 +96,7 @@ import { DRAFT_ID, draftStoreIntact, listDrafts, unlessUnreadable } from "../fea
 import { readMailBody, zeleHistory } from "../features/reply-drafts/lib/senders.ts";
 import { installSentMail, realRunner, refreshPairs } from "../features/reply-drafts/lib/tone.ts";
 import { defaultCall } from "./reply-mail.ts";
+import { gatewayAnswerJudge, setAnswerJudge } from "./answered-by-new-mail.ts";
 import { loadSettings } from "../features/reply-drafts/lib/settings.ts";
 import { setFollowupWake } from "./followup.ts";
 import { startHostSweep } from "./runtime/omo-hosts.ts";
@@ -394,6 +395,7 @@ function classifyStoredMails(): void {
 	if (n) log(`mail: ${n} stored mails classified`);
 }
 classifyStoredMails();
+setAnswerJudge(gatewayAnswerJudge((target, text) => void out(target, text, undefined, { source: "gateway", nk: "gateway-note" }).catch(e => log(`answered-mail note to ${target} failed: ${e}`))));
 backfillMailSummaries();
 void resumeOffers(draftDeps()).then(results => results.length && log(`mail: ${results.length} reply draft offers resumed from the queue file`));
 // A mail he opened in dotz is read in its mailbox too (zele: `mail read-mark`, a plugin: its mailAction): hub/mail-sync.ts, mailbox side only.

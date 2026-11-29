@@ -11,7 +11,7 @@ import { paths, writeAtomic } from "./settings.ts";
 
 // held = set aside by 답장 안 해도 돼요 on its mail (holdDrafts); 되돌리기 makes it pending again (restoreDrafts).
 // answered = the owner replied to the mail outside dotz (hub/mail-reconcile.ts); the draft is closed like a sent one, never sent.
-export type AfterStage = "recorded" | "followup" | "closed";
+export type AfterStage = "recorded" | "followup" | "closed" | "answers";
 export type DraftStatus = "pending" | "sent" | "dropped" | "stale" | "held" | "answered";
 /** What the one check before a card found (check-draft.ts): `refuse` = lint findings that refuse the send (recipient, empty, length, placeholder), `warn` = what the owner confirms with 이대로 보내기 (a ban the text still holds, the style judge's notes); `judged` = the part of `warn` the style judge found, the one thing a later read cannot recompute without a model. */
 export type DraftCheck = { refuse: string[]; warn: string[]; judged: string[] };

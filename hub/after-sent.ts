@@ -6,6 +6,7 @@
 // `learn` hook right after (hub/approval-send.ts learnFrom, marked by the draft's `editLearned`), or by the CLI itself when no gateway ran it.
 import { stagedFiles } from "../features/reply-drafts/lib/staged.ts";
 import { log } from "./config.ts";
+import { closeAnsweredByNewMail } from "./answered-by-new-mail.ts";
 import { broadcast } from "./events.ts";
 import { mailInstance, triggerFollowup, type FollowupResult } from "./followup.ts";
 import { mailKey, mailTarget, recordSentByDotz, setMailReply } from "./mail.ts";
@@ -42,5 +43,6 @@ async function steps(draft: DraftRec): Promise<FollowupResult> {
 	if (rec.compose) followup = "none";
 	else if (claimAfter(id, "followup")) await step("follow-up", () => void (followup = triggerFollowup({ app: mailInstance(rec.ref), kind: "mail", key: id, ids: { draft: id, mail: rec.ref } })));
 	if (!rec.compose && claimAfter(id, "closed")) broadcast({ kind: "mail_unreplied", target: mailTarget(rec.ref) });
+	if (rec.compose && claimAfter(id, "answers")) await step("waiting mails it answers", () => closeAnsweredByNewMail({ to: rec.to, cc: rec.cc, subject: rec.subject, body: rec.body, files: stagedFiles(id).map(f => f.name), at: new Date().toISOString() }));
 	return followup;
 }
