@@ -185,7 +185,7 @@ function recipeIndex(dataDir: string): string {
 	}
 	if (!files.length) return "";
 	const more = files.length - lines.length;
-	return `## Saved recipes (${dir}/<id>/recipe.md, read it when the work matches, before working it out again; nothing here starts by itself)\n${lines.join("\n")}${more ? `\n+${more} more: ls that folder` : ""}`;
+	return `## Saved recipes (${dir}/<id>/recipe.md, read it when the work matches, before working it out again; nothing here starts by itself)\n${lines.join("\n")}${more ? `\n+${more} more: grep -ril <word> that folder` : ""}`;
 }
 
 const CAP = 12_000;

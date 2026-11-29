@@ -237,7 +237,9 @@ The gateway settles the answer with no model turn. Until a save, the draft stays
 `recipes/<id>/recipe.md` (frontmatter `name` and `when`, then the steps) and the script next to it. A skip is remembered: the same
 shape is never proposed again, even from new work. A candidate passed over or a card left unanswered may return after 30 days.
 
-Every session prompt lists saved recipes in one line each (id, name, when), at most 700 characters, and the steps are read from the
+A session that just worked out a new kind of mission keeps it at once, with no card: `bun hub/recipes.ts save --slug <id> --name <name> --when <when> --body-file <file> [--script-file <file>]` (the same checks as a proposed draft; a save under an existing slug replaces that recipe and keeps the old text as `recipe.prev.md`). `MODE.md` (Finishing the mission) tells it when.
+
+Every session prompt lists saved recipes in one line each (id, name, when), at most 700 characters, newest first (the rest are counted, with a grep over the folder to find one), and the steps are read from the
 file only when the work matches. A recipe never runs by itself and no watch comes with it. Delete the folder to drop one.
 
 ## Surviving updates

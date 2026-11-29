@@ -1,7 +1,7 @@
 // Recipes: work that ended well, kept for next time (docs/customization.md "Recipes"). The gateway picks at most one candidate a night from the
 // sessions it already recorded and adds it to the existing reflection turn; that turn drafts the steps and posts the card. The owner's answer is
 // settled here, with no model turn: only a save writes to <data>/custom/recipes, a skip is remembered, and nothing is ever run or watched.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { fitSubject } from "./card-text.ts";
@@ -73,9 +73,9 @@ export function recipeBlock(now = Date.now()): string {
 const FILE_NAME = /^[A-Za-z0-9][\w.-]{0,59}$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const LINE = (max: number) => new RegExp(`^[^\\n]{1,${max}}$`);
-function checkDraft(d: Draft): void {
+function checkDraft(d: Draft, replace = false): void {
 	if (!SLUG.test(d.slug)) throw new Error(`slug must be lowercase letters, digits and dashes: ${d.slug}`);
-	if (existsSync(join(recipesDir(DATA_DIR), d.slug))) throw new Error(`a recipe named ${d.slug} already exists`);
+	if (!replace && existsSync(join(recipesDir(DATA_DIR), d.slug))) throw new Error(`a recipe named ${d.slug} already exists`);
 	if (!LINE(40).test(d.name) || !LINE(120).test(d.when)) throw new Error("name (40 chars) and when (120 chars) are one line each");
 	if (!d.body.trim() || d.body.length > 2000) throw new Error("body is 1 to 2000 characters");
 	if (d.script && (!FILE_NAME.test(d.script.file) || d.script.file.toLowerCase() === "recipe.md" || d.script.text.length > 8000)) throw new Error("script needs a plain file name and at most 8000 characters");
@@ -100,11 +100,12 @@ export function proposeRecipe(id: string, draft: Draft, now = Date.now()): strin
 	return `${m.recipeCard(draft, cardPreview(draft.body))}\n\n${card}`;
 }
 
-function store(d: Draft): string {
-	const dir = join(recipesDir(DATA_DIR), d.slug);
-	if (existsSync(dir)) throw new Error(`a recipe named ${d.slug} already exists`);
+function store(d: Draft, replace = false): string {
+	const dir = join(recipesDir(DATA_DIR), d.slug), file = join(dir, "recipe.md");
+	if (existsSync(dir) && !replace) throw new Error(`a recipe named ${d.slug} already exists`);
 	mkdirSync(dir, { recursive: true });
-	writeAtomic(join(dir, "recipe.md"), `---\nname: ${d.name}\nwhen: ${d.when}\n---\n${d.body.trim()}\n`);
+	if (existsSync(file)) renameSync(file, join(dir, "recipe.prev.md"));
+	writeAtomic(file, `---\nname: ${d.name}\nwhen: ${d.when}\n---\n${d.body.trim()}\n`);
 	if (d.script) writeAtomic(join(dir, d.script.file), d.script.text, 0o755);
 	return dir;
 }
@@ -129,11 +130,25 @@ export function recipeAnswer(text: string, now = Date.now()): string | undefined
 	}
 }
 
-if (import.meta.main && process.argv[2] === "propose" && process.argv[3]) {
-	const { values: v } = parseArgs({ args: process.argv.slice(4), options: { slug: { type: "string" }, name: { type: "string" }, when: { type: "string" }, "body-file": { type: "string" }, "script-file": { type: "string" } } });
-	if (!v.slug || !v.name || !v.when || !v["body-file"]) throw new Error("propose <id> --slug s --name n --when w --body-file f [--script-file f]");
+export function saveRecipe(draft: Draft): string {
+	checkDraft(draft, true);
+	return store(draft, true);
+}
+
+const USAGE = "--slug s --name n --when w --body-file f [--script-file f]";
+function draftArgs(args: string[]): Draft {
+	const { values: v } = parseArgs({ args, options: { slug: { type: "string" }, name: { type: "string" }, when: { type: "string" }, "body-file": { type: "string" }, "script-file": { type: "string" } } });
+	if (!v.slug || !v.name || !v.when || !v["body-file"]) throw new Error(`needs ${USAGE}`);
 	const script = v["script-file"];
-	console.log(proposeRecipe(process.argv[3], { slug: v.slug, name: v.name, when: v.when, body: readFileSync(v["body-file"], "utf8"), ...(script ? { script: { file: script.split("/").at(-1)!, text: readFileSync(script, "utf8") } } : {}) }));
+	return { slug: v.slug, name: v.name, when: v.when, body: readFileSync(v["body-file"], "utf8"), ...(script ? { script: { file: script.split("/").at(-1)!, text: readFileSync(script, "utf8") } } : {}) };
+}
+
+if (import.meta.main && process.argv[2] === "propose" && process.argv[3]) {
+	console.log(proposeRecipe(process.argv[3], draftArgs(process.argv.slice(4))));
 	// events.ts keeps a timer alive for the gateway, which would hold this one-shot open.
+	process.exit(0);
+}
+if (import.meta.main && process.argv[2] === "save") {
+	console.log(saveRecipe(draftArgs(process.argv.slice(3))));
 	process.exit(0);
 }

@@ -8,7 +8,7 @@ import { msg } from "./i18n.ts";
 import { bursts, flush, intake } from "./intake.ts";
 import { awaiting } from "./outbound.ts";
 import { reflectPrompt } from "./reflect.ts";
-import { COSTLY_SESSION_BYTES, proposeRecipe, recipeAnswer, recipeBlock } from "./recipes.ts";
+import { COSTLY_SESSION_BYTES, proposeRecipe, recipeAnswer, recipeBlock, saveRecipe } from "./recipes.ts";
 
 const DAY = 24 * 3600_000;
 const NOW = Date.now();
@@ -163,4 +163,15 @@ test("the owner's answer is settled by the gateway with no model turn", async ()
 	flush("web");
 	expect(existsSync(join(dir, "weekly-report", "recipe.md"))).toBe(true);
 	expect(awaiting.get("web") ?? []).toEqual([]);
+});
+
+test("a session keeps a way it just worked out with no card: the next prompt lists it, a second save under the slug replaces it and keeps the old one, a bad draft is refused", () => {
+	const where = saveRecipe(draft);
+	expect(readFileSync(join(where, "recipe.md"), "utf8")).toBe(`---\nname: ${draft.name}\nwhen: ${draft.when}\n---\n${draft.body}\n`);
+	expect(featurePrompt(DATA_DIR, "lanes")).toContain(draft.name);
+	saveRecipe({ ...draft, body: "the way that works now" });
+	expect(readFileSync(join(where, "recipe.md"), "utf8")).toContain("the way that works now");
+	expect(readFileSync(join(where, "recipe.prev.md"), "utf8")).toContain(draft.body);
+	expect(() => saveRecipe({ ...draft, slug: "Bad Slug" })).toThrow("slug");
+	expect(readdirSync(dir)).toEqual([draft.slug]);
 });
