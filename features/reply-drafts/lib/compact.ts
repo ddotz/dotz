@@ -9,6 +9,7 @@ import { HEADINGS, INSTALL, levelsOf, loadStyle, paths, profileBullets, writeAto
 export const COMPACT_OVER = 12;
 /** The most lines a compaction leaves. */
 export const COMPACT_MAX = 8;
+export const COMPACT_AT_ONCE = COMPACT_OVER + 1;
 /** How long the compaction call may take before nothing changes. */
 export const COMPACT_TIMEOUT_MS = 30_000;
 /** How long a profile whose compaction failed waits before a draft tries it again; the next correction tries it at once. */
@@ -145,8 +146,9 @@ export function compactedLines(corrections: string[], c: Compaction): { line: st
 
 /** Folds the `## 고친 점` lines of exactly the profile of `key` into at most 8 conditions in ONE model call (`deps.learnCall`, 30 s at most), only when it holds more than 12 lines (with `force`, at least 2). An answer `checkCompaction` refuses, a thrown or late call, or a line added while the model was asked changes nothing and logs one line (a refused or failed call also goes on record in compactFailures until one works); otherwise every original line that goes is journalled (`merged` with the line it went into, or `dropped`) and stays in the file, marked under `## 합쳐진 고친 점` with the line it went into or why it was dropped, as the section is rewritten in one locked edit. The line counts before and after; undefined when nothing was compacted. */
 export async function compactCorrections(key: ToneKey | "install", deps: Pick<FlowDeps, "learnCall" | "now">, opts: { force?: boolean } = {}): Promise<{ before: number; after: number } | undefined> {
-	const listed = profileBullets(key, HEADINGS.corrections);
-	if (!(listed.length > COMPACT_OVER || (opts.force && listed.length >= 2))) return undefined;
+	const all = profileBullets(key, HEADINGS.corrections);
+	if (!(all.length > COMPACT_OVER || (opts.force && all.length >= 2))) return undefined;
+	const listed = all.slice(0, COMPACT_AT_ONCE);
 	const learnCall = deps.learnCall;
 	if (!learnCall) return undefined;
 	const profile = profileOf(key);
@@ -154,7 +156,7 @@ export async function compactCorrections(key: ToneKey | "install", deps: Pick<Fl
 	const at = (deps.now ?? (() => new Date()))().toISOString();
 	const failed = (why: string): undefined => {
 		console.error(`reply draft: ${what}: ${why}`);
-		writeFailures({ ...readFailures(), [profile]: { at, why, lines: listed.length } });
+		writeFailures({ ...readFailures(), [profile]: { at, why, lines: all.length } });
 		return undefined;
 	};
 	const worked = (counts: { before: number; after: number }) => {
@@ -177,8 +179,8 @@ export async function compactCorrections(key: ToneKey | "install", deps: Pick<Fl
 	if (checked.kind === "refused") return failed(checked.why);
 	const kept = compactedLines(listed, checked.compaction);
 	const after = kept.map(k => k.line);
-	if (after.length === listed.length && after.every((l, i) => l === listed[i])) return worked({ before: listed.length, after: after.length });
-	if (profileBullets(key, HEADINGS.corrections).some((l, i) => l !== listed[i]) || profileBullets(key, HEADINGS.corrections).length !== listed.length) {
+	if (after.length === listed.length && after.every((l, i) => l === listed[i])) return worked({ before: all.length, after: all.length });
+	if (profileBullets(key, HEADINGS.corrections).some((l, i) => l !== all[i]) || profileBullets(key, HEADINGS.corrections).length !== all.length) {
 		console.error(`reply draft: ${what}: its lines changed while the model was asked`);
 		return undefined;
 	}
@@ -189,7 +191,7 @@ export async function compactCorrections(key: ToneKey | "install", deps: Pick<Fl
 	}
 	const dropped = checked.compaction.dropped.map(d => ({ kind, text: listed[d.at]! }));
 	replaceRecords(scope, dropped, undefined, undefined, taken => journalAdd(taken.map(t => ({ ...base, line: t.text, id: t.id, by: "compact" as const, why: "dropped" as const, newLine: "" as const }))));
-	return worked({ before: listed.length, after: profileBullets(key, HEADINGS.corrections).length });
+	return worked({ before: all.length, after: profileBullets(key, HEADINGS.corrections).length });
 }
 
 /** Before a draft of `key` (offer.ts, the draft CLI), so a long 고친 점 is folded even when no new correction comes: every level profile of the draft (settings.ts levelsOf) with more than 12 corrections is compacted, then, while the corrections of all levels together pass the prompt's budget (hub/reply-draft.ts promptCorrections), the other levels with at least 2 lines too, the longest first. A profile whose compaction failed less than a day ago waits (compactFailures). What still does not fit is left out of the prompt oldest first: that count (the one hub/reply-draft.ts budgetedLines gives the prompt) is logged and returned. */

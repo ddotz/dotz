@@ -165,7 +165,8 @@ A chat message that needs his own decision still asks first (exit 4), since the 
   instead of `앞으로 … 반영해요` when the line was already there. Only a stored correction refines.
   A long `## 고친 점` is compacted by `compactCorrections` (`lib/compact.ts`): after a correction is stored and the card redrawn
   (`refineAfterCorrection`, a failure only logged) when the profile holds more than 12 of them, and on `draft.ts correct --tidy` (at
-  least 2). One call through `learnCall` (30 s at most) sees only that profile's `## 고친 점` lines as `C1..` with their dates, as data,
+  least 2). One call through `learnCall` (30 s at most) sees only that profile's `## 고친 점` lines as `C1..` with their dates, as data
+  (of a profile longer than 13 lines only the oldest 13, `COMPACT_AT_ONCE`: on one install every call over 26 or 35 lines ran past the 30 s, 7 of 7, and those of 6 and 12 lines answered; the rest are folded by the next calls; the time a compaction before an offered draft takes is added to that draft's 60 s budget, `offer.ts`),
   and answers `{"lines":[{"text","sources":["C1"]}],"dropped":[{"id","why":"one-off"|"not a rule"|"duplicate"}]}`: at most 8 lasting
   conditions in the owner's words, each merged only from lines that say the same thing, the newer winning a disagreement, a one-off
   rewrite, a question or a chat remark dropped. Code applies it only when it keeps at least one line, every text is one line of 1..288

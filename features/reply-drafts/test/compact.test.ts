@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import fc from "fast-check";
 import { promptCorrections } from "../../../hub/reply-draft.ts";
-import { advance } from "../../../hub/runtime/test-clock.ts";
+import { advance, flush } from "../../../hub/runtime/test-clock.ts";
 import { mailAdapter } from "../../../hub/reply-mail.ts";
 import { runDraft } from "../bin/draft.ts";
 import { compactCorrections, compactFailures, compactForPrompt } from "../lib/compact.ts";
@@ -242,6 +242,17 @@ test("a text of exactly 288 code points (300 with its date) and a leading date t
 	expect(profileBullets(ROOM, HEADINGS.corrections)).toEqual([COMPACTED[0], COMPACTED[1], `2030-01-12: ${long}`, COMPACTED[3]]);
 });
 
+test("a profile longer than 13 lines gives one call only its oldest 13 and leaves the newer ones as they are", async () => {
+	const later = Array.from({ length: 13 }, (_, i) => `2030-02-${String(i + 1).padStart(2, "0")}: 나중에 고친 점 ${i + 1}`);
+	write([...THIRTEEN, ...later]);
+	const m = model(() => answer());
+	expect(await compactCorrections(ROOM, { learnCall: m.learnCall })).toEqual({ before: 26, after: COMPACTED.length + later.length });
+	expect(m.asked).toHaveLength(1);
+	expect(m.asked[0]!.user).toContain("C13. 2030-01-13");
+	expect(m.asked[0]!.user).not.toContain("C14.");
+	expect(sorted(profileBullets(ROOM, HEADINGS.corrections))).toEqual(sorted([...COMPACTED, ...later]));
+});
+
 test("12 corrections make no call without force; with force they are compacted; one correction is never compacted", async () => {
 	write(THIRTEEN.slice(0, 12));
 	const before = ledgerNow();
@@ -398,6 +409,25 @@ test("a draft whose corrections pass the prompt's budget says on its card how ma
 	const fits = listDrafts().find(d => d.mailId === "msg-2")!;
 	expect(fits.leftOut).toBeUndefined();
 	expect((await mailAdapter(() => ({}), () => undefined).get(fits.id))?.draft.notes).toBeUndefined();
+});
+
+test("the time a compaction takes before a draft is not taken from the draft's own time: two that never answer (30 s each) still leave a draft", async () => {
+	seedRules("install", { correction: THIRTEEN });
+	seedRules({ app: "mail" }, { correction: THIRTEEN.map(l => `${l} (메일)`) });
+	enable(env);
+	const log = quiet();
+	const drafted: string[] = [];
+	let folding = 0;
+	const call = (system: string, user: string): Promise<string> => (system.startsWith("You keep a reply assistant's style conditions tidy") ? (folding++, new Promise<string>(() => undefined)) : (drafted.push(user), Promise.resolve(j(goodReply))));
+	const offered = offerMailDraft({ ...mailFixture, key: "m-slow", id: "msg-slow" }, { send: () => undefined, call });
+	for (const nth of [1, 2]) {
+		while (folding < nth) await flush();
+		await advance(30_000);
+	}
+	expect(await offered).toBe("offered");
+	log.mockRestore();
+	expect(drafted.length).toBeGreaterThan(0);
+	expect(listDrafts().some(d => d.mailId === "msg-slow")).toBe(true);
 });
 
 const TEXTS = ["끝인사는 짧게", "존댓말로 쓴다", "이모지 😀 하나", "\"따옴표\" $(rm) `x`", "", " ", "줄\n바꿈", "2030-05-05: 날짜 붙은 줄", "가".repeat(300), "가".repeat(301)];

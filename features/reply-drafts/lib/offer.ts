@@ -390,7 +390,9 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		if (cands?.files.length) item.candidates = cands.files.map(f => f.rel);
 		else if (cands && asked) item.files = [];
 		// A long 고친 점 is folded before its prompt is built (compact.ts), on the reply model of the mail's app.
+		const foldingSince = Date.now();
 		await compactForPrompt(draftRules({ ...item, ...(box ? { box: box.id, instance } : {}) }, item).key, { learnCall: app => deps.call ?? replyCall(app) }).catch(e => log(`reply draft: corrections for mail ${m.key} not compacted: ${(e as Error).message}`));
+		trace.deadline += Date.now() - foldingSince;
 		const built = await buildDraft(item, { ...(box ? { box: box.id, instance } : {}), source: m.source, mailId: m.id, ref: m.key, ...(m.account ? { account: m.account } : {}), ...(m.attachments?.length ? { origAttachments: m.attachments.length } : {}) }, flow);
 		if (built.action !== "draft") {
 			log(`reply draft: mail ${m.key} skipped: ${built.reason}`);
