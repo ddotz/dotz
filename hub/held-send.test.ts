@@ -115,3 +115,9 @@ test("a held send is not posted twice when the turn ends with a final answer", a
 	expect(state.posts).toEqual([{ text: "PART-ONE\n\nPART-TWO", replyTo: "a1" }]);
 	expect(state.notes).toEqual([]);
 });
+
+test("the same dotz_send text to the same conversation right after is a second copy; another text or conversation is not", () => {
+	const { q, dotzSend } = setup();
+	expect(dotzSend("P38 merged")).toBe("sent");
+	expect([q.repeated("web", "P38 merged"), q.repeated("web", " P38 merged\n"), q.repeated("web", "P39 merged"), q.repeated("ch:1", "P38 merged")]).toEqual([true, true, false, false]);
+});

@@ -42,7 +42,7 @@ import { ASK_ITEM } from "./lanerelay.ts";
 import { parseDecisions } from "./choices.ts";
 import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn } from "./handed.ts";
 import { createAskAgain } from "./prompts-ask.ts";
-import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
+import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, RESEND_MS, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
 export type { Prompt, OwnerMessage, Pending, WorkLink, OpenRequest, WorkRow, Reply, PromptDeps } from "./prompts-model.ts";
 
 /**
@@ -228,6 +228,7 @@ export function createPrompts(deps: PromptDeps) {
 		return ref;
 	}
 
+	const repeated = (target: string, text: string): boolean => !!text.trim() && recentSent.some(s => s.target === target && [text.trim(), stripLater(text).trim()].includes(s.text) && Date.now() - s.at <= RESEND_MS);   // the very text just sent (or held) there: a second copy
 	/**
 	 * A dotz_send without update_key to the channel the current turn answers: true when it is held for the final answer.
 	 * A reply to a message steered into this turn (by reply_to, or the channel's steered message when none is named) is
@@ -795,5 +796,5 @@ export function createPrompts(deps: PromptDeps) {
 	/** Messages of this conversation with a turn of their own still to come: an answer to another message there does not settle them. */
 	const waitingIds = (target: string): string[] => [...openDeferred(), ...prompts.filter(p => !p.seen)].flatMap(p => (p.target && sameConv(p.target, target) ? [...new Set([...(p.refs ?? []), ...(p.replyTo ? [p.replyTo] : [])])] : []));
 
-	return { deliver, settleSteered: burst.settle, sent, holdEarly, cancel, retarget, markAnswered, isAnswered, redeliverSteered: burst.redeliver, onPrompt, onText, settleTurn, onAnswer, replay, reopen, waitingOnWorkers, deferredOpen, turnAt, queued: () => prompts.slice(), current: () => current, linkOf: (id: string) => links.get(id), link, workersSpawned, workersDone, workersSteered, resultFor, openRequests, dropOpen, waitingIds };
+	return { deliver, settleSteered: burst.settle, sent, repeated, holdEarly, cancel, retarget, markAnswered, isAnswered, redeliverSteered: burst.redeliver, onPrompt, onText, settleTurn, onAnswer, replay, reopen, waitingOnWorkers, deferredOpen, turnAt, queued: () => prompts.slice(), current: () => current, linkOf: (id: string) => links.get(id), link, workersSpawned, workersDone, workersSteered, resultFor, openRequests, dropOpen, waitingIds };
 }
