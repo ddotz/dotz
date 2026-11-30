@@ -76,7 +76,7 @@ export const mailKeep = (c: unknown = cfg): number => {
 };
 const BODY_MAX = 20_000;
 const SUMMARY_MAX = 2000;
-const THREAD_ID = /^\d{15,22}$/;
+const THREAD_ID = /^\d{15,22}$/, NO_SUBJECT = "(제목 없음)"; // NO_SUBJECT: the title of a mail sent without one; it still comes in
 
 const clean = (s: string) =>
 	s
@@ -354,7 +354,7 @@ export function parseMail(raw: unknown): MailInput {
 	return {
 		source: str(b.source, "source", 60, true)!,
 		id: str(b.id, "id", 200, true)!,
-		subject: str(b.subject, "subject", 300, true)!,
+		subject: str(b.subject, "subject", 300, false) || NO_SUBJECT,
 		from: str(b.from, "from", 300, false),
 		to: str(b.to, "to", 500, false),
 		cc: str(b.cc, "cc", 500, false),
@@ -717,7 +717,7 @@ export async function recordSentByDotz(d: SentByDotz, opts: { answers?: string; 
 	if (opts.compose && !row) return undefined;
 	const key = row?.key ?? mailKey(d.source, `sent-${d.id}`);
 	const at = opts.at ?? new Date().toISOString();
-	const subject = d.subject || (incoming ? (/^\s*(?:re|답장)\s*:/i.test(incoming.subject) ? incoming.subject : `Re: ${incoming.subject}`) : "(제목 없음)");
+	const subject = d.subject || (incoming ? (/^\s*(?:re|답장)\s*:/i.test(incoming.subject) ? incoming.subject : `Re: ${incoming.subject}`) : NO_SUBJECT);
 	const stored = d.files.flatMap((f, n) => {
 		try {
 			const name = safeName(f.name), file = `${key}/${n}/${name}`;

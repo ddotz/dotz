@@ -232,10 +232,20 @@ describe("postMail", () => {
 
 	test("invalid input is refused before anything happens", async () => {
 		const { deps, calls } = fakes(true);
-		for (const bad of [null, "x", { id: "1", subject: "s" }, { source: "a", subject: "s" }, { source: "a", id: "1" }, { source: "a", id: "1", subject: " " }, { source: "a", id: "1", subject: "s", thread: "abc" }, { source: "a", id: "1", subject: "s", wake: "yes" }, { source: 3, id: "1", subject: "s" }])
+		for (const bad of [null, "x", { id: "1", subject: "s" }, { source: "a", subject: "s" }, { source: "a", id: "1", subject: 3 }, { source: "a", id: "1", subject: "s", thread: "abc" }, { source: "a", id: "1", subject: "s", wake: "yes" }, { source: 3, id: "1", subject: "s" }])
 			await expect(postMail(bad, deps)).rejects.toBeInstanceOf(MailError);
 		expect(calls.events).toEqual([]);
 		expect(calls.threads).toEqual([]);
+	});
+
+	test("a mail with an empty or missing subject is taken with the no-subject title, on the web and in Discord", async () => {
+		for (const subject of [undefined, null, "", "   "]) {
+			const { deps, calls } = fakes(true);
+			const r = await postMail({ source: "work", id: uid("nosub"), subject, from: "Kim", summary: "요약" }, deps);
+			expect(mailByKey(r.key)?.subject).toBe("(제목 없음)");
+			expect(calls.events[0]).toMatchObject({ subject: "(제목 없음)" });
+			expect(calls.threads[0]?.[1]).toBe("(제목 없음)");
+		}
 	});
 
 	test("body and summary are capped", async () => {
