@@ -291,8 +291,9 @@ async function viaSession(selfChat: SelfChat | undefined, cfg: JandiConfig, msg:
 	const mainHasWebhook = cfg.rooms.some(r => r.kind === "main" && (r.incoming_url || cfg.incoming_url));
 	const wanted = msg.kind !== "worklog" && (msg.kind !== "lane" || laneReachesOwner(msg));
 	if (!selfChat || !selfChatReady(sc) || !wanted || mainHasWebhook) return { delivered: false, reason: "no room" };
-	// A project's own conversation answers behind its tag, so the computer that reads the room shows it in that project's chat (hub/relay-snapshot.ts chatTag).
-	const prefix = `${sc.reply_prefix || `[${NAME}]`} ${withChatTag(msg.kind === "project" && /^ch:\d+$/.test(msg.target) ? chatTag(msg.target) : undefined, "")}`;
+	// A project's or a session's own conversation answers behind its tag, so the computer that reads the room shows it in that chat (hub/relay-snapshot.ts chatTag).
+	const own = (msg.kind === "project" && /^ch:\d+$/.test(msg.target)) || (msg.kind === "lane" && msg.target.startsWith("lane:"));
+	const prefix = `${sc.reply_prefix || `[${NAME}]`} ${withChatTag(own ? chatTag(msg.target) : undefined, "")}`;
 	const parts = splitText(text, MAX_PART - prefix.length);
 	const hint = !!msg.options?.length && !text.split("\n").some(l => D_CLOSE.test(l));
 	for (const [i, part] of parts.entries()) {
@@ -331,7 +332,7 @@ async function sendFiles(selfChat: SelfChat | undefined, cfg: JandiConfig, msg: 
 }
 
 type StatusShare = ReturnType<typeof createSnapshotSender>;
-/** Where a self-chat command goes: `#<tag> <text>` (hub/relay-snapshot.ts) to the conversation of this computer's project with that tag, anything else to the main one. */
+/** Where a self-chat command goes: `#<tag> <text>` (hub/relay-snapshot.ts) to the conversation of this computer's project or session with that tag, anything else to the main one. */
 // The projects are read only for a tagged line: the gateway's state modules are not this adapter's imports (see runSelfChat).
 function selfChatTo(text: string, enter: (to: { target: string; text: string }) => void, log: (m: string) => void): void {
 	const { tag, text: rest } = splitChatTag(text);

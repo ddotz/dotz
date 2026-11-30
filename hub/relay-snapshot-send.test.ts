@@ -58,6 +58,15 @@ describe("buildSnapshot", () => {
 		expect(normalizeSnapshot({ ...snap, projects: [{ key: "k", name: "n", chat: "ch:42" }] })!.projects[0]).toEqual({ key: "k", name: "n" });   // only a tag passes
 	});
 
+	test("a live session with a conversation of its own carries its tag, never its target", () => {
+		const snap = buildSnapshot(sources({ sessions: [{ name: "build-1", status: "일하는 중", live: true, target: "lane:build-1" }, { name: "old-1", status: "끝남", live: false }] }), 1);
+		expect(snap.sessions).toEqual([{ name: "build-1", status: "일하는 중", live: true, chat: chatTag("lane:build-1") }, { name: "old-1", status: "끝남", live: false }]);
+		const text = encodeSnapshot("[b]", snap)!;
+		expect(text).not.toContain("lane:build-1");
+		expect(decodeSnapshot(text.slice("[b] ".length))!.sessions[0]!.chat).toBe(chatTag("lane:build-1"));
+		expect(normalizeSnapshot({ ...snap, sessions: [{ name: "s", status: "x", live: true, chat: "lane:s" }] })!.sessions[0]).toEqual({ name: "s", status: "x", live: true });   // only a tag passes
+	});
+
 	test("a live session is listed before an ended one", () => {
 		const snap = buildSnapshot(sources({ sessions: [{ name: "old", status: "done", live: false }, { name: "now", status: "running", live: true }] }), 1);
 		expect(snap.sessions.map(s => s.name)).toEqual(["now", "old"]);

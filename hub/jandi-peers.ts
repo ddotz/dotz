@@ -34,12 +34,13 @@ const stamp = (r: Rec): number => {
 const bodyOf = (r: Rec) => (typeof r.message?.content?.body === "string" ? r.message.content.body.trim() : "");
 
 /** The room's messages of one peer's conversation, oldest first: the owner's `<keyword> …` and any `<reply_prefix> …` reply. `chat`: the conversation
- *  of one of its projects (the lines behind `#<chat>`, hub/relay-snapshot.ts chatTag), undefined for its main one (the untagged lines), null for every line. */
-export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat: string | undefined | null = undefined): Line[] {
+ *  of one of its projects or sessions (the lines behind `#<chat>`, hub/relay-snapshot.ts chatTag), null for every line, undefined for its main one: the
+ *  untagged lines and those of a tag not in `projects` (its projects' tags as its snapshot names them), so a session's answers stay in the main chat too. */
+export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat: string | undefined | null = undefined, projects: ReadonlySet<string> = new Set()): Line[] {
 	const out: Line[] = [];
 	const ours = (text: string) => {
 		const s = splitChatTag(text);
-		return chat === null || s.tag === chat ? s.text : "";
+		return chat === null || s.tag === chat || (chat === undefined && !(s.tag && projects.has(s.tag))) ? s.text : "";
 	};
 	for (const r of [...records].sort((a, b) => a.id - b.id)) {
 		const body = bodyOf(r);
@@ -214,7 +215,9 @@ export function createPeerChats(deps: PeerChatDeps) {
 		async lines(key: string): Promise<Line[]> {
 			const { c, peer, chat } = await lookup(key);
 			try {
-				return linesOf(await records(c), c.member_id, peer, chat);
+				const recs = await records(c);
+				const projects = chat ? undefined : new Set(statusOf(peer, c.peers!, recs)?.snapshot.projects.flatMap(p => (p.chat ? [p.chat] : [])));
+				return linesOf(recs, c.member_id, peer, chat, projects);
 			} catch (e) {
 				return fail(peer, e);
 			}

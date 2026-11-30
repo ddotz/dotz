@@ -19,7 +19,7 @@ export const FIRST_TICK_MS = 30_000;
 export type SnapshotSources = {
 	/** `target`: the project's own conversation (`ch:<id>`); only its tag is copied. */
 	projects: Array<{ key: string; name: string; note?: string; live?: number; target?: string }>;
-	/** laneSummary() rows (hub/laneviews.ts) with `lastReportAt` added. */
+	/** laneSummary() rows (hub/laneviews.ts) with `lastReportAt` added, and `target` (`lane:<name>`) on a live one; only its tag is copied. */
 	sessions: Array<Record<string, unknown>>;
 	monitors: Monitor[];
 	todos: { open: number; items: string[] };
@@ -45,6 +45,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 			live: live(s),
 			...(s.waiting ? { waiting: true } : {}),
 			...(text(s.lastReportAt) ?? text(s.startedAt) ? { at: text(s.lastReportAt) ?? text(s.startedAt) } : {}),
+			...(text(s.target) ? { chat: chatTag(s.target as string) } : {}),
 		})),
 		monitors: src.monitors.map(m => ({
 			name: plain(m.name) ?? "",

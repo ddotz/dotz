@@ -164,7 +164,7 @@ describe("the conversation with one peer", () => {
 		]);
 	});
 
-	test("a project's lines (behind `#<chat>`) are that project's chat only; the computer's own chat leaves them out, and online counts them all", () => {
+	test("a project's lines (behind `#<chat>`) are that project's chat only; the computer's own chat leaves them out but keeps a session's, and online counts them all", () => {
 		const recs = [
 			{ id: 1, fromEntity: ME, time: NOW - HOUR, message: { content: { body: "work #a1b2c3d4 보고서 정리해 줘" } } },
 			{ id: 2, fromEntity: OTHER, time: NOW - HOUR, message: { content: { body: "[work] #a1b2c3d4 [done] 정리했어요" } } },
@@ -173,7 +173,10 @@ describe("the conversation with one peer", () => {
 		];
 		const peer = cfg.peers![0]!;
 		expect(linesOf(recs, ME, peer, "a1b2c3d4").map(l => [l.id, l.me, l.text])).toEqual([[1, true, "보고서 정리해 줘"], [2, false, "[done] 정리했어요"]]);
-		expect(linesOf(recs, ME, peer).map(l => l.id)).toEqual([3]);
+		expect(linesOf(recs, ME, peer, undefined, new Set(["a1b2c3d4", "ffffffff"])).map(l => l.id)).toEqual([3]);
+		// #ffffffff is no project of its snapshot (a session's tag): its answer is in that session's chat and still in the computer's own one
+		expect(linesOf(recs, ME, peer, undefined, new Set(["a1b2c3d4"])).map(l => [l.id, l.text])).toEqual([[3, "안녕"], [4, "다른 프로젝트"]]);
+		expect(linesOf(recs, ME, peer, "ffffffff").map(l => l.id)).toEqual([4]);
 		expect(linesOf(recs, ME, peer, null).map(l => l.id)).toEqual([1, 2, 3, 4]);
 	});
 
