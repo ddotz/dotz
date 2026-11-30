@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "8c178e920f13";
+const WEB_BUILD = "07c8397a5c8a";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -453,10 +453,10 @@ const CATALOG = {
     }
   },
   Rows: {
-    props: obj({ rows: list(obj({ title: nonEmpty }, { sub: str, meta: str, badge: str })) }, { title: nonEmpty }),
+    props: obj({ rows: list(obj({ title: nonEmpty }, { sub: str, meta: str, badge: str, url: webUrl })) }, { title: nonEmpty }),
     plain: (p) => {
       const row = (r) => {
-        const cells = [r.title, r.sub ?? "", r.meta ?? "", r.badge ?? ""];
+        const cells = [r.title, r.sub ?? "", r.meta ?? "", r.badge ?? "", r.url ?? ""];
         while (cells.length > 1 && !cells.at(-1))
           cells.pop();
         return cells.join(" | ");
@@ -861,13 +861,16 @@ function blocks(text, last, shape, meta) {
   }
   return out;
 }
+const ROW_SPLIT = /\s\|(?=\s|\||$)|(?<=\|)\|(?=\s|\||$)/;
 function rowsOf(code) {
   const src = code.split(`
 `).map((l) => l.trim()).filter(Boolean);
   const title = src[0] && src[0].startsWith("# ") ? src.shift().slice(2) : "";
   const rows = src.map((l) => {
-    const [t = "", sub = "", meta = "", badge = ""] = l.split(" | ").map((x) => x.trim());
-    return { title: t, ...sub ? { sub } : {}, ...meta ? { meta } : {}, ...badge ? { badge } : {} };
+    const cells = l.split(ROW_SPLIT).map((x) => x.trim());
+    const url = cells.length > 1 && cells.length <= 5 && webUrl(cells.at(-1)) ? cells.pop() : "";
+    const [t = "", sub = "", meta = "", badge = ""] = cells;
+    return { title: t, ...sub ? { sub } : {}, ...meta ? { meta } : {}, ...badge ? { badge } : {}, ...url ? { url } : {} };
   });
   return mk("Rows", { ...title ? { title } : {}, rows });
 }
@@ -1920,11 +1923,13 @@ const specValue = r => r.from !== undefined ? `<span class="rc-d nw-chg"><s>${in
 const specHead = head => head ? `<p>${inline(`**${head}**`)}</p>` : "";
 const specCard = body => `<div class="ans-card">${body}</div>`;
 const specLines = text => text.split("\n").map(inline).join("<br>");
-// A fence tagged 목록 is a list shown as UI rows (hub/listblock.ts writes it): each row gets a round initial, the meta on the right and a count badge.
+// A fence tagged 목록 is a list shown as UI rows (hub/listblock.ts writes it): each row gets a round initial, the meta on the right and a count badge;
+// a badge that is no count ("12.5px") is a meta line under it. A row with a source is a link that opens it in a new tab, as a source list row (02-basic-markdown.js).
 function specRowsHtml({ title, rows }) {
-  const html = rows.map(({ title: t, sub: s = "", meta = "", badge = "" }) => {
-    const initial = Array.from(t.replace(/^[^\p{L}\p{N}]+/u, ""))[0] || "·";
-    return `<div class="mlist-row"><span class="mlist-av" aria-hidden="true">${esc(initial)}</span><div class="mlist-main"><div class="mlist-t" title="${esc(t)}">${esc(t)}</div>${s ? `<div class="mlist-s">${esc(s)}</div>` : ""}</div>${meta || badge ? `<div class="mlist-r">${meta ? `<span class="mlist-m">${esc(meta)}</span>` : ""}${/^\d+\+?$/.test(badge) && badge !== "0" ? `<span class="mlist-b">${esc(badge)}</span>` : ""}</div>` : ""}</div>`;
+  const html = rows.map(({ title: t, sub: s = "", meta = "", badge = "", url = "" }) => {
+    const initial = Array.from(t.replace(/^[^\p{L}\p{N}]+/u, ""))[0] || "·", count = /^\d+\+?$/.test(badge), note = count ? "" : badge;
+    const body = `<span class="mlist-av" aria-hidden="true">${esc(initial)}</span><div class="mlist-main"><div class="mlist-t" title="${esc(t)}">${esc(t)}</div>${s ? `<div class="mlist-s">${esc(s)}</div>` : ""}</div>${meta || badge ? `<div class="mlist-r">${[meta, note].filter(Boolean).map(m => `<span class="mlist-m">${esc(m)}</span>`).join("")}${count && badge !== "0" ? `<span class="mlist-b">${esc(badge)}</span>` : ""}</div>` : ""}`;
+    return url ? `<a class="mlist-row" href="${esc(url)}" title="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>` : `<div class="mlist-row">${body}</div>`;
   });
   return `<div class="mlist">${title ? `<div class="mlist-h">${esc(title)}</div>` : ""}${html.join("")}</div>`;
 }
@@ -2018,13 +2023,13 @@ function sourcePath(url) {
 let sourceRowPressedSelected = null;
 const sourceRowSelected = row => { const sel = getSelection(); return !sel.isCollapsed && sel.containsNode(row, true); };
 document.addEventListener("click", ev => {
-  const row = ev.target.closest?.(".mlist-src a.mlist-row"), pressed = sourceRowPressedSelected;
+  const row = ev.target.closest?.(".mlist a.mlist-row"), pressed = sourceRowPressedSelected;
   sourceRowPressedSelected = null;
   if (row && (row === pressed || sourceRowSelected(row))) ev.preventDefault();
 });
 // Chromium starts no selection inside a link, only a link drag, so a row gives up its href for the press and takes it back before the click; a plain tap still opens it.
 document.addEventListener("mousedown", ev => {
-  const row = ev.button === 0 && !ev.ctrlKey ? ev.target.closest?.(".mlist-src a.mlist-row[href]") : null;
+  const row = ev.button === 0 && !ev.ctrlKey ? ev.target.closest?.(".mlist a.mlist-row[href]") : null;
   if (!row) return;
   sourceRowPressedSelected = sourceRowSelected(row) ? row : null;
   const href = row.getAttribute("href"), done = new AbortController();
@@ -7754,8 +7759,9 @@ function sysRow(id, st, e) {
 }
 // A tap: the message holding the job's result, else the worker.
 function sysOpen(row, id, title, e) {
-  const w = row.w;
+  const w = row.w, lane = laneOfRow(id);
   if (w && w.result_at) ntJump({ src: w.result_conv || eventTarget(e) || MAIN, at: w.result_at });
+  else if (lane) openTarget(`lane:${lane}`, "chat");
   else openSub("orchestrator", id, null, title);
 }
 // The result file of a finished worker: one chip row right under its line, replaced when the state is painted again.
@@ -7770,6 +7776,9 @@ function hcSysFiles(st, w) {
 }
 // The same line as the landing page's 작업 card (hcTaskBody fills what is under the title): label, title, state pill, then the result files and a full bar once done.
 const SYS_TASK = /^백그라운드 작업으로 맡겼어요:\s*(\S[\s\S]*)$/;
+// A session handed work from this chat (hub/lanework.ts): its row names `lane:<name>@<ms>`, its title follows the first colon.
+const SYS_TITLE = /^[^:]*:\s*(\S[\s\S]*)$/;
+const laneOfRow = id => (/^lane:(.+)@\d+$/.exec(id) || [])[1] || "";
 function hcTaskBody(line, w) {
   const old = line.querySelector(":scope > .ct-body");
   const files = w.status === "done" && !w.cancelled && Array.isArray(w.files) ? w.files.filter(f => f && f.path) : [];
@@ -7790,14 +7799,15 @@ function tlHome(n) {
   return last && last.classList.contains("cv-tasks") ? last : tl.appendChild(el("div", { class: "cv-tasks" }));
 }
 function sysTaskLine(e, title, hm, id) {
+  const kind = laneOfRow(id) ? TX("home.sys.lane") : TX("home.sys.bg");
   const st = el("span", { class: "cv-sys-st ct-pill", hidden: true }, el("span", { class: "dot" }), el("span"));
   const row = sysRow(id, st, e);
   const hd = el("button", { class: "ct-hd", type: "button", title: TX("home.sys.open_task"), onclick: () => sysOpen(row, id, title, e) },
-    el("span", { class: "ct-nm" }, el("span", { class: "ct-lb" }, el("span", { class: "ct-kind", text: hm ? `${TX("home.sys.bg")} · ` : TX("home.sys.bg") }), hm ? el("span", { text: hm }) : null), el("span", { class: "cv-sys-tx ct-t", text: title })), st);
+    el("span", { class: "ct-nm" }, el("span", { class: "ct-lb" }, el("span", { class: "ct-kind", text: hm ? `${kind} · ` : kind }), hm ? el("span", { text: hm }) : null), el("span", { class: "cv-sys-tx ct-t", text: title })), st);
   return el("div", { class: "cv-sys cv-task", role: "group" }, hd);
 }
 function sysLine(e, text, hm) {
-  const id = typeof e.worker === "string" ? e.worker : "", task = id && SYS_TASK.exec(text);
+  const id = typeof e.worker === "string" ? e.worker : "", task = id && (laneOfRow(id) ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
   if (e.work) workRowNote(e.work, e.work.at);
   else if (id && Date.now() - Date.parse(e.ts) < SYS_FRESH_MS) workRowNote({ id, status: "running" }, Date.parse(e.ts));
   if (task) return sysTaskLine(e, task[1].trim(), hm, id);
@@ -22320,16 +22330,16 @@ function convRows() {
     const fold = { k: `fold:${r.t}`, of: r.t, fold: true, expanded: !r.pj.folded, sub: true, name: TX("conv.pj.sessions", { n: r.kids.length }), hint: parts.join(" · "), av: el("span", { class: "cv-av", "aria-hidden": "true" }, icon("lanes")), unread: hid.reduce((n, l) => n + ts(laneT(l)).unread, 0), sel: false, open: () => cvFold(r.t) };
     return [fold, ...shown.map(l => ({ ...sess(l), name: l.title || l.name, sub: true, of: r.t }))];
   };
+  // The fixed rows, then the sessions of no project that run or wait (기타 진행 중), then the projects (owner 2026-11-29: what runs now sits above the project list, as on another computer's list, 44-relay-views.js).
   const out = [MAIN, ...(quickOn() ? ["quick"] : []), "worklog"].map(mk);
-  out.push({ header: TX("common.projects"), sec: true, add: true });
-  if (!projs.length && CV.loaded) out.push({ empty: TX("conv.pj.none") });
-  for (const r of page) out.push(r, ...nest(r));
-  if (projs.length > page.length) out.push({ more: projs.length - page.length });
-  out.push({ split: true });
   const { wait, run } = sessionsNow(), free = l => !own.has(home.get(l)), now = [...wait, ...run].filter(free);
   const rest = all.filter(l => { const t = laneT(l); return free(l) && !now.includes(l) && (t === target || (laneAlive(l) && (ts(t).unread || convNeeds(t)))); });
   if (now.length) out.push({ header: TX("conv.sec.other"), sec: true }, ...now.map(l => ({ ...sess(l), name: sessionHead(l) })));
   if (rest.length) out.push({ split: true }, ...rest.map(sess));
+  out.push({ header: TX("common.projects"), sec: true, add: true });
+  if (!projs.length && CV.loaded) out.push({ empty: TX("conv.pj.none") });
+  for (const r of page) out.push(r, ...nest(r));
+  if (projs.length > page.length) out.push({ more: projs.length - page.length });
   const ended = endedLanes();
   if (ended.length) out.push({ split: true }, { ended: true, key: `${ended.map(l => { const m = endedMark(l); return `${l.name}:${m.unread}:${m.need ? 1 : 0}`; }).join("|")}|${endedOpen}` });
   out.push({ read: true });
