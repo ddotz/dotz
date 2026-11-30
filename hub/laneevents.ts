@@ -164,7 +164,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					if (compactDue(lane.ctx, compactAtFor(lane.activeModel || lane.model, lanesCompactAt()))) requestCompact(lane.ctx, portOf(lane));
 					else flushCompact(lane.ctx, portOf(lane));
 				}
-				if (lane.status === "idle") setTimeout(() => lane.status === "idle" && hooks.idle(lane.name), REPORT_DEBOUNCE_MS + 100);
+				if (lane.status === "idle") setTimeout(() => lane.status === "idle" && !hooks.turnEnd(lane) && hooks.idle(lane.name), REPORT_DEBOUNCE_MS + 100);
 				break;
 			case "session":
 				lane.sessionFile = ev.ref;

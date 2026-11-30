@@ -5,7 +5,7 @@ import * as l from "./lanes.ts";
 import type * as Lanes from "./lanes.ts";
 import { cfg, NAME } from "./config.ts";
 import { msg } from "./i18n.ts";
-import { CHECK_MS, parkIdleLanes, remindMainWaits, remindStaleTodos, shouldPark, startLaneIdleStop } from "./laneidle.ts";
+import { CHECK_MS, parkIdleLanes, remindMainWaits, remindStaleTodos, shouldPark, startLaneIdleStop, syncTodoAtTurnEnd } from "./laneidle.ts";
 import { createLaneRelay } from "./lanerelay.ts";
 import { setMainWroteHandler } from "./lanestate.ts";
 import { adapters } from "./runtime/index.ts";
@@ -318,6 +318,29 @@ test("a working lane whose open todo list has not moved for 10 min is told once 
 	expect(told().at(-1)).toBe(msg().laneTodoStale(30, "일 1"));
 	expect(told()).toHaveLength(3);
 	l.stopLane("todo-stale");
+	await advance(300);
+});
+
+test("a turn of 2 min or more that left an open todo list untouched gets one silent turn to update it; a short turn, a list updated in the turn and the same list again do not", async () => {
+	const at = Date.now();
+	const lane = await idleLane("todo-sync");
+	const agent = lane.proc as unknown as FakeAgent;
+	const file = lane.sessionFile!;
+	const synced = () => agent.sent.filter(t => t.startsWith(msg().laneTodoSync("일 2")));
+	writeFileSync(file, todoLine(at - 20 * MIN, ["completed", "in_progress", "pending"]));
+	lane.lastText = "[run] CI 실행을 기다려요";
+	lane.workingSince = at - 1 * MIN;
+	expect(syncTodoAtTurnEnd(lane, at)).toBe(false);
+	lane.workingSince = at - 5 * MIN;
+	expect(syncTodoAtTurnEnd(lane, at)).toBe(true);
+	expect(synced()).toHaveLength(1);
+	expect(lane.silent).toEqual({ lastText: "[run] CI 실행을 기다려요" });
+	lane.workingSince = at + 1 * MIN;
+	expect(syncTodoAtTurnEnd(lane, at + 5 * MIN)).toBe(false);
+	appendFileSync(file, todoLine(at + 2 * MIN, ["completed", "completed", "in_progress"]));
+	expect(syncTodoAtTurnEnd(lane, at + 5 * MIN)).toBe(false);
+	expect(synced()).toHaveLength(1);
+	l.stopLane("todo-sync");
 	await advance(300);
 });
 

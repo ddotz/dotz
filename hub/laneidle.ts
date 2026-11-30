@@ -26,6 +26,7 @@ import { type Lane, laneBusy, laneJobs, lanes, parkLane } from "./lanes.ts";
 import { dir, hooks, persist } from "./lanestate.ts";
 import { openTodos } from "./runstate.ts";
 import { parseTone } from "./tone.ts";
+import { prompt } from "./laneprompt.ts";
 import { readTodo } from "./todo.ts";
 import { trackTimer } from "./shutdown.ts";
 
@@ -108,6 +109,26 @@ export function remindStaleTodos(now = Date.now()): string[] {
 	return told;
 }
 
+// The steer above needs a running turn, and OmO's own turn-end nudge (senpi.todo-owed) is skipped while the lane waits on a wake source:
+// a lane that works in short turns between waits on CI never gets either. So at each turn end, after its report went out, a turn of at
+// least TODO_SYNC_TURN_MIN that left an open list untouched gets one silent turn that only fixes the list (the report stays the one
+// before; one per list, so the sync turn itself never asks for another). The owner asked for this hook at the turn end (web a1a81d54).
+export const TODO_SYNC_TURN_MIN = 2;
+const todoSynced = new Map<string, string>();
+export function syncTodoAtTurnEnd(lane: Lane, now = Date.now()): boolean {
+	if (lane.status !== "idle" || !lane.proc || !lane.sessionFile || !lane.workingSince || now - lane.workingSince < TODO_SYNC_TURN_MIN * MIN) return false;
+	const todo = readTodo(lane.sessionFile), at = Date.parse(todo.at ?? "");
+	if (!at || at >= lane.workingSince || todoSynced.get(lane.name) === todo.at) return false;
+	const { open, current } = openTodos(todo);
+	if (!open) return false;
+	todoSynced.set(lane.name, todo.at!);
+	const lastText = lane.lastText;
+	prompt(lane, msg().laneTodoSync(current ?? ""));
+	lane.silent = { lastText };
+	log(`lane ${lane.name}: turn ended with its open todo list untouched, sent one silent turn to update it`);
+	return true;
+}
+
 // Pure decision: an idle lane with a session, nothing running for it, quiet for at least `minutes`.
 export function shouldPark(lane: Pick<Lane, "status" | "proc" | "revive" | "sessionFile" | "lastFrameAt" | "name">, busy: boolean, minutes: number, now: number): boolean {
 	if (minutes <= 0 || !lane.proc || lane.status !== "idle" || lane.revive || !lane.sessionFile || busy) return false;
@@ -139,10 +160,14 @@ export function parkIdleLanes(now = Date.now(), minutes = lanesIdleStopMin()): s
 
 /** Starts the wait-on-main and stale-todo reminders and, unless lanes.idle_stop_min is 0, the idle stop; the returned function stops them all. */
 export function startLaneIdleStop(): () => void {
+	hooks.turnEnd = syncTodoAtTurnEnd;
 	const timers = [setInterval(() => { remindMainWaits(); remindStaleTodos(); }, CHECK_MS), ...(lanesIdleStopMin() > 0 ? [setInterval(() => parkIdleLanes(), CHECK_MS)] : [])];
 	timers.forEach((timer, i) => {
 		timer.unref();
 		trackTimer(i ? "lane idle stop" : "lane reminders", timer);
 	});
-	return () => timers.forEach(clearInterval);
+	return () => {
+		timers.forEach(clearInterval);
+		hooks.turnEnd = () => false;
+	};
 }

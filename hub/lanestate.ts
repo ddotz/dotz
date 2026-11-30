@@ -125,7 +125,8 @@ export type Lane = Record_ & {
 
 export const lanes = new Map<string, Lane>();
 type ReportFn = (lane: Lane, text: string, answeringOwner?: boolean, pause?: boolean) => void;
-export const hooks: { report: ReportFn; progress: ReportFn; notice: ReportFn; idle: (name: string) => void; verified: (name: string, text: string) => void; openCard: (name: string) => boolean; mainWrote: (name: string) => void } = { report: () => {}, progress: () => {}, notice: () => {}, idle: () => {}, verified: () => {}, openCard: () => false, mainWrote: () => {} };
+// turnEnd: after a turn's report went out, true when it started another turn (laneidle.ts syncTodoAtTurnEnd, wired by startLaneIdleStop).
+export const hooks: { report: ReportFn; progress: ReportFn; notice: ReportFn; idle: (name: string) => void; turnEnd: (lane: Lane) => boolean; verified: (name: string, text: string) => void; openCard: (name: string) => boolean; mainWrote: (name: string) => void } = { report: () => {}, progress: () => {}, notice: () => {}, idle: () => {}, turnEnd: () => false, verified: () => {}, openCard: () => false, mainWrote: () => {} };
 // Owner messages sent to a lane and not answered yet (lanerelay.ts createOwnerNotes): the lane's short answer note at its next
 // tool boundary reaches the owner at once, and the delivery state of each message follows (hub/events.ts emitDelivery).
 export type OwnerNoteHandlers = { note: (lane: string, text: string, refs: string[]) => void; answered: (lane: string, refs: string[]) => void; refused?: (lane: string, refs: string[]) => void; lost: (lane: string, refs: string[]) => void };
