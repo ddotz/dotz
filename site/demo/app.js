@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "151c807fd182";
+const WEB_BUILD = "47e1b521b3c5";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -16054,8 +16054,9 @@ addEventListener("resize", () => { if (CVS.path && CVS.narrow !== narrowChat()) 
 // whatever it returns beside the dotz_watch monitors and 알림.
 const INTG = { items: [], available: [], sig: "", timer: 0 };
 // An app switched off on this install keeps its mails here (data is kept): a peer's copy of the same mail must still show (34-peer-monitoring.js pqMail).
-// An instance owns a conversation under its `conv` prefixes, minus the prefixes its siblings claim (`convNot`, hub/integrations.ts appEntries).
-const intgHas = (it, t) => (it.conv || []).some(p => String(t).startsWith(p)) && !(it.convNot || []).some(p => String(t).startsWith(p));
+// An instance owns a conversation under its `conv` prefixes, minus the prefixes its siblings claim (`convNot`, hub/integrations.ts appEntries); a mail row
+// whose instance the hub named (`inst`: zele accounts split between instances, hub/routes-mailbox.ts boxPass) belongs to that instance only.
+const intgHas = (it, t) => (it.conv || []).some(p => String(t).startsWith(p)) && !(it.convNot || []).some(p => String(t).startsWith(p)) && !((MAILS.get(t) || {}).inst && MAILS.get(t).inst !== it.key);
 const intgHidden = t => INTG.available.some(a => a.off && intgHas(a, t));
 
 // 미답장 (hub/unreplied.ts), reading never clears it. One item that is owed is a state: a dot and a word (unrepPill). "미답장 N" is a count: the
@@ -22008,7 +22009,7 @@ const convEnded = t => { const l = isLaneT(t) && ((S && S.lanes) || []).find(x =
 // conversation's bottom right now, adds to its unread count (server rule: hub/conversations.ts).
 function convNote(e, t, was) {
   if (mbGone(t)) return;
-  if (isMailT(t) && e.kind === "mail" && !MAILS.has(t)) mailPut(t, { subject: e.subject || "", from: e.from || "", source: e.source || "", at: e.ts, summary: e.summary || "", ...(e.todo ? { todo: e.todo } : {}), ...(e.questions ? { questions: e.questions } : {}), preview: e.preview || "", attachments: e.attachments || [], html: !!e.html });
+  if (isMailT(t) && e.kind === "mail" && !MAILS.has(t)) mailPut(t, { subject: e.subject || "", from: e.from || "", source: e.source || "", at: e.ts, summary: e.summary || "", ...(e.todo ? { todo: e.todo } : {}), ...(e.questions ? { questions: e.questions } : {}), preview: e.preview || "", attachments: e.attachments || [], html: !!e.html, ...(e.inst ? { inst: e.inst } : {}) });
   const last = convLastOf(e);
   if (!last) return;
   convNewer(t, last);
