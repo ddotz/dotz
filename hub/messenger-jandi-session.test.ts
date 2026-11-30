@@ -7,6 +7,7 @@ import { setFileResolver } from "./discord-files.ts";
 import { msg } from "./i18n.ts";
 import { createJandiAdapter, type JandiAdapter, saveJandiConfig } from "./messenger-jandi.ts";
 import type { OutMsg } from "./messenger.ts";
+import { chatTag } from "./relay-snapshot.ts";
 
 const SELF = { enabled: true, team_id: 11, room_id: 115, member_id: 21, bot_id: 111, keyword: "dotz", reply_prefix: "[봇]", session_secret: "jandi-session", interval_ms: 3000 };
 const realFetch = globalThis.fetch;
@@ -101,6 +102,8 @@ describe("replies through the owner's session", () => {
 		const lane = (text: string) => a.deliver(post({ kind: "lane", target: "lane:x", text }));
 		expect([(await lane("[fail] 못 했어요")).delivered, (await lane("[done] 끝")).delivered, (await lane("[ask] 어느 쪽?")).delivered, (await lane("[run] 하는 중")).delivered]).toEqual([true, true, true, false]);
 		expect(posts).toHaveLength(3);
+		// behind the session's tag, so the computer that reads the room shows it in that session's chat (hub/relay-snapshot.ts chatTag)
+		expect(posts.map(p => p.body.text!.startsWith(`[봇] #${chatTag("lane:x")} `))).toEqual([true, true, true]);
 	});
 
 	test("a webhook, when there is one, keeps winning", async () => {

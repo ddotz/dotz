@@ -17,11 +17,11 @@ import { readTodo } from "./todo.ts";
 // hub/messenger-jandi.ts only when a snapshot is due, so the adapter does not import the gateway's state.
 const deps = () => ({ lanes: () => withHomes(laneSummary(), discord.channels), channels: () => discord.channels, machine: () => resolveName(cfg.web?.machine_name, machineHost()) });
 
-/** The conversation of this computer's project whose tag is `tag` (a line addressed to it, hub/messenger-jandi.ts), or undefined. */
-export const chatTargetOf = (tag: string): string | undefined => [...ownChats(deps()).values()].find(t => chatTag(t) === tag);
+/** The conversation of this computer's project or session whose tag is `tag` (a line addressed to it, hub/messenger-jandi.ts), or undefined. */
+export const chatTargetOf = (tag: string): string | undefined => [...ownChats(deps()).values(), ...[...lanes.keys()].map(n => `lane:${n}`)].find(t => chatTag(t) === tag);
 
 export function currentSnapshot(now: number): Snapshot {
-	const sessions = laneSummary().map(s => ({ ...s, lastReportAt: lanes.get(String(s.name))?.lastReportAt }));
+	const sessions = laneSummary().map(s => ({ ...s, lastReportAt: lanes.get(String(s.name))?.lastReportAt, ...(s.live ? { target: `lane:${s.name}` } : {}) }));
 	const files = [orch.sessionFile, ...sessions.filter(s => s.live).map(s => s.sessionFile as string | undefined)];
 	const open = files.flatMap(f => readTodo(f).phases.flatMap(p => p.tasks)).filter(t => t.status === "pending" || t.status === "in_progress");
 	const d = deps(), chats = ownChats(d);

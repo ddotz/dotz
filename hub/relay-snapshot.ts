@@ -12,7 +12,8 @@ export const MAX_SNAPSHOT_CHARS = 3500;
 
 /** `chat`: the project's conversation tag (chatTag), present when the sender reads a line addressed to that project (CHAT_TAG). */
 export type SnapProject = { key: string; name: string; note?: string; live?: number; chat?: string };
-export type SnapSession = { name: string; title?: string; status: string; live: boolean; waiting?: boolean; at?: string };
+/** `chat`: the session's conversation tag (chatTag of `lane:<name>`), present for a live session the sender reads a line addressed to. */
+export type SnapSession = { name: string; title?: string; status: string; live: boolean; waiting?: boolean; at?: string; chat?: string };
 export type SnapMonitor = { name: string; kind: "watch" | "schedule"; result?: "ok" | "changed" | "fail"; paused?: boolean; conn?: "connected" | "disconnected"; last?: string; next?: string; summary?: string };
 export type SnapNotice = { at: string; tone: string; title: string };
 export type Snapshot = {
@@ -28,9 +29,9 @@ export type Snapshot = {
 	cut?: true;
 };
 
-// A project's own conversation over the same room: the owner's line `<keyword> #<tag> <text>` goes to that project's conversation on the sender, and
-// that conversation's replies come back as `<reply_prefix> #<tag> <text>`. The tag is the first 8 hex of the sha256 of the conversation's target
-// (`ch:<id>`), so the channel number itself never goes into the room; the sender finds the conversation again by hashing its own projects' targets.
+// A project's or a live session's own conversation over the same room: the owner's line `<keyword> #<tag> <text>` goes to that conversation on the
+// sender, and its replies come back as `<reply_prefix> #<tag> <text>`. The tag is the first 8 hex of the sha256 of the conversation's target
+// (`ch:<id>`, `lane:<name>`), so the target itself never goes into the room; the sender finds the conversation again by hashing its own targets.
 const TAG_LEN = 8;
 export const isChatTag = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}$/.test(v);
 /** The tag of the conversation `target`. */
@@ -75,7 +76,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 			.filter(p => p.key && p.name)
 			.slice(0, LIMITS.projects),
 		sessions: arr(o.sessions)
-			.map(s => ({ name: str(s.name, 60) ?? "", ...opt("title", str(s.title, 80)), status: str(s.status, 30) ?? "", live: s.live === true, ...opt("waiting", s.waiting === true ? true : undefined), ...opt("at", str(s.at, 40)) }))
+			.map(s => ({ name: str(s.name, 60) ?? "", ...opt("title", str(s.title, 80)), status: str(s.status, 30) ?? "", live: s.live === true, ...opt("waiting", s.waiting === true ? true : undefined), ...opt("at", str(s.at, 40)), ...opt("chat", isChatTag(s.chat) ? s.chat : undefined) }))
 			.filter(s => s.name)
 			.slice(0, LIMITS.sessions),
 		monitors: arr(o.monitors)
