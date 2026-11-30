@@ -134,7 +134,7 @@ test("[drop] in the answer to the owner's message is his word (his message named
 	expect([await line, f.acts.map(a => [a.input, a.ctx.owner?.mid, a.ctx.agent])]).toEqual(["보내지 않을게요 - 이 답장 보낼까요? (RA00072)", [[{ ref: "RA00072", action: "drop" }, "m-72", undefined]]]);
 });
 
-test("[drop] answering the owner stays his word when his newer message went into that same running turn; a newer one still waiting makes it the agent's", async () => {
+test("[drop] answering the owner stays his word when his newer message went into that same running turn, or is still waiting; one already answered makes it the agent's", async () => {
 	// 2026-11-30: the owner added a line while the bot was answering him; the bot read it in that turn, wrote [drop], and was refused owner_only.
 	const target = "ch:91073";
 	const f = fake(openIn("RA00073", target));
@@ -145,13 +145,23 @@ test("[drop] answering the owner stays his word when his newer message went into
 	await f.actedOnce;
 	expect(f.acts.map(a => [a.ctx.owner?.mid, a.ctx.agent])).toEqual([["m-73", undefined]]);
 
+	// 2026-11-30: the card was shown from the queue, the owner wrote "delete those drafts" well after it, and sent one more line on another matter
+	// just before the bot answered; that line was not taken in yet, so the bot's [drop] was refused owner_only and he was told to press the card.
 	const later = "ch:91075", g = fake(openIn("RA00075", later));
-	owner(later, "m-75", "그 초안 버려");
-	owner(later, "m-76", "아니 잠깐");
-	emitDelivery(later, "m-76", "queued");
+	owner(later, "m-75", "그 초안은 삭제하고");
+	owner(later, "m-76", "그리고 큰 파일은 나눠서 보내");
 	await out(later, "[drop RA00075]", "m-75", { source: "orchestrator" });
 	await g.actedOnce;
-	expect(g.acts.map(a => [a.ctx.owner?.mid, a.ctx.agent])).toEqual([[undefined, true]]);
+	expect(g.acts.map(a => [a.ctx.owner?.mid, a.ctx.agent])).toEqual([["m-75", undefined]]);
+
+	// An answer naming a message the owner has written past (a newer one was answered already) comes late: the drop is the agent's.
+	const stale = "ch:91077", h = fake(openIn("RA00077", stale));
+	owner(stale, "m-77", "그 초안 버려");
+	owner(stale, "m-78", "아니 그대로 둬");
+	emitDelivery(stale, "m-78", "answered");
+	await out(stale, "[drop RA00077]", "m-77", { source: "orchestrator" });
+	await h.actedOnce;
+	expect(h.acts.map(a => [a.ctx.owner?.mid, a.ctx.agent])).toEqual([[undefined, true]]);
 });
 
 test("[revise] answering the owner is his word; in a progress note it stays the agent's own", async () => {

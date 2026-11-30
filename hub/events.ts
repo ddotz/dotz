@@ -365,16 +365,15 @@ export function ownerMessage(id: string): { text: string; ts: string; author?: s
 	const e = recent.findLast(is) ?? tailEvents(paths.inbox).findLast(is);
 	return e ? { text: String(e.text ?? ""), ts: e.ts, ...(typeof e.author === "string" ? { author: e.author } : {}), conv: eventTarget(e) ?? "main", ...(ownerWrote(e) ? {} : { notOwner: true as const }) } : undefined;
 }
-/** The id and time of the newest message the owner himself wrote in conversation `conv` (the live ring and the inbox tail; another computer's or an agent's do not count). */
-export function newestOwnerMessage(conv: string): { id: string; ts: string } | undefined {
-	const is = (e: HubEvent) => (e.kind === "message" || e.kind === "lane_message") && (typeof e.mid === "string" || typeof e.message_id === "string") && ownerWrote(e) && (eventTarget(e) ?? "main") === conv;
-	const e = [recent.findLast(is), tailEvents(paths.inbox).findLast(is)].filter((x): x is HubEvent => !!x).sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts))[0];
-	return e ? { id: String(e.mid ?? e.message_id), ts: e.ts } : undefined;
-}
-/** The owner message `id` went into a turn already running (its "steered" delivery): that turn's answer has read it. */
-export function steeredMessage(id: string): boolean {
-	const is = (e: HubEvent) => e.kind === "delivery" && e.ref === id && e.state === "steered";
-	return recent.some(is) || tailEvents(paths.outbox).some(is);
+/** Did the owner himself write in conversation `conv`, after his message `id` of `ts`, a message that was answered already (its "answered" delivery; the live ring and the
+ * log tails; another computer's or an agent's do not count)? An answer naming `id` then comes after he moved on. A newer one still
+ * waiting, or read by the running turn, does not count: it is not answered before this answer is. */
+export function ownerAnsweredSince(conv: string, id: string, ts: string): boolean {
+	const at = Date.parse(ts);
+	const mine = (e: HubEvent) => (e.kind === "message" || e.kind === "lane_message") && (typeof e.mid === "string" || typeof e.message_id === "string") && ownerWrote(e) && (eventTarget(e) ?? "main") === conv && (e.mid ?? e.message_id) !== id && Date.parse(e.ts) >= at;
+	const ids = new Set([...recent, ...tailEvents(paths.inbox)].filter(mine).map(e => String(e.mid ?? e.message_id)));
+	const answered = (e: HubEvent) => e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && ids.has(e.ref);
+	return ids.size > 0 && (recent.some(answered) || tailEvents(paths.outbox).some(answered));
 }
 
 // Did the orchestrator answer in `target` after `at` (ms)? A stored prompt without a message id counts as answered then.

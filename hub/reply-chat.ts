@@ -120,7 +120,7 @@ export type MarkDeps = {
 	log: (line: string) => void;
 };
 /** Acts on the model's markers: `[send]` posts the confirm card (nothing is sent) and only in an answer to the owner's own message; `[revise]` there
- * is his word (a sealed pick naming his message), and `[drop]` too when `mayDrop` says that message is his newest one, written after the card.
+ * is his word (a sealed pick naming his message), and `[drop]` too when `mayDrop` says that message was written after the card and no newer one of his was answered before it.
  * Anywhere else they are the agent's own: a drop is refused and the session told to have the owner press the card. */
 export async function applyCardMarkers(marks: CardMarks, d: MarkDeps): Promise<void> {
 	for (const u of marks.unknown) {

@@ -18,7 +18,7 @@ import { normalizeAsk, plainBareAsk } from "./ask-normalize.ts";
 import { cardBlock, stripRecommendMark, unnumbered } from "./choices.ts";
 import { asksLimitStopInChat } from "./limit-ask.ts";
 import { asksPersonalInChat } from "./personal-ask.ts";
-import { answeredIds, answeredSince, broadcast, emit, emitDelivery, eventTarget, type HubEvent, newestOwnerMessage, ownerMessage, recentOwnerMessages, steeredMessage, tailEvents, workAnswer } from "./events.ts";
+import { answeredIds, answeredSince, broadcast, emit, emitDelivery, eventTarget, type HubEvent, ownerAnsweredSince, ownerMessage, recentOwnerMessages, tailEvents, workAnswer } from "./events.ts";
 import { settleWaiting, type Waiting } from "./awaiting.ts";
 import { outEvent } from "./projectchat.ts";
 import { recordProjectInfo } from "./projectinfo.ts";
@@ -534,7 +534,7 @@ export async function out(target: string, text: string, replyTo?: string, extra:
 	// Gateway notices (rate-limit hold, command and limits replies) reply to a message without answering its request.
 	const answersOwner = (extra.source === undefined || extra.source === "orchestrator") && !extra.keepsOpen;
 	// The orchestrator's marker lines for this conversation's open reply cards (hub/reply-chat.ts): acted on by code, not shown. A send or a drop is
-	// the owner's word only in an answer to his message of this conversation (his newest, or one his newer message was steered into; a held card was never shown); a revise elsewhere is the agent's own.
+	// the owner's word only in an answer to his message of this conversation (written after the card was shown, a held card never was, and not one he has moved on from: no newer message of his was answered before it); a revise elsewhere is the agent's own.
 	if (extra.source === undefined || extra.source === "orchestrator") {
 		const conv = convOfTarget(target), held = approvals.heldIn(conv).map(h => h.ref), marks = cardMarkers(text, openRefsOf(conv), unpostedCard, held), replies = useReplies();
 		if (marks.posted) (text = marks.rest), log(`card marker send ${marks.posted.join(", ")} in ${target}: no card of it was ever posted, so it is posted here`);
@@ -542,9 +542,9 @@ export async function out(target: string, text: string, replyTo?: string, extra:
 			const asked = answersOwner && !extra.update_key ? (replyTo ?? lateRequest(target)) : undefined;
 			const said = asked ? ownerMessage(asked) : undefined;
 			const owner = asked && said?.conv === conv && !said.notOwner ? { owner: { mid: asked, text: said.text } } : {};
-			const mayDrop = (ref: string) => {
-				const shown = replies?.open(conv).find(c => c.ref === ref)?.shown, newest = newestOwnerMessage(conv)?.id;
-				return !!asked && !!said && !!newest && (newest === asked || steeredMessage(newest)) && (held.includes(ref) || (!!shown && Date.parse(said.ts) > Date.parse(shown)));
+			const movedOn = !!asked && !!said && ownerAnsweredSince(conv, asked, said.ts), mayDrop = (ref: string) => { // movedOn: read before this answer settles what its turn read
+				const shown = replies?.open(conv).find(c => c.ref === ref)?.shown;
+				return !!asked && !!said && !movedOn && (held.includes(ref) || (!!shown && Date.parse(said.ts) > Date.parse(shown)));
 			};
 			const revised = answersOwner && !extra.update_key && !extra.queued ? (splitDraftCards(marks.rest)?.cards ?? [marks.rest]).map(c => approvals.replaces(target, c)) : [];
 			const acts = marks.acts.filter(m => !(m.act === "drop" && revised.includes(m.ref)));
