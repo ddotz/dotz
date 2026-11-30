@@ -229,17 +229,17 @@ describe("approval queue", () => {
 	});
 
 	test("the bot's turn note lists the waiting cards with where they are", () => {
-		expect(pendingCardsNote([], 0)).toBeUndefined();
-		const n = pendingCardsNote([{ ref: "cm-S", title: "댓글 답글 (19/28)", notice: "n1", progress: "남은 9건 (19/28)", link: "https://discord.com/channels/1/2/3" }], 2)!;
+		expect(pendingCardsNote([], [])).toBeUndefined();
+		const n = pendingCardsNote([{ ref: "cm-S", title: "댓글 답글 (19/28)", notice: "n1", progress: "남은 9건 (19/28)", link: "https://discord.com/channels/1/2/3" }], ["cm-T", "cm-U"])!;
 		expect(n.startsWith(CARDS_LEAD)).toBe(true);
 		expect(n).toContain("cm-S");
 		expect(n).toContain("남은 9건 (19/28)");
 		expect(n).toContain("https://discord.com/channels/1/2/3");
-		expect(n).toContain("2 more held");
+		expect(n).toContain("2 more held by the gateway (cm-T, cm-U)");
 	});
 
 	test("each card row says whom it goes to, how it starts and whether it is still the newest post; the note names the three markers", () => {
-		const note = (c: Partial<Parameters<typeof pendingCardsNote>[0][number]>) => pendingCardsNote([{ ref: "RSQMWMR", title: "이 메일 보낼까요?", notice: "n1", to: "kim@x.com", head: "선생님 안녕하세요", ...c }], 0)!;
+		const note = (c: Partial<Parameters<typeof pendingCardsNote>[0][number]>) => pendingCardsNote([{ ref: "RSQMWMR", title: "이 메일 보낼까요?", notice: "n1", to: "kim@x.com", head: "선생님 안녕하세요", ...c }], [])!;
 		const row = (c: Parameters<typeof note>[0]) => note(c).split("\n")[1]!;
 		const older = row({ newest: false });
 		for (const want of ["(RSQMWMR)", "to kim@x.com", '"선생님 안녕하세요"', "not the newest post"]) expect([want, older.includes(want)]).toEqual([want, true]);
@@ -400,7 +400,7 @@ describe("a hand-written card (no store knows its ref)", () => {
 		expect(open.title).toBe(q);
 		expect(cardPointer(open)).toBe(`-# ↑ 답을 기다리는 카드: ${q} · ${open.progress}`.replace(/ · $/, ""));
 		const noticeText = hand("hand-3").split("\n\n").slice(1).join("\n\n");
-		const note = pendingCardsNote([{ ref: "hand-3", title: cardTitle(noticeText) || "x", notice: "n1" }], 0)!;
+		const note = pendingCardsNote([{ ref: "hand-3", title: cardTitle(noticeText) || "x", notice: "n1" }], [])!;
 		expect(note.split("\n")[1]!.startsWith(`- ${q} (hand-3)`)).toBe(true);
 		expect(closedCardText(released, "answered").split("\n")[0]).toBe(q);
 	});

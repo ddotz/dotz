@@ -55,6 +55,24 @@ test("the model's marker lines: one per open card, leading its line; the rest of
 	expect(cardMarkers("그래서 [send RAAAAAA] 할게요", ["RAAAAAA"])).toEqual({ acts: [], rest: "그래서 [send RAAAAAA] 할게요", unknown: [] });
 });
 
+test("a [drop] or [handled] for a card the gateway still holds in this conversation drops it unposted; [send] and [revise] wait until it is posted", async () => {
+	// 2026-11-30: ten drafts of one batch, one card open and nine held; the owner sent the mail another way and the bot dropped all ten.
+	const unposted: string[] = [];
+	const marks = cardMarkers("다른 길로 보냈으니 버릴게요\n[drop RHVSWPX]\n[drop RRXC2KF]\n[handled RN45KS6] 다른 방법으로 이미 보냄\n[send RLNTGKR]\n[revise RBXKUAV] 짧게", ["RHVSWPX"], ref => (unposted.push(ref), "[ask] card"), ["RRXC2KF", "RN45KS6", "RLNTGKR", "RBXKUAV"]);
+	// The held ones act first, so closing the open card releases none of them.
+	expect(marks.acts).toEqual([{ act: "drop", ref: "RRXC2KF", held: true }, { act: "handled", ref: "RN45KS6", why: "다른 방법으로 이미 보냄", held: true }, { act: "drop", ref: "RHVSWPX" }]);
+	expect(marks.unknown.map(u => `${u.verb} ${u.ref}`)).toEqual(["send RLNTGKR", "revise RBXKUAV"]);
+	expect([unposted, marks.rest, marks.posted]).toEqual([[], "다른 길로 보냈으니 버릴게요", undefined]);
+
+	const done = { status: 200, body: { ok: true as const } }, refused = { status: 403, body: { ok: false as const, code: "owner_only" as const, error: "no" } };
+	const unheld: string[] = [], acted: string[] = [];
+	const replies = { act: async (i: { ref: string; action: string }) => (acted.push(`${i.action} ${i.ref}`), i.ref === "RRXC2KF" ? refused : done), confirm: async () => done, handled: async (i: { ref: string }) => (acted.push(`handled ${i.ref}`), done) };
+	await applyCardMarkers(marks, { replies, owner: { mid: "m1", text: "다른 길로 보낼게" }, mayDrop: () => true, unhold: ref => unheld.push(ref), tell: async () => {}, log: () => {} });
+	expect(acted).toEqual(["drop RRXC2KF", "handled RN45KS6", "drop RHVSWPX"]);
+	// A refused drop leaves its card in the queue.
+	expect(unheld).toEqual(["RN45KS6"]);
+});
+
 test("a marker line no open card took never reaches the owner; one inside a sentence stays", () => {
 	expect(ownerText("답이에요\n[send X1]")).toBe("답이에요");
 	expect(ownerText("[drop mail:abc]\n나머지")).toBe("나머지");

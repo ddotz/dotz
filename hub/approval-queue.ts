@@ -494,13 +494,13 @@ export function createApprovalQueue(deps: ApprovalQueueDeps) {
 		return go();
 	};
 
-	/** Answered without being shown (the web's batch review, hub/approval-batch.ts): these held cards leave the queue, and the open card's count follows. */
-	function take(conv: string, refs: string[]): void {
+	/** Answered without being shown (the web's batch review, the bot's `[drop]` marker): these held cards leave the queue, and the open card's count follows. */
+	function take(conv: string, refs: string[], why = "answered from the batch review"): void {
 		const before = held.length;
 		held = held.filter(h => !(refs.includes(h.ref) && deps.convOf(h.target) === conv));
 		if (held.length === before) return;
 		save();
-		deps.log(`approval cards ${refs.join(", ")} in ${conv} answered from the batch review`);
+		deps.log(`approval cards ${refs.join(", ")} in ${conv} ${why}`);
 		recount(conv);
 		release(conv);
 	}
@@ -539,16 +539,16 @@ export const CARDS_LEAD = "[pending cards]";
 export type PendingCard = { ref: string; title: string; notice: string; progress?: string; link?: string; to?: string; head?: string; newest?: boolean; revising?: true };
 /**
  * The note an owner message to the bot starts with while send-approval cards wait in its conversation: each open card with whom it goes to, how it
- * starts, whether it is still the newest post and where it is, how many are held behind it, and the marker lines the bot answers a card with (the
+ * starts, whether it is still the newest post and where it is, which are held behind it, and the marker lines the bot answers a card with (the
  * reply intent design, 4.4: the bot reads the owner's words, code acts on the marker). Undefined when none waits.
  */
-export function pendingCardsNote(cards: PendingCard[], held: number): string | undefined {
-	if (!cards.length && !held) return undefined;
+export function pendingCardsNote(cards: PendingCard[], held: readonly string[]): string | undefined {
+	if (!cards.length && !held.length) return undefined;
 	const rows = cards.map(c => `- ${c.title} (${c.ref})${c.to ? ` · to ${c.to}` : ""}${c.head ? ` · "${c.head}"` : ""} · ${c.newest ? "the newest post here" : "not the newest post here (something was posted after it)"}${c.revising ? " · being revised" : ""}${c.progress ? ` · ${c.progress}` : ""} · ${c.link ? `Discord: ${c.link}` : `web: /?n=${c.notice}`}`);
 	return [
 		`${CARDS_LEAD} Send-approval cards waiting for the owner's answer in this conversation (the gateway's list, current as of this message):`,
 		...rows,
-		...(held ? [`- ${held} more held by the gateway; each is posted by itself as soon as the open card is answered.`] : []),
+		...(held.length ? [`- ${held.length} more held by the gateway (${held.join(", ")}); each is posted by itself as soon as the open card is answered. One that is no longer wanted takes \`[drop <ref>]\` or \`[handled <ref>] <why>\` like an open card and is never posted; \`[send]\` and \`[revise]\` wait until it is posted.`] : []),
 		"If the owner's message answers one of these cards, end your answer with one line per card and run no command for it: `[send <ref>]` (the gateway posts a confirm card and only the owner's 보내기 on it sends: never say it was sent), `[drop <ref>]` (보내지 않기) or `[revise <ref>] <the change>`. A card whose work you checked is already done outside dotz (the reply already posted by hand, the mail already sent): `[handled <ref>] <what you found>` closes it with that reason and sends nothing; it needs no owner answer. When the owner presses 보내기 on such a card, write that marker and one plain line that it was already done: never a new card asking again. A bare yes (응, 좋아, 네) next to a card that is not the newest post may answer what came after it: write a marker only when you are sure, else ask without one.",
 		"If the owner asks where a card is, answer with this list and its link instead of posting the card again. When you ask a numbered batch one card at a time, post the next card in the same turn the previous one is answered.",
 	].join("\n");

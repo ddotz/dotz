@@ -57,7 +57,8 @@ export function ownerIntent(message: { text: string }, o: { cards: { ref: string
 	return pick && ref ? { ...pick, ref } : undefined;
 }
 
-export type CardMark = { act: "send" | "drop"; ref: string } | { act: "revise"; ref: string; change: string } | { act: "handled"; ref: string; why: string };
+/** `held`: the card waits in the gateway's queue of this conversation, not posted yet (hub/approval-queue.ts). */
+export type CardMark = { act: "send"; ref: string } | { act: "drop"; ref: string; held?: true } | { act: "revise"; ref: string; change: string } | { act: "handled"; ref: string; why: string; held?: true };
 /** `posted`: the drafts whose card a `[send]` put into the post (cardMarkers `unposted`). */
 export type CardMarks = { acts: CardMark[]; rest: string; unknown: { verb: string; ref: string; why: string }[]; posted?: string[] };
 /** The card a `[send <ref>]` posts when no card of that draft was ever posted: a new mail the bot composed and printed but did not post (hub/mail-cli.ts composeAsk). */
@@ -67,19 +68,25 @@ const MARK = new RegExp(`^\\s*\\[(send|drop|revise|handled)\\s+(${REF_ID})\\]\\s
  * no change act on nothing; two revises for one card are one revise (their changes joined), any other two markers for one card contradict each
  * other and act on nothing; every marker line leaves the post. A `[send]` for a draft whose card was never posted anywhere is that card: `unposted`
  * gives its approval block, which takes the marker's place in the post (web:quick 2026-11-30: a new mail composed in a light chat had no card at all,
- * the bot wrote `[send]` and "the card is up", and the owner's 보내기 reached nothing). The card's own 보내기 stays the only send. */
-export function cardMarkers(text: string, openRefs: readonly string[], unposted?: (ref: string) => string | undefined): CardMarks {
+ * the bot wrote `[send]` and "the card is up", and the owner's 보내기 reached nothing). The card's own 보내기 stays the only send.
+ * `heldRefs`: the cards the gateway holds in this conversation behind the open one. A `[drop]` or `[handled]` takes one of them out unposted
+ * (2026-11-30: ten drafts of a batch went obsolete, only the open one could be dropped and the owner had to press 보내지 않기 on nine more);
+ * a `[send]` or `[revise]` waits until it is posted. The held ones act first, so closing the open card releases none of them. */
+export function cardMarkers(text: string, openRefs: readonly string[], unposted?: (ref: string) => string | undefined, heldRefs: readonly string[] = []): CardMarks {
 	const acts: CardMark[] = [], unknown: CardMarks["unknown"] = [], rest: string[] = [], posted: string[] = [];
 	for (const line of text.split("\n")) {
 		const [, verb, ref, change] = MARK.exec(line) ?? [];
-		const card = verb === "send" && ref && !openRefs.includes(ref) ? unposted?.(ref) : undefined;
+		const open = !!ref && openRefs.includes(ref), held = !!ref && !open && heldRefs.includes(ref);
+		const card = verb === "send" && ref && !open && !held ? unposted?.(ref) : undefined;
 		if (!verb || !ref) rest.push(line);
 		else if (card) rest.push(card), posted.push(ref);
-		else if (!openRefs.includes(ref)) unknown.push({ verb, ref, why: "not an open card of this conversation" });
+		else if (held && (verb === "send" || verb === "revise")) unknown.push({ verb, ref, why: HELD });
+		else if (!open && !held) unknown.push({ verb, ref, why: "not an open card of this conversation" });
 		else if ((verb === "revise" || verb === "handled") && !change) unknown.push({ verb, ref, why: verb === "revise" ? "no change" : "no reason" });
 		else if (verb === "revise") acts.push({ act: "revise", ref, change: change! });
-		else if (verb === "handled") acts.push({ act: "handled", ref, why: change! });
-		else acts.push({ act: verb === "send" ? "send" : "drop", ref });
+		else if (verb === "handled") acts.push({ act: "handled", ref, why: change!, ...(held ? { held } : {}) });
+		else if (verb === "send") acts.push({ act: "send", ref });
+		else acts.push({ act: "drop", ref, ...(held ? { held } : {}) });
 	}
 	const byRef = new Map<string, CardMark[]>();
 	for (const a of acts) byRef.set(a.ref, [...(byRef.get(a.ref) ?? []), a]);
@@ -90,11 +97,14 @@ export function cardMarkers(text: string, openRefs: readonly string[], unposted?
 		else if (changes.length === group.length) kept.push({ act: "revise", ref, change: changes.join("; ") });
 		else for (const a of group) unknown.push({ verb: a.act, ref, why: TWICE });
 	}
-	return { acts: kept, rest: rest.join("\n").trim(), unknown, ...(posted.length ? { posted } : {}) };
+	const first = kept.filter(a => "held" in a);
+	return { acts: [...first, ...kept.filter(a => !first.includes(a))], rest: rest.join("\n").trim(), unknown, ...(posted.length ? { posted } : {}) };
 }
 
 const NOT_FOUND = "보낼 카드를 찾지 못했어요. 카드의 보내기를 눌러 주세요";
+const NOT_POSTED = "그 카드는 아직 올라오지 않았어요. 앞 카드에 답하면 차례로 올라와요";
 const TWICE = "two markers for one card";
+const HELD = "held by the gateway, not posted yet";
 const STILL_REVISING = "고치는 중이에요. 고친 카드가 올라오면 거기서 보내기를 눌러 주세요";
 const DROP_ON_CARD = "버리기는 카드에서 눌러 주세요";
 export type MarkDeps = {
@@ -103,6 +113,8 @@ export type MarkDeps = {
 	mayDrop?: (ref: string) => boolean;
 	/** The conversation's open cards, read before any act closes one: what a drop line names. */
 	cards?: Pick<OpenCard, "ref" | "title" | "draft">[];
+	/** Takes a held card that a marker dropped or closed out of the conversation's queue. */
+	unhold?: (ref: string) => void;
 	/** One gateway line in the conversation. */
 	tell: (line: string) => Promise<unknown>;
 	log: (line: string) => void;
@@ -113,7 +125,7 @@ export type MarkDeps = {
 export async function applyCardMarkers(marks: CardMarks, d: MarkDeps): Promise<void> {
 	for (const u of marks.unknown) {
 		d.log(`card marker ${u.verb} ${u.ref} refused: ${u.why}`);
-		if (u.verb === "send" && u.why !== TWICE) await d.tell(NOT_FOUND);
+		if (u.verb === "send" && u.why !== TWICE) await d.tell(u.why === HELD ? NOT_POSTED : NOT_FOUND);
 	}
 	const clashed = [...new Set(marks.unknown.filter(u => u.why === TWICE).map(u => u.ref))];
 	if (clashed.length) await d.tell(`한 카드에 서로 맞지 않는 표시가 겹쳐서 반영하지 않았어요 (${clashed.join(", ")}). 보낼지 고칠지 버릴지 한 번만 알려 주세요`);
@@ -123,6 +135,7 @@ export async function applyCardMarkers(marks: CardMarks, d: MarkDeps): Promise<v
 			const r = await d.replies.handled({ ref: m.ref, why: m.why });
 			d.log(`card marker handled ${m.ref} "${m.why.slice(0, 80)}": ${r.body.ok ? "closed" : `refused ${r.body.code}`}`);
 			if (!r.body.ok) await d.tell(`카드를 닫지 못했어요: ${r.body.error}`);
+			else if (m.held) d.unhold?.(m.ref);
 			continue;
 		}
 		if (m.act === "send" && !d.owner) {
@@ -133,6 +146,7 @@ export async function applyCardMarkers(marks: CardMarks, d: MarkDeps): Promise<v
 		const asOwner = "owner" in ctx;
 		const r = await (m.act === "send" ? d.replies.confirm({ ref: m.ref }, ctx) : d.replies.act(m.act === "revise" ? { ref: m.ref, action: "revise", change: m.change } : { ref: m.ref, action: "drop" }, ctx));
 		d.log(`card marker ${m.act} ${m.ref}${from}: ${r.body.ok ? "done" : `refused ${r.body.code}`}`);
+		if (r.body.ok && m.act === "drop" && m.held) d.unhold?.(m.ref);
 		if (!r.body.ok) await d.tell(m.act !== "send" ? `답장 카드에 반영하지 못했어요: ${r.body.error}${m.act === "drop" && r.body.code === "owner_only" ? `. ${DROP_ON_CARD}` : ""}` : r.body.code === "revising" ? STILL_REVISING : r.body.code === "unknown_ref" ? NOT_FOUND : `보낼 수 없어요: ${r.body.error}`);
 		else if (m.act !== "send" && asOwner) await d.tell(cardLine(m.act, r.body.item, Date.now(), d.cards?.find(c => c.ref === m.ref)));
 	}

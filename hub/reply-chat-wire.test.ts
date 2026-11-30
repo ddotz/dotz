@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { CARDS_LEAD } from "./approval-queue.ts";
 import { convs } from "./convsessions.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
-import { emit, onEmit, type HubEvent } from "./events.ts";
+import { emit, emitDelivery, onEmit, type HubEvent } from "./events.ts";
 import { bursts, flush, intake } from "./intake.ts";
 import { createReplyActions, setReplies, type ActCtx, type ActResult, type OpenCard, type ReplyDeps } from "./reply-actions.ts";
 import { awaiting, convOfTarget, out, queue } from "./outbound.ts";
@@ -132,6 +132,26 @@ test("[drop] in the answer to the owner's message is his word (his message named
 	const line = lineIn(target, "gateway");
 	await out(target, "[drop RA00072]", "m-72", { source: "orchestrator" });
 	expect([await line, f.acts.map(a => [a.input, a.ctx.owner?.mid, a.ctx.agent])]).toEqual(["보내지 않을게요 - 이 답장 보낼까요? (RA00072)", [[{ ref: "RA00072", action: "drop" }, "m-72", undefined]]]);
+});
+
+test("[drop] answering the owner stays his word when his newer message went into that same running turn; a newer one still waiting makes it the agent's", async () => {
+	// 2026-11-30: the owner added a line while the bot was answering him; the bot read it in that turn, wrote [drop], and was refused owner_only.
+	const target = "ch:91073";
+	const f = fake(openIn("RA00073", target));
+	owner(target, "m-73", "그 초안은 없어져야 하는 거 아냐");
+	owner(target, "m-74", "그리고 나눠서 보내야 함");
+	emitDelivery(target, "m-74", "steered");
+	await out(target, "[drop RA00073]", "m-73", { source: "orchestrator" });
+	await f.actedOnce;
+	expect(f.acts.map(a => [a.ctx.owner?.mid, a.ctx.agent])).toEqual([["m-73", undefined]]);
+
+	const later = "ch:91075", g = fake(openIn("RA00075", later));
+	owner(later, "m-75", "그 초안 버려");
+	owner(later, "m-76", "아니 잠깐");
+	emitDelivery(later, "m-76", "queued");
+	await out(later, "[drop RA00075]", "m-75", { source: "orchestrator" });
+	await g.actedOnce;
+	expect(g.acts.map(a => [a.ctx.owner?.mid, a.ctx.agent])).toEqual([[undefined, true]]);
 });
 
 test("[revise] answering the owner is his word; in a progress note it stays the agent's own", async () => {

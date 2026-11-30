@@ -371,6 +371,11 @@ export function newestOwnerMessage(conv: string): { id: string; ts: string } | u
 	const e = [recent.findLast(is), tailEvents(paths.inbox).findLast(is)].filter((x): x is HubEvent => !!x).sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts))[0];
 	return e ? { id: String(e.mid ?? e.message_id), ts: e.ts } : undefined;
 }
+/** The owner message `id` went into a turn already running (its "steered" delivery): that turn's answer has read it. */
+export function steeredMessage(id: string): boolean {
+	const is = (e: HubEvent) => e.kind === "delivery" && e.ref === id && e.state === "steered";
+	return recent.some(is) || tailEvents(paths.outbox).some(is);
+}
 
 // Did the orchestrator answer in `target` after `at` (ms)? A stored prompt without a message id counts as answered then.
 export function answeredSince(target: string, at: number): boolean {

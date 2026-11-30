@@ -18,7 +18,7 @@ import { normalizeAsk, plainBareAsk } from "./ask-normalize.ts";
 import { cardBlock, stripRecommendMark, unnumbered } from "./choices.ts";
 import { asksLimitStopInChat } from "./limit-ask.ts";
 import { asksPersonalInChat } from "./personal-ask.ts";
-import { answeredIds, answeredSince, broadcast, emit, emitDelivery, eventTarget, type HubEvent, newestOwnerMessage, ownerMessage, recentOwnerMessages, tailEvents, workAnswer } from "./events.ts";
+import { answeredIds, answeredSince, broadcast, emit, emitDelivery, eventTarget, type HubEvent, newestOwnerMessage, ownerMessage, recentOwnerMessages, steeredMessage, tailEvents, workAnswer } from "./events.ts";
 import { settleWaiting, type Waiting } from "./awaiting.ts";
 import { outEvent } from "./projectchat.ts";
 import { recordProjectInfo } from "./projectinfo.ts";
@@ -515,7 +515,7 @@ const cardsNoteFor = (target: string): string | undefined => {
 	const conv = convOfTarget(target), shown = approvals.openCard(conv), open = openDraftCards(conv);
 	const posts = open.length ? tailEvents(paths.outbox) : [];
 	const cards = open.map(c => ({ ref: c.ref, title: cardTitle(c.text) || c.title, notice: c.id, to: c.draft.to, head: draftHead(c.draft.body), newest: newestIn(conv, c.asked, posts), ...(useReplies()?.revising(c.ref) ? { revising: true as const } : {}), ...(shown?.ref === c.ref ? { progress: shown.progress, link: cardLink(shown) } : {}) }));
-	return pendingCardsNote(cards, approvals.heldIn(conv).length);
+	return pendingCardsNote(cards, approvals.heldIn(conv).map(h => h.ref));
 };
 // A gateway status line (a deferral receipt): `system` on its event makes the web draw a compact system line (opening `worker` with its
 // live state) and Discord a small `-# ` line; it is never unread and never pushed (push.ts classify only pushes orchestrator answers).
@@ -534,21 +534,21 @@ export async function out(target: string, text: string, replyTo?: string, extra:
 	// Gateway notices (rate-limit hold, command and limits replies) reply to a message without answering its request.
 	const answersOwner = (extra.source === undefined || extra.source === "orchestrator") && !extra.keepsOpen;
 	// The orchestrator's marker lines for this conversation's open reply cards (hub/reply-chat.ts): acted on by code, not shown. A send or a drop is
-	// the owner's word only in an answer to his message of this conversation; a revise elsewhere is the agent's own.
+	// the owner's word only in an answer to his message of this conversation (his newest, or one his newer message was steered into; a held card was never shown); a revise elsewhere is the agent's own.
 	if (extra.source === undefined || extra.source === "orchestrator") {
-		const conv = convOfTarget(target), marks = cardMarkers(text, openRefsOf(conv), unpostedCard), replies = useReplies();
+		const conv = convOfTarget(target), held = approvals.heldIn(conv).map(h => h.ref), marks = cardMarkers(text, openRefsOf(conv), unpostedCard, held), replies = useReplies();
 		if (marks.posted) (text = marks.rest), log(`card marker send ${marks.posted.join(", ")} in ${target}: no card of it was ever posted, so it is posted here`);
 		if (marks.acts.length || marks.unknown.length) {
 			const asked = answersOwner && !extra.update_key ? (replyTo ?? lateRequest(target)) : undefined;
 			const said = asked ? ownerMessage(asked) : undefined;
 			const owner = asked && said?.conv === conv && !said.notOwner ? { owner: { mid: asked, text: said.text } } : {};
 			const mayDrop = (ref: string) => {
-				const shown = replies?.open(conv).find(c => c.ref === ref)?.shown;
-				return !!asked && !!said && !!shown && newestOwnerMessage(conv)?.id === asked && Date.parse(said.ts) > Date.parse(shown);
+				const shown = replies?.open(conv).find(c => c.ref === ref)?.shown, newest = newestOwnerMessage(conv)?.id;
+				return !!asked && !!said && !!newest && (newest === asked || steeredMessage(newest)) && (held.includes(ref) || (!!shown && Date.parse(said.ts) > Date.parse(shown)));
 			};
 			const revised = answersOwner && !extra.update_key && !extra.queued ? (splitDraftCards(marks.rest)?.cards ?? [marks.rest]).map(c => approvals.replaces(target, c)) : [];
 			const acts = marks.acts.filter(m => !(m.act === "drop" && revised.includes(m.ref)));
-			if (replies) void applyCardMarkers({ ...marks, acts }, { replies, ...owner, mayDrop, cards: replies.open(conv), tell: line => out(target, line, replyTo, { source: "gateway", nk: "gateway-note" }), log }).catch(e => log(`card markers in ${target} failed: ${(e as Error).message}`));
+			if (replies) void applyCardMarkers({ ...marks, acts }, { replies, ...owner, mayDrop, cards: replies.open(conv), unhold: ref => approvals.take(conv, [ref], "dropped by the bot's marker"), tell: line => out(target, line, replyTo, { source: "gateway", nk: "gateway-note" }), log }).catch(e => log(`card markers in ${target} failed: ${(e as Error).message}`));
 			text = marks.rest;
 			// A marker alone still answers the owner's message: it is settled (shown answered, its progress line stopped) as a posted answer is.
 			if (!text) return (settleAnswer({ target, text, replyTo: replyTo ?? lateRequest(target), extra }), { delivered: true });
