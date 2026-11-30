@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "07c8397a5c8a";
+const WEB_BUILD = "151c807fd182";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -2069,7 +2069,7 @@ const TONE_TAGS = new Map(Object.entries({ done: "done", "완료": "done", run: 
 const LANE_TONE = { done: ["ok", TX("base.mark.done")], run: ["pri", TX("base.mark.run")], wait: ["warn", TX("base.tone.wait")], ask: ["warn", TX("base.mark.ask")], fail: ["err", TX("base.mark.fail")] };
 // [run] and [wait] are true only of the moment they were written: 41-runstate.js syncLiveTags draws them from the current state.
 const parkedTone = tone => tone === "run" || tone === "wait";
-const toneTag = tone => LANE_TONE[tone] ? el("span", { class: `tag ${LANE_TONE[tone][0]} st-tag`, text: LANE_TONE[tone][1] }) : null;
+const toneTag = tone => LANE_TONE[tone] ? el("span", { class: `tag ${LANE_TONE[tone][0]} st-tag`, "data-tone": tone, text: LANE_TONE[tone][1] }) : null;
 // A lane's worklog entry says whether its report was checked in words (hub/laneops.ts claimPrefix, which Discord shows as subtext); here it is the tag of a project's result row (19-project-main.js pmResultRow).
 const CLAIM_LEAD = /^(?:(?:확인됨|보고됨|verified|reported) · )+/, CLAIM_TAG = { verified: ["ok", TX("base.claim.verified")], reported: ["", TX("base.claim.reported")] };
 const claimTag = claim => CLAIM_TAG[claim] ? el("span", { class: `tag ${CLAIM_TAG[claim][0]} st-tag claim-tag`, text: CLAIM_TAG[claim][1] }) : null;
@@ -5819,6 +5819,13 @@ function askNotes() {
   for (const m of tl.querySelectorAll(".um[data-ts]")) {
     const text = note.get(m.dataset.ts) || "", old = m.querySelector(":scope > .ask-note");
     if (!text) { if (old) old.remove(); } else if (!old) m.append(el("div", { class: "ask-note", role: "status", text })); else if (old.textContent !== text) old.textContent = text;
+  }
+  // A message whose every card is answered (a send card answered and sent, owner 2026-11-30) says what happened in its card, with no ask tag beside it.
+  for (const t of tl.querySelectorAll('.bm[data-ts] .st-tag[data-tone="ask"]')) {
+    if (!ntAnsweredAt(target, t.closest(".bm").dataset.ts)) continue;
+    const p = t.parentNode;
+    t.remove();
+    if (!p.textContent.trim()) p.remove();
   }
   dcQuestionLines();
 }
@@ -21047,6 +21054,7 @@ const ntIsDec = n => n.kind === "decision" && !!n.decision;
 const ntOpenDec = n => ntIsDec(n) && n.decision.state === "open" && !ntLater(n);
 const ntLater = n => ntIsDec(n) && n.decision.state === "open" && Date.parse(n.decision.later_until) > Date.now();
 const ntLaterTwin = n => ntLater(n) || (n.tone === "ask" && !!n.at && NT.items.some(d => ntLater(d) && d.decision.to === (n.src || n.open) && d.decision.reply_to === n.at));
+const ntAnsweredAt = (t, at) => { const ds = NT.items.filter(d => ntIsDec(d) && d.decision.to === t && d.decision.reply_to === at); return ds.length > 0 && ds.every(d => d.decision.state !== "open"); };
 const ntLaterAt = (t, at) => !!at && NT.items.some(d => ntLater(d) && d.decision.to === t && d.decision.reply_to === at);
 // A draft whose 고치기 was answered: its 고치기 option, until the new draft of the same conversation arrives (the successor).
 const ntRevising = n => {
@@ -21204,7 +21212,7 @@ async function ntDirect(n) {
   const m = ntFind(n.at);
   if (m && m.dataset.ts === n.at && RP.src.has(m)) rpStart(m, String(n.id));
 }
-// Same rule as the hub (hub/notices.ts answerDecision): an option that needs detail is answered only with the owner's text.
+// An option that needs detail opens the text field first (hub/notices-answers.ts answerDecision); only a draft's 고치기 / 직접 입력 must have text, elsewhere it may stay empty.
 const ntNeedsNote = (n, o) => !o.say && !o.action && (n.decision.draft ? draftAsksText(o) : detailOf(o));
 // The sheet's text field with no option picked: what is written there is the answer (hub/notices-answers.ts answerInWords).
 async function ntOwnWords(n) {
@@ -21214,9 +21222,9 @@ async function ntOwnWords(n) {
   ntSheetPaint();
 }
 // `opt` is null for the owner's own words (ntOwnWords): the answer is `note` alone.
-async function ntAnswer(n, opt, note) {
+async function ntAnswer(n, opt, note, typed) {
   if (opt && opt.action === "form") { ntDirect(n); return; }
-  if (opt && !note && ntNeedsNote(n, opt)) { NS.edit = { id: String(n.id), opt, text: "", fresh: true }; ntSheetPaint(); return; }
+  if (opt && !note && !typed && ntNeedsNote(n, opt)) { NS.edit = { id: String(n.id), opt, text: "", fresh: true }; ntSheetPaint(); return; }
   NS.busy = true; ntSheetPaint();
   let sent = false, held = null;
   try { held = await ntPost(n, opt ? opt.n : undefined, note, undefined, opt ? opt.label : ""); NS.edit = null; sent = true; }
@@ -21271,9 +21279,9 @@ function ntEditNode(n, ed) {
     const back = el("button", { class: "dc-back", type: "button", "data-k": "back", disabled: NS.busy, onclick: () => { NS.edit = null; ntSheetPaint(); } }, TX("decision.back"));
     return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", text: ed.opt.label })), noteFieldsNode(fields, vals, () => { go.disabled = !fieldsNote(fields, vals); }, NS.busy, noteKeys(() => go.click(), () => back.click())), el("div", { class: "dc-eb" }, back, go));
   }
-  const ta = el("textarea", { class: "dc-note", rows: "3", maxlength: own ? "1000" : "500", placeholder: own ? TX("conv.nt.own_ph") : drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": own ? TX("conv.nt.direct") : drf ? dt.aria : TX("decision.note.details"), disabled: NS.busy, oninput: () => { ed.text = ta.value; go.disabled = !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });
+  const ta = el("textarea", { class: "dc-note", rows: "3", maxlength: own ? "1000" : "500", placeholder: own ? TX("conv.nt.own_ph") : drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": own ? TX("conv.nt.direct") : drf ? dt.aria : TX("decision.note.details"), disabled: NS.busy, oninput: () => { ed.text = ta.value; go.disabled = (own || drf) && !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });
   ta.value = ed.text;
-  const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || !ta.value.trim(), onclick: () => { const note = ta.value.trim(); if (note) ntAnswer(n, ed.opt, note); } }, own ? TX("conv.nt.own_go") : noteGoLabel(ed.opt, drf));
+  const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || ((own || drf) && !ta.value.trim()), onclick: () => { const note = ta.value.trim(); if (note || !(own || drf)) ntAnswer(n, ed.opt, note, true); } }, own ? TX("conv.nt.own_go") : noteGoLabel(ed.opt, drf));
   const back = el("button", { class: "dc-back", type: "button", "data-k": "back", disabled: NS.busy, onclick: () => { NS.edit = null; ntSheetPaint(); } }, TX("decision.back"));
   return el("div", { class: "dc-edit" }, own ? null : el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", text: drf ? dt.ask : ed.opt.label })), ta, el("div", { class: "dc-eb" }, back, go));
 }
