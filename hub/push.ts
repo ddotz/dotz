@@ -22,7 +22,7 @@ import { DECISION_HEAD, decisionText } from "./choices.ts";
 import { doctorPreview } from "./doctor-text.ts";
 import { dropIdNote, noticeKo, plainTable } from "./notice.ts";
 import { type Found, knownComputers } from "./peers.ts";
-import { isLater, parseTone, previewSource, stripMarkers } from "./tone.ts";
+import { isLater, parkedTone, parseTone, previewSource, statedTone, stripMarkers } from "./tone.ts";
 import { webText } from "./web-i18n.ts";
 import { generateVapidKeys, sendPush, type Subscription, type VapidKeys } from "./webpush.ts";
 import { json } from "./routes-util.ts";
@@ -198,7 +198,8 @@ export function addrOf(a: PushAddr): Pick<PushMessage, "url" | "ts" | "nid" | "i
 export function noticePush(n: Notice & { nk?: unknown }): PushMessage | undefined {
 	if (n.read || n.dismissed) return undefined;
 	const k = kindItemOf(n);
-	if (!k || (k.cls === "news" && n.watch && watchPushOff(n.watch)) || (k.nk === "answer" && k.item.conv.startsWith("lane:"))) return undefined;
+	// An answer that only says where work stands (⏳ started, [run]) is progress too: the owner hears the answer that finishes it (owner 2026-12-01).
+	if (!k || (k.cls === "news" && n.watch && watchPushOff(n.watch)) || (k.nk === "answer" && (k.item.conv.startsWith("lane:") || parkedTone(statedTone(n.text).tone)))) return undefined;
 	const result = k.nk === "schedule", item = result ? { ...k.item, name: `${n.title} · ${plain(n.text)}` } : k.item;
 	const { conv: open, ...m } = made(k.nk, item, result ? "" : plain(doctorPreview(n.text)) || plain(n.title));
 	return { ...m, ...addrOf({ conv: open, at: n.at, nid: n.id }), ...(k.cls === "news" && n.app ? { app: n.app } : {}) };

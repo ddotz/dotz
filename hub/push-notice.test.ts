@@ -36,6 +36,9 @@ test("results, monitoring news, alerts and unread answers notify; progress, ques
 	expect(noticePush(notice({ kind: "watch", title: "예약", open: "ch:123", text: "3시 회의" }))).toMatchObject({ kind: "news", url: "/?m=2026-11-01T00%3A00%3A00Z&i=n1#chat/ch:123", tag: "watch:n1" });
 	expect(noticePush(notice({ kind: "message", title: NAME, open: "main", text: "보고서 정리했어요" }))).toMatchObject({ kind: "conv", title: `${NAME} · 새 메시지`, url: "/?m=2026-11-01T00%3A00%3A00Z&i=n1#chat/main", tag: "answer" });
 	expect(noticePush(notice({ kind: "message", title: "프로젝트", open: "ch:9" }))).toMatchObject({ tag: "answer:ch:9", url: "/?m=2026-11-01T00%3A00%3A00Z&i=n1#chat/ch:9" });
+	// An answer that only says work started (⏳ / [run]) is progress: unread in the bell, no phone push (owner 2026-12-01).
+	expect(noticePush(notice({ kind: "message", title: "프로젝트", open: "ch:9", text: "⏳ 작업을 띄웠어요" }))).toBeUndefined();
+	expect(noticePush(notice({ kind: "message", title: NAME, open: "main", text: "[run] 빌드 도는 중이에요" }))).toBeUndefined();
 	expect(noticePush(notice({ kind: "alert", tone: "", title: "알림", open: "alert", text: "모델 제공자 오류(timeout)" }))).toMatchObject({ kind: "alert", title: `${NAME} · 경고`, tag: expect.stringMatching(/^alert:[0-9a-f]{12}$/) });
 	expect(noticePush(notice({ kind: "alert", tone: "", title: "새 버전", open: "settings", key: "self-update" }))).toMatchObject({ kind: "news", url: "/?m=2026-11-01T00%3A00%3A00Z&i=n1#settings", tag: "update" });
 	expect(noticePush(notice({ kind: "worklog", tone: "fail", title: "작업내역", open: "worklog" }))).toMatchObject({ kind: "alert", title: "작업내역 · 실패" });
