@@ -195,16 +195,17 @@ export function installLaneHandlers(): void {
 
 	// A model fallback of a lane (and its task workers) is one plain line in the lane's channel, the orchestrator's task workers' one in worklog (the orchestrator's own goes to the alert channel). None wakes the orchestrator.
 	convs.everyInstance(c => c.o.setNoticeHandler(text => void out(discord.status.enabled ? "worklog" : "web", text, undefined, { source: "gateway" }).catch(e => log(`model fallback notice failed: ${e}`))));
-	const laneLine = (channel: string, text: string): void => {
+	// A line the owner must act on (`owner`) is a warning that pushes; any other is the gateway's bookkeeping, unread in the bell without a push (hub/push.ts noticePush).
+	const laneLine = (channel: string, text: string, owner = false): void => {
 		void inOrder(channel, async () => {
 			const shown = await localize(text, channel, "lane");
-			emit("outbox", { ts: now(), kind: "out", source: channel, target: channel, text: shown });
+			emit("outbox", { ts: now(), kind: "out", source: channel, target: channel, text: shown, ...(owner ? { nk: "alert" } : {}) });
 			return shown;
 		})
 			.then(shown => send(channel, shown))
 			.catch(e => log(`lane model fallback notice failed: ${e}`));
 	};
-	setLaneNoticeHandler((lane, text) => laneLine(`lane:${lane.name}`, text));
+	setLaneNoticeHandler((lane, text, owner) => laneLine(`lane:${lane.name}`, text, owner));
 	// A kept process (hub/agent-tree.ts) that ends is one plain line in its session's channel; a stopped or deleted session ends them.
 	useKeptHooks({
 		say: (owner, text) => {

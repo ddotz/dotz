@@ -75,7 +75,7 @@ export function remindMainWaits(now = Date.now()): string[] {
 		const text = msg().laneIdleWaitMain(lane.name, minutes, parseTone(w.text).text.trim().slice(0, 600));
 		const owner = w.tells === WAIT_MAIN_STEPS_MIN.length;
 		log(`lane ${lane.name} has waited on main for ${minutes} min: ${owner ? "the owner" : "main"} is told (${w.tells} of ${WAIT_MAIN_STEPS_MIN.length})`);
-		if (owner) hooks.notice(lane, text);
+		if (owner) hooks.notice(lane, text, true);
 		else hooks.report(lane, text);
 		told.push(lane.name);
 	}

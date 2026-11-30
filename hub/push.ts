@@ -192,10 +192,13 @@ export function addrOf(a: PushAddr): Pick<PushMessage, "url" | "ts" | "nid" | "i
 
 // A bell notice that just became unread (hub/notices.ts onNoticeUnread) as a notification: results, monitoring news, alerts, unread answers.
 // Decisions push through decisionPush (onDecision), so an [ask] twin here stays quiet; [run] progress and the gateway's routine records never notify.
+// A session conversation's unread message item is its progress (mid-turn chatter, a ⏳ line, the gateway's own bookkeeping there: a gate
+// bounce, a stuck-turn restart, a model fallback): it stays unread in the bell without a push (owner 2026-11-30: many sessions at once buzzed
+// the phone all day). What he must see there pushes as its own kind: [ask] a decision, [done]/[fail] a result, a gateway line for him an alert.
 export function noticePush(n: Notice & { nk?: unknown }): PushMessage | undefined {
 	if (n.read || n.dismissed) return undefined;
 	const k = kindItemOf(n);
-	if (!k || (k.cls === "news" && n.watch && watchPushOff(n.watch))) return undefined;
+	if (!k || (k.cls === "news" && n.watch && watchPushOff(n.watch)) || (k.nk === "answer" && k.item.conv.startsWith("lane:"))) return undefined;
 	const result = k.nk === "schedule", item = result ? { ...k.item, name: `${n.title} · ${plain(n.text)}` } : k.item;
 	const { conv: open, ...m } = made(k.nk, item, result ? "" : plain(doctorPreview(n.text)) || plain(n.title));
 	return { ...m, ...addrOf({ conv: open, at: n.at, nid: n.id }), ...(k.cls === "news" && n.app ? { app: n.app } : {}) };

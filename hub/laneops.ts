@@ -539,7 +539,7 @@ export function restoreLanes(): string[] {
 		}
 		const wrong = runtimeMismatch(lane);
 		if (wrong && rec.status !== "exited") log(`lane ${name} not restored: its session was written by ${wrong.from}, lanes run on ${wrong.to} (a message to it offers a handover)`);
-		if (wrong && rec.status !== "exited" && (rec.status !== "idle" || unfinishedWork(lane))) hooks.notice(lane, wrong.message);
+		if (wrong && rec.status !== "exited" && (rec.status !== "idle" || unfinishedWork(lane))) hooks.notice(lane, wrong.message, true);
 		const session = !wrong && Boolean(rec.sessionFile && existsSync(rec.sessionFile));
 		if (session && (rec.status === "working" || rec.status === "starting" || rec.status === "rate-limited")) {
 			resumeLane(lane, msg().laneGatewayRestarted);

@@ -145,7 +145,7 @@ export function setProgressHandler(fn: ReportFn): void {
 	hooks.progress = fn;
 }
 // One line for the lane's channel when the runtime moves it, or one of its task workers, to the next model of a fallback
-// chain. Not a report: it does not wake the orchestrator.
+// chain. Not a report: it does not wake the orchestrator. Its third argument says the owner must act on it (a warning that pushes).
 export function setNoticeHandler(fn: ReportFn): void {
 	hooks.notice = fn;
 }

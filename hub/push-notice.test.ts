@@ -104,6 +104,36 @@ test("a notice notifies when it becomes unread, not again while it stays unread"
 	expect(noticePush(mine[0]!)).toMatchObject({ kind: "result", tag: `lane:${lane}` });
 });
 
+test("a session's routine lines stay unread in its conversation without a push; its [ask], [done], [fail] and a line that needs the owner push", () => {
+	const fired: Notice[] = [];
+	onNoticeUnread(n => fired.push(n));
+	const lane = `pq-${Date.now().toString(36)}`, conv = `lane:${lane}`, at = Date.now();
+	const routine = [
+		"아직 통과 못 한 확인 항목이 있어서 세션에 다시 맡겼어요 (확인 4개 중 1개)",
+		"작업이 15분 동안 멈춰 있어서 끊고 다시 이어가요.",
+		"지금 run 상태부터 바로 볼게요.",
+		"⏳ 6879ffb 커밋이 origin/main에 올라갔고 지금은 CI 결과를 기다리고 있어요.",
+	];
+	routine.forEach((text, i) => {
+		const e = { ts: new Date(at + i * 600_000).toISOString(), kind: "out", source: conv, target: conv, text };
+		emit("outbox", e);
+		expect(classify(e)).toBeUndefined();
+		expect(noticePush(notice({ kind: "message", title: "레인", open: conv, key: `msg:${conv}`, text }))).toBeUndefined();
+	});
+	// The lines are kept: the conversation's one unread message item, counted in the badge.
+	const mine = fired.filter(n => n.open === conv);
+	expect(mine.length).toBeGreaterThan(0);
+	for (const n of mine) expect(noticePush(n)).toBeUndefined();
+	expect(classify({ ts: new Date(at).toISOString(), kind: "lane_report", source: conv, lane, text: "리뷰어를 띄울 수 있게 되는 건 다음 단계예요." })).toBeUndefined();
+	// What the owner must see still pushes.
+	const ts = new Date(at).toISOString();
+	expect(classify({ ts, kind: "lane_report", source: conv, lane, text: "[done] 배포 끝" })).toMatchObject({ kind: "result", tag: conv });
+	expect(classify({ ts, kind: "lane_report", source: conv, lane, text: "[fail] 빌드가 깨졌어요" })).toMatchObject({ kind: "alert", tag: conv });
+	expect(classify({ ts, kind: "out", source: conv, target: conv, text: "[ask] 이대로 배포할까요?" })).toMatchObject({ kind: "ask", tag: `ask:${lane}` });
+	expect(noticePush(notice({ kind: "result", tone: "done", title: "레인", open: conv, key: conv, text: "[done] 배포 끝" }))).toMatchObject({ kind: "result", tag: conv });
+	expect(classify({ ts, kind: "out", source: conv, target: conv, nk: "alert", text: "[lane waiting] 레인이 40분째 메인을 기다리고 있어요." })).toMatchObject({ kind: "alert", url: expect.stringContaining(`#chat/${conv}`) });
+});
+
 test("monitor reports folded into one row each still notify, and a repeated alert stays quiet", () => {
 	resetPushDedupeForTest();
 	const pushed: NonNullable<ReturnType<typeof noticePush>>[] = [];
