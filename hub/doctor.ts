@@ -88,6 +88,10 @@ export type Deps = {
 	ledgerPart?: { morning: (now: number) => { text: string; commit: () => void } | undefined; news: Send };
 	/** Whether another gateway card already covers the finding's matter (cardCovers); the doctor does not tell it then. Default: none does. */
 	covered?: (f: Finding) => boolean;
+	/** The `doctor_mode` value: "ask" (default) tells the owner; "fix" hands the morning item to the assistant's quiet turn (`fix`) instead. */
+	mode?: () => string;
+	/** Starts the assistant's quiet own-check turn with the morning item's text; without it "fix" falls back to telling the owner. */
+	fix?: (text: string) => void;
 };
 
 // Runs the checks; a check that throws keeps its previous findings (named `<check name>:...`) so a broken check never reads as a fixed problem.
@@ -351,11 +355,15 @@ export async function runMorning(d: Deps): Promise<void> {
 		save();
 		return d.log("doctor: only the owner's part had something, told as news");
 	}
-	const sent = await d.send(notice.text, notice.decision, notice.open, notice.ids);
-	if (sent && !sent.delivered) throw new Error(sent.reason ?? "not delivered");
+	const fix = d.mode?.() === "fix" ? d.fix : undefined;
+	if (fix) fix(notice.text);
+	else {
+		const sent = await d.send(notice.text, notice.decision, notice.open, notice.ids);
+		if (sent && !sent.delivered) throw new Error(sent.reason ?? "not delivered");
+	}
 	for (const k of notice.keys) store.told[k] = { at: now, level: store.findings[k]!.level };
 	save();
-	d.log(`doctor: told ${notice.keys.length} finding(s)${notice.decisions ? ` with ${notice.decisions} decision(s)` : ""}${extra ? " after the owner's part" : ""}`);
+	d.log(`doctor: ${fix ? "handed the assistant" : "told"} ${notice.keys.length} finding(s)${notice.decisions ? ` with ${notice.decisions} decision(s)` : ""}${extra ? " after the owner's part" : ""}`);
 }
 
 // Local-time scheduling like the other nightly jobs: one timer per job, re-armed after each run. "off" arms nothing.
@@ -367,7 +375,7 @@ function loop(name: string, time: () => string | undefined, act: () => Promise<v
 }
 
 /** `send` posts the one morning item (decision: a choice block is in it). `briefHour`: the zele brief hour when zele is on, else undefined. `ledgerOut`: delivers the ledger's notices and counts the approvals still waiting (hub/ledger-tick.ts), which start here too and use the doctor's morning time ("off" still gives the "auto" time). */
-const conf = cfg as { doctor_at?: string; token_audit_at?: string };
+const conf = cfg as { doctor_at?: string; doctor_mode?: string; token_audit_at?: string };
 // The night pass reads a week of session logs (the failure report, the token audit): several hundred MB at its peak on a busy install, so it runs in
 // its own process and the gateway's heap never holds it. The child writes doctor.json; the gateway only reads it in the morning.
 async function nightChild(log: Deps["log"]): Promise<void> {
@@ -391,8 +399,8 @@ export const doctorPost = (out: (target: string, text: string, replyTo?: string,
 	};
 
 /** `covered`: whether another gateway card covers a finding's matter (cardCovers over the notice store). */
-export function startDoctor(send: Deps["send"], log: Deps["log"], briefHour: () => number | undefined, ledgerOut?: { send: Send; waiting: () => number; stalled?: () => string[] }, covered?: Deps["covered"]): void {
-	const d: Deps = { now: Date.now, dataDir: DATA_DIR, home: HOME, at: () => String(conf.doctor_at ?? DEFAULTS.doctor_at), send, log, refresh: () => nightChild(log), ...(covered ? { covered } : {}) };
+export function startDoctor(send: Deps["send"], log: Deps["log"], briefHour: () => number | undefined, ledgerOut?: { send: Send; waiting: () => number; stalled?: () => string[] }, covered?: Deps["covered"], fix?: Deps["fix"]): void {
+	const d: Deps = { now: Date.now, dataDir: DATA_DIR, home: HOME, at: () => String(conf.doctor_at ?? DEFAULTS.doctor_at), mode: () => String(conf.doctor_mode ?? DEFAULTS.doctor_mode), send, log, refresh: () => nightChild(log), ...(covered ? { covered } : {}), ...(fix ? { fix } : {}) };
 	if (ledgerOut) d.ledgerPart = { morning: now => morningExtra(ledger, ledgerOut.waiting, now, ledgerOut.stalled), news: ledgerOut.send };
 	loop("night", () => (off(d) ? undefined : nightTime(String(conf.token_audit_at ?? DEFAULTS.token_audit_at))), () => nightChild(log), log);
 	// With the doctor "off" the morning loop still runs for the ledger, at the "auto" time.

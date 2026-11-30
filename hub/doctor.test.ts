@@ -187,6 +187,36 @@ describe("morning delivery", () => {
 	});
 });
 
+describe("doctor_mode fix: the assistant fixes quietly instead of telling the owner", () => {
+	const fixRig = (mode: string) => {
+		const r = rig([finding()]), handed: string[] = [], news: string[] = [];
+		r.deps.mode = () => mode;
+		r.deps.fix = text => void handed.push(text);
+		r.deps.ledgerPart = { morning: () => ({ text: "LEDGER-PART", commit: () => undefined }), news: text => (news.push(text), Promise.resolve({ delivered: true })) };
+		return { ...r, handed, news };
+	};
+
+	test("fix: no alert or work log post; the findings go to the assistant's turn once, and the owner's ledger part still goes to him", async () => {
+		const r = fixRig("fix");
+		await r.day();
+		expect(r.state.sent).toEqual([]);
+		expect(r.handed).toHaveLength(1);
+		expect(r.handed[0]).toContain("WHAT-A");
+		expect(r.news).toEqual(["LEDGER-PART"]);
+		expect(loadStore(dir).told["gateway:restarts"]?.level).toBe(4);
+		r.deps.ledgerPart = undefined;
+		await r.day();
+		expect(r.handed).toHaveLength(1);
+	});
+
+	test("ask: the same morning is one post to the owner and nothing is handed over", async () => {
+		const r = fixRig("ask");
+		await r.day();
+		expect(r.state.sent).toHaveLength(1);
+		expect(r.handed).toEqual([]);
+	});
+});
+
 describe("doctor_at off and the old timers", () => {
 	test("off: no run, no send, no result file", async () => {
 		const r = rig([finding()], "off");
