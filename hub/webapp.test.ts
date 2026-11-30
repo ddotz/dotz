@@ -101,7 +101,7 @@ describe("shell update", () => {
 		handlers.message!({ data: { type: "other" }, waitUntil: () => { throw new Error("not a refresh"); } });
 	});
 
-	test("a navigation to a JANDI peer's chat page goes to the network, while other navigations get the cached shell", () => {
+	test("only a navigation to the app root gets the cached shell; every other page of the origin goes to the network", () => {
 		const handlers: Record<string, (ev: unknown) => void> = {};
 		const self = { addEventListener: (t: string, h: (ev: unknown) => void) => { handlers[t] = h; }, clients: { matchAll: async () => [] } };
 		new Function("self", "caches", "location", "Response", "URL", "fetch", web("sw.js"))(self, fakeCaches(), { origin: "https://dotz.test" }, Response, URL, async () => new Response(""));
@@ -112,7 +112,11 @@ describe("shell update", () => {
 		};
 		expect(claimed("/jandi-peer/work")).toBe(false);
 		expect(claimed("/jandi-peer/%EC%A7%91/")).toBe(false);
+		expect(claimed("/callback?code=abc&state=xyz")).toBe(false);
+		expect(claimed("/pair")).toBe(false);
+		expect(claimed("/desk/")).toBe(false);
 		expect(claimed("/")).toBe(true);
+		expect(claimed("/?shared=1")).toBe(true);
 	});
 
 	test("every cached icon is fetched again in the background refresh, so a changed icon reaches the phone without a CACHE bump and without a reload", async () => {

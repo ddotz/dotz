@@ -29,12 +29,13 @@ if (tree === "head") {
 	symlinkSync(join(REPO, "node_modules"), join(code, "node_modules"));
 }
 
+const ANTHROPIC_LOGIN_CALLBACK_PORT = 53692;
 const freePort = (): number => {
 	for (;;) {
 		const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
 		const port = s.port;
 		s.stop(true);
-		if (port !== undefined && port !== OWNER_PORT) return port;
+		if (port !== undefined && port !== OWNER_PORT && port !== ANTHROPIC_LOGIN_CALLBACK_PORT) return port;
 	}
 };
 const port = freePort();

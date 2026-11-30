@@ -24,8 +24,12 @@ const login = async () => {
   await closeTab(t);
 };
 const logout = async () => {
-  const t = await openTab(ORIGIN + '/');
-  await t.evaluate(() => { document.cookie = 'dotz_local=; Max-Age=0; path=/'; });
+  const t = await openTab(ORIGIN + '/api/health');
+  await t.evaluate(async () => {
+    document.cookie = 'dotz_local=; Max-Age=0; path=/';
+    await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister()));
+    await Promise.all((await caches.keys()).map(k => caches.delete(k)));
+  });
   await closeTab(t);
 };
 const cold = async (hash, width, name, want) => {
@@ -41,7 +45,11 @@ const cold = async (hash, width, name, want) => {
 };
 `;
 
-export const autoReplyScript = (run: Pick<Run, "port" | "loginCookie">): string => `${prelude(run)}
+export const logoutScript = (run: Pick<Run, "port" | "loginCookie">): string => `${prelude(run)}
+await logout();
+`;
+
+export const autoReplyScript =(run: Pick<Run, "port" | "loginCookie">): string => `${prelude(run)}
 await login();
 try {
   const p = await openTab('about:blank');

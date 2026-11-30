@@ -16,7 +16,7 @@ Off by default. macOS only: on Linux and Windows the enable command stops and sa
 - A launchd job whose program is bun: `CGPreflightScreenCaptureAccess` and `AXIsProcessTrusted` through osascript give the same answer as voxl's own check at start. Permissions attach to the bun binary (signed, Team ID stable across bun upgrades), so they must be asked for from the gateway's own chain, never from a terminal.
 - voxl logs `listening on` on stderr. A chosen password never appears in its log. `Cmd+W/T/Tab` pass only with keyboard lock: top-level tab in real Chrome, voxl's fullscreen button.
 - voxl paces itself by client acks (`flow_blocked`), but its per-client writer is an unbounded channel: if the proxy stops reading, frames still wait inside voxl only up to the ack window. Nothing in the proxy may buffer past a small bound.
-- The dotz service worker answers every `navigate` from the cached shell: `/desk` must be excluded in `web/sw.js`, like `/jandi-peer/`.
+- The dotz service worker answers only a `navigate` to `/` from the cached shell, so `/desk` reaches the gateway.
 
 ## Pieces
 

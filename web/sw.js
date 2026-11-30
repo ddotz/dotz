@@ -110,20 +110,8 @@ self.addEventListener("fetch", ev => {
   if (req.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
   // the manifest is never answered from the cache: a stale one would decide the install (name, start_url, display)
   if (url.pathname === "/manifest.webmanifest") return;
-  // the old JANDI chat address is the gateway's redirect into the app's chat view (hub/relay-route.ts); the app shell would lose the conversation
-  if (url.pathname.startsWith("/jandi-peer/")) return;
-  // the pairing door (hub/pair-page.ts) is the gateway's own page, never the app shell
-  if (url.pathname === "/pair" || url.pathname === "/pair.js") return;
-  // the remote desktop (hub/remote-desktop.ts) is the gateway's own page, never the app shell
-  if (url.pathname === "/desk" || url.pathname.startsWith("/desk/")) return;
-  // user apps (hub/apps-web.ts) are served by the gateway at /apps/<id>/, never the app shell
-  if (url.pathname.startsWith("/apps/")) return;
-  if (req.mode === "navigate" || FRESH.includes(url.pathname)) {
-    const key = req.mode === "navigate" ? "/" : url.pathname;
-    if (req.mode === "navigate") ev.waitUntil(new Promise(res => setTimeout(res, REFRESH_AFTER_MS)).then(refreshShell));
-    ev.respondWith(caches.match(key).then(hit => hit || fetch(req)));
-    return;
-  }
+  if (req.mode === "navigate" && url.pathname === "/") ev.waitUntil(new Promise(res => setTimeout(res, REFRESH_AFTER_MS)).then(refreshShell));
+  if (req.mode === "navigate" && url.pathname !== "/") return;
   if (SHELL.includes(url.pathname)) ev.respondWith(caches.match(url.pathname).then(hit => hit || fetch(req)));
 });
 

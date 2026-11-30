@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { join, relative } from "node:path";
 import { REPO, type Run, alive, call, readRun } from "./lib.ts";
-import { appShellScript, autoReplyColdScript, autoReplyScript, fallbackKeysOffScript, fallbackKeysOnScript, fallbackUndoScript, fourTabAddressScript, fourTabAppsScript, fourTabCreateScript, fourTabDeleteScript, fourTabPanelScript, mailAppColdScript, mailAppNoneScript, mailAppPickScript, seenResultsScript } from "./browser.ts";
+import { appShellScript, autoReplyColdScript, autoReplyScript, fallbackKeysOffScript, fallbackKeysOnScript, fallbackUndoScript, fourTabAddressScript, fourTabAppsScript, fourTabCreateScript, fourTabDeleteScript, fourTabPanelScript, logoutScript, mailAppColdScript, mailAppNoneScript, mailAppPickScript, seenResultsScript } from "./browser.ts";
 
 const [feature, runId] = process.argv.slice(2);
 const FEATURES = ["auto-reply", "app-shell", "comments-mail-app", "fallback-keys", "seen-results", "four-tab"];
@@ -93,7 +93,12 @@ function browser(step: string, script: string): string[] {
 	writeFileSync(join(out, `${step}.log`), `${kept.join("\n")}\n${errors}`);
 	written.push(`${step}.log`);
 	const threw = [...kept, ...errors.split("\n")].some(l => l.startsWith("@@FAIL") || /^\[error \| \d+ms\]$/.test(l));
-	if (r.exitCode !== 0 || threw) fail(`browser step ${step} failed (exit ${r.exitCode}); see ${relative(REPO, join(out, `${step}.log`))}`);
+	if (r.exitCode !== 0 || threw) {
+		takeBrowserLock();
+		Bun.spawnSync(["aside", "repl", "--", logoutScript(run)], { stdout: "ignore", stderr: "ignore", env, timeout: 30_000 });
+		releaseBrowserLock();
+		fail(`browser step ${step} failed (exit ${r.exitCode}); see ${relative(REPO, join(out, `${step}.log`))}`);
+	}
 	return written;
 }
 
