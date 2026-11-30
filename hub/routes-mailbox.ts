@@ -14,34 +14,36 @@ import { addressesOf as addressesIn } from "./reply-draft.ts";
 import { body, json } from "./routes-util.ts";
 
 const mailEntries = (dir: string): IntegrationEntry[] => appEntries(dir).filter(e => e.app === "mail" && !e.gone);
-const instanceIn = (entries: readonly IntegrationEntry[], key: string): string => {
-	const mine = entries.filter(e => inConv(e, mailTarget(key)));
+const instanceIn = (entries: readonly IntegrationEntry[], key: string, account?: string): string => {
+	const mine = entries.filter(e => inConv(e, mailTarget(key), account));
 	return (mine.find(e => e.created) ?? mine[0])?.key ?? "mail";
 };
-/** The mail account (app instance id) a mail key belongs to: the instance whose conversation prefix claims it, else the default `mail`. */
-export const instanceOf = (dir: string, key: string): string => instanceIn(mailEntries(dir), key);
+/** The mail account (app instance id) a mail key belongs to: the instance whose conversation prefix (and zele account, integrations.ts inConv) claims it,
+ *  else the default `mail`. `account` = the account of a mail not stored yet. */
+export const instanceOf = (dir: string, key: string, account?: string): string => instanceIn(mailEntries(dir), key, account);
 
 /** MailDeps.placeMail: rule 1 (pin, else the box of a stored mail of the conversation), 2 (the boxes' rules), 3 (base). Only a non-base box is named. */
-export const placeMail = (dir: string) => (m: { key: string; source: string; id: string; from?: string; subject: string; summary?: string; body?: string }): Placed => {
-	const boxes = boxesOf(dir, instanceOf(dir, m.key)), instance = instanceOf(dir, m.key);
+export const placeMail = (dir: string) => (m: { key: string; source: string; id: string; account?: string; from?: string; subject: string; summary?: string; body?: string }): Placed => {
+	const instance = instanceOf(dir, m.key, m.account), boxes = boxesOf(dir, instance);
 	const held = loadMailboxes(dir).pins[pinKey(instance, m.source, m.id)] ?? boxOfConv(m.source, m.id);
 	// "": the conversation is stored with no box of its own, so it stays where that mail reads: its source's box, else base.
 	const kept = held ? boxes.find(b => b.id === held) : held === "" ? boxOfSource(boxes, m.source) ?? boxes.find(b => b.base) : undefined;
 	const { box, why } = kept ? { box: kept, why: { kind: "thread" } as MailboxWhy } : pickBox({ src: m.source, from: m.from ?? "", subj: m.subject, body: `${m.summary ?? ""}\n${m.body ?? ""}` }, boxes);
-	return { ...(box.base ? {} : { box: box.id, ...(why ? { why } : {}) }), ...(box.mode === "quiet" ? { quiet: true as const } : box.notify === false ? { mute: true as const } : {}) };
+	return { ...(box.base ? {} : { box: box.id, ...(why ? { why } : {}) }), ...(mailEntries(dir).some(e => e.accounts) ? { inst: instance } : {}), ...(box.mode === "quiet" ? { quiet: true as const } : box.notify === false ? { mute: true as const } : {}) };
 };
 
-/** The box id (and why) a stored mail shows in: its own, else the owner's pin of its conversation, else its source's `conds.src` box, else base. One lookup table per pass. */
-export function boxPass(dir: string): (m: MailRecord) => { box: string; boxWhy?: MailboxWhy } {
-	const entries = mailEntries(dir), pins = loadMailboxes(dir).pins, byInstance = new Map<string, Box[]>();
+/** The box id (and why) a stored mail shows in: its own, else the owner's pin of its conversation, else its source's `conds.src` box, else base. One lookup table per pass.
+ *  `inst` = the instance it is in, only while zele accounts are split between instances: a prefix then no longer says it (web/js/30-integrations.js intgHas). */
+export function boxPass(dir: string): (m: MailRecord) => { box: string; boxWhy?: MailboxWhy; inst?: string } {
+	const entries = mailEntries(dir), pins = loadMailboxes(dir).pins, byInstance = new Map<string, Box[]>(), split = entries.some(e => e.accounts);
 	return m => {
-		const instance = instanceIn(entries, m.key);
+		const instance = instanceIn(entries, m.key), inst = split ? { inst: instance } : {};
 		const boxes = byInstance.get(instance) ?? (byInstance.set(instance, boxesOf(dir, instance)), byInstance.get(instance)!);
-		if (m.mbox && boxes.some(b => b.id === m.mbox)) return { box: m.mbox, ...(m.mwhy ? { boxWhy: m.mwhy } : {}) };
+		if (m.mbox && boxes.some(b => b.id === m.mbox)) return { box: m.mbox, ...(m.mwhy ? { boxWhy: m.mwhy } : {}), ...inst };
 		const pinned = pins[pinKey(instance, m.source, m.id)];
-		if (pinned && boxes.some(b => b.id === pinned)) return { box: pinned, boxWhy: { kind: "moved" } };
+		if (pinned && boxes.some(b => b.id === pinned)) return { box: pinned, boxWhy: { kind: "moved" }, ...inst };
 		const bySource = boxOfSource(boxes, m.source);
-		return bySource ? { box: bySource.id, boxWhy: { kind: "src", value: m.source } } : { box: BASE_ID };
+		return bySource ? { box: bySource.id, boxWhy: { kind: "src", value: m.source }, ...inst } : { box: BASE_ID, ...inst };
 	};
 }
 

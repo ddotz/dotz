@@ -42,6 +42,9 @@ export type IntegrationEntry = {
 	/** The comment-source keys this instance owns (its `filter.source`). */
 	src?: string[];
 	not?: { conv: string[]; watches: string[]; src?: string[] };
+	/** Mail instances that split one `filter.source` between zele accounts: this instance's `filter.account` (lowercase), every account named in the group,
+	 *  and whether one of them names none (it takes the mails of the other accounts). Missing when no instance of the source names an account. */
+	accounts?: { own?: string; taken: string[]; plain: boolean };
 };
 
 export const INTEGRATIONS: IntegrationEntry[] = [
@@ -125,7 +128,7 @@ export const readAppOff = (dataDir: string): Set<string> => readApps(dataDir).of
 export const readAppsFile = (dataDir: string): Record<string, AppRaw> => readApps(dataDir).raw;
 
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x) : []);
-// The same cleaning hub/mail.ts mailKey applies to a source, so the prefix matches the keys the mails get.
+// The cleaning hub/mail.ts mailKey applies to a source and an id, so the prefix matches the keys the mails get.
 export const srcKey = (s: string): string => s.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 100);
 const convPrefixes = (reg: IntegrationEntry, f?: AppFilter): string[] => {
 	const src = typeof f?.source === "string" ? srcKey(f.source) : "", base = reg.match.conv?.[0];
@@ -133,6 +136,20 @@ const convPrefixes = (reg: IntegrationEntry, f?: AppFilter): string[] => {
 };
 // The comment-source key a `filter.source` names, for an app that has `srcBase` (site: "mapia" -> "site-mapia", the key features/comments/bin/onboard.ts gives it).
 const srcKeys = (reg: IntegrationEntry, f?: AppFilter): string[] => (reg.srcBase && typeof f?.source === "string" && srcKey(f.source) ? [`${reg.srcBase}${srcKey(f.source)}`] : []);
+const accountKey = (s?: string): string | undefined => (s?.match(/<([^>]+)>/)?.[1] ?? s)?.trim().toLowerCase() || undefined;
+// The instances (id -> filter) of one app that share a `filter.source` where at least one names an account: each one's `accounts` (IntegrationEntry).
+function accountGroups(members: readonly (readonly [string, AppFilter | undefined])[]): Map<string, NonNullable<IntegrationEntry["accounts"]>> {
+	const bySource = new Map<string, { id: string; own?: string }[]>(), out = new Map<string, NonNullable<IntegrationEntry["accounts"]>>();
+	for (const [id, f] of members) {
+		const src = typeof f?.source === "string" ? srcKey(f.source) : "";
+		if (src) bySource.set(src, [...(bySource.get(src) ?? []), { id, own: accountKey(f?.account) }]);
+	}
+	for (const group of bySource.values()) {
+		const taken = group.flatMap(m => (m.own ? [m.own] : []));
+		if (taken.length) for (const m of group) out.set(m.id, { ...(m.own ? { own: m.own } : {}), taken, plain: group.some(x => !x.own) });
+	}
+	return out;
+}
 export const appLabel = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim().slice(0, 30) : undefined);
 export const instanceIdOf = (app: string, id: string): boolean => id === app || (id.startsWith(`${app}-`) && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(id));
 /** The app key an instance id belongs to (ids are `<app>` or `<app>-<slug>`). */
@@ -147,14 +164,15 @@ export function appEntries(dataDir: string): IntegrationEntry[] {
 		const kids = Object.entries(raw).filter(([id, r]) => id !== reg.key && instanceIdOf(reg.key, id) && r && typeof r === "object" && !r.deleted);
 		const mine = raw[reg.key] && typeof raw[reg.key] === "object" ? raw[reg.key]! : {}, own = convPrefixes(reg, mine.filter);
 		const theirs = (r: AppRaw) => [...strs(r.filter?.watches), ...strs(r.watches)];
+		const split = accountGroups([[reg.key, mine.filter], ...kids.map(([id, r]) => [id, r.filter] as const)]);
 		out.push({ ...reg, app: reg.key, label: appLabel(mine.label) ?? reg.label, ...(mine.deleted ? { gone: true } : {}),
 			match: own.length ? { ...reg.match, conv: own } : reg.match,
 			...(strs(mine.watches).length ? { watches: [...(reg.watches ?? []), ...strs(mine.watches)] } : {}),
-			...(srcKeys(reg, mine.filter).length ? { src: srcKeys(reg, mine.filter) } : {}),
+			...(srcKeys(reg, mine.filter).length ? { src: srcKeys(reg, mine.filter) } : {}), ...(split.has(reg.key) ? { accounts: split.get(reg.key) } : {}),
 			not: { conv: own.length ? [] : kids.flatMap(([, r]) => convPrefixes(reg, r.filter)), watches: kids.flatMap(([, r]) => theirs(r)), ...(reg.srcBase ? { src: kids.flatMap(([, r]) => srcKeys(reg, r.filter)) } : {}) } });
 		for (const [id, r] of kids)
 			out.push({ key: id, app: reg.key, created: true, label: appLabel(r.label) ?? reg.label, kind: reg.kind, icon: reg.icon, ...(reg.iconPath ? { iconPath: reg.iconPath } : {}),
-				on: reg.on, match: { conv: convPrefixes(reg, r.filter), text: strs(r.filter?.text) }, watches: theirs(r), data: strs(r.filter?.data), ...(reg.srcBase ? { src: srcKeys(reg, r.filter) } : {}) });
+				on: reg.on, match: { conv: convPrefixes(reg, r.filter), text: strs(r.filter?.text) }, watches: theirs(r), data: strs(r.filter?.data), ...(reg.srcBase ? { src: srcKeys(reg, r.filter) } : {}), ...(split.has(id) ? { accounts: split.get(id) } : {}) });
 	}
 	return out;
 }
@@ -185,8 +203,20 @@ export const integrationOn = (e: IntegrationEntry, ctx: IntegrationContext): boo
 
 export const whereOf = (n: NoticeLike): string[] => [n.src, n.open, n.decision?.to].filter((s): s is string => typeof s === "string");
 
-// Where the entry's `conv` prefixes reach, minus what a sibling instance claims.
-export const inConv = (e: IntegrationEntry, where: string): boolean => (e.match.conv ?? []).some(p => where.startsWith(p)) && !(e.not?.conv ?? []).some(p => where.startsWith(p));
+// The account a stored mail came to, by mail key: hub/mail.ts registers its store when it loads (it cannot be imported here: mail.ts reaches this module).
+let storedAccount: (key: string) => string | undefined = () => undefined;
+export const setStoredMailAccount = (of: (key: string) => string | undefined): void => void (storedAccount = of);
+// A mail of a source split between zele accounts belongs to the instance of its account (`account`, else its stored record's), else to the one naming
+// no account, else to every instance of the source as before (the caller takes the first).
+const ownsAccount = (e: IntegrationEntry, where: string, account?: string): boolean => {
+	const a = e.accounts;
+	if (!a || !where.startsWith("mail:")) return true;
+	const of = accountKey(account ?? storedAccount(where.slice(5))), claimed = !!of && a.taken.includes(of);
+	return a.own ? of === a.own || (!claimed && !a.plain) : !claimed;
+};
+// Where the entry's `conv` prefixes reach, minus what a sibling instance claims. `account` = the account of a mail not stored yet.
+export const inConv = (e: IntegrationEntry, where: string, account?: string): boolean =>
+	(e.match.conv ?? []).some(p => where.startsWith(p)) && !(e.not?.conv ?? []).some(p => where.startsWith(p)) && ownsAccount(e, where, account);
 
 // Conversations or notices already live under the entry's `conv` prefixes: this install receives through it, whatever its switches say.
 const hasConvs = (e: IntegrationEntry, notices: readonly NoticeLike[], convUnread: Readonly<Record<string, number>>): boolean =>

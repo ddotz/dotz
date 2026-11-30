@@ -109,6 +109,12 @@ describe("create and delete", () => {
 		expect(() => createApp(dir, { app: "kakao", filter: { source: "work" } })).toThrow();
 	});
 
+	test("a mail instance keeps the zele account it reads, one address only", () => {
+		const { id } = createApp(dir, { app: "mail", label: "구글 메일", filter: { source: "zele", account: " x@gmail.com " } });
+		expect(readApps()[id]?.filter).toEqual({ source: "zele", account: "x@gmail.com" });
+		for (const account of ["x@gmail.com, y@naver.com", "Kim <x@gmail.com>", "nobody", 3, ""]) expect(() => createApp(dir, { app: "mail", filter: { source: "zele", account } })).toThrow(/filter.account/);
+	});
+
 	test("deleteApp refuses an app that is on, then removes an off one for good with its watches; data only when asked", () => {
 		put("custom/naver/store.json", "{}");
 		createApp(dir, { app: "mail", label: "개인", filter: { conv: ["mail:naver-"], watches: ["webmail-naver"], data: ["custom/naver"] } });

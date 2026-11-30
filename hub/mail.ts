@@ -8,6 +8,7 @@ import { cfg, DATA_DIR, log, readJsonOrQuarantine, writeAtomic } from "./config.
 import { FileError, replyFilesOf, safeName, serveFile, type ReplyFile } from "./files.ts";
 import { MAIL_HTML_MAX, sanitizeMailHtml } from "./mailhtml.ts";
 import { addressesOf, addressKey, cardSendOf, directionOf, EXCLUSION_LABEL, evictSurplus, migrateMails, nextReply, noteOwnSender, ownAddresses, replyExclusion, replyExpected, replyOf, selfSent, setOwnAddresses, setToOnlyDir, type CardSend, type MailReply, type MailReplyEvent, type ReplyBy, type StoredMail } from "./mail-state.ts";
+import { setStoredMailAccount, srcKey } from "./integrations.ts";
 import { mailUnreplied } from "./unreplied.ts";
 import { trackBox, type MailboxWhy, type Placed } from "./mailbox.ts";
 import { withSenderAddress } from "./reply-draft.ts";
@@ -78,17 +79,9 @@ const BODY_MAX = 20_000;
 const SUMMARY_MAX = 2000;
 const THREAD_ID = /^\d{15,22}$/, NO_SUBJECT = "(제목 없음)"; // NO_SUBJECT: the title of a mail sent without one; it still comes in
 
-const clean = (s: string) =>
-	s
-		.toLowerCase()
-		.replace(/[^a-z0-9._-]+/g, "-")
-		.replace(/^[-.]+|[-.]+$/g, "")
-		.slice(0, 100);
-
 /** `${source}-${id}` limited to [a-z0-9._-]; throws when either part has nothing left. */
 export function mailKey(source: string, id: string): string {
-	const s = clean(source);
-	const i = clean(id);
+	const s = srcKey(source), i = srcKey(id);
 	if (!s || !i) throw new MailError(`mail key needs a source and an id with letters or digits (got "${source}", "${id}")`);
 	return `${s}-${i}`;
 }
@@ -107,6 +100,7 @@ const saveRecords = (): void => writeAtomic(FILE, `${JSON.stringify(records)}\n`
 if (migrateMails(records as StoredMail[])) saveRecords();
 
 export const mailByKey = (key: string): MailRecord | undefined => byKey.get(key);
+setStoredMailAccount(key => byKey.get(key)?.account);
 const cueOf = (r: MailRecord) => ({ source: r.source, account: r.account, from: r.from, to: r.to, cc: r.cc, subject: r.subject, text: mailCueText(r) || r.preview || "", list: r.list });
 
 /** The hub-made summary of a mail (hub/mail-summary.ts): kept instead of its empty or failure-placeholder summary, the preview given up. False when the mail is gone or has a usable summary. */
@@ -785,7 +779,7 @@ async function post(m: MailInput, key: string, target: string, deps: MailDeps, r
 	const needs = (m.needsReply && !replyExclusion(cue)) || replyExpected(cue);
 	recordMail({ ...(m.list ? { list: true as const } : {}), ...(m.account ? { account: m.account } : {}), key, source: m.source, id: m.id, subject: m.subject, from: m.from ?? "", ...(m.to ? { to: m.to } : {}), ...(m.cc ? { cc: m.cc } : {}), ...(m.replyTo ? { replyTo: m.replyTo } : {}), at, ...(thread ? { thread } : {}), ...(summary ? { summary } : {}), ...(m.todo ? { todo: m.todo } : {}), ...(m.questions ? { questions: m.questions } : {}), ...(preview ? { preview } : {}), ...(attachments.length ? { attachments } : {}), ...(html ? { html: true as const } : {}), ...(needs ? { reply: "needs" as const } : {}), ...(m.messageId ? { msg: m.messageId } : {}), ...(m.replyFiles ? { replyFiles: m.replyFiles } : {}), ...(reopened ? { reopenedAt: now } : {}), ...(place?.box ? { mbox: place.box, ...(place.why ? { mwhy: place.why } : {}) } : {}) });
 	// `incoming`: a mail that came in (not the owner's own draft, composeMail): the bell's 새 소식 and the phone notification for it (hub/notices.ts fromInbox).
-	const event = { ts: at, kind: "mail", ...(place?.quiet || place?.mute ? {} : { incoming: true }), source: m.source, channel: target, conv: target, mail: key, subject: m.subject, from: m.from ?? "", ...(m.to ? { to: m.to } : {}), ...(m.cc ? { cc: m.cc } : {}), ...(thread ? { thread } : {}), ...(parent ? { parent } : {}), ...(summary ? { summary } : {}), ...(m.todo ? { todo: m.todo } : {}), ...(m.questions ? { questions: m.questions } : {}), ...(preview ? { preview } : {}), ...(attachments.length ? { attachments: attachmentList({ attachments }) } : {}), ...(html ? { html: true } : {}), text: mailText(m) };
+	const event = { ts: at, kind: "mail", ...(place?.quiet || place?.mute ? {} : { incoming: true }), source: m.source, channel: target, conv: target, mail: key, subject: m.subject, from: m.from ?? "", ...(m.to ? { to: m.to } : {}), ...(m.cc ? { cc: m.cc } : {}), ...(thread ? { thread } : {}), ...(parent ? { parent } : {}), ...(summary ? { summary } : {}), ...(m.todo ? { todo: m.todo } : {}), ...(m.questions ? { questions: m.questions } : {}), ...(preview ? { preview } : {}), ...(attachments.length ? { attachments: attachmentList({ attachments }) } : {}), ...(html ? { html: true } : {}), ...(place?.inst ? { inst: place.inst } : {}), text: mailText(m) };
 	deps.emit(event);
 	if (m.wake && !place?.quiet) deps.wake(event, thread ? `th:${thread}` : target);
 	// `needs`: a mail that does not need a reply gets no automatic draft unless one of its app's draft rules is on (features/reply-drafts/lib/offer.ts).

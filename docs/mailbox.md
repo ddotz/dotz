@@ -8,6 +8,8 @@ real thing. UI words stay in Korean.
 
 - **Account** = one mail app instance (`mail`, `mail-2`, hub/integrations.ts `appEntries`). `custom/apps.json` keeps owning them: `label` is the
   account name, `filter.account` the zele account. With one account no account UI shows.
+  Two instances with `filter.source` `zele` and different `filter.account` split the zele mails by the account each mail came to (its record's `account`):
+  a mail of an account no instance names goes to the zele instance with no `filter.account`, else to the first as before. Mail keys stay the same.
   `zele.accounts` in config.json (a list of addresses, e.g. `["a@example.com"]`; restart to apply) limits which logged-in zele accounts dotz watches; see docs/custom-plugins.md.
 - **Mailbox** = a named box under one account, stored in `custom/mailboxes.json`. Every account has exactly one base mailbox (일반).
 - **Conversation** = a mail thread: `threadIdOf(source, id)` (a poster's trailing `.N` message count is not part of the thread). One conversation is in

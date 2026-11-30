@@ -4,8 +4,9 @@
 // whatever it returns beside the dotz_watch monitors and 알림.
 const INTG = { items: [], available: [], sig: "", timer: 0 };
 // An app switched off on this install keeps its mails here (data is kept): a peer's copy of the same mail must still show (34-peer-monitoring.js pqMail).
-// An instance owns a conversation under its `conv` prefixes, minus the prefixes its siblings claim (`convNot`, hub/integrations.ts appEntries).
-const intgHas = (it, t) => (it.conv || []).some(p => String(t).startsWith(p)) && !(it.convNot || []).some(p => String(t).startsWith(p));
+// An instance owns a conversation under its `conv` prefixes, minus the prefixes its siblings claim (`convNot`, hub/integrations.ts appEntries); a mail row
+// whose instance the hub named (`inst`: zele accounts split between instances, hub/routes-mailbox.ts boxPass) belongs to that instance only.
+const intgHas = (it, t) => (it.conv || []).some(p => String(t).startsWith(p)) && !(it.convNot || []).some(p => String(t).startsWith(p)) && !((MAILS.get(t) || {}).inst && MAILS.get(t).inst !== it.key);
 const intgHidden = t => INTG.available.some(a => a.off && intgHas(a, t));
 
 // 미답장 (hub/unreplied.ts), reading never clears it. One item that is owed is a state: a dot and a word (unrepPill). "미답장 N" is a count: the

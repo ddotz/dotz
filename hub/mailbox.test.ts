@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unreadOf } from "./conversations.ts";
 import { emit } from "./events.ts";
+import { appEntries, inConv } from "./integrations.ts";
 import { mailByKey, mailCard, mailKey, mailTarget, postMail, setMailSuggest, type MailDeps } from "./mail.ts";
 import { boxesOf, boxOfConv, cleanBox, CONV_MAX, loadMailboxes, MAX_BOXES, MAX_LIST, MAX_PINS, pickBox, setPin, trackBox, type Box } from "./mailbox.ts";
 import { boxPass, instanceOf, mailboxRoute, placeByJudge, placeMail, SUGGEST_MAX, withBoxes } from "./routes-mailbox.ts";
@@ -353,5 +354,44 @@ describe("suggest and tone", () => {
 			expect((await get("/api/mailbox/tone?app=mail&box=b-plain")).json).toMatchObject({ ok: true, own: false, summary: "", corrections: [] });
 			expect((await get("/api/mailbox/tone?app=mail&box=b-none")).status).toBe(404);
 		}
+	});
+});
+
+describe("two zele accounts as two mail instances", () => {
+	const naver = "me@naver.com", gmail = "Me@Gmail.com";
+	const split = (plain: boolean) => {
+		apps({ "mail-2": { app: "mail", filter: { source: "zele", account: naver } }, "mail-3": { app: "mail", filter: { source: "zele", account: gmail } }, ...(plain ? { "mail-4": { app: "mail", filter: { source: "zele" } } } : {}) });
+		put({ accounts: { "mail-3": { boxes: [{ id: "b-g", name: "구글", conds: { subj: ["공지"] } }] } } });
+	};
+	const owners = (key: string) => appEntries(dir).filter(e => inConv(e, mailTarget(key))).map(e => e.key);
+
+	test("a zele mail goes to the instance of its account: instance, box, list row and conversation", async () => {
+		split(false);
+		const { deps } = fakes(), n = mailKey("zele", uid("acct-n")), g = mailKey("zele", uid("acct-g"));
+		await post(deps, "zele", n.slice(5), { account: naver, subject: "공지 아님" });
+		await post(deps, "zele", g.slice(5), { account: "me@gmail.com", subject: "공지" });
+		expect([instanceOf(dir, n), instanceOf(dir, g)]).toEqual(["mail-2", "mail-3"]);
+		expect([mailByKey(n)!.mbox, mailByKey(g)!.mbox]).toEqual([undefined, "b-g"]);
+		const shown = boxPass(dir);
+		expect([shown(mailByKey(n)!).inst, shown(mailByKey(g)!).inst]).toEqual(["mail-2", "mail-3"]);
+		expect([owners(n), owners(g)]).toEqual([["mail-2"], ["mail-3"]]);
+	});
+
+	test("another account's mail goes to the zele instance with no account, else to the first as before", async () => {
+		const { deps } = fakes(), k = mailKey("zele", uid("acct-o")), gone = mailKey("zele", uid("acct-gone"));
+		await post(deps, "zele", k.slice(5), { account: "me@daum.net" });
+		split(true);
+		expect([instanceOf(dir, k), instanceOf(dir, gone)]).toEqual(["mail-4", "mail-4"]);
+		expect(owners(k)).toEqual(["mail-4"]);
+		split(false);
+		expect(instanceOf(dir, k)).toBe("mail-2");
+	});
+
+	test("one zele account keeps one instance and no instance on the row", async () => {
+		apps({ "mail-2": { app: "mail", filter: { source: "zele" } } });
+		const { deps } = fakes(), k = mailKey("zele", uid("acct-one"));
+		await post(deps, "zele", k.slice(5), { account: naver });
+		expect(instanceOf(dir, k)).toBe("mail-2");
+		expect(boxPass(dir)(mailByKey(k)!)).toEqual({ box: "base" });
 	});
 });

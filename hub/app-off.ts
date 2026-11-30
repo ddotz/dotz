@@ -117,7 +117,7 @@ export function deleteApp(dataDir: string, id: string, opts: { deleteStored?: bo
 	return plan;
 }
 
-const NAME = /^[a-z0-9][a-z0-9:._/-]{0,79}$/;
+const NAME = /^[a-z0-9][a-z0-9:._/-]{0,79}$/, MAIL_ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 function cleanFilter(v: unknown, reg: IntegrationEntry): AppFilter {
 	if (v === undefined || v === null) return {};
 	if (typeof v !== "object" || Array.isArray(v)) throw new SettingsError("filter: 객체여야 해요");
@@ -125,6 +125,11 @@ function cleanFilter(v: unknown, reg: IntegrationEntry): AppFilter {
 	if (source !== undefined) {
 		if (typeof source !== "string" || source.length > 60 || !srcKey(source) || !(reg.match.conv?.length || reg.srcBase)) throw new SettingsError("filter.source: 메일이나 웹사이트 댓글 같은 앱의 출처 이름(영문·숫자 60자 이하)이어야 해요");
 		out.source = source.trim();
+	}
+	const account = (v as Record<string, unknown>).account;
+	if (account !== undefined) {
+		if (typeof account !== "string" || account.length > 200 || !MAIL_ADDRESS.test(account.trim()) || !reg.match.conv?.length) throw new SettingsError("filter.account: 메일 앱이 읽는 메일 주소 하나여야 해요");
+		out.account = account.trim();
 	}
 	for (const k of ["conv", "watches", "text", "data"] as const) {
 		const list = (v as Record<string, unknown>)[k];

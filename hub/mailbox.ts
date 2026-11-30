@@ -17,7 +17,7 @@ export type Box = {
 };
 export type Mailboxes = { version: 1; accounts: Record<string, { boxes: Box[] }>; pins: Record<string, string> };
 /** What the hub does with a new mail: `box` is set only for a non-base box; `quiet` = mode quiet (no notice, thread, wake or draft), `mute` = notify:false (no notice only). */
-export type Placed = { box?: string; why?: MailboxWhy; quiet?: true; mute?: true };
+export type Placed = { box?: string; why?: MailboxWhy; quiet?: true; mute?: true; /** the mail instance, only while zele accounts are split between instances (hub/routes-mailbox.ts boxPass) */ inst?: string };
 
 export const MAX_BOXES = 50, MAX_LIST = 100, MAX_PINS = 5000, MAX_ACCOUNTS = 100;
 const MODES: readonly string[] = ["auto", "ask", "notify", "quiet"];
