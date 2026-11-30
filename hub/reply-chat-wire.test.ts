@@ -229,9 +229,11 @@ test("a marker-only answer marks the waiting owner message answered", async () =
 });
 
 // B3 (server.md S4): a marker no open card takes runs nothing and its line is not stored or shown.
-test("a marker for a ref that is not open runs nothing and is not shown", async () => {
+test("a marker for a ref that is not open runs nothing and is not shown; a gateway line says nothing was done", async () => {
 	const f = fake([]);
-	const stored = new Promise<HubEvent>(r => onEmit(e => void (e.kind === "out" && e.target === "ch:91043" && r(e))));
+	const stored = new Promise<HubEvent>(r => onEmit(e => void (e.kind === "out" && e.target === "ch:91043" && e.source !== "gateway" && r(e))));
+	const note = new Promise<HubEvent>(r => onEmit(e => void (e.kind === "out" && e.target === "ch:91043" && e.source === "gateway" && r(e))));
 	await out("ch:91043", "알겠어요\n[revise RZ99999] 짧게");
 	expect([f.acts, (await stored).text]).toEqual([[], "알겠어요"]);
+	expect((await note).text).toContain("RZ99999");
 });

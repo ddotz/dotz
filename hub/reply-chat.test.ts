@@ -101,6 +101,16 @@ test("two revise markers for one card are one revision with both changes; a cont
 	expect(told[0]).not.toContain("보낼 카드를 찾지 못했어요");
 });
 
+test("[drop]s of cards that are not open here act on nothing and the session is told so, once, naming them", async () => {
+	const told: string[] = [], acted: string[] = [];
+	const done = { status: 200, body: { ok: true as const } };
+	const replies = { act: async (i: { ref: string }) => (acted.push(i.ref), done), confirm: async () => done, handled: async () => done };
+	await applyCardMarkers(cardMarkers("다 버렸어요\n[drop RBBBBBB]\n[drop RCCCCCC]", []), { replies, owner: { mid: "m1", text: "다 버려" }, mayDrop: () => true, tell: async (line: string) => told.push(line), log: () => {} });
+	expect(acted).toEqual([]);
+	expect(told).toHaveLength(1);
+	expect(told[0]).toContain("RBBBBBB, RCCCCCC");
+});
+
 test("a [drop] marker names the reply it dropped: a hand-written card by its title or draft, a stored draft by its recipient; six drops are six lines", async () => {
 	const told: string[] = [];
 	const done = { status: 200, body: { ok: true as const } };

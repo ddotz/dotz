@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import "./conversations.ts"; // listens to the event bus: the first message of a mail conversation gives the mail its summary
 import { emit, eventTarget, type HubEvent } from "./events.ts";
-import { MailError, mailKeep, answeredBy, attachmentList, mailBriefOf, mailDraftBrief, settleMailDrafts, mailByKey, mailByThread, mailCard, mailKey, mailTarget, mailTargets, postMail, recordMail, setMailSuggest, storedBodyText, type MailDeps } from "./mail.ts";
+import { MailError, composeMail, mailKeep, answeredBy, attachmentList, mailBriefOf, mailDraftBrief, settleMailDrafts, mailByKey, mailByThread, mailCard, mailKey, mailTarget, mailTargets, postMail, recordMail, setMailSuggest, storedBodyText, type MailDeps } from "./mail.ts";
 import { moveMail } from "./mail-move.ts";
 import { setOwnAddresses } from "./mail-state.ts";
 import { outEvent } from "./projectchat.ts";
@@ -500,5 +500,15 @@ describe("the sent folder and the reply state", () => {
 		expect([mailByKey(ka)!.reply, mailByKey(ka)!.suggest]).toEqual(["needs", undefined]);
 		expect([mailByKey(kb)!.reply, mailByKey(kb)!.suggest?.ref]).toEqual(["draft", "D2"]);
 		expect(settleMailDrafts([{ id: "D1", ref: ka, status: "dropped" }, { id: "D2", ref: kb, status: "pending" }])).toBe(false);
+	});
+	test("a new mail whose draft was dropped loses its 초안 chip; a pending or sent one keeps its own", () => {
+		const { deps } = fakes(false);
+		const [a, b, c] = [uid("RC").toUpperCase(), uid("RC").toUpperCase(), uid("RC").toUpperCase()];
+		const [ka, kb, kc] = [a, b, c].map(ref => composeMail({ ref, source: "zele", to: "lee@example.com", subject: "자료" }, deps).key);
+		composeMail({ ref: c, source: "zele", state: "sent" }, deps);
+		const drafts = [a, b, c].map((id, i) => ({ id, ref: `compose-${id.toLowerCase()}`, status: ["dropped", "pending", "sent"][i]! }));
+		expect(settleMailDrafts(drafts)).toBe(true);
+		expect([ka, kb, kc].map(k => mailByKey(k!)!.suggest?.state)).toEqual([undefined, "draft", "sent"]);
+		expect(settleMailDrafts(drafts)).toBe(false);
 	});
 });

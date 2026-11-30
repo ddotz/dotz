@@ -81,7 +81,7 @@ export function cardMarkers(text: string, openRefs: readonly string[], unposted?
 		if (!verb || !ref) rest.push(line);
 		else if (card) rest.push(card), posted.push(ref);
 		else if (held && (verb === "send" || verb === "revise")) unknown.push({ verb, ref, why: HELD });
-		else if (!open && !held) unknown.push({ verb, ref, why: "not an open card of this conversation" });
+		else if (!open && !held) unknown.push({ verb, ref, why: NOT_OPEN });
 		else if ((verb === "revise" || verb === "handled") && !change) unknown.push({ verb, ref, why: verb === "revise" ? "no change" : "no reason" });
 		else if (verb === "revise") acts.push({ act: "revise", ref, change: change! });
 		else if (verb === "handled") acts.push({ act: "handled", ref, why: change!, ...(held ? { held } : {}) });
@@ -104,6 +104,7 @@ export function cardMarkers(text: string, openRefs: readonly string[], unposted?
 const NOT_FOUND = "보낼 카드를 찾지 못했어요. 카드의 보내기를 눌러 주세요";
 const NOT_POSTED = "그 카드는 아직 올라오지 않았어요. 앞 카드에 답하면 차례로 올라와요";
 const TWICE = "two markers for one card";
+const NOT_OPEN = "not an open card of this conversation";
 const HELD = "held by the gateway, not posted yet";
 const STILL_REVISING = "고치는 중이에요. 고친 카드가 올라오면 거기서 보내기를 눌러 주세요";
 const DROP_ON_CARD = "버리기는 카드에서 눌러 주세요";
@@ -127,6 +128,10 @@ export async function applyCardMarkers(marks: CardMarks, d: MarkDeps): Promise<v
 		d.log(`card marker ${u.verb} ${u.ref} refused: ${u.why}`);
 		if (u.verb === "send" && u.why !== TWICE) await d.tell(u.why === HELD ? NOT_POSTED : NOT_FOUND);
 	}
+	// A drop the gateway did not do must be said, or the session reports the drafts as gone (2026-11-30: nine [drop]s of cards that were not open
+	// here acted on nothing, and the bot told the owner it had discarded them).
+	const ignored = [...new Set(marks.unknown.filter(u => u.verb !== "send" && u.why === NOT_OPEN).map(u => u.ref))];
+	if (ignored.length) await d.tell(`이 대화에 열린 카드가 아니라서 아무것도 하지 않았어요 (${ignored.join(", ")}). 버리거나 고친 것이 없어요`);
 	const clashed = [...new Set(marks.unknown.filter(u => u.why === TWICE).map(u => u.ref))];
 	if (clashed.length) await d.tell(`한 카드에 서로 맞지 않는 표시가 겹쳐서 반영하지 않았어요 (${clashed.join(", ")}). 보낼지 고칠지 버릴지 한 번만 알려 주세요`);
 	const from = d.owner ? ` for owner msg ${d.owner.mid} "${d.owner.text.replace(/\s+/g, " ").slice(0, 80)}"` : "";

@@ -149,14 +149,16 @@ function replyNext(r: MailRecord, event: MailReplyEvent, at: string, by?: ReplyB
 	return { ...rest, ...(reply ? { reply } : {}), ...mark, ...(sentNow ? { sentAt: at } : {}), ...keep };
 }
 /** A mail whose reply draft was dropped or replaced (보내지 않기, a newer draft, a stale one) and has no other draft waiting no longer has a draft:
- *  its 초안 있음 chip goes and the state goes back to 답장 필요. `drafts` is the reply-drafts list; true when a record changed. */
+ *  its 초안 있음 chip goes and the state goes back to 답장 필요. A new-mail row (composeMail) whose draft ended loses its chip the same way.
+ *  `drafts` is the reply-drafts list; true when a record changed. */
 export function settleMailDrafts(drafts: ReadonlyArray<{ id: string; ref: string; status: string }>): boolean {
 	const live = new Set(drafts.filter(d => d.status === "pending" || d.status === "held").map(d => d.ref));
 	const ended = new Map(drafts.filter(d => d.status === "dropped" || d.status === "stale").map(d => [d.id, d.ref]));
 	let changed = false;
 	for (const r of [...records]) {
-		if (r.dir === "out" || live.has(r.key)) continue;
-		const chip = r.suggest && (r.suggest.state ?? "draft") === "draft" && r.suggest.ref && ended.get(r.suggest.ref) === r.key;
+		if (live.has(r.key)) continue;
+		const ref = r.suggest && (r.suggest.state ?? "draft") === "draft" ? r.suggest.ref : undefined;
+		const chip = !!ref && (r.dir === "out" ? r.id === `compose-${ref}` && ended.has(ref) : ended.get(ref) === r.key);
 		if (!chip) continue;
 		const { suggest: _s, ...rest } = r;
 		recordMail({ ...rest, ...(r.reply === "draft" ? { reply: "needs" as const } : {}) });
