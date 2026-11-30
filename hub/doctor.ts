@@ -88,7 +88,7 @@ export type Deps = {
 	ledgerPart?: { morning: (now: number) => { text: string; commit: () => void } | undefined; news: Send };
 	/** Whether another gateway card already covers the finding's matter (cardCovers); the doctor does not tell it then. Default: none does. */
 	covered?: (f: Finding) => boolean;
-	/** The `doctor_mode` value: "ask" (default) tells the owner; "fix" hands the morning item to the assistant's quiet turn (`fix`) instead. */
+	/** The `doctor_mode` value: "ask" tells the owner; "fix" (default) hands the morning item to the assistant's quiet turn (`fix`) instead. */
 	mode?: () => string;
 	/** Starts the assistant's quiet own-check turn with the morning item's text; without it "fix" falls back to telling the owner. */
 	fix?: (text: string) => void;

@@ -606,7 +606,7 @@ Do this, briefly:
 			doctor: {
 				label: "Doctor",
 				auto: "Morning brief time",
-				desc: "Checks the gateway, sessions, logins, monitors, disk, updates and token waste from files only every night (no model call). Nothing is sent when all is well; only what is new or grew is told once in the morning, with choices only for what needs a decision.",
+				desc: "Checks the gateway, sessions, logins, monitors, disk, updates and token waste from files only every night (no model call). What is new or grew goes to the assistant in the morning, which fixes it quietly and asks you only what needs your OK. Set Doctor findings to tell-and-ask to get the morning item yourself.",
 			},
 			reflect: {
 				label: "Nightly review", summary: (when: string) => `${when} · lessons tidy-up + backup`,
