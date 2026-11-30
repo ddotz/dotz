@@ -37,7 +37,9 @@
 // worker woke closes no request, and an answer no label explains is posted at home with no reply link.
 
 import { createBurst, sameConv } from "./promptburst.ts";
-import { isSilent, isWaitFiller, laterParts, stripLater } from "./tone.ts";
+import { isSilent, isWaitFiller, laterParts, parseTone, stripLater } from "./tone.ts";
+import { ASK_ITEM } from "./lanerelay.ts";
+import { parseDecisions } from "./choices.ts";
 import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn } from "./handed.ts";
 import { createAskAgain } from "./prompts-ask.ts";
 import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
@@ -576,6 +578,17 @@ export function createPrompts(deps: PromptDeps) {
 			.catch(e => deps.log(`reply to ${to.target} failed: ${e}`));
 	}
 
+	/** The answer of a turn no owner message waits on (a lane report, a watch with no channel): home, so a question in it reaches the owner
+	 * (2026-11-30: an [ask] at the end of a lane report turn went nowhere). A question that rewords the session [ask] the turn heard is not asked twice. */
+	function answerUnasked(p: Prompt, t: string): void {
+		const to = home().target;
+		if (ASK_ITEM.test(p.text) && (parseTone(t).tone === "ask" || parseDecisions(t).blocks.length)) return void deps.log(`an answer that repeats the session's open question was not posted (${t.length} chars)`);
+		if (p.sent.some(s => sameConv(s.target, to) && s.text.includes(t))) return;
+		p.sent.push({ target: to, text: t });
+		deps.log(`the answer of a turn no one waits on goes to ${to} (${t.length} chars): ${t.slice(0, 80)}`);
+		void deps.post(to, t, undefined, postedRun(p.run)).catch(e => deps.log(`reply to ${to} failed: ${e}`));
+	}
+
 	const rewrite = (p: Prompt, text: string, replyTo: string | undefined, refs: string[] | undefined) => holdForRewrite(deps, prompts, deliver, p, text, replyTo, refs);
 
 	/** A later stop of a run whose prompt was answered: it answers what landed in the run since, and is posted with them. */
@@ -677,7 +690,7 @@ export function createPrompts(deps: PromptDeps) {
 		const owned = Boolean(p.target && !hush && burst.seen(p.target).some(q => q.owner));
 		const ids = p.target && !hush ? [...(p.refs ?? []), ...burst.cover(p.target)] : [];
 		save();
-		if (!p.target) return;
+		if (!p.target) return void (hush || !t || answerUnasked(p, t));
 		const target = p.target;
 		// Parts sent early with dotz_send do not replace the answer; skip it only when it repeats something already sent.
 		const sentHere = p.sent.some(s => s.target === target);

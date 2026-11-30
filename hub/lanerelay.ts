@@ -23,6 +23,8 @@ export type Relay = { lane: string; tone?: Tone; text: string; file: string; fro
 /** No orchestrator turn for an untagged report: see the list above. A done claim made further down the text still goes. */
 export const ownerAlone = (l: { orchAsked?: boolean; claim?: unknown }, pause: boolean, workers: number): boolean => pause || l.orchAsked === false || (workers > 0 && !l.claim);
 
+/** A relayed session [ask] in a report body, as relayItem writes it. */
+export const ASK_ITEM = /^- lane \S+ status=ask\b/m;
 function relayItem(r: Relay): string {
 	return `- lane ${r.lane} status=${r.tone ?? "report"} (full: ${r.file})\n${r.text.trim()}`;
 }

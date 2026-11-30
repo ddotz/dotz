@@ -9,7 +9,7 @@ import { lanes, sendToLane, setNoticeHandler as setLaneNoticeHandler, setOpenCar
 import { allNotices, decisionsOf, laneHasOpenCard, laneVerified, onDraftRepost, readNoticesByOwner } from "./notices.ts";
 import { orch, steer as steerOrchestrator } from "./orchestrator.ts";
 import { convs } from "./convsessions.ts";
-import { createLaneRelay, ownerAlone } from "./lanerelay.ts";
+import { ASK_ITEM, createLaneRelay, ownerAlone } from "./lanerelay.ts";
 import { workersOf } from "./lanevis.ts";
 import { inOrder, localize, localizeOrSkip, noteHandoffLeak } from "./outlang.ts";
 import { parkedTone, parseTone, stripHandoff } from "./tone.ts";
@@ -47,7 +47,6 @@ export function deliverToSession(key: string, text: string): void {
 // conversation, and any report steered into it made it drop the work it was doing (39 such steers 2026-11-06..13; 2026-11-07T06:49Z),
 // but a question waits on main, so it goes in at once (owner 2026-11-13). The tone is read from the relay item's
 // `status=` line (hub/lanerelay.ts relayItem).
-const ASK_ITEM = /^- lane \S+ status=ask\b/m;
 export const reportSteer =
 	(steerOf: (key: string) => ((note: string) => boolean) | undefined) =>
 	(text: string, key: string): boolean =>
