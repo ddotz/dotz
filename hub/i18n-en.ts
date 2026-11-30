@@ -246,6 +246,7 @@ export const en = {
 	keptEnded: (what: string, why: "ended" | "idle") => `Ended what the resting session left running${what ? ` (${what})` : ""}: ${why === "idle" ? "nothing used it for a day" : "the session ended"}.`,
 	laneIdleWaitMain: (lane: string, minutes: number, summary: string) => `[lane waiting] Lane ${lane} has waited ${minutes} min on main. Send it an answer or work (if it was stopped to rest, it comes back on the same conversation). Its last report:\n${summary}`,
 	laneIdleHeld: (jobs: string[], minutes: number) => `[lane stuck] This idle lane stays up for: ${jobs.join(", ")}. Nothing was heard of it for ${minutes}+ minutes and it keeps about 1 GB in use. If it is still needed, leave it; if not, stop this lane.`,
+	laneTodoStale: (minutes: number, current: string) => `[dotz] Your todo list has not changed for ${minutes} min${current ? ` (current item: ${current})` : ""}. The owner follows your progress by it on the web: mark finished items done and the one you work on as started now, then go on.`,
 	laneRestartStuck: (n: number) => `[lane stuck] This session's work was cut off and it was brought back ${n} times, but its plan did not move, so it is left alone. To go on, send it a message; to drop the work, stop the session.`,
 	sessionRestartStuck: (n: number) => `This conversation's work was cut off and it was brought back ${n} times without finishing, so it is left alone. To go on, send a message here.`,
 	laneRestartResume: "[dotz gateway] The gateway restart is done and task workers can start again. Continue where you stopped.",

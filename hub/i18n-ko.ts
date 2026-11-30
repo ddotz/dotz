@@ -241,6 +241,7 @@ export const ko: Catalog = {
 	keptEnded: (what, why) => `쉬던 세션이 남겨 둔 프로세스${what ? `(${what})` : ""}를 끝냈어요: ${why === "idle" ? "하루 넘게 쓰이지 않았어요" : "세션이 끝났어요"}.`,
 	laneIdleWaitMain: (lane, minutes, summary) => `[lane waiting] 레인 ${lane}가 ${minutes}분째 메인을 기다리고 있어요. 답이나 할 일을 보내 주세요(쉬느라 내려가 있으면 같은 대화로 다시 떠요). 마지막 보고:\n${summary}`,
 	laneIdleHeld: (jobs, minutes) => `[lane stuck] 쉬는 레인이 ${jobs.join(", ")} 때문에 계속 떠 있어요. ${minutes}분 넘게 소식이 없고 메모리를 1GB쯤 쓰고 있어요. 아직 필요하면 그대로 두고, 필요 없으면 이 레인을 멈춰 주세요.`,
+	laneTodoStale: (minutes, current) => `[dotz] 할 일 목록이 ${minutes}분째 그대로예요${current ? `(지금 항목: ${current})` : ""}. 오너는 웹에서 이 목록으로 진행을 봐요. 끝낸 항목은 지금 완료로, 하고 있는 항목은 시작으로 고치고 하던 일을 이어 가세요.`,
 	laneRestartStuck: n => `[lane stuck] 작업이 끊겨서 ${n}번 다시 이어가게 했는데 계획이 그대로라 멈춰 뒀어요. 이어 가려면 이 세션에 메시지를 보내고, 그만두려면 세션을 멈춰 주세요.`,
 	sessionRestartStuck: n => `작업이 끊겨서 ${n}번 다시 이어가게 했는데 끝나지 않아 멈춰 뒀어요. 이어 가려면 여기에 메시지를 보내 주세요.`,
 	laneRestartResume: "[dotz gateway] 게이트웨이 재시작이 끝났어요. 이제 task 워커를 다시 띄울 수 있으니 멈춘 데서 이어서 하세요.",

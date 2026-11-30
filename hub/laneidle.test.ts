@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as l from "./lanes.ts";
 import type * as Lanes from "./lanes.ts";
 import { cfg, NAME } from "./config.ts";
 import { msg } from "./i18n.ts";
-import { CHECK_MS, parkIdleLanes, remindMainWaits, shouldPark, startLaneIdleStop } from "./laneidle.ts";
+import { CHECK_MS, parkIdleLanes, remindMainWaits, remindStaleTodos, shouldPark, startLaneIdleStop } from "./laneidle.ts";
 import { createLaneRelay } from "./lanerelay.ts";
 import { setMainWroteHandler } from "./lanestate.ts";
 import { adapters } from "./runtime/index.ts";
@@ -286,6 +286,37 @@ test("a lane's own shell holds the idle stop; past the bound the owner is told o
 	expect(reports).toHaveLength(1);
 	l.setReportHandler(() => {});
 	l.stopLane("idle-shell");
+	await advance(300);
+});
+
+// A todo tool result as OmO writes it in the session file (hub/todo.ts reads the last one).
+const todoLine = (at: number, statuses: string[]) => `${JSON.stringify({ type: "message", timestamp: new Date(at).toISOString(), message: { role: "toolResult", toolName: "todo", details: { phases: [{ name: "준비", tasks: statuses.map((status, i) => ({ content: `일 ${i + 1}`, status })) }] } } })}\n`;
+
+test("a working lane whose open todo list has not moved for 10 min is told once per list, with its current item; a finished list, an idle lane and a turn younger than that are not", async () => {
+	const at = Date.now();
+	const lane = await idleLane("todo-stale");
+	const agent = lane.proc as unknown as FakeAgent;
+	const file = lane.sessionFile!;
+	// A steer carries the gateway's mark on its last line (the lane reads it as gateway input).
+	const told = () => agent.sent.filter(t => t.startsWith("[dotz] ")).map(t => t.split("\n[dotz-steer:")[0]);
+	lane.status = "working";
+	lane.workingSince = at - 30 * MIN;
+	writeFileSync(file, todoLine(at, ["completed", "in_progress", "pending"]));
+	expect([remindStaleTodos(at + 9 * MIN), remindStaleTodos(at + 10 * MIN), remindStaleTodos(at + 30 * MIN)]).toEqual([[], ["todo-stale"], []]);
+	expect(told()).toEqual([msg().laneTodoStale(10, "일 2")]);
+	appendFileSync(file, todoLine(at + 31 * MIN, ["completed", "completed", "pending"]));
+	expect([remindStaleTodos(at + 40 * MIN), remindStaleTodos(at + 41 * MIN)]).toEqual([[], ["todo-stale"]]);
+	expect(told().at(-1)).toBe(msg().laneTodoStale(10, "일 3"));
+	appendFileSync(file, todoLine(at + 42 * MIN, ["completed", "completed", "completed"]));
+	expect(remindStaleTodos(at + 60 * MIN)).toEqual([]);
+	appendFileSync(file, todoLine(at + 61 * MIN, ["in_progress"]));
+	lane.status = "idle";
+	expect(remindStaleTodos(at + 90 * MIN)).toEqual([]);
+	lane.status = "working";
+	lane.workingSince = at + 85 * MIN;
+	expect([remindStaleTodos(at + 94 * MIN), remindStaleTodos(at + 95 * MIN)]).toEqual([[], ["todo-stale"]]);
+	expect(told()).toHaveLength(3);
+	l.stopLane("todo-stale");
 	await advance(300);
 });
 

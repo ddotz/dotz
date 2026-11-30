@@ -24,7 +24,9 @@ import { waitsOnMain } from "./forline.ts";
 import { msg } from "./i18n.ts";
 import { type Lane, laneBusy, laneJobs, lanes, parkLane } from "./lanes.ts";
 import { dir, hooks, persist } from "./lanestate.ts";
+import { openTodos } from "./runstate.ts";
 import { parseTone } from "./tone.ts";
+import { readTodo } from "./todo.ts";
 import { trackTimer } from "./shutdown.ts";
 
 export const CHECK_MS = 60_000;
@@ -79,6 +81,32 @@ export function remindMainWaits(now = Date.now()): string[] {
 	return told;
 }
 
+// The web shows a session's progress as the todo list it keeps (hub/todo.ts); a lane that works on without touching it shows its first item
+// for the whole run. 2026-11-29 21:09-21:33 KST a lane read its brief, wrote a builder, rendered two videos and checked them under 0/8 and its
+// first item, then ticked all eight at the end; the rule to tick as it goes was in its prompt, and OmO reminds only at the turn end
+// (senpi.todo-owed). A working lane whose list has open items and has not moved for TODO_STALE_MIN, counted from the later of the list and
+// the turn start, is told once per list, steered into the running turn (no extra turn, about 60 tokens). Reads only the file tail readTodo
+// already caches by size and time.
+export const TODO_STALE_MIN = 10;
+// The time of the list each lane was told about.
+const todoTold = new Map<string, string>();
+export function remindStaleTodos(now = Date.now()): string[] {
+	const told: string[] = [];
+	for (const lane of lanes.values()) {
+		if (lane.status !== "working" || !lane.proc || !lane.sessionFile) continue;
+		const todo = readTodo(lane.sessionFile), at = Date.parse(todo.at ?? "");
+		if (!at || todoTold.get(lane.name) === todo.at) continue;
+		const { open, current } = openTodos(todo);
+		const since = Math.max(at, lane.workingSince ?? 0), minutes = Math.floor((now - since) / MIN);
+		if (!open || minutes < TODO_STALE_MIN) continue;
+		todoTold.set(lane.name, todo.at!);
+		lane.proc.send(msg().laneTodoStale(minutes, current ?? ""), "steer");
+		log(`lane ${lane.name}: todo list unchanged for ${minutes} min while working, told once`);
+		told.push(lane.name);
+	}
+	return told;
+}
+
 // Pure decision: an idle lane with a session, nothing running for it, quiet for at least `minutes`.
 export function shouldPark(lane: Pick<Lane, "status" | "proc" | "revive" | "sessionFile" | "lastFrameAt" | "name">, busy: boolean, minutes: number, now: number): boolean {
 	if (minutes <= 0 || !lane.proc || lane.status !== "idle" || lane.revive || !lane.sessionFile || busy) return false;
@@ -108,12 +136,12 @@ export function parkIdleLanes(now = Date.now(), minutes = lanesIdleStopMin()): s
 	return parked;
 }
 
-/** Starts the wait-on-main reminders and, unless lanes.idle_stop_min is 0, the idle stop; the returned function stops both. */
+/** Starts the wait-on-main and stale-todo reminders and, unless lanes.idle_stop_min is 0, the idle stop; the returned function stops them all. */
 export function startLaneIdleStop(): () => void {
-	const timers = [setInterval(() => remindMainWaits(), CHECK_MS), ...(lanesIdleStopMin() > 0 ? [setInterval(() => parkIdleLanes(), CHECK_MS)] : [])];
+	const timers = [setInterval(() => { remindMainWaits(); remindStaleTodos(); }, CHECK_MS), ...(lanesIdleStopMin() > 0 ? [setInterval(() => parkIdleLanes(), CHECK_MS)] : [])];
 	timers.forEach((timer, i) => {
 		timer.unref();
-		trackTimer(i ? "lane idle stop" : "lane wait on main", timer);
+		trackTimer(i ? "lane idle stop" : "lane reminders", timer);
 	});
 	return () => timers.forEach(clearInterval);
 }
