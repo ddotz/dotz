@@ -205,6 +205,42 @@ test("claim: the gateway checks a machine-checkable Done-when on [done], sends f
 	await advance(300);
 });
 
+// 2026-11-30 dotz-internal-p13: a harness continuation turn right after a verified [done] said [done] again in new words; the gateway checked it
+// again and the main chat got the same verified card twice. A [done] with no new work sent since the verified one restates that claim.
+test("claim: a second [done] after a gateway-verified one, with no new work in between, is relayed but not checked or verified again", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "dotz-claim-gw-twice-"));
+	rmSync(join(DATA, "lanes", "gt"), { recursive: true, force: true });
+	writeFileSync(join(cwd, "result.md"), "done\n");
+	const reports: string[] = [];
+	const verified: string[] = [];
+	let relayed = Promise.withResolvers<string>();
+	l.setReportHandler((_lane, text) => (reports.push(text), relayed.resolve(text)));
+	l.setVerifiedHandler(name => void verified.push(name));
+	l.setIdleHandler(() => {});
+	const lane = l.launch("gt", cwd, "Write the result.\nDone when: file result.md");
+	const agent = agents.at(-1)!;
+	await advance(3000);
+
+	await turn(agent, "[done] result written");
+	expect(await relayed.promise).toContain(msg().checkPassed(1, false));
+	expect(verified).toEqual(["gt"]);
+
+	relayed = Promise.withResolvers<string>();
+	await turn(agent, "[done] result written, todo list closed");
+	expect(await relayed.promise).toBe("[done] result written, todo list closed");
+	expect(verified).toEqual(["gt"]);
+	expect(lane.claim).toMatchObject({ state: "verified" });
+
+	// New work sent to the lane reopens the claim: its next [done] is checked and verified again.
+	l.sendToLane("gt", "add a line to result.md");
+	relayed = Promise.withResolvers<string>();
+	await turn(agent, "[done] line added");
+	expect(await relayed.promise).toContain(msg().checkPassed(1, false));
+	expect(verified).toEqual(["gt", "gt"]);
+	l.stopLane("gt");
+	await advance(300);
+});
+
 // A check that could not judge the work (its pattern missed on a passing command, or it could not run) is told apart from a failing one.
 test("claim: a missed output pattern or a check that could not run is a check-shape failure, a failing command or a missing file is not", async () => {
 	const cwd = mkdtempSync(join(tmpdir(), "dotz-claim-shape-"));

@@ -153,7 +153,12 @@ export function report(lane: Lane, written: string, notice: boolean | "pause" = 
 	// A report that opens with that block and says [done] further down is a done claim (account-switch and layers-redesign
 	// 2026-10-21: their [done] could not be verified).
 	const claimsDone = tone === "done" || (!tone && /\[(done|완료)\]/i.test(text));
-	lane.claim = claimsDone ? { state: "reported", at: now() } : tone ? undefined : lane.claim;
+	// A [done] after one the gateway verified, with no new work sent since (laneops.ts reopens the claim), restates that claim: it is relayed
+	// as written, not checked or verified again (2026-11-30 dotz-internal-p13: a harness continuation turn said [done] again 4 s later and the
+	// main chat got the same verified card twice). A claim the orchestrator verified is its call, so a new [done] is a new claim for it.
+	const restated = claimsDone && !notice && lane.claim?.state === "verified" && !lane.claim.reopened && lane.claim.evidence?.startsWith(GATEWAY_EVIDENCE) === true;
+	if (restated) log(`lane ${lane.name} [done] restates its verified claim; relayed without a new check`);
+	else lane.claim = claimsDone ? { state: "reported", at: now() } : tone ? undefined : lane.claim;
 	if (tone === "fail" && !notice) lane.failedAt = now();
 	// An [ask] that only hands its question to the orchestrator ("<bot> 몫:") waits on no owner answer: no 답변 필요 mark, no pending-ask entry.
 	if (tone === "ask" && !notice && !orchestratorOnlyAsk(parseTone(text).text)) {
@@ -165,7 +170,7 @@ export function report(lane: Lane, written: string, notice: boolean | "pause" = 
 	writeFileSync(join(dir(lane.name), "report.md"), `${text}\n`);
 	// A [done] is checked against the task metadata before it is relayed; what contradicts it goes along with it. So is a
 	// report without a leading marker that says [done] further down (an OmO lane can open with its handoff block, "Ask: ...").
-	if (notice || !claimsDone) return hooks.report(lane, text, answering, notice === "pause");
+	if (notice || !claimsDone || restated) return hooks.report(lane, text, answering, notice === "pause");
 	const what = tone === "done" ? "[done]" : "report";
 	const claim = lane.claim;
 	void workerCheck(`lane:${lane.name}`, lane.workingSince ?? 0, lane.sessionFile)
@@ -185,6 +190,7 @@ export function report(lane: Lane, written: string, notice: boolean | "pause" = 
 // with the results; a failure goes straight back to the lane (DONE_BOUNCES times in a row, then to the orchestrator). A
 // plain-text Done-when (owner-asked lanes) is relayed as before and verified by the orchestrator.
 export const DONE_BOUNCES = 2;
+const GATEWAY_EVIDENCE = "gateway Done-when check: ";
 // A brief that keeps the branch unmerged on purpose ("Do not merge. Push nothing. Leave the reviewed branch for me"): its [done] reports the
 // branch head (the footer says so), and the gateway does not check it for landing.
 const NO_MERGE = /\b(?:do not|don't|never|must not)\s+merge\b|\bno-merge\b|(?:머지|병합)\s*(?:하지|는\s*하지)\s*(?:마|말)|(?:머지|병합)\s*금지/i;
@@ -209,7 +215,7 @@ async function gatewayCheck(lane: Lane, text: string, answering: boolean): Promi
 	const lines = checks.map(c => `${c.ok ? "ok" : "NOT"} ${c.signal} -> ${c.detail}`);
 	const landed = checks.some(c => c.ok && c.signal.startsWith("landed "));
 	if (checks.every(c => c.ok)) {
-		lane.claim = { state: "verified", at: now(), evidence: `gateway Done-when check: ${lines.join("; ")}`.slice(0, 1000) };
+		lane.claim = { state: "verified", at: now(), evidence: `${GATEWAY_EVIDENCE}${lines.join("; ")}`.slice(0, 1000) };
 		lane.doneBounces = 0;
 		persist(lane);
 		log(`lane ${lane.name} [done] verified by the gateway: ${lines.join("; ")}`);
