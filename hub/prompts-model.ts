@@ -130,3 +130,10 @@ export const CANCEL_NOTE_MS = 10 * 60_000;
 export const LINK_MAX_AGE_MS = 24 * 3600_000;
 export const MAX_LINKS = 300;
 export const REPORT_NOTE_CHARS = 3000;
+/** A replayed prompt's text: its stored join note may name a worker that finished long ago; it names one of its conversation still running, or goes. */
+export const rejoin = (deps: PromptDeps, p: Pending): string => {
+	const lines = p.text.split("\n");
+	const at = lines.findIndex(l => deps.hasJoinNote?.(l));
+	const worker = at >= 0 && p.target ? deps.workFor?.(p.target) : undefined;
+	return at < 0 ? p.text : (worker && deps.joinNote ? lines.toSpliced(at, 1, deps.joinNote(worker)) : lines.toSpliced(at, lines[at + 1] === "" ? 2 : 1)).join("\n");
+};

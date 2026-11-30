@@ -42,7 +42,7 @@ import { ASK_ITEM } from "./lanerelay.ts";
 import { parseDecisions } from "./choices.ts";
 import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn } from "./handed.ts";
 import { createAskAgain } from "./prompts-ask.ts";
-import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
+import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
 export type { Prompt, OwnerMessage, Pending, WorkLink, OpenRequest, WorkRow, Reply, PromptDeps } from "./prompts-model.ts";
 
 /**
@@ -727,14 +727,6 @@ export function createPrompts(deps: PromptDeps) {
 
 	/** Delivers prompts that were never answered (the gateway stopped mid-turn) again; returns how many were replayed. */
 	function replay(unanswered: Pending[], wrap: (text: string) => string): number {
-		// A stored prompt without a message id (web messages had none) counts as answered when an answer to its target came after it.
-		const fresh = unanswered.filter(p => {
-			if (!p.text || Date.now() - (p.at ?? 0) >= REPLAY_MAX_AGE_MS) return false;
-			if (deps.regenerated?.(p.text)) { deps.log(`not replaying a gateway nudge for ${p.target ?? "-"}: the silent-wait check sends it again if still due`); return false; }
-			const done = isAnswered(p.replyTo) || (p.run ? deps.runSettled?.(p.run) === true : Boolean(!p.replyTo && p.target && p.at && deps.answeredSince?.(p.target, p.at)));
-			if (done) deps.log(`not replaying ${p.target ?? "-"} ${p.replyTo ?? "(no id)"} after the restart: already answered`);
-			return !done;
-		});
 		// A request waiting on a worker keeps waiting: its link says whose result answers it, and running the request again would repeat
 		// that work. If that result never comes, the silent-wait check names the request (hub/waitcheck.ts).
 		const rows = deps.work?.() ?? [];
@@ -742,6 +734,15 @@ export function createPrompts(deps: PromptDeps) {
 		const live = new Set(rows.filter(w => w.status === "running" || w.status === "stalled").map(w => w.id));
 		const inProcess = deps.inProcess?.() === true;
 		const waits = (p: Pending) => p.deferred === true && linksOf(p).some(l => !l.delivered && !l.cancelled && (inProcess ? live.has(l.id) : !failed.has(l.id)));
+		// An answer the conversation sent after a request came (final or interim, one for several messages, no ids) settles it (2026-11-30: 8 replayed
+		// on each restart, answered twice); the owner's message after that answer still runs. One waiting on a live worker gets that worker's result.
+		const fresh = unanswered.filter(p => {
+			if (!p.text || Date.now() - (p.at ?? 0) >= REPLAY_MAX_AGE_MS) return false;
+			if (deps.regenerated?.(p.text)) { deps.log(`not replaying a gateway nudge for ${p.target ?? "-"}: the silent-wait check sends it again if still due`); return false; }
+			const done = isAnswered(p.replyTo) || (p.run ? deps.runSettled?.(p.run) === true : Boolean(p.target && p.at && !waits(p) && deps.answeredSince?.(p.target, p.at)));
+			if (done) deps.log(`not replaying ${p.target ?? "-"} ${p.replyTo ?? "(no id)"} after the restart: already answered`);
+			return !done;
+		});
 		const kept = fresh.filter(waits);
 		const again = fresh.filter(p => !waits(p));
 		const dead = inProcess ? again.flatMap(linksOf).filter(l => !l.delivered && !l.cancelled) : [];
@@ -750,7 +751,7 @@ export function createPrompts(deps: PromptDeps) {
 		for (const p of kept) deferred.push({ key: p.text.slice(0, 300), text: p.text, at: p.at ?? Date.now(), target: p.target, replyTo: p.replyTo, ...(p.refs?.length ? { refs: p.refs } : {}), sent: [], deferred: true, ...labels(p) });
 		if (kept.length) { deps.log(`${kept.length} request(s) keep waiting on their workers after the restart`); save(); }
 		if (again.length) deps.log(`replaying ${again.length} unanswered prompt(s) from before the restart`);
-		for (const p of again) deliver(wrap(p.text), p.target ? { target: p.target, replyTo: p.replyTo, refs: p.refs, ...labels(p) } : undefined);
+		for (const p of again) deliver(wrap(rejoin(deps, p)), p.target ? { target: p.target, replyTo: p.replyTo, refs: p.refs, ...labels(p) } : undefined);
 		return again.length;
 	}
 

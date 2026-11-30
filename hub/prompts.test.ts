@@ -589,6 +589,41 @@ test("stored web prompts without an id count as answered when an answer to their
 	expect(state.delivered).toEqual(["new web, no answer yet", "old chat, no answer"]);
 });
 
+// 2026-11-30: one combined answer (and an interim one) went out in the conversation without each message's id; every restart replayed them all.
+test("a restart does not replay requests the conversation answered after they came, even without their ids; a later message still runs once", () => {
+	const now = Date.now();
+	const answers = [now - 3000];
+	const { q, state } = setup([], [], { answeredSince: (target, at) => target === "web" && answers.some(a => a > at) });
+	const n = q.replay(
+		[
+			{ text: "a", at: now - 5000, target: "web", replyTo: "a", deferred: true },
+			{ text: "b", at: now - 4000, target: "web", replyTo: "b" },
+			{ text: "c, after the answer", at: now - 2000, target: "web", replyTo: "c" },
+			{ text: "d, never answered", at: now - 5000, target: "chat", replyTo: "d" },
+		],
+		t => t,
+	);
+	expect(n).toBe(2);
+	expect(state.delivered).toEqual(["c, after the answer", "d, never answered"]);
+});
+
+test("a replayed request carries the join note only while its worker still runs", () => {
+	const now = Date.now();
+	const rows: WorkRow[] = [{ id: "st_old", description: "old job", status: "done", target: "web", startedAt: now - 9000, endedAt: now - 8000 }];
+	const { q, state } = setup([], [], {
+		work: () => rows,
+		workFor: target => rows.find(w => w.status === "running" && w.target === target),
+		joinNote: w => `[join ${w.id}]`,
+		hasJoinNote: t => t.split("\n").some(l => l.startsWith("[join")),
+	});
+	const stored = (id: string): Pending => ({ text: `[join st_old]\n\nrequest ${id}`, at: now - 1000, target: "web", replyTo: id });
+	q.replay([stored("x")], t => `[replay]\n${t}`);
+	expect(state.delivered).toEqual(["[replay]\nrequest x"]);
+	rows.push({ id: "st_new", description: "new job", status: "running", target: "web", startedAt: now });
+	q.replay([stored("y")], t => `[replay]\n${t}`);
+	expect(state.delivered.at(-1)).toBe("[replay]\n[join st_new]\n\nrequest y");
+});
+
 test("a message redelivered at idle and answered with dotz_send before its turn starts does not post a second answer", () => {
 	const { q, state, startTurn } = setup();
 	startTurn("first", web("w1"));
