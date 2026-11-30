@@ -373,16 +373,16 @@ function convRows() {
     const fold = { k: `fold:${r.t}`, of: r.t, fold: true, expanded: !r.pj.folded, sub: true, name: TX("conv.pj.sessions", { n: r.kids.length }), hint: parts.join(" · "), av: el("span", { class: "cv-av", "aria-hidden": "true" }, icon("lanes")), unread: hid.reduce((n, l) => n + ts(laneT(l)).unread, 0), sel: false, open: () => cvFold(r.t) };
     return [fold, ...shown.map(l => ({ ...sess(l), name: l.title || l.name, sub: true, of: r.t }))];
   };
+  // The fixed rows, then the sessions of no project that run or wait (기타 진행 중), then the projects (owner 2026-11-29: what runs now sits above the project list, as on another computer's list, 44-relay-views.js).
   const out = [MAIN, ...(quickOn() ? ["quick"] : []), "worklog"].map(mk);
-  out.push({ header: TX("common.projects"), sec: true, add: true });
-  if (!projs.length && CV.loaded) out.push({ empty: TX("conv.pj.none") });
-  for (const r of page) out.push(r, ...nest(r));
-  if (projs.length > page.length) out.push({ more: projs.length - page.length });
-  out.push({ split: true });
   const { wait, run } = sessionsNow(), free = l => !own.has(home.get(l)), now = [...wait, ...run].filter(free);
   const rest = all.filter(l => { const t = laneT(l); return free(l) && !now.includes(l) && (t === target || (laneAlive(l) && (ts(t).unread || convNeeds(t)))); });
   if (now.length) out.push({ header: TX("conv.sec.other"), sec: true }, ...now.map(l => ({ ...sess(l), name: sessionHead(l) })));
   if (rest.length) out.push({ split: true }, ...rest.map(sess));
+  out.push({ header: TX("common.projects"), sec: true, add: true });
+  if (!projs.length && CV.loaded) out.push({ empty: TX("conv.pj.none") });
+  for (const r of page) out.push(r, ...nest(r));
+  if (projs.length > page.length) out.push({ more: projs.length - page.length });
   const ended = endedLanes();
   if (ended.length) out.push({ split: true }, { ended: true, key: `${ended.map(l => { const m = endedMark(l); return `${l.name}:${m.unread}:${m.need ? 1 : 0}`; }).join("|")}|${endedOpen}` });
   out.push({ read: true });

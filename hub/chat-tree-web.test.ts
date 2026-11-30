@@ -88,7 +88,7 @@ const shot = async (v: View, name: string) => {
 	await Bun.write(join(SHOTS, name), await v.screenshot());
 };
 const ORDER = `[...document.querySelectorAll("#chat-convo .cv-sec, #chat-convo .cv-row[data-t], #chat-convo details.ended")].map(n => n.matches(".cv-sec") ? n.firstChild.textContent : n.matches("details") ? "ended" : n.dataset.t)`;
-const TREE = ["main", "worklog", "프로젝트", "ch:7001", "ch:7003", "ch:7002", "lane:ask", "lane:audit", "기타 진행 중", "lane:free", "ended"];
+const TREE = ["main", "worklog", "기타 진행 중", "lane:free", "프로젝트", "ch:7001", "ch:7003", "ch:7002", "lane:ask", "lane:audit", "ended"];
 
 test("S6: the list is the fixed rows, the projects pinned first then newest with their live sessions under them (waiting first), 기타 진행 중, then the ended group", async () => {
 	const v = await open(390);
@@ -198,7 +198,7 @@ test("S6: every live session of a project stays under it, waiting, running, 한�
 	mode = "mix";
 	const v = await open(1280);
 	await waitFor(v, `${shown("lane:m-free")} && ${shown("lane:m-done")} && JSON.stringify(${ORDER}).includes('"프로젝트","ch:7001"')`);
-	const MIX = ["main", "worklog", "프로젝트", "ch:7001", "lane:m-ask", "lane:m-run", "lane:m-held", "lane:m-done", "ch:7003", "ch:7002", "기타 진행 중", "lane:m-free"];
+	const MIX = ["main", "worklog", "기타 진행 중", "lane:m-free", "프로젝트", "ch:7001", "lane:m-ask", "lane:m-run", "lane:m-held", "lane:m-done", "ch:7003", "ch:7002"];
 	expect(await ev<string[]>(v, ORDER)).toEqual(MIX);
 	const seq = await ev<string[]>(v, SEQ);
 	expect(seq.slice(seq.indexOf("ch:7001"), seq.indexOf("ch:7001") + 6)).toEqual(["ch:7001", "fold:ch:7001", "lane:m-ask", "lane:m-run", "lane:m-held", "lane:m-done"]);

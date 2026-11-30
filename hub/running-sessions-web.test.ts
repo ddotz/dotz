@@ -37,7 +37,7 @@ afterAll(() => hub.stop());
 
 const WANT = [["기획팀 · 손익 검토", "답을 기다림"], ["기획팀 · 분기 안건 검토", "진행 중"], ["회의록 정리", "진행 중"]];
 const homeRows = `(() => { renderHomeNow(); return [...document.querySelectorAll('#v-home .hn[data-k="running"] .srow')].map(r => [r.querySelector(".nm").textContent, r.getAttribute("aria-label").split(" · ")[2]]); })()`;
-const CHAT_WANT = [["손익 검토", "답을 기다림"], ["분기 안건 검토", ""], ["한도 세션", "한도 걸림"], ["지난달 보고", "완료"], ["회의록 정리", ""]];
+const CHAT_WANT = [["회의록 정리", ""], ["손익 검토", "답을 기다림"], ["분기 안건 검토", ""], ["한도 세션", "한도 걸림"], ["지난달 보고", "완료"]];
 const chatTree = `[...document.querySelectorAll("#chat-convo .cv-sec, #chat-convo .cv-row[data-t]")].map(n => n.matches(".cv-sec") ? n.firstChild.textContent : n.dataset.t)`;
 const chatRows = `[...document.querySelectorAll('#chat-convo .cv-row[data-t^="lane:"]')].map(r => { const tag = r.querySelector(".cv-m2 .tag"); return [r.querySelector(".cv-n").textContent, tag ? tag.textContent : ""]; })`;
 // What a session row of 진행 중 carries at its right end, by its target.
@@ -54,7 +54,7 @@ test("S6: 홈 lists what runs or waits (finished and held left out); 채팅 nest
 	await run(v, `go("chat", "list")`);
 	await waitFor(v, `!!document.querySelector('#chat-convo .cv-row[data-t="lane:free"]')`);
 	await listed(chatRows, CHAT_WANT);
-	expect(await ev<string[]>(v, chatTree)).toEqual(["main", "worklog", "프로젝트", "ch:7001", "lane:ask", "lane:audit", "lane:held", "lane:done", "기타 진행 중", "lane:free"]);
+	expect(await ev<string[]>(v, chatTree)).toEqual(["main", "worklog", "기타 진행 중", "lane:free", "프로젝트", "ch:7001", "lane:ask", "lane:audit", "lane:held", "lane:done"]);
 	await run(v, `document.querySelector('#chat-convo .cv-card .cv-row[data-t="lane:audit"]').click()`);
 	await waitFor(v, `target === "lane:audit" && current === "chat"`);
 });
