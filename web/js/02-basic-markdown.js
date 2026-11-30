@@ -30,13 +30,13 @@ function sourcePath(url) {
 let sourceRowPressedSelected = null;
 const sourceRowSelected = row => { const sel = getSelection(); return !sel.isCollapsed && sel.containsNode(row, true); };
 document.addEventListener("click", ev => {
-  const row = ev.target.closest?.(".mlist-src a.mlist-row"), pressed = sourceRowPressedSelected;
+  const row = ev.target.closest?.(".mlist a.mlist-row"), pressed = sourceRowPressedSelected;
   sourceRowPressedSelected = null;
   if (row && (row === pressed || sourceRowSelected(row))) ev.preventDefault();
 });
 // Chromium starts no selection inside a link, only a link drag, so a row gives up its href for the press and takes it back before the click; a plain tap still opens it.
 document.addEventListener("mousedown", ev => {
-  const row = ev.button === 0 && !ev.ctrlKey ? ev.target.closest?.(".mlist-src a.mlist-row[href]") : null;
+  const row = ev.button === 0 && !ev.ctrlKey ? ev.target.closest?.(".mlist a.mlist-row[href]") : null;
   if (!row) return;
   sourceRowPressedSelected = sourceRowSelected(row) ? row : null;
   const href = row.getAttribute("href"), done = new AbortController();

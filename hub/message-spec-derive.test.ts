@@ -19,7 +19,7 @@ const EACH: Record<string, SpecElement[]> = {
 	Facts: [el("Facts", { rows: [{ key: "응답", from: "5,308ms", to: "36ms" }, { key: "상태", value: "정상" }] })],
 	Section: [el("Section", { title: "빌드", rows: [{ key: "서버", count: "3회", value: "통과" }, { key: "웹", from: "9s", to: "3s" }] })],
 	Table: [el("Table", { head: ["이름", "값"], rows: [["a", "1"], ["b", "2"]] })],
-	Rows: [el("Rows", { title: "대화방", rows: [{ title: "가족", sub: "단체", meta: "20:58", badge: "2" }, { title: "Alex" }] })],
+	Rows: [el("Rows", { title: "대화방", rows: [{ title: "가족", sub: "단체", meta: "20:58", badge: "2" }, { title: "Alex" }, { title: "자료", badge: "12.5px", url: "https://example.com/s" }] })],
 	Sources: [el("Sources", { head: "출처", items: [{ href: "https://example.com/a", title: "예시" }, { href: "https://example.com/b" }] })],
 	Quote: [el("Quote", { lines: ["인용 한 줄", "둘째 줄"] })],
 	Meta: [el("Meta", { text: "작은 줄" })],

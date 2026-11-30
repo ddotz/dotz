@@ -1,7 +1,7 @@
 // Text -> spec; no spec means the plain text path. This is the one place the written shapes of an answer are read (MODE.md "Message layout"): the page drew them
 // from its own copy of this grammar before (web/js/02-basic-markdown.js, 02-answer-shapes.js); now hub/gen-message-spec-web.ts runs this code in the page too, and
 // web/js/02-answer-shapes.js only draws the result. No imports but message-spec.ts, because the same file is transpiled for the page.
-import { specOfElements, validateSpec } from "./message-spec.ts";
+import { specOfElements, validateSpec, webUrl } from "./message-spec.ts";
 import type { MessageSpec, SpecElement } from "./message-spec.ts";
 
 type Props = Record<string, unknown>;
@@ -251,13 +251,18 @@ function blocks(text: string, last: boolean, shape: boolean, meta: RegExp): Spec
 	return out;
 }
 
-// A fence tagged 목록 is a list shown as UI rows (hub/listblock.ts writes it): an optional "# " title line, then one row per line "title | subtitle | meta | badge" (the last three optional).
+// A fence tagged 목록 is a list shown as UI rows (hub/listblock.ts writes it): an optional "# " title line, then one row per line "title | subtitle | meta | badge | url" (all but the title optional).
+// A bar is a separator when a space or another bar stands on each side, so an empty cell written `| |` or `||` stays empty (2026-11-29: `제목 | 부제 | | 12.5px` showed "| 12.5px") and `A|B` stays a word.
+// A last cell that is a web link, after at most four others, is the row's source: the web opens it in a new tab, Discord links the title.
+const ROW_SPLIT = /\s\|(?=\s|\||$)|(?<=\|)\|(?=\s|\||$)/;
 function rowsOf(code: string): SpecElement {
 	const src = code.split("\n").map(l => l.trim()).filter(Boolean);
 	const title = src[0] && src[0].startsWith("# ") ? src.shift()!.slice(2) : "";
 	const rows = src.map(l => {
-		const [t = "", sub = "", meta = "", badge = ""] = l.split(" | ").map(x => x.trim());
-		return { title: t, ...(sub ? { sub } : {}), ...(meta ? { meta } : {}), ...(badge ? { badge } : {}) };
+		const cells = l.split(ROW_SPLIT).map(x => x.trim());
+		const url = cells.length > 1 && cells.length <= 5 && webUrl(cells.at(-1)) ? cells.pop()! : "";
+		const [t = "", sub = "", meta = "", badge = ""] = cells;
+		return { title: t, ...(sub ? { sub } : {}), ...(meta ? { meta } : {}), ...(badge ? { badge } : {}), ...(url ? { url } : {}) };
 	});
 	return mk("Rows", { ...(title ? { title } : {}), rows });
 }

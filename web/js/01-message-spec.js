@@ -52,10 +52,10 @@ const CATALOG = {
     }
   },
   Rows: {
-    props: obj({ rows: list(obj({ title: nonEmpty }, { sub: str, meta: str, badge: str })) }, { title: nonEmpty }),
+    props: obj({ rows: list(obj({ title: nonEmpty }, { sub: str, meta: str, badge: str, url: webUrl })) }, { title: nonEmpty }),
     plain: (p) => {
       const row = (r) => {
-        const cells = [r.title, r.sub ?? "", r.meta ?? "", r.badge ?? ""];
+        const cells = [r.title, r.sub ?? "", r.meta ?? "", r.badge ?? "", r.url ?? ""];
         while (cells.length > 1 && !cells.at(-1))
           cells.pop();
         return cells.join(" | ");
@@ -460,13 +460,16 @@ function blocks(text, last, shape, meta) {
   }
   return out;
 }
+const ROW_SPLIT = /\s\|(?=\s|\||$)|(?<=\|)\|(?=\s|\||$)/;
 function rowsOf(code) {
   const src = code.split(`
 `).map((l) => l.trim()).filter(Boolean);
   const title = src[0] && src[0].startsWith("# ") ? src.shift().slice(2) : "";
   const rows = src.map((l) => {
-    const [t = "", sub = "", meta = "", badge = ""] = l.split(" | ").map((x) => x.trim());
-    return { title: t, ...sub ? { sub } : {}, ...meta ? { meta } : {}, ...badge ? { badge } : {} };
+    const cells = l.split(ROW_SPLIT).map((x) => x.trim());
+    const url = cells.length > 1 && cells.length <= 5 && webUrl(cells.at(-1)) ? cells.pop() : "";
+    const [t = "", sub = "", meta = "", badge = ""] = cells;
+    return { title: t, ...sub ? { sub } : {}, ...meta ? { meta } : {}, ...badge ? { badge } : {}, ...url ? { url } : {} };
   });
   return mk("Rows", { ...title ? { title } : {}, rows });
 }

@@ -57,7 +57,7 @@ const HTML: Partial<Record<string, (p: any) => string>> = {
 	Section: p => [strong(p.title), ...p.rows.map(fact)].join("\n"),
 	Schedule: p => [...head(p.head), ...p.rows.map((r: { time: string; text: string }) => `<b>${r.time}</b> ${html(r.text)}`)].join("\n"),
 	Table: p => [...(p.head ? [`<i>${esc(p.head.join(" · "))}</i>`] : []), ...p.rows.map((r: string[]) => dot(r.map((c, i) => (i === 0 && c ? strong(c) : html(c)))))].join("\n"),
-	Rows: p => [...head(p.title), ...p.rows.map((r: { title: string; sub?: string; meta?: string; badge?: string }) => dot([strong(r.title), r.sub && html(r.sub), r.meta && html(r.meta), r.badge && html(r.badge)]))].join("\n"),
+	Rows: p => [...head(p.title), ...p.rows.map((r: { title: string; sub?: string; meta?: string; badge?: string; url?: string }) => dot([r.url ? `<b>${html(`[${r.title.replace(/[\][]/g, "")}](${r.url})`)}</b>` : strong(r.title), r.sub && html(r.sub), r.meta && html(r.meta), r.badge && html(r.badge)]))].join("\n"),
 	Sources: p => [...head(p.head), ...p.items.map((x: { title?: string; href: string }) => html(x.title ? `[${x.title.replace(/[\][]/g, "")}](${x.href})` : x.href))].join("\n"),
 	Quote: p => `<blockquote>${p.lines.map(html).join("\n")}</blockquote>`,
 	Evidence: p => `<i>근거: ${p.items.map(html).join(" · ")}</i>`,

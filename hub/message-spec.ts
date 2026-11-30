@@ -61,12 +61,12 @@ export const CATALOG: Record<string, { props: Check; plain: (p: any) => string }
 			return [...(p.head ? [row(p.head), row(p.head.map(() => "---"))] : []), ...p.rows.map(row)].join("\n");
 		},
 	},
-	// The 목록 block (hub/listblock.ts): title, subtitle, meta on the right, count badge.
+	// The 목록 block (hub/listblock.ts): title, subtitle, meta on the right, count badge, and the source a tap opens.
 	Rows: {
-		props: obj({ rows: list(obj({ title: nonEmpty }, { sub: str, meta: str, badge: str })) }, { title: nonEmpty }),
+		props: obj({ rows: list(obj({ title: nonEmpty }, { sub: str, meta: str, badge: str, url: webUrl })) }, { title: nonEmpty }),
 		plain: p => {
-			const row = (r: { title: string; sub?: string; meta?: string; badge?: string }) => {
-				const cells = [r.title, r.sub ?? "", r.meta ?? "", r.badge ?? ""];
+			const row = (r: { title: string; sub?: string; meta?: string; badge?: string; url?: string }) => {
+				const cells = [r.title, r.sub ?? "", r.meta ?? "", r.badge ?? "", r.url ?? ""];
 				while (cells.length > 1 && !cells.at(-1)) cells.pop();
 				return cells.join(" | ");
 			};

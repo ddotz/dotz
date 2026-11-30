@@ -52,7 +52,8 @@ export const DISCORD: Partial<Record<string, Render>> = {
 		const row = (r: string[]) => dot(r.map((c, i) => (i === 0 && c ? strong(c) : inline(c))));
 		return [...(p.head ? [`-# ${dot(p.head.map(inline))}`] : []), ...p.rows.map(row)].join("\n");
 	},
-	Rows: p => [...head(p.title), ...p.rows.map((r: { title: string; sub?: string; meta?: string; badge?: string }) => dot([strong(r.title), r.sub && inline(r.sub), r.meta && inline(r.meta), r.badge && inline(r.badge)]))].join("\n"),
+	// A row with a source links its title (no preview, as Sources).
+	Rows: p => [...head(p.title), ...p.rows.map((r: { title: string; sub?: string; meta?: string; badge?: string; url?: string }) => dot([r.url ? `**[${safe(inlineTokens(r.title).map(k => k.text).join(""))}](<${r.url}>)**` : strong(r.title), r.sub && inline(r.sub), r.meta && inline(r.meta), r.badge && inline(r.badge)]))].join("\n"),
 	Sources: p => [...head(p.head), ...p.items.map((x: { title?: string; href: string }) => (x.title ? `[${safe(x.title)}](<${x.href}>)` : `<${x.href}>`))].join("\n"),
 	Evidence: p => `-# 근거: ${p.items.map(inline).join(" · ")}`,
 	Meta: p => `-# ${inline(p.text)}`,

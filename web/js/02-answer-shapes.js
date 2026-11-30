@@ -36,11 +36,13 @@ const specValue = r => r.from !== undefined ? `<span class="rc-d nw-chg"><s>${in
 const specHead = head => head ? `<p>${inline(`**${head}**`)}</p>` : "";
 const specCard = body => `<div class="ans-card">${body}</div>`;
 const specLines = text => text.split("\n").map(inline).join("<br>");
-// A fence tagged 목록 is a list shown as UI rows (hub/listblock.ts writes it): each row gets a round initial, the meta on the right and a count badge.
+// A fence tagged 목록 is a list shown as UI rows (hub/listblock.ts writes it): each row gets a round initial, the meta on the right and a count badge;
+// a badge that is no count ("12.5px") is a meta line under it. A row with a source is a link that opens it in a new tab, as a source list row (02-basic-markdown.js).
 function specRowsHtml({ title, rows }) {
-  const html = rows.map(({ title: t, sub: s = "", meta = "", badge = "" }) => {
-    const initial = Array.from(t.replace(/^[^\p{L}\p{N}]+/u, ""))[0] || "·";
-    return `<div class="mlist-row"><span class="mlist-av" aria-hidden="true">${esc(initial)}</span><div class="mlist-main"><div class="mlist-t" title="${esc(t)}">${esc(t)}</div>${s ? `<div class="mlist-s">${esc(s)}</div>` : ""}</div>${meta || badge ? `<div class="mlist-r">${meta ? `<span class="mlist-m">${esc(meta)}</span>` : ""}${/^\d+\+?$/.test(badge) && badge !== "0" ? `<span class="mlist-b">${esc(badge)}</span>` : ""}</div>` : ""}</div>`;
+  const html = rows.map(({ title: t, sub: s = "", meta = "", badge = "", url = "" }) => {
+    const initial = Array.from(t.replace(/^[^\p{L}\p{N}]+/u, ""))[0] || "·", count = /^\d+\+?$/.test(badge), note = count ? "" : badge;
+    const body = `<span class="mlist-av" aria-hidden="true">${esc(initial)}</span><div class="mlist-main"><div class="mlist-t" title="${esc(t)}">${esc(t)}</div>${s ? `<div class="mlist-s">${esc(s)}</div>` : ""}</div>${meta || badge ? `<div class="mlist-r">${[meta, note].filter(Boolean).map(m => `<span class="mlist-m">${esc(m)}</span>`).join("")}${count && badge !== "0" ? `<span class="mlist-b">${esc(badge)}</span>` : ""}</div>` : ""}`;
+    return url ? `<a class="mlist-row" href="${esc(url)}" title="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>` : `<div class="mlist-row">${body}</div>`;
   });
   return `<div class="mlist">${title ? `<div class="mlist-h">${esc(title)}</div>` : ""}${html.join("")}</div>`;
 }

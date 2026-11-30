@@ -18,6 +18,7 @@ describe("renderDiscord", () => {
 	test("table, rows, sources, evidence, meta, rule", () => {
 		expect(render({ type: "Table", props: { head: ["이름", "값"], rows: [["가", "1"], ["나", "2"]] } })).toBe("-# 이름 · 값\n**가** · 1\n**나** · 2");
 		expect(render({ type: "Rows", props: { rows: [{ title: "글", sub: "부제", meta: "3분" }] } })).toBe("**글** · 부제 · 3분");
+		expect(render({ type: "Rows", props: { rows: [{ title: "자료 [1]", sub: "한 줄", badge: "12.5px", url: "https://a.example/s" }] } })).toBe("**[자료 \\[1\\]](<https://a.example/s>)** · 한 줄 · 12.5px");
 		expect(render({ type: "Sources", props: { items: [{ href: "https://a.example/x", title: "문서" }, { href: "https://b.example" }] } })).toBe("[문서](<https://a.example/x>)\n<https://b.example>");
 		expect(render({ type: "Evidence", props: { items: ["로그"] } })).toStartWith("-# ");
 		expect(render({ type: "Meta", props: { text: "12초" } })).toBe("-# 12초");

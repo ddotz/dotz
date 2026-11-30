@@ -47,7 +47,7 @@ const LINES: Partial<Record<string, (p: any) => string[]>> = {
 	Section: p => [strong(p.title), ...p.rows.map(fact)],
 	Schedule: p => [...head(p.head), ...p.rows.map((r: { time: string; text: string }) => `*${r.time}* ${mrkdwn(r.text)}`)],
 	Table: p => [...(p.head ? [`_${esc(p.head.join(" · "))}_`] : []), ...p.rows.map((r: string[]) => dot(r.map((c, i) => (i === 0 && c ? strong(c) : mrkdwn(c)))))],
-	Rows: p => [...head(p.title), ...p.rows.map((r: { title: string; sub?: string; meta?: string; badge?: string }) => dot([strong(r.title), r.sub && mrkdwn(r.sub), r.meta && mrkdwn(r.meta), r.badge && mrkdwn(r.badge)]))],
+	Rows: p => [...head(p.title), ...p.rows.map((r: { title: string; sub?: string; meta?: string; badge?: string; url?: string }) => dot([r.url ? `*${mrkdwn(`[${r.title.replace(/[\][]/g, "")}](${r.url})`)}*` : strong(r.title), r.sub && mrkdwn(r.sub), r.meta && mrkdwn(r.meta), r.badge && mrkdwn(r.badge)]))],
 	Sources: p => [...head(p.head), ...p.items.map((x: { title?: string; href: string }) => mrkdwn(x.title ? `[${x.title.replace(/[\][]/g, "")}](${x.href})` : x.href))],
 	Evidence: p => [`_근거: ${p.items.map(mrkdwn).join(" · ")}_`],
 	Meta: p => [`_${mrkdwn(p.text)}_`],

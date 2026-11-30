@@ -14,7 +14,7 @@ const JANDI: Partial<Record<string, (p: any) => string | undefined>> = {
 	Section: p => [inlinePlain(p.title), ...p.rows.map(fact)].join("\n"),
 	Schedule: p => [...head(p.head), ...p.rows.map((r: { time: string; text: string }) => `${r.time} ${inlinePlain(r.text)}`)].join("\n"),
 	Table: p => [...(p.head ? [dot(p.head)] : []), ...p.rows.map(dot)].join("\n"),
-	Rows: p => [...head(p.title), ...p.rows.map((r: { title: string; sub?: string; meta?: string; badge?: string }) => dot([r.title, r.sub, r.meta, r.badge]))].join("\n"),
+	Rows: p => [...head(p.title), ...p.rows.map((r: { title: string; sub?: string; meta?: string; badge?: string; url?: string }) => dot([r.title, r.sub, r.meta, r.badge, r.url]))].join("\n"),
 	Sources: p => [...head(p.head), ...p.items.map((x: { title?: string; href: string }) => (x.title ? `${inlinePlain(x.title)}: ${x.href}` : x.href))].join("\n"),
 	Evidence: p => `근거: ${p.items.map(inlinePlain).join(" · ")}`,
 	Meta: p => inlinePlain(p.text),
