@@ -25,20 +25,23 @@ test("the final answer line carries the typed detail after the chosen option", (
 	expect(plain).not.toContain("확인됨 -");
 });
 
-test("a notice option that needs detail is refused without text and answered as '2) 안 됨 - <text>'; '1) 확인됨' needs none", async () => {
+test("a notice option that needs detail is answered as '2) 안 됨 - <text>', or by its name alone with no text; '1) 확인됨' needs none", async () => {
 	const title = `상세-${Date.now()}`;
 	emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "alert", text: `[ask] ${title}\n결정: ${title}\n**1) 확인됨**\n잘 열려요\n**2) 안 됨**\n어디가 안 되는지 적어 주세요\n` });
 	const find = () => listNotices(300).items.find(i => i.kind === "decision" && i.title.includes(title))!;
 	const sent: Parameters<DecisionSend>[0][] = [];
 	const send: DecisionSend = async a => void sent.push(a);
 	const id = find().id;
-	expect((await answerDecision(id, { n: 2 }, send)).status).toBe(400);
-	expect((await answerDecision(id, { n: 2, note: "  " }, send)).status).toBe(400);
-	expect(sent).toEqual([]);
 	expect((await answerDecision(id, { n: 2, note: "로그인이\n안 돼요" }, send)).status).toBe(200);
 	expect(sent).toHaveLength(1);
 	expect(sent[0]!.text).toBe("2) 안 됨 - 로그인이 안 돼요");
 	expect(sent[0]!.picks).toEqual([{ q: title, n: 2, label: "안 됨", note: "로그인이 안 돼요" }]);
+	emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "alert", text: `[ask] ${title}3\n결정: ${title}3\n**1) 확인됨**\n잘 열려요\n**2) 안 됨**\n어디가 안 되는지 적어 주세요\n` });
+	const bare = listNotices(300).items.find(i => i.kind === "decision" && i.title.includes(`${title}3`))!;
+	sent.length = 0;
+	expect((await answerDecision(bare.id, { n: 2, note: "  " }, send)).status).toBe(200);
+	expect(sent[0]!.text).toBe("2) 안 됨");
+	expect(sent[0]!.picks).toEqual([{ q: `${title}3`, n: 2, label: "안 됨" }]);
 	emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "alert", text: `[ask] ${title}2\n결정: ${title}2\n**1) 확인됨**\n잘 열려요\n**2) 안 됨**\n어디가 안 되는지 적어 주세요\n` });
 	const other = listNotices(300).items.find(i => i.kind === "decision" && i.title.includes(`${title}2`))!;
 	sent.length = 0;
@@ -63,7 +66,7 @@ test("Discord: a needs-detail button opens a modal and sends nothing; the submit
 	expect(h.answers).toEqual([]);
 	expect(h.replies.map(r => r.type)).toEqual([9]);
 	expect(h.replies[0]!.data.custom_id).toBe(`${ASK_PREFIX}:chat:2`);
-	expect(h.replies[0]!.data.components[0].components[0]).toMatchObject({ type: 4, custom_id: "note", style: 2, required: true });
+	expect(h.replies[0]!.data.components[0].components[0]).toMatchObject({ type: 4, custom_id: "note", style: 2, required: false });
 	await h.run(click(`${ASK_PREFIX}:chat:2`, 5, ASK, "  화면이\n안 열려요 "));
 	expect(h.answers).toEqual([["chat", "2) 안 됨 - 화면이 안 열려요"]]);
 	expect(h.picks).toEqual([[{ q: "결정: 확인", n: 2, label: "안 됨", note: "화면이 안 열려요" }]]);
@@ -74,11 +77,12 @@ test("Discord: a needs-detail button opens a modal and sends nothing; the submit
 	expect(h.replies.at(-1)!.type).toBe(7);
 });
 
-test("Discord: an empty modal submit sends nothing", async () => {
+test("Discord: an empty modal submit answers the option by its name alone", async () => {
 	const h = harness();
 	await h.run(click(`${ASK_PREFIX}:chat:2`, 5, ASK, "   "));
-	expect(h.answers).toEqual([]);
-	expect(h.replies[0]!.type).toBe(4);
+	expect(h.answers).toEqual([["chat", "2) 안 됨"]]);
+	expect(h.picks).toEqual([[{ q: "결정: 확인", n: 2, label: "안 됨" }]]);
+	expect(h.replies[0]!.type).toBe(7);
 });
 
 test("two answers to the same decision arriving together send once; the second is told it is already being answered", async () => {

@@ -553,7 +553,7 @@ async function ntDirect(n) {
   const m = ntFind(n.at);
   if (m && m.dataset.ts === n.at && RP.src.has(m)) rpStart(m, String(n.id));
 }
-// Same rule as the hub (hub/notices.ts answerDecision): an option that needs detail is answered only with the owner's text.
+// An option that needs detail opens the text field first (hub/notices-answers.ts answerDecision); only a draft's 고치기 / 직접 입력 must have text, elsewhere it may stay empty.
 const ntNeedsNote = (n, o) => !o.say && !o.action && (n.decision.draft ? draftAsksText(o) : detailOf(o));
 // The sheet's text field with no option picked: what is written there is the answer (hub/notices-answers.ts answerInWords).
 async function ntOwnWords(n) {
@@ -563,9 +563,9 @@ async function ntOwnWords(n) {
   ntSheetPaint();
 }
 // `opt` is null for the owner's own words (ntOwnWords): the answer is `note` alone.
-async function ntAnswer(n, opt, note) {
+async function ntAnswer(n, opt, note, typed) {
   if (opt && opt.action === "form") { ntDirect(n); return; }
-  if (opt && !note && ntNeedsNote(n, opt)) { NS.edit = { id: String(n.id), opt, text: "", fresh: true }; ntSheetPaint(); return; }
+  if (opt && !note && !typed && ntNeedsNote(n, opt)) { NS.edit = { id: String(n.id), opt, text: "", fresh: true }; ntSheetPaint(); return; }
   NS.busy = true; ntSheetPaint();
   let sent = false, held = null;
   try { held = await ntPost(n, opt ? opt.n : undefined, note, undefined, opt ? opt.label : ""); NS.edit = null; sent = true; }
@@ -620,9 +620,9 @@ function ntEditNode(n, ed) {
     const back = el("button", { class: "dc-back", type: "button", "data-k": "back", disabled: NS.busy, onclick: () => { NS.edit = null; ntSheetPaint(); } }, TX("decision.back"));
     return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", text: ed.opt.label })), noteFieldsNode(fields, vals, () => { go.disabled = !fieldsNote(fields, vals); }, NS.busy, noteKeys(() => go.click(), () => back.click())), el("div", { class: "dc-eb" }, back, go));
   }
-  const ta = el("textarea", { class: "dc-note", rows: "3", maxlength: own ? "1000" : "500", placeholder: own ? TX("conv.nt.own_ph") : drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": own ? TX("conv.nt.direct") : drf ? dt.aria : TX("decision.note.details"), disabled: NS.busy, oninput: () => { ed.text = ta.value; go.disabled = !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });
+  const ta = el("textarea", { class: "dc-note", rows: "3", maxlength: own ? "1000" : "500", placeholder: own ? TX("conv.nt.own_ph") : drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": own ? TX("conv.nt.direct") : drf ? dt.aria : TX("decision.note.details"), disabled: NS.busy, oninput: () => { ed.text = ta.value; go.disabled = (own || drf) && !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });
   ta.value = ed.text;
-  const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || !ta.value.trim(), onclick: () => { const note = ta.value.trim(); if (note) ntAnswer(n, ed.opt, note); } }, own ? TX("conv.nt.own_go") : noteGoLabel(ed.opt, drf));
+  const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || ((own || drf) && !ta.value.trim()), onclick: () => { const note = ta.value.trim(); if (note || !(own || drf)) ntAnswer(n, ed.opt, note, true); } }, own ? TX("conv.nt.own_go") : noteGoLabel(ed.opt, drf));
   const back = el("button", { class: "dc-back", type: "button", "data-k": "back", disabled: NS.busy, onclick: () => { NS.edit = null; ntSheetPaint(); } }, TX("decision.back"));
   return el("div", { class: "dc-edit" }, own ? null : el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", text: drf ? dt.ask : ed.opt.label })), ta, el("div", { class: "dc-eb" }, back, go));
 }

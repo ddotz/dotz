@@ -142,12 +142,12 @@ const NOTE_FIELD = "note";
 const TEXT_FIELD = "text";
 // Discord's limit for a text input's value: a longer draft is changed by words only (its form has no text field).
 const TEXT_MAX = 4000;
-// An option that needs detail (choices.ts detailOf) opens this modal instead of answering; its submit comes back with the same custom_id.
+// An option that needs detail (choices.ts detailOf) opens this modal instead of answering; its submit comes back with the same custom_id. The note is optional: empty answers `n) label`.
 function noteModal(target: string, o: ChoiceOption) {
 	return {
 		custom_id: `${ASK_PREFIX}:${target}:${o.n}`,
 		title: `${o.n}) ${o.label}`.slice(0, 45),
-		components: [{ type: 1, components: [{ type: 4, custom_id: NOTE_FIELD, label: msg().auth.noteLabel, style: 2, required: true, min_length: 1, max_length: 500 }] }],
+		components: [{ type: 1, components: [{ type: 4, custom_id: NOTE_FIELD, label: msg().auth.noteLabel, style: 2, required: false, max_length: 500 }] }],
 	};
 }
 // An option that asks for several values (2-5 listed under it) opens one field per value; its submit answers `n) label - <field>: <value>; ...`,
@@ -221,8 +221,7 @@ export async function askInteraction(d: Interaction, deps: AskDeps): Promise<voi
 		const fields = fieldsOfPick(content, picked.n);
 		if (d.type === 3) return deps.reply(d, 9, fields.length ? fieldsModal(parsed.target, picked, fields) : noteModal(parsed.target, picked));   // nothing is sent until the modal is submitted
 		note = fields.length ? fieldsAnswer(fields, fields.map((_, i) => fieldOf(d, `f${i}`) ?? "")).slice(0, 500) : noteOf(d);
-		if (!note) return deps.reply(d, 4, ephemeral(m.noteMissing));
-		text += ` - ${note}`;
+		if (note) text += ` - ${note}`;
 	} else if (d.type === 5) return deps.reply(d, 4, ephemeral(m.finished));
 	let refusal: string | undefined;
 	try {

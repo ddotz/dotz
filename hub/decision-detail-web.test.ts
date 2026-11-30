@@ -177,6 +177,24 @@ describe("decision options that need detail", () => {
 		expect(posted[0]!.path).toBe(`/api/notices/${n.id}/answer`);
 		expect(posted[0]!.body).toEqual({ n: 2, label: "안 됨", note: "로그인이 안 돼요", hold: true });
 	});
+
+	// 2026-11-30: the field said it could be left empty, but its button stayed off until something was typed.
+	test("the notice sheet answers a marked option by its name alone when the field is left empty", async () => {
+		const title = `판매자-${Date.now()}`;
+		emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "alert", text: `[ask] ${title}\n결정: ${title}\n**1) 판매자 링크 보내서 같이 확인하기 …**\n링크를 보내 주면 같이 봐요\n**2) 쿠팡은 포기하기**\n다른 곳을 찾아요\n` });
+		const n = listNotices(300).items.find(i => i.kind === "decision" && i.decision?.state === "open" && i.title.includes(title))!;
+		expect(n.decision!.options[0]!.detail).toBe(true);
+		await load(`(noticeSheetOpen(${JSON.stringify(n.id)}), 0)`);
+		await waitFor(`document.querySelector('.ds-opt[data-k="o1"]')`);
+		await view.evaluate(`(document.querySelector('.ds-opt[data-k="o1"]').click(), 0)`);
+		await waitFor(`document.querySelector(".fs-ft .dc-note")`);
+		expect(await view.evaluate(`document.querySelector(".fs-ft .dc-go").disabled`)).toBe(false);
+		await view.evaluate(`(document.querySelector(".fs-ft .dc-go").click(), 0)`);
+		await waitForPost();
+		const posted = await posts();
+		expect(posted).toHaveLength(1);
+		expect(posted[0]!.body).toEqual({ n: 1, label: "판매자 링크 보내서 같이 확인하기", hold: true });
+	});
 });
 
 // A card whose option asks for several values (a list under it) shows that list on the option itself, in the chat card and in the notice sheet,

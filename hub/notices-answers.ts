@@ -70,16 +70,15 @@ export async function answerDecision(id: unknown, body: { n?: unknown; note?: un
 	if (!o || o.action === "form") return { status: 400, body: { error: "unknown option" } };
 	const hold = mayHold && !o.action && !escalations()?.answers({ to: d.to, label: o.label });
 	const label = `${o.n}) ${unnumbered(o.label)}`;
-	// 고치기 on a draft carries what to change and needs it. Elsewhere an option that needs detail (choices.ts detailOf: 안 됨 …) needs the owner's written reason too;
-	// a button with its own `say` / `action` (login request, fixed yes / no) never does.
+	// 고치기 on a draft carries what to change and needs it. Elsewhere an option that needs detail (choices.ts detailOf: 안 됨 …) carries the owner's written reason when there is one,
+	// and with none it is answered by its name alone; a button with its own `say` / `action` (login request, fixed yes / no) never carries one.
 	const draftEdit = !!d.draft && draftNeedsText(o.label);
 	const asksDetail = !d.draft && !o.say && !o.action && detailOf(o);
 	const note = draftEdit || asksDetail ? String(body.note ?? "").replace(/\s+/g, " ").trim().slice(0, draftEdit ? DRAFT_BODY_MAX : 500) : "";
 	if (draftEdit && !note) return { status: 400, body: { error: draftActionOf(o.label) === "own" ? "어떻게 보낼지 적어 주세요" : "무엇을 고칠지 적어 주세요" } };
-	if (asksDetail && !note) return { status: 400, body: { error: "내용을 적어 주세요" } };
 	const text = (o.say ?? (d.group > 1 ? `${item.title}: ${label}` : label)) + (note ? ` - ${note}` : "");
 	const quiet = handoff ? undefined : noTurnLine(item, o);
-	return (hold ? holdDecision : deliverDecision)(item, handoff ? `${label} · ${HANDED_OFF}` : quiet ? `${label} · ${quiet}` : label, { to: handoff ? "main" : d.to, text: handoff ? handedOff(item, text) : text, notice: item.id, ...(d.to.startsWith("auth:") ? {} : { picks: [{ q: item.title, n: o.n, label: o.label, ...(asksDetail ? { note } : {}), ...(d.draft && d.hash ? { hash: d.hash } : {}) }] }), ...(d.reply_to && !handoff ? { replyTo: d.reply_to } : {}), ...(o.action ? { action: o.action } : {}), ...(draftEdit && body.files?.length ? { files: body.files } : {}) }, quiet ? NO_TURN : send);   // `picks` carries the question with the chosen option, so the agent gets the context even from another conversation (intake.ts decisionLines); files: what 직접 수정 attached, for the bot to put on the draft
+	return (hold ? holdDecision : deliverDecision)(item, handoff ? `${label} · ${HANDED_OFF}` : quiet ? `${label} · ${quiet}` : label, { to: handoff ? "main" : d.to, text: handoff ? handedOff(item, text) : text, notice: item.id, ...(d.to.startsWith("auth:") ? {} : { picks: [{ q: item.title, n: o.n, label: o.label, ...(asksDetail && note ? { note } : {}), ...(d.draft && d.hash ? { hash: d.hash } : {}) }] }), ...(d.reply_to && !handoff ? { replyTo: d.reply_to } : {}), ...(o.action ? { action: o.action } : {}), ...(draftEdit && body.files?.length ? { files: body.files } : {}) }, quiet ? NO_TURN : send);   // `picks` carries the question with the chosen option, so the agent gets the context even from another conversation (intake.ts decisionLines); files: what 직접 수정 attached, for the bot to put on the draft
 }
 const NO_TURN: DecisionSend = async () => undefined;
 // Sends the answer, and only when that worked is the notice answered. `label` is what the notice then shows as the answer.
