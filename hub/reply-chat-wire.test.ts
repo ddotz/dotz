@@ -8,6 +8,7 @@ import { emit, onEmit, type HubEvent } from "./events.ts";
 import { bursts, flush, intake } from "./intake.ts";
 import { createReplyActions, setReplies, type ActCtx, type ActResult, type OpenCard, type ReplyDeps } from "./reply-actions.ts";
 import { awaiting, convOfTarget, out, queue } from "./outbound.ts";
+import { addDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 
 type Replies = ReturnType<typeof createReplyActions>;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -160,6 +161,21 @@ test("[send] for a card that is not open confirms nothing and the owner is point
 	const line = lineIn(target, "gateway");
 	await out(target, "[send RGONE00]", "m-76", { source: "orchestrator" });
 	expect([await line, f.confirms.length]).toEqual(["보낼 카드를 찾지 못했어요. 카드의 보내기를 눌러 주세요", 0]);
+});
+
+test("[send] for a new mail the bot composed but never posted puts that mail's card up in this conversation, and nothing is sent", async () => {
+	// web:quick 2026-11-30: mail-cli compose from a light chat printed the card, the bot wrote `[send <ref>]` and "the card is up" instead, and
+	// no card existed anywhere: the owner's 보내기 reached nothing.
+	const target = "ch:91078", body = "정식 A/S를 받을 수 있는지 문의드립니다.";
+	const f = fake([]);
+	addDraft({ id: "RCMP078", kind: "mail", app: "mail", source: "zele", mailId: "compose-RCMP078", ref: "compose-rcmp078", compose: true, to: "cs@example.com", subject: "A/S 문의", body, status: "pending", created: iso(0), changes: [], questions: [], item: { kind: "mail", app: "mail", from: "cs@example.com", text: body } } as DraftRec);
+	owner(target, "m-78", "1) 이 초안으로 보내기");
+	const said: string[] = [];
+	onEmit(e => void (e.kind === "out" && e.target === target && e.source === "gateway" && said.push(String(e.text))));
+	const card = lineIn(target, "orchestrator");
+	await out(target, "[send RCMP078]\n카드에서 보내기를 눌러 주세요", "m-78", { source: "orchestrator" });
+	expect(await card).toContain("결정: 이 메일 보낼까요? (RCMP078)");
+	expect([said, f.confirms.length]).toEqual([[], 0]);
 });
 
 test("[send] on a draft being revised: refused, and the owner hears the revised card will carry its own 보내기", async () => {

@@ -6,6 +6,8 @@
 // `[handled <ref>] <why>` is the bot's own: the card's work is already done outside dotz (a reply posted in the app by hand), so the card closes
 // with that reason, nothing is sent and no owner word is written (another install, 2026-11-26: four stale cards the bot had checked could only be closed by the owner).
 import { REF_ID } from "./draft-approval.ts";
+import { composeAsk } from "./mail-cli.ts";
+import { draftCardsOf } from "./notices-drafts.ts";
 import type { ActCtx, ActInput, ActResult, OpenCard } from "./reply-actions.ts";
 import type { ReplyItem } from "./reply-types.ts";
 
@@ -56,16 +58,23 @@ export function ownerIntent(message: { text: string }, o: { cards: { ref: string
 }
 
 export type CardMark = { act: "send" | "drop"; ref: string } | { act: "revise"; ref: string; change: string } | { act: "handled"; ref: string; why: string };
-export type CardMarks = { acts: CardMark[]; rest: string; unknown: { verb: string; ref: string; why: string }[] };
+/** `posted`: the drafts whose card a `[send]` put into the post (cardMarkers `unposted`). */
+export type CardMarks = { acts: CardMark[]; rest: string; unknown: { verb: string; ref: string; why: string }[]; posted?: string[] };
+/** The card a `[send <ref>]` posts when no card of that draft was ever posted: a new mail the bot composed and printed but did not post (hub/mail-cli.ts composeAsk). */
+export const unpostedCard = (ref: string): string | undefined => (draftCardsOf(ref).length ? undefined : composeAsk(ref));
 const MARK = new RegExp(`^\\s*\\[(send|drop|revise|handled)\\s+(${REF_ID})\\]\\s*(.*?)\\s*$`);
 /** The model's marker lines (each one leads its line) for the cards open here, and its post without them. A ref that is not open and a revise with
  * no change act on nothing; two revises for one card are one revise (their changes joined), any other two markers for one card contradict each
- * other and act on nothing; every marker line leaves the post. */
-export function cardMarkers(text: string, openRefs: readonly string[]): CardMarks {
-	const acts: CardMark[] = [], unknown: CardMarks["unknown"] = [], rest: string[] = [];
+ * other and act on nothing; every marker line leaves the post. A `[send]` for a draft whose card was never posted anywhere is that card: `unposted`
+ * gives its approval block, which takes the marker's place in the post (web:quick 2026-11-30: a new mail composed in a light chat had no card at all,
+ * the bot wrote `[send]` and "the card is up", and the owner's 보내기 reached nothing). The card's own 보내기 stays the only send. */
+export function cardMarkers(text: string, openRefs: readonly string[], unposted?: (ref: string) => string | undefined): CardMarks {
+	const acts: CardMark[] = [], unknown: CardMarks["unknown"] = [], rest: string[] = [], posted: string[] = [];
 	for (const line of text.split("\n")) {
 		const [, verb, ref, change] = MARK.exec(line) ?? [];
+		const card = verb === "send" && ref && !openRefs.includes(ref) ? unposted?.(ref) : undefined;
 		if (!verb || !ref) rest.push(line);
+		else if (card) rest.push(card), posted.push(ref);
 		else if (!openRefs.includes(ref)) unknown.push({ verb, ref, why: "not an open card of this conversation" });
 		else if ((verb === "revise" || verb === "handled") && !change) unknown.push({ verb, ref, why: verb === "revise" ? "no change" : "no reason" });
 		else if (verb === "revise") acts.push({ act: "revise", ref, change: change! });
@@ -81,7 +90,7 @@ export function cardMarkers(text: string, openRefs: readonly string[]): CardMark
 		else if (changes.length === group.length) kept.push({ act: "revise", ref, change: changes.join("; ") });
 		else for (const a of group) unknown.push({ verb: a.act, ref, why: TWICE });
 	}
-	return { acts: kept, rest: rest.join("\n").trim(), unknown };
+	return { acts: kept, rest: rest.join("\n").trim(), unknown, ...(posted.length ? { posted } : {}) };
 }
 
 const NOT_FOUND = "보낼 카드를 찾지 못했어요. 카드의 보내기를 눌러 주세요";

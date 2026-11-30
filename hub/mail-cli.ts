@@ -133,6 +133,13 @@ export async function composeMail(i: ComposeInput, deps: MailCliDeps = {}): Prom
 	return { ok: true, rec, notes };
 }
 
+/** The approval block of new mail draft `id` while it waits, as compose printed it; undefined for any other draft and for a mail that rides on a
+ * comment reply's card. The gateway posts it for a `[send <id>]` whose card was never posted (hub/outbound.ts). */
+export function composeAsk(id: string): string | undefined {
+	const rec = getDraft(id);
+	return rec?.compose && rec.status === "pending" && !linkedComment(rec.id) ? askText(rec, []) : undefined;
+}
+
 export async function runMailCli(args: string[], stdin: string, deps: MailCliDeps = {}): Promise<Out> {
 	const [cmd, ...more] = args;
 	const { flags, rest } = parse(more);

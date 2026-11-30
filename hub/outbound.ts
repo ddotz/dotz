@@ -1,6 +1,6 @@
 // Outbound path of the hub: the owner's messages out (out, progress, alert), the send ledger, the prompt queue and the shared delivery state.
 // Split out of main.ts; it owns the one instance of that state and the other hub modules import it.
-import { applyCardMarkers, cardMarkers, draftHead } from "./reply-chat.ts";
+import { applyCardMarkers, cardMarkers, draftHead, unpostedCard } from "./reply-chat.ts";
 import { openRefsOf, useReplies } from "./reply-actions.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -536,7 +536,8 @@ export async function out(target: string, text: string, replyTo?: string, extra:
 	// The orchestrator's marker lines for this conversation's open reply cards (hub/reply-chat.ts): acted on by code, not shown. A send or a drop is
 	// the owner's word only in an answer to his message of this conversation; a revise elsewhere is the agent's own.
 	if (extra.source === undefined || extra.source === "orchestrator") {
-		const conv = convOfTarget(target), marks = cardMarkers(text, openRefsOf(conv)), replies = useReplies();
+		const conv = convOfTarget(target), marks = cardMarkers(text, openRefsOf(conv), unpostedCard), replies = useReplies();
+		if (marks.posted) (text = marks.rest), log(`card marker send ${marks.posted.join(", ")} in ${target}: no card of it was ever posted, so it is posted here`);
 		if (marks.acts.length || marks.unknown.length) {
 			const asked = answersOwner && !extra.update_key ? (replyTo ?? lateRequest(target)) : undefined;
 			const said = asked ? ownerMessage(asked) : undefined;

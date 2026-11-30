@@ -55,6 +55,13 @@ function askNotes() {
     const text = note.get(m.dataset.ts) || "", old = m.querySelector(":scope > .ask-note");
     if (!text) { if (old) old.remove(); } else if (!old) m.append(el("div", { class: "ask-note", role: "status", text })); else if (old.textContent !== text) old.textContent = text;
   }
+  // A message whose every card is answered (a send card answered and sent, owner 2026-11-30) says what happened in its card, with no ask tag beside it.
+  for (const t of tl.querySelectorAll('.bm[data-ts] .st-tag[data-tone="ask"]')) {
+    if (!ntAnsweredAt(target, t.closest(".bm").dataset.ts)) continue;
+    const p = t.parentNode;
+    t.remove();
+    if (!p.textContent.trim()) p.remove();
+  }
   dcQuestionLines();
 }
 function dqState(n) {

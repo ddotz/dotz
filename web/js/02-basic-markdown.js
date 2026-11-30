@@ -76,7 +76,7 @@ const TONE_TAGS = new Map(Object.entries({ done: "done", "완료": "done", run: 
 const LANE_TONE = { done: ["ok", TX("base.mark.done")], run: ["pri", TX("base.mark.run")], wait: ["warn", TX("base.tone.wait")], ask: ["warn", TX("base.mark.ask")], fail: ["err", TX("base.mark.fail")] };
 // [run] and [wait] are true only of the moment they were written: 41-runstate.js syncLiveTags draws them from the current state.
 const parkedTone = tone => tone === "run" || tone === "wait";
-const toneTag = tone => LANE_TONE[tone] ? el("span", { class: `tag ${LANE_TONE[tone][0]} st-tag`, text: LANE_TONE[tone][1] }) : null;
+const toneTag = tone => LANE_TONE[tone] ? el("span", { class: `tag ${LANE_TONE[tone][0]} st-tag`, "data-tone": tone, text: LANE_TONE[tone][1] }) : null;
 // A lane's worklog entry says whether its report was checked in words (hub/laneops.ts claimPrefix, which Discord shows as subtext); here it is the tag of a project's result row (19-project-main.js pmResultRow).
 const CLAIM_LEAD = /^(?:(?:확인됨|보고됨|verified|reported) · )+/, CLAIM_TAG = { verified: ["ok", TX("base.claim.verified")], reported: ["", TX("base.claim.reported")] };
 const claimTag = claim => CLAIM_TAG[claim] ? el("span", { class: `tag ${CLAIM_TAG[claim][0]} st-tag claim-tag`, text: CLAIM_TAG[claim][1] }) : null;

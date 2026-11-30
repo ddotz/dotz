@@ -396,6 +396,7 @@ const ntIsDec = n => n.kind === "decision" && !!n.decision;
 const ntOpenDec = n => ntIsDec(n) && n.decision.state === "open" && !ntLater(n);
 const ntLater = n => ntIsDec(n) && n.decision.state === "open" && Date.parse(n.decision.later_until) > Date.now();
 const ntLaterTwin = n => ntLater(n) || (n.tone === "ask" && !!n.at && NT.items.some(d => ntLater(d) && d.decision.to === (n.src || n.open) && d.decision.reply_to === n.at));
+const ntAnsweredAt = (t, at) => { const ds = NT.items.filter(d => ntIsDec(d) && d.decision.to === t && d.decision.reply_to === at); return ds.length > 0 && ds.every(d => d.decision.state !== "open"); };
 const ntLaterAt = (t, at) => !!at && NT.items.some(d => ntLater(d) && d.decision.to === t && d.decision.reply_to === at);
 // A draft whose 고치기 was answered: its 고치기 option, until the new draft of the same conversation arrives (the successor).
 const ntRevising = n => {
