@@ -32,6 +32,7 @@ import { guardLine, guardTarget } from "./conv-guard.ts";
 import { errorAsk } from "./orch-error.ts";
 import { createBgWork, omoWorkById, sessionProjects } from "./bgwork.ts";
 import { createWorkRows } from "./workrows.ts";
+import { laneWork } from "./lanework.ts";
 import { digest } from "./convdigest.ts";
 import { createPrompts, type Pending, type Reply, type WorkLink } from "./prompts.ts";
 import { runSettled, scheduleRan } from "./schedule-fire.ts";
@@ -254,10 +255,9 @@ const mainConv = convs.setMain({ key: MAIN, o: main, queue, bg: bgWork });
 const taskProjects = () => [...new Set([join(process.env.OMO_CODING_AGENT_DIR ?? process.env.PI_AGENT_DIR ?? join(homedir(), ".omo", "agent"), "projects"), ...(main.orch.sessionFile ? [sessionProjects(main.orch.sessionFile)] : [])])].filter(p => existsSync(p));
 export const workRows = createWorkRows({
 	find: id => {
-		const projects = taskProjects();
-		const omo = projects.length ? omoWorkById(id, projects) : null;
-		if (omo) return omo;
-		return [bgWork, ...convs.conversations().map(c => c.bg)].map(bg => bg.byId(id, [])).find(Boolean) ?? omo;
+		if (id.startsWith("lane:")) return laneWork(id, name => lanes.get(name));
+		const projects = taskProjects(), omo = projects.length ? omoWorkById(id, projects) : null;
+		return omo || ([bgWork, ...convs.conversations().map(c => c.bg)].map(bg => bg.byId(id, [])).find(Boolean) ?? omo);
 	},
 	answer: workAnswer,
 	replyOf: id => [queue, ...convs.conversations().map(c => c.queue)].map(q => q?.linkOf(id)?.replyTo).find(Boolean),

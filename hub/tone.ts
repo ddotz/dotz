@@ -186,6 +186,15 @@ export function laterParts(text: string): { later: boolean; text: string } {
 	return prose === t ? { later: false, text: t } : { later: true, text: isSilent(prose) ? "" : prose };
 }
 
+// A turn that ends while its own work still runs (a detached eval cell, a worker) sometimes closes on a short English status line instead of
+// `[later]` (hub.log 2026-11-29: "Waiting for the ssh test on her Mac."). It answers nothing, so the gateway reads it as `[later]`. Only a
+// short single paragraph with no Hangul that opens by saying it waits or will report counts; "ok", a Korean reply or a real sentence is an answer.
+const WAIT_FILLER = /^(?:still\s+)?(?:waiting|standing\s+by)\b|^(?:i'?ll|i\s+will|will)\s+(?:report|update\s+you|follow\s+up|let\s+you\s+know|get\s+back)\b/i;
+export const isWaitFiller = (text: string): boolean => {
+	const t = text.trim();
+	return t.length <= SILENT_NOTE_MAX && !/\n[ \t]*\n/.test(t) && !/[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]/.test(t) && !/[?\uff1f]$/.test(t) && WAIT_FILLER.test(t);
+};
+
 // `-` is the no-op sentinel: a turn with nothing to say answers it alone and the gateway posts nothing. A model sometimes wraps
 // it in a short meta note ("Already posted. -", or the note then "-" on its own line); that is still a no-op. Only a short
 // single-paragraph note counts: one with a status marker, a [file] line, a list, a quote or a numbered choice, or one that asks something, is a real answer.

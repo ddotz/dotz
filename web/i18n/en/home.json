@@ -203,6 +203,7 @@
   "home.sys.open_task": "Open task",
   "home.sys.open_file": "Open {name}",
   "home.sys.bg": "Background task",
+  "home.sys.lane": "Session",
   "home.msg.cmd": "Command",
   "home.msg.by_agent": "Bot's card answer · {text}",
   "home.msg.terminal": "Terminal",

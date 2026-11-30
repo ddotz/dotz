@@ -37,7 +37,7 @@
 // worker woke closes no request, and an answer no label explains is posted at home with no reply link.
 
 import { createBurst, sameConv } from "./promptburst.ts";
-import { isSilent, laterParts, stripLater } from "./tone.ts";
+import { isSilent, isWaitFiller, laterParts, stripLater } from "./tone.ts";
 import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn } from "./handed.ts";
 import { createAskAgain } from "./prompts-ask.ts";
 import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
@@ -60,6 +60,13 @@ function holdForRewrite(deps: PromptDeps, prompts: Prompt[], deliver: (text: str
 }
 
 /** A rewrite turn that wrote nothing (or only the no-op word) leaves the held answer as its answer. */
+/** A turn's final text read by meaning: a short waiting filler (tone.ts isWaitFiller) is a bare `[later]`, so it reaches nobody and the request waits for the real result. */
+function turnEnd(deps: PromptDeps, text: string): { later: boolean; text: string } {
+	const parts = laterParts(text);
+	if (parts.later || !isWaitFiller(parts.text)) return parts;
+	deps.log(`a waiting line at a turn's end was read as [later], not posted: ${parts.text.slice(0, 80)}`);
+	return { later: true, text: "" };
+}
 const rewriteText = (p: Prompt, said: string, later: boolean): string => (p.fallback && !later && (!said.trim() || isSilent(said)) ? p.fallback : said);
 const postedRun = (run: RunLabel | undefined) => (run?.ids.length === 1 ? { run: run.ids[0], sk: run.sk } : {});
 /** The silent-wait check gave up on `d` (hub/waitcheck.ts): it is closed, and a session that handed it over, still waiting, is told once. */
@@ -511,7 +518,7 @@ export function createPrompts(deps: PromptDeps) {
 
 	/** An answer that came without a prompt: to the request of the worker whose result it carries (handed back when that request was handed over), else the label rules above, else home; never a repeat of what was already sent there. */
 	function onOrphanAnswer(text: string): void {
-		const { later, text: t } = laterParts(text);
+		const { later, text: t } = turnEnd(deps, text);
 		// Woken before the worker's result was in: the deferred prompt keeps waiting.
 		if (later) {
 			for (const w of woke) w.waited = true;
@@ -573,7 +580,7 @@ export function createPrompts(deps: PromptDeps) {
 
 	/** A later stop of a run whose prompt was answered: it answers what landed in the run since, and is posted with them. */
 	function onContinued(p: Prompt, text: string): void {
-		const { later, text: t } = laterParts(text);
+		const { later, text: t } = turnEnd(deps, text);
 		const target = p.target;
 		const replyTo = target ? burst.seen(target).findLast(q => q.replyTo)?.replyTo : undefined;
 		if (!target || p.cancelled || later || isSilent(t) || !burst.seen(target).length) return;
@@ -599,7 +606,7 @@ export function createPrompts(deps: PromptDeps) {
 		// A turn omp continues (steered notes) stops again; the prompt it started with was answered at the first stop.
 		if (!p) return onOrphanAnswer(text);
 		if (p.done) return onContinued(p, text);
-		const { later, text: said } = laterParts(text);
+		const { later, text: said } = turnEnd(deps, text);
 		const t = rewriteText(p, said, later);
 		if (later && !t && p.target && !p.deferred && !p.fallback && !p.laterRefused && deps.work && !deps.regenerated?.(p.text) && waitsOnNothing(p, { work: deps.work(), spawned: [...links.values()].map(l => l.at), from: turnFrom(p) })) {
 			deps.log(`a bare [later] for ${p.target} waits on no worker; its request is asked once more to be finished or answered`);

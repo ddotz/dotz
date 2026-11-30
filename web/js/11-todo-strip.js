@@ -282,8 +282,9 @@ function sysRow(id, st, e) {
 }
 // A tap: the message holding the job's result, else the worker.
 function sysOpen(row, id, title, e) {
-  const w = row.w;
+  const w = row.w, lane = laneOfRow(id);
   if (w && w.result_at) ntJump({ src: w.result_conv || eventTarget(e) || MAIN, at: w.result_at });
+  else if (lane) openTarget(`lane:${lane}`, "chat");
   else openSub("orchestrator", id, null, title);
 }
 // The result file of a finished worker: one chip row right under its line, replaced when the state is painted again.
@@ -298,6 +299,9 @@ function hcSysFiles(st, w) {
 }
 // The same line as the landing page's 작업 card (hcTaskBody fills what is under the title): label, title, state pill, then the result files and a full bar once done.
 const SYS_TASK = /^백그라운드 작업으로 맡겼어요:\s*(\S[\s\S]*)$/;
+// A session handed work from this chat (hub/lanework.ts): its row names `lane:<name>@<ms>`, its title follows the first colon.
+const SYS_TITLE = /^[^:]*:\s*(\S[\s\S]*)$/;
+const laneOfRow = id => (/^lane:(.+)@\d+$/.exec(id) || [])[1] || "";
 function hcTaskBody(line, w) {
   const old = line.querySelector(":scope > .ct-body");
   const files = w.status === "done" && !w.cancelled && Array.isArray(w.files) ? w.files.filter(f => f && f.path) : [];
@@ -318,14 +322,15 @@ function tlHome(n) {
   return last && last.classList.contains("cv-tasks") ? last : tl.appendChild(el("div", { class: "cv-tasks" }));
 }
 function sysTaskLine(e, title, hm, id) {
+  const kind = laneOfRow(id) ? TX("home.sys.lane") : TX("home.sys.bg");
   const st = el("span", { class: "cv-sys-st ct-pill", hidden: true }, el("span", { class: "dot" }), el("span"));
   const row = sysRow(id, st, e);
   const hd = el("button", { class: "ct-hd", type: "button", title: TX("home.sys.open_task"), onclick: () => sysOpen(row, id, title, e) },
-    el("span", { class: "ct-nm" }, el("span", { class: "ct-lb" }, el("span", { class: "ct-kind", text: hm ? `${TX("home.sys.bg")} · ` : TX("home.sys.bg") }), hm ? el("span", { text: hm }) : null), el("span", { class: "cv-sys-tx ct-t", text: title })), st);
+    el("span", { class: "ct-nm" }, el("span", { class: "ct-lb" }, el("span", { class: "ct-kind", text: hm ? `${kind} · ` : kind }), hm ? el("span", { text: hm }) : null), el("span", { class: "cv-sys-tx ct-t", text: title })), st);
   return el("div", { class: "cv-sys cv-task", role: "group" }, hd);
 }
 function sysLine(e, text, hm) {
-  const id = typeof e.worker === "string" ? e.worker : "", task = id && SYS_TASK.exec(text);
+  const id = typeof e.worker === "string" ? e.worker : "", task = id && (laneOfRow(id) ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
   if (e.work) workRowNote(e.work, e.work.at);
   else if (id && Date.now() - Date.parse(e.ts) < SYS_FRESH_MS) workRowNote({ id, status: "running" }, Date.parse(e.ts));
   if (task) return sysTaskLine(e, task[1].trim(), hm, id);

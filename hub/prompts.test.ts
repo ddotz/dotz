@@ -329,6 +329,37 @@ test("words around [later] reach the owner as a note, and the request stays open
 	}
 });
 
+// hub.log 2026-11-29 10:12:39 and 10:20:37: a turn waiting on its own detached work ended on "Waiting for the two queued lookups on
+// her Mac."; it was posted as the answer and closed the request, and the real result went out after it with no request.
+test("a short English waiting line at a turn's end is not posted: the request stays open like [later] until the real result", async () => {
+	const { q, state, startTurn } = setup();
+	startTurn("어제 올린 릴스 찾아 줘", { target: "web", replyTo: "m1" });
+	q.workersSpawned([{ id: "st_reel" }]);
+	q.onAnswer("Waiting for the route lookup to finish.");
+	state.working = false;
+	q.settleTurn();
+	expect(state.posts).toEqual([]);
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["m1"]);
+	q.workersDone(["st_reel"]);
+	q.onAnswer("Waiting for the two queued lookups on her Mac.");
+	expect(state.posts).toEqual([]);
+	expect(q.deferredOpen().map(d => d.replyTo)).toEqual(["m1"]);
+	q.onAnswer("어제 올린 릴스는 캐롤 메들리 3탄이에요.");
+	await Promise.resolve();
+	expect(state.posts).toEqual([{ target: "web", text: "어제 올린 릴스는 캐롤 메들리 3탄이에요.", replyTo: "m1" }]);
+	expect(q.deferredOpen()).toEqual([]);
+});
+
+test("short real answers still go out at a turn's end, English ones too", async () => {
+	for (const said of ["ok", "네, 끝났어요", "Waiting 문구를 고쳤어요", "Fixed: the waiting spinner no longer sticks.", "Will report은 없애고 바로 답하게 했어요"]) {
+		const { q, state, startTurn } = setup();
+		startTurn("고쳐 줘", { target: "web", replyTo: "m1" });
+		q.onAnswer(said);
+		await Promise.resolve();
+		expect(state.posts).toEqual([{ target: "web", text: said, replyTo: "m1" }]);
+	}
+});
+
 test("a dotz_send that holds [later] leaves the request open, a sentence about the word answers as usual", async () => {
 	const { q, state, startTurn } = setup();
 	startTurn("옮겨 줘", { target: "web", replyTo: "m1" });

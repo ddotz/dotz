@@ -26,7 +26,8 @@ import { clearChannel, endStanding, listSetups, setupChannel, standingLabelKo } 
 import { readWatchSettings, writeWatchSettings } from "./watch-settings.ts";
 import { readScheduleSettings, writeScheduleSettings } from "./schedule-settings.ts";
 import { addWatch, allWatches, approveWatch, listWatches, patchWatch, putWatchScript, removeWatch, runWatch, watchScript } from "./watch.ts";
-import { queue, out, progress, send } from "./outbound.ts";
+import { queue, out, progress, send, systemNote } from "./outbound.ts";
+import { LANE_WORK_TEXT, laneWorkId, openLaneRow } from "./lanework.ts";
 import { postSettings } from "./discord-post.ts";
 import { json, body } from "./routes-util.ts";
 import { activeFleetLaunch } from "./fleet-launch.ts";
@@ -54,6 +55,18 @@ export async function budgetProblem(name: string, est: number, force: boolean): 
 }
 const STATE_FILE = () => join(DATA_DIR, "state.json");
 const BAD_MODE = "mode must be coding or assistant";
+
+// Work a chat turn hands to a session shows in that chat as an in-progress row, as a background worker's does (hub/lanework.ts); handed work
+// (`from`) and bookkeeping turns post nothing, and a send while the lane's row there still runs adds none.
+const laneRows = new Map<string, string>();
+function laneRow(turn: { target?: string; from?: string; handback?: unknown; bookkeeping?: unknown }, name: string): void {
+	const lane = lanes.get(name), target = turn.target;
+	if (!lane || !target || turn.from || turn.handback || turn.bookkeeping || target === `lane:${name}` || openLaneRow(laneRows, target, name, n => lanes.get(n))) return;
+	// The lane's report times come from config.now(), so the row's moment does too.
+	const id = laneWorkId(name, Date.parse(now()));
+	laneRows.set(`${target}|${name}`, id);
+	void systemNote(target, LANE_WORK_TEXT(lane.title ?? name), "lane", id).catch(e => log(`lane row in ${target} failed: ${e}`));
+}
 
 // Stronger-model proposals (hub/escalate.ts): the card is the asking session's own message, an approved step goes through the lane launch
 // route below (title, Done-when, budget gate and model rules as any launch), and its report and the gateway's notes reach the asking session.
@@ -302,6 +315,7 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 					if (homeName) lane.homeName = homeName;
 					persist(lane);
 				}
+				if (asking) laneRow(asking, lane.name);
 				// Work the owner started from a work channel or a thread is answered in the lane's thread, where its reports will come.
 				// Work another session handed over (`from`) keeps its target, so its workers and answer go back to that session
 				// (2026-11-11: a conversation session's handed fixes were answered in the new lane's conversation).
@@ -317,6 +331,7 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				// Sent in a turn the owner started, this carries his word to the session: its card waits on him no longer. Any other turn's message leaves it open.
 				const turn = (convs.get(String(b.session))?.queue ?? queue).current();
 				if (turn?.target && !turn.done) closeLaneCards(parts[2]);
+				if (turn) laneRow(turn, parts[2]!);
 				return json({ ok: true });
 			}
 			if (req.method === "POST" && parts[3] === "restart") {

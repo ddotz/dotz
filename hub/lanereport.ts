@@ -154,6 +154,7 @@ export function report(lane: Lane, written: string, notice: boolean | "pause" = 
 	// 2026-10-21: their [done] could not be verified).
 	const claimsDone = tone === "done" || (!tone && /\[(done|완료)\]/i.test(text));
 	lane.claim = claimsDone ? { state: "reported", at: now() } : tone ? undefined : lane.claim;
+	if (tone === "fail" && !notice) lane.failedAt = now();
 	// An [ask] that only hands its question to the orchestrator ("<bot> 몫:") waits on no owner answer: no 답변 필요 mark, no pending-ask entry.
 	if (tone === "ask" && !notice && !orchestratorOnlyAsk(parseTone(text).text)) {
 		lane.askRefused = false;
