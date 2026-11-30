@@ -84,9 +84,10 @@ export function remindMainWaits(now = Date.now()): string[] {
 // The web shows a session's progress as the todo list it keeps (hub/todo.ts); a lane that works on without touching it shows its first item
 // for the whole run. 2026-11-29 21:09-21:33 KST a lane read its brief, wrote a builder, rendered two videos and checked them under 0/8 and its
 // first item, then ticked all eight at the end; the rule to tick as it goes was in its prompt, and OmO reminds only at the turn end
-// (senpi.todo-owed). A working lane whose list has open items and has not moved for TODO_STALE_MIN, counted from the later of the list and
-// the turn start, is told once per list, steered into the running turn (no extra turn, about 60 tokens). Reads only the file tail readTodo
-// already caches by size and time.
+// (senpi.todo-owed). A working lane whose list has open items and has not moved for TODO_STALE_MIN, counted from the list alone, is told
+// once per list, steered into the running turn (no extra turn, about 60 tokens). Reads only the file tail readTodo
+// already caches by size and time. Not from the turn start: 2026-11-30 12:36-13:03 KST a lane wrote a workflow, pushed and watched three CI runs
+// in turns under 10 min each, between idle waits, and kept 0/7 with no reminder because every new turn reset the clock.
 export const TODO_STALE_MIN = 10;
 // The time of the list each lane was told about.
 const todoTold = new Map<string, string>();
@@ -97,7 +98,7 @@ export function remindStaleTodos(now = Date.now()): string[] {
 		const todo = readTodo(lane.sessionFile), at = Date.parse(todo.at ?? "");
 		if (!at || todoTold.get(lane.name) === todo.at) continue;
 		const { open, current } = openTodos(todo);
-		const since = Math.max(at, lane.workingSince ?? 0), minutes = Math.floor((now - since) / MIN);
+		const minutes = Math.floor((now - at) / MIN);
 		if (!open || minutes < TODO_STALE_MIN) continue;
 		todoTold.set(lane.name, todo.at!);
 		lane.proc.send(msg().laneTodoStale(minutes, current ?? ""), "steer");

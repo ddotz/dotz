@@ -292,7 +292,7 @@ test("a lane's own shell holds the idle stop; past the bound the owner is told o
 // A todo tool result as OmO writes it in the session file (hub/todo.ts reads the last one).
 const todoLine = (at: number, statuses: string[]) => `${JSON.stringify({ type: "message", timestamp: new Date(at).toISOString(), message: { role: "toolResult", toolName: "todo", details: { phases: [{ name: "준비", tasks: statuses.map((status, i) => ({ content: `일 ${i + 1}`, status })) }] } } })}\n`;
 
-test("a working lane whose open todo list has not moved for 10 min is told once per list, with its current item; a finished list, an idle lane and a turn younger than that are not", async () => {
+test("a working lane whose open todo list has not moved for 10 min is told once per list, with its current item; a finished list and an idle lane are not, and a new turn does not restart the clock", async () => {
 	const at = Date.now();
 	const lane = await idleLane("todo-stale");
 	const agent = lane.proc as unknown as FakeAgent;
@@ -300,7 +300,6 @@ test("a working lane whose open todo list has not moved for 10 min is told once 
 	// A steer carries the gateway's mark on its last line (the lane reads it as gateway input).
 	const told = () => agent.sent.filter(t => t.startsWith("[dotz] ")).map(t => t.split("\n[dotz-steer:")[0]);
 	lane.status = "working";
-	lane.workingSince = at - 30 * MIN;
 	writeFileSync(file, todoLine(at, ["completed", "in_progress", "pending"]));
 	expect([remindStaleTodos(at + 9 * MIN), remindStaleTodos(at + 10 * MIN), remindStaleTodos(at + 30 * MIN)]).toEqual([[], ["todo-stale"], []]);
 	expect(told()).toEqual([msg().laneTodoStale(10, "일 2")]);
@@ -312,9 +311,11 @@ test("a working lane whose open todo list has not moved for 10 min is told once 
 	appendFileSync(file, todoLine(at + 61 * MIN, ["in_progress"]));
 	lane.status = "idle";
 	expect(remindStaleTodos(at + 90 * MIN)).toEqual([]);
+	// Short turns between idle waits: the turn that starts after the list went stale is told at once, not 10 min into the turn.
 	lane.status = "working";
-	lane.workingSince = at + 85 * MIN;
-	expect([remindStaleTodos(at + 94 * MIN), remindStaleTodos(at + 95 * MIN)]).toEqual([[], ["todo-stale"]]);
+	lane.workingSince = at + 91 * MIN;
+	expect(remindStaleTodos(at + 91 * MIN)).toEqual(["todo-stale"]);
+	expect(told().at(-1)).toBe(msg().laneTodoStale(30, "일 1"));
 	expect(told()).toHaveLength(3);
 	l.stopLane("todo-stale");
 	await advance(300);
