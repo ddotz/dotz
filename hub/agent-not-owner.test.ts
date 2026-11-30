@@ -4,7 +4,7 @@ import { draftApprovalBlock } from "./draft-approval.ts";
 import { HUB_TOKEN, paths } from "./config.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
 import { openDraftCards, redrawDraftCards } from "./notices-drafts.ts";
-import { emit, onBroadcast, onEmit, tailEvents, type HubEvent } from "./events.ts";
+import { emit, emitDelivery, onBroadcast, onEmit, tailEvents, type HubEvent } from "./events.ts";
 import { activeGrant } from "./model-guard.ts";
 import { commandGate } from "./control.ts";
 import { answerDecision, type Notice, resetNoticesForTest } from "./notices.ts";
@@ -68,11 +68,13 @@ describe("a card marker answering a message (P1-1)", () => {
 		expect(tailEvents(paths.inbox).some(e => String(e.text).includes("(RAGT003) → 3) 보내지 않기"))).toBe(false);
 	});
 
-	test("[drop] answering an older owner message, when he wrote again after it, drops nothing and says to use the card", async () => {
-		const t = new Date().getTime() - 60_000;
+	// A newer message still waiting does not block a drop (0617a148); one already answered means he moved on.
+	test("[drop] answering an older owner message, when he wrote again after it and got an answer, drops nothing and says to use the card", async () => {
+		const t = new Date().getTime() - 120_000; // before the next tests' messages: his answered m-new-1 must not count as newer than theirs
 		draftCard("RAGT004", { ts: t });
 		ownerSaid("m-old-1", t + 1000);
 		ownerSaid("m-new-1", t + 2000);
+		emitDelivery("web", "m-new-1", "answered");
 		const told = gatewayLine();
 		await agent("POST", "/api/send", { target: "web", text: "[drop RAGT004]", reply_to: "m-old-1" });
 		expect((await told).text).toContain(DROP_ON_CARD);
@@ -100,11 +102,12 @@ describe("a card marker answering a message (P1-1)", () => {
 		expect(tailEvents(paths.inbox).some(e => String(e.text).includes("(RAGT006) → 3) 보내지 않기"))).toBe(false);
 	});
 
-	test("in a mail's conversation too, a [drop] answering an owner message older than his newest drops nothing", async () => {
+	test("in a mail's conversation too, a [drop] answering an owner message older than his answered newest drops nothing", async () => {
 		const t = new Date().getTime() - 60_000, conv = "mail:zele-agt7";
 		draftCard("RAGT007", { ts: t, target: conv });
 		ownerSaid("m-mail-old", t + 1000, conv);
 		ownerSaid("m-mail-new", t + 2000, conv);
+		emitDelivery(conv, "m-mail-new", "answered");
 		const told = gatewayLine(conv);
 		await agent("POST", "/api/send", { target: conv, text: "[drop RAGT007]", reply_to: "m-mail-old" });
 		expect((await told).text).toContain(DROP_ON_CARD);

@@ -163,7 +163,7 @@ test("[later], the no-op answer, a keepalive and a turn that answers no request 
 	none.q.onPrompt("a session report");
 	none.q.onAnswer(HIT);
 	expect(none.notes()).toEqual([]);
-	expect(await none.posted()).toEqual([]);
+	expect(await none.posted()).toEqual([["web", HIT, undefined]]); // posted home unchecked (6932d0b5)
 });
 
 test("an answer the turn already sent with dotz_send is not posted again, and parts held for the final answer go out with the rewrite", async () => {
