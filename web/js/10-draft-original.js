@@ -50,7 +50,7 @@ function orgFill(pane, d, t, retry) {
   const people = mailHeadNode({ ...m, from: blank(m.from) ? "" : m.from, to: blank(pp.to) ? "" : pp.to, cc: blank(pp.cc) ? "" : pp.cc });   // no 보낸 사람 / 받는 사람 / 참조 known: no box at all
   if (!people.childElementCount && !m.date && !m.subject && !m.html && !String(m.text || "").trim() && !files.length) { note(TX("decision.org.none")); return; }   // nothing known: say so, not a few empty rows
   pane.append(...[people.childElementCount ? people : null, orgRow(TX("decision.org.date"), kstStamp(m.date)), orgRow(TX("decision.subject"), m.subject),
-    el("div", { class: "od-body" }, mailBodyNode(m.key, m.html, m.text, m.subject)),
+    el("div", { class: "od-body" }, mailBodyNode(m.key, m.html, m.text, m.subject, d.pics)),
     files.length ? el("div", { class: "od-files" }, ...files.map(({ f, i }) => el("a", { class: "dr-att", href: mailFileUrl(m.key, i), target: "_blank", rel: "noopener", title: TX("decision.file.open", { name: f.name }) },
       icon("clip"), el("span", { class: "dr-fn", text: f.name }), f.size ? el("span", { class: "dr-fs", text: mailSize(f.size) }) : null))) : null].filter(Boolean));
 }

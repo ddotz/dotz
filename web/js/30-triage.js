@@ -94,7 +94,8 @@ function tqPaint() {
   const tog = el("button", { class: "btn text sm tr-tog", type: "button", "aria-pressed": String(TQ.list), onclick: () => { TQ.list = !TQ.list; tqPaint(); } }, icon("list"), el("span", { text: TQ.list ? TX("triage.tog.one") : TX("triage.tog.list") }));
   $(".fs-hb", head).prepend(tog);
   const cur = !TQ.list && TQ.i < n ? tqItem(TQ.items[TQ.i].ref) : null;
-  const body = TQ.list ? tqListView() : cur ? [rqItemCard(cur, { lead: true, after: tqAfter, send: tqSend }), tqKeysNode(cur)] : tqDoneView();
+  const body = TQ.list ? tqListView() : cur ? [rqItemCard(cur, { lead: true, open: true, after: tqAfter, send: tqSend }), tqKeysNode(cur)] : tqDoneView();
+  if (cur && TQ.i + 1 < n) rqWarm(tqItem(TQ.items[TQ.i + 1].ref));
   // The body scrolls under the fixed head; a repaint (a pick, a live send state) keeps the place in a long list, a new card starts at its top.
   const was = TQ.h.box.querySelector(".tq-body"), top = was && was.dataset.at === String(TQ.list ? "list" : TQ.i) ? was.scrollTop : 0;
   const nb = el("div", { class: "tq-body", "data-at": TQ.list ? "list" : String(TQ.i) }, ...body);

@@ -3,7 +3,8 @@
 // per-channel code, and the server says which buttons a failed or unsure send gets. The `reply` event updates one item and swaps a replaced
 // card in place (99-boot.js). opts: { bare (no head or original), lead (this card's 보내기 is the filled one), after (called once a send or a drop went through),
 // parts (a mail draft's own parts from its notice, 10-reply-card.js rqMailParts, in place of the item's), cls, attrs, tail (nodes at the head's end), sure (asked before 보내기),
-// send (the surface sends the item itself: 빠른 처리 moves on before the answer) }. A comment reply with its mail also offers each part alone (답글만·메일만 보내기).
+// send (the surface sends the item itself: 빠른 처리 moves on before the answer), open (the card first shows whole: the original open with a mail's remote pictures on, the
+// body unfolded; 빠른 처리) }. A comment reply with its mail also offers each part alone (답글만·메일만 보내기).
 // The card's buttons are 보내기 · 고치기 · 보내지 않기. 고치기 (`fix` here) opens one panel that posts the server's two changing actions (hub/reply-actions.ts ActInput): `edit`
 // saves the owner's own text as written, `revise` has the model rewrite from an instruction. A changing action never sends: only `send`, `retry` and `resolve` do, and each
 // of those carries the hash of the version its card showed. RA.fix holds what is being changed in an open panel (raFixOpen); `edit` carries the hash the panel opened on.
@@ -347,7 +348,8 @@ function rqItemCard(item, opts = {}) {
   const node = rqCard({
     key: `ra:${item.item}`, bare: !!opts.bare,
     head: { app: item.app, label: item.label, who: item.original && (rqWho(item.original.who) || item.original.who), at: item.at, tail: opts.tail },
-    original: item.original ? { who: item.original.who, text: item.original.text, ...src } : local ? { who: "", text: "", ...src } : null,
+    open: !!opts.open,
+    original: item.original ? { who: item.original.who, text: item.original.text, pics: !!opts.open, ...src } : local ? { who: "", text: "", pics: !!opts.open, ...src } : null,
     subject: d.subject,
     // Outside the 고치기 panel every row is only read: a mail's files as the hub holds them, any other draft's as the item lists them. The panel's own fields and open rows
     // (fx.card) then stand in the same places.
@@ -374,6 +376,15 @@ function rqItemCard(item, opts = {}) {
   });
   raReg(ref, { node, opts });
   return node;
+}
+
+// The original of a mail an open card will show, fetched ahead with its pictures (빠른 처리's next card), so stepping to it draws it at once.
+function rqWarm(item) {
+  if (!item || item.pc || (item.kind !== "mail" && item.kind !== "webmail")) return;
+  const s = orgSt(item.ref), warm = () => { if (s.load === "ok" && s.data && s.data.html) mbWarm(s.data.key); };
+  if (s.load === "ok") { warm(); return; }
+  (s.subs ||= new Set()).add(warm);
+  orgLoad(item.ref, item.conv, () => {});
 }
 
 // The send approvals of a message are their drafts' cards in the message (10-decision-card.js dcInline), one per block, never a docked question. A block whose ref the

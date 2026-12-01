@@ -112,8 +112,28 @@ function mbMeasure(srcdoc, width) {
   });
 }
 
-function mailHtmlNode(key) {
+// The stored HTML of a mail, fetched once into its cache entry.
+async function mbBody(st, key) {
+  if (st.html !== null) return;
+  const r = await fetch(pqLink(`/api/mail/${enc(key)}/body`), { cache: "no-store" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  st.html = await r.text();
+}
+// A mail body read ahead with its remote pictures on (rqWarm): the HTML and its own pictures land in the cache and the remote ones in the browser's, so the open
+// card that shows it next draws at once. A failure keeps nothing: the card's own load fetches again and says so.
+async function mbWarm(key) {
   const st = MB.cache.get(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
+  if ((st.own && !st.remote) || st.prep.has("r")) return;
+  try { await mbBody(st, key); st.prep.set("r", await mbPrepare(st.html, true)); } catch { return; }
+  for (const i of new DOMParser().parseFromString(st.prep.get("r").body, "text/html").querySelectorAll("img[src]")) {
+    const src = i.getAttribute("src");
+    if (MB_LINK.test(src)) Object.assign(new Image(), { referrerPolicy: "no-referrer", src });
+  }
+}
+// pics: the remote pictures show at once (빠른 처리's open card, owner 2026-12-01) unless he hid them on this mail with 이미지 숨기기.
+function mailHtmlNode(key, pics) {
+  const st = MB.cache.get(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
+  if (pics && !st.own) st.remote = true;
   const bar = el("div", { class: "mb-bar", hidden: true }), note = el("span", { class: "mb-note" }), tog = el("button", { class: "btn text", type: "button" });
   bar.append(note, tog);
   const frame = el("iframe", { class: "mb-frame", sandbox: "allow-popups allow-popups-to-escape-sandbox", title: TX("home.mailbody.title"), referrerpolicy: "no-referrer" });
@@ -123,11 +143,7 @@ function mailHtmlNode(key) {
     const my = ++seq, w = Math.floor(host.clientWidth), remote = st.remote;
     if (!w) return;
     try {
-      if (st.html === null) {
-        const r = await fetch(pqLink(`/api/mail/${enc(key)}/body`), { cache: "no-store" });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        st.html = await r.text();
-      }
+      await mbBody(st, key);
       const pk = remote ? "r" : "n";
       let p = st.prep.get(pk);
       if (!p) { p = await mbPrepare(st.html, remote); st.prep.set(pk, p); }
@@ -161,7 +177,7 @@ function mailHtmlNode(key) {
       if (my === seq) { clear(host); host.append(el("div", { class: "mb-fail", text: TX("home.mailbody.failed") })); }
     }
   };
-  tog.onclick = () => { st.remote = !st.remote; st.h = 0; show(); };
+  tog.onclick = () => { st.remote = !st.remote; st.own = true; st.h = 0; show(); };
   let raf = 0;
   new ResizeObserver(() => { const w = Math.floor(host.clientWidth); if (w && w !== shownW && !raf) raf = requestAnimationFrame(() => { raf = 0; show(); }); }).observe(host);
   return host;
@@ -171,4 +187,4 @@ function mailHtmlNode(key) {
 const mailSumNorm = s => String(s ?? "").replace(/\s+/g, " ").trim();
 const mailSumIsBody = (sum, ...bodies) => { const s = mailSumNorm(sum); return !!s && bodies.some(x => mailSumNorm(x).includes(s)); };
 // The original of one mail: the HTML frame when the hub kept an HTML body, else the text, without a repeat of the mail's header at its top (mailHeadBlock).
-const mailBodyNode = (key, html, raw, subject) => html ? mailHtmlNode(key) : mailTextNode(mailOwnBody(raw, subject));
+const mailBodyNode = (key, html, raw, subject, pics) => html ? mailHtmlNode(key, pics) : mailTextNode(mailOwnBody(raw, subject));

@@ -6,6 +6,7 @@
 const RQ_APPS = { mail: [TX("common.mail"), "mail"], kakao: [TX("decision.app.kakao"), "chat"], instagram: [TX("decision.app.instagram"), "chat"], youtube: [TX("decision.app.youtube"), "chat"], site: [TX("decision.app.site"), "chat"] };
 const RQ_LINES = 6;
 const RQ_OPEN = new Set();   // card keys whose long body was unfolded (펼치기); kept across repaints
+const RQ_WHOLE = new Set();   // card keys a c.open card unfolded once (its original and body), so a fold he made afterwards stays on a repaint
 // A press waits for its answer in the card itself: rqPress = the action in flight (its button says so, the others stay off in place), rqFail = the line a failed
 // action leaves right above the buttons (never a toast over the card's rows). Both are keyed by the notice (rqNtKey); a queue item keeps its own (RA.busy, RA.fail).
 const rqPress = new Map(), rqFail = new Map();
@@ -135,7 +136,7 @@ function rqOrigNode(key, o) {
   if (!long && !full) return el("div", { class: "rq-og-wrap" }, box);
   const pane = full ? el("div", { class: "od-pane rq-op", role: "region", "aria-label": TX("decision.org.original"), hidden: !open }) : null;
   const s = full ? orgSt(o.ref) : null;
-  const paint = () => { if (!RQ_OG.has(key)) return; orgFill(pane, { ref: o.ref }, o.t, () => { s.load = ""; load(); }); };
+  const paint = () => { if (!RQ_OG.has(key)) return; orgFill(pane, { ref: o.ref, pics: o.pics }, o.t, () => { s.load = ""; load(); }); };
   const load = () => { (s.subs ||= new Set()).add(paint); orgLoad(o.ref, o.t, paint); paint(); };
   const btn = el("button", { class: "btn text rq-og", type: "button", "aria-expanded": String(open), text: open ? TX("decision.org.hide") : TX("decision.org.show"), onclick: ev => {
     ev.stopPropagation();
@@ -183,6 +184,7 @@ const rqRcptNode = r => el("div", { class: "rq-rcpt", "data-k": "rcpt" },
   ...[[r.label, rqClean(r.to) || "-"], ...(r.mail ? [[TX("decision.cc"), (r.cc || []).map(rqClean).join(", ") || TX("reply.rcpt.none")], [TX("reply.rcpt.account"), r.accountHeld ? TX("reply.rcpt.account_held") : r.account || TX("reply.rcpt.account_default")]] : [])]
     .map(([k, v]) => el("span", { class: "rq-rc" }, el("span", { class: "dr-k", text: k }), el("span", { class: "rq-rv", text: v }))));
 function rqCard(c) {
+  if (c.open && !RQ_WHOLE.has(c.key)) { RQ_WHOLE.add(c.key); RQ_OG.add(c.key); RQ_OPEN.add(c.key); }
   const foot = c.foot ? c.foot : c.sent ? rqSentNode(c.sentAt) : c.acts ? rqActsNode(c.acts) : null;
   const att = c.attach && c.attach.nodeType ? c.attach : rqAttachNode(c.attach);
   const cm = !!(c.head && c.head.who);   // a comment card: its text quoted under the head, the post title a grey hint, the draft as the body
