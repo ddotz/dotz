@@ -38,6 +38,14 @@ const promisesInSentence = (sentence: string): boolean => {
 /** Whether some sentence of a reply promises a mail or a file; a condition, a refusal, an ask back or a mail sent earlier promises nothing. */
 export const promisesMail = (text: string): boolean => text.split(/(?<=[.!?。])\s+|\n+/).some(promisesInSentence);
 
+/** `c` as the mail decision reads it. A comment that only names an address, after the same writer asked for a file on the same post, carries that ask's text after its own. */
+export function withAsk(c: Comment, all: () => readonly Comment[]): Comment {
+	if (c.mine || asksForFile(c.text) || !ADDRESS.test(c.text)) return c;
+	const who = (x: Comment) => x.authorId ?? x.author;
+	const ask = all().filter(x => !x.mine && !x.gone && x.source === c.source && x.thread === c.thread && who(x) === who(c) && x.at <= c.at && asksForFile(x.text)).sort((a, b) => b.at - a.at)[0];
+	return ask ? { ...c, text: `${c.text}\n${ask.text}` } : c;
+}
+
 /** Whether writing the reply to `c` also writes its linked mail draft (engine.ts linkMail): the comment asks for a file and names an address. */
 export const mailPlanned = (c: Comment, src: SourceConfig, mailOn: boolean): boolean => mailOn && !!src.autoMail && !!src.mailApp && asksForFile(c.text) && ADDRESS.test(c.text);
 
@@ -57,7 +65,7 @@ export type NoMailCtx = { store: Store; emit: (e: Record<string, unknown>) => vo
 export function checkNoMail(ctx: NoMailCtx, code: string): Draft | undefined {
 	const d = ctx.store.drafts().find(x => x.code === code && x.status === "pending");
 	if (!d) return undefined;
-	const c = ctx.find(d.commentId);
+	const own = ctx.find(d.commentId), c = own && withAsk(own, ctx.store.comments);
 	const src = ctx.sourceOf(d.source);
 	const kept = d.notes.filter(n => !n.startsWith(NO_MAIL_NOTE));
 	const explained = kept.some(n => n === MAIL_NO_APP_NOTE || n.startsWith(MAIL_FAILED_NOTE) || PAIR_NOTE.test(n));

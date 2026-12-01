@@ -13,7 +13,7 @@ import { replyPosted } from "./posted.ts";
 import { type Comment, type CommentAdapter, dispatchReply, type GateResult, isUntitled, type Post, ruleAllows, type SourceConfig, type SourceKind, threadKey, watches } from "./contract.ts";
 import { UNKNOWN_USER } from "../../features/youtube-instagram/lib/ig-owner.ts";
 import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, LINT_REFUSED, PAIR_NOTE, asksForFile, pairCheck, recipientCheck } from "../draft-approval.ts";
-import { ADDRESS, checkNoMail, EXTRA_NOTE, MAIL_FAILED_NOTE, MAIL_NO_APP_NOTE, mailPlanned, NO_MAIL_REFUSED, NO_TITLE_NOTE, postAsked, promisesMail } from "./no-mail.ts";
+import { ADDRESS, checkNoMail, EXTRA_NOTE, MAIL_FAILED_NOTE, MAIL_NO_APP_NOTE, mailPlanned, NO_MAIL_REFUSED, NO_TITLE_NOTE, postAsked, promisesMail, withAsk } from "./no-mail.ts";
 import { type ClosedReason, createStore, type Draft, type MailOutcome, type Reply, type Store } from "./store.ts";
 import { type CommentNotice, sendFailedNotice, waitingNotice } from "./news.ts";
 import { unrepliedFresh } from "../unreplied.ts";
@@ -221,7 +221,7 @@ export function createEngine(deps: EngineDeps) {
 
 	const contextOf = (c: Comment): string => {
 		const lines = stream(c).slice(-CONTEXT_COMMENTS).map(x => `- ${x.mine ? "나" : x.author}: ${clip(x.text)}`);
-		return [`글: ${clip(c.postTitle, 120)}${c.postLink ? ` (${c.postLink})` : ""}`, ...postAsked(c), "같은 댓글 줄기:", ...lines].join("\n");
+		return [`글: ${clip(c.postTitle, 120)}${c.postLink ? ` (${c.postLink})` : ""}`, ...postAsked(withAsk(c, store.comments)), "같은 댓글 줄기:", ...lines].join("\n");
 	};
 	const styleOf = (src: SourceConfig, authorId?: string, thread?: string): ReplyStyle => {
 		const s = deps.style?.(src, authorId, thread) ?? { rules: [], corrections: [], forbidden: [], samples: [] };
@@ -258,7 +258,8 @@ export function createEngine(deps: EngineDeps) {
 		if (d.status !== "pending") return { ok: false, reason: "이 초안은 이미 처리됐어요" };
 		if (d.mail && mailView(d)) return { ok: true, mail: d.mail, existing: true };
 		if (!deps.mail) return { ok: false, reason: "메일 초안을 쓸 수 없어요" };
-		if (!asksForFile(c.text)) return { ok: false, reason: "파일을 요청한 댓글이 아니에요" };
+		const asked = withAsk(c, store.comments);
+		if (!asksForFile(asked.text)) return { ok: false, reason: "파일을 요청한 댓글이 아니에요" };
 		const to = ADDRESS.exec(c.text)?.[0];
 		if (!to) return { ok: false, reason: "댓글에 메일 주소가 없어요" };
 		if (linking.has(code)) return { ok: false, reason: "메일 초안을 만드는 중이에요" };
@@ -273,14 +274,14 @@ export function createEngine(deps: EngineDeps) {
 		}
 		linking.add(code);
 		try {
-			const title = postTitleOf(c), fixed = templateText(src, c, "mail");
+			const title = postTitleOf(c), fixed = templateText(src, asked, "mail");
 			const made = await deps.mail.compose({
 				app: src.mailApp,
 				to,
 				subject: title ? `${title} 자료 보내드립니다` : "요청하신 자료 보내드립니다",
-				body: (await deps.mail.write?.({ app: src.mailApp, to, author: c.author, text: c.text, postTitle: title, ...(fixed ? { fixed } : {}) }).catch(e => (addNote(`확인: 메일 본문을 쓰지 못해 기본 문구로 했어요 - ${e instanceof Error && e.message ? clip(e.message, 160) : "알 수 없는 이유"}`), undefined)))?.trim() || fixed || `안녕하세요, ${c.author}님.\n\n댓글로 요청하신 자료를 보내드립니다. 확인 후 부족한 점이 있으면 편하게 말씀해 주세요.\n\n감사합니다.`,
+				body: (await deps.mail.write?.({ app: src.mailApp, to, author: c.author, text: asked.text, postTitle: title, ...(fixed ? { fixed } : {}) }).catch(e => (addNote(`확인: 메일 본문을 쓰지 못해 기본 문구로 했어요 - ${e instanceof Error && e.message ? clip(e.message, 160) : "알 수 없는 이유"}`), undefined)))?.trim() || fixed || `안녕하세요, ${c.author}님.\n\n댓글로 요청하신 자료를 보내드립니다. 확인 후 부족한 점이 있으면 편하게 말씀해 주세요.\n\n감사합니다.`,
 				...(title ? { fromLibrary: title, postTitle: title } : {}),
-				request: c.text,
+				request: asked.text,
 			}).catch((e): { ok: false; reason: string } => ({ ok: false, reason: e instanceof Error && e.message ? clip(e.message, 160) : "메일 초안을 만들지 못했어요" }));
 			if (!made.ok) {
 				addNote(`${MAIL_FAILED_NOTE} - ${made.reason}`);

@@ -8,7 +8,9 @@ import { commentAsk } from "./ask.ts";
 import { ATTACH_REFUSED } from "../draft-approval.ts";
 import { type CommentAdapter, commentId, type RawComment, type SourceConfig } from "./contract.ts";
 import { createEngine, type MailLink, type MailSpec, type MailView } from "./engine.ts";
-import { MAIL_NO_APP_NOTE, NO_TITLE_NOTE } from "./no-mail.ts";
+import fc from "fast-check";
+import { ADDRESS, MAIL_NO_APP_NOTE, NO_TITLE_NOTE, withAsk } from "./no-mail.ts";
+import { asksForFile } from "../draft-approval.ts";
 import { createCommentsWeb } from "./web.ts";
 
 const NOW = Date.parse("2026-11-02T00:00:00.000Z");
@@ -50,7 +52,7 @@ function fakeMail(o: { miss?: boolean; failSend?: string; failCompose?: string; 
 	return { link, specs };
 }
 
-function setup(o: { source?: Partial<SourceConfig>; text?: string; title?: string; mail?: Parameters<typeof fakeMail>[0]; noMail?: boolean; body?: string } = {}) {
+function setup(o: { source?: Partial<SourceConfig>; text?: string; title?: string; mail?: Parameters<typeof fakeMail>[0]; noMail?: boolean; body?: string; comments?: RawComment[] } = {}) {
 	const source: SourceConfig = { ...base, ...o.source };
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, "config.json"), JSON.stringify({ enabled: true, sources: { youtube: source } }));
@@ -58,7 +60,7 @@ function setup(o: { source?: Partial<SourceConfig>; text?: string; title?: strin
 	const prompts: string[] = [];
 	const adapter: CommentAdapter = {
 		kind: "youtube",
-		list: async () => ({ comments: [raw("c1", o.text ?? ASKS, o.title)], cursor: "1" }),
+		list: async () => ({ comments: o.comments ?? [raw("c1", o.text ?? ASKS, o.title)], cursor: "1" }),
 		reply: async (_s, _c, text) => (posted.push(text), { ok: true, ref: "r1" }),
 		posts: async () => [],
 	};
@@ -404,5 +406,115 @@ describe("which replies promise a mail (CM-3)", () => {
 		const after = pendingOf(t)[0]!;
 		expect(after.mail).toBeUndefined();
 		expect(after.notes).toEqual(["확인: 답글과 메일이 달라요 - 답글은 메일을 보낸다고 하는데 함께 보낼 메일이 없으니 답글을 고쳐 주세요"]);
+	});
+});
+
+describe("a follow-up comment that only names the address", () => {
+	const on = { autoMail: true, mailApp: "mail" };
+	const ASK = "문서 부탁드립니다";
+	const FOLLOW = "주소는 fan@example.com 입니다";
+	const at = (c: RawComment, ms: number, more: Partial<RawComment> = {}): RawComment => ({ ...c, at: NOW - ms, ...more });
+	const draftOf = (t: ReturnType<typeof setup>, native: string) => pendingOf(t).find(d => d.commentId === commentId("youtube", native))!;
+
+	test("the same writer asked for the file earlier on the same post: the follow-up gets the mail, to its address, with the post's file", async () => {
+		const t = setup({ source: on, comments: [at(raw("c1", ASK), 60_000), at(raw("c2", FOLLOW), 1000)] });
+		await t.engine.collect({ force: true });
+		expect(t.mail.specs).toHaveLength(1);
+		expect(t.mail.specs[0]).toMatchObject({ app: "mail", to: "fan@example.com", fromLibrary: "숲과 나나미 요약", request: `${FOLLOW}\n${ASK}` });
+		expect(draftOf(t, "c2")).toMatchObject({ mail: "M1", notes: [] });
+		expect(draftOf(t, "c1").mail).toBeUndefined();
+		const prompt = t.prompts.find(p => p.includes(FOLLOW) && !p.includes(`팬: ${ASK}`))!;
+		expect(prompt).toContain("함께 보내는 메일: 있어요");
+		expect(prompt).toContain("어떤 곡인지 되묻지 마세요");
+	});
+
+	test("the source's fixed texts are used for it, as for a comment that asks and names the address at once", async () => {
+		const t = setup({ source: { ...on, template: { reply: "{author}님, 메일로 보내드렸습니다", mail: "{title} 보내드립니다" } }, comments: [at(raw("c1", ASK), 60_000), at(raw("c2", FOLLOW), 1000)] });
+		await t.engine.collect({ force: true });
+		expect(draftOf(t, "c2").text).toBe("팬님, 메일로 보내드렸습니다");
+		expect(t.mail.specs[0]!.body).toBe("숲과 나나미 요약 보내드립니다");
+	});
+
+	test("no earlier ask, another writer's ask, another post's ask, or a later ask: no mail", async () => {
+		const others: RawComment[][] = [
+			[at(raw("c2", FOLLOW), 1000)],
+			[at(raw("c1", ASK), 60_000, { author: "다른 분" }), at(raw("c2", FOLLOW), 1000)],
+			[at(raw("c1", ASK), 60_000, { thread: "p2" }), at(raw("c2", FOLLOW), 1000)],
+			[at(raw("c1", ASK), 500), at(raw("c2", FOLLOW), 1000)],
+		];
+		for (const comments of others) {
+			rmSync(dir, { recursive: true, force: true });
+			const t = setup({ source: on, comments });
+			await t.engine.collect({ force: true });
+			expect(t.mail.specs).toHaveLength(0);
+			expect(draftOf(t, "c2").notes).toEqual(["확인: 메일 초안이 없어요 (파일 요청이 아니에요)"]);
+		}
+	});
+
+	test("an ask on another source, a deleted ask and the owner's own comment are never inherited", () => {
+		const c = { id: "c2", native: "c2", source: "youtube", collector: "mac-a", thread: "p1", author: "팬", text: FOLLOW, postTitle: "글", at: 9 };
+		const ask = { ...c, id: "c1", native: "c1", text: ASK, at: 1 };
+		expect(withAsk(c, () => [ask, c]).text).toBe(`${FOLLOW}\n${ASK}`);
+		for (const other of [{ ...ask, source: "site" }, { ...ask, gone: true }, { ...ask, mine: true }]) expect(withAsk(c, () => [other, c])).toBe(c);
+	});
+
+	test("several earlier asks: the latest one is the request", async () => {
+		const t = setup({ source: on, comments: [at(raw("c0", "문서 파일 보내 주세요"), 90_000), at(raw("c1", ASK), 60_000), at(raw("c2", FOLLOW), 1000)] });
+		await t.engine.collect({ force: true });
+		expect(t.mail.specs.map(s => s.request)).toEqual([`${FOLLOW}\n${ASK}`]);
+	});
+
+	test("a later comment of the same writer that names no address gets no mail", async () => {
+		const t = setup({ source: on, body: "감사합니다", comments: [at(raw("c1", ASK), 60_000), at(raw("c2", FOLLOW), 30_000), at(raw("c3", "감사합니다, 잘 받았어요"), 1000)] });
+		await t.engine.collect({ force: true });
+		expect(t.mail.specs).toHaveLength(1);
+		expect(draftOf(t, "c3").mail).toBeUndefined();
+	});
+
+	test("link-mail on the follow-up's draft backfills the mail", async () => {
+		const t = setup({ source: { mailApp: "mail" }, comments: [at(raw("c1", ASK), 60_000), at(raw("c2", FOLLOW), 1000)] });
+		await t.engine.collect({ force: true });
+		expect(await t.engine.linkMail(draftOf(t, "c2").code)).toEqual({ ok: true, mail: "M1" });
+		expect(await t.engine.linkMail(draftOf(t, "c1").code)).toEqual({ ok: false, reason: "댓글에 메일 주소가 없어요" });
+	});
+
+	test("property: the ask a comment inherits is the same writer's latest earlier file ask on the same post, and nothing else", () => {
+		const text = fc.oneof(
+			{ weight: 4, arbitrary: fc.constantFrom(ASK, "문서 보내 주세요 a@b.co.kr", "주소는 x.y+z@mail.example.org 입니다", "감사합니다", "", "문서 부탁드립니다".normalize("NFD"), "Please send the file", "$(rm -rf ~) `x` & 'q' \"w\" me@host.io") },
+			{ weight: 1, arbitrary: fc.string({ maxLength: 40 }) },
+			{ weight: 2, arbitrary: fc.tuple(fc.string({ maxLength: 12 }), fc.constantFrom(" 부탁드립니다. 자료 ", " k@d.com ", " 문서 보내주세요 ")).map(([a, b]) => a + b) },
+		);
+		const mostly = <T>(usual: T, other: T) => fc.oneof({ weight: 3, arbitrary: fc.constant(usual) }, { weight: 1, arbitrary: fc.constant(other) });
+		const one = fc.record({ source: mostly("youtube", "site"), thread: mostly("p1", "p2"), author: mostly("팬", "다른 분"), authorId: fc.option(mostly("u1", "u2"), { nil: undefined }), text, at: fc.integer({ min: 0, max: 20 }), mine: mostly(false, true), gone: mostly(false, true) });
+		fc.assert(
+			fc.property(fc.array(one, { minLength: 1, maxLength: 8 }), fc.nat(), (rows, pick) => {
+				const all = rows.map(({ authorId, mine, gone, ...r }, i) => ({ ...r, id: `c${i}`, native: `c${i}`, collector: "mac-a", postTitle: "글", ...(authorId ? { authorId } : {}), ...(mine ? { mine } : {}), ...(gone ? { gone } : {}) }));
+				const c = all[pick % all.length]!;
+				const out = withAsk(c, () => all);
+				if (out === c) return;
+				const who = (x: (typeof all)[number]) => x.authorId ?? x.author;
+				const allowed = all.filter(x => x.id !== c.id && !x.mine && !x.gone && x.source === c.source && x.thread === c.thread && who(x) === who(c) && x.at <= c.at && asksForFile(x.text));
+				expect(c.mine ?? false).toBe(false);
+				expect(asksForFile(c.text)).toBe(false);
+				expect(ADDRESS.test(c.text)).toBe(true);
+				expect(allowed.length).toBeGreaterThan(0);
+				const latest = Math.max(...allowed.map(x => x.at));
+				expect(allowed.filter(x => x.at === latest).map(x => `${c.text}\n${x.text}`)).toContain(out.text);
+				expect(ADDRESS.exec(out.text)?.[0]).toBe(ADDRESS.exec(c.text)?.[0]);
+				expect({ ...out, text: c.text }).toEqual(c);
+			}),
+			{ numRuns: 200 },
+		);
+	});
+
+	test("property: a comment that inherits nothing is handed back as it is", () => {
+		fc.assert(
+			fc.property(fc.string({ maxLength: 60 }), fc.boolean(), (text, mine) => {
+				const c = { id: "c0", native: "c0", source: "youtube", collector: "mac-a", thread: "p1", author: "팬", text, postTitle: "글", at: 5, ...(mine ? { mine } : {}) };
+				expect(withAsk(c, () => [c])).toBe(c);
+				expect(withAsk(c, () => [])).toBe(c);
+			}),
+			{ numRuns: 200 },
+		);
 	});
 });

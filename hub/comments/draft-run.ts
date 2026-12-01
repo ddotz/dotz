@@ -6,6 +6,7 @@ import { judgeAsk } from "../style-judge.ts";
 import type { LearnInput, Lesson, LessonOfEdit, Part } from "../reply-types.ts";
 import type { Comment, SourceConfig } from "./contract.ts";
 import type { DraftModel, EngineDeps, MailLink, MailView, Step } from "./engine.ts";
+import { withAsk } from "./no-mail.ts";
 import { mergePast, sameFirst, SEEDED_NOTE, similarPairs, withExamples } from "./past.ts";
 import { storedPairs } from "./past-refresh.ts";
 import type { Draft, Store, Tokens } from "./store.ts";
@@ -157,7 +158,8 @@ export type DraftRunCtx = {
 
 export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code, emit, mailView, mailPlanned, posting }: DraftRunCtx) {
 	return async function run(c: Comment, src: SourceConfig, previous?: Draft, change?: string): Promise<Step & { lesson?: Lesson }> {
-		const fixed = previous ? undefined : templateText(src, c, "reply");
+		const asked = withAsk(c, store.comments);
+		const fixed = previous ? undefined : templateText(src, asked, "reply");
 		if (!deps.model && fixed === undefined) return { ok: false, reason: "초안 만들기를 쓸 수 없어요" };
 		const tokens = { in: 0, out: 0, reported: false, chars: 0, outChars: 0 };
 		const call = async (system: string, user: string): Promise<string> => {
@@ -188,7 +190,7 @@ export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code,
 					: [];
 		const found = matched.find(n => n.startsWith("메일 대조: 있음"))?.match(MATCHED_THREAD);
 		const mailThread = reuse || search?.kind === "failed" ? previous?.mailThread : found ? { id: found[1]!, ...(found[2] === "보냄" ? { answered: true } : found[2] === "안 보냄" ? { answered: false } : {}) } : undefined;
-		const mailLine = (previous ? !!mailView(previous) : mailPlanned(c, src)) ? "함께 보내는 메일: 있어요 (답글과 같은 카드로 나가요)" : "함께 보내는 메일: 없어요 (메일이나 파일을 보내 준다고 약속하지 마세요)";
+		const mailLine = (previous ? !!mailView(previous) : mailPlanned(asked, src)) ? "함께 보내는 메일: 있어요 (답글과 같은 카드로 나가요)" : "함께 보내는 메일: 없어요 (메일이나 파일을 보내 준다고 약속하지 마세요)";
 		// The request kind its riding mail met (that mail's 자동 초안 규칙): the reply follows the rule's 어떻게 too, lessons of that kind included, as the mail does.
 		const request = previous ? mailView(previous)?.rule : undefined;
 		const requestHow = request ? textsAt({ app: request.app, request: request.id }, "request") : [];
