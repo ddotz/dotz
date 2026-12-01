@@ -7,20 +7,20 @@
 //   GET    /api/drafts/<ref>/original     what this draft answers (the sheet's 원문 보기); 404 when it is gone. A mail: { kind: "mail", key, from, to?, date, subject?, text, html, attachments }.
 //                                          A comment (YouTube, Instagram, site): { kind: "comment", key, author, date?, text, post: { title?, link?, thumb?, kind }, parent? } (hub/comments/original.ts)
 // Only a pending mail draft of reply-drafts can change, never while its send holds it (draft-recipients.ts sendHold); nothing is sent from here (the owner's 보내기 does that).
-import { readFileSync, statSync } from "node:fs";
-import { basename } from "node:path";
-import { paths } from "./config.ts";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { basename, isAbsolute } from "node:path";
+import { expand, paths } from "./config.ts";
 import { sentFiles, tailEvents } from "./events.ts";
 import { attachFolder, draftAttachIssues } from "../features/reply-drafts/lib/flow.ts";
 // The gateway posts a mail draft's card with the text the CLI prints, and checks a card against the recipient it shows (reply-wire.ts); one hub file holds the edge to flow.ts.
 export { askText, withRecipient } from "../features/reply-drafts/lib/flow.ts";
 import { libraryFile, listLibrary, rankLibrary } from "../features/reply-drafts/lib/library.ts";
 import { canAttach } from "../features/reply-drafts/lib/senders.ts";
-import { addStagedBytes, addStagedFile, removeStagedFile, resumeWantedFiles, stagedFiles } from "../features/reply-drafts/lib/staged.ts";
-import { claimFile, getDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
-import { type DraftFileIn, fileSizeText, parseDraftApproval } from "./draft-approval.ts";
+import { addStagedBytes, addStagedFile, cloudFile, cloudPlaceholder, EMPTY_FILE, fileDigest, removeStagedFile, resumeWantedFiles, retryWanted, STAGED_MAX, STAGED_TOTAL_MAX, stagedFiles, stagedName, stageFiles, type StageOpts, TOTAL_LIMIT } from "../features/reply-drafts/lib/staged.ts";
+import { claimFile, getDraft, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
+import { type DraftApproval, type DraftFileIn, fileSizeText, parseDraftApproval } from "./draft-approval.ts";
 import { syncDraftFiles } from "./notices.ts";
-import { fileLinePaths, messageFiles, resolveAllowed } from "./files.ts";
+import { fileLinePaths, messageFiles, resolveAllowed, secretPath } from "./files.ts";
 import { commentDraftOf, commentOriginalOf } from "./comments/gateway.ts";
 import type { CommentOriginal } from "./comments/original.ts";
 import { attachmentList, mailByKey } from "./mail.ts";
@@ -45,15 +45,14 @@ export function askedFiles(ref: string): { name: string; size: string; path: str
 		if ((e.kind !== "out" && e.kind !== "lane_report") || typeof e.text !== "string" || !e.text.includes(tag) || !e.text.includes("[file]")) continue;
 		const draft = parseDraftApproval(e.text);
 		if (draft?.ref !== ref) continue;
-		const lines = [...fileLinePaths(e.text)];
+		const names = (draft.attachments ?? []).map(a => a.name);
+		const lines = namedLines(names, e.text);
+		if (!lines) return undefined;
 		const out: { name: string; size: string; path: string }[] = [];
-		for (const a of draft.attachments ?? []) {
-			const at = lines.findIndex(l => nfc(basename(l)) === nfc(a.name));
-			if (at < 0) return undefined;
-			const p = lines.splice(at, 1)[0]!;
+		for (const [i, p] of lines.entries()) {
 			try {
 				const real = resolveAllowed(p, [], sentFiles());
-				out.push({ name: a.name, size: fileSizeText(statSync(real).size), path: real });
+				out.push({ name: names[i]!, size: fileSizeText(statSync(real).size), path: real });
 			} catch {
 				return undefined;
 			}
@@ -61,6 +60,57 @@ export function askedFiles(ref: string): { name: string; size: string; path: str
 		return out.length ? out : undefined;
 	}
 	return undefined;
+}
+// The `[file]` line of `text` behind each `> 첨부:` name, in the names' order (matched by file name, a line for one name); undefined when a name has none.
+function namedLines(names: string[], text: string): string[] | undefined {
+	const lines = fileLinePaths(text);
+	const out: string[] = [];
+	for (const name of names) {
+		const at = lines.findIndex(l => nfc(basename(l)) === nfc(name));
+		if (at < 0) return undefined;
+		out.push(lines.splice(at, 1)[0]!);
+	}
+	return out;
+}
+/** The files a hand-written send card names, read before its store draft is made (hub/approval-queue.ts storeCard): each `> 첨부:` name is a `[file] /absolute/path` line of the
+ * same post. Throws for a name with no line and for a path that cannot go on a mail: no file here (one iCloud keeps away counts: it is attached as it downloads), on the secret
+ * deny-list, empty, or past the size a draft holds. */
+export function cardFilePaths(d: Pick<DraftApproval, "attachments">, text: string): string[] {
+	const names = (d.attachments ?? []).map(a => a.name);
+	const lines = namedLines(names, text);
+	if (!lines) throw new Error(`첨부 파일의 [file] 줄이 없어요: ${names.join(", ")}`);
+	if (lines.length > STAGED_MAX) throw new Error(`첨부파일은 ${STAGED_MAX}개까지 붙일 수 있어요`);
+	let total = 0;
+	return lines.map(line => {
+		const p = cloudFile(expand(line));
+		const here = isAbsolute(p) && existsSync(p);
+		if (here ? !statSync(p).isFile() : !isAbsolute(p) || !existsSync(cloudPlaceholder(p))) throw new Error(`첨부파일을 찾지 못했어요: ${line}`);
+		if (secretPath(p)) throw new Error(`붙일 수 없는 파일이에요: ${line}`);
+		const size = here ? statSync(p).size : 1;
+		if (!size) throw new Error(`${EMPTY_FILE}: ${line}`);
+		if ((total += size) > STAGED_TOTAL_MAX) throw new Error(TOTAL_LIMIT);
+		return p;
+	});
+}
+/** Puts those files on the card's store draft: one whose bytes the draft already holds is left, and a held file of the same name with other bytes is the earlier version, so it goes.
+ * One that cannot be copied now waits in wantFiles (the card and the send gate say so) and is retried in the background. */
+export async function stageCardFiles(rec: DraftRec, files: string[], opts: StageOpts = {}): Promise<DraftRec> {
+	const key = (name: string, path: string) => `${name}\n${fileDigest(path)}`;
+	const names = new Set(files.map(p => stagedName(basename(p))));
+	const named = new Set(files.filter(p => existsSync(p)).map(p => key(stagedName(basename(p)), p)));
+	for (const [i, f] of [...stagedFiles(rec.id).entries()].reverse()) if (names.has(f.name) && !named.has(key(f.name, f.path))) removeStagedFile(rec.id, i);
+	const held = new Set(stagedFiles(rec.id).map(f => key(f.name, f.path)));
+	const want = [...(rec.wantFiles ?? [])];
+	const add = files.filter(p => (existsSync(p) ? !held.has(key(stagedName(basename(p)), p)) : !want.some(w => w.path === p)));
+	if (!add.length) return rec;
+	// The post waits a few seconds for an iCloud download, not the CLI's thirty: the conversation's other posts queue behind it.
+	const stage: StageOpts = { tries: 3, changed: syncCardFiles, ...opts };
+	await stageFiles(rec.id, add, want, stage);
+	if (want.length) {
+		patchDraft(rec.id, { wantFiles: want });
+		retryWanted(rec.id, stage);
+	}
+	return getDraft(rec.id) ?? rec;
 }
 // The files staged for a pending mail draft that can carry files; undefined for any other draft, whose card is left as posted.
 export function pendingDraftFiles(id: string): DraftFileIn[] | undefined {

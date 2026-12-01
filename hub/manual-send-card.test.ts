@@ -1,9 +1,13 @@
 // A send card the session writes by hand becomes a draft of the reply store: the card the owner reads, the text the store keeps and the text the
 // sender gets are one text (hub/approval-queue.ts storeCard, on the post path of every send-approval card).
 import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { setupEnv } from "../features/reply-drafts/test/helpers.ts";
 import { runDraft } from "../features/reply-drafts/bin/draft.ts";
 import { paths } from "../features/reply-drafts/lib/settings.ts";
+import { stagedFiles } from "../features/reply-drafts/lib/staged.ts";
 import { getDraft, listDrafts } from "../features/reply-drafts/lib/store.ts";
 import { mailHash } from "../features/reply-drafts/lib/view.ts";
 import { storeCard } from "./approval-queue.ts";
@@ -129,4 +133,73 @@ test("(e) indentation, blank lines and a line with leading spaces are the same i
 	const r = await runDraft(["send", rec.id], "", { send: async (d: { body: string }) => (sent.push(d.body), { ok: true as const, message: "sent (fake)" }), hub: { post: async () => ({ status: 200 }) } } as never);
 	expect(r.code).toBe(0);
 	expect(sent).toEqual([body]);
+});
+
+const fileDir = join(mkdtempSync(join(tmpdir(), "dotz-card-files-")), "교실수업&연습 자료집,음원");
+mkdirSync(fileDir, { recursive: true });
+afterAll(() => rmSync(dirname(fileDir), { recursive: true, force: true }));
+const fileAt = (name: string, bytes = "pdf bytes") => (writeFileSync(join(fileDir, name), bytes), join(fileDir, name));
+const SCORE = "(표시 추가)겨울노래2탄_자료집(별도).pdf";
+const fileCard = (ref: string, to: string, subject: string, files: string[], body = "요청하신 자료 보내 드립니다.") => `[ask] 메일 초안이에요\n${draftApprovalBlock({ to, toLabel: "받는이", subject, body, attachments: files.map(name => ({ name, size: 2429508 })), ref, question: "이대로 보낼까?" })}`;
+const hubDeps = { hub: { post: async () => ({ status: 200 }) } } as never;
+
+test("(f) the files a hand-written card names in 첨부 and [file] lines are on its new mail draft, and the stored card lists them", async () => {
+	const path = fileAt(SCORE);
+	const stored = await storeCard("ch:100200300400500600", `${fileCard("mail:1a2b3c4d5e6f7a8b.1", "yu@example.com", "겨울노래 2탄 자료", [SCORE])}\n[file] ${path}`, hubDeps);
+	const rec = listDrafts().find(d => d.compose && d.to === "yu@example.com")!;
+	expect(stagedFiles(rec.id).map(f => [f.name, f.size])).toEqual([[SCORE, 9]]);
+	expect(parseDraftApproval(stored)).toMatchObject({ ref: rec.id, attachments: [{ name: SCORE }] });
+	expect(stored).not.toContain("확인: 저장소 초안으로");
+	// The card written again with a second file: the same draft, the first file once and the new one beside it.
+	const mr = fileAt("바다 노래 MR(부분)_새버전.mp3", "mp3");
+	await storeCard("ch:100200300400500600", `${fileCard("mail:again", "yu@example.com", "겨울노래 2탄 자료", [SCORE, basename(mr)], "MR도 같이 보내 드립니다.")}\n[file] ${path}\n[file] ${mr}`, hubDeps);
+	expect(listDrafts().filter(d => d.compose && d.to === "yu@example.com").map(d => d.id)).toEqual([rec.id]);
+	expect(stagedFiles(rec.id).map(f => f.name)).toEqual([SCORE, basename(mr)]);
+});
+
+test("(f2) a file written again under its name with other bytes replaces the earlier one; a secret-looking, empty or too large file makes no draft", async () => {
+	const path = fileAt("개정 자료.pdf", "v1");
+	const card = (ref: string) => `${fileCard(ref, "rev@example.com", "개정 자료", [basename(path)])}\n[file] ${path}`;
+	await storeCard("main", card("mail:v1"), hubDeps);
+	const rec = listDrafts().find(d => d.compose && d.to === "rev@example.com")!;
+	await storeCard("main", card("mail:v1-again"), hubDeps);
+	expect(stagedFiles(rec.id).map(f => [f.name, readFileSync(f.path, "utf8")])).toEqual([["개정 자료.pdf", "v1"]]);
+	writeFileSync(path, "version 2");
+	await storeCard("main", card("mail:v2"), hubDeps);
+	expect(stagedFiles(rec.id).map(f => [f.name, readFileSync(f.path, "utf8")])).toEqual([["개정 자료.pdf", "version 2"]]);
+	const before = listDrafts().length;
+	const bad = [fileAt("api_key 목록.pdf"), fileAt("빈 파일.pdf", ""), fileAt("너무 큰 파일.zip", "x".repeat(26 * 1024 * 1024))];
+	for (const [i, file] of bad.entries()) {
+		const kept = await storeCard("main", `${fileCard(`mail:bad-${i}`, `bad${i}@example.com`, "자료", [basename(file)])}\n[file] ${file}`, hubDeps);
+		expect(kept).toContain("확인: 저장소 초안으로");
+		expect(kept).toContain(`[file] ${file}`);
+	}
+	expect(listDrafts()).toHaveLength(before);
+});
+
+test("(g) in a mail conversation the named files go on the reply draft, new or already pending", async () => {
+	const key = await incoming();
+	const conv = `mail:${key}`;
+	const path = fileAt("점검 결과, 최종(2).pdf");
+	await out(conv, `${fileCard("mail:files-1", "kim@example.com", SUBJECT, [basename(path)])}\n[file] ${path}`);
+	const rec = listDrafts().find(d => d.ref === key)!;
+	expect(stagedFiles(rec.id).map(f => f.name)).toEqual([basename(path)]);
+	expect(parseDraftApproval(openCards(conv)[0]!.text)?.attachments?.map(f => f.name)).toEqual([basename(path)]);
+	const more = fileAt("부록 & 사진.zip");
+	await out(conv, `${fileCard("mail:files-2", "kim@example.com", SUBJECT, [basename(path), basename(more)], "부록도 함께 보내 드립니다.")}\n[file] ${path}\n[file] ${more}`);
+	expect(listDrafts().filter(d => d.ref === key).map(d => d.id)).toEqual([rec.id]);
+	expect(stagedFiles(rec.id).map(f => f.name)).toEqual([basename(path), basename(more)]);
+});
+
+test("(h) a named file with no [file] line, or one that is not there, makes no draft: the card stays as written and says why", async () => {
+	const before = listDrafts().length;
+	const bare = fileCard("mail:no-line", "noline@example.com", "자료", [SCORE]);
+	const noted = await storeCard("main", bare, hubDeps);
+	expect(noted.split("\n").filter(l => l.includes("확인: 저장소 초안으로"))).toHaveLength(1);
+	expect(noted).toContain(SCORE);
+	const gone = await storeCard("main", `${fileCard("mail:gone", "gone@example.com", "자료", ["없는 파일.pdf"])}\n[file] ${join(fileDir, "없는 파일.pdf")}`, hubDeps);
+	expect(gone).toContain("확인: 저장소 초안으로");
+	const key = await incoming();
+	expect(await storeCard(`mail:${key}`, fileCard("mail:no-line-reply", "kim@example.com", SUBJECT, [SCORE]), hubDeps)).toContain("확인: 저장소 초안으로");
+	expect(listDrafts()).toHaveLength(before);
 });

@@ -17,7 +17,7 @@ import { D_CLOSE, D_OPT, DECISION_HEAD, parseDecisions } from "./choices.ts";
 import { type DraftApproval, keepBrief, parseDraftApproval, REF_ID, sameDraft, withRecipientMark } from "./draft-approval.ts";
 import { readState } from "./statefile.ts";
 import { log } from "./config.ts";
-import { askText } from "./draft-attach.ts";
+import { askText, cardFilePaths, stageCardFiles } from "./draft-attach.ts";
 import { composeMail, type MailCliDeps } from "./mail-cli.ts";
 import { manualDraft } from "./mail-manual.ts";
 import { mailByKey } from "./mail.ts";
@@ -226,14 +226,17 @@ async function composeDraftOf(d: DraftApproval, deps: MailCliDeps): Promise<Draf
 }
 
 /** A mail send card a session wrote by hand (a 받는이 card whose ref no store draft has) becomes a draft of the reply store, and the card posted is the store's:
- * what the owner reads, what the store keeps and what the sender gets are one text. Any failure posts the card as written with one `확인:` line saying why. */
+ * what the owner reads, what the store keeps and what the sender gets are one text, and the files its `> 첨부:` lines name (the post's `[file]` lines) are on that draft.
+ * Any failure posts the card as written with one `확인:` line saying why. */
 export async function storeCard(conv: string, text: string, deps: MailCliDeps = {}): Promise<string> {
 	const parts = splitCardLead(text);
 	const d = cardDraft(parts?.card ?? text);
 	if (!d?.ref || d.toLabel !== "받는이" || d.mail) return text;
 	try {
 		if (getDraft(d.ref)) return text;
-		const block = askText(conv.startsWith("mail:") ? await replyDraftOf(conv.slice(5), d) : await composeDraftOf(d, deps), []);
+		const files = cardFilePaths(d, text);
+		const rec = conv.startsWith("mail:") ? await replyDraftOf(conv.slice(5), d) : await composeDraftOf(d, deps);
+		const block = askText(await stageCardFiles(rec, files, deps.stage), []);
 		return parts && !/^\s*\[ask\]/im.test(parts.lead) ? `${parts.lead}\n${block}` : block;
 	} catch (e) {
 		const why = (e as Error).message.replace(/\s+/g, " ").trim();
