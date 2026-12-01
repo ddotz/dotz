@@ -34,7 +34,8 @@ export type PluginContext = {
  * 회신 / 모두 회신) should follow it. A plugin must send every address it is given, or return ok: false saying what it cannot send.
  */
 export type MailReply = { source: string; id: string; /** the zele account the mail belongs to, when dotz could settle it */ account?: string; to: string; cc?: string; all?: boolean; subject?: string; body: string; attachments: { name: string; path: string; size: number }[] };
-export type MailReplyResult = { ok: boolean; message: string };
+/** `sent: "no"` with `ok: false` says the plugin is sure nothing left its mailbox (the card ends failed, with `message` beside the reason); a failure without it may have gone out. */
+export type MailReplyResult = { ok: boolean; message: string; sent?: "no" };
 export type ThreadMessage = { thread: string; text: string };
 /** `note` is appended to the orchestrator's inbox turn for this message; `parentName` replaces the parent's name there. */
 export type ThreadReply = { parentName?: string; note?: string };

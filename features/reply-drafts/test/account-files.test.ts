@@ -9,6 +9,7 @@ import { saveUpload } from "../../../hub/files.ts";
 import { msg } from "../../../hub/i18n.ts";
 import { composeMail, runMailCli } from "../../../hub/mail-cli.ts";
 import { loadPlugins } from "../../../hub/plugins.ts";
+import { reasonOf } from "../../../hub/reply-reasons.ts";
 import { runDraft } from "../bin/draft.ts";
 import { ACCOUNT_HELD, askText, reviseDraft, sendDraft } from "../lib/flow.ts";
 import { offerMailDraft } from "../lib/offer.ts";
@@ -173,6 +174,19 @@ describe("zele argv with several accounts", () => {
 		rmSync(plugin);
 		await loadPlugins(env.dir);
 		expect(out).toEqual({ ok: false, message: "보내지 못했어요: API call failed: Error: Invalid", sent: "maybe", code: "unknown" });
+	});
+
+	test("a plugin that says nothing left (sent: \"no\") ends as a failed send whose card carries the plugin's own words; without it the send stays unsure", async () => {
+		const said = "보내지 못했어요: API call failed: Error: Invalid id value";
+		mkdirSync(join(env.dir, "custom", "plugins"), { recursive: true });
+		const plugin = join(env.dir, "custom", "plugins", "refused.ts");
+		writeFileSync(plugin, `export default { reply: async () => ({ ok: false, sent: "no", message: ${JSON.stringify(said)} }) };`);
+		await loadPlugins(env.dir);
+		const out = await sendWith(rec({ source: "orders", ref: "order-t43" }), fake().run);
+		rmSync(plugin);
+		await loadPlugins(env.dir);
+		expect(out).toEqual({ ok: false, message: said, sent: "no", code: "rejected", vars: { said } });
+		expect(reasonOf("rejected", { app: "메일", ...out.vars }).text).toBe(`메일에서 이 글을 받지 않았어요 (${said})`);
 	});
 
 	test("an expired login or a lost connection is told as its own short reason, never with the tool's stack lines", async () => {

@@ -85,7 +85,7 @@ reply(draft) { // draft: { source, id, account? (the zele account, when dotz set
 	if (draft.source !== "work") return undefined;           // not mine: the next plugin, else "send it by hand"
 	// ... send draft.body to every address of draft.to (one address or a comma list), with draft.cc as 참조 when it is there,
 	// and attach every file at draft.attachments[i].path (absolute, on this computer)
-	return { ok: true, message: "답장을 보냈어요" };            // or { ok: false, message: "why" }
+	return { ok: true, message: "답장을 보냈어요" };            // or { ok: false, message: "why" }; add sent: "no" when nothing left for sure
 },
 repliesWithFiles(source) { return source === "work"; },     // true only when reply really sends draft.attachments
 needsAccount(source) { return source === "work"; },         // true only when reply sends through a zele account (a plugin with its own mailbox leaves it out)
@@ -96,6 +96,7 @@ needsAccount(source) { return source === "work"; },         // true only when re
 - `draft.body` is the stored draft's text, the text the owner read on the card. A mail send card a session wrote by hand (a 받는이 card no draft has) becomes a draft of that mail first, so `reply` gets the same body and source whether the card was written by the engine or by hand; a card that cannot become a draft stays as written with a `확인:` line saying why.
 - zele sends them with `zele mail reply <id> --attach <path>` (one flag per file). A webmail-no-api site cannot send files: its adapter only saves a text draft.
 - A throw in `reply` is a failed send (logged, the owner sees why); returning `undefined` means the source is not this plugin's.
+- A failure that surely sent nothing (the mail was not found, the address or the thread id was refused before the send) returns `{ ok: false, sent: "no", message }`: the card ends failed with `message` beside the reason and 다시 보내기 is safe. A failure without `sent: "no"` may have gone out, so its card ends 확인 필요 and the owner has to check the mailbox before sending again. Check what your mail tool printed, not only its exit code (`zele mail read` exits 0 on a thread it could not read), and take the error from its last lines: a runtime warning can come first on stderr.
 - `account` is optional because a plugin may send from its own mailbox, which zele's accounts say nothing about. A plugin that sends through zele declares `needsAccount`: dotz then settles the account like a zele mail when the draft is made, and with several accounts and none settled the card says so and `reply` is not called until the mail app has an account. Without it a draft is never held for an account, `reply` gets what is on record, and refuses by itself if that is not enough.
 
 ## Syncing what the owner does in dotz to the mailbox

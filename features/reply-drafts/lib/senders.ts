@@ -10,6 +10,7 @@ import { ownAddresses } from "../../../hub/mail-state.ts";
 import { msg } from "../../../hub/i18n.ts";
 import { type AppRaw, readAppsFile } from "../../../hub/integrations.ts";
 import { addressesOf } from "../../../hub/reply-draft.ts";
+import { maskSecrets } from "../../../hub/public-scrub.ts";
 import { loadPlugins, pluginNeedsAccount, pluginReply, pluginRepliesWithFiles, pluginsLoaded, pluginsReply } from "../../../hub/plugins.ts";
 import { withoutRuntimeWarnings } from "../../../hub/tool-output.ts";
 import { parseThread } from "../../../hub/zele.ts";
@@ -300,7 +301,7 @@ export async function sendWith(rec: DraftRec, run: Runner): Promise<SendOutcome>
 		// A plugin often words its failure around its tool's stderr ("보내지 못했어요: (node:8498) ExperimentalWarning: ..."): the owner reads it without the warnings.
 		const message = withoutRuntimeWarnings(sent.message).trim();
 		if (message !== sent.message.trim()) log(`reply draft: plugin send failed: ${sent.message}`);
-		return (sent as { sent?: unknown }).sent === "no" ? { ...sent, message, sent: "no", code: "rejected" } : { ...sent, message, sent: "maybe", code: "unknown" };
+		return sent.sent === "no" ? { ...sent, message, sent: "no", code: "rejected", vars: { said: maskSecrets(message).text.slice(0, 300) } } : { ...sent, message, sent: "maybe", code: "unknown" };
 	}
 	const saved = await run(["bun", WEBMAIL_MAIL, site, "draft", "--", rec.to, rec.subject ?? "", rec.body]);
 	const id = /초안 저장:\s*(\S+)/.exec(saved.stdout)?.[1];
