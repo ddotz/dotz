@@ -33,6 +33,7 @@ import { json, body } from "./routes-util.ts";
 import { activeFleetLaunch } from "./fleet-launch.ts";
 import { launchWait, waitingLanes } from "./lanelimits.ts";
 import { msg } from "./i18n.ts";
+import { runtimeFor } from "./runtime/index.ts";
 
 // Lanes are the expensive work, and the omp budget gate only sees task-tool workers, so lane launches check the quota here.
 // Every decision (go / blocked / forced / unknown) leaves exactly one hub.log line.
@@ -40,6 +41,11 @@ import { msg } from "./i18n.ts";
 export async function budgetProblem(name: string, est: number, force: boolean): Promise<{ text: string; resetAt?: number } | undefined> {
 	if (force) {
 		log(budgetLine(name, est, undefined, undefined, "forced"));
+		return undefined;
+	}
+	// agy lanes run on the owner's Google login, whose limits dotz cannot read: the Anthropic window says nothing about them.
+	if (runtimeFor("lane").id === "agy") {
+		log(budgetLine(name, est, undefined, undefined, "not anthropic"));
 		return undefined;
 	}
 	// The account lanes really run on (OmO's pinned account may not be omp's login).

@@ -57,7 +57,7 @@ export function budgetVerdict(five: number | undefined, week: number | undefined
 	return `${BUDGET_WINDOW_HOURS}h window ${five}% left; this job is assumed to use ~${est}%, leaving under ${BUDGET_MARGIN}%${typeof week === "number" ? `; 7d window ${week}% left (info only)` : ""}`;
 }
 
-export type BudgetOutcome = "go" | "blocked" | "forced" | "unknown";
+export type BudgetOutcome = "go" | "blocked" | "forced" | "unknown" | "not anthropic";
 // One audit line per lane-launch gate decision; unfetched windows print as "?".
 export function budgetLine(name: string, est: number, five: number | undefined, week: number | undefined, outcome: BudgetOutcome): string {
 	const left = (v: number | undefined) => (typeof v === "number" ? `${v}% left` : "? left");
