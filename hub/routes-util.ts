@@ -25,7 +25,7 @@ export const body = async (req: Request) => {
 	const text = await req.text().catch(() => "");
 	if (!text.trim()) return {};
 	try {
-		return JSON.parse(text) as Record<string, any>;
+		return (JSON.parse(text) ?? {}) as Record<string, any>;
 	} catch {
 		throw new BodyError("요청 내용을 읽지 못했어요. JSON 형식으로 보내 주세요");
 	}

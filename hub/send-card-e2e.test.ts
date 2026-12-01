@@ -46,7 +46,7 @@ afterAll(() => {
 });
 
 const get = (path: string) => new Request(`http://local${path}`);
-const act = async (b: object, agent = false) => {
+const act = async (b: unknown, agent = false) => {
 	const r = (await replyRoute(new Request("http://local/api/reply/act", { method: "POST", body: JSON.stringify(b) }), new URL("http://local/api/reply/act"), { replies, login: "owner@example.com", agent }))!;
 	return { status: r.status, body: (await r.json()) as { ok?: boolean; code?: string; results?: { ok: boolean }[] } };
 };
@@ -142,6 +142,7 @@ test("an act whose field is not the type it is read as is refused 400 and leaves
 		}
 	}
 	expect((await act({ items: [null, 3, "x", { ref: "hand-bad" }] })).body.results).toMatchObject([{ ok: false }, { ok: false }, { ok: false }, { ok: false }]);
+	for (const raw of [null, 3, "x", [], {}]) expect([raw, (await act(raw)).status]).toEqual([raw, 400]);
 	expect(openCard("hand-bad")).toBeDefined();
 	expect(await act({ ref: "hand-bad", action: "drop" })).toMatchObject({ status: 200 });
 	expect(openCard("hand-bad")).toBeUndefined();
