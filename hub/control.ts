@@ -4,7 +4,7 @@ import { cfg, compactAtFor, CONTEXT_LIMITS, CONTEXT_RESERVE, contextLimitsOf, DE
 import { label, readAliases } from "./account-alias.ts";
 import { AccountsError, accountCommand } from "./accounts-api.ts";
 import { entryView, hubChain, keyFileOk, keyProviderOk, warmKeyedCatalogs } from "./fallback.ts";
-import { HARNESS_NAMES, runtimeFor } from "./runtime/index.ts";
+import { HARNESS_NAMES, runningModel, runsAs, runtimeFor } from "./runtime/index.ts";
 import { liveModelsInUse } from "./models-in-use.ts";
 import { homedir } from "node:os";
 import { type Compaction, type Ctx, ctxView, percentOf, describeCompaction, describeCtx, kTokens } from "./context.ts";
@@ -86,7 +86,7 @@ export const sessionModel = (key: string): string => (key.startsWith("lane:") ? 
 // What the composer chips of every device read: project conversations that chose a model or run now. Absent means it inherits main's.
 // The quick chat has no entry until its first message, yet its chips read this list: while it is on it carries its default (kind) from the start.
 const projectModels = (): Record<string, { own: string; active: string; kind?: string }> => {
-	const out = Object.fromEntries(convs.conversations().filter(c => modelConv(c.key) && (c.meta.ownModel || convs.kindModel(c.key) || convs.live(c))).map(c => [c.key, { own: c.meta.ownModel ?? "", active: convs.live(c) ? c.o.orch.activeModel : "", ...(convs.kindModel(c.key) ? { kind: convs.kindModel(c.key) } : {}) }]));
+	const out = Object.fromEntries(convs.conversations().filter(c => modelConv(c.key) && (c.meta.ownModel || convs.kindModel(c.key) || convs.live(c))).map(c => [c.key, { own: c.meta.ownModel ?? "", active: convs.live(c) ? runningModel("orchestrator", c.o.orch.activeModel) : "", ...(convs.kindModel(c.key) ? { kind: convs.kindModel(c.key) } : {}), ...runsAs("orchestrator", selectorOf(convModel(c.key))) }]));
 	const quick = convs.ownKinds().includes(QUICK) ? convs.kindModel(QUICK) : undefined;
 	if (quick && !out[QUICK]) out[QUICK] = { own: "", active: "", kind: quick };
 	return out;
@@ -97,10 +97,10 @@ const withEffort = <T extends { selector: string; thinking?: string[] }>(list: T
 export async function modelsView() {
 	const available = await availableModels();
 	return {
-		orchestrator: orchestratorModel(),
-		lanes_default: lanesModel(),
+		orchestrator: { ...orchestratorModel(), ...runsAs("orchestrator", selectorOf(orchestratorModel())) },
+		lanes_default: { ...lanesModel(), ...runsAs("lane", selectorOf(lanesModel())) },
 		workers: parseSelector(workerModel()),
-		lanes: laneModels(),
+		lanes: laneModels().map(l => ({ ...l, ...runsAs("lane", selectorOf(l), l.active_model) })),
 		conversations: projectModels(),
 		thinking_levels: [...THINKING_LEVELS],
 		available: withEffort(available),
@@ -227,7 +227,7 @@ const choicesFor = async (model: string) => {
 // A project conversation's chips: `own` says whether the value is its own, `inherited` is main's. `key` opens the 모델 · 폴백 screen on main's chain, which it shares.
 async function projectView(key: string) {
 	const c = convs.get(key), cur = convModel(key);
-	return { target: key, key: "orchestrator", own: Boolean(ownModelOf(key)), inherited: convs.kindModel(key) ?? selectorOf(orchestratorModel()), inherited_kind: Boolean(convs.kindModel(key)), model: cur.model, thinking: cur.thinking, active_model: c?.o.orch.activeModel ?? "", running: Boolean(c && convs.live(c)), busy: c?.o.orch.status === "working", context: c && convCtx(c), models: await choicesFor(cur.model), thinking_levels: [...THINKING_LEVELS], note: "" };
+	return { target: key, key: "orchestrator", own: Boolean(ownModelOf(key)), inherited: convs.kindModel(key) ?? selectorOf(orchestratorModel()), inherited_kind: Boolean(convs.kindModel(key)), model: cur.model, thinking: cur.thinking, ...runsAs("orchestrator", selectorOf(cur), c?.o.orch.activeModel ?? ""), running: Boolean(c && convs.live(c)), busy: c?.o.orch.status === "working", context: c && convCtx(c), models: await choicesFor(cur.model), thinking_levels: [...THINKING_LEVELS], note: "" };
 }
 export async function targetView(target: string) {
 	const key = targetKey(target), conv = convOf(target);
@@ -241,7 +241,7 @@ export async function targetView(target: string) {
 		key,
 		model: cur.model,
 		thinking: cur.thinking,
-		active_model: lane ? lane.activeModel : orch.activeModel,
+		...runsAs(lane ? "lane" : "orchestrator", selectorOf(cur), (lane ? lane.activeModel : orch.activeModel) ?? ""),
 		running: proc.running,
 		busy: lane ? lane.status === "working" || lane.status === "starting" : orch.status === "working",
 		context: { tokens: proc.tokens, window: proc.window, percent: proc.percent, compaction: proc.compaction },
@@ -674,7 +674,7 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 				t.statusTitle,
 				[
 					{ label: NAME, value: [word(orch.status), until, ctxValue(view[0])].filter(Boolean).join(" · ") },
-					{ label: t.model, value: `${modelName(o.model)} · ${o.thinking}` },
+					{ label: t.model, value: ((runs: string) => [modelName(runs), parseSelector(runs).thinking].filter(Boolean).join(" · "))(runningModel("orchestrator", selectorOf(o))) },
 					{ label: t.sessions, value: t.sessionsValue(all.length, word("working"), all.filter(l => l.status === "working").length) },
 					...view.slice(1).filter(p => p.running).map(p => ({ label: laneLabel(p.name), value: `${word(p.status)} · ${ctxValue(p)}` })),
 					{ label: t.subagents, value: `${modelName(workerModel())} · ${parseSelector(workerModel()).thinking}` },
@@ -697,7 +697,7 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 		}
 		case "lanes": {
 			const all = [...lanes.values()];
-			return card(t.sessionsTitle, all.map(l => ({ label: laneLabel(l.name), value: `${word(l.status)} · ${modelName(l.model)}` })), { note: all.length ? undefined : t.noSessions });
+			return card(t.sessionsTitle, all.map(l => ({ label: laneLabel(l.name), value: `${word(l.status)} · ${modelName(runningModel("lane", l.model))}` })), { note: all.length ? undefined : t.noSessions });
 		}
 		case "model": {
 			if (first && second) {

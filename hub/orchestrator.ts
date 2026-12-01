@@ -21,7 +21,7 @@ import { anthropicUsage, type ProviderErrorKind, rateLimitDelay, TRANSIENT_RETRI
 import { pinnedLimitNotice } from "./accounts-api.ts";
 import { authStamp, blockText, limitAccount, limitKind, markTold, noteBlock, noteRecovered, ownerRetryMs, providerOf, recoveryText, watchAuth } from "./limit-alert.ts";
 import { markDeep } from "./deepmark.ts";
-import { runtimeFor } from "./runtime/index.ts";
+import { runningModel, runtimeFor } from "./runtime/index.ts";
 import { createOmpFeed, createWorkerHold } from "./worker-hold.ts";
 import { writeOrchestratorProfile } from "./runtime/omo.ts";
 import { atTime, Chain, ERROR_STREAK_STOP, ErrorStreak, failsOver, failureReason, hubChain, keyedSelector, type Move, quotaResetAt, Reverter, revertWhy } from "./fallback.ts";
@@ -795,8 +795,9 @@ export function createOrchestrator(opts: OrchOpts) {
 		}
 		if (orch.status !== "rate-limited") releaseHeld();
 		setTimeout(() => proc?.refreshSession(), 4000);
-		log(`${who} ${resume ? `resumed ${prior}` : rotate ? "rotated to a fresh session" : "started"} (${model})`);
-		statusActivity(opts.source, `orchestrator ${resume ? "resumed its session" : rotate ? "started a fresh session with a handover" : "started"} (${model})`);
+		const runs = runningModel("orchestrator", model);
+		log(`${who} ${resume ? `resumed ${prior}` : rotate ? "rotated to a fresh session" : "started"} (${runs})`);
+		statusActivity(opts.source, `orchestrator ${resume ? "resumed its session" : rotate ? "started a fresh session with a handover" : "started"} (${runs})`);
 	}
 
 	// Whether this runtime's prompt cache pays for an idle ping (the 구성 view shows the keep-alive only then).

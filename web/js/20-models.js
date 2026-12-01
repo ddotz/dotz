@@ -171,15 +171,17 @@ function liveModel(t) {
     const kind = c ? c.kind : tv && tv.inherited_kind ? tv.inherited : "";
     // The quick chat never runs on main's model: until its default is known (/api/models, /api/target) its chip stays empty.
     if (!c && !kind) { const p = (isMailT(t) || isQuickT(t)) && ctxSession(t); return p && p.model ? { sel: p.model, conf: "", fallback: null } : isQuickT(t) ? { sel: "", conf: "", fallback: null } : m; }
-    const conf = (c && c.own) || kind || m.conf, act = c && c.active;
-    return { sel: act || conf, conf, fallback: act && conf && runBaseOf(act) !== runBaseOf(conf) ? fbWhy("orchestrator") : null };
+    const conf = (c && c.own) || kind || m.conf, act = c && c.active, run = (c && c.runs_as) || conf;
+    return { sel: act || run, conf, fallback: act && conf && runBaseOf(act) !== runBaseOf(run) ? fbWhy("orchestrator") : null };
   }
   const main = t === MAIN, om = M && M.orchestrator;
   const lm = main ? null : ((M && M.lanes) || []).find(x => `lane:${x.name}` === t), sl = main || !S ? null : (S.lanes || []).find(x => `lane:${x.name}` === t);
   const conf = main ? (om ? withLevel(om.model, om.thinking) : "") : lm ? withLevel(lm.model, lm.thinking) : (sl && sl.model) || "";
   const act = main ? (S && S.orchestrator && S.orchestrator.status !== "stopped" && S.orchestrator.activeModel) || "" : (lm && lm.active_model) || "";
-  const sel = act || conf;
-  return { sel, conf, fallback: act && conf && runBaseOf(act) !== runBaseOf(conf) ? fbWhy(main ? "orchestrator" : "lanes") : null };
+  // runs_as: the model the configured one runs on when the runtime picks its own (agy), so that is shown and is no fallback.
+  const run = (main ? om && om.runs_as : lm && lm.runs_as) || conf;
+  const sel = act || run;
+  return { sel, conf, fallback: act && conf && runBaseOf(act) !== runBaseOf(run) ? fbWhy(main ? "orchestrator" : "lanes") : null };
 }
 const fbTagText = f => [TX("settings.fb.using"), f.reason, f.until ? TX("settings.fb.return_at", { at: kstStamp(Date.parse(f.until)) }) : ""].filter(Boolean).join(" · ");
 const selText = sel => { const [b, lv] = String(sel || "").split(":"); return b ? `${modelChipText(b)}${lv ? ` · ${thinkKo(lv)}` : ""}` : "–"; };
@@ -197,7 +199,7 @@ function mtRows() {
   if (M.replies && !own.has("replies")) rows.push({ key: "replies", label: TX("settings.models.replies_default"), model: M.replies.value || "", change: { models: "replies" } });
   const have = new Set(rows.map(r => r.key));
   const extra = (M.lanes || []).filter(l => laneAlive(l) && !have.has(`lane:${l.name}`)).map(l => {
-    const conf = withLevel(l.model, l.thinking), act = l.active_model;
+    const conf = l.runs_as || withLevel(l.model, l.thinking), act = l.active_model;
     return { key: `lane:${l.name}`, label: TX("settings.models.lane_label", { name: l.title || l.name }), model: act || conf, ...(act && runBaseOf(act) !== runBaseOf(conf) ? { configured: conf, fallback: true } : {}), change: { models: `lane:${l.name}` } };
   });
   rows.splice(rows.findLastIndex(r => r.key === "lanes" || r.key.startsWith("lane:")) + 1, 0, ...extra);

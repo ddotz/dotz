@@ -1,5 +1,5 @@
 import { type Lane, setStatus, dir, laneMode, laneWorkerModel, ownerNotes, hooks, pendingFile } from "./lanestate.ts";
-import { HARNESS_NAMES, runtimeFor } from "./runtime/index.ts";
+import { HARNESS_NAMES, runningModel, runtimeFor } from "./runtime/index.ts";
 import { msg } from "./i18n.ts";
 import { HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesKeepRecent } from "./config.ts";
 import { isExpensive } from "./lanegates.ts";
@@ -170,7 +170,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	lane.revive = undefined;
 	lane.lastFrameAt = Date.now();
 	setStatus(lane, "starting");
-	statusActivity(`lane:${lane.name}`, `lane process ${resume ? "resumed" : "started"} (${lane.model})`);
+	statusActivity(`lane:${lane.name}`, `lane process ${resume ? "resumed" : "started"} (${runningModel("lane", spawnModel)})`);
 	void readEvents(lane, proc);
 	void proc.exited.then(code => {
 		if (lane.proc !== proc) return;
@@ -222,7 +222,7 @@ export function resumeLane(lane: Lane, text: string): void {
 	text = withWorktree(lane, text);
 	spawn(lane, true);
 	prompt(lane, withHeld(lane, text));
-	log(`lane ${lane.name} resumed ${lane.sessionFile}`);
+	log(`lane ${lane.name} resumed ${lane.sessionFile} (${runningModel("lane", lane.activeModel || lane.model)})`);
 }
 
 // The reason laneevents.ts recovers a failed compaction with: its revive text names the compaction, not a process that stopped responding.

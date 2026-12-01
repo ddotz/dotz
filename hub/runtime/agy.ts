@@ -467,6 +467,7 @@ const base: RuntimeAdapter = {
 		return new AgyProcess(proc, o);
 	},
 	classifyError: classifyProviderError,
+	runsOn: selector => `agy/${agyModel(selector)}`,
 	recentExchanges,
 	detect: () => detectBinary(agyBin()),
 };

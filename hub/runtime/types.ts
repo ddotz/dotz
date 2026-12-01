@@ -134,6 +134,9 @@ export interface RuntimeAdapter {
 	caps: RuntimeCaps;
 	start(o: SpawnOpts): AgentProcess;
 	classifyError(text: string): ProviderErrorKind | undefined;
+	// The selector this runtime really runs for a hub selector when it picks its own model (agy: `agy/gemini-4-neon-high` for an OmO
+	// model); absent = it runs the selector as given. What the web, the cards and hub.log show as the model a process runs.
+	runsOn?(selector: string): string;
 	// The most recent user messages and final answers of a saved session, the body of a handover into a fresh one; undefined when unreadable.
 	recentExchanges(sessionRef: string): string | undefined;
 	// The summary the runtime wrote at its latest compaction of a saved session (carried into the handover); a runtime without one leaves it out.

@@ -25,6 +25,15 @@ export function runtimeFor(role: Role): RuntimeAdapter {
 	return adapters[DEFAULT_RUNTIME];
 }
 
+/** The model a role's process runs for a hub selector (RuntimeAdapter.runsOn): what is shown and logged, never what is stored or chosen. */
+export const runningModel = (role: Role, selector: string): string => (selector && runtimeFor(role).runsOn?.(selector)) || selector;
+/** A model view's fields for a target: `runs_as`, its configured selector as the runtime runs it when that differs (agy), and
+ * `active_model`, its running process's model shown the same way (left out when `active` is undefined: a lane with no process). */
+export function runsAs(role: Role, configured: string, active?: string): { runs_as?: string; active_model?: string } {
+	const runs = runningModel(role, configured);
+	return { ...(runs !== configured ? { runs_as: runs } : {}), ...(active === undefined ? {} : { active_model: runningModel(role, active) }) };
+}
+
 // The harness that actually runs dotz's agents (orchestrator and lanes; usually one), by display name, and the folder each
 // one auto-loads extensions from (dotz's own extension rides on every OmO and omp process through --extension).
 export const HARNESS_NAMES: Record<string, string> = { omo: "OmO", omp: "omp", claude: "Claude Code", agy: "Antigravity" };

@@ -136,6 +136,19 @@ describe("REQ1: home cards and the composer chip show the model in use", () => {
 		expect(await projectChange.promise).toEqual({ target: "ch:5", inherit: true });
 		await run(v, `target = MAIN; renderCtxRing()`);
 	});
+	test("an agy session shows the agy model it runs (runs_as) with no fallback tag, running or not", async () => {
+		const v = await boot();
+		const r = await q<{ live: unknown; idle: unknown }>(v, `
+			const lane = { name: "gem", model: "${OPUS}", thinking: "medium", status: "idle", live: true, running: true, runs_as: "agy/gemini-4-neon-high", active_model: "agy/gemini-4-neon-high" };
+			M.lanes.push(lane);
+			const pick = x => ({ sel: x.sel, fallback: x.fallback });
+			const live = pick(liveModel("lane:gem"));
+			delete lane.active_model;
+			const idle = pick(liveModel("lane:gem"));
+			M.lanes.pop();
+			return { live, idle };`);
+		expect(r).toEqual({ live: { sel: "agy/gemini-4-neon-high", fallback: null }, idle: { sel: "agy/gemini-4-neon-high", fallback: null } });
+	});
 	test("the subagent chip of a session reads its worker_model and is clickable", async () => {
 		const v = await boot();
 		await run(v, `target = "lane:pay"; renderCtxRing()`);

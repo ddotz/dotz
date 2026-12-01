@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { cfg } from "../config.ts";
-import { runtimeFor } from "./index.ts";
+import { runningModel, runtimeFor } from "./index.ts";
 import { configuredRuntime, DEFAULT_RUNTIME, RUNTIME_IDS, rolesOn, runtimeIdOf } from "./runtime-id.ts";
 
 const was = { runtime: cfg.runtime, orchestrator: cfg.orchestrator, lanes: cfg.lanes };
@@ -18,6 +18,16 @@ test("runtimeIdOf names the runtime runtimeFor runs, for omo, omp, claude and an
 	cfg.runtime = "nope";
 	expect(runtimeIdOf("orchestrator")).toBe(DEFAULT_RUNTIME);
 	expect(configuredRuntime("lane")).toBe("nope");
+});
+
+test("an agy role reports the agy model it runs, not the OmO selector it was given; other runtimes report the selector", () => {
+	cfg.runtime = "omo";
+	cfg.lanes = { runtime: "agy" };
+	cfg.orchestrator = {};
+	expect(runningModel("lane", "anthropic/claude-opus-5-5:medium")).toBe("agy/gemini-4-neon-high");
+	expect(runningModel("lane", "google/gemini-4-carbon:low")).toBe("agy/gemini-4-carbon-low");
+	expect(runningModel("orchestrator", "anthropic/claude-opus-5-5:medium")).toBe("anthropic/claude-opus-5-5:medium");
+	expect(runningModel("lane", "")).toBe("");
 });
 
 test("a role's own runtime wins over the shared one, and each role is answered on its own", () => {
