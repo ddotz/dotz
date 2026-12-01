@@ -215,6 +215,7 @@ async function keepPrivate(all: any[], adopted: Set<string>): Promise<void> {
 	if (changed) log(`discord: hid ${targets.size} channel(s) from ${others.map(r => r.name).join(", ")}`);
 }
 
+export const fixedConversation = (id: string): "chat" | "worklog" | "alert" | "brief" | undefined => (id === channels.chat ? "chat" : id === channels.worklog ? "worklog" : id === channels.alert ? "alert" : id === channels.brief ? "brief" : undefined);
 // Threads under chat or a work channel are sub-topics of that channel (one item, one mail, one task): the owner's
 // messages there arrive with the parent's context and the answer goes back into the thread.
 const threadParent = (parentId: string) => (parentId === channels.chat ? "chat" : channels.work[parentId] ? `ch:${parentId}` : undefined);
@@ -928,8 +929,7 @@ export function connect(onMessage: (m: Incoming) => void): void {
 			return deliverIncoming(m, { thread: m.channel_id, name: channels.threads[m.channel_id]!.name }, edited);
 		}
 		const lane = Object.entries(channels.lanes).find(([, id]) => id === m.channel_id)?.[0];
-		// chat, worklog and alert are the orchestrator level: owner messages there reach the orchestrator, which routes them.
-		const fixed = lane ? { lane } : m.channel_id === channels.chat ? "chat" : m.channel_id === channels.worklog ? "worklog" : m.channel_id === channels.alert ? "alert" : m.channel_id === channels.brief ? "brief" : !m.guild_id ? "dm" : undefined;
+		const fixed = lane ? { lane } : (fixedConversation(m.channel_id) ?? (!m.guild_id ? "dm" : undefined));
 		if (!fixed && m.guild_id === GUILD) {
 			const first = edited === undefined && !channels.work[m.channel_id] && !channels.threads[m.channel_id];
 			void classify(m.channel_id).then(c => {

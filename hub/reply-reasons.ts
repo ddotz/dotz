@@ -77,6 +77,7 @@ const TABLE: Record<ReasonCode, Entry> = {
 	owner_only: refused("사용자가 직접 눌러야 하는 일이에요", "Only the owner can do this"),
 	revise_failed: refused("고친 초안을 만들지 못했어요", "The revised draft could not be made"),
 	revise_limit: refused("{text}", "{text}"),
+	unreachable: refused("이 카드를 물어본 대화가 더 이상 없어서 전달하지 못했어요", "The conversation this card was asked in is gone, so the answer could not be delivered"),
 };
 
 export const REASON_CODES = Object.keys(TABLE) as ReasonCode[];

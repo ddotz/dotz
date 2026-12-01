@@ -372,21 +372,20 @@ export function createReplyActions(deps: ReplyDeps) {
 		async batch(items: ActInput[], ctx: ActCtx) {
 			if (!Array.isArray(items) || !items.length || items.length > 100) return { status: 400, body: { ok: false, code: "bad_request", error: "items는 1개에서 100개 사이여야 해요" } };
 			const results: { ref: string; ok: boolean; code?: string; error?: string; item?: ReplyItem }[] = [];
-			const forBot = new Map<string, string[]>(), closing: string[] = [];
+			const forBot: BotBatch = new Map();
 			for (const it of items) {
 				const found = typeof it?.ref === "string" && !ctx.agent ? await resolve(it.ref) : undefined;
 				const line = found && "card" in found ? cardAnswer(found.card, it) : undefined;
 				if (found && "card" in found && line) {
-					forBot.set(found.card.conv, [...(forBot.get(found.card.conv) ?? []), line]);
-					if (answers(it)) closing.push(found.card.ref);
+					const conv = forBot.get(found.card.conv) ?? { lines: [], refs: [] };
+					forBot.set(found.card.conv, { lines: [...conv.lines, line], refs: [...conv.refs, { at: results.length, ref: found.card.ref, closes: answers(it), drop: it.action === "drop" }] });
 					results.push({ ref: it.ref, ok: true });
 					continue;
 				}
 				const r = await act(it, ctx);
 				results.push(r.body.ok ? { ref: it.ref, ok: true, ...(r.body.item ? { item: r.body.item } : {}) } : { ref: it.ref, ok: false, code: r.body.code, error: r.body.error });
 			}
-			for (const [conv, lines] of forBot) await deps.toBot(conv, lines.join("\n"), ctx.agent === true);
-			for (const ref of closing) deps.cards.close(ref);
+			await cardsToBot(deps, forBot, results, ctx.agent === true);
 			return { status: 200, body: { results } };
 		},
 		/** Every reply every surface shows: the adapters' drafts with their sends, then the hand-written cards. A draft with an open card is in the
@@ -408,12 +407,31 @@ export function createReplyActions(deps: ReplyDeps) {
 // closes the card (echoed back as a 결정 답 line it read as the owner's press and dropped the card again, six times in one conversation,
 // 2026-11-23), and its [revise] goes to the bot as the agent's line, shown as the bot's and not as a message the owner wrote.
 const answers = (input: ActInput): boolean => input.action === "send" || input.action === "drop";
+// False when the card's conversation cannot take the answer any more (a work channel or mail that is gone); the cause stays in hub.log.
+const tellBot = (deps: ReplyDeps, conv: string, text: string, agent: boolean): Promise<boolean> =>
+	deps.toBot(conv, text, agent).then(
+		() => true,
+		(e: unknown) => (deps.log(`reply: answer to ${conv} not delivered: ${e instanceof Error ? e.message : String(e)}`), false),
+	);
+// List mode's hand-written cards: one message per conversation. Unreached, a card's send or revise fails while its drop still closes it.
+type BotBatch = Map<string, { lines: string[]; refs: { at: number; ref: string; closes: boolean; drop: boolean }[] }>;
+async function cardsToBot(deps: ReplyDeps, forBot: BotBatch, results: { ref: string; ok: boolean; code?: string; error?: string }[], agent: boolean): Promise<void> {
+	for (const [conv, { lines, refs }] of forBot) {
+		const reached = await tellBot(deps, conv, lines.join("\n"), agent);
+		for (const { at, ref, closes, drop } of refs) {
+			if (!reached && !drop) results[at] = { ref: results[at]!.ref, ok: false, code: "unreachable", error: reasonOf("unreachable").text };
+			else if (closes) deps.cards.close(ref);
+		}
+	}
+}
 async function toBot(deps: ReplyDeps, ctx: ActCtx, card: OpenCard, input: ActInput): Promise<ActResult> {
 	if (ctx.agent && input.action !== "revise") return refused(403, "owner_only");
 	const line = cardAnswer(card, input);
 	if (!line) return refused(409, "not_supported");
 	const marker = ctx.surface === "chat";
-	if (!(marker && input.action === "drop")) await deps.toBot(card.conv, line, ctx.agent === true || marker);
+	const reached = marker && input.action === "drop" ? true : await tellBot(deps, card.conv, line, ctx.agent === true || marker);
+	// The owner's 보내지 않기 always closes the card, even when its conversation is gone.
+	if (!reached && input.action !== "drop") return refused(409, "unreachable");
 	if (answers(input)) deps.cards.close(card.ref);
 	return { status: 200, body: { ok: true } };
 }

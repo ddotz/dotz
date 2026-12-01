@@ -393,6 +393,25 @@ test("a hand-written card goes to the bot as its numbered answer and closes on �
 	expect(replies.open("ch:1").map(c => c.ref)).toEqual(["X2"]);
 });
 
+test("a hand-written card whose conversation cannot be reached: 보내지 않기 still closes it, a send or revise is refused 409 with a Korean reason and keeps it open", async () => {
+	const w = world();
+	let cards = [{ ref: "X1", conv: "ch:gone", notice: "n1", title: "이 답장 보낼까요? (X1)" }, { ref: "X2", conv: "ch:gone", notice: "n2", title: "이 답장 보낼까요? (X2)" }, { ref: "X3", conv: "ch:gone", notice: "n3", title: "이 답장 보낼까요? (X3)" }];
+	const closed: string[] = [];
+	const close = (ref: string) => void (closed.push(ref), (cards = cards.filter(c => c.ref !== ref)));
+	const replies = createReplyActions({ adapters: [], sender: w.sender, recordPick: () => undefined, learning: { learn: async i => ({ ref: i.ref, state: "once", line: "", scope: "channel", scopeLabel: "이 앱", scopes: ["channel"], text: "이번만 반영했어요" }), shown: () => undefined, flip: async () => undefined }, cards: { open: () => cards, replace: () => undefined, rewrite: () => undefined, close }, toBot: async c => { throw new Error(`no project channel ${c}: pick one of the work channels`); }, emit: () => undefined, log: () => undefined });
+	for (const input of [{ ref: "X1", action: "send" }, { ref: "X1", action: "revise", change: "더 짧게" }] as const) {
+		const r = await replies.act(input, owner);
+		expect(r).toMatchObject({ status: 409, body: { ok: false, code: "unreachable" } });
+		expect(r.body.ok === false && r.body.error).toMatch(/[가-힣]/);
+	}
+	expect(closed).toEqual([]);
+	expect((await replies.act({ ref: "X1", action: "drop" }, owner)).status).toBe(200);
+	expect(closed).toEqual(["X1"]);
+	const r = await replies.batch([{ ref: "X2", action: "drop" }, { ref: "X3", action: "send" }], owner);
+	expect(r.body).toMatchObject({ results: [{ ref: "X2", ok: true }, { ref: "X3", ok: false, code: "unreachable" }] });
+	expect(closed).toEqual(["X1", "X2"]);
+});
+
 test("the model's own [drop] marker on a hand-written card, carrying the owner's words, closes the card and sends the bot no 결정 답 line to read as his press again", async () => {
 	const w = world();
 	let cards = [{ ref: "X1", conv: "ch:1", notice: "n1", title: "이 답장 보낼까요? (X1)" }];

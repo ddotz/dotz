@@ -314,11 +314,13 @@ export async function deliverAnswer(a: Parameters<DecisionSend>[0] & { login: st
 		if (!res?.ok) throw new Error("로그인 요청을 처리하지 못했어요");
 		return;
 	}
-	const lane = a.to.startsWith("lane:") ? a.to.slice(5) : undefined;
-	const project = a.to.startsWith("ch:") ? projectTarget(a.to, discord.channels.work) : undefined;
-	const conv = a.to === "alert" || a.to === "worklog" || a.to === "quick" ? a.to : undefined;
-	const mail = a.to.startsWith("mail:") ? mailByKey(a.to.slice(5)) : undefined;
-	if (a.to.startsWith("mail:") && !mail) throw new Error("이 메일 대화를 찾을 수 없어요");
+	// A card asked in the main Discord chat, its alert or worklog channel is stored with conv `ch:<that channel's id>`: it answers that conversation.
+	const to = a.to.startsWith("ch:") ? (discord.fixedConversation(a.to.slice(3)) ?? a.to) : a.to;
+	const lane = to.startsWith("lane:") ? to.slice(5) : undefined;
+	const project = to.startsWith("ch:") ? projectTarget(to, discord.channels.work) : undefined;
+	const conv = to === "alert" || to === "worklog" || to === "quick" ? to : undefined;
+	const mail = to.startsWith("mail:") ? mailByKey(to.slice(5)) : undefined;
+	if (to.startsWith("mail:") && !mail) throw new Error("이 메일 대화를 찾을 수 없어요");
 	// The owner's answer to a stronger-model card (hub/escalate.ts) is acted on here, then reaches the asking session like any answer.
 	if (a.picks?.length === 1 && a.login !== AGENT_AUTHOR) await escalations()?.answer({ to: a.to, label: a.picks[0]!.label }).catch(e => log(`stronger-model answer failed: ${(e as Error).message}`));
 	await sendWeb({ lane, project, mail, conv, channel: "web", text: a.text, mode: "default", login: a.login, replyTo: a.replyTo, decision: a.notice, picks: a.picks, files: a.files, via: a.via });

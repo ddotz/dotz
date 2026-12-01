@@ -13,7 +13,7 @@ export type ReasonCode =
 	// may have gone out
 	| "net_cut" | "timeout" | "interrupted" | "server_error" | "press_unconfirmed" | "readback_mismatch" | "state_write" | "unknown"
 	// not a send failure: an action was refused, or a revise failed
-	| "already_sending" | "already_sent" | "not_pending" | "needs_resolve" | "revising" | "not_supported" | "owner_only" | "revise_failed" | "revise_limit";
+	| "already_sending" | "already_sent" | "not_pending" | "needs_resolve" | "revising" | "not_supported" | "owner_only" | "revise_failed" | "revise_limit" | "unreachable";
 
 /** `text` is plain Korean; raw tool output never leaves hub.log. */
 export type Reason = { code: ReasonCode; text: string };
