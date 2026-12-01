@@ -79,6 +79,8 @@ export type ReplyItem = {
 		sentParts?: number;
 		mail?: { ref: string; to: string; account?: string; accountHeld?: true; subject?: string; text: string; attachments?: FileShown[] };
 		attachments?: FileShown[];
+		/** A pending mail draft whose words and files disagree (flow.ts draftAttachIssues): the card's `첨부 확인` line, and its 보내기 asks first. No part of the hash. */
+		attachIssues?: string[];
 		notes?: string[];
 		decide?: string[];
 		model?: string;

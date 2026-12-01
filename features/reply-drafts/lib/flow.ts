@@ -4,7 +4,7 @@ import { statSync } from "node:fs";
 import type { DraftRule } from "../../../hub/app-settings.ts";
 import { linkedComment, mailComment } from "../../../hub/comments/linked.ts";
 import { claimHolder, claimSend, claimToken, keepClaimToken } from "../../../hub/draft-claim.ts";
-import { attachIssues, ownWords, withoutKindWords } from "../../../hub/attach-check.ts";
+import { ownWords, withoutKindWords } from "../../../hub/attach-check.ts";
 import { withFileWords } from "../../../hub/auto-attach.ts";
 import { claimsAttachment, ownClaimText } from "../../../hub/attach-claim.ts";
 import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, LINT_REFUSED, approvalHash, asksForFile, briefLines, draftApprovalBlock, draftVerdict, type DraftVerdict, SPENT_REFUSED, WAITING_REFUSED } from "../../../hub/draft-approval.ts";
@@ -30,7 +30,7 @@ import { maybeRefine } from "./persona.ts";
 import { addPair } from "./pairs.ts";
 import { addRevision, claimEditLearned, claimFile, getDraft, listDrafts, newId, patchDraft, type RevisionConflict, setStatus, type DraftRec } from "./store.ts";
 import { realRunner, type Runner } from "./tone.ts";
-import { mailHash, mailView, sendAccountOf, type MailOf } from "./view.ts";
+import { draftAttachIssues, FILE_CHANGE_MISSED, FILE_CHANGE_NO_FOLDER, FILE_CHANGE_UNDECIDED, mailHash, mailView, notYetStaged, sendAccountOf, sortedNames, type MailOf } from "./view.ts";
 import { reasonOf } from "../../../hub/reply-reasons.ts";
 import { askWith, banHit, proposePattern, quotesWording } from "../../../hub/ban.ts";
 import type { Lesson, Learnt } from "../../../hub/reply-types.ts";
@@ -39,7 +39,7 @@ export { realRunner };
 // What hub/reply-mail.ts (the hub's single door into this feature) needs beside the flow itself.
 export { boxOfOutgoing } from "./box-place.ts";
 export { dataDir, validApp } from "./settings.ts";
-export { checkDraft, configConflicts, draftRules, flipLearnt, learn, learningSettled, learnLine, lessonOfEdit, type LineLearned, mailView, outgoingMail, ownerWarning, proposeLinePattern, type PatternProposal, recordForbidden, refineAfterCorrection, revisePattern, sendAccountOf, shownLearnt, webmailSite, type MailOf };
+export { checkDraft, configConflicts, draftAttachIssues, draftRules, FILE_CHANGE_MISSED, FILE_CHANGE_NO_FOLDER, FILE_CHANGE_UNDECIDED, flipLearnt, learn, learningSettled, learnLine, lessonOfEdit, type LineLearned, mailView, outgoingMail, ownerWarning, proposeLinePattern, type PatternProposal, recordForbidden, refineAfterCorrection, revisePattern, sendAccountOf, shownLearnt, webmailSite, type MailOf };
 
 // `analyze` = the model call of the identity sweep and its refinement (persona.ts); absent, no identity is analysed or refined.
 export type FlowDeps = { /** Chooses among tied library files by name (stageForReply); the default is one short model call. */ pick?: (names: string[]) => Promise<string[]>; call?: ModelCall; judge?: ModelCall; /** The model calls of one draft and its overall budget (draftTrace); buildDraft makes one when absent. */ trace?: DraftTrace; analyze?: ModelCall; run?: Runner; now?: () => Date; send?: (rec: DraftRec) => Promise<SendOutcome>; /** How library files are copied onto a draft (tests). */ stage?: StageOpts; /** Told where an approved send left the mail, right after the transport answered and before any bookkeeping write (bin/draft.ts prints its DOTZ_SEND line). */ onOutcome?: (o: Outcome) => void; learnCall?: (app: string) => ModelCall; kakaoReader?: (chatId: string) => Promise<OwnerReader>; kakaoRooms?: () => Promise<RoomsReader> };
@@ -199,29 +199,8 @@ const withoutNoFileClaims = (rec: DraftRec): string[] => {
 	return stagedFiles(rec.id).length ? all.filter(q => !claimsNoFile(q)) : all;
 };
 
-/** A 고치기 asked for other files and the files stayed as they were, as the card says why (store.ts fileChangeWhy): what it asked for is not in the 첨부 파일 폴더, no folder is set for its mail app, or it takes a file off and the model, asked once more, still named no files. */
-export const FILE_CHANGE_MISSED = "고쳐 달라고 한 파일을 첨부 파일 폴더에서 찾지 못해서 첨부는 그대로예요", FILE_CHANGE_NO_FOLDER = "메일 앱에 첨부 파일 폴더가 정해져 있지 않아 다른 파일을 찾지 못했고 첨부는 그대로예요", FILE_CHANGE_UNDECIDED = "뺄 파일을 정하지 못해서 첨부는 그대로예요. 뺄 파일 이름을 적어 다시 고쳐 주세요";
-
-// What the owner confirms before this draft goes, as he reads it on the card and in the refused send (a pick of 이대로 보내기 lets it through): what its words and its files
-// disagree on (hub/attach-check.ts), the files chosen for it that are not on it yet (mail only; a source that cannot carry files has none), and what the stored check warns
-// of (check-draft.ts: a ban the text still holds, the style judge's notes).
-export function draftAttachIssues(rec: DraftRec): string[] {
-	const held = readCheck(rec).warn.map(ownerWarning);
-	if (rec.kind !== "mail" || !canAttach(rec.source)) return held;
-	const files = stagedFiles(rec.id).map(f => f.name);
-	const want = notYetStaged(rec);
-	const found = files.length || !want.length ? attachIssues({ subject: rec.subject, body: rec.body, files, request: rec.compose ? undefined : rec.item.text }).map(i => i.text) : [];
-	if (rec.fileChangeMissed && sortedNames(rec.fileChangeMissed) === sortedNames(files)) found.push(rec.fileChangeWhy === "no_folder" ? FILE_CHANGE_NO_FOLDER : rec.fileChangeWhy === "undecided" ? FILE_CHANGE_UNDECIDED : FILE_CHANGE_MISSED);
-	return [...found, ...(want.length ? [`아직 못 붙인 파일: ${want.join(", ")}`] : []), ...held];
-}
-const sortedNames = (names: readonly string[]): string => [...names].sort().join("\n");
 // The files on a draft and those chosen for it that are still downloading: what a 고치기 about the files is expected to change.
 const heldAndWanted = (rec: DraftRec): string => sortedNames([...stagedFiles(rec.id).map(f => f.name), ...(rec.wantFiles ?? []).map(f => stagedName(f.name))]);
-// The files chosen for a draft that are not on it yet (an iCloud file still downloading).
-const notYetStaged = (rec: DraftRec): string[] => {
-	const files = stagedFiles(rec.id).map(f => f.name);
-	return (rec.wantFiles ?? []).map(f => f.name).filter(n => !files.includes(stagedName(n)));
-};
 
 // What the stored check holds against a draft (check-draft.ts), as the owner reads it: refusals first, then the notes that need his 이대로 보내기.
 export const draftLintFailures = (d: DraftRec): string[] => {

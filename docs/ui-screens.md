@@ -14,7 +14,7 @@ flowchart LR
   end
   subgraph a_chat["chat"]
     c_chat(["chat code"])
-    o_chat_ask["ask (5)"]
+    o_chat_ask["ask (4)"]
     o_chat_dialog["dialog (2)"]
     o_chat_float["float (1)"]
     o_chat_fsOpen["fsOpen (1)"]
@@ -138,6 +138,7 @@ flowchart LR
   end
   subgraph a_reply["reply"]
     c_reply(["reply code"])
+    o_reply_ask["ask (1)"]
     o_reply_fsOpen["fsOpen (2)"]
     o_reply_overlay["overlay (1)"]
     o_reply_select["select (1)"]

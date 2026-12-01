@@ -353,7 +353,7 @@ function rqItemCard(item, opts = {}) {
     subject: d.subject,
     // Outside the 고치기 panel every row is only read: a mail's files as the hub holds them, any other draft's as the item lists them. The panel's own fields and open rows
     // (fx.card) then stand in the same places.
-    attach: mail ? draftFilesNode({ ref, toLabel: d.toLabel, attachments: d.attachments, hash: d.hash }, { t: item.conv, edit: false }) : d.attachments,
+    attach: mail ? draftFilesNode({ ref, toLabel: d.toLabel, attachments: d.attachments, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, edit: false }) : d.attachments,
     rcpt: { label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: item.kind === "mail" || item.kind === "webmail" },
     ...(p || {}), ...(fx ? fx.card : {}),
     cls: `ra-card${opts.lead ? " lead" : ""}${opts.cls ? ` ${opts.cls}` : ""}${p && p.cls ? ` ${p.cls}` : ""}`, attrs: { "data-ref": ref, "data-item": item.item, ...opts.attrs },

@@ -120,6 +120,9 @@ function rqAttachNode(fl) {
     ...fl.map(f => el("div", { class: "rq-af" }, icon("file"), el("span", { class: "rq-afn", text: f.name }), f.size ? el("span", { class: "dr-fm", text: f.size }) : null)));
   return el("div", { class: "rq-att", "data-k": "none" }, el("div", { class: "dr-none", role: "status" }, icon("clip"), el("span", { text: TX("decision.attach.none") })));
 }
+// 보내기 on a draft whose words and files disagree: what is off, and 그래도 보내기 (resolves true) sends it as it is.
+const rqAsIsAsk = d => { const issues = d.attachIssues.join(". "); return ask(TX("decision.attach.check_title"), d.to ? TX("decision.attach.asis_to", { to: d.to, issues }) : TX("decision.attach.asis", { issues }), TX("decision.send_anyway")); };
+const rqAttachWarnNode = issues => el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: TX("decision.attach.check") }), el("span", { class: "dr-wn", text: issues.join(" · ") })));
 // The line a failed action leaves above the buttons. f: { text, why, code (the server's reason when the card must tell one from another: `changed`) }
 const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code": f.code || null, title: f.why || "", text: f.text });
 // The original a draft answers, as a quiet quote (owner 2026-11-03): muted, behind one 2px left rule, two lines by default with a

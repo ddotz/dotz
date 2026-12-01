@@ -74,10 +74,20 @@ function tqLive() { if (TQ.h && !TQ.h.box.contains(typingIn())) tqPaint(); }
 // 보내기 counts at once and moves on; the post goes behind, so a phone that loses the answer does not hold the view (issue #5). raAct reads the queue
 // again on a lost answer and the hub refuses a second send of the same item (already_sending), so nothing goes twice. A send the hub did not take
 // comes back as failed in the end view's 진행 with one toast, the card keeping its line and a live 보내기.
-function tqSend(it) {
+// A mail whose words and files disagree asks first, as the decision card does, and 그래도 보내기 sends it as it is; a mail with files asks drfSure's question.
+// Resolves the send's args, or null when he cancels.
+async function tqSure(it) {
+  const d = { ...it.draft, ref: it.ref }, asIs = (d.attachIssues || []).length > 0;
+  if (asIs && !(await rqAsIsAsk(d))) return null;
+  if ((asIs || (d.attachments || []).length) && !(await drfSure(d, it.conv))) return null;
+  return asIs ? { asIs: true } : {};
+}
+async function tqSend(it) {
   if (RA.busy.has(it.ref)) return;
+  const args = await tqSure(it);
+  if (!args || RA.busy.has(it.ref)) return;
   TQ.press.add(it.ref); TQ.bad.delete(it.ref);
-  const sent = raAct(it, "send");
+  const sent = raAct(it, "send", args);
   tqAfter();
   sent.then(ok => {
     TQ.press.delete(it.ref);
@@ -122,11 +132,15 @@ function tqDoneView() {
 function tqRowNode(i) {
   const it = tqItem(i.ref), d = it.draft, pick = (TQ.picks[i.ref] || {}).k || "", st = tqStateOf(i.ref), off = !!st || RA.busy.has(i.ref), fail = RA.fail.get(i.ref);
   const b = (k, label, can = true) => el("button", { class: `btn ${pick === k ? "tonal" : "text"} sm`, type: "button", "aria-pressed": String(pick === k), "data-k": k, disabled: off || !can, text: label,
-    onclick: () => { if (pick === k) delete TQ.picks[i.ref]; else TQ.picks[i.ref] = { k, it }; tqPaint(); } });
+    onclick: async () => {
+      if (pick === k) delete TQ.picks[i.ref];
+      else { const args = k === "send" ? await tqSure(it) : {}; if (!args) return; TQ.picks[i.ref] = { k, it, args }; }
+      tqPaint();
+    } });
   const row = RA.fix.has(i.ref) ? el("div", { class: "tq-row", "data-ref": i.ref }, rqItemCard(it)) : el("div", { class: "tq-row", role: "group", "data-ref": i.ref },
     el("div", { class: "tq-line" }, el("span", { class: "tq-who", text: (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || d.to }), el("span", { class: "tq-app", text: it.label }), st ? el("span", { class: "tq-st", text: TQ_ST[st] ? TX(TQ_ST[st], { n: 0 }) : "" }) : null),
     it.original && it.original.text ? el("div", { class: "rq-orig tq-og", "data-k": "orig", title: it.original.text, text: it.original.text }) : null,
-    el("div", { class: "tq-tx", text: d.text }), rqAttachNode(d.attachments),
+    el("div", { class: "tq-tx", text: d.text }), rqAttachNode(d.attachments), (d.attachIssues || []).length ? rqAttachWarnNode(d.attachIssues) : null,
     ...(d.mail ? [el("div", { class: "tq-ml", "data-k": "mail" }, icon("mail"), el("span", { text: [TX("decision.mail.along"), d.mail.to, d.mail.subject].filter(Boolean).join(" · ") })), rqAttachNode(d.mail.attachments)] : []),
     fail ? rqFailNode(fail) : null,
     el("div", { class: "dr-act dr-row rq-acts" }, b("send", TX("common.send"), it.can.send),
@@ -148,7 +162,7 @@ async function tqGoPicked() {
       const p = TQ.picks[i.ref];
       if (!p || p.k !== "send") continue;
       delete TQ.picks[i.ref];
-      await raAct(p.it, "send");
+      await raAct(p.it, "send", p.args);
     }
   } finally { TQ.running = false; }
   tqPaint();

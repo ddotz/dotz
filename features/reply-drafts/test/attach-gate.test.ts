@@ -15,7 +15,7 @@ import { paths } from "../lib/settings.ts";
 import { addStagedFile, stagedFiles } from "../lib/staged.ts";
 import { addDraft, type DraftRec, getDraft } from "../lib/store.ts";
 import { enable, setupEnv } from "./helpers.ts";
-import { mailHash } from "../lib/view.ts";
+import { mailHash, mailView } from "../lib/view.ts";
 import { appendSealed } from "../../../hub/approval-seal.ts";
 
 const env = setupEnv();
@@ -145,6 +145,13 @@ describe("sendDraft with a mail whose files disagree with its words", () => {
 	test("a source that cannot carry files, and a chat draft, have nothing to check", () => {
 		expect(draftAttachIssues(draft(PROMISE, { source: "webmail:site-one" }))).toEqual([]);
 		expect(draftAttachIssues(draft(PROMISE, { kind: "comment" }))).toEqual([]);
+	});
+
+	test("the reply queue item carries what the card warns of, and nothing once the file is on the draft", () => {
+		const rec = draft(PROMISE);
+		expect(mailView(getDraft(rec.id)!).draft.attachIssues).toEqual([expect.stringContaining("첨부파일이 없어요")]);
+		addStagedFile(rec.id, join(lib, "alpha-song.pdf"));
+		expect(mailView(getDraft(rec.id)!).draft.attachIssues).toBeUndefined();
 	});
 });
 
