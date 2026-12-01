@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "47e1b521b3c5";
+const WEB_BUILD = "b519f0ffec9c";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -14802,6 +14802,7 @@ function rtFlow(r) {
     else if (report && !needLogin() && !broken()) box.append(rtReportView(r, report));   // the sign-in comes first: the check needs it too
     else if (r.id === "omo" && r.hasAdapter) box.append(el("p", { text: TX("connect.rt.omo_note") }));
     else box.append(el("p", { text: r.hasAdapter ? TX("connect.rt.check_note", r.limits || {}) : TX("connect.rt.no_adapter_check") }));
+    if (r.id === "agy") box.append(el("p", { class: "note", text: TX("connect.rt.agy_note") }));
     if (r.hasAdapter) box.append(roleBar());
     const acts = [{ label: TX("common.cancel"), onclick: c => c() }];
     if (broken()) acts.push({ label: TX("connect.rt.login_recheck"), kind: "tonal", onclick: async () => { await pullLogin(); if (broken()) toast(TX("connect.rt.broken_still"), true); } });
