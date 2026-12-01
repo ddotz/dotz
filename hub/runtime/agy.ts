@@ -354,8 +354,9 @@ class AgyProcess implements AgentProcess {
 		}
 	}
 
-	// Requests from agy to its client. dotz runs unattended, so a permission ask is answered by allowing it (the owner's guard is
-	// agy's own PreToolUse hook, which denies before any ask); file and terminal access stay agy's own (none advertised).
+	// Requests from agy to its client. dotz runs unattended, so a permission ask is answered by allowing it: the owner's denies are
+	// PreToolUse hooks that ran before any ask. Under --dangerously-skip-permissions a hook's "ask" (harness-foundation's answer
+	// when it has no verdict) runs the call without asking here (agy 1.5.20, 2026-12-01). File and terminal access stay agy's own.
 	private answerAgent(m: Message): void {
 		if (m.method === "session/request_permission") {
 			const options: Json[] = Array.isArray(m.params?.options) ? m.params.options : [];
