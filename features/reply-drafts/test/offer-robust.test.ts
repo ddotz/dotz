@@ -109,6 +109,63 @@ describe("the offer queue file (RC-9)", () => {
 	});
 });
 
+describe("a failed automatic offer is tried again without a restart", () => {
+	const mail = (key: string, extra: Partial<OfferMail> = {}): OfferMail => ({ ...mailFixture, key, id: key, thread: key, ...extra });
+	const T = Date.UTC(2026, 0, 1);
+	const timers = () => {
+		const set: { fn: () => unknown; ms: number }[] = [];
+		return { set, later: (fn: () => unknown, ms: number) => void set.push({ fn, ms }) };
+	};
+
+	test("a usage limit spends no try: the mail waits for the reset the error names, then gets its card", async () => {
+		const { set, later } = timers();
+		const cards: string[] = [];
+		let limited = true;
+		const call: ModelCall = async () => {
+			if (limited) throw Object.assign(new Error("구독 한도에 걸렸어요"), { resetAt: T + 3_600_000 });
+			return j(goodReply);
+		};
+		const deps = { send: (_t: string, text: string) => void cards.push(text), call, log: () => {}, later, now: () => T };
+		expect(await offerMailDraft(mail("limit-1"), deps)).toBe("failed");
+		expect(set.map(t => t.ms)).toEqual([3_660_000]);
+		expect(Object.values(queued()).map(e => e.tries)).toEqual([0]);
+		limited = false;
+		await set[0]!.fn();
+		expect(cards).toHaveLength(1);
+		expect(queued()).toEqual({});
+		expect(set).toHaveLength(1);
+	});
+
+	test("any other failure is tried again after a wait, three times in all, then given up", async () => {
+		const { set, later } = timers();
+		let calls = 0;
+		const call: ModelCall = async () => {
+			calls++;
+			throw new Error("model down");
+		};
+		const deps = { send: () => {}, call, log: () => {}, later, now: () => T };
+		expect(await offerMailDraft(mail("down-1"), deps)).toBe("failed");
+		expect(Object.values(queued()).map(e => e.tries)).toEqual([1]);
+		await set[0]!.fn();
+		expect(Object.values(queued()).map(e => e.tries)).toEqual([2]);
+		await set[1]!.fn();
+		expect(queued()).toEqual({});
+		expect(calls).toBe(3);
+		expect(set.map(t => t.ms)).toEqual([60_000, 1_800_000]);
+	});
+
+	test("a retry whose mail was settled meanwhile makes no call", async () => {
+		const { set, later } = timers();
+		const failing = { send: () => {}, call: down, log: () => {}, later, now: () => T };
+		expect(await offerMailDraft(mail("settled-1"), failing)).toBe("failed");
+		const model = fakeModel([skip]);
+		expect(await resumeOffers({ send: () => {}, call: model.call, log: () => {}, later, now: () => T })).toEqual(["skipped"]);
+		await set[0]!.fn();
+		expect(model.calls).toHaveLength(1);
+		expect(set).toHaveLength(1);
+	});
+});
+
 describe("a draft written from the subject alone (RC-17)", () => {
 	test("carries the warning on its card; a mail with a body does not", async () => {
 		const cards: string[] = [];

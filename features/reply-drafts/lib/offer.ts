@@ -49,6 +49,9 @@ export type OfferDeps = BoxDeps & {
 	/** The owner's own addresses for a mail source (hub/mail-state.ts ownAddressesFor in the gateway): never a recipient of 전체 답장, and a mail from one gets no draft. Absent = the mail's 받는 사람. */
 	own?: (source: string) => string[];
 	replyTo?: (m: OfferMail) => Promise<RawReplyTo | undefined>;
+	/** Runs the retry of a failed automatic offer after `ms` (an unref'd timer by default) and the clock it reads; tests inject both. */
+	later?: (fn: () => unknown, ms: number) => void;
+	now?: () => number;
 };
 
 // The text a model call sees is capped; a long thread's tail (quoted history) adds tokens and nothing for the reply.
@@ -146,7 +149,13 @@ const READ_AHEAD = 2;
 let readingAhead = 0;
 
 const SUBJECT_ONLY = "본문을 읽지 못해 제목만 보고 썼어요";
-const OFFER_TRIES = 3;
+// A failed automatic offer is tried again after these waits, then given up. A usage limit whose end the error names (hub/model-runner.ts
+// ProviderBlockedError.resetAt) spends no try: the mail waits until the limit ends.
+const RETRY_MS = [60_000, 30 * 60_000];
+const OFFER_TRIES = RETRY_MS.length + 1;
+const RESET_MARGIN_MS = 60_000;
+const limitEnd = new WeakMap<OfferMail, number>();
+const retrying = new Set<string>();
 type Queued = { mail: OfferMail; tries: number };
 type QueueFile = Record<string, Queued>;
 const logOf = (deps: OfferDeps): ((line: string) => void) => deps.log ?? console.error;
@@ -203,14 +212,38 @@ function markFailed(m: OfferMail, deps: OfferDeps): void {
 	}
 }
 
+function noteLimit(e: unknown, m: OfferMail): void {
+	const resetAt = (e as { resetAt?: unknown }).resetAt;
+	if (typeof resetAt === "number") limitEnd.set(m, resetAt);
+}
+
+function retryLater(j: Job, ms: number): void {
+	if (retrying.has(j.thread)) return;
+	retrying.add(j.thread);
+	const log = logOf(j.deps), later = j.deps.later ?? ((fn, wait) => void setTimeout(fn, wait).unref?.());
+	later(() => {
+		retrying.delete(j.thread);
+		const entry = readQueue(log)[j.thread];
+		if (!entry || waitingByThread.has(j.thread)) return;
+		return enqueue(entry.mail, j.deps, false).catch(e => log(`reply draft: mail ${entry.mail.key} not offered again: ${(e as Error).message}`));
+	}, ms);
+}
+
 function settleQueued(j: Job, result: OfferResult): void {
+	const now = (j.deps.now ?? Date.now)(), resetAt = limitEnd.get(j.m) ?? 0;
+	const left = resetAt > now ? resetAt + RESET_MARGIN_MS - now : 0;
+	let wait: number | undefined;
 	changeQueue(logOf(j.deps), queue => {
 		const entry = queue[j.thread];
 		if (!entry || waitingByThread.has(j.thread)) return;
-		if (result === "failed" && entry.tries + 1 < OFFER_TRIES) entry.tries++;
+		if (result === "failed" && left > 0) wait = left;
+		else if (result === "failed" && entry.tries + 1 < OFFER_TRIES) wait = RETRY_MS[entry.tries++];
 		else delete queue[j.thread];
 	});
 	if (result === "failed") markFailed(j.m, j.deps);
+	if (wait === undefined) return;
+	if (left > 0) logOf(j.deps)(`reply draft: mail ${j.m.key} waits for the usage limit to end, offered again in ${Math.round(left / 60_000)} min`);
+	retryLater(j, wait);
 }
 
 function lookupReplyTo(m: OfferMail, deps: OfferDeps): Promise<RawReplyTo | undefined> {
@@ -350,6 +383,7 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 				hit = await matchMail({ from: item.from, subject: item.subject, text: item.text }, rules, judges.map(b => b.judge.text), callOf(flow, item, m.key, "rule"));
 			} catch (e) {
 				log(`reply draft: rules for mail ${m.key} not matched: ${(e as Error).message}`);
+				noteLimit(e, m);
 				if (!requested && !auto) return "failed";
 			}
 		}
@@ -439,6 +473,7 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		return "offered";
 	} catch (e) {
 		log(`reply draft: offer for mail ${m.key} failed: ${(e as Error).message}`);
+		noteLimit(e, m);
 		return "failed";
 	} finally {
 		// Every model call this draft made (skipped, failed or offered), so a slow or costly draft can be traced.
