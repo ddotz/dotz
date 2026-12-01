@@ -35,9 +35,7 @@ export const FALLBACK_TITLE = { youtube: "유튜브 영상", instagram: "인스�
 export const isUntitled = (c: { postTitle: string }): boolean => !c.postTitle || c.postTitle === FALLBACK_TITLE.youtube || c.postTitle === FALLBACK_TITLE.instagram;
 export type PostInfo = { title: string; link?: string; thumb?: string };
 
-// A failed post: `code` is a reason code of hub/reply-reasons.ts, `sent` says whether it may still have gone up. An adapter that does not say
-// `sent: "no"` is treated as "maybe" (a double post is worse than a question). `reason` is plain Korean; `detail` is raw tool text, for the log only;
-// `said` is the reason the place itself gave for refusing (a site script's `reason`), which the card shows beside `reason`.
+// An adapter that does not say `sent: "no"` is treated as "maybe" (a double post is worse than a question). `detail` is raw tool text, for the log only; `said` is the place's own stated reason, for the card.
 export type ReplyOutcome = { ok: true; ref?: string } | { ok: false; reason: string; code?: string; sent?: "no" | "maybe"; detail?: string; said?: string };
 export type CommentAdapter = {
 	kind: SourceKind;
@@ -85,9 +83,7 @@ export type ReplyRequest = { code: string; approval: Approval; text?: string; re
 export type GateDeps = { store: Store; adapters: Partial<Record<SourceKind, CommentAdapter>>; now: () => number; collector: string; inflight: Set<string>; claimFile: (draft: string) => string; onState?: (r: Reply) => void; log?: (line: string) => void };
 /** A refusal carries the reason code of hub/reply-reasons.ts when the gate gave it. */
 export type GateResult = { ok: true; reply: Reply; done: Promise<Posted> } | { ok: false; reason: string; code?: string };
-/** A finished send: the stored record, plus what the place itself answered when it refused, masked and bounded and never stored here: `detail`
- * (its raw answer, for the gateway's log and send record, never on a card) and `said` (the reason it stated, for the card, only when nothing went up).
- * A crash's text is not the place's answer: log only. */
+/** `detail` and `said` are masked, bounded and never stored here; a crash's text is not the place's answer: log only. */
 type Posted = Reply & { detail?: string; said?: string };
 const UNKNOWN_REASON = "보내다가 문제가 생겼어요";
 const DETAIL_MAX = 300;

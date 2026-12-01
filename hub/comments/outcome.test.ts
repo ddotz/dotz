@@ -43,7 +43,6 @@ test("youtube: each thrown error is classified by its class and stage", async ()
 		const out = await youtubeAdapter(() => api).reply(src("youtube"), comment("s"), "hi", "send:1");
 		expect([err.message, pick(out)]).toEqual([err.message, { code, sent }]);
 		if (!out.ok) expect(out.detail).toBe(err.message);
-		// A refusal says what the platform answered, for the card.
 		if (!out.ok) expect(out.said).toBe(code === "rejected" ? "403 commentsDisabled" : undefined);
 	}
 });

@@ -143,7 +143,7 @@ const real = (p: string): string | undefined => {
 		return undefined;
 	}
 };
-/** Whether `path` is on that deny-list: a file a session names may not leave as a mail attachment either (hub/draft-attach.ts cardFilePaths). */
+/** Whether `path` is on that deny-list. */
 export const secretPath = (path: string): boolean => DENY.test(real(path) ?? path);
 
 // Allowed roots: uploads, the lanes' report folders, each lane's working folder (never the home folder itself or the data

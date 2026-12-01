@@ -70,7 +70,6 @@ test("a command is looked up on the PATH as it is now, so the folder the test pr
 	process.env.PATH = `${dir}:${before ?? ""}`;
 	try {
 		expect(await runLimited(["dotz-path-probe"], 5000)).toMatchObject({ code: 0, stdout: "from the new folder\n" });
-		// The mail CLI of a test is the preload's refusing one, never the machine's.
 		expect(await runLimited(["zele", "--version"], 5000)).toMatchObject({ code: 127 });
 	} finally {
 		process.env.PATH = before;

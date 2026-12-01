@@ -36,7 +36,6 @@ function rqItemRow(i) {
   return { key: `i:${rqPcKey(i.pc)}|${i.ref}`, state: bad ? "fail" : "ask", who: (i.original && i.original.who) || i.draft.to || "", what: i.draft.text, inst: i.app, app: i.label, pc: i.pc || null, at: i.at, why: bad && i.send.reason ? i.send.reason.text : "", slow: !!(i.send && i.send.slow), it: i };
 }
 // The one number: what waits on the owner (답 필요 + 실패 as the screen shows them), of every computer.
-// A reply he approved that the site holds back (send.slow) is listed with its card, and is no longer his to answer.
 const rqOwed = r => r.state !== "sent" && !r.slow;
 const rqWaiting = () => rqRows().filter(rqOwed).length;
 const rqAskCount = () => rqRows().filter(r => r.state === "ask" && !r.slow).length;

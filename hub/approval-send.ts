@@ -56,7 +56,7 @@ type Hold = { approvedAt: number; wait: number };
 const PROVE_EVERY_MS = 10 * 60_000;
 /** `slow`: the place blocked the reply (or one before it in its line) without posting it; the approval is kept and the reply waits its turn in the line, shown as approved, not as failed. */
 export type AutoRetry = { attempt: number; max: number; nextAt: number; slow?: true };
-/** `detail`: what the place itself answered to the last try (hub/reply-types.ts SendOutcome), kept with the job, never shown on a card (the card's own words come in the reason's `said` value). */
+/** `detail`: what the place itself answered to the last try (hub/reply-types.ts SendOutcome), kept with the job, never shown on a card */
 type Ended = { reason?: Reason; safeToAuto?: boolean; auto?: AutoRetry; attempts?: number; detail?: string; cause?: "cancel" | "restart" };
 type Kept = SendJob & { state: "queued" | "sending" | "undo" | "failed" | "unsure" } & Partial<Hold> & Ended;
 /** `parked`: the kept row this job waits on while its place rests; a row that is no longer that one (edited, dropped, approved again) means this copy must not run. */
@@ -243,10 +243,9 @@ export function createApprovalSender(deps: SenderDeps) {
 		l.run = drain(t.lane, l.jobs);
 	}
 
-	// A place that asked to wait gets no other card of its lane before the first wait of that reason is over.
 	const restUntil = new Map<string, number>();
 	const RATE_REST_MS = policyOf("rate_limited").auto?.waits[0] ?? 60_000;
-	// A reply waiting on a resting place is kept as a failed send code will retry, so an edit or a drop forgets it like any other; `sendOf` shows it as approved.
+	// Kept as a retry of code's own, so an edit or a drop forgets it like any other.
 	function park(w: LaneJob, key: string): void {
 		if (w.kind !== "comment" || w.action === "send-mail" || w.force || w.parked) return;
 		const reason = reasonOf("rate_limited");
@@ -255,7 +254,6 @@ export function createApprovalSender(deps: SenderDeps) {
 	}
 	// The lane is dropped in the same tick its last job is taken, so a job queued later always starts a new runner.
 	async function drainJobs(key: string, jobs: LaneJob[]): Promise<void> {
-		// Blocks in a row at this place: every reply in the line shares its waits, so a site that is down ends all of them in about the time one would take.
 		let streak = 0;
 		for (let j = jobs.shift(); j; j = jobs.shift() ?? (lanes.delete(key), undefined)) {
 			const rest = (restUntil.get(key) ?? 0) - now();
@@ -293,7 +291,6 @@ export function createApprovalSender(deps: SenderDeps) {
 			} else {
 				if (o.sent === "yes" || o.sent === "partial") streak = 0;
 				if (o.sent === "no" && o.code === "rate_limited") restUntil.set(key, now() + RATE_REST_MS);
-				// One reply at a time into a place that was blocking a moment ago.
 				else if (auto?.slow) restUntil.set(key, now() + RATE_REST_MS);
 			}
 			if (o.sent === "yes" || o.sent === "partial") learnFrom(deps, j);
@@ -307,7 +304,6 @@ export function createApprovalSender(deps: SenderDeps) {
 	function ended(j: SendJob, o: SendOutcome | MailLeft, tries: number, slow?: SlowTurn): void {
 		const e = endOf({ j, o, tries, prior: kept.get(j.ref)?.auto?.attempt ?? 0, canRepair: !!deps.repair, at: now(), slow });
 		set(j, e.state, e.text, undefined, e.ended);
-		// A blocked reply has no timer of its own: it goes back into its place's line (drainJobs), which rests until `nextAt`.
 		if (e.ended.auto && !slow) schedule(j, e.ended.auto);
 	}
 	// An automatic attempt: after its wait, the repair its reason asks for (a failed repair ends it for the owner), then the whole send again
@@ -431,10 +427,7 @@ export function createApprovalSender(deps: SenderDeps) {
 	};
 }
 
-// A comment site that answered "not now" posted nothing: the owner's approval stands and code posts the reply later. A refusal that says why,
-// a mail, and his own forced send are his to decide.
 const blocked = (j: LaneJob, o: SendOutcome | MailLeft): boolean => j.kind === "comment" && j.action !== "send-mail" && !j.force && o.sent === "no" && (o.code === "rate_limited" || (o.code === "rejected" && !o.vars?.said));
-/** Runs one send: the in-process sender when there is one, else the CLI. */
 async function runOne(deps: Pick<SenderDeps, "runJob" | "run" | "log">, j: SendJob & { kind: SendKind }): Promise<SendOutcome | MailLeft> {
 	const inProcess = deps.runJob?.(j);
 	if (inProcess) return inProcess;
@@ -445,9 +438,7 @@ async function runOne(deps: Pick<SenderDeps, "runJob" | "run" | "log">, j: SendJ
 	deps.log(`approved send ${j.ref} in ${j.conv}: exit ${r.code}, ${o.sent}${"code" in o ? ` ${o.code}` : ""}${r.code !== 0 ? ` (${lastLine(r.out).slice(0, 200)})` : ""}${"detail" in o && o.detail ? `; it said: ${o.detail}` : ""}`);
 	return o;
 }
-/** A blocked reply's turn: the blocks before it at its place, and when the place may be tried again. */
 type SlowTurn = { done: number; nextAt: number };
-/** How one ended send is kept: sent, surely not sent (retried by code when its policy allows; `prior` automatic attempts were made before) or may have gone out. */
 function endOf(a: { j: SendJob; o: SendOutcome | MailLeft; tries: number; prior: number; canRepair: boolean; at: number; slow?: SlowTurn }): { state: "sent" | "unsure" | "failed"; text: string; ended: Ended } {
 	const { j, o, tries, slow } = a;
 	if (o.sent === "yes") return { state: "sent", text: o.cleanup ? SENT_CLEANUP_TEXT : "", ended: {} };
@@ -461,9 +452,8 @@ function endOf(a: { j: SendJob; o: SendOutcome | MailLeft; tries: number; prior:
 	const next: AutoRetry = slow ? { attempt: done + 1, max: auto.max, nextAt: slow.nextAt, slow: true } : { attempt: done + 1, max: auto.max, nextAt: a.at + (auto.waits[done] ?? auto.waits.at(-1) ?? 0) };
 	return { state: "failed", text: reason.text, ended: { reason, safeToAuto: true, auto: next, attempts: tries, ...said } };
 }
-/** The repair a failed send's reason asks for before code sends it again: undefined when it may go on, `stale` when the job changed meanwhile, `unfixed` when the repair
- * did not work, or the gate's refusal. A draft changed since the owner's 보내기 is not repaired into a send; a repair that left the approved version as it was (a re-login)
- * goes on, one that changed it (a "Re:" subject) is a version he never saw: nothing is sent and he approves the repaired one. */
+/** undefined when the send may go on. A draft changed since the owner's 보내기 is not repaired into a send, and a repair that changed the approved version (a "Re:" subject)
+ * is a version he never saw: nothing is sent and he approves the repaired one. */
 async function repairFirst(deps: Pick<SenderDeps, "repair" | "fingerprint" | "log">, j: SendJob, code: ReasonCode, stillFailed: () => boolean): Promise<ReasonCode | "stale" | "unfixed" | undefined> {
 	const refusal = await unapproved(deps, j);
 	if (!stillFailed()) return "stale";
@@ -480,7 +470,6 @@ async function repairFirst(deps: Pick<SenderDeps, "repair" | "fingerprint" | "lo
 	const after = await unapproved(deps, j);
 	return stillFailed() ? after : "stale";
 }
-/** The jobs the file kept, or undefined when it cannot be read. */
 function loadKept(store: NonNullable<SenderDeps["store"]>, log: SenderDeps["log"]): Kept[] | undefined {
 	try {
 		return store.load().filter((x): x is Kept => !!x && typeof x === "object" && typeof (x as Kept).ref === "string" && typeof (x as Kept).conv === "string" && typeof (x as Kept).title === "string" && ["send", "send-main", "send-mail", "send-as-is"].includes((x as Kept).action) && ["queued", "sending", "undo", "failed", "unsure"].includes((x as Kept).state));
@@ -593,7 +582,6 @@ export function outcomeOf(r: { code: number; out: string; timedOut?: boolean }):
 		const detail = detailOf(replyMaybe);
 		return { sent: "maybe", code: isReasonCode(replyMaybe.code) ? replyMaybe.code : "unknown", ...(detail ? { detail } : {}) };
 	}
-	// A reply that did not go up is the cause; the mail line after it only says that no mail went either.
 	const said = lines.find(x => x.part === "reply" && x.sent === "no") ?? lines.at(-1);
 	if (said) {
 		if (said.sent === "yes") return { sent: "yes" };

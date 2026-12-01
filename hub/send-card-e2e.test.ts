@@ -1,7 +1,3 @@
-// End to end on the real modules, nothing faked but the mail CLI: a send-approval card the session wrote by hand (its text and `[file]` lines)
-// goes out through the gateway's outbound path -> a new-mail draft holding the files -> GET /api/reply/queue and GET /api/drafts/<id>/files show
-// them -> POST /api/reply/act 보내기 -> at the undo window's end the gateway's sender runs the draft CLI, whose `zele` (a recording script ahead
-// on PATH) gets `mail send --attach <file>` with the file's bytes. And a hand-written card whose conversation is gone still closes on 보내지 않기.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +25,6 @@ const bin = join(tmp, "bin");
 const calls = join(tmp, "calls");
 const got = join(tmp, "got");
 for (const d of [lib, bin, got]) mkdirSync(d, { recursive: true });
-// The fake mail CLI: one line of JSON per call, and a copy of every file handed to `--attach` as it was at that moment.
 writeFileSync(
 	join(bin, "zele"),
 	`#!/bin/sh\nif [ "$1" = whoami ]; then echo "me@example.com"; exit 0; fi\nprev=\nfor a in "$@"; do [ "$prev" = --attach ] && cp "$a" "${got}/"; prev=$a; done\n"${process.execPath}" -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + "\\n")' "${calls}" "$@"\necho sent\n`,
@@ -64,7 +59,7 @@ const until = async (done: () => boolean) => {
 };
 
 test("a hand-written send card with [file] lines: the queue item holds the files and the approved mail goes out with them", async () => {
-	// Bun.which reads the PATH the process started with unless it is handed the one of now.
+	// bun@1.4.4: Bun.which reads the PATH the process started with unless it is handed the one of now.
 	expect(Bun.which("zele", { PATH: process.env.PATH })).toBe(join(bin, "zele"));
 	const files = [join(lib, "겨울노래 연습 자료 (2).pdf"), join(lib, "겨울노래 A&B 녹음.mp3")];
 	files.forEach((f, i) => writeFileSync(f, `bytes of file ${i}`));
@@ -103,7 +98,6 @@ test("a hand-written send card with [file] lines: the queue item holds the files
 
 test("a hand-written card whose conversation is gone: 보내기 says it cannot be reached, 보내지 않기 closes it, neither is a 500", async () => {
 	const conv = "ch:100200300400500699";
-	// Two recipients: no store draft is made of it, so the card stays as written and its answer is the bot's turn in that conversation.
 	const card = `[ask] 메일 초안이에요\n${draftApprovalBlock({ to: "a@example.com, b@example.com", toLabel: "받는이", subject: "공지", body: "안녕하세요.", ref: "hand-gone", question: "이대로 보낼까?" })}`;
 	await out(conv, card);
 	const item = (await queue()).find(i => i.kind === "card" && i.conv === conv)!;
@@ -116,11 +110,8 @@ test("a hand-written card whose conversation is gone: 보내기 says it cannot b
 	expect(listNotices(500).items.some(n => n.decision?.state === "open" && n.decision.to === conv)).toBe(false);
 });
 
-// Where a hand-written card can have been asked: the web's main chat and 알림, the Discord main, 알림 and 작업 기록 channels, a work channel;
-// and the ones that take no answer any more: a channel that is no work channel now, a mail that is gone, a session that is gone.
 const REACHED = ["main", "alert", `ch:${ids.chat}`, `ch:${ids.alert}`, `ch:${ids.worklog}`, `ch:${ids.work}`];
 const GONE = ["ch:900000000000000099", "mail:nokey", "lane:nope"];
-// A field of the posted JSON: mostly a value its act reads, sometimes any text or what is no text at all.
 const junk = fc.oneof(fc.string(), fc.constantFrom<unknown>(7, null, true, false, [], {}));
 const words = fc.oneof(fc.string(), fc.constantFrom("", "  ", "더 짧게", "a'b\"c & d; $(x) `y` ~", "한\u1100\u1161 글"));
 const field = (good: fc.Arbitrary<unknown>) => fc.oneof({ weight: 5, arbitrary: good }, { weight: 1, arbitrary: junk });
@@ -134,7 +125,6 @@ const oneAct = fc.record(
 	},
 	{ requiredKeys: ["ref", "action"] },
 );
-// What the gateway takes as an act: text where text is read, one of the named values where a choice is read. Written out here, apart from the code under test.
 const text = (v: unknown) => v === undefined || typeof v === "string";
 const wellFormed = (a: Record<string, unknown>) =>
 	typeof a.ref === "string" && a.ref !== "" && a.action !== "bogus" && a.action !== "" && text(a.change) && text(a.text) && text(a.subject) && text(a.hash)
@@ -143,7 +133,6 @@ const wellFormed = (a: Record<string, unknown>) =>
 const step = fc.record({ acts: fc.array(oneAct, { minLength: 1, maxLength: 3 }), batch: fc.boolean(), agent: fc.boolean() });
 let made = 0;
 
-// Found by the property below (seed -848717339): a `change` that is no text threw inside the card's answer line, a 500 at the server.
 test("an act whose field is not the type it is read as is refused 400 and leaves the card open, alone or in a list", async () => {
 	await out("main", `[ask] 메일 초안이에요\n${draftApprovalBlock({ to: "a@example.com, b@example.com", toLabel: "받는이", subject: "공지", body: "안녕하세요.", ref: "hand-bad", question: "이대로 보낼까?" })}`);
 	for (const bad of [{ change: true }, { change: 7 }, { text: {} }, { subject: [] }, { hash: 1 }, { part: "both" }, { scope: 3 }, { asIs: "yes" }, { as: "later" }, { reopen: "y" }]) {

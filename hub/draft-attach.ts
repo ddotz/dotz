@@ -62,7 +62,6 @@ export function askedFiles(ref: string): { name: string; size: string; path: str
 	}
 	return undefined;
 }
-// The `[file]` line of `text` behind each `> 첨부:` name, in the names' order (matched by file name, a line for one name); undefined when a name has none.
 function namedLines(names: string[], text: string): string[] | undefined {
 	const lines = fileLinePaths(text);
 	const out: string[] = [];
@@ -73,9 +72,7 @@ function namedLines(names: string[], text: string): string[] | undefined {
 	}
 	return out;
 }
-/** The files a hand-written send card names, read before its store draft is made (hub/approval-queue.ts storeCard): each `> 첨부:` name is a `[file] /absolute/path` line of the
- * same post. Throws for a name with no line and for a path that cannot go on a mail: no file here (one iCloud keeps away counts: it is attached as it downloads), on the secret
- * deny-list, empty, or past the size a draft holds. */
+/** Throws for a `> 첨부:` name with no `[file]` line in the post and for a path that cannot go on a mail. A file iCloud keeps away counts as here: it is attached as it downloads. */
 export function cardFilePaths(d: Pick<DraftApproval, "attachments">, text: string): string[] {
 	const names = (d.attachments ?? []).map(a => a.name);
 	const lines = namedLines(names, text);
@@ -93,8 +90,7 @@ export function cardFilePaths(d: Pick<DraftApproval, "attachments">, text: strin
 		return p;
 	});
 }
-/** Puts those files on the card's store draft: one whose bytes the draft already holds is left, and a held file of the same name with other bytes is the earlier version, so it goes.
- * One that cannot be copied now waits in wantFiles (the card and the send gate say so) and is retried in the background. */
+/** A held file of the same name with other bytes is the earlier version, so it goes. One that cannot be copied now waits in wantFiles and is retried in the background. */
 export async function stageCardFiles(rec: DraftRec, files: string[], opts: StageOpts = {}): Promise<DraftRec> {
 	const key = (name: string, path: string) => `${name}\n${fileDigest(path)}`;
 	const names = new Set(files.map(p => stagedName(basename(p))));

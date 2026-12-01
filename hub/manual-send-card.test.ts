@@ -152,7 +152,6 @@ test("(f) the files a hand-written card names in 첨부 and [file] lines are on 
 	expect(stagedFiles(rec.id).map(f => [f.name, f.size])).toEqual([[SCORE, 9]]);
 	expect(parseDraftApproval(stored)).toMatchObject({ ref: rec.id, attachments: [{ name: SCORE }] });
 	expect(stored).not.toContain("확인: 저장소 초안으로");
-	// The card written again with a second file: the same draft, the first file once and the new one beside it.
 	const mr = fileAt("바다 노래 MR(부분)_새버전.mp3", "mp3");
 	await storeCard("ch:100200300400500600", `${fileCard("mail:again", "yu@example.com", "겨울노래 2탄 자료", [SCORE, basename(mr)], "MR도 같이 보내 드립니다.")}\n[file] ${path}\n[file] ${mr}`, hubDeps);
 	expect(listDrafts().filter(d => d.compose && d.to === "yu@example.com").map(d => d.id)).toEqual([rec.id]);
@@ -213,7 +212,6 @@ test("(f3) a file whose name holds two blanks in a row is still found behind the
 	expect(stagedFiles(listDrafts().find(d => d.compose && d.to === "blanks@example.com")!.id).map(f => f.name)).toEqual(["겨울노래 자료.pdf"]);
 });
 
-// File names as they sit in a library folder: Korean in either Unicode form, spaces, and the marks a shell or the card grammar could trip on.
 const PIECES = ["겨울노래", "자료집", "MR", "v2", " ", "  ", "&", ",", ", ", "(", ")", "(2)", "~", "'", "#", "+", "[", "]", ".", "-", "_", "`"];
 const nameArb = fc.tuple(fc.array(fc.constantFrom(...PIECES), { minLength: 1, maxLength: 8 }), fc.constantFrom("pdf", "mp3", "zip", "PDF")).map(([p, ext]) => `${p.join("")}.${ext}`);
 // One 첨부 line names several files when every comma-separated part looks like a file name (draft-approval.ts fileNames), so a single name of that
@@ -251,7 +249,6 @@ test("(p) property: every file a hand-written card names is on its draft under i
 			const held = () => stagedFiles(id).map(f => [f.name, readFileSync(f.path, "utf8")]);
 			expect(held()).toEqual(want);
 			expect(parseDraftApproval(stored)?.attachments?.map(f => f.name)).toEqual(want.map(w => w[0]!));
-			// The card written again with another body: the same draft, each file once.
 			await storeCard(conv, `[ask] 메일 초안이에요\n${block("다시 정리해서 보내 드립니다.")}\n${made.map(m => m.line).join("\n")}`, hubDeps);
 			expect(drafts().map(d => d.id)).toEqual([id]);
 			expect(held()).toEqual(want);

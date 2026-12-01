@@ -186,7 +186,6 @@ describe("approval sender", () => {
 		await flush();
 		expect(g.started).toEqual(["D1", "RAAAAAA"]);
 		expect(s.results().find(x => x.ref === "D1")).toMatchObject({ state: "failed", safeToAuto: true, text: "사이트에서 잠시 뒤에 다시 하라고 했어요" });
-		// One timer of one minute, the place's rest: D1 went to the back of its line. Firing it starts D2, and D1 a minute after D2.
 		expect(timers.map(t => t.ms)).toEqual([60_000]);
 		clock += 60_000;
 		for (const t of timers.splice(0)) t.fn();
@@ -329,8 +328,6 @@ const ANSWERS: Record<Answer, { code: number; out: string }> = {
 };
 const MIN = 60_000;
 
-// A site whose answer to each run is scripted, on a clock only the test moves: `step` fires the earliest timer, `restart` is a new
-// gateway on the same job file (the old one's timers die with it).
 function site(answer: (ref: string, nth: number) => Answer, o: { fingerprint?: (ref: string) => string } = {}) {
 	let clock = 1_000_000;
 	let timers: { at: number; fn: () => void }[] = [];
@@ -395,7 +392,6 @@ describe("a site that blocks a reply keeps the owner's approval", () => {
 			expect(w.runs.map(r => r.ref)).toEqual(["D1"]);
 			for (const ref of ["D1", "D2", "D3"]) {
 				expect(w.of(ref)).toMatchObject(waitingApproved);
-				// Every surface reads it as an approved send on its way, with no button that asks for another 보내기.
 				expect(sendOf(w.of(ref))).toMatchObject({ state: "queued", slow: true, actions: [] });
 			}
 			await w.settle();
@@ -410,7 +406,6 @@ describe("a site that blocks a reply keeps the owner's approval", () => {
 		edited.approve("D1");
 		edited.approve("D2");
 		await flush();
-		// What an edit, a revise or a drop does (hub/reply-actions.ts): the waiting send is forgotten, the one behind it too.
 		expect([edited.s.forget("D1"), edited.s.forget("D2")]).toEqual([true, true]);
 		await edited.settle();
 		expect(edited.runs.map(r => r.ref)).toEqual(["D1"]);
@@ -443,7 +438,6 @@ describe("a site that blocks a reply keeps the owner's approval", () => {
 		expect(one.of("D1")).toMatchObject({ state: "failed", safeToAuto: false, reason: { code: "rejected" }, text: "사이트에서 이 글을 받지 않았어요" });
 		expect(sendOf(one.of("D1"))).toMatchObject({ state: "failed", actions: ["retry", "drop"] });
 
-		// A site that is down for every card: the cards share its waits, so all of them end in about the time one would.
 		const many = site(() => "429");
 		for (const ref of ["D1", "D2", "D3"]) many.approve(ref);
 		await many.settle();
@@ -460,7 +454,6 @@ describe("a site that blocks a reply keeps the owner's approval", () => {
 		expect(w.of("D1")).toMatchObject({ state: "failed", safeToAuto: false, text: "사이트에서 이 글을 받지 않았어요 (메일 초안이 없어요)" });
 		expect(w.of("D2")).toMatchObject({ state: "unsure", reason: { code: "net_cut" } });
 		expect(w.of("RAAAAAA")).toMatchObject({ state: "failed", safeToAuto: false, reason: { code: "rejected" } });
-		// A card's mail-only send is a mail, whatever the site of its reply.
 		const mailOnly = site((_ref, nth) => (nth === 0 ? "blocked" : "ok"));
 		mailOnly.approve("D1", { action: "send-mail" });
 		await mailOnly.settle();
@@ -495,7 +488,6 @@ describe("a site that blocks a reply keeps the owner's approval", () => {
 		await fc.assert(
 			fc.asyncProperty(fc.array(act, { maxLength: 30 }), answers, async (acts, script) => {
 				const broke: string[] = [];
-				// What the drafts' own store knows: a sent or unsure draft takes no new 보내기, an edited or refused one needs a new one.
 				const sent = new Set<string>(), unsure = new Set<string>(), closed = new Set<string>(REFS);
 				let n = 0, blockedAt = -Infinity;
 				const w = site(r => {

@@ -124,7 +124,6 @@ test("CS-2 an open card of a waiting draft asks for no settle pass; a card no ad
 	expect(w.settles).toEqual([]);
 });
 
-// A refusal that says why: one with no reason is a comment site holding the reply back, which the queue posts again by itself (approval-send.test.ts).
 const REJECTED = { code: 1, out: 'DOTZ_SEND {"sent":"no","code":"rejected","vars":{"said":"refused"},"detail":"refused"}' };
 
 test("a failed send whose draft was closed elsewhere (dropped or stale, not sent) is no 실패 row; the settle pass clears its record, not list", async () => {

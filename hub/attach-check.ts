@@ -43,7 +43,6 @@ const LATER = /나중|따로|별도로|내일|추후|다음에|이따|는\s*대�
 const FUTURE = /겠|[릴낼줄]\s*게|[릴낼]\s*께|예정|\bwill\b|'ll\b|\bgoing to\b|\bplan to\b/i;
 const PAST = /(?:했|드렸|보냈|하였)(?:습니다|어요|으니|고)|\b(?:sent|attached|enclosed|I've|I have)\b/i;
 const ASKS_TO_SEND = /(?:보내|보낼|공유|전달|전송|발송|송부|첨부)\s*(?:해\s*)?(?:주|달|줘)|\b(?:send|share|forward|attach)\s+(?:me|us)\b/gi;
-// "첨부합니다" is said of a file on this mail, whatever polite condition stands before it ("시간 되시면 확인 부탁드리며 파일 첨부합니다").
 const ATTACHES_NOW = /첨부\s*(?:합니다|드립니다|드려요|해요)/;
 const putsOff = (s: string): boolean => {
 	if (!SEND_TALK.test(s) || PAST.test(s) || ATTACHES_NOW.test(s)) return false;
@@ -57,14 +56,13 @@ const placeOf = (said: readonly string[], body: string): "본문" | "제목" => 
 	const own = new Set(sentences(body));
 	return said.some(s => own.has(s)) ? "본문" : "제목";
 };
-/** Where a draft says it sends a file: its body, or only the subject it wrote. */
 export const claimPlace = (subject: string | undefined, body: string): "본문" | "제목" | undefined => {
 	const said = promises(ownClaimText(subject, body));
 	return said.length ? placeOf(said, body) : undefined;
 };
 /** The one reading of "this draft promises a file" the send gate uses; the card's warning asks it too, so card and gate agree. */
 export const promisesAttachment = (subject: string | undefined, body: string): boolean => claimPlace(subject, body) !== undefined;
-/** A subject that says a file is sent over a body that only promises it for later: the two cannot both be right. */
+/** The subject says a file is sent; the body only promises it for later. */
 export const subjectOutrunsBody = (subject: string | undefined, body: string): boolean => claimPlace(subject, body) === "제목" && sentences(body).some(putsOff);
 const DECLINES = /판매\s*(?:중|하고\s*있|합니다|됩니다|처)|https?:\/\/|링크|(?:제공|공유|발송|전달)[^.\n]{0,10}(?:어렵|어려|불가|하지\s*않|못\s*하|할 수 없)/i;
 const kindsIn = (text: string): Set<FileKind> => new Set(words().kinds.filter(([, re]) => re.test(text)).map(([k]) => k));

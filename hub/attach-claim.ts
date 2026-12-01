@@ -32,9 +32,9 @@ function sendsFileIn(text: string): boolean {
 }
 /** A sentence that says it sends a reply, a link, an address, an account or a date ("회신 보내드립니다"): sending, but not a file. */
 export const NON_FILE_SEND = new RegExp(`(?:회신|답변|답장|답신|링크|주소|계좌(?:번호)?|일정)(?:을|를|은|는|도|만)?\\s*(?:[가-힣A-Za-z0-9]+\\s+)?(?:${SENDS})`, "i");
-/** The text says it attaches or sends a file: the rule behind the card's amber note and the send gate's `missing` issue. */
 /** The endings that make a clause a condition ("알려주시면", "확인되면", "주신다면"); what follows waits on it. */
 export const CONDITION_END = "(?:시면|으면|다면|라면|하면|되면|[기리이니]면)";
+/** The text says it attaches or sends a file: the rule behind the card's amber note and the send gate's `missing` issue. */
 export const claimsAttachment = (text: string): boolean => (CLAIM.test(text) || sendsFileIn(text)) && !NO_CLAIM.test(text);
 /** "보내드린 문서는 ...", "보낸 PDF": a phrase that refers back to a file of an earlier mail. The card notes it; the send gate drops it before it judges. */
 export const REFERS_BACK = /(?:보내\s*드린|보낸)\s*\S+/g;

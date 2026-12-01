@@ -49,7 +49,6 @@ export type OfferDeps = BoxDeps & {
 	/** The owner's own addresses for a mail source (hub/mail-state.ts ownAddressesFor in the gateway): never a recipient of 전체 답장, and a mail from one gets no draft. Absent = the mail's 받는 사람. */
 	own?: (source: string) => string[];
 	replyTo?: (m: OfferMail) => Promise<RawReplyTo | undefined>;
-	/** Runs the retry of a failed automatic offer after `ms` (an unref'd timer by default) and the clock it reads; tests inject both. */
 	later?: (fn: () => unknown, ms: number) => void;
 	now?: () => number;
 };
@@ -149,8 +148,7 @@ const READ_AHEAD = 2;
 let readingAhead = 0;
 
 const SUBJECT_ONLY = "본문을 읽지 못해 제목만 보고 썼어요";
-// A failed automatic offer is tried again after these waits, then given up. A usage limit whose end the error names (hub/model-runner.ts
-// ProviderBlockedError.resetAt) spends no try: the mail waits until the limit ends.
+// A usage limit whose end the error names (hub/model-runner.ts ProviderBlockedError.resetAt) spends no try: the mail waits until the limit ends.
 const RETRY_MS = [60_000, 30 * 60_000];
 const OFFER_TRIES = RETRY_MS.length + 1;
 const RESET_MARGIN_MS = 60_000;

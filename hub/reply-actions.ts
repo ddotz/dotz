@@ -63,7 +63,6 @@ const SEND_LABEL = { send: "보내기", "send-as-is": "이대로 보내기", "se
 const ACTIONS = new Set(["send", "revise", "edit", "drop", "skip", "restore", "retry", "resolve", "undo", "learn-scope", "learn-once", "learn-keep"]);
 const PARTS = new Set<unknown>(["reply", "mail"] satisfies Part[]), SCOPES = new Set<unknown>(["recipient", "channel", "request", "everywhere"] satisfies LessonScope[]);
 const BAD_ACT = "ref와 action이 필요하고, 다른 값은 정해진 형식이어야 해요";
-/** An act arrives as posted JSON (the web, another computer, a room's route): it is taken only when every field is what the code below reads it as. */
 function isActInput(x: unknown): x is ActInput {
 	if (typeof x !== "object" || x === null) return false;
 	const i = x as Record<string, unknown>;
@@ -87,7 +86,6 @@ export function sendOf(r: SendResult | undefined, now: number = Date.now()): (Se
 	if (r.state === "undo") return { state: "undo", at: r.at, until: r.until ?? r.at, actions: [] };
 	if (r.state === "queued" || r.state === "sending") return { state: r.state, at: r.at, attempt: n, actions: [] };
 	if (r.state === "sent") return { state: "sent", at: r.at, how: "owner", today: sinceMidnight(r.at, now), actions: [] };
-	// The site blocked it without posting (hub/approval-send.ts `slow`): still approved and on its way, so no surface counts it as failed or offers 다시 보내기.
 	if (r.state === "failed" && r.safeToAuto === true && r.auto?.slow) return { state: "queued", at: r.at, attempt: n, slow: true, actions: [] };
 	const reason: Reason = r.reason ?? { code: r.state === "unsure" ? "unknown" : "tool_before_send", text: r.text };
 	const { actions, reopen } = policyOf(reason.code);

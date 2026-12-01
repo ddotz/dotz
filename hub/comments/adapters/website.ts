@@ -140,7 +140,7 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 	const CONFIG = "사이트 보내기 설정이 올바르지 않아요", UNKNOWN = "보내다가 문제가 생겼어요", REJECTED = "사이트에서 이 글을 받지 않았어요", LIMITED = reasonOf("rate_limited", { app: "사이트" }).text;
 	const TOO_MANY = /(?:HTTP|status)\s*429\b|(?<![\d(])429로\s*답|too many requests/i;
 	// A script that says why it did not post (`code`, e.g. original_gone when the comment was deleted on the site) keeps that cause, with the
-	// script's own reason as detail; a code that is no surely-not-sent reason, or none, is a refusal, or rate_limited when its reason names HTTP 429.
+	// script's own reason as detail; a code that is no surely-not-sent reason, or none, is a refusal.
 	const refusedBy = (out: { code?: unknown; reason?: unknown }, raw: string): ReplyOutcome => {
 		const said = typeof out.reason === "string" && out.reason.trim() ? out.reason.trim() : undefined;
 		if (isReasonCode(out.code) && policyOf(out.code).class === "no") return no(out.code, reasonOf(out.code, { app: "사이트" }).text, said ?? raw, said);

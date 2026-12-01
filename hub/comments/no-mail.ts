@@ -38,7 +38,7 @@ const promisesInSentence = (sentence: string): boolean => {
 /** Whether some sentence of a reply promises a mail or a file; a condition, a refusal, an ask back or a mail sent earlier promises nothing. */
 export const promisesMail = (text: string): boolean => text.split(/(?<=[.!?。])\s+|\n+/).some(promisesInSentence);
 
-/** `c` as the mail decision reads it. A comment that only names an address, after the same writer asked for a file on the same post, carries that ask's text after its own. */
+/** A comment that only names an address carries the same writer's earlier ask for a file on that post after its own text. */
 export function withAsk(c: Comment, all: () => readonly Comment[]): Comment {
 	if (c.mine || asksForFile(c.text) || !ADDRESS.test(c.text)) return c;
 	const who = (x: Comment) => x.authorId ?? x.author;

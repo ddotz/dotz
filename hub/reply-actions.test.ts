@@ -106,7 +106,6 @@ function world(o: { outcome?: string; reviseFails?: boolean; lesson?: string; fo
 		for (const fn of timers.splice(0)) fn();
 		await sender.idle();
 	};
-	/** The same without waiting for the queue to empty: a reply resting before its next try keeps its line open until a later timer. */
 	const tick = async (ms = 0) => {
 		clock += ms;
 		for (const fn of timers.splice(0)) fn();
@@ -646,7 +645,6 @@ test("a drop or a revise the model read from the owner's words is his pick namin
 	expect([d.picks.map(p => [p.n, p.label, p.from?.mid]), d.calls.drop, v.picks.map(p => [p.n, p.note, p.from?.mid]), a.picks]).toEqual([[[3, "보내지 않기", "m1"]], 1, [[2, "짧게", "m2"]], []]);
 });
 
-// A field of a posted act: mostly a value its act reads, sometimes any text or what is no text at all.
 const junk = fc.oneof(fc.string(), fc.constantFrom<unknown>(7, null, true, false, [], {}));
 const words = fc.oneof(fc.string(), fc.constantFrom("", "  ", "더 짧게", "a'b\"c & d; $(x) `y` ~", "한\u1100\u1161 글"));
 const field = (good: fc.Arbitrary<unknown>) => fc.oneof({ weight: 5, arbitrary: good }, { weight: 1, arbitrary: junk });
@@ -654,7 +652,6 @@ const anyAct = fc.record(
 	{
 		ref: fc.constantFrom<unknown>("RAAAAAA", "RAAAAAA", "RAAAAAA", "RBBBBBB", "RBBBBBB", "NOPE", "", 3, null),
 		action: fc.constantFrom("send", "send", "revise", "edit", "drop", "skip", "restore", "retry", "resolve", "undo", "learn-scope", "learn-once", "learn-keep", "bogus", ""),
-		// "@seen": the version the card shows now, as the web sends it with a 보내기.
 		hash: fc.oneof({ weight: 4, arbitrary: fc.constant("@seen") }, { weight: 1, arbitrary: field(words) }),
 		change: field(words), text: field(words), subject: field(words),
 		part: field(fc.constantFrom("reply", "mail")), scope: field(fc.constantFrom("recipient", "channel", "request", "everywhere")),
@@ -667,7 +664,6 @@ const anyWorld = fc.record({
 	comment: fc.boolean(),
 	outcome: fc.constantFrom(undefined, 'DOTZ_SEND {"sent":"no","code":"rejected"}', 'DOTZ_SEND {"sent":"no","code":"offline"}', 'DOTZ_SEND {"sent":"maybe","code":"net_cut"}'),
 	undoMs: fc.constantFrom(0, 5_000),
-	// Where the draft's card was asked: nowhere, the main chat, 알림, a channel, a mail conversation, a session that is gone.
 	cardConv: fc.constantFrom(undefined, "main", "alert", "ch:1", "mail:k1", "lane:gone"),
 	carded: fc.boolean(),
 });
@@ -683,7 +679,6 @@ test("property: on a stored draft of any kind and card conversation, no act of a
 				expect([200, 202, 400, 403, 404, 409, 422]).toContain(r.status);
 				await w.tick(s.wait);
 			}
-			// Whatever the acts left behind, a pending draft is never stuck: 보내지 않기 closes it, after the send in flight is called back or the unsure one is settled.
 			for (let round = 0; round < 30 && [...w.drafts.values()].some(d => d.draft.state === "pending"); round++) {
 				for (const d of [...w.drafts.values()].filter(v => v.draft.state === "pending")) {
 					const r = await w.replies.act({ ref: d.ref, action: "drop" }, owner);

@@ -107,7 +107,6 @@ onCommentMailOwed(cardKeptMail);
 
 export const reportSend = (r: SendResult): void => {
 	const send = sendOf(r);
-	// A reply the site blocked without posting is still approved and on its way (hub/approval-send.ts `slow`): its cards say so, not that it failed.
 	const slow = send?.state === "queued" && send.slow === true;
 	markDraftSend(r.conv, r.ref, slow ? "queued" : r.state, slow ? "" : r.text, r.until, r.reason?.code);
 	showSendOnCard(r.conv, r.ref, slow ? "slow" : r.state, r.text, r.until ? r.until - Date.now() : 0);

@@ -427,7 +427,6 @@ const REWRITABLE = /^the body is empty$|^the body is \d+ characters|^the text co
 export const rewritable = (failures: string[]): string[] => failures.filter(f => REWRITABLE.test(f));
 // With candidates: a body that promises a file the chosen files do not carry (hub/attach-check.ts missing | partial) is rewritten once, never shown as a warning.
 const ATTACH_FAILURE: Partial<Record<AttachIssueKind, string>> = { missing: "the body says a file is sent, but you chose no file: choose the file the message asks for from the list, or take the promise out of the body", partial: "the message asks for or the body promises a file that the files you chose do not cover: fix the choice or the body" };
-// A revise that turns "here is the file" into "tell me first" tends to keep the old subject: the send gate would stop that mail for a missing file.
 const SUBJECT_AHEAD = "the subject says a file is sent, but the body only promises it for later: rewrite the subject to match the body";
 
 // A real reply says "메일로 보내드렸습니다", so a draft copies it though nothing was sent (reply-voice test set, 1 in 49 at Sonnet medium and high alike).
