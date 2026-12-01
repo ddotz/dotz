@@ -52,7 +52,7 @@ async function prompt(m: Msg): Promise<void> {
 	if (text === "work") {
 		chunk("agent_thought_chunk", "thinking it over");
 		chunk("agent_message_chunk", "looking");
-		update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "List files", kind: "execute", status: "pending", rawInput: { command: "ls", toolSummary: "파일 목록 보기" } });
+		update({ sessionUpdate: "tool_call", toolCallId: "t1", name: "run_command", title: "ls", kind: "execute", status: "in_progress", rawInput: { CommandLine: "ls", toolSummary: "파일 목록 보기" } });
 		const permission = await ask("session/request_permission", { sessionId: "s-1", toolCall: { toolCallId: "t1" }, options: [{ optionId: "no", kind: "reject_once", name: "Reject" }, { optionId: "yes", kind: "allow_once", name: "Allow" }] });
 		log({ jsonrpc: "2.0", method: "permission-answer", params: permission.result });
 		update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "a\nb" } }] });
@@ -74,7 +74,7 @@ function handle(m: Msg): void {
 		case "session/resume":
 			if (process.env.FAKE_AGY_AUTH === "0") return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
 			mcp = m.params.mcpServers?.[0];
-			return send({ id: m.id, result: { ...(m.method === "session/new" ? { sessionId: "s-1" } : {}), models: { currentModelId: "gemini-3-flash", availableModels: [{ modelId: "gemini-3-flash", name: "Flash" }, { modelId: "gemini-3-pro", name: "Pro" }] } } });
+			return send({ id: m.id, result: { ...(m.method === "session/new" ? { sessionId: "s-1" } : {}), models: { currentModelId: "gemini-4-neon-low", availableModels: [{ modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" }, { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" }] } } });
 		case "session/set_model":
 			return send({ id: m.id, result: {} });
 		case "session/prompt":

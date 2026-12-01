@@ -27,7 +27,7 @@ test("login parsers: an account pool counts as signed in, garbage is unchecked",
 
 test("agy models: the signed-out notice (agy 1.5.20) is checked and not ready, a model listing is ready, no output is unchecked", () => {
 	expect(parseAgyAuth("Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.\n")).toEqual({ checked: true, ready: false, accounts: 0 });
-	expect(parseAgyAuth("Fetching available models...\ngemini-3-pro\ngemini-3-flash\n")).toEqual({ checked: true, ready: true, accounts: 1 });
+	expect(parseAgyAuth("Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\n")).toEqual({ checked: true, ready: true, accounts: 1 });
 	expect(parseAgyAuth("").checked).toBe(false);
 	expect(loginCommand("agy")).toBe("agy");
 });

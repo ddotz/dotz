@@ -4,18 +4,23 @@
 // hands it prompts and turns its session updates into AgentEvents. dotz's own tools reach it as the MCP server
 // extension/mcp-server.ts, named in session/new; guard and done gate come as agy hooks from the harness-foundation plugin.
 //
-// Seen without a login (agy 1.5.20): `initialize` answers loadSession, sessionCapabilities resume/close/load/list and
-// `_meta.antigravity.systemPrompt.append`; `session/new` fails with -32000 "Authentication required" until the owner signs
-// in. Everything after session/new follows the ACP spec and is not yet confirmed against a signed-in agy: the systemPrompt
-// _meta shape, session/set_model and the models list, `/compact` as a prompt, usage_update, tool names in tool_call frames,
-// how a steered prompt's own request answers. caps say "none" where nothing is known.
+// Seen against a signed-in agy 1.5.20: `session/new` (-32000 "Authentication required" until the owner signs in) answers the
+// models (ids without a provider, `gemini-4-neon-high`, also Claude ones), modes and configOptions; `_meta.antigravity.
+// systemPrompt.append` reaches the model; session/set_model takes effect on the next prompt; a turn sends usage_update
+// (used/size of a 1M window) and tool_call frames named by `name` (run_command, edit_file) with a hook denial as a failed
+// update; session/cancel answers the prompt with stopReason "cancelled" at once; session/resume in a new process keeps the
+// history and replays nothing; `/compact` as a prompt writes a CHECKPOINT step. Not seen yet: invoke_subagent frames and how a
+// steered prompt's own request answers.
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { parseSelector } from "../config.ts";
+import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { detectBinary } from "./detect.ts";
+import { touchedPath, withTouchedFiles } from "./handover-files.ts";
 import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
 
 const agyBin = (): string => process.env.DOTZ_AGY ?? (Bun.which("agy") ? "agy" : join(homedir(), ".local", "bin", "agy"));
@@ -25,10 +30,12 @@ const PROTOCOL_VERSION = 1;
 type Json = Record<string, any>;
 type Message = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: Json; result?: Json; error?: { code: number; message: string } };
 
-/** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes, the thinking suffix has no ACP counterpart yet. */
+/** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes and a thinking level becomes the id's own effort
+ * suffix (`gemini-4-neon:high` -> `gemini-4-neon-high`), the way agy names its models. */
 export function agyModel(selector: string): string {
-	const id = parseSelector(selector).model;
-	return id.replace(/^(google|agy)\//, "");
+	const { model, thinking } = parseSelector(selector);
+	const id = model.replace(/^(google|agy)\//, "");
+	return thinking && /^(low|medium|high|xhigh)$/.test(thinking) && !/-(low|medium|high|xhigh)$/.test(id) ? `${id}-${thinking}` : id;
 }
 
 // What reaches the dotz MCP server: the role markers the hub gives the agent, never a fallback key's value (DOTZ_KEY_*), which
@@ -52,7 +59,7 @@ function toolRow(u: Json): ActivityRow {
 	const args = u.rawInput && typeof u.rawInput === "object" ? (u.rawInput as Json) : {};
 	// agy's run_command carries `toolSummary`, the model's one-line intent; the frame's title stands in for the rest.
 	const intent = typeof args.toolSummary === "string" ? args.toolSummary : typeof u.title === "string" ? u.title : undefined;
-	const tool = String(u._meta?.antigravity?.toolName ?? u.kind ?? "tool");
+	const tool = String(u.name ?? u.kind ?? "tool");
 	const label = summary(args, intent);
 	return { type: "tool_call", tool, call_id: String(u.toolCallId ?? ""), intent: label, ...(ownIntent(args, intent) ? { said: true } : {}), text: label ? `${tool}: ${label}` : tool, args: JSON.stringify(args, null, 2) };
 }
@@ -148,6 +155,54 @@ export class AgyUpdates {
 		out.push({ type: "activity", row: { type: "turn_end", text: "turn finished" } }, { type: "turn_end" });
 		return out;
 	}
+}
+
+// agy's own record of a session: one JSON step per line (USER_INPUT with the prompt inside <USER_REQUEST>, PLANNER_RESPONSE with
+// the answer and tool_calls whose argument values are JSON-encoded strings, SYSTEM_MESSAGE and CHECKPOINT that are agy's own).
+const transcriptOf = (ref: string): string => join(homedir(), ".gemini", "antigravity-cli", "brain", ref, ".system_generated", "logs", "transcript.jsonl");
+const EDIT_TOOLS = /^(write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file|create_file|edit_notebook)$/;
+const decoded = (v: unknown): unknown => {
+	if (typeof v !== "string") return v;
+	try {
+		return JSON.parse(v);
+	} catch {
+		return v; // a plain string argument
+	}
+};
+
+/** The last exchanges of a saved agy session as handover text, with the files it edited. */
+export function recentExchanges(ref: string, file = transcriptOf(ref)): string | undefined {
+	if (!/^[0-9a-f-]{36}$/.test(ref)) return undefined;
+	let raw: string;
+	try {
+		raw = readFileSync(file, "utf8");
+	} catch {
+		return undefined; // no saved session under that id
+	}
+	const turns: string[] = [];
+	const files: string[] = [];
+	for (const line of raw.split("\n")) {
+		let step: Json;
+		try {
+			step = JSON.parse(line);
+		} catch {
+			continue; // a line agy is still writing
+		}
+		const calls: Json[] = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+		for (const c of calls) {
+			const p = EDIT_TOOLS.test(String(c.name)) ? touchedPath(decoded(c.args?.Path ?? c.args?.TargetFile)) : undefined;
+			if (p) files.push(p);
+		}
+		const user = step.type === "USER_INPUT" && step.source === "USER_EXPLICIT";
+		if (!user && (step.type !== "PLANNER_RESPONSE" || calls.length)) continue;
+		const content = String(step.content ?? "");
+		const t = (user ? (content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/)?.[1] ?? "") : content).trim();
+		if (!t || t === "/compact" || isNote(t, "youAre") || t.includes("\n[dotz lane ")) continue;
+		turns.push(`${user ? "IN" : "YOU"}: ${t.length > 700 ? `${t.slice(0, 700)}...` : t}`);
+	}
+	const tail: string[] = [];
+	for (let i = turns.length - 1, size = 0; i >= 0 && size + turns[i].length < 9000; size += turns[i].length, i--) tail.unshift(turns[i]);
+	return withTouchedFiles(tail.join("\n\n"), files);
 }
 
 type Pending = { method: string; prompt?: boolean };
@@ -372,7 +427,7 @@ class AgyProcess implements AgentProcess {
 
 export const agy: RuntimeAdapter = {
 	id: "agy",
-	caps: { steer: "native", subagents: "none", contextNumbers: "none", compact: "slash", sessionTranscript: false, promptCacheKeepalive: false, contextLimit: "compact" },
+	caps: { steer: "native", subagents: "none", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact" },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		// lane.workerModel, compactAt and the fallback chain have no counterpart: agy's subagents pick inherit/flash/pro themselves, agy
@@ -381,7 +436,6 @@ export const agy: RuntimeAdapter = {
 		return new AgyProcess(proc, o);
 	},
 	classifyError: classifyProviderError,
-	// The saved transcript (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl) is not read until its format is seen.
-	recentExchanges: () => undefined,
+	recentExchanges,
 	detect: () => detectBinary(agyBin()),
 };

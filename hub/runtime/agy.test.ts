@@ -3,10 +3,10 @@
 // scripted turn through every update kind, follow-up, steer and cancel, a requested compaction, a signed-out agy, and the
 // dotz MCP server answering the tools of a lane.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agy, agyModel } from "./agy.ts";
+import { agy, agyModel, recentExchanges } from "./agy.ts";
 import type { AgentEvent, AgentProcess, SpawnOpts } from "./types.ts";
 
 const FAKE = join(import.meta.dir, "fixtures", "fake-agy.ts");
@@ -25,7 +25,7 @@ function start(o: Partial<SpawnOpts> = {}, env: Record<string, string> = {}): Ru
 	const saved = { ...process.env };
 	Object.assign(process.env, { DOTZ_AGY: FAKE, FAKE_AGY_LOG: log, ...env });
 	try {
-		const proc = agy.start({ role: "lane", cwd: dir, model: "google/gemini-3-pro:high", env: { DOTZ_LANE: "fk", DOTZ_DIR: process.env.DOTZ_DIR!, DOTZ_KEY_VALUE: "sk-secret" }, lane: { name: "fk", dir, workerModel: "google/gemini-3-flash", compactAt: 300000, keepRecent: 30000 }, systemNote: "steer mark rule", ...o });
+		const proc = agy.start({ role: "lane", cwd: dir, model: "google/gemini-4-neon:high", env: { DOTZ_LANE: "fk", DOTZ_DIR: process.env.DOTZ_DIR!, DOTZ_KEY_VALUE: "sk-secret" }, lane: { name: "fk", dir, workerModel: "google/gemini-4-neon:low", compactAt: 300000, keepRecent: 30000 }, systemNote: "steer mark rule", ...o });
 		runs.push(proc);
 		const events: AgentEvent[] = [];
 		const waiters: (() => void)[] = [];
@@ -90,8 +90,8 @@ test("a lane session opens with the dotz MCP server, the system note and the cho
 		"row thinking: thinking it over",
 		"row text: looking",
 		"assistant(other): looking",
-		"row tool_call execute: 파일 목록 보기 (said)",
-		"row tool_result execute: a\nb",
+		"row tool_call run_command: 파일 목록 보기 (said)",
+		"row tool_result run_command: a\nb",
 		"row status: steps 1/2\n[x] look\n[ ] report",
 		"usage 12000/1000000",
 		"row text: done",
@@ -108,7 +108,7 @@ test("a lane session opens with the dotz MCP server, the system note and the cho
 	const env = Object.fromEntries(server.env.map((e: { name: string; value: string }) => [e.name, e.value]));
 	expect(env).toMatchObject({ DOTZ_LANE: "fk", DOTZ_AGENT_CWD: opened.cwd });
 	expect(env.DOTZ_KEY_VALUE).toBeUndefined();
-	expect(got.find(m => m.method === "session/set_model")!.params).toEqual({ sessionId: "s-1", modelId: "gemini-3-pro" });
+	expect(got.find(m => m.method === "session/set_model")!.params).toEqual({ sessionId: "s-1", modelId: "gemini-4-neon-high" });
 	expect(got.find(m => m.method === "permission-answer")!.params).toEqual({ outcome: { outcome: "selected", optionId: "yes" } });
 	run.proc.refreshUsage();
 	await run.until(e => e.type === "usage", run.events.length);
@@ -156,9 +156,28 @@ test("the dotz MCP server agy starts lists the lane's tools", async () => {
 	expect(tools).not.toContain("dotz_send");
 });
 
+test("recentExchanges reads agy's saved transcript: the prompts and final answers, the files it edited, not agy's own steps", () => {
+	const ref = "cc101ec3-402e-4185-86a9-98d61b526a31";
+	const file = join(mkdtempSync(join(tmpdir(), "agy-transcript-")), "transcript.jsonl");
+	const steps = [
+		{ source: "USER_EXPLICIT", type: "USER_INPUT", content: "<USER_REQUEST>\nAdd a comment to app.ts\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>" },
+		{ source: "MODEL", type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "edit_file", args: { Path: '"/tmp/w/app.ts"', Target: '"x"' } }] },
+		{ source: "MODEL", type: "PLANNER_RESPONSE", content: "", tool_calls: [{ name: "run_command", args: { CommandLine: '"cat /tmp/w/secret"' } }] },
+		{ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "The following is a <SYSTEM_MESSAGE>" },
+		{ source: "MODEL", type: "PLANNER_RESPONSE", content: "Added it." },
+		{ source: "USER_EXPLICIT", type: "USER_INPUT", content: "<USER_REQUEST>\n/compact\n</USER_REQUEST>" },
+		{ source: "SYSTEM", type: "CHECKPOINT", content: "# Resuming from a compaction" },
+	];
+	writeFileSync(file, `${steps.map(s => JSON.stringify(s)).join("\n")}\n{"partial`);
+	expect(recentExchanges(ref, file)).toBe("IN: Add a comment to app.ts\n\nYOU: Added it.\n\nFiles touched:\n- /tmp/w/app.ts");
+	expect(recentExchanges("../../etc", file)).toBeUndefined();
+	expect(recentExchanges(ref, join(file, "missing"))).toBeUndefined();
+});
+
 test("model selectors and the installed binary", async () => {
-	expect(agyModel("google/gemini-3-pro:high")).toBe("gemini-3-pro");
-	expect(agyModel("gemini-3-flash")).toBe("gemini-3-flash");
+	expect(agyModel("google/gemini-4-neon:high")).toBe("gemini-4-neon-high");
+	expect(agyModel("agy/claude-sonnet-5-5-medium")).toBe("claude-sonnet-5-5-medium");
+	expect(agyModel("gemini-4-carbon-low:high")).toBe("gemini-4-carbon-low");
 	const before = process.env.DOTZ_AGY;
 	process.env.DOTZ_AGY = FAKE;
 	try {
