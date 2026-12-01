@@ -269,7 +269,6 @@ export function createApprovalSender(deps: SenderDeps) {
 				continue;
 			}
 			const refusal = deps.fingerprint ? await unapproved(deps, j) : undefined;
-			// After the read, not before: the owner may press 다시 시도 or edit while the draft is read.
 			if (j.parked && kept.get(j.ref) !== j.parked) continue;
 			if (refusal) {
 				refuse(j, refusal, attempts(j.ref));
@@ -435,7 +434,6 @@ export function createApprovalSender(deps: SenderDeps) {
 	};
 }
 
-// A comment card's mail leaves by the mail CLI: the site's pause is not its wait.
 const offSite = (w: LaneJob): boolean => w.kind === "comment" && w.action === "send-mail";
 const blocked = (j: LaneJob, o: SendOutcome | MailLeft): boolean => j.kind === "comment" && j.action !== "send-mail" && !j.force && o.sent === "no" && (o.code === "rate_limited" || (o.code === "rejected" && !o.vars?.said));
 async function runOne(deps: Pick<SenderDeps, "runJob" | "run" | "log">, j: SendJob & { kind: SendKind }): Promise<SendOutcome | MailLeft> {
