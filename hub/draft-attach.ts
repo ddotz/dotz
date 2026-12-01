@@ -100,7 +100,6 @@ export async function stageCardFiles(rec: DraftRec, files: string[], opts: Stage
 	const want = [...(rec.wantFiles ?? [])];
 	const add = files.filter(p => (existsSync(p) ? !held.has(key(stagedName(basename(p)), p)) : !want.some(w => w.path === p)));
 	if (!add.length) return rec;
-	// The post waits a few seconds for an iCloud download, not the CLI's thirty: the conversation's other posts queue behind it.
 	const stage: StageOpts = { tries: 3, changed: syncCardFiles, ...opts };
 	await stageFiles(rec.id, add, want, stage);
 	if (want.length) {

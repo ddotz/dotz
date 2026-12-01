@@ -242,7 +242,6 @@ const NOUN = fc.constantFrom("파일", "자료", "문서", "음원", "견적서"
 const PARTICLE = fc.constantFrom("", "을", "를", "은", "도", " ");
 const END = fc.constantFrom(".", "", "!", "~", "^^", " :)");
 const WILL = ["보내드리겠습니다", "보내드릴게요", "보내 드리겠습니다", "송부드리겠습니다", "공유드릴게요"];
-// "…는 대로" is "as soon as" only with a future send: "원하시는 대로 … 보내드립니다" sends now.
 const WAIT = fc.oneof(
 	fc.tuple(fc.constantFrom("사용처를 알려주시면", "학교명을 말씀해 주시면,", "원하시면", "답장 주시면", "주소가 맞으면"), fc.constantFrom(...WILL, "보내드립니다")),
 	fc.tuple(fc.constantFrom("확인되는 대로", "알려주시는 대로", "입금이 확인되면", "주소를 남겨 주신다면", "사용처를 알려주실 경우", "구매 내역이 확인되면,", "필요하면"), fc.constantFrom(...WILL)),

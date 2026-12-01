@@ -148,7 +148,6 @@ const READ_AHEAD = 2;
 let readingAhead = 0;
 
 const SUBJECT_ONLY = "본문을 읽지 못해 제목만 보고 썼어요";
-// A usage limit whose end the error names (hub/model-runner.ts ProviderBlockedError.resetAt) spends no try: the mail waits until the limit ends.
 const RETRY_MS = [60_000, 30 * 60_000];
 const OFFER_TRIES = RETRY_MS.length + 1;
 const RESET_MARGIN_MS = 60_000;

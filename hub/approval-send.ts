@@ -59,7 +59,6 @@ export type AutoRetry = { attempt: number; max: number; nextAt: number; slow?: t
 /** `detail`: what the place itself answered to the last try (hub/reply-types.ts SendOutcome), kept with the job, never shown on a card */
 type Ended = { reason?: Reason; safeToAuto?: boolean; auto?: AutoRetry; attempts?: number; detail?: string; cause?: "cancel" | "restart" };
 type Kept = SendJob & { state: "queued" | "sending" | "undo" | "failed" | "unsure" } & Partial<Hold> & Ended;
-/** `parked`: the kept row this job waits on while its place rests; a row that is no longer that one (edited, dropped, approved again) means this copy must not run. */
 type LaneJob = SendJob & { kind: SendKind; parked?: Kept };
 /** `undo`: approved, inside the cancel window (`until`); `back`: not sent, the draft waits for approval again (cancelled, or the gateway restarted in the window).
  * `failed` is surely not sent, `unsure` may have gone out; both carry `reason`, and `text` is its plain Korean for today's readers. */
@@ -247,7 +246,6 @@ export function createApprovalSender(deps: SenderDeps) {
 	const restUntil = new Map<string, number>();
 	const RATE_REST_MS = policyOf("rate_limited").auto?.waits[0] ?? 60_000;
 	const wake = new Map<string, () => void>();
-	// Kept as a retry of code's own, so an edit or a drop forgets it like any other.
 	function park(w: LaneJob, key: string): void {
 		if (w.kind !== "comment" || w.action === "send-mail" || w.force || w.parked) return;
 		const reason = reasonOf("rate_limited");
@@ -460,8 +458,6 @@ function endOf(a: { j: SendJob; o: SendOutcome | MailLeft; tries: number; prior:
 	const next: AutoRetry = slow ? { attempt: done + 1, max: auto.max, nextAt: slow.nextAt, slow: true } : { attempt: done + 1, max: auto.max, nextAt: a.at + (auto.waits[done] ?? auto.waits.at(-1) ?? 0) };
 	return { state: "failed", text: reason.text, ended: { reason, safeToAuto: true, auto: next, attempts: tries, ...said } };
 }
-/** undefined when the send may go on. A draft changed since the owner's 보내기 is not repaired into a send, and a repair that changed the approved version (a "Re:" subject)
- * is a version he never saw: nothing is sent and he approves the repaired one. */
 async function repairFirst(deps: Pick<SenderDeps, "repair" | "fingerprint" | "log">, j: SendJob, code: ReasonCode, stillFailed: () => boolean): Promise<ReasonCode | "stale" | "unfixed" | undefined> {
 	const refusal = await unapproved(deps, j);
 	if (!stillFailed()) return "stale";

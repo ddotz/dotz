@@ -214,8 +214,6 @@ test("(f3) a file whose name holds two blanks in a row is still found behind the
 
 const PIECES = ["겨울노래", "자료집", "MR", "v2", " ", "  ", "&", ",", ", ", "(", ")", "(2)", "~", "'", "#", "+", "[", "]", ".", "-", "_", "`"];
 const nameArb = fc.tuple(fc.array(fc.constantFrom(...PIECES), { minLength: 1, maxLength: 8 }), fc.constantFrom("pdf", "mp3", "zip", "PDF")).map(([p, ext]) => `${p.join("")}.${ext}`);
-// One 첨부 line names several files when every comma-separated part looks like a file name (draft-approval.ts fileNames), so a single name of that
-// shape cannot be told from a list: only "no draft, card kept with its reason" is promised for it.
 const listLike = (name: string) => ((p: string[]) => p.length > 1 && p.every(x => /\.[A-Za-z0-9]{1,5}(?:\s+\([^()]+\))?$/.test(x)))(name.split(/\s*,\s+/));
 const cloudRoot = join(dirname(fileDir), "Library", "Mobile Documents", "com~apple~CloudDocs");
 let run = 0;

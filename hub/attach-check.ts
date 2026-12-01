@@ -33,13 +33,11 @@ const words = withFileWords(extra => {
 	return { kinds, file: new RegExp(`${any}|파일|자료|첨부`, "i"), kind: new RegExp(any, "gi"), noise: new RegExp(`^(?:${NOISE_WORDS}${extra.document}${extra.audio}${extra.noise})$`, "i") };
 });
 const NEGATIVE = /못\s*보내|보내\s*(?:드리지|지)\s*못|보내\s*드릴 수 없|보낼 수 없|첨부\s*(?:파일)?\s*(?:은|는|이|가)?\s*(?:없|못|불가)|첨부(?:하지|할 수 없)|\bnot\s+(?:be\s+)?attach|\bno\s+attach/i;
-// A line that ends on a condition ("알려주시면") runs on into the next one: one sentence, wrapped by hand.
 const WRAPPED = new RegExp(`(${CONDITION_END},?)[ \\t]*\\n(?!\\s*\\n)`, "g");
 const sentences = (text: string): string[] => text.replace(WRAPPED, "$1 ").split(/\n+|(?<=[.!?。])\s+/).map(s => s.trim()).filter(Boolean);
 const claims = (sentence: string): boolean => claimsAttachment(sentence.replace(REFERS_BACK, " "));
 const SEND_TALK = /보내|보낼|송부|발송|전달|전송|공유|첨부|\b(?:send|sending|attach|attaching|share|forward|email)\b/i;
 const NOT_A_WISH = "(?!\\s*(?:좋[은을겠]|괜찮[은을겠]|도움\\s*(?:이\\s*)?될))";
-// An event condition ("확인되면", "…실 경우") holds the send only with a send still to come: it reads as often as a reason for sending now.
 const IF = new RegExp(`(?:시면|으면),?\\s${NOT_A_WISH}|\\b(?:if|once)\\b`, "i");
 const LATER = new RegExp(`나중|따로|별도로|내일|추후|다음에|이따|(?:다면|라면|하면|되면),?\\s${NOT_A_WISH}|[실할될]\\s*경우|(?:되|주시|받|오|나|확인하)는\\s*대로|\\b(?:later|separately|afterwards?|next time)\\b`, "i");
 const FUTURE = /겠|[릴낼줄]\s*게|[릴낼]\s*께|예정|\bwill\b|'ll\b|\bgoing to\b|\bplan to\b/i;

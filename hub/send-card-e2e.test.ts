@@ -31,12 +31,12 @@ writeFileSync(
 	{ mode: 0o755 },
 );
 const path0 = process.env.PATH, port0 = process.env.DOTZ_PORT;
+const PORT_NOBODY_LISTENS_ON = "9";
 const channels0 = { chat: discord.channels.chat, alert: discord.channels.alert, worklog: discord.channels.worklog, work: discord.channels.work };
 const ids = { chat: "900000000000000001", alert: "900000000000000002", worklog: "900000000000000003", work: "900000000000000004" };
 Object.assign(discord.channels, { chat: ids.chat, alert: ids.alert, worklog: ids.worklog, work: { [ids.work]: "작업방" } });
 process.env.PATH = `${bin}:${path0 ?? ""}`;
-// The draft CLI tells the gateway after a send: no gateway of this test listens, and it must never be the machine's own.
-process.env.DOTZ_PORT = "9";
+process.env.DOTZ_PORT = PORT_NOBODY_LISTENS_ON;
 afterAll(() => {
 	process.env.PATH = path0;
 	if (port0 === undefined) delete process.env.DOTZ_PORT;
@@ -53,13 +53,12 @@ const act = async (b: unknown, agent = false) => {
 const queue = async () => ((await (await replyRoute(get("/api/reply/queue"), new URL("http://local/api/reply/queue"), { replies, login: "owner@example.com", agent: false }))!.json()) as { items: { ref: string; kind: string; conv?: string; draft: { hash: string; attachments?: { name: string }[] } }[] }).items;
 const openCard = (ref: string) => listNotices(500).items.find(n => n.decision?.state === "open" && n.decision.draft?.ref === ref);
 const sentCalls = (): string[][] => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n").map(l => JSON.parse(l) as string[]) : []);
-// The sender's CLI is a real process: its end is waited for on the real clock, the fake one stands still.
-const until = async (done: () => boolean) => {
+const untilOnRealClock = async (done: () => boolean) => {
 	for (let i = 0; i < 300 && !done(); i++) (await new Promise(r => realSetTimeout(r, 50)), await flush());
 };
 
 test("a hand-written send card with [file] lines: the queue item holds the files and the approved mail goes out with them", async () => {
-	// bun@1.4.4: Bun.which reads the PATH the process started with unless it is handed the one of now.
+	// why(vendor): bun@1.4.4 Bun.which reads the PATH the process started with unless it is handed the current one.
 	expect(Bun.which("zele", { PATH: process.env.PATH })).toBe(join(bin, "zele"));
 	const files = [join(lib, "겨울노래 연습 자료 (2).pdf"), join(lib, "겨울노래 A&B 녹음.mp3")];
 	files.forEach((f, i) => writeFileSync(f, `bytes of file ${i}`));
@@ -81,7 +80,7 @@ test("a hand-written send card with [file] lines: the queue item holds the files
 	expect(await act({ ref: rec.id, action: "send", hash: item.draft.hash })).toMatchObject({ status: 200 });
 	expect(sentCalls()).toEqual([]);
 	await advance(11_000);
-	await until(() => getDraft(rec.id)?.status === "sent");
+	await untilOnRealClock(() => getDraft(rec.id)?.status === "sent");
 
 	expect(getDraft(rec.id)?.status).toBe("sent");
 	const sends = sentCalls().filter(c => c[0] === "mail");
