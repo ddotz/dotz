@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "b519f0ffec9c";
+const WEB_BUILD = "fcf14b5e62a7";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -5135,7 +5135,7 @@ function pickOption(dc, bi, opt, note, typed) {
   if (dc.draft && (DRAFT_ACTS[opt.label] || [])[0] === "send" && drfUploading(dc.draft)) { toast(TX("chat.send.uploading")); return; }
   // A mail whose files disagree with its words is not sent by 보내기: the owner is shown what is off and 이대로 보내기 is the pick that sends it (cancel keeps the card).
   const asIs = dc.draft && (dc.draft.attachIssues || []).length && dc.blocks[bi] && dc.blocks[bi].options.find(o => o.label === "이대로 보내기");
-  if (asIs && opt.label === "보내기" && !opt.sure) { ask(TX("decision.attach.check_title"), (dc.draft.to ? TX("decision.attach.asis_to", { to: dc.draft.to, issues: dc.draft.attachIssues.join(". ") }) : TX("decision.attach.asis", { issues: dc.draft.attachIssues.join(". ") })), TX("decision.send_anyway")).then(ok => { if (ok) pickOption(dc, bi, { ...asIs, sure: true }, note); }); return; }
+  if (asIs && opt.label === "보내기" && !opt.sure) { rqAsIsAsk(dc.draft).then(ok => { if (ok) pickOption(dc, bi, { ...asIs, sure: true }, note); }); return; }
   if (dc.draft && (dc.draft.warning || (dc.draft.attachments || []).length) && opt.label === "보내기" && !opt.sure) { drfSure(dc.draft, dc.t).then(ok => { if (ok) pickOption(dc, bi, { ...opt, sure: true }, note); }); return; }
   // fresh: the paint that draws the field this tap opened gives it the focus, once; a later live repaint never takes the focus
   if (!note && !typed && needsNote(dc, opt)) { DC.edit[dc.key] = { bi, opt }; DC.fresh = dc.key; paintDecision(); return; }
@@ -5235,7 +5235,7 @@ function draftFilesNode(d, o = {}) {
     const noSend = live && st.editable && !st.canAttach && (fl.length || d.warning);
     const issues = live && st.attachIssues ? st.attachIssues : d.attachIssues || [];
     const warns = [
-      issues.length ? el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: TX("decision.attach.check") }), el("span", { class: "dr-wn", text: issues.join(" · ") }))) : null,
+      issues.length ? rqAttachWarnNode(issues) : null,
       warn && !issues.length ? el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: d.warning }), d.note ? el("span", { class: "dr-wn", text: d.note }) : null)) : null,
       noSend ? el("div", { class: "dr-none" }, icon("clip"), el("span", { text: TX("decision.attach.no_send") })) : null];
     const rows = fl.map(f => {
@@ -6012,7 +6012,7 @@ function orgFill(pane, d, t, retry) {
   const people = mailHeadNode({ ...m, from: blank(m.from) ? "" : m.from, to: blank(pp.to) ? "" : pp.to, cc: blank(pp.cc) ? "" : pp.cc });   // no 보낸 사람 / 받는 사람 / 참조 known: no box at all
   if (!people.childElementCount && !m.date && !m.subject && !m.html && !String(m.text || "").trim() && !files.length) { note(TX("decision.org.none")); return; }   // nothing known: say so, not a few empty rows
   pane.append(...[people.childElementCount ? people : null, orgRow(TX("decision.org.date"), kstStamp(m.date)), orgRow(TX("decision.subject"), m.subject),
-    el("div", { class: "od-body" }, mailBodyNode(m.key, m.html, m.text, m.subject)),
+    el("div", { class: "od-body" }, mailBodyNode(m.key, m.html, m.text, m.subject, d.pics)),
     files.length ? el("div", { class: "od-files" }, ...files.map(({ f, i }) => el("a", { class: "dr-att", href: mailFileUrl(m.key, i), target: "_blank", rel: "noopener", title: TX("decision.file.open", { name: f.name }) },
       icon("clip"), el("span", { class: "dr-fn", text: f.name }), f.size ? el("span", { class: "dr-fs", text: mailSize(f.size) }) : null))) : null].filter(Boolean));
 }
@@ -6117,7 +6117,8 @@ async function drfUpload(ref, f) {
 // per-channel code, and the server says which buttons a failed or unsure send gets. The `reply` event updates one item and swaps a replaced
 // card in place (99-boot.js). opts: { bare (no head or original), lead (this card's 보내기 is the filled one), after (called once a send or a drop went through),
 // parts (a mail draft's own parts from its notice, 10-reply-card.js rqMailParts, in place of the item's), cls, attrs, tail (nodes at the head's end), sure (asked before 보내기),
-// send (the surface sends the item itself: 빠른 처리 moves on before the answer) }. A comment reply with its mail also offers each part alone (답글만·메일만 보내기).
+// send (the surface sends the item itself: 빠른 처리 moves on before the answer), open (the card first shows whole: the original open with a mail's remote pictures on, the
+// body unfolded; 빠른 처리) }. A comment reply with its mail also offers each part alone (답글만·메일만 보내기).
 // The card's buttons are 보내기 · 고치기 · 보내지 않기. 고치기 (`fix` here) opens one panel that posts the server's two changing actions (hub/reply-actions.ts ActInput): `edit`
 // saves the owner's own text as written, `revise` has the model rewrite from an instruction. A changing action never sends: only `send`, `retry` and `resolve` do, and each
 // of those carries the hash of the version its card showed. RA.fix holds what is being changed in an open panel (raFixOpen); `edit` carries the hash the panel opened on.
@@ -6303,6 +6304,10 @@ function rqSendNode(item) {
     if (!RA.ticking) setTimeout(raTick, 1000);
     return el("div", { class: "rq-send undo", role: "status" }, left, btn("undo", TX("common.undo"), () => raAct(item, "undo")));
   }
+  if (s.state === "queued" && s.slow) {
+    const acts = [raCanFix(item) ? btn("fix", TX("decision.fix"), () => raFixOpen(item)) : null, item.can.drop ? btn("drop", TX("decision.drop"), () => raAct(item, "drop")) : null].filter(Boolean);
+    return el("div", { class: "rq-send sending slow", role: "status" }, el("span", { text: TX("reply.slow") }), ...(acts.length ? [el("div", { class: "dr-act dr-row rq-acts" }, ...acts)] : []));
+  }
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
   if (s.state === "sent") return rqSentNode();
   const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
@@ -6362,7 +6367,7 @@ function rqFixNodes(item, lead) {
   st.hash ??= d.hash;   // the version the panel opened on: an `edit` over a draft that moved meanwhile is refused (409 changed)
   const parts = d.mail ? ["reply", "mail"] : ["reply"], mailKind = item.kind === "mail" || item.kind === "webmail", hand = item.can.edit;
   // The rows open only on a draft of this computer, and never while the queue holds a send of it (the server refuses a change then).
-  const rowRef = !item.pc && hand && (!item.send || item.send.state === "failed") ? (mailKind ? ref : item.kind === "comment" && d.mail ? d.mail.ref : "") : "";
+  const rowRef = !item.pc && hand && (!item.send || item.send.state === "failed" || item.send.slow) ? (mailKind ? ref : item.kind === "comment" && d.mail ? d.mail.ref : "") : "";
   const rows = rowRef ? (st.rows[rowRef] ||= { recv: {}, files: { remove: [], add: [] } }) : null;
   const again = (st.repick || []).filter(n => !(rows && rows.files.add.some(a => a.name === n)));
   const was = { text: { reply: d.text, mail: d.mail ? d.mail.text : "" }, subject: { reply: mailKind ? d.subject || "" : null, mail: d.mail ? d.mail.subject || "" : null } };
@@ -6461,11 +6466,12 @@ function rqItemCard(item, opts = {}) {
   const node = rqCard({
     key: `ra:${item.item}`, bare: !!opts.bare,
     head: { app: item.app, label: item.label, who: item.original && (rqWho(item.original.who) || item.original.who), at: item.at, tail: opts.tail },
-    original: item.original ? { who: item.original.who, text: item.original.text, ...src } : local ? { who: "", text: "", ...src } : null,
+    open: !!opts.open,
+    original: item.original ? { who: item.original.who, text: item.original.text, pics: !!opts.open, ...src } : local ? { who: "", text: "", pics: !!opts.open, ...src } : null,
     subject: d.subject,
     // Outside the 고치기 panel every row is only read: a mail's files as the hub holds them, any other draft's as the item lists them. The panel's own fields and open rows
     // (fx.card) then stand in the same places.
-    attach: mail ? draftFilesNode({ ref, toLabel: d.toLabel, attachments: d.attachments, hash: d.hash }, { t: item.conv, edit: false }) : d.attachments,
+    attach: mail ? draftFilesNode({ ref, toLabel: d.toLabel, attachments: d.attachments, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, edit: false }) : d.attachments,
     rcpt: { label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: item.kind === "mail" || item.kind === "webmail" },
     ...(p || {}), ...(fx ? fx.card : {}),
     cls: `ra-card${opts.lead ? " lead" : ""}${opts.cls ? ` ${opts.cls}` : ""}${p && p.cls ? ` ${p.cls}` : ""}`, attrs: { "data-ref": ref, "data-item": item.item, ...opts.attrs },
@@ -6488,6 +6494,15 @@ function rqItemCard(item, opts = {}) {
   });
   raReg(ref, { node, opts });
   return node;
+}
+
+// The original of a mail an open card will show, fetched ahead with its pictures (빠른 처리's next card), so stepping to it draws it at once.
+function rqWarm(item) {
+  if (!item || item.pc || (item.kind !== "mail" && item.kind !== "webmail")) return;
+  const s = orgSt(item.ref), warm = () => { if (s.load === "ok" && s.data && s.data.html) mbWarm(s.data.key); };
+  if (s.load === "ok") { warm(); return; }
+  (s.subs ||= new Set()).add(warm);
+  orgLoad(item.ref, item.conv, () => {});
 }
 
 // The send approvals of a message are their drafts' cards in the message (10-decision-card.js dcInline), one per block, never a docked question. A block whose ref the
@@ -6524,6 +6539,7 @@ raLoad();
 const RQ_APPS = { mail: [TX("common.mail"), "mail"], kakao: [TX("decision.app.kakao"), "chat"], instagram: [TX("decision.app.instagram"), "chat"], youtube: [TX("decision.app.youtube"), "chat"], site: [TX("decision.app.site"), "chat"] };
 const RQ_LINES = 6;
 const RQ_OPEN = new Set();   // card keys whose long body was unfolded (펼치기); kept across repaints
+const RQ_WHOLE = new Set();   // card keys a c.open card unfolded once (its original and body), so a fold he made afterwards stays on a repaint
 // A press waits for its answer in the card itself: rqPress = the action in flight (its button says so, the others stay off in place), rqFail = the line a failed
 // action leaves right above the buttons (never a toast over the card's rows). Both are keyed by the notice (rqNtKey); a queue item keeps its own (RA.busy, RA.fail).
 const rqPress = new Map(), rqFail = new Map();
@@ -6637,6 +6653,9 @@ function rqAttachNode(fl) {
     ...fl.map(f => el("div", { class: "rq-af" }, icon("file"), el("span", { class: "rq-afn", text: f.name }), f.size ? el("span", { class: "dr-fm", text: f.size }) : null)));
   return el("div", { class: "rq-att", "data-k": "none" }, el("div", { class: "dr-none", role: "status" }, icon("clip"), el("span", { text: TX("decision.attach.none") })));
 }
+// 보내기 on a draft whose words and files disagree: what is off, and 그래도 보내기 (resolves true) sends it as it is.
+const rqAsIsAsk = d => { const issues = d.attachIssues.join(". "); return ask(TX("decision.attach.check_title"), d.to ? TX("decision.attach.asis_to", { to: d.to, issues }) : TX("decision.attach.asis", { issues }), TX("decision.send_anyway")); };
+const rqAttachWarnNode = issues => el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: TX("decision.attach.check") }), el("span", { class: "dr-wn", text: issues.join(" · ") })));
 // The line a failed action leaves above the buttons. f: { text, why, code (the server's reason when the card must tell one from another: `changed`) }
 const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code": f.code || null, title: f.why || "", text: f.text });
 // The original a draft answers, as a quiet quote (owner 2026-11-03): muted, behind one 2px left rule, two lines by default with a
@@ -6653,7 +6672,7 @@ function rqOrigNode(key, o) {
   if (!long && !full) return el("div", { class: "rq-og-wrap" }, box);
   const pane = full ? el("div", { class: "od-pane rq-op", role: "region", "aria-label": TX("decision.org.original"), hidden: !open }) : null;
   const s = full ? orgSt(o.ref) : null;
-  const paint = () => { if (!RQ_OG.has(key)) return; orgFill(pane, { ref: o.ref }, o.t, () => { s.load = ""; load(); }); };
+  const paint = () => { if (!RQ_OG.has(key)) return; orgFill(pane, { ref: o.ref, pics: o.pics }, o.t, () => { s.load = ""; load(); }); };
   const load = () => { (s.subs ||= new Set()).add(paint); orgLoad(o.ref, o.t, paint); paint(); };
   const btn = el("button", { class: "btn text rq-og", type: "button", "aria-expanded": String(open), text: open ? TX("decision.org.hide") : TX("decision.org.show"), onclick: ev => {
     ev.stopPropagation();
@@ -6701,6 +6720,7 @@ const rqRcptNode = r => el("div", { class: "rq-rcpt", "data-k": "rcpt" },
   ...[[r.label, rqClean(r.to) || "-"], ...(r.mail ? [[TX("decision.cc"), (r.cc || []).map(rqClean).join(", ") || TX("reply.rcpt.none")], [TX("reply.rcpt.account"), r.accountHeld ? TX("reply.rcpt.account_held") : r.account || TX("reply.rcpt.account_default")]] : [])]
     .map(([k, v]) => el("span", { class: "rq-rc" }, el("span", { class: "dr-k", text: k }), el("span", { class: "rq-rv", text: v }))));
 function rqCard(c) {
+  if (c.open && !RQ_WHOLE.has(c.key)) { RQ_WHOLE.add(c.key); RQ_OG.add(c.key); RQ_OPEN.add(c.key); }
   const foot = c.foot ? c.foot : c.sent ? rqSentNode(c.sentAt) : c.acts ? rqActsNode(c.acts) : null;
   const att = c.attach && c.attach.nodeType ? c.attach : rqAttachNode(c.attach);
   const cm = !!(c.head && c.head.who);   // a comment card: its text quoted under the head, the post title a grey hint, the draft as the body
@@ -6982,8 +7002,28 @@ function mbMeasure(srcdoc, width) {
   });
 }
 
-function mailHtmlNode(key) {
+// The stored HTML of a mail, fetched once into its cache entry.
+async function mbBody(st, key) {
+  if (st.html !== null) return;
+  const r = await fetch(pqLink(`/api/mail/${enc(key)}/body`), { cache: "no-store" });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  st.html = await r.text();
+}
+// A mail body read ahead with its remote pictures on (rqWarm): the HTML and its own pictures land in the cache and the remote ones in the browser's, so the open
+// card that shows it next draws at once. A failure keeps nothing: the card's own load fetches again and says so.
+async function mbWarm(key) {
   const st = MB.cache.get(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
+  if ((st.own && !st.remote) || st.prep.has("r")) return;
+  try { await mbBody(st, key); st.prep.set("r", await mbPrepare(st.html, true)); } catch { return; }
+  for (const i of new DOMParser().parseFromString(st.prep.get("r").body, "text/html").querySelectorAll("img[src]")) {
+    const src = i.getAttribute("src");
+    if (MB_LINK.test(src)) Object.assign(new Image(), { referrerPolicy: "no-referrer", src });
+  }
+}
+// pics: the remote pictures show at once (빠른 처리's open card, owner 2026-12-01) unless he hid them on this mail with 이미지 숨기기.
+function mailHtmlNode(key, pics) {
+  const st = MB.cache.get(key) || mbPut(key, { html: null, remote: false, prep: new Map(), h: 0, w: 0 });
+  if (pics && !st.own) st.remote = true;
   const bar = el("div", { class: "mb-bar", hidden: true }), note = el("span", { class: "mb-note" }), tog = el("button", { class: "btn text", type: "button" });
   bar.append(note, tog);
   const frame = el("iframe", { class: "mb-frame", sandbox: "allow-popups allow-popups-to-escape-sandbox", title: TX("home.mailbody.title"), referrerpolicy: "no-referrer" });
@@ -6993,11 +7033,7 @@ function mailHtmlNode(key) {
     const my = ++seq, w = Math.floor(host.clientWidth), remote = st.remote;
     if (!w) return;
     try {
-      if (st.html === null) {
-        const r = await fetch(pqLink(`/api/mail/${enc(key)}/body`), { cache: "no-store" });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        st.html = await r.text();
-      }
+      await mbBody(st, key);
       const pk = remote ? "r" : "n";
       let p = st.prep.get(pk);
       if (!p) { p = await mbPrepare(st.html, remote); st.prep.set(pk, p); }
@@ -7031,7 +7067,7 @@ function mailHtmlNode(key) {
       if (my === seq) { clear(host); host.append(el("div", { class: "mb-fail", text: TX("home.mailbody.failed") })); }
     }
   };
-  tog.onclick = () => { st.remote = !st.remote; st.h = 0; show(); };
+  tog.onclick = () => { st.remote = !st.remote; st.own = true; st.h = 0; show(); };
   let raf = 0;
   new ResizeObserver(() => { const w = Math.floor(host.clientWidth); if (w && w !== shownW && !raf) raf = requestAnimationFrame(() => { raf = 0; show(); }); }).observe(host);
   return host;
@@ -7041,7 +7077,7 @@ function mailHtmlNode(key) {
 const mailSumNorm = s => String(s ?? "").replace(/\s+/g, " ").trim();
 const mailSumIsBody = (sum, ...bodies) => { const s = mailSumNorm(sum); return !!s && bodies.some(x => mailSumNorm(x).includes(s)); };
 // The original of one mail: the HTML frame when the hub kept an HTML body, else the text, without a repeat of the mail's header at its top (mailHeadBlock).
-const mailBodyNode = (key, html, raw, subject) => html ? mailHtmlNode(key) : mailTextNode(mailOwnBody(raw, subject));
+const mailBodyNode = (key, html, raw, subject, pics) => html ? mailHtmlNode(key, pics) : mailTextNode(mailOwnBody(raw, subject));
 
 /* ---------- a mail's original as text (no HTML kept): read top-down, laid out ---------- */
 // Plain-text mail is parsed once per message into blocks (mtParse, no DOM, cached by its text) and drawn from them when the original opens:
@@ -21491,14 +21527,15 @@ function rqRows() {
 // One queue item as a row of the screen: failed and unsure are 실패, the rest waits.
 function rqItemRow(i) {
   const bad = i.send && (i.send.state === "failed" || i.send.state === "unsure");
-  return { key: `i:${rqPcKey(i.pc)}|${i.ref}`, state: bad ? "fail" : "ask", who: (i.original && i.original.who) || i.draft.to || "", what: i.draft.text, inst: i.app, app: i.label, pc: i.pc || null, at: i.at, why: bad && i.send.reason ? i.send.reason.text : "", it: i };
+  return { key: `i:${rqPcKey(i.pc)}|${i.ref}`, state: bad ? "fail" : "ask", who: (i.original && i.original.who) || i.draft.to || "", what: i.draft.text, inst: i.app, app: i.label, pc: i.pc || null, at: i.at, why: bad && i.send.reason ? i.send.reason.text : "", slow: !!(i.send && i.send.slow), it: i };
 }
 // The one number: what waits on the owner (답 필요 + 실패 as the screen shows them), of every computer.
-const rqWaiting = () => rqRows().filter(r => r.state !== "sent").length;
-const rqAskCount = () => rqRows().filter(r => r.state === "ask").length;
+const rqOwed = r => r.state !== "sent" && !r.slow;
+const rqWaiting = () => rqRows().filter(rqOwed).length;
+const rqAskCount = () => rqRows().filter(r => r.state === "ask" && !r.slow).length;
 
 function rqMonItem() {
-  const all = rqRows(), rows = all.filter(r => r.state !== "sent"), n = rows.length, sent = all.length - n;
+  const all = rqRows(), rows = all.filter(rqOwed), n = rows.length, sent = all.filter(r => r.state === "sent").length;
   // the line under the name is the home row's (08-home.js homeRepliesRow): the count per source, the total at the row's right
   const by = new Map(), at = Math.max(0, ...rows.map(r => r.at || 0));
   for (const r of rows) { const k = r.app || TX("home.replies.other"); by.set(k, (by.get(k) || 0) + 1); }
@@ -21558,7 +21595,7 @@ const rqRowDesc = r => ({ key: `r:${r.key}`, sig: JSON.stringify([r.state, r.who
 const rqSending = () => raCounts().sending;
 function rqPaintHead(rows) {
   const u = rqUi(), n = { ask: 0, fail: 0, sent: 0 };
-  for (const r of rows) n[r.state]++;
+  for (const r of rows) if (!r.slow) n[r.state]++;
   for (const b of u.tabs.children) {
     const k = b.dataset.f, on = RQ.tab === k;
     b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on));
@@ -21621,7 +21658,7 @@ function rqDescs(shown) {
 }
 // A queue item as its card (rqItemCard): only the first waiting card's 보내기 is filled; it is drawn again when its item changes.
 function rqCardDesc(r, shown) {
-  const lead = r.state === "ask" && shown.find(x => x.state === "ask") === r;
+  const lead = r.state === "ask" && !r.slow && shown.find(x => x.state === "ask" && !x.slow) === r;
   raKeep(r.it);
   return { key: `r:${r.key}`, sig: JSON.stringify([r.it, lead, RA.busy.get(r.it.ref) || "", RA.fail.get(r.it.ref) || ""]), make: () => el("div", { class: "rq-c", "data-qr": r.key }, rqItemCard(r.it, { lead })) };
 }
@@ -21831,11 +21868,12 @@ function trPaneOpen(onClose) {
   rqSheetSet(h); monRenderNow();   // drawn now, so the box is on the page when it takes the focus
   return h;
 }
-// One by one: the head counts the place and the channels, the card is rqItemCard with the filled 보내기, and 진행 lists every item with its live state.
-// After 보내기 the view moves on at once; the send waits its undo window in the common queue and its state shows in the rail. 목록: one compact row per item (tqRowNode),
+// One by one: the head counts the place and the channels, and the card is rqItemCard with the filled 보내기; nothing else lists the items under it.
+// After 보내기 the view moves on at once; the send waits its undo window in the common queue, its card shows its state when he steps back to it, and the end
+// view's 진행 lists every item's state. 목록: one compact row per item (tqRowNode),
 // 보내기 | 건너뛰기 picked per row and 고치기 opening the row's panel, and 고른 것 처리 posts only the picked sends. Keys: Enter 보내기, E 고치기, X 보내지 않기, ← → move, L list;
 // the one-card view names them in a row under the card (tqKeysNode). picks: { [ref]: { k ("send" | "skip"), it (the item as its row showed it when picked) } }.
-// press: sends posted and not answered yet; bad: sends the hub never took (a lost press, a refusal), shown as failed in the rail.
+// press: sends posted and not answered yet; bad: sends the hub never took (a lost press, a refusal), shown as failed on its card and in the end view.
 const TQ = { h: null, items: [], i: 0, list: false, picks: {}, running: false, press: new Set(), bad: new Set() };   // running: 고른 것 처리 is going through the picks
 // A card that waits takes every key, any other only the moves. [the key caps, the i18n key of what it does, the card's button it presses]
 const TQ_KEYS = [[["Enter"], "common.send", "send"], [["E"], "decision.fix", "fix"], [["X"], "decision.drop", "drop"], [["←", "→"], "triage.key.move"], [["L"], "triage.tog.list"]];
@@ -21843,10 +21881,10 @@ const tqCan = (it, k) => !it.send && it.draft.state === "pending" && (k === "fix
 const tqKeysNode = it => el("div", { class: "tq-keys", "data-k": "keys", role: "note", "aria-label": TX("triage.keys") },
   ...TQ_KEYS.filter(([, , k]) => !k || tqCan(it, k)).map(([keys, label, k]) => el("span", { class: "tq-key", "data-key": k || null }, ...keys.map(c => el("kbd", { text: c })), el("span", { text: TX(label) }))));
 const tqItem = ref => RA.items.get(ref) || TQ.items.find(i => i.ref === ref);
-const TQ_ST = { undo: "reply.q.st.undo", queued: "reply.sending", sending: "reply.sending", sent: "reply.q.st.sent", failed: "reply.q.st.failed", unsure: "reply.q.st.unsure" };
+const TQ_ST = { undo: "reply.q.st.undo", queued: "reply.sending", slow: "reply.slow", sending: "reply.sending", sent: "reply.q.st.sent", failed: "reply.q.st.failed", unsure: "reply.q.st.unsure" };
 function tqStateOf(ref) {
   const it = tqItem(ref), s = it && it.send;
-  if (s) return s.state;
+  if (s) return s.slow ? "slow" : s.state;
   if (TQ.press.has(ref)) return "queued";
   if (TQ.bad.has(ref)) return "failed";
   return it && it.draft.state === "dropped" ? "dropped" : "";
@@ -21885,11 +21923,21 @@ const tqAfter = () => { if (TQ.h) tqStep(1); };
 function tqLive() { if (TQ.h && !TQ.h.box.contains(typingIn())) tqPaint(); }
 // 보내기 counts at once and moves on; the post goes behind, so a phone that loses the answer does not hold the view (issue #5). raAct reads the queue
 // again on a lost answer and the hub refuses a second send of the same item (already_sending), so nothing goes twice. A send the hub did not take
-// comes back as failed in the rail with one toast, the card keeping its line and a live 보내기.
-function tqSend(it) {
+// comes back as failed in the end view's 진행 with one toast, the card keeping its line and a live 보내기.
+// A mail whose words and files disagree asks first, as the decision card does, and 그래도 보내기 sends it as it is; a mail with files asks drfSure's question.
+// Resolves the send's args, or null when he cancels.
+async function tqSure(it) {
+  const d = { ...it.draft, ref: it.ref }, asIs = (d.attachIssues || []).length > 0;
+  if (asIs && !(await rqAsIsAsk(d))) return null;
+  if ((asIs || (d.attachments || []).length) && !(await drfSure(d, it.conv))) return null;
+  return asIs ? { asIs: true } : {};
+}
+async function tqSend(it) {
   if (RA.busy.has(it.ref)) return;
+  const args = await tqSure(it);
+  if (!args || RA.busy.has(it.ref)) return;
   TQ.press.add(it.ref); TQ.bad.delete(it.ref);
-  const sent = raAct(it, "send");
+  const sent = raAct(it, "send", args);
   tqAfter();
   sent.then(ok => {
     TQ.press.delete(it.ref);
@@ -21906,20 +21954,21 @@ function tqPaint() {
   const tog = el("button", { class: "btn text sm tr-tog", type: "button", "aria-pressed": String(TQ.list), onclick: () => { TQ.list = !TQ.list; tqPaint(); } }, icon("list"), el("span", { text: TQ.list ? TX("triage.tog.one") : TX("triage.tog.list") }));
   $(".fs-hb", head).prepend(tog);
   const cur = !TQ.list && TQ.i < n ? tqItem(TQ.items[TQ.i].ref) : null;
-  const body = TQ.list ? tqListView() : cur ? [rqItemCard(cur, { lead: true, after: tqAfter, send: tqSend }), tqKeysNode(cur), tqRail()] : tqDoneView();
+  const body = TQ.list ? tqListView() : cur ? [rqItemCard(cur, { lead: true, open: true, after: tqAfter, send: tqSend }), tqKeysNode(cur)] : tqDoneView();
+  if (cur && TQ.i + 1 < n) rqWarm(tqItem(TQ.items[TQ.i + 1].ref));
   // The body scrolls under the fixed head; a repaint (a pick, a live send state) keeps the place in a long list, a new card starts at its top.
   const was = TQ.h.box.querySelector(".tq-body"), top = was && was.dataset.at === String(TQ.list ? "list" : TQ.i) ? was.scrollTop : 0;
   const nb = el("div", { class: "tq-body", "data-at": TQ.list ? "list" : String(TQ.i) }, ...body);
   clear(TQ.h.box).append(head, nb);
   nb.scrollTop = top;
 }
-// 진행: every item and its live state; the one on screen is marked, a tap opens it.
+// 진행, in the end view: every item and its live state; a tap opens it.
 function tqRail() {
   return el("div", { class: "tq-rail", role: "list", "aria-label": TX("reply.q.rail") }, el("div", { class: "tr-k", text: TX("reply.q.rail") }),
     ...TQ.items.map((i, k) => {
       const st = tqStateOf(i.ref), it = tqItem(i.ref), who = (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || it.draft.to || it.label;
-      return el("button", { class: `tq-r${k === TQ.i ? " on" : ""}${st === "failed" || st === "unsure" ? " bad" : ""}`, type: "button", role: "listitem", "data-ref": i.ref, onclick: () => { TQ.i = k; TQ.list = false; tqPaint(); } },
-        el("span", { class: "tq-who", text: who }), el("span", { class: `tq-st${st === "failed" || st === "unsure" ? " err" : ""}`, text: k === TQ.i && !st ? TX("reply.q.st.now") : st === "dropped" ? TX("decision.not_sent") : TQ_ST[st] ? TX(TQ_ST[st], st === "undo" ? { n: Math.max(0, Math.ceil(((it.send.until || 0) - Date.now()) / 1000)) } : {}) : "" }));
+      return el("button", { class: `tq-r${st === "failed" || st === "unsure" ? " bad" : ""}`, type: "button", role: "listitem", "data-ref": i.ref, onclick: () => { TQ.i = k; TQ.list = false; tqPaint(); } },
+        el("span", { class: "tq-who", text: who }), el("span", { class: `tq-st${st === "failed" || st === "unsure" ? " err" : ""}`, text: st === "dropped" ? TX("decision.not_sent") : TQ_ST[st] ? TX(TQ_ST[st], st === "undo" ? { n: Math.max(0, Math.ceil(((it.send.until || 0) - Date.now()) / 1000)) } : {}) : "" }));
     }));
 }
 function tqDoneView() {
@@ -21933,11 +21982,15 @@ function tqDoneView() {
 function tqRowNode(i) {
   const it = tqItem(i.ref), d = it.draft, pick = (TQ.picks[i.ref] || {}).k || "", st = tqStateOf(i.ref), off = !!st || RA.busy.has(i.ref), fail = RA.fail.get(i.ref);
   const b = (k, label, can = true) => el("button", { class: `btn ${pick === k ? "tonal" : "text"} sm`, type: "button", "aria-pressed": String(pick === k), "data-k": k, disabled: off || !can, text: label,
-    onclick: () => { if (pick === k) delete TQ.picks[i.ref]; else TQ.picks[i.ref] = { k, it }; tqPaint(); } });
+    onclick: async () => {
+      if (pick === k) delete TQ.picks[i.ref];
+      else { const args = k === "send" ? await tqSure(it) : {}; if (!args) return; TQ.picks[i.ref] = { k, it, args }; }
+      tqPaint();
+    } });
   const row = RA.fix.has(i.ref) ? el("div", { class: "tq-row", "data-ref": i.ref }, rqItemCard(it)) : el("div", { class: "tq-row", role: "group", "data-ref": i.ref },
     el("div", { class: "tq-line" }, el("span", { class: "tq-who", text: (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || d.to }), el("span", { class: "tq-app", text: it.label }), st ? el("span", { class: "tq-st", text: TQ_ST[st] ? TX(TQ_ST[st], { n: 0 }) : "" }) : null),
     it.original && it.original.text ? el("div", { class: "rq-orig tq-og", "data-k": "orig", title: it.original.text, text: it.original.text }) : null,
-    el("div", { class: "tq-tx", text: d.text }), rqAttachNode(d.attachments),
+    el("div", { class: "tq-tx", text: d.text }), rqAttachNode(d.attachments), (d.attachIssues || []).length ? rqAttachWarnNode(d.attachIssues) : null,
     ...(d.mail ? [el("div", { class: "tq-ml", "data-k": "mail" }, icon("mail"), el("span", { text: [TX("decision.mail.along"), d.mail.to, d.mail.subject].filter(Boolean).join(" · ") })), rqAttachNode(d.mail.attachments)] : []),
     fail ? rqFailNode(fail) : null,
     el("div", { class: "dr-act dr-row rq-acts" }, b("send", TX("common.send"), it.can.send),
@@ -21959,7 +22012,7 @@ async function tqGoPicked() {
       const p = TQ.picks[i.ref];
       if (!p || p.k !== "send") continue;
       delete TQ.picks[i.ref];
-      await raAct(p.it, "send");
+      await raAct(p.it, "send", p.args);
     }
   } finally { TQ.running = false; }
   tqPaint();
