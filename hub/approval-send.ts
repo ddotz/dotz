@@ -236,6 +236,7 @@ export function createApprovalSender(deps: SenderDeps) {
 		if (lane) {
 			lane.jobs.push(job);
 			if ((restUntil.get(t.lane) ?? 0) > now()) park(job, t.lane);
+			if (offSite(job)) wake.get(t.lane)?.();
 			return;
 		}
 		const l = { jobs: [job], run: Promise.resolve() };
@@ -245,6 +246,7 @@ export function createApprovalSender(deps: SenderDeps) {
 
 	const restUntil = new Map<string, number>();
 	const RATE_REST_MS = policyOf("rate_limited").auto?.waits[0] ?? 60_000;
+	const wake = new Map<string, () => void>();
 	// Kept as a retry of code's own, so an edit or a drop forgets it like any other.
 	function park(w: LaneJob, key: string): void {
 		if (w.kind !== "comment" || w.action === "send-mail" || w.force || w.parked) return;
@@ -257,12 +259,18 @@ export function createApprovalSender(deps: SenderDeps) {
 		let streak = 0;
 		for (let j = jobs.shift(); j; j = jobs.shift() ?? (lanes.delete(key), undefined)) {
 			const rest = (restUntil.get(key) ?? 0) - now();
-			if (rest > 0) {
-				for (const w of [j, ...jobs]) park(w, key);
-				await new Promise<void>(go => (deps.after ?? timerAfter)(rest, go));
+			if (rest > 0 && !offSite(j)) {
+				const free = jobs.findIndex(offSite);
+				jobs.unshift(...(free < 0 ? [] : jobs.splice(free, 1)), j);
+				if (free < 0) {
+					for (const w of jobs) park(w, key);
+					await new Promise<void>(go => (wake.set(key, go), (deps.after ?? timerAfter)(rest, go)));
+				}
+				continue;
 			}
-			if (j.parked && kept.get(j.ref) !== j.parked) continue;
 			const refusal = deps.fingerprint ? await unapproved(deps, j) : undefined;
+			// After the read, not before: the owner may press 다시 시도 or edit while the draft is read.
+			if (j.parked && kept.get(j.ref) !== j.parked) continue;
 			if (refusal) {
 				refuse(j, refusal, attempts(j.ref));
 				continue;
@@ -289,7 +297,7 @@ export function createApprovalSender(deps: SenderDeps) {
 				const { retry: _r, parked: _p, ...again } = j;
 				if (k?.safeToAuto) jobs.push({ ...again, by: "auto", parked: k });
 			} else {
-				if (o.sent === "yes" || o.sent === "partial") streak = 0;
+				if (!offSite(j) && (o.sent === "yes" || o.sent === "partial")) streak = 0;
 				if (o.sent === "no" && o.code === "rate_limited") restUntil.set(key, now() + RATE_REST_MS);
 				else if (auto?.slow) restUntil.set(key, now() + RATE_REST_MS);
 			}
@@ -427,6 +435,8 @@ export function createApprovalSender(deps: SenderDeps) {
 	};
 }
 
+// A comment card's mail leaves by the mail CLI: the site's pause is not its wait.
+const offSite = (w: LaneJob): boolean => w.kind === "comment" && w.action === "send-mail";
 const blocked = (j: LaneJob, o: SendOutcome | MailLeft): boolean => j.kind === "comment" && j.action !== "send-mail" && !j.force && o.sent === "no" && (o.code === "rate_limited" || (o.code === "rejected" && !o.vars?.said));
 async function runOne(deps: Pick<SenderDeps, "runJob" | "run" | "log">, j: SendJob & { kind: SendKind }): Promise<SendOutcome | MailLeft> {
 	const inProcess = deps.runJob?.(j);

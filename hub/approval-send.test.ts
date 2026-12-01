@@ -328,7 +328,7 @@ const ANSWERS: Record<Answer, { code: number; out: string }> = {
 };
 const MIN = 60_000;
 
-function site(answer: (ref: string, nth: number) => Answer, o: { fingerprint?: (ref: string) => string } = {}) {
+function site(answer: (ref: string, nth: number) => Answer, o: { fingerprint?: (ref: string) => string | Promise<string> } = {}) {
 	let clock = 1_000_000;
 	let timers: { at: number; fn: () => void }[] = [];
 	let file: unknown[] = [];
@@ -428,6 +428,35 @@ describe("a site that blocks a reply keeps the owner's approval", () => {
 		await again.settle();
 		expect(again.runs.map(r => r.said)).toEqual(["blocked", "ok"]);
 		expect(again.of("D1")?.state).toBe("sent");
+	});
+
+	test("a 다시 시도 pressed while the waiting copy re-reads the draft still posts once", async () => {
+		let reading: ((v: string) => void) | undefined;
+		const w = site((_ref, nth) => (nth === 0 ? "blocked" : "ok"), { fingerprint: () => (w.runs.length ? new Promise<string>(go => (reading = go)) : "v1") });
+		w.approve("D1", { hash: "v1" });
+		await w.step();
+		expect([w.runs.length, typeof reading]).toEqual([1, "function"]);
+		w.approve("D1", { hash: "v1", retry: true });
+		for (let i = 0; i < 5 && reading; i++) {
+			const go = reading;
+			reading = undefined;
+			go("v1");
+			await w.settle();
+		}
+		expect(w.runs.map(r => r.said)).toEqual(["blocked", "ok"]);
+		expect(w.of("D1")?.state).toBe("sent");
+	});
+
+	test("a mail approved behind a blocked reply of the same place does not wait out the site's pause", async () => {
+		const w = site((ref, nth) => (ref === "D1" && nth === 0 ? "blocked" : "ok"));
+		w.approve("D1");
+		await flush();
+		w.approve("D2", { action: "send-mail" });
+		await flush();
+		expect(w.runs.map(r => [r.ref, r.at - w.runs[0]!.at])).toEqual([["D1", 0], ["D2", 0]]);
+		await w.settle();
+		expect(w.runs.map(r => r.ref)).toEqual(["D1", "D2", "D1"]);
+		expect(w.runs[2]!.at - w.runs[0]!.at).toBe(MIN);
 	});
 
 	test("the waits grow while the site keeps blocking, and after the last one the card fails with what the site said", async () => {
