@@ -3,17 +3,19 @@
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
+import fc from "fast-check";
 import { setupEnv } from "../features/reply-drafts/test/helpers.ts";
 import { runDraft } from "../features/reply-drafts/bin/draft.ts";
 import { paths } from "../features/reply-drafts/lib/settings.ts";
-import { stagedFiles } from "../features/reply-drafts/lib/staged.ts";
+import { stagedFiles, stagedName } from "../features/reply-drafts/lib/staged.ts";
 import { getDraft, listDrafts } from "../features/reply-drafts/lib/store.ts";
 import { mailHash } from "../features/reply-drafts/lib/view.ts";
 import { storeCard } from "./approval-queue.ts";
 import { approvalHash } from "./approval-send.ts";
 import { appendSealed } from "./approval-seal.ts";
 import { draftApprovalBlock, parseDraftApproval } from "./draft-approval.ts";
+import { HOME } from "./config.ts";
 import { emit } from "./events.ts";
 import { postMail, type MailDeps } from "./mail.ts";
 import { listNotices } from "./notices.ts";
@@ -202,4 +204,58 @@ test("(h) a named file with no [file] line, or one that is not there, makes no d
 	const key = await incoming();
 	expect(await storeCard(`mail:${key}`, fileCard("mail:no-line-reply", "kim@example.com", SUBJECT, [SCORE]), hubDeps)).toContain("확인: 저장소 초안으로");
 	expect(listDrafts()).toHaveLength(before);
+});
+
+test("(f3) a file whose name holds two blanks in a row is still found behind the one-blank name its card line shows", async () => {
+	const path = fileAt("겨울노래  자료.pdf");
+	const stored = await storeCard("main", `${fileCard("mail:blanks", "blanks@example.com", "자료", [basename(path)])}\n[file] ${path}`, hubDeps);
+	expect(stored).not.toContain("확인: 저장소 초안으로");
+	expect(stagedFiles(listDrafts().find(d => d.compose && d.to === "blanks@example.com")!.id).map(f => f.name)).toEqual(["겨울노래 자료.pdf"]);
+});
+
+// File names as they sit in a library folder: Korean in either Unicode form, spaces, and the marks a shell or the card grammar could trip on.
+const PIECES = ["겨울노래", "자료집", "MR", "v2", " ", "  ", "&", ",", ", ", "(", ")", "(2)", "~", "'", "#", "+", "[", "]", ".", "-", "_", "`"];
+const nameArb = fc.tuple(fc.array(fc.constantFrom(...PIECES), { minLength: 1, maxLength: 8 }), fc.constantFrom("pdf", "mp3", "zip", "PDF")).map(([p, ext]) => `${p.join("")}.${ext}`);
+// One 첨부 line names several files when every comma-separated part looks like a file name (draft-approval.ts fileNames), so a single name of that
+// shape cannot be told from a list: only "no draft, card kept with its reason" is promised for it.
+const listLike = (name: string) => ((p: string[]) => p.length > 1 && p.every(x => /\.[A-Za-z0-9]{1,5}(?:\s+\([^()]+\))?$/.test(x)))(name.split(/\s*,\s+/));
+const cloudRoot = join(dirname(fileDir), "Library", "Mobile Documents", "com~apple~CloudDocs");
+let run = 0;
+
+test("(p) property: every file a hand-written card names is on its draft under its name with its bytes, or there is no draft and the card says why", async () => {
+	const fileArb = fc.record({ name: nameArb, size: fc.option(fc.integer({ min: 1, max: 4_000_000_000 }), { nil: undefined }), diskNfd: fc.boolean(), cardNfd: fc.boolean(), line: fc.constantFrom("plain", "tick", "home") });
+	await fc.assert(
+		fc.asyncProperty(fc.uniqueArray(fileArb, { minLength: 1, maxLength: 3, selector: f => stagedName(f.name).toLowerCase() }), nameArb, fc.constantFrom("main", "ch:100200300400500600"), fc.boolean(), async (files, folder, conv, reversed) => {
+			const n = ++run;
+			const to = `prop${n}@example.com`;
+			const dir = join(cloudRoot, `${n}`, folder);
+			mkdirSync(dir, { recursive: true });
+			const made = files.map((f, i) => {
+				const path = join(dir, f.name.normalize(f.diskNfd ? "NFD" : "NFC"));
+				writeFileSync(path, `bytes ${n}.${i}`);
+				return { path, line: `[file] ${f.line === "home" ? `~/${relative(HOME, path)}` : f.line === "tick" ? `\`${path}\`` : path}` };
+			});
+			const lines = (reversed ? made.toReversed() : made).map(m => m.line).join("\n");
+			const block = (body: string) => draftApprovalBlock({ to, toLabel: "받는이", subject: "요청하신 자료", body, attachments: files.map(f => ({ name: f.name.normalize(f.cardNfd ? "NFD" : "NFC"), ...(f.size ? { size: f.size } : {}) })), ref: `mail:prop-${n}`, question: "이대로 보낼까?" });
+			const stored = await storeCard(conv, `[ask] 메일 초안이에요\n${block("요청하신 자료 보내 드립니다.")}\n${lines}`, hubDeps);
+			const drafts = () => listDrafts().filter(d => d.compose && d.to === to);
+			if (!drafts().length && files.some(f => listLike(f.name))) {
+				expect(stored).toContain("확인: 저장소 초안으로");
+				for (const m of made) expect(stored).toContain(m.line);
+				return;
+			}
+			expect(stored).not.toContain("확인: 저장소 초안으로");
+			expect(drafts()).toHaveLength(1);
+			const id = drafts()[0]!.id;
+			const want = files.map((f, i) => [stagedName(f.name), `bytes ${n}.${i}`]);
+			const held = () => stagedFiles(id).map(f => [f.name, readFileSync(f.path, "utf8")]);
+			expect(held()).toEqual(want);
+			expect(parseDraftApproval(stored)?.attachments?.map(f => f.name)).toEqual(want.map(w => w[0]!));
+			// The card written again with another body: the same draft, each file once.
+			await storeCard(conv, `[ask] 메일 초안이에요\n${block("다시 정리해서 보내 드립니다.")}\n${made.map(m => m.line).join("\n")}`, hubDeps);
+			expect(drafts().map(d => d.id)).toEqual([id]);
+			expect(held()).toEqual(want);
+		}),
+		{ numRuns: 200 },
+	);
 });

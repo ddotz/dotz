@@ -36,7 +36,8 @@ const LIBRARY_LIST_MAX = 100;
 // A send approval dotz did not make (a block a session wrote, sent by its own tool with the file, e.g. acme-mail-act.ts --att-file): its
 // `> 첨부:` files are the ones the asking message (a post, or a session's report) names in its [file] lines, matched by file name. Each has to be a file GET /api/file
 // serves for that message (resolveAllowed with the sent [file] lines), so nothing else is reachable. undefined unless every file is found.
-const nfc = (s: string) => s.normalize("NFC").trim();
+/** A file name as a card's `> 첨부:` line and a `[file]` path are compared: a card line holds a run of blanks as one space (draft-approval.ts fileLine), and macOS hands names out decomposed. */
+export const cardFileName = (s: string) => s.normalize("NFC").replace(/\s+/g, " ").trim();
 export function askedFiles(ref: string): { name: string; size: string; path: string }[] | undefined {
 	const tag = `(${ref})`;
 	const events = [...tailEvents(paths.inbox), ...tailEvents(paths.outbox)];
@@ -66,7 +67,7 @@ function namedLines(names: string[], text: string): string[] | undefined {
 	const lines = fileLinePaths(text);
 	const out: string[] = [];
 	for (const name of names) {
-		const at = lines.findIndex(l => nfc(basename(l)) === nfc(name));
+		const at = lines.findIndex(l => cardFileName(basename(l)) === cardFileName(name));
 		if (at < 0) return undefined;
 		out.push(lines.splice(at, 1)[0]!);
 	}

@@ -3,10 +3,9 @@
 // its author once, per ref; the same ref posted again is not held, so the author is never trapped. The posts it applies to cost one substring test.
 import { basename } from "node:path";
 import { parseDraftApproval } from "./draft-approval.ts";
-import { isDotzDraft } from "./draft-attach.ts";
+import { cardFileName, isDotzDraft } from "./draft-attach.ts";
 import { fileLinePaths } from "./files.ts";
 
-const nfc = (s: string) => s.normalize("NFC").trim();
 const returned = new Set<string>();
 const RETURNED_MAX = 500;
 
@@ -16,8 +15,8 @@ export function attachNote(text: string): string | undefined {
 	const draft = parseDraftApproval(text);
 	const ref = draft?.ref;
 	if (!draft || !ref || returned.has(ref) || isDotzDraft(ref)) return undefined;
-	const lines = fileLinePaths(text).map(p => nfc(basename(p)));
-	const missing = (draft.attachments ?? []).map(a => a.name).filter(name => !lines.includes(nfc(name)));
+	const lines = fileLinePaths(text).map(p => cardFileName(basename(p)));
+	const missing = (draft.attachments ?? []).map(a => a.name).filter(name => !lines.includes(cardFileName(name)));
 	if (!missing.length) return undefined;
 	returned.add(ref);
 	if (returned.size > RETURNED_MAX) returned.delete(returned.values().next().value!);

@@ -36,6 +36,16 @@ test("a card whose [file] lines cover every named file is not returned, and the 
 	expect(askedFile(ref, 1)).toBeDefined();
 });
 
+test("a file whose name holds two blanks in a row is covered by the line that names it with one", () => {
+	const wide = join(dir, "build  notes.txt");
+	writeFileSync(wide, "notes");
+	const ref = nextRef();
+	const text = card(ref, [`[file] ${zip}`, `[file] ${txt}`, `[file] ${wide}`]).replace("> 첨부: checklist.txt (1KB)", "> 첨부: checklist.txt (1KB)\n> 첨부: build notes.txt (1KB)");
+	expect(review(text)).toBeUndefined();
+	emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "th:1", text });
+	expect(askedFiles(ref)?.map(f => f.name)).toEqual(["build.zip", "checklist.txt", "build notes.txt"]);
+});
+
 const sameName = (ref: string, lines: string[]) =>
 	`[ask] 답장을 채워 뒀어요.\n\n> 받는이: 김 (kim@example.com)\n> 제목: RE: 파일\n> 첨부: same.txt (1KB)\n> 첨부: same.txt (1KB)\n> 안녕하세요.\n\n결정: 이 답장을 보낼까요? (${ref})\n**1) 보내기**\n보내요\n**2) 고치기 …**\n고쳐요\n**3) 보내지 않기**\n안 보내요\n\n${lines.join("\n")}`;
 const twins = ["one", "two"].map(d => {
