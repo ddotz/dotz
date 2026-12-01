@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runLimited, TIMED_OUT_CODE } from "./run-limited.ts";
@@ -61,4 +61,19 @@ test("a command that cannot start is code 127, not a timeout and not a throw", a
 
 test("stdin text reaches the command", async () => {
 	expect((await runLimited(["cat"], LIMIT_MS, { stdin: "hello" })).stdout).toBe("hello");
+});
+
+test("a command is looked up on the PATH as it is now, so the folder the test preload put first wins over the machine's own", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-run-path-")), before = process.env.PATH;
+	await Bun.write(join(dir, "dotz-path-probe"), "#!/bin/sh\necho from the new folder\n");
+	chmodSync(join(dir, "dotz-path-probe"), 0o755);
+	process.env.PATH = `${dir}:${before ?? ""}`;
+	try {
+		expect(await runLimited(["dotz-path-probe"], 5000)).toMatchObject({ code: 0, stdout: "from the new folder\n" });
+		// The mail CLI of a test is the preload's refusing one, never the machine's.
+		expect(await runLimited(["zele", "--version"], 5000)).toMatchObject({ code: 127 });
+	} finally {
+		process.env.PATH = before;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

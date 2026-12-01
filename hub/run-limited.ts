@@ -33,7 +33,8 @@ export async function runJson(argv: readonly string[], limitMs: number): Promise
 export async function runLimited(argv: readonly string[], limitMs: number, opts: RunOptions = {}): Promise<Ran> {
 	let proc: Bun.Subprocess<"pipe" | "ignore", "pipe", "pipe">;
 	try {
-		proc = Bun.spawn([...argv], { cwd: opts.cwd, env: opts.env, stdin: opts.stdin === undefined ? "ignore" : Buffer.from(opts.stdin), stdout: "pipe", stderr: "pipe", detached: true });
+		// why(vendor): with no `env` Bun 1.4 looks the command up on the PATH the process started with and hands the child that first environment, not process.env as it is now.
+		proc = Bun.spawn([...argv], { cwd: opts.cwd, env: opts.env ?? process.env, stdin: opts.stdin === undefined ? "ignore" : Buffer.from(opts.stdin), stdout: "pipe", stderr: "pipe", detached: true });
 	} catch (error) {
 		return { code: 127, stdout: "", stderr: (error as Error).message, timedOut: false };
 	}
