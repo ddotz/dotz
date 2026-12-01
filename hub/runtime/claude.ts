@@ -18,7 +18,7 @@
 import type { Subprocess } from "bun";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { DATA_DIR, log, parseSelector } from "../config.ts";
 import { isNote } from "../i18n.ts";
@@ -126,7 +126,7 @@ export class ClaudeFrames {
 				this.model = typeof f.model === "string" ? f.model : this.model;
 				if (typeof f.session_id === "string" && f.session_id !== this.session) {
 					this.session = f.session_id;
-					out.push({ type: "session", ref: f.session_id });
+					out.push({ type: "session", ref: sessionRef(f.session_id) });
 					if (this.autocompact) out.push({ type: "usage", window: this.autocompact });
 				}
 				this.startTurn(out);
@@ -382,7 +382,7 @@ class ClaudeProcess implements AgentProcess {
 	}
 	// The session id is only known after the first turn started; init frames announce it by themselves.
 	refreshSession(): void {
-		if (this.frames.session) this.push({ type: "session", ref: this.frames.session });
+		if (this.frames.session) this.push({ type: "session", ref: sessionRef(this.frames.session) });
 	}
 	// Task workers are always reported (task_* frames).
 	watchSubagents(): void {}
@@ -414,12 +414,20 @@ function sessionFile(ref: string): string | undefined {
 	if (ref.endsWith(".jsonl")) return existsSync(ref) ? ref : undefined;
 	if (!SESSION_ID.test(ref)) return undefined;
 	const root = projectsDir();
+	if (!existsSync(root)) return undefined;
 	for (const dir of readdirSync(root)) {
 		const file = join(root, dir, `${ref}.jsonl`);
 		if (existsSync(file)) return file;
 	}
 	return undefined;
 }
+// The hub keeps a session by its file and resumes it only while the file exists; before Claude Code wrote it, the id stands in.
+const sessionRef = (id: string): string => sessionFile(id) ?? id;
+const sessionIdOf = (ref: string): string | undefined => {
+	if (SESSION_ID.test(ref)) return ref;
+	const id = basename(ref, ".jsonl");
+	return ref.startsWith(`${projectsDir()}/`) && SESSION_ID.test(id) ? id : undefined;
+};
 
 // The most recent user messages and final answers of a saved session (oldest first, ~9000 chars), the body of a handover
 // into a fresh session, then the paths its edit and write calls touched; only `end_turn`/`max_tokens` assistant messages are answers (a tool-use step is mid-turn
@@ -464,6 +472,7 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined): 
 			return [];
 		}
 	});
+	const resume = o.resume && sessionIdOf(o.resume);
 	return [
 		"-p",
 		"--input-format", "stream-json",
@@ -477,8 +486,8 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined): 
 		...(fallback.length ? ["--fallback-model", fallback.join(",")] : []),
 		...(autocompact ? ["--autocompact", String(autocompact)] : []),
 		...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []),
-		// Only a Claude session id resumes; a reference from another runtime (an omp session file) starts fresh.
-		...(o.resume && SESSION_ID.test(o.resume) ? ["--resume", o.resume] : []),
+		// Only a Claude session resumes; a reference from another runtime (an omp session file) starts fresh.
+		...(resume ? ["--resume", resume] : []),
 	];
 }
 

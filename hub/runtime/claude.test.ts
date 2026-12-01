@@ -157,6 +157,32 @@ test("spawn arguments: model, effort, fallback, settings with the deny hook, res
 	expect(claudeModel("opus")).toBe("opus");
 });
 
+test("the session the hub keeps is Claude Code's session file once it exists, and a start with that file resumes its id", async () => {
+	const config = mkdtempSync(join(tmpdir(), "dotz-claude-ref-"));
+	const id = "6ef33b26-e94f-4b04-9d66-f280e6ab5f91";
+	const file = join(config, "projects", "-work-y", `${id}.jsonl`);
+	mkdirSync(join(config, "projects", "-work-y"), { recursive: true });
+	writeFileSync(file, "");
+	const before = process.env.CLAUDE_CONFIG_DIR;
+	process.env.CLAUDE_CONFIG_DIR = config;
+	try {
+		const { proc, script } = spawnScripted({ role: "orchestrator", cwd: config, model: "anthropic/claude-haiku-5-5", env: {} });
+		script.out.enqueue(new TextEncoder().encode(`${JSON.stringify({ type: "system", subtype: "init", session_id: id, model: "claude-haiku-5-5" })}\n`));
+		let ref: string | undefined;
+		for await (const ev of proc.events)
+			if (ev.type === "session") {
+				ref = ev.ref;
+				break;
+			}
+		expect(ref).toBe(file);
+		const again = spawnScripted({ role: "orchestrator", cwd: config, model: "anthropic/claude-haiku-5-5", resume: file, env: {} }).script;
+		expect(again.cmd[again.cmd.indexOf("--resume") + 1]).toBe(id);
+	} finally {
+		if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+		else process.env.CLAUDE_CONFIG_DIR = before;
+	}
+});
+
 test("the deny hook blocks Bash commands with the RULES.md deny lines and the feature deny lists", async () => {
 	const data = mkdtempSync(join(tmpdir(), "dotz-claude-deny-"));
 	writeFileSync(join(data, "RULES.md"), "## Rules\n- be nice\n\n## Blocked commands\n- deny: git\\s+push | pushing is an external action\n- deny: ( | broken regex is skipped\n\n## Later\n- deny: rm | not in the section\n");
