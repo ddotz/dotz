@@ -9,6 +9,7 @@
   "reply.learn.keep": "앞으로도",
   "reply.answered.comment": "댓글로 이미 답했어요",
   "reply.answered.mail": "메일로 이미 답했어요",
+  "reply.slow": "승인됨 · 사이트가 잠시 막아서 천천히 올리는 중",
   "reply.auto_retry": "자동으로 다시 보내요 ({n}/{max})",
   "reply.failed": "보내지 못했어요 - {why}",
   "reply.unsure": "보냈는지 확인되지 않았어요",

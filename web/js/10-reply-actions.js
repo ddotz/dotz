@@ -190,6 +190,10 @@ function rqSendNode(item) {
     if (!RA.ticking) setTimeout(raTick, 1000);
     return el("div", { class: "rq-send undo", role: "status" }, left, btn("undo", TX("common.undo"), () => raAct(item, "undo")));
   }
+  if (s.state === "queued" && s.slow) {
+    const acts = [raCanFix(item) ? btn("fix", TX("decision.fix"), () => raFixOpen(item)) : null, item.can.drop ? btn("drop", TX("decision.drop"), () => raAct(item, "drop")) : null].filter(Boolean);
+    return el("div", { class: "rq-send sending slow", role: "status" }, el("span", { text: TX("reply.slow") }), ...(acts.length ? [el("div", { class: "dr-act dr-row rq-acts" }, ...acts)] : []));
+  }
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
   if (s.state === "sent") return rqSentNode();
   const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
@@ -249,7 +253,7 @@ function rqFixNodes(item, lead) {
   st.hash ??= d.hash;   // the version the panel opened on: an `edit` over a draft that moved meanwhile is refused (409 changed)
   const parts = d.mail ? ["reply", "mail"] : ["reply"], mailKind = item.kind === "mail" || item.kind === "webmail", hand = item.can.edit;
   // The rows open only on a draft of this computer, and never while the queue holds a send of it (the server refuses a change then).
-  const rowRef = !item.pc && hand && (!item.send || item.send.state === "failed") ? (mailKind ? ref : item.kind === "comment" && d.mail ? d.mail.ref : "") : "";
+  const rowRef = !item.pc && hand && (!item.send || item.send.state === "failed" || item.send.slow) ? (mailKind ? ref : item.kind === "comment" && d.mail ? d.mail.ref : "") : "";
   const rows = rowRef ? (st.rows[rowRef] ||= { recv: {}, files: { remove: [], add: [] } }) : null;
   const again = (st.repick || []).filter(n => !(rows && rows.files.add.some(a => a.name === n)));
   const was = { text: { reply: d.text, mail: d.mail ? d.mail.text : "" }, subject: { reply: mailKind ? d.subject || "" : null, mail: d.mail ? d.mail.subject || "" : null } };

@@ -21,7 +21,7 @@ export type SentHow = "owner" | "rule" | "retry" | "auto" | "confirmed" | "prove
 /** `failed` always means surely not sent; `unsure` always means it may have gone out. There is no third bucket. */
 export type SendState =
 	| { state: "undo"; at: number; until: number }
-	| { state: "queued"; at: number; attempt: number }
+	| { state: "queued"; at: number; attempt: number; slow?: true }
 	| { state: "sending"; at: number; attempt: number }
 	| { state: "sent"; at: number; how: SentHow; today?: boolean }
 	| { state: "failed"; at: number; reason: Reason; safeToAuto: boolean; attempts: number; auto?: { attempt: number; max: number; nextAt: number } }

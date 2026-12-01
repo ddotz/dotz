@@ -33,14 +33,16 @@ function rqRows() {
 // One queue item as a row of the screen: failed and unsure are 실패, the rest waits.
 function rqItemRow(i) {
   const bad = i.send && (i.send.state === "failed" || i.send.state === "unsure");
-  return { key: `i:${rqPcKey(i.pc)}|${i.ref}`, state: bad ? "fail" : "ask", who: (i.original && i.original.who) || i.draft.to || "", what: i.draft.text, inst: i.app, app: i.label, pc: i.pc || null, at: i.at, why: bad && i.send.reason ? i.send.reason.text : "", it: i };
+  return { key: `i:${rqPcKey(i.pc)}|${i.ref}`, state: bad ? "fail" : "ask", who: (i.original && i.original.who) || i.draft.to || "", what: i.draft.text, inst: i.app, app: i.label, pc: i.pc || null, at: i.at, why: bad && i.send.reason ? i.send.reason.text : "", slow: !!(i.send && i.send.slow), it: i };
 }
 // The one number: what waits on the owner (답 필요 + 실패 as the screen shows them), of every computer.
-const rqWaiting = () => rqRows().filter(r => r.state !== "sent").length;
-const rqAskCount = () => rqRows().filter(r => r.state === "ask").length;
+// A reply he approved that the site holds back (send.slow) is listed with its card, and is no longer his to answer.
+const rqOwed = r => r.state !== "sent" && !r.slow;
+const rqWaiting = () => rqRows().filter(rqOwed).length;
+const rqAskCount = () => rqRows().filter(r => r.state === "ask" && !r.slow).length;
 
 function rqMonItem() {
-  const all = rqRows(), rows = all.filter(r => r.state !== "sent"), n = rows.length, sent = all.length - n;
+  const all = rqRows(), rows = all.filter(rqOwed), n = rows.length, sent = all.filter(r => r.state === "sent").length;
   // the line under the name is the home row's (08-home.js homeRepliesRow): the count per source, the total at the row's right
   const by = new Map(), at = Math.max(0, ...rows.map(r => r.at || 0));
   for (const r of rows) { const k = r.app || TX("home.replies.other"); by.set(k, (by.get(k) || 0) + 1); }
@@ -100,7 +102,7 @@ const rqRowDesc = r => ({ key: `r:${r.key}`, sig: JSON.stringify([r.state, r.who
 const rqSending = () => raCounts().sending;
 function rqPaintHead(rows) {
   const u = rqUi(), n = { ask: 0, fail: 0, sent: 0 };
-  for (const r of rows) n[r.state]++;
+  for (const r of rows) if (!r.slow) n[r.state]++;
   for (const b of u.tabs.children) {
     const k = b.dataset.f, on = RQ.tab === k;
     b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on));
@@ -163,7 +165,7 @@ function rqDescs(shown) {
 }
 // A queue item as its card (rqItemCard): only the first waiting card's 보내기 is filled; it is drawn again when its item changes.
 function rqCardDesc(r, shown) {
-  const lead = r.state === "ask" && shown.find(x => x.state === "ask") === r;
+  const lead = r.state === "ask" && !r.slow && shown.find(x => x.state === "ask" && !x.slow) === r;
   raKeep(r.it);
   return { key: `r:${r.key}`, sig: JSON.stringify([r.it, lead, RA.busy.get(r.it.ref) || "", RA.fail.get(r.it.ref) || ""]), make: () => el("div", { class: "rq-c", "data-qr": r.key }, rqItemCard(r.it, { lead })) };
 }

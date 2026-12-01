@@ -75,6 +75,8 @@ export function sendOf(r: SendResult | undefined, now: number = Date.now()): (Se
 	if (r.state === "undo") return { state: "undo", at: r.at, until: r.until ?? r.at, actions: [] };
 	if (r.state === "queued" || r.state === "sending") return { state: r.state, at: r.at, attempt: n, actions: [] };
 	if (r.state === "sent") return { state: "sent", at: r.at, how: "owner", today: sinceMidnight(r.at, now), actions: [] };
+	// The site blocked it without posting (hub/approval-send.ts `slow`): still approved and on its way, so no surface counts it as failed or offers 다시 보내기.
+	if (r.state === "failed" && r.safeToAuto === true && r.auto?.slow) return { state: "queued", at: r.at, attempt: n, slow: true, actions: [] };
 	const reason: Reason = r.reason ?? { code: r.state === "unsure" ? "unknown" : "tool_before_send", text: r.text };
 	const { actions, reopen } = policyOf(reason.code);
 	if (r.state === "unsure") return { state: "unsure", at: r.at, reason, attempts: n, actions };

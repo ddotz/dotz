@@ -19,7 +19,7 @@ const lastEdit = () => {
 	return { target: c[0], id: c[1], text: String(c[2]), opts: c[3] };
 };
 
-test("a Discord card the owner pressed (closed at once) shows the send's state in place: countdown, sending, failed, unsure, sent", async () => {
+test("a Discord card the owner pressed (closed at once) shows the send's state in place: countdown, sending, failed, unsure, held back by the site, sent", async () => {
 	await out(CONV, card);
 	markDraftPosted(CONV, ref, TARGET, ["1400000000000000002"]);
 	settleOpenDecision(listNotices(500).items.find(n => n.decision?.state === "open" && n.decision.draft?.ref === ref)!.id, "1) 보내기");
@@ -33,9 +33,13 @@ test("a Discord card the owner pressed (closed at once) shows the send's state i
 	expect(shown("sending").text).toContain("-# 보내는 중");
 	expect(shown("failed", "서버가 거부했어요").text).toContain("-# 보내지 못했어요 - 서버가 거부했어요");
 	expect(shown("unsure", "확인 필요").text).toContain("-# 보냈는지 확인되지 않았어요");
+	reportSend({ ref, conv: CONV, title: `이 답글 올릴까요? (${ref})`, state: "failed", text: "잠시 뒤에 다시 올려요", reason: { code: "rate_limited", text: "잠시 뒤에 다시 올려요" }, safeToAuto: true, auto: { attempt: 1, max: 5, nextAt: Date.now() + 60_000, slow: true }, at: Date.now() });
+	expect(lastEdit().text).toContain("-# 승인됨 · 사이트가 잠시 막아서 천천히 올리는 중");
+	expect(lastEdit().text).not.toContain("보내지 못했어요");
+	expect(listNotices(500).items.find(n => n.decision?.draft?.ref === ref)?.decision?.send?.state).toBe("queued");
 	const sent = shown("sent").text;
 	expect(sent).toContain("-# 보냈어요");
 	expect(sent).not.toContain("보내는 중");
 	expect(sent).not.toContain("보내지 못했어요");
-	expect(edit).toHaveBeenCalledTimes(5);
+	expect(edit).toHaveBeenCalledTimes(6);
 });

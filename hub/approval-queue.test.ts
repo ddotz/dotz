@@ -482,4 +482,7 @@ test("withSendState puts the send state on the card's last line and replaces the
 	expect(undo).toBe(`${card}\n-# 10초 후 보내요. 되돌리려면 웹앱 답장 대기에서 되돌리기`);
 	expect(withSendState(undo, "failed", "인터넷에 연결되지 않았어요\n자세히")).toBe(`${card}\n-# 보내지 못했어요 - 인터넷에 연결되지 않았어요`);
 	expect(withSendState(undo, "back")).toBe(card);
+	const slow = withSendState(undo, "slow");
+	expect(slow).toBe(`${card}\n-# 승인됨 · 사이트가 잠시 막아서 천천히 올리는 중`);
+	expect(withSendState(slow, "sending")).toBe(`${card}\n-# 보내는 중`);
 });

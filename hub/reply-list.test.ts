@@ -75,7 +75,7 @@ test("CS-1 a KakaoTalk send pressed but not seen in the room keeps its queue row
 });
 
 test("CS-1 a comment reply posted whose mail failed keeps its queue row with what failed, as state only: the mail is the row that can be sent again", async () => {
-	const out = 'DOTZ_SEND {"sent":"yes"}\nDOTZ_SEND {"sent":"no","code":"rejected","detail":"smtp refused"}';
+	const out = 'DOTZ_SEND {"sent":"yes"}\nDOTZ_SEND {"sent":"no","code":"rejected","vars":{"said":"smtp refused"},"detail":"smtp refused"}';
 	const w = world({ kind: "comment", cli: { code: 1, out }, afterRun: sentMailLeft });
 	await w.acts.act({ ref: REF, action: "send", hash: approvalHash(w.drafts.get(REF)!) }, owner);
 	await w.sender.idle();
@@ -124,7 +124,8 @@ test("CS-2 an open card of a waiting draft asks for no settle pass; a card no ad
 	expect(w.settles).toEqual([]);
 });
 
-const REJECTED = { code: 1, out: 'DOTZ_SEND {"sent":"no","code":"rejected","detail":"refused"}' };
+// A refusal that says why: one with no reason is a comment site holding the reply back, which the queue posts again by itself (approval-send.test.ts).
+const REJECTED = { code: 1, out: 'DOTZ_SEND {"sent":"no","code":"rejected","vars":{"said":"refused"},"detail":"refused"}' };
 
 test("a failed send whose draft was closed elsewhere (dropped or stale, not sent) is no 실패 row; the settle pass clears its record, not list", async () => {
 	for (const state of ["dropped", "stale"] as const) {

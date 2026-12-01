@@ -80,6 +80,9 @@ const TABLE: Record<ReasonCode, Entry> = {
 	unreachable: refused("이 카드를 물어본 대화가 더 이상 없어서 전달하지 못했어요", "The conversation this card was asked in is gone, so the answer could not be delivered"),
 };
 
+/** A comment site that blocked a reply without posting it (asked to wait, or refused with no reason): the approved reply is tried again by code after these waits (hub/approval-send.ts). */
+export const SLOW_RETRY: AutoPolicy = auto(5, [M, 5 * M, 15 * M, 30 * M, 60 * M]);
+
 export const REASON_CODES = Object.keys(TABLE) as ReasonCode[];
 export const isReasonCode = (s: unknown): s is ReasonCode => typeof s === "string" && Object.hasOwn(TABLE, s);
 

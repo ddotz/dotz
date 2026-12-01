@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { createApprovalSender, outcomeOf, refOfQuestion, runCli, sendActionOf, sendArgv, type SendResult } from "./approval-send.ts";
+import fc from "fast-check";
+import { createApprovalSender, outcomeOf, refOfQuestion, runCli, sendActionOf, sendArgv, type SendJob, type SendResult } from "./approval-send.ts";
 import { flush } from "./runtime/test-clock.ts";
-import { reasonOf } from "./reply-reasons.ts";
+import { reasonOf, SLOW_RETRY } from "./reply-reasons.ts";
+import { sendOf } from "./reply-actions.ts";
 
 const said = (o: object) => `DOTZ_SEND ${JSON.stringify(o)}`;
 
@@ -76,7 +78,7 @@ describe("approval sender", () => {
 		// 답글만 / 메일만 belong to a comment card: a mail draft has only the whole send.
 		expect(s.can("RAAAAAA", "send-main")).toBe(false);
 		await g.startedCount(1);
-		g.finish("D1", 1, said({ sent: "no", code: "rejected" }));
+		g.finish("D1", 1, said({ sent: "no", code: "rejected", vars: { said: "닫힌 글이에요" } }));
 		await s.idle();
 		expect(g.started).toEqual(["D1"]);
 		expect(s.enqueue({ ref: "D1", conv: "c", action: "send", title: "q (D1)" })).toBe(true);
@@ -148,7 +150,7 @@ describe("approval sender", () => {
 
 	test("a CLI's detail (the place's own answer) reaches the log line and the kept result, bounded (Dggtza6)", async () => {
 		const logged: string[] = [];
-		const out = `${said({ sent: "no", code: "rejected", part: "reply", detail: `site said: duplicate text ${"y".repeat(400)}` })}
+		const out = `${said({ sent: "no", code: "rejected", part: "reply", vars: { said: "같은 글이 있어요" }, detail: `site said: duplicate text ${"y".repeat(400)}` })}
 답글을 올리지 못했어요: 사이트에서 이 글을 받지 않았어요`;
 		const s = createApprovalSender({ kind: ref => PLACES[ref], run: async () => ({ code: 1, out }), report: () => undefined, log: l => void logged.push(l) });
 		expect(s.enqueue({ ref: "D1", conv: "comment:site-a", action: "send", title: "q (D1)" })).toBe(true);
@@ -184,13 +186,17 @@ describe("approval sender", () => {
 		await flush();
 		expect(g.started).toEqual(["D1", "RAAAAAA"]);
 		expect(s.results().find(x => x.ref === "D1")).toMatchObject({ state: "failed", safeToAuto: true, text: "사이트에서 잠시 뒤에 다시 하라고 했어요" });
-		// Two timers of one minute: D1's own retry and the place's rest. Firing them starts D2, then D1 again behind it.
-		expect(timers.map(t => t.ms)).toEqual([60_000, 60_000]);
+		// One timer of one minute, the place's rest: D1 went to the back of its line. Firing it starts D2, and D1 a minute after D2.
+		expect(timers.map(t => t.ms)).toEqual([60_000]);
 		clock += 60_000;
 		for (const t of timers.splice(0)) t.fn();
 		await g.startedCount(3);
 		expect(g.started).toEqual(["D1", "RAAAAAA", "D2"]);
 		g.finish("D2");
+		await flush();
+		expect(timers.map(t => t.ms)).toEqual([60_000]);
+		clock += 60_000;
+		for (const t of timers.splice(0)) t.fn();
 		await g.startedCount(4);
 		expect(g.started.at(-1)).toBe("D1");
 		g.finish("D1");
@@ -310,5 +316,223 @@ describe("approval sender", () => {
 		expect(reports.at(-1)!.text).not.toBe("");
 		expect(runs).toHaveLength(1);
 		expect(s.results().find(r => r.ref === "RAAAAAA")?.state).toBe("sent");
+	});
+});
+
+type Answer = "ok" | "429" | "blocked" | "refused" | "maybe";
+const ANSWERS: Record<Answer, { code: number; out: string }> = {
+	ok: { code: 0, out: "" },
+	"429": { code: 1, out: said({ sent: "no", code: "rate_limited", part: "reply", vars: { app: "사이트" } }) },
+	blocked: { code: 1, out: said({ sent: "no", code: "rejected", part: "reply", vars: { app: "사이트" } }) },
+	refused: { code: 1, out: said({ sent: "no", code: "rejected", part: "reply", vars: { app: "사이트", said: "메일 초안이 없어요" } }) },
+	maybe: { code: 1, out: said({ sent: "maybe", code: "net_cut", part: "reply" }) },
+};
+const MIN = 60_000;
+
+// A site whose answer to each run is scripted, on a clock only the test moves: `step` fires the earliest timer, `restart` is a new
+// gateway on the same job file (the old one's timers die with it).
+function site(answer: (ref: string, nth: number) => Answer, o: { fingerprint?: (ref: string) => string } = {}) {
+	let clock = 1_000_000;
+	let timers: { at: number; fn: () => void }[] = [];
+	let file: unknown[] = [];
+	const runs: { ref: string; at: number; said: Answer; argv: string[] }[] = [];
+	const revoked: string[] = [];
+	const boot = () =>
+		createApprovalSender({
+			kind: ref => PLACES[ref],
+			run: async argv => {
+				const ref = argv[3]!;
+				const a = answer(ref, runs.filter(r => r.ref === ref).length);
+				runs.push({ ref, at: clock, said: a, argv });
+				return ANSWERS[a];
+			},
+			...(o.fingerprint ? { fingerprint: async (ref: string) => o.fingerprint!(ref) } : {}),
+			revoke: (j, why) => void revoked.push(`${j.ref} ${why}`),
+			now: () => clock,
+			after: (ms, fn) => void timers.push({ at: clock + ms, fn }),
+			store: { load: () => file, save: body => void (file = JSON.parse(body) as unknown[]) },
+			report: () => undefined,
+			log: () => undefined,
+		});
+	let s = boot();
+	const step = async (): Promise<boolean> => {
+		await flush();
+		const t = timers.sort((a, b) => a.at - b.at).shift();
+		if (!t) return false;
+		clock = Math.max(clock, t.at);
+		t.fn();
+		await flush();
+		return true;
+	};
+	return {
+		runs,
+		revoked,
+		now: () => clock,
+		get s() {
+			return s;
+		},
+		approve: (ref: string, extra: Partial<SendJob> = {}) => s.enqueue({ ref, conv: "c", action: "send", title: `q (${ref})`, by: "owner", ...extra }),
+		of: (ref: string) => s.results().find(r => r.ref === ref),
+		step,
+		settle: async () => {
+			for (let i = 0; i < 400 && (await step()); i++);
+		},
+		restart: () => {
+			timers = [];
+			s = boot();
+			s.recover();
+		},
+	};
+}
+const waitingApproved = { state: "failed", safeToAuto: true, auto: { slow: true } };
+
+describe("a site that blocks a reply keeps the owner's approval", () => {
+	test("a 429 or a refusal with no reason is not a failed card: it and the cards behind it wait as approved, and each goes up once, a minute apart", async () => {
+		for (const block of ["429", "blocked"] as const) {
+			const w = site((ref, nth) => (ref === "D1" && nth === 0 ? block : "ok"));
+			for (const ref of ["D1", "D2", "D3"]) w.approve(ref);
+			await flush();
+			expect(w.runs.map(r => r.ref)).toEqual(["D1"]);
+			for (const ref of ["D1", "D2", "D3"]) {
+				expect(w.of(ref)).toMatchObject(waitingApproved);
+				// Every surface reads it as an approved send on its way, with no button that asks for another 보내기.
+				expect(sendOf(w.of(ref))).toMatchObject({ state: "queued", slow: true, actions: [] });
+			}
+			await w.settle();
+			expect(w.runs.map(r => r.ref)).toEqual(["D1", "D2", "D3", "D1"]);
+			expect(w.runs.slice(1).map((r, i) => r.at - w.runs[i]!.at)).toEqual([MIN, MIN, MIN]);
+			expect(["D1", "D2", "D3"].map(ref => w.of(ref)?.state)).toEqual(["sent", "sent", "sent"]);
+		}
+	});
+
+	test("the approval holds for the text he approved only: an edit drops it, a draft changed underneath is refused, and a second 보내기 while it waits still posts once", async () => {
+		const edited = site(() => "429");
+		edited.approve("D1");
+		edited.approve("D2");
+		await flush();
+		// What an edit, a revise or a drop does (hub/reply-actions.ts): the waiting send is forgotten, the one behind it too.
+		expect([edited.s.forget("D1"), edited.s.forget("D2")]).toEqual([true, true]);
+		await edited.settle();
+		expect(edited.runs.map(r => r.ref)).toEqual(["D1"]);
+		expect(edited.s.results()).toEqual([]);
+
+		let version = "v1";
+		const changed = site((_ref, nth) => (nth === 0 ? "429" : "ok"), { fingerprint: () => version });
+		changed.approve("D1", { hash: "v1" });
+		await flush();
+		version = "v2";
+		await changed.settle();
+		expect(changed.runs).toHaveLength(1);
+		expect(changed.of("D1")).toMatchObject({ state: "failed", safeToAuto: false, reason: { code: "changed" } });
+		expect(changed.revoked).toEqual(["D1 changed"]);
+
+		const again = site((_ref, nth) => (nth === 0 ? "blocked" : "ok"));
+		again.approve("D1");
+		await flush();
+		again.approve("D1", { retry: true });
+		await again.settle();
+		expect(again.runs.map(r => r.said)).toEqual(["blocked", "ok"]);
+		expect(again.of("D1")?.state).toBe("sent");
+	});
+
+	test("the waits grow while the site keeps blocking, and after the last one the card fails with what the site said", async () => {
+		const one = site(() => "blocked");
+		one.approve("D1");
+		await one.settle();
+		expect(one.runs.slice(1).map((r, i) => (r.at - one.runs[i]!.at) / MIN)).toEqual([1, 5, 15, 30, 60]);
+		expect(one.of("D1")).toMatchObject({ state: "failed", safeToAuto: false, reason: { code: "rejected" }, text: "사이트에서 이 글을 받지 않았어요" });
+		expect(sendOf(one.of("D1"))).toMatchObject({ state: "failed", actions: ["retry", "drop"] });
+
+		// A site that is down for every card: the cards share its waits, so all of them end in about the time one would.
+		const many = site(() => "429");
+		for (const ref of ["D1", "D2", "D3"]) many.approve(ref);
+		await many.settle();
+		expect(["D1", "D2", "D3"].map(ref => many.of(ref))).toEqual(Array(3).fill(expect.objectContaining({ state: "failed", safeToAuto: false, text: "사이트에서 잠시 뒤에 다시 하라고 했어요" })));
+		expect(many.runs).toHaveLength(SLOW_RETRY.max + 3);
+		expect((many.runs.at(-1)!.at - many.runs[0]!.at) / MIN).toBe(1 + 5 + 15 + 30 + 60 + 2);
+	});
+
+	test("what is not a site block stays as it was: a refusal with a reason and a mail are failed at once, a send that may have gone out is 확인 필요 and never sent again", async () => {
+		const w = site(ref => (ref === "D1" ? "refused" : ref === "D2" ? "maybe" : "blocked"));
+		for (const ref of ["D1", "D2", "RAAAAAA"]) w.approve(ref);
+		await w.settle();
+		expect(w.runs.map(r => r.ref).sort()).toEqual(["D1", "D2", "RAAAAAA"]);
+		expect(w.of("D1")).toMatchObject({ state: "failed", safeToAuto: false, text: "사이트에서 이 글을 받지 않았어요 (메일 초안이 없어요)" });
+		expect(w.of("D2")).toMatchObject({ state: "unsure", reason: { code: "net_cut" } });
+		expect(w.of("RAAAAAA")).toMatchObject({ state: "failed", safeToAuto: false, reason: { code: "rejected" } });
+		// A card's mail-only send is a mail, whatever the site of its reply.
+		const mailOnly = site((_ref, nth) => (nth === 0 ? "blocked" : "ok"));
+		mailOnly.approve("D1", { action: "send-mail" });
+		await mailOnly.settle();
+		expect(mailOnly.runs).toHaveLength(1);
+		expect(mailOnly.of("D1")).toMatchObject({ state: "failed", safeToAuto: false });
+	});
+
+	test("a restart keeps the waiting approvals: each still goes up once, a minute apart", async () => {
+		const w = site((ref, nth) => (ref === "D1" && nth === 0 ? "429" : "ok"));
+		w.approve("D1");
+		w.approve("D2");
+		await flush();
+		w.restart();
+		for (const ref of ["D1", "D2"]) expect(w.of(ref)).toMatchObject(waitingApproved);
+		await w.settle();
+		expect(w.runs.map(r => r.said)).toEqual(["429", "ok", "ok"]);
+		expect(w.runs.map(r => r.ref).sort()).toEqual(["D1", "D1", "D2"]);
+		expect(w.runs[1]!.at - w.runs[0]!.at).toBeGreaterThanOrEqual(MIN);
+		expect(w.runs[2]!.at - w.runs[1]!.at).toBe(MIN);
+	});
+
+	test("property: whatever the site answers and however approvals, edits, waits and restarts interleave, no reply is posted twice, none runs without a live approval, a blocked site is left alone for a minute, and nothing is left waiting for ever", async () => {
+		const REFS = ["D1", "D2", "D3", "RAAAAAA"] as const;
+		const ref = fc.constantFrom(...REFS);
+		const act = fc.oneof(
+			{ weight: 3, arbitrary: fc.record({ do: fc.constant("approve" as const), ref, retry: fc.boolean() }) },
+			{ weight: 2, arbitrary: fc.record({ do: fc.constant("edit" as const), ref }) },
+			{ weight: 4, arbitrary: fc.record({ do: fc.constant("wait" as const) }) },
+			{ weight: 1, arbitrary: fc.record({ do: fc.constant("restart" as const) }) },
+		);
+		const answers = fc.array(fc.constantFrom<Answer>("ok", "429", "blocked", "refused", "maybe"), { maxLength: 24 });
+		await fc.assert(
+			fc.asyncProperty(fc.array(act, { maxLength: 30 }), answers, async (acts, script) => {
+				const broke: string[] = [];
+				// What the drafts' own store knows: a sent or unsure draft takes no new 보내기, an edited or refused one needs a new one.
+				const sent = new Set<string>(), unsure = new Set<string>(), closed = new Set<string>(REFS);
+				let n = 0, blockedAt = -Infinity;
+				const w = site(r => {
+					const comment = PLACES[r]!.kind === "comment";
+					if (sent.has(r)) broke.push(`${r} ran after it was sent`);
+					if (unsure.has(r)) broke.push(`${r} ran while it may have gone out`);
+					if (closed.has(r)) broke.push(`${r} ran with no live approval`);
+					if (comment && now() - blockedAt < MIN) broke.push(`${r} ran ${now() - blockedAt}ms after the site blocked`);
+					const a = script[n++] ?? "ok";
+					if (a === "ok") sent.add(r);
+					else if (a === "maybe") unsure.add(r);
+					else if (a === "refused" || (a === "blocked" && !comment)) closed.add(r);
+					else if (comment) blockedAt = now();
+					return a;
+				});
+				const now = () => w.now();
+				for (const a of acts) {
+					if (a.do === "approve") {
+						if (sent.has(a.ref)) continue;
+						if (!unsure.has(a.ref)) closed.delete(a.ref);
+						w.approve(a.ref, a.retry ? { retry: true } : {});
+					} else if (a.do === "edit") {
+						if (!unsure.has(a.ref) && w.s.forget(a.ref)) closed.add(a.ref);
+					} else if (a.do === "wait") await w.step();
+					else {
+						await flush();
+						w.restart();
+						blockedAt = -Infinity;
+					}
+					await flush();
+				}
+				await w.settle();
+				expect(broke).toEqual([]);
+				for (const r of w.s.results()) expect(r.state === "sent" || r.state === "unsure" || (r.state === "failed" && r.safeToAuto !== true) ? "ended" : `${r.ref} ${r.state}`).toBe("ended");
+				for (const r of REFS) if (!sent.has(r) && !unsure.has(r) && !closed.has(r)) expect(w.of(r)?.state).toBe("failed");
+			}),
+			{ numRuns: 150 },
+		);
 	});
 });

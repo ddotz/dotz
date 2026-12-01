@@ -469,7 +469,7 @@ export function showSendOnCard(conv: string, ref: string, state: string, why = "
 	const target = approvals.targetOf(conv, ref), ids = approvals.idsOf(conv, ref), text = openDraftText(conv, ref);
 	if (text !== undefined) return target && text && state !== "sent" ? editCard(target, ids, ref, withSendState(text, state, why, left), { to: conv, text }) : undefined;
 	const closed = answeredDraftCard(conv, ref);
-	if (!closed || !["undo", "queued", "sending", "sent", "failed", "unsure"].includes(state) || isLocal(closed.target) || !route({ target: closed.target }).messengers.discord) return;
+	if (!closed || !["undo", "queued", "slow", "sending", "sent", "failed", "unsure"].includes(state) || isLocal(closed.target) || !route({ target: closed.target }).messengers.discord) return;
 	const base = closedCardText(closed.text, closed.how, closed.label);
 	const shown = state === "sent" ? `${base}\n-# 보냈어요` : withSendState(base, state, why, left);
 	if (/^\s*\[file\]\s/m.test(shown)) return;

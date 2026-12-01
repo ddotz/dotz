@@ -9,6 +9,7 @@
   "reply.learn.keep": "Keep doing it",
   "reply.answered.comment": "Already answered in a comment",
   "reply.answered.mail": "Already answered by mail",
+  "reply.slow": "Approved · the site is holding it back, so it goes up slowly",
   "reply.auto_retry": "Retrying automatically ({n}/{max})",
   "reply.failed": "Not sent - {why}",
   "reply.unsure": "Not sure it was sent",

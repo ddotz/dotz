@@ -74,6 +74,7 @@ const queue: Item[] = [
 	mail("RUNS01", 31_000, "방금 보낸 메일 확인 부탁드려요.", { send: { state: "unsure", at: NOW, reason: { code: "net_cut", text: "보내는 중에 연결이 끊겼어요" }, attempts: 1, actions: ["resolve_sent", "open_channel", "resolve_retry"] } }),
 	mail("RNAP01", 32_000, "내일 다시 연락드릴게요.", { send: failed("not_approved", "보내기로 고른 기록이 없어요", ["send"]) }),
 	mail("RBCK01", 32_500, "다시 보내려던 답장이에요.", { back: { at: NOW, cause: "restart" } }),
+	{ ...comment("DSLOW1", 33_000, "네, 곧 보내드릴게요."), send: { state: "queued", slow: true, at: NOW, attempt: 1, actions: [] } },
 ];
 const notice = (id: string, ref: string, labels: string[]) => ({ id, kind: "decision", title: `이 답장 보낼까요? (${ref})`, ts: new Date(NOW).toISOString(), text: "",
 	decision: { to: `mail:${ref}`, state: "open", options: labels.map((label, i) => ({ n: i + 1, label })), draft: { ref, toLabel: "받는이", to: "kim@example.com", body: "다음 주 일정을 보내 드립니다." } } });
@@ -454,6 +455,13 @@ test("every act that sends carries the hash of the version its card showed; a fa
 	expect(await acted("RUNS01", "resolve")).toEqual([{ ref: "RUNS01", action: "resolve", as: "retry", hash: "RUNS01-v1" }]);
 	await click(`${card("RDRP01")} [data-k=drop]`);
 	expect(await acted("RDRP01", "drop")).toEqual([{ ref: "RDRP01", action: "drop" }]);
+});
+
+test("a reply the site holds back stays approved: its card says so, offers 고치기 and 보내지 않기 but no 다시 보내기, and is not counted as his to answer", async () => {
+	const c = card("DSLOW1");
+	expect(await texts(`${c} .rq-send.slow > span`)).toEqual(["승인됨 · 사이트가 잠시 막아서 천천히 올리는 중"]);
+	expect([await keys(`${c} .rq-send`), await has(`${c} [data-k=send], ${c} [data-k=retry]`)]).toEqual([["fix", "drop"], false]);
+	expect(await ev(`[rqRows().filter(r => r.slow).length, rqRows().filter(r => r.state !== "sent").length - rqWaiting()]`)).toEqual([1, 1]);
 });
 
 test("a 보내기 of a version the hub no longer holds sends nothing: the card is drawn again from the fresh item with a line saying so, and the next press sends that one", async () => {

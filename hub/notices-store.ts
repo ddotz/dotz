@@ -55,8 +55,8 @@ export function pruneWatch(): boolean {
 	return true;
 }
 // Oldest read item goes first; when everything is unread, the oldest one. An open decision is never dropped, nor is a closed card whose send
-// failed until it is handled or dismissed (the owner has not seen the failure yet). One sort and one filter, however far over the cap the store is.
-const keptByTrim = (i: Notice): boolean => isOpenDecision(i) || (i.decision?.send?.state === "failed" && !i.handled && !i.dismissed);
+// failed until it is handled or dismissed (the owner has not seen the failure yet), or is still on its way (a reply the site holds back waits for hours). One sort and one filter, however far over the cap the store is.
+const keptByTrim = (i: Notice): boolean => isOpenDecision(i) || ((i.decision?.send?.state === "failed" || i.decision?.send?.state === "queued") && !i.handled && !i.dismissed);
 function trim(): void {
 	const over = items.length - NOTICE_CAP;
 	if (over <= 0) return;

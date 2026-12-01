@@ -31,10 +31,10 @@ const tqCan = (it, k) => !it.send && it.draft.state === "pending" && (k === "fix
 const tqKeysNode = it => el("div", { class: "tq-keys", "data-k": "keys", role: "note", "aria-label": TX("triage.keys") },
   ...TQ_KEYS.filter(([, , k]) => !k || tqCan(it, k)).map(([keys, label, k]) => el("span", { class: "tq-key", "data-key": k || null }, ...keys.map(c => el("kbd", { text: c })), el("span", { text: TX(label) }))));
 const tqItem = ref => RA.items.get(ref) || TQ.items.find(i => i.ref === ref);
-const TQ_ST = { undo: "reply.q.st.undo", queued: "reply.sending", sending: "reply.sending", sent: "reply.q.st.sent", failed: "reply.q.st.failed", unsure: "reply.q.st.unsure" };
+const TQ_ST = { undo: "reply.q.st.undo", queued: "reply.sending", slow: "reply.slow", sending: "reply.sending", sent: "reply.q.st.sent", failed: "reply.q.st.failed", unsure: "reply.q.st.unsure" };
 function tqStateOf(ref) {
   const it = tqItem(ref), s = it && it.send;
-  if (s) return s.state;
+  if (s) return s.slow ? "slow" : s.state;
   if (TQ.press.has(ref)) return "queued";
   if (TQ.bad.has(ref)) return "failed";
   return it && it.draft.state === "dropped" ? "dropped" : "";
