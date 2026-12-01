@@ -26,6 +26,7 @@ import { commentAdapter } from "./reply-adapter.ts";
 import { realMailLink } from "./mail-link.ts";
 import { commentsDir } from "./store.ts";
 import { appendSealed } from "../approval-seal.ts";
+import { outcomeOf } from "../approval-send.ts";
 import { reasonOf } from "../reply-reasons.ts";
 
 const NOW = Date.parse("2026-10-26T00:00:00.000Z");
@@ -58,7 +59,7 @@ function world(o: { replyFails?: string; zeleFails?: boolean } = {}) {
 	const adapter: CommentAdapter = {
 		kind: "youtube",
 		list: async () => ({ comments: [{ native: "c1", thread: "v1", author: "팬", text: "캐논 문서 받을 수 있나요? fan@example.com", postTitle: "캐논 연주", at: NOW - 1000 }], cursor: "1" }),
-		reply: async (_s, _c, text) => (posted.push(text), replyFails ? { ok: false, reason: replyFails, code: "rejected", sent: "no" } : { ok: true, ref: "yt-r1" }),
+		reply: async (_s, _c, text) => (posted.push(text), replyFails ? { ok: false, reason: "사이트에서 이 글을 받지 않았어요", code: "rejected", sent: "no", said: replyFails } : { ok: true, ref: "yt-r1" }),
 	};
 	const clock = { now: NOW };
 	const make = (extra: Partial<EngineDeps> = {}, mailDeps: FlowDeps = {}): Engine => createEngine({ dir: root, now: () => clock.now, collector: "mac-a", adapters: { youtube: adapter }, mail: realMailLink({ run, ...mailDeps }), ...extra });
@@ -122,7 +123,7 @@ describe("comment reply + mail: 1) 보내기 -> reply posted -> mail sent with t
 		await w.pick(d.code);
 		const out = await runComments(["send", d.code], w.engine, w.inbox);
 		expect(out.code).toBe(1);
-		expect(out.lines[0]).toBe("답글을 올리지 못했어요 (메일도 보내지 않았어요): quota exceeded");
+		expect(out.lines[0]).toBe("답글을 올리지 못했어요 (메일도 보내지 않았어요): 사이트에서 이 글을 받지 않았어요 (quota exceeded)");
 		expect(w.mailSends()).toEqual([]);
 		expect(w.engine.store.drafts()[0]!.status).toBe("pending");
 		expect(getDraft(mailId)!.status).toBe("pending");
@@ -130,6 +131,18 @@ describe("comment reply + mail: 1) 보내기 -> reply posted -> mail sent with t
 		expect((await runComments(["send", d.code], w.engine, w.inbox)).code).toBe(0);
 		expect(w.posted).toHaveLength(2);
 		expect(w.mailSends()).toHaveLength(1);
+	});
+
+	test("gateway: a reply the site refused, with a mail riding on it, tells the card the place and the site's own words", async () => {
+		const w = world({ replyFails: "댓글에 이미 운영자 답글이 있어요" });
+		const { d } = await card(w);
+		await w.pick(d.code);
+		process.env.DOTZ_GATEWAY_SEND = "1";
+		const out = await runComments(["send", d.code], w.engine, w.inbox).finally(() => delete process.env.DOTZ_GATEWAY_SEND);
+		const o = outcomeOf({ code: out.code, out: out.lines.join("\n") });
+		expect(o).toMatchObject({ sent: "no", code: "rejected", vars: { app: "유튜브 댓글", said: "댓글에 이미 운영자 답글이 있어요" } });
+		expect(o.sent === "no" && reasonOf(o.code, o.vars).text).toBe("유튜브 댓글에서 이 글을 받지 않았어요 (댓글에 이미 운영자 답글이 있어요)");
+		expect(w.mailSends()).toEqual([]);
 	});
 
 	test("Dt8pq3b: the mail gone after the pick leaves the card, so the old pick (it named the version with the mail) sends nothing; the owner's fresh 다시 보내기 pick posts once", async () => {

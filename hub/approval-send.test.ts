@@ -160,6 +160,44 @@ describe("approval sender", () => {
 		expect(logged.filter(l => l.startsWith("approved send D1") && l.includes("site said: duplicate text"))).toHaveLength(1);
 	});
 
+	test("a reply that did not go up keeps its own line when a mail line follows it: the card names the place and what the site said", async () => {
+		const reply = { sent: "no", code: "rejected", part: "reply", vars: { app: "사이트", said: "댓글에 이미 운영자 답글이 있어요" }, detail: '{"ok":false}' };
+		const out = [said(reply), said({ sent: "no", code: "rejected", part: "mail" }), "답글을 올리지 못했어요 (메일도 보내지 않았어요): 사이트에서 이 글을 받지 않았어요"].join("\n");
+		expect(outcomeOf({ code: 1, out })).toEqual({ sent: "no", code: "rejected", vars: reply.vars, detail: reply.detail });
+		const logged: string[] = [];
+		const s = createApprovalSender({ kind: ref => PLACES[ref], run: async () => ({ code: 1, out }), report: () => undefined, log: l => void logged.push(l) });
+		s.enqueue({ ref: "D1", conv: "comment:site-a", action: "send", title: "q (D1)" });
+		await s.idle();
+		expect(s.results().find(x => x.ref === "D1")).toMatchObject({ state: "failed", text: "사이트에서 이 글을 받지 않았어요 (댓글에 이미 운영자 답글이 있어요)", detail: reply.detail });
+		expect(logged.some(l => l.startsWith("approved send D1") && l.includes('it said: {"ok":false}'))).toBe(true);
+	});
+
+	test("a place that asked to wait (rate_limited) is left alone for the first wait: its next card starts only after it, another place is not held", async () => {
+		const g = gatedRun();
+		let clock = 1_000_000;
+		const timers: { ms: number; fn: () => void }[] = [];
+		const s = createApprovalSender({ kind: ref => PLACES[ref], run: g.run, now: () => clock, after: (ms, fn) => void timers.push({ ms, fn }), report: () => undefined, log: () => undefined });
+		for (const ref of ["D1", "D2", "RAAAAAA"]) s.enqueue({ ref, conv: "ch:1", action: "send", title: `q (${ref})` });
+		await g.startedCount(2);
+		g.finish("D1", 1, said({ sent: "no", code: "rate_limited", part: "reply", vars: { app: "사이트" } }));
+		g.finish("RAAAAAA");
+		await flush();
+		expect(g.started).toEqual(["D1", "RAAAAAA"]);
+		expect(s.results().find(x => x.ref === "D1")).toMatchObject({ state: "failed", safeToAuto: true, text: "사이트에서 잠시 뒤에 다시 하라고 했어요" });
+		// Two timers of one minute: D1's own retry and the place's rest. Firing them starts D2, then D1 again behind it.
+		expect(timers.map(t => t.ms)).toEqual([60_000, 60_000]);
+		clock += 60_000;
+		for (const t of timers.splice(0)) t.fn();
+		await g.startedCount(3);
+		expect(g.started).toEqual(["D1", "RAAAAAA", "D2"]);
+		g.finish("D2");
+		await g.startedCount(4);
+		expect(g.started.at(-1)).toBe("D1");
+		g.finish("D1");
+		await s.idle();
+		expect(s.results().filter(x => x.state === "sent").map(x => x.ref).sort()).toEqual(["D1", "D2", "RAAAAAA"]);
+	});
+
 	test("a long error output after the result line keeps the line: surely not sent, not 'may have gone out'", async () => {
 		const script = `console.log(${JSON.stringify(said({ sent: "no", code: "offline" }))}); console.error("w".repeat(6000)); process.exit(1);`;
 		const r = await runCli([process.execPath, "-e", script]);

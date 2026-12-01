@@ -20,5 +20,7 @@ test("a filled reason has no leftover braces, with or without its values", () =>
 	for (const code of REASON_CODES) for (const lang of ["ko", "en"] as const) expect(reasonOf(code, {}, lang).text).not.toMatch(/[{}]/);
 	expect(reasonOf("too_long", { n: 900, max: 600 }).text).toBe("글이 너무 길어요 (900자, 600자까지)");
 	expect(reasonOf("recipient_self").text).toBe("받는이가 내 주소예요");
+	expect(reasonOf("rejected", { app: "사이트", said: "댓글 (57708429)에 이미 답글이 있어요" }).text).toBe("사이트에서 이 글을 받지 않았어요 (댓글 (57708429)에 이미 답글이 있어요)");
+	expect(reasonOf("rejected", { app: "사이트" }).text).toBe("사이트에서 이 글을 받지 않았어요");
 	expect(partialReason({ done: 1, total: 3, code: "app_not_ready" }).text).toBe("3개 중 1개만 보냈어요. 카카오톡 창을 준비하지 못했어요");
 });

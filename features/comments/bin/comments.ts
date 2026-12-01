@@ -26,7 +26,7 @@ type Out = { lines: string[]; code: number; posted?: string; drafted?: { source:
 const flag = (args: string[], name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 type Part = "reply" | "mail";
 type Sent = "yes" | "no" | "maybe";
-const sendLine = (sent: Sent, part: Part, code?: string, detail?: string): string => `DOTZ_SEND ${JSON.stringify({ sent, ...(code ? { code } : {}), part, ...(detail ? { detail } : {}) })}`;
+const sendLine = (sent: Sent, part: Part, code?: string, detail?: string, vars?: Record<string, string>): string => `DOTZ_SEND ${JSON.stringify({ sent, ...(code ? { code } : {}), part, ...(vars ? { vars } : {}), ...(detail ? { detail } : {}) })}`;
 // A refusal the engine gives before the gate (the linked mail's checks) has no code of its own: it is named by its first words.
 const refusalCode = (r: { reason: string; code?: string }): string => r.code ?? (r.reason.startsWith(ATTACH_REFUSED) ? "attach_mismatch" : r.reason.startsWith(LINT_REFUSED) ? "tool_before_send" : "mail_gone");
 const mailFailure = (m: { text: string; sent?: "no" | "maybe"; code?: string }): [Sent, string] => (m.text.startsWith(ATTACH_REFUSED) ? ["no", "attach_mismatch"] : m.sent ? [m.sent, m.code ?? "unknown"] : ["maybe", "unknown"]);
@@ -120,7 +120,9 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 			if (done.state !== "sent") {
 				const sent: Sent = done.state === "failed" ? "no" : "maybe";
 				// The mail goes only after the reply is up: a reply that did not go up sent no mail.
-				return { ...fail(`답글을 올리지 못했어요${d.mail ? " (메일도 보내지 않았어요)" : ""}: ${done.reason ?? "알 수 없는 이유"}`), send: parts.map(p => (p === "reply" ? sendLine(sent, "reply", done.code ?? "unknown", done.detail) : sendLine("no", "mail", done.code ?? "unknown"))) };
+				const app = engine.store.config().sources[d.source]?.label;
+				const vars = { ...(app ? { app } : {}), ...(done.said ? { said: done.said } : {}) };
+				return { ...fail(`답글을 올리지 못했어요${d.mail ? " (메일도 보내지 않았어요)" : ""}: ${done.reason ?? "알 수 없는 이유"}${done.said ? ` (${done.said})` : ""}`), send: parts.map(p => (p === "reply" ? sendLine(sent, "reply", done.code ?? "unknown", done.detail, vars) : sendLine("no", "mail", done.code ?? "unknown"))) };
 			}
 			const replyUp = sendLine("yes", "reply");
 			if (only === "reply" && d.mail) return { lines: [...said, `답글만 올렸어요 (${d.code}). 메일 초안 ${d.mail}은 따로 물어요: bun hub/mail-cli.ts ask --draft ${d.mail}`], code: 0, send: [replyUp], posted: d.code };

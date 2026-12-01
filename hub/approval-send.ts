@@ -55,7 +55,7 @@ type Hold = { approvedAt: number; wait: number };
 /** Code's own next attempt of a failed send: which one, of how many, and when. */
 const PROVE_EVERY_MS = 10 * 60_000;
 export type AutoRetry = { attempt: number; max: number; nextAt: number };
-/** `detail`: what the place itself answered to the last try (hub/reply-types.ts SendOutcome), kept with the job, never shown on a card. */
+/** `detail`: what the place itself answered to the last try (hub/reply-types.ts SendOutcome), kept with the job, never shown on a card (the card's own words come in the reason's `said` value). */
 type Ended = { reason?: Reason; safeToAuto?: boolean; auto?: AutoRetry; attempts?: number; detail?: string; cause?: "cancel" | "restart" };
 type Kept = SendJob & { state: "queued" | "sending" | "undo" | "failed" | "unsure" } & Partial<Hold> & Ended;
 /** `undo`: approved, inside the cancel window (`until`); `back`: not sent, the draft waits for approval again (cancelled, or the gateway restarted in the window).
@@ -235,9 +235,14 @@ export function createApprovalSender(deps: SenderDeps) {
 		l.run = drain(t.lane, l.jobs);
 	}
 
+	// A place that asked to wait gets no other card of its lane before the first wait of that reason is over.
+	const restUntil = new Map<string, number>();
+	const RATE_REST_MS = policyOf("rate_limited").auto?.waits[0] ?? 60_000;
 	// The lane is dropped in the same tick its last job is taken, so a job queued later always starts a new runner.
 	async function drainJobs(key: string, jobs: (SendJob & { kind: SendKind })[]): Promise<void> {
 		for (let j = jobs.shift(); j; j = jobs.shift() ?? (lanes.delete(key), undefined)) {
+			const rest = (restUntil.get(key) ?? 0) - now();
+			if (rest > 0) await new Promise<void>(go => (deps.after ?? timerAfter)(rest, go));
 			const refusal = deps.fingerprint ? await unapproved(deps, j) : undefined;
 			if (refusal) {
 				refuse(j, refusal, attempts(j.ref));
@@ -256,6 +261,7 @@ export function createApprovalSender(deps: SenderDeps) {
 				o = { sent: "maybe", code: "unknown" };
 			}
 			ended(j, o, tries);
+			if (o.sent === "no" && o.code === "rate_limited") restUntil.set(key, now() + RATE_REST_MS);
 			if (o.sent === "yes" || o.sent === "partial") learnFrom(deps, j);
 		}
 	}
@@ -535,7 +541,8 @@ export function outcomeOf(r: { code: number; out: string; timedOut?: boolean }):
 		const detail = detailOf(replyMaybe);
 		return { sent: "maybe", code: isReasonCode(replyMaybe.code) ? replyMaybe.code : "unknown", ...(detail ? { detail } : {}) };
 	}
-	const said = lines.at(-1);
+	// A reply that did not go up is the cause; the mail line after it only says that no mail went either.
+	const said = lines.find(x => x.part === "reply" && x.sent === "no") ?? lines.at(-1);
 	if (said) {
 		if (said.sent === "yes") return { sent: "yes" };
 		const code = isReasonCode(said.code) ? said.code : "unknown";

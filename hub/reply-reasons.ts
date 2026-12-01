@@ -23,7 +23,7 @@ const TABLE: Record<ReasonCode, Entry> = {
 	offline: no("인터넷에 연결되지 않았어요", "There is no internet connection", ["retry"], auto(3, [30 * S, 2 * M, 10 * M])),
 	rate_limited: no("{app}에서 잠시 뒤에 다시 하라고 했어요", "{app} asked to try again a little later", ["retry"], auto(3, [M, 5 * M, 15 * M])),
 	quota: no("오늘 {app} 사용 한도를 다 썼어요", "Today's {app} quota is used up", ["retry"]),
-	rejected: no("{app}에서 이 글을 받지 않았어요", "{app} did not accept this text", ["retry", "drop"]),
+	rejected: no("{app}에서 이 글을 받지 않았어요 ({said})", "{app} did not accept this text ({said})", ["retry", "drop"]),
 	recipient_invalid: no("받는 주소가 올바르지 않아요", "The recipient address is not valid", ["fix_recipient"]),
 	recipient_not_on_mail: no("받는이에 원래 메일에 없던 주소가 있어요 ({address})", "A recipient was not on the original mail ({address})", ["fix_recipient"]),
 	recipient_self: no("받는이가 내 주소예요 ({address})", "A recipient is your own address ({address})", ["fix_recipient"]),

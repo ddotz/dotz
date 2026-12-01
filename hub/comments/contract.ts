@@ -36,8 +36,9 @@ export const isUntitled = (c: { postTitle: string }): boolean => !c.postTitle ||
 export type PostInfo = { title: string; link?: string; thumb?: string };
 
 // A failed post: `code` is a reason code of hub/reply-reasons.ts, `sent` says whether it may still have gone up. An adapter that does not say
-// `sent: "no"` is treated as "maybe" (a double post is worse than a question). `reason` is plain Korean; `detail` is raw tool text, for the log only.
-export type ReplyOutcome = { ok: true; ref?: string } | { ok: false; reason: string; code?: string; sent?: "no" | "maybe"; detail?: string };
+// `sent: "no"` is treated as "maybe" (a double post is worse than a question). `reason` is plain Korean; `detail` is raw tool text, for the log only;
+// `said` is the reason the place itself gave for refusing (a site script's `reason`), which the card shows beside `reason`.
+export type ReplyOutcome = { ok: true; ref?: string } | { ok: false; reason: string; code?: string; sent?: "no" | "maybe"; detail?: string; said?: string };
 export type CommentAdapter = {
 	kind: SourceKind;
 	// Comments newer than `cursor` (the adapter's own opaque string) and the next cursor. Throws on an API failure.
@@ -84,9 +85,10 @@ export type ReplyRequest = { code: string; approval: Approval; text?: string; re
 export type GateDeps = { store: Store; adapters: Partial<Record<SourceKind, CommentAdapter>>; now: () => number; collector: string; inflight: Set<string>; claimFile: (draft: string) => string; onState?: (r: Reply) => void; log?: (line: string) => void };
 /** A refusal carries the reason code of hub/reply-reasons.ts when the gate gave it. */
 export type GateResult = { ok: true; reply: Reply; done: Promise<Posted> } | { ok: false; reason: string; code?: string };
-/** A finished send: the stored record, plus `detail`, what the place itself answered when it refused (a site's own words; masked and bounded).
- * The CLI hands it to the gateway for its log and its send record; it is never stored here and never shown on a card. A crash's text is not the place's answer: log only. */
-type Posted = Reply & { detail?: string };
+/** A finished send: the stored record, plus what the place itself answered when it refused, masked and bounded and never stored here: `detail`
+ * (its raw answer, for the gateway's log and send record, never on a card) and `said` (the reason it stated, for the card, only when nothing went up).
+ * A crash's text is not the place's answer: log only. */
+type Posted = Reply & { detail?: string; said?: string };
 const UNKNOWN_REASON = "보내다가 문제가 생겼어요";
 const DETAIL_MAX = 300;
 
@@ -211,13 +213,15 @@ export function dispatchReply(req: ReplyRequest, deps: GateDeps): GateResult {
 				crashed = true;
 				outcome = { ok: false, reason: UNKNOWN_REASON, code: "unknown", sent: "maybe", detail: e instanceof Error ? e.message : String(e) };
 			}
-			const detail = !outcome.ok && outcome.detail ? maskSecrets(outcome.detail.trim()).text.slice(0, DETAIL_MAX) : undefined;
+			const own = (s: string | undefined): string | undefined => (s?.trim() ? maskSecrets(s.trim()).text.slice(0, DETAIL_MAX) : undefined);
+			const detail = outcome.ok ? undefined : own(outcome.detail);
+			const said = !outcome.ok && outcome.sent === "no" ? own(outcome.said) : undefined;
 			if (!outcome.ok && detail) deps.log?.(`comments: ${sendId} post failed (${outcome.code ?? "unknown"}): ${detail}`);
 			const final: Reply = outcome.ok ? { ...record, state: "sent", ...(outcome.ref ? { ref: outcome.ref } : {}) } : { ...record, state: outcome.sent === "no" ? "failed" : "unsure", reason: outcome.reason, code: outcome.code ?? "unknown" };
 			store.putReply(final);
 			if (outcome.ok) store.setDraftStatus(draft.code, "sent");
 			deps.onState?.(final);
-			return detail && !crashed ? { ...final, detail } : final;
+			return crashed ? final : { ...final, ...(detail ? { detail } : {}), ...(said ? { said } : {}) };
 		} finally {
 			deps.inflight.delete(sendId);
 			release();

@@ -135,13 +135,17 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 		}
 	};
 	// Reply design 2.3, comment table: "no" only where nothing can have reached the site.
-	const no = (code: string, reason: string, detail?: string): ReplyOutcome => ({ ok: false, code, sent: "no", reason, ...(detail ? { detail } : {}) });
+	const no = (code: string, reason: string, detail?: string, said?: string): ReplyOutcome => ({ ok: false, code, sent: "no", reason, ...(detail ? { detail } : {}), ...(said ? { said } : {}) });
 	const maybe = (code: string, reason: string, detail?: string): ReplyOutcome => ({ ok: false, code, sent: "maybe", reason, ...(detail ? { detail } : {}) });
-	const CONFIG = "사이트 보내기 설정이 올바르지 않아요", UNKNOWN = "보내다가 문제가 생겼어요", REJECTED = "사이트에서 이 글을 받지 않았어요";
+	const CONFIG = "사이트 보내기 설정이 올바르지 않아요", UNKNOWN = "보내다가 문제가 생겼어요", REJECTED = "사이트에서 이 글을 받지 않았어요", LIMITED = reasonOf("rate_limited", { app: "사이트" }).text;
+	const TOO_MANY = /(?:HTTP|status)\s*429\b|(?<![\d(])429로\s*답|too many requests/i;
 	// A script that says why it did not post (`code`, e.g. original_gone when the comment was deleted on the site) keeps that cause, with the
-	// script's own reason as detail; a code that is no surely-not-sent reason, or none, is a refusal.
-	const refusedBy = (out: { code?: unknown; reason?: unknown }, raw: string): ReplyOutcome =>
-		isReasonCode(out.code) && policyOf(out.code).class === "no" ? no(out.code, reasonOf(out.code, { app: "사이트" }).text, typeof out.reason === "string" && out.reason ? out.reason : raw) : no("rejected", REJECTED, raw);
+	// script's own reason as detail; a code that is no surely-not-sent reason, or none, is a refusal, or rate_limited when its reason names HTTP 429.
+	const refusedBy = (out: { code?: unknown; reason?: unknown }, raw: string): ReplyOutcome => {
+		const said = typeof out.reason === "string" && out.reason.trim() ? out.reason.trim() : undefined;
+		if (isReasonCode(out.code) && policyOf(out.code).class === "no") return no(out.code, reasonOf(out.code, { app: "사이트" }).text, said ?? raw, said);
+		return said && TOO_MANY.test(said) ? no("rate_limited", LIMITED, raw, said) : no("rejected", REJECTED, raw, said);
+	};
 	const fetchFailure = (e: unknown): ReplyOutcome => {
 		const detail = e instanceof Error ? e.message : String(e);
 		const code = (e as { code?: unknown } | undefined)?.code;
@@ -178,7 +182,8 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 			return fetchFailure(e);
 		}
 		if (res.status === 401 || res.status === 403) return no("login_expired", "사이트 로그인이 풀렸어요", `http ${res.status}`);
-		if (res.status >= 400 && res.status < 500) return no("rejected", REJECTED, `http ${res.status}`);
+		if (res.status === 429) return no("rate_limited", LIMITED, "http 429");
+		if (res.status >= 400 && res.status < 500) return no("rejected", REJECTED, `http ${res.status}`, `HTTP ${res.status}`);
 		if (res.status >= 500) return maybe("server_error", "사이트에서 오류로 답했어요", `http ${res.status}`);
 		if (!res.ok) return maybe("unknown", UNKNOWN, `http ${res.status}`);
 		const out = (await res.json().catch(() => ({}))) as { ref?: unknown };

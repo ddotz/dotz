@@ -43,6 +43,8 @@ test("youtube: each thrown error is classified by its class and stage", async ()
 		const out = await youtubeAdapter(() => api).reply(src("youtube"), comment("s"), "hi", "send:1");
 		expect([err.message, pick(out)]).toEqual([err.message, { code, sent }]);
 		if (!out.ok) expect(out.detail).toBe(err.message);
+		// A refusal says what the platform answered, for the card.
+		if (!out.ok) expect(out.said).toBe(code === "rejected" ? "403 commentsDisabled" : undefined);
 	}
 });
 
@@ -57,6 +59,7 @@ test("instagram: auth, rate limit, 5xx and a 4xx refusal", async () => {
 		const api = { reply: async () => Promise.reject(err) } as unknown as InstagramApi;
 		const out = await instagramAdapter(() => api).reply(src("instagram"), comment("s"), "hi", "send:1");
 		expect([err.message, pick(out)]).toEqual([err.message, { code, sent }]);
+		if (!out.ok) expect(out.said).toBe(code === "rejected" ? "400 OAuthException" : undefined);
 	}
 });
 
@@ -67,6 +70,7 @@ test("website webhook: 4xx failed, 401 login, 5xx / timeout / cut unsure, refuse
 	const refused = Object.assign(new Error("Unable to connect"), { code: "ECONNREFUSED" });
 	const cases: [string, () => Promise<Response>, string, "no" | "maybe"][] = [
 		["404", answer(404), "rejected", "no"],
+		["429", answer(429), "rate_limited", "no"],
 		["401", answer(401), "login_expired", "no"],
 		["503", answer(503), "server_error", "maybe"],
 		["timeout", thrown(new DOMException("timed out", "TimeoutError")), "timeout", "maybe"],
@@ -103,7 +107,22 @@ test("website script: ok: false with a known code keeps the code and the script'
 	for (const [stdout, code, reason] of cases) {
 		const adapter = websiteAdapter({ exec: async () => ({ code: 0, stdout, stderr: "" }), fetch, secretsDir: dir, siteDir: dir });
 		const out = await adapter.reply(site, comment("s"), "hi", "send:1");
-		expect([stdout, out]).toEqual([stdout, { ok: false, code, sent: "no", reason, detail: code === "rejected" ? stdout : "x" }]);
+		expect([stdout, out]).toEqual([stdout, { ok: false, code, sent: "no", reason, said: "x", detail: code === "rejected" ? stdout : "x" }]);
+	}
+});
+
+test("website script: a reason that names HTTP 429 with no code is rate_limited (retried by code), never a refusal; a number that is not a status stays rejected", async () => {
+	const site = src("website", { read: { kind: "script", command: ["read"] }, post: { kind: "script", command: ["post"] } });
+	const cases: [string, string][] = [
+		["사이트 댓글 목록 HTTP 429", "rate_limited"],
+		["사이트가 429로 답했어요: Too Many Requests", "rate_limited"],
+		["site said: too many requests", "rate_limited"],
+		["댓글 57708429에 이미 운영자 답글(429)이 있어서 다시 올리지 않았어요", "rejected"],
+		["글자 수가 4290자를 넘어요", "rejected"],
+	];
+	for (const [reason, code] of cases) {
+		const adapter = websiteAdapter({ exec: async () => ({ code: 0, stdout: JSON.stringify({ ok: false, reason }), stderr: "" }), fetch, secretsDir: dir, siteDir: dir });
+		expect([reason, await adapter.reply(site, comment("s"), "hi", "send:1")]).toEqual([reason, expect.objectContaining({ ok: false, code, sent: "no", said: reason })]);
 	}
 });
 
@@ -145,6 +164,18 @@ test("a site's refusal reaches the finished send masked and bounded, for the gat
 	expect(done.detail!.length).toBe(300);
 	expect(JSON.stringify(g.store.replies())).not.toContain("spam filter");
 	expect(g.logged.some(l => l.includes("spam filter matched; token=[가림:pair]") && !l.includes("aB3dE9fGh1Jk2LmN"))).toBe(true);
+});
+
+test("what the site itself said to the owner (`said`) reaches the finished send masked and bounded, and only for a send that surely did not go up", async () => {
+	const said = `token=aB3dE9fGh1Jk2LmN 댓글에 이미 운영자 답글이 있어요 ${"x".repeat(400)}`;
+	const no = await gate(async () => ({ ok: false, reason: "사이트에서 이 글을 받지 않았어요", code: "rejected", sent: "no", said })).done;
+	expect(no.said!.startsWith("token=[가림:pair] 댓글에 이미 운영자 답글이 있어요")).toBe(true);
+	expect(no.said!.length).toBe(300);
+	rmSync(dir, { recursive: true, force: true });
+	dir = mkdtempSync(join(tmpdir(), "comments-outcome-"));
+	const g = gate(async () => ({ ok: false, reason: "보내다가 문제가 생겼어요", code: "unknown", sent: "maybe", said }));
+	expect((await g.done).said).toBeUndefined();
+	expect(JSON.stringify(g.store.replies())).not.toContain("운영자 답글");
 });
 
 test("website script: the runtime warning a site script prints first on stderr is not taken for the site's answer", async () => {

@@ -41,7 +41,7 @@ function postFailure(e: unknown, app: string): ReplyOutcome {
 		return maybe("net_cut", "보내는 중에 연결이 끊겼어요");
 	}
 	const status = (e as { status?: unknown } | undefined)?.status;
-	if ((name === "YoutubeError" || name === "InstagramError") && typeof status === "number" && status >= 400 && status < 500) return status === 404 ? no("original_gone", "원래 글이 지워졌어요") : no("rejected", `${app}에서 이 글을 받지 않았어요`);
+	if ((name === "YoutubeError" || name === "InstagramError") && typeof status === "number" && status >= 400 && status < 500) return status === 404 ? no("original_gone", "원래 글이 지워졌어요") : { ...no("rejected", `${app}에서 이 글을 받지 않았어요`), said: detail.replace(/^\w+ /, "") };
 	return maybe("unknown", "보내다가 문제가 생겼어요");
 }
 
