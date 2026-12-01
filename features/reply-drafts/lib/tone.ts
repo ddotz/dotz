@@ -69,12 +69,15 @@ export function quotedText(mail: string): string {
 	return [...lines.slice(0, from).filter(l => /^\s*>/.test(l)), ...lines.slice(from + 1)].map(l => l.replace(/^\s*>+\s?/, "")).join("\n").trim();
 }
 
+// Lines a mail reader or client printed around his words: thread headers (zele's `ID:` and `Thread:`), IP addresses, message ids and hashes, image placeholders.
+const NOT_WORDS = [HEADER, /^\s*thread\s*:/i, /(?<![\d.])\d{1,3}(\.\d{1,3}){3}(?![\d.])/, /\b(?=[0-9a-f]*\d)[0-9a-f]{12,}\b/i, /\[image:/i];
+
 export function sentencesOf(text: string): string[] {
 	return text
 		.split("\n")
 		.flatMap(l => l.split(/(?<=[.!?。…])\s+/))
 		.map(s => s.replace(/\s+/g, " ").trim())
-		.filter(s => s.length >= MIN_LEN && s.length <= MAX_LEN && !/https?:\/\/|\S+@\S+\.\S+/.test(s) && !/^[-=*_#~.\s]+$/.test(s));
+		.filter(s => s.length >= MIN_LEN && s.length <= MAX_LEN && !/https?:\/\/|\S+@\S+\.\S+/.test(s) && !/^[-=*_#~.\s─-╿]+$/.test(s) && !NOT_WORDS.some(r => r.test(s)));
 }
 
 export function pickExamples(texts: string[], max = MAX_EXAMPLES): string[] {
@@ -96,7 +99,8 @@ const FORWARD = /^\s*[-_=*\s]*(forwarded message|전달된 메일|original messa
 const FWD_SUBJECT = /^\s*(fwd?|전달)\s*:/i;
 
 // The user's sent mail through the mail CLI (newest first as it lists them). `zele mail read` prints the whole thread, so only the messages
-// whose From is the listed account are the user's words (`texts`); a mail without one falls back to what the read or the snippet gave.
+// whose From is the listed account are the user's words (`texts`); a thread with none of his messages (an alert another sender put in his
+// sent folder) gives nothing, and a read that is not a thread falls back to what the read or the snippet gave. Unchanged bot drafts are not his words either.
 // An own message that answers the nearest earlier message of someone else, sent to that sender, is also kept as a reply pair; forwards,
 // automated senders, long texts and bot drafts sent unchanged (`ownerDrafts`: their bodies) are not pairs.
 // `account`: one zele account (a mail app names it); without one zele lists every account, and each read uses the listed mail's own account.
@@ -123,8 +127,9 @@ export async function sentMail(run: Runner, limit = MAX_EXAMPLES, ownerDrafts: s
 		const thread = me ? parseThread(read) : [];
 		const own = (x: { from: string }) => addressesOf(x.from).includes(me!);
 		if (!thread.some(own)) {
+			if (thread.length) continue;
 			const text = read || String(m.snippet ?? "");
-			if (text.trim()) {
+			if (text.trim() && !isBotDraft(normText(ownText(text)), bots)) {
 				texts.push(text);
 				ats.push(now - n);
 			}
@@ -133,12 +138,12 @@ export async function sentMail(run: Runner, limit = MAX_EXAMPLES, ownerDrafts: s
 		const paired = new Set<number>();
 		for (const [i, msg] of thread.entries()) {
 			if (!own(msg)) continue;
-			if (msg.body.trim()) {
+			const mine = ownText(msg.body).trim();
+			if (msg.body.trim() && !isBotDraft(normText(mine), bots)) {
 				texts.push(msg.body);
 				const stamp = Date.parse(msg.date);
 				ats.push(Number.isFinite(stamp) ? stamp : now - n);
 			}
-			const mine = ownText(msg.body).trim();
 			if (!mine || mine.length > SIDE_MAX || FORWARD.test(msg.body) || FORWARD.test(mine) || FWD_SUBJECT.test(String(m.subject ?? "")) || isBotDraft(normText(mine), bots)) continue;
 			const at = thread.findLastIndex((x, j) => j < i && !own(x));
 			const earlier = thread[at];

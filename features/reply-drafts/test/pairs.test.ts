@@ -12,7 +12,7 @@ import { addPair, styleWithExamples } from "../lib/pairs.ts";
 import { learnFirst, learnSiteSent, MAIL_TONE_VERSION } from "../lib/persona.ts";
 import { identityOf, listProfiles, loadPairs, loadStyle, MAX_PAIRS, paths, savePairs, toneFile } from "../lib/settings.ts";
 import { getDraft, listDrafts as storedDrafts } from "../lib/store.ts";
-import { learnTone, ownText, quotedText, sentMail, sentPairs, type PluginSent, type Runner, type SentMail } from "../lib/tone.ts";
+import { learnTone, ownText, pickExamples, quotedText, sentMail, sentPairs, type PluginSent, type Runner, type SentMail } from "../lib/tone.ts";
 import { enable, fakeModel, j, mailFixture, pick, seedRules, setupEnv } from "./helpers.ts";
 
 const env = setupEnv();
@@ -134,7 +134,7 @@ test("a forward, a Fwd thread, a stock reply to somebody else, an automated send
 	};
 	const r = await sentMail(fakeZele(threads), 10, ["확인했어요 감사합니다."]);
 	expect(r.pairs).toEqual([]);
-	expect(r.texts).toHaveLength(5);
+	expect(r.texts).toHaveLength(4);
 });
 
 test("a sent mail whose read has no own message falls back to the old text; learnTone keeps the pairs it found", async () => {
@@ -143,6 +143,15 @@ test("a sent mail whose read has no own message falls back to the old text; lear
 	expect(r.texts).toHaveLength(2);
 	expect(r.texts[1]).toBe("plain body of a mail");
 	expect(loadPairs("mail").map(p => p.reply)).toEqual(["네 가능해요."]);
+});
+
+test("tone examples hold only the user's own sent words: no alert thread he never wrote, unchanged bot draft, header, id, IP or image line", async () => {
+	const alert = "Unshy Alert DDNS 서비스를 통해 IP 주소 203.0.113.16을(를) 등록할 수 없음\n1 message(s) · nas\nID: 1849c5a43060f6b8\n──────────\n" + msg("NAS <nas@example.org>", "me@example.net", "등록에 실패했습니다.");
+	const bot = "시험판을 다시 보내요. 조각을 한 폴더에 모아 주세요.";
+	const run = fakeZele({ t1: { text: threadOf(ASK, OWN) }, t2: { text: alert }, t3: { text: threadOf(ASK, msg("Me <me@example.net>", "kim@example.com", bot)) } });
+	const r = await sentMail(run, 10, [bot]);
+	expect(r.texts).toHaveLength(1);
+	expect(pickExamples([...r.texts, "Thread: 문의\nID: 184f61313635193d\n──────────\n서버 203.0.113.16 확인 부탁드립니다.\n[image: scan.jpg]\n자료 전달드립니다."])).toEqual(["네 가능해요.", "자료 전달드립니다."]);
 });
 
 const replyJson = (body: string) => j({ action: "draft", reason: "r", to: "kim@example.com", subject: "Re: 회의 일정 문의", body, questions: [] });
