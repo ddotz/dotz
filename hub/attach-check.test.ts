@@ -221,7 +221,20 @@ test("a send that waits on the reader's answer claims no file now, however the c
 });
 
 test("a file attached now is a claim, whatever polite condition stands before it", () => {
-	for (const body of ["시간 되시면 확인 부탁드리며 파일 첨부합니다.", "괜찮으시면 검토 부탁드리며 견적서 첨부드립니다.", "필요하시면 말씀해 주세요. 파일 보내드립니다."]) expect([body, kinds({ body, files: [] })]).toEqual([body, ["missing"]]);
+	for (const body of ["시간 되시면 확인 부탁드리며 파일 첨부합니다.", "괜찮으시면 검토 부탁드리며 견적서 첨부드립니다.", "필요하시면 말씀해 주세요. 파일 보내드립니다.", "시간 되시면 확인 부탁드리며 견적서 첨부해 드립니다."]) expect([body, kinds({ body, files: [] })]).toEqual([body, ["missing"]]);
+});
+
+test("a word that only looks like a condition does not hide a file sent now", () => {
+	for (const body of [
+		"요청하신 견적서는 PDF 파일이면 충분할 것 같아 첨부해 드립니다.",
+		"제가 정리한 내용이면 되실 것 같아 파일 보내드립니다.",
+		"먼저 결론부터 말씀드리면\n견적서를 첨부해 드립니다.",
+		"급하실 경우 참고하시라고 견적서 보내드립니다.",
+		"말씀하시는 대로 자료 보내드리겠습니다.",
+		"PDF 아니면 다른 형식으로 된 파일 보내드립니다.",
+		"도움이 되면 좋겠어서 파일 보내드립니다.",
+		"정리한 자료라면 충분할 것 같아 파일 보내드립니다.",
+	]) expect([body, kinds({ body, files: [] }), promisesAttachment(undefined, body)]).toEqual([body, ["missing"], true]);
 });
 
 const TOPIC = fc.constantFrom("", "겨울노래(2탄)", "바다 노래 & 연습", "A~B 메들리", "교실수업,연습", "겨울노래".normalize("NFD"), "'새' \"버전\"", "$HOME; rm -rf");
@@ -230,9 +243,10 @@ const PARTICLE = fc.constantFrom("", "을", "를", "은", "도", " ");
 const END = fc.constantFrom(".", "", "!", "~", "^^", " :)");
 const WILL = ["보내드리겠습니다", "보내드릴게요", "보내 드리겠습니다", "송부드리겠습니다", "공유드릴게요"];
 // "…는 대로" is "as soon as" only with a future send: "원하시는 대로 … 보내드립니다" sends now.
+// A condition on the reader ("…시면") holds the send in any tense; one on an event ("확인되면", "…실 경우") only with a send still to come.
 const WAIT = fc.oneof(
-	fc.tuple(fc.constantFrom("사용처를 알려주시면", "학교명을 말씀해 주시면,", "입금이 확인되면", "주소를 남겨 주신다면", "사용처를 알려주실 경우", "원하시면", "답장 주시면", "구매 내역이 확인되면,", "필요하면"), fc.constantFrom(...WILL, "보내드립니다")),
-	fc.tuple(fc.constantFrom("확인되는 대로", "알려주시는 대로"), fc.constantFrom(...WILL)),
+	fc.tuple(fc.constantFrom("사용처를 알려주시면", "학교명을 말씀해 주시면,", "원하시면", "답장 주시면", "주소가 맞으면"), fc.constantFrom(...WILL, "보내드립니다")),
+	fc.tuple(fc.constantFrom("확인되는 대로", "알려주시는 대로", "입금이 확인되면", "주소를 남겨 주신다면", "사용처를 알려주실 경우", "구매 내역이 확인되면,", "필요하면"), fc.constantFrom(...WILL)),
 );
 const SENT = fc.constantFrom("보내드립니다", "보냈습니다", "보내드렸습니다", "첨부합니다", "첨부드립니다", "첨부했습니다", "보내드려요", "송부드립니다");
 const NEUTRAL_LINES = new Set(["안녕하세요:)", "감사합니다^^", "확인했습니다.", "즐거운 시간 보내시길 바랍니다!", "출처 표기를 부탁드립니다."]);

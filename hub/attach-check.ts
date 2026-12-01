@@ -38,12 +38,15 @@ const WRAPPED = new RegExp(`(${CONDITION_END},?)[ \\t]*\\n(?!\\s*\\n)`, "g");
 const sentences = (text: string): string[] => text.replace(WRAPPED, "$1 ").split(/\n+|(?<=[.!?。])\s+/).map(s => s.trim()).filter(Boolean);
 const claims = (sentence: string): boolean => claimsAttachment(sentence.replace(REFERS_BACK, " "));
 const SEND_TALK = /보내|보낼|송부|발송|전달|전송|공유|첨부|\b(?:send|sending|attach|attaching|share|forward|email)\b/i;
-const IF = new RegExp(`${CONDITION_END},?\\s(?!\\s*(?:좋[은을]|괜찮[은을]|도움\\s*(?:이\\s*)?될))|[실할될]\\s*경우(?:에는?)?,?\\s|\\b(?:if|once)\\b`, "i");
-const LATER = /나중|따로|별도로|내일|추후|다음에|이따|는\s*대로|\b(?:later|separately|afterwards?|next time)\b/i;
+const NOT_A_WISH = "(?!\\s*(?:좋[은을겠]|괜찮[은을겠]|도움\\s*(?:이\\s*)?될))";
+// A condition on the reader ("알려주시면") holds the send in any tense. One on an event ("확인되면", "…실 경우", "…되는 대로") reads as often as a reason for
+// sending now ("급하실 경우 참고하시라고 보내드립니다"), so it holds the send only when the send is still to come.
+const IF = new RegExp(`(?:시면|으면),?\\s${NOT_A_WISH}|\\b(?:if|once)\\b`, "i");
+const LATER = new RegExp(`나중|따로|별도로|내일|추후|다음에|이따|(?:다면|라면|하면|되면),?\\s${NOT_A_WISH}|[실할될]\\s*경우|(?:되|주시|받|오|나|확인하)는\\s*대로|\\b(?:later|separately|afterwards?|next time)\\b`, "i");
 const FUTURE = /겠|[릴낼줄]\s*게|[릴낼]\s*께|예정|\bwill\b|'ll\b|\bgoing to\b|\bplan to\b/i;
 const PAST = /(?:했|드렸|보냈|하였)(?:습니다|어요|으니|고)|\b(?:sent|attached|enclosed|I've|I have)\b/i;
 const ASKS_TO_SEND = /(?:보내|보낼|공유|전달|전송|발송|송부|첨부)\s*(?:해\s*)?(?:주|달|줘)|\b(?:send|share|forward|attach)\s+(?:me|us)\b/gi;
-const ATTACHES_NOW = /첨부\s*(?:합니다|드립니다|드려요|해요)/;
+const ATTACHES_NOW = /첨부\s*(?:해\s*)?(?:합니다|드립니다|드려요|해요)/;
 const putsOff = (s: string): boolean => {
 	if (!SEND_TALK.test(s) || PAST.test(s) || ATTACHES_NOW.test(s)) return false;
 	const sendAt = s.replace(ASKS_TO_SEND, m => " ".repeat(m.length)).search(SEND_TALK), ifAt = s.search(IF);
