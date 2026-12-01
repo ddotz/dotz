@@ -1,4 +1,4 @@
-import { claimsAttachment, NO_CLAIM } from "../attach-claim.ts";
+import { CONDITION_END, claimsAttachment, NO_CLAIM } from "../attach-claim.ts";
 import { MAIL_PROMISE, PAIR_NOTE, asksForFile } from "../draft-approval.ts";
 import { type Comment, isUntitled, type SourceConfig } from "./contract.ts";
 import type { Draft, Store } from "./store.ts";
@@ -18,7 +18,7 @@ export const NO_MAIL_REFUSED = "답글은 메일이나 파일을 보낸다고 �
 /** A mail address as a comment writes it. */
 export const ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/;
 export const NO_MAIL_NOTE = "확인: 메일 초안이 없어요";
-const CONDITION_WORD = /(?:시면|으면|다면|라면|하면|되면|[기리이니]면),?$|^(?:if|once|when|unless),?$/i;
+const CONDITION_WORD = new RegExp(`${CONDITION_END},?$|^(?:if|once|when|unless),?$`, "i");
 const EARLIER_MAIL = /(?:보내\s*드린|보내\s*드렸던|보낸|보냈던)\s*\S+|보내\s*주(?:신|셨던)\s*\S+/g;
 const ASKING_THEM = /(?:보내|전달해|발송해|전송해)\s*(?:주세요|주시|주십|주실|줘|줄래|달라)\S*/g;
 const DECLINING = /어려|어렵|힘들|곤란|불가|수\s*없|못\s*(?:보내|드리)|드리지\s*못|지\s*않|안\s*(?:돼|됩)|\b(?:can'?t|cannot|won'?t|unable|not)\b|n't\b/i;

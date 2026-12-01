@@ -444,3 +444,17 @@ test("the style judge sees what the owner typed for this draft as the owner's re
 	expect(prompts[0]).toContain("The owner's request for this draft (it wins: never report a rule that this request overrides or conflicts with):");
 	expect(prompts[0]).toContain("친구한테 쓰듯 반말로 답해");
 });
+
+test("a revise that leaves a 'file sent' subject over a body that only promises the file is rewritten once", async () => {
+	const fresh: ReplyItem = { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], text: "겨울노래 연습 음원을 받고 싶어요." };
+	const waits = "음원 사용처를 알려주시면 보내드리겠습니다.";
+	const stale = { ...good, subject: "겨울노래 연습 자료 보내드립니다", body: waits };
+	const m = fake([j(stale), j({ ...stale, subject: "겨울노래 연습 음원 문의 답변" })]);
+	const r = await reviseReply(fresh, style, { to: "kim@example.com", subject: stale.subject, body: "겨울노래 연습 음원 파일 보내드립니다." }, "사용처를 먼저 물어봐 줘", m.call);
+	expect(m.calls).toHaveLength(2);
+	expect(m.calls[1]!.user).toContain("the subject says a file is sent");
+	expect(r).toMatchObject({ action: "draft", draft: { subject: "겨울노래 연습 음원 문의 답변", body: waits }, tries: 2 });
+	const clean = fake([j({ ...stale, subject: "겨울노래 연습 음원 문의 답변" })]);
+	expect(await reviseReply(fresh, style, { to: "kim@example.com", subject: stale.subject, body: waits }, "더 공손하게", clean.call)).toMatchObject({ tries: 1 });
+	expect(clean.calls).toHaveLength(1);
+});

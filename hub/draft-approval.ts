@@ -28,7 +28,7 @@ import { isSealed, readSealKey } from "./approval-seal.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
 import { withFileWords } from "./auto-attach.ts";
 import { ENGLISH_NOUN, FILE_NOUN, NO_CLAIM } from "./attach-claim.ts";
-import { ownWords, promisesAttachment } from "./attach-check.ts";
+import { claimPlace, ownWords, promisesAttachment } from "./attach-check.ts";
 import { mailLineText, type DraftBrief } from "./mail-lines.ts";
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -66,11 +66,14 @@ export type DraftToLabel = "받는이" | "대상" | "대화방";
 export const DRAFT_BODY_MAX = 6000;
 
 export const NO_ATTACHMENT_WARNING = "본문에 파일을 보낸다고 썼지만 첨부파일이 없어요";
+const SUBJECT_WARNING = "제목에 파일을 보낸다고 썼지만 첨부파일이 없어요";
 export const LIBRARY_MISS = "첨부 파일 폴더에서 맞는 파일을 찾지 못했어요";
 // A mail sent through a source that cannot carry files (a webmail-no-api site): the 첨부 row says so and names the files that stay behind.
 export const CANNOT_ATTACH = "이 메일은 파일을 붙여 보낼 수 없어요";
 export const CANNOT_ATTACH_WARNING = `${CANNOT_ATTACH}. 파일은 직접 보내야 해요`;
 const NOTE_BODY = "본문에는 보낸다고 썼어요";
+const NOTE_SUBJECT = "제목에는 보낸다고 썼어요";
+const claimNote = (subject: string | undefined, body: string): string | undefined => ({ 본문: NOTE_BODY, 제목: NOTE_SUBJECT, none: undefined })[claimPlace(subject, body) ?? "none"];
 const NOTE_ASKED = "받은 메일이 파일을 요청했어요";
 const ASKED_WARNING = "받은 메일이 파일을 요청했는데 첨부가 없어요";
 const MAIL_ACCOUNT = "함께 보낼 메일은 ";
@@ -224,7 +227,7 @@ const fileLine = (f: DraftFileIn) => `> 첨부: ${f.name.replace(/\s+/g, " ").tr
 
 function partLines(d: DraftPart): string[] {
 	const files = (d.attachments ?? []).map(fileLine);
-	const note = files.length ? "" : (d.toLabel ?? "받는이") !== "받는이" ? "" : promisesAttachment(d.subject, d.body) ? NOTE_BODY : d.asksFile ? NOTE_ASKED : "";
+	const note = files.length ? "" : (d.toLabel ?? "받는이") !== "받는이" ? "" : (claimNote(d.subject, d.body) ?? (d.asksFile ? NOTE_ASKED : ""));
 	// A mail always says what goes with it, files or 없음, so a missing file is seen before 보내기 (owner 2026-10-26).
 	const mail = (d.toLabel ?? "받는이") === "받는이";
 	const left = (d.cannotAttach ?? []).map(n => n.replace(/\s+/g, " ").trim());
@@ -337,7 +340,8 @@ export function withStagedFiles(text: string, files: DraftFileIn[], part: "main"
 		if (old.every(l => /^\s*>\s?첨부\s*[:：]\s*없음/.test(l))) return text;
 		const d = parseQuotedDraft(text);
 		const p = part === "main" ? d : d?.mail;
-		next = [p && p.toLabel === "받는이" && promisesAttachment(p.subject, p.body) ? `> 첨부: 없음 (${NOTE_BODY})` : "> 첨부: 없음"];
+		const said = p && p.toLabel === "받는이" ? claimNote(p.subject, p.body) : undefined;
+		next = [said ? `> 첨부: 없음 (${said})` : "> 첨부: 없음"];
 	}
 	if (next.join("\n") === old.join("\n")) return text;
 	const place = rows[0] ?? (at >= 0 ? at : end);
@@ -588,7 +592,7 @@ function parseDraftLines(quoted: string[]): DraftApproval | undefined {
 	if (!body) return undefined;
 	const clipped = body.slice(0, DRAFT_BODY_MAX);
 	const warn = toLabel === "받는이" && !attachments.length && (!!note || promisesAttachment(subject, clipped));
-	return { toLabel, to, ...(cc.length ? { cc } : {}), ...(subject ? { subject } : {}), body: clipped, ...(attachments.length ? { attachments } : none || toLabel === "받는이" ? { noAttachments: true as const } : {}), ...(warn ? { warning: note?.startsWith(CANNOT_ATTACH) ? CANNOT_ATTACH_WARNING : note?.startsWith(NOTE_ASKED) ? ASKED_WARNING : NO_ATTACHMENT_WARNING } : {}), ...(note ? { note } : {}), ...(origin ? { origin } : {}), ...(rule ? { rule } : {}) };
+	return { toLabel, to, ...(cc.length ? { cc } : {}), ...(subject ? { subject } : {}), body: clipped, ...(attachments.length ? { attachments } : none || toLabel === "받는이" ? { noAttachments: true as const } : {}), ...(warn ? { warning: note?.startsWith(CANNOT_ATTACH) ? CANNOT_ATTACH_WARNING : note?.startsWith(NOTE_ASKED) ? ASKED_WARNING : claimPlace(subject, clipped) === "제목" ? SUBJECT_WARNING : NO_ATTACHMENT_WARNING } : {}), ...(note ? { note } : {}), ...(origin ? { origin } : {}), ...(rule ? { rule } : {}) };
 }
 
 // The quoted draft of a message (recipient line first, as draftApprovalBlock writes it), as standard "> " lines; undefined when the message

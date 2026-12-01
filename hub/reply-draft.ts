@@ -5,7 +5,7 @@
 // Pure: no fs, no network, no config import.
 
 import type { LessonScope } from "./reply-types.ts";
-import { type AttachIssueKind, attachIssues } from "./attach-check.ts";
+import { type AttachIssueKind, attachIssues, subjectOutrunsBody } from "./attach-check.ts";
 import { banFinding, banHit, banKey, banLabel, contentBan, literalBan, parseBan, WORDING_RULES, wordingRule } from "./ban.ts";
 import { cleanChoices, cleanQuestion } from "./choices.ts";
 import { type JudgeAsk, judgeStyle, styleFailure, styleWarnings, type Violation } from "./style-judge.ts";
@@ -427,6 +427,8 @@ const REWRITABLE = /^the body is empty$|^the body is \d+ characters|^the text co
 export const rewritable = (failures: string[]): string[] => failures.filter(f => REWRITABLE.test(f));
 // With candidates: a body that promises a file the chosen files do not carry (hub/attach-check.ts missing | partial) is rewritten once, never shown as a warning.
 const ATTACH_FAILURE: Partial<Record<AttachIssueKind, string>> = { missing: "the body says a file is sent, but you chose no file: choose the file the message asks for from the list, or take the promise out of the body", partial: "the message asks for or the body promises a file that the files you chose do not cover: fix the choice or the body" };
+// A revise that turns "here is the file" into "tell me first" tends to keep the old subject: the send gate would stop that mail for a missing file.
+const SUBJECT_AHEAD = "the subject says a file is sent, but the body only promises it for later: rewrite the subject to match the body";
 
 // A real reply says "메일로 보내드렸습니다", so a draft copies it though nothing was sent (reply-voice test set, 1 in 49 at Sonnet medium and high alike).
 // Draft time only, never in lintReply: the owner may have sent it himself by the time he approves, and a lint failure refuses the send.
@@ -517,7 +519,7 @@ async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: Pr
 		if (base.change) for (const w of learnedOf(lessons, base.change).forbid) if (![...style.forbidden, ...taught].some(f => banKey(parseBan(f)) === banKey(parseBan(w)))) taught.push(w);
 		const found = [...lintReply(draft, item, taught.length ? { ...style, forbidden: [...style.forbidden, ...taught] } : style), ...(unfoundedSend(draft.body, item, base) ? [SENT_CLAIM_FAILURE] : []), ...(unfoundedRecipient(parsed.recipient, item) ? [RECIPIENT_FAILURE] : [])];
 		const files = item.candidates?.length && parsed.files ? [...new Set(parsed.files.flatMap(f => item.candidates!.find(c => fileNameKey(c) === fileNameKey(f)) ?? []))] : undefined;
-		const attach = files ? attachIssues({ subject: draft.subject, body: draft.body, files, request: item.text }).flatMap(i => ATTACH_FAILURE[i.kind] ?? []) : [];
+		const attach = [...(files ? attachIssues({ subject: draft.subject, body: draft.body, files, request: item.text }).flatMap(i => ATTACH_FAILURE[i.kind] ?? []) : []), ...(subjectOutrunsBody(draft.subject, draft.body) ? [SUBJECT_AHEAD] : [])];
 		if (restyle && (found.some(f => !restyle!.warnings.includes(f)) || attach.length)) return { action: "draft", ...restyle, tries };
 		const unnamed = item.candidates?.length && base.change && asksFileOff(base.change) && !parsed.files ? [FILES_UNNAMED] : [];
 		const fixable = [...rewritable(found), ...attach, ...unnamed];

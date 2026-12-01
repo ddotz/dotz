@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { attachIssues, promisesAttachment } from "./attach-check.ts";
+import fc from "fast-check";
+import { attachIssues, promisesAttachment, subjectOutrunsBody } from "./attach-check.ts";
 
 const kinds = (d: Parameters<typeof attachIssues>[0]) => attachIssues(d).map(i => i.kind);
 
@@ -194,4 +195,73 @@ test("promisesAttachment is the gate's own reading: what the gate lets through t
 	expect(promisesAttachment("Re: 견적서 첨부합니다", "확인했습니다.")).toBe(false);
 	expect(promisesAttachment("견적서 첨부합니다", "확인했습니다.")).toBe(true);
 	expect(promisesAttachment(undefined, "견적서 첨부드립니다, 확인해 주시면 감사하겠습니다.")).toBe(true);
+});
+
+const missing = (d: Parameters<typeof attachIssues>[0]) => attachIssues(d).filter(i => i.kind === "missing").map(i => i.text);
+const WAITING = "음원 사용처를 알려주시면 보내드리겠습니다.";
+
+test("a promise that only the subject makes is reported as the subject's, one in the body as the body's", () => {
+	const subject = "겨울노래 연습 자료 보내드립니다";
+	expect(missing({ subject, body: `안녕하세요:)\n\n${WAITING}\n\n감사합니다^^`, files: [] })).toEqual([expect.stringMatching(/^제목에 .*첨부파일이 없어요$/)]);
+	expect(missing({ subject, body: "요청하신 음원 보내드립니다.", files: [] })).toEqual([expect.stringMatching(/^본문에 .*첨부파일이 없어요$/)]);
+	expect(missing({ body: "견적서 첨부합니다.", files: [] })).toEqual([expect.stringMatching(/^본문에 /)]);
+});
+
+test("a subject that says a file is sent over a body that puts the sending off is a contradiction", () => {
+	expect(subjectOutrunsBody("겨울노래 연습 자료 보내드립니다", WAITING)).toBe(true);
+	expect(subjectOutrunsBody("겨울노래 연습 자료 보내드립니다", "요청하신 음원 보내드립니다.")).toBe(false);
+	expect(subjectOutrunsBody("겨울노래 연습 자료 보내드립니다", "확인했습니다.")).toBe(false);
+	expect(subjectOutrunsBody("Re: 겨울노래 연습 자료 보내드립니다", WAITING)).toBe(false);
+	expect(subjectOutrunsBody("겨울노래 연습 문의", WAITING)).toBe(false);
+	expect(subjectOutrunsBody(undefined, WAITING)).toBe(false);
+});
+
+test("a send that waits on the reader's answer claims no file now, however the condition is worded", () => {
+	for (const body of ["입금이 확인되면 파일 보내드리겠습니다.", "사용처를 알려주신다면 음원 파일을 보내드리겠습니다.", "학교명을 말씀해 주시면, 자료 보내드릴게요.", "확인되는 대로 파일 보내드리겠습니다.", "알려주시는 대로 자료 보내드리겠습니다.", "사용처를 알려주실 경우 파일을 보내드리겠습니다.", "파일이 준비되면 보내드리겠습니다.", "사용처를 알려주시면\n파일 보내드리겠습니다."]) expect([body, kinds({ body, files: [] })]).toEqual([body, []]);
+});
+
+test("a file attached now is a claim, whatever polite condition stands before it", () => {
+	for (const body of ["시간 되시면 확인 부탁드리며 파일 첨부합니다.", "괜찮으시면 검토 부탁드리며 견적서 첨부드립니다.", "필요하시면 말씀해 주세요. 파일 보내드립니다."]) expect([body, kinds({ body, files: [] })]).toEqual([body, ["missing"]]);
+});
+
+const TOPIC = fc.constantFrom("", "겨울노래(2탄)", "바다 노래 & 연습", "A~B 메들리", "교실수업,연습", "겨울노래".normalize("NFD"), "'새' \"버전\"", "$HOME; rm -rf");
+const NOUN = fc.constantFrom("파일", "자료", "문서", "음원", "견적서", "PDF", "mp3");
+const PARTICLE = fc.constantFrom("", "을", "를", "은", "도", " ");
+const END = fc.constantFrom(".", "", "!", "~", "^^", " :)");
+const WILL = ["보내드리겠습니다", "보내드릴게요", "보내 드리겠습니다", "송부드리겠습니다", "공유드릴게요"];
+// "…는 대로" is "as soon as" only with a future send: "원하시는 대로 … 보내드립니다" sends now.
+const WAIT = fc.oneof(
+	fc.tuple(fc.constantFrom("사용처를 알려주시면", "학교명을 말씀해 주시면,", "입금이 확인되면", "주소를 남겨 주신다면", "사용처를 알려주실 경우", "원하시면", "답장 주시면", "구매 내역이 확인되면,", "필요하면"), fc.constantFrom(...WILL, "보내드립니다")),
+	fc.tuple(fc.constantFrom("확인되는 대로", "알려주시는 대로"), fc.constantFrom(...WILL)),
+);
+const SENT = fc.constantFrom("보내드립니다", "보냈습니다", "보내드렸습니다", "첨부합니다", "첨부드립니다", "첨부했습니다", "보내드려요", "송부드립니다");
+const NEUTRAL_LINES = new Set(["안녕하세요:)", "감사합니다^^", "확인했습니다.", "즐거운 시간 보내시길 바랍니다!", "출처 표기를 부탁드립니다."]);
+const NEUTRAL = fc.constantFrom(...NEUTRAL_LINES);
+const promise = fc.tuple(TOPIC, WAIT, NOUN, PARTICLE, END).map(([t, [c, v], n, p, e]) => `${t} ${c} ${n}${p} ${v}${e}`.trim());
+const promiseOfIt = fc.tuple(TOPIC, NOUN, WAIT, END).map(([t, n, [c, v], e]) => `${t} ${n} ${c} ${v}${e}`.trim());
+const sent = fc.tuple(TOPIC, NOUN, PARTICLE, SENT, END).map(([t, n, p, v, e]) => `${t} ${n}${p} ${v}${e}`.trim());
+const lines = (...parts: fc.Arbitrary<string>[]) => fc.array(fc.oneof(...parts), { minLength: 1, maxLength: 5 }).map(l => l.join("\n"));
+
+test("property: a conditional promise claims no file, alone or among neutral lines", () => {
+	fc.assert(fc.property(lines(promise, promiseOfIt, NEUTRAL), body => {
+		expect(attachIssues({ body, files: [] })).toEqual([]);
+		expect(promisesAttachment(undefined, body)).toBe(false);
+	}), { numRuns: 200 });
+});
+
+test("property: a file said to be sent is a missing file, wherever it stands among promises and neutral lines", () => {
+	fc.assert(fc.property(lines(promise, promiseOfIt, NEUTRAL), sent, lines(promise, NEUTRAL), (before, claim, after) => {
+		const body = `${before}\n${claim}\n${after}`;
+		expect(missing({ body, files: [] })).toEqual([expect.stringMatching(/^본문에 /)]);
+		expect(promisesAttachment(undefined, body)).toBe(true);
+	}), { numRuns: 200 });
+});
+
+test("property: the card's warning and the gate's missing file are one reading, and the place named is where the claim is", () => {
+	fc.assert(fc.property(fc.option(fc.oneof(sent, promise, NEUTRAL), { nil: undefined }), lines(promise, promiseOfIt, sent, NEUTRAL), (subject, body) => {
+		const found = missing({ subject, body, files: [] });
+		expect(found.length > 0).toBe(promisesAttachment(subject, body));
+		if (found.length) expect(found[0]!.startsWith(promisesAttachment(undefined, body) ? "본문에 " : "제목에 ")).toBe(true);
+		expect(subjectOutrunsBody(subject, body)).toBe(found.length > 0 && !promisesAttachment(undefined, body) && body.split("\n").some(l => l !== "" && !NEUTRAL_LINES.has(l)));
+	}), { numRuns: 200 });
 });

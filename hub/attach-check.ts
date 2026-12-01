@@ -3,7 +3,7 @@
 // install's own file words (hub/auto-attach.ts).
 // It knows kinds of files, never particular ones: a draft that promises a file and has none, promises a kind it does not carry, carries a kind nobody
 // promised or asked for, carries files the draft has nothing to do with, or carries several cuts of one file.
-import { CLAIM, claimsAttachment, NON_FILE_SEND, ownClaimText, REFERS_BACK, SENDS_VERB } from "./attach-claim.ts";
+import { CLAIM, CONDITION_END, claimsAttachment, NON_FILE_SEND, ownClaimText, REFERS_BACK, SENDS_VERB } from "./attach-claim.ts";
 import { withFileWords } from "./auto-attach.ts";
 
 export type AttachIssueKind = "missing" | "partial" | "extra" | "unrelated" | "variants" | "skipped";
@@ -33,24 +33,39 @@ const words = withFileWords(extra => {
 	return { kinds, file: new RegExp(`${any}|파일|자료|첨부`, "i"), kind: new RegExp(any, "gi"), noise: new RegExp(`^(?:${NOISE_WORDS}${extra.document}${extra.audio}${extra.noise})$`, "i") };
 });
 const NEGATIVE = /못\s*보내|보내\s*(?:드리지|지)\s*못|보내\s*드릴 수 없|보낼 수 없|첨부\s*(?:파일)?\s*(?:은|는|이|가)?\s*(?:없|못|불가)|첨부(?:하지|할 수 없)|\bnot\s+(?:be\s+)?attach|\bno\s+attach/i;
-const sentences = (text: string): string[] => text.split(/\n+|(?<=[.!?。])\s+/).map(s => s.trim()).filter(Boolean);
+// A line that ends on a condition ("알려주시면") runs on into the next one: one sentence, wrapped by hand.
+const WRAPPED = new RegExp(`(${CONDITION_END},?)[ \\t]*\\n(?!\\s*\\n)`, "g");
+const sentences = (text: string): string[] => text.replace(WRAPPED, "$1 ").split(/\n+|(?<=[.!?。])\s+/).map(s => s.trim()).filter(Boolean);
 const claims = (sentence: string): boolean => claimsAttachment(sentence.replace(REFERS_BACK, " "));
 const SEND_TALK = /보내|보낼|송부|발송|전달|전송|공유|첨부|\b(?:send|sending|attach|attaching|share|forward|email)\b/i;
-const IF = /(?:주시|하시|보시|되시|으시|시|으)면\s(?!\s*(?:좋[은을]|괜찮[은을]|도움\s*(?:이\s*)?될))|\b(?:if|once)\b/i;
-const LATER = /나중|따로|별도로|내일|추후|다음에|이따|\b(?:later|separately|afterwards?|next time)\b/i;
+const IF = new RegExp(`${CONDITION_END},?\\s(?!\\s*(?:좋[은을]|괜찮[은을]|도움\\s*(?:이\\s*)?될))|[실할될]\\s*경우(?:에는?)?,?\\s|\\b(?:if|once)\\b`, "i");
+const LATER = /나중|따로|별도로|내일|추후|다음에|이따|는\s*대로|\b(?:later|separately|afterwards?|next time)\b/i;
 const FUTURE = /겠|[릴낼줄]\s*게|[릴낼]\s*께|예정|\bwill\b|'ll\b|\bgoing to\b|\bplan to\b/i;
 const PAST = /(?:했|드렸|보냈|하였)(?:습니다|어요|으니|고)|\b(?:sent|attached|enclosed|I've|I have)\b/i;
 const ASKS_TO_SEND = /(?:보내|보낼|공유|전달|전송|발송|송부|첨부)\s*(?:해\s*)?(?:주|달|줘)|\b(?:send|share|forward|attach)\s+(?:me|us)\b/gi;
+// "첨부합니다" is said of a file on this mail, whatever polite condition stands before it ("시간 되시면 확인 부탁드리며 파일 첨부합니다").
+const ATTACHES_NOW = /첨부\s*(?:합니다|드립니다|드려요|해요)/;
 const putsOff = (s: string): boolean => {
-	if (!SEND_TALK.test(s) || PAST.test(s)) return false;
+	if (!SEND_TALK.test(s) || PAST.test(s) || ATTACHES_NOW.test(s)) return false;
 	const sendAt = s.replace(ASKS_TO_SEND, m => " ".repeat(m.length)).search(SEND_TALK), ifAt = s.search(IF);
 	return (ifAt >= 0 && (sendAt < 0 || ifAt < sendAt)) || (LATER.test(s) && FUTURE.test(s));
 };
 const SALES_NOTICE = /판매\s*(?:중|하고\s*있|합니다|됩니다|처)/;
 const holdsNothing = (s: string): boolean => NEGATIVE.test(s) || (SALES_NOTICE.test(s) && !CLAIM.test(s)) || putsOff(s);
 const promises = (text: string): string[] => sentences(text).filter(s => claims(s) && !holdsNothing(s));
+const placeOf = (said: readonly string[], body: string): "본문" | "제목" => {
+	const own = new Set(sentences(body));
+	return said.some(s => own.has(s)) ? "본문" : "제목";
+};
+/** Where a draft says it sends a file: its body, or only the subject it wrote. */
+export const claimPlace = (subject: string | undefined, body: string): "본문" | "제목" | undefined => {
+	const said = promises(ownClaimText(subject, body));
+	return said.length ? placeOf(said, body) : undefined;
+};
 /** The one reading of "this draft promises a file" the send gate uses; the card's warning asks it too, so card and gate agree. */
-export const promisesAttachment = (subject: string | undefined, body: string): boolean => promises(ownClaimText(subject, body)).length > 0;
+export const promisesAttachment = (subject: string | undefined, body: string): boolean => claimPlace(subject, body) !== undefined;
+/** A subject that says a file is sent over a body that only promises it for later: the two cannot both be right. */
+export const subjectOutrunsBody = (subject: string | undefined, body: string): boolean => claimPlace(subject, body) === "제목" && sentences(body).some(putsOff);
 const DECLINES = /판매\s*(?:중|하고\s*있|합니다|됩니다|처)|https?:\/\/|링크|(?:제공|공유|발송|전달)[^.\n]{0,10}(?:어렵|어려|불가|하지\s*않|못\s*하|할 수 없)/i;
 const kindsIn = (text: string): Set<FileKind> => new Set(words().kinds.filter(([, re]) => re.test(text)).map(([k]) => k));
 const kindOf = (name: string): FileKind | undefined => KIND_EXT.find(([, re]) => re.test(name))?.[0];
@@ -157,17 +172,18 @@ export function attachIssues(d: AttachCheck): AttachIssue[] {
 	const said = asked.size ? sentences(claimText).filter(s => (claims(s) || (SENDS_VERB.test(s) && !NON_FILE_SEND.test(s))) && !holdsNothing(s)) : promises(claimText);
 	const promised = kindsIn(said.join("\n"));
 	const has = new Set(d.files.flatMap(f => kindOf(f) ?? []));
+	const place = placeOf(said, d.body);
 	if (!d.files.length) {
-		if (said.length) return [{ kind: "missing", text: `본문에 ${promised.size ? `${labels(promised)} ` : ""}파일을 보낸다고 썼지만 첨부파일이 없어요` }];
+		if (said.length) return [{ kind: "missing", text: `${place}에 ${promised.size ? `${labels(promised)} ` : ""}파일을 보낸다고 썼지만 첨부파일이 없어요` }];
 		const wanted = d.request === undefined ? new Set<FileKind>() : sendAskedKinds(d.request);
 		return wanted.size && !sentences(d.body).some(s => NEGATIVE.test(s) || DECLINES.test(s) || putsOff(s)) ? [{ kind: "skipped", text: `받은 메일이 요청한 ${labels(wanted)} 파일이 안 붙었어요` }] : [];
 	}
 	const out: AttachIssue[] = [];
 	const short = [...promised].filter(k => !has.has(k));
-	if (short.length) out.push({ kind: "partial", text: `본문에 쓴 ${labels(short)} 파일이 안 붙었어요` });
+	if (short.length) out.push({ kind: "partial", text: `${place}에 쓴 ${labels(short)} 파일이 안 붙었어요` });
 	const parts = partsIn(said.join("\n"));
 	const perKind = Math.max(...[...has].map(k => d.files.filter(f => kindOf(f) === k).length), 0);
-	if (parts.length > perKind) out.push({ kind: "partial", text: `본문에 쓴 ${parts.join(", ")}보다 붙은 파일이 적어요` });
+	if (parts.length > perKind) out.push({ kind: "partial", text: `${place}에 쓴 ${parts.join(", ")}보다 붙은 파일이 적어요` });
 	const mentioned = kindsIn(d.body);
 	const skipped = [...asked].filter(k => !has.has(k) && !mentioned.has(k));
 	if (skipped.length) out.push({ kind: "partial", text: `받은 메일이 요청한 ${labels(skipped)} 파일이 안 붙었어요` });

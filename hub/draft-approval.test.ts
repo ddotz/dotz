@@ -334,6 +334,14 @@ test("a card's account line is read back: another account is another draft, in t
 	expect(sameDraft(unnamed, bundle("a@example.net"))).toBe(true);
 });
 
+test("a promise only the subject makes is warned about as the subject's, on the card and on a restaged block", () => {
+	const block = draftApprovalBlock({ to: "kim@example.com", toLabel: "받는이", subject: "겨울노래 연습 자료 보내드립니다", body: "음원 사용처를 알려주시면 보내드리겠습니다.", ref: "D779" });
+	expect(parseDraftApproval(block)).toMatchObject({ warning: "제목에 파일을 보낸다고 썼지만 첨부파일이 없어요", note: "제목에는 보낸다고 썼어요" });
+	const restaged = withStagedFiles(block.replace(/^> 첨부: .*$/m, "> 첨부: a.mp3 (1KB)"), []);
+	expect(restaged).toContain("> 첨부: 없음 (제목에는 보낸다고 썼어요)");
+	expect(parseDraftApproval(restaged)!.warning).toBe("제목에 파일을 보낸다고 썼지만 첨부파일이 없어요");
+});
+
 test("the card warns about a promise only where the gate does, and an asked file has its own words", () => {
 	const card = (body: string, o: object = {}) => parseDraftApproval(draftApprovalBlock({ to: "kim@example.com", toLabel: "받는이", subject: "Re: 문의", body, ref: "D779", ...o }))!;
 	for (const body of ["필요하시면 자료 공유드리겠습니다.", "확인 후 내일 따로 견적서 보내드릴게요.", "지난번에 보내드린 문서 잘 활용하시길 바랍니다!", "요청하신 영상 링크 공유드립니다: https://youtu.be/x"]) expect([body, card(body).warning, card(body).note]).toEqual([body, undefined, undefined]);
