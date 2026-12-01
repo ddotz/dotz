@@ -61,6 +61,18 @@ export type ReplyDeps = {
 export const HANDLED_LABEL = "이미 처리됨";
 const SEND_LABEL = { send: "보내기", "send-as-is": "이대로 보내기", "send-main": "답글만 보내기", "send-mail": "메일만 보내기" } as const;
 const ACTIONS = new Set(["send", "revise", "edit", "drop", "skip", "restore", "retry", "resolve", "undo", "learn-scope", "learn-once", "learn-keep"]);
+const PARTS = new Set<unknown>(["reply", "mail"] satisfies Part[]), SCOPES = new Set<unknown>(["recipient", "channel", "request", "everywhere"] satisfies LessonScope[]);
+const BAD_ACT = "ref와 action이 필요하고, 다른 값은 정해진 형식이어야 해요";
+/** An act arrives as posted JSON (the web, another computer, a room's route): it is taken only when every field is what the code below reads it as. */
+function isActInput(x: unknown): x is ActInput {
+	if (typeof x !== "object" || x === null) return false;
+	const i = x as Record<string, unknown>;
+	const text = (v: unknown) => v === undefined || typeof v === "string";
+	return typeof i.ref === "string" && !!i.ref && typeof i.action === "string" && ACTIONS.has(i.action) && text(i.change) && text(i.text) && text(i.subject) && text(i.hash)
+		&& (i.part === undefined || PARTS.has(i.part)) && (i.scope === undefined || SCOPES.has(i.scope)) && (i.asIs === undefined || typeof i.asIs === "boolean")
+		&& (i.as === undefined || i.as === "sent" || i.as === "retry") && (i.reopen === undefined || i.reopen === true);
+}
+const refOf = (x: unknown): string => (typeof x === "object" && x !== null && "ref" in x && typeof x.ref === "string" ? x.ref : "");
 const fail = (status: number, code: ActResult["body"] extends infer B ? (B extends { ok: false; code: infer C } ? C : never) : never, error: string, lint?: string[]): ActResult => ({ status, body: { ok: false, code, error, ...(lint ? { lint } : {}) } });
 const refused = (status: number, code: ReasonCode, vars?: Record<string, string | number>): ActResult => fail(status, code, reasonOf(code, vars).text);
 const LIVE = new Set(["undo", "queued", "sending"]);
@@ -313,7 +325,7 @@ export function createReplyActions(deps: ReplyDeps) {
 	}
 
 	async function act(input: ActInput, ctx: ActCtx): Promise<ActResult> {
-		if (!input || typeof input.ref !== "string" || !input.ref || !ACTIONS.has(input.action)) return fail(400, "bad_request", "ref와 action이 필요해요");
+		if (!isActInput(input)) return fail(400, "bad_request", BAD_ACT);
 		// An agent caller may only revise; it never writes the owner's word and never sends.
 		if (ctx.agent && input.action !== "revise") return refused(403, "owner_only");
 		const found = await resolve(input.ref);
@@ -371,12 +383,13 @@ export function createReplyActions(deps: ReplyDeps) {
 			return found && "view" in found ? itemOf(found.view) : undefined;
 		},
 		/** List mode: one result per item, in order; hand-written cards of one conversation go to the bot as one message. */
-		async batch(items: ActInput[], ctx: ActCtx) {
+		async batch(items: unknown[], ctx: ActCtx) {
 			if (!Array.isArray(items) || !items.length || items.length > 100) return { status: 400, body: { ok: false, code: "bad_request", error: "items는 1개에서 100개 사이여야 해요" } };
 			const results: { ref: string; ok: boolean; code?: string; error?: string; item?: ReplyItem }[] = [];
 			const forBot: BotBatch = new Map();
 			for (const it of items) {
-				const found = typeof it?.ref === "string" && !ctx.agent ? await resolve(it.ref) : undefined;
+				if (!isActInput(it)) { results.push({ ref: refOf(it), ok: false, code: "bad_request", error: BAD_ACT }); continue; }
+				const found = !ctx.agent ? await resolve(it.ref) : undefined;
 				const line = found && "card" in found ? cardAnswer(found.card, it) : undefined;
 				if (found && "card" in found && line) {
 					const conv = forBot.get(found.card.conv) ?? { lines: [], refs: [] };
