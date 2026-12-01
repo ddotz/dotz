@@ -224,6 +224,7 @@ export function createPrompts(deps: PromptDeps) {
 			closeResults(ref);
 		}
 		markAnswered(ref);
+		if (current?.done && replyTo && burst.find(target, replyTo)?.seen) (current.steeredSent ??= []).push(replyTo);   // a steered batch of picks: this send may answer one, the run's next stop the rest
 		burst.settle(target, replyTo);
 		return ref;
 	}
@@ -594,10 +595,9 @@ export function createPrompts(deps: PromptDeps) {
 
 	/** A later stop of a run whose prompt was answered: it answers what landed in the run since, and is posted with them. */
 	function onContinued(p: Prompt, text: string): void {
-		const { later, text: t } = turnEnd(deps, text);
-		const target = p.target;
-		const replyTo = target ? burst.seen(target).findLast(q => q.replyTo)?.replyTo : undefined;
-		if (!target || p.cancelled || later || isSilent(t) || !burst.seen(target).length) return;
+		const { later, text: t } = turnEnd(deps, text), target = p.target;
+		const replyTo = target ? (burst.seen(target).findLast(q => q.replyTo)?.replyTo ?? p.steeredSent?.at(-1)) : undefined;
+		if (!target || p.cancelled || later || isSilent(t) || (!burst.seen(target).length && !p.steeredSent?.length)) return;   // a steered message this run's dotz_send settled still counts: the stop may answer the rest of it
 		if (rewrite(p, t, replyTo, undefined)) return;
 		const ids = burst.cover(target);
 		save();

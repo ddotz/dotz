@@ -167,6 +167,25 @@ test("a prompt whose final answer was posted gets no further auto posts from lat
 	expect(open()).toEqual([]);
 });
 
+// 2026-11-30 23:21Z web:alert: two picks of one doctor card came in as one steered message; a dotz_send answered the first pick,
+// and the stop that asked about the second one (its confirm card) was dropped, so that pick was never acted on nor asked again.
+test("a later stop answering the rest of a steered message whose first part a dotz_send answered is posted", async () => {
+	const { q, state, startTurn } = setup();
+	startTurn("pick one", { target: "web:alert", replyTo: "a1" });
+	q.deliver("pick two\n\npick three", { target: "web:alert", replyTo: "a3", refs: ["a2", "a3"] });
+	q.onAnswer("card one");
+	q.onPrompt("[note] pick two\n\npick three");
+	q.sent("web:alert", "card two", "a3");
+	q.onAnswer("card three");
+	q.onAnswer("card three"); // a repeat stop adds nothing
+	q.onAnswer("card two"); // nor does a restatement of the dotz_send
+	await Promise.all(state.settling);
+	expect(state.posts).toEqual([
+		{ target: "web:alert", text: "card one", replyTo: "a1" },
+		{ target: "web:alert", text: "card three", replyTo: "a3" },
+	]);
+});
+
 test("answer only when ready: an early send to the asking channel is held and goes out ahead of the final answer", () => {
 	const { q, state, startTurn } = setup();
 	startTurn("fix the build", chat("m1"));
