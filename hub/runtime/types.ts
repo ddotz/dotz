@@ -68,7 +68,8 @@ export type AgentEvent =
 	// `done`/`error` with requested=true answer a compact(); an error with requested=false is a compaction the runtime ran by itself.
 	| { type: "compaction"; state: "done"; tokensBefore?: number }
 	| { type: "compaction"; state: "error"; error: string; requested: boolean }
-	// The session this process runs in (a file path for omp), as answered by refreshSession().
+	// The session this process runs in, as answered by refreshSession(): its file (omp's and OmO's session file, agy's transcript), which
+	// the hub resumes only while it exists.
 	| { type: "session"; ref: string };
 
 export type SendMode = "prompt" | "steer" | "followUp";

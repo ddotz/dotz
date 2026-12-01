@@ -4,7 +4,7 @@
 // dotz MCP server answering the tools of a lane.
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { agy, agyModel, installPlugin, recentExchanges } from "./agy.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
@@ -69,7 +69,7 @@ const brief = (e: AgentEvent): string | undefined => {
 		case "usage":
 			return `usage ${e.tokens}/${e.window}`;
 		case "session":
-			return `session ${e.ref}`;
+			return `session ${/\/brain\/([^/]+)\//.exec(e.ref)?.[1] ?? e.ref}`;
 		case "compaction":
 			return `compaction ${e.state}`;
 		default:
@@ -128,6 +128,16 @@ test("a follow-up waits for the turn, a steer goes in at once, and abort cancels
 	const got = received(run.log);
 	expect(got.filter(m => m.method === "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["hang", "now", "later"]);
 	expect(got.findIndex(m => m.method === "session/cancel")).toBeLessThan(got.findLastIndex(m => m.method === "session/prompt"));
+});
+
+test("the session the hub keeps is agy's transcript file, the way it checks a session on disk, and a start with it resumes that id", async () => {
+	const file = join(homedir(), ".gemini", "antigravity-cli", "brain", "s-1", ".system_generated", "logs", "transcript.jsonl");
+	const first = start();
+	const at = await first.until(e => e.type === "session");
+	expect(first.events[at]).toEqual({ type: "session", ref: file });
+	const again = start({ resume: file });
+	await again.until(e => e.type === "session");
+	expect(received(again.log).find(m => m.method === "session/resume")!.params.sessionId).toBe("s-1");
 });
 
 test("a requested compaction is agy's /compact and answers as a compaction, not a turn", async () => {

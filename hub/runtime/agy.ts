@@ -186,7 +186,9 @@ export class AgyUpdates {
 
 // agy's own record of a session: one JSON step per line (USER_INPUT with the prompt inside <USER_REQUEST>, PLANNER_RESPONSE with
 // the answer and tool_calls whose argument values are JSON-encoded strings, SYSTEM_MESSAGE and CHECKPOINT that are agy's own).
-const transcriptOf = (ref: string): string => join(homedir(), ".gemini", "antigravity-cli", "brain", ref, ".system_generated", "logs", "transcript.jsonl");
+// That file is the session ref the hub keeps: like omp's and OmO's session file, the hub resumes a session only while its file exists.
+const transcriptOf = (id: string): string => join(homedir(), ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
+const sessionIdOf = (ref: string): string => /\/brain\/([^/]+)\/\.system_generated\//.exec(ref)?.[1] ?? ref;
 const decoded = (v: unknown): unknown => {
 	if (typeof v !== "string") return v;
 	try {
@@ -197,8 +199,8 @@ const decoded = (v: unknown): unknown => {
 };
 
 /** The last exchanges of a saved agy session as handover text, with the files it edited. */
-export function recentExchanges(ref: string, file = transcriptOf(ref)): string | undefined {
-	if (!/^[0-9a-f-]{36}$/.test(ref)) return undefined;
+export function recentExchanges(ref: string, file = transcriptOf(sessionIdOf(ref))): string | undefined {
+	if (!/^[0-9a-f-]{36}$/.test(sessionIdOf(ref))) return undefined;
 	let raw: string;
 	try {
 		raw = readFileSync(file, "utf8");
@@ -369,18 +371,19 @@ class AgyProcess implements AgentProcess {
 	private openSession(init: Json): void {
 		const caps = init.agentCapabilities ?? {};
 		const common = { cwd: this.o.cwd, mcpServers: mcpServers(this.o), ...(this.o.systemNote ? { _meta: { antigravity: { systemPrompt: { append: this.o.systemNote } } } } : {}) };
-		if (this.o.resume && caps.sessionCapabilities?.resume) this.request("session/resume", { ...common, sessionId: this.o.resume });
-		else if (this.o.resume && caps.loadSession) {
+		const resume = this.o.resume && sessionIdOf(this.o.resume);
+		if (resume && caps.sessionCapabilities?.resume) this.request("session/resume", { ...common, sessionId: resume });
+		else if (resume && caps.loadSession) {
 			// session/load replays the history as updates; those are not this run's turn.
 			this.updates.compacting = true;
-			this.request("session/load", { ...common, sessionId: this.o.resume });
+			this.request("session/load", { ...common, sessionId: resume });
 		} else this.request("session/new", common);
 	}
 
 	private sessionOpened(r: Json): void {
 		this.updates.compacting = false;
-		this.session = typeof r.sessionId === "string" ? r.sessionId : (this.o.resume ?? this.session);
-		if (this.session) this.push({ type: "session", ref: this.session });
+		this.session = typeof r.sessionId === "string" ? r.sessionId : this.o.resume ? sessionIdOf(this.o.resume) : this.session;
+		this.refreshSession();
 		this.chooseModel(r.models, this.o.model);
 		for (const { text, mode } of this.early.splice(0)) this.send(text, mode);
 	}
@@ -440,7 +443,7 @@ class AgyProcess implements AgentProcess {
 		if (this.usage.tokens !== undefined || this.usage.window !== undefined) this.push({ type: "usage", ...this.usage });
 	}
 	refreshSession(): void {
-		if (this.session) this.push({ type: "session", ref: this.session });
+		if (this.session) this.push({ type: "session", ref: transcriptOf(this.session) });
 	}
 	setModel(selector: string): void {
 		if (this.session) this.request("session/set_model", { sessionId: this.session, modelId: agyModel(selector) });
