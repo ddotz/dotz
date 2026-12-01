@@ -1,0 +1,169 @@
+// The Antigravity adapter against a fake `agy acp` (fixtures/fake-agy.ts, a real child process speaking ACP over stdio): the
+// session it opens (cwd, the dotz MCP server with the role's environment and no key value, the system note, the model), a
+// scripted turn through every update kind, follow-up, steer and cancel, a requested compaction, a signed-out agy, and the
+// dotz MCP server answering the tools of a lane.
+import { afterEach, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { agy, agyModel } from "./agy.ts";
+import type { AgentEvent, AgentProcess, SpawnOpts } from "./types.ts";
+
+const FAKE = join(import.meta.dir, "fixtures", "fake-agy.ts");
+chmodSync(FAKE, 0o755);
+const WAIT_MS = 10_000;
+
+type Run = { proc: AgentProcess; dir: string; events: AgentEvent[]; log: string; until(pred: (e: AgentEvent) => boolean, after?: number): Promise<number> };
+const runs: AgentProcess[] = [];
+afterEach(() => {
+	for (const p of runs.splice(0)) p.kill(true);
+});
+
+function start(o: Partial<SpawnOpts> = {}, env: Record<string, string> = {}): Run {
+	const dir = mkdtempSync(join(tmpdir(), "agy-test-"));
+	const log = join(dir, "agy.log");
+	const saved = { ...process.env };
+	Object.assign(process.env, { DOTZ_AGY: FAKE, FAKE_AGY_LOG: log, ...env });
+	try {
+		const proc = agy.start({ role: "lane", cwd: dir, model: "google/gemini-3-pro:high", env: { DOTZ_LANE: "fk", DOTZ_DIR: process.env.DOTZ_DIR!, DOTZ_KEY_VALUE: "sk-secret" }, lane: { name: "fk", dir, workerModel: "google/gemini-3-flash", compactAt: 300000, keepRecent: 30000 }, systemNote: "steer mark rule", ...o });
+		runs.push(proc);
+		const events: AgentEvent[] = [];
+		const waiters: (() => void)[] = [];
+		void (async () => {
+			for await (const ev of proc.events) {
+				events.push(ev);
+				for (const w of waiters.splice(0)) w();
+			}
+		})();
+		const until = async (pred: (e: AgentEvent) => boolean, after = 0): Promise<number> => {
+			const deadline = AbortSignal.timeout(WAIT_MS);
+			for (;;) {
+				const i = events.findIndex((e, k) => k >= after && pred(e));
+				if (i >= 0) return i;
+				if (deadline.aborted) throw new Error(`no matching event within ${WAIT_MS} ms; got ${JSON.stringify(events.map(brief))}`);
+				await new Promise<void>(resolve => {
+					waiters.push(resolve);
+					deadline.addEventListener("abort", () => resolve(), { once: true });
+				});
+			}
+		};
+		return { proc, dir, events, log, until };
+	} finally {
+		for (const k of ["DOTZ_AGY", "FAKE_AGY_LOG", ...Object.keys(env)]) if (saved[k] === undefined) delete process.env[k];
+		Object.assign(process.env, saved);
+	}
+}
+
+const received = (log: string): Record<string, any>[] => readFileSync(log, "utf8").trim().split("\n").map(l => JSON.parse(l));
+const brief = (e: AgentEvent): string | undefined => {
+	switch (e.type) {
+		case "alive":
+			return undefined;
+		case "activity":
+			return `row ${e.row.type}${e.row.tool ? ` ${e.row.tool}` : ""}: ${(e.row.intent ?? e.row.text).slice(0, 60)}${e.row.said ? " (said)" : ""}${e.row.is_error ? " (error)" : ""}`;
+		case "assistant":
+			return `assistant(${e.stop}): ${e.text}`;
+		case "user":
+			return `user: ${e.text}`;
+		case "usage":
+			return `usage ${e.tokens}/${e.window}`;
+		case "session":
+			return `session ${e.ref}`;
+		case "compaction":
+			return `compaction ${e.state}`;
+		default:
+			return e.type;
+	}
+};
+const turnEnds = (e: AgentEvent) => e.type === "turn_end";
+
+test("a lane session opens with the dotz MCP server, the system note and the chosen model, and a scripted turn becomes events", async () => {
+	const run = start();
+	run.proc.send("work", "prompt");
+	await run.until(turnEnds);
+	expect(run.events.map(brief).filter(Boolean)).toEqual([
+		"session s-1",
+		"row turn_start: turn started",
+		"turn_start",
+		"row status: > work",
+		"user: work",
+		"row thinking: thinking it over",
+		"row text: looking",
+		"assistant(other): looking",
+		"row tool_call execute: 파일 목록 보기 (said)",
+		"row tool_result execute: a\nb",
+		"row status: steps 1/2\n[x] look\n[ ] report",
+		"usage 12000/1000000",
+		"row text: done",
+		"assistant(stop): done",
+		"row turn_end: turn finished",
+		"turn_end",
+	]);
+	const got = received(run.log);
+	const opened = got.find(m => m.method === "session/new")!.params;
+	expect(opened.cwd).toBe(run.dir);
+	expect(opened._meta).toEqual({ antigravity: { systemPrompt: { append: "steer mark rule" } } });
+	const server = opened.mcpServers[0];
+	expect(server.args[0]).toEndWith("extension/mcp-server.ts");
+	const env = Object.fromEntries(server.env.map((e: { name: string; value: string }) => [e.name, e.value]));
+	expect(env).toMatchObject({ DOTZ_LANE: "fk", DOTZ_AGENT_CWD: opened.cwd });
+	expect(env.DOTZ_KEY_VALUE).toBeUndefined();
+	expect(got.find(m => m.method === "session/set_model")!.params).toEqual({ sessionId: "s-1", modelId: "gemini-3-pro" });
+	expect(got.find(m => m.method === "permission-answer")!.params).toEqual({ outcome: { outcome: "selected", optionId: "yes" } });
+	run.proc.refreshUsage();
+	await run.until(e => e.type === "usage", run.events.length);
+});
+
+test("a follow-up waits for the turn, a steer goes in at once, and abort cancels the turn", async () => {
+	const run = start();
+	run.proc.send("hang", "prompt");
+	await run.until(e => e.type === "turn_start");
+	run.proc.send("later", "followUp");
+	run.proc.send("now", "steer");
+	run.proc.abort();
+	const end = await run.until(turnEnds);
+	expect(run.events.slice(0, end).map(brief)).toContain("assistant(aborted): echo: now");
+	await run.until(e => e.type === "assistant" && e.text === "echo: later", end);
+	const got = received(run.log);
+	expect(got.filter(m => m.method === "session/prompt").map(m => m.params.prompt[0].text)).toEqual(["hang", "now", "later"]);
+	expect(got.findIndex(m => m.method === "session/cancel")).toBeLessThan(got.findLastIndex(m => m.method === "session/prompt"));
+});
+
+test("a requested compaction is agy's /compact and answers as a compaction, not a turn", async () => {
+	const run = start();
+	await run.until(e => e.type === "session");
+	run.proc.compact();
+	await run.until(e => e.type === "compaction");
+	expect(run.events.map(brief).filter(Boolean)).toEqual(["session s-1", "compaction done"]);
+});
+
+test("a signed-out agy turns each prompt into a failed turn that says how to log in", async () => {
+	const run = start({}, { FAKE_AGY_AUTH: "0" });
+	run.proc.send("hello", "prompt");
+	const end = await run.until(turnEnds);
+	const failed = run.events.slice(0, end).find(e => e.type === "assistant");
+	expect(failed).toMatchObject({ stop: "error", error: { compaction: false } });
+	expect(failed?.type === "assistant" && failed.stop === "error" ? failed.error.text : "").toContain("run `agy` once");
+});
+
+test("the dotz MCP server agy starts lists the lane's tools", async () => {
+	const run = start();
+	run.proc.send("tools", "prompt");
+	const end = await run.until(turnEnds);
+	const answer = run.events.slice(0, end).findLast(e => e.type === "assistant");
+	const tools = answer?.type === "assistant" ? answer.text.split(",") : [];
+	expect(tools).toEqual(expect.arrayContaining(["dotz_verify", "dotz_merge", "dotz_auth", "dotz_escalate", "dotz_main", "dotz_recall"]));
+	expect(tools).not.toContain("dotz_send");
+});
+
+test("model selectors and the installed binary", async () => {
+	expect(agyModel("google/gemini-3-pro:high")).toBe("gemini-3-pro");
+	expect(agyModel("gemini-3-flash")).toBe("gemini-3-flash");
+	const before = process.env.DOTZ_AGY;
+	process.env.DOTZ_AGY = FAKE;
+	try {
+		expect(await agy.detect()).toMatchObject({ installed: true, version: "1.5.20" });
+	} finally {
+		process.env.DOTZ_AGY = before;
+	}
+});

@@ -1,0 +1,98 @@
+#!/usr/bin/env bun
+// A stand-in for `agy acp` (agy.test.ts): the initialize answer agy 1.5.20 gave without a login, then a scripted session per
+// prompt text. Every message it receives is appended to FAKE_AGY_LOG as one JSON line. FAKE_AGY_AUTH=0 answers session/new as
+// a signed-out agy does. Prompt scripts: "work" (thought, text, a tool call behind a permission ask, plan, usage, final text),
+// "hang" (runs until session/cancel), "tools" (starts the MCP server session/new named and answers with its tools/list).
+import { appendFileSync } from "node:fs";
+
+if (process.argv.includes("--version")) {
+	console.log("1.5.20");
+	process.exit(0);
+}
+
+type Msg = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: any; result?: any; error?: any };
+const send = (m: Omit<Msg, "jsonrpc">) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`);
+const update = (u: Record<string, unknown>) => send({ method: "session/update", params: { sessionId: "s-1", update: u } });
+const chunk = (sessionUpdate: string, text: string) => update({ sessionUpdate, content: { type: "text", text } });
+const log = (m: Msg) => process.env.FAKE_AGY_LOG && appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify(m)}\n`);
+
+let mcp: { command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
+let seq = 1000;
+const answers = new Map<number, (m: Msg) => void>();
+const ask = (method: string, params: unknown) =>
+	new Promise<Msg>(resolve => {
+		const id = ++seq;
+		answers.set(id, resolve);
+		send({ id, method, params });
+	});
+let hanging: number | string | undefined;
+
+async function mcpTools(): Promise<string> {
+	if (!mcp) return "no mcp server";
+	const env = { ...process.env, ...Object.fromEntries(mcp.env.map(e => [e.name, e.value])) };
+	const p = Bun.spawn([mcp.command, ...mcp.args], { env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+	p.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-agy", version: "0" } } })}\n`);
+	p.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+	await p.stdin.flush();
+	let buf = "";
+	const reader = p.stdout.getReader();
+	while (buf.split("\n").length < 3) {
+		const { value, done } = await reader.read();
+		if (done) break;
+		buf += new TextDecoder().decode(value);
+	}
+	p.kill();
+	const list = JSON.parse(buf.trim().split("\n")[1]);
+	return list.result.tools.map((t: { name: string }) => t.name).join(",");
+}
+
+async function prompt(m: Msg): Promise<void> {
+	const text: string = m.params.prompt[0].text;
+	if (text === "hang") return void (hanging = m.id);
+	if (text === "work") {
+		chunk("agent_thought_chunk", "thinking it over");
+		chunk("agent_message_chunk", "looking");
+		update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "List files", kind: "execute", status: "pending", rawInput: { command: "ls", toolSummary: "파일 목록 보기" } });
+		const permission = await ask("session/request_permission", { sessionId: "s-1", toolCall: { toolCallId: "t1" }, options: [{ optionId: "no", kind: "reject_once", name: "Reject" }, { optionId: "yes", kind: "allow_once", name: "Allow" }] });
+		log({ jsonrpc: "2.0", method: "permission-answer", params: permission.result });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "content", content: { type: "text", text: "a\nb" } }] });
+		update({ sessionUpdate: "plan", entries: [{ content: "look", status: "completed" }, { content: "report", status: "pending" }] });
+		update({ sessionUpdate: "usage_update", used: 12000, size: 1000000 });
+		chunk("agent_message_chunk", "done");
+	} else if (text === "tools") chunk("agent_message_chunk", await mcpTools());
+	else if (text !== "/compact") chunk("agent_message_chunk", `echo: ${text}`);
+	send({ id: m.id, result: { stopReason: "end_turn" } });
+}
+
+function handle(m: Msg): void {
+	log(m);
+	if (m.id !== undefined && !m.method) return answers.get(Number(m.id))?.(m);
+	switch (m.method) {
+		case "initialize":
+			return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, sessionCapabilities: { resume: {}, close: {}, load: {}, list: {} }, _meta: { antigravity: { tier: true, systemPrompt: { append: true } } } }, agentInfo: { name: "Antigravity ACP Server", version: "1.5.20" }, authMethods: [{ id: "oauth-personal", name: "Log in with Google" }] } });
+		case "session/new":
+		case "session/resume":
+			if (process.env.FAKE_AGY_AUTH === "0") return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
+			mcp = m.params.mcpServers?.[0];
+			return send({ id: m.id, result: { ...(m.method === "session/new" ? { sessionId: "s-1" } : {}), models: { currentModelId: "gemini-3-flash", availableModels: [{ modelId: "gemini-3-flash", name: "Flash" }, { modelId: "gemini-3-pro", name: "Pro" }] } } });
+		case "session/set_model":
+			return send({ id: m.id, result: {} });
+		case "session/prompt":
+			return void prompt(m);
+		case "session/cancel":
+			if (hanging !== undefined) send({ id: hanging, result: { stopReason: "cancelled" } });
+			hanging = undefined;
+			return;
+	}
+	if (m.id !== undefined) send({ id: m.id, error: { code: -32601, message: "Method not found" } });
+}
+
+let buffer = "";
+for await (const c of Bun.stdin.stream()) {
+	buffer += new TextDecoder().decode(c);
+	for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
+		const line = buffer.slice(0, nl);
+		buffer = buffer.slice(nl + 1);
+		if (line.trim()) handle(JSON.parse(line));
+	}
+}

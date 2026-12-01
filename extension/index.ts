@@ -673,6 +673,13 @@ function compatHost(pi: any): any {
 	return Object.assign(Object.create(pi), { zod: jsonZod, registerTool: (tool: any) => register({ ...tool, parameters: params(tool.parameters) }) });
 }
 
+/** The dotz tools of an orchestrator, conversation or lane session (by DOTZ_LANE / DOTZ_ORCHESTRATOR) for a host that runs no extension: the MCP server (mcp-server.ts) registers the same definitions; their session hooks never fire there. */
+export function sessionTools(host: any): void {
+	const pi = compatHost(host);
+	if (process.env.DOTZ_LANE) laneSession(pi);
+	else if (process.env.DOTZ_ORCHESTRATOR === "1") orchestratorTools(pi);
+}
+
 const PIN_ENV = "SENPI_CLAUDE_SDK_OAUTH_PINNED_ACCOUNT";
 const FALLBACK_ENV = "SENPI_CLAUDE_SDK_OAUTH_ACCOUNT_FALLBACK";
 

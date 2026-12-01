@@ -1,0 +1,386 @@
+// The Antigravity CLI adapter: runs the owner's own `agy` (their Google login; dotz never reads its credentials) as one
+// `agy acp` process per session and speaks the Agent Client Protocol to it: newline-delimited JSON-RPC 2.0 on stdin/stdout.
+// The agent loop, its tools, subagents (invoke_subagent), workflows, skills and compaction stay inside agy; this file only
+// hands it prompts and turns its session updates into AgentEvents. dotz's own tools reach it as the MCP server
+// extension/mcp-server.ts, named in session/new; guard and done gate come as agy hooks from the harness-foundation plugin.
+//
+// Seen without a login (agy 1.5.20): `initialize` answers loadSession, sessionCapabilities resume/close/load/list and
+// `_meta.antigravity.systemPrompt.append`; `session/new` fails with -32000 "Authentication required" until the owner signs
+// in. Everything after session/new follows the ACP spec and is not yet confirmed against a signed-in agy: the systemPrompt
+// _meta shape, session/set_model and the models list, `/compact` as a prompt, usage_update, tool names in tool_call frames,
+// how a steered prompt's own request answers. caps say "none" where nothing is known.
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { ownIntent, summary } from "../activity.ts";
+import { parseSelector } from "../config.ts";
+import { classifyProviderError } from "../providers.ts";
+import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
+import { detectBinary } from "./detect.ts";
+import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
+
+const agyBin = (): string => process.env.DOTZ_AGY ?? (Bun.which("agy") ? "agy" : join(homedir(), ".local", "bin", "agy"));
+const MCP_SERVER = join(import.meta.dir, "..", "..", "extension", "mcp-server.ts");
+const PROTOCOL_VERSION = 1;
+
+type Json = Record<string, any>;
+type Message = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: Json; result?: Json; error?: { code: number; message: string } };
+
+/** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes, the thinking suffix has no ACP counterpart yet. */
+export function agyModel(selector: string): string {
+	const id = parseSelector(selector).model;
+	return id.replace(/^(google|agy)\//, "");
+}
+
+// What reaches the dotz MCP server: the role markers the hub gives the agent, never a fallback key's value (DOTZ_KEY_*), which
+// would otherwise sit in agy's session record.
+export function mcpServers(o: SpawnOpts): Json[] {
+	const env = Object.entries({ ...o.env, DOTZ_AGENT_CWD: o.cwd }).filter(([k]) => k.startsWith("DOTZ_") && !k.startsWith("DOTZ_KEY_"));
+	return [{ name: "dotz", command: process.execPath, args: [MCP_SERVER], env: env.map(([name, value]) => ({ name, value })) }];
+}
+
+const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn: "stop", max_tokens: "length", cancelled: "aborted" };
+
+const textOf = (content: unknown): string => {
+	if (!content || typeof content !== "object") return "";
+	const c = content as Json;
+	if (c.type === "text") return String(c.text ?? "");
+	if (c.type === "content") return textOf(c.content);
+	return "";
+};
+
+function toolRow(u: Json): ActivityRow {
+	const args = u.rawInput && typeof u.rawInput === "object" ? (u.rawInput as Json) : {};
+	// agy's run_command carries `toolSummary`, the model's one-line intent; the frame's title stands in for the rest.
+	const intent = typeof args.toolSummary === "string" ? args.toolSummary : typeof u.title === "string" ? u.title : undefined;
+	const tool = String(u._meta?.antigravity?.toolName ?? u.kind ?? "tool");
+	const label = summary(args, intent);
+	return { type: "tool_call", tool, call_id: String(u.toolCallId ?? ""), intent: label, ...(ownIntent(args, intent) ? { said: true } : {}), text: label ? `${tool}: ${label}` : tool, args: JSON.stringify(args, null, 2) };
+}
+
+/** session/update notifications -> events, and the turn around them; the process class owns the requests. */
+export class AgyUpdates {
+	busy = false;
+	compacting = false;
+	aborting = false;
+	private text: string | undefined;
+	private thought = "";
+	private readonly tools = new Map<string, string>();
+
+	startTurn(out: AgentEvent[], prompt?: string): void {
+		if (!this.busy) {
+			this.busy = true;
+			if (!this.compacting) out.push({ type: "activity", row: { type: "turn_start", text: "turn started" } }, { type: "turn_start" });
+		}
+		if (prompt !== undefined && !this.compacting) out.push({ type: "activity", row: { type: "status", text: `> ${prompt.slice(0, 400)}` } }, { type: "user", text: prompt });
+	}
+
+	private flushThought(out: AgentEvent[]): void {
+		if (this.thought.trim()) out.push({ type: "activity", row: { type: "thinking", text: this.thought.trim() } });
+		this.thought = "";
+	}
+
+	private flushText(out: AgentEvent[], stop: "stop" | "length" | "aborted" | "other"): void {
+		const text = (this.text ?? "").trim();
+		this.text = undefined;
+		if (text) out.push({ type: "activity", row: { type: "text", text } });
+		out.push({ type: "assistant", text, stop });
+	}
+
+	update(u: Json): AgentEvent[] {
+		const out: AgentEvent[] = [{ type: "alive" }];
+		if (this.compacting) return out;
+		const kind = String(u.sessionUpdate ?? "");
+		if (kind !== "agent_thought_chunk") this.flushThought(out);
+		switch (kind) {
+			case "agent_message_chunk":
+				this.text = (this.text ?? "") + textOf(u.content);
+				break;
+			case "agent_thought_chunk":
+				this.thought += textOf(u.content);
+				break;
+			case "tool_call": {
+				if (this.text !== undefined) this.flushText(out, "other");
+				const row = toolRow(u);
+				this.tools.set(row.call_id ?? "", row.tool ?? "");
+				out.push({ type: "activity", row });
+				break;
+			}
+			case "tool_call_update": {
+				if (u.status !== "completed" && u.status !== "failed") break;
+				const id = String(u.toolCallId ?? "");
+				const text = Array.isArray(u.content) ? u.content.map(textOf).join("\n") : typeof u.rawOutput === "string" ? u.rawOutput : JSON.stringify(u.rawOutput ?? "");
+				out.push({ type: "activity", row: { type: "tool_result", tool: this.tools.get(id), call_id: id, text, is_error: u.status === "failed" } });
+				break;
+			}
+			case "plan": {
+				const entries: Json[] = Array.isArray(u.entries) ? u.entries : [];
+				const done = entries.filter(e => e.status === "completed").length;
+				out.push({ type: "activity", row: { type: "status", text: `steps ${done}/${entries.length}${entries.length ? `\n${entries.map(e => `${e.status === "completed" ? "[x]" : "[ ]"} ${e.content}`).join("\n")}` : ""}` } });
+				break;
+			}
+			case "usage_update":
+				out.push({ type: "usage", tokens: typeof u.used === "number" ? u.used : undefined, window: typeof u.size === "number" ? u.size : undefined });
+				break;
+		}
+		return out;
+	}
+
+	/** The last prompt of a turn answered: its stop reason, or the error it failed with. */
+	endTurn(answer: { stopReason?: string; error?: string }): AgentEvent[] {
+		const out: AgentEvent[] = [];
+		this.flushThought(out);
+		const wasCompacting = this.compacting;
+		const aborted = this.aborting;
+		this.busy = this.compacting = this.aborting = false;
+		if (wasCompacting) {
+			this.text = undefined;
+			out.push(answer.error ? { type: "compaction", state: "error", error: answer.error.slice(0, 300), requested: true } : { type: "compaction", state: "done" });
+			return out;
+		}
+		if (answer.error && !aborted) {
+			this.text = undefined;
+			out.push({ type: "activity", row: { type: "error", text: answer.error, is_error: true } });
+			out.push({ type: "assistant", text: "", stop: "error", error: { text: answer.error, kind: classifyProviderError(answer.error), compaction: false } });
+		} else {
+			if (aborted) out.push({ type: "activity", row: { type: "status", text: "aborted" } });
+			this.flushText(out, aborted ? "aborted" : (STOP[answer.stopReason ?? ""] ?? "other"));
+		}
+		out.push({ type: "activity", row: { type: "turn_end", text: "turn finished" } }, { type: "turn_end" });
+		return out;
+	}
+}
+
+type Pending = { method: string; prompt?: boolean };
+
+class AgyProcess implements AgentProcess {
+	private seq = 0;
+	private readonly updates = new AgyUpdates();
+	private readonly requests = new Map<number, Pending>();
+	private readonly queue: AgentEvent[] = [];
+	private wake: (() => void) | undefined;
+	private done = false;
+	private stderr = "";
+	private session: string | undefined;
+	private sessionError: string | undefined;
+	private readonly early: { text: string; mode: SendMode }[] = [];
+	private readonly followUps: string[] = [];
+	private prompts = 0;
+	private usage: { tokens?: number; window?: number } = {};
+	readonly events: AsyncIterable<AgentEvent> = this.read();
+	readonly exited: Promise<number>;
+
+	constructor(
+		private readonly proc: ReturnType<typeof spawnAgent>,
+		private readonly o: SpawnOpts,
+	) {
+		this.exited = proc.exited;
+		void this.pump();
+		void this.drainStderr();
+		this.request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "dotz", version: "0.1.0" } });
+	}
+	get pid(): number | undefined {
+		return this.proc.pid;
+	}
+	private push(...events: AgentEvent[]): void {
+		this.queue.push(...events);
+		this.wake?.();
+	}
+	private async *read(): AsyncGenerator<AgentEvent> {
+		for (;;) {
+			while (this.queue.length) yield this.queue.shift()!;
+			if (this.done) return;
+			const { promise, resolve } = Promise.withResolvers<void>();
+			this.wake = resolve;
+			await promise;
+			this.wake = undefined;
+		}
+	}
+	private write(m: Json): void {
+		writeQuietly(this.proc.stdin, `${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`);
+	}
+	private request(method: string, params: Json, prompt = false): void {
+		const id = ++this.seq;
+		this.requests.set(id, { method, prompt });
+		this.write({ id, method, params });
+	}
+
+	private async pump(): Promise<void> {
+		const decoder = new TextDecoder();
+		let buffer = "";
+		try {
+			for await (const chunk of this.proc.stdout) {
+				buffer += decoder.decode(chunk, { stream: true });
+				for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
+					const line = buffer.slice(0, nl);
+					buffer = buffer.slice(nl + 1);
+					let m: Message;
+					try {
+						m = JSON.parse(line);
+					} catch {
+						continue; // agy's own log lines on stdout are not protocol
+					}
+					if (m && typeof m === "object") this.onMessage(m);
+				}
+			}
+			const code = await this.proc.exited;
+			const tail = this.stderr.trim();
+			if (code !== 0 && tail) this.push({ type: "activity", row: { type: "error", text: tail.slice(-500), is_error: true } });
+		} finally {
+			this.done = true;
+			this.wake?.();
+		}
+	}
+	// An undrained stderr pipe would stall agy once its buffer fills.
+	private async drainStderr(): Promise<void> {
+		const decoder = new TextDecoder();
+		try {
+			for await (const chunk of this.proc.stderr) this.stderr = (this.stderr + decoder.decode(chunk, { stream: true })).slice(-4000);
+		} catch {
+			// the pipe closed with the process
+		}
+	}
+
+	private onMessage(m: Message): void {
+		if (m.method && m.id !== undefined) return this.answerAgent(m);
+		if (m.method === "session/update") {
+			const events = this.updates.update(m.params?.update ?? {});
+			for (const ev of events) if (ev.type === "usage") this.usage = { tokens: ev.tokens ?? this.usage.tokens, window: ev.window ?? this.usage.window };
+			return this.push(...events);
+		}
+		if (m.method || typeof m.id !== "number") return;
+		const pending = this.requests.get(m.id);
+		this.requests.delete(m.id);
+		if (!pending) return;
+		this.push({ type: "alive" });
+		const error = m.error ? `${m.error.message} (${m.error.code})` : undefined;
+		switch (pending.method) {
+			case "initialize":
+				if (error) return this.failSession(`agy acp did not start: ${error}`);
+				return this.openSession(m.result ?? {});
+			case "session/new":
+			case "session/load":
+			case "session/resume":
+				if (error) return this.failSession(m.error?.code === -32000 ? `agy is not signed in (${error}): run \`agy\` once in a terminal and log in` : `agy session did not open: ${error}`);
+				return this.sessionOpened(m.result ?? {});
+			case "session/set_model":
+				if (error) this.push({ type: "activity", row: { type: "error", text: `agy kept its model: ${error}`, is_error: true } });
+				return;
+		}
+		if (pending.prompt && --this.prompts === 0) {
+			this.push(...this.updates.endTurn({ stopReason: m.result?.stopReason, error }));
+			const next = this.followUps.shift();
+			if (next !== undefined) this.prompt(next);
+		}
+	}
+
+	// Requests from agy to its client. dotz runs unattended, so a permission ask is answered by allowing it (the owner's guard is
+	// agy's own PreToolUse hook, which denies before any ask); file and terminal access stay agy's own (none advertised).
+	private answerAgent(m: Message): void {
+		if (m.method === "session/request_permission") {
+			const options: Json[] = Array.isArray(m.params?.options) ? m.params.options : [];
+			const pick = options.find(o => o.kind === "allow_once") ?? options.find(o => o.kind === "allow_always") ?? options[0];
+			return this.write({ id: m.id, result: { outcome: pick ? { outcome: "selected", optionId: pick.optionId } : { outcome: "cancelled" } } });
+		}
+		this.write({ id: m.id, error: { code: -32601, message: `dotz does not serve ${m.method}` } });
+	}
+
+	private openSession(init: Json): void {
+		const caps = init.agentCapabilities ?? {};
+		const common = { cwd: this.o.cwd, mcpServers: mcpServers(this.o), ...(this.o.systemNote ? { _meta: { antigravity: { systemPrompt: { append: this.o.systemNote } } } } : {}) };
+		if (this.o.resume && caps.sessionCapabilities?.resume) this.request("session/resume", { ...common, sessionId: this.o.resume });
+		else if (this.o.resume && caps.loadSession) {
+			// session/load replays the history as updates; those are not this run's turn.
+			this.updates.compacting = true;
+			this.request("session/load", { ...common, sessionId: this.o.resume });
+		} else this.request("session/new", common);
+	}
+
+	private sessionOpened(r: Json): void {
+		this.updates.compacting = false;
+		this.session = typeof r.sessionId === "string" ? r.sessionId : (this.o.resume ?? this.session);
+		if (this.session) this.push({ type: "session", ref: this.session });
+		this.chooseModel(r.models, this.o.model);
+		for (const { text, mode } of this.early.splice(0)) this.send(text, mode);
+	}
+
+	private chooseModel(models: Json | undefined, selector: string): void {
+		const want = agyModel(selector);
+		const offered: string[] = Array.isArray(models?.availableModels) ? models.availableModels.map((m: Json) => String(m.modelId)) : [];
+		if (!want || models?.currentModelId === want) return;
+		if (offered.length && !offered.includes(want)) {
+			this.push({ type: "activity", row: { type: "error", text: `agy does not offer ${want}; it runs ${models?.currentModelId ?? "its default"} (offered: ${offered.join(", ")})`, is_error: true } });
+			return;
+		}
+		if (this.session) this.request("session/set_model", { sessionId: this.session, modelId: want });
+	}
+
+	private failSession(text: string): void {
+		this.updates.compacting = false;
+		this.sessionError = text;
+		for (const { text: t } of this.early.splice(0)) this.refuse(t);
+	}
+
+	// No session: every prompt becomes a failed turn, so the hub's retry and pause policy sees the cause.
+	private refuse(prompt: string): void {
+		const out: AgentEvent[] = [];
+		this.updates.startTurn(out, prompt);
+		this.push(...out, ...this.updates.endTurn({ error: this.sessionError }));
+	}
+
+	private prompt(text: string): void {
+		const out: AgentEvent[] = [];
+		this.updates.startTurn(out, text);
+		this.push(...out);
+		this.prompts++;
+		this.request("session/prompt", { sessionId: this.session, prompt: [{ type: "text", text }] }, true);
+	}
+
+	// ACP: a prompt sent while a turn runs steers that turn; a follow-up waits for the turn to end.
+	send(text: string, mode: SendMode): void {
+		if (this.sessionError) return this.refuse(text);
+		if (!this.session) return void this.early.push({ text, mode });
+		if (mode === "followUp" && this.updates.busy) return void this.followUps.push(text);
+		this.prompt(text);
+	}
+	abort(clearQueue?: boolean): void {
+		if (clearQueue) this.followUps.length = this.early.length = 0;
+		if (!this.updates.busy || !this.session) return;
+		this.updates.aborting = true;
+		this.write({ method: "session/cancel", params: { sessionId: this.session } });
+	}
+	// agy compacts by itself; a requested one is its `/compact` command sent as a prompt (the instructions have no channel).
+	compact(): void {
+		if (!this.session) return;
+		this.updates.compacting = true;
+		this.prompt("/compact");
+	}
+	refreshUsage(): void {
+		if (this.usage.tokens !== undefined || this.usage.window !== undefined) this.push({ type: "usage", ...this.usage });
+	}
+	refreshSession(): void {
+		if (this.session) this.push({ type: "session", ref: this.session });
+	}
+	setModel(selector: string): void {
+		if (this.session) this.request("session/set_model", { sessionId: this.session, modelId: agyModel(selector) });
+	}
+	// invoke_subagent workers run inside agy and show as its tool calls; there is no separate worker feed.
+	watchSubagents(): void {}
+	kill(force?: boolean): void {
+		killAgent(this.proc, force);
+	}
+}
+
+export const agy: RuntimeAdapter = {
+	id: "agy",
+	caps: { steer: "native", subagents: "none", contextNumbers: "none", compact: "slash", sessionTranscript: false, promptCacheKeepalive: false, contextLimit: "compact" },
+	start(o) {
+		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
+		// lane.workerModel and compactAt have no counterpart: agy's subagents pick inherit/flash/pro themselves and agy compacts on its own.
+		const proc = spawnAgent([agyBin(), "acp", "--dangerously-skip-permissions"], { cwd: o.cwd, env: { ...process.env, ...o.env } });
+		return new AgyProcess(proc, o);
+	},
+	classifyError: classifyProviderError,
+	// The saved transcript (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl) is not read until its format is seen.
+	recentExchanges: () => undefined,
+	detect: () => detectBinary(agyBin()),
+};

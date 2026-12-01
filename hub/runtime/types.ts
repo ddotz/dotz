@@ -4,7 +4,7 @@
 import type { Activity } from "../events.ts";
 import type { ProviderErrorKind } from "../providers.ts";
 
-export type RuntimeId = "omp" | "claude" | "codex" | "omo";
+export type RuntimeId = "omp" | "claude" | "codex" | "omo" | "agy";
 export type Role = "orchestrator" | "lane";
 
 // What the hub may rely on without asking the runtime; hub code reads these instead of testing for a runtime id.
