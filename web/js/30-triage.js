@@ -18,11 +18,12 @@ function trPaneOpen(onClose) {
   rqSheetSet(h); monRenderNow();   // drawn now, so the box is on the page when it takes the focus
   return h;
 }
-// One by one: the head counts the place and the channels, the card is rqItemCard with the filled 보내기, and 진행 lists every item with its live state.
-// After 보내기 the view moves on at once; the send waits its undo window in the common queue and its state shows in the rail. 목록: one compact row per item (tqRowNode),
+// One by one: the head counts the place and the channels, and the card is rqItemCard with the filled 보내기; nothing else lists the items under it.
+// After 보내기 the view moves on at once; the send waits its undo window in the common queue, its card shows its state when he steps back to it, and the end
+// view's 진행 lists every item's state. 목록: one compact row per item (tqRowNode),
 // 보내기 | 건너뛰기 picked per row and 고치기 opening the row's panel, and 고른 것 처리 posts only the picked sends. Keys: Enter 보내기, E 고치기, X 보내지 않기, ← → move, L list;
 // the one-card view names them in a row under the card (tqKeysNode). picks: { [ref]: { k ("send" | "skip"), it (the item as its row showed it when picked) } }.
-// press: sends posted and not answered yet; bad: sends the hub never took (a lost press, a refusal), shown as failed in the rail.
+// press: sends posted and not answered yet; bad: sends the hub never took (a lost press, a refusal), shown as failed on its card and in the end view.
 const TQ = { h: null, items: [], i: 0, list: false, picks: {}, running: false, press: new Set(), bad: new Set() };   // running: 고른 것 처리 is going through the picks
 // A card that waits takes every key, any other only the moves. [the key caps, the i18n key of what it does, the card's button it presses]
 const TQ_KEYS = [[["Enter"], "common.send", "send"], [["E"], "decision.fix", "fix"], [["X"], "decision.drop", "drop"], [["←", "→"], "triage.key.move"], [["L"], "triage.tog.list"]];
@@ -72,7 +73,7 @@ const tqAfter = () => { if (TQ.h) tqStep(1); };
 function tqLive() { if (TQ.h && !TQ.h.box.contains(typingIn())) tqPaint(); }
 // 보내기 counts at once and moves on; the post goes behind, so a phone that loses the answer does not hold the view (issue #5). raAct reads the queue
 // again on a lost answer and the hub refuses a second send of the same item (already_sending), so nothing goes twice. A send the hub did not take
-// comes back as failed in the rail with one toast, the card keeping its line and a live 보내기.
+// comes back as failed in the end view's 진행 with one toast, the card keeping its line and a live 보내기.
 function tqSend(it) {
   if (RA.busy.has(it.ref)) return;
   TQ.press.add(it.ref); TQ.bad.delete(it.ref);
@@ -93,20 +94,20 @@ function tqPaint() {
   const tog = el("button", { class: "btn text sm tr-tog", type: "button", "aria-pressed": String(TQ.list), onclick: () => { TQ.list = !TQ.list; tqPaint(); } }, icon("list"), el("span", { text: TQ.list ? TX("triage.tog.one") : TX("triage.tog.list") }));
   $(".fs-hb", head).prepend(tog);
   const cur = !TQ.list && TQ.i < n ? tqItem(TQ.items[TQ.i].ref) : null;
-  const body = TQ.list ? tqListView() : cur ? [rqItemCard(cur, { lead: true, after: tqAfter, send: tqSend }), tqKeysNode(cur), tqRail()] : tqDoneView();
+  const body = TQ.list ? tqListView() : cur ? [rqItemCard(cur, { lead: true, after: tqAfter, send: tqSend }), tqKeysNode(cur)] : tqDoneView();
   // The body scrolls under the fixed head; a repaint (a pick, a live send state) keeps the place in a long list, a new card starts at its top.
   const was = TQ.h.box.querySelector(".tq-body"), top = was && was.dataset.at === String(TQ.list ? "list" : TQ.i) ? was.scrollTop : 0;
   const nb = el("div", { class: "tq-body", "data-at": TQ.list ? "list" : String(TQ.i) }, ...body);
   clear(TQ.h.box).append(head, nb);
   nb.scrollTop = top;
 }
-// 진행: every item and its live state; the one on screen is marked, a tap opens it.
+// 진행, in the end view: every item and its live state; a tap opens it.
 function tqRail() {
   return el("div", { class: "tq-rail", role: "list", "aria-label": TX("reply.q.rail") }, el("div", { class: "tr-k", text: TX("reply.q.rail") }),
     ...TQ.items.map((i, k) => {
       const st = tqStateOf(i.ref), it = tqItem(i.ref), who = (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || it.draft.to || it.label;
-      return el("button", { class: `tq-r${k === TQ.i ? " on" : ""}${st === "failed" || st === "unsure" ? " bad" : ""}`, type: "button", role: "listitem", "data-ref": i.ref, onclick: () => { TQ.i = k; TQ.list = false; tqPaint(); } },
-        el("span", { class: "tq-who", text: who }), el("span", { class: `tq-st${st === "failed" || st === "unsure" ? " err" : ""}`, text: k === TQ.i && !st ? TX("reply.q.st.now") : st === "dropped" ? TX("decision.not_sent") : TQ_ST[st] ? TX(TQ_ST[st], st === "undo" ? { n: Math.max(0, Math.ceil(((it.send.until || 0) - Date.now()) / 1000)) } : {}) : "" }));
+      return el("button", { class: `tq-r${st === "failed" || st === "unsure" ? " bad" : ""}`, type: "button", role: "listitem", "data-ref": i.ref, onclick: () => { TQ.i = k; TQ.list = false; tqPaint(); } },
+        el("span", { class: "tq-who", text: who }), el("span", { class: `tq-st${st === "failed" || st === "unsure" ? " err" : ""}`, text: st === "dropped" ? TX("decision.not_sent") : TQ_ST[st] ? TX(TQ_ST[st], st === "undo" ? { n: Math.max(0, Math.ceil(((it.send.until || 0) - Date.now()) / 1000)) } : {}) : "" }));
     }));
 }
 function tqDoneView() {

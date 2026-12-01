@@ -43,7 +43,6 @@
   "reply.q.st.sent": "보냈어요",
   "reply.q.st.failed": "보내지 못했어요",
   "reply.q.st.unsure": "확인이 필요해요",
-  "reply.q.st.now": "지금",
   "reply.q.done": "{n}건 처리했어요",
   "reply.q.fails": "실패만 다시 보기 ({n})",
   "reply.q.skip": "건너뛰기",

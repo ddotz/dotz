@@ -1,6 +1,6 @@
 // A press whose answer never comes back (issue #5: Safari "Load failed" on a phone, the mail went out 14 s later): 빠른 처리 counts the send at once and moves
 // on while the request goes behind; the queue is read again on a lost answer, an item the hub took stays sent, and only an item still waiting comes back
-// as failed in the rail with one toast. A refusal comes back the same way with its reason. The fetch rejects with no status, as a lost answer does.
+// as failed in the end view's 진행 with one toast. A refusal comes back the same way with its reason. The fetch rejects with no status, as a lost answer does.
 import { afterAll, expect, test } from "bun:test";
 import { fakeHub, json, on } from "./test-web.ts";
 
@@ -40,7 +40,9 @@ await run(`go("monitoring", "replies")`);
 await waitFor(`document.querySelector(".rq-fast") && !document.querySelector(".rq-fast").hidden`);
 await run(`document.querySelector(".rq-fast").click()`);
 await waitFor(`TQ.h && document.querySelector(".tq-body .ra-card")`);
-const railSt = (ref: string) => ev<string>(`document.querySelector(".tq-r[data-ref=${ref}] .tq-st").textContent`);
+const endView = () => run(`TQ.i = TQ.items.length; tqPaint()`);
+// The state 진행 shows in the end view, read there and back to the card on screen.
+const railSt = (ref: string) => ev<string>(`(() => { const i = TQ.i; TQ.i = TQ.items.length; tqPaint(); const t = document.querySelector(".tq-r[data-ref=${ref}] .tq-st").textContent; TQ.i = i; tqPaint(); return t; })()`);
 
 test("보내기 moves on before the hub answers; the hub took it and the answer was lost: it stays sent, with no failure and no toast", async () => {
 	expect(await ev(`document.querySelector(".tq-body .ra-card").dataset.ref`)).toBe("RBBBBB2");
@@ -68,6 +70,7 @@ test("the press never reached the hub: the view has moved on, the item comes bac
 	expect(await ev(`window.__toasts`)).toEqual(["연결이 끊겨서 못 보냈어요. 다시 눌러 주세요"]);
 	expect(await ev(`document.querySelector(".tr-pos").textContent`)).toBe("빠른 처리 3 / 3");
 	expect(await railSt("RAAAAA1")).toBe("보내지 못했어요");
+	await endView();
 	expect(await ev(`document.querySelector(".tq-r[data-ref=RAAAAA1]").classList.contains("bad")`)).toBe(true);
 	await run(`document.querySelector(".tq-r[data-ref=RAAAAA1]").click()`);
 	await waitFor(`document.querySelector(".tq-body .ra-card").dataset.ref === "RAAAAA1" && !document.querySelector(".tq-body .ra-card [data-k=send]").disabled`);

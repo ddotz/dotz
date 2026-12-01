@@ -43,7 +43,6 @@
   "reply.q.st.sent": "Sent",
   "reply.q.st.failed": "Not sent",
   "reply.q.st.unsure": "Needs a check",
-  "reply.q.st.now": "Now",
   "reply.q.done": "{n} handled",
   "reply.q.fails": "Review failures ({n})",
   "reply.q.skip": "Skip",

@@ -1603,9 +1603,9 @@ dotz 웹앱의 화면은 `web/js/03-screens.js`의 `SCREENS` 표에 한 줄씩 �
 
 ### 빠른 처리 (한 장씩, 목록, 끝 화면)
 - 목적: 모든 채널과 컴퓨터의 대기 답장을 공통 큐 카드 한 장씩, 또는 줄마다 골라 한꺼번에 처리해요.
-- 구성: `tqOpen()`이 폰은 `fsOpen({label: "빠른 처리", cls: "tall tr"})` 시트, 넓은 모니터링은 오른쪽 칸(`trPaneOpen`, `.tr-pane`)으로 열어요. 머리(`fsHead`): 작은 글 채널별 수(`countsLine`), 제목 `.tr-pos`(`빠른 처리 i / n`, 목록이면 `목록 N건`), 진행 막대 `.tr-bar`, 오른쪽 `목록`/`한 장씩` 토글 `.tr-tog`. 본문 `.tq-body`: 공통 큐 카드(`rqItemCard`, 채운 `보내기`)와 진행 레일 `.tq-rail`(항목별 `지금` · `N초 후 보내요` · `보내는 중` · `보냈어요` · `실패` · `확인 필요` · `보내지 않았어요`, 누르면 그 항목으로).
+- 구성: `tqOpen()`이 폰은 `fsOpen({label: "빠른 처리", cls: "tall tr"})` 시트, 넓은 모니터링은 오른쪽 칸(`trPaneOpen`, `.tr-pane`)으로 열어요. 머리(`fsHead`): 작은 글 채널별 수(`countsLine`), 제목 `.tr-pos`(`빠른 처리 i / n`, 목록이면 `목록 N건`), 진행 막대 `.tr-bar`, 오른쪽 `목록`/`한 장씩` 토글 `.tr-tog`. 본문 `.tq-body`: 공통 큐 카드(`rqItemCard`, 채운 `보내기`)와 키 안내 한 줄만 두고, 끝 화면(`tqDoneView`)에 진행 목록 `.tq-rail`(항목별 `N초 후 보내요` · `보내는 중` · `보냈어요` · `실패` · `확인 필요` · `보내지 않았어요`, 누르면 그 항목으로).
 - 기능: 보내기·보내지 않기 뒤 바로 다음 항목으로 넘어가요(보내기는 공통 큐의 되돌리기 시간을 기다려요). 키(`tqKey`, 입력칸에 있거나 카드의 고치기 패널이 열려 있으면 동작 안 함): Enter 보내기, E 고치기, X 보내지 않기, ← → 이동, L 목록. 키는 카드의 그 버튼을 눌러요. 한 장 보기에서는 카드 아래 한 줄이 이 키들을 알려 줘요(`tqKeysNode`). 목록(`tqListView`, 줄은 `tqRowNode`)은 줄마다 원문 한 줄, 초안, 첨부(없으면 `첨부 없음`), 딸린 메일(받는이 · 제목)과 그 첨부를 보여 주고 `보내기` · `건너뛰기`를 골라요. `고른 것 처리 (N)`(`tqGoPicked`)가 고른 보내기만, 그 줄이 보여 준 버전의 `hash`로 `raAct`해요. 줄의 `고치기`는 그 줄을 패널이 열린 카드로 바꿔요. 끝 화면(`tqDoneView`)은 처리한 수, 실패가 있으면 `실패만 다시 보기`.
-- 상태: 대기가 없으면 열지 않고 토스트 `처리할 카드가 없어요`. 카드 상태는 `reply` 이벤트로 제자리에서 바뀌고 레일도 따라가요(`tqLive`).
+- 상태: 대기가 없으면 열지 않고 토스트 `처리할 카드가 없어요`. 카드 상태는 `reply` 이벤트로 제자리에서 바뀌고 끝 화면의 진행 목록도 따라가요(`tqLive`).
 - 데이터: 게이트웨이의 공통 큐 하나(`GET /api/reply/queue`, `web/js/10-reply-actions.js` `RA`)와 다른 컴퓨터 스냅샷의 `reply` 부분, `POST /api/reply/act`.
 - 근거: web/js/30-triage.js `trPaneNow`, `trPaneOpen`, `tqOpen`, `tqKey`, `tqPaint`, `tqRail`, `tqDoneView`, `tqListView`, `tqGoPicked`.
 - css: web/css/15-triage.css (`.fs-card.tr`, `.tr-pane`, `.tr-pos`, `.tr-bar`, `.tr-tog`, `.tr-k`, `.tr-none`, `.tq-*`); 폰은 시트가 화면 전체.

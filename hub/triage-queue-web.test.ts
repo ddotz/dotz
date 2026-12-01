@@ -1,5 +1,5 @@
 // 빠른 처리 over the one reply queue (design 4.4, lane U3; reply clarity Amendments A and B): every waiting item of every channel, the same card, Enter sends and moves on,
-// 진행 shows each item's state, and the one-card view names its keys (E opens the 고치기 panel, X drops; nothing sends while the panel is open). 목록 shows in each row what a
+// no list of the items sits under the card, a sent card shows its undo window when he steps back to it, and the one-card view names its keys (E opens the 고치기 panel, X drops; nothing sends while the panel is open). 목록 shows in each row what a
 // 보내기 sends (the original, the draft, the mail that rides along and every file), posts only the picked sends, each with the hash its row showed, and 고치기 turns a row
 // into its card with the panel open. Shots are written only when REPLY_SHOTS names a folder.
 import { afterAll, expect, test } from "bun:test";
@@ -41,12 +41,12 @@ await run(`document.documentElement.dataset.theme = "light"`);
 await run(`go("monitoring", "replies")`);
 await waitFor(`document.querySelector(".rq-fast") && !document.querySelector(".rq-fast").hidden`);
 
-test("빠른 처리 takes every waiting item of every channel, newest first, with the head count, a rail of all of them and the keys of the card", async () => {
+test("빠른 처리 takes every waiting item of every channel, newest first, with the head count and the keys of the card, and no 진행 list under it", async () => {
 	await run(`document.querySelector(".rq-fast").click()`);
 	await waitFor(`TQ.h && document.querySelector(".tq-body .ra-card")`);
 	expect(await ev(`TQ.items.map(i => i.ref)`)).toEqual(["RCCCCC3", "RBBBBB2", "RAAAAA1"]);
 	expect(await ev(`document.querySelector(".tr-pos").textContent`)).toBe("빠른 처리 1 / 3");
-	expect(await ev(`[...document.querySelectorAll(".tq-r")].map(r => r.dataset.ref)`)).toEqual(["RCCCCC3", "RBBBBB2", "RAAAAA1"]);
+	expect(await ev(`document.querySelector(".tq-rail")`)).toBeNull();
 	expect(await ev(`document.querySelector(".tq-body .ra-card").dataset.ref`)).toBe("RCCCCC3");
 	expect(await ev(`[...document.querySelectorAll(".tq-body .tq-keys .tq-key")].map(k => k.dataset.key || [...k.querySelectorAll("kbd")].map(b => b.textContent).join(""))`)).toEqual(["send", "fix", "drop", "←→", "L"]);
 	if (SHOTS) {
@@ -55,13 +55,16 @@ test("빠른 처리 takes every waiting item of every channel, newest first, wit
 	}
 });
 
-test("Enter sends the item on screen once, with the hash of the version its card shows, and moves on; the rail shows its undo window", async () => {
+test("Enter sends the item on screen once, with the hash of the version its card shows, and moves on; stepping back shows its card in the undo window", async () => {
 	const p = nextPost();
 	await run(`document.body.focus(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))`);
 	await p;
 	expect(posts.at(-1)).toEqual({ ref: "RCCCCC3", action: "send", hash: "RCCCCC3-v1" });
 	await waitFor(`document.querySelector(".tr-pos").textContent === "빠른 처리 2 / 3"`);
-	expect(await ev(`document.querySelector(".tq-r[data-ref=RCCCCC3] .tq-st").textContent`)).toMatch(/초 후 보내요$/);
+	await run(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))`);
+	await waitFor(`document.querySelector(".tq-body .ra-card").dataset.ref === "RCCCCC3" && !!document.querySelector(".tq-body .ra-card .rq-send.undo")`);
+	await run(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))`);
+	await waitFor(`document.querySelector(".tr-pos").textContent === "빠른 처리 2 / 3"`);
 	expect(posts).toHaveLength(1);
 });
 
@@ -165,7 +168,7 @@ test("on a phone the one-card view has no 진행 list under the card, and the li
 	await p.waitFor(`typeof tqOpen === "function" && RA.loaded`);
 	await p.run(`document.documentElement.dataset.theme = "light"; go("monitoring", "replies"); tqOpen()`);
 	await p.waitFor(`TQ.h && !!document.querySelector(".tq-body .ra-card")`);
-	expect(await p.ev(`[document.querySelector(".tr-pos").textContent, getComputedStyle(document.querySelector(".tq-rail")).display]`)).toEqual(["빠른 처리 1 / 3", "none"]);
+	expect(await p.ev(`[document.querySelector(".tr-pos").textContent, !!document.querySelector(".tq-rail")]`)).toEqual(["빠른 처리 1 / 3", false]);
 	if (SHOTS) {
 		await p.waitFor(`document.getAnimations().every(a => a.playState !== "running")`);
 		await Bun.write(join(SHOTS, "08-triage-one-390.png"), await v.screenshot());
