@@ -23,7 +23,8 @@ const cards = () => listNotices().items.filter(needsAnswer);
 
 const LANE_ASK = "[ask] 형이 직접 쓴 긴 글이 이 맥에는 없어요.\n\n결정: 중간·긴 글 평가에 쓸 형 글을 줄 수 있나요?\n**1) 블로그나 칼럼 주소를 줘요**\n그 글을 읽어서 평가해요.\n**2) 지금 줄 글이 없어요**\n공개 저자 글로 재요.";
 const REWORDED = "[ask] 문체 스킬을 시험할 형의 긴 글이 이 맥에 없어요.\n\n결정: 중간·긴 글 시험에 쓸 형의 글을 줄 수 있나요?\n**1) 블로그나 칼럼 주소**\n주소를 적어 주세요.\n**2) 지금 줄 글이 없어요**\n공개된 글로 시험해요.";
-const OWN_ASK = "[ask] 야간 점검이 끝났어요.\n\n결정: 정리 보고를 언제 받을까요?\n**1) 지금 받기**\n바로 보내요.\n**2) 내일 받기**\n아침에 보내요.";
+// A new text per call: the same text to the same conversation within two minutes is a second copy (hub/prompts.ts repeated), and the tests run well inside that.
+const ownAsk = () => `[ask] 야간 점검 ${++tick}회가 끝났어요.\n\n결정: 정리 보고를 언제 받을까요?\n**1) 지금 받기**\n바로 보내요.\n**2) 내일 받기**\n아침에 보내요.`;
 
 let sent: string[] = [];
 const saved = Reflect.get(cfg, "output_language");
@@ -97,7 +98,7 @@ test("a plain note in that turn still goes out", async () => {
 });
 
 test("the orchestrator's own question goes out when no session's question is open", async () => {
-	expect((await dotzSend(OWN_ASK)).delivered).toBe(true);
+	expect((await dotzSend(ownAsk())).delivered).toBe(true);
 	expect(cards().map(c => c.decision!.to)).toEqual(["main"]);
 });
 
@@ -107,20 +108,20 @@ test("once the owner answered the card, the question in that turn is the orchest
 	ownerTurn("own1");
 	await post(`/api/lanes/${l.name}/send`, { text: "오너 답: 2번" });
 	expect(cards()).toEqual([]);
-	expect((await dotzSend(OWN_ASK)).delivered).toBe(true);
+	expect((await dotzSend(ownAsk())).delivered).toBe(true);
 });
 
 test("a later turn is not held back: the refusal lasts the turn that heard the question", async () => {
 	await asks(lane());
 	turnEnds();
-	expect((await dotzSend(OWN_ASK)).delivered).toBe(true);
+	expect((await dotzSend(ownAsk())).delivered).toBe(true);
 	expect(cards()).toHaveLength(2);
 });
 
 test("a question that only hands a chore to the orchestrator is no card of the owner's, so the orchestrator may ask him", async () => {
 	await asks(lane(), `[ask] 게이트웨이 재시작이 필요해요.\n\nFor ${NAME}: 재시작해 주세요`);
 	expect(cards()).toEqual([]);
-	expect((await dotzSend(OWN_ASK)).delivered).toBe(true);
+	expect((await dotzSend(ownAsk())).delivered).toBe(true);
 });
 
 test("the owner's answer carried over from another conversation reaches the lane and closes its card", async () => {
@@ -168,7 +169,7 @@ test("a scheduled turn's dotz_send is a card, to another channel at once and to 
 	queue.onPrompt("[schedule] 아침 점검");
 	expect(await dotzSend(ASK_A, "mail:schedule-flow")).toMatchObject({ delivered: true });
 	expect(labelsOf("mail:schedule-flow")).toEqual([ASK_LABELS]);
-	const held = await dotzSend(OWN_ASK);
+	const held = await dotzSend(ownAsk());
 	expect(held).toMatchObject({ delivered: true, held: true });
 	const seen = posted("web");
 	queue.onAnswer("점검을 끝냈어요.");
