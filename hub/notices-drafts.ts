@@ -1,6 +1,7 @@
 // Send-approval cards: staged files, recipients, Discord post, the settle pass. A part of the notice store split out of hub/notices.ts, code unchanged.
 import { createHash } from "node:crypto";
 import { log, now } from "./config.ts";
+import { msg } from "./i18n.ts";
 import { parseDecisions } from "./choices.ts";
 import { ATTACH_REFUSED, blockDraftRef, type DraftApproval, type DraftFileIn, MAIL_MARK, parseDraftApproval, refreshDraft, rewriteDraftTo, sameDraft, withAttachIssues, withStagedFiles } from "./draft-approval.ts";
 import { policyOf } from "./reply-reasons.ts";
@@ -224,6 +225,10 @@ export const setSendOwed = (fn: SendOwed): SendOwed => {
 	sendOwed = fn;
 	return was;
 };
+// The owner already answered this draft on another card after this one was asked: the close settleDecision gives twins at answer time,
+// for a card left open before it did (or missed it). A card closed as misprinted (draftCardRedo) is no answer.
+const answeredOnTwin = (i: Notice, ref: string): boolean =>
+	items.some(n => n !== i && n.decision?.state === "answered" && !n.decision.resolved && n.decision.answer !== msg().draftCardRedo && openDraftRef(n) === ref && Date.parse(n.decision.answered_at ?? "") > Date.parse(i.at ?? i.ts));
 export async function settleHandledDrafts(at = now()): Promise<number> {
 	const open = items.flatMap(i => {
 		const ref = isOpenDecision(i) && !i.decision!.to.startsWith("auth:") ? openDraftRef(i) : undefined;
@@ -236,7 +241,7 @@ export async function settleHandledDrafts(at = now()): Promise<number> {
 	});
 	const hit: Notice[] = [];
 	for (const { i, ref } of open)
-		if (await (async () => draftHandled(i.decision!, i, ref))().catch(() => false)) hit.push(i);
+		if (answeredOnTwin(i, ref) || (await (async () => draftHandled(i.decision!, i, ref))().catch(() => false))) hit.push(i);
 	const ended: Notice[] = [];
 	for (const { i, ref } of marked)
 		if ((await (async () => draftHandled(i.decision!, i, ref))().catch(() => false)) && !(await sendOwed(ref).catch(() => true))) ended.push(i);
