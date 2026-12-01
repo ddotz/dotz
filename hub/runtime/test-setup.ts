@@ -89,6 +89,7 @@ process.env.DOTZ_DIR = data;
 process.env.DOTZ_OMP = join(dir, "no-such-omp");
 process.env.DOTZ_OMO = join(dir, "no-such-omo");
 process.env.DOTZ_AGY = join(dir, "no-such-agy");
+process.env.DOTZ_AGY_PLUGIN_DIR = join(dir, "agy-plugin");
 const blocked = join(dir, "bin");
 mkdirSync(blocked, { recursive: true });
 writeFileSync(join(blocked, "zele"), '#!/bin/sh\necho "zele: blocked in tests: a test that reaches the mail CLI puts a fake zele ahead of this one on PATH" >&2\nexit 127\n', { mode: 0o755 });

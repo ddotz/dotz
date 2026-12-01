@@ -11,7 +11,7 @@
 // update; session/cancel answers the prompt with stopReason "cancelled" at once; session/resume in a new process keeps the
 // history and replays nothing; `/compact` as a prompt writes a CHECKPOINT step. Not seen yet: invoke_subagent frames and how a
 // steered prompt's own request answers.
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
@@ -19,22 +19,49 @@ import { parseSelector } from "../config.ts";
 import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
+import { EDIT_TOOLS } from "./agy-deny-hook.ts";
+import { makeAgyProbes } from "./agy-probes.ts";
+import type { Probes } from "./claude-probes.ts";
 import { detectBinary } from "./detect.ts";
 import { touchedPath, withTouchedFiles } from "./handover-files.ts";
 import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
 
 const agyBin = (): string => process.env.DOTZ_AGY ?? (Bun.which("agy") ? "agy" : join(homedir(), ".local", "bin", "agy"));
 const MCP_SERVER = join(import.meta.dir, "..", "..", "extension", "mcp-server.ts");
+const DENY_HOOK = join(import.meta.dir, "agy-deny-hook.ts");
+const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR ?? join(homedir(), ".gemini", "config", "plugins", "dotz");
+
+// dotz's denies reach agy as its own plugin hook (agy-deny-hook.ts), the extension point agy documents; rewritten only when it
+// changed, so the hook always points at this install's code after an update. agy runs it in every session and blocks a call
+// whose hook fails, so outside the agy processes dotz starts (DOTZ_AGY_HOOK=1) the shell answers before bun or the file is needed.
+export function installPlugin(dir = pluginDir()): void {
+	const files: Record<string, unknown> = {
+		"plugin.json": { name: "dotz", version: "1.0.0", description: "dotz: the owner's blocked commands and locked code folder in the agy sessions dotz starts.", author: "dotz" },
+		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
+	};
+	mkdirSync(dir, { recursive: true });
+	for (const [name, value] of Object.entries(files)) {
+		const text = `${JSON.stringify(value, null, 2)}\n`;
+		const file = join(dir, name);
+		if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text);
+	}
+}
 const PROTOCOL_VERSION = 1;
 
 type Json = Record<string, any>;
 type Message = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: Json; result?: Json; error?: { code: number; message: string } };
 
+// The owner's pick for every role on agy (2026-12-01); the configured models are OmO's and stay as they are.
+export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
+
 /** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes and a thinking level becomes the id's own effort
- * suffix (`gemini-4-neon:high` -> `gemini-4-neon-high`), the way agy names its models. */
+ * suffix (`gemini-4-neon:high` -> `gemini-4-neon-high`), the way agy names its models. A selector of another provider (the
+ * OmO model in config.json) runs on AGY_DEFAULT_MODEL. */
 export function agyModel(selector: string): string {
 	const { model, thinking } = parseSelector(selector);
-	const id = model.replace(/^(google|agy)\//, "");
+	const slash = model.indexOf("/");
+	if (slash >= 0 && !/^(google|agy)$/.test(model.slice(0, slash))) return AGY_DEFAULT_MODEL;
+	const id = model.slice(slash + 1);
 	return thinking && /^(low|medium|high|xhigh)$/.test(thinking) && !/-(low|medium|high|xhigh)$/.test(id) ? `${id}-${thinking}` : id;
 }
 
@@ -160,7 +187,6 @@ export class AgyUpdates {
 // agy's own record of a session: one JSON step per line (USER_INPUT with the prompt inside <USER_REQUEST>, PLANNER_RESPONSE with
 // the answer and tool_calls whose argument values are JSON-encoded strings, SYSTEM_MESSAGE and CHECKPOINT that are agy's own).
 const transcriptOf = (ref: string): string => join(homedir(), ".gemini", "antigravity-cli", "brain", ref, ".system_generated", "logs", "transcript.jsonl");
-const EDIT_TOOLS = /^(write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file|create_file|edit_notebook)$/;
 const decoded = (v: unknown): unknown => {
 	if (typeof v !== "string") return v;
 	try {
@@ -190,7 +216,7 @@ export function recentExchanges(ref: string, file = transcriptOf(ref)): string |
 		}
 		const calls: Json[] = Array.isArray(step.tool_calls) ? step.tool_calls : [];
 		for (const c of calls) {
-			const p = EDIT_TOOLS.test(String(c.name)) ? touchedPath(decoded(c.args?.Path ?? c.args?.TargetFile)) : undefined;
+			const p = EDIT_TOOLS.includes(String(c.name)) ? touchedPath(decoded(c.args?.Path ?? c.args?.TargetFile)) : undefined;
 			if (p) files.push(p);
 		}
 		const user = step.type === "USER_INPUT" && step.source === "USER_EXPLICIT";
@@ -425,17 +451,20 @@ class AgyProcess implements AgentProcess {
 	}
 }
 
-export const agy: RuntimeAdapter = {
+const base: RuntimeAdapter = {
 	id: "agy",
 	caps: { steer: "native", subagents: "none", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact" },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		// lane.workerModel, compactAt and the fallback chain have no counterpart: agy's subagents pick inherit/flash/pro themselves, agy
 		// compacts on its own and runs the one model it was given.
-		const proc = spawnAgent([agyBin(), "acp", "--dangerously-skip-permissions"], { cwd: o.cwd, env: { ...process.env, ...o.env } });
+		installPlugin();
+		const proc = spawnAgent([agyBin(), "acp", "--dangerously-skip-permissions"], { cwd: o.cwd, env: { ...process.env, ...o.env, DOTZ_AGY_HOOK: "1" } });
 		return new AgyProcess(proc, o);
 	},
 	classifyError: classifyProviderError,
 	recentExchanges,
 	detect: () => detectBinary(agyBin()),
 };
+
+export const agy: RuntimeAdapter & { probes: Probes } = Object.assign(base, { probes: makeAgyProbes(base) });

@@ -18,7 +18,7 @@ export function footer(lane: Lane): string {
 	const features = featurePrompt(DATA_DIR, "lanes", log);
 	const rules = existsSync(paths.rules) ? sessionRules(readFileSync(paths.rules, "utf8")).slice(0, 12000) : "";
 	const boundaries = existsSync(paths.boundaries) ? boundaryEntries(readFileSync(paths.boundaries, "utf8")) : "";
-	return withReplyLine(msg().footer({ lane: lane.name, language: languageName(lang()), mode: modeFile(), workerModel: laneWorkerModel(lane), slots: lane.workerSlots ?? laneLimits(lane).workers, worktree: worktreeNote(lane.worktree), identity: identityText(DATA_DIR).trim(), rules, harness: HARNESS_NAMES[runtimeFor("lane").id] })) + (boundaries ? `\n\n${boundaries}` : "") + (features ? `\n\n${features}` : "");
+	return withReplyLine(msg().footer({ lane: lane.name, language: languageName(lang()), mode: modeFile(), workerModel: laneWorkerModel(lane), slots: lane.workerSlots ?? laneLimits(lane).workers, worktree: worktreeNote(lane.worktree), identity: identityText(DATA_DIR).trim(), rules, harness: HARNESS_NAMES[runtimeFor("lane").id], agy: runtimeFor("lane").id === "agy" })) + (boundaries ? `\n\n${boundaries}` : "") + (features ? `\n\n${features}` : "");
 }
 
 /** Writes the footer into the lane's dir and returns the path (the extension gets it as DOTZ_LANE_CONTRACT). */

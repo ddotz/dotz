@@ -226,7 +226,7 @@
   "connect.rt.progress": "{done}/{total} 항목",
   "connect.rt.starting": "시작하는 중…",
   "connect.rt.omo_note": "OmO는 기본 작업 프로그램이라서 검사 없이 쓸 수 있어요.",
-  "connect.rt.agy_note": "agy는 이 컴퓨터에 로그인한 Google 계정으로 돌아요. 메인(오케스트레이터)을 agy로 돌리면 메일, 메신저, 일정 내용이 agy로 가고, Antigravity 약관 5항에 따라 Google이 제품 개선에 쓰거나 사람이 검토할 수 있어요. 그래서 메인은 여기서 직접 고를 때만 agy로 바뀌고, 기본은 그대로 OmO예요. 세션(레인)은 코드와 문서만 다뤄요.",
+  "connect.rt.agy_note": "agy는 이 컴퓨터에 로그인한 Google 계정으로 돌아요. 메인(오케스트레이터)을 agy로 돌리면 메일, 메신저, 일정 내용이 agy로 가고, Antigravity 약관 5항에 따라 Google이 제품 개선에 쓰거나 사람이 검토할 수 있어요. 그래서 메인은 여기서 직접 고를 때만 agy로 바뀌고, 기본은 그대로 OmO예요. 세션(레인)은 코드와 문서만 다뤄요. agy로 도는 역할은 Gemini 4 Neon (High)(gemini-4-neon-high)로 돌아요.",
   "connect.rt.check_note": "바꾸기 전에 잘 작동하는지 검사해요. 짧은 작업을 실제로 돌려 보기 때문에 항목은 최대 {items}개, 항목마다 {item_s}초(작업자 항목은 {worker_s}초)까지 기다리고, 다 합쳐 최대 {max_min}분쯤 걸릴 수 있어요.",
   "connect.rt.no_adapter_check": "dotz가 아직 지원하지 않아서 바꿀 수 없어요. 작동 검사를 하면 어떤 항목이 막히는지 볼 수 있어요.",
   "connect.rt.recheck": "다시 검사",

@@ -28,12 +28,13 @@ function probeData(cwd: string): string {
 	return dir;
 }
 
-export function makeOmoProbes(adapter: RuntimeAdapter): Probes {
+// Wraps a probe body: its processes start on `model` with the probe data dir as a lane, and every one is stopped afterwards.
+export function probeRunner(adapter: RuntimeAdapter, model: string) {
 	let n = 0;
-	const probe = (body: (ctx: ProbeCtx, start: ProbeStart, ms: number) => Promise<ProbeOutcome>) => async (ctx: ProbeCtx): Promise<ProbeOutcome> => {
+	return (body: (ctx: ProbeCtx, start: ProbeStart, ms: number) => Promise<ProbeOutcome>) => async (ctx: ProbeCtx): Promise<ProbeOutcome> => {
 		const runs: Run[] = [];
 		const start: ProbeStart = (o = {}) => {
-			const run = new Run(adapter, ctx, String(++n), { model: CHEAP, env: { DOTZ_DIR: probeData(ctx.cwd), DOTZ_LANE: "probe" }, ...o });
+			const run = new Run(adapter, ctx, String(++n), { model, env: { DOTZ_DIR: probeData(ctx.cwd), DOTZ_LANE: "probe" }, ...o });
 			runs.push(run);
 			return run;
 		};
@@ -46,6 +47,10 @@ export function makeOmoProbes(adapter: RuntimeAdapter): Probes {
 			await Promise.all(runs.map(r => r.proc.exited));
 		}
 	};
+}
+
+export function makeOmoProbes(adapter: RuntimeAdapter): Probes {
+	const probe = probeRunner(adapter, CHEAP);
 
 	return {
 		turn: probe(async (_ctx, start, ms) => {

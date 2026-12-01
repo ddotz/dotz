@@ -44,7 +44,9 @@ forked"). Fork only if you want to change dotz's own code, then install with
 roles, an unknown name falls back to OmO, and the gateway's small model calls (translation, card summaries) use OmO
 too. omp (oh-my-pi) and Claude Code can be picked in the wizard instead; what changes then is in "Runtime differences".
 Antigravity CLI (`agy`) is the fourth runtime, picked per role in settings (실행 하네스) once it is signed in and its check
-passes. It runs as `agy acp` and gets the dotz tools from dotz's own MCP server (`extension/mcp-server.ts`). With the
+passes (`hub/runtime/agy-probes.ts`). It runs as `agy acp` and gets the dotz tools from dotz's own MCP server
+(`extension/mcp-server.ts`); the owner's blocked commands and the locked code folder reach it as dotz's own agy plugin
+(`~/.gemini/config/plugins/dotz`, hook `hub/runtime/agy-deny-hook.ts`), which acts only in the agy processes dotz starts. With the
 orchestrator on agy, mail and chat content goes to Google under clause 5 of the Antigravity terms, so it runs there only
 when the owner picks it.
 

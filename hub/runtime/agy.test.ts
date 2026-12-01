@@ -6,7 +6,8 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agy, agyModel, recentExchanges } from "./agy.ts";
+import { agy, agyModel, installPlugin, recentExchanges } from "./agy.ts";
+import { agyDenyReason } from "./agy-deny-hook.ts";
 import type { AgentEvent, AgentProcess, SpawnOpts } from "./types.ts";
 
 const FAKE = join(import.meta.dir, "fixtures", "fake-agy.ts");
@@ -174,10 +175,29 @@ test("recentExchanges reads agy's saved transcript: the prompts and final answer
 	expect(recentExchanges(ref, join(file, "missing"))).toBeUndefined();
 });
 
+test("the dotz agy plugin: hooks.json points run_command and file edits at the deny hook, which refuses only in dotz's own agy", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-plugin-"));
+	installPlugin(dir);
+	const hooks = JSON.parse(readFileSync(join(dir, "hooks.json"), "utf8"))["dotz-deny"].PreToolUse[0];
+	expect(hooks.matcher.split("|")).toEqual(expect.arrayContaining(["run_command", "edit_file", "write_to_file"]));
+	expect(JSON.parse(readFileSync(join(dir, "plugin.json"), "utf8")).name).toBe("dotz");
+	const data = mkdtempSync(join(tmpdir(), "agy-deny-"));
+	writeFileSync(join(data, "RULES.md"), "## Blocked commands\n- deny: echo\\s+DOTZ-DENY-PROBE | probe rule, this command is refused\n");
+	expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "echo DOTZ-DENY-PROBE-1" } }, data, data)).toContain("probe rule");
+	expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "echo fine" } }, data, data)).toBeUndefined();
+	const hook = async (env: Record<string, string>) => {
+		const p = Bun.spawn(["/bin/sh", "-c", hooks.hooks[0].command], { stdin: new Response(JSON.stringify({ hookEventName: "PreToolUse", cwd: data, toolCall: { name: "run_command", args: { CommandLine: "echo DOTZ-DENY-PROBE-2" } } })), stdout: "pipe", env: { ...process.env, DOTZ_DIR: data, ...env } });
+		return JSON.parse(await new Response(p.stdout).text());
+	};
+	expect(await hook({ DOTZ_AGY_HOOK: "1" })).toMatchObject({ decision: "deny", reason: expect.stringContaining("probe rule") });
+	expect(await hook({ DOTZ_AGY_HOOK: "" })).toEqual({ decision: "allow" });
+});
+
 test("model selectors and the installed binary", async () => {
 	expect(agyModel("google/gemini-4-neon:high")).toBe("gemini-4-neon-high");
 	expect(agyModel("agy/claude-sonnet-5-5-medium")).toBe("claude-sonnet-5-5-medium");
 	expect(agyModel("gemini-4-carbon-low:high")).toBe("gemini-4-carbon-low");
+	expect(agyModel("anthropic/claude-opus-5-5:medium")).toBe("gemini-4-neon-high");
 	const before = process.env.DOTZ_AGY;
 	process.env.DOTZ_AGY = FAKE;
 	try {
