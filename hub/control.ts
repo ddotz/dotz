@@ -53,9 +53,9 @@ const primaryDown = (model: string) => {
 function fallbacksView() {
 	const running = laneModels().filter(l => l.running);
 	const ids = (list: Array<string | undefined>) => [...new Set(list.filter((s): s is string => Boolean(s)).map(s => parseSelector(s).model))];
-	const harness = (role: "orchestrator" | "lane", target: FallbackTarget) => {
+	const ONE_PROVIDER: Record<string, string[]> = { claude: ["anthropic"], agy: ["google"] }, harness = (role: "orchestrator" | "lane", target: FallbackTarget) => {
 		const id = runtimeFor(role).id;
-		return { harness: { id, name: HARNESS_NAMES[id] ?? id }, conditions: id !== "claude", ...(id === "claude" ? { providers: ["anthropic"] } : {}) };
+		return { harness: { id, name: HARNESS_NAMES[id] ?? id }, conditions: !ONE_PROVIDER[id], ...(ONE_PROVIDER[id] ? { providers: ONE_PROVIDER[id] } : {}) };
 	};
 	return {
 		max: FALLBACK_MAX,

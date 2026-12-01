@@ -43,6 +43,10 @@ forked"). Fork only if you want to change dotz's own code, then install with
 `config.json` names another runtime (`runtime`, `orchestrator.runtime`, `lanes.runtime`). Setup writes `"omo"` for both
 roles, an unknown name falls back to OmO, and the gateway's small model calls (translation, card summaries) use OmO
 too. omp (oh-my-pi) and Claude Code can be picked in the wizard instead; what changes then is in "Runtime differences".
+Antigravity CLI (`agy`) is the fourth runtime, picked per role in settings (실행 하네스) once it is signed in and its check
+passes. It runs as `agy acp` and gets the dotz tools from dotz's own MCP server (`extension/mcp-server.ts`). With the
+orchestrator on agy, mail and chat content goes to Google under clause 5 of the Antigravity terms, so it runs there only
+when the owner picks it.
 
 ## Install and onboard
 
@@ -958,7 +962,8 @@ short "received, answering when the current step ends" notice from the gateway.
 - `hub/runtime/` agent runtimes: `types.ts` (the adapter interface: `AgentProcess`, `AgentEvent`, `SpawnOpts`),
   `omo.ts` (the OmO adapter: spawn arguments, provider names, compaction frames, subagent profile), `omp.ts` (the omp
   adapter, whose RPC reader `omo.ts` reuses: session config overlay, RPC frames to events, handover text from a saved
-  conversation), `claude.ts`, `index.ts` (registry; `orchestrator.runtime` / `lanes.runtime` / `runtime` in `config.json` pick one,
+  conversation), `claude.ts`, `agy.ts` (Antigravity over ACP, `agy acp`; the dotz tools reach it through
+  `extension/mcp-server.ts`), `index.ts` (registry; `orchestrator.runtime` / `lanes.runtime` / `runtime` in `config.json` pick one,
   default `omo`, an unknown name is logged and falls back to OmO). The orchestrator and sessions hold the policy and only
   see events. `verify.ts` detects the installed harnesses and runs the compatibility check before a switch (see API additions). `bun test` replays recorded omp frames and two state-machine scenarios against goldens captured before the
   adapter existed (`hub/runtime/fixtures`).

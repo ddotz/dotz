@@ -42,7 +42,15 @@ export function parseOmpAuth(out: string): LoginState {
 	}
 }
 
+/** Parses `agy models`: a signed-out agy says so ("Please sign in to view available models"); any other listing counts as signed in. agy's own credential files are never read. */
+export function parseAgyAuth(out: string): LoginState {
+	if (!out.trim()) return UNCHECKED;
+	const ready = !/sign in/i.test(out);
+	return { checked: true, ready, accounts: ready ? 1 : 0 };
+}
+
 const CHECKS: Partial<Record<RuntimeId, { args: string[]; parse: (out: string) => LoginState; stderr: boolean }>> = {
+	agy: { args: ["models"], parse: parseAgyAuth, stderr: true },
 	omo: { args: ["auth", "check", "--provider", "anthropic-subscription", "--json", "--no-refresh"], parse: parseOmoAuth, stderr: true },
 	claude: { args: ["auth", "status"], parse: parseClaudeAuth, stderr: true },
 	omp: { args: ["auth", "export"], parse: parseOmpAuth, stderr: false },
@@ -70,6 +78,8 @@ export function loginCommand(id: RuntimeId): string {
 			return "claude auth login";
 		case "omo":
 			return "omo";
+		case "agy":
+			return "agy";
 		default:
 			return "";
 	}

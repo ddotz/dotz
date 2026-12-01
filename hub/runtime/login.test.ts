@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loginCommand, loginOf, parseClaudeAuth, parseOmoAuth, parseOmpAuth } from "./login.ts";
+import { loginCommand, loginOf, parseAgyAuth, parseClaudeAuth, parseOmoAuth, parseOmpAuth } from "./login.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "dotz-login-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -23,6 +23,13 @@ test("login parsers: an account pool counts as signed in, garbage is unchecked",
 	expect(parseOmoAuth("Error: unknown command").checked).toBe(false);
 	expect(parseClaudeAuth('{\n  "loggedIn": false,\n  "authMethod": "none"\n}')).toEqual({ checked: true, ready: false, accounts: 0 });
 	expect(parseClaudeAuth('{"loggedIn": true}').ready).toBe(true);
+});
+
+test("agy models: the signed-out notice (agy 1.5.20) is checked and not ready, a model listing is ready, no output is unchecked", () => {
+	expect(parseAgyAuth("Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.\n")).toEqual({ checked: true, ready: false, accounts: 0 });
+	expect(parseAgyAuth("Fetching available models...\ngemini-3-pro\ngemini-3-flash\n")).toEqual({ checked: true, ready: true, accounts: 1 });
+	expect(parseAgyAuth("").checked).toBe(false);
+	expect(loginCommand("agy")).toBe("agy");
 });
 
 test("omp auth export: an empty store is checked and not ready, credentials count as accounts, garbage is unchecked", () => {

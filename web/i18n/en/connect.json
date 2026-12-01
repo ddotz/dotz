@@ -235,6 +235,7 @@
   "connect.rt.progress": "{done}/{total} checks",
   "connect.rt.starting": "Starting…",
   "connect.rt.omo_note": "OmO is the default runtime, so it needs no check.",
+  "connect.rt.agy_note": "agy runs on the Google account signed in on this computer. With the main session (orchestrator) on agy, your mail, messenger and calendar content goes to agy, and under clause 5 of the Antigravity terms Google may use it to improve its products and people may review it. So the main session moves to agy only when you pick it here; the default stays OmO. Sessions (lanes) handle code and documents only.",
   "connect.rt.check_note": "It's checked before the switch. The check runs short real tasks: up to {items} items, each waits at most {item_s}s ({worker_s}s for worker items), about {max_min} min in the worst case.",
   "connect.rt.no_adapter_check": "dotz doesn't support it yet, so you can't switch. Run the check to see which items are blocked.",
   "connect.rt.recheck": "Check again",

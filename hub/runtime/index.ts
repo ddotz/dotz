@@ -5,13 +5,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { log } from "../config.ts";
 import { ompAgentDir } from "../omp-dirs.ts";
+import { agy } from "./agy.ts";
 import { claude } from "./claude.ts";
 import { omo } from "./omo.ts";
 import { omp } from "./omp.ts";
 import { configuredRuntime, DEFAULT_RUNTIME } from "./runtime-id.ts";
 import type { Role, RuntimeAdapter } from "./types.ts";
 
-export const adapters: Record<string, RuntimeAdapter> = { omo, omp, claude };
+export const adapters: Record<string, RuntimeAdapter> = { omo, omp, claude, agy };
 const warned = new Set<string>();
 
 export function runtimeFor(role: Role): RuntimeAdapter {
@@ -26,7 +27,7 @@ export function runtimeFor(role: Role): RuntimeAdapter {
 
 // The harness that actually runs dotz's agents (orchestrator and lanes; usually one), by display name, and the folder each
 // one auto-loads extensions from (dotz's own extension rides on every OmO and omp process through --extension).
-export const HARNESS_NAMES: Record<string, string> = { omo: "OmO", omp: "omp", claude: "Claude Code" };
+export const HARNESS_NAMES: Record<string, string> = { omo: "OmO", omp: "omp", claude: "Claude Code", agy: "Antigravity" };
 export function activeHarness(): { ids: string[]; name: string } {
 	const ids = [...new Set([runtimeFor("orchestrator").id, runtimeFor("lane").id])];
 	return { ids, name: ids.map(i => HARNESS_NAMES[i] ?? i).join(" · ") };

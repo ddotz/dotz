@@ -30,8 +30,8 @@ export type UseRole = "orchestrator" | "lanes";
 type Probing = RuntimeAdapter & { probes?: Record<string, Probe> };
 
 // Detection and menu order: the default (OmO) first; omp stays as an explicit opt-in.
-export const RUNTIME_IDS = ["omo", "omp", "claude", "codex"] as RuntimeId[];
-export const RUNTIME_LABEL: Record<string, string> = { omp: "omp", claude: "Claude Code", codex: "Codex", omo: "OmO (oh-my-openagent)" };
+export const RUNTIME_IDS = ["omo", "omp", "claude", "agy", "codex"] as RuntimeId[];
+export const RUNTIME_LABEL: Record<string, string> = { omp: "omp", claude: "Claude Code", agy: "Antigravity CLI (agy)", codex: "Codex", omo: "OmO (oh-my-openagent)" };
 // Runtimes dotz can list but has no adapter for yet.
 const DETECT_ONLY: Record<string, { detect(): Promise<DetectResult> }> = { codex };
 

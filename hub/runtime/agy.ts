@@ -260,7 +260,7 @@ class AgyProcess implements AgentProcess {
 			case "session/new":
 			case "session/load":
 			case "session/resume":
-				if (error) return this.failSession(m.error?.code === -32000 ? `agy is not signed in (${error}): run \`agy\` once in a terminal and log in` : `agy session did not open: ${error}`);
+				if (error) return this.failSession(m.error?.code === -32000 ? `agy is not logged in (${error}): run \`agy\` once in a terminal and sign in` : `agy session did not open: ${error}`);
 				return this.sessionOpened(m.result ?? {});
 			case "session/set_model":
 				if (error) this.push({ type: "activity", row: { type: "error", text: `agy kept its model: ${error}`, is_error: true } });
@@ -375,7 +375,8 @@ export const agy: RuntimeAdapter = {
 	caps: { steer: "native", subagents: "none", contextNumbers: "none", compact: "slash", sessionTranscript: false, promptCacheKeepalive: false, contextLimit: "compact" },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
-		// lane.workerModel and compactAt have no counterpart: agy's subagents pick inherit/flash/pro themselves and agy compacts on its own.
+		// lane.workerModel, compactAt and the fallback chain have no counterpart: agy's subagents pick inherit/flash/pro themselves, agy
+		// compacts on its own and runs the one model it was given.
 		const proc = spawnAgent([agyBin(), "acp", "--dangerously-skip-permissions"], { cwd: o.cwd, env: { ...process.env, ...o.env } });
 		return new AgyProcess(proc, o);
 	},

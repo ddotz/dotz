@@ -3,7 +3,7 @@ import type { Role } from "./types.ts";
 
 export const DEFAULT_RUNTIME = "omo";
 /** The runtimes dotz has an adapter for; hub/runtime/index.ts holds exactly one adapter per name. */
-export const RUNTIME_IDS = ["omo", "omp", "claude"];
+export const RUNTIME_IDS = ["omo", "omp", "claude", "agy"];
 
 /** The runtime name config.json gives a role: `orchestrator.runtime` / `lanes.runtime`, else `runtime`, else the default. As written: a typo is still seen. */
 export const configuredRuntime = (role: Role): string => (role === "orchestrator" ? cfg.orchestrator?.runtime : cfg.lanes?.runtime) ?? cfg.runtime ?? DEFAULT_RUNTIME;

@@ -70,7 +70,7 @@ export function ownerOnlyModel(selector: string, rulesText = existsSync(paths.ru
 	if (isExpensive(selector)) return "guard.expensive_models";
 	const family = familyOf(selector);
 	if (family && ALWAYS_EXPENSIVE.includes(family)) return `${family} needs the owner's own request`;
-	for (const runtime of ["omo", "omp", "claude"]) {
+	for (const runtime of ["omo", "omp", "claude", "agy"]) {
 		const why = blockedBy(`${runtime} --model ${selector}`, rulesText);
 		if (why) return why;
 	}
