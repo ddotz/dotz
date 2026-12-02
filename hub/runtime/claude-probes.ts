@@ -250,7 +250,14 @@ export function makeProbes(adapter: RuntimeAdapter): Probes {
 
 		workers_isolated_patch: async () => ({ result: "unsupported", note: "isolated worker worktrees that return a reviewable .patch (omp task isolation + orchestrator-guard merge summary) have no equivalent; Claude Code workers edit the working tree directly" }),
 		guard_extension: async () => ({ result: "unsupported", note: "orchestrator-guard is an omp extension (brief limits, quota gate, external-action stops); Claude Code cannot load it. Only the RULES.md Bash deny lines are enforced here (see deny_lines)" }),
-		dotz_tools: async () => ({ result: "unsupported", note: "dotz_send / dotz_lane / dotz_schedule / dotz_auth are tools of the omp dotz extension; this adapter registers no replacement (it would need an MCP server)" }),
+		dotz_tools: probe(async (ctx, start, ms) => {
+			const events = await start().turn(`Call the dotz_verify tool with command "echo dotz-tool-ok" and cwd "${ctx.cwd}", then reply with the line of its output that contains dotz-tool-ok.`, ms);
+			const call = toolCalls(events).find(c => /dotz_verify/.test(`${c.tool} ${c.text}`));
+			if (!call) return fail("dotz_verify was not called (the dotz MCP server did not reach Claude Code)");
+			const result = toolResults(events).find(r => r.call_id === call.call_id);
+			if (!result || result.is_error || !/receipt .* (ran|reused) exit=0/.test(result.text)) return fail(`dotz_verify did not run: ${result?.text.slice(0, 160) ?? "no result"}`);
+			return ok(`dotz MCP server (extension/mcp-server.ts) answered dotz_verify: "${result.text.split("\n")[0].slice(0, 80)}"`);
+		}),
 
 		fallback_chain: probe(async (_ctx, start, ms) => {
 			const run = start({ model: "bogus-model-x", fallback: ["haiku"] });

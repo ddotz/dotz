@@ -15,6 +15,8 @@
 //    the CLI default.
 //  - Bash rules: the owner's RULES.md deny lines are enforced by a PreToolUse hook (claude-deny-hook.ts) wired through a
 //    per-run `--settings` file; ~/.claude is never edited.
+//  - dotz tools: `--mcp-config` names dotz's own MCP server (dotz-mcp.ts), as agy's session/new does; the CLI lists them as
+//    `mcp__dotz__<name>`. The flag takes several values, so a flag must follow it.
 import type { Subprocess } from "bun";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -27,6 +29,7 @@ import { stripSteerMark } from "../steer-mark.ts";
 import { type Probes, makeProbes } from "./claude-probes.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { detectBinary } from "./detect.ts";
+import { dotzMcp } from "./dotz-mcp.ts";
 import { touchedPath, withTouchedFiles } from "./handover-files.ts";
 import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts, SubagentUpdate } from "./types.ts";
 
@@ -481,6 +484,7 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined): 
 		"--replay-user-messages",
 		"--permission-mode", "bypassPermissions",
 		"--settings", settings,
+		"--mcp-config", JSON.stringify({ mcpServers: { dotz: dotzMcp(o) } }),
 		"--model", claudeModel(o.model),
 		...(effort ? ["--effort", effort] : []),
 		...(fallback.length ? ["--fallback-model", fallback.join(",")] : []),

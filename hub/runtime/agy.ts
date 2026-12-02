@@ -23,11 +23,11 @@ import { EDIT_TOOLS } from "./agy-deny-hook.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import type { Probes } from "./claude-probes.ts";
 import { detectBinary } from "./detect.ts";
+import { dotzMcp } from "./dotz-mcp.ts";
 import { touchedPath, withTouchedFiles } from "./handover-files.ts";
 import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
 
 const agyBin = (): string => process.env.DOTZ_AGY ?? (Bun.which("agy") ? "agy" : join(homedir(), ".local", "bin", "agy"));
-const MCP_SERVER = join(import.meta.dir, "..", "..", "extension", "mcp-server.ts");
 const DENY_HOOK = join(import.meta.dir, "agy-deny-hook.ts");
 const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR ?? join(homedir(), ".gemini", "config", "plugins", "dotz");
 
@@ -65,11 +65,9 @@ export function agyModel(selector: string): string {
 	return thinking && /^(low|medium|high|xhigh)$/.test(thinking) && !/-(low|medium|high|xhigh)$/.test(id) ? `${id}-${thinking}` : id;
 }
 
-// What reaches the dotz MCP server: the role markers the hub gives the agent, never a fallback key's value (DOTZ_KEY_*), which
-// would otherwise sit in agy's session record.
 export function mcpServers(o: SpawnOpts): Json[] {
-	const env = Object.entries({ ...o.env, DOTZ_AGENT_CWD: o.cwd }).filter(([k]) => k.startsWith("DOTZ_") && !k.startsWith("DOTZ_KEY_"));
-	return [{ name: "dotz", command: process.execPath, args: [MCP_SERVER], env: env.map(([name, value]) => ({ name, value })) }];
+	const { command, args, env } = dotzMcp(o);
+	return [{ name: "dotz", command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })) }];
 }
 
 const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn: "stop", max_tokens: "length", cancelled: "aborted" };

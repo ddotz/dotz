@@ -157,6 +157,21 @@ test("spawn arguments: model, effort, fallback, settings with the deny hook, res
 	expect(claudeModel("opus")).toBe("opus");
 });
 
+test("spawn arguments name dotz's own MCP server with the session's role, so a Claude Code session has the dotz tools", () => {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-claude-mcp-"));
+	const lane = { name: "x", dir, workerModel: "anthropic/claude-haiku-5-5", compactAt: 300_000, keepRecent: 30_000 };
+	const { script } = spawnScripted({ role: "lane", cwd: dir, model: "anthropic/claude-haiku-5-5", env: { DOTZ_LANE: "x", DOTZ_DIR: dir, DOTZ_KEY_VALUE: "sk-secret", OTHER: "1" }, lane });
+	const at = script.cmd.indexOf("--mcp-config");
+	expect(at).toBeGreaterThan(0);
+	expect(script.cmd[at + 2]).toStartWith("--"); // the flag takes several values: the next argument must be a flag again
+	const server = JSON.parse(script.cmd[at + 1]!).mcpServers.dotz;
+	expect(server.args[0]).toEndWith("extension/mcp-server.ts");
+	expect(server.env).toEqual({ DOTZ_LANE: "x", DOTZ_DIR: dir, DOTZ_AGENT_CWD: dir });
+
+	const conv = spawnScripted({ role: "orchestrator", cwd: dir, model: "anthropic/claude-haiku-5-5", env: { DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "ch:7" } }).script;
+	expect(JSON.parse(conv.cmd[conv.cmd.indexOf("--mcp-config") + 1]!).mcpServers.dotz.env).toMatchObject({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "ch:7" });
+});
+
 test("the session the hub keeps is Claude Code's session file once it exists, and a start with that file resumes its id", async () => {
 	const config = mkdtempSync(join(tmpdir(), "dotz-claude-ref-"));
 	const id = "6ef33b26-e94f-4b04-9d66-f280e6ab5f91";
