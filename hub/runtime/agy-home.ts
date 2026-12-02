@@ -2,7 +2,7 @@
 // that loads the coding harness, which holds dotz's deny plugin and the payload as an agy plugin built here.
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { DATA_DIR, writeAtomic } from "../config.ts";
 import { codingHarnessFiles, harnessInstructions } from "../done-gate.ts";
 import type { SpawnOpts } from "./types.ts";
@@ -73,10 +73,10 @@ function realOr(path: string): string {
 	}
 }
 
-/** `dir` lies inside the dotz data dir (real paths): only such a gemini folder is dotz's own to write plugins into or delete them from. */
+/** `dir` is a gemini folder dotz makes (`<data>/lanes/<name>/agy` or `<data>/runtime/agy`, real paths): only such a folder is dotz's own to write plugins into or delete them from. */
 export function dotzOwned(dir: string, dataDir: string): boolean {
-	const rel = relative(realOr(dataDir), realOr(dir));
-	return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+	const rel = relative(realOr(dataDir), realOr(dir)).split(sep);
+	return (rel.length === 3 && rel[0] === "lanes" && rel[1] !== ".." && rel[2] === "agy") || (rel.length === 2 && rel[0] === "runtime" && rel[1] === "agy");
 }
 
 /** The gemini folder a process runs on: the one its resumed conversation was born in when that is dotz's own (dotzOwned), else a folder of the lane's own for a fresh coding harness conversation, else undefined (agy's default, ~/.gemini, or whatever folder the owner's agy uses: left exactly as before). */

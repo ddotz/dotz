@@ -240,10 +240,13 @@ test("login or network settings in the user's Claude Code settings block the har
 		writeFileSync(join(home, "settings.json"), JSON.stringify({ [key]: "x" }));
 		expect(userAuthSettings([home])).toBe(`${join(home, "settings.json")}: ${key}`);
 	}
-	for (const env of ["CLAUDE_CODE_USE_VERTEX", "NO_PROXY", "http_proxy", "AWS_REGION", "ANTHROPIC_API_KEY"]) {
+	for (const env of ["CLAUDE_CODE_USE_VERTEX", "NO_PROXY", "http_proxy", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_PROJECT_ID", "ANTHROPIC_FOUNDRY_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY"]) {
 		writeFileSync(join(home, "settings.json"), JSON.stringify({ env: { [env]: "x" } }));
 		expect(userAuthSettings([home])).toBe(`${join(home, "settings.json")}: env.${env}`);
 	}
+	// Model picks do not touch the login (dotz passes --model), and a profile alone picks no Bedrock login.
+	writeFileSync(join(home, "settings.json"), JSON.stringify({ env: { ANTHROPIC_MODEL: "x", ANTHROPIC_DEFAULT_SONNET_MODEL: "x", ANTHROPIC_SMALL_FAST_MODEL: "x", AWS_PROFILE: "p" } }));
+	expect(userAuthSettings([home])).toBeUndefined();
 });
 
 test("with CLAUDE_CONFIG_DIR set only that folder is checked, the folder Claude Code reads instead of ~/.claude", () => {

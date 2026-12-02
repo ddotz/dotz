@@ -320,6 +320,7 @@ test("on Claude Code and agy, which fix the harness when a conversation starts, 
 		expect(first).toStartWith("[dotz gateway] The coding harness of this session was turned on");
 		expect(first).toContain(`[handover] The previous conversation (${session}) was rotated.`);
 		expect(lane.handoverNext).toBeUndefined();
+		coding.agent.emit({ type: "turn_start" });
 		const fresh = await names(coding.agent, lane, `${name}-coding.jsonl`);
 		expect(saved(name)).toMatchObject({ sessionFile: fresh, harnessSession: true });
 		expect(saved(name).handoverNext).toBeUndefined();
@@ -433,6 +434,15 @@ test("a harness switch reaches the lane record only when the fresh conversation 
 	expect(after.opts.resume).toBe(fresh);
 	await within(after.agent.first.promise, "the first message");
 	expect(after.agent.sent[0]!.text).toContain(`(${opened.before}) was rotated.`);
+	// A process that dies before its turn starts has not read it: the next one gets it, and it is gone once a turn started.
+	await gatewayRestart("opened-fakeagy");
+	running.add("opened-fakeagy");
+	l.sendToLane("opened-fakeagy", "[owner via Discord] go on");
+	const again = spawns.at(-1)!;
+	await within(again.agent.first.promise, "the first message");
+	expect(again.agent.sent[0]!.text).toContain(`(${opened.before}) was rotated.`);
+	again.agent.emit({ type: "turn_start" });
+	await new Promise(r => realSetTimeout(r, 5));
 	expect(saved("opened-fakeagy").handoverNext).toBeUndefined();
 });
 

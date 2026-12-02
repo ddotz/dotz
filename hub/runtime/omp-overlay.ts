@@ -66,6 +66,20 @@ const mcpServersIn = (dir: string): string[] =>
 		}
 	});
 
+// why(vendor): omp@19.4.1 replaces a list across config layers (agent dir config.yml, then <cwd>/.omp/config.yml, then --config), so a list the
+// overlay sets drops the repo's own entries unless it carries them.
+function listIn(dir: string, path: string): string[] {
+	for (const f of ["config.yml", "config.yaml"]) {
+		try {
+			const v = path.split(".").reduce<unknown>((o, k) => (o as Record<string, unknown> | null)?.[k], Bun.YAML.parse(readFileSync(join(dir, f), "utf8")));
+			return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+		} catch {}
+	}
+	return [];
+}
+const repoList = (cwd: string, path: string): string[] => listIn(join(cwd, ".omp"), path);
+const yamlList = (items: string[], indent: string): string => (items.length ? `\n${quoted([...new Set(items)], indent)}` : " []\n");
+
 /** The servers of the owner's user-level MCP files in the omp agent dir. */
 export const userMcpServers = (): string[] => mcpServersIn(agentDir());
 
@@ -76,8 +90,11 @@ function isolationYaml(cwd: string, coding?: CodingHarness): string {
 	// why(vendor): omp@19.4.1 runs a same-named server of the repo's .omp/mcp.json over the owner's, but the owner's over one of the repo's .mcp.json.
 	const ownMcp = new Set(mcpServersIn(join(cwd, ".omp")));
 	const servers = [...new Set(userMcpServers())].filter(n => !ownMcp.has(n)).sort();
-	const off = ["context-file:user:AGENTS.md", "rule:RULES", ...rules.map(n => `rule:${n}`), ...commands.map(n => `slash-command:${n}`), ...servers.map(n => `mcp:${n}`)];
-	return `advisor:\n  enabled: false\nmemory:\n  backend: "off"\nskills:\n  enablePiUser: false\n  enableAgentsUser: false\n  customDirectories:${coding?.skills ? `\n${quoted([coding.skills], "    ")}` : " []\n"}disabledProviders:\n  - "omp-managed"\n  - "claude-plugins"\ncontextFiles:\n  extra: []\ndisabledExtensions:\n${quoted(off, "  ")}workspace:\n  additionalDirectories:${coding?.context ? `\n${quoted([coding.dir], "    ")}` : " []\n"}`;
+	const off = ["context-file:user:AGENTS.md", "rule:RULES", ...rules.map(n => `rule:${n}`), ...commands.map(n => `slash-command:${n}`), ...servers.map(n => `mcp:${n}`), ...repoList(cwd, "disabledExtensions")];
+	const providers = ["omp-managed", "claude-plugins", ...listIn(agentDir(), "disabledProviders"), ...repoList(cwd, "disabledProviders")];
+	const skills = [...(coding?.skills ? [coding.skills] : []), ...repoList(cwd, "skills.customDirectories")];
+	const dirs = [...(coding?.context ? [coding.dir] : []), ...repoList(cwd, "workspace.additionalDirectories")];
+	return `advisor:\n  enabled: false\nmemory:\n  backend: "off"\nskills:\n  enablePiUser: false\n  enableAgentsUser: false\n  customDirectories:${yamlList(skills, "    ")}disabledProviders:${yamlList(providers, "  ")}contextFiles:\n  extra:${yamlList(repoList(cwd, "contextFiles.extra"), "    ")}disabledExtensions:${yamlList(off, "  ")}workspace:\n  additionalDirectories:${yamlList(dirs, "    ")}`;
 }
 
 function retryYaml(chains: Chains): string {
@@ -120,8 +137,8 @@ function workersYaml(w: Workers, cwd: string, coding?: CodingHarness): string {
 	const agents = [["task", "@task"], ...LOOKUP_AGENTS.map(agent => [agent, w.lookup ? "@lookup" : "@task"])];
 	const overrides = agents.map(([agent, role]) => `    ${agent}: ${JSON.stringify(role)}\n`).join("");
 	const roles = `  task: ${JSON.stringify(w.task)}\n${w.lookup ? `  lookup: ${JSON.stringify(w.lookup)}\n` : ""}`;
-	const disabled = userAgents(cwd, coding);
-	return `modelRoles:\n${roles}task:\n  agentModelOverrides:\n${overrides}  maxRecursionDepth: ${WORKER_MAX_DEPTH}\n  agentIdleTtlMs: ${workerIdleMin() * 60_000}\n  maxEffort: ${maxEffortOf(w)}\n${w.limit ? `  maxConcurrency: ${w.limit}\n` : ""}${TASK_PINS}  disabledAgents:${disabled.length ? `\n${quoted(disabled, "    ")}` : " []\n"}`;
+	const disabled = [...userAgents(cwd, coding), ...repoList(cwd, "task.disabledAgents")];
+	return `modelRoles:\n${roles}task:\n  agentModelOverrides:\n${overrides}  maxRecursionDepth: ${WORKER_MAX_DEPTH}\n  agentIdleTtlMs: ${workerIdleMin() * 60_000}\n  maxEffort: ${maxEffortOf(w)}\n${w.limit ? `  maxConcurrency: ${w.limit}\n` : ""}${TASK_PINS}  disabledAgents:${yamlList(disabled, "    ")}`;
 }
 
 function compactionYaml(o: SpawnOpts): string {

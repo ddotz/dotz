@@ -281,6 +281,19 @@ test("the owner's slash commands (omp agent folder, ~/.agent, ~/.agents) and the
 	expect(off(1)).toEqual(['  - "slash-command:home-cmd"', '  - "slash-command:homes-cmd"', '  - "slash-command:owner-cmd"', '  - "slash-command:shared"', ...servers]);
 });
 
+test("the lists the overlay sets keep the repo's own .omp/config.yml entries, since omp replaces a list across layers; of the owner's config.yml only disabledProviders is kept", () => {
+	const lists = (who: string) => `disabledProviders:\n  - "${who}-provider"\ndisabledExtensions:\n  - "rule:${who}-rule"\nskills:\n  customDirectories:\n    - "/${who}/skills"\nworkspace:\n  additionalDirectories:\n    - "/${who}/dir"\ncontextFiles:\n  extra:\n    - "${who.toUpperCase()}.md"\ntask:\n  disabledAgents:\n    - "${who}-agent"\n`;
+	writeFileSync(join(root, "agent", "config.yml"), lists("owner"));
+	mkdirSync(join(root, "pi", "work", ".omp"), { recursive: true });
+	writeFileSync(join(root, "pi", "work", ".omp", "config.yml"), lists("repo"));
+	omp.start(lane("pi"));
+	const o = Bun.YAML.parse(overlayOf(started[0]!.argv)) as { disabledProviders: string[]; disabledExtensions: string[]; skills: { customDirectories: string[] }; workspace: { additionalDirectories: string[] }; contextFiles: { extra: string[] }; task: { disabledAgents: string[] } };
+	expect(o.disabledProviders).toEqual(["omp-managed", "claude-plugins", "owner-provider", "repo-provider"]);
+	expect(o.disabledExtensions).toContain("rule:repo-rule");
+	expect(o.disabledExtensions).not.toContain("rule:owner-rule");
+	expect([o.skills.customDirectories, o.workspace.additionalDirectories, o.contextFiles.extra, o.task.disabledAgents]).toEqual([["/repo/skills"], ["/repo/dir"], ["REPO.md"], ["repo-agent"]]);
+});
+
 test("an owner MCP server the repo's .omp/mcp.json defines too stays on, since omp runs the repo's; one only its .mcp.json defines stays off, since omp runs the owner's", () => {
 	writeFileSync(join(root, "agent", "mcp.json"), JSON.stringify({ mcpServers: { "owner-mcp": {}, both: {}, dotted: {} } }));
 	mkdirSync(join(root, "omicron", "work", ".omp"), { recursive: true });
@@ -301,6 +314,28 @@ test("the owner's SYSTEM.md cannot replace the prompt: an empty --system-prompt 
 		omp.start(lane(name));
 		expect(started.at(-1)!.argv).not.toContain("--system-prompt");
 	}
+});
+
+test("a repo's own SYSTEM.md counts from a subfolder: omp looks up to the git root, and past it only outside a repo, never in the home folder", () => {
+	const has = (cwd: string) => {
+		mkdirSync(cwd, { recursive: true });
+		omp.start(lane("xi", { cwd }));
+		return !started.at(-1)!.argv.includes("--system-prompt");
+	};
+	const repo = join(root, "xi", "repo");
+	mkdirSync(join(repo, ".git"), { recursive: true });
+	mkdirSync(join(repo, ".omp"), { recursive: true });
+	writeFileSync(join(repo, ".omp", "SYSTEM.md"), "the repo's own prompt");
+	expect(has(join(repo, "sub", "deeper"))).toBe(true);
+	const above = join(root, "xi", "above");
+	mkdirSync(join(above, ".omp"), { recursive: true });
+	writeFileSync(join(above, ".omp", "SYSTEM.md"), "a prompt above the repo");
+	mkdirSync(join(above, "repo", ".git"), { recursive: true });
+	expect(has(join(above, "repo", "sub"))).toBe(false);
+	expect(has(join(above, "plain", "sub"))).toBe(true);
+	mkdirSync(join(process.env.HOME!, ".agents"), { recursive: true });
+	writeFileSync(join(process.env.HOME!, ".agents", "SYSTEM.md"), "the owner's prompt");
+	expect(has(join(process.env.HOME!, "notes", "sub"))).toBe(false);
 });
 
 test("a fallback list the hub supplies is the chain of the process's model; the hub driving the switches means no chain at all", () => {

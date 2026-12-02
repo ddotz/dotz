@@ -3,9 +3,9 @@
 // (message end, tool end), never token deltas, so the terminal view shows finished steps.
 import type { Subprocess } from "bun";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { type Block, blocks, failedCall, joined, ownIntent, summary } from "../activity.ts";
-import { apiKeyBan, withoutApiKeys } from "../apikey-policy.ts";
+import { ompEnv } from "../apikey-policy.ts";
 import { OMP, splitThinking } from "../config.ts";
 import { codingHarnessEnv, codingHarnessFiles, withoutPayloadEnv } from "../done-gate.ts";
 import { ownerView } from "../gateway-added.ts";
@@ -16,7 +16,7 @@ import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { detectBinary } from "./detect.ts";
 import { touchedPath, withTouchedFiles } from "./handover-files.ts";
 import { lastCompactionSummary, summaryStale } from "./omo-summary.ts";
-import { keyProviderOf, routesFileOf, startModelOf, writeOverlay } from "./omp-overlay.ts";
+import { homeDir, keyProviderOf, routesFileOf, startModelOf, writeOverlay } from "./omp-overlay.ts";
 import { RunKeys } from "./omp-runs.ts";
 import { RetryGate } from "./omp-retry.ts";
 import { realTurn, type SessionMessage } from "./real-turn.ts";
@@ -455,17 +455,16 @@ export function ompArgv(o: SpawnOpts): string[] {
 	return [OMP, "--mode", "rpc", "--model", startModelOf(o), "--no-extensions", "--extension", EXTENSION, ...loaded, `--config=${writeOverlay(o, coding)}`, ...(ownSystemPrompt(o.cwd) ? [] : ["--system-prompt", ""]), ...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []), ...(o.resume ? ["--resume", o.resume] : [])];
 }
 
-// why(vendor): omp@19.4.1 takes a project's SYSTEM.md or SYSTEM_TEMPLATE.md (in .omp, .agent or .agents) before the owner's, and an empty --system-prompt suppresses both and keeps omp's own prompt (docs/system-prompt-customization.md "Inputs and precedence")
-const ownSystemPrompt = (cwd: string): boolean => [".omp", ".agent", ".agents"].some(d => ["SYSTEM.md", "SYSTEM_TEMPLATE.md"].some(f => existsSync(join(cwd, d, f))));
-
-// why(vendor): omp@19.4.1 fills an unset or empty variable from the .env files of the agent dir, ~/.omp and ~ at startup (docs/environment-variables.md "Resolution model and precedence"), and its provider reads a blank key as no key
-const BLANKED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_API_KEY"];
-
-/** The environment of one omp process: under the API-key ban the key variables are blanked, not removed, so omp does not fill them back in. */
-export function ompEnv<T extends Record<string, string | undefined>>(env: T): T {
-	if (!apiKeyBan()) return env;
-	return { ...withoutApiKeys(env), ...Object.fromEntries(BLANKED.map(k => [k, " "])) } as T;
+// why(vendor): omp@19.4.1 takes a project's SYSTEM.md or SYSTEM_TEMPLATE.md (in .omp, .agent or .agents) before the owner's, and an empty --system-prompt suppresses both and keeps omp's own prompt (docs/system-prompt-customization.md "Inputs and precedence"); it looks from the cwd up to the git root, and further up outside a repo
+function ownSystemPrompt(cwd: string): boolean {
+	const home = resolve(homeDir());
+	for (let dir = resolve(cwd); dir !== home; dir = dirname(dir)) {
+		if ([".omp", ".agent", ".agents"].some(d => ["SYSTEM.md", "SYSTEM_TEMPLATE.md"].some(f => existsSync(join(dir, d, f))))) return true;
+		if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return false;
+	}
+	return false;
 }
+
 
 export const omp: RuntimeAdapter = {
 	id: "omp",

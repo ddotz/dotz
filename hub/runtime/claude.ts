@@ -426,7 +426,7 @@ function writeSettings(dir: string, name: string, dataDir: string, harness = fal
 // why(vendor): claude@2.1.334 reads user settings from CLAUDE_CONFIG_DIR instead of ~/.claude when that is set.
 const configDirs = (): string[] => [process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude")];
 const AUTH_KEYS = ["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "forceLoginMethod"];
-const AUTH_ENV = /^(ANTHROPIC_|AWS_|CLAUDE_CODE_USE_|(HTTPS?|NO|ALL)_PROXY$)/i;
+const AUTH_ENV = /^(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL|CUSTOM_HEADERS|BEDROCK_.+|VERTEX_.+|FOUNDRY_.+)|AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|REGION|DEFAULT_REGION|BEARER_TOKEN_BEDROCK)|CLAUDE_CODE_(USE_.+|OAUTH_TOKEN|CLIENT_.+)|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|(HTTPS?|NO|ALL)_PROXY)$/i;
 
 /**
  * Why the owner's Claude Code would not authenticate, or would reach the network another way, under --setting-sources project,local: the
@@ -442,7 +442,9 @@ export function userAuthSettings(dirs = configDirs()): string | undefined {
 		} catch {
 			return [];
 		}
-		const keys = [...AUTH_KEYS.filter(k => s?.[k] !== undefined), ...Object.keys(s?.env ?? {}).filter(k => AUTH_ENV.test(k)).map(k => `env.${k}`)];
+		const env = Object.keys(s?.env ?? {});
+		const bedrock = env.some(k => /^CLAUDE_CODE_USE_BEDROCK$/i.test(k));
+		const keys = [...AUTH_KEYS.filter(k => s?.[k] !== undefined), ...env.filter(k => AUTH_ENV.test(k) || (bedrock && /^AWS_PROFILE$/i.test(k))).map(k => `env.${k}`)];
 		return keys.length ? [`${file}: ${keys.join(", ")}`] : [];
 	});
 	return found.length ? found.join("; ") : undefined;

@@ -136,3 +136,12 @@ export function withoutApiKeys<T extends Record<string, string | undefined>>(env
 	for (const k of KEY_VARS) delete out[k];
 	return out;
 }
+
+// why(vendor): omp@19.4.1 fills an unset or empty variable from the .env files of the agent dir, ~/.omp and ~ at startup (docs/environment-variables.md "Resolution model and precedence"), and its provider reads a blank key as no key
+const BLANKED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_API_KEY"];
+
+/** The environment of one omp process: under the API-key ban the key variables are blanked, not removed, so omp does not fill them back in. */
+export function ompEnv<T extends Record<string, string | undefined>>(env: T): T {
+	if (!apiKeyBan()) return env;
+	return { ...withoutApiKeys(env), ...Object.fromEntries(BLANKED.map(k => [k, " "])) } as T;
+}

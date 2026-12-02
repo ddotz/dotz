@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { PIN_ENV } from "./account-sticky.ts";
-import { withoutApiKeys } from "./apikey-policy.ts";
+import { ompEnv, withoutApiKeys } from "./apikey-policy.ts";
 import { blockOf, subscriptionAccount } from "./usage-account.ts";
 import { usageLast } from "./usage-last.ts";
 import { cfg, DATA_DIR, log, OMP, TZ, writeAtomic } from "./config.ts";
@@ -275,7 +275,7 @@ class WarmRunner {
 		const omp = runtime === "omp";
 		this.proc = runnerDeps.spawn(omp ? ompWarmArgv(system, model, thinking) : warmArgv(system, model, thinking), {
 			cwd: DATA_DIR,
-			env: withoutApiKeys({ ...process.env, PI_CACHE_RETENTION: "long", ...(account && !omp ? { [PIN_ENV]: account } : {}) }),
+			env: (omp ? ompEnv : withoutApiKeys)({ ...process.env, PI_CACHE_RETENTION: "long", ...(account && !omp ? { [PIN_ENV]: account } : {}) }),
 		});
 		if (!omp) recordStarted(this.proc.pid);
 		this.exited = this.proc.exited;

@@ -9,7 +9,7 @@
 // skills load and agy keeps that conversation there. dotz writes two plugins into it: its deny plugin, and the payload as an agy
 // plugin (hooks.json running the payload's adapters/agy hooks with dotz's bun, its standing instructions as rules/AGENTS.md, its
 // skills, its agents as agy subagents). A process resuming a conversation keeps the folder that conversation was born in when that
-// folder lies in the dotz data dir (real paths, agy-home.ts dotzOwned); any other conversation, one from before this included,
+// folder is one dotz makes, <data>/lanes/<name>/agy or <data>/runtime/agy (real paths, agy-home.ts dotzOwned); any other conversation, one from before this included,
 // resumes on agy's default folder exactly as before, and dotz writes or deletes nothing in it. Every other process runs on ~/.gemini with the
 // owner's own plugins (the harness-foundation plugin's guard and done gate when the owner installed it).
 //

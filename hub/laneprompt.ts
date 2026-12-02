@@ -43,13 +43,10 @@ export function prompt(lane: Lane, text: string): void {
 		persist(lane);
 	}
 	lane.retainNext = lane.workerNext = undefined;
-	const pending = lane.handoverNext ?? lane.fresh?.handover;
+	// Kept until a turn of the process it went to starts (laneevents.ts): a process that dies before that has not read it.
+	const pending = lane.proc && lane.handoverTo !== lane.proc ? (lane.handoverNext ?? lane.fresh?.handover) : undefined;
 	const handover = pending ? `${pending}\n\n` : "";
-	if (lane.fresh) lane.fresh.handover = undefined;
-	if (lane.handoverNext) {
-		lane.handoverNext = undefined;
-		persist(lane);
-	}
+	if (pending) lane.handoverTo = lane.proc;
 	// The owner's next message while the turn is still starting joins its first model call: a queued steer is drained at the start of
 	// the agent loop (orchestrator.ts), a second "prompt" would ask for a second turn.
 	const joins = lane.status === "working" || (lane.startingOn === lane.proc && lane.proc !== undefined && /^\[owner via /.test(text));

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cfg } from "./config.ts";
+import { apiKeyBan } from "./apikey-policy.ts";
+import { cfg, DATA_DIR } from "./config.ts";
 import { callModel, modelDeps } from "./outlang.ts";
 import { UsageLast, readReports } from "./usage-last.ts";
 import { callWarm, ensureOmpProvider, ProviderBlockedError, resetClock, runnerDeps } from "./model-runner.ts";
@@ -19,7 +20,7 @@ writeFileSync(
 	fake,
 	`import { appendFileSync } from "node:fs";
 const argv = process.argv.slice(2);
-appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ argv, pin: process.env.DOTZ_ACCOUNT ?? null, cache: process.env.PI_CACHE_RETENTION ?? null }) + "\\n");
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ argv, pin: process.env.DOTZ_ACCOUNT ?? null, cache: process.env.PI_CACHE_RETENTION ?? null, key: process.env.ANTHROPIC_API_KEY ?? null }) + "\\n");
 const mode = process.env.FAKE_OMP_MODE ?? "ok";
 const out = o => process.stdout.write(JSON.stringify(o) + "\\n");
 const assistant = (text, extra = {}) => ({ type: "message_end", message: { role: "assistant", content: text ? [{ type: "text", text }] : [], usage: { input: 9, cacheRead: 3, output: 2 }, ...extra } });
@@ -85,7 +86,7 @@ const jsonLines = <T>(file: string): T[] => {
 		return [];
 	}
 };
-const spawns = (): { argv: string[]; pin: string | null; cache: string | null }[] => jsonLines(logFile);
+const spawns = (): { argv: string[]; pin: string | null; cache: string | null; key: string | null }[] => jsonLines(logFile);
 // The warm (rpc) processes the injected spawn started and that have not exited.
 const { track, aliveIs } = liveProcesses("warm processes");
 const later = (ms: number) => clock.now + ms;
@@ -208,6 +209,21 @@ test("a process that cannot start falls back to the one-shot call", async () => 
 	process.env.FAKE_OMP_MODE = "start-crash";
 	expect((await callModel("sys", "u", { model: SONNET })).text).toBe("print 답");
 	expect(spawns().map(s => s.argv.includes("rpc"))).toEqual([true, false]);
+});
+
+test("under the API-key ban the warm and the one-shot omp process get the key variables blank, so omp does not fill them from its .env files", async () => {
+	const config = join(DATA_DIR, "config.json");
+	const before = existsSync(config) ? readFileSync(config, "utf8") : undefined;
+	writeFileSync(config, JSON.stringify({ ...(before ? JSON.parse(before) : {}), guard: { allow_api_key: false } }));
+	try {
+		expect(apiKeyBan()).toBeDefined();
+		process.env.FAKE_OMP_MODE = "start-crash";
+		await callModel("sys", "u", { model: SONNET });
+		expect(spawns().map(s => [s.argv.includes("rpc"), s.key])).toEqual([[true, " "], [false, " "]]);
+	} finally {
+		if (before === undefined) rmSync(config);
+		else writeFileSync(config, before);
+	}
 });
 
 test("a missing omp binary skips the warm path", async () => {

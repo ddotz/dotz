@@ -29,6 +29,7 @@ export type Lane = Record_ & {
 	// A fresh conversation started while sessionFile still names the previous one: its harness state and handover reach the record when
 	// it names its own session (laneevents.ts), so a restart before that resumes the previous conversation as it was, not in the other mode.
 	fresh?: { harness?: true; handover?: string };
+	handoverTo?: AgentProcess;
 	// The orchestrator sent work (launch, dotz_lane send) that no relayed report answered yet; an owner-only exchange in
 	// the lane channel leaves it false, so that reply is not relayed (lanerelay.ts); unknown (a restored lane) relays.
 	orchAsked?: boolean;

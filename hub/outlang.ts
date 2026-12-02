@@ -1,6 +1,6 @@
 // config.json `output_language`: "rewrite" (default) | "off", or { mode, model, timeout_s }.
 import { readFileSync } from "node:fs";
-import { withoutApiKeys } from "./apikey-policy.ts";
+import { ompEnv, withoutApiKeys } from "./apikey-policy.ts";
 import { cfg, DATA_DIR, DEFAULTS, IDENTITY_FILE, log, OMP, splitThinking } from "./config.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { parseDraftApproval } from "./draft-approval.ts";
@@ -240,7 +240,7 @@ export async function callModel(system: string, text: string, opts: { model?: st
 		}
 	}
 	const stdin = new TextEncoder().encode(omp ? shield(text) : text);
-	const proc = modelDeps.spawn(modelArgv(system, selector, runtime), { cwd: DATA_DIR, env: withoutApiKeys({ ...process.env }), stdin, stdout: "pipe", stderr: "pipe", timeout });
+	const proc = modelDeps.spawn(modelArgv(system, selector, runtime), { cwd: DATA_DIR, env: (omp ? ompEnv : withoutApiKeys)({ ...process.env }), stdin, stdout: "pipe", stderr: "pipe", timeout });
 	const run = await readRun(proc, started);
 	const code = await proc.exited;
 	const reply = run.reply;

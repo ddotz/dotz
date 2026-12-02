@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { agy, agyLaunch } from "./agy.ts";
 import { agyAgent, dotzOwned, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin } from "./agy-home.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
@@ -19,7 +19,7 @@ afterEach(() => {
 
 function laneOpts(extra: Partial<SpawnOpts> = {}): SpawnOpts {
 	const dir = mkdtempSync(join(process.env.DOTZ_DIR!, "agy-lane-"));
-	return { role: "lane", cwd: dir, model: "google/gemini-4-neon:high", env: { DOTZ_LANE: "x", DOTZ_DIR: process.env.DOTZ_DIR! }, lane: { name: "x", dir: join(dir, "lane"), workerModel: "google/gemini-4-neon:low", compactAt: 300_000, keepRecent: 30_000 }, systemNote: "steer rule", ...extra };
+	return { role: "lane", cwd: dir, model: "google/gemini-4-neon:high", env: { DOTZ_LANE: "x", DOTZ_DIR: process.env.DOTZ_DIR! }, lane: { name: "x", dir: join(process.env.DOTZ_DIR!, "lanes", basename(dir)), workerModel: "google/gemini-4-neon:low", compactAt: 300_000, keepRecent: 30_000 }, systemNote: "steer rule", ...extra };
 }
 
 const transcript = (geminiDir: string, id = "6ef33b26-e94f-4b04-9d66-f280e6ab5f91") => join(geminiDir, "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
@@ -149,6 +149,16 @@ test("a resumed conversation born outside the dotz data dir is the owner's, what
 	expect(dotzOwned(join(viaLink, "lanes", "x", "agy"), data)).toBe(true);
 	expect(dotzOwned(data, data)).toBe(false);
 	expect(dotzOwned(join(data, "..", "elsewhere"), data)).toBe(false);
+	// Only the folders dotz makes are its own: a data dir above ~/.gemini (DOTZ_DIR=$HOME) does not make ~/.gemini dotz's.
+	const home = mkdtempSync(join(tmpdir(), "agy-home-data-"));
+	expect(dotzOwned(join(home, ".gemini"), home)).toBe(false);
+	expect(dotzOwned(join(home, "lanes", "x", "notes"), home)).toBe(false);
+	expect([dotzOwned(join(home, "lanes", "x", "agy"), home), dotzOwned(join(home, "runtime", "agy"), home)]).toEqual([true, true]);
+	const userPlugin = join(home, ".gemini", "config", "plugins", HARNESS_PLUGIN);
+	mkdirSync(userPlugin, { recursive: true });
+	const resumed = agyLaunch({ ...lane, codingHarness: undefined, env: { ...lane.env, DOTZ_DIR: home }, resume: transcript(join(home, ".gemini")) });
+	expect(resumed.geminiDir).toBeUndefined();
+	expect(existsSync(userPlugin)).toBe(true);
 	expect(geminiDirOf({ role: "orchestrator", cwd: lane.cwd, model: lane.model, env: {}, resume: transcript(join(viaLink, "runtime", "agy")) })).toBe(join(viaLink, "runtime", "agy"));
 });
 

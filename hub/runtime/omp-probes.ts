@@ -1,12 +1,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { withoutApiKeys } from "../apikey-policy.ts";
+import { ompEnv, withoutApiKeys } from "../apikey-policy.ts";
 import { ompAgentDir } from "../omp-dirs.ts";
 import { removeSessionsFor } from "../cleanup.ts";
 import { parseSelector, splitThinking, THINKING_LEVELS } from "../config.ts";
 import { runLimited } from "../run-limited.ts";
 import { type ProbeOutcome, type Probes, Run } from "./claude-probes.ts";
-import { EXTENSION, ompArgv, ompEnv } from "./omp.ts";
+import { EXTENSION, ompArgv } from "./omp.ts";
 import { homeDir, userDirs, userMcpServers } from "./omp-overlay.ts";
 import type { AgentEvent, RuntimeAdapter, SpawnOpts } from "./types.ts";
 import type { ProbeCtx } from "./verify.ts";
