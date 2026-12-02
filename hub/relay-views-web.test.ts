@@ -20,15 +20,29 @@ const snapshot = () => ({
 	monitors: [{ name: "배포 확인", kind: "web", result: "ok", last: "10분 전", next: "20분 후", summary: "문제 없어요" }],
 	todos: { open: 3, items: ["문서 정리", "테스트 추가"] },
 	notices: [{ at: "09:10", tone: "ok", title: "배포가 끝났어요" }],
+	detail: true,
+});
+// What that computer answers about the project (hub/relay-project.ts), as GET .../project serves it.
+const iso = (ago: number) => new Date(Date.now() - ago).toISOString();
+const projectDetail = () => ({
+	v: 1, at: Date.now() - 60_000, name: "회사 사이트", purpose: "홈페이지를 고쳐요", state: "ask", summary: "메인 페이지 개편 중", next: ["배너 교체"], blocked: ["디자인 시안 대기"],
+	sessions: [{ name: "build-1", title: "빌드 세션", status: "working", live: true, waiting: true, ask: "배포할까요?", line: "빌드 중" }, { name: "old-1", title: "끝난 세션", status: "idle", live: false, line: "정리 끝", tone: "done", at: iso(3_600_000) }],
+	reports: [{ lane: "old-1", at: iso(3_600_000), tone: "done", title: "정리 끝" }],
+	threads: [{ name: "배포 논의" }],
 });
 
 let snap: object | null;
 let groups: object[];
 let statusHits = 0;
 let sent: Array<{ path: string; text: string }> = [];
+let detail: Record<string, unknown> | null;
+let asks: unknown[] = [];
+let askedAt = 0;
 const hub = fakeHub({
 	api: async (req, url) => {
 		const p = url.pathname;
+		if (p === `${PROJ_API}/project` && req.method === "POST") { asks.push(await req.json()); askedAt = Date.now(); return json({ sent: true }); }
+		if (p === `${PROJ_API}/project`) return json({ detail, ...(detail ? { received_at: Date.now() - 1000 } : {}), ...(askedAt ? { asked_at: askedAt } : {}), supported: !!(snap && (snap as { detail?: boolean }).detail) });
 		if (p === `${PROJ_API}/messages`) return json([{ id: 1, at: Date.now() - 60_000, me: false, text: "회사 사이트 배포 준비했어요" }]);
 		if (p.endsWith("/send") && req.method === "POST") { sent.push({ path: p, text: ((await req.json()) as { text: string }).text }); return json({ ok: true }); }
 		if (p === "/api/peers") return json([{ ...SELF, url: hub.origin }, WORK]);
@@ -46,6 +60,9 @@ afterAll(() => hub.stop());
 
 beforeEach(() => {
 	snap = snapshot();
+	detail = projectDetail();
+	asks = [];
+	askedAt = 0;
 	sent = [];
 	groups = [{ name: "맥미니", self: true, online: true, keys: ["dir:~/Code/own"], remote: [] }];
 });
@@ -75,6 +92,8 @@ const show = async (name: string) => {
 const ownHidden = (name: string) => ev<boolean>(`[...document.querySelectorAll("#v-${name} > :not(.rv)")].every(n => getComputedStyle(n).display === "none") && getComputedStyle(document.querySelector("#v-${name} > .rv")).display !== "none"`);
 // That project's chat is open: its own lines, its name as the title, the computer still the chosen one, no dialog over it.
 const inProjectChat = `current === "chat" && target === ${JSON.stringify(PROJ_T)} && RELAY.cur === "relay:jandi:work" && !document.querySelector("dialog[open]") && tl.textContent.includes("배포 준비했어요")`;
+// That project's screen is open, the line `s` drawn on it, no dialog over it.
+const onScreen = (s: string) => `current === "project" && PM.key === ${JSON.stringify(PROJ_T)} && !document.querySelector("dialog[open]") && document.querySelector("#v-project").textContent.includes(${JSON.stringify(s)})`;
 const buttons = (name: string) => ev<string[]>(`[...document.querySelectorAll("#v-${name} > .rv button")].map(b => b.dataset.k)`);
 
 describe("a relayed computer chosen, read-only screens", () => {
@@ -106,15 +125,70 @@ describe("a relayed computer chosen, read-only screens", () => {
 		expect(await ev<string[]>(`[...document.querySelectorAll("#v-projects > .rv button:not(.pl-row)")].map(b => b.dataset.k)`)).toEqual(["relay-chat"]);   // its rows open a project, read-only
 	});
 
-	test("a tap on one of its projects goes straight into that project's chat, and what is written there goes to that project", async () => {
+	test("a tap on one of its projects opens the same project screen, marked with that computer, drawn from what that computer answers", async () => {
 		await relayOpen();
 		await show("projects");
 		await run(`document.querySelector('#v-projects > .rv .pl-row[data-key="dir:~/Code/site"]').click()`);
+		await waitFor(onScreen("메인 페이지 개편 중"));
+		const text = await ev<string>(`document.querySelector("#v-project").textContent`);
+		for (const s of ["회사 사이트", "홈페이지를 고쳐요", "배너 교체", "디자인 시안 대기", "빌드 세션", "배포할까요?", "정리 끝", "배포 논의"]) expect(text).toContain(s);
+		expect(await ev(`document.querySelector("#v-project [data-k=pc]").textContent`)).toBe("work");
+		expect(asks).toEqual([{ op: "get" }]);
+		expect(await ev(`!!document.querySelector("#v-project .pmv-more")`)).toBe(false);   // no delete: that computer's project is changed there
+		await run(`document.querySelector("#v-project [data-k=chat]").click()`);
 		await waitFor(inProjectChat);
-		expect(await ev(`targetName(target)`)).toBe("회사 사이트");
 		await run(`window.__sent = false; relaySend("보고서 정리해 줘").then(() => { window.__sent = true; })`);
 		await waitFor(`window.__sent`);
 		expect(sent).toEqual([{ path: `${PROJ_API}/send`, text: "보고서 정리해 줘" }]);
+	});
+
+	test("while the screen is open it asks again only a few minutes apart, and its session rows open that project's chat, not a session of this computer", async () => {
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("빌드 세션"));
+		const settled = `!latestOut("project:${PROJ_T}") && !RVP.out[${JSON.stringify(PROJ_T)}]`;
+		await waitFor(settled);
+		await run(`pmLoad()`);
+		await waitFor(settled);
+		expect(asks).toHaveLength(1);
+		await run(`RVP.asked[${JSON.stringify(PROJ_T)}] -= RVP_ASK_MS + 1; pmLoad()`);
+		await waitFor(`Date.now() - RVP.asked[${JSON.stringify(PROJ_T)}] < RVP_ASK_MS`);
+		await waitFor(settled);
+		expect(asks).toHaveLength(2);
+		await run(`[...document.querySelectorAll("#v-project .li.tap")].find(b => b.textContent.includes("빌드 세션")).click()`);
+		await waitFor(inProjectChat);
+	});
+
+	test("a name typed on the screen goes to that computer as a write, and the screen shows what it answers", async () => {
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("메인 페이지 개편 중"));
+		await run(`document.querySelector("#v-project .pmv-title").click()`);
+		await waitFor(`document.querySelector("#v-project .pmv-ed input")`);
+		detail = { ...projectDetail(), name: "새 사이트" };
+		await run(`(() => { const f = document.querySelector("#v-project .pmv-ed input"); f.value = "새 사이트"; [...document.querySelectorAll("#v-project .pmv-acts .btn")].at(-1).click(); })()`);
+		await waitFor(`document.querySelector("#v-project .pmv-title")?.textContent === "새 사이트"`);
+		expect(asks).toContainEqual({ op: "set", field: "title", value: "새 사이트" });
+	});
+
+	test("a write that computer refused shows its reason", async () => {
+		detail = { ...projectDetail(), error: "이름은 40자까지 쓸 수 있어요" };
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("이름은 40자까지 쓸 수 있어요"));
+	});
+
+	test("a computer whose dotz does not answer yet says it needs a newer version, asks nothing, and keeps the chat button", async () => {
+		snap = { ...snapshot(), detail: undefined };
+		detail = null;
+		await relayOpen();
+		await show("projects");
+		await run(`document.querySelector('#v-projects > .rv .pl-row[data-key="dir:~/Code/site"]').click()`);
+		await waitFor(`current === "project" && document.querySelector("#v-project").textContent.includes(TX("relay.project_old"))`);
+		expect(await ev(`document.querySelector("#v-project .pmv-title")?.textContent || document.querySelector("#title").textContent`)).toContain("회사 사이트");
+		expect(asks).toEqual([]);
+		await run(`document.querySelector("#v-project [data-k=chat]").click()`);
+		await waitFor(inProjectChat);
 	});
 
 	test("a project whose computer cannot take a line for it yet (no chat tag in an older snapshot) opens that computer's chat", async () => {
@@ -165,7 +239,7 @@ describe("a relayed computer chosen, read-only screens", () => {
 		expect(text).not.toContain("마지막 갱신");
 	});
 
-	test("a relay computer's project in the 프로젝트 list opens that project's chat on it", async () => {
+	test("a relay computer's project in the 프로젝트 list opens its project screen", async () => {
 		groups = [
 			{ name: "맥미니", self: true, online: true, keys: ["dir:~/Code/own"], remote: [] },
 			{ name: "work", self: false, online: true, relay: "relay:jandi:work", status_at: Date.now() - 60_000, keys: [], remote: [{ key: "dir:~/Code/site", name: "회사 사이트", note: "홈페이지를 고쳐요" }] },
@@ -176,7 +250,7 @@ describe("a relayed computer chosen, read-only screens", () => {
 		await waitFor(`document.querySelector("#pl-list .pl-pc")`);
 		await waitFor(`[...document.querySelectorAll("#pl-list .pl-row .pl-n")].some(n => n.textContent === "회사 사이트")`);
 		await run(`[...document.querySelectorAll("#pl-list .pl-row")].find(r => r.querySelector(".pl-n")?.textContent === "회사 사이트").click()`);
-		await waitFor(inProjectChat);   // the project tapped is the one that opens, not the computer's own chat or its list
+		await waitFor(onScreen("메인 페이지 개편 중"));   // the project tapped is the one that opens, on the project screen, not the computer's own chat or its list
 	});
 
 	test("a relay computer's project row shows the state word its computer sent, the way this computer's own row does; an older sender's row keeps its arrow", async () => {

@@ -17,7 +17,7 @@ function pmOpen(key) {
 function pmLoad() {
   const st = PM;
   if (!st.key) return Promise.resolve(false);
-  return latest(`project:${st.key}`, () => api(`/api/custom/project?key=${enc(st.key)}`).then(d => { st.D = d; st.fail = false; return true; }, () => { if (!st.D) st.fail = true; return false; })
+  return latest(`project:${st.key}`, () => (isRelayT(st.key) ? rvpDetail(st.key) : api(`/api/custom/project?key=${enc(st.key)}`)).then(d => { st.D = d; st.fail = false; return true; }, () => { if (!st.D) st.fail = true; return false; })
     .then(ok => { if (PM === st) pmPaint(); return ok; }));
 }
 // A project turn changed this project's info (hub/outbound.ts noteProjectInfo): pmLoad reads after a fetch already out, which may predate it.
@@ -33,7 +33,8 @@ async function pmReload() {
   await Promise.all([pmLoad(), prjLoad(true)]);
 }
 // The record lives under the project's channel when it has one (hub/custom.ts recordKey).
-const pmWrite = body => api("/api/projects", "PUT", { key: (pmProject() || {}).recordKey || PM.key, ...body });
+// One of another computer's projects (44-relay-views.js): the write goes to that computer over the room, one field at a time.
+const pmWrite = body => isRelayT(PM.key) ? Promise.all(Object.entries(body).map(([field, value]) => rvpAsk(PM.key, { op: "set", field, value }))) : api("/api/projects", "PUT", { key: (pmProject() || {}).recordKey || PM.key, ...body });
 // Runs a write; a failure stays as a calm note under the control, a success re-fetches.
 async function pmDo(note, fn) {
   note.className = "note"; note.textContent = "";
@@ -46,15 +47,16 @@ function pmProject() {
   const found = ((PRJ && PRJ.projects) || []).find(x => x.key === PM.key || x.recordKey === PM.key);
   if (found) return found;
   const D = PM.D;
+  if (isRelayT(PM.key)) return { key: PM.key, name: (D && D.record && D.record.title) || targetName(PM.key), lanes: (D && D.lanes) || [], record: D && D.record, relay: D ? D.relay : null };
   return D ? { key: PM.key, name: (D.record && D.record.title) || PM.key, lanes: D.lanes || [], record: D.record } : null;
 }
 function pmSessionRows(p, D) {
-  const dl = (D && D.lanes) || [], all = (S && S.lanes) || [], names = new Set([...dl.map(l => l.name), ...(p.lanes || []).map(l => l.name)]);
+  const dl = (D && D.lanes) || [], all = (!p.relay && S && S.lanes) || [], names = new Set([...dl.map(l => l.name), ...(p.lanes || []).map(l => l.name)]);
   const chat = prjChat(p);
   if (chat) for (const l of all) if (laneChat(l) === chat) names.add(l.name);
   return [...names].map(n => {
     const s = all.find(l => l.name === n), d = dl.find(l => l.name === n) || (p.lanes || []).find(l => l.name === n) || {};
-    return { project: (s && laneProject(s)) || prjTitle(p), at: Date.parse(d.finishedAt || d.lastReportAt || d.startedAt || (s && s.startedAt) || "") || 0, name: n, title: (s && s.title) || d.title || n, live: s ? laneAlive(s) : !!d.live, status: s ? s.status : d.status, waiting: s ? !!s.pendingAsk : !!d.waiting, ask: s && s.pendingAsk && s.pendingAsk.text ? oneLine(s.pendingAsk.text) : "", line: friendlyLine(d.line || d.lastText || "").slice(0, 140) };
+    return { project: (s && laneProject(s)) || prjTitle(p), at: Date.parse(d.finishedAt || d.lastReportAt || d.startedAt || (s && s.startedAt) || "") || 0, name: n, title: (s && s.title) || d.title || n, live: s ? laneAlive(s) : !!d.live, status: s ? s.status : d.status, waiting: s ? !!s.pendingAsk : !!d.waiting, ask: s && s.pendingAsk && s.pendingAsk.text ? oneLine(s.pendingAsk.text) : d.ask ? oneLine(d.ask) : "", line: friendlyLine(d.line || d.lastText || "").slice(0, 140) };
   }).map(r => ({ r, rank: pmSessionRank(r) })).sort((a, b) => a.rank - b.rank || (a.rank === PM_DONE ? b.r.at - a.r.at : a.r.title.localeCompare(b.r.title))).map(x => x.r);
 }
 // The word of a project's session row, the same as its 진행 중 row (sessionState). Waiting on the owner, then running, then what stopped short; finished sink, newest first.
@@ -100,7 +102,7 @@ function pmPrimary(rows) {
     el("div", { class: "ch" }, el("h3", { text: TX("home.attn.check") }), el("span", { class: "tag warn", text: TX("decision.waiting_tag") })),
     el("div", { class: "pm-need-t", text: ask.ask || ask.title }),
     wait.length > 1 ? el("div", { class: "pm-need-s", text: TX("project.need.more", { n: wait.length - 1 }) }) : null,
-    el("div", { class: "cf" }, el("button", { class: "btn pm-need-a", type: "button", "data-k": "answer", onclick: () => openTarget(`lane:${ask.name}`, lastChatView()) }, TX("project.need.answer"))));
+    el("div", { class: "cf" }, el("button", { class: "btn pm-need-a", type: "button", "data-k": "answer", onclick: () => pmLaneGo(ask.name) }, TX("project.need.answer"))));
 }
 // A monitor, routine or schedule of the project as a prototype 감시 row: health dot, name, one quiet line, and what kind it is.
 function pmWatchRow(x) {
@@ -118,16 +120,19 @@ function pmOverview(q, D, rows) {
   const doing = [...rows.filter(r => r.live).map(pmLaneRow), ...work.filter(w => w.status === "running").map(pmWorkRow), ...rows.filter(r => !r.live).map(pmLaneRow), ...work.filter(w => w.status !== "running").map(pmWorkRow)];
   const info = (D && D.info) || {}, files = info.files || [];
   // A section with nothing in it is left out, title and all.
+  const relay = D && D.relay;
   const parts = [
+    ...(relay ? rvpNotes(D) : []),
     pmPrimary(rows),
     pmSection({ kind: "info", label: TX("project.sec.info"), count: "", action: D && D.info ? TX("project.sec.all") : "", head: info.summary ? el("div", { class: "pm-goal sup", text: info.summary }) : null,
       nodes: pmInfoRows(info) }),
     pmSection({ kind: "sessions", label: TX("project.sec.sessions"), count: doing.length, action: doing.length ? TX("project.sec.all") : "", nodes: doing.slice(0, 6) }),
     pmSection({ kind: "results", label: TX("project.sec.results"), count: results.length, action: results.length ? TX("project.sec.all") : "", nodes: results.slice(0, 4).map(pmResultRow) }),
     files.length ? pmSection({ kind: "info", label: TX("project.sec.files"), count: files.length, action: files.length > 3 ? TX("project.sec.all") : "", nodes: files.slice(-3).toReversed().map(pmFileRow) }) : null,
-    pmSection({ kind: "routines", label: TX("project.sec.watch"), count: items.length, action: items.length ? TX("project.sec.all") : "", nodes: items.slice(0, 4).map(pmWatchRow) })].filter(Boolean);
+    pmSection({ kind: "routines", label: TX("project.sec.watch"), count: items.length, action: items.length ? TX("project.sec.all") : "", nodes: items.slice(0, 4).map(pmWatchRow) }),
+    relay ? pmSection({ kind: "threads", label: TX("relay.threads"), count: "", action: "", nodes: rvpThreads(D) }) : null].filter(Boolean);
   // Nothing to draw once the detail is read: one line says what will appear and how to start (before it is read, the load line speaks).
-  if (D && !parts.length) parts.push(emptyNode(TX("project.empty.overview")));
+  if (D && !parts.length && !(relay && relay.waiting)) parts.push(emptyNode(TX("project.empty.overview")));
   return el("div", { class: "pm-o" }, ...parts);
 }
 // A line of what the project's turns kept (hub/projectinfo.ts), with what kind of line it is.
@@ -210,19 +215,22 @@ function pmEditable({ value, shown = value, placeholder = TX("project.edit.empty
 }
 
 // The prototype's project header card: name + state tag + last activity, the purpose under it.
+// Another computer's project (q.relay, 44-relay-views.js) is marked with that computer's name; its time is when that computer last answered, its chat that project's chat there.
 function pmHead(q, inChat) {
-  const chat = inChat ? "" : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = prjLastAt(q);
+  const relay = q.relay, chat = inChat ? "" : relay ? q.key : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
+  const open = () => relay ? relayOpenChat(chat) : openTarget(chat, lastChatView());
   return el("div", { class: "pmv-head" },
     el("div", { class: "pmv-hmain" },
       el("div", { class: "pmv-htop" },
         pmEditable({ value: prjTitle(q), label: TX("project.name"), required: true, cls: "pmv-title", save: v => pmWrite({ title: v }) }),
+        relay ? el("span", { class: "tag", "data-k": "pc", text: targetName(relay.pc) }) : null,
         st.k === "idle" && at ? null : el("span", { class: `tag ${tone}`, text: st.word }),
-        at ? el("span", { class: "pmv-upd", text: TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
+        at ? el("span", { class: "pmv-upd", text: relay ? TX("relay.updated", { when: prjAgo(at) }) : TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
       pmEditable({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
     // No work channel, nothing to chat with: the button is left out instead of showing a dead one.
     chat ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
-      can ? el("button", { class: "btn tonal", type: "button", title: TX("project.chat_title"), onclick: () => openTarget(chat, lastChatView()), text: TX("project.chat") }) : null,
-      pmMenuButton(q))) : null);
+      can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,
+      relay ? null : pmMenuButton(q))) : null);
 }
 // The project a chat target (ch:<id>) belongs to, from the list the 프로젝트 tab shows (null until it has loaded or once it is gone).
 const pmOfTarget = t => ((PRJ && PRJ.projects) || []).find(x => !x.builtin && prjChat(x) === t) || null;
@@ -390,11 +398,13 @@ function pmRoutine(x) {
 }
 
 // The same session row as home (sessionRow, 18-lanes.js).
+// A session of another computer's project is reached through that project's chat on it, never a session of this computer by the same name.
+const pmLaneGo = name => isRelayT(PM.key) ? relayOpenChat(PM.key) : openTarget(`lane:${name}`, lastChatView());
 const pmSessionRow = (r, open) => sessionRow({ name: r.name, title: r.title, status: r.status, live: r.live, pendingAsk: r.waiting }, { project: r.project, line: r.line, ...(typeof open === "function" ? { open } : {}) });
 // The prototype's session row (s-work.js project 세션): a state dot, the title, the lane name, and the state tag at the right.
 function pmLaneRow(r) {
   const [word, tone] = pmLaneState(r), sub = (r.waiting && r.ask) || r.line;   // what it does now, not its internal name
-  return el("button", { class: "li tap", type: "button", onclick: () => openTarget(`lane:${r.name}`, lastChatView()), "aria-label": [r.title, word, TX("project.open_chat")].join(" · ") },
+  return el("button", { class: "li tap", type: "button", onclick: () => pmLaneGo(r.name), "aria-label": [r.title, word, TX("project.open_chat")].join(" · ") },
     el("span", { class: "lead" }, el("span", { class: `dot ${tone}` })),
     el("span", { class: "tx" }, el("div", { class: "hd", text: r.title }), sub ? el("div", { class: "sup", text: sub }) : null),
     el("span", { class: "li-end" }, el("span", { class: `tag ${tone}`, text: word })));
@@ -414,24 +424,25 @@ const pmWorkRow = w => {
 // 진행 중: sessions that are alive and background jobs that are running. 최근 세션: the ended ones, newest first.
 function pmDoing(live, running) {
   if (!live.length && !running.length) return emptyNode(TX("home.card.nothing_running"));
-  return el("div", { class: "list srows" }, ...live.map(pmSessionRow), ...running.map(pmWorkRow));
+  return el("div", { class: "list srows" }, ...live.map(r => pmSessionRow(r, isRelayT(PM.key) ? () => pmLaneGo(r.name) : undefined)), ...running.map(pmWorkRow));
 }
 function pmRecent(past, done) {
-  const items = [...past.map(r => ({ at: r.at, node: withResults(pmSessionRow(r, () => laneResultGo(r.name, r.at ? new Date(r.at).toISOString() : "")), resultChips(laneResult(`lane:${r.name}`))) })), ...done.map(w => ({ at: w.ended_at || w.started_at, node: pmWorkRow(w) }))].sort((a, b) => b.at - a.at).slice(0, 10);
+  const relay = isRelayT(PM.key);
+  const items = [...past.map(r => ({ at: r.at, node: relay ? pmSessionRow(r, () => pmLaneGo(r.name)) : withResults(pmSessionRow(r, () => laneResultGo(r.name, r.at ? new Date(r.at).toISOString() : "")), resultChips(laneResult(`lane:${r.name}`))) })), ...done.map(w => ({ at: w.ended_at || w.started_at, node: pmWorkRow(w) }))].sort((a, b) => b.at - a.at).slice(0, 10);
   return items.length ? el("div", { class: "list" }, ...items.map(x => x.node)) : emptyNode(TX("project.recent_empty"));
 }
 
 const PM_RES = { report: TX("project.res.report"), verify: TX("project.res.verify"), commit: TX("home.chip.commit"), note: TX("common.conversation") };
 const pmDay = at => { const d = kstDay(at), n = Date.now(); return d === kstDay(n) ? TX("home.today") : d === kstDay(n - 864e5) ? TX("project.yesterday") : d; };
-const pmLaneTitle = n => (((S && S.lanes) || []).find(l => l.name === n) || {}).title || n;
+const pmLaneTitle = n => (((isRelayT(PM.key) ? PM.D && PM.D.lanes : S && S.lanes) || []).find(l => l.name === n) || {}).title || n;
 // The prototype's result row (s-work.js project 결과): the title, the kind · hash · session · time line, and its state tag.
 function pmResultRow(r) {
-  const tap = r.kind === "report" && r.lane;
+  const tap = r.kind === "report" && r.lane && !isRelayT(PM.key);
   const tag = r.kind === "report" ? (r.tone === "fail" ? ["err", TX("project.res.failed")] : r.verified ? ["ok", TX("home.lane.verified")] : ["", TX("project.res.unverified")]) : r.kind === "verify" ? (r.ok ? ["ok", TX("project.res.passed")] : ["err", TX("project.res.failed")]) : ["", TX("home.chip.commit")];
   return withResults(el(tap ? "button" : "div", { class: `li${tap ? " tap" : ""}`, type: tap ? "button" : null, onclick: tap ? () => laneResultGo(r.lane, r.at) : null },
     el("span", { class: "tx" }, el("div", { class: `hd${r.kind === "note" ? " pmv-clamp pmv-wrap" : ""}`, title: r.title || null, text: r.title || PM_RES[r.kind] || TX("project.result") }),
       el("div", { class: "sup", text: [PM_RES[r.kind] || r.kind, r.kind === "commit" ? r.hash : "", r.lane ? pmLaneTitle(r.lane) : "", kstHM(r.at)].filter(Boolean).join(" · ") })),
-    tag ? el("span", { class: `tag ${tag[0]}`, text: tag[1] }) : null), r.kind === "report" && r.tone === "done" ? resultChips(pmOwnResult(r)) : null);
+    tag ? el("span", { class: `tag ${tag[0]}`, text: tag[1] }) : null), tap && r.tone === "done" ? resultChips(pmOwnResult(r)) : null);
 }
 // A lane keeps one result notice, its last report's: an older report of the same lane is not given the newer one's chips.
 function pmOwnResult(r) {

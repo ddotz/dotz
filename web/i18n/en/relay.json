@@ -12,7 +12,10 @@
   "relay.sessions": "Sessions",
   "relay.conv_none": "No conversations from {name} yet",
   "relay.no_sessions": "No sessions running",
-  "relay.todos": { "one": "{n} open to-do", "other": "{n} open to-dos" },
+  "relay.todos": {
+    "one": "{n} open to-do",
+    "other": "{n} open to-dos"
+  },
   "relay.todos_title": "To-dos",
   "relay.todo_more": "{n} more",
   "relay.no_todos": "No open to-dos",
@@ -21,5 +24,8 @@
   "relay.live": "{n} running",
   "relay.no_monitors": "Nothing is being monitored",
   "relay.mon_last": "Last {when}",
-  "relay.mon_next": "Next {when}"
+  "relay.mon_next": "Next {when}",
+  "relay.project_old": "This computer runs an older dotz that doesn't send its project screen. Update it to see it here; ask in chat meanwhile.",
+  "relay.project_asking": "Asking that computer for this project…",
+  "relay.threads": "Threads"
 }

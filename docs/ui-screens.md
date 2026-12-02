@@ -200,6 +200,7 @@ flowchart LR
   c_peers -->|"go (2)"| s_any
   c_peers -->|"go (3)"| s_chat
   c_peers -->|"go (2)"| s_home
+  c_peers -->|"go (1)"| s_project
   c_peers -->|"go (1)"| s_settings
   c_projects -->|"go (1)"| s_chat
   c_projects -->|"go (1)"| s_monitoring
