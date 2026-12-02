@@ -708,9 +708,9 @@ export function createPrompts(deps: PromptDeps) {
 		}
 		const body = [...held, ...(repeat ? [] : [t])].join("\n\n");
 		p.sent.push({ target, text: body });
-		// Work another session handed over is answered to that session, never posted in the conversation it names.
+		// Work another session handed over is answered to that session, never posted in the conversation it names; quiet bookkeeping gets no reply.
 		if (p.from && deps.handBack) {
-			deps.handBack(p.from, body, p.replyTo);
+			if (p.bookkeeping && !isLoud(body)) deps.log(`main's answer to bookkeeping from ${p.from} stays with main; it starts no turn there`); else deps.handBack(p.from, body, p.replyTo);
 			markAnswered(settledKey(p)), closeHanded(openDeferred(), p, linksOf, deps.work?.() ?? []) && save();
 			return burst.close(target, ids);
 		}

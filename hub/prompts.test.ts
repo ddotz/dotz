@@ -1776,6 +1776,19 @@ test("a handed request whose worker result is read in a turn for another convers
 	expect(t.state.posts.map(p => p.text)).toEqual(["B 답"]);
 });
 
+// 2026-12-02: each quiet state.json or memory note a session handed to main came back as "일을 넘긴 세션이 답했어요: ✅ 저장했어요" and woke
+// that session for a "-" (36 empty wakes in a week).
+test("main's plain answer to quiet bookkeeping handed over stays with main; a failure still goes back", async () => {
+	const t = handedSetup();
+	t.startTurn("[conversation ch:A] state.json 고쳐 줘", { ...handed, bookkeeping: true });
+	endTurn(t, "✅ 저장했어요");
+	t.startTurn("[conversation ch:A] memory 한 줄", { ...handed, bookkeeping: true });
+	endTurn(t, "[fail] owner.md를 못 읽었어요");
+	await Promise.all(t.state.settling);
+	expect(t.back).toEqual([{ from: "ch:A", text: "[fail] owner.md를 못 읽었어요", replyTo: undefined }]);
+	expect(t.state.posts).toEqual([]);
+});
+
 test("a handed request whose result was read in a run that did not answer it is asked again as handed work and handed back", async () => {
 	const t = handedSetup();
 	t.startTurn("[conversation ch:A] fix Y", handed);

@@ -180,7 +180,7 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 			// Into main: its answer goes to the conversation that asked, where its own window shows it. The hand-over's own id tells it from
 			// the other work that same owner message handed over (hub/prompts-model.ts settledKey).
 			if (toMain) {
-				queue.deliver(`[conversation ${from}] ${text}`, { target: sender.primary, replyTo: cur?.replyTo, from, handedId: recordHanded({ to: primaryTarget(MAIN), from, text }) });
+				queue.deliver(`[conversation ${from}] ${text}`, { target: sender.primary, replyTo: cur?.replyTo, from, handedId: recordHanded({ to: primaryTarget(MAIN), from, text }), ...(b.quiet === true ? { bookkeeping: true as const } : {}) });
 				return json({ ok: true, to: MAIN, answers_in: sender.primary });
 			}
 			const c = convs.get(key)!;

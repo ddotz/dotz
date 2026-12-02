@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { HUB_TOKEN } from "./config.ts";
 import { convs } from "./convsessions.ts";
-import "./outbound.ts";
+import { queue } from "./outbound.ts";
 import { MAIN } from "./session-key.ts";
 import { makeRoute } from "./routes.ts";
 
@@ -27,4 +27,18 @@ test("send from main with back: true: the prompt is marked as main's work, so it
 	const r = await send("ch:78", { text: "결과는 나한테", back: true });
 	expect(await r.json()).toEqual({ ok: true, to: "ch:78", answers_in: MAIN });
 	expect(last("ch:78")).toMatchObject({ text: "[main session] 결과는 나한테", target: "ch:78", from: MAIN });
+});
+
+test("a session's quiet send to main is marked bookkeeping, so main's plain answer does not wake the session again", async () => {
+	convs.ensure("ch:79");
+	const got: { text: string; opts?: { from?: string; bookkeeping?: true } }[] = [];
+	const realDeliver = queue.deliver;
+	queue.deliver = ((text: string, opts?: { from?: string; bookkeeping?: true }) => void got.push({ text, opts })) as typeof queue.deliver;
+	try {
+		await send(MAIN, { from: "ch:79", text: "state.json 고쳐 줘", quiet: true });
+		await send(MAIN, { from: "ch:79", text: "이건 답이 필요해" });
+	} finally {
+		queue.deliver = realDeliver;
+	}
+	expect(got.map(g => [g.opts?.from, g.opts?.bookkeeping])).toEqual([["ch:79", true], ["ch:79", undefined]]);
 });
