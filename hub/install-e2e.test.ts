@@ -242,10 +242,13 @@ test("GitHub tarball install: a tag with no signed tag object stops under enforc
 	expect(existsSync(join(root, "app-gh-sig-hard", "hub"))).toBe(false);
 }, 60_000);
 
-// The web onboarding branch (docs/web-onboarding.md, "설치 스크립트 분기"). launchctl, systemctl, open and xdg-open are stubs first on PATH that only
-// log their calls, so no real service, browser or the live label dev.dotz.gateway is ever touched. --no-open keeps the run from waiting for a gateway.
+// The web onboarding branch (docs/web-onboarding.md, "설치 스크립트 분기"). launchctl, systemctl and every opener install.sh may pick (open, xdg-open,
+// and under WSL wslview or powershell.exe) are stubs first on PATH that only log their calls, so no real service, browser or the live label
+// dev.dotz.gateway is ever touched. install.sh reads WSL from /proc/version too, so on a WSL host every test takes the Windows opener: it must be a stub.
+// --no-open keeps the run from waiting for a gateway.
 const ADDRESS = /http:\/\/127\.0\.0\.1:(\d+)\/setup\?token=([A-Za-z0-9_-]+)/;
-const OPENERS = /^(open|xdg-open) /m;
+const OPENER_NAMES = ["open", "xdg-open", "wslview", "powershell.exe"];
+const OPENERS = /^(open|xdg-open|wslview|powershell\.exe) /m;
 let webTgz = "";
 const harnessEnv = (): Record<string, string | undefined> => {
 	const base = { ...process.env };
@@ -257,7 +260,7 @@ function scene() {
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
 	// launchctl print failing = "service not loaded", so setup.ts does not wait for an unload
-	for (const name of ["launchctl", "systemctl", "open", "xdg-open"]) {
+	for (const name of ["launchctl", "systemctl", ...OPENER_NAMES]) {
 		writeFileSync(join(bin, name), `#!/bin/sh\necho "\$(basename "\$0") \$*" >> "\$STUB_LOG"\n[ "\$1" = print ] && exit 1\nexit 0\n`);
 		chmodSync(join(bin, name), 0o755);
 	}
@@ -418,7 +421,7 @@ const stubOpenPath = (s: ReturnType<typeof scene>, opener: "works" | "fails") =>
 	const bin = join(dirname(s.data), "bin");
 	writeFileSync(join(bin, "curl"), `#!/bin/sh\ncase "$*" in *"/api/peer-info"*) exit 0 ;; esac\nexec ${Bun.which("curl")} "$@"\n`);
 	chmodSync(join(bin, "curl"), 0o755);
-	for (const name of ["open", "xdg-open"]) {
+	for (const name of OPENER_NAMES) {
 		writeFileSync(join(bin, name), `#!/bin/sh\necho "$(basename "$0") $*" >> "$STUB_LOG"\nexit ${opener === "works" ? 0 : 1}\n`);
 		chmodSync(join(bin, name), 0o755);
 	}
@@ -440,6 +443,8 @@ const wslStubs = (s: ReturnType<typeof scene>, systemd: boolean) => {
 	const bin = join(dirname(s.data), "bin");
 	writeFileSync(join(bin, "uname"), "#!/bin/sh\necho Linux\n");
 	writeFileSync(join(bin, "powershell.exe"), '#!/bin/sh\necho "powershell.exe $*" >> "$STUB_LOG"\n');
+	// Without wslview install.sh falls back to PowerShell. A real wslview on the host would come next on PATH, so its stub stays then.
+	if (!Bun.which("wslview")) rmSync(join(bin, "wslview"), { force: true });
 	if (!systemd) writeFileSync(join(bin, "systemctl"), "#!/bin/sh\necho 'System has not been booted with systemd' >&2\nexit 1\n");
 	for (const name of ["uname", "powershell.exe", "systemctl"]) chmodSync(join(bin, name), 0o755);
 };
@@ -451,8 +456,10 @@ test("under WSL with no Linux display the setup address goes to the Windows brow
 	wslStubs(s, true);
 	const i = s.install(WSL_ENV);
 	if (i.code !== 0) throw new Error(i.out);
-	expect(s.stubCalls()).toMatch(/^powershell\.exe -NoProfile -Command Start-Process 'http:\/\/127\.0\.0\.1:\d+\/setup\?token=[A-Za-z0-9_-]+'$/m);
-	expect(s.stubCalls()).not.toMatch(OPENERS);
+	expect(s.stubCalls()).toMatch(
+		Bun.which("wslview") ? /^wslview http:\/\/127\.0\.0\.1:\d+\/setup\?token=[A-Za-z0-9_-]+$/m : /^powershell\.exe -NoProfile -Command Start-Process 'http:\/\/127\.0\.0\.1:\d+\/setup\?token=[A-Za-z0-9_-]+'$/m,
+	);
+	expect(s.stubCalls()).not.toMatch(/^(open|xdg-open) /m);
 	expect(i.out).toContain("opened the setup page in your browser");
 	expect(i.out).not.toMatch(ADDRESS);
 }, 60_000);
