@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installTerms, publicPostDeny, scrub } from "./public-scrub.ts";
+import { hitLines, installTerms, publicPostDeny, scrub } from "./public-scrub.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -41,6 +41,11 @@ describe("scrub", () => {
 		const terms = [{ value: "푸른", label: "privacy list", except: ["푸른곰", "푸른별"] }];
 		expect(scrub("푸른곰과 푸른별이 떠요", terms)).toEqual({ text: "푸른곰과 푸른별이 떠요", hits: [] });
 		expect(scrub("푸른이가 푸른곰을 봐요", terms)).toEqual({ text: "[비공개]이가 푸른곰을 봐요", hits: ["privacy list"] });
+	});
+
+	test("hitLines names the line of each hit and repeats only privacy-list words", () => {
+		const terms = [{ value: "푸른", label: "privacy list", except: ["푸른곰"] }, { value: "998877", label: "config owner" }];
+		expect(hitLines("plain\n푸른곰과 푸른이\nid 998877", terms)).toEqual(["privacy list at line 2 (\"푸른\")", "config owner at line 3"]);
 	});
 
 	test("install terms match whole words only", () => {

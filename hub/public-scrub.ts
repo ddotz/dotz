@@ -50,6 +50,17 @@ export function scrub(input: string, terms: readonly Term[] = []): { text: strin
 	return { text, hits: [...hits] };
 }
 
+// Where each hit sits, so a refused post can be fixed: the kind and line, plus the word itself for the owner's privacy list (the allow list needs
+// that exact word); config values and secrets are never repeated.
+export function hitLines(input: string, terms: readonly Term[]): string[] {
+	const privacy = terms.filter(t => t.label === "privacy list");
+	return input.split("\n").flatMap((line, i) => scrub(line, terms).hits.map(label => {
+		if (label !== "privacy list") return `${label} at line ${i + 1}`;
+		const words = privacy.flatMap(t => [...line.matchAll(termRe(t))].map(m => m[0]).filter(w => !t.except?.includes(w.toLowerCase())));
+		return `${label} at line ${i + 1} (${[...new Set(words)].map(w => `"${w}"`).join(", ")})`;
+	}));
+}
+
 const MIN_SECRET = 8;
 const MIN_CONFIG = 4;
 const MAX_SECRET_BYTES = 64 * 1024;
@@ -528,14 +539,18 @@ export function publicPostDeny(command: string, dataDir: string, cwd: string): s
 	for (const { raw } of bodies) shell = shell.replaceAll(raw, " ");
 	const files = bodies.map(({ file }) => fileText(file, MAX_NOTES_BYTES));
 	const text = [shell, ...files].join("\n");
-	const { hits } = scrub(text, installTerms(dataDir));
+	const terms = installTerms(dataDir);
+	const { hits } = scrub(text, terms);
 	if (!hits.length) {
 		if (!toDotz) return undefined;
 		const upstream = upstreamDeny(flat.slice(start), text);
 		if (upstream === MERGE_POST || upstream === PERSONAL_POST) return upstream;
 		return workTextDeny([withoutRoutes(shell), ...files].join("\n"), dataDir, dir) ?? upstream;
 	}
-	return `this post to ${target} still carries personal or sensitive content (${hits.join(", ")}). Remove every such value, de-identify and generalise it, keep the detail (symptom, steps, expected, actual, version, generalised logs), and post again; do not work around this check`;
+	const where = hitLines(text, terms);
+	const more = where.length > MAX_REPORTED ? ` and ${where.length - MAX_REPORTED} more` : "";
+	const allowHint = hits.includes("privacy list") ? ` An ordinary word the privacy list caught by mistake goes in ${PRIVACY_ALLOW} in this install's secrets folder.` : "";
+	return `this post to ${target} still carries personal or sensitive content: ${where.slice(0, MAX_REPORTED).join(", ")}${more} (lines count the command first, then each body file; only privacy-list words are repeated here).${allowHint} Remove every such value, de-identify and generalise it, keep the detail (symptom, steps, expected, actual, version, generalised logs), and post again; do not work around this check`;
 }
 
 // Secrets at rest: what an agent or the owner pasted stays in the OmO session files and the recall index copied from them. maskSecrets
