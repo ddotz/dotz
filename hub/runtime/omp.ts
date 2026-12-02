@@ -2,10 +2,10 @@
 // an omp command, an omp CLI argument or the omp session-file layout lives here. Frames carry complete blocks only
 // (message end, tool end), never token deltas, so the terminal view shows finished steps.
 import type { Subprocess } from "bun";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Block, blocks, failedCall, joined, ownIntent, summary } from "../activity.ts";
-import { withoutApiKeys } from "../apikey-policy.ts";
+import { apiKeyBan, withoutApiKeys } from "../apikey-policy.ts";
 import { OMP, splitThinking } from "../config.ts";
 import { codingHarnessEnv, codingHarnessFiles, withoutPayloadEnv } from "../done-gate.ts";
 import { ownerView } from "../gateway-added.ts";
@@ -445,13 +445,26 @@ export function recentExchanges(sessionFile: string): string | undefined {
  * starts on the entry's own model and is switched to the key provider's copy before the first prompt (RPC commands run in order).
  * A process that names `codingHarness` (any role) loads that payload's extension files after the dotz extension, then the payload folder itself,
  * which is what makes omp read its rules and agents (hub/done-gate.ts); a payload that is not usable throws.
+ * Unless the repo has a system prompt file of its own, an empty `--system-prompt` keeps the owner's SYSTEM.md from replacing omp's prompt.
  */
 export function ompArgv(o: SpawnOpts): string[] {
 	if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 	const coding = o.codingHarness ? codingHarnessFiles(o.codingHarness) : undefined;
 	if (o.codingHarness && !coding) throw new Error(`the coding harness ${o.codingHarness} is not an absolute folder holding extensions/done-gate.ts and harness/gate/bootstrap.ts`);
 	const loaded = coding ? [...coding.extensions.flatMap(file => ["--extension", file]), "--extension", coding.dir] : [];
-	return [OMP, "--mode", "rpc", "--model", startModelOf(o), "--no-extensions", "--extension", EXTENSION, ...loaded, `--config=${writeOverlay(o, coding)}`, ...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []), ...(o.resume ? ["--resume", o.resume] : [])];
+	return [OMP, "--mode", "rpc", "--model", startModelOf(o), "--no-extensions", "--extension", EXTENSION, ...loaded, `--config=${writeOverlay(o, coding)}`, ...(ownSystemPrompt(o.cwd) ? [] : ["--system-prompt", ""]), ...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []), ...(o.resume ? ["--resume", o.resume] : [])];
+}
+
+// why(vendor): omp@19.4.1 takes a project's SYSTEM.md or SYSTEM_TEMPLATE.md (in .omp, .agent or .agents) before the owner's, and an empty --system-prompt suppresses both and keeps omp's own prompt (docs/system-prompt-customization.md "Inputs and precedence")
+const ownSystemPrompt = (cwd: string): boolean => [".omp", ".agent", ".agents"].some(d => ["SYSTEM.md", "SYSTEM_TEMPLATE.md"].some(f => existsSync(join(cwd, d, f))));
+
+// why(vendor): omp@19.4.1 fills an unset or empty variable from the .env files of the agent dir, ~/.omp and ~ at startup (docs/environment-variables.md "Resolution model and precedence"), and its provider reads a blank key as no key
+const BLANKED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_API_KEY"];
+
+/** The environment of one omp process: under the API-key ban the key variables are blanked, not removed, so omp does not fill them back in. */
+export function ompEnv<T extends Record<string, string | undefined>>(env: T): T {
+	if (!apiKeyBan()) return env;
+	return { ...withoutApiKeys(env), ...Object.fromEntries(BLANKED.map(k => [k, " "])) } as T;
 }
 
 export const omp: RuntimeAdapter = {
@@ -462,7 +475,7 @@ export const omp: RuntimeAdapter = {
 		const key = keyProviderOf(o);
 		const proc = spawnAgent(ompArgv(o), {
 			cwd: o.cwd,
-			env: withoutApiKeys({ PI_CACHE_RETENTION: "long", ...withoutPayloadEnv(process.env), ...o.env, ...(o.codingHarness ? codingHarnessEnv(o.codingHarness) : {}), DOTZ_RUNTIME: "omp", DOTZ_WORKER_ROUTES_FILE: routesFileOf(o) }),
+			env: ompEnv({ PI_CACHE_RETENTION: "long", ...withoutPayloadEnv(process.env), ...o.env, ...(o.codingHarness ? codingHarnessEnv(o.codingHarness) : {}), DOTZ_RUNTIME: "omp", DOTZ_WORKER_ROUTES_FILE: routesFileOf(o) }),
 		});
 		const agent = new OmpRuntimeProcess(proc, o.role === "orchestrator" ? "o" : "h");
 		if (key) agent.setModel(`${key.id}/${key.models[0].id}`);

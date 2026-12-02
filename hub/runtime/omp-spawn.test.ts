@@ -77,16 +77,15 @@ const ISOLATION = [
 	"  enabled: false",
 	"memory:",
 	'  backend: "off"',
-	"enabledProviders: []",
 	"skills:",
 	"  enablePiUser: false",
 	"  enableAgentsUser: false",
-	"  enableClaudeUser: false",
-	"  enableCodexUser: false",
 	"  customDirectories: []",
-	"commands:",
-	"  enableClaudeUser: false",
-	"  enableOpencodeUser: false",
+	"disabledProviders:",
+	'  - "omp-managed"',
+	'  - "claude-plugins"',
+	"contextFiles:",
+	"  extra: []",
 	"disabledExtensions:",
 	'  - "context-file:user:AGENTS.md"',
 	'  - "rule:RULES"',
@@ -103,7 +102,7 @@ test("every omp agent loads only the dotz extension: --no-extensions, then one -
 	expect(started.map(s => s.argv.slice(0, 8))).toEqual([head("anthropic/test-orch:low"), head("anthropic/test-orch:low"), head("anthropic/test-lane:medium")]);
 	for (const { argv } of started) {
 		expect(argv.filter(a => a === "--extension")).toHaveLength(1);
-		expect(argv).toHaveLength(9);
+		expect(argv).toHaveLength(11);
 	}
 });
 
@@ -121,7 +120,7 @@ test("every omp process gets the path of its routes file, written beside its ove
 
 test("the system note and the session to resume still follow the overlay in the argv", () => {
 	omp.start(lane("alpha", { systemNote: "steer note", resume: "/s/a.jsonl" }));
-	expect(started[0]!.argv.slice(8)).toEqual([`--config=${join(DATA_DIR, "lanes", "alpha", "omp-overlay.yml")}`, "--append-system-prompt", "steer note", "--resume", "/s/a.jsonl"]);
+	expect(started[0]!.argv.slice(8)).toEqual([`--config=${join(DATA_DIR, "lanes", "alpha", "omp-overlay.yml")}`, "--system-prompt", "", "--append-system-prompt", "steer note", "--resume", "/s/a.jsonl"]);
 });
 
 test("each session has an overlay file of its own, so a conversation session's start never rewrites the orchestrator's", () => {
@@ -256,11 +255,42 @@ test("task workers delegate two levels deep, are parked after lanes.worker_idle_
 	expect(limits(3)).toEqual(two);
 });
 
-test("the overlay turns off the user-level skill and command sources omp has a switch for and the foreign sources the owner opted in, and leaves every project switch alone", () => {
+test("the overlay turns off the user-level skill sources, managed skills, marketplace plugins and extra context files, leaves every project switch alone, and names no key omp 19 does not know", () => {
 	omp.start(orchestrator());
-	const lines = overlayOf(started[0]!.argv).split("\n");
-	for (const line of ["enabledProviders: []", "  enablePiUser: false", "  enableAgentsUser: false", "  enableClaudeUser: false", "  enableCodexUser: false", "  customDirectories: []", "  enableOpencodeUser: false"]) expect(lines).toContain(line);
+	const text = overlayOf(started[0]!.argv);
+	const lines = text.split("\n");
+	for (const line of ["  enablePiUser: false", "  enableAgentsUser: false", "  customDirectories: []", "disabledProviders:", '  - "omp-managed"', '  - "claude-plugins"', "contextFiles:", "  extra: []"]) expect(lines).toContain(line);
 	expect(lines.filter(l => /Project/.test(l))).toEqual([]);
+	for (const dead of ["enabledProviders", "enableClaudeUser", "enableCodexUser", "enableOpencodeUser", "commands:"]) expect(text).not.toContain(dead);
+});
+
+test("the owner's slash commands (omp agent folder, ~/.agent, ~/.agents) and the MCP servers of the agent folder's mcp.json and .mcp.json are disabled; a command the repo defines keeps its name", () => {
+	for (const dir of [join(root, "agent", "commands"), join(root, "home", ".agent", "commands"), join(root, "home", ".agents", "commands"), join(root, "kappa", "work", ".omp", "commands")]) mkdirSync(dir, { recursive: true });
+	writeFileSync(join(root, "agent", "commands", "owner-cmd.md"), "x");
+	writeFileSync(join(root, "agent", "commands", "shared.md"), "x");
+	writeFileSync(join(root, "home", ".agent", "commands", "home-cmd.md"), "x");
+	writeFileSync(join(root, "home", ".agents", "commands", "homes-cmd.md"), "x");
+	writeFileSync(join(root, "kappa", "work", ".omp", "commands", "shared.md"), "the repo's own command");
+	writeFileSync(join(root, "agent", "mcp.json"), JSON.stringify({ mcpServers: { "owner-mcp": {}, both: {} } }));
+	writeFileSync(join(root, "agent", ".mcp.json"), JSON.stringify({ mcpServers: { both: {}, "dot-mcp": {} } }));
+	omp.start(lane("kappa"));
+	omp.start(orchestrator());
+	const off = (i: number) => overlayOf(started[i]!.argv).split("\n").filter(l => /^ {2}- "(slash-command|mcp):/.test(l));
+	const servers = ['  - "mcp:both"', '  - "mcp:dot-mcp"', '  - "mcp:owner-mcp"'];
+	expect(off(0)).toEqual(['  - "slash-command:home-cmd"', '  - "slash-command:homes-cmd"', '  - "slash-command:owner-cmd"', ...servers]);
+	expect(off(1)).toEqual(['  - "slash-command:home-cmd"', '  - "slash-command:homes-cmd"', '  - "slash-command:owner-cmd"', '  - "slash-command:shared"', ...servers]);
+});
+
+test("the owner's SYSTEM.md cannot replace the prompt: an empty --system-prompt unless the repo has a SYSTEM.md or SYSTEM_TEMPLATE.md of its own in .omp, .agent or .agents, which omp then takes first", () => {
+	const flag = (argv: string[]) => argv.slice(argv.indexOf("--system-prompt"), argv.indexOf("--system-prompt") + 2);
+	omp.start(lane("lam"));
+	expect(flag(started[0]!.argv)).toEqual(["--system-prompt", ""]);
+	for (const [name, file] of [["mu", ".omp/SYSTEM.md"], ["nu", ".agents/SYSTEM_TEMPLATE.md"]] as const) {
+		mkdirSync(dirname(join(root, name, "work", file)), { recursive: true });
+		writeFileSync(join(root, name, "work", file), "the repo's own prompt");
+		omp.start(lane(name));
+		expect(started.at(-1)!.argv).not.toContain("--system-prompt");
+	}
 });
 
 test("a fallback list the hub supplies is the chain of the process's model; the hub driving the switches means no chain at all", () => {
@@ -276,10 +306,10 @@ test("the repo's own rules stay: a rule the lane's repo defines under the owner'
 	writeFileSync(join(repoRules, "owner-b.md"), "the repo's own rule");
 	omp.start(lane("gamma"));
 	const disabled = (argv: string[]) => overlayOf(argv).split("\n").filter(l => l.startsWith('  - "'));
-	expect(disabled(started[0]!.argv)).toEqual(['  - "context-file:user:AGENTS.md"', '  - "rule:RULES"', '  - "rule:owner-a"']);
+	expect(disabled(started[0]!.argv)).toEqual(['  - "omp-managed"', '  - "claude-plugins"', '  - "context-file:user:AGENTS.md"', '  - "rule:RULES"', '  - "rule:owner-a"']);
 	process.env.PI_CODING_AGENT_DIR = join(root, "no-such-agent-dir");
 	omp.start(orchestrator());
-	expect(disabled(started[1]!.argv)).toEqual(['  - "context-file:user:AGENTS.md"', '  - "rule:RULES"']);
+	expect(disabled(started[1]!.argv)).toEqual(['  - "omp-managed"', '  - "claude-plugins"', '  - "context-file:user:AGENTS.md"', '  - "rule:RULES"']);
 });
 
 test("user rules under ~/.agent/rules and ~/.agents/rules are disabled like the omp agent folder's; a repo rule of the same name in .agent/rules, .agents/rules or .omp/rules keeps a home rule enabled, but only .omp/rules exempts the omp agent folder's rule, which outranks .agent(s)", () => {
@@ -329,7 +359,8 @@ test("under the API-key ban no key reaches the process: not the key variables, n
 	for (const k of KEY_VARS) process.env[k] = "sk-ant-secret";
 	omp.start(lane("alpha", { env: { DOTZ_LANE: "alpha", ...keyEnv } }));
 	const { argv, env, writes } = started[0]!;
-	for (const k of [...KEY_VARS, "DOTZ_KEY_PROVIDER", "DOTZ_KEY_VALUE", "DOTZ_KEY_FILE"]) expect(env).not.toHaveProperty(k);
+	for (const k of ["DOTZ_KEY_PROVIDER", "DOTZ_KEY_VALUE", "DOTZ_KEY_FILE"]) expect(env).not.toHaveProperty(k);
+	for (const k of KEY_VARS) expect(env[k]).toBe(" ");
 	expect(env.DOTZ_LANE).toBe("alpha");
 	expect(argv[argv.indexOf("--model") + 1]).toBe("anthropic/test-lane:medium");
 	expect(writes).toEqual([]);

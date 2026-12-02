@@ -166,7 +166,7 @@ test("without a payload the argv and overlay are what they were: no payload entr
 	expect(unset).toEqual(ompArgv(plain));
 	expect(unset.filter(a => a === "--extension")).toEqual(["--extension"]);
 	expect(overlayText(unset)).toBe(readFileSync(writeOverlay(plain), "utf8"));
-	expect(overlayText(unset)).toContain("  customDirectories: []\ncommands:\n");
+	expect(overlayText(unset)).toContain("  customDirectories: []\ndisabledProviders:\n");
 	expect(overlayText(unset)).not.toContain("workspace:");
 	expect(ompArgv(lane()).filter(a => a === "--extension")).toEqual(["--extension"]);
 });

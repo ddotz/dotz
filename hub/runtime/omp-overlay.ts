@@ -5,6 +5,7 @@ import { apiKeyBan } from "../apikey-policy.ts";
 import { chainAfter, DATA_DIR, fallbackChain, lanesMaxWorkers, log, parseSelector, selectorOf, workerIdleMin, writeAtomic } from "../config.ts";
 import type { CodingHarness } from "../done-gate.ts";
 import { keyedWorker } from "../fallback.ts";
+import { ompAgentDir } from "../omp-dirs.ts";
 import { lookupModel, workersOf } from "../lanegates.ts";
 import { safeDir } from "../session-key.ts";
 import { orchestratorKeepRecent } from "./omo-settings.ts";
@@ -32,10 +33,10 @@ function maxEffortOf(w: Workers): string {
 /** The home omp resolves user-level folders from: env HOME first. */
 export const homeDir = (): string => process.env.HOME ?? homedir();
 
-const ompAgentDir = (): string => process.env.PI_CODING_AGENT_DIR || join(homeDir(), ".omp", "agent");
+const agentDir = (): string => ompAgentDir(process.env, homeDir());
 
-/** Every folder omp loads user-level rules from: its agent dir and the `agent`/`agents` providers' home dirs. */
-export const userRuleDirs = (): string[] => [join(ompAgentDir(), "rules"), join(homeDir(), ".agent", "rules"), join(homeDir(), ".agents", "rules")];
+/** Every folder omp loads user-level `kind` files (rules, commands) from: its agent dir and the `agent`/`agents` providers' home dirs. */
+export const userDirs = (kind: "rules" | "commands"): string[] => [join(agentDir(), kind), join(homeDir(), ".agent", kind), join(homeDir(), ".agents", kind)];
 
 function ruleNames(dir: string): string[] {
 	try {
@@ -47,18 +48,33 @@ function ruleNames(dir: string): string[] {
 
 const quoted = (items: string[], indent: string): string => items.map(i => `${indent}- ${JSON.stringify(i)}\n`).join("");
 
+function userNames(cwd: string, kind: "rules" | "commands"): string[] {
+	const ownOmp = new Set(ruleNames(join(cwd, ".omp", kind)));
+	const ownAgents = new Set([".agent", ".agents"].flatMap(d => ruleNames(join(cwd, d, kind))));
+	const [inAgentDir, ...inHome] = userDirs(kind);
+	const fromAgentDir = ruleNames(inAgentDir!).filter(n => !ownOmp.has(n));
+	const fromHome = inHome.flatMap(ruleNames).filter(n => !ownOmp.has(n) && !ownAgents.has(n));
+	return [...new Set([...fromAgentDir, ...fromHome])];
+}
+
+/** The servers of the owner's user-level MCP files in the omp agent dir. */
+export function userMcpServers(): string[] {
+	return ["mcp.json", ".mcp.json"].flatMap(f => {
+		try {
+			return Object.keys(JSON.parse(readFileSync(join(agentDir(), f), "utf8"))?.mcpServers ?? {});
+		} catch {
+			return [];
+		}
+	});
+}
+
 function isolationYaml(cwd: string, coding?: CodingHarness): string {
-	const ownOmp = new Set(ruleNames(join(cwd, ".omp", "rules")));
-	const ownAgents = new Set([".agent", ".agents"].flatMap(d => ruleNames(join(cwd, d, "rules"))));
-	const [agentDirRules, ...homeRuleDirs] = userRuleDirs();
-	const fromAgentDir = ruleNames(agentDirRules!).filter(n => !ownOmp.has(n));
-	const fromHome = homeRuleDirs.flatMap(ruleNames).filter(n => !ownOmp.has(n) && !ownAgents.has(n));
 	const payloadRules = new Set(coding?.rules ? ruleNames(coding.rules) : []);
-	const userRules = [...new Set([...fromAgentDir, ...fromHome])].filter(n => !payloadRules.has(n)).sort();
-	const off = ["context-file:user:AGENTS.md", "rule:RULES", ...userRules.map(n => `rule:${n}`)];
-	const userSkills = ["enablePiUser", "enableAgentsUser", "enableClaudeUser", "enableCodexUser"].map(k => `  ${k}: false\n`).join("");
-	const userCommands = ["enableClaudeUser", "enableOpencodeUser"].map(k => `  ${k}: false\n`).join("");
-	return `advisor:\n  enabled: false\nmemory:\n  backend: "off"\nenabledProviders: []\nskills:\n${userSkills}  customDirectories:${coding?.skills ? `\n${quoted([coding.skills], "    ")}` : " []\n"}commands:\n${userCommands}disabledExtensions:\n${quoted(off, "  ")}${coding?.context ? `workspace:\n  additionalDirectories:\n${quoted([coding.dir], "    ")}` : ""}`;
+	const rules = userNames(cwd, "rules").filter(n => !payloadRules.has(n)).sort();
+	const commands = userNames(cwd, "commands").sort();
+	const servers = [...new Set(userMcpServers())].sort();
+	const off = ["context-file:user:AGENTS.md", "rule:RULES", ...rules.map(n => `rule:${n}`), ...commands.map(n => `slash-command:${n}`), ...servers.map(n => `mcp:${n}`)];
+	return `advisor:\n  enabled: false\nmemory:\n  backend: "off"\nskills:\n  enablePiUser: false\n  enableAgentsUser: false\n  customDirectories:${coding?.skills ? `\n${quoted([coding.skills], "    ")}` : " []\n"}disabledProviders:\n  - "omp-managed"\n  - "claude-plugins"\ncontextFiles:\n  extra: []\ndisabledExtensions:\n${quoted(off, "  ")}${coding?.context ? `workspace:\n  additionalDirectories:\n${quoted([coding.dir], "    ")}` : ""}`;
 }
 
 function retryYaml(chains: Chains): string {
@@ -88,7 +104,7 @@ function orchestratorWorkers(o: SpawnOpts): Workers {
 
 const userAgents = (cwd: string, coding?: CodingHarness): string[] => {
 	const own = new Set([...ruleNames(join(cwd, ".omp", "agents")), ...(coding?.agents ? ruleNames(coding.agents) : [])]);
-	return [...new Set(ruleNames(join(ompAgentDir(), "agents")))].filter(n => !own.has(n)).sort();
+	return [...new Set(ruleNames(join(agentDir(), "agents")))].filter(n => !own.has(n)).sort();
 };
 
 function processChainKey(o: SpawnOpts, w: Workers): string {
@@ -127,9 +143,11 @@ export const routesFileOf = (o: SpawnOpts): string => join(dirname(sessionOf(o).
  * session, each lane) has a file of its own, replaced atomically at each spawn, so no start reads a file another one rewrites
  * and a changed setting applies the next time that session starts.
  * Over the owner's own omp settings and context it switches off the advisor and omp's memory, the owner's user-level
- * AGENTS.md, RULES.md, rules (in the omp agent dir and in ~/.agent/rules and ~/.agents/rules), skills and task agents (the repo's own AGENTS.md, rules, skills and agents stay: only the user
- * toggles of the skill and command sources and the foreign user-level discovery sources are turned off), and the wait for a usage reset (the hub
- * handles limits). Fallback chains of the process's model and of its task and lookup roles are what the hub supplied, else
+ * AGENTS.md, RULES.md, rules and slash commands (in the omp agent dir and in ~/.agent and ~/.agents), skills, managed skills, task agents,
+ * the MCP servers of the agent dir's mcp.json and .mcp.json, marketplace plugins and the extra context files of the owner's config.yml
+ * (the repo's own AGENTS.md, rules, commands, skills and agents stay: only the user toggles of the skill sources, the `omp-managed` and
+ * `claude-plugins` discovery providers and the owner's names are turned off), and the wait for a usage reset (the hub handles limits).
+ * Fallback chains of the process's model and of its task and lookup roles are what the hub supplied, else
  * an explicit empty chain, so no chain of the owner's settings moves a dotz process.
  * omp picks a chain by the exact model id (with its thinking level), then `provider/*`, then the role, and a key without a
  * thinking level matches the model at any level, so a bare key would carry the process's chain for workers on the same model

@@ -145,6 +145,35 @@ test("user_isolation: a rule of ~/.agent/rules or ~/.agents/rules that reaches t
 	expect(two.note).toContain(".agents/rules/home-two.md");
 });
 
+test("user_isolation: the owner's SYSTEM.md, extra context file, slash commands, managed skills, marketplace plugin skills and commands, and MCP servers each fail when they reach the process", async () => {
+	const plugin = join(root, "home", ".omp", "plugins", "cache", "mkt");
+	for (const dir of [join(root, "agent", "commands"), join(root, "home", ".agents", "commands"), join(root, "agent", "managed-skills", "learned"), join(plugin, "skills", "plugskill"), join(plugin, "commands")]) mkdirSync(dir, { recursive: true });
+	writeFileSync(join(root, "agent", "SYSTEM.md"), "The owner's replacement system prompt, word for word.\n");
+	writeFileSync(join(root, "agent", "EXTRA.md"), "The owner's extra context file that config.yml names.\n");
+	writeFileSync(join(root, "agent", "config.yml"), "contextFiles:\n  extra:\n    - EXTRA.md\n");
+	writeFileSync(join(root, "agent", "commands", "ownercmd.md"), "x");
+	writeFileSync(join(root, "home", ".agents", "commands", "homecmd.md"), "x");
+	writeFileSync(join(plugin, "commands", "plugcmd.md"), "x");
+	writeFileSync(join(root, "home", ".omp", "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "mktplug@market": [{ scope: "user", installPath: plugin }] } }));
+	writeFileSync(join(root, "agent", "mcp.json"), JSON.stringify({ mcpServers: { "owner-mcp": {} } }));
+	expect((await run(probesFor({ prompt: "just the repo's own context", commands: ["compact", "repocmd"] }), "user_isolation")).result).toBe("ok");
+	const cases: [Loaded, string][] = [
+		[{ prompt: "The owner's replacement system prompt, word for word." }, "SYSTEM.md"],
+		[{ prompt: "The owner's extra context file that config.yml names." }, "EXTRA.md"],
+		[{ commands: ["ownercmd"] }, "commands/ownercmd.md"],
+		[{ commands: ["homecmd"] }, ".agents/commands/homecmd.md"],
+		[{ commands: ["skill:learned"] }, "managed-skills/learned"],
+		[{ commands: ["skill:plugskill"] }, "plugin mktplug skill plugskill"],
+		[{ commands: ["mktplug:plugcmd"] }, "plugin mktplug command plugcmd"],
+		[{ tools: ["harness_doctor", ...DOTZ_TOOLS, "mcp__owner_mcp_search"] }, "mcp server owner-mcp"],
+	];
+	for (const [loaded, named] of cases) {
+		const r = await run(probesFor(loaded), "user_isolation");
+		expect(r.result).toBe("fail");
+		expect(r.note).toContain(named);
+	}
+});
+
 test("fallback_chain: the overlay carries the hub's chain and the lane's task chain; an owner key that still reaches the process fails", async () => {
 	const ok = await run(probesFor({}), "fallback_chain");
 	expect(ok.result).toBe("ok");

@@ -6,8 +6,8 @@ import { removeSessionsFor } from "../cleanup.ts";
 import { parseSelector, splitThinking, THINKING_LEVELS } from "../config.ts";
 import { runLimited } from "../run-limited.ts";
 import { type ProbeOutcome, type Probes, Run } from "./claude-probes.ts";
-import { EXTENSION, ompArgv } from "./omp.ts";
-import { homeDir, userRuleDirs } from "./omp-overlay.ts";
+import { EXTENSION, ompArgv, ompEnv } from "./omp.ts";
+import { homeDir, userDirs, userMcpServers } from "./omp-overlay.ts";
 import type { AgentEvent, RuntimeAdapter, SpawnOpts } from "./types.ts";
 import type { ProbeCtx } from "./verify.ts";
 
@@ -109,7 +109,7 @@ async function snapshot(ctx: ProbeCtx, deps: OmpProbeDeps, name: string): Promis
 	const opts = spawnOpts(ctx, name);
 	const argv = deps.argv(opts);
 	const stdin = [{ id: "state", type: "get_state" }, { id: "commands", type: "get_available_commands" }].map(f => `${JSON.stringify(f)}\n`).join("");
-	const env = withoutApiKeys({ PI_CACHE_RETENTION: "long", ...process.env, ...opts.env, DOTZ_RUNTIME: "omp" });
+	const env = ompEnv({ PI_CACHE_RETENTION: "long", ...process.env, ...opts.env, DOTZ_RUNTIME: "omp" });
 	const limit = Math.min(ctx.timeoutMs, SNAPSHOT_MS);
 	const r = await deps.run(argv, limit, { cwd: opts.cwd, env, stdin });
 	if (r.timedOut) throw new Error(`omp did not answer get_state within ${Math.round(limit / 1000)}s`);
@@ -143,17 +143,49 @@ const namesIn = (dir: string, pick: (f: string) => string | undefined): string[]
 	}
 };
 
+const mdNames = (dir: string): string[] => namesIn(dir, f => (f.endsWith(".md") ? f.slice(0, -3) : undefined));
+const skillNames = (dir: string): string[] => namesIn(dir, f => (f.startsWith(".") ? undefined : f));
+const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const mcpId = (s: string): string => s.replace(/[^a-z0-9]/gi, "_").toLowerCase();
+
+function marketplacePlugins(): { name: string; dir: string }[] {
+	try {
+		const reg = JSON.parse(readFileSync(join(homeDir(), process.env.PI_CONFIG_DIR || ".omp", "plugins", "installed_plugins.json"), "utf8")) as { plugins?: Record<string, { installPath?: string }[]> };
+		return Object.entries(reg.plugins ?? {}).flatMap(([id, installs]) => (Array.isArray(installs) ? installs : []).flatMap(i => (typeof i?.installPath === "string" ? [{ name: id.split("@")[0]!, dir: i.installPath }] : [])));
+	} catch {
+		return [];
+	}
+}
+
+function extraContextFiles(dir: string): string[] {
+	try {
+		const extra = (Bun.YAML.parse(readFileSync(join(dir, "config.yml"), "utf8")) as { contextFiles?: { extra?: unknown } } | null)?.contextFiles?.extra;
+		return Array.isArray(extra) ? extra.filter((f): f is string => typeof f === "string") : [];
+	} catch {
+		return [];
+	}
+}
+
 function leaks(snap: Snapshot, dir: string): string[] {
 	const found: string[] = [];
-	for (const f of ["RULES.md", "AGENTS.md"]) if (marks(join(dir, f)).some(m => snap.prompt.includes(m))) found.push(f);
-	const ruleDirs = userRuleDirs();
-	for (const ruleDir of ruleDirs) {
-		const label = ruleDir === ruleDirs[0] ? "rules" : `${basename(dirname(ruleDir))}/rules`;
-		for (const rule of namesIn(ruleDir, f => (/\.mdc?$/.test(f) ? f : undefined))) if (marks(join(ruleDir, rule)).some(m => snap.prompt.includes(m))) found.push(`${label}/${rule}`);
+	const inPrompt = (file: string) => marks(file).some(m => snap.prompt.includes(m));
+	const skillLoaded = (skill: string) => snap.commands.includes(`skill:${skill}`) || new RegExp(`^- ${escaped(skill)}:`, "m").test(snap.prompt);
+	for (const f of ["RULES.md", "AGENTS.md", "SYSTEM.md", ...extraContextFiles(dir)]) if (inPrompt(join(dir, f))) found.push(f);
+	for (const home of [".agent", ".agents"]) if (inPrompt(join(homeDir(), home, "SYSTEM.md"))) found.push(`${home}/SYSTEM.md`);
+	for (const kind of ["rules", "commands"] as const) {
+		const kindDirs = userDirs(kind);
+		for (const kindDir of kindDirs) {
+			const label = kindDir === kindDirs[0] ? kind : `${basename(dirname(kindDir))}/${kind}`;
+			if (kind === "rules") for (const rule of namesIn(kindDir, f => (/\.mdc?$/.test(f) ? f : undefined))) if (inPrompt(join(kindDir, rule))) found.push(`${label}/${rule}`);
+			if (kind === "commands") for (const command of mdNames(kindDir)) if (snap.commands.includes(command)) found.push(`${label}/${command}.md`);
+		}
 	}
-	for (const skill of namesIn(join(dir, "skills"), f => (f.startsWith(".") ? undefined : f))) {
-		if (snap.commands.includes(`skill:${skill}`) || new RegExp(`^- ${skill.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:`, "m").test(snap.prompt)) found.push(`skills/${skill}`);
+	for (const sub of ["skills", "managed-skills"]) for (const skill of skillNames(join(dir, sub))) if (skillLoaded(skill)) found.push(`${sub}/${skill}`);
+	for (const plugin of marketplacePlugins()) {
+		for (const skill of skillNames(join(plugin.dir, "skills"))) if (skillLoaded(skill)) found.push(`plugin ${plugin.name} skill ${skill}`);
+		for (const command of mdNames(join(plugin.dir, "commands"))) if (snap.commands.includes(`${plugin.name}:${command}`)) found.push(`plugin ${plugin.name} command ${command}`);
 	}
+	for (const server of userMcpServers()) if ([...snap.tools].some(t => mcpId(t).startsWith(`mcp__${mcpId(server)}_`))) found.push(`mcp server ${server}`);
 	return found;
 }
 
@@ -453,7 +485,7 @@ export function makeOmpProbes(adapter: RuntimeAdapter, deps: OmpProbeDeps = REAL
 			const snap = await snapshot(ctx, deps, "isolation");
 			const found = leaks(snap, ownerDir());
 			if (found.length) return fail(`the owner's ${found.slice(0, 6).join(", ")}${found.length > 6 ? ` and ${found.length - 6} more` : ""} reach the dotz process (${ownerDir()})`);
-			return ok("none of the owner's RULES.md, AGENTS.md, rules (omp agent folder, ~/.agent, ~/.agents) or skills of the omp agent folder is in the process's prompt or command list");
+			return ok("none of the owner's RULES.md, AGENTS.md, SYSTEM.md, extra context files, rules and slash commands (omp agent folder, ~/.agent, ~/.agents), skills and managed skills of the omp agent folder, marketplace plugin skills and commands, or MCP servers of the agent folder is in the process's prompt, tool list or command list");
 		}),
 
 		fallback_chain: guarded(ctx => fallbackProbe(ctx, deps)),
