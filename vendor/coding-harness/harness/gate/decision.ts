@@ -9,7 +9,7 @@ import type { Finding, Preexisting } from "./types.ts";
 import { isRecord, message } from "./util.ts";
 
 /** The same unsatisfied state is refused this many times in a row before the stop passes as unsatisfied. */
-export const MAX_BLOCKS = 1;
+export const MAX_BLOCKS = 3;
 
 /** One run, from prompt to allowed stop, is refused this many times in total for failures, findings and missing evidence, whatever those were. */
 export const MAX_REFUSALS = 8;
@@ -119,7 +119,7 @@ export function decideStop(results: readonly RepoResult[], memory: RunMemory): D
 	const signature = createHash("sha256").update(hard.map(p => `${p.repo}|${p.kind}|${p.name}|${p.state}`).sort().join("\n")).digest("hex");
 	const repeated = hard.length > 0 && memory.streak?.signature === signature ? memory.streak : undefined;
 	if (hard.length > 0 && memory.refusals >= MAX_REFUSALS) return letThrough({ en: `this run was refused ${MAX_REFUSALS} times`, ko: `이번 실행에서 ${MAX_REFUSALS}번 거절했습니다` });
-	if (repeated !== undefined && repeated.blocks >= MAX_BLOCKS) return letThrough({ en: "the same unsatisfied state was already refused", ko: "같은 미충족 상태를 이미 거절했습니다" });
+	if (repeated !== undefined && repeated.blocks >= MAX_BLOCKS) return letThrough({ en: `the same unsatisfied state was refused ${MAX_BLOCKS} times`, ko: `같은 미충족 상태를 ${MAX_BLOCKS}번 거절했습니다` });
 	const streak: Streak | undefined = hard.length === 0 ? memory.streak : { signature, blocks: (repeated?.blocks ?? 0) + 1 };
 	if (waiting.length > 0) {
 		if (hard.length === 0 && memory.waits >= MAX_WAITS) return letThrough({ en: `this run was refused ${MAX_WAITS} times only because a check was still running`, ko: `이번 실행에서 검사가 아직 실행 중이라는 이유만으로 ${MAX_WAITS}번 거절했습니다` });

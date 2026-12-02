@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { acceptedGateFiles, acceptedTextAt, driftedGateFiles } from "../gate/accepted-gate.ts";
 import { askFindings } from "../gate/ask.ts";
-import { MAX_BLOCKS, MAX_REFUSALS } from "../gate/decision.ts";
+import { MAX_REFUSALS } from "../gate/decision.ts";
 import { gateFilePath, matchesAny, readGateFile } from "../gate/gate-file.ts";
 import { inDotz } from "../gate/host.ts";
 import { formatFindings } from "../gate/escape.ts";
@@ -19,6 +19,7 @@ import { baselineTextAt } from "./session.ts";
 import type { HostGateState } from "./session.ts";
 
 const CHECK_WAIT_MS = 45_000;
+const SAME_FINDINGS_REFUSALS = 1;
 
 export type StopVerdict = { kind: "allow"; notice?: string } | { kind: "refuse"; reason: string };
 
@@ -178,7 +179,7 @@ export async function judgeStop(input: StopJudgment): Promise<StopVerdict> {
 			state.stopState.codeRefusalCount = 1;
 		}
 		const unresolved = codeProblems.map(problem => `- ${problem.text}`).join("\n");
-		if (state.stopState.codeRefusalCount > MAX_BLOCKS) {
+		if (state.stopState.codeRefusalCount > SAME_FINDINGS_REFUSALS) {
 			return allow(`done-gate: these findings were already refused and did not change; letting the session finish with them:\n${unresolved}`);
 		}
 		if (state.stopState.refusals >= MAX_REFUSALS) {
