@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { whereis } from "../checkouts/place.ts";
+import { inDotz } from "../gate/host.ts";
 import { BUDGET_5H_EST } from "./budget.ts";
 import { type Fields, fieldsOf } from "./host-types.ts";
 import { WRITING_AGENTS } from "./shell.ts";
@@ -102,23 +103,22 @@ export function checkTaskInput(input: unknown, isolate = true, roots: string[] =
 		const entry = fieldsOf(item);
 		const brief = typeof entry.task === "string" ? entry.task : "";
 		const label = `tasks[${i}]`;
-		if (WRITING_AGENTS.has(String(entry.agent ?? "task")) && WHOLE_SUITE.test(`${brief}\n${context}`))
+		if (!inDotz() && WRITING_AGENTS.has(String(entry.agent ?? "task")) && WHOLE_SUITE.test(`${brief}\n${context}`))
 			problems.push(`${label} asks a writing worker for the whole test suite; a worker runs only the tests of the files it changed and the whole suite is run once per batch in the main session. Name the affected test files instead (e.g. "bun test <files>") and run the whole suite yourself before landing`);
 		if (isolate && entry.isolated !== true && !WRITING_AGENTS.has(String(entry.agent ?? "task")) && APPLIES_PATCH.test(withBriefFiles(`${brief}\n${context}`, read)))
 			problems.push(`${label} tells a worker that shares this checkout to apply a patch (git apply / git am); a patch is applied only in a private copy: add isolated: true to that task`);
 	});
 	if (problems.length) return { reason: `Worker brief rejected by orchestrator-guard (RULES.md):\n- ${problems.join("\n- ")}\nRewrite the task call and retry.` };
 	let anyIsolated = false;
-	const parallel = isolate && items.filter(item => WRITING_AGENTS.has(String(fieldsOf(item).agent ?? "task"))).length > 1;
 	const forced: string[] = [];
 	const rewritten: string[] = [];
 	const tasks = items.map((item, i) => {
 		const entry = fieldsOf(item);
 		const label = `tasks[${i}]${typeof entry.name === "string" && entry.name ? ` (${entry.name})` : ""}`;
 		const next: Fields = typeof entry.task === "string" && !entry.task.includes(BUDGET_MARKER) ? { ...entry, task: `${entry.task}\n\n${BRIEF_FOOTER}` } : { ...entry };
-		if (WRITING_AGENTS.has(String(entry.agent ?? "task"))) {
-			if (parallel && entry.isolated !== true) forced.push(label);
-			next.isolated = parallel;
+		if (isolate && WRITING_AGENTS.has(String(entry.agent ?? "task")) && entry.isolated !== true) {
+			next.isolated = true;
+			forced.push(label);
 		}
 		if (next.isolated && roots.length && typeof next.task === "string") {
 			const relative = relativizeRoots(next.task, roots);
@@ -131,7 +131,7 @@ export function checkTaskInput(input: unknown, isolate = true, roots: string[] =
 	const relativeContext = anyIsolated && context ? relativizeRoots(context, roots) : context;
 	if (relativeContext !== context) rewritten.push("context");
 	const notice = [
-		forced.length ? `${forced.join(", ")} spawned with isolated: true: parallel writing workers each run in their own worktree (a lone writer runs in this checkout). Give each one files no other writer touches and, when the repo uses bun, have it run bun install in its worktree first. Each change comes back as a .patch: read and git apply them one by one in this checkout, run the check after each, then delete the kept patches; finished task worktrees are swept by worktree cleanup.` : "",
+		forced.length ? `${forced.join(", ")} spawned with isolated: true: writing workers always run in their own worktree, so their changes come back as a .patch you read and apply with git apply, not in this checkout.` : "",
 		rewritten.length ? `Absolute checkout paths in ${rewritten.join(", ")} were rewritten relative to the worktree root, so the worker edits its own copy.` : "",
 	].filter(Boolean);
 	return {

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { stateDir } from "./log.ts";
-import { changedFiles, committedFiles, git, hashFile, mapLimit, takeSnapshot } from "./snapshot.ts";
+import { changedFiles, committedBefore, committedFiles, git, hashFile, mapLimit, takeSnapshot } from "./snapshot.ts";
 import type { Snapshot } from "./snapshot.ts";
 import type { TextAt } from "./types.ts";
 
@@ -85,7 +85,7 @@ export class BaseTexts {
 	 */
 	async moveBrought(before: Snapshot, startedAt: number, signal: AbortSignal): Promise<void> {
 		const after = await takeSnapshot(this.repo, signal);
-		if (after.head === before.head || after.head === "none" || !(await this.predates(after.head, startedAt, signal))) return;
+		if (after.head === before.head || after.head === "none" || !(await committedBefore(this.repo, after.head, startedAt, signal))) return;
 		const files = (await committedFiles(this.repo, before.head, after.head, signal)).filter(file => !this.changed.has(file) && !Object.hasOwn(after.dirty, file));
 		await mapLimit(files, SAVE_CONCURRENCY, async file => this.keep(file, await hashFile(this.repo, file, signal), signal));
 		this.seenHead = after.head;
@@ -114,11 +114,6 @@ export class BaseTexts {
 	dispose(): void {
 		this.disposed = true;
 		if (this.dir !== undefined) rmSync(this.dir, { recursive: true, force: true });
-	}
-
-	private async predates(commit: string, startedAt: number, signal: AbortSignal): Promise<boolean> {
-		const committed = (await git(this.repo, ["show", "-s", "--format=%ct", commit], signal)).trim();
-		return /^\d+$/.test(committed) && Number(committed) < Math.floor(startedAt / 1000);
 	}
 
 	private async ignored(file: string, signal: AbortSignal): Promise<boolean> {

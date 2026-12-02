@@ -133,6 +133,11 @@ export async function committedFiles(repo: string, from: string, to: string, sig
 	return out.split("\0").filter(Boolean);
 }
 
+export async function committedBefore(repo: string, commit: string, startedAt: number, signal: AbortSignal): Promise<boolean> {
+	const committed = (await git(repo, ["show", "-s", "--format=%ct", commit], signal)).trim();
+	return /^\d+$/.test(committed) && Number(committed) < Math.floor(startedAt / 1000);
+}
+
 /** Files committed since the baseline, dirty files whose hash differs from it, and files that were dirty then and are clean now (reverted, stashed or committed). */
 export function changedFiles(base: Snapshot, now: Snapshot, committed: readonly string[]): string[] {
 	const out = new Set(committed);

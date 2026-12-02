@@ -15,26 +15,20 @@ export interface RestartRequest {
 	clean?: boolean;
 }
 
-/** What the session is doing when a restart is considered: `jobs` counts its running background jobs, `submits` says the composer sends to this session (not to a viewed subagent) and can submit now. */
+/** What the session is doing when a restart is considered: `jobs` counts its running background jobs, `draft` is the composer's text. */
 export interface Moment {
 	idle: boolean;
 	pending: boolean;
 	jobs: number;
-	submits: boolean;
 	draft: string;
 }
 
-/** The part of omp's TUI composer a restart drives: its draft, whether it can submit and which agent it shows, and the native `send` event that submits text as if the user typed it, slash commands included. */
-export interface Composer {
-	getText(): string;
-	handleNativeEvent(event: { type: "send"; text: string }): void;
-	readonly nativeSendable?: boolean;
-	composerState?(): { viewing?: readonly unknown[] };
+interface Ui {
+	notify(text: string, level: "info" | "warning"): void;
+	getEditorText(): string;
+	setEditorText(text: string): void;
+	composer?: unknown;
 }
-
-/** A composer class built the way omp builds its default one, from the theme. */
-export type ComposerClass = new (theme: never) => Composer;
-type EditorFactory = (tui: unknown, theme: never, keys: unknown) => Composer;
 
 interface Ctx {
 	mode?: string;
@@ -43,11 +37,7 @@ interface Ctx {
 	isIdle?(): boolean;
 	hasPendingMessages?(): boolean;
 	getAsyncJobSnapshot?(): { running?: readonly unknown[] } | null;
-	ui?: {
-		notify(text: string, level: "info" | "warning"): void;
-		getEditorComponent?(): EditorFactory | undefined;
-		setEditorComponent?(factory: EditorFactory): void;
-	};
+	ui?: Ui;
 }
 
 interface Schema {
@@ -100,9 +90,9 @@ export function takeRequest(dir: string, sessionId: string, now = Date.now()): R
 	return found.sessionId === sessionId && now - found.at <= STALE_MS ? found : undefined;
 }
 
-/** A restart waits until the session is idle with nothing queued, no background job running, and a composer that submits to it; one for a deploy also waits until nothing is typed in the composer. */
+/** A restart waits until the session is idle with nothing queued and no background job running; one for a deploy also waits until nothing is typed in the composer. */
 export function readyFor(cause: RestartRequest["cause"], moment: Moment): boolean {
-	if (!moment.idle || moment.pending || moment.jobs > 0 || !moment.submits) return false;
+	if (!moment.idle || moment.pending || moment.jobs > 0) return false;
 	return cause === "asked" || moment.draft.trim() === "";
 }
 
@@ -157,7 +147,7 @@ export function resumedText(request: RestartRequest | undefined, loaded: string 
 const text = (body: string, isError = false): ToolResult => ({ content: [{ type: "text", text: body }], details: {}, ...(isError ? { isError } : {}) });
 
 /**
- * Lets an interactive main session restart itself the way `/restart` does, by submitting `/restart` through its own composer:
+ * Lets an interactive main session restart itself the way `/restart` does, by putting `/restart` in its composer and pressing Enter for it (`pressEnter`; when that fails the user is told to press it):
  * when the agent asks (`session_restart`, once the run ends; the resumed session gets a turn to continue; a run the user stops
  * or that errors drops the request), and when the harness deployed on this machine is no longer the one this process loaded
  * (once the session is idle with nothing typed). Either waits while `pendingWork` (done-gate checks left running after a stop)
@@ -170,13 +160,13 @@ const text = (body: string, isError = false): ToolResult => ({ content: [{ type:
  * message to the context. Workers, print, RPC and ACP sessions are left alone. A restart that does not happen is not tried
  * again for the same commit.
  */
-export function createSessionRestart(pi: RestartApi, loadComposer: () => Promise<ComposerClass>, pendingWork: () => number, restoredFile: () => string | undefined): SessionRestart {
+export function createSessionRestart(pi: RestartApi, pressEnter: () => boolean, pendingWork: () => number, restoredFile: () => string | undefined): SessionRestart {
 	let restoreChecked = false;
 	const dir = restartDir();
 	const loaded = setupCommit();
 	let ctx: Ctx | undefined;
 	let sessionId: string | undefined;
-	let composer: Composer | undefined;
+	let ui: Ui | undefined;
 	let asked: RestartRequest | undefined;
 	let resume: { content: string; turn: boolean } | undefined;
 	let runEnded = true;
@@ -187,7 +177,8 @@ export function createSessionRestart(pi: RestartApi, loadComposer: () => Promise
 
 	const restart = (request: RestartRequest) => {
 		if (ctx?.sessionManager?.isSessionOnDisk?.() !== false) saveRequest(dir, { ...request, at: Date.now() });
-		composer?.handleNativeEvent({ type: "send", text: RESTART });
+		ui?.setEditorText(RESTART);
+		if (!pressEnter()) ui?.notify(say({ en: "session-restart: /restart could not be submitted on its own; press Enter to restart.", ko: "session-restart: /restart를 자동으로 제출하지 못했습니다. Enter를 눌러 재시작하세요." }), "warning");
 	};
 
 	const check = () => {
@@ -201,13 +192,12 @@ export function createSessionRestart(pi: RestartApi, loadComposer: () => Promise
 			else pi.sendMessage({ customType: "session-restart", content, display: true }, { triggerTurn: false });
 			return;
 		}
-		if (composer === undefined) return;
+		if (ui === undefined) return;
 		const moment: Moment = {
 			idle: ctx.isIdle?.() === true,
 			pending: ctx.hasPendingMessages?.() === true,
 			jobs: (ctx.getAsyncJobSnapshot?.()?.running?.length ?? 0) + pendingWork(),
-			submits: composer.nativeSendable !== false && (composer.composerState?.().viewing?.length ?? 0) === 0,
-			draft: composer.getText(),
+			draft: ui.getEditorText(),
 		};
 		if (asked !== undefined) {
 			if (!runEnded || !readyFor("asked", moment)) return;
@@ -227,7 +217,7 @@ export function createSessionRestart(pi: RestartApi, loadComposer: () => Promise
 		poll = undefined;
 		ctx = undefined;
 		sessionId = undefined;
-		composer = undefined;
+		ui = undefined;
 		asked = undefined;
 		resume = undefined;
 		runEnded = true;
@@ -235,11 +225,10 @@ export function createSessionRestart(pi: RestartApi, loadComposer: () => Promise
 		clean = false;
 	};
 
-	const join = async (next: Ctx) => {
+	const join = (next: Ctx) => {
 		leave();
 		const id = next.sessionManager?.getSessionId?.();
-		const ui = next.ui;
-		if (next.agent?.kind !== "main" || next.mode !== "tui" || id === undefined || ui?.setEditorComponent === undefined) return;
+		if (next.agent?.kind !== "main" || next.mode !== "tui" || id === undefined || next.ui?.composer === undefined) return;
 		const resumed = takeRequest(dir, id);
 		const typed = !restoreChecked && resumed === undefined && restoredFile() !== undefined && restoredFile() === next.sessionManager?.getSessionFile?.();
 		restoreChecked = true;
@@ -249,25 +238,12 @@ export function createSessionRestart(pi: RestartApi, loadComposer: () => Promise
 			resume = { content: resumedText(resumed, loaded), turn };
 		}
 		ctx = next;
+		ui = next.ui;
 		sessionId = id;
 		if (process.env.HARNESS_RESTART_WATCH !== "0") {
 			poll = setInterval(check, POLL_MS);
 			poll.unref?.();
 		}
-		let Base: ComposerClass;
-		try {
-			Base = await loadComposer();
-		} catch (error) {
-			const reason = error instanceof Error ? error.message : String(error);
-			ui.notify(say({ en: `session-restart: the TUI composer could not be loaded (${reason}); this session cannot restart itself.`, ko: `session-restart: TUI 입력창을 불러오지 못했습니다(${reason}). 이 세션은 스스로 재시작할 수 없습니다.` }), "warning");
-			return;
-		}
-		const previous = ui.getEditorComponent?.();
-		ui.setEditorComponent((tui, theme, keys) => {
-			const made = previous === undefined ? new Base(theme) : previous(tui, theme, keys);
-			composer = made;
-			return made;
-		});
 	};
 
 	pi.on("session_start", (_event, started) => join(started));
@@ -290,7 +266,7 @@ export function createSessionRestart(pi: RestartApi, loadComposer: () => Promise
 			"Restart omp the way /restart does, so changed extensions or a freshly deployed harness are loaded, and go on: the restart runs once this turn ends, resumes this session, and starts a new turn telling you to continue. Use it instead of asking the user to run /restart. After calling it, end the turn with one short line.",
 		parameters: pi.zod.object({ reason: pi.zod.string() }),
 		async execute(_id, params) {
-			if (composer === undefined || sessionId === undefined) return text("session_restart: only an interactive (TUI) main session can restart itself; this one cannot.", true);
+			if (ui === undefined || sessionId === undefined) return text("session_restart: only an interactive (TUI) main session can restart itself; this one cannot.", true);
 			asked = { sessionId, cause: "asked", reason: String(params?.reason ?? "").trim() || "no reason given", at: Date.now() };
 			runEnded = false;
 			return text("Restart queued: it runs once this turn ends and the session is idle; the resumed session starts a turn asking you to continue. End this turn now with one short line.");

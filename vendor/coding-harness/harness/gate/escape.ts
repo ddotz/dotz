@@ -1166,14 +1166,14 @@ function rowOf(item: Finding): string {
 	return [where, item.text ?? ""].filter(part => part !== "").join("  ");
 }
 
-/** One block per finding class: the guidance once, then `file:line  text` rows (at most 20 per class). */
-export function formatFindings(findings: Finding[]): string {
+export function formatFindings(findings: Finding[], { guided = new Set<string>() }: { guided?: ReadonlySet<string> } = {}): string {
 	const byClass = new Map<string, Finding[]>();
 	for (const item of findings) pushTo(byClass, item.class, item);
 	const blocks: string[] = [];
-	for (const group of byClass.values()) {
+	for (const [cls, group] of byClass) {
 		const rows = group.map(rowOf).filter(row => row !== "");
-		const lines = [...new Set(group.map(item => item.message)), ...rows.slice(0, MAX_ROWS_PER_CLASS)];
+		const head = guided.has(cls) ? [`[${cls}] (guidance as before)`] : [...new Set(group.map(item => item.message))];
+		const lines = [...head, ...rows.slice(0, MAX_ROWS_PER_CLASS)];
 		if (rows.length > MAX_ROWS_PER_CLASS) lines.push(`... and ${rows.length - MAX_ROWS_PER_CLASS} more`);
 		blocks.push(lines.join("\n"));
 	}

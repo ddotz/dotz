@@ -147,7 +147,7 @@ export async function afterCommand(state: State, callId: string | undefined, sig
 	await Promise.all(
 		pending.map(async ({ repo, before }) => {
 			try {
-				const texts = state.baselines.get(repo)?.texts;
+				const texts = existingDir(repo) === repo ? state.baselines.get(repo)?.texts : undefined;
 				if (startedAt === undefined) await texts?.move(before, signal);
 				else await texts?.moveBrought(before, startedAt, signal);
 			} catch (error) {

@@ -1,9 +1,9 @@
 import { basename } from "node:path";
 import type { MistakeApi, MistakeCtx } from "./mistakes.ts";
 
-/** Whether this process runs under dotz (the hub sets `DOTZ_RUNTIME` on every runtime it spawns); read at call time. */
+/** Whether this process runs under dotz: the hub sets at least one of these on a session it spawns, whichever runtime runs it; read at call time. */
 export function inDotz(): boolean {
-	return (process.env.DOTZ_RUNTIME ?? "") !== "";
+	return ["DOTZ_RUNTIME", "DOTZ_LANE", "DOTZ_ORCHESTRATOR", "DOTZ_AGY_HOOK"].some(name => (process.env[name] ?? "") !== "");
 }
 
 /**
