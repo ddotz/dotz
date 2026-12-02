@@ -137,14 +137,15 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 	// Reply design 2.3, comment table: "no" only where nothing can have reached the site.
 	const no = (code: string, reason: string, detail?: string, said?: string): ReplyOutcome => ({ ok: false, code, sent: "no", reason, ...(detail ? { detail } : {}), ...(said ? { said } : {}) });
 	const maybe = (code: string, reason: string, detail?: string): ReplyOutcome => ({ ok: false, code, sent: "maybe", reason, ...(detail ? { detail } : {}) });
-	const CONFIG = "사이트 보내기 설정이 올바르지 않아요", UNKNOWN = "보내다가 문제가 생겼어요", REJECTED = "사이트에서 이 글을 받지 않았어요", LIMITED = reasonOf("rate_limited", { app: "사이트" }).text;
+	const CONFIG = "사이트 보내기 설정이 올바르지 않아요", UNKNOWN = "보내다가 문제가 생겼어요", REJECTED = "사이트에서 이 글을 받지 않았어요", SCRIPT_REFUSED = "보내기 스크립트가 올리지 않았어요", LIMITED = reasonOf("rate_limited", { app: "사이트" }).text;
 	const TOO_MANY = /(?:HTTP|status)\s*429\b|(?<![\d(])429로\s*답|too many requests/i;
 	// A script that says why it did not post (`code`, e.g. original_gone when the comment was deleted on the site) keeps that cause, with the
-	// script's own reason as detail; a code that is no surely-not-sent reason, or none, is a refusal.
+	// script's own reason as detail; a code that is no surely-not-sent reason, or none, is a refusal. A refusal the script explains may be its own
+	// pre-post check (a reply promising mail with no mail draft), so it is not blamed on the site; the script's words say which.
 	const refusedBy = (out: { code?: unknown; reason?: unknown }, raw: string): ReplyOutcome => {
 		const said = typeof out.reason === "string" && out.reason.trim() ? out.reason.trim() : undefined;
 		if (isReasonCode(out.code) && policyOf(out.code).class === "no") return no(out.code, reasonOf(out.code, { app: "사이트" }).text, said ?? raw, said);
-		return said && TOO_MANY.test(said) ? no("rate_limited", LIMITED, raw, said) : no("rejected", REJECTED, raw, said);
+		return said && TOO_MANY.test(said) ? no("rate_limited", LIMITED, raw, said) : no("rejected", said ? SCRIPT_REFUSED : REJECTED, raw, said);
 	};
 	const fetchFailure = (e: unknown): ReplyOutcome => {
 		const detail = e instanceof Error ? e.message : String(e);

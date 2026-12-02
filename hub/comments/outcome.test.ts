@@ -100,8 +100,8 @@ test("website script: ok: false with a known code keeps the code and the script'
 	const cases: [string, string, string][] = [
 		['{"ok":false,"code":"original_gone","reason":"x"}', "original_gone", "원래 글이 지워졌어요"],
 		['{"ok":false,"code":"login_expired","reason":"x"}', "login_expired", "사이트 로그인이 풀렸어요"],
-		['{"ok":false,"code":"no_such_code","reason":"x"}', "rejected", "사이트에서 이 글을 받지 않았어요"],
-		['{"ok":false,"reason":"x"}', "rejected", "사이트에서 이 글을 받지 않았어요"],
+		['{"ok":false,"code":"no_such_code","reason":"x"}', "rejected", "보내기 스크립트가 올리지 않았어요"],
+		['{"ok":false,"reason":"x"}', "rejected", "보내기 스크립트가 올리지 않았어요"],
 	];
 	for (const [stdout, code, reason] of cases) {
 		const adapter = websiteAdapter({ exec: async () => ({ code: 0, stdout, stderr: "" }), fetch, secretsDir: dir, siteDir: dir });
