@@ -1,7 +1,11 @@
 // Compatibility probes of the Antigravity runtime (verify.ts runs them from the runtime menu): each starts a real `agy acp`
 // through the adapter in a temp cwd on the model a role on agy runs (gemini-4-neon-high) and checks one thing the hub relies on. Every process a probe
 // starts is stopped afterwards.
-import type { ProbeOutcome, Probes } from "./claude-probes.ts";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { geminiDirOf, HARNESS_PLUGIN } from "./agy-home.ts";
+import { type ProbeOutcome, type Probes, writePayload } from "./claude-probes.ts";
 import { probeRunner } from "./omo-probes.ts";
 import type { AgentEvent, RuntimeAdapter } from "./types.ts";
 
@@ -14,7 +18,17 @@ const toolResults = (events: AgentEvent[]) => events.flatMap(e => (e.type === "a
 const errorRows = (events: AgentEvent[]) => events.flatMap(e => (e.type === "activity" && e.row.type === "error" ? [e.row.text] : []));
 const PONG = "Reply with exactly the single word PONG and nothing else.";
 
-export function makeAgyProbes(adapter: RuntimeAdapter): Probes {
+function filesMentioning(dir: string, id: string): string[] {
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir, { recursive: true, encoding: "utf8" }).filter(f => {
+		const path = join(dir, f);
+		if (f.includes(id)) return true;
+		const st = statSync(path, { throwIfNoEntry: false });
+		return Boolean(st?.isFile() && st.size < 1_000_000 && readFileSync(path, "utf8").includes(id));
+	});
+}
+
+export function makeAgyProbes(adapter: RuntimeAdapter, ownerGeminiDir = join(homedir(), ".gemini")): Probes {
 	const probe = probeRunner(adapter, MODEL);
 
 	return {
@@ -97,7 +111,7 @@ export function makeAgyProbes(adapter: RuntimeAdapter): Probes {
 
 		guard_extension: async () => ({
 			result: "unsupported",
-			note: "the dotz extension (worker brief rules, isolated-worker patch review, budget gate) is an OmO/omp extension agy cannot load; agy gets the RULES.md deny lines and the locked code folder from the dotz plugin hook (deny_lines) and the harness-foundation plugin's guard and done gate when it is installed",
+			note: "the dotz extension (worker brief rules, isolated-worker patch review, budget gate) is an OmO/omp extension agy cannot load; agy gets the RULES.md deny lines and the locked code folder from the dotz plugin hook (deny_lines), and the guard and done gate from the coding harness payload's agy plugin in a coding lane (user_isolation), elsewhere from the owner's harness-foundation plugin when it is installed",
 		}),
 
 		dotz_tools: probe(async (ctx, start, ms) => {
@@ -144,6 +158,26 @@ export function makeAgyProbes(adapter: RuntimeAdapter): Probes {
 			if (!toolCalls(events).some(c => c.tool === "invoke_subagent")) return fail("invoke_subagent was not used");
 			if (!/from-worker/.test(answerOf(events))) return fail(`the worker's result did not come back: "${answerOf(events).slice(0, 80)}"`);
 			return { result: "adapted", note: "agy's own invoke_subagent: the worker runs inside agy and shows as its tool call; its result comes back into the turn (no live worker frames; lanes.worker_model is not pinned, agy picks the subagent model)" };
+		}),
+
+		user_isolation: probe(async (ctx, start, ms) => {
+			const payload = join(ctx.cwd, ".dotz-probe-payload");
+			writePayload(payload);
+			const run = start({ codingHarness: payload });
+			await run.turn(PONG, ms);
+			const ref = await run.session(5000);
+			const id = ref?.match(/\/brain\/([^/]+)\//)?.[1];
+			const dir = ref ? geminiDirOf({ resume: ref, env: {} }) : undefined;
+			if (!id || !dir) return fail(`a coding harness process did not run on a gemini folder of dotz's own (session ${ref ?? "none"})`);
+			const builtin = new Set(existsSync(join(dir, "antigravity-cli", "builtin", "plugins")) ? readdirSync(join(dir, "antigravity-cli", "builtin", "plugins")) : []);
+			const config = existsSync(join(dir, "config", "config.json")) ? (JSON.parse(readFileSync(join(dir, "config", "config.json"), "utf8")) as { plugins?: Record<string, unknown> }) : {};
+			const plugins = Object.keys(config.plugins ?? {}).filter(n => !builtin.has(n));
+			const others = plugins.filter(n => n !== "dotz" && n !== HARNESS_PLUGIN);
+			if (others.length) return fail(`plugins other than dotz's two loaded in a coding harness process: ${others.join(", ")}`);
+			const owner = [join(ownerGeminiDir, "antigravity-cli", "plugin_data"), join(ownerGeminiDir, "antigravity", "plugin_data")].flatMap(d => filesMentioning(d, id).map(f => join(d, f)));
+			if (owner.length) return fail(`a hook of the owner's own plugins ran for conversation ${id}: ${owner.slice(0, 3).join(", ")}`);
+			if (!existsSync(join(dir, "antigravity-cli", "plugin_data", HARNESS_PLUGIN, "hook-ran"))) return fail("the payload plugin's hook did not run");
+			return ok(`a coding harness process ran on ${dir} with plugins ${plugins.join(", ")} (and agy's built-in ${[...builtin].join(", ") || "none"}), the payload plugin's hook ran, and nothing under ${ownerGeminiDir} names conversation ${id}`);
 		}),
 
 		workers_isolated_patch: async () => ({ result: "unsupported", note: "agy subagents edit the workspace (or their own branch) directly; there is no patch handed back for the hub to review before it applies" }),

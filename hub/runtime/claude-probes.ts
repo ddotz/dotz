@@ -93,10 +93,14 @@ const PROBE_PAYLOAD: Record<string, string> = {
 	"harness/gate/bootstrap.ts": "",
 	".claude-plugin/plugin.json": `${JSON.stringify({ name: "dotz-probe-harness", version: "0.0.0", hooks: "./adapters/claude/hooks.json" })}\n`,
 	"adapters/claude/hooks.json": `${JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: 'touch "$HARNESS_AGENT_HOME/hook-ran"' }] }] } })}\n`,
+	"adapters/agy/plugin.json": `${JSON.stringify({ name: "dotz-probe-harness" })}\n`,
+	"adapters/agy/hooks.json": `${JSON.stringify({ "dotz-probe-harness": { PreInvocation: [{ type: "command", command: "bun ./hooks/probe.ts", timeout: 10 }] } })}\n`,
+	"adapters/agy/hooks/probe.ts": 'import { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync(process.env.PLUGIN_DATA!, { recursive: true });\nwriteFileSync(`${process.env.PLUGIN_DATA}/hook-ran`, "");\nconsole.log("{}");\n',
 	"skills/probe-skill/SKILL.md": "---\nname: probe-skill\ndescription: dotz probe skill, never use it\n---\nNothing.\n",
 };
 
-function writePayload(dir: string): void {
+/** A minimal coding harness payload at `dir` for the user_isolation probes: the gate's two files, a Claude Code plugin and an agy plugin each with one hook that leaves a `hook-ran` file, and one skill. */
+export function writePayload(dir: string): void {
 	for (const [f, text] of Object.entries(PROBE_PAYLOAD)) {
 		mkdirSync(dirname(join(dir, f)), { recursive: true });
 		writeAtomic(join(dir, f), text);

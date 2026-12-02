@@ -2,7 +2,15 @@
 // `agy acp` process per session and speaks the Agent Client Protocol to it: newline-delimited JSON-RPC 2.0 on stdin/stdout.
 // The agent loop, its tools, subagents (invoke_subagent), workflows, skills and compaction stay inside agy; this file only
 // hands it prompts and turns its session updates into AgentEvents. dotz's own tools reach it as the MCP server
-// extension/mcp-server.ts, named in session/new; guard and done gate come as agy hooks from the harness-foundation plugin.
+// extension/mcp-server.ts, named in session/new.
+//
+// Coding harness (a process spawned with SpawnOpts.codingHarness): stock agy plus the payload. `--gemini-dir` points agy at a folder
+// in the lane's own dotz folder instead of ~/.gemini (the login stays in the keychain), so none of the owner's plugins, rules or
+// skills load and agy keeps that conversation there. dotz writes two plugins into it: its deny plugin, and the payload as an agy
+// plugin (hooks.json running the payload's adapters/agy hooks with dotz's bun, its standing instructions as rules/AGENTS.md, its
+// skills, its agents as agy subagents). A process resuming a conversation keeps the folder that conversation was born in, so a
+// conversation from before this ran on ~/.gemini resumes there as before. Every other process runs on ~/.gemini with the
+// owner's own plugins (the harness-foundation plugin's guard and done gate when the owner installed it).
 //
 // Seen against a signed-in agy 1.5.20: `session/new` (-32000 "Authentication required" until the owner signs in) answers the
 // models (ids without a provider, `gemini-4-neon-high`, also Claude ones), modes and configOptions; `_meta.antigravity.
@@ -11,15 +19,16 @@
 // update; session/cancel answers the prompt with stopReason "cancelled" at once; session/resume in a new process keeps the
 // history and replays nothing; `/compact` as a prompt writes a CHECKPOINT step. Not seen yet: invoke_subagent frames and how a
 // steered prompt's own request answers.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { parseSelector } from "../config.ts";
+import { withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
 import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { EDIT_TOOLS } from "./agy-deny-hook.ts";
+import { BORN_IN, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir } from "./agy-home.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import type { Probes } from "./claude-probes.ts";
 import { agyBin, detectBinary } from "./detect.ts";
@@ -28,7 +37,7 @@ import { touchedPath, withTouchedFiles } from "./handover-files.ts";
 import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
 
 const DENY_HOOK = join(import.meta.dir, "agy-deny-hook.ts");
-const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR ?? join(homedir(), ".gemini", "config", "plugins", "dotz");
+const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR ?? join(ownerGeminiDir(), "config", "plugins", "dotz");
 
 // dotz's denies reach agy as its own plugin hook (agy-deny-hook.ts), the extension point agy documents; rewritten only when it
 // changed, so the hook always points at this install's code after an update. agy runs it in every session and blocks a call
@@ -45,6 +54,21 @@ export function installPlugin(dir = pluginDir()): void {
 		if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text);
 	}
 }
+
+/** What start() runs. On ~/.gemini exactly what it always ran; on a folder of dotz's own, that folder with dotz's deny plugin and, for a coding harness, the payload plugin, and nothing else. */
+export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, string | undefined>; geminiDir?: string } {
+	const geminiDir = geminiDirOf(o);
+	if (!geminiDir) {
+		installPlugin();
+		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions"], env: { ...process.env, ...o.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" } };
+	}
+	installPlugin(join(geminiDir, "config", "plugins", "dotz"));
+	if (o.codingHarness) installHarnessPlugin(o.codingHarness, geminiDir);
+	else rmSync(join(geminiDir, "config", "plugins", HARNESS_PLUGIN), { recursive: true, force: true });
+	const env = { ...withoutPayloadEnv(process.env), ...o.env, ...(o.codingHarness ? { PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {}), DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
+	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--gemini-dir", geminiDir], env, geminiDir };
+}
+
 const PROTOCOL_VERSION = 1;
 
 type Json = Record<string, any>;
@@ -184,7 +208,7 @@ export class AgyUpdates {
 // agy's own record of a session: one JSON step per line (USER_INPUT with the prompt inside <USER_REQUEST>, PLANNER_RESPONSE with
 // the answer and tool_calls whose argument values are JSON-encoded strings, SYSTEM_MESSAGE and CHECKPOINT that are agy's own).
 // That file is the session ref the hub keeps: like omp's and OmO's session file, the hub resumes a session only while its file exists.
-const transcriptOf = (id: string): string => join(homedir(), ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
+const transcriptOf = (id: string, geminiDir = ownerGeminiDir()): string => join(geminiDir, "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
 const sessionIdOf = (ref: string): string => /\/brain\/([^/]+)\/\.system_generated\//.exec(ref)?.[1] ?? ref;
 const decoded = (v: unknown): unknown => {
 	if (typeof v !== "string") return v;
@@ -196,7 +220,7 @@ const decoded = (v: unknown): unknown => {
 };
 
 /** The last exchanges of a saved agy session as handover text, with the files it edited. */
-export function recentExchanges(ref: string, file = transcriptOf(sessionIdOf(ref))): string | undefined {
+export function recentExchanges(ref: string, file = BORN_IN.test(ref) ? ref : transcriptOf(sessionIdOf(ref))): string | undefined {
 	if (!/^[0-9a-f-]{36}$/.test(sessionIdOf(ref))) return undefined;
 	let raw: string;
 	try {
@@ -252,6 +276,7 @@ class AgyProcess implements AgentProcess {
 	constructor(
 		private readonly proc: ReturnType<typeof spawnAgent>,
 		private readonly o: SpawnOpts,
+		private readonly geminiDir?: string,
 	) {
 		this.exited = proc.exited;
 		void this.pump();
@@ -440,7 +465,7 @@ class AgyProcess implements AgentProcess {
 		if (this.usage.tokens !== undefined || this.usage.window !== undefined) this.push({ type: "usage", ...this.usage });
 	}
 	refreshSession(): void {
-		if (this.session) this.push({ type: "session", ref: transcriptOf(this.session) });
+		if (this.session) this.push({ type: "session", ref: transcriptOf(this.session, this.geminiDir) });
 	}
 	setModel(selector: string): void {
 		if (this.session) this.request("session/set_model", { sessionId: this.session, modelId: agyModel(selector) });
@@ -454,14 +479,13 @@ class AgyProcess implements AgentProcess {
 
 const base: RuntimeAdapter = {
 	id: "agy",
-	caps: { steer: "native", subagents: "none", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", ownerHooks: true },
+	caps: { steer: "native", subagents: "none", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", ownerHooks: true, doneGate: "agy-plugin" },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		// lane.workerModel, compactAt and the fallback chain have no counterpart: agy's subagents pick inherit/flash/pro themselves, agy
 		// compacts on its own and runs the one model it was given.
-		installPlugin();
-		const proc = spawnAgent([agyBin(), "acp", "--dangerously-skip-permissions"], { cwd: o.cwd, env: { ...process.env, ...o.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" } });
-		return new AgyProcess(proc, o);
+		const { cmd, env, geminiDir } = agyLaunch(o);
+		return new AgyProcess(spawnAgent(cmd, { cwd: o.cwd, env }), o, geminiDir);
 	},
 	classifyError: classifyProviderError,
 	runsOn: selector => `agy/${agyModel(selector)}`,

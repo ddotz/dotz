@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // A stand-in for `agy acp` (agy.test.ts): the initialize answer agy 1.5.20 gave without a login, then a scripted session per
-// prompt text. Every message it receives is appended to FAKE_AGY_LOG as one JSON line. FAKE_AGY_AUTH=0 answers session/new as
+// prompt text. Its argv (method "argv") and every message it receives are appended to FAKE_AGY_LOG as one JSON line each. FAKE_AGY_AUTH=0 answers session/new as
 // a signed-out agy does. Prompt scripts: "work" (thought, text, a tool call behind a permission ask, plan, usage, final text),
 // "hang" (runs until session/cancel), "tools" (starts the MCP server session/new named and answers with its tools/list).
 import { appendFileSync } from "node:fs";
@@ -15,6 +15,8 @@ const send = (m: Omit<Msg, "jsonrpc">) => process.stdout.write(`${JSON.stringify
 const update = (u: Record<string, unknown>) => send({ method: "session/update", params: { sessionId: "s-1", update: u } });
 const chunk = (sessionUpdate: string, text: string) => update({ sessionUpdate, content: { type: "text", text } });
 const log = (m: Msg) => process.env.FAKE_AGY_LOG && appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify(m)}\n`);
+
+log({ jsonrpc: "2.0", method: "argv", params: { argv: process.argv.slice(2) } });
 
 let mcp: { command: string; args: string[]; env: { name: string; value: string }[] } | undefined;
 let seq = 1000;

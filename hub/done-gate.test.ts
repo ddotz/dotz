@@ -86,6 +86,7 @@ const caps: RuntimeAdapter["caps"] = { steer: "native", subagents: "none", conte
 const fakes: Record<string, RuntimeAdapter> = {
 	fakegate: { id: "omo", caps: { ...caps, doneGate: "extensions" }, start: record, classifyError: omp.classifyError, recentExchanges: () => undefined, detect: async () => ({ installed: true }) },
 	fakeplugin: { id: "claude", caps: { ...caps, doneGate: "plugin" }, start: record, classifyError: omp.classifyError, recentExchanges: () => undefined, detect: async () => ({ installed: true }) },
+	fakeagy: { id: "agy", caps: { ...caps, doneGate: "agy-plugin" }, start: record, classifyError: omp.classifyError, recentExchanges: () => undefined, detect: async () => ({ installed: true }) },
 	fakeomo: { ...omo, start: record },
 };
 
@@ -366,6 +367,22 @@ test("a runtime that loads the payload as a Claude Code plugin gets it only when
 	expect(calls()).toEqual([lane.worktree!.path]);
 	withSession(lane);
 	expect(await l.setLaneMode("plugin-on", "assistant")).toBe("restarting");
+	expect("codingHarness" in spawns.at(-1)!.opts).toBe(false);
+});
+
+test("a runtime that loads the payload as an agy plugin gets it only when the payload holds the agy adapter's manifest and hook list", async () => {
+	cfg.lanes = { ...cfg.lanes, runtime: "fakeagy" };
+	install(PAYLOAD, [".claude-plugin/plugin.json", "adapters/claude/hooks.json"]);
+	expect(harnessGate("agy-plugin")).toBeUndefined();
+	expect("codingHarness" in launch("agy-none", repoWith()).opts).toBe(false);
+	install(PAYLOAD, ["adapters/agy/plugin.json", "adapters/agy/hooks.json"]);
+	expect(harnessGate("agy-plugin")).toMatchObject({ dir: PAYLOAD, agyPlugin: join(PAYLOAD, "adapters", "agy") });
+	const { lane, opts, agent } = launch("agy-on", repoWith());
+	expect(opts.codingHarness).toBe(PAYLOAD);
+	await within(agent.first.promise, "the first prompt");
+	expect(calls()).toEqual([lane.worktree!.path]);
+	withSession(lane);
+	expect(await l.setLaneMode("agy-on", "assistant")).toBe("restarting");
 	expect("codingHarness" in spawns.at(-1)!.opts).toBe(false);
 });
 

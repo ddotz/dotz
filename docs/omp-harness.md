@@ -39,8 +39,8 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
 - A lane's mode is set once, at launch (`mode` in `lane.json` and on the lane in `/api/state`): the `mode` the launch asked for
   (`dotz_lane`, `POST /api/lanes`), else coding when the lane got a git worktree, else assistant. A `lane.json` from before modes
   holds no `mode` and reads by the same rule from its worktree. `dotz_lane` action `mode` (`POST /api/lanes/<name>/mode`) changes
-  it and restarts the lane on its session so the harness loads or drops; omp and Claude Code only (`caps.doneGate`), any other
-  runtime refuses, because only those two can load the harness. A switch to coding bootstraps the worktree before the resumed session's first message; any other restart or
+  it and restarts the lane on its session so the harness loads or drops; omp, Claude Code and agy only (`caps.doneGate`), OmO
+  refuses, because it cannot load the harness. A switch to coding bootstraps the worktree before the resumed session's first message; any other restart or
   resume is not bootstrapped again.
 - Coding mode on Claude Code (`caps.doneGate: "plugin"`): stock Claude Code plus the same payload, loaded as a Claude Code plugin
   (hub/runtime/claude.ts). `--setting-sources project,local` and `--strict-mcp-config` leave out the owner's `~/.claude` (user
@@ -53,6 +53,20 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   needs a payload that is a plugin (`.claude-plugin/plugin.json` and `adapters/claude/hooks.json`); without one it starts as before,
   with the owner's setup. The hub bootstraps its worktree as for omp. Its Agent-tool workers run inside the same process with the
   plugin's hooks; the omp-only parts (the dotz extension's per-worker bootstrap, orchestrator-guard) have no Claude counterpart.
+- Coding mode on agy (`caps.doneGate: "agy-plugin"`): stock agy plus the same payload, loaded as an agy plugin in a gemini folder
+  of the lane's own (hub/runtime/agy.ts, agy-home.ts). `agy acp --gemini-dir <lane dir>/agy` leaves out the owner's `~/.gemini`
+  (their plugins, the harness-foundation plugin they installed, rules, skills and settings) while the login, kept in the keychain,
+  keeps working; agy keeps the conversation and plugin data in that folder. Per lane, not shared: one agy process per lane writes
+  it, a payload update reaches a lane at its next start and never under a running one, and the lane's conversation stays with the
+  lane. At every start dotz rewrites the two plugins in it: dotz's deny plugin and `harness-foundation`, built from
+  `adapters/agy/` (manifest; `hooks.json` with each `bun ./hooks/<name>.ts` turned into the gateway's bun running that file in the
+  payload, with `PLUGIN_ROOT`, `PLUGIN_DATA` and `HARNESS_AGENT_HOME` inside the lane's folder, never the adapter's fallback under
+  `~/.gemini`), the standing instructions (`AGENTS.md`, `rules/harness-rules.md`, `rules/routines.md` without frontmatter) as the
+  always-on `rules/AGENTS.md`, `skills` linked to the payload's, and each agent as an agy subagent. The tool-scoped rules
+  (`tests.md`, `typescript.md`) are omp rule syntax agy has no counterpart for; the done gate enforces their checks. A conversation
+  resumes in the folder it was born in, so one from before this change runs on `~/.gemini` with the owner's plugin, as before,
+  until the lane gets a fresh conversation. dotz writes nothing into `~/.gemini` for such a lane. The hub bootstraps its worktree as
+  for omp. agy's own subagents run inside the same process with the plugin's hooks.
 - Task workers of the orchestrator and of conversation sessions run no done gate; the orchestrator checks a worker's result.
 - The hub runs the gate bootstrap for a fresh lane worktree, and the dotz extension runs it for a worker's repos (its cwd
   repo at its first prompt, each changed repo before the stop judgement, once per repo per process); the model never does.

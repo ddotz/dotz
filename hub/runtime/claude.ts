@@ -24,10 +24,10 @@
 import type { Subprocess } from "bun";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { DATA_DIR, log, parseSelector, writeAtomic } from "../config.ts";
-import { codingHarnessEnv, codingHarnessFiles } from "../done-gate.ts";
+import { codingHarnessEnv, codingHarnessFiles, harnessInstructions, withBunOnPath } from "../done-gate.ts";
 import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
 import { stripSteerMark } from "../steer-mark.ts";
@@ -474,19 +474,13 @@ export function recentExchanges(ref: string): string | undefined {
 	return withTouchedFiles(tail.join("\n\n"), files);
 }
 
-const HARNESS_TEXTS = ["AGENTS.md", "rules/harness-rules.md", "rules/routines.md"];
-const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
-
-/** The payload's standing instructions (AGENTS.md and its two always-applied rules, without frontmatter) in one file under `dir`: Claude Code reads neither an AGENTS.md nor an omp rule file. */
+/** The payload's standing instructions in one file under `dir`: Claude Code reads neither an AGENTS.md nor an omp rule file. */
 export function writeHarnessInstructions(payload: string, dir: string): string {
-	const text = HARNESS_TEXTS.map(f => join(payload, f)).filter(existsSync).map(f => readFileSync(f, "utf8").replace(FRONTMATTER, "").trim());
 	mkdirSync(dir, { recursive: true });
 	const file = join(dir, "claude-harness-instructions.md");
-	writeAtomic(file, `${text.join("\n\n")}\n`);
+	writeAtomic(file, harnessInstructions(payload));
 	return file;
 }
-
-const withBunOnPath = (path: string | undefined): string => [dirname(process.execPath), path].filter(Boolean).join(delimiter);
 
 function harnessArgs(payload: string, dir: string): string[] {
 	const h = codingHarnessFiles(payload);

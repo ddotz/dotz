@@ -52,7 +52,7 @@ export const CHECKLIST: { id: string; label: string; core: boolean; only?: Runti
 	{ id: "workers_spawn", label: "작업자 생성", core: false },
 	{ id: "workers_isolated_patch", label: "격리 작업자 패치", core: false },
 	{ id: "fallback_chain", label: "모델 대체 체인", core: false },
-	{ id: "user_isolation", label: "사용자 설정 격리", core: false, only: ["omp", "claude"] },
+	{ id: "user_isolation", label: "사용자 설정 격리", core: false, only: ["omp", "claude", "agy"] },
 ];
 
 export const checklistFor = (id: RuntimeId) => CHECKLIST.filter(c => !c.only || c.only.includes(id));

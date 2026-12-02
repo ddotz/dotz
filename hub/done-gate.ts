@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { BOOTSTRAP_LIMIT_MS, CODING_HARNESS_ENV, excludeGenerated, type HarnessGate, harnessFiles } from "../extension/harness-gate.ts";
 import { withoutApiKeys } from "./apikey-policy.ts";
 import { codingHarnessDir } from "./coding-harness-install.ts";
@@ -18,7 +18,7 @@ import type { RuntimeCaps, SendMode } from "./runtime/types.ts";
  */
 export const CODING_EXTENSIONS = ["done-gate", "orchestrator-guard", "harness-tools"];
 
-/** A usable payload: `extensions` are the files of CODING_EXTENSIONS that exist; `skills`, `rules`, `agents`, `context` (AGENTS.md) and `plugin` (the payload folder, when it is a Claude Code plugin: its manifest and hook list) are paths, present only when they exist. */
+/** A usable payload: `extensions` are the files of CODING_EXTENSIONS that exist; `skills`, `rules`, `agents`, `context` (AGENTS.md), `plugin` (the payload folder, when it is a Claude Code plugin: its manifest and hook list) and `agyPlugin` (its agy adapter folder, when that holds an agy plugin manifest and hook list) are paths, present only when they exist. */
 export type CodingHarness = HarnessGate & {
 	dir: string;
 	extensions: string[];
@@ -27,6 +27,7 @@ export type CodingHarness = HarnessGate & {
 	agents?: string;
 	context?: string;
 	plugin?: string;
+	agyPlugin?: string;
 };
 
 const existing = (path: string): string | undefined => (existsSync(path) ? path : undefined);
@@ -45,8 +46,21 @@ export function codingHarnessFiles(dir: string): CodingHarness | undefined {
 		agents: existing(join(dir, "agents")),
 		context: existing(join(dir, "AGENTS.md")),
 		plugin: existsSync(join(dir, ".claude-plugin", "plugin.json")) && existsSync(join(dir, "adapters", "claude", "hooks.json")) ? dir : undefined,
+		agyPlugin: existsSync(join(dir, "adapters", "agy", "plugin.json")) && existsSync(join(dir, "adapters", "agy", "hooks.json")) ? join(dir, "adapters", "agy") : undefined,
 	};
 }
+
+const HARNESS_TEXTS = ["AGENTS.md", "rules/harness-rules.md", "rules/routines.md"];
+const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
+
+/** The payload's standing instructions for a runtime that reads neither its AGENTS.md nor an omp rule file: AGENTS.md and its two always-applied rules, without frontmatter, as one text. */
+export function harnessInstructions(payload: string): string {
+	const text = HARNESS_TEXTS.map(f => join(payload, f)).filter(existsSync).map(f => readFileSync(f, "utf8").replace(FRONTMATTER, "").trim());
+	return `${text.join("\n\n")}\n`;
+}
+
+/** `path` with the folder of dotz's own bun first: the payload's hooks and the checks its gate runs need a bun. */
+export const withBunOnPath = (path: string | undefined): string => [dirname(process.execPath), path].filter(Boolean).join(delimiter);
 
 const HARNESS_HOME_ENV = "HARNESS_AGENT_HOME";
 
@@ -70,7 +84,7 @@ let noted = false;
 function noteMissing(): void {
 	if (cfg.lanes?.harness_gate !== true || noted) return;
 	noted = true;
-	log(`lanes.harness_gate is true, but the coding harness dotz installs under ${DATA_DIR} at gateway start is not there, or its install did not finish (the "coding harness:" lines above say why; extensions/done-gate.ts and harness/gate/bootstrap.ts must be in it, and for Claude Code lanes .claude-plugin/plugin.json and adapters/claude/hooks.json): coding lanes start without it`);
+	log(`lanes.harness_gate is true, but the coding harness dotz installs under ${DATA_DIR} at gateway start is not there, or its install did not finish (the "coding harness:" lines above say why; extensions/done-gate.ts and harness/gate/bootstrap.ts must be in it, for Claude Code lanes .claude-plugin/plugin.json and adapters/claude/hooks.json, and for agy lanes adapters/agy/plugin.json and adapters/agy/hooks.json): coding lanes start without it`);
 }
 
 /** The installed coding harness payload a coding lane loads (hub/lanerun.ts passes it as `SpawnOpts.codingHarness`), when it holds what a runtime that loads it as `kind` needs; undefined when `lanes.harness_gate` is false or dotz has no finished install of it. The owner's own agent folders are never consulted. */
@@ -78,7 +92,7 @@ export function harnessGate(kind: NonNullable<RuntimeCaps["doneGate"]> = "extens
 	if (!lanesHarnessGate()) return undefined;
 	const dir = codingHarnessDir(DATA_DIR);
 	const payload = dir ? codingHarnessFiles(dir) : undefined;
-	if (payload && (kind === "extensions" || payload.plugin)) return payload;
+	if (payload && (kind === "extensions" || (kind === "plugin" ? payload.plugin : payload.agyPlugin))) return payload;
 	noteMissing();
 	return undefined;
 }

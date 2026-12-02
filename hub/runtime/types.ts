@@ -28,9 +28,10 @@ export interface RuntimeCaps {
 	/**
 	 * The process can load the coding harness payload when SpawnOpts.codingHarness names it (hub/done-gate.ts), and how: "extensions" (omp: the payload's
 	 * extensions, and the dotz extension bootstraps the gate for the orchestrator's task workers), "plugin" (Claude Code: the payload folder as a plugin,
-	 * whose hooks guard and gate the lane). A lane's mode switch needs it.
+	 * whose hooks guard and gate the lane), "agy-plugin" (agy: an agy plugin built from the payload's agy adapter in a gemini folder dotz owns).
+	 * A lane's mode switch needs it.
 	 */
-	doneGate?: "extensions" | "plugin";
+	doneGate?: "extensions" | "plugin" | "agy-plugin";
 	ownerHooks?: boolean;
 }
 
