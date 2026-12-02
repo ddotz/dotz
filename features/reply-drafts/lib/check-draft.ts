@@ -10,14 +10,15 @@ import { type DraftCheck, type DraftRec, getDraft, patchDraft } from "./store.ts
 
 const BAN_FINDING = /^it uses the forbidden expression |^it breaks the owner's wording rule /;
 
-/** The findings of `rec` now, with `judged` (the style judge's notes, kept from the check that asked the model) as they are: no model, so the send and the card read it as often as they like. */
-export function checkText(rec: DraftRec, judged: readonly string[]): DraftCheck {
-	const found = (rec.editedFrom !== undefined ? ownerLint : lintReply)({ to: rec.to, cc: rec.cc, subject: rec.subject, body: rec.body }, rec.item, draftRules(rec, rec.item).checkStyle(), { anyRecipient: rec.ownerRecipients === true });
+/** The findings of `rec` now, with `judged` (the style judge's notes, kept from the check that asked the model) as they are: no model, so the send and the card read it as often as they like.
+ *  `anyRecipient`: the owner confirmed this send's addresses (이대로 보내기), as when he set them himself. */
+export function checkText(rec: DraftRec, judged: readonly string[], o: { anyRecipient?: true } = {}): DraftCheck {
+	const found = (rec.editedFrom !== undefined ? ownerLint : lintReply)({ to: rec.to, cc: rec.cc, subject: rec.subject, body: rec.body }, rec.item, draftRules(rec, rec.item).checkStyle(), { anyRecipient: rec.ownerRecipients === true || o.anyRecipient === true });
 	return { refuse: found.filter(f => !BAN_FINDING.test(f)), warn: [...found.filter(f => BAN_FINDING.test(f)), ...judged], judged: [...judged] };
 }
 
 /** The check as it was stored, its text-only part read again (an owner who set the recipients since changes what refuses). A draft with no stored check reads as unjudged. */
-export const readCheck = (rec: DraftRec): DraftCheck => checkText(rec, rec.check?.judged ?? []);
+export const readCheck = (rec: DraftRec, o: { anyRecipient?: true } = {}): DraftCheck => checkText(rec, rec.check?.judged ?? [], o);
 
 /** The one check before a card: `judged` = the notes the call that wrote the text already got from the style judge (none asked again); without it `judge` is asked once. Stored on `rec` (and in the store when `rec` is in it). */
 export async function checkDraft(rec: DraftRec, judge: JudgeAsk | undefined, judged?: readonly string[]): Promise<DraftCheck> {

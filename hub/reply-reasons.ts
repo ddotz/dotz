@@ -25,7 +25,8 @@ const TABLE: Record<ReasonCode, Entry> = {
 	quota: no("오늘 {app} 사용 한도를 다 썼어요", "Today's {app} quota is used up", ["retry"]),
 	rejected: no("{app}에서 이 글을 받지 않았어요 ({said})", "{app} did not accept this text ({said})", ["retry", "drop"]),
 	recipient_invalid: no("받는 주소가 올바르지 않아요", "The recipient address is not valid", ["fix_recipient"]),
-	recipient_not_on_mail: no("받는이에 원래 메일에 없던 주소가 있어요 ({address})", "A recipient was not on the original mail ({address})", ["fix_recipient"]),
+	// A guard against a made-up address, not a ban: the owner may still send it as it is, and only his pick does (flow.ts sendDraft).
+	recipient_not_on_mail: { ...no("받는이에 원래 메일에 없던 주소가 있어요 ({address})", "A recipient was not on the original mail ({address})", ["fix_recipient", "send_as_is"]), reopen: true },
 	recipient_self: no("받는이가 내 주소예요 ({address})", "A recipient is your own address ({address})", ["fix_recipient"]),
 	recipient_missing: no("받는 사람이 없어요", "There is no recipient", ["fix_recipient"]),
 	subject_re: no("제목이 답장 형식(Re:)이 아니에요", "The subject is not a reply subject (Re:)", ["retry"], auto(1, [0], true)),

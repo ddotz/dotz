@@ -208,7 +208,7 @@ export const draftLintFailures = (d: DraftRec): string[] => {
 	return [...check.refuse, ...check.warn].map(ownerWarning);
 };
 // The findings that refuse the send whatever the owner picks. The comment engine runs it before a combined card's reply is posted (hub/comments/engine.ts), so a hit never leaves a posted reply beside an unsent mail.
-export const draftRefusals = (d: DraftRec): string[] => readCheck(d).refuse.map(ownerWarning);
+export const draftRefusals = (d: DraftRec, o: { anyRecipient?: true } = {}): string[] => readCheck(d, o).refuse.map(ownerWarning);
 
 // 직접 수정 (design 3.3): the owner's text is saved as it is under the same id; only line ends are normalized and the ends trimmed. No model call.
 // The owner-text lint refuses it and nothing is stored; a file mismatch is only noted. `editedFrom` keeps the model's text from before his first edit.
@@ -519,8 +519,8 @@ export async function restoreDraft(ref: string, deps: Pick<FlowDeps, "run"> = {}
 // typed chat is never read there); lints again first.
 // `withReply`: the mail rides on a comment reply (hub/comments/linked.ts) and the caller is that reply's send, which has already passed the
 // reply's gate (the owner's pick on the one card, or the owner's own click); a linked mail is refused without it.
-// `asIs`: with `withReply`, the owner picked 이대로 보내기 on the card (without it the verdict says so). A mail whose files disagree with its words is refused
-// before it goes out unless he did; the draft stays pending so the card can still be answered.
+// `asIs`: with `withReply`, the owner picked 이대로 보내기 on the card (without it the verdict says so). A mail whose files disagree with its words, or that goes to
+// an address the original mail never named, is refused before it goes out unless he did; the draft stays pending so the card can still be answered.
 // `retry`: the owner pressed 다시 보내기 on purpose; only then is a claim left by a sender that died (the mail may have gone out) taken over.
 export async function sendDraft(id: string, deps: FlowDeps, opts: { withReply?: true; asIs?: true; retry?: true; learn?: false } = {}): Promise<Step> {
 	const stored = getDraft(id);
@@ -544,9 +544,10 @@ export async function sendDraft(id: string, deps: FlowDeps, opts: { withReply?: 
 	const chosen = (d.wantFiles ?? []).map(w => stagedName(w.name)).filter(name => !heldBefore.includes(name));
 	if (d.wantFiles?.length && (await stageWanted(id, deps.stage))) d.wantFiles = getDraft(id)?.wantFiles;
 	const issues = v.verdict === "send" ? draftAttachIssues(d) : [];
+	const owned = v.verdict === "send-as-is" ? { anyRecipient: true as const } : {};
 	// Only a chosen file still on its way (and nothing else wrong) is `file_pending`, which code may retry; any other mismatch waits for the owner.
 	if (issues.length) return { ok: false, text: `${ATTACH_REFUSED} ${issues.join(" · ")}. ${ATTACH_AS_IS_HINT}`, sent: "no", ...(issues.length === 1 && notYetStaged(d).length ? { code: "file_pending" } : { code: "attach_mismatch", vars: { issues: issues.join(" · ") } }) };
-	const found = readCheck(d).refuse;
+	const found = readCheck(d, owned).refuse;
 	if (found.length) return { ok: false, text: `${LINT_REFUSED} ${found.map(ownerWarning).join(" · ")}`, sent: "no", ...lintCode(found[0]!) };
 	// One approval, one run (qa-clean-8 N15): the run that took the claim under this token (the gateway's `go`, or a pick no gateway holds) used it
 	// up, even one killed mid-send; a takeover (`--retry`) or a second run under it needs a new `go` or the owner's new pick.
@@ -563,7 +564,7 @@ export async function sendDraft(id: string, deps: FlowDeps, opts: { withReply?: 
 		const view = mailView(now);
 		const alike = !approved || approvalHash(view) === approved || approvalHash({ ...view, draft: { ...view.draft, attachments: view.draft.attachments?.filter(f => !chosen.includes(f.name)) } }) === approved;
 		const fresh = withRecipient(now);
-		if (!alike || (v.verdict === "send" && draftAttachIssues(fresh).length) || readCheck(fresh).refuse.length) return { ok: false, text: reasonOf("changed").text, sent: "no", code: "changed" };
+		if (!alike || (v.verdict === "send" && draftAttachIssues(fresh).length) || readCheck(fresh, owned).refuse.length) return { ok: false, text: reasonOf("changed").text, sent: "no", code: "changed" };
 		let out: SendOutcome;
 		try {
 			out = await (deps.send ?? (rec => sendWith(rec, deps.run ?? realRunner)))(withRecipient(now));

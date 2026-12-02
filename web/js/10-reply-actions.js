@@ -182,7 +182,7 @@ function raTick() {
 }
 
 /** The foot of a card whose send the queue holds: the countdown with 되돌리기, sending, sent, or the cause with the server's buttons. A failed send offers 다시 보내기
- *  (그래도 보내기 where the server lists `send_as_is`, the attachment check having refused it: that one sends it as it is, despite the finding) · 고치기 · 보내지 않기. */
+ *  (그래도 보내기 where the server lists `send_as_is`, the attachment or recipient check having refused it: that one sends it as it is, despite the finding) · 고치기 · 보내지 않기. */
 function rqSendNode(item) {
   const s = item.send, busy = RA.busy.has(item.ref), btn = (k, text, fn, cls = "btn text sm") => el("button", { class: cls, type: "button", "data-k": k, disabled: busy, text, onclick: fn });
   if (s.state === "undo") {

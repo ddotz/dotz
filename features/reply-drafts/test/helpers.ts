@@ -54,8 +54,8 @@ export function fakeModel(outs: string[]) {
 // What the gateway's web send writes to inbox.jsonl for a decision answer (hub/notices.ts answerDecision), a bit in the future of any draft. A
 // 보내기 names the version the draft has when it is picked (hub/reply-actions.ts records its approvalHash), so a later change voids it.
 // `hash`: the version named; by default a stored mail draft's own (a comment reply's comes from commentHash).
-export function pick(env: TestEnv, id: string, n: 1 | 2 | 3, note?: string, source = "web", hash?: string): void {
-	const label = ["보내기", "고치기", "보내지 않기"][n - 1]!;
+export function pick(env: TestEnv, id: string, n: 1 | 2 | 3 | 4, note?: string, source = "web", hash?: string): void {
+	const label = ["보내기", "고치기", "보내지 않기", "이대로 보내기"][n - 1]!;
 	const text = `${n}) ${label}${note ? ` - ${note}` : ""}`;
 	const rec = getDraft(id), named = hash ?? (rec ? mailHash(rec) : undefined);
 	appendSealed(join(env.dir, "inbox.jsonl"), { ts: new Date(Date.now() + 5000).toISOString(), kind: "message", source, text, picks: [{ q: `이 답장 보낼까요? (${id})`, n, label, ...(named ? { hash: named } : {}) }] });

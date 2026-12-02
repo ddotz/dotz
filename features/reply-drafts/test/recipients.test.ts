@@ -4,6 +4,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { policyOf } from "../../../hub/reply-reasons.ts";
 import { sendDraft } from "../lib/flow.ts";
 import { replyArgv, sendArgv, sendWith } from "../lib/senders.ts";
 import { parseRecipients, recipientList, recipientText, replyRecipients } from "../lib/recipients.ts";
@@ -139,5 +140,25 @@ describe("sending what the card chose", () => {
 		const refused = await sendDraft(guessed.id, { run: f.run });
 		expect(refused.ok).toBe(false);
 		expect(refused.text).toContain("stranger@example.org");
+	});
+
+	test("an address the original never named goes out only on the owner's 이대로 보내기: his plain 보내기, a send with no pick and a linked send without it are refused", async () => {
+		const f = fake();
+		const d = rec({ to: "colleague@example.org" });
+		addDraft(d);
+		expect(policyOf("recipient_not_on_mail")).toMatchObject({ actions: ["fix_recipient", "send_as_is"], reopen: true });
+		expect(await sendDraft(d.id, { run: f.run })).toMatchObject({ ok: false, code: "not_approved" });
+		expect(await sendDraft(d.id, { run: f.run }, { withReply: true })).toMatchObject({ ok: false, code: "recipient_not_on_mail" });
+		pick(env, d.id, 1);
+		expect(await sendDraft(d.id, { run: f.run })).toMatchObject({ ok: false, code: "recipient_not_on_mail" });
+		pick(env, d.id, 4);
+		expect((await sendDraft(d.id, { run: f.run })).ok).toBe(true);
+	});
+
+	test("the mail riding on a comment reply goes to a new address with the owner's as-is pick", async () => {
+		const f = fake();
+		const d = rec({ to: "colleague@example.org" });
+		addDraft(d);
+		expect((await sendDraft(d.id, { run: f.run }, { withReply: true, asIs: true })).ok).toBe(true);
 	});
 });
