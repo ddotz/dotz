@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { scrub } from "./activity.ts";
 import { writeAtomic } from "./config.ts";
 import { msg } from "./i18n.ts";
-import { checkStatusRoomOf, commandOf, SelfChatError, startsWord, type SelfChat, type SelfChatConfig, type SelfChatPeer } from "./jandi-selfchat.ts";
+import type { Upload } from "./files.ts";
+import { bareKeyword, checkStatusRoomOf, commandOf, filesOf, type Message_, SelfChatError, startsWord, type SelfChat, type SelfChatConfig, type SelfChatPeer } from "./jandi-selfchat.ts";
 import { type AdapterPush, RelayError, type RelayLine, type RelayRow, type RelayStatus } from "./messenger.ts";
 import { noticeClass } from "./notice-class.ts";
 import { decodeSnapshot, isSnapshotText, type Snapshot, splitChatTag, withChatTag } from "./relay-snapshot.ts";
@@ -11,13 +12,14 @@ import { parseTone, TONE_EMOJI } from "./tone.ts";
 
 // Computers reached only through the owner's JANDI "나와의 대화" (config `self_chat.peers`): this is the JANDI adapter's `relay` (hub/messenger-jandi.ts), served to the
 // web app's chat view by hub/relay-route.ts. They have no URL of their own: this gateway reads the one configured room with the owner's session (hub/jandi-selfchat.ts),
-// keeps the owner's `<keyword> …` lines and the `<reply_prefix> …` replies of that computer, and posts `<keyword> <text>` as the owner. Online = a reply was seen in the
+// keeps the owner's `<keyword> …` lines and the `<reply_prefix> …` replies of that computer, and posts `<keyword> <text>` as the owner (a file: the file with
+// `<keyword> <label>` as its caption, which that computer's poll takes as a command with the file, hub/jandi-selfchat.ts). Online = a reply was seen in the
 // last 24 hours (among the room's last 100 messages). A reply that is a status snapshot (hub/relay-snapshot.ts) is not a chat line: the newest one of each peer is kept
 // in `<data dir>/messengers/jandi-peer-status.json` (so it outlives the room's last 100 messages and a restart) and served at GET /api/relay/jandi/<key>/status. JANDI's web client API is not documented: a JANDI change shows as an error here, never as an empty list.
 
 export type Line = RelayLine;
-type Rec = { id: number; time?: unknown; createdAt?: unknown; fromEntity: number; message?: { content?: { body?: unknown } } };
-type Client = Pick<SelfChat, "get" | "post" | "checkRoom">;
+type Rec = { id: number; time?: unknown; createdAt?: unknown; fromEntity: number; message?: Message_ };
+type Client = Pick<SelfChat, "get" | "post" | "checkRoom" | "sendFile">;
 export type PeerChatDeps = { config: () => SelfChatConfig | undefined; client: () => Client | undefined; now?: () => number; log?: (msg: string) => void; listWaitMs?: number; /** Where the last status snapshot of each peer is kept; without it they are only remembered while this runs. */ dataDir?: string };
 
 const PAGE = 100;
@@ -32,24 +34,30 @@ const stamp = (r: Rec): number => {
 	return typeof v === "string" ? Date.parse(v) || 0 : 0;
 };
 const bodyOf = (r: Rec) => (typeof r.message?.content?.body === "string" ? r.message.content.body.trim() : "");
+/** The names of a message's files, the way the computer that saves them names them. */
+const fileNames = (r: Rec): string[] =>
+	filesOf(r.message).flatMap(f => [f.name, f.filename, f.title].find((x): x is string => typeof x === "string" && x.trim() !== "") ?? []);
 
 /** The room's messages of one peer's conversation, oldest first: the owner's `<keyword> …` and any `<reply_prefix> …` reply. `chat`: the conversation
  *  of one of its projects (the lines behind `#<chat>`, hub/relay-snapshot.ts chatTag), undefined for its main one (the untagged lines), null for every line. */
 export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat: string | undefined | null = undefined): Line[] {
 	const out: Line[] = [];
-	const ours = (text: string) => {
+	const ours = (text: string): string | undefined => {
 		const s = splitChatTag(text);
-		return chat === null || s.tag === chat ? s.text : "";
+		return chat === null || s.tag === chat ? s.text : undefined;
 	};
 	for (const r of [...records].sort((a, b) => a.id - b.id)) {
 		const body = bodyOf(r);
-		const mine = r.fromEntity === member ? commandOf(body, peer.keyword) : undefined;
-		if (mine) {
-			const text = ours(mine);
-			if (text) out.push({ id: r.id, at: stamp(r), me: true, text });
+		// The owner's file goes with its caption: `<keyword> <label>`, or the keyword alone.
+		const names = r.fromEntity === member ? fileNames(r) : [];
+		const mine = r.fromEntity === member ? (commandOf(body, peer.keyword) ?? (names.length && bareKeyword(body, peer.keyword) ? "" : undefined)) : undefined;
+		if (mine !== undefined) {
+			const said = ours(mine);
+			const text = [said, ...names].filter(Boolean).join(" ");
+			if (said !== undefined && text) out.push({ id: r.id, at: stamp(r), me: true, text });
 		} else if (startsWord(body, peer.reply_prefix)) {
 			const text = body.slice(peer.reply_prefix.length).trim();
-			const said = text && !isSnapshotText(text) ? ours(text) : "";
+			const said = text && !isSnapshotText(text) ? ours(text) : undefined;
 			if (said) out.push({ id: r.id, at: stamp(r), me: false, text: said });
 		}
 	}
@@ -234,14 +242,18 @@ export function createPeerChats(deps: PeerChatDeps) {
 			return k ? { snapshot: k.snapshot, ...(k.received_at ? { received_at: k.received_at } : {}) } : { snapshot: null };
 		},
 
-		/** Posts `<keyword> <text>` (`<keyword> #<chat> <text>` to one of its projects) to the room as the owner. */
-		async send(key: string, text: string): Promise<void> {
+		/** Posts `<keyword> <text>` (`<keyword> #<chat> <text>` to one of its projects) to the room as the owner, then each file captioned the same way
+		 *  with its label (the `이미지1` the text names it by) or its name. In that order, so that computer joins them into one turn. */
+		async send(key: string, text: string, files: Upload[] = []): Promise<void> {
 			const { c, peer, chat } = await lookup(key);
+			const caption = (s: string) => messageBody(`${peer.keyword} ${withChatTag(chat, s)}`);
 			try {
 				await records(c);
-				await deps.client()!.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, messageBody(`${peer.keyword} ${withChatTag(chat, text)}`));
+				const client = deps.client()!;
+				if (text) await client.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, caption(text));
+				for (const f of files) await client.sendFile(f.path, f.name, f.size, caption(f.label || f.name));
 				cache = undefined;
-				say(`jandi peer ${peer.keyword}: sent one message`);
+				say(`jandi peer ${peer.keyword}: sent ${text ? 1 : 0} message(s) and ${files.length} file(s)`);
 			} catch (e) {
 				fail(peer, e);
 			}

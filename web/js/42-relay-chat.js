@@ -2,8 +2,9 @@
 // Picking a relay row of the computer list (33-peers.js prPick) makes the target relay:<adapter>:<key>. The conversation is drawn by the same code as any other
 // (renderAll, chatPush, msgNode): its lines are read from GET /api/relay/<adapter>/<key>/messages (hub/relay-route.ts) -> [{id, at, me, text}] and kept in
 // ts(target).msgs as ordinary events (the owner's lines as "message", the computer's replies as "out" with relay: true, which msgNode draws as plain text),
-// polled while the page is visible; the composer sends through POST .../send. Nothing of it goes to this gateway's own chat API.
-// What a messenger cannot carry (a running turn, tool cards, choices, files, the other computer's settings) is hidden by body.rl (css/11-peers.css).
+// polled while the page is visible; the composer sends through POST .../send, its files uploaded to this gateway first (POST /api/upload) and sent with the
+// text, which the messenger carries as files of their own. Nothing of it goes to this gateway's own chat API.
+// What a messenger cannot carry (a running turn, tool cards, choices, the other computer's settings) is hidden by body.rl (css/11-peers.css).
 // Function declarations, not arrows: prPaint (33-peers.js) and setBrand (04-state.js) call these while the bundle is still running, before a const of this file exists.
 const RELAY_POLL_MS = 4000, RELAY_PEND_MS = 90_000;
 function relayTargetOf(p) { return `relay:${p.via}:${p.key}`; }
@@ -81,16 +82,22 @@ function relayTail(s) {
   for (const p of s.rpend || []) tl.append(el("div", { class: "um rl-pend" }, el("div", { class: "ub", text: p.text }), el("div", { class: "mt", text: TX("misc.rl.sending") })));
   for (const m of [s.rerr, s.serr]) if (m) tl.append(el("div", { class: "a-error", role: "alert", text: m }));
 }
-async function relaySend(text) {
-  const t = target, s = ts(t);
-  ta.value = ""; s.draft = ""; try { localStorage.removeItem(DRAFT_KEY(t)); } catch { /* no storage here: there is no stored draft to clear */ } autosize(); updateHints();
-  const mine = { text, at: Date.now(), n: relayOwned(s.msgs, text) + (s.rpend || []).filter(p => relayNorm(p.text) === relayNorm(text)).length };
+// att: the composer's uploaded files; each comes back from the room as its own line, `<label> <name>` (hub/jandi-peers.ts linesOf), and waits as one until then.
+async function relaySend(text, att = []) {
+  const t = target, s = ts(t), files = att.map(a => ({ ...a.file, label: a.no }));
+  ta.value = ""; s.draft = ""; try { localStorage.removeItem(DRAFT_KEY(t)); } catch { /* no storage here: there is no stored draft to clear */ }
+  putAtt([]); atkForget(); renderAtt(); atkStore(t, []); autosize(); updateHints();
+  const mine = [text, ...files.map(f => `${f.label} ${f.name}`)].filter(Boolean).map(x => ({ text: x, at: Date.now(), n: relayOwned(s.msgs, x) + (s.rpend || []).filter(p => relayNorm(p.text) === relayNorm(x)).length }));
   s.rpend = (s.rpend || []).concat(mine); s.serr = "";
   putChatStick(true); renderAll(); scrollChat(true);
-  try { await api(`${relayApi(t)}/send`, "POST", { text }); }
+  try { await api(`${relayApi(t)}/send`, "POST", { text, ...(files.length ? { files } : {}) }); }
   catch (e) {
-    s.rpend = s.rpend.filter(p => p !== mine); s.serr = TX("misc.rl.failed", { why: e.message });
-    if (t === target) { if (!ta.value) { ta.value = text; autosize(); } renderAll(); scrollChat(true); }
+    s.rpend = s.rpend.filter(p => !mine.includes(p)); s.serr = TX("misc.rl.failed", { why: e.message });
+    if (t === target) {
+      if (!ta.value) { ta.value = text; autosize(); }
+      if (att.length && !ATT.length) { putAtt(att); renderAtt(); atkStore(t, att); }
+      renderAll(); scrollChat(true);
+    } else if (att.length) { s.att = att.concat(s.att || []); atkStore(t, s.att); }
     return;
   }
   await relayLoad(t, true);
