@@ -10,6 +10,24 @@ const USAGE = "usage: bun scripts/sync-coding-harness.ts <harness-foundation che
 const HOME_INSTALL_ONLY = new Set(["adapters/install.ts", "adapters/launcher.ts"]);
 const CLAUDE_HOOKS = "adapters/claude/hooks.json";
 export const PLUGIN_MANIFEST = ".claude-plugin/plugin.json";
+export const CLAUDE_AGENTS = "adapters/claude/agents";
+
+const CLAUDE_TOOLS: Record<string, string[]> = { read: ["Read"], grep: ["Grep"], glob: ["Glob"], find: ["Glob"], edit: ["Edit", "MultiEdit"], write: ["Write"], bash: ["Bash"], fetch: ["WebFetch"], web_search: ["WebSearch"] };
+
+/** An omp agent file as a Claude Code agent: its tools mapped to Claude Code's, and no `model` (an omp model role such as `@plan` is no Claude model; the agent inherits the session's). Throws on a tool with no mapping. */
+export function claudeAgent(text: string, file: string): string {
+	const front = /^---\n([\s\S]*?)\n---\n/.exec(text);
+	if (!front) throw new Error(`agent ${file} has no frontmatter`);
+	const lines = front[1]!.split("\n").filter(l => !/^model:/.test(l));
+	const at = lines.findIndex(l => /^tools:/.test(l));
+	if (at >= 0) {
+		const tools = lines[at]!.replace(/^tools:\s*/, "").split(",").map(t => t.trim()).filter(Boolean);
+		const unknown = tools.filter(t => !CLAUDE_TOOLS[t]);
+		if (unknown.length) throw new Error(`agent ${file} names tools Claude Code has no counterpart for: ${unknown.join(", ")}`);
+		lines[at] = `tools: ${[...new Set(tools.flatMap(t => CLAUDE_TOOLS[t]!))].join(", ")}`;
+	}
+	return `---\n${lines.join("\n")}\n---\n${text.slice(front[0].length)}`;
+}
 
 const AGENT_PREFIX_REWRITE = /((?:\.\.\/)*\.\.)\/agent(?=[/"'`])/g;
 
@@ -61,8 +79,12 @@ async function addAdapters(checkout: string, commit: string, payload: string): P
 		}
 		const broken = copied.filter(f => f.endsWith(".ts")).flatMap(f => ship.relativeImports(readFileSync(join(payload, f), "utf8")).filter(s => !resolvesInside(payload, f, s)).map(s => `${f} -> ${s}`));
 		if (broken.length) throw new Error(`adapter imports that resolve to no file in the payload: ${broken.join(", ")}`);
+		// The manifest's agent list replaces the plugin's default agents/ folder, which keeps the omp originals for omp.
+		const agents = existsSync(join(payload, "agents")) ? readdirSync(join(payload, "agents")).filter(f => f.endsWith(".md")).sort() : [];
+		mkdirSync(join(payload, CLAUDE_AGENTS), { recursive: true });
+		for (const f of agents) writeFileSync(join(payload, CLAUDE_AGENTS, f), claudeAgent(readFileSync(join(payload, "agents", f), "utf8"), f));
 		mkdirSync(join(payload, dirname(PLUGIN_MANIFEST)), { recursive: true });
-		const manifest = { name: "harness-foundation", version: `0.0.0+${commit.slice(0, 12)}`, description: "The coding harness dotz loads into a coding lane: its skills, guard and done gate.", hooks: `./${CLAUDE_HOOKS}` };
+		const manifest = { name: "harness-foundation", version: `0.0.0+${commit.slice(0, 12)}`, description: "The coding harness dotz loads into a coding lane: its skills, guard and done gate.", hooks: `./${CLAUDE_HOOKS}`, agents: agents.map(f => `./${CLAUDE_AGENTS}/${f}`) };
 		writeFileSync(join(payload, PLUGIN_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
 		const { hits } = ship.personalHits(payload);
 		if (hits.length) throw new Error(`personal values in the payload:\n${hits.map(h => `${h.file}:${h.line}: ${h.pattern}: ${h.text}`).join("\n")}`);
@@ -74,7 +96,7 @@ async function addAdapters(checkout: string, commit: string, payload: string): P
 /**
  * Ships `rev` (default HEAD) of the harness-foundation `checkout` with its agent/harness/ship.ts into a folder next to `dest`
  * (default <repo>/vendor/coding-harness), adds the same commit's `adapters/` and a Claude Code plugin manifest (so the folder is a plugin whose
- * skills are its `skills/`), and swaps it in with two renames. Returns ship's one-line report. Throws, `dest` untouched, when any step fails.
+ * skills are its `skills/` and whose agents are Claude Code copies of its `agents/`, written to adapters/claude/agents/), and swaps it in with two renames. Returns ship's one-line report. Throws, `dest` untouched, when any step fails.
  */
 export async function syncCodingHarness(o: Sync): Promise<string> {
 	const dest = resolve(o.dest ?? join(ROOT, "vendor", "coding-harness"));

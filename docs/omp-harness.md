@@ -39,9 +39,14 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
 - A lane's mode is set once, at launch (`mode` in `lane.json` and on the lane in `/api/state`): the `mode` the launch asked for
   (`dotz_lane`, `POST /api/lanes`), else coding when the lane got a git worktree, else assistant. A `lane.json` from before modes
   holds no `mode` and reads by the same rule from its worktree. `dotz_lane` action `mode` (`POST /api/lanes/<name>/mode`) changes
-  it and restarts the lane on its session so the harness loads or drops; omp, Claude Code and agy only (`caps.doneGate`), OmO
-  refuses, because it cannot load the harness. A switch to coding bootstraps the worktree before the resumed session's first message; any other restart or
-  resume is not bootstrapped again.
+  it and restarts the lane so the harness loads or drops; omp, Claude Code and agy only (`caps.doneGate`), OmO
+  refuses, because it cannot load the harness. omp resumes the same conversation (it builds its system prompt again at a resume).
+  Claude Code keeps the system prompt and agy the gemini folder a conversation started with, so on those two a start whose harness
+  differs from the one its conversation started with (`harnessSession` in `lane.json`: a mode switch, `lanes.harness_gate` or the
+  payload changed, or a coding lane's conversation from before the harness) is a fresh conversation instead of a resume, and its
+  first prompt carries a handover (the previous conversation's recent exchanges, the brief, the last report; hub/lanerun.ts `spawn`,
+  one log line). A switch to coding bootstraps the worktree before the first message; any other restart or resume is not
+  bootstrapped again.
 - Coding mode on Claude Code (`caps.doneGate: "plugin"`): stock Claude Code plus the same payload, loaded as a Claude Code plugin
   (hub/runtime/claude.ts). `--setting-sources project,local` and `--strict-mcp-config` leave out the owner's `~/.claude` (user
   CLAUDE.md, user settings with their hooks, `env` and `apiKeyHelper`, user plugins, skills and MCP servers) while the CLI's login
@@ -49,7 +54,19 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   `adapters/claude/hooks.json` (bash guard, Bash outcomes, done gate), which keep their state under `<payload>/claude-hooks/`
   because `HARNESS_AGENT_HOME` names the payload; the payload's `AGENTS.md`, `rules/harness-rules.md` and `rules/routines.md` go in
   through `--append-system-prompt-file` (`<lane dir>/claude-harness-instructions.md`). dotz's own `--settings` deny hook and
-  `--mcp-config` server stay. Only the CLI's own login authenticates such a lane. dotz writes nothing into `~/.claude`. The lane
+  `--mcp-config` server stay; that `--settings` file also sets `enabledPlugins: {"harness-foundation@inline": true}`, so a repo's
+  `.claude/settings*.json` (which the lane itself can write) cannot switch the payload off. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` keeps
+  the owner's auto-memory (`~/.claude/projects/<repo>/memory/`) out: such a lane neither reads nor writes it. Not loaded either, and
+  possibly a surprise: the repo's own `.mcp.json` servers (`--strict-mcp-config` takes only dotz's). The payload's skills carry
+  `disable-model-invocation`, so the Skill tool refuses them; the instructions file ends with a note that maps `skill://<name>` to
+  `<payload>/skills/<name>/SKILL.md`, which the model reads with its file tool (agy gets the same note). Its two agents are omp
+  files; the sync writes Claude Code copies to `adapters/claude/agents/` (tools mapped to Claude Code's names, no omp `model` role)
+  and the generated manifest lists only those, which replaces the plugin's default `agents/` folder, so omp keeps the originals.
+  Only the CLI's own login authenticates such a lane: when the owner's `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`)
+  sets `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`, `forceLoginMethod`, or an `env` entry
+  `ANTHROPIC_*`, `AWS_*`, `CLAUDE_CODE_USE_*` or `HTTP(S)_PROXY`/`NO_PROXY`/`ALL_PROXY`, read only at each lane start and never
+  copied, the coding lane starts exactly as before the harness (no isolation flags, no payload) and the hub logs one line naming the
+  keys and that removing them from that file gets the harness. dotz writes nothing into `~/.claude`. The lane
   needs a payload that is a plugin (`.claude-plugin/plugin.json` and `adapters/claude/hooks.json`); without one it starts as before,
   with the owner's setup. The hub bootstraps its worktree as for omp. Its Agent-tool workers run inside the same process with the
   plugin's hooks; the omp-only parts (the dotz extension's per-worker bootstrap, orchestrator-guard) have no Claude counterpart.
@@ -63,9 +80,16 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   payload, with `PLUGIN_ROOT`, `PLUGIN_DATA` and `HARNESS_AGENT_HOME` inside the lane's folder, never the adapter's fallback under
   `~/.gemini`), the standing instructions (`AGENTS.md`, `rules/harness-rules.md`, `rules/routines.md` without frontmatter) as the
   always-on `rules/AGENTS.md`, `skills` linked to the payload's, and each agent as an agy subagent. The tool-scoped rules
-  (`tests.md`, `typescript.md`) are omp rule syntax agy has no counterpart for; the done gate enforces their checks. A conversation
-  resumes in the folder it was born in, so one from before this change runs on `~/.gemini` with the owner's plugin, as before,
-  until the lane gets a fresh conversation. dotz writes nothing into `~/.gemini` for such a lane. The hub bootstraps its worktree as
+  (`tests.md`, `typescript.md`) are omp rule syntax agy has no counterpart for; the done gate enforces their checks. agy 1.5.22 has
+  no search or listing tool besides `run_command`, so an agent whose omp tools are `read, grep, glob` (comment-sicko) gets
+  `read_file` only and cannot search. A conversation resumes in the folder it was born in only when that folder lies in the dotz
+  data dir (compared by real path, agy-home.ts `dotzOwned`); any other folder is the owner's, whatever its spelling (a linked
+  home, another `HOME`, a custom gemini folder), and that process starts exactly as before, on agy's default folder, with nothing
+  written to or deleted from the folder; this holds for lanes, the orchestrator and conversation sessions. A coding lane whose
+  conversation started on `~/.gemini` gets a fresh conversation with a handover (above). An agy that keeps its login in a file of
+  its gemini folder rather than the system keyring (Linux without a keyring) is signed out in the lane's folder: the lane's turns
+  fail with a line that says so and that `lanes.harness_gate: false` runs coding lanes on `~/.gemini` with the owner's login; dotz
+  does not fall back by itself. dotz writes nothing into `~/.gemini` for such a lane. The hub bootstraps its worktree as
   for omp. agy's own subagents run inside the same process with the plugin's hooks.
 - Task workers of the orchestrator and of conversation sessions run no done gate; the orchestrator checks a worker's result.
 - The hub runs the gate bootstrap for a fresh lane worktree, and the dotz extension runs it for a worker's repos (its cwd

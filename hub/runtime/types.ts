@@ -151,4 +151,6 @@ export interface RuntimeAdapter {
 	summaryStale?(sessionRef: string): boolean;
 	// Is the runtime's CLI installed here, and which version (a short `--version` run); never throws.
 	detect(): Promise<DetectResult>;
+	// Why a coding lane on this runtime must start the way it did before the coding harness (no payload, no isolation), or undefined to load it.
+	harnessBlocked?(): string | undefined;
 }

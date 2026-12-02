@@ -53,10 +53,14 @@ export function codingHarnessFiles(dir: string): CodingHarness | undefined {
 const HARNESS_TEXTS = ["AGENTS.md", "rules/harness-rules.md", "rules/routines.md"];
 const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
 
-/** The payload's standing instructions for a runtime that reads neither its AGENTS.md nor an omp rule file: AGENTS.md and its two always-applied rules, without frontmatter, as one text. */
+// The payload's skills are hidden from the model's skill tool (disable-model-invocation) and its rules name them as omp's skill:// URLs.
+const skillPaths = (skills: string): string => `\nSkill references written as \`skill://<name>\` are the file \`${skills}/<name>/SKILL.md\`, and \`skill://<name>/<path>\` is \`${skills}/<name>/<path>\`: read them there with your file-reading tool, not a skill tool.\n`;
+
+/** The payload's standing instructions for a runtime that reads neither its AGENTS.md nor an omp rule file (Claude Code, agy): AGENTS.md and its two always-applied rules, without frontmatter, as one text, then where its skill:// references are on disk. */
 export function harnessInstructions(payload: string): string {
 	const text = HARNESS_TEXTS.map(f => join(payload, f)).filter(existsSync).map(f => readFileSync(f, "utf8").replace(FRONTMATTER, "").trim());
-	return `${text.join("\n\n")}\n`;
+	const skills = join(payload, "skills");
+	return `${text.join("\n\n")}\n${existsSync(skills) ? skillPaths(skills) : ""}`;
 }
 
 /** `path` with the folder of dotz's own bun first: the payload's hooks and the checks its gate runs need a bun. */

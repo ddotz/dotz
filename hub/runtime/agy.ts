@@ -5,11 +5,12 @@
 // extension/mcp-server.ts, named in session/new.
 //
 // Coding harness (a process spawned with SpawnOpts.codingHarness): stock agy plus the payload. `--gemini-dir` points agy at a folder
-// in the lane's own dotz folder instead of ~/.gemini (the login stays in the keychain), so none of the owner's plugins, rules or
+// in the lane's own dotz folder instead of ~/.gemini (the login stays in the keychain; an agy that keeps it in a file of the gemini folder is signed out there, AgyProcess.notLoggedIn), so none of the owner's plugins, rules or
 // skills load and agy keeps that conversation there. dotz writes two plugins into it: its deny plugin, and the payload as an agy
 // plugin (hooks.json running the payload's adapters/agy hooks with dotz's bun, its standing instructions as rules/AGENTS.md, its
-// skills, its agents as agy subagents). A process resuming a conversation keeps the folder that conversation was born in, so a
-// conversation from before this ran on ~/.gemini resumes there as before. Every other process runs on ~/.gemini with the
+// skills, its agents as agy subagents). A process resuming a conversation keeps the folder that conversation was born in when that
+// folder lies in the dotz data dir (real paths, agy-home.ts dotzOwned); any other conversation, one from before this included,
+// resumes on agy's default folder exactly as before, and dotz writes or deletes nothing in it. Every other process runs on ~/.gemini with the
 // owner's own plugins (the harness-foundation plugin's guard and done gate when the owner installed it).
 //
 // Seen against a signed-in agy 1.5.20: `session/new` (-32000 "Authentication required" until the owner signs in) answers the
@@ -365,7 +366,7 @@ class AgyProcess implements AgentProcess {
 			case "session/new":
 			case "session/load":
 			case "session/resume":
-				if (error) return this.failSession(m.error?.code === -32000 ? `agy is not logged in (${error}): run \`agy\` once in a terminal and sign in` : `agy session did not open: ${error}`);
+				if (error) return this.failSession(m.error?.code === -32000 ? this.notLoggedIn(error) : `agy session did not open: ${error}`);
 				return this.sessionOpened(m.result ?? {});
 			case "session/set_model":
 				if (error) this.push({ type: "activity", row: { type: "error", text: `agy kept its model: ${error}`, is_error: true } });
@@ -419,6 +420,12 @@ class AgyProcess implements AgentProcess {
 			return;
 		}
 		if (this.session) this.request("session/set_model", { sessionId: this.session, modelId: want });
+	}
+
+	// A gemini folder of dotz's own has no login of its own: an agy that keeps it in a file of ~/.gemini (no system keyring) is signed out there.
+	private notLoggedIn(error: string): string {
+		if (!this.geminiDir) return `agy is not logged in (${error}): run \`agy\` once in a terminal and sign in`;
+		return `agy is not logged in in dotz's gemini folder ${this.geminiDir} (${error}): this agy keeps its login in its own gemini folder, not in the system keyring, so a coding harness folder of dotz's has none. Signing in again in ~/.gemini does not help; with lanes.harness_gate set to false in config.json, coding lanes start on ~/.gemini with your login, without the coding harness`;
 	}
 
 	private failSession(text: string): void {

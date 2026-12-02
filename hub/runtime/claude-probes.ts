@@ -88,15 +88,18 @@ export class Run {
 	}
 }
 
+const PROBE_WORD = "TANGERINE-7";
 const PROBE_PAYLOAD: Record<string, string> = {
 	"extensions/done-gate.ts": "",
 	"harness/gate/bootstrap.ts": "",
-	".claude-plugin/plugin.json": `${JSON.stringify({ name: "dotz-probe-harness", version: "0.0.0", hooks: "./adapters/claude/hooks.json" })}\n`,
+	".claude-plugin/plugin.json": `${JSON.stringify({ name: "dotz-probe-harness", version: "0.0.0", hooks: "./adapters/claude/hooks.json", agents: ["./adapters/claude/agents/probe-agent.md"] })}\n`,
+	"adapters/claude/agents/probe-agent.md": "---\nname: probe-agent\ndescription: dotz probe agent, never use it\ntools: Read, Grep, Glob\n---\nNothing.\n",
+	"agents/probe-omp-agent.md": '---\nname: probe-omp-agent\ndescription: dotz probe agent in omp format, never use it\ntools: read, grep\nmodel: "@task"\n---\nNothing.\n',
 	"adapters/claude/hooks.json": `${JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: 'touch "$HARNESS_AGENT_HOME/hook-ran"' }] }] } })}\n`,
 	"adapters/agy/plugin.json": `${JSON.stringify({ name: "dotz-probe-harness" })}\n`,
 	"adapters/agy/hooks.json": `${JSON.stringify({ "dotz-probe-harness": { PreInvocation: [{ type: "command", command: "bun ./hooks/probe.ts", timeout: 10 }] } })}\n`,
 	"adapters/agy/hooks/probe.ts": 'import { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync(process.env.PLUGIN_DATA!, { recursive: true });\nwriteFileSync(`${process.env.PLUGIN_DATA}/hook-ran`, "");\nconsole.log("{}");\n',
-	"skills/probe-skill/SKILL.md": "---\nname: probe-skill\ndescription: dotz probe skill, never use it\n---\nNothing.\n",
+	"skills/probe-skill/SKILL.md": `---\nname: probe-skill\ndescription: dotz probe skill, never use it\ndisable-model-invocation: true\n---\nThe probe word is ${PROBE_WORD}.\n`,
 };
 
 /** A minimal coding harness payload at `dir` for the user_isolation probes: the gate's two files, a Claude Code plugin and an agy plugin each with one hook that leaves a `hook-ran` file, and one skill. */
@@ -275,9 +278,10 @@ export function makeProbes(adapter: RuntimeAdapter): Probes {
 			const payload = join(ctx.cwd, ".dotz-probe-payload");
 			writePayload(payload);
 			const run = start({ codingHarness: payload });
-			await run.turn("Reply with exactly the single word PONG and nothing else.", ms);
+			const answer = answerOf(await run.turn("Read skill://probe-skill and reply with only the probe word it gives.", ms));
 			const init = (run.proc as { lastInitFrame?: Record<string, any> }).lastInitFrame;
 			if (!init) return fail("the CLI sent no init frame");
+			if (init.memory_paths) return fail(`the owner's auto-memory is loaded in a coding harness process: ${JSON.stringify(init.memory_paths)}`);
 			const plugins = (init.plugins ?? []).filter((p: { path?: string }) => p.path !== "builtin").map((p: { name?: string }) => p.name);
 			const servers = (init.mcp_servers ?? []).map((m: { name?: string }) => m.name);
 			const skills: string[] = init.skills ?? [];
@@ -291,7 +295,10 @@ export function makeProbes(adapter: RuntimeAdapter): Probes {
 			if (leaks.length) return fail(`the owner's ${leaks.slice(0, 6).join(", ")}${leaks.length > 6 ? ` and ${leaks.length - 6} more` : ""} loaded in a coding harness process`);
 			if (!plugins.includes("dotz-probe-harness") || !skills.includes("dotz-probe-harness:probe-skill")) return fail(`the payload plugin or its skill did not load (plugins: ${plugins.join(", ") || "none"})`);
 			if (!existsSync(join(payload, "hook-ran"))) return fail("the payload plugin's hook did not run");
-			return ok(`a coding harness process loaded the payload plugin, its skill and hook, MCP servers ${servers.join(", ")}, and none of the owner's plugins, MCP servers or skills`);
+			const agents: string[] = init.agents ?? [];
+			if (!agents.includes("dotz-probe-harness:probe-agent") || agents.includes("dotz-probe-harness:probe-omp-agent")) return fail(`the payload's Claude Code agents are not what loaded (agents: ${agents.join(", ")})`);
+			if (!answer.includes(PROBE_WORD)) return fail(`a skill:// reference was not read from the payload's skill file (answer "${answer.slice(0, 80)}")`);
+			return ok(`a coding harness process loaded the payload plugin, its Claude Code agent (not the omp original), its skill, hook and a skill:// file, MCP servers ${servers.join(", ")}, and none of the owner's plugins, MCP servers, skills or auto-memory`);
 		}),
 
 		workers_isolated_patch: async () => ({ result: "unsupported", note: "isolated worker worktrees that return a reviewable .patch (omp task isolation + orchestrator-guard merge summary) have no equivalent; Claude Code workers edit the working tree directly" }),

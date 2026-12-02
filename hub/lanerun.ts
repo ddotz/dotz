@@ -14,9 +14,10 @@ import { abandonCompact } from "./context.ts";
 import { report, withHeld } from "./lanereport.ts";
 import { withWorktree } from "./lanetree.ts";
 import { prompt } from "./laneprompt.ts";
-import { writeContract } from "./lanefooter.ts";
+import { footer, writeContract } from "./lanefooter.ts";
 import { gateBootstrap, harnessGate } from "./done-gate.ts";
 import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { laneLimits } from "./lanelimits.ts";
 import { unfinishedWork } from "./laneunfinished.ts";
 
@@ -126,7 +127,20 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	const workerModel = keyedWorkers ?? laneWorkerModel(lane);
 	lane.workerSlots = laneLimits(lane).workers;
 	const loads = runtimeFor("lane").caps.doneGate;
-	const gate = loads && laneMode(lane) === "coding" ? harnessGate(loads) : undefined;
+	const offered = loads && laneMode(lane) === "coding" ? harnessGate(loads) : undefined;
+	const blocked = offered && runtimeFor("lane").harnessBlocked?.();
+	if (blocked) log(`lane ${lane.name} starts without the coding harness, as before it: ${blocked}`);
+	const gate = blocked ? undefined : offered;
+	// Claude Code keeps the system prompt and agy the gemini folder a conversation started with, so a resume across a change of the harness
+	// (a mode switch, the payload or lanes.harness_gate changed, a conversation from before the harness) is a fresh conversation with a handover.
+	if (resume && loads && loads !== "extensions" && Boolean(gate) !== Boolean(lane.harnessSession)) {
+		const previous = lane.sessionFile;
+		const tail = previous && existsSync(previous) ? runtimeFor("lane").recentExchanges(previous) : undefined;
+		const lead = msg().laneHarnessHandover(Boolean(gate), lane.cwd, join(dir(lane.name), "brief.md"), join(dir(lane.name), "report.md"));
+		lane.handoverNext = withWorktree(lane, `${lead}${previous ? `\n\n${msg().laneHandover(previous, tail)}` : ""}`) + footer(lane);
+		resume = false;
+		log(`lane ${lane.name}: the coding harness is ${gate ? "on" : "off"} now and its conversation started ${gate ? "without" : "with"} it, so it continues in a fresh conversation with a handover (previous ${previous ?? "none"})`);
+	}
 	let proc: ReturnType<ReturnType<typeof runtimeFor>["start"]>;
 	try {
 	// posix_spawn with a missing cwd reports ENOENT for the binary (`omo`), which hides the real cause.
@@ -156,6 +170,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	// A fresh session, or one resumed right after a switch to coding mode, in a worktree without a gate file waits for the harness's bootstrap there before its first prompt (hub/done-gate.ts).
 	if (gate && (!resume || lane.bootstrapDue)) proc = gateBootstrap(proc, gate, lane);
 	lane.bootstrapDue = undefined;
+	if (!resume) lane.harnessSession = gate ? true : undefined;
 	lane.activeModel = spawnModel;
 	lane.contractQueued = undefined; // a new process holds no queued re-read
 	lane.startedModel = spawnModel;

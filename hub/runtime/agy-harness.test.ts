@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { agy, agyLaunch } from "./agy.ts";
-import { agyAgent, geminiDirOf, installHarnessPlugin } from "./agy-home.ts";
+import { agyAgent, dotzOwned, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin } from "./agy-home.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import { withRealProbes } from "./claude-probes.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter, SpawnOpts } from "./types.ts";
@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 function laneOpts(extra: Partial<SpawnOpts> = {}): SpawnOpts {
-	const dir = mkdtempSync(join(tmpdir(), "agy-lane-"));
+	const dir = mkdtempSync(join(process.env.DOTZ_DIR!, "agy-lane-"));
 	return { role: "lane", cwd: dir, model: "google/gemini-4-neon:high", env: { DOTZ_LANE: "x", DOTZ_DIR: process.env.DOTZ_DIR! }, lane: { name: "x", dir: join(dir, "lane"), workerModel: "google/gemini-4-neon:low", compactAt: 300_000, keepRecent: 30_000 }, systemNote: "steer rule", ...extra };
 }
 
@@ -112,6 +112,35 @@ test("a resumed conversation keeps the folder it was born in: a lane's own folde
 	expect(assistant.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--gemini-dir", own]);
 	expect(readdirSync(join(own, "config", "plugins"))).toEqual(["dotz"]);
 	expect(assistant.env.PATH).toBe(process.env.PATH);
+});
+
+test("a resumed conversation born outside the dotz data dir is the owner's, whatever its spelling: it resumes exactly as before and its plugins stay", () => {
+	const legacyPlugin = process.env.DOTZ_AGY_PLUGIN_DIR!;
+	const data = process.env.DOTZ_DIR!;
+	const owner = mkdtempSync(join(tmpdir(), "agy-owner-gemini-"));
+	const ownPlugin = join(owner, "config", "plugins", HARNESS_PLUGIN);
+	mkdirSync(ownPlugin, { recursive: true });
+	writeFileSync(join(ownPlugin, "plugin.json"), "{}");
+	const alias = join(mkdtempSync(join(tmpdir(), "agy-alias-")), "home");
+	symlinkSync(owner, alias);
+	const lane = laneOpts({ codingHarness: PAYLOAD });
+	const roles: SpawnOpts[] = [lane, { ...lane, codingHarness: undefined }, { role: "orchestrator", cwd: lane.cwd, model: lane.model, env: {} }, { role: "conversation", cwd: lane.cwd, model: lane.model, env: { DOTZ_CONV: "ch:1" } }];
+	for (const o of roles)
+		for (const folder of [owner, alias]) {
+			rmSync(legacyPlugin, { recursive: true, force: true });
+			const launch = agyLaunch({ ...o, resume: transcript(folder) });
+			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions"]);
+			expect(launch.geminiDir).toBeUndefined();
+			expect(readdirSync(join(owner, "config", "plugins"))).toEqual([HARNESS_PLUGIN]);
+			expect(readFileSync(join(ownPlugin, "plugin.json"), "utf8")).toBe("{}");
+		}
+	// A folder in the data dir reached through a link is still dotz's own.
+	const viaLink = join(mkdtempSync(join(tmpdir(), "agy-data-link-")), "data");
+	symlinkSync(data, viaLink);
+	expect(dotzOwned(join(viaLink, "lanes", "x", "agy"), data)).toBe(true);
+	expect(dotzOwned(data, data)).toBe(false);
+	expect(dotzOwned(join(data, "..", "elsewhere"), data)).toBe(false);
+	expect(geminiDirOf({ role: "orchestrator", cwd: lane.cwd, model: lane.model, env: {}, resume: transcript(join(viaLink, "runtime", "agy")) })).toBe(join(viaLink, "runtime", "agy"));
 });
 
 test("a payload without an agy plugin, or with a hook command of another shape, is refused before agy starts", () => {

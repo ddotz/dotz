@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { geminiDirOf, HARNESS_PLUGIN } from "./agy-home.ts";
+import { BORN_IN, HARNESS_PLUGIN } from "./agy-home.ts";
 import { type ProbeOutcome, type Probes, writePayload } from "./claude-probes.ts";
 import { probeRunner } from "./omo-probes.ts";
 import type { AgentEvent, RuntimeAdapter } from "./types.ts";
@@ -167,7 +167,8 @@ export function makeAgyProbes(adapter: RuntimeAdapter, ownerGeminiDir = join(hom
 			await run.turn(PONG, ms);
 			const ref = await run.session(5000);
 			const id = ref?.match(/\/brain\/([^/]+)\//)?.[1];
-			const dir = ref ? geminiDirOf({ resume: ref, env: {} }) : undefined;
+			const born = ref ? BORN_IN.exec(ref)?.[1] : undefined;
+			const dir = born && born !== ownerGeminiDir ? born : undefined;
 			if (!id || !dir) return fail(`a coding harness process did not run on a gemini folder of dotz's own (session ${ref ?? "none"})`);
 			const builtin = new Set(existsSync(join(dir, "antigravity-cli", "builtin", "plugins")) ? readdirSync(join(dir, "antigravity-cli", "builtin", "plugins")) : []);
 			const config = existsSync(join(dir, "config", "config.json")) ? (JSON.parse(readFileSync(join(dir, "config", "config.json"), "utf8")) as { plugins?: Record<string, unknown> }) : {};

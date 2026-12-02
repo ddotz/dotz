@@ -8,7 +8,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { claude, claudeModel, recentExchanges } from "./claude.ts";
+import { claude, claudeModel, recentExchanges, userAuthSettings } from "./claude.ts";
 import { denyReason } from "./claude-deny-hook.ts";
 import { detectBinary } from "./detect.ts";
 import { flush } from "./test-clock.ts";
@@ -193,7 +193,12 @@ test("a process handed the coding harness runs stock Claude Code plus the payloa
 	const lane = { name: "x", dir: join(dir, "lane"), workerModel: "anthropic/claude-haiku-5-5", compactAt: 300_000, keepRecent: 30_000 };
 	const opts: SpawnOpts = { role: "lane", cwd: dir, model: "anthropic/claude-haiku-5-5", systemNote: "steer rule", env: { DOTZ_LANE: "x", DOTZ_DIR: dir }, lane };
 	const plain = spawnScripted(opts).script;
+	const settingsOf = (cmd: string[]) => JSON.parse(readFileSync(cmd[cmd.indexOf("--settings") + 1]!, "utf8"));
+	const plainSettings = settingsOf(plain.cmd);
 	const coding = spawnScripted({ ...opts, codingHarness: payload }).script;
+	// The payload plugin is switched on in the per-run settings, which win over a repo's .claude/settings(.local).json that switches it off.
+	expect(settingsOf(coding.cmd)).toEqual({ ...plainSettings, enabledPlugins: { "harness-foundation@inline": true } });
+	expect("enabledPlugins" in plainSettings).toBe(false);
 	const harness = ["--setting-sources", "project,local", "--strict-mcp-config", "--plugin-dir", payload, "--append-system-prompt-file", join(lane.dir, "claude-harness-instructions.md")];
 	const at = coding.cmd.indexOf("--setting-sources");
 	expect(coding.cmd.slice(at, at + harness.length)).toEqual(harness);
@@ -201,9 +206,9 @@ test("a process handed the coding harness runs stock Claude Code plus the payloa
 	expect(coding.cmd[coding.cmd.indexOf("--append-system-prompt") + 1]).toBe("steer rule");
 	expect(readFileSync(join(lane.dir, "claude-harness-instructions.md"), "utf8")).toBe("# Agents\n\n# Orchestrator rules\n\nRoutines by request.\n");
 
-	expect(coding.env).toMatchObject({ HARNESS_AGENT_HOME: payload, DOTZ_CODING_HARNESS: payload, DOTZ_LANE: "x", DOTZ_RUNTIME: "claude" });
+	expect(coding.env).toMatchObject({ HARNESS_AGENT_HOME: payload, DOTZ_CODING_HARNESS: payload, DOTZ_LANE: "x", DOTZ_RUNTIME: "claude", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
 	expect(coding.env.PATH!.split(":")[0]).toBe(dirname(process.execPath));
-	const { HARNESS_AGENT_HOME: _h, DOTZ_CODING_HARNESS: _c, PATH: _p, ...rest } = coding.env;
+	const { HARNESS_AGENT_HOME: _h, DOTZ_CODING_HARNESS: _c, PATH: _p, CLAUDE_CODE_DISABLE_AUTO_MEMORY: _m, ...rest } = coding.env;
 	const { PATH: plainPath, ...plainRest } = plain.env;
 	expect(rest).toEqual(plainRest);
 	expect(plainPath).toBe(process.env.PATH!);
@@ -211,6 +216,28 @@ test("a process handed the coding harness runs stock Claude Code plus the payloa
 
 	rmSync(join(payload, ".claude-plugin"), { recursive: true });
 	expect(() => spawnScripted({ ...opts, codingHarness: payload })).toThrow("is not an absolute folder holding a Claude Code plugin");
+});
+
+test("login or network settings in the user's Claude Code settings block the harness; anything else, or no file, does not", () => {
+	const home = mkdtempSync(join(tmpdir(), "dotz-claude-user-"));
+	const config = mkdtempSync(join(tmpdir(), "dotz-claude-config-"));
+	expect(userAuthSettings([home, config])).toBeUndefined();
+	writeFileSync(join(home, "settings.json"), JSON.stringify({ model: "opus", env: { DISABLE_TELEMETRY: "1" }, hooks: {} }));
+	writeFileSync(join(config, "settings.json"), "not json");
+	expect(userAuthSettings([home, config])).toBeUndefined();
+	writeFileSync(join(home, "settings.json"), JSON.stringify({ apiKeyHelper: "~/bin/key", env: { HTTPS_PROXY: "http://proxy:1", ANTHROPIC_BASE_URL: "https://x", DISABLE_TELEMETRY: "1" } }));
+	writeFileSync(join(config, "settings.json"), JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "p" }, awsAuthRefresh: "aws sso login" }));
+	const found = userAuthSettings([home, config])!;
+	expect(found).toBe(`${join(home, "settings.json")}: apiKeyHelper, env.HTTPS_PROXY, env.ANTHROPIC_BASE_URL; ${join(config, "settings.json")}: awsAuthRefresh, env.CLAUDE_CODE_USE_BEDROCK, env.AWS_PROFILE`);
+	expect(found).not.toContain("~/bin/key");
+	for (const key of ["awsCredentialExport", "gcpAuthRefresh", "forceLoginMethod"]) {
+		writeFileSync(join(home, "settings.json"), JSON.stringify({ [key]: "x" }));
+		expect(userAuthSettings([home])).toBe(`${join(home, "settings.json")}: ${key}`);
+	}
+	for (const env of ["CLAUDE_CODE_USE_VERTEX", "NO_PROXY", "http_proxy", "AWS_REGION", "ANTHROPIC_API_KEY"]) {
+		writeFileSync(join(home, "settings.json"), JSON.stringify({ env: { [env]: "x" } }));
+		expect(userAuthSettings([home])).toBe(`${join(home, "settings.json")}: env.${env}`);
+	}
 });
 
 test("the session the hub keeps is Claude Code's session file once it exists, and a start with that file resumes its id", async () => {

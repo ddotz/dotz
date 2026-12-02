@@ -277,6 +277,68 @@ test("dotz_lane action=mode records the new mode on the lane and restarts its pr
 	}
 });
 
+test("on Claude Code and agy, which fix the harness when a conversation starts, a mode switch and the first coding start of a conversation from before the harness move the lane to a fresh conversation with a handover; omp resumes its own", async () => {
+	install(PAYLOAD, [".claude-plugin/plugin.json", "adapters/claude/hooks.json", "adapters/agy/plugin.json", "adapters/agy/hooks.json"]);
+	for (const runtime of ["fakeplugin", "fakeagy"]) {
+		cfg.lanes = { ...cfg.lanes, runtime };
+		const name = `fresh-${runtime}`;
+		const { lane, agent } = launch(name, repoWith(), "assistant");
+		const session = withSession(lane);
+		expect(await l.setLaneMode(name, "coding")).toBe("restarting");
+		await within(agent.exited, "the old process to end");
+		const coding = spawns.at(-1)!;
+		expect([coding.opts.resume, coding.opts.codingHarness]).toEqual([undefined, PAYLOAD]);
+		await within(coding.agent.first.promise, "the fresh conversation's first message");
+		const first = coding.agent.sent[0]!.text;
+		expect(first).toStartWith("[dotz gateway] The coding harness of this session was turned on");
+		expect(first).toContain(`[handover] The previous conversation (${session}) was rotated.`);
+		expect(lane.handoverNext).toBeUndefined();
+		expect(JSON.parse(readFileSync(join(paths.lanes, name, "lane.json"), "utf8")).harnessSession).toBe(true);
+		// The same harness again: a restart resumes the conversation it started.
+		const fresh = withSession(lane);
+		await l.restartLane(name);
+		expect(spawns.at(-1)!.opts.resume).toBe(fresh);
+		expect(await l.setLaneMode(name, "assistant")).toBe("restarting");
+		expect([spawns.at(-1)!.opts.resume, "codingHarness" in spawns.at(-1)!.opts]).toEqual([undefined, false]);
+	}
+	// A coding lane saved before the harness (no harnessSession) gets it in a fresh conversation at its first start; on omp it resumes.
+	for (const [runtime, id] of [["fakeplugin", "claude"], ["fakeagy", "agy"], ["fakegate", "omo"]] as const) {
+		cfg.lanes = { ...cfg.lanes, runtime };
+		const name = `pre-${runtime}`;
+		const session = join(DATA, "omo-agent", "sessions", `${name}.jsonl`);
+		writeFileSync(session, "");
+		mkdirSync(join(paths.lanes, name), { recursive: true });
+		writeFileSync(join(paths.lanes, name, "lane.json"), JSON.stringify({ name, cwd: TMP, model: "m", status: "exited", startedAt: "2026-11-01T00:00:00.000Z", reports: 0, mode: "coding", runtime: id, sessionFile: session }));
+		l.restoreLanes();
+		running.add(name);
+		l.sendToLane(name, "[owner via Discord] go on");
+		const { opts, agent } = spawns.at(-1)!;
+		expect(opts.lane?.name).toBe(name);
+		expect(opts.codingHarness).toBe(PAYLOAD);
+		expect(opts.resume).toBe(runtime === "fakegate" ? session : undefined);
+		await within(agent.first.promise, "the first message");
+		expect(agent.sent.at(-1)!.text.includes("The coding harness of this session was turned on")).toBe(runtime !== "fakegate");
+	}
+});
+
+test("a runtime that says its user setup needs the old start gets no payload in a coding lane, and the hub says why once per start", () => {
+	install(PAYLOAD, [".claude-plugin/plugin.json", "adapters/claude/hooks.json"]);
+	cfg.lanes = { ...cfg.lanes, runtime: "fakeplugin" };
+	const said = hubLog();
+	fakes.fakeplugin!.harnessBlocked = () => "settings.json: apiKeyHelper";
+	try {
+		const { lane, opts, agent } = launch("blocked", repoWith());
+		expect(lane.mode).toBe("coding");
+		expect("codingHarness" in opts).toBe(false);
+		expect(agent.sent).toHaveLength(1);
+		expect(calls()).toEqual([]);
+		expect(said().split("lane blocked starts without the coding harness, as before it: settings.json: apiKeyHelper")).toHaveLength(2);
+	} finally {
+		delete fakes.fakeplugin!.harnessBlocked;
+	}
+	expect(launch("unblocked", repoWith()).opts.codingHarness).toBe(PAYLOAD);
+});
+
 test("dotz_lane action=mode on a stopped lane takes effect at its next start; a mode that is not one of the two, and a runtime that cannot load the gate, are refused with the lane unchanged", async () => {
 	const { tool, url, stop } = await dotzLaneTool();
 	try {

@@ -234,6 +234,7 @@ export const ko: Catalog = {
 	ownerAnswerNudge: "(오너 메시지예요: 다음 도구 호출 직전에 짧은 한마디로, 무엇을 언제 하겠다고 먼저 답하세요. 최종 보고가 첫 답이면 안 돼요.)",
 	laneOwnerResumed: "[dotz gateway] 오너가 당신을 다시 시작시켰어요. 하던 작업을 이어서 하세요.",
 	laneRuntimeRefused: (lane, from, to) => `세션 ${lane}은(는) 이어갈 수 없어요. 이 세션의 대화 기록은 ${from}에서 만들었고, 지금 세션은 ${to}로 돌아서 이 대화 기록을 이어받지 못해요(프로세스가 바로 죽거나 대화 기록과 프롬프트 캐시가 깨져요). '인계'라고 답하면 같은 세션을 새 대화 기록으로 시작하고, 이전 대화 기록의 최근 대화·브리프·마지막 보고를 넘겨서 이어가요. 방금 보낸 메시지도 같이 넘겨요.`,
+	laneHarnessHandover: (on, cwd, brief, lastReport) => `[dotz gateway] 이 세션의 코딩 하네스가 ${on ? "켜졌어요" : "꺼졌어요"}(모드나 하네스 설치가 바뀌었어요). 이 런타임은 대화를 시작할 때 하네스를 정해서 새 대화 기록에서 이어가요. 폴더(${cwd}), 모델, 목표는 그대로예요. 브리프(${brief})와 마지막 보고(${lastReport})를 읽고, 작업의 현재 상태(git status, 브리프가 가리키는 파일)를 확인한 뒤 아래 메시지를 처리하세요.`,
 	laneRuntimeHandover: (from, to, cwd, brief, lastReport) => `[dotz gateway] 이전 대화 기록은 ${from}에서 만들었는데 지금 세션은 ${to}로 돌아서 그 대화 기록을 이어갈 수 없어요. 그래서 새 대화 기록에서 이어가요. 폴더(${cwd}), 모델, 목표는 그대로예요. 브리프(${brief})와 마지막 보고(${lastReport})를 읽고, 작업의 현재 상태(git status, 브리프가 가리키는 파일)를 확인한 뒤 아래 오너 메시지를 처리하세요.`,
 	laneOwnerRestarted: "[dotz gateway] 오너가 설정을 바꿔서 프로세스를 다시 시작했어요. 하던 작업을 이어서 하세요.",
 	laneMemory: (used, limit) => `[dotz gateway] 프로세스가 메모리를 ${used}GB 써서(한도 ${limit}GB) 게이트웨이가 같은 대화 기록으로 다시 시작했어요. 실행 중이던 task 서브에이전트도 모두 멈췄어요. omp의 grep, cat, find는 당신 프로세스 안에서 돌아요. 아주 큰 폴더(~, ~/Library, /)나 수 GB짜리 파일에 쓰지 말고, 공백이 있는 경로는 따옴표로 감싸세요. 서브에이전트가 끝낸 것을 확인하고 나머지는 다시 띄운 뒤 하던 작업을 이어가세요.`,

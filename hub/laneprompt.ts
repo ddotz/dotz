@@ -43,10 +43,15 @@ export function prompt(lane: Lane, text: string): void {
 		persist(lane);
 	}
 	lane.retainNext = lane.workerNext = undefined;
+	const handover = lane.handoverNext ? `${lane.handoverNext}\n\n` : "";
+	if (handover) {
+		lane.handoverNext = undefined;
+		persist(lane);
+	}
 	// The owner's next message while the turn is still starting joins its first model call: a queued steer is drained at the start of
 	// the agent loop (orchestrator.ts), a second "prompt" would ask for a second turn.
 	const joins = lane.status === "working" || (lane.startingOn === lane.proc && lane.proc !== undefined && /^\[owner via /.test(text));
-	lane.proc?.send(`${text}${nudge}${contract}\n${msg().laneLanguage(languageName(lang()))}${handoffNote(`lane:${lane.name}`)}`, joins ? "steer" : "prompt");
+	lane.proc?.send(`${handover}${text}${nudge}${contract}\n${msg().laneLanguage(languageName(lang()))}${handoffNote(`lane:${lane.name}`)}`, joins ? "steer" : "prompt");
 	if (joins) return;
 	lane.prompted = text;
 	lane.startingOn = lane.proc;

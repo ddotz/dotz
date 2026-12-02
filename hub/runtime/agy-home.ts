@@ -1,8 +1,8 @@
 // The gemini folders an agy process runs on (agy.ts): the owner's own ~/.gemini, or a folder in a lane's dotz folder for a process
 // that loads the coding harness, which holds dotz's deny plugin and the payload as an agy plugin built here.
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DATA_DIR, writeAtomic } from "../config.ts";
 import { codingHarnessFiles, harnessInstructions } from "../done-gate.ts";
 import type { SpawnOpts } from "./types.ts";
@@ -15,6 +15,7 @@ export const HARNESS_PLUGIN = "harness-foundation";
 const sq = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
 const HOOK_COMMAND = /^bun \.\/(hooks\/[\w-]+\.ts)$/;
 // omp tool names in an agent's `tools:` -> agy's; an agent without `tools:` gets every tool (agy would give it a read-only default set).
+// why(vendor): agy 1.5.22 has no search or listing tool of its own (no grep_search, find_by_name or list_dir; read_file refuses a folder), only run_command, so omp's search tools map to read_file.
 const AGENT_TOOLS: Record<string, string[]> = { read: ["read_file"], grep: ["read_file"], glob: ["read_file"], find: ["read_file"], edit: ["edit_file"], write: ["write_file"], bash: ["run_command", "manage_task"], fetch: ["search_web"], web_search: ["search_web"] };
 const ALL_TOOLS = ["read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web"];
 
@@ -27,9 +28,6 @@ export function agyAgent(text: string): string {
 	const head = [`name: ${field("name")}`, `description: ${field("description")}`, "subagent: true", "mainAgent: false", `tools: [${mapped.join(", ")}]`];
 	return `---\n${head.join("\n")}\n---\n${front ? text.slice(front[0].length) : text}`;
 }
-
-// The payload's skills are hidden from the model's skill list (disable-model-invocation) and its rules name them as omp's skill:// URLs.
-const skillPaths = (skills: string): string => `\nSkill references written as \`skill://<name>\` are the file \`${skills}/<name>/SKILL.md\`, and \`skill://<name>/<path>\` is \`${skills}/<name>/<path>\`: read them there.\n`;
 
 /**
  * The payload as an agy plugin at `dir` (rewritten whole: one process per lane folder, and it is not running): the adapter's manifest, its hooks
@@ -53,7 +51,7 @@ export function installHarnessPlugin(payload: string, geminiDir: string, dir = j
 	mkdirSync(join(dir, "rules"), { recursive: true });
 	writeAtomic(join(dir, "plugin.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 	writeAtomic(join(dir, "hooks.json"), `${JSON.stringify({ [HARNESS_PLUGIN]: rewritten }, null, 2)}\n`);
-	writeAtomic(join(dir, "rules", "AGENTS.md"), harnessInstructions(payload) + (h.skills ? skillPaths(h.skills) : ""));
+	writeAtomic(join(dir, "rules", "AGENTS.md"), harnessInstructions(payload));
 	if (h.skills) symlinkSync(h.skills, join(dir, "skills"));
 	if (h.agents) {
 		mkdirSync(join(dir, "agents"));
@@ -63,10 +61,27 @@ export function installHarnessPlugin(payload: string, geminiDir: string, dir = j
 
 export const BORN_IN = /^(\/.+)\/antigravity-cli\/brain\/[0-9a-f-]{36}\/\.system_generated\/logs\/transcript\.jsonl$/;
 
-/** The gemini folder a process runs on: the one its resumed conversation was born in, else a folder of the lane's own for a coding harness, else undefined (agy's default, ~/.gemini). */
+function realOr(path: string): string {
+	const abs = resolve(path);
+	try {
+		return realpathSync(abs);
+	} catch {
+		const up = dirname(abs);
+		return up === abs ? abs : join(realOr(up), basename(abs));
+	}
+}
+
+/** `dir` lies inside the dotz data dir (real paths): only such a gemini folder is dotz's own to write plugins into or delete them from. */
+export function dotzOwned(dir: string, dataDir: string): boolean {
+	const rel = relative(realOr(dataDir), realOr(dir));
+	return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/** The gemini folder a process runs on: the one its resumed conversation was born in when that is dotz's own (dotzOwned), else a folder of the lane's own for a fresh coding harness conversation, else undefined (agy's default, ~/.gemini, or whatever folder the owner's agy uses: left exactly as before). */
 export function geminiDirOf(o: Pick<SpawnOpts, "resume" | "codingHarness" | "lane" | "env">): string | undefined {
+	const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
 	const born = o.resume ? BORN_IN.exec(o.resume)?.[1] : undefined;
-	if (born) return born === ownerGeminiDir() ? undefined : born;
+	if (born) return dotzOwned(born, dataDir) ? born : undefined;
 	if (o.resume || !o.codingHarness) return undefined;
-	return join(o.lane?.dir ?? join(o.env.DOTZ_DIR ?? DATA_DIR, "runtime"), "agy");
+	return join(o.lane?.dir ?? join(dataDir, "runtime"), "agy");
 }

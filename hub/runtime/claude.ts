@@ -19,8 +19,9 @@
 //    `mcp__dotz__<name>`. The flag takes several values, so a flag must follow it.
 //  - coding harness (a process spawned with SpawnOpts.codingHarness): stock Claude Code plus the payload. `--setting-sources project,local` and
 //    `--strict-mcp-config` leave out the owner's user settings (CLAUDE.md, hooks, plugins, skills, MCP servers) while the login keeps working,
-//    `--plugin-dir` loads the payload folder as a plugin (its skills and hooks), and the payload's standing instructions go in through
-//    `--append-system-prompt-file`.
+//    `--plugin-dir` loads the payload folder as a plugin (its skills, Claude Code agents and hooks), and the payload's standing instructions go in through
+//    `--append-system-prompt-file`. A login or proxy that lives in the user settings would be lost, so such an owner's coding lanes start
+//    without the harness (userAuthSettings, harnessBlocked).
 import type { Subprocess } from "bun";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -28,6 +29,7 @@ import { basename, join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { DATA_DIR, log, parseSelector, writeAtomic } from "../config.ts";
 import { codingHarnessEnv, codingHarnessFiles, harnessInstructions, withBunOnPath } from "../done-gate.ts";
+import { HARNESS_PLUGIN } from "./agy-home.ts";
 import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
 import { stripSteerMark } from "../steer-mark.ts";
@@ -409,13 +411,40 @@ const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 // Per-run settings for --settings (merged over the user's own, which stay untouched): a PreToolUse hook on Bash (and file edits) that
 // applies the dotz/RULES.md deny lines and the install's code lock, and `disableAllHooks: false` so a project's .claude/settings cannot switch that
 // hook off. Written at every spawn so the hook path and data dir follow the run.
-function writeSettings(dir: string, name: string, dataDir: string): string {
+// A process with the coding harness also gets `enabledPlugins` for the payload plugin: a repo's .claude/settings(.local).json, which the lane
+// itself can write, cannot switch it off (--settings wins over project and local settings).
+function writeSettings(dir: string, name: string, dataDir: string, harness = false): string {
 	mkdirSync(dir, { recursive: true });
 	const file = join(dir, name);
 	// Any exit other than 0 (allow) becomes 2 (block): a hook that crashes or fails to load must not let the command through.
 	const command = `DOTZ_DIR=${shq(dataDir)} ${shq(process.execPath)} ${shq(DENY_HOOK)} || exit 2`;
-	writeFileSync(file, `${JSON.stringify({ disableAllHooks: false, hooks: { PreToolUse: [{ matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hooks: [{ type: "command", command, timeout: 10 }] }] } }, null, 2)}\n`);
+	const settings = { disableAllHooks: false, ...(harness ? { enabledPlugins: { [`${HARNESS_PLUGIN}@inline`]: true } } : {}), hooks: { PreToolUse: [{ matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hooks: [{ type: "command", command, timeout: 10 }] }] } };
+	writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
 	return file;
+}
+
+const configDirs = (): string[] => [...new Set([join(homedir(), ".claude"), ...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : [])])];
+const AUTH_KEYS = ["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "forceLoginMethod"];
+const AUTH_ENV = /^(ANTHROPIC_|AWS_|CLAUDE_CODE_USE_|(HTTPS?|NO|ALL)_PROXY$)/i;
+
+/**
+ * Why the owner's Claude Code would not authenticate, or would reach the network another way, under --setting-sources project,local: the
+ * user settings keys (login helpers, a forced login method, `env` entries for the API, Bedrock, Vertex or a proxy) that flag leaves out,
+ * as "<file>: <key>, ...". undefined when there are none. Read only; values are never read out or carried over.
+ */
+export function userAuthSettings(dirs = configDirs()): string | undefined {
+	const found = dirs.flatMap(dir => {
+		const file = join(dir, "settings.json");
+		let s: Frame;
+		try {
+			s = JSON.parse(readFileSync(file, "utf8"));
+		} catch {
+			return [];
+		}
+		const keys = [...AUTH_KEYS.filter(k => s?.[k] !== undefined), ...Object.keys(s?.env ?? {}).filter(k => AUTH_ENV.test(k)).map(k => `env.${k}`)];
+		return keys.length ? [`${file}: ${keys.join(", ")}`] : [];
+	});
+	return found.length ? found.join("; ") : undefined;
 }
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -526,13 +555,14 @@ const base: RuntimeAdapter = {
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
-		const settings = o.lane ? writeSettings(o.lane.dir, "claude-settings.json", dataDir) : writeSettings(join(dataDir, "runtime"), "claude-orchestrator-settings.json", dataDir);
+		const settings = o.lane ? writeSettings(o.lane.dir, "claude-settings.json", dataDir, Boolean(o.codingHarness)) : writeSettings(join(dataDir, "runtime"), "claude-orchestrator-settings.json", dataDir, Boolean(o.codingHarness));
 		// lane.workerModel has no counterpart: the model itself picks the model of each Agent-tool call (an env override and
 		// a --agents definition were both ignored by claude 2.1.296), so workers are not pinned to the lane's worker model.
 		// The CLI compacts itself at a token count (100k..1M); keepRecent has no counterpart.
 		const autocompact = o.lane ? Math.min(1_000_000, Math.max(100_000, o.lane.compactAt)) : undefined;
 		const harness = o.codingHarness ? harnessArgs(o.codingHarness, o.lane?.dir ?? join(dataDir, "runtime")) : [];
-		const harnessEnv = o.codingHarness ? { ...codingHarnessEnv(o.codingHarness), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {};
+		// The owner's auto-memory (~/.claude/projects/<repo>/memory/) is user state: a harness lane neither reads nor writes it.
+		const harnessEnv = o.codingHarness ? { ...codingHarnessEnv(o.codingHarness), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
 		const proc = spawnAgent([CLAUDE, ...args(o, settings, autocompact, harness)], {
 			cwd: o.cwd,
 			env: { ...process.env, ...o.env, ...harnessEnv, DOTZ_RUNTIME: "claude" },
@@ -542,6 +572,10 @@ const base: RuntimeAdapter = {
 	classifyError: classifyProviderError,
 	recentExchanges,
 	detect: () => detectBinary(CLAUDE),
+	harnessBlocked: () => {
+		const found = userAuthSettings();
+		return found && `Claude Code's login or network depends on user settings that a coding harness lane leaves out (${found}); remove them from that file, so the lane signs in with the CLI's own login, to get the harness`;
+	},
 };
 
 export const claude: RuntimeAdapter & { probes: Probes } = Object.assign(base, { probes: makeProbes(base) });
