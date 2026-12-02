@@ -440,7 +440,7 @@ test("GET /api/custom/computers groups this gateway's projects with the peers'; 
 	const groups = await json(await call("GET", "/api/custom/computers", undefined, d));
 	expect(groups.map((g: any) => [g.name, g.keys, g.remote.length])).toEqual([["home-pc", ["dir:~/Code/here"], 0], ["office-pc", ["dir:~/Code/there"], 1]]);
 	expect((await json(await call("GET", "/api/custom", undefined, d))).projects.map((p: any) => p.computer)).toEqual([undefined, "office-pc", "home-pc"]);
-	expect(await json(await call("GET", "/api/peer/projects", undefined, d))).toEqual({ name: "home-pc", projects: [{ key: "dir:~/Code/here", name: "Here", note: "집에서 하는 일이에요" }] });
+	expect(await json(await call("GET", "/api/peer/projects", undefined, d))).toEqual({ name: "home-pc", projects: [{ key: "dir:~/Code/here", name: "Here", note: "집에서 하는 일이에요", state: "none" }] });
 	expect(PEER_GET.some(r => r.test("/api/peer/projects"))).toBe(true);
 	const failing: CustomDeps = { ...d, peerProjects: async () => { throw new Error("down"); } };
 	expect((await json(await call("GET", "/api/custom/computers", undefined, failing))).map((g: any) => g.name)).toEqual(["home-pc", "office-pc"]);

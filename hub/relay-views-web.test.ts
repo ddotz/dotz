@@ -178,6 +178,24 @@ describe("a relayed computer chosen, read-only screens", () => {
 		await run(`[...document.querySelectorAll("#pl-list .pl-row")].find(r => r.querySelector(".pl-n")?.textContent === "회사 사이트").click()`);
 		await waitFor(inProjectChat);   // the project tapped is the one that opens, not the computer's own chat or its list
 	});
+
+	test("a relay computer's project row shows the state word its computer sent, the way this computer's own row does; an older sender's row keeps its arrow", async () => {
+		groups = [
+			{ name: "맥미니", self: true, online: true, keys: ["dir:~/Code/own"], remote: [] },
+			{ name: "work", self: false, online: true, relay: "relay:jandi:work", status_at: Date.now() - 60_000, keys: [], remote: [{ key: "dir:~/Code/site", name: "회사 사이트", state: "ask" }, { key: "dir:~/Code/old", name: "예전 프로젝트" }] },
+		];
+		snap = { ...snapshot(), projects: [{ key: "dir:~/Code/site", name: "회사 사이트", chat: CHAT, state: "run" }] };
+		await open();
+		await waitFor(`typeof S !== "undefined" && S`);
+		await run(`go("projects")`);
+		await waitFor(`document.querySelector('#pl-list .pl-row[data-key="dir:~/Code/old"]')`);
+		const end = (key: string) => ev<[string, string, boolean]>(`(() => { const e = document.querySelector('#pl-list .pl-row[data-key="${key}"] .li-end'), t = e.querySelector(".tag"); return [t ? t.className : "", t ? t.textContent : "", !!e.querySelector(".chev")]; })()`);
+		expect(await end("dir:~/Code/site")).toEqual(["tag warn", await ev<string>(`TX("project.word.asks")`), false]);
+		expect(await end("dir:~/Code/old")).toEqual(["", "", true]);
+		await relayOpen();
+		await show("projects");
+		expect(await ev<string[]>(`[...document.querySelectorAll('#v-projects > .rv .pl-row .tag')].map(t => t.className + "|" + t.textContent)`)).toEqual([`tag pri|${await ev<string>(`SESSION_WORD.run[0]`)}`]);
+	});
 });
 
 // The chat list (the side list at 1280px, the 채팅 list at 390px) while that computer is chosen: its conversations from its snapshot, never this computer's.

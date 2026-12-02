@@ -154,7 +154,7 @@ function rvProjects(t, s) {
   return [el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayOpenProject(t, p) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: p.name })), p.note ? el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: p.note })) : null),
-    el("span", { class: "li-end" }, p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null, icon("chev", "chev")))))];
+    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))))];
 }
 function rvMonitor(m) {
   const key = m.conn === "disconnected" ? "disconnected" : m.paused ? "off" : m.result || "", tag = MON_PTAG[key], times = [m.last ? TX("relay.mon_last", { when: rvTime(m.last) }) : "", m.next ? TX("relay.mon_next", { when: rvTime(m.next) }) : ""].filter(Boolean).join(" · ");

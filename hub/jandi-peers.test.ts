@@ -8,7 +8,7 @@ import { msg } from "./i18n.ts";
 import { setViewing } from "./notices-bell.ts";
 import { shouldNotify } from "./push.ts";
 import { createPeerChats, isOnline, linesOf, messageBody, ONLINE_MS, peerReplyPush, STATUS_FILE } from "./jandi-peers.ts";
-import { SNAPSHOT_MARK, type Snapshot } from "./relay-snapshot.ts";
+import { chatTag, replyTag, SNAPSHOT_MARK, type Snapshot, withChatTag } from "./relay-snapshot.ts";
 import { createSelfChat, normalizeSelfChat, type SelfChatConfig } from "./jandi-selfchat.ts";
 import { get, register, RelayError, unregister } from "./messenger.ts";
 import { loadJandiConfig, saveJandiConfig } from "./messenger-jandi.ts";
@@ -176,6 +176,22 @@ describe("the conversation with one peer", () => {
 		expect(linesOf(recs, ME, peer, "a1b2c3d4").map(l => [l.id, l.me, l.text])).toEqual([[1, true, "보고서 정리해 줘"], [2, false, "[done] 정리했어요"]]);
 		expect(linesOf(recs, ME, peer).map(l => l.id)).toEqual([3]);
 		expect(linesOf(recs, ME, peer, null).map(l => l.id)).toEqual([1, 2, 3, 4]);
+	});
+
+	test("a reply of a project's thread or session carries that project's tag and shows in its chat; one the reader cannot map goes untagged to the main chat", () => {
+		const chats = ["ch:42", "lane:build"];
+		const parent = (id: string) => (id === "7" ? "ch:42" : id === "8" ? "chat" : id === "9" ? "ch:99" : undefined);
+		expect(replyTag("ch:42", chats, parent)).toBe(chatTag("ch:42"));
+		expect(replyTag("th:7", chats, parent)).toBe(chatTag("ch:42"));
+		expect(replyTag("lane:build", chats, parent)).toBe(chatTag("lane:build"));
+		for (const t of ["th:8", "th:9", "th:10", "ch:99", "lane:other", "main"]) expect(replyTag(t, chats, parent)).toBeUndefined();
+		const peer = cfg.peers![0]!;
+		const recs = [
+			{ id: 1, fromEntity: OTHER, time: NOW, message: { content: { body: `[work] ${withChatTag(replyTag("th:7", chats, parent), "스레드 답이에요")}` } } },
+			{ id: 2, fromEntity: OTHER, time: NOW, message: { content: { body: `[work] ${withChatTag(replyTag("th:8", chats, parent), "메인 스레드 답")}` } } },
+		];
+		expect(linesOf(recs, ME, peer, chatTag("ch:42")).map(l => l.text)).toEqual(["스레드 답이에요"]);
+		expect(linesOf(recs, ME, peer).map(l => l.text)).toEqual(["메인 스레드 답"]);
 	});
 
 	test("a word that only starts with the keyword or prefix is not part of it", () => {

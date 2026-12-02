@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { type Project, projectChat, projectState } from "./custom.ts";
 import { normalizeSelfChat, type SelfChatConfig } from "./jandi-selfchat.ts";
 import { buildSnapshot, createSnapshotSender, HEARTBEAT_MS, MIN_GAP_MS, type SnapshotSources, snapshotFileStore } from "./relay-snapshot-send.ts";
 import { chatTag, decodeSnapshot, encodeSnapshot, MAX_SNAPSHOT_CHARS, normalizeSnapshot, SNAPSHOT_MARK, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
@@ -56,6 +57,32 @@ describe("buildSnapshot", () => {
 		expect(text).not.toContain("ch:42");
 		expect(decodeSnapshot(text.slice("[b] ".length))!.projects[0]!.chat).toBe(chatTag("ch:42"));
 		expect(normalizeSnapshot({ ...snap, projects: [{ key: "k", name: "n", chat: "ch:42" }] })!.projects[0]).toEqual({ key: "k", name: "n" });   // only a tag passes
+	});
+
+	test("a project without a channel is reached through its session, as this computer's own project screen does: the live one, else the newest", () => {
+		const lane = (name: string, live = false, more = {}) => ({ name, status: live ? "working" : "idle", live, lastText: "", reports: 0, ...more });
+		const prj = (over: Partial<Project>): Project => ({ key: "dir:~/a", name: "a", pinned: false, lanes: [], ...over });
+		expect(projectChat(prj({ channel: { id: "42", name: "결제" }, lanes: [lane("s1", true)] }))).toBe("ch:42");
+		expect(projectChat(prj({ lanes: [lane("newest"), lane("running", true), lane("old")] }))).toBe("lane:running");
+		expect(projectChat(prj({ lanes: [lane("newest"), lane("old")] }))).toBe("lane:newest");
+		expect(projectChat(prj({}))).toBeUndefined();   // a pinned folder with no session has no conversation here either
+		const snap = buildSnapshot(sources({ projects: [{ key: "dir:~/a", name: "a", target: "lane:running" }] }), 1);
+		expect(snap.projects[0]!.chat).toBe(chatTag("lane:running"));
+	});
+
+	test("each project carries one state word the reader's list row shows, and only a word the reader knows passes", () => {
+		const lane = (name: string, more = {}) => ({ name, status: "idle", live: false, lastText: "", reports: 0, ...more });
+		const prj = (lanes: Project["lanes"], paused = false): Project => ({ key: "dir:~/a", name: "a", pinned: false, lanes, ...(paused ? { record: { paused: true, updated: "2026-01-01T00:00:00Z" } } : {}) });
+		expect(projectState(prj([lane("s", { live: true, status: "working" }), lane("t", { live: true, waiting: true })]))).toBe("ask");
+		expect(projectState(prj([lane("s", { live: true, status: "working" })]))).toBe("run");
+		expect(projectState(prj([lane("s")]))).toBe("idle");
+		expect(projectState(prj([]))).toBe("none");
+		expect(projectState(prj([lane("s", { live: true, waiting: true })], true))).toBe("paused");
+		const snap = buildSnapshot(sources({ projects: [{ key: "dir:a", name: "A", state: "ask" }, { key: "dir:b", name: "B" }] }), 1);
+		expect(snap.projects).toEqual([{ key: "dir:a", name: "A", state: "ask" }, { key: "dir:b", name: "B" }]);
+		const text = encodeSnapshot("[b]", snap)!;
+		expect(decodeSnapshot(text.slice("[b] ".length))!.projects[0]!.state).toBe("ask");
+		expect(normalizeSnapshot({ ...snap, projects: [{ key: "k", name: "n", state: "바빠요" }] })!.projects[0]).toEqual({ key: "k", name: "n" });
 	});
 
 	test("a live session is listed before an ended one", () => {

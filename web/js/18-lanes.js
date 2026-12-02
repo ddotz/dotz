@@ -266,12 +266,17 @@ function pcOpen(g, x) {
   toast(TX("project.pc.switch", { name: g.name }));
   prGo(`${g.url}/?did=${enc(DEVICE_ID)}#project/${enc(x.key)}`);
 }
+// The state word another computer sent for its project (hub/custom.ts projectState), as prjRow's tag; null for an older computer that sends none.
+function prjStateTag(k) {
+  const w = { ask: [TX("project.word.asks"), "warn"], run: SESSION_WORD.run, idle: [TX("home.word.resting"), ""], none: [TX("project.word.no_sessions"), ""], paused: [TX("project.paused"), ""] }[k];
+  return w ? el("span", { class: `tag ${w[1]}`.trim(), text: w[0] }) : null;
+}
 function pcRow(g, x) {
-  const line = prjBlurb(x.note || "");
-  return el("button", { class: "pl-row", type: "button", "data-key": x.key, "aria-label": [g.name, x.name, TX("project.open")].join(" · "), onclick: () => pcOpen(g, x) },
+  const line = prjBlurb(x.note || ""), tag = prjStateTag(x.state);
+  return el("button", { class: "pl-row", type: "button", "data-key": x.key, "aria-label": [g.name, x.name, tag ? tag.textContent : "", TX("project.open")].filter(Boolean).join(" · "), onclick: () => pcOpen(g, x) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: x.name })), el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: line }))),
-    el("span", { class: "li-end" }, icon("chev", "chev")));
+    el("span", { class: "li-end" }, tag || icon("chev", "chev")));
 }
 // The rows of one page split by computer: [group, its local rows, its other-computer rows]. A filtered view hides groups with nothing in them.
 function pcSplit(pcs, page) {

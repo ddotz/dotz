@@ -10,8 +10,11 @@ export const SNAPSHOT_MARK = "#dotz-status.v1";
 /** The whole message stays under this (the relay's own text limit is 4000). */
 export const MAX_SNAPSHOT_CHARS = 3500;
 
-/** `chat`: the project's conversation tag (chatTag), present when the sender reads a line addressed to that project (CHAT_TAG). */
-export type SnapProject = { key: string; name: string; note?: string; live?: number; chat?: string };
+/** The one word a project row shows (hub/custom.ts projectState): a session asks, one is working, they rest, it has none, it is paused. */
+export const PROJECT_STATES = ["ask", "run", "idle", "none", "paused"] as const;
+export type ProjectState = (typeof PROJECT_STATES)[number];
+/** `chat`: the project's conversation tag (chatTag), present when the sender reads a line addressed to that project (CHAT_TAG). `state`: its row's word. */
+export type SnapProject = { key: string; name: string; note?: string; live?: number; chat?: string; state?: ProjectState };
 export type SnapSession = { name: string; title?: string; status: string; live: boolean; waiting?: boolean; at?: string };
 export type SnapMonitor = { name: string; kind: "watch" | "schedule"; result?: "ok" | "changed" | "fail"; paused?: boolean; conn?: "connected" | "disconnected"; last?: string; next?: string; summary?: string };
 export type SnapNotice = { at: string; tone: string; title: string };
@@ -30,7 +33,8 @@ export type Snapshot = {
 
 // A project's own conversation over the same room: the owner's line `<keyword> #<tag> <text>` goes to that project's conversation on the sender, and
 // that conversation's replies come back as `<reply_prefix> #<tag> <text>`. The tag is the first 8 hex of the sha256 of the conversation's target
-// (`ch:<id>`), so the channel number itself never goes into the room; the sender finds the conversation again by hashing its own projects' targets.
+// (`ch:<id>`, or `lane:<name>` for a project without a channel), so the target itself never goes into the room; the sender finds the conversation again by
+// hashing its own projects' targets.
 const TAG_LEN = 8;
 export const isChatTag = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}$/.test(v);
 /** The tag of the conversation `target`. */
@@ -40,6 +44,12 @@ const TAGGED = /^#([0-9a-f]{8})(?:\s+([\s\S]*))?$/;
 export function splitChatTag(text: string): { tag?: string; text: string } {
 	const m = TAGGED.exec(text.trim());
 	return m ? { tag: m[1]!, text: (m[2] ?? "").trim() } : { text };
+}
+/** The tag a reply to `target` goes out behind: the conversation's own when it is one of the projects' conversations `chats` (the targets the snapshot tags),
+ *  its parent's for a thread of one (`parentOf`: the thread's parent target), else none, since a tag the reader cannot map would hide the reply. */
+export function replyTag(target: string, chats: Iterable<string>, parentOf: (thread: string) => string | undefined): string | undefined {
+	const conv = target.startsWith("th:") ? parentOf(target.slice(3)) : target;
+	return conv && [...chats].includes(conv) ? chatTag(conv) : undefined;
 }
 /** `text` addressed to the conversation with `tag` (none: as it is). */
 export const withChatTag = (tag: string | undefined, text: string): string => (tag ? `#${tag} ${text}` : text);
@@ -71,7 +81,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 		v: 1,
 		at: o.at,
 		projects: arr(o.projects)
-			.map(p => ({ key: str(p.key, 200) ?? "", name: str(p.name, 80) ?? "", ...opt("note", str(p.note)), ...opt("live", typeof p.live === "number" && p.live > 0 ? Math.floor(p.live) : undefined), ...opt("chat", isChatTag(p.chat) ? p.chat : undefined) }))
+			.map(p => ({ key: str(p.key, 200) ?? "", name: str(p.name, 80) ?? "", ...opt("note", str(p.note)), ...opt("live", typeof p.live === "number" && p.live > 0 ? Math.floor(p.live) : undefined), ...opt("chat", isChatTag(p.chat) ? p.chat : undefined), ...opt("state", oneOf(p.state, PROJECT_STATES)) }))
 			.filter(p => p.key && p.name)
 			.slice(0, LIMITS.projects),
 		sessions: arr(o.sessions)

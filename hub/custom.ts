@@ -12,6 +12,7 @@ import { cfg, DATA_DIR, expand, HOME, log, paths, TEMPLATES, TZ, writeAtomic } f
 import { loadFeatureDirs } from "./featuredirs.ts";
 import { loadProjectInfo, type ProjectInfo } from "./projectinfo.ts";
 import { loadProjects, type ProjectRecord } from "./projects.ts";
+import type { ProjectState } from "./relay-snapshot.ts";
 import { addSchedule, listSchedules, patchSchedule, removeSchedule, type Schedule } from "./schedule.ts";
 import { type GitState, gitState, type ReceiptIn, readReceipts, readReport } from "./custom-detail-data.ts";
 import { newestRules, reportHead, ruleTexts, ruleTitle } from "./custom-text.ts";
@@ -782,14 +783,24 @@ function ownRows(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">) {
 	const list = projectsView({ lanes: deps.lanes(), channels: deps.channels(), pins: readPins({ sync: false }).pins, records: loadProjects(), computer: name }).map(withPurpose);
 	return { name, rows: list.filter(p => p.computer === name).slice(0, 30) };
 }
-const peerRow = (p: ReturnType<typeof ownRows>["rows"][number]): RemoteProject & { live?: number } => ({ key: p.key, name: p.name, ...(p.purpose || p.note ? { note: String(p.purpose || p.note).slice(0, 200) } : {}), ...(p.lanes.some(l => l.live) ? { live: p.lanes.filter(l => l.live).length } : {}) });
+/** The word a project row shows (web/js/18-lanes.js prjState, in short): paused, a session asks, one is working, they rest, or it has none. */
+export const projectState = (p: Project): ProjectState =>
+	p.record?.paused ? "paused" : p.lanes.some(l => l.waiting) ? "ask" : p.lanes.some(l => l.live && l.status === "working") ? "run" : p.lanes.length ? "idle" : "none";
+/** The conversation this computer has with a project: its work channel (`ch:<id>`), else, as the project screen reaches a project without one, its session
+ *  (`lane:<name>`): the live one, else the newest (lanes come newest first). A pinned folder with no session has none. */
+export function projectChat(p: Project): string | undefined {
+	if (p.channel) return `ch:${p.channel.id}`;
+	const lane = p.lanes.find(l => l.live) ?? p.lanes[0];
+	return lane ? `lane:${lane.name}` : undefined;
+}
+const peerRow = (p: ReturnType<typeof ownRows>["rows"][number]): RemoteProject & { live?: number } => ({ key: p.key, name: p.name, ...(p.purpose || p.note ? { note: String(p.purpose || p.note).slice(0, 200) } : {}), ...(p.lanes.some(l => l.live) ? { live: p.lanes.filter(l => l.live).length } : {}), state: projectState(p) });
 export function ownProjects(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">): { name: string; projects: Array<RemoteProject & { live?: number }> } {
 	const { name, rows } = ownRows(deps);
 	return { name, projects: rows.map(peerRow) };
 }
-/** This computer's projects that have a conversation of their own, by key: its target (`ch:<id>`). The status snapshot tags them (hub/relay-snapshot.ts chatTag). */
+/** This computer's projects that have a conversation, by key: its target (projectChat). The status snapshot tags them (hub/relay-snapshot.ts chatTag). */
 export const ownChats = (deps: Pick<CustomDeps, "lanes" | "channels" | "machine">): Map<string, string> =>
-	new Map(ownRows(deps).rows.flatMap(p => (p.channel ? [[p.key, `ch:${p.channel.id}`] as const] : [])));
+	new Map(ownRows(deps).rows.flatMap(p => { const t = projectChat(p); return t ? [[p.key, t] as const] : []; }));
 // GET /api/peer/projects: the same list, each git folder with an origin carrying its normalized repo (hub/fleet-launch.ts normRepo), which is how another computer finds the same project.
 export async function ownProjectsWithRepo(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">): Promise<ReturnType<typeof ownProjects>> {
 	const { name, rows } = ownRows(deps);
