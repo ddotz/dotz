@@ -51,6 +51,7 @@ export const en = {
 	relay: {
 		note: "Talks through JANDI",
 		gone: "This computer is no longer on the list",
+		project_old: "This computer runs an older dotz that does not take project requests",
 		label: "Computers reached through JANDI",
 		hint: "Add another computer that uses the same self-chat room. It joins the computer list, and you talk to it in the normal chat screen. With its switch on, new replies reach your phone.",
 		notify: "New reply alerts",

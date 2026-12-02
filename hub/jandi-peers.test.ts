@@ -575,6 +575,7 @@ describe("a project's detail", () => {
 	});
 
 	test("a request posts `<keyword> #<chat> #dotz-project.v1 <json>` as the owner; a repeated get within a minute is not posted, a write always is", async () => {
+		messages.push(snapLine(5, true));
 		const { chat } = chats();
 		expect(await chat.ask!(KEY, { op: "get" })).toEqual({ sent: true });
 		expect(await chat.ask!(KEY, { op: "get" })).toEqual({ sent: false });
@@ -584,7 +585,7 @@ describe("a project's detail", () => {
 	});
 
 	test("GET /project answers the detail; POST takes a get or a write of the name or purpose and refuses anything else; the computer's own chat key has no project", async () => {
-		messages.push(answer(6, TAG, detail(2, "결제")));
+		messages.push(snapLine(5, true), answer(6, TAG, detail(2, "결제")));
 		const { chat } = chats();
 		const ok = (await call(chat, PROJECT))!;
 		expect([ok.status, (await ok.json()).detail.name]).toEqual([200, "결제"]);
@@ -595,6 +596,16 @@ describe("a project's detail", () => {
 		expect(posted.map(p => p.body.text)).toEqual([`work #${TAG} ${PROJECT_MARK} {"op":"set","field":"title","value":"결제2"}`]);
 		expect((await call(chat, "/api/relay/jandi/work/project"))!.status).toBe(404);
 		expect((await call(chat, PROJECT, { method: "PUT" }))!.status).toBe(405);
+	});
+
+	test("a computer whose snapshot does not offer the detail, or does not list that project, is sent no request (an older one would take it as chat)", async () => {
+		messages.push(snapLine(5, false));
+		const { chat } = chats();
+		for (const body of [{ op: "get" }, { op: "set", field: "title", value: "결제" }]) expect((await post(chat, body))!.status).toBe(409);
+		messages.push(snapLine(6, true));
+		const other = (await call(chat, PROJECT.replace(TAG, "0badf00d"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "get" }) }))!;
+		expect(other.status).toBe(409);
+		expect(posted).toEqual([]);
 	});
 });
 

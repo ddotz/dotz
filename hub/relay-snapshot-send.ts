@@ -162,9 +162,10 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		const d = buildDetail(src, now);
 		const body = encodeDetail(c.reply_prefix, tag, error ? { ...d, error } : d);
 		if (!body) return false;
-		await deps.post(body, c.status_room_id ?? c.room_id);
+		// Marked sent before the post, so a request and the tick's re-post that overlap do not both post it.
 		const w = watched.get(tag);
 		watched.set(tag, { askedAt: w?.askedAt ?? now, sentAt: now, report: newestReport(d) });
+		await deps.post(body, c.status_room_id ?? c.room_id);
 		return true;
 	}
 
@@ -207,8 +208,12 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 				watched.delete(tag);
 				continue;
 			}
-			const src = await deps.detail?.(tag);
-			if (src && newestReport(buildDetail(src, now)) > w.report && now - w.sentAt >= DETAIL_GAP_MS) await postDetail(c, tag);
+			try {
+				const src = await deps.detail?.(tag);
+				if (src && newestReport(buildDetail(src, now)) > w.report && now - w.sentAt >= DETAIL_GAP_MS) await postDetail(c, tag);
+			} catch (e) {
+				log(`jandi: project detail not re-sent (${(e as Error)?.message || "error"})`);
+			}
 		}
 	}
 
@@ -220,7 +225,7 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		try {
 			const c = sharing();
 			if (!c) return;
-			await refreshWatched(c).catch(e => log(`jandi: project detail not re-sent (${(e as Error)?.message || "error"})`));
+			await refreshWatched(c);
 			const raw = await deps.build();
 			// The cleaned, cut-to-limits form is what is compared and kept: a change past a list's limit is not a change the reader sees.
 			const snap = raw && normalizeSnapshot(raw);

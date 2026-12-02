@@ -219,14 +219,16 @@ function pmEditable({ value, shown = value, placeholder = TX("project.edit.empty
 function pmHead(q, inChat) {
   const relay = q.relay, chat = inChat ? "" : relay ? q.key : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
   const open = () => relay ? relayOpenChat(chat) : openTarget(chat, lastChatView());
+  // A computer that does not take project requests (an older dotz) shows its name and purpose as text: nothing to send a change to.
+  const ed = o => relay && !relay.supported ? (o.shown || o.value ? el("div", { class: o.cls, text: o.shown || o.value }) : null) : pmEditable(o);
   return el("div", { class: "pmv-head" },
     el("div", { class: "pmv-hmain" },
       el("div", { class: "pmv-htop" },
-        pmEditable({ value: prjTitle(q), label: TX("project.name"), required: true, cls: "pmv-title", save: v => pmWrite({ title: v }) }),
+        ed({ value: prjTitle(q), label: TX("project.name"), required: true, cls: "pmv-title", save: v => pmWrite({ title: v }) }),
         relay ? el("span", { class: "tag", "data-k": "pc", text: targetName(relay.pc) }) : null,
         st.k === "idle" && at ? null : el("span", { class: `tag ${tone}`, text: st.word }),
         at ? el("span", { class: "pmv-upd", text: relay ? TX("relay.updated", { when: prjAgo(at) }) : TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
-      pmEditable({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
+      ed({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
     // No work channel, nothing to chat with: the button is left out instead of showing a dead one.
     chat ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
       can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,

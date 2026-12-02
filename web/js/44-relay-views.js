@@ -103,22 +103,29 @@ function relayProjectScreen(t, p) {
 // GET .../project -> { detail, received_at?, asked_at?, supported } is drawn as the detail the screen reads for this computer's projects (rvpView). While the
 // screen is shown (pmLoad, every 20 s) that computer is asked again at most every RVP_ASK_MS; after a request the answer is read every 5 s until it is in.
 const RVP_ASK_MS = 3 * 60_000, RVP_WAIT_MS = 5000, RVP_SILENT_MS = 2 * 60_000;
-const RVP = { asked: {}, fail: {}, out: {} };
+const RVP = { asked: {}, fail: {}, out: {}, wait: {} };
+// One pending re-read per project, so repeated reads while waiting do not stack timers.
+function rvpLater(t) {
+  clearTimeout(RVP.wait[t]);
+  RVP.wait[t] = setTimeout(() => { delete RVP.wait[t]; if (PM.key === t && pmShown()) pmLoad(); }, RVP_WAIT_MS);
+}
 function rvpAsk(t, body) {
   RVP.asked[t] = Date.now(); RVP.out[t] = true;
   return api(`${relayApi(t)}/project`, "POST", body).then(() => { RVP.fail[t] = ""; RVP.out[t] = false; }, e => { RVP.fail[t] = e.message; RVP.out[t] = false; throw e; });
 }
 async function rvpDetail(t) {
   const r = await api(`${relayApi(t)}/project`);
-  if (r.supported && pmShown() && Date.now() - (RVP.asked[t] || 0) > RVP_ASK_MS) rvpAsk(t, { op: "get" }).then(() => { if (PM.key === t) setTimeout(pmLoad, RVP_WAIT_MS); }, () => { if (PM.key === t) pmPaint(); });
+  if (r.supported && pmShown() && Date.now() - (RVP.asked[t] || 0) > RVP_ASK_MS) rvpAsk(t, { op: "get" }).then(() => rvpLater(t), () => { if (PM.key === t) pmPaint(); });
   const waiting = !!r.asked_at && !(r.received_at >= r.asked_at - 2000);
-  if (waiting && Date.now() - r.asked_at < RVP_SILENT_MS) setTimeout(() => { if (PM.key === t && pmShown()) pmLoad(); }, RVP_WAIT_MS);
+  if (waiting && Date.now() - r.asked_at < RVP_SILENT_MS) rvpLater(t);
   return rvpView(t, r, waiting);
 }
 // The project screen's detail (hub/custom.ts projectDetailView's shape) from that computer's answer; nothing of this computer's own goes in.
+// Silent only when no answer ever came: with one kept, an unanswered request (the sender skips a repeat within a minute, or the clocks differ) is just older.
+// A refused write's reason is shown until a request goes out after it.
 function rvpView(t, r, waiting) {
   const d = r.detail;
-  const relay = { pc: relayPc(t), supported: !!r.supported, at: d ? d.at : 0, waiting, silent: waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (d && d.error) || RVP.fail[t] || "" };
+  const relay = { pc: relayPc(t), supported: !!r.supported, at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;
   return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
