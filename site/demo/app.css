@@ -2938,6 +2938,7 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 #accounts .li.acc-lbl .lbl { margin: 0; }
 #accounts .li.acc-add { min-height: 0; gap: var(--sp-2); color: var(--fg-2); }
 #accounts .sec.sec-act > .tag.acc-use { margin-left: auto; }
+#accounts .acc-hn ~ .acc-hn { margin-top: var(--sp-6); }
 /* 사용량과 월 한도 */
 #usage .lim .kv b { font-weight: 500; }
 #usage .lim .bar { margin-top: var(--sp-15); }
