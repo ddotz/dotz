@@ -8,6 +8,7 @@ import { resolveName } from "./machine-name.ts";
 import { listMonitors } from "./monitors.ts";
 import { listNotices } from "./notices.ts";
 import { orch } from "./orchestrator.ts";
+import type { ProjectWrite } from "./relay-project.ts";
 import { chatTag, replyTag, type Snapshot } from "./relay-snapshot.ts";
 import { buildSnapshot, type DetailSources } from "./relay-snapshot-send.ts";
 import { saveProject } from "./projects.ts";
@@ -35,11 +36,11 @@ export async function projectDetailOf(tag: string): Promise<DetailSources | unde
 		const r = rows.find(x => x.name === l.name);
 		return { ...l, title: r?.title, ask: (r?.pendingAsk as { text?: unknown } | undefined)?.text };
 	});
-	return { name: p.name, purpose: p.purpose ?? p.note, state: projectState(p), info: view.info, lanes, results: view.results, threads: view.linked.threads };
+	return { name: p.name, purpose: p.purpose ?? p.note, pinned: p.pinned, state: projectState(p), info: view.info, lanes, results: view.results, threads: view.linked.threads };
 }
 
-/** One write of the project screen (its name or purpose) to the project with tag `tag`, through PUT /api/projects' own check (saveProject). */
-export function writeProject(tag: string, field: "title" | "purpose", value: string): void {
+/** One write of the project screen (its name, purpose, pin or next steps) to the project with tag `tag`, through PUT /api/projects' own check (saveProject). */
+export function writeProject(tag: string, field: ProjectWrite["field"], value: ProjectWrite["value"]): void {
 	const p = projectOf(tag);
 	if (!p) throw new Error("project not found");
 	saveProject({ key: p.recordKey ?? p.key, [field]: value });

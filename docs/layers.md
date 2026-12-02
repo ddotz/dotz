@@ -113,7 +113,7 @@ New file `~/.dotz/projects.json` (hub/projects.ts), keyed by the project key alr
 API (all behind the hub token, JSON):
 - `GET /api/custom/project?key=` adds `record` (the stored fields), `monitors` (id, name, command summary,
   every_minutes, on, pattern, lastRun, lastOk, nextAt, fails, paused), `routines`/`schedules` scoped to the project.
-- `PUT /api/projects` `{ key, title?, purpose?, paused? }` -> the merged record. `goal` and `milestones` in the body are ignored.
+- `PUT /api/projects` `{ key, title?, purpose?, paused?, pinned?, next? }` -> the merged record. `goal` and `milestones` in the body are ignored. `pinned` (set from the project's menu) wins over pins.json either way. `next` (a list of at most 8 lines of 200 characters, blanks dropped) replaces the project's next steps in `project-info.json`, so only a `ch:<id>` project takes it.
 - `PATCH /api/watches/<id>` `{ every_minutes?, pattern?, on?, paused? }` -> the watch.
 - `PATCH /api/schedules/<id>` `{ name?, kind?, every_minutes?, at?, text?, paused? }` -> the schedule (`kind`: owner, task or check).
 - `GET /api/schedules` -> `{ items, runs }` (`runs`: the fire records of the last 7 days). `POST /api/schedules/<id>/run` fires it now as a new run (its `at` stays) -> `{ run }`; 404 when neither the entry nor a run record of it exists.

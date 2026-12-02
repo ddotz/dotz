@@ -531,6 +531,7 @@ export function projectsView(input: { lanes: Array<Record<string, unknown>>; cha
 	}
 
 	const pinned: Auto[] = [];
+	const unpinned = new Set<Auto>();
 	for (const pin of input.pins.projects) {
 		const np = pin.path ? norm(pin.path) : undefined;
 		const byPath = np ? projects.get(`dir:${np}`) : undefined;
@@ -557,10 +558,20 @@ export function projectsView(input: { lanes: Array<Record<string, unknown>>; cha
 		const record = input.records?.[p.recordKey] ?? input.records?.[p.key];
 		if (!record) continue;
 		p.record = record;
+		// Pinned or unpinned on the project screen (hub/projects.ts): that wins over pins.json.
+		if (record.pinned === true && !p.pinned) {
+			p.pinned = true;
+			pinned.push(p);
+		} else if (record.pinned === false && p.pinned) {
+			p.pinned = false;
+			pinned.splice(pinned.indexOf(p), 1);
+			unpinned.add(p);
+		}
 		if (record.title) p.name = record.title;
 	}
 	const hidden = new Set(input.pins.hide_projects.map(h => (h.startsWith("dir:") ? `dir:${norm(h.slice(4))}` : h)));
-	const auto = [...projects.values()].filter(p => !p.pinned && !hidden.has(p.key)).sort((a, b) => b.newest - a.newest).slice(0, MAX_AUTO_PROJECTS);
+	// A pins.json project unpinned on its screen stays listed even with no recent session, so it can be pinned again.
+	const auto = [...projects.values()].filter(p => !p.pinned && !hidden.has(p.key)).sort((a, b) => b.newest - a.newest).filter((p, i) => i < MAX_AUTO_PROJECTS || unpinned.has(p));
 	return [...pinned, ...auto].map(({ newest, ...p }) => (input.computer && !p.computer ? { ...p, computer: input.computer } : p));
 }
 

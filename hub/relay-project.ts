@@ -1,27 +1,48 @@
+import { MAX as INFO_MAX } from "./projectinfo.ts";
 import { cleanText, isSnapshotText, MAX_SNAPSHOT_CHARS, PROJECT_STATES, type ProjectState, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 
 // One project of a computer reached only through the messenger room, opened on the same project screen as this computer's projects (web/js/19-project-main.js).
-// The reader asks with the owner's line `<keyword> #<chat> #dotz-project.v1 {"op":"get"}` (or a write, `{"op":"set","field":"title"|"purpose","value":"…"}`);
+// The reader asks with the owner's line `<keyword> #<chat> #dotz-project.v1 {"op":"get"}` (or a write, `{"op":"set","field":"title"|"purpose","value":"…"}`,
+// `{"op":"set","field":"pinned","value":true|false}` or `{"op":"set","field":"next","value":["…"]}`);
 // the sender answers with `<reply_prefix> #<chat> #dotz-project.v1 <detail json>` where its snapshot goes (hub/relay-snapshot-send.ts). Neither line is a chat
 // message or a notification. Only what the project screen shows goes in, cleaned and cut like the snapshot (hub/relay-snapshot.ts).
 
 export const PROJECT_MARK = "#dotz-project.v1";
 
-/** The writes the project screen makes (PUT /api/projects: its name and its purpose); the sender checks them again with that route's own check. */
-export const PROJECT_FIELDS = ["title", "purpose"] as const;
-type ProjectField = (typeof PROJECT_FIELDS)[number];
-export type ProjectAsk = { op: "get" } | { op: "set"; field: ProjectField; value: string };
-const isField = (v: unknown): v is ProjectField => PROJECT_FIELDS.includes(v as ProjectField);
+/** The writes the project screen makes (PUT /api/projects: its name, its purpose, its pin and its next steps); the sender checks them again with that route's own check. */
+export type ProjectAsk =
+	| { op: "get" }
+	| { op: "set"; field: "title" | "purpose"; value: string }
+	| { op: "set"; field: "pinned"; value: boolean }
+	| { op: "set"; field: "next"; value: string[] };
+export type ProjectWrite = Extract<ProjectAsk, { op: "set" }>;
 const VALUE_MAX = 500;
+const NEXT = { steps: INFO_MAX.next, line: INFO_MAX.line };
 
 /** A request object as the web app or the room carries it, or undefined for anything else. */
 export function toProjectAsk(raw: unknown): ProjectAsk | undefined {
 	const o = raw as Record<string, unknown> | null;
 	if (!o || typeof o !== "object") return undefined;
 	if (o.op === "get") return { op: "get" };
-	if (o.op !== "set" || !isField(o.field) || typeof o.value !== "string") return undefined;
-	const value = o.value.trim();
-	return value.length <= VALUE_MAX ? { op: "set", field: o.field, value } : undefined;
+	if (o.op !== "set") return undefined;
+	const v = o.value;
+	switch (o.field) {
+		case "title":
+		case "purpose": {
+			if (typeof v !== "string") return undefined;
+			const value = v.trim();
+			return value.length <= VALUE_MAX ? { op: "set", field: o.field, value } : undefined;
+		}
+		case "pinned":
+			return typeof v === "boolean" ? { op: "set", field: "pinned", value: v } : undefined;
+		case "next": {
+			if (!Array.isArray(v) || v.some(x => typeof x !== "string")) return undefined;
+			const value = (v as string[]).map(x => x.trim()).filter(Boolean);
+			return value.length <= NEXT.steps && value.every(x => x.length <= NEXT.line) ? { op: "set", field: "next", value } : undefined;
+		}
+		default:
+			return undefined;
+	}
 }
 /** The text of an owner's line behind its tag: a request, or undefined when it is not one. */
 export function parseProjectAsk(text: string): ProjectAsk | undefined {
@@ -47,6 +68,8 @@ export type ProjectDetail = {
 	at: number;
 	name: string;
 	purpose?: string;
+	/** Pinned on that computer (an older sender leaves it out). */
+	pinned?: true;
 	state?: ProjectState;
 	summary?: string;
 	next: string[];
@@ -59,7 +82,7 @@ export type ProjectDetail = {
 	cut?: true;
 };
 
-const LIMITS = { next: 5, blocked: 5, sessions: 8, reports: 5, threads: 10 } as const;
+const LIMITS = { next: NEXT.steps, blocked: 5, sessions: 8, reports: 5, threads: 10 } as const;
 const str = (v: unknown, max = 120) => cleanText(v, max) || undefined;
 const opt = <K extends string, V>(k: K, v: V | undefined): { [P in K]?: V } => (v === undefined || v === "" ? {} : ({ [k]: v } as { [P in K]?: V }));
 const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : []);
@@ -76,6 +99,7 @@ export function normalizeDetail(raw: unknown): ProjectDetail | undefined {
 		at: o.at,
 		name,
 		...opt("purpose", str(o.purpose, 300)),
+		...opt("pinned", o.pinned === true ? (true as const) : undefined),
 		...opt("state", PROJECT_STATES.includes(o.state as ProjectState) ? (o.state as ProjectState) : undefined),
 		...opt("summary", str(o.summary, 240)),
 		next: lines(o.next, LIMITS.next),

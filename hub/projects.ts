@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { DATA_DIR, now, splitThinking, THINKING_LEVELS, writeAtomic } from "./config.ts";
 import * as discord from "./discord.ts";
 import { titleProblem } from "./lanegates.ts";
+import { MAX as INFO_MAX, setProjectNext } from "./projectinfo.ts";
 import { availableModels, type ModelInfo } from "./providers.ts";
 import { clearChannel, setSetupPurpose, setupChannel } from "./workchannels.ts";
 
 // A record saved before the project page lost its 단계 can still hold goal and milestones: they stay in the file, nothing reads them, and a write that sends them is ignored.
-export type ProjectRecord = { title?: string; purpose?: string; paused?: boolean; updated: string };
+// pinned: set from the project screen, it wins over pins.json (hub/custom.ts).
+export type ProjectRecord = { title?: string; purpose?: string; paused?: boolean; pinned?: boolean; updated: string };
 
 export const MAX_TITLE = 40;
 const KEY = /^(ch:\d+|dir:.+)$/;
@@ -42,10 +44,20 @@ export function removeProject(key: string): boolean {
 	return true;
 }
 
+// The project screen's list of next steps: kept in the project's info (hub/projectinfo.ts), which only a ch:<id> project has.
+function nextSteps(key: string, v: unknown): string[] {
+	if (!key.startsWith("ch:")) throw new Error("next needs a project with a work channel");
+	if (!Array.isArray(v) || v.some(x => typeof x !== "string")) throw new Error("next must be a list of strings");
+	const list = v.map(x => text(x, "next", INFO_MAX.line)).filter(Boolean);
+	if (list.length > INFO_MAX.next) throw new Error(`next must be at most ${INFO_MAX.next} steps`);
+	return list;
+}
+
 // An empty string clears title/purpose (the derived value shows again); fields not given are kept.
 export function saveProject(input: Record<string, unknown>): { key: string; record: ProjectRecord } {
 	const key = typeof input.key === "string" ? input.key.trim() : "";
 	if (!KEY.test(key)) throw new Error("key must be ch:<id> or dir:<path>");
+	const steps = input.next === undefined ? undefined : nextSteps(key, input.next);
 	const all = loadProjects();
 	const next: ProjectRecord = { ...all[key], updated: now() };
 	for (const [name, max] of [["title", MAX_TITLE], ["purpose", MAX_PURPOSE]] as const) {
@@ -58,8 +70,13 @@ export function saveProject(input: Record<string, unknown>): { key: string; reco
 		if (typeof input.paused !== "boolean") throw new Error("paused must be true or false");
 		next.paused = input.paused;
 	}
+	if (input.pinned !== undefined) {
+		if (typeof input.pinned !== "boolean") throw new Error("pinned must be true or false");
+		next.pinned = input.pinned;
+	}
 	all[key] = next;
 	writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);
+	if (steps) setProjectNext(key, steps);
 	if (key.startsWith("ch:") && next.purpose) setSetupPurpose(key.slice(3), next.purpose);
 	return { key, record: next };
 }

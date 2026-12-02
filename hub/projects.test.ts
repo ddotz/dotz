@@ -4,11 +4,43 @@ import { beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
+import { loadProjectInfo } from "./projectinfo.ts";
 import { loadProjects, MAX_TITLE, saveProject } from "./projects.ts";
 import { clearChannel, getSetup, setupChannel } from "./workchannels.ts";
 
 const FILE = join(DATA_DIR, "projects.json");
-beforeEach(() => rmSync(FILE, { force: true }));
+const INFO = join(DATA_DIR, "project-info.json");
+beforeEach(() => {
+	rmSync(FILE, { force: true });
+	rmSync(INFO, { force: true });
+});
+
+test("pinned is kept on the record as true or false; anything else is refused", () => {
+	expect(saveProject({ key: "ch:5", pinned: true }).record.pinned).toBe(true);
+	expect(saveProject({ key: "ch:5", title: "이름" }).record).toMatchObject({ title: "이름", pinned: true });
+	expect(saveProject({ key: "ch:5", pinned: false }).record.pinned).toBe(false);
+	expect(() => saveProject({ key: "ch:5", pinned: "true" })).toThrow("pinned");
+});
+
+test("next replaces the project's next steps (project-info.json) of a ch:<id> project, trimmed and without blanks; an empty list clears them", () => {
+	saveProject({ key: "ch:5", next: [" 테스트 돌리기 ", "", "배포"] });
+	expect(loadProjectInfo()["ch:5"]?.next).toEqual(["테스트 돌리기", "배포"]);
+	expect(loadProjects()["ch:5"]).not.toHaveProperty("next");
+	saveProject({ key: "ch:5", next: [] });
+	expect(loadProjectInfo()["ch:5"]?.next).toEqual([]);
+});
+
+test("next on a folder project, a non-list, too many steps or a long step is refused and writes nothing", () => {
+	const bad: Array<Record<string, unknown>> = [
+		{ key: "dir:~/Code/x", next: ["a"] },
+		{ key: "ch:5", next: "a" },
+		{ key: "ch:5", next: ["a", 3] },
+		{ key: "ch:5", next: Array.from({ length: 9 }, (_, i) => `단계 ${i}`) },
+		{ key: "ch:5", title: "이름", next: ["x".repeat(201)] },
+	];
+	for (const input of bad) expect(() => saveProject(input)).toThrow("next");
+	expect([existsSync(FILE), existsSync(INFO)]).toEqual([false, false]);
+});
 
 test("no file is no records; a save trims strings, keeps fields not given and stamps updated", () => {
 	expect(loadProjects()).toEqual({});

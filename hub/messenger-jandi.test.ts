@@ -516,9 +516,11 @@ describe("a project request in the self chat", () => {
 	test("a tagged request goes to the project answerer, never into a conversation", () => {
 		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"get"}`)).toEqual({ entered: [], asked: [["a1b2c3d4", { op: "get" }]], logs: [] });
 		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"purpose","value":"결제"}`).asked).toEqual([["a1b2c3d4", { op: "set", field: "purpose", value: "결제" }]]);
+		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"pinned","value":false}`).asked).toEqual([["a1b2c3d4", { op: "set", field: "pinned", value: false }]]);
+		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"next","value":[" 테스트 ",""]}`).asked).toEqual([["a1b2c3d4", { op: "set", field: "next", value: ["테스트"] }]]);
 	});
 	test("a request line that is untagged, broken or asks for another write is dropped with a log line, and nothing enters a conversation", () => {
-		for (const text of [`${PROJECT_MARK} {"op":"get"}`, `#a1b2c3d4 ${PROJECT_MARK} {broken`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"delete"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"paused","value":"true"}`]) {
+		for (const text of [`${PROJECT_MARK} {"op":"get"}`, `#a1b2c3d4 ${PROJECT_MARK} {broken`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"delete"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"paused","value":"true"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"pinned","value":"true"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"next","value":"하나"}`]) {
 			const got = route(text);
 			expect([got.entered, got.asked, got.logs.length]).toEqual([[], [], 1]);
 		}

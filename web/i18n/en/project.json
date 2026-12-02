@@ -220,5 +220,10 @@
   "project.ctx.range": "{min}–{max} tokens",
   "project.ctx.at_label": "Auto-compact starts at (tokens or %)",
   "project.ctx.at_hint_min": "Anything from {min} tokens up to just under the context size. Lower means fewer tokens re-read each turn, and a lower cost.",
-  "project.ctx.at_hint": "Keep it below the context size. Lower means fewer tokens re-read each turn, and a lower cost."
+  "project.ctx.at_hint": "Keep it below the context size. Lower means fewer tokens re-read each turn, and a lower cost.",
+  "project.pin": "Pin",
+  "project.unpin": "Unpin",
+  "project.pinned_done": "Pinned",
+  "project.unpinned_done": "Unpinned",
+  "project.info.next_ph": "One next step per line"
 }

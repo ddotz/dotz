@@ -7,7 +7,7 @@ import { type ProjectAsk, toProjectAsk } from "./relay-project.ts";
 //   POST /api/relay/<adapter>/<key>/send     { text, files? } -> { ok: true }   (files: this computer's uploads, POST /api/upload; text may be empty with files)
 //   GET  /api/relay/<adapter>/<key>/status   -> { snapshot: Snapshot | null, received_at? } (the computer's last status snapshot, hub/relay-snapshot.ts)
 //   GET  /api/relay/<adapter>/<key>/project  -> { detail, received_at?, asked_at?, supported } (one project's last detail, hub/relay-project.ts; <key> names its chat)
-//   POST /api/relay/<adapter>/<key>/project  { op: "get" } | { op: "set", field: "title" | "purpose", value } -> { sent }   (asks that computer over the room)
+//   POST /api/relay/<adapter>/<key>/project  { op: "get" } | { op: "set", field: "title" | "purpose" | "pinned" | "next", value } -> { sent }   (asks that computer over the room)
 // and the old chat page's address, which now only leads to the app's chat view. hub/routes.ts calls this after the owner / device gate and only for a
 // request that is not a peer's; these paths are not in the peer path lists of hub/peer-auth.ts.
 

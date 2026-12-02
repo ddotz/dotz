@@ -374,6 +374,19 @@ describe("one project's detail, asked over the room", () => {
 		expect(answered(state.posts[2]!).error).toBe("이름은 40자까지 쓸 수 있어요");
 	});
 
+	test("a pin and a next-steps write go through the same write; the detail says whether the project is pinned and carries up to 8 next steps", async () => {
+		const { state, sender } = rig();
+		await sender.answer(TAG, { op: "set", field: "pinned", value: true });
+		await sender.answer(TAG, { op: "set", field: "next", value: ["하나", "둘"] });
+		expect(state.writes).toEqual([[TAG, "pinned", true], [TAG, "next", ["하나", "둘"]]]);
+		expect(answered(state.posts[0]!).pinned).toBeUndefined();
+		state.src = detailSrc({ pinned: true, info: { next: Array.from({ length: 10 }, (_, i) => `단계 ${i}`) } });
+		state.now += DETAIL_GAP_MS;
+		await sender.answer(TAG, { op: "get" });
+		const d = answered(state.posts[2]!);
+		expect([d.pinned, d.next.length]).toEqual([true, 8]);
+	});
+
 	test("while the reader has it open, a new report of the project re-posts the detail once on the next tick; not after the reader stopped asking", async () => {
 		const { state, sender } = rig();
 		await sender.answer(TAG, { op: "get" });

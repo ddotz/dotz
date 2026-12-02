@@ -888,7 +888,7 @@ dotz 웹앱의 화면은 `web/js/03-screens.js`의 `SCREENS` 표에 한 줄씩 �
 - 구성: 위에서 아래로 `pmHead`(`.pmv-head`: 이름 `.pmv-title`, 상태 태그, 마지막 활동 `.pmv-upd`, 설명 `.pmv-purpose`, 버튼줄 `프로젝트 채팅` + ⋯ `.pmv-more`, 진행 막대 `.pmv-hprog`)와 `.pm-o`. `.pm-o` 안은 `pmPrimary`(`.pm-need` 카드, 있을 때만), 이어서 `.pm-block`: `지금 상황`, `세션과 작업 n`(실행 중인 것 먼저, 그다음 끝난 세션과 작업, 6개까지), `결과 n`, `파일 n`(있을 때), `감시 n`. 비는 블록은 제목째 빠져요(`pmOverview`, `pmSection`). 각 블록은 머리글 `.sec.pm-sec`(오른쪽 버튼) + `.pm-sec-list` 행들.
 - 폰(639px 이하): 앱바가 이미 프로젝트 이름을 보여 주므로 머리 카드는 이름 줄(`.pmv-title`)을 그리지 않아요(상태 태그·마지막 대화 줄은 남아요). 이름 고치기는 ⋯ 메뉴의 `프로젝트 수정`이 같은 자리에 입력칸을 열어요. 작업 채널이 없어 ⋯ 메뉴가 없는 머리는 이름을 그대로 둬요(`hub/project-head-phone-web.test.ts`).
 - 기능:
-  - 이름과 설명 인라인 편집: `pmEditable`(눌러서 입력칸, `저장`/`취소`, Enter 저장, Esc 취소, 여러 줄은 Cmd/Ctrl+Enter). 이름은 필수. `PUT /api/projects {key: recordKey||key, title|purpose}`.
+  - 이름과 설명 인라인 편집: `pmEditable`(눌러서 입력칸, `저장`/`취소`, Enter 저장, Esc 취소, 여러 줄은 Cmd/Ctrl+Enter). 이름은 필수. `PUT /api/projects {key: recordKey||key, title|purpose}`. 지금 상황 페이지의 `다음`도 같은 칸으로, 한 줄에 하나씩 고쳐 `next` 목록으로 보내요(작업 채널이 있는 프로젝트만). ⋯ 메뉴 맨 위 `고정하기`/`고정 풀기`는 `pinned`를 보내요.
   - 블록 머리글 버튼 `전체`(지금 상황, 세션과 작업, 결과, 감시; 파일은 3개를 넘을 때)는 `pmSheet(kind)`로 3단계 페이지를 열어요.
   - `대화에서 답하기`는 `openTarget("lane:<name>")`. 세션 줄 `pmLaneRow`은 그 세션 대화로, 작업 줄 `pmWorkRow`는 `workGo`, 결과 줄은 보고이고 세션이 있을 때만 눌러서 `laneResultGo`. 감시 줄 `pmWatchRow`는 모니터링 목록에 있는 감시면 그 감시 대화(`monRowGo`), 앱이 소유한 감시와 루틴은 `pmSheet("routines")`.
   - `프로젝트 채팅`은 채널이 있고 `validTarget(chat)`일 때만 보여요(없으면 버튼 자체를 뺌).

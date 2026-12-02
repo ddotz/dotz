@@ -12,6 +12,7 @@ const OWN_MON = "내 모니터";
 const CHAT = "a1b2c3d4";
 const PROJ_T = `relay:jandi:work@${CHAT}`;
 const PROJ_API = `${RELAY}%40${CHAT}`;
+const TX_PIN = "고정하기";
 
 const snapshot = () => ({
 	at: Date.now() - 120_000,
@@ -134,7 +135,11 @@ describe("a relayed computer chosen, read-only screens", () => {
 		for (const s of ["회사 사이트", "홈페이지를 고쳐요", "배너 교체", "디자인 시안 대기", "빌드 세션", "배포할까요?", "정리 끝", "배포 논의"]) expect(text).toContain(s);
 		expect(await ev(`document.querySelector("#v-project [data-k=pc]").textContent`)).toBe("work");
 		expect(asks).toEqual([{ op: "get" }]);
-		expect(await ev(`!!document.querySelector("#v-project .pmv-more")`)).toBe(false);   // no delete: that computer's project is changed there
+		await run(`document.querySelector("#v-project .pmv-more").click()`);
+		await waitFor(`document.querySelector(".menu .mi")`);
+		expect(await ev<string[]>(`[...document.querySelectorAll(".menu .mi")].map(m => m.textContent.trim())`)).toEqual([TX_PIN, "프로젝트 수정"]);   // no delete: that computer's project is deleted there
+		await run(`closeMenu()`);
+		await waitFor(`!document.querySelector(".menu .mi")`);
 		await run(`document.querySelector("#v-project [data-k=chat]").click()`);
 		await waitFor(inProjectChat);
 		await run(`window.__sent = false; relaySend("보고서 정리해 줘").then(() => { window.__sent = true; })`);
@@ -171,6 +176,36 @@ describe("a relayed computer chosen, read-only screens", () => {
 		expect(asks).toContainEqual({ op: "set", field: "title", value: "새 사이트" });
 	});
 
+	test("고정 in its menu pins it on that computer, and the menu then offers to unpin", async () => {
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("메인 페이지 개편 중"));
+		detail = { ...projectDetail(), pinned: true };
+		await run(`document.querySelector("#v-project .pmv-more").click()`);
+		await waitFor(`document.querySelector(".menu .mi")`);
+		await run(`[...document.querySelectorAll(".menu .mi")].find(m => m.textContent.trim() === ${JSON.stringify(TX_PIN)}).click()`);
+		await waitFor(`PM.D && PM.D.record && PM.D.record.pinned === true`);
+		expect(asks).toContainEqual({ op: "set", field: "pinned", value: true });
+		await run(`document.querySelector("#v-project .pmv-more").click()`);
+		await waitFor(`document.querySelector(".menu .mi")`);
+		expect(await ev<string>(`document.querySelector(".menu .mi").textContent.trim()`)).toBe("고정 풀기");
+	});
+
+	test("its next steps are edited on the 지금 상황 page, one per line, and go to that computer as one write", async () => {
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("메인 페이지 개편 중"));
+		await run(`pmSheet("info")`);
+		await waitFor(`document.querySelector(".pdv .pmv-next")`);
+		await run(`document.querySelector(".pdv .pmv-next").click()`);
+		await waitFor(`document.querySelector(".pdv .pmv-ed textarea")`);
+		expect(await ev(`document.querySelector(".pdv .pmv-ed textarea").value`)).toBe("배너 교체");
+		detail = { ...projectDetail(), next: ["배너 교체", "문구 고치기"] };
+		await run(`(() => { const f = document.querySelector(".pdv .pmv-ed textarea"); f.value = "배너 교체\\n\\n 문구 고치기 "; [...document.querySelectorAll(".pdv .pmv-acts .btn")].at(-1).click(); })()`);
+		await waitFor(`document.querySelector(".pdv .pmv-next")?.textContent.includes("문구 고치기")`);
+		expect(asks).toContainEqual({ op: "set", field: "next", value: ["배너 교체", "문구 고치기"] });
+	});
+
 	test("a write that computer refused shows its reason", async () => {
 		detail = { ...projectDetail(), error: "이름은 40자까지 쓸 수 있어요" };
 		await relayOpen();
@@ -187,6 +222,7 @@ describe("a relayed computer chosen, read-only screens", () => {
 		await waitFor(`current === "project" && document.querySelector("#v-project").textContent.includes(TX("relay.project_old"))`);
 		expect(await ev(`document.querySelector("#v-project .pmv-title")?.textContent || document.querySelector("#title").textContent`)).toContain("회사 사이트");
 		expect(asks).toEqual([]);
+		expect(await ev(`!!document.querySelector("#v-project .pmv-more")`)).toBe(false);   // nothing to send a pin to
 		await run(`document.querySelector("#v-project [data-k=chat]").click()`);
 		await waitFor(inProjectChat);
 	});

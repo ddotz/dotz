@@ -184,5 +184,10 @@
   "project.ctx.range": "{min}~{max} 토큰",
   "project.ctx.at_label": "자동 압축 시작 (토큰 또는 %)",
   "project.ctx.at_hint_min": "{min} 토큰부터 컨텍스트 크기 미만까지 적을 수 있고, 낮을수록 매 턴 다시 읽는 토큰과 비용이 줄어요.",
-  "project.ctx.at_hint": "컨텍스트 크기보다 작게 적고, 낮을수록 매 턴 다시 읽는 토큰과 비용이 줄어요."
+  "project.ctx.at_hint": "컨텍스트 크기보다 작게 적고, 낮을수록 매 턴 다시 읽는 토큰과 비용이 줄어요.",
+  "project.pin": "고정하기",
+  "project.unpin": "고정 풀기",
+  "project.pinned_done": "고정했어요",
+  "project.unpinned_done": "고정을 풀었어요",
+  "project.info.next_ph": "다음 할 일을 한 줄에 하나씩 적어요"
 }

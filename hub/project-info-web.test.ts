@@ -6,14 +6,15 @@ import { join } from "node:path";
 import { customRoute } from "./custom.ts";
 import { type HubEvent, onBroadcast, onEmit } from "./events.ts";
 import { out } from "./outbound.ts";
-import { saveProject } from "./projects.ts";
+import { loadProjectInfo } from "./projectinfo.ts";
+import { loadProjects, saveProject } from "./projects.ts";
 import { ev, fakeHub, idleState, json, run, waitFor, type View } from "./test-web.ts";
 
 const SHOTS = process.env.PROJECT_INFO_SHOTS;
 const SHOTS_TAG = process.env.PROJECT_INFO_TAG ?? "after";
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 
-const work: Record<string, string> = { "7001": "윈도우-화면앱", "7002": "윈도우-화면앱" };
+const work: Record<string, string> = { "7001": "윈도우-화면앱", "7002": "윈도우-화면앱", "7003": "고정-시험" };
 const deps = { lanes: () => [], channels: () => ({ work }), send: async () => {}, caller: "local" };
 const hub = fakeHub({
 	stream: "fake",
@@ -21,6 +22,9 @@ const hub = fakeHub({
 	state: idleState({ channels: { work } }),
 	api: async (req, url) => {
 		if (url.pathname.startsWith("/api/custom")) return customRoute(req, url, deps);
+		if (url.pathname === "/api/projects" && req.method === "PUT") {
+			try { return json(saveProject(await req.json()).record); } catch (e) { return json({ error: (e as Error).message }, 400); }
+		}
 		if (url.pathname === "/api/history") return json({ target: url.searchParams.get("target"), events: [] });
 		if (url.pathname === "/api/conversations" || url.pathname === "/api/monitors") return json({ items: [] });
 		if (url.pathname === "/api/notices") return json({ unread: 0, items: [] });
@@ -42,6 +46,36 @@ result: 처리 경계를 문서로 정리했어요
 file: 설계 메모 | ~/.dotz/projects/windows-screen-app/README.md
 pref: 답은 결론부터 짧게
 </project-info>`;
+
+test("고정하기 in the menu pins the project and the menu then offers to unpin; its next steps are edited on the 지금 상황 page", async () => {
+	const key = "ch:7003";
+	saveProject({ key, title: "고정 시험" });
+	const v = await hub.view({ width: 390, height: 844 });
+	const opened = hub.nextStream();
+	await v.navigate(`${hub.origin}/`);
+	await opened;
+	await waitFor(v, `typeof S !== "undefined" && S && typeof PRJ !== "undefined"`);
+	await run(v, `go("project", ${JSON.stringify(key)})`);
+	// A project with a work channel opens as its chat with the project beside it: the menu is the conversation's.
+	await waitFor(v, `PM.D && document.querySelector(".cvmenu")`);
+	const menu = async () => {
+		await run(v, `closeMenu(); document.querySelector(".cvmenu").click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		return ev<string[]>(v, `[...document.querySelectorAll(".menu .mi")].map(m => m.textContent.trim())`);
+	};
+	expect(await menu()).toEqual(["고정하기", "프로젝트 수정", "프로젝트 삭제"]);
+	await run(v, `document.querySelector(".menu .mi").click()`);
+	await waitFor(v, `(PRJ.projects || []).some(p => p.key === ${JSON.stringify(key)} && p.pinned)`);
+	expect(loadProjects()[key]?.pinned).toBe(true);
+	expect((await menu())[0]).toBe("고정 풀기");
+	await run(v, `closeMenu(); pmSheet("info")`);
+	await waitFor(v, `document.querySelector(".pdv .pmv-next")`);
+	await run(v, `document.querySelector(".pdv .pmv-next").click()`);
+	await waitFor(v, `document.querySelector(".pdv .pmv-ed textarea")`);
+	await run(v, `(() => { const f = document.querySelector(".pdv .pmv-ed textarea"); f.value = "테스트 돌리기\\n배포"; [...document.querySelectorAll(".pdv .pmv-acts .btn")].at(-1).click(); })()`);
+	await waitFor(v, `document.querySelector(".pdv .pmv-next")?.textContent.includes("배포")`);
+	expect(loadProjectInfo()[key]?.next).toEqual(["테스트 돌리기", "배포"]);
+});
 
 const shot = async (v: View, name: string) => { if (SHOTS) await Bun.write(join(SHOTS, name), await v.screenshot()); };
 const text = (v: View) => ev<string>(v, `document.querySelector("#pv-panel").innerText`);

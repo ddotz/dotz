@@ -128,7 +128,7 @@ function rvpView(t, r, waiting) {
   const relay = { pc: relayPc(t), supported: !!r.supported, at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;
-  return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
+  return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}), ...(d.pinned ? { pinned: true } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
     lanes: d.sessions.map(s => ({ name: s.name, title: s.title || s.name, status: s.status, live: s.live, waiting: !!s.waiting, ask: s.ask || "", line: s.line || "", tone: s.tone, finishedAt: s.at })),
     results: d.reports.map(x => ({ kind: "report", at: x.at, lane: x.lane, tone: x.tone, title: x.title })),
     linked: { threads: d.threads } };

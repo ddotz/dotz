@@ -69,7 +69,7 @@ for (const w of [390, 1280] as const) {
 		await shot(v, `01-project-chat-${w}.png`);
 		await run(v, `document.querySelector(${JSON.stringify(BTN[w])}).click()`);
 		await waitFor(v, `document.querySelector(".menu .mi")`);
-		expect(await items(v)).toEqual(["프로젝트 수정", "프로젝트 삭제"]);
+		expect(await items(v)).toEqual(["고정하기", "프로젝트 수정", "프로젝트 삭제"]);
 		await shot(v, `02-project-chat-menu-${w}.png`);
 		for (const t of ["main", "worklog", "alert", "lane:yt-upload"]) {
 			await run(v, `closeMenu(false); ntGo(${JSON.stringify(t)})`);   // ntGo is the one way into the 알림 record conversation (#chat/alert alone is the screen)

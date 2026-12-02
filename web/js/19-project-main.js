@@ -47,7 +47,7 @@ function pmProject() {
   const found = ((PRJ && PRJ.projects) || []).find(x => x.key === PM.key || x.recordKey === PM.key);
   if (found) return found;
   const D = PM.D;
-  if (isRelayT(PM.key)) return { key: PM.key, name: (D && D.record && D.record.title) || targetName(PM.key), lanes: (D && D.lanes) || [], record: D && D.record, relay: D ? D.relay : null };
+  if (isRelayT(PM.key)) return { key: PM.key, name: (D && D.record && D.record.title) || targetName(PM.key), pinned: !!(D && D.record && D.record.pinned), lanes: (D && D.lanes) || [], record: D && D.record, relay: D ? D.relay : null };
   return D ? { key: PM.key, name: (D.record && D.record.title) || PM.key, lanes: D.lanes || [], record: D.record } : null;
 }
 function pmSessionRows(p, D) {
@@ -139,12 +139,15 @@ function pmOverview(q, D, rows) {
 const pmInfoRow = (text, tag, tone = "") => el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "hd pmv-clamp pmv-wrap", text })), tag ? el("span", { class: "li-end" }, el("span", { class: `tag ${tone}`, text: tag })) : null);
 const pmInfoRows = i => [...(i.blocked || []).map(t => pmInfoRow(t, TX("project.info.blocked_tag"), "warn")), ...(i.next || []).slice(0, 3).map(t => pmInfoRow(t, TX("project.info.next"))), ...(i.decided || []).slice(-3).toReversed().map(d => pmInfoRow(d.text, TX("project.info.decided_tag")))];
 const pmFileRow = f => el("button", { class: "li tap", type: "button", onclick: () => openPath(f.path) }, el("span", { class: "tx" }, el("div", { class: "hd", text: f.label })));
+// Next steps live in a project's info, which only a project with a work channel has (hub/projects.ts); another computer's when it takes requests.
+const pmCanNext = () => isRelayT(PM.key) ? !!(PM.D && PM.D.relay && PM.D.relay.supported) : /^ch:/.test((pmProject() || {}).recordKey || PM.key);
 function pmInfoBody(D) {
   const i = (D && D.info) || {}, part = (title, rows) => rows.length ? [el("div", { class: "pmv-day", text: title }), el("div", { class: "list" }, ...rows)] : [];
   const nodes = [
     ...(i.summary ? [el("div", { class: "pm-goal sup", text: i.summary })] : []),
     ...part(TX("project.info.blocked"), (i.blocked || []).map(t => pmInfoRow(t))),
-    ...part(TX("project.info.next"), (i.next || []).map(t => pmInfoRow(t))),
+    ...(pmCanNext() ? [el("div", { class: "pmv-day", text: TX("project.info.next") }), pmEditable({ value: (i.next || []).join("\n"), label: TX("project.info.next"), placeholder: TX("project.info.next_ph"), multiline: true, cls: "pmv-next", save: v => pmWrite({ next: v.split("\n").map(s => s.trim()).filter(Boolean) }) })]
+      : part(TX("project.info.next"), (i.next || []).map(t => pmInfoRow(t)))),
     ...part(TX("project.info.decided"), (i.decided || []).toReversed().map(d => pmInfoRow(d.text))),
     ...part(TX("project.info.prefs"), (i.prefs || []).toReversed().map(p => pmInfoRow(p.text))),
     ...part(TX("project.sec.files"), (i.files || []).toReversed().map(pmFileRow)),
@@ -199,6 +202,8 @@ function pmEditable({ value, shown = value, placeholder = TX("project.edit.empty
       if (required && !v) { err.textContent = TX("project.edit.required"); return; }
       ok.disabled = true; err.textContent = "";
       try { await save(v); } catch (e) { err.textContent = TX("project.save_failed", { error: e.message }); ok.disabled = false; return; }
+      // A drill-in page is not repainted under a focused field, and Safari leaves the focus there when 저장 is clicked.
+      f.blur();
       await pmReload();
     };
     ok.onclick = commit;
@@ -232,7 +237,7 @@ function pmHead(q, inChat) {
     // No work channel, nothing to chat with: the button is left out instead of showing a dead one.
     chat ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
       can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,
-      relay ? null : pmMenuButton(q))) : null);
+      relay && !relay.supported ? null : pmMenuButton(q))) : null);
 }
 // The project a chat target (ch:<id>) belongs to, from the list the 프로젝트 tab shows (null until it has loaded or once it is gone).
 const pmOfTarget = t => ((PRJ && PRJ.projects) || []).find(x => !x.builtin && prjChat(x) === t) || null;
@@ -246,12 +251,25 @@ function pmMenuButton(q, cls = "pmv-more") {
   b.addEventListener("click", () => {
     const p = typeof q === "function" ? q() : q;
     if (!p) return toast(TX("project.not_found"));
-    showMenu(b, [{ value: "edit", label: TX("project.edit.title") }, { value: "delete", label: TX("project.del.title"), danger: true }], { onPick: v => {
+    // Another computer's project is deleted on that computer: its menu pins and edits only.
+    const relay = isRelayT(p.key);
+    showMenu(b, [p.builtin ? null : { value: "pin", label: TX(p.pinned ? "project.unpin" : "project.pin") }, { value: "edit", label: TX("project.edit.title") }, relay ? null : { value: "delete", label: TX("project.del.title"), danger: true }].filter(Boolean), { onPick: v => {
+      if (v === "pin") return pmPin(p);
       if (v === "delete") return pmDeleteAsk(p);
       if (pmShown() && PM.key === p.key) { const t = pmRoot().querySelector(".pmv-title"); if (t) t.click(); } else go("project", p.key);
     } });
   });
   return b;
+}
+// Pins or unpins the project (PUT /api/projects pinned; another computer's over the room), then shows it the way the list now has it.
+async function pmPin(p) {
+  const pinned = !p.pinned;
+  try {
+    await (isRelayT(p.key) ? rvpAsk(p.key, { op: "set", field: "pinned", value: pinned }) : api("/api/projects", "PUT", { key: p.recordKey || p.key, pinned }));
+  } catch (e) { toast(TX("project.save_failed", { error: e.message }), true); return; }
+  // A relay write is only sent here; the screen shows it waiting until that computer answers with the new detail.
+  if (!isRelayT(p.key)) toast(TX(pinned ? "project.pinned_done" : "project.unpinned_done"));
+  await (pmShown() && PM.key === p.key ? pmReload() : prjLoad(true));
 }
 function pmDeleteCall(q, op, args = {}) {
   const key = prjChat(q);

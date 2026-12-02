@@ -80,7 +80,7 @@ test("at 390px the ⋯ menu still opens the name field, in the head and in reach
 	const v = await open(phone);
 	await run(v, `document.querySelector("#v-project .pmv-more").click()`);
 	await waitFor(v, `document.querySelector(".menu .mi")`);
-	await run(v, `document.querySelector(".menu .mi").click()`);
+	await run(v, `[...document.querySelectorAll(".menu .mi")].find(m => m.textContent.includes("수정")).click()`);
 	await waitFor(v, `document.querySelector("#v-project .pmv-head .pmv-form input")`);
 	const r = JSON.parse(await v.evaluate(`(() => { const f = document.querySelector("#v-project .pmv-head .pmv-form input").getBoundingClientRect(), h = document.querySelector("#v-project .pmv-head").getBoundingClientRect(); return JSON.stringify({ fl: f.left, fr: f.right, ft: f.top, fb: f.bottom, hl: h.left, hr: h.right, ht: h.top, hb: h.bottom, vw: document.documentElement.clientWidth }); })()`) as string);
 	expect(r.fl).toBeGreaterThanOrEqual(r.hl);

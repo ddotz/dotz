@@ -10,7 +10,7 @@ import { PROJECT_INFO_BLOCK } from "./tone.ts";
 type Item = { text: string; at: string };
 export type ProjectInfo = { summary?: string; decided: Item[]; next: string[]; blocked: string[]; results: Item[]; files: { label: string; path: string; at: string }[]; prefs: Item[]; updated: string };
 
-const MAX = { line: 200, summary: 240, decided: 30, next: 8, blocked: 8, results: 20, files: 12, prefs: 12 };
+export const MAX = { line: 200, summary: 240, decided: 30, next: 8, blocked: 8, results: 20, files: 12, prefs: 12 };
 // What a turn hands the next one, in characters: this goes into every message of the project.
 const CONTEXT_MAX = { state: 300, prefs: 400 };
 // The page is read by the owner: a line that carries a path, a link or a file name is not an owner's sentence (a file goes in a `file:` line).
@@ -86,6 +86,13 @@ export function recordProjectInfo(key: string, text: string, at = now()): boolea
 	all[key] = { ...next!, updated: at };
 	save(all);
 	return true;
+}
+
+// The owner's own list of next steps from the project screen (hub/projects.ts saveProject checks it): it replaces the list the turns kept.
+export function setProjectNext(key: string, next: string[], at = now()): void {
+	const all = loadProjectInfo();
+	all[key] = { ...EMPTY, ...all[key], next, updated: at };
+	save(all);
 }
 
 // The key files the page opens: /api/file lets them out the way it does a file a message listed (the data dir's private folders stay shut).

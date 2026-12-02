@@ -4,7 +4,7 @@ import type { SelfChatConfig } from "./jandi-selfchat.ts";
 import { selfChatReady } from "./jandi-selfchat.ts";
 import type { Monitor } from "./monitors.ts";
 import type { Notice } from "./notices-types.ts";
-import { encodeDetail, type ProjectAsk, type ProjectDetail } from "./relay-project.ts";
+import { encodeDetail, type ProjectAsk, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
 import { chatTag, encodeSnapshot, normalizeSnapshot, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-snapshot.ts: a computer reached only through the JANDI self chat (hub/jandi-peers.ts) posts a short summary of itself into
@@ -35,6 +35,7 @@ export type SnapshotSources = {
 export type DetailSources = {
 	name: string;
 	purpose?: string;
+	pinned?: boolean;
 	state?: ProjectState;
 	info?: { summary?: string; next?: string[]; blocked?: string[] };
 	lanes: Array<Record<string, unknown>>;
@@ -87,6 +88,7 @@ export function buildDetail(src: DetailSources, now: number): ProjectDetail {
 		at: now,
 		name: src.name,
 		...(src.purpose ? { purpose: plain(src.purpose) } : {}),
+		...(src.pinned ? { pinned: true as const } : {}),
 		...(src.state ? { state: src.state } : {}),
 		...(src.info?.summary ? { summary: plain(src.info.summary) } : {}),
 		next: lines(src.info?.next),
@@ -134,7 +136,7 @@ export type SnapshotSenderDeps = {
 	/** The screen of the project with conversation tag `tag`, or undefined for a tag that is none of this computer's projects. */
 	detail?: (tag: string) => DetailSources | undefined | Promise<DetailSources | undefined>;
 	/** Applies one write to that project through the project screen's own check (PUT /api/projects); throws its message when refused. */
-	write?: (tag: string, field: (ProjectAsk & { op: "set" })["field"], value: string) => void | Promise<void>;
+	write?: (tag: string, field: ProjectWrite["field"], value: ProjectWrite["value"]) => void | Promise<void>;
 	/** Posts `text` into JANDI room `room` (the status room, or the self chat when none is set). */
 	post: (text: string, room: number) => Promise<void>;
 	now: () => number;

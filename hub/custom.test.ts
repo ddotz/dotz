@@ -652,6 +652,22 @@ test("project titles: record, pin, work channel name, first session's title, fol
 	expect(only().lanes.map(l => l.title)).toEqual(["나중 세션", "디스코드 설정"]);
 });
 
+test("a record's pinned pins a project from its screen, and pinned: false unpins one pins.json pinned", () => {
+	const lanes = [lane("a", `${HOME}/Code/dotz`, "2026-10-01T00:00:00Z")];
+	const only = (input: Partial<Parameters<typeof projectsView>[0]> = {}) => view({ lanes, channels: {}, pins: noPins, ...input })[0]!;
+	expect(only().pinned).toBe(false);
+	expect(only({ records: { "dir:~/Code/dotz": { pinned: true, updated: "x" } } }).pinned).toBe(true);
+	const pins = { ...noPins, projects: [{ name: "고정 이름", path: "~/Code/dotz" }] };
+	expect(only({ pins }).pinned).toBe(true);
+	expect(only({ pins, records: { "dir:~/Code/dotz": { pinned: false, updated: "x" } } }).pinned).toBe(false);
+	// Unpinned on its screen, a pinned project with no sessions stays listed past the newest 12.
+	const many = Array.from({ length: 13 }, (_, i) => lane(`l${i}`, `${HOME}/Code/p${i}`, `2026-10-${String(i + 1).padStart(2, "0")}T00:00:00Z`));
+	const quiet = { ...noPins, projects: [{ name: "조용한 것", path: "~/Code/quiet" }] };
+	const listed = view({ lanes: many, channels: {}, pins: quiet, records: { "dir:~/Code/quiet": { pinned: false, updated: "x" } } });
+	expect(listed.find(p => p.key === "dir:~/Code/quiet")).toMatchObject({ name: "조용한 것", pinned: false });
+	expect(listed.filter(p => !p.pinned && p.key !== "dir:~/Code/quiet")).toHaveLength(12);
+});
+
 test("project detail adds the record, the monitors of its channel and the routines and schedules scoped to it", () => {
 	const channels = { work: { "9": "작업" }, homes: { a: "9" } };
 	const lanes = [lane("a", "/h/Code/proj", "2026-10-01T00:00:00Z")];

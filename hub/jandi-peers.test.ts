@@ -589,11 +589,12 @@ describe("a project's detail", () => {
 		const { chat } = chats();
 		const ok = (await call(chat, PROJECT))!;
 		expect([ok.status, (await ok.json()).detail.name]).toEqual([200, "결제"]);
-		for (const bad of [{ op: "delete" }, { op: "set", field: "pinned", value: "true" }, { op: "set", field: "title", value: 5 }, { op: "set", field: "title", value: "x".repeat(501) }, "get"]) expect((await post(chat, bad))!.status).toBe(400);
+		for (const bad of [{ op: "delete" }, { op: "set", field: "pinned", value: "true" }, { op: "set", field: "paused", value: true }, { op: "set", field: "next", value: ["a", 3] }, { op: "set", field: "next", value: Array(9).fill("a") }, { op: "set", field: "next", value: ["x".repeat(201)] }, { op: "set", field: "title", value: 5 }, { op: "set", field: "title", value: "x".repeat(501) }, "get"]) expect((await post(chat, bad))!.status).toBe(400);
 		expect(posted).toEqual([]);
 		const sent = (await post(chat, { op: "set", field: "title", value: " 결제2 " }))!;
 		expect([sent.status, await sent.json()]).toEqual([200, { sent: true }]);
-		expect(posted.map(p => p.body.text)).toEqual([`work #${TAG} ${PROJECT_MARK} {"op":"set","field":"title","value":"결제2"}`]);
+		for (const good of [{ op: "set", field: "pinned", value: true }, { op: "set", field: "next", value: ["배포", " "] }]) expect((await post(chat, good))!.status).toBe(200);
+		expect(posted.map(p => p.body.text)).toEqual([`work #${TAG} ${PROJECT_MARK} {"op":"set","field":"title","value":"결제2"}`, `work #${TAG} ${PROJECT_MARK} {"op":"set","field":"pinned","value":true}`, `work #${TAG} ${PROJECT_MARK} {"op":"set","field":"next","value":["배포"]}`]);
 		expect((await call(chat, "/api/relay/jandi/work/project"))!.status).toBe(404);
 		expect((await call(chat, PROJECT, { method: "PUT" }))!.status).toBe(405);
 	});

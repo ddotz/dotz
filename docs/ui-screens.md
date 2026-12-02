@@ -134,7 +134,7 @@ flowchart LR
     o_projects_dialog["dialog (1)"]
     o_projects_fsOpen["fsOpen (3)"]
     o_projects_menu["menu (1)"]
-    o_projects_toast["toast (7)"]
+    o_projects_toast["toast (9)"]
   end
   subgraph a_reply["reply"]
     c_reply(["reply code"])
