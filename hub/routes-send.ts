@@ -166,8 +166,7 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 				if (key !== MAIN) return json({ error: `this session may hand work only to ${MAIN}` }, 403);
 				if (lane.handedBack) return json({ error: "handed work: answer it here, do not pass it on" }, 409);
 				lane.mainAskedAt = Date.now();
-				recordHanded({ to: primaryTarget(MAIN), from, text });
-				queue.deliver(`[${from}] ${text}`, { target: from, from });
+				queue.deliver(`[${from}] ${text}`, { target: from, from, handedId: recordHanded({ to: primaryTarget(MAIN), from, text }) });
 				return json({ ok: true, to: MAIN, answers_in: from });
 			}
 			const sender = convs.get(from);
@@ -178,10 +177,10 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 			const toMain = from !== MAIN;
 			if (!toMain && !convs.get(key) && convs.keyOf(primaryTarget(key)) === key && historyEvents(primaryTarget(key), 1).length) convs.ensure(key);
 			if (!toMain && !convs.get(key)) return json({ error: `no conversation session ${key}` }, 404);
-			// Into main: its answer goes to the conversation that asked, where its own window shows it.
+			// Into main: its answer goes to the conversation that asked, where its own window shows it. The hand-over's own id tells it from
+			// the other work that same owner message handed over (hub/prompts-model.ts settledKey).
 			if (toMain) {
-				recordHanded({ to: primaryTarget(MAIN), from, text });
-				queue.deliver(`[conversation ${from}] ${text}`, { target: sender.primary, replyTo: cur?.replyTo, from });
+				queue.deliver(`[conversation ${from}] ${text}`, { target: sender.primary, replyTo: cur?.replyTo, from, handedId: recordHanded({ to: primaryTarget(MAIN), from, text }) });
 				return json({ ok: true, to: MAIN, answers_in: sender.primary });
 			}
 			const c = convs.get(key)!;

@@ -381,6 +381,13 @@ test("a worker tied to a request by its turn is recorded as a link, so the tie o
 	expect(seen).toEqual([["st_1", { target: "web", replyTo: "m1" }]]);
 });
 
+test("a worker tied by its turn to handed work is linked to that hand-over, not only to the owner message it came from", () => {
+	record("st_1");
+	const seen: unknown[] = [];
+	createBgWork({ sessionFile: () => session, deferred: () => [], now: () => T0 + 60_000, turn: () => ({ target: "ch:A", replyTo: "m1", handedId: "h1" }), link: (id, to) => seen.push([id, to]) }).list();
+	expect(seen).toEqual([["st_1", { target: "ch:A", replyTo: "m1", handedId: "h1" }]]);
+});
+
 test("a worker OmO holds is queued, never stalled however long it waits, and stops being queued when it runs", async () => {
 	record("st_q", { status: "queued", started_at: undefined, updated_at: iso(T0) });
 	const t = T0 + 60 * 60_000;

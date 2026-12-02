@@ -226,9 +226,9 @@ type BgWorkDeps = {
 	deferred: () => OpenDeferred[];
 	/** The request a worker was linked to at its spawn, kept across restarts (prompts.ts WorkLink), and where a tie found here is recorded. */
 	linkOf?: (id: string) => { target: string; replyTo?: string } | undefined;
-	link?: (id: string, to: { target: string; replyTo?: string }, description?: string) => void;
-	/** The owner message the turn running at that time (ms) was answering (prompts.ts turnAt), when a turn of ours was running. */
-	turn?: (at: number) => { target: string; replyTo?: string } | undefined;
+	link?: (id: string, to: { target: string; replyTo?: string; handedId?: string }, description?: string) => void;
+	/** The owner message the turn running at that time (ms) was answering (prompts.ts turnAt), when a turn of ours was running; `handedId`: the hand-over, when that turn did handed work. */
+	turn?: (at: number) => { target: string; replyTo?: string; handedId?: string } | undefined;
 	/** The message that carries a finished worker's result (events.ts workAnswer). */
 	answer?: (w: BgWork) => { at: string; conv: string; exact: boolean } | undefined;
 	now?: () => number;
@@ -512,11 +512,11 @@ export function createBgWork(deps: BgWorkDeps) {
 			// a worker no turn of ours spawned only stays in the conversation of the latest deferred message before it, tied to no
 			// message, since nothing says it is that message's work (st_01a1a761, 2026-11-05). A worker that failed at spawn was never seen running, so a finished one still asks the turn at its spawn time (st_01a17c03, 2026-10-27).
 			const linked = deps.linkOf?.(w.id);
-			const p: { target: string; replyTo?: string; reply_to?: string } | undefined = linked ?? (w.status === "running"
+			const p: { target: string; replyTo?: string; reply_to?: string; handedId?: string } | undefined = linked ?? (w.status === "running"
 				? (deps.turn?.(w.started_at) ?? served.get(w.id) ?? conversationOf(open.filter(d => d.at <= w.started_at + SPAWN_SLACK_MS).at(-1)))
 				: (served.get(w.id) ?? deps.turn?.(w.started_at)));
 			if (p) {
-				if (!linked && deps.link) deps.link(w.id, { target: p.target, ...(p.replyTo ?? p.reply_to ? { replyTo: p.replyTo ?? p.reply_to } : {}) }, w.description);
+				if (!linked && deps.link) deps.link(w.id, { target: p.target, ...(p.replyTo ?? p.reply_to ? { replyTo: p.replyTo ?? p.reply_to } : {}), ...(p.handedId ? { handedId: p.handedId } : {}) }, w.description);
 				w.target = p.target;
 				const ref = "reply_to" in p ? p.reply_to : p.replyTo;
 				if (ref) w.reply_to = ref;

@@ -1880,3 +1880,80 @@ test("handed work from a conversation is its own request: the owner message it c
 	await Promise.all(t.state.settling);
 	expect(t.back).toEqual([{ from: "ch:A", text: "Z 고쳤어요", replyTo: "m1" }]);
 });
+
+// One owner message can hand main several pieces of work: the message is the task, each hand-over (handedId) its own dispatch.
+const handedOne = { target: "ch:A", replyTo: "m1", from: "ch:A", handedId: "h1" };
+const handedTwo = { ...handedOne, handedId: "h2" };
+
+test("the answer to one hand-over leaves another hand-over of the same owner message waiting on its worker, whose result is handed back", async () => {
+	const t = handedSetup();
+	t.startTurn("[conversation ch:A] build X", handedOne);
+	t.q.workersSpawned([{ id: "st_x" }]);
+	t.works.push({ id: "st_x", status: "running", target: "ch:A", startedAt: Date.now() });
+	endTurn(t, "[later]");
+
+	t.startTurn("[conversation ch:A] rename Y", handedTwo);
+	endTurn(t, "Y 바꿨어요");
+	expect(t.back).toEqual([{ from: "ch:A", text: "Y 바꿨어요", replyTo: "m1" }]);
+	expect(t.q.openRequests().map(r => r.workers.map(w => w.id))).toEqual([["st_x"]]);
+	expect(t.open().map(p => p.handedId)).toEqual(["h1"]);
+
+	t.works[0] = { ...t.works[0]!, status: "done", endedAt: Date.now() };
+	t.q.workersDone(["st_x"]);
+	t.q.onAnswer("X 빌드했어요");
+	await Promise.all(t.state.settling);
+	expect(t.back.at(-1)).toEqual({ from: "ch:A", text: "X 빌드했어요", replyTo: "m1" });
+	expect(t.state.posts).toEqual([]);
+	expect(t.q.openRequests()).toEqual([]);
+});
+
+test("two hand-overs of one owner message that both wait on workers stay two requests, each with its own worker", () => {
+	const t = handedSetup();
+	t.startTurn("[conversation ch:A] build X", handedOne);
+	t.q.workersSpawned([{ id: "st_x" }]);
+	t.works.push({ id: "st_x", status: "running", target: "ch:A", startedAt: Date.now() });
+	endTurn(t, "[later]");
+	t.startTurn("[conversation ch:A] build Y", handedTwo);
+	t.q.workersSpawned([{ id: "st_y" }]);
+	t.works.push({ id: "st_y", status: "running", target: "ch:A", startedAt: Date.now() });
+	endTurn(t, "[later]");
+	expect(t.q.openRequests().map(r => r.workers.map(w => w.id))).toEqual([["st_x"], ["st_y"]]);
+});
+
+// hub/bgwork.ts links a worker it finds in the task store before the runtime's spawn event came, by the turn running at its start.
+test("a worker the task store shows first is linked through its turn to the hand-over, and that request waits on it", () => {
+	const t = handedSetup();
+	t.startTurn("[conversation ch:A] build X", handedOne);
+	t.q.link("st_x", t.q.turnAt(Date.now())!);
+	t.works.push({ id: "st_x", status: "running", target: "ch:A", startedAt: Date.now() });
+	endTurn(t, "[later]");
+	expect(t.q.openRequests().map(r => r.workers.map(w => w.id))).toEqual([["st_x"]]);
+});
+
+test("an owner follow-up deferred to a handed request's worker is settled when its own answer goes out", async () => {
+	const t = handedSetup();
+	t.startTurn("[conversation ch:A] build X", handedOne);
+	t.q.workersSpawned([{ id: "st_x" }]);
+	t.works.push({ id: "st_x", status: "running", target: "ch:A", startedAt: Date.now() });
+	endTurn(t, "[later]");
+	t.startTurn("X는 어디까지 됐어?", { target: "web", replyTo: "w1" });
+	t.q.workersSteered(["st_x"]);
+	endTurn(t, "[later]");
+	t.q.workersDone(["st_x"]);
+	t.startTurn("다시 물어요", { target: "web", replyTo: "w1" });
+	endTurn(t, "X는 끝났어요");
+	await Promise.all(t.state.settling);
+	expect(t.q.linkOf("st_x")).toMatchObject({ handedId: "h1", also: ["w1"], delivered: true });
+});
+
+test("a hand-over still queued when another one of the same owner message was answered is delivered again after a restart", () => {
+	const t = handedSetup();
+	t.startTurn("[conversation ch:A] build X", handedOne);
+	t.q.deliver("[conversation ch:A] rename Y", handedTwo);
+	endTurn(t, "X 빌드했어요");
+	const again = t.q.reopen(text => text);
+	expect(again.texts).toEqual(["[conversation ch:A] rename Y"]);
+	expect(again.replayed).toBe(1);
+	// The answered hand-over itself is not run twice.
+	expect(t.q.replay([{ text: "[conversation ch:A] build X", at: Date.now(), ...handedOne }], text => text)).toBe(0);
+});

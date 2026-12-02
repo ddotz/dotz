@@ -8,8 +8,8 @@ export type Prompt = { key: string; text: string; at: number; target?: string; r
 /** An owner message the gateway delivered (or, from the inbox log, delivered before this process started). */
 export type OwnerMessage = { target: string; replyTo?: string; at: number; prompt?: Prompt };
 export type Pending = { text: string; at?: number; target?: string; replyTo?: string; refs?: string[]; deferred?: boolean; from?: string; handback?: true; handedId?: string; quiet?: true; bookkeeping?: true; fallback?: string; run?: RunLabel };
-/** A worker and the request it was spawned for. `also`: follow-ups deferred to it; `receipted`: its line was posted; `delivered`: an answer from its result went out; `read`: its result was read in a run that did not answer it. */
-export type WorkLink = { id: string; target: string; replyTo?: string; at: number; description?: string; also?: string[]; receipted?: boolean; delivered?: boolean; read?: boolean; cancelled?: boolean };
+/** A worker and the request it was spawned for (`handedId`: the hand-over, when that request is handed work). `also`: follow-ups deferred to it; `receipted`: its line was posted; `delivered`: an answer from its result went out; `read`: its result was read in a run that did not answer it. */
+export type WorkLink = { id: string; target: string; replyTo?: string; handedId?: string; at: number; description?: string; also?: string[]; receipted?: boolean; delivered?: boolean; read?: boolean; cancelled?: boolean };
 /** A request waiting on background work, for the gateway's silent-wait check (hub/waitcheck.ts). */
 export type OpenRequest = { target: string; replyTo?: string; from?: string; handback?: true; bookkeeping?: true; omp?: true; at: number; workers: { id: string; name?: string; description?: string }[] };
 /** One of this session's background workers, as hub/bgwork.ts lists it (running oldest first, then recently finished newest first). */
@@ -19,6 +19,15 @@ export type Reply = { target: string; replyTo?: string; refs?: string[]; owner?:
 export type Woke = { id: string; at: number; in?: Prompt; waited?: boolean };
 /** A turn that ran from a delivered prompt, oldest first: a worker belongs to the turn it was spawned in. */
 export type Turn = { prompt: Prompt; start: number; end?: number };
+/**
+ * Handed work is one dispatch per hand-over: a session can hand main several pieces of work from one owner message, so that message's
+ * id (`replyTo`, kept as the place the answer belongs to) does not tell them apart. A hand-over stored before it carried an id has none.
+ */
+export const dispatchOf = (p: { from?: string; handedId?: string }): string | undefined => (p.from ? p.handedId : undefined);
+/** What an answer settles: the hand-over for handed work, else the owner's message. */
+export const settledKey = (p: { from?: string; handedId?: string; replyTo?: string }): string | undefined => (dispatchOf(p) ? `handed:${dispatchOf(p)}` : p.replyTo);
+/** The same for the request a worker was spawned for, when the prompt itself is gone. */
+export const linkKey = (l: WorkLink): string | undefined => (l.handedId ? `handed:${l.handedId}` : l.replyTo);
 /** The hand-over labels a prompt carries through pending.json. */
 export const labels = (p: { from?: string; handback?: true; handedId?: string; quiet?: true; bookkeeping?: true; fallback?: string; run?: RunLabel }) => ({ ...(p.bookkeeping ? { bookkeeping: true as const } : {}), ...(p.from ? { from: p.from } : {}), ...(p.handback ? { handback: true as const } : {}), ...(p.handedId ? { handedId: p.handedId } : {}), ...(p.quiet ? { quiet: true as const } : {}), ...(p.fallback ? { fallback: p.fallback } : {}), ...(p.run ? { run: p.run } : {}) });
 

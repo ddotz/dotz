@@ -27,9 +27,9 @@ export const waitedOn = (links: readonly WorkLink[], work: readonly WorkRow[]): 
 	...new Map(links.filter(l => !l.delivered && !l.cancelled && !work.some(w => w.id === l.id && (w.status === "done" || w.status === "failed"))).map(l => [l.id, l])).values(),
 ];
 
-/** A handback went out: the deferred requests handed by the same session for the same message, with no worker left to wait on, are done. True when one was closed. */
+/** A handback went out: the other deferred copies of that same hand-over (a reminder or a re-ask made them), with no worker left to wait on, are done. True when one was closed. */
 export function closeHanded(open: readonly Prompt[], p: Prompt, linksOf: (p: Prompt) => WorkLink[], work: readonly WorkRow[]): boolean {
-	const closing = open.filter(d => d !== p && d.from === p.from && d.target === p.target && d.replyTo === p.replyTo && !waitedOn(linksOf(d), work).length);
+	const closing = open.filter(d => d !== p && d.from === p.from && d.target === p.target && d.replyTo === p.replyTo && d.handedId === p.handedId && !waitedOn(linksOf(d), work).length);
 	for (const d of closing) d.done = true;
 	return closing.length > 0;
 }

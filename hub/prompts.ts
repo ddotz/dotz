@@ -42,7 +42,7 @@ import { ASK_ITEM } from "./lanerelay.ts";
 import { parseDecisions } from "./choices.ts";
 import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn } from "./handed.ts";
 import { createAskAgain } from "./prompts-ask.ts";
-import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, RESEND_MS, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
+import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, RESEND_MS, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, dispatchOf, settledKey, linkKey, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
 export type { Prompt, OwnerMessage, Pending, WorkLink, OpenRequest, WorkRow, Reply, PromptDeps } from "./prompts-model.ts";
 
 /**
@@ -105,18 +105,18 @@ export function createPrompts(deps: PromptDeps) {
 		for (const [id, l] of links) if (Date.now() - l.at > LINK_MAX_AGE_MS || links.size > MAX_LINKS) links.delete(id);
 		deps.persistLinks?.([...links.values()]);
 	};
-	function link(id: string, to: { target: string; replyTo?: string }, description?: string): WorkLink {
+	function link(id: string, to: { target: string; replyTo?: string; handedId?: string }, description?: string): WorkLink {
 		const known = links.get(id);
 		if (known) return known;
-		const l: WorkLink = { id, target: to.target, ...(to.replyTo ? { replyTo: to.replyTo } : {}), at: Date.now(), ...(description ? { description } : {}) };
+		const l: WorkLink = { id, target: to.target, ...(to.replyTo ? { replyTo: to.replyTo } : {}), ...(to.handedId ? { handedId: to.handedId } : {}), at: Date.now(), ...(description ? { description } : {}) };
 		links.set(id, l);
 		saveLinks();
 		return l;
 	}
-	const linksOf = (p: { target?: string; replyTo?: string }) => [...links.values()].filter(l => (l.target === p.target && l.replyTo === p.replyTo) || (p.replyTo !== undefined && l.also?.includes(p.replyTo)));
+	const linksOf = (p: { target?: string; replyTo?: string; from?: string; handedId?: string }) => [...links.values()].filter(l => (l.target === p.target && l.replyTo === p.replyTo && l.handedId === dispatchOf(p)) || (p.replyTo !== undefined && l.also?.includes(p.replyTo)));
 	const turns: Turn[] = [];
 	const closeTurn = () => { const t = turns.at(-1); if (t && t.end === undefined) t.end = Date.now(); };
-	const openDeferred = () => deferred.filter(p => !p.done && !isAnswered(p.replyTo) && Date.now() - p.at <= DEFER_MAX_AGE_MS);
+	const openDeferred = () => deferred.filter(p => !p.done && !isAnswered(settledKey(p)) && Date.now() - p.at <= DEFER_MAX_AGE_MS);
 
 	/** A worker still running in another conversation whose request is still waiting: its answer may arrive while this turn runs. */
 	function otherConversation(target: string): WorkRow | undefined {
@@ -126,7 +126,7 @@ export function createPrompts(deps: PromptDeps) {
 
 	const pending = (p: Prompt): Pending => ({ text: p.text, at: p.at, target: p.target, replyTo: p.replyTo, ...(p.refs?.length ? { refs: p.refs } : {}), ...(p.deferred ? { deferred: p.deferred } : {}), ...labels(p) });
 	const save = () => {
-		const open = [...openDeferred().filter(p => p !== current), ...(current && !current.done ? [current] : []), ...prompts.filter(p => !p.cancelled)].filter(p => !isAnswered(p.replyTo)).map(pending);
+		const open = [...openDeferred().filter(p => p !== current), ...(current && !current.done ? [current] : []), ...prompts.filter(p => !p.cancelled)].filter(p => !isAnswered(settledKey(p))).map(pending);
 		deps.persist(open);
 	};
 	const isAnswered = (replyTo?: string) => replyTo !== undefined && (answered.has(replyTo) || deps.pending?.(replyTo) === true);
@@ -331,9 +331,9 @@ export function createPrompts(deps: PromptDeps) {
 		}
 		// A prompt redelivered at idle waits in the runtime's queue and cannot be taken back; if a dotz_send answered its message
 		// meanwhile (2026-10-22 00:32, web 3e7dd934), it still starts as a turn, but that turn's own answer would only repeat the first.
-		// Work another session handed over (dotz_conv send main) carries that session's owner message only as its place: the session's own
-		// answer to the owner does not answer the handed request (2026-11-23: four of main's answers to one conversation were dropped).
-		if (current && !current.from && isAnswered(current.replyTo)) {
+		// Work another session handed over (dotz_conv send main) carries that session's owner message only as its place: the session's own answer
+		// to the owner does not answer it, only an answer to that same hand-over does (settledKey; 2026-11-23: four of main's answers were dropped).
+		if (current && (!current.from || current.handedId) && isAnswered(settledKey(current))) {
 			current.done = true;
 			deps.log(`the prompt for ${current.target ?? "-"} was already answered by a dotz_send; this turn's answer is dropped`);
 		}
@@ -405,10 +405,10 @@ export function createPrompts(deps: PromptDeps) {
 	 * or answered with a dotz_send reply_to does not move it. Undefined when no turn of ours was running then (a run a
 	 * worker's result woke, or one before this process started).
 	 */
-	function turnAt(at: number): { target: string; replyTo?: string } | undefined {
+	function turnAt(at: number): { target: string; replyTo?: string; handedId?: string } | undefined {
 		const t = turns.findLast(x => x.start <= at);
 		if (!t || (t.end !== undefined && at > t.end + TURN_SLACK_MS) || !t.prompt.target) return undefined;
-		return { target: t.prompt.target, ...(t.prompt.replyTo ? { replyTo: t.prompt.replyTo } : {}) };
+		return { target: t.prompt.target, ...(t.prompt.replyTo ? { replyTo: t.prompt.replyTo } : {}), ...(dispatchOf(t.prompt) ? { handedId: dispatchOf(t.prompt) } : {}) };
 	}
 
 	/** The request a provider error stopped: the one label, besides a worker's link, that names where an answer with no prompt goes. */
@@ -447,15 +447,15 @@ export function createPrompts(deps: PromptDeps) {
 	/** Workers the runtime just spawned: the running turn's request is theirs; a run no prompt started serves the request of the worker that woke it. */
 	function workersSpawned(workers: { id: string; description?: string }[]): void {
 		if (current?.target) {
-			for (const w of workers) link(w.id, { target: current.target, replyTo: requestOf(current) }, w.description);
+			for (const w of workers) link(w.id, { target: current.target, replyTo: requestOf(current), handedId: dispatchOf(current) }, w.description);
 			return;
 		}
-		const woken = woke.map(w => links.get(w.id)).find(l => l !== undefined);
+		const woken: { target: string; replyTo?: string; handedId?: string } | undefined = woke.map(w => links.get(w.id)).find(l => l !== undefined);
 		// A run nothing woke (a lane report's turn) serves no request: its worker gets its line in the conversation that waits, and no message (st_01a1a761 was tied to an unrelated newest request).
 		const waiting = openDeferred().at(-1)?.target;
 		const to = woken ?? (waiting ? { target: waiting } : undefined);
 		if (!to) return;
-		for (const w of workers) receipt(link(w.id, { target: to.target, replyTo: to.replyTo }, w.description));
+		for (const w of workers) receipt(link(w.id, { target: to.target, replyTo: to.replyTo, handedId: to.handedId }, w.description));
 	}
 
 	const receiptedWorker = (l: WorkLink) => l.receipted === true || receipted.has(receiptKey(l.target, l.id));
@@ -476,8 +476,8 @@ export function createPrompts(deps: PromptDeps) {
 	function newWorkers(p: Prompt): WorkLink[] {
 		const from = turnFrom(p);
 		for (const w of deps.work?.() ?? [])
-			if ((w.status === "running" || w.status === "stalled") && w.startedAt >= from && (!w.target || sameConv(w.target, p.target!))) link(w.id, { target: p.target!, replyTo: requestOf(p) }, w.description);
-		return linksOf({ target: p.target, replyTo: requestOf(p) }).filter(l => l.at >= from && !receiptedWorker(l));
+			if ((w.status === "running" || w.status === "stalled") && w.startedAt >= from && (!w.target || sameConv(w.target, p.target!))) link(w.id, { target: p.target!, replyTo: requestOf(p), handedId: dispatchOf(p) }, w.description);
+		return linksOf({ target: p.target, replyTo: requestOf(p), from: p.from, handedId: p.handedId }).filter(l => l.at >= from && !receiptedWorker(l));
 	}
 
 	const requestOpen = (l: WorkLink) => tiedOpen(l).length > 0;
@@ -504,10 +504,10 @@ export function createPrompts(deps: PromptDeps) {
 		}
 		return undefined;
 	}
-	/** The request was answered: the results that woke the session for it are spent. */
-	function closeResults(replyTo: string | undefined): void {
+	/** The request was answered: the results that woke the session for it are spent. `of`: the prompt whose answer it was, so another hand-over of the same owner message keeps its results. */
+	function closeResults(replyTo: string | undefined, of?: Prompt): void {
 		if (!replyTo) return;
-		const isFor = (l?: WorkLink) => l !== undefined && (l.replyTo === replyTo || l.also?.includes(replyTo) === true);
+		const isFor = (l?: WorkLink) => l !== undefined && ((l.replyTo === replyTo && (!of || l.handedId === dispatchOf(of))) || l.also?.includes(replyTo) === true);
 		for (const id of new Set([...woke.map(w => w.id), ...askedBack])) {
 			const l = links.get(id);
 			if (!l || !isFor(l)) continue;
@@ -544,7 +544,7 @@ export function createPrompts(deps: PromptDeps) {
 			deps.log(`the result of ${result.id} goes to its request ${result.replyTo ?? "(no id)"} in ${result.target}`);
 		}
 		if (!result && !fromWorker && resultTo?.from) return void deps.log(`a restatement of a result handed back to ${resultTo.from} was not posted (${t.length} chars)`);
-		const to: OwnerMessage = result ? { target: ask?.target ?? result.target, replyTo: ask ? ask.replyTo : result.replyTo, at: result.at, prompt: ask ?? deferred.find(d => d.target === result.target && d.replyTo === result.replyTo) } : !fromWorker && resultTo ? { target: resultTo.target, at: Date.now() } : (orphanTarget(fromWorker) ?? home());
+		const to: OwnerMessage = result ? { target: ask?.target ?? result.target, replyTo: ask ? ask.replyTo : result.replyTo, at: result.at, prompt: ask ?? deferred.find(d => d.target === result.target && d.replyTo === result.replyTo && dispatchOf(d) === result.handedId) } : !fromWorker && resultTo ? { target: resultTo.target, at: Date.now() } : (orphanTarget(fromWorker) ?? home());
 		if (to.prompt?.cancelled || result?.cancelled) return void deps.log(`an answer for a request the owner cancelled was dropped (${t.length} chars)`);
 		if (recentSent.some(s => s.target === to.target && Date.now() - s.at <= ORPHAN_MAX_AGE_MS && s.text.includes(t))) return;
 		deps.log(`an answer had no prompt; sent to ${to.replyTo ?? "no message"} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}`);
@@ -553,14 +553,14 @@ export function createPrompts(deps: PromptDeps) {
 		// working / waiting state ends with the answer and a restart does not replay it.
 		if (to.prompt) to.prompt.done = true;
 		for (const d of tied) d.done = true;
-		for (const d of deferred) if (d.target === to.target && d.replyTo !== undefined && d.replyTo === to.replyTo) d.done = true;
+		for (const d of deferred) if (d.target === to.target && d.replyTo !== undefined && d.replyTo === to.replyTo && dispatchOf(d) === (to.prompt ? dispatchOf(to.prompt) : result?.handedId)) d.done = true;
 		if (to.replyTo) burst.settle(to.target, to.replyTo);
 		save();
 		const settle = () => {
-			markAnswered(to.replyTo);
+			markAnswered(to.prompt ? settledKey(to.prompt) : result ? linkKey(result) : to.replyTo);
 			burst.close(to.target, to.prompt?.refs ?? []);
 			for (const d of tied) {
-				markAnswered(d.replyTo);
+				markAnswered(settledKey(d));
 				burst.close(to.target, d.refs ?? []);
 			}
 		};
@@ -633,7 +633,7 @@ export function createPrompts(deps: PromptDeps) {
 			// The answer itself waits for the worker, but the conversation must not look silent (owner 2026-10-27: "메일 내 대화에서
 			// 다른 일 시키니까 일 안하네"): one short note names who took it. It is a gateway note, so it settles no prompt.
 			// A turn the gateway woke for a request already waiting: that one entry keeps waiting.
-			const twin = p.replyTo ? openDeferred().some(d => d.replyTo === p.replyTo) : false;
+			const twin = p.replyTo ? openDeferred().some(d => d.replyTo === p.replyTo && dispatchOf(d) === dispatchOf(p)) : false;
 			if (twin) p.done = true;
 			else {
 				p.deferred = true;
@@ -682,7 +682,7 @@ export function createPrompts(deps: PromptDeps) {
 		if (!hush) deps.answering?.(t, p.replyTo);
 		if (silent && t !== "-") deps.log(`a no-op answer for ${p.target ?? "-"} was not posted: ${t.slice(0, 160)}`);
 		if (p.target && !hush) receipted.delete(receiptKey(p.target));
-		if (!hush) closeResults(p.replyTo);
+		if (!hush) closeResults(p.replyTo, p);
 		// The answer to the silent-wait reminder (it names no message here) settles the requests a provider error stopped before their own
 		// answer came, and, like the answer to a note naming their worker (a failure handover), id-less ones whose workers all stopped
 		// (2026-11-11: usage-limit stops; 2026-11-13: a worker failed at start, and the reminder kept coming). Any other answer with no
@@ -711,7 +711,7 @@ export function createPrompts(deps: PromptDeps) {
 		// Work another session handed over is answered to that session, never posted in the conversation it names.
 		if (p.from && deps.handBack) {
 			deps.handBack(p.from, body, p.replyTo);
-			markAnswered(p.replyTo), closeHanded(openDeferred(), p, linksOf, deps.work?.() ?? []) && save();
+			markAnswered(settledKey(p)), closeHanded(openDeferred(), p, linksOf, deps.work?.() ?? []) && save();
 			return burst.close(target, ids);
 		}
 		void deps
@@ -740,7 +740,7 @@ export function createPrompts(deps: PromptDeps) {
 		const fresh = unanswered.filter(p => {
 			if (!p.text || Date.now() - (p.at ?? 0) >= REPLAY_MAX_AGE_MS) return false;
 			if (deps.regenerated?.(p.text)) { deps.log(`not replaying a gateway nudge for ${p.target ?? "-"}: the silent-wait check sends it again if still due`); return false; }
-			const done = isAnswered(p.replyTo) || (p.run ? deps.runSettled?.(p.run) === true : Boolean(p.target && p.at && !waits(p) && deps.answeredSince?.(p.target, p.at)));
+			const done = isAnswered(settledKey(p)) || (p.run ? deps.runSettled?.(p.run) === true : Boolean(p.target && p.at && !waits(p) && deps.answeredSince?.(p.target, p.at)));
 			if (done) deps.log(`not replaying ${p.target ?? "-"} ${p.replyTo ?? "(no id)"} after the restart: already answered`);
 			return !done;
 		});
@@ -762,7 +762,7 @@ export function createPrompts(deps: PromptDeps) {
 			.filter((p, i, all) => all.indexOf(p) === i)
 			.filter(p => !p.cancelled)
 			.filter(p => {
-				const done = isAnswered(p.replyTo);
+				const done = isAnswered(settledKey(p));
 				if (done) deps.log(`not replaying ${p.target ?? "-"} ${p.replyTo} after the restart: already answered`);
 				return !done;
 			})

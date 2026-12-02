@@ -188,6 +188,15 @@ test("handed text carries an id, and the prompt it starts in the receiving conve
 	expect(convs.get("ch:95")!.queue.queued().at(-1)).toMatchObject({ handback: true, handedId: back.handed_id });
 });
 
+test("each piece of work handed to main is queued under its own id, the one its handed text carries", async () => {
+	convs.ensure("ch:96");
+	await send(MAIN, { text: "first job", from: "ch:96" });
+	await send(MAIN, { text: "second job", from: "ch:96" });
+	const ids = handed(primaryTarget(MAIN)).filter(e => e.from === "ch:96").map(e => e.handed_id);
+	expect(new Set(ids).size).toBe(2);
+	expect(queue.queued().filter(p => p.from === "ch:96").map(p => p.handedId)).toEqual(ids);
+});
+
 test("only the answer to a handed prompt names that handed text; the next turn's answer in the same conversation does not", () => {
 	const s = prompts();
 	s.turn("[handback] result", { target: "ch:1", handback: true, handedId: "h1" });
