@@ -88,7 +88,6 @@ function rtFlow(r) {
     else if (report && !needLogin() && !broken()) box.append(rtReportView(r, report));   // the sign-in comes first: the check needs it too
     else if (r.id === "omo" && r.hasAdapter) box.append(el("p", { text: TX("connect.rt.omo_note") }));
     else box.append(el("p", { text: r.hasAdapter ? TX("connect.rt.check_note", r.limits || {}) : TX("connect.rt.no_adapter_check") }));
-    if (r.id === "agy") box.append(el("p", { class: "note", text: TX("connect.rt.agy_note") }));
     if (r.hasAdapter) box.append(roleBar());
     const acts = [{ label: TX("common.cancel"), onclick: c => c() }];
     if (broken()) acts.push({ label: TX("connect.rt.login_recheck"), kind: "tonal", onclick: async () => { await pullLogin(); if (broken()) toast(TX("connect.rt.broken_still"), true); } });
