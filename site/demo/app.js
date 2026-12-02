@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "ba2c6da15f6e";
+const WEB_BUILD = "ecfc48e580d8";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -9325,8 +9325,8 @@ async function sendCommand(text) {
 async function sendChat(how) {
   const text = ta.value.trim();
   if (text === "/") return;   // a lone slash is the start of a command, not a message
-  if (isRelayT(target)) { if (text && !ta.disabled) relaySend(text); return; }
   if (ATT.some(a => !a.file)) { toast(ATT.some(a => (upJob(target, a.id) || {}).error) ? TX("chat.send.fix_uploads") : TX("chat.send.uploading")); return; }
+  if (isRelayT(target)) { if ((text || ATT.length) && !ta.disabled) relaySend(text, ATT); return; }
   const files = ATT.map(a => ({ ...a.file, label: a.no })), picks = pkItems();
   if ((!text && !files.length && !picks.length) || ta.disabled) return;
   const isCommand = isSlashCommand(text);
@@ -9677,7 +9677,6 @@ $("#c-attach").onclick = () => {
 for (const id of ["#c-file", "#c-photo"]) $(id).onchange = ev => { addFiles([...ev.target.files]); ev.target.value = ""; };
 async function addFiles(list) {
   if (!list.length) return;
-  if (isRelayT(target)) { toast(TX("chat.att.relay_no"), true); return; }
   for (const f of list) if (upTooBig(f.size)) toast(`${f.name}: ${upTooBig(f.size)}`, true);
   list = list.filter(f => !upTooBig(f.size));
   if (!list.length) return;
@@ -11126,12 +11125,17 @@ function pcOpen(g, x) {
   toast(TX("project.pc.switch", { name: g.name }));
   prGo(`${g.url}/?did=${enc(DEVICE_ID)}#project/${enc(x.key)}`);
 }
+// The state word another computer sent for its project (hub/custom.ts projectState), as prjRow's tag; null for an older computer that sends none.
+function prjStateTag(k) {
+  const w = { ask: [TX("project.word.asks"), "warn"], run: SESSION_WORD.run, idle: [TX("home.word.resting"), ""], none: [TX("project.word.no_sessions"), ""], paused: [TX("project.paused"), ""] }[k];
+  return w ? el("span", { class: `tag ${w[1]}`.trim(), text: w[0] }) : null;
+}
 function pcRow(g, x) {
-  const line = prjBlurb(x.note || "");
-  return el("button", { class: "pl-row", type: "button", "data-key": x.key, "aria-label": [g.name, x.name, TX("project.open")].join(" · "), onclick: () => pcOpen(g, x) },
+  const line = prjBlurb(x.note || ""), tag = prjStateTag(x.state);
+  return el("button", { class: "pl-row", type: "button", "data-key": x.key, "aria-label": [g.name, x.name, tag ? tag.textContent : "", TX("project.open")].filter(Boolean).join(" · "), onclick: () => pcOpen(g, x) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: x.name })), el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: line }))),
-    el("span", { class: "li-end" }, icon("chev", "chev")));
+    el("span", { class: "li-end" }, tag || icon("chev", "chev")));
 }
 // The rows of one page split by computer: [group, its local rows, its other-computer rows]. A filtered view hides groups with nothing in them.
 function pcSplit(pcs, page) {
@@ -11250,7 +11254,7 @@ function pmOpen(key) {
 function pmLoad() {
   const st = PM;
   if (!st.key) return Promise.resolve(false);
-  return latest(`project:${st.key}`, () => api(`/api/custom/project?key=${enc(st.key)}`).then(d => { st.D = d; st.fail = false; return true; }, () => { if (!st.D) st.fail = true; return false; })
+  return latest(`project:${st.key}`, () => (isRelayT(st.key) ? rvpDetail(st.key) : api(`/api/custom/project?key=${enc(st.key)}`)).then(d => { st.D = d; st.fail = false; return true; }, () => { if (!st.D) st.fail = true; return false; })
     .then(ok => { if (PM === st) pmPaint(); return ok; }));
 }
 // A project turn changed this project's info (hub/outbound.ts noteProjectInfo): pmLoad reads after a fetch already out, which may predate it.
@@ -11266,7 +11270,8 @@ async function pmReload() {
   await Promise.all([pmLoad(), prjLoad(true)]);
 }
 // The record lives under the project's channel when it has one (hub/custom.ts recordKey).
-const pmWrite = body => api("/api/projects", "PUT", { key: (pmProject() || {}).recordKey || PM.key, ...body });
+// One of another computer's projects (44-relay-views.js): the write goes to that computer over the room, one field at a time.
+const pmWrite = body => isRelayT(PM.key) ? Promise.all(Object.entries(body).map(([field, value]) => rvpAsk(PM.key, { op: "set", field, value }))) : api("/api/projects", "PUT", { key: (pmProject() || {}).recordKey || PM.key, ...body });
 // Runs a write; a failure stays as a calm note under the control, a success re-fetches.
 async function pmDo(note, fn) {
   note.className = "note"; note.textContent = "";
@@ -11279,15 +11284,16 @@ function pmProject() {
   const found = ((PRJ && PRJ.projects) || []).find(x => x.key === PM.key || x.recordKey === PM.key);
   if (found) return found;
   const D = PM.D;
+  if (isRelayT(PM.key)) return { key: PM.key, name: (D && D.record && D.record.title) || targetName(PM.key), pinned: !!(D && D.record && D.record.pinned), lanes: (D && D.lanes) || [], record: D && D.record, relay: D ? D.relay : null };
   return D ? { key: PM.key, name: (D.record && D.record.title) || PM.key, lanes: D.lanes || [], record: D.record } : null;
 }
 function pmSessionRows(p, D) {
-  const dl = (D && D.lanes) || [], all = (S && S.lanes) || [], names = new Set([...dl.map(l => l.name), ...(p.lanes || []).map(l => l.name)]);
+  const dl = (D && D.lanes) || [], all = (!p.relay && S && S.lanes) || [], names = new Set([...dl.map(l => l.name), ...(p.lanes || []).map(l => l.name)]);
   const chat = prjChat(p);
   if (chat) for (const l of all) if (laneChat(l) === chat) names.add(l.name);
   return [...names].map(n => {
     const s = all.find(l => l.name === n), d = dl.find(l => l.name === n) || (p.lanes || []).find(l => l.name === n) || {};
-    return { project: (s && laneProject(s)) || prjTitle(p), at: Date.parse(d.finishedAt || d.lastReportAt || d.startedAt || (s && s.startedAt) || "") || 0, name: n, title: (s && s.title) || d.title || n, live: s ? laneAlive(s) : !!d.live, status: s ? s.status : d.status, waiting: s ? !!s.pendingAsk : !!d.waiting, ask: s && s.pendingAsk && s.pendingAsk.text ? oneLine(s.pendingAsk.text) : "", line: friendlyLine(d.line || d.lastText || "").slice(0, 140) };
+    return { project: (s && laneProject(s)) || prjTitle(p), at: Date.parse(d.finishedAt || d.lastReportAt || d.startedAt || (s && s.startedAt) || "") || 0, name: n, title: (s && s.title) || d.title || n, live: s ? laneAlive(s) : !!d.live, status: s ? s.status : d.status, waiting: s ? !!s.pendingAsk : !!d.waiting, ask: s && s.pendingAsk && s.pendingAsk.text ? oneLine(s.pendingAsk.text) : d.ask ? oneLine(d.ask) : "", line: friendlyLine(d.line || d.lastText || "").slice(0, 140) };
   }).map(r => ({ r, rank: pmSessionRank(r) })).sort((a, b) => a.rank - b.rank || (a.rank === PM_DONE ? b.r.at - a.r.at : a.r.title.localeCompare(b.r.title))).map(x => x.r);
 }
 // The word of a project's session row, the same as its 진행 중 row (sessionState). Waiting on the owner, then running, then what stopped short; finished sink, newest first.
@@ -11333,7 +11339,7 @@ function pmPrimary(rows) {
     el("div", { class: "ch" }, el("h3", { text: TX("home.attn.check") }), el("span", { class: "tag warn", text: TX("decision.waiting_tag") })),
     el("div", { class: "pm-need-t", text: ask.ask || ask.title }),
     wait.length > 1 ? el("div", { class: "pm-need-s", text: TX("project.need.more", { n: wait.length - 1 }) }) : null,
-    el("div", { class: "cf" }, el("button", { class: "btn pm-need-a", type: "button", "data-k": "answer", onclick: () => openTarget(`lane:${ask.name}`, lastChatView()) }, TX("project.need.answer"))));
+    el("div", { class: "cf" }, el("button", { class: "btn pm-need-a", type: "button", "data-k": "answer", onclick: () => pmLaneGo(ask.name) }, TX("project.need.answer"))));
 }
 // A monitor, routine or schedule of the project as a prototype 감시 row: health dot, name, one quiet line, and what kind it is.
 function pmWatchRow(x) {
@@ -11351,28 +11357,34 @@ function pmOverview(q, D, rows) {
   const doing = [...rows.filter(r => r.live).map(pmLaneRow), ...work.filter(w => w.status === "running").map(pmWorkRow), ...rows.filter(r => !r.live).map(pmLaneRow), ...work.filter(w => w.status !== "running").map(pmWorkRow)];
   const info = (D && D.info) || {}, files = info.files || [];
   // A section with nothing in it is left out, title and all.
+  const relay = D && D.relay;
   const parts = [
+    ...(relay ? rvpNotes(D) : []),
     pmPrimary(rows),
     pmSection({ kind: "info", label: TX("project.sec.info"), count: "", action: D && D.info ? TX("project.sec.all") : "", head: info.summary ? el("div", { class: "pm-goal sup", text: info.summary }) : null,
       nodes: pmInfoRows(info) }),
     pmSection({ kind: "sessions", label: TX("project.sec.sessions"), count: doing.length, action: doing.length ? TX("project.sec.all") : "", nodes: doing.slice(0, 6) }),
     pmSection({ kind: "results", label: TX("project.sec.results"), count: results.length, action: results.length ? TX("project.sec.all") : "", nodes: results.slice(0, 4).map(pmResultRow) }),
     files.length ? pmSection({ kind: "info", label: TX("project.sec.files"), count: files.length, action: files.length > 3 ? TX("project.sec.all") : "", nodes: files.slice(-3).toReversed().map(pmFileRow) }) : null,
-    pmSection({ kind: "routines", label: TX("project.sec.watch"), count: items.length, action: items.length ? TX("project.sec.all") : "", nodes: items.slice(0, 4).map(pmWatchRow) })].filter(Boolean);
+    pmSection({ kind: "routines", label: TX("project.sec.watch"), count: items.length, action: items.length ? TX("project.sec.all") : "", nodes: items.slice(0, 4).map(pmWatchRow) }),
+    relay ? pmSection({ kind: "threads", label: TX("relay.threads"), count: "", action: "", nodes: rvpThreads(D) }) : null].filter(Boolean);
   // Nothing to draw once the detail is read: one line says what will appear and how to start (before it is read, the load line speaks).
-  if (D && !parts.length) parts.push(emptyNode(TX("project.empty.overview")));
+  if (D && !parts.length && !(relay && relay.waiting)) parts.push(emptyNode(TX("project.empty.overview")));
   return el("div", { class: "pm-o" }, ...parts);
 }
 // A line of what the project's turns kept (hub/projectinfo.ts), with what kind of line it is.
 const pmInfoRow = (text, tag, tone = "") => el("div", { class: "li" }, el("span", { class: "tx" }, el("div", { class: "hd pmv-clamp pmv-wrap", text })), tag ? el("span", { class: "li-end" }, el("span", { class: `tag ${tone}`, text: tag })) : null);
 const pmInfoRows = i => [...(i.blocked || []).map(t => pmInfoRow(t, TX("project.info.blocked_tag"), "warn")), ...(i.next || []).slice(0, 3).map(t => pmInfoRow(t, TX("project.info.next"))), ...(i.decided || []).slice(-3).toReversed().map(d => pmInfoRow(d.text, TX("project.info.decided_tag")))];
 const pmFileRow = f => el("button", { class: "li tap", type: "button", onclick: () => openPath(f.path) }, el("span", { class: "tx" }, el("div", { class: "hd", text: f.label })));
+// Next steps live in a project's info, which only a project with a work channel has (hub/projects.ts); another computer's when it takes requests.
+const pmCanNext = () => isRelayT(PM.key) ? !!(PM.D && PM.D.relay && PM.D.relay.supported) : /^ch:/.test((pmProject() || {}).recordKey || PM.key);
 function pmInfoBody(D) {
   const i = (D && D.info) || {}, part = (title, rows) => rows.length ? [el("div", { class: "pmv-day", text: title }), el("div", { class: "list" }, ...rows)] : [];
   const nodes = [
     ...(i.summary ? [el("div", { class: "pm-goal sup", text: i.summary })] : []),
     ...part(TX("project.info.blocked"), (i.blocked || []).map(t => pmInfoRow(t))),
-    ...part(TX("project.info.next"), (i.next || []).map(t => pmInfoRow(t))),
+    ...(pmCanNext() ? [el("div", { class: "pmv-day", text: TX("project.info.next") }), pmEditable({ value: (i.next || []).join("\n"), label: TX("project.info.next"), placeholder: TX("project.info.next_ph"), multiline: true, cls: "pmv-next", save: v => pmWrite({ next: v.split("\n").map(s => s.trim()).filter(Boolean) }) })]
+      : part(TX("project.info.next"), (i.next || []).map(t => pmInfoRow(t)))),
     ...part(TX("project.info.decided"), (i.decided || []).toReversed().map(d => pmInfoRow(d.text))),
     ...part(TX("project.info.prefs"), (i.prefs || []).toReversed().map(p => pmInfoRow(p.text))),
     ...part(TX("project.sec.files"), (i.files || []).toReversed().map(pmFileRow)),
@@ -11427,6 +11439,8 @@ function pmEditable({ value, shown = value, placeholder = TX("project.edit.empty
       if (required && !v) { err.textContent = TX("project.edit.required"); return; }
       ok.disabled = true; err.textContent = "";
       try { await save(v); } catch (e) { err.textContent = TX("project.save_failed", { error: e.message }); ok.disabled = false; return; }
+      // A drill-in page is not repainted under a focused field, and Safari leaves the focus there when 저장 is clicked.
+      f.blur();
       await pmReload();
     };
     ok.onclick = commit;
@@ -11443,19 +11457,24 @@ function pmEditable({ value, shown = value, placeholder = TX("project.edit.empty
 }
 
 // The prototype's project header card: name + state tag + last activity, the purpose under it.
+// Another computer's project (q.relay, 44-relay-views.js) is marked with that computer's name; its time is when that computer last answered, its chat that project's chat there.
 function pmHead(q, inChat) {
-  const chat = inChat ? "" : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = prjLastAt(q);
+  const relay = q.relay, chat = inChat ? "" : relay ? q.key : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
+  const open = () => relay ? relayOpenChat(chat) : openTarget(chat, lastChatView());
+  // A computer that does not take project requests (an older dotz) shows its name and purpose as text: nothing to send a change to.
+  const ed = o => relay && !relay.supported ? (o.shown || o.value ? el("div", { class: o.cls, text: o.shown || o.value }) : null) : pmEditable(o);
   return el("div", { class: "pmv-head" },
     el("div", { class: "pmv-hmain" },
       el("div", { class: "pmv-htop" },
-        pmEditable({ value: prjTitle(q), label: TX("project.name"), required: true, cls: "pmv-title", save: v => pmWrite({ title: v }) }),
+        ed({ value: prjTitle(q), label: TX("project.name"), required: true, cls: "pmv-title", save: v => pmWrite({ title: v }) }),
+        relay ? el("span", { class: "tag", "data-k": "pc", text: targetName(relay.pc) }) : null,
         st.k === "idle" && at ? null : el("span", { class: `tag ${tone}`, text: st.word }),
-        at ? el("span", { class: "pmv-upd", text: TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
-      pmEditable({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
+        at ? el("span", { class: "pmv-upd", text: relay ? TX("relay.updated", { when: prjAgo(at) }) : TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
+      ed({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
     // No work channel, nothing to chat with: the button is left out instead of showing a dead one.
     chat ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
-      can ? el("button", { class: "btn tonal", type: "button", title: TX("project.chat_title"), onclick: () => openTarget(chat, lastChatView()), text: TX("project.chat") }) : null,
-      pmMenuButton(q))) : null);
+      can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,
+      relay && !relay.supported ? null : pmMenuButton(q))) : null);
 }
 // The project a chat target (ch:<id>) belongs to, from the list the 프로젝트 tab shows (null until it has loaded or once it is gone).
 const pmOfTarget = t => ((PRJ && PRJ.projects) || []).find(x => !x.builtin && prjChat(x) === t) || null;
@@ -11469,12 +11488,25 @@ function pmMenuButton(q, cls = "pmv-more") {
   b.addEventListener("click", () => {
     const p = typeof q === "function" ? q() : q;
     if (!p) return toast(TX("project.not_found"));
-    showMenu(b, [{ value: "edit", label: TX("project.edit.title") }, { value: "delete", label: TX("project.del.title"), danger: true }], { onPick: v => {
+    // Another computer's project is deleted on that computer: its menu pins and edits only.
+    const relay = isRelayT(p.key);
+    showMenu(b, [p.builtin ? null : { value: "pin", label: TX(p.pinned ? "project.unpin" : "project.pin") }, { value: "edit", label: TX("project.edit.title") }, relay ? null : { value: "delete", label: TX("project.del.title"), danger: true }].filter(Boolean), { onPick: v => {
+      if (v === "pin") return pmPin(p);
       if (v === "delete") return pmDeleteAsk(p);
       if (pmShown() && PM.key === p.key) { const t = pmRoot().querySelector(".pmv-title"); if (t) t.click(); } else go("project", p.key);
     } });
   });
   return b;
+}
+// Pins or unpins the project (PUT /api/projects pinned; another computer's over the room), then shows it the way the list now has it.
+async function pmPin(p) {
+  const pinned = !p.pinned;
+  try {
+    await (isRelayT(p.key) ? rvpAsk(p.key, { op: "set", field: "pinned", value: pinned }) : api("/api/projects", "PUT", { key: p.recordKey || p.key, pinned }));
+  } catch (e) { toast(TX("project.save_failed", { error: e.message }), true); return; }
+  // A relay write is only sent here; the screen shows it waiting until that computer answers with the new detail.
+  if (!isRelayT(p.key)) toast(TX(pinned ? "project.pinned_done" : "project.unpinned_done"));
+  await (pmShown() && PM.key === p.key ? pmReload() : prjLoad(true));
 }
 function pmDeleteCall(q, op, args = {}) {
   const key = prjChat(q);
@@ -11623,11 +11655,13 @@ function pmRoutine(x) {
 }
 
 // The same session row as home (sessionRow, 18-lanes.js).
+// A session of another computer's project is reached through that project's chat on it, never a session of this computer by the same name.
+const pmLaneGo = name => isRelayT(PM.key) ? relayOpenChat(PM.key) : openTarget(`lane:${name}`, lastChatView());
 const pmSessionRow = (r, open) => sessionRow({ name: r.name, title: r.title, status: r.status, live: r.live, pendingAsk: r.waiting }, { project: r.project, line: r.line, ...(typeof open === "function" ? { open } : {}) });
 // The prototype's session row (s-work.js project 세션): a state dot, the title, the lane name, and the state tag at the right.
 function pmLaneRow(r) {
   const [word, tone] = pmLaneState(r), sub = (r.waiting && r.ask) || r.line;   // what it does now, not its internal name
-  return el("button", { class: "li tap", type: "button", onclick: () => openTarget(`lane:${r.name}`, lastChatView()), "aria-label": [r.title, word, TX("project.open_chat")].join(" · ") },
+  return el("button", { class: "li tap", type: "button", onclick: () => pmLaneGo(r.name), "aria-label": [r.title, word, TX("project.open_chat")].join(" · ") },
     el("span", { class: "lead" }, el("span", { class: `dot ${tone}` })),
     el("span", { class: "tx" }, el("div", { class: "hd", text: r.title }), sub ? el("div", { class: "sup", text: sub }) : null),
     el("span", { class: "li-end" }, el("span", { class: `tag ${tone}`, text: word })));
@@ -11647,24 +11681,25 @@ const pmWorkRow = w => {
 // 진행 중: sessions that are alive and background jobs that are running. 최근 세션: the ended ones, newest first.
 function pmDoing(live, running) {
   if (!live.length && !running.length) return emptyNode(TX("home.card.nothing_running"));
-  return el("div", { class: "list srows" }, ...live.map(pmSessionRow), ...running.map(pmWorkRow));
+  return el("div", { class: "list srows" }, ...live.map(r => pmSessionRow(r, isRelayT(PM.key) ? () => pmLaneGo(r.name) : undefined)), ...running.map(pmWorkRow));
 }
 function pmRecent(past, done) {
-  const items = [...past.map(r => ({ at: r.at, node: withResults(pmSessionRow(r, () => laneResultGo(r.name, r.at ? new Date(r.at).toISOString() : "")), resultChips(laneResult(`lane:${r.name}`))) })), ...done.map(w => ({ at: w.ended_at || w.started_at, node: pmWorkRow(w) }))].sort((a, b) => b.at - a.at).slice(0, 10);
+  const relay = isRelayT(PM.key);
+  const items = [...past.map(r => ({ at: r.at, node: relay ? pmSessionRow(r, () => pmLaneGo(r.name)) : withResults(pmSessionRow(r, () => laneResultGo(r.name, r.at ? new Date(r.at).toISOString() : "")), resultChips(laneResult(`lane:${r.name}`))) })), ...done.map(w => ({ at: w.ended_at || w.started_at, node: pmWorkRow(w) }))].sort((a, b) => b.at - a.at).slice(0, 10);
   return items.length ? el("div", { class: "list" }, ...items.map(x => x.node)) : emptyNode(TX("project.recent_empty"));
 }
 
 const PM_RES = { report: TX("project.res.report"), verify: TX("project.res.verify"), commit: TX("home.chip.commit"), note: TX("common.conversation") };
 const pmDay = at => { const d = kstDay(at), n = Date.now(); return d === kstDay(n) ? TX("home.today") : d === kstDay(n - 864e5) ? TX("project.yesterday") : d; };
-const pmLaneTitle = n => (((S && S.lanes) || []).find(l => l.name === n) || {}).title || n;
+const pmLaneTitle = n => (((isRelayT(PM.key) ? PM.D && PM.D.lanes : S && S.lanes) || []).find(l => l.name === n) || {}).title || n;
 // The prototype's result row (s-work.js project 결과): the title, the kind · hash · session · time line, and its state tag.
 function pmResultRow(r) {
-  const tap = r.kind === "report" && r.lane;
+  const tap = r.kind === "report" && r.lane && !isRelayT(PM.key);
   const tag = r.kind === "report" ? (r.tone === "fail" ? ["err", TX("project.res.failed")] : r.verified ? ["ok", TX("home.lane.verified")] : ["", TX("project.res.unverified")]) : r.kind === "verify" ? (r.ok ? ["ok", TX("project.res.passed")] : ["err", TX("project.res.failed")]) : ["", TX("home.chip.commit")];
   return withResults(el(tap ? "button" : "div", { class: `li${tap ? " tap" : ""}`, type: tap ? "button" : null, onclick: tap ? () => laneResultGo(r.lane, r.at) : null },
     el("span", { class: "tx" }, el("div", { class: `hd${r.kind === "note" ? " pmv-clamp pmv-wrap" : ""}`, title: r.title || null, text: r.title || PM_RES[r.kind] || TX("project.result") }),
       el("div", { class: "sup", text: [PM_RES[r.kind] || r.kind, r.kind === "commit" ? r.hash : "", r.lane ? pmLaneTitle(r.lane) : "", kstHM(r.at)].filter(Boolean).join(" · ") })),
-    tag ? el("span", { class: `tag ${tag[0]}`, text: tag[1] }) : null), r.kind === "report" && r.tone === "done" ? resultChips(pmOwnResult(r)) : null);
+    tag ? el("span", { class: `tag ${tag[0]}`, text: tag[1] }) : null), tap && r.tone === "done" ? resultChips(pmOwnResult(r)) : null);
 }
 // A lane keeps one result notice, its last report's: an older report of the same lane is not given the newer one's chips.
 function pmOwnResult(r) {
@@ -25741,8 +25776,9 @@ function introStart() {
 // Picking a relay row of the computer list (33-peers.js prPick) makes the target relay:<adapter>:<key>. The conversation is drawn by the same code as any other
 // (renderAll, chatPush, msgNode): its lines are read from GET /api/relay/<adapter>/<key>/messages (hub/relay-route.ts) -> [{id, at, me, text}] and kept in
 // ts(target).msgs as ordinary events (the owner's lines as "message", the computer's replies as "out" with relay: true, which msgNode draws as plain text),
-// polled while the page is visible; the composer sends through POST .../send. Nothing of it goes to this gateway's own chat API.
-// What a messenger cannot carry (a running turn, tool cards, choices, files, the other computer's settings) is hidden by body.rl (css/11-peers.css).
+// polled while the page is visible; the composer sends through POST .../send, its files uploaded to this gateway first (POST /api/upload) and sent with the
+// text, which the messenger carries as files of their own. Nothing of it goes to this gateway's own chat API.
+// What a messenger cannot carry (a running turn, tool cards, choices, the other computer's settings) is hidden by body.rl (css/11-peers.css).
 // Function declarations, not arrows: prPaint (33-peers.js) and setBrand (04-state.js) call these while the bundle is still running, before a const of this file exists.
 const RELAY_POLL_MS = 4000, RELAY_PEND_MS = 90_000;
 function relayTargetOf(p) { return `relay:${p.via}:${p.key}`; }
@@ -25820,16 +25856,22 @@ function relayTail(s) {
   for (const p of s.rpend || []) tl.append(el("div", { class: "um rl-pend" }, el("div", { class: "ub", text: p.text }), el("div", { class: "mt", text: TX("misc.rl.sending") })));
   for (const m of [s.rerr, s.serr]) if (m) tl.append(el("div", { class: "a-error", role: "alert", text: m }));
 }
-async function relaySend(text) {
-  const t = target, s = ts(t);
-  ta.value = ""; s.draft = ""; try { localStorage.removeItem(DRAFT_KEY(t)); } catch { /* no storage here: there is no stored draft to clear */ } autosize(); updateHints();
-  const mine = { text, at: Date.now(), n: relayOwned(s.msgs, text) + (s.rpend || []).filter(p => relayNorm(p.text) === relayNorm(text)).length };
+// att: the composer's uploaded files; each comes back from the room as its own line, `<label> <name>` (hub/jandi-peers.ts linesOf), and waits as one until then.
+async function relaySend(text, att = []) {
+  const t = target, s = ts(t), files = att.map(a => ({ ...a.file, label: a.no }));
+  ta.value = ""; s.draft = ""; try { localStorage.removeItem(DRAFT_KEY(t)); } catch { /* no storage here: there is no stored draft to clear */ }
+  putAtt([]); atkForget(); renderAtt(); atkStore(t, []); autosize(); updateHints();
+  const mine = [text, ...files.map(f => `${f.label} ${f.name}`)].filter(Boolean).map(x => ({ text: x, at: Date.now(), n: relayOwned(s.msgs, x) + (s.rpend || []).filter(p => relayNorm(p.text) === relayNorm(x)).length }));
   s.rpend = (s.rpend || []).concat(mine); s.serr = "";
   putChatStick(true); renderAll(); scrollChat(true);
-  try { await api(`${relayApi(t)}/send`, "POST", { text }); }
+  try { await api(`${relayApi(t)}/send`, "POST", { text, ...(files.length ? { files } : {}) }); }
   catch (e) {
-    s.rpend = s.rpend.filter(p => p !== mine); s.serr = TX("misc.rl.failed", { why: e.message });
-    if (t === target) { if (!ta.value) { ta.value = text; autosize(); } renderAll(); scrollChat(true); }
+    s.rpend = s.rpend.filter(p => !mine.includes(p)); s.serr = TX("misc.rl.failed", { why: e.message });
+    if (t === target) {
+      if (!ta.value) { ta.value = text; autosize(); }
+      if (att.length && !ATT.length) { putAtt(att); renderAtt(); atkStore(t, att); }
+      renderAll(); scrollChat(true);
+    } else if (att.length) { s.att = att.concat(s.att || []); atkStore(t, s.att); }
     return;
   }
   await relayLoad(t, true);
@@ -26788,13 +26830,64 @@ async function relayShow(t, name, view, project) {
   }
   if (!(RV.by[t] && RV.by[t].loaded)) await rvLoad(t, true);
   const s = RV.by[t].snap;
-  relayOpenProject(t, (s && s.projects.find(p => p.key === project.key)) || project);
+  relayProjectScreen(t, (s && s.projects.find(p => p.key === project.key)) || project);
 }
 function relayOpenChat(t) { go("chat", t); relayLoad(t, true); }
 // A project of a computer whose dotz does not read a line addressed to it yet (no chat tag in its snapshot) is asked about in that computer's chat.
 function relayOpenProject(t, p) {
   if (!p.chat) { relayOpenChat(t); return; }
   relayOpenChat(relayProjT(t, p));
+}
+// A tap on one of its projects in a list opens the same project screen as this computer's (19-project-main.js, PM.key = that project's chat target).
+function relayProjectScreen(t, p) {
+  if (!p.chat) { relayOpenChat(t); return; }
+  go("project", relayProjT(t, p));
+}
+
+/* ---------- one of its projects on the project screen (hub/relay-project.ts) ---------- */
+// GET .../project -> { detail, received_at?, asked_at?, supported } is drawn as the detail the screen reads for this computer's projects (rvpView). While the
+// screen is shown (pmLoad, every 20 s) that computer is asked again at most every RVP_ASK_MS; after a request the answer is read every 5 s until it is in.
+const RVP_ASK_MS = 3 * 60_000, RVP_WAIT_MS = 5000, RVP_SILENT_MS = 2 * 60_000;
+const RVP = { asked: {}, fail: {}, out: {}, wait: {} };
+// One pending re-read per project, so repeated reads while waiting do not stack timers.
+function rvpLater(t) {
+  clearTimeout(RVP.wait[t]);
+  RVP.wait[t] = setTimeout(() => { delete RVP.wait[t]; if (PM.key === t && pmShown()) pmLoad(); }, RVP_WAIT_MS);
+}
+function rvpAsk(t, body) {
+  RVP.asked[t] = Date.now(); RVP.out[t] = true;
+  return api(`${relayApi(t)}/project`, "POST", body).then(() => { RVP.fail[t] = ""; RVP.out[t] = false; }, e => { RVP.fail[t] = e.message; RVP.out[t] = false; throw e; });
+}
+async function rvpDetail(t) {
+  const r = await api(`${relayApi(t)}/project`);
+  if (r.supported && pmShown() && Date.now() - (RVP.asked[t] || 0) > RVP_ASK_MS) rvpAsk(t, { op: "get" }).then(() => rvpLater(t), () => { if (PM.key === t) pmPaint(); });
+  const waiting = !!r.asked_at && !(r.received_at >= r.asked_at - 2000);
+  if (waiting && Date.now() - r.asked_at < RVP_SILENT_MS) rvpLater(t);
+  return rvpView(t, r, waiting);
+}
+// The project screen's detail (hub/custom.ts projectDetailView's shape) from that computer's answer; nothing of this computer's own goes in.
+// Silent only when no answer ever came: with one kept, an unanswered request (the sender skips a repeat within a minute, or the clocks differ) is just older.
+// A refused write's reason is shown until a request goes out after it.
+function rvpView(t, r, waiting) {
+  const d = r.detail;
+  const relay = { pc: relayPc(t), supported: !!r.supported, at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
+  const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
+  if (!d) return base;
+  return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}), ...(d.pinned ? { pinned: true } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
+    lanes: d.sessions.map(s => ({ name: s.name, title: s.title || s.name, status: s.status, live: s.live, waiting: !!s.waiting, ask: s.ask || "", line: s.line || "", tone: s.tone, finishedAt: s.at })),
+    results: d.reports.map(x => ({ kind: "report", at: x.at, lane: x.lane, tone: x.tone, title: x.title })),
+    linked: { threads: d.threads } };
+}
+// What the screen says under its head for that computer: an older dotz that does not answer, a request still out, a write it refused.
+function rvpNotes(D) {
+  const r = D.relay;
+  if (!r.supported || r.silent) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
+  return [r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
+}
+// Its threads, each opening that project's chat (their answers come back there, hub/relay-snapshot.ts replyTag).
+function rvpThreads(D) {
+  const list = (D.linked && D.linked.threads) || [];
+  return list.map(x => el("button", { class: "li tap", type: "button", onclick: () => relayOpenChat(PM.key) }, el("span", { class: "tx" }, el("div", { class: "hd", text: x.name }))));
 }
 
 function rvWhen(c) {
@@ -26854,10 +26947,10 @@ function rvHome(s) {
 }
 function rvProjects(t, s) {
   if (!s.projects.length) return [emptyNode(TX("relay.no_projects"))];
-  return [el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayOpenProject(t, p) },
+  return [el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayProjectScreen(t, p) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: p.name })), p.note ? el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: p.note })) : null),
-    el("span", { class: "li-end" }, p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null, icon("chev", "chev")))))];
+    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))))];
 }
 function rvMonitor(m) {
   const key = m.conn === "disconnected" ? "disconnected" : m.paused ? "off" : m.result || "", tag = MON_PTAG[key], times = [m.last ? TX("relay.mon_last", { when: rvTime(m.last) }) : "", m.next ? TX("relay.mon_next", { when: rvTime(m.next) }) : ""].filter(Boolean).join(" · ");
