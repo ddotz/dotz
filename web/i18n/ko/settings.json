@@ -44,6 +44,7 @@
   "settings.models.reply_model": "답장 모델",
   "settings.models.reply_note": "답장 초안은 API 키로 넘어가지 않아요.",
   "settings.api_key": "API 키",
+  "settings.harness.helper": "요약이나 번역 같은 짧은 작업에 써요",
   "settings.login": "로그인",
   "settings.saved": "저장했어요",
   "settings.done": "완료",

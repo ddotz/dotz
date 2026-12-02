@@ -14,7 +14,7 @@ import { anthropicUsage, cancelLogin, completeLogin, forgetAccountUsage, LoginBu
 import { featureCatalog } from "./features.ts";
 import { mailboxRoute } from "./routes-mailbox.ts";
 import { harnessGraph, readHarnessFile } from "./harness.ts";
-import { lastReport, LOGIN_REFUSAL, loginView, RUNTIME_IDS, runtimesView, startVerify, UseRefused, useRuntime, verifyState, type UseRole } from "./runtime/verify.ts";
+import { accountHarnesses, lastReport, LOGIN_REFUSAL, loginView, RUNTIME_IDS, runtimesView, startVerify, UseRefused, useRuntime, verifyState, type UseRole } from "./runtime/verify.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { useOmpReset } from "./omp-reset.ts";
 import { json, body, terminals, BodyError } from "./routes-util.ts";
@@ -260,7 +260,7 @@ export async function routeSettings(req: Request, url: URL, parts: string[]): Pr
 	}
 	if (parts[0] === "api" && parts[1] === "providers") {
 		try {
-			if (req.method === "GET" && parts.length === 2) return json(await providersView());
+			if (req.method === "GET" && parts.length === 2) return json({ ...(await providersView()), harnesses: await accountHarnesses() });
 			if (req.method === "POST" && parts.length === 2) {
 				const b = await body(req);
 				const provider = String(b.provider ?? "").trim();

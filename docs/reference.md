@@ -798,7 +798,8 @@ when omp is selected. What dotz and an omp harness installed next to it rely on 
   `lanes.compact_at` for sessions on that model and applies from the next turn (omp/Claude Code sessions at their next start).
 - `GET /api/activity?source=orchestrator|lane:<name>&limit=N`: in-memory ring (300) of what an agent conversation did; the
   same items stream on `/api/events` as `{kind: "activity", ...}` (live only, not in the inbox/outbox files).
-- `GET /api/providers` -> `{providers: [{id, name, auth: "oauth"|"api_key"|"none", account?, masked?, models, in_use, can_login, can_logout}], addable: [{id, name, kind: "oauth"|"api_key"}]}`
+- `GET /api/providers` -> `{providers: [{id, name, auth: "oauth"|"api_key"|"none", account?, masked?, models, in_use, can_login, can_logout, via: "omo"|"omp"}], addable: [{id, name, kind: "oauth"|"api_key"}], login_via: "omo"|"omp", harnesses: [{id, name, roles: ("orchestrator"|"lanes")[], kind: "store"} | {id, name, roles, kind: "own", login: {checked, ready, accounts, command}}]}`
+  (`via` = the credential store the row is kept in; `login_via` = the store a web login or a saved key goes to; `harnesses` = the sections of the 계정 screen, in order: each harness a role runs on, then a store only the short one-shot calls read. A `store` harness (OmO, omp) keeps the provider rows whose `via` names it; an `own` harness (Claude Code, agy) signs in through its own CLI, and dotz only reads whether it is signed in. omp's `antigravity-cli` login is never offered or started.)
   (`addable` = providers the runtime supports that are not configured yet, plus signed-in logins that hold several accounts, marked `add_account`); `POST /api/providers {provider, key}` saves
   an API key, `DELETE /api/providers/<id>` removes only that saved key.
 - `POST /api/providers/<id>/login` -> `{ok, login_id, url, needs_code, prompt?, instructions?}`;

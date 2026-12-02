@@ -134,12 +134,17 @@ const OMO_SMALL = "anthropic-subscription/claude-sonnet-5-5";
 export const outlangModel = (): string => setting().model ?? OMO_SMALL.replace(/^anthropic-subscription\//, "anthropic/");
 const omoModel = (m: string | undefined) => (!m || m.startsWith("@") ? OMO_SMALL : m.replace(/^anthropic\//, "anthropic-subscription/"));
 const ompModel = (m: string | undefined) => (m ? m.replace(/^anthropic-subscription\//, "anthropic/") : splitThinking(outlangModel()).model);
-function oneShotRuntime(): OneShot {
+export function oneShotStore(): OneShot | undefined {
 	const id = runtimeIdOf("orchestrator");
 	if (id === "omp" || id === "omo") return id;
 	if (runnerDeps.which(OMP)) return "omp";
 	if (runnerDeps.which(OMO)) return "omo";
-	throw new Error("no one-shot model runtime");
+	return undefined;
+}
+function oneShotRuntime(): OneShot {
+	const store = oneShotStore();
+	if (!store) throw new Error("no one-shot model runtime");
+	return store;
 }
 
 const shield = (t: string): string => t.replace(/(^|[\s([{<"'`])@/g, "$1@\u200B").replace(/^(\s*)\//, "$1\u200B/");

@@ -3,7 +3,7 @@
 function loadProviderData() { return latest("providers", provFetch); }
 async function provFetch() {
   const r = await api("/api/providers");
-  P = { providers: r.providers || [], addable: Array.isArray(r.addable) ? r.addable : null, at: Date.now() };
+  P = { providers: r.providers || [], harnesses: r.harnesses || [], login_via: r.login_via || "", addable: Array.isArray(r.addable) ? r.addable : null, at: Date.now() };
   return P;
 }
 // Opening settings reads the providers again only when the last read is older than a minute.
@@ -50,6 +50,18 @@ function provRow(p, g, own) {
   return el("div", { class: "li prow", "data-prov": own ? null : p.id, "data-prov-conn": p.id },
     slot ? el("button", { class: "acc-main", type: "button", onclick: () => accProviderDialog(g, slot) }, tx) : tx, liEnd(act, rm));
 }
+const provAddButton = size => el("button", { class: `btn tonal ${size}`, type: "button", "data-prov-add": "", onclick: () => addProviderDialog() }, icon("add"), TX("settings.prov.add"));
+const provConnected = () => (P ? P.providers.filter(isConnected).length + (P.harnesses || []).filter(h => h.kind === "own" && h.login.ready).length : 0);
+function harnessHead(h) {
+  const l = h.kind === "own" ? h.login : null;
+  const sub = h.roles.length ? TX("settings.upd.roles_in_use", { roles: h.roles.map(k => RT_ROLE[k]).join("·") }) : TX("settings.harness.helper");
+  const recheck = btn => busy(btn, async () => { const r = await api(`/api/runtimes/${enc(h.id)}/login`); toast(r.ready ? TX("connect.rt.login_done") : TX("connect.rt.login_still")); await loadProviders(); });
+  const tag = l && l.checked ? el("span", { class: `tag ${l.ready ? "ok" : "warn"}`, text: l.ready ? TX("settings.prov.signed_in") : TX("home.prov.login_needed") }) : null;
+  const acts = l ? [el("button", { class: `btn inrow ${l.ready ? "text" : "tonal"}`, type: "button", onclick: () => openShell({ command: l.command }) }, l.ready ? TX("settings.prov.relogin") : TX("settings.login")),
+    l.ready ? null : el("button", { class: "ib", type: "button", title: TX("connect.rt.login_recheck"), "aria-label": TX("connect.rt.login_recheck"), onclick: ev => recheck(ev.currentTarget) }, icon("refresh"))] : h.id === P.login_via ? [provAddButton("inrow")] : [];
+  return el("div", { class: "list acc-hn", "data-harness": h.id }, el("div", { class: "li prow" }, el("span", { class: "lead" }, icon(RT_ICON[h.id] || "harness")),
+    el("div", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd", text: h.name }), tag), el("div", { class: "sup", text: sub })), liEnd(...acts)), l ? accLimRow({ id: h.id }) : null);
+}
 function accountsEnter() { renderAccounts(); loadProviders(); loadAccounts(); if (!SQ) api("/api/quota").then(q => { noteQuota(q); if (current === "accounts") renderAccounts(); }, () => {}); }
 screenHooks("accounts", { enter: accountsEnter, aim: accFocusAsk });
 // 계정: one screen for what used to be 공급자, each provider's screen and the accounts block. OmO keeps a pool per provider, so the
@@ -59,14 +71,18 @@ function renderAccounts() {
   if (!P) { clear(box).append(emptyNode(provFail ? TX("settings.prov.load_failed") : TX("common.loading"), provFail ? () => loadProviders() : null)); return; }
   const groupOf = p => ((ACC && ACC.providers) || []).find(x => x.id === p.id);
   const own = p => p.auth === "oauth" || (p.id === "anthropic" && ACC && ACC.accounts.length > 0) || (groupOf(p) || {}).multi;
-  const list = P.providers, rest = list.filter(p => !own(p));
-  const wrap = el("div", {}, el("div", { class: "tools-bar" }, el("span", { class: "sup", text: TX("settings.prov.connected_n", { n: list.filter(isConnected).length }) }),
-    el("button", { class: "btn tonal sm", type: "button", onclick: () => addProviderDialog() }, icon("add"), TX("settings.prov.add"))));
-  if (!list.length) wrap.append(emptyNode(TX("settings.prov.none")));
-  for (const p of list.filter(own)) wrap.append(...accSection(p, groupOf(p), provRow(p, groupOf(p), true)));
+  const harnesses = (P.harnesses || []).length ? P.harnesses : [{ kind: "store" }];
+  const wrap = el("div", {}, el("div", { class: "tools-bar" }, el("span", { class: "sup", text: TX("settings.prov.connected_n", { n: provConnected() }) }), harnesses[0].id ? null : provAddButton("sm")));
   // the ones that can log in come first, then the API keys and the providers not set up yet
   const canLogin = p => p.auth === "none" && p.can_login;
-  if (rest.length) wrap.append(el("div", { class: "sec", text: TX("settings.prov.other") }), el("div", { class: "list" }, ...[...rest.filter(canLogin), ...rest.filter(p => !canLogin(p))].map(p => provRow(p, groupOf(p), false))));
+  for (const h of harnesses) {
+    if (h.id) wrap.append(harnessHead(h));
+    if (h.kind !== "store") continue;
+    const list = P.providers.filter(p => !h.id || p.via === h.id), rest = list.filter(p => !own(p));
+    if (!list.length) wrap.append(emptyNode(TX("settings.prov.none")));
+    for (const p of list.filter(own)) wrap.append(...accSection(p, groupOf(p), provRow(p, groupOf(p), true)));
+    if (rest.length) wrap.append(el("div", { class: "sec", text: TX("settings.prov.other") }), el("div", { class: "list" }, ...[...rest.filter(canLogin), ...rest.filter(p => !canLogin(p))].map(p => provRow(p, groupOf(p), false))));
+  }
   clear(box).append(wrap);
   // an old provider address or a home card lands on that provider, once both lists are in
   if (accFocus && ACC) { const n = box.querySelector(`[data-prov="${CSS.escape(accFocus)}"]`); accFocus = ""; if (n) n.scrollIntoView({ block: "start" }); }
@@ -132,7 +148,7 @@ function pendingLoginAsk(p, pending, opts) {
 }
 async function startLogin(p, pending, { via, done } = {}) {
   let r;
-  try { r = await api(`/api/providers/${enc(p.id)}/login`, "POST", { ...(pending ? { pending } : {}), ...(via ? { via } : {}) }); }
+  try { r = await api(`/api/providers/${enc(p.id)}/login`, "POST", { ...(pending ? { pending } : {}), ...(via || p.via ? { via: via || p.via } : {}) }); }
   catch (e) {
     if (!pending && e.data && e.data.pending) pendingLoginAsk(p, e.data.pending, { via, done });
     else toast(e.message, true);

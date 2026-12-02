@@ -94,7 +94,7 @@ function settingsCols(nodes) {
 }
 function settingsList(go) {
   const om = M && M.orchestrator;
-  const connected = P ? P.providers.filter(isConnected).length : null;
+  const connected = P ? provConnected() : null;
   const nodes = [
     stSec(TX("settings.sec.accounts_models")), stList(
       stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => go("accounts")),

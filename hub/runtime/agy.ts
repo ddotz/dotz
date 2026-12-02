@@ -22,12 +22,11 @@ import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { EDIT_TOOLS } from "./agy-deny-hook.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import type { Probes } from "./claude-probes.ts";
-import { detectBinary } from "./detect.ts";
+import { agyBin, detectBinary } from "./detect.ts";
 import { dotzMcp } from "./dotz-mcp.ts";
 import { touchedPath, withTouchedFiles } from "./handover-files.ts";
 import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
 
-const agyBin = (): string => process.env.DOTZ_AGY ?? (Bun.which("agy") ? "agy" : join(homedir(), ".local", "bin", "agy"));
 const DENY_HOOK = join(import.meta.dir, "agy-deny-hook.ts");
 const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR ?? join(homedir(), ".gemini", "config", "plugins", "dotz");
 

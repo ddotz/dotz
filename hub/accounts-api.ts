@@ -11,6 +11,7 @@ import { deletePoolAccount, forgetOwnProviderPin, ompProviderGroups, ownProvider
 import { cardsKo, fitSubject } from "./card-text.ts";
 import { cardBlock } from "./choices.ts";
 import { TZ } from "./config.ts";
+import { usesOmo } from "./credential-stores.ts";
 import { msg } from "./i18n.ts";
 import { deleteOmoAccount, writeOmoPin } from "./omo-pin.ts";
 import { accountUsedChanged } from "./notices.ts";
@@ -439,7 +440,7 @@ export async function accountsRoute(req: Request, url: URL): Promise<Response | 
 	if (p !== "/api/accounts" && !["/api/accounts/alias", "/api/accounts/rules", "/api/accounts/rules/check", "/api/accounts/use", "/api/accounts/mode", "/api/accounts/on-limit", "/api/accounts/order", "/api/accounts/pin", "/api/accounts/switches"].includes(p)) return undefined;
 	// the login providers this install offers, for the 계정 추가 picker (one OmO/omp process, then cached by providers.ts)
 	const view = async () => {
-		const { authInfos, loginProviders, usesOmo } = await import("./providers.ts");
+		const { authInfos, loginProviders } = await import("./providers.ts");
 		return accountsBody(Date.now(), await loginProviders().catch(() => []), usesOmo() ? undefined : await authInfos());
 	};
 	try {

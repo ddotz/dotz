@@ -477,7 +477,7 @@ function homeGreeting(h) {
 // While no model account is connected the bot cannot answer: one line and one button to the settings accounts screen, on 홈 and in the empty chat.
 // It waits for the first read of /api/providers (P), so it never flashes while the list loads.
 function acctConnectRow() {
-  if (!P || P.providers.some(isConnected)) return null;
+  if (!P || provConnected()) return null;
   return el("div", { class: "li hstrip", "data-connect-account": "" },
     el("span", { class: "tx" }, el("span", { class: "hd", text: TX("home.connect.hint") })),
     liEnd(el("button", { class: "btn tonal inrow", type: "button", onclick: () => go("accounts") }, TX("home.connect.btn"))));

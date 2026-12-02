@@ -55,6 +55,7 @@
   "settings.models.reply_model": "Reply model",
   "settings.models.reply_note": "Reply drafts never switch to an API key.",
   "settings.api_key": "API key",
+  "settings.harness.helper": "Runs short jobs like summaries",
   "settings.login": "Sign in",
   "settings.saved": "Saved",
   "settings.done": "Done",

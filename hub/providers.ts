@@ -15,7 +15,9 @@ import { hardPinned, stickyAccount } from "./account-sticky.ts";
 import { labeledAccountView } from "./accounts-api.ts";
 import { apiBudget } from "./api-budget.ts";
 import { runLimited } from "./run-limited.ts";
+import { agyUsage, withAgy } from "./agy-usage.ts";
 import { codexUsage, withCodex } from "./codex-usage.ts";
+import { type CredentialStore, loginVia, OMP_LOGIN_BLOCKED, usesOmo, usesOmp } from "./credential-stores.ts";
 import { heldLimits, readReports, readUsageJson } from "./usage-last.ts";
 import { useField } from "./usage-share.ts";
 import { type AccountReport, AccountUsage, type ClaudeResets, type QuotaLimit, cliTokensSettled, ompAccounts, ompStanding, scopeOf, subscriptionAccount, subscriptionAccounts } from "./usage-account.ts";
@@ -94,7 +96,7 @@ const modelsStamp = (): string => [authFile(), join(dirname(authFile()), "models
 // The credential store moves between reads (a login, a key import, a pin) and a test or a second agent dir swaps the file: the
 // cache holds only the store it read, so a path or mtime change reads again instead of serving another store's accounts.
 const authStamp = (): string => `${authFile()}:${mtimeOf(authFile())}`;
-let cache: { models?: Cached<ModelInfo[]>; auth?: Cached<AuthInfo[]>; usage?: Cached<OmpUsageReport[]> } = {};
+let cache: { models?: Cached<ModelInfo[]>; auth?: Cached<StoredAuth[]>; usage?: Cached<OmpUsageReport[]> } = {};
 // A read in flight is shared: pages asking at the same moment wait for one process instead of starting one each.
 const loading = new Map<keyof typeof cache, Promise<unknown>>();
 /** Forgets every cached read, the model list included, as a login does. */
@@ -126,12 +128,6 @@ async function cached<K extends keyof typeof cache>(key: K, load: () => Promise<
 	loading.set(key, run);
 	return run;
 }
-
-// Runtimes keep separate credential stores: omp has its own (`omp auth export`), OmO reads <agent dir>/auth.json. A role that
-// runs on OmO lists what OmO can run, not what omp happens to hold (a fresh OmO machine has an empty omp store).
-const ROLES = ["orchestrator", "lane"] as const;
-export const usesOmo = (): boolean => ROLES.some(r => runtimeIdOf(r) === "omo");
-const usesOmp = (): boolean => ROLES.some(r => runtimeIdOf(r) !== "omo");
 
 async function cliText(bin: string, args: string[], timeoutMs = 30_000): Promise<string | undefined> {
 	const r = await runLimited([bin, ...args], timeoutMs);
@@ -219,16 +215,17 @@ export const heldModels = (): readonly ModelInfo[] | undefined => cache.models?.
 
 // What omp itself has stored (`omp auth export`): only provider ids, credential types and masked key tails are kept.
 type AuthInfo = { provider: string; type: string; label?: string; masked?: string; accounts?: number; pool?: boolean };
-export const authInfos = async (): Promise<AuthInfo[]> =>
+type StoredAuth = AuthInfo & { via: CredentialStore };
+export const authInfos = async (): Promise<StoredAuth[]> =>
 	(await cached("auth", async () => {
-		const own = usesOmo() ? omoAuthInfos(omoAuth()) : [];
+		const own = usesOmo() ? omoAuthInfos(omoAuth()).map((a): StoredAuth => ({ ...a, via: "omo" })) : [];
 		if (!usesOmp()) return own;
 		const j = await ompJson<{ credentials?: OmpCredential[] }>(["auth", "export"]);
 		if (!Array.isArray(j?.credentials)) return own.length ? own : undefined;
-		return [...own, ...j.credentials.map((c): AuthInfo => {
+		return [...own, ...j.credentials.map((c): StoredAuth => {
 			const cred = c.credential ?? {};
 			const key = ["key", "apiKey", "api_key", "token"].map(k => cred[k]).find((v): v is string => typeof v === "string" && v.length > 0);
-			return { provider: c.provider, type: String(cred.type), label: typeof cred.email === "string" ? cred.email : undefined, masked: key ? mask(key) : undefined };
+			return { provider: c.provider, type: String(cred.type), label: typeof cred.email === "string" ? cred.email : undefined, masked: key ? mask(key) : undefined, via: "omp" };
 		})];
 	})) ?? [];
 
@@ -264,9 +261,6 @@ export async function usageSnapshot(): Promise<Record<string, { five_hour_left?:
 	return out;
 }
 
-// Which runtime a web login goes to: OmO when the assistant runs on OmO (its auth.json is what OmO reads), else omp.
-const loginVia = (): "omo" | "omp" => (runtimeIdOf("orchestrator") === "omo" ? "omo" : "omp");
-
 // Every provider that runtime can log into with its human label: OmO's OAuth providers (`get_auth_providers`, under dotz's names),
 // or omp's `auth-broker list`; fixed for the runtime's lifetime. Before, an OmO-only install asked omp, which is not installed
 // there, so 추가 offered no login at all.
@@ -277,7 +271,7 @@ export async function loginProviders(): Promise<LoginProvider[]> {
 	if (loginCatalog?.via === via) return loginCatalog.list;
 	const j = via === "omo" ? (await omoLoginProviders())?.map(p => ({ ...p, id: dotzProvider(p.id) })) : await ompJson<LoginProvider[]>(["auth-broker", "list", "--json"]);
 	if (!Array.isArray(j)) return [];
-	loginCatalog = { via, list: j.filter(p => typeof p?.id === "string").map(p => ({ id: p.id, name: String(p.name ?? p.id) })) };
+	loginCatalog = { via, list: j.filter(p => typeof p?.id === "string" && !(via === "omp" && OMP_LOGIN_BLOCKED.has(p.id))).map(p => ({ id: p.id, name: String(p.name ?? p.id) })) };
 	return loginCatalog.list;
 }
 
@@ -315,8 +309,10 @@ export function buildProviders(input: { auth: AuthInfo[]; env: Record<string, st
 	return { providers, addable: addable.sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
-export async function listProviders(inUse: Set<string>): Promise<{ providers: ProviderRow[]; addable: AddableProvider[] }> {
-	return buildProviders({ auth: await authInfos(), env: process.env, models: await availableModels(), catalog: await loginProviders(), inUse });
+export async function listProviders(inUse: Set<string>): Promise<{ providers: (ProviderRow & { via: CredentialStore })[]; addable: AddableProvider[]; login_via: CredentialStore }> {
+	const auth = await authInfos();
+	const built = buildProviders({ auth, env: process.env, models: await availableModels(), catalog: await loginProviders(), inUse });
+	return { ...built, login_via: loginVia(), providers: built.providers.map(p => ({ ...p, via: auth.find(a => a.provider === p.id)?.via ?? loginVia() })) };
 }
 
 // ---- Sign-in (OAuth and subscription logins) ------------------------------------------------------------------------
@@ -441,7 +437,7 @@ function loginOf(provider: string, loginId: string): Login | OmoLogin {
 
 // `pending`: what to do with a login still open. resume hands back that login (same provider only) at its current step, restart cancels it first.
 export async function startLogin(provider: string, pending?: "resume" | "restart", via: "omo" | "omp" = loginVia()): Promise<{ login_id: string } & LoginView> {
-	if (!PROVIDER_ID.test(provider) || (via === loginVia() && !(await loginProviders()).some(p => p.id === provider))) throw new ControlError(`"${provider}"은(는) 로그인할 수 없는 공급자예요`, 404);
+	if (!PROVIDER_ID.test(provider) || (via === "omp" && OMP_LOGIN_BLOCKED.has(provider)) || (via === loginVia() && !(await loginProviders()).some(p => p.id === provider))) throw new ControlError(`"${provider}"은(는) 로그인할 수 없는 공급자예요`, 404);
 	if (login && !login.exited) {
 		const l = login;
 		if (pending === "resume" && l.provider === provider) return { login_id: l.id, ...(l.via === "omo" ? omoView(l) : parseLoginOutput(l.out)) };
@@ -729,8 +725,8 @@ async function readQuota() {
 	const read = await usageReports();
 	const anthropic = runtimeIdOf("orchestrator") === "omo" ? [await anthropicUsage()].filter(r => r !== undefined) : ompAccounts(read);
 	const reports = [...anthropic, ...read.filter(r => r.provider !== "anthropic")];
-	const [budget, codex] = await Promise.all([apiBudget().catch(() => undefined), codexUsage()]);
-	return { fetched_at: Date.now(), ...withCodex(buildQuota(reports, rows.filter(r => r.auth !== "none").map(r => r.id), Date.now(), Object.fromEntries(rows.map(r => [r.id, r.name]))), codex), ...(budget ? { budget } : {}), ...useField(), ...(runtimeIdOf("orchestrator") === "omo" ? { account: labeledAccountView() } : {}) };
+	const [budget, codex, agy] = await Promise.all([apiBudget().catch(() => undefined), codexUsage(), agyUsage()]);
+	return { fetched_at: Date.now(), ...withAgy(withCodex(buildQuota(reports, rows.filter(r => r.auth !== "none").map(r => r.id), Date.now(), Object.fromEntries(rows.map(r => [r.id, r.name]))), codex), agy), ...(budget ? { budget } : {}), ...useField(), ...(runtimeIdOf("orchestrator") === "omo" ? { account: labeledAccountView() } : {}) };
 }
 
 // GET /api/quota answers from the last read, never waiting on a CLI, the keychain or the usage endpoint (only the very first

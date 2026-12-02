@@ -2,7 +2,11 @@
 // (omo, omp, claude) and by the detect-only entry for the runtime dotz has no adapter for yet (codex), so the
 // runtime menu can list it as "installed, not supported yet". Nothing here ever throws.
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { DetectResult } from "./types.ts";
+
+export const agyBin = (): string => process.env.DOTZ_AGY ?? (Bun.which("agy") ? "agy" : join(homedir(), ".local", "bin", "agy"));
 
 const VERSION_TIMEOUT_MS = 8000;
 

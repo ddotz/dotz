@@ -1,0 +1,50 @@
+import { log } from "./config.ts";
+import { runLimited } from "./run-limited.ts";
+import { agyBin } from "./runtime/detect.ts";
+import { rolesOn } from "./runtime/runtime-id.ts";
+import type { QuotaLimit } from "./usage-account.ts";
+
+const FRESH_MS = 2 * 60_000;
+const RUN_MS = 30_000;
+const WINDOWS: Record<string, { id: string; label: string }> = { "Five Hour Limit Remaining": { id: "5h", label: "5시간 한도" }, "Weekly Limit Remaining": { id: "7d", label: "7일 한도" } };
+
+export type AgyUsage = { provider: "agy"; name: "Antigravity"; limits: QuotaLimit[] };
+type Read = { kind: "read"; usage: AgyUsage } | { kind: "failed" };
+
+export function agyLimits(out: string): QuotaLimit[] {
+	const rows = out.split("\n").flatMap(line => {
+		const [group, name, left, reset] = line.split("\t");
+		const window = WINDOWS[name ?? ""];
+		const remaining = Number.parseFloat(left ?? "");
+		return group && window && !Number.isNaN(remaining) ? [{ group: group.replace(/\s+models$/i, ""), window, remaining, resetsAt: Date.parse(reset ?? "") }] : [];
+	});
+	const groups = [...new Set(rows.map(r => r.group))];
+	return rows
+		.sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || a.window.id.localeCompare(b.window.id))
+		.map(r => ({ id: `agy:${r.group.toLowerCase().replace(/\W+/g, "-")}:${r.window.id}`, label: `${r.group} ${r.window.label}`, window: r.window.id, used: 100 - r.remaining, limit: 100, remaining: r.remaining, unit: "percent", resets_at: r.resetsAt > 0 ? r.resetsAt : null, status: r.remaining <= 0 ? "exhausted" : "ok" }));
+}
+
+let last: { at: number; read: Promise<Read> } | undefined;
+export function agyUsage(now = Date.now(), run: (argv: string[], limitMs: number) => Promise<{ code: number; stdout: string }> = runLimited): Promise<Read> | undefined {
+	if (!rolesOn("agy")) return undefined;
+	if (!last || now - last.at >= FRESH_MS)
+		last = {
+			at: now,
+			read: run([agyBin(), "usage"], RUN_MS).then((r): Read => {
+				const limits = r.code === 0 ? agyLimits(r.stdout) : [];
+				if (limits.length) return { kind: "read", usage: { provider: "agy", name: "Antigravity", limits } };
+				log(`agy: usage read failed (code ${r.code})`);
+				return { kind: "failed" };
+			}),
+		};
+	return last.read;
+}
+export const resetAgyUsageForTest = (): void => void (last = undefined);
+
+type Built = { providers: { provider: string; limits: QuotaLimit[] }[]; unavailable: { provider: string; reason: string }[] };
+export function withAgy<B extends Built>(b: B, agy: Read | undefined) {
+	return {
+		providers: [...(agy?.kind === "read" ? [agy.usage] : []), ...b.providers],
+		unavailable: [...b.unavailable, ...(agy?.kind === "failed" ? [{ provider: "agy", name: "Antigravity", reason: "사용량을 읽지 못했어요. 조금 뒤 다시 읽어요" }] : [])],
+	};
+}

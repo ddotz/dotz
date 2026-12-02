@@ -10,11 +10,12 @@ import { withRealProbes } from "./claude-probes.ts";
 import { DATA_DIR, log, now, orchestratorModel, pendingRuntimes, selectorOf, setRuntime, writeAtomic } from "../config.ts";
 import { broadcast } from "../events.ts";
 import { codex } from "./detect.ts";
-import { adapters } from "./index.ts";
+import { adapters, HARNESS_NAMES } from "./index.ts";
 import { loginCommand, loginOf, type LoginState } from "./login.ts";
+import { credentialStores } from "../credential-stores.ts";
 import { onSignedIn } from "../providers.ts";
 import { makeOmpProbes } from "./omp-probes.ts";
-import { configuredRuntime, DEFAULT_RUNTIME } from "./runtime-id.ts";
+import { configuredRuntime, DEFAULT_RUNTIME, runtimeIdOf } from "./runtime-id.ts";
 import type { DetectResult, RuntimeAdapter, RuntimeId } from "./types.ts";
 
 export type CheckResult = "ok" | "adapted" | "disabled" | "unsupported" | "fail" | "unknown";
@@ -291,6 +292,23 @@ export async function runtimesView(refresh = false, login: (d: Detected, fresh: 
 			};
 		}),
 	};
+}
+
+export type AccountHarness = { id: string; name: string; roles: UseRole[] } & ({ kind: "store" } | { kind: "own"; login: LoginState & { command: string } });
+
+export async function accountHarnesses(login: (d: Detected | undefined) => Promise<LoginState> = loginFor): Promise<AccountHarness[]> {
+	const runsOn: Record<UseRole, string> = { orchestrator: runtimeIdOf("orchestrator"), lanes: runtimeIdOf("lane") };
+	const roles = Object.keys(runsOn) as UseRole[];
+	const stores: string[] = credentialStores();
+	const found = await detectAll();
+	return Promise.all(
+		[...new Set([...Object.values(runsOn), ...stores])].map(async (id): Promise<AccountHarness> => {
+			const head = { id, name: HARNESS_NAMES[id] ?? id, roles: roles.filter(r => runsOn[r] === id) };
+			if (stores.includes(id)) return { ...head, kind: "store" };
+			const d = found.find(x => x.id === id);
+			return { ...head, kind: "own", login: { ...(await login(d)), command: d ? loginCommand(d.id) : "" } };
+		}),
+	);
 }
 
 const countResults = (items: CheckItem[]) => items.reduce<Record<string, number>>((m, i) => ((m[i.result] = (m[i.result] ?? 0) + 1), m), {});

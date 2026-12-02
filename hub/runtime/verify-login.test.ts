@@ -6,7 +6,8 @@ import { cfg, CONFIG_FILE, DATA_DIR, setRuntime } from "../config.ts";
 import { setGatewayRestart } from "../control.ts";
 import { routeSettings } from "../routes-settings.ts";
 import { adapters } from "./index.ts";
-import { checklistFor, CHECKLIST, detectAll, lastReport, LOGIN_REFUSAL, runtimesView, UseRefused, useRuntime, verifyRuntime, verifyState, type Detected, type Probe } from "./verify.ts";
+import { runnerDeps } from "../model-runner.ts";
+import { accountHarnesses, checklistFor, CHECKLIST, detectAll, lastReport, LOGIN_REFUSAL, runtimesView, UseRefused, useRuntime, verifyRuntime, verifyState, type Detected, type Probe } from "./verify.ts";
 import type { RuntimeAdapter } from "./types.ts";
 
 const SIGNED_OUT = '{"status":"not_ready","accounts":[],"credentials":[],"loggedIn":false}';
@@ -118,5 +119,30 @@ test("the view states the bounds of a check from the constants the check itself 
 	} finally {
 		if (saved === undefined) delete process.env.DOTZ_VERIFY_TIMEOUT_MS;
 		else process.env.DOTZ_VERIFY_TIMEOUT_MS = saved;
+	}
+});
+
+test("the 계정 sections follow the harness each role runs on: agy's own login leads, then the store the short jobs read; a store nothing reads is left out", async () => {
+	const was = { runtime: cfg.runtime, orchestrator: cfg.orchestrator, lanes: cfg.lanes, which: runnerDeps.which };
+	const signedIn = async () => ({ checked: true, ready: true, accounts: 1 });
+	try {
+		runnerDeps.which = bin => (bin.includes("omp") ? fake : null);
+		cfg.runtime = "agy";
+		cfg.orchestrator = {};
+		cfg.lanes = {};
+		expect(await accountHarnesses(signedIn)).toEqual([
+			{ id: "agy", name: "Antigravity", roles: ["orchestrator", "lanes"], kind: "own", login: { checked: true, ready: true, accounts: 1, command: "agy" } },
+			{ id: "omp", name: "omp", roles: [], kind: "store" },
+		]);
+		cfg.orchestrator = { runtime: "omo" };
+		expect((await accountHarnesses(signedIn)).map(h => [h.id, h.kind, h.roles])).toEqual([["omo", "store", ["orchestrator"]], ["agy", "own", ["lanes"]]]);
+		cfg.orchestrator = {};
+		cfg.runtime = "omo";
+		expect(await accountHarnesses(signedIn)).toEqual([{ id: "omo", name: "OmO", roles: ["orchestrator", "lanes"], kind: "store" }]);
+	} finally {
+		runnerDeps.which = was.which;
+		cfg.runtime = was.runtime;
+		cfg.orchestrator = was.orchestrator;
+		cfg.lanes = was.lanes;
 	}
 });
