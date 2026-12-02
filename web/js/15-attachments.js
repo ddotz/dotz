@@ -19,7 +19,6 @@ $("#c-attach").onclick = () => {
 for (const id of ["#c-file", "#c-photo"]) $(id).onchange = ev => { addFiles([...ev.target.files]); ev.target.value = ""; };
 async function addFiles(list) {
   if (!list.length) return;
-  if (isRelayT(target)) { toast(TX("chat.att.relay_no"), true); return; }
   for (const f of list) if (upTooBig(f.size)) toast(`${f.name}: ${upTooBig(f.size)}`, true);
   list = list.filter(f => !upTooBig(f.size));
   if (!list.length) return;

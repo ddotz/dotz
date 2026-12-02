@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HUB_TOKEN } from "./config.ts";
+import { type Upload, UPLOADS } from "./files.ts";
 import { msg } from "./i18n.ts";
 import { setViewing } from "./notices-bell.ts";
 import { shouldNotify } from "./push.ts";
@@ -263,6 +264,40 @@ describe("the relay: lines and send", () => {
 		expect(posted.map(p => p.body)).toEqual([messageBody("work #a1b2c3d4 보고서 정리해 줘")]);
 	});
 
+	// The computer reads a file the owner posts with its keyword as the caption as a command with that file (hub/jandi-selfchat.ts poll).
+	const fileClient = (calls: unknown[][]) => ({
+		checkRoom: async () => {},
+		get: async () => ({ records: [] }),
+		post: async (_path: string, _v: number, body: unknown) => void calls.push(["text", body]),
+		sendFile: async (path: string, name: string, size: number, body: unknown) => void calls.push(["file", path, name, size, body]),
+	});
+	const FILES = [
+		{ path: "/u/a.png", name: "a.png", type: "image/png", size: 3, label: "이미지1" },
+		{ path: "/u/b.txt", name: "b.txt", type: "text/plain", size: 2 },
+	];
+
+	test("send with files posts the text, then each file captioned `<keyword> <label>` behind the chat tag, in order", async () => {
+		const calls: unknown[][] = [];
+		const chat = createPeerChats({ config: () => cfg, client: () => fileClient(calls) as never, now: () => NOW });
+		await chat.send("work@a1b2c3d4", "[이미지1] 이 창 뭐야", FILES);
+		expect(calls).toEqual([
+			["text", messageBody("work #a1b2c3d4 [이미지1] 이 창 뭐야")],
+			["file", "/u/a.png", "a.png", 3, messageBody("work #a1b2c3d4 이미지1")],
+			["file", "/u/b.txt", "b.txt", 2, messageBody("work #a1b2c3d4 b.txt")],
+		]);
+		calls.length = 0;
+		await chat.send("work", "", FILES.slice(0, 1));
+		expect(calls).toEqual([["file", "/u/a.png", "a.png", 3, messageBody("work 이미지1")]]);
+	});
+
+	test("an owner's file shows as its caption and file name in the conversation its keyword and tag name, and nowhere else", () => {
+		const file = (id: number, body: string, name: string) => ({ id, fromEntity: ME, time: NOW, message: { content: { body }, attachments: [{ contentType: "file", content: { name, fileUrl: "https://files.example.test/f" } }] } });
+		const recs = [file(1, "work 이미지1", "a.png"), file(2, "home 이미지1", "b.png"), file(3, "work #a1b2c3d4 파일1", "c.pdf"), file(4, "", "d.png"), file(5, "work", "e.png")];
+		const peer = cfg.peers![0]!;
+		expect(linesOf(recs as never, ME, peer).map(l => l.text)).toEqual(["이미지1 a.png", "e.png"]);
+		expect(linesOf(recs as never, ME, peer, "a1b2c3d4").map(l => l.text)).toEqual(["파일1 c.pdf"]);
+	});
+
 	test("a peer that is not configured is a 404, a JANDI failure a 502 with no token in it", async () => {
 		const { chat, logs } = chats();
 		const nobody = await chat.lines("nobody").catch((e: unknown) => e);
@@ -327,6 +362,23 @@ describe("the relay endpoints", () => {
 		expect((await call(chat, MSGS, { method: "POST" }))!.status).toBe(405);
 		expect(posted).toEqual([]);
 		expect((await send(chat, "가".repeat(4000)))!.status).toBe(200);
+	});
+
+	test("send carries this computer's uploads: the text may be empty then, and a file outside the uploads is refused before anything goes", async () => {
+		const got: unknown[] = [];
+		register({ id: "jandi", relay: { send: async (key: string, text: string, files: Upload[]) => void got.push([key, text, files.map(f => [f.name, f.label])]) } } as never);
+		mkdirSync(join(UPLOADS, "relay-test"), { recursive: true });
+		const path = join(UPLOADS, "relay-test", "a.png");
+		writeFileSync(path, "png");
+		const post = (body: unknown) => {
+			const url = new URL("http://x/api/relay/jandi/work/send");
+			return relayRoute(new Request(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), url);
+		};
+		expect((await post({ text: "", files: [{ path, name: "a.png", type: "image/png", label: "이미지1" }] }))!.status).toBe(200);
+		expect((await post({ text: "봐", files: [{ path: "/etc/hosts", name: "hosts" }] }))!.status).toBe(400);
+		expect((await post({ text: "", files: [] }))!.status).toBe(400);
+		expect(got).toEqual([["work", "", [["a.png", "이미지1"]]]]);
+		rmSync(join(UPLOADS, "relay-test"), { recursive: true, force: true });
 	});
 
 	test("the old chat page's address leads to the app's chat view, the key percent-encoded", async () => {

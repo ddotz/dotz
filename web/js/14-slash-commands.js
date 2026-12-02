@@ -249,8 +249,8 @@ async function sendCommand(text) {
 async function sendChat(how) {
   const text = ta.value.trim();
   if (text === "/") return;   // a lone slash is the start of a command, not a message
-  if (isRelayT(target)) { if (text && !ta.disabled) relaySend(text); return; }
   if (ATT.some(a => !a.file)) { toast(ATT.some(a => (upJob(target, a.id) || {}).error) ? TX("chat.send.fix_uploads") : TX("chat.send.uploading")); return; }
+  if (isRelayT(target)) { if ((text || ATT.length) && !ta.disabled) relaySend(text, ATT); return; }
   const files = ATT.map(a => ({ ...a.file, label: a.no })), picks = pkItems();
   if ((!text && !files.length && !picks.length) || ta.disabled) return;
   const isCommand = isSlashCommand(text);

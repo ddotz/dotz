@@ -101,7 +101,8 @@ export type Adapter = {
 	relay?: {
 		rows(): Promise<RelayRow[]>;
 		lines(key: string): Promise<RelayLine[]>;
-		send(key: string, text: string): Promise<void>;
+		/** `files`: the owner's uploads on this computer (hub/files.ts ownerFiles), each sent after the text. */
+		send(key: string, text: string, files?: Upload[]): Promise<void>;
 		status?(key: string): Promise<RelayStatus>;
 	};
 	/** deliver() places msg.link itself (JANDI's connect info, Telegram's URL button, Slack's link). Absent: the fan-out appends it to the text as a last line. */

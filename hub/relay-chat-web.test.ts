@@ -16,6 +16,7 @@ let lines: Line[];
 let gate: Promise<void> | undefined;
 let readFails: boolean;
 let sendFails: boolean;
+const sends = inbox<object>();
 const RELAYS = { label: "잔디로 닿는 컴퓨터", hint: "안내", notify: "새 답 알림", add: "컴퓨터 추가", fields: ["name", "keyword", "reply_prefix"].map(key => ({ key, label: key, type: "text", hint: key })), items: [] as object[] };
 let settings: { enabled: boolean; help: string[]; fields: object[]; projects: object[]; relays: typeof RELAYS };
 const seen = inbox<string>();
@@ -32,10 +33,16 @@ const hub = fakeHub({
 			return json(settings);
 		}
 		if (p === `${RELAY}/messages`) return readFails ? json({ error: "잔디에 연결하지 못했어요" }, 502) : json(lines);
+		if (p === "/api/upload" && req.method === "POST") {
+			const f = (await req.formData()).get("file") as File;
+			return json({ ok: true, files: [{ path: `/uploads/${f.name}`, name: f.name, type: f.type, size: f.size }] });
+		}
 		if (p === `${RELAY}/send`) {
 			if (sendFails) return json({ error: "잔디에 연결하지 못했어요" }, 502);
-			const { text } = (await req.json()) as { text: string };
-			lines = [...lines, { id: lines.length + 1, at: Date.now(), me: true, text }];
+			const body = (await req.json()) as { text: string; files?: { name: string; label?: string }[] };
+			sends.push(body);
+			// What the room then shows: the text, and each file as its caption and name (hub/jandi-peers.ts linesOf).
+			for (const text of [body.text, ...(body.files ?? []).map(f => `${f.label} ${f.name}`)].filter(Boolean)) lines = [...lines, { id: lines.length + 1, at: Date.now(), me: true, text }];
 			return json({ ok: true });
 		}
 		return undefined;
@@ -52,6 +59,7 @@ beforeEach(() => {
 	gate = undefined;
 	readFails = false;
 	sendFails = false;
+	sends.length = 0;
 	settings = { enabled: true, help: [], fields: [], projects: [], relays: { ...RELAYS, items: [{ name: "work", keyword: "work", reply_prefix: "[work]", notify: true }] } };
 	seen.length = 0;
 });
@@ -126,6 +134,29 @@ describe("sending and failing", () => {
 		await waitFor(`[...document.querySelectorAll(".um .ub")].some(n => n.textContent.trim() === "상태 알려줘") && !document.querySelector(".rl-pend")`);
 		expect(seen.filter(s => s.startsWith("POST"))).toEqual([`POST ${RELAY}/send`]);
 		expect(seen.some(s => /\/api\/(chat|send|say)\b/.test(s))).toBe(false);
+	});
+
+	test("an image attached here is uploaded to this computer and goes with the text to the relay send; the room's lines replace the waiting ones", async () => {
+		await relayOpen();
+		expect(await ev(`getComputedStyle(document.querySelector("#c-attach")).display`)).not.toBe("none");
+		await run(`addFiles([new File(["x"], "shot.png", { type: "image/png" })]); 1`);
+		await waitFor(`ATT.length === 1 && !!ATT[0].file`);
+		await run(`ta.value += "이 창 뭐야"; sendChat();`);
+		await sends.until(s => s.length > 0, 10_000, "relay send");
+		expect([...sends]).toEqual([{ text: "[이미지1] 이 창 뭐야", files: [{ path: "/uploads/shot.png", name: "shot.png", type: "image/png", size: 1, label: "이미지1" }] }]);
+		await waitFor(`[...document.querySelectorAll(".um .ub")].some(n => n.textContent.trim() === "이미지1 shot.png") && !document.querySelector(".rl-pend")`);
+		expect(await ev(`[ATT.length, ta.value]`)).toEqual([0, ""]);
+		expect(seen.some(s => /\/api\/(chat|send|say|message)\b/.test(s))).toBe(false);
+	});
+
+	test("a failed send with a file puts the text and the file back", async () => {
+		sendFails = true;
+		await relayOpen();
+		await run(`addFiles([new File(["x"], "shot.png", { type: "image/png" })]); 1`);
+		await waitFor(`ATT.length === 1 && !!ATT[0].file`);
+		await run(`ta.value += "봐"; sendChat();`);
+		await waitFor(`document.querySelector(".a-error") && ta.value === "[이미지1] 봐"`);
+		expect(await ev(`ATT.map(a => a.no)`)).toEqual(["이미지1"]);
 	});
 
 	test("a failed send puts the text back and shows the error", async () => {

@@ -1,8 +1,9 @@
+import { FileError, ownerFiles, type Upload } from "./files.ts";
 import { adapters, get, RelayError, type RelayRow } from "./messenger.ts";
 
 // The web app's chat with a computer that has no address of its own and is reached through a messenger (the adapter's `relay`, hub/messenger.ts):
 //   GET  /api/relay/<adapter>/<key>/messages -> [{ id, at, me, text }]
-//   POST /api/relay/<adapter>/<key>/send     { text } -> { ok: true }
+//   POST /api/relay/<adapter>/<key>/send     { text, files? } -> { ok: true }   (files: this computer's uploads, POST /api/upload; text may be empty with files)
 //   GET  /api/relay/<adapter>/<key>/status   -> { snapshot: Snapshot | null, received_at? } (the computer's last status snapshot, hub/relay-snapshot.ts)
 // and the old chat page's address, which now only leads to the app's chat view. hub/routes.ts calls this after the owner / device gate and only for a
 // request that is not a peer's; these paths are not in the peer path lists of hub/peer-auth.ts.
@@ -51,12 +52,16 @@ export async function relayRoute(req: Request, url: URL): Promise<Response | und
 		const raw = await req.text();
 		if (raw.length > MAX_BODY) return json({ error: "너무 길어요" }, 413);
 		let text = "";
+		let files: Upload[] = [];
 		try {
-			const b = JSON.parse(raw) as { text?: unknown };
+			const b = JSON.parse(raw) as { text?: unknown; files?: unknown };
 			if (typeof b?.text === "string") text = b.text.trim();
-		} catch {}
-		if (!text || text.length > MAX_TEXT) return json({ error: `1~${MAX_TEXT}자로 적어 주세요` }, 400);
-		await relay.send(key, text);
+			files = ownerFiles(b?.files);
+		} catch (e) {
+			if (e instanceof FileError) return json({ error: e.message }, 400);
+		}
+		if ((!text && !files.length) || text.length > MAX_TEXT) return json({ error: `1~${MAX_TEXT}자로 적어 주세요` }, 400);
+		await relay.send(key, text, files);
 		return json({ ok: true });
 	} catch (e) {
 		if (e instanceof RelayError) return json({ error: e.message }, e.status);

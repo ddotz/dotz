@@ -122,15 +122,15 @@ export function peerReplyOf(body: string, peers: readonly SelfChatPeer[] | undef
 }
 
 /** `body` is the keyword alone (`dotz`, `/dotz`, `곰돌아`): the caption of a file sent to this gateway. */
-const bareKeyword = (body: string, keyword: string): boolean => new RegExp(`^\\s*/?${escapeRe(keyword)}(?:아|야)?[,.:!~]*\\s*$`, "i").test(body);
+export const bareKeyword = (body: string, keyword: string): boolean => new RegExp(`^\\s*/?${escapeRe(keyword)}(?:아|야)?[,.:!~]*\\s*$`, "i").test(body);
 
 // A file in the JANDI room: either a text record's `attachments[]` entry ({ contentType: "file", content }) or a record of contentType "file" itself.
 type JandiFile = { name?: unknown; filename?: unknown; title?: unknown; type?: unknown; size?: unknown; fileUrl?: unknown };
-type Message_ = { contentType?: unknown; content?: { body?: unknown } & JandiFile; attachments?: unknown };
+export type Message_ = { contentType?: unknown; content?: { body?: unknown } & JandiFile; attachments?: unknown };
 type Record_ = { id: number; fromEntity: number; message?: Message_ };
 
 /** The files of a message that carry a URL, at most MAX_FILES. */
-function filesOf(m: Message_ | undefined): JandiFile[] {
+export function filesOf(m: Message_ | undefined): JandiFile[] {
 	const out: JandiFile[] = [];
 	for (const a of Array.isArray(m?.attachments) ? m.attachments : []) if (a?.contentType === "file" && typeof a.content?.fileUrl === "string") out.push(a.content);
 	if (m?.contentType === "file" && typeof m.content?.fileUrl === "string") out.push(m.content);

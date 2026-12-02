@@ -165,7 +165,6 @@
   "chat.inherit.quick": "가벼운 대화 기본값과 같게",
   "chat.att.photo": "사진",
   "chat.att.file": "파일",
-  "chat.att.relay_no": "이 대화에는 파일을 붙일 수 없어요",
   "chat.att.max": "한 번에 10개까지 보낼 수 있어요",
   "chat.att.pasted": "붙여넣은 이미지.png",
   "chat.att.enlarge": "{name} 크게 보기",
