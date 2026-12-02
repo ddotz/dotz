@@ -479,7 +479,7 @@ const server = Bun.serve({
 setUpdateNow(createUpdateNow({
 	dataDir: DATA_DIR,
 	apply: () => applyAndSave(),
-	restartIdle: () => restartGateway(),
+	restartIdle: () => restartGateway({ by: "owner" }),
 	busy: () => busyNow(),
 	deliver: deliverNow,
 	delivered: (target, ref, steered) => emitDelivery(target, ref, steered ? "steered" : "received"),

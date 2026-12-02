@@ -1,5 +1,5 @@
 // The restart gate: a busy lane is never killed (the restart waits and says so once), requests are coalesced into one
-// restart, and a restart never comes sooner than the minimum gap after the process started.
+// restart, and an automatic restart never comes sooner than the minimum gap after the process started.
 import { expect, test } from "bun:test";
 import { createRestartGate } from "./restart.ts";
 import { advance } from "./runtime/test-clock.ts";
@@ -42,6 +42,20 @@ test("requests close together are one restart, no sooner than 5 min after start"
 	expect(state.exits).toBe(0);
 	await advance(2 * 60_000);
 	expect(state.exits).toBe(1);
+});
+
+test("the owner's restart (his update tap) skips the gap, also when it joins a waiting one", async () => {
+	const fresh = setup({ startedAgoMs: 10_000 });
+	expect(fresh.gate.request({ by: "owner" })).toBe("gateway restarting");
+	await advance(2000);
+	expect(fresh.state.exits).toBe(1);
+	const joined = setup({ startedAgoMs: 10_000 });
+	joined.gate.request();
+	await advance(2000);
+	expect(joined.state.exits).toBe(0);
+	joined.gate.request({ by: "owner" });
+	await advance(2000);
+	expect(joined.state.exits).toBe(1);
 });
 
 test("an idle gateway past the gap restarts at once", async () => {

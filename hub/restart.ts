@@ -121,6 +121,8 @@ export function createRestartGate(deps: RestartGateDeps) {
 	let lastStill = 0;
 	let deferred: number | undefined;
 	let head = false;
+	// The minimum gap after a start keeps automatic restarts from looping; a restart the owner asked for (his update tap) skips it.
+	let ownerAsked = false;
 	const lastHead = (): number => (deps.headFile && existsSync(deps.headFile) ? Number(readFileSync(deps.headFile, "utf8")) || 0 : 0);
 	const headDue = (): string | undefined => {
 		const tokens = deps.contextTokens?.() ?? Infinity;
@@ -129,7 +131,7 @@ export function createRestartGate(deps: RestartGateDeps) {
 		return undefined;
 	};
 
-	const earliest = () => deps.startedAt + deps.minGapMs;
+	const earliest = () => (ownerAsked ? 0 : deps.startedAt + deps.minGapMs);
 	const tick = () => {
 		const busy = deps.busy();
 		if (Date.now() < earliest() || busy.length || deps.collecting()) {
@@ -167,6 +169,7 @@ export function createRestartGate(deps: RestartGateDeps) {
 	function begin(by?: RestartBy): string {
 		const busy = deps.busy();
 		since = Date.now();
+		if (by === "owner") ownerAsked = true;
 		head = deps.headChanged?.() ?? false;
 		deps.hold?.();
 		setTimeout(tick, tickMs);
@@ -181,6 +184,7 @@ export function createRestartGate(deps: RestartGateDeps) {
 		const busy = deps.busy();
 		if (since !== undefined) {
 			if (o.by) deps.log(`gateway restart requested by ${o.by}; joins the waiting one`);
+			if (o.by === "owner") ownerAsked = true;
 			return `gateway restart is already waiting (${requests} requests coalesced${busy.length ? `; waiting for: ${busy.join(", ")}` : ""})`;
 		}
 		if (!o.auto || !deps.headChanged?.() || deps.codeChanged?.() || headDue()) {
