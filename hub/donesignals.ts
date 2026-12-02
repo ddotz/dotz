@@ -50,7 +50,10 @@ function options(rest: string, allowed: string[], kind: string): Map<string, { o
 		if (!m) throw new Error(`${kind}: expected key=value or key~"regex" at "${s.slice(0, 30)}"`);
 		const key = m[1]!.toLowerCase();
 		if (!allowed.includes(key)) throw new Error(`${kind}: unknown option ${key}`);
-		out.set(key, { op: m[2]!, value: m[3]!.startsWith('"') ? (JSON.parse(m[3]!) as string) : m[3]! });
+		// A ~"regex" keeps its backslashes as written: JSON unquoting would turn \b into a backspace and refuse \d. \" still
+		// works, since a regex reads it as a quote.
+		const quoted = m[3]!.startsWith('"');
+		out.set(key, { op: m[2]!, value: !quoted ? m[3]! : m[2] === "~" ? m[3]!.slice(1, -1) : (JSON.parse(m[3]!) as string) });
 		s = s.slice(m[0].length);
 	}
 	return out;
@@ -164,13 +167,16 @@ export async function checkSignal(raw: string, cwd: string, io: SignalIo = {}): 
 	}
 	try {
 		if (sig.kind === "command") {
-			const r = await runWithReceipt({ command: sig.command, cwd, ...(io.receiptsDir ? { dir: io.receiptsDir } : {}) });
+			const r = await runWithReceipt({ command: sig.command, cwd, ...(sig.stdout ? { whole: true } : {}), ...(io.receiptsDir ? { dir: io.receiptsDir } : {}) });
 			const out = `${r.stdout}\n${r.stderr}`;
 			if (r.exitCode !== 0) return { signal, ok: false, detail: `exit ${r.exitCode}: ${short(out.slice(-600)) || "no output"}` };
 			// The pattern reads both streams: test runners (bun test) print their summary ("0 fail") on stderr. A stream is never tried alone, or
 			// "^$" would pass on the silent one. With nothing on stderr, trailing newlines are dropped so "^1$" on `grep -c` means what it does in a shell.
 			const bare = r.stderr ? out : r.stdout.replace(/\n+$/, "");
-			if (sig.stdout && !sig.stdout.test(out) && !sig.stdout.test(bare)) return { signal, ok: false, detail: `exit 0 but output does not match ${sig.stdout}: ${short(out.slice(-300)) || "(empty)"}` };
+			if (sig.stdout && !sig.stdout.test(out) && !sig.stdout.test(bare)) {
+				const cut = r.cut ? ` (output was cut to ${r.cut.keptBytes} bytes of ${r.cut.totalBytes}: the start and the end are kept)` : "";
+				return { signal, ok: false, detail: `exit 0 but output does not match ${sig.stdout}${cut}: ${short(out.slice(-300)) || "(empty)"}` };
+			}
 			return { signal, ok: true, detail: `exit 0${r.reused ? " (receipt reused)" : ""}` };
 		}
 		if (sig.kind === "file") {

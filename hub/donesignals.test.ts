@@ -63,3 +63,39 @@ test("stdout~: $ ignores trailing newlines, and no pattern passes on one stream 
 	const checks = await checkDone(cases.map(c => c[0]), mkdtempSync(join(tmpdir(), "dotz-done-")), { receiptsDir: mkdtempSync(join(tmpdir(), "dotz-done-r-")) });
 	expect(checks.map(c => [c.signal, c.ok])).toEqual(cases);
 });
+
+test("stdout~ keeps regex escapes as written: \\b and \\d match like grep -E (bun test's summary on stderr)", async () => {
+	const cmd = "command `echo 'bun test v1' >&2; echo ' 602 pass' >&2; echo ' 0 fail' >&2`";
+	const cases: [string, boolean][] = [
+		[`${cmd} stdout~"\\b0 fail"`, true],
+		[`${cmd} stdout~"\\d+ pass"`, true],
+		[`${cmd} stdout~"\\b1 fail"`, false],
+		['command `echo \'say "hi"\'` stdout~"\\"hi\\""', true],
+	];
+	expect(doneProblem(`x\nDone when: ${cases[1]![0]}`, false)).toBeUndefined();
+	const checks = await checkDone(cases.map(c => c[0]), mkdtempSync(join(tmpdir(), "dotz-done-")), { receiptsDir: mkdtempSync(join(tmpdir(), "dotz-done-r-")) });
+	expect(checks.map(c => [c.signal, c.ok])).toEqual(cases);
+});
+
+test("stdout~ sees the whole output: a match before the last 4 KB passes, and a reused receipt answers the same", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "dotz-done-"));
+	Bun.spawnSync(["bash", "-c", "git init -q && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init"], { cwd });
+	const io = { receiptsDir: mkdtempSync(join(tmpdir(), "dotz-done-r-")) };
+	const cmd = "command `echo 'Fixes #37'; head -c 20000 /dev/zero | tr '\\0' x; echo`";
+	// A plain run stores only a tail; the pattern check must not answer from it.
+	const [plain] = await checkDone([cmd], cwd, io);
+	const [first] = await checkDone([`${cmd} stdout~"Fixes #37"`], cwd, io);
+	const [again] = await checkDone([`${cmd} stdout~"Fixes #37"`], cwd, io);
+	expect([plain!.ok, first!.ok, again!.ok]).toEqual([true, true, true]);
+	expect(first!.detail).toBe("exit 0");
+	expect(again!.detail).toBe("exit 0 (receipt reused)");
+});
+
+test("stdout~ on output past the cap says the output was cut", async () => {
+	const [c] = await checkDone(["command `head -c 6000000 /dev/zero | tr '\\0' x; echo` stdout~\"nope\""], mkdtempSync(join(tmpdir(), "dotz-done-")), {
+		receiptsDir: mkdtempSync(join(tmpdir(), "dotz-done-r-")),
+	});
+	expect(c!.ok).toBe(false);
+	expect(c!.detail).toMatch(/^exit 0 but output does not match/);
+	expect(c!.detail).toContain("output was cut to");
+});

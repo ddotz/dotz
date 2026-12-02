@@ -10,16 +10,23 @@ import { join, resolve } from "node:path";
 import { acquireHeavySlot } from "./heavyslot.ts";
 
 const TAIL_BYTES = 4096;
+// whole: a Done-when stdout~"regex" reads all the output (`git log` puts its match near the start). Past this many bytes per
+// stream, the first and the last half are kept, so a runaway log cannot grow memory without bound.
+const WHOLE_BYTES = 4 * 1024 * 1024;
 // A pass is reused only this long: long enough for a lane's check and the orchestrator's re-run of it, short enough that
 // state outside the checkout (a service, a remote) cannot hide behind an old receipt for days.
 const REUSE_MS = 6 * 3600_000;
 const KEEP_MS = 24 * 3600_000;
 const RUN_TIMEOUT_MS = 15 * 60_000;
 
-type Receipt = { key: string; command: string; cwd: string; head: string; exitCode: number; stdout: string; stderr: string; ranAt: number; durationMs: number };
+// cut: bytes kept and bytes the command printed, both streams together, when some output was left out.
+type Cut = { keptBytes: number; totalBytes: number };
+// whole: the output was kept whole (up to WHOLE_BYTES per stream) rather than as a tail.
+type Receipt = { key: string; command: string; cwd: string; head: string; exitCode: number; stdout: string; stderr: string; ranAt: number; durationMs: number; whole?: boolean; cut?: Cut };
 type ReceiptResult = Receipt & { reused: boolean; slotNote?: string };
 // signal: the owner's stop reaches the tool call as an abort; the run and the wait for a slot end with it.
-type ReceiptRequest = { command: string; cwd: string; env?: string[]; dir?: string; signal?: AbortSignal };
+// whole: the caller matches a pattern against the output, so a stored tail cannot answer it.
+type ReceiptRequest = { command: string; cwd: string; env?: string[]; dir?: string; signal?: AbortSignal; whole?: boolean };
 
 const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
@@ -71,8 +78,42 @@ function prune(dir: string): void {
 	}
 }
 
-function run(command: string, cwd: string, signal?: AbortSignal): Promise<{ exitCode: number; stdout: string; stderr: string; aborted?: boolean }> {
-	const { promise, resolve: done } = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string; aborted?: boolean }>();
+// Keeps the first headCap bytes and a rolling last tailCap bytes of a stream. Chunks are dropped from the front of the tail
+// list instead of re-concatenating the window on every chunk, so a chatty run costs no more than one copy of each chunk.
+function capture(headCap: number, tailCap: number) {
+	const head: Buffer[] = [];
+	const tail: Buffer[] = [];
+	let headLen = 0;
+	let tailLen = 0;
+	let total = 0;
+	return {
+		add(chunk: Buffer): void {
+			total += chunk.length;
+			if (headLen < headCap) {
+				const take = chunk.subarray(0, headCap - headLen);
+				head.push(take);
+				headLen += take.length;
+				chunk = chunk.subarray(take.length);
+			}
+			if (!chunk.length) return;
+			tail.push(chunk);
+			tailLen += chunk.length;
+			while (tail.length > 1 && tailLen - tail[0]!.length >= tailCap) tailLen -= tail.shift()!.length;
+		},
+		done(): { text: string; kept: number; total: number } {
+			const end = Buffer.concat(tail).subarray(-tailCap);
+			const kept = headLen + end.length;
+			// A line break marks the gap, so a pattern cannot match across the left-out middle.
+			const gap = kept < total && headLen ? "\n" : "";
+			return { text: Buffer.concat(head).toString() + gap + end.toString(), kept, total };
+		},
+	};
+}
+
+type RunResult = { exitCode: number; stdout: string; stderr: string; cut?: Cut; aborted?: boolean };
+
+function run(command: string, cwd: string, whole: boolean, signal?: AbortSignal): Promise<RunResult> {
+	const { promise, resolve: done } = Promise.withResolvers<RunResult>();
 	// Own process group, so a hung check is killed with everything it started.
 	const child = spawn("bash", ["-lc", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
 	let timedOut = false;
@@ -82,13 +123,10 @@ function run(command: string, cwd: string, signal?: AbortSignal): Promise<{ exit
 			process.kill(-child.pid!, "SIGKILL");
 		} catch {}
 	}, RUN_TIMEOUT_MS);
-	// Only the tail is kept while streaming: a chatty test run must not grow memory.
-	const tails = [Buffer.alloc(0), Buffer.alloc(0)];
-	const keep = (i: number) => (chunk: Buffer) => {
-		tails[i] = Buffer.concat([tails[i]!, chunk]).subarray(-TAIL_BYTES);
-	};
-	child.stdout.on("data", keep(0));
-	child.stderr.on("data", keep(1));
+	// Without a pattern to match, only the tail is kept while streaming: a chatty test run must not grow memory.
+	const streams = [0, 1].map(() => (whole ? capture(WHOLE_BYTES / 2, WHOLE_BYTES / 2) : capture(0, TAIL_BYTES)));
+	child.stdout.on("data", (chunk: Buffer) => streams[0]!.add(chunk));
+	child.stderr.on("data", (chunk: Buffer) => streams[1]!.add(chunk));
 	let aborted = false;
 	const onAbort = () => {
 		aborted = true;
@@ -101,7 +139,10 @@ function run(command: string, cwd: string, signal?: AbortSignal): Promise<{ exit
 	const finish = (exitCode: number, extra = "") => {
 		clearTimeout(timer);
 		signal?.removeEventListener("abort", onAbort);
-		done({ exitCode, stdout: tails[0]!.toString(), stderr: tails[1]!.toString() + extra, ...(aborted ? { aborted } : {}) });
+		const [out, err] = [streams[0]!.done(), streams[1]!.done()];
+		const kept = out.kept + err.kept;
+		const total = out.total + err.total;
+		done({ exitCode, stdout: out.text, stderr: err.text + extra, ...(kept < total ? { cut: { keptBytes: kept, totalBytes: total } } : {}), ...(aborted ? { aborted } : {}) });
 	};
 	child.on("error", e => finish(127, String(e)));
 	child.on("close", (code, sig) => finish(code ?? (sig ? 128 : 1), timedOut ? `timed out after ${RUN_TIMEOUT_MS / 60_000} min` : aborted ? "stopped by the owner" : sig ? `killed by ${sig}` : ""));
@@ -115,7 +156,8 @@ export async function runWithReceipt(req: ReceiptRequest): Promise<ReceiptResult
 	const file = join(dir, `${key}.json`);
 	// A failure is never cached as truth: only a recent stored pass on a known checkout state is reused.
 	const stored = cacheable ? load(file, key) : undefined;
-	if (stored?.exitCode === 0) return { ...stored, reused: true };
+	// A pattern is never answered from a stored tail: such a receipt is run again, whole this time.
+	if (stored?.exitCode === 0 && (!req.whole || stored.whole)) return { ...stored, ...(req.whole ? {} : { stdout: tailOf(stored.stdout), stderr: tailOf(stored.stderr) }), reused: true };
 	// Only a real run takes the machine-wide slot (hub/heavyslot.ts); a reused receipt costs nothing.
 	const stopped = (): ReceiptResult => ({ key, command: req.command, cwd, head, exitCode: 130, stdout: "", stderr: "stopped by the owner", ranAt: Date.now(), durationMs: 0, reused: false });
 	if (req.signal?.aborted) return stopped();
@@ -126,8 +168,8 @@ export async function runWithReceipt(req: ReceiptRequest): Promise<ReceiptResult
 		return stopped();
 	}
 	const started = performance.now();
-	const { aborted, ...out } = await run(req.command, cwd, req.signal).finally(slot.release);
-	const receipt: Receipt = { key, command: req.command, cwd, head, ...out, ranAt: Date.now(), durationMs: Math.round(performance.now() - started) };
+	const { aborted, ...out } = await run(req.command, cwd, req.whole === true, req.signal).finally(slot.release);
+	const receipt: Receipt = { key, command: req.command, cwd, head, ...out, ...(req.whole ? { whole: true } : {}), ranAt: Date.now(), durationMs: Math.round(performance.now() - started) };
 	if (aborted) return { ...receipt, reused: false };
 	if (!cacheable) return { ...receipt, reused: false, slotNote: slot.note };
 	mkdirSync(dir, { recursive: true });
@@ -137,6 +179,9 @@ export async function runWithReceipt(req: ReceiptRequest): Promise<ReceiptResult
 	prune(dir);
 	return { ...receipt, reused: false, slotNote: slot.note };
 }
+
+// A receipt stored whole, reused by a caller that shows the output: the same tail a fresh run would give it.
+const tailOf = (s: string) => Buffer.from(s).subarray(-TAIL_BYTES).toString();
 
 export function summarize(r: ReceiptResult): string {
 	const out = [r.stdout, r.stderr].filter(Boolean).join("\n").trim();
