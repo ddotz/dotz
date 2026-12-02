@@ -152,6 +152,7 @@ test("a signed-out agy turns each prompt into a failed turn that says how to log
 	const run = start({}, { FAKE_AGY_AUTH: "0" });
 	run.proc.send("hello", "prompt");
 	const end = await run.until(turnEnds);
+	expect(run.events.slice(0, end).find(e => e.type === "turn_start")).toEqual({ type: "turn_start", refused: true });
 	const failed = run.events.slice(0, end).find(e => e.type === "assistant");
 	expect(failed).toMatchObject({ stop: "error", error: { kind: "owner", compaction: false } });
 	expect(failed?.type === "assistant" && failed.stop === "error" ? failed.error.text : "").toContain("run `agy` once");

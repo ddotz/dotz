@@ -82,10 +82,12 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				lane.resuming = false;
 				if (lane.handoverTo === proc) {
 					lane.handoverTo = undefined;
-					if (lane.fresh) lane.fresh.handover = undefined;
-					else {
-						lane.handoverNext = undefined;
-						persist(lane);
+					if (!ev.refused) {
+						if (lane.fresh) lane.fresh.handover = undefined;
+						else {
+							lane.handoverNext = undefined;
+							persist(lane);
+						}
 					}
 				}
 				clearTimeout(lane.watchdog);
@@ -96,7 +98,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				lane.transientTimer = undefined;
 				lane.reportedThisTurn = undefined;
 				lane.startingOn = undefined;
-				if (lane.contractQueued) {
+				if (!ev.refused && lane.contractQueued) {
 					// The extension's next-turn message went into this turn: nothing left for the gateway to send.
 					lane.contractQueued = lane.contractDue = undefined;
 					persist(lane);

@@ -184,6 +184,17 @@ test("an omp agent becomes an agy subagent with mapped tools, its name and descr
 	const front = (text: string) => Bun.YAML.parse(/^---\n([\s\S]*?)\n---\n/.exec(agyAgent(text))![1]!) as { name: string; description: string };
 	expect(front('---\nname: c\ndescription: Judge: hard calls, "quoted" too\n---\nBody.\n')).toMatchObject({ name: "c", description: 'Judge: hard calls, "quoted" too' });
 	expect(front("---\nname: 'd'\ndescription: \"already: quoted\"\n---\nBody.\n")).toMatchObject({ name: "d", description: "already: quoted" });
+	expect(front('---\nname: e\ndescription: "escaped \\"quote\\" inside"\n---\nBody.\n')).toMatchObject({ name: "e", description: 'escaped "quote" inside' });
+	expect(front("---\nname: f\ndescription: 'it''s ok'\n---\nBody.\n")).toMatchObject({ name: "f", description: "it's ok" });
+	for (const description of ["Notes:", "Notes:\tmore", '"foo" and "bar"', "'foo' and 'bar'", '"foo" # "bar"', "hello # world", "hello\t# world"]) {
+		expect(front(`---\nname: g\ndescription: ${description}\n---\nBody.\n`)).toMatchObject({ name: "g", description });
+	}
+	for (const file of readdirSync(join(PAYLOAD, "agents")).filter(f => f.endsWith(".md"))) {
+		const out = agyAgent(readFileSync(join(PAYLOAD, "agents", file), "utf8"));
+		const parsed = Bun.YAML.parse(/^---\n([\s\S]*?)\n---\n/.exec(out)![1]!) as { name: string; description: string; subagent: boolean; mainAgent: boolean };
+		expect(parsed).toMatchObject({ name: basename(file, ".md"), subagent: true, mainAgent: false });
+		expect(typeof parsed.description).toBe("string");
+	}
 });
 
 test("a coding lane started through the adapter runs agy on its folder and keeps that conversation's transcript there as its session", async () => {

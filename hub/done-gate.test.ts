@@ -1,6 +1,6 @@
 // A lane's fresh session in a worktree without a gate file waits for the harness's bootstrap before its first prompt; a failing or hanging bootstrap never keeps the lane waiting.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { holdWorkOnApiKey } from "../extension/apikey-hold.ts";
@@ -453,6 +453,68 @@ test("a harness switch reaches the lane record only when the fresh conversation 
 	await within(off.agent.first.promise, "the first message");
 	expect(off.agent.sent[0]!.text).toContain(`(${coding}) was rotated.`);
 	expect(off.agent.sent[0]!.text).not.toContain(`(${twice.before})`);
+});
+
+test("a refused agy start keeps a persisted handover until a real turn of that process starts", async () => {
+	install(PAYLOAD, ["adapters/agy/plugin.json", "adapters/agy/hooks.json"]);
+	const fakeAgy = join(import.meta.dir, "runtime", "fixtures", "fake-agy.ts");
+	chmodSync(fakeAgy, 0o755);
+	cfg.lanes = { ...cfg.lanes, runtime: "fakeagy" };
+	const name = "refused-agy";
+	const { lane, agent } = launch(name, repoWith(), "assistant");
+	const before = withSession(lane);
+	lane.status = "idle";
+	expect(await l.setLaneMode(name, "coding")).toBe("restarting");
+	await within(agent.exited, "the old process to end");
+	const coding = spawns.at(-1)!;
+	const fresh = await names(coding.agent, lane, `${name}-coding.jsonl`);
+	expect(saved(name)).toMatchObject({ sessionFile: fresh, harnessSession: true });
+	expect(saved(name).handoverNext).toContain(`(${before})`);
+	expect(l.parkLane(lane)).toBe(true);
+	await within(coding.agent.exited, "the parked process to end");
+
+	const logFile = join(TMP, `${name}-agy.log`);
+	const savedAgy = { DOTZ_AGY: process.env.DOTZ_AGY, FAKE_AGY_AUTH: process.env.FAKE_AGY_AUTH, FAKE_AGY_LOG: process.env.FAKE_AGY_LOG };
+	cfg.lanes = { ...cfg.lanes, runtime: "agy" };
+	const waitUntil = (pred: () => boolean, what: string) =>
+		within(
+			new Promise<void>(resolve => {
+				const poll = () => (pred() ? resolve() : realSetTimeout(poll, 10));
+				poll();
+			}),
+			what,
+		);
+	try {
+		Object.assign(process.env, { DOTZ_AGY: fakeAgy, FAKE_AGY_AUTH: "0", FAKE_AGY_LOG: logFile });
+		l.sendToLane(name, "[owner via Discord] go on");
+		await waitUntil(() => l.lanes.get(name)?.status === "rate-limited", "the refused start to pause the lane");
+		expect(l.lanes.get(name)?.handoverNext).toContain(`(${before})`);
+		expect(saved(name).handoverNext).toContain(`(${before})`);
+
+		const cur = l.lanes.get(name)!;
+		cur.quiet = true;
+		clearTimeout(cur.resumeTimer);
+		cur.resumeTimer = undefined;
+		const refused = cur.proc;
+		refused?.kill(true);
+		if (refused) await within(refused.exited, "the refused process to exit");
+		await advance(10);
+		writeFileSync(logFile, "");
+		process.env.FAKE_AGY_AUTH = "1";
+		l.lanes.delete(name);
+		l.restoreLanes();
+		running.add(name);
+		await waitUntil(() => l.lanes.get(name)?.status === "idle", "the resumed real turn to finish");
+		expect(l.lanes.get(name)?.handoverNext).toBeUndefined();
+		expect(saved(name).handoverNext).toBeUndefined();
+		const prompts = readFileSync(logFile, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(m => m.method === "session/prompt");
+		expect(prompts[0]?.params?.prompt?.[0]?.text).toContain(`[handover] The previous conversation (${before}) was rotated.`);
+	} finally {
+		for (const [k, v] of Object.entries(savedAgy)) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	}
 });
 
 test("a runtime that says its user setup needs the old start gets no payload in a coding lane, and the hub says why once per start", () => {

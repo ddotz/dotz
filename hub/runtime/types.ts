@@ -51,7 +51,7 @@ export type AgentError = {
 export type AgentEvent =
 	// Any output at all arrived from the process (first event of every frame): the stall detector's life sign.
 	| { type: "alive" }
-	| { type: "turn_start" }
+	| { type: "turn_start"; refused?: boolean }
 	| { type: "turn_end" }
 	// A user message entered the session (the owner's prompt, a note, a gateway prompt).
 	| { type: "user"; text: string }

@@ -121,10 +121,10 @@ export class AgyUpdates {
 	private thought = "";
 	private readonly tools = new Map<string, string>();
 
-	startTurn(out: AgentEvent[], prompt?: string): void {
+	startTurn(out: AgentEvent[], prompt?: string, refused?: boolean): void {
 		if (!this.busy) {
 			this.busy = true;
-			if (!this.compacting) out.push({ type: "activity", row: { type: "turn_start", text: "turn started" } }, { type: "turn_start" });
+			if (!this.compacting) out.push({ type: "activity", row: { type: "turn_start", text: "turn started" } }, refused ? { type: "turn_start", refused: true } : { type: "turn_start" });
 		}
 		if (prompt !== undefined && !this.compacting) out.push({ type: "activity", row: { type: "status", text: `> ${prompt.slice(0, 400)}` } }, { type: "user", text: prompt });
 	}
@@ -436,7 +436,7 @@ class AgyProcess implements AgentProcess {
 	// No session: every prompt becomes a failed turn, so the hub's retry and pause policy sees the cause.
 	private refuse(prompt: string): void {
 		const out: AgentEvent[] = [];
-		this.updates.startTurn(out, prompt);
+		this.updates.startTurn(out, prompt, true);
 		this.push(...out, ...this.updates.endTurn({ error: this.sessionError }));
 	}
 

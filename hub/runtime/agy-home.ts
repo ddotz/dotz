@@ -25,7 +25,15 @@ export function agyAgent(text: string): string {
 	const field = (k: string) => front?.[1].match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1].trim();
 	const tools = field("tools");
 	const mapped = tools ? [...new Set(tools.split(",").flatMap(t => AGENT_TOOLS[t.trim()] ?? []))] : ALL_TOOLS;
-	const scalar = (v = "") => (/^(["']).*\1$/.test(v) || !/: | #|^[-?:,[\]{}#&*!|>'"%@`]/.test(v) ? v : JSON.stringify(v));
+	const isQuoted = (v: string): boolean => {
+		if (!/^"(?:[^"\\]|\\.)*"$/.test(v) && !/^'(?:[^']|'')*'$/.test(v)) return false;
+		try {
+			return typeof (Bun.YAML.parse(`v: ${v}`) as { v?: unknown })?.v === "string";
+		} catch {
+			return false;
+		}
+	};
+	const scalar = (v = "") => (isQuoted(v) || !/:(?:\s|$)|\s#|^[-?:,[\]{}#&*!|>'"%@`]/.test(v) ? v : JSON.stringify(v));
 	const head = [`name: ${scalar(field("name"))}`, `description: ${scalar(field("description"))}`, "subagent: true", "mainAgent: false", `tools: [${mapped.join(", ")}]`];
 	return `---\n${head.join("\n")}\n---\n${front ? text.slice(front[0].length) : text}`;
 }

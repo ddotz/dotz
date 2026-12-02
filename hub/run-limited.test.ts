@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runLimited, TIMED_OUT_CODE } from "./run-limited.ts";
-import { advance } from "./runtime/test-clock.ts";
+import { advance, realClearTimeout, realSetTimeout } from "./runtime/test-clock.ts";
 
 // The test preload replaces setTimeout with a manual clock: the child is a real process, and moving the clock past the limit is what ends it.
 const LIMIT_MS = 300;
@@ -64,6 +64,24 @@ test("stdin text reaches the command", async () => {
 	const t0 = performance.now();
 	expect((await runLimited(["cat"], LIMIT_MS, { stdin: "later", stdinAfterMs: 300 })).stdout).toBe("later");
 	expect(performance.now() - t0).toBeGreaterThanOrEqual(290);
+});
+
+test("a child that exits or times out before stdinAfterMs does not keep the process alive until the delay ends", async () => {
+	const script = `import { runLimited } from ${JSON.stringify(join(import.meta.dir, "run-limited.ts"))};
+const r1 = await runLimited(["true"], 5000, { stdin: "later", stdinAfterMs: 10_000 });
+const r2 = await runLimited(["sleep", "30"], 100, { stdin: "later", stdinAfterMs: 10_000 });
+const r3 = await runLimited(["/nonexistent/dotz-no-such-binary"], 5000, { stdin: "later", stdinAfterMs: 10_000 });
+if (r1.code !== 0 || !r2.timedOut || r3.code !== 127) process.exit(2);`;
+	const child = Bun.spawn([process.execPath, "-e", script], { env: process.env, stdout: "pipe", stderr: "pipe" });
+	let stalled = false;
+	const deadline = realSetTimeout(() => {
+		stalled = true;
+		child.kill("SIGKILL");
+	}, 3000);
+	const code = await child.exited;
+	realClearTimeout(deadline);
+	expect(stalled).toBe(false);
+	expect(code).toBe(0);
 });
 
 test("a command is looked up on the PATH as it is now, so the folder the test preload put first wins over the machine's own", async () => {
