@@ -281,7 +281,7 @@ test("the owner's slash commands (omp agent folder, ~/.agent, ~/.agents) and the
 	expect(off(1)).toEqual(['  - "slash-command:home-cmd"', '  - "slash-command:homes-cmd"', '  - "slash-command:owner-cmd"', '  - "slash-command:shared"', ...servers]);
 });
 
-test("the lists the overlay sets keep the repo's own .omp/config.yml entries, since omp replaces a list across layers; of the owner's config.yml only disabledProviders is kept", () => {
+test("the lists the overlay sets keep the repo's own .omp/config.yml entries, since omp replaces a list across layers, except disabledExtensions, which a repo file must not extend; of the owner's config.yml only disabledProviders is kept", () => {
 	const lists = (who: string) => `disabledProviders:\n  - "${who}-provider"\ndisabledExtensions:\n  - "rule:${who}-rule"\nskills:\n  customDirectories:\n    - "/${who}/skills"\nworkspace:\n  additionalDirectories:\n    - "/${who}/dir"\ncontextFiles:\n  extra:\n    - "${who.toUpperCase()}.md"\ntask:\n  disabledAgents:\n    - "${who}-agent"\n`;
 	writeFileSync(join(root, "agent", "config.yml"), lists("owner"));
 	mkdirSync(join(root, "pi", "work", ".omp"), { recursive: true });
@@ -289,7 +289,7 @@ test("the lists the overlay sets keep the repo's own .omp/config.yml entries, si
 	omp.start(lane("pi"));
 	const o = Bun.YAML.parse(overlayOf(started[0]!.argv)) as { disabledProviders: string[]; disabledExtensions: string[]; skills: { customDirectories: string[] }; workspace: { additionalDirectories: string[] }; contextFiles: { extra: string[] }; task: { disabledAgents: string[] } };
 	expect(o.disabledProviders).toEqual(["omp-managed", "claude-plugins", "owner-provider", "repo-provider"]);
-	expect(o.disabledExtensions).toContain("rule:repo-rule");
+	expect(o.disabledExtensions).not.toContain("rule:repo-rule");
 	expect(o.disabledExtensions).not.toContain("rule:owner-rule");
 	expect([o.skills.customDirectories, o.workspace.additionalDirectories, o.contextFiles.extra, o.task.disabledAgents]).toEqual([["/repo/skills"], ["/repo/dir"], ["REPO.md"], ["repo-agent"]]);
 });

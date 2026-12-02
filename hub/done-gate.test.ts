@@ -200,7 +200,6 @@ function withSession(lane: { name: string; sessionFile?: string }, file = `${lan
 	lane.sessionFile = session;
 	return session;
 }
-// The process names its conversation, as Claude Code does at its first prompt and agy when the conversation opens.
 async function names(agent: FakeAgent, lane: { name: string }, file: string): Promise<string> {
 	const session = join(DATA, "omo-agent", "sessions", file);
 	writeFileSync(session, "");
@@ -444,6 +443,16 @@ test("a harness switch reaches the lane record only when the fresh conversation 
 	again.agent.emit({ type: "turn_start" });
 	await new Promise(r => realSetTimeout(r, 5));
 	expect(saved("opened-fakeagy").handoverNext).toBeUndefined();
+	// Switched back after the coding conversation named itself and before any prompt: the assistant conversation gets this switch's handover, not the unsent one of the first.
+	const twice = await switched("twice-fakeagy");
+	const coding = await names(twice.coding.agent, twice.lane, "twice-fakeagy-coding.jsonl");
+	expect(await l.setLaneMode("twice-fakeagy", "assistant")).toBe("restarting");
+	await within(twice.coding.agent.exited, "the coding process to end");
+	l.sendToLane("twice-fakeagy", "[owner via Discord] go on");
+	const off = spawns.at(-1)!;
+	await within(off.agent.first.promise, "the first message");
+	expect(off.agent.sent[0]!.text).toContain(`(${coding}) was rotated.`);
+	expect(off.agent.sent[0]!.text).not.toContain(`(${twice.before})`);
 });
 
 test("a runtime that says its user setup needs the old start gets no payload in a coding lane, and the hub says why once per start", () => {

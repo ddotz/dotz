@@ -80,7 +80,6 @@ function listIn(dir: string, path: string): string[] {
 const repoList = (cwd: string, path: string): string[] => listIn(join(cwd, ".omp"), path);
 const yamlList = (items: string[], indent: string): string => (items.length ? `\n${quoted([...new Set(items)], indent)}` : " []\n");
 
-/** The servers of the owner's user-level MCP files in the omp agent dir. */
 export const userMcpServers = (): string[] => mcpServersIn(agentDir());
 
 function isolationYaml(cwd: string, coding?: CodingHarness): string {
@@ -90,7 +89,7 @@ function isolationYaml(cwd: string, coding?: CodingHarness): string {
 	// why(vendor): omp@19.4.1 runs a same-named server of the repo's .omp/mcp.json over the owner's, but the owner's over one of the repo's .mcp.json.
 	const ownMcp = new Set(mcpServersIn(join(cwd, ".omp")));
 	const servers = [...new Set(userMcpServers())].filter(n => !ownMcp.has(n)).sort();
-	const off = ["context-file:user:AGENTS.md", "rule:RULES", ...rules.map(n => `rule:${n}`), ...commands.map(n => `slash-command:${n}`), ...servers.map(n => `mcp:${n}`), ...repoList(cwd, "disabledExtensions")];
+	const off = ["context-file:user:AGENTS.md", "rule:RULES", ...rules.map(n => `rule:${n}`), ...commands.map(n => `slash-command:${n}`), ...servers.map(n => `mcp:${n}`)];
 	const providers = ["omp-managed", "claude-plugins", ...listIn(agentDir(), "disabledProviders"), ...repoList(cwd, "disabledProviders")];
 	const skills = [...(coding?.skills ? [coding.skills] : []), ...repoList(cwd, "skills.customDirectories")];
 	const dirs = [...(coding?.context ? [coding.dir] : []), ...repoList(cwd, "workspace.additionalDirectories")];

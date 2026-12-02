@@ -56,7 +56,6 @@ export function installPlugin(dir = pluginDir()): void {
 	}
 }
 
-/** What start() runs. On ~/.gemini what it always ran, without a payload the gateway itself inherited; on a folder of dotz's own, that folder with dotz's deny plugin and, for a coding harness, the payload plugin, and nothing else. */
 export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, string | undefined>; geminiDir?: string } {
 	const geminiDir = geminiDirOf(o);
 	if (!geminiDir) {

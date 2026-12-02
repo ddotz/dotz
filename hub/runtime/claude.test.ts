@@ -240,7 +240,7 @@ test("login or network settings in the user's Claude Code settings block the har
 		writeFileSync(join(home, "settings.json"), JSON.stringify({ [key]: "x" }));
 		expect(userAuthSettings([home])).toBe(`${join(home, "settings.json")}: ${key}`);
 	}
-	for (const env of ["CLAUDE_CODE_USE_VERTEX", "NO_PROXY", "http_proxy", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_PROJECT_ID", "ANTHROPIC_FOUNDRY_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY"]) {
+	for (const env of ["CLAUDE_CODE_USE_VERTEX", "NO_PROXY", "http_proxy", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_PROJECT_ID", "ANTHROPIC_FOUNDRY_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "SSL_CERT_FILE", "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY"]) {
 		writeFileSync(join(home, "settings.json"), JSON.stringify({ env: { [env]: "x" } }));
 		expect(userAuthSettings([home])).toBe(`${join(home, "settings.json")}: env.${env}`);
 	}

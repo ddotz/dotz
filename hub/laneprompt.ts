@@ -44,7 +44,7 @@ export function prompt(lane: Lane, text: string): void {
 	}
 	lane.retainNext = lane.workerNext = undefined;
 	// Kept until a turn of the process it went to starts (laneevents.ts): a process that dies before that has not read it.
-	const pending = lane.proc && lane.handoverTo !== lane.proc ? (lane.handoverNext ?? lane.fresh?.handover) : undefined;
+	const pending = lane.proc && lane.handoverTo !== lane.proc ? (lane.fresh ? lane.fresh.handover : lane.handoverNext) : undefined;
 	const handover = pending ? `${pending}\n\n` : "";
 	if (pending) lane.handoverTo = lane.proc;
 	// The owner's next message while the turn is still starting joins its first model call: a queued steer is drained at the start of

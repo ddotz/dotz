@@ -2,7 +2,7 @@
 // an omp command, an omp CLI argument or the omp session-file layout lives here. Frames carry complete blocks only
 // (message end, tool end), never token deltas, so the terminal view shows finished steps.
 import type { Subprocess } from "bun";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { type Block, blocks, failedCall, joined, ownIntent, summary } from "../activity.ts";
 import { ompEnv } from "../apikey-policy.ts";
@@ -457,8 +457,15 @@ export function ompArgv(o: SpawnOpts): string[] {
 
 // why(vendor): omp@19.4.1 takes a project's SYSTEM.md or SYSTEM_TEMPLATE.md (in .omp, .agent or .agents) before the owner's, and an empty --system-prompt suppresses both and keeps omp's own prompt (docs/system-prompt-customization.md "Inputs and precedence"); it looks from the cwd up to the git root, and further up outside a repo
 function ownSystemPrompt(cwd: string): boolean {
-	const home = resolve(homeDir());
-	for (let dir = resolve(cwd); dir !== home; dir = dirname(dir)) {
+	const real = (p: string): string => {
+		try {
+			return realpathSync(p);
+		} catch {
+			return resolve(p);
+		}
+	};
+	const home = real(homeDir());
+	for (let dir = real(cwd); dir !== home; dir = dirname(dir)) {
 		if ([".omp", ".agent", ".agents"].some(d => ["SYSTEM.md", "SYSTEM_TEMPLATE.md"].some(f => existsSync(join(dir, d, f))))) return true;
 		if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return false;
 	}

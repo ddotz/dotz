@@ -83,8 +83,10 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				if (lane.handoverTo === proc) {
 					lane.handoverTo = undefined;
 					if (lane.fresh) lane.fresh.handover = undefined;
-					lane.handoverNext = undefined;
-					persist(lane);
+					else {
+						lane.handoverNext = undefined;
+						persist(lane);
+					}
 				}
 				clearTimeout(lane.watchdog);
 				clearTimeout(lane.timer);

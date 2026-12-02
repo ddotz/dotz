@@ -171,7 +171,12 @@ export async function installCodingHarness(o: CodingInstall): Promise<string[]> 
 	const { dest } = o;
 	const harness = join(dest, "harness");
 	const label = wanted.slice(0, 12);
-	const hash = payloadHash(o.vendored);
+	let hash: string;
+	try {
+		hash = payloadHash(o.vendored);
+	} catch (e) {
+		return [`coding harness: ${o.vendored} cannot be read (${e instanceof Error ? e.message : String(e)}); nothing installed`];
+	}
 	const files = existsSync(join(dest, INSTALLING)) || [SHIPPED_FROM, SETUP_VERSION].some(f => readText(join(dest, f)) !== wanted) || readText(join(dest, PAYLOAD_STAMP)) !== hash;
 	if (!files && !depsStale(dest)) return [];
 	const unusable = `${dest} stays unusable until an install succeeds (the next gateway start tries again)`;
