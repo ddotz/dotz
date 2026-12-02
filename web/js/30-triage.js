@@ -35,6 +35,7 @@ const TQ_ST = { undo: "reply.q.st.undo", queued: "reply.sending", slow: "reply.s
 function tqStateOf(ref) {
   const it = tqItem(ref), s = it && it.send;
   if (s) return s.slow ? "slow" : s.state;
+  if (it && it.draft.state === "sent") return "sent";   // a later send went out: a refusal this view saw earlier (bad) is old news
   if (TQ.press.has(ref)) return "queued";
   if (TQ.bad.has(ref)) return "failed";
   return it && it.draft.state === "dropped" ? "dropped" : "";
