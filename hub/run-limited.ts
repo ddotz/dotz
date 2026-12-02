@@ -6,10 +6,23 @@ import { basename } from "node:path";
 import { log } from "./config.ts";
 
 export type Ran = { code: number; stdout: string; stderr: string; timedOut: boolean };
-export type RunOptions = { stdin?: string; cwd?: string; env?: Record<string, string | undefined> };
+/** `stdinAfterMs`: stdin is written that long after the start, for a command that reads its input before it has finished starting. */
+export type RunOptions = { stdin?: string; stdinAfterMs?: number; cwd?: string; env?: Record<string, string | undefined> };
 
 const PIPE_GRACE_MS = 2000;
 export const TIMED_OUT_CODE = 124;
+
+function stdinOf({ stdin, stdinAfterMs }: RunOptions): "ignore" | Buffer | ReadableStream<Uint8Array> {
+	if (stdin === undefined) return "ignore";
+	if (!stdinAfterMs) return Buffer.from(stdin);
+	return new ReadableStream({
+		async start(c) {
+			await Bun.sleep(stdinAfterMs);
+			c.enqueue(Buffer.from(stdin));
+			c.close();
+		},
+	});
+}
 
 function killGroup(proc: Bun.Subprocess): void {
 	try {
@@ -34,7 +47,7 @@ export async function runLimited(argv: readonly string[], limitMs: number, opts:
 	let proc: Bun.Subprocess<"pipe" | "ignore", "pipe", "pipe">;
 	try {
 		// why(vendor): bun@1.4.4 with no `env` looks the command up on the PATH the process started with and hands the child that first environment (hub/run-limited.test.ts).
-		proc = Bun.spawn([...argv], { cwd: opts.cwd, env: opts.env ?? process.env, stdin: opts.stdin === undefined ? "ignore" : Buffer.from(opts.stdin), stdout: "pipe", stderr: "pipe", detached: true });
+		proc = Bun.spawn([...argv], { cwd: opts.cwd, env: opts.env ?? process.env, stdin: stdinOf(opts), stdout: "pipe", stderr: "pipe", detached: true });
 	} catch (error) {
 		return { code: 127, stdout: "", stderr: (error as Error).message, timedOut: false };
 	}

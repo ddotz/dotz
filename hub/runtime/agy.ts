@@ -56,12 +56,12 @@ export function installPlugin(dir = pluginDir()): void {
 	}
 }
 
-/** What start() runs. On ~/.gemini exactly what it always ran; on a folder of dotz's own, that folder with dotz's deny plugin and, for a coding harness, the payload plugin, and nothing else. */
+/** What start() runs. On ~/.gemini what it always ran, without a payload the gateway itself inherited; on a folder of dotz's own, that folder with dotz's deny plugin and, for a coding harness, the payload plugin, and nothing else. */
 export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, string | undefined>; geminiDir?: string } {
 	const geminiDir = geminiDirOf(o);
 	if (!geminiDir) {
 		installPlugin();
-		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions"], env: { ...process.env, ...o.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" } };
+		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions"], env: { ...withoutPayloadEnv(process.env), ...o.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" } };
 	}
 	installPlugin(join(geminiDir, "config", "plugins", "dotz"));
 	if (o.codingHarness) installHarnessPlugin(o.codingHarness, geminiDir);

@@ -15,6 +15,7 @@ export type OmpProbeDeps = { argv: (o: SpawnOpts) => string[]; run: typeof runLi
 const REAL_DEPS: OmpProbeDeps = { argv: ompArgv, run: runLimited, forget: removeSessionsFor };
 
 const SNAPSHOT_MS = 60_000;
+const MCP_SETTLE_MS = 3_000;
 const PONG = "Reply with exactly the single word PONG and nothing else.";
 const DOTZ_TOOLS = ["dotz_verify", "dotz_merge", "dotz_main", "dotz_recall", "dotz_escalate", "dotz_auth"];
 const GUARD_TOOL = "harness_doctor";
@@ -111,14 +112,15 @@ async function snapshot(ctx: ProbeCtx, deps: OmpProbeDeps, name: string): Promis
 	const stdin = [{ id: "state", type: "get_state" }, { id: "commands", type: "get_available_commands" }].map(f => `${JSON.stringify(f)}\n`).join("");
 	const env = ompEnv({ PI_CACHE_RETENTION: "long", ...process.env, ...opts.env, DOTZ_RUNTIME: "omp" });
 	const limit = Math.min(ctx.timeoutMs, SNAPSHOT_MS);
-	const r = await deps.run(argv, limit, { cwd: opts.cwd, env, stdin });
+	// why(vendor): omp@19.4.1 connects MCP servers after it reports ready and answers a get_state sent at once without their tools.
+	const r = await deps.run(argv, limit, { cwd: opts.cwd, env, stdin, ...(userMcpServers().length ? { stdinAfterMs: MCP_SETTLE_MS } : {}) });
 	if (r.timedOut) throw new Error(`omp did not answer get_state within ${Math.round(limit / 1000)}s`);
 	const frames = framesOf(r.stdout);
 	const state = frames.find(f => f.type === "response" && f.id === "state");
 	if (!state?.success) throw new Error(`omp did not answer get_state (exit ${r.code}): ${(state?.error ?? (r.stderr || r.stdout)).trim().slice(0, 160)}`);
 	const prompt = ([] as string[]).concat(state.data?.systemPrompt ?? []).join("\n");
-	// omp 19 lists extension tools it loads on demand as "- `name` — …" under "More commands", not in dumpTools.
-	const tools = new Set<string>([...(state.data?.dumpTools ?? []).map(t => t.name), ...[...prompt.matchAll(/^- (`?)([a-z][a-z0-9_]*)\1(?: —|:)/gm)].map(m => m[2]!)]);
+	// omp 19 lists extension tools it loads on demand as "- `name` — …" under "More commands", and MCP tools as "- "ping" → `mcp__server_ping` — …", not in dumpTools.
+	const tools = new Set<string>([...(state.data?.dumpTools ?? []).map(t => t.name), ...[...prompt.matchAll(/^- (`?)([a-z][a-z0-9_]*)\1(?: —|:)/gm)].map(m => m[2]!), ...[...prompt.matchAll(/`(mcp__[a-z0-9_]+)`/gi)].map(m => m[1]!)]);
 	const commands = (frames.find(f => f.type === "response" && f.id === "commands")?.data?.commands ?? []).map(c => c.name);
 	const errors = frames.filter(f => f.type === "extension_error").map(f => `${f.extensionPath}: ${f.error}`);
 	return { argv, tools, prompt, commands, errors };

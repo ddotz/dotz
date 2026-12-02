@@ -61,6 +61,9 @@ test("a command that cannot start is code 127, not a timeout and not a throw", a
 
 test("stdin text reaches the command", async () => {
 	expect((await runLimited(["cat"], LIMIT_MS, { stdin: "hello" })).stdout).toBe("hello");
+	const t0 = performance.now();
+	expect((await runLimited(["cat"], LIMIT_MS, { stdin: "later", stdinAfterMs: 300 })).stdout).toBe("later");
+	expect(performance.now() - t0).toBeGreaterThanOrEqual(290);
 });
 
 test("a command is looked up on the PATH as it is now, so the folder the test preload put first wins over the machine's own", async () => {

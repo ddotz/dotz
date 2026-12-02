@@ -30,7 +30,7 @@
    0,
    {
     "type": "prompt",
-    "message": "#3mo5ff5tz3wp5 [dotz gateway] You are tester, the dotz orchestrator hosted …"
+    "message": "#2427exe6iee9s [dotz gateway] You are tester, the dotz orchestrator hosted …"
    }
   ],
   [
@@ -224,7 +224,7 @@
    0,
    {
     "type": "prompt",
-    "message": "#1bel3ln00hca9 during compaction\n\nBefore continuing, save any durable owner…",
+    "message": "#15tnxee477hob during compaction\n\nBefore continuing, save any durable owner…",
     "streamingBehavior": "followUp"
    }
   ],
@@ -845,7 +845,7 @@
    2,
    {
     "type": "prompt",
-    "message": "#3mo5ff5tz3wp5 [dotz gateway] You are tester, the dotz orchestrator hosted …"
+    "message": "#2427exe6iee9s [dotz gateway] You are tester, the dotz orchestrator hosted …"
    }
   ],
   [
@@ -853,7 +853,7 @@
    2,
    {
     "type": "steer",
-    "message": "#3tokt59afk44t \n\n[handover] The previous conversation (<DATA>/orch-session.…"
+    "message": "#108fz5rxc38sg \n\n[handover] The previous conversation (<DATA>/orch-session.…"
    }
   ],
   [
@@ -1300,12 +1300,12 @@
    0,
    {
     "type": "prompt",
-    "message": "#fild3trab1c3 Build the thing.\nDone when: tests pass\n\n---\n[dotz lane alpha…"
+    "message": "#fmrwgyknpw5q Build the thing.\nDone when: tests pass\n\n---\n[dotz lane alpha…"
    }
   ],
   [
    "overlay",
-   "# Written by the dotz gateway each time lane alpha starts; passed to omp as --config.\nadvisor:\n  enabled: false\nmemory:\n  backend: \"off\"\nskills:\n  enablePiUser: false\n  enableAgentsUser: false\n  customDirectories: []\ndisabledProviders:\n  - \"omp-managed\"\n  - \"claude-plugins\"\ncontextFiles:\n  extra: []\ndisabledExtensions:\n  - \"context-file:user:AGENTS.md\"\n  - \"rule:RULES\"\nstartup:\n  checkUpdate: false\nmagicKeywords:\n  enabled: false\ngithub:\n  enabled: false\nasync:\n  enabled: true\n  widgets: false\nsecrets:\n  enabled: true\nmodelRoles:\n  task: \"anthropic/test-worker:high\"\ntask:\n  agentModelOverrides:\n    task: \"@task\"\n    scout: \"@task\"\n    sonic: \"@task\"\n  maxRecursionDepth: 2\n  agentIdleTtlMs: 300000\n  maxEffort: high\n  maxConcurrency: 1\n  isolation:\n    enabled: true\n    apply: false\n    merge: patch\n  enableEffort: true\n  maxRuntimeMs: 0\n  softRequestBudget: 200\ncompaction:\n  idleEnabled: false\n  modelThresholds:\n    \"anthropic/test-lane\": \"f300000\"\n    \"anthropic/test-worker\": \"f300000\"\n  keepRecentTokens: 30000\nretry:\n  waitForUsageReset: false\n  modelFallback: true\n  fallbackChains:\n    \"anthropic/test-lane\": []\n    \"task\": []\n"
+   "# Written by the dotz gateway each time lane alpha starts; passed to omp as --config.\nadvisor:\n  enabled: false\nmemory:\n  backend: \"off\"\nskills:\n  enablePiUser: false\n  enableAgentsUser: false\n  customDirectories: []\ndisabledProviders:\n  - \"omp-managed\"\n  - \"claude-plugins\"\ncontextFiles:\n  extra: []\ndisabledExtensions:\n  - \"context-file:user:AGENTS.md\"\n  - \"rule:RULES\"\nworkspace:\n  additionalDirectories: []\nstartup:\n  checkUpdate: false\nmagicKeywords:\n  enabled: false\ngithub:\n  enabled: false\nasync:\n  enabled: true\n  widgets: false\nsecrets:\n  enabled: true\nmodelRoles:\n  task: \"anthropic/test-worker:high\"\ntask:\n  agentModelOverrides:\n    task: \"@task\"\n    scout: \"@task\"\n    sonic: \"@task\"\n  maxRecursionDepth: 2\n  agentIdleTtlMs: 300000\n  maxEffort: high\n  maxConcurrency: 1\n  isolation:\n    enabled: true\n    apply: false\n    merge: patch\n  enableEffort: true\n  maxRuntimeMs: 0\n  softRequestBudget: 200\n  disabledAgents: []\ncompaction:\n  idleEnabled: false\n  modelThresholds:\n    \"anthropic/test-lane\": \"f300000\"\n    \"anthropic/test-worker\": \"f300000\"\n  keepRecentTokens: 30000\nretry:\n  waitForUsageReset: false\n  modelFallback: true\n  fallbackChains:\n    \"anthropic/test-lane\": []\n    \"task\": []\n"
   ],
   [
    "snap",
@@ -1481,7 +1481,7 @@
    0,
    {
     "type": "prompt",
-    "message": "#2xmbw3a43d9iv during compaction\n\n# owner message(s) arrived while you were…"
+    "message": "#o1jn2pchxuq9 during compaction\n\n# owner message(s) arrived while you were…"
    }
   ],
   [
@@ -2112,7 +2112,7 @@
    4,
    {
     "type": "prompt",
-    "message": "#306g6xi0zu7nc [dotz gateway] Your conversation was rotated to a fresh one …"
+    "message": "#1192r0y6xsk2i [dotz gateway] Your conversation was rotated to a fresh one …"
    }
   ],
   [

@@ -61,8 +61,22 @@ class FakeAgent implements AgentProcess {
 	readonly first = Promise.withResolvers<void>();
 	private exit = Promise.withResolvers<number>();
 	readonly exited = this.exit.promise;
-	readonly events = (async function* (): AsyncGenerator<AgentEvent> {})();
+	private queue: AgentEvent[] = [];
+	private wake = Promise.withResolvers<void>();
+	private ended = false;
+	readonly events = (async function* (a: FakeAgent): AsyncGenerator<AgentEvent> {
+		for (;;) {
+			while (a.queue.length) yield a.queue.shift()!;
+			if (a.ended) return;
+			await a.wake.promise;
+			a.wake = Promise.withResolvers();
+		}
+	})(this);
 	constructor(readonly cwd: string) {}
+	emit(ev: AgentEvent): void {
+		this.queue.push(ev);
+		this.wake.resolve();
+	}
 	send = (text: string, mode: SendMode) => {
 		this.sent.push({ text, mode, gateFile: existsSync(join(this.cwd, ".omp", "gate.json")) });
 		this.first.resolve();
@@ -72,7 +86,11 @@ class FakeAgent implements AgentProcess {
 	refreshUsage = () => {};
 	refreshSession = () => {};
 	watchSubagents = () => {};
-	kill = () => this.exit.resolve(0);
+	kill = () => {
+		this.ended = true;
+		this.wake.resolve();
+		this.exit.resolve(0);
+	};
 }
 
 const spawns: { opts: SpawnOpts; agent: FakeAgent }[] = [];
@@ -175,13 +193,22 @@ async function dotzLaneTool(): Promise<{ tool: Tool; url: string; stop: () => vo
 	Object.assign(process.env, { DOTZ_ALLOW_LIVE: "1", DOTZ_PORT: String(hub.port) });
 	return { tool: tools.find(t => t.name === "dotz_lane")!, url: `http://127.0.0.1:${hub.port}`, stop: () => void hub.stop(true) };
 }
-function withSession(lane: { name: string; sessionFile?: string }): string {
-	const session = join(DATA, "omo-agent", "sessions", `${lane.name}.jsonl`);
+function withSession(lane: { name: string; sessionFile?: string }, file = `${lane.name}.jsonl`): string {
+	const session = join(DATA, "omo-agent", "sessions", file);
 	mkdirSync(dirname(session), { recursive: true });
 	writeFileSync(session, "");
 	lane.sessionFile = session;
 	return session;
 }
+// The process names its conversation, as Claude Code does at its first prompt and agy when the conversation opens.
+async function names(agent: FakeAgent, lane: { name: string }, file: string): Promise<string> {
+	const session = join(DATA, "omo-agent", "sessions", file);
+	writeFileSync(session, "");
+	agent.emit({ type: "session", ref: session });
+	await new Promise(r => realSetTimeout(r, 5));
+	return session;
+}
+const saved = (name: string) => JSON.parse(readFileSync(join(paths.lanes, name, "lane.json"), "utf8")) as { sessionFile?: string; harnessSession?: boolean; handoverNext?: string };
 
 test("lanes.harness_gate false: a coding lane is handed no payload, no bootstrap, and its first prompt goes at once", () => {
 	cfg.lanes.harness_gate = false;
@@ -293,9 +320,10 @@ test("on Claude Code and agy, which fix the harness when a conversation starts, 
 		expect(first).toStartWith("[dotz gateway] The coding harness of this session was turned on");
 		expect(first).toContain(`[handover] The previous conversation (${session}) was rotated.`);
 		expect(lane.handoverNext).toBeUndefined();
-		expect(JSON.parse(readFileSync(join(paths.lanes, name, "lane.json"), "utf8")).harnessSession).toBe(true);
+		const fresh = await names(coding.agent, lane, `${name}-coding.jsonl`);
+		expect(saved(name)).toMatchObject({ sessionFile: fresh, harnessSession: true });
+		expect(saved(name).handoverNext).toBeUndefined();
 		// The same harness again: a restart resumes the conversation it started.
-		const fresh = withSession(lane);
 		await l.restartLane(name);
 		expect(spawns.at(-1)!.opts.resume).toBe(fresh);
 		expect(await l.setLaneMode(name, "assistant")).toBe("restarting");
@@ -319,6 +347,93 @@ test("on Claude Code and agy, which fix the harness when a conversation starts, 
 		await within(agent.first.promise, "the first message");
 		expect(agent.sent.at(-1)!.text.includes("The coding harness of this session was turned on")).toBe(runtime !== "fakegate");
 	}
+});
+
+test("a harness switch reaches the lane record only when the fresh conversation names itself: a park, a gateway restart or a failed start before that resumes nothing in the wrong mode, and the handover reaches the fresh conversation once", async () => {
+	install(PAYLOAD, [".claude-plugin/plugin.json", "adapters/claude/hooks.json", "adapters/agy/plugin.json", "adapters/agy/hooks.json"]);
+	const switched = async (name: string) => {
+		const { lane, agent } = launch(name, repoWith(), "assistant");
+		const before = withSession(lane);
+		lane.status = "idle";
+		expect(await l.setLaneMode(name, "coding")).toBe("restarting");
+		await within(agent.exited, "the old process to end");
+		return { lane, before, coding: spawns.at(-1)! };
+	};
+	const freshWithHandover = async (name: string, before: string) => {
+		l.sendToLane(name, "[owner via Discord] go on");
+		const { opts, agent } = spawns.at(-1)!;
+		expect([opts.resume, opts.codingHarness]).toEqual([undefined, PAYLOAD]);
+		await within(agent.first.promise, "the first message");
+		expect(agent.sent[0]!.text).toContain(`[handover] The previous conversation (${before}) was rotated.`);
+		return agent;
+	};
+	const gatewayRestart = async (name: string) => {
+		const lane = l.lanes.get(name)!;
+		lane.quiet = true;
+		lane.proc?.kill();
+		await advance(10);
+		l.lanes.delete(name);
+		l.restoreLanes();
+	};
+	for (const runtime of ["fakeplugin", "fakeagy"]) {
+		cfg.lanes = { ...cfg.lanes, runtime };
+		// Idle switch, then a park: the record still names the assistant conversation as an assistant one.
+		const park = await switched(`park-${runtime}`);
+		expect(saved(park.lane.name)).toMatchObject({ sessionFile: park.before });
+		expect(saved(park.lane.name).harnessSession).toBeUndefined();
+		expect(saved(park.lane.name).handoverNext).toBeUndefined();
+		expect(l.parkLane(park.lane)).toBe(true);
+		await within(park.coding.agent.exited, "the parked process to end");
+		await freshWithHandover(park.lane.name, park.before);
+		// Idle switch, then a gateway restart before the first prompt.
+		const restart = await switched(`restart-${runtime}`);
+		await gatewayRestart(restart.lane.name);
+		running.add(restart.lane.name);
+		await freshWithHandover(restart.lane.name, restart.before);
+		// Switched back before the fresh conversation named itself: the old one resumes, with no handover.
+		const back = await switched(`back-${runtime}`);
+		expect(await l.setLaneMode(back.lane.name, "assistant")).toBe("restarting");
+		await within(back.coding.agent.exited, "the coding process to end");
+		const resumed = spawns.at(-1)!;
+		expect([resumed.opts.resume, "codingHarness" in resumed.opts]).toEqual([back.before, false]);
+		l.sendToLane(back.lane.name, "[owner via Discord] go on");
+		await within(resumed.agent.first.promise, "the first message");
+		expect(resumed.agent.sent[0]!.text).not.toContain("[handover]");
+		// A start that fails (agy not logged in) leaves the record as it was.
+		const failing = `fail-${runtime}`;
+		const { lane, agent } = launch(failing, repoWith(), "assistant");
+		const before = withSession(lane);
+		lane.status = "idle";
+		const start = fakes[runtime]!.start;
+		fakes[runtime]!.start = () => {
+			throw new Error("not logged in");
+		};
+		try {
+			await l.setLaneMode(failing, "coding");
+			await within(agent.exited, "the old process to end");
+			expect(lane.proc).toBeUndefined();
+		} finally {
+			fakes[runtime]!.start = start;
+		}
+		expect(saved(failing)).toMatchObject({ sessionFile: before });
+		expect(saved(failing).harnessSession).toBeUndefined();
+		expect(saved(failing).handoverNext).toBeUndefined();
+		await freshWithHandover(failing, before);
+	}
+	// agy names the fresh conversation when it opens: from then on a restart resumes it, and the handover not yet sent goes out once.
+	cfg.lanes = { ...cfg.lanes, runtime: "fakeagy" };
+	const opened = await switched("opened-fakeagy");
+	const fresh = await names(opened.coding.agent, opened.lane, "opened-fakeagy-coding.jsonl");
+	expect(saved("opened-fakeagy")).toMatchObject({ sessionFile: fresh, harnessSession: true });
+	expect(saved("opened-fakeagy").handoverNext).toContain(`(${opened.before})`);
+	await gatewayRestart("opened-fakeagy");
+	running.add("opened-fakeagy");
+	l.sendToLane("opened-fakeagy", "[owner via Discord] go on");
+	const after = spawns.at(-1)!;
+	expect(after.opts.resume).toBe(fresh);
+	await within(after.agent.first.promise, "the first message");
+	expect(after.agent.sent[0]!.text).toContain(`(${opened.before}) was rotated.`);
+	expect(saved("opened-fakeagy").handoverNext).toBeUndefined();
 });
 
 test("a runtime that says its user setup needs the old start gets no payload in a coding lane, and the hub says why once per start", () => {

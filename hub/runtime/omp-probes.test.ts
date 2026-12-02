@@ -52,12 +52,12 @@ function jsonl({ tools = ["harness_doctor", ...DOTZ_TOOLS], prompt = "", command
 	return frames.map(f => `${JSON.stringify(f)}\n`).join("");
 }
 
-type Call = { argv: string[]; limit: number; cwd?: string; env?: Record<string, string | undefined>; stdin?: string };
+type Call = { argv: string[]; limit: number; cwd?: string; env?: Record<string, string | undefined>; stdin?: string; stdinAfterMs?: number };
 function fakeDeps(answer: Partial<Ran> & { stdout?: string }, calls: Call[] = [], argv: OmpProbeDeps["argv"] = ompArgv, forgotten: string[] = []): OmpProbeDeps {
 	return {
 		argv,
 		run: async (cmd, limit, opts) => {
-			calls.push({ argv: [...cmd], limit, cwd: opts?.cwd, env: opts?.env, stdin: opts?.stdin });
+			calls.push({ argv: [...cmd], limit, cwd: opts?.cwd, env: opts?.env, stdin: opts?.stdin, stdinAfterMs: opts?.stdinAfterMs });
 			return { code: 0, stdout: "", stderr: "", timedOut: false, ...answer };
 		},
 		forget: cwd => {
@@ -166,12 +166,22 @@ test("user_isolation: the owner's SYSTEM.md, extra context file, slash commands,
 		[{ commands: ["skill:plugskill"] }, "plugin mktplug skill plugskill"],
 		[{ commands: ["mktplug:plugcmd"] }, "plugin mktplug command plugcmd"],
 		[{ tools: ["harness_doctor", ...DOTZ_TOOLS, "mcp__owner_mcp_search"] }, "mcp server owner-mcp"],
+		[{ prompt: '- "ping" → `mcp__owner_mcp_ping` — ping' }, "mcp server owner-mcp"],
 	];
 	for (const [loaded, named] of cases) {
 		const r = await run(probesFor(loaded), "user_isolation");
 		expect(r.result).toBe("fail");
 		expect(r.note).toContain(named);
 	}
+});
+
+test("user_isolation: with owner MCP servers the snapshot lets them connect before get_state", async () => {
+	const calls: Call[] = [];
+	await run(probesFor({}, calls), "user_isolation");
+	expect(calls[0]!.stdinAfterMs).toBeUndefined();
+	writeFileSync(join(root, "agent", "mcp.json"), JSON.stringify({ mcpServers: { "owner-mcp": {} } }));
+	await run(probesFor({}, calls), "user_isolation");
+	expect(calls[1]!.stdinAfterMs).toBeGreaterThan(0);
 });
 
 test("fallback_chain: the overlay carries the hub's chain and the lane's task chain; an owner key that still reaches the process fails", async () => {

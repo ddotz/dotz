@@ -143,7 +143,7 @@ test("the process omp.start spawns for a lane with the payload is the plain one 
 	const overlay = Bun.YAML.parse(coding.overlay) as { skills?: { customDirectories?: string[] }; workspace?: { additionalDirectories?: string[] } };
 	expect(overlay.skills?.customDirectories).toEqual([join(PAYLOAD, "skills")]);
 	expect(overlay.workspace?.additionalDirectories).toEqual([PAYLOAD]);
-	expect(plain.overlay).not.toContain("workspace:");
+	expect(plain.overlay).toContain("workspace:\n  additionalDirectories: []\n");
 });
 
 test("an assistant lane is the same with the payload installed or not: the options the hub hands, the argv, the environment and the overlay", async () => {

@@ -136,8 +136,9 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   `bun install` step stops after 120 s) and an install that fails is logged, never thrown. Every dotz version change
   (self-update, a re-run of `install.sh`, a `git pull`) ends in a gateway restart, so this one place sees each new copy;
   `install.sh` and `setup.ts` need no step of their own. It fills `<data dir>/coding-harness` (never `~/.omp/agent`) and is
-  idempotent: with `SHIPPED_FROM` and `harness/.setup-version` equal to the vendored commit, no `INSTALLING` marker and the
-  dependencies in place it changes nothing. Any other state starts by writing `INSTALLING` and ends by removing it, so the
+  idempotent: with `SHIPPED_FROM` and `harness/.setup-version` equal to the vendored commit, `.payload-stamp` equal to the hash
+  of the vendored files (paths, modes and bytes: the sync script also generates dotz-side files, so a re-sync at the same upstream
+  commit changes the payload without changing `SHIPPED_FROM`), no `INSTALLING` marker and the dependencies in place it changes nothing. Any other state starts by writing `INSTALLING` and ends by removing it, so the
   folder counts as installed (`codingHarnessDir`) only when `SHIPPED_FROM` is there and `INSTALLING` is not: not before the first
   install, not while one runs, and not after one failed, until a later start succeeds (a spawn that needs it then starts without
   the harness, section 2). Files: `SHIPPED_FILES` first lists every path the old and the new tree name; the

@@ -8,6 +8,7 @@ const INSTALLING = "INSTALLING";
 const PAYLOAD_DIR = "coding-harness";
 const SETUP_VERSION = join("harness", ".setup-version");
 const DEPS_STAMP = join("harness", ".deps-stamp");
+const PAYLOAD_STAMP = ".payload-stamp";
 const DEPS_FILES = [join("harness", "package.json"), join("harness", "bun.lock")];
 const INSTALL_TIMEOUT_MS = 120_000;
 const TAIL_CHARS = 400;
@@ -62,9 +63,10 @@ function listFiles(root: string, dir = ""): string[] {
 	return out.sort();
 }
 
-function sameBytes(a: string, b: string): boolean {
+function sameFile(a: string, b: string): boolean {
 	const st = lstatSync(b, { throwIfNoEntry: false });
-	return Boolean(st?.isFile()) && statSync(a).size === st?.size && readFileSync(a).equals(readFileSync(b));
+	const from = statSync(a);
+	return Boolean(st?.isFile()) && from.size === st?.size && (from.mode & 0o777) === (st!.mode & 0o777) && readFileSync(a).equals(readFileSync(b));
 }
 
 function writeFileAtomic(path: string, data: string | Uint8Array, mode: number): void {
@@ -117,7 +119,7 @@ function copyFile(vendored: string, dest: string, rel: string): void {
 	if (link) throw new Error(`${link} is a symlink; a shipped file is never written through one`);
 	const from = join(vendored, rel);
 	const to = join(dest, rel);
-	if (!sameBytes(from, to)) writeFileAtomic(to, readFileSync(from), statSync(from).mode & 0o777);
+	if (!sameFile(from, to)) writeFileAtomic(to, readFileSync(from), statSync(from).mode & 0o777);
 }
 
 function copyPayload(vendored: string, dest: string, wanted: string): number {
@@ -140,6 +142,13 @@ function depsHash(root: string): string {
 	return h.digest("hex");
 }
 
+// The sync script also generates dotz-side files, so a re-sync at the same upstream commit changes the payload without changing SHIPPED_FROM.
+function payloadHash(root: string): string {
+	const h = createHash("sha256");
+	for (const f of listFiles(root)) h.update(`${f}\0${statSync(join(root, f)).mode & 0o777}\0`).update(readFileSync(join(root, f)));
+	return h.digest("hex");
+}
+
 function depsStale(dest: string): boolean {
 	const harness = join(dest, "harness");
 	return existsSync(join(harness, "package.json")) && (!existsSync(join(harness, "node_modules")) || readText(join(dest, DEPS_STAMP)) !== depsHash(dest));
@@ -147,7 +156,7 @@ function depsStale(dest: string): boolean {
 
 /**
  * Makes `dest` hold the vendored payload and returns what to log. Idempotent: with SHIPPED_FROM and `harness/.setup-version` equal to the vendored
- * commit, no INSTALLING marker and the dependencies in place it changes nothing. Any other state starts with the INSTALLING marker and ends by removing
+ * commit, `.payload-stamp` equal to the hash of the vendored files, no INSTALLING marker and the dependencies in place it changes nothing. Any other state starts with the INSTALLING marker and ends by removing
  * it, so `codingHarnessDir` is undefined while the install runs and after any step failed, until a later call succeeds.
  * Files: SHIPPED_FILES first lists every path the old and the new tree name; the files the old install listed and the new tree dropped are deleted
  * (one already gone is fine, one reached through a symlink is skipped), then the new tree's files are replaced (a path through a symlink refuses the
@@ -162,13 +171,17 @@ export async function installCodingHarness(o: CodingInstall): Promise<string[]> 
 	const { dest } = o;
 	const harness = join(dest, "harness");
 	const label = wanted.slice(0, 12);
-	const files = existsSync(join(dest, INSTALLING)) || [SHIPPED_FROM, SETUP_VERSION].some(f => readText(join(dest, f)) !== wanted);
+	const hash = payloadHash(o.vendored);
+	const files = existsSync(join(dest, INSTALLING)) || [SHIPPED_FROM, SETUP_VERSION].some(f => readText(join(dest, f)) !== wanted) || readText(join(dest, PAYLOAD_STAMP)) !== hash;
 	if (!files && !depsStale(dest)) return [];
 	const unusable = `${dest} stays unusable until an install succeeds (the next gateway start tries again)`;
 	const lines: string[] = [];
 	try {
 		writeFileAtomic(join(dest, INSTALLING), `${wanted}\n`, 0o644);
-		if (files) lines.push(`coding harness: installed ${label} (${copyPayload(o.vendored, dest, wanted)} files) in ${dest}`);
+		if (files) {
+			lines.push(`coding harness: installed ${label} (${copyPayload(o.vendored, dest, wanted)} files) in ${dest}`);
+			writeFileAtomic(join(dest, PAYLOAD_STAMP), hash, 0o644);
+		}
 		if (depsStale(dest)) {
 			const ran = await runBounded(o.runInstall ?? bunInstall, harness, o.installTimeoutMs ?? INSTALL_TIMEOUT_MS);
 			if (ran.code !== 0) return [`coding harness: bun install failed in ${harness} (exit ${ran.code}): ${ran.out.slice(-TAIL_CHARS)}; ${unusable}`];

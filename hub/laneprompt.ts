@@ -43,8 +43,10 @@ export function prompt(lane: Lane, text: string): void {
 		persist(lane);
 	}
 	lane.retainNext = lane.workerNext = undefined;
-	const handover = lane.handoverNext ? `${lane.handoverNext}\n\n` : "";
-	if (handover) {
+	const pending = lane.handoverNext ?? lane.fresh?.handover;
+	const handover = pending ? `${pending}\n\n` : "";
+	if (lane.fresh) lane.fresh.handover = undefined;
+	if (lane.handoverNext) {
 		lane.handoverNext = undefined;
 		persist(lane);
 	}

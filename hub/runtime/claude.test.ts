@@ -192,7 +192,13 @@ test("a process handed the coding harness runs stock Claude Code plus the payloa
 	}
 	const lane = { name: "x", dir: join(dir, "lane"), workerModel: "anthropic/claude-haiku-5-5", compactAt: 300_000, keepRecent: 30_000 };
 	const opts: SpawnOpts = { role: "lane", cwd: dir, model: "anthropic/claude-haiku-5-5", systemNote: "steer rule", env: { DOTZ_LANE: "x", DOTZ_DIR: dir }, lane };
+	const inherited = { HARNESS_AGENT_HOME: process.env.HARNESS_AGENT_HOME, DOTZ_CODING_HARNESS: process.env.DOTZ_CODING_HARNESS };
+	Object.assign(process.env, { HARNESS_AGENT_HOME: "/inherited", DOTZ_CODING_HARNESS: "/inherited" });
 	const plain = spawnScripted(opts).script;
+	for (const [k, v] of Object.entries(inherited)) {
+		if (v === undefined) delete process.env[k];
+		else process.env[k] = v;
+	}
 	const settingsOf = (cmd: string[]) => JSON.parse(readFileSync(cmd[cmd.indexOf("--settings") + 1]!, "utf8"));
 	const plainSettings = settingsOf(plain.cmd);
 	const coding = spawnScripted({ ...opts, codingHarness: payload }).script;
@@ -212,7 +218,7 @@ test("a process handed the coding harness runs stock Claude Code plus the payloa
 	const { PATH: plainPath, ...plainRest } = plain.env;
 	expect(rest).toEqual(plainRest);
 	expect(plainPath).toBe(process.env.PATH!);
-	expect("HARNESS_AGENT_HOME" in plain.env).toBe(false);
+	expect("HARNESS_AGENT_HOME" in plain.env || "DOTZ_CODING_HARNESS" in plain.env).toBe(false);
 
 	rmSync(join(payload, ".claude-plugin"), { recursive: true });
 	expect(() => spawnScripted({ ...opts, codingHarness: payload })).toThrow("is not an absolute folder holding a Claude Code plugin");
@@ -237,6 +243,20 @@ test("login or network settings in the user's Claude Code settings block the har
 	for (const env of ["CLAUDE_CODE_USE_VERTEX", "NO_PROXY", "http_proxy", "AWS_REGION", "ANTHROPIC_API_KEY"]) {
 		writeFileSync(join(home, "settings.json"), JSON.stringify({ env: { [env]: "x" } }));
 		expect(userAuthSettings([home])).toBe(`${join(home, "settings.json")}: env.${env}`);
+	}
+});
+
+test("with CLAUDE_CONFIG_DIR set only that folder is checked, the folder Claude Code reads instead of ~/.claude", () => {
+	const config = mkdtempSync(join(tmpdir(), "dotz-claude-config-"));
+	const saved = process.env.CLAUDE_CONFIG_DIR;
+	try {
+		process.env.CLAUDE_CONFIG_DIR = config;
+		expect(userAuthSettings()).toBeUndefined();
+		writeFileSync(join(config, "settings.json"), JSON.stringify({ apiKeyHelper: "~/bin/key" }));
+		expect(userAuthSettings()).toBe(`${join(config, "settings.json")}: apiKeyHelper`);
+	} finally {
+		if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+		else process.env.CLAUDE_CONFIG_DIR = saved;
 	}
 });
 

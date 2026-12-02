@@ -28,7 +28,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { DATA_DIR, log, parseSelector, writeAtomic } from "../config.ts";
-import { codingHarnessEnv, codingHarnessFiles, harnessInstructions, withBunOnPath } from "../done-gate.ts";
+import { codingHarnessEnv, codingHarnessFiles, harnessInstructions, withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
 import { HARNESS_PLUGIN } from "./agy-home.ts";
 import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
@@ -423,7 +423,8 @@ function writeSettings(dir: string, name: string, dataDir: string, harness = fal
 	return file;
 }
 
-const configDirs = (): string[] => [...new Set([join(homedir(), ".claude"), ...(process.env.CLAUDE_CONFIG_DIR ? [process.env.CLAUDE_CONFIG_DIR] : [])])];
+// why(vendor): claude@2.1.334 reads user settings from CLAUDE_CONFIG_DIR instead of ~/.claude when that is set.
+const configDirs = (): string[] => [process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude")];
 const AUTH_KEYS = ["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "forceLoginMethod"];
 const AUTH_ENV = /^(ANTHROPIC_|AWS_|CLAUDE_CODE_USE_|(HTTPS?|NO|ALL)_PROXY$)/i;
 
@@ -565,7 +566,7 @@ const base: RuntimeAdapter = {
 		const harnessEnv = o.codingHarness ? { ...codingHarnessEnv(o.codingHarness), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
 		const proc = spawnAgent([CLAUDE, ...args(o, settings, autocompact, harness)], {
 			cwd: o.cwd,
-			env: { ...process.env, ...o.env, ...harnessEnv, DOTZ_RUNTIME: "claude" },
+			env: { ...withoutPayloadEnv(process.env), ...o.env, ...harnessEnv, DOTZ_RUNTIME: "claude" },
 		});
 		return new ClaudeProcess(proc, autocompact);
 	},

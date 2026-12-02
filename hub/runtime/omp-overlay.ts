@@ -57,24 +57,27 @@ function userNames(cwd: string, kind: "rules" | "commands"): string[] {
 	return [...new Set([...fromAgentDir, ...fromHome])];
 }
 
-/** The servers of the owner's user-level MCP files in the omp agent dir. */
-export function userMcpServers(): string[] {
-	return ["mcp.json", ".mcp.json"].flatMap(f => {
+const mcpServersIn = (dir: string): string[] =>
+	["mcp.json", ".mcp.json"].flatMap(f => {
 		try {
-			return Object.keys(JSON.parse(readFileSync(join(agentDir(), f), "utf8"))?.mcpServers ?? {});
+			return Object.keys(JSON.parse(readFileSync(join(dir, f), "utf8"))?.mcpServers ?? {});
 		} catch {
 			return [];
 		}
 	});
-}
+
+/** The servers of the owner's user-level MCP files in the omp agent dir. */
+export const userMcpServers = (): string[] => mcpServersIn(agentDir());
 
 function isolationYaml(cwd: string, coding?: CodingHarness): string {
 	const payloadRules = new Set(coding?.rules ? ruleNames(coding.rules) : []);
 	const rules = userNames(cwd, "rules").filter(n => !payloadRules.has(n)).sort();
 	const commands = userNames(cwd, "commands").sort();
-	const servers = [...new Set(userMcpServers())].sort();
+	// why(vendor): omp@19.4.1 runs a same-named server of the repo's .omp/mcp.json over the owner's, but the owner's over one of the repo's .mcp.json.
+	const ownMcp = new Set(mcpServersIn(join(cwd, ".omp")));
+	const servers = [...new Set(userMcpServers())].filter(n => !ownMcp.has(n)).sort();
 	const off = ["context-file:user:AGENTS.md", "rule:RULES", ...rules.map(n => `rule:${n}`), ...commands.map(n => `slash-command:${n}`), ...servers.map(n => `mcp:${n}`)];
-	return `advisor:\n  enabled: false\nmemory:\n  backend: "off"\nskills:\n  enablePiUser: false\n  enableAgentsUser: false\n  customDirectories:${coding?.skills ? `\n${quoted([coding.skills], "    ")}` : " []\n"}disabledProviders:\n  - "omp-managed"\n  - "claude-plugins"\ncontextFiles:\n  extra: []\ndisabledExtensions:\n${quoted(off, "  ")}${coding?.context ? `workspace:\n  additionalDirectories:\n${quoted([coding.dir], "    ")}` : ""}`;
+	return `advisor:\n  enabled: false\nmemory:\n  backend: "off"\nskills:\n  enablePiUser: false\n  enableAgentsUser: false\n  customDirectories:${coding?.skills ? `\n${quoted([coding.skills], "    ")}` : " []\n"}disabledProviders:\n  - "omp-managed"\n  - "claude-plugins"\ncontextFiles:\n  extra: []\ndisabledExtensions:\n${quoted(off, "  ")}workspace:\n  additionalDirectories:${coding?.context ? `\n${quoted([coding.dir], "    ")}` : " []\n"}`;
 }
 
 function retryYaml(chains: Chains): string {
@@ -118,7 +121,7 @@ function workersYaml(w: Workers, cwd: string, coding?: CodingHarness): string {
 	const overrides = agents.map(([agent, role]) => `    ${agent}: ${JSON.stringify(role)}\n`).join("");
 	const roles = `  task: ${JSON.stringify(w.task)}\n${w.lookup ? `  lookup: ${JSON.stringify(w.lookup)}\n` : ""}`;
 	const disabled = userAgents(cwd, coding);
-	return `modelRoles:\n${roles}task:\n  agentModelOverrides:\n${overrides}  maxRecursionDepth: ${WORKER_MAX_DEPTH}\n  agentIdleTtlMs: ${workerIdleMin() * 60_000}\n  maxEffort: ${maxEffortOf(w)}\n${w.limit ? `  maxConcurrency: ${w.limit}\n` : ""}${TASK_PINS}${disabled.length ? `  disabledAgents:\n${quoted(disabled, "    ")}` : ""}`;
+	return `modelRoles:\n${roles}task:\n  agentModelOverrides:\n${overrides}  maxRecursionDepth: ${WORKER_MAX_DEPTH}\n  agentIdleTtlMs: ${workerIdleMin() * 60_000}\n  maxEffort: ${maxEffortOf(w)}\n${w.limit ? `  maxConcurrency: ${w.limit}\n` : ""}${TASK_PINS}  disabledAgents:${disabled.length ? `\n${quoted(disabled, "    ")}` : " []\n"}`;
 }
 
 function compactionYaml(o: SpawnOpts): string {
@@ -144,7 +147,8 @@ export const routesFileOf = (o: SpawnOpts): string => join(dirname(sessionOf(o).
  * and a changed setting applies the next time that session starts.
  * Over the owner's own omp settings and context it switches off the advisor and omp's memory, the owner's user-level
  * AGENTS.md, RULES.md, rules and slash commands (in the omp agent dir and in ~/.agent and ~/.agents), skills, managed skills, task agents,
- * the MCP servers of the agent dir's mcp.json and .mcp.json, marketplace plugins and the extra context files of the owner's config.yml
+ * the MCP servers of the agent dir's mcp.json and .mcp.json (but a name the repo's .omp/mcp.json defines too), the owner's
+ * workspace.additionalDirectories, marketplace plugins and the extra context files of the owner's config.yml
  * (the repo's own AGENTS.md, rules, commands, skills and agents stay: only the user toggles of the skill sources, the `omp-managed` and
  * `claude-plugins` discovery providers and the owner's names are turned off), and the wait for a usage reset (the hub handles limits).
  * Fallback chains of the process's model and of its task and lookup roles are what the hub supplied, else
@@ -171,7 +175,7 @@ export const routesFileOf = (o: SpawnOpts): string => join(dirname(sessionOf(o).
  * task worker the model and level of its difficulty. `task.maxEffort` stays as the backstop for spawns that hook does not see. While the
  * gateway holds no model list yet the routes come from the role models alone; once the list has loaded the file is written again when the routes differ.
  * With a coding harness payload (hub/done-gate.ts) the overlay also adds the payload's skills folder to `skills.customDirectories`
- * and the payload folder to `workspace.additionalDirectories` when it holds an AGENTS.md, and leaves the payload's rule and agent names out of
+ * and the payload folder to `workspace.additionalDirectories` (otherwise an empty list) when it holds an AGENTS.md, and leaves the payload's rule and agent names out of
  * the disabled lists, so they stay available; the owner's same-named rule or agent then wins over the payload's (a known limit). `rule:RULES`
  * and the owner's user-level AGENTS.md stay disabled.
  */

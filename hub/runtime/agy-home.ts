@@ -25,7 +25,9 @@ export function agyAgent(text: string): string {
 	const field = (k: string) => front?.[1].match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1].trim();
 	const tools = field("tools");
 	const mapped = tools ? [...new Set(tools.split(",").flatMap(t => AGENT_TOOLS[t.trim()] ?? []))] : ALL_TOOLS;
-	const head = [`name: ${field("name")}`, `description: ${field("description")}`, "subagent: true", "mainAgent: false", `tools: [${mapped.join(", ")}]`];
+	// Quoted only where plain YAML would break: how agy@1.5.22 reads a quoted frontmatter value is unverified.
+	const scalar = (v = "") => (/^(["']).*\1$/.test(v) || !/: | #|^[-?:,[\]{}#&*!|>'"%@`]/.test(v) ? v : JSON.stringify(v));
+	const head = [`name: ${scalar(field("name"))}`, `description: ${scalar(field("description"))}`, "subagent: true", "mainAgent: false", `tools: [${mapped.join(", ")}]`];
 	return `---\n${head.join("\n")}\n---\n${front ? text.slice(front[0].length) : text}`;
 }
 
@@ -44,8 +46,8 @@ export function installHarnessPlugin(payload: string, geminiDir: string, dir = j
 		if (!script) throw new Error(`the coding harness's agy hook command "${c}" is not \`bun ./hooks/<name>.ts\``);
 		return `${env} exec ${sq(process.execPath)} ${sq(join(h.agyPlugin!, script))}`;
 	};
-	const hooks: Record<string, Json[]> = Object.values(JSON.parse(readFileSync(join(h.agyPlugin, "hooks.json"), "utf8")) as Record<string, Record<string, Json[]>>)[0] ?? {};
-	const rewritten = Object.fromEntries(Object.entries(hooks).map(([event, list]) => [event, list.map(e => (Array.isArray(e.hooks) ? { ...e, hooks: e.hooks.map((k: Json) => ({ ...k, command: command(k.command) })) } : { ...e, command: command(e.command) }))]));
+	const hooks: Record<string, unknown> = Object.values(JSON.parse(readFileSync(join(h.agyPlugin, "hooks.json"), "utf8")) as Record<string, Record<string, unknown>>)[0] ?? {};
+	const rewritten = Object.fromEntries(Object.entries(hooks).map(([event, list]) => [event, !Array.isArray(list) ? list : list.map(e => (Array.isArray(e.hooks) ? { ...e, hooks: e.hooks.map((k: Json) => ({ ...k, command: command(k.command) })) } : { ...e, command: command(e.command) }))]));
 	const manifest = { ...JSON.parse(readFileSync(join(h.agyPlugin, "plugin.json"), "utf8")), name: HARNESS_PLUGIN };
 	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(join(dir, "rules"), { recursive: true });

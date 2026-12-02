@@ -175,6 +175,8 @@ export function makeAgyProbes(adapter: RuntimeAdapter, ownerGeminiDir = join(hom
 			const plugins = Object.keys(config.plugins ?? {}).filter(n => !builtin.has(n));
 			const others = plugins.filter(n => n !== "dotz" && n !== HARNESS_PLUGIN);
 			if (others.length) return fail(`plugins other than dotz's two loaded in a coding harness process: ${others.join(", ")}`);
+			const missing = ["dotz", HARNESS_PLUGIN].filter(n => !plugins.includes(n));
+			if (missing.length) return fail(`a coding harness process did not load ${missing.join(" and ")}`);
 			const owner = [join(ownerGeminiDir, "antigravity-cli", "plugin_data"), join(ownerGeminiDir, "antigravity", "plugin_data")].flatMap(d => filesMentioning(d, id).map(f => join(d, f)));
 			if (owner.length) return fail(`a hook of the owner's own plugins ran for conversation ${id}: ${owner.slice(0, 3).join(", ")}`);
 			if (!existsSync(join(dir, "antigravity-cli", "plugin_data", HARNESS_PLUGIN, "hook-ran"))) return fail("the payload plugin's hook did not run");

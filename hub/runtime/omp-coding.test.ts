@@ -150,13 +150,15 @@ test("the payload's rule and agent names are not disabled; the owner's other rul
 	const plain = overlayOf(ompArgv(orchestrator()));
 	expect(plain.disabledExtensions).toContain("rule:always");
 	expect(plain.task?.disabledAgents).toEqual(["deep-reviewer", "owner-agent"]);
+	rmSync(join(root, "agent", "agents", "owner-agent.md"));
+	expect(overlayOf(ompArgv(orchestrator({ codingHarness: payload }))).task?.disabledAgents).toEqual([]);
 });
 
-test("a payload without AGENTS.md or skills adds neither entry", () => {
+test("a payload without AGENTS.md or skills adds neither entry: both lists stay empty over the owner's", () => {
 	rmSync(join(payload, "AGENTS.md"));
 	rmSync(join(payload, "skills"), { recursive: true });
 	const overlay = overlayOf(ompArgv(orchestrator({ codingHarness: payload })));
-	expect(overlay.workspace).toBeUndefined();
+	expect(overlay.workspace?.additionalDirectories).toEqual([]);
 	expect(overlay.skills?.customDirectories).toEqual([]);
 });
 
@@ -167,6 +169,6 @@ test("without a payload the argv and overlay are what they were: no payload entr
 	expect(unset.filter(a => a === "--extension")).toEqual(["--extension"]);
 	expect(overlayText(unset)).toBe(readFileSync(writeOverlay(plain), "utf8"));
 	expect(overlayText(unset)).toContain("  customDirectories: []\ndisabledProviders:\n");
-	expect(overlayText(unset)).not.toContain("workspace:");
+	expect(overlayText(unset)).toContain("workspace:\n  additionalDirectories: []\n");
 	expect(ompArgv(lane()).filter(a => a === "--extension")).toEqual(["--extension"]);
 });

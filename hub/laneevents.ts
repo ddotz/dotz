@@ -168,6 +168,11 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				break;
 			case "session":
 				lane.sessionFile = ev.ref;
+				if (lane.fresh && lane.proc === proc) {
+					lane.harnessSession = lane.fresh.harness;
+					lane.handoverNext = lane.fresh.handover;
+					lane.fresh = undefined;
+				}
 				persist(lane);
 				break;
 			case "spend": {

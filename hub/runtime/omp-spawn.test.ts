@@ -91,8 +91,8 @@ const ISOLATION = [
 	'  - "rule:RULES"',
 ];
 
-const PINS = ["startup:", "  checkUpdate: false", "magicKeywords:", "  enabled: false", "github:", "  enabled: false", "async:", "  enabled: true", "  widgets: false", "secrets:", "  enabled: true"];
-const TASK_PINS = ["  isolation:", "    enabled: true", "    apply: false", "    merge: patch", "  enableEffort: true", "  maxRuntimeMs: 0", "  softRequestBudget: 200"];
+const PINS = ["workspace:", "  additionalDirectories: []", "startup:", "  checkUpdate: false", "magicKeywords:", "  enabled: false", "github:", "  enabled: false", "async:", "  enabled: true", "  widgets: false", "secrets:", "  enabled: true"];
+const TASK_PINS = ["  isolation:", "    enabled: true", "    apply: false", "    merge: patch", "  enableEffort: true", "  maxRuntimeMs: 0", "  softRequestBudget: 200", "  disabledAgents: []"];
 
 test("every omp agent loads only the dotz extension: --no-extensions, then one --extension, for the orchestrator, a conversation session and a lane", () => {
 	omp.start(orchestrator());
@@ -279,6 +279,16 @@ test("the owner's slash commands (omp agent folder, ~/.agent, ~/.agents) and the
 	const servers = ['  - "mcp:both"', '  - "mcp:dot-mcp"', '  - "mcp:owner-mcp"'];
 	expect(off(0)).toEqual(['  - "slash-command:home-cmd"', '  - "slash-command:homes-cmd"', '  - "slash-command:owner-cmd"', ...servers]);
 	expect(off(1)).toEqual(['  - "slash-command:home-cmd"', '  - "slash-command:homes-cmd"', '  - "slash-command:owner-cmd"', '  - "slash-command:shared"', ...servers]);
+});
+
+test("an owner MCP server the repo's .omp/mcp.json defines too stays on, since omp runs the repo's; one only its .mcp.json defines stays off, since omp runs the owner's", () => {
+	writeFileSync(join(root, "agent", "mcp.json"), JSON.stringify({ mcpServers: { "owner-mcp": {}, both: {}, dotted: {} } }));
+	mkdirSync(join(root, "omicron", "work", ".omp"), { recursive: true });
+	writeFileSync(join(root, "omicron", "work", ".omp", "mcp.json"), JSON.stringify({ mcpServers: { both: {} } }));
+	writeFileSync(join(root, "omicron", "work", ".omp", ".mcp.json"), JSON.stringify({ mcpServers: { dotted: {} } }));
+	writeFileSync(join(root, "omicron", "work", ".mcp.json"), JSON.stringify({ mcpServers: { "owner-mcp": {} } }));
+	omp.start(lane("omicron"));
+	expect(overlayOf(started[0]!.argv).split("\n").filter(l => /^ {2}- "mcp:/.test(l))).toEqual(['  - "mcp:owner-mcp"']);
 });
 
 test("the owner's SYSTEM.md cannot replace the prompt: an empty --system-prompt unless the repo has a SYSTEM.md or SYSTEM_TEMPLATE.md of its own in .omp, .agent or .agents, which omp then takes first", () => {

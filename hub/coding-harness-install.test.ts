@@ -68,6 +68,21 @@ describe("installCodingHarness", () => {
 		expect(statSync(join(dest, "skills/x/SKILL.md")).mtimeMs).toBe(before);
 	});
 
+	test("a re-sync at the same SHIPPED_FROM that changed a file or a mode is installed again; the same tree is not", async () => {
+		const vendored = tree(payload("aaa111", { "adapters/claude/agents/a.md": "old" }));
+		const { dest } = target();
+		const { run } = recorder();
+		await install(vendored, dest, run);
+		expect(await install(vendored, dest, run)).toEqual([]);
+		put(vendored, { "adapters/claude/agents/a.md": "new" });
+		expect((await install(vendored, dest, run)).join("\n")).toContain("installed aaa111");
+		expect(read(dest, "adapters/claude/agents/a.md")).toBe("new");
+		chmodSync(join(vendored, "adapters/claude/agents/a.md"), 0o755);
+		expect((await install(vendored, dest, run)).join("\n")).toContain("installed aaa111");
+		expect(statSync(join(dest, "adapters/claude/agents/a.md")).mode & 0o777).toBe(0o755);
+		expect(await install(vendored, dest, run)).toEqual([]);
+	});
+
 	test("a new SHIPPED_FROM replaces changed files, deletes dropped ones and keeps the harness's own state", async () => {
 		const v1 = tree(payload("aaa111", { "skills/old/SKILL.md": "old", "skills/keep/SKILL.md": "same", "skills/deep/a/b.md": "deep" }));
 		const { data, dest } = target();
