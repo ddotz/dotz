@@ -4,8 +4,9 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Project, projectChat, projectState } from "./custom.ts";
 import { normalizeSelfChat, type SelfChatConfig } from "./jandi-selfchat.ts";
-import { buildSnapshot, createSnapshotSender, HEARTBEAT_MS, MIN_GAP_MS, type SnapshotSources, snapshotFileStore } from "./relay-snapshot-send.ts";
-import { chatTag, decodeSnapshot, encodeSnapshot, MAX_SNAPSHOT_CHARS, normalizeSnapshot, SNAPSHOT_MARK, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
+import { decodeDetail, PROJECT_MARK } from "./relay-project.ts";
+import { buildSnapshot, createSnapshotSender, DETAIL_GAP_MS, type DetailSources, HEARTBEAT_MS, MIN_GAP_MS, type SnapshotSources, snapshotFileStore, TICK_MS, WATCH_MS } from "./relay-snapshot-send.ts";
+import { chatTag, decodeSnapshot, encodeSnapshot, MAX_SNAPSHOT_CHARS, normalizeSnapshot, SNAPSHOT_MARK, type Snapshot, snapshotChanged, splitChatTag } from "./relay-snapshot.ts";
 
 const TOKEN = `sk-${"a1B2c3D4".repeat(4)}`;
 const HOME = homedir();
@@ -260,6 +261,145 @@ describe("snapshot the sender keeps", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("one project's detail, asked over the room", () => {
+	let dir: string;
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "detail-send-"));
+	});
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+	const TAG = chatTag("lane:s-one");
+	const cfg = (over: Partial<SelfChatConfig> = {}): SelfChatConfig =>
+		normalizeSelfChat({ enabled: true, team_id: 1, room_id: 2, member_id: 3, bot_id: 4, reply_prefix: "[b]", share_status: true, status_room_id: 9, ...over })!;
+	const detailSrc = (over: Partial<DetailSources> = {}): DetailSources => ({
+		name: "결제",
+		purpose: `결제 화면을 고쳐요 ${HOME_PATH}`,
+		state: "ask",
+		info: { summary: "로그인 고치는 중", next: ["테스트 더하기"], blocked: [`키가 없어요 ${TOKEN}`] },
+		lanes: [
+			{ name: "s-two", status: "idle", live: false, waiting: false, line: "끝났어요", tone: "done", finishedAt: "2026-01-01T00:00:00Z", cwd: HOME_PATH, channel: "99" },
+			{ name: "s-one", title: "fix login", status: "working", live: true, waiting: true, ask: "어느 쪽으로 할까요?", line: "고치는 중" },
+		],
+		results: [
+			{ kind: "report", at: "2026-01-01T00:00:00Z", lane: "s-two", tone: "done", title: "끝났어요", text: "긴 본문" },
+			{ kind: "commit", at: "2026-01-01T00:00:00Z", title: "abc", hash: "abc1234" },
+		],
+		threads: [{ id: "555", name: "배포 논의" }],
+		...over,
+	});
+
+	function rig(config: () => SelfChatConfig | undefined = () => cfg()) {
+		const state = { now: 1_000_000, src: detailSrc() as DetailSources | undefined, posts: [] as string[], rooms: [] as number[], writes: [] as unknown[][], refuse: "", logs: [] as string[] };
+		const sender = createSnapshotSender({
+			config,
+			build: () => undefined,
+			detail: tag => (tag === TAG ? state.src : undefined),
+			write: (tag, field, value) => {
+				if (state.refuse) throw new Error(state.refuse);
+				state.writes.push([tag, field, value]);
+			},
+			post: async (text, room) => {
+				state.posts.push(text);
+				state.rooms.push(room);
+			},
+			now: () => state.now,
+			store: snapshotFileStore(join(dir, "snapshot.json")),
+			log: m => state.logs.push(m),
+		});
+		return { state, sender };
+	}
+	const answered = (text: string) => decodeDetail(splitChatTag(text.slice("[b] ".length)).text)!;
+
+	test("a request is answered behind the project's tag in the status room, with only what the project screen shows, cleaned", async () => {
+		const { state, sender } = rig();
+		await sender.answer(TAG, { op: "get" });
+		expect(state.rooms).toEqual([9]);
+		expect(state.posts[0]!.startsWith(`[b] #${TAG} ${PROJECT_MARK} `)).toBe(true);
+		const d = answered(state.posts[0]!);
+		expect(d).toMatchObject({ name: "결제", state: "ask", summary: "로그인 고치는 중", next: ["테스트 더하기"], threads: [{ name: "배포 논의" }] });
+		expect(d.sessions.map(s => [s.name, s.live, s.waiting, s.ask])).toEqual([["s-one", true, true, "어느 쪽으로 할까요?"], ["s-two", false, undefined, undefined]]);
+		expect(d.reports).toEqual([{ lane: "s-two", at: "2026-01-01T00:00:00Z", tone: "done", title: "끝났어요" }]);
+		expect(state.posts[0]!.length).toBeLessThanOrEqual(MAX_SNAPSHOT_CHARS);
+		expect(state.posts[0]).not.toContain(TOKEN);
+		expect(state.posts[0]).not.toContain(HOME);
+		expect(keysOf(d).filter(k => FORBIDDEN_KEYS.includes(k) || k === "id" || k === "hash" || k === "text")).toEqual([]);
+	});
+
+	test("a long detail is cut under the relay limit and marked cut", async () => {
+		const { state, sender } = rig();
+		const many = Array.from({ length: 40 }, (_, i) => ({ name: `s-${i}`, title: "세션 ".repeat(20), status: "idle", live: false, waiting: true, line: "줄 ".repeat(60), ask: "질문 ".repeat(80) }));
+		state.src = detailSrc({ lanes: many, threads: Array.from({ length: 40 }, (_, i) => ({ name: `스레드 ${i} ${"x".repeat(70)}` })) });
+		await sender.answer(TAG, { op: "get" });
+		expect(state.posts[0]!.length).toBeLessThanOrEqual(MAX_SNAPSHOT_CHARS);
+		expect(answered(state.posts[0]!).cut).toBe(true);
+	});
+
+	test("a second request within a minute is not answered again; one after it is", async () => {
+		const { state, sender } = rig();
+		await sender.answer(TAG, { op: "get" });
+		state.now += DETAIL_GAP_MS - 1;
+		await sender.answer(TAG, { op: "get" });
+		expect(state.posts).toHaveLength(1);
+		state.now += 2;
+		await sender.answer(TAG, { op: "get" });
+		expect(state.posts).toHaveLength(2);
+	});
+
+	test("an unknown tag gets no answer and no write; nothing is answered while status sharing is off", async () => {
+		const { state, sender } = rig();
+		await sender.answer("00000000", { op: "get" });
+		await sender.answer("00000000", { op: "set", field: "title", value: "x" });
+		expect([state.posts, state.writes]).toEqual([[], []]);
+		for (const c of [cfg({ share_status: undefined }), cfg({ reply_prefix: "" }), undefined]) {
+			const off = rig(() => c);
+			await off.sender.answer(TAG, { op: "set", field: "title", value: "x" });
+			expect([off.state.posts, off.state.writes]).toEqual([[], []]);
+		}
+	});
+
+	test("a write is applied, then answered at once with the fresh detail; a refused one is answered with the reason and nothing changed", async () => {
+		const { state, sender } = rig();
+		await sender.answer(TAG, { op: "get" });
+		state.src = detailSrc({ name: "새 이름" });
+		await sender.answer(TAG, { op: "set", field: "title", value: "새 이름" });
+		expect(state.writes).toEqual([[TAG, "title", "새 이름"]]);
+		expect(answered(state.posts[1]!)).toMatchObject({ name: "새 이름" });
+		expect(answered(state.posts[1]!).error).toBeUndefined();
+		state.refuse = "이름은 40자까지 쓸 수 있어요";
+		await sender.answer(TAG, { op: "set", field: "title", value: "x".repeat(41) });
+		expect(state.writes).toHaveLength(1);
+		expect(answered(state.posts[2]!).error).toBe("이름은 40자까지 쓸 수 있어요");
+	});
+
+	test("while the reader has it open, a new report of the project re-posts the detail once on the next tick; not after the reader stopped asking", async () => {
+		const { state, sender } = rig();
+		await sender.answer(TAG, { op: "get" });
+		state.now += TICK_MS;
+		await sender.tick();
+		expect(state.posts).toHaveLength(1);
+		const report = (at: string) => detailSrc({ results: [{ kind: "report", at, lane: "s-one", tone: "done", title: "새 보고" }] });
+		state.src = report("2026-01-02T00:00:00Z");
+		state.now += TICK_MS;
+		await sender.tick();
+		expect(state.posts).toHaveLength(2);
+		expect(answered(state.posts[1]!).reports[0]!.title).toBe("새 보고");
+		state.now += TICK_MS;
+		await sender.tick();
+		expect(state.posts).toHaveLength(2);
+		state.now += WATCH_MS;
+		state.src = report("2026-01-03T00:00:00Z");
+		await sender.tick();
+		expect(state.posts).toHaveLength(2);
+	});
+
+	test("the snapshot says this computer answers detail requests, so a reader knows to ask", () => {
+		expect(buildSnapshot(sources(), 1).detail).toBe(true);
+		expect(normalizeSnapshot({ ...buildSnapshot(sources(), 1), detail: "yes" })!.detail).toBeUndefined();
+		const { detail: _d, ...old } = buildSnapshot(sources(), 1);
+		expect(snapshotChanged(old as Snapshot, buildSnapshot(sources(), 2))).toBe(true);
 	});
 });
 

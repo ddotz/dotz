@@ -4,6 +4,7 @@ import type { SelfChatConfig } from "./jandi-selfchat.ts";
 import { selfChatReady } from "./jandi-selfchat.ts";
 import type { Monitor } from "./monitors.ts";
 import type { Notice } from "./notices-types.ts";
+import { encodeDetail, type ProjectAsk, type ProjectDetail } from "./relay-project.ts";
 import { chatTag, encodeSnapshot, normalizeSnapshot, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-snapshot.ts: a computer reached only through the JANDI self chat (hub/jandi-peers.ts) posts a short summary of itself into
@@ -14,6 +15,10 @@ export const MIN_GAP_MS = 30 * 60_000;
 export const HEARTBEAT_MS = 6 * 60 * 60_000;
 export const TICK_MS = 2 * 60_000;
 export const FIRST_TICK_MS = 30_000;
+/** A project's detail is answered at most once a minute per project, unless the request is a write. */
+export const DETAIL_GAP_MS = 60_000;
+/** A project the reader asked about within this long is still on its screen: a new report of it re-posts the detail on the next tick. */
+export const WATCH_MS = 10 * 60_000;
 
 /** What the builder reads, already collected (the caller owns where it comes from). Only the fields named in buildSnapshot are ever copied. */
 export type SnapshotSources = {
@@ -24,6 +29,17 @@ export type SnapshotSources = {
 	monitors: Monitor[];
 	todos: { open: number; items: string[] };
 	notices: Array<Pick<Notice, "tone" | "title" | "updated"> & { at?: string }>;
+};
+
+/** One project's screen as this computer draws it (hub/custom.ts projectDetailView, its lanes with their title and question added). Only the fields named in buildDetail are copied. */
+export type DetailSources = {
+	name: string;
+	purpose?: string;
+	state?: ProjectState;
+	info?: { summary?: string; next?: string[]; blocked?: string[] };
+	lanes: Array<Record<string, unknown>>;
+	results: Array<Record<string, unknown>>;
+	threads: Array<{ name: string }>;
 };
 
 // A link can carry a signed query, so a shown line keeps no address (cleanText already drops tokens, home paths and mail addresses).
@@ -58,8 +74,39 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 		})),
 		todos: { open: src.todos.open, items: src.todos.items.map(t => plain(t) ?? "") },
 		notices: src.notices.map(n => ({ at: n.at ?? n.updated ?? "", tone: n.tone ?? "", title: plain(n.title) ?? "" })),
+		detail: true,
 	};
 }
+
+/** The raw detail of one project; encodeDetail / normalizeDetail clean and cut it. A live session first; of the results only the reports' heads. */
+export function buildDetail(src: DetailSources, now: number): ProjectDetail {
+	const live = (s: Record<string, unknown>) => s.live === true;
+	const lines = (v: string[] | undefined) => (v ?? []).map(t => plain(t) ?? "");
+	return {
+		v: 1,
+		at: now,
+		name: src.name,
+		...(src.purpose ? { purpose: plain(src.purpose) } : {}),
+		...(src.state ? { state: src.state } : {}),
+		...(src.info?.summary ? { summary: plain(src.info.summary) } : {}),
+		next: lines(src.info?.next),
+		blocked: lines(src.info?.blocked),
+		sessions: [...src.lanes].sort((a, b) => Number(live(b)) - Number(live(a))).map(l => ({
+			name: String(l.name ?? ""),
+			...(text(l.title) ? { title: plain(l.title) } : {}),
+			status: String(l.status ?? ""),
+			live: live(l),
+			...(l.waiting ? { waiting: true as const } : {}),
+			...(l.waiting && text(l.ask) ? { ask: plain(l.ask) } : {}),
+			...(text(l.line) ? { line: plain(l.line) } : {}),
+			...(text(l.tone) ? { tone: text(l.tone) } : {}),
+			...(text(l.finishedAt) ? { at: text(l.finishedAt) } : {}),
+		})),
+		reports: src.results.filter(r => r.kind === "report").map(r => ({ ...(text(r.lane) ? { lane: text(r.lane) } : {}), at: String(r.at ?? ""), ...(text(r.tone) ? { tone: text(r.tone) } : {}), title: plain(r.title) ?? "" })),
+		threads: src.threads.map(t => ({ name: plain(t.name) ?? "" })),
+	};
+}
+const newestReport = (d: ProjectDetail) => d.reports.reduce((m, r) => Math.max(m, Date.parse(r.at) || 0), 0);
 
 type Sent = { sentAt: number; snap: Snapshot };
 export type SnapshotStore = { load(): Sent | undefined; save(v: Sent): void };
@@ -84,6 +131,10 @@ export type SnapshotSenderDeps = {
 	config: () => SelfChatConfig | undefined;
 	/** The raw snapshot now, or undefined while there is nothing to read from yet. */
 	build: () => Snapshot | undefined | Promise<Snapshot | undefined>;
+	/** The screen of the project with conversation tag `tag`, or undefined for a tag that is none of this computer's projects. */
+	detail?: (tag: string) => DetailSources | undefined | Promise<DetailSources | undefined>;
+	/** Applies one write to that project through the project screen's own check (PUT /api/projects); throws its message when refused. */
+	write?: (tag: string, field: (ProjectAsk & { op: "set" })["field"], value: string) => void | Promise<void>;
 	/** Posts `text` into JANDI room `room` (the status room, or the self chat when none is set). */
 	post: (text: string, room: number) => Promise<void>;
 	now: () => number;
@@ -96,14 +147,80 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	let busy = false;
 	let first: ReturnType<typeof setTimeout> | undefined;
 	let every: ReturnType<typeof setInterval> | undefined;
+	// Per project tag: when the reader last asked, when the detail last went out and the newest report it carried.
+	const watched = new Map<string, { askedAt: number; sentAt: number; report: number }>();
+	const sharing = () => {
+		const c = deps.config();
+		return selfChatReady(c) && c.share_status && c.reply_prefix ? c : undefined;
+	};
 
-	/** Posts when the switch is on and a snapshot changed (30 minutes after the last post at the earliest) or 6 hours passed. Never throws. */
+	/** Posts the detail of the project `tag` (with `error`, the reason a write was refused). False for a tag of no project. */
+	async function postDetail(c: SelfChatConfig, tag: string, error?: string): Promise<boolean> {
+		const src = await deps.detail?.(tag);
+		if (!src) return false;
+		const now = deps.now();
+		const d = buildDetail(src, now);
+		const body = encodeDetail(c.reply_prefix, tag, error ? { ...d, error } : d);
+		if (!body) return false;
+		await deps.post(body, c.status_room_id ?? c.room_id);
+		const w = watched.get(tag);
+		watched.set(tag, { askedAt: w?.askedAt ?? now, sentAt: now, report: newestReport(d) });
+		return true;
+	}
+
+	/** The owner's request about one project (hub/relay-project.ts), read from the self chat: a get is answered at most once a minute, a write is applied
+	 *  and answered at once. A tag of none of this computer's projects is neither answered nor written. Never throws. */
+	async function answer(tag: string, ask: ProjectAsk): Promise<void> {
+		try {
+			const c = sharing();
+			if (!c || !deps.detail) return;
+			const now = deps.now();
+			const w = watched.get(tag);
+			if (ask.op === "get") {
+				if (w) w.askedAt = now;
+				if (w && now - w.sentAt < DETAIL_GAP_MS) return;
+				if (!(await postDetail(c, tag))) log("jandi: a project detail was asked for a tag of no project here");
+				return;
+			}
+			if (!(await deps.detail(tag))) {
+				log("jandi: a project write for a tag of no project here was refused");
+				return;
+			}
+			let error: string | undefined;
+			try {
+				if (!deps.write) throw new Error("no write here");
+				await deps.write(tag, ask.field, ask.value);
+			} catch (e) {
+				error = (e as Error)?.message || "refused";
+			}
+			await postDetail(c, tag, error);
+		} catch (e) {
+			log(`jandi: project detail not sent (${(e as Error)?.message || "error"})`);
+		}
+	}
+
+	/** The projects the reader has on screen whose newest report is newer than the one last posted: their detail once more. */
+	async function refreshWatched(c: SelfChatConfig): Promise<void> {
+		const now = deps.now();
+		for (const [tag, w] of [...watched]) {
+			if (now - w.askedAt > WATCH_MS) {
+				watched.delete(tag);
+				continue;
+			}
+			const src = await deps.detail?.(tag);
+			if (src && newestReport(buildDetail(src, now)) > w.report && now - w.sentAt >= DETAIL_GAP_MS) await postDetail(c, tag);
+		}
+	}
+
+	/** Posts when the switch is on and a snapshot changed (30 minutes after the last post at the earliest) or 6 hours passed, and re-posts the detail of a
+	 *  project on the reader's screen whose session just reported. Never throws. */
 	async function tick(): Promise<void> {
 		if (busy) return;
 		busy = true;
 		try {
-			const c = deps.config();
-			if (!selfChatReady(c) || !c.share_status || !c.reply_prefix) return;
+			const c = sharing();
+			if (!c) return;
+			await refreshWatched(c).catch(e => log(`jandi: project detail not re-sent (${(e as Error)?.message || "error"})`));
 			const raw = await deps.build();
 			// The cleaned, cut-to-limits form is what is compared and kept: a change past a list's limit is not a change the reader sees.
 			const snap = raw && normalizeSnapshot(raw);
@@ -141,5 +258,5 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		first.unref?.();
 	}
 
-	return { tick, start, stop };
+	return { tick, answer, start, stop };
 }

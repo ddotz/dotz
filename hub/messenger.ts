@@ -6,6 +6,7 @@ import type { Upload } from "./files.ts";
 import { postClass, route } from "./notify-route.ts";
 import { allNotices } from "./notices.ts";
 import type { Peer } from "./peers.ts";
+import type { ProjectAsk, ProjectDetail } from "./relay-project.ts";
 import type { Snapshot } from "./relay-snapshot.ts";
 import { convPath, webLink } from "./weblink.ts";
 
@@ -28,6 +29,9 @@ export type RelayLine = { id: number; at: number; me: boolean; text: string };
 export type RelayRow = Peer & { key: string; note: string; /** When the computer's last status snapshot reached the room (ms), when one is known. */ status_at?: number };
 /** The last status snapshot a relay computer posted into the room (hub/relay-snapshot.ts); `snapshot` is null while none has been seen. `received_at` is its line's time (ms). */
 export type RelayStatus = { snapshot: Snapshot | null; received_at?: number };
+/** One project's last detail (hub/relay-project.ts; null before the first answer) with its line's time, when the owner last asked, and whether that computer
+ *  answers such requests at all (its snapshot says so; an older one does not). */
+export type RelayProject = { detail: ProjectDetail | null; received_at?: number; asked_at?: number; supported: boolean };
 /** What a relay refuses or cannot reach; the route answers with `status` and the message. */
 export class RelayError extends Error {
 	status: 404 | 502;
@@ -104,6 +108,9 @@ export type Adapter = {
 		/** `files`: the owner's uploads on this computer (hub/files.ts ownerFiles), each sent after the text. */
 		send(key: string, text: string, files?: Upload[]): Promise<void>;
 		status?(key: string): Promise<RelayStatus>;
+		/** One project's detail (`key` names that project's conversation) and the owner's request about it; `sent: false` when a repeated get was held back. */
+		project?(key: string): Promise<RelayProject>;
+		ask?(key: string, ask: ProjectAsk): Promise<{ sent: boolean }>;
 	};
 	/** deliver() places msg.link itself (JANDI's connect info, Telegram's URL button, Slack's link). Absent: the fan-out appends it to the text as a last line. */
 	ownsLink?: true;

@@ -8,6 +8,7 @@ import { msg } from "./i18n.ts";
 import { setViewing } from "./notices-bell.ts";
 import { shouldNotify } from "./push.ts";
 import { createPeerChats, isOnline, linesOf, messageBody, ONLINE_MS, peerReplyPush, STATUS_FILE } from "./jandi-peers.ts";
+import { isRelayData, normalizeDetail, PROJECT_MARK, projectAskText } from "./relay-project.ts";
 import { chatTag, replyTag, SNAPSHOT_MARK, type Snapshot, withChatTag } from "./relay-snapshot.ts";
 import { createSelfChat, normalizeSelfChat, type SelfChatConfig } from "./jandi-selfchat.ts";
 import { get, register, RelayError, unregister } from "./messenger.ts";
@@ -542,6 +543,61 @@ describe("status snapshots", () => {
 	});
 });
 
+describe("a project's detail", () => {
+	const TAG = chatTag("ch:42");
+	const KEY = `work@${TAG}`;
+	const PROJECT = `/api/relay/jandi/work%40${TAG}/project`;
+	const detail = (at: number, name: string) => ({ v: 1, at, name, next: ["테스트"], blocked: [], sessions: [{ name: "s-one", status: "working", live: true }], reports: [], threads: [] });
+	const answer = (id: number, tag: string, d: object | string, time = NOW - HOUR, prefix = "[work]"): Msg => ({ id, fromEntity: OTHER, body: `${prefix} #${tag} ${PROJECT_MARK} ${typeof d === "string" ? d : JSON.stringify(d)}`, time });
+	const snapLine = (id: number, withDetail: boolean): Msg => ({ id, fromEntity: OTHER, body: `[work] ${SNAPSHOT_MARK} ${JSON.stringify({ v: 1, at: 1, projects: [{ key: "dir:a", name: "a", chat: TAG }], sessions: [], monitors: [], todos: { open: 0, items: [] }, notices: [], ...(withDetail ? { detail: true } : {}) })}`, time: NOW - HOUR });
+	const post = (chat: ReturnType<typeof chats>["chat"], body: unknown, path = PROJECT) => call(chat, path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+	test("the owner's requests and the answers never show as chat lines, in the project's chat or the computer's", async () => {
+		messages.push({ id: 6, fromEntity: ME, body: `work ${projectAskText(TAG, { op: "get" })}`, time: NOW - HOUR }, answer(7, TAG, detail(1, "결제")), { id: 8, fromEntity: ME, body: `work #${TAG} 빌드 해 줘`, time: NOW - HOUR });
+		const { chat } = chats();
+		expect((await chat.lines(KEY)).map(l => l.id)).toEqual([8]);
+		expect((await chat.lines("work")).map(l => l.id)).toEqual([2, 3]);
+		expect(isRelayData(`#${TAG} ${PROJECT_MARK} {}`)).toBe(true);
+	});
+
+	test("the detail is that project's newest answer with its time; another project's, another computer's and a broken one do not count", async () => {
+		messages.push(answer(6, TAG, detail(1, "old"), NOW - 3 * HOUR), answer(7, TAG, detail(2, "new"), NOW - 2 * HOUR), answer(8, TAG, "{broken"), answer(9, "0badf00d", detail(3, "other")), answer(10, TAG, detail(4, "alien"), NOW, "[x]"), snapLine(11, true));
+		const got = await chats().chat.project!(KEY);
+		expect(got).toEqual({ detail: normalizeDetail(detail(2, "new"))!, received_at: NOW - 2 * HOUR, supported: true });
+	});
+
+	test("with a status room the answer is read there; before any answer the detail is null, and a computer whose snapshot does not offer it is not supported", async () => {
+		statusMessages = [{ ...answer(50, TAG, detail(5, "quiet")), fromEntity: ME }];
+		expect((await chats({ ...cfg, status_room_id: STATUS_ROOM }).chat.project!(KEY)).detail?.name).toBe("quiet");
+		statusMessages = [];
+		messages.push(snapLine(6, false));
+		expect(await chats().chat.project!(KEY)).toEqual({ detail: null, supported: false });
+	});
+
+	test("a request posts `<keyword> #<chat> #dotz-project.v1 <json>` as the owner; a repeated get within a minute is not posted, a write always is", async () => {
+		const { chat } = chats();
+		expect(await chat.ask!(KEY, { op: "get" })).toEqual({ sent: true });
+		expect(await chat.ask!(KEY, { op: "get" })).toEqual({ sent: false });
+		expect(await chat.ask!(KEY, { op: "set", field: "purpose", value: "결제 화면" })).toEqual({ sent: true });
+		expect(posted.map(p => p.body.text)).toEqual([`work #${TAG} ${PROJECT_MARK} {"op":"get"}`, `work #${TAG} ${PROJECT_MARK} {"op":"set","field":"purpose","value":"결제 화면"}`]);
+		expect((await chat.project!(KEY)).asked_at).toBe(NOW);
+	});
+
+	test("GET /project answers the detail; POST takes a get or a write of the name or purpose and refuses anything else; the computer's own chat key has no project", async () => {
+		messages.push(answer(6, TAG, detail(2, "결제")));
+		const { chat } = chats();
+		const ok = (await call(chat, PROJECT))!;
+		expect([ok.status, (await ok.json()).detail.name]).toEqual([200, "결제"]);
+		for (const bad of [{ op: "delete" }, { op: "set", field: "pinned", value: "true" }, { op: "set", field: "title", value: 5 }, { op: "set", field: "title", value: "x".repeat(501) }, "get"]) expect((await post(chat, bad))!.status).toBe(400);
+		expect(posted).toEqual([]);
+		const sent = (await post(chat, { op: "set", field: "title", value: " 결제2 " }))!;
+		expect([sent.status, await sent.json()]).toEqual([200, { sent: true }]);
+		expect(posted.map(p => p.body.text)).toEqual([`work #${TAG} ${PROJECT_MARK} {"op":"set","field":"title","value":"결제2"}`]);
+		expect((await call(chat, "/api/relay/jandi/work/project"))!.status).toBe(404);
+		expect((await call(chat, PROJECT, { method: "PUT" }))!.status).toBe(405);
+	});
+});
+
 describe("the owner gate", () => {
 	const route = makeRoute({ busyNow: () => [], restartGateway: () => "", restartGatewayNow: () => "" });
 	const call = (path: string, init: RequestInit = {}) => route(new Request(`http://mini.tailnet.ts.net${path}`, init));
@@ -549,6 +605,8 @@ describe("the owner gate", () => {
 		["/jandi-peer/work", {}, 302],
 		[MSGS, {}, 404],
 		["/api/relay/jandi/work/status", {}, 404],
+		["/api/relay/jandi/work%40a1b2c3d4/project", {}, 404],
+		["/api/relay/jandi/work%40a1b2c3d4/project", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "get" }) }, 404],
 		["/api/relay/jandi/work/send", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "안녕" }) }, 404],
 	];
 	test("an unauthenticated request is refused on the old page and both endpoints", async () => {

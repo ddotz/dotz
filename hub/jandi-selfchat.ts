@@ -3,7 +3,7 @@ import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeAtomic } from "./config.ts";
 import { attachmentLine, safeName, UPLOAD_MAX_BYTES, type Upload, uploadRecord, writeAll } from "./files.ts";
-import { isSnapshotText } from "./relay-snapshot.ts";
+import { isRelayData } from "./relay-project.ts";
 import { readSecretFile, writeSecretFile } from "./secretbox.ts";
 
 // JANDI "나와의 대화" (the member's private chat with the JANDI bot) as an inbound path for members who cannot add a Team Outgoing Webhook.
@@ -383,7 +383,7 @@ export function createSelfChat(cfg: SelfChatConfig, deps: SelfChatDeps) {
 			// A peer's reply may come from another member or, when that peer answers through its owner's session, from this owner: checked before the command.
 			const reply = typeof body === "string" ? peerReplyOf(body, deps.peers?.()) : undefined;
 			if (reply) {
-				if (reply.peer.notify !== false && !isSnapshotText(reply.text)) deps.peerReply?.(reply.peer, reply.text, r.id);
+				if (reply.peer.notify !== false && !isRelayData(reply.text)) deps.peerReply?.(reply.peer, reply.text, r.id);
 				continue;
 			}
 			if (r.fromEntity !== cfg.member_id) continue;

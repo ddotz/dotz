@@ -738,7 +738,8 @@ const withPurpose = (p: Project): Project & { purpose?: string } => {
 	return purpose ? { ...p, purpose } : p;
 };
 
-async function projectDetail(key: string, deps: CustomDeps) {
+/** One project's page; `git: false` leaves out its folder's repo state and commits (the relay detail, hub/relay-snapshot-source.ts, shows neither). */
+export async function projectDetail(key: string, deps: Pick<CustomDeps, "lanes" | "channels" | "work">, opts: { git?: boolean } = {}) {
 	if (key === BUILTIN_KEY) return builtinDetail();
 	const { pins } = readPins({ sync: false });
 	const lanes = deps.lanes();
@@ -754,7 +755,7 @@ async function projectDetail(key: string, deps: CustomDeps) {
 	}
 	return projectDetailView({
 		project, record: project.record, ...(project.channel ? { info: loadProjectInfo()[`ch:${project.channel.id}`] } : {}), others: all, lanes, reports, receipts: readReceipts(), tasks: openTasks(), routines: pins.routines, schedules: listSchedules(), watches: listWatches(), channels, work: deps.work?.() ?? [],
-		...(dir ? { git: await gitState(dir), self: real(dir) === real(join(import.meta.dir, "..")) } : {}),
+		...(dir && opts.git !== false ? { git: await gitState(dir), self: real(dir) === real(join(import.meta.dir, "..")) } : {}),
 	});
 }
 
@@ -778,7 +779,7 @@ async function listAll(deps: CustomDeps) {
 }
 
 // What a peer reads (GET /api/peer/projects) and this computer's status snapshot (hub/relay-snapshot-source.ts): its own projects, by key, name, purpose, live sessions.
-function ownRows(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">) {
+export function ownRows(deps: Pick<CustomDeps, "lanes" | "channels" | "machine">) {
 	const name = deps.machine?.() ?? "";
 	const list = projectsView({ lanes: deps.lanes(), channels: deps.channels(), pins: readPins({ sync: false }).pins, records: loadProjects(), computer: name }).map(withPurpose);
 	return { name, rows: list.filter(p => p.computer === name).slice(0, 30) };

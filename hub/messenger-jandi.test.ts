@@ -11,7 +11,8 @@ import type { Incoming } from "./messenger.ts";
 import { commandOf } from "./jandi-selfchat.ts";
 import { desiredRooms } from "./messenger-rooms.ts";
 import { buildSnapshot, createSnapshotSender, snapshotFileStore } from "./relay-snapshot-send.ts";
-import { createJandiAdapter, type JandiAdapter, jandiConfigPath, loadJandiConfig, roomStatus, saveJandiConfig, splitText } from "./messenger-jandi.ts";
+import { createJandiAdapter, type JandiAdapter, jandiConfigPath, loadJandiConfig, roomStatus, saveJandiConfig, selfChatTo, splitText } from "./messenger-jandi.ts";
+import { PROJECT_MARK } from "./relay-project.ts";
 
 type Captured = { path: string; headers: Headers; body: any };
 
@@ -503,6 +504,27 @@ describe("self-chat keyword", () => {
 		expect(commandOf("곰돌들 다 어디 갔어", "곰돌")).toBeUndefined();
 		expect(commandOf("곰돌아", "곰돌")).toBeUndefined();
 		expect(commandOf("dotzz 안녕", "dotz")).toBeUndefined();
+	});
+});
+
+describe("a project request in the self chat", () => {
+	const route = (text: string) => {
+		const got: { entered: unknown[]; asked: unknown[]; logs: string[] } = { entered: [], asked: [], logs: [] };
+		selfChatTo(text, to => got.entered.push(to), m => got.logs.push(m), (tag, ask) => got.asked.push([tag, ask]));
+		return got;
+	};
+	test("a tagged request goes to the project answerer, never into a conversation", () => {
+		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"get"}`)).toEqual({ entered: [], asked: [["a1b2c3d4", { op: "get" }]], logs: [] });
+		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"purpose","value":"결제"}`).asked).toEqual([["a1b2c3d4", { op: "set", field: "purpose", value: "결제" }]]);
+	});
+	test("a request line that is untagged, broken or asks for another write is dropped with a log line, and nothing enters a conversation", () => {
+		for (const text of [`${PROJECT_MARK} {"op":"get"}`, `#a1b2c3d4 ${PROJECT_MARK} {broken`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"delete"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"paused","value":"true"}`]) {
+			const got = route(text);
+			expect([got.entered, got.asked, got.logs.length]).toEqual([[], [], 1]);
+		}
+	});
+	test("an ordinary untagged line still goes to the main conversation", () => {
+		expect(route("빌드 해 줘").entered).toEqual([{ target: "main", text: "빌드 해 줘" }]);
 	});
 });
 

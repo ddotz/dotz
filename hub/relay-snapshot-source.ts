@@ -1,5 +1,5 @@
 import { cfg } from "./config.ts";
-import { ownChats, ownProjects } from "./custom.ts";
+import { ownChats, ownProjects, ownRows, projectChat, projectDetail, projectState } from "./custom.ts";
 import * as discord from "./discord.ts";
 import { machineHost } from "./hostname.ts";
 import { lanes, laneSummary } from "./lanes.ts";
@@ -9,7 +9,8 @@ import { listMonitors } from "./monitors.ts";
 import { listNotices } from "./notices.ts";
 import { orch } from "./orchestrator.ts";
 import { chatTag, replyTag, type Snapshot } from "./relay-snapshot.ts";
-import { buildSnapshot } from "./relay-snapshot-send.ts";
+import { buildSnapshot, type DetailSources } from "./relay-snapshot-send.ts";
+import { saveProject } from "./projects.ts";
 import { readTodo } from "./todo.ts";
 
 // What the running gateway posts about itself when its JANDI status sharing is on (hub/relay-snapshot-send.ts): its own projects (as a peer reads them),
@@ -21,6 +22,28 @@ const deps = () => ({ lanes: () => withHomes(laneSummary(), discord.channels), c
 export const chatTargetOf = (tag: string): string | undefined => [...ownChats(deps()).values()].find(t => chatTag(t) === tag);
 /** The tag a reply to `target` goes out behind (hub/relay-snapshot.ts replyTag): a thread's parent is the work channel it hangs from. */
 export const replyTagOf = (target: string): string | undefined => replyTag(target, ownChats(deps()).values(), id => discord.threadInfo(id)?.parentTarget);
+
+const projectOf = (tag: string) => ownRows(deps()).rows.find(p => { const t = projectChat(p); return !!t && chatTag(t) === tag; });
+
+/** The screen of this computer's project with conversation tag `tag` (hub/relay-project.ts), as its own project page reads it, or undefined. */
+export async function projectDetailOf(tag: string): Promise<DetailSources | undefined> {
+	const p = projectOf(tag);
+	const view = p && (await projectDetail(p.key, deps(), { git: false }));
+	if (!p || !view || !("lanes" in view)) return undefined;
+	const rows = laneSummary();
+	const lanes = view.lanes.map(l => {
+		const r = rows.find(x => x.name === l.name);
+		return { ...l, title: r?.title, ask: (r?.pendingAsk as { text?: unknown } | undefined)?.text };
+	});
+	return { name: p.name, purpose: p.purpose ?? p.note, state: projectState(p), info: view.info, lanes, results: view.results, threads: view.linked.threads };
+}
+
+/** One write of the project screen (its name or purpose) to the project with tag `tag`, through PUT /api/projects' own check (saveProject). */
+export function writeProject(tag: string, field: "title" | "purpose", value: string): void {
+	const p = projectOf(tag);
+	if (!p) throw new Error("project not found");
+	saveProject({ key: p.recordKey ?? p.key, [field]: value });
+}
 
 export function currentSnapshot(now: number): Snapshot {
 	const sessions = laneSummary().map(s => ({ ...s, lastReportAt: lanes.get(String(s.name))?.lastReportAt }));

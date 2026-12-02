@@ -29,6 +29,8 @@ export type Snapshot = {
 	notices: SnapNotice[];
 	/** Something was left out to stay under MAX_SNAPSHOT_CHARS. */
 	cut?: true;
+	/** The sender answers a request for one project's detail (hub/relay-project.ts); an older one does not, and its project opens its chat instead. */
+	detail?: true;
 };
 
 // A project's own conversation over the same room: the owner's line `<keyword> #<tag> <text>` goes to that project's conversation on the sender, and
@@ -108,6 +110,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 			.slice(0, LIMITS.notices),
 	};
 	if (o.cut === true) snap.cut = true;
+	if (o.detail === true) snap.detail = true;
 	return snap;
 }
 
@@ -162,6 +165,7 @@ const stable = (s: Snapshot) =>
 		monitors: s.monitors.map(({ last: _l, next: _n, summary: _s, ...rest }) => rest),
 		todos: s.todos,
 		notices: s.notices,
+		detail: s.detail,
 	});
 /** Whether `b` differs from `a` in what a reader would notice: the sender posts only when this is true (or the heartbeat is due). */
 export const snapshotChanged = (a: Snapshot | undefined, b: Snapshot): boolean => !a || stable(a) !== stable(b);

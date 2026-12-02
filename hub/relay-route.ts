@@ -1,16 +1,19 @@
 import { FileError, ownerFiles, type Upload } from "./files.ts";
 import { adapters, get, RelayError, type RelayRow } from "./messenger.ts";
+import { type ProjectAsk, toProjectAsk } from "./relay-project.ts";
 
 // The web app's chat with a computer that has no address of its own and is reached through a messenger (the adapter's `relay`, hub/messenger.ts):
 //   GET  /api/relay/<adapter>/<key>/messages -> [{ id, at, me, text }]
 //   POST /api/relay/<adapter>/<key>/send     { text, files? } -> { ok: true }   (files: this computer's uploads, POST /api/upload; text may be empty with files)
 //   GET  /api/relay/<adapter>/<key>/status   -> { snapshot: Snapshot | null, received_at? } (the computer's last status snapshot, hub/relay-snapshot.ts)
+//   GET  /api/relay/<adapter>/<key>/project  -> { detail, received_at?, asked_at?, supported } (one project's last detail, hub/relay-project.ts; <key> names its chat)
+//   POST /api/relay/<adapter>/<key>/project  { op: "get" } | { op: "set", field: "title" | "purpose", value } -> { sent }   (asks that computer over the room)
 // and the old chat page's address, which now only leads to the app's chat view. hub/routes.ts calls this after the owner / device gate and only for a
 // request that is not a peer's; these paths are not in the peer path lists of hub/peer-auth.ts.
 
 const MAX_TEXT = 4000;
 const MAX_BODY = 64 * 1024;
-const API_RE = /^\/api\/relay\/([a-z0-9-]+)\/([^/]+)\/(messages|send|status)$/;
+const API_RE = /^\/api\/relay\/([a-z0-9-]+)\/([^/]+)\/(messages|send|status|project)$/;
 const OLD_PAGE_RE = /^\/jandi-peer\/([^/]+)\/?$/;
 
 const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "Cache-Control": "no-store" } });
@@ -43,10 +46,22 @@ export async function relayRoute(req: Request, url: URL): Promise<Response | und
 	const key = decode(m[2]!);
 	if (!relay || !key) return json({ error: "not found" }, 404);
 	const isSend = m[3] === "send";
-	if (m[3] === "status" && !relay.status) return json({ error: "not found" }, 404);
-	if (req.method !== (isSend ? "POST" : "GET")) return json({ error: "method not allowed" }, 405);
+	if ((m[3] === "status" && !relay.status) || (m[3] === "project" && (!relay.project || !relay.ask))) return json({ error: "not found" }, 404);
+	const isAsk = m[3] === "project" && req.method === "POST";
+	if (req.method !== (isSend || isAsk ? "POST" : "GET")) return json({ error: "method not allowed" }, 405);
 	try {
 		if (m[3] === "status") return json(await relay.status!(key));
+		if (m[3] === "project" && !isAsk) return json(await relay.project!(key));
+		if (isAsk) {
+			const raw = (req.headers.get("content-type") ?? "").includes("application/json") ? await req.text() : "";
+			let ask: ProjectAsk | undefined;
+			try {
+				ask = raw.length <= MAX_BODY ? toProjectAsk(JSON.parse(raw)) : undefined;
+			} catch {
+				ask = undefined;
+			}
+			return ask ? json(await relay.ask!(key, ask)) : json({ error: "이름이나 설명만 바꿀 수 있어요" }, 400);
+		}
 		if (!isSend) return json(await relay.lines(key));
 		if (!(req.headers.get("content-type") ?? "").includes("application/json")) return json({ error: "JSON으로 보내 주세요" }, 415);
 		const raw = await req.text();

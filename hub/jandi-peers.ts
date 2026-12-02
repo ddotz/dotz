@@ -5,8 +5,9 @@ import { writeAtomic } from "./config.ts";
 import { msg } from "./i18n.ts";
 import type { Upload } from "./files.ts";
 import { bareKeyword, checkStatusRoomOf, commandOf, filesOf, type Message_, SelfChatError, startsWord, type SelfChat, type SelfChatConfig, type SelfChatPeer } from "./jandi-selfchat.ts";
-import { type AdapterPush, RelayError, type RelayLine, type RelayRow, type RelayStatus } from "./messenger.ts";
+import { type AdapterPush, RelayError, type RelayLine, type RelayProject, type RelayRow, type RelayStatus } from "./messenger.ts";
 import { noticeClass } from "./notice-class.ts";
+import { decodeDetail, isProjectText, isRelayData, type ProjectAsk, type ProjectDetail, projectAskText } from "./relay-project.ts";
 import { decodeSnapshot, isSnapshotText, type Snapshot, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 import { parseTone, TONE_EMOJI } from "./tone.ts";
 
@@ -52,17 +53,33 @@ export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat
 		const names = r.fromEntity === member ? fileNames(r) : [];
 		const mine = r.fromEntity === member ? (commandOf(body, peer.keyword) ?? (names.length && bareKeyword(body, peer.keyword) ? "" : undefined)) : undefined;
 		if (mine !== undefined) {
-			const said = ours(mine);
+			const said = isProjectText(mine) ? undefined : ours(mine);   // a request about a project (hub/relay-project.ts) is not a line
 			const text = [said, ...names].filter(Boolean).join(" ");
 			if (said !== undefined && text) out.push({ id: r.id, at: stamp(r), me: true, text });
 		} else if (startsWord(body, peer.reply_prefix)) {
 			const text = body.slice(peer.reply_prefix.length).trim();
-			const said = text && !isSnapshotText(text) ? ours(text) : undefined;
+			const said = text && !isRelayData(text) ? ours(text) : undefined;
 			if (said) out.push({ id: r.id, at: stamp(r), me: false, text: said });
 		}
 	}
 	return out;
 }
+
+type KeptDetail = { id: number; received_at: number; detail: ProjectDetail };
+/** The newest answer of one peer about its project with tag `chat` (hub/relay-project.ts) among the room's messages, or undefined. */
+export function detailOf(records: Rec[], peer: SelfChatPeer, chat: string): KeptDetail | undefined {
+	let best: KeptDetail | undefined;
+	for (const r of records) {
+		const body = bodyOf(r);
+		if (!startsWord(body, peer.reply_prefix) || (best && r.id < best.id)) continue;
+		const { tag, text } = splitChatTag(body.slice(peer.reply_prefix.length).trim());
+		const detail = tag === chat ? decodeDetail(text) : undefined;
+		if (detail) best = { id: r.id, received_at: stamp(r), detail };
+	}
+	return best;
+}
+/** A repeated request for the same project's detail within this long is not posted again (the sender would not answer it either). */
+export const ASK_GAP_MS = 60_000;
 
 type Kept = { id: number; reply_prefix: string; received_at: number; snapshot: Snapshot };
 export const STATUS_FILE = "jandi-peer-status.json";
@@ -114,6 +131,8 @@ export function createPeerChats(deps: PeerChatDeps) {
 	let listed: Rec[] | undefined;   // the last messages the computer list read, for when JANDI is slow
 	let reading: Promise<Rec[]> | undefined;
 	let kept: Record<string, Kept> | undefined;   // the last snapshot per peer keyword, as saved
+	const details = new Map<string, KeptDetail>();   // the last answer per project key (`<keyword>@<chat>`)
+	const askedAt = new Map<string, number>();   // when the owner last asked about it
 
 	const keptFile = deps.dataDir ? join(deps.dataDir, "messengers", STATUS_FILE) : undefined;
 	const loadKept = (): Record<string, Kept> => {
@@ -256,6 +275,41 @@ export function createPeerChats(deps: PeerChatDeps) {
 				say(`jandi peer ${peer.keyword}: sent ${text ? 1 : 0} message(s) and ${files.length} file(s)`);
 			} catch (e) {
 				fail(peer, e);
+			}
+		},
+
+		/** One project's last answer (kept while this runs, so it outlives the room's last 100 messages), when it was last asked, and whether that
+		 *  computer's snapshot says it answers at all. JANDI out of reach is an error only when no answer is kept. */
+		async project(key: string): Promise<RelayProject> {
+			const { c, peer, chat } = await lookup(key);
+			if (!chat) throw new RelayError(msg().relay.gone, 404);
+			let recs: Rec[] | undefined;
+			try {
+				recs = await records(c);
+			} catch (e) {
+				if (!details.has(key)) return fail(peer, e);
+			}
+			const found = recs && detailOf(recs, peer, chat);
+			if (found && found.id > (details.get(key)?.id ?? 0)) details.set(key, found);
+			const k = details.get(key), asked = askedAt.get(key);
+			return { detail: k?.detail ?? null, ...(k?.received_at ? { received_at: k.received_at } : {}), ...(asked ? { asked_at: asked } : {}), supported: statusOf(peer, c.peers!, recs)?.snapshot.detail === true };
+		},
+
+		/** Posts `<keyword> #<chat> #dotz-project.v1 <json>` as the owner: a get at most once a minute per project, a write every time. */
+		async ask(key: string, ask: ProjectAsk): Promise<{ sent: boolean }> {
+			const { c, peer, chat } = await lookup(key);
+			if (!chat) throw new RelayError(msg().relay.gone, 404);
+			const t = now();
+			if (ask.op === "get" && t - (askedAt.get(key) ?? -Infinity) < ASK_GAP_MS) return { sent: false };
+			try {
+				await records(c);
+				await deps.client()!.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, messageBody(`${peer.keyword} ${projectAskText(chat, ask)}`));
+				cache = undefined;
+				askedAt.set(key, t);
+				say(`jandi peer ${peer.keyword}: asked about one project (${ask.op})`);
+				return { sent: true };
+			} catch (e) {
+				return fail(peer, e);
 			}
 		},
 	};
