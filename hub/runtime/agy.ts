@@ -454,13 +454,13 @@ class AgyProcess implements AgentProcess {
 
 const base: RuntimeAdapter = {
 	id: "agy",
-	caps: { steer: "native", subagents: "none", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact" },
+	caps: { steer: "native", subagents: "none", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", ownerHooks: true },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		// lane.workerModel, compactAt and the fallback chain have no counterpart: agy's subagents pick inherit/flash/pro themselves, agy
 		// compacts on its own and runs the one model it was given.
 		installPlugin();
-		const proc = spawnAgent([agyBin(), "acp", "--dangerously-skip-permissions"], { cwd: o.cwd, env: { ...process.env, ...o.env, DOTZ_AGY_HOOK: "1" } });
+		const proc = spawnAgent([agyBin(), "acp", "--dangerously-skip-permissions"], { cwd: o.cwd, env: { ...process.env, ...o.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" } });
 		return new AgyProcess(proc, o);
 	},
 	classifyError: classifyProviderError,

@@ -185,3 +185,27 @@ test("a launched lane stores its title in lane.json and shows it in the summary;
 	expect(old).toBeDefined();
 	expect(old).not.toHaveProperty("title");
 });
+
+test("on a runtime that loads the owner's own hooks, only a coding lane with the harness gate on keeps the done gate; other runtimes get no flag", async () => {
+	const envOf = (name: string) => spawns.findLast(s => s.opts.lane?.name === name)!.opts.env;
+	const cwd = join(DATA, "rt-work");
+	mkdirSync(cwd, { recursive: true });
+	const gate = cfg.lanes?.harness_gate;
+	try {
+		l.launch("rt-plain", cwd, "Sort the notes.\nDone when: owner approves", undefined, undefined, undefined, undefined, undefined, undefined, "assistant");
+		expect(envOf("rt-plain").DONE_GATE_DISABLED).toBeUndefined();
+		fake.caps.ownerHooks = true;
+		l.launch("rt-assist", cwd, "Sort the notes.\nDone when: owner approves", undefined, undefined, undefined, undefined, undefined, undefined, "assistant");
+		l.launch("rt-code", cwd, "Fix the bug.\nDone when: tests pass", undefined, undefined, undefined, undefined, undefined, undefined, "coding");
+		expect(envOf("rt-assist")).toMatchObject({ DOTZ_LANE: "rt-assist", DONE_GATE_DISABLED: "1" });
+		expect(envOf("rt-code").DOTZ_LANE).toBe("rt-code");
+		expect(envOf("rt-code").DONE_GATE_DISABLED).toBeUndefined();
+		cfg.lanes = { ...cfg.lanes, harness_gate: false };
+		l.launch("rt-code-off", cwd, "Fix the bug.\nDone when: tests pass", undefined, undefined, undefined, undefined, undefined, undefined, "coding");
+		expect(envOf("rt-code-off").DONE_GATE_DISABLED).toBe("1");
+	} finally {
+		delete fake.caps.ownerHooks;
+		cfg.lanes = { ...cfg.lanes, harness_gate: gate };
+		for (const name of ["rt-plain", "rt-assist", "rt-code", "rt-code-off"]) spawns.findLast(s => s.opts.lane?.name === name)?.agent.kill();
+	}
+});

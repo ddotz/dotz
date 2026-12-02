@@ -27,6 +27,7 @@ export interface RuntimeCaps {
 	modeInSystem?: boolean;
 	/** The process can load the coding harness payload when SpawnOpts.codingHarness names it, and the orchestrator's task workers can run the payload's done gate (hub/done-gate.ts); only omp does. */
 	doneGate?: boolean;
+	ownerHooks?: boolean;
 }
 
 // One row of the terminal view, before the hub stamps time and source on it and scrubs secrets.

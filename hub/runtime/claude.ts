@@ -497,7 +497,7 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined): 
 
 const base: RuntimeAdapter = {
 	id: "claude",
-	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: true },
+	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: true, ownerHooks: true },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
@@ -508,7 +508,7 @@ const base: RuntimeAdapter = {
 		const autocompact = o.lane ? Math.min(1_000_000, Math.max(100_000, o.lane.compactAt)) : undefined;
 		const proc = spawnAgent([CLAUDE, ...args(o, settings, autocompact)], {
 			cwd: o.cwd,
-			env: { ...process.env, ...o.env },
+			env: { ...process.env, ...o.env, DOTZ_RUNTIME: "claude" },
 		});
 		return new ClaudeProcess(proc, autocompact);
 	},

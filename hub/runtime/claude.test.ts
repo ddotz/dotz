@@ -141,6 +141,7 @@ test("spawn arguments: model, effort, fallback, settings with the deny hook, res
 	expect(arg("--autocompact")).toBe("300000");
 	expect(arg("--permission-mode")).toBe("bypassPermissions");
 	expect(script.env.DOTZ_LANE).toBe("x");
+	expect(script.env.DOTZ_RUNTIME).toBe("claude");
 
 	const settings = JSON.parse(readFileSync(arg("--settings"), "utf8"));
 	const hook = settings.hooks.PreToolUse[0];

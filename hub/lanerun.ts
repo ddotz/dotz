@@ -1,7 +1,7 @@
 import { type Lane, setStatus, dir, laneMode, laneWorkerModel, ownerNotes, hooks, pendingFile } from "./lanestate.ts";
 import { HARNESS_NAMES, runningModel, runtimeFor } from "./runtime/index.ts";
 import { msg } from "./i18n.ts";
-import { HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesKeepRecent } from "./config.ts";
+import { HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent } from "./config.ts";
 import { isExpensive } from "./lanegates.ts";
 import { markSteers, steerContract, steerToken } from "./steer-mark.ts";
 import { hubChain, Chain, keyedWorker, Reverter, workerKeyEnv } from "./fallback.ts";
@@ -108,7 +108,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	lane.chain = driven ? new Chain(lane.model, driven, parseSelector(lane.model).thinking) : undefined;
 	lane.capped = undefined;
 	let spawnModel = lane.model;
-	const env: Record<string, string> = { DOTZ_LANE: lane.name, ...(ownerAsked(lane) ? { DOTZ_OWNER_ASKED_FABLE: "1" } : {}) };
+	const env: Record<string, string> = { DOTZ_LANE: lane.name, ...(ownerAsked(lane) ? { DOTZ_OWNER_ASKED_FABLE: "1" } : {}), ...(runtimeFor("lane").caps.ownerHooks && !(laneMode(lane) === "coding" && lanesHarnessGate()) ? { DONE_GATE_DISABLED: "1" } : {}) };
 	if (lane.chain) {
 		const until = lane.chain.exhaustedUntil();
 		if (until !== undefined) {
