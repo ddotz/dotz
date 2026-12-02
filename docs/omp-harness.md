@@ -19,7 +19,7 @@ the owner's own.
 | `DOTZ_LANE=<name>` | a lane | guard: worker state per lane; repeat guard: no UI confirm, refuse instead |
 | `DOTZ_ORCHESTRATOR=1` | the orchestrator and conversation sessions | repeat guard: no UI confirm, refuse instead |
 | `DOTZ_CONV=<key>` | a conversation session | not read by the harness |
-| `DOTZ_CODING_HARNESS=<payload dir>` and `HARNESS_AGENT_HOME=<payload dir>` | a coding-mode omp lane (a process spawned with `SpawnOpts.codingHarness`); the hub's gate bootstrap of its worktree gets `HARNESS_AGENT_HOME` too | the dotz extension reads `DOTZ_CODING_HARNESS`: its copies of checks the payload's own extensions cover stand down, and only the rules dotz alone has stay in its guard (extension/guard-dotz.ts: a lane merges only through `dotz_merge`, shared dotz files are written by their owner, the quick chat's reach, usage-limit stop lines, eval-started workers, the expensive-model gate); `HARNESS_AGENT_HOME` is the payload folder the payload's extensions resolve their files and state from |
+| `DOTZ_CODING_HARNESS=<payload dir>` and `HARNESS_AGENT_HOME=<payload dir>` | a coding-mode omp or Claude Code lane (a process spawned with `SpawnOpts.codingHarness`); the hub's gate bootstrap of its worktree gets `HARNESS_AGENT_HOME` too | the dotz extension reads `DOTZ_CODING_HARNESS`: its copies of checks the payload's own extensions cover stand down, and only the rules dotz alone has stay in its guard (extension/guard-dotz.ts: a lane merges only through `dotz_merge`, shared dotz files are written by their owner, the quick chat's reach, usage-limit stop lines, eval-started workers, the expensive-model gate); `HARNESS_AGENT_HOME` is the payload folder the payload's extensions resolve their files and state from |
 
 A rename or a new meaning needs both sides in one step.
 
@@ -39,9 +39,20 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
 - A lane's mode is set once, at launch (`mode` in `lane.json` and on the lane in `/api/state`): the `mode` the launch asked for
   (`dotz_lane`, `POST /api/lanes`), else coding when the lane got a git worktree, else assistant. A `lane.json` from before modes
   holds no `mode` and reads by the same rule from its worktree. `dotz_lane` action `mode` (`POST /api/lanes/<name>/mode`) changes
-  it and restarts the lane on its session so the harness loads or drops; omp only, any other runtime refuses, because only omp can
-  load the harness. A switch to coding bootstraps the worktree before the resumed session's first message; any other restart or
+  it and restarts the lane on its session so the harness loads or drops; omp and Claude Code only (`caps.doneGate`), any other
+  runtime refuses, because only those two can load the harness. A switch to coding bootstraps the worktree before the resumed session's first message; any other restart or
   resume is not bootstrapped again.
+- Coding mode on Claude Code (`caps.doneGate: "plugin"`): stock Claude Code plus the same payload, loaded as a Claude Code plugin
+  (hub/runtime/claude.ts). `--setting-sources project,local` and `--strict-mcp-config` leave out the owner's `~/.claude` (user
+  CLAUDE.md, user settings with their hooks, `env` and `apiKeyHelper`, user plugins, skills and MCP servers) while the CLI's login
+  keeps working and the project's own `.claude/settings*.json` still load; `--plugin-dir <payload>` loads its skills, agents and
+  `adapters/claude/hooks.json` (bash guard, Bash outcomes, done gate), which keep their state under `<payload>/claude-hooks/`
+  because `HARNESS_AGENT_HOME` names the payload; the payload's `AGENTS.md`, `rules/harness-rules.md` and `rules/routines.md` go in
+  through `--append-system-prompt-file` (`<lane dir>/claude-harness-instructions.md`). dotz's own `--settings` deny hook and
+  `--mcp-config` server stay. Only the CLI's own login authenticates such a lane. dotz writes nothing into `~/.claude`. The lane
+  needs a payload that is a plugin (`.claude-plugin/plugin.json` and `adapters/claude/hooks.json`); without one it starts as before,
+  with the owner's setup. The hub bootstraps its worktree as for omp. Its Agent-tool workers run inside the same process with the
+  plugin's hooks; the omp-only parts (the dotz extension's per-worker bootstrap, orchestrator-guard) have no Claude counterpart.
 - Task workers of the orchestrator and of conversation sessions run no done gate; the orchestrator checks a worker's result.
 - The hub runs the gate bootstrap for a fresh lane worktree, and the dotz extension runs it for a worker's repos (its cwd
   repo at its first prompt, each changed repo before the stop judgement, once per repo per process); the model never does.
@@ -76,7 +87,13 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   ships into a sibling folder and swaps it in, so a failed ship keeps the old copy. `vendor/coding-harness/SHIPPED_FROM` holds the
   harness commit. The `vendor/` segment is what the harness's own done gate reads as vendored code, so a session that syncs a
   new copy is not judged for the copied lines.
-- Install: `hub/coding-harness-install.ts` runs once at every gateway start whose runtimes include omp, and `hub/main.ts` waits for it
+- The sync also adds the same commit's `adapters/` (runtime files only: no tests, tsconfig, `install.ts` or `launcher.ts`; taken with
+  `git archive`, never from the working tree) with their `../agent/` import paths rewritten to the payload layout, checks that every
+  relative import of those files resolves inside the payload, writes `.claude-plugin/plugin.json` (hooks: `./adapters/claude/hooks.json`)
+  and runs the harness's own personal-value scan (`personalHits` of that commit's ship.ts) over the whole result; any failure keeps
+  the old copy. `adapters/agy/` is bundled the same way.
+- Install: `hub/coding-harness-install.ts` runs once at every gateway start whose runtimes include omp or whose lanes run on a runtime
+  that loads the payload (`caps.doneGate`), and `hub/main.ts` waits for it
   before it starts the orchestrator and restores lanes, because both read the folder when they spawn. The wait is bounded (the
   `bun install` step stops after 120 s) and an install that fails is logged, never thrown. Every dotz version change
   (self-update, a re-run of `install.sh`, a `git pull`) ends in a gateway restart, so this one place sees each new copy;

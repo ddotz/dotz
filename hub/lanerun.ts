@@ -125,7 +125,8 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	const keyedWorkers = keyedWorker(env);
 	const workerModel = keyedWorkers ?? laneWorkerModel(lane);
 	lane.workerSlots = laneLimits(lane).workers;
-	const gate = runtimeFor("lane").caps.doneGate && laneMode(lane) === "coding" ? harnessGate() : undefined;
+	const loads = runtimeFor("lane").caps.doneGate;
+	const gate = loads && laneMode(lane) === "coding" ? harnessGate(loads) : undefined;
 	let proc: ReturnType<ReturnType<typeof runtimeFor>["start"]>;
 	try {
 	// posix_spawn with a missing cwd reports ENOENT for the binary (`omo`), which hides the real cause.

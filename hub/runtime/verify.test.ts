@@ -36,7 +36,6 @@ test("verifyRuntime: all probes pass -> ok and the report is saved", async () =>
 	const r = await verifyRuntime("claude", { adapter: stub, probes: allOk, version: "1.0.0", timeoutMs: 1000 });
 	expect(r.verdict).toBe("ok");
 	expect(r.items.map(i => i.id)).toEqual(checklistFor("claude").map(c => c.id));
-	expect(r.items.some(i => i.id === "user_isolation")).toBe(false);
 	expect(lastReport("claude")?.verdict).toBe("ok");
 	expect(lastReport("claude")?.version).toBe("1.0.0");
 });

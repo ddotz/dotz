@@ -5,9 +5,9 @@
 // it | an API error | a model fallback | a background task worker. Around it: spawn arguments, the per-run settings
 // with the deny hook, the hook itself, and reading a saved session.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { claude, claudeModel, recentExchanges } from "./claude.ts";
 import { denyReason } from "./claude-deny-hook.ts";
 import { detectBinary } from "./detect.ts";
@@ -171,6 +171,46 @@ test("spawn arguments name dotz's own MCP server with the session's role, so a C
 
 	const conv = spawnScripted({ role: "orchestrator", cwd: dir, model: "anthropic/claude-haiku-5-5", env: { DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "ch:7" } }).script;
 	expect(JSON.parse(conv.cmd[conv.cmd.indexOf("--mcp-config") + 1]!).mcpServers.dotz.env).toMatchObject({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "ch:7" });
+});
+
+test("a process handed the coding harness runs stock Claude Code plus the payload plugin and its instructions; any other process is spawned exactly as before", () => {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-claude-harness-"));
+	const payload = join(dir, "coding-harness");
+	const files: Record<string, string> = {
+		"extensions/done-gate.ts": "",
+		"harness/gate/bootstrap.ts": "",
+		".claude-plugin/plugin.json": "{}",
+		"adapters/claude/hooks.json": "{}",
+		"AGENTS.md": "# Agents\n",
+		"rules/harness-rules.md": '---\ndescription: "x"\nalwaysApply: true\n---\n# Orchestrator rules\n',
+		"rules/routines.md": "---\nalwaysApply: true\nagents: main\n---\nRoutines by request.\n",
+		"rules/typescript.md": "---\nscope: x\n---\nTypeScript only.\n",
+	};
+	for (const [f, text] of Object.entries(files)) {
+		mkdirSync(dirname(join(payload, f)), { recursive: true });
+		writeFileSync(join(payload, f), text);
+	}
+	const lane = { name: "x", dir: join(dir, "lane"), workerModel: "anthropic/claude-haiku-5-5", compactAt: 300_000, keepRecent: 30_000 };
+	const opts: SpawnOpts = { role: "lane", cwd: dir, model: "anthropic/claude-haiku-5-5", systemNote: "steer rule", env: { DOTZ_LANE: "x", DOTZ_DIR: dir }, lane };
+	const plain = spawnScripted(opts).script;
+	const coding = spawnScripted({ ...opts, codingHarness: payload }).script;
+	const harness = ["--setting-sources", "project,local", "--strict-mcp-config", "--plugin-dir", payload, "--append-system-prompt-file", join(lane.dir, "claude-harness-instructions.md")];
+	const at = coding.cmd.indexOf("--setting-sources");
+	expect(coding.cmd.slice(at, at + harness.length)).toEqual(harness);
+	expect([...coding.cmd.slice(0, at), ...coding.cmd.slice(at + harness.length)]).toEqual(plain.cmd);
+	expect(coding.cmd[coding.cmd.indexOf("--append-system-prompt") + 1]).toBe("steer rule");
+	expect(readFileSync(join(lane.dir, "claude-harness-instructions.md"), "utf8")).toBe("# Agents\n\n# Orchestrator rules\n\nRoutines by request.\n");
+
+	expect(coding.env).toMatchObject({ HARNESS_AGENT_HOME: payload, DOTZ_CODING_HARNESS: payload, DOTZ_LANE: "x", DOTZ_RUNTIME: "claude" });
+	expect(coding.env.PATH!.split(":")[0]).toBe(dirname(process.execPath));
+	const { HARNESS_AGENT_HOME: _h, DOTZ_CODING_HARNESS: _c, PATH: _p, ...rest } = coding.env;
+	const { PATH: plainPath, ...plainRest } = plain.env;
+	expect(rest).toEqual(plainRest);
+	expect(plainPath).toBe(process.env.PATH!);
+	expect("HARNESS_AGENT_HOME" in plain.env).toBe(false);
+
+	rmSync(join(payload, ".claude-plugin"), { recursive: true });
+	expect(() => spawnScripted({ ...opts, codingHarness: payload })).toThrow("is not an absolute folder holding a Claude Code plugin");
 });
 
 test("the session the hub keeps is Claude Code's session file once it exists, and a start with that file resumes its id", async () => {

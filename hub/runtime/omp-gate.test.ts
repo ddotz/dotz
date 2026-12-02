@@ -115,9 +115,10 @@ function spawnedOf(opts: SpawnOpts): Started & { overlay: string } {
 	return { ...spawn, overlay: readFileSync(config, "utf8") };
 }
 
-test("only omp declares that a lane's process can load the harness", () => {
-	expect(omp.caps.doneGate).toBe(true);
-	for (const id of ["omo", "claude"]) expect(adapters[id]?.caps.doneGate).toBeUndefined();
+test("omp loads the harness as extensions, Claude Code as a plugin, and the other runtimes cannot load it", () => {
+	expect(omp.caps.doneGate).toBe("extensions");
+	expect(adapters.claude?.caps.doneGate).toBe("plugin");
+	for (const id of ["omo", "agy"]) expect(adapters[id]?.caps.doneGate).toBeUndefined();
 });
 
 test("a coding lane with the payload installed and lanes.harness_gate unset is handed the payload folder, and its argv carries the payload's three extensions after dotz's own, then the folder", () => {

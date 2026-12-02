@@ -84,7 +84,8 @@ function record(opts: SpawnOpts): AgentProcess {
 const caps: RuntimeAdapter["caps"] = { steer: "native", subagents: "none", contextNumbers: "none", compact: "none", sessionTranscript: true, promptCacheKeepalive: false };
 // A runtime that loads the gate (as omp does), and OmO's own adapter with only its start swapped for the recorder: its caps and argv stay the real ones.
 const fakes: Record<string, RuntimeAdapter> = {
-	fakegate: { id: "omo", caps: { ...caps, doneGate: true }, start: record, classifyError: omp.classifyError, recentExchanges: () => undefined, detect: async () => ({ installed: true }) },
+	fakegate: { id: "omo", caps: { ...caps, doneGate: "extensions" }, start: record, classifyError: omp.classifyError, recentExchanges: () => undefined, detect: async () => ({ installed: true }) },
+	fakeplugin: { id: "claude", caps: { ...caps, doneGate: "plugin" }, start: record, classifyError: omp.classifyError, recentExchanges: () => undefined, detect: async () => ({ installed: true }) },
 	fakeomo: { ...omo, start: record },
 };
 
@@ -294,7 +295,7 @@ test("dotz_lane action=mode on a stopped lane takes effect at its next start; a 
 		const badLaunch = await fetch(`${url}/api/lanes`, { method: "POST", body: JSON.stringify({ name: "mode-bad", mode: "fast" }) });
 		expect(badLaunch.status).toBe(400);
 		cfg.lanes = { ...cfg.lanes, runtime: "fakeomo" };
-		await expect(tool.execute("c3", { action: "mode", name: "mode-stopped", mode: "assistant" })).rejects.toThrow(/not omp/);
+		await expect(tool.execute("c3", { action: "mode", name: "mode-stopped", mode: "assistant" })).rejects.toThrow(/cannot load the coding harness/);
 		expect([lane.mode, recorded("mode-stopped")]).toEqual(["coding", "coding"]);
 	} finally {
 		stop();
@@ -347,6 +348,25 @@ test("a payload that is not installed, or only half of it, does nothing, and the
 	expect(ompArgv(opts).some(a => a.startsWith(AGENT))).toBe(false);
 	expect(agent.sent).toHaveLength(1);
 	expect(calls()).toEqual([]);
+});
+
+test("a runtime that loads the payload as a Claude Code plugin gets it only when the payload is one, and then the same bootstrap runs before its first prompt", async () => {
+	cfg.lanes = { ...cfg.lanes, runtime: "fakeplugin" };
+	expect(harnessGate("plugin")).toBeUndefined();
+	const without = launch("plugin-none", repoWith());
+	expect("codingHarness" in without.opts).toBe(false);
+	expect(without.agent.sent).toHaveLength(1);
+	expect(calls()).toEqual([]);
+	install(PAYLOAD, [".claude-plugin/plugin.json", "adapters/claude/hooks.json"]);
+	expect(harnessGate("plugin")).toMatchObject({ dir: PAYLOAD, plugin: PAYLOAD });
+	const { lane, opts, agent } = launch("plugin-on", repoWith());
+	expect(opts.codingHarness).toBe(PAYLOAD);
+	await within(agent.first.promise, "the first prompt");
+	expect(agent.sent[0]!.gateFile).toBe(true);
+	expect(calls()).toEqual([lane.worktree!.path]);
+	withSession(lane);
+	expect(await l.setLaneMode("plugin-on", "assistant")).toBe("restarting");
+	expect("codingHarness" in spawns.at(-1)!.opts).toBe(false);
 });
 
 test("the note that the payload is missing is for an owner who set the key to true: the default on says nothing, true says it once", () => {

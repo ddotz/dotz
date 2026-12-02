@@ -17,12 +17,17 @@
 //    per-run `--settings` file; ~/.claude is never edited.
 //  - dotz tools: `--mcp-config` names dotz's own MCP server (dotz-mcp.ts), as agy's session/new does; the CLI lists them as
 //    `mcp__dotz__<name>`. The flag takes several values, so a flag must follow it.
+//  - coding harness (a process spawned with SpawnOpts.codingHarness): stock Claude Code plus the payload. `--setting-sources project,local` and
+//    `--strict-mcp-config` leave out the owner's user settings (CLAUDE.md, hooks, plugins, skills, MCP servers) while the login keeps working,
+//    `--plugin-dir` loads the payload folder as a plugin (its skills and hooks), and the payload's standing instructions go in through
+//    `--append-system-prompt-file`.
 import type { Subprocess } from "bun";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
-import { DATA_DIR, log, parseSelector } from "../config.ts";
+import { DATA_DIR, log, parseSelector, writeAtomic } from "../config.ts";
+import { codingHarnessEnv, codingHarnessFiles } from "../done-gate.ts";
 import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
 import { stripSteerMark } from "../steer-mark.ts";
@@ -67,6 +72,7 @@ const INTERNAL_USER = /^<(local-command|command-name|command-message|system-remi
 export class ClaudeFrames {
 	busy = false;
 	session: string | undefined;
+	lastInitFrame: Frame | undefined;
 	// A requested /compact is running: its init/result frames are not a turn.
 	compacting = false;
 	aborting = false;
@@ -126,6 +132,7 @@ export class ClaudeFrames {
 	private system(f: Frame, out: AgentEvent[]): void {
 		switch (f.subtype) {
 			case "init":
+				this.lastInitFrame = f;
 				this.model = typeof f.model === "string" ? f.model : this.model;
 				if (typeof f.session_id === "string" && f.session_id !== this.session) {
 					this.session = f.session_id;
@@ -309,6 +316,9 @@ class ClaudeProcess implements AgentProcess {
 	get pid(): number | undefined {
 		return this.proc.pid;
 	}
+	get lastInitFrame(): Frame | undefined {
+		return this.frames.lastInitFrame;
+	}
 	private push(...events: AgentEvent[]): void {
 		this.queue.push(...events);
 		this.wake?.();
@@ -464,7 +474,27 @@ export function recentExchanges(ref: string): string | undefined {
 	return withTouchedFiles(tail.join("\n\n"), files);
 }
 
-function args(o: SpawnOpts, settings: string, autocompact: number | undefined): string[] {
+const HARNESS_TEXTS = ["AGENTS.md", "rules/harness-rules.md", "rules/routines.md"];
+const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
+
+/** The payload's standing instructions (AGENTS.md and its two always-applied rules, without frontmatter) in one file under `dir`: Claude Code reads neither an AGENTS.md nor an omp rule file. */
+export function writeHarnessInstructions(payload: string, dir: string): string {
+	const text = HARNESS_TEXTS.map(f => join(payload, f)).filter(existsSync).map(f => readFileSync(f, "utf8").replace(FRONTMATTER, "").trim());
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "claude-harness-instructions.md");
+	writeAtomic(file, `${text.join("\n\n")}\n`);
+	return file;
+}
+
+const withBunOnPath = (path: string | undefined): string => [dirname(process.execPath), path].filter(Boolean).join(delimiter);
+
+function harnessArgs(payload: string, dir: string): string[] {
+	const h = codingHarnessFiles(payload);
+	if (!h?.plugin) throw new Error(`the coding harness ${payload} is not an absolute folder holding a Claude Code plugin (.claude-plugin/plugin.json, adapters/claude/hooks.json) and the gate bootstrap`);
+	return ["--setting-sources", "project,local", "--strict-mcp-config", "--plugin-dir", h.plugin, "--append-system-prompt-file", writeHarnessInstructions(h.dir, dir)];
+}
+
+function args(o: SpawnOpts, settings: string, autocompact: number | undefined, harness: string[]): string[] {
 	const { thinking } = parseSelector(o.model);
 	const effort = EFFORT[thinking];
 	const fallback = (o.fallback ?? []).flatMap(selector => {
@@ -490,6 +520,7 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined): 
 		...(fallback.length ? ["--fallback-model", fallback.join(",")] : []),
 		...(autocompact ? ["--autocompact", String(autocompact)] : []),
 		...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []),
+		...harness,
 		// Only a Claude session resumes; a reference from another runtime (an omp session file) starts fresh.
 		...(resume ? ["--resume", resume] : []),
 	];
@@ -497,7 +528,7 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined): 
 
 const base: RuntimeAdapter = {
 	id: "claude",
-	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: true, ownerHooks: true },
+	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: true, ownerHooks: true, doneGate: "plugin" },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
@@ -506,9 +537,11 @@ const base: RuntimeAdapter = {
 		// a --agents definition were both ignored by claude 2.1.296), so workers are not pinned to the lane's worker model.
 		// The CLI compacts itself at a token count (100k..1M); keepRecent has no counterpart.
 		const autocompact = o.lane ? Math.min(1_000_000, Math.max(100_000, o.lane.compactAt)) : undefined;
-		const proc = spawnAgent([CLAUDE, ...args(o, settings, autocompact)], {
+		const harness = o.codingHarness ? harnessArgs(o.codingHarness, o.lane?.dir ?? join(dataDir, "runtime")) : [];
+		const harnessEnv = o.codingHarness ? { ...codingHarnessEnv(o.codingHarness), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {};
+		const proc = spawnAgent([CLAUDE, ...args(o, settings, autocompact, harness)], {
 			cwd: o.cwd,
-			env: { ...process.env, ...o.env, DOTZ_RUNTIME: "claude" },
+			env: { ...process.env, ...o.env, ...harnessEnv, DOTZ_RUNTIME: "claude" },
 		});
 		return new ClaudeProcess(proc, autocompact);
 	},

@@ -6,7 +6,7 @@ import { codingHarnessDir } from "./coding-harness-install.ts";
 import { cfg, DATA_DIR, lanesHarnessGate, log } from "./config.ts";
 import { runLimited, type Ran } from "./run-limited.ts";
 import { NICE } from "./runtime/agent-proc.ts";
-import type { SendMode } from "./runtime/types.ts";
+import type { RuntimeCaps, SendMode } from "./runtime/types.ts";
 
 /**
  * The extension files an omp process loads from a coding harness payload (a pinned copy of the owner's harness in a folder dotz
@@ -18,7 +18,7 @@ import type { SendMode } from "./runtime/types.ts";
  */
 export const CODING_EXTENSIONS = ["done-gate", "orchestrator-guard", "harness-tools"];
 
-/** A usable payload: `extensions` are the files of CODING_EXTENSIONS that exist; `skills`, `rules`, `agents` and `context` (AGENTS.md) are paths, present only when they exist. */
+/** A usable payload: `extensions` are the files of CODING_EXTENSIONS that exist; `skills`, `rules`, `agents`, `context` (AGENTS.md) and `plugin` (the payload folder, when it is a Claude Code plugin: its manifest and hook list) are paths, present only when they exist. */
 export type CodingHarness = HarnessGate & {
 	dir: string;
 	extensions: string[];
@@ -26,6 +26,7 @@ export type CodingHarness = HarnessGate & {
 	rules?: string;
 	agents?: string;
 	context?: string;
+	plugin?: string;
 };
 
 const existing = (path: string): string | undefined => (existsSync(path) ? path : undefined);
@@ -43,6 +44,7 @@ export function codingHarnessFiles(dir: string): CodingHarness | undefined {
 		rules: existing(join(dir, "rules")),
 		agents: existing(join(dir, "agents")),
 		context: existing(join(dir, "AGENTS.md")),
+		plugin: existsSync(join(dir, ".claude-plugin", "plugin.json")) && existsSync(join(dir, "adapters", "claude", "hooks.json")) ? dir : undefined,
 	};
 }
 
@@ -68,15 +70,15 @@ let noted = false;
 function noteMissing(): void {
 	if (cfg.lanes?.harness_gate !== true || noted) return;
 	noted = true;
-	log(`lanes.harness_gate is true, but the coding harness dotz installs under ${DATA_DIR} at gateway start is not there, or its install did not finish (the "coding harness:" lines above say why; extensions/done-gate.ts and harness/gate/bootstrap.ts must be in it): coding lanes start without it`);
+	log(`lanes.harness_gate is true, but the coding harness dotz installs under ${DATA_DIR} at gateway start is not there, or its install did not finish (the "coding harness:" lines above say why; extensions/done-gate.ts and harness/gate/bootstrap.ts must be in it, and for Claude Code lanes .claude-plugin/plugin.json and adapters/claude/hooks.json): coding lanes start without it`);
 }
 
-/** The installed coding harness payload a coding lane loads (hub/lanerun.ts passes it to omp as `SpawnOpts.codingHarness`); undefined when `lanes.harness_gate` is false or dotz has no finished install of it. The owner's omp agent folder is never consulted. */
-export function harnessGate(): CodingHarness | undefined {
+/** The installed coding harness payload a coding lane loads (hub/lanerun.ts passes it as `SpawnOpts.codingHarness`), when it holds what a runtime that loads it as `kind` needs; undefined when `lanes.harness_gate` is false or dotz has no finished install of it. The owner's own agent folders are never consulted. */
+export function harnessGate(kind: NonNullable<RuntimeCaps["doneGate"]> = "extensions"): CodingHarness | undefined {
 	if (!lanesHarnessGate()) return undefined;
 	const dir = codingHarnessDir(DATA_DIR);
 	const payload = dir ? codingHarnessFiles(dir) : undefined;
-	if (payload) return payload;
+	if (payload && (kind === "extensions" || payload.plugin)) return payload;
 	noteMissing();
 	return undefined;
 }

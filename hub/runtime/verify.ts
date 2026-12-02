@@ -37,7 +37,7 @@ export const RUNTIME_LABEL: Record<string, string> = { omp: "omp", claude: "Clau
 const DETECT_ONLY: Record<string, { detect(): Promise<DetectResult> }> = { codex };
 
 // The checklist. `core` items block a switch when they do not pass; the others are adapted or turned off.
-export const CHECKLIST: { id: string; label: string; core: boolean; only?: RuntimeId }[] = [
+export const CHECKLIST: { id: string; label: string; core: boolean; only?: RuntimeId[] }[] = [
 	{ id: "turn", label: "한 턴 실행", core: true },
 	{ id: "model_effort", label: "모델·추론 강도 지정", core: true },
 	{ id: "resume", label: "세션 이어가기", core: true },
@@ -52,10 +52,10 @@ export const CHECKLIST: { id: string; label: string; core: boolean; only?: Runti
 	{ id: "workers_spawn", label: "작업자 생성", core: false },
 	{ id: "workers_isolated_patch", label: "격리 작업자 패치", core: false },
 	{ id: "fallback_chain", label: "모델 대체 체인", core: false },
-	{ id: "user_isolation", label: "사용자 설정 격리", core: false, only: "omp" },
+	{ id: "user_isolation", label: "사용자 설정 격리", core: false, only: ["omp", "claude"] },
 ];
 
-export const checklistFor = (id: RuntimeId) => CHECKLIST.filter(c => !c.only || c.only === id);
+export const checklistFor = (id: RuntimeId) => CHECKLIST.filter(c => !c.only || c.only.includes(id));
 
 // What the hub does when a non-core item is not provided: `adapted` = a hub-side substitute keeps the feature,
 // `disabled` = the feature is off for this runtime (recorded in the report and shown on the settings screen).

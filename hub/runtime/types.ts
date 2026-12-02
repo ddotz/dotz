@@ -25,8 +25,12 @@ export interface RuntimeCaps {
 	// The orchestrator's static contract (identity and MODE) goes in the process's system prompt, not its first message: a compaction leaves the system
 	// prompt alone and a resume builds it from the same text, so its prompt cache holds (omp). Without it both stay in the first message (OmO, claude).
 	modeInSystem?: boolean;
-	/** The process can load the coding harness payload when SpawnOpts.codingHarness names it, and the orchestrator's task workers can run the payload's done gate (hub/done-gate.ts); only omp does. */
-	doneGate?: boolean;
+	/**
+	 * The process can load the coding harness payload when SpawnOpts.codingHarness names it (hub/done-gate.ts), and how: "extensions" (omp: the payload's
+	 * extensions, and the dotz extension bootstraps the gate for the orchestrator's task workers), "plugin" (Claude Code: the payload folder as a plugin,
+	 * whose hooks guard and gate the lane). A lane's mode switch needs it.
+	 */
+	doneGate?: "extensions" | "plugin";
 	ownerHooks?: boolean;
 }
 

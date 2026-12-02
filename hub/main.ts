@@ -486,7 +486,7 @@ setUpdateNow(createUpdateNow({
 	current: diskCommit,
 	log,
 }));
-if (activeHarness().ids.includes("omp")) for (const l of await ensureCodingHarness(DATA_DIR).catch(e => [`coding harness install failed: ${e}`])) log(l);
+if (activeHarness().ids.includes("omp") || runtimeFor("lane").caps.doneGate) for (const l of await ensureCodingHarness(DATA_DIR).catch(e => [`coding harness install failed: ${e}`])) log(l);
 let replayed = 0;
 if (process.env.DOTZ_NO_ORCHESTRATOR !== "1") {
 	// OmO updated on disk under the running gateway: restart at the next idle point (hub/runtime/omo-engine-watch.ts, #26).

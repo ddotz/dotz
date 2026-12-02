@@ -513,7 +513,7 @@ test("verify for omp is no blanket ok: a failing probe surfaces in the report an
 	expect(by.turn).toBe("ok");
 	expect(report.verdict).toBe("blocked");
 	expect(report.items.every(i => i.result === "ok")).toBe(false);
-	expect(CHECKLIST.some(c => c.id === "user_isolation" && c.only === "omp")).toBe(true);
+	expect(CHECKLIST.some(c => c.id === "user_isolation" && c.only?.includes("omp"))).toBe(true);
 });
 
 test("verify for omp with its own probes and no omp binary reports nothing ok that was not run", async () => {

@@ -1,14 +1,17 @@
 // Compatibility probes of the Claude Code runtime (see verify.ts for how the runtime menu runs them): each one starts a
 // real `claude` process through the adapter in a temp cwd on a cheap model and checks one thing the hub relies on.
 // A probe that cannot run here answers `unsupported`/`disabled` with the reason instead of a guess.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { writeAtomic } from "../config.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter } from "./types.ts";
 import type { CheckResult, ProbeCtx } from "./verify.ts";
 
 export type ProbeOutcome = { result: CheckResult; note: string };
 export type Probes = Record<string, (ctx: ProbeCtx) => Promise<ProbeOutcome>>;
-export type ProbeStart = (o?: { model?: string; resume?: string; env?: Record<string, string>; fallback?: string[] }) => Run;
+type StartOpts = { model: string; resume?: string; env?: Record<string, string>; fallback?: string[]; codingHarness?: string };
+export type ProbeStart = (o?: Partial<StartOpts>) => Run;
 
 const fail = (note: string): ProbeOutcome => ({ result: "fail", note });
 const ok = (note: string): ProbeOutcome => ({ result: "ok", note });
@@ -33,7 +36,7 @@ export class Run {
 	readonly proc: AgentProcess;
 	private waiters: { pred: (e: AgentEvent) => boolean; from: number; resolve: (e: AgentEvent | undefined) => void }[] = [];
 	private closed = false;
-	constructor(adapter: RuntimeAdapter, ctx: ProbeCtx, id: string, o: { model: string; resume?: string; env?: Record<string, string>; fallback?: string[] }) {
+	constructor(adapter: RuntimeAdapter, ctx: ProbeCtx, id: string, o: StartOpts) {
 		if (!realProbesAllowed()) throw new Error("real runtime probes start only in a requested runtime check (POST /api/runtimes/<id>/verify {real:true}) or with DOTZ_E2E=1");
 		this.proc = adapter.start({
 			role: "lane",
@@ -41,6 +44,7 @@ export class Run {
 			model: o.model,
 			resume: o.resume,
 			fallback: o.fallback,
+			codingHarness: o.codingHarness,
 			env: o.env ?? {},
 			lane: { name: "probe", dir: join(ctx.cwd, `.dotz-probe-${id}`), workerModel: o.model, compactAt: 100_000, keepRecent: 10_000 },
 		});
@@ -81,6 +85,21 @@ export class Run {
 		this.proc.kill();
 		const gone = await Promise.race([this.proc.exited.then(() => true), Bun.sleep(3000).then(() => false)]);
 		if (!gone) this.proc.kill(true);
+	}
+}
+
+const PROBE_PAYLOAD: Record<string, string> = {
+	"extensions/done-gate.ts": "",
+	"harness/gate/bootstrap.ts": "",
+	".claude-plugin/plugin.json": `${JSON.stringify({ name: "dotz-probe-harness", version: "0.0.0", hooks: "./adapters/claude/hooks.json" })}\n`,
+	"adapters/claude/hooks.json": `${JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: 'touch "$HARNESS_AGENT_HOME/hook-ran"' }] }] } })}\n`,
+	"skills/probe-skill/SKILL.md": "---\nname: probe-skill\ndescription: dotz probe skill, never use it\n---\nNothing.\n",
+};
+
+function writePayload(dir: string): void {
+	for (const [f, text] of Object.entries(PROBE_PAYLOAD)) {
+		mkdirSync(dirname(join(dir, f)), { recursive: true });
+		writeAtomic(join(dir, f), text);
 	}
 }
 
@@ -246,6 +265,29 @@ export function makeProbes(adapter: RuntimeAdapter): Probes {
 			if (!updates.length) return fail("no task worker was reported (the Agent tool was not used)");
 			const last = updates.at(-1)!;
 			return { result: "adapted", note: `built-in Agent tool: worker reported live (${updates.length} updates, last "${last.status}"); the worker model is picked by the model per call (lanes.worker_model cannot be pinned); no orchestrator-guard brief rules, no worker fallback chain` };
+		}),
+
+		user_isolation: probe(async (ctx, start, ms) => {
+			const payload = join(ctx.cwd, ".dotz-probe-payload");
+			writePayload(payload);
+			const run = start({ codingHarness: payload });
+			await run.turn("Reply with exactly the single word PONG and nothing else.", ms);
+			const init = (run.proc as { lastInitFrame?: Record<string, any> }).lastInitFrame;
+			if (!init) return fail("the CLI sent no init frame");
+			const plugins = (init.plugins ?? []).filter((p: { path?: string }) => p.path !== "builtin").map((p: { name?: string }) => p.name);
+			const servers = (init.mcp_servers ?? []).map((m: { name?: string }) => m.name);
+			const skills: string[] = init.skills ?? [];
+			const userSkillsDir = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "skills");
+			const ownSkills = existsSync(userSkillsDir) ? readdirSync(userSkillsDir).filter(n => skills.includes(n)) : [];
+			const leaks = [
+				...plugins.filter((n: string) => n !== "dotz-probe-harness").map((n: string) => `plugin ${n}`),
+				...servers.filter((n: string) => n !== "dotz").map((n: string) => `MCP server ${n}`),
+				...ownSkills.map(n => `skill ${n}`),
+			];
+			if (leaks.length) return fail(`the owner's ${leaks.slice(0, 6).join(", ")}${leaks.length > 6 ? ` and ${leaks.length - 6} more` : ""} loaded in a coding harness process`);
+			if (!plugins.includes("dotz-probe-harness") || !skills.includes("dotz-probe-harness:probe-skill")) return fail(`the payload plugin or its skill did not load (plugins: ${plugins.join(", ") || "none"})`);
+			if (!existsSync(join(payload, "hook-ran"))) return fail("the payload plugin's hook did not run");
+			return ok(`a coding harness process loaded the payload plugin, its skill and hook, MCP servers ${servers.join(", ")}, and none of the owner's plugins, MCP servers or skills`);
 		}),
 
 		workers_isolated_patch: async () => ({ result: "unsupported", note: "isolated worker worktrees that return a reviewable .patch (omp task isolation + orchestrator-guard merge summary) have no equivalent; Claude Code workers edit the working tree directly" }),
