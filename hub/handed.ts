@@ -18,6 +18,12 @@ export function recordHanded(h: { to: string; from: string; text: string; handba
 	return handed_id;
 }
 
+/**
+ * The owner stopped the turn that handed this work over (`q`: that session's queue): the answer stays in its conversation's record and starts no
+ * turn there, as a stopped request's worker result does (prompts.ts onOrphanAnswer). A failure or a question still reaches him.
+ */
+export const answersStopped = (q: { stoppedByOwner(replyTo: string): boolean } | undefined, text: string, replyTo?: string): boolean => Boolean(replyTo && !isLoud(text) && q?.stoppedByOwner(replyTo));
+
 /** An answer to handed text is stored and shown but notifies no one, unless it opens [ask] or [fail] or an owner message still waits behind it. */
 export const hushedAnswer = (p: { handback?: true; bookkeeping?: true; replyTo?: string }, text: string, ownerWaits: (id: string) => boolean): { hushed: true } | undefined =>
 	(p.handback || p.bookkeeping) && !isLoud(text) && !(p.replyTo !== undefined && ownerWaits(p.replyTo)) ? { hushed: true } : undefined;

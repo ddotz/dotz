@@ -36,7 +36,7 @@ import { laneWork } from "./lanework.ts";
 import { digest } from "./convdigest.ts";
 import { createPrompts, type Pending, type Reply, type WorkLink } from "./prompts.ts";
 import { runSettled, scheduleRan } from "./schedule-fire.ts";
-import { recordHanded } from "./handed.ts";
+import { answersStopped, recordHanded } from "./handed.ts";
 import { createAskFollowup } from "./ask-followup.ts";
 import { handBackToLane } from "./lane-handback.ts";
 import { createSendLedger } from "./sendlog.ts";
@@ -143,9 +143,9 @@ function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => 
 		home: primaryTarget(key),
 		handBack: (from, text, replyTo) => {
 			if (from.startsWith("lane:")) return handBackToLane(from.slice(5), key, text);
-			const to = convs.get(from)?.primary ?? primaryTarget(from);
-			const handedId = recordHanded({ to, from: key, text, handback: true });
-			convs.deliverTo(from, `${msg().handbackLead} ${text}`, { target: to, replyTo, handback: true, handedId });
+			const to = convs.get(from)?.primary ?? primaryTarget(from), handedId = recordHanded({ to, from: key, text, handback: true });
+			if (answersStopped(convs.get(from)?.queue, text, replyTo)) log(`${from} got ${key}'s answer to work handed over in a turn the owner stopped; it starts no turn`);
+			else convs.deliverTo(from, `${msg().handbackLead} ${text}`, { target: to, replyTo, handback: true, handedId });
 		},
 		// The deferral acknowledgement is the gateway speaking, not the answer: it must leave the deferred prompt open.
 		announce: (target, text, worker) => void systemNote(target, text, "deferred", worker).catch(e => log(`deferral note to ${target} failed: ${e}`)),

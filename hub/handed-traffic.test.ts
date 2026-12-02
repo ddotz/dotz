@@ -197,6 +197,22 @@ test("each piece of work handed to main is queued under its own id, the one its 
 	expect(queue.queued().filter(p => p.from === "ch:96").map(p => p.handedId)).toEqual(ids);
 });
 
+test("main's answer to work handed over in a turn the owner then stopped is recorded there and starts no turn, unless it is a failure or a question", async () => {
+	const own = convs.ensure("ch:97").queue;
+	own.deliver("고쳐 줘", { target: "ch:97", replyTo: "o97" });
+	own.onPrompt("고쳐 줘");
+	await send(MAIN, { text: "fix it", from: "ch:97" });
+	await send(MAIN, { text: "and check it", from: "ch:97" });
+	own.cancel();
+	queue.onPrompt("[conversation ch:97] fix it");
+	queue.onAnswer("fixed");
+	expect(handed("ch:97")).toMatchObject([{ handback: true, text: "fixed" }]);
+	expect(own.queued().filter(p => p.handback)).toEqual([]);
+	queue.onPrompt("[conversation ch:97] and check it");
+	queue.onAnswer("[fail] the check could not run");
+	expect(own.queued().filter(p => p.handback).map(p => p.replyTo)).toEqual(["o97"]);
+});
+
 test("only the answer to a handed prompt names that handed text; the next turn's answer in the same conversation does not", () => {
 	const s = prompts();
 	s.turn("[handback] result", { target: "ch:1", handback: true, handedId: "h1" });
