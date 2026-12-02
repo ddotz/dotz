@@ -15,9 +15,9 @@ export interface Difference {
 /** Config keys that are filled once and then owned by the machine: the model-tiers extension rewrites `modelRoles` while omp runs, and omp owns `setupVersion`. */
 export const SEED_ONLY_KEYS: readonly string[] = ["modelRoles", "setupVersion"];
 
-const ROOTS = ["agent", "home"] as const;
+const ROOTS = ["agent"] as const;
 const CONFIG = "agent/config.yml";
-const HOME_FILES: Readonly<Record<string, string>> = { "home/AGENTS.md": "AGENTS.md" };
+const MACHINE_RULES = "agent/harness/machine-rules.json";
 const UNLISTED = new Set(["node_modules", "logs", ".DS_Store", "__pycache__"]);
 
 function walk(root: string, prefix: string): string[] {
@@ -28,18 +28,16 @@ function walk(root: string, prefix: string): string[] {
 	});
 }
 
-/** The paths the repo installs, relative to the repo: what git tracks under `agent/` and `home/`, or everything there when the source is not a git checkout. */
+/** The paths the repo installs, relative to the repo: what git tracks under `agent/`, or everything there when the source is not a git checkout. */
 export function payloadFiles(source: string): string[] {
 	const listed = spawnSync("git", ["-C", source, "ls-files", "-z", "--", ...ROOTS], { encoding: "utf8" });
 	const tracked = listed.status === 0 ? listed.stdout.split("\0").filter(path => path !== "") : [];
 	return (tracked.length > 0 ? tracked : ROOTS.flatMap(root => walk(source, root))).sort();
 }
 
-/** Where a payload file belongs under a home directory, or undefined for a path under `home/` that has no place. */
+/** Where a payload file belongs under a home directory, or undefined for a path outside `agent/`. */
 export function targetOf(home: string, file: string): string | undefined {
-	if (file.startsWith("agent/")) return join(home, ".omp", "agent", file.slice("agent/".length));
-	const place = HOME_FILES[file];
-	return place === undefined ? undefined : join(home, place);
+	return file.startsWith("agent/") ? join(home, ".omp", "agent", file.slice("agent/".length)) : undefined;
 }
 
 function yamlOf(path: string): Record<string, unknown> {
@@ -72,7 +70,7 @@ function staleDifferences(source: string, home: string): Difference[] {
 	if (removed.status !== 0) return [];
 	const realHome = realpathSync(home);
 	return removed.stdout.split("\0").flatMap((file): Difference[] => {
-		const target = file === "" ? undefined : targetOf(home, file);
+		const target = file === "" || file === MACHINE_RULES ? undefined : targetOf(home, file);
 		if (target === undefined || !existsSync(target)) return [];
 		const reachedThroughLink = realpathSync(dirname(target)) !== join(realHome, relative(home, dirname(target)));
 		return reachedThroughLink ? [] : [{ kind: "stale", path: target, detail: `the repo deleted or renamed ${file} since ${version.slice(0, 12)}; back it up, then delete it` }];
@@ -135,7 +133,7 @@ if (import.meta.main) {
 	const home = resolve(homeAt === -1 ? homedir() : (argv[homeAt + 1] ?? ""));
 	const source = comparisonSource(resolve(import.meta.dir, "..", ".."));
 	const known = argv.every((arg, i) => arg === "--home" || arg === "--skip-omp-check" || (homeAt !== -1 && i === homeAt + 1));
-	if (!known || !existsSync(join(source, "agent", "skills")) || !existsSync(join(source, "home"))) {
+	if (!known || !existsSync(join(source, "agent", "skills"))) {
 		console.error("usage: bun agent/harness/setup-verify.ts [--home <dir>] [--skip-omp-check]   (run it from a checkout of the repo, not from ~/.omp/agent)");
 		process.exitCode = 2;
 	} else {

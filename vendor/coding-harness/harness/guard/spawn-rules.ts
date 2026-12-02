@@ -14,7 +14,7 @@ export function effortProblem(spawnEffort: string | undefined, roleEffort: strin
 
 const FABLE_LIMIT_IDS = new Set(["anthropic:7d:fable", "anthropic:7d_fable", "claude:7d_fable"]);
 
-/** Model families whose requests fill the 7d window usage reports name `fable`. Mythos is one: measured 2026-11-20, the window went from 44% to 50% used while $91 of Mythos replies and no Fable reply ran on any machine of the account. */
+/** Model families whose requests fill the 7d usage window named `fable` (Mythos shares that window with Fable). */
 export const FABLE_WINDOW_FAMILIES: readonly string[] = ["fable", "mythos"];
 
 /** True when requests to `model` (an id or a `provider/model:effort` selector) fill the 7d Fable window. */

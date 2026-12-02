@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { logsDir } from "./agent-home.ts";
@@ -591,6 +591,7 @@ function parseBaseline(raw: unknown): Baseline | undefined {
 	return { windowEnd: raw.windowEnd, hours: raw.hours, cost: { total: cost.total, workers: cost.workers, main: cost.main, advisor: cost.advisor }, workerMaxLevel: { workers: max.workers, cost: max.cost } };
 }
 function loadBaseline(): Baseline | undefined {
+	if (arg("--baseline") === undefined && !existsSync(BASELINE_FILE)) return undefined;
 	try {
 		const parsed = parseBaseline(JSON.parse(readFileSync(BASELINE_FILE, "utf8")));
 		if (!parsed) console.error(`baseline ${BASELINE_FILE}: unexpected shape`);

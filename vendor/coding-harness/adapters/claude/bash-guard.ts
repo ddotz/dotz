@@ -8,7 +8,7 @@ import { deletionProblem } from "../../harness/guard/deletion.ts";
 import { failureStreak } from "../../harness/guard/loops.ts";
 import { machineRuleProblem, machineRules } from "../../harness/guard/machine-rules.ts";
 import { commandHead, shellSegments } from "../../harness/guard/shell.ts";
-import { historyFile, log } from "./log.ts";
+import { historyFile, log, STATE_DIR } from "./log.ts";
 
 const BUN_ONLY = "bun 전용 규칙: npm/pnpm/yarn/npx 대신 bun(`bun install`, `bun add`, `bun add -g`, `bunx`)을 쓰세요.";
 const NO_PLAYWRIGHT = "Playwright 브라우저 설치 금지: 웹 작업은 aside CLI를 쓰세요.";
@@ -164,7 +164,7 @@ export async function main(): Promise<void> {
   const input = JSON.parse(globalThis.harnessStdin ?? (await Bun.stdin.text()));
   if (input.tool_name !== "Bash") process.exit(0);
   const session = String(input.session_id ?? "");
-  process.env.HARNESS_AGENT_HOME ||= join(import.meta.dir, "../..");
+  process.env.HARNESS_AGENT_HOME ||= join(STATE_DIR, "harness-home");
   const found = problem(String(input.tool_input?.command ?? ""), input.cwd || process.cwd(), homedir(), readHistory(session));
   if (found) {
     console.error(found);

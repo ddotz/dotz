@@ -55,3 +55,5 @@ Make internals unreachable from outside the module, so an import from outside fa
 Two or more places list the same items, and adding an item means editing every list. An agent that sees one list updates only that one.
 
 Keep one list and derive the others from it. If a list cannot be derived, make the build fail when the lists disagree.
+
+Source: pstack skills/architect/references/design-red-flags.md (MIT, skill://ulw/references/LICENSE-pstack).

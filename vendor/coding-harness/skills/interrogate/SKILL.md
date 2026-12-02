@@ -39,3 +39,5 @@ Rerun every finding's command yourself. Keep a finding only when the output show
 - Dropped: per seat, how many findings were dropped and why (not reproduced, not against intent, style only).
 
 Do not fix anything here; fixing is the caller's next step.
+
+Source: pstack skills/interrogate/SKILL.md (MIT, skill://ulw/references/LICENSE-pstack).

@@ -56,3 +56,5 @@ Run the rubric checks and the repository's relevant tests on the grafted result.
 - each graft kept or dropped with its reason,
 - the verification commands and their results,
 - dropouts.
+
+Source: pstack skills/arena/SKILL.md (MIT, skill://ulw/references/LICENSE-pstack).

@@ -1,6 +1,6 @@
 # Review-bot triage
 
-Use this reference when the Babysit playbook (`skill://ulw/playbooks/babysit.md`) handles comments from a review bot or an automated security review. This owner's repos use `chatgpt-codex-connector[bot]`; the rubric applies to any such bot. The goal is not to ignore the bot by default. The goal is to stop treating every comment as a required code change. The main session triages, replies, and resolves; a worker may investigate a claim and returns evidence, never a GitHub write.
+Use this reference when the Babysit playbook (`skill://ulw/playbooks/babysit.md`) handles comments from a review bot or an automated security review. Examples are `chatgpt-codex-connector[bot]` and similar bots; the rubric applies to any of them. The goal is not to ignore the bot by default. The goal is to stop treating every comment as a required code change. The main session triages, replies, and resolves; a worker may investigate a claim and returns evidence, never a GitHub write.
 
 ## Decision rubric
 

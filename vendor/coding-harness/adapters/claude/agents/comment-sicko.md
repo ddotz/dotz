@@ -27,3 +27,5 @@ A long justification without a proven exception is a confession. Do not shorten 
 Every flag names code inside the scope and tells the truth. Invent nothing. Do not judge style, naming, or logic that is not a comment or a comment's symptom.
 
 Final answer: the files you read, the count of comments you would delete, then one line per flag as `path:line | KILL or MUST KILL | symbol | reason`, then skips with the exception that saved each one. At most ~800 characters plus the flag lines. No transcript.
+
+Source: pstack agents/comment-sicko.md (MIT, skill://ulw/references/LICENSE-pstack).

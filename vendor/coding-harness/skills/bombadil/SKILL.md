@@ -6,10 +6,10 @@ description: "Property-based UI fuzzing with Bombadil (Antithesis, MIT): it clic
 
 Example tests check the paths you thought of. Bombadil explores the ones you did not, and checks rules in every state it reaches.
 
-## Setup (this machine)
+## Setup
 
-- Binary: `~/.local/bin/bombadil` (v0.7.10, `bombadil --version`). Missing: `curl -L -o ~/.local/bin/bombadil https://github.com/antithesishq/bombadil/releases/download/v0.7.10/bombadil-aarch64-darwin && chmod +x ~/.local/bin/bombadil`.
-- Browser: without `CHROME` it launches `/Applications/Google Chrome.app`, which crashes under Kaku. Always set it to Playwright's Chrome for Testing and run headless (the guard blocks `bombadil browser test|fuzz` without `CHROME=`):
+- Binary: `bombadil` on PATH (written against v0.7.10, `bombadil --version`). Missing: download the release asset for your platform from https://github.com/antithesishq/bombadil/releases/tag/v0.7.10 (macOS arm64: `bombadil-aarch64-darwin`), `chmod +x` it and put it on PATH.
+- Browser: without `CHROME` it launches `/Applications/Google Chrome.app`, which crashes under some terminals (Kaku). Set it to Playwright's Chrome for Testing and run headless (where `noChrome` is on, the guard blocks `bombadil browser test|fuzz` without `CHROME=`; macOS arm64 path):
 
       CHROME="$(ls -d ~/Library/Caches/ms-playwright/chromium-*/chrome-mac-arm64 | tail -1)/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
 
@@ -40,6 +40,6 @@ Example tests check the paths you thought of. Bombadil explores the ones you did
 ## Read the result
 
 - A violation prints the property and the trace path. Reproduce it exactly with `--reproduce <trace-dir>`, then confirm it by hand through the verify skill's drive before calling it a bug.
-- `bombadil browser inspect <trace-dir>` opens a viewer in a browser; on this machine view the screenshots in `<trace-dir>/screenshots/` instead.
+- `bombadil browser inspect <trace-dir>` opens a viewer in a browser; where no browser may be opened, view the screenshots in `<trace-dir>/screenshots/` instead.
 - WARN lines about quiescence timers are tool noise, not violations.
 - Reply: time budget, states explored (lines in `trace.jsonl`), properties checked, each violation with its reproduce command, and what the run could not reach (screens behind auth or native shells).

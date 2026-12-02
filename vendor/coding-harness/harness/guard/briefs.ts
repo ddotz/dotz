@@ -49,9 +49,9 @@ function withBriefFiles(text: string, read: (path: string) => string | undefined
  * Checkout roots an isolated worker must not reach by absolute path: the cwd's own toplevel, the repo's main checkout
  * (a lane worktree's brief still names the main checkout) and, in a checkout slot, the folder the slot belongs to.
  * omp copies the repo but does not remap absolute paths, so a
- * brief with /abs/repo/file makes the worker edit the real repo (onboard-perms lane, 2026-10-17). git prints resolved
+ * brief with /abs/repo/file makes the worker edit the real repo. git prints resolved
  * paths, while briefs use the path the session was started with: /tmp/x resolves to /private/tmp/x on macOS and the
- * brief's /tmp/x passed through unchanged (ulwp probe, 2026-11-16). Both spellings count.
+ * brief's /tmp/x passed through unchanged. Both spellings count.
  */
 export function checkoutRoots(cwd: string): string[] {
 	try {

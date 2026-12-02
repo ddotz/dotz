@@ -1,6 +1,6 @@
 {
   "name": "harness-foundation",
-  "version": "0.0.0+4e563f554e3a",
+  "version": "0.0.0+606ed81e206a",
   "description": "The coding harness dotz loads into a coding lane: its skills, guard and done gate.",
   "hooks": "./adapters/claude/hooks.json",
   "agents": [

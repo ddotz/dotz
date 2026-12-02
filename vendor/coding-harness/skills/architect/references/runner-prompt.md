@@ -20,3 +20,5 @@ Apply the following discipline. The judge compares candidates on these axes to p
 - Short call chains. If tracing the flow needs more than three files, flatten the hierarchy (`skill://principle-laziness-protocol`, `skill://principle-minimize-reader-load`).
 
 You are one of several parallel candidates, each seated on a different tier. Produce the best design your seat can make. Do not hedge against the others. Differences between candidates are the signal used to pick a base and graft. Converging on a safe-looking middle defeats the exploration.
+
+Source: pstack skills/architect/references/runner-prompt.md (MIT, skill://ulw/references/LICENSE-pstack).

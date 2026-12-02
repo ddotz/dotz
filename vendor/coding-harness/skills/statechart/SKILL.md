@@ -12,11 +12,11 @@ Tool: vendored from pstack (MIT, `scripts/LICENSE-pstack`) with its test suite. 
 
 Work in a scratch folder outside the repo (`/tmp/sc-<slug>/`). Write `SPEC.tla`, `SPEC.cfg`, and a view module, then:
 
-    TLA2TOOLS=~/.cache/statechart/tla2tools.jar JAVA=/opt/homebrew/bin/java \
+    TLA2TOOLS=~/.cache/statechart/tla2tools.jar \
       bun skill://statechart/scripts/statechart.ts SPEC.tla --config SPEC.cfg --view view.ts --out out-1
 
 - `--out` must be a new folder each run. Exit 0 = every rule holds, 1 = a rule breaks (both write `chart.mmd` + report), 2 = error.
-- Jar missing: download tla2tools.jar v1.7.4 from the tlaplus GitHub releases and check sha256 starts `936a262061c91469` before use.
+- `JAVA` names another java binary (default: `java` on PATH). Jar missing: download tla2tools.jar v1.7.4 from the tlaplus GitHub releases and check sha256 starts `936a262061c91469` before use.
 
 ## Spec
 
@@ -43,3 +43,5 @@ Work in a scratch folder outside the repo (`/tmp/sc-<slug>/`). Write `SPEC.tla`,
 - Show `chart.mmd` as a mermaid block. Render charts with Pele: when the user asks for an image, or a chart is too large to read as text, follow `references/render.md` (Pele is fetched on demand with `bunx`; use no other renderer unless asked).
 - One line per bug: the rule, the reader's sentence for that rule, and the numbered path. Say what the model leaves out, and which steps the chart hides. Give the command that makes the files again, with a new `--out` folder.
 - Replay each bug path against the real code (a test or a verify-skill drive, one step per action). A path that does not reproduce means the model is wrong until shown otherwise.
+
+Source: pstack skills/statechart/SKILL.md (MIT, skill://statechart/scripts/LICENSE-pstack).

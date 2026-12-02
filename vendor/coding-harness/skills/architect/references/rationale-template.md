@@ -33,3 +33,5 @@ The prose that ships alongside the type sketch. One page. Sentence-case headings
 ## Next implementation step
 
 *The first thing to build against the sketch. One sentence. What you would start writing immediately after synthesis (or after Phase C sign-off, if a checkpoint was opted into).*
+
+Source: pstack skills/architect/references/rationale-template.md (MIT, skill://ulw/references/LICENSE-pstack).

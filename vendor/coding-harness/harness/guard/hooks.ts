@@ -71,7 +71,7 @@ type WorkerInput = { input: Fields; additionalContext?: string };
  *
  * In workers the 1h cache TTL is dropped so worker prefixes use the 5-minute cache (a 1.25x write instead of 2x; workers
  * re-read within 5 minutes). External-impact commands (push, PR, publish, deploy, ssh, outbound writes) are blocked in
- * workers and handed back: the orchestrator judges and runs them (user decision 2026-10-14).
+ * workers and handed back: the orchestrator judges and runs them.
  *
  * The repeat guard fills in what each call returned, so an identical call whose output changes (a poll) is not counted
  * as a loop; that step runs before the main-session-only return, because workers are guarded too. A history idle for

@@ -8,7 +8,7 @@ Two modes. CREATE when the repo has no `.omp/skills/verify-*/`. MAINTAIN when it
 
 The output is read cold by a future agent. Every recipe must be runnable as written.
 
-## Surfaces on this machine
+## Surfaces
 
 | Surface | Drive | Proof | Status |
 |---|---|---|---|
@@ -16,9 +16,9 @@ The output is read cold by a future agent. Every recipe must be runnable as writ
 | Existing project harness (Playwright, component runners, CLI tests) | the project's own command | its output plus a screenshot or artifact it writes | drivable; prefer it when it exists |
 | CLI / TUI | one tmux session per drive (`tmux new -d`, `send-keys`, `capture-pane -p`) | captured pane text | drivable |
 | HTTP service | `curl` against the launched instance | response + side effect (row, file) | drivable |
-| Electron | launch with `--remote-debugging-port=<free port>`, attach over CDP | as web | untested here: prove once before relying |
+| Electron | launch with `--remote-debugging-port=<free port>`, attach over CDP | as web | prove once before relying |
 | Tauri (macOS WKWebView) | web layer only, through the Vite dev URL in `aside repl`; native commands absent | as web, labelled `partial: web layer only` | partial |
-| Native iOS / Android | none (no simulator devices, no adb/idb/maestro) | none | `not drivable here` |
+| Native iOS / Android | only where the machine has simulator devices or adb/idb/maestro | as the driver gives | `not drivable` without one |
 
 A surface marked partial or not drivable is reported as such. Never pass it off as verified through another path.
 
@@ -70,3 +70,5 @@ A surface marked partial or not drivable is reported as such. Never pass it off 
 - A toast or a green test is not proof of the visible result. Capture the resulting state.
 - Layout or styling changes also run `skill://visual-diff`.
 - A web or terminal app with many screens: after the feature drives pass, run `skill://bombadil` against the same isolated instance for a short time budget; it explores sequences no recipe covers. Record its run command in the generated skill's Evidence section.
+
+Source: pstack skills/create-verification-skill and skills/maintain-verification-skill (MIT, skill://ulw/references/LICENSE-pstack).

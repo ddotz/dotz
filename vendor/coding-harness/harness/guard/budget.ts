@@ -99,7 +99,7 @@ export async function freshAnthropicLimits(): Promise<UsageLimit[] | undefined> 
 	return report.limits as UsageLimit[];
 }
 
-/** Why a fan-out of `workers` workers is too much for the 5h window (it would leave under 10%), or undefined. The 7d window never gates (owner rule 2026-10-18); its remaining % is only shown in the 5h message. */
+/** Why a fan-out of `workers` workers is too much for the 5h window (it would leave under 10%), or undefined. The 7d window never gates; its remaining % is only shown in the 5h message. */
 export function budgetProblem(limits: Limit[], workers: number, est = BUDGET_5H_EST): string | undefined {
 	const clock = (ms?: number) => (ms ? new Date(ms).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "?");
 	const five = limits.find(l => l.id === "anthropic:5h");

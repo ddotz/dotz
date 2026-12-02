@@ -41,7 +41,7 @@ const GLOB_CHARS = /[*?[]/;
 const HOME_FORMS = [/^~(?=\/|$)/, /^\$HOME(?=\/|$)/, /^\$\{HOME\}(?=\/|$)/];
 
 const REFUSED_PROTECTED = (verb: string, text: string, rel: string): string =>
-	`orchestrator-guard: \`${verb}\`가 보호 경로 "${text}"(~/${rel})를 지우거나 옮기거나 덮어쓰게 되어 막았어요. 이 보호 목록은 오너가 정한 규칙(2026-10-12)이라 에이전트가 풀 수 없습니다. 지우려는 대상이 이 목록과 무관하면 그 정확한 경로만 하나씩 적어 다시 실행하세요. 보호 대상 자체를 바꿔야 하면 오너에게 직접 요청하세요.`;
+	`orchestrator-guard: \`${verb}\`가 보호 경로 "${text}"(~/${rel})를 지우거나 옮기거나 덮어쓰게 되어 막았어요. 이 보호 목록은 머신 오너가 정한 규칙이라 에이전트가 풀 수 없습니다. 지우려는 대상이 이 목록과 무관하면 그 정확한 경로만 하나씩 적어 다시 실행하세요. 보호 대상 자체를 바꿔야 하면 오너에게 직접 요청하세요.`;
 const REFUSED_GLOB = (text: string): string =>
 	`orchestrator-guard: 재귀 삭제 대상 "${text}"는 glob(공통 접두사)이라 막았어요. 다른 세션이나 사용자의 파일까지 함께 지워질 수 있습니다. 이 세션이 만든 정확한 경로를 나열해(예: rm -rf /tmp/dz-1234 /tmp/dz-1235) 다시 실행하세요.`;
 

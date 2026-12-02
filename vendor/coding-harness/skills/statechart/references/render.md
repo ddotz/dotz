@@ -91,3 +91,5 @@ These colors are suggestions. They are the colors of the old skill. Put them in 
   }
 }
 ```
+
+Source: pstack skills/statechart/references/render.md (MIT, skill://statechart/scripts/LICENSE-pstack).

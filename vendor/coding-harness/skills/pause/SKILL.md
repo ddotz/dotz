@@ -28,3 +28,5 @@ description: "Pause or resume work safely: stop at a safe boundary and leave a r
 5. Name the resume point and pick the verdict: continue the execution, ship a finished recommendation, ratify or override a prior conclusion, or postmortem a failed run. Pick the playbook for the next step (via `skill://ulw` for code work) and continue. Before calling anything done, verify inherited claims on the real artifact at the current tree: a previous self-report is not proof.
 6. Delete `.omp/resume.md` once its next steps are done.
 7. Reply, in Korean plain text: where the prior session stopped, what you inherited vs redid (ideally nothing redone), the resume point, and the outcome.
+
+Source: adapted from pstack skills/poteto-mode/playbooks/pause-safely.md (MIT, skill://ulw/references/LICENSE-pstack).
