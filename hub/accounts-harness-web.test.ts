@@ -16,7 +16,9 @@ const ompAccounts = { mode: "auto", chosen: null, accounts: [], rules: {}, rules
 	providers: [{ id: "anthropic", name: "Claude 구독", auth: "oauth", multi: true, can_add: true, can_pin: false, can_delete: false, accounts: [{ name: "me@example.com", label: "me@example.com", order: 1, current: true, pinned: false, picked: false, blocked: null, blocked_until: null, blocked_tag: null, windows: [] }] }] };
 
 const limit = (group: string, window: string, label: string, remaining: number) => ({ id: `agy:${group}:${window}`, label: `${group} ${label}`, window, used: 100 - remaining, limit: 100, remaining, unit: "percent", resets_at: null, status: "ok" });
-const quota = { fetched_at: 1, providers: [{ provider: "agy", name: "Antigravity", limits: [limit("Gemini", "5h", "5시간 한도", 81), limit("Gemini", "7d", "7일 한도", 91)] }], unavailable: [] };
+const claudeCode: Harness = { id: "claude", name: "Claude Code", roles: BOTH, kind: "own", login: { checked: true, ready: true, accounts: 1, command: "claude auth login" } };
+const claudeLimit = { id: "anthropic:5h", label: "Claude 5 Hour", window: "5h", used: 38, limit: 100, remaining: 62, unit: "percent", resets_at: null, status: "ok" };
+const quota = { fetched_at: 1, providers: [{ provider: "anthropic", account: "me@example.com", limits: [claudeLimit] }, { provider: "agy", name: "Antigravity", limits: [limit("Gemini", "5h", "5시간 한도", 81), limit("Gemini", "7d", "7일 한도", 91)] }], unavailable: [] };
 let loginVia = "omp";
 let harnesses: Harness[] | undefined;
 let providers: object[] = [];
@@ -90,6 +92,15 @@ test("a signed-out agy says 로그인 필요, 로그인 opens the terminal with 
 	await run(v, `${OWN}.querySelectorAll("button")[1].click()`);
 	await waitFor(v, `${OWN}.querySelector(".tag").textContent === "로그인됨"`);
 	expect(calls.some(([m, p]) => m === "GET" && p === "/api/runtimes/agy/login")).toBe(true);
+});
+
+test("Claude Code's card shows the Claude limits the usage read already holds", async () => {
+	const v = await open(390, [claudeCode, store("omp", "omp", [])], [claudeLogin("omp")]);
+	const CARD = `document.querySelector('#accounts [data-harness="claude"]')`;
+	await waitFor(v, `${CARD}.querySelectorAll(".prow-lim").length === 1`);
+	await shot(v, "claude-390.png");
+	expect(await ev(v, `[...${CARD}.querySelectorAll(".prow-lim")].map(n => [n.querySelector(".k").textContent, n.querySelector(".v").textContent])`)).toEqual([["5시간", "62% 남음"]]);
+	expect(await ev(v, `[...${CARD}.querySelectorAll(".tag")].map(t => t.textContent)`)).toEqual(["로그인됨"]);
 });
 
 test("a harness that keeps the logins itself heads its own providers: OmO for the assistant, omp for the sessions", async () => {

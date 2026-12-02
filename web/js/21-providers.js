@@ -52,6 +52,7 @@ function provRow(p, g, own) {
 }
 const provAddButton = size => el("button", { class: `btn tonal ${size}`, type: "button", "data-prov-add": "", onclick: () => addProviderDialog() }, icon("add"), TX("settings.prov.add"));
 const provConnected = () => (P ? P.providers.filter(isConnected).length + (P.harnesses || []).filter(h => h.kind === "own" && h.login.ready).length : 0);
+const HARNESS_USAGE = { claude: "anthropic" };
 function harnessHead(h) {
   const l = h.kind === "own" ? h.login : null;
   const sub = h.roles.length ? TX("settings.upd.roles_in_use", { roles: h.roles.map(k => RT_ROLE[k]).join("·") }) : TX("settings.harness.helper");
@@ -60,7 +61,7 @@ function harnessHead(h) {
   const acts = l ? [el("button", { class: `btn inrow ${l.ready ? "text" : "tonal"}`, type: "button", onclick: () => openShell({ command: l.command }) }, l.ready ? TX("settings.prov.relogin") : TX("settings.login")),
     l.ready ? null : el("button", { class: "ib", type: "button", title: TX("connect.rt.login_recheck"), "aria-label": TX("connect.rt.login_recheck"), onclick: ev => recheck(ev.currentTarget) }, icon("refresh"))] : h.id === P.login_via ? [provAddButton("inrow")] : [];
   return el("div", { class: "list acc-hn", "data-harness": h.id }, el("div", { class: "li prow" }, el("span", { class: "lead" }, icon(RT_ICON[h.id] || "harness")),
-    el("div", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd", text: h.name }), tag), el("div", { class: "sup", text: sub })), liEnd(...acts)), l ? accLimRow({ id: h.id }) : null);
+    el("div", { class: "tx" }, el("div", { class: "heads" }, el("span", { class: "hd", text: h.name }), tag), el("div", { class: "sup", text: sub })), liEnd(...acts)), l ? accLimRow({ id: HARNESS_USAGE[h.id] || h.id }) : null);
 }
 function accountsEnter() { renderAccounts(); loadProviders(); loadAccounts(); if (!SQ) api("/api/quota").then(q => { noteQuota(q); if (current === "accounts") renderAccounts(); }, () => {}); }
 screenHooks("accounts", { enter: accountsEnter, aim: accFocusAsk });
