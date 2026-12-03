@@ -23,9 +23,9 @@ export type Turn = { prompt: Prompt; start: number; end?: number };
  * Handed work is one dispatch per hand-over: a session can hand main several pieces of work from one owner message, so that message's
  * id (`replyTo`, kept as the place the answer belongs to) does not tell them apart. A hand-over stored before it carried an id has none.
  */
-export const dispatchOf = (p: { from?: string; handedId?: string }): string | undefined => (p.from ? p.handedId : undefined);
+export const dispatchOf = (p: { from?: string; handback?: true; handedId?: string }): string | undefined => p.handedId;
 /** What an answer settles: the hand-over for handed work, else the owner's message. */
-export const settledKey = (p: { from?: string; handedId?: string; replyTo?: string }): string | undefined => (dispatchOf(p) ? `handed:${dispatchOf(p)}` : p.replyTo);
+export const settledKey = (p: { from?: string; handback?: true; handedId?: string; replyTo?: string }): string | undefined => (dispatchOf(p) ? `handed:${dispatchOf(p)}` : p.replyTo);
 /** The same for the request a worker was spawned for, when the prompt itself is gone. */
 export const linkKey = (l: WorkLink): string | undefined => (l.handedId ? `handed:${l.handedId}` : l.replyTo);
 /** The hand-over labels a prompt carries through pending.json. */

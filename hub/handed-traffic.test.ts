@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HUB_TOKEN } from "./config.ts";
 import { convs } from "./convsessions.ts";
-import { onEmit, type HubEvent } from "./events.ts";
+import { answeredIds, emit, historyEvents, onEmit, type HubEvent } from "./events.ts";
 import { feed, resetNoticesForTest, unreadCount } from "./notices-store.ts";
 import { createLedger } from "./open-ledger.ts";
 import { queue } from "./outbound.ts";
@@ -223,4 +223,64 @@ test("only the answer to a handed prompt names that handed text; the next turn's
 	s.q.onAnswer("unrelated report");
 	expect(s.state.posts).toMatchObject([{ text: "noted, nothing changed", handed_id: "h1" }, { text: "unrelated report" }]);
 	expect(s.state.posts[1]).not.toHaveProperty("handed_id");
+});
+
+test("a handback after quick already acknowledged replyTo is answered, not dropped, and replays only once per handedId", async () => {
+	const s = prompts();
+	s.turn("메인으로 보내서 분석해", { target: "web:quick", replyTo: "q1", owner: true });
+	s.q.onAnswer("방금 메인 세션으로 넘겼어요.");
+	await Promise.resolve();
+	s.state.working = false;
+	s.q.settleTurn();
+	expect(s.q.isAnswered("q1")).toBe(true);
+
+	s.turn("[main에서 돌아온 답] 분석 결과예요", { target: "web:quick", replyTo: "q1", handback: true, handedId: "hb1" });
+	s.q.onAnswer("메인 분석 결과 요약이에요.");
+	await Promise.resolve();
+	s.state.working = false;
+	s.q.settleTurn();
+	expect(s.state.posts.map(p => p.text)).toEqual(["방금 메인 세션으로 넘겼어요.", "메인 분석 결과 요약이에요."]);
+	expect(s.q.isAnswered("handed:hb1")).toBe(true);
+
+	s.turn("[main에서 돌아온 답] 중복", { target: "web:quick", replyTo: "q1", handback: true, handedId: "hb1" });
+	s.q.onAnswer("중복 답");
+	await Promise.resolve();
+	s.state.working = false;
+	s.q.settleTurn();
+	expect(s.state.posts).toHaveLength(2);
+
+	s.turn("[main에서 돌아온 답] 두 번째 결과", { target: "web:quick", replyTo: "q1", handback: true, handedId: "hb2" });
+	s.q.onAnswer("두 번째 요약이에요.");
+	await Promise.resolve();
+	expect(s.state.posts.at(-1)?.text).toBe("두 번째 요약이에요.");
+});
+
+test("replay keeps unfinished handed work even when the sender conversation posted an ack after forwarding, and answeredIds restores handed_id", () => {
+	const at = Date.now() - 5_000;
+	const delivered: string[] = [];
+	const s = prompts({ deliver: t => delivered.push(t), answeredSince: (target, ts) => target === "web:quick" && ts < Date.now() });
+	const n = s.q.replay(
+		[
+			{ text: "[conversation quick] 버그 수정해놔", at, target: "web:quick", replyTo: "4a21c23c", from: "quick", handedId: "fwd1" },
+			{ text: "[main에서 돌아온 답] 수정 완료", at, target: "web:quick", replyTo: "4a21c23c", handback: true, handedId: "hb-live" },
+		],
+		t => t,
+	);
+	expect(n).toBe(2);
+	expect(delivered).toHaveLength(2);
+
+	emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "web:quick", text: "완료 보고", reply_to: "4a21c23c", handed_id: "hb-done" });
+	expect(answeredIds()).toContain("handed:hb-done");
+});
+
+test("conv history resolves web and web:quick primary targets to main and quick events", async () => {
+	const tagMain = `conv-hist-main-${crypto.randomUUID().slice(0, 6)}`;
+	const tagQuick = `conv-hist-quick-${crypto.randomUUID().slice(0, 6)}`;
+	emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "web", text: tagMain });
+	emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "web:quick", text: tagQuick });
+	expect(historyEvents("web", 20).some(e => e.text === tagMain)).toBe(true);
+	expect(historyEvents("web:quick", 20).some(e => e.text === tagQuick)).toBe(true);
+	const res = await route(new Request("http://hub.test/api/conv-sessions/main/history?limit=20", { headers: { "x-dotz-token": HUB_TOKEN } }));
+	const body = (await res!.json()) as { events: HubEvent[] };
+	expect(body.events.some(e => e.text === tagMain)).toBe(true);
 });

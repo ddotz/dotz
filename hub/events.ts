@@ -354,7 +354,11 @@ export function tailEvents(file: string): HubEvent[] {
 export function answeredIds(): string[] {
 	return tailEvents(paths.outbox).flatMap(e => {
 		if (e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && e.ref) return [e.ref];
-		return e.kind === "out" && e.source === "orchestrator" && typeof e.reply_to === "string" && e.reply_to ? [e.reply_to] : [];
+		if (e.kind !== "out" || e.source !== "orchestrator") return [];
+		const ids: string[] = [];
+		if (typeof e.reply_to === "string" && e.reply_to) ids.push(e.reply_to);
+		if (typeof e.handed_id === "string" && e.handed_id) ids.push(`handed:${e.handed_id}`);
+		return ids;
 	});
 }
 
@@ -404,17 +408,18 @@ export function sentFiles(): ReadonlySet<string> {
 }
 
 function conversationEvents(target: string, before?: string): HubEvent[] {
+	const conv = target === "web" ? "main" : FIXED_CONV.exec(target)?.[1] ?? target;
 	const side = (file: string): HubEvent[] => {
 		const { tail, partial } = syncTail(file);
-		let list = tail?.byConv.get(target) ?? [];
-		if (partial && typeof partial.ts === "string" && eventTarget(partial) === target) insertSorted((list = [...list]), partial);
+		let list = tail?.byConv.get(conv) ?? [];
+		if (partial && typeof partial.ts === "string" && eventTarget(partial) === conv) insertSorted((list = [...list]), partial);
 		return before ? list.filter(e => e.ts < before) : list;
 	};
 	const inbox = side(paths.inbox), outbox = side(paths.outbox);
 	let all: HubEvent[] = [];
 	for (let i = 0, j = 0; i < inbox.length || j < outbox.length; ) all.push(j >= outbox.length || (i < inbox.length && inbox[i]!.ts.localeCompare(outbox[j]!.ts) <= 0) ? inbox[i++]! : outbox[j++]!);
 	// A post edited in place (update_key, e.g. a lane's worklog line) shows once, as its newest version.
-	if (target === "alert" || target === "worklog") {
+	if (conv === "alert" || conv === "worklog") {
 		const last = new Map<string, HubEvent>();
 		for (const e of all) if (e.kind === "out" && typeof e.update_key === "string" && e.update_key) last.set(e.update_key, e);
 		all = all.filter(e => !(e.kind === "out" && typeof e.update_key === "string" && e.update_key) || last.get(e.update_key) === e);
