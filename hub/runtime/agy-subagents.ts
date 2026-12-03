@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 
 type Json = Record<string, unknown>;
 type ToolCall = { name?: unknown; args?: Record<string, unknown> };
@@ -28,7 +28,7 @@ export const decodedArg = (v: unknown): unknown => {
 	}
 };
 
-function readTailText(file: string, maxBytes = 131_072): { mtime: number; text: string } | undefined {
+export function readTailText(file: string, maxBytes = 131_072): { mtime: number; size: number; text: string } | undefined {
 	let st: ReturnType<typeof statSync>;
 	try {
 		st = statSync(file);
@@ -37,13 +37,26 @@ function readTailText(file: string, maxBytes = 131_072): { mtime: number; text: 
 		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
 		throw e;
 	}
+	const start = Math.max(0, st.size - maxBytes);
+	const len = st.size - start;
+	if (len <= 0) return { mtime: st.mtimeMs, size: st.size, text: "" };
+	let fd: number | undefined;
 	try {
-		const raw = readFileSync(file, "utf8");
-		return { mtime: st.mtimeMs, text: raw.length > maxBytes ? raw.slice(-maxBytes) : raw };
+		fd = openSync(file, "r");
+		const buf = Buffer.allocUnsafe(len);
+		const got = readSync(fd, buf, 0, len, start);
+		let text = buf.toString("utf8", 0, got);
+		if (start > 0) {
+			const nl = text.indexOf("\n");
+			if (nl >= 0) text = text.slice(nl + 1);
+		}
+		return { mtime: st.mtimeMs, size: st.size, text };
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException)?.code;
 		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
 		throw e;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
 }
 
@@ -62,7 +75,8 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 	const tail = readTailText(s.transcript);
 	if (!tail) return undefined;
 	const lines = tail.text.trimEnd().split("\n");
-	for (let i = lines.length - 1; i >= Math.max(0, lines.length - 15); i--) {
+	const lastIdx = lines.length - 1;
+	for (let i = lastIdx; i >= Math.max(0, lines.length - 15); i--) {
 		let step: Json;
 		try {
 			step = JSON.parse(lines[i]!);
@@ -70,9 +84,9 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 			if (e instanceof SyntaxError) continue;
 			throw e;
 		}
-		const terminal = SUB_TERMINAL[String(step.status ?? "").toUpperCase()];
-		if (terminal) return { status: terminal };
 		if (step.type !== "PLANNER_RESPONSE") continue;
+		const terminal = SUB_TERMINAL[String(step.status ?? "").toUpperCase()];
+		if (terminal && i === lastIdx) return { status: terminal };
 		const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as ToolCall[]) : [];
 		if (calls.length) {
 			const last = calls.at(-1)!;
@@ -89,11 +103,21 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 	return parentHeard ? { status: "done" } : undefined;
 }
 
-export function scanParentTranscript(file: string): { created: { convId: string; transcript?: string }[]; replied: Set<string> } {
-	const tail = readTailText(file);
+export function scanParentTranscript(file: string, prevStamp?: string): { stamp: string; created: { convId: string; transcript?: string }[]; replied: Set<string> } | undefined {
+	let st: ReturnType<typeof statSync>;
+	try {
+		st = statSync(file);
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return { stamp: "", created: [], replied: new Set() };
+		throw e;
+	}
+	const stamp = `${st.mtimeMs}:${st.size}`;
+	if (prevStamp !== undefined && prevStamp === stamp) return undefined;
+	const tail = readTailText(file, 262_144);
 	const created: { convId: string; transcript?: string }[] = [];
 	const replied = new Set<string>();
-	if (!tail) return { created, replied };
+	if (!tail) return { stamp, created, replied };
 	const seen = new Set<string>();
 	for (const line of tail.text.trimEnd().split("\n")) {
 		let step: Json;
@@ -116,5 +140,5 @@ export function scanParentTranscript(file: string): { created: { convId: string;
 			if (sender) replied.add(sender);
 		}
 	}
-	return { created, replied };
+	return { stamp, created, replied };
 }

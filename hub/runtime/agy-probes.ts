@@ -4,6 +4,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { writeAtomic } from "../config.ts";
+import { transcriptItems } from "../activity.ts";
 import { BORN_IN, HARNESS_PLUGIN } from "./agy-home.ts";
 import { type ProbeOutcome, type Probes, writePayload } from "./claude-probes.ts";
 import { probeRunner } from "./omo-probes.ts";
@@ -76,15 +78,22 @@ export function makeAgyProbes(adapter: RuntimeAdapter, ownerGeminiDir = join(hom
 
 		compaction_events: probe(async (_ctx, start, ms) => {
 			const run = start();
-			await run.turn("Reply with exactly the single word hi.", ms);
+			const first = await run.turn("Reply with exactly the single word hi.", ms);
+			const beforeUsage = [...first].reverse().find(e => e.type === "usage" && typeof e.tokens === "number");
 			const from = run.events.length;
 			run.proc.compact();
 			const done = await run.waitFor(e => e.type === "compaction", ms, from);
 			if (!done || done.type !== "compaction") return fail("no compaction event after compact()");
 			if (done.state !== "done") return fail(`compaction failed: ${done.error}`);
 			if (run.events.slice(from).some(e => e.type === "turn_start")) return fail("a requested compaction was reported as a turn");
+			const before = beforeUsage?.type === "usage" ? beforeUsage.tokens : undefined;
+			const refreshFrom = run.events.length;
+			run.proc.refreshUsage();
+			await Bun.sleep(100);
+			const stale = run.events.slice(refreshFrom).find(e => e.type === "usage" && before !== undefined && e.tokens === before);
+			if (stale) return fail(`refreshUsage() re-emitted stale pre-compaction tokens (${before})`);
 			const after = await run.turn(PONG, ms);
-			return /PONG/i.test(answerOf(after)) ? ok("/compact -> compaction done (agy writes a CHECKPOINT); the session kept working") : fail("turn after compaction did not answer");
+			return /PONG/i.test(answerOf(after)) ? ok("/compact -> compaction done with tokensBefore, no stale usage re-emission, and the session kept working") : fail("turn after compaction did not answer");
 		}),
 
 		usage_report: probe(async (_ctx, start, ms) => {
@@ -157,7 +166,48 @@ export function makeAgyProbes(adapter: RuntimeAdapter, ownerGeminiDir = join(hom
 			const events = await start().turn("Use invoke_subagent to start ONE subagent whose only job is to run the shell command `echo from-worker` and report its output. When its result is back, reply with the output line only.", Math.max(ms, 240_000));
 			if (!toolCalls(events).some(c => c.tool === "invoke_subagent")) return fail("invoke_subagent was not used");
 			if (!/from-worker/.test(answerOf(events))) return fail(`the worker's result did not come back: "${answerOf(events).slice(0, 80)}"`);
-			return { result: "adapted", note: "agy's own invoke_subagent: the worker runs inside agy and shows as its tool call; its result comes back into the turn (no live worker frames; lanes.worker_model is not pinned, agy picks the subagent model)" };
+			const spawned = events.some(e => e.type === "workers_spawned");
+			const liveSub = events.some(e => e.type === "subagent");
+			if (!spawned || !liveSub) return fail("subagent ran without emitting live workers_spawned/subagent events");
+			return ok("invoke_subagent ran and emitted live workers_spawned/subagent events with result back in the turn");
+		}),
+
+		subagent_live: probe(async (_ctx, start, ms) => {
+			const events = await start().turn("Use invoke_subagent to run ONE quick subagent that replies with SUBAGENT-LIVE-OK. Reply with SUBAGENT-LIVE-OK once it reports back.", Math.max(ms, 240_000));
+			const spawned = events.find(e => e.type === "workers_spawned");
+			const sub = events.find(e => e.type === "subagent" && e.update.status === "running");
+			if (!spawned || !sub) return fail("no live workers_spawned/subagent(running) frames emitted");
+			if (!/SUBAGENT-LIVE-OK/i.test(answerOf(events))) return fail(`subagent reply missing: "${answerOf(events).slice(0, 80)}"`);
+			return ok("live subagent card frames (workers_spawned + subagent running) verified end to end");
+		}),
+
+		lane_session: probe(async (_ctx, start, ms) => {
+			const run = start({ role: "lane", model: "anthropic/claude-opus-5-5:medium" });
+			const events = await run.turn(PONG, ms);
+			if (!/PONG/i.test(answerOf(events))) return fail(`lane session did not answer PONG: "${answerOf(events).slice(0, 80)}"`);
+			const ref = await run.session(5000);
+			if (!ref) return fail("lane session reported no session ref");
+			const mapped = adapter.runsOn?.("anthropic/claude-opus-5-5:medium");
+			if (!mapped || !mapped.startsWith("agy/")) return fail(`non-native selector was not mapped via runsOn (${mapped ?? "none"})`);
+			return ok(`lane session ran on ${mapped} with session ref ${ref.slice(-36)}`);
+		}),
+
+		image_input: probe(async (ctx, start, ms) => {
+			const png = join(ctx.cwd, "probe-pixel.png");
+			writeAtomic(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+			const events = await start().turn(`[attachment] probe-pixel.png (image/png) ${png}\nAn image is attached. Reply with exactly IMAGE-OK.`, ms);
+			if (!/IMAGE-OK/i.test(answerOf(events))) return fail(`image attachment turn failed: "${answerOf(events).slice(0, 80)}"`);
+			return ok("local image attachment converted to ACP image block and answered cleanly");
+		}),
+
+		transcript_parse: probe(async (_ctx, start, ms) => {
+			const run = start();
+			await run.turn("Run `echo transcript-probe-ok` and reply with transcript-probe-ok.", ms);
+			const ref = await run.session(5000);
+			if (!ref) return fail("no session ref");
+			const items = await transcriptItems(ref, 40);
+			if (!items.some(i => i.type === "tool_call" || i.type === "text")) return fail(`transcriptItems parsed 0 activity items from ${ref}`);
+			return ok(`transcriptItems parsed ${items.length} activity rows from agy transcript.jsonl`);
 		}),
 
 		user_isolation: probe(async (ctx, start, ms) => {

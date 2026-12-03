@@ -723,15 +723,16 @@ export function createOrchestrator(opts: OrchOpts) {
 		orch.stoppedBy = "";
 		orch.stoppedAt = "";
 		orch.startedAt = now();
-		const pausedUntil = Date.parse(saved().pausedUntil ?? "");
-		const ownerPause = saved().pausedKind === "owner";
-		if (pausedUntil > Date.now() && !(ownerPause && authStamp() !== saved().pausedAuth)) {
+		const state = saved();
+		const pausedUntil = Date.parse(state.pausedUntil ?? "");
+		const ownerPause = state.pausedKind === "owner";
+		if (pausedUntil > Date.now() && !(ownerPause && authStamp() !== state.pausedAuth)) {
 			orch.status = "rate-limited";
 			orch.pauseKind = ownerPause ? "owner" : "rate";
 			orch.rateLimitedUntil = new Date(pausedUntil).toISOString();
 			pauseAlerted = true;
 			clearTimeout(resumeTimer);
-			armResume(pausedUntil - Date.now(), ownerPause, saved().pausedAuth ?? 0);
+			armResume(pausedUntil - Date.now(), ownerPause, state.pausedAuth ?? 0);
 			log(`${who} still paused on ${ownerPause ? "a billing/auth block" : "a usage limit"} until ${orch.rateLimitedUntil}; messages are held`);
 			if (!ownerPause) limitWatchNow(); // the limit may be over since the gateway last ran: one check now, not after LIMIT_WATCH_MS
 		}
@@ -833,7 +834,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			held.push({ text, header: owner });
 			return void (owner && abortAhead(orch.ctx, compaction.port));
 		}
-		if (!proc) { joinNext = Boolean(opts.light) && owner; start(); }
+		if (!proc) { joinNext = Boolean(opts.light || opts.seed) && owner; start(); }
 		sendOwner(text, owner, joinNext ? "steer" : "followUp"), (joinNext = false);
 		armWatchdog();
 	}

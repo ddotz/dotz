@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { agy, AGY_IMAGE_MODEL, AGY_TOOL_HYGIENE, agyModel, AgyUpdates, installPlugin, promptBlocks, recentExchanges } from "./agy.ts";
+import { agy, AGY_IMAGE_MODEL, AGY_TOOL_HYGIENE, agyModel, AgyUpdates, installPlugin, lastCompactionSummary, promptBlocks, recentExchanges } from "./agy.ts";
 import { pollSubagentTranscript, scanParentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
 import { transcriptItems } from "../activity.ts";
@@ -388,8 +388,10 @@ test("parent transcript discovery, subagent terminal status polling and activity
 	].join("\n") + "\n");
 
 	const scanned = scanParentTranscript(parentFile);
-	expect(scanned.created).toEqual([{ convId, transcript: subFile }]);
-	expect(scanned.replied.has(convId)).toBe(true);
+	expect(scanned).toBeDefined();
+	expect(scanned!.created).toEqual([{ convId, transcript: subFile }]);
+	expect(scanned!.replied.has(convId)).toBe(true);
+	expect(scanParentTranscript(parentFile, scanned!.stamp)).toBeUndefined();
 
 	writeFileSync(subFile, [
 		JSON.stringify({ type: "USER_INPUT", created_at: "2026-12-03T12:00:00Z", content: "<USER_REQUEST>\n점검해\n</USER_REQUEST>" }),
@@ -406,8 +408,45 @@ test("parent transcript discovery, subagent terminal status polling and activity
 	writeFileSync(errFile, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "ERROR", content: "boom" })}\n`);
 	expect(pollSubagentTranscript({ id: "c2", transcript: errFile, status: "running" }, false)).toEqual({ status: "failed" });
 
+	const toolErrFile = join(dir, "tool-err.jsonl");
+	writeFileSync(toolErrFile, [
+		JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "read_file", args: { Path: '"/missing"' } }] }),
+		JSON.stringify({ type: "GENERIC", status: "ERROR", error: "file does not exist", content: "file does not exist" }),
+	].join("\n") + "\n");
+	expect(pollSubagentTranscript({ id: "c3", transcript: toolErrFile, status: "running" }, false)).toEqual({ status: "running", tool: "read_file", intent: undefined });
+
 	const items = await transcriptItems(subFile);
 	expect(items.map(i => i.type)).toEqual(["status", "tool_call", "tool_result", "tool_call"]);
 	expect(items[1]).toMatchObject({ tool: "run_command", intent: "명령 실행" });
 	expect(items[2]).toMatchObject({ type: "tool_result", text: "hi", is_error: false });
+});
+
+test("agy resume omits systemPrompt.append, compact carries tokensBefore without stale refreshUsage, and lastCompactionSummary reads CHECKPOINT", async () => {
+	expect(agy.caps.modeInSystem).toBe(true);
+	const file = join(homedir(), ".gemini", "antigravity-cli", "brain", "s-1", ".system_generated", "logs", "transcript.jsonl");
+	const resumed = start({ resume: file });
+	await resumed.until(e => e.type === "session");
+	const resumeReq = received(resumed.log).find(m => m.method === "session/resume")!;
+	expect(resumeReq.params._meta).toBeUndefined();
+
+	const run = start();
+	run.proc.send("work", "prompt");
+	await run.until(turnEnds);
+	const from = run.events.length;
+	run.proc.compact();
+	const idx = await run.until(e => e.type === "compaction", from);
+	expect(run.events[idx]).toEqual({ type: "compaction", state: "done", tokensBefore: 12000 });
+	const afterCompact = run.events.length;
+	run.proc.refreshUsage();
+	run.proc.refreshSession();
+	await run.until(e => e.type === "session", afterCompact);
+	expect(run.events.slice(afterCompact).some(e => e.type === "usage")).toBe(false);
+
+	const ref = "cc101ec3-402e-4185-86a9-98d61b526a31";
+	const cpFile = join(mkdtempSync(join(tmpdir(), "agy-cp-")), "transcript.jsonl");
+	writeFileSync(cpFile, [
+		JSON.stringify({ source: "SYSTEM", type: "CHECKPOINT", content: "old summary" }),
+		JSON.stringify({ source: "SYSTEM", type: "CHECKPOINT", content: "newest checkpoint summary" }),
+	].join("\n") + "\n");
+	expect(lastCompactionSummary(ref, cpFile)).toBe("newest checkpoint summary");
 });

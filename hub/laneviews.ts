@@ -3,6 +3,7 @@ import { keyedSelector } from "./fallback.ts";
 import { laneLive, laneMode, laneWorkerModel, lanes } from "./lanestate.ts";
 import { ctxView } from "./context.ts";
 import { workersOf, kstClock, formatHeader } from "./lanevis.ts";
+import { adapters } from "./runtime/index.ts";
 import { homeChannel } from "./workchannels.ts";
 
 export function liveLanes(): { live: string[]; ended: string[] } {
@@ -10,33 +11,46 @@ export function liveLanes(): { live: string[]; ended: string[] } {
 	return { live: all.filter(laneLive).map(l => l.name), ended: all.filter(l => !laneLive(l)).map(l => l.name) };
 }
 
-export const laneModels = () => [...lanes.values()].map(l => ({ name: l.name, ...parseSelector(l.model), status: l.status, live: laneLive(l), running: Boolean(l.proc), worker_model: laneWorkerModel(l), worker_model_override: l.workerModel, ...(l.proc ? { active_model: l.activeModel, active_worker_model: l.activeWorkerModel } : {}) }));
+function laneRunModel(l: { runtime?: string; model: string; activeModel?: string }): string {
+	const raw = l.activeModel || l.model;
+	return (l.runtime && adapters[l.runtime]?.runsOn?.(raw)) || raw;
+}
+
+function laneRunWorkerModel(l: { runtime?: string; model: string; activeModel?: string; workerModel?: string; proc?: unknown; activeWorkerModel?: string }): string {
+	const raw = (l.proc && l.activeWorkerModel) || laneWorkerModel(l);
+	if (l.runtime === "agy" && !/^(agy|google)\//.test(raw)) return laneRunModel(l);
+	return (l.runtime && adapters[l.runtime]?.runsOn?.(raw)) || raw;
+}
+
+export const laneModels = () => [...lanes.values()].map(l => ({ name: l.name, ...parseSelector(l.model), status: l.status, live: laneLive(l), running: Boolean(l.proc), worker_model: laneRunWorkerModel(l), worker_model_override: l.workerModel, ...(l.proc ? { active_model: l.activeModel, active_worker_model: l.activeWorkerModel } : {}) }));
 
 export function laneSummary(): Array<Record<string, unknown>> {
-	return [...lanes.values()].map(l => ({
-		name: l.name,
-		...(l.title ? { title: l.title } : {}),
-		cwd: l.cwd,
-		// the checkout a worktree lane works for (its cwd is ~/.dotz/lanes/<name>/worktree)
-		...(l.worktree ? { repo: l.worktree.repo } : {}),
-		model: l.model,
-		mode: laneMode(l),
-		// the process runs on an API-key fallback entry (the chat bar shows "api사용중")
-		key_fallback: keyedSelector(l.activeModel),
-		// what its task workers run on: the running process's (a keyed copy, a switch made since launch), else the configured one
-		worker_model: (l.proc && l.activeWorkerModel) || laneWorkerModel(l),
-		status: l.status,
-		...(l.waiting ? { waiting: l.waiting } : {}),
-		live: laneLive(l),
-		startedAt: l.startedAt,
-		reports: l.reports,
-		claim: l.claim,
-		pendingAsk: l.pendingAsk,
-		sessionFile: l.sessionFile,
-		resumable: !l.proc && Boolean(l.sessionFile),
-		lastText: l.lastText.slice(0, 600),
-		context: ctxView(l.ctx),
-	}));
+	return [...lanes.values()].map(l => {
+		const live = laneLive(l);
+		const runModel = laneRunModel(l);
+		const claim = !live && l.claim && typeof l.claim.evidence === "string" && l.claim.evidence.length > 180 ? { ...l.claim, evidence: `${l.claim.evidence.slice(0, 179)}…` } : l.claim;
+		return {
+			name: l.name,
+			...(l.title ? { title: l.title } : {}),
+			cwd: l.cwd,
+			...(l.worktree ? { repo: l.worktree.repo } : {}),
+			model: runModel,
+			mode: laneMode(l),
+			key_fallback: keyedSelector(l.activeModel),
+			worker_model: laneRunWorkerModel(l),
+			status: l.status,
+			...(l.waiting ? { waiting: l.waiting } : {}),
+			live,
+			startedAt: l.startedAt,
+			reports: l.reports,
+			claim,
+			pendingAsk: l.pendingAsk,
+			sessionFile: l.sessionFile,
+			resumable: !l.proc && Boolean(l.sessionFile),
+			lastText: l.lastText.slice(0, live ? 600 : 180),
+			context: ctxView(l.ctx),
+		};
+	});
 }
 
 // The parent project of each session, from the gateway's channel map (docs/layers.md §1): a session started in a work channel
@@ -51,14 +65,19 @@ export function withHomes(rows: Array<Record<string, unknown>>, ch: { homes?: Re
 	});
 }
 
-// The `dotz_lane list` view: the lane summary plus what each lane is doing right now (running task workers with their last
-// tool intent, from the hub's own state) and when its last report went out. The new keys come first because the tool
-// output is cut at a fixed length, and a long lastText must not push the workers out of it.
+const LANE_LIST_ENDED_CAP = 12;
+
 export function laneList(): Array<Record<string, unknown>> {
-	return laneSummary().map(s => {
+	const rows = laneSummary().map(s => {
 		const lane = lanes.get(String(s.name))!;
 		return { name: s.name, status: s.status, workers: workersOf(`lane:${lane.name}`), last_report_at: lane.lastReportAt ?? null, last_report_kst: lane.lastReportAt ? kstClock(lane.lastReportAt) : null, ...s };
 	});
+	const liveRows = rows.filter(r => r.live);
+	const endedRows = rows
+		.filter(r => !r.live)
+		.sort((a, b) => String(b.last_report_at ?? b.startedAt ?? "").localeCompare(String(a.last_report_at ?? a.startedAt ?? "")))
+		.slice(0, LANE_LIST_ENDED_CAP);
+	return [...liveRows, ...endedRows];
 }
 
 // The leading line of an owner prompt (see formatHeader); empty when nothing runs.

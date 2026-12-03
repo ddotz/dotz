@@ -185,7 +185,9 @@ export class ClaudeFrames {
 			for (const b of content) {
 				if (b?.type !== "tool_result") continue;
 				const id = String(b.tool_use_id ?? "");
-				out.push({ type: "activity", row: { type: "tool_result", tool: this.toolNames.get(id), call_id: id, text: textOfBlocks(b.content), is_error: Boolean(b.is_error) } });
+				const tool = this.toolNames.get(id);
+				this.toolNames.delete(id);
+				out.push({ type: "activity", row: { type: "tool_result", tool, call_id: id, text: textOfBlocks(b.content), is_error: Boolean(b.is_error) } });
 			}
 			return;
 		}
@@ -455,14 +457,21 @@ const projectsDir = () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), 
 
 // Claude Code keeps a session at <config>/projects/<cwd with / and . as ->/<session id>.jsonl; the id is searched in every
 // project directory so the lookup does not depend on the cwd the session ran in.
+const sessionFileCache = new Map<string, string>();
 function sessionFile(ref: string): string | undefined {
 	if (ref.endsWith(".jsonl")) return existsSync(ref) ? ref : undefined;
 	if (!SESSION_ID.test(ref)) return undefined;
+	const cached = sessionFileCache.get(ref);
+	if (cached && existsSync(cached)) return cached;
 	const root = projectsDir();
 	if (!existsSync(root)) return undefined;
 	for (const dir of readdirSync(root)) {
 		const file = join(root, dir, `${ref}.jsonl`);
-		if (existsSync(file)) return file;
+		if (existsSync(file)) {
+			if (sessionFileCache.size > 128) sessionFileCache.delete(sessionFileCache.keys().next().value!);
+			sessionFileCache.set(ref, file);
+			return file;
+		}
 	}
 	return undefined;
 }

@@ -285,12 +285,22 @@ export class OmpProcess implements AgentProcess {
 	readonly exited: Promise<number>;
 	constructor(
 		private readonly proc: Subprocess<"pipe", "pipe", "pipe">,
-		// Request ids only tell the hub's two kinds of process apart in a wire log: `o` orchestrator, `h` lane.
 		private readonly idPrefix: string,
-		// Rewrites a frame of another pi-family runtime into the omp shape before it is read (omo.ts).
 		private readonly translate: (f: Frame) => Frame = f => f,
 	) {
 		this.exited = proc.exited;
+		void this.drainStderr();
+	}
+	private async drainStderr(): Promise<void> {
+		if (!this.proc.stderr) return;
+		const reader = this.proc.stderr.getReader();
+		try {
+			while (!(await reader.read()).done) {}
+		} catch (e) {
+			if (!(e instanceof Error)) throw e;
+		} finally {
+			reader.releaseLock();
+		}
 	}
 	get pid(): number | undefined {
 		return this.proc.pid;
@@ -299,7 +309,7 @@ export class OmpProcess implements AgentProcess {
 		const decoder = new TextDecoder();
 		let buffer = "";
 		for await (const chunk of this.proc.stdout) {
-			buffer += decoder.decode(chunk);
+			buffer += decoder.decode(chunk, { stream: true });
 			let nl: number;
 			while ((nl = buffer.indexOf("\n")) >= 0) {
 				const line = buffer.slice(0, nl);

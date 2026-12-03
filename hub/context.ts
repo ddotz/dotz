@@ -149,7 +149,7 @@ export function noteEvent(c: Ctx, ev: AgentEvent, port: CompactPort): void {
 		if (c.last && c.last.left === undefined && ev.tokens !== undefined && c.compaction.state === "done" && ev.tokens < (c.compaction.tokensBefore ?? Infinity)) c.last.left = ev.tokens;
 	} else if (ev.type === "compaction" && ev.state === "done") {
 		endAhead(c, "done");
-		c.compaction = { state: "done", at: now(), tokensBefore: ev.tokensBefore };
+		c.compaction = { state: "done", at: now(), tokensBefore: ev.tokensBefore ?? (c.tokens > 0 ? c.tokens : undefined) };
 		c.last = { at: Date.now() };
 		c.retried = false;
 		port.refreshUsage();

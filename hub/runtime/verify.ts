@@ -50,7 +50,11 @@ export const CHECKLIST: { id: string; label: string; core: boolean; only?: Runti
 	{ id: "dotz_tools", label: "게이트웨이 도구", core: false },
 	{ id: "tool_intent", label: "도구 호출 의도 표시", core: false },
 	{ id: "workers_spawn", label: "작업자 생성", core: false },
+	{ id: "subagent_live", label: "백그라운드·서브에이전트 추적", core: false },
 	{ id: "workers_isolated_patch", label: "격리 작업자 패치", core: false },
+	{ id: "lane_session", label: "별도 세션 기동·모델 매핑", core: false },
+	{ id: "image_input", label: "이미지 첨부 전달", core: false },
+	{ id: "transcript_parse", label: "대화 기록·활동 파싱", core: false },
 	{ id: "fallback_chain", label: "모델 대체 체인", core: false },
 	{ id: "user_isolation", label: "사용자 설정 격리", core: false, only: ["omp", "claude", "agy"] },
 ];
@@ -67,7 +71,11 @@ const ADJUST: Record<string, { result: "adapted" | "disabled"; note: string }> =
 	dotz_tools: { result: "disabled", note: "게이트웨이 도구(레인·기억 등)를 이 작업 프로그램에서는 쓰지 않아요" },
 	tool_intent: { result: "disabled", note: "도구 호출의 의도 줄을 보여주지 않아요" },
 	workers_spawn: { result: "disabled", note: "작업자(서브에이전트) 기능을 꺼요" },
+	subagent_live: { result: "adapted", note: "실시간 서브에이전트 카드 대신 세션 기록 기준으로 상태를 표시해요" },
 	workers_isolated_patch: { result: "disabled", note: "격리 작업자와 패치 병합을 꺼요" },
+	lane_session: { result: "adapted", note: "별도 세션은 기본 어댑터 설정으로 기동하고 모델 표시를 런타임 규칙에 맞춰 변환해요" },
+	image_input: { result: "adapted", note: "이미지는 경로 안내 줄로 넘겨요" },
+	transcript_parse: { result: "adapted", note: "실시간 활동 버퍼만으로 대화 흐름을 표시해요" },
 	fallback_chain: { result: "disabled", note: "대체 모델 순서를 이 작업 프로그램에서는 쓰지 않아요. 한도·오류 때는 기존처럼 기다렸다가 같은 모델로 다시 시도해요" },
 };
 
