@@ -20,6 +20,7 @@ const activity = [10, 20, 30, 40].flatMap(m => [
 	step(at(m, 1), "turn_start"),
 	step(at(m, 2), "tool_call", { tool: "bash", call_id: `c${m}`, args: "{\"command\":\"ls\"}" }),
 	step(at(m, 22), "tool_result", { tool: "bash", call_id: `c${m}`, text: "ok" }),
+	step(at(m, 25), "text", { text: "MID_TURN_DRAFT_LEAK" }),
 	step(at(m, 30), "turn_end"),
 ]);
 const hub = fakeHub({
@@ -54,6 +55,7 @@ for (const [width, height] of [[390, 844], [1280, 900]] as const) {
 		expect(await ev<string>(v, `document.querySelector("#tl").innerText`)).not.toContain("주간 정리");
 		await run(v, `document.querySelector("#tl > details.work summary").click()`);
 		expect(await ev<string>(v, `document.querySelector("#tl > details.work .wbody .a-text").textContent`)).toContain("zele cal events --today");
+		expect(await ev<string>(v, `document.querySelector("#tl > details.work .wbody").textContent`)).not.toContain("MID_TURN_DRAFT_LEAK");
 		expect(await ev<{ text: string; answer: string }[]>(v, `[...document.querySelectorAll("#tl .bm > .mt .wl-sess")].map(m => ({ text: m.textContent, answer: m.closest(".bm").textContent }))`)).toEqual([
 			{ text: "데모 점검에서", answer: expect.stringContaining("알림은 켜져 있어요.") },
 		]);
