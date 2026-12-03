@@ -39,7 +39,10 @@ export type Resumed = { sessions: number; lanes: number };
 export const liftEnv = {
 	usage: async (role: Role, models: string[] = []): Promise<{ account: string; omo: boolean; usable: boolean; spentScopes: string[] } | undefined> => {
 		if (runtimeIdOf(role) === "agy") {
-			const r = await agyUsage(Date.now(), undefined, true)?.catch(() => undefined);
+			const r = await agyUsage(Date.now(), undefined, true)?.catch(e => {
+				log(`agy usage check failed: ${(e as Error).message}`);
+				return undefined;
+			});
 			if (r?.kind !== "read" || !r.usage.limits.length) return undefined;
 			const targets = models.length ? models.map(m => parseModelTarget(runningModel(role, m)).model) : [""];
 			const active = targets.flatMap(m => primaryLimitsFor("agy", r.usage.limits, m));

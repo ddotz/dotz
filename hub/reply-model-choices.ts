@@ -61,8 +61,6 @@ export async function refreshReplyModelChoices(): Promise<void> {
 	setReplyModelChoices(replyModelChoices(await availableModels(), loadSettings().model));
 }
 
-// The 답장 기본값 setting (모델·폴백): the global reply-drafts `model`, "" = role default. Its options are the app field's, "" naming the
-// shipped default rather than the current one.
 export async function replyDefaultView(models?: readonly ModelInfo[]) {
 	const c = replyModelChoices(models ?? (await availableModels()));
 	const value = loadSettings().model ?? "";

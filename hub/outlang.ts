@@ -235,7 +235,7 @@ async function callAgyOneShot(system: string, text: string, selector: string | u
 				break;
 			}
 		} catch {
-			// non-json status line
+			errLines.push(outLines[i]!.slice(0, 300));
 		}
 	}
 	if (parsed?.status === "ERROR" || parsed?.error) throw new Error(parsed.error || "model call failed");
@@ -310,9 +310,10 @@ function sane(original: string, rewritten: string): string | undefined {
 
 // Messages to one target keep their order even when one of them waits for a rewrite.
 const tails = new Map<string, Promise<unknown>>();
+const settleQueue = (): void => {};
 export function inOrder<T>(target: string, run: () => Promise<T>): Promise<T> {
 	const next = (tails.get(target) ?? Promise.resolve()).then(run, run);
-	tails.set(target, next.catch(() => undefined));
+	tails.set(target, next.then(settleQueue, settleQueue));
 	return next;
 }
 
