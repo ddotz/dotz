@@ -168,6 +168,10 @@ function renderSubSheet() {
   const st = data.status || l.status || "";
   sheetHead({ name: data.description || l.description || d.title || data.agent || l.agent || TX("common.subagent"), sub: `${targetName(targetOfSource(d.source))} · ${TX("common.subagent")}`, tag: subKo[st] || st, tone: subTone(st), back: !!d.from });
   const m = modeOf(), items = data.items || [];
+  const last = items[items.length - 1];
+  const sig = `${d.id}|${m}|${st}|${d.err ? 1 : 0}|${d.data ? 1 : 0}|${items.length}|${last ? `${last.ts || ""}:${(last.text || "").length}` : ""}`;
+  if (shBody.dataset.subSig === sig) return;
+  shBody.dataset.subSig = sig;
   const stick = !shBody.dataset.init || shBody.scrollTop + shBody.clientHeight >= shBody.scrollHeight - 40;
   const top = shBody.scrollTop;
   const opened = new Set();

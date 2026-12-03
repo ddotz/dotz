@@ -107,6 +107,7 @@
 #chat-convo:not(.mon-side) { background: transparent; border-radius: 0; }
 .cv-foot { display: flex; justify-content: center; margin-top: var(--sp-2); }
 .cv-card { overflow: hidden; border-radius: var(--r-card); background: var(--card); }
+.cv-card .ended { margin-top: 0; }
 .cv-sec { margin: var(--sp-6) var(--sp-1) var(--sp-2); color: var(--fg-2); font: 600 14px/20px var(--font); }
 .cv-sec:first-child { margin-top: 0; }
 .cv-grp > .cv-sec:first-child { margin-top: var(--sp-6); }   /* 진행 중 leaving with its last session: header and card stay as they were */

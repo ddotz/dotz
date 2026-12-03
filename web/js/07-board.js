@@ -187,7 +187,7 @@ function makeBoard(container, key, opts = {}) {
     persist(); paint();
   }
   const ro = px && typeof ResizeObserver === "function" ? new ResizeObserver(() => measure()) : null;
-  function set(raw, keep = () => false) {
+  function set(raw, keep = () => false, deferMeasure = false) {
     if (act && !editing) { pending = [raw, keep]; return; }
     raw0 = raw;
     const items = raw.map(norm);
@@ -221,7 +221,7 @@ function makeBoard(container, key, opts = {}) {
     bar.hidden = !items.length;
     paint();
     if (ro) { ro.disconnect(); for (const it of items) { const n = it.fit && bodyOf(wraps.get(it.id)); if (n) ro.observe(n); } }
-    measure();
+    if (!deferMeasure) measure();
   }
   // Returns what takes the reset back (the order there was, kept in memory), or null when the stored order could not be cleared.
   function reset() {

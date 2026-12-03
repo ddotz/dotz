@@ -88,6 +88,7 @@ function runAction(r, t = target) {
   }
   // idle with tasks left only says why; no 계속하기 button (owner 2026-10-28: "계속하기 버튼 너무 거슬린다") - a message continues it.
   if (isLaneT(t)) return r.kind === "error" || r.kind === "stopped" ? { label: TX("misc.run.restart"), run: ev => runLaneRestart(laneOf(t), ev.currentTarget) } : null;
+  if ((isMailT(t) || isQuickT(t)) && r.kind !== "limited" && !(S && Array.isArray(S.convs) && S.convs.some(c => c.target === t))) return null;
   if (r.kind === "limited" || r.kind === "error") return { label: r.kind === "limited" ? TX("misc.retry_now") : TX("misc.retry"), run: ev => orchResume(ev.currentTarget, t) };
   if (isMailT(t) || isQuickT(t)) return null;
   if (r.kind === "stopped") return { label: TX("misc.run.restart"), run: ev => runRestart(ev.currentTarget, t) };
@@ -114,22 +115,23 @@ function syncLiveTags() {
   // The gateway's live status of a turn that has ended, and a session's last progress note, also of a session that is gone.
   if ((runStateOf() || (S && isLaneT(target))) && liveTone() !== "run") for (const t of tl.querySelectorAll(".lv .st-tag")) t.remove();
 }
-function paintRunState() {
-  syncLiveTags();
+function paintRunState(fromTick = false) {
+  if (!fromTick) syncLiveTags();
   const box = $("#runstate");
   if (!box) return;
   const r = runStateOf();
   box.hidden = !r;
   $("#composer").classList.toggle("rs-on", !!r);
-  if (!r) { RUN_MEMO.sig = ""; return; }
+  if (!r) { RUN_MEMO.sig = ""; RUN_MEMO.tx = ""; return; }
   const sig = JSON.stringify([target, r]), act = runAction(r);
+  const nextText = runText(r);
   if (RUN_MEMO.sig !== sig) {
     RUN_MEMO.sig = sig;
-    // The same conversation changing what it is doing (작업 중 -> 끝났어요) changes in place; opening another conversation just draws.
+    RUN_MEMO.tx = nextText;
     const state = `${r.kind}|${r.reason || ""}`, swap = RUN_MEMO.t === target && !!RUN_MEMO.state && RUN_MEMO.state !== state;
     RUN_MEMO.t = target; RUN_MEMO.state = state;
     const paint = () => {
-    const mine = r.kind === "error" && r.cancelled;   // work the owner stopped himself is neutral, not a failure
+    const mine = r.kind === "error" && r.cancelled;
     $("#runstate-dot").className = `dot ${r.kind === "waiting" && !waitsOnOwner(r) ? "pri" : mine ? "" : RUN_DOT[r.kind] || ""}`.trim();
     box.classList.toggle("warn", waitsOnOwner(r) || r.kind === "limited");
     box.classList.toggle("err", r.kind === "error" && !mine);
@@ -137,15 +139,16 @@ function paintRunState() {
     b.hidden = !act;
     b.dataset.kind = r.kind;
     if (act) { b.textContent = act.label; b.onclick = act.run; }
-    $("#runstate-tx").textContent = runText(r);
+    $("#runstate-tx").textContent = nextText;
     };
     if (swap) motionSwap(box, paint); else paint();
+  } else if (RUN_MEMO.tx !== nextText) {
+    RUN_MEMO.tx = nextText;
+    $("#runstate-tx").textContent = nextText;
   }
-  $("#runstate-tx").textContent = runText(r);
-  // A pause whose time has passed: the gateway has moved on, so the line asks instead of staying on 한도 until the next event (a phone that slept missed it).
   if (r.kind === "limited" && Date.parse(r.detail) <= runClock() && Date.now() - (RUN_MEMO.asked || 0) > 5000) { RUN_MEMO.asked = Date.now(); scheduleState(); }
 }
-setInterval(() => { if (!document.hidden) paintRunState(); }, 1000);
+setInterval(() => { if (!document.hidden) paintRunState(true); }, 5000);
 
 // 질문으로 가기: the open question for this conversation. The card docked above the composer first: a session's own [ask] is docked
 // there and has no notice (hub/notices.ts laneTone), so a notice-only lookup said 질문을 찾지 못했어요 under a visible question.
