@@ -314,7 +314,7 @@ export function resumeByName(name: string, text?: string): void {
 /** Restarts the omp process of a lane, resuming its session; a turn that was running is told to continue, with `note` when the caller knows why. The lane's omp subagents die with the process: the owner's own restart is refused while they run, any other waits for them (at most WORKER_HOLD_MS, hub/lanehold.ts) and returns at once. */
 export async function restartLane(name: string, note = msg().laneOwnerRestarted, byOwner = false): Promise<void> {
 	const lane = known(name);
-	const live = lane.runtime === "omp" && lane.proc ? laneLive(lane) : 0;
+	const live = (lane.runtime === "omp" || lane.runtime === "agy") && lane.proc ? laneLive(lane) : 0;
 	if (live > 0 && byOwner) throw new Error(`lane ${name} has ${live} omp subagent(s) running (${runningNames(lane).join(", ") || "background work"}); a restart would cut them. Wait for them to finish, or stop the lane.`);
 	if (byOwner) lane.ownerStopped = undefined;
 	if (live > 0 && !lane.restarting) {
@@ -353,7 +353,7 @@ export async function setLaneModel(name: string, selector: string): Promise<"liv
 	persist(lane);
 	if (!lane.proc) return "next-start";
 	if (switchLaneInPlace(lane)) return "live";
-	if (lane.runtime === "omp" && laneLive(lane) > 0) {
+	if ((lane.runtime === "omp" || lane.runtime === "agy") && laneLive(lane) > 0) {
 		lane.accountStale = true;
 		return "next-start";
 	}
@@ -443,7 +443,7 @@ export async function rotateLane(name: string, why: string): Promise<void> {
 	const lane = known(name);
 	if (!lane.proc || lane.status !== "idle") throw new Error(`lane ${name} is not idle`);
 	if (lane.restarting) throw new Error(`lane ${name} is being restarted`);
-	if (lane.runtime === "omp" && laneLive(lane) > 0) throw new Error(`lane ${name} has omp subagent(s) running (${runningNames(lane).join(", ") || "background work"}); a rotation would cut them`);
+	if ((lane.runtime === "omp" || lane.runtime === "agy") && laneLive(lane) > 0) throw new Error(`lane ${name} has ${lane.runtime} subagent(s) running (${runningNames(lane).join(", ") || "background work"}); a rotation would cut them`);
 	return exclusive(lane, () => rotateNow(lane, why));
 }
 
@@ -582,7 +582,7 @@ export const laneBusy = (lane: Lane, shells = true): boolean =>
 // What an idle stop would end with the lane, and since when nothing was heard of it: its silent workers and the shell it waits on.
 export const laneJobs = (lane: Lane): { what: string; since: number }[] => [
 	...quietOmoWork(lane.sessionFile).map(w => ({ what: w.description, since: w.ended_at ?? w.started_at })),
-	...(lane.runtime === "omp" ? quietSubagents(`lane:${lane.name}`, STALL_IDLE_MS).map(s => ({ what: s.description ?? s.agent ?? s.name ?? s.id, since: s.updated_at })) : []),
+	...(lane.runtime === "omp" || lane.runtime === "agy" ? quietSubagents(`lane:${lane.name}`, STALL_IDLE_MS).map(s => ({ what: s.description ?? s.agent ?? s.name ?? s.id, since: s.updated_at })) : []),
 	...(waitsOnShell(lane) ? [{ what: msg().laneShellJob, since: lane.lastFrameAt ?? Date.now() }] : []),
 ];
 

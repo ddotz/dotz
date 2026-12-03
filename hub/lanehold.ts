@@ -8,7 +8,7 @@ export const laneLive = (lane: Lane): number => Math.max(runningSubagents(`lane:
 
 /** The running omp subagents of a lane by name, for what a restart or a refusal says. */
 export const runningNames = (lane: Lane): string[] =>
-	lane.runtime === "omp" ? subagentsOf(`lane:${lane.name}`).filter(s => s.status === "running").map(s => s.description ?? s.agent ?? s.name ?? s.id) : [];
+	lane.runtime === "omp" || lane.runtime === "agy" ? subagentsOf(`lane:${lane.name}`).filter(s => s.status === "running").map(s => s.description ?? s.agent ?? s.name ?? s.id) : [];
 
 const holds = new WeakMap<Lane, ReturnType<typeof createWorkerHold>>();
 

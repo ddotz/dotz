@@ -31,6 +31,7 @@ import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { EDIT_TOOLS } from "./agy-deny-hook.ts";
 import { BORN_IN, fileLoginBlocked, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir } from "./agy-home.ts";
+import { decodedArg, pollSubagentTranscript, scanParentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import type { Probes } from "./claude-probes.ts";
 import { agyBin, detectBinary } from "./detect.ts";
@@ -152,8 +153,9 @@ const clipResult = (s: string): string => {
 };
 
 function toolResultText(u: Json, clip = true): string {
-	const raw = Array.isArray(u.content)
-		? u.content.map(textOf).filter(Boolean).join("\n")
+	const fromContent = Array.isArray(u.content) ? u.content.map(textOf).filter(Boolean).join("\n") : "";
+	const raw = fromContent
+		? fromContent
 		: typeof u.rawOutput === "string"
 		? u.rawOutput
 		: u.rawOutput === undefined || u.rawOutput === null
@@ -173,47 +175,6 @@ function toolRow(u: Json): ActivityRow {
 	return { type: "tool_call", tool, call_id: String(u.toolCallId ?? ""), intent: label, ...(ownIntent(args, own) ? { said: true } : {}), text: label ? `${tool}: ${label}` : tool, args: JSON.stringify(args, null, 2) };
 }
 
-type TrackedSubagent = { id: string; agent?: string; description?: string; model?: string; transcript?: string; status: "running" | "done" | "failed" | "aborted"; mtime?: number; tool?: string; intent?: string };
-
-function pollSubagentTranscript(s: TrackedSubagent): Partial<TrackedSubagent> | undefined {
-	if (!s.transcript || s.status !== "running") return undefined;
-	let mtime: number;
-	try {
-		mtime = statSync(s.transcript).mtimeMs;
-	} catch {
-		return undefined;
-	}
-	if (s.mtime === mtime) return undefined;
-	s.mtime = mtime;
-	let raw: string;
-	try {
-		raw = readFileSync(s.transcript, "utf8");
-	} catch {
-		return undefined;
-	}
-	const lines = raw.trimEnd().split("\n");
-	for (let i = lines.length - 1; i >= Math.max(0, lines.length - 5); i--) {
-		let step: Json;
-		try {
-			step = JSON.parse(lines[i]!);
-		} catch {
-			continue;
-		}
-		if (step.type !== "PLANNER_RESPONSE") continue;
-		const calls: Json[] = Array.isArray(step.tool_calls) ? step.tool_calls : [];
-		if (calls.length) {
-			const last = calls.at(-1)!;
-			const tool = typeof last.name === "string" ? last.name : undefined;
-			const intent = typeof last.args?.toolSummary === "string" ? last.args.toolSummary : undefined;
-			if (tool !== s.tool || intent !== s.intent) return { status: "running", tool, intent };
-			return undefined;
-		}
-		if (step.status === "DONE") return { status: "done" };
-		return undefined;
-	}
-	return undefined;
-}
-
 /** session/update notifications -> events, and the turn around them; the process class owns the requests. */
 export class AgyUpdates {
 	busy = false;
@@ -224,7 +185,8 @@ export class AgyUpdates {
 	private readonly tools = new Map<string, string>();
 	private readonly toolArgs = new Map<string, Json>();
 	readonly subagents = new Map<string, TrackedSubagent>();
-	private readonly subByConv = new Map<string, string>();
+	readonly subByConv = new Map<string, string>();
+	readonly claimedConvs = new Set<string>();
 
 	startTurn(out: AgentEvent[], prompt?: string, refused?: boolean): void {
 		if (!this.busy) {
@@ -273,6 +235,18 @@ export class AgyUpdates {
 					const sub: TrackedSubagent = { id, agent, description, model, status: "running" };
 					this.subagents.set(id, sub);
 					out.push({ type: "subagent", update: { id, agent, description, model, status: "running" } });
+					out.push({ type: "workers_spawned", workers: [{ id, ...(description ? { description } : {}) }] });
+				} else if (row.tool === "send_message") {
+					const sid = this.subByConv.get(String(args.Recipient ?? ""));
+					const sub = sid ? this.subagents.get(sid) : undefined;
+					if (sub) {
+						out.push({ type: "workers_steered", ids: [sub.id] });
+						if (sub.status === "done") {
+							sub.status = "running";
+							sub.mtime = undefined;
+							out.push({ type: "subagent", update: { id: sub.id, status: "running" } });
+						}
+					}
 				}
 				break;
 			}
@@ -289,21 +263,27 @@ export class AgyUpdates {
 					if (sub) {
 						if (u.status === "failed") {
 							sub.status = "failed";
-							out.push({ type: "subagent", update: { id, status: "failed" } });
+							out.push({ type: "subagent", update: { id, status: "failed" } }, { type: "workers_done", ids: [id] });
 						} else {
 							const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(full)?.[1];
 							const uri = /"logAbsoluteUri"\s*:\s*"file:\/\/([^"]+)"/.exec(full)?.[1];
-							if (convId) this.subByConv.set(convId, id);
+							if (convId) {
+								sub.convId = convId;
+								this.subByConv.set(convId, id);
+								this.claimedConvs.add(convId);
+							}
 							if (uri) sub.transcript = decodeURIComponent(uri);
 							if (sub.transcript) out.push({ type: "subagent", update: { id, status: "running", transcript: sub.transcript } });
 						}
 					}
 				} else if (tool === "manage_subagents" && u.status === "completed") {
 					const action = String(args?.Action ?? "");
+					const ended: string[] = [];
 					if (action === "kill_all") {
 						for (const sub of this.subagents.values()) {
 							if (sub.status !== "running") continue;
 							sub.status = "aborted";
+							ended.push(sub.id);
 							out.push({ type: "subagent", update: { id: sub.id, status: "aborted" } });
 						}
 					} else if (action === "kill" && Array.isArray(args?.ConversationIds)) {
@@ -312,6 +292,7 @@ export class AgyUpdates {
 							const sub = sid ? this.subagents.get(sid) : undefined;
 							if (!sub || sub.status !== "running") continue;
 							sub.status = "aborted";
+							ended.push(sub.id);
 							out.push({ type: "subagent", update: { id: sub.id, status: "aborted" } });
 						}
 					} else if (action === "list") {
@@ -331,11 +312,13 @@ export class AgyUpdates {
 								const st = String(item?.state ?? "");
 								if (st === "idle" || st === "stopped" || st === "killed") {
 									sub.status = st === "killed" ? "aborted" : "done";
+									ended.push(sub.id);
 									out.push({ type: "subagent", update: { id: sub.id, status: sub.status } });
 								}
 							}
 						}
 					}
+					if (ended.length) out.push({ type: "workers_done", ids: ended });
 				}
 				break;
 			}
@@ -385,14 +368,6 @@ export class AgyUpdates {
 // That file is the session ref the hub keeps: like omp's and OmO's session file, the hub resumes a session only while its file exists.
 const transcriptOf = (id: string, geminiDir = ownerGeminiDir()): string => join(geminiDir, "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
 const sessionIdOf = (ref: string): string => /\/brain\/([^/]+)\/\.system_generated\//.exec(ref)?.[1] ?? ref;
-const decoded = (v: unknown): unknown => {
-	if (typeof v !== "string") return v;
-	try {
-		return JSON.parse(v);
-	} catch {
-		return v; // a plain string argument
-	}
-};
 
 /** The last exchanges of a saved agy session as handover text, with the files it edited. */
 export function recentExchanges(ref: string, file = BORN_IN.test(ref) ? ref : transcriptOf(sessionIdOf(ref))): string | undefined {
@@ -414,7 +389,7 @@ export function recentExchanges(ref: string, file = BORN_IN.test(ref) ? ref : tr
 		}
 		const calls: Json[] = Array.isArray(step.tool_calls) ? step.tool_calls : [];
 		for (const c of calls) {
-			const p = EDIT_TOOLS.includes(String(c.name)) ? touchedPath(decoded(c.args?.Path ?? c.args?.TargetFile)) : undefined;
+			const p = EDIT_TOOLS.includes(String(c.name)) ? touchedPath(decodedArg(c.args?.Path ?? c.args?.TargetFile)) : undefined;
 			if (p) files.push(p);
 		}
 		const user = step.type === "USER_INPUT" && step.source === "USER_EXPLICIT";
@@ -447,6 +422,7 @@ class AgyProcess implements AgentProcess {
 	private promptImages = false;
 	private usage: { tokens?: number; window?: number } = {};
 	private subTimer: Timer | undefined;
+	private pendingCompact = false;
 	readonly events: AsyncIterable<AgentEvent> = this.read();
 	readonly exited: Promise<number>;
 
@@ -471,6 +447,8 @@ class AgyProcess implements AgentProcess {
 		for (;;) {
 			while (this.queue.length) yield this.queue.shift()!;
 			if (this.done) return;
+			this.drainNext();
+			if (this.queue.length) continue;
 			const { promise, resolve } = Promise.withResolvers<void>();
 			this.wake = resolve;
 			await promise;
@@ -555,8 +533,6 @@ class AgyProcess implements AgentProcess {
 		}
 		if (pending.prompt && --this.prompts === 0) {
 			this.push(...this.updates.endTurn({ stopReason: m.result?.stopReason, error }));
-			const next = this.followUps.shift();
-			if (next !== undefined) this.prompt(next);
 		}
 	}
 
@@ -640,16 +616,32 @@ class AgyProcess implements AgentProcess {
 		this.prompt(text);
 	}
 	abort(clearQueue?: boolean): void {
-		if (clearQueue) this.followUps.length = this.early.length = 0;
+		if (clearQueue) {
+			this.followUps.length = this.early.length = 0;
+			this.pendingCompact = false;
+		}
 		if (!this.updates.busy || !this.session) return;
 		this.updates.aborting = true;
 		this.write({ method: "session/cancel", params: { sessionId: this.session } });
 	}
-	// agy compacts by itself; a requested one is its `/compact` command sent as a prompt (the instructions have no channel).
 	compact(): void {
 		if (!this.session) return;
+		if (this.updates.busy || this.prompts > 0) {
+			this.pendingCompact = true;
+			return;
+		}
 		this.updates.compacting = true;
 		this.prompt("/compact");
+	}
+	private drainNext(): void {
+		if (this.done || this.updates.busy || this.prompts > 0) return;
+		if (this.pendingCompact) {
+			this.pendingCompact = false;
+			this.compact();
+			return;
+		}
+		const next = this.followUps.shift();
+		if (next !== undefined) this.prompt(next);
 	}
 	refreshUsage(): void {
 		if (this.usage.tokens !== undefined || this.usage.window !== undefined) this.push({ type: "usage", ...this.usage });
@@ -660,24 +652,61 @@ class AgyProcess implements AgentProcess {
 	setModel(selector: string): void {
 		if (this.session) this.request("session/set_model", { sessionId: this.session, modelId: agyModel(selector) });
 	}
+	awaitingAsync(): boolean {
+		return [...this.updates.subagents.values()].some(s => s.status === "running");
+	}
+	async cancelWorker(id: string): Promise<{ cancelled: boolean }> {
+		const sub = this.updates.subagents.get(id);
+		if (!sub || sub.status !== "running") return { cancelled: false };
+		if (!sub.convId) this.syncParentSubagents();
+		sub.status = "aborted";
+		this.push({ type: "subagent", update: { id, status: "aborted" } }, { type: "workers_done", ids: [id] });
+		if (sub.convId && this.session) {
+			this.send(`[dotz gateway] Stop subagent ${sub.convId} now via manage_subagents Action="kill" ConversationIds=["${sub.convId}"].`, "steer");
+		}
+		return { cancelled: true };
+	}
 	private ensureSubTimer(): void {
 		if (this.subTimer || this.done) return;
 		this.subTimer = setInterval(() => this.pollSubagents(), 3000);
 		this.subTimer.unref?.();
 	}
+	private syncParentSubagents(): Set<string> {
+		if (!this.session) return new Set();
+		const { created, replied } = scanParentTranscript(transcriptOf(this.session, this.geminiDir));
+		const unresolved = [...this.updates.subagents.values()].filter(s => s.status === "running" && !s.convId);
+		for (const item of created) {
+			if (this.updates.claimedConvs.has(item.convId)) continue;
+			const target = unresolved.shift();
+			if (!target) break;
+			this.updates.claimedConvs.add(item.convId);
+			target.convId = item.convId;
+			this.updates.subByConv.set(item.convId, target.id);
+			if (item.transcript) {
+				target.transcript = item.transcript;
+				this.push({ type: "subagent", update: { id: target.id, status: "running", transcript: target.transcript } });
+			}
+		}
+		return replied;
+	}
 	private pollSubagents(): void {
+		const replied = this.syncParentSubagents();
 		let active = 0;
+		const ended: string[] = [];
 		for (const s of this.updates.subagents.values()) {
 			if (s.status !== "running") continue;
-			const next = pollSubagentTranscript(s);
+			const heard = Boolean(s.convId && replied.has(s.convId));
+			const next = pollSubagentTranscript(s, heard);
 			if (next) {
 				if (next.status) s.status = next.status;
 				if (next.tool !== undefined) s.tool = next.tool;
 				if (next.intent !== undefined) s.intent = next.intent;
 				this.push({ type: "subagent", update: { id: s.id, status: s.status, ...(s.tool ? { tool: s.tool } : {}), ...(s.intent ? { intent: s.intent } : {}) } });
+				if (s.status !== "running") ended.push(s.id);
 			}
 			if (s.status === "running") active++;
 		}
+		if (ended.length) this.push({ type: "workers_done", ids: ended });
 		if (!active && this.subTimer) {
 			clearInterval(this.subTimer);
 			this.subTimer = undefined;

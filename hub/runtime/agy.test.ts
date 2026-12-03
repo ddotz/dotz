@@ -7,7 +7,9 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { agy, AGY_IMAGE_MODEL, AGY_TOOL_HYGIENE, agyModel, AgyUpdates, installPlugin, promptBlocks, recentExchanges } from "./agy.ts";
+import { pollSubagentTranscript, scanParentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
+import { transcriptItems } from "../activity.ts";
 import { adapters } from "./index.ts";
 import { en } from "../i18n-en.ts";
 import { ko } from "../i18n-ko.ts";
@@ -339,4 +341,73 @@ test("AgyUpdates formats image-generator calls cleanly and keeps base64 image pa
 	const row2 = res2.find(e => e.type === "activity");
 	expect(row2?.type === "activity" ? row2.row.text : "").toContain("[omitted 10000 chars]");
 	expect(row2?.type === "activity" ? row2.row.text : "").not.toContain("AAAA".repeat(100));
+});
+
+test("compact called during a turn or on turn_end runs before queued followUp without swallowing turn_end", async () => {
+	const run = start();
+	run.proc.send("hang", "prompt");
+	await run.until(e => e.type === "turn_start");
+	run.proc.send("later", "followUp");
+	run.proc.compact();
+	run.proc.abort();
+	const end = await run.until(turnEnds);
+	const compacted = await run.until(e => e.type === "compaction" && e.state === "done", end);
+	const answered = await run.until(e => e.type === "assistant" && e.text === "echo: later", compacted);
+	const nextEnd = await run.until(turnEnds, answered);
+	expect(nextEnd).toBeGreaterThan(answered);
+	const prompts = received(run.log).filter(m => m.method === "session/prompt").map(m => m.params.prompt[0].text);
+	expect(prompts).toEqual(["hang", "/compact", "later"]);
+});
+
+test("AgyUpdates emits workers_spawned, workers_steered and workers_done, and falls back to rawOutput when content is empty", () => {
+	const u = new AgyUpdates();
+	const spawned = u.update({ sessionUpdate: "tool_call", toolCallId: "sub-1", name: "invoke_subagent", rawInput: { TypeName: "research", Role: "코드 분석" } });
+	expect(spawned).toContainEqual({ type: "workers_spawned", workers: [{ id: "sub-1", description: "코드 분석" }] });
+
+	const updated = u.update({ sessionUpdate: "tool_call_update", toolCallId: "sub-1", status: "completed", content: [], rawOutput: 'Created the following subagent:\n{"conversationId":"11111111-1111-1111-1111-111111111111","logAbsoluteUri":"file:///tmp/sub1.jsonl"}' });
+	expect(updated).toContainEqual({ type: "subagent", update: { id: "sub-1", status: "running", transcript: "/tmp/sub1.jsonl" } });
+
+	const steered = u.update({ sessionUpdate: "tool_call", toolCallId: "msg-1", name: "send_message", rawInput: { Recipient: "11111111-1111-1111-1111-111111111111", Message: "continue" } });
+	expect(steered).toContainEqual({ type: "workers_steered", ids: ["sub-1"] });
+
+	u.update({ sessionUpdate: "tool_call", toolCallId: "kill-1", name: "manage_subagents", rawInput: { Action: "kill", ConversationIds: ["11111111-1111-1111-1111-111111111111"] } });
+	const killed = u.update({ sessionUpdate: "tool_call_update", toolCallId: "kill-1", status: "completed", rawOutput: "killed" });
+	expect(killed).toContainEqual({ type: "subagent", update: { id: "sub-1", status: "aborted" } });
+	expect(killed).toContainEqual({ type: "workers_done", ids: ["sub-1"] });
+});
+
+test("parent transcript discovery, subagent terminal status polling and activity transcriptItems work on agy JSONL", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-sub-"));
+	const convId = "22222222-2222-2222-2222-222222222222";
+	const subFile = join(dir, "sub.jsonl");
+	const parentFile = join(dir, "parent.jsonl");
+
+	writeFileSync(parentFile, [
+		JSON.stringify({ type: "GENERIC", status: "DONE", content: `Created At: x\nCreated the following subagent:\n{"conversationId":"${convId}","logAbsoluteUri":"file://${subFile}"}` }),
+		JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: `<SYSTEM_MESSAGE>\n[Message] sender=${convId} content=done` }),
+	].join("\n") + "\n");
+
+	const scanned = scanParentTranscript(parentFile);
+	expect(scanned.created).toEqual([{ convId, transcript: subFile }]);
+	expect(scanned.replied.has(convId)).toBe(true);
+
+	writeFileSync(subFile, [
+		JSON.stringify({ type: "USER_INPUT", created_at: "2026-12-03T12:00:00Z", content: "<USER_REQUEST>\n점검해\n</USER_REQUEST>" }),
+		JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-03T12:00:01Z", tool_calls: [{ name: "run_command", args: { CommandLine: '"echo hi"', toolSummary: '"명령 실행"' } }] }),
+		JSON.stringify({ type: "GENERIC", status: "DONE", created_at: "2026-12-03T12:00:02Z", content: "Created At: 2026-12-03T21:00:02+09:00\nCompleted At: 2026-12-03T21:00:02+09:00\nhi" }),
+		JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-03T12:00:03Z", tool_calls: [{ name: "send_message", args: { Recipient: '"parent"', Message: '"done"' } }] }),
+	].join("\n") + "\n");
+
+	const tracked: TrackedSubagent = { id: "c1", convId, transcript: subFile, status: "running" };
+	expect(pollSubagentTranscript(tracked, false)).toEqual({ status: "running", tool: "send_message", intent: undefined });
+	expect(pollSubagentTranscript(tracked, true)).toEqual({ status: "done" });
+
+	const errFile = join(dir, "err.jsonl");
+	writeFileSync(errFile, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "ERROR", content: "boom" })}\n`);
+	expect(pollSubagentTranscript({ id: "c2", transcript: errFile, status: "running" }, false)).toEqual({ status: "failed" });
+
+	const items = await transcriptItems(subFile);
+	expect(items.map(i => i.type)).toEqual(["status", "tool_call", "tool_result", "tool_call"]);
+	expect(items[1]).toMatchObject({ tool: "run_command", intent: "명령 실행" });
+	expect(items[2]).toMatchObject({ type: "tool_result", text: "hi", is_error: false });
 });

@@ -134,7 +134,7 @@ function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => 
 		isNote: text => isNote(text, "newMessageLead") || isNote(text, "waitedLead") || isNote(text, "laneReportLead"),
 		regenerated: isOpenNudge,
 		answering: orchestratorAnswered,
-		inProcess: () => runtimeFor("orchestrator").id === "omp",
+		inProcess: () => runtimeFor("orchestrator").id === "omp" || runtimeFor("orchestrator").id === "agy",
 		nameOf: workerName(o),
 		post: (target, text, replyTo, opts) => out(target, text, replyTo, { auto: true, session: key, ...opts }),
 		// A quiet check's plain answer: one gateway line in the worklog. Its text opens the line, so no tone marker in the answer can make it a result that pushes.

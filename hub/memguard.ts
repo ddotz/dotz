@@ -49,7 +49,7 @@ function agents(): Agent[] {
 	}
 	for (const lane of lanes.values()) {
 		if (!lane.proc || lane.status === "rate-limited") continue;
-		list.push({ key: `lane:${lane.name}`, pid: lane.proc.pid, busy: lane.status === "working" || lane.status === "starting", restart: note => restartLane(lane.name, note), held: () => (lane.runtime === "omp" && lane.proc && laneLive(lane) > 0 ? runningNames(lane) : []) });
+		list.push({ key: `lane:${lane.name}`, pid: lane.proc.pid, busy: lane.status === "working" || lane.status === "starting", restart: note => restartLane(lane.name, note), held: () => ((lane.runtime === "omp" || lane.runtime === "agy") && lane.proc && laneLive(lane) > 0 ? runningNames(lane) : []) });
 	}
 	return list;
 }

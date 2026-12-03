@@ -34,7 +34,7 @@ export const joined = (content: Block[] | string | undefined) => (typeof content
 // frame's `intent` field; OmO's eval names it `summary`) when present, else the first line of the command / path / pattern, cut to one short line.
 export function summary(args: unknown, intent?: string): string {
 	const a = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
-	const v = a.i ?? a.intent ?? intent ?? a.summary ?? a.command ?? a.cmd ?? a.path ?? a.file_path ?? a.pattern ?? a.query ?? a.url;
+	const v = a.i ?? a.intent ?? intent ?? a.summary ?? a.toolSummary ?? a.command ?? a.CommandLine ?? a.cmd ?? a.path ?? a.Path ?? a.file_path ?? a.TargetFile ?? a.pattern ?? a.query ?? a.url ?? a.Role;
 	if (typeof v !== "string" || !v.trim()) return "";
 	const line = v.trim().split("\n")[0].trim();
 	return line.length > 90 ? `${line.slice(0, 89)}…` : line;
@@ -184,16 +184,32 @@ function itemsOf(lines: string[]): TranscriptItem[] {
 		}
 		const m = e?.type === "message" ? e.message : undefined;
 		if (!m) {
-			const agy = e as { type?: string; created_at?: string; thinking?: string; content?: string; tool_calls?: { name?: string; args?: Record<string, unknown> }[] };
+			const agy = e as { type?: string; status?: string; created_at?: string; thinking?: string; content?: string; tool_calls?: { name?: string; args?: Record<string, unknown> }[] };
+			const ts = String(agy.created_at ?? "");
 			if (agy?.type === "PLANNER_RESPONSE") {
-				const ts = String(agy.created_at ?? "");
 				if (typeof agy.thinking === "string" && agy.thinking.trim()) items.push({ ts, type: "thinking", text: scrub(agy.thinking.trim()) });
 				if (typeof agy.content === "string" && shownText(agy.content).trim()) items.push({ ts, type: "text", text: scrub(shownText(agy.content).trim()) });
 				for (const tc of Array.isArray(agy.tool_calls) ? agy.tool_calls : []) {
-					const intent = typeof tc.args?.toolSummary === "string" ? tc.args.toolSummary : undefined;
-					const label = summary(tc.args, intent);
-					items.push({ ts, type: "tool_call", tool: tc.name, intent: scrub(label), text: label ? `${tc.name}: ${scrub(label)}` : String(tc.name ?? ""), args: scrub(JSON.stringify(tc.args ?? {}, null, 2)) });
+					const rawArgs = tc.args && typeof tc.args === "object" ? Object.fromEntries(Object.entries(tc.args).map(([k, v]) => {
+						if (typeof v !== "string") return [k, v];
+						try {
+							return [k, JSON.parse(v)];
+						} catch (err) {
+							if (err instanceof SyntaxError) return [k, v];
+							throw err;
+						}
+					})) : {};
+					const intent = typeof rawArgs.toolSummary === "string" ? rawArgs.toolSummary : undefined;
+					const label = summary(rawArgs, intent);
+					items.push({ ts, type: "tool_call", tool: tc.name, intent: scrub(label), text: label ? `${tc.name}: ${scrub(label)}` : String(tc.name ?? ""), args: scrub(JSON.stringify(rawArgs, null, 2)) });
 				}
+			} else if (agy?.type === "GENERIC" && typeof agy.content === "string") {
+				const cleaned = agy.content.replace(/^(?:(?:Created|Completed) At:[^\n]*\n)+/, "").trim();
+				if (cleaned) items.push({ ts, type: "tool_result", text: scrub(cleaned), is_error: agy.status === "ERROR" || agy.status === "FAILED" });
+			} else if (agy?.type === "USER_INPUT" && typeof agy.content === "string") {
+				const req = agy.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/)?.[1]?.trim() ?? "";
+				const text = ownerView(req);
+				if (text) items.push({ ts, type: "status", text: `> ${scrub(text).slice(0, 2000)}` });
 			}
 			continue;
 		}

@@ -108,7 +108,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	// The runtime of the running process, chosen at each start().
 	let adapter: RuntimeAdapter | undefined;
 	const orchestratorPid = (): number | undefined => proc?.pid;
-	const feed = createOmpFeed({ source: opts.source, process: () => proc, omp: () => adapter?.id === "omp", free: () => !rotating && !restarting && !compacting() });
+	const feed = createOmpFeed({ source: opts.source, process: () => proc, omp: () => adapter?.id === "omp" || adapter?.id === "agy", free: () => !rotating && !restarting && !compacting() });
 	const { count: workerCount, tasks: taskCount, live: liveWorkers, list: ompWorkers, tell } = feed;
 	const hold = createWorkerHold({ process: () => proc, live: liveWorkers, log: line => log(`${who} ${line}`) });
 	function restartWhenFree(why: string): boolean {
@@ -745,7 +745,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			clearInterval(ticker);
 			orch.status = "stopped";
 			stuck.reset();
-			if (adapter?.id === "omp") endSubagents(opts.source);
+			if (adapter?.caps.subagents === "live") endSubagents(opts.source);
 			clearTimeout(errorHold);
 			abandonCompact(orch.ctx, "the orchestrator process exited");
 			if (unstarted.length) log(`${who} exited with ${unstarted.length} prompt(s) it never started; holding them for the next process`);

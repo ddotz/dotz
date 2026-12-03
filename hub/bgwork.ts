@@ -693,7 +693,7 @@ export const quietOmpWork = (sessionFile: string | undefined): BgWork[] =>
 /** 중단 for a worker of a lane: OmO's from the lane's task store, else omp's, which only the lane's own process can cancel. */
 export async function cancelLaneWorker(id: string, lane: { name: string; runtime?: string; sessionFile?: string; proc?: { cancelWorker?(id: string): Promise<{ cancelled: boolean }> } }, ownerStopped?: (w: StoppedWork) => void): Promise<CancelResult> {
 	const stopped = await anySession.cancel(id, lane.sessionFile);
-	if (stopped.ok || stopped.status !== 404 || lane.runtime !== "omp") return stopped;
+	if (stopped.ok || stopped.status !== 404 || (lane.runtime !== "omp" && lane.runtime !== "agy")) return stopped;
 	const omp = ompRecs(subagentsOf(`lane:${lane.name}`).filter(s => s.id === id))[0];
 	return cancelOmp(omp, workerId => lane.proc?.cancelWorker?.(workerId), ownerStopped);
 }
