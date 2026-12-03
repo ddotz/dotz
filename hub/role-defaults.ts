@@ -1,3 +1,4 @@
+import { parseSelector } from "./config.ts";
 import { sweetSpot } from "./model-effort.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import type { ModelInfo } from "./providers.ts";
@@ -103,6 +104,52 @@ export function effectiveRoleModel(configured: string | undefined, role: Default
 	if (configured && fitsRuntime(configured, runtime, models)) return configured;
 	return roleDefault(role, { runtime, models });
 }
+
+export type ModelChoice = ModelInfo & { family?: string; version?: string; older: boolean };
+const DATED = /-(\d{8})$/;
+const cap = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1);
+const ver = (major: string, minor?: string): string => (minor && minor !== "0" ? `${major}.${minor}` : major);
+function modelIdentity(selector: string): { family: string; version: string } | undefined {
+	const id = (selector.split("/").pop() ?? "").replace(DATED, "");
+	let m = id.match(/^claude-(\d+)(?:-(\d))?-([a-z]+)$/);
+	if (m) return { family: cap(m[3]!), version: ver(m[1]!, m[2]) };
+	m = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/);
+	if (m) return { family: cap(m[1]!), version: ver(m[2]!, m[3]) };
+	return undefined;
+}
+const FAMILY_ORDER = ["Opus", "Sonnet"];
+export function modelChoices(list: ModelInfo[], keep?: string): ModelChoice[] {
+	const rank = (m: ModelInfo): number => (m.selector === keep ? Infinity : DATED.test(m.selector) ? Number(m.selector.match(DATED)![1]) : 1e9);
+	const best = new Map<string, ModelChoice>();
+	for (const m of list) {
+		const idn = modelIdentity(m.selector);
+		const c: ModelChoice = { ...m, ...(idn ? { name: `${idn.family} ${idn.version}`, family: idn.family, version: idn.version } : {}), older: false };
+		const key = idn ? `${m.provider}|${idn.family}|${idn.version}` : `${m.provider}|${m.name}`;
+		const prev = best.get(key);
+		if (!prev || rank(c) > rank(prev)) best.set(key, c);
+	}
+	const fam = (c: ModelChoice): number => (!c.family ? 99 : FAMILY_ORDER.includes(c.family) ? FAMILY_ORDER.indexOf(c.family) : 50);
+	const num = (v?: string): number[] => (v ?? "0").split(".").map(Number);
+	const out = [...best.values()].sort((a, b) => {
+		if (fam(a) !== fam(b)) return fam(a) - fam(b);
+		if (a.family !== b.family) return (a.family ?? "").localeCompare(b.family ?? "");
+		const [x, y] = [num(a.version), num(b.version)];
+		return (y[0]! - x[0]!) || ((y[1] ?? 0) - (x[1] ?? 0));
+	});
+	const seen = new Map<string, number>();
+	for (const c of out) {
+		if (!c.family) continue;
+		const n = seen.get(c.family) ?? 0;
+		seen.set(c.family, n + 1);
+		c.older = n >= 2;
+	}
+	return out;
+}
+export const modelName = (selector: string): string => {
+	const m = parseSelector(selector).model;
+	const id = modelIdentity(m);
+	return id ? `${id.family} ${id.version}` : (m.split("/").pop() ?? m);
+};
 
 export function agyCliModel(selector: string): string {
 	const [raw, thinking = ""] = selector.trim().split(":");

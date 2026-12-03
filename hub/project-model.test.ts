@@ -3,10 +3,11 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR, orchestratorModel, selectorOf } from "./config.ts";
+import { cfg, DATA_DIR, orchestratorModel, selectorOf, updateModels } from "./config.ts";
 import { changeTarget, modelsView, runCommand, setModel, targetView } from "./control.ts";
 import { convs } from "./convsessions.ts";
 import "./outbound.ts";
+import { forgetProviderReads } from "./providers.ts";
 import { omoSelector } from "./runtime/omo.ts";
 import { safeDir } from "./session-key.ts";
 
@@ -61,4 +62,47 @@ test("back to inherit from the chip: the stored choice and the worker pin go", a
 	expect((await view(A)).own).toBe(false);
 	expect(existsSync(pinFile(A))).toBe(false);
 	expect(JSON.parse(readFileSync(join(DATA_DIR, "conv-sessions", safeDir(A), "state.json"), "utf8")).ownModel).toBeUndefined();
+});
+
+test("on agy, targetView scopes models to agy and setModel accepts agy models, effort-only changes, and hyphenated agy ids", async () => {
+	const wasRuntime = { runtime: cfg.runtime, orchestrator: cfg.orchestrator };
+	const prevImpl = spy.getMockImplementation();
+	const AGY_MODELS = [
+		"Fetching available models...",
+		"gemini-4-neon-high\tGemini 4 Neon (High)",
+		"gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+		"gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)",
+		"gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)",
+		"gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+	].join("\n");
+	spy.mockImplementation(((argv: string[]) => ({
+		stdout: new Response(argv.includes("models") ? AGY_MODELS : "").body,
+		stderr: new Response("").body,
+		exited: Promise.resolve(0),
+		kill() {},
+	})) as unknown as typeof Bun.spawn);
+	try {
+		cfg.runtime = "agy";
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+		forgetProviderReads();
+		updateModels("orchestrator", { model: "anthropic/claude-opus-5-5", thinking: "medium" });
+		const tv = (await targetView("main")) as { runs_as?: string; models: { selector: string }[] };
+		expect(tv.runs_as).toBe("agy/gemini-4-neon-high");
+		expect(tv.models.map(m => m.selector)).toEqual(["agy/gemini-4-neon", "agy/gemini-4-hydrogen", "agy/gemini-pro-orchestrator-neon"]);
+
+		const effOnly = await setModel("orchestrator", undefined, "xhigh");
+		expect(effOnly).toMatchObject({ model: "agy/gemini-4-neon", thinking: "xhigh" });
+
+		const hyph = await setModel("orchestrator", "gemini-4-hydrogen-high");
+		expect(hyph).toMatchObject({ model: "agy/gemini-4-hydrogen", thinking: "high" });
+		expect(orchestratorModel()).toEqual({ model: "agy/gemini-4-hydrogen", thinking: "high" });
+
+		const noEff = await setModel("orchestrator", "agy/gemini-pro-orchestrator-neon");
+		expect(noEff).toMatchObject({ model: "agy/gemini-pro-orchestrator-neon", thinking: "off" });
+	} finally {
+		if (prevImpl) spy.mockImplementation(prevImpl);
+		cfg.runtime = wasRuntime.runtime;
+		cfg.orchestrator = wasRuntime.orchestrator;
+		forgetProviderReads();
+	}
 });

@@ -45,7 +45,8 @@ function modelItems(key, curModel, filter = providerFilter) {
   const val = (pending[key] || {}).model ?? curModel;
   // Pickers list M.pickable (every connected model, one per version); a target on a model outside it still shows it under "현재".
   const avail = M.pickable || M.available || [];
-  const allowed = !filter && M.fallbacks && M.fallbacks[key] && M.fallbacks[key].providers;
+  const fbKey = key.startsWith("lane:") ? "lanes" : key.replace(/^fbe?:/, "");
+  const allowed = !filter && M.fallbacks && M.fallbacks[fbKey] && M.fallbacks[fbKey].providers;
   const scoped = allowed && avail.some(a => allowed.includes(a.provider)) ? avail.filter(a => allowed.includes(a.provider)) : avail;
   const shown = scoped.filter(a => !filter || a.provider === filter);
   const items = [];

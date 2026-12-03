@@ -135,7 +135,7 @@ const modelThinkLevels = sel => {
   const a = [...((M && M.available) || []), ...((M && M.pickable) || [])].find(x => x.selector === sel);
   return a && Array.isArray(a.thinking) ? a.thinking : ((M && M.thinking_levels) || []);
 };
-const effortLevels = (sel, cur) => [...new Set([...(modelThinkLevels(sel).includes("off") ? [] : ["off"]), ...modelThinkLevels(sel), ...(cur ? [cur] : [])])];
+const effortLevels = (sel, cur) => { const lv = modelThinkLevels(sel); return [...new Set([...(lv.includes("off") || (/^agy\//.test(sel) && lv.length) ? [] : ["off"]), ...lv, ...(cur ? [cur] : [])])]; };
 const effortItems = (sel, cur) => effortLevels(sel, cur).map(v => ({ value: v, label: thinkKo(v) }));
 const modelName = sel => { if (!sel) return "–"; const a = ((M && M.pickable) || []).find(x => x.selector === sel) || ((M && M.available) || []).find(x => x.selector === sel); return a ? a.name || sel : modelShort(sel); };
 function splitModelSel(sel) {

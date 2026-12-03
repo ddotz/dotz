@@ -47,9 +47,14 @@ const MODELS = {
 };
 const STATE = { name: "dotz", orchestrator: { status: "idle", activeModel: `${SONNET}:high` }, lanes: [{ name: "pay", title: "결제", model: `${OPUS}:high`, worker_model: `${SONNET}:high`, status: "working", live: true, startedAt: UNTIL, reports: [], context: {} }], terminals: {}, channels: { work: [] }, discord: {}, notices_unread: 0 };
 
+const AGY_LIST = [
+	{ selector: "agy/gemini-4-neon", name: "Gemini 4 Neon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"], effort: "high" },
+	{ selector: "agy/gemini-4-carbon", name: "Gemini 4 Carbon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high"], effort: "medium" },
+	{ selector: "agy/gemini-4-hydrogen", name: "Gemini 4 Hydrogen", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"], effort: "medium" },
+];
 const json = (v: unknown, status = 200) => Response.json(v, { status });
 const projectChange = Promise.withResolvers<unknown>();
-const modelsPut = Promise.withResolvers<{ target: string; model: string }>();
+let modelsPut = Promise.withResolvers<Record<string, unknown>>();
 let modelsPuts = 0;
 const server = Bun.serve({
 	port: 0,
@@ -63,11 +68,12 @@ const server = Bun.serve({
 		if (p === "/api/events") return sseResponse(req.headers.get("last-event-id") ?? url.searchParams.get("last"));
 		if (p === "/api/state") return json(STATE);
 		if (p === "/api/models" && req.method === "PUT") {
-			const body = (await req.json()) as { target: string; model: string };
+			const body = (await req.json()) as { target: string; model?: string; thinking?: string };
 			modelsPuts++;
 			modelsPut.resolve(body);
-			const row = MODELS.in_use.find(r => r.key === "lanes")!;
-			row.model = `${body.model}:high`;
+			const key = body.target === "orchestrator" ? "main" : body.target;
+			const row = MODELS.in_use.find(r => r.key === key);
+			if (row && body.model) row.model = `${body.model}:${body.thinking || "high"}`;
 			return json({ applied: "live" });
 		}
 		if (p === "/api/models") return json(MODELS);
@@ -256,10 +262,7 @@ describe("REQ2/REQ3/REQ5 on 모델·폴백: one list, a row opens its editor in 
 	test("on agy, opening a target with runs_as shows the agy model instead of Opus and scopes the picker to agy", async () => {
 		const v = await openModels();
 		await run(v, `
-			const agyList = [
-				{ selector: "agy/gemini-4-neon", name: "Gemini 4 Neon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"], effort: "high" },
-				{ selector: "agy/gemini-4-carbon", name: "Gemini 4 Carbon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high"], effort: "medium" },
-			];
+			const agyList = ${JSON.stringify(AGY_LIST)};
 			M = {
 				...M,
 				orchestrator: { model: "anthropic/claude-opus-5-5", thinking: "medium", runs_as: "agy/gemini-4-neon-high" },
@@ -275,11 +278,16 @@ describe("REQ2/REQ3/REQ5 on 모델·폴백: one list, a row opens its editor in 
 		expect(r.model).toContain("Gemini 4 Neon");
 		expect(r.model).not.toContain("Opus");
 		expect(r.eff).toContain("높음");
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-eff .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		const effItems = await q<string[]>(v, `return [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent)`);
+		expect(effItems).toEqual(["낮음", "보통", "높음", "매우 높음"]);
 		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel').click()`);
 		await waitFor(v, `document.querySelector(".menu .mi")`);
 		const items = await q<string[]>(v, `return [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent)`);
 		expect(items.some(t => t.includes("Gemini 4 Neon"))).toBe(true);
 		expect(items.some(t => t.includes("Gemini 4 Carbon"))).toBe(true);
+		expect(items.some(t => t.includes("Gemini 4 Hydrogen"))).toBe(true);
 		expect(items.some(t => t.includes("Opus"))).toBe(false);
 		const surfaces = await q<{ settingsRow: string; greeting: string; sel: string }>(v, `
 			const box = document.createElement("div");
@@ -296,5 +304,13 @@ describe("REQ2/REQ3/REQ5 on 모델·폴백: one list, a row opens its editor in 
 		expect(surfaces.greeting).toContain("Gemini 4 Neon · 높음");
 		expect(surfaces.greeting).not.toContain("Opus");
 		expect(surfaces.sel).toBe("Gemini 4 Neon · 높음");
+
+		modelsPut = Promise.withResolvers<Record<string, unknown>>();
+		await run(v, `[...document.querySelectorAll(".menu .mi")].find(n => n.querySelector(".ml").textContent.includes("Hydrogen")).click()`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mt-apply .btn:not(.text)')`);
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-apply .btn:not(.text)').click()`);
+		await waitFor(v, `document.querySelector('dialog[open] .dact .btn.pri')`);
+		await run(v, `document.querySelector('dialog[open] .dact .btn.pri').click()`);
+		expect(await modelsPut.promise).toEqual({ target: "orchestrator", model: "agy/gemini-4-hydrogen", thinking: "medium" });
 	});
 });

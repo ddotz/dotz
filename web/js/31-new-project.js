@@ -1,6 +1,6 @@
 const NP = { models: null };
 function npModels(err) {
-  if (NP.models) return;
+  if (NP.models && NP.models.length) return;
   const hit = TV.get("main");
   (hit ? Promise.resolve(hit) : fetchTV("main")).then(T => { NP.models = T.models || []; }, e => { err.textContent = TX("conv.np.models_failed", { why: e.message }); });
 }

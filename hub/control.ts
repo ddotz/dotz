@@ -4,7 +4,7 @@ import { cfg, compactAtFor, CONTEXT_LIMITS, CONTEXT_RESERVE, contextLimitsOf, DE
 import { label, readAliases } from "./account-alias.ts";
 import { AccountsError, accountCommand } from "./accounts-api.ts";
 import { entryView, hubChain, keyFileOk, keyProviderOk, warmKeyedCatalogs } from "./fallback.ts";
-import { HARNESS_NAMES, runningModel, runsAs, runtimeFor } from "./runtime/index.ts";
+import { HARNESS_NAMES, runningModel, runningParts, runsAs, runtimeFor, RUNTIME_PROVIDERS } from "./runtime/index.ts";
 import { liveModelsInUse } from "./models-in-use.ts";
 import { homedir } from "node:os";
 import { type Compaction, type Ctx, ctxView, percentOf, describeCompaction, describeCtx, kTokens } from "./context.ts";
@@ -25,8 +25,9 @@ import { keepsCacheOnEffort } from "./mid-effort.ts";
 import { clampEffort, EFFORT_ORDER, type Effort, sweetSpot } from "./model-effort.ts";
 import { laneWorkersPick } from "./lanegates.ts";
 import { availableModels, cancelLogin, completeLogin, ControlError, listProviders, loginProviders, logoutProvider, type ModelInfo, pendingLogin, quota, startLogin } from "./providers.ts";
+import { modelChoices, modelName } from "./role-defaults.ts";
 
-export { ControlError };
+export { ControlError, modelChoices, modelName };
 
 const ORCHESTRATOR_NOTE =
 	"모델이나 추론 강도를 바꿔도 같은 세션에서 바로 이어가요. 추론 강도만 바꾸면 캐시가 그대로고, 모델을 바꾸면 다음 응답 한 번은 캐시를 새로 써서 비용이 더 들어요.";
@@ -50,12 +51,20 @@ const primaryDown = (model: string) => {
 	const v = entryView({ model: parseSelector(model).model });
 	return v.down ? { down: v.down, until: v.until } : undefined;
 };
+const roleOfTarget = (target: string): "orchestrator" | "lane" => (target === "lanes" || target === "workers" || target.startsWith("lane:") ? "lane" : "orchestrator");
+async function runtimeModels(role: "orchestrator" | "lane"): Promise<ModelInfo[]> {
+	const all = await availableModels();
+	const allowed = RUNTIME_PROVIDERS[runtimeFor(role).id];
+	if (!allowed) return all;
+	const scoped = all.filter(m => allowed.includes(m.provider));
+	return scoped.length ? scoped : all;
+}
 function fallbacksView() {
 	const running = laneModels().filter(l => l.running);
 	const ids = (list: Array<string | undefined>) => [...new Set(list.filter((s): s is string => Boolean(s)).map(s => parseSelector(s).model))];
-	const ONE_PROVIDER: Record<string, string[]> = { claude: ["anthropic"], agy: ["agy", "google"] }, harness = (role: "orchestrator" | "lane", target: FallbackTarget) => {
+	const harness = (role: "orchestrator" | "lane", target: FallbackTarget) => {
 		const id = runtimeFor(role).id;
-		return { harness: { id, name: HARNESS_NAMES[id] ?? id }, conditions: !ONE_PROVIDER[id], ...(ONE_PROVIDER[id] ? { providers: ONE_PROVIDER[id] } : {}) };
+		return { harness: { id, name: HARNESS_NAMES[id] ?? id }, conditions: !RUNTIME_PROVIDERS[id], ...(RUNTIME_PROVIDERS[id] ? { providers: RUNTIME_PROVIDERS[id] } : {}) };
 	};
 	return {
 		max: FALLBACK_MAX,
@@ -172,68 +181,25 @@ export function setContextModel(model: string, values: { window?: number | null;
 	return setContextLimits(model, values, nativeWindows.get(parseSelector(model).model) ?? 0);
 }
 
-// Pickers offer every model the connected providers list (Haiku and Fable included): picking one is the owner's choice.
-// Pickers show one entry per model as "<Family> <version>" taken from the id, not the provider's free-text name
-// ("claude-sonnet-4-20250514" and "claude-sonnet-4-0" are both "Sonnet 4"; "claude-3-5-sonnet-20241022" is "Sonnet 3.5").
-// Per family+version the undated alias wins, else the newest snapshot (`keep` wins over both). Opus, Sonnet, then other
-// families, newest version first; all but the latest two of a family are marked `older` (folded under '이전 모델').
-type ModelChoice = ModelInfo & { family?: string; version?: string; older: boolean };
-const DATED = /-(\d{8})$/;
-const cap = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1);
-const ver = (major: string, minor?: string): string => (minor && minor !== "0" ? `${major}.${minor}` : major);
-function modelIdentity(selector: string): { family: string; version: string } | undefined {
-	const id = (selector.split("/").pop() ?? "").replace(DATED, "");
-	let m = id.match(/^claude-(\d+)(?:-(\d))?-([a-z]+)$/);
-	if (m) return { family: cap(m[3]!), version: ver(m[1]!, m[2]) };
-	m = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/);
-	if (m) return { family: cap(m[1]!), version: ver(m[2]!, m[3]) };
-	return undefined;
-}
-const FAMILY_ORDER = ["Opus", "Sonnet"];
-export function modelChoices(list: ModelInfo[], keep?: string): ModelChoice[] {
-	const rank = (m: ModelInfo): number => (m.selector === keep ? Infinity : DATED.test(m.selector) ? Number(m.selector.match(DATED)![1]) : 1e9);
-	const best = new Map<string, ModelChoice>();
-	for (const m of list) {
-		const idn = modelIdentity(m.selector);
-		const c: ModelChoice = { ...m, ...(idn ? { name: `${idn.family} ${idn.version}`, family: idn.family, version: idn.version } : {}), older: false };
-		const key = idn ? `${m.provider}|${idn.family}|${idn.version}` : `${m.provider}|${m.name}`;
-		const prev = best.get(key);
-		if (!prev || rank(c) > rank(prev)) best.set(key, c);
-	}
-	const fam = (c: ModelChoice): number => (!c.family ? 99 : FAMILY_ORDER.includes(c.family) ? FAMILY_ORDER.indexOf(c.family) : 50);
-	const num = (v?: string): number[] => (v ?? "0").split(".").map(Number);
-	const out = [...best.values()].sort((a, b) => {
-		if (fam(a) !== fam(b)) return fam(a) - fam(b);
-		if (a.family !== b.family) return (a.family ?? "").localeCompare(b.family ?? "");
-		const [x, y] = [num(a.version), num(b.version)];
-		return (y[0]! - x[0]!) || ((y[1] ?? 0) - (x[1] ?? 0));
-	});
-	const seen = new Map<string, number>();
-	for (const c of out) {
-		if (!c.family) continue;
-		const n = seen.get(c.family) ?? 0;
-		seen.set(c.family, n + 1);
-		c.older = n >= 2;
-	}
-	return out;
-}
-
 // The composer's chip popovers: model, effort and context of one chat target ("main", "lane:<name>" or a project's "ch:<id>").
 const targetKey = (target: string): string => (target === "main" || target === "orchestrator" ? "orchestrator" : (projectOf(target) ?? (isProjectTarget(target) ? "orchestrator" : `lane:${target.replace(/^lane:/, "")}`)));
-const choicesFor = async (model: string) => {
-	const models = modelChoices(await availableModels(), model);
-	return models.some(m => m.selector === model) ? models : [...models, ...(await availableModels()).filter(m => m.selector === model).map(m => ({ ...m, older: false }))];
+const choicesFor = async (model: string, role: "orchestrator" | "lane") => {
+	const list = await runtimeModels(role);
+	const keep = runningParts(role, model).model;
+	const models = modelChoices(list, keep);
+	return models.some(m => m.selector === keep) ? models : [...models, ...list.filter(m => m.selector === keep).map(m => ({ ...m, older: false }))];
 };
 // A project conversation's chips: `own` says whether the value is its own, `inherited` is main's. `key` opens the 모델 · 폴백 screen on main's chain, which it shares.
 async function projectView(key: string) {
 	const c = convs.get(key), cur = convModel(key);
-	return { target: key, key: "orchestrator", own: Boolean(ownModelOf(key)), inherited: convs.kindModel(key) ?? selectorOf(orchestratorModel()), inherited_kind: Boolean(convs.kindModel(key)), model: cur.model, thinking: cur.thinking, ...runsAs("orchestrator", selectorOf(cur), c?.o.orch.activeModel ?? ""), running: Boolean(c && convs.live(c)), busy: c?.o.orch.status === "working", context: c && convCtx(c), models: await choicesFor(cur.model), thinking_levels: [...THINKING_LEVELS], note: "" };
+	return { target: key, key: "orchestrator", own: Boolean(ownModelOf(key)), inherited: convs.kindModel(key) ?? selectorOf(orchestratorModel()), inherited_kind: Boolean(convs.kindModel(key)), model: cur.model, thinking: cur.thinking, ...runsAs("orchestrator", selectorOf(cur), c?.o.orch.activeModel ?? ""), running: Boolean(c && convs.live(c)), busy: c?.o.orch.status === "working", context: c && convCtx(c), models: await choicesFor(selectorOf(cur), "orchestrator"), thinking_levels: [...THINKING_LEVELS], note: "" };
 }
 export async function targetView(target: string) {
 	const key = targetKey(target), conv = convOf(target);
 	if (conv) return projectView(conv);
 	const lane = key === "orchestrator" ? undefined : lanes.get(key.slice(5));
 	if (key !== "orchestrator" && !lane) throw new ControlError(`no lane ${key.slice(5)}`, 404);
+	const role = lane ? "lane" : "orchestrator";
 	const cur = lane ? parseSelector(lane.model) : orchestratorModel();
 	const proc = contextView().processes.find(p => p.name === (lane ? lane.name : "orchestrator"))!;
 	return {
@@ -241,11 +207,11 @@ export async function targetView(target: string) {
 		key,
 		model: cur.model,
 		thinking: cur.thinking,
-		...runsAs(lane ? "lane" : "orchestrator", selectorOf(cur), (lane ? lane.activeModel : orch.activeModel) ?? ""),
+		...runsAs(role, selectorOf(cur), (lane ? lane.activeModel : orch.activeModel) ?? ""),
 		running: proc.running,
 		busy: lane ? lane.status === "working" || lane.status === "starting" : orch.status === "working",
 		context: { tokens: proc.tokens, window: proc.window, percent: proc.percent, compaction: proc.compaction },
-		models: await choicesFor(cur.model),
+		models: await choicesFor(selectorOf(cur), role),
 		thinking_levels: [...THINKING_LEVELS],
 		note: lane ? "" : ORCHESTRATOR_NOTE,
 	};
@@ -272,14 +238,28 @@ export async function changeTarget(target: string, change: { model?: string; thi
 	return setModel(key, change.model, change.thinking, change.force === true, by);
 }
 
+function resolveRuntimeInput(rawModel: string | undefined, rawThinking: string | undefined, available: ModelInfo[]): { model?: string; thinking?: string } {
+	let model = rawModel;
+	let thinking = rawThinking;
+	if (model && !available.some(m => m.selector.toLowerCase() === model!.toLowerCase())) {
+		const m = /^(.+)-(low|medium|high|xhigh|max)$/i.exec(model);
+		if (m && available.some(a => a.selector.toLowerCase() === m[1]!.toLowerCase() || a.selector.toLowerCase() === `agy/${m[1]!.toLowerCase()}`)) {
+			model = m[1];
+			thinking ??= m[2]!.toLowerCase();
+		}
+	}
+	return { model: model ? resolveModel(model, available) : undefined, thinking };
+}
+
 async function setLaneWorker(target: string, input: string, byLane: boolean, by: string) {
 	const name = target.startsWith("lane:") ? target.slice(5) : "";
 	const lane = lanes.get(name);
 	if (!lane) throw new ControlError(`worker_model needs target "workers" or "lane:<name>" of an existing lane (got "${target}")`);
 	const split = splitThinking(input);
-	const thinking = split.thinking || parseSelector(laneWorkerModel(lane)).thinking;
+	const resolved = resolveRuntimeInput(split.model, split.thinking || undefined, await runtimeModels("lane"));
+	const thinking = resolved.thinking || parseSelector(laneWorkerModel(lane)).thinking;
 	if (!(THINKING_LEVELS as readonly string[]).includes(thinking)) throw new ControlError(`thinking must be one of ${THINKING_LEVELS.join(", ")}`);
-	const selector = selectorOf({ model: resolveModel(split.model, await availableModels()), thinking });
+	const selector = selectorOf({ model: resolved.model!, thinking });
 	noteModelChange(laneWorkersPick(name), laneWorkerModel(lane), selector, by);
 	const applied = setLaneWorkerModel(name, selector, byLane);
 	return { ok: true as const, target, worker_model: selector, applied, note: applied === "live" ? `Lane ${name} starts its next task workers on ${selector}.` : `Saved. Lane ${name} runs its task workers on ${selector} when it is next resumed.` };
@@ -354,14 +334,20 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 	else if (target.startsWith("lane:") && lanes.has(target.slice(5))) current = parseSelector(lanes.get(target.slice(5))!.model);
 	else if (projectOf(target)) current = convModel(target);
 	else throw new ControlError(`target must be "orchestrator", "lanes", "workers" or "lane:<name>" of an existing lane (got "${target}")`);
-	const available = model ? await availableModels() : [];
-	const picked = model ? resolveModel(model, available) : current.model;
+	const role = roleOfTarget(target);
+	const available = await runtimeModels(role);
+	const resolved = resolveRuntimeInput(model, thinking, available);
+	const curRunning = runningParts(role, selectorOf(current));
+	const from = curRunning.model ? curRunning : current;
+	const picked = resolved.model ?? from.model;
 	const levels = available.find(m => m.selector === picked)?.thinking;
 	const levelIsOwners = ["orchestrator", "lanes", "workers"].includes(target) ? Boolean(cfg.models?.[target as FallbackTarget]?.thinking) : (!projectOf(target) || Boolean(ownModelOf(target))) && current.thinking !== sweetSpot(current.model, available.find(m => m.selector === current.model)?.thinking).effort;
-	const ownerLevelOnNewModel = levels && current.thinking !== "off" && (EFFORT_ORDER as readonly string[]).includes(current.thinking) ? clampEffort(current.thinking as Effort, levels) : current.thinking;
-	const levelAfterModelChange = picked === current.model ? current.thinking : levelIsOwners ? ownerLevelOnNewModel : sweetSpot(picked, levels).effort;
-	const next = { model: picked, thinking: thinking ?? levelAfterModelChange };
-	const stored = { model: picked, thinking: thinking ?? (levelIsOwners ? next.thinking : undefined) };
+	const ownerLevelOnNewModel = levels && from.thinking !== "off" && (EFFORT_ORDER as readonly string[]).includes(from.thinking) ? clampEffort(from.thinking as Effort, levels) : from.thinking;
+	const levelAfterModelChange = picked === from.model ? from.thinking : levelIsOwners ? ownerLevelOnNewModel : sweetSpot(picked, levels).effort;
+	const chosenLevel = resolved.thinking ?? levelAfterModelChange;
+	const validLevel = levels?.length && picked.startsWith("agy/") && !levels.includes(chosenLevel) ? clampEffort((EFFORT_ORDER as readonly string[]).includes(chosenLevel) ? (chosenLevel as Effort) : "medium", levels) : chosenLevel;
+	const next = { model: picked, thinking: validLevel };
+	const stored = { model: picked, thinking: resolved.thinking ? validLevel : (levelIsOwners ? next.thinking : undefined) };
 	const done = (applied: ModelChange["applied"], note: string): ModelChange => {
 		noteModelChange(target, selectorOf(current), selectorOf(next), by);
 		return { ok: true, target, ...next, applied, note };
@@ -369,11 +355,11 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 	// models.workers re-picked as it is still pulls running lanes off their launch-time worker value (below).
 	if (next.model === current.model && next.thinking === current.thinking && target !== "workers" && (!projectOf(target) || ownModelOf(target))) return { ok: true, target, ...next, applied: "live", note: "unchanged" };
 	if (projectOf(target)) {
-		askBeforeRewrite(`Conversation ${target}`, liveCtxOf(target), current, next, force);
+		askBeforeRewrite(`Conversation ${target}`, liveCtxOf(target), from, next, force);
 		return done(projectApplied(convs.setOwnModel(target, selectorOf(next))), PROJECT_NOTE);
 	}
 	if (target === "orchestrator") {
-		askBeforeRewrite("The orchestrator", orchestratorPid() === undefined ? undefined : orch.ctx, current, next, force);
+		askBeforeRewrite("The orchestrator", orchestratorPid() === undefined ? undefined : orch.ctx, from, next, force);
 		updateModels("orchestrator", stored);
 		const applied = applyModelChange();
 		convs.followMain();
@@ -391,8 +377,8 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 		return done(running.length ? "live" : "next-start", `Saved as models.workers. Lanes run their task workers on ${selectorOf(next)} from now on${running.length ? ` (running: ${running.join(", ")} start their next workers on it)` : ""}.`);
 	}
 	const name = target.slice(5);
-	const cacheKept = next.model === current.model && keepsCacheOnEffort(runtimeFor("lane").id, next.model);
-	if (lanes.get(name)!.proc && !force && !cacheKept) throw cacheWarning(`Lane ${name}`, lanes.get(name)!.ctx, next.model !== current.model);
+	const cacheKept = next.model === from.model && keepsCacheOnEffort(runtimeFor("lane").id, next.model);
+	if (lanes.get(name)!.proc && !force && !cacheKept) throw cacheWarning(`Lane ${name}`, lanes.get(name)!.ctx, next.model !== from.model);
 	const applied = await setLaneModel(name, selectorOf(next));
 	return done(applied, applied === "live" ? `Lane ${name} switched to ${selectorOf(next)} on its session.` : applied === "restarted" ? `Lane ${name} restarted on ${selectorOf(next)}, resuming its session.` : `Saved. Lane ${name} uses it when it is next resumed.`);
 }
@@ -474,9 +460,6 @@ const clock = (ms: number) => new Date(ms).toLocaleString(msg().harness.locale, 
 const word = (status: string) => msg().harness.status[status] ?? status;
 const toneOf = (status: string): CardTone | undefined => (status === "working" || status === "starting" ? "busy" : status === "rate-limited" ? "warn" : status === "idle" ? "ok" : undefined);
 const laneLabel = (name: string) => lanes.get(name)?.title || name;
-// "Opus 5.5", not "anthropic/claude-opus-5-5": the family and version the pickers show, else the id's last part.
-// "anthropic/claude-opus-5-5" -> "Opus 5.5" (the names the 모델 screen shows); an unknown id stays as its last part.
-export const modelName = (selector: string) => { const m = parseSelector(selector).model, id = modelIdentity(m); return id ? `${id.family} ${id.version}` : (m.split("/").pop() ?? m); };
 const whoIs = (target: string) => (target.startsWith("ch:") ? (discord.channels.work[target.slice(3)] ?? target) : target === "orchestrator" ? NAME : target === "lanes" ? T().newSessions : target === "workers" ? T().subagents : laneLabel(target.replace(/^lane:/, "")));
 function ctxValue(p: Pick<Proc, "kind" | "running" | "tokens" | "window" | "percent" | "compaction">): string {
 	const t = T();
@@ -573,9 +556,9 @@ export function compactTarget(arg: string): { target: string; compaction: Compac
 }
 
 // One button per pickable model (the list the model picker shows, newest first), each sending the command that switches `arg`.
-async function modelActions(arg: string, current: string): Promise<CommandCard["actions"]> {
+async function modelActions(arg: string, current: string, role: "orchestrator" | "lane"): Promise<CommandCard["actions"]> {
 	try {
-		return modelChoices(await availableModels(), current).filter(m => !m.older && m.selector !== current).slice(0, CARD_CHOICES_MAX).map(m => ({ label: m.name, send: `/model ${arg} ${m.selector}` }));
+		return modelChoices(await runtimeModels(role), current).filter(m => !m.older && m.selector !== current).slice(0, CARD_CHOICES_MAX).map(m => ({ label: m.name, send: `/model ${arg} ${m.selector}` }));
 	} catch (e) {
 		log(`model choices unavailable: ${e}`);
 		return [];
@@ -583,8 +566,8 @@ async function modelActions(arg: string, current: string): Promise<CommandCard["
 }
 
 async function targetCard(arg: string, kind: "model" | "effort"): Promise<CommandCard> {
-	const t = T(), target = normalizeTarget(arg), cur = currentOf(target);
-	const actions = kind === "model" ? await modelActions(arg, cur.model) : THINKING_LEVELS.filter(l => l !== cur.thinking).map(l => ({ label: l, send: `/effort ${arg} ${l}` }));
+	const t = T(), target = normalizeTarget(arg), role = roleOfTarget(target), cur = runningParts(role, selectorOf(currentOf(target)));
+	const actions = kind === "model" ? await modelActions(arg, cur.model, role) : THINKING_LEVELS.filter(l => l !== cur.thinking).map(l => ({ label: l, send: `/effort ${arg} ${l}` }));
 	if (ownModelOf(target)) actions?.unshift({ label: t.inheritMain, send: `/${kind} ${arg} inherit` });
 	return card((kind === "model" ? t.modelTitle : t.effortTitle)(whoIs(target)), [{ label: t.model, value: modelName(cur.model) }, { label: t.effort, value: cur.thinking }], { actions });
 }
@@ -674,10 +657,10 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 				t.statusTitle,
 				[
 					{ label: NAME, value: [word(orch.status), until, ctxValue(view[0])].filter(Boolean).join(" · ") },
-					{ label: t.model, value: ((runs: string) => [modelName(runs), parseSelector(runs).thinking].filter(Boolean).join(" · "))(runningModel("orchestrator", selectorOf(o))) },
+					{ label: t.model, value: ((r: { model: string; thinking: string }) => [modelName(r.model), r.thinking].filter(Boolean).join(" · "))(runningParts("orchestrator", selectorOf(o))) },
 					{ label: t.sessions, value: t.sessionsValue(all.length, word("working"), all.filter(l => l.status === "working").length) },
 					...view.slice(1).filter(p => p.running).map(p => ({ label: laneLabel(p.name), value: `${word(p.status)} · ${ctxValue(p)}` })),
-					{ label: t.subagents, value: `${modelName(workerModel())} · ${parseSelector(workerModel()).thinking}` },
+					{ label: t.subagents, value: ((w: { model: string; thinking: string }) => `${modelName(w.model)} · ${w.thinking}`)(runningParts("lane", workerModel())) },
 					{ label: "Discord", value: discordState },
 				],
 				{ tone: toneOf(orch.status) },
@@ -697,7 +680,7 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 		}
 		case "lanes": {
 			const all = [...lanes.values()];
-			return card(t.sessionsTitle, all.map(l => ({ label: laneLabel(l.name), value: `${word(l.status)} · ${modelName(runningModel("lane", l.model))}` })), { note: all.length ? undefined : t.noSessions });
+			return card(t.sessionsTitle, all.map(l => ({ label: laneLabel(l.name), value: `${word(l.status)} · ${modelName(runningParts("lane", l.model).model)}` })), { note: all.length ? undefined : t.noSessions });
 		}
 		case "model": {
 			if (first && second) {
@@ -707,7 +690,7 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 			}
 			if (first) return targetCard(first, "model");
 			const targets = ["orchestrator", "lanes", "workers", ...lanes.keys()].map(normalizeTarget);
-			return card(t.modelsTitle, targets.map(tg => ({ label: whoIs(tg), value: `${currentOf(tg).model} · ${currentOf(tg).thinking}` })), { actions: await modelActions("orchestrator", orchestratorModel().model), note: t.modelsNote });
+			return card(t.modelsTitle, targets.map(tg => { const c = runningParts(roleOfTarget(tg), selectorOf(currentOf(tg))); return { label: whoIs(tg), value: `${c.model} · ${c.thinking}` }; }), { actions: await modelActions("orchestrator", runningParts("orchestrator", selectorOf(orchestratorModel())).model, "orchestrator"), note: t.modelsNote });
 		}
 		case "effort": {
 			if (first && second) return changedCard(await setModel(normalizeTarget(first), undefined, second, force, by));

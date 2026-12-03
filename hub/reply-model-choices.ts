@@ -16,7 +16,9 @@ const EFFORTS = ["low", "medium", "high"] as const;
 const vnum = (sel: string): number[] => (sel.match(/haiku-([\d-]+)$/)?.[1] ?? "0").split("-").map(Number);
 const friendly = (selector: string): string => {
 	const [one] = modelChoices([{ selector, name: selector, provider: selector.split("/")[0]!, reasoning: false }]);
-	return one?.name ?? selector.split("/").pop()!;
+	if (one?.name && one.name !== selector) return one.name;
+	const tail = selector.split("/").pop() ?? selector;
+	return /^gemini-/i.test(tail) ? tail.split("-").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") : tail;
 };
 const friendlyHaiku = (sel: string): string => `Haiku ${vnum(sel).filter(n => n < 1000).join(".")}`;
 // Effort words in Korean, as the web says them (web/js/04-state.js THINK_KO); the stored value stays the API id. One word per level:

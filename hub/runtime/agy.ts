@@ -85,7 +85,7 @@ export function agyModel(selector: string): string {
 	const slash = model.indexOf("/");
 	if (slash >= 0 && !/^(google|agy)$/.test(model.slice(0, slash))) return AGY_DEFAULT_MODEL;
 	const id = model.slice(slash + 1);
-	return thinking && /^(low|medium|high|xhigh)$/.test(thinking) && !/-(low|medium|high|xhigh)$/.test(id) ? `${id}-${thinking}` : id;
+	return thinking && /^(low|medium|high|xhigh|max)$/.test(thinking) && !/-(low|medium|high|xhigh|max)$/.test(id) ? `${id}-${thinking}` : id;
 }
 
 export function mcpServers(o: SpawnOpts): Json[] {

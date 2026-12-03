@@ -3,7 +3,7 @@
 // leaves the gateway without an agent; omp runs only when config.json names it.
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { log } from "../config.ts";
+import { log, parseSelector, splitThinking } from "../config.ts";
 import { ompAgentDir } from "../omp-dirs.ts";
 import { agy } from "./agy.ts";
 import { claude } from "./claude.ts";
@@ -27,6 +27,17 @@ export function runtimeFor(role: Role): RuntimeAdapter {
 
 /** The model a role's process runs for a hub selector (RuntimeAdapter.runsOn): what is shown and logged, never what is stored or chosen. */
 export const runningModel = (role: Role, selector: string): string => (selector && runtimeFor(role).runsOn?.(selector)) || selector;
+export const RUNTIME_PROVIDERS: Record<string, string[]> = { claude: ["anthropic"], agy: ["agy", "google"] };
+
+/** Running model + thinking split for a role/selector, decomposing agy's `<id>-<effort>` suffix when present. */
+export function runningParts(role: Role, sel: string): { model: string; thinking: string } {
+	const runs = runningModel(role, sel);
+	const split = splitThinking(runs);
+	if (split.thinking) return { model: split.model, thinking: split.thinking };
+	const m = /^(.+)-(low|medium|high|xhigh|max)$/.exec(split.model);
+	return m && /^(?:agy|google)\//.test(m[1]!) ? { model: m[1]!, thinking: m[2]! } : parseSelector(runs);
+}
+
 /** A model view's fields for a target: `runs_as`, its configured selector as the runtime runs it when that differs (agy), and
  * `active_model`, its running process's model shown the same way (left out when `active` is undefined: a lane with no process). */
 export function runsAs(role: Role, configured: string, active?: string): { runs_as?: string; active_model?: string } {

@@ -132,7 +132,6 @@ test("the 계정 sections follow the harness each role runs on: agy's own login 
 		cfg.lanes = {};
 		expect(await accountHarnesses(signedIn)).toEqual([
 			{ id: "agy", name: "Antigravity", roles: ["orchestrator", "lanes"], kind: "own", login: { checked: true, ready: true, accounts: 1, command: "agy" } },
-			{ id: "omp", name: "omp", roles: [], kind: "store" },
 		]);
 		cfg.orchestrator = { runtime: "omo" };
 		expect((await accountHarnesses(signedIn)).map(h => [h.id, h.kind, h.roles])).toEqual([["omo", "store", ["orchestrator"]], ["agy", "own", ["lanes"]]]);
