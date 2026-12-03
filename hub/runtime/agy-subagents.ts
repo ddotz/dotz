@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 
-type Json = Record<string, any>;
+type Json = Record<string, unknown>;
+type ToolCall = { name?: unknown; args?: Record<string, unknown> };
 
 export type TrackedSubagent = {
 	id: string;
@@ -72,7 +73,7 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 		const terminal = SUB_TERMINAL[String(step.status ?? "").toUpperCase()];
 		if (terminal) return { status: terminal };
 		if (step.type !== "PLANNER_RESPONSE") continue;
-		const calls: Json[] = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+		const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as ToolCall[]) : [];
 		if (calls.length) {
 			const last = calls.at(-1)!;
 			const tool = typeof last.name === "string" ? last.name : undefined;
