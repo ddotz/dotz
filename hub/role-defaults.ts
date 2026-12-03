@@ -1,5 +1,6 @@
 import { parseSelector } from "./config.ts";
-import { sweetSpot } from "./model-effort.ts";
+import { shippedWeight } from "./effort-points.ts";
+import { learnedWeight, sweetSpot } from "./model-effort.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import type { ModelInfo } from "./providers.ts";
 
@@ -19,16 +20,37 @@ const ANTHROPIC_DEFAULTS: Record<DefaultRole, string> = {
 const AGY_DEFAULTS: Record<DefaultRole, string> = {
 	primary: "agy/gemini-4-neon:high",
 	worker: "agy/gemini-4-neon:high",
-	lookup: "agy/gemini-4-carbon:medium",
+	lookup: "agy/gemini-4-hydrogen:medium",
 	reply: "agy/gemini-4-neon:high",
-	outlang: "agy/gemini-4-carbon:low",
-	summary: "agy/gemini-4-carbon:medium",
+	outlang: "agy/gemini-4-hydrogen:low",
+	summary: "agy/gemini-4-hydrogen:medium",
 };
 
 const PROVIDER_ORDER = ["openai-codex", "chatgpt-subscription", "openai", "google", "agy"];
-const FAST_RE = /(?:mini|flash|nano|lite|haiku|carbon|hydrogen|small)/i;
-const PRIMARY_RE = /(?:opus|pro|codex|gpt-5|neon|max|ultra|sonnet)/i;
-const WORK_RE = /(?:sonnet|codex|gpt-5|carbon|flash|pro|neon)/i;
+const FAST_RE = /(?:mini|flash|nano|lite|haiku|hydrogen|small)/i;
+const PRIMARY_RE = /(?:opus|pro|codex|gpt-5|carbon|neon|max|ultra|sonnet)/i;
+const WORK_RE = /(?:sonnet|codex|gpt-5|neon|flash|pro|carbon)/i;
+
+const PRICE_CLASS_WEIGHT = { low: 0.5, medium: 2, high: 5 } as const;
+
+export function modelHeaviness(selector: string): number | undefined {
+	const w = learnedWeight(selector) ?? shippedWeight(selector);
+	if (!w) return undefined;
+	if (w.cost !== undefined) return w.cost;
+	if (w.inputPer1m !== undefined && w.outputPer1m !== undefined) return (3 * w.inputPer1m + w.outputPer1m) / 4;
+	if (w.priceClass) return PRICE_CLASS_WEIGHT[w.priceClass];
+	return undefined;
+}
+
+const lightestOf = (list: readonly RoleModelLike[]): RoleModelLike | undefined => {
+	const weighed = list.map(m => ({ m, h: modelHeaviness(m.selector) })).filter((x): x is { m: RoleModelLike; h: number } => x.h !== undefined);
+	return weighed.length >= 2 ? weighed.sort((a, b) => a.h - b.h)[0]!.m : undefined;
+};
+
+const heaviestOf = (list: readonly RoleModelLike[]): RoleModelLike | undefined => {
+	const weighed = list.map(m => ({ m, h: modelHeaviness(m.selector) })).filter((x): x is { m: RoleModelLike; h: number } => x.h !== undefined);
+	return weighed.length >= 2 ? weighed.sort((a, b) => b.h - a.h)[0]!.m : undefined;
+};
 
 let modelsReader: (() => readonly RoleModelLike[] | undefined) | undefined;
 export const setModelsReader = (fn: (() => readonly RoleModelLike[] | undefined) | undefined): void => {
@@ -56,8 +78,11 @@ function pickAgy(role: DefaultRole, models?: readonly RoleModelLike[]): string {
 	if (!agy.length) return AGY_DEFAULTS[role];
 	const want = AGY_DEFAULTS[role].split(":")[0]!;
 	if (agy.some(m => m.selector === want)) return AGY_DEFAULTS[role];
+	const reasoning = agy.filter(m => m.reasoning);
 	const pick =
-		(role === "lookup" || role === "outlang" || role === "summary" ? agy.find(m => FAST_RE.test(m.selector)) : agy.find(m => /neon/i.test(m.selector))) ??
+		(role === "lookup" || role === "outlang" || role === "summary"
+			? lightestOf(reasoning.length ? reasoning : agy) ?? agy.find(m => FAST_RE.test(m.selector))
+			: agy.find(m => /neon/i.test(m.selector)) ?? heaviestOf(reasoning)) ??
 		agy.find(m => m.reasoning) ??
 		agy[0]!;
 	return withEffort(pick, role);
@@ -65,11 +90,12 @@ function pickAgy(role: DefaultRole, models?: readonly RoleModelLike[]): string {
 
 function pickFromProvider(role: DefaultRole, list: readonly RoleModelLike[]): string {
 	const nonFast = list.filter(m => !FAST_RE.test(m.selector));
+	const reasoning = list.filter(m => m.reasoning);
 	const pick =
 		role === "primary"
-			? nonFast.find(m => PRIMARY_RE.test(m.selector) && m.reasoning) ?? nonFast.find(m => m.reasoning) ?? nonFast[0] ?? list[0]!
+			? heaviestOf(reasoning) ?? nonFast.find(m => PRIMARY_RE.test(m.selector) && m.reasoning) ?? nonFast.find(m => m.reasoning) ?? nonFast[0] ?? list[0]!
 			: role === "lookup" || role === "outlang"
-				? list.find(m => FAST_RE.test(m.selector)) ?? list.find(m => WORK_RE.test(m.selector)) ?? list[0]!
+				? lightestOf(list) ?? list.find(m => FAST_RE.test(m.selector)) ?? list.find(m => WORK_RE.test(m.selector)) ?? list[0]!
 				: list.find(m => WORK_RE.test(m.selector) && m.reasoning) ?? nonFast[0] ?? list[0]!;
 	return withEffort(pick, role);
 }
@@ -109,21 +135,23 @@ export type ModelChoice = ModelInfo & { family?: string; version?: string; older
 const DATED = /-(\d{8})$/;
 const cap = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1);
 const ver = (major: string, minor?: string): string => (minor && minor !== "0" ? `${major}.${minor}` : major);
-function modelIdentity(selector: string): { family: string; version: string } | undefined {
+function modelIdentity(selector: string): { family: string; version: string; keepName?: true } | undefined {
 	const id = (selector.split("/").pop() ?? "").replace(DATED, "");
 	let m = id.match(/^claude-(\d+)(?:-(\d))?-([a-z]+)$/);
 	if (m) return { family: cap(m[3]!), version: ver(m[1]!, m[2]) };
 	m = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/);
 	if (m) return { family: cap(m[1]!), version: ver(m[2]!, m[3]) };
+	m = id.match(/^gemini-(\d+(?:\.\d+)?)-([a-z]+)$/);
+	if (m) return { family: cap(m[2]!), version: m[1]!, keepName: true };
 	return undefined;
 }
-const FAMILY_ORDER = ["Opus", "Sonnet"];
+const FAMILY_ORDER = ["Fable", "Opus", "Sonnet", "Haiku", "Carbon", "Neon", "Hydrogen"];
 export function modelChoices(list: ModelInfo[], keep?: string): ModelChoice[] {
 	const rank = (m: ModelInfo): number => (m.selector === keep ? Infinity : DATED.test(m.selector) ? Number(m.selector.match(DATED)![1]) : 1e9);
 	const best = new Map<string, ModelChoice>();
 	for (const m of list) {
 		const idn = modelIdentity(m.selector);
-		const c: ModelChoice = { ...m, ...(idn ? { name: `${idn.family} ${idn.version}`, family: idn.family, version: idn.version } : {}), older: false };
+		const c: ModelChoice = { ...m, ...(idn ? { ...(!idn.keepName ? { name: `${idn.family} ${idn.version}` } : {}), family: idn.family, version: idn.version } : {}), older: false };
 		const key = idn ? `${m.provider}|${idn.family}|${idn.version}` : `${m.provider}|${m.name}`;
 		const prev = best.get(key);
 		if (!prev || rank(c) > rank(prev)) best.set(key, c);
@@ -131,6 +159,10 @@ export function modelChoices(list: ModelInfo[], keep?: string): ModelChoice[] {
 	const fam = (c: ModelChoice): number => (!c.family ? 99 : FAMILY_ORDER.includes(c.family) ? FAMILY_ORDER.indexOf(c.family) : 50);
 	const num = (v?: string): number[] => (v ?? "0").split(".").map(Number);
 	const out = [...best.values()].sort((a, b) => {
+		if (a.provider === b.provider) {
+			const [ha, hb] = [modelHeaviness(a.selector), modelHeaviness(b.selector)];
+			if (ha !== undefined && hb !== undefined && ha !== hb) return hb - ha;
+		}
 		if (fam(a) !== fam(b)) return fam(a) - fam(b);
 		if (a.family !== b.family) return (a.family ?? "").localeCompare(b.family ?? "");
 		const [x, y] = [num(a.version), num(b.version)];

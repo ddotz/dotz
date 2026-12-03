@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "./config.ts";
 import { benchmarkEffort, cleanRows, type EffortRow } from "./effort-knee.ts";
-import { EFFORT_ORDER, type Effort, type Learned } from "./model-effort.ts";
+import { EFFORT_ORDER, type Effort, type Learned, type ModelWeight, type PriceClass } from "./model-effort.ts";
 
 export type EffortSource = { url: string; at: string };
 export type EffortEntry = {
@@ -17,6 +17,7 @@ export type EffortEntry = {
 	sources: EffortSource[];
 	at: string;
 	status: "benchmark" | "provisional";
+	weight?: ModelWeight;
 	/** Provisional only: collections tried, the first one, when the next is due, and whether the two weeks of daily retries are over. */
 	tries?: number;
 	first?: string;
@@ -43,6 +44,20 @@ export const httpsUrl = (v: unknown): string | undefined => {
 	}
 };
 
+const PRICE_CLASSES: readonly PriceClass[] = ["low", "medium", "high"];
+const finiteMetric = (v: unknown, max: number): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= max;
+export function cleanWeight(raw: unknown): ModelWeight | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const r = raw as Record<string, unknown>;
+	const priceClass = typeof r.priceClass === "string" ? PRICE_CLASSES.find(c => c === r.priceClass) : undefined;
+	const inputPer1m = finiteMetric(r.inputPer1m, 100_000) ? r.inputPer1m : undefined;
+	const outputPer1m = finiteMetric(r.outputPer1m, 100_000) ? r.outputPer1m : undefined;
+	const cost = finiteMetric(r.cost, 100_000) ? r.cost : undefined;
+	const score = finiteMetric(r.score, 100) ? r.score : undefined;
+	if (priceClass === undefined && inputPer1m === undefined && outputPer1m === undefined && cost === undefined && score === undefined) return undefined;
+	return { ...(priceClass ? { priceClass } : {}), ...(inputPer1m !== undefined ? { inputPer1m } : {}), ...(outputPer1m !== undefined ? { outputPer1m } : {}), ...(cost !== undefined ? { cost } : {}), ...(score !== undefined ? { score } : {}) };
+}
+
 function entryOf(id: string, raw: any): EffortEntry | undefined {
 	const effort = effortOf(raw?.effort), at = time(raw?.at);
 	if (!ID.test(id) || !effort || !at || (raw.status !== "benchmark" && raw.status !== "provisional")) return undefined;
@@ -52,8 +67,9 @@ function entryOf(id: string, raw: any): EffortEntry | undefined {
 		return url && when ? [{ url, at: when }] : [];
 	});
 	if (raw.status === "benchmark" && (!rows.length || !sources.length)) return undefined;
+	const weight = cleanWeight(raw.weight);
 	const tries = Number.isInteger(raw.tries) && raw.tries >= 0 && raw.tries < 10_000 ? raw.tries : undefined;
-	return { id, effort, rows, sources, at, status: raw.status, ...(tries !== undefined ? { tries } : {}), ...(time(raw.first) ? { first: raw.first } : {}), ...(time(raw.next) ? { next: raw.next } : {}), ...(raw.stopped === true ? { stopped: true } : {}) };
+	return { id, effort, rows, sources, at, status: raw.status, ...(weight ? { weight } : {}), ...(tries !== undefined ? { tries } : {}), ...(time(raw.first) ? { first: raw.first } : {}), ...(time(raw.next) ? { next: raw.next } : {}), ...(raw.stopped === true ? { stopped: true } : {}) };
 }
 
 /** The stored state; a missing or unreadable file is an empty state, and a field that does not check out is dropped. */
@@ -81,3 +97,15 @@ export function saveState(dir: string, state: EffortState): void {
 /** The values `sweetSpot` reads: every stored model by id. Benchmark entries recompute from their stored rows so formula updates apply on restart. */
 export const learnedOf = (state: EffortState): Map<string, Learned> =>
 	new Map(Object.values(state.entries).map(e => [e.id, { effort: (e.status === "benchmark" && benchmarkEffort(e.rows)) || e.effort, status: e.status }]));
+
+export function weightsOf(state: EffortState): Map<string, ModelWeight> {
+	const out = new Map<string, ModelWeight>();
+	for (const e of Object.values(state.entries)) {
+		if (e.status !== "benchmark") continue;
+		const eff = benchmarkEffort(e.rows) ?? e.effort;
+		const row = e.rows.find(r => r.effort === eff) ?? e.rows[Math.floor(e.rows.length / 2)];
+		const merged = cleanWeight({ ...(row ? { cost: row.cost, score: row.score } : {}), ...e.weight });
+		if (merged) out.set(e.id, merged);
+	}
+	return out;
+}

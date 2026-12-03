@@ -5,10 +5,10 @@
 // usable rows is recorded as provisional and tried again a day later for two weeks, then it waits until the model list changes.
 // The fetch, the clock, the data folder and the lists are injected; hub/effort-collect.ts is the real collector.
 import { benchmarkEffort, cleanRows } from "./effort-knee.ts";
-import { type EffortEntry, type EffortSource, httpsUrl, loadState, saveState, validId } from "./effort-store.ts";
+import { cleanWeight, type EffortEntry, type EffortSource, httpsUrl, loadState, saveState, validId } from "./effort-store.ts";
 import { bareId, sweetSpot, tableEffort } from "./model-effort.ts";
 
-export type Collected = { rows: unknown; sources: Array<{ url: unknown }> };
+export type Collected = { rows: unknown; sources: Array<{ url: unknown }>; weight?: unknown };
 export type LearnDeps = {
 	dir: string;
 	enabled: () => boolean;
@@ -70,8 +70,11 @@ export async function learnTick(d: LearnDeps): Promise<EffortEntry | undefined> 
 	});
 	const prev = state.entries[id];
 	let entry: EffortEntry;
-	if (effort && sources.length) entry = { id, effort, rows, sources, at: iso(now), status: "benchmark" };
-	else {
+	if (effort && sources.length) {
+		const chosen = rows.find(r => r.effort === effort);
+		const weight = cleanWeight({ ...(chosen ? { cost: chosen.cost, score: chosen.score } : {}), ...(cleanWeight(got?.weight) ?? {}) });
+		entry = { id, effort, rows, sources, at: iso(now), status: "benchmark", ...(weight ? { weight } : {}) };
+	} else {
 		const first = prev?.first ?? iso(now), stopped = now - Date.parse(first) >= RETRY_DAYS * DAY_MS;
 		entry = { id, effort: sweetSpot(id).effort, rows: [], sources: [], at: iso(now), status: "provisional", tries: (prev?.tries ?? 0) + 1, first, ...(stopped ? { stopped: true } : { next: iso(now + DAY_MS) }) };
 	}

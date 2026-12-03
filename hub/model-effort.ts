@@ -57,13 +57,28 @@ export const capEffort = (e: Effort): Effort => (EFFORT_ORDER.indexOf(e) > EFFOR
 
 /** What this install learned from the benchmarks (hub/effort-store.ts): bare id to effort. Only "benchmark" entries count; a provisional one is a record of tries. */
 export type Learned = { effort: Effort; status: "benchmark" | "provisional" };
+export type PriceClass = "low" | "medium" | "high";
+export type ModelWeight = { priceClass?: PriceClass; inputPer1m?: number; outputPer1m?: number; cost?: number; score?: number };
 let learnedNow: () => ReadonlyMap<string, Learned> | undefined = () => undefined;
+let weightsNow: () => ReadonlyMap<string, ModelWeight> | undefined = () => undefined;
 /** Where `sweetSpot` reads the install's learned values; the gateway sets it once, and the reader answers undefined while the setting is off. */
 export const useLearned = (read: () => ReadonlyMap<string, Learned> | undefined): void => {
 	learnedNow = read;
 };
+export const useWeights = (read: () => ReadonlyMap<string, ModelWeight> | undefined): void => {
+	weightsNow = read;
+};
 /** Whether a bare id is this table id or a dated or suffixed version of it (`claude-opus-5-5-20261001` is `claude-opus-5-5`). */
 export const isId = (bare: string, id: string): boolean => bare === id || bare.startsWith(`${id}-`);
+export const learnedWeight = (id: string): ModelWeight | undefined => {
+	const bare = bareId(id);
+	const map = weightsNow();
+	if (!map) return undefined;
+	const exact = map.get(bare);
+	if (exact) return exact;
+	for (const [k, v] of map) if (isId(bare, k)) return v;
+	return undefined;
+};
 const benchmarked = (): [string, Effort][] => [...(learnedNow() ?? [])].filter(([id, l]) => l.status === "benchmark" && !ROWS.some(r => r.id === id)).map(([id, l]) => [id, l.effort]);
 const learnedRows = (): Row[] => benchmarked().flatMap(([id, effort]) => {
 	const fam = familyOf(id);

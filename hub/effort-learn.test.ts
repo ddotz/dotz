@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Collected, type LearnDeps, learnTick, MAX_PER_DAY, RETRY_DAYS } from "./effort-learn.ts";
-import { loadState } from "./effort-store.ts";
+import { loadState, weightsOf } from "./effort-store.ts";
 
 const HOUR = 3600_000, DAY = 24 * HOUR;
 const SONNET_ROWS = [
@@ -13,7 +13,7 @@ const SONNET_ROWS = [
 	{ effort: "xhigh", score: 50, cost: 4.09 },
 	{ effort: "max", score: 55, cost: 10.02 },
 ];
-const FOUND: Collected = { rows: SONNET_ROWS, sources: [{ url: "https://example.com/board" }] };
+const FOUND: Collected = { rows: SONNET_ROWS, sources: [{ url: "https://example.com/board" }], weight: { priceClass: "medium", inputPer1m: 2, outputPer1m: 10 } };
 
 let dir: string;
 let clock: number;
@@ -56,7 +56,8 @@ test("an id that appears after the baseline is collected once, and its benchmark
 	models.push("anthropic/claude-sonnet-9-9");
 	const entry = await learnTick(deps());
 	expect(calls).toEqual(["claude-sonnet-9-9"]);
-	expect(entry).toMatchObject({ id: "claude-sonnet-9-9", effort: "high", status: "benchmark" });
+	expect(entry).toMatchObject({ id: "claude-sonnet-9-9", effort: "high", status: "benchmark", weight: { priceClass: "medium", inputPer1m: 2, outputPer1m: 10, cost: 1.64, score: 42 } });
+	expect(weightsOf(loadState(dir)).get("claude-sonnet-9-9")).toEqual({ priceClass: "medium", inputPer1m: 2, outputPer1m: 10, cost: 1.64, score: 42 });
 	expect(told).toEqual(["claude-sonnet-9-9:high"]);
 	await learnTick(deps());
 	await learnTick(deps());

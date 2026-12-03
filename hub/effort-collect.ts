@@ -1,6 +1,6 @@
 // why(vendor): the page https://artificialanalysis.ai/leaderboards/models embeds one JSON record per model and effort in script strings with escaped quotes; code reads only numbers and an effort from the fixed list, and runs, writes or passes on nothing else of the untrusted page.
 import type { Collected } from "./effort-learn.ts";
-import type { Effort } from "./model-effort.ts";
+import type { Effort, ModelWeight, PriceClass } from "./model-effort.ts";
 
 export const BOARD_URL = "https://artificialanalysis.ai/leaderboards/models";
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -79,14 +79,20 @@ const num = (o: object, key: string): number | undefined => {
 	return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 };
 
-type BoardRow = { effort: Effort; score: number; cost: number; minutes?: number };
+const PRICE_CLASSES: readonly PriceClass[] = ["low", "medium", "high"];
+const priceClassOf = (o: object): PriceClass | undefined => {
+	const v = own(o, "priceClass");
+	return typeof v === "string" ? PRICE_CLASSES.find(c => c === v.toLowerCase()) : undefined;
+};
 
-/** The rows of one model from the leaderboard page: one per effort record the page embeds for it. */
-export function boardRows(html: string, id: string): BoardRow[] {
+type BoardRow = { effort: Effort; score: number; cost: number; minutes?: number };
+type BoardRecord = { effort: Effort; record: object };
+
+function boardRecords(html: string, id: string): BoardRecord[] {
 	const text = html.replace(/\\(["\\])/g, "$1");
 	const heads = [...text.matchAll(RECORD_HEAD)];
 	const want = tokens(id);
-	const out: BoardRow[] = [];
+	const out: BoardRecord[] = [];
 	heads.forEach((head, i) => {
 		const name = RECORD_NAME.exec(head[1]!);
 		const effort = name ? KIND[name[2]!.split(",")[0]!.trim().toLowerCase()] : undefined;
@@ -98,15 +104,42 @@ export function boardRows(html: string, id: string): BoardRow[] {
 		if (end === undefined || end <= head.index) return;
 		const record = parseObject(text.slice(open, end));
 		if (!record || own(record, "name") !== head[1]) return;
-		const [score, cost, seconds] = [num(record, "intelligenceIndex"), num(record, "intelligenceIndexCostPerTask"), num(record, "intelligenceIndexTimePerTask")];
-		if (score !== undefined && cost !== undefined) out.push({ effort, score, cost, ...(seconds !== undefined ? { minutes: seconds / 60 } : {}) });
+		out.push({ effort, record });
 	});
 	return out;
+}
+
+/** The rows of one model from the leaderboard page: one per effort record the page embeds for it. */
+export function boardRows(html: string, id: string): BoardRow[] {
+	const out: BoardRow[] = [];
+	for (const { effort, record } of boardRecords(html, id)) {
+		const [score, cost, seconds] = [num(record, "intelligenceIndex"), num(record, "intelligenceIndexCostPerTask"), num(record, "intelligenceIndexTimePerTask")];
+		if (score !== undefined && cost !== undefined) out.push({ effort, score, cost, ...(seconds !== undefined ? { minutes: seconds / 60 } : {}) });
+	}
+	return out;
+}
+
+export function boardWeight(html: string, id: string): ModelWeight | undefined {
+	let priceClass: PriceClass | undefined;
+	let inputPer1m: number | undefined;
+	let outputPer1m: number | undefined;
+	for (const { record } of boardRecords(html, id)) {
+		priceClass ??= priceClassOf(record);
+		const inp = num(record, "price1mInputTokens");
+		const out = num(record, "price1mOutputTokens");
+		if (inputPer1m === undefined && inp !== undefined && inp >= 0) inputPer1m = inp;
+		if (outputPer1m === undefined && out !== undefined && out >= 0) outputPer1m = out;
+	}
+	if (priceClass === undefined && inputPer1m === undefined && outputPer1m === undefined) return undefined;
+	return { ...(priceClass ? { priceClass } : {}), ...(inputPer1m !== undefined ? { inputPer1m } : {}), ...(outputPer1m !== undefined ? { outputPer1m } : {}) };
 }
 
 /** The collector `learnTick` uses: nothing when the page cannot be read or has no rows for the model. */
 export const collectFromBoard = (fetchPage: (url: string) => Promise<string | undefined> = url => fetchCapped(url)) => async (id: string): Promise<Collected | undefined> => {
 	const html = await fetchPage(BOARD_URL);
-	const rows = html ? boardRows(html, id) : [];
-	return rows.length ? { rows, sources: [{ url: BOARD_URL }] } : undefined;
+	if (!html) return undefined;
+	const rows = boardRows(html, id);
+	if (!rows.length) return undefined;
+	const weight = boardWeight(html, id);
+	return { rows, sources: [{ url: BOARD_URL }], ...(weight ? { weight } : {}) };
 };

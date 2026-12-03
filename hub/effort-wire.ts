@@ -6,9 +6,9 @@
 import { cfg, DATA_DIR, fallbackChain, type FallbackTarget, log, splitThinking } from "./config.ts";
 import { collectFromBoard } from "./effort-collect.ts";
 import { learnTick } from "./effort-learn.ts";
-import { type EffortEntry, learnedOf, loadState } from "./effort-store.ts";
+import { type EffortEntry, learnedOf, loadState, weightsOf } from "./effort-store.ts";
 import { midConvoEffort } from "./mid-effort.ts";
-import { bareId, useLearned } from "./model-effort.ts";
+import { bareId, useLearned, useWeights } from "./model-effort.ts";
 import { applyModelChange } from "./orchestrator.ts";
 import { availableModels } from "./providers.ts";
 import { runtimeFor } from "./runtime/index.ts";
@@ -45,8 +45,10 @@ const namedModels = (): string[] => TARGETS.flatMap(t => [cfg.models?.[t]?.model
 
 /** Starts the background collection; `enabled` is read at every use, so turning the setting off stops both the fetching and the use of what was learned. */
 export function startEffortLearning(o: { enabled: () => boolean; say: (model: string, effort: string, evidence: string) => void }): void {
-	let learned = learnedOf(loadState(DATA_DIR)), busy = false;
+	const initial = loadState(DATA_DIR);
+	let learned = learnedOf(initial), weights = weightsOf(initial), busy = false;
 	useLearned(() => (o.enabled() ? learned : undefined));
+	useWeights(() => (o.enabled() ? weights : undefined));
 	const io: ApplyIo = {
 		stored: t => cfg.models?.[t],
 		cacheSurvives: model => runtimeFor("orchestrator").id === "omo" && midConvoEffort(model, /(?!)/),
@@ -64,12 +66,16 @@ export function startEffortLearning(o: { enabled: () => boolean; say: (model: st
 				collect: collectFromBoard(),
 				now: Date.now,
 				learned: e => {
-					learned = learnedOf(loadState(DATA_DIR));
+					const st = loadState(DATA_DIR);
+					learned = learnedOf(st);
+					weights = weightsOf(st);
 					o.say(e.id, e.effort, evidenceOf(e));
 					applyLearned(e, io);
 				},
 			});
-			learned = learnedOf(loadState(DATA_DIR));
+			const st = loadState(DATA_DIR);
+			learned = learnedOf(st);
+			weights = weightsOf(st);
 		} catch (e) {
 			log(`effort learning failed: ${(e as Error).message}`);
 		} finally {
