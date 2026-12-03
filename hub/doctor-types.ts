@@ -38,6 +38,7 @@ export const EVIDENCE_LINES = 4;
 export const EVIDENCE_CHARS = 120;
 /** The most sub-lines under a told line of the morning item; the last one says how many more there are when they do not all fit. */
 export const SUB_LINES = 3;
+export const JOINED_SUB_LINES = 5;
 /** The most characters of a told line's headline, its look-up mark included, by catalog language (any language without its own catalog reads English). */
 export const HEAD_CHARS = { ko: 80, en: 110 } as const;
 

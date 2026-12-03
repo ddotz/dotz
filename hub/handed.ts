@@ -2,6 +2,7 @@
 // rules that keep that traffic from being taken for an answer to the owner.
 import { now } from "./config.ts";
 import { emit } from "./events.ts";
+import { sameConv } from "./promptburst.ts";
 import type { Prompt, WorkLink, WorkRow } from "./prompts-model.ts";
 import { splitTone } from "./tone.ts";
 
@@ -52,4 +53,11 @@ export function closeIdless(open: readonly Prompt[], p: Prompt, linksOf: (p: Pro
 		const ls = linksOf(d).filter(l => !l.delivered && !l.cancelled);
 		if (d.retry ? nudge && !ls.length : ls.length > 0 && !ls.some(l => runs.has(l.id)) && (nudge || ls.some(l => p.text.includes(l.id)))) d.done = true;
 	}
+}
+
+export function waitsOnRunning(open: readonly Prompt[], linksOf: (p: Prompt) => WorkLink[], work: readonly WorkRow[]): boolean {
+	const live = work.filter(w => w.status === "running" || w.status === "stalled");
+	if (!open.length || !live.length) return false;
+	const liveIds = new Set(live.map(w => w.id));
+	return open.some(d => linksOf(d).some(l => !l.delivered && !l.cancelled && liveIds.has(l.id)) || (d.target !== undefined && live.some(w => !w.target || sameConv(w.target, d.target!))));
 }

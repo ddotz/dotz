@@ -124,7 +124,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	let pendingRestart = "";
 	// A model/effort change made while a turn or a compaction ran: switched in place at turn_end / when the compaction ends (applyModelChange).
 	let pendingModel = false;
-	let turnsSinceStart = 0, joinNext = false; // joinNext: deliver() starts a light session with the owner's message, which rides the start turn (seedText joined)
+	let turnsSinceStart = 0, joinNext = false, inBootstrap = false, bootstrapPrefix = "", bootstrapSeed = "";
 	let lastTurnEnd = Date.now();
 	let keepalives = 0;
 	let inKeepalive = false;
@@ -380,6 +380,7 @@ export function createOrchestrator(opts: OrchOpts) {
 					transientTimer = undefined;
 					break;
 				case "turn_end":
+					inBootstrap = false;
 					orch.status = orch.status === "rate-limited" ? "rate-limited" : "idle";
 					orch.resuming = false;
 					if (stuck.ended()) { replayAfterStart = true; break; }
@@ -419,15 +420,27 @@ export function createOrchestrator(opts: OrchOpts) {
 				case "user": {
 					const owed = startedIndex(unstarted, ev.text);
 					if (owed >= 0) unstarted.splice(owed, 1);
+					if (bootstrapPrefix && ev.text.startsWith(bootstrapPrefix)) {
+						inBootstrap = true;
+						bootstrapPrefix = "";
+					} else if (inBootstrap && bootstrapSeed && ev.text.startsWith(bootstrapSeed)) {
+						bootstrapSeed = "";
+					} else {
+						inBootstrap = false;
+						bootstrapPrefix = bootstrapSeed = "";
+					}
 					if (!isResumeNote(ev.text) && onPrompt(ev.text) === true) proc?.abort();
 					break;
 				}
 				case "assistant":
 					if (ev.text) {
 						orch.lastText = stripLater(ev.text) || LATER_LINE;
-						onText(ev.text);
+						if (!inBootstrap) onText(ev.text);
 					}
-					if (ev.text && (ev.stop === "stop" || ev.stop === "length")) onAnswer(ev.text);
+					if (ev.text && (ev.stop === "stop" || ev.stop === "length")) {
+						if (inBootstrap) log(`${who} dropped bootstrap reply (${ev.text.length} chars): ${ev.text.slice(0, 80)}`);
+						else onAnswer(ev.text);
+					}
 					if (ev.stop !== "error" && ev.text && returning && chain && p === proc) {
 						const line = msg().fallbackMove(chain.label(returning.from), chain.label(returning.to), "revert");
 						returning = undefined;
@@ -745,6 +758,8 @@ export function createOrchestrator(opts: OrchOpts) {
 			proc = undefined;
 			clearInterval(ticker);
 			orch.status = "stopped";
+			inBootstrap = false;
+			bootstrapPrefix = bootstrapSeed = "";
 			stuck.reset();
 			if (adapter?.caps.subagents === "live") endSubagents(opts.source);
 			clearTimeout(errorHold);
@@ -762,6 +777,8 @@ export function createOrchestrator(opts: OrchOpts) {
 			orch.restarts.push(Date.now());
 			setTimeout(() => stopping || start(), 10_000);
 		});
+		inBootstrap = false;
+		bootstrapPrefix = bootstrapSeed = "";
 		if (!resume) {
 			retainNext = false; // a fresh session's start prompt (and handover) already carries it
 			asksNext = false;
@@ -771,11 +788,16 @@ export function createOrchestrator(opts: OrchOpts) {
 			// a steer queued before the turn starts is drained at the start of the agent loop, so it joins the first model call
 			// (a "followUp" would wait until the first answer is done and start an extra paid turn; a "prompt" would start one too),
 			// and a queued steer is not dropped when it arrives before the turn has begun.
-			proc.send(recallText(opts.scope?.() ?? "", openRequestsBlock(ledgerIn(dirname(opts.stateFile)), TZ, Date.now(), opts.skipOpen?.()), Boolean(opts.light), Boolean(runtime.caps.modeInSystem)) + switchNote, "prompt");
+			const recall = recallText(opts.scope?.() ?? "", openRequestsBlock(ledgerIn(dirname(opts.stateFile)), TZ, Date.now(), opts.skipOpen?.()), Boolean(opts.light), Boolean(runtime.caps.modeInSystem)) + switchNote;
+			proc.send(recall, "prompt");
 			const seed = rotate ? "" : (opts.seed?.(joinNext) ?? "");
 			const lead = rotate ? handover(runtime, prior!) : seed;
 			const later = lead + (asks ? `${rotate || seed ? "\n\n" : ""}${asks}` : "");
 			if (later) proc.send(later, "steer");
+			if (!rotate && !asks && !joinNext) {
+				bootstrapPrefix = recall.slice(0, 200);
+				bootstrapSeed = seed.slice(0, 120);
+			}
 			if (rotate) nightly.started(lead.length);
 		} else (asksNext = true, joinNext = false);
 		proc.watchSubagents();
@@ -834,7 +856,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			held.push({ text, header: owner });
 			return void (owner && abortAhead(orch.ctx, compaction.port));
 		}
-		if (!proc) { joinNext = Boolean(opts.light || opts.seed) && owner; start(); }
+		if (!proc) { joinNext = (Boolean(opts.light) && owner) || (Boolean(opts.light || opts.seed) && runtimeFor("orchestrator").id === "agy"); start(); }
 		sendOwner(text, owner, joinNext ? "steer" : "followUp"), (joinNext = false);
 		armWatchdog();
 	}

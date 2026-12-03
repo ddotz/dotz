@@ -40,7 +40,7 @@ import { createBurst, sameConv } from "./promptburst.ts";
 import { isSilent, isWaitFiller, laterParts, parseTone, stripLater } from "./tone.ts";
 import { ASK_ITEM } from "./lanerelay.ts";
 import { parseDecisions } from "./choices.ts";
-import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn } from "./handed.ts";
+import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn, waitsOnRunning } from "./handed.ts";
 import { createAskAgain } from "./prompts-ask.ts";
 import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, RESEND_MS, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, dispatchOf, settledKey, linkKey, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
 export type { Prompt, OwnerMessage, Pending, WorkLink, OpenRequest, WorkRow, Reply, PromptDeps } from "./prompts-model.ts";
@@ -523,11 +523,11 @@ export function createPrompts(deps: PromptDeps) {
 	/** An answer that came without a prompt: to the request of the worker whose result it carries (handed back when that request was handed over), else the label rules above, else home; never a repeat of what was already sent there. */
 	function onOrphanAnswer(text: string): void {
 		const { later, text: t } = turnEnd(deps, text);
-		// Woken before the worker's result was in: the deferred prompt keeps waiting.
 		if (later) {
 			for (const w of woke) w.waited = true;
+			const open = openDeferred();
 			if (t) deps.interim?.((orphanTarget(wokenRun()) ?? home()).target, t);
-			return void deps.log(`a run without a prompt said [later]; ${openDeferred().length} deferred prompt(s) keep waiting`);
+			return void deps.log(waitsOnRunning(open, linksOf, deps.work?.() ?? []) ? `woken run kept waiting on running worker(s); ${open.length} deferred prompt(s) keep waiting` : `a run without a prompt said [later]; ${open.length} deferred prompt(s) keep waiting`);
 		}
 		// Keepalive "ok" and "-" have no prompt by design.
 		if (t.length <= 3) return;
@@ -547,7 +547,7 @@ export function createPrompts(deps: PromptDeps) {
 		const to: OwnerMessage = result ? { target: ask?.target ?? result.target, replyTo: ask ? ask.replyTo : result.replyTo, at: result.at, prompt: ask ?? deferred.find(d => d.target === result.target && d.replyTo === result.replyTo && dispatchOf(d) === result.handedId) } : !fromWorker && resultTo ? { target: resultTo.target, at: Date.now() } : (orphanTarget(fromWorker) ?? home());
 		if (to.prompt?.cancelled || result?.cancelled) return void deps.log(`an answer for a request the owner cancelled was dropped (${t.length} chars)`);
 		if (recentSent.some(s => s.target === to.target && Date.now() - s.at <= ORPHAN_MAX_AGE_MS && s.text.includes(t))) return;
-		deps.log(`an answer had no prompt; sent to ${to.replyTo ?? "no message"} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}`);
+		deps.log(result && !to.replyTo ? `worker ${result.id} answered its request in ${to.target} (${t.length} chars): ${t.slice(0, 80)}` : `an answer had no prompt; sent to ${to.replyTo ?? "no message"} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}`);
 		recentSent.push({ target: to.target, text: t, at: Date.now() });
 		// The message this answers is settled wherever it is still listed (the owner's list, a deferred wait, a steered note), so its
 		// working / waiting state ends with the answer and a restart does not replay it.

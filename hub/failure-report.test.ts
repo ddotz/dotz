@@ -235,3 +235,26 @@ describe("--check", () => {
 		}
 	});
 });
+
+describe("hub.log false-positive filtering", () => {
+	test("normal parallel waits and result-matched id-less schedule answers are excluded, while real orphans and promptless [later] still count", () => {
+		const home = join(root, "hublog-filter");
+		const t1 = new Date(NOW - 10_000).toISOString();
+		const t2 = new Date(NOW - 9_500).toISOString();
+		const t3 = new Date(NOW - 5_000).toISOString();
+		write(
+			join(home, ".dotz/hub.log"),
+			`${t1} woken run kept waiting on running worker(s); 1 deferred prompt(s) keep waiting\n`,
+			`${t1} a run without a prompt said [later]; 0 deferred prompt(s) keep waiting\n`,
+			`${t1} the result of call_1 goes to its request (no id) in ch:1\n`,
+			`${t2} an answer had no prompt; sent to no message in ch:1 (120 chars): [done] scheduled report\n`,
+			`${t2} worker call_2 answered its request in ch:1 (120 chars): [done] scheduled report 2\n`,
+			`${t3} an answer had no prompt; sent to no message in ch:1 (46 chars): 준비됐어요\n`,
+			`${t3} an answer had no prompt; sent to m1 in web (40 chars): linked reply\n`,
+		);
+		const r = run(home);
+		expect(cls(r.hubLog, "[later]: 프롬프트 없는 턴")?.count).toBe(1);
+		expect(cls(r.hubLog, "답: 메시지 없이 전달")?.count).toBe(1);
+		expect(cls(r.hubLog, "답: 워커 결과로 연결")?.count).toBe(1);
+	});
+});

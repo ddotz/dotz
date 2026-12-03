@@ -83,7 +83,7 @@ export function seedText(primary: string, events: HubEvent[], max = SEED_CHARS, 
 	const lines = events
 		.filter(e => (e.kind === "message" || (e.kind === "out" && !e.update_key)) && typeof e.text === "string" && e.text.trim())
 		.map(e => `[${String(e.ts).slice(0, 16)}] ${e.kind === "message" ? `owner${e.author ? ` (${e.author})` : ""}` : NAME}: ${String(e.text).replace(/\s+/g, " ").trim()}`);
-	const wait = joined ? "This is context, not a request: the owner's message follows in this same turn, and you answer it." : "This is context, not a request: reply with exactly - now. Any new message from the owner comes next as its own turn.";
+	const wait = joined ? "This is context, not a request: the incoming message follows in this same turn, and you answer it." : "This is context, not a request: reply with exactly - now. Any new message from the owner comes next as its own turn.";
 	if (!lines.length) return `[dotz gateway] This conversation (${primary}) is new. ${wait}`;
 	let body = lines.join("\n");
 	if (body.length > max) body = `…${body.slice(body.length - max)}`;

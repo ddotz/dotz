@@ -8,7 +8,7 @@ import { cfg } from "./config.ts";
 import { compose, type Deps, type DoctorStore, loadStore, runMorning, runNight, storeFile } from "./doctor.ts";
 import { failureFindings, gateway, tokenFindings, update, watches } from "./doctor-checks.ts";
 import { buildPayloads } from "./discord-format.ts";
-import { type DoctorCheck, EVIDENCE_CHARS, evidenceLines, type Finding } from "./doctor-types.ts";
+import { type DoctorCheck, EVIDENCE_CHARS, evidenceLines, type Finding, JOINED_SUB_LINES, SUB_LINES } from "./doctor-types.ts";
 import { msg } from "./i18n.ts";
 
 const H = 3600e3, D = 24 * H;
@@ -80,7 +80,8 @@ describe("a told line is a short headline with the numbers under it", () => {
 						const allKnown = head.startsWith(t.restarts({ all: v.restarts, update: 0, owner: 0, orchestrator: 0, cause: v.restarts, unexplained: 0 }));
 						expect(head.endsWith(i === told.length - 1 ? ` ${t.todo.sessions}` : t.look)).toBe(!allKnown);
 						const evidence = subs.filter(s => s !== since), at = subs.indexOf(since);
-						expect([evidence.length <= 3, subs.length - evidence.length <= (again ? 1 : 0)]).toEqual([true, true]);
+						const maxSubs = head.startsWith(t.failuresGrew([], 0).slice(0, 8)) && found.filter(f => f.area === "failures").length > 1 ? JOINED_SUB_LINES : SUB_LINES;
+						expect([evidence.length <= maxSubs, subs.length - evidence.length <= (again ? 1 : 0)]).toEqual([true, true]);
 						expect(head.includes(since) || at >= 0).toBe(again);
 						if (at >= 0) expect([head.includes(since), at]).toEqual([false, subs[0]!.startsWith("…") ? 1 : 0]);
 						for (const s of subs) expect([width(s) <= EVIDENCE_CHARS, !!s.trim(), !more(s) && head.includes(s)]).toEqual([true, true, false]);
@@ -115,15 +116,36 @@ describe("a told line is a short headline with the numbers under it", () => {
 		]);
 	});
 
-	test("classes told together: the headline names those that fit and counts the rest; under it one line per class, the last class line saying how many classes more, then the window they were measured over", () => {
+	test("classes told together: the headline names those that fit and counts the rest; under it 2-5 failure classes keep their numbers without collapsing to 1, then the window they were measured over", () => {
 		speak("ko");
 		const names = ["그 밖의 도구 오류", "워커 도구 도중 끊김", "같은 호출 반복", "워커 토큰 상한", "도구 오류 정책 차단"];
 		const told = toldLines(compose(storeOf(classes(names)), T0)!.text);
 		expect(told).toHaveLength(1);
 		expect(told[0]!.head).toBe("실패하거나 되풀이한 작업이 늘었어요: 그 밖의 도구 오류, 워커 도구 도중 끊김, 같은 호출 반복, 워커 토큰 상한 외 1가지. · 원인 찾기");
-		expect(told[0]!.subs.map(s => s.split(":")[0])).toEqual(["그 밖의 도구 오류", msg().doctor.subKinds(4), "기준"]);
+		expect(told[0]!.subs.length).toBeLessThanOrEqual(JOINED_SUB_LINES);
+		expect(told[0]!.subs.at(-1)).toBe("기준: 최근 7일 전체 1.00B 토큰");
+		const body = told[0]!.subs.slice(0, -1).join("\n");
+		for (const name of names) expect(body).toContain(name);
+		expect(body).not.toContain("숫자를 싣지 못했어요");
 		const two = toldLines(compose(storeOf(classes(names.slice(0, 2))), T0)!.text)[0]!;
 		expect(two.subs.map(s => s.split(":")[0])).toEqual(["그 밖의 도구 오류", "워커 도구 도중 끊김", "기준"]);
+	});
+
+	test("four count-only failure classes and six long failure classes keep at least 3-4 classes visible instead of collapsing to 1", () => {
+		speak("ko");
+		const countNames = ["허브 로그 [later]: 프롬프트 없는 턴", "허브 로그 재생: 못 받은 프롬프트", "허브 로그 답: 메시지 없이 전달", "허브 로그 재시작: 게이트웨이"];
+		const countFound = failureFindings(T0, { tokens: 1e9, turns: 9094, lost: countNames.map((name, i) => ({ name, count: 90 - i * 10, tokens: 0, share: 0 })) }, { version: 2, at: "", tokens: 1e9, turns: 9094, classes: Object.fromEntries(countNames.map(name => [name, { count: 10, tokens: 0 }])) });
+		const [countLine] = toldLines(compose(storeOf(countFound), T0)!.text);
+		expect(countLine!.subs).toEqual([...countFound.map(f => f.evidence[0]!), "기준: 최근 7일 9094턴"]);
+
+		const longNames = Array.from({ length: 6 }, (_, i) => `긴 분류 이름 테스트 항목 번호 ${i + 1} 상세 원인`);
+		const longFound = classes(longNames);
+		const [longLine] = toldLines(compose(storeOf(longFound), T0)!.text);
+		expect(longLine!.subs.length).toBeLessThanOrEqual(JOINED_SUB_LINES);
+		expect(longLine!.subs.every(s => width(s) <= EVIDENCE_CHARS)).toBe(true);
+		expect(longLine!.subs.at(-1)).toBe("기준: 최근 7일 전체 1.00B 토큰");
+		const shownCount = longNames.filter(name => longLine!.subs.slice(0, -1).join("\n").includes(name)).length;
+		expect(shownCount).toBeGreaterThanOrEqual(3);
 	});
 
 	test("a finding with nothing more to say has no sub-line, and evidence the headline already says is not said again", () => {
@@ -243,11 +265,11 @@ describe("lines told together or told again keep what their numbers were measure
 		}
 	});
 
-	test("REQ1: three classes counted alike keep their window ahead of the third class line, which is counted as left out", () => {
+	test("REQ1: three classes counted alike keep all three lines and their window", () => {
 		speak("ko");
 		const names = ["같은 호출 반복", "워커 토큰 상한", "도구 오류 정책 차단"];
 		const found = grown(names.map((name, i) => ({ name, count: 50 + i, tokens: 20e6 * (3 - i) })), Object.fromEntries(names.map(n => [n, { count: 1, tokens: 1e5 }])));
-		expect(toldLines(compose(storeOf(found), T0)!.text)[0]!.subs).toEqual([found[0]!.evidence[0]!, msg().doctor.subKinds(2), "기준: 최근 7일 전체 1.00B 토큰"]);
+		expect(toldLines(compose(storeOf(found), T0)!.text)[0]!.subs).toEqual([...found.map(f => f.evidence[0]!), "기준: 최근 7일 전체 1.00B 토큰"]);
 	});
 
 	test("REQ2, both languages: a re-told token class keeps all three evidence lines; since when it lasts ends the headline in Korean, where it fits, and is its own first line in English, where it does not", () => {

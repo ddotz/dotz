@@ -211,6 +211,9 @@ function workerFiles(home: string, since: number): Src[] {
 	return out;
 }
 
+const MATCHED_IDLESS_RESULT = /the result of \S+ goes to its request \(no id\) in (\S+)/;
+const ORPHAN_NOMSG = /an answer had no prompt; sent to no message in (\S+)/;
+
 function hubLogRows(file: string, since: number): Row[] {
 	const t: Tally = new Map(HUB_COUNTERS.map(c => [c.name, entry()]));
 	let lines: string[] = [];
@@ -219,8 +222,20 @@ function hubLogRows(file: string, since: number): Row[] {
 	} catch {
 		return rows(t, 0); // no hub.log yet: every counter is 0
 	}
+	let matchedNoId: { at: number; target: string } | undefined;
 	for (const line of lines) {
-		if (!(Date.parse(line.slice(0, 24)) >= since)) continue;
+		const at = Date.parse(line.slice(0, 24));
+		if (!(at >= since)) continue;
+		const matched = MATCHED_IDLESS_RESULT.exec(line);
+		if (matched) {
+			matchedNoId = { at, target: matched[1]! };
+			continue;
+		}
+		const orphan = ORPHAN_NOMSG.exec(line);
+		if (orphan && matchedNoId && matchedNoId.target === orphan[1] && at - matchedNoId.at <= 2000) {
+			matchedNoId = undefined;
+			continue;
+		}
 		for (const c of HUB_COUNTERS) if (c.re.test(line)) bump(t, c.name, 0, { count: c.sum ? Number(line.match(c.sum)?.[1] ?? 1) : 1 });
 	}
 	return rows(t, 0);

@@ -161,12 +161,59 @@ test("a light session started with no message to carry still gets the context-on
 	await advance(1000);
 });
 
-test("other conversation sessions keep the old order: the owner's message is its own turn after the start", async () => {
+test("other conversation sessions keep the old order on omp: the owner's message is its own turn after the start", async () => {
 	const seeds: boolean[] = [];
 	const o = session("mail:a", false, seeds);
 	o.deliver("[dotz inbox] mail:a hello", true);
 	expect(agentOf(o).sent.map(s => s.mode)).toEqual(["prompt", "steer", "followUp"]);
 	expect(seeds).toEqual([false]);
+	o.stop();
+	await advance(1000);
+});
+
+test("on agy, seeded conversation sessions join both owner and scheduled first messages into the start turn", async () => {
+	adapters["fake-agy"] = { ...fake, id: "agy", caps: { ...fake.caps, modeInSystem: true } };
+	cfg.orchestrator = { ...cfg.orchestrator, runtime: "fake-agy" };
+	try {
+		for (const [key, owner] of [["mail:agy", true], ["ch:sched", false]] as const) {
+			const seeds: boolean[] = [];
+			const o = session(key, false, seeds);
+			o.deliver(`[dotz inbox] ${key} first task`, owner);
+			expect(agentOf(o).sent.map(s => s.mode)).toEqual(["prompt", "steer", "steer"]);
+			expect(agentOf(o).sent[2]!.text).toContain("first task");
+			expect(seeds).toEqual([true]);
+			o.stop();
+			await advance(1000);
+		}
+	} finally {
+		delete adapters["fake-agy"];
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "fake" };
+	}
+});
+
+test("a fresh session started without a message drops a stray bootstrap reply and still delivers the next real turn", async () => {
+	const answers: string[] = [];
+	const o = session("ch:boot", false, []);
+	o.setAnswerHandlers(() => {}, text => void answers.push(text));
+	o.start();
+	const a = agentOf(o);
+	expect(a.sent.map(s => s.mode)).toEqual(["prompt", "steer"]);
+	await a.push(
+		{ type: "session", ref: join(DATA, "quick-start-boot.jsonl") },
+		{ type: "turn_start" },
+		{ type: "user", text: `${a.sent[0]!.text}\n\n${a.sent[1]!.text}` },
+		{ type: "assistant", text: "준비됐어요. 요청 주시면 바로 처리할게요.", stop: "stop" },
+		{ type: "turn_end" },
+	);
+	expect(answers).toEqual([]);
+	o.deliver("[dotz inbox] ch:boot real request", false);
+	await a.push(
+		{ type: "turn_start" },
+		{ type: "user", text: "[dotz inbox] ch:boot real request" },
+		{ type: "assistant", text: "처리 완료했어요.", stop: "stop" },
+		{ type: "turn_end" },
+	);
+	expect(answers).toEqual(["처리 완료했어요."]);
 	o.stop();
 	await advance(1000);
 });

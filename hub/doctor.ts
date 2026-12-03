@@ -4,7 +4,7 @@ import { cardBlock } from "./choices.ts";
 import { cfg, DATA_DIR, DEFAULTS, HOME, writeAtomic } from "./config.ts";
 import { CHECKS as HEALTH, FILE_CHECKS } from "./doctor-checks.ts";
 import { THRESHOLDS as T } from "./doctor-limits.ts";
-import { type DoctorArea, type DoctorCheck, type DoctorCtx, DOCTOR_AREAS, EVIDENCE_CHARS, evidenceLines, type Finding, HEAD_CHARS, lineSubject, SUB_LINES, wrapLines } from "./doctor-types.ts";
+import { type DoctorArea, type DoctorCheck, type DoctorCtx, DOCTOR_AREAS, EVIDENCE_CHARS, evidenceLines, type Finding, HEAD_CHARS, JOINED_SUB_LINES, lineSubject, SUB_LINES, wrapLines } from "./doctor-types.ts";
 import { fitSubject, shorten } from "./card-text.ts";
 import { lang, msg } from "./i18n.ts";
 import { type Catalog, en } from "./i18n-en.ts";
@@ -189,8 +189,8 @@ export function shouldTell(f: Finding, t: Told | undefined, now: number): boolea
 }
 
 export type Notice = { text: string; decision: boolean; decisions: number; open: boolean; keys: string[]; ids: string[] };
-const SAID_TOGETHER: Partial<Record<DoctorArea, { tell: (t: Catalog["doctor"]) => (names: string[], rest: number) => string; window?: number }>> = {
-	failures: { tell: t => t.failuresGrew, window: 1 },
+const SAID_TOGETHER: Partial<Record<DoctorArea, { tell: (t: Catalog["doctor"]) => (names: string[], rest: number) => string; window?: number; maxSubs?: number }>> = {
+	failures: { tell: t => t.failuresGrew, window: 1, maxSubs: JOINED_SUB_LINES },
 	tokens: { tell: t => t.tokens },
 };
 
@@ -216,6 +216,41 @@ function oneWindow(lines: string[]): string[] {
 	return [shorten([...lead.slice(0, start), msg().doctor.windows(middles), ...lead.slice(lead.length - end)].join(" "), EVIDENCE_CHARS)];
 }
 
+function packClasses(own: string[], unsaid: number, room: number, more: (n: number) => string): { lines: string[]; shown: number } {
+	if (!own.length) return { lines: unsaid ? [more(unsaid)] : [], shown: 0 };
+	const plain = unsaid ? [...own, more(unsaid)] : own;
+	if (plain.length <= room) return { lines: plain, shown: own.length };
+	const lines: string[] = [];
+	let i = 0;
+	while (i < own.length && lines.length < room) {
+		if (lines.length === room - 1) {
+			const tail = (k: number) => (own.length - k + unsaid ? more(own.length - k + unsaid) : "");
+			let best = i;
+			for (let k = own.length; k > i; k--) {
+				const parts = [...own.slice(i, k), ...(tail(k) ? [tail(k)] : [])];
+				if (width(parts.join("; ")) <= EVIDENCE_CHARS) {
+					best = k;
+					break;
+				}
+			}
+			if (best > i) {
+				const t = tail(best);
+				lines.push([...own.slice(i, best), ...(t ? [t] : [])].join("; "));
+				i = best;
+			} else lines.push(more(own.length - i + unsaid));
+			break;
+		}
+		let line = own[i]!, end = i + 1;
+		while (end < own.length && width(`${line}; ${own[end]!}`) <= EVIDENCE_CHARS) {
+			line = `${line}; ${own[end]!}`;
+			end++;
+		}
+		lines.push(line);
+		i = end;
+	}
+	return { lines, shown: i };
+}
+
 function subLines(same: Finding[], head: string, first: string[], named: number, since: string | undefined): string[] {
 	const t = msg().doctor, fresh = (l: string) => !!l && !head.includes(l), after = since ? [since] : [];
 	if (same.length === 1) {
@@ -223,16 +258,15 @@ function subLines(same: Finding[], head: string, first: string[], named: number,
 		const kept = lines.length <= SUB_LINES ? lines : [...lines.slice(0, SUB_LINES - 1), (f.area === "gateway" ? t.more : t.subMore)(lines.length - SUB_LINES + (f.left ?? 1))];
 		return [...kept.slice(0, first.length), ...after, ...kept.slice(first.length)];
 	}
-	const at = SAID_TOGETHER[same[0]!.area]?.window, windowOf = (g: Finding) => (at === undefined ? "" : (g.evidence[at] ?? ""));
+	const group = SAID_TOGETHER[same[0]!.area], maxSubs = group?.maxSubs ?? SUB_LINES;
+	const at = group?.window, windowOf = (g: Finding) => (at === undefined ? "" : (g.evidence[at] ?? ""));
 	const classes = same.filter(g => fresh(g.evidence[0] ?? "")), own = classes.map(g => g.evidence[0]!), unsaid = same.slice(named).filter(g => !g.evidence.length).length;
 	const shared = same[0]!.evidence.slice(1).filter(l => l !== windowOf(same[0]!) && same.every(g => g.evidence.includes(l))).filter(fresh);
-	const room = SUB_LINES - (same.some(g => fresh(windowOf(g))) ? 1 : 0);
-	const told = (k: number): string[] => [...own.slice(0, k), ...(own.length - k + unsaid ? [t.subKinds(own.length - k + unsaid)] : [])];
-	let k = own.length;
-	while (k > 1 && width(told(k).join("; ")) > EVIDENCE_CHARS) k--;
-	const packs = k > 1 && own.every(l => width(l) <= EVIDENCE_CHARS / 3), shown = packs ? k : told(own.length).length > room ? room - 1 : own.length;
-	const lines = packs ? [told(k).join("; ")] : told(shown);
-	return [...after, ...[...lines, ...oneWindow(classes.slice(0, shown).map(windowOf).filter(fresh)), ...shared].slice(0, SUB_LINES)];
+	const baseRoom = Math.max(1, maxSubs - (same.some(g => fresh(windowOf(g))) ? 1 : 0));
+	const withShared = shared.length && baseRoom > shared.length ? packClasses(own, unsaid, baseRoom - shared.length, t.subKinds) : undefined;
+	const standaloneMore = (p: { lines: string[]; shown: number }) => p.lines.at(-1) === t.subKinds(own.length - p.shown + unsaid);
+	const { lines, shown } = withShared && (withShared.shown > 0 || !own.length) && !standaloneMore(withShared) ? withShared : packClasses(own, unsaid, baseRoom, t.subKinds);
+	return [...after, ...[...lines, ...oneWindow(classes.slice(0, shown).map(windowOf).filter(fresh)), ...shared].slice(0, maxSubs)];
 }
 
 function items(found: Finding[], store: DoctorStore, now: number): Row[] {

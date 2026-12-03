@@ -88,3 +88,52 @@ test("OmO keeps the old rule: a worker not listed is still waited on, a failed o
 	expect(failed.q.replay([WAITING], t => t)).toBe(1);
 	expect(failed.q.linkOf("W~old.1")?.delivered).toBeUndefined();
 });
+
+test("parallel worker [later] is logged as normal wait while another worker runs, and as promptless [later] when none runs", () => {
+	const logs: string[] = [];
+	const { q, s, start } = mk({ log: m => void logs.push(m) });
+	start("scheduled check", { target: "ch:1" });
+	s.work = [row("W~p.1", "running", "ch:1", ""), row("W~p.2", "running", "ch:1", "")];
+	q.workersSpawned([{ id: "W~p.1" }, { id: "W~p.2" }]);
+	q.onAnswer("[later]");
+	s.working = false; q.settleTurn();
+
+	s.work = [row("W~p.1", "done", "ch:1", ""), row("W~p.2", "running", "ch:1", "")];
+	s.working = true;
+	q.workersDone(["W~p.1"]);
+	q.onAnswer("[later]");
+	expect(logs.some(l => l.includes("a run without a prompt said [later]"))).toBe(false);
+	expect(q.deferredOpen()).toHaveLength(1);
+
+	s.work = [row("W~p.1", "done", "ch:1", ""), row("W~p.2", "done", "ch:1", "")];
+	q.onAnswer("[later]");
+	expect(logs.filter(l => l.includes("a run without a prompt said [later]"))).toHaveLength(1);
+
+	const idleLogs: string[] = [];
+	const idle = mk({ log: m => void idleLogs.push(m) });
+	idle.q.onAnswer("[later]");
+	expect(idleLogs.filter(l => l.includes("a run without a prompt said [later]"))).toHaveLength(1);
+});
+
+test("a worker answer matched to an id-less schedule request does not log sent to no message, while a real orphan answer still does", async () => {
+	const logs: string[] = [];
+	const { q, s, start } = mk({ log: m => void logs.push(m) });
+	start("daily schedule", { target: "ch:1" });
+	s.work = [row("W~s.1", "running", "ch:1", "")];
+	q.workersSpawned([{ id: "W~s.1" }]);
+	q.onAnswer("[later]");
+	s.working = false; q.settleTurn();
+
+	s.work = [row("W~s.1", "done", "ch:1", "")];
+	s.working = true;
+	q.workersDone(["W~s.1"]);
+	q.onAnswer("[done] daily report finished");
+	await Promise.resolve();
+	expect(s.posts).toEqual([{ target: "ch:1", text: "[done] daily report finished", replyTo: undefined }]);
+	expect(logs.some(l => l.includes("an answer had no prompt; sent to no message"))).toBe(false);
+
+	s.working = false; q.settleTurn();
+	q.onAnswer("stray unsolicited reply");
+	await Promise.resolve();
+	expect(logs.some(l => l.includes("an answer had no prompt; sent to no message"))).toBe(true);
+});
