@@ -15,6 +15,7 @@ function ntHoldView(n) {
   if (h && h.state === "failed" && d.state === "open") { NT_HOLD.delete(id); dcHoldFailed(n, h); return n; }
   if (!h || h.state !== "held" || (d.state !== "open" && !h.shown)) { NT_HOLD.delete(id); if (h && d.state !== "open") delete d.hold; return n; }
   if (!h.shown) ntHoldStart(n, h);
+  n.read = true;
   n.decision = { ...d, state: "answered", answer: h.label, hold: { ...h, shown: true } };
   return n;
 }

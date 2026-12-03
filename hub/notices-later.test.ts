@@ -275,3 +275,58 @@ test("Discord's 나중에 and 자세히 알려 주세요 on the message of a car
 	expect(queue.queued().length).toBe(before);
 	expect(replies).toEqual([0, 1].map(() => ({ content: msg().auth.finished, flags: 64, allowed_mentions: { parse: [] } })));
 });
+
+test("reposting a card after 자세히 알려 주세요 updates it in place even when the title is reworded or the key is unchanged, without leaving a duplicate open card or counting as a re-ask", async () => {
+	const firstAt = new Date(clockNow() - 2 * HOUR).toISOString();
+	emit("outbox", { ts: firstAt, kind: "out", source: "orchestrator", target: "alert", text: "[ask] 디스크 남은 공간이 부족해요.\n결정: 디스크 용량 정리 · 어떤 캐시를 지울까요?\n**1) 캐시만 지우기**\n**2) 전체 지우기**" });
+	const orig = card("디스크 용량 정리 · 어떤 캐시를 지울까요?");
+	expect((await post(orig.id, "more")).status).toBe(200);
+	const sameKeyAt = new Date(Date.parse(orig.decision!.more_at!) + 1000).toISOString();
+	emit("outbox", { ts: sameKeyAt, kind: "out", source: "orchestrator", target: "alert", text: "[ask] 실행 전 → 후 상세 경로예요.\n결정: 디스크 용량 정리 · 어떤 캐시를 지울까요?\n**1) 캐시만 지우기**\n**2) 전체 지우기**" });
+	const updatedSame = allNotices().filter(n => n.decision?.state === "open");
+	expect(updatedSame.map(n => n.id)).toEqual([orig.id]);
+	expect(updatedSame[0]!.text).toContain("실행 전 → 후 상세 경로예요.");
+	expect(updatedSame[0]!.decision!.more_at).toBeUndefined();
+	expect(updatedSame[0]!.decision!.asked).toBeUndefined();
+
+	expect((await post(orig.id, "more")).status).toBe(200);
+	const rewordAt = new Date(Date.parse(orig.decision!.more_at!) + 1000).toISOString();
+	emit("outbox", { ts: rewordAt, kind: "out", source: "orchestrator", target: "alert", text: "[ask] 정리 대상 4곳 상세예요.\n결정: 디스크 용량 정리 · 삭제할 캐시 선택\n**1) 캐시 3곳만 지우기**\n**2) 캐시 + .git 함께 지우기**" });
+	const afterReword = allNotices().filter(n => n.decision?.state === "open");
+	expect(afterReword.map(n => [n.id, n.title])).toEqual([[orig.id, "디스크 용량 정리 · 삭제할 캐시 선택"]]);
+	expect(afterReword[0]!.decision!.more_at).toBeUndefined();
+	expect(afterReword[0]!.decision!.asked).toBeUndefined();
+	expect((await answerDecision(orig.id, { n: 2 }, async () => {})).status).toBe(200);
+	expect(allNotices().filter(n => n.decision?.state === "open")).toEqual([]);
+
+	const recentAt = new Date(clockNow() - 60_000).toISOString();
+	emit("outbox", { ts: recentAt, kind: "out", source: "orchestrator", target: "alert", text: "[ask] 짧은 질문이에요.\n결정: 캐시 정리 · 지울까요?\n**1) 지우기**\n**2) 두기**" });
+	const recent = card("캐시 정리 · 지울까요?");
+	expect((await post(recent.id, "more")).status).toBe(200);
+	emit("outbox", { ts: new Date(Date.parse(recent.decision!.more_at!) + 1000).toISOString(), kind: "out", source: "orchestrator", target: "alert", text: "[ask] 30분 안의 상세 전 → 후예요.\n결정: 캐시 정리 · 지울까요?\n**1) 지우기**\n**2) 두기**" });
+	expect(allNotices().find(n => n.id === recent.id)!.text).toContain("30분 안의 상세 전 → 후예요.");
+	expect(allNotices().find(n => n.id === recent.id)!.decision!.more_at).toBeUndefined();
+});
+
+test("an unrelated gateway alert or different-subject card arriving after 자세히 알려 주세요 leaves the waiting card open", async () => {
+	emit("outbox", { ts: new Date(clockNow() - 60_000).toISOString(), kind: "out", source: "orchestrator", target: "alert", text: "[ask] 디스크가 부족해요.\n결정: 디스크 용량 정리 · 어떤 캐시를 지울까요?\n**1) 지우기**\n**2) 두기**" });
+	const orig = card("디스크 용량 정리 · 어떤 캐시를 지울까요?");
+	expect((await post(orig.id, "more")).status).toBe(200);
+	const afterMore = new Date(Date.parse(orig.decision!.more_at!) + 1000).toISOString();
+	emit("outbox", { ts: afterMore, kind: "out", source: "gateway", target: "alert", card_ids: ["watches:release"], text: "정시 릴리스 실패\n결정: 정시 릴리스 · 원인을 확인할까요?\n**1) 원인 확인**\n**2) 끄기**" });
+	emit("outbox", { ts: new Date(Date.parse(afterMore) + 1000).toISOString(), kind: "out", source: "orchestrator", target: "alert", text: "[ask] 백업 설정이에요.\n결정: 백업 설정 · 어디에 둘까요?\n**1) 로컬**\n**2) 원격**" });
+	const open = allNotices().filter(n => n.decision?.state === "open").map(n => n.title);
+	expect(open).toContain("디스크 용량 정리 · 어떤 캐시를 지울까요?");
+	expect(open).toContain("정시 릴리스 · 원인을 확인할까요?");
+	expect(open).toContain("백업 설정 · 어디에 둘까요?");
+});
+
+test("a replacement card after 자세히 알려 주세요 on a multi-question card settles the replaced card so no duplicate stays open", async () => {
+	emit("outbox", { ts: new Date(clockNow() - 60_000).toISOString(), kind: "out", source: "orchestrator", target: "alert", text: "[ask] 두 가지 확인해요.\n결정 1: 디스크 용량 정리 · 어떤 캐시를 지울까요?\n**1) 지우기**\n**2) 두기**\n결정 2: 백업 설정 · 어디에 둘까요?\n**1) 로컬**\n**2) 원격**" });
+	const disk = card("디스크 용량 정리 · 어떤 캐시를 지울까요?");
+	expect((await post(disk.id, "more")).status).toBe(200);
+	emit("outbox", { ts: new Date(Date.parse(disk.decision!.more_at!) + 1000).toISOString(), kind: "out", source: "orchestrator", target: "alert", text: "[ask] 상세 안내예요.\n결정: 디스크 용량 정리 · 삭제할 캐시 선택\n**1) 캐시만**\n**2) 전체**" });
+	const openTitles = allNotices().filter(n => n.decision?.state === "open").map(n => n.title);
+	expect(openTitles).toEqual(["디스크 용량 정리 · 삭제할 캐시 선택", "백업 설정 · 어디에 둘까요?"]);
+	expect(allNotices().find(n => n.id === disk.id)!.decision).toMatchObject({ state: "answered", resolved: true });
+});

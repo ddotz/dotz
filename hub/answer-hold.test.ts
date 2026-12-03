@@ -9,7 +9,7 @@ import { paths } from "./config.ts";
 import type { Interaction } from "./discord.ts";
 import { createEscalations, escalations, setEscalationsForTest } from "./escalate.ts";
 import { emit, onBroadcast } from "./events.ts";
-import { answerDecision, resetNoticesForTest } from "./notices.ts";
+import { answerDecision, needsAnswer, resetNoticesForTest, unreadCount } from "./notices.ts";
 import { ANSWER_HOLD_MS, SessionEnded, sendHeldNow, unholdDecision, type DecisionSend } from "./notices-answers.ts";
 import { listNotices } from "./notices-bell.ts";
 import { flushNotices, items } from "./notices-store.ts";
@@ -255,4 +255,22 @@ test("a card whose web answer is held stays open when the owner wrote in its con
 	await advance(ANSWER_HOLD_MS);
 	expect(sent.map(s => s.notice)).toEqual([a!.id]);
 	expect(a!.decision!).toMatchObject({ state: "answered", answer: "1) 찾아봐요" });
+});
+
+test("while an answer is held, unreadCount excludes that card immediately and restores it on unhold or delivery failure; a closed decision never counts as needsAnswer", async () => {
+	const [a, b] = cards();
+	expect(unreadCount()).toBe(3);
+	await answerDecision(a!.id, { n: 1, hold: true }, ok);
+	expect(unreadCount()).toBe(2);
+	expect(unholdDecision(a!.id).status).toBe(200);
+	expect(unreadCount()).toBe(3);
+
+	await answerDecision(b!.id, { n: 2, hold: true }, async () => {
+		throw new Error("socket closed");
+	});
+	expect(unreadCount()).toBe(2);
+	await advance(ANSWER_HOLD_MS);
+	expect(unreadCount()).toBe(3);
+
+	expect(needsAnswer({ ...a!, read: false, tone: "ask", decision: { ...a!.decision!, state: "answered" } })).toBe(false);
 });

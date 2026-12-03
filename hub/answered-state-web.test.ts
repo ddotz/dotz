@@ -290,4 +290,54 @@ describe("while an answer is held", () => {
 		expect(await ev<string>(`document.querySelector('.fs-ft [data-k="main"] .ds-ds').textContent`)).toBe("1) 찾아봐요");
 		expect(delivered.length).toBe(0);
 	}, 30_000);
+
+	test("answering a plain card removes it immediately from home 답변 필요, home 알림, 알림 처리할 것 and the bell badge during the 5s hold window, and 되돌리기 or failure puts it back", async () => {
+		emit("outbox", { ts: new Date(Date.now() + 500).toISOString(), kind: "out", source: "orchestrator", target: "alert", text: "[ask] 캐시를 정리할까요?\n\n결정: 디스크 용량 정리 · 어떤 캐시를 지울까요?\n**1) 지우기**\n**2) 두기**" });
+		await waitFor(`NT.items.filter(n => n.kind === "decision").length === 4`);
+		const diskId = await ev<string>(`String(NT.items.find(n => n.title.startsWith("디스크 용량 정리")).id)`);
+		const gwId = ids()["업데이트"]!;
+		await run(`go("home")`);
+		await waitFor(`current === "home" && document.querySelectorAll('#home-now [data-k="needs"] > .hr').length === 4`);
+
+		await openSheet(diskId);
+		await press('.fs-ft [data-k="o1"]');
+		await waitFor(`document.querySelector(".snack .sa")`);
+		await run(`ntSheetClose(false)`);
+		await waitFor(`!NS.node`);
+		expect(await ev<string[]>(`nyList().map(x => x.n.id)`)).not.toContain(diskId);
+		expect(await ev<string[]>(`[...document.querySelectorAll('#home-now [data-k="needs"] > .hr')].map(r => r.dataset.nid)`)).not.toContain(diskId);
+		expect(await ev<string>(`document.querySelector("#bell-n").textContent`)).toBe("3");
+
+		await openSheet(gwId);
+		await press('.fs-ft [data-k="o1"]');
+		await waitFor(`document.querySelector(".snack .sa")`);
+		await run(`ntSheetClose(false)`);
+		await waitFor(`!NS.node`);
+		expect(await ev<string[]>(`nyList().map(x => x.n.id)`)).not.toContain(gwId);
+		expect(await ev<boolean>(`hcFyi(ntById(${JSON.stringify(gwId)}))`)).toBe(false);
+		expect(await ev<string>(`document.querySelector("#bell-n").textContent`)).toBe("2");
+
+		await run(`go("notices")`);
+		await waitFor(`current === "notices" && document.querySelector('#v-notices [data-g="need"]')`);
+		expect(await ev<string[]>(`[...document.querySelectorAll('#v-notices [data-g="need"] .nsc-r')].map(r => r.dataset.nid)`)).not.toContain(diskId);
+		expect(await ev<string[]>(`[...document.querySelectorAll('#v-notices [data-g="need"] .nsc-r')].map(r => r.dataset.nid)`)).not.toContain(gwId);
+		expect(await ev<string[]>(`[...document.querySelectorAll('#v-notices [data-g="past"] .nsc-r')].map(r => r.dataset.nid)`)).toContain(diskId);
+
+		await run(`dcUnhold(ntById(${JSON.stringify(diskId)}), false)`);
+		await waitFor(`ntOpenDec(ntById(${JSON.stringify(diskId)}))`);
+		expect(await ev<string[]>(`[...document.querySelectorAll('#v-notices [data-g="need"] .nsc-r')].map(r => r.dataset.nid)`)).toContain(diskId);
+		expect(await ev<string>(`document.querySelector("#bell-n").textContent`)).toBe("3");
+
+		failFor[diskId] = () => new Error("socket closed");
+		await openSheet(diskId);
+		await press('.fs-ft [data-k="o1"]');
+		await waitFor(`document.querySelector(".snack .sa")`);
+		await run(`ntSheetClose(false)`);
+		await waitFor(`!NS.node && !ntOpenDec(ntById(${JSON.stringify(diskId)})) && !document.querySelector('#v-notices [data-g="need"] .nsc-r[data-nid="${diskId}"]')`);
+		expect(await ev<string[]>(`[...document.querySelectorAll('#v-notices [data-g="need"] .nsc-r')].map(r => r.dataset.nid)`)).not.toContain(diskId);
+		await advance(ANSWER_HOLD_MS);
+		await waitFor(`ntOpenDec(ntById(${JSON.stringify(diskId)})) && !!document.querySelector('#v-notices [data-g="need"] .nsc-r[data-nid="${diskId}"]')`);
+		expect(await ev<string[]>(`[...document.querySelectorAll('#v-notices [data-g="need"] .nsc-r')].map(r => r.dataset.nid)`)).toContain(diskId);
+		expect(await ev<string>(`document.querySelector("#bell-n").textContent`)).toBe("3");
+	}, 30_000);
 });

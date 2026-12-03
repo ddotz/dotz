@@ -64,7 +64,7 @@ export const waitKind = (n: Notice): Waits | undefined => {
 export const waitsOf = (n: Notice): Waits | undefined => (n.dismissed || typeof n.handled === "string" || (n.handled !== null && n.read) ? undefined : waitKind(n));
 // A notice that waits on the owner's action: an open decision, or an [ask] item (the alert / message twin of one). Looking at it, anywhere, never
 // reads it; only an answer, a resolving signal (resolveAsks) or the owner's x (ignoreNotice) takes it off. Every other notice clears on view.
-export const needsAnswer = (i: Notice) => !i.read && !i.dismissed && !i.ignored && !hasExpired(i.decision) && (isOpenDecision(i) || i.tone === "ask");
+export const needsAnswer = (i: Notice) => !i.read && !i.dismissed && !i.ignored && !hasExpired(i.decision) && (i.decision ? isOpenDecision(i) : i.tone === "ask");
 export const twinOf = (d: Notice, n: Notice) => !n.decision && n.tone === "ask" && (n.at === d.decision?.reply_to || n.text === d.text);
 
 export const REPEATS_MAX = 20;

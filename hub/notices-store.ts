@@ -24,7 +24,7 @@ import { type ResultFile, type ResultLink, resultFiles, resultLinks } from "./re
 import { broadcast, summary } from "./notices-read.ts";
 import { QUIET_MS, awaitingReply, isViewing, ownerWroteAt, quietReplies, viewers } from "./notices-viewing.ts";
 import { decisionsOf, expiresAtOf, holds, cardKindOf, noteDroppedIds, plainCard, sending } from "./notices-decisions.ts";
-import { askedAgain, optionsOf, sameQuestion, withAskedLine } from "./notices-repeat.ts";
+import { askedAgain, moreMatches, optionsOf, sameQuestion, withAskedLine } from "./notices-repeat.ts";
 import { worklogKind } from "./worklog-kind.ts";
 import { en } from "./i18n-en.ts";
 import { ko } from "./i18n-ko.ts";
@@ -43,7 +43,7 @@ export const { save, flush: flushNotices } = coalescedWrite(() => writeAtomic(pa
 const unlisted = (i: Notice) => classOfNotice(i).cls === "log";
 export const unreadCount = () => {
 	const at = now();
-	return items.reduce((n, i) => n + (i.read || i.dismissed || appBlocked(i) || unlisted(i) || (i.decision?.state === "open" && hasExpired(i.decision, at)) ? 0 : 1), 0);
+	return items.reduce((n, i) => n + (i.read || i.dismissed || appBlocked(i) || unlisted(i) || (i.decision?.state === "open" && (hasExpired(i.decision, at) || i.decision.hold?.state === "held")) ? 0 : 1), 0);
 };
 
 // The clock of a backfill (its `nowMs`): what is old is judged at the time the replay is for, not by the wall clock.
@@ -385,15 +385,14 @@ function closeCardsWrittenBackTo(to: string, at: string, keep?: Notice, by?: str
 }
 
 export function putDecision(d: { key: string; title: string; detail: string; to: string; open?: string; options: DecisionOpt[]; group: number; place?: number; replyTo?: string; draft?: DraftApproval; by?: string; ref?: string; assumed?: true; evidence?: string[]; card_id?: string; edit?: Decision["edit"] }, at: string): void {
-	// A new card of a draft that already has one in `to` is that card asked again (written anew, reopened if it was answered): one card per draft there.
-	const old = items.find(n => n.key === d.key) ?? (d.card_id || Object.values(FILLER_QUESTIONS).includes(d.title) ? undefined : d.draft ? items.findLast(n => n.decision?.to === d.to && !!d.draft!.ref && n.decision.draft?.ref === d.draft!.ref) : items.findLast(n => n.decision?.to === d.to && !n.decision.draft && !n.decision.card_id && sameQuestion(n.title, d.title))), asked = askedAgain(old, d, at);
+	const moreOld = d.group === 1 ? moreMatches(items, d, at, holds.by, undefined, true) : [];
+	const old = items.find(n => n.key === d.key) ?? (d.card_id || Object.values(FILLER_QUESTIONS).includes(d.title) ? undefined : d.draft ? items.findLast(n => n.decision?.to === d.to && !!d.draft!.ref && n.decision.draft?.ref === d.draft!.ref) : (items.findLast(n => n.decision?.to === d.to && !n.decision.draft && !n.decision.card_id && sameQuestion(n.title, d.title)) ?? (moreOld.length === 1 ? moreOld[0] : undefined))), asked = askedAgain(old, d, at);
 	if (old?.decision) {
-		// The same ask can arrive twice (a session's mid-turn line and its turn-end report): one notice, and an answered one stays answered.
-		if (isOpenDecision(old) && old.key === d.key && !asked) return;
+		if (isOpenDecision(old) && old.key === d.key && !asked && !old.decision.more_at) return;
 		if (!isOpenDecision(old) && !old.decision.expired && !(d.draft && old.key !== d.key) && Date.parse(at) - Date.parse(old.ignored ?? old.decision.answered_at ?? "") < REASK_MS) return void closeRepeat(old, at);
 	}
 	if (old) old.key = d.key;
-	if (d.options.length && !d.draft) closeCardsWrittenBackTo(d.to, at, old, d.by);
+	if (d.options.length && !d.draft) { closeCardsWrittenBackTo(d.to, at, old, d.by); for (const i of moreMatches(items, d, at, holds.by, old)) settleDecision(i, "", at, true); }
 	const open = d.open ?? d.to, expires_at = expiresAtOf(d, at);
 	if (d.draft && !shownAsStored(d.draft)) d = { ...d, draft: undefined };
 	const decision: Decision = { options: optionsOf(d), kind: cardKindOf({ ...d, options: optionsOf(d) }), ...(d.evidence ? { evidence: d.evidence } : {}), ...(d.card_id ? { card_id: d.card_id } : {}), ...(d.edit ? { edit: d.edit } : {}), to: d.to, ...(d.replyTo ? { reply_to: d.replyTo } : {}), group: d.group, ...(d.place !== undefined ? { place: d.place } : {}), state: "open", ...(expires_at ? { expires_at } : {}), ...(d.draft ? { draft: d.draft } : {}), ...(d.assumed ? { assumed: true as const } : {}), ...(asked ? { asked } : {}) };

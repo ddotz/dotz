@@ -1,5 +1,5 @@
 import { TZ } from "./config.ts";
-import { REASK_MS, TEXT_MAX } from "./notices-rules.ts";
+import { REASK_MS, TEXT_MAX, editChainCard, isOpenDecision, laterOn } from "./notices-rules.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
 import type { Decision, DecisionOpt, Notice } from "./notices-types.ts";
 import { sameWatchSubject, watchOptions } from "./watch-ask.ts";
@@ -14,7 +14,7 @@ export const askedLine = (asked: NonNullable<Decision["asked"]>): string => `${a
  *  ask reworded. A card that expired was asked a whole answer window earlier, so an ask after its expiry is counted however soon it comes. */
 export function askedAgain(old: Notice | undefined, d: { to: string; draft?: unknown }, at: string): Decision["asked"] | undefined {
 	const prev = old?.decision;
-	if (!prev || d.draft || d.to.startsWith("auth:") || d.to.startsWith(RUN_DECISION) || (!prev.expired && Date.parse(at) - Date.parse(old.updated) < REASK_MS)) return undefined;
+	if (!prev || d.draft || d.to.startsWith("auth:") || d.to.startsWith(RUN_DECISION) || prev.more_at || (!prev.expired && Date.parse(at) - Date.parse(old.updated) < REASK_MS)) return undefined;
 	return { n: (prev.asked?.n ?? 1) + 1, first: prev.asked?.first ?? old.ts };
 }
 
@@ -27,6 +27,39 @@ export function withAskedLine(text: string, asked: Decision["asked"]): string {
 
 /** Two titles that ask about one thing: the same words, or the issue question of one watch (its reason may count more failures each time). */
 export const sameQuestion = (a: string, b: string): boolean => a === b || sameWatchSubject(a, b);
+
+const cardSubject = (title: string): string => {
+	const i = title.indexOf(" · ");
+	return i > 0 ? title.slice(0, i).trim().toLowerCase() : "";
+};
+
+const sameMoreTopic = (a: string, b: string): boolean => {
+	const sa = cardSubject(a), sb = cardSubject(b);
+	return !sa || !sb || sa === sb;
+};
+
+export function moreMatches(list: readonly Notice[], d: { to: string; title: string; draft?: unknown; card_id?: string; by?: string; options: readonly DecisionOpt[] }, at: string, held: ReadonlyMap<string, unknown>, keep?: Notice, singleOnly = false): Notice[] {
+	if (d.draft || d.card_id || d.by === "gateway" || !d.options.length) return [];
+	const waiting = list.filter(
+		n =>
+			n !== keep &&
+			isOpenDecision(n) &&
+			!n.decision!.draft &&
+			!editChainCard(n) &&
+			n.decision!.to === d.to &&
+			!!n.decision!.more_at &&
+			n.decision!.more_at <= at &&
+			!laterOn(n.decision) &&
+			!held.has(n.id) &&
+			(!singleOnly || (!n.decision!.card_id && n.decision!.group === 1)),
+	);
+	if (!waiting.length) return [];
+	const sub = cardSubject(d.title);
+	const bySub = sub ? waiting.filter(n => cardSubject(n.title) === sub) : [];
+	if (bySub.length) return bySub;
+	const compat = waiting.filter(n => sameMoreTopic(n.title, d.title));
+	return compat.length === 1 ? compat : [];
+}
 
 /** The options of a question as the card keeps them: a watch issue's reconnect button carries the action that answers it without a model turn. */
 export const optionsOf = (d: { title: string; options: DecisionOpt[] }): DecisionOpt[] => watchOptions(d.title, d.options);

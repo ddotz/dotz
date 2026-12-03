@@ -407,7 +407,7 @@ const ntRevising = n => {
 const ntSuccessor = n => (n.pc ? (((PQ.list.find(p => p && p.url === n.pc.url) || {}).items || {}).notices || []) : NT.items).find(x => x.id !== n.id && ntIsDec(x) && x.decision.draft && x.decision.to === n.decision.to && String(x.ts) > String(n.ts)) || null;
 // Waits on the owner's action: an open decision or an [ask] item (the alert / message twin of one), unread and not ignored. Same rule as
 // hub/notices.ts needsAnswer, which keeps these unread however they are viewed: only an answer, a resolving signal or the x (무시) clears them.
-const ntNeeds = n => !n.read && !n.ignored && !n.dismissed && !ntLaterTwin(n) && (ntOpenDec(n) || n.tone === "ask");
+const ntNeeds = n => !n.read && !n.ignored && !n.dismissed && !ntLaterTwin(n) && (ntIsDec(n) ? ntOpenDec(n) : n.tone === "ask");
 const ntIgnoredDec = n => ntIsDec(n) && n.decision.state === "ignored";
 // A login request ends by logging in, never set aside: it offers no ignore (hub/notices-answers.ts ignoreNotice refuses it).
 const ntLoginCard = n => !!n && (n.waits === "login" || (ntIsDec(n) && (n.decision.kind ? n.decision.kind === "auth" : n.decision.to.startsWith("auth:"))));
@@ -440,12 +440,13 @@ function ntDecCtx(n) {
   return [proj, d.to.startsWith("schedule:") ? pcTargetName(ntWhere(n), n.pc) : ntDecWhere(d, n.pc)].filter(Boolean).join(" · ");
 }
 function ntApply(item, unread) {
-  if (item) { item = ntClean(item); const i = NT.items.findIndex(x => x.id === item.id); if (i >= 0) NT.items[i] = item; else NT.items.push(item); }
+  if (item) { item = ntClean(item); const i = NT.items.findIndex(x => x.id === item.id); if (i >= 0 && !item.cls && NT.items[i].cls) item = { ...item, cls: NT.items[i].cls }; if (i >= 0) NT.items[i] = item; else NT.items.push(item); }
   if (typeof unread === "number") NT.unread = unread;
   ntPaint();
   ntSheetPaint();
   dkPaint();
-  homeSoon();
+  if (item && ntIsDec(item) && item.decision.to === target && !DK.h) paintDecision();
+  if (current === "home") renderHome(); else homeSoon();
   syncInlineChoices();
 }
 // Throws with the hub's reason when the answer could not be delivered.
