@@ -10,15 +10,15 @@ const mk = (type: string, props: Props): SpecElement => ({ type, props });
 // ---- the shapes of one line ----
 // `**이름:** 값`, or a plain `이름: 값` item when the name is a few words and the value no sentence (MODE.md "Numbers", "Changed values").
 const ANS_LABEL = /^\*\*([^*\n]{1,24}?):?\*\*:?\s+(\S.*)$/;
+const ANS_SECTION_LABEL = /^\*\*([^*\n]{1,48}?):?\*\*:?\s+(\S.*)$/;
 const ANS_PLAIN = /^((?:`[^`\n]+`|[^*:：`.,?!()\n])+?)\s*[:：]\s+(\S.*)$/;
 const ANS_NAME_MAX = 24, ANS_PLAIN_MAX = 60;
 const ANS_SENTENCE_END = /[.!?요다죠]\s*$/;
-// "5,308ms → 36ms": a digit on both sides is a change, and each side is a short value (<= 24 chars, no brackets, quotes or sentence punctuation outside numbers); words or a sentence around an arrow are a path, a flow or prose ("설정 → 앱").
 const ANS_CHANGE = /^([^→\n]*\d[^→\n]*?)\s*→\s*([^→\n]*\d[^→\n]*)$/;
 const ANS_SIDE_MAX = 24, ANS_NOT_VALUE = /[()[\]{}"'“”‘’!?;:]|(?<!\d)[.,]|[.,](?!\d)/;
 const isValueSide = (s: string): boolean => s.length <= ANS_SIDE_MAX && !ANS_NOT_VALUE.test(s);
 const ANS_EVIDENCE = /^근거:\s*(\S.*)$/;
-const ANS_HEAD = /^\*\*([^*\n]+)\*\*$/, ANS_COUNT = /^(.+?)\s*\((\d+회)\)$/;
+const ANS_HEAD = /^\*\*([^*\n]+)\*\*(?:\s+\*([^*\n]+)\*)?$/, ANS_COUNT = /^(.+?)\s*\((\d+회)\)$/;
 const TIME_ROW = /^(\d{1,2}:\d{2})\s+(\S.*)$/;
 const RULE_LINE = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
 // Evidence, source and "for the bot" lines are small and muted; bot is the install's bot name, known to the caller.
@@ -33,6 +33,7 @@ const kvOf = (text: string): RegExpExecArray | null => {
 	const p = ANS_PLAIN.exec(text);
 	return p && p[1]!.replace(/`/g, "").length <= ANS_NAME_MAX && p[2]!.length <= ANS_PLAIN_MAX && !ANS_SENTENCE_END.test(p[2]!) ? p : null;
 };
+const sectionKvOf = (text: string): RegExpExecArray | null => ANS_SECTION_LABEL.exec(text) ?? kvOf(text);
 const changeOf = (value: string): Props => {
 	const c = ANS_CHANGE.exec(value);
 	return c && isValueSide(c[1]!) && isValueSide(c[2]!) ? { from: c[1], to: c[2] } : { value };
@@ -167,14 +168,16 @@ function blocks(text: string, last: boolean, shape: boolean, meta: RegExp): Spec
 		if (!list) return;
 		const l = list;
 		list = null;
-		const head = l.head ? ANS_HEAD.exec(l.head)![1]! : "";
+		const hm = l.head ? ANS_HEAD.exec(l.head) : null;
+		const head = hm ? (hm[2] ? `${hm[1]} · ${hm[2]}` : hm[1]!) : "";
 		const bullets = () => mk("Bullets", { ordered: l.t === "ol", items: l.items.map(i => (i.sub ? { text: i.text, sub: true } : { text: i.text })), ...(head ? { head } : {}) });
 		if (!shape) return add(bullets());
-		const kv = l.items.map(i => kvOf(i.text)), flat = !l.items.some(i => i.sub), allKv = kv.every(Boolean);
+		const flat = !l.items.some(i => i.sub);
+		const kv = l.items.map(i => kvOf(i.text)), allKv = kv.every(Boolean);
+		const skv = head && flat ? l.items.map(i => sectionKvOf(i.text)) : null;
 		const headed = head ? { head } : {};
-		// A "**title**" line over a list of labels: one part of a bundle report. Neighbouring parts share a card; a lone part with a single item stays the list it was.
-		if (head && allKv && flat) {
-			const rows = kv.map(m => {
+		if (head && flat && skv?.every(Boolean)) {
+			const rows = skv.map(m => {
 				const c = ANS_COUNT.exec(m![1]!);
 				return { key: c ? c[1] : m![1], ...(c ? { count: c[2] } : {}), ...changeOf(m![2]!) };
 			});

@@ -189,3 +189,31 @@ test("a link with a control character in it is not a web link", () => {
 	expect(webUrl("https://a.example/\u001b]0;x\u0007")).toBe(false);
 	expect(webUrl("https://a.example/\u009b1m")).toBe(false);
 });
+
+test("file:// markdown links keep rich specs valid while non-http schemes and bare file autolinks fail", () => {
+	const withFile = "정리했어요.\n\n- **수정 파일:** [message-spec.ts](file:///tmp/work/hub/message-spec.ts#L22-L24)\n- **상태:** 통과";
+	const spec = deriveSpec(withFile);
+	expect(spec).not.toBeNull();
+	expect(specChildren(spec!).map(e => e.type)).toEqual(["Text", "Facts"]);
+	for (const bad of [
+		"정리했어요.\n\n- **링크:** [x](javascript:alert(1))\n- **상태:** 실패",
+		"정리했어요.\n\n- **링크:** [x](data:text/html,hi)\n- **상태:** 실패",
+		"정리했어요.\n\n- **링크:** <file:///etc/passwd>\n- **상태:** 실패",
+	]) {
+		expect(deriveSpec(bad)).toBeNull();
+	}
+});
+
+test("sections allow trailing italic notes in headings and full-width labels up to 48 chars", () => {
+	const text = [
+		"분류했어요.",
+		"",
+		"**그룹 1. 정형 자료 배포 — 18건** *(자동 처리 후보)*",
+		"- **사이트 댓글 → 문서 발송 세트 (댓글+메일) · 5건**: 정형 문구와 파일 첨부 패턴이에요.",
+		"- **사이트 댓글 → 파일 발송 세트 (댓글+메일) · 5건**: 기본 안내와 함께 보내는 패턴이에요.",
+	].join("\n");
+	const spec = deriveSpec(text);
+	expect(spec).not.toBeNull();
+	expect(specChildren(spec!).map(e => e.type)).toEqual(["Text", "Section"]);
+	expect(specChildren(spec!)[1]!.props.title).toBe("그룹 1. 정형 자료 배포 — 18건 · (자동 처리 후보)");
+});

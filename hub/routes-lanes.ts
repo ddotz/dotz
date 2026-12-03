@@ -165,8 +165,13 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				const name = discord.channels.work[id];
 				if (!name) return json({ error: `ch:${id} is not a work channel (only channels under the ${NAME} category)` }, 400);
 				const setup = setupChannel(b, name, existsSync(paths.rules) ? readFileSync(paths.rules, "utf8") : "");
-				const kept = [setup.logins.length ? `로그인 유지: ${setup.logins.join(", ")}` : "", setup.monitors.length ? `모니터링 ${setup.monitors.length}개` : "", setup.standing ? `자동 처리: ${setup.standing} (${standingLabelKo(setup)})` : ""].filter(Boolean).join(" · ");
-				void out(`ch:${id}`, `이 채널 자동 관리: ${setup.purpose}${kept ? `\n${kept}` : ""}`, undefined, { source: "gateway" }).catch(e => log(`setup note failed: ${e}`));
+				const rows = [
+					setup.purpose ? `- **목적:** ${setup.purpose}` : "",
+					setup.logins.length ? `- **로그인 유지:** ${setup.logins.join(", ")}` : "",
+					setup.monitors.length ? `- **모니터링:** ${setup.monitors.length}개` : "",
+					setup.standing ? `- **자동 처리:** ${setup.standing} (${standingLabelKo(setup)})` : "",
+				].filter(Boolean).join("\n");
+				void out(`ch:${id}`, `이 채널 자동 관리 설정을 저장했어요.${rows ? `\n\n${rows}` : ""}`, undefined, { source: "gateway" }).catch(e => log(`setup note failed: ${e}`));
 				return json({ ok: true, setup });
 			}
 			if (req.method === "DELETE" && parts[2]) return json({ ok: clearChannel(parts[2]) });
