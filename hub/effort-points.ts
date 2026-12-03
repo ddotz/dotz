@@ -43,6 +43,12 @@ const POINTS: ReadonlyArray<readonly [id: string, rows: EffortRow[]]> = [
 		{ effort: "xhigh", score: 23.45, cost: 0.1, minutes: 6.9 },
 		{ effort: "max", score: 27.86, cost: 0.15, minutes: 11.5 },
 	]],
+	["gemini-4-neon", [
+		{ effort: "low", score: 44.08, cost: 0.88, minutes: 3.8 },
+		{ effort: "medium", score: 54.91, cost: 1.9, minutes: 8.6 },
+		{ effort: "high", score: 59.82, cost: 3.74, minutes: 15.2 },
+		{ effort: "xhigh", score: 61.55, cost: 6.44, minutes: 24.5 },
+	]],
 ];
 
 /** The shipped rows of a model given as a selector or an id (`anthropic/claude-opus-5-5:medium`, `claude-opus-5-5-20261001`); a model without rows gives an empty list. */

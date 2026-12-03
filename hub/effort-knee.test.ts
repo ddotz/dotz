@@ -18,14 +18,17 @@ const REPORT: Record<string, EffortRow[]> = {
 	"gpt-6-luna": R([["low", 10, 0.01], ["medium", 18, 0.04], ["high", 21, 0.07], ["xhigh", 23, 0.1], ["max", 28, 0.15]]),
 };
 const HAIKU = R([["low", 19, 0.04], ["medium", 25, 0.09], ["high", 30, 0.16], ["xhigh", 35, 0.25], ["max", 36, 0.41]]);
+const NEON = R([["low", 44.08, 0.88], ["medium", 54.91, 1.9], ["high", 59.82, 3.74], ["xhigh", 61.55, 6.44]]);
 
 test("the knee rule gives the shipped table row of every model the report has numbers for", () => {
 	for (const [id, rows] of Object.entries(REPORT)) expect([id, benchmarkEffort(rows)]).toEqual([id, tableEffort(id)]);
 });
 
-test("Haiku is the one row the rule does not reproduce: the shipped medium rests on vendor guidance, the numbers say high", () => {
+test("Haiku and Gemini 4 Neon are table exceptions: their shipped defaults override the knee rule", () => {
 	expect(tableEffort("claude-haiku-5-5")).toBe("medium");
 	expect(benchmarkEffort(HAIKU)).toBe("high");
+	expect(tableEffort("gemini-4-neon")).toBe("high");
+	expect(benchmarkEffort(NEON)).toBe("medium");
 });
 
 test("a near tie goes to the lower effort, a clear gain to the higher one", () => {
