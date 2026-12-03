@@ -7,7 +7,7 @@ import { appEntries } from "./integrations.ts";
 import { lookupModel } from "./lanegates.ts";
 import { laneWorkerModel, lanes } from "./lanestate.ts";
 import { orch } from "./orchestrator.ts";
-import { runningModel } from "./runtime/index.ts";
+import { runningModel, runtimeFor } from "./runtime/index.ts";
 import { effectiveRoleModel } from "./role-defaults.ts";
 import { outlangModel } from "./outlang.ts";
 import { pickReplyModel, replyDefault } from "./reply-model.ts";
@@ -24,6 +24,7 @@ export type InUseSnapshot = {
 	replyDefault: string;
 	replies: Array<{ key: string; label: string; model: string }>;
 	outlang: string;
+	image?: string;
 };
 
 // The model a process runs, compared without its effort and with an API-key provider ("anthropic-apikey/...") as its own model.
@@ -38,6 +39,7 @@ export function modelsInUse(s: InUseSnapshot): InUseRow[] {
 		{ key: "main", label: "메인 어시스턴트", ...main, change: { models: "orchestrator" } },
 		{ key: "background", label: "대화 백그라운드 작업", sub: "대화에서 맡긴 일 · 메인과 같아요", model: main.model, change: { models: "orchestrator" } },
 		{ key: "lookups", label: "조회 작업", sub: "빠른 작업 · 탐색 · 자료 찾기", model: keyed ? main.model : s.lookups, change: { none: "설정 파일에서만 바꿀 수 있어요" } },
+		...(s.image ? [{ key: "image", label: "이미지 생성 · 편집", sub: "Antigravity 내장 · 모델 고정", model: s.image, change: { none: "Antigravity 내장 이미지 모델이라 바꿀 수 없어요" } }] : []),
 		{ key: "lanes", label: "세션", sub: "새로 시작하는 세션", model: s.lanesDefault, change: { models: "lanes" } },
 		...s.lanes.map(l => ({ key: `lane:${l.name}`, label: `세션 · ${l.title || l.name}`, ...live(l.configured, l.active), change: { models: `lane:${l.name}` } })),
 		{ key: "workers", label: "세션 서브에이전트", sub: "세션이 맡기는 구현·테스트", model: s.workers, change: { models: "workers" } },
@@ -54,6 +56,7 @@ export function liveModelsInUse(): InUseRow[] {
 	const replies = appEntries(installDir())
 		.filter(e => !e.gone && fieldsOf(e.key).some(f => f.key === "reply_model") && (appOn(s, e.app) || Boolean(s.models?.[e.key])))
 		.map(e => ({ key: e.key, label: e.label, model: pickReplyModel(s, e.key) }));
+	const image = runtimeFor("orchestrator").caps.imageGen?.model ?? runtimeFor("lane").caps.imageGen?.model;
 	return modelsInUse({
 		orchestrator: { configured: effectiveRoleModel(runningModel("orchestrator", selectorOf(orchestratorModel())), "primary", "orchestrator"), active: orch.status === "stopped" ? undefined : runningModel("orchestrator", orch.activeModel) || undefined },
 		lanesDefault: effectiveRoleModel(runningModel("lane", selectorOf(lanesModel())), "primary", "lane"),
@@ -63,5 +66,6 @@ export function liveModelsInUse(): InUseRow[] {
 		replyDefault: replyDefault(s),
 		replies,
 		outlang: outlangModel(),
+		...(image ? { image } : {}),
 	});
 }

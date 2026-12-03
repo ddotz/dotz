@@ -268,12 +268,19 @@ describe("REQ2/REQ3/REQ5 on 모델·폴백: one list, a row opens its editor in 
 				orchestrator: { model: "anthropic/claude-opus-5-5", thinking: "medium", runs_as: "agy/gemini-4-neon-high" },
 				available: [...agyList, ...M.available],
 				pickable: [...agyList.map(x => ({ ...x, older: false })), ...M.pickable],
+				in_use: [...M.in_use.slice(0, 3), { key: "image", label: "이미지 생성 · 편집", sub: "Antigravity 내장 · 모델 고정", model: "Nano Banana 2", change: { none: "Antigravity 내장 이미지 모델이라 바꿀 수 없어요" } }, ...M.in_use.slice(3)],
 				fallbacks: { ...M.fallbacks, orchestrator: { ...M.fallbacks.orchestrator, harness: { id: "agy", name: "Antigravity" }, providers: ["agy", "google"] } },
 			};
 			S = { ...S, orchestrator: { ...S.orchestrator, activeModel: "agy/gemini-4-neon-high" } };
 			modelsOpen = "orchestrator";
 			renderModels();
 		`);
+		const imgRow = await q<{ label: string; model: string; group: string }>(v, `
+			const r = document.querySelector('[data-use="image"]');
+			const sec = r?.closest(".list")?.previousElementSibling?.textContent || "";
+			return { label: r?.querySelector(".nm")?.textContent || "", model: r?.querySelector(".mt-use-m")?.textContent || "", group: sec };
+		`);
+		expect(imgRow).toEqual({ label: "이미지 생성 · 편집", model: "Nano Banana 2", group: "어시스턴트" });
 		const r = await q<{ model: string; eff: string }>(v, `const c = document.querySelector('[data-target="orchestrator"]'); return { model: c.querySelector(".mt-model").textContent, eff: c.querySelector(".mt-eff").textContent }`);
 		expect(r.model).toContain("Gemini 4 Neon");
 		expect(r.model).not.toContain("Opus");

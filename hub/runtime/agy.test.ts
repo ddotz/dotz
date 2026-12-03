@@ -6,8 +6,11 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { agy, agyModel, AgyUpdates, installPlugin, recentExchanges } from "./agy.ts";
+import { agy, AGY_IMAGE_MODEL, agyModel, AgyUpdates, installPlugin, promptBlocks, recentExchanges } from "./agy.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
+import { adapters } from "./index.ts";
+import { en } from "../i18n-en.ts";
+import { ko } from "../i18n-ko.ts";
 import type { AgentEvent, AgentProcess, SpawnOpts } from "./types.ts";
 
 const FAKE = join(import.meta.dir, "fixtures", "fake-agy.ts");
@@ -268,4 +271,73 @@ test("agy tool_call separates synthetic u.title from model toolSummary and track
 		rawOutput: JSON.stringify([{ conversationId: "sub-1", state: "idle" }]),
 	});
 	expect(listed.find(e => e.type === "subagent")).toEqual({ type: "subagent", update: { id: "tc-sub", status: "done" } });
+});
+
+test("agy advertises built-in imageGen while other runtimes stay unchanged, and only agy lane footers mention image-generator", () => {
+	expect(agy.caps.imageGen).toEqual({ model: AGY_IMAGE_MODEL });
+	for (const id of ["omo", "omp", "claude"] as const) expect(adapters[id].caps.imageGen).toBeUndefined();
+	const args = { lane: "t", language: "Korean", mode: "/tmp/MODE.ko.md", workerModel: "m", slots: 2, worktree: "", identity: "", rules: "" };
+	expect(ko.footer({ ...args, agy: true })).toContain("image-generator");
+	expect(ko.footer({ ...args, agy: false })).not.toContain("image-generator");
+	expect(en.footer({ ...args, agy: true })).toContain("image-generator");
+	expect(en.footer({ ...args, agy: false })).not.toContain("image-generator");
+	expect(ko.imageGenNote(AGY_IMAGE_MODEL)).toContain("image-generator");
+	expect(en.imageGenNote(AGY_IMAGE_MODEL)).toContain("image-generator");
+});
+
+test("promptBlocks attaches readable local image attachments as ACP image blocks and skips unsafe, non-image, or oversized ones", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-img-"));
+	const png = join(dir, "shot.png");
+	const jpg = join(dir, "photo.jpg");
+	const pdf = join(dir, "doc.pdf");
+	const secret = join(dir, "api_key.png");
+	const big = join(dir, "big.png");
+	writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+	writeFileSync(jpg, Buffer.from([0xff, 0xd8, 0xff, 4, 5]));
+	writeFileSync(pdf, Buffer.from("%PDF-1.4"));
+	writeFileSync(secret, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+	writeFileSync(big, Buffer.alloc(4 * 1024 * 1024 + 1));
+
+	const text = [
+		"이 사진 편집해줘",
+		`[attachment] 이미지1: shot.png (image/png) ${png}`,
+		`[attachment] photo.jpg ${jpg}`,
+		`[attachment] doc.pdf (application/pdf) ${pdf}`,
+		`[attachment] fake.png (application/pdf) ${png}`,
+		`[attachment] api_key.png (image/png) ${secret}`,
+		`[attachment] big.png (image/png) ${big}`,
+		"[attachment] remote.png (image/png) https://example.com/remote.png",
+		"[attachment] missing.png (image/png) /tmp/does-not-exist-agy-img.png",
+	].join("\n");
+
+	expect(promptBlocks(text, false)).toEqual([{ type: "text", text }]);
+	expect(promptBlocks(text, true)).toEqual([
+		{ type: "text", text },
+		{ type: "image", data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]).toString("base64"), mimeType: "image/png" },
+		{ type: "image", data: Buffer.from([0xff, 0xd8, 0xff, 4, 5]).toString("base64"), mimeType: "image/jpeg" },
+	]);
+
+	// End-to-end through AgyProcess: fake-agy reports promptCapabilities.image=true, so session/prompt carries the image block.
+	const run = start();
+	run.proc.send(`check\n[attachment] shot.png (image/png) ${png}`, "prompt");
+	await run.until(turnEnds);
+	const sent = received(run.log).find(m => m.method === "session/prompt")!.params.prompt;
+	expect(sent).toHaveLength(2);
+	expect(sent[1]).toEqual({ type: "image", data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]).toString("base64"), mimeType: "image/png" });
+});
+
+test("AgyUpdates formats image-generator calls cleanly and keeps base64 image payloads out of activity rows", () => {
+	const u = new AgyUpdates();
+	const bigB64 = "A".repeat(10_000);
+	const call = u.update({ sessionUpdate: "tool_call", toolCallId: "img1", name: "invoke_subagent", rawInput: { TypeName: "image-generator", Role: "UI 시안 생성", Prompt: "draw a clean card" } });
+	expect(call.find(e => e.type === "activity")).toMatchObject({ row: { type: "tool_call", tool: "invoke_subagent", intent: "UI 시안 생성" } });
+
+	const res1 = u.update({ sessionUpdate: "tool_call_update", toolCallId: "img1", status: "completed", content: [{ type: "image", mimeType: "image/png", data: bigB64 }, { type: "text", text: "saved /tmp/out.png" }] });
+	const row1 = res1.find(e => e.type === "activity");
+	expect(row1?.type === "activity" ? row1.row.text : "").toBe("[image: image/png]\nsaved /tmp/out.png");
+
+	const res2 = u.update({ sessionUpdate: "tool_call_update", toolCallId: "img1", status: "completed", rawOutput: { path: "/tmp/out.png", data: bigB64 } });
+	const row2 = res2.find(e => e.type === "activity");
+	expect(row2?.type === "activity" ? row2.row.text : "").toContain("[omitted 10000 chars]");
+	expect(row2?.type === "activity" ? row2.row.text : "").not.toContain("AAAA".repeat(100));
 });

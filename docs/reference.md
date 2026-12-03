@@ -49,7 +49,10 @@ passes (`hub/runtime/agy-probes.ts`). It runs as `agy acp` and gets the dotz too
 (`~/.gemini/config/plugins/dotz`, hook `hub/runtime/agy-deny-hook.ts`; in a coding lane the same plugin inside the lane's own gemini
 folder, see "Harness done gate"), which acts only in the agy processes dotz starts. With the
 orchestrator on agy, mail and chat content goes to Google under clause 5 of the Antigravity terms, so it runs there only
-when the owner picks it.
+when the owner picks it. Because `agy` includes Antigravity's built-in image model (Nano Banana 2 via the `image-generator`
+subagent, `caps.imageGen`), dotz forwards readable local image attachments as native ACP image blocks, instructs `agy`
+orchestrators and lanes to return generated/edited images via `[file]` lines, and lists the fixed image model under
+모델 · 폴백 while `agy` is active.
 
 ## Install and onboard
 

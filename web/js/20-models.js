@@ -198,7 +198,7 @@ const fbTag = (f, conf) => el("span", { class: "tag warn", title: [fbTagText(f),
 // 실제로 쓰는 모델 (owner 2026-10-27): every place a model runs and the model it runs on now (hub/models-in-use.ts), in three groups. A row
 // that is changed on this screen opens its editor in place, one at a time; one that is changed in an app's settings opens that screen.
 const MT_GROUPS = [TX("common.assistant"), TX("common.session"), TX("settings.models.group_replies")];
-const mtGroupOf = key => key === "main" || key === "background" || key === "lookups" ? 0 : key === "lanes" || key.startsWith("lane:") || key === "workers" || key.startsWith("workers:") ? 1 : 2;
+const mtGroupOf = key => key === "main" || key === "background" || key === "lookups" || key === "image" ? 0 : key === "lanes" || key.startsWith("lane:") || key === "workers" || key.startsWith("workers:") ? 1 : 2;
 // A hub that names no place to change a row (an older one, the demo's) still gets every row this screen edits, and a session that is alive
 // but has no row from the hub its own.
 const MT_OWN = { main: "orchestrator", lanes: "lanes", workers: "workers", replies: "replies" };

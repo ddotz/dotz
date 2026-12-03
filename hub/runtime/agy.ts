@@ -21,10 +21,11 @@
 // history and replays nothing; `/compact` as a prompt writes a CHECKPOINT step. Not seen yet: invoke_subagent frames and how a
 // steered prompt's own request answers.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { parseSelector } from "../config.ts";
 import { withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
+import { secretPath } from "../files.ts";
 import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
@@ -76,6 +77,42 @@ type Message = { jsonrpc: "2.0"; id?: number | string; method?: string; params?:
 
 // The owner's pick for every role on agy (2026-12-01); the configured models are OmO's and stay as they are.
 export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
+export const AGY_IMAGE_MODEL = "Nano Banana 2";
+
+const IMAGE_MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+const ALLOWED_IMAGE_MIMES = new Set(Object.values(IMAGE_MIME));
+const ATTACH_LINE = /^\[attachment\]\s+(?:.+?\s+)?(?:\(([^)\s]+)\)\s+)?(\/[^\r\n]+)$/;
+const MAX_PROMPT_IMAGES = 4;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_TOOL_RESULT_CHARS = 4000;
+
+/** Builds ACP session/prompt content blocks: the text block first, plus native image blocks for attached local image files when supported. */
+export function promptBlocks(text: string, allowImages: boolean): Json[] {
+	const blocks: Json[] = [{ type: "text", text }];
+	if (!allowImages || !text.includes("[attachment]")) return blocks;
+	const seen = new Set<string>();
+	let total = 0;
+	for (const raw of text.split("\n")) {
+		if (blocks.length - 1 >= MAX_PROMPT_IMAGES) break;
+		const m = ATTACH_LINE.exec(raw.trim());
+		if (!m) continue;
+		const file = m[2]!.trim();
+		const hinted = m[1]?.toLowerCase();
+		const mimeType = hinted ? (ALLOWED_IMAGE_MIMES.has(hinted) ? hinted : undefined) : IMAGE_MIME[extname(file).toLowerCase()];
+		if (!mimeType || seen.has(file) || secretPath(file)) continue;
+		try {
+			const st = statSync(file);
+			if (!st.isFile() || !st.size || st.size > MAX_IMAGE_BYTES || total + st.size > MAX_TOTAL_IMAGE_BYTES) continue;
+			blocks.push({ type: "image", data: readFileSync(file).toString("base64"), mimeType });
+			seen.add(file);
+			total += st.size;
+		} catch {
+			// unreadable or gone: the text line stays so the agent can handle or report it
+		}
+	}
+	return blocks;
+}
 
 /** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes and a thinking level becomes the id's own effort
  * suffix (`gemini-4-neon:high` -> `gemini-4-neon-high`), the way agy names its models. A selector of another provider (the
@@ -100,15 +137,34 @@ const textOf = (content: unknown): string => {
 	if (!content || typeof content !== "object") return "";
 	const c = content as Json;
 	if (c.type === "text") return String(c.text ?? "");
+	if (c.type === "image") return `[image: ${typeof c.mimeType === "string" && c.mimeType ? c.mimeType : "image"}]`;
 	if (c.type === "content") return textOf(c.content);
 	return "";
 };
 
+const clipResult = (s: string): string => {
+	const clean = s.replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]{128,}/gi, "[image data omitted]");
+	return clean.length > MAX_TOOL_RESULT_CHARS ? `${clean.slice(0, MAX_TOOL_RESULT_CHARS)}…` : clean;
+};
+
+function toolResultText(u: Json, clip = true): string {
+	const raw = Array.isArray(u.content)
+		? u.content.map(textOf).filter(Boolean).join("\n")
+		: typeof u.rawOutput === "string"
+		? u.rawOutput
+		: u.rawOutput === undefined || u.rawOutput === null
+		? ""
+		: JSON.stringify(u.rawOutput, (k, v) => (k === "data" && typeof v === "string" && v.length > 256 ? `[omitted ${v.length} chars]` : v));
+	return clip ? clipResult(raw) : raw.replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]{128,}/gi, "[image data omitted]");
+}
+
 function toolRow(u: Json): ActivityRow {
 	const args = u.rawInput && typeof u.rawInput === "object" ? (u.rawInput as Json) : {};
 	const own = typeof args.toolSummary === "string" && args.toolSummary.trim() ? args.toolSummary : undefined;
-	const fallback = typeof u.title === "string" && u.title.trim() ? u.title : undefined;
 	const tool = String(u.name ?? u.kind ?? "tool");
+	const imgSub = tool === "invoke_subagent" && args.TypeName === "image-generator";
+	const imgFallback = imgSub ? (typeof args.Role === "string" && args.Role.trim() ? args.Role : typeof args.Prompt === "string" && args.Prompt.trim() ? args.Prompt : "이미지 생성") : undefined;
+	const fallback = imgFallback ?? (typeof u.title === "string" && u.title.trim() ? u.title : undefined);
 	const label = summary(args, own ?? fallback);
 	return { type: "tool_call", tool, call_id: String(u.toolCallId ?? ""), intent: label, ...(ownIntent(args, own) ? { said: true } : {}), text: label ? `${tool}: ${label}` : tool, args: JSON.stringify(args, null, 2) };
 }
@@ -221,7 +277,8 @@ export class AgyUpdates {
 				const id = String(u.toolCallId ?? "");
 				const tool = this.tools.get(id);
 				const args = this.toolArgs.get(id);
-				const text = Array.isArray(u.content) ? u.content.map(textOf).join("\n") : typeof u.rawOutput === "string" ? u.rawOutput : JSON.stringify(u.rawOutput ?? "");
+				const full = toolResultText(u, false);
+				const text = clipResult(full);
 				out.push({ type: "activity", row: { type: "tool_result", tool, call_id: id, text, is_error: u.status === "failed" } });
 				if (tool === "invoke_subagent") {
 					const sub = this.subagents.get(id);
@@ -230,8 +287,8 @@ export class AgyUpdates {
 							sub.status = "failed";
 							out.push({ type: "subagent", update: { id, status: "failed" } });
 						} else {
-							const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(text)?.[1];
-							const uri = /"logAbsoluteUri"\s*:\s*"file:\/\/([^"]+)"/.exec(text)?.[1];
+							const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(full)?.[1];
+							const uri = /"logAbsoluteUri"\s*:\s*"file:\/\/([^"]+)"/.exec(full)?.[1];
 							if (convId) this.subByConv.set(convId, id);
 							if (uri) sub.transcript = decodeURIComponent(uri);
 							if (sub.transcript) out.push({ type: "subagent", update: { id, status: "running", transcript: sub.transcript } });
@@ -254,7 +311,7 @@ export class AgyUpdates {
 							out.push({ type: "subagent", update: { id: sub.id, status: "aborted" } });
 						}
 					} else if (action === "list") {
-						const m = text.match(/\[[\s\S]*\]/);
+						const m = full.match(/\[[\s\S]*\]/);
 						if (m) {
 							let items: Json[] = [];
 							try {
@@ -383,6 +440,7 @@ class AgyProcess implements AgentProcess {
 	private readonly early: { text: string; mode: SendMode }[] = [];
 	private readonly followUps: string[] = [];
 	private prompts = 0;
+	private promptImages = false;
 	private usage: { tokens?: number; window?: number } = {};
 	private subTimer: Timer | undefined;
 	readonly events: AsyncIterable<AgentEvent> = this.read();
@@ -512,6 +570,7 @@ class AgyProcess implements AgentProcess {
 
 	private openSession(init: Json): void {
 		const caps = init.agentCapabilities ?? {};
+		this.promptImages = Boolean(caps.promptCapabilities?.image);
 		const common = { cwd: this.o.cwd, mcpServers: mcpServers(this.o), ...(this.o.systemNote ? { _meta: { antigravity: { systemPrompt: { append: this.o.systemNote } } } } : {}) };
 		const resume = this.o.resume && sessionIdOf(this.o.resume);
 		if (resume && caps.sessionCapabilities?.resume) this.request("session/resume", { ...common, sessionId: resume });
@@ -565,7 +624,7 @@ class AgyProcess implements AgentProcess {
 		this.updates.startTurn(out, text);
 		this.push(...out);
 		this.prompts++;
-		this.request("session/prompt", { sessionId: this.session, prompt: [{ type: "text", text }] }, true);
+		this.request("session/prompt", { sessionId: this.session, prompt: promptBlocks(text, this.promptImages) }, true);
 	}
 
 	// ACP: a prompt sent while a turn runs steers that turn; a follow-up waits for the turn to end.
@@ -631,7 +690,7 @@ class AgyProcess implements AgentProcess {
 
 const base: RuntimeAdapter = {
 	id: "agy",
-	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", ownerHooks: true, doneGate: "agy-plugin" },
+	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", ownerHooks: true, doneGate: "agy-plugin", imageGen: { model: AGY_IMAGE_MODEL } },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		// lane.workerModel, compactAt and the fallback chain have no counterpart: agy's subagents pick inherit/flash/pro themselves, agy

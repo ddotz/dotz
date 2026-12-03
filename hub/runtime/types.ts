@@ -33,6 +33,8 @@ export interface RuntimeCaps {
 	 */
 	doneGate?: "extensions" | "plugin" | "agy-plugin";
 	ownerHooks?: boolean;
+	/** The runtime includes a built-in image generation/editing model (Antigravity's Nano Banana 2 via image-generator). */
+	imageGen?: { model: string };
 }
 
 // One row of the terminal view, before the hub stamps time and source on it and scrubs secrets.

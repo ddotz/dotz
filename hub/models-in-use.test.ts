@@ -58,4 +58,10 @@ describe("실제로 쓰는 모델", () => {
 		expect(rows.some(r => r.key === "workers:a")).toBe(false);
 		expect(row(rows, "workers:b")).toMatchObject({ model: OPUS, configured: SONNET, fallback: true, change: { models: "workers" } });
 	});
+	test("when an image model is present (agy), it appears as a fixed row under assistant; otherwise it is omitted", () => {
+		expect(modelsInUse(base()).some(r => r.key === "image")).toBe(false);
+		const rows = modelsInUse(base({ image: "Nano Banana 2" }));
+		expect(rows.map(r => r.key)).toEqual(["main", "background", "lookups", "image", "lanes", "workers", "replies", "outlang"]);
+		expect(row(rows, "image")).toMatchObject({ label: "이미지 생성 · 편집", model: "Nano Banana 2", change: { none: expect.stringContaining("Antigravity") } });
+	});
 });
