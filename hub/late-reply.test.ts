@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { settleWaiting } from "./awaiting.ts";
 import { buildPayloads } from "./discord-format.ts";
 import { emit, ownerMessage } from "./events.ts";
+import { awaiting, out } from "./outbound.ts";
 import { createPrompts } from "./prompts.ts";
 import { isLate, lateQuote, lateRequestId, LATE_MS, replyRef, snowflakeTime, withQuote } from "./threads.ts";
 import { ev, fakeHub, waitFor } from "./test-web.ts";
@@ -127,4 +128,16 @@ test("an answer in the web settles what waits there, except requests with a work
 	expect(r.done.map(w => w.ref)).toEqual(["a", "steered"]);
 	expect(r.keep.map(w => w.ref)).toEqual(["b", "c"]);
 	expect(settleWaiting(open, undefined, false, ["c"]).keep.map(w => w.ref)).toEqual(["c"]);
+});
+
+test("a mid-turn dotz_send with reply_to in web settles only that message and leaves other steered messages open", async () => {
+	const prev = awaiting.get("web");
+	awaiting.set("web", [{ ref: "turn-root", by: "turn-root" }, { ref: "steer-1", by: "steer-1" }, { ref: "steer-2", by: "steer-2" }]);
+	try {
+		await out("web", "첫 번째 질문 답이에요", "steer-1", { cross: "dotz_send" });
+		expect((awaiting.get("web") ?? []).map(w => w.ref)).toEqual(["turn-root", "steer-2"]);
+	} finally {
+		if (prev) awaiting.set("web", prev);
+		else awaiting.delete("web");
+	}
 });

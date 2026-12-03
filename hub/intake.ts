@@ -50,11 +50,40 @@ export { ownerWantsUltrathink };
 // Chat is the hub over every work channel: each chat turn carries a short directory so the orchestrator can route the
 // work into the channel it belongs to (or split a growing thread of work into a new one). The list goes once per turn: a message
 // that joins a running turn whose prompt already carries the same list leaves it out (~800 chars a copy).
+const sentWorkDir = new Map<string, string>();
+const sentChanCtx = new Map<string, string>();
+
+function sessionStamp(target: string): string | undefined {
+	const c = convs.forTarget(target);
+	const sf = c?.o.orch.sessionFile;
+	if (!sf) return undefined;
+	return `${sf}|${c.o.orch.ctx?.compaction?.at ?? ""}`;
+}
+
 function workDirectory(target: string): string {
 	const setups = new Map(listSetups().map(s => [s.channel, s.purpose]));
 	const list = msg().workChannels(Object.entries(discord.channels.work).slice(0, 20).map(([id, name]) => `#${name} ch:${id}${setups.has(id) ? ` (${setups.get(id)!.slice(0, 60)})` : ""}`));
 	const c = convs.forTarget(target);
-	return c?.o.orch.status === "working" && c.queue.current()?.text.includes(list) ? "" : list;
+	if (c?.o.orch.status === "working" && c.queue.current()?.text.includes(list)) return "";
+	const stamp = sessionStamp(target);
+	if (stamp) {
+		if (sentWorkDir.get(stamp) === list) return "";
+		if (sentWorkDir.size > 32) sentWorkDir.clear();
+		sentWorkDir.set(stamp, list);
+	}
+	return list;
+}
+
+function deltaChannelContext(target: string, chId: string): string {
+	const ctx = channelContext(chId);
+	if (!ctx) return "";
+	const stamp = sessionStamp(target);
+	if (!stamp) return ctx;
+	const key = `${stamp}|${chId}`;
+	if (sentChanCtx.get(key) === ctx) return "";
+	if (sentChanCtx.size > 64) sentChanCtx.clear();
+	sentChanCtx.set(key, ctx);
+	return ctx;
 }
 
 export function inboxText(e: Record<string, any>): string {
@@ -129,7 +158,7 @@ function inboxBody(e: Record<string, any>): string {
 	lines.push(...openQuestionLines(askedIn(e as HubEvent)));
 	if (e.plugin_note) lines.push(e.plugin_note);
 	const home = e.parent?.startsWith("ch:") ? e.parent : e.channel;
-	const ctx = home?.startsWith("ch:") ? channelContext(home.slice(3)) : "";
+	const ctx = home?.startsWith("ch:") ? deltaChannelContext(e.channel, home.slice(3)) : "";
 	if (ctx) lines.push(ctx);
 	if (["chat", "dm", "web", "web:alert", "web:worklog", "worklog", "alert", "brief"].includes(e.channel)) {
 		const dir = workDirectory(e.channel);

@@ -137,8 +137,10 @@ export type MailRouteDeps = { peer: string; mailDeps?: () => MailDeps; mailRecon
 // /api/conversations, a mail's files / marks / actions / delete / draft request / body, a draft's files, /api/followup and the routes that write mail in (compose, reconcile, state, post, move).
 export async function routeMail(req: Request, url: URL, { peer, mailDeps, mailReconcile }: MailRouteDeps): Promise<Response | undefined> {
 	if (req.method === "GET" && url.pathname === "/api/conversations") {
-		settleMailDrafts(listDrafts());   // a dropped draft takes its 초안 있음 off before the rows are drawn
-		const owed = new Set(unrepliedMailList().map(m => m.key)), sent = sentMailRefs();
+		const drafts = listDrafts();
+		settleMailDrafts(drafts);
+		const sent = sentReplyRefs(drafts);
+		const owed = new Set(unrepliedMails(sent).map(m => m.key));
 		// Ended sessions are listed too: 답변 필요 stays on their row (their unread is 0, conversations.ts unreadOf) in the folded 끝난 세션 group (web/js/04-state.js endedGroup).
 		// A mail conversation is listed only while its mail is: a deleted mail (mail-deleted.json) keeps its log but leaves every list and count here and on the other computer (hub/peer-monitor.ts).
 		const lv = liveLanes();   // the page is decided from the cheap fields of a mail; its full card is built only for the rows that go out (conversationPage `build`)

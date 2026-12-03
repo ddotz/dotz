@@ -17,15 +17,23 @@ export function readSealKey(inboxPath: string): Buffer | undefined {
 	}
 }
 
+const keyCache = new Map<string, Buffer>();
+
 function gatewayKey(inboxPath: string): Buffer {
+	const cached = keyCache.get(inboxPath);
+	if (cached) return cached;
 	const have = readSealKey(inboxPath);
-	if (have) return have;
+	if (have) {
+		keyCache.set(inboxPath, have);
+		return have;
+	}
 	const file = keyFile(inboxPath);
 	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 	const key = randomBytes(KEY_BYTES);
 	const tmp = `${file}.${process.pid}.tmp`;
 	writeFileSync(tmp, key, { mode: 0o600 });
 	renameSync(tmp, file);
+	keyCache.set(inboxPath, key);
 	return key;
 }
 

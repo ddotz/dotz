@@ -64,12 +64,18 @@ const joined = (kind: Kind): string => moduleFiles(kind).map(f => committedText(
 
 // The web build id: a hash of every script and style file, so it changes with each web change and needs no hand-kept version.
 // The script carries it as WEB_BUILD and /api/state reports it; a page that runs an older one fetches the new shell (23-installable-app-web.js).
-let buildHit: { key: string; id: string } | undefined;
+let buildHit: { key: string; id: string; checkedAt: number } | undefined;
+const BUILD_CHECK_MS = 2_000;
 export function webBuild(): string {
+	const now = Date.now();
+	if (buildHit && now - buildHit.checkedAt < BUILD_CHECK_MS) return buildHit.id;
 	const v = i18nView();
 	const key = `${filesKey("js")}#${filesKey("css")}#${v.key}`;
-	if (buildHit && buildHit.key === key) return buildHit.id;
-	buildHit = { key, id: createHash("sha1").update(joined("js")).update(joined("css")).update(v.consts).digest("hex").slice(0, 12) };
+	if (buildHit && buildHit.key === key) {
+		buildHit.checkedAt = now;
+		return buildHit.id;
+	}
+	buildHit = { key, id: createHash("sha1").update(joined("js")).update(joined("css")).update(v.consts).digest("hex").slice(0, 12), checkedAt: now };
 	return buildHit.id;
 }
 

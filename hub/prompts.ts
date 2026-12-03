@@ -144,8 +144,8 @@ export function createPrompts(deps: PromptDeps) {
 		answered.delete(replyTo);
 		answered.add(replyTo);
 		if (answered.size > MAX_ANSWERED) answered.delete(answered.values().next().value!);
-		// pending.json drops it now, not at the next unrelated change: a restart right after the answer must not replay it.
-		save();
+		const touches = (p: Prompt | undefined) => Boolean(p && (settledKey(p) === replyTo || p.replyTo === replyTo || p.refs?.includes(replyTo)));
+		if (touches(current) || deferred.some(touches) || prompts.some(touches)) save();
 	}
 
 	const burst = createBurst(prompts, { ...deps, isAnswered, markAnswered, save });

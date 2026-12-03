@@ -18,9 +18,18 @@ const MAX = 4000;
 // Credential-shaped tokens that could surface in tool output (the saved keys themselves are redacted exactly).
 const TOKEN_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16})\b/g;
 
+let cachedSecrets: { at: number; values: string[] } | undefined;
+function currentSecrets(): string[] {
+	const t = Date.now();
+	if (cachedSecrets && t - cachedSecrets.at < 30_000) return cachedSecrets.values;
+	const values = secretValues();
+	cachedSecrets = { at: t, values };
+	return values;
+}
+
 export function scrub(text: string): string {
 	let out = text.replace(TOKEN_RE, m => mask(m));
-	for (const secret of secretValues()) out = out.split(secret).join(mask(secret));
+	for (const secret of currentSecrets()) out = out.split(secret).join(mask(secret));
 	return out.length > MAX ? `${out.slice(0, MAX)}…` : out;
 }
 
@@ -234,12 +243,36 @@ function itemsOf(lines: string[]): TranscriptItem[] {
 	return items;
 }
 
-// One page of a session transcript for the activity view: the newest `limit` items older than `before` (every item when
-// it is absent), and whether older ones remain.
+const PAGE_CHUNK_BYTES = 256 * 1024;
+
 export async function transcriptPage(file: string | undefined, limit: number, before?: string): Promise<{ items: TranscriptItem[]; more: boolean }> {
-	const all = await transcriptItems(file, Number.POSITIVE_INFINITY);
-	const older = before ? all.filter(i => i.ts < before) : all;
-	return { items: limit > 0 ? older.slice(-limit) : [], more: older.length > Math.max(0, limit) };
+	if (!file || limit <= 0) return { items: [], more: false };
+	let size: number;
+	try {
+		size = statSync(file).size;
+	} catch {
+		return { items: [], more: false };
+	}
+	if (!before) {
+		const tail = await transcriptTail(file, limit + 1);
+		if (tail.length > limit || size <= TAIL_BYTES) return { items: tail.slice(-limit), more: tail.length > limit };
+	}
+	const want = limit + 1;
+	const collected: TranscriptItem[] = [];
+	let end = size;
+	let carry = "";
+	while (end > 0 && collected.length < want) {
+		const start = Math.max(0, end - PAGE_CHUNK_BYTES);
+		const text = (await Bun.file(file).slice(start, end).text()) + carry;
+		const nl = start > 0 ? text.indexOf("\n") : -1;
+		carry = nl >= 0 ? text.slice(0, nl) : "";
+		const chunkLines = (nl >= 0 ? text.slice(nl + 1) : text).split("\n");
+		const parsed = itemsOf(chunkLines);
+		const filtered = before ? parsed.filter(i => i.ts < before) : parsed;
+		if (filtered.length) collected.unshift(...filtered);
+		end = start;
+	}
+	return { items: collected.slice(-limit), more: collected.length > limit || end > 0 };
 }
 
 // One subagent with its own transcript: a worker the runtime reported live (omp, Claude Code), else an OmO worker of the

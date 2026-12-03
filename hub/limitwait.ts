@@ -1,7 +1,7 @@
 // Work deferred by the budget gate or the usage limit (owner 2026-11-02): its state.json open_tasks item carries
 // waiting_for "limit-reset" and resume_at (ISO), and the web 지금 진행 중 list, the worklog line (update_key lane:<name>) and
 // state.json show the badge "한도 리셋되면 재개 (HH:MM)" drawn from those fields. When the work starts, all three lose it.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { TZ, writeAtomic } from "./config.ts";
 
 export const LIMIT_RESET = "limit-reset";
@@ -56,12 +56,22 @@ export function clearLimitWait(file: string, lane: string): boolean {
 	return changed;
 }
 
-export function limitWaits(file: string): { id: string; what: string; lane?: string; next?: string; resume_at?: string; since?: string }[] {
+type WaitItem = { id: string; what: string; lane?: string; next?: string; resume_at?: string; since?: string };
+const waitListCache = new Map<string, { stamp: string; items: WaitItem[] }>();
+
+export function limitWaits(file: string): WaitItem[] {
 	try {
-		return tasksOf(readState(file)).filter(isLimitWait).map(t => ({
+		const st = statSync(file);
+		const stamp = `${st.mtimeMs}:${st.size}`;
+		const hit = waitListCache.get(file);
+		if (hit?.stamp === stamp) return hit.items;
+		const items = tasksOf(readState(file)).filter(isLimitWait).map(t => ({
 			id: String(t.id ?? t.lane ?? ""), what: stripLegacy(String(t.what ?? t.id ?? "")),
 			...(typeof t.lane === "string" ? { lane: t.lane } : {}), ...(typeof t.next === "string" ? { next: t.next } : {}), ...(typeof t.resume_at === "string" ? { resume_at: t.resume_at } : {}), ...(typeof t.since === "string" ? { since: t.since } : {}),
 		}));
+		if (waitListCache.size > 16) waitListCache.clear();
+		waitListCache.set(file, { stamp, items });
+		return items;
 	} catch {
 		return [];
 	}

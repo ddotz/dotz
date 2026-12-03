@@ -374,7 +374,7 @@ function settleAnswer(j: OutJob): void {
 	if ((j.extra.source === undefined || j.extra.source === "orchestrator") && !j.extra.update_key && !j.extra.queued && !j.extra.keepsOpen) {
 		// The answer ends the turn's progress reports here, the web chat's included: none may post after it.
 		void livestatus.stop(j.target);
-		const { done, keep } = settleWaiting(awaiting.get(j.target) ?? [], j.replyTo, isLocal(j.target), (convs.forTarget(j.target)?.queue ?? queue).waitingIds(j.target));
+		const { done, keep } = settleWaiting(awaiting.get(j.target) ?? [], j.replyTo, isLocal(j.target) && !(j.extra.cross === "dotz_send" && Boolean(j.replyTo)), (convs.forTarget(j.target)?.queue ?? queue).waitingIds(j.target));
 		awaiting.set(j.target, keep);
 		// One truth: a message shown as answered is answered for the prompt queue too (deferred wait, pending.json, restart replay).
 		// An answer that names the last message of a burst (`by`) leaves the burst's other prompts open otherwise.

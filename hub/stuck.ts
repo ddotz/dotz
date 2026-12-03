@@ -5,6 +5,7 @@
 // owner question) or the turn is not open. At most STUCK_CAP recoveries per hour; past that the caller is alerted once.
 import { closeSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { parseRows, processTable } from "./agent-tree.ts";
 import { DATA_DIR, log, stuckTurnMs, writeAtomic } from "./config.ts";
 import type { AgentEvent } from "./runtime/types.ts";
 
@@ -71,10 +72,29 @@ export function treeCpuSeconds(ps: string, pid: number): number | undefined {
 export type CpuSampler = (pid: number) => Promise<number | undefined>;
 let sampler: CpuSampler = async pid => {
 	try {
-		const p = Bun.spawn(["/bin/ps", "-A", "-o", "pid=,ppid=,time="], { stdout: "pipe", stderr: "ignore", timeout: 5000, killSignal: "SIGKILL" });
-		const out = await new Response(p.stdout).text();
-		await p.exited;
-		return treeCpuSeconds(out, pid);
+		const rows = parseRows(await processTable());
+		if (!rows.length) return undefined;
+		const kids = new Map<number, number[]>();
+		const cpu = new Map<number, number>();
+		for (const r of rows) {
+			if (r.cpu === undefined) continue;
+			cpu.set(r.pid, r.cpu);
+			const list = kids.get(r.ppid);
+			if (list) list.push(r.pid);
+			else kids.set(r.ppid, [r.pid]);
+		}
+		if (!cpu.has(pid)) return undefined;
+		let total = 0;
+		const stack = [pid];
+		const seen = new Set<number>();
+		while (stack.length) {
+			const id = stack.pop()!;
+			if (seen.has(id)) continue;
+			seen.add(id);
+			total += cpu.get(id) ?? 0;
+			stack.push(...(kids.get(id) ?? []));
+		}
+		return total;
 	} catch {
 		return undefined;
 	}

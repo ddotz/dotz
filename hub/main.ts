@@ -222,10 +222,8 @@ const unansweredWatch = createUnansweredWatch({
 	target: mailTarget,
 	log,
 }, { file: join(DATA_DIR, "mail-unanswered.json"), everyMs: MAIL_RECONCILE_EVERY_MS });
-const reconcileLog = (r: ReconcileResult | undefined) => {
-	const line = r && reconcileSummary(r);
-	if (line) log(line);
-};
+let lastSkippedReconcile = "";
+const reconcileLog = (r: ReconcileResult | undefined) => { const line = r && reconcileSummary(r); if (!line || (!r.checked && !r.notChecked && r.skipped && line === lastSkippedReconcile)) return; lastSkippedReconcile = !r.checked && !r.notChecked && r.skipped ? line : ""; log(line); };
 const reconcileMails = (limit: number) => mailReconciler.run(limit).then(r => (reconcileLog(r), r));
 const settleSweep = () => {
 	settleSends();

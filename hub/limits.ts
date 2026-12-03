@@ -128,7 +128,7 @@ export function setMachineProbe(fn: (() => Machine) | undefined): void {
 
 // A launch decision uses the newest sample: at most REFRESH_MS old, plus the 3 s a stuck vm_stat may take before it is cut off. The
 // 1-minute load average moves slowly, and the load is read live anyway.
-export const REFRESH_MS = 10_000;
+export const REFRESH_MS = 30_000;
 
 /** Reads memory in the background (one read at a time) and keeps it as the newest sample. */
 export function refreshMachine(exec: Run = run): Promise<Machine> {

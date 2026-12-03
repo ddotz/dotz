@@ -25,9 +25,12 @@ CREATE INDEX IF NOT EXISTS docs_ts ON docs(ts_ms);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(owner, answer, meta, tokenize='unicode61 remove_diacritics 0', detail=column);
 CREATE VIRTUAL TABLE IF NOT EXISTS fts_terms USING fts5vocab(fts, row);
 CREATE TABLE IF NOT EXISTS msgs(msg_id TEXT PRIMARY KEY, doc_n INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS msgs_doc_n ON msgs(doc_n);
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, size INTEGER, mtime REAL, head TEXT, tail TEXT, off INTEGER, line INTEGER, cwd TEXT, session TEXT, title TEXT,
 	skip INTEGER, complete INTEGER, after_brief INTEGER);
+CREATE INDEX IF NOT EXISTS files_session ON files(session);
 CREATE TABLE IF NOT EXISTS vecs(doc_id TEXT NOT NULL, model TEXT NOT NULL, vec BLOB NOT NULL, PRIMARY KEY(doc_id, model));
+CREATE INDEX IF NOT EXISTS vecs_model ON vecs(model, doc_id);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);`;
 
 export const indexPath = (dataDir: string): string => join(dataDir, "recall", "index.db");
@@ -129,7 +132,10 @@ function deleteDoc(db: Database, n: number): void {
 }
 
 function removeFile(db: Database, path: string): void {
-	for (const r of db.query<{ n: number }, [string]>("SELECT n FROM docs WHERE file = ?").all(path)) deleteDoc(db, r.n);
+	db.query("DELETE FROM vecs WHERE doc_id IN (SELECT id FROM docs WHERE file = ?)").run(path);
+	db.query("DELETE FROM fts WHERE rowid IN (SELECT n FROM docs WHERE file = ?)").run(path);
+	db.query("DELETE FROM msgs WHERE doc_n IN (SELECT n FROM docs WHERE file = ?)").run(path);
+	db.query("DELETE FROM docs WHERE file = ?").run(path);
 	db.query("DELETE FROM files WHERE path = ?").run(path);
 }
 

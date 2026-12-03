@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { McpTool } from "./mcp-server.ts";
 
-const MAX_OUTPUT_CHARS = 24_000;
+const MAX_OUTPUT_CHARS = 14_000;
 const SEARCH_TIMEOUT_MS = 10_000;
 const MAX_FALLBACK_FILE_BYTES = 1024 * 1024;
 const SKIP_DIRS = new Set([".git", "node_modules"]);
@@ -25,10 +25,12 @@ function underOrEqual(target: string, root: string): boolean {
 	return target === root || target.startsWith(root + sep);
 }
 
-/** Whether `targetPath` points into a sensitive secret directory or credential file that search/find must never inspect. */
-export function isRestrictedSearchPath(targetPath: string, dataDir: string, home = homedir()): boolean {
-	const abs = resolve(targetPath);
-	const real = canonicalPath(abs);
+const rootCache = new Map<string, string[]>();
+
+function restrictedRoots(dataDir: string, home: string): string[] {
+	const key = `${dataDir}\0${home}`;
+	const hit = rootCache.get(key);
+	if (hit) return hit;
 	const roots = [
 		join(dataDir, "secrets"),
 		join(home, ".ssh"),
@@ -37,6 +39,16 @@ export function isRestrictedSearchPath(targetPath: string, dataDir: string, home
 		join(home, ".kube"),
 		join(home, "Library", "Keychains"),
 	].map(canonicalPath);
+	if (rootCache.size > 16) rootCache.clear();
+	rootCache.set(key, roots);
+	return roots;
+}
+
+/** Whether `targetPath` points into a sensitive secret directory or credential file that search/find must never inspect. */
+export function isRestrictedSearchPath(targetPath: string, dataDir: string, home = homedir()): boolean {
+	const abs = resolve(targetPath);
+	const real = canonicalPath(abs);
+	const roots = restrictedRoots(dataDir, home);
 	for (const candidate of [abs, real]) {
 		if (roots.some(root => underOrEqual(candidate, root))) return true;
 		const parts = candidate.split(sep);
@@ -76,12 +88,52 @@ function resolveTarget(rawPath: unknown, cwd: string): string {
 	return resolve(cwd, trimmed);
 }
 
-async function runRipgrep(args: string[], cwd: string, signal?: AbortSignal): Promise<{ code: number; stdout: string; stderr: string }> {
+async function runRipgrepStream(
+	args: string[],
+	cwd: string,
+	maxResults: number,
+	onLine: (line: string) => boolean,
+	signal?: AbortSignal,
+): Promise<{ code: number; stderr: string; truncated: boolean }> {
 	const timeout = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
 	const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 	const proc = Bun.spawn(args, { cwd, stdout: "pipe", stderr: "pipe", signal: combined });
-	const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-	return { code, stdout, stderr };
+	const stderrP = new Response(proc.stderr).text();
+	const decoder = new TextDecoder();
+	let buf = "";
+	let truncated = false;
+	const reader = proc.stdout.getReader();
+	try {
+		for (;;) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			buf += decoder.decode(value, { stream: true });
+			for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+				const line = buf.slice(0, nl);
+				buf = buf.slice(nl + 1);
+				if (line && onLine(line)) {
+					truncated = true;
+					proc.kill();
+					break;
+				}
+			}
+			if (truncated) break;
+		}
+		if (!truncated && buf) {
+			if (onLine(buf)) truncated = true;
+		}
+	} finally {
+		reader.releaseLock();
+		if (truncated) {
+			try {
+				await proc.stdout.cancel();
+			} catch (e) {
+				if (!(e instanceof Error)) throw e;
+			}
+		}
+	}
+	const [stderr, code] = await Promise.all([stderrP, proc.exited]);
+	return { code: truncated ? 0 : code, stderr, truncated };
 }
 
 function walkFiles(root: string, dataDir: string, home: string, maxFiles: number): string[] {
@@ -210,26 +262,26 @@ export function searchTools(dataDir: string, home = homedir()): McpTool[] {
 					if (ignoreCase) args.push("--ignore-case");
 					if (glob) args.push("--glob", glob);
 					args.push("--", pattern, searchArg);
-					const ran = await runRipgrep(args, runCwd, signal);
-					if (ran.code === 1) return { content: [{ type: "text", text: "no matches" }] };
-					if (ran.code !== 0) return { content: [{ type: "text", text: `dotz_search failed: ${ran.stderr.trim() || `exit ${ran.code}`}` }], isError: true };
 					const out: string[] = [];
-					let truncated = false;
-					for (const line of ran.stdout.split("\n")) {
-						if (!line) continue;
-						const sepIdx = line.indexOf(":");
-						if (sepIdx <= 0) continue;
-						const file = line.slice(0, sepIdx);
-						const absFile = resolve(runCwd, file);
-						if (isRestrictedSearchPath(absFile, dataDir, home)) continue;
-						const shown = isFile ? basename(absFile) : relative(target, absFile) || basename(absFile);
-						out.push(`${shown}${line.slice(sepIdx)}`);
-						if (out.length >= maxResults) {
-							truncated = true;
-							break;
-						}
-					}
-					return { content: [{ type: "text", text: formatLines(out, truncated, "no matches") }] };
+					const ran = await runRipgrepStream(
+						args,
+						runCwd,
+						maxResults,
+						line => {
+							const sepIdx = line.indexOf(":");
+							if (sepIdx <= 0) return false;
+							const file = line.slice(0, sepIdx);
+							const absFile = resolve(runCwd, file);
+							if (isRestrictedSearchPath(absFile, dataDir, home)) return false;
+							const shown = isFile ? basename(absFile) : relative(target, absFile) || basename(absFile);
+							out.push(`${shown}${line.slice(sepIdx)}`);
+							return out.length >= maxResults;
+						},
+						signal,
+					);
+					if (ran.code === 1 && out.length === 0) return { content: [{ type: "text", text: "no matches" }] };
+					if (ran.code !== 0) return { content: [{ type: "text", text: `dotz_search failed: ${ran.stderr.trim() || `exit ${ran.code}`}` }], isError: true };
+					return { content: [{ type: "text", text: formatLines(out, ran.truncated, "no matches") }] };
 				}
 
 				const { lines, truncated } = fallbackSearch(target, pattern, glob, literal, ignoreCase, maxResults, dataDir, home);

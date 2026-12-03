@@ -150,21 +150,24 @@ function workerGuard(pi: any): void {
 	});
 }
 
-function hub(): { url: string; token: string } | undefined {
+let hubCache: { dir: string; url: string; token: string } | undefined;
+function hub(refresh = false): { url: string; token: string } | undefined {
+	if (!refresh && hubCache && hubCache.dir === DATA) return hubCache;
 	try {
 		const cfg = JSON.parse(readFileSync(join(DATA, "config.json"), "utf8"));
-		return { url: `http://127.0.0.1:${process.env.DOTZ_PORT ?? cfg.web?.port ?? 7420}`, token: readFileSync(join(DATA, "secrets", "hub-token"), "utf8").trim() };
+		return (hubCache = { dir: DATA, url: `http://127.0.0.1:${process.env.DOTZ_PORT ?? cfg.web?.port ?? 7420}`, token: readFileSync(join(DATA, "secrets", "hub-token"), "utf8").trim() });
 	} catch {
-		return undefined;
+		return (hubCache = undefined);
 	}
 }
-
 async function call(path: string, init: RequestInit = {}): Promise<any> {
-	const h = hub();
+	let h = hub();
 	if (!h) throw new Error("dotz is not set up yet: run `bun <plugin>/setup.ts`");
 	const copy = (init.method ?? "GET") !== "GET" ? throwaway() : undefined;
 	if (copy) return dryRun(path, init as { method?: string; body?: unknown }, copy);
-	const r = await fetch(h.url + path, { ...init, headers: { "x-dotz-token": h.token, "Content-Type": "application/json", ...(init.headers ?? {}) } });
+	const send = (c: { url: string; token: string }) => fetch(c.url + path, { ...init, headers: { "x-dotz-token": c.token, "Content-Type": "application/json", ...(init.headers ?? {}) } });
+	let r = await send(h).catch(e => { h = hub(true); if (!h) throw e; return send(h); });
+	if ((r.status === 401 || r.status === 403) && (h = hub(true))) r = await send(h);
 	const text = await r.text();
 	const data = text ? JSON.parse(text) : {};
 	if (!r.ok) throw Object.assign(new Error(data.error ?? data.reason ?? `${r.status}`), { status: r.status });

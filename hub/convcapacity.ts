@@ -5,7 +5,7 @@
 import { cpus, freemem, loadavg, platform, totalmem } from "node:os";
 import { readFileSync } from "node:fs";
 import { processTable } from "./agent-tree.ts";
-import { overloaded, reserveGb } from "./limits.ts";
+import { overloaded, reserveGb, sampleMachine } from "./limits.ts";
 
 export type Sample = { availBytes: number; totalBytes: number; cpus: number; load1: number; live: number; perSessionBytes: number };
 export type Capacity = { max: number; reason: string };
@@ -99,19 +99,23 @@ export function createCapacity(livePids: () => number[], log: (line: string) => 
 	let last: Capacity | undefined;
 	let lastMax = 0;
 	let pending: number | undefined;
+	let smoothedPer: number | undefined;
 	async function sample(): Promise<Capacity> {
 		const os = platform();
-		const vm = os === "darwin" ? await run(["vm_stat"]) : undefined;
 		let meminfo: string | undefined;
 		if (os === "linux") {
 			try {
 				meminfo = readFileSync("/proc/meminfo", "utf8");
-			} catch {}
+			} catch (e) {
+				if (!(e instanceof Error)) throw e;
+			}
 		}
+		const avail = os === "darwin" ? sampleMachine().availableGb * GIB : availableBytes(undefined, meminfo);
 		const pids = livePids();
 		const sizes = pids.length ? treeRss(await processTable(), pids).filter(n => n > 0) : [];
-		const per = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : DEFAULT_SESSION_BYTES;
-		const raw = capacityFrom({ availBytes: availableBytes(vm || undefined, meminfo), totalBytes: totalmem(), cpus: cpus().length, load1: loadavg()[0] ?? 0, live: pids.length, perSessionBytes: per });
+		const measured = sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length : DEFAULT_SESSION_BYTES;
+		smoothedPer = sizes.length ? (smoothedPer ? smoothedPer * 0.7 + measured * 0.3 : measured) : DEFAULT_SESSION_BYTES;
+		const raw = capacityFrom({ availBytes: avail, totalBytes: totalmem(), cpus: cpus().length, load1: loadavg()[0] ?? 0, live: pids.length, perSessionBytes: smoothedPer });
 		const s = settleMax(last?.max, pending, raw.max);
 		pending = s.pending;
 		last = { max: s.max, reason: raw.reason };

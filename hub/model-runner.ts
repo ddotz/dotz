@@ -391,7 +391,12 @@ class WarmRunner {
 				const out = m ? textOf(m) : "";
 				if (!m || !out) return settle(() => reject(new Error("empty reply")));
 				const u = m.usage ?? {};
-				return settle(() => resolve({ text: out, inputTokens: (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0), outputTokens: u.output ?? 0, ms: runnerDeps.now() - started, ...(firstTokenMs !== undefined ? { firstTokenMs } : {}) }));
+				const inputTokens = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+				const leaked = inputTokens > Math.max(25_000, text.length * 2 + 15_000);
+				return settle(() => {
+					if (leaked) this.stop();
+					resolve({ text: out, inputTokens, outputTokens: u.output ?? 0, ms: runnerDeps.now() - started, ...(firstTokenMs !== undefined ? { firstTokenMs } : {}) });
+				});
 			};
 			const omp = this.runtime === "omp";
 			this.pending = {

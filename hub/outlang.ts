@@ -1,7 +1,9 @@
 // config.json `output_language`: "rewrite" (default) | "off", or { mode, model, timeout_s }.
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { ompEnv, withoutApiKeys } from "./apikey-policy.ts";
 import { cfg, DATA_DIR, DEFAULTS, IDENTITY_FILE, log, OMP, splitThinking } from "./config.ts";
+import { fileLoginBlocked } from "./runtime/agy-home.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { agyBin } from "./runtime/detect.ts";
 import { agyCliModel, effectiveRoleModel } from "./role-defaults.ts";
@@ -212,11 +214,19 @@ async function readRun(proc: { stdout?: unknown; stderr?: unknown }, started: nu
 	return run;
 }
 
+function agyOneShotDir(): string | undefined {
+	if (fileLoginBlocked()) return undefined;
+	const dir = join(DATA_DIR, "runtime", "agy-oneshot");
+	mkdirSync(dir, { recursive: true });
+	return dir;
+}
+
 async function callAgyOneShot(system: string, text: string, selector: string | undefined, timeout: number, started: number): Promise<Rewrite> {
 	const resolved = effectiveRoleModel(selector, "outlang", "orchestrator");
 	const target = agyCliModel(resolved);
 	const prompt = system ? `${system}\n\n${text}` : text;
-	const argv = [agyBin(), "--output-format", "json", "--disable-slash-commands", "--model", target, "--print-timeout", `${Math.max(1, Math.ceil(timeout / 1000))}s`, "-p", prompt];
+	const isoDir = agyOneShotDir();
+	const argv = [agyBin(), "--output-format", "json", "--disable-slash-commands", ...(isoDir ? ["--gemini-dir", isoDir] : []), "--model", target, "--print-timeout", `${Math.max(1, Math.ceil(timeout / 1000))}s`, "-p", prompt];
 	const proc = modelDeps.spawn(argv, { cwd: DATA_DIR, env: { ...process.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" }, stdout: "pipe", stderr: "pipe", timeout });
 	const outLines: string[] = [];
 	const errLines: string[] = [];
