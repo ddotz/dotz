@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "c33fa5b25a6d";
+const WEB_BUILD = "560d5a600295";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -413,7 +413,7 @@ const obj = (need, may = {}) => (v) => {
 };
 const list = (one) => (v) => Array.isArray(v) && v.length > 0 && v.length <= SPEC_LIMITS.rows && v.every(one);
 const WEB_URL = /^https?:\/\/[^\s<>\p{Cc}]+$/iu;
-const BAD_LINK = /\]\(\s*<?(?!https?:\/\/)[a-z][a-z0-9+.-]*:|<(?!https?:\/\/)[a-z][a-z0-9+.-]{2,}:[^\s>]*>/i;
+const BAD_LINK = /\]\(\s*<?(?!(?:https?|file):\/\/)[a-z][a-z0-9+.-]*:|<(?!https?:\/\/)[a-z][a-z0-9+.-]{2,}:[^\s>]*>/i;
 const webUrl = (href) => typeof href === "string" && WEB_URL.test(href) && URL.canParse(href);
 const lines = (prefix, rows) => rows.map((r) => `${prefix}${r}`).join(`
 `);
@@ -555,6 +555,7 @@ function specOfElements(els) {
 }
 const mk = (type, props) => ({ type, props });
 const ANS_LABEL = /^\*\*([^*\n]{1,24}?):?\*\*:?\s+(\S.*)$/;
+const ANS_SECTION_LABEL = /^\*\*([^*\n]{1,48}?):?\*\*:?\s+(\S.*)$/;
 const ANS_PLAIN = /^((?:`[^`\n]+`|[^*:：`.,?!()\n])+?)\s*[:：]\s+(\S.*)$/;
 const ANS_NAME_MAX = 24, ANS_PLAIN_MAX = 60;
 const ANS_SENTENCE_END = /[.!?요다죠]\s*$/;
@@ -562,7 +563,7 @@ const ANS_CHANGE = /^([^→\n]*\d[^→\n]*?)\s*→\s*([^→\n]*\d[^→\n]*)$/;
 const ANS_SIDE_MAX = 24, ANS_NOT_VALUE = /[()[\]{}"'“”‘’!?;:]|(?<!\d)[.,]|[.,](?!\d)/;
 const isValueSide = (s) => s.length <= ANS_SIDE_MAX && !ANS_NOT_VALUE.test(s);
 const ANS_EVIDENCE = /^근거:\s*(\S.*)$/;
-const ANS_HEAD = /^\*\*([^*\n]+)\*\*$/, ANS_COUNT = /^(.+?)\s*\((\d+회)\)$/;
+const ANS_HEAD = /^\*\*([^*\n]+)\*\*(?:\s+\*([^*\n]+)\*)?$/, ANS_COUNT = /^(.+?)\s*\((\d+회)\)$/;
 const TIME_ROW = /^(\d{1,2}:\d{2})\s+(\S.*)$/;
 const RULE_LINE = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const metaLine = (bot) => {
@@ -577,6 +578,7 @@ const kvOf = (text) => {
   const p = ANS_PLAIN.exec(text);
   return p && p[1].replace(/`/g, "").length <= ANS_NAME_MAX && p[2].length <= ANS_PLAIN_MAX && !ANS_SENTENCE_END.test(p[2]) ? p : null;
 };
+const sectionKvOf = (text) => ANS_SECTION_LABEL.exec(text) ?? kvOf(text);
 const changeOf = (value) => {
   const c = ANS_CHANGE.exec(value);
   return c && isValueSide(c[1]) && isValueSide(c[2]) ? { from: c[1], to: c[2] } : { value };
@@ -731,14 +733,17 @@ function blocks(text, last, shape, meta) {
       return;
     const l = list;
     list = null;
-    const head = l.head ? ANS_HEAD.exec(l.head)[1] : "";
+    const hm = l.head ? ANS_HEAD.exec(l.head) : null;
+    const head = hm ? hm[2] ? `${hm[1]} · ${hm[2]}` : hm[1] : "";
     const bullets = () => mk("Bullets", { ordered: l.t === "ol", items: l.items.map((i) => i.sub ? { text: i.text, sub: true } : { text: i.text }), ...head ? { head } : {} });
     if (!shape)
       return add(bullets());
-    const kv = l.items.map((i) => kvOf(i.text)), flat = !l.items.some((i) => i.sub), allKv = kv.every(Boolean);
+    const flat = !l.items.some((i) => i.sub);
+    const kv = l.items.map((i) => kvOf(i.text)), allKv = kv.every(Boolean);
+    const skv = head && flat ? l.items.map((i) => sectionKvOf(i.text)) : null;
     const headed = head ? { head } : {};
-    if (head && allKv && flat) {
-      const rows = kv.map((m) => {
+    if (head && flat && skv?.every(Boolean)) {
+      const rows = skv.map((m) => {
         const c = ANS_COUNT.exec(m[1]);
         return { key: c ? c[1] : m[1], ...c ? { count: c[2] } : {}, ...changeOf(m[2]) };
       });
