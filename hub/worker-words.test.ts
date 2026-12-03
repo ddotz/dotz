@@ -3,7 +3,7 @@ import { en } from "./i18n-en.ts";
 import { ko } from "./i18n-ko.ts";
 import { createPrompts, type PromptDeps, type WorkRow } from "./prompts.ts";
 import { RunKeys } from "./runtime/omp-runs.ts";
-import { OMO_WORDS, ompWords, runName } from "./worker-words.ts";
+import { agyWords, OMO_WORDS, ompWords, runName } from "./worker-words.ts";
 
 const KEY = "Napper~tonk8w1.1";
 const OMP = ompWords(runName);
@@ -27,9 +27,15 @@ test("runName round-trips every id RunKeys makes, for names with digits, dashes 
 	expect(runName("st_01a15660")).toBe("st_01a15660");
 });
 
-test("omp words: write agent://NAME steers, read agent://NAME reads, write proc://NAME/kill cancels", () => {
+test("omp and agy words match each runtime's subagent tools while OmO stays unchanged", () => {
 	expect([OMP.name(KEY), OMP.steer(KEY), OMP.read(KEY), OMP.cancel(KEY)]).toEqual(["Napper", "write agent://Napper", "read agent://Napper", "write proc://Napper/kill"]);
 	expect([OMO_WORDS.name("st_1"), OMO_WORDS.steer("st_1"), OMO_WORDS.read("st_1"), OMO_WORDS.cancel("st_1")]).toEqual(["st_1", "task_send", "task_output", "task_cancel"]);
+	const AGY = agyWords(id => (id === "call_1" ? "코드 조사" : id));
+	expect([AGY.name("call_1"), AGY.steer("call_1"), AGY.read("call_1"), AGY.cancel("call_1")]).toEqual(["코드 조사", "send_message", "manage_subagents", 'manage_subagents Action="kill"']);
+	expect(ko.joinWorker("call_1", "코드 조사", AGY)).toContain("send_message");
+	expect(ko.workStalled([{ description: "코드 조사", id: "call_1", reason: "idle" }], AGY)).toContain('manage_subagents Action="kill"');
+	expect(en.joinWorker("call_1", "audit", AGY)).toContain("send_message");
+	expect(en.workStalled([{ description: "audit", id: "call_1", reason: "idle" }], AGY)).toContain('manage_subagents Action="kill"');
 });
 
 for (const [lang, cat] of [["en", en], ["ko", ko]] as const) {

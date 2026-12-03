@@ -29,6 +29,9 @@ const ask = (method: string, params: unknown) =>
 	});
 let hanging: number | string | undefined;
 let stubborn = false;
+let asyncOpen: number | string | undefined;
+let asyncTimer: Timer | undefined;
+let asyncSubCount = 0;
 const appendTranscript = (step: Record<string, unknown>) => process.env.FAKE_AGY_TRANSCRIPT && appendFileSync(process.env.FAKE_AGY_TRANSCRIPT, `${JSON.stringify(step)}\n`);
 
 async function mcpTools(): Promise<string> {
@@ -68,6 +71,66 @@ async function prompt(m: Msg): Promise<void> {
 		chunk("agent_message_chunk", "\n\n수정된 최종 답변");
 		update({ sessionUpdate: "usage_update", used: 10100, size: 1048576 });
 		return send({ id: m.id, result: { stopReason: "end_turn" } });
+	}
+	if (text === "async-sub" || text === "async-sub-two") {
+		const two = text === "async-sub-two";
+		asyncSubCount = two ? 2 : 1;
+		update({ sessionUpdate: "tool_call", toolCallId: "sub-a1", name: "invoke_subagent", rawInput: { TypeName: "research", Role: "비동기 조사" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "sub-a1", status: "completed", rawOutput: JSON.stringify({ conversationId: "44444444-4444-4444-4444-444444444441" }) });
+		if (two) {
+			update({ sessionUpdate: "tool_call", toolCallId: "sub-a2", name: "invoke_subagent", rawInput: { TypeName: "research", Role: "보조 점검" } });
+			update({ sessionUpdate: "tool_call_update", toolCallId: "sub-a2", status: "completed", rawOutput: JSON.stringify({ conversationId: "44444444-4444-4444-4444-444444444442" }) });
+		}
+		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "[later]" });
+		chunk("agent_message_chunk", "[later]");
+		update({ sessionUpdate: "usage_update", used: 2000, size: 1048576 });
+		asyncOpen = m.id;
+		const delay = Number(process.env.FAKE_AGY_SUB_DONE_MS ?? "0");
+		if (delay > 0) {
+			clearTimeout(asyncTimer);
+			asyncTimer = setTimeout(() => {
+				if (two) {
+					appendTranscript({ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] sender=44444444-4444-4444-4444-444444444441 content=sub1 done" });
+					appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "1번 서브에이전트 결과 완료" });
+					chunk("agent_message_chunk", "1번 서브에이전트 결과 완료");
+					update({ sessionUpdate: "usage_update", used: 2400, size: 1048576 });
+					setTimeout(() => {
+						appendTranscript({ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] sender=44444444-4444-4444-4444-444444444442 content=sub2 done" });
+						appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "2번 서브에이전트 결과 완료" });
+						chunk("agent_message_chunk", "2번 서브에이전트 결과 완료");
+						update({ sessionUpdate: "usage_update", used: 2800, size: 1048576 });
+						const id = asyncOpen;
+						asyncOpen = undefined;
+						asyncSubCount = 0;
+						if (id !== undefined) send({ id, result: { stopReason: "end_turn" } });
+					}, delay);
+					return;
+				}
+				appendTranscript({ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] sender=44444444-4444-4444-4444-444444444441 content=sub1 done" });
+				appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "서브에이전트 결과 완료" });
+				chunk("agent_message_chunk", "서브에이전트 결과 완료");
+				update({ sessionUpdate: "usage_update", used: 2500, size: 1048576 });
+				const id = asyncOpen;
+				asyncOpen = undefined;
+				asyncSubCount = 0;
+				if (id !== undefined) send({ id, result: { stopReason: "end_turn" } });
+			}, delay);
+		}
+		return;
+	}
+	if (asyncOpen !== undefined && text !== "/compact") {
+		const prev = asyncOpen;
+		asyncOpen = m.id;
+		send({ id: prev, result: { stopReason: "end_turn" } });
+		const reply = `interleaved: ${text}`;
+		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: reply });
+		chunk("agent_message_chunk", reply);
+		update({ sessionUpdate: "usage_update", used: 2200, size: 1048576 });
+		if (asyncSubCount === 0) {
+			asyncOpen = undefined;
+			send({ id: m.id, result: { stopReason: "end_turn" } });
+		}
+		return;
 	}
 	if (text === "final-hang-subagent") {
 		update({ sessionUpdate: "tool_call", toolCallId: "sub-h1", name: "invoke_subagent", rawInput: { TypeName: "research", Role: "대기 조사" } });
@@ -121,6 +184,12 @@ function handle(m: Msg): void {
 			if (hanging !== undefined && !stubborn) {
 				send({ id: hanging, result: { stopReason: "cancelled" } });
 				hanging = undefined;
+			}
+			if (asyncOpen !== undefined) {
+				clearTimeout(asyncTimer);
+				send({ id: asyncOpen, result: { stopReason: "cancelled" } });
+				asyncOpen = undefined;
+				asyncSubCount = 0;
 			}
 			return;
 	}

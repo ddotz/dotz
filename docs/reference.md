@@ -52,7 +52,7 @@ orchestrator on agy, mail and chat content goes to Google under clause 5 of the 
 when the owner picks it. Because `agy` includes Antigravity's built-in image model (Nano Banana 2 via the `image-generator`
 subagent, `caps.imageGen`), dotz forwards readable local image attachments as native ACP image blocks, instructs `agy`
 orchestrators and lanes to return generated/edited images via `[file]` lines, and lists the fixed image model under
-모델 · 폴백 while `agy` is active.
+모델 · 폴백 while `agy` is active. In `agy` orchestrator sessions, `invoke_subagent` runs asynchronously via soft-yield (`hub/runtime/agy-async-yield.ts`): once `transcript.jsonl` records a completed reply (such as `[later]`) while subagents are still running, dotz yields the turn without `session/cancel` so new prompts run immediately and subagent completions wake the open ACP session.
 
 ## Install and onboard
 

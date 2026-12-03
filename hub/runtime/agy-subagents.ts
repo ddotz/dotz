@@ -64,7 +64,8 @@ export function readTailText(file: string, maxBytes = 131_072): { mtime: number;
 }
 
 export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean): Partial<TrackedSubagent> | undefined {
-	if (!s.transcript || s.status !== "running") return undefined;
+	if (s.status !== "running") return undefined;
+	if (!s.transcript) return parentHeard ? { status: "done" } : undefined;
 	let mtime: number;
 	try {
 		mtime = statSync(s.transcript).mtimeMs;
@@ -78,6 +79,24 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 	const tail = readTailText(s.transcript);
 	if (!tail) return undefined;
 	const lines = tail.text.trimEnd().split("\n");
+	const openTasks = new Set<string>();
+	for (const line of lines) {
+		let step: Json;
+		try {
+			step = JSON.parse(line);
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+		const content = String(step.content ?? "");
+		if (step.type === "GENERIC" && String(step.status ?? "").toUpperCase() === "RUNNING") {
+			const tid = /task id:\s*([^\s\n]+)/.exec(content)?.[1];
+			if (tid) openTasks.add(tid);
+		} else if (step.type === "SYSTEM_MESSAGE") {
+			const sender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
+			if (sender) openTasks.delete(sender);
+		}
+	}
 	const lastIdx = lines.length - 1;
 	for (let i = lastIdx; i >= Math.max(0, lines.length - 15); i--) {
 		let step: Json;
@@ -100,7 +119,8 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 			if (tool !== s.tool || intent !== s.intent) return { status: "running", tool, intent };
 			return undefined;
 		}
-		if (step.status === "DONE" || parentHeard) return { status: "done" };
+		if (parentHeard) return { status: "done" };
+		if (step.status === "DONE" && openTasks.size === 0) return { status: "done" };
 		return undefined;
 	}
 	return parentHeard ? { status: "done" } : undefined;

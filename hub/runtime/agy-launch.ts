@@ -1,0 +1,68 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseSelector } from "../config.ts";
+import { withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
+import { EDIT_TOOLS } from "./agy-deny-hook.ts";
+import { geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir } from "./agy-home.ts";
+import { agyBin } from "./detect.ts";
+import { dotzMcp } from "./dotz-mcp.ts";
+import type { SpawnOpts } from "./types.ts";
+
+type Json = Record<string, any>;
+
+const DENY_HOOK = join(import.meta.dir, "agy-deny-hook.ts");
+const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR ?? join(ownerGeminiDir(), "config", "plugins", "dotz");
+
+// The owner's pick for every role on agy (2026-12-01); the configured models are OmO's and stay as they are.
+export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
+export const AGY_IMAGE_MODEL = "Nano Banana 2";
+export const AGY_TOOL_HYGIENE =
+	"Antigravity tool efficiency: Prefer `dotz_search` and `dotz_find` over `run_command` (`rg`/`grep`/`find`/`ls`) for code search and directory listing. `read_file` supports up to 800 lines / 46KB per call: read files <= 800 lines in a single call without narrow `StartLine`/`EndLine` slices, and avoid re-reading unchanged files within the same turn. Always bound network/stream commands (e.g. `curl --max-time`) and terminate temporary background tasks (`manage_task` Action=\"kill\") before finishing a turn; leftover non-daemon tasks prevent `agy acp` from closing the turn.";
+export const AGY_ORCHESTRATOR_ASYNC =
+	"Antigravity async delegation: In this harness, `invoke_subagent` is the background `task` tool (`send_message` to steer, `manage_subagents` to kill). For multi-file work, research, or 2+ independent requests, spawn `invoke_subagent` (use `Workspace: \"share\"` or `\"branch\"` for concurrent edits) and end the turn immediately with `[later]`—never poll `manage_subagents list` or block the chat turn. The gateway yields your turn at once so you stay free for new owner messages and wakes you when each subagent finishes.";
+
+// dotz's denies reach agy as its own plugin hook (agy-deny-hook.ts), the extension point agy documents; rewritten only when it
+// changed, so the hook always points at this install's code after an update. agy runs it in every session and blocks a call
+// whose hook fails, so outside the agy processes dotz starts (DOTZ_AGY_HOOK=1) the shell answers before bun or the file is needed.
+export function installPlugin(dir = pluginDir()): void {
+	const files: Record<string, unknown> = {
+		"plugin.json": { name: "dotz", version: "1.0.0", description: "dotz: the owner's blocked commands and locked code folder in the agy sessions dotz starts.", author: "dotz" },
+		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
+	};
+	mkdirSync(dir, { recursive: true });
+	for (const [name, value] of Object.entries(files)) {
+		const text = `${JSON.stringify(value, null, 2)}\n`;
+		const file = join(dir, name);
+		if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text);
+	}
+}
+
+export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, string | undefined>; geminiDir?: string } {
+	const geminiDir = geminiDirOf(o);
+	if (!geminiDir) {
+		installPlugin();
+		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions"], env: { ...withoutPayloadEnv(process.env), ...o.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" } };
+	}
+	installPlugin(join(geminiDir, "config", "plugins", "dotz"));
+	if (o.codingHarness) installHarnessPlugin(o.codingHarness, geminiDir);
+	else rmSync(join(geminiDir, "config", "plugins", HARNESS_PLUGIN), { recursive: true, force: true });
+	const env = { ...withoutPayloadEnv(process.env), ...o.env, ...(o.codingHarness ? { PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {}), DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
+	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--gemini-dir", geminiDir], env, geminiDir };
+}
+
+/** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes and a thinking level becomes the id's own effort
+ * suffix (`gemini-4-neon:high` -> `gemini-4-neon-high`), the way agy names its models. A selector of another provider (the
+ * OmO model in config.json) runs on AGY_DEFAULT_MODEL. */
+export function agyModel(selector: string): string {
+	const { model, thinking } = parseSelector(selector);
+	const slash = model.indexOf("/");
+	if (slash >= 0 && !/^(google|agy)$/.test(model.slice(0, slash))) return AGY_DEFAULT_MODEL;
+	const id = model.slice(slash + 1);
+	return thinking && /^(low|medium|high|xhigh|max)$/.test(thinking) && !/-(low|medium|high|xhigh|max)$/.test(id) ? `${id}-${thinking}` : id;
+}
+
+export function mcpServers(o: SpawnOpts): Json[] {
+	const { command, args, env } = dotzMcp(o);
+	const merged = { ...env, DOTZ_RUNTIME: "agy" };
+	return [{ name: "dotz", command, args, env: Object.entries(merged).map(([name, value]) => ({ name, value })) }];
+}

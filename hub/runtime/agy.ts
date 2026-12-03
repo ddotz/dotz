@@ -20,89 +20,32 @@
 // update; session/cancel answers the prompt with stopReason "cancelled" at once; session/resume in a new process keeps the
 // history and replays nothing; `/compact` as a prompt writes a CHECKPOINT step. Not seen yet: invoke_subagent frames and how a
 // steered prompt's own request answers.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
-import { parseSelector } from "../config.ts";
-import { withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
-import { EDIT_TOOLS } from "./agy-deny-hook.ts";
-import { BORN_IN, fileLoginBlocked, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir } from "./agy-home.ts";
+import { createAsyncYield } from "./agy-async-yield.ts";
 import { createFinalGuard } from "./agy-final-guard.ts";
+import { BORN_IN, fileLoginBlocked, ownerGeminiDir } from "./agy-home.ts";
+import { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, installPlugin, mcpServers } from "./agy-launch.ts";
 import { promptBlocks } from "./agy-prompt.ts";
 import { pollSubagentTranscript, readLastCompactionSummary, readRecentExchanges, scanParentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import type { Probes } from "./claude-probes.ts";
 import { agyBin, detectBinary } from "./detect.ts";
-import { dotzMcp } from "./dotz-mcp.ts";
 import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
 
-const DENY_HOOK = join(import.meta.dir, "agy-deny-hook.ts");
-const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR ?? join(ownerGeminiDir(), "config", "plugins", "dotz");
-
-// dotz's denies reach agy as its own plugin hook (agy-deny-hook.ts), the extension point agy documents; rewritten only when it
-// changed, so the hook always points at this install's code after an update. agy runs it in every session and blocks a call
-// whose hook fails, so outside the agy processes dotz starts (DOTZ_AGY_HOOK=1) the shell answers before bun or the file is needed.
-export function installPlugin(dir = pluginDir()): void {
-	const files: Record<string, unknown> = {
-		"plugin.json": { name: "dotz", version: "1.0.0", description: "dotz: the owner's blocked commands and locked code folder in the agy sessions dotz starts.", author: "dotz" },
-		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
-	};
-	mkdirSync(dir, { recursive: true });
-	for (const [name, value] of Object.entries(files)) {
-		const text = `${JSON.stringify(value, null, 2)}\n`;
-		const file = join(dir, name);
-		if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text);
-	}
-}
-
-export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, string | undefined>; geminiDir?: string } {
-	const geminiDir = geminiDirOf(o);
-	if (!geminiDir) {
-		installPlugin();
-		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions"], env: { ...withoutPayloadEnv(process.env), ...o.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" } };
-	}
-	installPlugin(join(geminiDir, "config", "plugins", "dotz"));
-	if (o.codingHarness) installHarnessPlugin(o.codingHarness, geminiDir);
-	else rmSync(join(geminiDir, "config", "plugins", HARNESS_PLUGIN), { recursive: true, force: true });
-	const env = { ...withoutPayloadEnv(process.env), ...o.env, ...(o.codingHarness ? { PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {}), DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
-	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--gemini-dir", geminiDir], env, geminiDir };
-}
-
 const PROTOCOL_VERSION = 1;
+const MAX_TOOL_RESULT_CHARS = 4000;
 
 type Json = Record<string, any>;
 type Message = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: Json; result?: Json; error?: { code: number; message: string } };
 
-// The owner's pick for every role on agy (2026-12-01); the configured models are OmO's and stay as they are.
-export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
-export const AGY_IMAGE_MODEL = "Nano Banana 2";
-export const AGY_TOOL_HYGIENE =
-	"Antigravity tool efficiency: Prefer `dotz_search` and `dotz_find` over `run_command` (`rg`/`grep`/`find`/`ls`) for code search and directory listing. `read_file` supports up to 800 lines / 46KB per call: read files <= 800 lines in a single call without narrow `StartLine`/`EndLine` slices, and avoid re-reading unchanged files within the same turn. Always bound network/stream commands (e.g. `curl --max-time`) and terminate temporary background tasks (`manage_task` Action=\"kill\") before finishing a turn; leftover non-daemon tasks prevent `agy acp` from closing the turn.";
-
-const MAX_TOOL_RESULT_CHARS = 4000;
-export { promptBlocks };
-
-/** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes and a thinking level becomes the id's own effort
- * suffix (`gemini-4-neon:high` -> `gemini-4-neon-high`), the way agy names its models. A selector of another provider (the
- * OmO model in config.json) runs on AGY_DEFAULT_MODEL. */
-export function agyModel(selector: string): string {
-	const { model, thinking } = parseSelector(selector);
-	const slash = model.indexOf("/");
-	if (slash >= 0 && !/^(google|agy)$/.test(model.slice(0, slash))) return AGY_DEFAULT_MODEL;
-	const id = model.slice(slash + 1);
-	return thinking && /^(low|medium|high|xhigh|max)$/.test(thinking) && !/-(low|medium|high|xhigh|max)$/.test(id) ? `${id}-${thinking}` : id;
-}
-
-export function mcpServers(o: SpawnOpts): Json[] {
-	const { command, args, env } = dotzMcp(o);
-	const merged = { ...env, DOTZ_RUNTIME: "agy" };
-	return [{ name: "dotz", command, args, env: Object.entries(merged).map(([name, value]) => ({ name, value })) }];
-}
+export { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, installPlugin, mcpServers, promptBlocks };
 
 const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn: "stop", max_tokens: "length", cancelled: "aborted" };
 const AGY_QUOTA_BANNER_RE = /^⚠\s*(?:individual\s+)?quota\s+reached\b/i;
+const WAKE_UPDATES = new Set(["agent_thought_chunk", "agent_message_chunk", "tool_call"]);
 
 const textOf = (content: unknown): string => {
 	if (!content || typeof content !== "object") return "";
@@ -399,7 +342,8 @@ class AgyProcess implements AgentProcess {
 	private sessionError: string | undefined;
 	private readonly early: { text: string; mode: SendMode }[] = [];
 	private readonly followUps: string[] = [];
-	private prompts = 0;
+	private readonly activePrompts = new Set<number>();
+	private readonly yieldedPrompts = new Set<number>();
 	private promptImages = false;
 	private usage: { tokens?: number; window?: number } = {};
 	private compactTokensBefore: number | undefined;
@@ -408,10 +352,34 @@ class AgyProcess implements AgentProcess {
 	private parentReplied = new Set<string>();
 	private pendingCompact = false;
 	private pendingKill = false;
+	private readonly asyncYield = createAsyncYield({
+		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
+		canYield: () =>
+			this.o.role === "orchestrator" &&
+			!this.done &&
+			Boolean(this.session) &&
+			this.updates.busy &&
+			(this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) &&
+			!this.updates.compacting &&
+			!this.updates.replaying &&
+			!this.updates.aborting &&
+			!this.updates.hasOpenTools() &&
+			!this.updates.hasAsyncWaitTool() &&
+			this.awaitingAsync() &&
+			this.updates.hasPendingText(),
+		syncSubagents: () => this.pollSubagents(),
+		onYield: () => {
+			if (this.done || !this.updates.busy) return;
+			for (const id of this.activePrompts) this.yieldedPrompts.add(id);
+			this.activePrompts.clear();
+			this.finalGuard.disarm();
+			this.push(...this.updates.endTurn({ stopReason: "end_turn" }));
+		},
+	});
 	private readonly finalGuard = createFinalGuard({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
 		pid: () => this.pid,
-		canCheck: () => !this.done && Boolean(this.session) && this.updates.busy && this.prompts > 0 && !this.updates.compacting && !this.updates.replaying && !this.updates.aborting && !this.updates.hasOpenTools() && !this.updates.hasAsyncWaitTool() && !this.awaitingAsync() && this.updates.hasPendingText(),
+		canCheck: () => !this.done && Boolean(this.session) && this.updates.busy && (this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) && !this.updates.compacting && !this.updates.replaying && !this.updates.aborting && !this.updates.hasOpenTools() && !this.updates.hasAsyncWaitTool() && !this.awaitingAsync() && this.updates.hasPendingText(),
 		syncSubagents: () => this.pollSubagents(),
 		onCancel: () => {
 			if (!this.session) return;
@@ -420,7 +388,9 @@ class AgyProcess implements AgentProcess {
 		},
 		onForceEnd: () => {
 			if (this.done || !this.updates.busy) return;
-			this.prompts = 0;
+			this.activePrompts.clear();
+			this.yieldedPrompts.clear();
+			this.asyncYield.disarm();
 			this.pendingKill = true;
 			this.push({ type: "activity", row: { type: "status", text: "agy final answer completed; restarting wedged process" } }, ...this.updates.endTurn({ stopReason: "end_turn" }));
 		},
@@ -464,10 +434,11 @@ class AgyProcess implements AgentProcess {
 	private write(m: Json): void {
 		writeQuietly(this.proc.stdin, `${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`);
 	}
-	private request(method: string, params: Json, prompt = false): void {
+	private request(method: string, params: Json, prompt = false): number {
 		const id = ++this.seq;
 		this.requests.set(id, { method, prompt });
 		this.write({ id, method, params });
+		return id;
 	}
 
 	private async pump(): Promise<void> {
@@ -493,6 +464,7 @@ class AgyProcess implements AgentProcess {
 			if (code !== 0 && tail) this.push({ type: "activity", row: { type: "error", text: tail.slice(-500), is_error: true } });
 		} finally {
 			this.finalGuard.disarm();
+			this.asyncYield.disarm();
 			clearInterval(this.subTimer);
 			this.subTimer = undefined;
 			this.done = true;
@@ -514,12 +486,22 @@ class AgyProcess implements AgentProcess {
 		if (m.method === "session/update") {
 			const u = m.params?.update ?? {};
 			const kind = String(u.sessionUpdate ?? "");
+			if (!this.updates.busy && !this.updates.replaying && !this.updates.compacting && this.yieldedPrompts.size > 0 && WAKE_UPDATES.has(kind)) {
+				this.pollSubagents();
+				this.finalGuard.beginTurn();
+				this.asyncYield.disarm();
+				const wakeOut: AgentEvent[] = [];
+				this.updates.startTurn(wakeOut);
+				this.push(...wakeOut);
+			}
 			const events = this.updates.update(u);
 			for (const ev of events) {
 				if (ev.type === "usage") this.usage = { tokens: ev.tokens ?? this.usage.tokens, window: ev.window ?? this.usage.window };
 				if (ev.type === "subagent" && ev.update.status === "running") this.ensureSubTimer();
 			}
-			this.finalGuard.noteActivity(kind === "agent_message_chunk" || (kind === "usage_update" && this.updates.hasPendingText()));
+			const finalChunk = kind === "agent_message_chunk" || (kind === "usage_update" && this.updates.hasPendingText());
+			this.finalGuard.noteActivity(finalChunk);
+			this.asyncYield.noteActivity(finalChunk);
 			return this.push(...events);
 		}
 		if (m.method || typeof m.id !== "number") return;
@@ -541,13 +523,44 @@ class AgyProcess implements AgentProcess {
 				if (error) this.push({ type: "activity", row: { type: "error", text: `agy kept its model: ${error}`, is_error: true } });
 				return;
 		}
-		if (pending.prompt && this.prompts > 0 && --this.prompts === 0) {
-			const tokensBefore = this.compactTokensBefore;
-			this.compactTokensBefore = undefined;
-			const recovered = this.finalGuard.isRecovering();
-			this.finalGuard.disarm();
-			const stopReason = recovered && !this.updates.aborting && !error ? "end_turn" : m.result?.stopReason;
-			this.push(...this.updates.endTurn({ stopReason, error, tokensBefore }));
+		if (pending.prompt) {
+			if (this.yieldedPrompts.delete(m.id)) {
+				if (this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) return;
+				this.settleCompletedSubagents(!error && !this.updates.aborting);
+				if (this.updates.busy) this.finishTurn(m.result?.stopReason, error);
+				return;
+			}
+			if (this.activePrompts.delete(m.id) && this.activePrompts.size === 0) {
+				if (this.yieldedPrompts.size === 0) this.settleCompletedSubagents(!error && !this.updates.aborting);
+				this.finishTurn(m.result?.stopReason, error);
+			}
+		}
+	}
+
+	private finishTurn(rawStopReason?: string, error?: string): void {
+		const tokensBefore = this.compactTokensBefore;
+		this.compactTokensBefore = undefined;
+		const recovered = this.finalGuard.isRecovering();
+		this.finalGuard.disarm();
+		this.asyncYield.disarm();
+		const stopReason = recovered && !this.updates.aborting && !error ? "end_turn" : rawStopReason;
+		this.push(...this.updates.endTurn({ stopReason, error, tokensBefore }));
+	}
+
+	private settleCompletedSubagents(markRemainingDone: boolean): void {
+		this.pollSubagents();
+		if (!markRemainingDone) return;
+		const ended: string[] = [];
+		for (const s of this.updates.subagents.values()) {
+			if (s.status !== "running") continue;
+			s.status = "done";
+			ended.push(s.id);
+			this.push({ type: "subagent", update: { id: s.id, status: "done" } });
+		}
+		if (ended.length) this.push({ type: "workers_done", ids: ended });
+		if (this.subTimer && !this.awaitingAsync()) {
+			clearInterval(this.subTimer);
+			this.subTimer = undefined;
 		}
 	}
 
@@ -566,7 +579,7 @@ class AgyProcess implements AgentProcess {
 	private openSession(init: Json): void {
 		const caps = init.agentCapabilities ?? {};
 		this.promptImages = Boolean(caps.promptCapabilities?.image);
-		const append = [this.o.systemNote, AGY_TOOL_HYGIENE].filter(Boolean).join("\n\n");
+		const append = [this.o.systemNote, AGY_TOOL_HYGIENE, this.o.role === "orchestrator" ? AGY_ORCHESTRATOR_ASYNC : undefined].filter(Boolean).join("\n\n");
 		const common = { cwd: this.o.cwd, mcpServers: mcpServers(this.o) };
 		const resume = this.o.resume && sessionIdOf(this.o.resume);
 		if (resume && caps.sessionCapabilities?.resume) this.request("session/resume", { ...common, sessionId: resume });
@@ -626,12 +639,15 @@ class AgyProcess implements AgentProcess {
 	}
 
 	private prompt(text: string): void {
-		if (this.prompts === 0) this.finalGuard.beginTurn();
+		if (this.activePrompts.size === 0) {
+			this.finalGuard.beginTurn();
+			this.asyncYield.beginTurn();
+		}
 		const out: AgentEvent[] = [];
 		this.updates.startTurn(out, text);
 		this.push(...out);
-		this.prompts++;
-		this.request("session/prompt", { sessionId: this.session, prompt: promptBlocks(text, this.promptImages) }, true);
+		const id = this.request("session/prompt", { sessionId: this.session, prompt: promptBlocks(text, this.promptImages) }, true);
+		this.activePrompts.add(id);
 	}
 
 	// ACP: a prompt sent while a turn runs steers that turn; a follow-up waits for the turn to end.
@@ -648,12 +664,13 @@ class AgyProcess implements AgentProcess {
 		}
 		if (!this.updates.busy || !this.session) return;
 		this.finalGuard.disarm();
+		this.asyncYield.disarm();
 		this.updates.aborting = true;
 		this.write({ method: "session/cancel", params: { sessionId: this.session } });
 	}
 	compact(): void {
 		if (!this.session) return;
-		if (this.updates.busy || this.prompts > 0) {
+		if (this.updates.busy || this.activePrompts.size > 0 || this.yieldedPrompts.size > 0 || this.awaitingAsync()) {
 			this.pendingCompact = true;
 			return;
 		}
@@ -663,8 +680,8 @@ class AgyProcess implements AgentProcess {
 		this.prompt("/compact");
 	}
 	private drainNext(): void {
-		if (this.done || this.pendingKill || this.updates.busy || this.prompts > 0) return;
-		if (this.pendingCompact) {
+		if (this.done || this.pendingKill || this.updates.busy || this.activePrompts.size > 0) return;
+		if (this.pendingCompact && this.yieldedPrompts.size === 0 && !this.awaitingAsync()) {
 			this.pendingCompact = false;
 			this.compact();
 			return;
@@ -749,6 +766,7 @@ class AgyProcess implements AgentProcess {
 	}
 	kill(force?: boolean): void {
 		this.finalGuard.disarm();
+		this.asyncYield.disarm();
 		clearInterval(this.subTimer);
 		this.subTimer = undefined;
 		killAgent(this.proc, force);

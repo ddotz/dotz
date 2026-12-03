@@ -12,5 +12,13 @@ export const ompWords = (nameOf: (id: string) => string): WorkerWords => ({
 	cancel: id => `write proc://${nameOf(id)}/kill`,
 });
 
+/** agy subagents are steered with `send_message`, checked with `manage_subagents`, and stopped with `manage_subagents Action="kill"`. */
+export const agyWords = (nameOf: (id: string) => string): WorkerWords => ({
+	name: nameOf,
+	steer: () => "send_message",
+	read: () => "manage_subagents",
+	cancel: () => 'manage_subagents Action="kill"',
+});
+
 /** The name omp knows a run by, from the `<name>~<process>.<run>` id the hub keeps (runtime/omp-runs.ts RunKeys). */
 export const runName = (id: string): string => id.replace(/~[0-9a-z]+\.\d+$/, "");
