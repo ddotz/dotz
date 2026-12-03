@@ -23,7 +23,7 @@ const omoProvider = (id: string): string => (id === "anthropic" ? SUBSCRIPTION :
 
 // Product names the owner reads, keyed by dotz provider id. Anything else falls back to OmO's catalog name, then the raw id.
 const NAMES: Record<string, string> = {
-	anthropic: "Claude 구독", "chatgpt-subscription": "ChatGPT 구독", google: "Gemini", openai: "OpenAI", openrouter: "OpenRouter",
+	anthropic: "Claude 구독", "chatgpt-subscription": "ChatGPT 구독", agy: "Antigravity", google: "Gemini", openai: "OpenAI", openrouter: "OpenRouter",
 	"github-copilot": "GitHub Copilot", cursor: "Cursor", "cursor-cli-oauth": "Cursor CLI", xai: "xAI", "kimi-coding": "Kimi",
 	devin: "Devin", meta: "Meta", radius: "Radius", opengateway: "OpenGateway",
 };

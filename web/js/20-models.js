@@ -45,7 +45,9 @@ function modelItems(key, curModel, filter = providerFilter) {
   const val = (pending[key] || {}).model ?? curModel;
   // Pickers list M.pickable (every connected model, one per version); a target on a model outside it still shows it under "현재".
   const avail = M.pickable || M.available || [];
-  const shown = avail.filter(a => !filter || a.provider === filter);
+  const allowed = !filter && M.fallbacks && M.fallbacks[key] && M.fallbacks[key].providers;
+  const scoped = allowed && avail.some(a => allowed.includes(a.provider)) ? avail.filter(a => allowed.includes(a.provider)) : avail;
+  const shown = scoped.filter(a => !filter || a.provider === filter);
   const items = [];
   if (val && !shown.some(a => a.selector === val)) items.push({ header: TX("settings.model.current") }, { value: val, label: modelName(val) });
   items.push(...modelPickItems(shown, val));
@@ -101,14 +103,23 @@ function usDirty(d, inputs, also = () => false) {
 let modelsFocus = "", modelsOpen = "", modelsRefocus = "";
 const openModels = key => { modelsFocus = key || ""; if (key) modelsOpen = key; if (current === "models") renderModels(); else go("models"); };
 function targetEdit(key, title, cur, confirmText, extra = {}) {
+  const avail = [...(M.pickable || []), ...(M.available || [])];
+  const baseCur = (() => {
+    if (!cur || !cur.runs_as) return { model: cur ? cur.model : "", thinking: cur ? cur.thinking : "" };
+    const raw = cur.runs_as, colon = raw.indexOf(":");
+    if (colon >= 0) return { model: raw.slice(0, colon), thinking: raw.slice(colon + 1) };
+    const m = raw.match(/^(.+)-(low|medium|high|xhigh|max)$/);
+    if (m && avail.some(a => a.selector === m[1])) return { model: m[1], thinking: m[2] };
+    return { model: raw, thinking: "" };
+  })();
   const p = pending[key] || {};
-  const model = p.model ?? cur.model, thinking = p.thinking ?? cur.thinking;
-  const dirty = (p.model != null && p.model !== cur.model) || (p.thinking != null && p.thinking !== cur.thinking);
-  const modelField = selectField(TX("common.model"), modelName(model), () => modelItems(key, cur.model), model, v => {
-    const pe = pending[key] ||= {}, hit = [...(M.pickable || []), ...(M.available || [])].find(x => x.selector === v);
+  const model = p.model ?? baseCur.model, thinking = p.thinking ?? baseCur.thinking;
+  const dirty = (p.model != null && p.model !== baseCur.model) || (p.thinking != null && p.thinking !== baseCur.thinking);
+  const modelField = selectField(TX("common.model"), modelName(model), () => modelItems(key, baseCur.model), model, v => {
+    const pe = pending[key] ||= {}, hit = avail.find(x => x.selector === v);
     pe.model = v;
     // Another model shows (and sends) its own sweet spot, the one the hub applies when no effort is sent; the current model keeps its effort.
-    const effort = v === cur.model ? cur.thinking : hit && hit.effort;
+    const effort = v === baseCur.model ? baseCur.thinking : hit && hit.effort;
     if (effort) pe.thinking = effort;
     renderModels();
   });
@@ -120,8 +131,11 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
   const info = (M.available || []).find(a => a.selector === model);
   const apply = el("button", { class: "btn", type: "button", disabled: !dirty, onclick: ev => busy(ev.currentTarget, async () => {
     const change = {};
-    if (p.model != null && p.model !== cur.model) change.model = p.model;
-    if (p.thinking != null && p.thinking !== cur.thinking) change.thinking = p.thinking;
+    if (p.model != null && p.model !== baseCur.model) change.model = p.model;
+    if (p.thinking != null && p.thinking !== baseCur.thinking) {
+      change.thinking = p.thinking;
+      if (change.model == null && cur && baseCur.model !== cur.model) change.model = model;
+    }
     await putModel(key, change, confirmText, `${modelName(model)} · ${thinkKo(thinking)}`);
   }) }, TX("settings.apply"));
   const pick = el("div", { class: "mt-pick" }, el("div", { class: "mt-model" }, modelField), effField ? el("div", { class: "mt-eff" }, effField) : null);

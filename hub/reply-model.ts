@@ -5,6 +5,7 @@
 import { appOn, dataDir as installDir, loadSettings, monitored, type Settings } from "../features/reply-drafts/lib/settings.ts";
 import { appEntries, inConv, type IntegrationEntry } from "./integrations.ts";
 import { DRAFT_MODEL } from "./kakao/draft.ts";
+import { effectiveRoleModel } from "./role-defaults.ts";
 
 export type ReplyCall = (system: string, user: string, opts: { model?: string; timeoutMs?: number }) => Promise<{ text: string; inputTokens: number; outputTokens: number }>;
 
@@ -20,7 +21,7 @@ export function instanceOf(entries: readonly IntegrationEntry[], app: string, co
 
 const real = (m?: string): m is string => Boolean(m) && !m!.startsWith("@");
 /** The global reply default as the call uses it: the owner's 답장 기본값, else REPLY_DEFAULT. A role (@tiny) is never a reply model. */
-export const replyDefault = (s: Pick<Settings, "model">): string => (real(s.model) ? s.model : REPLY_DEFAULT);
+export const replyDefault = (s: Pick<Settings, "model">): string => effectiveRoleModel(real(s.model) ? s.model : undefined, "reply", "orchestrator");
 /** Pure choice: the instance setting as the owner picked it (any listed model, owner 2026-10-27), else the reply default. */
 export const pickReplyModel = (s: Settings, instance: string): string => {
 	const own = s.models?.[instance];

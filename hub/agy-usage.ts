@@ -54,6 +54,45 @@ export async function agyRateLimits(model: string): Promise<QuotaLimit[]> {
 
 export const resetAgyUsageForTest = (): void => void (last = undefined);
 
+const AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+const AGY_MODEL_LINE = /^([a-z0-9][a-z0-9._-]{1,80})\s{2,}(.+)$/;
+const AGY_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
+const AGY_NAME_EFFORT = /\s*\((?:Low|Medium|High|XHigh|Max)\)\s*$/i;
+
+export type AgyModelInfo = { selector: string; name: string; provider: "agy"; reasoning: boolean; thinking: string[] };
+
+export function parseAgyModels(out: string): AgyModelInfo[] {
+	const grouped = new Map<string, { name: string; levels: Set<string>; order: number }>();
+	let seq = 0;
+	for (const raw of out.split("\n")) {
+		const line = raw.split("\r").at(-1)?.trim() ?? "";
+		const m = AGY_MODEL_LINE.exec(line);
+		if (!m) continue;
+		const id = m[1]!;
+		const label = m[2]!.trim();
+		const eff = AGY_EFFORT_SUFFIX.exec(id)?.[1];
+		const base = eff ? id.slice(0, -(eff.length + 1)) : id;
+		const name = eff ? label.replace(AGY_NAME_EFFORT, "").trim() : label;
+		const entry = grouped.get(base) ?? { name, levels: new Set<string>(), order: seq++ };
+		if (eff) entry.levels.add(eff);
+		grouped.set(base, entry);
+	}
+	return [...grouped.entries()]
+		.sort((a, b) => a[1].order - b[1].order)
+		.map(([base, info]) => {
+			const thinking = AGY_EFFORTS.filter(l => info.levels.has(l));
+			return { selector: `agy/${base}`, name: info.name, provider: "agy", reasoning: thinking.length > 0, thinking };
+		});
+}
+
+export async function agyModels(run: (argv: string[], limitMs: number) => Promise<{ code: number; stdout: string }> = runLimited): Promise<AgyModelInfo[] | undefined> {
+	if (!rolesOn("agy")) return [];
+	const r = await run([agyBin(), "models"], RUN_MS);
+	if (r.code !== 0) return undefined;
+	const list = parseAgyModels(r.stdout);
+	return list.length ? list : undefined;
+}
+
 type Built = { providers: { provider: string; limits: QuotaLimit[] }[]; unavailable: { provider: string; reason: string }[] };
 export function withAgy<B extends Built>(b: B, agy: Read | undefined) {
 	return {

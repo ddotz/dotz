@@ -253,4 +253,32 @@ describe("REQ2/REQ3/REQ5 on 모델·폴백: one list, a row opens its editor in 
 		await waitFor(v, `document.querySelector('[data-use="lanes"] .mt-use-m').textContent === "Sonnet 5.5 · 높음"`);
 		expect(modelsPuts).toBe(1);
 	});
+	test("on agy, opening a target with runs_as shows the agy model instead of Opus and scopes the picker to agy", async () => {
+		const v = await openModels();
+		await run(v, `
+			const agyList = [
+				{ selector: "agy/gemini-4-neon", name: "Gemini 4 Neon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"], effort: "high" },
+				{ selector: "agy/gemini-4-carbon", name: "Gemini 4 Carbon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high"], effort: "medium" },
+			];
+			M = {
+				...M,
+				orchestrator: { model: "anthropic/claude-opus-5-5", thinking: "medium", runs_as: "agy/gemini-4-neon-high" },
+				available: [...agyList, ...M.available],
+				pickable: [...agyList.map(x => ({ ...x, older: false })), ...M.pickable],
+				fallbacks: { ...M.fallbacks, orchestrator: { ...M.fallbacks.orchestrator, harness: { id: "agy", name: "Antigravity" }, providers: ["agy", "google"] } },
+			};
+			modelsOpen = "orchestrator";
+			renderModels();
+		`);
+		const r = await q<{ model: string; eff: string }>(v, `const c = document.querySelector('[data-target="orchestrator"]'); return { model: c.querySelector(".mt-model").textContent, eff: c.querySelector(".mt-eff").textContent }`);
+		expect(r.model).toContain("Gemini 4 Neon");
+		expect(r.model).not.toContain("Opus");
+		expect(r.eff).toContain("높음");
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		const items = await q<string[]>(v, `return [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent)`);
+		expect(items.some(t => t.includes("Gemini 4 Neon"))).toBe(true);
+		expect(items.some(t => t.includes("Gemini 4 Carbon"))).toBe(true);
+		expect(items.some(t => t.includes("Opus"))).toBe(false);
+	});
 });

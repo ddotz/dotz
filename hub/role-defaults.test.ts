@@ -1,0 +1,101 @@
+import { afterEach, expect, test } from "bun:test";
+import { parseAgyModels } from "./agy-usage.ts";
+import { cfg } from "./config.ts";
+import { callModel, modelDeps, oneShotStore, outlangModel } from "./outlang.ts";
+import { replyDefault } from "./reply-model.ts";
+import { agyCliModel, defaultForRole, effectiveRoleModel, fitsRuntime, roleDefault, setModelsReader } from "./role-defaults.ts";
+
+const was = { runtime: cfg.runtime, orchestrator: cfg.orchestrator, lanes: cfg.lanes };
+const realSpawn = modelDeps.spawn;
+
+afterEach(() => {
+	cfg.runtime = was.runtime;
+	cfg.orchestrator = was.orchestrator;
+	cfg.lanes = was.lanes;
+	modelDeps.spawn = realSpawn;
+	setModelsReader(undefined);
+});
+
+const AGY_MODELS_OUT = `
+\r⠋ Fetching available models...\rgemini-4-neon-high             Gemini 4 Neon (High)
+gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)
+gemini-4-neon-medium           Gemini 4 Neon (Medium)
+gemini-4-neon-low              Gemini 4 Neon (Low)
+gemini-4-carbon-medium         Gemini 4 Carbon (Medium)
+gemini-4-carbon-high           Gemini 4 Carbon (High)
+gemini-4-carbon-low            Gemini 4 Carbon (Low)
+gemini-pro-orchestrator-neon   Orchestrator (Neon)
+claude-opus-5-5-medium         Claude Opus 5.5 (Medium)
+claude-opus-5-5-high           Claude Opus 5.5 (High)
+`;
+
+test("parseAgyModels groups effort-suffixed agy models and keeps non-effort models", () => {
+	const models = parseAgyModels(AGY_MODELS_OUT);
+	expect(models).toEqual([
+		{ selector: "agy/gemini-4-neon", name: "Gemini 4 Neon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"] },
+		{ selector: "agy/gemini-4-carbon", name: "Gemini 4 Carbon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high"] },
+		{ selector: "agy/gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", provider: "agy", reasoning: false, thinking: [] },
+		{ selector: "agy/claude-opus-5-5", name: "Claude Opus 5.5", provider: "agy", reasoning: true, thinking: ["medium", "high"] },
+	]);
+});
+
+test("roleDefault adapts to agy, claude, anthropic, and non-anthropic connected providers", () => {
+	const agyList = parseAgyModels(AGY_MODELS_OUT);
+	expect(roleDefault("primary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
+	expect(roleDefault("worker", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
+	expect(roleDefault("lookup", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-carbon:medium");
+	expect(roleDefault("reply", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
+	expect(roleDefault("outlang", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-carbon:low");
+	expect(roleDefault("summary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-carbon:medium");
+
+	expect(roleDefault("primary", { runtime: "claude" })).toBe("anthropic/claude-opus-5-5:medium");
+	expect(roleDefault("reply", { runtime: "claude" })).toBe("anthropic/claude-sonnet-5-5:high");
+
+	const codexOnly = [
+		{ selector: "openai-codex/gpt-5.5", provider: "openai-codex", reasoning: true, thinking: ["low", "medium", "high"] },
+		{ selector: "openai-codex/gpt-5.5-mini", provider: "openai-codex", reasoning: true, thinking: ["low", "medium", "high"] },
+	];
+	expect(roleDefault("primary", { runtime: "omp", models: codexOnly })).toBe("openai-codex/gpt-5.5:medium");
+	expect(roleDefault("worker", { runtime: "omp", models: codexOnly })).toBe("openai-codex/gpt-5.5:medium");
+	expect(roleDefault("lookup", { runtime: "omp", models: codexOnly })).toBe("openai-codex/gpt-5.5-mini:medium");
+	expect(roleDefault("outlang", { runtime: "omp", models: codexOnly })).toBe("openai-codex/gpt-5.5-mini");
+});
+
+test("effectiveRoleModel replaces incompatible Claude defaults on agy while preserving compatible picks", () => {
+	cfg.orchestrator = { runtime: "agy" };
+	cfg.lanes = { runtime: "agy" };
+	setModelsReader(() => parseAgyModels(AGY_MODELS_OUT));
+	expect(fitsRuntime("anthropic/claude-haiku-5-5:medium", "agy")).toBe(false);
+	expect(fitsRuntime("agy/claude-opus-5-5:high", "agy")).toBe(true);
+	expect(effectiveRoleModel("anthropic/claude-haiku-5-5:medium", "lookup", "orchestrator")).toBe("agy/gemini-4-carbon:medium");
+	expect(effectiveRoleModel("anthropic/claude-sonnet-5-5:high", "worker", "lane")).toBe("agy/gemini-4-neon:high");
+	expect(effectiveRoleModel("agy/claude-opus-5-5:high", "primary", "orchestrator")).toBe("agy/claude-opus-5-5:high");
+	expect(replyDefault({})).toBe("agy/gemini-4-neon:high");
+	expect(outlangModel()).toBe("agy/gemini-4-carbon:low");
+	expect(defaultForRole("summary")).toBe("agy/gemini-4-carbon:medium");
+	expect(oneShotStore()).toBe("agy");
+	expect(agyCliModel("agy/gemini-4-carbon:low")).toBe("gemini-4-carbon-low");
+	expect(agyCliModel("anthropic/claude-sonnet-5-5:high")).toBe("gemini-4-neon-high");
+});
+
+test("callModel runs agy print mode when orchestrator runtime is agy", async () => {
+	cfg.orchestrator = { runtime: "agy" };
+	let captured: string[] = [];
+	modelDeps.spawn = ((argv: string[]) => {
+		captured = argv;
+		const payload = JSON.stringify({ status: "SUCCESS", response: "안녕", usage: { input_tokens: 100, output_tokens: 4, cache_read_tokens: 20 } });
+		return {
+			stdout: new Response(`${payload}\n`).body,
+			stderr: new Response("").body,
+			exited: Promise.resolve(0),
+			signalCode: null,
+		} as unknown as ReturnType<typeof Bun.spawn>;
+	}) as typeof modelDeps.spawn;
+	const r = await callModel("Translate to Korean", "Hello");
+	expect(captured).toContain("--output-format");
+	expect(captured).toContain("json");
+	expect(captured).toContain("gemini-4-carbon-low");
+	expect(r.text).toBe("안녕");
+	expect(r.inputTokens).toBe(120);
+	expect(r.outputTokens).toBe(4);
+});

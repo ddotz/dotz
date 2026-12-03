@@ -7,7 +7,9 @@ import { setReplyModelChoices, type ReplyModelChoices } from "./app-settings.ts"
 import { splitThinking } from "./config.ts";
 import { modelChoices } from "./control.ts";
 import { availableModels, type ModelInfo } from "./providers.ts";
-import { REPLY_DEFAULT, replyDefault } from "./reply-model.ts";
+import { defaultForRole } from "./role-defaults.ts";
+import { replyDefault } from "./reply-model.ts";
+import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { loadSettings, saveSettings } from "../features/reply-drafts/lib/settings.ts";
 
 const EFFORTS = ["low", "medium", "high"] as const;
@@ -47,8 +49,10 @@ export function replyModelChoices(models: readonly ModelInfo[], global?: string)
 			labels[value] = `${prefix}${m.name}${effortWord(level)}`;
 		}
 	};
-	for (const m of all(models.filter(x => x.provider === "anthropic"))) add(m, "");
-	for (const m of all(models.filter(x => x.provider !== "anthropic"))) add(m, `${providerLabel(m.provider)} · `);
+	const preferAgy = runtimeIdOf("orchestrator") === "agy" && models.some(x => x.provider === "agy");
+	const firstProvider = preferAgy ? "agy" : "anthropic";
+	for (const m of all(models.filter(x => x.provider === firstProvider))) add(m, "");
+	for (const m of all(models.filter(x => x.provider !== firstProvider))) add(m, `${providerLabel(m.provider)} · `);
 	return { options, labels };
 }
 
@@ -57,12 +61,13 @@ export async function refreshReplyModelChoices(): Promise<void> {
 	setReplyModelChoices(replyModelChoices(await availableModels(), loadSettings().model));
 }
 
-// The 답장 기본값 setting (모델·폴백): the global reply-drafts `model`, "" = REPLY_DEFAULT. Its options are the app field's, "" naming the
+// The 답장 기본값 setting (모델·폴백): the global reply-drafts `model`, "" = role default. Its options are the app field's, "" naming the
 // shipped default rather than the current one.
 export async function replyDefaultView(models?: readonly ModelInfo[]) {
 	const c = replyModelChoices(models ?? (await availableModels()));
 	const value = loadSettings().model ?? "";
-	return { value, model: replyDefault(loadSettings()), default: REPLY_DEFAULT, default_label: `기본값 · ${replyModelLabel(REPLY_DEFAULT)}`, options: c.options, labels: c.labels };
+	const fallback = defaultForRole("reply");
+	return { value, model: replyDefault(loadSettings()), default: fallback, default_label: `기본값 · ${replyModelLabel(fallback)}`, options: c.options, labels: c.labels };
 }
 export async function setReplyDefault(value: string, models?: readonly ModelInfo[]) {
 	const v = value.trim();

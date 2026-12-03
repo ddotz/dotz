@@ -125,7 +125,7 @@ async function restoreEnded(ids) {
 // An exited or stopped lane is a normal end, so it gets the neutral dot; red is kept for real failures.
 const statusTone = s => ({ working: "pri", starting: "pri", idle: "", "rate-limited": "warn" })[s] || (/dead|error|fail/.test(s || "") ? "err" : "");
 const statusKo = s => ({ working: TX("common.status.working"), idle: TX("common.status.idle"), starting: TX("common.status.starting"), stopped: TX("common.status.stopped"), "rate-limited": TX("common.status.rate_limited"), exited: TX("common.status.ended") })[s] || s || TX("base.status.unknown");
-const providerName = id => { const p = ((P && P.providers) || []).find(x => x.id === id); return (p && p.name) || id; };
+const providerName = id => { const p = ((P && P.providers) || []).find(x => x.id === id); return (p && p.name) || (id === "agy" ? "Antigravity" : id); };
 // Thinking levels said in Korean (the stored value stays the API id); every level has its own word (xhigh and max used to both say 최고).
 const THINK_KO = { off: TX("common.effort.off"), minimal: TX("common.effort.minimal"), low: TX("common.effort.low"), medium: TX("common.effort.medium"), high: TX("common.effort.high"), xhigh: TX("common.effort.very_high"), max: TX("common.effort.max"), auto: TX("common.effort.auto") };
 const thinkKo = v => THINK_KO[String(v || "").toLowerCase()] || String(v || "");

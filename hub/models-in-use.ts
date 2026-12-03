@@ -8,6 +8,7 @@ import { lookupModel } from "./lanegates.ts";
 import { laneWorkerModel, lanes } from "./lanestate.ts";
 import { orch } from "./orchestrator.ts";
 import { runningModel } from "./runtime/index.ts";
+import { effectiveRoleModel } from "./role-defaults.ts";
 import { outlangModel } from "./outlang.ts";
 import { pickReplyModel, replyDefault } from "./reply-model.ts";
 
@@ -54,10 +55,10 @@ export function liveModelsInUse(): InUseRow[] {
 		.filter(e => !e.gone && fieldsOf(e.key).some(f => f.key === "reply_model") && (appOn(s, e.app) || Boolean(s.models?.[e.key])))
 		.map(e => ({ key: e.key, label: e.label, model: pickReplyModel(s, e.key) }));
 	return modelsInUse({
-		orchestrator: { configured: runningModel("orchestrator", selectorOf(orchestratorModel())), active: orch.status === "stopped" ? undefined : runningModel("orchestrator", orch.activeModel) || undefined },
-		lanesDefault: runningModel("lane", selectorOf(lanesModel())),
-		lookups: lookupModel(),
-		workers: workerModel(),
+		orchestrator: { configured: effectiveRoleModel(runningModel("orchestrator", selectorOf(orchestratorModel())), "primary", "orchestrator"), active: orch.status === "stopped" ? undefined : runningModel("orchestrator", orch.activeModel) || undefined },
+		lanesDefault: effectiveRoleModel(runningModel("lane", selectorOf(lanesModel())), "primary", "lane"),
+		lookups: effectiveRoleModel(lookupModel(), "lookup", "orchestrator"),
+		workers: effectiveRoleModel(workerModel(), "worker", "lane"),
 		lanes: running.map(l => ({ name: l.name, title: l.title, configured: runningModel("lane", l.model), active: l.activeModel && runningModel("lane", l.activeModel), worker: laneWorkerModel(l), activeWorker: l.activeWorkerModel })),
 		replyDefault: replyDefault(s),
 		replies,

@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { ompEnv, withoutApiKeys } from "./apikey-policy.ts";
 import { cfg, DATA_DIR, DEFAULTS, IDENTITY_FILE, log, OMP, splitThinking } from "./config.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
+import { agyBin } from "./runtime/detect.ts";
+import { agyCliModel, effectiveRoleModel } from "./role-defaults.ts";
 import { parseDraftApproval } from "./draft-approval.ts";
 import { callWarm, ensureOmpProvider, ensureProvider, invalidateHealth, isTextEvent, LIMIT_ERROR, OMO_FLAGS, ompFlags, readyAccount, runnerDeps } from "./model-runner.ts";
 import { OMO } from "./runtime/omo-hosts.ts";
@@ -131,12 +133,12 @@ export const modelDeps = { spawn: (argv: string[], options: Parameters<typeof Bu
 // (hub/day-note.ts) follows OmO's own quick chain, which is Haiku when no GPT login comes first; that call passes its model as `opts.model`.
 const OMO_SMALL = "anthropic-subscription/claude-sonnet-5-5";
 // The model of a rewrite or a card summary as its selector (dotz names; the effort, if any, after a colon): the setting, else OMO_SMALL thinking off.
-export const outlangModel = (): string => setting().model ?? OMO_SMALL.replace(/^anthropic-subscription\//, "anthropic/");
+export const outlangModel = (): string => effectiveRoleModel(setting().model, "outlang", "orchestrator");
 const omoModel = (m: string | undefined) => (!m || m.startsWith("@") ? OMO_SMALL : m.replace(/^anthropic\//, "anthropic-subscription/"));
 const ompModel = (m: string | undefined) => (m ? m.replace(/^anthropic-subscription\//, "anthropic/") : splitThinking(outlangModel()).model);
 export function oneShotStore(): OneShot | undefined {
 	const id = runtimeIdOf("orchestrator");
-	if (id === "omp" || id === "omo") return id;
+	if (id === "omp" || id === "omo" || id === "agy") return id;
 	if (runnerDeps.which(OMP)) return "omp";
 	if (runnerDeps.which(OMO)) return "omo";
 	return undefined;
@@ -163,11 +165,12 @@ const unshield = (t: string): string => t.replace(/@\u200B/g, "@").replace(/^(\s
  */
 export function modelArgv(system: string, selector: string | undefined, runtime: OneShot = oneShotRuntime()): string[] {
 	const { model, thinking = "off" } = selector ? splitThinking(selector) : { model: undefined };
+	if (runtime === "agy") return [agyBin(), "--output-format", "json", "--disable-slash-commands", "--model", agyCliModel(effectiveRoleModel(selector, "outlang", "orchestrator")), "--print-timeout", `${Math.max(1, Math.ceil(timeoutMs() / 1000))}s`, "-p", system];
 	if (runtime === "omp") return [OMP, "-p", "--mode", "json", ...ompFlags(), "--thinking", thinking, "--model", ompModel(model), "--system-prompt", system];
 	return [OMO, "-p", "--mode", "json", ...OMO_FLAGS, "--thinking", thinking, "--model", omoModel(model), "--system-prompt", system, "-"];
 }
 
-type OneShot = "omp" | "omo";
+type OneShot = "omp" | "omo" | "agy";
 type Assistant = { content?: { type: string; text?: string }[]; usage?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number }; stopReason?: string; errorMessage?: string };
 type Run = { reply?: Assistant; firstTokenMs?: number; tail: string[] };
 const TAIL_LINES = 8;
@@ -209,13 +212,47 @@ async function readRun(proc: { stdout?: unknown; stderr?: unknown }, started: nu
 	return run;
 }
 
+async function callAgyOneShot(system: string, text: string, selector: string | undefined, timeout: number, started: number): Promise<Rewrite> {
+	const resolved = effectiveRoleModel(selector, "outlang", "orchestrator");
+	const target = agyCliModel(resolved);
+	const prompt = system ? `${system}\n\n${text}` : text;
+	const argv = [agyBin(), "--output-format", "json", "--disable-slash-commands", "--model", target, "--print-timeout", `${Math.max(1, Math.ceil(timeout / 1000))}s`, "-p", prompt];
+	const proc = modelDeps.spawn(argv, { cwd: DATA_DIR, env: { ...process.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" }, stdout: "pipe", stderr: "pipe", timeout });
+	const outLines: string[] = [];
+	const errLines: string[] = [];
+	await Promise.all([
+		drain(proc.stdout, l => (l.trim() ? outLines.push(l.trim()) : undefined)),
+		drain(proc.stderr, l => (l.trim() ? errLines.push(l.trim().slice(0, 300)) : undefined)),
+	]);
+	const code = await proc.exited;
+	if (code === 143 && proc.signalCode === "SIGTERM") throw new Error(`model call timed out after ${Math.round(timeout / 1000)}s`);
+	let parsed: { status?: string; response?: string; error?: string; usage?: { input_tokens?: number; output_tokens?: number; cache_read_tokens?: number } } | undefined;
+	for (let i = outLines.length - 1; i >= 0; i--) {
+		try {
+			const j = JSON.parse(outLines[i]!);
+			if (j && typeof j === "object") {
+				parsed = j;
+				break;
+			}
+		} catch {
+			// non-json status line
+		}
+	}
+	if (parsed?.status === "ERROR" || parsed?.error) throw new Error(parsed.error || "model call failed");
+	const reply = String(parsed?.response ?? "").trim();
+	if (!reply) throw new Error(code === 0 ? "empty reply" : `model call exited ${code}${errLines.length ? `: ${errLines.at(-1)}` : ""}`);
+	const u = parsed?.usage ?? {};
+	return logCall({ text: reply, inputTokens: (u.input_tokens ?? 0) + (u.cache_read_tokens ?? 0), outputTokens: u.output_tokens ?? 0, ms: Date.now() - started }, `agy/${target}`, "one-shot");
+}
+
 /** One call on the orchestrator's runtime (see modelArgv); `text` is the only message. Throws on any failure: the model's own error, `model call timed out after Ns`, `model call exited N: <last line>` or `empty reply`. */
 export async function callModel(system: string, text: string, opts: { model?: string; timeoutMs?: number } = {}): Promise<Rewrite> {
 	const started = Date.now();
 	const timeout = opts.timeoutMs ?? timeoutMs();
 	const selector = opts.model ?? setting().model;
-	const { model, thinking = "off" } = selector ? splitThinking(selector) : { model: undefined };
 	const runtime = oneShotRuntime();
+	if (runtime === "agy") return callAgyOneShot(system, text, selector, timeout, started);
+	const { model, thinking = "off" } = selector ? splitThinking(selector) : { model: undefined };
 	const omp = runtime === "omp";
 	const target = omp ? ompModel(model) : omoModel(model);
 	// The subscription account is checked before anything starts: an exhausted one used to hang a draft for its whole

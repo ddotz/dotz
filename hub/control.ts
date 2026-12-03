@@ -53,7 +53,7 @@ const primaryDown = (model: string) => {
 function fallbacksView() {
 	const running = laneModels().filter(l => l.running);
 	const ids = (list: Array<string | undefined>) => [...new Set(list.filter((s): s is string => Boolean(s)).map(s => parseSelector(s).model))];
-	const ONE_PROVIDER: Record<string, string[]> = { claude: ["anthropic"], agy: ["google"] }, harness = (role: "orchestrator" | "lane", target: FallbackTarget) => {
+	const ONE_PROVIDER: Record<string, string[]> = { claude: ["anthropic"], agy: ["agy", "google"] }, harness = (role: "orchestrator" | "lane", target: FallbackTarget) => {
 		const id = runtimeFor(role).id;
 		return { harness: { id, name: HARNESS_NAMES[id] ?? id }, conditions: !ONE_PROVIDER[id], ...(ONE_PROVIDER[id] ? { providers: ONE_PROVIDER[id] } : {}) };
 	};
@@ -99,7 +99,7 @@ export async function modelsView() {
 	return {
 		orchestrator: { ...orchestratorModel(), ...runsAs("orchestrator", selectorOf(orchestratorModel())) },
 		lanes_default: { ...lanesModel(), ...runsAs("lane", selectorOf(lanesModel())) },
-		workers: parseSelector(workerModel()),
+		workers: { ...parseSelector(workerModel()), ...runsAs("lane", workerModel()) },
 		lanes: laneModels().map(l => ({ ...l, ...runsAs("lane", selectorOf(l), l.active_model) })),
 		conversations: projectModels(),
 		thinking_levels: [...THINKING_LEVELS],

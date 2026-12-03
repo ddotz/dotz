@@ -5,8 +5,8 @@ import { broadcast, historyEvents } from "./events.ts";
 import { mailByKey, mailRecords, mailTarget, setMailSummary, storedBodyText, type MailRecord } from "./mail.ts";
 import { createMailSummarizer } from "./mail-summary.ts";
 import { callModel } from "./outlang.ts";
+import { defaultForRole } from "./role-defaults.ts";
 
-export const SUMMARY_MODEL = "anthropic/claude-sonnet-5-5:high";
 const ORIGINAL = /(?:^|\n)원문[ \t]*\n([\s\S]+)$/;
 
 /** The 원문 an earlier post left in the inbox log: the mail's newest event that carries one. */
@@ -20,7 +20,7 @@ const loggedBody = (key: string): string | undefined => {
 const bodyOf = (r: MailRecord): string | undefined => storedBodyText(r.key) ?? loggedBody(r.key);
 
 export const mailSummarizer = createMailSummarizer({
-	model: async (system, text) => (await callModel(system, text, { model: SUMMARY_MODEL, timeoutMs: 120_000 })).text,
+	model: async (system, text) => (await callModel(system, text, { model: defaultForRole("summary"), timeoutMs: 120_000 })).text,
 	get: mailByKey,
 	store: setMailSummary,
 	changed: key => broadcast({ kind: "mail_unreplied", target: mailTarget(key) }),

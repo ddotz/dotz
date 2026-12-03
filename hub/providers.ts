@@ -15,14 +15,15 @@ import { hardPinned, stickyAccount } from "./account-sticky.ts";
 import { labeledAccountView } from "./accounts-api.ts";
 import { apiBudget } from "./api-budget.ts";
 import { runLimited } from "./run-limited.ts";
-import { agyRateLimits, agyUsage, resetsInMs, withAgy } from "./agy-usage.ts";
+import { agyModels, agyRateLimits, agyUsage, resetsInMs, withAgy } from "./agy-usage.ts";
 import { codexUsage, withCodex } from "./codex-usage.ts";
+import { setModelsReader } from "./role-defaults.ts";
 import { activeModelForQuota, withPrimaryQuota } from "./usage-primary.ts";
 import { type CredentialStore, loginVia, OMP_LOGIN_BLOCKED, usesOmo, usesOmp } from "./credential-stores.ts";
 import { heldLimits, readReports, readUsageJson } from "./usage-last.ts";
 import { useField } from "./usage-share.ts";
 import { type AccountReport, AccountUsage, type ClaudeResets, type QuotaLimit, cliTokensSettled, ompAccounts, ompStanding, scopeOf, subscriptionAccount, subscriptionAccounts } from "./usage-account.ts";
-import { runtimeIdOf } from "./runtime/runtime-id.ts";
+import { rolesOn, runtimeIdOf } from "./runtime/runtime-id.ts";
 import { listWithSubscriptionModels } from "./runtime/omo-settings.ts";
 export class ControlError extends Error {
 	constructor(message: string, readonly status = 400) {
@@ -198,21 +199,20 @@ const ompModels = async (): Promise<ModelInfo[] | undefined> => {
 let listFailureLogged = false;
 export const availableModels = async (): Promise<ModelInfo[]> =>
 	(await cached("models", async () => {
-		const [omo, omp] = await Promise.all([usesOmo() ? listWithSubscriptionModels(dirname(authFile()), omoAuth(), () => cliText(OMO, ["--list-models"])).then(t => (t === undefined ? undefined : omoModels(t, omoAuth(), process.env))) : [], usesOmp() ? ompModels() : []]);
-		const failed = [usesOmo() && omo === undefined ? "omo" : "", usesOmp() && omp === undefined ? "omp" : ""].filter(Boolean);
+		const [omo, omp, agy] = await Promise.all([usesOmo() ? listWithSubscriptionModels(dirname(authFile()), omoAuth(), () => cliText(OMO, ["--list-models"])).then(t => (t === undefined ? undefined : omoModels(t, omoAuth(), process.env))) : [], usesOmp() ? ompModels() : [], rolesOn("agy") ? agyModels() : []]);
+		const failed = [usesOmo() && omo === undefined ? "omo" : "", usesOmp() && omp === undefined ? "omp" : "", rolesOn("agy") && agy === undefined ? "agy" : ""].filter(Boolean);
 		if (failed.length && !listFailureLogged) log(`dotz: the model list could not be read from ${failed.join(" and ")}`);
 		listFailureLogged = failed.length > 0;
-		if (omo === undefined && omp === undefined) return undefined;
+		if (omo === undefined && omp === undefined && agy === undefined) return undefined;
 		const merged = new Map<string, ModelInfo>();
-		for (const m of [...(omo ?? []), ...(omp ?? [])]) {
+		for (const m of [...(agy ?? []), ...(omo ?? []), ...(omp ?? [])]) {
 			const kept = merged.get(m.selector) ?? m;
 			merged.set(m.selector, kept.thinking || !m.thinking ? kept : { ...kept, thinking: m.thinking });
 		}
 		return [...merged.values()];
 	})) ?? [];
-
-/** The model list the gateway holds right now, whatever its age: undefined before the first read. It never starts a read. */
 export const heldModels = (): readonly ModelInfo[] | undefined => cache.models?.value;
+setModelsReader(heldModels);
 
 // What omp itself has stored (`omp auth export`): only provider ids, credential types and masked key tails are kept.
 type AuthInfo = { provider: string; type: string; label?: string; masked?: string; accounts?: number; pool?: boolean };
