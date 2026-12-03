@@ -18,6 +18,7 @@ import { abandonCompact, abortAhead, type Compaction, flushCompact, newCtx, note
 import { limitPauseState, limitWatchNow } from "./limit-watch.ts";
 import { stalePauseEnded } from "./pause-ended.ts";
 import { anthropicUsage, type ProviderErrorKind, rateLimitDelay, TRANSIENT_RETRIES, transientBackoff } from "./providers.ts";
+import { setActiveModelReader } from "./usage-primary.ts";
 import { pinnedLimitNotice } from "./accounts-api.ts";
 import { authStamp, blockText, limitAccount, limitKind, markTold, noteBlock, noteRecovered, ownerRetryMs, providerOf, recoveryText, watchAuth } from "./limit-alert.ts";
 import { markDeep } from "./deepmark.ts";
@@ -1023,3 +1024,4 @@ export type Orchestrator = ReturnType<typeof createOrchestrator>;
 
 export const main = createOrchestrator({ key: "main", stateFile: join(DATA_DIR, "orchestrator.json"), source: "orchestrator", keepalive: true });
 export const { orch, orchestratorPid, setTurnHeader, setNoticeHandler, setAlertHandler, setErrorHandler, setRestartedHandler, resumeAfterError, resumeNow, setIdleHandler, setAnswerHandlers, nightlyHandover, start, keepaliveSupported, deliver, steer, stop, restart, applyModelChange, applyChainChange, applyAccountChange, applyAccountPin, abort, setOwnerCancel, onOwnerCancel, cancelByOwner, compact, turnFailed, liveWorkers } = main;
+setActiveModelReader(() => runningModel("orchestrator", orch.activeModel || selectorOf(orchestratorModel())));

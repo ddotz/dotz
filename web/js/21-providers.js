@@ -386,11 +386,12 @@ function paintQuota(q) {
     if (p.resets) card.append(...resetRow(p, name));
     grid.append(card);
   }
+  // The monthly API spend limit the owner set on the platform console, and how much of it is used (hub/api-budget.ts).
+  const apiPrimary = Boolean(q.primary && /-apikey\//i.test(q.primary.model || ""));
+  if (q.budget) { if (apiPrimary) grid.prepend(budgetCard(q.budget)); else grid.append(budgetCard(q.budget)); }
+  else box.append(el("div", { class: "list" }, budgetRow()));
   if (q.use) grid.append(useCard(q.use));
   if (q.use && (q.use.fixes || []).length) grid.append(fixCard(q.use));
-  // The monthly API spend limit the owner set on the platform console, and how much of it is used (hub/api-budget.ts).
-  if (q.budget) grid.prepend(budgetCard(q.budget));
-  else box.append(el("div", { class: "list" }, budgetRow()));
   if (grid.children.length) box.append(grid);
   const firstHead = grid.querySelector(".ch");
   if (firstHead) firstHead.append(...usRefresh(q.fetched_at)); else box.prepend(quotaBar(q.fetched_at));

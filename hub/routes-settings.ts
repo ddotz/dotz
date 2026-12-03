@@ -79,6 +79,7 @@ export async function routeSettings(req: Request, url: URL, parts: string[]): Pr
 			const gate = b.model || b.thinking ? ownerGate(isAgentRequest(req), { conv: convOfTarget(target), model: b.model ? String(b.model) : undefined, thinking: b.thinking ? String(b.thinking) : undefined }, b.owner_message) : undefined;
 			if (gate && "denied" in gate) return json({ error: gate.denied, owner_message_required: true }, 403);
 			const changed = b.model || b.thinking ? await setModel(target, b.model ? String(b.model) : undefined, b.thinking ? String(b.thinking) : undefined, b.force === true, gate && "by" in gate ? gate.by : undefined) : undefined;
+			if (target === "orchestrator" && changed) void refreshQuota().catch(e => log(`usage refresh failed: ${(e as Error).message}`));
 			const fb = Array.isArray(b.fallback) ? await setFallback(target, b.fallback) : undefined;
 			if (!changed && !fb) return fail(new ControlError("model, thinking or fallback required"));
 			return json({ ...(changed ?? { ok: true, target, applied: fb!.applied, note: fb!.note }), ...(fb ? { fallback: fb.chain } : {}) });

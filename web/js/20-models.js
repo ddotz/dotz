@@ -8,6 +8,7 @@ const modelsFailNode = () => emptyNode(TX("settings.models.load_failed"), () => 
 async function loadModels(quiet) {
   try { M = await api("/api/models"); modelsFail = false; }
   catch (e) { modelsFail = true; if (!quiet && current === "models") clear($("#models")).append(modelsFailNode()); return; }
+  if (typeof SQ !== "undefined" && SQ) paintStrip();
   if (current === "models") renderModels();
   if (current === "chat") renderCtxRing();
   if (current === "home") renderHome();

@@ -1,5 +1,5 @@
 // Inbound path of the hub: inbox text, burst coalescing (intake/flush), web sends and the queued-message sweep. Split out of main.ts.
-import { BURST_GAP_MS, BURST_WAIT_MS, cfg, COALESCE_MAX_MS, DATA_DIR, DEFAULTS, log, now } from "./config.ts";
+import { BURST_GAP_MS, BURST_WAIT_MS, cfg, COALESCE_MAX_MS, DATA_DIR, DEFAULTS, log, now, TZ } from "./config.ts";
 import { commandGate, limitsCard, parseCommand, refusedCard, runCommand } from "./control.ts";
 import { reasonOf } from "./reply-reasons.ts";
 import * as discord from "./discord.ts";
@@ -24,7 +24,8 @@ import { digest } from "./convdigest.ts";
 import { handRulesAnswer, legacyAnswer } from "./migrations.ts";
 import { errorAnswer } from "./orch-error.ts";
 import { drain, restore } from "./queue.ts";
-import { anthropicUsage } from "./providers.ts";
+import { anthropicUsage, quota } from "./providers.ts";
+import { activeModelForQuota, isAnthropicProvider, parseModelTarget } from "./usage-primary.ts";
 import { withTurnLanguage } from "./outlang.ts";
 import { MAIL_TURN_MARK } from "./systemdeny.ts";
 import { channelContext, listSetups } from "./workchannels.ts";
@@ -291,9 +292,28 @@ async function answerOrchError(target: string, answer: "restart" | "wait", sessi
 // (hub/usage-account.ts: OmO's pinned/pool account under OmO, omp's login otherwise), named in the answer.
 const LIMITS_ASK = /^\s*(한도|사용량|limits?)\s*[?？]?\s*$/i;
 async function limitsAnswer(target: string, replyTo?: string): Promise<void> {
-	const r = await anthropicUsage("orchestrator").catch(() => undefined);
-	const last = accountView(1).switches[0];
-	const card = limitsCard(r, last);
+	const model = activeModelForQuota();
+	const activeProv = model ? parseModelTarget(model).provider : "";
+	if (!activeProv || isAnthropicProvider(activeProv)) {
+		const r = await anthropicUsage("orchestrator").catch(() => undefined);
+		const last = accountView(1).switches[0];
+		const card = limitsCard(r, last);
+		await out(target, card.text, replyTo, { source: "gateway", nk: "gateway-note", card }).catch(e => log(`limits reply failed: ${e}`));
+		return;
+	}
+	const q = await quota().catch(() => undefined);
+	const t = msg().cmd;
+	const clock = (ms: number) => new Date(ms).toLocaleString(msg().harness.locale, { timeZone: TZ, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+	const prov = q?.primary?.provider;
+	const matched = prov ? (q?.providers ?? []).filter(p => p.provider === prov) : [];
+	const unavail = prov ? (q?.unavailable ?? []).find(u => u.provider === prov) : undefined;
+	const facts = matched.flatMap(p => p.limits.map(l => ({
+		label: t.windows[l.id] ?? l.label,
+		value: [l.remaining === null ? t.none : t.left(l.unit === "percent" || l.limit === 100 ? `${Math.round(l.remaining)}%` : `${l.remaining}`), l.resets_at ? t.resets(clock(l.resets_at)) : ""].filter(Boolean).join(" · "),
+	})));
+	const note = !q ? t.readFailed : !facts.length ? (unavail?.reason ?? t.noQuota) : undefined;
+	const text = [`**${t.quotaTitle}**`, ...facts.map(f => `${f.label}: ${f.value}`), ...(note ? [note] : [])].join("\n");
+	const card = { title: t.quotaTitle, ...(note ? { tone: "warn" as const, note } : {}), facts, text };
 	await out(target, card.text, replyTo, { source: "gateway", nk: "gateway-note", card }).catch(e => log(`limits reply failed: ${e}`));
 }
 

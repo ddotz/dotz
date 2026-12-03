@@ -17,6 +17,7 @@ import { apiBudget } from "./api-budget.ts";
 import { runLimited } from "./run-limited.ts";
 import { agyUsage, withAgy } from "./agy-usage.ts";
 import { codexUsage, withCodex } from "./codex-usage.ts";
+import { activeModelForQuota, withPrimaryQuota } from "./usage-primary.ts";
 import { type CredentialStore, loginVia, OMP_LOGIN_BLOCKED, usesOmo, usesOmp } from "./credential-stores.ts";
 import { heldLimits, readReports, readUsageJson } from "./usage-last.ts";
 import { useField } from "./usage-share.ts";
@@ -726,7 +727,7 @@ async function readQuota() {
 	const anthropic = runtimeIdOf("orchestrator") === "omo" ? [await anthropicUsage()].filter(r => r !== undefined) : ompAccounts(read);
 	const reports = [...anthropic, ...read.filter(r => r.provider !== "anthropic")];
 	const [budget, codex, agy] = await Promise.all([apiBudget().catch(() => undefined), codexUsage(), agyUsage()]);
-	return { fetched_at: Date.now(), ...withAgy(withCodex(buildQuota(reports, rows.filter(r => r.auth !== "none").map(r => r.id), Date.now(), Object.fromEntries(rows.map(r => [r.id, r.name]))), codex), agy), ...(budget ? { budget } : {}), ...useField(), ...(runtimeIdOf("orchestrator") === "omo" ? { account: labeledAccountView() } : {}) };
+	return { fetched_at: Date.now(), ...withPrimaryQuota(withAgy(withCodex(buildQuota(reports, rows.filter(r => r.auth !== "none").map(r => r.id), Date.now(), Object.fromEntries(rows.map(r => [r.id, r.name]))), codex), agy), activeModelForQuota()), ...(budget ? { budget } : {}), ...useField(), ...(runtimeIdOf("orchestrator") === "omo" ? { account: labeledAccountView() } : {}) };
 }
 
 // GET /api/quota answers from the last read, never waiting on a CLI, the keychain or the usage endpoint (only the very first
@@ -753,7 +754,7 @@ export function refreshQuota(): Promise<Quota> {
 export async function quota(now = Date.now()): Promise<Quota> {
 	if (!quotaSnap) return refreshQuota();
 	if (now - quotaSnap.fetched_at >= QUOTA_REFRESH_MS) void refreshQuota().catch(e => log(`usage refresh failed: ${(e as Error).message}`));
-	return quotaSnap;
+	return withPrimaryQuota(quotaSnap, activeModelForQuota());
 }
 export const resetQuotaForTest = (): void => {
 	quotaSnap = undefined;

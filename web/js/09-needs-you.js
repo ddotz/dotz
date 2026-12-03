@@ -247,7 +247,7 @@ function attnChanged() {
   if (current === "home") renderHome();
 }
 
-/* ---------- usage strip in the app header: the tightest Anthropic-like limit ---------- */
+/* ---------- usage strip in the app header: the tightest limit of the active model ---------- */
 let SQ = null, stripAt = 0;
 const limitWord = l => {
   const m = `${l.id} ${l.window} ${l.label}`.match(/(\d+)\s*(h|d|w)/i);
@@ -256,10 +256,45 @@ const limitWord = l => {
   return u === "h" ? TX("home.dur.h", { n }) : u === "d" ? TX("home.dur.d", { n }) : TX("home.dur.w", { n });
 };
 function tightLimit(q) {
-  const provs = (q.providers || []).filter(p => (p.limits || []).length), an = provs.filter(p => /anthropic|claude/i.test(p.provider));
-  let best = null;
-  for (const p of an.length ? an : provs) for (const l of p.limits) { if (l.scope) continue; const f = limitFrac(l); if (f != null && (!best || f < best.f)) best = { l, f }; }
-  return best;
+  const provs = (q.providers || []).filter(p => (p.limits || []).length);
+  if (!provs.length) return null;
+  const pickTight = list => {
+    let best = null;
+    for (const l of list) { const f = limitFrac(l); if (f != null && (!best || f < best.f)) best = { l, f }; }
+    return best;
+  };
+  if (q.primary && q.primary.provider) {
+    const ids = new Set(Array.isArray(q.primary.limit_ids) ? q.primary.limit_ids : []);
+    if (!ids.size) return null;
+    const p = String(q.primary.provider).toLowerCase();
+    return pickTight(provs.filter(x => String(x.provider || "").toLowerCase() === p).flatMap(x => x.limits.filter(l => ids.has(l.id))));
+  }
+  const lv = typeof liveModel === "function" && ((typeof M !== "undefined" && M) || (typeof S !== "undefined" && S)) ? liveModel(MAIN) : null;
+  const sel = lv && typeof lv.sel === "string" ? lv.sel.trim() : "";
+  if (sel) {
+    const base = sel.split(":")[0] || "", slash = base.indexOf("/");
+    const raw = (slash >= 0 ? base.slice(0, slash) : /claude/i.test(base) ? "anthropic" : /(?:^|[-/])(?:gpt|codex|o[134])(?:-|$)/i.test(base) ? "codex" : /gemini/i.test(base) ? "google" : "").toLowerCase();
+    const modelId = (slash >= 0 ? base.slice(slash + 1) : base).toLowerCase();
+    const isAnth = x => /^(?:anthropic|anthropic-subscription|claude)$/i.test(x);
+    const isCodex = x => /^(?:codex|openai-codex|openai)$/i.test(x);
+    const exact = provs.filter(x => String(x.provider || "").toLowerCase() === raw);
+    const matched = exact.length ? exact : provs.filter(x => { const xp = String(x.provider || "").toLowerCase(); return (isAnth(raw) && isAnth(xp)) || (isCodex(raw) && isCodex(xp)); });
+    if (matched.length) {
+      return pickTight(matched.flatMap(x => {
+        if (String(x.provider || "").toLowerCase() === "agy") {
+          const hit = modelId ? x.limits.filter(l => {
+            if (l.scope) return false;
+            const g = (/^agy:([^:]+):/i.exec(l.id) || [])[1];
+            return Boolean(g) && g.toLowerCase().split("-").filter(t => t && t !== "and" && t !== "models").some(t => t === "gpt" ? /gpt|codex|openai|(?:^|[-/])o[134](?:-|$)/i.test(modelId) : modelId.includes(t));
+          }) : [];
+          return hit.length ? hit : x.limits.filter(l => !l.scope);
+        }
+        return x.limits.filter(l => !l.scope || (modelId && modelId.includes(String(l.scope).toLowerCase())));
+      }));
+    }
+    if (raw) return null;
+  }
+  return pickTight(provs[0].limits.filter(l => !l.scope));
 }
 function paintStrip() {
   const b = $("#ustrip"), t = SQ && tightLimit(SQ), side = $("#sf-usage");
