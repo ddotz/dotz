@@ -556,3 +556,71 @@ test("agy early final-answer guard recovers lingering turn via session/cancel, f
 	await advance(200);
 	expect(run4.events.some(turnEnds)).toBe(false);
 });
+
+test("AgyUpdates drops Stop-hook superseded drafts instead of concatenating them into the final answer, while preserving pre-tool text and multi-chunk replies", async () => {
+	const u1 = new AgyUpdates();
+	const evs1: AgentEvent[] = [];
+	u1.startTurn(evs1, "q");
+	evs1.push(...u1.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "1차 초안 앞부분" } }));
+	evs1.push(...u1.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: " 뒷부분" } }));
+	evs1.push(...u1.update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 }));
+	evs1.push(...u1.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "" } }));
+	evs1.push(...u1.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n\n2차 수정본" } }));
+	evs1.push(...u1.update({ sessionUpdate: "usage_update", used: 1200, size: 1048576 }));
+	evs1.push(...u1.endTurn({ stopReason: "end_turn" }));
+	expect(evs1.filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "2차 수정본", stop: "stop" }]);
+	expect(evs1.filter(e => e.type === "activity" && e.row.type === "text").map(e => (e.type === "activity" ? e.row.text : ""))).toEqual(["1차 초안 앞부분 뒷부분", "2차 수정본"]);
+
+	const u2 = new AgyUpdates();
+	const evs2: AgentEvent[] = [];
+	u2.startTurn(evs2, "q");
+	evs2.push(...u2.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "t1" } }));
+	evs2.push(...u2.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "차단된 초안" } }));
+	evs2.push(...u2.update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 }));
+	evs2.push(...u2.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "t2" } }));
+	evs2.push(...u2.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n\n재작성 답" } }));
+	evs2.push(...u2.update({ sessionUpdate: "usage_update", used: 1300, size: 1048576 }));
+	evs2.push(...u2.endTurn({ stopReason: "end_turn" }));
+	expect(evs2.filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "재작성 답", stop: "stop" }]);
+	expect(evs2.filter(e => e.type === "activity" && (e.row.type === "thinking" || e.row.type === "text")).map(e => (e.type === "activity" ? `${e.row.type}:${e.row.text}` : ""))).toEqual(["thinking:t1", "text:차단된 초안", "thinking:t2", "text:재작성 답"]);
+
+	const u3 = new AgyUpdates();
+	const evs3: AgentEvent[] = [];
+	u3.startTurn(evs3, "q");
+	evs3.push(...u3.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "차단된 완료 보고" } }));
+	evs3.push(...u3.update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 }));
+	evs3.push(...u3.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "파일 수정 필요" } }));
+	evs3.push(...u3.update({ sessionUpdate: "tool_call", toolCallId: "e1", name: "edit_file", rawInput: { Path: "/tmp/a.ts" } }));
+	evs3.push(...u3.update({ sessionUpdate: "tool_call_update", toolCallId: "e1", status: "completed", rawOutput: "ok" }));
+	evs3.push(...u3.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "수정 후 최종 보고" } }));
+	evs3.push(...u3.update({ sessionUpdate: "usage_update", used: 1400, size: 1048576 }));
+	evs3.push(...u3.endTurn({ stopReason: "end_turn" }));
+	expect(evs3.filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "수정 후 최종 보고", stop: "stop" }]);
+
+	const u4 = new AgyUpdates();
+	const evs4: AgentEvent[] = [];
+	u4.startTurn(evs4, "q");
+	evs4.push(...u4.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "확인할게요." } }));
+	evs4.push(...u4.update({ sessionUpdate: "usage_update", used: 900, size: 1048576 }));
+	evs4.push(...u4.update({ sessionUpdate: "tool_call", toolCallId: "c1", name: "run_command", rawInput: { CommandLine: "echo hi" } }));
+	evs4.push(...u4.update({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", rawOutput: "hi" }));
+	evs4.push(...u4.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n\n끝났어요." } }));
+	evs4.push(...u4.update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 }));
+	evs4.push(...u4.endTurn({ stopReason: "end_turn" }));
+	expect(evs4.filter(e => e.type === "assistant")).toEqual([
+		{ type: "assistant", text: "확인할게요.", stop: "other" },
+		{ type: "assistant", text: "끝났어요.", stop: "stop" },
+	]);
+
+	const u5 = new AgyUpdates();
+	u5.startTurn([], "q");
+	u5.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "정상 응답" } });
+	u5.update({ sessionUpdate: "usage_update", used: 800, size: 1048576 });
+	u5.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "" } });
+	expect(u5.endTurn({ stopReason: "end_turn" }).filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "정상 응답", stop: "stop" }]);
+
+	const run = start();
+	run.proc.send("stop-retry", "prompt");
+	const end = await run.until(turnEnds);
+	expect(run.events.slice(0, end).filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "수정된 최종 답변", stop: "stop" }]);
+});

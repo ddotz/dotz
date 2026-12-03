@@ -20,17 +20,17 @@
 // update; session/cancel answers the prompt with stopReason "cancelled" at once; session/resume in a new process keeps the
 // history and replays nothing; `/compact` as a prompt writes a CHECKPOINT step. Not seen yet: invoke_subagent frames and how a
 // steered prompt's own request answers.
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { extname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { parseSelector } from "../config.ts";
 import { withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
-import { secretPath } from "../files.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { EDIT_TOOLS } from "./agy-deny-hook.ts";
 import { BORN_IN, fileLoginBlocked, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir } from "./agy-home.ts";
 import { createFinalGuard } from "./agy-final-guard.ts";
+import { promptBlocks } from "./agy-prompt.ts";
 import { pollSubagentTranscript, readLastCompactionSummary, readRecentExchanges, scanParentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import type { Probes } from "./claude-probes.ts";
@@ -81,41 +81,8 @@ export const AGY_IMAGE_MODEL = "Nano Banana 2";
 export const AGY_TOOL_HYGIENE =
 	"Antigravity tool efficiency: Prefer `dotz_search` and `dotz_find` over `run_command` (`rg`/`grep`/`find`/`ls`) for code search and directory listing. `read_file` supports up to 800 lines / 46KB per call: read files <= 800 lines in a single call without narrow `StartLine`/`EndLine` slices, and avoid re-reading unchanged files within the same turn. Always bound network/stream commands (e.g. `curl --max-time`) and terminate temporary background tasks (`manage_task` Action=\"kill\") before finishing a turn; leftover non-daemon tasks prevent `agy acp` from closing the turn.";
 
-const IMAGE_MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
-const ALLOWED_IMAGE_MIMES = new Set(Object.values(IMAGE_MIME));
-const ATTACH_LINE = /^\[attachment\]\s+(?:.+?\s+)?(?:\(([^)\s]+)\)\s+)?(\/[^\r\n]+)$/;
-const MAX_PROMPT_IMAGES = 4;
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-const MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_TOOL_RESULT_CHARS = 4000;
-
-/** Builds ACP session/prompt content blocks: the text block first, plus native image blocks for attached local image files when supported. */
-export function promptBlocks(text: string, allowImages: boolean): Json[] {
-	const blocks: Json[] = [{ type: "text", text }];
-	if (!allowImages || !text.includes("[attachment]")) return blocks;
-	const seen = new Set<string>();
-	let total = 0;
-	for (const raw of text.split("\n")) {
-		if (blocks.length - 1 >= MAX_PROMPT_IMAGES) break;
-		const m = ATTACH_LINE.exec(raw.trim());
-		if (!m) continue;
-		const file = m[2]!.trim();
-		const hinted = m[1]?.toLowerCase();
-		const mimeType = hinted ? (ALLOWED_IMAGE_MIMES.has(hinted) ? hinted : undefined) : IMAGE_MIME[extname(file).toLowerCase()];
-		if (!mimeType || seen.has(file) || secretPath(file)) continue;
-		try {
-			const st = statSync(file);
-			if (!st.isFile() || !st.size || st.size > MAX_IMAGE_BYTES || total + st.size > MAX_TOTAL_IMAGE_BYTES) continue;
-			blocks.push({ type: "image", data: readFileSync(file).toString("base64"), mimeType });
-			seen.add(file);
-			total += st.size;
-		} catch (e) {
-			const code = (e as NodeJS.ErrnoException)?.code;
-			if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM" && code !== "EISDIR" && code !== "ENOTDIR") throw e;
-		}
-	}
-	return blocks;
-}
+export { promptBlocks };
 
 /** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes and a thinking level becomes the id's own effort
  * suffix (`gemini-4-neon:high` -> `gemini-4-neon-high`), the way agy names its models. A selector of another provider (the
@@ -181,6 +148,7 @@ export class AgyUpdates {
 	replaying = false;
 	aborting = false;
 	private text: string | undefined;
+	private textSealed = false;
 	private thought = "";
 	private readonly tools = new Map<string, string>();
 	private readonly toolArgs = new Map<string, Json>();
@@ -202,6 +170,8 @@ export class AgyUpdates {
 	startTurn(out: AgentEvent[], prompt?: string, refused?: boolean): void {
 		if (!this.busy) {
 			this.busy = true;
+			this.text = undefined;
+			this.textSealed = false;
 			this.asyncWaitTools = 0;
 			if (!this.compacting) out.push({ type: "activity", row: { type: "turn_start", text: "turn started" } }, refused ? { type: "turn_start", refused: true } : { type: "turn_start" });
 		}
@@ -213,11 +183,16 @@ export class AgyUpdates {
 		this.thought = "";
 	}
 
-	private flushText(out: AgentEvent[], stop: "stop" | "length" | "aborted" | "other"): void {
+	private takeText(out: AgentEvent[]): string {
 		const text = (this.text ?? "").trim();
 		this.text = undefined;
+		this.textSealed = false;
 		if (text) out.push({ type: "activity", row: { type: "text", text } });
-		out.push({ type: "assistant", text, stop });
+		return text;
+	}
+
+	private flushText(out: AgentEvent[], stop: "stop" | "length" | "aborted" | "other"): void {
+		out.push({ type: "assistant", text: this.takeText(out), stop });
 	}
 
 	update(u: Json): AgentEvent[] {
@@ -230,12 +205,20 @@ export class AgyUpdates {
 		}
 		if (kind !== "agent_thought_chunk") this.flushThought(out);
 		switch (kind) {
-			case "agent_message_chunk":
-				this.text = (this.text ?? "") + textOf(u.content);
+			case "agent_message_chunk": {
+				const piece = textOf(u.content);
+				if (!piece) break;
+				if (this.textSealed) this.takeText(out);
+				this.text = (this.text ?? "") + piece;
 				break;
-			case "agent_thought_chunk":
-				this.thought += textOf(u.content);
+			}
+			case "agent_thought_chunk": {
+				const piece = textOf(u.content);
+				if (!piece || (!this.thought && !piece.trim())) break;
+				if (this.text !== undefined) this.takeText(out);
+				this.thought += piece;
 				break;
+			}
 			case "tool_call": {
 				if (this.text !== undefined) this.flushText(out, "other");
 				const row = toolRow(u);
@@ -348,6 +331,7 @@ export class AgyUpdates {
 				break;
 			}
 			case "usage_update":
+				if (this.text !== undefined) this.textSealed = true;
 				out.push({ type: "usage", tokens: typeof u.used === "number" ? u.used : undefined, window: typeof u.size === "number" ? u.size : undefined });
 				break;
 		}
@@ -360,7 +344,7 @@ export class AgyUpdates {
 		this.flushThought(out);
 		const wasCompacting = this.compacting;
 		const aborted = this.aborting;
-		this.busy = this.compacting = this.aborting = false;
+		this.busy = this.compacting = this.aborting = this.textSealed = false;
 		this.tools.clear();
 		this.toolArgs.clear();
 		this.asyncWaitTools = 0;
@@ -529,12 +513,13 @@ class AgyProcess implements AgentProcess {
 		if (m.method && m.id !== undefined) return this.answerAgent(m);
 		if (m.method === "session/update") {
 			const u = m.params?.update ?? {};
+			const kind = String(u.sessionUpdate ?? "");
 			const events = this.updates.update(u);
 			for (const ev of events) {
 				if (ev.type === "usage") this.usage = { tokens: ev.tokens ?? this.usage.tokens, window: ev.window ?? this.usage.window };
 				if (ev.type === "subagent" && ev.update.status === "running") this.ensureSubTimer();
 			}
-			this.finalGuard.noteActivity(String(u.sessionUpdate ?? "") === "agent_message_chunk");
+			this.finalGuard.noteActivity(kind === "agent_message_chunk" || (kind === "usage_update" && this.updates.hasPendingText()));
 			return this.push(...events);
 		}
 		if (m.method || typeof m.id !== "number") return;

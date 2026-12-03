@@ -56,9 +56,18 @@ async function prompt(m: Msg): Promise<void> {
 	if (text === "final-hang" || text === "final-hang-stubborn") {
 		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "최종 답변 완료" });
 		chunk("agent_message_chunk", "최종 답변 완료");
+		update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 });
 		hanging = m.id;
 		stubborn = text === "final-hang-stubborn";
 		return;
+	}
+	if (text === "stop-retry") {
+		chunk("agent_thought_chunk", "first plan");
+		chunk("agent_message_chunk", "초안 답변");
+		update({ sessionUpdate: "usage_update", used: 9600, size: 1048576 });
+		chunk("agent_message_chunk", "\n\n수정된 최종 답변");
+		update({ sessionUpdate: "usage_update", used: 10100, size: 1048576 });
+		return send({ id: m.id, result: { stopReason: "end_turn" } });
 	}
 	if (text === "final-hang-subagent") {
 		update({ sessionUpdate: "tool_call", toolCallId: "sub-h1", name: "invoke_subagent", rawInput: { TypeName: "research", Role: "대기 조사" } });
