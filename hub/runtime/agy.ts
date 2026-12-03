@@ -107,8 +107,9 @@ export function promptBlocks(text: string, allowImages: boolean): Json[] {
 			blocks.push({ type: "image", data: readFileSync(file).toString("base64"), mimeType });
 			seen.add(file);
 			total += st.size;
-		} catch {
-			// unreadable or gone: the text line stays so the agent can handle or report it
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM" && code !== "EISDIR" && code !== "ENOTDIR") throw e;
 		}
 	}
 	return blocks;

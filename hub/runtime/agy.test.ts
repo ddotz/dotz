@@ -317,7 +317,6 @@ test("promptBlocks attaches readable local image attachments as ACP image blocks
 		{ type: "image", data: Buffer.from([0xff, 0xd8, 0xff, 4, 5]).toString("base64"), mimeType: "image/jpeg" },
 	]);
 
-	// End-to-end through AgyProcess: fake-agy reports promptCapabilities.image=true, so session/prompt carries the image block.
 	const run = start();
 	run.proc.send(`check\n[attachment] shot.png (image/png) ${png}`, "prompt");
 	await run.until(turnEnds);
