@@ -1,9 +1,11 @@
 // Nightly token audit on OmO session files: context shrink, projection re-pin and fallback attribution (hub/token-audit.ts).
 import { expect, test } from "bun:test";
 import fc from "fast-check";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
+import { collectSessions } from "./session-sources.ts";
 import { analyze, type Decisions, fallbackAfterCapacity, findingsOf, fixesOf, material, projectLabel, readDecisions, topSessions, useOf, usualDay } from "./token-audit.ts";
 
 const T0 = Date.UTC(2026, 9, 19, 12);
@@ -228,4 +230,128 @@ test("the usual day: for any history with gaps and idle days, every day of the n
 			expect(u.days).toBe(prior.filter(d => d.tokens > 0 && kst(d.use.at - 864e5) >= u.from).length);
 		}),
 	);
+});
+
+test("agy transcripts count turns, checkpoint compaction, TTL inference, cache busts, errors, loops and subagent wakes", () => {
+	const agy = (name: string, rows: object[]) => {
+		const file = join(DATA_DIR, `${name}.jsonl`);
+		writeFileSync(file, `${rows.map(r => JSON.stringify(r)).join("\n")}\n`);
+		return { file, label: `${name} [agy]`, child: false, runtime: "agy" as const };
+	};
+	const planner = (min: number, input: number, cr: number, out = 400, extra: Record<string, unknown> = {}) => ({
+		source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(min), model: "gemini-4-neon-high",
+		input_tokens: input, cache_read_tokens: cr, output_tokens: out, ...extra,
+	});
+	const src = agy("audit-agy", [
+		{ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at(0), content: "<USER_REQUEST>\nhi\n</USER_REQUEST>" },
+		planner(0, 60_000, 0),
+		planner(7, 2_000, 60_000),
+		{ source: "SYSTEM", type: "ERROR_MESSAGE", status: "DONE", created_at: at(8), error: "HTTP 503 Unavailable" },
+		{ source: "SYSTEM", type: "ERROR_MESSAGE", status: "DONE", created_at: at(8), error: "HTTP 503 Unavailable" },
+		{ source: "SYSTEM", type: "ERROR_MESSAGE", status: "DONE", created_at: at(8), error: "HTTP 503 Unavailable" },
+		planner(9, 65_000, 0),
+		{ source: "SYSTEM", type: "CHECKPOINT", status: "DONE", created_at: at(10), input_tokens: 1_000, cache_read_tokens: 64_000, output_tokens: 500 },
+		planner(11, 60_000, 0),
+		planner(12, 60_000, 0, 400, { model: "gemini-4-hydrogen-high" }),
+		{ source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: at(13), content: "[Message] sender=system notice" },
+		planner(13, 1_000, 60_000, 50, { model: "gemini-4-hydrogen-high" }),
+		{ source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: at(14), content: "[Message] sender=01a1a03d-89dd-74a5-a67c-02759cfe1bde done" },
+		planner(14, 1_000, 61_000, 50, { model: "gemini-4-hydrogen-high" }),
+		...Array.from({ length: 5 }, (_, i) => planner(15 + i, 500, 62_000, 100, { model: "gemini-4-hydrogen-high", tool_calls: [{ name: "read_file", args: { Path: "/tmp/a" } }] })),
+	]);
+	const s = analyze(src, T0 - 1);
+	expect(s.turns).toBe(12);
+	expect(s.compactions).toBe(1);
+	expect(s.errTurns).toBe(3);
+	expect(s.maxErrStreak).toBe(3);
+	expect(s.errCodes).toEqual({ "503": 3 });
+	expect(s.busts).toHaveLength(1);
+	expect(s.busts[0]?.events).toEqual(["agy:error"]);
+	expect(s.explained).toEqual({ compaction: 1, "model change": 1 });
+	expect(Object.keys(s.wakes)).toEqual(["agy:subagent-msg"]);
+	expect(s.maxToolStreak).toBe(5);
+	expect(s.modelTokens["gemini-4-neon-high"]).toBeGreaterThan(0);
+	expect(s.modelTokens["gemini-4-hydrogen-high"]).toBeGreaterThan(0);
+});
+
+test("Claude Code transcripts coalesce duplicate streaming message ids, read 1h TTL, compaction, errors and cost-state", () => {
+	const file = join(DATA_DIR, "audit-claude.jsonl");
+	const asst = (min: number, id: string, content: object[], u: Record<string, unknown>, stop = "end_turn") => JSON.stringify({
+		type: "assistant", timestamp: at(min),
+		message: {
+			id, model: "claude-sonnet-5-5", role: "assistant", stop_reason: stop, content,
+			usage: { input_tokens: 2, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 200, cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 }, ...u },
+		},
+	});
+	const lines = [
+		JSON.stringify({ type: "user", timestamp: at(0), message: { role: "user", content: "hello" } }),
+		asst(0, "msg_1", [{ type: "thinking", thinking: "x" }], { cache_creation_input_tokens: 80_000, cache_creation: { ephemeral_1h_input_tokens: 80_000, ephemeral_5m_input_tokens: 0 } }),
+		asst(0, "msg_1", [{ type: "text", text: "hi" }], { cache_creation_input_tokens: 80_000, cache_creation: { ephemeral_1h_input_tokens: 80_000, ephemeral_5m_input_tokens: 0 } }),
+		asst(10, "msg_2", [{ type: "text", text: "ok" }], { cache_creation_input_tokens: 60_000, cache_read_input_tokens: 10_000, cache_creation: { ephemeral_1h_input_tokens: 60_000, ephemeral_5m_input_tokens: 0 } }),
+		JSON.stringify({ type: "system", subtype: "compact_boundary", timestamp: at(12) }),
+		asst(13, "msg_3", [{ type: "text", text: "after" }], { cache_creation_input_tokens: 60_000, cache_read_input_tokens: 0 }),
+		JSON.stringify({ type: "system", subtype: "api_error", timestamp: at(14), error: "HTTP 529 overloaded" }),
+		JSON.stringify({ type: "cost-state", totalCostUSD: 1.5, modelUsage: { "claude-sonnet-5-5": { costUSD: 1.5 } } }),
+	];
+	writeFileSync(file, `${lines.join("\n")}\n`);
+	const s = analyze({ file, label: "오케스트레이터 audit [Claude]", child: false, runtime: "claude", target: "orchestrator" }, T0 - 1);
+	expect(s.turns).toBe(3);
+	expect(s.tokens).toBe(80_202 + 70_202 + 60_202);
+	expect(s.cost).toBeCloseTo(1.5, 4);
+	expect(s.compactions).toBe(1);
+	expect(s.busts).toHaveLength(1);
+	expect(s.explained).toEqual({ compaction: 1 });
+	expect(s.errTurns).toBe(1);
+	expect(s.errCodes).toEqual({ "529": 1 });
+});
+
+test("collectSessions discovers agy main/lane/subagent and Claude Code project/subagent sessions", () => {
+	const root = mkdtempSync(join(tmpdir(), "dotz-collect-"));
+	try {
+		const home = join(root, "home");
+		const data = join(home, ".dotz");
+		const mainId = "01a1a03d-89dd-74a5-a67c-02759cfe1bde";
+		const subId = "02b2b03d-89dd-74a5-a67c-02759cfe1bde";
+		const laneId = "03c3c03d-89dd-74a5-a67c-02759cfe1bde";
+		const claudeId = "04d4d03d-89dd-74a5-a67c-02759cfe1bde";
+		const mainFile = join(home, ".gemini", "antigravity-cli", "brain", mainId, ".system_generated", "logs", "transcript.jsonl");
+		const subFile = join(home, ".gemini", "antigravity-cli", "brain", subId, ".system_generated", "logs", "transcript.jsonl");
+		const laneFile = join(data, "lanes", "demo", "agy", "antigravity-cli", "brain", laneId, ".system_generated", "logs", "transcript.jsonl");
+		const claudeProj = data.replace(/[/.]/g, "-");
+		const claudeFile = join(home, ".claude", "projects", claudeProj, `${claudeId}.jsonl`);
+		const claudeSub = join(home, ".claude", "projects", claudeProj, claudeId, "subagents", "agent-1.jsonl");
+		for (const f of [mainFile, subFile, laneFile, claudeFile, claudeSub]) mkdirSync(join(f, ".."), { recursive: true });
+		mkdirSync(data, { recursive: true });
+		writeFileSync(join(data, "orchestrator.json"), JSON.stringify({ sessionFile: mainFile }));
+		writeFileSync(mainFile, `${JSON.stringify({ type: "USER_INPUT", content: "[dotz gateway]" })}\n`);
+		writeFileSync(subFile, `${JSON.stringify({ type: "SYSTEM_MESSAGE", content: `[Message] sender=${mainId} task` })}\n`);
+		writeFileSync(laneFile, `${JSON.stringify({ type: "USER_INPUT", content: "Goal: fix" })}\n`);
+		writeFileSync(claudeFile, "{}\n");
+		writeFileSync(claudeSub, "{}\n");
+
+		const srcs = collectSessions(0, {
+			home,
+			dataDir: data,
+			roots: [
+				{ dir: join(home, ".gemini"), runtime: "agy" },
+				{ dir: join(data, "lanes", "demo", "agy"), runtime: "agy" },
+				{ dir: join(home, ".claude", "projects"), runtime: "claude" },
+			],
+			omoStores: false,
+		});
+		expect(srcs.find(s => s.file === mainFile)).toMatchObject({ runtime: "agy", child: false, target: "orchestrator" });
+		expect(srcs.find(s => s.file === subFile)).toMatchObject({ runtime: "agy", child: true, parent: mainId });
+		expect(srcs.find(s => s.file === laneFile)).toMatchObject({ runtime: "agy", child: false, target: "lane:demo" });
+		expect(srcs.find(s => s.file === claudeFile)).toMatchObject({ runtime: "claude", child: false, target: "orchestrator" });
+		expect(srcs.find(s => s.file === claudeSub)).toMatchObject({ runtime: "claude", child: true, parent: claudeId });
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("material surfaces unpriced token-only findings over 1M tokens while keeping priced minor and 0-token errors quiet", () => {
+	expect(material({ ...f("캐시 깨짐", 0), tokens: 1_500_000 })).toBe(true);
+	expect(material({ ...f("캐시 깨짐", 0), tokens: 500_000 })).toBe(false);
+	expect(material({ ...f("캐시 깨짐", 0.5), tokens: 2_000_000 })).toBe(false);
+	expect(material({ ...f("에러 연속", 0), tokens: 0 })).toBe(false);
 });

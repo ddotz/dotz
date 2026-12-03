@@ -13,7 +13,7 @@ import { msg } from "./i18n.ts";
 import { bareModel, type Covered, ownerCovered, readOwnerBasis } from "./owner-asked.ts";
 import { type FixRow, type SessionUse, sharesOf, type UseShare } from "./usage-share.ts";
 import { expensiveMatch, loadGuardConfig } from "./lanegates.ts";
-import { addBigContext, addToolCalls, addTurn, addWake, collectSessions, newStreaks, OMO_WAKE, projectLabel as labelOf, type Src } from "./session-sources.ts";
+import { addBigContext, addErrorTurn, addToolCalls, addTurn, addWake, collectSessions, eachSessionEvent, newStreaks, OMO_WAKE, projectLabel as labelOf, type Runtime, sessionIdOf, type Src } from "./session-sources.ts";
 
 // OmO (senpi) trims the context of every request once the last usage reaches 50% of the window; the trim is not saved, so
 // requests alternate full/trimmed and the trimmed prefix misses the cache (measured on the earlier secretary, 2026-10-08).
@@ -85,7 +85,7 @@ type Stats = {
 	maxBigStreak: number; bigTokens: number; bigCost: number;
 	fbTurns: number; fbModels: Set<string>; fbIntended: Set<string>; intended?: string; fbSegs: number[][]; shrinks: number;
 	fable: number; fableCost: number; effortTurns: number; effortCost: number; expensiveCost: number; efforts: Set<string>;
-	dearModels: Set<string>; dearLevels: Set<string>; dearFirst: number; dearLast: number; modelCost: Record<string, number>;
+	dearModels: Set<string>; dearLevels: Set<string>; dearFirst: number; dearLast: number; modelCost: Record<string, number>; modelTokens: Record<string, number>;
 	maxToolStreak: number; maxToolDesc: string; loopTokens: number; loopCost: number; readRate: number;
 };
 
@@ -113,127 +113,102 @@ export function readDecisions(files = CONTINUITY_LOGS): Decisions {
 	return all;
 }
 
+const AGY_NON_WAKE = new Set(["agy:error", "agy:system"]);
+const BUST_HINTS = BUST_FIX.map(([re]) => re);
+
 export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisions: Decisions = new Map()): Stats {
 	const s: Stats = {
 		src, intended: src.requested, fbSegs: [], shrinks: 0, turns: 0, tokens: 0, cost: 0, cw: 0, cr: 0, out: 0, maxCtx: 0, compactions: 0, busts: [], rebuilds: [], explained: {}, bigNew: 0, wakes: {}, warmings: 0, watchWakes: {},
 		errTurns: 0, maxErrStreak: 0, errCodes: {}, compactErr: 0, maxBigStreak: 0, bigTokens: 0, bigCost: 0, fbTurns: 0, fbModels: new Set(), fbIntended: new Set(),
-		fable: 0, fableCost: 0, effortTurns: 0, effortCost: 0, expensiveCost: 0, efforts: new Set(), dearModels: new Set(), dearLevels: new Set(), dearFirst: 0, dearLast: 0, modelCost: {}, maxToolStreak: 0, maxToolDesc: "", loopTokens: 0, loopCost: 0, readRate: 0,
+		fable: 0, fableCost: 0, effortTurns: 0, effortCost: 0, expensiveCost: 0, efforts: new Set(), dearModels: new Set(), dearLevels: new Set(), dearFirst: 0, dearLast: 0, modelCost: {}, modelTokens: {}, maxToolStreak: 0, maxToolDesc: "", loopTokens: 0, loopCost: 0, readRate: 0,
 	};
-	const sessionDecisions = decisions.get(src.file.match(/([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/)?.[1] ?? "") ?? [];
+	const sessionDecisions = decisions.get(sessionIdOf(src.file) ?? "") ?? [];
 	const decisionIn = (from: number, to: number) => sessionDecisions.findLast(d => d.ts > from && d.ts <= to);
 	let events: string[] = [];
-	let injected: string[] = []; // what can reach the model: a plain `custom` entry is local state unless it marks a prompt reassembly (BUST_FIX)
+	let injected: string[] = [];
 	let compacted = false, modelChanged = false, thinkChanged = false, user = false;
-	let byWatch = ""; // the watch whose match ("[dotz inbox] watch <name> matched") started the turns since the last user message
+	let byWatch = "";
 	let prev: { ts: number; ctx: number; ttlMin: number; out: number; before?: number } | undefined;
 	let prevStop = "stop";
 	let lastCompactTs = 0, fbOpen = false, unproven = false;
-	let omoLong = false;
+	let longTtl = false;
 	let errStreak = 0, readTok = 0, readCost = 0;
 	const run = newStreaks();
 	let level = "";
 	const guard = loadGuardConfig(DATA_DIR);
 	const dear = (v: string) => expensiveMatch(v, guard) !== undefined;
-	for (const line of readFileSync(src.file, "utf8").split("\n")) {
-		if (line.length < 20) continue;
-		const head = line.slice(0, 400);
-		const ts = Date.parse(head.match(/"timestamp":"([^"]+)"/)?.[1] ?? "");
-		if (head.startsWith('{"type":"message"')) {
-			if (head.includes('"role":"toolResult"')) continue;
-			if (head.includes('"role":"user"')) {
-				user = true;
-				byWatch = head.match(/\[dotz inbox\] watch (\S+) matched /)?.[1] ?? "";
-				continue;
-			}
-			if (head.includes('"role":"custom"')) {
-				const kind = head.match(/"customType":"([^"]+)"/)?.[1] ?? "custom";
-				events.push(kind);
-				injected.push(kind);
-				continue;
-			}
-			if (!head.includes('"role":"assistant"')) continue;
-		} else if (head.startsWith('{"type":"compaction"')) {
+	eachSessionEvent(src, ev => {
+		const ts = ev.ts;
+		if (ev.kind === "user") {
+			user = true;
+			byWatch = ev.watch ?? "";
+			return;
+		}
+		if (ev.kind === "compaction") {
 			compacted = true;
 			run.big = 0;
-			if (!(ts < since)) s.compactions++;
-			if (ts) lastCompactTs = ts;
-			continue;
-		} else if (head.startsWith('{"type":"model_change"')) {
-			modelChanged = true;
-			try {
-				const o = JSON.parse(line);
-				const model = o.model ?? (o.provider && o.modelId ? `${o.provider}/${o.modelId}` : "");
-				// A fallback switch keeps the model it replaced as the intended one (OmO names it originalModelId).
-				if (o.reason === "fallback" || o.resolvedModelIsFallback) {
-					unproven = false;
-					if (o.originalModelId) s.intended = `${o.originalProvider ?? o.provider}/${o.originalModelId}`;
-				} else if (model) {
-					s.intended = model;
-					unproven = !src.requested;
+			if (!(ts < since)) {
+				s.compactions++;
+				if (ev.tokens) {
+					s.tokens += ev.tokens;
+					s.cr += ev.cr ?? 0;
+					s.out += ev.out ?? 0;
 				}
-			} catch {}
-			continue;
-		} else if (head.startsWith('{"type":"thinking_level_change"')) {
+			}
+			if (ts) lastCompactTs = ts;
+			return;
+		}
+		if (ev.kind === "model_change") {
+			modelChanged = true;
+			if (ev.fallback) {
+				unproven = false;
+				if (ev.original) s.intended = ev.original;
+			} else if (ev.model) {
+				s.intended = ev.model;
+				unproven = !src.requested;
+			}
+			return;
+		}
+		if (ev.kind === "thinking_change") {
 			thinkChanged = true;
-			level = head.match(/"thinkingLevel":"([^"]+)"/)?.[1] ?? level;
-			continue;
-		} else {
-			const kind = head.match(/"customType":"([^"]+)"/)?.[1];
-			if (kind && (head.startsWith('{"type":"custom"') || head.startsWith('{"type":"custom_message"'))) {
-				const event = kind === "pi-rules.scan" ? `pi-rules.scan(${head.match(/"reason":"([^"]+)"/)?.[1] ?? "?"})` : kind;
-				events.push(event);
-				if (head.startsWith('{"type":"custom_message"') || BUST_FIX.some(([re]) => re.test(event))) injected.push(event);
-				if (/warm|keepalive/i.test(kind)) s.warmings++;
-			}
-			continue;
+			level = ev.level || level;
+			return;
 		}
-		let entry: Json;
-		try {
-			entry = JSON.parse(line);
-		} catch {
-			continue;
+		if (ev.kind === "custom") {
+			events.push(ev.name);
+			if (ev.injected) injected.push(ev.name);
+			if (ev.warming) s.warmings++;
+			return;
 		}
-		const m = entry.message ?? {};
+		if (ev.kind !== "turn") return;
 		const inWindow = ts >= since;
-		const u = m.usage ?? {};
-		const tokens = u.totalTokens ?? 0;
-		const cost = u.cost?.total ?? 0;
-		const cw = u.cacheWrite ?? 0;
-		const cr = u.cacheRead ?? 0;
-		const ctx = (u.input ?? 0) + cr + cw;
-		const uncached = cw + (u.input ?? 0); // Anthropic reports new prefix tokens as cacheWrite, others as input
-		const model = `${m.provider}/${m.model}`;
-		const calls = (Array.isArray(m.content) ? m.content : []).filter((c: Json) => c?.type === "toolCall");
+		const { tokens, cost, cw, cr, out, model, calls } = ev;
+		const ctx = ev.input + cr + cw;
+		const uncached = cw + ev.input;
 		const newTurn = prevStop !== "toolUse";
-		if (m.stopReason === "error") {
-			if (inWindow) {
-				s.errTurns++;
-				errStreak++;
-				s.maxErrStreak = Math.max(s.maxErrStreak, errStreak);
-				const code = String(m.diagnostics?.find((d: Json) => d?.details?.statusCode)?.details?.statusCode ?? String(m.errorMessage ?? "").match(/\b([45]\d\d)\b/)?.[1] ?? "other");
-				s.errCodes[code] = (s.errCodes[code] ?? 0) + 1;
-				if (/compaction/i.test(m.errorMessage ?? "")) s.compactErr++;
-			}
-			const limited = /429|rate_limit/i.test(m.errorMessage ?? "") || (m.diagnostics ?? []).some((d: Json) => d?.details?.statusCode === 429);
+		if (ev.stopReason === "error") {
+			if (inWindow) errStreak = addErrorTurn(s, errStreak, ev);
+			const limited = /429|rate_limit/i.test(ev.errorMessage ?? "") || ev.statusCode === "429";
 			if (limited && /anthropic|claude/i.test(model)) {
-				const after = Number(String(m.errorMessage ?? "").match(/retry-after-ms:\s*(\d+)/)?.[1] ?? m.diagnostics?.map((d: Json) => d?.details?.retryAfterMs).find((v: unknown) => typeof v === "number") ?? 5 * 3600e3);
+				const after = Number(String(ev.errorMessage ?? "").match(/retry-after-ms:\s*(\d+)/)?.[1] ?? ev.retryAfterMs ?? 5 * 3600e3);
 				exhaust.push({ from: ts, to: ts + Math.min(after, 7 * 24 * 3600e3) });
 			}
 			prevStop = "error";
-			if (!tokens) continue;
+			if (!tokens) return;
 		} else errStreak = 0;
 		if (!tokens) {
-			prevStop = m.stopReason ?? "stop";
-			continue;
+			prevStop = ev.stopReason;
+			return;
 		}
-		// A resumed process's --model writes no model_change (OmO: "no model_change recorded that hop"), so a selection that never answered gives way to the model that did.
-		if (unproven && m.stopReason !== "error") {
+		if (unproven && ev.stopReason !== "error") {
 			s.intended = model;
 			unproven = false;
 		}
 		if (inWindow) {
-			addTurn(s, ts, { tokens, cost, cw, cr, out: u.output ?? 0, ctx });
-			s.modelCost[bareModel(model)] = (s.modelCost[bareModel(model)] ?? 0) + cost;
+			addTurn(s, ts, { tokens, cost, cw, cr, out, ctx });
+			const bare = bareModel(model);
+			s.modelCost[bare] = (s.modelCost[bare] ?? 0) + cost;
+			s.modelTokens[bare] = (s.modelTokens[bare] ?? 0) + tokens;
 			if (byWatch) {
 				const w = (s.watchWakes[byWatch] ??= { n: 0, cost: 0 });
 				if (newTurn) w.n++;
@@ -241,35 +216,33 @@ export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisi
 			}
 			if (cr) {
 				readTok += cr;
-				readCost += u.cost?.cacheRead ?? 0;
+				readCost += ev.cacheReadCost;
 			}
 			if (dear(model)) {
 				s.fable++;
 				s.fableCost += cost;
-				s.dearModels.add(bareModel(model));
+				s.dearModels.add(bare);
 			}
 			if (level && dear(`:${level}`)) {
 				s.effortTurns++;
 				s.effortCost += cost;
-				s.efforts.add(`${m.model ?? "?"}:${level}`);
+				s.efforts.add(`${bare}:${level}`);
 				s.dearLevels.add(level);
 			}
 			if (dear(model) || (level && dear(`:${level}`))) {
-				s.expensiveCost += cost; // once per turn even when both apply
+				s.expensiveCost += cost;
 				s.dearFirst ||= ts;
 				s.dearLast = ts;
 			}
-			// context shrink (OmO only): the request after one at the 50% gate came back >10% smaller without a compaction
 			const shrunk = src.runtime === "omo" && !!prev && !compacted && prev.ctx + prev.out >= REDUCE_GATE * 0.98 && ctx < prev.ctx * 0.9;
 			if (shrunk) s.shrinks++;
-			// cache bust: a big uncached write that did not reuse the prefix, with no compaction / model change / TTL gap before it
 			if (uncached > BUST_UNCACHED && prev) {
 				const gapMin = (ts - prev.ts) / 60e3;
 				const why = compacted ? "compaction" : modelChanged ? "model change" : thinkChanged ? "thinking change" : gapMin > prev.ttlMin ? `gap>${prev.ttlMin}m` : "";
 				if (why) s.explained[why] = (s.explained[why] ?? 0) + 1;
 				else if (cr < prev.ctx * 0.8) {
 					const seen = [...new Set(injected)];
-					const bustCost = (u.cost?.cacheWrite ?? 0) + (u.cost?.input ?? 0);
+					const bustCost = ev.cacheWriteCost + ev.inputCost;
 					const decision = decisionIn(prev.ts, ts);
 					const prior = decisionIn(prev.before ?? -Infinity, prev.ts);
 					const rebuilt = shrunk ? ""
@@ -286,12 +259,10 @@ export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisi
 							: prev.before !== undefined && prev.ts - prev.before >= IDLE_GAP ? "idle" : "";
 						s.busts.push({ ts, uncached, cr, prevCtx: prev.ctx, cost: bustCost, events: seen, cause });
 					}
-				}
-				else s.bigNew++; // prefix reused; the write is genuinely new content
+				} else s.bigNew++;
 			}
-			// idle wake: a new turn started by notifications only, ending with no tool call and a tiny reply
-			const wakeBy = src.runtime === "omo" ? events.filter(e => OMO_WAKE.has(e)) : events;
-			if (newTurn && !user && wakeBy.length && !calls.length && (u.output ?? 0) <= IDLE_OUT) {
+			const wakeBy = src.runtime === "omo" ? events.filter(e => OMO_WAKE.has(e)) : src.runtime === "agy" ? events.filter(e => !AGY_NON_WAKE.has(e)) : events;
+			if (newTurn && !user && wakeBy.length && !calls.length && out <= IDLE_OUT) {
 				addWake(s, wakeBy.at(-1) ?? "custom", tokens, cost);
 			}
 			addBigContext(s, run, ctx, BIG_CTX, tokens, cost);
@@ -306,21 +277,19 @@ export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisi
 			addToolCalls(s, run, calls, tokens, cost);
 		}
 		s.intended ??= model;
-		// omp reports the cache TTL in cttl. OmO's record has no TTL (senpi's claude-sdk-oauth usage drops cacheWrite1h), so
-		// its TTL is what the session showed: a cache read after a gap over 5 minutes means the 1h cache (PI_CACHE_RETENTION=long).
-		if (src.runtime === "omo" && prev && ts - prev.ts > 5 * 60e3 && cr >= prev.ctx * 0.8) omoLong = true;
-		const ttlMin = u.cttl?.ephemeral1h ? 60 : u.cttl?.ephemeral5m ? 5 : src.runtime === "omo" ? (omoLong ? 60 : 5) : (prev?.ttlMin ?? 5);
-		prev = { ts, ctx, ttlMin, out: u.output ?? 0, before: prev?.ts };
-		prevStop = m.stopReason ?? "stop";
+		if ((src.runtime === "omo" || src.runtime === "agy") && prev && ts - prev.ts > 5 * 60e3 && cr >= prev.ctx * 0.8) longTtl = true;
+		const ttlMin = ev.ttlMin ?? (src.runtime === "omo" || src.runtime === "agy" ? (longTtl ? 60 : 5) : (prev?.ttlMin ?? 5));
+		prev = { ts, ctx, ttlMin, out, before: prev?.ts };
+		prevStop = ev.stopReason;
 		events = [];
 		injected = [];
 		compacted = modelChanged = thinkChanged = user = false;
-	}
+	}, { bustHints: BUST_HINTS });
 	s.readRate = readTok ? readCost / readTok : 0;
 	return s;
 }
 
-type Finding = { flag: boolean; kind: string; who: string; what: string; amount: string; save: number; cost?: number; evidence?: string; fix?: string; hold?: string; tip?: string; recur?: number };
+type Finding = { flag: boolean; kind: string; who: string; what: string; amount: string; save: number; cost?: number; tokens?: number; evidence?: string; fix?: string; hold?: string; tip?: string; recur?: number };
 
 // Minutes a fallback segment ran after the intended model had capacity again (0 when every turn sat inside a 429 window).
 export function fallbackAfterCapacity(seg: number[], exhaust: Exhaust[]): number {
@@ -346,7 +315,7 @@ export function findingsOf(results: Stats[], exhaust: Exhaust[] = [], asked: (s:
 			const known = Object.keys(CAUSE).map(c => [c, s.busts.filter(b => b.cause === c).length] as const).filter(([, n]) => n);
 			F.push({
 				flag: s.busts.length >= 3 || uncached > 1e6, kind: "캐시 깨짐", who, tip: "직전 주입 이벤트 확인",
-				what: `캐시 깨짐 ${s.busts.length}회 (압축/모델 변경/TTL 공백 아님)`, amount: `미캐시 재입력 ${M(uncached)} tok, ${usd(cost)}`, save, cost,
+				what: `캐시 깨짐 ${s.busts.length}회 (압축/모델 변경/TTL 공백 아님)`, amount: `미캐시 재입력 ${M(uncached)} tok, ${usd(cost)}`, save, cost, tokens: uncached,
 				evidence: s.busts.slice(0, 6).map(b => `${kst(b.ts)} 새로 ${K(b.uncached)}/읽기 ${K(b.cr)} (직전 ${K(b.prevCtx)}) <- ${b.cause ? `${b.cause === "idle" ? "" : "원인: "}${CAUSE[b.cause][0]}` : b.events.join(", ") || "모델에 가는 주입 이벤트 없음: 도구 목록/시스템 프롬프트 변경 의심(미증명)"}`).join("; "),
 				fix: [
 					...known.map(([c, n]) => `${CAUSE[c][0]} x${n} -> ${CAUSE[c][1]}`),
@@ -361,7 +330,7 @@ export function findingsOf(results: Stats[], exhaust: Exhaust[] = [], asked: (s:
 			const tokens = wakes.reduce((a, [, w]) => a + w.tokens, 0);
 			const cost = wakes.reduce((a, [, w]) => a + w.cost, 0);
 			F.push({
-				flag: wakeN >= 10 || cost >= 5, kind: "헛깨움", who, tip: "알림을 소스에서 거르기", what: `할 일 없이 깨어난 턴 ${wakeN}회`, amount: `${M(tokens)} tok, ${usd(cost)}`, save: cost, cost,
+				flag: wakeN >= 10 || cost >= 5, kind: "헛깨움", who, tip: "알림을 소스에서 거르기", what: `할 일 없이 깨어난 턴 ${wakeN}회`, amount: `${M(tokens)} tok, ${usd(cost)}`, save: cost, cost, tokens,
 				evidence: wakes.sort((a, b) => b[1].cost - a[1].cost).map(([k, w]) => `${k} ${w.n}회 ${usd(w.cost)}`).join(", "),
 				fix: `제안: 반응할 필요 없는 알림(모니터링 라인·완료 알림 중복)을 소스에서 걸러 세션을 깨우지 않게 - 예상 절감 ~${usd(cost)}. 실제 일을 시키는 이벤트는 그대로라 성능 영향 없음`,
 			});
@@ -378,7 +347,7 @@ export function findingsOf(results: Stats[], exhaust: Exhaust[] = [], asked: (s:
 			F.push({
 				flag: s.compactErr > 0, kind: "대형 컨텍스트", who, tip: "압축이 도는지 확인",
 				what: `컨텍스트 >${K(BIG_CTX)}로 압축 없이 연속 ${s.maxBigStreak}턴 (최대 ${K(s.maxCtx)})`,
-				amount: `해당 턴 ${M(s.bigTokens)} tok, ${usd(s.bigCost)}`, save: 0, evidence: `압축 ${s.compactions}회, 압축 실패 ${s.compactErr}회`,
+				amount: `해당 턴 ${M(s.bigTokens)} tok, ${usd(s.bigCost)}`, save: 0, tokens: s.bigTokens, evidence: `압축 ${s.compactions}회, 압축 실패 ${s.compactErr}회`,
 				fix: s.compactErr ? "제안: 압축 실패 원인 수리(설정된 자동 압축이 원래대로 돌게) - 의도된 동작 복원이라 트레이드오프 없음" : undefined,
 				hold: s.compactErr ? undefined : "보류(트레이드오프 있음): 압축 기준을 낮추면 토큰은 줄지만 작업 맥락이 줄어듦",
 			});
@@ -406,14 +375,14 @@ export function findingsOf(results: Stats[], exhaust: Exhaust[] = [], asked: (s:
 		}
 		if (s.maxToolStreak >= 5) {
 			F.push({
-				flag: true, kind: "반복 호출", who, tip: "폴링 대신 한 번 대기", what: `같은 도구 호출 연속 ${s.maxToolStreak}회`, amount: `~${M(s.loopTokens)} tok, ${usd(s.loopCost)}`, save: s.loopCost, cost: s.loopCost, evidence: s.maxToolDesc,
+				flag: true, kind: "반복 호출", who, tip: "폴링 대신 한 번 대기", what: `같은 도구 호출 연속 ${s.maxToolStreak}회`, amount: `~${M(s.loopTokens)} tok, ${usd(s.loopCost)}`, save: s.loopCost, cost: s.loopCost, tokens: s.loopTokens, evidence: s.maxToolDesc,
 				fix: `제안: 같은 호출로 폴링하는 대신 wait/monitor로 대기 - 예상 절감 ~${usd(s.loopCost)}, 결과 동일`,
 			});
 		}
 		if (s.src.child && s.tokens > SUB_NOTE) {
 			F.push({
 				flag: s.tokens > SUB_FLAG, kind: "대형 하위에이전트", who, tip: "브리프를 단계별 워커로 분할",
-				what: `${M(s.tokens)} tok, ${s.turns}턴, 압축 ${s.compactions}회, 최대 컨텍스트 ${K(s.maxCtx)}`, amount: usd(s.cost), save: 0, cost: s.cost,
+				what: `${M(s.tokens)} tok, ${s.turns}턴, 압축 ${s.compactions}회, 최대 컨텍스트 ${K(s.maxCtx)}`, amount: usd(s.cost), save: 0, cost: s.cost, tokens: s.tokens,
 				fix: "제안: 브리프를 독립 단계(조사 -> 구현 -> 검증)로 나눠 별도 워커로, 후속은 새 워커로 - 모델·검증은 그대로",
 			});
 		}
@@ -450,8 +419,15 @@ function readHistory(): Day[] {
 /** A warning the doctor tells (owner 2026-10-29: "마이너한 경우에는 메시지에서 제외") costs at least MINOR_USD, keeps costing three days running, or is the day's
  *  spike (material); the rest stays in the report, and a 0-token error streak is the gateway's own error alert's matter. */
 export const MINOR_USD = 1;
-export const material = (f: Pick<Finding, "flag" | "kind" | "recur" | "cost" | "save">): boolean =>
-	f.flag && (f.kind === "급증" || (f.cost ?? f.save ?? 0) >= MINOR_USD || ((f.recur ?? 0) >= 3 && (f.cost ?? f.save ?? 0) > 0));
+const MINOR_TOKENS = 1_000_000;
+export const material = (f: Pick<Finding, "flag" | "kind" | "recur" | "cost" | "save" | "tokens">): boolean => {
+	if (!f.flag) return false;
+	if (f.kind === "급증") return true;
+	const dollars = f.cost ?? f.save ?? 0;
+	if (dollars >= MINOR_USD) return true;
+	if ((f.recur ?? 0) >= 3 && dollars > 0) return true;
+	return dollars === 0 && (f.tokens ?? 0) >= MINOR_TOKENS;
+};
 
 /** One of the day's three largest sessions by cost as the usage screen names it; `chosen`: the part of its cost spent on an expensive model the owner chose. */
 export type TopSession = { kind: SessionUse["kind"]; name: string; model: string; cost: number; chosen: number };
@@ -463,25 +439,26 @@ export type AuditResult = { ownerUse: { sessions: number; cost: number }; told: 
 // The owner's basis for expensive use, read once per run; a worker is judged on its parent session's target.
 function askedBy(results: Stats[], basis = readOwnerBasis(join(DATA_DIR, "state", "model-picks.json"), paths.log, join(DATA_DIR, "lanes"))): (s: Stats) => Covered {
 	const targetOf = new Map(results.flatMap(s => {
-		const id = s.src.file.match(/([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/)?.[1];
+		const id = sessionIdOf(s.src.file);
 		return id && s.src.target ? [[id, s.src.target] as const] : [];
 	}));
 	return s => ownerCovered({ models: [...s.dearModels], levels: [...s.dearLevels], first: s.dearFirst, last: s.dearLast }, s.src.parent ? targetOf.get(s.src.parent) : s.src.target, s.src.child, basis);
 }
-// The audited sessions as the usage screen names them (hub/usage-share.ts): main's sessions as one row, a lane's as one, a task's as one.
+const stripRuntimeTag = (label: string) => label.replace(/ \[(?:OmO|omp|agy|Claude)\]$/, "");
 const whoOf = (s: Stats): [SessionUse["kind"], string] => {
 	const task = s.src.label.match(/^task:(.+?) \(st_/)?.[1];
 	const t = s.src.target;
-	return task ? ["worker", task] : t === "orchestrator" ? ["orchestrator", ""] : t?.startsWith("lane:") ? ["lane", t.slice(5)] : ["other", s.src.label.replace(/ \[(?:OmO|omp)\]$/, "")];
+	return task ? ["worker", task] : s.src.child ? ["worker", stripRuntimeTag(s.src.label)] : t === "orchestrator" ? ["orchestrator", ""] : t?.startsWith("lane:") ? ["lane", t.slice(5)] : ["other", stripRuntimeTag(s.src.label)];
 };
 export function useOf(results: Stats[]): SessionUse[] {
 	const out = new Map<string, SessionUse>();
 	for (const s of results) {
 		const [kind, name] = whoOf(s);
-		const row = out.get(`${kind}\0${name}`) ?? { kind, name, models: {}, cost: 0, tokens: 0 };
+		const row = out.get(`${kind}\0${name}`) ?? { kind, name, models: {}, modelTokens: {}, cost: 0, tokens: 0 };
 		row.cost += s.cost;
 		row.tokens += s.tokens;
 		for (const [m, c] of Object.entries(s.modelCost)) row.models[m] = (row.models[m] ?? 0) + c;
+		for (const [m, t] of Object.entries(s.modelTokens)) row.modelTokens![m] = (row.modelTokens![m] ?? 0) + t;
 		out.set(`${kind}\0${name}`, row);
 	}
 	return [...out.values()];
@@ -507,7 +484,7 @@ export function fixesOf(results: Stats[], asked: (s: Stats) => Covered = () => N
 			t.cost += v.cost;
 		}
 		if (s.src.target && s.maxBigStreak >= 10 && !s.compactErr) add({ id: `compact:${s.src.target}`, fix: "compact", target: s.src.target, who: { kind, name }, cost: s.bigCost });
-		const parent = s.src.parent ? results.find(r => r.src.file.includes(s.src.parent!))?.src.target : undefined;
+		const parent = s.src.parent ? results.find(r => sessionIdOf(r.src.file) === s.src.parent || r.src.file.includes(s.src.parent!))?.src.target : undefined;
 		const model = [...s.dearModels][0];
 		if (parent && model && s.fable && !asked(s).model) {
 			const target = parent === "orchestrator" ? "workers" : parent;
@@ -589,7 +566,7 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 	const asked = askedBy(results);
 	const findings = findingsOf(results, exhaust, asked);
 	const ownerUse = ownerUseOf(results, asked);
-	const omo = results.filter(s => s.src.runtime === "omo").length;
+	const byRt = (r: Runtime) => results.filter(s => s.src.runtime === r).length;
 	const total = results.reduce((a, s) => a + s.tokens, 0);
 	const totalCost = results.reduce((a, s) => a + s.cost, 0);
 	const totalCw = results.reduce((a, s) => a + s.cw, 0);
@@ -626,7 +603,7 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 	const report = [
 		`# 토큰 누수 점검 ${today} (KST)`,
 		"",
-		`기간: ${kst(since)} ~ ${kst(now)} KST (${hours}h) · 세션 ${results.length}개 (OmO ${omo}, omp ${results.length - omo}) · 합계 ${M(total)} tok · ${usd(totalCost)} · 캐시 쓰기 ${M(totalCw)} · 분석 ${((Date.now() - t0) / 1000).toFixed(1)}s${opts.dry ? " · dry(기록 안 함)" : ""}`,
+		`기간: ${kst(since)} ~ ${kst(now)} KST (${hours}h) · 세션 ${results.length}개 (OmO ${byRt("omo")}, omp ${byRt("omp")}, agy ${byRt("agy")}, Claude ${byRt("claude")}) · 합계 ${M(total)} tok · ${usd(totalCost)} · 캐시 쓰기 ${M(totalCw)} · 분석 ${((Date.now() - t0) / 1000).toFixed(1)}s${opts.dry ? " · dry(기록 안 함)" : ""}`,
 		`7일 중앙값: ${prior.length ? `${M(medTok)} tok / ${usd(medCost)} (${prior.length}일)` : "기록 없음"}`,
 		"",
 		...(ownerUse.sessions ? [msg().doctor.ownerExpensive(ownerUse.sessions, usd(ownerUse.cost)), ""] : []),

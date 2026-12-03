@@ -22,6 +22,15 @@ test("a day that cost nothing is cut by tokens, and an empty day has no rows", (
 	expect(sharesOf([], AT, 24)).toMatchObject({ rows: [], models: [], rest: { sessions: 0, pct: 100 } });
 });
 
+test("a mixed day with unpriced token-only sessions cuts by tokens so they are not hidden at 0%", () => {
+	const s = sharesOf([
+		{ kind: "orchestrator", name: "", models: { "gemini-4-neon-high": 0 }, modelTokens: { "gemini-4-neon-high": 900_000 }, cost: 0, tokens: 900_000 },
+		{ kind: "lane", name: "a", models: { "claude-opus-5-5": 10 }, modelTokens: { "claude-opus-5-5": 100_000 }, cost: 10, tokens: 100_000 },
+	], AT, 24);
+	expect(s.rows.map(r => [r.kind, r.model, r.pct])).toEqual([["orchestrator", "gemini-4-neon-high", 90], ["lane", "claude-opus-5-5", 10]]);
+	expect(s.models.map(m => [m.model, m.pct])).toEqual([["gemini-4-neon-high", 90], ["claude-opus-5-5", 10]]);
+});
+
 test("the screen reads the newest day's record, again only after the file changed; no file or no record is undefined", () => {
 	const dir = mkdtempSync(join(tmpdir(), "usage-share-"));
 	const file = join(dir, "token-audit.json");

@@ -13,12 +13,11 @@
 // A class' tokens are what its turns cost: a failed tool call is charged the tokens of the turn that issued it (split over that turn's calls),
 // a cut worker its whole session (a worker that reached a normal stop and only failed on a later wake is finished; just the turns after that stop are the
 // error class), a no-op wake the one turn it ran. Classes overlap (a cut worker also holds tool errors), so never add them up.
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DATA_DIR, HOME, writeAtomic } from "./config.ts";
-import { collectSessions, type Src } from "./session-sources.ts";
+import { collectSessions, eachSessionEvent, type Src } from "./session-sources.ts";
 
-type Json = Record<string, any>; // session lines are external jsonl; fields are read defensively
 export type Row = { name: string; count: number; tokens: number; share: number; chars?: number; noop?: number; lost?: number; top?: string; sample?: string };
 type Entry = { count: number; tokens: number; chars: number; noop: number; lost: number; sample: string; tools: Map<string, number> };
 type Tally = Map<string, Entry>;
@@ -101,37 +100,13 @@ const rows = (t: Tally, total: number): Row[] =>
 		};
 	}).sort((a, b) => b.tokens - a.tokens || b.count - a.count);
 
-// One pass over a jsonl file in 1 MB reads: the biggest session files are over 100 MB, so a file is never held whole.
-function eachLine(file: string, fn: (line: string) => void) {
-	const fd = openSync(file, "r");
-	const buf = Buffer.allocUnsafe(1 << 20);
-	const dec = new TextDecoder();
-	let tail = "";
-	try {
-		for (;;) {
-			const n = readSync(fd, buf, 0, buf.length, null);
-			if (!n) break;
-			const text = tail + dec.decode(buf.subarray(0, n), { stream: true });
-			let from = 0;
-			for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", from)) {
-				fn(text.slice(from, i));
-				from = i + 1;
-			}
-			tail = text.slice(from);
-		}
-	} finally {
-		closeSync(fd);
-	}
-	if (tail) fn(tail);
-}
-
 type Acc = { tokens: number; turns: number; roles: Tally; workers: Tally; toolErrors: Tally; repeats: Tally; errorTurns: Tally; toolOutput: Tally; wakes: Tally; skipped: number; emptyWorkers: number };
-const text = (blocks: unknown): string => (Array.isArray(blocks) ? blocks : []).map(b => (b && typeof b === "object" && typeof (b as Json).text === "string" ? (b as Json).text : "")).join("");
-const roleOf = (src: Src): string => (src.child ? "워커" : src.file.includes(".dotz-projects") ? "프로젝트" : src.label.startsWith("orchestrator") ? "오케스트레이터" : src.label.startsWith("lane") ? "레인" : "기타");
+const roleOf = (src: Src): string => (src.child ? "워커" : src.file.includes(".dotz-projects") ? "프로젝트" : src.target === "orchestrator" || src.label.startsWith("orchestrator") ? "오케스트레이터" : src.target?.startsWith("lane:") || src.label.startsWith("lane") ? "레인" : "기타");
 
 function scanFile(src: Src, since: number, acc: Acc) {
 	const role = roleOf(src);
 	const calls = new Map<string, { name: string; share: number }>();
+	let lastCall: { name: string; share: number } | undefined;
 	let lastSig = "", lastStop: string | null = null, cap = false, fileTokens = 0, turns = 0, stopTokens = 0, stopped = false;
 	let wake = "start", groupTokens = 0, groupTurns = 0, lastText = "";
 	const endGroup = () => {
@@ -145,42 +120,23 @@ function scanFile(src: Src, since: number, acc: Acc) {
 		endGroup();
 		wake = next;
 	};
-	eachLine(src.file, line => {
-		if (line.length < 20) return;
-		const head = line.slice(0, 300);
-		const isMsg = head.startsWith('{"type":"message"');
-		if (head.startsWith('{"type":"custom_message"')) return trigger(`cm:${head.match(/"customType":"([^"]+)"/)?.[1] ?? "?"}`);
-		if (!isMsg) return;
-		if (!cap) {
-			const h = line.slice(0, 1500);
-			if (h.includes("dotz task token cap") && h.includes("[fail]")) cap = true;
+	eachSessionEvent(src, ev => {
+		if (ev.kind === "custom") {
+			if (ev.injected && ev.name !== "agy:error") trigger(`cm:${ev.name}`);
+			return;
 		}
-		if (head.includes('"role":"custom"')) return trigger(`cm:${head.match(/"customType":"([^"]+)"/)?.[1] ?? "?"}`);
-		if (head.includes('"role":"user"')) {
-			const raw = line.slice(0, 900).match(/"(?:content|text)":"((?:[^"\\]|\\.){0,60})/)?.[1] ?? "";
-			let prefix = raw;
-			try {
-				prefix = JSON.parse(`"${raw}"`);
-			} catch {
-				// the 60-char cut can land inside an escape; the raw prefix still tells the source apart
-			}
-			return trigger(wakeOf(prefix));
+		if (ev.kind === "user") {
+			if (ev.hasCapFail) cap = true;
+			trigger(wakeOf(ev.textPrefix ?? ""));
+			return;
 		}
-		const isAssistant = head.includes('"role":"assistant"');
-		if (!isAssistant && !head.includes('"role":"toolResult"')) return;
-		const ts = Date.parse(head.match(/"timestamp":"([^"]+)"/)?.[1] ?? "");
-		if (!(ts >= since)) return;
-		let m: Json;
-		try {
-			m = JSON.parse(line).message ?? {};
-		} catch {
-			return; // the line being appended right now is cut short; the next run sees it whole
-		}
-		if (isAssistant) {
-			const tok = Number(m.usage?.totalTokens) || 0;
-			const toolCalls = (Array.isArray(m.content) ? m.content : []).filter((b: Json) => b?.type === "toolCall");
-			lastStop = m.stopReason ?? null;
-			if (m.stopReason === "error") bump(acc.errorTurns, classifyModelError(String(m.errorMessage ?? "")), tok, { sample: String(m.errorMessage ?? "").slice(0, 120) });
+		if (ev.kind !== "turn" && ev.kind !== "tool_result") return;
+		if (!(ev.ts >= since)) return;
+		if (ev.kind === "turn") {
+			if (ev.hasCapFail) cap = true;
+			const tok = ev.tokens;
+			lastStop = ev.stopReason;
+			if (ev.stopReason === "error") bump(acc.errorTurns, classifyModelError(ev.errorMessage ?? ""), tok, { sample: (ev.errorMessage ?? "").slice(0, 120) });
 			if (tok) {
 				acc.tokens += tok;
 				fileTokens += tok;
@@ -189,33 +145,33 @@ function scanFile(src: Src, since: number, acc: Acc) {
 				bump(acc.roles, role, tok);
 				groupTokens += tok;
 				groupTurns++;
-				lastText = text(m.content).trim();
+				lastText = (ev.text ?? "").trim();
 			}
-			if (m.stopReason === "stop") {
+			if (ev.stopReason === "stop") {
 				stopped = true;
 				stopTokens = fileTokens;
 			}
-			const share = tok / Math.max(1, toolCalls.length);
-			for (const c of toolCalls) {
-				calls.set(String(c.id), { name: String(c.name), share });
+			const share = tok / Math.max(1, ev.calls.length);
+			for (const c of ev.calls) {
+				const rec = { name: String(c.name ?? "?"), share };
+				lastCall = rec;
+				if (c.id) calls.set(c.id, rec);
 				const sig = `${c.name}${JSON.stringify(c.arguments ?? {})}`;
-				if (sig === lastSig) bump(acc.repeats, String(c.name), share, { sample: sig.slice(0, 120) });
+				if (sig === lastSig) bump(acc.repeats, String(c.name ?? "?"), share, { sample: sig.slice(0, 120) });
 				else lastSig = sig;
 			}
 			return;
 		}
-		const call = calls.get(String(m.toolCallId));
-		const name = String(m.toolName ?? call?.name ?? "?");
-		const body = text(m.content);
-		bump(acc.toolOutput, name, Math.round(body.length / 4), { chars: body.length });
-		if (m.isError) bump(acc.toolErrors, classifyToolError(body), call?.share ?? 0, { tool: name, sample: body.slice(0, 120).replace(/\s+/g, " ") });
-	});
+		if (ev.text.includes("dotz task token cap") && ev.text.includes("[fail]")) cap = true;
+		const call = (ev.toolCallId ? calls.get(ev.toolCallId) : undefined) ?? lastCall;
+		const name = ev.toolName ?? call?.name ?? "?";
+		bump(acc.toolOutput, name, Math.round(ev.text.length / 4), { chars: ev.text.length });
+		if (ev.isError) bump(acc.toolErrors, classifyToolError(ev.text), call?.share ?? 0, { tool: name, sample: ev.text.slice(0, 120).replace(/\s+/g, " ") });
+	}, { includeToolResults: true });
 	endGroup();
 	if (!src.child) return;
 	if (!turns) acc.emptyWorkers++;
 	else if (!cap && stopped && lastStop === "error") {
-		// It answered and stopped normally; only a later wake died (the follow-up or notification found its launch gone). That is a finished worker,
-		// and the error class holds just the turns after the last stop (count = the cut wakes that cost tokens; the failed turn itself is charged 0).
 		bump(acc.workers, FRESH_WORKER, stopTokens);
 		if (fileTokens > stopTokens) bump(acc.workers, ERR_CUT, fileTokens - stopTokens);
 	} else bump(acc.workers, cap ? CAP : lastStop === "stop" ? FRESH_WORKER : lastStop === "error" ? ERR_CUT : TOOL_CUT, fileTokens);

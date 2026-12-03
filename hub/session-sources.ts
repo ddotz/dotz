@@ -1,33 +1,58 @@
-// Session files of both runtimes for the token audits (the gateway's nightly hub/token-audit.ts and the /token-audit
-// command in extension/token-audit.ts). No config import, so the agent-side extension can load it.
 import type { Dirent } from "node:fs";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { basename, join, relative } from "node:path";
 import { ompSessionsDir } from "./omp-dirs.ts";
+export { eachSessionEvent } from "./session-events.ts";
 
-export type Runtime = "omp" | "omo";
-// target: the model target the session runs on (orchestrator | lane:<name>), for a worker its parent's; parent: an OmO task worker's parent session id.
+export type Runtime = "omp" | "omo" | "agy" | "claude";
 export type Src = { file: string; label: string; child: boolean; runtime: Runtime; requested?: string; target?: string; parent?: string };
 export type Words = { orchestrator: string; lane: string; worker: string };
 type SourceOptions = { home: string; dataDir: string; roots?: { dir: string; runtime: Runtime }[]; omoStores?: string | false; words?: Words };
 
 const KO: Words = { orchestrator: "오케스트레이터", lane: "레인", worker: "워커" };
 const SKIP_DIRS = ["resident-blobs", "extensions", "session-holders"];
-// OmO events that start a turn without the owner (a task completion, a monitor line, a goal continuation). Bookkeeping
-// entries OmO writes around every turn (todo state, oauth binding, rules scan) do not count as a wake.
 export const OMO_WAKE = new Set(["goal-continuation", "omo-senpi:wake", "senpi-monitor:notification", "senpi-codemode:notification", "senpi-terminal:notification"]);
+const UUID_FILE_RE = /([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/;
+const AGY_BRAIN_RE = /\/brain\/([0-9a-f]{8}-[0-9a-f-]{27})\/\.system_generated\/logs\/transcript\.jsonl$/;
+const RUNTIME_TAG: Record<Runtime, string> = { omo: "OmO", omp: "omp", agy: "agy", claude: "Claude" };
 
-// OmO keeps task workers outside the session tree, in the task stores this file lists (<store>/children/<id>/sessions/<id>/).
-const defaultRoots = (home: string): { dir: string; runtime: Runtime }[] => [
-	{ dir: join(home, ".omo", "agent", "sessions"), runtime: "omo" },
-	{ dir: ompSessionsDir(process.env, home), runtime: "omp" },
-];
+export function sessionIdOf(file: string): string | undefined {
+	return file.match(UUID_FILE_RE)?.[1] ?? file.match(AGY_BRAIN_RE)?.[1];
+}
 
-// A session folder is named after the cwd: omp "-<home-relative path with / as ->" (absolute outside home "--<path>--"),
-// OmO always "--<absolute path>--".
+function defaultRoots(home: string, dataDir: string): { dir: string; runtime: Runtime }[] {
+	const roots: { dir: string; runtime: Runtime }[] = [
+		{ dir: join(home, ".omo", "agent", "sessions"), runtime: "omo" },
+		{ dir: ompSessionsDir(process.env, home), runtime: "omp" },
+		{ dir: join(home, ".claude", "projects"), runtime: "claude" },
+	];
+	const seen = new Set<string>();
+	const addAgy = (dir: string) => {
+		if (!dir || seen.has(dir)) return;
+		seen.add(dir);
+		roots.push({ dir, runtime: "agy" });
+	};
+	if (process.env.AGY_GEMINI_DIR) addAgy(process.env.AGY_GEMINI_DIR);
+	addAgy(join(home, ".gemini"));
+	addAgy(join(dataDir, "runtime", "agy"));
+	try {
+		for (const e of readdirSync(join(dataDir, "lanes"), { withFileTypes: true })) {
+			if (e.isDirectory()) addAgy(join(dataDir, "lanes", e.name, "agy"));
+		}
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+	}
+	return roots;
+}
+
 export function projectLabel(dir: string, home: string, dataDir: string, words: Words = KO): string {
 	const name = dir.replace(/(?<=.)--$/, "");
-	for (const orch of [`-${relative(home, dataDir).replace(/\//g, "-")}`, `-${dataDir.replace(/\//g, "-")}`]) {
+	const candidates = [
+		`-${relative(home, dataDir).replace(/\//g, "-")}`,
+		`-${dataDir.replace(/\//g, "-")}`,
+		dataDir.replace(/[/.]/g, "-"),
+	];
+	for (const orch of candidates) {
 		if (name === orch) return words.orchestrator;
 		const lane = name.match(new RegExp(`^${orch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-lanes-(.+)-worktree$`));
 		if (lane) return `${words.lane} ${lane[1]}`;
@@ -35,34 +60,122 @@ export function projectLabel(dir: string, home: string, dataDir: string, words: 
 	if (dir.startsWith("--")) return `/${dir.replace(/^--|--$/g, "").replace(/-/g, "/")}`;
 	return `~/${dir.replace(/^-/, "")}`;
 }
-// The same folder as a model target (hub/model-guard.ts model-picks.json keys), undefined outside dotz's own folders.
+
 const targetOf = (dir: string, home: string, dataDir: string): string | undefined => {
 	const label = projectLabel(dir, home, dataDir, { orchestrator: "\0o", lane: "\0l", worker: "" });
 	return label === "\0o" ? "orchestrator" : label.startsWith("\0l ") ? `lane:${label.slice(3)}` : undefined;
 };
 
+type SessionMeta = { label: string; target?: string };
+
+function readDotzSessionMap(dataDir: string, words: Words): Map<string, SessionMeta> {
+	const map = new Map<string, SessionMeta>();
+	const put = (file: unknown, meta: SessionMeta) => {
+		if (typeof file === "string" && file) map.set(file, meta);
+	};
+	const readJson = (file: string): Record<string, unknown> | undefined => {
+		try {
+			return JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code === "ENOENT" || code === "ENOTDIR" || e instanceof SyntaxError) return undefined;
+			throw e;
+		}
+	};
+	const orch = readJson(join(dataDir, "orchestrator.json"));
+	put(orch?.sessionFile, { label: words.orchestrator, target: "orchestrator" });
+	try {
+		for (const e of readdirSync(join(dataDir, "conv-sessions"), { withFileTypes: true })) {
+			if (!e.isDirectory()) continue;
+			const st = readJson(join(dataDir, "conv-sessions", e.name, "state.json"));
+			const key = typeof st?.key === "string" ? st.key : e.name;
+			put(st?.sessionFile, { label: key === "main" ? words.orchestrator : `${words.orchestrator} ${key}`, target: "orchestrator" });
+		}
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+	}
+	try {
+		for (const e of readdirSync(join(dataDir, "lanes"), { withFileTypes: true })) {
+			if (!e.isDirectory()) continue;
+			const lane = readJson(join(dataDir, "lanes", e.name, "lane.json"));
+			const name = typeof lane?.name === "string" ? lane.name : e.name;
+			put(lane?.sessionFile, { label: `${words.lane} ${name}`, target: `lane:${name}` });
+		}
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+	}
+	return map;
+}
+
+function readHeadChunk(file: string, bytes = 4096): string {
+	let fd: number | undefined;
+	try {
+		fd = openSync(file, "r");
+		const buf = Buffer.allocUnsafe(bytes);
+		const n = readSync(fd, buf, 0, bytes, 0);
+		return buf.toString("utf8", 0, n);
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return "";
+		throw e;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+function peekAgyTranscript(file: string): { parent?: string; orchestrator?: boolean } {
+	const head = readHeadChunk(file, 4096);
+	const nl = head.indexOf("\n");
+	const first = nl >= 0 ? head.slice(0, nl) : head;
+	try {
+		const o = JSON.parse(first) as Record<string, unknown>;
+		const content = String(o.content ?? "");
+		if (o.type === "SYSTEM_MESSAGE") {
+			const sender = /\bsender=([0-9a-f]{8}-[0-9a-f-]{27})\b/.exec(content)?.[1];
+			if (sender) return { parent: sender };
+		}
+		if (o.type === "USER_INPUT" && (content.includes("[dotz gateway]") || content.includes("[handover]"))) return { orchestrator: true };
+	} catch (e) {
+		if (!(e instanceof SyntaxError)) throw e;
+		const sender = /\bsender=([0-9a-f]{8}-[0-9a-f-]{27})\b/.exec(head)?.[1];
+		if (head.includes('"type":"SYSTEM_MESSAGE"') && sender) return { parent: sender };
+		if (head.includes('"type":"USER_INPUT"') && (head.includes("[dotz gateway]") || head.includes("[handover]"))) return { orchestrator: true };
+	}
+	return {};
+}
+
 export function collectSessions(since: number, opts: SourceOptions): Src[] {
 	const words = opts.words ?? KO;
 	const out: Src[] = [];
+	const seen = new Set<string>();
+	const push = (src: Src) => {
+		if (seen.has(src.file)) return;
+		seen.add(src.file);
+		out.push(src);
+	};
 	const fresh = (p: string) => {
 		try {
 			return statSync(p).mtimeMs >= since;
-		} catch {
-			return false;
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return false;
+			throw e;
 		}
 	};
-	const tag = (runtime: Runtime) => (runtime === "omo" ? "OmO" : "omp");
-	const walk = (root: string, runtime: Runtime, dir: string, depth: number) => {
+	const sessionMap = readDotzSessionMap(opts.dataDir, words);
+	const walkPi = (root: string, runtime: "omo" | "omp", dir: string, depth: number) => {
 		let entries: Dirent[] = [];
 		try {
 			entries = readdirSync(dir, { withFileTypes: true });
-		} catch {
-			return;
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return;
+			throw e;
 		}
 		for (const e of entries) {
 			const p = join(dir, e.name);
 			if (e.isDirectory()) {
-				if (depth > 0 && !e.name.endsWith("-artifacts") && !SKIP_DIRS.includes(e.name)) walk(root, runtime, p, depth - 1);
+				if (depth > 0 && !e.name.endsWith("-artifacts") && !SKIP_DIRS.includes(e.name)) walkPi(root, runtime, p, depth - 1);
 				continue;
 			}
 			if (!e.name.endsWith(".jsonl") || !fresh(p)) continue;
@@ -71,14 +184,114 @@ export function collectSessions(since: number, opts: SourceOptions): Src[] {
 			const child = parts.length >= 3;
 			const id = e.name.match(/_([0-9a-f]{8})/)?.[1] ?? e.name.replace(/\.jsonl$/, "");
 			const target = targetOf(parts[0], opts.home, opts.dataDir);
-			out.push({ file: p, child, runtime, label: `${child ? `${project} ${words.worker} ${e.name.replace(/\.jsonl$/, "")}` : `${project} ${id}`} [${tag(runtime)}]`, ...(target ? { target } : {}) });
+			push({ file: p, child, runtime, label: `${child ? `${project} ${words.worker} ${e.name.replace(/\.jsonl$/, "")}` : `${project} ${id}`} [${RUNTIME_TAG[runtime]}]`, ...(target ? { target } : {}) });
 		}
 	};
-	for (const r of opts.roots ?? defaultRoots(opts.home)) walk(r.dir, r.runtime, r.dir, 3);
+	const walkAgy = (root: string) => {
+		const brain = existsSync(join(root, "antigravity-cli", "brain")) ? join(root, "antigravity-cli", "brain") : root;
+		let dirs: Dirent[] = [];
+		try {
+			dirs = readdirSync(brain, { withFileTypes: true });
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return;
+			throw e;
+		}
+		const laneRel = relative(join(opts.dataDir, "lanes"), root).split("/");
+		const laneDirName = laneRel.length === 2 && laneRel[0] && laneRel[0] !== ".." && laneRel[1] === "agy" ? laneRel[0] : undefined;
+		for (const e of dirs) {
+			if (!e.isDirectory()) continue;
+			const p = join(brain, e.name, ".system_generated", "logs", "transcript.jsonl");
+			if (!fresh(p)) continue;
+			const shortId = e.name.slice(0, 8);
+			const mapped = sessionMap.get(p);
+			if (mapped) {
+				push({ file: p, child: false, runtime: "agy", label: `${mapped.label} ${shortId} [agy]`, ...(mapped.target ? { target: mapped.target } : {}) });
+				continue;
+			}
+			const peek = peekAgyTranscript(p);
+			if (peek.parent) {
+				push({ file: p, child: true, runtime: "agy", parent: peek.parent, label: `${words.worker} ${shortId} [agy]` });
+				continue;
+			}
+			if (laneDirName) {
+				push({ file: p, child: false, runtime: "agy", target: `lane:${laneDirName}`, label: `${words.lane} ${laneDirName} ${shortId} [agy]` });
+				continue;
+			}
+			if (peek.orchestrator) {
+				push({ file: p, child: false, runtime: "agy", target: "orchestrator", label: `${words.orchestrator} ${shortId} [agy]` });
+				continue;
+			}
+			push({ file: p, child: false, runtime: "agy", label: `agy ${shortId} [agy]` });
+		}
+	};
+	const walkClaude = (root: string) => {
+		let projects: Dirent[] = [];
+		try {
+			projects = readdirSync(root, { withFileTypes: true });
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return;
+			throw e;
+		}
+		for (const proj of projects) {
+			if (!proj.isDirectory()) continue;
+			const projDir = join(root, proj.name);
+			let entries: Dirent[] = [];
+			try {
+				entries = readdirSync(projDir, { withFileTypes: true });
+			} catch (e) {
+				const code = (e as NodeJS.ErrnoException)?.code;
+				if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") continue;
+				throw e;
+			}
+			const project = projectLabel(proj.name, opts.home, opts.dataDir, words);
+			const target = targetOf(proj.name, opts.home, opts.dataDir);
+			for (const e of entries) {
+				const p = join(projDir, e.name);
+				if (e.isFile() && e.name.endsWith(".jsonl") && fresh(p)) {
+					const mapped = sessionMap.get(p);
+					const shortId = e.name.replace(/\.jsonl$/, "").slice(0, 8);
+					if (mapped) {
+						push({ file: p, child: false, runtime: "claude", label: `${mapped.label} ${shortId} [Claude]`, ...(mapped.target ? { target: mapped.target } : {}) });
+					} else {
+						push({ file: p, child: false, runtime: "claude", label: `${project} ${shortId} [Claude]`, ...(target ? { target } : {}) });
+					}
+				} else if (e.isDirectory()) {
+					const subDir = join(p, "subagents");
+					let subs: Dirent[] = [];
+					try {
+						subs = readdirSync(subDir, { withFileTypes: true });
+					} catch (e2) {
+						const code = (e2 as NodeJS.ErrnoException)?.code;
+						if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") continue;
+						throw e2;
+					}
+					for (const sub of subs) {
+						if (!sub.isFile() || !sub.name.endsWith(".jsonl")) continue;
+						const sp = join(subDir, sub.name);
+						if (!fresh(sp)) continue;
+						const sid = basename(sub.name, ".jsonl");
+						push({ file: sp, child: true, runtime: "claude", parent: e.name, label: `${project} ${words.worker} ${sid} [Claude]` });
+					}
+				}
+			}
+		}
+	};
+	for (const r of opts.roots ?? defaultRoots(opts.home, opts.dataDir)) {
+		if (r.runtime === "agy") walkAgy(r.dir);
+		else if (r.runtime === "claude") walkClaude(r.dir);
+		else walkPi(r.dir, r.runtime, r.dir, 3);
+	}
 	let stores: string[] = [];
-	if (opts.omoStores !== false) try {
-		stores = Object.keys(JSON.parse(readFileSync(opts.omoStores ?? join(opts.home, ".omo", "agent", "rpc", "task-stores.json"), "utf8")).stores ?? {});
-	} catch {}
+	if (opts.omoStores !== false) {
+		try {
+			stores = Object.keys(JSON.parse(readFileSync(opts.omoStores ?? join(opts.home, ".omo", "agent", "rpc", "task-stores.json"), "utf8")).stores ?? {});
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException)?.code;
+			if (code !== "ENOENT" && code !== "ENOTDIR" && !(e instanceof SyntaxError)) throw e;
+		}
+	}
 	for (const store of stores) {
 		const children = join(store, "children");
 		if (!existsSync(children)) continue;
@@ -87,20 +300,35 @@ export function collectSessions(since: number, opts: SourceOptions): Src[] {
 			let files: string[] = [];
 			try {
 				files = readdirSync(dir).filter(f => f.endsWith(".jsonl") && fresh(join(dir, f)));
-			} catch {
-				continue;
+			} catch (e) {
+				const code = (e as NodeJS.ErrnoException)?.code;
+				if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") continue;
+				throw e;
 			}
 			let t: Record<string, any> = {};
 			try {
 				t = JSON.parse(readFileSync(join(store, "tasks", `${tid}.json`), "utf8"));
-			} catch {}
+			} catch (e) {
+				const code = (e as NodeJS.ErrnoException)?.code;
+				if (code !== "ENOENT" && !(e instanceof SyntaxError)) throw e;
+			}
 			const name = t.name && t.name !== tid ? String(t.name) : String(t.task_summary ?? tid).slice(0, 40);
 			const rq = t.requested_model;
 			const parent = typeof t.parent_session_id === "string" ? { parent: t.parent_session_id } : {};
-			for (const f of files) out.push({ file: join(dir, f), child: true, runtime: "omo", label: `task:${name} (${tid}) [OmO]`, ...(rq?.model_id ? { requested: `${rq.provider}/${rq.model_id}` } : {}), ...parent });
+			for (const f of files) push({ file: join(dir, f), child: true, runtime: "omo", label: `task:${name} (${tid}) [OmO]`, ...(rq?.model_id ? { requested: `${rq.provider}/${rq.model_id}` } : {}), ...parent });
 		}
 	}
 	return out;
+}
+
+export function addErrorTurn(s: { errTurns: number; maxErrStreak: number; errCodes: Record<string, number>; compactErr: number }, streak: number, ev: { statusCode?: string; errorMessage?: string }): number {
+	s.errTurns++;
+	const next = streak + 1;
+	s.maxErrStreak = Math.max(s.maxErrStreak, next);
+	const code = ev.statusCode ?? String(ev.errorMessage ?? "").match(/\b([45]\d\d)\b/)?.[1] ?? "other";
+	s.errCodes[code] = (s.errCodes[code] ?? 0) + 1;
+	if (/compaction/i.test(ev.errorMessage ?? "")) s.compactErr++;
+	return next;
 }
 
 // What a session scan adds up per turn, shared by the nightly audit (hub/token-audit.ts) and the /token-audit command (extension/token-audit.ts).

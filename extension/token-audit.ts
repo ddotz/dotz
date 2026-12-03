@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { baseLanguage, systemLanguage } from "../hub/language.ts";
-import { addBigContext, addToolCalls, addTurn, addWake, collectSessions, newStreaks, OMO_WAKE, type Runtime, type Src } from "../hub/session-sources.ts";
+import { addBigContext, addErrorTurn, addToolCalls, addTurn, addWake, collectSessions, eachSessionEvent, newStreaks, OMO_WAKE, type Runtime, type Src } from "../hub/session-sources.ts";
 import { dataDir } from "./guard-config.ts";
 
 const BUST_UNCACHED = 50_000;
@@ -264,6 +264,8 @@ const expensiveMatcher = (entries: readonly string[]) => {
 	return (model: string) => names.some(n => model.toLowerCase().includes(n));
 };
 
+const AGY_NON_WAKE = new Set(["agy:error", "agy:system"]);
+
 function analyze(src: Src, since: number, isExpensive: (model: string) => boolean): Stats {
 	const s: Stats = {
 		src, intended: src.requested, turns: 0, tokens: 0, cost: 0, cw: 0, cr: 0, out: 0, maxCtx: 0, compactions: 0, busts: [], explained: {}, bigNew: 0,
@@ -276,85 +278,64 @@ function analyze(src: Src, since: number, isExpensive: (model: string) => boolea
 	let prevStop = "stop";
 	let errStreak = 0, readTok = 0, readCost = 0;
 	const run = newStreaks();
-	let omoLong = false;
-	const text = readFileSync(src.file, "utf8");
-	for (const line of text.split("\n")) {
-		if (line.length < 20) continue;
-		let entry: any;
-		try {
-			entry = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		const ts = Date.parse(entry.timestamp ?? "");
-		if (entry.type === "compaction") {
+	let longTtl = false;
+	eachSessionEvent(src, ev => {
+		const ts = ev.ts;
+		if (ev.kind === "compaction") {
 			compacted = true;
 			run.big = 0;
-			if (!(ts < since)) s.compactions++;
-			continue;
-		}
-		if (entry.type === "model_change") {
-			modelChanged = true;
-			if (entry.reason !== "fallback" && entry.provider && entry.modelId) s.intended = `${entry.provider}/${entry.modelId}`;
-			continue;
-		}
-		if (entry.type === "ttsr_injection") {
-			if (!(ts < since)) s.ttsr++;
-			continue;
-		}
-		if (entry.type === "thinking_level_change") {
-			thinkChanged = true;
-			continue;
-		}
-		if (entry.type === "custom" || entry.type === "custom_message") {
-			const kind = String(entry.customType ?? entry.message?.customType ?? "custom");
-			events.push(kind);
-			if (/warm|keepalive/i.test(kind)) s.warmings++;
-			continue;
-		}
-		if (entry.type !== "message") continue;
-		const m = entry.message ?? {};
-		if (m.role === "user") {
-			user = true;
-			continue;
-		}
-		if (m.role === "custom") {
-			events.push(String(m.customType ?? "custom"));
-			continue;
-		}
-		if (m.role !== "assistant") continue;
-		const inWindow = ts >= since;
-		const u = m.usage ?? {};
-		const tokens = u.totalTokens ?? 0;
-		const cost = u.cost?.total ?? 0;
-		const cw = u.cacheWrite ?? 0;
-		const cr = u.cacheRead ?? 0;
-		const ctx = (u.input ?? 0) + cr + cw;
-		const uncached = cw + (u.input ?? 0);
-		const model = `${m.provider}/${m.model}`;
-		const calls = (Array.isArray(m.content) ? m.content : []).filter((c: any) => c?.type === "toolCall");
-		const newTurn = prevStop !== "toolUse";
-		if (m.stopReason === "error") {
-			if (inWindow) {
-				s.errTurns++;
-				errStreak++;
-				s.maxErrStreak = Math.max(s.maxErrStreak, errStreak);
-				const code = String(String(m.errorMessage ?? "").match(/\b([45]\d\d)\b/)?.[1] ?? "other");
-				s.errCodes[code] = (s.errCodes[code] ?? 0) + 1;
-				if (/compaction/i.test(m.errorMessage ?? "")) s.compactErr++;
+			if (!(ts < since)) {
+				s.compactions++;
+				if (ev.tokens) {
+					s.tokens += ev.tokens;
+					s.cr += ev.cr ?? 0;
+					s.out += ev.out ?? 0;
+				}
 			}
+			return;
+		}
+		if (ev.kind === "model_change") {
+			modelChanged = true;
+			if (!ev.fallback && ev.model) s.intended = ev.model;
+			return;
+		}
+		if (ev.kind === "ttsr") {
+			if (!(ts < since)) s.ttsr++;
+			return;
+		}
+		if (ev.kind === "thinking_change") {
+			thinkChanged = true;
+			return;
+		}
+		if (ev.kind === "custom") {
+			events.push(ev.name);
+			if (ev.warming) s.warmings++;
+			return;
+		}
+		if (ev.kind === "user") {
+			user = true;
+			return;
+		}
+		if (ev.kind !== "turn") return;
+		const inWindow = ts >= since;
+		const { tokens, cost, cw, cr, out, model, calls } = ev;
+		const ctx = ev.input + cr + cw;
+		const uncached = cw + ev.input;
+		const newTurn = prevStop !== "toolUse";
+		if (ev.stopReason === "error") {
+			if (inWindow) errStreak = addErrorTurn(s, errStreak, ev);
 			prevStop = "error";
-			if (!tokens) continue;
+			if (!tokens) return;
 		} else errStreak = 0;
 		if (!tokens) {
-			prevStop = m.stopReason ?? "stop";
-			continue;
+			prevStop = ev.stopReason;
+			return;
 		}
 		if (inWindow) {
-			addTurn(s, ts, { tokens, cost, cw, cr, out: u.output ?? 0, ctx });
+			addTurn(s, ts, { tokens, cost, cw, cr, out, ctx });
 			if (cr) {
 				readTok += cr;
-				readCost += u.cost?.cacheRead ?? 0;
+				readCost += ev.cacheReadCost;
 			}
 			if (isExpensive(model)) {
 				s.expensive++;
@@ -365,13 +346,12 @@ function analyze(src: Src, since: number, isExpensive: (model: string) => boolea
 				const gapMin = (ts - prev.ts) / 60e3;
 				const why = compacted ? "compaction" : modelChanged ? "model change" : thinkChanged ? "thinking change" : gapMin > prev.ttlMin ? `gap>${prev.ttlMin}m` : "";
 				if (why) s.explained[why] = (s.explained[why] ?? 0) + 1;
-				else if (cr < prev.ctx * 0.8) s.busts.push({ ts, uncached, cr, prevCtx: prev.ctx, cost: (u.cost?.cacheWrite ?? 0) + (u.cost?.input ?? 0), events: [...new Set(events)] });
+				else if (cr < prev.ctx * 0.8) s.busts.push({ ts, uncached, cr, prevCtx: prev.ctx, cost: ev.cacheWriteCost + ev.inputCost, events: [...new Set(events)] });
 				else s.bigNew++;
 			}
-			// OmO writes bookkeeping entries around every turn; only its wake events start a turn without the owner.
-			const wakeBy = src.runtime === "omo" ? events.filter(e => OMO_WAKE.has(e)) : events;
+			const wakeBy = src.runtime === "omo" ? events.filter(e => OMO_WAKE.has(e)) : src.runtime === "agy" ? events.filter(e => !AGY_NON_WAKE.has(e)) : events;
 			if (newTurn && !user && wakeBy.length) {
-				if (!calls.length && (u.output ?? 0) <= IDLE_OUT) {
+				if (!calls.length && out <= IDLE_OUT) {
 					addWake(s, wakeBy.at(-1) ?? "custom", tokens, cost);
 				}
 			}
@@ -383,15 +363,13 @@ function analyze(src: Src, since: number, isExpensive: (model: string) => boolea
 			addToolCalls(s, run, calls, tokens, cost);
 		}
 		s.intended ??= model;
-		// omp reports the cache TTL in cttl. OmO's record has no TTL (senpi's claude-sdk-oauth usage drops cacheWrite1h), so
-		// its TTL is what the session showed: a cache read after a gap over 5 minutes means the 1h cache (PI_CACHE_RETENTION=long).
-		if (src.runtime === "omo" && prev && ts - prev.ts > 5 * 60e3 && cr >= prev.ctx * 0.8) omoLong = true;
-		const ttlMin = u.cttl?.ephemeral1h ? 60 : u.cttl?.ephemeral5m ? 5 : src.runtime === "omo" ? (omoLong ? 60 : 5) : (prev?.ttlMin ?? 5);
+		if ((src.runtime === "omo" || src.runtime === "agy") && prev && ts - prev.ts > 5 * 60e3 && cr >= prev.ctx * 0.8) longTtl = true;
+		const ttlMin = ev.ttlMin ?? (src.runtime === "omo" || src.runtime === "agy" ? (longTtl ? 60 : 5) : (prev?.ttlMin ?? 5));
 		prev = { ts, ctx, ttlMin };
-		prevStop = m.stopReason ?? "stop";
+		prevStop = ev.stopReason;
 		events = [];
 		compacted = modelChanged = thinkChanged = user = false;
-	}
+	});
 	s.readRate = readTok ? readCost / readTok : 0;
 	return s;
 }

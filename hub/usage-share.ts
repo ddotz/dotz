@@ -15,24 +15,41 @@ export type ModelShare = { model: string; cost: number; pct: number };
 // One thing the screen offers to fix (hub/token-audit.ts fixesOf); "check" has no apply, only "check the cause". applied_at: the owner applied it after this audit.
 export type FixRow = { id: string; fix: "watch" | "compact" | "worker" | "check"; who: { kind: ShareRow["kind"]; name: string }; cost: number; n?: number; target?: string; watch?: string; model?: string; applied_at?: number };
 export type UseShare = { at: number; hours: number; cost: number; tokens: number; sessions: number; rows: ShareRow[]; models: ModelShare[]; rest: { sessions: number; pct: number }; fixes?: FixRow[] };
-export type SessionUse = { kind: ShareRow["kind"]; name: string; models: Record<string, number>; cost: number; tokens: number };
+export type SessionUse = { kind: ShareRow["kind"]; name: string; models: Record<string, number>; modelTokens?: Record<string, number>; cost: number; tokens: number };
 
 const round = (n: number, d = 2): number => Number(n.toFixed(d));
-const top = (models: Record<string, number>): string => Object.entries(models).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+const top = (models: Record<string, number>, fallback: Record<string, number> | undefined, preferTokens: boolean): string => {
+	const byTok = fallback ? Object.entries(fallback).sort((a, b) => b[1] - a[1]) : [];
+	if (preferTokens && (byTok[0]?.[1] ?? 0) > 0) return byTok[0]![0];
+	const byCost = Object.entries(models).sort((a, b) => b[1] - a[1]);
+	if ((byCost[0]?.[1] ?? 0) > 0) return byCost[0]![0];
+	return byTok[0]?.[0] ?? byCost[0]?.[0] ?? "";
+};
 
-// Pure: the rows at or over `min` of the spend (by cost; by tokens on a day that cost nothing), biggest first, the models the same way,
-// and what the rest adds up to.
 export function sharesOf(list: SessionUse[], at: number, hours: number, min = SHARE_MIN): UseShare {
 	const cost = list.reduce((a, s) => a + s.cost, 0), tokens = list.reduce((a, s) => a + s.tokens, 0);
-	const part = (c: number, t: number): number => (cost > 0 ? c / cost : tokens > 0 ? t / tokens : 0);
+	const unpricedTokens = list.reduce((a, s) => a + (s.cost === 0 && s.tokens > 0 ? s.tokens : 0), 0);
+	const byTokens = cost <= 0 || (tokens > 0 && unpricedTokens / tokens >= SHARE_MIN);
+	const part = (c: number, t: number): number => (byTokens ? (tokens > 0 ? t / tokens : 0) : cost > 0 ? c / cost : tokens > 0 ? t / tokens : 0);
 	const rows = list
-		.map((s): ShareRow => ({ kind: s.kind, name: s.name, model: top(s.models), cost: round(s.cost), tokens: s.tokens, pct: round(part(s.cost, s.tokens) * 100, 1) }))
+		.map((s): ShareRow => ({ kind: s.kind, name: s.name, model: top(s.models, s.modelTokens, byTokens), cost: round(s.cost), tokens: s.tokens, pct: round(part(s.cost, s.tokens) * 100, 1) }))
 		.filter(r => r.pct >= min * 100)
 		.sort((a, b) => b.pct - a.pct);
-	const byModel: Record<string, number> = {};
-	for (const s of list) for (const [m, c] of Object.entries(s.models)) byModel[m] = (byModel[m] ?? 0) + c;
-	const models = Object.entries(byModel)
-		.map(([model, c]) => ({ model, cost: round(c), pct: round(cost > 0 ? (c / cost) * 100 : 0, 1) }))
+	const byModelCost: Record<string, number> = {};
+	const byModelTok: Record<string, number> = {};
+	for (const s of list) {
+		for (const [m, c] of Object.entries(s.models)) byModelCost[m] = (byModelCost[m] ?? 0) + c;
+		if (s.modelTokens) for (const [m, t] of Object.entries(s.modelTokens)) byModelTok[m] = (byModelTok[m] ?? 0) + t;
+	}
+	const modelKeys = new Set([...Object.keys(byModelCost), ...Object.keys(byModelTok)]);
+	const modelTokTotal = Object.values(byModelTok).reduce((a, t) => a + t, 0);
+	const models = [...modelKeys]
+		.map(model => {
+			const c = byModelCost[model] ?? 0;
+			const t = byModelTok[model] ?? 0;
+			const pct = byTokens && modelTokTotal > 0 ? (t / modelTokTotal) * 100 : cost > 0 ? (c / cost) * 100 : 0;
+			return { model, cost: round(c), pct: round(pct, 1) };
+		})
 		.filter(m => m.pct >= min * 100)
 		.sort((a, b) => b.pct - a.pct);
 	const shown = rows.reduce((a, r) => a + r.pct, 0);
