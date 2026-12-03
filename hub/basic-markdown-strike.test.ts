@@ -37,12 +37,13 @@ test("a pair inside bold, italics and quotes still strikes", async () => {
 });
 
 test("file:// links render as path chips with decoded data-path and clickable preview wiring", async () => {
-	const src = "보고서는 [analysis_report.md](file:///tmp/work/analysis_report.md)와 [파일(수정).xlsx](file:///tmp/내%20파일(수정).xlsx), [hub.ts](file:///tmp/hub.ts#L10-L20), [261203](file:///tmp/files/261203)에 있어요.";
+	const src = "보고서는 [analysis_report.md](file:///tmp/work/analysis_report.md)와 [파일(수정).xlsx](file:///tmp/내%20파일(수정).xlsx), [보고서 (2).pdf](file:///tmp/내 폴더/보고서 (2).pdf), [hub.ts](file:///tmp/hub.ts#L10-L20), [261203](file:///tmp/files/261203)에 있어요.";
 	const html = await inline(src);
 	expect(html).not.toContain("file://");
 	expect(html).not.toContain("<a ");
 	expect(html).toContain('data-path="/tmp/work/analysis_report.md"');
 	expect(html).toContain('data-path="/tmp/내 파일(수정).xlsx"');
+	expect(html).toContain('data-path="/tmp/내 폴더/보고서 (2).pdf"');
 	expect(html).toContain(">hub.ts:10-20</code>");
 	expect(html).toContain(">261203</code>");
 	const wired = await ev<{ fp: string[]; plain: string[] }>(view, `(() => {
@@ -52,6 +53,26 @@ test("file:// links render as path chips with decoded data-path and clickable pr
 		const all = [...d.querySelectorAll("code.path")];
 		return { fp: all.filter(c => c.classList.contains("fp")).map(c => c.textContent), plain: all.filter(c => !c.classList.contains("fp")).map(c => c.textContent) };
 	})()`);
-	expect(wired.fp).toEqual(["analysis_report.md", "파일(수정).xlsx", "hub.ts:10-20"]);
+	expect(wired.fp).toEqual(["analysis_report.md", "파일(수정).xlsx", "보고서 (2).pdf", "hub.ts:10-20"]);
 	expect(wired.plain).toEqual(["261203"]);
+});
+
+test("notice helpers and lane plainKo strip file:// links cleanly without corrupting paths or hashes", async () => {
+	const res = await ev<{ codeHtml: string; partsTitle: string; plainTitle: string; bodyFp: string[]; laneText: string }>(view, `(() => {
+		const text = "수정: [control.ts](file:///tmp/59e1975e/control.ts#L5-L9)와 [파일(수정).xlsx](file:///tmp/내 폴더/파일(수정).xlsx) 확인했어요.";
+		const codeHtml = inline(ntCode(text));
+		const parts = ntParts({ title: "수정: [파일(수정).xlsx](file:///tmp/내 폴더/파일(수정).xlsx) 확인했어요", text: "[done] " + text });
+		const plainTitle = ntPlain("[파일(수정).xlsx](file:///tmp/내 폴더/파일(수정).xlsx) 완료");
+		const body = ntBody({ text });
+		const bodyFp = body[0] ? [...body[0].querySelectorAll("code.path.fp")].map(c => c.textContent) : [];
+		const laneText = plainKo(text);
+		return { codeHtml, partsTitle: parts.title, plainTitle, bodyFp, laneText };
+	})()`);
+	expect(res.codeHtml).not.toContain("file://");
+	expect(res.codeHtml).toContain('data-path="/tmp/59e1975e/control.ts"');
+	expect(res.partsTitle).not.toContain("file://");
+	expect(res.plainTitle).toBe("파일(수정).xlsx 완료");
+	expect(res.bodyFp).toEqual(["control.ts:5-9", "파일(수정).xlsx"]);
+	expect(res.laneText).not.toContain("file://");
+	expect(res.laneText).toContain("control.ts");
 });

@@ -3,7 +3,7 @@
 // A strike is a deliberate ~~pair~~ only (same rule as STRIKE in hub/spec-inline.ts, on escaped html): 10~~20 and A ~~ B keep their tildes.
 // A `code` span stands in as one \0n\0 token, so bold, italics and links can run across it ("**`a.ts` 고침:**").
 function fileLinkCode(label, url) {
-  let path = String(url || "").replace(/^file:\/\/(?:localhost)?/i, ""), line = "";
+  let path = String(url || "").trim().replace(/^file:\/\/(?:localhost)?/i, ""), line = "";
   const frag = /#L(\d+)(?:-L?(\d+))?$/i.exec(path);
   if (frag) { line = frag[2] ? `${frag[1]}-${frag[2]}` : frag[1]; path = path.slice(0, frag.index); }
   path = sourcePart(path);
@@ -13,7 +13,7 @@ function fileLinkCode(label, url) {
 }
 function inline(s) {
   const codes = [];
-  const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)\)/gi, (_, code, label, url) => {
+  const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
     if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
     else codes.push(fileLinkCode(label.replace(/^`|`$/g, ""), url));
     return `\0${codes.length - 1}\0`;

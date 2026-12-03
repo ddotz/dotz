@@ -13,7 +13,7 @@ const ntTime = t => kstDay(t) === kstDay(Date.now()) ? kstHM(t) : `${dayLabel(t)
 const ntWhen = n => ntTime(n.updated || n.ts);
 // Row text is plain: markdown marks (links, headings, bullets, emphasis, code) are dropped.
 const NT_QUOTED = new Set(), ntPlain = s => plainTable(NT_QUOTED.has(s) ? peerMsgLine(s) : noticeKo(peerMsgLine(s), NK))
-  .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+  .replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1")
   .replace(/^\s{0,3}(?:#{1,6}|>|-#|[-*+]|\d+\.)\s+/gm, "")
   .replace(/\*+|~~|`+/g, "")
   .replace(/^\s*결정\s*[:：]\s*/gm, "")
@@ -629,12 +629,14 @@ function ntEditNode(n, ed) {
 }
 // A notice sheet's body: the text without its `[file]` lines, then those files as the same image / file chips a chat message shows (15-attachments.js).
 function ntBody(n, text) {
-  const fl = fileLines(text == null ? n.text : text);
-  return answerParts({ text: ntCode(ntQuotes(n) ? fl.text : noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
+  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntCode(ntQuotes(n) ? fl.text : noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
+  const imgs = parts[0] ? pathFiles(parts[0], n.pc) : null;
+  if (imgs) parts.splice(parts.at(-1)?.classList?.contains("ans-ev") ? -1 : parts.length, 0, imgs);
+  return parts;
 }
 // Ids, hashes and paths in the body read as `code` (they wrap anywhere); text already in backticks stays as it is.
 function ntCode(text) {
-  return String(text).split(/(`[^`]*`)/).map((s, i) => i % 2 ? s : s.replace(/(?<![\w:/.@(-])[\w.-]+\/[\w./-]*\w|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``)).join("");
+  return String(text).split(/(`[^`]*`|\[[^\]\n]+\]\((?:https?|file):\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+\)|(?:https?|file):\/\/\S+)/i).map((s, i) => i % 2 ? s : s.replace(/(?<![\w:/.@(-])[\w.-]+\/[\w./-]*\w|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``)).join("");
 }
 // The first sentence of a line, 60 characters at most (cut at a word boundary with "…"), without its closing period (hub/notice-title.ts).
 function ntShort(line, max = 60) {
@@ -650,7 +652,7 @@ function ntParts(n) {
   const text = stripMarkers(noticeKo(peerMsgLine(n.text), { ...NK, keepFiles: true }), true).replace(/^\s*\[[^\]\n]{1,10}\][ \t]*/, "").trim(), title0 = ntPlain(n.title);
   const first = (text.split("\n").find(l => l.trim()) || "").trim();
   const m = /^.*?[.!?。？！](?=\s|$)/.exec(first), sent = m ? m[0] : first;
-  const head = ntShort(sent.replace(/[*`#>]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, "")), a = head.replace(/…$/, ""), b = title0.replace(/…$/, "");
+  const head = ntShort(sent.replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1").replace(/[*`#>]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, "")), a = head.replace(/…$/, ""), b = title0.replace(/…$/, "");
   if (!title0 || !a || !(a.startsWith(b) || b.startsWith(a))) return { title: ntHeaded(n, text) ? title0 : ntShort(title0), rest: text };
   return { title: head, rest: head.endsWith("…") ? text : text.replace(sent, "").trim() };
 }

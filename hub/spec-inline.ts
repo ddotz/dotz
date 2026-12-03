@@ -8,7 +8,7 @@ export type Inline = { t: "text" | "b" | "i" | "s" | "code" | "link"; text: stri
 export const STRIKE =
 	"(?<![^\\s(\\[{<\"'*\u201c\u2018\u300c\u300e\uff08\u3010])~~(?=\\S)(?<s>(?:(?!~~).)+?)(?<=\\S)~~(?![^\\s.,;:!?)\\]}>\"'*\u201d\u2019\u300d\u300f\uff09\u3011\u2026])";
 
-const FILE_LINK = "\\[(?<flabel>`?[^\\]\\n]+?`?)\\]\\((?<fhref>file://(?:[^\\s()<>]|\\([^\\s()<>]*\\))+)\\)";
+const FILE_LINK = "\\[(?<flabel>`?[^\\]\\n]+?`?)\\]\\((?<fhref>file://(?:[^\\r\\n()<>]|\\([^\\r\\n()<>]*\\))+)\\)";
 
 function fileLinkLabel(label: string, href: string): string {
 	const clean = label.replace(/^`|`$/g, "");

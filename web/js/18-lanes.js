@@ -43,7 +43,7 @@ async function workGo(row) {
 }
 // One short Korean sentence out of a free-form message: code, links, hashes and markup dropped; English-only lines are not shown.
 function plainKo(text) {
-  const s = String(text ?? "").replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ").replace(/https?:\/\/\S+/g, " ").replace(/\b[0-9a-f]{7,40}\b/gi, " ").replace(/[*_#>\[\]|]/g, " ");
+  const s = String(text ?? "").replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1").replace(/`[^`]*`/g, " ").replace(/(?:https?|file):\/\/\S+/gi, " ").replace(/\b[0-9a-f]{7,40}\b/gi, " ").replace(/[*_#>\[\]|]/g, " ");
   const line = s.split("\n").map(oneLine).find(x => txInLang(x));
   if (!line) return "";
   const cut = line.match(/^.*?(?:[요다죠음함]\.|[.!?])(?=\s|$)/);

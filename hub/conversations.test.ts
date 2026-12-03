@@ -78,6 +78,7 @@ test("lists are sorted by latest message, live targets without messages come las
 test("preview: first meaningful line, handoff block, marker, fences and markdown stripped, 120 chars", () => {
 	expect(previewOf("Ask: 해줘 - wanted: 끝. For you: 요약. Now: a. Next: b.\n\n실제 본문입니다")).toBe("실제 본문입니다");
 	expect(previewOf("```\ncode\n```\n## [링크](http://x) `코드` 설명")).toBe("링크 코드 설명");
+	expect(previewOf("[파일(수정).xlsx](file:///tmp/내 폴더/파일(수정).xlsx)와 [hub.ts](file:///tmp/hub.ts#L10-L20) 확인")).toBe("파일(수정).xlsx와 hub.ts:10-20 확인");
 	expect(previewOf("   \n\n")).toBe("");
 	const long = previewOf("가".repeat(300));
 	expect(long.length).toBe(120);

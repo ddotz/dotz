@@ -4,6 +4,7 @@ import { briefMail, mailByKey } from "./mail.ts";
 import { laneLive, lanes } from "./lanestate.ts";
 import { readOf, unreadFrom } from "./reads.ts";
 import { dropIdNote, noticeKo, plainTable } from "./notice.ts";
+import { replaceFileLinks } from "./spec-inline.ts";
 import { dropClaim, parseTone, previewSource } from "./tone.ts";
 
 // The messenger overview: one row per conversation (the main chat, each project channel, each session) with its newest real
@@ -39,10 +40,10 @@ export function previewOf(raw: string): string {
 			continue;
 		}
 		if (fence) continue;
-		const plain = dropIdNote(line
+		const plain = dropIdNote(replaceFileLinks(line)
 			.replace(/^\s*-#\s+/, "")
 			.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
-			.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+			.replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1")
 			.replace(/[*~`]+|(?<![A-Za-z0-9])_+|_+(?![A-Za-z0-9])/g, ""))
 			.replace(/\s+/g, " ")
 			.trim();
