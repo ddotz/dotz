@@ -373,3 +373,22 @@ describe("draft.ts attach", () => {
 		expect(stagedFiles(ref)).toEqual([]);
 	});
 });
+
+describe("listLibrary cache invalidation", () => {
+	test("reuses cached listing while unchanged and invalidates when a file is added or removed", () => {
+		const root = mkdtempSync(join(tmpdir(), "rd-lib-cache-"));
+		try {
+			writeFileSync(join(root, "a.pdf"), "aaa");
+			const first = listLibrary(root);
+			const second = listLibrary(root);
+			expect(second).toBe(first);
+			writeFileSync(join(root, "b.pdf"), "bbb");
+			const third = listLibrary(root);
+			expect(third.map(f => f.rel)).toEqual(["a.pdf", "b.pdf"]);
+			rmSync(join(root, "a.pdf"));
+			expect(listLibrary(root).map(f => f.rel)).toEqual(["b.pdf"]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+});

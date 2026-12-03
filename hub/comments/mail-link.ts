@@ -1,13 +1,13 @@
 // The real MailLink of the comment engine (engine.ts): the mail that rides on a comment reply is a compose draft of hub/mail-cli.ts, sent and
 // revised through the same reply-drafts flow, so its lint, files and sender are the ones of every other mail. It is not listed in the web mail
 // app on its own (the card of the comment reply is the one place to approve it).
-import { accountHold, draftAttachIssues, draftRefusals, draftRules, dropDraft, editDraft, withRecipient, outgoingMail, realRunner, reviseDraft, sendAccountOf, sendDraft, type FlowDeps } from "../../features/reply-drafts/lib/flow.ts";
+import { accountHold, draftAttachIssues, draftRefusals, draftRules, dropDraft, editDraft, notYetStaged, withRecipient, outgoingMail, realRunner, reviseDraft, sendAccountOf, sendDraft, stageWantedSync, type FlowDeps } from "../../features/reply-drafts/lib/flow.ts";
 import { getDraft, listDrafts, patchDraft } from "../../features/reply-drafts/lib/store.ts";
 import { addressesOf, generateReply, type ModelCall } from "../reply-draft.ts";
 import { styleJudgeOn } from "../config.ts";
 import { judgeAsk } from "../style-judge.ts";
 import { callReplyModel } from "../reply-model.ts";
-import { composeMail } from "../mail-cli.ts";
+import { composeMail, matchComposeFiles } from "../mail-cli.ts";
 import type { MailLink, MailSpec, MailView, MailWrite } from "./engine.ts";
 import { mailRecordOf, mailViewOf } from "./linked.ts";
 
@@ -20,7 +20,7 @@ const INSTRUCTION = "This message is a request for material. The requested mater
 /** The mail text in the owner's voice, by the reply model of the mail app (`call`), judged against the owner's style and content bans like every draft (its remaining notes go to `seen`, and so to the compose check); undefined = no profile yet or the model skipped. A failed model call throws. It is set up as a mail draft of that app is (rules.ts outgoingMail): the box its recipient falls in gives its tone (draftRules, with the recipient's own conditions as the mail's lint reads them), and the configured instruction is the 기본 규칙, that box's lines and the matching rule's 어떻게; the fixed material-mail instruction is the owner's word for it. A `fixed` text (the source's template) is set up the same way and comes back as it is, the model never asked to write it. */
 export async function writeMail(spec: MailWrite, call: ModelCall = async (system, user) => (await callReplyModel(spec.app, undefined, system, user)).text, seen?: (context: { box?: string; configured?: string; rule?: { id: string; name: string; app?: string }; judged?: string[] }) => void): Promise<string | undefined> {
 	const { box, configured, rule } = await outgoingMail(spec.app, { to: spec.to, subject: spec.postTitle, text: spec.text }, call);
-	const item = { kind: "mail" as const, app: spec.app, from: spec.to, text: spec.text, instruction: INSTRUCTION, ...(configured ? { configured } : {}), ...(spec.postTitle ? { context: spec.postTitle } : {}) };
+	const item = { kind: "mail" as const, app: spec.app, from: spec.to, text: spec.text, instruction: INSTRUCTION, ...(configured ? { configured } : {}), ...(spec.postTitle ? { context: spec.postTitle } : {}), ...(spec.files ? { files: spec.files } : {}) };
 	const rules = draftRules({ app: spec.app, ...(box ? { box, instance: spec.app } : {}) }, item), loaded = rules.style();
 	const context = { ...(box ? { box } : {}), ...(configured ? { configured } : {}), ...(rule ? { rule } : {}) };
 	seen?.(context);
@@ -42,6 +42,10 @@ export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink
 	const written = new Map<string, { box?: string; configured?: string; rule?: { id: string; name: string; app?: string }; judged?: string[] }>();
 	const writtenKey = (app: string, to: string, text: string) => `${app}\n${to}\n${text}`;
 	return {
+		match: async spec => {
+			const r = await matchComposeFiles({ app: spec.app, fromLibrary: spec.fromLibrary, request: spec.request, to: addressesOf(spec.to) });
+			return r.ok ? { files: r.files, notes: r.notes, ...(r.libraryMiss ? { libraryMiss: true } : {}) } : undefined;
+		},
 		forbidden: app => draftRules({ app }, { kind: "mail", from: "", text: "" }).checkStyle().forbidden,
 		write: spec => writeMail(spec, deps.call, context => void written.set(writtenKey(spec.app, spec.to, spec.text), context)),
 		async compose(spec) {
@@ -51,7 +55,7 @@ export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink
 			const key = writtenKey(spec.app, spec.to, spec.request ?? "");
 			const context = written.get(key);
 			written.delete(key);
-			const r = await composeMail({ app: spec.app, written: { instruction: INSTRUCTION, ...context, ...(spec.postTitle ? { postTitle: spec.postTitle } : {}) }, to, subject: spec.subject.trim(), body: spec.body.trim(), ...(spec.attach?.length ? { attach: spec.attach } : {}), ...(spec.fromLibrary ? { fromLibrary: spec.fromLibrary } : {}), ...(spec.request ? { request: spec.request } : {}), notify: false }, deps);
+			const r = await composeMail({ app: spec.app, written: { instruction: INSTRUCTION, ...context, ...(spec.postTitle ? { postTitle: spec.postTitle } : {}) }, to, subject: spec.subject.trim(), body: spec.body.trim(), ...(spec.attach?.length ? { attach: spec.attach } : {}), ...(spec.fromLibrary ? { fromLibrary: spec.fromLibrary } : {}), ...(spec.preMatched ? { preMatched: spec.preMatched } : {}), ...(spec.request ? { request: spec.request } : {}), notify: false }, deps);
 			return r.ok ? { ok: true, id: r.rec.id, notes: r.notes, ...(r.rec.libraryMiss ? { libraryMiss: true } : {}) } : { ok: false, reason: r.error };
 		},
 		state: id => getDraft(id)?.status,
@@ -60,6 +64,11 @@ export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink
 		send: async (id, opts) => {
 			const r = await sendDraft(id, deps, { withReply: true, learn: false, ...(opts?.asIs ? { asIs: true as const } : {}), ...(opts?.retry ? { retry: true as const } : {}) });
 			return { ok: r.ok, text: r.text, ...(r.sent ? { sent: r.sent } : {}), ...(r.code ? { code: r.code } : {}) };
+		},
+		prepare: id => void stageWantedSync(id, deps.stage),
+		pendingFiles: id => {
+			const rec = getDraft(id);
+			return rec ? notYetStaged(rec) : [];
 		},
 		issues: id => {
 			const rec = getDraft(id);
@@ -78,8 +87,8 @@ export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink
 			const r = editDraft(id, text, subject);
 			return r.ok ? { ok: true } : { ok: false, reason: r.text, ...(r.code ? { code: r.code } : {}), ...(r.lint ? { lint: r.lint } : {}) };
 		},
-		async revise(id, change) {
-			const r = await reviseDraft(id, change, deps, { learn: false });
+		async revise(id, change, userChange) {
+			const r = await reviseDraft(id, userChange ?? change, deps, { learn: false, ...(userChange ? { ask: change } : {}) });
 			if (!r.ok || !r.id) return { ok: false, reason: r.text };
 			return { ok: true, id: r.id, ...(r.lesson ? { lesson: r.lesson } : {}) };
 		},

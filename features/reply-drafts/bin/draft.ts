@@ -12,7 +12,7 @@ import { addressesOf, type ReplyItem } from "../../../hub/reply-draft.ts";
 import type { LearnInput } from "../../../hub/reply-types.ts";
 import { ensureKakaoRoom, defaultKakaoReader, KAKAO_APP, type OwnerReader } from "../lib/kakao-tone.ts";
 import type { Room } from "../../../hub/kakao/types.ts";
-import { askText, attachFolder, buildDraft, candidatesFor, chosenFrom, dropDraft, kindOf, learningSettled, mailAsksFile, realFlowDeps, reviseDraft, sendDraft, settleDraft, stageForReply, type FlowDeps, type Outcome } from "../lib/flow.ts";
+import { askText, attachFolders, buildDraft, candidatesFor, chosenFrom, dropDraft, kindOf, learningSettled, mailAsksFile, realFlowDeps, reviseDraft, sendDraft, settleDraft, stageForReply, type FlowDeps, type Outcome } from "../lib/flow.ts";
 import { compactCorrections, compactForPrompt } from "../lib/compact.ts";
 import { keysOf, learn } from "../lib/learn.ts";
 import { replay } from "../lib/replay.ts";
@@ -25,7 +25,7 @@ import { authorName, commentRecipient } from "../lib/commenters.ts";
 import type { Comment } from "../../../hub/comments/contract.ts";
 import { commentsDir, createStore } from "../../../hub/comments/store.ts";
 import { addDraft, type DraftRec, getDraft, listDrafts, patchDraft } from "../lib/store.ts";
-import { listLibrary } from "../lib/library.ts";
+import { listLibraries } from "../lib/library.ts";
 import { canAttach } from "../lib/senders.ts";
 import { cloudFile, cloudPlaceholder, EVICTED_LATER, isEvicted, removeStagedFile, stagedFiles, stageLibraryFile } from "../lib/staged.ts";
 
@@ -132,9 +132,9 @@ function editable(id: string | undefined, adding = true): DraftRec | string {
 async function fileToAttach(rec: DraftRec, what: string): Promise<string | { error: string }> {
 	const path = cloudFile(what);
 	if (isAbsolute(path)) return existsSync(path) || existsSync(cloudPlaceholder(path)) ? path : { error: `파일을 찾지 못했어요: ${path}` };
-	const folder = await attachFolder(rec);
-	if (!folder) return { error: "첨부 파일 폴더가 정해져 있지 않아요. 파일의 전체 경로로 알려 주세요" };
-	const all = listLibrary(folder), exact = all.filter(f => nfc(f.rel) === nfc(what));
+	const roots = await attachFolders(rec);
+	if (!roots.length) return { error: "첨부 파일 폴더가 정해져 있지 않아요. 파일의 전체 경로로 알려 주세요" };
+	const all = listLibraries(roots), exact = all.filter(f => nfc(f.rel) === nfc(what));
 	const hit = exact.length ? exact : all.filter(f => nfc(basename(f.rel)) === nfc(basename(what)));
 	if (hit.length === 1) return hit[0]!.path;
 	return { error: hit.length ? `이름이 같은 파일이 여러 개예요: ${hit.map(f => f.rel).join(", ")}` : `첨부 파일 폴더에서 ${what}을(를) 찾지 못했어요` };

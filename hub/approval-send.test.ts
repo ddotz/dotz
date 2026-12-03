@@ -103,8 +103,8 @@ describe("approval sender", () => {
 		expect(g.started).toHaveLength(251);
 	});
 
-	test("code's repair runs only on the approved version; one that changes it (a Re: subject) sends nothing and takes the pick back, one that keeps it (a re-login) sends", async () => {
-		const world = (o: { rewrites: boolean; changed?: true }) => {
+	test("code's repair runs only on the approved version; subject_re recomputes the hash and auto-retries, another repair that unexpectedly changes it refuses `changed`, and one that keeps it sends", async () => {
+		const world = (o: { code: "subject_re" | "login_expired"; rewrites: boolean; changed?: true }) => {
 			const changed = o.changed === true;
 			let subject = "안녕";
 			const runs: string[] = [], repaired: string[] = [], revoked: string[] = [], timers: (() => void)[] = [];
@@ -113,7 +113,7 @@ describe("approval sender", () => {
 			const s = createApprovalSender({
 				kind: () => PLACES.RAAAAAA,
 				fingerprint: async () => subject,
-				run: async () => (runs.push(subject), runs.length === 1 ? { code: 1, out: said({ sent: "no", code: "subject_re" }) } : { code: 0, out: "" }),
+				run: async () => (runs.push(subject), runs.length === 1 ? { code: 1, out: said({ sent: "no", code: o.code }) } : { code: 0, out: "" }),
 				repair: async () => (repaired.push(subject), o.rewrites && (subject = `Re: ${subject}`), "fixed"),
 				revoke: (_j, why) => void revoked.push(why),
 				after: (_ms, fn) => void timers.push(fn),
@@ -129,13 +129,16 @@ describe("approval sender", () => {
 			};
 			return { runs, repaired, revoked, retry };
 		};
-		const relogin = world({ rewrites: false });
+		const relogin = world({ code: "login_expired", rewrites: false });
 		expect(await relogin.retry()).toMatchObject({ state: "sent" });
 		expect([relogin.runs, relogin.revoked]).toEqual([["안녕", "안녕"], []]);
-		const re = world({ rewrites: true });
-		expect(await re.retry()).toMatchObject({ state: "failed", reason: { code: "changed" } });
-		expect([re.repaired, re.runs, re.revoked]).toEqual([["안녕"], ["안녕"], ["changed"]]);
-		const moved = world({ rewrites: true, changed: true });
+		const re = world({ code: "subject_re", rewrites: true });
+		expect(await re.retry()).toMatchObject({ state: "sent" });
+		expect([re.repaired, re.runs, re.revoked]).toEqual([["안녕"], ["안녕", "Re: 안녕"], []]);
+		const unexpected = world({ code: "login_expired", rewrites: true });
+		expect(await unexpected.retry()).toMatchObject({ state: "failed", reason: { code: "changed" } });
+		expect([unexpected.repaired, unexpected.runs, unexpected.revoked]).toEqual([["안녕"], ["안녕"], ["changed"]]);
+		const moved = world({ code: "subject_re", rewrites: true, changed: true });
 		expect(await moved.retry()).toMatchObject({ state: "failed", reason: { code: "changed" } });
 		expect([moved.repaired, moved.runs, moved.revoked]).toEqual([[], ["안녕"], ["changed"]]);
 	});
@@ -279,6 +282,10 @@ describe("approval sender", () => {
 	});
 
 	test("the send commands are the ones the bot runs", () => {
+		expect(sendArgv("comment", "D1", "send", "bun").slice(2)).toEqual(["send", "D1", "--no-learn"]);
+		expect(sendArgv("comment", "D1", "send", "bun", true)!.slice(2)).toEqual(["send", "D1", "--retry", "--no-learn"]);
+		expect(sendArgv("comment", "D1", "send-main", "bun", true)!.slice(2)).toEqual(["send", "D1", "--only", "reply", "--retry", "--no-learn"]);
+		expect(sendArgv("comment", "D1", "send-as-is", "bun", true)!.slice(2)).toEqual(["send", "D1", "--as-is", "--retry", "--no-learn"]);
 		expect(sendArgv("comment", "D1", "send-mail", "bun").slice(2)).toEqual(["send", "D1", "--only", "mail", "--no-learn"]);
 		expect(sendArgv("comment", "D1", "send-mail", "bun", true)!.slice(2)).toEqual(["send", "D1", "--only", "mail", "--retry", "--no-learn"]);
 		expect(sendArgv("mail", "RAAAAAA", "send", "bun")!.slice(1)).toEqual([expect.stringMatching(/features\/reply-drafts\/bin\/draft\.ts$/), "send", "RAAAAAA", "--no-learn"]);

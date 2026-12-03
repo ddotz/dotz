@@ -147,3 +147,44 @@ describe("real refusals of the attach check", () => {
 		expect(attachIssues({ ...parts, files: [...parts.files, "다른곡 배경 MR.mp3"] }).map(i => i.kind)).toEqual(["unrelated"]);
 	});
 });
+
+describe("library matching precision, root narrow, kind words and compose request", () => {
+	test("exact full-term match outscores truncated wordVariants (푸른숲 beats 푸른별/푸른달)", async () => {
+		const root = mkdtempSync(join(tmpdir(), "rd-exact-"));
+		try {
+			for (const f of ["푸른숲.pdf", "푸른별.pdf", "푸른달.pdf", "Rock&Roll!.pdf"]) writeFileSync(join(root, f), "bytes");
+			const { matchLibrary } = await import("../lib/library.ts");
+			expect((await matchLibrary(root, { subject: "푸른숲", text: "" })).map(f => f.rel)).toEqual(["푸른숲.pdf"]);
+			expect((await matchLibrary(root, { subject: "", text: "푸른숲 보내주세요" })).map(f => f.rel)).toEqual(["푸른숲.pdf"]);
+			expect((await matchLibrary(root, { subject: "RockRoll", text: "" })).map(f => f.rel)).toEqual(["Rock&Roll!.pdf"]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("composeMail strips kind words (withoutKindWords) and handles narrow for root-level files", async () => {
+		const root = mkdtempSync(join(tmpdir(), "rd-root-narrow-"));
+		try {
+			for (const f of ["푸른숲_1.mp3", "푸른숲_2.mp3", "다른파일_음원.mp3"]) writeFileSync(join(root, f), "bytes");
+			enable(env, { attachFolders: { mail: root } });
+			setRules({ narrow: { when: ["샀어요"], only: "\\.mp3$" } });
+			const res = await compose({ fromLibrary: "푸른숲 음원", request: "푸른숲 샀어요" });
+			expect(res.names).toEqual(["푸른숲_1.mp3", "푸른숲_2.mp3"]);
+			const miss = await compose({ fromLibrary: "없는작품 음원" });
+			expect(miss.names).toEqual([]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("draftAttachIssues passes rec.request for compose mails that carry a comment request", async () => {
+		const { draftAttachIssues } = await import("../lib/view.ts");
+		const doc = join(songs, "Orbit 오빗/문서/Orbit 공개본.pdf");
+		const r = await realMailLink({}).compose({ app: "mail", to: "fan@example.com", subject: "Orbit 자료 보내드려요", body: "안녕하세요. Orbit 요청하신 자료 보내드립니다.", attach: [doc], request: "Orbit 음원 부탁드립니다 fan@example.com" });
+		if (!r.ok) throw new Error(r.reason);
+		const { getDraft } = await import("../lib/store.ts");
+		const rec = getDraft(r.id)!;
+		const issues = draftAttachIssues(rec);
+		expect(issues.join(" ")).toContain("음원");
+	});
+});

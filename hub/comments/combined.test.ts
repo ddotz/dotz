@@ -587,4 +587,66 @@ describe("sending one part of the card (send --only)", () => {
 		expect((await runComments(["send", d.code, "--only", "both"], t.engine, t.inbox)).lines[0]).toBe("--only는 reply 또는 mail이에요");
 		expect(t.log).toEqual(["compose M1"]);
 	});
+
+	test("retrying an unsure comment reply with --retry passes resend: true instead of looping on needs_resolve", async () => {
+		const o: { failReply?: string } = { failReply: "연결이 끊겼어요" };
+		const t = setup(o);
+		await t.engine.collect({ force: true });
+		const s = await t.engine.addDraft(t.id, "다시 시도할 답글");
+		if (!s.ok) throw new Error(s.reason);
+		const d = s.draft;
+		await pick(t, d.code, 1);
+		const first = await runComments(["send", d.code], t.engine, t.inbox);
+		expect(first.code).toBe(1);
+		expect(t.engine.store.replies()[0]?.state).toBe("unsure");
+		delete o.failReply;
+		process.env.DOTZ_GATEWAY_SEND = "1";
+		try {
+			const retried = await runComments(["send", d.code, "--retry"], t.engine, t.inbox);
+			expect(retried.code).toBe(0);
+			expect(outcomeOf({ code: retried.code, out: retried.lines.join("\n") })).toEqual({ sent: "yes" });
+			expect(t.engine.store.replies()[0]?.state).toBe("sent");
+		} finally {
+			delete process.env.DOTZ_GATEWAY_SEND;
+		}
+	});
+
+	test("send calls prepare (stageWanted) before mailRefusal and preserves file_pending instead of collapsing to attach_mismatch", async () => {
+		const calls: string[] = [];
+		let pending = true;
+		const mail: MailLink = {
+			compose: async spec => ({ ok: true, id: "M1" }),
+			prepare: () => void calls.push("prepare"),
+			issues: () => (calls.push("issues"), pending ? ["아직 못 붙인 파일: 문서A.pdf"] : []),
+			pendingFiles: () => (pending ? ["문서A.pdf"] : []),
+			send: async () => ({ ok: false, text: "첨부를 확인해 주세요: 아직 못 붙인 파일: 문서A.pdf", sent: "no", code: "file_pending" }),
+			drop: () => undefined,
+			revise: async id => ({ ok: true, id }),
+			view: () => ({ id: "M1", to: "fan@example.com", subject: "자료", body: "보내드려요", attachments: [] }),
+		};
+		const t = setup();
+		await t.engine.collect({ force: true });
+		const engine = createEngine({ dir, now: () => NOW, collector: "mac-a", adapters: { youtube: { kind: "youtube", list: async () => ({ comments: [], cursor: "1" }), reply: async () => ({ ok: true, ref: "r1" }) } }, mail });
+		const s = await engine.addDraft(t.id, "메일로 보내드릴게요", undefined, MAIL);
+		if (!s.ok) throw new Error(s.reason);
+		const d = s.draft;
+		appendSealed(t.inbox, { ts: new Date(NOW + 5000).toISOString(), kind: "message", source: "web", text: "1) 보내기", picks: [{ q: `이 답글을 올리고 메일도 보낼까요? (${d.code})`, n: 1, label: "보내기", hash: await shownHash(engine, d.code) }] });
+		process.env.DOTZ_GATEWAY_SEND = "1";
+		try {
+			const refused = await runComments(["send", d.code], engine, t.inbox);
+			expect(refused.code).toBe(1);
+			expect(calls).toEqual(["prepare", "issues"]);
+			expect(outcomeOf({ code: refused.code, out: refused.lines.join("\n") })).toMatchObject({ sent: "no", code: "file_pending" });
+			const mailOnly = await runComments(["send", d.code, "--only", "mail"], engine, t.inbox);
+			expect(mailOnly.code).toBe(1);
+			expect(outcomeOf({ code: mailOnly.code, out: mailOnly.lines.join("\n") })).toMatchObject({ sent: "no", code: "file_pending" });
+			pending = false;
+			calls.length = 0;
+			const ok = engine.send(d.code, { by: "owner" });
+			expect(ok.ok).toBe(true);
+			expect(calls).toEqual(["prepare", "issues"]);
+		} finally {
+			delete process.env.DOTZ_GATEWAY_SEND;
+		}
+	});
 });

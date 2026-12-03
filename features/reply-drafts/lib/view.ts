@@ -49,7 +49,7 @@ export function draftAttachIssues(rec: DraftRec): string[] {
 	if (rec.kind !== "mail" || !canAttach(rec.source)) return held;
 	const files = stagedFiles(rec.id).map(f => f.name);
 	const want = notYetStaged(rec);
-	const found = files.length || !want.length ? attachIssues({ subject: rec.subject, body: rec.body, files, request: rec.compose ? undefined : rec.item.text }).map(i => i.text) : [];
+	const found = files.length || !want.length ? attachIssues({ subject: rec.subject, body: rec.body, files, request: rec.compose ? rec.request : rec.item.text }).map(i => i.text) : [];
 	if (rec.fileChangeMissed && sortedNames(rec.fileChangeMissed) === sortedNames(files)) found.push(rec.fileChangeWhy === "no_folder" ? FILE_CHANGE_NO_FOLDER : rec.fileChangeWhy === "undecided" ? FILE_CHANGE_UNDECIDED : FILE_CHANGE_MISSED);
 	return [...found, ...(want.length ? [`아직 못 붙인 파일: ${want.join(", ")}`] : []), ...held];
 }

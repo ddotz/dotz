@@ -90,7 +90,7 @@ export function mailAdapter(deps: () => FlowDeps = realFlowDeps, mailOf: MailOf 
 		repair: async (ref, code) => {
 			const rec = known(ref);
 			if (!rec) return "failed";
-			if (code === "subject_re" && rec.subject !== undefined && !/^re\s*:/i.test(rec.subject.trim())) {
+			if (code === "subject_re" && rec.status === "pending" && rec.subject !== undefined && !/^re\s*:/i.test(rec.subject.trim())) {
 				patchDraft(ref, { subject: `Re: ${rec.subject.trim()}` });
 				return "fixed";
 			}

@@ -7,7 +7,7 @@ import { lintReply, type ReplyItem, type ReplyResult, type ReplyStyle } from "..
 import { type Comment, isUntitled, type SourceConfig, type SourceTemplate } from "./contract.ts";
 import { ADDRESS } from "./no-mail.ts";
 
-const TITLE_MAX = 60;
+const TITLE_MAX = 200;
 /** The post's title as the mail's subject and the library search take it; "" when the platform gave none. */
 export const postTitleOf = (c: Pick<Comment, "postTitle">): string => (isUntitled(c) ? "" : c.postTitle.replace(/\s+/g, " ").trim().slice(0, TITLE_MAX));
 

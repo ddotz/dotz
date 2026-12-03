@@ -13,12 +13,13 @@ import { addressesOf, asksFileOff, fileNameKey, generateChatReply, learnedOf, NO
 import { lintCode, ownerWarning } from "./lint-findings.ts";
 import { styleJudgeOn } from "../../../hub/config.ts";
 import { judgeAsk, type JudgeAsk } from "../../../hub/style-judge.ts";
-import { listLibrary, matchLibrary, MIN_SCORE, rankLibrary, type LibraryFile } from "./library.ts";
+import { listLibraries, matchLibrary, MIN_SCORE, rankLibrary, type LibraryFile } from "./library.ts";
 import { basename } from "node:path";
+import { boxById, boxFolders } from "./box.ts";
 import { checkDraft, checkText, readCheck } from "./check-draft.ts";
 import { configConflicts, outgoingMail, ruleFilePath } from "./rules.ts";
 import { canAttach, sendsThroughZele, sendWith, settleAccount, threadMoved, webmailSite, zeleAccountOf, type Sent, type SendOutcome } from "./senders.ts";
-import { carryStagedFiles, removeStagedFile, stagedFiles, stagedName, stageFiles, stageWanted, type StageOpts, type Want } from "./staged.ts";
+import { carryStagedFiles, removeStagedFile, stagedFiles, stagedName, stageFiles, stageWanted, stageWantedSync, type StageOpts, type Want } from "./staged.ts";
 import { dataDir, INSTALL, loadPairs, loadSettings, ownReplies, paths, recipientFile, recordForbidden, recordPattern, type ToneKey } from "./settings.ts";
 import { draftRules, pairSource, type DraftRules } from "./draft-rules.ts";
 import { compactCorrections } from "./compact.ts";
@@ -39,7 +40,7 @@ export { realRunner };
 // What hub/reply-mail.ts (the hub's single door into this feature) needs beside the flow itself.
 export { boxOfOutgoing } from "./box-place.ts";
 export { dataDir, validApp } from "./settings.ts";
-export { checkDraft, configConflicts, draftAttachIssues, draftRules, FILE_CHANGE_MISSED, FILE_CHANGE_NO_FOLDER, FILE_CHANGE_UNDECIDED, flipLearnt, learn, learningSettled, learnLine, lessonOfEdit, type LineLearned, mailView, outgoingMail, ownerWarning, proposeLinePattern, type PatternProposal, recordForbidden, refineAfterCorrection, revisePattern, sendAccountOf, shownLearnt, webmailSite, type MailOf };
+export { checkDraft, configConflicts, draftAttachIssues, draftRules, FILE_CHANGE_MISSED, FILE_CHANGE_NO_FOLDER, FILE_CHANGE_UNDECIDED, flipLearnt, learn, learningSettled, learnLine, lessonOfEdit, type LineLearned, mailView, notYetStaged, outgoingMail, ownerWarning, proposeLinePattern, type PatternProposal, recordForbidden, refineAfterCorrection, revisePattern, sendAccountOf, shownLearnt, stageWantedSync, webmailSite, type MailOf };
 
 // `analyze` = the model call of the identity sweep and its refinement (persona.ts); absent, no identity is analysed or refined.
 export type FlowDeps = { /** Chooses among tied library files by name (stageForReply); the default is one short model call. */ pick?: (names: string[]) => Promise<string[]>; call?: ModelCall; judge?: ModelCall; /** The model calls of one draft and its overall budget (draftTrace); buildDraft makes one when absent. */ trace?: DraftTrace; analyze?: ModelCall; run?: Runner; now?: () => Date; send?: (rec: DraftRec) => Promise<SendOutcome>; /** How library files are copied onto a draft (tests). */ stage?: StageOpts; /** Told where an approved send left the mail, right after the transport answered and before any bookkeeping write (bin/draft.ts prints its DOTZ_SEND line). */ onOutcome?: (o: Outcome) => void; learnCall?: (app: string) => ModelCall; kakaoReader?: (chatId: string) => Promise<OwnerReader>; kakaoRooms?: () => Promise<RoomsReader> };
@@ -188,9 +189,9 @@ type Revision = { /** Library files offered besides those on the draft. */ lib: 
 // the files on the draft alone: a change that takes one off still chooses among them.
 async function revisionCandidates(old: DraftRec, change: string): Promise<Revision | undefined> {
 	if (old.kind !== "mail" || !canAttach(old.source) || !fileChange().test(change)) return undefined;
-	const folder = await attachFolder(old);
+	const roots = await attachFolders(old);
 	const held = stagedFiles(old.id).map(f => f.name);
-	const lib = !folder ? [] : rankLibrary(listLibrary(folder), { subject: change, text: change }).filter(r => r.score >= MIN_SCORE && !held.includes(stagedName(basename(r.file.path)))).map(r => r.file).slice(0, Math.max(0, CANDIDATE_MAX - held.length));
+	const lib = !roots.length ? [] : rankLibrary(listLibraries(roots), { subject: change, text: change }).filter(r => r.score >= MIN_SCORE && !held.includes(stagedName(basename(r.file.path)))).map(r => r.file).slice(0, Math.max(0, CANDIDATE_MAX - held.length));
 	const names = [...held, ...lib.map(f => f.rel)];
 	return names.length ? { lib, names } : undefined;
 }
@@ -284,6 +285,14 @@ export async function attachFolder(at: string | Pick<DraftRec, "ref" | "app" | "
 	}
 }
 
+export async function attachFolders(at: string | Pick<DraftRec, "ref" | "app" | "compose" | "box" | "instance">, extra: { folders?: string[]; alone?: boolean } = {}): Promise<string[]> {
+	const box = typeof at !== "string" && at.box ? boxById(at.instance ?? at.app, at.box) : undefined;
+	const folders = extra.folders ?? boxFolders(box);
+	const alone = extra.alone ?? box?.alone ?? false;
+	const app = alone ? undefined : await attachFolder(at);
+	return [...new Set([...folders, ...(app ? [app] : [])])];
+}
+
 const PICK_TEXT_MAX = 600;
 function pickByModel(item: ReplyItem, ref: string, deps: FlowDeps): (names: string[]) => Promise<string[]> {
 	return async names => {
@@ -295,12 +304,12 @@ function pickByModel(item: ReplyItem, ref: string, deps: FlowDeps): (names: stri
 // The 첨부 파일 폴더 files for a mail, matched by name in plain code; undefined when the source cannot send files or has no folder. It needs only the
 // mail (subject, text, names), so offer.ts starts it beside the draft call: a tie is broken by the model only for a mail that asks for a file, and
 // then concurrently with the draft, never after it. Any other tie takes the best-ranked files without a model call.
-export async function libraryFor(item: ReplyItem, meta: { source: string; ref: string }, deps: FlowDeps): Promise<LibraryFile[] | undefined> {
+export async function libraryFor(item: ReplyItem, meta: { source: string; ref: string; app?: string; compose?: boolean; box?: string; instance?: string }, deps: FlowDeps): Promise<LibraryFile[] | undefined> {
 	if (item.kind !== "mail" || !canAttach(meta.source)) return undefined;
-	const folder = await attachFolder(meta.ref);
-	if (!folder) return undefined;
+	const roots = await attachFolders(meta.app ? { ref: meta.ref, app: meta.app, compose: meta.compose, box: meta.box, instance: meta.instance } : meta.ref);
+	if (!roots.length) return undefined;
 	const pick = asksForFile(item.text) ? deps.pick ?? pickByModel(item, meta.ref, deps) : undefined;
-	return matchLibrary(folder, { subject: item.subject ?? "", text: item.text }, pick);
+	return matchLibrary(roots, { subject: item.subject ?? "", text: item.text }, pick);
 }
 
 export const CANDIDATE_MAX = 12;
@@ -309,11 +318,11 @@ export type Candidates = { files: LibraryFile[]; /** Rule entries that name no f
 // The files the model may choose from for a mail, before the draft is written: the matched rule's files (resolved) first, then the library files that
 // share a word with the mail, CANDIDATE_MAX in all. Plain code, no model call; the model sees their names. undefined: this mail has no folder to choose from.
 // `folders`: the mailbox's own folders, in front of the app's 첨부 파일 폴더 (box.ts boxFolders), or instead of it for an `alone` box; empty = the single folder as before.
-export async function candidatesFor(item: ReplyItem, meta: { source: string; ref: string }, rule?: DraftRule, folders: string[] = [], alone = false): Promise<Candidates | undefined> {
+export async function candidatesFor(item: ReplyItem, meta: { source: string; ref: string; box?: string; instance?: string }, rule?: DraftRule, folders: string[] = [], alone = false): Promise<Candidates | undefined> {
 	if (item.kind !== "mail" || !canAttach(meta.source)) return undefined;
-	const app = alone ? "" : await attachFolder(meta.ref), roots = [...new Set([...folders, ...(app ? [app] : [])])];
+	const roots = await attachFolders(meta.box ? { ref: meta.ref, app: item.app ?? "mail", box: meta.box, instance: meta.instance } : meta.ref, { ...(folders.length || alone ? { folders, alone } : {}) });
 	if (!roots.length) return undefined;
-	const library = folders.length ? roots.flatMap(listLibrary).filter((f, i, all) => all.findIndex(x => x.rel === f.rel) === i) : listLibrary(roots[0]!);
+	const library = listLibraries(roots);
 	const files: LibraryFile[] = [], missing: string[] = [];
 	const add = (f: LibraryFile) => void (files.length < CANDIDATE_MAX && !files.some(x => x.path === f.path) && files.push(f));
 	for (const entry of rule?.files ?? []) {
@@ -378,11 +387,11 @@ async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps,
 		}
 		return failed;
 	}
-	const folder = await attachFolder(rec);
-	if (!folder) return [];
+	const roots = await attachFolders(rec);
+	if (!roots.length) return [];
 	const have = () => new Set(stagedFiles(rec.id).map(f => f.name));
 	// shortcut: a file word or an attach verb says the change is about files; a file named by its title alone is added on the card's file sheet. Read the change with the model if owners keep naming files that way.
-	const named = fileChange().test(change) || ADDS_FILE.test(change) ? await matchLibrary(folder, { subject: change, text: change }) : [];
+	const named = fileChange().test(change) || ADDS_FILE.test(change) ? await matchLibrary(roots, { subject: change, text: change }) : [];
 	let found = named.filter(f => !have().has(stagedName(basename(f.path))));
 	const wants = asksForFile(rec.item.text) || claimsAttachment(ownClaimText(rec.subject, rec.body));
 	let missed = false;
@@ -406,7 +415,7 @@ export type Step = { ok: boolean; text: string; /** The id of the draft a revisi
 
 // The change stays verbatim in the draft's own `changes`.
 // `learn: false`: the caller hands the returned lesson to the entry itself (hub/reply-actions.ts, which shows the result on the card).
-async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: { learn?: false }): Promise<Step> {
+async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: { learn?: false; ask?: string }): Promise<Step> {
 	const found = getDraft(id);
 	const old = found && withRecipient(found);
 	if (!old) return { ok: false, text: `초안 ${id}을(를) 찾지 못했어요` };
@@ -419,7 +428,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	const asked = old.request === undefined ? old.item : { ...old.item, text: old.request };
 	const item = rev ? { ...asked, candidates: rev.names } : held.length ? { ...asked, files: held } : asked;
 	const rules = draftRules(old, asked);
-	const r = await reviseReply(item, await rules.examples(), { to: old.to, subject: old.subject, body: old.body }, change, callOf(deps, old.item, old.ref), judgeOf(deps, old.item, old.ref));
+	const r = await reviseReply(item, await rules.examples(), { to: old.to, subject: old.subject, body: old.body }, opts.ask ?? change, callOf(deps, old.item, old.ref), judgeOf(deps, old.item, old.ref));
 	if (r.action === "skip") return { ok: false, text: `고친 초안을 만들지 못했어요: ${r.reason}` };
 	const rec = toRec(old.item, { ...(old.box && old.instance ? { box: old.box, instance: old.instance } : {}), source: old.source, mailId: old.mailId, ref: old.ref, ...(old.account ? { account: old.account } : {}), ...(old.origAttachments ? { origAttachments: old.origAttachments } : {}) }, r, [...old.changes, change], deps);
 	if (old.subjectEdited) {
@@ -446,7 +455,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	carryStagedFiles(old.id, rec.id);
 	const notStaged = await restageForRevision(rec, change, deps, rev && r.files ? { rev, chosen: r.files } : undefined).catch(e => [(e as Error).message]);
 	// The change asked for other files and none came: the card says so instead of a rewritten body that only promises them.
-	if (rec.kind === "mail" && canAttach(rec.source) && fileChange().test(change) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && asksFileOff(change) ? { fileChangeWhy: "undecided" } : (await attachFolder(old)) ? {} : { fileChangeWhy: "no_folder" });
+	if (rec.kind === "mail" && canAttach(rec.source) && fileChange().test(change) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && asksFileOff(change) ? { fileChangeWhy: "undecided" } : (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" });
 	await checkDraft(rec, undefined, r.judged ?? []);
 	keepCallNotes(rec, r.warnings, old.notes);
 	const conflict = addRevision(rec, old.id);
@@ -461,7 +470,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	return { ok: true, text: askText(rec, [...r.warnings, ...notStaged], said ? `답장 초안을 고쳤어요. ${said.text}` : "답장 초안을 고쳤어요"), id: rec.id, replaces: old.id, lesson };
 }
 
-export async function reviseDraft(id: string, change: string, deps: FlowDeps, opts: { learn?: false } = {}): Promise<Step> {
+export async function reviseDraft(id: string, change: string, deps: FlowDeps, opts: { learn?: false; ask?: string } = {}): Promise<Step> {
 	const release = claimSend(`${claimFile(id)}.revise`, true);
 	if (!release) return { ok: false, text: `초안 ${id}은(는) 지금 고치는 중이라 한 번 더 고치지 않았어요` };
 	try {

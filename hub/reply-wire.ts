@@ -114,7 +114,7 @@ export const reportSend = (r: SendResult): void => {
 	if (r.state === "failed" || r.state === "unsure") void replies.view(r.ref).then(item => item && broadcast({ ts: now(), kind: "reply", ref: r.ref, item }), e => log(`reply ${r.ref}: item after its send not read: ${(e as Error).message}`));
 	if (kakaoReply.target(r.ref)) broadcast({ kind: "kakao_draft", chatId: "" });
 	if (r.state === "sent" || r.state === "failed" || r.state === "unsure") commentMarkMails([r.ref]);
-	if (r.state === "sent") cardOwedMail(r);
+	if (r.state === "sent" || r.state === "unsure" || (r.state === "failed" && !r.safeToAuto)) cardOwedMail(r);
 	// A send that went out but whose command failed its cleanup (hub/approval-send.ts SENT_CLEANUP_TEXT): said once, as a note on the card's conversation.
 	if (r.state === "sent" && r.text) void out(noteTarget(r.conv, r.ref), `[wait] ${r.title.replace(/\s*\([^()]*\)\s*$/, "")} (${r.ref})\n${r.text}`, undefined, { source: "gateway", nk: "send-check" }).catch(e => log(`send cleanup note for ${r.ref} failed: ${e}`));
 	// A KakaoTalk draft goes out in this process (no CLI posts /api/followup for it): the app's 이어서 할 일 is woken here, once per draft.

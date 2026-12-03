@@ -51,7 +51,7 @@ export type Done = { ok: true } | { ok: false; reason: Reason };
 /** A file a draft carries: `digest` is the content fingerprint of a file the store holds locally (staged files), so a same-named swap is a new version. */
 export type FileShown = { name: string; size?: string; digest?: string };
 
-export type OwnerAction = "retry" | "resolve_sent" | "resolve_retry" | "open_channel" | "relogin" | "fix_recipient" | "pick_file" | "pick_account" | "redraft" | "drop" | "send_as_is" | "send";
+export type OwnerAction = "retry" | "resolve_sent" | "resolve_retry" | "open_channel" | "relogin" | "fix_recipient" | "pick_file" | "pick_account" | "redraft" | "drop" | "send_as_is" | "send" | "send-mail";
 
 /** What every surface shows of one reply (GET /api/reply/queue, the `reply` event). */
 export type ReplyItem = {
@@ -77,7 +77,7 @@ export type ReplyItem = {
 		text: string;
 		parts?: string[];
 		sentParts?: number;
-		mail?: { ref: string; to: string; account?: string; accountHeld?: true; subject?: string; text: string; attachments?: FileShown[] };
+		mail?: { ref: string; to: string; account?: string; accountHeld?: true; subject?: string; text: string; attachments?: FileShown[]; attachIssues?: string[] };
 		attachments?: FileShown[];
 		/** A pending mail draft whose words and files disagree (flow.ts draftAttachIssues): the card's `첨부 확인` line, and its 보내기 asks first. No part of the hash. */
 		attachIssues?: string[];

@@ -5,7 +5,7 @@ import { ownerLint, type ReplyStyle } from "../reply-draft.ts";
 import type { Lesson, Part, RequestKind } from "../reply-types.ts";
 import { absorbComments, mergeIgTwins } from "./absorb.ts";
 import { failAuto, leaveQueue } from "./auto-queue.ts";
-import { createDraftRun, earlierMailTo, type EditLessons, learnSentParts, MAIL_SAME_ADDRESS_NOTE, mailFollowsReply, mailJson, POSTING_REASON, reviseRidingMail, tokenStats } from "./draft-run.ts";
+import { createDraftRun, earlierMailTo, type EditLessons, learnSentParts, MAIL_SAME_ADDRESS_NOTE, mailFollowsReply, mailJson, mailRefusal, POSTING_REASON, resolveLinkMailFiles, reviseRidingMail, tokenStats } from "./draft-run.ts";
 import { createSendRecovery } from "./recover.ts";
 import { patchSource, type SourcePatch } from "./source-patch.ts";
 import { postTitleOf, templateText, templateWarnings } from "./template.ts";
@@ -23,11 +23,12 @@ import { createPastRefresh, type PastDeps } from "./past-refresh.ts";
 // The mail that rides on a comment reply (hub/comments/mail-link.ts is the real one): written with the draft, shown in the same card, sent right
 // after the reply is posted, revised or dropped with it.
 // `request`: the writer's own words, for the install's narrow rule (hub/auto-attach.ts; see hub/mail-cli.ts composeMail).
-export type MailSpec = { app: string; to: string; subject: string; body: string; attach?: string[]; fromLibrary?: string; request?: string; postTitle?: string };
+export type MailSpec = { app: string; to: string; subject: string; body: string; attach?: string[]; fromLibrary?: string; preMatched?: { notes?: string[]; libraryMiss?: boolean }; request?: string; postTitle?: string };
 export type MailView = { id: string; to: string; account?: string; accountHeld?: true; subject?: string; body: string; attachments: { name: string; size?: number; digest?: string }[]; asksFile?: boolean; libraryMiss?: boolean; /** Warnings the owner reads before approving, shown with the mail. */ notes?: string[]; /** Where the mail's words and files disagree (flow.ts draftAttachIssues): the card's `첨부 확인` line. */ attachIssues?: string[]; /** The 자동 초안 규칙 (request kind) the mail met, in the mail app that holds it: a lesson taught on the card can hold for that kind, replies and mails alike. */ rule?: RequestKind };
 /** What the mail text is written from: the comment, its author and post, the mail app of the source and the address the mail goes to. */
-export type MailWrite = { app: string; to: string; author: string; text: string; postTitle: string; /** The source's own fixed mail text (SourceConfig.template): set up as a written mail is, but this text is the one that comes back. */ fixed?: string };
+export type MailWrite = { app: string; to: string; author: string; text: string; postTitle: string; /** The source's own fixed mail text (SourceConfig.template): set up as a written mail is, but this text is the one that comes back. */ fixed?: string; files?: string[] };
 export type MailLink = {
+	match?: (spec: { app: string; to: string; fromLibrary: string; request?: string }) => Promise<{ files: { name: string; path: string }[]; notes?: string[]; libraryMiss?: boolean } | undefined>;
 	/** The mail text in the owner's voice; undefined = none (the fixed text is used). */
 	write?: (spec: MailWrite) => Promise<string | undefined>;
 	/** What the rules of `app` ban (its tone's 금지), for a template saved on a source. */
@@ -42,12 +43,14 @@ export type MailLink = {
 	pendingFor?: (commentId: string) => string | undefined;
 	/** Sends the mail draft; the reply was just posted by the owner's pick, so no second pick is asked. A mail whose files disagree with its words is refused unless `asIs` (the owner picked 이대로 보내기). */
 	send: (id: string, opts?: { asIs?: true; retry?: true }) => Promise<{ ok: boolean; text: string; sent?: "no" | "maybe"; code?: string }>;
+	prepare?: (id: string) => void;
+	pendingFiles?: (id: string) => string[];
 	/** Where the mail draft's words and files disagree; checked before the reply is posted. Missing = nothing to check. */
 	issues?: (id: string) => string[];
 	/** What the mail's send-time lint would refuse (placeholder, forbidden expression, recipient), as the owner reads it; checked before the reply is posted, also for 이대로 보내기. Missing = nothing to check. */
 	lint?: (id: string, opts?: { asIs?: true }) => string[];
 	drop: (id: string) => void;
-	revise: (id: string, change: string) => Promise<{ ok: true; id: string; lesson?: Lesson } | { ok: false; reason: string }>;
+	revise: (id: string, change: string, userChange?: string) => Promise<{ ok: true; id: string; lesson?: Lesson } | { ok: false; reason: string }>;
 	/** The owner's own text for the mail, saved as written (직접 수정); refused with the lint's lines. Missing = the mail cannot be edited here. */
 	edit?: (id: string, text: string, subject?: string) => { ok: true } | { ok: false; reason: string; code?: string; lint?: string[] };
 	retarget?: (id: string, to: string) => void;
@@ -80,11 +83,6 @@ export type EngineDeps = {
 } & PastDeps;
 
 export const appOf = (src: Pick<SourceConfig, "kind">): string => (src.kind === "website" ? "site" : src.kind);
-// A mail whose files disagree with its words is refused before the reply is posted: a reply posted ahead of a refused mail would say it was sent.
-function mailRefusal(mail: MailLink | undefined, mailId: string): GateResult | undefined {
-	const issues = mail?.issues?.(mailId) ?? [];
-	return issues.length ? { ok: false, reason: `${ATTACH_REFUSED} ${issues.join(" · ")}. 답글도 올리지 않았어요. ${ATTACH_AS_IS_HINT}` } : undefined;
-}
 // The mail's own send-time lint runs before the reply is posted too: a hit there would leave a posted reply and an unsent mail.
 // The owner's 이대로 보내기 (`asIs`) lets an address the original mail never named through, as the mail's own send does.
 function mailLintRefusal(mail: MailLink | undefined, mailId: string, asIs?: true): GateResult | undefined {
@@ -276,12 +274,14 @@ export function createEngine(deps: EngineDeps) {
 		linking.add(code);
 		try {
 			const title = postTitleOf(c), fixed = templateText(src, asked, "mail");
+			const matched = await resolveLinkMailFiles(deps.mail, src.mailApp, to, title, asked.text);
+			const subjectTitle = title.length > 80 ? title.slice(0, 80).trim() : title;
 			const made = await deps.mail.compose({
 				app: src.mailApp,
 				to,
-				subject: title ? `${title} 자료 보내드립니다` : "요청하신 자료 보내드립니다",
-				body: (await deps.mail.write?.({ app: src.mailApp, to, author: c.author, text: asked.text, postTitle: title, ...(fixed ? { fixed } : {}) }).catch(e => (addNote(`확인: 메일 본문을 쓰지 못해 기본 문구로 했어요 - ${e instanceof Error && e.message ? clip(e.message, 160) : "알 수 없는 이유"}`), undefined)))?.trim() || fixed || `안녕하세요, ${c.author}님.\n\n댓글로 요청하신 자료를 보내드립니다. 확인 후 부족한 점이 있으면 편하게 말씀해 주세요.\n\n감사합니다.`,
-				...(title ? { fromLibrary: title, postTitle: title } : {}),
+				subject: subjectTitle ? `${subjectTitle} 자료 보내드립니다` : "요청하신 자료 보내드립니다",
+				body: (await deps.mail.write?.({ app: src.mailApp, to, author: c.author, text: asked.text, postTitle: title, ...(fixed ? { fixed } : {}), ...(matched ? { files: matched.files.map(f => f.name) } : {}) }).catch(e => (addNote(`확인: 메일 본문을 쓰지 못해 기본 문구로 했어요 - ${e instanceof Error && e.message ? clip(e.message, 160) : "알 수 없는 이유"}`), undefined)))?.trim() || fixed || `안녕하세요, ${c.author}님.\n\n댓글로 요청하신 자료를 보내드립니다. 확인 후 부족한 점이 있으면 편하게 말씀해 주세요.\n\n감사합니다.`,
+				...(matched ? { ...(matched.files.length ? { attach: matched.files.map(f => f.path) } : {}), ...(matched.notes?.length || matched.libraryMiss ? { preMatched: { notes: matched.notes, libraryMiss: matched.libraryMiss } } : {}), ...(title ? { postTitle: title } : {}) } : title ? { fromLibrary: title, postTitle: title } : {}),
 				request: asked.text,
 			}).catch((e): { ok: false; reason: string } => ({ ok: false, reason: e instanceof Error && e.message ? clip(e.message, 160) : "메일 초안을 만들지 못했어요" }));
 			if (!made.ok) {
@@ -297,7 +297,7 @@ export function createEngine(deps: EngineDeps) {
 			if (cur.mail && cur.mail !== made.id) deps.mail.drop(cur.mail);
 			const check = recipientCheck(to, c.text);
 			const earlier = earlierMailTo({ store, mail: deps.mail, now: deps.now(), to, commentId: c.id, mailId: made.id });
-			const found = [...(title ? [] : [NO_TITLE_NOTE]), ...(made.notes ?? []), ...(made.libraryMiss && !made.notes?.some(n => n.includes("찾지 못했어요")) ? [LIBRARY_MISS_NOTE] : []), ...(check ? [`확인: ${check}`] : []), ...(earlier ? [`${MAIL_SAME_ADDRESS_NOTE} (${earlier})`] : [])];
+			const found = [...(title || matched?.files.length ? [] : [NO_TITLE_NOTE]), ...(made.notes ?? []), ...(made.libraryMiss && !made.notes?.some(n => n.includes("찾지 못했어요")) ? [LIBRARY_MISS_NOTE] : []), ...(check ? [`확인: ${check}`] : []), ...(earlier ? [`${MAIL_SAME_ADDRESS_NOTE} (${earlier})`] : [])];
 			const notes = [...cur.notes.filter(n => n !== MAIL_NO_APP_NOTE), ...found.filter((n, i) => !cur.notes.includes(n) && found.indexOf(n) === i)];
 			store.putDraft({ ...cur, mail: made.id, mailAt: deps.now(), clean: false, notes });
 			emit({ kind: "comment_draft", source: d.source, thread: d.thread });

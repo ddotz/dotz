@@ -249,6 +249,20 @@ test("a listing reads the send records once, however many drafts it shows", asyn
 	expect(reads).toBe(1);
 });
 
+test("a listing reads comments and config once, however many pending drafts it shows", async () => {
+	const { engine, a } = setup({ now: Date.now() });
+	const first = await drafted(engine);
+	for (const code of ["DPEND002", "DPEND003", "DPEND004"]) engine.store.putDraft({ ...engine.store.drafts().find(d => d.code === first)!, code, status: "pending" });
+	const readComments = engine.store.comments;
+	const readConfig = engine.store.config;
+	let commentReads = 0, configReads = 0;
+	engine.store.comments = () => (commentReads++, readComments());
+	engine.store.config = () => (configReads++, readConfig());
+	expect(await a.list()).toHaveLength(4);
+	expect(commentReads).toBe(1);
+	expect(configReads).toBe(1);
+});
+
 async function sendWithThread(o: { posts?: ReplyOutcome[]; thread?: { id: string; answered?: boolean } }) {
 	const answered: { thread: string; at: number }[] = [];
 	const { engine } = setup({ ...(o.posts ? { posts: o.posts } : {}), answered });
@@ -607,4 +621,46 @@ test("a mail revise of a comment card the model says holds everywhere is a stand
 	await reviseMailPart({ everywhere: true, instance: "mail-teaching", part: "mail" });
 	expect(profileBullets("install", HEADINGS.forbidden)).toEqual([BAN]);
 	expect(profileBullets({ app: "mail-teaching" }, HEADINGS.forbidden)).toEqual([]);
+});
+
+test("commentAdapter.ask and viewOf preserve mail attachments, attachIssues, asksFile and libraryMiss", async () => {
+	const mail: MailLink = {
+		compose: async () => ({ ok: false, reason: "x" }),
+		send: async () => ({ ok: true, text: "" }),
+		drop: () => undefined,
+		revise: async () => ({ ok: false, reason: "x" }),
+		view: () => ({ id: "RMAIL01", to: "fan@example.com", subject: "자료", body: "보내드려요", attachments: [{ name: "푸른숲.pdf", size: 2048 }], attachIssues: ["본문에 쓴 음원 파일이 안 붙었어요"], asksFile: true, libraryMiss: true }),
+	};
+	const { engine, a } = setup({ mail });
+	const code = await drafted(engine);
+	engine.store.putDraft({ ...engine.store.drafts().find(d => d.code === code)!, mail: "RMAIL01" });
+	const v = (await a.get(code))!;
+	expect(v.draft.mail?.attachIssues).toEqual(["본문에 쓴 음원 파일이 안 붙었어요"]);
+	const card = (await a.ask(code))!;
+	expect(card).toContain("> 첨부: 푸른숲.pdf");
+	expect(card).toContain("본문에 쓴 음원 파일이 안 붙었어요");
+	expect(card).not.toContain("> 첨부: 없음");
+});
+
+test("text-only comment revise with a riding mail does not trigger false FILE_CHANGE_MISSED from mailAskOf boilerplate", async () => {
+	const libDir = mkdtempSync(join(tmpdir(), "cm-rev-lib-"));
+	try {
+		writeFileSync(join(libDir, "푸른숲.pdf"), "pdf-bytes");
+		const cfgDir = join(dir, "custom", "reply-drafts");
+		mkdirSync(cfgDir, { recursive: true });
+		writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ enabled: true, attachFolders: { mail: libDir } }));
+		const model = [reply("이번 주말이에요!"), reply("더 짧게 답해요!"), mailRevision()];
+		const { engine, a } = setup({ now: Date.now(), model, mail: realMailLink({ call: async () => model[2]! }) });
+		const code = await drafted(engine);
+		addDraft(rec("RMAIL01", { body: "푸른숲 문서 보내드립니다.", subject: "푸른숲 자료" }));
+		engine.store.putDraft({ ...engine.store.drafts().find(d => d.code === code)!, mail: "RMAIL01", mailAt: Date.now() });
+		const r = await a.revise(code, "말투만 부드럽게");
+		expect(r.ok).toBe(true);
+		const next = r.ok ? engine.store.drafts().find(d => d.code === r.ref)! : undefined;
+		const newMail = next?.mail ? getDraft(next.mail) : undefined;
+		expect(newMail?.fileChangeMissed).toBeUndefined();
+		expect(newMail?.changes.at(-1)).toBe("말투만 부드럽게");
+	} finally {
+		rmSync(libDir, { recursive: true, force: true });
+	}
 });

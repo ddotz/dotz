@@ -634,3 +634,27 @@ describe("comments.ts draft from the CLI", () => {
 		expect(posts).toEqual([{ path: "/api/comments/changed", body: { threads: [{ source: "youtube", thread: "p1" }], mails: [], sent: [] } }]);
 	});
 });
+
+describe("cross-process store locking", () => {
+	test("concurrent child processes writing drafts, replies and comments lose no records", async () => {
+		const storeMod = join(import.meta.dir, "store.ts");
+		const script = `
+			import { createStore } from ${JSON.stringify(storeMod)};
+			const [dir, tag] = process.argv.slice(1);
+			const s = createStore(dir);
+			for (let i = 0; i < 20; i++) {
+				const id = tag + "-" + i;
+				s.addComments([{ id: "cm:youtube:" + id, source: "youtube", native: id, thread: "p1", author: "A", text: "hi " + id, postTitle: "P", at: i + 1, mine: false, collector: tag }]);
+				s.putDraft({ code: "D" + id, commentId: "cm:youtube:" + id, source: "youtube", thread: "p1", text: "t " + id, status: "pending", created: i + 1, changes: [], clean: true, notes: [] });
+				s.putReply({ id: "send:cm:youtube:" + id, commentId: "cm:youtube:" + id, source: "youtube", thread: "p1", text: "t " + id, state: "sent", at: i + 1, draft: "D" + id, via: "owner", collector: tag });
+			}
+		`;
+		const run = (tag: string) => Bun.spawn([process.execPath, "-e", script, dir, tag], { env: { ...process.env, DOTZ_DIR: dir }, stdout: "pipe", stderr: "pipe" });
+		const [a, b] = [run("a"), run("b")];
+		expect(await Promise.all([a.exited, b.exited])).toEqual([0, 0]);
+		const t = setup([src()]);
+		expect(t.engine.store.comments()).toHaveLength(40);
+		expect(t.engine.store.drafts()).toHaveLength(40);
+		expect(t.engine.store.replies()).toHaveLength(40);
+	}, 30_000);
+});

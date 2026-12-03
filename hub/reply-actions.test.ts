@@ -694,3 +694,60 @@ test("property: on a stored draft of any kind and card conversation, no act of a
 		{ numRuns: 200 },
 	);
 }, 60_000);
+
+test("partial failure (mailLeft) keeps send-mail action on the item and forget clears a failed send", async () => {
+	const w = world({ outcome: 'DOTZ_SEND {"sent":"no","code":"quota"}', comment: true });
+	await w.replies.act({ ref: "RAAAAAA", action: "send", hash: w.seen("RAAAAAA") }, owner);
+	await w.sender.idle();
+	w.drafts.set("RAAAAAA", { ...w.drafts.get("RAAAAAA")!, draft: { ...w.drafts.get("RAAAAAA")!.draft, state: "sent" }, mailLeft: true });
+	const item = (await w.replies.view("RAAAAAA"))!;
+	expect(item.send?.state).toBe("failed");
+	expect(item.send?.actions).toEqual(["send-mail"]);
+	const forgot = await w.replies.act({ ref: "RAAAAAA", action: "forget" }, owner);
+	expect(forgot.status).toBe(200);
+	expect(w.sender.results()).toEqual([]);
+	expect((await w.replies.act({ ref: "RAAAAAA", action: "forget" }, owner)).status).toBe(409);
+});
+
+test("concurrent act() calls on the same ref serialize before resolve/stale so double clicks never duplicate picks or sends", async () => {
+	const w = world({ undoMs: 5_000 });
+	const gate = Promise.withResolvers<void>();
+	let first = true;
+	const baseGet = w.drafts.get.bind(w.drafts);
+	const slowAdapter: ReplyAdapter = {
+		kind: "mail",
+		get: async ref => {
+			if (first) { first = false; await gate.promise; }
+			return baseGet(ref);
+		},
+		list: async () => [...w.drafts.values()],
+		target: ref => (w.drafts.has(ref) ? { kind: "mail", lane: "mail:zele" } : undefined),
+		revise: async () => ({ ok: false, reason: { code: "revise_failed", text: "no" } }),
+		edit: async () => ({ ok: true }),
+		drop: async ref => (w.set(ref, { state: "dropped" }), { ok: true }),
+		restore: async () => ({ ok: true }),
+		markSent: async () => ({ ok: true }),
+		ask: async () => undefined,
+		question: ref => `이 답장 보낼까요? (${ref})`,
+	};
+	const picks: string[] = [];
+	const sender = createApprovalSender({ kind: () => ({ kind: "mail", lane: "mail:zele" }), run: async () => ({ code: 0, out: "" }), report: () => undefined, log: () => undefined, undoMs: () => 5_000, after: () => undefined });
+	const replies = createReplyActions({
+		adapters: [slowAdapter],
+		sender,
+		recordPick: p => void picks.push(p.label),
+		learning: { learn: async () => { throw new Error("unused"); }, shown: () => undefined, flip: async () => undefined },
+		cards: { open: () => [{ ref: "RAAAAAA", conv: "mail:k1", notice: "n1", title: "q", hash: w.seen("RAAAAAA") }], replace: () => undefined, rewrite: () => undefined, repost: async () => undefined, close: () => undefined },
+		toBot: async () => undefined,
+		emit: () => undefined,
+		log: () => undefined,
+	});
+	const hash = w.seen("RAAAAAA");
+	const p1 = replies.act({ ref: "RAAAAAA", action: "send", hash }, owner);
+	const p2 = replies.act({ ref: "RAAAAAA", action: "send", hash }, owner);
+	gate.resolve();
+	const [r1, r2] = await Promise.all([p1, p2]);
+	expect([r1.status, r2.status]).toEqual([200, 409]);
+	expect(r2.body).toMatchObject({ ok: false, code: "already_sending" });
+	expect(picks).toEqual(["보내기"]);
+});

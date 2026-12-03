@@ -29,7 +29,7 @@ type Sent = "yes" | "no" | "maybe";
 const sendLine = (sent: Sent, part: Part, code?: string, detail?: string, vars?: Record<string, string>): string => `DOTZ_SEND ${JSON.stringify({ sent, ...(code ? { code } : {}), part, ...(vars ? { vars } : {}), ...(detail ? { detail } : {}) })}`;
 // A refusal the engine gives before the gate (the linked mail's checks) has no code of its own: it is named by its first words.
 const refusalCode = (r: { reason: string; code?: string }): string => r.code ?? (r.reason.startsWith(ATTACH_REFUSED) ? "attach_mismatch" : r.reason.startsWith(LINT_REFUSED) ? "tool_before_send" : "mail_gone");
-const mailFailure = (m: { text: string; sent?: "no" | "maybe"; code?: string }): [Sent, string] => (m.text.startsWith(ATTACH_REFUSED) ? ["no", "attach_mismatch"] : m.sent ? [m.sent, m.code ?? "unknown"] : ["maybe", "unknown"]);
+const mailFailure = (m: { text: string; sent?: "no" | "maybe"; code?: string }): [Sent, string] => (m.text.startsWith(ATTACH_REFUSED) ? ["no", m.code ?? "attach_mismatch"] : m.sent ? [m.sent, m.code ?? "unknown"] : ["maybe", "unknown"]);
 
 export async function run(args: string[], engine: Engine = realEngine(dataDir()), inbox = join(dataDir(), "inbox.jsonl")): Promise<Out> {
 	const out = await runCmd(args, engine, inbox);
@@ -109,7 +109,7 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 				if (d.status === "sent") return { lines: [...said, `메일만 다시 보냈어요. 답글은 이미 올라가 있어요 (${d.code})`], code: 0, send: sent };
 				return { lines: [...said, `메일만 보냈어요. 답글은 아직 올리지 않았어요 (${d.code})`, askOf(d.code, "메일은 보냈어요. 답글은 따로 물어봐요") ?? ""].filter(Boolean), code: 0, send: sent };
 			}
-			const r = engine.send(d.code, { by: "owner", ...(only === "reply" ? { only } : {}), ...(picked === "send-as-is" ? { asIs: true as const } : {}) });
+			const r = engine.send(d.code, { by: "owner", ...(only === "reply" ? { only } : {}), ...(picked === "send-as-is" ? { asIs: true as const } : {}), ...(args.includes("--retry") ? { resend: true as const } : {}) });
 			if (!r.ok) {
 				// Another sender still runs (no line: the queue keeps it sending), or an earlier send may have gone up (needs_resolve: no line, never "no").
 				if (r.code === "already_sending" || r.code === "needs_resolve") return fail(r.reason);

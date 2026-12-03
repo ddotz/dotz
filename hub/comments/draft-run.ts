@@ -1,12 +1,12 @@
 // One model call for a comment's reply draft or its revision, and the stored draft: what the comment engine runs on request, by its
 // auto-draft rule and for a 고치기. Split out of createEngine (hub/comments/engine.ts), which hands it the store and its helpers.
-import { fileSizeText } from "../draft-approval.ts";
+import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, fileSizeText } from "../draft-approval.ts";
 import { generateReply, learnedOf, reviseReply, type ReplyItem, type ReplyStyle } from "../reply-draft.ts";
 import { judgeAsk } from "../style-judge.ts";
 import type { LearnInput, Lesson, LessonOfEdit, Part } from "../reply-types.ts";
-import type { Comment, SourceConfig } from "./contract.ts";
+import type { Comment, GateResult, SourceConfig } from "./contract.ts";
 import type { DraftModel, EngineDeps, MailLink, MailView, Step } from "./engine.ts";
-import { withAsk } from "./no-mail.ts";
+import { ADDRESS, withAsk } from "./no-mail.ts";
 import { mergePast, sameFirst, SEEDED_NOTE, similarPairs, withExamples } from "./past.ts";
 import { storedPairs } from "./past-refresh.ts";
 import type { Draft, Store, Tokens } from "./store.ts";
@@ -84,7 +84,7 @@ export function changedLine(replyChanged: boolean, before: MailView | undefined,
 // The mail is revised on whichever pending draft of the comment carries it when the revise ends: a reply revised meanwhile moved it to its new draft.
 // `ask`: what the mail's revise is told when it is not the owner's `change` itself.
 export async function reviseMail({ store, mail, now, posting, emit, draft, mailId, change, ask }: { store: Store; mail: MailLink; now: () => number; posting: (commentId: string) => boolean; emit: (e: Record<string, unknown>) => void; draft: Draft; mailId: string; change: string; ask?: string }): Promise<{ ok: true; draft: Draft; lesson?: Lesson } | { ok: false; reason: string }> {
-	const m = await mail.revise(mailId, ask ?? change).catch((e): { ok: false; reason: string } => ({ ok: false, reason: e instanceof Error && e.message ? clip(e.message, 160) : "고친 메일을 만들지 못했어요" }));
+	const m = await mail.revise(mailId, ask ?? change, ask ? change : undefined).catch((e): { ok: false; reason: string } => ({ ok: false, reason: e instanceof Error && e.message ? clip(e.message, 160) : "고친 메일을 만들지 못했어요" }));
 	if (!m.ok) return { ok: false, reason: m.reason };
 	const cur = store.drafts().find(x => x.commentId === draft.commentId && x.status === "pending" && x.mail === mailId);
 	const busy = posting(draft.commentId);
@@ -134,6 +134,26 @@ export async function mailFollowsReply(ctx: MailCtx, draft: Draft, change: strin
 export function mailJson(d: Draft, view: (d: Draft) => MailView | undefined): { mail?: { id: string; to: string; subject?: string; body: string; attachments: { name: string; size?: string }[]; notes?: string[] } } {
 	const m = view(d);
 	return m ? { mail: { id: m.id, to: m.to, ...(m.subject ? { subject: m.subject } : {}), body: m.body, attachments: m.attachments.map(f => ({ name: f.name, ...(f.size !== undefined ? { size: fileSizeText(f.size) } : {}) })), ...(m.notes?.length ? { notes: m.notes } : {}) } } : {};
+}
+
+export function mailRefusal(mail: MailLink | undefined, mailId: string): GateResult | undefined {
+	mail?.prepare?.(mailId);
+	const issues = mail?.issues?.(mailId) ?? [];
+	if (!issues.length) return undefined;
+	const pending = mail?.pendingFiles?.(mailId) ?? [];
+	const code = issues.length === 1 && pending.length ? "file_pending" : "attach_mismatch";
+	return { ok: false, code, reason: `${ATTACH_REFUSED} ${issues.join(" · ")}. 답글도 올리지 않았어요. ${ATTACH_AS_IS_HINT}` };
+}
+
+export async function resolveLinkMailFiles(mail: MailLink, app: string, to: string, title: string, request: string): Promise<{ files: { name: string; path: string }[]; notes?: string[]; libraryMiss?: boolean } | undefined> {
+	if (!mail.match) return undefined;
+	let matched = title ? await mail.match({ app, to, fromLibrary: title, request }) : undefined;
+	const fallback = request.replace(new RegExp(ADDRESS.source, "gi"), " ").trim();
+	if ((!matched || !matched.files.length) && fallback) {
+		const fb = await mail.match({ app, to, fromLibrary: fallback, request });
+		if (fb?.files.length) matched = fb;
+	}
+	return matched;
 }
 
 export function tokenStats(store: Store): { drafts: number; avgIn: number; avgOut: number } {

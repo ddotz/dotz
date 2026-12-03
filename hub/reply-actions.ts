@@ -60,7 +60,7 @@ export type ReplyDeps = {
 /** What a card closed by the bot's `[handled]` marker shows as its answer, before the reason. */
 export const HANDLED_LABEL = "이미 처리됨";
 const SEND_LABEL = { send: "보내기", "send-as-is": "이대로 보내기", "send-main": "답글만 보내기", "send-mail": "메일만 보내기" } as const;
-const ACTIONS = new Set(["send", "revise", "edit", "drop", "skip", "restore", "retry", "resolve", "undo", "learn-scope", "learn-once", "learn-keep"]);
+const ACTIONS = new Set(["send", "revise", "edit", "drop", "skip", "restore", "retry", "resolve", "undo", "forget", "learn-scope", "learn-once", "learn-keep"]);
 const PARTS = new Set<unknown>(["reply", "mail"] satisfies Part[]), SCOPES = new Set<unknown>(["recipient", "channel", "request", "everywhere"] satisfies LessonScope[]);
 const BAD_ACT = "ref와 action이 필요하고, 다른 값은 정해진 형식이어야 해요";
 function isActInput(x: unknown): x is ActInput {
@@ -115,9 +115,35 @@ function pick(deps: ReplyDeps, ctx: ActCtx, a: ReplyAdapter, view: DraftView, n:
 /** The one rule for which open card of draft `ref` an act stands on: the card pressed (`notice`), else the first open card of the ref. */
 export const cardOf = (cards: OpenCard[], ref: string, notice?: string): OpenCard | undefined => (notice ? cards.find(c => c.ref === ref && c.notice === notice) : undefined) ?? cards.find(c => c.ref === ref);
 
+function makeRefLock() {
+	const acting = new Map<string, Promise<void>>();
+	return async function withRefLock<T>(ref: string, fn: () => Promise<T>): Promise<T> {
+		const prev = acting.get(ref);
+		let release!: () => void;
+		const next = new Promise<void>(r => (release = r));
+		const tail = (prev ?? Promise.resolve()).then(() => next);
+		acting.set(ref, tail);
+		if (prev) await prev;
+		try {
+			return await fn();
+		} finally {
+			release();
+			if (acting.get(ref) === tail) acting.delete(ref);
+		}
+	};
+}
+
+function forgetSend(c: { deps: ReplyDeps; itemOf: (v: DraftView) => ReplyItem }, view: DraftView): ActResult {
+	if (!c.deps.sender.forget(view.ref)) return refused(409, "not_pending");
+	const item = c.itemOf(view);
+	c.deps.emit({ kind: "reply", ref: view.ref, item });
+	return { status: 200, body: { ok: true, item } };
+}
+
 export function createReplyActions(deps: ReplyDeps) {
 	const revising = new Set<string>();
 	const running = new Set<Promise<void>>();
+	const withRefLock = makeRefLock();
 	const ledger = (ref: string) => deps.sender.results().findLast(r => r.ref === ref);
 
 	async function known(ref: string): Promise<{ adapter: ReplyAdapter; view: DraftView } | undefined> {
@@ -326,33 +352,32 @@ export function createReplyActions(deps: ReplyDeps) {
 		if (!isActInput(input)) return fail(400, "bad_request", BAD_ACT);
 		// An agent caller may only revise; it never writes the owner's word and never sends.
 		if (ctx.agent && input.action !== "revise") return refused(403, "owner_only");
-		const found = await resolve(input.ref);
-		if (!found) return fail(404, "unknown_ref", "그 초안을 찾지 못했어요");
-		if ("card" in found) return toBot(deps, ctx, found.card, input);
-		// The pick, the send and its card state belong where the draft's card was asked, when it has one (a 다시 보내기 comes after the card
-		// was answered, so an answered card counts too); the store's own place otherwise.
-		const card = cardOf(deps.cards.open(), input.ref, ctx.notice);
-		const conv = card?.conv ?? deps.cards.convOf?.(input.ref);
-		const a = found.adapter, view = conv ? { ...found.view, conv } : found.view;
-		// A send that names no version (typed chat, an older page) is checked against the version its card was last drawn with. One with neither
-		// (a card never drawn with one, no card) is refused like a stale one and its cards drawn anew: nothing sends a version no surface showed.
-		const shown = input.hash ?? (SENDS.has(input.action) ? (card?.hash ?? "") : undefined);
-		const old = await stale(a, view, shown === undefined ? input : { ...input, hash: shown });
-		if (old) return old;
-		switch (input.action) {
-			case "send": return send(ctx, a, view, input);
-			case "revise": return revise(ctx, a, view, input);
-			case "edit": return edit(ctx, a, view, input);
-			case "drop": return drop(ctx, a, view, input.change?.trim() || undefined);
-			case "skip": return drop(ctx, a, view, input.change?.trim() || undefined, true);
-			case "restore": return restore({ announce, itemOf }, a, view, input.reopen === true);
-			case "retry": return retry(ctx, a, view, input);
-			case "resolve": return resolveSend(ctx, a, view, input.as);
-			case "learn-scope":
-			case "learn-once":
-			case "learn-keep": return flipLesson({ deps, itemOf }, a, view, input);
-			default: return undo(view);
-		}
+		return withRefLock(input.ref, async () => {
+			const found = await resolve(input.ref);
+			if (!found) return fail(404, "unknown_ref", "그 초안을 찾지 못했어요");
+			if ("card" in found) return toBot(deps, ctx, found.card, input);
+			const card = cardOf(deps.cards.open(), input.ref, ctx.notice);
+			const conv = card?.conv ?? deps.cards.convOf?.(input.ref);
+			const a = found.adapter, view = conv ? { ...found.view, conv } : found.view;
+			const shown = input.hash ?? (SENDS.has(input.action) ? (card?.hash ?? "") : undefined);
+			const old = await stale(a, view, shown === undefined ? input : { ...input, hash: shown });
+			if (old) return old;
+			switch (input.action) {
+				case "send": return send(ctx, a, view, input);
+				case "revise": return revise(ctx, a, view, input);
+				case "edit": return edit(ctx, a, view, input);
+				case "drop": return drop(ctx, a, view, input.change?.trim() || undefined);
+				case "skip": return drop(ctx, a, view, input.change?.trim() || undefined, true);
+				case "restore": return restore({ announce, itemOf }, a, view, input.reopen === true);
+				case "retry": return retry(ctx, a, view, input);
+				case "resolve": return resolveSend(ctx, a, view, input.as);
+				case "forget": return forgetSend({ deps, itemOf }, view);
+				case "learn-scope":
+				case "learn-once":
+				case "learn-keep": return flipLesson({ deps, itemOf }, a, view, input);
+				default: return undo(view);
+			}
+		});
 	}
 
 	return {
@@ -498,7 +523,7 @@ const owes = (v: DraftView): boolean => v.draft.state === "pending" || v.mailLef
 function itemFor(v: DraftView, last: SendResult | undefined, revising: boolean, now: number, learnt: Learnt | undefined): ReplyItem {
 	const { sent, mailLeft: _m, ...view } = v;
 	const held = sendOf(!owes(v) && OWED.has(last?.state ?? "") ? undefined : last, now);
-	const send = (held && v.draft.state !== "pending" && (held.state === "failed" || held.state === "unsure") ? { ...held, actions: [] } : held) ?? (sent && { state: "sent" as const, at: sent.at, how: sent.how, today: sinceMidnight(sent.at, now), actions: [] });
+	const send = (held && v.draft.state !== "pending" && (held.state === "failed" || held.state === "unsure") ? { ...held, actions: v.mailLeft ? (["send-mail"] as OwnerAction[]) : [] } : held) ?? (sent && { state: "sent" as const, at: sent.at, how: sent.how, today: sinceMidnight(sent.at, now), actions: [] });
 	const back = last?.state === "back" && last.cause === "restart" && v.draft.state === "pending" ? { at: last.at, cause: "restart" as const } : undefined;
 	return { ...view, draft: { ...view.draft, hash: approvalHash(view), ...(revising ? { revising: true as const } : {}), ...(learnt ? { learned: { state: learnt.state, text: learnt.text, scope: learnt.scope, scopes: learnt.scopes } } : {}) }, ...(send ? { send, why: "reason" in send ? send.reason.text : view.why } : {}), ...(back && !send ? { back } : {}) };
 }

@@ -11,10 +11,10 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import { expand, paths } from "./config.ts";
 import { sentFiles, tailEvents } from "./events.ts";
-import { attachFolder, draftAttachIssues } from "../features/reply-drafts/lib/flow.ts";
+import { attachFolders, draftAttachIssues } from "../features/reply-drafts/lib/flow.ts";
 // The gateway posts a mail draft's card with the text the CLI prints, and checks a card against the recipient it shows (reply-wire.ts); one hub file holds the edge to flow.ts.
 export { askText, withRecipient } from "../features/reply-drafts/lib/flow.ts";
-import { libraryFile, listLibrary, rankLibrary } from "../features/reply-drafts/lib/library.ts";
+import { libraryFile, listLibraries, rankLibrary } from "../features/reply-drafts/lib/library.ts";
 import { canAttach } from "../features/reply-drafts/lib/senders.ts";
 import { addStagedBytes, addStagedFile, cloudFile, cloudPlaceholder, EMPTY_FILE, fileDigest, removeStagedFile, resumeWantedFiles, retryWanted, STAGED_MAX, STAGED_TOTAL_MAX, stagedFiles, stagedName, stageFiles, type StageOpts, TOTAL_LIMIT } from "../features/reply-drafts/lib/staged.ts";
 import { claimFile, getDraft, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
@@ -90,21 +90,26 @@ export function cardFilePaths(d: Pick<DraftApproval, "attachments">, text: strin
 		return p;
 	});
 }
-/** A held file of the same name with other bytes is the earlier version, so it goes. One that cannot be copied now waits in wantFiles and is retried in the background. */
 export async function stageCardFiles(rec: DraftRec, files: string[], opts: StageOpts = {}): Promise<DraftRec> {
 	const key = (name: string, path: string) => `${name}\n${fileDigest(path)}`;
 	const names = new Set(files.map(p => stagedName(basename(p))));
-	const named = new Set(files.filter(p => existsSync(p)).map(p => key(stagedName(basename(p)), p)));
-	for (const [i, f] of [...stagedFiles(rec.id).entries()].reverse()) if (names.has(f.name) && !named.has(key(f.name, f.path))) removeStagedFile(rec.id, i);
+	const existing = files.filter(p => existsSync(p));
+	const existingNames = new Set(existing.map(p => stagedName(basename(p))));
+	const named = new Set(existing.map(p => key(stagedName(basename(p)), p)));
+	for (const [i, f] of [...stagedFiles(rec.id).entries()].reverse()) if (!names.has(f.name) || (existingNames.has(f.name) && !named.has(key(f.name, f.path)))) removeStagedFile(rec.id, i);
 	const held = new Set(stagedFiles(rec.id).map(f => key(f.name, f.path)));
-	const want = [...(rec.wantFiles ?? [])];
+	const want = (rec.wantFiles ?? []).filter(w => names.has(stagedName(w.name)));
+	const wantChanged = want.length !== (rec.wantFiles ?? []).length;
 	const add = files.filter(p => (existsSync(p) ? !held.has(key(stagedName(basename(p)), p)) : !want.some(w => w.path === p)));
-	if (!add.length) return rec;
+	if (!add.length) {
+		if (wantChanged) patchDraft(rec.id, { wantFiles: want.length ? want : undefined });
+		return getDraft(rec.id) ?? rec;
+	}
 	const stage: StageOpts = { tries: 3, changed: syncCardFiles, ...opts };
 	await stageFiles(rec.id, add, want, stage);
-	if (want.length) {
-		patchDraft(rec.id, { wantFiles: want });
-		retryWanted(rec.id, stage);
+	if (want.length || wantChanged) {
+		patchDraft(rec.id, { wantFiles: want.length ? want : undefined });
+		if (want.length) retryWanted(rec.id, stage);
 	}
 	return getDraft(rec.id) ?? rec;
 }
@@ -135,7 +140,7 @@ async function view(rec: DraftRec | undefined, ref: string) {
 	return {
 		files: asked ? asked.map(f => ({ name: f.name, size: f.size })) : stagedFiles(rec?.id ?? ref).map(f => ({ name: f.name, size: fileSizeText(f.size), bytes: f.size })),
 		canAttach: !!rec && canAttach(rec.source),
-		library: editable && !!(await attachFolder(rec)),
+		library: editable && (await attachFolders(rec)).length > 0,
 		editable,
 		// Where the draft's words and its files disagree now (the card's 첨부 확인 line), so the sheet follows a file added or taken off.
 		attachIssues: rec ? draftAttachIssues(rec) : [],
@@ -186,10 +191,10 @@ export async function draftAttachRoute(req: Request, url: URL, ref: string, tail
 		if (tail === "files" && req.method === "GET") return json(await view(rec, ref));
 		if (!rec || !editable) return json({ error: "이 초안은 파일을 바꿀 수 없어요" }, rec ? 409 : 404);
 		if (tail === "library" && req.method === "GET") {
-			const folder = await attachFolder(rec);
-			if (!folder) return json({ error: "첨부 파일 폴더가 정해져 있지 않아요" }, 409);
+			const roots = await attachFolders(rec);
+			if (!roots.length) return json({ error: "첨부 파일 폴더가 정해져 있지 않아요" }, 409);
 			const q = (url.searchParams.get("q") ?? "").normalize("NFC").trim().toLowerCase();
-			const ranked = rankLibrary(listLibrary(folder), { subject: rec.item.subject ?? "", text: rec.item.text }).filter(r => !q || r.file.rel.normalize("NFC").toLowerCase().includes(q));
+			const ranked = rankLibrary(listLibraries(roots), { subject: rec.item.subject ?? "", text: rec.item.text }).filter(r => !q || r.file.rel.normalize("NFC").toLowerCase().includes(q));
 			return json({ items: ranked.slice(0, LIBRARY_LIST_MAX).map(r => ({ rel: r.file.rel, name: basename(r.file.rel), size: fileSizeText(r.file.size), match: r.score > 0 })) });
 		}
 		if (tail === "files" && req.method === "POST") {
@@ -205,8 +210,8 @@ export async function draftAttachRoute(req: Request, url: URL, ref: string, tail
 				if (typeof b.name === "string" && (marked?.name !== b.name || (typeof b.size === "number" && marked?.size !== b.size))) return json({ error: "첨부 파일이 바뀌었어요. 목록을 다시 불러왔어요", code: "changed", ...(await view(rec, ref)) }, 409);
 				if (!removeStagedFile(rec.id, b.remove)) return json({ error: "그런 첨부파일이 없어요" }, 404);
 			} else if (typeof b.library === "string") {
-				const folder = await attachFolder(rec);
-				const f = folder ? libraryFile(folder, b.library) : undefined;
+				const roots = await attachFolders(rec);
+				const f = roots.length ? libraryFile(roots, b.library) : undefined;
 				if (!f) return json({ error: "첨부 파일 폴더에서 그 파일을 찾지 못했어요" }, 404);
 				addStagedFile(rec.id, f.path);
 			} else if (b.upload && typeof b.upload === "object") {

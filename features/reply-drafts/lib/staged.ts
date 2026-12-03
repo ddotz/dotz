@@ -44,22 +44,31 @@ const dirOf = (ref: string, root: string) => {
 
 // The content fingerprint of a staged file (the approval hash of a draft carries it, so a same-named file with other bytes is another version).
 // Read once per path, size and mtime: listing the drafts stats each file and hashes only one that changed.
+const DIGEST_MAX = 512;
+const HASH_CHUNK = 64 * 1024;
 const digests = new Map<string, { key: string; digest: string }>();
-const hashBuf = Buffer.allocUnsafe(1 << 20);
+let hashBuf: Buffer | undefined;
 export function fileDigest(path: string): string {
 	const st = statSync(path);
 	const key = `${st.size}:${st.mtimeMs}`;
 	const known = digests.get(path);
-	if (known?.key === key) return known.digest;
+	if (known?.key === key) {
+		digests.delete(path);
+		digests.set(path, known);
+		return known.digest;
+	}
+	const buf = (hashBuf ??= Buffer.allocUnsafe(HASH_CHUNK));
 	const hash = createHash("sha256");
 	const fd = openSync(path, "r");
 	try {
-		for (let n = readSync(fd, hashBuf, 0, hashBuf.length, null); n > 0; n = readSync(fd, hashBuf, 0, hashBuf.length, null)) hash.update(hashBuf.subarray(0, n));
+		for (let n = readSync(fd, buf, 0, buf.length, null); n > 0; n = readSync(fd, buf, 0, buf.length, null)) hash.update(buf.subarray(0, n));
 	} finally {
 		closeSync(fd);
 	}
 	const digest = hash.digest("hex").slice(0, 16);
+	digests.delete(path);
 	digests.set(path, { key, digest });
+	if (digests.size > DIGEST_MAX) digests.delete(digests.keys().next().value!);
 	return digest;
 }
 
@@ -210,7 +219,7 @@ const spent = new Set<string>();
 
 // One try, without waiting, for the files a pending draft still waits for (wantFiles): each that copies now is staged and leaves the list; one still
 // away gets its download asked again. True when a file was staged.
-export async function stageWanted(id: string, opts: StageOpts = {}): Promise<boolean> {
+export function stageWantedSync(id: string, opts: StageOpts = {}): boolean {
 	const rec = getDraft(id);
 	if (!rec?.wantFiles?.length || rec.status !== "pending") return false;
 	let staged = false;
@@ -218,7 +227,7 @@ export async function stageWanted(id: string, opts: StageOpts = {}): Promise<boo
 	for (const w of rec.wantFiles) {
 		if (stagedFiles(id, opts.root).some(f => f.name === stagedName(w.name))) continue;
 		try {
-			await stageLibraryFile(id, w.path, { ...opts, tries: 0 });
+			addStagedFile(id, w.path, opts.root, opts.copy, opts.download);
 			staged = true;
 		} catch {
 			left.push(w);
@@ -226,6 +235,10 @@ export async function stageWanted(id: string, opts: StageOpts = {}): Promise<boo
 	}
 	patchDraft(id, { wantFiles: left.length ? left : undefined });
 	return staged;
+}
+
+export async function stageWanted(id: string, opts: StageOpts = {}): Promise<boolean> {
+	return stageWantedSync(id, opts);
 }
 
 // Tries again, in the background and bounded, for the files a pending draft still waits for (wantFiles): each that copies is staged and leaves

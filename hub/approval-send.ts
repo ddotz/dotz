@@ -84,7 +84,7 @@ const NO_LEARN = "--no-learn";
 
 /** The command that sends draft `ref` (a comment reply draft, a mail draft of features/reply-drafts), or undefined. It always carries `--no-learn`: what the owner's edit teaches is learned by this process once the send went out (SenderDeps.learn), never by the CLI. */
 export function sendArgv(kind: SendKind, ref: string, action: SendAction, bun = process.execPath, retry = false): string[] | undefined {
-	if (kind === "comment") return [bun, join(ROOT, "features/comments/bin/comments.ts"), "send", ref, ...(action === "send-main" ? ["--only", "reply"] : action === "send-mail" ? ["--only", "mail", ...(retry ? ["--retry"] : [])] : action === "send-as-is" ? ["--as-is"] : []), NO_LEARN];
+	if (kind === "comment") return [bun, join(ROOT, "features/comments/bin/comments.ts"), "send", ref, ...(action === "send-main" ? ["--only", "reply"] : action === "send-mail" ? ["--only", "mail"] : action === "send-as-is" ? ["--as-is"] : []), ...(retry ? ["--retry"] : []), NO_LEARN];
 	// A mail draft has one body; 답글만 / 메일만 belong to a comment card. Both 보내기 and 이대로 보내기 run the same send: it reads the owner's pick.
 	return action === "send" || action === "send-as-is" ? [bun, join(ROOT, "features/reply-drafts/bin/draft.ts"), "send", ref, ...(retry ? ["--retry"] : []), NO_LEARN] : undefined;
 }
@@ -327,12 +327,14 @@ export function createApprovalSender(deps: SenderDeps) {
 		const stillFailed = (): boolean => kept.get(j.ref) === k;
 		const t = deps.kind(j.ref, j.action);
 		if (!t) return set(j, "failed", k.reason.text, undefined, { reason: k.reason, safeToAuto: false, attempts: k.attempts });
-		const stop = policyOf(k.reason.code).auto?.repair ? await repairFirst(deps, j, k.reason.code, stillFailed) : undefined;
-		if (stop === "stale") return;
-		if (stop === "unfixed") return set(j, "failed", k.reason.text, undefined, { reason: k.reason, safeToAuto: false, attempts: k.attempts });
-		if (stop) return refuse(j, stop, k.attempts);
+		const rep = policyOf(k.reason.code).auto?.repair ? await repairFirst(deps, j, k.reason.code, stillFailed) : { ok: true as const };
+		if (!rep.ok) {
+			if (rep.stop === "stale") return;
+			if (rep.stop === "unfixed") return set(j, "failed", k.reason.text, undefined, { reason: k.reason, safeToAuto: false, attempts: k.attempts });
+			return refuse(j, rep.stop, k.attempts);
+		}
 		const { retry: _r, force: _f, ...rest } = j;
-		const plain: SendJob = { ...rest, by: "auto" };
+		const plain: SendJob = { ...rest, ...(rep.hash ? { hash: rep.hash } : {}), by: "auto" };
 		set(plain, "queued", "", undefined, { attempts: k.attempts, auto: next });
 		enlane(plain, t);
 	}
@@ -458,10 +460,11 @@ function endOf(a: { j: SendJob; o: SendOutcome | MailLeft; tries: number; prior:
 	const next: AutoRetry = slow ? { attempt: done + 1, max: auto.max, nextAt: slow.nextAt, slow: true } : { attempt: done + 1, max: auto.max, nextAt: a.at + (auto.waits[done] ?? auto.waits.at(-1) ?? 0) };
 	return { state: "failed", text: reason.text, ended: { reason, safeToAuto: true, auto: next, attempts: tries, ...said } };
 }
-async function repairFirst(deps: Pick<SenderDeps, "repair" | "fingerprint" | "log">, j: SendJob, code: ReasonCode, stillFailed: () => boolean): Promise<ReasonCode | "stale" | "unfixed" | undefined> {
+type RepairResult = { ok: true; hash?: string } | { ok: false; stop: ReasonCode | "stale" | "unfixed" };
+async function repairFirst(deps: Pick<SenderDeps, "repair" | "fingerprint" | "log">, j: SendJob, code: ReasonCode, stillFailed: () => boolean): Promise<RepairResult> {
 	const refusal = await unapproved(deps, j);
-	if (!stillFailed()) return "stale";
-	if (refusal) return refusal;
+	if (!stillFailed()) return { ok: false, stop: "stale" };
+	if (refusal) return { ok: false, stop: refusal };
 	let fixed: "fixed" | "needs_owner" | "failed";
 	try {
 		fixed = (await deps.repair?.(j, code)) ?? "failed";
@@ -469,10 +472,18 @@ async function repairFirst(deps: Pick<SenderDeps, "repair" | "fingerprint" | "lo
 		deps.log(`approved send ${j.ref}: repair for ${code} threw: ${(e as Error).message}`);
 		fixed = "failed";
 	}
-	if (!stillFailed()) return "stale";
-	if (fixed !== "fixed") return "unfixed";
+	if (!stillFailed()) return { ok: false, stop: "stale" };
+	if (fixed !== "fixed") return { ok: false, stop: "unfixed" };
+	if (code === "subject_re" && deps.fingerprint) {
+		const hash = await current(deps, j.ref);
+		if (!stillFailed()) return { ok: false, stop: "stale" };
+		if (hash === null) return { ok: false, stop: "tool_before_send" };
+		if (hash === undefined) return { ok: false, stop: "gone" };
+		return { ok: true, hash };
+	}
 	const after = await unapproved(deps, j);
-	return stillFailed() ? after : "stale";
+	if (!stillFailed()) return { ok: false, stop: "stale" };
+	return after ? { ok: false, stop: after } : { ok: true };
 }
 function loadKept(store: NonNullable<SenderDeps["store"]>, log: SenderDeps["log"]): Kept[] | undefined {
 	try {

@@ -74,14 +74,14 @@ test("CS-1 a KakaoTalk send pressed but not seen in the room keeps its queue row
 	expect(listed?.send?.actions).toEqual(expect.arrayContaining(["resolve_sent", "resolve_retry"]));
 });
 
-test("CS-1 a comment reply posted whose mail failed keeps its queue row with what failed, as state only: the mail is the row that can be sent again", async () => {
+test("CS-1 a comment reply posted whose mail failed keeps its queue row with send-mail only (never retry for the reply)", async () => {
 	const out = 'DOTZ_SEND {"sent":"yes"}\nDOTZ_SEND {"sent":"no","code":"rejected","vars":{"said":"smtp refused"},"detail":"smtp refused"}';
 	const w = world({ kind: "comment", cli: { code: 1, out }, afterRun: sentMailLeft });
 	await w.acts.act({ ref: REF, action: "send", hash: approvalHash(w.drafts.get(REF)!) }, owner);
 	await w.sender.idle();
 	const listed = await row(w.acts);
 	expect(["failed", "unsure"]).toContain(listed?.send?.state ?? "none");
-	expect(listed?.send?.actions).toEqual([]);
+	expect(listed?.send?.actions).toEqual(["send-mail"]);
 	expect(listed?.why).toBeTruthy();
 });
 
@@ -170,14 +170,14 @@ test("a failed or unsure send of a draft that went out with no mail left is no r
 	}
 });
 
-test("a failed or unsure send of a comment reply whose mail is still owed stays a row with no buttons; the settle pass clears its record once the mail no longer waits", async () => {
+test("a failed or unsure send of a comment reply whose mail is still owed stays a row with send-mail; the settle pass clears its record once the mail no longer waits", async () => {
 	for (const [cli, state] of [[REJECTED, "failed"], [{ code: 1, out: 'DOTZ_SEND {"sent":"maybe","code":"unknown"}' }, "unsure"]] as const) {
 		const w = world({ kind: "comment", cli, afterRun: sentMailLeft });
 		await w.acts.act({ ref: REF, action: "send", hash: approvalHash(w.drafts.get(REF)!) }, owner);
 		await w.sender.idle();
 		const listed = await row(w.acts);
 		expect(listed?.send?.state).toBe(state);
-		expect(listed?.send?.actions).toEqual([]);
+		expect(listed?.send?.actions).toEqual(["send-mail"]);
 		expect(await w.acts.settleOwed()).toBe(0);
 		expect(w.settles).toEqual([]);
 		const mailGone = { ...w.drafts.get(REF)! };
@@ -190,12 +190,12 @@ test("a failed or unsure send of a comment reply whose mail is still owed stays 
 	}
 });
 
-test("CS-1 a comment reply posted whose mail still waits offers no 다시 보내기 on the reply's row, and pressing one posts nothing again", async () => {
+test("CS-1 a comment reply posted whose mail still waits offers send-mail (no 다시 보내기 for the reply), and pressing retry posts nothing again", async () => {
 	const w = world({ kind: "comment", cli: REJECTED, afterRun: sentMailLeft });
 	await w.acts.act({ ref: REF, action: "send", hash: approvalHash(w.drafts.get(REF)!) }, owner);
 	await w.sender.idle();
 	const listed = await row(w.acts);
-	expect(listed?.send?.actions).toEqual([]);
+	expect(listed?.send?.actions).toEqual(["send-mail"]);
 	w.argvs.length = 0;
 	const again = await w.acts.act({ ref: REF, action: "retry", hash: listed!.draft.hash! }, owner);
 	expect([again.status, (again.body as { code?: string }).code]).toEqual([409, "already_sent"]);

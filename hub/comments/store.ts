@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:
 import { dirname, join } from "node:path";
 import { log } from "../config.ts";
 import { claimLearned } from "../edit-learned.ts";
+import { withLock } from "../file-lock.ts";
 import { readState, stateIntact } from "../statefile.ts";
 import type { Comment, CommentsConfig, SourceConfig } from "./contract.ts";
 
@@ -48,27 +49,29 @@ function readJson<T>(file: string, fallback: T): T {
 	return read.state === "ok" ? (read.value as T) : fallback;
 }
 
-// The drafts are asked for once per card of a request: the parse is kept while the file is the same (path, inode, mtime, size; every write is a
-// rename, so another process's write changes the inode). The list is shared: callers build new lists and records, they never edit one in place.
-const keptDrafts = new Map<string, { id: string; list: Draft[] }>();
-function readDrafts(file: string): Draft[] {
+const KEPT_MAX = 64;
+const keptFiles = new Map<string, { id: string; value: unknown }>();
+function readCached<T>(file: string, fallback: T): T {
 	let st: ReturnType<typeof statSync>;
 	try {
 		st = statSync(file);
-	} catch {
-		keptDrafts.delete(file);
-		return [];
+	} catch (e) {
+		keptFiles.delete(file);
+		const code = (e as NodeJS.ErrnoException).code;
+		if (code === "ENOENT" || code === "ENOTDIR") return fallback;
+		return readJson(file, fallback);
 	}
 	const id = `${st.ino}|${st.mtimeMs}|${st.size}`;
-	const kept = keptDrafts.get(file);
-	if (kept?.id === id) return kept.list;
+	const kept = keptFiles.get(file);
+	if (kept?.id === id) return kept.value as T;
 	const read = readState(file, log);
 	if (read.state !== "ok") {
-		keptDrafts.delete(file);
-		return [];
+		keptFiles.delete(file);
+		return fallback;
 	}
-	keptDrafts.set(file, { id, list: read.value as Draft[] });
-	return read.value as Draft[];
+	if (keptFiles.size >= KEPT_MAX) keptFiles.delete(keptFiles.keys().next().value!);
+	keptFiles.set(file, { id, value: read.value });
+	return read.value as T;
 }
 
 function writeAtomic(file: string, value: unknown): void {
@@ -77,16 +80,19 @@ function writeAtomic(file: string, value: unknown): void {
 	writeFileSync(tmp, `${JSON.stringify(value, null, 1)}\n`, { mode: 0o600 });
 	chmodSync(tmp, 0o600);
 	renameSync(tmp, file);
+	keptFiles.delete(file);
 }
+
+const locked = <T>(file: string, fn: () => T): T => withLock(file, "댓글 저장소", fn);
 
 export function createStore(dir: string) {
 	const f = (name: string) => join(dir, name);
 	const config = (): CommentsConfig => {
-		const c = readJson<Partial<CommentsConfig>>(f("config.json"), EMPTY);
+		const c = readCached<Partial<CommentsConfig>>(f("config.json"), EMPTY);
 		return { enabled: c.enabled === true, sources: c.sources && typeof c.sources === "object" ? c.sources : {} };
 	};
-	const comments = (): Comment[] => readJson<Comment[]>(f("comments.json"), []);
-	const drafts = (): Draft[] => readDrafts(f("drafts.json"));
+	const comments = (): Comment[] => readCached<Comment[]>(f("comments.json"), []);
+	const drafts = (): Draft[] => readCached<Draft[]>(f("drafts.json"), []);
 	const replies = (): Reply[] => readJson<Reply[]>(f("replies.json"), []);
 	const cursors = (): Record<string, Cursor> => readJson<Record<string, Cursor>>(f("cursors.json"), {});
 	const reads = (): Record<string, number> => readJson<Record<string, number>>(f("reads.json"), {});
@@ -101,41 +107,43 @@ export function createStore(dir: string) {
 	return {
 		dir,
 		config,
-		saveConfig: (c: CommentsConfig) => writeAtomic(f("config.json"), c),
-		setSource: (src: SourceConfig) => writeAtomic(f("config.json"), { ...config(), sources: { ...config().sources, [src.key]: src } }),
+		saveConfig: (c: CommentsConfig) => locked(f("config.json"), () => writeAtomic(f("config.json"), c)),
+		setSource: (src: SourceConfig) => locked(f("config.json"), () => writeAtomic(f("config.json"), { ...config(), sources: { ...config().sources, [src.key]: src } })),
 		comments,
 		// Adds the comments whose id is not stored yet; returns the new ones. A stored copy is never replaced, except that it learns its parent
 		// when it was stored as a top-level comment and is now seen as a reply (Instagram shows a reply both ways).
-		addComments: (list: Comment[]): Comment[] => {
-			const have = comments();
-			const known = new Map(have.map(c => [c.id, c]));
-			const fresh: Comment[] = [];
-			let linked = false;
-			for (const c of list) {
-				const old = known.get(c.id);
-				if (!old) {
-					known.set(c.id, c);
-					fresh.push(c);
-				} else if (c.parent && !old.parent) {
-					old.parent = c.parent;
-					linked = true;
+		addComments: (list: Comment[]): Comment[] =>
+			locked(f("comments.json"), () => {
+				const have = [...comments()];
+				const idx = new Map(have.map((c, i) => [c.id, i]));
+				const fresh: Comment[] = [];
+				let linked = false;
+				for (const c of list) {
+					const at = idx.get(c.id);
+					if (at === undefined) {
+						idx.set(c.id, -1);
+						fresh.push(c);
+					} else if (at >= 0 && c.parent && !have[at]!.parent) {
+						have[at] = { ...have[at]!, parent: c.parent };
+						linked = true;
+					}
 				}
-			}
-			if (fresh.length || linked) writeAtomic(f("comments.json"), [...have, ...fresh].sort((a, b) => a.at - b.at).slice(-MAX_COMMENTS));
-			return fresh;
-		},
+				if (fresh.length || linked) writeAtomic(f("comments.json"), [...have, ...fresh].sort((a, b) => a.at - b.at).slice(-MAX_COMMENTS));
+				return fresh;
+			}),
 		// Changes fields of stored comments by id (the owner's reply resolved later, `gone`); writes only when something differs.
-		patchComments: (patch: Record<string, Partial<Comment>>) => {
-			const have = comments();
-			let changed = false;
-			const next = have.map(c => {
-				const p = patch[c.id];
-				if (!p || !Object.entries(p).some(([k, v]) => (c as Record<string, unknown>)[k] !== v)) return c;
-				changed = true;
-				return { ...c, ...p };
-			});
-			if (changed) writeAtomic(f("comments.json"), next);
-		},
+		patchComments: (patch: Record<string, Partial<Comment>>) =>
+			locked(f("comments.json"), () => {
+				const have = comments();
+				let changed = false;
+				const next = have.map(c => {
+					const p = patch[c.id];
+					if (!p || !Object.entries(p).some(([k, v]) => (c as Record<string, unknown>)[k] !== v)) return c;
+					changed = true;
+					return { ...c, ...p };
+				});
+				if (changed) writeAtomic(f("comments.json"), next);
+			}),
 		// Replaces stored comments by re-keyed copies (Instagram replies were keyed `<comment>.<index>`, now by their real id) and moves everything that points
 		// at the old id: drafts, send records (`send:<id>`) and 답장 안 함. A stored comment that already has the new id is dropped as the duplicate.
 		replaceComments: (pairs: { from: string; to: Comment }[]) => {
@@ -143,48 +151,57 @@ export function createStore(dir: string) {
 			const moved = new Map(pairs.map(p => [p.from, p.to.id]));
 			const copy = new Map(pairs.map(p => [p.from, p.to]));
 			const targets = new Set(moved.values());
-			writeAtomic(f("comments.json"), comments().filter(c => copy.has(c.id) || !targets.has(c.id)).map(c => copy.get(c.id) ?? c).sort((a, b) => a.at - b.at));
-			const d = drafts();
-			if (d.some(x => moved.has(x.commentId))) writeAtomic(f("drafts.json"), d.map(x => (moved.has(x.commentId) ? { ...x, commentId: moved.get(x.commentId)! } : x)));
-			const r = replies();
-			if (r.some(x => moved.has(x.commentId))) writeAtomic(f("replies.json"), r.map(x => (moved.has(x.commentId) ? { ...x, commentId: moved.get(x.commentId)!, id: x.id === `send:${x.commentId}` ? `send:${moved.get(x.commentId)}` : x.id } : x)));
-			const dis = dismissed();
-			if (Object.keys(dis).some(k => moved.has(k))) writeAtomic(f("dismissed.json"), Object.fromEntries(Object.entries(dis).map(([k, v]) => [moved.get(k) ?? k, v])));
+			locked(f("comments.json"), () => writeAtomic(f("comments.json"), comments().filter(c => copy.has(c.id) || !targets.has(c.id)).map(c => copy.get(c.id) ?? c).sort((a, b) => a.at - b.at)));
+			locked(f("drafts.json"), () => {
+				const d = drafts();
+				if (d.some(x => moved.has(x.commentId))) writeAtomic(f("drafts.json"), d.map(x => (moved.has(x.commentId) ? { ...x, commentId: moved.get(x.commentId)! } : x)));
+			});
+			locked(f("replies.json"), () => {
+				const r = replies();
+				if (r.some(x => moved.has(x.commentId))) writeAtomic(f("replies.json"), r.map(x => (moved.has(x.commentId) ? { ...x, commentId: moved.get(x.commentId)!, id: x.id === `send:${x.commentId}` ? `send:${moved.get(x.commentId)}` : x.id } : x)));
+			});
+			locked(f("dismissed.json"), () => {
+				const dis = dismissed();
+				if (Object.keys(dis).some(k => moved.has(k))) writeAtomic(f("dismissed.json"), Object.fromEntries(Object.entries(dis).map(([k, v]) => [moved.get(k) ?? k, v])));
+			});
 		},
 		authors,
 		putAuthors: (entries: Record<string, Author>) => {
-			if (Object.keys(entries).length) writeAtomic(f("authors.json"), { ...authors(), ...entries });
+			if (Object.keys(entries).length) locked(f("authors.json"), () => writeAtomic(f("authors.json"), { ...authors(), ...entries }));
 		},
 		// Gives the stored comments of one post their title / link / thumbnail (the only change ever made to a stored comment).
-		retitle: (source: string, thread: string, p: { postTitle: string; postLink?: string; thumb?: string }) => {
-			const have = comments();
-			if (!have.some(c => c.source === source && c.thread === thread)) return;
-			writeAtomic(f("comments.json"), have.map(c => (c.source === source && c.thread === thread ? { ...c, postTitle: p.postTitle, ...(p.postLink ? { postLink: p.postLink } : {}), ...(p.thumb ? { thumb: p.thumb } : {}) } : c)));
-		},
+		retitle: (source: string, thread: string, p: { postTitle: string; postLink?: string; thumb?: string }) =>
+			locked(f("comments.json"), () => {
+				const have = comments();
+				if (!have.some(c => c.source === source && c.thread === thread)) return;
+				writeAtomic(f("comments.json"), have.map(c => (c.source === source && c.thread === thread ? { ...c, postTitle: p.postTitle, ...(p.postLink ? { postLink: p.postLink } : {}), ...(p.thumb ? { thumb: p.thumb } : {}) } : c)));
+			}),
 		drafts,
 		draftsIntact: () => stateIntact(f("drafts.json")),
-		putDraft: (d: Draft) => writeAtomic(f("drafts.json"), upsert(drafts(), d, "code", MAX_DRAFTS, x => x.status === "pending")),
-		patchDraft: (code: string, patch: Partial<Draft>) => writeAtomic(f("drafts.json"), drafts().map(d => (d.code === code ? { ...d, ...patch } : d))),
-		setDraftStatus: (code: string, status: DraftStatus) => writeAtomic(f("drafts.json"), drafts().map(d => (d.code === code ? { ...d, status } : d))),
+		putDraft: (d: Draft) => locked(f("drafts.json"), () => writeAtomic(f("drafts.json"), upsert(drafts(), d, "code", MAX_DRAFTS, x => x.status === "pending"))),
+		patchDraft: (code: string, patch: Partial<Draft>) => locked(f("drafts.json"), () => writeAtomic(f("drafts.json"), drafts().map(d => (d.code === code ? { ...d, ...patch } : d)))),
+		setDraftStatus: (code: string, status: DraftStatus) => locked(f("drafts.json"), () => writeAtomic(f("drafts.json"), drafts().map(d => (d.code === code ? { ...d, status } : d)))),
 		claimEditLearned: (code: string): boolean => {
 			const d = drafts().find(x => x.code === code);
-			return d?.status === "sent" && claimLearned(f("edit-learned.json"), `${d.code}:${d.created}`, marks => writeAtomic(f("edit-learned.json"), marks));
+			return d?.status === "sent" && locked(f("edit-learned.json"), () => claimLearned(f("edit-learned.json"), `${d.code}:${d.created}`, marks => writeAtomic(f("edit-learned.json"), marks)));
 		},
 		replies,
-		putReply: (r: Reply) => writeAtomic(f("replies.json"), upsert(replies(), r, "id", MAX_REPLIES, x => x.state !== "sent")),
-		removeReply: (id: string) => writeAtomic(f("replies.json"), replies().filter(r => r.id !== id)),
+		putReply: (r: Reply) => locked(f("replies.json"), () => writeAtomic(f("replies.json"), upsert(replies(), r, "id", MAX_REPLIES, x => x.state !== "sent"))),
+		removeReply: (id: string) => locked(f("replies.json"), () => writeAtomic(f("replies.json"), replies().filter(r => r.id !== id))),
 		cursors,
-		setCursor: (key: string, c: Cursor) => writeAtomic(f("cursors.json"), { ...cursors(), [key]: c }),
+		setCursor: (key: string, c: Cursor) => locked(f("cursors.json"), () => writeAtomic(f("cursors.json"), { ...cursors(), [key]: c })),
 		dismissed,
-		dismiss: (id: string, at: number, on = true) => {
-			const { [id]: _old, ...rest } = dismissed();
-			writeAtomic(f("dismissed.json"), on ? { ...rest, [id]: at } : rest);
-		},
+		dismiss: (id: string, at: number, on = true) =>
+			locked(f("dismissed.json"), () => {
+				const { [id]: _old, ...rest } = dismissed();
+				writeAtomic(f("dismissed.json"), on ? { ...rest, [id]: at } : rest);
+			}),
 		reads,
-		markRead: (key: string, at: number) => {
-			const r = reads();
-			if (!r[key] || at > r[key]!) writeAtomic(f("reads.json"), { ...r, [key]: at });
-		},
+		markRead: (key: string, at: number) =>
+			locked(f("reads.json"), () => {
+				const r = reads();
+				if (!r[key] || at > r[key]!) writeAtomic(f("reads.json"), { ...r, [key]: at });
+			}),
 	};
 }
 export type Store = ReturnType<typeof createStore>;

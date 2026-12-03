@@ -179,12 +179,12 @@ test("a reply posted whose mail came back unsure stays unsure on a read-back, an
 	expect((await w.rows()).filter(r => r.includes("pending"))).toEqual([]);
 });
 
-test("a reply posted whose mail failed: its row shows the failure with no buttons, the mail row sends the mail alone, and the failed record leaves with it", async () => {
+test("a reply posted whose mail failed: its row keeps only send-mail, the mail row sends the mail alone, and the failed record leaves with it", async () => {
 	const w = await world(FAILED);
 	await w.post(REPLY);
 	expect(await w.rows()).toEqual([`mail:${MAIL}:pending:-`, `comment:${REPLY}:sent:failed`]);
 	const reply = (await w.acts.list()).find(i => i.ref === REPLY)!;
-	expect(reply.send).toMatchObject({ state: "failed", actions: [] });
+	expect(reply.send).toMatchObject({ state: "failed", actions: ["send-mail"] });
 	expect(reply.can).toMatchObject({ send: false, edit: false, revise: false, drop: false });
 	for (const action of ["send", "retry", "edit", "drop"]) expect((await w.act(REPLY, action, { text: "고침", hash: reply.draft.hash })).status).toBe(409);
 	expect(w.argvs).toHaveLength(1);

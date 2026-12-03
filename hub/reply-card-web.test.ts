@@ -139,3 +139,36 @@ test("a draft's body shows line for line as it goes out: numbered items keep the
 	await mount(`box.append(draftBodyNode(${JSON.stringify(body)}, "dc-dr-b"))`);
 	expect(await ev(`(n => [n.textContent, n.querySelectorAll("ol, ul, li").length, getComputedStyle(n).whiteSpace])(document.querySelector("#ra-test .dc-dr-b"))`)).toEqual([body, 0, "pre-wrap"]);
 });
+
+test("partial failure keeps send-mail on the card and failed-card 닫기 posts forget", async () => {
+	const mail = { ref: "RMAIL02", to: "fan@example.com", subject: "자료 보내드려요", text: "첨부 확인해 주세요." };
+	const partial = item("DPART01", {
+		item: "comment:c2", kind: "comment", app: "youtube", label: "유튜브 댓글", conv: "comment:youtube",
+		can: { send: false, revise: false, edit: false, drop: false, restore: false, sends: ["send-mail"] },
+		draft: { state: "sent", toLabel: "대상", to: "팬 댓글", text: "메일로 보내드렸어요!", mail },
+		send: { state: "failed", at: NOW, reason: { code: "rejected", text: "답글은 올렸고 메일은 못 보냈어요: SMTP 거부" }, safeToAuto: false, attempts: 1, actions: ["send-mail"] },
+	});
+	await mount(`RA.items.set("DPART01", ${JSON.stringify(partial)}); box.append(rqItemCard(RA.items.get("DPART01")))`);
+	expect(await ev(`[...document.querySelectorAll("#ra-test [data-ref=DPART01] .rq-acts [data-k]")].map(b => b.dataset.k)`)).toContain("send-mail");
+	answer = () => json({ ok: true });
+	const sendMail = nextPost();
+	await view.evaluate(`document.querySelector("#ra-test [data-ref=DPART01] [data-k=send-mail]").click(), 0`);
+	await sendMail;
+	release();
+	await waitFor(`!RA.busy.has("DPART01")`);
+	expect(posts.at(-1)).toEqual({ ref: "DPART01", action: "send", part: "mail" });
+
+	const stuck = item("RSTUCK1", {
+		can: { send: false, revise: false, edit: false, drop: false, restore: false },
+		draft: { state: "sent", toLabel: "받는이", to: "kim@example.com", text: "완료" },
+		send: { state: "failed", at: NOW, reason: { code: "rejected", text: "실패" }, safeToAuto: false, attempts: 1, actions: [] },
+	});
+	await mount(`RA.items.set("RSTUCK1", ${JSON.stringify(stuck)}); box.append(rqItemCard(RA.items.get("RSTUCK1")))`);
+	answer = () => json({ ok: true, item: { ...stuck, send: undefined } });
+	const closePost = nextPost();
+	await view.evaluate(`document.querySelector("#ra-test [data-ref=RSTUCK1] [data-k=close]").click(), 0`);
+	await closePost;
+	release();
+	await waitFor(`!RA.busy.has("RSTUCK1")`);
+	expect(posts.at(-1)).toEqual({ ref: "RSTUCK1", action: "forget" });
+});

@@ -52,7 +52,7 @@ async function actOnCard(conv: string, q: string, label: string, note: string | 
 	const card = mine.find(c => c.id === o.notice) ?? mine[0];
 	if (!ref || !card) return undefined;
 	const input = o.text !== undefined ? undefined : replyInputOf(ref, label, note);
-	if ((o.text === undefined && !input) || !(await replies.list()).some(i => i.ref === ref && i.kind !== "card")) return undefined;
+	if ((o.text === undefined && !input) || !replies.knows(ref)) return undefined;
 	const ctx = { surface: o.surface, login: o.login, notice: card.id, ...(o.agent ? { agent: true } : {}) };
 	if (o.text !== undefined) return replies.amend({ ref, text: o.text, ...(note?.trim() ? { change: note } : {}) }, ctx);
 	// No version known for what the surface showed (""): a send is refused `changed` and the card drawn anew (hub/reply-actions.ts act).

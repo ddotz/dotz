@@ -517,4 +517,25 @@ describe("a follow-up comment that only names the address", () => {
 			{ numRuns: 200 },
 		);
 	});
+
+	test("long postTitle (>60 chars) is not truncated before the work name and linkMail passes matched files to writeMail", async () => {
+		const longTitle = "[공유 이벤트 안내] 2026년 봄 프로젝트 발표 자료 전체 모음집 영상 안내입니다 - 푸른숲";
+		const seenWrite: unknown[] = [];
+		const matchCalls: string[] = [];
+		const t = setup({
+			source: { autoMail: true, mailApp: "mail" },
+			title: longTitle,
+			mail: {
+				write: async spec => (seenWrite.push(spec), "푸른숲 자료 보내드립니다."),
+			},
+		});
+		(t.mail.link as MailLink).match = async spec => {
+			matchCalls.push(spec.fromLibrary);
+			return { files: [{ name: "푸른숲.pdf", path: "/lib/푸른숲.pdf" }] };
+		};
+		await t.engine.collect({ force: true });
+		expect(matchCalls).toEqual([longTitle]);
+		expect(seenWrite).toEqual([expect.objectContaining({ postTitle: longTitle, files: ["푸른숲.pdf"] })]);
+		expect(t.mail.specs[0]).toMatchObject({ attach: ["/lib/푸른숲.pdf"] });
+	});
 });

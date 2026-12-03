@@ -11,6 +11,9 @@
 //     sends only after the owner picked 1) 보내기 for exactly that draft (features/reply-drafts/lib/flow.ts sendDraft, the same check as the reply path).
 // Attachments go out through the reply path's sender (zele `--attach`); a mail source that cannot send a new mail is refused at compose time.
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { basename } from "node:path";
+import { dirname as posixDirname } from "node:path/posix";
+import { withoutKindWords } from "./attach-check.ts";
 import { addressesOf } from "./reply-draft.ts";
 import { readAppsFile } from "./integrations.ts";
 import { replyDraft, sourceOf } from "./mail-manual.ts";
@@ -18,11 +21,11 @@ import { type HubLike, notifyGateway, reportSendFailed } from "./followup.ts";
 import { commentAsk } from "./comments/ask.ts";
 import { attachMail, linkedComment, mailPartOf } from "./comments/linked.ts";
 import { commentsDir, createStore } from "./comments/store.ts";
-import { accountHold, askText, boxOfOutgoing, checkDraft, draftAttachIssues, judgeOf, learningSettled, ownerWarning, realFlowDeps, realRunner, sendAccountOf, sendDraft, settleDraft, type FlowDeps } from "../features/reply-drafts/lib/flow.ts";
+import { accountHold, askText, attachFolders, boxOfOutgoing, checkDraft, draftAttachIssues, judgeOf, learningSettled, ownerWarning, realFlowDeps, realRunner, sendAccountOf, sendDraft, settleDraft, type FlowDeps } from "../features/reply-drafts/lib/flow.ts";
 import { canAttach, zeleLogins } from "../features/reply-drafts/lib/senders.ts";
-import { listLibrary, rankLibrary, LIBRARY_PICK_MAX, MIN_SCORE } from "../features/reply-drafts/lib/library.ts";
+import { listLibraries, rankLibrary, LIBRARY_PICK_MAX, MIN_SCORE } from "../features/reply-drafts/lib/library.ts";
 import { cloudFile, cloudPlaceholder, retryWanted, STAGED_MAX, stageFiles, type Want } from "../features/reply-drafts/lib/staged.ts";
-import { dataDir, loadSettings } from "../features/reply-drafts/lib/settings.ts";
+import { dataDir } from "../features/reply-drafts/lib/settings.ts";
 import { addDraft, getDraft, newId, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { autoAttach } from "./auto-attach.ts";
 
@@ -61,8 +64,46 @@ function originOf(spec: string | undefined): DraftRec["origin"] | { error: strin
 }
 
 const NARROW_MIN_SCORE = 2;
-export type ComposeInput = { app: string; to: string[]; subject: string; body: string; /** The logged-in zele account to send from; refused when it is not one. */ account?: string; attach?: string[]; fromLibrary?: string; /** What the writer asked in his own words: the install's narrow rule (hub/auto-attach.ts) reads it, and a revise of the draft reads it as the received text. */ request?: string; /** What a mail riding on a comment reply was first written from (hub/comments/mail-link.ts): revise and the checks read it as that write did. `box` is the mailbox its recipient falls in. */ written?: { box?: string; configured?: string; instruction?: string; postTitle?: string; /** The 자동 초안 규칙 the mail met (rules.ts outgoingMail): the draft keeps it as its `rule`. */ rule?: { id: string; name: string; app?: string }; /** The style judge's notes on that write (checkDraft takes them instead of asking again). */ judged?: string[] }; origin?: DraftRec["origin"]; /** false = not listed in the web mail app (the mail rides on a comment reply's card). */ notify?: boolean };
+export type ComposeInput = { app: string; to: string[]; subject: string; body: string; /** The logged-in zele account to send from; refused when it is not one. */ account?: string; attach?: string[]; fromLibrary?: string; preMatched?: { notes?: string[]; libraryMiss?: boolean }; /** What the writer asked in his own words: the install's narrow rule (hub/auto-attach.ts) reads it, and a revise of the draft reads it as the received text. */ request?: string; /** What a mail riding on a comment reply was first written from (hub/comments/mail-link.ts): revise and the checks read it as that write did. `box` is the mailbox its recipient falls in. */ written?: { box?: string; configured?: string; instruction?: string; postTitle?: string; /** The 자동 초안 규칙 the mail met (rules.ts outgoingMail): the draft keeps it as its `rule`. */ rule?: { id: string; name: string; app?: string }; /** The style judge's notes on that write (checkDraft takes them instead of asking again). */ judged?: string[] }; origin?: DraftRec["origin"]; /** false = not listed in the web mail app (the mail rides on a comment reply's card). */ notify?: boolean };
 export type Composed = { ok: true; rec: DraftRec; notes: string[] } | { ok: false; error: string; code: number };
+
+export async function matchComposeFiles(i: { app: string; fromLibrary: string; request?: string; box?: string; to?: string[]; subject?: string; body?: string }): Promise<{ ok: true; files: { name: string; path: string }[]; notes: string[]; libraryMiss?: boolean } | { ok: false; error: string }> {
+	const box = i.box ?? (i.to ? boxOfOutgoing(i.app, { src: "", from: i.to.join(", "), subj: i.subject ?? "", body: i.body ?? "" })?.id : undefined);
+	const roots = await attachFolders({ ref: "", app: i.app, compose: true, ...(box ? { box, instance: i.app } : {}) });
+	if (!roots.length) return { ok: false, error: `${i.app}에 첨부 파일 폴더가 정해져 있지 않아요 (설정 > 첨부 파일 폴더)` };
+	const rules = autoAttach();
+	const notes: string[] = [];
+	if (rules.error) notes.push(`확인: auto-attach.json을 쓸 수 없어 첨부는 비워 뒀어요 - ${rules.error}`);
+	const allFiles = rules.error ? [] : listLibraries(roots);
+	const cleaned = withoutKindWords(i.fromLibrary);
+	const fullScore = cleaned === i.fromLibrary ? undefined : new Map(rankLibrary(allFiles, { subject: i.fromLibrary, text: i.fromLibrary }).map(r => [r.file.path, r.score]));
+	// The install's withheld files are never picked by keywords; they are attached by hand.
+	const ranked = rules.error
+		? []
+		: rankLibrary(allFiles, { subject: cleaned, text: cleaned })
+			.filter(r => r.score > 0 && !rules.withhold.some(re => re.test(r.file.rel.normalize("NFC"))))
+			.map(r => ({ ...r, full: fullScore?.get(r.file.path) ?? r.score }))
+			.sort((a, b) => b.score - a.score || b.full - a.full || a.file.rel.localeCompare(b.file.rel));
+	// Only the best-scoring files, and only when the best is a real match: three different songs on one mail were never asked for.
+	const top = ranked[0]?.score ?? 0;
+	const topFull = ranked[0]?.full ?? 0;
+	let found = top >= MIN_SCORE ? ranked.filter(r => r.score === top && r.full === topFull).slice(0, LIBRARY_PICK_MAX) : [];
+	const request = i.request?.normalize("NFC").toLowerCase();
+	const narrow = request === undefined ? undefined : rules.narrow?.when.some(w => request.includes(w)) ? rules.narrow : undefined;
+	if (narrow) {
+		// Only the files of the one work he names; a weak match or files of several works is a guess, so nothing is attached.
+		const only = ranked.filter(r => narrow.only.test(r.file.rel.normalize("NFC")));
+		const onlyTop = only[0]?.score ?? 0;
+		const onlyFull = only[0]?.full ?? 0;
+		const best = only.filter(r => r.score === onlyTop && r.full === onlyFull);
+		found = onlyTop >= NARROW_MIN_SCORE && new Set(best.map(r => posixDirname(r.file.rel))).size === 1 ? best.slice(0, LIBRARY_PICK_MAX) : [];
+		if (!found.length) notes.push(narrow.note ?? "확인 필요: 이 요청에 맞는 파일을 확실히 찾지 못했어요. 첨부는 비워 뒀어요");
+	}
+	const files = found.map(r => ({ name: basename(r.file.path), path: r.file.path }));
+	const libraryMiss = !files.length && !rules.error ? true : undefined;
+	if (libraryMiss && !narrow) notes.push(`확인: 첨부 파일 폴더에서 '${i.fromLibrary}'에 맞는 파일을 찾지 못했어요`);
+	return { ok: true, files, notes, ...(libraryMiss ? { libraryMiss } : {}) };
+}
 
 // A new mail draft: stages the files, lints, records it as pending and (unless `notify` is false) tells the gateway. Sends nothing.
 export async function composeMail(i: ComposeInput, deps: MailCliDeps = {}): Promise<Composed> {
@@ -79,38 +120,19 @@ export async function composeMail(i: ComposeInput, deps: MailCliDeps = {}): Prom
 		if (existsSync(p) ? !statSync(p).isFile() : !existsSync(cloudPlaceholder(p))) return fail(`첨부파일을 찾지 못했어요: ${given}`);
 		paths.push(p);
 	}
-	const notes: string[] = [];
-	let libraryMiss = false;
+	const w = i.written, box = w?.box ?? boxOfOutgoing(app, { src: "", from: to.join(", "), subj: subject, body })?.id, at = box ? { box, instance: app } : {};
+	const notes: string[] = [...(i.preMatched?.notes ?? [])];
+	let libraryMiss = i.preMatched?.libraryMiss === true;
 	const keywords = i.fromLibrary;
 	if (keywords) {
-		const folder = loadSettings().attachFolders?.[app];
-		if (!folder) return fail(`${app}에 첨부 파일 폴더가 정해져 있지 않아요 (설정 > 첨부 파일 폴더)`);
-		const rules = autoAttach();
-		if (rules.error) notes.push(`확인: auto-attach.json을 쓸 수 없어 첨부는 비워 뒀어요 - ${rules.error}`);
-		// The install's withheld files are never picked by keywords; they are attached by hand.
-		const ranked = rules.error ? [] : rankLibrary(listLibrary(folder), { subject: keywords, text: keywords }).filter(r => r.score > 0 && !rules.withhold.some(re => re.test(r.file.rel.normalize("NFC"))));
-		// Only the best-scoring files, and only when the best is a real match: three different songs on one mail were never asked for.
-		const top = ranked[0]?.score ?? 0;
-		let found = top >= MIN_SCORE ? ranked.filter(r => r.score === top).slice(0, LIBRARY_PICK_MAX) : [];
-		const request = i.request?.normalize("NFC").toLowerCase();
-		const narrow = request === undefined ? undefined : rules.narrow?.when.some(w => request.includes(w)) ? rules.narrow : undefined;
-		if (narrow) {
-			// Only the files of the one work he names; a weak match or files of several works is a guess, so nothing is attached.
-			const only = ranked.filter(r => narrow.only.test(r.file.rel.normalize("NFC")));
-			const onlyTop = only[0]?.score ?? 0;
-			const best = only.filter(r => r.score === onlyTop);
-			found = onlyTop >= NARROW_MIN_SCORE && new Set(best.map(r => r.file.rel.split("/")[0])).size === 1 ? best.slice(0, LIBRARY_PICK_MAX) : [];
-			if (!found.length) notes.push(narrow.note ?? "확인 필요: 이 요청에 맞는 파일을 확실히 찾지 못했어요. 첨부는 비워 뒀어요");
-		}
-		for (const r of found) if (!paths.includes(r.file.path)) paths.push(r.file.path);
-		if (!found.length && !rules.error) {
-			libraryMiss = true;
-			if (!narrow) notes.push(`확인: 첨부 파일 폴더에서 '${keywords}'에 맞는 파일을 찾지 못했어요`);
-		}
+		const matched = await matchComposeFiles({ app, fromLibrary: keywords, request: i.request, box, to, subject, body });
+		if (!matched.ok) return fail(matched.error);
+		notes.push(...matched.notes);
+		for (const f of matched.files) if (!paths.includes(f.path)) paths.push(f.path);
+		if (matched.libraryMiss) libraryMiss = true;
 	}
 	if (paths.length > STAGED_MAX) return fail(`첨부파일은 ${STAGED_MAX}개까지 붙일 수 있어요`);
 
-	const w = i.written, box = w?.box ?? boxOfOutgoing(app, { src: "", from: to.join(", "), subj: subject, body })?.id, at = box ? { box, instance: app } : {};
 	const item = { kind: "mail" as const, app, from: to.join(", "), text: body, ...(w?.instruction ? { instruction: w.instruction } : {}), ...(w?.configured ? { configured: w.configured } : {}), ...(w?.postTitle ? { context: w.postTitle } : {}) };
 	const draft = { to: to.join(", "), subject, body };
 
