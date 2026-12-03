@@ -301,7 +301,7 @@ describe("while an answer is held", () => {
 
 		await openSheet(diskId);
 		await press('.fs-ft [data-k="o1"]');
-		await waitFor(`document.querySelector(".snack .sa")`);
+		await waitFor(`!ntOpenDec(ntById(${JSON.stringify(diskId)})) && !NS.busy`);
 		await run(`ntSheetClose(false)`);
 		await waitFor(`!NS.node`);
 		expect(await ev<string[]>(`nyList().map(x => x.n.id)`)).not.toContain(diskId);
@@ -310,7 +310,7 @@ describe("while an answer is held", () => {
 
 		await openSheet(gwId);
 		await press('.fs-ft [data-k="o1"]');
-		await waitFor(`document.querySelector(".snack .sa")`);
+		await waitFor(`!ntOpenDec(ntById(${JSON.stringify(gwId)})) && !NS.busy`);
 		await run(`ntSheetClose(false)`);
 		await waitFor(`!NS.node`);
 		expect(await ev<string[]>(`nyList().map(x => x.n.id)`)).not.toContain(gwId);
@@ -324,16 +324,16 @@ describe("while an answer is held", () => {
 		expect(await ev<string[]>(`[...document.querySelectorAll('#v-notices [data-g="past"] .nsc-r')].map(r => r.dataset.nid)`)).toContain(diskId);
 
 		await run(`dcUnhold(ntById(${JSON.stringify(diskId)}), false)`);
-		await waitFor(`ntOpenDec(ntById(${JSON.stringify(diskId)}))`);
+		await waitFor(`ntOpenDec(ntById(${JSON.stringify(diskId)})) && !!document.querySelector('#v-notices [data-g="need"] .nsc-r[data-nid="${diskId}"]')`);
 		expect(await ev<string[]>(`[...document.querySelectorAll('#v-notices [data-g="need"] .nsc-r')].map(r => r.dataset.nid)`)).toContain(diskId);
 		expect(await ev<string>(`document.querySelector("#bell-n").textContent`)).toBe("3");
 
 		failFor[diskId] = () => new Error("socket closed");
 		await openSheet(diskId);
 		await press('.fs-ft [data-k="o1"]');
-		await waitFor(`document.querySelector(".snack .sa")`);
+		await waitFor(`!ntOpenDec(ntById(${JSON.stringify(diskId)})) && !NS.busy`);
 		await run(`ntSheetClose(false)`);
-		await waitFor(`!NS.node && !ntOpenDec(ntById(${JSON.stringify(diskId)})) && !document.querySelector('#v-notices [data-g="need"] .nsc-r[data-nid="${diskId}"]')`);
+		await waitFor(`!NS.node && !document.querySelector('#v-notices [data-g="need"] .nsc-r[data-nid="${diskId}"]')`);
 		expect(await ev<string[]>(`[...document.querySelectorAll('#v-notices [data-g="need"] .nsc-r')].map(r => r.dataset.nid)`)).not.toContain(diskId);
 		await advance(ANSWER_HOLD_MS);
 		await waitFor(`ntOpenDec(ntById(${JSON.stringify(diskId)})) && !!document.querySelector('#v-notices [data-g="need"] .nsc-r[data-nid="${diskId}"]')`);
