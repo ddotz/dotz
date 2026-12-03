@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "60402641b306";
+const WEB_BUILD = "c33fa5b25a6d";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -3291,6 +3291,10 @@ function renderSubSheet() {
   const st = data.status || l.status || "";
   sheetHead({ name: data.description || l.description || d.title || data.agent || l.agent || TX("common.subagent"), sub: `${targetName(targetOfSource(d.source))} · ${TX("common.subagent")}`, tag: subKo[st] || st, tone: subTone(st), back: !!d.from });
   const m = modeOf(), items = data.items || [];
+  const last = items[items.length - 1];
+  const sig = `${d.id}|${m}|${st}|${d.err ? 1 : 0}|${d.data ? 1 : 0}|${items.length}|${last ? `${last.ts || ""}:${(last.text || "").length}` : ""}`;
+  if (shBody.dataset.subSig === sig) return;
+  shBody.dataset.subSig = sig;
   const stick = !shBody.dataset.init || shBody.scrollTop + shBody.clientHeight >= shBody.scrollHeight - 40;
   const top = shBody.scrollTop;
   const opened = new Set();
@@ -3502,7 +3506,7 @@ function makeBoard(container, key, opts = {}) {
     persist(); paint();
   }
   const ro = px && typeof ResizeObserver === "function" ? new ResizeObserver(() => measure()) : null;
-  function set(raw, keep = () => false) {
+  function set(raw, keep = () => false, deferMeasure = false) {
     if (act && !editing) { pending = [raw, keep]; return; }
     raw0 = raw;
     const items = raw.map(norm);
@@ -3536,7 +3540,7 @@ function makeBoard(container, key, opts = {}) {
     bar.hidden = !items.length;
     paint();
     if (ro) { ro.disconnect(); for (const it of items) { const n = it.fit && bodyOf(wraps.get(it.id)); if (n) ro.observe(n); } }
-    measure();
+    if (!deferMeasure) measure();
   }
   // Returns what takes the reset back (the order there was, kept in memory), or null when the stored order could not be cleared.
   function reset() {
@@ -4362,9 +4366,9 @@ function renderHomeNowRaw() {
   // the owner's custom cards (web/custom.js) are board items like the rest; a half row by default, their own size when changed
   for (const it of window.dotzCustom ? dotzCustom.items() : []) if (!seen.has(it.id)) { seen.add(it.id); items.push({ ...it, def: { ...it.def, w: 6 }, head: it.head || ".ch" }); }
   // cards of data that has not arrived yet keep their saved place
-  homeBoard.set(items, id => id.startsWith("custom:") ? !window.dotzCustom || dotzCustom.keep(id) : id.startsWith("ctx:") ? !C : id.startsWith("limit:") ? !HQ || !!HQ.error : id.startsWith("prov:") ? !P : false);
+  homeBoard.set(items, id => id.startsWith("custom:") ? !window.dotzCustom || dotzCustom.keep(id) : id.startsWith("ctx:") ? !C : id.startsWith("limit:") ? !HQ || !!HQ.error : id.startsWith("prov:") ? !P : false, true);
   capLists($("#v-home"), kept);
-  homeBoard.measure();   // the lists were full length when the board measured them, and a row is as tall as its taller card
+  homeBoard.measure();
 }
 
 // The home screen always opens at its top: on load, on the tab, and when the installed app comes back to the front (23-installable-app-web.js, 99-boot.js).
@@ -25714,6 +25718,7 @@ function runAction(r, t = target) {
   }
   // idle with tasks left only says why; no 계속하기 button (owner 2026-10-28: "계속하기 버튼 너무 거슬린다") - a message continues it.
   if (isLaneT(t)) return r.kind === "error" || r.kind === "stopped" ? { label: TX("misc.run.restart"), run: ev => runLaneRestart(laneOf(t), ev.currentTarget) } : null;
+  if ((isMailT(t) || isQuickT(t)) && r.kind !== "limited" && !(S && Array.isArray(S.convs) && S.convs.some(c => c.target === t))) return null;
   if (r.kind === "limited" || r.kind === "error") return { label: r.kind === "limited" ? TX("misc.retry_now") : TX("misc.retry"), run: ev => orchResume(ev.currentTarget, t) };
   if (isMailT(t) || isQuickT(t)) return null;
   if (r.kind === "stopped") return { label: TX("misc.run.restart"), run: ev => runRestart(ev.currentTarget, t) };
@@ -25740,22 +25745,23 @@ function syncLiveTags() {
   // The gateway's live status of a turn that has ended, and a session's last progress note, also of a session that is gone.
   if ((runStateOf() || (S && isLaneT(target))) && liveTone() !== "run") for (const t of tl.querySelectorAll(".lv .st-tag")) t.remove();
 }
-function paintRunState() {
-  syncLiveTags();
+function paintRunState(fromTick = false) {
+  if (!fromTick) syncLiveTags();
   const box = $("#runstate");
   if (!box) return;
   const r = runStateOf();
   box.hidden = !r;
   $("#composer").classList.toggle("rs-on", !!r);
-  if (!r) { RUN_MEMO.sig = ""; return; }
+  if (!r) { RUN_MEMO.sig = ""; RUN_MEMO.tx = ""; return; }
   const sig = JSON.stringify([target, r]), act = runAction(r);
+  const nextText = runText(r);
   if (RUN_MEMO.sig !== sig) {
     RUN_MEMO.sig = sig;
-    // The same conversation changing what it is doing (작업 중 -> 끝났어요) changes in place; opening another conversation just draws.
+    RUN_MEMO.tx = nextText;
     const state = `${r.kind}|${r.reason || ""}`, swap = RUN_MEMO.t === target && !!RUN_MEMO.state && RUN_MEMO.state !== state;
     RUN_MEMO.t = target; RUN_MEMO.state = state;
     const paint = () => {
-    const mine = r.kind === "error" && r.cancelled;   // work the owner stopped himself is neutral, not a failure
+    const mine = r.kind === "error" && r.cancelled;
     $("#runstate-dot").className = `dot ${r.kind === "waiting" && !waitsOnOwner(r) ? "pri" : mine ? "" : RUN_DOT[r.kind] || ""}`.trim();
     box.classList.toggle("warn", waitsOnOwner(r) || r.kind === "limited");
     box.classList.toggle("err", r.kind === "error" && !mine);
@@ -25763,15 +25769,16 @@ function paintRunState() {
     b.hidden = !act;
     b.dataset.kind = r.kind;
     if (act) { b.textContent = act.label; b.onclick = act.run; }
-    $("#runstate-tx").textContent = runText(r);
+    $("#runstate-tx").textContent = nextText;
     };
     if (swap) motionSwap(box, paint); else paint();
+  } else if (RUN_MEMO.tx !== nextText) {
+    RUN_MEMO.tx = nextText;
+    $("#runstate-tx").textContent = nextText;
   }
-  $("#runstate-tx").textContent = runText(r);
-  // A pause whose time has passed: the gateway has moved on, so the line asks instead of staying on 한도 until the next event (a phone that slept missed it).
   if (r.kind === "limited" && Date.parse(r.detail) <= runClock() && Date.now() - (RUN_MEMO.asked || 0) > 5000) { RUN_MEMO.asked = Date.now(); scheduleState(); }
 }
-setInterval(() => { if (!document.hidden) paintRunState(); }, 1000);
+setInterval(() => { if (!document.hidden) paintRunState(true); }, 5000);
 
 // 질문으로 가기: the open question for this conversation. The card docked above the composer first: a session's own [ask] is docked
 // there and has no notice (hub/notices.ts laneTone), so a notice-only lookup said 질문을 찾지 못했어요 under a visible question.
