@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "0e99b0c31424";
+const WEB_BUILD = "60402641b306";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -1995,11 +1995,20 @@ function specHtml(spec, { shaped = false, lead = true, basic = false, relayed = 
 // Links only for http(s) targets; the text and URL are already escaped when the anchor is built.
 // A strike is a deliberate ~~pair~~ only (same rule as STRIKE in hub/spec-inline.ts, on escaped html): 10~~20 and A ~~ B keep their tildes.
 // A `code` span stands in as one \0n\0 token, so bold, italics and links can run across it ("**`a.ts` 고침:**").
+function fileLinkCode(label, url) {
+  let path = String(url || "").trim().replace(/^file:\/\/(?:localhost)?/i, ""), line = "";
+  const frag = /#L(\d+)(?:-L?(\d+))?$/i.exec(path);
+  if (frag) { line = frag[2] ? `${frag[1]}-${frag[2]}` : frag[1]; path = path.slice(0, frag.index); }
+  path = sourcePart(path);
+  const full = line ? `${path}:${line}` : path;
+  const shown = line && !label.endsWith(`:${line}`) && !label.endsWith(`#L${line}`) ? `${label}:${line}` : label;
+  return `<code class="path" data-path="${esc(path)}" title="${esc(full)}">${esc(shown)}</code>`;
+}
 function inline(s) {
   const codes = [];
-  const held = String(s).replace(/\0/g, "").replace(/`[^`\n]+`/g, c => {
-    const t = c.slice(1, -1);
-    codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(t) ? ' class="path"' : ""}>${esc(t)}</code>`);
+  const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
+    if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
+    else codes.push(fileLinkCode(label.replace(/^`|`$/g, ""), url));
     return `\0${codes.length - 1}\0`;
   });
   return dropIdNote(esc(held)).replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => `<a href="#chat/ch:${a || b}">${esc(targetName(`ch:${a || b}`))}</a>`).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
@@ -2793,9 +2802,25 @@ const modelThinkLevels = sel => {
   const a = [...((M && M.available) || []), ...((M && M.pickable) || [])].find(x => x.selector === sel);
   return a && Array.isArray(a.thinking) ? a.thinking : ((M && M.thinking_levels) || []);
 };
-const effortLevels = (sel, cur) => [...new Set([...(modelThinkLevels(sel).includes("off") ? [] : ["off"]), ...modelThinkLevels(sel), ...(cur ? [cur] : [])])];
+const effortLevels = (sel, cur) => { const lv = modelThinkLevels(sel); return [...new Set([...(lv.includes("off") || (/^agy\//.test(sel) && lv.length) ? [] : ["off"]), ...lv, ...(cur ? [cur] : [])])]; };
 const effortItems = (sel, cur) => effortLevels(sel, cur).map(v => ({ value: v, label: thinkKo(v) }));
 const modelName = sel => { if (!sel) return "–"; const a = ((M && M.pickable) || []).find(x => x.selector === sel) || ((M && M.available) || []).find(x => x.selector === sel); return a ? a.name || sel : modelShort(sel); };
+function splitModelSel(sel) {
+  const raw = String(sel || "").trim();
+  if (!raw) return { model: "", thinking: "" };
+  const colon = raw.indexOf(":");
+  if (colon >= 0) return { model: raw.slice(0, colon), thinking: raw.slice(colon + 1) };
+  const m = raw.match(/^(.+)-(low|medium|high|xhigh|max)$/);
+  if (m) {
+    const avail = [...((M && M.pickable) || []), ...((M && M.available) || [])];
+    if (!avail.some(a => a.selector === raw) && (avail.some(a => a.selector === m[1]) || /^(?:agy|google)\//.test(m[1]))) return { model: m[1], thinking: m[2] };
+  }
+  return { model: raw, thinking: "" };
+}
+function targetCurModel(cur) {
+  if (!cur) return { model: "", thinking: "" };
+  return cur.runs_as ? splitModelSel(cur.runs_as) : { model: cur.model || "", thinking: cur.thinking || "" };
+}
 
 /* ---------- chrome: nav, theme, back ---------- */
 // Narrow screens: tapping 채팅 again while a conversation is open opens the chat list (rows: 대화, 알림, 작업내역, 진행 중인 세션, 프로젝트); tapping it once more closes the list
@@ -3775,8 +3800,9 @@ function homeMenu(anchor, id, inChat) {
     const key = id === MAIN ? "orchestrator" : id, name = targetName(id), restartNote = id === MAIN ? TX("home.menu.assistant_restarts") : "";
     const cur = M && (id === MAIN ? M.orchestrator : (M.lanes || []).find(l => `lane:${l.name}` === id));
     if (cur) {
-      add(TX("home.menu.change_model"), () => showMenu(anchor, modelItems(key, cur.model, ""), { value: cur.model, onPick: v => busy(null, () => putModel(key, { model: v }, restartNote, `${modelName(v)} · ${cur.thinking}`)) }));
-      add(TX("home.menu.reasoning"), () => showMenu(anchor, effortItems(cur.model, cur.thinking), { value: cur.thinking, onPick: v => busy(null, () => putModel(key, { thinking: v }, restartNote, `${modelName(cur.model)} · ${thinkKo(v)}`)) }));
+      const curM = targetCurModel(cur);
+      add(TX("home.menu.change_model"), () => showMenu(anchor, modelItems(key, curM.model, ""), { value: curM.model, onPick: v => busy(null, () => putModel(key, { model: v }, restartNote, `${modelName(v)} · ${thinkKo(curM.thinking)}`)) }));
+      add(TX("home.menu.reasoning"), () => showMenu(anchor, effortItems(curM.model, curM.thinking), { value: curM.thinking, onPick: v => busy(null, () => putModel(key, curM.model !== cur.model ? { model: curM.model, thinking: v } : { thinking: v }, restartNote, `${modelName(curM.model)} · ${thinkKo(v)}`)) }));
       add(TX("home.menu.model_settings"), () => openModels(key));
     }
     if (id === MAIN) {
@@ -4012,7 +4038,7 @@ function homeNowRow(t, label, tone, head, end) {
   const lane = isLaneT(t) && S ? S.lanes.find(x => x.name === laneOf(t)) : null;
   if (lane && !homeRunLine(t)) laneLastFetch(lane.name);
   // A session waiting on the owner says its question, so the row tells what to answer.
-  const line = (tone === "att" && i.ask && friendlyLine(i.ask.text)) || homeRunLine(t) || nowLine(t) || modelChipText(String(liveModel(t).sel || "").split(":")[0]) || targetState(t)[0];
+  const line = (tone === "att" && i.ask && friendlyLine(i.ask.text)) || homeRunLine(t) || nowLine(t) || modelChipText(splitModelSel(liveModel(t).sel).model) || targetState(t)[0];
   // A session moved to a fallback model says so on its row (the board has no session card): the model it runs now and why.
   const lv = lane ? liveModel(t) : null, extra = lv && lv.fallback ? el("span", { class: "smodel" }, selText(lv.sel), fbTag(lv.fallback, lv.conf)) : null;
   // a session: title, project, status, one tap to its chat
@@ -4194,7 +4220,7 @@ function homeWord(h) {
 // The greeting names the assistant and says what it does now, on which model, with how many sessions, on which computer and at what time;
 // the fallback tag says why the model changed, and the ⋯ menu keeps the assistant card's actions now that its summary card is gone.
 function homeGreeting(h) {
-  const om = M && M.orchestrator, live = liveModel(MAIN), [base, level] = String(live.sel || "").split(":");
+  const om = M && M.orchestrator, live = liveModel(MAIN), { model: base, thinking: level } = splitModelSel(live.sel);
   const modelText = om && base ? (modelName(base).includes("-") ? modelChipText(base) : modelName(base)) : "";
   const lanes = ((S && S.lanes) || []).filter(l => laneAlive(l) && !l.waiting).length, me = (typeof prSelf === "function" && (prSelf() || {}).name) || "";
   const line = [TX("home.greet.line", { bot: botName, word: homeWord(h) }), modelText && `${modelText}${level ? ` · ${thinkKo(level)}` : ""}`, lanes ? TX("home.greet.sessions", { n: lanes }) : "", me, kstHM(Date.now())].filter(Boolean).join(" · ");
@@ -4306,6 +4332,12 @@ function renderHomeNowRaw() {
         card: () => [hcHead(name, { dot: hcTone(tone), note: pctText(l), menu: id }), bar(l)],
         row: () => [el("div", { class: "kv" }, el("span", { class: "k" }, hcKDot(tone), name), el("span", { class: "v", text: pctText(l) })), bar(l)] });
     }
+  }
+  for (const h of ((P && P.harnesses) || []).filter(x => x.kind === "own")) {
+    const id = `prov:harness:${h.id}`, l = h.login || {}, bad = Boolean(l.checked && !l.ready), st = bad ? TX("home.prov.login_needed") : TX("home.prov.signed_in");
+    E.prov.push({ id, tone: bad ? "warn" : "", open: () => go("accounts"),
+      card: () => [hcHead(h.name || h.id, { dot: bad ? "att" : "ok", note: st, menu: id })],
+      row: () => [el("div", { class: "row" }, el("span", { class: `dot ${bad ? "att" : "ok"}` }), el("span", { class: "nm", text: h.name || h.id }), el("span", { class: "sup", text: st }))] });
   }
   for (const p of (P && P.providers) || []) {
     if (!isConnected(p) && !needsAttention(p)) continue;
@@ -8034,7 +8066,7 @@ function liveNode(body, tone, tap) {
 }
 // A progress note as rows: no file line, code fence, table rule, small-line or quote mark of a full message.
 const noteText = t => fileLines(t).text.split("\n").filter(l => !/^\s*```/.test(l) && !isSep(l)).map(l => l.replace(/^\s*(?:-#|>)\s+/, "")).join("\n");
-const WORK = new Set(["tool_call", "tool_result", "thinking", "text", "error"]);
+const WORK = new Set(["tool_call", "tool_result", "thinking", "error"]);
 function newGroup(wake) {
   const wsum = el("span", { class: "wsum" }), body = el("div", { class: "wbody" });
   // A fold's rows are built when it opens: a conversation holds hundreds of them and drawing them took most of a chat switch. Its summary counts stay live.
@@ -8117,6 +8149,7 @@ function chatPush(en, bulk) {
     if (a.type === "turn_start") turnBegin(a);
     else if (a.type === "turn_end") { const w = CS.wake; if (w && w.began && !w.ended) wakeEnded(w, bulk); csSeg("", false); }
     else if (a.type === "status" && /^>\s/.test(a.text ?? "") && !isLaneT(target)) promptBegin(a, bulk);
+    if (a.type === "text" && String(a.text ?? "").trim() === "-" && !isLaneT(target)) promptSilent(bulk);
     if (!WORK.has(a.type) || isMailT(target) || (isSettingsT(target) && !(TURN.get(target) <= (Date.parse(a.ts) || 0)))) return;
     if (!CS.group) {
       if (CS.wake && CS.wake.ended) wakeQuiet();
@@ -8127,7 +8160,6 @@ function chatPush(en, bulk) {
     }
     csGroupAdd(a);
     if (CS.fresh) csSeg(CS.seg, false);
-    if (a.type === "text" && String(a.text ?? "").trim() === "-" && !isLaneT(target)) promptSilent(bulk);
   }
   if (!bulk) syncLiveTags();
   const fixed = TL_TOP_NODE && TL_TOP_NODE.parentNode === tl ? 1 : 0;
@@ -9549,7 +9581,7 @@ function modelLabel(base, a) {
 }
 // "anthropic/claude-opus-5-5:medium" -> "Opus 5.5 · medium" (the models list name when it is loaded).
 function modelChipText(sel) {
-  const [base, level] = String(sel || "").split(":");
+  const { model: base, thinking: level } = splitModelSel(sel);
   if (!base) return "";
   const a = [...((M && M.pickable) || []), ...((M && M.available) || [])].find(x => x.selector === base || x.selector === sel);
   const nm = modelLabel(base, a);
@@ -9572,7 +9604,7 @@ function paintChips(t, k) {
   // session's model from the context list, main's configured one while the session has no figure yet. The chips only show it; the model is main's to change.
   const convOnly = isConvT(t) && !isModelT(t), cs = convOnly ? ctxSession(t) : null;
   // The model it answers on now, a fallback included (20-models.js liveModel), with 폴백 중 beside it when that is not the configured one.
-  const live = orchT ? liveModel(t) : convOnly ? { sel: (cs && cs.model) || liveModel(MAIN).conf, conf: "", fallback: null } : lane ? liveModel(`lane:${lane.name}`) : null, sel = live && live.sel;
+  const live = orchT ? liveModel(t) : convOnly ? { sel: (cs && cs.model) || liveModel(MAIN).sel, conf: "", fallback: null } : lane ? liveModel(`lane:${lane.name}`) : null, sel = live && live.sel;
   // The chips say whose they are: the orchestrator and a lane often run the same model with a similar context, and
   // unlabeled they read as one (owner 2026-10-20: "오케스트레이터와 레인별로 구분 안되는거 같은데").
   const owner = orchT || convOnly ? botName : lane ? TX("chat.chip.session", { name: lane.title || lane.name }) : "";
@@ -9581,9 +9613,9 @@ function paintChips(t, k) {
   const chipOwner = isProjT(t) ? TX("chat.chip.this_project") : isQuickT(t) ? TX("chat.chip.this_conv") : isModelT(t) ? TX("chat.chip.this_mail") : convOnly ? TX("chat.chip.this_conv") : owner;
   ob.hidden = !(sel && owner); ob.textContent = owner;
   wb.hidden = !wsel;
-  if (wsel) { const [wbase, wlevel] = String(wsel).split(":"); wb.textContent = wlevel ? TX("chat.chip.sub_level", { model: modelChipText(wbase), level: thinkKo(wlevel) }) : TX("chat.chip.sub", { model: modelChipText(wbase) }); wb.title = TX("chat.chip.sub_title"); }
+  if (wsel) { const { model: wbase, thinking: wlevel } = splitModelSel(wsel); wb.textContent = wlevel ? TX("chat.chip.sub_level", { model: modelChipText(wbase), level: thinkKo(wlevel) }) : TX("chat.chip.sub", { model: modelChipText(wbase) }); wb.title = TX("chat.chip.sub_title"); }
   // model and effort are separate chips, each with its own popover
-  const [base, level] = String(sel || "").split(":"), eb = k.effort;
+  const { model: base, thinking: level } = splitModelSel(sel), eb = k.effort;
   mb.hidden = !sel; eb.hidden = !level;
   if (sel) prefetchTV();
   if (sel) { const nm = modelChipText(base); mb.textContent = nm; mb.title = TX("chat.chip.model_title", { owner: chipOwner, name: `${nm}${base && base !== nm ? ` (${base})` : ""}` }); }
@@ -9634,7 +9666,7 @@ async function chipMenu(anchor, build) {
   const k = targetParam(), hit = TV.get(k);
   if (!hit) return build(await fetchTV(k));
   build(hit);
-  const sig = T => JSON.stringify([T.model, T.thinking, T.own, T.inherited, T.models.map(m => m.selector)]);
+  const sig = T => JSON.stringify([T.model, T.thinking, T.runs_as, T.own, T.inherited, T.models.map(m => m.selector)]);
   fetchTV(k).then(T => { if (openMenu && openMenu.anchor === anchor && targetParam() === k && sig(T) !== sig(hit)) { closeMenu(false); build(T); } }).catch(() => {});
 }
 async function targetChange(title, change, label, t = targetParam()) {
@@ -9655,8 +9687,8 @@ $("#c-model").onclick = ev => busy(null, () => {
   if (followsMain()) return;
   const anchor = ev.currentTarget;
   return chipMenu(anchor, T => {
-    const name = targetName(target), items = [...inheritRow(T), ...modelPickItems(T.models, T.model), MODELS_LINK];
-    showMenu(anchor, items, { value: chipValue(T, T.model), onPick: v => v === MODELS_LINK.value ? openModels(T.key) : busy(null, () => targetChange(name, v === INHERIT ? { inherit: true } : { model: v }, `${modelName(T.model)} → ${v === INHERIT ? selText(T.inherited) : modelName(v)}`)) });
+    const cur = targetCurModel(T), name = targetName(target), items = [...inheritRow(T), ...modelPickItems(T.models, cur.model), MODELS_LINK];
+    showMenu(anchor, items, { value: chipValue(T, cur.model), onPick: v => v === MODELS_LINK.value ? openModels(T.key) : busy(null, () => targetChange(name, v === INHERIT ? { inherit: true } : { model: v }, `${modelName(cur.model)} → ${v === INHERIT ? selText(T.inherited) : modelName(v)}`)) });
   });
 });
 // A session's subagent model: the same model list, saved as the lane's worker_model (its effort is kept).
@@ -9670,8 +9702,8 @@ $("#c-effort").onclick = ev => busy(null, () => {
   if (followsMain()) return;
   const anchor = ev.currentTarget;
   return chipMenu(anchor, T => {
-    const name = targetName(target);
-    showMenu(anchor, [...inheritRow(T), { header: TX("common.reasoning") }, ...effortItems(T.model, T.thinking), MODELS_LINK], { value: chipValue(T, T.thinking), onPick: v => v === MODELS_LINK.value ? openModels(T.key) : busy(null, () => targetChange(name, v === INHERIT ? { inherit: true } : { thinking: v }, v === INHERIT ? modelName(T.model) : TX("chat.chip.effort_change", { model: modelName(T.model), from: thinkKo(T.thinking), to: thinkKo(v) }))) });
+    const cur = targetCurModel(T), name = targetName(target);
+    showMenu(anchor, [...inheritRow(T), { header: TX("common.reasoning") }, ...effortItems(cur.model, cur.thinking), MODELS_LINK], { value: chipValue(T, cur.thinking), onPick: v => v === MODELS_LINK.value ? openModels(T.key) : busy(null, () => targetChange(name, v === INHERIT ? { inherit: true } : cur.model !== T.model ? { model: cur.model, thinking: v } : { thinking: v }, v === INHERIT ? modelName(cur.model) : TX("chat.chip.effort_change", { model: modelName(cur.model), from: thinkKo(cur.thinking), to: thinkKo(v) }))) });
   });
 });
 $("#ctx-ring").setAttribute("aria-haspopup", "listbox");
@@ -10100,14 +10132,15 @@ function lightboxAt(items, start) {
 async function openPath(p, pc) {
   const r = await fetch(fileUrl(p, false, pc), { method: "HEAD" }).catch(() => null);
   if (!r || !r.ok) { toast(r ? refusedNote(r) : TX("chat.att.cant_check"), true); return; }
-  if (IMG_RE.test(p)) lightbox(p, p.split("/").pop(), pc); else window.open(fileUrl(p, false, pc), "_blank", "noopener");
+  const name = p.split("/").pop();
+  if (IMG_RE.test(p)) lightbox(p, name, pc); else if (VIEW_RE.test(name)) viewer(p, name, pc); else window.open(fileUrl(p, false, pc), "_blank", "noopener");
 }
 function pathFiles(md, pc) {
   const imgs = [];
   for (const c of md.querySelectorAll("code.path")) {
-    const p = c.textContent.replace(/:\d+(-\d+)?$/, "");
-    if (!/^(~\/|\/)[^\s]+\.[A-Za-z0-9]{1,6}$/.test(p)) continue;
-    c.classList.add("fp"); c.title = TX("chat.att.preview"); c.onclick = () => openPath(p, pc);
+    const fromLink = Boolean(c.dataset.path), p = (c.dataset.path || c.textContent).replace(/:\d+(-\d+)?$/, "");
+    if (!/^(~\/|\/)[^\r\n]+\.[A-Za-z0-9]{1,6}$/.test(p) || (!fromLink && /\s/.test(p))) continue;
+    c.classList.add("fp"); c.title = fromLink ? `${c.title || p} · ${TX("chat.att.preview")}` : TX("chat.att.preview"); c.onclick = () => openPath(p, pc);
     if (IMG_RE.test(p) && imgs.length < 4 && !imgs.some(f => f.path === p)) imgs.push({ path: p, name: p.split("/").pop(), pc });
   }
   const n = imgs.length ? filesNode(imgs) : null;
@@ -10936,7 +10969,7 @@ async function workGo(row) {
 }
 // One short Korean sentence out of a free-form message: code, links, hashes and markup dropped; English-only lines are not shown.
 function plainKo(text) {
-  const s = String(text ?? "").replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ").replace(/https?:\/\/\S+/g, " ").replace(/\b[0-9a-f]{7,40}\b/gi, " ").replace(/[*_#>\[\]|]/g, " ");
+  const s = String(text ?? "").replace(/```[\s\S]*?```/g, " ").replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1").replace(/`[^`]*`/g, " ").replace(/(?:https?|file):\/\/\S+/gi, " ").replace(/\b[0-9a-f]{7,40}\b/gi, " ").replace(/[*_#>\[\]|]/g, " ");
   const line = s.split("\n").map(oneLine).find(x => txInLang(x));
   if (!line) return "";
   const cut = line.match(/^.*?(?:[요다죠음함]\.|[.!?])(?=\s|$)/);
@@ -11859,8 +11892,8 @@ async function ctxFetch(quiet) {
 }
 // "<model>:<thinking>" selector -> readable "model · thinking".
 function selLabel(sel) {
-  const i = sel.lastIndexOf(":"), level = sel.slice(i + 1);
-  return i > 0 && ((M && M.thinking_levels) || []).includes(level) ? `${modelName(sel.slice(0, i))} · ${thinkKo(level)}` : modelName(sel);
+  const { model, thinking } = splitModelSel(sel);
+  return thinking && (!((M && M.thinking_levels) || []).length || M.thinking_levels.includes(thinking)) ? `${modelName(model)} · ${thinkKo(thinking)}` : modelName(sel);
 }
 function renderContext() {
   const box = $("#context");
@@ -12002,7 +12035,8 @@ function modelItems(key, curModel, filter = providerFilter) {
   const val = (pending[key] || {}).model ?? curModel;
   // Pickers list M.pickable (every connected model, one per version); a target on a model outside it still shows it under "현재".
   const avail = M.pickable || M.available || [];
-  const allowed = !filter && M.fallbacks && M.fallbacks[key] && M.fallbacks[key].providers;
+  const fbKey = key.startsWith("lane:") ? "lanes" : key.replace(/^fbe?:/, "");
+  const allowed = !filter && M.fallbacks && M.fallbacks[fbKey] && M.fallbacks[fbKey].providers;
   const scoped = allowed && avail.some(a => allowed.includes(a.provider)) ? avail.filter(a => allowed.includes(a.provider)) : avail;
   const shown = scoped.filter(a => !filter || a.provider === filter);
   const items = [];
@@ -12061,14 +12095,7 @@ let modelsFocus = "", modelsOpen = "", modelsRefocus = "";
 const openModels = key => { modelsFocus = key || ""; if (key) modelsOpen = key; if (current === "models") renderModels(); else go("models"); };
 function targetEdit(key, title, cur, confirmText, extra = {}) {
   const avail = [...(M.pickable || []), ...(M.available || [])];
-  const baseCur = (() => {
-    if (!cur || !cur.runs_as) return { model: cur ? cur.model : "", thinking: cur ? cur.thinking : "" };
-    const raw = cur.runs_as, colon = raw.indexOf(":");
-    if (colon >= 0) return { model: raw.slice(0, colon), thinking: raw.slice(colon + 1) };
-    const m = raw.match(/^(.+)-(low|medium|high|xhigh|max)$/);
-    if (m && avail.some(a => a.selector === m[1])) return { model: m[1], thinking: m[2] };
-    return { model: raw, thinking: "" };
-  })();
+  const baseCur = targetCurModel(cur);
   const p = pending[key] || {};
   const model = p.model ?? baseCur.model, thinking = p.thinking ?? baseCur.thinking;
   const dirty = (p.model != null && p.model !== baseCur.model) || (p.thinking != null && p.thinking !== baseCur.thinking);
@@ -12143,7 +12170,7 @@ function liveModel(t) {
     const kind = c ? c.kind : tv && tv.inherited_kind ? tv.inherited : "";
     // The quick chat never runs on main's model: until its default is known (/api/models, /api/target) its chip stays empty.
     if (!c && !kind) { const p = (isMailT(t) || isQuickT(t)) && ctxSession(t); return p && p.model ? { sel: p.model, conf: "", fallback: null } : isQuickT(t) ? { sel: "", conf: "", fallback: null } : m; }
-    const conf = (c && c.own) || kind || m.conf, act = c && c.active, run = (c && c.runs_as) || conf;
+    const conf = (c && c.own) || kind || m.conf, act = c && c.active, run = (c && c.runs_as) || ((c && c.own) || kind ? conf : m.sel);
     return { sel: act || run, conf, fallback: act && conf && runBaseOf(act) !== runBaseOf(run) ? fbWhy("orchestrator") : null };
   }
   const main = t === MAIN, om = M && M.orchestrator;
@@ -12156,18 +12183,18 @@ function liveModel(t) {
   return { sel, conf, fallback: act && conf && runBaseOf(act) !== runBaseOf(run) ? fbWhy(main ? "orchestrator" : "lanes") : null };
 }
 const fbTagText = f => [TX("settings.fb.using"), f.reason, f.until ? TX("settings.fb.return_at", { at: kstStamp(Date.parse(f.until)) }) : ""].filter(Boolean).join(" · ");
-const selText = sel => { const [b, lv] = String(sel || "").split(":"); return b ? `${modelChipText(b)}${lv ? ` · ${thinkKo(lv)}` : ""}` : "–"; };
+const selText = sel => { const { model: b, thinking: lv } = splitModelSel(sel); return b ? `${modelChipText(b)}${lv ? ` · ${thinkKo(lv)}` : ""}` : "–"; };
 const fbTag = (f, conf) => el("span", { class: "tag warn", title: [fbTagText(f), conf ? TX("settings.fb.instead", { model: selText(conf) }) : ""].filter(Boolean).join(" · "), text: fbTagText(f) });
 // 실제로 쓰는 모델 (owner 2026-10-27): every place a model runs and the model it runs on now (hub/models-in-use.ts), in three groups. A row
 // that is changed on this screen opens its editor in place, one at a time; one that is changed in an app's settings opens that screen.
 const MT_GROUPS = [TX("common.assistant"), TX("common.session"), TX("settings.models.group_replies")];
-const mtGroupOf = key => key === "main" || key === "background" || key === "lookups" ? 0 : key === "lanes" || key.startsWith("lane:") || key === "workers" || key.startsWith("workers:") ? 1 : 2;
+const mtGroupOf = key => key === "main" || key === "background" || key === "lookups" || key === "image" ? 0 : key === "lanes" || key.startsWith("lane:") || key === "workers" || key.startsWith("workers:") ? 1 : 2;
 // A hub that names no place to change a row (an older one, the demo's) still gets every row this screen edits, and a session that is alive
 // but has no row from the hub its own.
 const MT_OWN = { main: "orchestrator", lanes: "lanes", workers: "workers", replies: "replies" };
 function mtRows() {
   const rows = (M.in_use || []).map(r => r.change || !MT_OWN[r.key] ? r : { ...r, change: { models: MT_OWN[r.key] } }), own = new Set(rows.map(r => (r.change || {}).models));
-  for (const L of FB_LAYERS) if (!own.has(L.id) && L.cur()) rows.push({ key: L.id === "orchestrator" ? "main" : L.id, label: L.title(), sub: L.sub, model: withLevel(L.cur().model, L.cur().thinking), change: { models: L.id } });
+  for (const L of FB_LAYERS) if (!own.has(L.id) && L.cur()) rows.push({ key: L.id === "orchestrator" ? "main" : L.id, label: L.title(), sub: L.sub, model: L.cur().runs_as || withLevel(L.cur().model, L.cur().thinking), change: { models: L.id } });
   if (M.replies && !own.has("replies")) rows.push({ key: "replies", label: TX("settings.models.replies_default"), model: M.replies.value || "", change: { models: "replies" } });
   const have = new Set(rows.map(r => r.key));
   const extra = (M.lanes || []).filter(l => laneAlive(l) && !have.has(`lane:${l.name}`)).map(l => {
@@ -12247,16 +12274,24 @@ function limitName(l) {
   const n = m[1], rest = m[3];
   return /hour/i.test(m[2]) ? (rest ? TX("settings.limit.hours_of", { n, rest }) : TX("settings.limit.hours", { n })) : (rest ? TX("settings.limit.days_of", { n, rest }) : TX("settings.limit.days", { n }));
 }
-// The window name without the word 한도, for the usage lines at the top of an account card: 5시간, 7일, 7일 Opus.
 const limitShort = l => {
   const m = /^Claude\s+(\d+)\s+(Hour|Day)s?\b\s*(.*)$/i.exec(l.label || "");
-  if (!m) return limitName(l);
-  const n = m[1], rest = m[3];
-  return /hour/i.test(m[2]) ? (rest ? TX("settings.limit.hours_short_of", { n, rest }) : TX("settings.limit.hours_short", { n })) : (rest ? TX("settings.limit.days_short_of", { n, rest }) : TX("settings.limit.days_short", { n }));
+  if (m) {
+    const n = m[1], rest = m[3];
+    return /hour/i.test(m[2]) ? (rest ? TX("settings.limit.hours_short_of", { n, rest }) : TX("settings.limit.hours_short", { n })) : (rest ? TX("settings.limit.days_short_of", { n, rest }) : TX("settings.limit.days_short", { n }));
+  }
+  return limitName(l).replace(/\s+한도\b/g, "");
 };
 // The usage windows the report holds for one provider (the ones with a figure).
 function provLimits(p) {
-  const q = typeof SQ !== "undefined" && SQ ? (SQ.providers || []).find(x => x.provider === p.id || (p.id === "anthropic" && x.provider === "claude")) : null;
+  const pid = String(p.id || "").toLowerCase();
+  const isAnth = x => /^(?:anthropic|anthropic-subscription|claude)$/.test(x);
+  const isCodex = x => /^(?:codex|openai-codex|openai)$/.test(x);
+  const isAgy = x => /^(?:agy|google)$/.test(x);
+  const q = typeof SQ !== "undefined" && SQ ? (SQ.providers || []).find(x => {
+    const xp = String(x.provider || "").toLowerCase();
+    return xp === pid || (isAnth(pid) && isAnth(xp)) || (isCodex(pid) && isCodex(xp)) || (isAgy(pid) && isAgy(xp));
+  }) : null;
   return q ? (q.limits || []).filter(l => limitFrac(l) != null) : [];
 }
 // One provider's row on the 계정 screen: its way in (login or key), status, usage windows and actions. In a provider's own section
@@ -12278,7 +12313,7 @@ function provRow(p, g, own) {
 }
 const provAddButton = size => el("button", { class: `btn tonal ${size}`, type: "button", "data-prov-add": "", onclick: () => addProviderDialog() }, icon("add"), TX("settings.prov.add"));
 const provConnected = () => (P ? P.providers.filter(isConnected).length + (P.harnesses || []).filter(h => h.kind === "own" && h.login.ready).length : 0);
-const HARNESS_USAGE = { claude: "anthropic" };
+const HARNESS_USAGE = { claude: "anthropic", codex: "codex" };
 function harnessHead(h) {
   const l = h.kind === "own" ? h.login : null;
   const sub = h.roles.length ? TX("settings.upd.roles_in_use", { roles: h.roles.map(k => RT_ROLE[k]).join("·") }) : TX("settings.harness.helper");
@@ -12614,8 +12649,9 @@ function paintQuota(q) {
   }
   // The monthly API spend limit the owner set on the platform console, and how much of it is used (hub/api-budget.ts).
   const apiPrimary = Boolean(q.primary && /-apikey\//i.test(q.primary.model || ""));
+  const showBudgetRow = !P || !(P.harnesses || []).length || (P.providers || []).length > 0 || (typeof AB !== "undefined" && AB && AB.monthly_usd != null);
   if (q.budget) { if (apiPrimary) grid.prepend(budgetCard(q.budget)); else grid.append(budgetCard(q.budget)); }
-  else box.append(el("div", { class: "list" }, budgetRow()));
+  else if (showBudgetRow) box.append(el("div", { class: "list" }, budgetRow()));
   if (q.use) grid.append(useCard(q.use));
   if (q.use && (q.use.fixes || []).length) grid.append(fixCard(q.use));
   if (grid.children.length) box.append(grid);
@@ -12710,6 +12746,13 @@ function stUsageSub() {
   return [low ? `${limitName(low.l)} ${pctText(low.l)}` : "", budgetSub()].filter(Boolean).join(" · ");
 }
 function stAccountSub() {
+  const own = ((P && P.harnesses) || []).find(h => h.kind === "own" && (h.roles || []).includes("orchestrator"));
+  if (own) return own.login && own.login.checked ? `${own.name} · ${TX(own.login.ready ? "settings.prov.signed_in" : "home.prov.login_needed")}` : own.name;
+  const lv = typeof liveModel === "function" && ((typeof M !== "undefined" && M) || (typeof S !== "undefined" && S)) ? liveModel(MAIN) : null;
+  const prov = lv && lv.sel ? String(lv.sel).split(":")[0].split("/")[0].toLowerCase() : "";
+  const grp = prov && ACC && ACC.providers ? ACC.providers.find(g => g.id === prov || (prov === "openai-codex" && g.id === "codex")) : null;
+  const ga = grp && (grp.accounts || []).find(x => x.current);
+  if (ga) return TX("settings.row.account_in_use", { name: ga.label || ga.name });
   const a = ACC && ACC.accounts ? ACC.accounts.find(x => x.current) : null;
   return a ? TX("settings.row.account_in_use", { name: a.label || a.alias || a.name }) : "";
 }
@@ -12749,12 +12792,12 @@ function settingsCols(nodes) {
   return [left, right];
 }
 function settingsList(go) {
-  const om = M && M.orchestrator;
+  const om = M && M.orchestrator, omCur = om ? splitModelSel(liveModel(MAIN).sel) : null;
   const connected = P ? provConnected() : null;
   const nodes = [
     stSec(TX("settings.sec.accounts_models")), stList(
       stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => go("accounts")),
-      stRow("model", TX("common.model"), om ? [modelName(om.model), thinkKo(om.thinking)].filter(Boolean).join(" · ") : "", () => openModels("orchestrator")),
+      stRow("model", TX("common.model"), omCur && omCur.model ? [modelName(omCur.model), thinkKo(omCur.thinking)].filter(Boolean).join(" · ") : "", () => openModels("orchestrator")),
       stRow("usage", TX("settings.row.usage"), stUsageSub(), () => go("usage")),
       stRow("context", TX("common.context"), stContextSub(), () => go("context"))),
     stSec(TX("settings.sec.connect")), stList(
@@ -12995,7 +13038,7 @@ function fbDrag(grip, item, i, move) {
 const FB_ADD_KEY = "apikey";
 function fbParts(L) {
   const F = (M.fallbacks || {})[L.id] || { chain: [], active: [] };
-  const list = F.chain, cur = L.cur(), used = new Set(F.active || []), prim = fbBase(cur && cur.model);
+  const list = F.chain, cur = L.cur(), used = new Set(F.active || []), prim = fbBase(targetCurModel(cur).model);
   const runs = e => !F.providers || F.providers.includes(fbBase(e.model).split("/")[0]);
   const open = i => Boolean(fbOpen && fbOpen.layer === L.id && fbOpen.i === i);
   const move = async (i, to) => {
@@ -13046,7 +13089,7 @@ function fbParts(L) {
     } });
   } }, icon("add"), full ? TX("settings.fb.full") : TX("settings.fb.add"));
   const how = L.id === "workers" ? TX("settings.fb.how_workers")
-    : F.harness && F.harness.id === "claude" ? TX("settings.fb.how_claude")
+    : F.harness && !F.conditions && F.providers && F.providers.length ? TX("settings.fb.how_plain", { name: F.harness.name || F.harness.id })
     : "";
   return {
     sub: L.sub,
@@ -13769,7 +13812,10 @@ const accGroup = id => ((ACC && ACC.providers) || []).find(x => x.id === id);
 // A provider's 전환 규칙 row: the first rule's sentence (and how many more) with 편집. In 고정 it stays, and says the rules rest until 자동 전환.
 const accRulesRow = (pid, lines, resting) => el("div", { class: "li", "data-acc-rules": pid }, accTx(TX("connect.rules.title"), [lines.length ? lines[0].text : TX("connect.rules.none"), lines.length > 1 ? TX("settings.upd.more_n", { n: lines.length - 1 }) : "", resting ? TX("connect.rules.resting") : ""].filter(Boolean).join(" · ")),
   liEnd(el("button", { class: "btn tonal inrow", type: "button", onclick: () => rulesDialog(pid) }, TX("connect.edit"))));
-const accLabel = id => { const a = ACC && ACC.accounts.find(x => x.name === id || x.alias === id); return a ? accName(a.label || a.alias || a.name) : id; };
+const accLabel = id => {
+  const a = ACC && (ACC.accounts.find(x => x.name === id || x.alias === id) || (ACC.providers || []).flatMap(g => g.accounts || []).find(x => x.name === id || x.label === id));
+  return a ? accName(a.label || a.alias || a.name) : id;
+};
 // `err` (a dialog's usErr note): a failure stays in that dialog; without it a failure is a toast
 const accMut = (btn, call, msg, close, err) => {
   const run = async () => { ACC = await call(); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); return true; };
@@ -14853,7 +14899,7 @@ async function waSave(btn) {
 
 /* ---------- settings: 실행 하네스 (runtime menu + compatibility check; data from /api/runtimes) ---------- */
 let RT = null, rtLive = null;
-const RT_ICON = { omp: "term", claude: "spark", codex: "code", omo: "braces" };
+const RT_ICON = { omp: "term", claude: "spark", codex: "code", omo: "braces", agy: "spark" };
 const RT_ROLE = { orchestrator: TX("common.assistant"), lanes: TX("common.session") };
 const RT_RESULT = { ok: [TX("project.res.passed"), "ok"], adapted: [TX("connect.rt.adapted"), "pri"], disabled: [TX("connect.rt.disabled"), ""], unsupported: [TX("connect.rt.unsupported"), "warn"], unknown: [TX("connect.rt.unknown"), "warn"], fail: [TX("home.sys.failed"), "err"] };
 const RT_WEB_LOGIN = { omo: "anthropic" };
@@ -20811,7 +20857,7 @@ const ntTime = t => kstDay(t) === kstDay(Date.now()) ? kstHM(t) : `${dayLabel(t)
 const ntWhen = n => ntTime(n.updated || n.ts);
 // Row text is plain: markdown marks (links, headings, bullets, emphasis, code) are dropped.
 const NT_QUOTED = new Set(), ntPlain = s => plainTable(NT_QUOTED.has(s) ? peerMsgLine(s) : noticeKo(peerMsgLine(s), NK))
-  .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+  .replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1")
   .replace(/^\s{0,3}(?:#{1,6}|>|-#|[-*+]|\d+\.)\s+/gm, "")
   .replace(/\*+|~~|`+/g, "")
   .replace(/^\s*결정\s*[:：]\s*/gm, "")
@@ -21427,12 +21473,14 @@ function ntEditNode(n, ed) {
 }
 // A notice sheet's body: the text without its `[file]` lines, then those files as the same image / file chips a chat message shows (15-attachments.js).
 function ntBody(n, text) {
-  const fl = fileLines(text == null ? n.text : text);
-  return answerParts({ text: ntCode(ntQuotes(n) ? fl.text : noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
+  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntCode(ntQuotes(n) ? fl.text : noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
+  const imgs = parts[0] ? pathFiles(parts[0], n.pc) : null;
+  if (imgs) parts.splice(parts.at(-1)?.classList?.contains("ans-ev") ? -1 : parts.length, 0, imgs);
+  return parts;
 }
 // Ids, hashes and paths in the body read as `code` (they wrap anywhere); text already in backticks stays as it is.
 function ntCode(text) {
-  return String(text).split(/(`[^`]*`)/).map((s, i) => i % 2 ? s : s.replace(/(?<![\w:/.@(-])[\w.-]+\/[\w./-]*\w|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``)).join("");
+  return String(text).split(/(`[^`]*`|\[[^\]\n]+\]\((?:https?|file):\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+\)|(?:https?|file):\/\/\S+)/i).map((s, i) => i % 2 ? s : s.replace(/(?<![\w:/.@(-])[\w.-]+\/[\w./-]*\w|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``)).join("");
 }
 // The first sentence of a line, 60 characters at most (cut at a word boundary with "…"), without its closing period (hub/notice-title.ts).
 function ntShort(line, max = 60) {
@@ -21448,7 +21496,7 @@ function ntParts(n) {
   const text = stripMarkers(noticeKo(peerMsgLine(n.text), { ...NK, keepFiles: true }), true).replace(/^\s*\[[^\]\n]{1,10}\][ \t]*/, "").trim(), title0 = ntPlain(n.title);
   const first = (text.split("\n").find(l => l.trim()) || "").trim();
   const m = /^.*?[.!?。？！](?=\s|$)/.exec(first), sent = m ? m[0] : first;
-  const head = ntShort(sent.replace(/[*`#>]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, "")), a = head.replace(/…$/, ""), b = title0.replace(/…$/, "");
+  const head = ntShort(sent.replace(/!?\[([^\]]*)\]\((?:[^\r\n()<>]|\([^\r\n()<>]*\))*\)/g, "$1").replace(/[*`#>]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, "")), a = head.replace(/…$/, ""), b = title0.replace(/…$/, "");
   if (!title0 || !a || !(a.startsWith(b) || b.startsWith(a))) return { title: ntHeaded(n, text) ? title0 : ntShort(title0), rest: text };
   return { title: head, rest: head.endsWith("…") ? text : text.replace(sent, "").trim() };
 }
@@ -22741,7 +22789,7 @@ $("#al-ask").onclick = convAlertAsk;
 
 const NP = { models: null };
 function npModels(err) {
-  if (NP.models) return;
+  if (NP.models && NP.models.length) return;
   const hit = TV.get("main");
   (hit ? Promise.resolve(hit) : fetchTV("main")).then(T => { NP.models = T.models || []; }, e => { err.textContent = TX("conv.np.models_failed", { why: e.message }); });
 }
@@ -25545,19 +25593,21 @@ function paintPause() {
     if (pc) { o = v && v.items && v.items.orchestrator; name = pc.name; }
     else { o = S && S.orchestrator; name = pqSelf(); }
   }
-  const paused = !!o && o.status === "rate-limited";
+  const convLimited = !isLaneT(target) && !pqPc(target) && typeof runOf === "function" && (runOf(target) || {}).kind === "limited";
+  const paused = (!!o && o.status === "rate-limited") || convLimited;
   box.hidden = !paused;
   if (!paused) { box.dataset.sig = ""; return; }
-  const sig = `${name}|${o.pauseKind}|${!!pqPc(target)}`;
+  const pk = o && o.status === "rate-limited" ? o.pauseKind : "";
+  const sig = `${target}|${name}|${pk}|${!!pqPc(target)}`;
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   // 지금 다시 시도: this computer's bot only (a peer's is resumed on that computer); the pause ends and the held messages go in now.
-  clear(box).append(el("span", { text: TX(name ? "misc.oe.paused_named" : "misc.oe.paused", { name, why: TX(o.pauseKind === "owner" ? "misc.oe.why_login" : "misc.oe.why_limit") }) }),
-    pqPc(target) ? null : el("button", { class: "btn text pn-go", type: "button", onclick: ev => orchResume(ev.currentTarget) }, TX("misc.retry_now")));
+  clear(box).append(el("span", { text: TX(name ? "misc.oe.paused_named" : "misc.oe.paused", { name, why: TX(pk === "owner" ? "misc.oe.why_login" : "misc.oe.why_limit") }) }),
+    pqPc(target) ? null : el("button", { class: "btn text pn-go", type: "button", onclick: ev => orchResume(ev.currentTarget, target) }, TX("misc.retry_now")));
 }
 // 재개 (POST /api/orchestrator/resume, hub/orchestrator.ts resumeNow): the same for the paused line and the stopped banner.
-const orchResume = btn => busy(btn, async () => {
-  await api("/api/orchestrator/resume", "POST", {});
+const orchResume = (btn, t = "") => busy(btn, async () => {
+  await api("/api/orchestrator/resume", "POST", t ? { target: t } : {});
   toast(TX("misc.oe.resuming"));
   refreshState();
 });
@@ -25662,11 +25712,11 @@ function runAction(r, t = target) {
     if (r.kind === "working" || (r.kind === "waiting" && (r.reason === "work" || r.reason === "recover"))) return null;
     if (r.kind === "error" && r.reason === "work") return { label: TX("home.wk.retry"), run: ev => workRetry(r.work, ev.currentTarget) };
   }
-  if (isMailT(t) || isQuickT(t)) return null;
   // idle with tasks left only says why; no 계속하기 button (owner 2026-10-28: "계속하기 버튼 너무 거슬린다") - a message continues it.
   if (isLaneT(t)) return r.kind === "error" || r.kind === "stopped" ? { label: TX("misc.run.restart"), run: ev => runLaneRestart(laneOf(t), ev.currentTarget) } : null;
-  if (r.kind === "limited" || r.kind === "error") return { label: r.kind === "limited" ? TX("misc.retry_now") : TX("misc.retry"), run: ev => orchResume(ev.currentTarget) };
-  if (r.kind === "stopped") return { label: TX("misc.run.restart"), run: ev => runRestart(ev.currentTarget) };
+  if (r.kind === "limited" || r.kind === "error") return { label: r.kind === "limited" ? TX("misc.retry_now") : TX("misc.retry"), run: ev => orchResume(ev.currentTarget, t) };
+  if (isMailT(t) || isQuickT(t)) return null;
+  if (r.kind === "stopped") return { label: TX("misc.run.restart"), run: ev => runRestart(ev.currentTarget, t) };
   return null;
 }
 // The live tag of a report: the conversation's state now. `of` is the session the report came from, else the open conversation.
@@ -25743,9 +25793,8 @@ async function runAskGo() {
   if (d) return noticeOpenId(d.id);
   toast(TX("misc.run.ask_missing"));
 }
-// 다시 시작 (a stopped session): the gateway's restart, the same as the stopped banner (08-home.js).
-const runRestart = btn => busy(btn, async () => {
-  await api("/api/orchestrator/restart", "POST", {});
+const runRestart = (btn, t = "") => busy(btn, async () => {
+  await api("/api/orchestrator/restart", "POST", t ? { target: t } : {});
   toast(TX("misc.run.restarting"));
   scheduleState();
 });
