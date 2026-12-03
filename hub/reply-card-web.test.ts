@@ -230,7 +230,6 @@ test("fallback notice sheet and docked decision card open the direct inline edit
 			draft: { ref: "RBOOT23", toLabel: "받는이", to: "kim@example.com", subject: "Re: 문서", body: "문서 보내드립니다.", attachments: [{ name: "문서A.pdf", size: "40KB" }] },
 		},
 	};
-	// 1. Fallback draft sheet (DK via ntDraftSheet)
 	await view.evaluate(`(() => { NT.items = [${JSON.stringify(notice)}]; ntDraftSheet(NT.items[0]); })(), 0`);
 	await waitFor(`!!document.querySelector(".fs-ft .rq-acts .btn.tonal")`);
 	await view.evaluate(`document.querySelector(".fs-ft .rq-acts .btn.tonal").click(), 0`);
@@ -244,7 +243,6 @@ test("fallback notice sheet and docked decision card open the direct inline edit
 	await waitFor(`!document.querySelector(".fs-card [data-k=fix-text]") && !!document.querySelector(".fs-ft .rq-acts .btn.tonal")`);
 	await view.evaluate(`dkClose(false), 0`);
 
-	// 2. Fallback notice sheet (NS via ntSheetShow) for a comment+mail draft
 	const cmNotice = {
 		id: "n-boot-2",
 		kind: "decision",
@@ -277,7 +275,6 @@ test("fallback notice sheet and docked decision card open the direct inline edit
 	expect(await ev(`!!document.querySelector(".fs-card .dc-note")`)).toBe(false);
 	await view.evaluate(`ntSheetClose(false), 0`);
 
-	// 3. Docked decision card (DC via renderDecision)
 	const dcObj = {
 		key: "mail:RBOOT23|dock",
 		t: "mail:RBOOT23",

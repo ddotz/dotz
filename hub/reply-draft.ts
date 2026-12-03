@@ -33,8 +33,8 @@ export type ReplyItem = {
 	configured?: string; // the mail app's configured instruction (기본 규칙, the mailbox's lines, the matched rule's 어떻게: features/reply-drafts/lib/rules.ts ruleInstruction): older than the dated corrections, which win over it
 	files?: string[]; // mail: the names of the files that ride on this reply (picked before the draft is written); [] = the folder holds none that fits; absent = not looked at
 	candidates?: string[]; // mail: the file names the model may choose from (the matched rule's files first, then the best library matches); the draft's JSON then carries "files"
-	librarySearched?: boolean; // mail revise: the attachment library was searched even when 0 candidates matched
-	pairedMail?: "has" | "none"; // comment revise: whether this comment card currently carries a linked mail
+	librarySearched?: boolean;
+	pairedMail?: "has" | "none";
 };
 
 export type ReplyStyle = {
@@ -59,14 +59,14 @@ export type MailAction = "none" | "revise" | "create" | "drop";
 /** Who wrote to the user, as the model judged it (mail and comment): `evidence` = the sender's own words that show it. */
 export type Recipient = { who: string; evidence: string };
 export type ReplyResult =
-	| { action: "draft"; draft: DraftOut; questions: string[]; warnings: string[]; /** The part of `warnings` the style judge found (its 확인 notes, content bans too). */ judged?: string[]; /** How many of the user's corrections the prompt's budget cut (absent = none): the card says so (`leftOutNote`). */ leftOut?: number; tries: number; recipient?: Recipient; /** Revise mode: true when the change is only about this message (LESSON); absent = the model did not say. */ once?: boolean; forbid?: string[]; scope?: LessonScope; /** The candidates the model chose (exact names); [] = none, absent = it gave no "files" or the item had no candidates. */ files?: string[]; edits?: StructuredEdits; mailAction?: MailAction; mailChange?: string }
+	| { action: "draft"; draft: DraftOut; questions: string[]; warnings: string[]; judged?: string[]; leftOut?: number; tries: number; recipient?: Recipient; once?: boolean; forbid?: string[]; scope?: LessonScope; files?: string[]; edits?: StructuredEdits; mailAction?: MailAction; mailChange?: string }
 	| { action: "skip"; reason: string };
 // chat only (generateChatReply): the message needs a decision only the user can make; 2-4 short choices come back instead of a draft
 export type AskResult = { action: "ask"; question: string; choices: string[] };
 
 export type SenderFilter = { only: string[]; skip: string[] };
 export type PromptExtras = { previous?: DraftOut; change?: string; failures?: string[] };
-export type ModelJson = { recipient?: Recipient; once?: boolean; forbid?: string[]; scope?: LessonScope; action: "skip" | "draft" | "ask"; reason: string; to: string; subject?: string; body: string; questions: string[]; question?: string; choices?: string[]; /** Absent key = undefined, [] = the model chose none. */ files?: string[]; edits?: StructuredEdits; mailAction?: MailAction; mailChange?: string };
+export type ModelJson = { recipient?: Recipient; once?: boolean; forbid?: string[]; scope?: LessonScope; action: "skip" | "draft" | "ask"; reason: string; to: string; subject?: string; body: string; questions: string[]; question?: string; choices?: string[]; files?: string[]; edits?: StructuredEdits; mailAction?: MailAction; mailChange?: string };
 export type { LessonScope };
 /** The scope a model answer gives its lesson: its `scope` (a string other than "recipient" or "everywhere" is "channel"), else an older answer's `everywhere` boolean (true is "everywhere", false "channel"); undefined when it gives neither. */
 export function scopeOf(o: { scope?: unknown; everywhere?: unknown }): LessonScope | undefined {
@@ -562,7 +562,6 @@ async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: Pr
 			failures = [item.choice ? "the user already decided: action must be draft" : "action ask needs a chat message, a question and 2 to 4 choices"];
 			continue;
 		}
-		// In revise mode, explicit setTo/setCc/setSubject edits take precedence; untouched recipients/subject stay as before.
 		const edits = base.change ? parsed.edits : undefined;
 		const to = edits?.to?.length ? edits.to.join(", ") : base.change && base.previous?.to ? base.previous.to : recipientOf(parsed.to, item);
 		const cc = edits?.cc !== undefined ? edits.cc : base.change && base.previous?.cc?.length ? [...base.previous.cc] : undefined;

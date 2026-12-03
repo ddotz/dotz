@@ -430,7 +430,6 @@ function draftNode(d, o) {
 }
 // What the status line says after an answer: a 고치기 on a draft is the bot rewriting it.
 const dcStText = (dc, st) => (dc.draft && ((DC.picks[dc.key] || [])[0] || {}).label === DRAFT_EDIT ? TX("decision.pending.revise") : st === "sending" ? (["drop", "skip"].includes(draftAct(((DC.picks[dc.key] || [])[0] || {}).label)) ? TX("decision.pending.drop") : TX("decision.pending.send")) : TX("decision.st.sent_processing"));
-// 고치기 on a draft, or an option that needs detail (안 됨 …): reply/comment drafts open the direct inline editor; hand-written cards ask what to change.
 const DRAFT_HINT = TX("decision.hint.revise");
 // The button under the typed text names what it does with the choice made, never a bare "보내기": after 고치기 on a draft a 내용 보내기 read as if
 // the mail would go out (owner 2026-10-28). One rule for the chat card and the notice sheet.
@@ -487,7 +486,7 @@ function renderSheet(box, dc, picks, step) {
   const org = col ? orgNodes(d, dc.t, box, col) : null;
   const foot = el("div", { class: "fs-ft" });
   foot.append(warnBox);
-  if (inlineFix) { /* rendered in body */ }
+  if (inlineFix) void 0;
   else if (edit) foot.append(editNode(dc, edit, st));
   else if (d && dcGone(dc.t)) foot.append(el("div", { class: "dc-gone", role: "status", text: DC_GONE }));
   else if (d) {

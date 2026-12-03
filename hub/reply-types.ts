@@ -137,9 +137,7 @@ export type ReplyAdapter = {
 	revise(ref: string, change: string, part?: Part, opts?: { noMail?: boolean }): Promise<{ ok: true; ref: string; replaces: string; lesson?: Lesson } | { ok: false; reason: Reason }>;
 	/** The owner's text (and a mail's subject), saved as it is under the same ref. Refuses when the owner-text lint fails. */
 	edit(ref: string, text: string, part?: Part, subject?: string): Promise<{ ok: true } | { ok: false; reason: Reason; lint?: string[] }>;
-	/** Atomic save of text/subject edits, recipients and/or file changes in one validated transaction. */
 	editBundle?(ref: string, bundle: EditBundle): Promise<{ ok: true } | { ok: false; reason: Reason; lint?: string[]; status?: number }>;
-	/** `reason`: what the owner wrote with 보내지 않기, which a kind may learn from (a mail: a correction of its tone). `part: "mail"` drops only a riding mail. */
 	drop(ref: string, reason?: string, part?: Part): Promise<Done>;
 	restore(ref: string): Promise<Done>;
 	skip?(ref: string, on: boolean): Promise<Done>;

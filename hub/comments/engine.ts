@@ -309,7 +309,6 @@ export function createEngine(deps: EngineDeps) {
 		}
 	}
 
-	// A draft written outside the model (an old script of the owner): same pending draft, same gate. `extra` is shown as a note (`clean` false); `mail` rides on the same card.
 	async function addDraft(commentId: string, text: string, extra?: string, mail?: MailSpec): Promise<Step> {
 		const c = find(commentId);
 		const src = c && sourceOf(c.source);
@@ -636,7 +635,6 @@ export function createEngine(deps: EngineDeps) {
 	}
 
 	const mailCtx = (mail: MailLink) => ({ store, mail, now: deps.now, posting, emit, busy: revisingMail });
-	// `part` "mail" changes only the mail (same code); "reply" rewrites the reply and applies the model's mail decision (none/revise/create/drop) or drops it with `noMail`.
 	async function revise(draftCode: string, change: string, part: "reply" | "mail" = "reply", noMail = false): Promise<Step & { lesson?: Lesson }> {
 		const d = store.drafts().find(x => x.code === draftCode);
 		const c = d && find(d.commentId);

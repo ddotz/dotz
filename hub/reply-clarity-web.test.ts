@@ -362,8 +362,6 @@ test("반영 uploads local files then commits text, recipients and files in one 
 	expect(await texts(`${c} .dr-files .dr-fn`)).toEqual(["일정표.pdf"]);
 });
 
-// qa-clean-3 M3 + atomic save: a refused 반영 leaves nothing half-applied. Rows alone or combined with text go in one atomic `edit` carrying the version hash;
-// when the version moved (409 changed) or lint refuses (422), nothing on the draft is mutated and the marks stay for the next 반영.
 test("반영 writes no row when the version moved or the edit is refused; the marks stay for the next 반영", async () => {
 	const c = card("RROW05"), rowWrites = () => writesInOrder.filter(l => l.path.includes("/api/drafts/RROW05/"));
 	const refused = (code?: string) => waitFor(`!!RA.fail.get("RROW05") && ${code ? `RA.fail.get("RROW05").code === ${q(code)} && ` : ""}!RA.busy.has("RROW05") && !RA.fix.get("RROW05").busy`);

@@ -1,5 +1,3 @@
-// Transactional direct edit of a mail reply draft: validates text, subject, recipients, and staged file changes
-// all together before mutating anything, and rolls back staged files if a file write fails mid-commit.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { addressesOf } from "../../../hub/reply-draft.ts";
@@ -124,7 +122,6 @@ function commitFiles(id: string, plan: FilePlan): { ok: true } | { ok: false; er
 	}
 }
 
-/** Validates text, subject, recipients and file changes all at once before applying any mutation. */
 export async function editDraftBundle(id: string, input: MailBundleInput, ctx: BundleCtx): Promise<BundleResult> {
 	const d = getDraft(id);
 	if (!d) return { ok: false, code: "gone", status: 404, text: `초안 ${id}을(를) 찾지 못했어요` };

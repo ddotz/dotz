@@ -770,7 +770,6 @@ function ntSheetPaint() {
   const ta = ed ? box.querySelector(".dc-note") : null;
   if (ta && (ed.fresh || hadNote)) { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); ed.fresh = false; }
 }
-// `id` is a notice id, or a peer's notice itself (n.pc): answered on its computer.
 async function noticeSheetOpen(id) {
   const pn = id && typeof id === "object" && id.pc ? id : null;
   let n = pn ? pqNoticeNow(pn) : ntById(id);

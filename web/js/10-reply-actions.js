@@ -150,7 +150,7 @@ const raCounts = () => {
 // (the node drawn in a card's place registered itself). live: the repaint comes from an event or a reload, not from the owner's own press: a card he is typing in then
 // waits until he leaves the field, so the field under his keyboard is never replaced (01-core.js paintKeep says why).
 function raPaint(ref, was, live) {
-  const regs = RA.nodes.get(ref), it = RA.items.get(ref) || RA.fallback.get(ref) || raPeerItems().find(i => i.ref === ref);   // another computer's card is drawn from its own snapshot
+  const regs = RA.nodes.get(ref), it = RA.items.get(ref) || RA.fallback.get(ref) || raPeerItems().find(i => i.ref === ref);
   if (was) RA.nodes.delete(was);
   if (!regs || !it) return;
   for (const reg of [...regs]) {
@@ -228,7 +228,6 @@ function raFixOpen(item) {
   if (!RA.fix.has(item.ref)) RA.fix.set(item.ref, raFixNew());
   raPaint(item.ref);
 }
-// Prepares staged file edits for a single atomic save: uploads any local files first (without mutating the draft) and returns the files payload.
 async function raPrepareFiles(ref, files) {
   const uploads = [];
   if (files.add.some(a => a.file)) {

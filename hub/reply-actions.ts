@@ -331,7 +331,6 @@ export function createReplyActions(deps: ReplyDeps) {
 		return hold ? refused(409, hold) : undefined;
 	}
 
-	// 직접 고치기 saves the owner's text/subject (and optionally recipients/files atomically) and nothing more: sending is his 보내기 on the saved version.
 	const edit = (ctx: ActCtx, a: ReplyAdapter, view: DraftView, input: ActInput): Promise<ActResult> =>
 		applyEdit({ deps, editable, itemOf }, ctx, a, view, input);
 

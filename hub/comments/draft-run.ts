@@ -67,8 +67,6 @@ export function earlierMailTo({ store, mail, now, to, commentId, mailId }: { sto
 	return undefined;
 }
 
-// What that mail's revise is told: targeted instruction when comment revise gave one, else the owner's words and the rewritten reply.
-// Never injects brittle file-keyword wording when the instruction did not mention files.
 const mailAskOf = (change: string, replyText: string, targeted?: string): string =>
 	targeted
 		? `${targeted}\n\n(고친 댓글 답글: "${replyText}")`

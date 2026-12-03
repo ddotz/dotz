@@ -833,18 +833,15 @@ test("atomic edit/save bundle validates hash first and applies edits + recipient
 		emit: () => undefined,
 		log: () => undefined,
 	});
-	// Stale hash rejected before editBundle runs
 	const staleRes = await replies.act({ ref: "RAAAAAA", action: "edit", hash: "wrong-hash", text: "바뀐 글", recipients: { cc: ["lee@example.com"] } } as ActInput, owner);
 	expect(staleRes.status).toBe(409);
 	expect(bundles).toHaveLength(0);
 
-	// Validation failure inside bundle leaves draft untouched
 	rejectBundle = true;
 	const badRes = await replies.act({ ref: "RAAAAAA", action: "edit", hash: w.seen("RAAAAAA"), text: "바뀐 글", recipients: { cc: ["not-an-email"] } } as ActInput, owner);
 	expect(badRes.status).toBe(422);
 	expect(w.drafts.get("RAAAAAA")!.draft.text).toBe("확인해 보고 말씀드릴게요.");
 
-	// Valid bundle via action "save" alias applies everything atomically and returns fresh item
 	rejectBundle = false;
 	const okRes = await replies.act({ ref: "RAAAAAA", action: "save", hash: w.seen("RAAAAAA"), text: "원자 저장 본문", subject: "새 제목", recipients: { cc: ["lee@example.com"] }, files: { remove: [{ at: 0, name: "old.pdf" }] } } as ActInput, owner);
 	expect(okRes.status).toBe(200);

@@ -185,10 +185,8 @@ export const claimsNoFile = (q: string): boolean => fileWord().test(q) && CANNOT
 // The owner's change is about the files of the draft (not its wording): the model then chooses the files again.
 const fileChange = withFileWords(({ document, audio }) => new RegExp(`${FILE_WORD}|음원|자료|사진${document}${audio}`, "i"));
 const ADDS_FILE = /붙[여이]|동봉|(?:같이|함께)\s*(?:보내|넣)/;
-type Revision = { /** Library files offered besides those on the draft. */ lib: LibraryFile[]; /** Names the model may choose from: the files on the draft, then the library matches. */ names: string[]; hasFolder: boolean; changeHits: boolean };
+type Revision = { lib: LibraryFile[]; names: string[]; hasFolder: boolean; changeHits: boolean };
 
-// Candidates for a mail revision: the files already on the draft (including pending iCloud wantFiles) plus library matches across
-// change + subject + request + postTitle (using boxFolders via attachFolders), with no brittle keyword regex gate.
 async function revisionCandidates(old: DraftRec, change: string): Promise<Revision | undefined> {
 	if (old.kind !== "mail" || !canAttach(old.source)) return undefined;
 	const roots = await attachFolders(old);
@@ -233,8 +231,6 @@ export const draftLintFailures = (d: DraftRec): string[] => {
 export const draftRefusals = (d: DraftRec, o: { anyRecipient?: true } = {}): string[] => readCheck(d, o).refuse.map(ownerWarning);
 
 // 직접 수정 (design 3.3): the owner's text is saved as it is under the same id; only line ends are normalized and the ends trimmed. No model call.
-// Only hard `check.refuse` findings block save; soft `check.warn` findings and file mismatches stay as warnings on the card. `editedFrom` keeps the model's text from before his first edit.
-/** The owner's own text (and subject, when given) for draft `id`, saved as written once hard lint checks pass. */
 export function editDraft(id: string, text: string, subject?: string): Step & { lint?: string[] } {
 	const d = getDraft(id);
 	if (!d) return { ok: false, text: `초안 ${id}을(를) 찾지 못했어요`, code: "gone" };
@@ -253,7 +249,6 @@ export function editDraft(id: string, text: string, subject?: string): Step & { 
 	return { ok: true, text: `초안 ${id}을(를) 고친 글 그대로 저장했어요${issues.length ? `. 확인: ${issues.join(" · ")}` : ""}` };
 }
 
-/** Transactional direct edit for a mail draft (body, subject, recipients and/or files). */
 export const saveDraftBundle = (id: string, input: MailBundleInput, ctx: Pick<BundleCtx, "ownAddresses" | "origMail" | "resolveUpload"> = {}): Promise<BundleResult> =>
 	editDraftBundle(id, input, { attachFolders, withRecipient, stripControl, ...ctx });
 
@@ -398,8 +393,6 @@ export async function stageForReply(rec: DraftRec, deps: FlowDeps, files?: Promi
 // (the owner's own, or an earlier pick) stay. Returns why a matched file is not on the draft.
 async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps, choice?: { rev: Revision; chosen: string[]; detached?: string[]; delta?: boolean }): Promise<string[]> {
 	if (rec.kind !== "mail" || !canAttach(rec.source)) return [];
-	// The change is about files and the model chose among the draft's files and the library matches: the staged set becomes that choice,
-	// preserving pending iCloud wantFiles unless explicitly removed.
 	if (choice) {
 		const have = stagedFiles(rec.id);
 		const chosenKeys = new Set(choice.chosen.map(fileNameKey));
@@ -477,7 +470,6 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 		rec.subjectEdited = true;
 		if (old.subject !== undefined) rec.subject = old.subject;
 	}
-	// Apply explicit structured recipient edits (setTo/setCc) when requested; preserve existing recipients when untouched.
 	const edited = getDraft(id);
 	const kept = edited?.status === "pending" ? withRecipient(edited) : old;
 	const selfAddrs = old.item.self ?? [];

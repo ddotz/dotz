@@ -123,7 +123,6 @@ test("saveDraftBundle leaves draft and staged files untouched when any part fail
 	addDraft(rec({ id: "RBNDL2" }));
 	addStagedBytes("RBNDL2", "원본.pdf", Buffer.from("pdf-orig"));
 
-	// Invalid recipient blocks text, subject, and file changes
 	const badRcpt = await saveDraftBundle("RBNDL2", {
 		text: "바뀌면 안 되는 본문",
 		subject: "바뀌면 안 되는 제목",
@@ -132,7 +131,6 @@ test("saveDraftBundle leaves draft and staged files untouched when any part fail
 	});
 	expect(badRcpt).toMatchObject({ ok: false, code: "recipient_invalid", status: 400 });
 
-	// Missing library file blocks text, subject, recipients, and file removal
 	const missingLib = await saveDraftBundle("RBNDL2", {
 		text: "바뀌면 안 되는 본문",
 		recipients: { cc: ["park@example.com"] },
@@ -140,7 +138,6 @@ test("saveDraftBundle leaves draft and staged files untouched when any part fail
 	});
 	expect(missingLib).toMatchObject({ ok: false, code: "attach_missing", status: 404 });
 
-	// Hard lint refusal (placeholder) blocks recipients and file mutations
 	const badText = await saveDraftBundle("RBNDL2", {
 		text: "[이름]님께 보내드립니다.",
 		recipients: { cc: ["park@example.com"] },
