@@ -5,10 +5,14 @@ import { i18nPrelude } from "./web-i18n.ts";
 
 // The "확인 필요" toast (09-needs-you.js toastAttn) driven by the real event intake (13-data.js ingestMsg / onActivity).
 const web = (f: string) => readFileSync(join(import.meta.dir, "..", "web", "js", f), "utf8");
-const cut = (src: string, from: string, to: string) => src.slice(src.indexOf(from), src.indexOf(to));
+const cut = (src: string, from: string, to: string) => {
+	const a = src.indexOf(from), b = src.indexOf(to, Math.max(0, a));
+	if (a < 0 || b < 0) throw new Error(`cut boundary missing: ${from} .. ${to}`);
+	return src.slice(a, b);
+};
 
 function page(opts: { current?: string; phone?: boolean; notices?: number; badge?: unknown; alertUnread?: number } = {}) {
-	const needs = cut(web("09-needs-you.js"), "const SEEN_KEY", "/* ---------- usage strip");
+	const needs = cut(web("09-needs-you.js"), "const SEEN_KEY", "\nlet SQ = null");
 	const tone = cut(web("02-basic-markdown.js"), "const TONE_TAGS", "/* ---------- api");
 	const data = web("13-data.js");
 	const intake = cut(data, "// 알림 / 작업 기록: a post edited", "async function loadTarget") + cut(data, "function onActivity", "/* ---------- switching");
