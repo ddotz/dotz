@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "560d5a600295";
+const WEB_BUILD = "9b981cd45ca8";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -1767,6 +1767,19 @@ function peerMsgCard(e, p, hm) {
     el("div", { class: "ccard" },
       el("div", { class: "pmc-hd" }, icon("desktop"), el("span", { class: "mn", text: p.from }), el("span", { class: "tag", text: PEER_KIND[p.kind], ...(p.id ? { title: `id ${p.id}` } : {}) }), mt),
       body, more, p.note ? el("details", { class: "more" }, el("summary", { text: TX("base.peer.note") }), el("div", { class: "pmc-n" }, answerNode(choiceFree(p.note)))) : null));
+}
+const isHandedCard = e => e && e.kind === "handed" && !e.handback && !e.quiet && !!String(e.text ?? "").trim();
+function handedMsgCard(e, hm) {
+  const text = String(e.text ?? "").trim(), from = String(e.from ?? "");
+  const body = el("div", { class: "pmc-b" }, answerNode(choiceFree(text))), long = text.length > 420 || text.split("\n").length > 6;
+  if (long) body.classList.add("clamp");
+  const more = long ? el("button", { class: "ubm", type: "button", onclick: () => { const c = body.classList.toggle("clamp"); more.textContent = c ? TX("base.more") : TX("base.less"); } }, TX("base.more")) : null;
+  const open = () => openTarget(from, "chat");
+  const sender = from ? el("span", { class: "mn pmc-from", role: "link", tabindex: "0", text: targetName(from), onclick: ev => { ev.stopPropagation(); open(); }, onkeydown: ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } } }) : el("span", { class: "mn", text: TX("common.session") });
+  return el("div", { class: "bm pmc" },
+    el("div", { class: "ccard" },
+      el("div", { class: "pmc-hd" }, icon("lanes"), sender, el("span", { class: "tag", text: PEER_KIND.handoff }), el("div", { class: "mt", text: hm })),
+      body, more));
 }
 
 // Korean line breaks by meaning, like Netflix subtitles (web/DESIGN.md Type). keep-all already keeps words whole; this keeps
@@ -5470,9 +5483,6 @@ function draftNode(d, o) {
 }
 // What the status line says after an answer: a 고치기 on a draft is the bot rewriting it.
 const dcStText = (dc, st) => (dc.draft && ((DC.picks[dc.key] || [])[0] || {}).label === DRAFT_EDIT ? TX("decision.pending.revise") : st === "sending" ? (["drop", "skip"].includes(draftAct(((DC.picks[dc.key] || [])[0] || {}).label)) ? TX("decision.pending.drop") : TX("decision.pending.send")) : TX("decision.st.sent_processing"));
-// 고치기 on a draft, or an option that needs detail (안 됨 …): the owner types the change / reason, then the answer goes out with it.
-// 고치기 on a draft asks "어떻게 고칠까요?" and the bot rewrites it. The owner's own text is saved as written only for a draft the queue holds, in the 고치기 panel of
-// its card (10-reply-actions.js rqFixNodes); a card with no reply-draft record (a session's own draft) is the bot's to change, so nothing here sends it the owner's text as a 고치기.
 const DRAFT_HINT = TX("decision.hint.revise");
 // The button under the typed text names what it does with the choice made, never a bare "보내기": after 고치기 on a draft a 내용 보내기 read as if
 // the mail would go out (owner 2026-10-28). One rule for the chat card and the notice sheet.
@@ -5488,6 +5498,7 @@ const noteKeys = (go, back) => ev => { if (imeKey(ev)) return; if (ev.key === "E
 const draftNoteText = opt => (opt.label === DRAFT_OWN ? { hint: OWN_HINT, aria: TX("decision.own.aria"), ask: TX("decision.own.ask") } : { hint: DRAFT_HINT, aria: TX("decision.revise.what"), ask: TX("decision.revise.ask") });
 function editNode(dc, ed, st) {
   const opt = ed.opt, drf = !!dc.draft, fields = drf ? [] : optFields(opt);
+  if (drf && opt.label === DRAFT_EDIT && raDraftEditable(dc.draft)) return raInlineEditNode(dc.draft, { conv: dc.t, hash: dc.draft.hash, onClose: () => { delete DC.edit[dc.key]; paintDecision(); } });
   if (fields.length > 1) return fieldsEditNode(opt, fields, DC.fv[dc.key] || (DC.fv[dc.key] = []), !!st, note => pickOption(dc, ed.bi, opt, note, true), () => { delete DC.edit[dc.key]; paintDecision(); });
   const dt = draftNoteText(opt);
   const ta = el("textarea", { class: "dc-note", rows: "2", maxlength: "500", placeholder: drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": drf ? dt.aria : TX("decision.note.details"), disabled: !!st, oninput: () => { DC.note[dc.key] = ta.value; go.disabled = drf && !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });
@@ -5519,15 +5530,17 @@ function renderSheet(box, dc, picks, step) {
   const warnBox = el("div", { class: "dr-warnbox", hidden: true });
   const orgDrawn = () => { delete box.dataset.sig; paintDecision(); };   // the sig does not hold the hub's answer, so the repaint is asked for
   const both = !!d && !!d.mail && d.toLabel === "대상" && orgHas(d.ref, dc.t, orgDrawn);   // a comment reply + mail: the original sits inline at the top (no room for the side panel beside the mail part)
-  const body = mail ? mailSheetBody(dc, d, st, warnBox) : d ? el("div", { class: "fs-body panel", tabindex: "0", role: "region", "aria-label": TX("decision.body_label") }, draftBriefNode(d.brief), decideNode(d), (!d.toLabel || d.toLabel === "받는이" ? draftToNode(d, { t: dc.t, edit: !st }) : null), both ? orgInline(d, dc.t) : null, both ? replyHead() : null, draftRuleNode(d), draftOriginNode(d), draftBodyNode(d.body, "dc-dr-b"), draftFilesNode(d, { t: dc.t, edit: !st, warn: warnBox }), draftMailNode(d.mail, { t: dc.t }))
+  const inlineFix = !!(edit && d && edit.opt.label === DRAFT_EDIT && raDraftEditable(d));
+  const body = inlineFix ? el("div", { class: "fs-body panel" }, editNode(dc, edit, st)) : mail ? mailSheetBody(dc, d, st, warnBox) : d ? el("div", { class: "fs-body panel", tabindex: "0", role: "region", "aria-label": TX("decision.body_label") }, draftBriefNode(d.brief), decideNode(d), (!d.toLabel || d.toLabel === "받는이" ? draftToNode(d, { t: dc.t, edit: !st }) : null), both ? orgInline(d, dc.t) : null, both ? replyHead() : null, draftRuleNode(d), draftOriginNode(d), draftBodyNode(d.body, "dc-dr-b"), draftFilesNode(d, { t: dc.t, edit: !st, warn: warnBox }), draftMailNode(d.mail, { t: dc.t }))
     : qText ? el("div", { class: "fs-body panel fit" }, mdNode(qText, "md dc-q")) : null;
   // 원문 보기 (10-draft-original.js): the original is its own panel beside the draft (a toggle on a phone); the draft side (body + footer) is the one that slides.
   box.classList.remove("od-host", "od-on");
-  const col = d && d.ref && body && !d.mail && d.toLabel === "대상" && orgHas(d.ref, dc.t, orgDrawn) ? el("div", { class: "od-draftcol" }) : null;
+  const col = !inlineFix && d && d.ref && body && !d.mail && d.toLabel === "대상" && orgHas(d.ref, dc.t, orgDrawn) ? el("div", { class: "od-draftcol" }) : null;
   const org = col ? orgNodes(d, dc.t, box, col) : null;
   const foot = el("div", { class: "fs-ft" });
   foot.append(warnBox);
-  if (edit) foot.append(editNode(dc, edit, st));
+  if (inlineFix) void 0;
+  else if (edit) foot.append(editNode(dc, edit, st));
   else if (d && dcGone(dc.t)) foot.append(el("div", { class: "dc-gone", role: "status", text: DC_GONE }));
   else if (d) {
     // One compact row under the names every surface uses: the first choice (보내기) filled, 고치기 tonal, the rest as text. This card is not the queue's, so its 고치기 is an
@@ -5588,9 +5601,9 @@ function renderDecision(box, dc, picks, step) {
       el("button", { class: "dc-fold", type: "button", "aria-expanded": String(!fold), "aria-label": fold ? TX("decision.more") : TX("decision.less"), onclick: () => { DC.fold[dc.t] = !fold; paintDecision(); } }, icon("drop"))));
   const kids = [head];
   if (!fold) {
-    const body = el("div", { class: "dc-body" });
-    if (dc.draft) body.append(draftNode(dc.draft, { t: dc.t, edit: !st }));
-    if (DC.edit[dc.key] && !st.startsWith("sent")) { body.append(editNode(dc, DC.edit[dc.key], st)); kids.push(body); }
+    const body = el("div", { class: "dc-body" }), ed = DC.edit[dc.key] && !st.startsWith("sent") ? DC.edit[dc.key] : null;
+    if (dc.draft && !(ed && ed.opt.label === DRAFT_EDIT && raDraftEditable(dc.draft))) body.append(draftNode(dc.draft, { t: dc.t, edit: !st }));
+    if (ed) { body.append(editNode(dc, ed, st)); kids.push(body); }
     else if (dc.blocks.length > 1) { body.append(...multiNodes(dc, picks, st)); kids.push(body); }
     else {
     const blk = dc.blocks[step];
@@ -6201,7 +6214,7 @@ async function drfUpload(ref, f) {
 // RA.nodes: every card of a ref on screen, a set of registrations per ref (raReg).
 // loaded: the first read came back; min: how many waiting items make the 답장 대기 head offer 빠른 처리 and the app filter (the queue's triageMin);
 // err: the last failed read, kept for 답장 대기's 다시 시도.
-const RA = { items: new Map(), loaded: false, min: 1, err: null, busy: new Map(), fail: new Map(), fix: new Map(), asked: new Map(), answered: new Map(), nodes: new Map(), t: 0, ticking: false };
+const RA = { items: new Map(), fallback: new Map(), loaded: false, min: 1, err: null, busy: new Map(), fail: new Map(), fix: new Map(), asked: new Map(), answered: new Map(), nodes: new Map(), t: 0, ticking: false };
 function raKeep(it) { if (!RA.items.has(it.ref) && !it.pc) RA.items.set(it.ref, it); }   // a queue item this computer's list has not read yet (30-replies.js)
 const raRowsKeep = rows => Object.fromEntries(Object.entries(rows || {}).map(([r, x]) => [r, { recv: x.recv, remove: x.files.remove, library: x.files.add.filter(a => a.library) }]));
 const raRowsBack = kept => Object.fromEntries(Object.entries(kept && typeof kept === "object" ? kept : {}).map(([r, x]) => [r, { recv: x && typeof x.recv === "object" && x.recv ? x.recv : {}, files: { remove: Array.isArray(x && x.remove) ? x.remove : [], add: Array.isArray(x && x.library) ? x.library : [] } }]));
@@ -6213,6 +6226,7 @@ async function raLoad() {
   try {
     const r = await api("/api/reply/queue", "GET", undefined, CARD_WAIT_MS);
     RA.items = new Map((r.items || []).map(i => [i.ref, i]));
+    for (const ref of RA.fallback.keys()) if (RA.items.has(ref)) RA.fallback.delete(ref);
     for (const [ref, hash] of RA.answered) { const it = RA.items.get(ref); if (!it || it.draft.hash !== hash || it.draft.state !== "pending") RA.answered.delete(ref); }
     if (Number(r.triageMin) > 0) RA.min = Number(r.triageMin);
     if (!RA.loaded) for (const ref of RA.fix.keys()) if ((RA.items.get(ref) || { draft: {} }).draft.state !== "pending") RA.fix.delete(ref);   // a panel kept over a reload whose draft no longer waits
@@ -6293,7 +6307,10 @@ async function raAct(item, action, args = {}) {
     // Another computer's item runs there, through its own queue (hub/peer-monitor.ts "reply").
     const body = { ref, action, ...args, ...(sends && item.draft.hash ? { hash: item.draft.hash } : {}) };
     const r = item.pc ? await api(pqProxy(item.pc, "/api/peer/act"), "POST", { action: "reply", args: body }, CARD_WAIT_MS) : await api("/api/reply/act", "POST", body, CARD_WAIT_MS);
-    if (r && r.item && !item.pc) RA.items.set(ref, { ...RA.items.get(ref), ...r.item });
+    if (r && r.item && !item.pc) {
+      const prev = RA.items.get(ref);
+      RA.items.set(ref, prev && prev.notice !== undefined && r.item.notice === undefined ? { ...r.item, notice: prev.notice } : r.item);
+    }
     else if (item.kind === "card" && (sends || action === "drop")) RA.answered.set(ref, item.draft.hash);
     if (action === "skip") toast(TX("decision.skipped"), false, { label: TX("common.undo"), onclick: () => raAct(item, "restore", { reopen: true }) });
     return true;
@@ -6335,7 +6352,7 @@ const raCounts = () => {
 // (the node drawn in a card's place registered itself). live: the repaint comes from an event or a reload, not from the owner's own press: a card he is typing in then
 // waits until he leaves the field, so the field under his keyboard is never replaced (01-core.js paintKeep says why).
 function raPaint(ref, was, live) {
-  const regs = RA.nodes.get(ref), it = RA.items.get(ref) || raPeerItems().find(i => i.ref === ref);   // another computer's card is drawn from its own snapshot
+  const regs = RA.nodes.get(ref), it = RA.items.get(ref) || RA.fallback.get(ref) || raPeerItems().find(i => i.ref === ref);
   if (was) RA.nodes.delete(was);
   if (!regs || !it) return;
   for (const reg of [...regs]) {
@@ -6386,16 +6403,20 @@ function rqSendNode(item) {
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
   if (s.state === "sent") return rqSentNode();
   const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
-  const close = () => btn("close", TX("common.close"), ev => ev.currentTarget.closest(".rq").remove());
+  const close = () => btn("close", TX("common.close"), ev => {
+    const card = ev.currentTarget.closest(".rq");
+    raAct(item, "forget").then(ok => { if (ok && card && card.isConnected && !RA.items.get(item.ref)?.send) card.remove(); });
+  });
   if (s.state === "failed" && s.auto && s.safeToAuto) return el("div", { class: "rq-send failed auto", role: "status" }, el("span", { text: `${why} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` }), el("div", { class: "dr-act dr-row rq-acts" }, close()));
   if (s.state === "failed") {
-    const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", TX("common.send"), () => raAct(item, "send"), "btn tonal sm")] : [];
+    const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", TX("common.send"), () => raAct(item, "send"), "btn tonal sm")] : has("send-mail") ? [btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm")] : [];
     if (has("send_as_is")) acts.push(btn("send-as-is", TX("decision.send_anyway"), () => raAct(item, "send", { asIs: true })));
     if (raCanFix(item)) acts.push(btn("fix", TX("decision.fix"), () => raFixOpen(item)));
     if (item.can.drop) acts.push(btn("drop", TX("decision.drop"), () => raAct(item, "drop")));
-    return el("div", { class: "rq-send failed" }, el("div", { class: "rq-why", role: "alert", text: TX("reply.failed", { why }) }), el("div", { class: "dr-act dr-row rq-acts" }, ...(acts.length ? acts : [close()])));
+    if (!acts.length || has("send-mail")) acts.push(close());
+    return el("div", { class: "rq-send failed" }, el("div", { class: "rq-why", role: "alert", text: TX("reply.failed", { why }) }), el("div", { class: "dr-act dr-row rq-acts" }, ...acts));
   }
-  const acts = [has("resolve_sent") ? btn("resolve-sent", TX("reply.went_out"), () => raAct(item, "resolve", { as: "sent" }), "btn tonal sm") : null, has("open_channel") ? btn("open", TX("reply.check"), () => go("monitoring", `c:${item.conv}`)) : null, has("resolve_retry") ? btn("resolve-retry", TX("reply.retry"), () => raAct(item, "resolve", { as: "retry" })) : null].filter(Boolean);
+  const acts = [has("resolve_sent") ? btn("resolve-sent", TX("reply.went_out"), () => raAct(item, "resolve", { as: "sent" }), "btn tonal sm") : null, has("open_channel") ? btn("open", TX("reply.check"), () => go("monitoring", `c:${item.conv}`)) : null, has("resolve_retry") ? btn("resolve-retry", TX("reply.retry"), () => raAct(item, "resolve", { as: "retry" })) : null, has("send-mail") ? btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm") : null].filter(Boolean);
   return el("div", { class: "rq-send unsure" },
     el("div", { class: "rq-why warn", role: "alert", text: TX("reply.unsure") }), el("div", { class: "rq-sub2", text: `${why} · ${TX("reply.no_auto")}` }),
     ...(acts.length ? [el("div", { class: "dr-act dr-row rq-acts" }, ...acts)] : []));
@@ -6409,26 +6430,38 @@ function raFixOpen(item) {
   if (!RA.fix.has(item.ref)) RA.fix.set(item.ref, raFixNew());
   raPaint(item.ref);
 }
-// 반영 writes what the panel marked on a mail draft's rows, through the draft's own routes: the 받는이 lists in one request, the files taken off (from the last, so the
-// earlier places stand), then the ones picked. What went leaves the marks, so 반영 after a failure goes on from there.
-async function raRowsApply(ref, rows) {
-  const f = rows.files;
-  if (Object.keys(rows.recv).length) { await drrWrite(ref, { ...rows.recv }); for (const k of Object.keys(rows.recv)) delete rows.recv[k]; }
-  await drfHold(ref, async () => {
-    for (let again = true; f.remove.length;) {
-      f.remove.sort((a, b) => a.at - b.at);
-      const m = f.remove[f.remove.length - 1];
-      try { await drfWrite(ref, { remove: m.at, name: m.name, size: m.size }); f.remove.pop(); }
-      catch (e) {
-        const now = DRF.st[ref];
-        if (!(e && e.status === 409) || !now || now.failed) throw e;
-        f.remove = f.remove.flatMap(r => { const at = now.files.findIndex(x => x.name === r.name && x.bytes === r.size); return at < 0 ? [] : [{ ...r, at }]; });
-        if (!again) throw e;
-        again = false;
-      }
-    }
-    for (; f.add.length; f.add.shift()) await (f.add[0].file ? drfUpload(ref, f.add[0].file) : drfWrite(ref, { library: f.add[0].library }));
-  });
+async function raPrepareFiles(ref, files) {
+  const uploads = [];
+  if (files.add.some(a => a.file)) {
+    await drfHold(ref, async () => {
+      for (const a of files.add) if (a.file && !a.uploaded) a.uploaded = await uploadFile(a.file);
+    });
+  }
+  for (const a of files.add) if (a.uploaded) uploads.push(a.uploaded);
+  const library = files.add.filter(a => a.library).map(a => a.library);
+  const remove = files.remove.map(r => ({ at: r.at, name: r.name, ...(typeof r.size === "number" ? { size: r.size } : {}) }));
+  return { ...(remove.length ? { remove } : {}), ...(library.length ? { library } : {}), ...(uploads.length ? { uploads } : {}) };
+}
+const RA_REPLY_REF = /^(?:R[A-Z2-7]{6}|D[a-z2-9]{6}|K[A-Z2-7]{4})$/;
+const raDraftEditable = d => {
+  if (!d || !d.ref) return false;
+  const have = RA.items.get(d.ref);
+  return have ? !!have.can.edit : RA_REPLY_REF.test(d.ref);
+};
+function raFallbackItem(d, o = {}) {
+  const have = RA.items.get(d.ref);
+  if (have) return have;
+  const kind = d.toLabel === "대상" ? "comment" : /^K/.test(d.ref) ? "kakao" : "mail";
+  const m = d.mail ? { ref: d.mail.ref || d.mail.id || "", to: d.mail.to || "", ...(d.mail.subject ? { subject: d.mail.subject } : {}), text: d.mail.body || "", ...(Array.isArray(d.mail.attachments) ? { attachments: d.mail.attachments } : {}) } : undefined;
+  return { item: `${kind}:${d.ref}`, ref: d.ref, kind, app: kind, label: kind === "comment" ? TX("mon.cm.reply") : TX("common.mail"), conv: o.conv || "", ...(o.notice ? { notice: o.notice } : {}), ...(o.pc ? { pc: o.pc } : {}), at: Date.now(), can: { send: true, revise: true, edit: true, drop: true, restore: false }, draft: { state: "pending", toLabel: d.toLabel || TX("decision.to"), to: d.to || "", ...(Array.isArray(d.cc) && d.cc.length ? { cc: d.cc } : {}), ...(d.subject ? { subject: d.subject } : {}), text: d.body || "", ...(Array.isArray(d.attachments) ? { attachments: d.attachments } : {}), ...(Array.isArray(d.attachIssues) ? { attachIssues: d.attachIssues } : {}), ...(m ? { mail: m } : {}), ...(o.hash || d.hash ? { hash: o.hash || d.hash } : {}) } };
+}
+function raInlineEditNode(d, o = {}) {
+  const it = raFallbackItem(d, o);
+  if (!RA.items.has(it.ref)) RA.fallback.set(it.ref, it);
+  const st = RA.fix.get(it.ref) || raFixNew();
+  if (o.onClose) st.onClose = o.onClose;
+  RA.fix.set(it.ref, st);
+  return rqItemCard(it, { bare: true, lead: true });
 }
 /** 고치기 (the panel): the draft's text as a field in the body's own place (답글 / 메일 choosing which part it shows), a mail's 제목 as a field and its 받는이 and 첨부 rows
  *  open in their own places, then one optional line to the AI, and 반영 · 닫기. 반영 checks the version first: it posts `edit` (with the hash the panel opened on) for
@@ -6446,39 +6479,45 @@ function rqFixNodes(item, lead) {
   const rows = rowRef ? (st.rows[rowRef] ||= { recv: {}, files: { remove: [], add: [] } }) : null;
   const again = (st.repick || []).filter(n => !(rows && rows.files.add.some(a => a.name === n)));
   const was = { text: { reply: d.text, mail: d.mail ? d.mail.text : "" }, subject: { reply: mailKind ? d.subject || "" : null, mail: d.mail ? d.mail.subject || "" : null } };
+  for (const p of parts) {
+    if (st.was && st.text[p] === st.was.text[p]) st.text[p] = was.text[p];
+    if (st.was && st.subject[p] === st.was.subject[p]) st.subject[p] = was.subject[p];
+    st.text[p] ??= was.text[p];
+    st.subject[p] ??= was.subject[p];
+  }
   st.was = was;
-  for (const p of parts) { st.text[p] ??= was.text[p]; st.subject[p] ??= was.subject[p]; }   // also a mail that came to ride along while the panel was open
   const moved = (k, p) => was[k][p] !== null && st[k][p].trim() !== was[k][p].trim();
   const edits = () => (hand ? parts.filter(p => moved("text", p) || moved("subject", p)) : []);
   const marked = () => !!rows && Object.keys(rows.recv).length + rows.files.remove.length + rows.files.add.length > 0;
   // A card with no text of its own to edit (a hand-written card, hub/reply-actions.ts cardItem) has only the line to the AI: its empty text never holds 반영 back.
   const ready = () => !off() && (!hand || parts.every(p => st.text[p].trim() && (!was.subject[p] || st.subject[p].trim()))) && (edits().length > 0 || !!st.note.trim() || marked());
-  const close = () => { RA.fix.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); };
+  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); if (onClose) onClose(); };
   const save = async () => {
     if (!ready()) return;
-    const todo = edits(), change = st.note.trim();
-    // Only rows marked: the queue is read again and its hash compared first. Refused as changed (here, or by the hub's `edit` below), the panel now
-    // stands on the version the hub has, so a second 반영 saves over it knowingly; the typed text and the marks stay, and no row was written.
-    if (marked() && !todo.length) {
-      st.busy = true; RA.fail.delete(ref); raPaint(ref);
-      await raLoad();
-      st.busy = false;
-      // A queue that could not be read says nothing of the version: nothing is written.
-      if (RA.err) { RA.fail.set(ref, { text: TX("decision.err.offline_change") }); raPaint(ref); return; }
-      const cur = (RA.items.get(ref) || item).draft, now = cur.hash;
-      if (now !== st.hash) { st.hash = now; RA.fail.set(ref, { text: TX("reply.fix.changed"), code: "changed", other: raOther(cur) }); raPaint(ref); return; }
-    }
-    for (const p of todo) {
-      const ok = await raAct(item, "edit", { text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}), ...(d.mail ? { part: p } : {}), ...(st.hash ? { hash: st.hash } : {}) });
+    const todo = edits(), change = st.note.trim(), hasRows = marked();
+    if (todo.length || hasRows) {
+      let filesPayload;
+      if (hasRows && (rows.files.remove.length || rows.files.add.length)) {
+        st.busy = true; RA.fail.delete(ref); raPaint(ref);
+        try { filesPayload = await raPrepareFiles(rowRef, rows.files); }
+        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : e.message }); raPaint(ref); return; }
+        st.busy = false;
+      }
+      const editPart = p => ({ text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}), ...(d.mail ? { part: p } : {}) });
+      const args = {
+        ...(todo.length === 1 ? editPart(todo[0]) : todo.length > 1 ? { edits: todo.map(p => ({ part: p, text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}) })) } : {}),
+        ...(hasRows && Object.keys(rows.recv).length ? { recipients: { ...rows.recv } } : {}),
+        ...(filesPayload && Object.keys(filesPayload).length ? { files: filesPayload } : {}),
+        ...(st.hash ? { hash: st.hash } : {}),
+      };
+      const ok = await raAct(item, "edit", args);
       st.hash = (RA.items.get(ref) || item).draft.hash;
       if (!ok) return;
-    }
-    if (marked()) {
-      st.busy = true; RA.fail.delete(ref); raPaint(ref);
-      // The queue is read again after the rows: the item must carry the hash of the rows as they are now, or the next 보내기 would be refused as changed.
-      try { await raRowsApply(rowRef, rows); await raLoad(); st.hash = (RA.items.get(ref) || item).draft.hash; }
-      catch (e) { RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : e.message }); return; }
-      finally { st.busy = false; raPaint(ref); }
+      if (hasRows) {
+        for (const k of Object.keys(rows.recv)) delete rows.recv[k];
+        rows.files.remove.length = 0; rows.files.add.length = 0;
+        drForget(rowRef);
+      }
     }
     if (change) {
       RA.asked.set(ref, { note: change, part: st.part });
@@ -6533,7 +6572,8 @@ function rqLearnedNode(item) {
 function rqItemCard(item, opts = {}) {
   drSeen(item.ref, item.draft.hash); if (item.draft.mail) drSeen(item.draft.mail.ref, item.draft.hash);
   const ref = item.ref, d = item.draft, busy = RA.busy.has(ref), fail = RA.fail.get(ref) || (item.back && !item.send ? { text: TX("reply.back.restart"), code: "back" } : undefined), fx = RA.fix.has(ref) ? rqFixNodes(item, !!opts.lead) : null, p = opts.parts;
-  const foot = fx ? fx.foot : d.revising ? el("div", { class: "kk-st", role: "status", text: TX("reply.revising") }) : item.send ? rqSendNode(item) : d.state !== "pending" ? el("div", { class: "rq-send state", role: "status", "data-state": d.state, text: raStateText(d.state) }) : null;
+  const mailOnly = d.state !== "pending" && (item.can.sends || []).includes("send-mail");
+  const foot = fx ? fx.foot : d.revising ? el("div", { class: "kk-st", role: "status", text: TX("reply.revising") }) : item.send ? rqSendNode(item) : d.state !== "pending" && !mailOnly ? el("div", { class: "rq-send state", role: "status", "data-state": d.state, text: raStateText(d.state) }) : null;
   // A draft of this hub that the server can open (a mail, a comment): 원문 보기 loads the whole original (10-draft-original.js), also when the item came with no quote,
   // and a mail's 첨부 줄 reads the files staged on it (10-decision-card.js draftFilesNode); the queue item carries neither. Another computer's item keeps the quote it came with.
   const local = !item.pc && (item.kind === "mail" || item.kind === "webmail" || item.kind === "comment"), mail = local && item.kind !== "comment", src = local ? { ref, t: item.conv } : {};
@@ -6559,7 +6599,7 @@ function rqItemCard(item, opts = {}) {
     fail: fail && !fx ? fail : null,
     foot,
     // A draft that no longer waits (dropped, sent, replaced) offers nothing to press.
-    acts: d.state !== "pending" ? null : { quiet: !opts.lead, busy: busy || RA.answered.has(ref), press: RA.busy.get(ref),
+    acts: d.state !== "pending" && !mailOnly ? null : { quiet: !opts.lead, busy: busy || RA.answered.has(ref), press: RA.busy.get(ref),
       send: !item.can.send ? null : opts.send ? () => opts.send(item) : () => (opts.sure ? opts.sure().then(ok => ok && raAct(item, "send")) : raAct(item, "send")).then(ok => ok && opts.after && opts.after("send")),
       // A reply with its mail: 보내기 sends both, and the card also offers each part alone (hub/reply-actions.ts sendAction).
       only: (item.can.sends || []).filter(s => s !== "send").map(s => { const part = s === "send-main" ? "reply" : "mail"; return { k: s, text: part === "reply" ? TX("reply.only_reply") : TX("reply.only_mail"), fn: () => raAct(item, "send", { part }).then(ok => ok && opts.after && opts.after("send")) }; }),
@@ -7653,6 +7693,7 @@ function dayDiv(t) { const d = kstDay(t); if (!d || d === CS.day) return null; c
 function speakerOf(e) {
   const peer = peerMsgOf(e);
   if (peer) return `peer|${peer.from}`;
+  if (isHandedCard(e)) return `handed|${e.from ?? ""}`;
   if (agentWrote(e)) return "bot";
   if (e.kind === "message" || e.kind === "lane_message" || e.kind === "_cmd") return `owner|${e.kind === "_cmd" ? "cmd" : e.source ?? ""}`;
   if (e.kind === "lane_report") return `lane|${e.lane ?? ""}`;
@@ -7671,7 +7712,7 @@ const wakeLead = (src, text) => [src, handedTitle(text)].filter(Boolean).join(" 
 const promptKey = text => text.replace(/^(?:(?:ch|lane|th):\S+\s*)+/, "").split("\n")[0].replace(/\s+/g, " ").trim().slice(0, 40);
 function wakeOf(e) {
   const text = String(e.text ?? "").trim();
-  if (e.kind === "handed") return { lead: wakeLead(targetName(e.from), text), raw: text, ts: e.ts, from: e.from, key: promptKey(text), hid: String(e.handed_id ?? "") };
+  if (e.kind === "handed") return isHandedCard(e) ? null : { lead: wakeLead(targetName(e.from), text), raw: text, ts: e.ts, from: e.from, key: promptKey(text), hid: String(e.handed_id ?? "") };
   if (e.kind !== "schedule") return null;
   if (gatewayWake(e)) return { lead: "", raw: "", ts: e.ts, from: "", key: promptKey(text) };
   const name = typeof e.name === "string" ? e.name.trim() : "";
@@ -7858,7 +7899,7 @@ function paintSysLine(row, job) {
   st.hidden = !s;
   if (!s) return;
   const open = st.closest("button");
-  if (open) open.title = w.result_at ? TX("home.sys.view_result") : TX("home.sys.open_task");
+  if (open) open.title = row.sub ? TX("chat.log.open_sub") : w.result_at ? TX("home.sys.view_result") : TX("home.sys.open_task");
   if (st.dataset.s === s[1]) return;
   const was = st.dataset.s, card = st.classList.contains("ct-pill"), paint = () => {
     if (card) { st.className = `cv-sys-st ct-pill ${s[0]}`; st.replaceChildren(el("span", { class: `dot ${s[0]}` }), el("span", { text: s[1] })); }
@@ -7869,18 +7910,17 @@ function paintSysLine(row, job) {
   if (was) motionSwap(st.closest(".cv-sys") || st, paint); else paint();   // running -> 완료 changes in place (with the result file as a chip under the line); the first paint just draws
 }
 function sysRow(id, st, e) {
-  const row = { st, at: Date.parse(e.ts) || 0, w: null };
+  const row = { st, at: Date.parse(e.ts) || 0, w: null, sub: e.system === "subagent" };
   if (!SYS_NODES.has(id)) SYS_NODES.set(id, new Set());
   SYS_NODES.get(id).add(row);
   queueMicrotask(paintSysLines);
   return row;
 }
-// A tap: the message holding the job's result, else the worker.
 function sysOpen(row, id, title, e) {
   const w = row.w, lane = laneOfRow(id);
-  if (w && w.result_at) ntJump({ src: w.result_conv || eventTarget(e) || MAIN, at: w.result_at });
+  if (!row.sub && w && w.result_at) ntJump({ src: w.result_conv || eventTarget(e) || MAIN, at: w.result_at });
   else if (lane) openTarget(`lane:${lane}`, "chat");
-  else openSub("orchestrator", id, null, title);
+  else openSub((e && e.subSource) || (w && w.source) || "orchestrator", id, null, title);
 }
 // The result file of a finished worker: one chip row right under its line, replaced when the state is painted again.
 function hcSysFiles(st, w) {
@@ -7917,15 +7957,15 @@ function tlHome(n) {
   return last && last.classList.contains("cv-tasks") ? last : tl.appendChild(el("div", { class: "cv-tasks" }));
 }
 function sysTaskLine(e, title, hm, id) {
-  const kind = laneOfRow(id) ? TX("home.sys.lane") : TX("home.sys.bg");
+  const kind = laneOfRow(id) ? TX("home.sys.lane") : e && e.system === "subagent" ? TX("common.subagent") : TX("home.sys.bg");
   const st = el("span", { class: "cv-sys-st ct-pill", hidden: true }, el("span", { class: "dot" }), el("span"));
   const row = sysRow(id, st, e);
-  const hd = el("button", { class: "ct-hd", type: "button", title: TX("home.sys.open_task"), onclick: () => sysOpen(row, id, title, e) },
+  const hd = el("button", { class: "ct-hd", type: "button", title: e && e.system === "subagent" ? TX("chat.log.open_sub") : TX("home.sys.open_task"), onclick: () => sysOpen(row, id, title, e) },
     el("span", { class: "ct-nm" }, el("span", { class: "ct-lb" }, el("span", { class: "ct-kind", text: hm ? `${kind} · ` : kind }), hm ? el("span", { text: hm }) : null), el("span", { class: "cv-sys-tx ct-t", text: title })), st);
   return el("div", { class: "cv-sys cv-task", role: "group" }, hd);
 }
 function sysLine(e, text, hm) {
-  const id = typeof e.worker === "string" ? e.worker : "", task = id && (laneOfRow(id) ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
+  const id = typeof e.worker === "string" ? e.worker : "", task = id && (laneOfRow(id) || e.system === "subagent" ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
   if (e.work) workRowNote(e.work, e.work.at);
   else if (id && Date.now() - Date.parse(e.ts) < SYS_FRESH_MS) workRowNote({ id, status: "running" }, Date.parse(e.ts));
   if (task) return sysTaskLine(e, task[1].trim(), hm, id);
@@ -7950,6 +7990,7 @@ function msgNode(e, inRow) {
   if (e.kind === "out" && e.system) return sysLine(e, text.trim(), hm);
   const peer = peerMsgOf(e);
   if (peer) return peerMsgCard(e, peer, hm);
+  if (isHandedCard(e)) return handedMsgCard(e, hm);
   // A line an agent posted with the hub token (a card marker's answer, hub/reply-actions.ts toBot) is the bot's, never a bubble the owner wrote.
   if (agentWrote(e)) return sysLine(e, TX("home.msg.by_agent", { text: text.trim().split("\n")[0] }), hm);
   switch (e.kind) {
@@ -8113,12 +8154,13 @@ function chatPush(en, bulk) {
   csEmptyDrop();
   if (en.m) {
     if (cleanRestart(en.m)) return;
-    const e = en.m, wake = wakeOf(e);
+    const e = en.m, wake = wakeOf(e), handedCard = isHandedCard(e);
+    if (handedCard && e.handed_id && e.from) csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from, key: "", hid: String(e.handed_id) });
     if (wake && CS.seg) { csWakeQueue(wake); return; }
     if (CS.group) workDone(CS.group);
     csGroupDrop();
-    if (wake || OWNER.has(e.kind)) wakeQuiet();
-    if (e.kind === "message" || e.kind === "lane_message") csAsk(promptKey(String(e.text ?? "")) || "*");
+    if (wake || OWNER.has(e.kind) || handedCard) wakeQuiet();
+    if (e.kind === "message" || e.kind === "lane_message" || handedCard) csAsk(promptKey(String(e.text ?? "")) || "*");
     if (isSettingsT(target) && eventTarget(e) === target) { if (e.kind === "message") turnStart(target, Date.parse(e.ts) || Date.now()); else if (e.kind === "out" && !e.update_key) turnEnd(target); }
     const pkey = e.kind === "out" && e.update_key ? `${e.target ?? ""}|${e.update_key}` : "";
     const et = eventTarget(e) || "", laneT = isLaneT(et) ? et : "";
@@ -8139,7 +8181,7 @@ function chatPush(en, bulk) {
     if (n) {
       const day = dayDiv(e.ts);   // only above a drawn row: a conversation of rows that draw nothing keeps its empty state
       if (g) { csGroupStart(g); csWakeRow(n, day); }
-      else if (!OWNER.has(e.kind) && !pkey && !e.live) answerWake(n, e);
+      else if (!OWNER.has(e.kind) && !handedCard && !pkey && !e.live) answerWake(n, e);
       if (!pkey) csParked(parked ? n : null);
       n.dataset.ts = e.ts;   // the notice jump finds its source message by this (30-notices.js ntFind)
       if (!n.classList.contains("wl-row")) rpMark(n, e);
@@ -11539,18 +11581,18 @@ function pmHead(q, inChat) {
   const open = () => relay ? relayOpenChat(chat) : openTarget(chat, lastChatView());
   // A computer that does not take project requests (an older dotz) shows its name and purpose as text: nothing to send a change to.
   const ed = o => relay && !relay.supported ? (o.shown || o.value ? el("div", { class: o.cls, text: o.shown || o.value }) : null) : pmEditable(o);
-  return el("div", { class: "pmv-head" },
-    el("div", { class: "pmv-hmain" },
-      el("div", { class: "pmv-htop" },
-        ed({ value: prjTitle(q), label: TX("project.name"), required: true, cls: "pmv-title", save: v => pmWrite({ title: v }) }),
-        relay ? el("span", { class: "tag", "data-k": "pc", text: targetName(relay.pc) }) : null,
-        st.k === "idle" && at ? null : el("span", { class: `tag ${tone}`, text: st.word }),
-        at ? el("span", { class: "pmv-upd", text: relay ? TX("relay.updated", { when: prjAgo(at) }) : TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
-      ed({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
-    // No work channel, nothing to chat with: the button is left out instead of showing a dead one.
-    chat ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
-      can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,
-      relay && !relay.supported ? null : pmMenuButton(q))) : null);
+  const menu = inChat || q.builtin || (relay && !relay.supported) ? null : pmMenuButton(q);
+    return el("div", { class: "pmv-head" },
+      el("div", { class: "pmv-hmain" },
+        el("div", { class: "pmv-htop" },
+          ed({ value: prjTitle(q), label: TX("project.name"), required: true, cls: "pmv-title", save: v => pmWrite({ title: v }) }),
+          relay ? el("span", { class: "tag", "data-k": "pc", text: targetName(relay.pc) }) : null,
+          st.k === "idle" && at ? null : el("span", { class: `tag ${tone}`, text: st.word }),
+          at ? el("span", { class: "pmv-upd", text: relay ? TX("relay.updated", { when: prjAgo(at) }) : TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
+        ed({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
+      chat || menu ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
+        chat && can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,
+        menu)) : null);
 }
 // The project a chat target (ch:<id>) belongs to, from the list the 프로젝트 tab shows (null until it has loaded or once it is gone).
 const pmOfTarget = t => ((PRJ && PRJ.projects) || []).find(x => !x.builtin && prjChat(x) === t) || null;
@@ -11565,14 +11607,28 @@ function pmMenuButton(q, cls = "pmv-more") {
     const p = typeof q === "function" ? q() : q;
     if (!p) return toast(TX("project.not_found"));
     // Another computer's project is deleted on that computer: its menu pins and edits only.
-    const relay = isRelayT(p.key);
-    showMenu(b, [p.builtin ? null : { value: "pin", label: TX(p.pinned ? "project.unpin" : "project.pin") }, { value: "edit", label: TX("project.edit.title") }, relay ? null : { value: "delete", label: TX("project.del.title"), danger: true }].filter(Boolean), { onPick: v => {
+    const relay = isRelayT(p.key), hasChat = !!prjChat(p);
+    showMenu(b, [
+      p.builtin ? null : { value: "pin", label: TX(p.pinned ? "project.unpin" : "project.pin") },
+      { value: "edit", label: TX("project.edit.title") },
+      relay || p.builtin ? null : hasChat ? { value: "delete", label: TX("project.del.title"), danger: true } : { value: "hide", label: TX("project.hide.title"), danger: true },
+    ].filter(Boolean), { onPick: v => {
       if (v === "pin") return pmPin(p);
       if (v === "delete") return pmDeleteAsk(p);
+      if (v === "hide") return pmHide(p);
       if (pmShown() && PM.key === p.key) { const t = pmRoot().querySelector(".pmv-title"); if (t) t.click(); } else go("project", p.key);
     } });
   });
   return b;
+}
+async function pmHide(p) {
+  try {
+    await api("/api/projects", "PUT", { key: p.recordKey || p.key, hidden: true });
+  } catch (e) { toast(TX("project.save_failed", { error: e.message }), true); return; }
+  toast(TX("project.hide.done", { name: prjTitle(p) }));
+  PM = pmReset();
+  go("projects");
+  await prjLoad(true);
 }
 // Pins or unpins the project (PUT /api/projects pinned; another computer's over the room), then shows it the way the list now has it.
 async function pmPin(p) {
@@ -17392,7 +17448,6 @@ function kkMode(item, shown, pc) {
 // original too (the app's 삭제하면 원본도 삭제 is on and the source can): POST /api/mail/delete-original, hub/mail-delete.ts.
 // A card with no `can` at all (a hub that does not know the field) can only be deleted, through the old DELETE /api/mail/<key>.
 // Nothing here sends a mail: 메일 쓰기 and the inline reply save a draft (POST /api/mail/compose) and the owner's 보내기 stays on its approval card.
-ICONS.star = "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z";
 ICONS.archive = "M4 6.5h16V10H4zM5.5 10v8a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-8M10 13.5h4";
 ICONS.minus = "M6 12h12";
 ICONS.inbox = "M4 13l2.2-7h11.6L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM4 13h4.5l1 2h5l1-2H20";
@@ -17401,7 +17456,7 @@ ICONS.replyall = "M8 7l-5 5 5 5M13 7l-5 5 5 5M8 12h5a8 8 0 0 1 8 7";
 ICONS.mailopen = "M3 10l9-6 9 6v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 10l9 6 9-6";
 ICONS.replyoff = "M10 7l-5 5 5 5M5 12h9a6 6 0 0 1 6 6M4 4l16 16";
 ICONS.flag = "M6 21V4h12l-2.5 4 2.5 4H6";
-const MBOX = { sel: new Set(), vis: [], boxes: new Map(), cs: null, drawn: 100, fk: "", rows: new Map(), pass: new Set(), held: new Map(), gone: new Map() };
+const MBOX = { sel: new Set(), vis: [], boxes: new Map(), cs: null, drawn: 100, fk: "", rows: new Map(), pass: new Set(), held: new Map(), gone: new Map(), anchor: "", shift: false };
 const mbUnselect = t => { MBOX.sel.delete(t); }, mbRowsForget = rows => { for (const r of rows) MBOX.rows.delete(r.dataset.t); };
 const mbKey = t => t.slice(5);
 const mbGone = (t, m) => MBOX.gone.has(t) && (!m || MBOX.gone.get(t) === m.mark);
@@ -17468,7 +17523,7 @@ function mbWillLeave(t, a) {
   return gone;
 }
 
-const MB_FIELD = { read: "read", unread: "read", archive: "archived", unarchive: "archived", star: "starred", unstar: "starred" };
+const MB_FIELD = { read: "read", unread: "read", archive: "archived", unarchive: "archived" };
 // The change an action makes to the page's copy of the mail; the returned function puts it back.
 function mbApply(t, a) {
   const m = MAILS.get(t);
@@ -17477,7 +17532,7 @@ function mbApply(t, a) {
   if (a === "trash") { mailDrop(t); convDrop(t); MBOX.sel.delete(t); return () => { ts(t).unread = unread; mailPut(t, m); if (conv) convLastSet(t, conv); }; }
   if (!f) return () => {};
   const was = m[f];
-  m[f] = a === "read" || a === "archive" || a === "star";
+  m[f] = a === "read" || a === "archive";
   if (a === "read") ts(t).unread = 0;
   return () => { m[f] = was; if (f === "read") ts(t).unread = unread; };
 }
@@ -17661,26 +17716,55 @@ const mbLeave = keys => { if (monCtx && keys.includes(monCtx) && current === "ch
 const mbBtn = (label, ic, onclick, o = {}) => el("button", { class: `mbox-b${o.cls ? ` ${o.cls}` : ""}${o.why ? " off" : ""}`, type: "button", "data-k": o.k, title: o.why || label, "aria-label": label, "aria-disabled": o.why ? "true" : null, onclick: o.why ? () => toast(o.why) : onclick }, icon(ic), el("span", { class: "mbox-bt", "data-alt": o.alt, text: o.short || label }));
 const MB_SLOT = { read: [TX("mail.act.read"), "mailopen", TX("mail.read")], unread: [TX("mail.act.unread"), "mail", TX("common.unread")], archive: [TX("mail.archive"), "archive", TX("mail.archive")], unarchive: [TX("mail.act.unarchive"), "inbox", TX("mail.act.unarchive")],
   fyi: [TX("mail.fyi.title"), "replyoff", TX("mail.fyi.short")], move: [TX("mail.move"), "folder", TX("mail.move.short")], trash: [TX("common.delete"), "trash", TX("common.delete")] };
-// Star: always a button (a star works in dotz whatever the mailbox does); the mailbox's refusal comes back as the hub's one line.
-function mbStar(t) {
-  const m = MAILS.get(t) || {}, on = !!m.starred;
-  const mark = icon("star", on ? "on" : "");
-  return el("button", { class: `mr-star${on ? " on" : ""}`, type: "button", "data-k": "mail-star", "aria-pressed": String(on), "aria-label": on ? TX("mail.star.remove") : TX("mail.star.add"), title: on ? TX("mail.star.remove") : TX("mail.star.add"),
-    onclick: ev => { ev.stopPropagation(); mbRun([t], on ? "unstar" : "star", false, ev.currentTarget).then(() => {}); }, onkeydown: ev => ev.stopPropagation() }, mark);
+function mbSetRow(t, on) {
+  if (on) MBOX.sel.add(t); else MBOX.sel.delete(t);
+  for (const r of document.querySelectorAll("#mon-tl > .mr[data-t]")) {
+    if (r.dataset.t !== t) continue;
+    r.classList.toggle("mr-sel", on);
+    const c = r.querySelector(".mr-chk");
+    if (c) c.checked = on;
+  }
 }
-// The leading cells of a mail row's header: ☐ and ☆. Ticking a row repaints the bar only, never the list.
+function mbToggle(t, on, shift = false) {
+  const order = [...document.querySelectorAll("#mon-tl > .mr[data-t]")].map(r => r.dataset.t);
+  if (shift && MBOX.anchor && order.includes(MBOX.anchor) && order.includes(t)) {
+    const a = order.indexOf(MBOX.anchor), b = order.indexOf(t);
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    for (let i = lo; i <= hi; i++) mbSetRow(order[i], on);
+  } else {
+    mbSetRow(t, on);
+  }
+  MBOX.anchor = t;
+  mbPaintBar();
+}
+function mbNearLead(ev, row) {
+  if (!ev || typeof ev.clientX !== "number" || (!ev.clientX && !ev.clientY)) return false;
+  const lead = row && row.querySelector(".mr-lead");
+  if (!lead) return false;
+  const rr = row.getBoundingClientRect(), lr = lead.getBoundingClientRect();
+  return ev.clientX >= rr.left && ev.clientX <= lr.right + 6 && ev.clientY >= rr.top && ev.clientY <= Math.max(lr.bottom + 8, rr.top + 44);
+}
+function mbRowOpen(t, ev, open) {
+  if (MBOX.sel.size > 0 || mbNearLead(ev, ev && ev.currentTarget)) {
+    mbToggle(t, !MBOX.sel.has(t), !!(ev && ev.shiftKey));
+    return;
+  }
+  open();
+}
 function mbLead(t, title) {
   const chk = el("input", { class: "mr-chk", type: "checkbox", "data-k": "mail-select", "aria-label": TX("mail.select_named", { name: title }), checked: MBOX.sel.has(t),
-    onclick: ev => ev.stopPropagation(), onkeydown: ev => ev.stopPropagation(), onchange: ev => { if (ev.target.checked) MBOX.sel.add(t); else MBOX.sel.delete(t); const row = ev.target.closest(".mr"); if (row) row.classList.toggle("mr-sel", ev.target.checked); mbPaintBar(); } });
-  return el("span", { class: "mr-lead" }, chk, mbStar(t));
+    onclick: ev => { ev.stopPropagation(); if (ev.shiftKey) MBOX.shift = true; },
+    onkeydown: ev => ev.stopPropagation(),
+    onchange: ev => { const shift = MBOX.shift; MBOX.shift = false; mbToggle(t, ev.target.checked, shift); } });
+  return el("label", { class: "mr-lead", onclick: ev => { ev.stopPropagation(); if (ev.shiftKey) MBOX.shift = true; }, onkeydown: ev => ev.stopPropagation() }, chk);
 }
 
 /* ---------- the bar above the list: select all, and the actions of the selection. One line of one height in every state, so ticking a mail moves nothing. ---------- */
 const mbBar = () => el("div", { class: "mbox-bar", id: "mbox-bar" });
-// The choice ends: every tick and the select-all box clear and the bar goes back to the count. The × does it, and so does an action on the selection once it
-// went through (owner 11-18, as a mailbox does); an action refused for every mail keeps the choice so it can be tried again.
 function mbSelClear() {
   MBOX.sel.clear();
+  MBOX.anchor = "";
+  MBOX.shift = false;
   document.querySelectorAll("#mon-tl .mr.mr-sel").forEach(r => { r.classList.remove("mr-sel"); const c = r.querySelector(".mr-chk"); if (c) c.checked = false; });
   mbPaintBar();
 }
@@ -17691,12 +17775,14 @@ function mbPaintBar() {
   const keys = [...MBOX.sel].filter(t => MAILS.has(t)), all = MBOX.vis.length > 0 && MBOX.vis.every(t => MBOX.sel.has(t));
   const chk = el("input", { class: "mbox-all", type: "checkbox", "aria-label": TX("mail.select_all"), "data-k": "mail-select-all", checked: all, disabled: !MBOX.vis.length, onchange: ev => {
     if (ev.target.checked) MBOX.vis.forEach(t => MBOX.sel.add(t)); else MBOX.sel.clear();
+    MBOX.anchor = "";
     document.querySelectorAll("#mon-tl .mr .mr-chk").forEach(c => { c.checked = ev.target.checked; c.closest(".mr").classList.toggle("mr-sel", ev.target.checked); });
     mbPaintBar();
   } });
   chk.indeterminate = !all && keys.length > 0;
+  const pick = el("label", { class: "mbox-pick" }, chk);
   if (!keys.length) {
-    clear(bar).append(chk, el("span", { class: "mbox-n", text: MBOX.vis.length ? TX("mail.count_n", { n: MBOX.vis.length }) : "" }));
+    clear(bar).append(pick, el("span", { class: "mbox-n", text: MBOX.vis.length ? TX("mail.count_n", { n: MBOX.vis.length }) : "" }));
     bar.classList.remove("on");
     if (mailFilterOf()[0] === "owed" && MBOX.vis.length) bar.append(mbBtn(TX("mail.fyi.all"), "replyoff", ev => mbFyi(MBOX.vis, true, ev.currentTarget), { k: "mail-fyi-all" }));
     mbBarHeld(bar);
@@ -17705,14 +17791,13 @@ function mbPaintBar() {
   const arch = mailFilterOf()[0] === "archived", sent = keys.every(t => MAILS.get(t).dir === "out"), sentWhy = sent ? TX("mail.why.sent_read") : "", pc = keys.map(t => pqPc(t)).find(Boolean);
   const why = { read: sentWhy || (keys.some(t => mailUnread(t)) ? "" : TX("mail.why.read")), unread: sentWhy, archive: sent ? TX("mail.why.sent_archive") : "", fyi: mbOwed(keys).length ? "" : TX("mail.why.fyi"),
     move: new Set(keys.map(t => MX.of.get(t))).size > 1 ? TX("mail.move.one_account") : !mxCanMove(keys[0]) ? TX("mail.move.one_box") : pc ? mxWhy(pc) : "" };
-  // Every action stands in the bar, none behind a ⋯ (owner 11-18): with its word on a wide screen, as an icon on a phone. 삭제 is never the button beside the × that clears the choice.
   const run = a => b => a === "trash" ? mbTrash(keys, b) : a === "fyi" ? mbFyi(keys, true, b) : mbRun(keys, a, false, b);
   const btns = ["read", "unread", arch ? "unarchive" : "archive", "fyi", "move", "trash"].map(a => {
     const [label, ic, short] = MB_SLOT[a];
     return mbBtn(label, ic, a === "move" ? ev => mxMoveOpen(ev.currentTarget, keys) : ev => mbSelDone(run(a)(ev.currentTarget)), { k: `mail-${a}`, short, alt: MB_SLOT[{ archive: "unarchive", unarchive: "archive" }[a]]?.[2], why: why[a], cls: a === "trash" ? "danger" : "" });
   });
   bar.classList.add("on");
-  clear(bar).append(chk, el("span", { class: "mbox-n", "aria-live": "polite", text: TX("mail.selected_n", { n: keys.length }) }),
+  clear(bar).append(pick, el("span", { class: "mbox-n", "aria-live": "polite", text: TX("mail.selected_n", { n: keys.length }) }),
     el("button", { class: "mbox-b mbox-x", type: "button", "aria-label": TX("mail.deselect"), title: TX("mail.deselect"), onclick: mbSelClear }, icon("close")), ...btns);
   mbBarHeld(bar);
 }
@@ -19607,8 +19692,8 @@ function monConvNode(t, label) {
   const files = m ? mailRealFiles(m.attachments).map(x => x.f) : [], brief = m ? mailBrief(m, t) : "", when = (m ? mailRowWhen : rcWhen)(last ? last.ts : m && m.at), chip = m && (m.dir === "out" || !m.reply || (m.suggest && m.suggest.state === "sent")) ? mailReplyChip(m.suggest) : null;
   const title = m ? m.subject || TX("mail.no_subject") : rcPlain(String(last ? last.text : "").split("\n").find(l => l.trim() && !/^\s*>/.test(l)) || "") || label;
   const clip = files.length ? el("span", { class: "mr-clip", title: TX("mon.mail.clip", { n: files.length }), "aria-label": TX("mon.mail.clip", { n: files.length }) }, icon("clip"), String(files.length)) : null;
-  return el("div", { class: `bm alert rc mr${m && n ? " mr-new" : ""}${m && MBOX.sel.has(t) ? " mr-sel" : ""}`, role: "button", tabindex: "0", "data-t": m ? t : null, "aria-label": `${m && n ? `${TX("common.unread")}, ` : ""}${title} ${m ? TX("mon.mail.open_orig") : TX("project.open_chat")}`, onclick: open,
-    onkeydown: e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(); } } },
+  return el("div", { class: `bm alert rc mr${m && n ? " mr-new" : ""}${m && MBOX.sel.has(t) ? " mr-sel" : ""}`, role: "button", tabindex: "0", "data-t": m ? t : null, "aria-label": `${m && n ? `${TX("common.unread")}, ` : ""}${title} ${m ? TX("mon.mail.open_orig") : TX("project.open_chat")}`, onclick: m ? ev => mbRowOpen(t, ev, open) : open,
+    onkeydown: e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); if (m) mbRowOpen(t, e, open); else open(); } } },
     el("div", { class: "rc-hd" }, m ? mbLead(t, title) : null, el("span", { class: "rc-src" }, m && n ? el("span", { class: "dot pri mr-dot", "aria-hidden": "true" }) : null, m ? m.dir === "out" ? TX("mon.mail.me_to", { to: mailSender(m.to) || TX("mon.mail.someone") }) : mailSender(m.from) || label : label), ...mxSender(t), stateTag, mailCardTag(m), cmtTag, whyTag, ruleTag, tag, clip, when ? el("span", { class: "rc-time", text: when }) : null, m && m.dir !== "out" ? mailDraftButton(t, "ib mr-draft") : null, mxMoveBtn(t), m ? mailMenuBtn(t, () => orgMailItem(t)) : null),
     el("div", { class: "rc-title", text: title }), chip,
     m && m.to ? el("div", { class: "mr-to", text: mailToText(m) }) : null,
@@ -21167,7 +21252,7 @@ function dkPaint() {
   if (DK.nid) {   // a draft sheet follows its own notice, whose draft (받는이·참조) may have changed since it opened
     const n = ntById(DK.nid), rv = n ? ntRevising(n) : null;
     if (n && ntOpenDec(n) && n.decision.draft && RA.items.has(n.decision.draft.ref) && !DC.st[dc.key] && !DC.edit[dc.key]) { dkClose(false); ntDraftSheet(n); return; }   // the queue came to hold this draft after the sheet opened (its first read was on the way): its one card takes the sheet's place, unless he is answering here
-    if (n && n.decision?.draft) { DK.dc = { ...DK.dc, draft: n.decision.draft }; dc = DK.dc; }
+    if (n && n.decision?.draft) { DK.dc = { ...DK.dc, draft: { ...n.decision.draft, ...(n.decision.hash ? { hash: n.decision.hash } : {}) } }; dc = DK.dc; }
     if (rv) {   // 고치기 was answered: the sheet keeps the old draft with 고치는 중… until the new one lands, then shows that one
       const nx = ntSuccessor(n);
       if (nx && ntOpenDec(nx)) { ntDraftSheet(nx); return; }
@@ -21233,7 +21318,7 @@ function ntDraftSheet(n) {
   const qi = n.decision.draft && !n.pc ? RA.items.get(n.decision.draft.ref) : null;
   if (qi) { rqSheetOpen(rqItemRow(qi)); return; }
   const d = n.decision;
-  dkOpen({ key: `dk:${n.id}`, t: d.to, sig: `dk:${n.id}`, at: d.reply_to || n.at || "", question: "", blocks: [{ title: n.title, options: d.options }], left: draftProgress(n.text) }, d.draft, String(n.id), n);
+  dkOpen({ key: `dk:${n.id}`, t: d.to, sig: `dk:${n.id}`, at: d.reply_to || n.at || "", question: "", blocks: [{ title: n.title, options: d.options }], left: draftProgress(n.text) }, { ...d.draft, ...(d.hash ? { hash: d.hash } : {}) }, String(n.id), n);
 }
 // An entry that comes from a session names its parent project and status, in the words of sessionRow.
 function ntLaneNote(n) {
@@ -21468,6 +21553,7 @@ function ntAfterAnswer(n, held) {
 }
 function ntEditNode(n, ed) {
   const own = !ed.opt, drf = !own && !!n.decision.draft, dt = drf ? draftNoteText(ed.opt) : null, fields = own || drf ? [] : optFields(ed.opt);
+  if (drf && ed.opt.label === DRAFT_EDIT && raDraftEditable(n.decision.draft)) return raInlineEditNode(n.decision.draft, { conv: n.decision.to, notice: String(n.id), hash: n.decision.hash, pc: n.pc, onClose: () => { NS.edit = null; ntSheetPaint(); } });
   if (fields.length > 1) {   // one input per value the option asks for (10-decision-card.js optFields)
     const vals = ed.fv || (ed.fv = []);
     const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || !fieldsNote(fields, vals), onclick: () => ntAnswer(n, ed.opt, fieldsNote(fields, vals)) }, noteGoLabel(ed.opt, false));
@@ -21622,7 +21708,6 @@ function ntSheetPaint() {
   const ta = ed ? box.querySelector(".dc-note") : null;
   if (ta && (ed.fresh || hadNote)) { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); ed.fresh = false; }
 }
-// `id` is a notice id, or a peer's notice itself (n.pc): that one is not in NT and is answered on its computer.
 async function noticeSheetOpen(id) {
   const pn = id && typeof id === "object" && id.pc ? id : null;
   let n = pn ? pqNoticeNow(pn) : ntById(id);
