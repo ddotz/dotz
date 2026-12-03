@@ -28,6 +28,8 @@ const ask = (method: string, params: unknown) =>
 		send({ id, method, params });
 	});
 let hanging: number | string | undefined;
+let stubborn = false;
+const appendTranscript = (step: Record<string, unknown>) => process.env.FAKE_AGY_TRANSCRIPT && appendFileSync(process.env.FAKE_AGY_TRANSCRIPT, `${JSON.stringify(step)}\n`);
 
 async function mcpTools(): Promise<string> {
 	if (!mcp) return "no mcp server";
@@ -51,6 +53,31 @@ async function mcpTools(): Promise<string> {
 async function prompt(m: Msg): Promise<void> {
 	const text: string = m.params.prompt[0].text;
 	if (text === "hang") return void (hanging = m.id);
+	if (text === "final-hang" || text === "final-hang-stubborn") {
+		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "최종 답변 완료" });
+		chunk("agent_message_chunk", "최종 답변 완료");
+		hanging = m.id;
+		stubborn = text === "final-hang-stubborn";
+		return;
+	}
+	if (text === "final-hang-subagent") {
+		update({ sessionUpdate: "tool_call", toolCallId: "sub-h1", name: "invoke_subagent", rawInput: { TypeName: "research", Role: "대기 조사" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "sub-h1", status: "completed", rawOutput: JSON.stringify({ conversationId: "33333333-3333-3333-3333-333333333333" }) });
+		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "서브에이전트 대기 중" });
+		chunk("agent_message_chunk", "서브에이전트 대기 중");
+		hanging = m.id;
+		stubborn = false;
+		return;
+	}
+	if (text === "final-hang-schedule") {
+		update({ sessionUpdate: "tool_call", toolCallId: "sch-h1", name: "schedule", rawInput: { DurationSeconds: 60, Prompt: "check" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "sch-h1", status: "completed", rawOutput: "scheduled" });
+		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "타이머 대기 중" });
+		chunk("agent_message_chunk", "타이머 대기 중");
+		hanging = m.id;
+		stubborn = false;
+		return;
+	}
 	if (text === "work") {
 		chunk("agent_thought_chunk", "thinking it over");
 		chunk("agent_message_chunk", "looking");
@@ -82,8 +109,10 @@ function handle(m: Msg): void {
 		case "session/prompt":
 			return void prompt(m);
 		case "session/cancel":
-			if (hanging !== undefined) send({ id: hanging, result: { stopReason: "cancelled" } });
-			hanging = undefined;
+			if (hanging !== undefined && !stubborn) {
+				send({ id: hanging, result: { stopReason: "cancelled" } });
+				hanging = undefined;
+			}
 			return;
 	}
 	if (m.id !== undefined) send({ id: m.id, error: { code: -32601, message: "Method not found" } });

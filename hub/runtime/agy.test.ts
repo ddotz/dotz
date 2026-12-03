@@ -3,11 +3,13 @@
 // scripted turn through every update kind, follow-up, steer and cancel, a requested compaction, a signed-out agy, and the
 // dotz MCP server answering the tools of a lane.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { agy, AGY_IMAGE_MODEL, AGY_TOOL_HYGIENE, agyModel, AgyUpdates, installPlugin, lastCompactionSummary, promptBlocks, recentExchanges } from "./agy.ts";
+import { createFinalGuard, transcriptFinalAnswer } from "./agy-final-guard.ts";
 import { pollSubagentTranscript, scanParentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
+import { advance } from "./test-clock.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
 import { transcriptItems } from "../activity.ts";
 import { adapters } from "./index.ts";
@@ -449,4 +451,108 @@ test("agy resume omits systemPrompt.append, compact carries tokensBefore without
 		JSON.stringify({ source: "SYSTEM", type: "CHECKPOINT", content: "newest checkpoint summary" }),
 	].join("\n") + "\n");
 	expect(lastCompactionSummary(ref, cpFile)).toBe("newest checkpoint summary");
+});
+
+test("AGY_TOOL_HYGIENE instructs bounding network/stream commands and killing temporary background tasks", () => {
+	expect(AGY_TOOL_HYGIENE).toContain("curl --max-time");
+	expect(AGY_TOOL_HYGIENE).toContain("manage_task");
+});
+
+test("transcriptFinalAnswer detects completed final PLANNER_RESPONSE written after turn start only", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-final-"));
+	const file = join(dir, "transcript.jsonl");
+	expect(transcriptFinalAnswer(file, 0)).toBeUndefined();
+	const prev = `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "old answer" })}\n`;
+	writeFileSync(file, prev);
+	expect(transcriptFinalAnswer(file, Buffer.byteLength(prev))).toBeUndefined();
+	writeFileSync(file, `${prev}${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command" }], content: "running" })}\n`);
+	expect(transcriptFinalAnswer(file, Buffer.byteLength(prev))).toBeUndefined();
+	writeFileSync(file, `${prev}${JSON.stringify({ type: "PLANNER_RESPONSE", status: "RUNNING", content: "streaming" })}\n`);
+	expect(transcriptFinalAnswer(file, Buffer.byteLength(prev))).toBeUndefined();
+	writeFileSync(file, `${prev}${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "done" })}\n{"partial`);
+	expect(transcriptFinalAnswer(file, Buffer.byteLength(prev))).toBeUndefined();
+	writeFileSync(file, `${prev}${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "  final answer  " })}\n`);
+	expect(transcriptFinalAnswer(file, Buffer.byteLength(prev))).toBe("final answer");
+});
+
+test("createFinalGuard postpones while CPU grows, cancels when idle, and force-ends if cancel gets no response", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-guard-"));
+	const file = join(dir, "transcript.jsonl");
+	writeFileSync(file, `${JSON.stringify({ type: "USER_INPUT", status: "DONE", content: "go" })}\n`);
+	let cancels = 0;
+	let forced: string | undefined;
+	const cpuSamples = [10, 15, 15.2];
+	const guard = createFinalGuard({
+		transcriptFile: () => file,
+		pid: () => 12345,
+		canCheck: () => true,
+		syncSubagents: () => {},
+		onCancel: () => { cancels++; },
+		onForceEnd: text => { forced = text; },
+		sampleCpu: async () => cpuSamples.shift(),
+		silentMs: () => 60_000,
+		cancelGraceMs: () => 10_000,
+	});
+	guard.beginTurn();
+	writeFileSync(file, `${readFileSync(file, "utf8")}${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "완료했어요" })}\n`);
+	guard.noteActivity(true);
+	await advance(30_000);
+	expect(cancels).toBe(0);
+	await advance(30_000);
+	expect(cancels).toBe(0);
+	await advance(30_000);
+	expect(cancels).toBe(1);
+	expect(guard.isRecovering()).toBe(true);
+	expect(forced).toBeUndefined();
+	await advance(10_000);
+	expect(forced).toBe("완료했어요");
+	expect(guard.isRecovering()).toBe(false);
+});
+
+test("agy early final-answer guard recovers lingering turn via session/cancel, force-recovers stubborn process, and skips subagent/schedule waits", async () => {
+	const mkTranscript = (id: string) => {
+		const file = join(process.env.DOTZ_DIR!, "runtime", "agy", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, `${JSON.stringify({ type: "USER_INPUT", status: "DONE", content: "prev" })}\n`);
+		return file;
+	};
+
+	const t1 = mkTranscript("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1");
+	const run1 = start({ resume: t1, model: "google/gemini-4-neon:low" }, { FAKE_AGY_TRANSCRIPT: t1, DOTZ_AGY_FINAL_IDLE_MS: "50", DOTZ_AGY_FINAL_CANCEL_MS: "50" });
+	run1.proc.send("final-hang", "prompt");
+	run1.proc.send("next", "followUp");
+	const u1 = await run1.until(e => e.type === "user");
+	await run1.until(e => e.type === "alive", u1 + 1);
+	await advance(60);
+	const end1 = await run1.until(turnEnds);
+	expect(run1.events.slice(0, end1).some(e => e.type === "assistant" && e.stop === "stop" && e.text === "최종 답변 완료")).toBe(true);
+	expect(run1.events.slice(0, end1).some(e => e.type === "assistant" && e.stop === "aborted")).toBe(false);
+	await run1.until(e => e.type === "assistant" && e.stop === "stop" && e.text === "echo: next", end1);
+
+	const t2 = mkTranscript("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2");
+	const run2 = start({ resume: t2, model: "google/gemini-4-neon:low" }, { FAKE_AGY_TRANSCRIPT: t2, DOTZ_AGY_FINAL_IDLE_MS: "50", DOTZ_AGY_FINAL_CANCEL_MS: "50" });
+	run2.proc.send("final-hang-stubborn", "prompt");
+	const u2 = await run2.until(e => e.type === "user");
+	await run2.until(e => e.type === "alive", u2 + 1);
+	await advance(60);
+	await advance(60);
+	const end2 = await run2.until(turnEnds);
+	expect(run2.events.slice(0, end2).some(e => e.type === "assistant" && e.stop === "stop" && e.text === "최종 답변 완료")).toBe(true);
+	await run2.proc.exited;
+
+	const t3 = mkTranscript("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3");
+	const run3 = start({ resume: t3, model: "google/gemini-4-neon:low" }, { FAKE_AGY_TRANSCRIPT: t3, DOTZ_AGY_FINAL_IDLE_MS: "50", DOTZ_AGY_FINAL_CANCEL_MS: "50" });
+	run3.proc.send("final-hang-subagent", "prompt");
+	const s3 = await run3.until(e => e.type === "subagent" && e.update.status === "running");
+	await run3.until(e => e.type === "alive", s3 + 1);
+	await advance(200);
+	expect(run3.events.some(turnEnds)).toBe(false);
+
+	const t4 = mkTranscript("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4");
+	const run4 = start({ resume: t4, model: "google/gemini-4-neon:low" }, { FAKE_AGY_TRANSCRIPT: t4, DOTZ_AGY_FINAL_IDLE_MS: "50", DOTZ_AGY_FINAL_CANCEL_MS: "50" });
+	run4.proc.send("final-hang-schedule", "prompt");
+	const s4 = await run4.until(e => e.type === "activity" && e.row.type === "tool_result" && e.row.tool === "schedule");
+	await run4.until(e => e.type === "alive", s4 + 1);
+	await advance(200);
+	expect(run4.events.some(turnEnds)).toBe(false);
 });

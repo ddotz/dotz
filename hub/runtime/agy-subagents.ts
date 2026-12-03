@@ -1,4 +1,7 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { isNote } from "../i18n.ts";
+import { EDIT_TOOLS } from "./agy-deny-hook.ts";
+import { touchedPath, withTouchedFiles } from "./handover-files.ts";
 
 type Json = Record<string, unknown>;
 type ToolCall = { name?: unknown; args?: Record<string, unknown> };
@@ -141,4 +144,51 @@ export function scanParentTranscript(file: string, prevStamp?: string): { stamp:
 		}
 	}
 	return { stamp, created, replied };
+}
+
+export function readLastCompactionSummary(file: string): string | undefined {
+	const tailRead = readTailText(file, 512 * 1024);
+	if (!tailRead) return undefined;
+	const lines = tailRead.text.trimEnd().split("\n");
+	for (let i = lines.length - 1; i >= 0; i--) {
+		let step: Json;
+		try {
+			step = JSON.parse(lines[i]!);
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+		if (step.type === "CHECKPOINT" && typeof step.content === "string" && step.content.trim()) return step.content.trim();
+	}
+	return undefined;
+}
+
+export function readRecentExchanges(file: string): string | undefined {
+	const tailRead = readTailText(file, 512 * 1024);
+	if (!tailRead) return undefined;
+	const turns: string[] = [];
+	const files: string[] = [];
+	for (const line of tailRead.text.split("\n")) {
+		let step: Json;
+		try {
+			step = JSON.parse(line);
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+		const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as ToolCall[]) : [];
+		for (const c of calls) {
+			const p = EDIT_TOOLS.includes(String(c.name)) ? touchedPath(decodedArg(c.args?.Path ?? c.args?.TargetFile)) : undefined;
+			if (p) files.push(p);
+		}
+		const user = step.type === "USER_INPUT" && step.source === "USER_EXPLICIT";
+		if (!user && (step.type !== "PLANNER_RESPONSE" || calls.length)) continue;
+		const content = String(step.content ?? "");
+		const t = (user ? (content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/)?.[1] ?? "") : content).trim();
+		if (!t || t === "/compact" || isNote(t, "youAre") || t.includes("\n[dotz lane ")) continue;
+		turns.push(`${user ? "IN" : "YOU"}: ${t.length > 700 ? `${t.slice(0, 700)}...` : t}`);
+	}
+	const tail: string[] = [];
+	for (let i = turns.length - 1, size = 0; i >= 0 && size + turns[i]!.length < 9000; size += turns[i]!.length, i--) tail.unshift(turns[i]!);
+	return withTouchedFiles(tail.join("\n\n"), files);
 }

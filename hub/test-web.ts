@@ -64,8 +64,30 @@ async function testIndex(req: Request, slow: boolean, head = ""): Promise<Respon
 // and the next hub reuses one. A view with a console handler is bound to its first test and is closed instead.
 const idle: View[] = [];
 const pooled = new WeakSet<View>();
-const pending = new WeakMap<View, number>();   // evaluate() calls still running: a view with one is closed, never reused
+const releasing = new Set<View>();
+const activeHubs = new Set<object>();
+let poolEpoch = 0;
+const pending = new WeakMap<View, number>();
 const cardsOpen = new WeakMap<View, boolean>();
+const poolEnabled = (): boolean => Symbol.for("dotz.realTimers") in globalThis;
+const poolIdleWaiters: (() => void)[] = [];
+const notifyPoolIdle = (): void => {
+	if (releasing.size === 0) for (const w of poolIdleWaiters.splice(0)) w();
+};
+function closeView(v: View): void {
+	pooled.delete(v);
+	releasing.delete(v);
+	v.close();
+	notifyPoolIdle();
+}
+export function closeViewPool(): void {
+	poolEpoch++;
+	for (const v of idle.splice(0)) closeView(v);
+	for (const v of [...releasing]) closeView(v);
+}
+export function waitForViewPool(): Promise<void> {
+	return releasing.size === 0 ? Promise.resolve() : new Promise<void>(r => poolIdleWaiters.push(r));
+}
 const OPEN_CARDS = `(typeof DC === "undefined" || (DC.fold = new Proxy({}, { get: (o, k) => (k in o ? o[k] : false) })), 0)`;
 async function acquire(o: ViewOptions): Promise<View> {
 	const width = o.width ?? 390, height = o.height ?? 844;
@@ -92,8 +114,18 @@ async function acquire(o: ViewOptions): Promise<View> {
 // What a page keeps for its origin (localStorage, the snapshot in indexedDB, caches) outlives the navigation: the next test on this hub would start from it.
 const FORGET = `(async () => { try { localStorage.clear(); sessionStorage.clear(); for (const d of await indexedDB.databases()) indexedDB.deleteDatabase(d.name!); for (const k of await caches.keys()) await caches.delete(k); } catch {} })().then(() => 0)`;
 function release(v: View): void {
-	if (!pooled.has(v) || pending.get(v)) { v.close(); return; }
-	v.evaluate(FORGET).catch(() => undefined).then(() => v.navigate("about:blank")).then(() => { idle.push(v); }, () => { pooled.delete(v); v.close(); });
+	if (!poolEnabled() || !pooled.has(v) || pending.get(v)) { closeView(v); return; }
+	const epoch = poolEpoch;
+	releasing.add(v);
+	v.evaluate(FORGET).catch(() => undefined).then(() => v.navigate("about:blank")).then(
+		() => {
+			releasing.delete(v);
+			if (epoch !== poolEpoch || !pooled.has(v)) { closeView(v); return; }
+			idle.push(v);
+			notifyPoolIdle();
+		},
+		() => { closeView(v); },
+	);
 }
 
 export function fakeHub(opts: HubOptions = {}) {
@@ -165,12 +197,19 @@ export function fakeHub(opts: HubOptions = {}) {
 		release() {
 			for (const v of views.splice(0)) release(v);
 		},
-		stop() {
-			hub.release();
+		stop(stopOpts?: { closePool?: boolean }) {
+			activeHubs.delete(hub);
+			const close = stopOpts?.closePool ?? !poolEnabled();
+			for (const v of views.splice(0)) {
+				if (close) closeView(v);
+				else release(v);
+			}
+			if (stopOpts?.closePool || (close && activeHubs.size === 0)) closeViewPool();
 			for (const c of streams) { try { c.close(); } catch { /* already closed */ } }
 			server.stop(true);
 		},
 	};
+	activeHubs.add(hub);
 	return hub;
 }
 
