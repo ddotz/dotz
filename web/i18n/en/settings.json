@@ -297,7 +297,7 @@
   "settings.fb.full": "Can't add more",
   "settings.fb.add": "Add fallback model",
   "settings.fb.how_workers": "Running subagents pick this up from their next start.",
-  "settings.fb.how_claude": "Claude Code switches only to Anthropic models, with no conditions.",
+  "settings.fb.how_plain": "{name} switches only among its own models, with no conditions.",
   "settings.fb.list_aria": "{name} fallback order",
   "settings.app.shared_photos": {
     "one": "Attached {n} photo",

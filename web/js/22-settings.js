@@ -259,7 +259,7 @@ function fbParts(L) {
     } });
   } }, icon("add"), full ? TX("settings.fb.full") : TX("settings.fb.add"));
   const how = L.id === "workers" ? TX("settings.fb.how_workers")
-    : F.harness && F.harness.id === "claude" ? TX("settings.fb.how_claude")
+    : F.harness && !F.conditions && F.providers && F.providers.length ? TX("settings.fb.how_plain", { name: F.harness.name || F.harness.id })
     : "";
   return {
     sub: L.sub,

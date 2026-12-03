@@ -26,20 +26,26 @@ const ANTHROPIC = {
 const BUDGET = { fetched_at: 1, source: "estimate", month: "2026-12", spent_usd: 0, limit_usd: null, pct: null, resets_at: 1798729200000 };
 
 let quotaBody: object = {};
+let providersBody: object = { providers: [{ id: "anthropic", name: "Claude 구독", auth: "oauth", account: "me@example.com" }] };
+let accountsBody: object = { mode: "auto", chosen: null, accounts: [], rules: {}, rules_text: [], providers: [] };
 const hub = fakeHub({
 	stream: "fake",
 	api: (_req, url) => {
 		const p = url.pathname;
 		if (p === "/api/quota") return json(quotaBody);
-		if (p === "/api/providers") return json({ providers: [{ id: "anthropic", name: "Claude 구독", auth: "oauth", account: "me@example.com" }] });
+		if (p === "/api/providers") return json(providersBody);
 		if (p === "/api/api-budget") return json({ monthly_usd: null, admin_key: { present: false } });
-		if (p === "/api/accounts") return json({ mode: "auto", chosen: null, accounts: [], rules: {}, rules_text: [], providers: [] });
+		if (p === "/api/accounts") return json(accountsBody);
 		if (p === "/api/notices") return json({ unread: 0, items: [] });
 		if (p === "/api/conversations" || p === "/api/monitors" || p === "/api/integrations" || p === "/api/messengers" || p === "/api/devices") return json({ items: [] });
 		if (p === "/api/runtimes" || p === "/api/update" || p === "/api/web-access") return json({ error: "stub" }, 500);
 	},
 });
-afterEach(() => hub.release());
+afterEach(() => {
+	providersBody = { providers: [{ id: "anthropic", name: "Claude 구독", auth: "oauth", account: "me@example.com" }] };
+	accountsBody = { mode: "auto", chosen: null, accounts: [], rules: {}, rules_text: [], providers: [] };
+	hub.release();
+});
 afterAll(() => hub.stop());
 
 async function open(width: number, body: object, screen = "usage"): Promise<View> {
@@ -97,4 +103,19 @@ test("on an API-key model, 사용량 leads with the API 월 한도 card", async 
 	const v = await open(1280, q, "usage");
 	await waitFor(v, `document.querySelectorAll("#usage .card").length >= 2`);
 	expect(await ev<string[]>(v, `[...document.querySelectorAll("#usage .card h3")].map(h => h.textContent)`)).toEqual(["API 월 한도", "Claude 구독"]);
+});
+
+test("on an own-login agy install, settings account summary and home account card show Antigravity and usage omits unrelated API budget row", async () => {
+	providersBody = { providers: [], harnesses: [{ id: "agy", name: "Antigravity", roles: ["orchestrator", "lanes"], kind: "own", login: { checked: true, ready: true, command: "agy login" } }] };
+	accountsBody = { mode: "auto", chosen: null, accounts: [{ name: "stale-claude", label: "stale-claude", current: true }], rules: {}, rules_text: [], providers: [] };
+	const q = withPrimaryQuota({ providers: [AGY], unavailable: [] }, "agy/gemini-4-neon-high");
+	const v = await open(1280, q, "usage");
+	await waitFor(v, `document.querySelectorAll("#usage .card").length === 1 && P && P.harnesses && P.harnesses.length === 1`);
+	expect(await ev<boolean>(v, `!!document.querySelector("#usage .budget-row")`)).toBe(false);
+	await run(v, `go("settings")`);
+	await waitFor(v, `document.querySelector("#settings .list")`);
+	expect(await ev<string>(v, `stAccountSub()`)).toBe("Antigravity · 로그인됨");
+	await run(v, `go("home")`);
+	await waitFor(v, `document.querySelector("#home-cards .card")`);
+	expect(await ev<string>(v, `document.querySelector("#home-cards").textContent`)).toContain("Antigravity");
 });

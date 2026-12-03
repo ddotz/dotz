@@ -578,6 +578,12 @@ function renderHomeNowRaw() {
         row: () => [el("div", { class: "kv" }, el("span", { class: "k" }, hcKDot(tone), name), el("span", { class: "v", text: pctText(l) })), bar(l)] });
     }
   }
+  for (const h of ((P && P.harnesses) || []).filter(x => x.kind === "own")) {
+    const id = `prov:harness:${h.id}`, l = h.login || {}, bad = Boolean(l.checked && !l.ready), st = bad ? TX("home.prov.login_needed") : TX("home.prov.signed_in");
+    E.prov.push({ id, tone: bad ? "warn" : "", open: () => go("accounts"),
+      card: () => [hcHead(h.name || h.id, { dot: bad ? "att" : "ok", note: st, menu: id })],
+      row: () => [el("div", { class: "row" }, el("span", { class: `dot ${bad ? "att" : "ok"}` }), el("span", { class: "nm", text: h.name || h.id }), el("span", { class: "sup", text: st }))] });
+  }
   for (const p of (P && P.providers) || []) {
     if (!isConnected(p) && !needsAttention(p)) continue;
     const id = `prov:${p.id}`, bad = needsAttention(p), st = bad ? TX("home.prov.login_needed") : p.auth === "api_key" ? TX("home.prov.api_key") : TX("home.prov.signed_in");

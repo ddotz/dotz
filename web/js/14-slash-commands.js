@@ -462,7 +462,7 @@ function paintChips(t, k) {
   // session's model from the context list, main's configured one while the session has no figure yet. The chips only show it; the model is main's to change.
   const convOnly = isConvT(t) && !isModelT(t), cs = convOnly ? ctxSession(t) : null;
   // The model it answers on now, a fallback included (20-models.js liveModel), with 폴백 중 beside it when that is not the configured one.
-  const live = orchT ? liveModel(t) : convOnly ? { sel: (cs && cs.model) || liveModel(MAIN).conf, conf: "", fallback: null } : lane ? liveModel(`lane:${lane.name}`) : null, sel = live && live.sel;
+  const live = orchT ? liveModel(t) : convOnly ? { sel: (cs && cs.model) || liveModel(MAIN).sel, conf: "", fallback: null } : lane ? liveModel(`lane:${lane.name}`) : null, sel = live && live.sel;
   // The chips say whose they are: the orchestrator and a lane often run the same model with a similar context, and
   // unlabeled they read as one (owner 2026-10-20: "오케스트레이터와 레인별로 구분 안되는거 같은데").
   const owner = orchT || convOnly ? botName : lane ? TX("chat.chip.session", { name: lane.title || lane.name }) : "";
@@ -524,7 +524,7 @@ async function chipMenu(anchor, build) {
   const k = targetParam(), hit = TV.get(k);
   if (!hit) return build(await fetchTV(k));
   build(hit);
-  const sig = T => JSON.stringify([T.model, T.thinking, T.own, T.inherited, T.models.map(m => m.selector)]);
+  const sig = T => JSON.stringify([T.model, T.thinking, T.runs_as, T.own, T.inherited, T.models.map(m => m.selector)]);
   fetchTV(k).then(T => { if (openMenu && openMenu.anchor === anchor && targetParam() === k && sig(T) !== sig(hit)) { closeMenu(false); build(T); } }).catch(() => {});
 }
 async function targetChange(title, change, label, t = targetParam()) {

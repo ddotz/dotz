@@ -10,19 +10,21 @@ function paintPause() {
     if (pc) { o = v && v.items && v.items.orchestrator; name = pc.name; }
     else { o = S && S.orchestrator; name = pqSelf(); }
   }
-  const paused = !!o && o.status === "rate-limited";
+  const convLimited = !isLaneT(target) && !pqPc(target) && typeof runOf === "function" && (runOf(target) || {}).kind === "limited";
+  const paused = (!!o && o.status === "rate-limited") || convLimited;
   box.hidden = !paused;
   if (!paused) { box.dataset.sig = ""; return; }
-  const sig = `${name}|${o.pauseKind}|${!!pqPc(target)}`;
+  const pk = o && o.status === "rate-limited" ? o.pauseKind : "";
+  const sig = `${target}|${name}|${pk}|${!!pqPc(target)}`;
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   // 지금 다시 시도: this computer's bot only (a peer's is resumed on that computer); the pause ends and the held messages go in now.
-  clear(box).append(el("span", { text: TX(name ? "misc.oe.paused_named" : "misc.oe.paused", { name, why: TX(o.pauseKind === "owner" ? "misc.oe.why_login" : "misc.oe.why_limit") }) }),
-    pqPc(target) ? null : el("button", { class: "btn text pn-go", type: "button", onclick: ev => orchResume(ev.currentTarget) }, TX("misc.retry_now")));
+  clear(box).append(el("span", { text: TX(name ? "misc.oe.paused_named" : "misc.oe.paused", { name, why: TX(pk === "owner" ? "misc.oe.why_login" : "misc.oe.why_limit") }) }),
+    pqPc(target) ? null : el("button", { class: "btn text pn-go", type: "button", onclick: ev => orchResume(ev.currentTarget, target) }, TX("misc.retry_now")));
 }
 // 재개 (POST /api/orchestrator/resume, hub/orchestrator.ts resumeNow): the same for the paused line and the stopped banner.
-const orchResume = btn => busy(btn, async () => {
-  await api("/api/orchestrator/resume", "POST", {});
+const orchResume = (btn, t = "") => busy(btn, async () => {
+  await api("/api/orchestrator/resume", "POST", t ? { target: t } : {});
   toast(TX("misc.oe.resuming"));
   refreshState();
 });

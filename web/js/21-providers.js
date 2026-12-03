@@ -21,16 +21,25 @@ function limitName(l) {
   const n = m[1], rest = m[3];
   return /hour/i.test(m[2]) ? (rest ? TX("settings.limit.hours_of", { n, rest }) : TX("settings.limit.hours", { n })) : (rest ? TX("settings.limit.days_of", { n, rest }) : TX("settings.limit.days", { n }));
 }
-// The window name without the word 한도, for the usage lines at the top of an account card: 5시간, 7일, 7일 Opus.
+// The window name without the word 한도, for the usage lines at the top of an account card: 5시간, 7일, 7일 Opus, Gemini 5시간.
 const limitShort = l => {
   const m = /^Claude\s+(\d+)\s+(Hour|Day)s?\b\s*(.*)$/i.exec(l.label || "");
-  if (!m) return limitName(l);
-  const n = m[1], rest = m[3];
-  return /hour/i.test(m[2]) ? (rest ? TX("settings.limit.hours_short_of", { n, rest }) : TX("settings.limit.hours_short", { n })) : (rest ? TX("settings.limit.days_short_of", { n, rest }) : TX("settings.limit.days_short", { n }));
+  if (m) {
+    const n = m[1], rest = m[3];
+    return /hour/i.test(m[2]) ? (rest ? TX("settings.limit.hours_short_of", { n, rest }) : TX("settings.limit.hours_short", { n })) : (rest ? TX("settings.limit.days_short_of", { n, rest }) : TX("settings.limit.days_short", { n }));
+  }
+  return limitName(l).replace(/\s+한도\b/g, "");
 };
 // The usage windows the report holds for one provider (the ones with a figure).
 function provLimits(p) {
-  const q = typeof SQ !== "undefined" && SQ ? (SQ.providers || []).find(x => x.provider === p.id || (p.id === "anthropic" && x.provider === "claude")) : null;
+  const pid = String(p.id || "").toLowerCase();
+  const isAnth = x => /^(?:anthropic|anthropic-subscription|claude)$/.test(x);
+  const isCodex = x => /^(?:codex|openai-codex|openai)$/.test(x);
+  const isAgy = x => /^(?:agy|google)$/.test(x);
+  const q = typeof SQ !== "undefined" && SQ ? (SQ.providers || []).find(x => {
+    const xp = String(x.provider || "").toLowerCase();
+    return xp === pid || (isAnth(pid) && isAnth(xp)) || (isCodex(pid) && isCodex(xp)) || (isAgy(pid) && isAgy(xp));
+  }) : null;
   return q ? (q.limits || []).filter(l => limitFrac(l) != null) : [];
 }
 // One provider's row on the 계정 screen: its way in (login or key), status, usage windows and actions. In a provider's own section
@@ -52,7 +61,7 @@ function provRow(p, g, own) {
 }
 const provAddButton = size => el("button", { class: `btn tonal ${size}`, type: "button", "data-prov-add": "", onclick: () => addProviderDialog() }, icon("add"), TX("settings.prov.add"));
 const provConnected = () => (P ? P.providers.filter(isConnected).length + (P.harnesses || []).filter(h => h.kind === "own" && h.login.ready).length : 0);
-const HARNESS_USAGE = { claude: "anthropic" };
+const HARNESS_USAGE = { claude: "anthropic", codex: "codex" };
 function harnessHead(h) {
   const l = h.kind === "own" ? h.login : null;
   const sub = h.roles.length ? TX("settings.upd.roles_in_use", { roles: h.roles.map(k => RT_ROLE[k]).join("·") }) : TX("settings.harness.helper");
@@ -388,8 +397,9 @@ function paintQuota(q) {
   }
   // The monthly API spend limit the owner set on the platform console, and how much of it is used (hub/api-budget.ts).
   const apiPrimary = Boolean(q.primary && /-apikey\//i.test(q.primary.model || ""));
+  const showBudgetRow = !P || !(P.harnesses || []).length || (P.providers || []).length > 0 || (typeof AB !== "undefined" && AB && AB.monthly_usd != null);
   if (q.budget) { if (apiPrimary) grid.prepend(budgetCard(q.budget)); else grid.append(budgetCard(q.budget)); }
-  else box.append(el("div", { class: "list" }, budgetRow()));
+  else if (showBudgetRow) box.append(el("div", { class: "list" }, budgetRow()));
   if (q.use) grid.append(useCard(q.use));
   if (q.use && (q.use.fixes || []).length) grid.append(fixCard(q.use));
   if (grid.children.length) box.append(grid);

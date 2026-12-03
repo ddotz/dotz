@@ -7,6 +7,7 @@ const isStore = (id: string | undefined): id is CredentialStore => STORES.some(s
 const readers = (): (string | undefined)[] => [runtimeIdOf("orchestrator"), runtimeIdOf("lane"), oneShotStore()];
 
 export const credentialStores = (): CredentialStore[] => STORES.filter(s => readers().includes(s));
+export const hasCredentialStore = (): boolean => credentialStores().length > 0;
 export const usesOmo = (): boolean => readers().includes("omo");
 export const usesOmp = (): boolean => readers().includes("omp");
 export const loginVia = (): CredentialStore => readers().find(isStore) ?? "omp";

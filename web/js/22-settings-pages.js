@@ -53,6 +53,13 @@ function stUsageSub() {
   return [low ? `${limitName(low.l)} ${pctText(low.l)}` : "", budgetSub()].filter(Boolean).join(" · ");
 }
 function stAccountSub() {
+  const own = ((P && P.harnesses) || []).find(h => h.kind === "own" && (h.roles || []).includes("orchestrator"));
+  if (own) return own.login && own.login.checked ? `${own.name} · ${TX(own.login.ready ? "settings.prov.signed_in" : "home.prov.login_needed")}` : own.name;
+  const lv = typeof liveModel === "function" && ((typeof M !== "undefined" && M) || (typeof S !== "undefined" && S)) ? liveModel(MAIN) : null;
+  const prov = lv && lv.sel ? String(lv.sel).split(":")[0].split("/")[0].toLowerCase() : "";
+  const grp = prov && ACC && ACC.providers ? ACC.providers.find(g => g.id === prov || (prov === "openai-codex" && g.id === "codex")) : null;
+  const ga = grp && (grp.accounts || []).find(x => x.current);
+  if (ga) return TX("settings.row.account_in_use", { name: ga.label || ga.name });
   const a = ACC && ACC.accounts ? ACC.accounts.find(x => x.current) : null;
   return a ? TX("settings.row.account_in_use", { name: a.label || a.alias || a.name }) : "";
 }

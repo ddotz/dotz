@@ -134,7 +134,7 @@ export const modelDeps = { spawn: (argv: string[], options: Parameters<typeof Bu
 const OMO_SMALL = "anthropic-subscription/claude-sonnet-5-5";
 // The model of a rewrite or a card summary as its selector (dotz names; the effort, if any, after a colon): the setting, else OMO_SMALL thinking off.
 export const outlangModel = (): string => effectiveRoleModel(setting().model, "outlang", "orchestrator");
-const omoModel = (m: string | undefined) => (!m || m.startsWith("@") ? OMO_SMALL : m.replace(/^anthropic\//, "anthropic-subscription/"));
+const omoModel = (m: string | undefined) => ((!m || m.startsWith("@") ? splitThinking(outlangModel()).model || OMO_SMALL : m).replace(/^anthropic\//, "anthropic-subscription/"));
 const ompModel = (m: string | undefined) => (m ? m.replace(/^anthropic-subscription\//, "anthropic/") : splitThinking(outlangModel()).model);
 export function oneShotStore(): OneShot | undefined {
 	const id = runtimeIdOf("orchestrator");

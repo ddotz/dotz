@@ -5,11 +5,12 @@
 // hub/model-guard.ts ownerGate) with the request, like any other change from the app.
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DEFAULT_WORKER_MODEL, log, parseSelector, workerModel, writeAtomic } from "./config.ts";
+import { log, parseSelector, workerModel, writeAtomic } from "./config.ts";
 import { changeTarget, targetView } from "./control.ts";
 import { laneWorkerModel } from "./lanestate.ts";
 import { lanes } from "./lanes.ts";
 import { isAgentRequest } from "./model-guard.ts";
+import { defaultForRole } from "./role-defaults.ts";
 import { APPLIED_FILE, type FixRow, readApplied, readUseShare } from "./usage-share.ts";
 import { allWatches, patchWatch } from "./watch.ts";
 
@@ -74,8 +75,9 @@ export async function applyFix(req: Request, input: unknown, deps: FixDeps = rea
 		body = { ok: true, fix: "compact", ...("note" in r && r.note ? { note: String(r.note) } : {}) };
 	} else {
 		if (parseSelector(deps.currentWorkerModel(fix.target!)).model.split("/").pop() !== fix.model) return refuse(409, "the worker model was changed since the check");
-		await deps.change(fix.target!, { workerModel: DEFAULT_WORKER_MODEL, req, byLane: false });
-		body = { ok: true, fix: "worker", worker_model: DEFAULT_WORKER_MODEL };
+		const worker = defaultForRole("worker", "lane");
+		await deps.change(fix.target!, { workerModel: worker, req, byLane: false });
+		body = { ok: true, fix: "worker", worker_model: worker };
 	}
 	deps.markApplied(id, at);
 	log(`usage fix applied by the owner: ${id}`);

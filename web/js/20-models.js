@@ -180,7 +180,7 @@ function liveModel(t) {
     const kind = c ? c.kind : tv && tv.inherited_kind ? tv.inherited : "";
     // The quick chat never runs on main's model: until its default is known (/api/models, /api/target) its chip stays empty.
     if (!c && !kind) { const p = (isMailT(t) || isQuickT(t)) && ctxSession(t); return p && p.model ? { sel: p.model, conf: "", fallback: null } : isQuickT(t) ? { sel: "", conf: "", fallback: null } : m; }
-    const conf = (c && c.own) || kind || m.conf, act = c && c.active, run = (c && c.runs_as) || conf;
+    const conf = (c && c.own) || kind || m.conf, act = c && c.active, run = (c && c.runs_as) || ((c && c.own) || kind ? conf : m.sel);
     return { sel: act || run, conf, fallback: act && conf && runBaseOf(act) !== runBaseOf(run) ? fbWhy("orchestrator") : null };
   }
   const main = t === MAIN, om = M && M.orchestrator;

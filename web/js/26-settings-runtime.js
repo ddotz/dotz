@@ -1,6 +1,6 @@
 /* ---------- settings: 실행 하네스 (runtime menu + compatibility check; data from /api/runtimes) ---------- */
 let RT = null, rtLive = null;
-const RT_ICON = { omp: "term", claude: "spark", codex: "code", omo: "braces" };
+const RT_ICON = { omp: "term", claude: "spark", codex: "code", omo: "braces", agy: "spark" };
 const RT_ROLE = { orchestrator: TX("common.assistant"), lanes: TX("common.session") };
 const RT_RESULT = { ok: [TX("project.res.passed"), "ok"], adapted: [TX("connect.rt.adapted"), "pri"], disabled: [TX("connect.rt.disabled"), ""], unsupported: [TX("connect.rt.unsupported"), "warn"], unknown: [TX("connect.rt.unknown"), "warn"], fail: [TX("home.sys.failed"), "err"] };
 const RT_WEB_LOGIN = { omo: "anthropic" };

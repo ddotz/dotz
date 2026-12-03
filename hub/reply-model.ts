@@ -25,7 +25,7 @@ export const replyDefault = (s: Pick<Settings, "model">): string => effectiveRol
 /** Pure choice: the instance setting as the owner picked it (any listed model, owner 2026-10-27), else the reply default. */
 export const pickReplyModel = (s: Settings, instance: string): string => {
 	const own = s.models?.[instance];
-	return real(own) ? own : replyDefault(s);
+	return real(own) ? effectiveRoleModel(own, "reply", "orchestrator") : replyDefault(s);
 };
 
 /** Whether the app drafts on its own, as the drafting decides it (the 자동 초안 switch of the settings screen shows this, not only what is stored). */

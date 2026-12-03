@@ -43,16 +43,21 @@ export function replyModelChoices(models: readonly ModelInfo[], global?: string)
 		const seen = new Set(named.map(x => x.selector));
 		return [...named, ...list.filter(x => !seen.has(x.selector)).map(x => ({ ...x, name: /claude-haiku-/.test(x.selector) ? friendlyHaiku(x.selector) : friendly(x.selector) }))];
 	};
-	const add = (m: { selector: string; name: string; reasoning: boolean }, prefix: string) => {
-		for (const level of m.reasoning ? EFFORTS : [undefined]) {
+	const add = (m: { selector: string; name: string; reasoning: boolean; thinking?: string[] }, prefix: string) => {
+		const levels = m.reasoning ? (m.thinking?.length ? m.thinking : EFFORTS) : [undefined];
+		for (const level of levels) {
 			const value = level ? `${m.selector}:${level}` : m.selector;
 			if (labels[value] !== undefined) continue;
 			options.push(value);
 			labels[value] = `${prefix}${m.name}${effortWord(level)}`;
 		}
 	};
-	const preferAgy = runtimeIdOf("orchestrator") === "agy" && models.some(x => x.provider === "agy");
-	const firstProvider = preferAgy ? "agy" : "anthropic";
+	const firstProvider =
+		runtimeIdOf("orchestrator") === "agy" && models.some(x => x.provider === "agy")
+			? "agy"
+			: models.some(x => x.provider === "anthropic")
+				? "anthropic"
+				: models[0]?.provider ?? "anthropic";
 	for (const m of all(models.filter(x => x.provider === firstProvider))) add(m, "");
 	for (const m of all(models.filter(x => x.provider !== firstProvider))) add(m, `${providerLabel(m.provider)} · `);
 	return { options, labels };

@@ -1,6 +1,6 @@
 // Owner controls shared by the web API, the web chat box and Discord: model/effort switching, provider and quota
 // views, and the slash/bang command parser that drives them.
-import { cfg, compactAtFor, CONTEXT_LIMITS, CONTEXT_RESERVE, contextLimitsOf, DEFAULTS, lanesCompactAt, setContextLimits, DEFAULT_WORKER_MODEL, entryId, NAME, entryOf, FALLBACK_MAX, type FallbackEntry, type FallbackTarget, fallbackChain, isPlain, lanesModel, log, orchestratorModel, parseSelector, selectorOf, setFallbackChain, splitThinking, THINKING_LEVELS, TZ, updateModels, workerModel } from "./config.ts";
+import { cfg, compactAtFor, CONTEXT_LIMITS, CONTEXT_RESERVE, contextLimitsOf, DEFAULTS, lanesCompactAt, setContextLimits, entryId, NAME, entryOf, FALLBACK_MAX, type FallbackEntry, type FallbackTarget, fallbackChain, isPlain, lanesModel, log, orchestratorModel, parseSelector, selectorOf, setFallbackChain, splitThinking, THINKING_LEVELS, TZ, updateModels, workerModel } from "./config.ts";
 import { label, readAliases } from "./account-alias.ts";
 import { AccountsError, accountCommand } from "./accounts-api.ts";
 import { entryView, hubChain, keyFileOk, keyProviderOk, warmKeyedCatalogs } from "./fallback.ts";
@@ -25,18 +25,22 @@ import { keepsCacheOnEffort } from "./mid-effort.ts";
 import { clampEffort, EFFORT_ORDER, type Effort, sweetSpot } from "./model-effort.ts";
 import { laneWorkersPick } from "./lanegates.ts";
 import { availableModels, cancelLogin, completeLogin, ControlError, listProviders, loginProviders, logoutProvider, type ModelInfo, pendingLogin, quota, startLogin } from "./providers.ts";
-import { modelChoices, modelName } from "./role-defaults.ts";
+import { defaultForRole, effectiveRoleModel, modelChoices, modelName } from "./role-defaults.ts";
 
 export { ControlError, modelChoices, modelName };
 
 const ORCHESTRATOR_NOTE =
 	"모델이나 추론 강도를 바꿔도 같은 세션에서 바로 이어가요. 추론 강도만 바꾸면 캐시가 그대로고, 모델을 바꾸면 다음 응답 한 번은 캐시를 새로 써서 비용이 더 들어요.";
-const WORKERS_NOTE = `Model of the task workers each lane delegates implementation, tests, renders and grind work to (models.workers, default ${DEFAULT_WORKER_MODEL}). Running lanes follow a change too: their next task workers start on it.`;
+const workersNote = () => `Model of the task workers each lane delegates implementation, tests, renders and grind work to (models.workers, default ${defaultForRole("worker", "lane")}). Running lanes follow a change too: their next task workers start on it.`;
 const COMPACT_NOTE = "Compaction rewrites the conversation into a summary, so the prompt cache is re-written once on the next turn (about 2x the input cost for the new, shorter prefix).";
 
 const providerOf = (model: string) => model.split("/")[0];
 function providersInUse(): Set<string> {
-	return new Set([orchestratorModel().model, lanesModel().model, parseSelector(workerModel()).model, ...laneModels().map(l => l.model), ...(["orchestrator", "lanes", "workers"] as const).flatMap(t => fallbackChain(t).map(e => parseSelector(e.model).model))].map(providerOf));
+	const fb = (t: FallbackTarget, role: "orchestrator" | "lane") => {
+		const ok = RUNTIME_PROVIDERS[runtimeFor(role).id];
+		return fallbackChain(t).map(e => parseSelector(e.model).model).filter(m => !ok || ok.includes(providerOf(m)));
+	};
+	return new Set([runningParts("orchestrator", selectorOf(orchestratorModel())).model, runningParts("lane", selectorOf(lanesModel())).model, parseSelector(effectiveRoleModel(workerModel(), "worker", "lane")).model, ...laneModels().map(l => runningParts("lane", l.active_model || l.model).model), ...fb("orchestrator", "orchestrator"), ...fb("lanes", "lane"), ...fb("workers", "lane")].map(providerOf));
 }
 
 const FALLBACK_NOTE = "어시스턴트와 세션의 대체 모델 순서는 저장하면 바로 적용돼요: 기본 모델로 실행 중이면 그대로 바뀌고, 대체 모델로 실행 중이거나 한도로 멈춰 있으면 같은 세션으로 다시 시작해요(작업 중이면 끝난 뒤). 서브에이전트의 대체 모델은 다음 시작부터예요. 첫 번째 모델이 요청 단계에서 실패하면(사용량 한도, 장애) 순서대로 다음 모델로 넘어가요.";
@@ -68,8 +72,8 @@ function fallbacksView() {
 	};
 	return {
 		max: FALLBACK_MAX,
-		orchestrator: { chain: fallbackChain("orchestrator").map(entryView), hub_driven: Boolean(hubChain(runtimeFor("orchestrator").id, fallbackChain("orchestrator"))), active: orch.status === "stopped" ? [] : ids([runningModel("orchestrator", orch.activeModel)]), primary_down: primaryDown(orchestratorModel().model), ...harness("orchestrator", "orchestrator") },
-		lanes: { chain: fallbackChain("lanes").map(entryView), hub_driven: Boolean(hubChain(runtimeFor("lane").id, fallbackChain("lanes"))), active: ids(running.map(l => (l.active_model ? runningModel("lane", l.active_model) : undefined))), primary_down: primaryDown(lanesModel().model), ...harness("lane", "lanes") },
+		orchestrator: { chain: fallbackChain("orchestrator").map(entryView), hub_driven: Boolean(hubChain(runtimeFor("orchestrator").id, fallbackChain("orchestrator"))), active: orch.status === "stopped" ? [] : ids([runningModel("orchestrator", orch.activeModel)]), primary_down: primaryDown(runningParts("orchestrator", selectorOf(orchestratorModel())).model), ...harness("orchestrator", "orchestrator") },
+		lanes: { chain: fallbackChain("lanes").map(entryView), hub_driven: Boolean(hubChain(runtimeFor("lane").id, fallbackChain("lanes"))), active: ids(running.map(l => (l.active_model ? runningModel("lane", l.active_model) : undefined))), primary_down: primaryDown(runningParts("lane", selectorOf(lanesModel())).model), ...harness("lane", "lanes") },
 		workers: { chain: fallbackChain("workers").map(entryView), hub_driven: false, active: ids(running.map(l => l.active_worker_model)), ...harness("lane", "workers") },
 	};
 }
@@ -91,13 +95,13 @@ const convModel = (key: string) => {
 	return picked ? parseSelector(picked) : orchestratorModel();
 };
 // The model a session answers on now (hub/escalate.ts reads it for a proposal): a lane's own, else a conversation's (its pick, its kind's, main's).
-export const sessionModel = (key: string): string => (key.startsWith("lane:") ? lanes.get(key.slice(5))?.model : undefined) ?? selectorOf(key === MAIN ? orchestratorModel() : convModel(key));
+export const sessionModel = (key: string): string => (key.startsWith("lane:") ? runningModel("lane", lanes.get(key.slice(5))?.model ?? selectorOf(lanesModel())) : runningModel("orchestrator", selectorOf(key === MAIN ? orchestratorModel() : convModel(key))));
 // What the composer chips of every device read: project conversations that chose a model or run now. Absent means it inherits main's.
 // The quick chat has no entry until its first message, yet its chips read this list: while it is on it carries its default (kind) from the start.
-const projectModels = (): Record<string, { own: string; active: string; kind?: string }> => {
+const projectModels = (): Record<string, { own: string; active: string; kind?: string; runs_as?: string }> => {
 	const out = Object.fromEntries(convs.conversations().filter(c => modelConv(c.key) && (c.meta.ownModel || convs.kindModel(c.key) || convs.live(c))).map(c => [c.key, { own: c.meta.ownModel ?? "", active: convs.live(c) ? runningModel("orchestrator", c.o.orch.activeModel) : "", ...(convs.kindModel(c.key) ? { kind: convs.kindModel(c.key) } : {}), ...runsAs("orchestrator", selectorOf(convModel(c.key))) }]));
 	const quick = convs.ownKinds().includes(QUICK) ? convs.kindModel(QUICK) : undefined;
-	if (quick && !out[QUICK]) out[QUICK] = { own: "", active: "", kind: quick };
+	if (quick && !out[QUICK]) out[QUICK] = { own: "", active: "", kind: quick, ...runsAs("orchestrator", quick) };
 	return out;
 };
 
@@ -114,7 +118,7 @@ export async function modelsView() {
 		thinking_levels: [...THINKING_LEVELS],
 		available: withEffort(available),
 		pickable: withEffort(modelChoices(available)),
-		notes: { orchestrator: ORCHESTRATOR_NOTE, workers: WORKERS_NOTE, fallback: FALLBACK_NOTE },
+		notes: { orchestrator: ORCHESTRATOR_NOTE, workers: workersNote(), fallback: FALLBACK_NOTE },
 		fallbacks: fallbacksView(),
 		in_use: liveModelsInUse(),
 		replies: await (await import("./reply-model-choices.ts")).replyDefaultView(),
@@ -135,31 +139,35 @@ const orchRoleAt = () => cfg.orchestrator?.rotate_tokens ?? DEFAULTS.rotate_toke
 // starts on the model chosen since, so that model's window applies, the last run's only while the model is the same.
 function convCtx(c: Conv) {
 	const running = convs.live(c), { ctx, activeModel, status } = c.o.orch;
-	const model = (running && activeModel) || selectorOf(convModel(c.key)), id = parseSelector(model).model;
-	const same = !activeModel || parseSelector(activeModel).model === id;
-	return { key: c.key, kind: "conversation", status, running, model, ...procCtx(model, same ? ctx : { ...ctx, window: nativeWindows.get(id) ?? 0 }, orchRoleAt()) };
+	const model = runningModel("orchestrator", (running && activeModel) || selectorOf(convModel(c.key))), id = runningParts("orchestrator", model).model;
+	const same = !activeModel || runningParts("orchestrator", activeModel).model === id;
+	return { key: c.key, kind: "conversation", status, running, model, ...procCtx(id, same ? ctx : { ...ctx, window: nativeWindows.get(id) ?? 0 }, orchRoleAt()) };
 }
-const CONTEXT_APPLIES = "저장하면 다음 턴부터 적용돼요. 다시 시작할 필요는 없어요. omp·Claude Code 세션은 다음에 시작하거나 재개할 때 적용돼요.";
+const CONTEXT_APPLIES = "저장하면 다음 턴부터 적용돼요. 다시 시작할 필요는 없어요. omp·Claude Code·Antigravity 세션은 다음에 시작하거나 재개할 때 적용돼요.";
 
 // Per-process context size and compaction state (orchestrator first, then every lane), and the context limits of every
 // model in use (the orchestrator's, each lane's and the default for new lanes) with their defaults.
 export function contextView() {
-	const orchModel = orch.activeModel || selectorOf(orchestratorModel());
+	const orchModel = runningModel("orchestrator", orch.activeModel || selectorOf(orchestratorModel()));
+	const orchId = runningParts("orchestrator", orchModel).model;
 	const orchDefault = orchRoleAt();
 	const processes = [
-		{ name: "orchestrator", kind: "orchestrator", status: orch.status, running: orch.status !== "stopped", model: selectorOf(orchestratorModel()), ...procCtx(orchModel, orch.ctx, orchDefault) },
-		...[...lanes.values()].map(l => ({ name: l.name, kind: "lane", status: l.status, live: laneLive(l), running: Boolean(l.proc), model: l.model, ...procCtx(l.activeModel || l.model, l.ctx, lanesCompactAt()) })),
+		{ name: "orchestrator", kind: "orchestrator", status: orch.status, running: orch.status !== "stopped", model: orchModel, ...procCtx(orchId, orch.ctx, orchDefault) },
+		...[...lanes.values()].map(l => {
+			const lm = runningModel("lane", l.activeModel || l.model);
+			return { name: l.name, kind: "lane", status: l.status, live: laneLive(l), running: Boolean(l.proc), model: lm, ...procCtx(runningParts("lane", lm).model, l.ctx, lanesCompactAt()) };
+		}),
 	];
 	const users = new Map<string, { names: string[]; roleDefault: number }>();
-	const use = (selector: string, name: string, roleDefault: number) => {
-		const id = parseSelector(selector).model;
+	const use = (role: "orchestrator" | "lane", selector: string, name: string, roleDefault: number) => {
+		const id = runningParts(role, selector).model;
 		const u = users.get(id) ?? { names: [], roleDefault };
 		if (!u.names.includes(name)) u.names.push(name);
 		users.set(id, u);
 	};
-	use(orchModel, "orchestrator", orchDefault);
-	for (const l of lanes.values()) use(l.activeModel || l.model, l.name, lanesCompactAt());
-	use(lanesModel().model, "lanes", lanesCompactAt());
+	use("orchestrator", orchModel, "orchestrator", orchDefault);
+	for (const l of lanes.values()) use("lane", l.activeModel || l.model, l.name, lanesCompactAt());
+	use("lane", selectorOf(lanesModel()), "lanes", lanesCompactAt());
 	const models = [...users].map(([model, u]) => {
 		const l = contextLimitsOf(model);
 		return {
@@ -192,7 +200,7 @@ const choicesFor = async (model: string, role: "orchestrator" | "lane") => {
 // A project conversation's chips: `own` says whether the value is its own, `inherited` is main's. `key` opens the 모델 · 폴백 screen on main's chain, which it shares.
 async function projectView(key: string) {
 	const c = convs.get(key), cur = convModel(key);
-	return { target: key, key: "orchestrator", own: Boolean(ownModelOf(key)), inherited: convs.kindModel(key) ?? selectorOf(orchestratorModel()), inherited_kind: Boolean(convs.kindModel(key)), model: cur.model, thinking: cur.thinking, ...runsAs("orchestrator", selectorOf(cur), c?.o.orch.activeModel ?? ""), running: Boolean(c && convs.live(c)), busy: c?.o.orch.status === "working", context: c && convCtx(c), models: await choicesFor(selectorOf(cur), "orchestrator"), thinking_levels: [...THINKING_LEVELS], note: "" };
+	return { target: key, key: "orchestrator", own: Boolean(ownModelOf(key)), inherited: runningModel("orchestrator", convs.kindModel(key) ?? selectorOf(orchestratorModel())), inherited_kind: Boolean(convs.kindModel(key)), model: cur.model, thinking: cur.thinking, ...runsAs("orchestrator", selectorOf(cur), c?.o.orch.activeModel ?? ""), running: Boolean(c && convs.live(c)), busy: c?.o.orch.status === "working", context: c && convCtx(c), models: await choicesFor(selectorOf(cur), "orchestrator"), thinking_levels: [...THINKING_LEVELS], note: "" };
 }
 export async function targetView(target: string) {
 	const key = targetKey(target), conv = convOf(target);
@@ -390,12 +398,13 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 export async function setFallback(target: string, chain: unknown[]) {
 	if (target !== "orchestrator" && target !== "lanes" && target !== "workers") throw new ControlError(`target must be "orchestrator", "lanes" or "workers" (got "${target}")`);
 	if (chain.length > FALLBACK_MAX) throw new ControlError(`at most ${FALLBACK_MAX} fallback models per chain (got ${chain.length})`);
-	const available = await availableModels();
-	const primary = target === "orchestrator" ? orchestratorModel().model : target === "lanes" ? lanesModel().model : parseSelector(workerModel()).model;
+	const role = roleOfTarget(target);
+	const available = await runtimeModels(role);
+	const primary = runningParts(role, target === "orchestrator" ? selectorOf(orchestratorModel()) : target === "lanes" ? selectorOf(lanesModel()) : workerModel()).model;
 	const seen = new Set<string>();
 	const known = new Set(fallbackChain(target as FallbackTarget).map(entryId));
 	const clean: FallbackEntry[] = [];
-	const claudeRuns = runtimeFor(target === "orchestrator" ? "orchestrator" : "lane").id === "claude";
+	const rtId = runtimeFor(role).id, allowed = RUNTIME_PROVIDERS[rtId];
 	for (const input of chain) {
 		const entry = entryOf(input);
 		if (!entry) throw new ControlError("each fallback entry needs a model");
@@ -406,8 +415,8 @@ export async function setFallback(target: string, chain: unknown[]) {
 		if (target === "workers" && !next.key_file && !isPlain(next)) throw new ControlError("the task workers' chain takes bare models and API-key entries only (a condition, cap or revert needs a key_file there)");
 		// `workers` (share the key with the workers) is meaningless on the workers' own chain.
 		if (target === "workers") delete next.workers;
-		if (claudeRuns && !isPlain(next)) throw new ControlError("Claude Code takes a plain fallback list: no conditions, caps, revert or API keys");
-		if (claudeRuns && !model.startsWith("anthropic/")) throw new ControlError(`Claude Code runs anthropic models only (got ${model})`);
+		if (allowed && !isPlain(next)) throw new ControlError(`${HARNESS_NAMES[rtId] ?? rtId} takes a plain fallback list: no conditions, caps, revert or API keys`);
+		if (allowed && !allowed.includes(providerOf(model))) throw new ControlError(`${HARNESS_NAMES[rtId] ?? rtId} runs ${allowed.join("/")} models only (got ${model})`);
 		if (next.key_file && !keyFileOk(next.key_file)) throw new ControlError(`key_file "${next.key_file}" must name an existing file in <data dir>/secrets/ whose name contains "api-key" or "api_key" (for example anthropic-api-key)`);
 		if (next.key_file && !keyProviderOk(next)) throw new ControlError("API-key entries support anthropic, openai and openrouter models, and the key goes over https only to the provider's own API host or a host listed in config.json key_hosts (set base_url and api on the entry for another provider)");
 		// A newly registered API-key entry starts off: the owner switches it on when the key should be spent.

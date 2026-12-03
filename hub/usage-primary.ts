@@ -35,6 +35,7 @@ export function providerMatches(quotaProvider: string, rawProvider: string): boo
 	if (q === r) return true;
 	if (isAnthropicProvider(r) && isAnthropicProvider(q)) return true;
 	if (isCodexProvider(r) && isCodexProvider(q)) return true;
+	if ((q === "agy" && r === "google") || (q === "google" && r === "agy")) return true;
 	return false;
 }
 

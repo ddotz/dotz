@@ -42,6 +42,8 @@ function familyOf(id: string): { family: string; version: number[] } | undefined
 	if (m) return { family: `gpt-${m[2]}`, version: numbers(m[1]) };
 	m = /^([a-z]+)-v(\d+(?:\.\d+)?)-([a-z]+)/.exec(id);
 	if (m) return { family: `${m[1]}-${m[3]}`, version: numbers(m[2]) };
+	m = /^gemini-(\d+(?:\.\d+)?)-([a-z]+)/.exec(id);
+	if (m) return { family: `gemini-${m[2]}`, version: numbers(m[1]) };
 	return undefined;
 }
 const compare = (a: number[], b: number[]): number => {

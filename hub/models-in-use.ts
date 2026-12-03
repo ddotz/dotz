@@ -59,7 +59,7 @@ export function liveModelsInUse(): InUseRow[] {
 		lanesDefault: effectiveRoleModel(runningModel("lane", selectorOf(lanesModel())), "primary", "lane"),
 		lookups: effectiveRoleModel(lookupModel(), "lookup", "orchestrator"),
 		workers: effectiveRoleModel(workerModel(), "worker", "lane"),
-		lanes: running.map(l => ({ name: l.name, title: l.title, configured: runningModel("lane", l.model), active: l.activeModel && runningModel("lane", l.activeModel), worker: laneWorkerModel(l), activeWorker: l.activeWorkerModel })),
+		lanes: running.map(l => ({ name: l.name, title: l.title, configured: runningModel("lane", l.model), active: l.activeModel && runningModel("lane", l.activeModel), worker: effectiveRoleModel(laneWorkerModel(l), "worker", "lane"), activeWorker: l.activeWorkerModel && runningModel("lane", l.activeWorkerModel) })),
 		replyDefault: replyDefault(s),
 		replies,
 		outlang: outlangModel(),

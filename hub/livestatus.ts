@@ -11,13 +11,14 @@
 // and after MAX_MS. `source` is the session that runs the turn (a conversation session's own source, not main's), so its
 // turn_end is the one that ends the wait. A web line that was posted is finalized with an empty progress note (the page drops it).
 import { subagentLists } from "./activity.ts";
-import { log } from "./config.ts";
+import { cfg, log } from "./config.ts";
 import * as discord from "./discord.ts";
 import { activityItems, onEmit } from "./events.ts";
 import { msg } from "./i18n.ts";
 import { lanes } from "./lanes.ts";
 
 export const FIRST_AFTER_MS = 5 * 60_000;
+export const liveStatusEnabled = (): boolean => Reflect.get(cfg, "live_status") === true;
 const EVERY_MS = 5 * 60_000;
 // After the first report a milestone (a lane or task worker started or finished) is reported at the next check instead
 // of waiting out EVERY_MS (owner 2026-10-19: "진행보고도 이전 비서처럼": a reply at each milestone, at most every 5 min otherwise).
@@ -26,7 +27,6 @@ const CHECK_MS = 30_000;
 const MAX_MS = 6 * 3600_000;
 const TEXT_MAX = 400;
 const STEP_MAX = 40;
-const RECENT_MAX = 3;
 const TYPING_MS = 8000;
 
 // One reporter per target. While it is the entry of `active` it owns the target; a tick checks that before and after
@@ -55,6 +55,9 @@ const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…
 
 // An upload is stored as "<12-character id>-<name>" (files.ts); the id is no word the owner knows.
 const UPLOAD_NAME = /\b[a-z0-9]{12}-\S/i;
+// Synthetic tool UI titles (e.g. agy's "File ..foo_bar.md") are file names, not human progress summaries.
+const FILE_TITLE = /^(?:file|read|edit|write|view)\s+\.{2}/i;
+const escapeInline = (s: string): string => s.replace(/([_*~`])/g, "\\$1");
 const TOOL_KINDS: [RegExp, keyof ReturnType<typeof msg>["liveTool"]][] = [
 	[/^web_?search/i, "web"],
 	[/^(web|fetch|browser|http)/i, "fetch"],
@@ -75,7 +78,7 @@ function ownWords(r: { said?: boolean; intent?: string }): string {
 	if (!r.said) return "";
 	// An absolute path reads as its file name: the owner knows the file, not the folders above it.
 	const t = (r.intent ?? "").replace(/\s+/g, " ").trim().replace(/(?:~?\/[^\s/]+)+\/([^\s/]+)/g, "$1");
-	return /^[\x21-\x7e]*$/.test(t) || UPLOAD_NAME.test(t) ? "" : t;
+	return /^[\x21-\x7e]*$/.test(t) || UPLOAD_NAME.test(t) || FILE_TITLE.test(t) ? "" : t;
 }
 
 // The tool calls of a source's current turn since `since` (oldest first, repeats folded), with when each was made;
@@ -103,11 +106,11 @@ function list(items: string[], max: number): string {
 // What a report says, and whether it says anything new: a tool call since the last report, or a changed current step,
 // lane or worker list (`state`, compared with the last report's). "Now" is the turn's latest step; "recent" is the newest
 // of the steps in the model's words made after the previous report, with the other calls counted; none means no section.
-function liveReport(live: { source: string; since: number; lastAt: number }): { state: string; running: string; moved: boolean; text: string } {
+function liveReport(live: { source: string; since: number; lastAt: number; web?: boolean }): { state: string; running: string; moved: boolean; text: string } {
 	const steps = turnSteps(live.source, live.since);
-	const now = steps.pop()?.t ?? "";
+	const rawNow = steps.pop()?.t ?? "";
+	const now = !live.web && rawNow ? escapeInline(short(rawNow, STEP_MAX)) : short(rawNow, STEP_MAX);
 	const between = steps.filter(s => s.at >= live.lastAt);
-	const recent = between.filter(s => s.own).slice(-RECENT_MAX).map(s => short(s.t, STEP_MAX));
 	const laneNames = [...lanes.values()].filter(l => l.status === "working" && `lane:${l.name}` !== live.source).map(l => l.name);
 	const workers = Object.values(subagentLists())
 		.flat()
@@ -115,7 +118,7 @@ function liveReport(live: { source: string; since: number; lastAt: number }): { 
 		.map(s => `${s.agent && s.agent !== "task" ? s.agent : s.id}${s.description ? `: ${short(s.description, 28)}` : ""}`);
 	const parts = [now, list(laneNames, 4), list(workers, 3)] as const;
 	const minutes = Math.round((Date.now() - live.since) / 60_000);
-	return { state: parts.join("\n"), running: parts.slice(1).join("\n"), moved: between.length > 0, text: short(msg().liveStatus(minutes, ...parts, recent, recent.length ? between.length - recent.length : 0), TEXT_MAX) };
+	return { state: parts.join("\n"), running: parts.slice(1).join("\n"), moved: between.length > 0, text: short(msg().liveStatus(minutes, ...parts, [], 0), TEXT_MAX) };
 }
 
 // The wait is over: the turn ended, a real message (not the progress edit) reached the channel, or MAX_MS passed.
@@ -172,8 +175,8 @@ export function begin(target: string, source: string, web = false): void {
 		return;
 	}
 	const live: Live = { web, key, source, since, turnFrom: since, lastAt: since, inflight: Promise.resolve() };
-	live.timer = setTimeout(() => void tick(target, live), FIRST_AFTER_MS);
-	live.typing = setInterval(() => (active.get(key) !== live ? end(target, live) : over(target, live) ? finish(target, live) : live.web || discord.typing(target)), TYPING_MS);
+	if (liveStatusEnabled()) live.timer = setTimeout(() => void tick(target, live), FIRST_AFTER_MS);
+	if (!web || liveStatusEnabled()) live.typing = setInterval(() => (active.get(key) !== live ? end(target, live) : over(target, live) ? finish(target, live) : live.web || discord.typing(target)), TYPING_MS);
 	active.set(key, live);
 }
 

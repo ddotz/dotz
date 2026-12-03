@@ -271,7 +271,7 @@
   "settings.fb.full": "더 넣을 수 없어요",
   "settings.fb.add": "대체 모델 추가",
   "settings.fb.how_workers": "실행 중인 서브에이전트는 다음 시작부터 반영돼요.",
-  "settings.fb.how_claude": "Claude Code는 Anthropic 모델만, 조건 없이 넘어가요.",
+  "settings.fb.how_plain": "{name}는 자체 모델만, 조건 없이 넘어가요.",
   "settings.fb.list_aria": "{name} 대체 모델 순서",
   "settings.app.shared_photos": "사진 {n}장을 붙였어요",
   "settings.app.shared_files": "파일 {n}개를 붙였어요",

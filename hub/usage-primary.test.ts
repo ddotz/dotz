@@ -76,4 +76,7 @@ test("empty selector leaves quota unchanged and bare model ids infer provider", 
 	expect(withPrimaryQuota(base, "")).toBe(base);
 	expect(parseModelTarget("claude-opus-5-5:medium")).toEqual({ provider: "anthropic", model: "claude-opus-5-5" });
 	expect(parseModelTarget("gpt-5.3-codex")).toEqual({ provider: "codex", model: "gpt-5.3-codex" });
+	const googleOnAgy = withPrimaryQuota({ providers: [ANTHROPIC, AGY], unavailable: [] }, "google/gemini-4-neon:high");
+	expect(googleOnAgy.providers[0]!.provider).toBe("agy");
+	expect(googleOnAgy.primary?.limit_ids).toEqual(["agy:gemini:5h", "agy:gemini:7d"]);
 });

@@ -183,7 +183,20 @@ function itemsOf(lines: string[]): TranscriptItem[] {
 			continue;
 		}
 		const m = e?.type === "message" ? e.message : undefined;
-		if (!m) continue;
+		if (!m) {
+			const agy = e as { type?: string; created_at?: string; thinking?: string; content?: string; tool_calls?: { name?: string; args?: Record<string, unknown> }[] };
+			if (agy?.type === "PLANNER_RESPONSE") {
+				const ts = String(agy.created_at ?? "");
+				if (typeof agy.thinking === "string" && agy.thinking.trim()) items.push({ ts, type: "thinking", text: scrub(agy.thinking.trim()) });
+				if (typeof agy.content === "string" && shownText(agy.content).trim()) items.push({ ts, type: "text", text: scrub(shownText(agy.content).trim()) });
+				for (const tc of Array.isArray(agy.tool_calls) ? agy.tool_calls : []) {
+					const intent = typeof tc.args?.toolSummary === "string" ? tc.args.toolSummary : undefined;
+					const label = summary(tc.args, intent);
+					items.push({ ts, type: "tool_call", tool: tc.name, intent: scrub(label), text: label ? `${tc.name}: ${scrub(label)}` : String(tc.name ?? ""), args: scrub(JSON.stringify(tc.args ?? {}, null, 2)) });
+				}
+			}
+			continue;
+		}
 		const ts = String(e.timestamp ?? "");
 		if (m.role === "user") {
 			const text = ownerView(joined(m.content));

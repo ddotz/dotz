@@ -25,7 +25,10 @@ const accGroup = id => ((ACC && ACC.providers) || []).find(x => x.id === id);
 // A provider's 전환 규칙 row: the first rule's sentence (and how many more) with 편집. In 고정 it stays, and says the rules rest until 자동 전환.
 const accRulesRow = (pid, lines, resting) => el("div", { class: "li", "data-acc-rules": pid }, accTx(TX("connect.rules.title"), [lines.length ? lines[0].text : TX("connect.rules.none"), lines.length > 1 ? TX("settings.upd.more_n", { n: lines.length - 1 }) : "", resting ? TX("connect.rules.resting") : ""].filter(Boolean).join(" · ")),
   liEnd(el("button", { class: "btn tonal inrow", type: "button", onclick: () => rulesDialog(pid) }, TX("connect.edit"))));
-const accLabel = id => { const a = ACC && ACC.accounts.find(x => x.name === id || x.alias === id); return a ? accName(a.label || a.alias || a.name) : id; };
+const accLabel = id => {
+  const a = ACC && (ACC.accounts.find(x => x.name === id || x.alias === id) || (ACC.providers || []).flatMap(g => g.accounts || []).find(x => x.name === id || x.label === id));
+  return a ? accName(a.label || a.alias || a.name) : id;
+};
 // `err` (a dialog's usErr note): a failure stays in that dialog; without it a failure is a toast
 const accMut = (btn, call, msg, close, err) => {
   const run = async () => { ACC = await call(); if (close) close(); if (msg) toast(msg); accPaint(); if (current === "usage") loadQuota(); return true; };

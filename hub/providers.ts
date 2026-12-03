@@ -13,13 +13,13 @@ import { mergeSameAccount } from "./accounts-providers.ts";
 import { writeOmoPin } from "./omo-pin.ts";
 import { hardPinned, stickyAccount } from "./account-sticky.ts";
 import { labeledAccountView } from "./accounts-api.ts";
-import { apiBudget } from "./api-budget.ts";
+import { apiBudget, budgetSettings } from "./api-budget.ts";
 import { runLimited } from "./run-limited.ts";
 import { agyModels, agyRateLimits, agyUsage, resetsInMs, withAgy } from "./agy-usage.ts";
 import { codexUsage, withCodex } from "./codex-usage.ts";
 import { setModelsReader } from "./role-defaults.ts";
 import { activeModelForQuota, withPrimaryQuota } from "./usage-primary.ts";
-import { type CredentialStore, loginVia, OMP_LOGIN_BLOCKED, usesOmo, usesOmp } from "./credential-stores.ts";
+import { type CredentialStore, hasCredentialStore, loginVia, OMP_LOGIN_BLOCKED, usesOmo, usesOmp } from "./credential-stores.ts";
 import { heldLimits, readReports, readUsageJson } from "./usage-last.ts";
 import { useField } from "./usage-share.ts";
 import { type AccountReport, AccountUsage, type ClaudeResets, type QuotaLimit, cliTokensSettled, ompAccounts, ompStanding, scopeOf, subscriptionAccount, subscriptionAccounts } from "./usage-account.ts";
@@ -231,15 +231,16 @@ export const authInfos = async (): Promise<StoredAuth[]> =>
 	})) ?? [];
 
 // A failed read shows the last good reports, marked stale (hub/usage-last.ts), and logs why once per failure streak.
-const usageReports = async (): Promise<OmpUsageReport[]> => (await cached("usage", () => readReports(() => readUsageJson<OmpUsageReport>(OMP)))) ?? [];
+const usageReports = async (): Promise<OmpUsageReport[]> => (usesOmp() ? (await cached("usage", () => readReports(() => readUsageJson<OmpUsageReport>(OMP)))) ?? [] : []);
 
 // The Anthropic limits of the account the role really runs on (hub/usage-account.ts): OmO's own subscription account
-// under OmO, else omp's login. `force` asks again sooner (a 429 just happened). Undefined: nothing to read.
+// under OmO (or Claude CLI keychain login under Claude Code), else omp's login. `force` asks again sooner (a 429 just happened). Undefined: nothing to read.
 const accountUsage = new AccountUsage();
 // An account switch: the account it lands on is read again at once (main.ts calls this from the switch listener).
 export const forgetAccountUsage = (name: string): void => accountUsage.forget(name);
 export async function anthropicUsage(role: "orchestrator" | "lane" = "orchestrator", force = false): Promise<AccountReport | undefined> {
-	const acct = runtimeIdOf(role) === "omo" ? subscriptionAccount(undefined, undefined, stickyAccount(), hardPinned()) : undefined;
+	const id = runtimeIdOf(role);
+	const acct = id === "omo" || id === "claude" ? subscriptionAccount(undefined, undefined, stickyAccount(), hardPinned()) : undefined;
 	if (acct) return accountUsage.report(acct, force);
 	if (force) invalidate();
 	return ompStanding(ompAccounts(await usageReports()));
@@ -268,6 +269,7 @@ export async function usageSnapshot(): Promise<Record<string, { five_hour_left?:
 type LoginProvider = { id: string; name: string };
 let loginCatalog: { via: "omo" | "omp"; list: LoginProvider[] } | undefined;
 export async function loginProviders(): Promise<LoginProvider[]> {
+	if (!hasCredentialStore()) return [];
 	const via = loginVia();
 	if (loginCatalog?.via === via) return loginCatalog.list;
 	const j = via === "omo" ? (await omoLoginProviders())?.map(p => ({ ...p, id: dotzProvider(p.id) })) : await ompJson<LoginProvider[]>(["auth-broker", "list", "--json"]);
@@ -312,7 +314,8 @@ export function buildProviders(input: { auth: AuthInfo[]; env: Record<string, st
 
 export async function listProviders(inUse: Set<string>): Promise<{ providers: (ProviderRow & { via: CredentialStore })[]; addable: AddableProvider[]; login_via: CredentialStore }> {
 	const auth = await authInfos();
-	const built = buildProviders({ auth, env: process.env, models: await availableModels(), catalog: await loginProviders(), inUse });
+	const models = (await availableModels()).filter(m => m.provider !== "agy");
+	const built = buildProviders({ auth, env: process.env, models, catalog: await loginProviders(), inUse });
 	return { ...built, login_via: loginVia(), providers: built.providers.map(p => ({ ...p, via: auth.find(a => a.provider === p.id)?.via ?? loginVia() })) };
 }
 
@@ -719,15 +722,14 @@ export function buildQuota(reports: OmpUsageReport[], credentialed: string[], no
 }
 
 async function readQuota() {
-	// a Claude CLI login kept in the keychain: its token is read in the background first, so the usage below has it
-	subscriptionAccounts();
-	await cliTokensSettled();
-	const rows = (await listProviders(new Set())).providers;
-	const read = await usageReports();
-	const anthropic = runtimeIdOf("orchestrator") === "omo" ? [await anthropicUsage()].filter(r => r !== undefined) : ompAccounts(read);
-	const reports = [...anthropic, ...read.filter(r => r.provider !== "anthropic")];
-	const [budget, codex, agy] = await Promise.all([apiBudget().catch(() => undefined), codexUsage(), agyUsage()]);
-	return { fetched_at: Date.now(), ...withPrimaryQuota(withAgy(withCodex(buildQuota(reports, rows.filter(r => r.auth !== "none").map(r => r.id), Date.now(), Object.fromEntries(rows.map(r => [r.id, r.name]))), codex), agy), activeModelForQuota()), ...(budget ? { budget } : {}), ...useField(), ...(runtimeIdOf("orchestrator") === "omo" ? { account: labeledAccountView() } : {}) };
+	const orchId = runtimeIdOf("orchestrator"), claudeOn = usesOmo() || usesOmp() || rolesOn("claude");
+	if (claudeOn) { subscriptionAccounts(); await cliTokensSettled(); }
+	const rows = (await listProviders(new Set())).providers, read = await usageReports();
+	const anthropic = !claudeOn ? [] : orchId === "omo" || orchId === "claude" ? [await anthropicUsage()].filter(r => r !== undefined) : ompAccounts(read);
+	const reports = [...anthropic, ...read.filter(r => r.provider !== "anthropic")], bs = budgetSettings();
+	const wantBudget = claudeOn || rows.some(r => r.id === "anthropic" && r.auth !== "none") || bs.monthly_usd !== null || bs.admin_key.present;
+	const [budget, codex, agy] = await Promise.all([wantBudget ? apiBudget().catch(() => undefined) : undefined, usesOmo() || usesOmp() || rolesOn("codex") ? codexUsage() : undefined, agyUsage()]);
+	return { fetched_at: Date.now(), ...withPrimaryQuota(withAgy(withCodex(buildQuota(reports, rows.filter(r => r.auth !== "none").map(r => r.id), Date.now(), Object.fromEntries(rows.map(r => [r.id, r.name]))), codex), agy), activeModelForQuota()), ...(budget ? { budget } : {}), ...useField(), ...(orchId === "omo" ? { account: labeledAccountView() } : {}) };
 }
 
 // GET /api/quota answers from the last read, never waiting on a CLI, the keychain or the usage endpoint (only the very first

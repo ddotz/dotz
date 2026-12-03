@@ -28,7 +28,7 @@ import { anthropicUsage, forgetAccountUsage, refreshQuota } from "./providers.ts
 import { runningModel } from "./runtime/index.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { omoUnblockAccount } from "./runtime/omo-login.ts";
-import { parseModelTarget, primaryLimitsFor } from "./usage-primary.ts";
+import { isAnthropicProvider, parseModelTarget, primaryLimitsFor } from "./usage-primary.ts";
 
 type Role = "orchestrator" | "lane";
 type Session = { liftLimit: () => boolean; limitPaused: () => boolean; limitModel: () => string };
@@ -49,6 +49,7 @@ export const liftEnv = {
 			const usable = active.length > 0 && active.every(l => (l.remaining ?? 0) >= 1);
 			return { account: "agy", omo: false, usable, spentScopes: [] };
 		}
+		if (models.length && !models.some(m => isAnthropicProvider(parseModelTarget(runningModel(role, m)).provider))) return undefined;
 		const r = await anthropicUsage(role, true).catch(() => {
 			// an unreadable report lifts nothing: undefined means "no word"
 			return undefined;

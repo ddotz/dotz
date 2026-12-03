@@ -86,11 +86,11 @@ function runAction(r, t = target) {
     if (r.kind === "working" || (r.kind === "waiting" && (r.reason === "work" || r.reason === "recover"))) return null;
     if (r.kind === "error" && r.reason === "work") return { label: TX("home.wk.retry"), run: ev => workRetry(r.work, ev.currentTarget) };
   }
-  if (isMailT(t) || isQuickT(t)) return null;
   // idle with tasks left only says why; no 계속하기 button (owner 2026-10-28: "계속하기 버튼 너무 거슬린다") - a message continues it.
   if (isLaneT(t)) return r.kind === "error" || r.kind === "stopped" ? { label: TX("misc.run.restart"), run: ev => runLaneRestart(laneOf(t), ev.currentTarget) } : null;
-  if (r.kind === "limited" || r.kind === "error") return { label: r.kind === "limited" ? TX("misc.retry_now") : TX("misc.retry"), run: ev => orchResume(ev.currentTarget) };
-  if (r.kind === "stopped") return { label: TX("misc.run.restart"), run: ev => runRestart(ev.currentTarget) };
+  if (r.kind === "limited" || r.kind === "error") return { label: r.kind === "limited" ? TX("misc.retry_now") : TX("misc.retry"), run: ev => orchResume(ev.currentTarget, t) };
+  if (isMailT(t) || isQuickT(t)) return null;
+  if (r.kind === "stopped") return { label: TX("misc.run.restart"), run: ev => runRestart(ev.currentTarget, t) };
   return null;
 }
 // The live tag of a report: the conversation's state now. `of` is the session the report came from, else the open conversation.
@@ -167,9 +167,9 @@ async function runAskGo() {
   if (d) return noticeOpenId(d.id);
   toast(TX("misc.run.ask_missing"));
 }
-// 다시 시작 (a stopped session): the gateway's restart, the same as the stopped banner (08-home.js).
-const runRestart = btn => busy(btn, async () => {
-  await api("/api/orchestrator/restart", "POST", {});
+// 다시 시작 (a stopped session): that conversation's restart (or main's), the same as the stopped banner (08-home.js).
+const runRestart = (btn, t = "") => busy(btn, async () => {
+  await api("/api/orchestrator/restart", "POST", t ? { target: t } : {});
   toast(TX("misc.run.restarting"));
   scheduleState();
 });

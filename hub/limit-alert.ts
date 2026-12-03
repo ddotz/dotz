@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { DATA_DIR, writeAtomic } from "./config.ts";
 import { authFile } from "./apikey-policy.ts";
 import { OWNER_RETRY_MS, type ProviderErrorKind } from "./providers.ts";
+import { parseModelTarget } from "./usage-primary.ts";
 import { loginBlockedKo, PROVIDER_BACK_KO } from "./watchtext.ts";
 
 export type LimitKind = "auth" | "billing" | "limit" | "error";
@@ -37,7 +38,7 @@ export function limitAccount(err: string, model: string): string {
 	const named = err.match(/account\s+['"]([^'"]+)['"]/i)?.[1];
 	return named ?? (model.split("/")[0] || "unknown");
 }
-export const providerOf = (model: string): string => model.split("/")[0] || "anthropic";
+export const providerOf = (model: string): string => parseModelTarget(model).provider || "unknown";
 
 // Records one blocked turn. `alert` is true when the owner should be told; `failures` counts the blocked turns of this agent.
 // `hold`: the caller tells the owner later, or not at all when the episode ends first (markTold records the actual send).

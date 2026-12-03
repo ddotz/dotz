@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR } from "./config.ts";
+import { cfg, DATA_DIR } from "./config.ts";
 import { emitEventActivity } from "./activity.ts";
 import * as discord from "./discord.ts";
 import { emitActivity } from "./events.ts";
@@ -16,6 +16,7 @@ const requests: Req[] = [];
 let server: ReturnType<typeof Bun.serve>;
 
 beforeAll(() => {
+	Reflect.set(cfg, "live_status", true);
 	server = Bun.serve({
 		port: 0,
 		async fetch(req) {
@@ -31,6 +32,7 @@ beforeAll(() => {
 	discord.channels.work["111"] = "proj";
 });
 afterAll(() => {
+	Reflect.deleteProperty(cfg, "live_status");
 	server.stop(true);
 	globalThis.fetch = realFetch;
 	delete process.env.DOTZ_DISCORD_API;
@@ -87,7 +89,7 @@ test("progress: typing throughout, one message at 5 min edited when something mo
 	expect(posted.map(p => Math.round((p.at - t0) / 60_000))).toEqual([5, 10, 22]);
 	expect(posted[0]!.body!.content).toMatch(/\b5\b/);
 	expect(posted[0]!.body!.content).toMatch(/: 테스트 실행하는 중\n/);
-	expect(posted[0]!.body!.content.split("\n")).toContain("- 설정 파일 읽는 중");
+	expect(posted[0]!.body!.content).not.toContain("최근 작업:");
 	expect(posted[0]!.body!.content).toContain("w1: LiveStatusLine 구현");
 	expect(posted[1]!.body!.content).toContain("커밋 정리하는 중");
 	expect(posted[1]!.body!.content).not.toContain("설정 파일");
@@ -113,7 +115,7 @@ test("after the first report a worker finishing is reported within a minute, not
 	expect(reports()[1]!.body!.content).not.toContain("w2: 빌드");
 });
 
-test("the note says plain steps: no raw tool name, query or upload file name, at most three recent ones and a count of the rest", async () => {
+test("the note says plain steps: no raw tool name, query, upload or synthetic File title, no recent list, and underscores are escaped on Discord", async () => {
 	await run(1); // the previous answer is not this wait's
 	requests.length = 0;
 	const raw = (tool: string, intent: string, said = false) => emitActivity({ ts: new Date(Date.now()).toISOString(), kind: "activity", source: "lane:live-test", type: "tool_call", tool, text: intent ? `${tool}: ${intent}` : tool, intent, ...(said ? { said } : {}) });
@@ -124,21 +126,36 @@ test("the note says plain steps: no raw tool name, query or upload file name, at
 			raw("web_search", "민법 제1조 조문");
 			raw("read", `/Users/x/uploads/2026-11-05/${upload}`);
 			raw("read", `${upload} 확인`, true);
+			raw("read", "File ..미래_곡정보_r1.md", true);
 			raw("eval", "eval", true);
 			toolCall("환율 확인");
-			toolCall("집계 확인");
-			toolCall("평가액 계산");
-			toolCall("기준서 원문 확보");
-			raw("mcp__custom-tools__eval", "");
+			toolCall("집계_확인_r1");
 		}
 	});
 	await discord.send("ch:111", "answer");
 	await discord.clearProgress("ch:111");
 	const note = reports()[0]!.body!.content;
-	expect(note.split("\n").filter(l => l.startsWith("- ")).slice(0, 3)).toEqual(["- 집계 확인", "- 평가액 계산", "- 기준서 원문 확보"]);
-	expect(note).toContain(`: ${msg().liveTool.run}\n`);
-	expect(note).toMatch(/\b4\b/);
-	for (const leak of ["eval", "web_search", "제137조", "mw2u0t1gz8ef", ".jpg"]) expect(note).not.toContain(leak);
+	expect(note.split("\n").filter(l => l.startsWith("- "))).toEqual([]);
+	expect(note).toContain("집계\\_확인\\_r1");
+	for (const leak of ["eval", "web_search", "제137조", "mw2u0t1gz8ef", ".jpg", "File ..", "최근 작업"]) expect(note).not.toContain(leak);
+	await run(1);
+});
+
+test("by default (live_status unset), no 5-min progress message is sent while typing still runs", async () => {
+	Reflect.deleteProperty(cfg, "live_status");
+	requests.length = 0;
+	try {
+		livestatus.begin("ch:111", "lane:live-test");
+		await run(7, m => {
+			if (m === 1) toolCall("설정 확인 중");
+		});
+		await discord.send("ch:111", "done");
+		await discord.clearProgress("ch:111");
+		expect(reports()).toEqual([]);
+		expect(requests.filter(typing).length).toBeGreaterThan(20);
+	} finally {
+		Reflect.set(cfg, "live_status", true);
+	}
 	await run(1);
 });
 

@@ -33,18 +33,20 @@ import { json, body } from "./routes-util.ts";
 import { activeFleetLaunch } from "./fleet-launch.ts";
 import { launchWait, waitingLanes } from "./lanelimits.ts";
 import { msg } from "./i18n.ts";
-import { runtimeFor } from "./runtime/index.ts";
+import { runningModel, runtimeFor, RUNTIME_PROVIDERS } from "./runtime/index.ts";
+import { effectiveRoleModel } from "./role-defaults.ts";
+import { isAnthropicProvider, parseModelTarget } from "./usage-primary.ts";
 
 // Lanes are the expensive work, and the omp budget gate only sees task-tool workers, so lane launches check the quota here.
 // Every decision (go / blocked / forced / unknown) leaves exactly one hub.log line.
 // A refusal carries the 5h window's reset time when the usage report has it (the deferred work's resume_at).
-export async function budgetProblem(name: string, est: number, force: boolean): Promise<{ text: string; resetAt?: number } | undefined> {
+export async function budgetProblem(name: string, est: number, force: boolean, model?: string): Promise<{ text: string; resetAt?: number } | undefined> {
 	if (force) {
 		log(budgetLine(name, est, undefined, undefined, "forced"));
 		return undefined;
 	}
-	// agy lanes run on the owner's Google login, whose limits dotz cannot read: the Anthropic window says nothing about them.
-	if (runtimeFor("lane").id === "agy") {
+	const laneModel = runningModel("lane", model || selectorOf(lanesModel()));
+	if (runtimeFor("lane").id === "agy" || !isAnthropicProvider(parseModelTarget(laneModel).provider)) {
 		log(budgetLine(name, est, undefined, undefined, "not anthropic"));
 		return undefined;
 	}
@@ -102,9 +104,16 @@ async function escalateRoute(b: Record<string, unknown>): Promise<Response> {
 	if (!step || !reason) return json({ error: "step and reason are required: the hard step in your words and why your model is not enough for it" }, 400);
 	const lane = asker.startsWith("lane:") ? lanes.get(asker.slice(5)) : undefined;
 	if (asker.startsWith("lane:") && !lane) return json({ error: `no session ${asker}` }, 404);
-	const current = selectorOf(parseSelector(sessionModel(asker)));
-	const configured: Configured[] = [{ role: "orchestrator", selector: selectorOf(orchestratorModel()) }, { role: "lanes", selector: selectorOf(lanesModel()) }, { role: "workers", selector: workerModel() }];
-	const offer = pickCandidate({ current, configured, available: await availableModels(), ownerOnly: s => ownerOnlyModel(s) });
+	const current = runningModel(lane ? "lane" : "orchestrator", sessionModel(asker));
+	const configured: Configured[] = [
+		{ role: "orchestrator", selector: effectiveRoleModel(runningModel("orchestrator", selectorOf(orchestratorModel())), "primary", "orchestrator") },
+		{ role: "lanes", selector: effectiveRoleModel(runningModel("lane", selectorOf(lanesModel())), "primary", "lane") },
+		{ role: "workers", selector: effectiveRoleModel(workerModel(), "worker", "lane") },
+	];
+	const allModels = await availableModels();
+	const allowed = RUNTIME_PROVIDERS[runtimeFor("lane").id];
+	const scoped = allowed ? allModels.filter(m => allowed.includes(m.provider)) : allModels;
+	const offer = pickCandidate({ current, configured, available: scoped.length ? scoped : allModels, ownerOnly: s => ownerOnlyModel(s) });
 	const handover = lane ? { brief: join(paths.lanes, lane.name, "brief.md"), report: join(paths.lanes, lane.name, "report.md") } : {};
 	const r = await e.propose({ asker, cwd: lane?.cwd ?? String(b.cwd ?? ""), current, offer, step, reason, est: estimateOf(b.est), ...handover });
 	log(`escalate: ${asker} on ${current} -> ${offer ?? "no candidate"}: ${"refused" in r ? `refused (${r.refused})` : "card posted"}`);

@@ -297,17 +297,24 @@ export async function routeSettings(req: Request, url: URL, parts: string[]): Pr
 	}
 	if (req.method === "POST" && parts[0] === "api" && parts[1] === "orchestrator" && (parts[2] === "restart" || parts[2] === "abort" || parts[2] === "resume")) {
 		try {
-			// resume: the owner's 재개 on a stopped or paused orchestrator (orchestrator.ts resumeNow); restart: a plain process restart
+			const t = String(((await body(req).catch(error => { if (error instanceof BodyError) throw error; return {}; })) as { target?: unknown }).target ?? "").trim();
+			const conv = t && t !== "main" && t !== "web" && t !== "chat" ? convs.forTarget(t) : undefined;
+			// resume: the owner's 재개 on a stopped or paused orchestrator (or conversation session); restart: a plain process restart.
 			// 중단 names the conversation the button was in: with one session per conversation that session's turn ends, not main's.
 			// A usage limit the owner already reset elsewhere is forgotten first (one usage read, only while paused on a limit), so the new process does not wait for it.
 			if (parts[2] === "resume") {
 				await checkUsageLimit(false).catch(() => false);
-				resumeNow("web 재개 (POST /api/orchestrator/resume)");
+				const why = "web 재개 (POST /api/orchestrator/resume)";
+				if (conv) conv.o.resumeNow(why);
+				else {
+					resumeNow(why);
+					for (const c of convs.conversations()) if (c.o.orch.status === "rate-limited" || c.o.orch.error) c.o.resumeNow(why);
+				}
 			} else if (parts[2] === "restart") {
 				const why = "web restart (POST /api/orchestrator/restart)";
-				await restartChecked(() => restartOrchestrator(why), () => resumeNow(why));
+				if (conv) await restartChecked(() => conv.o.restart(why), () => conv.o.resumeNow(why));
+				else await restartChecked(() => restartOrchestrator(why), () => resumeNow(why));
 			} else {
-				const t = String(((await body(req).catch(error => { if (error instanceof BodyError) throw error; return {}; })) as { target?: unknown }).target ?? "").trim();
 				return json(await stopAnswer(t ? convs.cancelFor(t) : cancelByOwner()));
 			}
 			return json({ ok: true });

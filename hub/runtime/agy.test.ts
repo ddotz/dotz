@@ -232,3 +232,40 @@ test("an agy quota banner sent as end_turn text becomes a rate error, while norm
 	u2.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Individual quota reached 오류는\n한도 도달 안내예요." } });
 	expect(u2.endTurn({ stopReason: "end_turn" }).find(e => e.type === "assistant")).toMatchObject({ stop: "stop" });
 });
+
+test("agy tool_call separates synthetic u.title from model toolSummary and tracks invoke_subagent lifecycle", () => {
+	const u = new AgyUpdates();
+	const readEvs = u.update({ sessionUpdate: "tool_call", toolCallId: "tc-read", name: "read_file", title: "File ..미래_곡정보_r1.md", rawInput: { Path: "/tmp/미래_곡정보_r1.md" } });
+	const readRow = readEvs.find(e => e.type === "activity");
+	expect(readRow && readRow.type === "activity" && readRow.row.said).toBeUndefined();
+
+	const runEvs = u.update({ sessionUpdate: "tool_call", toolCallId: "tc-run", name: "run_command", rawInput: { CommandLine: "bun test", toolSummary: "테스트 실행" } });
+	const runRow = runEvs.find(e => e.type === "activity");
+	expect(runRow && runRow.type === "activity" && runRow.row.said).toBe(true);
+
+	const spawnEvs = u.update({ sessionUpdate: "tool_call", toolCallId: "tc-sub", name: "invoke_subagent", rawInput: { TypeName: "research", Role: "Code Auditor", Prompt: "audit", Model: "flash" } });
+	expect(spawnEvs.find(e => e.type === "subagent")).toEqual({
+		type: "subagent",
+		update: { id: "tc-sub", agent: "research", description: "Code Auditor", model: "flash", status: "running" },
+	});
+
+	const doneSpawn = u.update({
+		sessionUpdate: "tool_call_update",
+		toolCallId: "tc-sub",
+		status: "completed",
+		rawOutput: JSON.stringify({ conversationId: "sub-1", logAbsoluteUri: "file:///tmp/sub-1.jsonl" }),
+	});
+	expect(doneSpawn.find(e => e.type === "subagent")).toEqual({
+		type: "subagent",
+		update: { id: "tc-sub", status: "running", transcript: "/tmp/sub-1.jsonl" },
+	});
+
+	u.update({ sessionUpdate: "tool_call", toolCallId: "tc-list", name: "manage_subagents", rawInput: { Action: "list" } });
+	const listed = u.update({
+		sessionUpdate: "tool_call_update",
+		toolCallId: "tc-list",
+		status: "completed",
+		rawOutput: JSON.stringify([{ conversationId: "sub-1", state: "idle" }]),
+	});
+	expect(listed.find(e => e.type === "subagent")).toEqual({ type: "subagent", update: { id: "tc-sub", status: "done" } });
+});
