@@ -167,7 +167,6 @@ async function runAskGo() {
   if (d) return noticeOpenId(d.id);
   toast(TX("misc.run.ask_missing"));
 }
-// 다시 시작 (a stopped session): that conversation's restart (or main's), the same as the stopped banner (08-home.js).
 const runRestart = (btn, t = "") => busy(btn, async () => {
   await api("/api/orchestrator/restart", "POST", t ? { target: t } : {});
   toast(TX("misc.run.restarting"));

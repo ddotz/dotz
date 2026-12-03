@@ -55,7 +55,6 @@ const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…
 
 // An upload is stored as "<12-character id>-<name>" (files.ts); the id is no word the owner knows.
 const UPLOAD_NAME = /\b[a-z0-9]{12}-\S/i;
-// Synthetic tool UI titles (e.g. agy's "File ..foo_bar.md") are file names, not human progress summaries.
 const FILE_TITLE = /^(?:file|read|edit|write|view)\s+\.{2}/i;
 const escapeInline = (s: string): string => s.replace(/([_*~`])/g, "\\$1");
 const TOOL_KINDS: [RegExp, keyof ReturnType<typeof msg>["liveTool"]][] = [

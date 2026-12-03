@@ -21,7 +21,6 @@ function limitName(l) {
   const n = m[1], rest = m[3];
   return /hour/i.test(m[2]) ? (rest ? TX("settings.limit.hours_of", { n, rest }) : TX("settings.limit.hours", { n })) : (rest ? TX("settings.limit.days_of", { n, rest }) : TX("settings.limit.days", { n }));
 }
-// The window name without the word 한도, for the usage lines at the top of an account card: 5시간, 7일, 7일 Opus, Gemini 5시간.
 const limitShort = l => {
   const m = /^Claude\s+(\d+)\s+(Hour|Day)s?\b\s*(.*)$/i.exec(l.label || "");
   if (m) {

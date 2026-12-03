@@ -106,7 +106,6 @@ const textOf = (content: unknown): string => {
 
 function toolRow(u: Json): ActivityRow {
 	const args = u.rawInput && typeof u.rawInput === "object" ? (u.rawInput as Json) : {};
-	// Only `args.toolSummary` is the model's own intent; `u.title` is agy's auto-generated UI label (e.g. "File ..foo.md").
 	const own = typeof args.toolSummary === "string" && args.toolSummary.trim() ? args.toolSummary : undefined;
 	const fallback = typeof u.title === "string" && u.title.trim() ? u.title : undefined;
 	const tool = String(u.name ?? u.kind ?? "tool");
@@ -116,7 +115,6 @@ function toolRow(u: Json): ActivityRow {
 
 type TrackedSubagent = { id: string; agent?: string; description?: string; model?: string; transcript?: string; status: "running" | "done" | "failed" | "aborted"; mtime?: number; tool?: string; intent?: string };
 
-/** Reads the tail of an agy subagent transcript to reflect live tool activity and completion. */
 function pollSubagentTranscript(s: TrackedSubagent): Partial<TrackedSubagent> | undefined {
 	if (!s.transcript || s.status !== "running") return undefined;
 	let mtime: number;
@@ -258,19 +256,22 @@ export class AgyUpdates {
 					} else if (action === "list") {
 						const m = text.match(/\[[\s\S]*\]/);
 						if (m) {
+							let items: Json[] = [];
 							try {
-								for (const item of JSON.parse(m[0]) as Json[]) {
-									const sid = this.subByConv.get(String(item?.conversationId ?? ""));
-									const sub = sid ? this.subagents.get(sid) : undefined;
-									if (!sub || sub.status !== "running") continue;
-									const st = String(item?.state ?? "");
-									if (st === "idle" || st === "stopped" || st === "killed") {
-										sub.status = st === "killed" ? "aborted" : "done";
-										out.push({ type: "subagent", update: { id: sub.id, status: sub.status } });
-									}
+								const parsed = JSON.parse(m[0]);
+								if (Array.isArray(parsed)) items = parsed;
+							} catch (e) {
+								if (!(e instanceof SyntaxError)) throw e;
+							}
+							for (const item of items) {
+								const sid = this.subByConv.get(String(item?.conversationId ?? ""));
+								const sub = sid ? this.subagents.get(sid) : undefined;
+								if (!sub || sub.status !== "running") continue;
+								const st = String(item?.state ?? "");
+								if (st === "idle" || st === "stopped" || st === "killed") {
+									sub.status = st === "killed" ? "aborted" : "done";
+									out.push({ type: "subagent", update: { id: sub.id, status: sub.status } });
 								}
-							} catch {
-								// list output was not JSON
 							}
 						}
 					}
@@ -456,8 +457,8 @@ class AgyProcess implements AgentProcess {
 		const decoder = new TextDecoder();
 		try {
 			for await (const chunk of this.proc.stderr) this.stderr = (this.stderr + decoder.decode(chunk, { stream: true })).slice(-4000);
-		} catch {
-			// the pipe closed with the process
+		} catch (e) {
+			if (!this.done) this.stderr = `${this.stderr}\n${e instanceof Error ? e.message : String(e)}`.slice(-4000);
 		}
 	}
 

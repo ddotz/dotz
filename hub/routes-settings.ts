@@ -299,9 +299,6 @@ export async function routeSettings(req: Request, url: URL, parts: string[]): Pr
 		try {
 			const t = String(((await body(req).catch(error => { if (error instanceof BodyError) throw error; return {}; })) as { target?: unknown }).target ?? "").trim();
 			const conv = t && t !== "main" && t !== "web" && t !== "chat" ? convs.forTarget(t) : undefined;
-			// resume: the owner's 재개 on a stopped or paused orchestrator (or conversation session); restart: a plain process restart.
-			// 중단 names the conversation the button was in: with one session per conversation that session's turn ends, not main's.
-			// A usage limit the owner already reset elsewhere is forgotten first (one usage read, only while paused on a limit), so the new process does not wait for it.
 			if (parts[2] === "resume") {
 				await checkUsageLimit(false).catch(() => false);
 				const why = "web 재개 (POST /api/orchestrator/resume)";
