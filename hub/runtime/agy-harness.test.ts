@@ -90,7 +90,8 @@ test("a coding lane runs on <lane dir>/agy holding only dotz's deny plugin and t
 	expect(Object.keys(hooks).sort()).toEqual(["PostToolUse", "PreInvocation", "PreToolUse", "SessionStart", "Stop"]);
 	const data = join(gem, "antigravity-cli", "plugin_data", "harness-foundation");
 	expect(hooks.SessionStart[0].command).toBe(`PLUGIN_ROOT='${h}' PLUGIN_DATA='${data}' HARNESS_AGENT_HOME='${data}' exec '${process.execPath}' '${join(PAYLOAD, "adapters", "agy", "hooks", "session-start.ts")}'`);
-	expect(hooks.PreToolUse[0]).toMatchObject({ matcher: "*", hooks: [{ type: "command", timeout: 15 }] });
+	expect(hooks.PreToolUse[0]).toMatchObject({ matcher: expect.stringContaining("run_command"), hooks: [{ type: "command", timeout: 15 }] });
+	expect(hooks.PreToolUse[0].matcher).not.toBe("*");
 	expect(hooks.PreToolUse[0].hooks[0].command).toEndWith(`'${join(PAYLOAD, "adapters", "agy", "hooks", "pre-tool-use.ts")}'`);
 });
 

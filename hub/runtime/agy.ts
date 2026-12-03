@@ -78,6 +78,8 @@ type Message = { jsonrpc: "2.0"; id?: number | string; method?: string; params?:
 // The owner's pick for every role on agy (2026-12-01); the configured models are OmO's and stay as they are.
 export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
 export const AGY_IMAGE_MODEL = "Nano Banana 2";
+export const AGY_TOOL_HYGIENE =
+	"Antigravity tool efficiency: Prefer `dotz_search` and `dotz_find` over `run_command` (`rg`/`grep`/`find`/`ls`) for code search and directory listing. `read_file` supports up to 800 lines / 46KB per call: read files <= 800 lines in a single call without narrow `StartLine`/`EndLine` slices, and avoid re-reading unchanged files within the same turn.";
 
 const IMAGE_MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
 const ALLOWED_IMAGE_MIMES = new Set(Object.values(IMAGE_MIME));
@@ -128,7 +130,8 @@ export function agyModel(selector: string): string {
 
 export function mcpServers(o: SpawnOpts): Json[] {
 	const { command, args, env } = dotzMcp(o);
-	return [{ name: "dotz", command, args, env: Object.entries(env).map(([name, value]) => ({ name, value })) }];
+	const merged = { ...env, DOTZ_RUNTIME: "agy" };
+	return [{ name: "dotz", command, args, env: Object.entries(merged).map(([name, value]) => ({ name, value })) }];
 }
 
 const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn: "stop", max_tokens: "length", cancelled: "aborted" };
@@ -572,7 +575,8 @@ class AgyProcess implements AgentProcess {
 	private openSession(init: Json): void {
 		const caps = init.agentCapabilities ?? {};
 		this.promptImages = Boolean(caps.promptCapabilities?.image);
-		const common = { cwd: this.o.cwd, mcpServers: mcpServers(this.o), ...(this.o.systemNote ? { _meta: { antigravity: { systemPrompt: { append: this.o.systemNote } } } } : {}) };
+		const append = [this.o.systemNote, AGY_TOOL_HYGIENE].filter(Boolean).join("\n\n");
+		const common = { cwd: this.o.cwd, mcpServers: mcpServers(this.o), ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}) };
 		const resume = this.o.resume && sessionIdOf(this.o.resume);
 		if (resume && caps.sessionCapabilities?.resume) this.request("session/resume", { ...common, sessionId: resume });
 		else if (resume && caps.loadSession) {

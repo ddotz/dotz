@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { mcpHandler, roleTools, type McpTool } from "./mcp-server.ts";
 
-const ROLE_ENV = ["DOTZ_LANE", "DOTZ_ORCHESTRATOR", "DOTZ_CONV"];
+const ROLE_ENV = ["DOTZ_LANE", "DOTZ_ORCHESTRATOR", "DOTZ_CONV", "DOTZ_RUNTIME"];
 const saved = Object.fromEntries(ROLE_ENV.map(k => [k, process.env[k]]));
 afterEach(() => {
 	for (const k of ROLE_ENV) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]);
@@ -20,6 +20,12 @@ test("a lane gets the lane tools, the orchestrator its own, any other process no
 	const main = roleTools().map(t => t.name);
 	expect(main).toEqual(expect.arrayContaining(["dotz_send", "dotz_lane", "dotz_watch", "dotz_schedule", "dotz_conv"]));
 	expect(main).not.toContain("dotz_main");
+	asRole({ DOTZ_LANE: "fk", DOTZ_RUNTIME: "agy" });
+	expect(roleTools().map(t => t.name).sort()).toEqual(["dotz_auth", "dotz_escalate", "dotz_find", "dotz_main", "dotz_merge", "dotz_recall", "dotz_search", "dotz_verify"]);
+	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "agy" });
+	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(["dotz_search", "dotz_find"]));
+	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "claude" });
+	expect(roleTools().map(t => t.name)).not.toContain("dotz_search");
 	asRole({});
 	expect(roleTools()).toEqual([]);
 });

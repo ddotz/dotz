@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { agy, AGY_IMAGE_MODEL, agyModel, AgyUpdates, installPlugin, promptBlocks, recentExchanges } from "./agy.ts";
+import { agy, AGY_IMAGE_MODEL, AGY_TOOL_HYGIENE, agyModel, AgyUpdates, installPlugin, promptBlocks, recentExchanges } from "./agy.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
 import { adapters } from "./index.ts";
 import { en } from "../i18n-en.ts";
@@ -106,11 +106,11 @@ test("a lane session opens with the dotz MCP server, the system note and the cho
 	const got = received(run.log);
 	const opened = got.find(m => m.method === "session/new")!.params;
 	expect(opened.cwd).toBe(run.dir);
-	expect(opened._meta).toEqual({ antigravity: { systemPrompt: { append: "steer mark rule" } } });
+	expect(opened._meta).toEqual({ antigravity: { systemPrompt: { append: `steer mark rule\n\n${AGY_TOOL_HYGIENE}` } } });
 	const server = opened.mcpServers[0];
 	expect(server.args[0]).toEndWith("extension/mcp-server.ts");
 	const env = Object.fromEntries(server.env.map((e: { name: string; value: string }) => [e.name, e.value]));
-	expect(env).toMatchObject({ DOTZ_LANE: "fk", DOTZ_AGENT_CWD: opened.cwd });
+	expect(env).toMatchObject({ DOTZ_LANE: "fk", DOTZ_AGENT_CWD: opened.cwd, DOTZ_RUNTIME: "agy" });
 	expect(env.DOTZ_KEY_VALUE).toBeUndefined();
 	expect(got.find(m => m.method === "session/set_model")!.params).toEqual({ sessionId: "s-1", modelId: "gemini-4-neon-high" });
 	expect(got.find(m => m.method === "permission-answer")!.params).toEqual({ outcome: { outcome: "selected", optionId: "yes" } });
@@ -167,7 +167,7 @@ test("the dotz MCP server agy starts lists the lane's tools", async () => {
 	const end = await run.until(turnEnds);
 	const answer = run.events.slice(0, end).findLast(e => e.type === "assistant");
 	const tools = answer?.type === "assistant" ? answer.text.split(",") : [];
-	expect(tools).toEqual(expect.arrayContaining(["dotz_verify", "dotz_merge", "dotz_auth", "dotz_escalate", "dotz_main", "dotz_recall"]));
+	expect(tools).toEqual(expect.arrayContaining(["dotz_verify", "dotz_merge", "dotz_auth", "dotz_escalate", "dotz_main", "dotz_recall", "dotz_search", "dotz_find"]));
 	expect(tools).not.toContain("dotz_send");
 });
 

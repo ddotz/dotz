@@ -2,7 +2,10 @@
 // dotz extension in its process (agy, hub/runtime/agy.ts). The tool definitions are the extension's (index.ts sessionTools),
 // picked by the same environment the hub gives the agent (DOTZ_LANE / DOTZ_ORCHESTRATOR, DOTZ_DIR, DOTZ_CONV); a process with
 // neither role lists no tools. Protocol: newline-delimited JSON-RPC 2.0 on stdin/stdout (MCP stdio transport), tools only.
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { sessionTools } from "./index.ts";
+import { searchTools } from "./search-tools.ts";
 
 type ToolResult = { content: { type: string; text: string }[]; isError?: boolean };
 export type McpTool = {
@@ -22,6 +25,9 @@ export function roleTools(): McpTool[] {
 	const tools: McpTool[] = [];
 	const host = { registerTool: (t: McpTool) => void tools.push(t), on() {}, sendMessage() {}, registerCommand() {} };
 	sessionTools(host);
+	if (tools.length > 0 && process.env.DOTZ_RUNTIME === "agy") {
+		tools.push(...searchTools(process.env.DOTZ_DIR ?? join(homedir(), ".dotz")));
+	}
 	return tools;
 }
 
