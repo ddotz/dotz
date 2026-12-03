@@ -305,15 +305,15 @@ export function collectSessions(since: number, opts: SourceOptions): Src[] {
 				if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") continue;
 				throw e;
 			}
-			let t: Record<string, any> = {};
+			let t: Record<string, unknown> = {};
 			try {
-				t = JSON.parse(readFileSync(join(store, "tasks", `${tid}.json`), "utf8"));
+				t = JSON.parse(readFileSync(join(store, "tasks", `${tid}.json`), "utf8")) as Record<string, unknown>;
 			} catch (e) {
 				const code = (e as NodeJS.ErrnoException)?.code;
 				if (code !== "ENOENT" && !(e instanceof SyntaxError)) throw e;
 			}
 			const name = t.name && t.name !== tid ? String(t.name) : String(t.task_summary ?? tid).slice(0, 40);
-			const rq = t.requested_model;
+			const rq = t.requested_model && typeof t.requested_model === "object" ? (t.requested_model as { provider?: unknown; model_id?: unknown }) : undefined;
 			const parent = typeof t.parent_session_id === "string" ? { parent: t.parent_session_id } : {};
 			for (const f of files) push({ file: join(dir, f), child: true, runtime: "omo", label: `task:${name} (${tid}) [OmO]`, ...(rq?.model_id ? { requested: `${rq.provider}/${rq.model_id}` } : {}), ...parent });
 		}
