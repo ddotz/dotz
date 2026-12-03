@@ -75,6 +75,15 @@ const subagents = new Map<string, Map<string, Subagent>>();
 // Transcript file of each subagent (`<source>\n<id>` -> path); server-side only, never sent to the UI.
 const transcripts = new Map<string, string>();
 const FINISHED_KEEP_MS = 10 * 60_000;
+type SubagentListener = (source: string, sub: Subagent, spawned: boolean) => void;
+const subagentListeners = new Set<SubagentListener>();
+export function onSubagentChange(fn: SubagentListener): () => void {
+	subagentListeners.add(fn);
+	return () => void subagentListeners.delete(fn);
+}
+function notifySubagent(source: string, sub: Subagent, spawned: boolean): void {
+	for (const fn of subagentListeners) fn(source, sub, spawned);
+}
 
 function purgeFinished(source: string, list: Map<string, Subagent>): void {
 	for (const [key, s] of list) {
@@ -90,7 +99,7 @@ function trackSubagent(source: string, u: SubagentUpdate): void {
 	if (!list) subagents.set(source, (list = new Map()));
 	const prev = list.get(u.id);
 	if (u.transcript) transcripts.set(`${source}\n${u.id}`, u.transcript);
-	list.set(u.id, {
+	const next: Subagent = {
 		id: u.id,
 		agent: u.agent ?? prev?.agent,
 		description: u.description ? scrub(u.description).slice(0, 120) : prev?.description,
@@ -102,9 +111,12 @@ function trackSubagent(source: string, u: SubagentUpdate): void {
 		name: u.name ?? prev?.name,
 		started_at: prev?.started_at ?? Date.now(),
 		updated_at: Date.now(),
-	});
+	};
+	list.set(u.id, next);
 	purgeFinished(source, list);
 	broadcast({ kind: "subagents", source, items: [...list.values()] });
+	const spawned = !prev && next.status === "running";
+	if (spawned || prev?.status !== next.status) notifySubagent(source, next, spawned);
 }
 
 // Task workers still running under one omp process (a lane's turn can end while its background workers keep going).
@@ -114,18 +126,33 @@ export const quietSubagents = (source: string, quietMs: number, at = Date.now())
 export function endSubagents(source: string): void {
 	const list = subagents.get(source);
 	if (!list) return;
+	const ended: Subagent[] = [];
 	for (const s of list.values()) {
 		if (s.status !== "running") continue;
 		s.status = "aborted";
 		s.updated_at = Date.now();
+		ended.push(s);
 	}
 	purgeFinished(source, list);
 	broadcast({ kind: "subagents", source, items: [...list.values()] });
+	for (const s of ended) notifySubagent(source, s, false);
 }
 
 export function subagentLists(): Record<string, Subagent[]> {
 	for (const [source, list] of [...subagents]) purgeFinished(source, list);
 	return Object.fromEntries([...subagents].map(([source, list]) => [source, [...list.values()]]));
+}
+
+export function findSubagent(id: string): Subagent | undefined {
+	let fallback: Subagent | undefined;
+	for (const [source, list] of [...subagents]) {
+		purgeFinished(source, list);
+		const hit = list.get(id);
+		if (!hit) continue;
+		if (hit.status === "running") return hit;
+		if (!fallback || hit.updated_at > fallback.updated_at) fallback = hit;
+	}
+	return fallback;
 }
 
 /** One source's subagents with each one's transcript file: what bgwork.ts builds omp's background-worker records from. */

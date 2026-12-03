@@ -33,6 +33,7 @@ import { errorAsk } from "./orch-error.ts";
 import { createBgWork, omoWorkById, sessionProjects } from "./bgwork.ts";
 import { createWorkRows } from "./workrows.ts";
 import { laneWork } from "./lanework.ts";
+import { bindSubWork, subWork } from "./subwork.ts";
 import { digest } from "./convdigest.ts";
 import { createPrompts, type Pending, type Reply, type WorkLink } from "./prompts.ts";
 import { runSettled, scheduleRan } from "./schedule-fire.ts";
@@ -148,7 +149,7 @@ function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => 
 			else convs.deliverTo(from, `${msg().handbackLead} ${text}`, { target: to, replyTo, handback: true, handedId });
 		},
 		// The deferral acknowledgement is the gateway speaking, not the answer: it must leave the deferred prompt open.
-		announce: (target, text, worker) => void systemNote(target, text, "deferred", worker).catch(e => log(`deferral note to ${target} failed: ${e}`)),
+		announce: (target, text, worker) => void (worker && subAnnouncer.has(target, worker) ? undefined : systemNote(target, text, "deferred", worker).catch(e => log(`deferral note to ${target} failed: ${e}`))),
 		interim: (target, text) => {
 			ledger.interim(target);
 			return out(target, text, undefined, { auto: true, session: key, keepsOpen: true }).then(r => r.delivered, e => (log(`note to ${target} failed: ${e}`), false));
@@ -257,12 +258,13 @@ export const workRows = createWorkRows({
 	find: id => {
 		if (id.startsWith("lane:")) return laneWork(id, name => lanes.get(name));
 		const projects = taskProjects(), omo = projects.length ? omoWorkById(id, projects) : null;
-		return omo || ([bgWork, ...convs.conversations().map(c => c.bg)].map(bg => bg.byId(id, [])).find(Boolean) ?? omo);
+		return omo || ([bgWork, ...convs.conversations().map(c => c.bg)].map(bg => bg.byId(id, [])).find(Boolean) ?? subWork(id) ?? omo);
 	},
 	answer: workAnswer,
 	replyOf: id => [queue, ...convs.conversations().map(c => c.queue)].map(q => q?.linkOf(id)?.replyTo).find(Boolean),
 	push: (items, at) => broadcast({ kind: "work", items, at }),
 });
+const subAnnouncer = bindSubWork({ mainCurrent: () => queue.current(), convOf: k => { const c = convs.get(k); return c && { primary: c.primary, current: () => c.queue.current() }; }, hasLane: n => lanes.has(n), post: (t, text, id, src) => systemNote(t, text, "subagent", id, src).catch(e => log(`subagent note to ${t} failed: ${e}`)), sweep: () => workRows.sweep() });
 // `owner` marks the owner's own message (it leads with the what-runs-now line); schedules, watches and mail carry a target but are not.
 // True when the message was steered into the running turn (only one of the same conversation is, prompts.ts deliver).
 // A prompt with a target (an owner message, a schedule, a watch or a mail wake of a conversation) goes to that conversation's session
@@ -519,7 +521,7 @@ const cardsNoteFor = (target: string): string | undefined => {
 };
 // A gateway status line (a deferral receipt): `system` on its event makes the web draw a compact system line (opening `worker` with its
 // live state) and Discord a small `-# ` line; it is never unread and never pushed (push.ts classify only pushes orchestrator answers).
-export const systemNote = (target: string, text: string, system: string, worker?: string) => out(target, text, undefined, { source: "gateway", nk: "gateway-note", system, ...(worker ? { worker } : {}) });
+export const systemNote = (target: string, text: string, system: string, worker?: string, subSource?: string) => out(target, text, undefined, { source: "gateway", nk: "gateway-note", system, ...(worker ? { worker } : {}), ...(subSource ? { subSource } : {}) });
 // A session's post stays in its own conversation unless it names a reason (hub/conv-guard.ts); a post with no session (the gateway's) is not checked.
 function guarded(session: unknown, target: string, cross?: unknown): string {
 	if (typeof session !== "string") return target;

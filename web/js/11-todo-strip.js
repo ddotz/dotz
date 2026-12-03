@@ -264,7 +264,7 @@ function paintSysLine(row, job) {
   st.hidden = !s;
   if (!s) return;
   const open = st.closest("button");
-  if (open) open.title = w.result_at ? TX("home.sys.view_result") : TX("home.sys.open_task");
+  if (open) open.title = row.sub ? TX("chat.log.open_sub") : w.result_at ? TX("home.sys.view_result") : TX("home.sys.open_task");
   if (st.dataset.s === s[1]) return;
   const was = st.dataset.s, card = st.classList.contains("ct-pill"), paint = () => {
     if (card) { st.className = `cv-sys-st ct-pill ${s[0]}`; st.replaceChildren(el("span", { class: `dot ${s[0]}` }), el("span", { text: s[1] })); }
@@ -275,18 +275,17 @@ function paintSysLine(row, job) {
   if (was) motionSwap(st.closest(".cv-sys") || st, paint); else paint();   // running -> 완료 changes in place (with the result file as a chip under the line); the first paint just draws
 }
 function sysRow(id, st, e) {
-  const row = { st, at: Date.parse(e.ts) || 0, w: null };
+  const row = { st, at: Date.parse(e.ts) || 0, w: null, sub: e.system === "subagent" };
   if (!SYS_NODES.has(id)) SYS_NODES.set(id, new Set());
   SYS_NODES.get(id).add(row);
   queueMicrotask(paintSysLines);
   return row;
 }
-// A tap: the message holding the job's result, else the worker.
 function sysOpen(row, id, title, e) {
   const w = row.w, lane = laneOfRow(id);
-  if (w && w.result_at) ntJump({ src: w.result_conv || eventTarget(e) || MAIN, at: w.result_at });
+  if (!row.sub && w && w.result_at) ntJump({ src: w.result_conv || eventTarget(e) || MAIN, at: w.result_at });
   else if (lane) openTarget(`lane:${lane}`, "chat");
-  else openSub("orchestrator", id, null, title);
+  else openSub((e && e.subSource) || (w && w.source) || "orchestrator", id, null, title);
 }
 // The result file of a finished worker: one chip row right under its line, replaced when the state is painted again.
 function hcSysFiles(st, w) {
@@ -323,15 +322,15 @@ function tlHome(n) {
   return last && last.classList.contains("cv-tasks") ? last : tl.appendChild(el("div", { class: "cv-tasks" }));
 }
 function sysTaskLine(e, title, hm, id) {
-  const kind = laneOfRow(id) ? TX("home.sys.lane") : TX("home.sys.bg");
+  const kind = laneOfRow(id) ? TX("home.sys.lane") : e && e.system === "subagent" ? TX("common.subagent") : TX("home.sys.bg");
   const st = el("span", { class: "cv-sys-st ct-pill", hidden: true }, el("span", { class: "dot" }), el("span"));
   const row = sysRow(id, st, e);
-  const hd = el("button", { class: "ct-hd", type: "button", title: TX("home.sys.open_task"), onclick: () => sysOpen(row, id, title, e) },
+  const hd = el("button", { class: "ct-hd", type: "button", title: e && e.system === "subagent" ? TX("chat.log.open_sub") : TX("home.sys.open_task"), onclick: () => sysOpen(row, id, title, e) },
     el("span", { class: "ct-nm" }, el("span", { class: "ct-lb" }, el("span", { class: "ct-kind", text: hm ? `${kind} · ` : kind }), hm ? el("span", { text: hm }) : null), el("span", { class: "cv-sys-tx ct-t", text: title })), st);
   return el("div", { class: "cv-sys cv-task", role: "group" }, hd);
 }
 function sysLine(e, text, hm) {
-  const id = typeof e.worker === "string" ? e.worker : "", task = id && (laneOfRow(id) ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
+  const id = typeof e.worker === "string" ? e.worker : "", task = id && (laneOfRow(id) || e.system === "subagent" ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
   if (e.work) workRowNote(e.work, e.work.at);
   else if (id && Date.now() - Date.parse(e.ts) < SYS_FRESH_MS) workRowNote({ id, status: "running" }, Date.parse(e.ts));
   if (task) return sysTaskLine(e, task[1].trim(), hm, id);

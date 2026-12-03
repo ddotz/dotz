@@ -68,3 +68,25 @@ test("a work card that arrives live has its running badge before the page can pa
 	expect(await arrive("st_new", "new Date().toISOString()")).toEqual({ hidden: false, text: "진행 중", tone: true });
 	expect((await arrive("st_old", "new Date(Date.now() - 3600000).toISOString()") as { hidden: boolean }).hidden).toBe(true);
 }, 20_000);
+
+test("a subagent spawn card renders in the task grid, updates live to done, and opens its own source log sheet", async () => {
+	const v = new Bun.WebView({ width: 760, height: 800 });
+	views.push(v);
+	await v.navigate(`http://127.0.0.1:${server.port}/?sys=3#chat`);
+	await waitFor(v, `S && document.querySelector("#tl .cv-sys")`);
+	const sub1 = { ts: new Date().toISOString(), kind: "out", source: "gateway", target: "web", text: "서브에이전트를 시작했어요: 코드베이스 조사", system: "subagent", worker: "tc-sub1", subSource: "conv:ch:99" };
+	const sub2 = { ts: new Date().toISOString(), kind: "out", source: "gateway", target: "web", text: "서브에이전트를 시작했어요: 테스트 검증", system: "subagent", worker: "tc-sub2", subSource: "conv:ch:99" };
+	expect(await v.evaluate(`convIncoming(${JSON.stringify(sub1)})`)).toBe(false);
+	await v.evaluate(`(ingestMsg(${JSON.stringify(sub1)}), ingestMsg(${JSON.stringify(sub2)}), 0)`);
+	await waitFor(v, `document.querySelectorAll("#tl .cv-tasks:last-child .cv-task").length === 2`);
+	const before = await v.evaluate(`(() => { const cs = [...document.querySelectorAll("#tl .cv-tasks:last-child .cv-task")]; return cs.map(c => ({ kind: c.querySelector(".ct-kind").textContent, title: c.querySelector(".ct-t").textContent, st: c.querySelector(".cv-sys-st").textContent })); })()`);
+	expect(before).toEqual([
+		{ kind: "서브에이전트 · ", title: "코드베이스 조사", st: "진행 중" },
+		{ kind: "서브에이전트 · ", title: "테스트 검증", st: "진행 중" },
+	]);
+	await v.evaluate(`(workRowsLive({ at: Date.now() + 1000, items: [{ id: "tc-sub1", status: "done", result_at: ${JSON.stringify(at(3))}, result_conv: "main" }] }), 0)`);
+	await waitFor(v, `document.querySelector("#tl .cv-tasks:last-child .cv-task .cv-sys-st").textContent === "완료"`);
+	expect(await v.evaluate(`!!document.querySelector("#tl .cv-tasks:last-child .cv-task .ct-bar")`)).toBe(true);
+	await v.evaluate(`(document.querySelector("#tl .cv-tasks:last-child .cv-task .ct-hd").click(), 0)`);
+	await waitFor(v, `SUBD && SUBD.id === "tc-sub1" && SUBD.source === "conv:ch:99"`);
+}, 20_000);
