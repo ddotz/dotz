@@ -100,12 +100,36 @@ const hub = fakeHub({
 			const b = (await req.json()) as Body, it = find(String(b.ref));
 			posts.push(b); writesInOrder.push({ path: p, body: b });
 			if (b.action === "edit" && "send" in b) return json({ ok: false, code: "bad_request", error: "bad_request" }, 400);
-			if (b.action === "edit" && String(b.text).includes("무조건")) return json({ ok: false, code: "forbidden_word", error: "쓰지 않기로 한 표현이 들어 있어요", lint: ["쓰지 않기로 한 표현 '무조건'이 있어요"] }, 422);
+			const editList = Array.isArray(b.edits) ? (b.edits as { part?: string; text?: string; subject?: string }[]) : [];
+			const allTexts = [b.text, ...editList.map(e => e.text)].filter((t): t is string => typeof t === "string");
+			if (b.action === "edit" && allTexts.some(t => t.includes("무조건"))) return json({ ok: false, code: "forbidden_word", error: "쓰지 않기로 한 표현이 들어 있어요", lint: ["쓰지 않기로 한 표현 '무조건'이 있어요"] }, 422);
 			if ((sends(b) || (b.action === "edit" && typeof b.hash === "string")) && b.hash !== it.draft.hash) return json({ ok: false, code: "changed", error: "보내기를 고른 뒤 초안이 바뀌었어요", item: it }, 409);
 			if (b.action === "edit") {
-				const part = b.part === "mail" ? it.draft.mail! : it.draft;
-				part.text = String(b.text);
-				if (typeof b.subject === "string") part.subject = b.subject;
+				const applyText = (partName: unknown, text: unknown, subject: unknown) => {
+					const part = partName === "mail" ? it.draft.mail! : it.draft;
+					if (typeof text === "string") part.text = text;
+					if (typeof subject === "string") part.subject = subject;
+				};
+				if (editList.length) for (const e of editList) applyText(e.part, e.text, e.subject);
+				else if (typeof b.text === "string" || typeof b.subject === "string") applyText(b.part, b.text, b.subject);
+				const rowRef = it.kind === "comment" && it.draft.mail ? it.draft.mail.ref : it.ref;
+				const rr = rowsByDraftRef.get(rowRef);
+				if (rr && b.recipients && typeof b.recipients === "object") {
+					Object.assign(rr, b.recipients);
+					if (it.ref === rowRef) Object.assign(it.draft, { to: rr.to.join(", "), cc: rr.cc });
+					else Object.assign(it.draft.mail!, { to: rr.to.join(", ") });
+				}
+				if (rr && b.files && typeof b.files === "object") {
+					const fl = b.files as { remove?: { at?: number; name: string }[]; uploads?: { name: string }[]; library?: string[] };
+					for (const rm of [...(fl.remove ?? [])].sort((a, c) => (c.at ?? 0) - (a.at ?? 0))) {
+						const idx = typeof rm.at === "number" && rr.files[rm.at]?.name === rm.name ? rm.at : rr.files.findIndex(f => f.name === rm.name);
+						if (idx >= 0) rr.files.splice(idx, 1);
+					}
+					for (const u of fl.uploads ?? []) rr.files.push({ name: u.name, size: "8KB" });
+					for (const l of fl.library ?? []) rr.files.push({ name: l, size: "8KB" });
+					if (it.ref === rowRef) Object.assign(it.draft, { attachments: [...rr.files] });
+					else Object.assign(it.draft.mail!, { attachments: [...rr.files] });
+				}
 				it.draft.edited = true; bump(it);
 			}
 			if (sends(b)) it.send = { state: "sending", at: NOW, attempt: 1, actions: [] };
@@ -316,7 +340,7 @@ test("choosing 전체 답장 in the panel marks only that choice, the rows sayin
 	expect(writesInOrder.filter(l => l.path.includes("RROW01"))).toEqual([]);
 });
 
-test("반영 checks the version with edit first, then writes the marked rows, then revise", async () => {
+test("반영 uploads local files then commits text, recipients and files in one atomic edit, followed by revise", async () => {
 	const c = card("RROW02");
 	await fix("RROW02");
 	await waitFor(`!!document.querySelector(${q(`${c} .dr-recv [data-row=cc] .dr-rc-add`)}) && !!document.querySelector(${q(`${c} .dr-files .dr-x`)})`);
@@ -330,21 +354,18 @@ test("반영 checks the version with edit first, then writes the marked rows, th
 	await click(`${c} [data-k=fix-apply]`);
 	await acted("RROW02", "revise");
 	expect(writesInOrder.filter(l => l.path.includes("RROW02") || l.path === "/api/upload" || l.body.ref === "RROW02")).toEqual([
-		{ path: "/api/reply/act", body: { ref: "RROW02", action: "edit", hash: "RROW02-v1", text: "일정표를 붙여 보내 드려요." } },
-		{ path: "/api/drafts/RROW02/recipients", body: { cc: ["lee@example.com"] } },
-		{ path: "/api/drafts/RROW02/files", body: { remove: 0, name: "견적서.pdf" } },
 		{ path: "/api/upload", body: { name: "일정표.pdf" } },
-		{ path: "/api/drafts/RROW02/files", body: { upload: { path: "/uploads/일정표.pdf", name: "일정표.pdf" } } },
+		{ path: "/api/reply/act", body: { ref: "RROW02", action: "edit", hash: "RROW02-v1", text: "일정표를 붙여 보내 드려요.", recipients: { cc: ["lee@example.com"] }, files: { remove: [{ at: 0, name: "견적서.pdf" }], uploads: [{ path: "/uploads/일정표.pdf", name: "일정표.pdf" }] } } },
 		{ path: "/api/reply/act", body: { ref: "RROW02", action: "revise", change: "더 정중하게" } },
 	]);
 	await fixed("RROW02");
 	expect(await texts(`${c} .dr-files .dr-fn`)).toEqual(["일정표.pdf"]);
 });
 
-// qa-clean-3 M3: a refused 반영 leaves nothing half-applied. Rows alone: the queue is read again first, and a draft that moved since the panel opened
-// is refused `changed` with no row written; the next 반영 stands on the new version. With text: the hub's `edit` answers first, so its refusal writes no row.
+// qa-clean-3 M3 + atomic save: a refused 반영 leaves nothing half-applied. Rows alone or combined with text go in one atomic `edit` carrying the version hash;
+// when the version moved (409 changed) or lint refuses (422), nothing on the draft is mutated and the marks stay for the next 반영.
 test("반영 writes no row when the version moved or the edit is refused; the marks stay for the next 반영", async () => {
-	const c = card("RROW05"), rows = () => writesInOrder.filter(l => l.path.includes("RROW05") || (l.path === "/api/upload" && l.body.name === "추가.pdf"));
+	const c = card("RROW05"), rowWrites = () => writesInOrder.filter(l => l.path.includes("/api/drafts/RROW05/"));
 	const refused = (code?: string) => waitFor(`!!RA.fail.get("RROW05") && ${code ? `RA.fail.get("RROW05").code === ${q(code)} && ` : ""}!RA.busy.has("RROW05") && !RA.fix.get("RROW05").busy`);
 	await fix("RROW05");
 	await waitFor(`!!document.querySelector(${q(`${c} .dr-files .dr-x`)})`);
@@ -352,10 +373,16 @@ test("반영 writes no row when the version moved or the edit is refused; the ma
 	Object.assign(find("RROW05").draft, { text: "다른 기기에서 고친 글이에요.", hash: "RROW05-v7" });
 	await click(`${c} [data-k=fix-apply]`);
 	await refused("changed");
-	expect(rows()).toEqual([]);
+	expect(rowWrites()).toEqual([]);
+	expect(find("RROW05").draft.attachments).toEqual(PDF);
 	await click(`${c} [data-k=fix-apply]`);
 	await fixed("RROW05");
-	expect(rows()).toEqual([{ path: "/api/drafts/RROW05/files", body: { remove: 0, name: "견적서.pdf" } }]);
+	expect(rowWrites()).toEqual([]);
+	expect(find("RROW05").draft.attachments).toEqual([]);
+	expect(of("RROW05")).toEqual([
+		{ ref: "RROW05", action: "edit", hash: "RROW05-v1", files: { remove: [{ at: 0, name: "견적서.pdf" }] } },
+		{ ref: "RROW05", action: "edit", hash: "RROW05-v7", files: { remove: [{ at: 0, name: "견적서.pdf" }] } },
+	]);
 
 	await fix("RROW05");
 	await waitFor(`!!document.querySelector(${q(`${c} .dr-files input[type=file]`)})`);
@@ -363,20 +390,22 @@ test("반영 writes no row when the version moved or the edit is refused; the ma
 	await type(`${c} [data-k=fix-text]`, "무조건 오늘 드릴게요.");
 	await click(`${c} [data-k=fix-apply]`);
 	await refused();
-	expect(rows()).toHaveLength(1);
+	expect(rowWrites()).toEqual([]);
+	expect(find("RROW05").draft.attachments).toEqual([]);
+	expect(find("RROW05").draft.text).toBe("다른 기기에서 고친 글이에요.");
 	await click(`${c} [data-k=fix-close]`);
 	await fixed("RROW05");
-	expect(rows()).toHaveLength(1);
+	expect(rowWrites()).toEqual([]);
 });
 
-test("반영 of rows alone writes them, and the next 보내기 goes with the version that has them", async () => {
+test("반영 of rows alone writes them in one atomic edit, and the next 보내기 goes with the version that has them", async () => {
 	const c = card("RROW04");
 	await fix("RROW04");
 	await waitFor(`!!document.querySelector(${q(`${c} .dr-files .dr-x`)})`);
 	await click(`${c} .dr-files .dr-x`);
 	await click(`${c} [data-k=fix-apply]`);
 	await fixed("RROW04");
-	expect(writesInOrder.filter(l => l.path.includes("RROW04"))).toEqual([{ path: "/api/drafts/RROW04/files", body: { remove: 0, name: "견적서.pdf" } }]);
+	expect(of("RROW04")).toEqual([{ ref: "RROW04", action: "edit", hash: "RROW04-v1", files: { remove: [{ at: 0, name: "견적서.pdf" }] } }]);
 	expect(await has(`${c} .dr-files [data-k=none]`)).toBe(true);
 	await click(`${c} [data-k=send]`);
 	expect(await acted("RROW04", "send")).toEqual([{ ref: "RROW04", action: "send", hash: "RROW04-v2" }]);
@@ -414,8 +443,15 @@ test("a comment reply that carries a mail: the panel edits either part, that mai
 	await click(`${c} [data-k=fix-apply]`);
 	await acted("DCOM04", "revise");
 	expect(of("DCOM04")).toEqual([
-		{ ref: "DCOM04", action: "edit", hash: "DCOM04-v1", text: "메일로 3부 자료 보내드렸어요!", part: "reply" },
-		{ ref: "DCOM04", action: "edit", hash: "DCOM04-v2", text: "요청하신 3부 자료를 붙였습니다. 연습에 도움이 되면 좋겠어요.", part: "mail" },
+		{
+			ref: "DCOM04",
+			action: "edit",
+			hash: "DCOM04-v1",
+			edits: [
+				{ part: "reply", text: "메일로 3부 자료 보내드렸어요!" },
+				{ part: "mail", text: "요청하신 3부 자료를 붙였습니다. 연습에 도움이 되면 좋겠어요." },
+			],
+		},
 		{ ref: "DCOM04", action: "revise", change: "더 정중하게", part: "mail" },
 	]);
 	await fixed("DCOM04");

@@ -642,24 +642,34 @@ test("commentAdapter.ask and viewOf preserve mail attachments, attachIssues, ask
 	expect(card).not.toContain("> 첨부: 없음");
 });
 
-test("text-only comment revise with a riding mail does not trigger false FILE_CHANGE_MISSED from mailAskOf boilerplate", async () => {
+test("text-only comment revise with a riding mail skips blind mail cascade and avoids false FILE_CHANGE_MISSED", async () => {
 	const libDir = mkdtempSync(join(tmpdir(), "cm-rev-lib-"));
 	try {
 		writeFileSync(join(libDir, "푸른숲.pdf"), "pdf-bytes");
 		const cfgDir = join(dir, "custom", "reply-drafts");
 		mkdirSync(cfgDir, { recursive: true });
 		writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ enabled: true, attachFolders: { mail: libDir } }));
-		const model = [reply("이번 주말이에요!"), reply("더 짧게 답해요!"), mailRevision()];
-		const { engine, a } = setup({ now: Date.now(), model, mail: realMailLink({ call: async () => model[2]! }) });
+		let mailCalls = 0;
+		const model = [reply("이번 주말이에요!"), reply("더 짧게 답해요!"), reply("메일도 같이 고쳤어요!")];
+		const { engine, a } = setup({ now: Date.now(), model, mail: realMailLink({ call: async () => (mailCalls++, mailRevision()) }) });
 		const code = await drafted(engine);
 		addDraft(rec("RMAIL01", { body: "푸른숲 문서 보내드립니다.", subject: "푸른숲 자료" }));
 		engine.store.putDraft({ ...engine.store.drafts().find(d => d.code === code)!, mail: "RMAIL01", mailAt: Date.now() });
 		const r = await a.revise(code, "말투만 부드럽게");
 		expect(r.ok).toBe(true);
+		expect(mailCalls).toBe(0);
 		const next = r.ok ? engine.store.drafts().find(d => d.code === r.ref)! : undefined;
-		const newMail = next?.mail ? getDraft(next.mail) : undefined;
+		expect(next?.mail).toBe("RMAIL01");
+		const keptMail = next?.mail ? getDraft(next.mail) : undefined;
+		expect(keptMail?.fileChangeMissed).toBeUndefined();
+
+		const r2 = await a.revise(next!.code, "메일 본문도 부드럽게");
+		expect(r2.ok).toBe(true);
+		expect(mailCalls).toBe(1);
+		const next2 = r2.ok ? engine.store.drafts().find(d => d.code === r2.ref)! : undefined;
+		const newMail = next2?.mail ? getDraft(next2.mail) : undefined;
 		expect(newMail?.fileChangeMissed).toBeUndefined();
-		expect(newMail?.changes.at(-1)).toBe("말투만 부드럽게");
+		expect(newMail?.changes.at(-1)).toBe("메일 본문도 부드럽게");
 	} finally {
 		rmSync(libDir, { recursive: true, force: true });
 	}

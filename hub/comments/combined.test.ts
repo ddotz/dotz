@@ -264,9 +264,14 @@ describe("the combined card", () => {
 		const r = await t.engine.revise(d.code, "더 짧게", "reply");
 		if (!r.ok) throw new Error(r.reason);
 		expect(r.draft.code).not.toBe(d.code);
-		expect(r.draft).toMatchObject({ text: "고쳐 쓴 답글이에요.", mail: "M3", clean: false });
-		expect(t.log).toContain("revise M2 -> M3");
+		expect(r.draft).toMatchObject({ text: "고쳐 쓴 답글이에요.", mail: "M2", clean: false });
+		expect(t.log).not.toContain("revise M2 -> M3");
 		expect(t.engine.store.drafts().find(x => x.code === d.code)!.status).toBe("stale");
+
+		const rMail = await t.engine.revise(r.draft.code, "메일 인사도 더 짧게", "reply");
+		if (!rMail.ok) throw new Error(rMail.reason);
+		expect(rMail.draft).toMatchObject({ text: "고쳐 쓴 답글이에요.", mail: "M3", clean: false });
+		expect(t.log).toContain("revise M2 -> M3");
 
 		const plain = setup({ sub: "b" });
 		await plain.engine.collect({ force: true });

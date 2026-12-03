@@ -16,6 +16,12 @@ const hub = fakeHub({
 	slowTimers: true,
 	api: async (req, url) => {
 		if (url.pathname === "/api/drafts/RFILES1/files") return json({ files: [{ name: "견적서.pdf", size: "120KB" }], canAttach: true, library: false, editable: true, tracked: true, original: true, attachIssues: [] });
+		if (url.pathname === "/api/drafts/RFILES1/recipients") return json({ to: ["kim@example.com"], cc: [], mode: "reply", editable: true, reply: true });
+		if (url.pathname === "/api/drafts/RBOOT23/files") return json({ files: [{ name: "문서A.pdf", size: "40KB" }], canAttach: true, library: false, editable: true, tracked: true, original: true, attachIssues: [] });
+		if (url.pathname === "/api/drafts/RBOOT23/recipients") return json({ to: ["kim@example.com"], cc: [], mode: "reply", editable: true, reply: true });
+		if (url.pathname === "/api/drafts/RBOOT24/files") return json({ files: [{ name: "문서B.pdf", size: "15KB" }], canAttach: true, library: false, editable: true, tracked: true, original: true, attachIssues: [] });
+		if (url.pathname === "/api/drafts/RBOOT24/recipients") return json({ to: ["fan@example.com"], cc: [], mode: "reply", editable: true, reply: true });
+		if (url.pathname === "/api/notices" && req.method === "GET") return json({ unread: 0, items: [] });
 		if (url.pathname === "/api/reply/queue") return json({ items: [item("RAAAAAA"), item("RBBBBBB")], counts: { waiting: 2, failed: 0, unsure: 0, sending: 0, sentToday: 0 }, triageMin: 1, undoSec: 10 });
 		if (url.pathname === "/api/reply/act" && req.method === "POST") {
 			const b = (await req.json()) as Record<string, unknown>;
@@ -171,4 +177,121 @@ test("partial failure keeps send-mail on the card and failed-card 닫기 posts f
 	release();
 	await waitFor(`!RA.busy.has("RSTUCK1")`);
 	expect(posts.at(-1)).toEqual({ ref: "RSTUCK1", action: "forget" });
+});
+
+test("inline editor save posts one atomic edit with text + subject + recipients + files, and skips revise when save fails", async () => {
+	const it = item("RFILES1", { draft: { state: "pending", toLabel: "받는이", to: "kim@example.com", subject: "Re: 자료", text: "기존 본문", hash: "RFILES1-v1", attachments: [{ name: "견적서.pdf", size: "120KB" }] } });
+	await mount(`RA.items.set("RFILES1", ${JSON.stringify(it)}); box.append(rqItemCard(RA.items.get("RFILES1")))`);
+	await view.evaluate(`document.querySelector("#ra-test [data-ref=RFILES1] [data-k=fix]").click(), 0`);
+	await waitFor(`!!document.querySelector("#ra-test [data-ref=RFILES1] .dr-recv [data-row=cc] .dr-rc-add") && !!document.querySelector("#ra-test [data-ref=RFILES1] .dr-files .dr-x")`);
+	await view.evaluate(`(() => {
+		const c = document.querySelector("#ra-test [data-ref=RFILES1]");
+		const t = c.querySelector("[data-k=fix-text]"); t.value = "원자 수정 본문"; t.dispatchEvent(new Event("input"));
+		const s = c.querySelector("[data-k=fix-subject]"); s.value = "새 제목"; s.dispatchEvent(new Event("input"));
+		c.querySelector(".dr-files .dr-x").click();
+		c.querySelector(".dr-recv [data-row=cc] .dr-rc-add").click();
+	})(), 0`);
+	await waitFor(`!!document.querySelector("#ra-test [data-ref=RFILES1] .dr-recv [data-row=cc] .dr-rc-in")`);
+	await view.evaluate(`(() => {
+		const c = document.querySelector("#ra-test [data-ref=RFILES1]");
+		const i = c.querySelector(".dr-recv [data-row=cc] .dr-rc-in"); i.value = "cc@example.com"; i.dispatchEvent(new Event("input"));
+		c.querySelector(".dr-recv [data-row=cc] .dr-rc-go").click();
+		const n = c.querySelector("[data-k=fix-note]"); n.value = "더 정중하게"; n.dispatchEvent(new Event("input"));
+	})(), 0`);
+	answer = () => json({ ok: false, code: "recipient_invalid", error: "잘못된 메일 주소예요" }, 422);
+	const p = nextPost();
+	await view.evaluate(`document.querySelector("#ra-test [data-ref=RFILES1] [data-k=fix-apply]").click(), 0`);
+	await p;
+	release();
+	await waitFor(`!RA.busy.has("RFILES1") && !!document.querySelector("#ra-test [data-ref=RFILES1] .ra-lint")`);
+	expect(posts.filter(x => x.ref === "RFILES1")).toEqual([{
+		ref: "RFILES1",
+		action: "edit",
+		hash: "RFILES1-v1",
+		text: "원자 수정 본문",
+		subject: "새 제목",
+		recipients: { cc: ["cc@example.com"] },
+		files: { remove: [{ at: 0, name: "견적서.pdf" }] },
+	}]);
+});
+
+test("fallback notice sheet and docked decision card open the direct inline editor on 고치기 for reply/comment drafts", async () => {
+	const notice = {
+		id: "n-boot-1",
+		kind: "decision",
+		title: "이 답장 보낼까요? (RBOOT23)",
+		ts: new Date(NOW).toISOString(),
+		text: "",
+		decision: {
+			to: "mail:RBOOT23",
+			state: "open",
+			hash: "RBOOT23-v1",
+			options: [{ n: 1, label: "보내기" }, { n: 2, label: "고치기" }, { n: 3, label: "보내지 않기" }],
+			draft: { ref: "RBOOT23", toLabel: "받는이", to: "kim@example.com", subject: "Re: 문서", body: "문서 보내드립니다.", attachments: [{ name: "문서A.pdf", size: "40KB" }] },
+		},
+	};
+	// 1. Fallback draft sheet (DK via ntDraftSheet)
+	await view.evaluate(`(() => { NT.items = [${JSON.stringify(notice)}]; ntDraftSheet(NT.items[0]); })(), 0`);
+	await waitFor(`!!document.querySelector(".fs-ft .rq-acts .btn.tonal")`);
+	await view.evaluate(`document.querySelector(".fs-ft .rq-acts .btn.tonal").click(), 0`);
+	await waitFor(`!!document.querySelector(".fs-card [data-k=fix-text]")`);
+	expect(await ev(`!!document.querySelector(".fs-card [data-k=fix-subject]")`)).toBe(true);
+	expect(await ev(`!!document.querySelector(".fs-card [data-k=fix-note]")`)).toBe(true);
+	expect(await ev(`!!document.querySelector(".fs-card .dr-recv")`)).toBe(true);
+	expect(await ev(`!!document.querySelector(".fs-card .dr-files")`)).toBe(true);
+	expect(await ev(`!!document.querySelector(".fs-card .dc-note")`)).toBe(false);
+	await view.evaluate(`document.querySelector(".fs-card [data-k=fix-close]").click(), 0`);
+	await waitFor(`!document.querySelector(".fs-card [data-k=fix-text]") && !!document.querySelector(".fs-ft .rq-acts .btn.tonal")`);
+	await view.evaluate(`dkClose(false), 0`);
+
+	// 2. Fallback notice sheet (NS via ntSheetShow) for a comment+mail draft
+	const cmNotice = {
+		id: "n-boot-2",
+		kind: "decision",
+		title: "이 답글을 올리고 메일도 보낼까요? (Dcomm23)",
+		ts: new Date(NOW).toISOString(),
+		text: "",
+		decision: {
+			to: "comment:youtube",
+			state: "open",
+			hash: "Dcomm23-v1",
+			options: [{ n: 1, label: "보내기" }, { n: 2, label: "고치기" }, { n: 3, label: "보내지 않기" }],
+			draft: {
+				ref: "Dcomm23",
+				toLabel: "대상",
+				to: "팬 댓글",
+				body: "메일로 보내드렸어요!",
+				mail: { ref: "RBOOT24", to: "fan@example.com", subject: "자료 보내드려요", body: "첨부 확인해 주세요.", attachments: [{ name: "문서B.pdf", size: "15KB" }] },
+			},
+		},
+	};
+	await view.evaluate(`(() => { NT.items = [${JSON.stringify(cmNotice)}]; ntSheetShow("n-boot-2", null, null); })(), 0`);
+	await waitFor(`!!document.querySelector(".fs-ft [data-k=o2]")`);
+	await view.evaluate(`document.querySelector(".fs-ft [data-k=o2]").click(), 0`);
+	await waitFor(`!!document.querySelector(".fs-card [data-k=fix-text]")`);
+	expect(await ev(`!!document.querySelector(".fs-card [data-k=part-mail]")`)).toBe(true);
+	expect(await ev(`!!document.querySelector(".fs-card [data-k=fix-subject]")`)).toBe(true);
+	expect(await ev(`!!document.querySelector(".fs-card .dr-mailpart .dr-recv")`)).toBe(true);
+	expect(await ev(`!!document.querySelector(".fs-card .dr-mailpart .dr-files")`)).toBe(true);
+	expect(await ev(`!!document.querySelector(".fs-card [data-k=fix-note]")`)).toBe(true);
+	expect(await ev(`!!document.querySelector(".fs-card .dc-note")`)).toBe(false);
+	await view.evaluate(`ntSheetClose(false), 0`);
+
+	// 3. Docked decision card (DC via renderDecision)
+	const dcObj = {
+		key: "mail:RBOOT23|dock",
+		t: "mail:RBOOT23",
+		sig: "dock",
+		at: new Date(NOW).toISOString(),
+		question: "이 답장 보낼까요? (RBOOT23)",
+		blocks: [{ title: "이 답장 보낼까요? (RBOOT23)", options: [{ n: 1, label: "보내기" }, { n: 2, label: "고치기" }, { n: 3, label: "보내지 않기" }] }],
+		draft: notice.decision.draft,
+	};
+	await mount(`window.__dockDc = ${JSON.stringify(dcObj)}; DC.edit[window.__dockDc.key] = { bi: 0, opt: window.__dockDc.blocks[0].options[1] }; renderDecision(box, window.__dockDc, [], 0);`);
+	expect(await ev(`!!document.querySelector("#ra-test [data-k=fix-text]")`)).toBe(true);
+	expect(await ev(`!!document.querySelector("#ra-test [data-k=fix-subject]")`)).toBe(true);
+	expect(await ev(`!!document.querySelector("#ra-test .dr-recv")`)).toBe(true);
+	expect(await ev(`!!document.querySelector("#ra-test .dr-files")`)).toBe(true);
+	expect(await ev(`!!document.querySelector("#ra-test [data-k=fix-note]")`)).toBe(true);
+	expect(await ev(`!!document.querySelector("#ra-test .dc-note")`)).toBe(false);
 });

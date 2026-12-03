@@ -1,9 +1,9 @@
 // One model call for a comment's reply draft or its revision, and the stored draft: what the comment engine runs on request, by its
 // auto-draft rule and for a 고치기. Split out of createEngine (hub/comments/engine.ts), which hands it the store and its helpers.
-import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, fileSizeText } from "../draft-approval.ts";
-import { generateReply, learnedOf, reviseReply, type ReplyItem, type ReplyStyle } from "../reply-draft.ts";
+import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, fileSizeText, LINT_REFUSED } from "../draft-approval.ts";
+import { generateReply, learnedOf, ownerLint, reviseReply, type MailAction, type ReplyItem, type ReplyStyle } from "../reply-draft.ts";
 import { judgeAsk } from "../style-judge.ts";
-import type { LearnInput, Lesson, LessonOfEdit, Part } from "../reply-types.ts";
+import type { EditBundle, LearnInput, Lesson, LessonOfEdit, Part } from "../reply-types.ts";
 import type { Comment, GateResult, SourceConfig } from "./contract.ts";
 import type { DraftModel, EngineDeps, MailLink, MailView, Step } from "./engine.ts";
 import { ADDRESS, withAsk } from "./no-mail.ts";
@@ -67,10 +67,22 @@ export function earlierMailTo({ store, mail, now, to, commentId, mailId }: { sto
 	return undefined;
 }
 
-// What that mail's revise is told: the owner's words as written, which part of them is its own, and the reply as now rewritten (for 메일에도 반영해).
-// Words that are about the reply alone leave the mail as it is: the mail's revise decides that, not a word list.
-const mailAskOf = (change: string, replyText: string): string =>
-	`${change}\n\n(댓글 답글과 함께 고쳐 달라는 말이에요. 이 메일의 본문과 첨부 파일에 해당하는 부분만 반영하고, 메일에 해당하는 말이 없으면 본문과 첨부를 그대로 두세요. 고친 댓글 답글: "${replyText}")`;
+// What that mail's revise is told: targeted instruction when comment revise gave one, else the owner's words and the rewritten reply.
+// Never injects brittle file-keyword wording when the instruction did not mention files.
+const mailAskOf = (change: string, replyText: string, targeted?: string): string =>
+	targeted
+		? `${targeted}\n\n(고친 댓글 답글: "${replyText}")`
+		: `${change}\n\n(댓글 답글과 함께 고쳐 달라는 말이에요. 메일에 해당하는 부분만 반영하고, 메일에 해당하는 말이 없으면 본문은 그대로 두세요. 고친 댓글 답글: "${replyText}")`;
+
+const MAIL_HINT = /메일|e-?mail|첨부|파일|음원|자료|사진|영상|문서/i;
+function shouldReviseMail(change: string, before: MailView | undefined): boolean {
+	if (MAIL_HINT.test(change)) return true;
+	const lower = change.toLowerCase();
+	return (before?.attachments ?? []).some(f => {
+		const stem = f.name.replace(/\.[^.]+$/, "").toLowerCase();
+		return stem.length >= 2 && lower.includes(stem);
+	});
+}
 
 /** The card line that says which part of a plain 고치기 changed and which stayed: the reply, the mail's body (with its subject) and its files. */
 export const CHANGED_NOTE = "고친 곳:";
@@ -114,7 +126,7 @@ export async function reviseRidingMail({ busy, ...ctx }: MailCtx, d: Draft, mail
 // and the new reply, and it keeps what those words do not touch. The card then says which part changed and which stayed (`changedLine`, against
 // the reply before, `replyBefore`). A mail that could not be revised, or that a 메일-only 고치기 still revises (a second revise of the same
 // mail would only fail), is a "확인:" line on the card.
-export async function mailFollowsReply(ctx: MailCtx, draft: Draft, change: string, replyBefore: string): Promise<Draft> {
+export async function mailFollowsReply(ctx: MailCtx, draft: Draft, change: string, replyBefore: string, mailChange?: string): Promise<Draft> {
 	if (!draft.mail) return draft;
 	if (ctx.busy.has(draft.commentId)) {
 		const next = { ...draft, notes: [...draft.notes, "확인: 메일은 다른 고치기가 끝나는 중이라 이번 말은 메일에 반영하지 않았어요"] };
@@ -122,11 +134,99 @@ export async function mailFollowsReply(ctx: MailCtx, draft: Draft, change: strin
 		return next;
 	}
 	const before = ctx.mail.view(draft.mail);
-	const m = await reviseRidingMail(ctx, draft, draft.mail, change, mailAskOf(change, draft.text));
+	const m = await reviseRidingMail(ctx, draft, draft.mail, mailChange ?? change, mailAskOf(change, draft.text, mailChange));
 	const now = ctx.store.drafts().find(x => x.code === (m.ok ? m.draft.code : draft.code)) ?? (m.ok ? m.draft : draft);
 	const replyChanged = now.text.trim() !== replyBefore.trim();
 	const lines = m.ok ? [changedLine(replyChanged, before, now.mail ? ctx.mail.view(now.mail) : undefined)] : [`확인: 메일은 고치지 못했어요 - ${m.reason}`];
 	const next = { ...now, notes: [...now.notes, ...lines] };
+	ctx.store.putDraft(next);
+	return next;
+}
+
+export async function editCommentBundle(
+	ctx: { store: Store; mail: MailLink | undefined; find: (id: string) => Comment | undefined; sourceOf: (id: string) => SourceConfig | undefined; styleOf: (src: SourceConfig, authorId?: string, thread?: string) => ReplyStyle; posting: (commentId: string) => boolean; emit: (e: Record<string, unknown>) => void; paired: (code: string) => unknown },
+	draftCode: string,
+	bundle: EditBundle,
+): Promise<{ ok: true } | { ok: false; reason: string; code?: string; lint?: string[]; status?: number }> {
+	const d = ctx.store.drafts().find(x => x.code === draftCode);
+	const src = d && ctx.sourceOf(d.source);
+	if (!d || !src) return { ok: false, reason: "그 초안을 찾지 못했어요", code: "gone", status: 404 };
+	if (d.status !== "pending") return { ok: false, reason: "이 초안은 이미 처리됐어요", code: "not_pending", status: 409 };
+	if (ctx.posting(d.commentId)) return { ok: false, reason: POSTING_REASON, code: "already_sending", status: 409 };
+	const replyEdit = bundle.edits?.find(e => !e.part || e.part === "reply");
+	const mailEdit = bundle.edits?.find(e => e.part === "mail");
+	const hasMailChange = !!(mailEdit || bundle.recipients || bundle.files);
+	if (hasMailChange && (!d.mail || !ctx.mail?.editBundle)) return { ok: false, reason: "이 초안에는 함께 보낼 메일이 없어요", code: "not_supported", status: 409 };
+	let replyBody: string | undefined;
+	if (replyEdit?.text !== undefined) {
+		replyBody = replyEdit.text.replace(/\r\n?/g, "\n").trim();
+		const c = ctx.find(d.commentId);
+		const found = ownerLint({ to: "", body: replyBody }, { kind: "comment", app: src.key, from: c?.author ?? "", text: "" }, ctx.styleOf(src, c?.authorId, c?.thread));
+		if (found.length) return { ok: false, reason: `${LINT_REFUSED} ${found.join(" · ")}`, code: found[0]!.startsWith("it uses the forbidden") ? "forbidden_word" : found[0]!.startsWith("it breaks the owner's wording rule") ? "wording_rule" : found[0]!.startsWith("the body is empty") ? "empty" : found[0]!.startsWith("the body is") ? "too_long" : "placeholder", lint: found, status: 422 };
+	}
+	if (hasMailChange) {
+		const m = await ctx.mail!.editBundle!(d.mail!, {
+			...(mailEdit?.text !== undefined ? { text: mailEdit.text } : {}),
+			...(mailEdit?.subject !== undefined ? { subject: mailEdit.subject } : {}),
+			...(bundle.recipients ? { recipients: bundle.recipients } : {}),
+			...(bundle.files ? { files: bundle.files } : {}),
+		});
+		if (!m.ok) return m;
+	}
+	if (replyBody !== undefined) {
+		ctx.store.putDraft({ ...d, text: replyBody, clean: false, ...(d.editedFrom === undefined ? { editedFrom: d.text } : {}) });
+		ctx.emit({ kind: "comment_draft", source: d.source, thread: d.thread });
+	}
+	ctx.paired(d.code);
+	return { ok: true };
+}
+
+export function dropRidingMail(ctx: Pick<MailCtx, "store" | "mail" | "posting" | "emit">, draftCode: string): { ok: true; draft: Draft } | { ok: false; reason: string } {
+	const d = ctx.store.drafts().find(x => x.code === draftCode);
+	if (!d) return { ok: false, reason: "그 초안을 찾지 못했어요" };
+	if (d.status !== "pending") return { ok: false, reason: "이 초안은 이미 처리됐어요" };
+	if (ctx.posting(d.commentId)) return { ok: false, reason: POSTING_REASON };
+	if (!d.mail) return { ok: false, reason: "이 초안에는 함께 보낼 메일이 없어요" };
+	ctx.mail.drop(d.mail);
+	const { mail: _m, mailAt: _at, ...rest } = d;
+	const next: Draft = { ...rest, clean: !rest.notes.length };
+	ctx.store.putDraft(next);
+	ctx.emit({ kind: "comment_draft", source: d.source, thread: d.thread });
+	return { ok: true, draft: next };
+}
+
+export async function followMailDecision(
+	ctx: MailCtx,
+	draft: Draft,
+	change: string,
+	replyBefore: string,
+	decision: { mailAction?: MailAction; mailChange?: string },
+	linkMail?: (code: string) => Promise<{ ok: true; mail: string; existing?: true } | { ok: false; reason: string }>,
+): Promise<Draft> {
+	const before = draft.mail ? ctx.mail.view(draft.mail) : undefined;
+	const action: MailAction = decision.mailAction ?? (draft.mail && shouldReviseMail(change, before) ? "revise" : "none");
+	if (action === "drop") {
+		if (!draft.mail) return draft;
+		const dropped = dropRidingMail(ctx, draft.code);
+		return dropped.ok ? dropped.draft : draft;
+	}
+	if (action === "create") {
+		if (draft.mail || !linkMail) return draft;
+		const made = await linkMail(draft.code);
+		const cur = ctx.store.drafts().find(x => x.code === draft.code) ?? draft;
+		if (!made.ok) {
+			const note = `확인: 메일을 만들지 못했어요 - ${made.reason}`;
+			if (cur.notes.includes(note)) return cur;
+			const next = { ...cur, clean: false, notes: [...cur.notes, note] };
+			ctx.store.putDraft(next);
+			return next;
+		}
+		return cur;
+	}
+	if (action === "revise" && draft.mail) return mailFollowsReply(ctx, draft, change, replyBefore, decision.mailChange);
+	if (!draft.mail) return draft;
+	const replyChanged = draft.text.trim() !== replyBefore.trim();
+	const next = { ...draft, notes: [...draft.notes, changedLine(replyChanged, before, before)] };
 	ctx.store.putDraft(next);
 	return next;
 }
@@ -177,7 +277,7 @@ export type DraftRunCtx = {
 };
 
 export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code, emit, mailView, mailPlanned, posting }: DraftRunCtx) {
-	return async function run(c: Comment, src: SourceConfig, previous?: Draft, change?: string): Promise<Step & { lesson?: Lesson }> {
+	return async function run(c: Comment, src: SourceConfig, previous?: Draft, change?: string): Promise<Step & { lesson?: Lesson; mailAction?: MailAction; mailChange?: string }> {
 		const asked = withAsk(c, store.comments);
 		const fixed = previous ? undefined : templateText(src, asked, "reply");
 		if (!deps.model && fixed === undefined) return { ok: false, reason: "초안 만들기를 쓸 수 없어요" };
@@ -210,12 +310,21 @@ export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code,
 					: [];
 		const found = matched.find(n => n.startsWith("메일 대조: 있음"))?.match(MATCHED_THREAD);
 		const mailThread = reuse || search?.kind === "failed" ? previous?.mailThread : found ? { id: found[1]!, ...(found[2] === "보냄" ? { answered: true } : found[2] === "안 보냄" ? { answered: false } : {}) } : undefined;
-		const mailLine = (previous ? !!mailView(previous) : mailPlanned(asked, src)) ? "함께 보내는 메일: 있어요 (답글과 같은 카드로 나가요)" : "함께 보내는 메일: 없어요 (메일이나 파일을 보내 준다고 약속하지 마세요)";
+		const linkedMail = previous ? mailView(previous) : undefined;
+		const mailLines = linkedMail
+			? [
+				"함께 보내는 메일: 있어요 (답글과 같은 카드로 나가요)",
+				`- 받는이: ${linkedMail.to}`,
+				`- 제목: ${linkedMail.subject ?? "(없음)"}`,
+				`- 첨부: ${linkedMail.attachments.length ? linkedMail.attachments.map(f => f.name).join(", ") : "(없음)"}`,
+				`- 본문: ${clip(linkedMail.body, 600)}`,
+			]
+			: [!previous && mailPlanned(asked, src) ? "함께 보내는 메일: 있어요 (답글과 같은 카드로 나가요)" : "함께 보내는 메일: 없어요 (메일이나 파일을 보내 준다고 약속하지 마세요)"];
 		// The request kind its riding mail met (that mail's 자동 초안 규칙): the reply follows the rule's 어떻게 too, lessons of that kind included, as the mail does.
-		const request = previous ? mailView(previous)?.rule : undefined;
+		const request = linkedMail?.rule;
 		const requestHow = request ? textsAt({ app: request.app, request: request.id }, "request") : [];
 		const requestLine = requestHow.length ? [`이 요청 종류(${request!.name ?? request!.id})에 정한 것: ${requestHow.join(" ")}`] : [];
-		const item: ReplyItem = { kind: "comment", app: src.key, from: c.author, text: c.text, context: [contextOf(c), mailLine, ...requestLine, ...matched].join("\n") };
+		const item: ReplyItem = { kind: "comment", app: src.key, from: c.author, text: c.text, context: [contextOf(c), ...mailLines, ...requestLine, ...matched].join("\n"), ...(previous && change !== undefined ? { pairedMail: linkedMail ? "has" : "none" } : {}) };
 		const marked = c.authorId === undefined ? past : past.map(p => (p.fromId === c.authorId ? { ...p, same: true } : p));
 		const style = withExamples(styleOf(src, c.authorId, c.thread), sameFirst(c.text, marked, deps.now()), [...past].sort((a, b) => b.at - a.at).map(p => p.reply), c.text);
 		const judgeModel = deps.judge;
@@ -242,7 +351,7 @@ export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code,
 		// Handed to the learning entry only once the new draft is stored (hub/reply-actions.ts), which says remembered or once on its card.
 		const learnt = previous && change !== undefined && r.action === "draft" ? learnedOf(r, change) : undefined;
 		const lesson: Lesson | undefined = learnt && previous ? { keys: { ...commentKeys(src.key, c), ...(request ? { request } : {}) }, words: learnt.line, proposal: { once: learnt.once, scope: learnt.scope, forbid: learnt.forbid }, evidence: { draft: previous.text, change: change ?? "" } } : undefined;
-		return { ok: true, draft, ...(lesson ? { lesson } : {}) };
+		return { ok: true, draft, ...(lesson ? { lesson } : {}), ...(r.action === "draft" && r.mailAction ? { mailAction: r.mailAction } : {}), ...(r.action === "draft" && r.mailChange ? { mailChange: r.mailChange } : {}) };
 	};
 
 }

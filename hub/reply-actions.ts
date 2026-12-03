@@ -10,14 +10,14 @@ import { DRAFT_DROP, DRAFT_HAND_EDIT, DRAFT_SKIP, draftApprovalBlock, parseDraft
 import { draftHead } from "./reply-chat.ts";
 import { policyOf, reasonOf } from "./reply-reasons.ts";
 import { sinceMidnight } from "./reply-route.ts";
-import type { DraftView, FileShown, LearnFlip, LearnInput, Learnt, LessonScope, OwnerAction, Part, Reason, ReasonCode, ReplyAdapter, ReplyItem, ReplyKind, SendState } from "./reply-types.ts";
+import type { DraftView, EditBundle, EditFiles, EditPart, EditRecipients, FileShown, LearnFlip, LearnInput, Learnt, LessonScope, OwnerAction, Part, Reason, ReasonCode, ReplyAdapter, ReplyItem, ReplyKind, SendState } from "./reply-types.ts";
 
 /** `owner`: the owner's chat message the model read this act from (its marker line); his pick then names that message. */
 /** `notice`: the id of the card the owner pressed; the act, its pick and its version check stand on that card, not on the first open card of the ref. */
 export type ActCtx = { surface: "web" | "discord" | "chat" | "peer" | "cli"; login?: string; agent?: boolean; owner?: { mid: string; text: string }; notice?: string };
 /** `hash`: the draft.hash of the item the caller showed (a send act of another version is refused `changed`; "" = it showed none the hub can
  * name, refused the same). `scope`: where `learn-scope` moves what the card learned. `subject`: an edit's new subject (mail, or the bundled mail with part "mail"). */
-export type ActInput = { ref: string; action: string; change?: string; text?: string; subject?: string; part?: Part; scope?: LessonScope; asIs?: boolean; as?: "sent" | "retry"; hash?: string; reopen?: true };
+export type ActInput = { ref: string; action: string; change?: string; text?: string; subject?: string; edits?: EditPart[]; recipients?: EditRecipients; files?: EditFiles; part?: Part; noMail?: boolean; dropMail?: boolean; scope?: LessonScope; asIs?: boolean; as?: "sent" | "retry"; hash?: string; reopen?: true };
 export type ActResult = { status: number; body: { ok: true; item?: ReplyItem } | { ok: false; code: ReasonCode | "bad_request" | "unknown_ref" | "card_mismatch"; error: string; lint?: string[]; item?: ReplyItem } };
 type Sender = {
 	enqueue: (j: SendJob, approved?: (until: number) => void) => boolean;
@@ -60,16 +60,18 @@ export type ReplyDeps = {
 /** What a card closed by the bot's `[handled]` marker shows as its answer, before the reason. */
 export const HANDLED_LABEL = "이미 처리됨";
 const SEND_LABEL = { send: "보내기", "send-as-is": "이대로 보내기", "send-main": "답글만 보내기", "send-mail": "메일만 보내기" } as const;
-const ACTIONS = new Set(["send", "revise", "edit", "drop", "skip", "restore", "retry", "resolve", "undo", "forget", "learn-scope", "learn-once", "learn-keep"]);
+const ACTIONS = new Set(["send", "revise", "edit", "save", "drop", "skip", "restore", "retry", "resolve", "undo", "forget", "learn-scope", "learn-once", "learn-keep"]);
 const PARTS = new Set<unknown>(["reply", "mail"] satisfies Part[]), SCOPES = new Set<unknown>(["recipient", "channel", "request", "everywhere"] satisfies LessonScope[]);
 const BAD_ACT = "ref와 action이 필요하고, 다른 값은 정해진 형식이어야 해요";
+const isRecObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isEditPart = (v: unknown): v is EditPart => isRecObj(v) && (v.part === undefined || PARTS.has(v.part)) && (v.text === undefined || typeof v.text === "string") && (v.subject === undefined || typeof v.subject === "string");
 function isActInput(x: unknown): x is ActInput {
-	if (typeof x !== "object" || x === null) return false;
-	const i = x as Record<string, unknown>;
+	if (!isRecObj(x)) return false;
 	const text = (v: unknown) => v === undefined || typeof v === "string";
-	return typeof i.ref === "string" && !!i.ref && typeof i.action === "string" && ACTIONS.has(i.action) && text(i.change) && text(i.text) && text(i.subject) && text(i.hash)
-		&& (i.part === undefined || PARTS.has(i.part)) && (i.scope === undefined || SCOPES.has(i.scope)) && (i.asIs === undefined || typeof i.asIs === "boolean")
-		&& (i.as === undefined || i.as === "sent" || i.as === "retry") && (i.reopen === undefined || i.reopen === true);
+	return typeof x.ref === "string" && !!x.ref && typeof x.action === "string" && ACTIONS.has(x.action) && text(x.change) && text(x.text) && text(x.subject) && text(x.hash)
+		&& (x.edits === undefined || (Array.isArray(x.edits) && x.edits.every(isEditPart))) && (x.recipients === undefined || isRecObj(x.recipients)) && (x.files === undefined || isRecObj(x.files))
+		&& (x.part === undefined || PARTS.has(x.part)) && (x.noMail === undefined || typeof x.noMail === "boolean") && (x.dropMail === undefined || typeof x.dropMail === "boolean") && (x.scope === undefined || SCOPES.has(x.scope)) && (x.asIs === undefined || typeof x.asIs === "boolean")
+		&& (x.as === undefined || x.as === "sent" || x.as === "retry") && (x.reopen === undefined || x.reopen === true);
 }
 const refOf = (x: unknown): string => (typeof x === "object" && x !== null && "ref" in x && typeof x.ref === "string" ? x.ref : "");
 const fail = (status: number, code: ActResult["body"] extends infer B ? (B extends { ok: false; code: infer C } ? C : never) : never, error: string, lint?: string[]): ActResult => ({ status, body: { ok: false, code, error, ...(lint ? { lint } : {}) } });
@@ -140,6 +142,49 @@ function forgetSend(c: { deps: ReplyDeps; itemOf: (v: DraftView) => ReplyItem },
 	return { status: 200, body: { ok: true, item } };
 }
 
+async function applyEdit(c: { deps: ReplyDeps; editable: (v: DraftView) => ActResult | undefined; itemOf: (v: DraftView) => ReplyItem }, ctx: ActCtx, a: ReplyAdapter, view: DraftView, input: ActInput): Promise<ActResult> {
+	if (Object.hasOwn(input, "send")) return fail(400, "bad_request", "직접 고치기는 저장만 해요. 보내려면 저장한 뒤 보내기를 눌러 주세요");
+	if (!view.can.edit) return refused(409, "not_supported");
+	const guard = c.editable(view);
+	if (guard) return guard;
+	const isBundle = input.action === "save" || input.edits !== undefined || input.recipients !== undefined || input.files !== undefined;
+	if (isBundle) {
+		const edits: EditPart[] = input.edits ?? (input.text !== undefined || input.subject !== undefined ? [{ ...(input.part ? { part: input.part } : {}), ...(input.text !== undefined ? { text: input.text } : {}), ...(input.subject !== undefined ? { subject: input.subject } : {}) }] : []);
+		for (const e of edits) {
+			if (e.text !== undefined && !e.text.trim()) return refused(400, "empty");
+			const mp = e.part === "mail" ? !!view.draft.mail : view.kind === "mail" || view.kind === "webmail";
+			if (e.subject !== undefined && !mp) return fail(400, "bad_request", "제목은 메일에만 있어요");
+		}
+		if (!edits.length && !input.recipients && !input.files) return fail(400, "bad_request", "바뀐 내용이 없어요");
+		if (!a.editBundle) return refused(409, "not_supported");
+		const bundle: EditBundle = { ...(edits.length ? { edits } : {}), ...(input.recipients ? { recipients: input.recipients } : {}), ...(input.files ? { files: input.files } : {}) };
+		const r = await a.editBundle(view.ref, bundle);
+		if (!r.ok) {
+			if (r.reason.code === "changed") {
+				const fresh = (await a.get(view.ref)) ?? view;
+				await redraw(c.deps, a, view.ref, fresh);
+				const item = c.itemOf(fresh);
+				c.deps.emit({ kind: "reply", ref: view.ref, item });
+				return { status: 409, body: { ok: false, code: "changed", error: r.reason.text, item } };
+			}
+			return fail(r.status ?? 422, r.reason.code, r.reason.text, r.lint);
+		}
+	} else {
+		if (typeof input.text !== "string" || !input.text.trim()) return refused(400, "empty");
+		const mailPart = input.part === "mail" ? !!view.draft.mail : view.kind === "mail" || view.kind === "webmail";
+		if (input.subject !== undefined && (typeof input.subject !== "string" || !mailPart)) return fail(400, "bad_request", "제목은 메일에만 있어요");
+		const r = await a.edit(view.ref, input.text, input.part, input.subject);
+		if (!r.ok) return fail(422, r.reason.code, r.reason.text, "lint" in r ? r.lint : undefined);
+	}
+	pick(c.deps, ctx, a, view, 0, DRAFT_HAND_EDIT);
+	c.deps.sender.forget(view.ref);
+	const next = await a.get(view.ref);
+	await redraw(c.deps, a, view.ref, next);
+	const item = c.itemOf(next ?? view);
+	c.deps.emit({ kind: "reply", ref: view.ref, item });
+	return { status: 200, body: { ok: true, item } };
+}
+
 export function createReplyActions(deps: ReplyDeps) {
 	const revising = new Set<string>();
 	const running = new Set<Promise<void>>();
@@ -165,7 +210,7 @@ export function createReplyActions(deps: ReplyDeps) {
 	/** A send or an edit whose `hash` names another version than the store holds: refused with the fresh item, nothing queued or saved, and its
 	 * cards redrawn and every surface told (another device repaints too). */
 	const stale = async (a: ReplyAdapter, view: DraftView, input: ActInput): Promise<ActResult | undefined> => {
-		if ((!SENDS.has(input.action) && input.action !== "edit") || (input.action === "resolve" && input.as !== "retry") || typeof input.hash !== "string" || input.hash === approvalHash(view)) return undefined;
+		if ((!SENDS.has(input.action) && input.action !== "edit" && input.action !== "save") || (input.action === "resolve" && input.as !== "retry") || typeof input.hash !== "string" || input.hash === approvalHash(view)) return undefined;
 		await redraw(deps, a, view.ref, view);
 		const item = itemOf(view);
 		deps.emit({ kind: "reply", ref: view.ref, item });
@@ -222,6 +267,8 @@ export function createReplyActions(deps: ReplyDeps) {
 	function revise(ctx: ActCtx, a: ReplyAdapter, view: DraftView, input: ActInput): ActResult {
 		const change = (input.change ?? "").replace(/\s+/g, " ").trim();
 		if (!change) return fail(400, "bad_request", "무엇을 고칠지 적어 주세요");
+		const noMail = input.noMail === true || input.dropMail === true;
+		if (noMail && input.part === "mail") return fail(400, "bad_request", "메일만 고치면서 함께 보낼 메일을 뺄 수 없어요");
 		const guard = editable(view);
 		if (guard) return guard;
 		revising.add(view.ref);
@@ -229,7 +276,7 @@ export function createReplyActions(deps: ReplyDeps) {
 		// Code's own retry of an earlier failed send would send the text this changes.
 		deps.sender.forget(view.ref);
 		deps.emit({ kind: "reply", ref: view.ref, revising: true, item: itemOf(view) });
-		const run = runRevise(a, view, change, input.part, ctx.surface).finally(() => {
+		const run = runRevise(a, view, change, input.part, ctx.surface, noMail).finally(() => {
 			revising.delete(view.ref);
 			running.delete(run);
 		});
@@ -237,11 +284,11 @@ export function createReplyActions(deps: ReplyDeps) {
 		return { status: 202, body: { ok: true, item: itemOf(view) } };
 	}
 
-	async function runRevise(a: ReplyAdapter, view: DraftView, change: string, part: Part | undefined, surface: ActCtx["surface"]): Promise<void> {
+	async function runRevise(a: ReplyAdapter, view: DraftView, change: string, part: Part | undefined, surface: ActCtx["surface"], noMail = false): Promise<void> {
 		const tell = (why: string) => void (surface === "discord" && deps.say?.(view.conv, view.ref, `${why} (${view.ref})`));
 		let r: Awaited<ReturnType<ReplyAdapter["revise"]>>;
 		try {
-			r = await a.revise(view.ref, change, part);
+			r = await a.revise(view.ref, change, part, noMail ? { noMail: true } : undefined);
 		} catch (e) {
 			deps.log(`reply ${view.ref}: revise threw: ${(e as Error).stack ?? (e as Error).message}`);
 			r = { ok: false, reason: reasonOf("revise_failed") };
@@ -284,35 +331,26 @@ export function createReplyActions(deps: ReplyDeps) {
 		return hold ? refused(409, hold) : undefined;
 	}
 
-	// 직접 고치기 saves the owner's text (and a mail's subject) and nothing more: sending it is his 보내기 on the saved version.
-	async function edit(ctx: ActCtx, a: ReplyAdapter, view: DraftView, input: ActInput): Promise<ActResult> {
-		if (Object.hasOwn(input, "send")) return fail(400, "bad_request", "직접 고치기는 저장만 해요. 보내려면 저장한 뒤 보내기를 눌러 주세요");
-		if (typeof input.text !== "string" || !input.text.trim()) return refused(400, "empty");
-		const mailPart = input.part === "mail" ? !!view.draft.mail : view.kind === "mail" || view.kind === "webmail";
-		if (input.subject !== undefined && (typeof input.subject !== "string" || !mailPart)) return fail(400, "bad_request", "제목은 메일에만 있어요");
-		if (!view.can.edit) return refused(409, "not_supported");
-		const guard = editable(view);
-		if (guard) return guard;
-		// The store first: a refused edit leaves no pick and keeps code's own retry. An older 보내기 cannot send the saved text (its fingerprint
-		// names the old version), so his pick may follow the save.
-		const r = await a.edit(view.ref, input.text, input.part, input.subject);
-		if (!r.ok) return fail(422, r.reason.code, r.reason.text, "lint" in r ? r.lint : undefined);
-		pick(deps, ctx, a, view, 0, DRAFT_HAND_EDIT);
-		deps.sender.forget(view.ref);
-		const next = await a.get(view.ref);
-		await redraw(deps, a, view.ref, next);
-		const item = itemOf(next ?? view);
-		deps.emit({ kind: "reply", ref: view.ref, item });
-		return { status: 200, body: { ok: true, item } };
-	}
+	// 직접 고치기 saves the owner's text/subject (and optionally recipients/files atomically) and nothing more: sending is his 보내기 on the saved version.
+	const edit = (ctx: ActCtx, a: ReplyAdapter, view: DraftView, input: ActInput): Promise<ActResult> =>
+		applyEdit({ deps, editable, itemOf }, ctx, a, view, input);
 
-	async function drop(ctx: ActCtx, a: ReplyAdapter, view: DraftView, reason?: string, closeItem = false): Promise<ActResult> {
+	async function drop(ctx: ActCtx, a: ReplyAdapter, view: DraftView, reason?: string, closeItem = false, part?: Part): Promise<ActResult> {
+		if (part === "mail" && closeItem) return fail(400, "bad_request", "메일만 빼기는 답장 안 함과 함께 쓸 수 없어요");
 		const mark = a.skip;
 		if (closeItem && !(view.can.skip && mark)) return refused(409, "not_supported");
 		const guard = editable(view);
 		if (guard) return guard;
-		const r = await a.drop(view.ref, reason);
+		const r = await a.drop(view.ref, reason, part);
 		if (!r.ok) return fail(409, r.reason.code, r.reason.text);
+		if (part === "mail") {
+			deps.sender.forget(view.ref);
+			const next = await a.get(view.ref);
+			await redraw(deps, a, view.ref, next);
+			const item = itemOf(next ?? view);
+			deps.emit({ kind: "reply", ref: view.ref, item });
+			return { status: 200, body: { ok: true, item } };
+		}
 		const closed = closeItem && mark ? await mark(view.ref, true) : r;
 		if (!closed.ok) return fail(409, closed.reason.code, closed.reason.text);
 		pick(deps, ctx, a, view, closeItem ? 0 : 3, closeItem ? DRAFT_SKIP : DRAFT_DROP, reason ? { note: reason } : {});
@@ -365,9 +403,10 @@ export function createReplyActions(deps: ReplyDeps) {
 			switch (input.action) {
 				case "send": return send(ctx, a, view, input);
 				case "revise": return revise(ctx, a, view, input);
-				case "edit": return edit(ctx, a, view, input);
-				case "drop": return drop(ctx, a, view, input.change?.trim() || undefined);
-				case "skip": return drop(ctx, a, view, input.change?.trim() || undefined, true);
+				case "edit":
+				case "save": return edit(ctx, a, view, input);
+				case "drop": return drop(ctx, a, view, input.change?.trim() || undefined, false, input.part);
+				case "skip": return drop(ctx, a, view, input.change?.trim() || undefined, true, input.part);
 				case "restore": return restore({ announce, itemOf }, a, view, input.reopen === true);
 				case "retry": return retry(ctx, a, view, input);
 				case "resolve": return resolveSend(ctx, a, view, input.as);

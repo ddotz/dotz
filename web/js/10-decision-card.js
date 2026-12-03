@@ -430,9 +430,7 @@ function draftNode(d, o) {
 }
 // What the status line says after an answer: a 고치기 on a draft is the bot rewriting it.
 const dcStText = (dc, st) => (dc.draft && ((DC.picks[dc.key] || [])[0] || {}).label === DRAFT_EDIT ? TX("decision.pending.revise") : st === "sending" ? (["drop", "skip"].includes(draftAct(((DC.picks[dc.key] || [])[0] || {}).label)) ? TX("decision.pending.drop") : TX("decision.pending.send")) : TX("decision.st.sent_processing"));
-// 고치기 on a draft, or an option that needs detail (안 됨 …): the owner types the change / reason, then the answer goes out with it.
-// 고치기 on a draft asks "어떻게 고칠까요?" and the bot rewrites it. The owner's own text is saved as written only for a draft the queue holds, in the 고치기 panel of
-// its card (10-reply-actions.js rqFixNodes); a card with no reply-draft record (a session's own draft) is the bot's to change, so nothing here sends it the owner's text as a 고치기.
+// 고치기 on a draft, or an option that needs detail (안 됨 …): reply/comment drafts open the direct inline editor; hand-written cards ask what to change.
 const DRAFT_HINT = TX("decision.hint.revise");
 // The button under the typed text names what it does with the choice made, never a bare "보내기": after 고치기 on a draft a 내용 보내기 read as if
 // the mail would go out (owner 2026-10-28). One rule for the chat card and the notice sheet.
@@ -448,6 +446,7 @@ const noteKeys = (go, back) => ev => { if (imeKey(ev)) return; if (ev.key === "E
 const draftNoteText = opt => (opt.label === DRAFT_OWN ? { hint: OWN_HINT, aria: TX("decision.own.aria"), ask: TX("decision.own.ask") } : { hint: DRAFT_HINT, aria: TX("decision.revise.what"), ask: TX("decision.revise.ask") });
 function editNode(dc, ed, st) {
   const opt = ed.opt, drf = !!dc.draft, fields = drf ? [] : optFields(opt);
+  if (drf && opt.label === DRAFT_EDIT && raDraftEditable(dc.draft)) return raInlineEditNode(dc.draft, { conv: dc.t, hash: dc.draft.hash, onClose: () => { delete DC.edit[dc.key]; paintDecision(); } });
   if (fields.length > 1) return fieldsEditNode(opt, fields, DC.fv[dc.key] || (DC.fv[dc.key] = []), !!st, note => pickOption(dc, ed.bi, opt, note, true), () => { delete DC.edit[dc.key]; paintDecision(); });
   const dt = draftNoteText(opt);
   const ta = el("textarea", { class: "dc-note", rows: "2", maxlength: "500", placeholder: drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": drf ? dt.aria : TX("decision.note.details"), disabled: !!st, oninput: () => { DC.note[dc.key] = ta.value; go.disabled = drf && !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });
@@ -479,15 +478,17 @@ function renderSheet(box, dc, picks, step) {
   const warnBox = el("div", { class: "dr-warnbox", hidden: true });
   const orgDrawn = () => { delete box.dataset.sig; paintDecision(); };   // the sig does not hold the hub's answer, so the repaint is asked for
   const both = !!d && !!d.mail && d.toLabel === "대상" && orgHas(d.ref, dc.t, orgDrawn);   // a comment reply + mail: the original sits inline at the top (no room for the side panel beside the mail part)
-  const body = mail ? mailSheetBody(dc, d, st, warnBox) : d ? el("div", { class: "fs-body panel", tabindex: "0", role: "region", "aria-label": TX("decision.body_label") }, draftBriefNode(d.brief), decideNode(d), (!d.toLabel || d.toLabel === "받는이" ? draftToNode(d, { t: dc.t, edit: !st }) : null), both ? orgInline(d, dc.t) : null, both ? replyHead() : null, draftRuleNode(d), draftOriginNode(d), draftBodyNode(d.body, "dc-dr-b"), draftFilesNode(d, { t: dc.t, edit: !st, warn: warnBox }), draftMailNode(d.mail, { t: dc.t }))
+  const inlineFix = !!(edit && d && edit.opt.label === DRAFT_EDIT && raDraftEditable(d));
+  const body = inlineFix ? el("div", { class: "fs-body panel" }, editNode(dc, edit, st)) : mail ? mailSheetBody(dc, d, st, warnBox) : d ? el("div", { class: "fs-body panel", tabindex: "0", role: "region", "aria-label": TX("decision.body_label") }, draftBriefNode(d.brief), decideNode(d), (!d.toLabel || d.toLabel === "받는이" ? draftToNode(d, { t: dc.t, edit: !st }) : null), both ? orgInline(d, dc.t) : null, both ? replyHead() : null, draftRuleNode(d), draftOriginNode(d), draftBodyNode(d.body, "dc-dr-b"), draftFilesNode(d, { t: dc.t, edit: !st, warn: warnBox }), draftMailNode(d.mail, { t: dc.t }))
     : qText ? el("div", { class: "fs-body panel fit" }, mdNode(qText, "md dc-q")) : null;
   // 원문 보기 (10-draft-original.js): the original is its own panel beside the draft (a toggle on a phone); the draft side (body + footer) is the one that slides.
   box.classList.remove("od-host", "od-on");
-  const col = d && d.ref && body && !d.mail && d.toLabel === "대상" && orgHas(d.ref, dc.t, orgDrawn) ? el("div", { class: "od-draftcol" }) : null;
+  const col = !inlineFix && d && d.ref && body && !d.mail && d.toLabel === "대상" && orgHas(d.ref, dc.t, orgDrawn) ? el("div", { class: "od-draftcol" }) : null;
   const org = col ? orgNodes(d, dc.t, box, col) : null;
   const foot = el("div", { class: "fs-ft" });
   foot.append(warnBox);
-  if (edit) foot.append(editNode(dc, edit, st));
+  if (inlineFix) { /* rendered in body */ }
+  else if (edit) foot.append(editNode(dc, edit, st));
   else if (d && dcGone(dc.t)) foot.append(el("div", { class: "dc-gone", role: "status", text: DC_GONE }));
   else if (d) {
     // One compact row under the names every surface uses: the first choice (보내기) filled, 고치기 tonal, the rest as text. This card is not the queue's, so its 고치기 is an
@@ -548,9 +549,9 @@ function renderDecision(box, dc, picks, step) {
       el("button", { class: "dc-fold", type: "button", "aria-expanded": String(!fold), "aria-label": fold ? TX("decision.more") : TX("decision.less"), onclick: () => { DC.fold[dc.t] = !fold; paintDecision(); } }, icon("drop"))));
   const kids = [head];
   if (!fold) {
-    const body = el("div", { class: "dc-body" });
-    if (dc.draft) body.append(draftNode(dc.draft, { t: dc.t, edit: !st }));
-    if (DC.edit[dc.key] && !st.startsWith("sent")) { body.append(editNode(dc, DC.edit[dc.key], st)); kids.push(body); }
+    const body = el("div", { class: "dc-body" }), ed = DC.edit[dc.key] && !st.startsWith("sent") ? DC.edit[dc.key] : null;
+    if (dc.draft && !(ed && ed.opt.label === DRAFT_EDIT && raDraftEditable(dc.draft))) body.append(draftNode(dc.draft, { t: dc.t, edit: !st }));
+    if (ed) { body.append(editNode(dc, ed, st)); kids.push(body); }
     else if (dc.blocks.length > 1) { body.append(...multiNodes(dc, picks, st)); kids.push(body); }
     else {
     const blk = dc.blocks[step];

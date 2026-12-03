@@ -751,3 +751,102 @@ test("concurrent act() calls on the same ref serialize before resolve/stale so d
 	expect(r2.body).toMatchObject({ ok: false, code: "already_sending" });
 	expect(picks).toEqual(["보내기"]);
 });
+
+test("revise exposes dropMail/noMail and part on /api/reply/act, rejecting part=mail with dropMail/noMail", async () => {
+	const seen: { ref: string; change: string; part?: string; noMail?: boolean }[] = [];
+	const w = world({ comment: true });
+	const origRevise = w.replies;
+	expect(origRevise).toBeDefined();
+	const adapter: ReplyAdapter = {
+		kind: "comment",
+		get: async ref => w.drafts.get(ref),
+		list: async () => [...w.drafts.values()],
+		target: () => ({ kind: "comment", lane: "comment:x" }),
+		revise: async (ref, change, part, opts) => {
+			seen.push({ ref, change, part, noMail: opts?.noMail });
+			const next = ref === "RAAAAAA" ? "RBBBBBB" : "RCCCCCC";
+			w.drafts.set(next, { ...w.drafts.get(ref)!, ref: next });
+			w.set(ref, { state: "stale" });
+			return { ok: true, ref: next, replaces: ref };
+		},
+		edit: async () => ({ ok: true }),
+		drop: async (_ref, _reason, part) => (seen.push({ ref: _ref, change: "drop", part }), { ok: true }),
+		restore: async () => ({ ok: true }),
+		markSent: async () => ({ ok: true }),
+		ask: async ref => `[ask] (${ref})`,
+		question: ref => `이 답글 올릴까요? (${ref})`,
+	};
+	const replies = createReplyActions({
+		adapters: [adapter],
+		sender: w.sender,
+		recordPick: () => undefined,
+		learning: { learn: async () => { throw new Error("unused"); }, shown: () => undefined, flip: async () => undefined },
+		cards: { open: () => [], replace: () => undefined, rewrite: () => undefined, repost: async () => undefined, close: () => undefined },
+		toBot: async () => undefined,
+		emit: () => undefined,
+		log: () => undefined,
+	});
+	expect((await replies.act({ ref: "RAAAAAA", action: "revise", change: "메일 빼줘", part: "mail", dropMail: true } as ActInput, owner)).status).toBe(400);
+	expect((await replies.act({ ref: "RAAAAAA", action: "revise", change: "메일 빼줘", dropMail: true } as ActInput, owner)).status).toBe(202);
+	await replies.idle();
+	expect((await replies.act({ ref: "RBBBBBB", action: "revise", change: "메일 없이", noMail: true } as ActInput, owner)).status).toBe(202);
+	await replies.idle();
+	expect((await replies.act({ ref: "RCCCCCC", action: "drop", part: "mail" } as ActInput, owner)).status).toBe(200);
+	expect(seen).toEqual([
+		{ ref: "RAAAAAA", change: "메일 빼줘", part: undefined, noMail: true },
+		{ ref: "RBBBBBB", change: "메일 없이", part: undefined, noMail: true },
+		{ ref: "RCCCCCC", change: "drop", part: "mail" },
+	]);
+});
+
+test("atomic edit/save bundle validates hash first and applies edits + recipients + files in one transactional call", async () => {
+	const bundles: unknown[] = [];
+	let rejectBundle = false;
+	const w = world();
+	const adapter: ReplyAdapter = {
+		kind: "mail",
+		get: async ref => w.drafts.get(ref),
+		list: async () => [...w.drafts.values()],
+		target: () => ({ kind: "mail", lane: "mail:x" }),
+		revise: async () => ({ ok: false, reason: reasonOf("revise_failed") }),
+		edit: async () => ({ ok: true }),
+		editBundle: async (ref, bundle) => {
+			bundles.push(bundle);
+			if (rejectBundle) return { ok: false, reason: { code: "recipient_invalid", text: "잘못된 메일 주소예요" } };
+			if (bundle.edits?.[0]?.text) w.set(ref, { text: bundle.edits[0].text, ...(bundle.edits[0].subject ? { subject: bundle.edits[0].subject } : {}), edited: true });
+			if (bundle.recipients?.cc) w.set(ref, { cc: bundle.recipients.cc });
+			return { ok: true };
+		},
+		drop: async () => ({ ok: true }),
+		restore: async () => ({ ok: true }),
+		markSent: async () => ({ ok: true }),
+		ask: async ref => `[ask] (${ref})`,
+		question: ref => `이 답장 보낼까요? (${ref})`,
+	};
+	const replies = createReplyActions({
+		adapters: [adapter],
+		sender: w.sender,
+		recordPick: () => undefined,
+		learning: { learn: async () => { throw new Error("unused"); }, shown: () => undefined, flip: async () => undefined },
+		cards: { open: () => [], replace: () => undefined, rewrite: () => undefined, repost: async () => undefined, close: () => undefined },
+		toBot: async () => undefined,
+		emit: () => undefined,
+		log: () => undefined,
+	});
+	// Stale hash rejected before editBundle runs
+	const staleRes = await replies.act({ ref: "RAAAAAA", action: "edit", hash: "wrong-hash", text: "바뀐 글", recipients: { cc: ["lee@example.com"] } } as ActInput, owner);
+	expect(staleRes.status).toBe(409);
+	expect(bundles).toHaveLength(0);
+
+	// Validation failure inside bundle leaves draft untouched
+	rejectBundle = true;
+	const badRes = await replies.act({ ref: "RAAAAAA", action: "edit", hash: w.seen("RAAAAAA"), text: "바뀐 글", recipients: { cc: ["not-an-email"] } } as ActInput, owner);
+	expect(badRes.status).toBe(422);
+	expect(w.drafts.get("RAAAAAA")!.draft.text).toBe("확인해 보고 말씀드릴게요.");
+
+	// Valid bundle via action "save" alias applies everything atomically and returns fresh item
+	rejectBundle = false;
+	const okRes = await replies.act({ ref: "RAAAAAA", action: "save", hash: w.seen("RAAAAAA"), text: "원자 저장 본문", subject: "새 제목", recipients: { cc: ["lee@example.com"] }, files: { remove: [{ at: 0, name: "old.pdf" }] } } as ActInput, owner);
+	expect(okRes.status).toBe(200);
+	expect(w.drafts.get("RAAAAAA")!.draft).toMatchObject({ text: "원자 저장 본문", subject: "새 제목", cc: ["lee@example.com"] });
+});

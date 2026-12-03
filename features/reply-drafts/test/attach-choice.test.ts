@@ -240,6 +240,67 @@ describe("(e) 고치기 about the files", () => {
 			rmSync(apps, { force: true });
 		}
 	});
+	test("without file keywords ('여름노래로 바꿔줘'), candidates are still surfaced and attach/detach swaps the file", async () => {
+		enable(env, { attachFolders: { mail: lib } });
+		const rec = draft();
+		const model = fakeModel([j(answer({ body: "여름노래로 보내드립니다.", attach: ["여름노래_문서.pdf"], detach: ["봄노래_문서.pdf", "봄노래_음원.mp3"] }))]);
+		const step = await reviseDraft(rec.id, "여름노래로 바꿔줘", { call: model.call });
+		expect(step.ok).toBe(true);
+		expect(model.calls[0]!.user).toContain('"여름노래_문서.pdf"');
+		expect(names(step.id!)).toEqual(["여름노래_문서.pdf"]);
+	});
+	test("'첨부 다시 골라줘' searches across original subject/request/postTitle so candidates are surfaced even with no title in change", async () => {
+		enable(env, { attachFolders: { mail: lib } });
+		const rec: DraftRec = { id: "RREPICK1", kind: "mail", app: "mail", source: "zele", mailId: "T2", ref: "zele-t2", to: "kim@example.com", subject: "여름노래 자료", body: "자료 보내드립니다.", status: "pending", created: new Date().toISOString(), changes: [], questions: [], compose: true, request: "여름노래 부탁드립니다", item: { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], context: "여름노래", text: "자료 보내드립니다." } };
+		addDraft(rec);
+		const model = fakeModel([j(answer({ body: "여름노래 문서 보내드립니다.", attach: ["여름노래_문서.pdf"] }))]);
+		const step = await reviseDraft(rec.id, "첨부 다시 골라줘", { call: model.call });
+		expect(step.ok).toBe(true);
+		expect(model.calls[0]!.user).toContain('"여름노래_문서.pdf"');
+		expect(names(step.id!)).toEqual(["여름노래_문서.pdf"]);
+	});
+	test("restageForRevision preserves pending iCloud wantFiles unless explicitly removed", async () => {
+		enable(env, { attachFolders: { mail: lib } });
+		const rec = draft();
+		const cloudPath = join(lib, "고정.pdf");
+		const withWant: DraftRec = { ...rec, id: "RWANT01", ref: "zele-w1", wantFiles: [{ name: "고정.pdf", path: cloudPath }] };
+		addDraft(withWant);
+		addStagedFile(withWant.id, join(lib, "봄노래_문서.pdf"));
+		const model = fakeModel([j(answer({ body: "여름노래도 같이 보내드립니다.", attach: ["여름노래_문서.pdf"] }))]);
+		const step = await reviseDraft(withWant.id, "여름노래 파일도 붙여줘", { call: model.call });
+		expect(step.ok).toBe(true);
+		expect(getDraft(step.id!)?.wantFiles?.map(w => w.name)).toEqual(["고정.pdf"]);
+		expect(names(step.id!).sort()).toEqual(["봄노래_문서.pdf", "여름노래_문서.pdf"].sort());
+
+		const dropWant = await reviseDraft(step.id!, "고정 파일은 빼줘", { call: fakeModel([j(answer({ body: "봄노래와 여름노래만 보내드립니다.", detach: ["고정.pdf"] }))]).call });
+		expect(dropWant.ok).toBe(true);
+		expect(getDraft(dropWant.id!)?.wantFiles).toBeUndefined();
+	});
+	test("when library has no match, revise tells the model the folder was searched and surfaces missingFiles", async () => {
+		enable(env, { attachFolders: { mail: lib } });
+		const rec: DraftRec = { id: "RMISS01", kind: "mail", app: "mail", source: "zele", mailId: "T8", ref: "zele-t8", to: "kim@example.com", subject: "문의", body: "확인했습니다.", status: "pending", created: new Date().toISOString(), changes: [], questions: [], item: { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "문의", text: "별도 문서 있나요?" } };
+		addDraft(rec);
+		const model = fakeModel([j(answer({ body: "별도 문서는 폴더에 없어 보내드리기 어렵습니다.", missingFiles: ["별도 문서"] }))]);
+		const step = await reviseDraft(rec.id, "별도 문서 있는지 확인해 봐", { call: model.call });
+		expect(step.ok).toBe(true);
+		expect(model.calls[0]!.user).toContain("attachment folder was searched");
+		expect(step.text).toContain("별도 문서");
+	});
+	test("ADDS_FILE fallback handles >3 tied candidates via pick instead of returning empty", async () => {
+		const tie = mkdtempSync(join(tmpdir(), "rd-tie-revise-"));
+		for (const n of ["1", "2", "3", "4", "5"]) writeFileSync(join(tie, `캐논_${n}.pdf`), n);
+		try {
+			enable(env, { attachFolders: { mail: tie } });
+			const rec: DraftRec = { id: "RTIE01", kind: "mail", app: "mail", source: "zele", mailId: "T9", ref: "zele-t9", to: "kim@example.com", subject: "Re: 문의", body: "확인했습니다.", status: "pending", created: new Date().toISOString(), changes: [], questions: [], item: { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "문의", text: "문의드립니다" } };
+			addDraft(rec);
+			const model = fakeModel([j(answer({ body: "캐논 자료 같이 보내드립니다." }))]);
+			const step = await reviseDraft(rec.id, "캐논 같이 보내줘", { call: model.call, pick: async all => [all[0]!] });
+			expect(step.ok).toBe(true);
+			expect(names(step.id!)).toEqual(["캐논_1.pdf"]);
+		} finally {
+			rmSync(tie, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("(f) a file that is slow to download is not lost", () => {

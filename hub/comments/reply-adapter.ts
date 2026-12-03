@@ -98,8 +98,8 @@ export function commentAdapter(engine: Engine, mailAnswered: () => (thread: stri
 			return d ? { kind: "comment", lane: `comment:${d.source}` } : undefined;
 		},
 		learnSent: (ref, part) => void engine.learnSent(ref, part),
-		revise: async (ref, change, part) => {
-			const r = await engine.revise(ref, change, part ?? "reply");
+		revise: async (ref, change, part, opts) => {
+			const r = await engine.revise(ref, change, part ?? "reply", opts?.noMail === true);
 			if (!r.ok) return { ok: false, reason: reason(r.reason, "revise_failed") };
 			return { ok: true, ref: r.draft.code, replaces: ref, ...(r.lesson ? { lesson: r.lesson } : {}) };
 		},
@@ -107,7 +107,11 @@ export function commentAdapter(engine: Engine, mailAnswered: () => (thread: stri
 			const r = engine.edit(ref, text, part ?? "reply", subject);
 			return r.ok ? { ok: true } : { ok: false, reason: reason(r.reason, (r.code as ReasonCode | undefined) ?? "not_pending"), ...(r.lint ? { lint: r.lint } : {}) };
 		},
-		drop: async ref => done(engine.drop(ref)),
+		editBundle: async (ref, bundle) => {
+			const r = await engine.editBundle(ref, bundle);
+			return r.ok ? { ok: true } : { ok: false, reason: reason(r.reason, (r.code as ReasonCode | undefined) ?? "not_pending"), ...(r.lint ? { lint: r.lint } : {}), ...(r.status ? { status: r.status } : {}) };
+		},
+		drop: async (ref, _reason, part) => done(part === "mail" ? engine.dropMail(ref) : engine.drop(ref)),
 		restore: async ref => done(engine.restore(ref)),
 		skip: async (ref, on) => {
 			const d = draftOf(ref);

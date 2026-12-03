@@ -1,12 +1,15 @@
 // The mail and webmail adapter of the one reply flow (the reply unification design, 1.8 columns 1 and 2) and the one learning
 // implementation ("record, then refine"). It is the hub's single door into the reply-drafts feature: it imports exactly flow.ts and store.ts,
 // and re-exports what the gateway's other modules read of it, so no other hub file needs a feature edge for them.
-import { askText, defaultCall, draftRules, dropDraft, editDraft, flipLearnt, learn, learningSettled, learnSentEdit, lessonOfEdit, mailView, realFlowDeps, restoreDraft, reviseDraft, shownLearnt, type FlowDeps, type MailOf, webmailSite } from "../features/reply-drafts/lib/flow.ts";
+import { askText, defaultCall, draftRules, dropDraft, editDraft, flipLearnt, learn, learningSettled, learnSentEdit, lessonOfEdit, mailView, realFlowDeps, restoreDraft, reviseDraft, saveDraftBundle, shownLearnt, type FlowDeps, type MailOf, webmailSite } from "../features/reply-drafts/lib/flow.ts";
 import { claimAfter, claimFile, DRAFT_ID, draftStoreIntact, getDraft, listDrafts, patchDraft, setStatus, unlessUnreadable, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { pairedMails, ridingMails } from "./comments/linked.ts";
+import { messageFiles } from "./files.ts";
+import { mailByKey } from "./mail.ts";
+import { ownAddresses } from "./mail-state.ts";
 import { sinceMidnight } from "./reply-route.ts";
 import { reasonOf } from "./reply-reasons.ts";
-import type { DraftView, LearnFlip, LearnInput, ReasonCode, ReplyAdapter } from "./reply-types.ts";
+import type { DraftView, EditBundle, LearnFlip, LearnInput, ReasonCode, ReplyAdapter } from "./reply-types.ts";
 
 export { dataDir, validApp } from "../features/reply-drafts/lib/flow.ts";
 export { claimAfter, claimFile, defaultCall, DRAFT_ID, draftRules, draftStoreIntact, getDraft, learningSettled, lessonOfEdit, listDrafts, patchDraft, setStatus, unlessUnreadable, webmailSite };
@@ -67,6 +70,21 @@ export function mailAdapter(deps: () => FlowDeps = realFlowDeps, mailOf: MailOf 
 			const r = editDraft(ref, text, subject);
 			if (r.ok) return { ok: true };
 			return { ok: false, reason: { code: (r.code as ReasonCode | undefined) ?? "not_pending", text: r.text }, ...(r.lint ? { lint: r.lint } : {}) };
+		},
+		editBundle: async (ref, bundle: EditBundle) => {
+			const main = bundle.edits?.find(e => !e.part || e.part === "reply" || e.part === "mail");
+			const r = await saveDraftBundle(ref, {
+				...(main?.text !== undefined ? { text: main.text } : {}),
+				...(main?.subject !== undefined ? { subject: main.subject } : {}),
+				...(bundle.recipients ? { recipients: bundle.recipients } : {}),
+				...(bundle.files ? { files: bundle.files } : {}),
+			}, {
+				ownAddresses: () => [...ownAddresses()],
+				origMail: key => mailByKey(key),
+				resolveUpload: u => { const up = messageFiles([u])[0]; return up ? { path: up.path, name: up.original ?? up.name } : undefined; },
+			});
+			if (r.ok) return { ok: true };
+			return { ok: false, reason: { code: (r.code === "bad_request" ? "not_pending" : r.code) as ReasonCode, text: r.text }, ...(r.lint ? { lint: r.lint } : {}), ...(r.status ? { status: r.status } : {}) };
 		},
 		drop: async (ref, reason) => done(dropDraft(ref, reason?.trim() ? { reason, deps: deps() } : undefined)),
 		restore: async ref => {

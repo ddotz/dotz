@@ -458,3 +458,46 @@ test("a revise that leaves a 'file sent' subject over a body that only promises 
 	expect(await reviseReply(fresh, style, { to: "kim@example.com", subject: stale.subject, body: waits }, "더 공손하게", clean.call)).toMatchObject({ tries: 1 });
 	expect(clean.calls).toHaveLength(1);
 });
+
+test("reviseReply applies explicit structured setTo/setCc/setSubject edits and preserves untouched values", async () => {
+	const m = fake([j({ ...good, setTo: ["park@example.org"], setCc: ["lee@example.org"], setSubject: "3월 일정 문서 전달", body: "박 선생님께 전달드립니다." })]);
+	const r = await reviseReply(item, style, { to: "kim@example.com", cc: ["old@example.org"], subject: "Re: 회의 일정 문의", body: "이전 본문" }, "받는이를 park@example.org, 참조를 lee@example.org, 제목을 3월 일정 문서 전달로 바꿔줘", m.call);
+	expect(m.calls[0]!.user).toContain("cc: old@example.org");
+	expect(r).toMatchObject({
+		action: "draft",
+		tries: 1,
+		warnings: [],
+		draft: { to: "park@example.org", cc: ["lee@example.org"], subject: "3월 일정 문서 전달", body: "박 선생님께 전달드립니다." },
+		edits: { to: ["park@example.org"], cc: ["lee@example.org"], subject: "3월 일정 문서 전달" },
+	});
+
+	const clearCc = fake([j({ ...good, setCc: [], body: "참조 뺐습니다." })]);
+	const cleared = await reviseReply(item, style, { to: "kim@example.com", cc: ["old@example.org"], subject: "Re: 회의 일정 문의", body: "이전 본문" }, "참조 빼줘", clearCc.call);
+	expect(cleared).toMatchObject({ action: "draft", draft: { to: "kim@example.com", cc: [], body: "참조 뺐습니다." }, edits: { cc: [] } });
+});
+
+test("reviseReply supports explicit attach/detach/fileAction:keep and avoids FILES_UNNAMED retry on wording-only swap", async () => {
+	const withFiles: ReplyItem = { ...item, files: ["봄노래_문서.pdf", "봄노래_음원.mp3"], candidates: ["봄노래_문서.pdf", "봄노래_음원.mp3", "여름노래_문서.pdf"] };
+	const delta = fake([j({ ...good, body: "여름노래 문서로 바꿨습니다.", attach: ["여름노래_문서.pdf"], detach: ["봄노래_음원.mp3"] })]);
+	const r1 = await reviseReply(withFiles, style, { to: "kim@example.com", subject: "Re: 회의 일정 문의", body: "이전" }, "여름노래로 바꿔줘", delta.call);
+	expect(r1).toMatchObject({ action: "draft", tries: 1, files: ["봄노래_문서.pdf", "여름노래_문서.pdf"], edits: { attach: ["여름노래_문서.pdf"], detach: ["봄노래_음원.mp3"] } });
+
+	const wording = fake([j({ ...good, body: "정중하게 다시 썼습니다.", fileAction: "keep" })]);
+	const r2 = await reviseReply(withFiles, style, { to: "kim@example.com", subject: "Re: 회의 일정 문의", body: "이전" }, "존댓말로 바꿔줘", wording.call);
+	expect(wording.calls).toHaveLength(1);
+	expect(r2).toMatchObject({ action: "draft", tries: 1, edits: { fileAction: "keep" } });
+	expect(r2.action === "draft" && r2.files).toBeUndefined();
+
+	const wordingNoField = fake([j({ ...good, body: "정중하게 다시 썼습니다." })]);
+	const r3 = await reviseReply(withFiles, style, { to: "kim@example.com", subject: "Re: 회의 일정 문의", body: "이전" }, "존댓말로 바꿔줘", wordingNoField.call);
+	expect(wordingNoField.calls).toHaveLength(1);
+	expect(r3.action === "draft" && r3.files).toBeUndefined();
+});
+
+test("parseResult reads comment mailAction and mailChange fields", () => {
+	expect(parseResult(j({ ...good, mailAction: "revise", mailChange: "첨부를 초록비로 바꿔줘" }))).toMatchObject({ mailAction: "revise", mailChange: "첨부를 초록비로 바꿔줘" });
+	expect(parseResult(j({ ...good, mailAction: "none" }))).toMatchObject({ mailAction: "none" });
+	expect(parseResult(j({ ...good, mailAction: "drop" }))).toMatchObject({ mailAction: "drop" });
+	expect(parseResult(j({ ...good, mailAction: "create", mailChange: "문서 메일 만들어줘" }))).toMatchObject({ mailAction: "create", mailChange: "문서 메일 만들어줘" });
+	expect(parseResult(j({ ...good, mailAction: "invalid" }))?.mailAction).toBeUndefined();
+});

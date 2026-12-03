@@ -29,6 +29,10 @@ export type SendState =
 
 export type ReplyKind = "mail" | "webmail" | "comment" | "kakao" | "card";
 export type Part = "reply" | "mail";
+export type EditRecipients = { mode?: "reply" | "all"; to?: string[]; cc?: string[] };
+export type EditFiles = { remove?: { at?: number; name: string; size?: number }[]; library?: string[]; uploads?: { path: string; name?: string; original?: string }[] };
+export type EditPart = { part?: Part; text?: string; subject?: string };
+export type EditBundle = { edits?: EditPart[]; recipients?: EditRecipients; files?: EditFiles };
 /** For whom a lesson holds: the person the reply goes to, this channel (the kind of message, the app, room or mailbox), or every reply. */
 /** `request`: the 자동 초안 규칙 (request kind) the draft answered, in the mail app that holds it, so the lesson reaches comment replies and mail drafts of that kind alike. */
 export type LessonScope = "recipient" | "channel" | "request" | "everywhere";
@@ -130,11 +134,13 @@ export type ReplyAdapter = {
 	/** An approved send of this kind turned out sent (its run's outcome, a boot or a later check that found it sent, the owner's 나갔어요, a proof): what the owner's own edit of the sent draft teaches is learned here, in the background (design 3.4). Safe to call any number of times: the draft's `editLearned` mark, claimed in its store before the model call, lets one call in any process learn it. `part`: the one part of a reply + mail card that send carried; absent, the whole card. Never throws. */
 	learnSent?(ref: string, part?: Part): void;
 	/** Model rewrite: stores the new draft with `replaces`, marks the old one stale. Records no learning itself. */
-	revise(ref: string, change: string, part?: Part): Promise<{ ok: true; ref: string; replaces: string; lesson?: Lesson } | { ok: false; reason: Reason }>;
+	revise(ref: string, change: string, part?: Part, opts?: { noMail?: boolean }): Promise<{ ok: true; ref: string; replaces: string; lesson?: Lesson } | { ok: false; reason: Reason }>;
 	/** The owner's text (and a mail's subject), saved as it is under the same ref. Refuses when the owner-text lint fails. */
 	edit(ref: string, text: string, part?: Part, subject?: string): Promise<{ ok: true } | { ok: false; reason: Reason; lint?: string[] }>;
-	/** `reason`: what the owner wrote with 보내지 않기, which a kind may learn from (a mail: a correction of its tone). */
-	drop(ref: string, reason?: string): Promise<Done>;
+	/** Atomic save of text/subject edits, recipients and/or file changes in one validated transaction. */
+	editBundle?(ref: string, bundle: EditBundle): Promise<{ ok: true } | { ok: false; reason: Reason; lint?: string[]; status?: number }>;
+	/** `reason`: what the owner wrote with 보내지 않기, which a kind may learn from (a mail: a correction of its tone). `part: "mail"` drops only a riding mail. */
+	drop(ref: string, reason?: string, part?: Part): Promise<Done>;
 	restore(ref: string): Promise<Done>;
 	skip?(ref: string, on: boolean): Promise<Done>;
 	/** The owner says it went out: closed as sent, nothing is sent. */

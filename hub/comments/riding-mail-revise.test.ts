@@ -11,7 +11,7 @@ import { addRecord } from "../../features/reply-drafts/lib/ledger.ts";
 const NOW = Date.parse("2026-11-25T00:00:00.000Z");
 const source: SourceConfig = { key: "youtube", kind: "youtube", label: "유튜브 댓글", watch: ["*"], autoDraft: false };
 const MAIL = { app: "mail", to: "fan@example.com", subject: "자료 보내드립니다", body: "안녕하세요.\n요청하신 자료입니다.", attach: ["/files/파일A.mp3", "/files/파일C.pdf"] };
-const reply = (body: string) => `\`\`\`json\n${JSON.stringify({ action: "draft", reason: "asks", to: "", body, questions: [] })}\n\`\`\``;
+const reply = (body: string, extra: Record<string, unknown> = {}) => `\`\`\`json\n${JSON.stringify({ action: "draft", reason: "asks", to: "", body, questions: [], ...extra })}\n\`\`\``;
 const FILES = ["파일A.mp3", "파일B.mp3", "파일C.pdf", "곡B.mp3"];
 
 let dir: string;
@@ -56,8 +56,8 @@ function fakeMail(rule?: MailView["rule"]) {
 	return { link, asked, park: () => { let go!: () => void; hold = new Promise(r => (go = r)); return () => { hold = undefined; go(); }; } };
 }
 
-async function setup(rule?: MailView["rule"]) {
-	writeFileSync(join(dir, "config.json"), JSON.stringify({ enabled: true, sources: { youtube: source } }));
+async function setup(rule?: MailView["rule"], replyExtra?: () => Record<string, unknown>, withInitialMail = true) {
+	writeFileSync(join(dir, "config.json"), JSON.stringify({ enabled: true, sources: { youtube: { ...source, mailApp: "mail" } } }));
 	const adapter: CommentAdapter = {
 		kind: "youtube",
 		list: async () => ({ comments: [{ native: "c1", thread: "p1", author: "팬", text: "자료 받을 수 있나요? fan@example.com", postTitle: "Post one", at: NOW - 1000 }], cursor: "1" }),
@@ -72,13 +72,13 @@ async function setup(rule?: MailView["rule"]) {
 		now: () => NOW,
 		collector: "mac-a",
 		adapters: { youtube: adapter },
-		model: async (_system, user) => (prompts.push(user), await modelHold, { text: reply("전체 버전을 먼저 보내드려요.") }),
+		model: async (_system, user) => (prompts.push(user), await modelHold, { text: reply("전체 버전을 먼저 보내드려요.", replyExtra?.()) }),
 		broadcast: () => {},
 		sent: () => {},
 		mail: mail.link,
 	});
 	await engine.collect({ force: true });
-	const s = await engine.addDraft(commentId("youtube", "c1"), "자료는 메일로 보내 드릴게요", undefined, MAIL);
+	const s = await engine.addDraft(commentId("youtube", "c1"), "자료는 메일로 보내 드릴게요", undefined, withInitialMail ? MAIL : undefined);
 	if (!s.ok) throw new Error(s.reason);
 	const parkModel = () => { let go!: () => void; modelHold = new Promise(r => (go = r)); return () => { modelHold = undefined; go(); }; };
 	return { engine, mail, draft: s.draft, parkModel, prompts };
@@ -107,15 +107,60 @@ describe("a plain 고치기 on a card with a riding mail", () => {
 		expect(r.draft.notes).toContain("고친 곳: 답글 바뀜 · 메일 본문 바뀜 · 첨부 바뀜");
 	});
 
-	test("a change about the reply alone is still shown to the mail, which stays as it is, and the card says so", async () => {
-		const t = await setup();
+	test("comment revise receives the linked mail's real subject, body, and staged filenames", async () => {
+		const t = await setup(undefined, () => ({ mailAction: "none" }));
 		const r = await t.engine.revise(t.draft.code, "더 짧게", "reply");
 		if (!r.ok) throw new Error(r.reason);
-		expect(t.mail.asked).toHaveLength(1);
+		const prompt = t.prompts.at(-1)!;
+		expect(prompt).toContain("자료 보내드립니다");
+		expect(prompt).toContain("요청하신 자료입니다.");
+		expect(prompt).toContain("파일A.mp3");
+		expect(prompt).toContain("파일C.pdf");
+	});
+
+	test("a text-only comment edit with mailAction: none (or omitted on wording-only change) does NOT trigger a redundant mail.revise call", async () => {
+		const t = await setup(undefined, () => ({ mailAction: "none" }));
+		const r = await t.engine.revise(t.draft.code, "더 짧게", "reply");
+		if (!r.ok) throw new Error(r.reason);
+		expect(t.mail.asked).toHaveLength(0);
+		expect(r.draft.mail).toBe("M1");
 		const v = t.engine.mailView(r.draft);
 		expect(names(v)).toEqual(["파일A.mp3", "파일C.pdf"]);
 		expect(v?.body).toBe(MAIL.body);
 		expect(r.draft.notes).toContain("고친 곳: 답글 바뀜 · 메일 본문 그대로 · 첨부 그대로");
+
+		const t2 = await setup();
+		const r2 = await t2.engine.revise(t2.draft.code, "말투만 부드럽게", "reply");
+		if (!r2.ok) throw new Error(r2.reason);
+		expect(t2.mail.asked).toHaveLength(0);
+		expect(r2.draft.mail).toBe("M1");
+	});
+
+	test("mailAction: revise passes targeted mailChange without injecting brittle '첨부 파일' wording", async () => {
+		const t = await setup(undefined, () => ({ mailAction: "revise", mailChange: "메일 인사말을 더 정중하게 고쳐줘" }));
+		const r = await t.engine.revise(t.draft.code, "인사말 정중하게, 메일도 같이", "reply");
+		if (!r.ok) throw new Error(r.reason);
+		expect(t.mail.asked).toHaveLength(1);
+		expect(t.mail.asked[0]).toContain("메일 인사말을 더 정중하게 고쳐줘");
+		expect(t.mail.asked[0]).not.toContain("첨부 파일");
+	});
+
+	test("mailAction: drop drops the linked mail cleanly", async () => {
+		const t = await setup(undefined, () => ({ mailAction: "drop" }));
+		const r = await t.engine.revise(t.draft.code, "메일은 보내지 말고 답글만 남겨줘", "reply");
+		if (!r.ok) throw new Error(r.reason);
+		expect(r.draft.mail).toBeUndefined();
+		expect(t.mail.link.view("M1")).toBeUndefined();
+		expect(t.mail.asked).toHaveLength(0);
+	});
+
+	test("mailAction: create links a new mail when none was attached", async () => {
+		const t = await setup(undefined, () => ({ mailAction: "create", mailChange: "Post one 자료 보내줘" }), false);
+		expect(t.draft.mail).toBeUndefined();
+		const r = await t.engine.revise(t.draft.code, "메일 초안도 같이 붙여줘", "reply");
+		if (!r.ok) throw new Error(r.reason);
+		expect(r.draft.mail).toBeDefined();
+		expect(t.engine.mailView(r.draft)?.to).toBe("fan@example.com");
 	});
 });
 

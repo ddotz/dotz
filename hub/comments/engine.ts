@@ -2,10 +2,10 @@
 // the gate in contract.ts). Everything is injected (adapters, model, clock, tone, broadcast) so tests run without a network.
 import { editFollower } from "./edited.ts";
 import { ownerLint, type ReplyStyle } from "../reply-draft.ts";
-import type { Lesson, Part, RequestKind } from "../reply-types.ts";
+import type { EditBundle, EditFiles, EditRecipients, Lesson, Part, RequestKind } from "../reply-types.ts";
 import { absorbComments, mergeIgTwins } from "./absorb.ts";
 import { failAuto, leaveQueue } from "./auto-queue.ts";
-import { createDraftRun, earlierMailTo, type EditLessons, learnSentParts, MAIL_SAME_ADDRESS_NOTE, mailFollowsReply, mailJson, mailRefusal, POSTING_REASON, resolveLinkMailFiles, reviseRidingMail, tokenStats } from "./draft-run.ts";
+import { createDraftRun, dropRidingMail, earlierMailTo, editCommentBundle, type EditLessons, followMailDecision, learnSentParts, MAIL_SAME_ADDRESS_NOTE, mailJson, mailRefusal, POSTING_REASON, resolveLinkMailFiles, reviseRidingMail, tokenStats } from "./draft-run.ts";
 import { createSendRecovery } from "./recover.ts";
 import { patchSource, type SourcePatch } from "./source-patch.ts";
 import { postTitleOf, templateText, templateWarnings } from "./template.ts";
@@ -53,6 +53,7 @@ export type MailLink = {
 	revise: (id: string, change: string, userChange?: string) => Promise<{ ok: true; id: string; lesson?: Lesson } | { ok: false; reason: string }>;
 	/** The owner's own text for the mail, saved as written (직접 수정); refused with the lint's lines. Missing = the mail cannot be edited here. */
 	edit?: (id: string, text: string, subject?: string) => { ok: true } | { ok: false; reason: string; code?: string; lint?: string[] };
+	editBundle?: (id: string, bundle: { text?: string; subject?: string; recipients?: EditRecipients; files?: EditFiles }) => Promise<{ ok: true } | { ok: false; reason: string; code?: string; lint?: string[]; status?: number }>;
 	retarget?: (id: string, to: string) => void;
 	view: (id: string) => MailView | undefined;
 };
@@ -308,9 +309,7 @@ export function createEngine(deps: EngineDeps) {
 		}
 	}
 
-	// A draft written outside the model (an old script of the owner): same pending draft, same gate. `extra` is what else the script does when it is
-	// approved (e.g. a mail with attachments); it is shown to the owner as a note, so the draft is never "clean" and no rule sends it alone.
-	// `mail`: a mail that goes out right after the reply, approved by the same pick (the mail draft is made here, the card shows both).
+	// A draft written outside the model (an old script of the owner): same pending draft, same gate. `extra` is shown as a note (`clean` false); `mail` rides on the same card.
 	async function addDraft(commentId: string, text: string, extra?: string, mail?: MailSpec): Promise<Step> {
 		const c = find(commentId);
 		const src = c && sourceOf(c.source);
@@ -637,9 +636,7 @@ export function createEngine(deps: EngineDeps) {
 	}
 
 	const mailCtx = (mail: MailLink) => ({ store, mail, now: deps.now, posting, emit, busy: revisingMail });
-	// `part` "mail" changes only the mail of the card (the reply stays, same code); "reply" (default) rewrites the reply and the mail stays attached,
-	// or with `noMail` is dropped once the new reply draft exists, so the card is the reply alone. A "reply" change always revises
-	// the riding mail too (draft-run.ts mailFollowsReply), so the owner's one 고치기 reaches both parts and the card says which changed.
+	// `part` "mail" changes only the mail (same code); "reply" rewrites the reply and applies the model's mail decision (none/revise/create/drop) or drops it with `noMail`.
 	async function revise(draftCode: string, change: string, part: "reply" | "mail" = "reply", noMail = false): Promise<Step & { lesson?: Lesson }> {
 		const d = store.drafts().find(x => x.code === draftCode);
 		const c = d && find(d.commentId);
@@ -652,19 +649,23 @@ export function createEngine(deps: EngineDeps) {
 		if (part === "mail") {
 			if (!d.mail || !deps.mail) return { ok: false, reason: "이 초안에는 함께 보낼 메일이 없어요" };
 			const r = await reviseRidingMail(mailCtx(deps.mail), d, d.mail, change.trim());
-			if (!r.ok) return r;
-			return { ok: true, draft: paired(r.draft.code) ?? r.draft, ...(r.lesson ? { lesson: r.lesson } : {}) };
+			return r.ok ? { ok: true, draft: paired(r.draft.code) ?? r.draft, ...(r.lesson ? { lesson: r.lesson } : {}) } : r;
 		}
 		const { mail: _mail, mailAt: _mailAt, ...replyOnly } = d;
 		return run(c, src, noMail ? replyOnly : d, change.trim())
 			.then(async step => {
 				if (step.ok && noMail && d.mail) deps.mail?.drop(d.mail);
 				if (!step.ok) return step;
-				const draft = !noMail && deps.mail ? await mailFollowsReply(mailCtx(deps.mail), step.draft, change.trim(), d.text) : step.draft;
+				const draft = !noMail && deps.mail ? await followMailDecision(mailCtx(deps.mail), step.draft, change.trim(), d.text, { mailAction: step.mailAction, mailChange: step.mailChange }, linkMail) : step.draft;
 				return { ...step, draft: paired(draft.code, !!d.mail || d.notes.some(n => PAIR_NOTE.test(n))) ?? draft };
 			})
 			.catch(e => ({ ok: false as const, reason: e instanceof Error && e.message ? clip(e.message, 160) : "고친 초안을 만들지 못했어요" }));
 	}
+	const dropMail = (draftCode: string): { ok: boolean; reason?: string } => {
+		const r = deps.mail ? dropRidingMail(mailCtx(deps.mail), draftCode) : { ok: false as const, reason: "이 초안에는 함께 보낼 메일이 없어요" };
+		if (r.ok) paired(r.draft.code, true);
+		return r.ok ? { ok: true } : r;
+	};
 
 	// 직접 수정 (design 3.3): the owner's text under the same code, no model call. An edited draft is never `clean`, so no rule sends it by itself.
 	function edit(draftCode: string, text: string, part: "reply" | "mail" = "reply", subject?: string): { ok: true } | { ok: false; reason: string; code?: string; lint?: string[] } {
@@ -792,6 +793,7 @@ export function createEngine(deps: EngineDeps) {
 	const idle = async () => {
 		while (pending.size) await Promise.all([...pending]);
 	};
-	return { store, ownerOf, ...createSendRecovery({ store, adapters: deps.adapters, onState: gate.onState, now: deps.now, inflight }), collect, refreshPast: createPastRefresh(store, deps, ownerOf), reconcile, makeDraft, revise, edit, drop, restore, retrySend, dismissSend, pendingDrafts, send, sendMailOnly, update, templateWarnings: templateWarned, threads, threadView, markRead, addDraft, linkMail, mailView, mailRecord, mailMarkOf, needs, noReply, unreplied, tokenStats: () => tokenStats(store), posts, ownReplies, idle, learnSent, needsReply };
+	const editBundle = (draftCode: string, bundle: EditBundle) => editCommentBundle({ store, mail: deps.mail, find, sourceOf, styleOf, posting, emit, paired }, draftCode, bundle);
+	return { store, ownerOf, ...createSendRecovery({ store, adapters: deps.adapters, onState: gate.onState, now: deps.now, inflight }), collect, refreshPast: createPastRefresh(store, deps, ownerOf), reconcile, makeDraft, revise, edit, editBundle, drop, dropMail, restore, retrySend, dismissSend, pendingDrafts, send, sendMailOnly, update, templateWarnings: templateWarned, threads, threadView, markRead, addDraft, linkMail, mailView, mailRecord, mailMarkOf, needs, noReply, unreplied, tokenStats: () => tokenStats(store), posts, ownReplies, idle, learnSent, needsReply };
 }
 export type Engine = ReturnType<typeof createEngine>;

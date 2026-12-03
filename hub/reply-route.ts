@@ -15,7 +15,8 @@ export type ReplyRouteDeps = { replies: Replies | undefined; login: string; agen
 export async function replyRoute(req: Request, url: URL, deps: ReplyRouteDeps): Promise<Response | undefined> {
 	const queue = url.pathname === "/api/reply/queue" && req.method === "GET";
 	const act = url.pathname === "/api/reply/act" && req.method === "POST";
-	if (!queue && !act) return undefined;
+	const save = url.pathname === "/api/reply/save" && req.method === "POST";
+	if (!queue && !act && !save) return undefined;
 	if (!deps.replies) return json({ ok: false, code: "not_wired", error: "답장 기능이 아직 준비되지 않았어요" }, 503);
 	const ctx = { surface: deps.surface ?? ("web" as const), login: deps.login, agent: deps.agent === true };
 	if (queue) {
@@ -27,6 +28,10 @@ export async function replyRoute(req: Request, url: URL, deps: ReplyRouteDeps): 
 		return json({ items, counts, triageMin: deps.triageMin ?? 1, undoSec: deps.undoSec ?? 10 });
 	}
 	const b = await body(req);
+	if (save) {
+		const r = await deps.replies.act({ ...b, action: "save" } as Parameters<Replies["act"]>[0], ctx);
+		return json(r.body, r.status);
+	}
 	if (Array.isArray(b.items)) {
 		const r = await deps.replies.batch(b.items, ctx);
 		return json(r.body, r.status);

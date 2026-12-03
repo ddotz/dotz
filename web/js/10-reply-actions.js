@@ -12,7 +12,7 @@
 // RA.nodes: every card of a ref on screen, a set of registrations per ref (raReg).
 // loaded: the first read came back; min: how many waiting items make the 답장 대기 head offer 빠른 처리 and the app filter (the queue's triageMin);
 // err: the last failed read, kept for 답장 대기's 다시 시도.
-const RA = { items: new Map(), loaded: false, min: 1, err: null, busy: new Map(), fail: new Map(), fix: new Map(), asked: new Map(), answered: new Map(), nodes: new Map(), t: 0, ticking: false };
+const RA = { items: new Map(), fallback: new Map(), loaded: false, min: 1, err: null, busy: new Map(), fail: new Map(), fix: new Map(), asked: new Map(), answered: new Map(), nodes: new Map(), t: 0, ticking: false };
 function raKeep(it) { if (!RA.items.has(it.ref) && !it.pc) RA.items.set(it.ref, it); }   // a queue item this computer's list has not read yet (30-replies.js)
 const raRowsKeep = rows => Object.fromEntries(Object.entries(rows || {}).map(([r, x]) => [r, { recv: x.recv, remove: x.files.remove, library: x.files.add.filter(a => a.library) }]));
 const raRowsBack = kept => Object.fromEntries(Object.entries(kept && typeof kept === "object" ? kept : {}).map(([r, x]) => [r, { recv: x && typeof x.recv === "object" && x.recv ? x.recv : {}, files: { remove: Array.isArray(x && x.remove) ? x.remove : [], add: Array.isArray(x && x.library) ? x.library : [] } }]));
@@ -24,6 +24,7 @@ async function raLoad() {
   try {
     const r = await api("/api/reply/queue", "GET", undefined, CARD_WAIT_MS);
     RA.items = new Map((r.items || []).map(i => [i.ref, i]));
+    for (const ref of RA.fallback.keys()) if (RA.items.has(ref)) RA.fallback.delete(ref);
     for (const [ref, hash] of RA.answered) { const it = RA.items.get(ref); if (!it || it.draft.hash !== hash || it.draft.state !== "pending") RA.answered.delete(ref); }
     if (Number(r.triageMin) > 0) RA.min = Number(r.triageMin);
     if (!RA.loaded) for (const ref of RA.fix.keys()) if ((RA.items.get(ref) || { draft: {} }).draft.state !== "pending") RA.fix.delete(ref);   // a panel kept over a reload whose draft no longer waits
@@ -149,7 +150,7 @@ const raCounts = () => {
 // (the node drawn in a card's place registered itself). live: the repaint comes from an event or a reload, not from the owner's own press: a card he is typing in then
 // waits until he leaves the field, so the field under his keyboard is never replaced (01-core.js paintKeep says why).
 function raPaint(ref, was, live) {
-  const regs = RA.nodes.get(ref), it = RA.items.get(ref) || raPeerItems().find(i => i.ref === ref);   // another computer's card is drawn from its own snapshot
+  const regs = RA.nodes.get(ref), it = RA.items.get(ref) || RA.fallback.get(ref) || raPeerItems().find(i => i.ref === ref);   // another computer's card is drawn from its own snapshot
   if (was) RA.nodes.delete(was);
   if (!regs || !it) return;
   for (const reg of [...regs]) {
@@ -227,26 +228,39 @@ function raFixOpen(item) {
   if (!RA.fix.has(item.ref)) RA.fix.set(item.ref, raFixNew());
   raPaint(item.ref);
 }
-// 반영 writes what the panel marked on a mail draft's rows, through the draft's own routes: the 받는이 lists in one request, the files taken off (from the last, so the
-// earlier places stand), then the ones picked. What went leaves the marks, so 반영 after a failure goes on from there.
-async function raRowsApply(ref, rows) {
-  const f = rows.files;
-  if (Object.keys(rows.recv).length) { await drrWrite(ref, { ...rows.recv }); for (const k of Object.keys(rows.recv)) delete rows.recv[k]; }
-  await drfHold(ref, async () => {
-    for (let again = true; f.remove.length;) {
-      f.remove.sort((a, b) => a.at - b.at);
-      const m = f.remove[f.remove.length - 1];
-      try { await drfWrite(ref, { remove: m.at, name: m.name, size: m.size }); f.remove.pop(); }
-      catch (e) {
-        const now = DRF.st[ref];
-        if (!(e && e.status === 409) || !now || now.failed) throw e;
-        f.remove = f.remove.flatMap(r => { const at = now.files.findIndex(x => x.name === r.name && x.bytes === r.size); return at < 0 ? [] : [{ ...r, at }]; });
-        if (!again) throw e;
-        again = false;
-      }
-    }
-    for (; f.add.length; f.add.shift()) await (f.add[0].file ? drfUpload(ref, f.add[0].file) : drfWrite(ref, { library: f.add[0].library }));
-  });
+// Prepares staged file edits for a single atomic save: uploads any local files first (without mutating the draft) and returns the files payload.
+async function raPrepareFiles(ref, files) {
+  const uploads = [];
+  if (files.add.some(a => a.file)) {
+    await drfHold(ref, async () => {
+      for (const a of files.add) if (a.file && !a.uploaded) a.uploaded = await uploadFile(a.file);
+    });
+  }
+  for (const a of files.add) if (a.uploaded) uploads.push(a.uploaded);
+  const library = files.add.filter(a => a.library).map(a => a.library);
+  const remove = files.remove.map(r => ({ at: r.at, name: r.name, ...(typeof r.size === "number" ? { size: r.size } : {}) }));
+  return { ...(remove.length ? { remove } : {}), ...(library.length ? { library } : {}), ...(uploads.length ? { uploads } : {}) };
+}
+const RA_REPLY_REF = /^(?:R[A-Z2-7]{6}|D[a-z2-9]{6}|K[A-Z2-7]{4})$/;
+const raDraftEditable = d => {
+  if (!d || !d.ref) return false;
+  const have = RA.items.get(d.ref);
+  return have ? !!have.can.edit : RA_REPLY_REF.test(d.ref);
+};
+function raFallbackItem(d, o = {}) {
+  const have = RA.items.get(d.ref);
+  if (have) return have;
+  const kind = d.toLabel === "대상" ? "comment" : /^K/.test(d.ref) ? "kakao" : "mail";
+  const m = d.mail ? { ref: d.mail.ref || d.mail.id || "", to: d.mail.to || "", ...(d.mail.subject ? { subject: d.mail.subject } : {}), text: d.mail.body || "", ...(Array.isArray(d.mail.attachments) ? { attachments: d.mail.attachments } : {}) } : undefined;
+  return { item: `${kind}:${d.ref}`, ref: d.ref, kind, app: kind, label: kind === "comment" ? TX("mon.cm.reply") : TX("common.mail"), conv: o.conv || "", ...(o.notice ? { notice: o.notice } : {}), ...(o.pc ? { pc: o.pc } : {}), at: Date.now(), can: { send: true, revise: true, edit: true, drop: true, restore: false }, draft: { state: "pending", toLabel: d.toLabel || TX("decision.to"), to: d.to || "", ...(Array.isArray(d.cc) && d.cc.length ? { cc: d.cc } : {}), ...(d.subject ? { subject: d.subject } : {}), text: d.body || "", ...(Array.isArray(d.attachments) ? { attachments: d.attachments } : {}), ...(Array.isArray(d.attachIssues) ? { attachIssues: d.attachIssues } : {}), ...(m ? { mail: m } : {}), ...(o.hash || d.hash ? { hash: o.hash || d.hash } : {}) } };
+}
+function raInlineEditNode(d, o = {}) {
+  const it = raFallbackItem(d, o);
+  if (!RA.items.has(it.ref)) RA.fallback.set(it.ref, it);
+  const st = RA.fix.get(it.ref) || raFixNew();
+  if (o.onClose) st.onClose = o.onClose;
+  RA.fix.set(it.ref, st);
+  return rqItemCard(it, { bare: true, lead: true });
 }
 /** 고치기 (the panel): the draft's text as a field in the body's own place (답글 / 메일 choosing which part it shows), a mail's 제목 as a field and its 받는이 and 첨부 rows
  *  open in their own places, then one optional line to the AI, and 반영 · 닫기. 반영 checks the version first: it posts `edit` (with the hash the panel opened on) for
@@ -264,39 +278,45 @@ function rqFixNodes(item, lead) {
   const rows = rowRef ? (st.rows[rowRef] ||= { recv: {}, files: { remove: [], add: [] } }) : null;
   const again = (st.repick || []).filter(n => !(rows && rows.files.add.some(a => a.name === n)));
   const was = { text: { reply: d.text, mail: d.mail ? d.mail.text : "" }, subject: { reply: mailKind ? d.subject || "" : null, mail: d.mail ? d.mail.subject || "" : null } };
+  for (const p of parts) {
+    if (st.was && st.text[p] === st.was.text[p]) st.text[p] = was.text[p];
+    if (st.was && st.subject[p] === st.was.subject[p]) st.subject[p] = was.subject[p];
+    st.text[p] ??= was.text[p];
+    st.subject[p] ??= was.subject[p];
+  }
   st.was = was;
-  for (const p of parts) { st.text[p] ??= was.text[p]; st.subject[p] ??= was.subject[p]; }   // also a mail that came to ride along while the panel was open
   const moved = (k, p) => was[k][p] !== null && st[k][p].trim() !== was[k][p].trim();
   const edits = () => (hand ? parts.filter(p => moved("text", p) || moved("subject", p)) : []);
   const marked = () => !!rows && Object.keys(rows.recv).length + rows.files.remove.length + rows.files.add.length > 0;
   // A card with no text of its own to edit (a hand-written card, hub/reply-actions.ts cardItem) has only the line to the AI: its empty text never holds 반영 back.
   const ready = () => !off() && (!hand || parts.every(p => st.text[p].trim() && (!was.subject[p] || st.subject[p].trim()))) && (edits().length > 0 || !!st.note.trim() || marked());
-  const close = () => { RA.fix.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); };
+  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); if (onClose) onClose(); };
   const save = async () => {
     if (!ready()) return;
-    const todo = edits(), change = st.note.trim();
-    // Only rows marked: the queue is read again and its hash compared first. Refused as changed (here, or by the hub's `edit` below), the panel now
-    // stands on the version the hub has, so a second 반영 saves over it knowingly; the typed text and the marks stay, and no row was written.
-    if (marked() && !todo.length) {
-      st.busy = true; RA.fail.delete(ref); raPaint(ref);
-      await raLoad();
-      st.busy = false;
-      // A queue that could not be read says nothing of the version: nothing is written.
-      if (RA.err) { RA.fail.set(ref, { text: TX("decision.err.offline_change") }); raPaint(ref); return; }
-      const cur = (RA.items.get(ref) || item).draft, now = cur.hash;
-      if (now !== st.hash) { st.hash = now; RA.fail.set(ref, { text: TX("reply.fix.changed"), code: "changed", other: raOther(cur) }); raPaint(ref); return; }
-    }
-    for (const p of todo) {
-      const ok = await raAct(item, "edit", { text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}), ...(d.mail ? { part: p } : {}), ...(st.hash ? { hash: st.hash } : {}) });
+    const todo = edits(), change = st.note.trim(), hasRows = marked();
+    if (todo.length || hasRows) {
+      let filesPayload;
+      if (hasRows && (rows.files.remove.length || rows.files.add.length)) {
+        st.busy = true; RA.fail.delete(ref); raPaint(ref);
+        try { filesPayload = await raPrepareFiles(rowRef, rows.files); }
+        catch (e) { st.busy = false; RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : e.message }); raPaint(ref); return; }
+        st.busy = false;
+      }
+      const editPart = p => ({ text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}), ...(d.mail ? { part: p } : {}) });
+      const args = {
+        ...(todo.length === 1 ? editPart(todo[0]) : todo.length > 1 ? { edits: todo.map(p => ({ part: p, text: st.text[p].trim(), ...(moved("subject", p) ? { subject: st.subject[p].trim() } : {}) })) } : {}),
+        ...(hasRows && Object.keys(rows.recv).length ? { recipients: { ...rows.recv } } : {}),
+        ...(filesPayload && Object.keys(filesPayload).length ? { files: filesPayload } : {}),
+        ...(st.hash ? { hash: st.hash } : {}),
+      };
+      const ok = await raAct(item, "edit", args);
       st.hash = (RA.items.get(ref) || item).draft.hash;
       if (!ok) return;
-    }
-    if (marked()) {
-      st.busy = true; RA.fail.delete(ref); raPaint(ref);
-      // The queue is read again after the rows: the item must carry the hash of the rows as they are now, or the next 보내기 would be refused as changed.
-      try { await raRowsApply(rowRef, rows); await raLoad(); st.hash = (RA.items.get(ref) || item).draft.hash; }
-      catch (e) { RA.fail.set(ref, { text: e instanceof TypeError ? TX("decision.err.offline_change") : e.message }); return; }
-      finally { st.busy = false; raPaint(ref); }
+      if (hasRows) {
+        for (const k of Object.keys(rows.recv)) delete rows.recv[k];
+        rows.files.remove.length = 0; rows.files.add.length = 0;
+        drForget(rowRef);
+      }
     }
     if (change) {
       RA.asked.set(ref, { note: change, part: st.part });

@@ -314,7 +314,7 @@ function dkPaint() {
   if (DK.nid) {   // a draft sheet follows its own notice, whose draft (받는이·참조) may have changed since it opened
     const n = ntById(DK.nid), rv = n ? ntRevising(n) : null;
     if (n && ntOpenDec(n) && n.decision.draft && RA.items.has(n.decision.draft.ref) && !DC.st[dc.key] && !DC.edit[dc.key]) { dkClose(false); ntDraftSheet(n); return; }   // the queue came to hold this draft after the sheet opened (its first read was on the way): its one card takes the sheet's place, unless he is answering here
-    if (n && n.decision?.draft) { DK.dc = { ...DK.dc, draft: n.decision.draft }; dc = DK.dc; }
+    if (n && n.decision?.draft) { DK.dc = { ...DK.dc, draft: { ...n.decision.draft, ...(n.decision.hash ? { hash: n.decision.hash } : {}) } }; dc = DK.dc; }
     if (rv) {   // 고치기 was answered: the sheet keeps the old draft with 고치는 중… until the new one lands, then shows that one
       const nx = ntSuccessor(n);
       if (nx && ntOpenDec(nx)) { ntDraftSheet(nx); return; }
@@ -380,7 +380,7 @@ function ntDraftSheet(n) {
   const qi = n.decision.draft && !n.pc ? RA.items.get(n.decision.draft.ref) : null;
   if (qi) { rqSheetOpen(rqItemRow(qi)); return; }
   const d = n.decision;
-  dkOpen({ key: `dk:${n.id}`, t: d.to, sig: `dk:${n.id}`, at: d.reply_to || n.at || "", question: "", blocks: [{ title: n.title, options: d.options }], left: draftProgress(n.text) }, d.draft, String(n.id), n);
+  dkOpen({ key: `dk:${n.id}`, t: d.to, sig: `dk:${n.id}`, at: d.reply_to || n.at || "", question: "", blocks: [{ title: n.title, options: d.options }], left: draftProgress(n.text) }, { ...d.draft, ...(d.hash ? { hash: d.hash } : {}) }, String(n.id), n);
 }
 // An entry that comes from a session names its parent project and status, in the words of sessionRow.
 function ntLaneNote(n) {
@@ -615,6 +615,7 @@ function ntAfterAnswer(n, held) {
 }
 function ntEditNode(n, ed) {
   const own = !ed.opt, drf = !own && !!n.decision.draft, dt = drf ? draftNoteText(ed.opt) : null, fields = own || drf ? [] : optFields(ed.opt);
+  if (drf && ed.opt.label === DRAFT_EDIT && raDraftEditable(n.decision.draft)) return raInlineEditNode(n.decision.draft, { conv: n.decision.to, notice: String(n.id), hash: n.decision.hash, pc: n.pc, onClose: () => { NS.edit = null; ntSheetPaint(); } });
   if (fields.length > 1) {   // one input per value the option asks for (10-decision-card.js optFields)
     const vals = ed.fv || (ed.fv = []);
     const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || !fieldsNote(fields, vals), onclick: () => ntAnswer(n, ed.opt, fieldsNote(fields, vals)) }, noteGoLabel(ed.opt, false));
@@ -769,7 +770,7 @@ function ntSheetPaint() {
   const ta = ed ? box.querySelector(".dc-note") : null;
   if (ta && (ed.fresh || hadNote)) { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); ed.fresh = false; }
 }
-// `id` is a notice id, or a peer's notice itself (n.pc): that one is not in NT and is answered on its computer.
+// `id` is a notice id, or a peer's notice itself (n.pc): answered on its computer.
 async function noticeSheetOpen(id) {
   const pn = id && typeof id === "object" && id.pc ? id : null;
   let n = pn ? pqNoticeNow(pn) : ntById(id);

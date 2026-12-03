@@ -29,6 +29,8 @@ import { lessonOfEdit } from "./edit-lesson.ts";
 import { defaultKakaoReader, defaultKakaoRooms, KAKAO_APP, kakaoOwnTexts, type OwnerReader, type RoomsReader } from "./kakao-tone.ts";
 import { maybeRefine } from "./persona.ts";
 import { addPair } from "./pairs.ts";
+import { editDraftBundle, type BundleCtx, type BundleResult, type MailBundleInput } from "./edit-bundle.ts";
+import { parseRecipients, recipientText } from "./recipients.ts";
 import { addRevision, claimEditLearned, claimFile, getDraft, listDrafts, newId, patchDraft, type RevisionConflict, setStatus, type DraftRec } from "./store.ts";
 import { realRunner, type Runner } from "./tone.ts";
 import { draftAttachIssues, FILE_CHANGE_MISSED, FILE_CHANGE_NO_FOLDER, FILE_CHANGE_UNDECIDED, mailHash, mailView, notYetStaged, sendAccountOf, sortedNames, type MailOf } from "./view.ts";
@@ -183,17 +185,36 @@ export const claimsNoFile = (q: string): boolean => fileWord().test(q) && CANNOT
 // The owner's change is about the files of the draft (not its wording): the model then chooses the files again.
 const fileChange = withFileWords(({ document, audio }) => new RegExp(`${FILE_WORD}|음원|자료|사진${document}${audio}`, "i"));
 const ADDS_FILE = /붙[여이]|동봉|(?:같이|함께)\s*(?:보내|넣)/;
-type Revision = { /** Library files offered besides those on the draft. */ lib: LibraryFile[]; /** Names the model may choose from: the files on the draft, then the library matches. */ names: string[] };
+type Revision = { /** Library files offered besides those on the draft. */ lib: LibraryFile[]; /** Names the model may choose from: the files on the draft, then the library matches. */ names: string[]; hasFolder: boolean; changeHits: boolean };
 
-// Candidates for a revision whose change is about files: the files on the draft plus the library matches for the change. With no 첨부 파일 폴더
-// the files on the draft alone: a change that takes one off still chooses among them.
+// Candidates for a mail revision: the files already on the draft (including pending iCloud wantFiles) plus library matches across
+// change + subject + request + postTitle (using boxFolders via attachFolders), with no brittle keyword regex gate.
 async function revisionCandidates(old: DraftRec, change: string): Promise<Revision | undefined> {
-	if (old.kind !== "mail" || !canAttach(old.source) || !fileChange().test(change)) return undefined;
+	if (old.kind !== "mail" || !canAttach(old.source)) return undefined;
 	const roots = await attachFolders(old);
-	const held = stagedFiles(old.id).map(f => f.name);
-	const lib = !roots.length ? [] : rankLibrary(listLibraries(roots), { subject: change, text: change }).filter(r => r.score >= MIN_SCORE && !held.includes(stagedName(basename(r.file.path)))).map(r => r.file).slice(0, Math.max(0, CANDIDATE_MAX - held.length));
+	const staged = stagedFiles(old.id).map(f => f.name);
+	const wanted = (old.wantFiles ?? []).map(w => stagedName(w.name)).filter(n => !staged.includes(n));
+	const held = [...staged, ...wanted];
+	const library = roots.length ? listLibraries(roots) : [];
+	const seen = new Set(held);
+	const lib: LibraryFile[] = [];
+	const add = (f: LibraryFile) => {
+		const name = stagedName(basename(f.path));
+		if (held.length + lib.length >= CANDIDATE_MAX || seen.has(name) || lib.some(x => x.path === f.path)) return;
+		lib.push(f);
+	};
+	const fromChange = library.length ? [...rankLibrary(library, { subject: withoutKindWords(change), text: withoutKindWords(change) }), ...rankLibrary(library, { subject: change, text: change })].filter(r => r.score > 0) : [];
+	const changeHits = fromChange.some(r => r.score >= MIN_SCORE) || held.some(h => { const stem = h.replace(/\.[^.]+$/, "").toLowerCase(); return stem.length >= 2 && change.toLowerCase().includes(stem); });
+	for (const r of fromChange) add(r.file);
+	if (library.length) {
+		const subj = [old.subject, old.item.subject, old.item.context].filter(Boolean).join(" ");
+		const body = [old.request, old.item.text].filter(Boolean).join("\n");
+		const origWork = rankLibrary(library, { subject: withoutKindWords(subj), text: withoutKindWords(body) });
+		const origAll = rankLibrary(library, { subject: subj, text: body });
+		for (const r of [...origWork, ...origAll]) if (r.score > 0) add(r.file);
+	}
 	const names = [...held, ...lib.map(f => f.rel)];
-	return names.length ? { lib, names } : undefined;
+	return names.length || roots.length ? { lib, names, hasFolder: roots.length > 0, changeHits } : undefined;
 }
 const withoutNoFileClaims = (rec: DraftRec): string[] => {
 	const all = rec.questions ?? [];
@@ -212,24 +233,29 @@ export const draftLintFailures = (d: DraftRec): string[] => {
 export const draftRefusals = (d: DraftRec, o: { anyRecipient?: true } = {}): string[] => readCheck(d, o).refuse.map(ownerWarning);
 
 // 직접 수정 (design 3.3): the owner's text is saved as it is under the same id; only line ends are normalized and the ends trimmed. No model call.
-// The owner-text lint refuses it and nothing is stored; a file mismatch is only noted. `editedFrom` keeps the model's text from before his first edit.
-/** The owner's own text (and subject, when given) for draft `id`, saved as written once the owner-text lint passes. */
+// Only hard `check.refuse` findings block save; soft `check.warn` findings and file mismatches stay as warnings on the card. `editedFrom` keeps the model's text from before his first edit.
+/** The owner's own text (and subject, when given) for draft `id`, saved as written once hard lint checks pass. */
 export function editDraft(id: string, text: string, subject?: string): Step & { lint?: string[] } {
 	const d = getDraft(id);
 	if (!d) return { ok: false, text: `초안 ${id}을(를) 찾지 못했어요`, code: "gone" };
 	if (d.status !== "pending") return { ok: false, text: `초안 ${id}은(는) 이미 ${d.status} 상태라 고칠 수 없어요`, code: "not_pending" };
 	const body = stripControl(text).replace(/\r\n?/g, "\n").trim();
 	const subj = subject === undefined ? d.subject : stripControl(subject).replace(/\s+/g, " ").trim();
-	const check = checkText({ ...withRecipient(d), subject: subj, body, editedFrom: d.editedFrom ?? d.body }, []);
-	const found = [...check.refuse, ...check.warn];
+	const subjChanged = subj !== d.subject;
+	const check = checkText({ ...withRecipient(d), subject: subj, ...(subjChanged ? { subjectEdited: true as const } : {}), body, editedFrom: d.editedFrom ?? d.body }, []);
+	const found = check.refuse;
 	if (found.length) {
 		const lint = found.map(ownerWarning);
 		return { ok: false, text: `${LINT_REFUSED} ${lint.join(" · ")}`, ...lintCode(found[0]!), lint };
 	}
-	if (body !== d.body || subj !== d.subject) patchDraft(id, { ...(subj !== d.subject ? { subject: subj, subjectEdited: true as const } : {}), ...(body !== d.body ? { body, questions: [], check, ...(d.editedFrom === undefined ? { editedFrom: d.body } : {}) } : {}) });
-	const issues = draftAttachIssues({ ...d, body, subject: subj, ...(body !== d.body ? { check } : {}) });
+	if (body !== d.body || subjChanged) patchDraft(id, { ...(subjChanged ? { subject: subj, subjectEdited: true as const } : {}), ...(body !== d.body ? { body, questions: [], ...(d.editedFrom === undefined ? { editedFrom: d.body } : {}) } : {}), check });
+	const issues = draftAttachIssues({ ...d, body, subject: subj, ...(subjChanged ? { subjectEdited: true as const } : {}), ...(body !== d.body || subjChanged ? { check } : {}) });
 	return { ok: true, text: `초안 ${id}을(를) 고친 글 그대로 저장했어요${issues.length ? `. 확인: ${issues.join(" · ")}` : ""}` };
 }
+
+/** Transactional direct edit for a mail draft (body, subject, recipients and/or files). */
+export const saveDraftBundle = (id: string, input: MailBundleInput, ctx: Pick<BundleCtx, "ownAddresses" | "origMail" | "resolveUpload"> = {}): Promise<BundleResult> =>
+	editDraftBundle(id, input, { attachFolders, withRecipient, stripControl, ...ctx });
 
 
 // The account of a new draft that goes out through zele (senders.ts sendsThroughZele), settled before its card is shown: the owner hears here, not after he pressed 보내기, that it cannot go out as it is.
@@ -370,17 +396,24 @@ export async function stageForReply(rec: DraftRec, deps: FlowDeps, files?: Promi
 // A revised draft looks for files again with the same library pick (the first one ran before the words existed): when the owner's change names a file,
 // those matches are added; else when the draft asks for a file or promises one and none is staged, the mail's own pick runs. Files already on the draft
 // (the owner's own, or an earlier pick) stay. Returns why a matched file is not on the draft.
-async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps, choice?: { rev: Revision; chosen: string[] }): Promise<string[]> {
+async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps, choice?: { rev: Revision; chosen: string[]; detached?: string[]; delta?: boolean }): Promise<string[]> {
 	if (rec.kind !== "mail" || !canAttach(rec.source)) return [];
-	// The change is about files and the model chose among the draft's files and the library matches: the staged set becomes exactly that choice.
+	// The change is about files and the model chose among the draft's files and the library matches: the staged set becomes that choice,
+	// preserving pending iCloud wantFiles unless explicitly removed.
 	if (choice) {
 		const have = stagedFiles(rec.id);
-		for (let i = have.length - 1; i >= 0; i--) if (!choice.chosen.includes(have[i]!.name)) removeStagedFile(rec.id, i);
-		const add = choice.rev.lib.filter(f => choice.chosen.includes(f.rel) && !have.some(h => h.name === stagedName(basename(f.path))));
-		delete rec.wantFiles;
-		const want: Want[] = [];
-		const failed = await stageFiles(rec.id, add.map(f => f.path), want, deps.stage);
+		const chosenKeys = new Set(choice.chosen.map(fileNameKey));
+		for (let i = have.length - 1; i >= 0; i--) if (!chosenKeys.has(fileNameKey(have[i]!.name))) removeStagedFile(rec.id, i);
+		const add = choice.rev.lib.filter(f => chosenKeys.has(fileNameKey(f.rel)) && !have.some(h => h.name === stagedName(basename(f.path))));
+		const keptWant = (rec.wantFiles ?? []).filter(w => {
+			if (choice.delta) return !(choice.detached ?? []).some(d => fileNameKey(d) === fileNameKey(w.name) || fileNameKey(d) === fileNameKey(stagedName(w.name)));
+			return chosenKeys.has(fileNameKey(w.name)) || chosenKeys.has(fileNameKey(stagedName(w.name)));
+		});
+		const want: Want[] = [...keptWant];
+		const toStage = add.filter(f => !want.some(w => w.path === f.path));
+		const failed = await stageFiles(rec.id, toStage.map(f => f.path), want, deps.stage);
 		if (want.length) rec.wantFiles = want;
+		else delete rec.wantFiles;
 		if (stagedFiles(rec.id).length) {
 			delete rec.libraryMiss;
 			rec.questions = withoutNoFileClaims(rec);
@@ -390,8 +423,8 @@ async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps,
 	const roots = await attachFolders(rec);
 	if (!roots.length) return [];
 	const have = () => new Set(stagedFiles(rec.id).map(f => f.name));
-	// shortcut: a file word or an attach verb says the change is about files; a file named by its title alone is added on the card's file sheet. Read the change with the model if owners keep naming files that way.
-	const named = fileChange().test(change) || ADDS_FILE.test(change) ? await matchLibrary(roots, { subject: change, text: change }) : [];
+	const pick = deps.pick ?? pickByModel({ ...rec.item, subject: change, text: `${change}\n${rec.request ?? rec.item.text}` }, rec.ref, deps);
+	const named = fileChange().test(change) || ADDS_FILE.test(change) ? await matchLibrary(roots, { subject: change, text: change }, pick) : [];
 	let found = named.filter(f => !have().has(stagedName(basename(f.path))));
 	const wants = asksForFile(rec.item.text) || claimsAttachment(ownClaimText(rec.subject, rec.body));
 	let missed = false;
@@ -421,29 +454,50 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	if (!old) return { ok: false, text: `초안 ${id}을(를) 찾지 못했어요` };
 	if (old.status !== "pending") return { ok: false, text: `초안 ${id}은(는) 이미 ${old.status} 상태라 고칠 수 없어요` };
 	if (!change.trim()) return { ok: false, text: "무엇을 고칠지 적어 주세요 (--change)" };
+	const trace = deps.trace ?? draftTrace();
+	const traced: FlowDeps = { ...deps, trace };
 	// The words are rewritten knowing which files ride on the draft now.
 	const held = stagedFiles(old.id).map(f => f.name);
 	const before = heldAndWanted(old);
 	const rev = await revisionCandidates(old, change);
 	const asked = old.request === undefined ? old.item : { ...old.item, text: old.request };
-	const item = rev ? { ...asked, candidates: rev.names } : held.length ? { ...asked, files: held } : asked;
+	const item = rev
+		? { ...asked, ...(held.length ? { files: held } : {}), ...(rev.names.length ? { candidates: rev.names } : {}), ...(rev.hasFolder ? { librarySearched: true } : {}) }
+		: held.length
+			? { ...asked, files: held }
+			: asked;
 	const rules = draftRules(old, asked);
-	const r = await reviseReply(item, await rules.examples(), { to: old.to, subject: old.subject, body: old.body }, opts.ask ?? change, callOf(deps, old.item, old.ref), judgeOf(deps, old.item, old.ref));
+	const r = await reviseReply(item, await rules.examples(), { to: old.to, ...(old.cc?.length ? { cc: old.cc } : {}), subject: old.subject, body: old.body }, opts.ask ?? change, callOf(traced, old.item, old.ref, "revise"), judgeOf(traced, old.item, old.ref));
 	if (r.action === "skip") return { ok: false, text: `고친 초안을 만들지 못했어요: ${r.reason}` };
-	const rec = toRec(old.item, { ...(old.box && old.instance ? { box: old.box, instance: old.instance } : {}), source: old.source, mailId: old.mailId, ref: old.ref, ...(old.account ? { account: old.account } : {}), ...(old.origAttachments ? { origAttachments: old.origAttachments } : {}) }, r, [...old.changes, change], deps);
-	if (old.subjectEdited) {
+	const rec = toRec(old.item, { ...(old.box && old.instance ? { box: old.box, instance: old.instance } : {}), source: old.source, mailId: old.mailId, ref: old.ref, ...(old.account ? { account: old.account } : {}), ...(old.origAttachments ? { origAttachments: old.origAttachments } : {}) }, r, [...old.changes, change], traced);
+	if (r.edits?.subject) {
+		rec.subject = stripControl(r.edits.subject).replace(/\s+/g, " ").trim();
+		rec.subjectEdited = true;
+	} else if (old.subjectEdited) {
 		rec.subjectEdited = true;
 		if (old.subject !== undefined) rec.subject = old.subject;
 	}
-	// The recipients the owner set on the card stay: a rewrite of the words is not a reason to send it to somebody else.
+	// Apply explicit structured recipient edits (setTo/setCc) when requested; preserve existing recipients when untouched.
 	const edited = getDraft(id);
 	const kept = edited?.status === "pending" ? withRecipient(edited) : old;
-	rec.to = kept.to;
+	const selfAddrs = old.item.self ?? [];
+	const parsedTo = r.edits?.to?.length ? parseRecipients(r.edits.to, selfAddrs) : undefined;
+	if (parsedTo?.ok && parsedTo.list.length) {
+		rec.to = recipientText(parsedTo.list);
+		rec.ownerRecipients = true;
+	} else {
+		rec.to = kept.to;
+		if (kept.ownerRecipients) rec.ownerRecipients = true;
+	}
+	const parsedCc = r.edits?.cc !== undefined ? parseRecipients(r.edits.cc, selfAddrs) : undefined;
+	if (parsedCc?.ok) {
+		if (parsedCc.list.length) rec.cc = parsedCc.list;
+		else delete rec.cc;
+		rec.ownerRecipients = true;
+	} else if (kept.cc?.length) rec.cc = kept.cc;
 	rec.replaces = old.id;
 	if (old.brief) rec.brief = old.brief;
-	if (kept.cc?.length) rec.cc = kept.cc;
 	if (kept.mode) rec.mode = kept.mode;
-	if (kept.ownerRecipients) rec.ownerRecipients = true;
 	if (old.asksFile) rec.asksFile = true;
 	if (old.wantFiles?.length) rec.wantFiles = old.wantFiles;
 	if (old.libraryMiss) rec.libraryMiss = true;
@@ -453,9 +507,13 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	if (old.origin) rec.origin = old.origin;
 	if (old.rule) rec.rule = old.rule;
 	carryStagedFiles(old.id, rec.id);
-	const notStaged = await restageForRevision(rec, change, deps, rev && r.files ? { rev, chosen: r.files } : undefined).catch(e => [(e as Error).message]);
+	const explicitDelta = !!(r.edits?.attach?.length || r.edits?.detach?.length);
+	const wantsFileEdit = explicitDelta || fileChange().test(change) || ADDS_FILE.test(change) || Boolean(rev?.changeHits && (asksFileOff(change) || r.files));
+	const fileChoice = rev && r.files && wantsFileEdit ? { rev, chosen: r.files, ...(explicitDelta ? { delta: true, detached: r.edits?.detach } : {}) } : undefined;
+	const notStaged = await restageForRevision(rec, change, traced, fileChoice).catch(e => [(e as Error).message]);
+	if (r.edits?.missingFiles?.length) notStaged.push(`첨부 파일 폴더에서 찾지 못했어요: ${r.edits.missingFiles.join(", ")}`);
 	// The change asked for other files and none came: the card says so instead of a rewritten body that only promises them.
-	if (rec.kind === "mail" && canAttach(rec.source) && fileChange().test(change) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && asksFileOff(change) ? { fileChangeWhy: "undecided" } : (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" });
+	if (rec.kind === "mail" && canAttach(rec.source) && (fileChange().test(change) || !!r.edits?.missingFiles?.length) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && asksFileOff(change) ? { fileChangeWhy: "undecided" } : (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" });
 	await checkDraft(rec, undefined, r.judged ?? []);
 	keepCallNotes(rec, r.warnings, old.notes);
 	const conflict = addRevision(rec, old.id);
@@ -466,7 +524,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	// Learned only once the new draft is stored: a revise that failed teaches nothing.
 	const learnt = learnedOf(r, change);
 	const lesson: Lesson = { keys: keysOf(rules, rec), words: learnt.line, proposal: { once: learnt.once, scope: learnt.scope, forbid: learnt.forbid }, evidence: { draft: old.body, change } };
-	const said: Learnt | undefined = opts.learn === false ? undefined : await learn({ source: "revise", ref: rec.id, ...lesson }, deps);
+	const said: Learnt | undefined = opts.learn === false ? undefined : await learn({ source: "revise", ref: rec.id, ...lesson }, traced);
 	return { ok: true, text: askText(rec, [...r.warnings, ...notStaged], said ? `답장 초안을 고쳤어요. ${said.text}` : "답장 초안을 고쳤어요"), id: rec.id, replaces: old.id, lesson };
 }
 

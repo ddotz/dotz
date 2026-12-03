@@ -145,3 +145,32 @@ test("today begins at the gateway's local midnight", () => {
 	expect(sinceMidnight(midnight, now)).toBe(true);
 	expect(sinceMidnight(midnight - 1, now)).toBe(false);
 });
+
+test("POST /api/reply/save commits bundled text, subject and recipients atomically and rejects invalid input without mutating", async () => {
+	addDraft(rec("RSAVEAA", "rk-save"));
+	const r = restarted();
+	const hash = approvalHash((await mailAdapter().get("RSAVEAA"))!);
+
+	const bad = (await replyRoute(
+		new Request("http://x/api/reply/save", {
+			method: "POST",
+			body: JSON.stringify({ ref: "RSAVEAA", hash, text: "새 본문", subject: "새 제목", recipients: { to: ["not-an-email"] } }),
+		}),
+		new URL("http://x/api/reply/save"),
+		{ replies: r, login: "me" },
+	))!;
+	expect(bad.status).toBe(400);
+	expect(getDraft("RSAVEAA")?.body).toBe("본문");
+	expect(getDraft("RSAVEAA")?.subject).toBe("Re: x");
+
+	const ok = (await replyRoute(
+		new Request("http://x/api/reply/save", {
+			method: "POST",
+			body: JSON.stringify({ ref: "RSAVEAA", hash, text: "새 본문", subject: "새 제목", recipients: { cc: ["cc@example.com"] } }),
+		}),
+		new URL("http://x/api/reply/save"),
+		{ replies: r, login: "me" },
+	))!;
+	expect(ok.status).toBe(200);
+	expect(getDraft("RSAVEAA")).toMatchObject({ body: "새 본문", subject: "새 제목", cc: ["cc@example.com"] });
+});

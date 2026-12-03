@@ -170,3 +170,28 @@ test("a second revise of the same draft is refused while the first one runs, and
 	expect(asked).toBe(1);
 	expect((await reviseDraft((await first).id!, "한 번 더", { call: fakeModel([j(goodReply)]).call })).ok).toBe(true);
 });
+
+test("reviseDraft applies explicit setTo/setCc/setSubject even over subjectEdited and non-Re subjects, and preserves untouched recipients", async () => {
+	addDraft(rec({ id: "RSTR01", cc: ["old@example.org"], subjectEdited: true, subject: "직접 정한 제목" }));
+	const m = fakeModel([j({ ...goodReply, setTo: ["new@example.org"], setCc: ["cc@example.org"], setSubject: "새 제목입니다", body: "고쳤어요." })]);
+	const step = await reviseDraft("RSTR01", "받는이 new@example.org, 참조 cc@example.org, 제목 새 제목입니다로 바꿔줘", { call: m.call });
+	expect(step.ok).toBe(true);
+	const saved = getDraft(step.id!)!;
+	expect([saved.to, saved.cc, saved.subject, saved.subjectEdited, saved.ownerRecipients]).toEqual(["new@example.org", ["cc@example.org"], "새 제목입니다", true, true]);
+	expect(saved.check?.refuse).toEqual([]);
+
+	const clearCc = await reviseDraft(saved.id, "참조는 빼줘", { call: fakeModel([j({ ...goodReply, setCc: [], body: "참조 뺐어요." })]).call });
+	expect(clearCc.ok).toBe(true);
+	const after = getDraft(clearCc.id!)!;
+	expect([after.to, after.cc, after.subject]).toEqual(["new@example.org", undefined, "새 제목입니다"]);
+});
+
+test("reviseDraft enforces draftTrace budget cap", async () => {
+	addDraft(rec({ id: "RBUD01" }));
+	const spent = { deadline: Date.now() + 100, calls: [] };
+	await expect(reviseDraft("RBUD01", "더 짧게", { call: fakeModel([j(goodReply)]).call, trace: spent })).rejects.toThrow("budget is spent");
+	const live = { deadline: Date.now() + 60_000, calls: [] };
+	const ok = await reviseDraft("RBUD01", "더 짧게", { call: fakeModel([j(goodReply)]).call, trace: live });
+	expect(ok.ok).toBe(true);
+	expect(live.calls.length).toBeGreaterThanOrEqual(1);
+});

@@ -1,8 +1,11 @@
 // The real MailLink of the comment engine (engine.ts): the mail that rides on a comment reply is a compose draft of hub/mail-cli.ts, sent and
 // revised through the same reply-drafts flow, so its lint, files and sender are the ones of every other mail. It is not listed in the web mail
 // app on its own (the card of the comment reply is the one place to approve it).
-import { accountHold, draftAttachIssues, draftRefusals, draftRules, dropDraft, editDraft, notYetStaged, withRecipient, outgoingMail, realRunner, reviseDraft, sendAccountOf, sendDraft, stageWantedSync, type FlowDeps } from "../../features/reply-drafts/lib/flow.ts";
+import { accountHold, draftAttachIssues, draftRefusals, draftRules, dropDraft, editDraft, notYetStaged, withRecipient, outgoingMail, realRunner, reviseDraft, saveDraftBundle, sendAccountOf, sendDraft, stageWantedSync, type FlowDeps } from "../../features/reply-drafts/lib/flow.ts";
 import { getDraft, listDrafts, patchDraft } from "../../features/reply-drafts/lib/store.ts";
+import { messageFiles } from "../files.ts";
+import { mailByKey } from "../mail.ts";
+import { ownAddresses } from "../mail-state.ts";
 import { addressesOf, generateReply, type ModelCall } from "../reply-draft.ts";
 import { styleJudgeOn } from "../config.ts";
 import { judgeAsk } from "../style-judge.ts";
@@ -86,6 +89,14 @@ export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink
 		edit: (id, text, subject) => {
 			const r = editDraft(id, text, subject);
 			return r.ok ? { ok: true } : { ok: false, reason: r.text, ...(r.code ? { code: r.code } : {}), ...(r.lint ? { lint: r.lint } : {}) };
+		},
+		editBundle: async (id, bundle) => {
+			const r = await saveDraftBundle(id, bundle, {
+				ownAddresses: () => [...ownAddresses()],
+				origMail: key => mailByKey(key),
+				resolveUpload: u => { const up = messageFiles([u])[0]; return up ? { path: up.path, name: up.original ?? up.name } : undefined; },
+			});
+			return r.ok ? { ok: true } : { ok: false, reason: r.text, ...(r.code ? { code: r.code } : {}), ...(r.lint ? { lint: r.lint } : {}), ...(r.status ? { status: r.status } : {}) };
 		},
 		async revise(id, change, userChange) {
 			const r = await reviseDraft(id, userChange ?? change, deps, { learn: false, ...(userChange ? { ask: change } : {}) });

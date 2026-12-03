@@ -33,6 +33,8 @@ export type ReplyItem = {
 	configured?: string; // the mail app's configured instruction (기본 규칙, the mailbox's lines, the matched rule's 어떻게: features/reply-drafts/lib/rules.ts ruleInstruction): older than the dated corrections, which win over it
 	files?: string[]; // mail: the names of the files that ride on this reply (picked before the draft is written); [] = the folder holds none that fits; absent = not looked at
 	candidates?: string[]; // mail: the file names the model may choose from (the matched rule's files first, then the best library matches); the draft's JSON then carries "files"
+	librarySearched?: boolean; // mail revise: the attachment library was searched even when 0 candidates matched
+	pairedMail?: "has" | "none"; // comment revise: whether this comment card currently carries a linked mail
 };
 
 export type ReplyStyle = {
@@ -52,17 +54,19 @@ export type ReplyStyle = {
 };
 
 export type DraftOut = { to: string; cc?: readonly string[]; subject?: string; body: string };
+export type StructuredEdits = { to?: string[]; cc?: string[]; subject?: string; attach?: string[]; detach?: string[]; fileAction?: "keep" | "change"; missingFiles?: string[] };
+export type MailAction = "none" | "revise" | "create" | "drop";
 /** Who wrote to the user, as the model judged it (mail and comment): `evidence` = the sender's own words that show it. */
 export type Recipient = { who: string; evidence: string };
 export type ReplyResult =
-	| { action: "draft"; draft: DraftOut; questions: string[]; warnings: string[]; /** The part of `warnings` the style judge found (its 확인 notes, content bans too). */ judged?: string[]; /** How many of the user's corrections the prompt's budget cut (absent = none): the card says so (`leftOutNote`). */ leftOut?: number; tries: number; recipient?: Recipient; /** Revise mode: true when the change is only about this message (LESSON); absent = the model did not say. */ once?: boolean; forbid?: string[]; scope?: LessonScope; /** The candidates the model chose (exact names); [] = none, absent = it gave no "files" or the item had no candidates. */ files?: string[] }
+	| { action: "draft"; draft: DraftOut; questions: string[]; warnings: string[]; /** The part of `warnings` the style judge found (its 확인 notes, content bans too). */ judged?: string[]; /** How many of the user's corrections the prompt's budget cut (absent = none): the card says so (`leftOutNote`). */ leftOut?: number; tries: number; recipient?: Recipient; /** Revise mode: true when the change is only about this message (LESSON); absent = the model did not say. */ once?: boolean; forbid?: string[]; scope?: LessonScope; /** The candidates the model chose (exact names); [] = none, absent = it gave no "files" or the item had no candidates. */ files?: string[]; edits?: StructuredEdits; mailAction?: MailAction; mailChange?: string }
 	| { action: "skip"; reason: string };
 // chat only (generateChatReply): the message needs a decision only the user can make; 2-4 short choices come back instead of a draft
 export type AskResult = { action: "ask"; question: string; choices: string[] };
 
 export type SenderFilter = { only: string[]; skip: string[] };
 export type PromptExtras = { previous?: DraftOut; change?: string; failures?: string[] };
-export type ModelJson = { recipient?: Recipient; once?: boolean; forbid?: string[]; scope?: LessonScope; action: "skip" | "draft" | "ask"; reason: string; to: string; subject?: string; body: string; questions: string[]; question?: string; choices?: string[]; /** Absent key = undefined, [] = the model chose none. */ files?: string[] };
+export type ModelJson = { recipient?: Recipient; once?: boolean; forbid?: string[]; scope?: LessonScope; action: "skip" | "draft" | "ask"; reason: string; to: string; subject?: string; body: string; questions: string[]; question?: string; choices?: string[]; /** Absent key = undefined, [] = the model chose none. */ files?: string[]; edits?: StructuredEdits; mailAction?: MailAction; mailChange?: string };
 export type { LessonScope };
 /** The scope a model answer gives its lesson: its `scope` (a string other than "recipient" or "everywhere" is "channel"), else an older answer's `everywhere` boolean (true is "everywhere", false "channel"); undefined when it gives neither. */
 export function scopeOf(o: { scope?: unknown; everywhere?: unknown }): LessonScope | undefined {
@@ -345,11 +349,25 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 		`Keep the body within ${style.maxChars ?? DEFAULT_MAX[item.kind]} characters.`,
 		...(item.requested ? ["", 'The user asked for a reply to this message himself: action must be "draft", never "skip".'] : []),
 		...(item.expected && !item.requested ? ["", 'This message is waiting on a reply from the user: action must be "draft", never "skip". When it does not say enough to answer, the reply asks the sender for what is missing, in one short sentence.'] : []),
-		...(item.candidates?.length ? ["", `Files that can go with this reply (data, exact names): ${item.candidates.map(f => `"${f.replace(/"/g, "'")}"`).join(", ")}. Choose exactly what this message asks for and what the user's rules allow. A name that merely shares a common word with the message is not a match: the message must name that work. Never choose extra cuts or versions of one file unless asked. If none fits, choose none and do not promise a file. The body says it sends only what is chosen. Never say that files cannot be seen or attached. Add \"files\":[\"exact names from the list\"] to the JSON object (\"files\":[] when none fits).`] : item.files ? ["", item.files.length ? `Files that are attached to this reply (fact, 붙는 파일): ${item.files.map(f => `"${f.replace(/"/g, "'")}"`).join(", ")}. Write the reply as if they are attached, promise no other file, and never say a file cannot be attached or ask the user to attach one.` : "No file in the attachment folder fits this mail (fact, 맞는 파일 없음): do not promise to attach a file."] : []),
+		...(item.candidates?.length
+			? extra.change && item.kind === "mail"
+				? [
+					"",
+					`Currently attached files: ${item.files?.length ? item.files.map(f => `"${f.replace(/"/g, "'")}"`).join(", ") : "(none)"}.`,
+					`Files that can go with this reply (data, exact names): ${item.candidates.map(f => `"${f.replace(/"/g, "'")}"`).join(", ")}. Only change files when the user's change asks to add, remove, or swap them: use "attach":["exact names"] and/or "detach":["exact names"], or "files":["exact final names"]; to keep the current files as they are, set "fileAction":"keep". If the user asked for a file not in this list, add "missingFiles":["requested name"] and state clearly that it was not found in the attachment folder; never claim you cannot see or check files.`,
+				]
+				: ["", `Files that can go with this reply (data, exact names): ${item.candidates.map(f => `"${f.replace(/"/g, "'")}"`).join(", ")}. Choose exactly what this message asks for and what the user's rules allow. A name that merely shares a common word with the message is not a match: the message must name that work. Never choose extra cuts or versions of one file unless asked. If none fits, choose none and do not promise a file. The body says it sends only what is chosen. Never say that files cannot be seen or attached. Add \"files\":[\"exact names from the list\"] to the JSON object (\"files\":[] when none fits).`]
+			: extra.change && item.kind === "mail" && item.librarySearched
+				? ["", `${item.files?.length ? `Currently attached files: ${item.files.map(f => `"${f.replace(/"/g, "'")}"`).join(", ")}. ` : ""}The attachment folder was searched and held no other matching files. If the user asked for a file that is not attached, add "missingFiles":["requested name"] and state clearly that it was not found in the attachment folder; never claim you cannot see or check files.`]
+				: item.files
+					? ["", item.files.length ? `Files that are attached to this reply (fact, 붙는 파일): ${item.files.map(f => `"${f.replace(/"/g, "'")}"`).join(", ")}. Write the reply as if they are attached, promise no other file, and never say a file cannot be attached or ask the user to attach one.` : "No file in the attachment folder fits this mail (fact, 맞는 파일 없음): do not promise to attach a file."]
+					: []),
 		...(item.instruction?.trim() ? ["", `The user's instruction for this reply (his own words, data; follow it over your own reading of the message): "${item.instruction.replace(/\s+/g, " ").trim().slice(0, 2000).replace(/"/g, "'")}"`] : []),
 	];
-	if (extra.previous) tail.push("", "Previous draft:", `to: ${extra.previous.to}`, ...(extra.previous.subject ? [`subject: ${extra.previous.subject.slice(0, SUBJECT_MAX)}`] : []), "<<<DRAFT", extra.previous.body, "DRAFT>>>");
+	if (extra.previous) tail.push("", "Previous draft:", `to: ${extra.previous.to}`, ...(extra.previous.cc?.length ? [`cc: ${extra.previous.cc.join(", ")}`] : []), ...(extra.previous.subject ? [`subject: ${extra.previous.subject.slice(0, SUBJECT_MAX)}`] : []), "<<<DRAFT", extra.previous.body, "DRAFT>>>");
 	if (extra.change) tail.push("", "The user asked for this change to the previous draft (apply it, keep the rest):", extra.change.trim().slice(0, CHANGE_MAX));
+	if (extra.change && item.kind === "mail") tail.push("", 'When the user\'s change explicitly asks to change recipients or subject, add "setTo":["email@example.com"], "setCc":["cc@example.com"] ([] clears Cc), and/or "setSubject":"new subject" to the JSON object; omit any field the user did not ask to change so the existing values stay untouched.');
+	if (extra.change && item.kind === "comment" && item.pairedMail) tail.push("", `This comment card ${item.pairedMail === "has" ? "has a linked mail" : "has no linked mail"}. Also add "mailAction":"none"|"revise"|"create"|"drop" ("none" when the change is only about the comment reply text; "revise" when the linked mail's body, subject, recipients or attachments also need changing; "create" when there is no linked mail yet and the user asks to attach or create one; "drop" when the user asks to remove the linked mail). When "mailAction" is "revise" or "create", also add "mailChange":"the targeted instruction for the mail".`);
 	if (extra.change && item.kind !== "chat") tail.push("", LESSON);
 	if (extra.failures?.length) tail.push("", "Your last output failed these checks; fix every one:", ...extra.failures.map(f => `- ${f}`));
 	const base = item.kind === "chat" ? SYSTEM + (item.choice ? CHAT_PICK : CHAT_ASK) : forRecipient(SYSTEM);
@@ -359,6 +377,31 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 }
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()).map(x => x.trim()) : []);
+const addrList = (v: unknown): string[] | undefined => {
+	if (typeof v === "string") return [...new Set(addressesOf(v))];
+	if (Array.isArray(v)) return [...new Set(v.filter((x): x is string => typeof x === "string").flatMap(addressesOf))];
+	return undefined;
+};
+
+function parseEdits(o: Record<string, unknown>): StructuredEdits | undefined {
+	const to = addrList(o.setTo);
+	const cc = o.setCc !== undefined ? addrList(o.setCc) : undefined;
+	const subject = typeof o.setSubject === "string" && o.setSubject.trim() ? o.setSubject.trim() : undefined;
+	const attach = Array.isArray(o.attach) ? strings(o.attach) : undefined;
+	const detach = Array.isArray(o.detach) ? strings(o.detach) : undefined;
+	const fileAction = o.fileAction === "keep" || o.fileAction === "change" ? o.fileAction : undefined;
+	const missingFiles = Array.isArray(o.missingFiles) ? strings(o.missingFiles) : undefined;
+	const edits: StructuredEdits = {
+		...(to?.length ? { to } : {}),
+		...(cc !== undefined ? { cc } : {}),
+		...(subject ? { subject } : {}),
+		...(attach?.length ? { attach } : {}),
+		...(detach?.length ? { detach } : {}),
+		...(fileAction ? { fileAction } : {}),
+		...(missingFiles?.length ? { missingFiles } : {}),
+	};
+	return Object.keys(edits).length ? edits : undefined;
+}
 
 function toJson(raw: string): ModelJson | undefined {
 	let v: unknown;
@@ -375,7 +418,10 @@ function toJson(raw: string): ModelJson | undefined {
 	const recipient = r && typeof r === "object" && typeof r.who === "string" && typeof r.evidence === "string" ? { who: r.who.trim(), evidence: r.evidence.trim() } : undefined;
 	const ask = o.action === "ask" ? { question: cleanQuestion(o.question), choices: cleanChoices(o.choices) } : undefined;
 	const scope = scopeOf(o);
-	return { ...(recipient ? { recipient } : {}), ...(typeof o.once === "boolean" ? { once: o.once } : {}), ...(Array.isArray(o.forbid) ? { forbid: strings(o.forbid) } : {}), ...(scope ? { scope } : {}), action: o.action, reason: str(o.reason).trim(), ...(Array.isArray(o.files) ? { files: strings(o.files) } : {}), ...(ask ? { question: ask.question, choices: ask.choices } : {}), to: str(o.to).trim(), ...(str(o.subject).trim() ? { subject: str(o.subject).trim() } : {}), body: str(o.body).trim(), questions: strings(o.questions) };
+	const edits = parseEdits(o);
+	const mailAction: MailAction | undefined = o.mailAction === "none" || o.mailAction === "revise" || o.mailAction === "create" || o.mailAction === "drop" ? o.mailAction : undefined;
+	const mailChange = typeof o.mailChange === "string" && o.mailChange.trim() ? o.mailChange.trim() : undefined;
+	return { ...(recipient ? { recipient } : {}), ...(typeof o.once === "boolean" ? { once: o.once } : {}), ...(Array.isArray(o.forbid) ? { forbid: strings(o.forbid) } : {}), ...(scope ? { scope } : {}), action: o.action, reason: str(o.reason).trim(), ...(Array.isArray(o.files) ? { files: strings(o.files) } : {}), ...(edits ? { edits } : {}), ...(mailAction ? { mailAction } : {}), ...(mailChange ? { mailChange } : {}), ...(ask ? { question: ask.question, choices: ask.choices } : {}), to: str(o.to).trim(), ...(str(o.subject).trim() ? { subject: str(o.subject).trim() } : {}), body: str(o.body).trim(), questions: strings(o.questions) };
 }
 
 // The model's one JSON object: the last ```json block, else the last line that is a {...} object, else the whole text.
@@ -393,7 +439,7 @@ const PLACEHOLDER = /\[(?:이름|성함|name|날짜|시간|회사|받는\s*분|�
 
 // Deterministic checks, run on a fresh draft and again right before sending; returns the failures (empty = clean).
 // `anyRecipient`: the owner chose the addresses himself on the card (a new colleague, a group list), so only the other checks apply.
-export function lintReply(draft: DraftOut, item: ReplyItem, style: ReplyStyle, opts: { anyRecipient?: boolean } = {}): string[] {
+export function lintReply(draft: DraftOut, item: ReplyItem, style: ReplyStyle, opts: { anyRecipient?: boolean; anySubject?: boolean } = {}): string[] {
 	const out: string[] = [];
 	const body = draft.body ?? "";
 	if (!body.trim()) out.push("the body is empty");
@@ -409,7 +455,7 @@ export function lintReply(draft: DraftOut, item: ReplyItem, style: ReplyStyle, o
 			else if (!allowed.has(a) && !opts.anyRecipient) out.push(`'${a}' is not the sender, reply-to or a cc of the original`);
 		}
 		for (const a of (draft.cc ?? []).flatMap(addressesOf)) if (self.has(untag(a))) out.push(`'${a}' is the user's own address`);
-		if (item.subject?.trim() && !/^re\s*:/i.test((draft.subject ?? "").trim())) out.push("the subject must start with 'Re:'");
+		if (item.subject?.trim() && !opts.anySubject && !/^re\s*:/i.test((draft.subject ?? "").trim())) out.push("the subject must start with 'Re:'");
 	}
 	if (PLACEHOLDER.test(`${draft.subject ?? ""}\n${body}`)) out.push("the text contains a placeholder");
 	for (const b of style.forbidden.map(parseBan)) if (banHit(`${draft.subject ?? ""}\n${body}`, b)) out.push(banFinding(b));
@@ -419,7 +465,7 @@ export function lintReply(draft: DraftOut, item: ReplyItem, style: ReplyStyle, o
 // The owner's own text (직접 수정): the same checks without the style's length, with the channel's hard limit instead. A file mismatch is never
 // among them: for his own words it is a note on the card, not a refusal.
 const OWNER_MAX: Record<ReplyKind, number> = { mail: 6000, comment: 2000, chat: 3000 };
-export const ownerLint = (draft: DraftOut, item: ReplyItem, style: ReplyStyle, opts: { anyRecipient?: boolean } = {}): string[] => lintReply(draft, item, { ...style, maxChars: OWNER_MAX[item.kind] }, opts);
+export const ownerLint = (draft: DraftOut, item: ReplyItem, style: ReplyStyle, opts: { anyRecipient?: boolean; anySubject?: boolean } = {}): string[] => lintReply(draft, item, { ...style, maxChars: OWNER_MAX[item.kind] }, opts);
 
 // Findings a rewrite by the model can fix; the rest (a recipient the model cannot know, the user's own address) come back as warnings, never as a retry.
 const REWRITABLE = /^the body is empty$|^the body is \d+ characters|^the text contains a placeholder$|^it uses the forbidden expression |^it breaks the owner's wording rule |^it says something was already sent|^the recipient evidence |^it breaks the owner's rule /;
@@ -444,9 +490,15 @@ function unfoundedRecipient(r: Recipient | undefined, item: ReplyItem): boolean 
 // A change that takes a file off the reply or swaps one ("음원은 빼 줘", "상관없는 파일", "다른 파일로 바꿔"). With candidates, a draft that names no files would leave every
 // file on: it is asked once for its "files".
 const FILE_OFF = /빼|제외|없애|지워|말고|상관\s*없|관계\s*없|바꿔|바꾸|교체|\b(?:remove|drop|without|instead|swap|replace)\b/i;
+const FILE_TOPIC = /파일|첨부|음원|자료|사진|문서|가사|영상|pdf|mp3|wav|attach|file/i;
 /** The owner's change takes a file off the reply or swaps one. */
 export const asksFileOff = (change: string): boolean => FILE_OFF.test(change);
-const FILES_UNNAMED = 'the change takes a file off or swaps one: add "files":[...] with exactly the files from the list that stay on the reply';
+const changeTouchesFiles = (change: string, item: ReplyItem): boolean =>
+	FILE_TOPIC.test(change) || [...(item.files ?? []), ...(item.candidates ?? [])].some(name => {
+		const stem = name.replace(/\.[^.]+$/, "").toLowerCase();
+		return stem.length >= 2 && change.toLowerCase().includes(stem);
+	});
+const FILES_UNNAMED = 'the change takes a file off or swaps one: add "files":[...] (or "attach"/"detach") with exactly the files from the list that stay on the reply';
 const unfoundedSend = (body: string, item: ReplyItem, base: PromptExtras): boolean => SENT_CLAIM.test(body) && !item.files?.length && !item.candidates?.length && !item.instruction?.trim() && !item.configured?.trim() && !item.choice && !base.change;
 
 /** The address a reply follows out of a Reply-To value: the first one that is neither the owner's own nor an automated sender's, else none. */
@@ -510,20 +562,33 @@ async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: Pr
 			failures = [item.choice ? "the user already decided: action must be draft" : "action ask needs a chat message, a question and 2 to 4 choices"];
 			continue;
 		}
-		// The recipient and the Re: subject are settled here, by rule: a model retry cannot know an address the message does not show.
-		const draft: DraftOut = { to: recipientOf(parsed.to, item), subject: subjectOf(parsed.subject, item), body: parsed.body };
-		if (!draft.subject) delete draft.subject;
+		// In revise mode, explicit setTo/setCc/setSubject edits take precedence; untouched recipients/subject stay as before.
+		const edits = base.change ? parsed.edits : undefined;
+		const to = edits?.to?.length ? edits.to.join(", ") : base.change && base.previous?.to ? base.previous.to : recipientOf(parsed.to, item);
+		const cc = edits?.cc !== undefined ? edits.cc : base.change && base.previous?.cc?.length ? [...base.previous.cc] : undefined;
+		const subject = edits?.subject ? edits.subject : subjectOf(parsed.subject, item);
+		const draft: DraftOut = { to, ...(cc !== undefined ? { cc } : {}), ...(subject ? { subject } : {}), body: parsed.body };
 		const lessons = { ...lessonsOf(first ?? {}), ...lessonsOf(restyle ?? parsed) };
 		if (base.change) for (const w of learnedOf(lessons, base.change).forbid) if (![...style.forbidden, ...taught].some(f => banKey(parseBan(f)) === banKey(parseBan(w)))) taught.push(w);
-		const found = [...lintReply(draft, item, taught.length ? { ...style, forbidden: [...style.forbidden, ...taught] } : style), ...(unfoundedSend(draft.body, item, base) ? [SENT_CLAIM_FAILURE] : []), ...(unfoundedRecipient(parsed.recipient, item) ? [RECIPIENT_FAILURE] : [])];
-		const files = item.candidates?.length && parsed.files ? [...new Set(parsed.files.flatMap(f => item.candidates!.find(c => fileNameKey(c) === fileNameKey(f)) ?? []))] : undefined;
+		const found = [...lintReply(draft, item, taught.length ? { ...style, forbidden: [...style.forbidden, ...taught] } : style, { anyRecipient: !!(base.change && (edits?.to?.length || base.previous?.to)), anySubject: !!edits?.subject }), ...(unfoundedSend(draft.body, item, base) ? [SENT_CLAIM_FAILURE] : []), ...(unfoundedRecipient(parsed.recipient, item) ? [RECIPIENT_FAILURE] : [])];
+		const matchCand = (name: string) => item.candidates?.find(c => fileNameKey(c) === fileNameKey(name));
+		const files = edits?.fileAction === "keep"
+			? undefined
+			: edits?.attach?.length || edits?.detach?.length
+				? [...new Set([
+					...(item.files ?? []).filter(f => !(edits.detach ?? []).some(d => fileNameKey(d) === fileNameKey(f))),
+					...(edits.attach ?? []).flatMap(a => matchCand(a) ?? []),
+				])]
+				: item.candidates?.length && parsed.files
+					? [...new Set(parsed.files.flatMap(f => matchCand(f) ?? []))]
+					: undefined;
 		const attach = [...(files ? attachIssues({ subject: draft.subject, body: draft.body, files, request: item.text }).flatMap(i => ATTACH_FAILURE[i.kind] ?? []) : []), ...(subjectOutrunsBody(draft.subject, draft.body) ? [SUBJECT_AHEAD] : [])];
 		if (restyle && (found.some(f => !restyle!.warnings.includes(f)) || attach.length)) return { action: "draft", ...restyle, tries };
-		const unnamed = item.candidates?.length && base.change && asksFileOff(base.change) && !parsed.files ? [FILES_UNNAMED] : [];
+		const unnamed = item.candidates?.length && base.change && asksFileOff(base.change) && changeTouchesFiles(base.change, item) && !parsed.files && !edits?.attach?.length && !edits?.detach?.length && edits?.fileAction !== "keep" ? [FILES_UNNAMED] : [];
 		const fixable = [...rewritable(found), ...attach, ...unnamed];
 		const broken: Violation[] = !fixable.length && judge && (standing.length || corrections.length || recipient || contentBans.length) ? await judgeStyle({ standing, corrections, ...(recipient ? { recipient } : {}), ...(contentBans.length ? { contentBans } : {}), received: item.text, draft: draft.body, ...(asked ? { asked } : {}) }, judge) : [];
 		const judged = styleWarnings(broken), warnings = [...found, ...judged];
-		const who = { ...(parsed.recipient ? { recipient: parsed.recipient } : {}), ...lessons, ...(files ? { files } : {}), ...(left ? { leftOut: left } : {}) };
+		const who = { ...(parsed.recipient ? { recipient: parsed.recipient } : {}), ...lessons, ...(files ? { files } : {}), ...(edits ? { edits } : {}), ...(parsed.mailAction ? { mailAction: parsed.mailAction } : {}), ...(parsed.mailChange ? { mailChange: parsed.mailChange } : {}), ...(left ? { leftOut: left } : {}) };
 		if ((!fixable.length && !broken.length) || tries === 2) return { action: "draft", draft, questions: parsed.questions, warnings, ...(judged.length ? { judged } : {}), tries, ...who };
 		const kept = { draft, questions: parsed.questions, warnings, ...(judged.length ? { judged } : {}), ...who };
 		if (fixable.length) first = kept;
