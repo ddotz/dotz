@@ -35,3 +35,23 @@ test("a pair inside bold, italics and quotes still strikes", async () => {
 	expect(await inline('"~~지운 글~~"')).toContain("<s>지운 글</s>");
 	expect(await inline("~~지운 글~~, 남은 글")).toContain("<s>지운 글</s>");
 });
+
+test("file:// links render as path chips with decoded data-path and clickable preview wiring", async () => {
+	const src = "보고서는 [analysis_report.md](file:///tmp/work/analysis_report.md)와 [파일(수정).xlsx](file:///tmp/내%20파일(수정).xlsx), [hub.ts](file:///tmp/hub.ts#L10-L20), [261203](file:///tmp/files/261203)에 있어요.";
+	const html = await inline(src);
+	expect(html).not.toContain("file://");
+	expect(html).not.toContain("<a ");
+	expect(html).toContain('data-path="/tmp/work/analysis_report.md"');
+	expect(html).toContain('data-path="/tmp/내 파일(수정).xlsx"');
+	expect(html).toContain(">hub.ts:10-20</code>");
+	expect(html).toContain(">261203</code>");
+	const wired = await ev<{ fp: string[]; plain: string[] }>(view, `(() => {
+		const d = document.createElement("div");
+		d.innerHTML = inline(${JSON.stringify(src)});
+		pathFiles(d);
+		const all = [...d.querySelectorAll("code.path")];
+		return { fp: all.filter(c => c.classList.contains("fp")).map(c => c.textContent), plain: all.filter(c => !c.classList.contains("fp")).map(c => c.textContent) };
+	})()`);
+	expect(wired.fp).toEqual(["analysis_report.md", "파일(수정).xlsx", "hub.ts:10-20"]);
+	expect(wired.plain).toEqual(["261203"]);
+});

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { inlinePlain, inlineTokens } from "./spec-inline.ts";
+import { inlinePlain, inlineTokens, replaceFileLinks } from "./spec-inline.ts";
 
 // The same table is in hub/basic-markdown-strike.test.ts (web) and hub/spec-inline.test.ts; web/js/02-basic-markdown.js and hub/spec-inline.ts keep one rule.
 // [input, the text struck through (none when the tildes are a range or an approximation)]
@@ -51,5 +51,12 @@ describe("inlineTokens", () => {
 	test("a range keeps its tildes as text", () => {
 		expect(inlinePlain("10~~20명, 30~~40명")).toBe("10~~20명, 30~~40명");
 		expect(inlinePlain("약 3~~5일, ~~지운 글~~ 끝")).toBe("약 3~~5일, 지운 글 끝");
+	});
+	test("file:// markdown links render as code tokens with line ranges, never clickable links", () => {
+		const sample = "체크리스트는 [analysis_report.md](file:///tmp/work/analysis_report.md)와 [file(수정).xlsx](file:///tmp/file%20name(수정).xlsx), [hub.ts](file:///tmp/hub.ts#L18-L30)에 있어요.";
+		expect(inlineTokens(sample).filter(k => k.t === "code").map(k => k.text)).toEqual(["analysis_report.md", "file(수정).xlsx", "hub.ts:18-30"]);
+		expect(inlineTokens(sample).some(k => k.t === "link")).toBe(false);
+		expect(replaceFileLinks(sample, t => `\`${t}\``)).toBe("체크리스트는 `analysis_report.md`와 `file(수정).xlsx`, `hub.ts:18-30`에 있어요.");
+		expect(replaceFileLinks("`[x](file:///a)` keeps literal", t => `\`${t}\``)).toBe("`[x](file:///a)` keeps literal");
 	});
 });

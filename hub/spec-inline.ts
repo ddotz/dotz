@@ -8,9 +8,26 @@ export type Inline = { t: "text" | "b" | "i" | "s" | "code" | "link"; text: stri
 export const STRIKE =
 	"(?<![^\\s(\\[{<\"'*\u201c\u2018\u300c\u300e\uff08\u3010])~~(?=\\S)(?<s>(?:(?!~~).)+?)(?<=\\S)~~(?![^\\s.,;:!?)\\]}>\"'*\u201d\u2019\u300d\u300f\uff09\u3011\u2026])";
 
+const FILE_LINK = "\\[(?<flabel>`?[^\\]\\n]+?`?)\\]\\((?<fhref>file://(?:[^\\s()<>]|\\([^\\s()<>]*\\))+)\\)";
+
+function fileLinkLabel(label: string, href: string): string {
+	const clean = label.replace(/^`|`$/g, "");
+	const frag = /#L(\d+)(?:-L?(\d+))?$/i.exec(href);
+	if (!frag) return clean;
+	const line = frag[2] ? `${frag[1]}-${frag[2]}` : frag[1]!;
+	return clean.endsWith(`:${line}`) || clean.endsWith(`#L${line}`) ? clean : `${clean}:${line}`;
+}
+
+const FILE_LINK_RE = new RegExp("(`[^`\\n]+`)|" + FILE_LINK, "gi");
+export const replaceFileLinks = (s: string, fmt: (label: string) => string = l => l): string =>
+	s.includes("file://")
+		? s.replace(FILE_LINK_RE, (m, code: string | undefined, flabel: string | undefined, fhref: string | undefined) => (code !== undefined ? m : fmt(fileLinkLabel(flabel!, fhref!))))
+		: s;
+
 const INLINE = new RegExp(
 	[
 		"`(?<code>[^`\\n]+)`",
+		FILE_LINK,
 		"\\[(?<label>[^\\]\\n]+)\\]\\((?<href>https?://[^\\s)<>]+)\\)",
 		"\\*\\*(?=\\S)(?<b>.+?)(?<=\\S)\\*\\*",
 		STRIKE,
@@ -35,6 +52,7 @@ export function inlineTokens(s: string): Inline[] {
 		let token: Inline | undefined;
 		let raw = m[0];
 		if (g.code !== undefined) token = { t: "code", text: g.code };
+		else if (g.fhref !== undefined) token = { t: "code", text: fileLinkLabel(g.flabel!, g.fhref) };
 		else if (g.href !== undefined && URL.canParse(g.href)) token = { t: "link", text: g.label!, href: g.href };
 		else if (g.b !== undefined) token = { t: "b", text: g.b };
 		else if (g.s !== undefined) token = { t: "s", text: g.s };

@@ -7,6 +7,7 @@ import { dropIdNote } from "./notice.ts";
 import type { MessageSpec } from "./message-spec.ts";
 import { specOf } from "./message-spec-of.ts";
 import { escapeStrayTildes, renderDiscord } from "./spec-discord.ts";
+import { replaceFileLinks } from "./spec-inline.ts";
 import { claimWord, dropClaim, metaToSubtext, parseTone, plainChoice, TONE_EMOJI } from "./tone.ts";
 
 const LIMIT = 1900;
@@ -113,7 +114,7 @@ export function readable(text: string): string {
 			out.push(line);
 			continue;
 		}
-		line = dropIdNote(line);
+		line = replaceFileLinks(dropIdNote(line), label => `\`${label}\``);
 		const h = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
 		if (h && !line.startsWith("-# ")) {
 			out.push(`**${h[1]!.replace(/\*\*/g, "")}**`);

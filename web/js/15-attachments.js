@@ -408,14 +408,15 @@ function lightboxAt(items, start) {
 async function openPath(p, pc) {
   const r = await fetch(fileUrl(p, false, pc), { method: "HEAD" }).catch(() => null);
   if (!r || !r.ok) { toast(r ? refusedNote(r) : TX("chat.att.cant_check"), true); return; }
-  if (IMG_RE.test(p)) lightbox(p, p.split("/").pop(), pc); else window.open(fileUrl(p, false, pc), "_blank", "noopener");
+  const name = p.split("/").pop();
+  if (IMG_RE.test(p)) lightbox(p, name, pc); else if (VIEW_RE.test(name)) viewer(p, name, pc); else window.open(fileUrl(p, false, pc), "_blank", "noopener");
 }
 function pathFiles(md, pc) {
   const imgs = [];
   for (const c of md.querySelectorAll("code.path")) {
-    const p = c.textContent.replace(/:\d+(-\d+)?$/, "");
-    if (!/^(~\/|\/)[^\s]+\.[A-Za-z0-9]{1,6}$/.test(p)) continue;
-    c.classList.add("fp"); c.title = TX("chat.att.preview"); c.onclick = () => openPath(p, pc);
+    const fromLink = Boolean(c.dataset.path), p = (c.dataset.path || c.textContent).replace(/:\d+(-\d+)?$/, "");
+    if (!/^(~\/|\/)[^\r\n]+\.[A-Za-z0-9]{1,6}$/.test(p) || (!fromLink && /\s/.test(p))) continue;
+    c.classList.add("fp"); c.title = fromLink ? `${c.title || p} · ${TX("chat.att.preview")}` : TX("chat.att.preview"); c.onclick = () => openPath(p, pc);
     if (IMG_RE.test(p) && imgs.length < 4 && !imgs.some(f => f.path === p)) imgs.push({ path: p, name: p.split("/").pop(), pc });
   }
   const n = imgs.length ? filesNode(imgs) : null;

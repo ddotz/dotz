@@ -1,7 +1,7 @@
 // A spec as JANDI body text (hub/messenger-jandi.ts). The incoming webhook shows `body` as plain text and `connectInfo` as title/description cards; the cards stay for the 웹에서 보기 link,
 // so a component is a few plain lines. Marks are dropped, a link is `label url`, and nothing is escaped because JANDI draws no markup from body.
 import { elementPlain, specChildren, type MessageSpec } from "./message-spec.ts";
-import { inlinePlain } from "./spec-inline.ts";
+import { inlinePlain, replaceFileLinks } from "./spec-inline.ts";
 import { plainChoice } from "./tone.ts";
 
 type Row = { key: string; value?: string; from?: string; to?: string; count?: string };
@@ -24,7 +24,7 @@ const JANDI: Partial<Record<string, (p: any) => string | undefined>> = {
 
 export function renderJandi(spec: MessageSpec): string {
 	return specChildren(spec)
-		.map(e => (JANDI[e.type] ? JANDI[e.type]!(e.props) : plainChoice(elementPlain(e))))
+		.map(e => (JANDI[e.type] ? JANDI[e.type]!(e.props) : plainChoice(replaceFileLinks(elementPlain(e)))))
 		.filter((s): s is string => s !== undefined)
 		.join("\n\n");
 }
