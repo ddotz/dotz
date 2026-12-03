@@ -8,7 +8,7 @@ import { agyBin } from "./detect.ts";
 import { dotzMcp } from "./dotz-mcp.ts";
 import type { SpawnOpts } from "./types.ts";
 
-type Json = Record<string, any>;
+type Json = Record<string, unknown>;
 
 const DENY_HOOK = join(import.meta.dir, "agy-deny-hook.ts");
 const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR ?? join(ownerGeminiDir(), "config", "plugins", "dotz");

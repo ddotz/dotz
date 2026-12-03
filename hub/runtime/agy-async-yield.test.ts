@@ -155,7 +155,6 @@ test("orchestrator soft-yields [later] on invoke_subagent, runs interleaved foll
 		}
 	};
 
-	// 1. Owner asks for background work (m1) -> subagent spawns -> [later] soft-yields WITHOUT session/cancel
 	q.deliver("async-sub", { target: "web", replyTo: "m1", owner: true });
 	const u1 = await run.until(e => e.type === "usage");
 	await advance(30);
@@ -166,7 +165,6 @@ test("orchestrator soft-yields [later] on invoke_subagent, runs interleaved foll
 	expect(received(run.log).some(m => m.method === "session/cancel")).toBe(false);
 	expect(cards).toEqual([{ target: "web", text: "백그라운드 작업으로 맡겼어요: 비동기 조사", worker: "sub-a1" }]);
 
-	// 2. While subagent 1 still runs, a different conversation (ch:1, m2) arrives as followUp -> runs & answers IMMEDIATELY
 	q.deliver("quick-check", { target: "ch:1", replyTo: "m2", owner: true });
 	const u2 = await run.until(e => e.type === "usage", end1 + 1);
 	await advance(30);
@@ -175,7 +173,6 @@ test("orchestrator soft-yields [later] on invoke_subagent, runs interleaved foll
 	expect(posted).toEqual([{ target: "ch:1", text: "interleaved: quick-check", replyTo: "m2" }]);
 	expect(run.proc.awaitingAsync?.()).toBe(true);
 
-	// 3. Subagent 1 finishes -> orphan wakeup routes result back to original web m1!
 	const end3 = await run.until(e => e.type === "turn_end", end2 + 1);
 	pumpToPrompts();
 	expect(end3).toBeGreaterThan(end2);
@@ -197,17 +194,14 @@ test("staggered two subagents yield first completion immediately and compact wai
 	expect(run.events.slice(0, end1).some(e => e.type === "assistant" && e.text === "[later]" && e.stop === "stop")).toBe(true);
 	expect(run.proc.awaitingAsync?.()).toBe(true);
 
-	// Request compact while subagents are running: must wait until both finish!
 	run.proc.compact();
 
-	// Subagent 1 finishes while subagent 2 is still running -> soft-yields 1st result immediately
 	const u2 = await run.until(e => e.type === "usage", end1 + 1);
 	await advance(30);
 	const end2 = await run.until(e => e.type === "turn_end", u2);
 	expect(run.events.slice(end1 + 1, end2).some(e => e.type === "assistant" && e.text === "1번 서브에이전트 결과 완료" && e.stop === "stop")).toBe(true);
 	expect(run.events.slice(0, end2).some(e => e.type === "compaction")).toBe(false);
 
-	// Subagent 2 finishes -> natural end_turn, then queued compact runs!
 	const end3 = await run.until(e => e.type === "turn_end", end2 + 1);
 	expect(run.events.slice(end2 + 1, end3).some(e => e.type === "assistant" && e.text === "2번 서브에이전트 결과 완료" && e.stop === "stop")).toBe(true);
 	const compacted = await run.until(e => e.type === "compaction" && e.state === "done", end3 + 1);
