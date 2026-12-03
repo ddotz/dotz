@@ -2,7 +2,7 @@
 // signals (events, session file, process-tree CPU) and the exemptions (workers, compaction, open owner question, idle) keep a long
 // normal turn untouched; at most three recoveries per hour.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cfg, paths } from "./config.ts";
 import { createPrompts } from "./prompts.ts";
@@ -331,6 +331,52 @@ test("e) a long tool with no events but growing process-tree CPU, or a growing s
 	// the signals stop: the limit then runs from the last growth
 	await quiet(STUCK_MS);
 	expect(first.aborts).toBe(1);
+	s.o.stop();
+	await quiet(1000);
+});
+
+test("e) an agy turn waiting on its background task or subagent stays alive while their logs grow, and aborts once they go silent", async () => {
+	const s = session("main");
+	const first = await turn(s, "build and send", chat("chat", "m4b"));
+	const brain = join(DATA, "agy-stuck-test", "brain");
+	const parentId = "11111111-1111-1111-1111-111111111111";
+	const childId = "22222222-2222-2222-2222-222222222222";
+	const parentSys = join(brain, parentId, ".system_generated");
+	const childSys = join(brain, childId, ".system_generated");
+	mkdirSync(join(parentSys, "logs"), { recursive: true });
+	mkdirSync(join(parentSys, "tasks"), { recursive: true });
+	mkdirSync(join(parentSys, "subagents"), { recursive: true });
+	mkdirSync(join(childSys, "logs"), { recursive: true });
+	mkdirSync(join(childSys, "tasks"), { recursive: true });
+	const parentFile = join(parentSys, "logs", "transcript.jsonl");
+	const parentTask = join(parentSys, "tasks", "task-1.log");
+	const childFile = join(childSys, "logs", "transcript.jsonl");
+	const childTask = join(childSys, "tasks", "task-2.log");
+	writeFileSync(parentFile, `{"type":"PLANNER_RESPONSE","created_at":"2026-12-03T01:33:25Z","content":"[later]"}\n`);
+	writeFileSync(parentTask, "parent task\n");
+	writeFileSync(join(parentSys, "subagents", `${childId}.json`), JSON.stringify({ conversationId: childId, state: "SUBAGENT_STATE_ALIVE" }));
+	writeFileSync(childFile, `{"type":"SYSTEM_MESSAGE","created_at":"2026-12-03T01:32:45Z"}\n`);
+	writeFileSync(childTask, "watching run\n");
+	await first.push({ type: "session", ref: parentFile });
+	for (let i = 0; i < 6; i++) {
+		appendFileSync(parentTask, `parent ${i}\n`);
+		await quiet(60_000);
+	}
+	for (let i = 0; i < 12; i++) {
+		appendFileSync(childTask, `tick ${i}\n`);
+		await quiet(60_000);
+	}
+	for (let i = 0; i < 6; i++) {
+		appendFileSync(childFile, `{"type":"PLANNER_RESPONSE","created_at":"2026-12-03T01:49:0${i}Z"}\n`);
+		await quiet(60_000);
+	}
+	expect(first.aborts).toBe(0);
+	expect(s.notices).toEqual([]);
+	await quiet(STUCK_MS);
+	expect(first.aborts).toBe(1);
+	const written = readdirSync(join(DATA, "stuck")).filter(f => f.endsWith("-main.txt"));
+	const body = written.map(f => readFileSync(join(DATA, "stuck", f), "utf8")).find(b => b.includes(`pid: ${first.pid}\n`))!;
+	expect(body).toContain("type=PLANNER_RESPONSE timestamp=2026-12-03T01:33:25Z");
 	s.o.stop();
 	await quiet(1000);
 });

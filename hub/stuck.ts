@@ -206,7 +206,7 @@ function lastLineInfo(file: string | undefined): string {
 			if (!line) return "session file is empty";
 			const o = JSON.parse(line) as Record<string, unknown>;
 			const clean = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v).replace(/[^\w:.+\- ]/g, "").slice(0, 40) : "-");
-			return `session file last line: type=${clean(o.type)} timestamp=${clean(o.timestamp ?? o.ts ?? o.time)}`;
+			return `session file last line: type=${clean(o.type)} timestamp=${clean(o.timestamp ?? o.created_at ?? o.ts ?? o.time)}`;
 		} finally {
 			closeSync(fd);
 		}
@@ -286,6 +286,45 @@ const sizeOf = (file: string | undefined): number | undefined => {
 	}
 };
 
+const entriesOf = (dir: string): string[] => {
+	try {
+		return readdirSync(dir);
+	} catch {
+		return [];
+	}
+};
+
+const AGY_TRANSCRIPT = /^(.*[/\\]brain)[/\\]([^/\\]+)[/\\]\.system_generated[/\\]logs[/\\]transcript\.jsonl$/;
+const AGY_SUBAGENT_FILE = /^([A-Za-z0-9_-]{1,80})\.json$/;
+const AGY_TREE_CAP = 64;
+
+function sessionProgressBytes(file: string | undefined): number | undefined {
+	const base = sizeOf(file);
+	if (base === undefined || !file) return base;
+	const match = AGY_TRANSCRIPT.exec(file);
+	if (!match) return base;
+	const brainRoot = match[1]!;
+	const rootId = match[2]!;
+	let total = base;
+	const seen = new Set<string>([rootId]);
+	const queue = [rootId];
+	while (queue.length) {
+		const id = queue.shift()!;
+		const sys = join(brainRoot, id, ".system_generated");
+		if (id !== rootId) total += sizeOf(join(sys, "logs", "transcript.jsonl")) ?? 0;
+		const tasksDir = join(sys, "tasks");
+		for (const name of entriesOf(tasksDir)) total += sizeOf(join(tasksDir, name)) ?? 0;
+		for (const name of entriesOf(join(sys, "subagents"))) {
+			const child = AGY_SUBAGENT_FILE.exec(name)?.[1];
+			if (child && !seen.has(child) && seen.size < AGY_TREE_CAP) {
+				seen.add(child);
+				queue.push(child);
+			}
+		}
+	}
+	return total;
+}
+
 export type StuckWatchOpts = {
 	key: string;
 	pid: () => number | undefined;
@@ -354,7 +393,7 @@ export function createStuckWatch(o: StuckWatchOpts) {
 		info = undefined;
 		progress("turn start");
 		s.sampledAt = s.lastAt;
-		size = sizeOf(o.sessionFile());
+		size = sessionProgressBytes(o.sessionFile());
 		every = Math.min(60_000, Math.max(250, stuckTurnMs() / 4));
 		timer = setInterval(() => void tick(), every);
 		(timer as { unref?: () => void }).unref?.();
@@ -380,7 +419,7 @@ export function createStuckWatch(o: StuckWatchOpts) {
 			}
 			// Capped and told: the turn is left alone until it ends normally, also after the hourly window slides past the old recoveries.
 			if (s.capped) return;
-			const grown = sizeOf(o.sessionFile());
+			const grown = sessionProgressBytes(o.sessionFile());
 			if (grown !== undefined) {
 				if (size !== undefined && grown > size) progress("session file");
 				size = grown;
