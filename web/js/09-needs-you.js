@@ -247,7 +247,6 @@ function attnChanged() {
   if (current === "home") renderHome();
 }
 
-/* ---------- usage strip in the app header: the tightest limit of the active model ---------- */
 let SQ = null, stripAt = 0;
 const limitWord = l => {
   const m = `${l.id} ${l.window} ${l.label}`.match(/(\d+)\s*(h|d|w)/i);

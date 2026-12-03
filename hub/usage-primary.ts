@@ -1,5 +1,3 @@
-// Which quota provider and limit bucket govern the model the orchestrator runs right now.
-// Pure selection and ordering for GET /api/quota, the web header/sidebar strip and chat "한도" answers across every runtime (omo, omp, claude, agy).
 import type { QuotaLimit } from "./usage-account.ts";
 
 export type QuotaPrimary = { model: string; provider: string; limit_ids: string[] };

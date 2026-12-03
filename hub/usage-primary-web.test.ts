@@ -2,7 +2,6 @@ import { afterAll, afterEach, expect, test } from "bun:test";
 import { ev, fakeHub, json, run, waitFor, type View } from "./test-web.ts";
 import { withPrimaryQuota } from "./usage-primary.ts";
 
-// The header/sidebar usage strip, settings summary row and 사용량 screen all lead with the active model's provider and bucket.
 const lim = (id: string, label: string, window: string, remaining: number, extra: object = {}) => ({
 	id, label, window, used: 100 - remaining, limit: 100, remaining, unit: "percent", resets_at: null, status: remaining <= 0 ? "exhausted" : "ok", ...extra,
 });

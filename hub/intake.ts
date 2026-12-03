@@ -301,7 +301,7 @@ async function limitsAnswer(target: string, replyTo?: string): Promise<void> {
 		await out(target, card.text, replyTo, { source: "gateway", nk: "gateway-note", card }).catch(e => log(`limits reply failed: ${e}`));
 		return;
 	}
-	const q = await quota().catch(() => undefined);
+	const q = await quota().catch(e => { log(`limits quota read failed: ${e}`); return undefined; });
 	const t = msg().cmd;
 	const clock = (ms: number) => new Date(ms).toLocaleString(msg().harness.locale, { timeZone: TZ, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 	const prov = q?.primary?.provider;
