@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { agy, agyLaunch } from "./agy.ts";
-import { agyAgent, dotzOwned, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin } from "./agy-home.ts";
+import { agyAgent, dotzOwned, fileLoginBlocked, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, OAUTH_TOKEN_FILE } from "./agy-home.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import { withRealProbes } from "./claude-probes.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter, SpawnOpts } from "./types.ts";
@@ -291,4 +291,83 @@ test("user_isolation fails for another plugin, a hook of the owner's plugin that
 	expect((await isolation(loaded(["dotz", "harness-foundation"]))).note).toContain("hook did not run");
 	expect((await isolation(gem => (loaded(["harness-foundation"])(gem), hookRan(gem)))).note).toContain("did not load dotz");
 	expect((await isolation(gem => (loaded(["dotz"])(gem), hookRan(gem)))).note).toContain("did not load harness-foundation");
+});
+
+test("fileLoginBlocked detects agy's file-based OAuth token without reading it, and agy.harnessBlocked uses AGY_GEMINI_DIR", () => {
+	const gem = mkdtempSync(join(tmpdir(), "agy-file-auth-"));
+	expect(fileLoginBlocked(gem)).toBeUndefined();
+	const token = join(gem, OAUTH_TOKEN_FILE);
+	write(token, "");
+	expect(fileLoginBlocked(gem)).toContain(token);
+	const prev = process.env.AGY_GEMINI_DIR;
+	process.env.AGY_GEMINI_DIR = gem;
+	try {
+		expect(agy.harnessBlocked?.()).toContain(token);
+	} finally {
+		if (prev === undefined) delete process.env.AGY_GEMINI_DIR;
+		else process.env.AGY_GEMINI_DIR = prev;
+	}
+	expect(agy.harnessBlocked?.()).toBeUndefined();
+});
+
+test("user_isolation surfaces turn errors instead of session none, and marks file-based -32000 as disabled only when harnessBlocked matches", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "agy-iso-auth-"));
+	const owner = mkdtempSync(join(tmpdir(), "agy-owner-auth-"));
+	const saved = { DOTZ_AGY: process.env.DOTZ_AGY, FAKE_AGY_AUTH: process.env.FAKE_AGY_AUTH, AGY_GEMINI_DIR: process.env.AGY_GEMINI_DIR };
+	try {
+		Object.assign(process.env, { DOTZ_AGY: FAKE, FAKE_AGY_AUTH: "0", AGY_GEMINI_DIR: owner });
+		const failed = await withRealProbes(() => makeAgyProbes(agy, owner).user_isolation!({ cwd, model: "google/gemini-4-neon:low", log: () => {}, timeoutMs: 5000 }));
+		expect(failed.result).toBe("fail");
+		expect(failed.note).toContain("-32000");
+		expect(failed.note).not.toContain("session none");
+
+		const token = join(owner, OAUTH_TOKEN_FILE);
+		write(token, "");
+		const disabled = await withRealProbes(() => makeAgyProbes(agy, owner).user_isolation!({ cwd: mkdtempSync(join(tmpdir(), "agy-iso-auth-")), model: "google/gemini-4-neon:low", log: () => {}, timeoutMs: 5000 }));
+		expect(disabled.result).toBe("disabled");
+		expect(disabled.note).toContain(token);
+		expect(disabled.note).toContain("-32000");
+	} finally {
+		for (const [k, v] of Object.entries(saved)) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
+	}
+
+	const failingAdapter: RuntimeAdapter = {
+		...fakeAgy(() => {}),
+		harnessBlocked: () => "agy keeps its login in /x/antigravity-oauth-token",
+		start() {
+			const queue: AgentEvent[] = [];
+			let wake: (() => void) | undefined;
+			const exit = Promise.withResolvers<number>();
+			return {
+				pid: 1,
+				exited: exit.promise,
+				events: (async function* () {
+					for (;;) {
+						while (queue.length) yield queue.shift()!;
+						await new Promise<void>(r => (wake = r));
+					}
+				})(),
+				send() {
+					queue.push(
+						{ type: "turn_start", refused: true },
+						{ type: "activity", row: { type: "error", text: "quota exceeded", is_error: true } },
+						{ type: "assistant", text: "", stop: "error", error: { text: "quota exceeded", kind: "rate", compaction: false } },
+						{ type: "turn_end" },
+					);
+					wake?.();
+				},
+				abort() {},
+				compact() {},
+				refreshUsage() {},
+				refreshSession() {},
+				watchSubagents() {},
+				kill: () => exit.resolve(0),
+			};
+		},
+	};
+	const nonAuth = await withRealProbes(() => makeAgyProbes(failingAdapter, owner).user_isolation!({ cwd: mkdtempSync(join(tmpdir(), "agy-iso-err-")), model: "google/gemini-4-neon:low", log: () => {}, timeoutMs: 5000 }));
+	expect(nonAuth).toEqual({ result: "fail", note: "quota exceeded" });
 });

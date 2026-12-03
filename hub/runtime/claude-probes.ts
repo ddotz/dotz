@@ -278,9 +278,13 @@ export function makeProbes(adapter: RuntimeAdapter): Probes {
 			const payload = join(ctx.cwd, ".dotz-probe-payload");
 			writePayload(payload);
 			const run = start({ codingHarness: payload });
-			const answer = answerOf(await run.turn("Read skill://probe-skill and reply with only the probe word it gives.", ms));
+			const events = await run.turn("Read skill://probe-skill and reply with only the probe word it gives.", ms);
+			const answer = answerOf(events);
 			const init = (run.proc as { lastInitFrame?: Record<string, any> }).lastInitFrame;
-			if (!init) return fail("the CLI sent no init frame");
+			if (!init) {
+				const failed = events.find(e => e.type === "assistant" && e.stop === "error");
+				return fail(failed?.type === "assistant" && failed.stop === "error" ? failed.error.text : "the CLI sent no init frame");
+			}
 			if (init.memory_paths) return fail(`the owner's auto-memory is loaded in a coding harness process: ${JSON.stringify(init.memory_paths)}`);
 			const plugins = (init.plugins ?? []).filter((p: { path?: string }) => p.path !== "builtin").map((p: { name?: string }) => p.name);
 			const servers = (init.mcp_servers ?? []).map((m: { name?: string }) => m.name);

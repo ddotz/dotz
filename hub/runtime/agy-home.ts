@@ -1,6 +1,6 @@
 // The gemini folders an agy process runs on (agy.ts): the owner's own ~/.gemini, or a folder in a lane's dotz folder for a process
 // that loads the coding harness, which holds dotz's deny plugin and the payload as an agy plugin built here.
-import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { DATA_DIR, writeAtomic } from "../config.ts";
@@ -10,6 +10,15 @@ import type { SpawnOpts } from "./types.ts";
 type Json = Record<string, any>;
 
 export const ownerGeminiDir = (): string => join(homedir(), ".gemini");
+
+export const OAUTH_TOKEN_FILE = join("antigravity-cli", "antigravity-oauth-token");
+
+export function fileLoginBlocked(geminiDir = process.env.AGY_GEMINI_DIR ?? ownerGeminiDir()): string | undefined {
+	const file = join(geminiDir, OAUTH_TOKEN_FILE);
+	return existsSync(file)
+		? `agy keeps its login in ${file}, not in the system keyring, so a coding harness folder of dotz's has none; sign in with the system keyring and remove that file to enable the coding harness`
+		: undefined;
+}
 
 export const HARNESS_PLUGIN = "harness-foundation";
 const sq = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;

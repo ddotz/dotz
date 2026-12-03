@@ -164,7 +164,13 @@ export function makeAgyProbes(adapter: RuntimeAdapter, ownerGeminiDir = join(hom
 			const payload = join(ctx.cwd, ".dotz-probe-payload");
 			writePayload(payload);
 			const run = start({ codingHarness: payload });
-			await run.turn(PONG, ms);
+			const events = await run.turn(PONG, ms);
+			const failed = events.find(e => e.type === "assistant" && e.stop === "error");
+			const err = (failed?.type === "assistant" && failed.stop === "error" ? failed.error.text : undefined) ?? errorRows(events)[0];
+			if (err) {
+				const blocked = /\(-32000\)|not logged in in dotz's gemini folder/i.test(err) ? adapter.harnessBlocked?.() : undefined;
+				return blocked ? { result: "disabled", note: `coding lanes run on ~/.gemini with your login without the coding harness: ${blocked} (probe error: ${err.split(": ")[0]})` } : fail(err);
+			}
 			const ref = await run.session(5000);
 			const id = ref?.match(/\/brain\/([^/]+)\//)?.[1];
 			const born = ref ? BORN_IN.exec(ref)?.[1] : undefined;

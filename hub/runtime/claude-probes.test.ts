@@ -75,3 +75,43 @@ test("user_isolation fails for an owner's plugin, MCP server or skill beside the
 	expect((await isolation(fakeClaude({ ...clean, agents: ["Explore"] }))).note).toContain("Claude Code agents are not what loaded");
 	expect((await isolation(fakeClaude(clean, true, "I cannot use that skill"))).note).toContain("skill:// reference was not read");
 });
+
+test("user_isolation surfaces a turn error when the CLI fails before sending an init frame", async () => {
+	const adapter: RuntimeAdapter = {
+		id: "claude",
+		caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: true },
+		start() {
+			const queue: AgentEvent[] = [];
+			let wake: (() => void) | undefined;
+			const exit = Promise.withResolvers<number>();
+			return {
+				pid: 1,
+				exited: exit.promise,
+				events: (async function* () {
+					for (;;) {
+						while (queue.length) yield queue.shift()!;
+						await new Promise<void>(r => (wake = r));
+					}
+				})(),
+				send() {
+					queue.push(
+						{ type: "turn_start" },
+						{ type: "assistant", text: "", stop: "error", error: { text: "Not logged in", kind: "owner", compaction: false } },
+						{ type: "turn_end" },
+					);
+					wake?.();
+				},
+				abort() {},
+				compact() {},
+				refreshUsage() {},
+				refreshSession() {},
+				watchSubagents() {},
+				kill: () => exit.resolve(0),
+			};
+		},
+		classifyError: () => undefined,
+		recentExchanges: () => undefined,
+		detect: async () => ({ installed: true }),
+	};
+	expect(await isolation(adapter)).toEqual({ result: "fail", note: "Not logged in" });
+});

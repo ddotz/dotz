@@ -86,10 +86,12 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   data dir (compared by real path, agy-home.ts `dotzOwned`); any other folder is the owner's, whatever its spelling (a linked
   home, another `HOME`, a custom gemini folder), and that process starts exactly as before, on agy's default folder, with nothing
   written to or deleted from the folder; this holds for lanes, the orchestrator and conversation sessions. A coding lane whose
-  conversation started on `~/.gemini` gets a fresh conversation with a handover (above). An agy that keeps its login in a file of
-  its gemini folder rather than the system keyring (Linux without a keyring) is signed out in the lane's folder: the lane's turns
-  fail with a line that says so and that `lanes.harness_gate: false` runs coding lanes on `~/.gemini` with the owner's login; dotz
-  does not fall back by itself. dotz writes nothing into `~/.gemini` for such a lane. The hub bootstraps its worktree as
+  conversation started on `~/.gemini` gets a fresh conversation with a handover (above). When `~/.gemini/antigravity-cli/antigravity-oauth-token`
+  exists (`fileLoginBlocked`, existence check only; the file is never read), `agy.harnessBlocked()` tells the hub that agy keeps
+  its login in its gemini folder rather than the system keyring, so coding lanes start on `~/.gemini` with the owner's login and
+  without the coding harness (like Claude Code's `harnessBlocked`) and `user_isolation` reports `disabled` with that cause when the
+  isolated probe gets `-32000`. If another file-based login setup hits `-32000` in a lane's folder, its turns still fail with a line
+  saying so and that `lanes.harness_gate: false` runs coding lanes on `~/.gemini`. dotz writes nothing into `~/.gemini` for such a lane. The hub bootstraps its worktree as
   for omp. agy's own subagents run inside the same process with the plugin's hooks.
 - Task workers of the orchestrator and of conversation sessions run no done gate; the orchestrator checks a worker's result.
 - The hub runs the gate bootstrap for a fresh lane worktree, and the dotz extension runs it for a worker's repos (its cwd

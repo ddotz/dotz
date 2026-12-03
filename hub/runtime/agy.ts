@@ -29,7 +29,7 @@ import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { EDIT_TOOLS } from "./agy-deny-hook.ts";
-import { BORN_IN, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir } from "./agy-home.ts";
+import { BORN_IN, fileLoginBlocked, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir } from "./agy-home.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import type { Probes } from "./claude-probes.ts";
 import { agyBin, detectBinary } from "./detect.ts";
@@ -643,6 +643,7 @@ const base: RuntimeAdapter = {
 	runsOn: selector => `agy/${agyModel(selector)}`,
 	recentExchanges,
 	detect: () => detectBinary(agyBin()),
+	harnessBlocked: () => fileLoginBlocked(),
 };
 
 export const agy: RuntimeAdapter & { probes: Probes } = Object.assign(base, { probes: makeAgyProbes(base) });
