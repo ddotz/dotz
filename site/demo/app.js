@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "bce877f22d76";
+const WEB_BUILD = "0e99b0c31424";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -2783,7 +2783,7 @@ async function restoreEnded(ids) {
 // An exited or stopped lane is a normal end, so it gets the neutral dot; red is kept for real failures.
 const statusTone = s => ({ working: "pri", starting: "pri", idle: "", "rate-limited": "warn" })[s] || (/dead|error|fail/.test(s || "") ? "err" : "");
 const statusKo = s => ({ working: TX("common.status.working"), idle: TX("common.status.idle"), starting: TX("common.status.starting"), stopped: TX("common.status.stopped"), "rate-limited": TX("common.status.rate_limited"), exited: TX("common.status.ended") })[s] || s || TX("base.status.unknown");
-const providerName = id => { const p = ((P && P.providers) || []).find(x => x.id === id); return (p && p.name) || id; };
+const providerName = id => { const p = ((P && P.providers) || []).find(x => x.id === id); return (p && p.name) || (id === "agy" ? "Antigravity" : id); };
 // Thinking levels said in Korean (the stored value stays the API id); every level has its own word (xhigh and max used to both say 최고).
 const THINK_KO = { off: TX("common.effort.off"), minimal: TX("common.effort.minimal"), low: TX("common.effort.low"), medium: TX("common.effort.medium"), high: TX("common.effort.high"), xhigh: TX("common.effort.very_high"), max: TX("common.effort.max"), auto: TX("common.effort.auto") };
 const thinkKo = v => THINK_KO[String(v || "").toLowerCase()] || String(v || "");
@@ -4720,7 +4720,6 @@ function attnChanged() {
   if (current === "home") renderHome();
 }
 
-/* ---------- usage strip in the app header: the tightest Anthropic-like limit ---------- */
 let SQ = null, stripAt = 0;
 const limitWord = l => {
   const m = `${l.id} ${l.window} ${l.label}`.match(/(\d+)\s*(h|d|w)/i);
@@ -4729,10 +4728,45 @@ const limitWord = l => {
   return u === "h" ? TX("home.dur.h", { n }) : u === "d" ? TX("home.dur.d", { n }) : TX("home.dur.w", { n });
 };
 function tightLimit(q) {
-  const provs = (q.providers || []).filter(p => (p.limits || []).length), an = provs.filter(p => /anthropic|claude/i.test(p.provider));
-  let best = null;
-  for (const p of an.length ? an : provs) for (const l of p.limits) { if (l.scope) continue; const f = limitFrac(l); if (f != null && (!best || f < best.f)) best = { l, f }; }
-  return best;
+  const provs = (q.providers || []).filter(p => (p.limits || []).length);
+  if (!provs.length) return null;
+  const pickTight = list => {
+    let best = null;
+    for (const l of list) { const f = limitFrac(l); if (f != null && (!best || f < best.f)) best = { l, f }; }
+    return best;
+  };
+  if (q.primary && q.primary.provider) {
+    const ids = new Set(Array.isArray(q.primary.limit_ids) ? q.primary.limit_ids : []);
+    if (!ids.size) return null;
+    const p = String(q.primary.provider).toLowerCase();
+    return pickTight(provs.filter(x => String(x.provider || "").toLowerCase() === p).flatMap(x => x.limits.filter(l => ids.has(l.id))));
+  }
+  const lv = typeof liveModel === "function" && ((typeof M !== "undefined" && M) || (typeof S !== "undefined" && S)) ? liveModel(MAIN) : null;
+  const sel = lv && typeof lv.sel === "string" ? lv.sel.trim() : "";
+  if (sel) {
+    const base = sel.split(":")[0] || "", slash = base.indexOf("/");
+    const raw = (slash >= 0 ? base.slice(0, slash) : /claude/i.test(base) ? "anthropic" : /(?:^|[-/])(?:gpt|codex|o[134])(?:-|$)/i.test(base) ? "codex" : /gemini/i.test(base) ? "google" : "").toLowerCase();
+    const modelId = (slash >= 0 ? base.slice(slash + 1) : base).toLowerCase();
+    const isAnth = x => /^(?:anthropic|anthropic-subscription|claude)$/i.test(x);
+    const isCodex = x => /^(?:codex|openai-codex|openai)$/i.test(x);
+    const exact = provs.filter(x => String(x.provider || "").toLowerCase() === raw);
+    const matched = exact.length ? exact : provs.filter(x => { const xp = String(x.provider || "").toLowerCase(); return (isAnth(raw) && isAnth(xp)) || (isCodex(raw) && isCodex(xp)); });
+    if (matched.length) {
+      return pickTight(matched.flatMap(x => {
+        if (String(x.provider || "").toLowerCase() === "agy") {
+          const hit = modelId ? x.limits.filter(l => {
+            if (l.scope) return false;
+            const g = (/^agy:([^:]+):/i.exec(l.id) || [])[1];
+            return Boolean(g) && g.toLowerCase().split("-").filter(t => t && t !== "and" && t !== "models").some(t => t === "gpt" ? /gpt|codex|openai|(?:^|[-/])o[134](?:-|$)/i.test(modelId) : modelId.includes(t));
+          }) : [];
+          return hit.length ? hit : x.limits.filter(l => !l.scope);
+        }
+        return x.limits.filter(l => !l.scope || (modelId && modelId.includes(String(l.scope).toLowerCase())));
+      }));
+    }
+    if (raw) return null;
+  }
+  return pickTight(provs[0].limits.filter(l => !l.scope));
 }
 function paintStrip() {
   const b = $("#ustrip"), t = SQ && tightLimit(SQ), side = $("#sf-usage");
@@ -11931,6 +11965,7 @@ const modelsFailNode = () => emptyNode(TX("settings.models.load_failed"), () => 
 async function loadModels(quiet) {
   try { M = await api("/api/models"); modelsFail = false; }
   catch (e) { modelsFail = true; if (!quiet && current === "models") clear($("#models")).append(modelsFailNode()); return; }
+  if (typeof SQ !== "undefined" && SQ) paintStrip();
   if (current === "models") renderModels();
   if (current === "chat") renderCtxRing();
   if (current === "home") renderHome();
@@ -11967,7 +12002,9 @@ function modelItems(key, curModel, filter = providerFilter) {
   const val = (pending[key] || {}).model ?? curModel;
   // Pickers list M.pickable (every connected model, one per version); a target on a model outside it still shows it under "현재".
   const avail = M.pickable || M.available || [];
-  const shown = avail.filter(a => !filter || a.provider === filter);
+  const allowed = !filter && M.fallbacks && M.fallbacks[key] && M.fallbacks[key].providers;
+  const scoped = allowed && avail.some(a => allowed.includes(a.provider)) ? avail.filter(a => allowed.includes(a.provider)) : avail;
+  const shown = scoped.filter(a => !filter || a.provider === filter);
   const items = [];
   if (val && !shown.some(a => a.selector === val)) items.push({ header: TX("settings.model.current") }, { value: val, label: modelName(val) });
   items.push(...modelPickItems(shown, val));
@@ -12023,14 +12060,23 @@ function usDirty(d, inputs, also = () => false) {
 let modelsFocus = "", modelsOpen = "", modelsRefocus = "";
 const openModels = key => { modelsFocus = key || ""; if (key) modelsOpen = key; if (current === "models") renderModels(); else go("models"); };
 function targetEdit(key, title, cur, confirmText, extra = {}) {
+  const avail = [...(M.pickable || []), ...(M.available || [])];
+  const baseCur = (() => {
+    if (!cur || !cur.runs_as) return { model: cur ? cur.model : "", thinking: cur ? cur.thinking : "" };
+    const raw = cur.runs_as, colon = raw.indexOf(":");
+    if (colon >= 0) return { model: raw.slice(0, colon), thinking: raw.slice(colon + 1) };
+    const m = raw.match(/^(.+)-(low|medium|high|xhigh|max)$/);
+    if (m && avail.some(a => a.selector === m[1])) return { model: m[1], thinking: m[2] };
+    return { model: raw, thinking: "" };
+  })();
   const p = pending[key] || {};
-  const model = p.model ?? cur.model, thinking = p.thinking ?? cur.thinking;
-  const dirty = (p.model != null && p.model !== cur.model) || (p.thinking != null && p.thinking !== cur.thinking);
-  const modelField = selectField(TX("common.model"), modelName(model), () => modelItems(key, cur.model), model, v => {
-    const pe = pending[key] ||= {}, hit = [...(M.pickable || []), ...(M.available || [])].find(x => x.selector === v);
+  const model = p.model ?? baseCur.model, thinking = p.thinking ?? baseCur.thinking;
+  const dirty = (p.model != null && p.model !== baseCur.model) || (p.thinking != null && p.thinking !== baseCur.thinking);
+  const modelField = selectField(TX("common.model"), modelName(model), () => modelItems(key, baseCur.model), model, v => {
+    const pe = pending[key] ||= {}, hit = avail.find(x => x.selector === v);
     pe.model = v;
     // Another model shows (and sends) its own sweet spot, the one the hub applies when no effort is sent; the current model keeps its effort.
-    const effort = v === cur.model ? cur.thinking : hit && hit.effort;
+    const effort = v === baseCur.model ? baseCur.thinking : hit && hit.effort;
     if (effort) pe.thinking = effort;
     renderModels();
   });
@@ -12042,8 +12088,11 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
   const info = (M.available || []).find(a => a.selector === model);
   const apply = el("button", { class: "btn", type: "button", disabled: !dirty, onclick: ev => busy(ev.currentTarget, async () => {
     const change = {};
-    if (p.model != null && p.model !== cur.model) change.model = p.model;
-    if (p.thinking != null && p.thinking !== cur.thinking) change.thinking = p.thinking;
+    if (p.model != null && p.model !== baseCur.model) change.model = p.model;
+    if (p.thinking != null && p.thinking !== baseCur.thinking) {
+      change.thinking = p.thinking;
+      if (change.model == null && cur && baseCur.model !== cur.model) change.model = model;
+    }
     await putModel(key, change, confirmText, `${modelName(model)} · ${thinkKo(thinking)}`);
   }) }, TX("settings.apply"));
   const pick = el("div", { class: "mt-pick" }, el("div", { class: "mt-model" }, modelField), effField ? el("div", { class: "mt-eff" }, effField) : null);
@@ -12563,11 +12612,12 @@ function paintQuota(q) {
     if (p.resets) card.append(...resetRow(p, name));
     grid.append(card);
   }
+  // The monthly API spend limit the owner set on the platform console, and how much of it is used (hub/api-budget.ts).
+  const apiPrimary = Boolean(q.primary && /-apikey\//i.test(q.primary.model || ""));
+  if (q.budget) { if (apiPrimary) grid.prepend(budgetCard(q.budget)); else grid.append(budgetCard(q.budget)); }
+  else box.append(el("div", { class: "list" }, budgetRow()));
   if (q.use) grid.append(useCard(q.use));
   if (q.use && (q.use.fixes || []).length) grid.append(fixCard(q.use));
-  // The monthly API spend limit the owner set on the platform console, and how much of it is used (hub/api-budget.ts).
-  if (q.budget) grid.prepend(budgetCard(q.budget));
-  else box.append(el("div", { class: "list" }, budgetRow()));
   if (grid.children.length) box.append(grid);
   const firstHead = grid.querySelector(".ch");
   if (firstHead) firstHead.append(...usRefresh(q.fetched_at)); else box.prepend(quotaBar(q.fetched_at));
@@ -12656,8 +12706,7 @@ const stTag = (text, tone = "warn") => el("span", { class: `tag ${tone}${tone ==
 /* ---------- one-line summaries under the link rows ---------- */
 function stUsageSub() {
   const q = typeof SQ !== "undefined" && SQ ? SQ : null;
-  const lims = q ? (q.providers || []).flatMap(p => (p.limits || []).filter(l => !l.scope).map(l => ({ l, f: limitFrac(l) }))).filter(x => x.f != null) : [];
-  const low = lims.sort((a, b) => a.f - b.f)[0];
+  const low = q ? tightLimit(q) : null;
   return [low ? `${limitName(low.l)} ${pctText(low.l)}` : "", budgetSub()].filter(Boolean).join(" · ");
 }
 function stAccountSub() {
