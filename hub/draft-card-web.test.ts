@@ -98,7 +98,7 @@ for (const width of [1440, 390]) {
 		expect(got.rowCount).toBe(0);
 		expect(got.over).toBe(false);
 		expect(got.rowRole).toEqual(["button", 0]);
-		expect(got.rowButtons).toEqual(["mail-star", "mail-draft", "mail-menu"]);   // the row itself is the link; its buttons are the ☆ every row has, 초안 작성 of an incoming mail and the ⋯ menu last in the header
+		expect(got.rowButtons).toEqual(["mail-draft", "mail-menu"]);
 
 		// Without the one reply queue (another computer's draft) 고치기 opens the draft's own card; with it, the card is the queue's (hub/mail-pane-queue-web.test.ts).
 		const edit = JSON.parse((await v.evaluate(`(${draw}, document.querySelector("#mon-tl > .bm.dr .btn.tonal").click(), JSON.stringify(window.__opened))`)) as string) as any;

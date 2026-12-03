@@ -1,13 +1,11 @@
 /* The mailbox of the mail app (web/js/30-mail-box.js): row checkbox and star, the bold unread row, the selection bar, the floating 메일 쓰기 and its sheet, the inline reply. */
-.mr-lead { flex: none; display: inline-flex; align-items: center; gap: var(--sp-05); margin-left: calc(var(--sp-1) * -1); }
-.mr-chk, .mbox-all { flex: none; width: 16px; height: 16px; margin: 0 var(--sp-15) 0 var(--sp-1); accent-color: var(--accent); cursor: pointer; }
-.mr-star { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--fg-3); }
-button.mr-star { cursor: pointer; }
-@media (hover: hover) { button.mr-star:hover { background: var(--active); color: var(--fg); } }
-.mr-star .ic { width: 16px; height: 16px; }
-.mr-star.on { color: var(--accent); }
-.mr-star.on .ic { fill: currentColor; }
-span.mr-star:not(.on) { opacity: .45; }
+.mr-lead { position: relative; z-index: 1; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; margin: calc(var(--sp-2) * -1) 0 calc(var(--sp-2) * -1) calc(var(--sp-3) * -1); border-radius: 50%; cursor: pointer; }
+.mr-lead::after { content: ""; position: absolute; left: calc(var(--sp-1) * -1); top: 0; width: 46px; height: 46px; }
+.mbox-pick { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 100%; border-radius: 14px; cursor: pointer; }
+.mbox-pick::after { content: ""; position: absolute; left: calc((var(--sp-2) + var(--sp-05)) * -1); right: calc(var(--sp-15) * -1); top: 0; bottom: 0; }
+.mbox-pick:has(.mbox-all:disabled) { visibility: hidden; pointer-events: none; }
+@media (hover: hover) { .mr-lead:hover, .mbox-pick:hover { background: var(--active); } }
+.mr-chk, .mbox-all { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 /* one bold per row (principle 1): the subject of an unread mail; its sender is a step lighter, a read mail is grey. The dot is the unread state (principle 2) */
 .mr .rc-src { color: var(--fg-2); font-size: 13px; font-weight: 500; }
 .mr.mr-new .rc-src { color: var(--fg); }
@@ -19,7 +17,7 @@ span.mr-star:not(.on) { opacity: .45; }
 #mon-tl > .bm.rc.mr.mr-sel { background: color-mix(in srgb, var(--accent) 10%, var(--card)); }
 
 /* One line of one height whether or not anything is chosen, so ticking a mail never moves the rows; a bar wider than its pane scrolls sideways like the folder chips. */
-.mbox-bar { display: flex; align-items: center; gap: var(--sp-15); height: 40px; margin: 0 0 var(--sp-1); padding: 0 var(--sp-3) 0 var(--sp-15); overflow-x: auto; scrollbar-width: none; color: var(--fg-2); font-size: 12px; }
+.mbox-bar { display: flex; align-items: center; gap: var(--sp-15); height: 40px; margin: 0 0 var(--sp-1); padding: 0 var(--sp-3) 0 var(--sp-2); overflow-x: auto; scrollbar-width: none; color: var(--fg-2); font-size: 12px; }
 .mbox-bar::-webkit-scrollbar { display: none; }
 .mbox-bar > * { flex: none; }
 .mbox-bar.on { position: sticky; top: 40px; z-index: 2; background: var(--bg); }
@@ -164,10 +162,9 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
 @media (max-width: 639px) {
   .mr-filter { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(var(--sp-3) * -1); padding: var(--sp-05) var(--sp-5) var(--sp-15) var(--sp-3); overscroll-behavior-x: contain; }
   .mr-filter::-webkit-scrollbar { display: none; }
-  .mr-star { width: 28px; height: 28px; }
   .mr-chk, .mbox-all { width: 18px; height: 18px; }
   #back, #as-bar, #as-more-bar { width: 32px; height: 32px; }
-  .mbox-bar, .mbox-bar.on { gap: var(--sp-05); height: 44px; padding: 0 var(--sp-1) 0 var(--sp-15); }
+  .mbox-bar, .mbox-bar.on { gap: var(--sp-05); height: 44px; padding: 0 var(--sp-1) 0 var(--sp-2); }
   .mbox-bar.on .mbox-b { position: relative; width: 36px; height: 44px; padding: 0; justify-content: center; border-radius: 18px; background: none; }
   .mbox-bar.on .mbox-b::after { content: ""; position: absolute; inset: 0 calc(var(--sp-1) * -1); }   /* six or seven icons share a 360px line: each draws 36px wide and is pressed over 44 */
   .mbox-bar.on .mbox-b .ic { width: 20px; height: 20px; }
@@ -213,11 +210,12 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
 @media (min-width: 1100px) {
   /* the list uses the whole content area right of the app list (owner 2026-11-03, like KakaoTalk or Instagram): the folder chips, the 메일 N개 row and the rows
      start at one left line (the row's 16px, the select-all box on the row checkbox's x) and the extra width goes to the subject and the preview */
-  .mbox-bar { padding-left: var(--sp-3); }
+  .mbox-bar { padding-left: calc(var(--sp-2) + var(--sp-05)); }
   #mon-tl > .bm.rc.mr { flex-wrap: nowrap; column-gap: var(--sp-2); height: 48px; padding: 0 var(--sp-3) 0 var(--sp-4); }
   #mon-tl > .mr > .rc-hd { display: contents; }
   #mon-tl > .mr .rc-hd > * { order: 2; }
-  #mon-tl > .mr .rc-hd > .mr-lead { order: 0; }
+  #mon-tl > .mr .rc-hd > .mr-lead { order: 0; margin: 0 0 0 calc((var(--sp-2) + var(--sp-05)) * -1); }
+  #mon-tl > .mr .rc-hd > .mr-lead::after { left: calc(var(--sp-15) * -1); top: calc(var(--sp-15) * -1); width: 48px; height: 48px; }
   #mon-tl > .mr .rc-hd > .rc-src { order: 1; flex: 0 0 168px; }
   #mon-tl > .mr > .rc-title { order: 3; flex: 0 1 auto; max-width: 50%; }
   #mon-tl > .mr > .mr-reply { order: 4; }

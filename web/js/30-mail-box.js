@@ -6,7 +6,6 @@
 // original too (the app's 삭제하면 원본도 삭제 is on and the source can): POST /api/mail/delete-original, hub/mail-delete.ts.
 // A card with no `can` at all (a hub that does not know the field) can only be deleted, through the old DELETE /api/mail/<key>.
 // Nothing here sends a mail: 메일 쓰기 and the inline reply save a draft (POST /api/mail/compose) and the owner's 보내기 stays on its approval card.
-ICONS.star = "M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z";
 ICONS.archive = "M4 6.5h16V10H4zM5.5 10v8a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-8M10 13.5h4";
 ICONS.minus = "M6 12h12";
 ICONS.inbox = "M4 13l2.2-7h11.6L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM4 13h4.5l1 2h5l1-2H20";
@@ -15,7 +14,7 @@ ICONS.replyall = "M8 7l-5 5 5 5M13 7l-5 5 5 5M8 12h5a8 8 0 0 1 8 7";
 ICONS.mailopen = "M3 10l9-6 9 6v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 10l9 6 9-6";
 ICONS.replyoff = "M10 7l-5 5 5 5M5 12h9a6 6 0 0 1 6 6M4 4l16 16";
 ICONS.flag = "M6 21V4h12l-2.5 4 2.5 4H6";
-const MBOX = { sel: new Set(), vis: [], boxes: new Map(), cs: null, drawn: 100, fk: "", rows: new Map(), pass: new Set(), held: new Map(), gone: new Map() };
+const MBOX = { sel: new Set(), vis: [], boxes: new Map(), cs: null, drawn: 100, fk: "", rows: new Map(), pass: new Set(), held: new Map(), gone: new Map(), anchor: "", shift: false };
 const mbUnselect = t => { MBOX.sel.delete(t); }, mbRowsForget = rows => { for (const r of rows) MBOX.rows.delete(r.dataset.t); };
 const mbKey = t => t.slice(5);
 const mbGone = (t, m) => MBOX.gone.has(t) && (!m || MBOX.gone.get(t) === m.mark);
@@ -82,7 +81,7 @@ function mbWillLeave(t, a) {
   return gone;
 }
 
-const MB_FIELD = { read: "read", unread: "read", archive: "archived", unarchive: "archived", star: "starred", unstar: "starred" };
+const MB_FIELD = { read: "read", unread: "read", archive: "archived", unarchive: "archived" };
 // The change an action makes to the page's copy of the mail; the returned function puts it back.
 function mbApply(t, a) {
   const m = MAILS.get(t);
@@ -91,7 +90,7 @@ function mbApply(t, a) {
   if (a === "trash") { mailDrop(t); convDrop(t); MBOX.sel.delete(t); return () => { ts(t).unread = unread; mailPut(t, m); if (conv) convLastSet(t, conv); }; }
   if (!f) return () => {};
   const was = m[f];
-  m[f] = a === "read" || a === "archive" || a === "star";
+  m[f] = a === "read" || a === "archive";
   if (a === "read") ts(t).unread = 0;
   return () => { m[f] = was; if (f === "read") ts(t).unread = unread; };
 }
@@ -275,26 +274,55 @@ const mbLeave = keys => { if (monCtx && keys.includes(monCtx) && current === "ch
 const mbBtn = (label, ic, onclick, o = {}) => el("button", { class: `mbox-b${o.cls ? ` ${o.cls}` : ""}${o.why ? " off" : ""}`, type: "button", "data-k": o.k, title: o.why || label, "aria-label": label, "aria-disabled": o.why ? "true" : null, onclick: o.why ? () => toast(o.why) : onclick }, icon(ic), el("span", { class: "mbox-bt", "data-alt": o.alt, text: o.short || label }));
 const MB_SLOT = { read: [TX("mail.act.read"), "mailopen", TX("mail.read")], unread: [TX("mail.act.unread"), "mail", TX("common.unread")], archive: [TX("mail.archive"), "archive", TX("mail.archive")], unarchive: [TX("mail.act.unarchive"), "inbox", TX("mail.act.unarchive")],
   fyi: [TX("mail.fyi.title"), "replyoff", TX("mail.fyi.short")], move: [TX("mail.move"), "folder", TX("mail.move.short")], trash: [TX("common.delete"), "trash", TX("common.delete")] };
-// Star: always a button (a star works in dotz whatever the mailbox does); the mailbox's refusal comes back as the hub's one line.
-function mbStar(t) {
-  const m = MAILS.get(t) || {}, on = !!m.starred;
-  const mark = icon("star", on ? "on" : "");
-  return el("button", { class: `mr-star${on ? " on" : ""}`, type: "button", "data-k": "mail-star", "aria-pressed": String(on), "aria-label": on ? TX("mail.star.remove") : TX("mail.star.add"), title: on ? TX("mail.star.remove") : TX("mail.star.add"),
-    onclick: ev => { ev.stopPropagation(); mbRun([t], on ? "unstar" : "star", false, ev.currentTarget).then(() => {}); }, onkeydown: ev => ev.stopPropagation() }, mark);
+function mbSetRow(t, on) {
+  if (on) MBOX.sel.add(t); else MBOX.sel.delete(t);
+  for (const r of document.querySelectorAll("#mon-tl > .mr[data-t]")) {
+    if (r.dataset.t !== t) continue;
+    r.classList.toggle("mr-sel", on);
+    const c = r.querySelector(".mr-chk");
+    if (c) c.checked = on;
+  }
 }
-// The leading cells of a mail row's header: ☐ and ☆. Ticking a row repaints the bar only, never the list.
+function mbToggle(t, on, shift = false) {
+  const order = [...document.querySelectorAll("#mon-tl > .mr[data-t]")].map(r => r.dataset.t);
+  if (shift && MBOX.anchor && order.includes(MBOX.anchor) && order.includes(t)) {
+    const a = order.indexOf(MBOX.anchor), b = order.indexOf(t);
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    for (let i = lo; i <= hi; i++) mbSetRow(order[i], on);
+  } else {
+    mbSetRow(t, on);
+  }
+  MBOX.anchor = t;
+  mbPaintBar();
+}
+function mbNearLead(ev, row) {
+  if (!ev || typeof ev.clientX !== "number" || (!ev.clientX && !ev.clientY)) return false;
+  const lead = row && row.querySelector(".mr-lead");
+  if (!lead) return false;
+  const rr = row.getBoundingClientRect(), lr = lead.getBoundingClientRect();
+  return ev.clientX >= rr.left && ev.clientX <= lr.right + 6 && ev.clientY >= rr.top && ev.clientY <= Math.max(lr.bottom + 8, rr.top + 44);
+}
+function mbRowOpen(t, ev, open) {
+  if (MBOX.sel.size > 0 || mbNearLead(ev, ev && ev.currentTarget)) {
+    mbToggle(t, !MBOX.sel.has(t), !!(ev && ev.shiftKey));
+    return;
+  }
+  open();
+}
 function mbLead(t, title) {
   const chk = el("input", { class: "mr-chk", type: "checkbox", "data-k": "mail-select", "aria-label": TX("mail.select_named", { name: title }), checked: MBOX.sel.has(t),
-    onclick: ev => ev.stopPropagation(), onkeydown: ev => ev.stopPropagation(), onchange: ev => { if (ev.target.checked) MBOX.sel.add(t); else MBOX.sel.delete(t); const row = ev.target.closest(".mr"); if (row) row.classList.toggle("mr-sel", ev.target.checked); mbPaintBar(); } });
-  return el("span", { class: "mr-lead" }, chk, mbStar(t));
+    onclick: ev => { ev.stopPropagation(); if (ev.shiftKey) MBOX.shift = true; },
+    onkeydown: ev => ev.stopPropagation(),
+    onchange: ev => { const shift = MBOX.shift; MBOX.shift = false; mbToggle(t, ev.target.checked, shift); } });
+  return el("label", { class: "mr-lead", onclick: ev => { ev.stopPropagation(); if (ev.shiftKey) MBOX.shift = true; }, onkeydown: ev => ev.stopPropagation() }, chk);
 }
 
 /* ---------- the bar above the list: select all, and the actions of the selection. One line of one height in every state, so ticking a mail moves nothing. ---------- */
 const mbBar = () => el("div", { class: "mbox-bar", id: "mbox-bar" });
-// The choice ends: every tick and the select-all box clear and the bar goes back to the count. The × does it, and so does an action on the selection once it
-// went through (owner 11-18, as a mailbox does); an action refused for every mail keeps the choice so it can be tried again.
 function mbSelClear() {
   MBOX.sel.clear();
+  MBOX.anchor = "";
+  MBOX.shift = false;
   document.querySelectorAll("#mon-tl .mr.mr-sel").forEach(r => { r.classList.remove("mr-sel"); const c = r.querySelector(".mr-chk"); if (c) c.checked = false; });
   mbPaintBar();
 }
@@ -305,12 +333,14 @@ function mbPaintBar() {
   const keys = [...MBOX.sel].filter(t => MAILS.has(t)), all = MBOX.vis.length > 0 && MBOX.vis.every(t => MBOX.sel.has(t));
   const chk = el("input", { class: "mbox-all", type: "checkbox", "aria-label": TX("mail.select_all"), "data-k": "mail-select-all", checked: all, disabled: !MBOX.vis.length, onchange: ev => {
     if (ev.target.checked) MBOX.vis.forEach(t => MBOX.sel.add(t)); else MBOX.sel.clear();
+    MBOX.anchor = "";
     document.querySelectorAll("#mon-tl .mr .mr-chk").forEach(c => { c.checked = ev.target.checked; c.closest(".mr").classList.toggle("mr-sel", ev.target.checked); });
     mbPaintBar();
   } });
   chk.indeterminate = !all && keys.length > 0;
+  const pick = el("label", { class: "mbox-pick" }, chk);
   if (!keys.length) {
-    clear(bar).append(chk, el("span", { class: "mbox-n", text: MBOX.vis.length ? TX("mail.count_n", { n: MBOX.vis.length }) : "" }));
+    clear(bar).append(pick, el("span", { class: "mbox-n", text: MBOX.vis.length ? TX("mail.count_n", { n: MBOX.vis.length }) : "" }));
     bar.classList.remove("on");
     if (mailFilterOf()[0] === "owed" && MBOX.vis.length) bar.append(mbBtn(TX("mail.fyi.all"), "replyoff", ev => mbFyi(MBOX.vis, true, ev.currentTarget), { k: "mail-fyi-all" }));
     mbBarHeld(bar);
@@ -319,14 +349,13 @@ function mbPaintBar() {
   const arch = mailFilterOf()[0] === "archived", sent = keys.every(t => MAILS.get(t).dir === "out"), sentWhy = sent ? TX("mail.why.sent_read") : "", pc = keys.map(t => pqPc(t)).find(Boolean);
   const why = { read: sentWhy || (keys.some(t => mailUnread(t)) ? "" : TX("mail.why.read")), unread: sentWhy, archive: sent ? TX("mail.why.sent_archive") : "", fyi: mbOwed(keys).length ? "" : TX("mail.why.fyi"),
     move: new Set(keys.map(t => MX.of.get(t))).size > 1 ? TX("mail.move.one_account") : !mxCanMove(keys[0]) ? TX("mail.move.one_box") : pc ? mxWhy(pc) : "" };
-  // Every action stands in the bar, none behind a ⋯ (owner 11-18): with its word on a wide screen, as an icon on a phone. 삭제 is never the button beside the × that clears the choice.
   const run = a => b => a === "trash" ? mbTrash(keys, b) : a === "fyi" ? mbFyi(keys, true, b) : mbRun(keys, a, false, b);
   const btns = ["read", "unread", arch ? "unarchive" : "archive", "fyi", "move", "trash"].map(a => {
     const [label, ic, short] = MB_SLOT[a];
     return mbBtn(label, ic, a === "move" ? ev => mxMoveOpen(ev.currentTarget, keys) : ev => mbSelDone(run(a)(ev.currentTarget)), { k: `mail-${a}`, short, alt: MB_SLOT[{ archive: "unarchive", unarchive: "archive" }[a]]?.[2], why: why[a], cls: a === "trash" ? "danger" : "" });
   });
   bar.classList.add("on");
-  clear(bar).append(chk, el("span", { class: "mbox-n", "aria-live": "polite", text: TX("mail.selected_n", { n: keys.length }) }),
+  clear(bar).append(pick, el("span", { class: "mbox-n", "aria-live": "polite", text: TX("mail.selected_n", { n: keys.length }) }),
     el("button", { class: "mbox-b mbox-x", type: "button", "aria-label": TX("mail.deselect"), title: TX("mail.deselect"), onclick: mbSelClear }, icon("close")), ...btns);
   mbBarHeld(bar);
 }

@@ -62,7 +62,7 @@ for (const width of [1440, 390]) {
 			return { n: rows.length, h: rows.map(r => r.getBoundingClientRect().height), src: rows.map(r => r.querySelector(".rc-src").textContent), title: rows.map(r => r.querySelector(".rc-title").textContent),
 				time: rows.map(r => !!r.querySelector(".rc-hd .rc-time")?.textContent),
 				sum: rows.map(r => r.querySelector(".mr-sum")?.textContent ?? null), sumH: rows.map(r => r.querySelector(".mr-sum")?.getBoundingClientRect().height ?? 0),
-				buttons: document.querySelectorAll("#mon-tl button:not(.mr-more):not(.mr-draft):not(.mr-star), #mon-tl .mr-btn").length, drafts: rows.map(r => r.querySelectorAll(".rc-hd > .mr-draft[aria-label='초안 작성']").length), slots: rows.map(r => r.querySelectorAll(".mr-slot").length), more: rows.map(r => r.querySelectorAll(".rc-hd > .mr-more:last-child").length), role: rows.map(r => [r.getAttribute("role"), r.tabIndex]),
+				buttons: document.querySelectorAll("#mon-tl button:not(.mr-more):not(.mr-draft), #mon-tl .mr-btn").length, drafts: rows.map(r => r.querySelectorAll(".rc-hd > .mr-draft[aria-label='초안 작성']").length), slots: rows.map(r => r.querySelectorAll(".mr-slot").length), more: rows.map(r => r.querySelectorAll(".rc-hd > .mr-more:last-child").length), role: rows.map(r => [r.getAttribute("role"), r.tabIndex]),
 				clip: rows.map(r => r.querySelector(".mr-clip")?.textContent ?? null), clipTag: rows.map(r => r.querySelector(".mr-clip")?.tagName ?? null),
 				chip: rows.map(r => r.querySelector("[data-slot=suggest]")?.textContent ?? null), chipBeside: rows.map(r => { const c = r.querySelector("[data-slot=suggest]"), ti = r.querySelector(".rc-title"); return c ? box(c).y < box(ti).y + box(ti).h && box(c).y + box(c).h > box(ti).y && box(c).x >= box(ti).x + box(ti).w : null; }),
 				rowBox: rows.map(box), over: document.documentElement.scrollWidth > innerWidth };
@@ -225,5 +225,5 @@ test("a notice of a deleted mail is no control-less card in the mail list", asyn
 	})()`)) as string) as any;
 	expect(got.gone).toBe(false);
 	expect(got.nids).toEqual(["n-plain"]);
-	expect(got.rows).toEqual([["살아 있는 메일", true, true, true]]);
+	expect(got.rows).toEqual([["살아 있는 메일", true, false, true]]);
 }, 30_000);

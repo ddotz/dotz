@@ -274,8 +274,6 @@
   "mail.fyi.undone": "Marked as needs reply",
   "mail.read": "Read",
   "mail.archive": "Archive",
-  "mail.star.remove": "Remove star",
-  "mail.star.add": "Add star",
   "mail.select_named": "Select {name}",
   "mail.select_all": "Select all",
   "mail.count_n": {

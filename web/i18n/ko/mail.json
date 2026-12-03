@@ -229,8 +229,6 @@
   "mail.fyi.undone": "답장 필요로 표시했어요",
   "mail.read": "읽음",
   "mail.archive": "보관",
-  "mail.star.remove": "별표 빼기",
-  "mail.star.add": "별표 달기",
   "mail.select_named": "{name} 선택",
   "mail.select_all": "모두 선택",
   "mail.count_n": "메일 {n}개",

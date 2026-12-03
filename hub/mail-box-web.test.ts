@@ -128,19 +128,64 @@ const attach = (v: View, scope: string, name: string, text: string) => run(v, `c
 const shot = async (v: View, name: string) => { if (!SHOTS) return; mkdirSync(SHOTS, { recursive: true }); await Bun.write(`${SHOTS}/${name}.png`, await v.screenshot()); };
 
 describe("the list", () => {
-	test("five filters in 받은 메일, a checkbox and a star on every row, the unread rows bold, the summary under the subject", async () => {
+	test("five filters in 받은 메일, a checkbox without star on every row, the unread rows bold, the summary under the subject", async () => {
 		const v = await openList(1280, 800);
 		expect(await chips(v)).toEqual(["전체", "안 읽음4", "답장 필요1", "확인 대기", "답장함1"]);
 		expect(await titles(v)).toEqual(["월간 점검 보고서 확인 요청", "회의 일정 변경", "처리가 안 되는 메일", "회사 메일", "읽음 표시를 못 하는 메일함", "견적서 보내드립니다"]);
-		const got = await ev<any>(v, `(() => { const rows = [...document.querySelectorAll("#mon-tl > .mr")]; return rows.map(r => ({ w: parseInt(getComputedStyle(r.querySelector(".rc-title")).fontWeight), label: r.getAttribute("aria-label"), chk: !!r.querySelector("input.mr-chk"), star: !!r.querySelector(".mr-star"), sum: [...r.children].find(c => c.matches(".mr-sum, ul.mr-sum"))?.textContent || "" })); })()`);
+		const got = await ev<any>(v, `(() => { const rows = [...document.querySelectorAll("#mon-tl > .mr")]; return rows.map(r => ({ w: parseInt(getComputedStyle(r.querySelector(".rc-title")).fontWeight), label: r.getAttribute("aria-label"), chk: !!r.querySelector("label.mr-lead > input.mr-chk"), star: !!r.querySelector(".mr-star"), sum: [...r.children].find(c => c.matches(".mr-sum, ul.mr-sum"))?.textContent || "" })); })()`);
 		expect(got[0].w).toBeGreaterThanOrEqual(600);
 		expect(got[4].w).toBeLessThan(600);
 		expect(got[0].label).toStartWith("안 읽음, ");
 		expect(got[4].label).not.toStartWith("안 읽음");
-		expect(got.every((g: any) => g.chk && g.star)).toBe(true);
+		expect(got.every((g: any) => g.chk && !g.star)).toBe(true);
 		expect(got[0].sum).toContain("이번 달 점검이 끝났어요");
-		expect(await ev<string>(v, `${rowJs("월간 점검 보고서 확인 요청")}.querySelector(".mr-star").getAttribute("aria-pressed")`)).toBe("true");
 	}, 30_000);
+
+	for (const [width, height] of [[390, 844], [1280, 800]] as const) {
+		test(`generous checkbox hit area, smart row selection and shift range work at ${width}px`, async () => {
+			const v = await openList(width, height);
+			await waitFor(v, `!document.getAnimations().some(a => a.playState === "running" && a.effect.getTiming().iterations !== Infinity)`);
+			const geom = await ev<{ hitW: number; hitH: number; aligned: boolean }>(v, `(() => {
+				const lead = document.querySelector("#mon-tl > .mr .mr-lead");
+				const b = lead.getBoundingClientRect(), cx = b.left + b.width / 2, cy = b.top + b.height / 2;
+				const hit = (x, y) => { const t = document.elementFromPoint(x, y); return !!t && (t === lead || lead.contains(t)); };
+				const reach = (dx, dy) => { let n = 0; while (n < 60 && hit(cx + dx * (n + 1), cy + dy * (n + 1))) n++; return n; };
+				const chk = document.querySelector("#mon-tl > .mr .mr-chk").getBoundingClientRect();
+				const all = document.querySelector("#mbox-bar .mbox-all").getBoundingClientRect();
+				return { hitW: reach(-1, 0) + reach(1, 0) + 1, hitH: reach(0, -1) + reach(0, 1) + 1, aligned: Math.abs((chk.left + chk.width / 2) - (all.left + all.width / 2)) <= 1.5 };
+			})()`);
+			expect(geom.hitW).toBeGreaterThanOrEqual(44);
+			expect(geom.hitH).toBeGreaterThanOrEqual(44);
+			expect(geom.aligned).toBe(true);
+
+			await run(v, `(() => {
+				const row = ${rowJs("월간 점검 보고서 확인 요청")}, lr = row.querySelector(".mr-lead").getBoundingClientRect();
+				row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: lr.right + 3, clientY: lr.top + lr.height / 2 }));
+			})()`);
+			await waitFor(v, `current === "monitoring" && document.querySelectorAll("#mon-tl .mr-chk:checked").length === 1`);
+			expect(await ev<boolean>(v, `${rowJs("월간 점검 보고서 확인 요청")}.classList.contains("mr-sel")`)).toBe(true);
+
+			await run(v, `(() => {
+				const row = ${rowJs("회의 일정 변경")}, tr = row.querySelector(".rc-title").getBoundingClientRect();
+				row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: tr.left + tr.width / 2, clientY: tr.top + tr.height / 2 }));
+			})()`);
+			await waitFor(v, `current === "monitoring" && document.querySelectorAll("#mon-tl .mr-chk:checked").length === 2`);
+
+			await run(v, `(() => {
+				const row = ${rowJs("회사 메일")}, tr = row.querySelector(".rc-title").getBoundingClientRect();
+				row.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true, clientX: tr.left + tr.width / 2, clientY: tr.top + tr.height / 2 }));
+			})()`);
+			await waitFor(v, `document.querySelectorAll("#mon-tl .mr-chk:checked").length === 4`);
+
+			await run(v, `document.querySelector("#mbox-bar .mbox-pick").click()`);
+			await waitFor(v, `document.querySelectorAll("#mon-tl .mr-chk:checked").length === 6`);
+			await run(v, `document.querySelector("#mbox-bar .mbox-pick").click()`);
+			await waitFor(v, `document.querySelectorAll("#mon-tl .mr-chk:checked").length === 0`);
+
+			await openMail(v, "회의 일정 변경");
+			expect(await ev<string>(v, `current`)).toBe("chat");
+		}, 30_000);
+	}
 
 	test("보관함 and 보낸편지함 hold the archived and the sent mail", async () => {
 		const v = await openList(1280, 800);

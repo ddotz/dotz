@@ -128,38 +128,20 @@ describe("되돌리기 of an action on several mails", () => {
 });
 
 describe("a refusal rolls back only what that action changed", () => {
-	test("읽음 refused while a later 별표 went through: the star stays, the mail is unread again", async () => {
+	test("읽음 refused on one mail while another mail's 읽음 went through: the refused mail is unread again", async () => {
 		refuse = { "fx-x": ["read"] };
 		const v = await openList(1280, 800);
 		await tick(v, "sample-4 안내");
 		gate = gateOf();
 		await pickBar(v, "읽음으로 표시");
 		await sent(1, "the read request");
-		await run(v, `${rowJs("sample-4 안내")}.querySelector(".mr-star").click()`);
-		await sent(2, "the star request");
+		await tick(v, "sample-4 안내");
+		await tick(v, "sample-1 보고서");
+		await pickBar(v, "읽음으로 표시");
+		await sent(2, "the second read request");
 		convHold = gateOf();
 		gate.open();
-		await waitFor(v, `MAILS.get("mail:fx-x").starred === true && MAILS.get("mail:fx-x").read === false && ts("mail:fx-x").unread === 1`);
-	}, 30_000);
-});
-
-describe("별표", () => {
-	test("a refusal and a mailbox that did not follow each say one line; a star that went through says nothing", async () => {
-		refuse = { "fx-x": ["star"] };
-		unsynced = new Set(["fx-b"]);
-		const v = await openList(1280, 800);
-		await run(v, `${rowJs("sample-4 안내")}.querySelector(".mr-star").click()`);
-		await snackSays(v, REFUSED);
-		await waitFor(v, `MAILS.get("mail:fx-x").starred === false`);
-		await noSnack(v);
-		await run(v, `${rowJs("sample-2 일정")}.querySelector(".mr-star").click()`);
-		await snackSays(v, UNSYNCED);
-		await noSnack(v);
-		const asked = convAsks.length;
-		await run(v, `${rowJs("sample-1 보고서")}.querySelector(".mr-star").click()`);
-		await convAsks.until(a => a.length > asked, 8000, "the reload after the star");
-		await waitFor(v, `MAILS.get("mail:fx-a").starred === true`);
-		expect(await snack(v)).toBeNull();
+		await waitFor(v, `MAILS.get("mail:fx-a").read === true && MAILS.get("mail:fx-x").read === false && ts("mail:fx-x").unread === 1`);
 	}, 30_000);
 });
 
