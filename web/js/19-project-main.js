@@ -588,8 +588,8 @@ async function ctxFetch(quiet) {
 }
 // "<model>:<thinking>" selector -> readable "model · thinking".
 function selLabel(sel) {
-  const i = sel.lastIndexOf(":"), level = sel.slice(i + 1);
-  return i > 0 && ((M && M.thinking_levels) || []).includes(level) ? `${modelName(sel.slice(0, i))} · ${thinkKo(level)}` : modelName(sel);
+  const { model, thinking } = splitModelSel(sel);
+  return thinking && (!((M && M.thinking_levels) || []).length || M.thinking_levels.includes(thinking)) ? `${modelName(model)} · ${thinkKo(thinking)}` : modelName(sel);
 }
 function renderContext() {
   const box = $("#context");

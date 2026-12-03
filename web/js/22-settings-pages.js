@@ -92,12 +92,12 @@ function settingsCols(nodes) {
   return [left, right];
 }
 function settingsList(go) {
-  const om = M && M.orchestrator;
+  const om = M && M.orchestrator, omCur = om ? splitModelSel(liveModel(MAIN).sel) : null;
   const connected = P ? provConnected() : null;
   const nodes = [
     stSec(TX("settings.sec.accounts_models")), stList(
       stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => go("accounts")),
-      stRow("model", TX("common.model"), om ? [modelName(om.model), thinkKo(om.thinking)].filter(Boolean).join(" · ") : "", () => openModels("orchestrator")),
+      stRow("model", TX("common.model"), omCur && omCur.model ? [modelName(omCur.model), thinkKo(omCur.thinking)].filter(Boolean).join(" · ") : "", () => openModels("orchestrator")),
       stRow("usage", TX("settings.row.usage"), stUsageSub(), () => go("usage")),
       stRow("context", TX("common.context"), stContextSub(), () => go("context"))),
     stSec(TX("settings.sec.connect")), stList(

@@ -267,6 +267,7 @@ describe("REQ2/REQ3/REQ5 on 모델·폴백: one list, a row opens its editor in 
 				pickable: [...agyList.map(x => ({ ...x, older: false })), ...M.pickable],
 				fallbacks: { ...M.fallbacks, orchestrator: { ...M.fallbacks.orchestrator, harness: { id: "agy", name: "Antigravity" }, providers: ["agy", "google"] } },
 			};
+			S = { ...S, orchestrator: { ...S.orchestrator, activeModel: "agy/gemini-4-neon-high" } };
 			modelsOpen = "orchestrator";
 			renderModels();
 		`);
@@ -280,5 +281,20 @@ describe("REQ2/REQ3/REQ5 on 모델·폴백: one list, a row opens its editor in 
 		expect(items.some(t => t.includes("Gemini 4 Neon"))).toBe(true);
 		expect(items.some(t => t.includes("Gemini 4 Carbon"))).toBe(true);
 		expect(items.some(t => t.includes("Opus"))).toBe(false);
+		const surfaces = await q<{ settingsRow: string; greeting: string; sel: string }>(v, `
+			const box = document.createElement("div");
+			for (const n of settingsList(() => {})) box.append(n);
+			const modelRow = [...box.querySelectorAll(".li")].find(n => n.querySelector(".hd")?.textContent === TX("common.model"));
+			const g = homeGreeting({ n: 0, ask: 0 });
+			return {
+				settingsRow: modelRow?.querySelector(".sup")?.textContent || "",
+				greeting: g.querySelector(".meta")?.textContent || "",
+				sel: selText("agy/gemini-4-neon-high"),
+			};
+		`);
+		expect(surfaces.settingsRow).toBe("Gemini 4 Neon · 높음");
+		expect(surfaces.greeting).toContain("Gemini 4 Neon · 높음");
+		expect(surfaces.greeting).not.toContain("Opus");
+		expect(surfaces.sel).toBe("Gemini 4 Neon · 높음");
 	});
 });

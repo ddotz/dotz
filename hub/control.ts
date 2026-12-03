@@ -59,8 +59,8 @@ function fallbacksView() {
 	};
 	return {
 		max: FALLBACK_MAX,
-		orchestrator: { chain: fallbackChain("orchestrator").map(entryView), hub_driven: Boolean(hubChain(runtimeFor("orchestrator").id, fallbackChain("orchestrator"))), active: orch.status === "stopped" ? [] : ids([orch.activeModel]), primary_down: primaryDown(orchestratorModel().model), ...harness("orchestrator", "orchestrator") },
-		lanes: { chain: fallbackChain("lanes").map(entryView), hub_driven: Boolean(hubChain(runtimeFor("lane").id, fallbackChain("lanes"))), active: ids(running.map(l => l.active_model)), primary_down: primaryDown(lanesModel().model), ...harness("lane", "lanes") },
+		orchestrator: { chain: fallbackChain("orchestrator").map(entryView), hub_driven: Boolean(hubChain(runtimeFor("orchestrator").id, fallbackChain("orchestrator"))), active: orch.status === "stopped" ? [] : ids([runningModel("orchestrator", orch.activeModel)]), primary_down: primaryDown(orchestratorModel().model), ...harness("orchestrator", "orchestrator") },
+		lanes: { chain: fallbackChain("lanes").map(entryView), hub_driven: Boolean(hubChain(runtimeFor("lane").id, fallbackChain("lanes"))), active: ids(running.map(l => (l.active_model ? runningModel("lane", l.active_model) : undefined))), primary_down: primaryDown(lanesModel().model), ...harness("lane", "lanes") },
 		workers: { chain: fallbackChain("workers").map(entryView), hub_driven: false, active: ids(running.map(l => l.active_worker_model)), ...harness("lane", "workers") },
 	};
 }

@@ -138,6 +138,22 @@ const modelThinkLevels = sel => {
 const effortLevels = (sel, cur) => [...new Set([...(modelThinkLevels(sel).includes("off") ? [] : ["off"]), ...modelThinkLevels(sel), ...(cur ? [cur] : [])])];
 const effortItems = (sel, cur) => effortLevels(sel, cur).map(v => ({ value: v, label: thinkKo(v) }));
 const modelName = sel => { if (!sel) return "–"; const a = ((M && M.pickable) || []).find(x => x.selector === sel) || ((M && M.available) || []).find(x => x.selector === sel); return a ? a.name || sel : modelShort(sel); };
+function splitModelSel(sel) {
+  const raw = String(sel || "").trim();
+  if (!raw) return { model: "", thinking: "" };
+  const colon = raw.indexOf(":");
+  if (colon >= 0) return { model: raw.slice(0, colon), thinking: raw.slice(colon + 1) };
+  const m = raw.match(/^(.+)-(low|medium|high|xhigh|max)$/);
+  if (m) {
+    const avail = [...((M && M.pickable) || []), ...((M && M.available) || [])];
+    if (!avail.some(a => a.selector === raw) && (avail.some(a => a.selector === m[1]) || /^(?:agy|google)\//.test(m[1]))) return { model: m[1], thinking: m[2] };
+  }
+  return { model: raw, thinking: "" };
+}
+function targetCurModel(cur) {
+  if (!cur) return { model: "", thinking: "" };
+  return cur.runs_as ? splitModelSel(cur.runs_as) : { model: cur.model || "", thinking: cur.thinking || "" };
+}
 
 /* ---------- chrome: nav, theme, back ---------- */
 // Narrow screens: tapping 채팅 again while a conversation is open opens the chat list (rows: 대화, 알림, 작업내역, 진행 중인 세션, 프로젝트); tapping it once more closes the list

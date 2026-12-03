@@ -45,8 +45,9 @@ function homeMenu(anchor, id, inChat) {
     const key = id === MAIN ? "orchestrator" : id, name = targetName(id), restartNote = id === MAIN ? TX("home.menu.assistant_restarts") : "";
     const cur = M && (id === MAIN ? M.orchestrator : (M.lanes || []).find(l => `lane:${l.name}` === id));
     if (cur) {
-      add(TX("home.menu.change_model"), () => showMenu(anchor, modelItems(key, cur.model, ""), { value: cur.model, onPick: v => busy(null, () => putModel(key, { model: v }, restartNote, `${modelName(v)} · ${cur.thinking}`)) }));
-      add(TX("home.menu.reasoning"), () => showMenu(anchor, effortItems(cur.model, cur.thinking), { value: cur.thinking, onPick: v => busy(null, () => putModel(key, { thinking: v }, restartNote, `${modelName(cur.model)} · ${thinkKo(v)}`)) }));
+      const curM = targetCurModel(cur);
+      add(TX("home.menu.change_model"), () => showMenu(anchor, modelItems(key, curM.model, ""), { value: curM.model, onPick: v => busy(null, () => putModel(key, { model: v }, restartNote, `${modelName(v)} · ${thinkKo(curM.thinking)}`)) }));
+      add(TX("home.menu.reasoning"), () => showMenu(anchor, effortItems(curM.model, curM.thinking), { value: curM.thinking, onPick: v => busy(null, () => putModel(key, curM.model !== cur.model ? { model: curM.model, thinking: v } : { thinking: v }, restartNote, `${modelName(curM.model)} · ${thinkKo(v)}`)) }));
       add(TX("home.menu.model_settings"), () => openModels(key));
     }
     if (id === MAIN) {
@@ -282,7 +283,7 @@ function homeNowRow(t, label, tone, head, end) {
   const lane = isLaneT(t) && S ? S.lanes.find(x => x.name === laneOf(t)) : null;
   if (lane && !homeRunLine(t)) laneLastFetch(lane.name);
   // A session waiting on the owner says its question, so the row tells what to answer.
-  const line = (tone === "att" && i.ask && friendlyLine(i.ask.text)) || homeRunLine(t) || nowLine(t) || modelChipText(String(liveModel(t).sel || "").split(":")[0]) || targetState(t)[0];
+  const line = (tone === "att" && i.ask && friendlyLine(i.ask.text)) || homeRunLine(t) || nowLine(t) || modelChipText(splitModelSel(liveModel(t).sel).model) || targetState(t)[0];
   // A session moved to a fallback model says so on its row (the board has no session card): the model it runs now and why.
   const lv = lane ? liveModel(t) : null, extra = lv && lv.fallback ? el("span", { class: "smodel" }, selText(lv.sel), fbTag(lv.fallback, lv.conf)) : null;
   // a session: title, project, status, one tap to its chat
@@ -464,7 +465,7 @@ function homeWord(h) {
 // The greeting names the assistant and says what it does now, on which model, with how many sessions, on which computer and at what time;
 // the fallback tag says why the model changed, and the ⋯ menu keeps the assistant card's actions now that its summary card is gone.
 function homeGreeting(h) {
-  const om = M && M.orchestrator, live = liveModel(MAIN), [base, level] = String(live.sel || "").split(":");
+  const om = M && M.orchestrator, live = liveModel(MAIN), { model: base, thinking: level } = splitModelSel(live.sel);
   const modelText = om && base ? (modelName(base).includes("-") ? modelChipText(base) : modelName(base)) : "";
   const lanes = ((S && S.lanes) || []).filter(l => laneAlive(l) && !l.waiting).length, me = (typeof prSelf === "function" && (prSelf() || {}).name) || "";
   const line = [TX("home.greet.line", { bot: botName, word: homeWord(h) }), modelText && `${modelText}${level ? ` · ${thinkKo(level)}` : ""}`, lanes ? TX("home.greet.sessions", { n: lanes }) : "", me, kstHM(Date.now())].filter(Boolean).join(" · ");

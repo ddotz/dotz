@@ -104,14 +104,7 @@ let modelsFocus = "", modelsOpen = "", modelsRefocus = "";
 const openModels = key => { modelsFocus = key || ""; if (key) modelsOpen = key; if (current === "models") renderModels(); else go("models"); };
 function targetEdit(key, title, cur, confirmText, extra = {}) {
   const avail = [...(M.pickable || []), ...(M.available || [])];
-  const baseCur = (() => {
-    if (!cur || !cur.runs_as) return { model: cur ? cur.model : "", thinking: cur ? cur.thinking : "" };
-    const raw = cur.runs_as, colon = raw.indexOf(":");
-    if (colon >= 0) return { model: raw.slice(0, colon), thinking: raw.slice(colon + 1) };
-    const m = raw.match(/^(.+)-(low|medium|high|xhigh|max)$/);
-    if (m && avail.some(a => a.selector === m[1])) return { model: m[1], thinking: m[2] };
-    return { model: raw, thinking: "" };
-  })();
+  const baseCur = targetCurModel(cur);
   const p = pending[key] || {};
   const model = p.model ?? baseCur.model, thinking = p.thinking ?? baseCur.thinking;
   const dirty = (p.model != null && p.model !== baseCur.model) || (p.thinking != null && p.thinking !== baseCur.thinking);
@@ -199,7 +192,7 @@ function liveModel(t) {
   return { sel, conf, fallback: act && conf && runBaseOf(act) !== runBaseOf(run) ? fbWhy(main ? "orchestrator" : "lanes") : null };
 }
 const fbTagText = f => [TX("settings.fb.using"), f.reason, f.until ? TX("settings.fb.return_at", { at: kstStamp(Date.parse(f.until)) }) : ""].filter(Boolean).join(" · ");
-const selText = sel => { const [b, lv] = String(sel || "").split(":"); return b ? `${modelChipText(b)}${lv ? ` · ${thinkKo(lv)}` : ""}` : "–"; };
+const selText = sel => { const { model: b, thinking: lv } = splitModelSel(sel); return b ? `${modelChipText(b)}${lv ? ` · ${thinkKo(lv)}` : ""}` : "–"; };
 const fbTag = (f, conf) => el("span", { class: "tag warn", title: [fbTagText(f), conf ? TX("settings.fb.instead", { model: selText(conf) }) : ""].filter(Boolean).join(" · "), text: fbTagText(f) });
 // 실제로 쓰는 모델 (owner 2026-10-27): every place a model runs and the model it runs on now (hub/models-in-use.ts), in three groups. A row
 // that is changed on this screen opens its editor in place, one at a time; one that is changed in an app's settings opens that screen.
@@ -210,7 +203,7 @@ const mtGroupOf = key => key === "main" || key === "background" || key === "look
 const MT_OWN = { main: "orchestrator", lanes: "lanes", workers: "workers", replies: "replies" };
 function mtRows() {
   const rows = (M.in_use || []).map(r => r.change || !MT_OWN[r.key] ? r : { ...r, change: { models: MT_OWN[r.key] } }), own = new Set(rows.map(r => (r.change || {}).models));
-  for (const L of FB_LAYERS) if (!own.has(L.id) && L.cur()) rows.push({ key: L.id === "orchestrator" ? "main" : L.id, label: L.title(), sub: L.sub, model: withLevel(L.cur().model, L.cur().thinking), change: { models: L.id } });
+  for (const L of FB_LAYERS) if (!own.has(L.id) && L.cur()) rows.push({ key: L.id === "orchestrator" ? "main" : L.id, label: L.title(), sub: L.sub, model: L.cur().runs_as || withLevel(L.cur().model, L.cur().thinking), change: { models: L.id } });
   if (M.replies && !own.has("replies")) rows.push({ key: "replies", label: TX("settings.models.replies_default"), model: M.replies.value || "", change: { models: "replies" } });
   const have = new Set(rows.map(r => r.key));
   const extra = (M.lanes || []).filter(l => laneAlive(l) && !have.has(`lane:${l.name}`)).map(l => {

@@ -208,7 +208,7 @@ function fbDrag(grip, item, i, move) {
 const FB_ADD_KEY = "apikey";
 function fbParts(L) {
   const F = (M.fallbacks || {})[L.id] || { chain: [], active: [] };
-  const list = F.chain, cur = L.cur(), used = new Set(F.active || []), prim = fbBase(cur && cur.model);
+  const list = F.chain, cur = L.cur(), used = new Set(F.active || []), prim = fbBase(targetCurModel(cur).model);
   const runs = e => !F.providers || F.providers.includes(fbBase(e.model).split("/")[0]);
   const open = i => Boolean(fbOpen && fbOpen.layer === L.id && fbOpen.i === i);
   const move = async (i, to) => {

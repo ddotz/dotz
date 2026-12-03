@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { agyLimits, agyUsage, resetAgyUsageForTest, resetsInMs, withAgy } from "./agy-usage.ts";
+import { agyLimits, agyUsage, parseAgyModels, resetAgyUsageForTest, resetsInMs, withAgy } from "./agy-usage.ts";
 import { cfg } from "./config.ts";
 import { classifyProviderError, resumeDelay } from "./providers.ts";
 
@@ -51,4 +51,13 @@ test("agy quota errors classify as rate and parse Resets in durations for automa
 	expect(resetsInMs("Resets in 45s")).toBe(45_000);
 	expect(resetsInMs("no duration here")).toBeUndefined();
 	expect(resumeDelay(msg, [], 1_000_000)).toEqual({ ms: (29 * 60 + 7) * 1000 + 60_000, reset: true });
+});
+
+test("parseAgyModels reads piped tab-separated agy models output as well as spaced TTY output", () => {
+	const piped = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\n";
+	expect(parseAgyModels(piped)).toEqual([
+		{ selector: "agy/gemini-4-neon", name: "Gemini 4 Neon", provider: "agy", reasoning: true, thinking: ["low", "high"] },
+		{ selector: "agy/gemini-4-hydrogen", name: "Gemini 4 Hydrogen", provider: "agy", reasoning: true, thinking: ["medium"] },
+		{ selector: "agy/gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", provider: "agy", reasoning: false, thinking: [] },
+	]);
 });

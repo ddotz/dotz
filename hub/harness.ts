@@ -7,7 +7,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { runningSubagents } from "./activity.ts";
-import { cfg, COALESCE_MAX_MS, CONFIG_FILE, DATA_DIR, DEFAULTS, HOST, IDENTITY_FILE, LANES_COMPACT_AT, NAME, orchestratorModel, lanesModel, parseSelector, paths, THINKING_LEVELS, uiOriginView, workerModel } from "./config.ts";
+import { cfg, COALESCE_MAX_MS, CONFIG_FILE, DATA_DIR, DEFAULTS, HOST, IDENTITY_FILE, LANES_COMPACT_AT, NAME, orchestratorModel, lanesModel, parseSelector, paths, selectorOf, THINKING_LEVELS, uiOriginView, workerModel } from "./config.ts";
 import { kTokens, percentOf } from "./context.ts";
 import * as discord from "./discord.ts";
 import { modeFile, lang, msg } from "./i18n.ts";
@@ -26,7 +26,7 @@ import { harnessProjects, denyLines } from "./harnessprojects.ts";
 import { listSetups } from "./workchannels.ts";
 import { allWatches, FAIL_ALERT_AFTER } from "./watch.ts";
 import { failAlertGapMs } from "./watch-backoff.ts";
-import { activeHarness, EXTENSION_DIRS, runtimeFor } from "./runtime/index.ts";
+import { activeHarness, EXTENSION_DIRS, runningModel, runtimeFor } from "./runtime/index.ts";
 
 export type Applies = "live" | "restart" | "next-turn";
 type SettingType = "text" | "number" | "bool" | "select" | "model" | "effort";
@@ -168,14 +168,21 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 const outLang = (o: Tree): Tree => (typeof o.output_language === "string" ? { ...o, output_language: { mode: o.output_language } } : o);
 const modeOf = (d: Disk) => (typeof d.output_language === "string" ? d.output_language : d.output_language?.mode);
 
+function runModel(role: "orchestrator" | "lane", sel: string): { model: string; thinking: string } {
+	const parsed = parseSelector(runningModel(role, sel));
+	if (parsed.thinking) return parsed;
+	const m = /^(.+)-(low|medium|high|xhigh|max)$/.exec(parsed.model);
+	return m && /^(?:agy|google)\//.test(m[1]!) ? { model: m[1]!, thinking: m[2]! } : parsed;
+}
+
 function effective(path: string, disk: Disk): unknown {
 	switch (path) {
-		case "orchestrator.model": return orchestratorModel().model;
-		case "orchestrator.thinking": return orchestratorModel().thinking;
-		case "lanes.model": return lanesModel().model;
-		case "lanes.thinking": return lanesModel().thinking;
-		case "lanes.worker_model": return parseSelector(workerModel()).model;
-		case "lanes.worker_effort": return parseSelector(workerModel()).thinking;
+		case "orchestrator.model": return runModel("orchestrator", selectorOf(orchestratorModel())).model;
+		case "orchestrator.thinking": return runModel("orchestrator", selectorOf(orchestratorModel())).thinking;
+		case "lanes.model": return runModel("lane", selectorOf(lanesModel())).model;
+		case "lanes.thinking": return runModel("lane", selectorOf(lanesModel())).thinking;
+		case "lanes.worker_model": return runModel("lane", workerModel()).model;
+		case "lanes.worker_effort": return runModel("lane", workerModel()).thinking;
 		case "identity.name": return disk.identity?.name ?? NAME;
 	}
 	return getPath(outLang(disk as Tree), path) ?? DEFS.get(path)?.default;
@@ -274,7 +281,7 @@ export async function harnessGraph(opts: { terminals?: number; light?: boolean }
 		const nice = modelName(sel);
 		return nice !== (sel.split("/").pop() ?? sel) ? nice : (models.find(m => m.selector === sel)?.name ?? nice);
 	};
-	const om = orchestratorModel(), lm = lanesModel(), wm = parseSelector(workerModel());
+	const om = runModel("orchestrator", selectorOf(orchestratorModel())), lm = runModel("lane", selectorOf(lanesModel())), wm = runModel("lane", workerModel());
 	const S = (p: string, over: Partial<Setting> = {}) => settingOf(p, disk, over);
 	const ro = (key: string, label: string, value: string | number, source: string, extra: Partial<Setting> = {}): Setting => ({ key, label, value, type: "text", editable: false, applies: "restart", source, ...extra });
 	const T = msg().harness, N = T.nodes, c = T.common, E = T.edges;
@@ -384,12 +391,12 @@ export async function harnessGraph(opts: { terminals?: number; light?: boolean }
 			id: "lanes", kind: "lanes", group: "flow", label: N.lanes.label, status: working ? "busy" : aliveLanes.length ? "ok" : "off",
 			summary: aliveLanes.length ? N.lanes.summary(aliveLanes.length, working, maxActive) : N.lanes.none(maxActive),
 			desc: N.lanes.desc(RECOVERY_MAX, dur(RECOVERY_WINDOW_MS)),
-			facts: [{ label: N.lanes.lanes, value: N.lanes.lanesValue(aliveLanes.length, working) }, ...aliveLanes.slice(0, 8).map(l => ({ label: l.name, value: `${mName(l.model)} · ${T.status[l.status] ?? l.status}` })), { label: N.lanes.workDir, value: N.lanes.workDirValue }, { label: N.lanes.compaction, value: N.lanes.compactionValue((disk.lanes?.compact_at ?? LANES_COMPACT_AT).toLocaleString(T.locale)) }],
+			facts: [{ label: N.lanes.lanes, value: N.lanes.lanesValue(aliveLanes.length, working) }, ...aliveLanes.slice(0, 8).map(l => ({ label: l.name, value: `${mName(runModel("lane", l.model).model)} · ${T.status[l.status] ?? l.status}` })), { label: N.lanes.workDir, value: N.lanes.workDirValue }, { label: N.lanes.compaction, value: N.lanes.compactionValue((disk.lanes?.compact_at ?? LANES_COMPACT_AT).toLocaleString(T.locale)) }],
 			settings: [S("lanes.model"), S("lanes.thinking"), S("lanes.max_active"), S("lanes.compact_at"), S("lanes.keep_recent")],
 		},
 		// ---- workers
 		{
-			id: "workers", kind: "workers", group: "flow", label: N.workers.label, status: subagents ? "busy" : "ok", summary: `${mName(workerModel().replace(/:[a-z]+$/, ""))} · ${wm.thinking}${subagents ? N.workers.running(subagents) : ""}`,
+			id: "workers", kind: "workers", group: "flow", label: N.workers.label, status: subagents ? "busy" : "ok", summary: `${mName(wm.model)} · ${wm.thinking}${subagents ? N.workers.running(subagents) : ""}`,
 			desc: N.workers.desc,
 			facts: [{ label: N.workers.kinds, value: N.workers.kindsValue(laneOmo) }, { label: N.workers.limit, value: N.workers.limitValue(workerSlotsNow()) }, { label: N.workers.runningFact, value: c.count(subagents) }, { label: N.workers.isolation, value: N.workers.isolationValue(guardOn && g.enabled) }, { label: N.workers.expensive, value: expensiveOn ? N.workers.expensiveValue(expensiveModels) : N.guard.expensiveOff }],
 			settings: [S("lanes.worker_model"), S("lanes.worker_effort")],

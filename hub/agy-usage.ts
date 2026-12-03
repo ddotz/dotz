@@ -55,7 +55,7 @@ export async function agyRateLimits(model: string): Promise<QuotaLimit[]> {
 export const resetAgyUsageForTest = (): void => void (last = undefined);
 
 const AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-const AGY_MODEL_LINE = /^([a-z0-9][a-z0-9._-]{1,80})\s{2,}(.+)$/;
+const AGY_MODEL_LINE = /^([a-z0-9][a-z0-9._-]{1,80})(?:\t+|\s{2,})(.+)$/;
 const AGY_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/;
 const AGY_NAME_EFFORT = /\s*\((?:Low|Medium|High|XHigh|Max)\)\s*$/i;
 

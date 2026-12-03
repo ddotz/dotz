@@ -439,7 +439,7 @@ function modelLabel(base, a) {
 }
 // "anthropic/claude-opus-5-5:medium" -> "Opus 5.5 · medium" (the models list name when it is loaded).
 function modelChipText(sel) {
-  const [base, level] = String(sel || "").split(":");
+  const { model: base, thinking: level } = splitModelSel(sel);
   if (!base) return "";
   const a = [...((M && M.pickable) || []), ...((M && M.available) || [])].find(x => x.selector === base || x.selector === sel);
   const nm = modelLabel(base, a);
@@ -471,9 +471,9 @@ function paintChips(t, k) {
   const chipOwner = isProjT(t) ? TX("chat.chip.this_project") : isQuickT(t) ? TX("chat.chip.this_conv") : isModelT(t) ? TX("chat.chip.this_mail") : convOnly ? TX("chat.chip.this_conv") : owner;
   ob.hidden = !(sel && owner); ob.textContent = owner;
   wb.hidden = !wsel;
-  if (wsel) { const [wbase, wlevel] = String(wsel).split(":"); wb.textContent = wlevel ? TX("chat.chip.sub_level", { model: modelChipText(wbase), level: thinkKo(wlevel) }) : TX("chat.chip.sub", { model: modelChipText(wbase) }); wb.title = TX("chat.chip.sub_title"); }
+  if (wsel) { const { model: wbase, thinking: wlevel } = splitModelSel(wsel); wb.textContent = wlevel ? TX("chat.chip.sub_level", { model: modelChipText(wbase), level: thinkKo(wlevel) }) : TX("chat.chip.sub", { model: modelChipText(wbase) }); wb.title = TX("chat.chip.sub_title"); }
   // model and effort are separate chips, each with its own popover
-  const [base, level] = String(sel || "").split(":"), eb = k.effort;
+  const { model: base, thinking: level } = splitModelSel(sel), eb = k.effort;
   mb.hidden = !sel; eb.hidden = !level;
   if (sel) prefetchTV();
   if (sel) { const nm = modelChipText(base); mb.textContent = nm; mb.title = TX("chat.chip.model_title", { owner: chipOwner, name: `${nm}${base && base !== nm ? ` (${base})` : ""}` }); }
@@ -545,8 +545,8 @@ $("#c-model").onclick = ev => busy(null, () => {
   if (followsMain()) return;
   const anchor = ev.currentTarget;
   return chipMenu(anchor, T => {
-    const name = targetName(target), items = [...inheritRow(T), ...modelPickItems(T.models, T.model), MODELS_LINK];
-    showMenu(anchor, items, { value: chipValue(T, T.model), onPick: v => v === MODELS_LINK.value ? openModels(T.key) : busy(null, () => targetChange(name, v === INHERIT ? { inherit: true } : { model: v }, `${modelName(T.model)} → ${v === INHERIT ? selText(T.inherited) : modelName(v)}`)) });
+    const cur = targetCurModel(T), name = targetName(target), items = [...inheritRow(T), ...modelPickItems(T.models, cur.model), MODELS_LINK];
+    showMenu(anchor, items, { value: chipValue(T, cur.model), onPick: v => v === MODELS_LINK.value ? openModels(T.key) : busy(null, () => targetChange(name, v === INHERIT ? { inherit: true } : { model: v }, `${modelName(cur.model)} → ${v === INHERIT ? selText(T.inherited) : modelName(v)}`)) });
   });
 });
 // A session's subagent model: the same model list, saved as the lane's worker_model (its effort is kept).
@@ -560,8 +560,8 @@ $("#c-effort").onclick = ev => busy(null, () => {
   if (followsMain()) return;
   const anchor = ev.currentTarget;
   return chipMenu(anchor, T => {
-    const name = targetName(target);
-    showMenu(anchor, [...inheritRow(T), { header: TX("common.reasoning") }, ...effortItems(T.model, T.thinking), MODELS_LINK], { value: chipValue(T, T.thinking), onPick: v => v === MODELS_LINK.value ? openModels(T.key) : busy(null, () => targetChange(name, v === INHERIT ? { inherit: true } : { thinking: v }, v === INHERIT ? modelName(T.model) : TX("chat.chip.effort_change", { model: modelName(T.model), from: thinkKo(T.thinking), to: thinkKo(v) }))) });
+    const cur = targetCurModel(T), name = targetName(target);
+    showMenu(anchor, [...inheritRow(T), { header: TX("common.reasoning") }, ...effortItems(cur.model, cur.thinking), MODELS_LINK], { value: chipValue(T, cur.thinking), onPick: v => v === MODELS_LINK.value ? openModels(T.key) : busy(null, () => targetChange(name, v === INHERIT ? { inherit: true } : cur.model !== T.model ? { model: cur.model, thinking: v } : { thinking: v }, v === INHERIT ? modelName(cur.model) : TX("chat.chip.effort_change", { model: modelName(cur.model), from: thinkKo(cur.thinking), to: thinkKo(v) }))) });
   });
 });
 $("#ctx-ring").setAttribute("aria-haspopup", "listbox");
