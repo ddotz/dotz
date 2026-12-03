@@ -6,7 +6,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "./config.ts";
-import { cleanRows, type EffortRow } from "./effort-knee.ts";
+import { benchmarkEffort, cleanRows, type EffortRow } from "./effort-knee.ts";
 import { EFFORT_ORDER, type Effort, type Learned } from "./model-effort.ts";
 
 export type EffortSource = { url: string; at: string };
@@ -78,5 +78,6 @@ export function saveState(dir: string, state: EffortState): void {
 	writeAtomic(storeFile(dir), `${JSON.stringify(state, null, 2)}\n`);
 }
 
-/** The values `sweetSpot` reads: every stored model by id. */
-export const learnedOf = (state: EffortState): Map<string, Learned> => new Map(Object.values(state.entries).map(e => [e.id, { effort: e.effort, status: e.status }]));
+/** The values `sweetSpot` reads: every stored model by id. Benchmark entries recompute from their stored rows so formula updates apply on restart. */
+export const learnedOf = (state: EffortState): Map<string, Learned> =>
+	new Map(Object.values(state.entries).map(e => [e.id, { effort: (e.status === "benchmark" && benchmarkEffort(e.rows)) || e.effort, status: e.status }]));

@@ -18,17 +18,22 @@ const REPORT: Record<string, EffortRow[]> = {
 	"gpt-6-luna": R([["low", 10, 0.01], ["medium", 18, 0.04], ["high", 21, 0.07], ["xhigh", 23, 0.1], ["max", 28, 0.15]]),
 };
 const HAIKU = R([["low", 19, 0.04], ["medium", 25, 0.09], ["high", 30, 0.16], ["xhigh", 35, 0.25], ["max", 36, 0.41]]);
-const NEON = R([["low", 44.08, 0.88], ["medium", 54.91, 1.9], ["high", 59.82, 3.74], ["xhigh", 61.55, 6.44]]);
+const NEON = R([["low", 44.083, 0.882], ["medium", 54.913, 1.905], ["high", 59.821, 3.743], ["xhigh", 61.55, 6.445]]);
+const CARBON = R([["low", 54.17, 7.187], ["medium", 58.36, 6.586], ["high", 60.127, 7.756]]);
+const HYDROGEN = R([["low", 26.894, 0.367], ["medium", 41.132, 0.798], ["high", 50.989, 1.873], ["xhigh", 54.071, 3.16]]);
 
 test("the knee rule gives the shipped table row of every model the report has numbers for", () => {
 	for (const [id, rows] of Object.entries(REPORT)) expect([id, benchmarkEffort(rows)]).toEqual([id, tableEffort(id)]);
+	expect(benchmarkEffort(HAIKU)).toBe(tableEffort("claude-haiku-5-5"));
 });
 
-test("Haiku and Gemini 4 Neon are table exceptions: their shipped defaults override the knee rule", () => {
-	expect(tableEffort("claude-haiku-5-5")).toBe("medium");
-	expect(benchmarkEffort(HAIKU)).toBe("high");
-	expect(tableEffort("gemini-4-neon")).toBe("high");
-	expect(benchmarkEffort(NEON)).toBe("medium");
+test("Gemini 4 Neon, Carbon and Hydrogen resolve cleanly from benchmark rows with no table override", () => {
+	expect(tableEffort("gemini-4-neon")).toBeUndefined();
+	expect(benchmarkEffort(NEON)).toBe("high");
+	expect(benchmarkEffort(CARBON)).toBe("medium");
+	expect(benchmarkEffort(HYDROGEN)).toBe("high");
+	// Removing an extreme max tier does not shift a model's knee downward.
+	expect(benchmarkEffort(REPORT["gpt-6-astra"]!.filter(r => r.effort !== "max"))).toBe("high");
 });
 
 test("a near tie goes to the lower effort, a clear gain to the higher one", () => {
@@ -75,9 +80,11 @@ test("the store keeps a benchmark value across a write and read, and drops hosti
 		const state = emptyState();
 		state.baseline = ["claude-opus-5-5"];
 		state.entries["claude-sonnet-5-5"] = { id: "claude-sonnet-5-5", effort: "high", rows: REPORT["claude-sonnet-5-5"]!, sources: [{ url: "https://artificialanalysis.ai/leaderboards/models", at }], at, status: "benchmark" };
+		state.entries["gemini-4-neon"] = { id: "gemini-4-neon", effort: "medium", rows: NEON, sources: [{ url: "https://artificialanalysis.ai/leaderboards/models", at }], at, status: "benchmark" };
 		saveState(dir, state);
 		expect(loadState(dir)).toEqual(state);
 		expect(learnedOf(state).get("claude-sonnet-5-5")).toEqual({ effort: "high", status: "benchmark" });
+		expect(learnedOf(state).get("gemini-4-neon")).toEqual({ effort: "high", status: "benchmark" });
 
 		writeFileSync(storeFile(dir), JSON.stringify({
 			baseline: ["good-id", "../etc/passwd", "UPPER", 5],

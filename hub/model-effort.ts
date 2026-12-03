@@ -20,7 +20,6 @@ const TABLE: ReadonlyArray<readonly [id: string, effort: Effort]> = [
 	["gpt-6-astra", "high"], // AA 2026-11-11: medium 52 / $2.73, high 55 / $3.24, xhigh 55 / $3.66; OmO deep-high uses high
 	["gpt-6.1-sol", "medium"], // AA 2026-11-11: medium 46 / $0.36, high 50 / $0.59 (+64%); OmO deep-low uses medium
 	["gpt-6-luna", "medium"], // AA 2026-11-11: low 10, medium 18 / $0.04, high 21 / $0.07
-	["gemini-4-neon", "high"], // vendor default high; AA 2026-12-03 medium 55 / $1.90, high 60 / $3.74. The knee rule says medium: this version ships at high
 ];
 
 const CEILING: Effort = "high";

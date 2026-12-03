@@ -18,7 +18,6 @@ test("every table row gives its effort, with or without a provider prefix and an
 		["gpt-6-astra", "high"],
 		["gpt-6.1-sol", "medium"],
 		["gpt-6-luna", "medium"],
-		["gemini-4-neon", "high"],
 	];
 	for (const [id, effort] of rows) {
 		for (const form of [id, `anthropic/${id}`, `x/${id}:max`, `${id}-20261001`]) expect(sweetSpot(form)).toEqual({ effort, source: "table" });
@@ -45,17 +44,15 @@ test("a version of a known family with no earlier row takes the nearest later ro
 });
 
 test("precedence: a table row, then the install's benchmark value, then the provisional stand-in, then medium", () => {
-	const learned = new Map<string, { effort: "low" | "medium" | "high"; status: "benchmark" | "provisional" }>([
+	const learned = new Map<string, { effort: "low" | "high"; status: "benchmark" | "provisional" }>([
 		["claude-fable-5-3", { effort: "low", status: "benchmark" }],
 		["claude-opus-5-5", { effort: "high", status: "benchmark" }],
-		["gemini-4-neon", { effort: "medium", status: "benchmark" }],
 		["claude-opus-5-6", { effort: "high", status: "provisional" }],
 		["acme-9", { effort: "high", status: "benchmark" }],
 	]);
 	useLearned(() => learned);
 	try {
 		expect(sweetSpot("claude-opus-5-5")).toEqual({ effort: "medium", source: "table" });
-		expect(sweetSpot("agy/gemini-4-neon")).toEqual({ effort: "high", source: "table" });
 		expect(sweetSpot("anthropic/claude-fable-5-3")).toEqual({ effort: "low", source: "benchmark" });
 		expect(sweetSpot("anthropic/claude-fable-5-3", ["medium", "high"])).toEqual({ effort: "medium", source: "benchmark" });
 		expect(sweetSpot("anthropic/claude-opus-5-6")).toEqual({ effort: "medium", source: "provisional" });
