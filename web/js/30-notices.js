@@ -637,7 +637,7 @@ function ntBody(n, text) {
 }
 // Ids, hashes and paths in the body read as `code` (they wrap anywhere); text already in backticks stays as it is.
 function ntCode(text) {
-  return String(text).split(/(`[^`]*`|\[[^\]\n]+\]\((?:https?|file):\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+\)|(?:https?|file):\/\/\S+)/i).map((s, i) => i % 2 ? s : s.replace(/(?<![\w:/.@(-])[\w.-]+\/[\w./-]*\w|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``)).join("");
+  return String(text).split(/(`[^`]*`|\[[^\]\n]+\]\((?:https?|file):\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+\)|(?:https?|file):\/\/\S+)/i).map((s, i) => i % 2 ? s : s.replace(/(?<![\w:/.@(~-])(?:~\/[\w./-]*\w|\/[\w.-]+\/[\w./-]*\w|[\w.-]+\/[\w./-]*\w)|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``)).join("");
 }
 // The first sentence of a line, 60 characters at most (cut at a word boundary with "…"), without its closing period (hub/notice-title.ts).
 function ntShort(line, max = 60) {

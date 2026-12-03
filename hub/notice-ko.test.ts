@@ -182,3 +182,51 @@ test("a command the owner is told to run in a terminal stays whole, folder and c
 		for (const read of [noticeKo, pageFor("ko").noticeKo, pageFor("en").noticeKo, hubNotice.noticeFor(enView).noticeKo]) expect(read(line, { keepFiles: true })).toBe(line);
 	expect(noticeKo("`git status`로 확인하고 /Users/me/.local/share/dotz/hub/main.ts 를 고쳤어요 (0a1b2c3d4e5f)")).not.toMatch(/git|\/Users|0a1b2c3d4e5f/);
 });
+
+test("directory paths stay identifiable instead of collapsing to a bare folder word", () => {
+	const text = [
+		"정리 후보를 확인했어요:",
+		"- `~/Code/app-a/target` (4.2GB)",
+		"- `~/Code/app-b/target` (1.8GB)",
+		"- `~/.cache/plugins-target` (900MB)",
+		"- `~/Code/.git`",
+		"- /Users/me/Code/app-c/target/",
+		"- /home/me/work/cache",
+		"- /tmp/build/cache, ./dist/out, packages/app/dist",
+	].join("\n");
+	const out = noticeKo(text);
+	expect(out).not.toContain("폴더");
+	expect(out).not.toMatch(/\/Users|\/home/);
+	expect(out).toContain("~/Code/app-a/target");
+	expect(out).toContain("~/Code/app-b/target");
+	expect(out).toContain("~/.cache/plugins-target");
+	expect(out).toContain("~/Code/.git");
+	expect(out).toContain("~/Code/app-c/target");
+	expect(out).toContain("~/work/cache");
+	expect(out).toContain("/tmp/build/cache");
+	expect(out).toContain("./dist/out");
+	expect(out).toContain("packages/app/dist");
+	expect(noticeKo(out)).toBe(out);
+	expect(pageFor("ko").noticeKo(text)).toBe(out);
+});
+
+test("directory paths keep segments that resemble commands, tools, hashes or Hangul tails", () => {
+	expect(noticeKo("`~/.ssh`에서 확인했어요")).toBe("~/.ssh에서 확인했어요");
+	expect(noticeKo("~/.ssh에서 확인했어요")).toBe("~/.ssh에서 확인했어요");
+	expect(noticeKo("`~/status`와 `~/Code/cron/jobs`와 `~/Code/dotz_watch`")).toBe("~/status와 ~/Code/cron/jobs와 ~/Code/dotz_watch");
+	expect(noticeKo("/tmp/a1b2c3d4/cache 와 `bun/install/cache`")).toBe("/tmp/a1b2c3d4/cache 와 bun/install/cache");
+	expect(noticeKo("~/Desktop/회의록 과 /Users/me/문서/회의록")).toBe("~/Desktop/회의록 과 ~/문서/회의록");
+	expect(noticeKo("경로는 ~/Code/.git.")).toBe("경로는 ~/Code/.git.");
+	expect(noticeKo("파일은 /Users/me/dir/report.md.")).toBe("파일은 report.md.");
+});
+
+test("notice body code wrapping formats home and absolute directory paths as inline code", () => {
+	const src = readFileSync(join(import.meta.dir, "..", "web/js/30-notices.js"), "utf8");
+	const fn = /function ntCode\(text\) \{[\s\S]*?\n\}/.exec(src)?.[0];
+	expect(fn).toBeTruthy();
+	const ntCode = new Function(`${fn}; return ntCode;`)() as (text: string) => string;
+	expect(ntCode("대상: ~/Code/app-a/target, ~/.cache/plugins-target, ~/Code/.git., /tmp/build/cache")).toBe(
+		"대상: `~/Code/app-a/target`, `~/.cache/plugins-target`, `~/Code/.git`., `/tmp/build/cache`",
+	);
+	expect(ntCode("명령 /status 와 [링크](foo/bar) 는 그대로예요")).toBe("명령 /status 와 [링크](foo/bar) 는 그대로예요");
+});

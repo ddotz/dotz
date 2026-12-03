@@ -171,7 +171,7 @@ const named = (s) => nameParts(s).every((p) => NAMES[p.toLowerCase()]);
 const sshKo = (s) => s.replace(/\bssh\s+(?:-\S+\s+(?:\d+\s+|\S+\s+(?=\S+@|[\w.-]+\s*$))?)*(?:[\w.-]+@)?([A-Za-z0-9][\w.-]*)(?:\s+(?:'[^']*'|"[^"]*"))?/g, (_m, host) => `${host}에 원격 접속`);
 function commandKo(s) {
   const t = s.trim().replace(/^\$\s+/, "");
-  const first = /^([A-Za-z][\w.-]*)(?:\s+(?:run\s+)?([a-z]+))?/.exec(t);
+  const first = /^([A-Za-z][\w.-]*)(?:\s+(?:run\s+)?([a-z]+))?(?=$|\s)/.exec(t);
   if (!first)
     return;
   const [, cmd = "", sub = ""] = first;
@@ -183,11 +183,17 @@ function commandKo(s) {
 }
 const isFile = (seg) => /\.[A-Za-z0-9]{1,6}$/.test(seg) && !/^\.[^.]+$/.test(seg);
 function pathKo(p) {
-  const segs = p.replace(/\/+$/, "").split("/").filter(Boolean);
+  const clean = p.replace(/\/+$/, "");
+  const segs = clean.split("/").filter(Boolean);
   const last = segs.at(-1) ?? "";
-  return !p.endsWith("/") && isFile(last) ? last : "폴더";
+  if (!p.endsWith("/") && isFile(last))
+    return last;
+  const home = /^\/(?:Users|home)\/[^/]+(\/.*)?$/.exec(clean);
+  if (home)
+    return home[1] ? `~${home[1]}` : "~";
+  return clean || "폴더";
 }
-const PATH = /(?<![\w@:/.~-])(?:~|\.{1,2})?(?:\/[\w@+.-]+)+\/?|(?<![\w@:/.~-])[\w@+-]+(?:\/[\w@+.-]+)+\/?/g;
+const PATH = /(?<![\w@:/.~-])(?:~|\.{1,2})?(?:\/[\w@+.-]+)*(?:\/[\w@+.-]*[\w@+-])(?:\/(?![\uAC00-\uD7A3]))?|(?<![\w@:/.~-])[\w@+-]+(?:\/[\w@+.-]+)*(?:\/[\w@+.-]*[\w@+-])(?:\/(?![\uAC00-\uD7A3]))?/g;
 const isPath = (p) => {
   if (!/[A-Za-z]/.test(p))
     return false;
@@ -228,11 +234,11 @@ function target(kind, rest, o) {
     return "로그인 요청";
   return "";
 }
-function span(code, o) {
-  const r = spanRaw(code, o);
-  return r.startsWith("`") ? r : w(r);
+function span(code, o, hold) {
+  const r = spanRaw(code, o, hold);
+  return r.startsWith("`") || r.startsWith("\x03") ? r : w(r);
 }
-function spanRaw(code, o) {
+function spanRaw(code, o, hold) {
   const t = code.trim();
   if (CRON.test(t))
     return cronKo(t);
@@ -250,7 +256,7 @@ function spanRaw(code, o) {
   if (/^mcp__\w+?__\w+$/.test(t))
     return words(t.split("__").at(-1));
   if (!/\s/.test(t) && t.includes("/") && isPath(t))
-    return pathKo(t);
+    return hold(pathKo(t));
   if (/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(t) && named(t))
     return words(t);
   if (new RegExp(TARGET.source).test(t) && !/\s/.test(t))
@@ -258,13 +264,14 @@ function spanRaw(code, o) {
   return `\`${code}\``;
 }
 function prose(s, o) {
-  const run = [];
-  let t = dropIdNote(s.replace(RUN_AS_IS, (_m, code) => `\x03${run.push(code) - 1}\x04`)).replace(/<#\d{10,}>/g, w("채널")).replace(/`?\b(Bash|Read|Edit|Write|Grep|Glob|WebFetch|WebSearch|TodoWrite)\b`?\s*(?:도구|tool\b)/g, (_m, n) => w(TOOLS[n.toLowerCase()]));
-  t = t.replace(/`([^`\n]+)`/g, (_m, c) => span(c, o));
+  const kept = [];
+  const hold = (v) => `\x03${kept.push(v) - 1}\x04`;
+  let t = dropIdNote(s.replace(RUN_AS_IS, (_m, code) => hold(`\`${code}\``))).replace(/<#\d{10,}>/g, w("채널")).replace(/`?\b(Bash|Read|Edit|Write|Grep|Glob|WebFetch|WebSearch|TodoWrite)\b`?\s*(?:도구|tool\b)/g, (_m, n) => w(TOOLS[n.toLowerCase()]));
+  t = t.replace(/`([^`\n]+)`/g, (_m, c) => span(c, o, hold));
   t = t.replace(/^[ \t]*\$[ \t]+(.+)$/gm, (_m, c) => w(commandKo(c) ?? "명령"));
   t = t.replace(/\bhttps?:\/\/([^\s/)>\]"'`]+)[^\s)>\]"'`]*/g, (_m, host) => /^(?:localhost|\d+\.\d+\.\d+\.\d+)(?::\d+)?$/.test(host) ? "내부 주소" : host.replace(/^www\./, ""));
   t = t.replace(ISO, (m) => clockKo(m) || m);
-  t = t.replace(PATH, (m) => isPath(m) ? pathKo(m) : m);
+  t = t.replace(PATH, (m) => isPath(m) ? hold(pathKo(m)) : m);
   t = t.replace(SLASH_RE, (_m, c) => w(SLASH[c]));
   t = t.replace(/\bssh\b[^\n]*/g, (m) => {
     const r = sshKo(m);
@@ -280,7 +287,7 @@ function prose(s, o) {
   t = t.split(/(`[^`\n]*`)/).map((s, i) => i % 2 ? s : s.replace(STATUS, "")).join("");
   t = t.replace(/^\[([^\]\n]{2,30})\][ \t]+(?=\S)/gm, (m, label) => /^[\d\sx]+$/i.test(label) ? m : `${label}: `);
   t = t.replace(/``/g, "").replace(/(:|·)[ \t]*·/g, "$1");
-  return josa(t).replace(/[ \t]*[,·][ \t]*\)/g, ")").replace(/\([ \t]*[,·][ \t]*/g, "(").replace(/\(\s*\)|\[\s*\]/g, "").replace(/[ \t]+([,.!?)])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "").replace(/[ \t]*·[ \t]*$/gm, "").replace(/\u0003(\d+)\u0004/g, (_m, i) => `\`${run[Number(i)]}\``);
+  return josa(t).replace(/[ \t]*[,·][ \t]*\)/g, ")").replace(/\([ \t]*[,·][ \t]*/g, "(").replace(/\(\s*\)|\[\s*\]/g, "").replace(/[ \t]+([,.!?)])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "").replace(/[ \t]*·[ \t]*$/gm, "").replace(/\u0003(\d+)\u0004/g, (_m, i) => kept[Number(i)]);
 }
 function errorKo(msg) {
   const m = msg.trim();

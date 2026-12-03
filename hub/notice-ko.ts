@@ -80,7 +80,7 @@ const named = (s: string): boolean => nameParts(s).every(p => NAMES[p.toLowerCas
 const sshKo = (s: string): string => s.replace(/\bssh\s+(?:-\S+\s+(?:\d+\s+|\S+\s+(?=\S+@|[\w.-]+\s*$))?)*(?:[\w.-]+@)?([A-Za-z0-9][\w.-]*)(?:\s+(?:'[^']*'|"[^"]*"))?/g, (_m, host: string) => `${host}에 원격 접속`);
 function commandKo(s: string): string | undefined {
 	const t = s.trim().replace(/^\$\s+/, "");
-	const first = /^([A-Za-z][\w.-]*)(?:\s+(?:run\s+)?([a-z]+))?/.exec(t);
+	const first = /^([A-Za-z][\w.-]*)(?:\s+(?:run\s+)?([a-z]+))?(?=$|\s)/.exec(t);
 	if (!first) return undefined;
 	const [, cmd = "", sub = ""] = first;
 	if (cmd === "ssh") return sshKo(t);
@@ -89,11 +89,15 @@ function commandKo(s: string): string | undefined {
 }
 const isFile = (seg: string): boolean => /\.[A-Za-z0-9]{1,6}$/.test(seg) && !/^\.[^.]+$/.test(seg);
 function pathKo(p: string): string {
-	const segs = p.replace(/\/+$/, "").split("/").filter(Boolean);
+	const clean = p.replace(/\/+$/, "");
+	const segs = clean.split("/").filter(Boolean);
 	const last = segs.at(-1) ?? "";
-	return !p.endsWith("/") && isFile(last) ? last : "폴더";
+	if (!p.endsWith("/") && isFile(last)) return last;
+	const home = /^\/(?:Users|home)\/[^/]+(\/.*)?$/.exec(clean);
+	if (home) return home[1] ? `~${home[1]}` : "~";
+	return clean || "폴더";
 }
-const PATH = /(?<![\w@:/.~-])(?:~|\.{1,2})?(?:\/[\w@+.-]+)+\/?|(?<![\w@:/.~-])[\w@+-]+(?:\/[\w@+.-]+)+\/?/g;
+const PATH = /(?<![\w@:/.~-])(?:~|\.{1,2})?(?:\/[\w@+.-]+)*(?:\/[\w@+.-]*[\w@+-])(?:\/(?![\uAC00-\uD7A3]))?|(?<![\w@:/.~-])[\w@+-]+(?:\/[\w@+.-]+)*(?:\/[\w@+.-]*[\w@+-])(?:\/(?![\uAC00-\uD7A3]))?/g;
 const isPath = (p: string): boolean => {
 	if (!/[A-Za-z]/.test(p)) return false;
 	const segs = p.split("/").filter(Boolean);
@@ -130,11 +134,11 @@ function target(kind: string, rest: string, o: PlainOpts): string {
 	return "";
 }
 
-function span(code: string, o: PlainOpts): string {
-	const r = spanRaw(code, o);
-	return r.startsWith("`") ? r : w(r);
+function span(code: string, o: PlainOpts, hold: (v: string) => string): string {
+	const r = spanRaw(code, o, hold);
+	return r.startsWith("`") || r.startsWith("\u0003") ? r : w(r);
 }
-function spanRaw(code: string, o: PlainOpts): string {
+function spanRaw(code: string, o: PlainOpts, hold: (v: string) => string): string {
 	const t = code.trim();
 	if (CRON.test(t)) return cronKo(t);
 	if (t.startsWith("/") && SLASH[t.slice(1).split(/\s/)[0]!]) return SLASH[t.slice(1).split(/\s/)[0]!]!;
@@ -144,20 +148,21 @@ function spanRaw(code: string, o: PlainOpts): string {
 	if (/[|&;]\s*\w+/.test(t) && /^[a-z]/.test(t) && /\s/.test(t)) return "명령";
 	if (TOOLS[t.toLowerCase()] && /^[A-Za-z]+$/.test(t)) return TOOLS[t.toLowerCase()]!;
 	if (/^mcp__\w+?__\w+$/.test(t)) return words(t.split("__").at(-1)!);
-	if (!/\s/.test(t) && t.includes("/") && isPath(t)) return pathKo(t);
+	if (!/\s/.test(t) && t.includes("/") && isPath(t)) return hold(pathKo(t));
 	if (/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(t) && named(t)) return words(t);
 	if (new RegExp(TARGET.source).test(t) && !/\s/.test(t)) return t.replace(TARGET, (_m, k: string, r: string) => target(k, r, o));
 	return `\`${code}\``;
 }
 
 function prose(s: string, o: PlainOpts): string {
-	const run: string[] = [];
-	let t = dropIdNote(s.replace(RUN_AS_IS, (_m, code: string) => `\u0003${run.push(code) - 1}\u0004`)).replace(/<#\d{10,}>/g, w("채널")).replace(/`?\b(Bash|Read|Edit|Write|Grep|Glob|WebFetch|WebSearch|TodoWrite)\b`?\s*(?:도구|tool\b)/g, (_m, n: string) => w(TOOLS[n.toLowerCase()]!));
-	t = t.replace(/`([^`\n]+)`/g, (_m, c: string) => span(c, o));
+	const kept: string[] = [];
+	const hold = (v: string): string => `\u0003${kept.push(v) - 1}\u0004`;
+	let t = dropIdNote(s.replace(RUN_AS_IS, (_m, code: string) => hold(`\`${code}\``))).replace(/<#\d{10,}>/g, w("채널")).replace(/`?\b(Bash|Read|Edit|Write|Grep|Glob|WebFetch|WebSearch|TodoWrite)\b`?\s*(?:도구|tool\b)/g, (_m, n: string) => w(TOOLS[n.toLowerCase()]!));
+	t = t.replace(/`([^`\n]+)`/g, (_m, c: string) => span(c, o, hold));
 	t = t.replace(/^[ \t]*\$[ \t]+(.+)$/gm, (_m, c: string) => w(commandKo(c) ?? "명령"));
 	t = t.replace(/\bhttps?:\/\/([^\s/)>\]"'`]+)[^\s)>\]"'`]*/g, (_m, host: string) => (/^(?:localhost|\d+\.\d+\.\d+\.\d+)(?::\d+)?$/.test(host) ? "내부 주소" : host.replace(/^www\./, "")));
 	t = t.replace(ISO, m => clockKo(m) || m);
-	t = t.replace(PATH, m => (isPath(m) ? pathKo(m) : m));
+	t = t.replace(PATH, m => (isPath(m) ? hold(pathKo(m)) : m));
 	t = t.replace(SLASH_RE, (_m, c: string) => w(SLASH[c]!));
 	t = t.replace(/\bssh\b[^\n]*/g, m => { const r = sshKo(m); return w(r === m ? "원격 접속" : r); });
 	t = t.replace(/\bcron(?:tab)?\b/gi, w("예약")).replace(/\blaunch(?:d|ctl)\b/gi, w("서비스"));
@@ -172,7 +177,7 @@ function prose(s: string, o: PlainOpts): string {
 	// An id can be all a code span held, or all a "근거:" piece: neither its marks nor its separator stay behind.
 	t = t.replace(/``/g, "").replace(/(:|·)[ \t]*·/g, "$1");
 	// An id that ended a bracket's list leaves its comma ("(v1.2, )"), one that led it leaves it the other way.
-	return josa(t).replace(/[ \t]*[,·][ \t]*\)/g, ")").replace(/\([ \t]*[,·][ \t]*/g, "(").replace(/\(\s*\)|\[\s*\]/g, "").replace(/[ \t]+([,.!?)])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "").replace(/[ \t]*·[ \t]*$/gm, "").replace(/\u0003(\d+)\u0004/g, (_m, i: string) => `\`${run[Number(i)]}\``);
+	return josa(t).replace(/[ \t]*[,·][ \t]*\)/g, ")").replace(/\([ \t]*[,·][ \t]*/g, "(").replace(/\(\s*\)|\[\s*\]/g, "").replace(/[ \t]+([,.!?)])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "").replace(/[ \t]*·[ \t]*$/gm, "").replace(/\u0003(\d+)\u0004/g, (_m, i: string) => kept[Number(i)]!);
 }
 
 // An error message as the owner reads it. Korean stays; an English / HTTP one becomes a sentence; "name: <english error>" keeps the name.
