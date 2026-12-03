@@ -226,18 +226,18 @@ function pmHead(q, inChat) {
   const open = () => relay ? relayOpenChat(chat) : openTarget(chat, lastChatView());
   // A computer that does not take project requests (an older dotz) shows its name and purpose as text: nothing to send a change to.
   const ed = o => relay && !relay.supported ? (o.shown || o.value ? el("div", { class: o.cls, text: o.shown || o.value }) : null) : pmEditable(o);
-  return el("div", { class: "pmv-head" },
-    el("div", { class: "pmv-hmain" },
-      el("div", { class: "pmv-htop" },
-        ed({ value: prjTitle(q), label: TX("project.name"), required: true, cls: "pmv-title", save: v => pmWrite({ title: v }) }),
-        relay ? el("span", { class: "tag", "data-k": "pc", text: targetName(relay.pc) }) : null,
-        st.k === "idle" && at ? null : el("span", { class: `tag ${tone}`, text: st.word }),
-        at ? el("span", { class: "pmv-upd", text: relay ? TX("relay.updated", { when: prjAgo(at) }) : TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
-      ed({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
-    // No work channel, nothing to chat with: the button is left out instead of showing a dead one.
-    chat ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
-      can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,
-      relay && !relay.supported ? null : pmMenuButton(q))) : null);
+  const menu = inChat || q.builtin || (relay && !relay.supported) ? null : pmMenuButton(q);
+    return el("div", { class: "pmv-head" },
+      el("div", { class: "pmv-hmain" },
+        el("div", { class: "pmv-htop" },
+          ed({ value: prjTitle(q), label: TX("project.name"), required: true, cls: "pmv-title", save: v => pmWrite({ title: v }) }),
+          relay ? el("span", { class: "tag", "data-k": "pc", text: targetName(relay.pc) }) : null,
+          st.k === "idle" && at ? null : el("span", { class: `tag ${tone}`, text: st.word }),
+          at ? el("span", { class: "pmv-upd", text: relay ? TX("relay.updated", { when: prjAgo(at) }) : TX("project.last_chat", { ago: prjAgo(at) }) }) : null),
+        ed({ value: prjPurpose(q), shown: prjBlurb(prjPurpose(q)), label: TX("project.desc"), placeholder: TX("project.desc_ph"), multiline: true, cls: "pmv-purpose", save: v => pmWrite({ purpose: v }) })),
+      chat || menu ? el("div", { class: "pmv-hact" }, el("div", { class: "pmv-hrow" },
+        chat && can ? el("button", { class: "btn tonal", type: "button", "data-k": "chat", title: TX("project.chat_title"), onclick: open, text: TX("project.chat") }) : null,
+        menu)) : null);
 }
 // The project a chat target (ch:<id>) belongs to, from the list the 프로젝트 tab shows (null until it has loaded or once it is gone).
 const pmOfTarget = t => ((PRJ && PRJ.projects) || []).find(x => !x.builtin && prjChat(x) === t) || null;
@@ -252,14 +252,28 @@ function pmMenuButton(q, cls = "pmv-more") {
     const p = typeof q === "function" ? q() : q;
     if (!p) return toast(TX("project.not_found"));
     // Another computer's project is deleted on that computer: its menu pins and edits only.
-    const relay = isRelayT(p.key);
-    showMenu(b, [p.builtin ? null : { value: "pin", label: TX(p.pinned ? "project.unpin" : "project.pin") }, { value: "edit", label: TX("project.edit.title") }, relay ? null : { value: "delete", label: TX("project.del.title"), danger: true }].filter(Boolean), { onPick: v => {
+    const relay = isRelayT(p.key), hasChat = !!prjChat(p);
+    showMenu(b, [
+      p.builtin ? null : { value: "pin", label: TX(p.pinned ? "project.unpin" : "project.pin") },
+      { value: "edit", label: TX("project.edit.title") },
+      relay || p.builtin ? null : hasChat ? { value: "delete", label: TX("project.del.title"), danger: true } : { value: "hide", label: TX("project.hide.title"), danger: true },
+    ].filter(Boolean), { onPick: v => {
       if (v === "pin") return pmPin(p);
       if (v === "delete") return pmDeleteAsk(p);
+      if (v === "hide") return pmHide(p);
       if (pmShown() && PM.key === p.key) { const t = pmRoot().querySelector(".pmv-title"); if (t) t.click(); } else go("project", p.key);
     } });
   });
   return b;
+}
+async function pmHide(p) {
+  try {
+    await api("/api/projects", "PUT", { key: p.recordKey || p.key, hidden: true });
+  } catch (e) { toast(TX("project.save_failed", { error: e.message }), true); return; }
+  toast(TX("project.hide.done", { name: prjTitle(p) }));
+  PM = pmReset();
+  go("projects");
+  await prjLoad(true);
 }
 // Pins or unpins the project (PUT /api/projects pinned; another computer's over the room), then shows it the way the list now has it.
 async function pmPin(p) {

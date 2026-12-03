@@ -101,6 +101,8 @@
   "project.not_found": "Can't find this project",
   "project.edit.title": "Edit project",
   "project.del.title": "Delete project",
+  "project.hide.title": "Hide from list",
+  "project.hide.done": "Hid {name} from the list",
   "project.del.channel": "Deletes the #{name} channel from Discord",
   "project.del.monitors": {
     "one": "Keeps {n} monitor: {list}",

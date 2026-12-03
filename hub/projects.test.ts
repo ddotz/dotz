@@ -22,6 +22,16 @@ test("pinned is kept on the record as true or false; anything else is refused", 
 	expect(() => saveProject({ key: "ch:5", pinned: "true" })).toThrow("pinned");
 });
 
+test("hidden hides a folder project, clears pinned, and is refused on work-channel projects", () => {
+	saveProject({ key: "dir:~/Code/x", pinned: true });
+	expect(saveProject({ key: "dir:~/Code/x", hidden: true }).record).toMatchObject({ hidden: true });
+	expect(loadProjects()["dir:~/Code/x"]?.pinned).toBeUndefined();
+	expect(saveProject({ key: "dir:~/Code/x", pinned: true }).record).toMatchObject({ pinned: true });
+	expect(loadProjects()["dir:~/Code/x"]?.hidden).toBeUndefined();
+	expect(() => saveProject({ key: "ch:5", hidden: true })).toThrow("hidden");
+	expect(() => saveProject({ key: "dir:~/Code/x", hidden: "yes" })).toThrow("hidden");
+});
+
 test("next replaces the project's next steps (project-info.json) of a ch:<id> project, trimmed and without blanks; an empty list clears them", () => {
 	saveProject({ key: "ch:5", next: [" 테스트 돌리기 ", "", "배포"] });
 	expect(loadProjectInfo()["ch:5"]?.next).toEqual(["테스트 돌리기", "배포"]);

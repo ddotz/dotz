@@ -550,15 +550,18 @@ export function projectsView(input: { lanes: Array<Record<string, unknown>>; cha
 		if (pin.channel && !p.channel) p.channel = chan(pin.channel);
 		if (!pinned.includes(p)) pinned.push(p);
 	}
+	const hidden = new Set(input.pins.hide_projects.map(h => (h.startsWith("dir:") ? `dir:${norm(h.slice(4))}` : h)));
 	for (const p of projects.values()) {
 		if (!p.pinned) p.name = (p.channel && work[p.channel.id]) || [...p.lanes].reverse().find(l => l.title)?.title || p.name;
-		// A project with a work channel keeps its record under the channel (ch:<id>), so it survives the sessions moving
-		// between folders; edits go there (recordKey). A record saved under the folder key is still read.
 		p.recordKey = p.channel ? `ch:${p.channel.id}` : p.key;
 		const record = input.records?.[p.recordKey] ?? input.records?.[p.key];
 		if (!record) continue;
 		p.record = record;
-		// Pinned or unpinned on the project screen (hub/projects.ts): that wins over pins.json.
+		if (record.hidden === true && !p.channel) {
+			if (p.pinned) { p.pinned = false; const idx = pinned.indexOf(p); if (idx >= 0) pinned.splice(idx, 1); }
+			hidden.add(p.key);
+			continue;
+		}
 		if (record.pinned === true && !p.pinned) {
 			p.pinned = true;
 			pinned.push(p);
@@ -569,9 +572,8 @@ export function projectsView(input: { lanes: Array<Record<string, unknown>>; cha
 		}
 		if (record.title) p.name = record.title;
 	}
-	const hidden = new Set(input.pins.hide_projects.map(h => (h.startsWith("dir:") ? `dir:${norm(h.slice(4))}` : h)));
-	// A pins.json project unpinned on its screen stays listed even with no recent session, so it can be pinned again.
-	const auto = [...projects.values()].filter(p => !p.pinned && !hidden.has(p.key)).sort((a, b) => b.newest - a.newest).filter((p, i) => i < MAX_AUTO_PROJECTS || unpinned.has(p));
+	let dirCount = 0;
+	const auto = [...projects.values()].filter(p => !p.pinned && !hidden.has(p.key)).sort((a, b) => b.newest - a.newest).filter(p => Boolean(p.channel) || unpinned.has(p) || dirCount++ < MAX_AUTO_PROJECTS);
 	return [...pinned, ...auto].map(({ newest, ...p }) => (input.computer && !p.computer ? { ...p, computer: input.computer } : p));
 }
 

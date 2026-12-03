@@ -15,7 +15,8 @@ const SHOTS_TAG = process.env.PROJECT_INFO_TAG ?? "after";
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 
 const work: Record<string, string> = { "7001": "윈도우-화면앱", "7002": "윈도우-화면앱", "7003": "고정-시험" };
-const deps = { lanes: () => [], channels: () => ({ work }), send: async () => {}, caller: "local" };
+const folderLanes = [{ name: "dir-lane", cwd: "/tmp-dir-proj/alpha", status: "idle", live: false, startedAt: "2026-10-21T00:00:00Z", reports: 0, lastText: "" }];
+const deps = { lanes: () => folderLanes, channels: () => ({ work }), send: async () => {}, caller: "local" };
 const hub = fakeHub({
 	stream: "fake",
 	slowTimers: true,   // the page's 20 s refresh never runs here: only the stream can change the screen
@@ -105,3 +106,20 @@ for (const [width, id] of [[390, "7001"], [1280, "7002"]] as const)
 		expect(shown).not.toContain(".dotz");
 		expect(await ev<number>(v, `document.documentElement.scrollWidth - innerWidth`)).toBeLessThanOrEqual(0);
 	});
+
+test("a folder-only project shows the ⋯ menu with 목록에서 숨기기 and hides itself via PUT /api/projects", async () => {
+	const key = "dir:/tmp-dir-proj/alpha";
+	const v = await hub.view({ width: 1280, height: 844 });
+	const opened = hub.nextStream();
+	await v.navigate(`${hub.origin}/`);
+	await opened;
+	await waitFor(v, `typeof S !== "undefined" && S && typeof PRJ !== "undefined"`);
+	await run(v, `go("project", ${JSON.stringify(key)})`);
+	await waitFor(v, `current === "project" && document.querySelector("#v-project .pmv-more")`);
+	await run(v, `document.querySelector("#v-project .pmv-more").click()`);
+	await waitFor(v, `document.querySelector(".menu .mi")`);
+	expect(await ev<string[]>(v, `[...document.querySelectorAll(".menu .mi")].map(m => m.textContent.trim())`)).toEqual(["고정하기", "프로젝트 수정", "목록에서 숨기기"]);
+	await run(v, `[...document.querySelectorAll(".menu .mi")].find(m => m.textContent.includes("숨기기")).click()`);
+	await waitFor(v, `!(PRJ.projects || []).some(p => p.key === ${JSON.stringify(key)})`);
+	expect(loadProjects()[key]?.hidden).toBe(true);
+});

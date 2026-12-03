@@ -384,6 +384,15 @@ test("projectsView lists at most 12 auto projects, newest first, home as ~", () 
 	expect(out[1].key).toBe("dir:~/p14");
 });
 
+test("projectsView keeps every unpinned work channel past MAX_AUTO_PROJECTS while capping folder-only projects and respecting record.hidden", () => {
+	const work = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`${9000 + i}`, `ch-proj-${i}`]));
+	const lanes = Array.from({ length: 14 }, (_, i) => lane(`d${i}`, `${HOME}/d${String(i).padStart(2, "0")}`, `2026-10-${String(i + 1).padStart(2, "0")}T00:00:00Z`));
+	const out = view({ lanes, channels: { work }, pins: noPins, records: { "dir:~/d13": { hidden: true, updated: "x" } } });
+	expect(out.filter(p => Boolean(p.channel))).toHaveLength(15);
+	expect(out.filter(p => !p.channel)).toHaveLength(12);
+	expect(out.some(p => p.key === "dir:~/d13")).toBe(false);
+});
+
 // ---- routine schedules ----
 const routineEntries = () => listSchedules().filter(s => s.text.startsWith("[routine:"));
 const nextKst = (now: number, hh: number, mm: number) => {

@@ -11,7 +11,7 @@ import { clearChannel, setSetupPurpose, setupChannel } from "./workchannels.ts";
 
 // A record saved before the project page lost its 단계 can still hold goal and milestones: they stay in the file, nothing reads them, and a write that sends them is ignored.
 // pinned: set from the project screen, it wins over pins.json (hub/custom.ts).
-export type ProjectRecord = { title?: string; purpose?: string; paused?: boolean; pinned?: boolean; updated: string };
+export type ProjectRecord = { title?: string; purpose?: string; paused?: boolean; pinned?: boolean; hidden?: boolean; updated: string };
 
 export const MAX_TITLE = 40;
 const KEY = /^(ch:\d+|dir:.+)$/;
@@ -73,6 +73,15 @@ export function saveProject(input: Record<string, unknown>): { key: string; reco
 	if (input.pinned !== undefined) {
 		if (typeof input.pinned !== "boolean") throw new Error("pinned must be true or false");
 		next.pinned = input.pinned;
+		if (input.pinned) delete next.hidden;
+	}
+	if (input.hidden !== undefined) {
+		if (typeof input.hidden !== "boolean") throw new Error("hidden must be true or false");
+		if (input.hidden && key.startsWith("ch:")) throw new Error("hidden is only for projects without a work channel");
+		if (input.hidden) {
+			next.hidden = true;
+			delete next.pinned;
+		} else delete next.hidden;
 	}
 	all[key] = next;
 	writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);
