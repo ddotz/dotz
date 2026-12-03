@@ -700,16 +700,14 @@ export const fileRoots = () => allowedRoots([...lanes.values()].flatMap(l => [l.
 // Prompts that were delivered but never answered (the gateway stopped mid-turn) are delivered again on start.
 // Returns how many prompts were replayed.
 const replayWrap = (text: string) => (isNote(text, "replayLead") ? text : `${msg().replay}\n${text}`);
+export const replayToMain = (p: Pick<Pending, "from" | "target">, keyOf: (target?: string) => string): boolean => Boolean(p.from) || keyOf(p.target) === MAIN;
 export function replayPending(): number {
 	const open = unanswered;
 	unanswered = [];
-	// Stored conversation sessions come back parked; their open prompts go into their own session (feature on) or main (off).
 	const stored = convs.restore();
-	// The messages still wait after the restart: their answer must settle them (`awaiting` lives in memory).
-	for (const p of [...open, ...stored.flatMap(r => r.pending)]) if (p.target && p.replyTo) awaiting.set(p.target, [...(awaiting.get(p.target) ?? []), ...[...new Set([...(p.refs ?? []), p.replyTo])].map(ref => ({ ref, by: p.replyTo }))]);
+	for (const p of [...open, ...stored.flatMap(r => r.pending)]) if (p.target && p.replyTo && !p.from) awaiting.set(p.target, [...(awaiting.get(p.target) ?? []), ...[...new Set([...(p.refs ?? []), p.replyTo])].map(ref => ({ ref, by: p.replyTo }))]);
 	const toMain = [...stored.filter(r => r.key === MAIN).flatMap(r => r.pending)];
-	// With conversation sessions on, main's own file may still hold a conversation's prompt from before: it goes to that session.
-	const mine = open.filter(p => convs.keyOf(p.target) === MAIN);
+	const mine = open.filter(p => replayToMain(p, t => convs.keyOf(t)));
 	let n = queue.replay([...mine, ...toMain], replayWrap);
 	const byKey = new Map<string, typeof open>();
 	for (const p of open.filter(p => !mine.includes(p))) byKey.set(convs.keyOf(p.target), [...(byKey.get(convs.keyOf(p.target)) ?? []), p]);

@@ -9,7 +9,7 @@ import { convs } from "./convsessions.ts";
 import { answeredIds, emit, historyEvents, onEmit, type HubEvent } from "./events.ts";
 import { feed, resetNoticesForTest, unreadCount } from "./notices-store.ts";
 import { createLedger } from "./open-ledger.ts";
-import { queue } from "./outbound.ts";
+import { queue, replayToMain } from "./outbound.ts";
 import { createPrompts, type PromptDeps, type WorkRow } from "./prompts.ts";
 import { LONG_TURN_MS, classify } from "./push.ts";
 import { ledgerIn, loadLedger } from "./recall-parts.ts";
@@ -283,4 +283,22 @@ test("conv history resolves web and web:quick primary targets to main and quick 
 	const res = await route(new Request("http://hub.test/api/conv-sessions/main/history?limit=20", { headers: { "x-dotz-token": HUB_TOKEN } }));
 	const body = (await res!.json()) as { events: HubEvent[] };
 	expect(body.events.some(e => e.text === tagMain)).toBe(true);
+});
+
+test("quiet dotz_conv send stamps quiet: true on the handed event so bookkeeping stays hidden while real handoffs show", async () => {
+	await send("main", { from: "ch:91", text: "조용한 기록", quiet: true });
+	const quietEvent = handed(primaryTarget(MAIN)).findLast(e => e.from === "ch:91" && e.text === "조용한 기록");
+	expect(quietEvent?.quiet).toBe(true);
+	await send("main", { from: "ch:91", text: "실제 수정 요청" });
+	const realEvent = handed(primaryTarget(MAIN)).findLast(e => e.from === "ch:91" && e.text === "실제 수정 요청");
+	expect(realEvent?.quiet).toBeUndefined();
+});
+
+test("replayToMain keeps work handed from another session in main instead of bouncing it back to the sender session", () => {
+	const keyOf = (t?: string) => (t === "web" || !t ? MAIN : t === "web:quick" ? "quick" : t);
+	expect(replayToMain({ target: "ch:1576866839747633182", from: "ch:1576866839747633182" }, keyOf)).toBe(true);
+	expect(replayToMain({ target: "web:quick", from: "quick" }, keyOf)).toBe(true);
+	expect(replayToMain({ target: "web" }, keyOf)).toBe(true);
+	expect(replayToMain({ target: "ch:1576866839747633182" }, keyOf)).toBe(false);
+	expect(replayToMain({ target: "web:quick" }, keyOf)).toBe(false);
 });

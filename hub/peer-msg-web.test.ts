@@ -16,6 +16,9 @@ const events = [
 	{ ts: ts(4), kind: "message", source: "web", channel: "web", mid: "b2", text: handoff },
 	{ ts: ts(5), kind: "out", source: "orchestrator", target: "chat", text: "✅ 끝났어요" },
 	{ ts: ts(6), kind: "message", source: "web", channel: "web", mid: "a1", author: "hub-token", text: "결정 답: 이 답장 보낼까요? (R1) → 2) 고치기 - 더 짧게" },
+	{ ts: ts(7), kind: "handed", source: "session", channel: "web", from: "quick", handed_id: "hd1", text: "웹 UI 깨짐 수정 부탁해요" },
+	{ ts: ts(8), kind: "handed", source: "session", channel: "web", from: "quick", handed_id: "hd2", quiet: true, text: "조용한 정리" },
+	{ ts: ts(9), kind: "handed", source: "session", channel: "web", from: "main", handed_id: "hd3", handback: true, text: "돌려보낸 답" },
 ];
 const hub = fakeHub({
 	api: (_req, url) => {
@@ -29,7 +32,7 @@ const { ev, waitFor } = on(view);
 afterAll(() => hub.stop());
 beforeAll(async () => {
 	await view.navigate(`${hub.origin}/#chat`);
-	await waitFor(`document.querySelectorAll("#tl .pmc").length === 3`);
+	await waitFor(`document.querySelectorAll("#tl .pmc").length === 4`);
 });
 const row = (t: string) => `document.querySelector('#tl [data-ts="${t}"]')`;
 const card = (t: string) => ev<{ text: string; tag: string; pc: string; computer: boolean }>(`(n => ({ text: n.querySelector(".pmc-b").textContent.trim(), tag: n.querySelector(".tag").textContent, pc: n.querySelector(".mn").textContent, computer: !!n.querySelector(".pmc-hd svg") }))(${row(t)})`);
@@ -58,6 +61,13 @@ describe("peer message card", () => {
 	test("the owner's own message forwarded from the other computer's page stays his: a mail or settings conversation, or a decision answer", async () => {
 		const asks = [{ channel: "mail:x" }, { conv: "mail:x" }, { channel: "settings:kakao" }, { channel: "th:1" }, { channel: "web", decision: "n1" }, { channel: "web", picks: [{ q: "q", n: 1 }] }];
 		expect(await ev(`${JSON.stringify(asks)}.map(a => peerMsgOf({ kind: "message", via: "맥미니", text: "보내 주세요", ...a }))`)).toEqual(asks.map(() => null));
+	});
+	test("a non-quiet session handoff stays visible as a card even without an out message, while quiet and handback entries stay out of cards", async () => {
+		expect(await card(ts(7))).toEqual({ text: "웹 UI 깨짐 수정 부탁해요", tag: "작업 넘김", pc: "가벼운 대화", computer: true });
+		expect(await ev(`${row(ts(7))}.querySelector(".pmc-from") !== null`)).toBe(true);
+		expect(await ev(`document.querySelectorAll("#tl .pmc").length`)).toBe(4);
+		expect(await ev(`${row(ts(8))}?.classList.contains("pmc") ?? false`)).toBe(false);
+		expect(await ev(`${row(ts(9))}?.classList.contains("pmc") ?? false`)).toBe(false);
 	});
 });
 

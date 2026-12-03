@@ -49,8 +49,11 @@ for (const [width, height] of [[390, 844], [1280, 900]] as const) {
 		expect(await ev<number>(v, `document.querySelectorAll("#tl .rc").length`)).toBe(0);
 		expect(await ev<string[]>(v, `[...document.querySelectorAll("#tl > details.work:not([hidden]) .wsum")].map(s => s.textContent)`)).toEqual([
 			"예약 → 20초 작업 · 명령 1",
-			"데모 점검 · 알림 설정 확인 → 20초 작업 · 명령 1",
+			"20초 작업 · 명령 1",
 			"아침 브리핑 → 20초 작업 · 명령 1",
+		]);
+		expect(await ev<{ from: string; tag: string; body: string }[]>(v, `[...document.querySelectorAll("#tl > .bm.pmc")].map(n => ({ from: n.querySelector(".mn").textContent, tag: n.querySelector(".tag").textContent, body: n.querySelector(".pmc-b").textContent.trim() }))`)).toEqual([
+			{ from: "데모 점검", tag: "작업 넘김", body: expect.stringContaining("알림 설정 확인") },
 		]);
 		expect(await ev<string>(v, `document.querySelector("#tl").innerText`)).not.toContain("주간 정리");
 		await run(v, `document.querySelector("#tl > details.work summary").click()`);

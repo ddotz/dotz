@@ -58,6 +58,7 @@ function dayDiv(t) { const d = kstDay(t); if (!d || d === CS.day) return null; c
 function speakerOf(e) {
   const peer = peerMsgOf(e);
   if (peer) return `peer|${peer.from}`;
+  if (isHandedCard(e)) return `handed|${e.from ?? ""}`;
   if (agentWrote(e)) return "bot";
   if (e.kind === "message" || e.kind === "lane_message" || e.kind === "_cmd") return `owner|${e.kind === "_cmd" ? "cmd" : e.source ?? ""}`;
   if (e.kind === "lane_report") return `lane|${e.lane ?? ""}`;
@@ -76,7 +77,7 @@ const wakeLead = (src, text) => [src, handedTitle(text)].filter(Boolean).join(" 
 const promptKey = text => text.replace(/^(?:(?:ch|lane|th):\S+\s*)+/, "").split("\n")[0].replace(/\s+/g, " ").trim().slice(0, 40);
 function wakeOf(e) {
   const text = String(e.text ?? "").trim();
-  if (e.kind === "handed") return { lead: wakeLead(targetName(e.from), text), raw: text, ts: e.ts, from: e.from, key: promptKey(text), hid: String(e.handed_id ?? "") };
+  if (e.kind === "handed") return isHandedCard(e) ? null : { lead: wakeLead(targetName(e.from), text), raw: text, ts: e.ts, from: e.from, key: promptKey(text), hid: String(e.handed_id ?? "") };
   if (e.kind !== "schedule") return null;
   if (gatewayWake(e)) return { lead: "", raw: "", ts: e.ts, from: "", key: promptKey(text) };
   const name = typeof e.name === "string" ? e.name.trim() : "";
@@ -355,6 +356,7 @@ function msgNode(e, inRow) {
   if (e.kind === "out" && e.system) return sysLine(e, text.trim(), hm);
   const peer = peerMsgOf(e);
   if (peer) return peerMsgCard(e, peer, hm);
+  if (isHandedCard(e)) return handedMsgCard(e, hm);
   // A line an agent posted with the hub token (a card marker's answer, hub/reply-actions.ts toBot) is the bot's, never a bubble the owner wrote.
   if (agentWrote(e)) return sysLine(e, TX("home.msg.by_agent", { text: text.trim().split("\n")[0] }), hm);
   switch (e.kind) {
@@ -518,12 +520,13 @@ function chatPush(en, bulk) {
   csEmptyDrop();
   if (en.m) {
     if (cleanRestart(en.m)) return;
-    const e = en.m, wake = wakeOf(e);
+    const e = en.m, wake = wakeOf(e), handedCard = isHandedCard(e);
+    if (handedCard && e.handed_id && e.from) csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from, key: "", hid: String(e.handed_id) });
     if (wake && CS.seg) { csWakeQueue(wake); return; }
     if (CS.group) workDone(CS.group);
     csGroupDrop();
-    if (wake || OWNER.has(e.kind)) wakeQuiet();
-    if (e.kind === "message" || e.kind === "lane_message") csAsk(promptKey(String(e.text ?? "")) || "*");
+    if (wake || OWNER.has(e.kind) || handedCard) wakeQuiet();
+    if (e.kind === "message" || e.kind === "lane_message" || handedCard) csAsk(promptKey(String(e.text ?? "")) || "*");
     if (isSettingsT(target) && eventTarget(e) === target) { if (e.kind === "message") turnStart(target, Date.parse(e.ts) || Date.now()); else if (e.kind === "out" && !e.update_key) turnEnd(target); }
     const pkey = e.kind === "out" && e.update_key ? `${e.target ?? ""}|${e.update_key}` : "";
     const et = eventTarget(e) || "", laneT = isLaneT(et) ? et : "";
@@ -544,7 +547,7 @@ function chatPush(en, bulk) {
     if (n) {
       const day = dayDiv(e.ts);   // only above a drawn row: a conversation of rows that draw nothing keeps its empty state
       if (g) { csGroupStart(g); csWakeRow(n, day); }
-      else if (!OWNER.has(e.kind) && !pkey && !e.live) answerWake(n, e);
+      else if (!OWNER.has(e.kind) && !handedCard && !pkey && !e.live) answerWake(n, e);
       if (!pkey) csParked(parked ? n : null);
       n.dataset.ts = e.ts;   // the notice jump finds its source message by this (30-notices.js ntFind)
       if (!n.classList.contains("wl-row")) rpMark(n, e);

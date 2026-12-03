@@ -12,9 +12,9 @@ export const isLoud = (text: string): boolean => {
 };
 
 /** The handed text as an event of the receiving conversation: the web draws one collapsed row, a messenger gets no post. Returns its id, which the prompt it starts carries to its answer (handed_id). */
-export function recordHanded(h: { to: string; from: string; text: string; handback?: boolean }): string {
+export function recordHanded(h: { to: string; from: string; text: string; handback?: boolean; quiet?: boolean }): string {
 	const handed_id = crypto.randomUUID().slice(0, 8);
-	emit("inbox", { ts: now(), kind: "handed", source: "session", channel: h.to, from: h.from, text: h.text, handed_id, ...(h.handback ? { handback: true } : {}) });
+	emit("inbox", { ts: now(), kind: "handed", source: "session", channel: h.to, from: h.from, text: h.text, handed_id, ...(h.handback ? { handback: true } : {}), ...(h.quiet ? { quiet: true } : {}) });
 	return handed_id;
 }
 

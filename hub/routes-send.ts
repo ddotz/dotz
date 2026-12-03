@@ -180,12 +180,11 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 			// Into main: its answer goes to the conversation that asked, where its own window shows it. The hand-over's own id tells it from
 			// the other work that same owner message handed over (hub/prompts-model.ts settledKey).
 			if (toMain) {
-				queue.deliver(`[conversation ${from}] ${text}`, { target: sender.primary, replyTo: cur?.replyTo, from, handedId: recordHanded({ to: primaryTarget(MAIN), from, text }), ...(b.quiet === true ? { bookkeeping: true as const } : {}) });
+				queue.deliver(`[conversation ${from}] ${text}`, { target: sender.primary, replyTo: cur?.replyTo, from, handedId: recordHanded({ to: primaryTarget(MAIN), from, text, ...(b.quiet === true ? { quiet: true } : {}) }), ...(b.quiet === true ? { bookkeeping: true as const } : {}) });
 				return json({ ok: true, to: MAIN, answers_in: sender.primary });
 			}
 			const c = convs.get(key)!;
-			// Main's request is that conversation's next turn with no reply_to: its answer is posted there; only back:true marks it handed work, answered to main (handBack).
-			const handedId = recordHanded({ to: c.primary, from: MAIN, text });
+			const handedId = recordHanded({ to: c.primary, from: MAIN, text, ...(b.quiet === true ? { quiet: true } : {}) });
 			convs.deliverTo(key, `[main session] ${text}`, { target: c.primary, handedId, ...(b.back === true ? { from: MAIN } : {}), ...(b.quiet === true ? { bookkeeping: true as const } : {}) });
 			return json({ ok: true, to: key, answers_in: b.back === true ? MAIN : c.primary });
 		}

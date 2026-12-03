@@ -74,10 +74,14 @@ const poolIdleWaiters: (() => void)[] = [];
 const notifyPoolIdle = (): void => {
 	if (releasing.size === 0) for (const w of poolIdleWaiters.splice(0)) w();
 };
+const closedViews = new WeakSet<View>();
 function closeView(v: View): void {
 	pooled.delete(v);
 	releasing.delete(v);
-	v.close();
+	if (!closedViews.has(v)) {
+		closedViews.add(v);
+		v.close();
+	}
 	notifyPoolIdle();
 }
 export function closeViewPool(): void {

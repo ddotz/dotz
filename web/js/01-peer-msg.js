@@ -42,3 +42,16 @@ function peerMsgCard(e, p, hm) {
       el("div", { class: "pmc-hd" }, icon("desktop"), el("span", { class: "mn", text: p.from }), el("span", { class: "tag", text: PEER_KIND[p.kind], ...(p.id ? { title: `id ${p.id}` } : {}) }), mt),
       body, more, p.note ? el("details", { class: "more" }, el("summary", { text: TX("base.peer.note") }), el("div", { class: "pmc-n" }, answerNode(choiceFree(p.note)))) : null));
 }
+const isHandedCard = e => e && e.kind === "handed" && !e.handback && !e.quiet && !!String(e.text ?? "").trim();
+function handedMsgCard(e, hm) {
+  const text = String(e.text ?? "").trim(), from = String(e.from ?? "");
+  const body = el("div", { class: "pmc-b" }, answerNode(choiceFree(text))), long = text.length > 420 || text.split("\n").length > 6;
+  if (long) body.classList.add("clamp");
+  const more = long ? el("button", { class: "ubm", type: "button", onclick: () => { const c = body.classList.toggle("clamp"); more.textContent = c ? TX("base.more") : TX("base.less"); } }, TX("base.more")) : null;
+  const open = () => openTarget(from, "chat");
+  const sender = from ? el("span", { class: "mn pmc-from", role: "link", tabindex: "0", text: targetName(from), onclick: ev => { ev.stopPropagation(); open(); }, onkeydown: ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } } }) : el("span", { class: "mn", text: TX("common.session") });
+  return el("div", { class: "bm pmc" },
+    el("div", { class: "ccard" },
+      el("div", { class: "pmc-hd" }, icon("lanes"), sender, el("span", { class: "tag", text: PEER_KIND.handoff }), el("div", { class: "mt", text: hm })),
+      body, more));
+}

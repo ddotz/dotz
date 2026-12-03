@@ -124,6 +124,8 @@ dialog.lbox::backdrop { background: transparent; }
 .pmc-hd { display: flex; align-items: center; gap: var(--sp-15); min-width: 0; font-size: var(--fs-sec); line-height: var(--lh-sec); color: var(--fg-2); }
 .pmc-hd .ic { width: 16px; height: 16px; flex: none; }
 .pmc-hd .mn { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pmc-from { cursor: pointer; }
+@media (hover: hover) { .pmc-from:hover { text-decoration: underline; } }
 .pmc-b { margin-top: var(--sp-1); }
 .pmc-b.clamp { max-height: calc(6 * var(--lh-chat)); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2 * var(--lh-chat)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 2 * var(--lh-chat)), transparent); }
 .pmc-b + .ubm { display: block; margin-left: auto; }
