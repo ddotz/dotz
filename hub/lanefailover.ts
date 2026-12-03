@@ -7,6 +7,7 @@ import { report, withHeld, scheduleReport } from "./lanereport.ts";
 import { prompt } from "./laneprompt.ts";
 import { msg } from "./i18n.ts";
 import { type AgentError } from "./runtime/types.ts";
+import { runningModel } from "./runtime/index.ts";
 import { failsOver, failureReason, type Move, Chain, atTime, quotaResetAt } from "./fallback.ts";
 import { rmSync } from "node:fs";
 import { runningSubagents } from "./activity.ts";
@@ -24,18 +25,20 @@ async function pauseForRateLimit(lane: Lane, err: string, kind: ProviderErrorKin
 	lane.limitPause = !owner;   // set at once: a lift that comes while the hold is entered (laneops liftLanePauses) clears it, and nothing is armed after
 	const agent = `lane:${lane.name}`;
 	const lk = limitKind(err, kind);
-	const account = limitAccount(err, lane.model);
+	const effective = runningModel("lane", lane.model);
+	const account = limitAccount(err, effective);
+	const provider = providerOf(effective);
 	log(`lane ${lane.name} blocked (${lk}, ${account}): ${err.replace(/\s+/g, " ").slice(0, 300)}`);
-	let note = owner ? noteBlock(agent, account, lk, Date.now(), false, providerOf(lane.model)) : undefined;
-	const { ms: wait, reset } = owner ? { ms: ownerRetryMs(note!.failures), reset: false } : await rateLimitDelay(err, lane.model, "lane");
+	let note = owner ? noteBlock(agent, account, lk, Date.now(), false, provider) : undefined;
+	const { ms: wait, reset } = owner ? { ms: ownerRetryMs(note!.failures), reset: false } : await rateLimitDelay(err, effective, "lane");
 	lane.pausing = false;
 	const lifted = (): boolean => lane.status !== "rate-limited" || (!owner && !lane.limitPause);
 	if (lifted()) return;
-	note ??= noteBlock(agent, account, lk, Date.now(), true, providerOf(lane.model));
+	note ??= noteBlock(agent, account, lk, Date.now(), true, provider);
 	const at = new Date(Date.now() + wait).toLocaleString("ko-KR", { timeZone: TZ, month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" });
 	if (note.alert) {
 		const text = owner
-			? blockText(lk as "auth" | "billing", account, providerOf(lane.model), wait)
+			? blockText(lk as "auth" | "billing", account, provider, wait)
 			: (await pinnedLimitNotice(Date.now() + wait)) ?? `사용량 한도에 걸려서 멈췄어요. ${reset ? `한도가 리셋되는 ${at} 직후에` : `${at}쯤부터`} 다시 시도하고, 그동안 온 메시지는 모아뒀다가 이어서 처리해요.`;
 		if (lifted()) return;
 		report(lane, text, owner ? true : "pause");

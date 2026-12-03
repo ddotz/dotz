@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { agyLimits, agyUsage, resetAgyUsageForTest, withAgy } from "./agy-usage.ts";
+import { agyLimits, agyUsage, resetAgyUsageForTest, resetsInMs, withAgy } from "./agy-usage.ts";
 import { cfg } from "./config.ts";
+import { classifyProviderError, resumeDelay } from "./providers.ts";
 
 const OUT = "Gemini Models\tWeekly Limit Remaining\t91%\t2026-12-08T07:52:41Z\nGemini Models\tFive Hour Limit Remaining\t81%\t2026-12-02T18:33:59Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n";
 const was = { runtime: cfg.runtime, orchestrator: cfg.orchestrator, lanes: cfg.lanes };
@@ -34,8 +35,20 @@ test("agy usage is read only while a role runs on agy, once per fresh window, an
 	const first = await agyUsage(0, run(OUT));
 	await agyUsage(60_000, run(OUT));
 	expect(runs).toBe(1);
+	await agyUsage(60_000, run(OUT), true);
+	expect(runs).toBe(2);
 	const quota = withAgy({ providers: [{ provider: "anthropic", limits: [] }], unavailable: [] }, first);
 	expect(quota.providers.map(p => p.provider)).toEqual(["agy", "anthropic"]);
 	resetAgyUsageForTest();
 	expect(withAgy({ providers: [], unavailable: [] }, await agyUsage(0, run("Please sign in\n"))).unavailable.map(u => u.provider)).toEqual(["agy"]);
+});
+
+test("agy quota errors classify as rate and parse Resets in durations for automatic resume", () => {
+	const msg = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 29m7s.";
+	expect(classifyProviderError(msg)).toBe("rate");
+	expect(resetsInMs(msg)).toBe((29 * 60 + 7) * 1000);
+	expect(resetsInMs("Resets in 1h5m3s")).toBe((3600 + 5 * 60 + 3) * 1000);
+	expect(resetsInMs("Resets in 45s")).toBe(45_000);
+	expect(resetsInMs("no duration here")).toBeUndefined();
+	expect(resumeDelay(msg, [], 1_000_000)).toEqual({ ms: (29 * 60 + 7) * 1000 + 60_000, reset: true });
 });

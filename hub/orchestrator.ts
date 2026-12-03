@@ -445,7 +445,7 @@ export function createOrchestrator(opts: OrchOpts) {
 						errorStreak.ok();
 						streakAlerted = false;
 						clearError();
-						const back = noteRecovered("orchestrator", providerOf(limitModel()));
+						const back = noteRecovered("orchestrator", providerOf(runningModel("orchestrator", limitModel())));
 						if (back) onAlert(recoveryText(back.since));
 					} else if (inKeepalive && keepaliveErrorDropped(ev.error.kind)) {
 						log(`keepalive failed (${ev.error.text.replace(/\s+/g, " ").slice(0, 120)}); not retried, the next message is the next try`);
@@ -554,11 +554,12 @@ export function createOrchestrator(opts: OrchOpts) {
 			orch.rateLimitedUntil = "";
 			const owner = kind === "owner";
 			const lk = limitKind(err, kind);
-			const account = limitAccount(err, currentModel);
-			const provider = providerOf(limitModel());
+			const effective = runningModel("orchestrator", limitModel());
+			const account = limitAccount(err, effective);
+			const provider = providerOf(effective);
 			log(`${who} blocked (${lk}, ${account}): ${err.replace(/\s+/g, " ").slice(0, 300)}`);
 			let note = owner ? noteBlock("orchestrator", account, lk, Date.now(), false, provider) : undefined;
-			const { ms: retry, reset } = owner ? { ms: ownerRetryMs(note!.failures), reset: false } : await rateLimitDelay(err, currentModel);
+			const { ms: retry, reset } = owner ? { ms: ownerRetryMs(note!.failures), reset: false } : await rateLimitDelay(err, effective, "orchestrator");
 			if (holdId !== id || orch.status !== "rate-limited") return;
 			note ??= noteBlock("orchestrator", account, lk, Date.now(), true, provider);
 			const until = new Date(Date.now() + retry);

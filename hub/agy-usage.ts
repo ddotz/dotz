@@ -3,6 +3,7 @@ import { runLimited } from "./run-limited.ts";
 import { agyBin } from "./runtime/detect.ts";
 import { rolesOn } from "./runtime/runtime-id.ts";
 import type { QuotaLimit } from "./usage-account.ts";
+import { parseModelTarget, primaryLimitsFor } from "./usage-primary.ts";
 
 const FRESH_MS = 2 * 60_000;
 const RUN_MS = 30_000;
@@ -25,9 +26,9 @@ export function agyLimits(out: string): QuotaLimit[] {
 }
 
 let last: { at: number; read: Promise<Read> } | undefined;
-export function agyUsage(now = Date.now(), run: (argv: string[], limitMs: number) => Promise<{ code: number; stdout: string }> = runLimited): Promise<Read> | undefined {
+export function agyUsage(now = Date.now(), run: (argv: string[], limitMs: number) => Promise<{ code: number; stdout: string }> = runLimited, force = false): Promise<Read> | undefined {
 	if (!rolesOn("agy")) return undefined;
-	if (!last || now - last.at >= FRESH_MS)
+	if (force || !last || now - last.at >= FRESH_MS)
 		last = {
 			at: now,
 			read: run([agyBin(), "usage"], RUN_MS).then((r): Read => {
@@ -39,6 +40,18 @@ export function agyUsage(now = Date.now(), run: (argv: string[], limitMs: number
 		};
 	return last.read;
 }
+export function resetsInMs(err: string): number | undefined {
+	const m = /\bresets\s+in\s+(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?!s))?\s*(?:(\d+)\s*s)?/i.exec(err);
+	if (!m || (!m[1] && !m[2] && !m[3] && !m[4])) return undefined;
+	const ms = (Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0)) * 1000;
+	return ms > 0 ? ms : undefined;
+}
+
+export async function agyRateLimits(model: string): Promise<QuotaLimit[]> {
+	const agy = await agyUsage(Date.now(), undefined, true);
+	return agy?.kind === "read" ? primaryLimitsFor("agy", agy.usage.limits, parseModelTarget(model).model) : [];
+}
+
 export const resetAgyUsageForTest = (): void => void (last = undefined);
 
 type Built = { providers: { provider: string; limits: QuotaLimit[] }[]; unavailable: { provider: string; reason: string }[] };

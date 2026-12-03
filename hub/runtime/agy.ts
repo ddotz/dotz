@@ -94,6 +94,7 @@ export function mcpServers(o: SpawnOpts): Json[] {
 }
 
 const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn: "stop", max_tokens: "length", cancelled: "aborted" };
+const AGY_QUOTA_BANNER_RE = /^⚠\s*(?:individual\s+)?quota\s+reached\b/i;
 
 const textOf = (content: unknown): string => {
 	if (!content || typeof content !== "object") return "";
@@ -192,10 +193,13 @@ export class AgyUpdates {
 			out.push(answer.error ? { type: "compaction", state: "error", error: answer.error.slice(0, 300), requested: true } : { type: "compaction", state: "done" });
 			return out;
 		}
-		if (answer.error && !aborted) {
+		const text = (this.text ?? "").trim();
+		const bannerError = !answer.error && !aborted && text.length > 0 && text.length < 300 && !text.includes("\n") && AGY_QUOTA_BANNER_RE.test(text) ? text : undefined;
+		const error = answer.error ?? bannerError;
+		if (error && !aborted) {
 			this.text = undefined;
-			out.push({ type: "activity", row: { type: "error", text: answer.error, is_error: true } });
-			out.push({ type: "assistant", text: "", stop: "error", error: { text: answer.error, kind: classifyProviderError(answer.error), compaction: false } });
+			out.push({ type: "activity", row: { type: "error", text: error, is_error: true } });
+			out.push({ type: "assistant", text: "", stop: "error", error: { text: error, kind: classifyProviderError(error), compaction: false } });
 		} else {
 			if (aborted) out.push({ type: "activity", row: { type: "status", text: "aborted" } });
 			this.flushText(out, aborted ? "aborted" : (STOP[answer.stopReason ?? ""] ?? "other"));

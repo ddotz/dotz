@@ -15,7 +15,7 @@ import { hardPinned, stickyAccount } from "./account-sticky.ts";
 import { labeledAccountView } from "./accounts-api.ts";
 import { apiBudget } from "./api-budget.ts";
 import { runLimited } from "./run-limited.ts";
-import { agyUsage, withAgy } from "./agy-usage.ts";
+import { agyRateLimits, agyUsage, resetsInMs, withAgy } from "./agy-usage.ts";
 import { codexUsage, withCodex } from "./codex-usage.ts";
 import { activeModelForQuota, withPrimaryQuota } from "./usage-primary.ts";
 import { type CredentialStore, loginVia, OMP_LOGIN_BLOCKED, usesOmo, usesOmp } from "./credential-stores.ts";
@@ -773,9 +773,10 @@ export function poolRetryAt(err: string): number | undefined {
 	return Number.isFinite(t) ? t : undefined;
 }
 export function resumeDelay(err: string, limits: QuotaLimit[], at: number): { ms: number; reset: boolean } {
-	// That time is the reset: OmO tracks each account's block itself, a usage report would only add a guess.
 	const pool = poolRetryAt(err);
 	if (pool !== undefined && pool > at) return { ms: Math.min(pool - at, RESUME_MAX_MS) + RESUME_MARGIN_MS, reset: true };
+	const inMs = resetsInMs(err);
+	if (inMs !== undefined) return { ms: Math.min(inMs, RESUME_MAX_MS) + RESUME_MARGIN_MS, reset: true };
 	const resets = limits
 		.filter(l => (l.remaining !== null && l.remaining <= 0) || (l.used !== null && l.limit !== null && l.used >= l.limit) || /exhaust|exceed|blocked/i.test(l.status))
 		.flatMap(l => (l.resets_at !== null && l.resets_at > at ? [l.resets_at] : []));
@@ -784,10 +785,10 @@ export function resumeDelay(err: string, limits: QuotaLimit[], at: number): { ms
 	return { ms: Math.min(base, RESUME_MAX_MS) + RESUME_MARGIN_MS, reset: resets.length > 0 };
 }
 export async function rateLimitDelay(err: string, model: string, role: "orchestrator" | "lane" = "orchestrator"): Promise<{ ms: number; reset: boolean }> {
-	if ((poolRetryAt(err) ?? 0) > Date.now()) return resumeDelay(err, [], Date.now());
+	if ((poolRetryAt(err) ?? 0) > Date.now() || resetsInMs(err) !== undefined) return resumeDelay(err, [], Date.now());
+	if (runtimeIdOf(role) === "agy" || model.startsWith("agy/")) return resumeDelay(err, await agyRateLimits(model), Date.now());
 	const provider = model.split("/")[0];
 	invalidate();
-	// Anthropic: the account the role runs on, which may not be omp's login
 	const reports = provider === "anthropic" ? [await anthropicUsage(role, true).catch(() => undefined)].filter(r => r !== undefined) : await usageReports().catch(() => []);
 	const limits = buildQuota(reports, []).providers.find(p => p.provider === provider)?.limits ?? [];
 	return resumeDelay(err, limits, Date.now());
@@ -801,7 +802,7 @@ export async function rateLimitDelay(err: string, model: string, role: "orchestr
 // the account cannot use are owner problems; stream breaks (WebSocket/SSE, OmO's "Invalid ... event order") are transient.
 export type ProviderErrorKind = "rate" | "owner" | "transient";
 const OWNER_ERR_RE = /credit balance|provider is (?:not configured|disabled)|insufficient[_ ]?(?:quota|funds|credits?)|out of credits|requires more credits|billing|payment required|\b402\b|exceeded your current quota|\b401\b|\b403\b|unauthorized|forbidden|authentication[_ ](?:error|failed)|invalid[_ ]?api[_ ]?key|invalid x-api-key|no api key|oauth token|oauth refresh failed|token (?:has )?(?:expired|been revoked)|not logged in|\/login|not a valid model id|model is not supported when using/i;
-const RATE_ERR_RE = /429|rate_limit|usage limit|session limit/i;
+const RATE_ERR_RE = /429|rate_limit|usage limit|session limit|(?:individual\s+)?quota\s+reached/i;
 // OmO's account pool when every subscription account is out (the 5h/weekly limit as OmO reports it). Checked before the
 // owner patterns: the message also names "/login" as a way to add another account.
 // also a pinned account on its limit: "Claude account 'x' for anthropic-subscription is blocked (rate limit) until <time>, and account fallback is off"

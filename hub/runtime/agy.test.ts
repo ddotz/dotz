@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { agy, agyModel, installPlugin, recentExchanges } from "./agy.ts";
+import { agy, agyModel, AgyUpdates, installPlugin, recentExchanges } from "./agy.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
 import type { AgentEvent, AgentProcess, SpawnOpts } from "./types.ts";
 
@@ -216,4 +216,19 @@ test("model selectors and the installed binary", async () => {
 	} finally {
 		process.env.DOTZ_AGY = before;
 	}
+});
+
+test("an agy quota banner sent as end_turn text becomes a rate error, while normal replies mentioning quota stay answers", () => {
+	const u = new AgyUpdates();
+	const out: ReturnType<AgyUpdates["update"]> = [];
+	u.startTurn(out, "continue");
+	const msg = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 29m7s.";
+	u.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: msg } });
+	const ended = u.endTurn({ stopReason: "end_turn" });
+	expect(ended.find(e => e.type === "assistant")).toMatchObject({ stop: "error", error: { text: msg, kind: "rate", compaction: false } });
+
+	const u2 = new AgyUpdates();
+	u2.startTurn([], "explain");
+	u2.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⚠ Individual quota reached 오류는\n한도 도달 안내예요." } });
+	expect(u2.endTurn({ stopReason: "end_turn" }).find(e => e.type === "assistant")).toMatchObject({ stop: "stop" });
 });
