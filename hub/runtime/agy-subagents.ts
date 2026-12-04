@@ -21,6 +21,8 @@ export type TrackedSubagent = {
 
 const SUB_TERMINAL: Record<string, "failed" | "aborted"> = { ERROR: "failed", FAILED: "failed", CANCELLED: "aborted", CANCELED: "aborted" };
 const SUBAGENT_CALL_PREFIX_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):/i;
+const CREATED_SUBAGENT_RE = /^(?:(?:Created|Completed) At:[^\n]*\n)*Created the following subagent:/;
+const SUBAGENTS_STOPPED_RE = /All your subagents and background tasks have been stopped\b/i;
 
 export function subagentToolConvId(toolCallId: unknown, sessionId?: string, known?: ReadonlyMap<string, string>): string | undefined {
 	if (typeof toolCallId !== "string") return undefined;
@@ -137,13 +139,13 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 	return parentHeard ? { status: "done" } : undefined;
 }
 
-export function scanParentTranscript(file: string, prevStamp?: string): { stamp: string; created: { convId: string; transcript?: string }[]; replied: Set<string> } | undefined {
+export function scanParentTranscript(file: string, prevStamp?: string): { stamp: string; created: { convId: string; transcript?: string }[]; replied: Set<string>; aborted: Set<string> } | undefined {
 	let st: ReturnType<typeof statSync>;
 	try {
 		st = statSync(file);
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException)?.code;
-		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return { stamp: "", created: [], replied: new Set() };
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return { stamp: "", created: [], replied: new Set(), aborted: new Set() };
 		throw e;
 	}
 	const stamp = `${st.mtimeMs}:${st.size}`;
@@ -151,8 +153,10 @@ export function scanParentTranscript(file: string, prevStamp?: string): { stamp:
 	const tail = readTailText(file, 262_144);
 	const created: { convId: string; transcript?: string }[] = [];
 	const replied = new Set<string>();
-	if (!tail) return { stamp, created, replied };
+	const aborted = new Set<string>();
+	if (!tail) return { stamp, created, replied, aborted };
 	const seen = new Set<string>();
+	const live = new Set<string>();
 	for (const line of tail.text.trimEnd().split("\n")) {
 		let step: Json;
 		try {
@@ -162,19 +166,93 @@ export function scanParentTranscript(file: string, prevStamp?: string): { stamp:
 			throw e;
 		}
 		const content = String(step.content ?? "");
-		if (step.type === "GENERIC" && content.includes("Created the following subagent:")) {
+		if (step.type === "GENERIC" && CREATED_SUBAGENT_RE.test(content)) {
 			const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(content)?.[1];
 			const uri = /"logAbsoluteUri"\s*:\s*"file:\/\/([^"]+)"/.exec(content)?.[1];
 			if (convId && !seen.has(convId)) {
 				seen.add(convId);
 				created.push({ convId, ...(uri ? { transcript: decodeURIComponent(uri) } : {}) });
+				live.add(convId);
 			}
 		} else if (step.type === "SYSTEM_MESSAGE") {
 			const sender = /\bsender=([0-9a-f-]{36})\b/.exec(content)?.[1];
-			if (sender) replied.add(sender);
+			if (sender) {
+				replied.add(sender);
+				live.delete(sender);
+				aborted.delete(sender);
+			} else if (/\bsender=system\b/.test(content) && SUBAGENTS_STOPPED_RE.test(content)) {
+				for (const cid of live) aborted.add(cid);
+				live.clear();
+			}
 		}
 	}
-	return { stamp, created, replied };
+	return { stamp, created, replied, aborted };
+}
+
+export type ParentSubState = { stamp?: string; replied: Set<string>; aborted: Set<string> };
+
+export function seedParentSubagents(file: string, claimedConvs: Set<string>, state: ParentSubState): void {
+	const scanned = scanParentTranscript(file);
+	if (!scanned || !scanned.stamp) return;
+	state.stamp = scanned.stamp;
+	for (const item of scanned.created) claimedConvs.add(item.convId);
+	for (const id of scanned.replied) state.replied.add(id);
+	for (const id of scanned.aborted) state.aborted.add(id);
+}
+
+export function syncAndPollSubagents(
+	file: string,
+	subagents: Map<string, TrackedSubagent>,
+	subByConv: Map<string, string>,
+	claimedConvs: Set<string>,
+	isToolOpen: (id: string) => boolean,
+	state: ParentSubState,
+): { updates: { id: string; status: TrackedSubagent["status"]; transcript?: string; tool?: string; intent?: string }[]; ended: string[]; active: number } {
+	const updates: { id: string; status: TrackedSubagent["status"]; transcript?: string; tool?: string; intent?: string }[] = [];
+	const scanned = scanParentTranscript(file, state.stamp);
+	if (scanned) {
+		state.stamp = scanned.stamp;
+		for (const id of scanned.replied) {
+			state.replied.add(id);
+			state.aborted.delete(id);
+		}
+		for (const id of scanned.aborted) if (!state.replied.has(id)) state.aborted.add(id);
+		const unresolved = [...subagents.values()].filter(s => s.status === "running" && !s.convId && !isToolOpen(s.id));
+		for (const item of scanned.created) {
+			if (claimedConvs.has(item.convId)) continue;
+			const target = unresolved.shift();
+			if (!target) break;
+			claimedConvs.add(item.convId);
+			target.convId = item.convId;
+			subByConv.set(item.convId, target.id);
+			if (item.transcript) {
+				target.transcript = item.transcript;
+				updates.push({ id: target.id, status: "running", transcript: target.transcript });
+			}
+		}
+	}
+	let active = 0;
+	const ended: string[] = [];
+	for (const s of subagents.values()) {
+		if (s.status !== "running") continue;
+		const heard = Boolean(s.convId && state.replied.has(s.convId));
+		if (s.convId && !heard && state.aborted.has(s.convId)) {
+			s.status = "aborted";
+			updates.push({ id: s.id, status: "aborted" });
+			ended.push(s.id);
+			continue;
+		}
+		const next = pollSubagentTranscript(s, heard);
+		if (next) {
+			if (next.status) s.status = next.status;
+			if (next.tool !== undefined) s.tool = next.tool;
+			if (next.intent !== undefined) s.intent = next.intent;
+			updates.push({ id: s.id, status: s.status, ...(s.tool ? { tool: s.tool } : {}), ...(s.intent ? { intent: s.intent } : {}) });
+			if (s.status !== "running") ended.push(s.id);
+		}
+		if (s.status === "running") active++;
+	}
+	return { updates, ended, active };
 }
 
 export function readLastCompactionSummary(file: string): string | undefined {

@@ -385,3 +385,23 @@ test("subagent wake arriving before asyncYield yields sealed answer separately w
 	const end2 = await run6.until(e => e.type === "turn_end", u2);
 	expect(run6.events.slice(end1 + 1, end2).filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "통과된 최종 답", stop: "stop" }]);
 });
+
+test("resumed agy session seeds prior completed subagents so new invoke_subagent never steals old convIds or triggers finalGuard cancel", async () => {
+	const oldId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1";
+	const t = mkTranscript("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb9");
+	writeFileSync(t, [
+		JSON.stringify({ type: "GENERIC", status: "DONE", content: `Created At: t0\nCreated the following subagent:\n{"conversationId":"${oldId}","logAbsoluteUri":"file:///tmp/old.jsonl"}` }),
+		JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${oldId} content=old reply` }),
+	].join("\n") + "\n");
+
+	const run = start({ role: "orchestrator", resume: t }, { FAKE_AGY_TRANSCRIPT: t, FAKE_AGY_SUB_DONE_MS: "220", DOTZ_AGY_YIELD_MS: "25", DOTZ_AGY_FINAL_IDLE_MS: "60" });
+	run.proc.send("async-sub", "prompt");
+	const u1 = await run.until(e => e.type === "usage");
+	await advance(30);
+	const end1 = await run.until(e => e.type === "turn_end", u1);
+	expect(run.proc.awaitingAsync?.()).toBe(true);
+	expect(received(run.log).some(m => m.method === "session/cancel")).toBe(false);
+	const end2 = await run.until(e => e.type === "turn_end", end1 + 1);
+	expect(end2).toBeGreaterThan(end1);
+	expect(run.proc.awaitingAsync?.()).toBe(false);
+});

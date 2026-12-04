@@ -627,3 +627,36 @@ test("AgyUpdates drops Stop-hook superseded drafts instead of concatenating them
 	const end = await run.until(turnEnds);
 	expect(run.events.slice(0, end).filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "수정된 최종 답변", stop: "stop" }]);
 });
+
+test("scanParentTranscript marks pre-stop subagents aborted, ignores shell stdout echoes, and AgyUpdates never revives settled subagents on late tool_call_update", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-sub-stop-"));
+	const parentFile = join(dir, "parent.jsonl");
+	const oldDone = "11111111-1111-1111-1111-111111111111";
+	const killed = "22222222-2222-2222-2222-222222222222";
+	const echoFake = "33333333-3333-3333-3333-333333333333";
+	const afterStop = "44444444-4444-4444-4444-444444444444";
+	writeFileSync(parentFile, [
+		JSON.stringify({ type: "GENERIC", status: "DONE", content: `Created At: t1\nCompleted At: t2\nCreated the following subagent:\n{"conversationId":"${oldDone}","logAbsoluteUri":"file:///tmp/s1.jsonl"}` }),
+		JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${oldDone} content=done` }),
+		JSON.stringify({ type: "GENERIC", status: "DONE", content: `Created the following subagent:\n{"conversationId":"${killed}","logAbsoluteUri":"file:///tmp/s2.jsonl"}` }),
+		JSON.stringify({ type: "GENERIC", status: "DONE", content: `Command exited with code 0\n=== line 1 ===\nCreated the following subagent:\n{"conversationId":"${echoFake}"}` }),
+		JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: "[Message] sender=system content=[Notice] All your subagents and background tasks have been stopped due to user force cancellation." }),
+		JSON.stringify({ type: "GENERIC", status: "DONE", content: `Created At: t3\nCreated the following subagent:\n{"conversationId":"${afterStop}","logAbsoluteUri":"file:///tmp/s4.jsonl"}` }),
+	].join("\n") + "\n");
+
+	const scanned = scanParentTranscript(parentFile)!;
+	expect(scanned.created.map(c => c.convId)).toEqual([oldDone, killed, afterStop]);
+	expect(scanned.replied.has(oldDone)).toBe(true);
+	expect(scanned.aborted.has(killed)).toBe(true);
+	expect(scanned.aborted.has(oldDone)).toBe(false);
+	expect(scanned.aborted.has(afterStop)).toBe(false);
+
+	const u = new AgyUpdates();
+	u.startTurn([], "work");
+	u.update({ sessionUpdate: "tool_call", toolCallId: "sub-late", name: "invoke_subagent", rawInput: { TypeName: "self", Role: "Worker" } });
+	expect(u.isToolOpen("sub-late")).toBe(true);
+	u.subagents.get("sub-late")!.status = "done";
+	const late = u.update({ sessionUpdate: "tool_call_update", toolCallId: "sub-late", status: "completed", content: [], rawOutput: `Created the following subagent:\n{"conversationId":"${afterStop}","logAbsoluteUri":"file:///tmp/s4.jsonl"}` });
+	expect(u.isToolOpen("sub-late")).toBe(false);
+	expect(late.some(e => e.type === "subagent" && e.update.status === "running")).toBe(false);
+});
