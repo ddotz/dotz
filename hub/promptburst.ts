@@ -94,11 +94,11 @@ export function createBurst(prompts: Prompt[], deps: BurstDeps) {
 		if (ids.length) deps.settled?.(target, ids);
 	}
 
-	const find = (target: string, replyTo?: string) => prompts.find(p => p.steered && p.target === target && (replyTo ? p.replyTo === replyTo || p.refs?.includes(replyTo) === true : true));
+	const find = (target: string, replyTo?: string) => prompts.find(p => p.steered && inConv(p, target) && (replyTo ? p.replyTo === replyTo || p.refs?.includes(replyTo) === true : true));
 
 	/** A dotz_send settles the steered prompt it answers: the one with this message id, or, when it names none, the first the model has seen. */
 	function settle(target: string, replyTo?: string): void {
-		const p = replyTo ? find(target, replyTo) : prompts.find(q => q.seen && q.target === target);
+		const p = replyTo ? find(target, replyTo) : prompts.find(q => q.seen && inConv(q, target));
 		if (!p) return;
 		close(target, take([p]));
 		deps.save();

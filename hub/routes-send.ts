@@ -20,6 +20,7 @@ import { resolveNotices } from "./notices.ts";
 import { ownerOnlyCard } from "./approval-wire.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
 import { agentCall, callerLogin } from "./entry-check.ts";
+import { sameConv } from "./promptburst.ts";
 import { queue, bgWork, out, ownerSaid, progress } from "./outbound.ts";
 import { convs, maxLiveView } from "./convsessions.ts";
 import { repostRefusal } from "./lanewire.ts";
@@ -219,14 +220,16 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 			log(`dotz_send to ${target} not posted: the same text went there just before`);
 			return json({ delivered: true, duplicate: true, note: "this exact text was already posted to this conversation a moment ago; it was not posted again" });
 		}
-		// Answer only when it is ready: an early text to the asking channel waits for the turn's final answer. Meanwhile the owner sees it at once on that conversation's progress line (owner 2026-10-28: 중간 말을 바로 보여 주기), which the answer replaces.
-		if (sender.holdEarly(target, String(b.text ?? ""), b.reply_to ? String(b.reply_to) : undefined)) {
-			void progress(target, "progress", String(b.text ?? ""), b.reply_to, session, "dotz_send").catch(e => log(`early text not shown on the progress line: ${(e as Error).message}`));
+		const replyTo = b.reply_to ? String(b.reply_to) : undefined;
+		if (sender.holdEarly(target, String(b.text ?? ""), replyTo)) {
+			void progress(target, "progress", String(b.text ?? ""), b.reply_to, session, "dotz_send", true).catch(e => log(`early text not shown on the progress line: ${(e as Error).message}`));
 			return json({ delivered: true, held: true, note: "held: it is shown on the progress line now and goes out together with your final answer for this request; do not send it again" });
 		}
-		const answers = sender.sent(target, String(b.text ?? ""), b.reply_to ? String(b.reply_to) : undefined);
+		const answers = sender.sent(target, String(b.text ?? ""), replyTo);
+		const cur = sender.current();
+		const keepProgress = Boolean(replyTo && cur && !cur.done && cur.target && sameConv(cur.target, target) && cur.replyTo !== replyTo && !cur.refs?.includes(replyTo));
 		try {
-			return json(await out(target, String(b.text ?? ""), b.reply_to ?? answers, { session, cross: "dotz_send" }));
+			return json(await out(target, String(b.text ?? ""), replyTo ?? answers, { session, cross: "dotz_send", ...(keepProgress ? { keepProgress: true } : {}) }));
 		} catch (error) {
 			return json({ delivered: false, reason: (error as Error).message }, 502);
 		}

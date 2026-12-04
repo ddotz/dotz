@@ -66,6 +66,13 @@ export const subscriberCount = (): number => subscribers.size;
 const emitListeners = new Set<(event: HubEvent) => void>();
 export const onEmit = (fn: (event: HubEvent) => void) => void emitListeners.add(fn);
 
+export function emitLive(event: HubEvent): void {
+	if (typeof event.text === "string") event.text = stripSteerMark(event.text);
+	if (typeof event.text === "string" && ownerKind(event.kind)) event.text = ownerText(event.text, head => noteBroken(event.source, head), event.source === "gateway");
+	if (typeof event.text === "string" && event.text.includes("[file]")) snapshotSent(event.text);
+	broadcast(withWorklogKind(event));
+}
+
 const emitRefused = liveEmitRefusal(DATA_DIR);
 export function emit(box: "inbox" | "outbox", event: HubEvent): void {
 	if (emitRefused) throw new Error(emitRefused);

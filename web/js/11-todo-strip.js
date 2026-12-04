@@ -538,7 +538,7 @@ function chatPush(en, bulk) {
     // A status that updates stays where it is: no rise, and it never shrinks while the wait lasts.
     const held = e.live && !bulk ? CS.prog.get(pkey)?.node.offsetHeight || 0 : 0;
     if (pkey) { dropProgress(pkey); if (laneT) for (const [k, v] of CS.prog) if (v.target === laneT) dropProgress(k); }
-    else if (!isFixedT(target) && (e.kind === "lane_report" || (e.kind === "out" && !e.system))) {
+    else if (!isFixedT(target) && (e.kind === "lane_report" || (e.kind === "out" && !e.system && !e.keepProgress))) {
       const t = e.kind === "lane_report" || laneT ? et : String(e.target ?? "");
       for (const [k, v] of CS.prog) if (v.target === t) dropProgress(k);
     }

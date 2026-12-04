@@ -137,3 +137,48 @@ test("a worker answer matched to an id-less schedule request does not log sent t
 	await Promise.resolve();
 	expect(logs.some(l => l.includes("an answer had no prompt; sent to no message"))).toBe(true);
 });
+
+test("multi-request turn: explicit reply_to for the running request is sent in order when steered messages exist and never re-posted on [later]", async () => {
+	const notes: { target: string; text: string }[] = [];
+	const { q, s, start } = mk({ interim: (target, text) => void notes.push({ target, text }) });
+	const dotzSend = (text: string, replyTo?: string) => (q.holdEarly("web", text, replyTo) ? "held" : (q.sent("web", text, replyTo), "sent"));
+
+	start("first question", { target: "web", replyTo: "m1" });
+	s.work = [row("W~m.1", "running", "web", "old-job")];
+	q.deliver("steered batch one", { target: "web", replyTo: "m2", refs: ["m2a", "m2"], owner: true });
+	q.onPrompt("[note] steered batch one");
+
+	expect(dotzSend("full answer for m1", "m1")).toBe("sent");
+	expect(q.isAnswered("m1")).toBe(true);
+
+	q.deliver("steered batch two", { target: "web", replyTo: "m3", owner: true });
+	q.onPrompt("[note] steered batch two");
+
+	expect(dotzSend("full answer for m2", "m2")).toBe("sent");
+	expect(dotzSend("full answer for m3", "m3")).toBe("sent");
+	q.onAnswer("[later]");
+	s.working = false; q.settleTurn();
+	await Promise.resolve();
+
+	expect(notes).toEqual([]);
+	expect(s.posts).toEqual([]);
+	expect(q.openRequests()).toEqual([]);
+});
+
+test("multi-request turn: a continued stop answers an unanswered steered message and skips near-identical repeats of dotz_send", async () => {
+	const { q, s, start } = mk();
+	const dotzSend = (text: string, replyTo?: string) => (q.holdEarly("web", text, replyTo) ? "held" : (q.sent("web", text, replyTo), "sent"));
+
+	start("first question", { target: "web", replyTo: "m1" });
+	q.deliver("steered follow-up", { target: "web", replyTo: "m2", owner: true });
+	q.onPrompt("[note] steered follow-up");
+
+	const first = "Here is the complete diagnosis for the first request with all details.";
+	expect(dotzSend(first, "m1")).toBe("sent");
+	q.onAnswer(`${first} (extra)`);
+	q.onAnswer("Separate answer for the steered follow-up.");
+	await Promise.resolve();
+
+	expect(s.posts).toEqual([{ target: "web", text: "Separate answer for the steered follow-up.", replyTo: "m2" }]);
+	expect(q.repeated("chat", first)).toBe(true);
+});

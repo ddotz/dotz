@@ -13,7 +13,7 @@
 import { subagentLists } from "./activity.ts";
 import { cfg, log } from "./config.ts";
 import * as discord from "./discord.ts";
-import { activityItems, onEmit } from "./events.ts";
+import { activityItems, emitLive, onEmit } from "./events.ts";
 import { msg } from "./i18n.ts";
 import { lanes } from "./lanes.ts";
 
@@ -45,10 +45,16 @@ export function setWebProgress(fn: (target: string, text: string) => void): void
 // posted, so stop() could not finalize it: the held text stayed on the page next to the note that released it (2026-11-26 11:18).
 // It is read off the outbox: an orchestrator "out" event with update_key "progress" (hub/outbound.ts progress).
 const noted = new Set<string>();
+const previewed = new Map<string, Record<string, unknown>>();
+export function notePreview(target: string, routing: Record<string, unknown> = {}): void {
+	previewed.set(target, routing);
+}
 onEmit(e => {
 	if (e.kind !== "out" || e.source !== "orchestrator" || e.update_key !== "progress" || typeof e.target !== "string") return;
-	if (e.text.trim()) noted.add(e.target);
-	else noted.delete(e.target);
+	if (e.text.trim()) {
+		previewed.delete(e.target);
+		noted.add(e.target);
+	} else noted.delete(e.target);
 });
 
 const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -184,7 +190,10 @@ export function begin(target: string, source: string, web = false): void {
 // (the answer's clearProgress after outbound's settle) waits for the first one's report in flight too, so the clearing sees it.
 const draining = new Map<string, Promise<void>>();
 export function stop(target: string): Promise<void> {
+	const prev = previewed.get(target);
+	previewed.delete(target);
 	if (noted.delete(target)) webPost(target, "");
+	else if (prev) emitLive({ ts: new Date().toISOString(), kind: "out", source: "gateway", target, text: "", update_key: "progress", ...prev });
 	const lives = [active.get(target), active.get(`web|${target}`)].filter((l): l is Live => !!l);
 	if (!lives.length) return draining.get(target) ?? Promise.resolve();
 	const done = Promise.all([

@@ -211,36 +211,29 @@ export function createPrompts(deps: PromptDeps) {
 		current?.sent.push({ target, text: text.trim() });
 		remember(recentSent, target, text.trim());
 		if (laterParts(text).later) return undefined;
-		// A run with no prompt of ours (a worker's result woke it) answering with dotz_send settles the deferred prompt it answers: the one with this reply_to or the waking worker's. A send that names neither closes nothing.
 		const ref = replyTo ?? (current ? undefined : resultFor(target));
+		const answersCurrent = Boolean(current && !current.done && !current.from && current.target && sameConv(current.target, target) && replyTo && (current.replyTo === replyTo || current.refs?.includes(replyTo)));
+		if (answersCurrent) { current!.done = true; burst.close(target, current!.refs ?? []); save(); }
 		if (!current || replyTo) {
 			const d = ref ? openDeferred().find(p => p.target === target && p.replyTo === ref) : undefined;
-			if (d) {
-				d.done = true;
-				burst.close(target, d.refs ?? []);
-				save();
-			}
-			closeResults(ref);
+			if (d) { d.done = true; burst.close(target, d.refs ?? []); save(); }
+			closeResults(ref, answersCurrent ? current : undefined);
 		}
 		markAnswered(ref);
-		if (current?.done && replyTo && burst.find(target, replyTo)?.seen) (current.steeredSent ??= []).push(replyTo);   // a steered batch of picks: this send may answer one, the run's next stop the rest
+		if (current?.done && !answersCurrent && replyTo && burst.find(target, replyTo)?.seen) (current.steeredSent ??= []).push(replyTo);
 		burst.settle(target, replyTo);
 		return ref;
 	}
 
-	const repeated = (target: string, text: string): boolean => !!text.trim() && recentSent.some(s => s.target === target && [text.trim(), stripLater(text).trim()].includes(s.text) && Date.now() - s.at <= RESEND_MS);   // the very text just sent (or held) there: a second copy
-	/**
-	 * A dotz_send without update_key to the channel the current turn answers: true when it is held for the final answer.
-	 * A reply to a message steered into this turn (by reply_to, or the channel's steered message when none is named) is
-	 * that message's own answer and is not held.
-	 */
+	const repeated = (target: string, text: string): boolean => !!text.trim() && recentSent.some(s => sameConv(s.target, target) && [text.trim(), stripLater(text).trim()].includes(s.text) && Date.now() - s.at <= RESEND_MS);
 	function holdEarly(target: string, text: string, replyTo?: string): boolean {
 		const p = current;
 		if (!p || p.done || p.from || p.target !== target || !text.trim()) return false;
 		if (burst.find(target, replyTo)) return false;
-		if (replyTo && openDeferred().some(d => d.target === target && d.replyTo === replyTo)) return false;   // that request's own answer: held, it would stay open (nagged, replayed after a restart)
+		if (replyTo && !p.held?.length && (p.replyTo === replyTo || p.refs?.includes(replyTo)) && burst.find(target)) return false;
+		if (replyTo && openDeferred().some(d => d.target === target && d.replyTo === replyTo)) return false;
 		(p.held ??= []).push(stripLater(text).trim());
-		remember(recentSent, target, stripLater(text).trim());   // like a dotz_send: a later run with no prompt must not restate it once released
+		remember(recentSent, target, stripLater(text).trim());
 		deps.log(`held an early send to ${target} until the turn's answer (${text.trim().length} chars)`);
 		return true;
 	}
@@ -546,7 +539,7 @@ export function createPrompts(deps: PromptDeps) {
 		if (!result && !fromWorker && resultTo?.from) return void deps.log(`a restatement of a result handed back to ${resultTo.from} was not posted (${t.length} chars)`);
 		const to: OwnerMessage = result ? { target: ask?.target ?? result.target, replyTo: ask ? ask.replyTo : result.replyTo, at: result.at, prompt: ask ?? deferred.find(d => d.target === result.target && d.replyTo === result.replyTo && dispatchOf(d) === result.handedId) } : !fromWorker && resultTo ? { target: resultTo.target, at: Date.now() } : (orphanTarget(fromWorker) ?? home());
 		if (to.prompt?.cancelled || result?.cancelled) return void deps.log(`an answer for a request the owner cancelled was dropped (${t.length} chars)`);
-		if (recentSent.some(s => s.target === to.target && Date.now() - s.at <= ORPHAN_MAX_AGE_MS && s.text.includes(t))) return;
+		if (recentSent.some(s => sameConv(s.target, to.target) && Date.now() - s.at <= ORPHAN_MAX_AGE_MS && (s.text.includes(t) || (head(t).length >= NEAR_MIN && head(s.text) === head(t))))) return;
 		deps.log(result && !to.replyTo ? `worker ${result.id} answered its request in ${to.target} (${t.length} chars): ${t.slice(0, 80)}` : `an answer had no prompt; sent to ${to.replyTo ?? "no message"} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}`);
 		recentSent.push({ target: to.target, text: t, at: Date.now() });
 		// The message this answers is settled wherever it is still listed (the owner's list, a deferred wait, a steered note), so its
@@ -599,10 +592,11 @@ export function createPrompts(deps: PromptDeps) {
 		const replyTo = target ? (burst.seen(target).findLast(q => q.replyTo)?.replyTo ?? p.steeredSent?.at(-1)) : undefined;
 		if (!target || p.cancelled || later || isSilent(t) || (!burst.seen(target).length && !p.steeredSent?.length)) return;   // a steered message this run's dotz_send settled still counts: the stop may answer the rest of it
 		if (rewrite(p, t, replyTo, undefined)) return;
+		const key = head(t);
+		if (p.sent.some(s => sameConv(s.target, target) && (s.text.includes(t) || (key.length >= NEAR_MIN && head(s.text) === key)))) return;
 		const ids = burst.cover(target);
 		save();
 		deps.answering?.(t, replyTo);
-		if (p.sent.some(s => sameConv(s.target, target) && s.text.includes(t))) return burst.close(target, ids);
 		p.sent.push({ target, text: t });
 		void deps
 			.post(target, t, replyTo)

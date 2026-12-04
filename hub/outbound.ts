@@ -18,7 +18,7 @@ import { normalizeAsk, plainBareAsk } from "./ask-normalize.ts";
 import { cardBlock, stripRecommendMark, unnumbered } from "./choices.ts";
 import { asksLimitStopInChat } from "./limit-ask.ts";
 import { asksPersonalInChat } from "./personal-ask.ts";
-import { answeredIds, answeredSince, broadcast, emit, emitDelivery, eventTarget, type HubEvent, ownerAnsweredSince, ownerMessage, recentOwnerMessages, tailEvents, workAnswer } from "./events.ts";
+import { answeredIds, answeredSince, broadcast, emit, emitDelivery, emitLive, eventTarget, type HubEvent, ownerAnsweredSince, ownerMessage, recentOwnerMessages, tailEvents, workAnswer } from "./events.ts";
 import { settleWaiting, type Waiting } from "./awaiting.ts";
 import { outEvent } from "./projectchat.ts";
 import { recordProjectInfo } from "./projectinfo.ts";
@@ -374,8 +374,7 @@ export function settleRefs(target: string, ids: string[]): void {
 // An answer (not a progress note, not a gateway notice, not a held approval card shown later) settles the owner messages waiting in this conversation.
 function settleAnswer(j: OutJob): void {
 	if ((j.extra.source === undefined || j.extra.source === "orchestrator") && !j.extra.update_key && !j.extra.queued && !j.extra.keepsOpen) {
-		// The answer ends the turn's progress reports here, the web chat's included: none may post after it.
-		void livestatus.stop(j.target);
+		if (!j.extra.keepProgress) void livestatus.stop(j.target);
 		const { done, keep } = settleWaiting(awaiting.get(j.target) ?? [], j.replyTo, isLocal(j.target) && !(j.extra.cross === "dotz_send" && Boolean(j.replyTo)), (convs.forTarget(j.target)?.queue ?? queue).waitingIds(j.target));
 		awaiting.set(j.target, keep);
 		// One truth: a message shown as answered is answered for the prompt queue too (deferred wait, pending.json, restart replay).
@@ -677,18 +676,18 @@ export function rateLimitNotice(target: string, replyTo?: string): void {
 	void out(target, text, replyTo, { source: "gateway", nk: "usage-stop" }).catch(() => undefined);
 }
 
-export async function progress(target: string, key: string, text: string, replyTo?: string, session?: string, cross?: string): Promise<{ delivered: boolean; reason?: string; edited?: boolean }> {
+export async function progress(target: string, key: string, text: string, replyTo?: string, session?: string, cross?: string, ephemeral = false): Promise<{ delivered: boolean; reason?: string; edited?: boolean }> {
 	const inHome = guarded(session, target, cross);
 	if (inHome !== target) [target, replyTo] = [inHome, undefined];
 	const sent = await inOrder(target, async () => {
 		let t = withDoneLive(await localize(stripHandoff(text), target, "orchestrator"));
-		// The label goes in after the status marker ([done] becomes the leading emoji) and after localize (a rewrite must not touch it).
 		if (target === "worklog" && key.startsWith("lane:")) {
 			const prefix = claimPrefix(key.slice(5));
 			const { head, rest } = splitTone(t);
 			if (prefix) t = `${head}${prefix}${dropClaim(rest)}`;
 		}
-		emit("outbox", outEvent({ ts: now(), kind: "out", source: "orchestrator", target, text: t, update_key: key, ...(target === "worklog" && key.startsWith("lane:") ? { wk: "session" } : {}) }, threadHome, threadMail));
+		const ev = outEvent({ ts: now(), kind: "out", source: "orchestrator", target, text: t, update_key: key, ...(target === "worklog" && key.startsWith("lane:") ? { wk: "session" } : {}) }, threadHome, threadMail);
+		if (ephemeral) { emitLive(ev); livestatus.notePreview(target, { ...(ev.channel ? { channel: ev.channel } : {}), ...(ev.conv ? { conv: ev.conv } : {}) }); } else emit("outbox", ev);
 		return t;
 	});
 	if (isLocal(target) || !discord.status.enabled || !route({ target, text: sent, extra: { update_key: key }, replyTo }).messengers.discord) return { delivered: true };
