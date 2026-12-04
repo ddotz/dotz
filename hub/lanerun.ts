@@ -53,6 +53,7 @@ export function sessionRuntime(l: Pick<Lane, "runtime" | "sessionFile">): string
 	if (/\/\.omp\//.test(f)) return "omp";
 	const omoDir = process.env.OMO_CODING_AGENT_DIR;
 	if (/\/\.omo\//.test(f) || (omoDir && f.startsWith(`${omoDir}/`))) return "omo";
+	if (/\/antigravity-cli\/brain\//.test(f)) return "agy";
 	return f.includes("/") ? undefined : "claude";
 }
 export const harnessName = (id: string) => HARNESS_NAMES[id] ?? id;
@@ -242,7 +243,11 @@ export function resumeLane(lane: Lane, text: string): void {
 	}
 	if (lane.interrupted) lane.interrupted.resumed = true;
 	text = withWorktree(lane, text);
-	spawn(lane, true);
+	if (!spawn(lane, true) || !lane.proc) {
+		lane.held = [...(lane.held ?? []), text];
+		persist(lane);
+		return;
+	}
 	prompt(lane, withHeld(lane, text));
 	log(`lane ${lane.name} resumed ${lane.sessionFile} (${runningModel("lane", lane.activeModel || lane.model)})`);
 }

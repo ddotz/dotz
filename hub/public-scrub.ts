@@ -20,6 +20,7 @@ const PATTERNS: [label: string, re: RegExp, mask: string][] = [
 	["token", /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[\w-]{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|ya29\.[\w.-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})|\bBearer\s+[\w.~+/-]{16,}/g, "[토큰]"],
 	["email", /[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g, "[이메일]"],
 	["phone", /(?<![\d.-])(?:\+82[- ]?1|01)[016789][- .]?\d{3,4}[- .]?\d{4}(?![\d-])/g, "[전화번호]"],
+	["business id", /(?<![\d-])\d{3}-\d{2}-\d{5}(?![\d-])/g, "[사업자번호]"],
 	["tailnet host", /\b[\w-]+(?:\.[\w-]+)*\.ts\.net\b/g, "[호스트]"],
 	["private address", /\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}\b/g, "[내부 주소]"],
 	["local path", new RegExp(`(?:/Users/|/home/|[A-Za-z]:\\\\Users\\\\)(?!(?:${PLACEHOLDER_USER})(?:[/\\\\\\s"'\\x60<>)]|$))[^/\\\\\\s"'\\x60<>)]+`, "g"), "~"],
@@ -111,7 +112,10 @@ export function installTerms(dataDir: string): Term[] {
 		} catch {
 			leaves.length = 0; // a broken config is reported by the gateway; secrets and the list below still apply
 		}
-		for (const { path, value } of leaves) if (value.length >= MIN_CONFIG && (IDENTIFYING_KEY.test(path) || NUMERIC_ID.test(value)) && !/_file$/.test(path)) terms.push({ value, label: `config ${path.split(".")[0]}` });
+		for (const { path, value } of leaves) {
+			const minLen = /[\uac00-\ud7a3]/.test(value) ? 2 : MIN_CONFIG;
+			if (value.length >= minLen && (IDENTIFYING_KEY.test(path) || NUMERIC_ID.test(value)) && !/_file$/.test(path)) terms.push({ value, label: `config ${path.split(".")[0]}` });
+		}
 		for (const value of [hostname().replace(/\.local$/, ""), userInfo().username]) if (value.length >= MIN_CONFIG && !GENERIC_MACHINE.test(value)) terms.push({ value, label: "machine or user name" });
 	}
 	if (existsSync(secrets)) {

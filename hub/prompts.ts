@@ -333,7 +333,7 @@ export function createPrompts(deps: PromptDeps) {
 		// meanwhile (2026-10-22 00:32, web 3e7dd934), it still starts as a turn, but that turn's own answer would only repeat the first.
 		// Work another session handed over (dotz_conv send main) carries that session's owner message only as its place: the session's own answer
 		// to the owner does not answer it, only an answer to that same hand-over does (settledKey; 2026-11-23: four of main's answers were dropped).
-		if (current && (!current.from || current.handedId) && isAnswered(settledKey(current))) {
+		if (current && !current.handback && (!current.from || current.handedId) && isAnswered(settledKey(current))) {
 			current.done = true;
 			deps.log(`the prompt for ${current.target ?? "-"} was already answered by a dotz_send; this turn's answer is dropped`);
 		}

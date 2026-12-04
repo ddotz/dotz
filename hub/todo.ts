@@ -33,7 +33,7 @@ function todoOf(line: string): Todo | undefined {
 // GET /api/state asks for every session's list on each call and the page calls it often, while most session files did not change between two calls:
 // the result is kept per file, valid while the size, the time and the last bytes are the same (as `lifecycle` below). Callers only read it.
 const todoCache = new Map<string, { stamp: string; size: number; todo: Todo }>();
-const TODO_CACHE_MAX = 64;
+const TODO_CACHE_MAX = 512;
 
 export function readTodo(file: string | undefined): Todo {
 	if (!file || !existsSync(file)) return { phases: [] };

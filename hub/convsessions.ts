@@ -143,6 +143,7 @@ export function createConvSessions(d: ConvDeps) {
 			env: { DOTZ_CONV: key, DOTZ_LEDGER_FILE: ledgerIn(dir), DOTZ_WORKER_PIN_FILE: join(dir, "worker-pin"), ...(meta.name ? { DOTZ_CONV_NAME: meta.name } : {}), ...(key === QUICK ? { DOTZ_CONV_SCOPE: scopeText(meta) } : {}) },
 			scope: () => scopeText(c.meta),
 			skipOpen: () => owedIds(c.queue),
+			restBlocked: () => c.queue.queued().length > 0 || c.queue.deferredOpen().length > 0,
 			light: key === QUICK,
 			seed: joined => {
 				const owed = owedIds(c.queue);

@@ -72,6 +72,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 	for await (const ev of proc.events) {
 		laneStuck(lane).progress(ev.type, ev);
 		emitEventActivity(source, ev);
+		const wasAborting = lane.ctx.aborting;
 		noteEvent(lane.ctx, ev, portOf(lane));
 		switch (ev.type) {
 			case "alive":
@@ -191,6 +192,9 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				break;
 			}
 			case "compaction":
+				if (ev.state === "error" && (wasAborting || !ev.requested)) {
+					break;
+				}
 				if (ev.state === "error" && requeueRefused(lane.ctx, ev.error)) {
 					log(`lane ${lane.name} compaction refused (${ev.error.slice(0, 120)}); retrying at the next idle point`);
 					// The refusal's own retry is this failure's one retry: a failure of that retry restarts the lane.

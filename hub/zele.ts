@@ -64,7 +64,7 @@ export const watchFlags = (): string[] => accountFlags(watchList());
 const BRIEF_HOUR = Number(zcfg.brief_hour ?? DEFAULTS.zele_brief_hour);
 // Whether mail and calendar run on this install: on in config and the zele CLI is here (mail may live on another machine).
 export const zeleState = (): "on" | "off" | "missing" => (zcfg.enabled === false ? "off" : Bun.which("zele") ? "on" : "missing");
-const MAIL_NOISE = [/coderabbitai\[bot\]/i, /^\s*[[(]광고[\])]/, /mkt@/i, /no-?reply@.*(newsletter|marketing)/i, ...(zcfg.mail_noise ?? []).map(s => new RegExp(s, "i"))];
+const MAIL_NOISE = [/coderabbitai\[bot\]/i, /^\s*[[(]광고[\])]/, /\[AntiSpam\]/i, /개인정보\s*이용\s*내역/i, /약관\s*(?:변경|개정)\s*안내/i, /수신\s*동의\s*여부/i, /mkt@/i, /no-?reply@.*(newsletter|marketing)/i, ...(zcfg.mail_noise ?? []).map(s => new RegExp(s, "i"))];
 const isNoise = (m: Item) => MAIL_NOISE.some(r => r.test(String(m.from ?? "")) || r.test(String(m.subject ?? "")));
 const isHoliday = (ev: Item) => String(ev.calendar ?? "").endsWith("@virtual") || /holiday/i.test(String(ev.calendar ?? ""));
 const isAllDay = (ev: Item) => !/\d{1,2}:\d{2}/.test(String(ev.start ?? ""));

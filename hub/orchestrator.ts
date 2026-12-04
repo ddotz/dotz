@@ -90,7 +90,7 @@ export function orchBusy(o: Pick<typeof orch, "status" | "ctx"> = orch): string 
 // handed with its first prompt (the conversation's recent history), in the steer slot a handover uses; asks: whether the
 // lane questions still waiting for the owner ride along (main only: a conversation answers here and nothing else); model: the
 // conversation's own selector, when the owner picked one (else it inherits main's).
-export type OrchOpts = { key: string; stateFile: string; source: string; keepalive: boolean; env?: Record<string, string>; scope?: () => string; seed?: (joined?: boolean) => string; light?: boolean; skipOpen?: () => Set<string>; asks?: boolean; model?: () => string | undefined };
+export type OrchOpts = { key: string; stateFile: string; source: string; keepalive: boolean; env?: Record<string, string>; scope?: () => string; seed?: (joined?: boolean) => string; light?: boolean; skipOpen?: () => Set<string>; asks?: boolean; model?: () => string | undefined; restBlocked?: () => boolean };
 export function createOrchestrator(opts: OrchOpts) {
 	const who = opts.key === "main" ? "orchestrator" : `conversation session ${opts.key}`;
 	// A conversation's session is handed its own prompts only: another conversation's pending question in it is what made a
@@ -651,7 +651,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	let rotateWhenIdle = false;
 
 	// What the session is doing as far as being at rest goes: the compaction ahead of time and the nightly fresh start read the same facts.
-	const restFacts = (): RestFacts => ({ alive: Boolean(proc), canAbort: Boolean(adapter?.caps.abortCompact), restCompact: Boolean(adapter?.caps.restCompact), idle: orch.status === "idle", switching: rotating || restarting || rotateWhenIdle || pendingRestart || pendingModel, failing: Boolean(orch.error) || errorStreak.stopped, held: held.length + unstarted.length, workers: taskCount(), limitHold: Boolean(resumeTimer), quietMs: Date.now() - lastTurnEnd });
+	const restFacts = (): RestFacts => ({ alive: Boolean(proc), canAbort: Boolean(adapter?.caps.abortCompact), restCompact: Boolean(adapter?.caps.restCompact), idle: orch.status === "idle", switching: rotating || restarting || rotateWhenIdle || pendingRestart || pendingModel, failing: Boolean(orch.error) || errorStreak.stopped, held: held.length + unstarted.length, workers: taskCount(), limitHold: Boolean(resumeTimer), quietMs: Date.now() - lastTurnEnd, ...(opts.restBlocked ? { blocked: opts.restBlocked() } : {}) });
 	// The nightly handover (hygiene.ts, hub/nightly-fresh.ts): the main session every night (orchestrator.nightly_fresh), any session past `limitBytes`.
 	const nightly = createNightly({ who, every: () => opts.key === "main" && cfg.orchestrator?.nightly_fresh !== false, bytes: () => (proc && orch.sessionFile && existsSync(orch.sessionFile) ? statSync(orch.sessionFile).size : undefined), facts: restFacts, stale: () => Boolean(orch.sessionFile && adapter?.summaryStale?.(orch.sessionFile)), compact: () => requestAhead(orch.ctx, compaction.port, who, "nightly fresh start"), ctx: () => orch.ctx, rotate: () => rotate(), open: () => loadLedger(ledgerIn(dirname(opts.stateFile))).length });
 	const nightlyHandover = nightly.ask;
@@ -829,7 +829,6 @@ export function createOrchestrator(opts: OrchOpts) {
 	// Whether this runtime's prompt cache pays for an idle ping (the 구성 view shows the keep-alive only then).
 	const keepaliveSupported = (): boolean => Boolean(adapter?.caps.promptCacheKeepalive);
 	function keepalive(): void {
-		restAhead(orch.ctx, compaction.port, who, restFacts(), compactAt());
 		const idle = Date.now() - lastTurnEnd;
 		if (!proc || !adapter?.caps.promptCacheKeepalive || rotating || orch.status !== "idle" || keepalives >= KEEPALIVE_MAX || errorStreak.stopped) return;
 		if (idle < KEEPALIVE_FROM_MS || idle > KEEPALIVE_TO_MS) return;
@@ -1020,6 +1019,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	const TICK_MS = opts.keepalive ? Math.min(60_000, Math.max(5_000, (KEEPALIVE_TO_MS - KEEPALIVE_FROM_MS) / 2)) : 60_000;
 	let ticker: Timer | undefined;
 	function tick(): void {
+		restAhead(orch.ctx, compaction.port, who, restFacts(), compactAt());
 		if (opts.keepalive) keepalive();
 		compaction.tick();
 		settleRevert(true);

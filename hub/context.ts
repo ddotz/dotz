@@ -70,7 +70,7 @@ export const restGuard = { blocked: (): boolean => false };
 // start (hub/nightly-fresh.ts), so both stop for the same reasons. `switching`: a rotation, restart or model switch is asked for or under way;
 // `failing`: an error banner or an error streak; `held`: held plus unstarted prompts; `limitHold`: a usage-limit resume timer is armed.
 // `canAbort`: a running compaction can be cancelled (OmO); `restCompact`: it cannot, but a compaction at rest is allowed anyway (omp).
-export type RestFacts = { alive: boolean; canAbort: boolean; restCompact?: boolean; idle: boolean; switching: boolean; failing: boolean; held: number; workers: number; limitHold: boolean; quietMs: number };
+export type RestFacts = { alive: boolean; canAbort: boolean; restCompact?: boolean; idle: boolean; switching: boolean; failing: boolean; held: number; workers: number; limitHold: boolean; quietMs: number; blocked?: boolean };
 
 // Why a conversation is not at rest; empty when it is.
 export function restBlockers(f: RestFacts, c: Ctx): string[] {
@@ -83,7 +83,7 @@ export function restBlockers(f: RestFacts, c: Ctx): string[] {
 		[f.limitHold, "a usage-limit resume timer is armed"],
 		[f.held > 0, `${f.held} held or unstarted prompt(s)`],
 		[f.workers > 0, `${f.workers} running worker(s)`],
-		[restGuard.blocked(), "a request is queued, open or deferred"],
+		[f.blocked ?? restGuard.blocked(), "a request is queued, open or deferred"],
 		[f.quietMs < REST_QUIET_MS, "not quiet long enough"],
 	];
 	return why.filter(([on]) => on).map(([, text]) => text);

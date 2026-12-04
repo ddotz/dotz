@@ -59,7 +59,7 @@ export function liftQuotaBlocks(at = clock.now()): number {
 	const blocked = load().blocked;
 	let n = 0;
 	for (const [pool, b] of Object.entries(blocked)) {
-		if (b.why !== "quota" || b.until <= at || !/^anthropic(-subscription)?\//.test(pool)) continue;
+		if (b.why !== "quota" || b.until <= at || pool.startsWith("key:")) continue;
 		delete blocked[pool];
 		n++;
 	}

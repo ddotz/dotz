@@ -194,6 +194,25 @@ export function readLastCompactionSummary(file: string): string | undefined {
 	return undefined;
 }
 
+/** True when a real user/assistant turn came after the last CHECKPOINT (or none exists yet): pre-compact is worthwhile. */
+export function readSummaryStale(file: string): boolean {
+	const tailRead = readTailText(file, 512 * 1024);
+	if (!tailRead) return false;
+	const lines = tailRead.text.trimEnd().split("\n");
+	for (let i = lines.length - 1; i >= 0; i--) {
+		let step: Json;
+		try {
+			step = JSON.parse(lines[i]!);
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+		if (step.type === "CHECKPOINT" && typeof step.content === "string" && step.content.trim()) return false;
+		if (step.type === "USER_INPUT" || step.type === "PLANNER_RESPONSE") return true;
+	}
+	return false;
+}
+
 export function readRecentExchanges(file: string): string | undefined {
 	const tailRead = readTailText(file, 512 * 1024);
 	if (!tailRead) return undefined;

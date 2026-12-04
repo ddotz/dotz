@@ -54,6 +54,8 @@ const STATUS_TOKEN = `(?:\`\\[(?:${STATUS_ALT})\\]\`|\\*\\*\\[(?:${STATUS_ALT})\
 const TOKEN_JOIN = "[ \\t]*[,/·][ \\t]*";
 const MENTION = new RegExp(`(?<![\\w가-힣"'\\[\`*/])${STATUS_TOKEN}(?:${TOKEN_JOIN}${STATUS_TOKEN}){0,7}(?!${TOKEN_JOIN}(?:\`|\\*\\*)?\\[)(?=[,!?…)]|\\.(?![A-Za-z0-9])|[ \\t]+(?!${NAMES_IT})|[ \\t]*$)|(\`[^\`\\n]+\`)`, "gi");
 const plainWords = (line: string): string => (line.includes("[") ? line.replace(MENTION, (m: string, span?: string) => span ?? m.replace(/(?:`|\*\*)?\[([^\]]+)\](?:`|\*\*)?/g, (_, w: string) => MENTION_WORD[TAGS[w.toLowerCase()]!])) : line);
+const CONFIDENCE_TAG = /[ \t]*(?:`\[(High|Medium|Low|Unknown)\]`|\[(High|Medium|Low|Unknown)\])(?=[ \t.,!?;:)\n]|$)/g;
+const cleanOwnerProse = (line: string): string => plainWords(line).replace(CONFIDENCE_TAG, "");
 // A tone marker may stand before `[later]` (it is the message's tone, stripLater keeps it).
 const LATER_EDGES = edges("later", `(?:\\[(?:${STATUS_WORDS})\\][ \\t]*)*`);
 
@@ -102,7 +104,7 @@ function stripWords(text: string, w: typeof CONTROL, full: boolean, own = true):
 		if (full && out[tail]!.trim() === "-" && out.slice(0, tail).some(l => l.trim())) out[tail] = "";
 		else out[tail] = out[tail]!.replace(w.close, m => (full && FAIL_WORD.test(m) ? ` ${TONE_EMOJI.fail}` : ""));
 	}
-	if (full) for (const i of prose) out[i] = plainWords(out[i]!);
+	if (full) for (const i of prose) out[i] = cleanOwnerProse(out[i]!);
 	return out.join("\n");
 }
 // `own`: the opening marker is the message's tone, read elsewhere; parseTone has already taken that one off.

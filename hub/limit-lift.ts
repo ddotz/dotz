@@ -209,8 +209,8 @@ async function checkRole(role: Role, paused: boolean, resume: boolean, models: s
 export async function checkUsageLimit(resume = true): Promise<boolean> {
 	const pausedSessions = liftEnv.sessions().filter(s => s.limitPaused());
 	const orch = pausedSessions.length > 0;
-	const lanes = resume && liftEnv.lanes.paused() > 0;
 	const a = await checkRole("orchestrator", orch, resume, pausedSessions.map(s => s.limitModel()));
+	const lanes = resume && liftEnv.lanes.paused() > 0;
 	const b = resume ? await checkRole("lane", lanes, resume, liftEnv.lanes.models()) : false;
 	return a || b;
 }

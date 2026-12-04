@@ -21,6 +21,7 @@ import { askText, cardFilePaths, stageCardFiles } from "./draft-attach.ts";
 import { composeMail, type MailCliDeps } from "./mail-cli.ts";
 import { manualDraft } from "./mail-manual.ts";
 import { mailByKey } from "./mail.ts";
+import { addressesOf } from "./reply-draft.ts";
 import { getDraft, listDrafts, patchDraft } from "./reply-mail.ts";
 import type { DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { parseTone, stripHandoff } from "./tone.ts";
@@ -186,9 +187,12 @@ export function withLeft(text: string, left: number, pos?: CardPos): string {
 // posted one per turn, so none was ever held and the queue alone could not count them).
 const NUMBERED = /\((\d{1,4})\s*\/\s*(\d{1,4})\)/;
 export function numberedOf(text: string): CardPos | undefined {
-	const m = NUMBERED.exec(text.split("\n", 1)[0] ?? "");
-	const k = Number(m?.[1]), total = Number(m?.[2]);
-	return m && k >= 1 && k <= total ? { k, total } : undefined;
+	for (const line of text.split("\n", 5)) {
+		const m = NUMBERED.exec(line);
+		const k = Number(m?.[1]), total = Number(m?.[2]);
+		if (m && k >= 1 && k <= total) return { k, total };
+	}
+	return undefined;
 }
 
 /** The card's name: its first line without its tone tag, or its decision question (without the ref tag) when that line is no prose (a `[file]` line, a quote, a note): what a pointer to it or the bot's list of waiting cards names it by. */
@@ -214,8 +218,9 @@ async function replyDraftOf(key: string, d: DraftApproval): Promise<DraftRec> {
 
 /** A mail written outside any mail thread: a new mail draft (the same one composeMail makes) when it goes to one plain address; the pending one of the same recipient and subject takes a revised card's text. */
 async function composeDraftOf(d: DraftApproval, deps: MailCliDeps): Promise<DraftRec> {
-	const to = d.to.trim();
-	if (!PLAIN_ADDRESS.test(to) || !d.subject?.trim()) throw new Error("받는이가 주소 하나이고 제목이 있어야 새 메일 초안이 돼요");
+	const addrs = addressesOf(d.to.trim());
+	if (addrs.length !== 1 || !PLAIN_ADDRESS.test(addrs[0]!) || !d.subject?.trim()) throw new Error("받는이가 주소 하나이고 제목이 있어야 새 메일 초안이 돼요");
+	const to = addrs[0]!;
 	const pending = listDrafts().find(x => x.compose && x.status === "pending" && x.to === to && x.subject === d.subject!.trim() && !x.origin);
 	if (pending) {
 		patchDraft(pending.id, { body: d.body });

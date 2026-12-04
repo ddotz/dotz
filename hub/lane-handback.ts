@@ -13,6 +13,7 @@ export function handBackToLane(lane: string, from: string, text: string): void {
 	recordHanded({ to: laneKey(lane), from, text, handback: true });
 	const l = lanes.get(lane);
 	if (!l) return log(`${laneKey(lane)} is gone; main's answer to its request was not delivered`);
+	if (l.ownerStopped || (l.status === "exited" && !l.proc)) return log(`${laneKey(lane)} is stopped; main's answer was recorded without restarting it`);
 	l.handedBack = true;
 	try {
 		sendToLane(lane, `${msg().handbackLead} ${text}`, undefined, true);

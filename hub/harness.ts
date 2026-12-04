@@ -287,15 +287,15 @@ export async function harnessGraph(opts: { terminals?: number; light?: boolean }
 	const working = laneList.filter(l => l.status === "working" || l.status === "starting").length;
 	const schedules = listSchedules();
 	const watches = allWatches();
-	const failing = watches.filter(w => w.state.fails >= 2).length;
+	const failing = watches.filter(w => w.state.fails >= FAIL_ALERT_AFTER).length;
 	const setups = listSetups();
 	const maxActive = typeof disk.lanes?.max_active === "number" ? disk.lanes.max_active : laneSlotsNow();
 	// The worker guard of the harness that runs dotz: the owner's original orchestrator-guard.ts in that harness's extension
 	// folder wins (dotz's port then steps aside); otherwise dotz's port (extension/guard.ts) rides on every OmO and omp process.
 	const hx = activeHarness();
 	const guardOriginal = hx.ids.filter(i => Object.hasOwn(EXTENSION_DIRS, i)).map(i => join(EXTENSION_DIRS[i](), "orchestrator-guard.ts")).find(f => existsSync(f));
-	const guardOn = Boolean(guardOriginal) || hx.ids.some(i => i === "omo" || i === "omp" || i === "agy");
-	const guardShown = guardOriginal ? guardOriginal.replace(homedir(), "~") : hx.ids.some(i => i === "omo" || i === "omp") ? "dotz/extension/guard.ts" : "dotz/hub/runtime/agy-deny-hook.ts";
+	const guardOn = Boolean(guardOriginal) || hx.ids.some(i => i === "omo" || i === "omp" || i === "agy" || i === "claude");
+	const guardShown = guardOriginal ? guardOriginal.replace(homedir(), "~") : hx.ids.some(i => i === "omo" || i === "omp") ? "dotz/extension/guard.ts" : hx.ids.includes("agy") ? "dotz/hub/runtime/agy-deny-hook.ts" : "dotz/hub/runtime/claude-deny-hook.ts";
 	// The work guard's rules as this install configures them (config.json guard, extension/guard-config.ts).
 	const g = loadGuardConfig(DATA_DIR);
 	const expensiveOn = g.ask_before_expensive;

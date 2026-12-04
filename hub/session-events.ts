@@ -244,7 +244,11 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 		const rawModel = asStr(o.model) ?? "";
 		const model = rawModel ? (rawModel.includes("/") ? rawModel : `agy/${rawModel}`) : (lastModel || "agy/unknown");
 		if (lastModel && rawModel && model !== lastModel) onEvent({ kind: "model_change", ts, model });
-		if (rawModel) lastModel = model;
+		if (rawModel) {
+			const eff = /-(minimal|low|medium|high|xhigh|max)$/i.exec(rawModel)?.[1]?.toLowerCase();
+			if (eff && model !== lastModel) onEvent({ kind: "thinking_change", ts, level: eff });
+			lastModel = model;
+		}
 		const input = asNum(o.input_tokens);
 		const cr = asNum(o.cache_read_tokens);
 		const out = asNum(o.output_tokens);

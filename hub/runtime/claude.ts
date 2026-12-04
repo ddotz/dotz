@@ -235,6 +235,10 @@ export class ClaudeFrames {
 	private result(f: Frame, out: AgentEvent[]): void {
 		const usage = f.modelUsage && typeof f.modelUsage === "object" ? (f.modelUsage[this.model ?? ""] ?? Object.values(f.modelUsage)[0]) : undefined;
 		if (!this.autocompact && typeof usage?.contextWindow === "number" && usage.contextWindow > 0) out.push({ type: "usage", window: usage.contextWindow });
+		const u = f.usage && typeof f.usage === "object" ? f.usage : undefined;
+		const tokens = u ? (Number(u.input_tokens) || 0) + (Number(u.output_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0) : 0;
+		const usd = typeof f.total_cost_usd === "number" && f.total_cost_usd > 0 ? f.total_cost_usd : undefined;
+		if (tokens > 0 || usd !== undefined) out.push({ type: "spend", tokens, ...(usd !== undefined ? { usd } : {}) });
 		const wasCompacting = this.compacting;
 		const aborted = this.aborting || /abort/i.test(String(f.terminal_reason ?? ""));
 		this.busy = false;
@@ -563,7 +567,7 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined, h
 
 const base: RuntimeAdapter = {
 	id: "claude",
-	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: true, ownerHooks: true, doneGate: "plugin" },
+	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: true, contextLimit: "compact", restCompact: true, ownerHooks: true, doneGate: "plugin" },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;

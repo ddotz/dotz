@@ -84,7 +84,12 @@ const MAX_DELAY = 2 ** 31 - 1;
 function arm(s: Schedule): void {
 	clearTimeout(timers.get(s.id));
 	if (s.paused) return;
-	const delay = Math.max(0, Date.parse(s.at) - Date.now());
+	const atMs = Date.parse(s.at);
+	if (!Number.isFinite(atMs)) {
+		log(`schedule ${s.id} has invalid at (${String(s.at)}); skipping arm`);
+		return;
+	}
+	const delay = Math.max(0, atMs - Date.now());
 	timers.set(s.id, setTimeout(() => (delay > MAX_DELAY ? arm(s) : fire(s)), Math.min(delay, MAX_DELAY)));
 }
 
@@ -186,6 +191,7 @@ export function patchSchedule(id: string, input: { name?: unknown; every_minutes
 	if (!s) throw new Error(`no schedule ${id}`);
 	const name = input.name === undefined ? s.name : nameOf(input.name);
 	const every = input.every_minutes === undefined ? s.every_minutes : input.every_minutes === null ? undefined : everyMinutes(input.every_minutes);
+	if (every !== undefined && every < MIN_EVERY_MINUTES) throw new Error(`every_minutes must be at least ${MIN_EVERY_MINUTES}`);
 	const text = input.text === undefined ? s.text : typeof input.text === "string" ? input.text.trim() : "";
 	if (!text) throw new Error("text must be a non-empty string");
 	const at = input.at === undefined ? Date.parse(s.at) : typeof input.at === "string" ? Date.parse(input.at) : Number.NaN;

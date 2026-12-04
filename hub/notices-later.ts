@@ -1,6 +1,6 @@
 import { now, TZ } from "./config.ts";
 import { msg } from "./i18n.ts";
-import { settleExpiredQuestions } from "./notices-answers.ts";
+import { cancelHold, settleExpiredQuestions } from "./notices-answers.ts";
 import { cardKind, expiresAtOf, plainCard } from "./notices-decisions.ts";
 import { cardConv } from "./notices-schedule.ts";
 import { sweepJudging } from "./notices-judging.ts";
@@ -70,6 +70,7 @@ export function laterNotice(id: unknown, body: { for?: unknown }): CardReply {
 	const w = waitingCard(id);
 	if ("refused" in w) return w.refused;
 	const { item } = w, d = item.decision!, at = now();
+	cancelHold(item);
 	const until = span === "hour" ? Date.parse(at) + HOUR_MS : nextMorning(Date.parse(at));
 	d.later_until = new Date(until).toISOString();
 	if (d.expires_at && d.expires_at <= d.later_until) {

@@ -10,7 +10,7 @@
   display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--layer); color: var(--fg-2);
 }
 :is(#settings, #notifications, #display, #update, #runtime, #messengers, #devices, #webaccess) .li > .lead:has(> .ic) .ic { width: 16px; height: 16px; }
-:is(#notifications, #update, #runtime) .hs-sw::before { content: ""; position: absolute; inset: -12px -4px; }
+.hs-sw::before { content: ""; position: absolute; inset: -12px -4px; }
 
 /* a state said once at a row's right: the dot and its word */
 #models .fb-sw, #context .cx-state { display: inline-flex; align-items: center; gap: var(--sp-15); }

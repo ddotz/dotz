@@ -1,13 +1,13 @@
 // Answering, ignoring and reopening decisions, login requests, expiry. A part of the notice store split out of hub/notices.ts, code unchanged.
 import { log, now } from "./config.ts";
 import { detailOf, unnumbered } from "./choices.ts";
-import { DRAFT_BODY_MAX, draftActionOf, draftNeedsText } from "./draft-approval.ts";
+import { DRAFT_BODY_MAX, draftActionOf, draftNeedsText, questionRef } from "./draft-approval.ts";
 import type { Upload } from "./files.ts";
 import type { Decision, DecisionOpt, HeldAnswer, Notice, OwnerSaid } from "./notices-types.ts";
 import { msg } from "./i18n.ts";
 import { tellAsker } from "./notices-tell.ts";
 import { closedHooks, decisionHooks, reopenedHooks } from "./notices-wiring.ts";
-import { TEXT_MAX, clean, closedInfo, isOpenDecision, laterOn, needsAnswer, twinOf } from "./notices-rules.ts";
+import { TEXT_MAX, clean, closedInfo, editChainCard, isOpenDecision, laterOn, needsAnswer, twinOf } from "./notices-rules.ts";
 import { broadcast } from "./notices-read.ts";
 import { cardKind, expiresAtOf, holds, plainCard, sending } from "./notices-decisions.ts";
 import { finishOnStop } from "./shutdown.ts";
@@ -29,6 +29,21 @@ export function settleExpiredQuestions(at = now()): number {
 		settleDecision(i, "", at, true, { how: "expired" });
 	}
 	return hit.length;
+}
+
+/** A card only the owner may settle: send approval, draft ref, stronger-model request, login request, or edit chain. */
+export const ownerOnlyCard = (card: Notice): boolean => {
+	const d = card.decision;
+	return !!d && (["send", "auth"].includes(cardKind(d)) || editChainCard(card) || questionRef(card.title) !== undefined || d.options.some(o => !!escalations()?.answers({ to: d.to, label: o.label })));
+};
+
+/** Cancels a pending 5-second answer hold when the owner postpones or ignores the card before delivery. */
+export function cancelHold(item: Notice): void {
+	const h = holds.by.get(item.id);
+	if (!h) return;
+	clearTimeout(h.timer);
+	holds.by.delete(item.id);
+	delete item.decision?.hold;
 }
 
 /** The open card `id` answered by the gateway's own path (a batch answer, a send the gateway runs): its queue shows the next card. */
@@ -123,7 +138,7 @@ async function holdDecision(item: Notice, label: string, payload: Parameters<Dec
 	const pick = payload.picks?.[0], typed = pick ? { n: pick.n, ...(pick.note ? { note: pick.note } : {}) } : { note: label };
 	const until = Date.now() + ANSWER_HOLD_MS;
 	const deliver = async (): Promise<void> => {
-		if (!isOpenDecision(item) || !items.includes(item)) {
+		if (!isOpenDecision(item) || laterOn(item.decision) || !items.includes(item)) {
 			delete item.decision?.hold;
 			return;
 		}
@@ -262,6 +277,7 @@ export function ignoreNotice(id: unknown): { status: number; body: Record<string
 	if ((item.decision && cardKind(item.decision) === "auth") || item.waits === "login") return { status: 409, body: { code: "login", error: msg().auth.noIgnoreLogin } };
 	const at = now(), group = askGroup(item, false);
 	for (const n of group) {
+		cancelHold(n);
 		n.ignored = at;
 		n.read = true;
 		if (n.decision?.state !== "open") continue;

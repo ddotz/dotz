@@ -407,10 +407,8 @@ async function runOnce(w: Watch): Promise<void> {
 		const { code, output } = res;
 		const timedOut = "timedOut" in res && res.timedOut === true;
 		killers.delete(w.id);
-		if (cancelled.delete(w.id)) {
-			log(`watch ${w.name}: the running check was cancelled for a fresh approved run`);
-			return;
-		}
+		if (cancelled.delete(w.id)) return log(`watch ${w.name}: the running check was cancelled`);
+		if (!items.includes(w)) return;
 		const verifying = healChecking.delete(w.id);
 		w.state.lastRun = now();
 		w.state.nextAt = undefined;
@@ -693,6 +691,8 @@ export function removeWatch(idOrName: string): boolean {
 	if (i < 0) return false;
 	clearTimeout(timers.get(items[i].id));
 	timers.delete(items[i].id);
+	const kill = killers.get(items[i].id);
+	if (kill) { cancelled.add(items[i].id); killers.delete(items[i].id); kill(); }
 	stopHeal(items[i].id);
 	healNotes.delete(items[i].id);
 	healChecking.delete(items[i].id);

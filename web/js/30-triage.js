@@ -139,7 +139,7 @@ function tqRowNode(i) {
       tqPaint();
     } });
   const row = RA.fix.has(i.ref) ? el("div", { class: "tq-row", "data-ref": i.ref }, rqItemCard(it)) : el("div", { class: "tq-row", role: "group", "data-ref": i.ref },
-    el("div", { class: "tq-line" }, el("span", { class: "tq-who", text: (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || d.to }), el("span", { class: "tq-app", text: it.label }), st ? el("span", { class: "tq-st", text: TQ_ST[st] ? TX(TQ_ST[st], { n: 0 }) : "" }) : null),
+    el("div", { class: "tq-line" }, el("span", { class: "tq-who", text: (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || d.to }), el("span", { class: "tq-app", text: it.label }), st ? el("span", { class: `tq-st${st === "failed" || st === "unsure" ? " err" : ""}`, text: st === "dropped" ? TX("decision.not_sent") : TQ_ST[st] ? TX(TQ_ST[st], st === "undo" ? { n: Math.max(0, Math.ceil(((it.send.until || 0) - Date.now()) / 1000)) } : {}) : "" }) : null),
     it.original && it.original.text ? el("div", { class: "rq-orig tq-og", "data-k": "orig", title: it.original.text, text: it.original.text }) : null,
     el("div", { class: "tq-tx", text: d.text }), rqAttachNode(d.attachments), (d.attachIssues || []).length ? rqAttachWarnNode(d.attachIssues) : null,
     ...(d.mail ? [el("div", { class: "tq-ml", "data-k": "mail" }, icon("mail"), el("span", { text: [TX("decision.mail.along"), d.mail.to, d.mail.subject].filter(Boolean).join(" · ") })), rqAttachNode(d.mail.attachments)] : []),

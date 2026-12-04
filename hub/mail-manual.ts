@@ -10,6 +10,7 @@ import { instanceOf } from "./reply-model.ts";
 import { dataDir, validApp, webmailSite } from "./reply-mail.ts";
 import { addStagedBytes, removeStagedFile, stagedFiles, type StagedFile } from "../features/reply-drafts/lib/staged.ts";
 import { addDraft, getDraft, listDrafts, newId, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
+import { addressesOf } from "./reply-draft.ts";
 import { DATA_DIR } from "./config.ts";
 
 const WEBMAIL = /^webmail[:/-]([a-z0-9-]+)$/;
@@ -90,6 +91,8 @@ export function manualDraft(i: ManualIn): Manual {
 		return { ok: false, error: `첨부파일을 붙이지 못했어요: ${(error as Error).message}`, code: 400 };
 	}
 	const subject = text(i.subject, 300) || (mail ? `Re: ${mail.subject}` : "");
+	const mailPeople = mail ? new Set([...addressesOf(mail.from), ...addressesOf(mail.to), ...addressesOf(mail.cc), ...addressesOf(mail.replyTo)]) : undefined;
+	const explicitForward = Boolean(mail && (/^(?:fw|fwd)\s*:/i.test(subject) || addressesOf(to).some(a => !mailPeople!.has(a))));
 	const rec: DraftRec = {
 		id,
 		kind: "mail",
@@ -100,6 +103,7 @@ export function manualDraft(i: ManualIn): Manual {
 		ref: mail ? mail.key : `compose-${id.toLowerCase()}`,
 		...(mail ? {} : { compose: true }),
 		...(mail?.account ? { account: mail.account } : {}),
+		...(explicitForward ? { ownerRecipients: true as const } : {}),
 		to,
 		...(cc ? { cc: [cc] } : {}),
 		...(subject ? { subject } : {}),
@@ -108,7 +112,7 @@ export function manualDraft(i: ManualIn): Manual {
 		created: new Date().toISOString(),
 		changes: [],
 		questions: [],
-		item: { kind: "mail", app, from: mail?.from ?? "", text: "" },
+		item: { kind: "mail", app, from: mail?.from ?? "", ...(mail?.to ? { to: mail.to } : {}), ...(mail?.cc ? { cc: mail.cc } : {}), ...(mail?.replyTo ? { replyTo: mail.replyTo } : {}), text: "" },
 	};
 	addDraft(rec);
 	return { ok: true, rec, app, attachments: stagedFiles(rec.id) };

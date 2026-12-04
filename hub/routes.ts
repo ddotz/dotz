@@ -207,7 +207,8 @@ function stateRuns(): Record<string, RunState> {
 	});
 	const lanesOut: Record<string, RunState> = {};
 	for (const lane of lanes.values()) {
-		const source = `lane:${lane.name}`, items = activityItems(source), workers = runningOmoWork(lane.sessionFile);
+		const source = `lane:${lane.name}`, items = activityItems(source), live = lane.status !== "exited" || Boolean(lane.proc);
+		const workers = live ? runningOmoWork(lane.sessionFile) : [];
 		lanesOut[source] = runState({
 			status: lane.status,
 			since: turnStart(source, lane.startedAt),
@@ -222,7 +223,7 @@ function stateRuns(): Record<string, RunState> {
 			resuming: lane.resuming,
 			lastAnswer: lane.lastText, acted: lastTurnActed(items),
 			compacting: compactingNow(lane.ctx),
-			watching: laneWatching(lane),
+			watching: live ? laneWatching(lane) : undefined,
 			todos: openTodos(laneTodo(lane)),
 			now: nowMs,
 		});
@@ -335,6 +336,16 @@ setReplyBot((to, text, agent) => deliverAnswer({ to, text, picks: [], notice: ""
 const agentKakaoOwnerOnly = (req: Request, url: URL, peer: string): Response | undefined =>
 	req.method === "POST" && /^\/api\/kakao\/chat\/[^/]+\/(send|ask\/drop)$/.test(url.pathname) && agentCall(req, peer) ? json({ ok: false, code: "owner_only", error: "오너만 할 수 있어요" }, 403) : undefined;
 
+let manifestMemo: { key: string; body: string } | undefined;
+function manifestBody(file: string): string {
+	const i18n = manifestI18n(NAME), key = `${NAME}:${JSON.stringify(i18n)}`;
+	if (manifestMemo?.key === key) return manifestMemo.body;
+	const m = JSON.parse(committedText(file) ?? readFileSync(join(import.meta.dir, "..", "web", file), "utf8"));
+	const body = JSON.stringify({ ...m, name: NAME, short_name: NAME, ...i18n, gateway: "dotz" });
+	manifestMemo = { key, body };
+	return body;
+}
+
 export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile }: RestartHooks): (req: Request, srv?: Server<unknown>) => Promise<Response> {
 	const setupGate = createSetupGate({ dir: DATA_DIR, localHeaders: () => localLogin.sessionHeaders(), restart: () => void restartGatewayNow(), providers: routeSettings, log });
 	// Before any onboarding route can run: the real browser/exec, a gateway restart only after a flow changed config, and the live web-access switch.
@@ -355,9 +366,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		const appFile = req.method === "GET" || req.method === "HEAD" ? APP_FILES[url.pathname] : undefined;
 		// The install name is the owner's assistant name, not the project's; `gateway` is what another computer recognises a gateway by (hub/peers.ts).
 		if (appFile && url.pathname === "/manifest.webmanifest") {
-			const m = JSON.parse(committedText(appFile[0]) ?? readFileSync(join(import.meta.dir, "..", "web", appFile[0]), "utf8"));
-			const body = JSON.stringify({ ...m, name: NAME, short_name: NAME, ...manifestI18n(NAME), gateway: "dotz" });
-			return new Response(req.method === "HEAD" ? null : body, { headers: { "Content-Type": appFile[1], "Cache-Control": "no-cache" } });
+			return new Response(req.method === "HEAD" ? null : manifestBody(appFile[0]), { headers: { "Content-Type": appFile[1], "Cache-Control": "no-cache" } });
 		}
 		if (appFile) return new Response(req.method === "HEAD" ? null : url.pathname === "/sw.js" ? swScript(committedText(appFile[0]) ?? readFileSync(join(import.meta.dir, "..", "web", appFile[0]), "utf8")) : committedText(appFile[0]) ?? Bun.file(join(import.meta.dir, "..", "web", appFile[0])), { headers: { "Content-Type": appFile[1], "Cache-Control": url.pathname === "/sw.js" || url.pathname.endsWith(".webmanifest") ? "no-cache" : "public, max-age=86400" } });
 		// The other gateways read this computer's chosen name here (hub/peers.ts); it is a display name, no secret, so it is public like the manifest.

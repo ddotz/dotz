@@ -122,6 +122,7 @@ export type Activity = {
 	is_error?: boolean;
 };
 const ACTIVITY_MAX = 300;
+const ACTIVITY_SOURCES_MAX = 64;
 const activity = new Map<string, Activity[]>();
 
 // Every frame carries an id "<boot>-<seq>"; the last REPLAY_MAX frames are kept so a client that reconnects with
@@ -209,7 +210,20 @@ function push(sub: ReadableStreamDefaultController<string>, chunk: string): void
 
 export function emitActivity(event: Activity): void {
 	let ring = activity.get(event.source);
-	if (!ring) activity.set(event.source, (ring = []));
+	if (ring) {
+		activity.delete(event.source);
+		activity.set(event.source, ring);
+	} else {
+		if (activity.size >= ACTIVITY_SOURCES_MAX) {
+			for (const k of activity.keys()) {
+				if (k !== "orchestrator") {
+					activity.delete(k);
+					break;
+				}
+			}
+		}
+		activity.set(event.source, (ring = []));
+	}
 	ring.push(event);
 	if (ring.length > ACTIVITY_MAX) ring.shift();
 	broadcast(event);

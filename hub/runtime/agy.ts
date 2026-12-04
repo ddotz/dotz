@@ -28,7 +28,7 @@ import { createFinalGuard } from "./agy-final-guard.ts";
 import { BORN_IN, fileLoginBlocked, ownerGeminiDir } from "./agy-home.ts";
 import { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, installPlugin, mcpServers } from "./agy-launch.ts";
 import { clipResult, promptBlocks, textOf, toolResultText, toolRow } from "./agy-prompt.ts";
-import { pollSubagentTranscript, readLastCompactionSummary, readRecentExchanges, scanParentTranscript, subagentToolConvId, type TrackedSubagent } from "./agy-subagents.ts";
+import { pollSubagentTranscript, readLastCompactionSummary, readRecentExchanges, readSummaryStale, scanParentTranscript, subagentToolConvId, type TrackedSubagent } from "./agy-subagents.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import type { Probes } from "./claude-probes.ts";
 import { agyBin, detectBinary } from "./detect.ts";
@@ -42,7 +42,7 @@ type Message = { jsonrpc: "2.0"; id?: number | string; method?: string; params?:
 export { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, installPlugin, mcpServers, promptBlocks };
 
 const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn: "stop", max_tokens: "length", cancelled: "aborted" };
-const AGY_QUOTA_BANNER_RE = /^⚠\s*(?:individual\s+)?quota\s+reached\b/i;
+const AGY_QUOTA_BANNER_RE = /^⚠\ufe0f?\s*(?:individual\s+)?quota\s+reached\b/i;
 const WAKE_UPDATES = new Set(["agent_thought_chunk", "agent_message_chunk", "tool_call"]);
 
 /** session/update notifications -> events, and the turn around them; the process class owns the requests. */
@@ -309,6 +309,11 @@ export function recentExchanges(ref: string, file = BORN_IN.test(ref) ? ref : tr
 /** The latest CHECKPOINT summary from a saved agy transcript, kept across rotations. */
 export function lastCompactionSummary(ref: string, file = BORN_IN.test(ref) ? ref : transcriptOf(sessionIdOf(ref))): string | undefined {
 	return /^[0-9a-f-]{36}$/.test(sessionIdOf(ref)) ? readLastCompactionSummary(file) : undefined;
+}
+
+/** True when a real turn happened after the latest CHECKPOINT in `ref`. */
+export function summaryStale(ref: string, file = BORN_IN.test(ref) || ref.endsWith(".jsonl") ? ref : transcriptOf(sessionIdOf(ref))): boolean {
+	return ref.endsWith(".jsonl") || /^[0-9a-f-]{36}$/.test(sessionIdOf(ref)) ? readSummaryStale(file) : false;
 }
 
 type Pending = { method: string; prompt?: boolean };
@@ -768,7 +773,7 @@ class AgyProcess implements AgentProcess {
 
 const base: RuntimeAdapter = {
 	id: "agy",
-	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", ownerHooks: true, modeInSystem: true, doneGate: "agy-plugin", imageGen: { model: AGY_IMAGE_MODEL } },
+	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", restCompact: true, ownerHooks: true, modeInSystem: true, doneGate: "agy-plugin", imageGen: { model: AGY_IMAGE_MODEL } },
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		const { cmd, env, geminiDir } = agyLaunch(o);
@@ -778,6 +783,7 @@ const base: RuntimeAdapter = {
 	runsOn: selector => `agy/${agyModel(selector)}`,
 	recentExchanges,
 	lastCompactionSummary,
+	summaryStale,
 	detect: () => detectBinary(agyBin()),
 	harnessBlocked: () => fileLoginBlocked(),
 };

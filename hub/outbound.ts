@@ -49,7 +49,7 @@ import { agyWords, OMO_WORDS, ompWords, runName, type WorkerWords } from "./work
 import { dropClaim, resolvesOf, splitTone, stripHandoff, stripLater, stripProjectInfo, stripResolves } from "./tone.ts";
 import { isLate, isSnowflake, lateQuote, lateRequestId, replyRef, snowflakeTime, withQuote } from "./threads.ts";
 import { handMailKey, keepBrief } from "./draft-approval.ts";
-import { allNotices, draftCardsOf, keepOpen, markCardShown, markCardsPosted, markDraftPosted, markJudging, onDecision, onDecisionClosed, onDecisionReopened, onDraftCardRefreshed, openDraftCards, openDraftRefs, openDraftText, orchestratorAnswered, resolveNotices, reviseDraftCard, rewriteOpenDraft, SessionEnded, untouchedChoices } from "./notices.ts";
+import { allNotices, draftCardsOf, keepOpen, markCardShown, markCardsPosted, markDraftPosted, markJudging, onDecision, onDecisionClosed, onDecisionReopened, onDraftCardRefreshed, openDraftCards, openDraftRefs, openDraftText, orchestratorAnswered, ownerOnlyCard, resolveNotices, reviseDraftCard, rewriteOpenDraft, SessionEnded, untouchedChoices } from "./notices.ts";
 import type { OwnerSaid } from "./notices-types.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
 import { askerLines, askerNotes } from "./asker-notes.ts";
@@ -297,7 +297,7 @@ function noteProjectInfo(target: string, text: string): void {
 // `session`'s conversations, "*" for every one. A line that names nothing closes nothing and leaves one line in hub.log. The line itself is stripped for the owner (tone.ts).
 function settleResolves(text: string, session: string, replyTo?: string): void {
 	for (const words of resolvesOf(text)) {
-		const r = resolveNotices(words === "*" ? { all: true } : { match: words }, conv => convs.keyOf(conv ?? "") === session, undefined, ownerSaid(replyTo));
+		const r = resolveNotices(words === "*" ? { all: true } : { match: words }, conv => convs.keyOf(conv ?? "") === session, ownerOnlyCard, ownerSaid(replyTo));
 		if (!r.resolved) log(`resolves line of ${session} matched no open question: ${words.slice(0, 80)}`);
 	}
 }

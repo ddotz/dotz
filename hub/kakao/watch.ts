@@ -61,7 +61,13 @@ export async function runWatch(deps: WatchDeps): Promise<WatchResult> {
 	mkdirSync(stateDir, { recursive: true });
 	const file = (name: string) => join(stateDir, name);
 	// Held rooms need another run even when the database did not change.
-	const held: Record<string, string> = JSON.parse(readText(file("held.json")) ?? "{}");
+	let held: Record<string, string> = {};
+	try {
+		const parsed = JSON.parse(readText(file("held.json")) ?? "{}");
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) held = parsed as Record<string, string>;
+	} catch (e) {
+		console.error(`kakao held.json unreadable, resetting: ${(e as Error).message}`);
+	}
 	const lastText = readText(file("last-id"))?.trim();
 
 	const sig = deps.dbFiles ? signature(deps.dbFiles) : undefined;
@@ -121,14 +127,16 @@ export async function runWatch(deps: WatchDeps): Promise<WatchResult> {
 	const maxPerRun = config.max_per_run ?? 10;
 	const nextHeld: Record<string, string> = {};
 	const lines: string[] = [];
+	let dispatched = 0;
 	for (const [chatId, batch] of batches) {
 		const first = batch[0]?.logId as string;
 		const newest = Math.max(...batch.map((r) => sentAtMs(r.sentAt)));
 		const settled = chatId in held || now() - newest >= settleMs;
-		if (!settled || lines.length >= maxPerRun) {
+		if (!settled || dispatched >= maxPerRun) {
 			nextHeld[chatId] = first;
 			continue;
 		}
+		dispatched++;
 		const last = batch[batch.length - 1]?.logId as string;
 		if (deps.draft) {
 			// Drafted by the gateway's one generator; a room it did not take is tried again on the next run, never handed to the bot.

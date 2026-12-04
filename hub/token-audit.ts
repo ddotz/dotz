@@ -576,7 +576,8 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 	const medTok = median(prior.map(d => d.tokens));
 	const medCost = median(prior.map(d => d.cost));
 	if (prior.length >= 3 && (total > 2 * medTok || totalCost > 2 * medCost)) {
-		const top = [...results].sort((a, b) => b.cost - a.cost).slice(0, 3).map(s => `${s.src.label} ${M(s.tokens)}`).join(", ");
+		const byTok = total / Math.max(1, medTok) >= totalCost / Math.max(1e-6, medCost);
+		const top = [...results].sort((a, b) => (byTok ? b.tokens - a.tokens || b.cost - a.cost : b.cost - a.cost || b.tokens - a.tokens)).slice(0, 3).map(s => `${s.src.label} ${M(s.tokens)}`).join(", ");
 		findings.push({ flag: true, kind: "급증", who: "전체", tip: "상위 세션 확인", what: `합계가 7일 중앙값의 ${(total / Math.max(1, medTok)).toFixed(1)}배`, amount: `${M(total)} tok (${usd(totalCost)}) vs 중앙값 ${M(medTok)} (${usd(medCost)})`, save: 0, evidence: `상위: ${top}` });
 	}
 	// 🔁: flagged today and on every day since yesterday back (consecutive days) for the same class
