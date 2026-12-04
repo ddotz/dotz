@@ -30,8 +30,12 @@ const mxSync = () => { monSigReset(); const box = $("#mon-timeline"); if (box) b
 // A box picked in the panel beside an open mail (30-mailboxes.js mxTwo) goes back to that box's list; on the list it filters it in place.
 const mxBox = id => { MX.box = id; MX.scr = ""; if (current === "chat") { monFromTop(); go("monitoring", MON.sel); } else mxSync(); };
 const mxPick = a => { MX.acct = a; MX.box = "all"; MX.scr = ""; mxSync(); };
-const mxNew = () => { if (typeof mxOpenNew === "function") mxOpenNew(); };
-const mxSet = id => { if (typeof mxOpenSet === "function") mxOpenSet(id); };
+const mxsGo = (scr, box = MX.box, acct = MX.acct) => go("monitoring", `${MX.key}/${enc(acct)}/${enc(box)}${scr ? `/${scr}` : ""}`);
+const mxChain = hash => (MX.scr && MON.sel === MX.key ? [hash.slice(0, hash.lastIndexOf("/")), hash] : [hash]);
+const mxsName = () => (MON.sel === MX.key && MX.scr ? (MX.scr === "set" ? TX("mail.box.settings") : TX("mail.box.add")) : "");
+const mxsBack = () => { if (current !== "monitoring" || !MX.it || !MX.scr) return false; mxsGo(""); return true; };
+const mxNew = () => loadChunk("mailboxes-set").then(() => { if (typeof mxOpenNew === "function") mxOpenNew(); }, () => {});
+const mxSet = id => loadChunk("mailboxes-set").then(() => { if (typeof mxOpenSet === "function") mxOpenSet(id); }, () => {});
 
 /* ---- the one app ---- */
 // Every `app === "mail"` instance of monItems becomes one: mails and notices together, the counts added, `inst` the first one's. A peer's mail is not here (pqMerge adds it later).

@@ -151,7 +151,7 @@ function go(name, tgt) {
   if (name !== current) prevView = current;
   if (name !== current) SCREEN_HOOKS[current]?.leave?.();   // the screen being left keeps what it needs (43-panes.js paneStash for 채팅)
   current = name;
-  bkKkSync(); bkCmSync();   // leaving 모니터링 (or its item list) releases an open room's or post's history step before the new view stacks
+  if (typeof bkKkSync === "function") bkKkSync(); if (typeof bkCmSync === "function") bkCmSync();   // leaving 모니터링 (or its item list) releases an open room's or post's history step before the new view stacks
   relayPaint();
   SCREEN_HOOKS[name]?.route?.(tgt);
   if (convSync()) renderAll();
@@ -173,7 +173,16 @@ function go(name, tgt) {
   convChrome();
   $("#views").scrollTop = 0; $("#appbar").classList.remove("scrolled");
   for (const id in SCREEN_HOOKS) if (id !== name) SCREEN_HOOKS[id].away?.();   // every other screen lets go of what it lent the page (28-harness-project.js closeHSheet)
-  SCREEN_HOOKS[name]?.enter?.(tgt);   // the screen's own file draws it and asks for its data (screenHooks in 03-screens.js)
+  const screenChunk = SCREENS[name].chunk;
+  if (screenChunk && !APP_CHUNKS_READY.has(screenChunk)) {
+    loadChunk(screenChunk).then(() => {
+      if (current !== name) return;
+      SCREEN_HOOKS[name]?.route?.(tgt);
+      const h2 = SCREEN_HOOKS[name]?.hash?.(tgt);
+      if (h2) navSync(name, h2);
+      SCREEN_HOOKS[name]?.enter?.(tgt);
+    }).catch(() => { /* chunk load failed: loading state stays visible for retry */ });
+  } else SCREEN_HOOKS[name]?.enter?.(tgt);   // the screen's own file draws it and asks for its data (screenHooks in 03-screens.js)
   // No screen is empty on its first frame: one whose loader has not drawn yet (사용량, 컨텍스트, 구성 ...) says so, and the loader replaces this line.
   const body = $(`#v-${name} > #${name}`);
   if (body && !body.firstChild) body.append(emptyNode(TX("common.loading")));

@@ -31,6 +31,8 @@ export type SummaryDeps = {
 	store: (key: string, summary: string) => boolean;
 	/** The list updates: persist is done, tell the open screens. */
 	changed: (key: string) => void;
+	/** Called after a generated summary is stored (e.g. deadline extraction into the ledger). */
+	onSummary?: (record: MailRecord, summary: string) => void;
 	/** The text of the mail for a record that was posted earlier (mail-files body.html, the 원문 in the inbox log); undefined when none is kept. */
 	bodyOf?: (r: MailRecord) => string | undefined;
 	concurrency?: number;
@@ -87,7 +89,11 @@ export function createMailSummarizer(d: SummaryDeps) {
 		try {
 			const summary = tidySummary(await d.model(SUMMARY_SYSTEM, text));
 			if (!summary) throw new Error("empty reply");
-			if (d.store(key, summary)) d.changed(key);
+			if (d.store(key, summary)) {
+				d.changed(key);
+				const updated = d.get(key);
+				if (updated) d.onSummary?.(updated, summary);
+			}
 			waiting.delete(key);
 			hints.delete(key);
 			tries.delete(key);

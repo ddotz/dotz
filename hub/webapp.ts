@@ -15,7 +15,32 @@ const committed = () => publishedWeb(join(WEB_DIR, ".."));
 export const committedText = (rel: string): string | undefined => committed()?.files.get(rel);
 committed();   // read at start: the web app this process serves is the one it started with (hub/web-committed.ts)
 type Kind = "js" | "css";
+export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: readonly string[] }>> = {
+	harness: { js: ["27-harness.js", "28-harness-project.js", "29-harness-features.js"], css: [] },
+	chart: { js: ["02-chart.js"], css: [] },
+	relay: { js: ["44-relay-views.js"], css: ["11-relay-views.css"] },
+	kakao: { js: ["30-kakao.js", "30-kakao-views.js"], css: [] },
+	"mailboxes-set": { js: ["30-mailboxes-set.js"], css: [] },
+	devices: { js: ["25-settings-devices.js"], css: [] },
+	"new-project": { js: ["31-new-project.js"], css: [] },
+};
+const LAZY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {
+	js: new Set(Object.values(APP_CHUNKS).flatMap(c => c.js)),
+	css: new Set(Object.values(APP_CHUNKS).flatMap(c => c.css)),
+};
+const CHUNK_META_JSON = JSON.stringify(Object.fromEntries(Object.entries(APP_CHUNKS).map(([k, c]) => [k, { css: c.css.length > 0 }])));
+const jsMinifier = new Bun.Transpiler({ loader: "js", minifyWhitespace: true });
+const minifyJs = (src: string, keepStrict: boolean): string => `${keepStrict ? '"use strict";\n' : ""}${jsMinifier.transformSync(src)}`;
+const minifyCss = (src: string): string => {
+	const out = src
+		.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\//g, m => (m.startsWith("/*") ? "" : m))
+		.replace(/[ \t]+/g, " ")
+		.replace(/\s*\n\s*/g, "\n")
+		.trim();
+	return out && src.endsWith("\n") ? `${out}\n` : out;
+};
 const cache: Partial<Record<Kind, { key: string; text: string; etag: string }>> = {};
+const chunkCache = new Map<string, { key: string; text: string; etag: string }>();
 
 export const moduleFiles = (kind: Kind): string[] => {
 	const snap = committed();
@@ -60,7 +85,8 @@ export function webSources(): { ko: Catalog; en: Catalog } {
 export const manifestI18n = (name: string): { lang: string; description: string } => ({ lang: i18nView().view.lang, description: webText("shell.manifest.description", { name }) });
 /** sw.js with its notification texts in the app language. */
 export const swScript = (js: string): string => fillScript(js, i18nView().view.catalog);
-const joined = (kind: Kind): string => moduleFiles(kind).map(f => committedText(`${kind}/${f}`) ?? readFileSync(join(WEB_DIR, kind, f), "utf8")).join("\n");
+const joined = (kind: Kind, list: readonly string[] = moduleFiles(kind)): string => list.map(f => committedText(`${kind}/${f}`) ?? readFileSync(join(WEB_DIR, kind, f), "utf8")).join("\n");
+const coreFiles = (kind: Kind): string[] => moduleFiles(kind).filter(f => !LAZY_FILES[kind].has(f));
 
 // The web build id: a hash of every script and style file, so it changes with each web change and needs no hand-kept version.
 // The script carries it as WEB_BUILD and /api/state reports it; a page that runs an older one fetches the new shell (23-installable-app-web.js).
@@ -80,25 +106,59 @@ export function webBuild(): string {
 }
 
 // The joined text, re-read only when a file changed (name list + sizes + mtimes), so an edit shows on the next load.
+// Low-frequency screens (APP_CHUNKS) stay out of initial /app.js and /app.css and load on demand via /app-chunk/<name>.(js|css).
 export function bundle(kind: Kind): { text: string; etag: string } {
 	const v = i18nView();
 	const key = kind === "js" ? `${filesKey("js")}#${filesKey("css")}#${v.key}` : filesKey(kind);
 	const hit = cache[kind];
 	if (hit && hit.key === key) return hit;
-	// WEB_BUILD and the catalog (I18N_LANG, I18N) go after the "use strict" directive, which must stay the first statement.
-	const text = kind === "js" ? joined("js").replace('"use strict";', m => `${m}\nconst WEB_BUILD = "${webBuild()}";\n${v.consts}`) : joined(kind);
+	// WEB_BUILD and the catalog (I18N_LANG, I18N) stay on lines 2 and 3 right after "use strict", matching existing contracts.
+	const raw = joined(kind, coreFiles(kind));
+	const text =
+		kind === "js"
+			? `"use strict";\nconst WEB_BUILD = "${webBuild()}";\n${v.consts}\nconst APP_CHUNK_META=${CHUNK_META_JSON};\n${minifyJs(raw.replace('"use strict";', ""), false)}`
+			: minifyCss(raw);
 	const next = { key, text, etag: `W/"${createHash("sha1").update(text).digest("hex").slice(0, 16)}"` };
 	cache[kind] = next;
 	return next;
 }
 
+export function chunkBundle(name: string, kind: Kind): { text: string; etag: string } | undefined {
+	const spec = APP_CHUNKS[name];
+	if (!spec || !spec[kind].length) return undefined;
+	const files = spec[kind];
+	const cacheKey = `${name}.${kind}`;
+	const snap = committed();
+	const key = snap ? snap.tree : files.map(f => { const st = statSync(join(WEB_DIR, kind, f)); return `${f}:${st.size}:${st.mtimeMs}`; }).join("|");
+	const hit = chunkCache.get(cacheKey);
+	if (hit && hit.key === key) return hit;
+	const raw = joined(kind, files);
+	const text = kind === "js" ? minifyJs(raw, false) : minifyCss(raw);
+	const next = { key, text, etag: `W/"${createHash("sha1").update(text).digest("hex").slice(0, 16)}"` };
+	chunkCache.set(cacheKey, next);
+	return next;
+}
+
+const CHUNK_PATH = /^\/app-chunk\/([a-z0-9-]+)\.(js|css)$/;
 export function appAsset(req: Request, path: string): Promise<Response> | undefined {
+	if (req.method !== "GET" && req.method !== "HEAD") return undefined;
 	const kind: Kind | undefined = path === "/app.js" ? "js" : path === "/app.css" ? "css" : undefined;
-	if (!kind || (req.method !== "GET" && req.method !== "HEAD")) return undefined;
-	const b = bundle(kind);
-	const headers = { "Content-Type": kind === "js" ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8", "Cache-Control": "no-cache", ETag: b.etag };
-	if (notModified(req, b.etag)) return Promise.resolve(new Response(null, { status: 304, headers }));
-	return compressResponse(req, new Response(req.method === "HEAD" ? null : b.text, { headers }), b.etag);
+	if (kind) {
+		const b = bundle(kind);
+		const headers = { "Content-Type": kind === "js" ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8", "Cache-Control": "no-cache", ETag: b.etag };
+		if (notModified(req, b.etag)) return Promise.resolve(new Response(null, { status: 304, headers }));
+		return compressResponse(req, new Response(req.method === "HEAD" ? null : b.text, { headers }), b.etag);
+	}
+	const cm = CHUNK_PATH.exec(path);
+	if (!cm) return undefined;
+	const ck = cm[2] as Kind;
+	const cb = chunkBundle(cm[1]!, ck);
+	if (!cb) return undefined;
+	const v = new URL(req.url).searchParams.get("v");
+	const cacheControl = v && v === webBuild() ? "public, max-age=31536000, immutable" : "no-cache";
+	const headers = { "Content-Type": ck === "js" ? "text/javascript; charset=utf-8" : "text/css; charset=utf-8", "Cache-Control": cacheControl, ETag: cb.etag };
+	if (notModified(req, cb.etag)) return Promise.resolve(new Response(null, { status: 304, headers }));
+	return compressResponse(req, new Response(req.method === "HEAD" ? null : cb.text, { headers }), cb.etag);
 }
 
 // The weak validator is the same for the plain and the gzip body, so a client that cached either one revalidates with it.

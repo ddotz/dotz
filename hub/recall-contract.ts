@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { featurePrompt } from "./featuredirs.ts";
 import { baseLanguage, detectLanguage, languageName } from "./language.ts";
-import { boundaryEntries, dropSection, newestLines, renderSetups, renderState } from "./recall-parts.ts";
+import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderSetups, renderState } from "./recall-parts.ts";
 
 export type RecallParts = { identity: string; mode: string; rules: string; features: string; lessons: string; owner: string; boundaries: string; setups: string; state: string };
 
@@ -61,7 +61,8 @@ export function recallContract(data: string, pkg: string, opts: { modeInSystem?:
 	const ownerFile = join(data, "memory", "owner.md");
 	const owner = newestLines(file(ownerFile, Number.POSITIVE_INFINITY), ownerFile);
 	const boundaries = boundaryEntries(file(join(data, "memory", "boundaries.md"), Number.POSITIVE_INFINITY));
-	const memory = [owner, boundaries].filter(Boolean).join("\n");
+	const extraMemory = renderExtraMemory(join(data, "memory"));
+	const memory = [owner, boundaries, extraMemory].filter(Boolean).join("\n\n");
 	const parts = { identity: identityText(data), rules: rules + (features ? `\n\n${features}` : ""), lessons: file(join(data, "LESSONS.md"), 3000), setups: existsSync(setupsFile) ? renderSetups(readFileSync(setupsFile, "utf8")) : "", state: (existsSync(stateFile) && renderState(readFileSync(stateFile, "utf8"), stateFile)) || "{}" };
 	const split: RecallParts = { identity: parts.identity, mode, rules, features, lessons: parts.lessons, owner, boundaries, setups: parts.setups, state: parts.state };
 	const sys = opts.modeInSystem === true;

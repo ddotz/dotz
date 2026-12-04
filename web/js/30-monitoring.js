@@ -237,7 +237,7 @@ const monFailed = n => n.tone === "fail";
 const monNeedChips = need => (need ? [[TX("mon.need_chip", { n: need }), "warn"]] : undefined);
 // The open item: the one picked, else on a wide screen the first (a phone shows its list until one is picked).
 const monSel = items => items.find(i => i.key === MON.sel) || null;
-const monName = () => { const it = monItems().find(i => i.key === MON.sel); return kkItem(it) && KK.open && KK.room ? KK.room.name : CM.vis && CM.tab === "dm" && DM.open ? DM.open.peer : it ? mxsName() || it.name : titles.monitoring; };
+const monName = () => { const it = monItems().find(i => i.key === MON.sel); return kkItem(it) && typeof KK !== "undefined" && KK.open && KK.room ? KK.room.name : typeof CM !== "undefined" && CM.vis && CM.tab === "dm" && typeof DM !== "undefined" && DM.open ? DM.open.peer : it ? mxsName() || it.name : titles.monitoring; };
 function monState(it) {
   if (it.off) return TX("mon.state.off");
   // The progress block under the name already carries the two runs in words, so the state line says only where it stands.
@@ -618,7 +618,14 @@ function monChronoNodes(it, names) {
   else if (cut) nodes.unshift(monOlderSentinel(it.key, cut), monMoreBtn(it.key, cut, TX("mon.older_n", { n: cut })));
   if (hidden && (hidden.size || CVP.more)) nodes.push(...mbMoreNodes(hidden.size));
   if (withMails) mbRowsPrune();
-  if (withMails) return MX.scr ? mxScreen() : [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(t => MAILS.has(t) && mf[2](MAILS.get(t), t)))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
+  if (withMails) {
+    if (MX.scr) {
+      if (typeof mxScreen === "function") return mxScreen();
+      loadChunk("mailboxes-set").then(() => { MON.sig = ""; renderMonitoring(); }, () => {});
+      return [];
+    }
+    return [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(t => MAILS.has(t) && mf[2](MAILS.get(t), t)))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
+  }
   return nodes;
 }
 // A short feed (a handful of reports) reads best as the whole cards, newest first, with the machine of a peer's report; past MON_COMPACT
@@ -756,7 +763,7 @@ const monHead = it => {
   // 대화로 이어가기 (owner 2026-11-03): every item continues in its own chat - the conversation its settings talk in (asOpen's own go()).
   // A mail or KakaoTalk item is already a conversation, so the way in is its row and this button stays out of the way there.
   const convBtn = monConvBtn(it);
-  const acts = [convBtn, rqBtn, monRunnable(it) && !banner ? monRunBtn(it.mon) : null, it.unreplied ? unrepCount(it.unreplied) : null, ...(kkItem(it) && KK.open ? [] : asEntry(monSettingsApp(it), !convBtn))].filter(Boolean);   // the labeled button is the one control for 대화 on the wide head
+  const acts = [convBtn, rqBtn, monRunnable(it) && !banner ? monRunBtn(it.mon) : null, it.unreplied ? unrepCount(it.unreplied) : null, ...(kkItem(it) && typeof KK !== "undefined" && KK.open ? [] : asEntry(monSettingsApp(it), !convBtn))].filter(Boolean);   // the labeled button is the one control for 대화 on the wide head
   const extra = [];
   if (it.mon) extra.push(monProgNode(it.mon, { compact: true, tag: !banner }));
   if (banner) extra.push(banner);
@@ -810,7 +817,7 @@ const monSchedule = () => { monAttnSoon(); if (!monRaf) monRaf = requestAnimatio
 function renderMonitoring() {
   monRaf = 0;
   if (current !== "monitoring") { mbSeenReset(); if (monCtx && current === "chat") { convSchedule(); monTickStart(); } return; }
-  if (rvPaint("monitoring")) return;   // a messenger-only computer is chosen: its monitors, read-only (44-relay-views.js)
+  if (rvDrawView("monitoring")) return;   // a messenger-only computer is chosen: its monitors, read-only (44-relay-views.js)
   const items = monItems();
   asPaneFollow(items);
   const sel = mxScope(monSel(items)), side = $("#mon-side"), box = $("#mon-timeline"), tl = $("#mon-tl");
@@ -827,9 +834,11 @@ function renderMonitoring() {
   }
   monTickStart();
   const kakao = kkItem(sel);
-  const cm = !kakao && sel ? cmAppOf(sel.key) : "";
-  kkMode(kakao, kakao && !MON.list, kakao ? sel.pc : null);
-  cmMode(cm, !!cm && !MON.list, cm ? sel.pc : null); const web = appsMonPaint(sel);
+  const cm = !kakao && sel && typeof cmAppOf === "function" ? cmAppOf(sel.key) : "";
+  if (typeof kkMode === "function") kkMode(kakao, kakao && !MON.list, kakao ? sel.pc : null);
+  else if (kakao) loadChunk("kakao").then(() => { MON.kkHead = ""; renderMonitoring(); }, () => {});
+  if (typeof cmMode === "function") cmMode(cm, !!cm && !MON.list, cm ? sel.pc : null);
+  const web = appsMonPaint(sel);
   mailLand(sel); mxPaint(sel);
   asPaneSync();
   // The wide home (the list, nothing opened): the item list at the left and the 답장 대기 queue at the right (10-conversations.css, the frame); the address stays 모니터링.
@@ -842,7 +851,7 @@ function renderMonitoring() {
   if (!sel || web) { MON.sig = ""; MON.shown = ""; convTitle(); return; }
   if (kakao || cm) {   // 30-kakao.js / 30-monitoring-comments.js draw this item's pane (rooms and chat); only the head is the usual one
     $("#v-monitoring").classList.toggle("app-two", !MON.list && !narrowChat());   // wide: the app frame (20-monitoring.css), the rooms or posts are its panel; after mxPaint, which clears it for any item but a mailbox
-    const head = JSON.stringify([sel.name, monState(sel), sel.unreplied | 0, sel.drafts | 0, !!AS.by[monSettingsApp(sel)], !!KK.open, pqSig(sel)]);
+    const head = JSON.stringify([sel.name, monState(sel), sel.unreplied | 0, sel.drafts | 0, !!AS.by[monSettingsApp(sel)], typeof KK !== "undefined" && !!KK.open, pqSig(sel)]);
     if (head !== MON.kkHead) { MON.kkHead = head; clear($("#mon-head")).append(...monHead(sel)); }
     MON.sig = ""; MON.shown = sel.key;
     convTitle();

@@ -1,7 +1,7 @@
 /* ---------- 구성: harness map (graph + detail sheet; data from /api/harness) ---------- */
 let HG = null, hSel = "", hLoading = false, hDirty = null, hEdgeRefs = [], hNodeEls = new Map(), hTimer = 0;
 let FC = null, hGoto = null, hMapBox = null, hFcBox = null, hProjBox = null, fcSig = "", fcList = null, fcCount = null;
-let HGB = null, hProjId = "";   // HGB = /api/harness as served; HG = what the map draws (HGB, or the open project's own map)
+let HGB = null, hProjId = "", hMapSig = "";   // HGB = /api/harness as served; HG = what the map draws (HGB, or the open project's own map)
 let hFeat = (() => { try { return localStorage.getItem("dotz-hfeat") === "1"; } catch { return false; } })();
 let hDetail = (() => { try { return localStorage.getItem("dotz-hdetail") === "1"; } catch { return false; } })();
 let hOv = null, hGeo = new Map();
@@ -63,7 +63,10 @@ async function loadHarness(quiet) {
   try { if (!M) await loadModels(true); [HGB, FC] = await Promise.all([api("/api/harness"), api("/api/features").then(fcSplit).catch(() => FC)]); }
   catch (e) { hLoading = false; if (!quiet && current === "harness") clear($("#harness")).append(emptyNode(TX("system.load_failed"))); return; }
   hLoading = false;
-  if (current === "harness") { renderHarness(); hHead(); hWantOpen(); }
+  if (current === "harness") {
+    if (quiet && hTryPatchHarness()) { hHead(); hWantOpen(); return; }
+    renderHarness(); hHead(); hWantOpen();
+  }
 }
 let hWant = "";
 function hWantOpen() { const id = hWant; hWant = ""; if (id && hNode(id)) openHSheet(id); }
@@ -183,11 +186,53 @@ function hUse() {
   if (hSel && !hNode(hSel)) hSelClear();
 }
 
+function hTopoSig() {
+  if (!HG) return "";
+  const pj = hPj();
+  return JSON.stringify([
+    H_MQ.matches, hDetail, hFeat, hOnly, hOrigin(), hProjId,
+    (HGB && HGB.projects || []).map(p => [p.id, p.status, p.overrides]),
+    HG.nodes.map(n => [n.id, n.group, n.anchor || "", n.order || 0, n.label, n.origin || "", (n.custom || []).length]),
+    HG.edges.map(e => [e.from, e.to, e.label || ""]),
+    pj ? pj.id : "",
+  ]);
+}
+
+// Background 15s poll: when topology and view mode are unchanged, patch each node's status dot, summary text and aria-label in place instead of rebuilding the DOM and SVG.
+function hTryPatchHarness() {
+  if (!hMapBox || !hMapBox.isConnected || !hNodeEls.size || hOnlyOn()) return false;
+  hUse();
+  if (!HG) return false;
+  const sig = hTopoSig();
+  if (!sig || sig !== hMapSig) return false;
+  for (const n of HG.nodes) {
+    const node = hNodeEls.get(n.id);
+    if (!node || !node.isConnected) return false;
+    const tone = H_TONE[n.status] || "";
+    const label = `${n.label}: ${n.summary}`;
+    const dot = node.classList.contains("hm-st") ? node.querySelector(".hm-sh .dot") : node.querySelector(".dot");
+    if (dot) dot.className = `dot ${tone}`.trim();
+    const sum = node.classList.contains("hm-st") ? node.querySelector(".hm-sh > .s") : node.querySelector(":scope > .s, .tx > .s");
+    if (sum && sum.textContent !== n.summary) sum.textContent = n.summary;
+    const ariaHost = node.classList.contains("hm-st") ? node.querySelector(".hm-sh") : node;
+    if (ariaHost && ariaHost.getAttribute("aria-label") !== label) ariaHost.setAttribute("aria-label", label);
+    if (node.hasAttribute("title") && node.title !== label) node.title = label;
+    if (node.classList.contains("hm-chip")) {
+      node.classList.toggle("warn", n.status === "warn");
+      node.classList.toggle("err", n.status === "err");
+      node.classList.toggle("off", n.status === "off");
+    }
+  }
+  if (!hPj()) renderFeatures();
+  return true;
+}
+
 function renderHarness() {
   const box = $("#harness");
   hUse();
   hNodeEls = new Map(); hEdgeRefs = []; hGeo = new Map(); hOvDrop();
-  if (!HG) { clear(box).append(emptyNode(TX("common.loading"))); return; }
+  if (!HG) { hMapSig = ""; clear(box).append(emptyNode(TX("common.loading"))); return; }
+  hMapSig = hTopoSig();
   const mobile = H_MQ.matches, pj = hPj();
   const onlySeg = hOrigin() ? el("div", { class: "seg", role: "group", "aria-label": TX("system.view.scope") }, ...[[false, TX("system.view.all"), TX("system.view.all_tip")], [true, TX("system.view.custom", { n: hCustomCount() }), TX("system.view.custom_tip")]].map(([v, t, tip]) => {
     const b = el("button", { type: "button", class: hOnly === v ? "on" : "", "aria-pressed": String(hOnly === v), title: tip, text: t });

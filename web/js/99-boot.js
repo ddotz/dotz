@@ -51,7 +51,7 @@
     // The drawn conversation stays as it is: loadTarget redraws it only when the read brought something new.
     // The first reset reads the open conversation again too when its history already came: what was sent between that answer and this stream is in neither.
     const reread = opened || ts(target).hLoaded;
-    if (opened) { refreshState(); loadNotices(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
+    if (opened) { refreshState(); loadNotices(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); if (typeof kkResync === "function") kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
     if (reread) { loadTarget(target, hasCached(ts(target))); convLoad(); }
     opened = true;
   });
@@ -79,13 +79,13 @@
     else if (e.kind === "peer_notice" || e.kind === "peer_counts" || e.kind === "peer_notice_done") prLive(e);
     else if (e.kind === "read") convOnRead(e);
     else if (e.kind === "comment" || e.kind === "comment_draft" || e.kind === "comment_sources") cmLive(e);
-    else if (e.kind === "kakao" || e.kind === "kakao_draft" || e.kind === "kakao_rooms" || e.kind === "kakao_read" || e.kind === "kakao_unreplied") kkLive(e);
+    else if (e.kind === "kakao" || e.kind === "kakao_draft" || e.kind === "kakao_rooms" || e.kind === "kakao_read" || e.kind === "kakao_unreplied") { if (typeof kkLive === "function") kkLive(e); }
     else if (e.kind === "mail_unreplied") mailLive();
     else if (e.kind === "project_info") pmLive(e);
     else if (e.kind === "runtime_check") { if (rtLive) rtLive(); }
     else if (e.kind === "update_available") loadUpdate();   // the top update bar (24-settings-update.js) offers it
     // 구성 (lanes node, 프로젝트) is drawn from /api/harness, not the state: reload it too when a lane starts or ends.
-    else if (e.kind === "lanes") { if (e.was_live && !e.live) refreshState(); else scheduleState(); if (e.was_live !== e.live && current === "harness") loadHarness(true); if (e.was_live !== e.live) convLoad(); }   // an ended lane's unread drops to 0, a resumed one recounts
+    else if (e.kind === "lanes") { if (e.was_live && !e.live) refreshState(); else scheduleState(); if (e.was_live !== e.live && current === "harness" && typeof loadHarness === "function") loadHarness(true); if (e.was_live !== e.live) convLoad(); }   // an ended lane's unread drops to 0, a resumed one recounts
     else {
       ingestMsg(e); scheduleState();
       // Live notices only (not the replay after a reconnect): alert / worklog posts, the gateway's own notes (sent to the web

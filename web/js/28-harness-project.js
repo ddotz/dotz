@@ -324,7 +324,8 @@ function hReveal(id) {
 
 // A card's detail is read in the side drawer (showSheet, 06-subagents.js); hSel is the card it shows, "" when it shows none.
 // The drawer stopped showing it (it closed, or other content took it): the selection, its unsaved-edit check and the room the map made go too.
-function hSheetGone() { hSel = ""; hDirty = null; hGoto = null; $("#harness").classList.remove("hs-open"); paintHSel(); }
+let hFileReqSeq = 0;
+function hSheetGone() { hFileReqSeq++; hSel = ""; hDirty = null; hGoto = null; $("#harness").classList.remove("hs-open"); paintHSel(); }
 function closeHSheet() { if (hSel) hideSheet(); }
 screenHooks("harness", { away: closeHSheet });   // the node sheet closes on every move to another screen
 function hSelClear() { closeHSheet(); hSel = ""; }
@@ -576,12 +577,17 @@ function hFileEditor(n, drafts, line) {
   // the text is shown only once it is read: until then the box says so, and a read that fails (or has no text) is the usual retry card
   ta.readOnly = true; ta.placeholder = TX("common.loading");
   const box = el("div", { class: "hs-fw" }, ta, note, err, el("div", { class: "btns hs-act" }, n.fileEditable ? undo : null, n.fileEditable ? hScopeTag("personal", shortPath(`${hData()}/${n.file}`)) : null, n.fileEditable ? send : null), info, stat);
+  const seq = ++hFileReqSeq, nodeId = n.id;
   api(url).then(r => {
+    if (seq !== hFileReqSeq || hSel !== nodeId || !ta.isConnected) return;
     if (typeof r.text !== "string") throw new Error("no text");
     file = r; orig = r.text; ta.value = r.text; ta.readOnly = !n.fileEditable; ta.placeholder = "";
     info.textContent = [r.cap ? TX("system.fe.len_cap", { n: num(r.text.length), cap: num(r.cap) }) : TX("system.fe.len", { n: num(r.text.length) }), r.modified ? TX("system.fe.modified", { at: kstStamp(r.modified) }) : TX("system.fe.missing"), r.note].filter(Boolean).join(" · ");
     mark();
     if (line) gotoLine(line);
-  }).catch(() => { hGoto = null; clear(box).append(emptyNode(TX("system.fe.load_failed"), () => { box.replaceWith(hFileEditor(n, drafts, line)); })); });
+  }).catch(() => {
+    if (seq !== hFileReqSeq || hSel !== nodeId || !box.isConnected) return;
+    hGoto = null; clear(box).append(emptyNode(TX("system.fe.load_failed"), () => { box.replaceWith(hFileEditor(n, drafts, line)); }));
+  });
   return box;
 }

@@ -5,8 +5,6 @@
 // Each message carries `unread` (KakaoTalk's yellow number: members who have not read it yet); kakao_read -> /reads refreshes the numbers without bodies.
 // Nothing is ever sent without a click: a typed message, a draft's 보내기 or an edited draft's 보내기 is the owner's own action.
 // Message text only ever goes through el({text}) / textContent, never innerHTML.
-const KK_KEY = "i:kakao";
-const kkItem = it => !!it && (it.key === KK_KEY || !!it.kk);   // a peer's Kakao item (34-peer-monitoring.js) shows this same pane, its rooms read through the proxy (KK.pc)
 // The kakao item the pane shows: this computer's, or the peer's while KK.pc names it.
 const kkItemNow = () => monItems().find(i => kkItem(i) && (KK.pc ? !!i.pc && i.pc.url === KK.pc.url : !i.pc)) || null;
 const KK_PAGE = 50;
@@ -19,26 +17,9 @@ const KK = {
 };
 const kkViewSet = k => { KK.view = k; kkPaintRooms(); };   // the room-list pill picked: the only write to KK.view from outside this file
 
-/* ---- small helpers ---- */
+/* ---- small helpers (kkDay/kkTime/kkDate/kkListTime/kkSys/kkWho/kkSame/kkDateNode live in 01-core.js) ---- */
 const kkBig = s => { try { return BigInt(s); } catch { return 0n; } };
 const kkGt = (a, b) => kkBig(a) > kkBig(b);
-const kkDay = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
-const kkTime = t => new Date(t).toLocaleTimeString(TX_LOCALE, { hour: "numeric", minute: "2-digit" });
-const kkDate = t => { const now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1); return kkDay(t) === kkDay(now) ? TX("apps.kk.today") : kkDay(t) === kkDay(y) ? TX("apps.kk.yesterday") : new Date(t).toLocaleDateString(TX_LOCALE, { year: "numeric", month: "long", day: "numeric", weekday: "long" }); };
-function kkListTime(t) {
-  if (!t) return "";
-  const d = new Date(t), now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1), thisYear = d.getFullYear() === now.getFullYear();
-  if (kkDay(t) === kkDay(now)) return kkTime(t);
-  if (kkDay(t) === kkDay(y)) return TX("apps.kk.yesterday");
-  return I18N_LANG !== "ko" ? d.toLocaleDateString(TX_LOCALE, thisYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" }) : thisYear ? `${d.getMonth() + 1}월 ${d.getDate()}일` : `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
-}
-const kkHue = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
-const kkInitial = s => [...String(s ?? "").trim()][0] || "?";
-function kkAvatar(name, cls = "") {
-  const n = el("span", { class: `kk-av ${cls}`.trim(), "aria-hidden": "true", text: kkInitial(name) });
-  n.style.setProperty("--h", String(kkHue(name)));
-  return n;
-}
 // What a message that is not plain text says (KakaoTalk's type codes). A reply (26) carries its own text.
 const KK_TYPE = { 2: TX("apps.kk.type.photo"), 27: TX("apps.kk.type.photo"), 3: TX("apps.kk.type.video"), 4: TX("apps.kk.type.voice"), 5: TX("apps.kk.type.voice"), 12: TX("apps.kk.type.sticker"), 20: TX("apps.kk.type.sticker"), 25: TX("apps.kk.type.sticker"), 18: TX("apps.kk.type.file"), 16: TX("apps.kk.type.location") };
 const KK_OTHER = TX("apps.kk.type.other");
@@ -56,7 +37,6 @@ function kkBody(m) {
 }
 // The one line a room row shows under its name (the same rule as the hub's room list).
 const kkHint = m => { const chars = [...kkBody(m).text.replace(/\s+/g, " ").trim()]; return chars.length > 32 ? `${chars.slice(0, 31).join("").trimEnd()}…` : chars.join(""); };
-const kkSys = m => Number(m.type) === 0;
 // A system line (type 0) whose text is KakaoTalk's own feed record ({"feedType":..}) reads as words, never as JSON: a hidden message, people who came
 // in or left; a record of any other kind is not drawn (better nothing than a guess).
 function kkSysText(text) {
@@ -344,7 +324,6 @@ function kkViewer(m, md, start) {
   document.body.append(d); d.showModal(); dialogHist(d);
   return d;
 }
-const kkWho = m => (m.fromMe ? "me" : String(m.authorId ?? m.sender ?? ""));
 
 /* ---- 사용자별 분석: a sender's avatar or name opens the panel (GET/POST /api/kakao/person/...) ---- */
 const kkMin = ms => (ms === undefined || ms === null ? "" : ms < 60000 ? TX("apps.kk.sec", { n: Math.max(1, Math.round(ms / 1000)) }) : ms < 3600000 ? TX("apps.kk.min", { n: Math.round(ms / 60000) }) : TX("apps.kk.hour", { n: (ms / 3600000).toFixed(1) }));
@@ -410,7 +389,7 @@ async function kkAnalyze(d, btn, paint) {
   }
 }
 
-const kkSame = (a, b) => !kkSys(a) && !kkSys(b) && kkWho(a) === kkWho(b) && Math.floor(a.sentAt / 60000) === Math.floor(b.sentAt / 60000);
+// Same author and same minute (and neither is a system line): the time sits under the last bubble of the run, not every one.
 const kkKindLine = r => (r.kind === "group" || r.kind === "multi" ? TX("apps.kk.kind.group") : r.kind === "direct" || r.kind === "dm" ? TX("apps.kk.kind.direct") : r.kind === "open" ? TX("apps.kk.kind.open") : "");
 // Under a room's name: the hub's hint (the newest message, else the member count); a room without one says its kind.
 // The group mark sits after the name (the prototype's "단체"); a room without a last line says what kind it is.
@@ -466,7 +445,7 @@ function kkPaintAuto() {
 const kkRo = el("div", { class: "kk-ro", id: "kk-ro", role: "status", hidden: true });
 const kkChat = el("div", { class: "kk-chat", id: "kk-chat" }, kkHead, kkOwed, el("div", { class: "kk-box" }, kkTl, kkPill), kkRo, kkFoot);
 const kkPane = el("div", { class: "kk", id: "kk", hidden: true }, kkRooms, kkChat);
-$("#v-monitoring").append(kkPane);
+{ const v = $("#v-monitoring"), cm = $("#cm"); if (cm && cm.parentNode === v) v.insertBefore(kkPane, cm); else v.append(kkPane); }
 // Tapping a sender's avatar or name in a room opens his 사용자별 분석 panel.
 kkTl.addEventListener("click", ev => {
   const t = ev.target.closest && ev.target.closest(".kk-name, .kk-av:not(.sp)");
@@ -521,9 +500,6 @@ async function kkLoadRooms() {
   kkPaintRooms();
   if (KK.open) kkPaintChat();
   convRepaint();   // the 채팅 list's 메일 · 카카오톡 card
-}
-function kkSwitch(on, label, key, change, small) {
-  return el("button", { class: `kk-sw${on ? " on" : ""}${small ? " sm" : ""}`, type: "button", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label, "data-k": key, onclick: ev => { ev.stopPropagation(); change(!on); } }, el("span", { class: "kk-knob" }));
 }
 async function kkSetRoom(r, patch) {
   const was = { watched: r.watched, autoDraft: r.autoDraft };
@@ -645,7 +621,6 @@ function kkNoReply(r) {
     });
   } });
 }
-const kkDateNode = t => el("div", { class: "kk-date", text: kkDate(t) });
 const kkMarkNode = () => el("div", { class: "kk-new", role: "separator", "aria-label": TX("apps.kk.unread_from") }, el("span", { text: TX("apps.kk.read_upto") }));
 function kkMsgNode(m, first, last) {
   if (kkSys(m)) { const line = kkSysText(m.text); return line ? el("div", { class: "kk-sys", role: "note", "data-log": m.logId, text: line }) : null; }

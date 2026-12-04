@@ -42,7 +42,7 @@ function schedRow(s) {
 function schedBriefRow() {
   const b = SCH.brief;
   if (!b) return null;
-  const row = stRow("spark", TX("sched.brief"), b.on ? TX("sched.brief_at", { h: b.hour }) : TX("sched.brief_off"), () => harnessOpenNode("mail"), el("span", { class: "tag", text: SCHED_KIND.task }));
+  const row = stRow("spark", TX("sched.brief"), b.on ? TX("sched.brief_at", { h: b.hour }) : TX("sched.brief_off"), () => loadChunk("harness").then(() => harnessOpenNode("mail")), el("span", { class: "tag", text: SCHED_KIND.task }));
   row.dataset.sched = "brief";
   return row;
 }

@@ -1,7 +1,6 @@
 // 설정 → 연결된 기기 (패스키): the browsers paired for web.access = "cloudflare" (hub/devices.ts: GET /api/devices, PATCH/DELETE /api/devices/<id>,
-// POST /api/devices/code). The settings entry shows only when that list answers, which it does only in cloudflare mode; other installs never see it.
+// POST /api/devices/code). DEV, loadDevices and devicesRow stay in 22-settings-pages.js so the 설정 row paints before this screen lazy-loads.
 // A row opens a dialog to rename or unpair the device; "새 기기 연결" explains the /pair flow and can make a code right here.
-const DEV = { items: null, fail: "", asked: false };
 // This year's date drops the year ("9월 30일") so the line under the name stays on one line on a phone; an older one keeps it.
 const dvDate = iso => {
   const t = Date.parse(iso || "");
@@ -12,17 +11,6 @@ const dvDate = iso => {
 const dvUsed = d => d.last_used ? TX("connect.dev.last_used", { ago: msAgo(Date.parse(d.last_used)) }) : TX("connect.dev.never");
 
 screenHooks("devices", { enter: loadDevices });
-async function loadDevices() {
-  DEV.asked = true;
-  try { const v = await api("/api/devices"); DEV.items = Array.isArray(v) ? v : null; DEV.fail = ""; } catch (e) { DEV.items = null; DEV.fail = e.message; }
-  if (current === "devices") renderDevices();
-  if (inSettings()) renderSettings();
-}
-/* the 설정 row: only where the gateway keeps paired devices */
-function devicesRow(row) {
-  if (!DEV.items) return null;
-  return row("desktop", TX("connect.dev.title"), TX("connect.dev.count", { n: DEV.items.length }), () => go("devices"));
-}
 
 function renderDevices() {
   const box = $("#devices");

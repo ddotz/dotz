@@ -31,6 +31,19 @@ screenHooks("update", { enter: updateEnter });
 screenHooks("runtime", { enter: runtimeEnter });
 screenHooks("custom", { enter: customEnter });
 
+/* the 설정 row and state for 연결된 기기 (full screen lazy-loads from 25-settings-devices.js) */
+const DEV = { items: null, fail: "", asked: false };
+async function loadDevices() {
+  DEV.asked = true;
+  try { const v = await api("/api/devices"); DEV.items = Array.isArray(v) ? v : null; DEV.fail = ""; } catch (e) { DEV.items = null; DEV.fail = e.message; }
+  if (current === "devices" && typeof renderDevices === "function") renderDevices();
+  if (inSettings()) renderSettings();
+}
+function devicesRow(row) {
+  if (!DEV.items) return null;
+  return row("desktop", TX("connect.dev.title"), TX("connect.dev.count", { n: DEV.items.length }), () => go("devices"));
+}
+
 /* ---------- the rows these pages share ---------- */
 const stSec = title => el("div", { class: "sec", text: title });
 const stList = (...rows) => el("div", { class: "list" }, ...rows.filter(Boolean));

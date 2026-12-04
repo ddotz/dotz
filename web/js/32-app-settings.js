@@ -93,7 +93,7 @@ function asStatRow(app, m, i) {
 }
 // 지켜볼 글 of a comment app: how many it follows, and the picker (30-monitoring-comments.js cmPickOpen).
 function asPickRow(app) {
-  const srcs = cmSrcOf(app);
+  const srcs = typeof cmSrcOf === "function" ? cmSrcOf(app) : [];
   return srcs.length ? el("div", { class: "as-row", "data-setting": "watch-posts" }, el("span", { class: "as-b" }, el("span", { class: "as-n", text: TX("appset.watch_posts") })),
     el("span", { class: "as-v", text: cmWatchWord(srcs) }), el("button", { class: "btn tonal inrow", type: "button", "data-k": "pick-open", onclick: () => cmPickOpen(app) }, TX("appset.pick"))) : null;
 }

@@ -74,6 +74,13 @@ const DM_ATTACH = { image: TX("mon.dm.image"), video: TX("mon.dm.video"), audio:
 const dmText = m => m.text || (m.attach && m.attach.length ? DM_ATTACH[m.attach[0]] || TX("mon.dm.file") : TX("mon.dm.blank"));
 // A DM message in the shape of a KakaoTalk one, so the room's own renderer draws it (30-kakao.js kkMsgNode: bubbles, the time under a run, the date line).
 const dmAsKk = (m, peer) => ({ logId: m.id, fromMe: !!m.mine, sender: peer, type: 1, text: dmText(m), sentAt: new Date(m.at).getTime(), group: false });
+function dmMsgNode(m, first, last) {
+  if (typeof kkMsgNode === "function") return kkMsgNode(m, first, last);
+  const bub = el("div", { class: "kk-bub" }, String(m.text ?? ""));
+  const meta = last ? el("span", { class: "kk-meta" }, el("span", { class: "kk-time", text: kkTime(m.sentAt) })) : null;
+  if (m.fromMe) return el("div", { class: `kk-m me${first ? " first" : ""}`, "data-log": m.logId }, el("div", { class: "kk-line" }, meta, bub));
+  return el("div", { class: `kk-m in${first ? " first" : ""}`, "data-log": m.logId }, el("div", { class: "kk-mb" }, first ? el("div", { class: "kk-name", text: m.sender || TX("apps.kk.unknown") }) : null, el("div", { class: "kk-line" }, bub, meta)));
+}
 function dmPaintChat(stick) {
   const open = DM.open, v = DM.view;
   cmFoot.hidden = true;
@@ -94,7 +101,7 @@ function dmPaintChat(stick) {
   msgs.forEach((m, i) => {
     const prev = msgs[i - 1], next = msgs[i + 1], newDay = !prev || kkDay(prev.sentAt) !== kkDay(m.sentAt);
     if (newDay) nodes.push(kkDateNode(m.sentAt));
-    nodes.push(kkMsgNode(m, newDay || kkWho(prev) !== kkWho(m), !(next && kkDay(next.sentAt) === kkDay(m.sentAt) && kkSame(m, next))));
+    nodes.push(dmMsgNode(m, newDay || kkWho(prev) !== kkWho(m), !(next && kkDay(next.sentAt) === kkDay(m.sentAt) && kkSame(m, next))));
   });
   if (!nodes.length) nodes.push(el("div", { class: "kk-note", text: TX("mon.dm.no_msgs") }));
   const keep = cmTl.scrollTop;

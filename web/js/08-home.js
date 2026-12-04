@@ -623,7 +623,7 @@ screenHooks("cardform", { hash: cardformHash });
 function renderHome() {
   const box = $("#home-cards");   // not id="home": the address #home would scroll the page down to that element, not to the top
   if (!box || current !== "home") return;
-  if (rvPaint("home")) return;   // a messenger-only computer is chosen: its snapshot, read-only (44-relay-views.js)
+  if (rvDrawView("home")) return;   // a messenger-only computer is chosen: its snapshot, read-only (44-relay-views.js)
   $("#title").textContent = titles.home;
   if (!homeBoard) homeBoard = makeBoard(box, "home", { px: true, rows: true, onEdit: on => { homeEdit = on; renderHomeNow(); }, actions: [{ label: TX("home.card.add"), run: () => window.dotzCustom && dotzCustom.add() }], onReset: () => { if (window.dotzCustom) dotzCustom.unhide(); setTimeout(renderHome, 0); } });
   renderHomeNow();

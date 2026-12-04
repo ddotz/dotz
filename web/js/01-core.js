@@ -316,7 +316,8 @@ const ICONS = {
   code: "M9 8l-4 4 4 4M15 8l4 4-4 4M13.5 6l-3 12",
   braces: "M9 4C7 4 6 5 6 7v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M15 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3",
   apps: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
-  side: "M14 6.4 10.5 12l3.5 5.6",
+  side: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16M16 15l-3-3 3-3",
+  sideOpen: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16M14 9l3 3-3 3",
   pick: "M6 3l13 8-5.6 1.6L10 19zM13 13l4 6",
 };
 const icon = (n, cls = "") => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", `ic ${cls}`.trim()); s.setAttribute("aria-hidden", "true"); const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", ICONS[n]); s.append(p); return s; };
@@ -358,5 +359,95 @@ const thinkLine = (s, max = 80) => { const t = oneLine(s ?? ""); return txInLang
 const num = n => Number(n || 0).toLocaleString(TX_LOCALE);
 // JSON kept in localStorage, or `fallback` when the key is missing, unparsable or storage is blocked.
 const lsJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; } };
+
+// Lazy-load low-frequency feature chunks (/app-chunk/<name>.js and optional .css), cached per chunk name.
+const APP_CHUNKS_LOADED = new Map();
+const APP_CHUNKS_READY = new Set();
+function loadChunk(name) {
+  if (APP_CHUNKS_LOADED.has(name)) return APP_CHUNKS_LOADED.get(name);
+  const meta = typeof APP_CHUNK_META !== "undefined" ? APP_CHUNK_META[name] : null;
+  if (!meta) { APP_CHUNKS_READY.add(name); return Promise.resolve(); }
+  const q = typeof WEB_BUILD !== "undefined" && WEB_BUILD ? `?v=${enc(WEB_BUILD)}` : "";
+  const wait = [];
+  if (meta.css && !document.querySelector(`link[data-chunk="${name}"]`)) {
+    wait.push(new Promise(res => {
+      const l = document.createElement("link");
+      l.rel = "stylesheet"; l.href = `/app-chunk/${name}.css${q}`; l.dataset.chunk = name;
+      l.onload = l.onerror = () => res();
+      document.head.append(l);
+    }));
+  }
+  wait.push(new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = `/app-chunk/${name}.js${q}`; s.dataset.chunk = name;
+    s.onload = () => res();
+    s.onerror = () => { s.remove(); rej(new Error(`chunk load failed: ${name}`)); };
+    document.head.append(s);
+  }));
+  const p = Promise.all(wait).then(() => { APP_CHUNKS_READY.add(name); return true; }, err => { APP_CHUNKS_LOADED.delete(name); throw err; });
+  APP_CHUNKS_LOADED.set(name, p);
+  return p;
+}
+// Shared lightweight UI helpers used across core screens (settings, drafts, replies, comments) and lazy app chunks.
+const KK_KEY = "i:kakao";
+const kkItem = it => !!it && (it.key === KK_KEY || !!it.kk);
+const appFail = (e, what) => { const m = String((e && e.message) || ""); return !m || /^(offline|failed to fetch|load failed|networkerror.*)$/i.test(m) ? TX("mon.cm.fail_net", { what }) : m; };
+const kkDay = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+const kkTime = t => new Date(t).toLocaleTimeString(TX_LOCALE, { hour: "numeric", minute: "2-digit" });
+const kkDate = t => { const now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1); return kkDay(t) === kkDay(now) ? TX("apps.kk.today") : kkDay(t) === kkDay(y) ? TX("apps.kk.yesterday") : new Date(t).toLocaleDateString(TX_LOCALE, { year: "numeric", month: "long", day: "numeric", weekday: "long" }); };
+function kkListTime(t) {
+  if (!t) return "";
+  const d = new Date(t), now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1), thisYear = d.getFullYear() === now.getFullYear();
+  if (kkDay(t) === kkDay(now)) return kkTime(t);
+  if (kkDay(t) === kkDay(y)) return TX("apps.kk.yesterday");
+  return I18N_LANG !== "ko" ? d.toLocaleDateString(TX_LOCALE, thisYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" }) : thisYear ? `${d.getMonth() + 1}월 ${d.getDate()}일` : `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
+}
+const kkSys = m => Number(m.type) === 0;
+const kkWho = m => (m.fromMe ? "me" : String(m.authorId ?? m.sender ?? ""));
+const kkSame = (a, b) => !kkSys(a) && !kkSys(b) && kkWho(a) === kkWho(b) && Math.floor(a.sentAt / 60000) === Math.floor(b.sentAt / 60000);
+const kkDateNode = t => el("div", { class: "kk-date", text: kkDate(t) });
+const FC_NOTE = {
+  "글 지시": TX("system.fcnote.instr"),
+  "차단 명령": TX("system.fcnote.deny"),
+  "기능 폴더": TX("system.fcnote.folder"),
+  "스킬": TX("system.fcnote.skill"),
+  "확장": TX("system.fcnote.ext"),
+  "예약": TX("system.fcnote.schedule"),
+  "모니터링": TX("system.fcnote.monitor"),
+  "작업 채널 설정": TX("system.fcnote.channel"),
+  "게이트웨이 기능": TX("system.fcnote.gateway"),
+  "외부 연동": TX("system.fcnote.external"),
+  "웹 맞춤": TX("system.fcnote.web"),
+};
+const kkHue = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
+const kkInitial = s => [...String(s ?? "").trim()][0] || "?";
+function kkAvatar(name, cls = "") {
+  const n = el("span", { class: `kk-av ${cls}`.trim(), "aria-hidden": "true", text: kkInitial(name) });
+  n.style.setProperty("--h", String(kkHue(name)));
+  return n;
+}
+function kkSwitch(on, label, key, change, small) {
+  return el("button", { class: `kk-sw${on ? " on" : ""}${small ? " sm" : ""}`, type: "button", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label, "data-k": key, onclick: ev => { ev.stopPropagation(); change(!on); } }, el("span", { class: "kk-knob" }));
+}
+function cmThumb(title, thumb) {
+  const av = kkAvatar(title);
+  if (!thumb) return av;
+  const img = el("img", { class: "kk-av kk-thumb", src: thumb, alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
+  img.addEventListener("error", () => img.replaceWith(av), { once: true });
+  return img;
+}
+if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
+  const chartBoot = new MutationObserver(muts => {
+    for (const m of muts) for (const n of m.addedNodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.matches(".ans-chart[data-chart]") || n.querySelector(".ans-chart[data-chart]")) {
+        chartBoot.disconnect();
+        loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(document.body); }).catch(() => { /* retry on next chart mount if needed */ });
+        return;
+      }
+    }
+  });
+  chartBoot.observe(document.body, { childList: true, subtree: true });
+}
 // localStorage.setItem that never throws (storage full or blocked): the value is lost, the page goes on.
 const lsSet = (key, value) => { try { localStorage.setItem(key, value); } catch {} };

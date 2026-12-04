@@ -80,11 +80,13 @@
 <body>
 <div class="app" id="app">
   <aside class="side">
-    <button class="brand" id="brand" type="button" aria-label="{{shell.aria.home}}"><span class="logo"></span><span id="brand-name">dotz</span></button>
+    <div class="side-head">
+      <button class="brand" id="brand" type="button" aria-label="{{shell.aria.home}}"><span class="logo"></span><span id="brand-name">dotz</span></button>
+      <button class="ib side-tog" id="side-tog" type="button"></button>
+    </div>
     <nav class="rail" id="nav" aria-label="{{shell.aria.menu}}"></nav>
     <div class="sfoot"><button class="sf-row" id="sf-usage" type="button" hidden></button></div>
   </aside>
-  <button class="ib side-tog" id="side-tog" type="button"></button>
   <div class="main">
     <header class="appbar" id="appbar">
       <button class="ib" id="back" type="button" aria-label="{{common.back}}" hidden></button>

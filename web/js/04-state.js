@@ -196,6 +196,8 @@ const SIDE_KEY = "dotz-side", SIDE_KEYS = isMac ? "⌘\\" : "Ctrl+\\";
 function sideSync() {
   const min = document.documentElement.classList.contains("side-min"), b = $("#side-tog"), word = min ? TX("base.sidebar.expand") : TX("base.sidebar.collapse");
   b.setAttribute("aria-label", word); b.setAttribute("aria-expanded", String(!min)); b.title = `${word} (${SIDE_KEYS})`;
+  b.dataset.icon = min ? "panel-left-open" : "panel-left-close";
+  b.replaceChildren(icon(min ? "sideOpen" : "side"));
 }
 function sideToggle() {
   const min = document.documentElement.classList.toggle("side-min");
@@ -223,7 +225,6 @@ document.addEventListener("keydown", ev => {
 });
 // 모니터링's badge (#nav-mon) counts what waits there (09-needs-you.js paintMonAttn).
 for (const [id, label] of NAV) $("#nav").append(el("button", { class: "ni", type: "button", "data-view": id, title: `${label} (${navKeyHint(id)})`, "aria-label": label, onclick: () => { if (id !== "home" && PR.node) prClose(false); id === "chat" ? chatTabTap() : id === "home" ? homeTabTap() : go(id); } }, icon(VIEW_ICON[id] || id), el("span", { class: "nl", text: label }), id === "chat" ? el("span", { class: "nb nnb", id: "nav-att", hidden: true }) : id === "home" ? el("span", { class: "nb nub pc", id: "nav-pc", hidden: true }) : id === "monitoring" ? el("span", { class: "nb nnb att", id: "nav-mon", hidden: true }) : id === "settings" ? el("span", { class: "nb nub att", id: "nav-upd", hidden: true, text: TX("base.update.badge"), title: TX("base.update.title") }) : null));
-$("#side-tog").append(icon("side"));
 $("#side-tog").onclick = sideToggle;
 sideSync();
 // Light<->dark switch (settings row and palette; the app bar has no theme button, so the system setting rules until one is picked).

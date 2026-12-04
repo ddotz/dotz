@@ -20,15 +20,46 @@ function relayProjT(t, p) {
 const relayApi = t => { const [, adapter, ...key] = t.split(":"); return `/api/relay/${enc(adapter)}/${enc(key.join(":"))}`; };
 const relayNorm = x => String(x).replace(/\s+/g, " ").trim();
 function relayOn() { return isRelayT(target) && current === "chat" && !chatList; }
+/** The relay target shown as THE computer right now: its chat on screen, or a snapshot screen opened from it. "" for this computer. */
+function relayCur() { return relayOn() ? relayPc(target) : RELAY.cur; }
+// How each relay screen (the SCREENS relay column, RELAY_VIEWS) draws itself again; hub/relay-views-web.test.ts keeps the keys equal to that column.
+const rvDraw = () => ({ home: renderHome, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, chat: () => { convRepaint(); } });
+function rvEnsure(cb) {
+  if (typeof rvPaint === "function") return cb ? cb() : Promise.resolve();
+  return loadChunk("relay").then(() => (cb ? cb() : undefined)).catch(() => { /* relay chunk failed to load: leave screen clean */ });
+}
+async function relayShow(t, name, view, project) {
+  relayPick(t, name);
+  if (!project) {
+    if (target !== t) setTarget(t, true);
+    go(view);
+    return;
+  }
+  await rvEnsure();
+  if (!(RV.by[t] && RV.by[t].loaded)) await rvLoad(t, true);
+  const s = RV.by[t].snap;
+  relayProjectScreen(t, (s && s.projects.find(p => p.key === project.key)) || project);
+}
+function rvDrawView(name) {
+  if (!relayCur()) {
+    if (typeof rvPaint === "function") return rvPaint(name);
+    const sec = $(`#v-${name}`);
+    if (sec && sec.classList.contains("rv-on")) { sec.classList.remove("rv-on"); const old = sec.querySelector(":scope > .rv"); if (old) old.remove(); }
+    return false;
+  }
+  if (typeof rvPaint === "function") return rvPaint(name);
+  rvEnsure(() => { if (typeof rvRefresh === "function") rvRefresh(); });
+  return true;
+}
 const relayOwned = (list, text) => list.filter(e => e.kind === "message" && relayNorm(e.text) === relayNorm(text)).length;
 function relayBrand() { return relayCur() ? targetName(relayCur()) : botName; }
 
 // The rows' names and notes (the title and the header line name the computer before the list is drawn again), and this view's state on the screen.
 function relayNames() { for (const p of PR.list) if (isRelayRow(p)) { RELAY.name[relayTargetOf(p)] = p.name; RELAY.note[relayTargetOf(p)] = p.note || ""; } }
-function relayPick(t, name) { RELAY.name[t] = name; if (!isRelayT(target)) RELAY.back = target; RELAY.cur = t; }   // chosen from outside its chat (44-relay-views.js relayShow)
+function relayPick(t, name) { RELAY.name[t] = name; if (!isRelayT(target)) RELAY.back = target; RELAY.cur = t; rvEnsure(); }   // chosen from outside its chat (44-relay-views.js relayShow)
 function relayPaint() {
   const on = relayOn();
-  if (on) RELAY.cur = relayPc(target); else if (RELAY.cur && relayPc(target) !== RELAY.cur) RELAY.cur = "";   // another conversation took the target: the computer is no longer the chosen one
+  if (on) { RELAY.cur = relayPc(target); rvEnsure(); } else if (RELAY.cur && relayPc(target) !== RELAY.cur) RELAY.cur = "";   // another conversation took the target: the computer is no longer the chosen one
   const note = $("#relaynote"), line = on ? RELAY.note[target] || "" : "";
   document.body.classList.toggle("rl", on);
   if (note) { note.hidden = !line; note.textContent = line ? TX("misc.rl.note", { line }) : ""; }
@@ -63,7 +94,7 @@ function relayEvents(t, lines) {
 const relaySig = s => JSON.stringify([s.rids, s.rerr, s.serr, (s.rpend || []).length]);
 async function relayLoad(t, quiet) {
   const s = ts(t), before = relaySig(s);
-  if (t !== relayPc(t) && !RELAY.name[t]) rvLoad(relayPc(t), true);   // a project's chat opened by address: its name comes with the computer's snapshot
+  if (t !== relayPc(t) && !RELAY.name[t]) rvEnsure(() => rvLoad(relayPc(t), true));   // a project's chat opened by address: its name comes with the computer's snapshot
   await latest(targetKey(t), async () => {   // one read of the room at a time, like loadTarget (13-data.js)
     try {
       const lines = await api(`${relayApi(t)}/messages`);

@@ -12,6 +12,7 @@ import { isPeerMessage } from "./events.ts";
 import { yesterdayNote } from "./day-note-format.ts";
 import { msg, withReplyLine } from "./i18n.ts";
 import { LESSONS_MAX_BYTES } from "./prompt-budget.ts";
+import { OWNER_CAP, OWNER_CORE_CAP, splitOwnerTiers } from "./recall-parts.ts";
 import { trackTimer } from "./shutdown.ts";
 import { listSchedules, type Schedule, scheduleKind } from "./schedule.ts";
 import { runLimited } from "./run-limited.ts";
@@ -417,6 +418,52 @@ export function lessonChecks(text: string, corrections: readonly string[]): Less
 /** The lessons today's corrections most likely broke again (score 0.4 or more). */
 export const repeatedLessons = (text: string, corrections: readonly string[]): string[] => lessonChecks(text, corrections).filter(c => c.score >= LIKELY).map(c => c.line);
 
+const OWNER_COMPACT_HEADER_CORE = "## 핵심 불변 규칙";
+const OWNER_COMPACT_HEADER_RECENT = "## 최근 동향";
+
+/** Deterministically compacts an oversized owner.md into a 2-tier layout (pinned core invariants + recent updates) under `maxChars`. */
+export function compactOwnerMemory(text: string, maxChars = OWNER_CAP): string {
+	const { core, recent } = splitOwnerTiers(text);
+	const dedup = (xs: readonly string[]) => [...new Set(xs.map(l => l.trim()).filter(Boolean))];
+	const coreUnique = dedup(core);
+	const recentUnique = dedup(recent);
+	const overhead = OWNER_COMPACT_HEADER_CORE.length + OWNER_COMPACT_HEADER_RECENT.length + 4;
+	const usable = Math.max(0, maxChars - overhead);
+	const coreBudget = Math.min(OWNER_CORE_CAP, Math.floor(usable / 2));
+	const keepCore: string[] = [];
+	let coreUsed = 0;
+	for (const line of coreUnique) {
+		const add = line.length + (keepCore.length ? 1 : 0);
+		if (coreUsed + add > coreBudget) break;
+		keepCore.push(line);
+		coreUsed += add;
+	}
+	const coreSet = new Set(keepCore);
+	const recentBudget = Math.max(0, usable - coreUsed);
+	const keepRecent: string[] = [];
+	let recentUsed = 0;
+	for (const line of recentUnique.toReversed()) {
+		if (coreSet.has(line)) continue;
+		const add = line.length + (keepRecent.length ? 1 : 0);
+		if (recentUsed + add > recentBudget) break;
+		keepRecent.push(line);
+		recentUsed += add;
+	}
+	keepRecent.reverse();
+	return `${OWNER_COMPACT_HEADER_CORE}\n${keepCore.join("\n")}\n\n${OWNER_COMPACT_HEADER_RECENT}\n${keepRecent.join("\n")}`.trim();
+}
+
+/** Nightly prompt block asking reflect to maintain and compact owner.md in the 2-tier structure when oversized or unstructured. */
+export function ownerMemoryBlock(ownerPath = paths.owner, maxChars = OWNER_CAP): string {
+	if (!existsSync(ownerPath)) return "";
+	const text = readFileSync(ownerPath, "utf8");
+	if (!text.trim()) return "";
+	const { structured } = splitOwnerTiers(text);
+	if (text.length <= maxChars && structured) return "";
+	if (text.length <= maxChars) return "";
+	return `\n\nOwner memory compaction (${ownerPath}: ${text.length} chars > cap ${maxChars}): reorganize and compact ${ownerPath} into two sections under ${maxChars} chars total — "${OWNER_COMPACT_HEADER_CORE}" (top, pinned ~${OWNER_CORE_CAP} chars: durable preferences, environment, long-term rules) and "${OWNER_COMPACT_HEADER_RECENT}" (bottom, ~${maxChars - OWNER_CORE_CAP} chars: recent decisions and active context; merge or drop stale one-off notes).`;
+}
+
 const localMd = (now: number): string => { const d = new Date(now); return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 function candidateBlock(now: number, corrections: readonly string[] = []): string {
 	const stale = existsSync(paths.observations) ? lessonCandidates(readFileSync(paths.observations, "utf8"), now).stale : [];
@@ -425,7 +472,7 @@ function candidateBlock(now: number, corrections: readonly string[] = []): strin
 	const checks = existsSync(paths.lessons) ? lessonChecks(readFileSync(paths.lessons, "utf8"), corrections) : [];
 	const shown = corrections.length ? checks : checks.filter(c => c.broken >= 2);
 	const closed = existsSync(paths.lessons) ? proseClosedTopics(readFileSync(paths.lessons, "utf8")) : [];
-	return lessonBlock(now) + (closed.length ? msg().lessonGate(closed) : "") + (shown.length ? msg().lessonRepeats(shown.map(c => ({ ...c, likely: c.score >= LIKELY })), localMd(now)) : "") + (stale.length ? msg().staleObservations(stale) : "");
+	return lessonBlock(now) + ownerMemoryBlock(paths.owner) + (closed.length ? msg().lessonGate(closed) : "") + (shown.length ? msg().lessonRepeats(shown.map(c => ({ ...c, likely: c.score >= LIKELY })), localMd(now)) : "") + (stale.length ? msg().staleObservations(stale) : "");
 }
 
 function lessonBlock(now: number): string {
@@ -447,6 +494,8 @@ export const reflectPrompt = (d: string, now = Date.now(), corrections: readonly
 
 if (import.meta.main && process.argv[2] === "--candidates" && process.argv[3]) {
 	console.log(JSON.stringify(lessonCandidates(readFileSync(process.argv[3], "utf8"), Date.now()), null, 2));
+} else if (import.meta.main && process.argv[2] === "--compact-owner" && process.argv[3]) {
+	console.log(compactOwnerMemory(readFileSync(process.argv[3], "utf8")));
 }
 
 // `note` tells a running turn what the lessons gate refused. It starts no turn: the 7 turns the refusal started in 7 days (2026-11-05, 1.7M tokens) all answered "-".

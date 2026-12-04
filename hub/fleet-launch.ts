@@ -73,7 +73,8 @@ export async function repoOfCached(cwd: string, git: Git = runGit, now: () => nu
 	return repo;
 }
 
-export type SentRow = { lane: string; computer: string; conv: string; title: string; at: number };
+export type SentRow = { lane: string; computer: string; conv: string; title: string; at: number; doneAt?: number };
+export const SENT_DONE_TTL_MS = 24 * 3_600_000;
 export type LaunchRequest = { cwd: string; title: string; brief: string; why: string; hours?: number; est?: number; owner_asked_for_lane?: boolean; conv: string };
 export type Placed = { ok: true; computer: string; lane: string } | { ok: false; error: string };
 export type Ask = (method: string, path: string, data?: unknown) => Promise<Response>;
@@ -146,17 +147,32 @@ export function createFleetLaunch(deps: FleetLaunchDeps): FleetLaunch {
 	const reports = new Set<Promise<void>>();
 	const secretIn = deps.secretIn ?? (async (text: string, known: Array<string | undefined>) => (await import("../extension/peer-secrets.ts")).secretIn(text, known));
 
-	// --- what this computer sent where (the sheet shows it; dropped when the session's final report arrives) ---
+	// --- what this computer sent where (active rows appear in the sheet; finished rows stay with doneAt for 24h TTL or until explicit retire) ---
 	const sentFile = () => join(dataDir(), "fleet-sent.json");
-	function sent(): SentRow[] {
+	const validRow = (r: unknown): r is SentRow =>
+		!!r &&
+		typeof (r as SentRow).lane === "string" &&
+		typeof (r as SentRow).computer === "string" &&
+		typeof (r as SentRow).conv === "string" &&
+		typeof (r as SentRow).title === "string" &&
+		typeof (r as SentRow).at === "number" &&
+		((r as SentRow).doneAt === undefined || typeof (r as SentRow).doneAt === "number");
+	function readAllSent(): SentRow[] {
 		try {
 			const rows = JSON.parse(readFileSync(sentFile(), "utf8")) as unknown;
-			return (Array.isArray(rows) ? rows : []).filter((r): r is SentRow => !!r && typeof r.lane === "string" && typeof r.computer === "string" && typeof r.conv === "string" && typeof r.title === "string" && typeof r.at === "number");
+			const t = now();
+			return (Array.isArray(rows) ? rows : []).filter(validRow).filter(r => r.doneAt === undefined || t - r.doneAt < SENT_DONE_TTL_MS);
 		} catch {
+			// missing or corrupt fleet-sent.json: start from empty list
 			return [];
 		}
 	}
-	const saveSent = (rows: SentRow[]): void => writeAtomic(sentFile(), `${JSON.stringify(rows.slice(-SENT_MAX), null, 2)}\n`);
+	const sent = (): SentRow[] => readAllSent().filter(r => r.doneAt === undefined);
+	const saveSent = (rows: SentRow[]): void => {
+		const t = now();
+		const live = rows.filter(r => r.doneAt === undefined || t - r.doneAt < SENT_DONE_TTL_MS);
+		writeAtomic(sentFile(), `${JSON.stringify(live.slice(-SENT_MAX), null, 2)}\n`);
+	};
 
 	// A request to a peer with its pair token; a 403 asks for a fresh token once. undefined = no token (not paired).
 	async function post(url: string, path: string, body: string, ms: number): Promise<Response | undefined> {
@@ -205,7 +221,7 @@ export function createFleetLaunch(deps: FleetLaunchDeps): FleetLaunch {
 		if (!r) return { ok: false, error: msg().fleetNotPaired(row.name) };
 		const body = (await r.json().catch(() => ({}))) as { lane?: unknown; error?: unknown };
 		if (!r.ok || typeof body.lane !== "string") return { ok: false, error: msg().fleetUnreachable(row.name, typeof body.error === "string" ? body.error : `HTTP ${r.status}`) };
-		saveSent([...sent().filter(x => !(x.lane === body.lane && x.computer === row.name)), { lane: body.lane, computer: row.name, conv: req.conv, title: req.title, at: now() }]);
+		saveSent([...readAllSent().filter(x => !(x.lane === body.lane && x.computer === row.name)), { lane: body.lane, computer: row.name, conv: req.conv, title: req.title, at: now() }]);
 		return { ok: true, computer: row.name, lane: body.lane };
 	}
 
@@ -313,15 +329,28 @@ export function createFleetLaunch(deps: FleetLaunchDeps): FleetLaunch {
 
 	// The asking gateway: a report of a session it started on `from` goes into the conversation that asked (found by its own record, never by what the peer says).
 	function receiveReport(from: string, a: Record<string, any>): Response {
-		const lane = str(a.lane, 60), text = str(a.text, TEXT_MAX);
-		const rows = sent();
+		const lane = str(a.lane, 60);
+		const rows = readAllSent();
 		const row = rows.find(r => r.lane === lane && r.computer === from);
 		if (!row) return json({ error: "unknown session" }, 404);
+		if (a.retire === true || a.event === "retire") {
+			saveSent(rows.filter(r => r !== row));
+			return json({ ok: true, retired: true });
+		}
+		const text = str(a.text, TEXT_MAX);
 		if (!text) return json({ error: "text required" }, 400);
 		const title = str(a.title, TITLE_MAX) || row.title;
 		const tone = parseTone(text).tone;
 		const final = tone === "done" || tone === "fail";
-		saveSent(final ? rows.filter(r => r !== row) : rows.map(r => (r === row ? { ...r, title, at: now() } : r)));
+		const ts = now();
+		saveSent(
+			rows.map(r => {
+				if (r !== row) return r;
+				if (final) return { ...r, title, at: ts, doneAt: ts };
+				const { doneAt: _cleared, ...active } = r;
+				return { ...active, title, at: ts };
+			}),
+		);
 		// Routine progress ([run], [wait], no marker) only refreshes the row: waking the asking session for it costs a model turn and tells it nothing.
 		if (!final && tone !== "ask") return json({ ok: true, delivered: false });
 		deps.deliver?.(row.conv, `${msg().inboxLaneReport(`${from} · ${title}`)}\n${text}${final ? "" : `\n\n${msg().fleetReportReply(from, lane)}`}`);

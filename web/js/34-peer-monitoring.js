@@ -33,7 +33,7 @@ function pqFor(path) {
   if (m) return PQ.apps.get(m[1]) || null;
   m = /^\/api\/drafts\/([^/?]+)\//.exec(path);
   if (m) return DRF.pc[decodeURIComponent(m[1])] || null;
-  return path.startsWith("/api/kakao/") ? KK.pc : null;
+  return path.startsWith("/api/kakao/") ? (typeof KK !== "undefined" ? KK.pc : null) : null;
 }
 function pqLink(path) { const pc = pqFor(path); return pc ? pqProxy(pc, pqBare(path)) : path; }
 // The action a POST of the page means on the computer that owns the item (hub/peer-monitor.ts act), or null for a local one.
@@ -65,7 +65,7 @@ function pqAct(path, body) {
   if (path === "/api/read") return { pc: pqPc(b.target), action: "read", args: { target: pqBare(b.target), ts: b.ts } };
   // The comments pane of another computer (CM.pc, 30-monitoring-comments.js): its drafted replies, read marks and source switches run there,
   // on the routes hub/peer-monitor.ts act "comments" forwards (once per click). Its drafts are the queue's items (raAct, act "reply").
-  if (CM.pc) {
+  if (typeof CM !== "undefined" && CM.pc) {
     const e = v => decodeURIComponent(v), c = CM.pc;
     const m = /^\/api\/comments\/comment\/([^/]+)\/(draft|no-reply)$/.exec(path);
     if (m) return { pc: c, action: "comments", args: m[2] === "draft" ? { op: "draft", commentId: e(m[1]) } : { op: "no-reply", commentId: e(m[1]), on: true } };
@@ -74,7 +74,7 @@ function pqAct(path, body) {
     const k = /^\/api\/comments\/sources\/([^/]+)$/.exec(path);
     if (k) return { pc: c, action: "comments", args: { op: "source", key: e(k[1]), ...(typeof b.watch !== "undefined" ? { watch: b.watch } : {}), ...(typeof b.autoDraft !== "undefined" ? { autoDraft: b.autoDraft } : {}) } };
   }
-  if (!path.startsWith("/api/kakao/") || !KK.pc) return null;
+  if (!path.startsWith("/api/kakao/") || typeof KK === "undefined" || !KK.pc) return null;
   const nk = /^\/api\/kakao\/chat\/([^/]+)\/no-reply$/.exec(path);
   if (nk) return { pc: KK.pc, action: "no-reply", args: { kind: "kakao", chatId: decodeURIComponent(nk[1]) } };
   const id = k && decodeURIComponent(k[1]);
@@ -110,7 +110,7 @@ function pqRoute(path, method, body) {
   // 감시 삭제 of a peer's monitor runs on the computer that owns the watch.
   const wd = method === "DELETE" ? /^\/api\/watches\/([a-z0-9-]+)$/.exec(path) : null;
   if (wd && pqPc(`settings:w:${wd[1]}`)) return [pqProxy(pqPc(`settings:w:${wd[1]}`), "/api/peer/act"), "POST", { action: "watch", args: { op: "delete", name: wd[1] } }];
-  const del = method === "DELETE" && KK.pc ? /^\/api\/kakao\/chat\/([^/]+)\/send\/([^/?]+)$/.exec(path) : null;   // a failed send of a peer's room is deleted on its owner
+  const del = method === "DELETE" && typeof KK !== "undefined" && KK.pc ? /^\/api\/kakao\/chat\/([^/]+)\/send\/([^/?]+)$/.exec(path) : null;   // a failed send of a peer's room is deleted on its owner
   if (del) return [pqProxy(KK.pc, "/api/peer/act"), "POST", { action: "kakao", args: { op: "send-delete", chatId: decodeURIComponent(del[1]), sendId: decodeURIComponent(del[2]) } }];
   // 답장 안 함 (POST) / 답장 필요로 표시 (DELETE) and 삭제 (DELETE /api/mail/<key>) of a peer's mail run on the computer that holds it.
   const mf = /^\/api\/mail\/([^/?]+)(\/fyi)?$/.exec(path), mk = mf && decodeURIComponent(mf[1]), mpc = mk && pqPc(`mail:${mk}`);

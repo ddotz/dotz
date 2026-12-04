@@ -54,7 +54,7 @@ test("several computers: the row opens the list under it with the current one ma
 
 test("the sidebar folds to an icon rail and back: the toggle, the shortcut and a reload keep it, names stay readable, dots stay on the icons", async () => {
 	const rail = () => ev<{ side: number; tog: string; pressed: string; label: string | null; text: number; saved: string | null; early: boolean }>(v, `(() => ({
-		side: document.querySelector("#brand").parentElement.offsetWidth, tog: document.querySelector("#side-tog").title, pressed: document.querySelector("#side-tog").getAttribute("aria-expanded"),
+		side: document.querySelector(".side").offsetWidth, tog: document.querySelector("#side-tog").title, pressed: document.querySelector("#side-tog").getAttribute("aria-expanded"),
 		label: document.querySelector('.ni[data-view="monitoring"]').getAttribute("aria-label"), text: document.querySelector('.ni[data-view="monitoring"] .nl').offsetWidth,
 		saved: localStorage.getItem("dotz-side"), early: document.documentElement.classList.contains("side-min") }))()`);
 	await load([self, other], "PR.list.length === 2");
@@ -82,18 +82,21 @@ test("the sidebar folds to an icon rail and back: the toggle, the shortcut and a
 	expect(await rail()).toMatchObject({ side: 232, pressed: "true", saved: null });
 });
 
-test("the fold chevron sits on the sidebar's edge on the title's line, the same in both states, and flips when folded", async () => {
-	const at = () => ev<{ inSide: boolean; off: number; mid: number; titleOff: number; flow: string }>(v, `(() => {
+test("the sidebar panel toggle sits inside the sidebar header separated from main #back and switches close/open icons when folded", async () => {
+	const at = () => ev<{ inSide: boolean; rightGap: number; titleOff: number; icon: string }>(v, `(() => {
 		const b = document.querySelector("#side-tog"), r = b.getBoundingClientRect(), t = document.querySelector("#title").getBoundingClientRect(), m = document.querySelector(".main").getBoundingClientRect();
-		return { inSide: !!b.closest(".side"), off: r.left - m.left, mid: r.top + r.height / 2 - (t.top + t.height / 2), titleOff: t.left - m.left, flow: getComputedStyle(b).position };
+		return { inSide: !!b.closest(".side"), rightGap: Math.round(m.left - r.right), titleOff: Math.round(t.left - m.left), icon: b.dataset.icon || "" };
 	})()`);
 	const wide = await at();
-	expect(wide).toEqual({ inSide: false, off: -14, mid: 0, titleOff: 24, flow: "absolute" });
-	const flip = () => ev<string>(v, `getComputedStyle(document.querySelector("#side-tog .ic")).transform`);
-	expect(await flip()).toBe("none");
+	expect(wide.inSide).toBe(true);
+	expect(wide.rightGap).toBeGreaterThanOrEqual(8);
+	expect(wide.titleOff).toBe(24);
+	expect(wide.icon).toBe("panel-left-close");
 	await run(v, "sideToggle()");
-	expect(await at()).toEqual(wide);
-	expect(await flip()).toBe("matrix(-1, 0, 0, 1, 0, 0)");
+	const folded = await at();
+	expect(folded.inSide).toBe(true);
+	expect(folded.rightGap).toBeGreaterThanOrEqual(8);
+	expect(folded.icon).toBe("panel-left-open");
 	await run(v, "sideToggle()");
 });
 

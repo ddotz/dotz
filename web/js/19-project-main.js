@@ -17,7 +17,7 @@ function pmOpen(key) {
 function pmLoad() {
   const st = PM;
   if (!st.key) return Promise.resolve(false);
-  return latest(`project:${st.key}`, () => (isRelayT(st.key) ? rvpDetail(st.key) : api(`/api/custom/project?key=${enc(st.key)}`)).then(d => { st.D = d; st.fail = false; return true; }, () => { if (!st.D) st.fail = true; return false; })
+  return latest(`project:${st.key}`, () => (isRelayT(st.key) ? rvEnsure(() => rvpDetail(st.key)) : api(`/api/custom/project?key=${enc(st.key)}`)).then(d => { st.D = d; st.fail = false; return true; }, () => { if (!st.D) st.fail = true; return false; })
     .then(ok => { if (PM === st) pmPaint(); return ok; }));
 }
 // A project turn changed this project's info (hub/outbound.ts noteProjectInfo): pmLoad reads after a fetch already out, which may predate it.
@@ -34,7 +34,7 @@ async function pmReload() {
 }
 // The record lives under the project's channel when it has one (hub/custom.ts recordKey).
 // One of another computer's projects (44-relay-views.js): the write goes to that computer over the room, one field at a time.
-const pmWrite = body => isRelayT(PM.key) ? Promise.all(Object.entries(body).map(([field, value]) => rvpAsk(PM.key, { op: "set", field, value }))) : api("/api/projects", "PUT", { key: (pmProject() || {}).recordKey || PM.key, ...body });
+const pmWrite = body => isRelayT(PM.key) ? rvEnsure(() => Promise.all(Object.entries(body).map(([field, value]) => rvpAsk(PM.key, { op: "set", field, value })))) : api("/api/projects", "PUT", { key: (pmProject() || {}).recordKey || PM.key, ...body });
 // Runs a write; a failure stays as a calm note under the control, a success re-fetches.
 async function pmDo(note, fn) {
   note.className = "note"; note.textContent = "";
@@ -122,7 +122,7 @@ function pmOverview(q, D, rows) {
   // A section with nothing in it is left out, title and all.
   const relay = D && D.relay;
   const parts = [
-    ...(relay ? rvpNotes(D) : []),
+    ...(relay && typeof rvpNotes === "function" ? rvpNotes(D) : []),
     pmPrimary(rows),
     pmSection({ kind: "info", label: TX("project.sec.info"), count: "", action: D && D.info ? TX("project.sec.all") : "", head: info.summary ? el("div", { class: "pm-goal sup", text: info.summary }) : null,
       nodes: pmInfoRows(info) }),
@@ -130,7 +130,7 @@ function pmOverview(q, D, rows) {
     pmSection({ kind: "results", label: TX("project.sec.results"), count: results.length, action: results.length ? TX("project.sec.all") : "", nodes: results.slice(0, 4).map(pmResultRow) }),
     files.length ? pmSection({ kind: "info", label: TX("project.sec.files"), count: files.length, action: files.length > 3 ? TX("project.sec.all") : "", nodes: files.slice(-3).toReversed().map(pmFileRow) }) : null,
     pmSection({ kind: "routines", label: TX("project.sec.watch"), count: items.length, action: items.length ? TX("project.sec.all") : "", nodes: items.slice(0, 4).map(pmWatchRow) }),
-    relay ? pmSection({ kind: "threads", label: TX("relay.threads"), count: "", action: "", nodes: rvpThreads(D) }) : null].filter(Boolean);
+    relay && typeof rvpThreads === "function" ? pmSection({ kind: "threads", label: TX("relay.threads"), count: "", action: "", nodes: rvpThreads(D) }) : null].filter(Boolean);
   // Nothing to draw once the detail is read: one line says what will appear and how to start (before it is read, the load line speaks).
   if (D && !parts.length && !(relay && relay.waiting)) parts.push(emptyNode(TX("project.empty.overview")));
   return el("div", { class: "pm-o" }, ...parts);
@@ -223,7 +223,7 @@ function pmEditable({ value, shown = value, placeholder = TX("project.edit.empty
 // Another computer's project (q.relay, 44-relay-views.js) is marked with that computer's name; its time is when that computer last answered, its chat that project's chat there.
 function pmHead(q, inChat) {
   const relay = q.relay, chat = inChat ? "" : relay ? q.key : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
-  const open = () => relay ? relayOpenChat(chat) : openTarget(chat, lastChatView());
+  const open = () => relay ? rvEnsure(() => relayOpenChat(chat)) : openTarget(chat, lastChatView());
   // A computer that does not take project requests (an older dotz) shows its name and purpose as text: nothing to send a change to.
   const ed = o => relay && !relay.supported ? (o.shown || o.value ? el("div", { class: o.cls, text: o.shown || o.value }) : null) : pmEditable(o);
   const menu = inChat || q.builtin || (relay && !relay.supported) ? null : pmMenuButton(q);
@@ -279,7 +279,7 @@ async function pmHide(p) {
 async function pmPin(p) {
   const pinned = !p.pinned;
   try {
-    await (isRelayT(p.key) ? rvpAsk(p.key, { op: "set", field: "pinned", value: pinned }) : api("/api/projects", "PUT", { key: p.recordKey || p.key, pinned }));
+    await (isRelayT(p.key) ? rvEnsure(() => rvpAsk(p.key, { op: "set", field: "pinned", value: pinned })) : api("/api/projects", "PUT", { key: p.recordKey || p.key, pinned }));
   } catch (e) { toast(TX("project.save_failed", { error: e.message }), true); return; }
   // A relay write is only sent here; the screen shows it waiting until that computer answers with the new detail.
   if (!isRelayT(p.key)) toast(TX(pinned ? "project.pinned_done" : "project.unpinned_done"));
@@ -433,7 +433,7 @@ function pmRoutine(x) {
 
 // The same session row as home (sessionRow, 18-lanes.js).
 // A session of another computer's project is reached through that project's chat on it, never a session of this computer by the same name.
-const pmLaneGo = name => isRelayT(PM.key) ? relayOpenChat(PM.key) : openTarget(`lane:${name}`, lastChatView());
+const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(PM.key)) : openTarget(`lane:${name}`, lastChatView());
 const pmSessionRow = (r, open) => sessionRow({ name: r.name, title: r.title, status: r.status, live: r.live, pendingAsk: r.waiting }, { project: r.project, line: r.line, ...(typeof open === "function" ? { open } : {}) });
 // The prototype's session row (s-work.js project 세션): a state dot, the title, the lane name, and the state tag at the right.
 function pmLaneRow(r) {

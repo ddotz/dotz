@@ -13,14 +13,7 @@ const mxsFind = (app, id) => { const a = MX.accts.get(app); return a ? a.byId.ge
 const mxsList = (o, path) => path.split(".").reduce((x, k) => x[k], o);
 const mxsMails = (a, b) => [...MX.of].filter(([t, k]) => k === a.key && mxBoxOf(t) === b).map(([t]) => t);
 const mxsBlank = acct => ({ acct, step: "start", name: "", icon: "folder", mode: "ask", conds: { from: [], subj: [], body: [] }, judge: { on: false, text: "" }, how: "", greets: [], folders: [], bans: [], keys: [], count: 0, bring: false, copied: "", busy: false });
-// The address of a screen of a box (the open box of the open account unless given); the box list is the same address without the last part.
-// go() reads the account, box and screen back into MX from it, so nothing here sets them.
-const mxsGo = (scr, box = MX.box, acct = MX.acct) => go("monitoring", `${MX.key}/${enc(acct)}/${enc(box)}${scr ? `/${scr}` : ""}`);
-// The browser's back from a screen lands on the box list (32-history-nav.js routeChain).
-const mxChain = hash => (MX.scr && MON.sel === MX.key ? [hash.slice(0, hash.lastIndexOf("/")), hash] : [hash]);
-// The screens name the app bar (monName) and its back arrow returns to the box list (#back, 04-state.js).
-const mxsName = () => (MON.sel === MX.key && MX.scr ? (MX.scr === "set" ? TX("mail.box.settings") : TX("mail.box.add")) : "");
-const mxsBack = () => { if (current !== "monitoring" || !MX.it || !MX.scr) return false; mxsGo(""); return true; };
+// mxsGo, mxChain, mxsName and mxsBack live in 30-mailboxes.js so routing stays synchronous while this screen lazy-loads.
 function mxsEnter(scr, note = "", box, acct) { MXS.note = note; MXS.open = ""; MXS.add = ""; MXS.blank = 0; MXS.reply = ""; MXS.more.clear(); MXS.tone.clear(); MXS.d = null; MXS.sug = null; MXS.sugFor = ""; mxsGo(scr, box, acct); }
 // box "n:<name>" (the merged entry) opens the first account's box of that name.
 function mxOpenSet(id) {

@@ -6,7 +6,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cfg, DATA_DIR, DEFAULTS, log, writeAtomic } from "./config.ts";
-import { isOwnAddress, ownAddresses, setOwnAddresses } from "./mail-state.ts";
+import { ledger, type LedgerItem } from "./ledger.ts";
+import { mailRecords, type MailRecord } from "./mail.ts";
+import { isOwnAddress, ownAddresses, replyOf, setOwnAddresses } from "./mail-state.ts";
+import { shownSummary } from "./mail-summary.ts";
 import { mapLimit } from "./map-limit.ts";
 import { runLimited } from "./run-limited.ts";
 
@@ -139,15 +142,75 @@ const calendar = (list: (args: string[]) => Promise<Item[]>, args: string[], non
 		return [] as Item[];
 	});
 
+export type BriefMail = { key: string; source: string; from: string; subject: string; at: string; reply?: "needs" | "draft"; summary?: string };
+export type BriefContext = {
+	recentMailCount: number;
+	bySource: Record<string, { recent: number; unreplied: number }>;
+	unreplied: BriefMail[];
+	ledger: { overdue: LedgerItem[]; dueToday: LedgerItem[]; soon: LedgerItem[]; otherOpenCount: number };
+};
+type BriefMailInput = Pick<MailRecord, "key" | "source" | "subject" | "from" | "at" | "dir" | "reply" | "summary" | "preview" | "needsReply" | "noReply" | "suggest">;
+
+/** Builds a unified morning-brief context from all mail sources in mail-conversations.json (last 24h) and open/due items in ledger.json. */
+export function briefContext(today: string, opts: { now?: number; mails?: readonly BriefMailInput[]; ledgerItems?: readonly LedgerItem[] } = {}): BriefContext {
+	const now = opts.now ?? Date.now();
+	const cutoff = now - 24 * 3_600_000;
+	const mails = opts.mails ?? mailRecords();
+	const bySource: Record<string, { recent: number; unreplied: number }> = {};
+	const unreplied: BriefMail[] = [];
+	let recentMailCount = 0;
+	for (const m of mails) {
+		if (m.dir === "out") continue;
+		const ts = Date.parse(m.at);
+		if (!Number.isFinite(ts) || ts < cutoff) continue;
+		recentMailCount++;
+		const bucket = (bySource[m.source] ??= { recent: 0, unreplied: 0 });
+		bucket.recent++;
+		const st = replyOf(m);
+		if (st === "needs" || st === "draft") {
+			bucket.unreplied++;
+			const summary = (shownSummary(m.summary) ?? m.preview ?? "").split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 2).join(" / ").slice(0, 140);
+			unreplied.push({ key: m.key, source: m.source, from: m.from, subject: m.subject, at: m.at, reply: st, ...(summary ? { summary } : {}) });
+		}
+	}
+	unreplied.sort((a, b) => b.at.localeCompare(a.at));
+	const open = (opts.ledgerItems ?? ledger.list()).filter(x => x.state === "open");
+	const soonEnd = addDays(today, 3);
+	const overdue = open.filter(x => !!x.due && x.due < today);
+	const dueToday = open.filter(x => x.due === today);
+	const soon = open.filter(x => !!x.due && x.due > today && x.due <= soonEnd);
+	const otherOpenCount = Math.max(0, open.length - overdue.length - dueToday.length - soon.length);
+	return { recentMailCount, bySource, unreplied, ledger: { overdue, dueToday, soon, otherOpenCount } };
+}
+
 // The morning brief's turn. Its shape is what the web draws as a briefing card (web/js/11-resultcard.js hcBriefParse): two or more
 // `- HH:MM title` rows under a short heading, set apart by blank lines, and a mail count line ("메일 N통"). Without a calendar there is
 // nothing to say about the day's events, so the calendar is not mentioned at all.
-export function briefPrompt(today: string, only_: string, cal_: string, hasCalendar: boolean): string {
+export function briefPrompt(today: string, only_: string, cal_: string, hasCalendar: boolean, ctx: BriefContext = briefContext(today)): string {
 	const cal = hasCalendar
 		? `today's calendar (zele cal events --today --all${cal_}): a short heading line "오늘 일정 N개", then one "- HH:MM title" line per event, a blank line before and after them; `
 		: "";
 	const skip = hasCalendar ? "" : " This account has no calendar: do not mention the calendar or events.";
-	return `morning brief for ${today}, in this shape: one opening sentence naming it 아침 브리핑; ${cal}the unread mail that matters (zele mail list --filter "is:unread newer_than:1d"${only_}) as one count line ("새 메일 N통, 답장할 메일 N통이에요.") and at most three short "- " lines for the mail that needs the owner. Short, no bold headings.${skip} Skip if there is nothing.`;
+	const sources = Object.entries(ctx.bySource).map(([src, c]) => `${src} ${c.recent}통(미답장 ${c.unreplied})`).join(", ");
+	const mailLines = ctx.unreplied.slice(0, 8).map(m => `- [${m.source}] ${m.from} · ${m.subject}${m.reply === "draft" ? " (초안 대기)" : ""}${m.summary ? ` — ${m.summary}` : ""}`);
+	const ledgerRows = [
+		...ctx.ledger.overdue.map(x => `- [기한 지남 ${x.due}] ${x.what}${x.next ? ` (${x.next})` : ""}`),
+		...ctx.ledger.dueToday.map(x => `- [오늘 마감] ${x.what}${x.next ? ` (${x.next})` : ""}`),
+		...ctx.ledger.soon.map(x => `- [${x.due} 마감] ${x.what}${x.next ? ` (${x.next})` : ""}`),
+	].slice(0, 8);
+	const hasContextItems = ctx.recentMailCount > 0 || ctx.unreplied.length > 0 || ledgerRows.length > 0 || ctx.ledger.otherOpenCount > 0;
+	const sections = [
+		`[Unified mail context — last 24h across all sources]`,
+		`Totals: 새 메일 ${ctx.recentMailCount}통, 답장할 메일 ${ctx.unreplied.length}통${sources ? ` (${sources})` : ""}`,
+		...(mailLines.length ? mailLines : ["(no unreplied mail recorded in last 24h)"]),
+		`[Unified ledger context — open/due items]`,
+		...(ledgerRows.length ? ledgerRows : [ctx.ledger.otherOpenCount ? `(기한 없는 미완료 장부 ${ctx.ledger.otherOpenCount}건)` : "(no due ledger items)"]),
+		...(ledgerRows.length && ctx.ledger.otherOpenCount ? [`(외 기한 없는 미완료 ${ctx.ledger.otherOpenCount}건)`] : []),
+	].join("\n");
+	const skipRule = hasContextItems
+		? "There are real mail or ledger items in the unified context above: do not skip and do not say there is nothing to report."
+		: "Skip if there is nothing (no calendar events, no mail, and no due ledger items).";
+	return `morning brief for ${today}, in this shape: one opening sentence naming it 아침 브리핑; ${cal}use the unified mail context below (all mail sources including zele and external/custom mail plugins; you may run \`zele mail list --filter "is:unread newer_than:1d"${only_}\` only to catch any unstored personal mail without double-counting) and keep the count line exact ("새 메일 N통, 답장할 메일 M통이에요.") with at most 5 short "- " lines for the mail that needs the owner across all sources; also include a short "장부 마감/할 일" section when open/due ledger items exist. Short, no bold headings.${skip} ${skipRule}\n\n${sections}`;
 }
 
 export async function zeleAccounts(): Promise<string[]> {
@@ -448,7 +511,7 @@ export async function tick(h: Hooks, now = new Date(), list: (args: string[]) =>
 		s.briefDate = today;
 		const only_ = flags.length ? ` ${flags.join(" ")}` : "";
 		const cal_ = calFlags.length ? ` ${calFlags.join(" ")}` : "";
-		h.brief(briefPrompt(today, only_, cal_, hasCalendar));
+		h.brief(briefPrompt(today, only_, cal_, hasCalendar, briefContext(today, { now: now.getTime() })));
 	}
 	if (!s.seeded) log(`zele: first run recorded ${mail.length} mails, ${upcoming.length} events (no notices)`);
 	s.seeded = true;

@@ -265,8 +265,8 @@ async function monOpen(n) {
   go("monitoring", key);
   monWant("");
   const it = monItems().find(i => i.key === key);
-  if (it && kkItem(it)) { if (n.item && n.item.app === "kakao") kkOpen(n.item.id); return; }
-  if (it && cmAppOf(key)) return;
+  if (it && kkItem(it)) { if (n.item && n.item.app === "kakao") loadChunk("kakao").then(() => kkOpen(n.item.id)); return; }
+  if (it && typeof cmAppOf === "function" && cmAppOf(key)) return;
   const row = n.id ? monRowOf(n.id) : null;
   if (!row) { toast(TX("conv.nt.no_news")); return; }
   row.scrollIntoView({ block: "center" });

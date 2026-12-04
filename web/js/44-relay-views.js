@@ -9,9 +9,6 @@
 const RV_POLL_MS = 30_000, RV_FRESH_MS = 10_000;
 const RV = { by: {} };
 
-/** The relay target shown as THE computer right now: its chat on screen, or a snapshot screen opened from it. "" for this computer. */
-function relayCur() { return relayOn() ? relayPc(target) : RELAY.cur; }
-
 async function rvLoad(t, quiet) {
   const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
   if (c.flight) return c.flight;
@@ -26,8 +23,6 @@ async function rvLoad(t, quiet) {
   await c.flight;
   if (relayCur() === t) rvRefresh();
 }
-// How each relay screen (the SCREENS relay column, RELAY_VIEWS) draws itself again; hub/relay-views-web.test.ts keeps the keys equal to that column.
-const rvDraw = () => ({ home: renderHome, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, chat: () => { convRepaint(); } });
 function rvRefresh() {
   const draw = rvDraw()[current];
   if (draw) draw();
@@ -74,19 +69,6 @@ function rvConvRows(t) {
   return rows;
 }
 
-/** Choose a relay computer from outside its chat (the 프로젝트 list's computer group) and show it on `view`, or open the chat of `project` (one of its
- *  projects, found again in its snapshot by key, which is what carries the chat tag). */
-async function relayShow(t, name, view, project) {
-  relayPick(t, name);
-  if (!project) {
-    if (target !== t) setTarget(t, true);
-    go(view);
-    return;
-  }
-  if (!(RV.by[t] && RV.by[t].loaded)) await rvLoad(t, true);
-  const s = RV.by[t].snap;
-  relayProjectScreen(t, (s && s.projects.find(p => p.key === project.key)) || project);
-}
 function relayOpenChat(t) { go("chat", t); relayLoad(t, true); }
 // A project of a computer whose dotz does not read a line addressed to it yet (no chat tag in its snapshot) is asked about in that computer's chat.
 function relayOpenProject(t, p) {

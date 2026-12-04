@@ -349,7 +349,7 @@ setInterval(viewReport, 2000);
 
 /* ---- the list ---- */
 function convRows() {
-  if (relayCur()) return rvConvRows(relayCur());   // another computer is the chosen one: its list, from what it sent (44-relay-views.js)
+  if (relayCur()) return typeof rvConvRows === "function" ? rvConvRows(relayCur()) : (rvEnsure(() => convRepaint()), [{ t: relayCur(), name: targetName(relayCur()), hint: RELAY.note[relayCur()] || "", open: () => rvEnsure(() => relayOpenChat(relayCur())) }]);   // another computer is the chosen one: its list, from what it sent (44-relay-views.js)
   const at = t => (CONV.get(t) || {}).ts || "";
   const prow = t => ((PRJ && PRJ.projects) || []).find(p => !p.builtin && prjChat(p) === t) || null, pinned = t => (prow(t) || {}).pinned ? 0 : 1;
   const projects = projTargets().map((t, i) => ({ t, i })).sort((a, b) => pinned(a.t) - pinned(b.t) || at(b.t).localeCompare(at(a.t)) || a.i - b.i).map(x => x.t);
@@ -400,7 +400,7 @@ function convCards(rows) {
   for (const r of rows) {
     if (r.read) { const b = convReadBtn(); if (b) nodes.push(b); continue; }
     if (r.split) { box = null; continue; }
-    if (r.header) { nodes.push(r.add ? el("div", { class: "cv-sec sec sec-act" }, el("span", { text: r.header }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: npOpen }, icon("add"), TX("conv.pj.new"))) : el("div", { class: "cv-sec", role: "presentation", text: r.header })); box = null; continue; }
+    if (r.header) { nodes.push(r.add ? el("div", { class: "cv-sec sec sec-act" }, el("span", { text: r.header }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen()) }, icon("add"), TX("conv.pj.new"))) : el("div", { class: "cv-sec", role: "presentation", text: r.header })); box = null; continue; }
     if (!box) nodes.push(box = el("div", { class: "cv-card" }));
     box.append(convRow(r));
     if (r.more) box = null; // 더 보기 is its card's last line: rows after it start their own card

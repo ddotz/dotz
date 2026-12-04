@@ -4,7 +4,6 @@
 // comment_sources events (99-boot.js -> cmLive). Nothing is posted without a click on a draft's 보내기 (its queue card); text only
 // goes through el({text}), never innerHTML.
 // A request that did not get through reads as a sentence about what did not load, never the bare transport word ('offline'); 다시 시도 stands under it, the same in every empty or failed place of the kakao and comment panes.
-const appFail = (e, what) => { const m = String((e && e.message) || ""); return !m || /^(offline|failed to fetch|load failed|networkerror.*)$/i.test(m) ? TX("mon.cm.fail_net", { what }) : m; };
 const appRetry = fn => el("button", { class: "btn tonal sm", type: "button", "data-k": "retry", text: TX("appset.retry"), onclick: fn });
 const CM = { apps: new Set(), sources: [], local: { sources: [], apps: new Set() }, pc: null, vis: false, app: "", threads: [], loaded: false, error: "", open: null, view: null, loading: false, viewErr: "", seq: 0, rseq: 0,
   drafting: new Map(), raMiss: "", pickD: null, tab: "comments", posts: new Map(), timer: 0, intgT: 0, readSent: "", roomsSig: "", chatSig: "", q: "", f: "all" };
@@ -154,14 +153,6 @@ function cmRow(t) {
     cmThumb(t.title, t.thumb),
     el("span", { class: "cv-b" }, el("span", { class: "cv-n", title: t.title, text: t.title }), el("span", { class: "cv-p", text: `${t.lastAuthor}: ${t.lastText}` })),
     el("span", { class: "cv-m" }, el("span", { class: "kk-t", text: kkListTime(t.lastAt) }), mark ? el("span", { class: "kk-rmeta" }, mark) : null));
-}
-// The picture of a post: its thumbnail when the source gave one (it falls back to the title's initial when the picture does not load).
-function cmThumb(title, thumb) {
-  const av = kkAvatar(title);
-  if (!thumb) return av;
-  const img = el("img", { class: "kk-av kk-thumb", src: thumb, alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
-  img.addEventListener("error", () => img.replaceWith(av), { once: true });
-  return img;
 }
 // The post at the top of its conversation (the head above it is hidden on a phone): thumbnail, title, link to the original.
 function cmPostCard(thread, kind) {

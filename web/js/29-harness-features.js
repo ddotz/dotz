@@ -1,17 +1,4 @@
-/* ---------- 구성: 기능 보기 (what the owner added, by implementation form; data from /api/features) ---------- */
-const FC_NOTE = {
-  "글 지시": TX("system.fcnote.instr"),
-  "차단 명령": TX("system.fcnote.deny"),
-  "기능 폴더": TX("system.fcnote.folder"),
-  "스킬": TX("system.fcnote.skill"),
-  "확장": TX("system.fcnote.ext"),
-  "예약": TX("system.fcnote.schedule"),
-  "모니터링": TX("system.fcnote.monitor"),
-  "작업 채널 설정": TX("system.fcnote.channel"),
-  "게이트웨이 기능": TX("system.fcnote.gateway"),
-  "외부 연동": TX("system.fcnote.external"),
-  "웹 맞춤": TX("system.fcnote.web"),
-};
+/* ---------- 구성: 기능 보기 (what the owner added, by implementation form; data from /api/features; FC_NOTE lives in 01-core.js) ---------- */
 const FC_STR = { enforced: TX("system.str.enforced"), advisory: TX("system.str.advisory") };
 // Extensions installed for another harness are not loaded by the one running dotz: they leave every count and stage card
 // and sit in one folded "이 하네스에선 꺼짐" group at the end of the list.

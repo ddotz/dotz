@@ -87,7 +87,7 @@ import { cardCovers, doctorPost, startDoctor } from "./doctor.ts";
 import { startZele, zeleAccounts, zeleRead, zeleReplyTo, zeleState } from "./zele.ts";
 import { createReconciler, reconcileSummary, type ReconcileResult } from "./mail-reconcile.ts";
 import { createUnansweredWatch } from "./mail-unanswered.ts";
-import { backfillMailSummaries, mailSummarizer } from "./mail-summary-live.ts";
+import { backfillMailSummaries, mailSummarizer, registerMailDeadlineForKey } from "./mail-summary-live.ts";
 import { placeMail } from "./routes-mailbox.ts";
 import { mailByKey, mailDraftBrief, mailByThread, mailRecords, mailTarget, migrateStoredMails, postMail, sentReplyRefs, setMailReadOut, setMailReply, setMailSuggest, storedBodyText, type MailDeps } from "./mail.ts";
 import { ownAddresses, ownAddressesFor, replyExpected } from "./mail-state.ts";
@@ -377,6 +377,7 @@ const mailDeps = (): MailDeps => ({
 	},
 	discordOn: discord.status.enabled,
 	summarize: (key, hint) => mailSummarizer.request(key, hint),
+	onSummary: key => void registerMailDeadlineForKey(key),
 	placeMail: placeMail(DATA_DIR),
 	// A Discord thread per mail only when the mail's app instance has 디스코드에도 올리기 on (hub/app-settings.ts); web only otherwise.
 	threadOn: (_source, key) => mailDiscordOn(DATA_DIR, key),
