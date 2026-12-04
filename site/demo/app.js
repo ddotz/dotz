@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "9b981cd45ca8";
+const WEB_BUILD = "d387f0f04fad";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -341,7 +341,8 @@ const ICONS = {
   code: "M9 8l-4 4 4 4M15 8l4 4-4 4M13.5 6l-3 12",
   braces: "M9 4C7 4 6 5 6 7v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M15 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3",
   apps: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
-  side: "M14 6.4 10.5 12l3.5 5.6",
+  side: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16M16 15l-3-3 3-3",
+  sideOpen: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16M14 9l3 3-3 3",
   pick: "M6 3l13 8-5.6 1.6L10 19zM13 13l4 6",
 };
 const icon = (n, cls = "") => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", `ic ${cls}`.trim()); s.setAttribute("aria-hidden", "true"); const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", ICONS[n]); s.append(p); return s; };
@@ -383,6 +384,81 @@ const thinkLine = (s, max = 80) => { const t = oneLine(s ?? ""); return txInLang
 const num = n => Number(n || 0).toLocaleString(TX_LOCALE);
 // JSON kept in localStorage, or `fallback` when the key is missing, unparsable or storage is blocked.
 const lsJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; } };
+
+const APP_CHUNKS_LOADED = new Map();
+const APP_CHUNKS_READY = new Set();
+function loadChunk(name) {
+  if (APP_CHUNKS_LOADED.has(name)) return APP_CHUNKS_LOADED.get(name);
+  const meta = typeof APP_CHUNK_META !== "undefined" ? APP_CHUNK_META[name] : null;
+  if (!meta) { APP_CHUNKS_READY.add(name); return Promise.resolve(); }
+  const q = typeof WEB_BUILD !== "undefined" && WEB_BUILD ? `?v=${enc(WEB_BUILD)}` : "";
+  const wait = [];
+  if (meta.css && !document.querySelector(`link[data-chunk="${name}"]`)) {
+    wait.push(new Promise(res => {
+      const l = document.createElement("link");
+      l.rel = "stylesheet"; l.href = `/app-chunk/${name}.css${q}`; l.dataset.chunk = name;
+      l.onload = l.onerror = () => res();
+      document.head.append(l);
+    }));
+  }
+  wait.push(new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = `/app-chunk/${name}.js${q}`; s.dataset.chunk = name;
+    s.onload = () => res();
+    s.onerror = () => { s.remove(); rej(new Error(`chunk load failed: ${name}`)); };
+    document.head.append(s);
+  }));
+  const p = Promise.all(wait).then(() => { APP_CHUNKS_READY.add(name); return true; }, err => { APP_CHUNKS_LOADED.delete(name); throw err; });
+  APP_CHUNKS_LOADED.set(name, p);
+  return p;
+}
+const KK_KEY = "i:kakao";
+const kkItem = it => !!it && (it.key === KK_KEY || !!it.kk);
+const appFail = (e, what) => { const m = String((e && e.message) || ""); return !m || /^(offline|failed to fetch|load failed|networkerror.*)$/i.test(m) ? TX("mon.cm.fail_net", { what }) : m; };
+const kkDay = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+const kkTime = t => new Date(t).toLocaleTimeString(TX_LOCALE, { hour: "numeric", minute: "2-digit" });
+const kkDate = t => { const now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1); return kkDay(t) === kkDay(now) ? TX("apps.kk.today") : kkDay(t) === kkDay(y) ? TX("apps.kk.yesterday") : new Date(t).toLocaleDateString(TX_LOCALE, { year: "numeric", month: "long", day: "numeric", weekday: "long" }); };
+function kkListTime(t) {
+  if (!t) return "";
+  const d = new Date(t), now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1), thisYear = d.getFullYear() === now.getFullYear();
+  if (kkDay(t) === kkDay(now)) return kkTime(t);
+  if (kkDay(t) === kkDay(y)) return TX("apps.kk.yesterday");
+  return I18N_LANG !== "ko" ? d.toLocaleDateString(TX_LOCALE, thisYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" }) : thisYear ? d.toLocaleDateString(TX_LOCALE, { month: "long", day: "numeric" }) : `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
+}
+const kkSys = m => Number(m.type) === 0;
+const kkWho = m => (m.fromMe ? "me" : String(m.authorId ?? m.sender ?? ""));
+const kkSame = (a, b) => !kkSys(a) && !kkSys(b) && kkWho(a) === kkWho(b) && Math.floor(a.sentAt / 60000) === Math.floor(b.sentAt / 60000);
+const kkDateNode = t => el("div", { class: "kk-date", text: kkDate(t) });
+const kkHue = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
+const kkInitial = s => [...String(s ?? "").trim()][0] || "?";
+function kkAvatar(name, cls = "") {
+  const n = el("span", { class: `kk-av ${cls}`.trim(), "aria-hidden": "true", text: kkInitial(name) });
+  n.style.setProperty("--h", String(kkHue(name)));
+  return n;
+}
+function kkSwitch(on, label, key, change, small) {
+  return el("button", { class: `kk-sw${on ? " on" : ""}${small ? " sm" : ""}`, type: "button", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label, "data-k": key, onclick: ev => { ev.stopPropagation(); change(!on); } }, el("span", { class: "kk-knob" }));
+}
+function cmThumb(title, thumb) {
+  const av = kkAvatar(title);
+  if (!thumb) return av;
+  const img = el("img", { class: "kk-av kk-thumb", src: thumb, alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
+  img.addEventListener("error", () => img.replaceWith(av), { once: true });
+  return img;
+}
+if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
+  const chartBoot = new MutationObserver(muts => {
+    for (const m of muts) for (const n of m.addedNodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.matches(".ans-chart[data-chart]") || n.querySelector(".ans-chart[data-chart]")) {
+        chartBoot.disconnect();
+        loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(document.body); }, e => { console.warn(e); chartBoot.observe(document.body, { childList: true, subtree: true }); });
+        return;
+      }
+    }
+  });
+  chartBoot.observe(document.body, { childList: true, subtree: true });
+}
 // localStorage.setItem that never throws (storage full or blocked): the value is lost, the page goes on.
 const lsSet = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
 
@@ -1428,7 +1504,7 @@ const named = (s) => nameParts(s).every((p) => NAMES[p.toLowerCase()]);
 const sshKo = (s) => s.replace(/\bssh\s+(?:-\S+\s+(?:\d+\s+|\S+\s+(?=\S+@|[\w.-]+\s*$))?)*(?:[\w.-]+@)?([A-Za-z0-9][\w.-]*)(?:\s+(?:'[^']*'|"[^"]*"))?/g, (_m, host) => `${host}에 원격 접속`);
 function commandKo(s) {
   const t = s.trim().replace(/^\$\s+/, "");
-  const first = /^([A-Za-z][\w.-]*)(?:\s+(?:run\s+)?([a-z]+))?/.exec(t);
+  const first = /^([A-Za-z][\w.-]*)(?:\s+(?:run\s+)?([a-z]+))?(?=$|\s)/.exec(t);
   if (!first)
     return;
   const [, cmd = "", sub = ""] = first;
@@ -1440,11 +1516,17 @@ function commandKo(s) {
 }
 const isFile = (seg) => /\.[A-Za-z0-9]{1,6}$/.test(seg) && !/^\.[^.]+$/.test(seg);
 function pathKo(p) {
-  const segs = p.replace(/\/+$/, "").split("/").filter(Boolean);
+  const clean = p.replace(/\/+$/, "");
+  const segs = clean.split("/").filter(Boolean);
   const last = segs.at(-1) ?? "";
-  return !p.endsWith("/") && isFile(last) ? last : "폴더";
+  if (!p.endsWith("/") && isFile(last))
+    return last;
+  const home = /^\/(?:Users|home)\/[^/]+(\/.*)?$/.exec(clean);
+  if (home)
+    return home[1] ? `~${home[1]}` : "~";
+  return clean || "폴더";
 }
-const PATH = /(?<![\w@:/.~-])(?:~|\.{1,2})?(?:\/[\w@+.-]+)+\/?|(?<![\w@:/.~-])[\w@+-]+(?:\/[\w@+.-]+)+\/?/g;
+const PATH = /(?<![\w@:/.~-])(?:~|\.{1,2})?(?:\/[\w@+.-]+)*(?:\/[\w@+.-]*[\w@+-])(?:\/(?![\uAC00-\uD7A3]))?|(?<![\w@:/.~-])[\w@+-]+(?:\/[\w@+.-]+)*(?:\/[\w@+.-]*[\w@+-])(?:\/(?![\uAC00-\uD7A3]))?/g;
 const isPath = (p) => {
   if (!/[A-Za-z]/.test(p))
     return false;
@@ -1485,11 +1567,11 @@ function target(kind, rest, o) {
     return "로그인 요청";
   return "";
 }
-function span(code, o) {
-  const r = spanRaw(code, o);
-  return r.startsWith("`") ? r : w(r);
+function span(code, o, hold) {
+  const r = spanRaw(code, o, hold);
+  return r.startsWith("`") || r.startsWith("\x03") ? r : w(r);
 }
-function spanRaw(code, o) {
+function spanRaw(code, o, hold) {
   const t = code.trim();
   if (CRON.test(t))
     return cronKo(t);
@@ -1507,7 +1589,7 @@ function spanRaw(code, o) {
   if (/^mcp__\w+?__\w+$/.test(t))
     return words(t.split("__").at(-1));
   if (!/\s/.test(t) && t.includes("/") && isPath(t))
-    return pathKo(t);
+    return hold(pathKo(t));
   if (/^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(t) && named(t))
     return words(t);
   if (new RegExp(TARGET.source).test(t) && !/\s/.test(t))
@@ -1515,13 +1597,14 @@ function spanRaw(code, o) {
   return `\`${code}\``;
 }
 function prose(s, o) {
-  const run = [];
-  let t = dropIdNote(s.replace(RUN_AS_IS, (_m, code) => `\x03${run.push(code) - 1}\x04`)).replace(/<#\d{10,}>/g, w("채널")).replace(/`?\b(Bash|Read|Edit|Write|Grep|Glob|WebFetch|WebSearch|TodoWrite)\b`?\s*(?:도구|tool\b)/g, (_m, n) => w(TOOLS[n.toLowerCase()]));
-  t = t.replace(/`([^`\n]+)`/g, (_m, c) => span(c, o));
+  const kept = [];
+  const hold = (v) => `\x03${kept.push(v) - 1}\x04`;
+  let t = dropIdNote(s.replace(RUN_AS_IS, (_m, code) => hold(`\`${code}\``))).replace(/<#\d{10,}>/g, w("채널")).replace(/`?\b(Bash|Read|Edit|Write|Grep|Glob|WebFetch|WebSearch|TodoWrite)\b`?\s*(?:도구|tool\b)/g, (_m, n) => w(TOOLS[n.toLowerCase()]));
+  t = t.replace(/`([^`\n]+)`/g, (_m, c) => span(c, o, hold));
   t = t.replace(/^[ \t]*\$[ \t]+(.+)$/gm, (_m, c) => w(commandKo(c) ?? "명령"));
   t = t.replace(/\bhttps?:\/\/([^\s/)>\]"'`]+)[^\s)>\]"'`]*/g, (_m, host) => /^(?:localhost|\d+\.\d+\.\d+\.\d+)(?::\d+)?$/.test(host) ? "내부 주소" : host.replace(/^www\./, ""));
   t = t.replace(ISO, (m) => clockKo(m) || m);
-  t = t.replace(PATH, (m) => isPath(m) ? pathKo(m) : m);
+  t = t.replace(PATH, (m) => isPath(m) ? hold(pathKo(m)) : m);
   t = t.replace(SLASH_RE, (_m, c) => w(SLASH[c]));
   t = t.replace(/\bssh\b[^\n]*/g, (m) => {
     const r = sshKo(m);
@@ -1537,7 +1620,7 @@ function prose(s, o) {
   t = t.split(/(`[^`\n]*`)/).map((s, i) => i % 2 ? s : s.replace(STATUS, "")).join("");
   t = t.replace(/^\[([^\]\n]{2,30})\][ \t]+(?=\S)/gm, (m, label) => /^[\d\sx]+$/i.test(label) ? m : `${label}: `);
   t = t.replace(/``/g, "").replace(/(:|·)[ \t]*·/g, "$1");
-  return josa(t).replace(/[ \t]*[,·][ \t]*\)/g, ")").replace(/\([ \t]*[,·][ \t]*/g, "(").replace(/\(\s*\)|\[\s*\]/g, "").replace(/[ \t]+([,.!?)])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "").replace(/[ \t]*·[ \t]*$/gm, "").replace(/\u0003(\d+)\u0004/g, (_m, i) => `\`${run[Number(i)]}\``);
+  return josa(t).replace(/[ \t]*[,·][ \t]*\)/g, ")").replace(/\([ \t]*[,·][ \t]*/g, "(").replace(/\(\s*\)|\[\s*\]/g, "").replace(/[ \t]+([,.!?)])/g, "$1").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/gm, "").replace(/[ \t]*·[ \t]*$/gm, "").replace(/\u0003(\d+)\u0004/g, (_m, i) => kept[Number(i)]);
 }
 function errorKo(msg) {
   const m = msg.trim();
@@ -2491,6 +2574,31 @@ function closeMenu(restore = true, now = false) {
   m.anchor.setAttribute("aria-expanded", "false");
   if (restore && m.anchor.isConnected) m.anchor.focus();
 }
+function menuGuard(anchor) {
+  let gone = false;
+  if (anchor && anchor.isConnected && typeof anchor.focus === "function") anchor.focus({ preventScroll: true });
+  const off = () => { gone = true; };
+  const onFocus = ev => { if (ev.target && ev.target !== anchor) gone = true; };
+  document.addEventListener("pointerdown", off, true);
+  document.addEventListener("focusin", onFocus, true);
+  document.addEventListener("input", off, true);
+  document.addEventListener("compositionstart", off, true);
+  document.addEventListener("keydown", off, true);
+  return {
+    ok: () => {
+      if (gone || !anchor.isConnected) return false;
+      const ae = document.activeElement;
+      return !(ae && ae !== anchor && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" || ae.isContentEditable));
+    },
+    done: () => {
+      document.removeEventListener("pointerdown", off, true);
+      document.removeEventListener("focusin", onFocus, true);
+      document.removeEventListener("input", off, true);
+      document.removeEventListener("compositionstart", off, true);
+      document.removeEventListener("keydown", off, true);
+    },
+  };
+}
 // items: [{value, label, sub?, off?}] or [{header}]; `off` stays listed, greyed, and does nothing when chosen. onPick(value) runs after the menu closes.
 // sheet: a bottom sheet across the screen above the anchor (the phone tab bar), instead of a dropdown at the anchor.
 function showMenu(anchor, items, { value, onPick, sheet, end }) {
@@ -2628,7 +2736,7 @@ const SCREENS = {
   home: { tab: "home", nav: 1, title: TX("common.home"), ic: "home", html: true, relay: true },
   chat: { tab: "chat", nav: 2, title: TX("common.chat"), ic: "chat", html: true, relay: true },
   activity: { tab: "chat", title: TX("common.chat"), ic: "activity", html: true, palette: false, term: true },
-  harness: { tab: "settings", sub: true, up: "settings", title: TX("common.system"), ic: "harness", html: true },
+  harness: { tab: "settings", sub: true, up: "settings", title: TX("common.system"), ic: "harness", html: true, chunk: "harness" },
   settings: { tab: "settings", nav: 4, title: TX("common.settings"), ic: "settings", html: true, relay: true },
   models: { tab: "settings", sub: true, title: TX("common.model"), ic: "model", html: true },
   accounts: { tab: "settings", sub: true, title: TX("common.accounts"), ic: "key", html: true, keyed: true },
@@ -2639,7 +2747,7 @@ const SCREENS = {
   slack: { tab: "settings", sub: true, title: TX("base.title.slack"), ic: "chat", html: true, under: "messengers" },
   telegram: { tab: "settings", sub: true, title: TX("base.title.telegram"), ic: "chat", html: true, under: "messengers" },
   messengers: { tab: "settings", sub: true, title: TX("base.title.messengers"), ic: "chat", html: true },
-  devices: { tab: "settings", sub: true, title: TX("base.title.devices"), ic: "key", html: true },
+  devices: { tab: "settings", sub: true, title: TX("base.title.devices"), ic: "key", html: true, chunk: "devices" },
   webaccess: { tab: "settings", sub: true, title: TX("base.title.webaccess"), ic: "open", html: true },
   project: { tab: "projects", title: TX("common.project"), ic: "projects", html: true, palette: false, keyed: true },
   projects: { tab: "projects", title: TX("common.projects"), ic: "projects", html: true, relay: true },
@@ -2881,6 +2989,8 @@ const SIDE_KEY = "dotz-side", SIDE_KEYS = isMac ? "⌘\\" : "Ctrl+\\";
 function sideSync() {
   const min = document.documentElement.classList.contains("side-min"), b = $("#side-tog"), word = min ? TX("base.sidebar.expand") : TX("base.sidebar.collapse");
   b.setAttribute("aria-label", word); b.setAttribute("aria-expanded", String(!min)); b.title = `${word} (${SIDE_KEYS})`;
+  b.dataset.icon = min ? "panel-left-open" : "panel-left-close";
+  b.replaceChildren(icon(min ? "sideOpen" : "side"));
 }
 function sideToggle() {
   const min = document.documentElement.classList.toggle("side-min");
@@ -2908,7 +3018,6 @@ document.addEventListener("keydown", ev => {
 });
 // 모니터링's badge (#nav-mon) counts what waits there (09-needs-you.js paintMonAttn).
 for (const [id, label] of NAV) $("#nav").append(el("button", { class: "ni", type: "button", "data-view": id, title: `${label} (${navKeyHint(id)})`, "aria-label": label, onclick: () => { if (id !== "home" && PR.node) prClose(false); id === "chat" ? chatTabTap() : id === "home" ? homeTabTap() : go(id); } }, icon(VIEW_ICON[id] || id), el("span", { class: "nl", text: label }), id === "chat" ? el("span", { class: "nb nnb", id: "nav-att", hidden: true }) : id === "home" ? el("span", { class: "nb nub pc", id: "nav-pc", hidden: true }) : id === "monitoring" ? el("span", { class: "nb nnb att", id: "nav-mon", hidden: true }) : id === "settings" ? el("span", { class: "nb nub att", id: "nav-upd", hidden: true, text: TX("base.update.badge"), title: TX("base.update.title") }) : null));
-$("#side-tog").append(icon("side"));
 $("#side-tog").onclick = sideToggle;
 sideSync();
 // Light<->dark switch (settings row and palette; the app bar has no theme button, so the system setting rules until one is picked).
@@ -3079,7 +3188,7 @@ function go(name, tgt) {
   if (name !== current) prevView = current;
   if (name !== current) SCREEN_HOOKS[current]?.leave?.();   // the screen being left keeps what it needs (43-panes.js paneStash for 채팅)
   current = name;
-  bkKkSync(); bkCmSync();   // leaving 모니터링 (or its item list) releases an open room's or post's history step before the new view stacks
+  if (typeof bkKkSync === "function") bkKkSync(); if (typeof bkCmSync === "function") bkCmSync();   // leaving 모니터링 (or its item list) releases an open room's or post's history step before the new view stacks
   relayPaint();
   SCREEN_HOOKS[name]?.route?.(tgt);
   if (convSync()) renderAll();
@@ -3101,7 +3210,16 @@ function go(name, tgt) {
   convChrome();
   $("#views").scrollTop = 0; $("#appbar").classList.remove("scrolled");
   for (const id in SCREEN_HOOKS) if (id !== name) SCREEN_HOOKS[id].away?.();   // every other screen lets go of what it lent the page (28-harness-project.js closeHSheet)
-  SCREEN_HOOKS[name]?.enter?.(tgt);   // the screen's own file draws it and asks for its data (screenHooks in 03-screens.js)
+  const screenChunk = SCREENS[name].chunk;
+  if (screenChunk && !APP_CHUNKS_READY.has(screenChunk)) {
+    loadChunk(screenChunk).then(() => {
+      if (current !== name) return;
+      SCREEN_HOOKS[name]?.route?.(tgt);
+      const h2 = SCREEN_HOOKS[name]?.hash?.(tgt);
+      if (h2) navSync(name, h2);
+      SCREEN_HOOKS[name]?.enter?.(tgt);
+    }).catch(e => { toast(e.message, true); });
+  } else SCREEN_HOOKS[name]?.enter?.(tgt);   // the screen's own file draws it and asks for its data (screenHooks in 03-screens.js)
   // No screen is empty on its first frame: one whose loader has not drawn yet (사용량, 컨텍스트, 구성 ...) says so, and the loader replaces this line.
   const body = $(`#v-${name} > #${name}`);
   if (body && !body.firstChild) body.append(emptyNode(TX("common.loading")));
@@ -4400,7 +4518,7 @@ screenHooks("cardform", { hash: cardformHash });
 function renderHome() {
   const box = $("#home-cards");   // not id="home": the address #home would scroll the page down to that element, not to the top
   if (!box || current !== "home") return;
-  if (rvPaint("home")) return;   // a messenger-only computer is chosen: its snapshot, read-only (44-relay-views.js)
+  if (rvDrawView("home")) return;   // a messenger-only computer is chosen: its snapshot, read-only (44-relay-views.js)
   $("#title").textContent = titles.home;
   if (!homeBoard) homeBoard = makeBoard(box, "home", { px: true, rows: true, onEdit: on => { homeEdit = on; renderHomeNow(); }, actions: [{ label: TX("home.card.add"), run: () => window.dotzCustom && dotzCustom.add() }], onReset: () => { if (window.dotzCustom) dotzCustom.unhide(); setTimeout(renderHome, 0); } });
   renderHomeNow();
@@ -5498,7 +5616,7 @@ const noteKeys = (go, back) => ev => { if (imeKey(ev)) return; if (ev.key === "E
 const draftNoteText = opt => (opt.label === DRAFT_OWN ? { hint: OWN_HINT, aria: TX("decision.own.aria"), ask: TX("decision.own.ask") } : { hint: DRAFT_HINT, aria: TX("decision.revise.what"), ask: TX("decision.revise.ask") });
 function editNode(dc, ed, st) {
   const opt = ed.opt, drf = !!dc.draft, fields = drf ? [] : optFields(opt);
-  if (drf && opt.label === DRAFT_EDIT && raDraftEditable(dc.draft)) return raInlineEditNode(dc.draft, { conv: dc.t, hash: dc.draft.hash, onClose: () => { delete DC.edit[dc.key]; paintDecision(); } });
+  if (drf && opt.label === DRAFT_EDIT && raDraftEditable(dc.draft)) return raInlineEditNode(dc.draft, { conv: dc.t, hash: dc.draft.hash, origKey: dc.key, onClose: () => { delete DC.edit[dc.key]; paintDecision(); } });
   if (fields.length > 1) return fieldsEditNode(opt, fields, DC.fv[dc.key] || (DC.fv[dc.key] = []), !!st, note => pickOption(dc, ed.bi, opt, note, true), () => { delete DC.edit[dc.key]; paintDecision(); });
   const dt = draftNoteText(opt);
   const ta = el("textarea", { class: "dc-note", rows: "2", maxlength: "500", placeholder: drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": drf ? dt.aria : TX("decision.note.details"), disabled: !!st, oninput: () => { DC.note[dc.key] = ta.value; go.disabled = drf && !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });
@@ -6010,6 +6128,7 @@ function ntHoldView(n) {
   if (h && h.state === "failed" && d.state === "open") { NT_HOLD.delete(id); dcHoldFailed(n, h); return n; }
   if (!h || h.state !== "held" || (d.state !== "open" && !h.shown)) { NT_HOLD.delete(id); if (h && d.state !== "open") delete d.hold; return n; }
   if (!h.shown) ntHoldStart(n, h);
+  n.read = true;
   n.decision = { ...d, state: "answered", answer: h.label, hold: { ...h, shown: true } };
   return n;
 }
@@ -6310,8 +6429,10 @@ async function raAct(item, action, args = {}) {
     if (r && r.item && !item.pc) {
       const prev = RA.items.get(ref);
       RA.items.set(ref, prev && prev.notice !== undefined && r.item.notice === undefined ? { ...r.item, notice: prev.notice } : r.item);
-    }
-    else if (item.kind === "card" && (sends || action === "drop")) RA.answered.set(ref, item.draft.hash);
+    } else if (action === "forget" && !item.pc) {
+      const prev = RA.items.get(ref);
+      if (prev && prev.send) { const { send: _, ...rest } = prev; RA.items.set(ref, rest); }
+    } else if (item.kind === "card" && (sends || action === "drop")) RA.answered.set(ref, item.draft.hash);
     if (action === "skip") toast(TX("decision.skipped"), false, { label: TX("common.undo"), onclick: () => raAct(item, "restore", { reopen: true }) });
     return true;
   } catch (e) {
@@ -6403,9 +6524,14 @@ function rqSendNode(item) {
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
   if (s.state === "sent") return rqSentNode();
   const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
-  const close = () => btn("close", TX("common.close"), ev => {
-    const card = ev.currentTarget.closest(".rq");
-    raAct(item, "forget").then(ok => { if (ok && card && card.isConnected && !RA.items.get(item.ref)?.send) card.remove(); });
+  const close = () => btn("close", TX("common.close"), () => {
+    raAct(item, "forget").then(ok => {
+      if (!ok || RA.items.get(item.ref)?.send) return;
+      const regs = RA.nodes.get(item.ref);
+      if (!regs) return;
+      for (const reg of [...regs]) { if (reg.node.isConnected) reg.node.remove(); regs.delete(reg); }
+      if (!regs.size) RA.nodes.delete(item.ref);
+    });
   });
   if (s.state === "failed" && s.auto && s.safeToAuto) return el("div", { class: "rq-send failed auto", role: "status" }, el("span", { text: `${why} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` }), el("div", { class: "dr-act dr-row rq-acts" }, close()));
   if (s.state === "failed") {
@@ -6451,7 +6577,7 @@ const raDraftEditable = d => {
 function raFallbackItem(d, o = {}) {
   const have = RA.items.get(d.ref);
   if (have) return have;
-  const kind = d.toLabel === "대상" ? "comment" : /^K/.test(d.ref) ? "kakao" : "mail";
+  const kind = d.toLabel === TX("chat.arg.target") || /^D/.test(d.ref) ? "comment" : /^K/.test(d.ref) ? "kakao" : "mail";
   const m = d.mail ? { ref: d.mail.ref || d.mail.id || "", to: d.mail.to || "", ...(d.mail.subject ? { subject: d.mail.subject } : {}), text: d.mail.body || "", ...(Array.isArray(d.mail.attachments) ? { attachments: d.mail.attachments } : {}) } : undefined;
   return { item: `${kind}:${d.ref}`, ref: d.ref, kind, app: kind, label: kind === "comment" ? TX("mon.cm.reply") : TX("common.mail"), conv: o.conv || "", ...(o.notice ? { notice: o.notice } : {}), ...(o.pc ? { pc: o.pc } : {}), at: Date.now(), can: { send: true, revise: true, edit: true, drop: true, restore: false }, draft: { state: "pending", toLabel: d.toLabel || TX("decision.to"), to: d.to || "", ...(Array.isArray(d.cc) && d.cc.length ? { cc: d.cc } : {}), ...(d.subject ? { subject: d.subject } : {}), text: d.body || "", ...(Array.isArray(d.attachments) ? { attachments: d.attachments } : {}), ...(Array.isArray(d.attachIssues) ? { attachIssues: d.attachIssues } : {}), ...(m ? { mail: m } : {}), ...(o.hash || d.hash ? { hash: o.hash || d.hash } : {}) } };
 }
@@ -6461,7 +6587,7 @@ function raInlineEditNode(d, o = {}) {
   const st = RA.fix.get(it.ref) || raFixNew();
   if (o.onClose) st.onClose = o.onClose;
   RA.fix.set(it.ref, st);
-  return rqItemCard(it, { bare: true, lead: true });
+  return rqItemCard(it, { bare: true, lead: true, ...(o.origKey ? { origKey: o.origKey } : {}) });
 }
 /** 고치기 (the panel): the draft's text as a field in the body's own place (답글 / 메일 choosing which part it shows), a mail's 제목 as a field and its 받는이 and 첨부 rows
  *  open in their own places, then one optional line to the AI, and 반영 · 닫기. 반영 checks the version first: it posts `edit` (with the hash the panel opened on) for
@@ -6579,7 +6705,7 @@ function rqItemCard(item, opts = {}) {
   const local = !item.pc && (item.kind === "mail" || item.kind === "webmail" || item.kind === "comment"), mail = local && item.kind !== "comment", src = local ? { ref, t: item.conv } : {};
   if (mail && !DRF.st[ref]) { drfFrom(ref, null); drfLoad(ref).then(() => raPaint(ref)); }
   const node = rqCard({
-    key: `ra:${item.item}`, bare: !!opts.bare,
+    key: `ra:${item.item}`, bare: !!opts.bare, ...(opts.origKey ? { origKey: opts.origKey } : {}),
     head: { app: item.app, label: item.label, who: item.original && (rqWho(item.original.who) || item.original.who), at: item.at, tail: opts.tail },
     open: !!opts.open,
     original: item.original ? { who: item.original.who, text: item.original.text, pics: !!opts.open, ...src } : local ? { who: "", text: "", pics: !!opts.open, ...src } : null,
@@ -6841,7 +6967,7 @@ function rqCard(c) {
   const cm = !!(c.head && c.head.who);   // a comment card: its text quoted under the head, the post title a grey hint, the draft as the body
   return el("div", { class: `rq${cm ? " cm" : ""}${c.cls ? ` ${c.cls}` : ""}`, ...(c.attrs || {}) },
     c.bare ? null : rqHeadNode(c.head), c.rcpt ? rqRcptNode(c.rcpt) : null,
-    c.bare || !c.original ? null : c.original.nodeType ? c.original : c.original.text || c.original.ref ? rqOrigNode(c.key, c.original) : null,   // a node: the caller's own block
+    (c.bare && !c.origKey) || !c.original ? null : c.original.nodeType ? c.original : c.original.text || c.original.ref ? rqOrigNode(c.origKey || c.key, c.original) : null,   // a node: the caller's own block
     c.brief || null,
     c.label ? el("div", { class: c.labelCls || "rq-lb", text: c.label }) : null,
     c.recv || null,
@@ -8116,7 +8242,7 @@ function liveNode(body, tone, tap) {
 }
 // A progress note as rows: no file line, code fence, table rule, small-line or quote mark of a full message.
 const noteText = t => fileLines(t).text.split("\n").filter(l => !/^\s*```/.test(l) && !isSep(l)).map(l => l.replace(/^\s*(?:-#|>)\s+/, "")).join("\n");
-const WORK = new Set(["tool_call", "tool_result", "thinking", "error"]);
+const WORK = new Set(["tool_call", "tool_result", "thinking", "text", "error"]);
 function newGroup(wake) {
   const wsum = el("span", { class: "wsum" }), body = el("div", { class: "wbody" });
   // A fold's rows are built when it opens: a conversation holds hundreds of them and drawing them took most of a chat switch. Its summary counts stay live.
@@ -8134,8 +8260,10 @@ function newGroup(wake) {
     node.classList.toggle("bad", g.errs > 0);
   };
   g.add = a => {
-    waiting.push(a);
-    if (node.open) fill();
+    if (a.type !== "text") {
+      waiting.push(a);
+      if (node.open) fill();
+    }
     if (a.type === "tool_call") { g.tools++; const k = kindOf(a.tool); g.kinds.set(k, (g.kinds.get(k) || 0) + 1); }
     else if (a.type === "thinking") g.think++;
     if (a.type === "error" || (a.type === "tool_result" && a.is_error)) g.errs++;
@@ -8155,6 +8283,7 @@ function chatPush(en, bulk) {
   if (en.m) {
     if (cleanRestart(en.m)) return;
     const e = en.m, wake = wakeOf(e), handedCard = isHandedCard(e);
+    if (handedCard && CS.seg) { csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from || "", key: promptKey(String(e.text ?? "").trim()), hid: String(e.handed_id ?? "") }); return; }
     if (handedCard && e.handed_id && e.from) csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from, key: "", hid: String(e.handed_id) });
     if (wake && CS.seg) { csWakeQueue(wake); return; }
     if (CS.group) workDone(CS.group);
@@ -8200,7 +8329,6 @@ function chatPush(en, bulk) {
     if (a.type === "turn_start") turnBegin(a);
     else if (a.type === "turn_end") { const w = CS.wake; if (w && w.began && !w.ended) wakeEnded(w, bulk); csSeg("", false); }
     else if (a.type === "status" && /^>\s/.test(a.text ?? "") && !isLaneT(target)) promptBegin(a, bulk);
-    if (a.type === "text" && String(a.text ?? "").trim() === "-" && !isLaneT(target)) promptSilent(bulk);
     if (!WORK.has(a.type) || isMailT(target) || (isSettingsT(target) && !(TURN.get(target) <= (Date.parse(a.ts) || 0)))) return;
     if (!CS.group) {
       if (CS.wake && CS.wake.ended) wakeQuiet();
@@ -8211,6 +8339,7 @@ function chatPush(en, bulk) {
     }
     csGroupAdd(a);
     if (CS.fresh) csSeg(CS.seg, false);
+    if (a.type === "text" && String(a.text ?? "").trim() === "-" && !isLaneT(target)) promptSilent(bulk);
   }
   if (!bulk) syncLiveTags();
   const fixed = TL_TOP_NODE && TL_TOP_NODE.parentNode === tl ? 1 : 0;
@@ -8886,7 +9015,11 @@ async function loadOlderMsgs() {
   } catch { toast(TX("chat.load.conv_failed"), true); }
   finally { s.olderMsgs = false; if (t === target) paintOlderTop(); }
 }
-function renderAll(keepScroll) { renderAll0(keepScroll); mailSentPaint(); mbReplyPaint(); paintDecision(); paintTodo(); paintWorkers(); paintRunState(); edgeFade(timeline); edgeFade(term); }
+function mailSentDraw() {
+  if (typeof mailSentPaint === "function") mailSentPaint();
+  else if (current === "chat" && isMailT(target)) loadChunk("mail-sent").then(() => mailSentPaint(), e => console.warn(e));
+}
+function renderAll(keepScroll) { renderAll0(keepScroll); mailSentDraw(); mbReplyPaint(); paintDecision(); paintTodo(); paintWorkers(); paintRunState(); edgeFade(timeline); edgeFade(term); }
 function edgeFade(t) { const b = t.parentElement; b.classList.toggle("fade-t", t.scrollTop > 4); b.classList.toggle("fade-b", t.scrollTop + t.clientHeight < t.scrollHeight - 4); }
 // A long conversation draws its newest stretch only: what a row costs is mostly the layout of every row above it, and the owner reads the bottom or one
 // message. Older rows of the store join when the view reaches the top (loadOlderMsgs) or a jump asks for one (chatShow). "" draws everything.
@@ -9715,7 +9848,14 @@ function prefetchTV() {
 // Opens a chip menu from the cached view without waiting, then refetches; the menu is rebuilt only when the fresh view differs.
 async function chipMenu(anchor, build) {
   const k = targetParam(), hit = TV.get(k);
-  if (!hit) return build(await fetchTV(k));
+  if (!hit) {
+    const g = menuGuard(anchor);
+    try {
+      const T = await fetchTV(k);
+      if (g.ok() && targetParam() === k) build(T);
+    } finally { g.done(); }
+    return;
+  }
   build(hit);
   const sig = T => JSON.stringify([T.model, T.thinking, T.runs_as, T.own, T.inherited, T.models.map(m => m.selector)]);
   fetchTV(k).then(T => { if (openMenu && openMenu.anchor === anchor && targetParam() === k && sig(T) !== sig(hit)) { closeMenu(false); build(T); } }).catch(() => {});
@@ -9758,16 +9898,22 @@ $("#c-effort").onclick = ev => busy(null, () => {
   });
 });
 $("#ctx-ring").setAttribute("aria-haspopup", "listbox");
-$("#ctx-ring").onclick = ev => busy(null, async () => {
-  const anchor = ev.currentTarget, T = await api(`/api/target?target=${enc(ctxParam())}`), c = T.context || {};
-  const inFlight = c.compaction && (c.compaction.state === "queued" || c.compaction.state === "compacting");
-  const items = [{ header: c.percent != null ? TX("chat.ctx.head_pct", { pct: Math.round(c.percent), used: kfmt(c.tokens), win: kfmt(c.window) }) : TX("chat.ctx.head_tok", { tokens: kfmt(c.tokens || 0) }) }];
-  if (T.running && !inFlight) items.push({ value: "compact", label: TX("chat.ctx.compact_now"), sub: T.busy ? TX("chat.ctx.compact_later") : TX("chat.ctx.recache_once") });
-  else if (inFlight) items.push({ value: "none", label: TX("chat.ctx.compacting") });
-  else items.push({ value: "none", label: TX("chat.ctx.resting"), sub: TX("chat.ctx.resting_sub") });
-  items.push({ value: "open", label: TX("chat.ctx.open") });
-  showMenu(anchor, items, { onPick: v => v === "open" ? go("context") : v === "compact" ? busy(null, () => targetChange(targetName(target), { compact: true }, "", ctxParam())) : null });
-});
+$("#ctx-ring").onclick = ev => {
+  const anchor = ev.currentTarget, g = menuGuard(anchor);
+  return busy(null, async () => {
+    try {
+      const T = await api(`/api/target?target=${enc(ctxParam())}`), c = T.context || {};
+      if (!g.ok()) return;
+      const inFlight = c.compaction && (c.compaction.state === "queued" || c.compaction.state === "compacting");
+      const items = [{ header: c.percent != null ? TX("chat.ctx.head_pct", { pct: Math.round(c.percent), used: kfmt(c.tokens), win: kfmt(c.window) }) : TX("chat.ctx.head_tok", { tokens: kfmt(c.tokens || 0) }) }];
+      if (T.running && !inFlight) items.push({ value: "compact", label: TX("chat.ctx.compact_now"), sub: T.busy ? TX("chat.ctx.compact_later") : TX("chat.ctx.recache_once") });
+      else if (inFlight) items.push({ value: "none", label: TX("chat.ctx.compacting") });
+      else items.push({ value: "none", label: TX("chat.ctx.resting"), sub: TX("chat.ctx.resting_sub") });
+      items.push({ value: "open", label: TX("chat.ctx.open") });
+      showMenu(anchor, items, { onPick: v => v === "open" ? go("context") : v === "compact" ? busy(null, () => targetChange(targetName(target), { compact: true }, "", ctxParam())) : null });
+    } finally { g.done(); }
+  });
+};
 // 시제품 .cmp의 모양 (proto.css "/* composer *\/"): 첨부(+)는 글 상자의 왼쪽, 모델·컨텍스트 칩은 상자 아래 힌트 줄에 서요.
 // 칩을 폼 밖으로 옮겨도 각 칩의 클릭은 그대로예요 (이벤트는 요소에 붙어 있어요).
 $("#send").insertBefore($("#c-attach"), $("#text"));
@@ -11238,7 +11384,7 @@ function pcHead(g, n) {
     el("span", { class: "pl-pcn", text: g.name }), mark ? el("span", { class: "tag", text: mark }) : null, n ? el("span", { class: "pl-pcc", text: String(n) }) : null, icon("chev", "chev"));
 }
 function pcOpen(g, x) {
-  if (g.relay) { relayShow(g.relay, g.name, "projects", x); return; }   // reached only through a messenger: no address of its own, the tapped project's chat opens here (44-relay-views.js)
+  if (g.relay) { rvEnsure(() => relayShow(g.relay, g.name, "projects", x)); return; }   // reached only through a messenger: no address of its own, the tapped project's chat opens here (44-relay-views.js)
   if (!g.online || !g.url) { toast(TX("project.pc.cant", { name: g.name }), true); return; }
   toast(TX("project.pc.switch", { name: g.name }));
   prGo(`${g.url}/?did=${enc(DEVICE_ID)}#project/${enc(x.key)}`);
@@ -11335,7 +11481,7 @@ function projectsAim() {
 }
 screenHooks("projects", { enter: projectsEnter, aim: projectsAim });
 function renderProjects() {
-  if (rvPaint("projects")) return;   // a messenger-only computer is chosen: its projects, read-only (44-relay-views.js)
+  if (rvDrawView("projects")) return;   // a messenger-only computer is chosen: its projects, read-only (44-relay-views.js)
   const box = $("#v-projects");
   if (!PRJ) { delete box.dataset.sig; clear(box).append(emptyNode(PRJ_FAIL ? TX("project.load_failed") : TX("common.loading"), PRJ_FAIL ? () => prjLoad() : null)); return; }
   const list = (PRJ.projects || []).filter(p => !p.builtin);
@@ -11372,7 +11518,7 @@ function pmOpen(key) {
 function pmLoad() {
   const st = PM;
   if (!st.key) return Promise.resolve(false);
-  return latest(`project:${st.key}`, () => (isRelayT(st.key) ? rvpDetail(st.key) : api(`/api/custom/project?key=${enc(st.key)}`)).then(d => { st.D = d; st.fail = false; return true; }, () => { if (!st.D) st.fail = true; return false; })
+  return latest(`project:${st.key}`, () => (isRelayT(st.key) ? rvEnsure(() => rvpDetail(st.key)) : api(`/api/custom/project?key=${enc(st.key)}`)).then(d => { st.D = d; st.fail = false; return true; }, () => { if (!st.D) st.fail = true; return false; })
     .then(ok => { if (PM === st) pmPaint(); return ok; }));
 }
 // A project turn changed this project's info (hub/outbound.ts noteProjectInfo): pmLoad reads after a fetch already out, which may predate it.
@@ -11389,7 +11535,7 @@ async function pmReload() {
 }
 // The record lives under the project's channel when it has one (hub/custom.ts recordKey).
 // One of another computer's projects (44-relay-views.js): the write goes to that computer over the room, one field at a time.
-const pmWrite = body => isRelayT(PM.key) ? Promise.all(Object.entries(body).map(([field, value]) => rvpAsk(PM.key, { op: "set", field, value }))) : api("/api/projects", "PUT", { key: (pmProject() || {}).recordKey || PM.key, ...body });
+const pmWrite = body => isRelayT(PM.key) ? rvEnsure(() => Promise.all(Object.entries(body).map(([field, value]) => rvpAsk(PM.key, { op: "set", field, value })))) : api("/api/projects", "PUT", { key: (pmProject() || {}).recordKey || PM.key, ...body });
 // Runs a write; a failure stays as a calm note under the control, a success re-fetches.
 async function pmDo(note, fn) {
   note.className = "note"; note.textContent = "";
@@ -11477,7 +11623,7 @@ function pmOverview(q, D, rows) {
   // A section with nothing in it is left out, title and all.
   const relay = D && D.relay;
   const parts = [
-    ...(relay ? rvpNotes(D) : []),
+    ...(relay && typeof rvpNotes === "function" ? rvpNotes(D) : []),
     pmPrimary(rows),
     pmSection({ kind: "info", label: TX("project.sec.info"), count: "", action: D && D.info ? TX("project.sec.all") : "", head: info.summary ? el("div", { class: "pm-goal sup", text: info.summary }) : null,
       nodes: pmInfoRows(info) }),
@@ -11485,7 +11631,7 @@ function pmOverview(q, D, rows) {
     pmSection({ kind: "results", label: TX("project.sec.results"), count: results.length, action: results.length ? TX("project.sec.all") : "", nodes: results.slice(0, 4).map(pmResultRow) }),
     files.length ? pmSection({ kind: "info", label: TX("project.sec.files"), count: files.length, action: files.length > 3 ? TX("project.sec.all") : "", nodes: files.slice(-3).toReversed().map(pmFileRow) }) : null,
     pmSection({ kind: "routines", label: TX("project.sec.watch"), count: items.length, action: items.length ? TX("project.sec.all") : "", nodes: items.slice(0, 4).map(pmWatchRow) }),
-    relay ? pmSection({ kind: "threads", label: TX("relay.threads"), count: "", action: "", nodes: rvpThreads(D) }) : null].filter(Boolean);
+    relay && typeof rvpThreads === "function" ? pmSection({ kind: "threads", label: TX("relay.threads"), count: "", action: "", nodes: rvpThreads(D) }) : null].filter(Boolean);
   // Nothing to draw once the detail is read: one line says what will appear and how to start (before it is read, the load line speaks).
   if (D && !parts.length && !(relay && relay.waiting)) parts.push(emptyNode(TX("project.empty.overview")));
   return el("div", { class: "pm-o" }, ...parts);
@@ -11578,7 +11724,7 @@ function pmEditable({ value, shown = value, placeholder = TX("project.edit.empty
 // Another computer's project (q.relay, 44-relay-views.js) is marked with that computer's name; its time is when that computer last answered, its chat that project's chat there.
 function pmHead(q, inChat) {
   const relay = q.relay, chat = inChat ? "" : relay ? q.key : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
-  const open = () => relay ? relayOpenChat(chat) : openTarget(chat, lastChatView());
+  const open = () => relay ? rvEnsure(() => relayOpenChat(chat)) : openTarget(chat, lastChatView());
   // A computer that does not take project requests (an older dotz) shows its name and purpose as text: nothing to send a change to.
   const ed = o => relay && !relay.supported ? (o.shown || o.value ? el("div", { class: o.cls, text: o.shown || o.value }) : null) : pmEditable(o);
   const menu = inChat || q.builtin || (relay && !relay.supported) ? null : pmMenuButton(q);
@@ -11634,7 +11780,7 @@ async function pmHide(p) {
 async function pmPin(p) {
   const pinned = !p.pinned;
   try {
-    await (isRelayT(p.key) ? rvpAsk(p.key, { op: "set", field: "pinned", value: pinned }) : api("/api/projects", "PUT", { key: p.recordKey || p.key, pinned }));
+    await (isRelayT(p.key) ? rvEnsure(() => rvpAsk(p.key, { op: "set", field: "pinned", value: pinned })) : api("/api/projects", "PUT", { key: p.recordKey || p.key, pinned }));
   } catch (e) { toast(TX("project.save_failed", { error: e.message }), true); return; }
   // A relay write is only sent here; the screen shows it waiting until that computer answers with the new detail.
   if (!isRelayT(p.key)) toast(TX(pinned ? "project.pinned_done" : "project.unpinned_done"));
@@ -11788,7 +11934,7 @@ function pmRoutine(x) {
 
 // The same session row as home (sessionRow, 18-lanes.js).
 // A session of another computer's project is reached through that project's chat on it, never a session of this computer by the same name.
-const pmLaneGo = name => isRelayT(PM.key) ? relayOpenChat(PM.key) : openTarget(`lane:${name}`, lastChatView());
+const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(PM.key)) : openTarget(`lane:${name}`, lastChatView());
 const pmSessionRow = (r, open) => sessionRow({ name: r.name, title: r.title, status: r.status, live: r.live, pendingAsk: r.waiting }, { project: r.project, line: r.line, ...(typeof open === "function" ? { open } : {}) });
 // The prototype's session row (s-work.js project 세션): a state dot, the title, the lane name, and the state tag at the right.
 function pmLaneRow(r) {
@@ -12345,7 +12491,7 @@ const limitShort = l => {
     const n = m[1], rest = m[3];
     return /hour/i.test(m[2]) ? (rest ? TX("settings.limit.hours_short_of", { n, rest }) : TX("settings.limit.hours_short", { n })) : (rest ? TX("settings.limit.days_short_of", { n, rest }) : TX("settings.limit.days_short", { n }));
   }
-  return limitName(l).replace(/\s+한도\b/g, "");
+  return limitName(l).split(` ${TX("common.limit")}`).join("");
 };
 // The usage windows the report holds for one provider (the ones with a figure).
 function provLimits(p) {
@@ -12788,6 +12934,18 @@ screenHooks("display", { enter: setPageEnter });
 screenHooks("update", { enter: updateEnter });
 screenHooks("runtime", { enter: runtimeEnter });
 screenHooks("custom", { enter: customEnter });
+
+const DEV = { items: null, fail: "", asked: false };
+async function loadDevices() {
+  DEV.asked = true;
+  try { const v = await api("/api/devices"); DEV.items = Array.isArray(v) ? v : null; DEV.fail = ""; } catch (e) { DEV.items = null; DEV.fail = e.message; }
+  if (current === "devices" && typeof renderDevices === "function") renderDevices();
+  if (inSettings()) renderSettings();
+}
+function devicesRow(row) {
+  if (!DEV.items) return null;
+  return row("desktop", TX("connect.dev.title"), TX("connect.dev.count", { n: DEV.items.length }), () => go("devices"));
+}
 
 /* ---------- the rows these pages share ---------- */
 const stSec = title => el("div", { class: "sec", text: title });
@@ -13843,7 +14001,7 @@ function appNotifyRows() {
 }
 
 function renderSettings() {
-  if (rvPaint("settings")) return;   // a messenger-only computer is chosen: this computer's settings give way to a note (44-relay-views.js)
+  if (rvDrawView("settings")) return;   // a messenger-only computer is chosen: this computer's settings give way to a note (44-relay-views.js)
   const page = Object.hasOwn(SET_PAGE, current) ? SET_PAGE[current] : null;
   const box = $(page ? `#${current}` : "#settings");
   if (box.contains(document.activeElement) && openMenu) return;
@@ -14192,7 +14350,6 @@ function rulesDialog(pid = "anthropic") {
 // 설정 → 연결된 기기 (패스키): the browsers paired for web.access = "cloudflare" (hub/devices.ts: GET /api/devices, PATCH/DELETE /api/devices/<id>,
 // POST /api/devices/code). The settings entry shows only when that list answers, which it does only in cloudflare mode; other installs never see it.
 // A row opens a dialog to rename or unpair the device; "새 기기 연결" explains the /pair flow and can make a code right here.
-const DEV = { items: null, fail: "", asked: false };
 // This year's date drops the year ("9월 30일") so the line under the name stays on one line on a phone; an older one keeps it.
 const dvDate = iso => {
   const t = Date.parse(iso || "");
@@ -14203,17 +14360,6 @@ const dvDate = iso => {
 const dvUsed = d => d.last_used ? TX("connect.dev.last_used", { ago: msAgo(Date.parse(d.last_used)) }) : TX("connect.dev.never");
 
 screenHooks("devices", { enter: loadDevices });
-async function loadDevices() {
-  DEV.asked = true;
-  try { const v = await api("/api/devices"); DEV.items = Array.isArray(v) ? v : null; DEV.fail = ""; } catch (e) { DEV.items = null; DEV.fail = e.message; }
-  if (current === "devices") renderDevices();
-  if (inSettings()) renderSettings();
-}
-/* the 설정 row: only where the gateway keeps paired devices */
-function devicesRow(row) {
-  if (!DEV.items) return null;
-  return row("desktop", TX("connect.dev.title"), TX("connect.dev.count", { n: DEV.items.length }), () => go("devices"));
-}
 
 function renderDevices() {
   const box = $("#devices");
@@ -15071,7 +15217,7 @@ function rtFlow(r) {
 /* ---------- 구성: harness map (graph + detail sheet; data from /api/harness) ---------- */
 let HG = null, hSel = "", hLoading = false, hDirty = null, hEdgeRefs = [], hNodeEls = new Map(), hTimer = 0;
 let FC = null, hGoto = null, hMapBox = null, hFcBox = null, hProjBox = null, fcSig = "", fcList = null, fcCount = null;
-let HGB = null, hProjId = "";   // HGB = /api/harness as served; HG = what the map draws (HGB, or the open project's own map)
+let HGB = null, hProjId = "", hMapSig = "";   // HGB = /api/harness as served; HG = what the map draws (HGB, or the open project's own map)
 let hFeat = (() => { try { return localStorage.getItem("dotz-hfeat") === "1"; } catch { return false; } })();
 let hDetail = (() => { try { return localStorage.getItem("dotz-hdetail") === "1"; } catch { return false; } })();
 let hOv = null, hGeo = new Map();
@@ -15133,7 +15279,10 @@ async function loadHarness(quiet) {
   try { if (!M) await loadModels(true); [HGB, FC] = await Promise.all([api("/api/harness"), api("/api/features").then(fcSplit).catch(() => FC)]); }
   catch (e) { hLoading = false; if (!quiet && current === "harness") clear($("#harness")).append(emptyNode(TX("system.load_failed"))); return; }
   hLoading = false;
-  if (current === "harness") { renderHarness(); hHead(); hWantOpen(); }
+  if (current === "harness") {
+    if (quiet && hTryPatchHarness()) { hHead(); hWantOpen(); return; }
+    renderHarness(); hHead(); hWantOpen();
+  }
 }
 let hWant = "";
 function hWantOpen() { const id = hWant; hWant = ""; if (id && hNode(id)) openHSheet(id); }
@@ -15253,11 +15402,52 @@ function hUse() {
   if (hSel && !hNode(hSel)) hSelClear();
 }
 
+function hTopoSig() {
+  if (!HG) return "";
+  const pj = hPj();
+  return JSON.stringify([
+    H_MQ.matches, hDetail, hFeat, hOnly, hOrigin(), hProjId,
+    (HGB && HGB.projects || []).map(p => [p.id, p.status, p.overrides]),
+    HG.nodes.map(n => [n.id, n.group, n.anchor || "", n.order || 0, n.label, n.origin || "", (n.custom || []).length]),
+    HG.edges.map(e => [e.from, e.to, e.label || ""]),
+    pj ? pj.id : "",
+  ]);
+}
+
+function hTryPatchHarness() {
+  if (!hMapBox || !hMapBox.isConnected || !hNodeEls.size || hOnlyOn()) return false;
+  hUse();
+  if (!HG) return false;
+  const sig = hTopoSig();
+  if (!sig || sig !== hMapSig) return false;
+  for (const n of HG.nodes) {
+    const node = hNodeEls.get(n.id);
+    if (!node || !node.isConnected) return false;
+    const tone = H_TONE[n.status] || "";
+    const label = `${n.label}: ${n.summary}`;
+    const dot = node.classList.contains("hm-st") ? node.querySelector(".hm-sh .dot") : node.querySelector(".dot");
+    if (dot) dot.className = `dot ${tone}`.trim();
+    const sum = node.classList.contains("hm-st") ? node.querySelector(".hm-sh > .s") : node.querySelector(":scope > .s, .tx > .s");
+    if (sum && sum.textContent !== n.summary) sum.textContent = n.summary;
+    const ariaHost = node.classList.contains("hm-st") ? node.querySelector(".hm-sh") : node;
+    if (ariaHost && ariaHost.getAttribute("aria-label") !== label) ariaHost.setAttribute("aria-label", label);
+    if (node.hasAttribute("title") && node.title !== label) node.title = label;
+    if (node.classList.contains("hm-chip")) {
+      node.classList.toggle("warn", n.status === "warn");
+      node.classList.toggle("err", n.status === "err");
+      node.classList.toggle("off", n.status === "off");
+    }
+  }
+  if (!hPj()) renderFeatures();
+  return true;
+}
+
 function renderHarness() {
   const box = $("#harness");
   hUse();
   hNodeEls = new Map(); hEdgeRefs = []; hGeo = new Map(); hOvDrop();
-  if (!HG) { clear(box).append(emptyNode(TX("common.loading"))); return; }
+  if (!HG) { hMapSig = ""; clear(box).append(emptyNode(TX("common.loading"))); return; }
+  hMapSig = hTopoSig();
   const mobile = H_MQ.matches, pj = hPj();
   const onlySeg = hOrigin() ? el("div", { class: "seg", role: "group", "aria-label": TX("system.view.scope") }, ...[[false, TX("system.view.all"), TX("system.view.all_tip")], [true, TX("system.view.custom", { n: hCustomCount() }), TX("system.view.custom_tip")]].map(([v, t, tip]) => {
     const b = el("button", { type: "button", class: hOnly === v ? "on" : "", "aria-pressed": String(hOnly === v), title: tip, text: t });
@@ -15612,7 +15802,8 @@ function hReveal(id) {
 
 // A card's detail is read in the side drawer (showSheet, 06-subagents.js); hSel is the card it shows, "" when it shows none.
 // The drawer stopped showing it (it closed, or other content took it): the selection, its unsaved-edit check and the room the map made go too.
-function hSheetGone() { hSel = ""; hDirty = null; hGoto = null; $("#harness").classList.remove("hs-open"); paintHSel(); }
+let hFileReqSeq = 0;
+function hSheetGone() { hFileReqSeq++; hSel = ""; hDirty = null; hGoto = null; $("#harness").classList.remove("hs-open"); paintHSel(); }
 function closeHSheet() { if (hSel) hideSheet(); }
 screenHooks("harness", { away: closeHSheet });   // the node sheet closes on every move to another screen
 function hSelClear() { closeHSheet(); hSel = ""; }
@@ -15864,17 +16055,28 @@ function hFileEditor(n, drafts, line) {
   // the text is shown only once it is read: until then the box says so, and a read that fails (or has no text) is the usual retry card
   ta.readOnly = true; ta.placeholder = TX("common.loading");
   const box = el("div", { class: "hs-fw" }, ta, note, err, el("div", { class: "btns hs-act" }, n.fileEditable ? undo : null, n.fileEditable ? hScopeTag("personal", shortPath(`${hData()}/${n.file}`)) : null, n.fileEditable ? send : null), info, stat);
+  const seq = ++hFileReqSeq, nodeId = n.id;
   api(url).then(r => {
+    if (seq !== hFileReqSeq || hSel !== nodeId || !ta.isConnected) return;
     if (typeof r.text !== "string") throw new Error("no text");
     file = r; orig = r.text; ta.value = r.text; ta.readOnly = !n.fileEditable; ta.placeholder = "";
     info.textContent = [r.cap ? TX("system.fe.len_cap", { n: num(r.text.length), cap: num(r.cap) }) : TX("system.fe.len", { n: num(r.text.length) }), r.modified ? TX("system.fe.modified", { at: kstStamp(r.modified) }) : TX("system.fe.missing"), r.note].filter(Boolean).join(" · ");
     mark();
     if (line) gotoLine(line);
-  }).catch(() => { hGoto = null; clear(box).append(emptyNode(TX("system.fe.load_failed"), () => { box.replaceWith(hFileEditor(n, drafts, line)); })); });
+  }).catch(() => {
+    if (seq !== hFileReqSeq || hSel !== nodeId || !box.isConnected) return;
+    hGoto = null; clear(box).append(emptyNode(TX("system.fe.load_failed"), () => { box.replaceWith(hFileEditor(n, drafts, line)); }));
+  });
   return box;
 }
 
 /* ---------- 구성: 기능 보기 (what the owner added, by implementation form; data from /api/features) ---------- */
+const FC_STR = { enforced: TX("system.str.enforced"), advisory: TX("system.str.advisory") };
+// Extensions installed for another harness are not loaded by the one running dotz: they leave every count and stage card
+// and sit in one folded "이 하네스에선 꺼짐" group at the end of the list.
+function fcSplit(c) { if (c && !c.off) { c.off = c.features.filter(f => f.inactive); c.features = c.features.filter(f => !f.inactive); } return c; }
+const fcHarness = () => (FC && FC.harness ? FC.harness.name : TX("system.harness"));
+const fcFormLabel = form => (form === "확장" ? TX("system.ext.label", { name: fcHarness() }) : form);
 const FC_NOTE = {
   "글 지시": TX("system.fcnote.instr"),
   "차단 명령": TX("system.fcnote.deny"),
@@ -15888,12 +16090,6 @@ const FC_NOTE = {
   "외부 연동": TX("system.fcnote.external"),
   "웹 맞춤": TX("system.fcnote.web"),
 };
-const FC_STR = { enforced: TX("system.str.enforced"), advisory: TX("system.str.advisory") };
-// Extensions installed for another harness are not loaded by the one running dotz: they leave every count and stage card
-// and sit in one folded "이 하네스에선 꺼짐" group at the end of the list.
-function fcSplit(c) { if (c && !c.off) { c.off = c.features.filter(f => f.inactive); c.features = c.features.filter(f => !f.inactive); } return c; }
-const fcHarness = () => (FC && FC.harness ? FC.harness.name : TX("system.harness"));
-const fcFormLabel = form => (form === "확장" ? TX("system.ext.label", { name: fcHarness() }) : form);
 const fcNote = form => (form === "확장" && FC && FC.harness ? TX("system.ext.note", { name: fcHarness(), dirs: [TX("system.ext.default"), ...FC.harness.dirs].join(", ") }) : FC_NOTE[form] || "");
 const FC_FILE_NODE = { "RULES.md": "rules", "LESSONS.md": "lessons", "identity/IDENTITY.md": "identity" };
 const fcOf = id => (FC ? FC.features.filter(f => f.stage === id) : []);
@@ -16356,8 +16552,6 @@ function kkViewBar(watched) {
 // Each message carries `unread` (Messenger's yellow number: members who have not read it yet); kakao_read -> /reads refreshes the numbers without bodies.
 // Nothing is ever sent without a click: a typed message, a draft's 보내기 or an edited draft's 보내기 is the owner's own action.
 // Message text only ever goes through el({text}) / textContent, never innerHTML.
-const KK_KEY = "i:kakao";
-const kkItem = it => !!it && (it.key === KK_KEY || !!it.kk);   // a peer's Kakao item (34-peer-monitoring.js) shows this same pane, its rooms read through the proxy (KK.pc)
 // The kakao item the pane shows: this computer's, or the peer's while KK.pc names it.
 const kkItemNow = () => monItems().find(i => kkItem(i) && (KK.pc ? !!i.pc && i.pc.url === KK.pc.url : !i.pc)) || null;
 const KK_PAGE = 50;
@@ -16373,23 +16567,6 @@ const kkViewSet = k => { KK.view = k; kkPaintRooms(); };   // the room-list pill
 /* ---- small helpers ---- */
 const kkBig = s => { try { return BigInt(s); } catch { return 0n; } };
 const kkGt = (a, b) => kkBig(a) > kkBig(b);
-const kkDay = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
-const kkTime = t => new Date(t).toLocaleTimeString(TX_LOCALE, { hour: "numeric", minute: "2-digit" });
-const kkDate = t => { const now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1); return kkDay(t) === kkDay(now) ? TX("apps.kk.today") : kkDay(t) === kkDay(y) ? TX("apps.kk.yesterday") : new Date(t).toLocaleDateString(TX_LOCALE, { year: "numeric", month: "long", day: "numeric", weekday: "long" }); };
-function kkListTime(t) {
-  if (!t) return "";
-  const d = new Date(t), now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1), thisYear = d.getFullYear() === now.getFullYear();
-  if (kkDay(t) === kkDay(now)) return kkTime(t);
-  if (kkDay(t) === kkDay(y)) return TX("apps.kk.yesterday");
-  return I18N_LANG !== "ko" ? d.toLocaleDateString(TX_LOCALE, thisYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" }) : thisYear ? `${d.getMonth() + 1}월 ${d.getDate()}일` : `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
-}
-const kkHue = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
-const kkInitial = s => [...String(s ?? "").trim()][0] || "?";
-function kkAvatar(name, cls = "") {
-  const n = el("span", { class: `kk-av ${cls}`.trim(), "aria-hidden": "true", text: kkInitial(name) });
-  n.style.setProperty("--h", String(kkHue(name)));
-  return n;
-}
 // What a message that is not plain text says (Messenger's type codes). A reply (26) carries its own text.
 const KK_TYPE = { 2: TX("apps.kk.type.photo"), 27: TX("apps.kk.type.photo"), 3: TX("apps.kk.type.video"), 4: TX("apps.kk.type.voice"), 5: TX("apps.kk.type.voice"), 12: TX("apps.kk.type.sticker"), 20: TX("apps.kk.type.sticker"), 25: TX("apps.kk.type.sticker"), 18: TX("apps.kk.type.file"), 16: TX("apps.kk.type.location") };
 const KK_OTHER = TX("apps.kk.type.other");
@@ -16407,7 +16584,6 @@ function kkBody(m) {
 }
 // The one line a room row shows under its name (the same rule as the hub's room list).
 const kkHint = m => { const chars = [...kkBody(m).text.replace(/\s+/g, " ").trim()]; return chars.length > 32 ? `${chars.slice(0, 31).join("").trimEnd()}…` : chars.join(""); };
-const kkSys = m => Number(m.type) === 0;
 // A system line (type 0) whose text is Messenger's own feed record ({"feedType":..}) reads as words, never as JSON: a hidden message, people who came
 // in or left; a record of any other kind is not drawn (better nothing than a guess).
 function kkSysText(text) {
@@ -16695,7 +16871,6 @@ function kkViewer(m, md, start) {
   document.body.append(d); d.showModal(); dialogHist(d);
   return d;
 }
-const kkWho = m => (m.fromMe ? "me" : String(m.authorId ?? m.sender ?? ""));
 
 /* ---- 사용자별 분석: a sender's avatar or name opens the panel (GET/POST /api/kakao/person/...) ---- */
 const kkMin = ms => (ms === undefined || ms === null ? "" : ms < 60000 ? TX("apps.kk.sec", { n: Math.max(1, Math.round(ms / 1000)) }) : ms < 3600000 ? TX("apps.kk.min", { n: Math.round(ms / 60000) }) : TX("apps.kk.hour", { n: (ms / 3600000).toFixed(1) }));
@@ -16761,7 +16936,6 @@ async function kkAnalyze(d, btn, paint) {
   }
 }
 
-const kkSame = (a, b) => !kkSys(a) && !kkSys(b) && kkWho(a) === kkWho(b) && Math.floor(a.sentAt / 60000) === Math.floor(b.sentAt / 60000);
 const kkKindLine = r => (r.kind === "group" || r.kind === "multi" ? TX("apps.kk.kind.group") : r.kind === "direct" || r.kind === "dm" ? TX("apps.kk.kind.direct") : r.kind === "open" ? TX("apps.kk.kind.open") : "");
 // Under a room's name: the hub's hint (the newest message, else the member count); a room without one says its kind.
 // The group mark sits after the name (the prototype's "단체"); a room without a last line says what kind it is.
@@ -16817,7 +16991,7 @@ function kkPaintAuto() {
 const kkRo = el("div", { class: "kk-ro", id: "kk-ro", role: "status", hidden: true });
 const kkChat = el("div", { class: "kk-chat", id: "kk-chat" }, kkHead, kkOwed, el("div", { class: "kk-box" }, kkTl, kkPill), kkRo, kkFoot);
 const kkPane = el("div", { class: "kk", id: "kk", hidden: true }, kkRooms, kkChat);
-$("#v-monitoring").append(kkPane);
+{ const v = $("#v-monitoring"), cm = $("#cm"); if (cm && cm.parentNode === v) v.insertBefore(kkPane, cm); else v.append(kkPane); }
 // Tapping a sender's avatar or name in a room opens his 사용자별 분석 panel.
 kkTl.addEventListener("click", ev => {
   const t = ev.target.closest && ev.target.closest(".kk-name, .kk-av:not(.sp)");
@@ -16872,9 +17046,6 @@ async function kkLoadRooms() {
   kkPaintRooms();
   if (KK.open) kkPaintChat();
   convRepaint();   // the 채팅 list's 메일 card
-}
-function kkSwitch(on, label, key, change, small) {
-  return el("button", { class: `kk-sw${on ? " on" : ""}${small ? " sm" : ""}`, type: "button", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label, "data-k": key, onclick: ev => { ev.stopPropagation(); change(!on); } }, el("span", { class: "kk-knob" }));
 }
 async function kkSetRoom(r, patch) {
   const was = { watched: r.watched, autoDraft: r.autoDraft };
@@ -16996,7 +17167,6 @@ function kkNoReply(r) {
     });
   } });
 }
-const kkDateNode = t => el("div", { class: "kk-date", text: kkDate(t) });
 const kkMarkNode = () => el("div", { class: "kk-new", role: "separator", "aria-label": TX("apps.kk.unread_from") }, el("span", { text: TX("apps.kk.read_upto") }));
 function kkMsgNode(m, first, last) {
   if (kkSys(m)) { const line = kkSysText(m.text); return line ? el("div", { class: "kk-sys", role: "note", "data-log": m.logId, text: line }) : null; }
@@ -18380,14 +18550,6 @@ const mxsFind = (app, id) => { const a = MX.accts.get(app); return a ? a.byId.ge
 const mxsList = (o, path) => path.split(".").reduce((x, k) => x[k], o);
 const mxsMails = (a, b) => [...MX.of].filter(([t, k]) => k === a.key && mxBoxOf(t) === b).map(([t]) => t);
 const mxsBlank = acct => ({ acct, step: "start", name: "", icon: "folder", mode: "ask", conds: { from: [], subj: [], body: [] }, judge: { on: false, text: "" }, how: "", greets: [], folders: [], bans: [], keys: [], count: 0, bring: false, copied: "", busy: false });
-// The address of a screen of a box (the open box of the open account unless given); the box list is the same address without the last part.
-// go() reads the account, box and screen back into MX from it, so nothing here sets them.
-const mxsGo = (scr, box = MX.box, acct = MX.acct) => go("monitoring", `${MX.key}/${enc(acct)}/${enc(box)}${scr ? `/${scr}` : ""}`);
-// The browser's back from a screen lands on the box list (32-history-nav.js routeChain).
-const mxChain = hash => (MX.scr && MON.sel === MX.key ? [hash.slice(0, hash.lastIndexOf("/")), hash] : [hash]);
-// The screens name the app bar (monName) and its back arrow returns to the box list (#back, 04-state.js).
-const mxsName = () => (MON.sel === MX.key && MX.scr ? (MX.scr === "set" ? TX("mail.box.settings") : TX("mail.box.add")) : "");
-const mxsBack = () => { if (current !== "monitoring" || !MX.it || !MX.scr) return false; mxsGo(""); return true; };
 function mxsEnter(scr, note = "", box, acct) { MXS.note = note; MXS.open = ""; MXS.add = ""; MXS.blank = 0; MXS.reply = ""; MXS.more.clear(); MXS.tone.clear(); MXS.d = null; MXS.sug = null; MXS.sugFor = ""; mxsGo(scr, box, acct); }
 // box "n:<name>" (the merged entry) opens the first account's box of that name.
 function mxOpenSet(id) {
@@ -18662,8 +18824,12 @@ const mxSync = () => { monSigReset(); const box = $("#mon-timeline"); if (box) b
 // A box picked in the panel beside an open mail (30-mailboxes.js mxTwo) goes back to that box's list; on the list it filters it in place.
 const mxBox = id => { MX.box = id; MX.scr = ""; if (current === "chat") { monFromTop(); go("monitoring", MON.sel); } else mxSync(); };
 const mxPick = a => { MX.acct = a; MX.box = "all"; MX.scr = ""; mxSync(); };
-const mxNew = () => { if (typeof mxOpenNew === "function") mxOpenNew(); };
-const mxSet = id => { if (typeof mxOpenSet === "function") mxOpenSet(id); };
+const mxsGo = (scr, box = MX.box, acct = MX.acct) => go("monitoring", `${MX.key}/${enc(acct)}/${enc(box)}${scr ? `/${scr}` : ""}`);
+const mxChain = hash => (MX.scr && MON.sel === MX.key ? [hash.slice(0, hash.lastIndexOf("/")), hash] : [hash]);
+const mxsName = () => (MON.sel === MX.key && MX.scr ? (MX.scr === "set" ? TX("mail.box.settings") : TX("mail.box.add")) : "");
+const mxsBack = () => { if (current !== "monitoring" || !MX.it || !MX.scr) return false; mxsGo(""); return true; };
+const mxNew = () => loadChunk("mailboxes-set").then(() => { if (typeof mxOpenNew === "function") mxOpenNew(); }, e => toast(e.message, true));
+const mxSet = id => loadChunk("mailboxes-set").then(() => { if (typeof mxOpenSet === "function") mxOpenSet(id); }, e => toast(e.message, true));
 
 /* ---- the one app ---- */
 // Every `app === "mail"` instance of monItems becomes one: mails and notices together, the counts added, `inst` the first one's. A peer's mail is not here (pqMerge adds it later).
@@ -19032,6 +19198,13 @@ const DM_ATTACH = { image: TX("mon.dm.image"), video: TX("mon.dm.video"), audio:
 const dmText = m => m.text || (m.attach && m.attach.length ? DM_ATTACH[m.attach[0]] || TX("mon.dm.file") : TX("mon.dm.blank"));
 // A DM message in the shape of a Messenger one, so the room's own renderer draws it (30-kakao.js kkMsgNode: bubbles, the time under a run, the date line).
 const dmAsKk = (m, peer) => ({ logId: m.id, fromMe: !!m.mine, sender: peer, type: 1, text: dmText(m), sentAt: new Date(m.at).getTime(), group: false });
+function dmMsgNode(m, first, last) {
+  if (typeof kkMsgNode === "function") return kkMsgNode(m, first, last);
+  const bub = el("div", { class: "kk-bub" }, String(m.text ?? ""));
+  const meta = last ? el("span", { class: "kk-meta" }, el("span", { class: "kk-time", text: kkTime(m.sentAt) })) : null;
+  if (m.fromMe) return el("div", { class: `kk-m me${first ? " first" : ""}`, "data-log": m.logId }, el("div", { class: "kk-line" }, meta, bub));
+  return el("div", { class: `kk-m in${first ? " first" : ""}`, "data-log": m.logId }, el("div", { class: "kk-mb" }, first ? el("div", { class: "kk-name", text: m.sender || TX("apps.kk.unknown") }) : null, el("div", { class: "kk-line" }, bub, meta)));
+}
 function dmPaintChat(stick) {
   const open = DM.open, v = DM.view;
   cmFoot.hidden = true;
@@ -19052,7 +19225,7 @@ function dmPaintChat(stick) {
   msgs.forEach((m, i) => {
     const prev = msgs[i - 1], next = msgs[i + 1], newDay = !prev || kkDay(prev.sentAt) !== kkDay(m.sentAt);
     if (newDay) nodes.push(kkDateNode(m.sentAt));
-    nodes.push(kkMsgNode(m, newDay || kkWho(prev) !== kkWho(m), !(next && kkDay(next.sentAt) === kkDay(m.sentAt) && kkSame(m, next))));
+    nodes.push(dmMsgNode(m, newDay || kkWho(prev) !== kkWho(m), !(next && kkDay(next.sentAt) === kkDay(m.sentAt) && kkSame(m, next))));
   });
   if (!nodes.length) nodes.push(el("div", { class: "kk-note", text: TX("mon.dm.no_msgs") }));
   const keep = cmTl.scrollTop;
@@ -19066,7 +19239,6 @@ function dmPaintChat(stick) {
 // comment_sources events (99-boot.js -> cmLive). Nothing is posted without a click on a draft's 보내기 (its queue card); text only
 // goes through el({text}), never innerHTML.
 // A request that did not get through reads as a sentence about what did not load, never the bare transport word ('offline'); 다시 시도 stands under it, the same in every empty or failed place of the kakao and comment panes.
-const appFail = (e, what) => { const m = String((e && e.message) || ""); return !m || /^(offline|failed to fetch|load failed|networkerror.*)$/i.test(m) ? TX("mon.cm.fail_net", { what }) : m; };
 const appRetry = fn => el("button", { class: "btn tonal sm", type: "button", "data-k": "retry", text: TX("appset.retry"), onclick: fn });
 const CM = { apps: new Set(), sources: [], local: { sources: [], apps: new Set() }, pc: null, vis: false, app: "", threads: [], loaded: false, error: "", open: null, view: null, loading: false, viewErr: "", seq: 0, rseq: 0,
   drafting: new Map(), raMiss: "", pickD: null, tab: "comments", posts: new Map(), timer: 0, intgT: 0, readSent: "", roomsSig: "", chatSig: "", q: "", f: "all" };
@@ -19216,14 +19388,6 @@ function cmRow(t) {
     cmThumb(t.title, t.thumb),
     el("span", { class: "cv-b" }, el("span", { class: "cv-n", title: t.title, text: t.title }), el("span", { class: "cv-p", text: `${t.lastAuthor}: ${t.lastText}` })),
     el("span", { class: "cv-m" }, el("span", { class: "kk-t", text: kkListTime(t.lastAt) }), mark ? el("span", { class: "kk-rmeta" }, mark) : null));
-}
-// The picture of a post: its thumbnail when the source gave one (it falls back to the title's initial when the picture does not load).
-function cmThumb(title, thumb) {
-  const av = kkAvatar(title);
-  if (!thumb) return av;
-  const img = el("img", { class: "kk-av kk-thumb", src: thumb, alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
-  img.addEventListener("error", () => img.replaceWith(av), { once: true });
-  return img;
 }
 // The post at the top of its conversation (the head above it is hidden on a phone): thumbnail, title, link to the original.
 function cmPostCard(thread, kind) {
@@ -19803,7 +19967,7 @@ function mailMenuBtn(t, extra = () => []) {
 // 모니터링's 뒤로 closes what is open on the screen before it leaves it, in this order: the app settings pane (32-app-settings.js),
 // the reply sheet in its pane (30-replies.js), an open Messenger room (30-kakao.js), an open comment or DM thread
 // (30-monitoring-comments.js), then a mailbox settings page (30-mailboxes-set.js). Each closer checks it is on 모니터링 itself.
-function monBack() { return asBack() || rqBack() || kkBack() || cmBack() || mxsBack(); }
+function monBack() { return asBack() || rqBack() || (typeof kkBack === "function" && kkBack()) || cmBack() || mxsBack(); }
 // 모니터링 opening, or a conversation opening inside it (13-data.js chatEnter): the list is drawn and its reads refreshed when stale.
 // A conversation reads the app list kept fresh already; the read it sends asks again, so it asks only before the first one.
 function monEnter() { renderMonitoring(); if (!monitorsFresh()) loadMonitors(); if (!noticesFresh()) loadNotices(); if (current === "monitoring" || !INTG.loaded) loadIntegrations(); }
@@ -20107,7 +20271,7 @@ const monFailed = n => n.tone === "fail";
 const monNeedChips = need => (need ? [[TX("mon.need_chip", { n: need }), "warn"]] : undefined);
 // The open item: the one picked, else on a wide screen the first (a phone shows its list until one is picked).
 const monSel = items => items.find(i => i.key === MON.sel) || null;
-const monName = () => { const it = monItems().find(i => i.key === MON.sel); return kkItem(it) && KK.open && KK.room ? KK.room.name : CM.vis && CM.tab === "dm" && DM.open ? DM.open.peer : it ? mxsName() || it.name : titles.monitoring; };
+const monName = () => { const it = monItems().find(i => i.key === MON.sel); return kkItem(it) && typeof KK !== "undefined" && KK.open && KK.room ? KK.room.name : typeof CM !== "undefined" && CM.vis && CM.tab === "dm" && typeof DM !== "undefined" && DM.open ? DM.open.peer : it ? mxsName() || it.name : titles.monitoring; };
 function monState(it) {
   if (it.off) return TX("mon.state.off");
   // The progress block under the name already carries the two runs in words, so the state line says only where it stands.
@@ -20488,7 +20652,14 @@ function monChronoNodes(it, names) {
   else if (cut) nodes.unshift(monOlderSentinel(it.key, cut), monMoreBtn(it.key, cut, TX("mon.older_n", { n: cut })));
   if (hidden && (hidden.size || CVP.more)) nodes.push(...mbMoreNodes(hidden.size));
   if (withMails) mbRowsPrune();
-  if (withMails) return MX.scr ? mxScreen() : [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(t => MAILS.has(t) && mf[2](MAILS.get(t), t)))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
+  if (withMails) {
+    if (MX.scr) {
+      if (typeof mxScreen === "function") return mxScreen();
+      loadChunk("mailboxes-set").then(() => { MON.sig = ""; renderMonitoring(); }, e => toast(e.message, true));
+      return [];
+    }
+    return [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(t => MAILS.has(t) && mf[2](MAILS.get(t), t)))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
+  }
   return nodes;
 }
 // A short feed (a handful of reports) reads best as the whole cards, newest first, with the machine of a peer's report; past MON_COMPACT
@@ -20626,7 +20797,7 @@ const monHead = it => {
   // 대화로 이어가기 (owner 2026-11-03): every item continues in its own chat - the conversation its settings talk in (asOpen's own go()).
   // A mail or Messenger item is already a conversation, so the way in is its row and this button stays out of the way there.
   const convBtn = monConvBtn(it);
-  const acts = [convBtn, rqBtn, monRunnable(it) && !banner ? monRunBtn(it.mon) : null, it.unreplied ? unrepCount(it.unreplied) : null, ...(kkItem(it) && KK.open ? [] : asEntry(monSettingsApp(it), !convBtn))].filter(Boolean);   // the labeled button is the one control for 대화 on the wide head
+  const acts = [convBtn, rqBtn, monRunnable(it) && !banner ? monRunBtn(it.mon) : null, it.unreplied ? unrepCount(it.unreplied) : null, ...(kkItem(it) && typeof KK !== "undefined" && KK.open ? [] : asEntry(monSettingsApp(it), !convBtn))].filter(Boolean);   // the labeled button is the one control for 대화 on the wide head
   const extra = [];
   if (it.mon) extra.push(monProgNode(it.mon, { compact: true, tag: !banner }));
   if (banner) extra.push(banner);
@@ -20680,7 +20851,7 @@ const monSchedule = () => { monAttnSoon(); if (!monRaf) monRaf = requestAnimatio
 function renderMonitoring() {
   monRaf = 0;
   if (current !== "monitoring") { mbSeenReset(); if (monCtx && current === "chat") { convSchedule(); monTickStart(); } return; }
-  if (rvPaint("monitoring")) return;   // a messenger-only computer is chosen: its monitors, read-only (44-relay-views.js)
+  if (rvDrawView("monitoring")) return;   // a messenger-only computer is chosen: its monitors, read-only (44-relay-views.js)
   const items = monItems();
   asPaneFollow(items);
   const sel = mxScope(monSel(items)), side = $("#mon-side"), box = $("#mon-timeline"), tl = $("#mon-tl");
@@ -20697,9 +20868,11 @@ function renderMonitoring() {
   }
   monTickStart();
   const kakao = kkItem(sel);
-  const cm = !kakao && sel ? cmAppOf(sel.key) : "";
-  kkMode(kakao, kakao && !MON.list, kakao ? sel.pc : null);
-  cmMode(cm, !!cm && !MON.list, cm ? sel.pc : null); const web = appsMonPaint(sel);
+  const cm = !kakao && sel && typeof cmAppOf === "function" ? cmAppOf(sel.key) : "";
+  if (typeof kkMode === "function") kkMode(kakao, kakao && !MON.list, kakao ? sel.pc : null);
+  else if (kakao) loadChunk("kakao").then(() => { MON.kkHead = ""; renderMonitoring(); }, e => toast(e.message, true));
+  if (typeof cmMode === "function") cmMode(cm, !!cm && !MON.list, cm ? sel.pc : null);
+  const web = appsMonPaint(sel);
   mailLand(sel); mxPaint(sel);
   asPaneSync();
   // The wide home (the list, nothing opened): the item list at the left and the 답장 대기 queue at the right (10-conversations.css, the frame); the address stays 모니터링.
@@ -20712,7 +20885,7 @@ function renderMonitoring() {
   if (!sel || web) { MON.sig = ""; MON.shown = ""; convTitle(); return; }
   if (kakao || cm) {   // 30-kakao.js / 30-monitoring-comments.js draw this item's pane (rooms and chat); only the head is the usual one
     $("#v-monitoring").classList.toggle("app-two", !MON.list && !narrowChat());   // wide: the app frame (20-monitoring.css), the rooms or posts are its panel; after mxPaint, which clears it for any item but a mailbox
-    const head = JSON.stringify([sel.name, monState(sel), sel.unreplied | 0, sel.drafts | 0, !!AS.by[monSettingsApp(sel)], !!KK.open, pqSig(sel)]);
+    const head = JSON.stringify([sel.name, monState(sel), sel.unreplied | 0, sel.drafts | 0, !!AS.by[monSettingsApp(sel)], typeof KK !== "undefined" && !!KK.open, pqSig(sel)]);
     if (head !== MON.kkHead) { MON.kkHead = head; clear($("#mon-head")).append(...monHead(sel)); }
     MON.sig = ""; MON.shown = sel.key;
     convTitle();
@@ -21203,8 +21376,8 @@ async function monOpen(n) {
   go("monitoring", key);
   monWant("");
   const it = monItems().find(i => i.key === key);
-  if (it && kkItem(it)) { if (n.item && n.item.app === "kakao") kkOpen(n.item.id); return; }
-  if (it && cmAppOf(key)) return;
+  if (it && kkItem(it)) { if (n.item && n.item.app === "kakao") loadChunk("kakao").then(() => kkOpen(n.item.id)); return; }
+  if (it && typeof cmAppOf === "function" && cmAppOf(key)) return;
   const row = n.id ? monRowOf(n.id) : null;
   if (!row) { toast(TX("conv.nt.no_news")); return; }
   row.scrollIntoView({ block: "center" });
@@ -21345,7 +21518,7 @@ const ntRevising = n => {
 const ntSuccessor = n => (n.pc ? (((PQ.list.find(p => p && p.url === n.pc.url) || {}).items || {}).notices || []) : NT.items).find(x => x.id !== n.id && ntIsDec(x) && x.decision.draft && x.decision.to === n.decision.to && String(x.ts) > String(n.ts)) || null;
 // Waits on the owner's action: an open decision or an [ask] item (the alert / message twin of one), unread and not ignored. Same rule as
 // hub/notices.ts needsAnswer, which keeps these unread however they are viewed: only an answer, a resolving signal or the x (무시) clears them.
-const ntNeeds = n => !n.read && !n.ignored && !n.dismissed && !ntLaterTwin(n) && (ntOpenDec(n) || n.tone === "ask");
+const ntNeeds = n => !n.read && !n.ignored && !n.dismissed && !ntLaterTwin(n) && (ntIsDec(n) ? ntOpenDec(n) : n.tone === "ask");
 const ntIgnoredDec = n => ntIsDec(n) && n.decision.state === "ignored";
 // A login request ends by logging in, never set aside: it offers no ignore (hub/notices-answers.ts ignoreNotice refuses it).
 const ntLoginCard = n => !!n && (n.waits === "login" || (ntIsDec(n) && (n.decision.kind ? n.decision.kind === "auth" : n.decision.to.startsWith("auth:"))));
@@ -21378,12 +21551,13 @@ function ntDecCtx(n) {
   return [proj, d.to.startsWith("schedule:") ? pcTargetName(ntWhere(n), n.pc) : ntDecWhere(d, n.pc)].filter(Boolean).join(" · ");
 }
 function ntApply(item, unread) {
-  if (item) { item = ntClean(item); const i = NT.items.findIndex(x => x.id === item.id); if (i >= 0) NT.items[i] = item; else NT.items.push(item); }
+  if (item) { item = ntClean(item); const i = NT.items.findIndex(x => x.id === item.id); if (i >= 0 && !item.cls && NT.items[i].cls) item = { ...item, cls: NT.items[i].cls }; if (i >= 0) NT.items[i] = item; else NT.items.push(item); }
   if (typeof unread === "number") NT.unread = unread;
   ntPaint();
   ntSheetPaint();
   dkPaint();
-  homeSoon();
+  if (item && ntIsDec(item) && item.decision.to === target && !DK.h) paintDecision();
+  if (current === "home") renderHome(); else homeSoon();
   syncInlineChoices();
 }
 // Throws with the hub's reason when the answer could not be delivered.
@@ -21568,14 +21742,14 @@ function ntEditNode(n, ed) {
 }
 // A notice sheet's body: the text without its `[file]` lines, then those files as the same image / file chips a chat message shows (15-attachments.js).
 function ntBody(n, text) {
-  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntCode(ntQuotes(n) ? fl.text : noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
+  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntQuotes(n) ? fl.text : ntCode(noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
   const imgs = parts[0] ? pathFiles(parts[0], n.pc) : null;
   if (imgs) parts.splice(parts.at(-1)?.classList?.contains("ans-ev") ? -1 : parts.length, 0, imgs);
   return parts;
 }
 // Ids, hashes and paths in the body read as `code` (they wrap anywhere); text already in backticks stays as it is.
 function ntCode(text) {
-  return String(text).split(/(`[^`]*`|\[[^\]\n]+\]\((?:https?|file):\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+\)|(?:https?|file):\/\/\S+)/i).map((s, i) => i % 2 ? s : s.replace(/(?<![\w:/.@(-])[\w.-]+\/[\w./-]*\w|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``)).join("");
+  return String(text).split(/(`[^`]*`|\[[^\]\n]+\]\((?:https?|file):\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+\)|(?:https?|file):\/\/\S+)/i).map((s, i) => i % 2 ? s : s.replace(/(?<![\w:/.@(~-])(?:~\/[\w./-]*\w|\/[\w.-]+\/[\w./-]*\w|[\w.-]+\/[\w./-]*\w)|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, m => `\`${m}\``)).join("");
 }
 // The first sentence of a line, 60 characters at most (cut at a word boundary with "…"), without its closing period (hub/notice-title.ts).
 function ntShort(line, max = 60) {
@@ -22044,7 +22218,7 @@ function schedRow(s) {
 function schedBriefRow() {
   const b = SCH.brief;
   if (!b) return null;
-  const row = stRow("spark", TX("sched.brief"), b.on ? TX("sched.brief_at", { h: b.hour }) : TX("sched.brief_off"), () => harnessOpenNode("mail"), el("span", { class: "tag", text: SCHED_KIND.task }));
+  const row = stRow("spark", TX("sched.brief"), b.on ? TX("sched.brief_at", { h: b.hour }) : TX("sched.brief_off"), () => loadChunk("harness").then(() => harnessOpenNode("mail")), el("span", { class: "tag", text: SCHED_KIND.task }));
   row.dataset.sched = "brief";
   return row;
 }
@@ -22233,7 +22407,7 @@ function tqRowNode(i) {
       tqPaint();
     } });
   const row = RA.fix.has(i.ref) ? el("div", { class: "tq-row", "data-ref": i.ref }, rqItemCard(it)) : el("div", { class: "tq-row", role: "group", "data-ref": i.ref },
-    el("div", { class: "tq-line" }, el("span", { class: "tq-who", text: (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || d.to }), el("span", { class: "tq-app", text: it.label }), st ? el("span", { class: "tq-st", text: TQ_ST[st] ? TX(TQ_ST[st], { n: 0 }) : "" }) : null),
+    el("div", { class: "tq-line" }, el("span", { class: "tq-who", text: (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || d.to }), el("span", { class: "tq-app", text: it.label }), st ? el("span", { class: `tq-st${st === "failed" || st === "unsure" ? " err" : ""}`, text: st === "dropped" ? TX("decision.not_sent") : TQ_ST[st] ? TX(TQ_ST[st], st === "undo" ? { n: Math.max(0, Math.ceil(((it.send.until || 0) - Date.now()) / 1000)) } : {}) : "" }) : null),
     it.original && it.original.text ? el("div", { class: "rq-orig tq-og", "data-k": "orig", title: it.original.text, text: it.original.text }) : null,
     el("div", { class: "tq-tx", text: d.text }), rqAttachNode(d.attachments), (d.attachIssues || []).length ? rqAttachWarnNode(d.attachIssues) : null,
     ...(d.mail ? [el("div", { class: "tq-ml", "data-k": "mail" }, icon("mail"), el("span", { text: [TX("decision.mail.along"), d.mail.to, d.mail.subject].filter(Boolean).join(" · ") })), rqAttachNode(d.mail.attachments)] : []),
@@ -22614,7 +22788,7 @@ setInterval(viewReport, 2000);
 
 /* ---- the list ---- */
 function convRows() {
-  if (relayCur()) return rvConvRows(relayCur());   // another computer is the chosen one: its list, from what it sent (44-relay-views.js)
+  if (relayCur()) return typeof rvConvRows === "function" ? rvConvRows(relayCur()) : (rvEnsure(() => convRepaint()), [{ t: relayCur(), name: targetName(relayCur()), hint: RELAY.note[relayCur()] || "", open: () => rvEnsure(() => relayOpenChat(relayCur())) }]);   // another computer is the chosen one: its list, from what it sent (44-relay-views.js)
   const at = t => (CONV.get(t) || {}).ts || "";
   const prow = t => ((PRJ && PRJ.projects) || []).find(p => !p.builtin && prjChat(p) === t) || null, pinned = t => (prow(t) || {}).pinned ? 0 : 1;
   const projects = projTargets().map((t, i) => ({ t, i })).sort((a, b) => pinned(a.t) - pinned(b.t) || at(b.t).localeCompare(at(a.t)) || a.i - b.i).map(x => x.t);
@@ -22665,7 +22839,7 @@ function convCards(rows) {
   for (const r of rows) {
     if (r.read) { const b = convReadBtn(); if (b) nodes.push(b); continue; }
     if (r.split) { box = null; continue; }
-    if (r.header) { nodes.push(r.add ? el("div", { class: "cv-sec sec sec-act" }, el("span", { text: r.header }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: npOpen }, icon("add"), TX("conv.pj.new"))) : el("div", { class: "cv-sec", role: "presentation", text: r.header })); box = null; continue; }
+    if (r.header) { nodes.push(r.add ? el("div", { class: "cv-sec sec sec-act" }, el("span", { text: r.header }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen()) }, icon("add"), TX("conv.pj.new"))) : el("div", { class: "cv-sec", role: "presentation", text: r.header })); box = null; continue; }
     if (!box) nodes.push(box = el("div", { class: "cv-card" }));
     box.append(convRow(r));
     if (r.more) box = null; // 더 보기 is its card's last line: rows after it start their own card
@@ -22788,7 +22962,7 @@ function convPaint() {
   convRaf = 0;
   if (current !== "chat") return;
   convTitle();
-  mailSentPaint();
+  mailSentDraw();
   mbReplyPaint();
   if (monCtx && isSettingsT(target)) monSelSet(monItemOf(target) || MON.sel);   // the monitor list may have loaded after this conversation opened
   const two = mxTwo(), items = monCtx ? monItems() : null, rows = items ? monListRows(items, items.find(i => i.key === MON.sel) || null) : convRows(), sig = JSON.stringify([rows.map(r => [r.t, r.k, r.key, r.name, r.last, r.unread, r.badge, r.dotOnly, r.header, r.hint, r.sel, r.need, r.more, r.empty, r.pj, r.sub, r.expanded]), target, current, !!monCtx, CV.loaded, CV.failed, two ? [two.esig, MX.box] : 0]);
@@ -23386,7 +23560,7 @@ function asStatRow(app, m, i) {
 }
 // 지켜볼 글 of a comment app: how many it follows, and the picker (30-monitoring-comments.js cmPickOpen).
 function asPickRow(app) {
-  const srcs = cmSrcOf(app);
+  const srcs = typeof cmSrcOf === "function" ? cmSrcOf(app) : [];
   return srcs.length ? el("div", { class: "as-row", "data-setting": "watch-posts" }, el("span", { class: "as-b" }, el("span", { class: "as-n", text: TX("appset.watch_posts") })),
     el("span", { class: "as-v", text: cmWatchWord(srcs) }), el("button", { class: "btn tonal inrow", type: "button", "data-k": "pick-open", onclick: () => cmPickOpen(app) }, TX("appset.pick"))) : null;
 }
@@ -24483,14 +24657,31 @@ mnLoad();
 
 $("#brand").append(el("span", { class: "brand-c", id: "brand-c", hidden: true }, icon("drop")));
 $("#brand").onclick = () => (prTrig() ? prOpen() : (histTab(), go("home")));
-// The composer's computer chip (cpcPaint): its menu reads /api/fleet when it opens.
+function cpcMenuItems() {
+  const rows = Array.isArray(PR.fleet) && !selfDown ? PR.fleet : PR.list.map(p => ({ name: p.name, self: p.self, online: p.online }));
+  return [{ header: TX("chat.chip.pc_head") }, ...rows.map(f => ({ value: f.self ? "" : f.name, label: f.self ? TX("chat.chip.pc_here") : f.name, sub: f.state ? prFleetWord(f.state) : "", off: !f.self && !f.online }))];
+}
 function cpcMenu(ev) {
   const anchor = ev.currentTarget;
+  if (openMenu && openMenu.anchor === anchor) { closeMenu(); return; }
+  const cached = Array.isArray(PR.fleet) && PR.fleet.length;
+  if (cached) {
+    const first = cpcMenuItems(), sig = JSON.stringify(first);
+    showMenu(anchor, first, { value: CPC.name, onPick: cpcPick });
+    prFleetLoad().then(() => {
+      if (!(openMenu && openMenu.anchor === anchor)) return;
+      const fresh = cpcMenuItems();
+      if (JSON.stringify(fresh) !== sig) { closeMenu(false, true); showMenu(anchor, fresh, { value: CPC.name, onPick: cpcPick }); }
+    });
+    return;
+  }
+  const g = menuGuard(anchor);
   return busy(null, async () => {
-  if (!(openMenu && openMenu.anchor === anchor)) await prFleetLoad();
-  const rows = Array.isArray(PR.fleet) && !selfDown ? PR.fleet : PR.list.map(p => ({ name: p.name, self: p.self, online: p.online }));
-  const items = [{ header: TX("chat.chip.pc_head") }, ...rows.map(f => ({ value: f.self ? "" : f.name, label: f.self ? TX("chat.chip.pc_here") : f.name, sub: f.state ? prFleetWord(f.state) : "", off: !f.self && !f.online }))];
-  showMenu(anchor, items, { value: CPC.name, onPick: cpcPick });
+    try {
+      await prFleetLoad();
+      if (!g.ok()) return;
+      showMenu(anchor, cpcMenuItems(), { value: CPC.name, onPick: cpcPick });
+    } finally { g.done(); }
   });
 }
 $("#c-pc").onclick = cpcMenu;
@@ -24755,7 +24946,7 @@ function pqFor(path) {
   if (m) return PQ.apps.get(m[1]) || null;
   m = /^\/api\/drafts\/([^/?]+)\//.exec(path);
   if (m) return DRF.pc[decodeURIComponent(m[1])] || null;
-  return path.startsWith("/api/kakao/") ? KK.pc : null;
+  return path.startsWith("/api/kakao/") ? (typeof KK !== "undefined" ? KK.pc : null) : null;
 }
 function pqLink(path) { const pc = pqFor(path); return pc ? pqProxy(pc, pqBare(path)) : path; }
 // The action a POST of the page means on the computer that owns the item (hub/peer-monitor.ts act), or null for a local one.
@@ -24787,7 +24978,7 @@ function pqAct(path, body) {
   if (path === "/api/read") return { pc: pqPc(b.target), action: "read", args: { target: pqBare(b.target), ts: b.ts } };
   // The comments pane of another computer (CM.pc, 30-monitoring-comments.js): its drafted replies, read marks and source switches run there,
   // on the routes hub/peer-monitor.ts act "comments" forwards (once per click). Its drafts are the queue's items (raAct, act "reply").
-  if (CM.pc) {
+  if (typeof CM !== "undefined" && CM.pc) {
     const e = v => decodeURIComponent(v), c = CM.pc;
     const m = /^\/api\/comments\/comment\/([^/]+)\/(draft|no-reply)$/.exec(path);
     if (m) return { pc: c, action: "comments", args: m[2] === "draft" ? { op: "draft", commentId: e(m[1]) } : { op: "no-reply", commentId: e(m[1]), on: true } };
@@ -24796,7 +24987,7 @@ function pqAct(path, body) {
     const k = /^\/api\/comments\/sources\/([^/]+)$/.exec(path);
     if (k) return { pc: c, action: "comments", args: { op: "source", key: e(k[1]), ...(typeof b.watch !== "undefined" ? { watch: b.watch } : {}), ...(typeof b.autoDraft !== "undefined" ? { autoDraft: b.autoDraft } : {}) } };
   }
-  if (!path.startsWith("/api/kakao/") || !KK.pc) return null;
+  if (!path.startsWith("/api/kakao/") || typeof KK === "undefined" || !KK.pc) return null;
   const nk = /^\/api\/kakao\/chat\/([^/]+)\/no-reply$/.exec(path);
   if (nk) return { pc: KK.pc, action: "no-reply", args: { kind: "kakao", chatId: decodeURIComponent(nk[1]) } };
   const id = k && decodeURIComponent(k[1]);
@@ -24832,7 +25023,7 @@ function pqRoute(path, method, body) {
   // 감시 삭제 of a peer's monitor runs on the computer that owns the watch.
   const wd = method === "DELETE" ? /^\/api\/watches\/([a-z0-9-]+)$/.exec(path) : null;
   if (wd && pqPc(`settings:w:${wd[1]}`)) return [pqProxy(pqPc(`settings:w:${wd[1]}`), "/api/peer/act"), "POST", { action: "watch", args: { op: "delete", name: wd[1] } }];
-  const del = method === "DELETE" && KK.pc ? /^\/api\/kakao\/chat\/([^/]+)\/send\/([^/?]+)$/.exec(path) : null;   // a failed send of a peer's room is deleted on its owner
+  const del = method === "DELETE" && typeof KK !== "undefined" && KK.pc ? /^\/api\/kakao\/chat\/([^/]+)\/send\/([^/?]+)$/.exec(path) : null;   // a failed send of a peer's room is deleted on its owner
   if (del) return [pqProxy(KK.pc, "/api/peer/act"), "POST", { action: "kakao", args: { op: "send-delete", chatId: decodeURIComponent(del[1]), sendId: decodeURIComponent(del[2]) } }];
   // 답장 안 함 (POST) / 답장 필요로 표시 (DELETE) and 삭제 (DELETE /api/mail/<key>) of a peer's mail run on the computer that holds it.
   const mf = /^\/api\/mail\/([^/?]+)(\/fyi)?$/.exec(path), mk = mf && decodeURIComponent(mf[1]), mpc = mk && pqPc(`mail:${mk}`);
@@ -26006,15 +26197,44 @@ function relayProjT(t, p) {
 const relayApi = t => { const [, adapter, ...key] = t.split(":"); return `/api/relay/${enc(adapter)}/${enc(key.join(":"))}`; };
 const relayNorm = x => String(x).replace(/\s+/g, " ").trim();
 function relayOn() { return isRelayT(target) && current === "chat" && !chatList; }
+function relayCur() { return relayOn() ? relayPc(target) : RELAY.cur; }
+const rvDraw = () => ({ home: renderHome, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, chat: () => { convRepaint(); } });
+function rvEnsure(cb) {
+  if (typeof rvPaint === "function") return cb ? cb() : Promise.resolve();
+  return loadChunk("relay").then(() => (cb ? cb() : undefined)).catch(e => { toast(e.message, true); });
+}
+async function relayShow(t, name, view, project) {
+  relayPick(t, name);
+  if (!project) {
+    if (target !== t) setTarget(t, true);
+    go(view);
+    return;
+  }
+  await rvEnsure();
+  if (!(RV.by[t] && RV.by[t].loaded)) await rvLoad(t, true);
+  const s = RV.by[t].snap;
+  relayProjectScreen(t, (s && s.projects.find(p => p.key === project.key)) || project);
+}
+function rvDrawView(name) {
+  if (!relayCur()) {
+    if (typeof rvPaint === "function") return rvPaint(name);
+    const sec = $(`#v-${name}`);
+    if (sec && sec.classList.contains("rv-on")) { sec.classList.remove("rv-on"); const old = sec.querySelector(":scope > .rv"); if (old) old.remove(); }
+    return false;
+  }
+  if (typeof rvPaint === "function") return rvPaint(name);
+  rvEnsure(() => { if (typeof rvRefresh === "function") rvRefresh(); });
+  return true;
+}
 const relayOwned = (list, text) => list.filter(e => e.kind === "message" && relayNorm(e.text) === relayNorm(text)).length;
 function relayBrand() { return relayCur() ? targetName(relayCur()) : botName; }
 
 // The rows' names and notes (the title and the header line name the computer before the list is drawn again), and this view's state on the screen.
 function relayNames() { for (const p of PR.list) if (isRelayRow(p)) { RELAY.name[relayTargetOf(p)] = p.name; RELAY.note[relayTargetOf(p)] = p.note || ""; } }
-function relayPick(t, name) { RELAY.name[t] = name; if (!isRelayT(target)) RELAY.back = target; RELAY.cur = t; }   // chosen from outside its chat (44-relay-views.js relayShow)
+function relayPick(t, name) { RELAY.name[t] = name; if (!isRelayT(target)) RELAY.back = target; RELAY.cur = t; rvEnsure(); }   // chosen from outside its chat (44-relay-views.js relayShow)
 function relayPaint() {
   const on = relayOn();
-  if (on) RELAY.cur = relayPc(target); else if (RELAY.cur && relayPc(target) !== RELAY.cur) RELAY.cur = "";   // another conversation took the target: the computer is no longer the chosen one
+  if (on) { RELAY.cur = relayPc(target); rvEnsure(); } else if (RELAY.cur && relayPc(target) !== RELAY.cur) RELAY.cur = "";   // another conversation took the target: the computer is no longer the chosen one
   const note = $("#relaynote"), line = on ? RELAY.note[target] || "" : "";
   document.body.classList.toggle("rl", on);
   if (note) { note.hidden = !line; note.textContent = line ? TX("misc.rl.note", { line }) : ""; }
@@ -26049,7 +26269,7 @@ function relayEvents(t, lines) {
 const relaySig = s => JSON.stringify([s.rids, s.rerr, s.serr, (s.rpend || []).length]);
 async function relayLoad(t, quiet) {
   const s = ts(t), before = relaySig(s);
-  if (t !== relayPc(t) && !RELAY.name[t]) rvLoad(relayPc(t), true);   // a project's chat opened by address: its name comes with the computer's snapshot
+  if (t !== relayPc(t) && !RELAY.name[t]) rvEnsure(() => rvLoad(relayPc(t), true));   // a project's chat opened by address: its name comes with the computer's snapshot
   await latest(targetKey(t), async () => {   // one read of the room at a time, like loadTarget (13-data.js)
     try {
       const lines = await api(`${relayApi(t)}/messages`);
@@ -26966,9 +27186,6 @@ screenHooks("chat", { leave: paneStash });
 const RV_POLL_MS = 30_000, RV_FRESH_MS = 10_000;
 const RV = { by: {} };
 
-/** The relay target shown as THE computer right now: its chat on screen, or a snapshot screen opened from it. "" for this computer. */
-function relayCur() { return relayOn() ? relayPc(target) : RELAY.cur; }
-
 async function rvLoad(t, quiet) {
   const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
   if (c.flight) return c.flight;
@@ -26983,8 +27200,6 @@ async function rvLoad(t, quiet) {
   await c.flight;
   if (relayCur() === t) rvRefresh();
 }
-// How each relay screen (the SCREENS relay column, RELAY_VIEWS) draws itself again; hub/relay-views-web.test.ts keeps the keys equal to that column.
-const rvDraw = () => ({ home: renderHome, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, chat: () => { convRepaint(); } });
 function rvRefresh() {
   const draw = rvDraw()[current];
   if (draw) draw();
@@ -27031,19 +27246,6 @@ function rvConvRows(t) {
   return rows;
 }
 
-/** Choose a relay computer from outside its chat (the 프로젝트 list's computer group) and show it on `view`, or open the chat of `project` (one of its
- *  projects, found again in its snapshot by key, which is what carries the chat tag). */
-async function relayShow(t, name, view, project) {
-  relayPick(t, name);
-  if (!project) {
-    if (target !== t) setTarget(t, true);
-    go(view);
-    return;
-  }
-  if (!(RV.by[t] && RV.by[t].loaded)) await rvLoad(t, true);
-  const s = RV.by[t].snap;
-  relayProjectScreen(t, (s && s.projects.find(p => p.key === project.key)) || project);
-}
 function relayOpenChat(t) { go("chat", t); relayLoad(t, true); }
 // A project of a computer whose dotz does not read a line addressed to it yet (no chat tag in its snapshot) is asked about in that computer's chat.
 function relayOpenProject(t, p) {
@@ -27228,7 +27430,7 @@ function rvMonitors(s) {
     // The drawn conversation stays as it is: loadTarget redraws it only when the read brought something new.
     // The first reset reads the open conversation again too when its history already came: what was sent between that answer and this stream is in neither.
     const reread = opened || ts(target).hLoaded;
-    if (opened) { refreshState(); loadNotices(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
+    if (opened) { refreshState(); loadNotices(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); if (typeof kkResync === "function") kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
     if (reread) { loadTarget(target, hasCached(ts(target))); convLoad(); }
     opened = true;
   });
@@ -27256,13 +27458,13 @@ function rvMonitors(s) {
     else if (e.kind === "peer_notice" || e.kind === "peer_counts" || e.kind === "peer_notice_done") prLive(e);
     else if (e.kind === "read") convOnRead(e);
     else if (e.kind === "comment" || e.kind === "comment_draft" || e.kind === "comment_sources") cmLive(e);
-    else if (e.kind === "kakao" || e.kind === "kakao_draft" || e.kind === "kakao_rooms" || e.kind === "kakao_read" || e.kind === "kakao_unreplied") kkLive(e);
+    else if (e.kind === "kakao" || e.kind === "kakao_draft" || e.kind === "kakao_rooms" || e.kind === "kakao_read" || e.kind === "kakao_unreplied") { if (typeof kkLive === "function") kkLive(e); }
     else if (e.kind === "mail_unreplied") mailLive();
     else if (e.kind === "project_info") pmLive(e);
     else if (e.kind === "runtime_check") { if (rtLive) rtLive(); }
     else if (e.kind === "update_available") loadUpdate();   // the top update bar (24-settings-update.js) offers it
     // 구성 (lanes node, 프로젝트) is drawn from /api/harness, not the state: reload it too when a lane starts or ends.
-    else if (e.kind === "lanes") { if (e.was_live && !e.live) refreshState(); else scheduleState(); if (e.was_live !== e.live && current === "harness") loadHarness(true); if (e.was_live !== e.live) convLoad(); }   // an ended lane's unread drops to 0, a resumed one recounts
+    else if (e.kind === "lanes") { if (e.was_live && !e.live) refreshState(); else scheduleState(); if (e.was_live !== e.live && current === "harness" && typeof loadHarness === "function") loadHarness(true); if (e.was_live !== e.live) convLoad(); }   // an ended lane's unread drops to 0, a resumed one recounts
     else {
       ingestMsg(e); scheduleState();
       // Live notices only (not the replay after a reconnect): alert / worklog posts, the gateway's own notes (sent to the web
