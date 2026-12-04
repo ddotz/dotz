@@ -203,11 +203,14 @@ test("the dotz agy plugin: hooks.json points run_command and file edits at the d
 	writeFileSync(join(data, "RULES.md"), "## Blocked commands\n- deny: echo\\s+DOTZ-DENY-PROBE | probe rule, this command is refused\n");
 	expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "echo DOTZ-DENY-PROBE-1" } }, data, data)).toContain("probe rule");
 	expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "echo fine" } }, data, data)).toBeUndefined();
-	const hook = async (env: Record<string, string>) => {
-		const p = Bun.spawn(["/bin/sh", "-c", hooks.hooks[0].command], { stdin: new Response(JSON.stringify({ hookEventName: "PreToolUse", cwd: data, toolCall: { name: "run_command", args: { CommandLine: "echo DOTZ-DENY-PROBE-2" } } })), stdout: "pipe", env: { ...process.env, DOTZ_DIR: data, ...env } });
+	const hook = async (env: Record<string, string | undefined>) => {
+		const merged: Record<string, string | undefined> = { ...process.env, DOTZ_DIR: data, ...env };
+		if (env.DOTZ_DIR === undefined && "DOTZ_DIR" in env) delete merged.DOTZ_DIR;
+		const p = Bun.spawn(["/bin/sh", "-c", hooks.hooks[0].command], { stdin: new Response(JSON.stringify({ hookEventName: "PreToolUse", cwd: data, toolCall: { name: "run_command", args: { CommandLine: "echo DOTZ-DENY-PROBE-2" } } })), stdout: "pipe", env: merged });
 		return JSON.parse(await new Response(p.stdout).text());
 	};
 	expect(await hook({ DOTZ_AGY_HOOK: "1" })).toMatchObject({ decision: "deny", reason: expect.stringContaining("probe rule") });
+	expect(await hook({ DOTZ_AGY_HOOK: "1", DOTZ_DIR: undefined, DOTZ_AGY_DATA_DIR: data })).toMatchObject({ decision: "deny", reason: expect.stringContaining("probe rule") });
 	expect(await hook({ DOTZ_AGY_HOOK: "" })).toEqual({ decision: "allow" });
 });
 

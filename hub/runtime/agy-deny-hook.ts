@@ -72,7 +72,7 @@ if (import.meta.main) {
 	setTimeout(() => deny("dotz could not check this command in time, so it is blocked. Report it if the task needs it."), HOOK_DEADLINE_MS);
 	try {
 		const input = JSON.parse(await Bun.stdin.text()) as { cwd?: string; toolCall?: Call };
-		const reason = await agyDenyReason(input.toolCall ?? {}, input.cwd ?? process.cwd(), process.env.DOTZ_DIR ?? join(homedir(), ".dotz"));
+		const reason = await agyDenyReason(input.toolCall ?? {}, input.cwd ?? process.cwd(), process.env.DOTZ_DIR || process.env.DOTZ_AGY_DATA_DIR || join(homedir(), ".dotz"));
 		if (reason) deny(reason);
 		console.log(JSON.stringify({ decision: "allow" }));
 		process.exit(0);

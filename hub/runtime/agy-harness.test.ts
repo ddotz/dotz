@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { agy, agyLaunch, installPlugin } from "./agy.ts";
+import { agy, agyLaunch, installPlugin, mcpServers } from "./agy.ts";
 import { agyAgent, dotzOwned, fileLoginBlocked, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, OAUTH_TOKEN_FILE } from "./agy-home.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import { withRealProbes } from "./claude-probes.ts";
@@ -24,9 +24,9 @@ function laneOpts(extra: Partial<SpawnOpts> = {}): SpawnOpts {
 
 const transcript = (geminiDir: string, id = "6ef33b26-e94f-4b04-9d66-f280e6ab5f91") => join(geminiDir, "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
 
-test("every agy process without the coding harness starts exactly as before: ~/.gemini, the deny plugin there, the same argv and environment, less a payload the gateway itself inherited", () => {
+test("every agy process without the coding harness starts on ~/.gemini with the deny plugin, strips DOTZ_DIR from child env, and forwards DOTZ_DIR only via MCP and DOTZ_AGY_DATA_DIR", () => {
 	const legacyPlugin = process.env.DOTZ_AGY_PLUGIN_DIR!;
-	const { HARNESS_AGENT_HOME: _h, DOTZ_CODING_HARNESS: _c, ...gateway } = process.env;
+	const { HARNESS_AGENT_HOME: _h, DOTZ_CODING_HARNESS: _c, DOTZ_DIR: inheritedDir, ...gateway } = process.env;
 	Object.assign(process.env, { HARNESS_AGENT_HOME: "/inherited", DOTZ_CODING_HARNESS: "/inherited" });
 	try {
 		const plain = laneOpts();
@@ -40,8 +40,13 @@ test("every agy process without the coding harness starts exactly as before: ~/.
 		for (const o of cases) {
 			rmSync(legacyPlugin, { recursive: true, force: true });
 			const launch = agyLaunch(o);
+			const { DOTZ_DIR: explicitDir, ...oEnvNoDir } = o.env;
+			const expectedDataDir = explicitDir ?? inheritedDir;
 			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions"]);
-			expect(launch.env).toEqual({ ...gateway, ...o.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" });
+			expect(launch.env.DOTZ_DIR).toBeUndefined();
+			expect(launch.env).toEqual({ ...gateway, ...oEnvNoDir, ...(expectedDataDir ? { DOTZ_AGY_DATA_DIR: expectedDataDir } : {}), DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" });
+			const mcpEnv = Object.fromEntries((mcpServers(o)[0]!.env as { name: string; value: string }[]).map(e => [e.name, e.value]));
+			expect(mcpEnv.DOTZ_DIR).toBe(expectedDataDir);
 			expect(launch.geminiDir).toBeUndefined();
 			expect(readdirSync(legacyPlugin).sort()).toEqual(["hooks.json", "plugin.json"]);
 		}
@@ -66,8 +71,10 @@ test("a coding lane runs on <lane dir>/agy holding only dotz's deny plugin and t
 	expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--gemini-dir", gem]);
 	expect(launch.cmd[0]).toBe(plain.cmd[0]);
 	expect(launch.env.PATH!.split(":")[0]).toBe(dirname(process.execPath));
+	expect(launch.env.DOTZ_DIR).toBeUndefined();
 	const { PATH: _p, ...rest } = launch.env;
-	const { PATH: _q, ...plainRest } = { ...plain.env, ...o.env };
+	const { DOTZ_DIR: _d, ...oEnvNoDir } = o.env;
+	const { PATH: _q, ...plainRest } = { ...plain.env, ...oEnvNoDir };
 	expect(rest).toEqual(plainRest);
 	expect(existsSync(legacyPlugin)).toBe(false);
 

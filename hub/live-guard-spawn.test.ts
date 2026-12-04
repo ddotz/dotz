@@ -4,7 +4,7 @@ import { afterAll, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isGitWorktree, liveAgyPluginRefusal, liveEmitRefusal, testDataRefusal } from "./live-guard.ts";
+import { isGitWorktree, liveAgyPluginRefusal, liveEmitRefusal, scenarioDataRefusal, testDataRefusal } from "./live-guard.ts";
 
 const root = mkdtempSync(join(tmpdir(), "dotz-leak-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -110,4 +110,24 @@ test("bun test without bunfig.toml refuses installPlugin against a non-temp plug
 test("the preload refuses the live gateway port", async () => {
 	await expect(fetch("http://127.0.0.1:7420/api/state")).rejects.toThrow("refused");
 	await expect(fetch("http://localhost:7420")).rejects.toThrow("refused");
+});
+
+test("scenario.ts refuses non-temp or unset DOTZ_DIR even under plain bun -e without test preload", async () => {
+	const fakeLive = join(root, "fake-live-link");
+	symlinkSync("/dotz-not-a-temp-dir", fakeLive);
+	expect(scenarioDataRefusal(undefined)).toContain("refused");
+	expect(scenarioDataRefusal("")).toContain("refused");
+	expect(scenarioDataRefusal("/opt/dotz-home/.dotz")).toContain("refused");
+	expect(scenarioDataRefusal(fakeLive)).toContain("refused");
+	expect(scenarioDataRefusal(join(root, "temp-data"))).toBeUndefined();
+	for (const fn of ["orchestratorScenario", "laneScenario"]) {
+		const expr = `import { ${fn} } from ${JSON.stringify(join(hub, "runtime", "scenario.ts"))}; await ${fn}();`;
+		for (const env of [base, { ...base, DOTZ_DIR: "/dotz-not-a-temp-dir" }, { ...base, DOTZ_DIR: fakeLive }, { ...base, DOTZ_DIR: "/dotz-not-a-temp-dir", DOTZ_ALLOW_LIVE: "1" }]) {
+			const r = await run(["-e", expr], env, root);
+			expect(r.code).not.toBe(0);
+			expect(r.text).toContain("refused");
+		}
+	}
+	expect(existsSync(join(root, ".dotz", "hub.log"))).toBe(false);
+	expect(existsSync(join(root, ".dotz", "orch-session.jsonl"))).toBe(false);
 });

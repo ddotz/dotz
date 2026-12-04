@@ -146,6 +146,16 @@ export function liveAgyPluginRefusal(
 export const liveDataDir = (dataDir: string): string | undefined => (isTempPath(dataDir) ? undefined : resolve(dataDir));
 export const defaultDataDir = (): string => join(homedir(), ".dotz");
 
+export function scenarioDataRefusal(dataDir: string | undefined): string | undefined {
+	if (!dataDir) return "refused: scenario requires a temp DOTZ_DIR (got unset/empty). Run via bun test from the repo root.";
+	const real = resolveRealPath(dataDir);
+	const tmpReal = `${resolveRealPath(tmpdir())}/`;
+	if (liveDataDir(dataDir) || (!isTempPath(real) && !real.startsWith(tmpReal))) {
+		return `refused: scenario cannot run on non-temp DOTZ_DIR ${dataDir}. Run via bun test from the repo root (or set DOTZ_DIR to a temp dir).`;
+	}
+	return undefined;
+}
+
 const SHELL_ANY_ARG = /^(rm|rmdir|mkdir|touch|truncate|chmod|chown|unlink|mv|tee|dd)$/;
 const SHELL_LAST_ARG = /^(cp|rsync|ln|install|scp)$/;
 const JS_WRITE = /\b(Bun\.write|write|writeFile(?:Sync)?|appendFile(?:Sync)?|mkdir(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|unlink(?:Sync)?|truncate(?:Sync)?|rename(?:Sync)?|cp(?:Sync)?|copyFile(?:Sync)?|symlink(?:Sync)?)\s*\(([^)]*)/g;

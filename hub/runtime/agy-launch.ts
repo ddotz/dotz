@@ -20,7 +20,7 @@ export const AGY_IMAGE_MODEL = "Nano Banana 2";
 export const AGY_TOOL_HYGIENE =
 	"Antigravity tool efficiency: Prefer `dotz_search` and `dotz_find` over `run_command` (`rg`/`grep`/`find`/`ls`) for code search and directory listing. `read_file` supports up to 800 lines / 46KB per call: read files <= 800 lines in a single call without narrow `StartLine`/`EndLine` slices, and avoid re-reading unchanged files within the same turn. Always bound network/stream commands (e.g. `curl --max-time`) and terminate temporary background tasks (`manage_task` Action=\"kill\") before finishing a turn; leftover non-daemon tasks prevent `agy acp` from closing the turn.";
 export const AGY_ORCHESTRATOR_ASYNC =
-	"Antigravity async delegation: In this harness, `invoke_subagent` is the background `task` tool (`send_message` to steer, `manage_subagents` to kill). For multi-file work, research, or 2+ independent requests, spawn `invoke_subagent` (use `Workspace: \"share\"` or `\"branch\"` for concurrent edits) and end the turn immediately with `[later]`—never poll `manage_subagents list` or block the chat turn. The gateway yields your turn at once so you stay free for new owner messages and wakes you when each subagent finishes.";
+	"Antigravity async delegation: `invoke_subagent` is the background `task` tool (`send_message` to steer, `manage_subagents` to kill). Answer conversation, simple questions, and quick checks directly without `[later]`; when quick questions come with heavy work, answer the quick parts now and delegate only the heavy work (`[later]` at the end). Never hold the chat turn for multi-file reads, code edits, deep research, or repeated commands—delegate them to `invoke_subagent` (or `dotz_lane` for multi-hour work; `Workspace: \"share\"`/`\"branch\"` for concurrent edits; `Model: \"flash\"` for lightweight lookups/research unless the owner pinned another model) and end with `[later]`. Never poll `manage_subagents list`; the gateway yields at once and wakes you when each subagent finishes.";
 
 export function agySystemAppend(role: SpawnOpts["role"], opts?: Pick<SpawnOpts, "env">): string {
 	const light = opts?.env?.DOTZ_CONV === "quick" || Boolean(opts?.env?.DOTZ_CONV_SCOPE) || opts?.env?.DOTZ_LIGHT === "1";
@@ -35,7 +35,7 @@ export function installPlugin(dir = pluginDir()): void {
 	if (refused) throw new Error(refused);
 	const files: Record<string, unknown> = {
 		"plugin.json": { name: "dotz", version: "1.0.0", description: "dotz: the owner's blocked commands and locked code folder in the agy sessions dotz starts.", author: "dotz" },
-		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", "invoke_subagent", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
+		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", "invoke_subagent", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; [ -n "$DOTZ_DIR" ] || [ -z "$DOTZ_AGY_DATA_DIR" ] || export DOTZ_DIR="$DOTZ_AGY_DATA_DIR"; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
 	};
 	mkdirSync(dir, { recursive: true });
 	for (const [name, value] of Object.entries(files)) {
@@ -45,16 +45,25 @@ export function installPlugin(dir = pluginDir()): void {
 	}
 }
 
+function agyChildEnv(o: SpawnOpts, extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+	const dataDir = o.env.DOTZ_DIR ?? process.env.DOTZ_DIR;
+	const env: Record<string, string | undefined> = { ...withoutPayloadEnv(process.env), ...o.env, ...extra, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
+	delete env.DOTZ_DIR;
+	if (dataDir) env.DOTZ_AGY_DATA_DIR = dataDir;
+	else delete env.DOTZ_AGY_DATA_DIR;
+	return env;
+}
+
 export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, string | undefined>; geminiDir?: string } {
 	const geminiDir = geminiDirOf(o);
 	if (!geminiDir) {
 		installPlugin();
-		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions"], env: { ...withoutPayloadEnv(process.env), ...o.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" } };
+		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions"], env: agyChildEnv(o) };
 	}
 	installPlugin(join(geminiDir, "config", "plugins", "dotz"));
 	if (o.codingHarness) installHarnessPlugin(o.codingHarness, geminiDir);
 	else rmSync(join(geminiDir, "config", "plugins", HARNESS_PLUGIN), { recursive: true, force: true });
-	const env = { ...withoutPayloadEnv(process.env), ...o.env, ...(o.codingHarness ? { PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {}), DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
+	const env = agyChildEnv(o, o.codingHarness ? { PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {});
 	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--gemini-dir", geminiDir], env, geminiDir };
 }
 
@@ -71,6 +80,7 @@ export function agyModel(selector: string): string {
 
 export function mcpServers(o: SpawnOpts): Json[] {
 	const { command, args, env } = dotzMcp(o);
-	const merged = { ...env, DOTZ_RUNTIME: "agy" };
+	const dataDir = o.env.DOTZ_DIR ?? process.env.DOTZ_DIR;
+	const merged = { ...env, ...(dataDir ? { DOTZ_DIR: dataDir } : {}), DOTZ_RUNTIME: "agy" };
 	return [{ name: "dotz", command, args, env: Object.entries(merged).map(([name, value]) => ({ name, value })) }];
 }

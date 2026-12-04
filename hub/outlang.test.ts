@@ -158,3 +158,24 @@ test("one limit pattern covers the provider's limit wordings and nothing else", 
 	for (const why of ["429 rate_limit_error: usage limit reached", "Rate limit exceeded", "You exceeded your current quota", "Usage-limit hit", "Your account has been temporarily blocked", "provider not_ready", "구독 한도에 걸렸어요"]) expect(LIMIT_ERROR.test(why)).toBe(true);
 	for (const why of ["empty reply", "model call exited 1: unauthorized", "request blocked by the firewall", "model call timed out after 45s", "tokens: 4290 in"]) expect(LIMIT_ERROR.test(why)).toBe(false);
 });
+
+test("agy one-shot call omits acp-only --gemini-dir and strips DOTZ_DIR from child env", async () => {
+	Reflect.set(cfg, "runtime", "agy");
+	let capturedArgv: string[] = [];
+	let capturedEnv: Record<string, string | undefined> | undefined;
+	modelDeps.spawn = ((argv: string[], options: { env?: Record<string, string | undefined> }) => {
+		capturedArgv = argv;
+		capturedEnv = options?.env;
+		const payload = JSON.stringify({ status: "SUCCESS", response: "다듬은 답", usage: { input_tokens: 50, output_tokens: 5 } });
+		return { stdout: new Response(`${payload}\n`).body, stderr: new Response("").body, exited: Promise.resolve(0), signalCode: null };
+	}) as unknown as typeof modelDeps.spawn;
+	const r = await callModel("Translate to Korean", "Hello world");
+	expect(r.text).toBe("다듬은 답");
+	expect(capturedArgv).not.toContain("--gemini-dir");
+	expect(capturedArgv).not.toContain("--gemini_dir");
+	expect(capturedArgv).toContain("--output-format");
+	expect(capturedArgv).toContain("--disable-slash-commands");
+	expect(capturedArgv).toContain("-p");
+	expect(capturedEnv?.DOTZ_DIR).toBeUndefined();
+	expect(capturedEnv?.DOTZ_AGY_DATA_DIR).toBe(DATA_DIR);
+});

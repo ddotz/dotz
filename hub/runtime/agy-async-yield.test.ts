@@ -99,6 +99,11 @@ test("AGY_ORCHESTRATOR_ASYNC is appended only for orchestrator sessions and neve
 	await orch.until(e => e.type === "turn_end");
 	const orchAppend = received(orch.log).find(m => m.method === "session/new")!.params._meta.antigravity.systemPrompt.append;
 	expect(orchAppend).toBe(`steer mark rule\n\n${AGY_TOOL_HYGIENE}\n\n${AGY_ORCHESTRATOR_ASYNC}`);
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("without `[later]`");
+	expect(AGY_ORCHESTRATOR_ASYNC).not.toContain("2+ independent requests");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("multi-file");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain('Model: "flash"');
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("dotz_lane");
 
 	const laneDir = mkdtempSync(join(tmpdir(), "agy-lane-"));
 	const lane = start({ role: "lane", lane: { name: "l1", dir: laneDir, workerModel: "google/gemini-4-neon:low", compactAt: 300000, keepRecent: 30000 } });

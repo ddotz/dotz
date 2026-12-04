@@ -4,14 +4,24 @@
 // pre-adapter code (commit 5d9f817), so the refactor is checked for identical behavior down to the frames on the wire.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { featurePrompt } from "../featuredirs.ts";
-import { activityItems } from "../events.ts";
-import { modeFile } from "../i18n.ts";
-import { limitAlertsFile } from "../limit-alert.ts";
-import { NICE } from "./agent-proc.ts";
+import { scenarioDataRefusal } from "../live-guard.ts";
 import { advance, flush } from "./test-clock.ts";
 
-const DATA = process.env.DOTZ_DIR!;
+function assertScenarioDataDir(): string {
+	const dir = process.env.DOTZ_DIR;
+	const refused = scenarioDataRefusal(dir);
+	if (refused) throw new Error(refused);
+	return dir!;
+}
+
+const DATA = assertScenarioDataDir();
+const [{ featurePrompt }, { activityItems }, { modeFile }, { limitAlertsFile }, { NICE }] = await Promise.all([
+	import("../featuredirs.ts"),
+	import("../events.ts"),
+	import("../i18n.ts"),
+	import("../limit-alert.ts"),
+	import("./agent-proc.ts"),
+]);
 const REPO = join(import.meta.dir, "..", "..");
 const norm = (s: string) => s.split(DATA).join("<DATA>").split(REPO).join("<REPO>").replace(/dotz-steer:[0-9a-f]+/g, "dotz-steer:<TOKEN>");
 // Long prompts (recall, footer) are compared by shape: paths normalised, digits blanked (the footer carries machine-sized slot counts).
@@ -114,6 +124,7 @@ const history = (n: number) => [
 ];
 
 export async function orchestratorScenario(): Promise<Trace> {
+	assertScenarioDataDir();
 	trace = [];
 	FakeProc.all = [];
 	const restore = mockSpawn();
@@ -285,6 +296,7 @@ export async function orchestratorScenario(): Promise<Trace> {
 }
 
 export async function laneScenario(): Promise<Trace> {
+	assertScenarioDataDir();
 	trace = [];
 	FakeProc.all = [];
 	const restore = mockSpawn();
