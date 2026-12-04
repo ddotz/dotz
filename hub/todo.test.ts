@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { laneTodo, openMonitor, readTodo } from "./todo.ts";
+import { backgroundWork, laneTodo, lastAnswerText, openMonitor, ownerAsked, readTodo } from "./todo.ts";
 
 const DIR = join(process.env.DOTZ_TEST_DIR!, "todo-sessions");
 mkdirSync(DIR, { recursive: true });
@@ -81,4 +81,47 @@ test("a lane's plan from before its [done] report shows nothing open; a later pl
 	const mixed = session("lane-done-mixed", [todoLine("2026-10-21T01:00:00.000Z", [{ name: "구현", tasks: [{ content: "API 만들기", status: "completed" }, { content: "테스트", status: "pending" }] }])]);
 	expect(status({ sessionFile: mixed, claim: { at: "2026-10-21T02:00:00.000Z" } })).toEqual(["completed", "abandoned"]);
 	expect(readTodo(sessionFile).phases[0]!.tasks[0]!.status).toBe("in_progress");
+});
+
+test("agy update_steps, plan, background tasks, ask_question and lastAnswerText are read from transcript.jsonl", () => {
+	const steps = [
+		{ title: "코드 읽기", status: "done" },
+		{ title: "버그 수정", status: "in_progress" },
+		{ title: "건너뜀", status: "skipped" },
+		{ title: "테스트", status: "pending" },
+	];
+	const f1 = session("agy-steps", [
+		JSON.stringify({ type: "USER_INPUT", created_at: "2026-12-04T01:00:00Z", content: "<USER_REQUEST>\n작업해\n</USER_REQUEST>" }),
+		JSON.stringify({ type: "PLANNER_RESPONSE", created_at: "2026-12-04T01:01:00Z", tool_calls: [{ name: "update_steps", args: { steps: JSON.stringify(steps) } }] }),
+		JSON.stringify({ type: "GENERIC", status: "RUNNING", content: "Tool is running as a background task with task id: conv/task-1\n" }),
+		JSON.stringify({ type: "PLANNER_RESPONSE", created_at: "2026-12-04T01:02:00Z", content: "진행 중이에요" }),
+	]);
+	expect(readTodo(f1)).toEqual({
+		at: "2026-12-04T01:01:00Z",
+		phases: [{
+			name: "",
+			tasks: [
+				{ content: "코드 읽기", status: "completed" },
+				{ content: "버그 수정", status: "in_progress" },
+				{ content: "건너뜀", status: "abandoned" },
+				{ content: "테스트", status: "pending" },
+			],
+		}],
+	});
+	expect(backgroundWork(f1)).toBe(1);
+	expect(openMonitor(f1)).toBe("백그라운드 작업 1개");
+	expect(lastAnswerText(f1)).toBe("진행 중이에요");
+	expect(ownerAsked(f1)).toBe(false);
+
+	appendFileSync(f1, `${JSON.stringify({ type: "SYSTEM_MESSAGE", content: "[Message] sender=conv/task-1 content=done" })}\n`);
+	appendFileSync(f1, `${JSON.stringify({ type: "PLANNER_RESPONSE", created_at: "2026-12-04T01:03:00Z", tool_calls: [{ name: "ask_question", args: { questions: "[]" } }] })}\n`);
+	expect(backgroundWork(f1)).toBe(0);
+	expect(openMonitor(f1)).toBeUndefined();
+	expect(ownerAsked(f1)).toBe(true);
+	expect(lastAnswerText(f1)).toBe("");
+
+	const f2 = session("agy-plan", [
+		JSON.stringify({ type: "plan", created_at: "2026-12-04T02:00:00Z", entries: [{ content: "확인", status: "completed" }, { content: "정리", status: "pending" }] }),
+	]);
+	expect(readTodo(f2)).toEqual({ at: "2026-12-04T02:00:00Z", phases: [{ name: "", tasks: [{ content: "확인", status: "completed" }, { content: "정리", status: "pending" }] }] });
 });

@@ -421,7 +421,7 @@ export function createPrompts(deps: PromptDeps) {
 	/** OmO said these workers finished, so a run is reading their results. A delivered result that is only a housekeeping line is followed by the real report. */
 	function workersDone(ids: string[]): void {
 		for (const id of ids) {
-			woke.push({ id, at: Date.now(), ...(current && !current.done ? { in: current } : {}) });
+			woke.push({ id, at: Date.now(), ...(current && !current.done && !current.deferred ? { in: current } : {}) });
 			const report = deps.report?.(id);
 			// A leading `<` keeps this out of the prompt pairing (onPrompt), as OmO's own injected notes.
 			if (report) deps.steer(`<dotz-worker-report task="${id}">\n${report.slice(0, REPORT_NOTE_CHARS)}\n</dotz-worker-report>`);

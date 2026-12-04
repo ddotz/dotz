@@ -47,7 +47,7 @@ import { setUsageSource, tick as accountTick } from "./account-rules.ts";
 import { onSwitch as onAccountSwitch } from "./account-sticky.ts";
 import { announceUsedChanges } from "./accounts-api.ts";
 import { activeHarness, runtimeFor } from "./runtime/index.ts";
-import { applyAccountChange as holdOrchestratorKeepalive, applyAccountPin, liveWorkers, main as mainOrch, orch, orchBusy, steer as steerOrchestrator, setErrorHandler, setIdleHandler as setOrchIdleHandler, setRestartedHandler, start as startOrchestrator, stop as stopOrchestrator, turnFailed } from "./orchestrator.ts";
+import { applyAccountChange as holdOrchestratorKeepalive, applyAccountPin, liveWorkers, main as mainOrch, orch, orchBusy, steer as steerOrchestrator, setErrorHandler, setIdleHandler as setOrchIdleHandler, setRestartedHandler, start as startOrchestrator, stop as stopOrchestrator } from "./orchestrator.ts";
 import { restGuard } from "./context.ts";
 import { errorAsk, startResumeWatch, watchSession } from "./orch-error.ts";
 import { interruptedLanes } from "./lanereconnect.ts";
@@ -437,7 +437,6 @@ if (!restarted) {
 }
 
 setOrchIdleHandler(() => {
-	queue.settleTurn(turnFailed());
 	queue.redeliverSteered();
 	laneRelay.flush();
 	flushQueue("main");

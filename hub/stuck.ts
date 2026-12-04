@@ -360,19 +360,22 @@ export type StuckWatchOpts = {
 	capped: (minutes: number) => void;
 };
 
-const WAIT_TOOL = /^(?:wait|task)$/;
-const WAIT_CELL = /\btool\.(?:wait|task)\b/;
+const WAIT_TOOL = /^(?:wait|task|invoke_subagent|schedule)$/;
+const WAIT_CELL = /\btool\.(?:wait|task|invoke_subagent|schedule)\b/;
 /** The longest own `timeout` of a tool call that still counts as a wait (a cell polling a build quietly with timeout 1900 s is not stuck). */
 const OWN_TIMEOUT_MAX_S = 3600;
 
-/** When the call's own `timeout` argument (seconds) runs out, from its start; undefined without one. */
+/** When the call's own `timeout` / `DurationSeconds` argument (seconds) runs out, from its start; undefined without one. */
 export function ownDeadline(args: string | undefined, start: number): number | undefined {
 	if (!args) return undefined;
 	try {
-		const t = (JSON.parse(args) as Record<string, unknown>)?.timeout;
-		return typeof t === "number" && t > 0 ? start + Math.min(t, OWN_TIMEOUT_MAX_S) * 1000 : undefined;
-	} catch {
-		return undefined;
+		const obj = JSON.parse(args) as Record<string, unknown> | null;
+		const raw = obj?.timeout ?? obj?.DurationSeconds;
+		const t = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
+		return Number.isFinite(t) && t > 0 ? start + Math.min(t, OWN_TIMEOUT_MAX_S) * 1000 : undefined;
+	} catch (e) {
+		if (e instanceof SyntaxError) return undefined;
+		throw e;
 	}
 }
 

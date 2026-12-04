@@ -20,5 +20,11 @@ export const agyWords = (nameOf: (id: string) => string): WorkerWords => ({
 	cancel: () => 'manage_subagents Action="kill"',
 });
 
+const AGY_CONV_RE = /[/\\]brain[/\\]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[/\\]\.system_generated[/\\]/i;
+
+/** Resolves the target name of an agy subagent: prefers its convId (`name` or transcript path UUID) over description/toolCallId. */
+export const agyWorkerName = (s: { name?: string; description?: string; transcript?: string } | undefined, id: string): string =>
+	s?.name?.trim() || (s?.transcript ? AGY_CONV_RE.exec(s.transcript)?.[1] : undefined) || s?.description?.trim() || runName(id);
+
 /** The name omp knows a run by, from the `<name>~<process>.<run>` id the hub keeps (runtime/omp-runs.ts RunKeys). */
 export const runName = (id: string): string => id.replace(/~[0-9a-z]+\.\d+$/, "");

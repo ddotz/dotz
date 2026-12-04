@@ -42,6 +42,10 @@ export function describeCompaction(c: Compaction): string {
 }
 
 function startNow(c: Ctx, port: CompactPort): void {
+	if (!port.idle()) {
+		c.compaction = { state: "queued", at: now() };
+		return;
+	}
 	c.compaction = { state: "compacting", at: now() };
 	port.compact();
 }

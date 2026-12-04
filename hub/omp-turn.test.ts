@@ -62,3 +62,24 @@ test("a file another runtime wrote says nothing here", () => {
 	writeFileSync(file, `${['{"type":"session","id":"x"}', ...rows.slice(1, -1)].join("\n")}\n`);
 	expect(ompTurnCut(file)).toBeUndefined();
 });
+
+test("agy transcript detects unanswered USER_INPUT, tool calls, GENERIC results, wakes, and clean stops", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-turn-"));
+	dirs.push(dir);
+	const write = (name: string, lines: Record<string, unknown>[]) => {
+		const f = join(dir, `${name}.jsonl`);
+		writeFileSync(f, `${lines.map(l => JSON.stringify(l)).join("\n")}\n`);
+		return f;
+	};
+	const user = { step_index: 0, type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\n점검해\n</USER_REQUEST>" };
+	expect(ompTurnCut(write("req", [user]))).toBe("request");
+	expect(ompTurnCut(write("compact", [{ type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\n/compact\n</USER_REQUEST>" }]))).toBeUndefined();
+	expect(ompTurnCut(write("tool", [user, { type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "read_file", args: {} }] }]))).toBe("run");
+	expect(ompTurnCut(write("generic", [user, { type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "read_file", args: {} }] }, { type: "GENERIC", status: "DONE", content: "ok" }]))).toBe("run");
+	expect(ompTurnCut(write("wake", [user, { type: "PLANNER_RESPONSE", status: "DONE", content: "[later]" }, { type: "SYSTEM_MESSAGE", status: "DONE", content: "[Message] sender=11111111-1111-4111-8111-111111111111 content=done" }]))).toBe("run");
+	expect(ompTurnCut(write("running", [user, { type: "PLANNER_RESPONSE", status: "RUNNING", content: "partial" }]))).toBe("run");
+	expect(ompTurnCut(write("done", [user, { type: "PLANNER_RESPONSE", status: "DONE", content: "끝났어요" }]))).toBeUndefined();
+	expect(ompTurnCut(write("cancelled", [user, { type: "PLANNER_RESPONSE", status: "CANCELLED", content: "" }]))).toBeUndefined();
+	expect(ompTurnCut(write("checkpoint", [user, { type: "CHECKPOINT", status: "DONE", content: "summary" }]))).toBeUndefined();
+	expect(ompTurnCut(write("stopped", [user, { type: "SYSTEM_MESSAGE", status: "DONE", content: "[Message] sender=system content=All your subagents and background tasks have been stopped." }]))).toBeUndefined();
+});

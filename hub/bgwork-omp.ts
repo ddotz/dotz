@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import type { SubagentFile } from "./activity.ts";
 
 /** The fields of a worker record bgwork.ts reads, in OmO's words: omp's subagents are mapped onto them, so one mapping (toWork) serves both runtimes. */
@@ -23,9 +23,81 @@ export type StoppedWork = { id: string; name: string; description: string };
 const STATUS = { running: "running", done: "completed", failed: "failed", aborted: "cancelled" } as const;
 const OUTPUT_CHARS = 100_000;
 const OUTPUT_KEPT = 64;
+const AGY_TAIL_BYTES = 256 * 1024;
 const outputs = new Map<string, { stamp: string; text: string }>();
 
 const iso = (ms: number) => new Date(ms).toISOString();
+
+function parseJsonString(v: unknown): string {
+	if (typeof v !== "string") return "";
+	try {
+		const parsed = JSON.parse(v);
+		return typeof parsed === "string" ? parsed : v;
+	} catch (e) {
+		if (e instanceof SyntaxError) return v;
+		throw e;
+	}
+}
+
+function readTail(file: string, size: number): string {
+	const len = Math.min(size, AGY_TAIL_BYTES);
+	if (len <= 0) return "";
+	const buf = Buffer.allocUnsafe(len);
+	const fd = openSync(file, "r");
+	try {
+		const got = readSync(fd, buf, 0, len, size - len);
+		let text = buf.toString("utf8", 0, got);
+		if (len < size) {
+			const nl = text.indexOf("\n");
+			if (nl >= 0) text = text.slice(nl + 1);
+		}
+		return text;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function extractAgyReport(raw: string): string {
+	const lines = raw.trimEnd().split("\n");
+	let sent = "";
+	let finalContent = "";
+	let errorLine = "";
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const line = lines[i]!;
+		if (!line.includes('"PLANNER_RESPONSE"')) continue;
+		let e: { type?: string; status?: string; content?: string; error?: string; error_message?: string; tool_calls?: { name?: string; args?: Record<string, unknown> }[] };
+		try {
+			e = JSON.parse(line);
+		} catch (err) {
+			if (err instanceof SyntaxError) continue;
+			throw err;
+		}
+		if (e.type !== "PLANNER_RESPONSE") continue;
+		const st = String(e.status ?? "").toUpperCase();
+		if (!errorLine && (st === "ERROR" || st === "FAILED")) {
+			const errText = (e.error || e.error_message || e.content || "").trim();
+			if (errText) errorLine = `[fail] ${errText}`;
+		}
+		const calls = Array.isArray(e.tool_calls) ? e.tool_calls : [];
+		if (!sent) {
+			for (let j = calls.length - 1; j >= 0; j--) {
+				if (calls[j]?.name === "send_message") {
+					const msgText = parseJsonString(calls[j]!.args?.Message).trim();
+					if (msgText) {
+						sent = msgText;
+						break;
+					}
+				}
+			}
+		}
+		if (!finalContent && calls.length === 0 && typeof e.content === "string" && e.content.trim()) {
+			finalContent = e.content.trim();
+		}
+		if (sent && finalContent) break;
+	}
+	const parts = [sent, finalContent && finalContent !== sent ? finalContent : "", !sent && !finalContent ? errorLine : ""].filter(Boolean);
+	return parts.join("\n\n").slice(0, OUTPUT_CHARS);
+}
 
 function outputOf(transcript: string | undefined): string | undefined {
 	if (!transcript?.endsWith(".jsonl")) return undefined;
@@ -40,8 +112,24 @@ function outputOf(transcript: string | undefined): string | undefined {
 			outputs.set(file, hit);
 		}
 		return hit.text;
-	} catch {
-		return undefined;
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code && code !== "ENOENT" && code !== "ENOTDIR") throw e;
+	}
+	try {
+		const { mtimeMs, size } = statSync(transcript);
+		const stamp = `${mtimeMs}:${size}`;
+		let hit = outputs.get(transcript);
+		if (hit?.stamp !== stamp) {
+			if (outputs.size >= OUTPUT_KEPT) outputs.delete(outputs.keys().next().value!);
+			hit = { stamp, text: extractAgyReport(readTail(transcript, size)) };
+			outputs.set(transcript, hit);
+		}
+		return hit.text || undefined;
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") return undefined;
+		throw e;
 	}
 }
 

@@ -268,13 +268,13 @@ export function abortLane(name: string): void {
 	lane.ownerStopped = true;
 	persist(lane);
 	const p = lane.proc;
-	// why(protocol): omp's plain abort requeues stranded steers into a fresh turn, abort_and_restore_queue takes them back instead (omp@18.22.0 docs/rpc.md "abort_and_restore_queue payload")
-	const omp = lane.runtime === "omp";
-	if (omp && lane.steered?.length) {
+	// why(protocol): omp's plain abort requeues stranded steers into a fresh turn, abort_and_restore_queue takes them back instead (omp@18.22.0 docs/rpc.md "abort_and_restore_queue payload"); agy clears queued followUps on abort(true)
+	const clearQueue = lane.runtime === "omp" || lane.runtime === "agy";
+	if (clearQueue && lane.steered?.length) {
 		lane.restored = [...(lane.restored ?? []), ...lane.steered];
 		lane.steered = undefined;
 	}
-	p.abort(omp);
+	p.abort(clearQueue);
 	// A process that ignores the abort stays "working": killed after the grace and resumed on the same session idle, with no continue text
 	// and not counted as a recovery (the owner stopped it; laneevents.ts turn_end disarms this).
 	clearTimeout(lane.abortTimer);

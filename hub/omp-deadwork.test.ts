@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBgWork, DEAD_WORK_MS, deadOmoWork, OMP_SOURCE, quietOmpWork, STALL_ERROR_MS } from "./bgwork.ts";
@@ -115,4 +115,54 @@ test("the work rows: dead omp workers fail, quiet failed ones stall, with the pr
 	expect(quiet.reason).toBeTruthy();
 	expect(quietOmpWork(tree("killed").file)).toEqual([]);
 	expect(quietOmpWork(undefined)).toEqual([]);
+});
+
+test("agy transcript detects dead, settled, killed, revived and failed invoke_subagent workers", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-deadwork-"));
+	dirs.push(dir);
+	const t0 = new Date(Date.now() - 10 * MIN).toISOString();
+	const t1 = new Date(Date.now() - 8 * MIN).toISOString();
+	const sub1 = "11111111-1111-4111-8111-111111111111";
+	const sub2 = "22222222-2222-4222-8222-222222222222";
+	const sub1Log = join(dir, "sub1.jsonl");
+	const sub2Log = join(dir, "sub2.jsonl");
+	writeFileSync(sub1Log, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "ERROR", error: "provider timeout", created_at: t0 })}\n`);
+	writeFileSync(sub2Log, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "ok", created_at: t0 })}\n`);
+	const recent = new Date(Date.now() - 5 * MIN);
+	utimesSync(sub1Log, recent, recent);
+	utimesSync(sub2Log, recent, recent);
+	const parent = join(dir, "transcript.jsonl");
+	writeFileSync(
+		parent,
+		[
+			JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", created_at: t0, content: "<USER_REQUEST>\ngo\n</USER_REQUEST>" }),
+			JSON.stringify({
+				step_index: 1,
+				type: "PLANNER_RESPONSE",
+				status: "DONE",
+				created_at: t0,
+				tool_calls: [
+					{ name: "invoke_subagent", args: { Role: '"코드 분석"', Prompt: '"analyze"' } },
+					{ name: "invoke_subagent", args: { Role: '"보조 작업"', Prompt: '"help"' } },
+				],
+			}),
+			JSON.stringify({ step_index: 2, type: "GENERIC", status: "DONE", created_at: t0, content: `Created At: x\nCreated the following subagent:\n{"conversationId":"${sub1}","logAbsoluteUri":"file://${sub1Log}"}` }),
+			JSON.stringify({ step_index: 3, type: "GENERIC", status: "DONE", created_at: t0, content: `Created At: x\nCreated the following subagent:\n{"conversationId":"${sub2}","logAbsoluteUri":"file://${sub2Log}"}` }),
+			JSON.stringify({ step_index: 4, type: "SYSTEM_MESSAGE", status: "DONE", created_at: t1, content: `[Message] sender=${sub2} content=done` }),
+		].join("\n") + "\n",
+	);
+	const deadList = dead(parent);
+	expect(deadList).toHaveLength(1);
+	expect(deadList[0]).toMatchObject({ name: sub1, description: `${sub1}: 코드 분석` });
+	expect(dead(parent, Date.parse(t0))).toEqual([]);
+	expect(failed(parent, 0)).toMatchObject([{ name: sub1, error: "provider timeout" }]);
+
+	appendFileSync(parent, `${JSON.stringify({ step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", created_at: t1, tool_calls: [{ name: "send_message", args: { Recipient: JSON.stringify(sub2), Message: '"more"' } }] })}\n`);
+	expect(names(dead(parent)).sort()).toEqual([sub1, sub2].sort());
+
+	appendFileSync(parent, `${JSON.stringify({ step_index: 6, type: "PLANNER_RESPONSE", status: "DONE", created_at: t1, tool_calls: [{ name: "manage_subagents", args: { Action: '"kill"', ConversationIds: JSON.stringify([sub1]) } }] })}\n`);
+	expect(names(dead(parent))).toEqual([sub2]);
+
+	appendFileSync(parent, `${JSON.stringify({ step_index: 7, type: "SYSTEM_MESSAGE", status: "DONE", created_at: t1, content: "[Message] sender=system content=All your subagents and background tasks have been stopped." })}\n`);
+	expect(dead(parent)).toEqual([]);
 });

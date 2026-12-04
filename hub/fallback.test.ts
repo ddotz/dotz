@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { cfg, chainAfter, DATA_DIR, entryOf, takeRecoveries } from "./config.ts";
-import { atTime, Chain, failsOver, failureReason, forgetFallbackState, hubChain, keyedWorker, keyHostOk, keyProviderOk, modelList, modelsDev, resetFallbackState, resetModelCatalogs, spendOnKey, warmModelCatalogs, workerKeyEnv } from "./fallback.ts";
+import { atTime, Chain, failsOver, failureReason, forgetFallbackState, hubChain, keyedWorker, keyHostOk, keyProviderOk, modelList, modelsDev, resetFallbackState, resetModelCatalogs, runtimeChained, spendOnKey, warmModelCatalogs, workerKeyEnv } from "./fallback.ts";
 import { writeWorkerProfile } from "./runtime/omo.ts";
 import { classifyProviderError, poolRetryAt } from "./providers.ts";
 
@@ -119,6 +119,10 @@ test("hubChain: OmO gets every chain driven by the hub (bare entries revert), om
 	expect(hubChain("omp", [{ model: "openai/x" }])).toBeUndefined();
 	expect(hubChain("omp", [{ model: "openai/x", when: "quota" }])).toEqual([{ model: "openai/x", when: "quota" }]);
 	expect(hubChain("claude", [{ model: "openai/x", when: "quota" }])).toBeUndefined();
+	expect(runtimeChained("agy", [{ model: "openai/x" }])).toBe(false);
+	expect(runtimeChained("omp", [{ model: "openai/x" }])).toBe(true);
+	expect(runtimeChained("omp", [{ model: "openai/x", when: "quota" }])).toBe(false);
+	expect(runtimeChained("omo", [{ model: "openai/x" }])).toBe(false);
 });
 
 test("a switched-off entry is registered but skipped: by the chain, by chainAfter, and by the start entry", () => {

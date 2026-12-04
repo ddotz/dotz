@@ -166,7 +166,7 @@ export function subagentsOf(source: string): SubagentFile[] {
 // 2026-10-20, st_01a15660: recorded is_error:false, and the blocked worker wrote the expected answer itself), so dotz
 // reads that refusal as a failed call wherever it reads tool results.
 const DEPTH_REFUSAL = /Subagent nesting limit reached/;
-export const failedCall = (tool: string | undefined, text: string, isError: unknown) => Boolean(isError) || (tool === "task" && DEPTH_REFUSAL.test(text));
+export const failedCall = (tool: string | undefined, text: string, isError: unknown) => Boolean(isError) || ((tool === "task" || tool === "invoke_subagent") && DEPTH_REFUSAL.test(text));
 
 export type TranscriptItem = { ts: string; type: "status" | "thinking" | "text" | "tool_call" | "tool_result"; text: string; tool?: string; intent?: string; args?: string; is_error?: boolean };
 const TRANSCRIPT_MAX = 200;
@@ -211,12 +211,14 @@ export async function transcriptTail(file: string | undefined, max = TRANSCRIPT_
 
 function itemsOf(lines: string[]): TranscriptItem[] {
 	const items: TranscriptItem[] = [];
+	const pendingTools: string[] = [];
 	for (const line of lines) {
 		let e: TranscriptEntry;
 		try {
 			e = JSON.parse(stripSteerMark(line)) as TranscriptEntry;
-		} catch {
-			continue;
+		} catch (err) {
+			if (err instanceof SyntaxError) continue;
+			throw err;
 		}
 		const m = e?.type === "message" ? e.message : undefined;
 		if (!m) {
@@ -226,6 +228,7 @@ function itemsOf(lines: string[]): TranscriptItem[] {
 				if (typeof agy.thinking === "string" && agy.thinking.trim()) items.push({ ts, type: "thinking", text: scrub(agy.thinking.trim()) });
 				if (typeof agy.content === "string" && shownText(agy.content).trim()) items.push({ ts, type: "text", text: scrub(shownText(agy.content).trim()) });
 				for (const tc of Array.isArray(agy.tool_calls) ? agy.tool_calls : []) {
+					if (typeof tc.name === "string" && tc.name) pendingTools.push(tc.name);
 					const rawArgs = tc.args && typeof tc.args === "object" ? Object.fromEntries(Object.entries(tc.args).map(([k, v]) => {
 						if (typeof v !== "string") return [k, v];
 						try {
@@ -240,9 +243,11 @@ function itemsOf(lines: string[]): TranscriptItem[] {
 					items.push({ ts, type: "tool_call", tool: tc.name, intent: scrub(label), text: label ? `${tc.name}: ${scrub(label)}` : String(tc.name ?? ""), args: scrub(JSON.stringify(rawArgs, null, 2)) });
 				}
 			} else if (agy?.type === "GENERIC" && typeof agy.content === "string") {
+				const tool = pendingTools.shift();
 				const cleaned = agy.content.replace(/^(?:(?:Created|Completed) At:[^\n]*\n)+/, "").trim();
-				if (cleaned) items.push({ ts, type: "tool_result", text: scrub(cleaned), is_error: agy.status === "ERROR" || agy.status === "FAILED" });
+				if (cleaned) items.push({ ts, type: "tool_result", ...(tool ? { tool } : {}), text: scrub(cleaned), is_error: failedCall(tool, cleaned, agy.status === "ERROR" || agy.status === "FAILED") });
 			} else if (agy?.type === "USER_INPUT" && typeof agy.content === "string") {
+				pendingTools.length = 0;
 				const req = agy.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/)?.[1]?.trim() ?? "";
 				const text = ownerView(req);
 				if (text) items.push({ ts, type: "status", text: `> ${scrub(text).slice(0, 2000)}` });
@@ -317,7 +322,7 @@ export function taskProblems(subs: Subagent[], items: { id: string; items: Trans
 	const out = subs.filter(s => s.updated_at >= since && (s.status === "failed" || s.status === "aborted")).map(s => `worker ${s.id}${s.agent ? ` (${s.agent})` : ""} ${s.status}`);
 	for (const t of items)
 		for (const i of t.items)
-			if (i.type === "tool_result" && i.is_error && i.tool === "task" && Date.parse(i.ts) >= since) out.push(`${t.id}: task spawn failed: ${i.text.slice(0, 160)}`);
+			if (i.type === "tool_result" && i.is_error && (i.tool === "task" || i.tool === "invoke_subagent") && Date.parse(i.ts) >= since) out.push(`${t.id}: task spawn failed: ${i.text.slice(0, 160)}`);
 	return out;
 }
 

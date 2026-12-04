@@ -16,6 +16,7 @@ export type CompactionHost = {
 	rotateWhenFree: () => void;
 	restart: (why: string) => void;
 	compacted: () => void;
+	liveWorkers?: () => number;
 };
 
 type Stage = "running" | "asked" | "gaveUp";
@@ -30,7 +31,7 @@ export function createCompaction(h: CompactionHost) {
 	const ctx = (): Ctx => h.orch.ctx;
 	const active = (): boolean => ctx().compaction.state === "queued" || ctx().compaction.state === "compacting";
 	const port: CompactPort = {
-		idle: () => h.orch.status === "idle",
+		idle: () => h.orch.status === "idle" && !(h.liveWorkers?.() ?? 0),
 		compact: () => {
 			stage = "running";
 			startedAt = Date.now();

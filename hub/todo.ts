@@ -12,22 +12,74 @@ const MAX_CHUNK = 8 * 1024 * 1024;
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
+const AGY_STEP_STATUS: Record<string, string> = {
+	done: "completed",
+	completed: "completed",
+	in_progress: "in_progress",
+	pending: "pending",
+	skipped: "abandoned",
+	cancelled: "abandoned",
+	canceled: "abandoned",
+	abandoned: "abandoned",
+};
+
+function parseStepList(raw: unknown): unknown[] | undefined {
+	if (Array.isArray(raw)) return raw;
+	if (typeof raw !== "string") return undefined;
+	try {
+		const parsed = JSON.parse(raw);
+		return Array.isArray(parsed) ? parsed : undefined;
+	} catch (e) {
+		if (e instanceof SyntaxError) return undefined;
+		throw e;
+	}
+}
+
+function tasksFromAgy(list: unknown[]): TodoTask[] {
+	return list
+		.filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
+		.map(t => {
+			const rawStatus = str(t.status);
+			return { content: str(t.title ?? t.content), status: AGY_STEP_STATUS[rawStatus.toLowerCase()] ?? rawStatus };
+		})
+		.filter(t => t.content !== "");
+}
+
 // One jsonl line -> the todo result it holds, or undefined for any other line.
 function todoOf(line: string): Todo | undefined {
-	if (!line.includes('"todo"')) return undefined;
+	if (!line.includes('"todo"') && !line.includes('"update_steps"') && !line.includes('"plan"') && !line.includes('"PLAN"')) return undefined;
 	let entry: any;
 	try {
 		entry = JSON.parse(line);
-	} catch {
-		return undefined;
+	} catch (e) {
+		if (e instanceof SyntaxError) return undefined;
+		throw e;
 	}
 	const m = entry?.message;
-	if (m?.role !== "toolResult" || m?.toolName !== "todo" || !Array.isArray(m?.details?.phases)) return undefined;
-	const phases: TodoPhase[] = m.details.phases
-		.filter((p: any) => p && typeof p === "object")
-		.map((p: any) => ({ name: str(p.name), tasks: (Array.isArray(p.tasks) ? p.tasks : []).filter((t: any) => t && typeof t === "object").map((t: any) => ({ content: str(t.content), status: str(t.status) })) }));
-	const at = str(entry.timestamp) || (typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : "");
-	return { phases, ...(at ? { at } : {}) };
+	if (m?.role === "toolResult" && m?.toolName === "todo" && Array.isArray(m?.details?.phases)) {
+		const phases: TodoPhase[] = m.details.phases
+			.filter((p: any) => p && typeof p === "object")
+			.map((p: any) => ({ name: str(p.name), tasks: (Array.isArray(p.tasks) ? p.tasks : []).filter((t: any) => t && typeof t === "object").map((t: any) => ({ content: str(t.content), status: str(t.status) })) }));
+		const at = str(entry.timestamp) || (typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : "");
+		return { phases, ...(at ? { at } : {}) };
+	}
+	if (entry?.type === "PLANNER_RESPONSE" && Array.isArray(entry.tool_calls)) {
+		for (let i = entry.tool_calls.length - 1; i >= 0; i--) {
+			const tc = entry.tool_calls[i];
+			if (tc?.name !== "update_steps" && tc?.name !== "plan") continue;
+			const rawList = parseStepList(tc.args?.steps ?? tc.args?.entries);
+			if (!rawList) continue;
+			const tasks = tasksFromAgy(rawList);
+			const at = str(entry.created_at) || str(entry.timestamp);
+			return { phases: tasks.length ? [{ name: "", tasks }] : [], ...(at ? { at } : {}) };
+		}
+	}
+	if ((entry?.type === "plan" || entry?.type === "PLAN" || entry?.sessionUpdate === "plan") && Array.isArray(entry.entries ?? entry.steps)) {
+		const tasks = tasksFromAgy(entry.entries ?? entry.steps);
+		const at = str(entry.created_at) || str(entry.timestamp);
+		return { phases: tasks.length ? [{ name: "", tasks }] : [], ...(at ? { at } : {}) };
+	}
+	return undefined;
 }
 
 // GET /api/state asks for every session's list on each call and the page calls it often, while most session files did not change between two calls:
@@ -123,7 +175,8 @@ function lifecycle(file: string | undefined): Lifecycle | undefined {
 	} finally {
 		closeSync(fd);
 	}
-	if (hit && size > hit.size && !text.includes('"session-lifecycle"')) {
+	const hasAgy = text.includes('"PLANNER_RESPONSE"') || text.includes('"GENERIC"') || text.includes('"SYSTEM_MESSAGE"');
+	if (hit && size > hit.size && !text.includes('"session-lifecycle"') && !hasAgy) {
 		waitCache.delete(file);
 		waitCache.set(file, { stamp, size, life: hit.life });
 		return hit.life;
@@ -136,8 +189,9 @@ function lifecycle(file: string | undefined): Lifecycle | undefined {
 		let e: any;
 		try {
 			e = JSON.parse(lines[i]!);
-		} catch {
-			continue;
+		} catch (err) {
+			if (err instanceof SyntaxError) continue;
+			throw err;
 		}
 		const d = e?.data;
 		if (e?.customType !== "session-lifecycle" || !d) continue;
@@ -158,6 +212,40 @@ function lifecycle(file: string | undefined): Lifecycle | undefined {
 			life.desc = mon || (shells ? `백그라운드 작업 ${shells}개` : kids ? `서브에이전트 ${kids}개` : undefined);
 		}
 		break;
+	}
+	if (!found && hasAgy) {
+		const openTasks = new Set<string>();
+		let asked = false;
+		for (const line of lines) {
+			if (!line.trim()) continue;
+			let e: any;
+			try {
+				e = JSON.parse(line);
+			} catch (err) {
+				if (err instanceof SyntaxError) continue;
+				throw err;
+			}
+			const content = str(e?.content);
+			if (e?.type === "GENERIC" && str(e.status).toUpperCase() === "RUNNING") {
+				const tid = /task id:\s*([^\s\n]+)/.exec(content)?.[1];
+				if (tid) openTasks.add(tid);
+				asked = false;
+			} else if (e?.type === "GENERIC") {
+				asked = false;
+			} else if (e?.type === "SYSTEM_MESSAGE") {
+				const sender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
+				if (sender) openTasks.delete(sender);
+			} else if (e?.type === "PLANNER_RESPONSE") {
+				const calls: any[] = Array.isArray(e.tool_calls) ? e.tool_calls : [];
+				asked = calls.some(c => c?.name === "ask_question");
+			}
+		}
+		life.dying = openTasks.size;
+		life.asked = asked;
+		life.turnCut = life.dying > 0;
+		life.cut = life.turnCut;
+		if (life.dying > 0) life.desc = `백그라운드 작업 ${life.dying}개`;
+		found = true;
 	}
 	const next = !found && hit && size > hit.size ? hit.life : life;
 	waitCache.delete(file);
@@ -186,12 +274,17 @@ export function lastAnswerText(file: string): string {
 	}
 	const lines = buf.toString("utf8").split("\n");
 	for (let i = lines.length - 1; i >= 0; i--) {
-		if (!lines[i]!.includes('"assistant"')) continue;
+		const line = lines[i]!;
+		if (!line.includes('"assistant"') && !line.includes('"PLANNER_RESPONSE"')) continue;
 		let e: any;
 		try {
-			e = JSON.parse(lines[i]!);
-		} catch {
-			continue;
+			e = JSON.parse(line);
+		} catch (err) {
+			if (err instanceof SyntaxError) continue;
+			throw err;
+		}
+		if (e?.type === "PLANNER_RESPONSE") {
+			return Array.isArray(e.tool_calls) && e.tool_calls.length ? "" : str(e.content);
 		}
 		if (e?.type !== "message" || e.message?.role !== "assistant") continue;
 		const parts: any[] = Array.isArray(e.message.content) ? e.message.content : [];

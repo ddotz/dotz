@@ -491,6 +491,7 @@ export function hubChain(runtimeId: string, entries: FallbackEntry[]): FallbackE
 	if (runtimeId === "omo") return entries.length ? entries.map(e => (isPlain(e) ? { ...e, revert: true } : e)) : undefined;
 	return runtimeId === "omp" && hubOwned(entries) ? entries : undefined;
 }
+export const runtimeChained = (runtimeId: string, entries: FallbackEntry[]): boolean => runtimeId !== "agy" && !hubChain(runtimeId, entries) && entries.length > 0;
 
 // Runs `fn` at `until` (at least 1 s from now). setTimeout cannot wait longer than 2^31-1 ms (~24.8 days; a monthly cap
 // period is longer), so a longer wait re-arms itself; `keep` receives each timer so the caller can still clear it.

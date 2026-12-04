@@ -3,7 +3,7 @@ import { en } from "./i18n-en.ts";
 import { ko } from "./i18n-ko.ts";
 import { createPrompts, type PromptDeps, type WorkRow } from "./prompts.ts";
 import { RunKeys } from "./runtime/omp-runs.ts";
-import { agyWords, OMO_WORDS, ompWords, runName } from "./worker-words.ts";
+import { agyWorkerName, agyWords, OMO_WORDS, ompWords, runName } from "./worker-words.ts";
 
 const KEY = "Napper~tonk8w1.1";
 const OMP = ompWords(runName);
@@ -36,6 +36,11 @@ test("omp and agy words match each runtime's subagent tools while OmO stays unch
 	expect(ko.workStalled([{ description: "코드 조사", id: "call_1", reason: "idle" }], AGY)).toContain('manage_subagents Action="kill"');
 	expect(en.joinWorker("call_1", "audit", AGY)).toContain("send_message");
 	expect(en.workStalled([{ description: "audit", id: "call_1", reason: "idle" }], AGY)).toContain('manage_subagents Action="kill"');
+	const uuid = "44444444-4444-4444-4444-444444444441";
+	expect(agyWorkerName({ name: uuid, description: "코드 조사" }, "call_1")).toBe(uuid);
+	expect(agyWorkerName({ description: "코드 조사", transcript: `/tmp/brain/${uuid}/.system_generated/logs/transcript.jsonl` }, "call_1")).toBe(uuid);
+	expect(agyWorkerName({ description: "코드 조사" }, "call_1")).toBe("코드 조사");
+	expect(agyWorkerName(undefined, "call_1")).toBe("call_1");
 });
 
 for (const [lang, cat] of [["en", en], ["ko", ko]] as const) {

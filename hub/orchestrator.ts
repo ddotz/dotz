@@ -25,7 +25,7 @@ import { markDeep } from "./deepmark.ts";
 import { runningModel, runtimeFor } from "./runtime/index.ts";
 import { createOmpFeed, createWorkerHold } from "./worker-hold.ts";
 import { writeOrchestratorProfile } from "./runtime/omo.ts";
-import { atTime, Chain, ERROR_STREAK_STOP, ErrorStreak, failsOver, failureReason, hubChain, keyedSelector, type Move, quotaResetAt, Reverter, revertWhy } from "./fallback.ts";
+import { atTime, Chain, ERROR_STREAK_STOP, ErrorStreak, failsOver, failureReason, hubChain, keyedSelector, type Move, quotaResetAt, Reverter, revertWhy, runtimeChained } from "./fallback.ts";
 import type { AgentError, AgentProcess, RuntimeAdapter } from "./runtime/types.ts";
 import { orchestratorTurnStarted } from "./notices.ts";
 import type { OrchError } from "./orch-error.ts";
@@ -244,10 +244,12 @@ export function createOrchestrator(opts: OrchOpts) {
 	let onPrompt: (text: string) => boolean | void = () => {};
 	let onAnswer: (text: string) => void = () => {};
 	let onText: (text: string) => void = () => {};
-	function setAnswerHandlers(prompt: (text: string) => boolean | void, answer: (text: string) => void, text: (text: string) => void = () => {}): void {
+	let onTurnEnd: (failed: boolean) => void = () => {};
+	function setAnswerHandlers(prompt: (text: string) => boolean | void, answer: (text: string) => void, text: (text: string) => void = () => {}, end: (failed: boolean) => void = () => {}): void {
 		onText = text;
 		onPrompt = prompt;
 		onAnswer = answer;
+		onTurnEnd = end;
 	}
 
 	// Background workers as the runtime reports them: spawned in this session, or finished (their result is what the next run reads).
@@ -264,7 +266,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	let currentModel = "";
 	const save = (s: Saved) => writeAtomic(opts.stateFile, `${JSON.stringify({ ...saved(), ...s }, null, 2)}\n`);
 	// Compaction needs an idle process: a runtime may abort a running turn to compact, so a busy orchestrator queues it until turn_end.
-	const compaction = createCompaction({ who, orch, proc: () => proc, adapter: () => adapter, compactAt, instructions: compactInstructions, rotate, rotateWhenFree: () => (orch.status === "idle" ? rotate() : void (rotateWhenIdle = true)), restart: restartWhenFree, compacted: () => (retainNext = asksNext = true, promptSync.onCompacted()) });
+	const compaction = createCompaction({ who, orch, proc: () => proc, adapter: () => adapter, compactAt, instructions: compactInstructions, rotate, rotateWhenFree: () => (orch.status === "idle" ? rotate() : void (rotateWhenIdle = true)), restart: restartWhenFree, compacted: () => (retainNext = asksNext = true, promptSync.onCompacted()), liveWorkers });
 	const compacting = compaction.active;
 
 	// A failed request: a usage limit or a billing/auth problem pauses the orchestrator, a temporary provider error is retried with backoff.
@@ -410,13 +412,17 @@ export function createOrchestrator(opts: OrchOpts) {
 							flushCompact(orch.ctx, compaction.port);
 						}
 					}
-					if (orch.status === "idle") setTimeout(() => orch.status === "idle" && onIdle(), 200);
+					if (orch.status === "idle") {
+						onTurnEnd(turnFailed);
+						setTimeout(() => orch.status === "idle" && onIdle(), 200);
+					}
 					break;
 				case "workers_spawned":
 					onWorkersSpawned(ev.workers);
 					break;
 				case "workers_done":
 					onWorkersDone(ev.ids);
+					if (orch.status === "idle" && orch.ctx.compaction.state === "queued") setTimeout(() => orch.status === "idle" && flushCompact(orch.ctx, compaction.port), 200);
 					break;
 				case "workers_steered":
 					onWorkersSteered(ev.ids);
@@ -732,7 +738,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		spawnWorkers = workersFor(spawnModel);
 		reverter.reset();
 		orch.activeModel = spawnModel;
-		chained = !chain && entries.length > 0;
+		chained = !chain && runtimeChained(runtime.id, entries);
 		const steer = steerToken(HUB_TOKEN, `orchestrator:${opts.key}`);
 		const contract = modeContract(Boolean(opts.light));
 		const imageNote = runtime.caps.imageGen ? `\n\n${msg().imageGenNote(runtime.caps.imageGen.model)}` : "";
@@ -870,7 +876,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	// Injects a note into the running turn (no effect when idle: the next prompt starts a turn anyway).
 	// True when the text went into the running turn.
 	function steer(text: string): boolean {
-		if (orch.status !== "working" || !proc || compacting() || rotating || restarting) return false;
+		if (orch.status !== "working" || !proc || orch.ctx.compaction.state === "compacting" || rotating || restarting) return false;
 		proc.send(text, "steer");
 		return true;
 	}
@@ -1031,6 +1037,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		restAhead(orch.ctx, compaction.port, who, facts, compactAt());
 		if (opts.keepalive) keepalive();
 		compaction.tick();
+		if (orch.status === "idle") flushCompact(orch.ctx, compaction.port);
 		settleRevert(true);
 		// On an API key the subscription's usage report decides the return: back as soon as it is usable, never while it is still
 		// out (unknown: the probe rule of Chain.revertTarget).
@@ -1057,5 +1064,5 @@ export function createOrchestrator(opts: OrchOpts) {
 export type Orchestrator = ReturnType<typeof createOrchestrator>;
 
 export const main = createOrchestrator({ key: "main", stateFile: join(DATA_DIR, "orchestrator.json"), source: "orchestrator", keepalive: true });
-export const { orch, orchestratorPid, setTurnHeader, setNoticeHandler, setAlertHandler, setErrorHandler, setRestartedHandler, resumeAfterError, resumeNow, setIdleHandler, setAnswerHandlers, nightlyHandover, start, keepaliveSupported, deliver, steer, stop, restart, applyModelChange, applyChainChange, applyAccountChange, applyAccountPin, abort, setOwnerCancel, onOwnerCancel, cancelByOwner, compact, turnFailed, liveWorkers } = main;
+export const { orch, orchestratorPid, setTurnHeader, setNoticeHandler, setAlertHandler, setErrorHandler, setRestartedHandler, resumeAfterError, resumeNow, setIdleHandler, setAnswerHandlers, nightlyHandover, start, keepaliveSupported, deliver, steer, stop, restart, applyModelChange, applyChainChange, applyAccountChange, applyAccountPin, abort, setOwnerCancel, onOwnerCancel, cancelByOwner, compact, liveWorkers } = main;
 setActiveModelReader(() => runningModel("orchestrator", orch.activeModel || selectorOf(orchestratorModel())));

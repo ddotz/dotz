@@ -86,6 +86,37 @@ test("a finished worker's output file is its report: [file] lines become result 
 	expect(list.find(w => w.id === "Nameless")).toMatchObject({ status: "done" });
 });
 
+test("an agy subagent transcript extracts [file] paths and [fail] status without a sibling .md file", () => {
+	const out = join(dir, "agy-out");
+	mkdirSync(out, { recursive: true });
+	const reportFile = join(out, "result.txt");
+	writeFileSync(reportFile, "hello\n");
+	const okLog = join(dir, "agy-ok.jsonl");
+	writeFileSync(
+		okLog,
+		[
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "send_message", args: { Recipient: '"p"', Message: JSON.stringify(`[done] 완료했어요\n[file] ${reportFile}`) } }] }),
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "보냈어요." }),
+		].join("\n") + "\n",
+	);
+	const failLog = join(dir, "agy-fail.jsonl");
+	writeFileSync(
+		failLog,
+		`${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "send_message", args: { Recipient: '"p"', Message: JSON.stringify("[fail] 테스트가 깨졌어요") } }] })}\n`,
+	);
+	const directFailLog = join(dir, "agy-direct-fail.jsonl");
+	writeFileSync(directFailLog, `${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "[fail] 직접 실패 보고" })}\n`);
+	const subs = [
+		sub({ id: "agy-ok", status: "done", transcript: okLog }),
+		sub({ id: "agy-fail", status: "done", transcript: failLog }),
+		sub({ id: "agy-direct-fail", status: "done", transcript: directFailLog }),
+	];
+	const list = bgOf(() => subs).list();
+	expect(list.find(w => w.id === "agy-ok")).toMatchObject({ status: "done", files: [{ path: reportFile, name: "result.txt", size: 6 }] });
+	expect(list.find(w => w.id === "agy-fail")).toMatchObject({ status: "failed", reason: "테스트가 깨졌어요" });
+	expect(list.find(w => w.id === "agy-direct-fail")).toMatchObject({ status: "failed", reason: "직접 실패 보고" });
+});
+
 test("a worker revived after a finished run reads its new output, not the one it had", () => {
 	writeFileSync(join(dir, "Again.md"), "[done] 첫 번째");
 	const subs = [sub({ id: "Again", status: "done", transcript: join(dir, "Again.jsonl") })];

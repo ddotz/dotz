@@ -4,7 +4,7 @@ import { msg } from "./i18n.ts";
 import { HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent } from "./config.ts";
 import { isExpensive } from "./lanegates.ts";
 import { markSteers, steerContract, steerToken } from "./steer-mark.ts";
-import { hubChain, Chain, keyedWorker, Reverter, workerKeyEnv } from "./fallback.ts";
+import { hubChain, Chain, keyedWorker, Reverter, runtimeChained, workerKeyEnv } from "./fallback.ts";
 import { pauseExhausted } from "./lanefailover.ts";
 import { statusActivity, endSubagents } from "./activity.ts";
 import { laneLive } from "./lanehold.ts";
@@ -33,8 +33,8 @@ export function laneStuck(lane: Lane): ReturnType<typeof createStuckWatch> {
 			key: `lane:${lane.name}`,
 			pid: () => lane.proc?.pid,
 			sessionFile: () => lane.sessionFile,
-			exempt: () => lane.status !== "working" || !lane.proc || (laneLive(lane) > 0 && w!.waiting()) || lane.ctx.compaction.state === "queued" || lane.ctx.compaction.state === "compacting" || Boolean(lane.pendingAsk),
-			abort: () => lane.proc?.abort(lane.runtime === "omp"),
+			exempt: () => lane.status !== "working" || !lane.proc || (laneLive(lane) > 0 && w!.waiting()) || w!.inOwnTimeout() || lane.ctx.compaction.state === "queued" || lane.ctx.compaction.state === "compacting" || Boolean(lane.pendingAsk),
+			abort: () => lane.proc?.abort(lane.runtime === "omp" || lane.runtime === "agy"),
 			restart: why => recover(lane, `${why} (턴이 끝나지 않았어요)`, true, true),
 			stuck: minutes => hooks.notice(lane, `작업이 ${minutes}분 동안 멈춰 있어서 끊고 다시 이어가요.`),
 			capped: minutes => hooks.report(lane, `[lane stuck] 턴이 ${minutes}분 동안 멈춰 있어요. 한 시간 안에 ${RECOVERY_MAX}번 자동 복구했는데 또 멈춰서 더는 건드리지 않아요. 직접 확인해 주세요.`),
@@ -182,7 +182,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	lane.contractQueued = undefined; // a new process holds no queued re-read
 	lane.startedModel = spawnModel;
 	lane.reverter = new Reverter();
-	lane.chained = !lane.chain && entries.length > 0;
+	lane.chained = !lane.chain && runtimeChained(lane.runtime, entries);
 	lane.activeWorkerModel = workerModel;
 	lane.proc = proc;
 	lane.quiet = false;

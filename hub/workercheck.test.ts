@@ -18,6 +18,22 @@ test("a refused nested task spawn contradicts a [done] whose text has the expect
 	expect(taskProblems([sub("w1", "done")], [{ id: "w1", items }], since)).toEqual(["w1: task spawn failed: nesting limit reached: depth 2 beyond max_depth 1"]);
 });
 
+test("failed invoke_subagent tool results are detected in both live items and agy transcript.jsonl", async () => {
+	const liveItems = [item({ type: "tool_result", tool: "invoke_subagent", is_error: true, text: "subagent type not found" })];
+	expect(taskProblems([sub("w1", "done")], [{ id: "w1", items: liveItems }], since)).toEqual(["w1: task spawn failed: subagent type not found"]);
+
+	const dir = mkdtempSync(join(tmpdir(), "agy-workercheck-"));
+	const transcript = join(dir, "transcript.jsonl");
+	writeFileSync(
+		transcript,
+		[
+			JSON.stringify({ type: "PLANNER_RESPONSE", created_at: "2026-10-19T22:51:00Z", tool_calls: [{ name: "invoke_subagent", args: { TypeName: '"bad"', Role: '"x"', Prompt: '"p"' } }] }),
+			JSON.stringify({ type: "GENERIC", status: "ERROR", created_at: "2026-10-19T22:51:05Z", content: "Created At: x\nSubagent launch failed: invalid type" }),
+		].join("\n") + "\n",
+	);
+	expect(await workerCheck("lane:agy-test", since, transcript)).toEqual(["lane:agy-test: task spawn failed: Subagent launch failed: invalid type"]);
+});
+
 test("failed or aborted workers contradict it; clean workers, other tool errors and older runs do not", () => {
 	const clean = [item({ type: "tool_result", tool: "bash", is_error: true, text: "grep: no match" }), item({ type: "tool_result", tool: "task", is_error: true, ts: "2026-10-19T20:00:00Z", text: "old" })];
 	expect(taskProblems([sub("w1", "done")], [{ id: "w1", items: clean }], since)).toEqual([]);

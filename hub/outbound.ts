@@ -45,7 +45,7 @@ import { createInflight } from "./inflight.ts";
 import { inOrder, localize } from "./outlang.ts";
 import { answerReview } from "./answer-words.ts";
 import { runtimeFor } from "./runtime/index.ts";
-import { agyWords, OMO_WORDS, ompWords, runName, type WorkerWords } from "./worker-words.ts";
+import { agyWorkerName, agyWords, OMO_WORDS, ompWords, runName, type WorkerWords } from "./worker-words.ts";
 import { dropClaim, resolvesOf, splitTone, stripHandoff, stripLater, stripProjectInfo, stripResolves } from "./tone.ts";
 import { isLate, isSnowflake, lateQuote, lateRequestId, replyRef, snowflakeTime, withQuote } from "./threads.ts";
 import { handMailKey, keepBrief } from "./draft-approval.ts";
@@ -109,7 +109,7 @@ export const send = (target: string, text: string, ref?: string): Promise<{ deli
 // only go to a message of its own conversation (prompts.ts orphanTarget).
 // The name the owner reads for a conversation: its own name when set, else the target it was opened for.
 const convLabel = (target: string) => convs.forTarget(target)?.meta.name || convs.forTarget(target)?.primary || target;
-const workerName = (o: Orchestrator) => (id: string): string => { const s = o.ompWorkers().find(w => w.id === id); return s?.name ?? (runtimeFor("orchestrator").id === "agy" ? s?.description : undefined) ?? runName(id); };
+const workerName = (o: Orchestrator) => (id: string): string => { const s = o.ompWorkers().find(w => w.id === id); return runtimeFor("orchestrator").id === "agy" ? agyWorkerName(s, id) : (s?.name?.trim() || runName(id)); };
 const workerWords = (o: Orchestrator): WorkerWords => (runtimeFor("orchestrator").id === "omp" ? ompWords(workerName(o)) : runtimeFor("orchestrator").id === "agy" ? agyWords(workerName(o)) : OMO_WORDS);
 function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => ReturnType<typeof createBgWork> | undefined) {
 	// Which request each worker serves, beside pending.json: read here once, written only when a link changes.
@@ -757,6 +757,7 @@ function wireAnswers(c: Conv): void {
 			c.queue.onAnswer(text);
 		},
 		c.queue.onText,
+		failed => c.queue.settleTurn(failed),
 	);
 	if (c.key === MAIN) {
 		// Its next owner prompt carries what happened in the conversations main does not answer itself (hub/convdigest.ts).
@@ -786,7 +787,6 @@ setWiring(c => {
 	wireAnswers(c);
 	c.o.setRestartedHandler(lead => q.reopen(leadWith(replayWrap, lead)));
 	c.o.setIdleHandler(() => {
-		q.settleTurn(c.o.turnFailed());
 		q.redeliverSteered();
 		convIdle(c.key);
 	});
