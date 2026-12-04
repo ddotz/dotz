@@ -11,17 +11,31 @@ function fileLinkCode(label, url) {
   const shown = line && !label.endsWith(`:${line}`) && !label.endsWith(`#L${line}`) ? `${label}:${line}` : label;
   return `<code class="path" data-path="${esc(path)}" title="${esc(full)}">${esc(shown)}</code>`;
 }
-function inline(s) {
+function inline(s, plainLinks = false) {
   const codes = [];
   const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
     if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
     else codes.push(fileLinkCode(label.replace(/^`|`$/g, ""), url));
     return `\0${codes.length - 1}\0`;
   });
-  return dropIdNote(esc(held)).replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => `<a href="#chat/ch:${a || b}">${esc(targetName(`ch:${a || b}`))}</a>`).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
+  let out = dropIdNote(esc(held))
+    .replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => { const n = esc(targetName(`ch:${a || b}`)); return plainLinks ? n : `<a href="#chat/ch:${a || b}">${n}</a>`; })
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, plainLinks ? "$1" : '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  if (!plainLinks) out = out.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+  return out
     .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>")
     .replace(/\0(\d+)\0/g, (_, n) => codes[n]);
+}
+const CHOICE_BULLET = /^\s*[-*•]\s+(\S[\s\S]*)$/;
+function choiceInline(s) { return inline(s, true); }
+function choiceDescHtml(s) {
+  const lines = String(s ?? "").replace(/\r\n?/g, "\n").split("\n").filter(l => l.trim());
+  if (!lines.some(l => CHOICE_BULLET.test(l))) return lines.map(choiceInline).join("\n");
+  return lines.map(l => {
+    const m = CHOICE_BULLET.exec(l);
+    return m ? `<span class="dc-dl">${choiceInline(m[1])}</span>` : `<span class="dc-dp">${choiceInline(l)}</span>`;
+  }).join("\n");
 }
 // A "|---|" separator row of a table.
 const isSep = line => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);

@@ -98,6 +98,7 @@
 .dc-fold .ic { width: 16px; height: 16px; transition: transform var(--m-fast) var(--m-ease); }
 .dcard.fold .dc-fold .ic { transform: rotate(180deg); }
 .dc-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--sp-05); padding: 0 var(--sp-15) var(--sp-15); overflow-y: auto; overscroll-behavior: contain; }
+.dc-body > * { flex-shrink: 0; }
 .dc-sub { padding: var(--sp-05) var(--sp-1) 0; color: var(--fg-2); font-size: 12px; line-height: 16px; font-weight: 600; }
 .dc-inl, .dq-list { display: flex; flex-direction: column; gap: var(--sp-05); margin-top: var(--sp-2); padding: var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
 .dq:not(.dq-open) .dc-lb { color: var(--fg-2); font-weight: 400; }
@@ -117,7 +118,7 @@
 .dc-row.on, .dcm-row.on { background: color-mix(in srgb, var(--accent) 12%, var(--card)); }
 .dc-key { flex: none; display: grid; place-items: center; min-width: 18px; height: 20px; padding: 0; color: var(--fg-3); font-size: 12px; line-height: 20px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .dc-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-05); }
-.dc-lb { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-15); font-size: 14px; line-height: 20px; font-weight: 500; }
+.dc-lb { display: block; font-size: 14px; line-height: 20px; font-weight: 500; overflow-wrap: anywhere; }
 .dc-ds { color: var(--fg-3); font-size: 12px; line-height: 16px; white-space: pre-line; }   /* the list under an option (what to answer) keeps its lines */
 .dc-draft { flex: none; display: flex; flex-direction: column; gap: var(--sp-1); margin: 0 0 var(--sp-1); padding: var(--sp-2) var(--sp-3); border-radius: 10px; background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .dc-brief { display: grid; gap: var(--sp-05); padding-bottom: var(--sp-2); margin-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
@@ -129,7 +130,8 @@
 .dc-dr-v { min-width: 0; color: var(--fg); font-weight: 500; }
 .dc-dr-b { max-height: min(22dvh, 180px); margin-top: var(--sp-05); overflow-y: auto; overscroll-behavior: contain; color: var(--fg); font-size: 14px; line-height: 22px; white-space: pre-wrap; }
 .dc-edit { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); }
-.dc-ctx { display: flex; align-items: center; gap: var(--sp-2); }
+.dc-ctx { display: flex; align-items: flex-start; gap: var(--sp-2); }
+.dc-ctx .dc-lb { flex: 1; min-width: 0; }
 .dc-note { width: 100%; box-sizing: border-box; min-height: 72px; padding: var(--sp-2) var(--sp-3); border: 0; border-radius: var(--r-ctl); background: var(--ff-fill); resize: vertical; font-size: 14px; line-height: 22px; }
 .dc-note:focus { outline: 0; box-shadow: var(--ff-ring); }
 .dc-fields, .dc-field { display: flex; flex-direction: column; gap: var(--sp-2); }

@@ -452,7 +452,7 @@ function editNode(dc, ed, st) {
   ta.value = DC.note[dc.key] ?? "";
   const go = el("button", { class: "dc-go", type: "button", disabled: !!st || (drf && !ta.value.trim()), onclick: () => { const note = ta.value.trim(); if (note || !drf) pickOption(dc, ed.bi, opt, note, true); } }, noteGoLabel(opt, drf));
   const back = el("button", { class: "dc-back", type: "button", disabled: !!st, onclick: () => { delete DC.edit[dc.key]; paintDecision(); } }, TX("decision.back"));
-  return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(opt.n) }), el("span", { class: "dc-lb", text: drf ? dt.ask : opt.label })), ta, el("div", { class: "dc-eb" }, back, go));
+  return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(opt.n) }), el("span", { class: "dc-lb", safeHtml: choiceInline(drf ? dt.ask : opt.label) })), ta, el("div", { class: "dc-eb" }, back, go));
 }
 // A decision in the full-screen overlay (30-notices.js dkOpen, 38-overlay.js): header = what it is, body = the draft or the question, sticky footer = the choices.
 // A draft waiting for send approval shows who and what in the header and 보내기 / 고치기 / 보내지 않기 in the footer. Only the body scrolls.
@@ -513,9 +513,8 @@ function renderSheet(box, dc, picks, step) {
 function choiceRow(dc, step, o, picks, st) {
   return el("button", { class: `dc-row${picks[step] && picks[step].n === o.n ? " on" : ""}`, type: "button", disabled: !!st, onclick: () => pickOption(dc, step, o) },
     el("span", { class: "dc-key", text: String(o.n) }),
-    el("span", { class: "dc-tx" }, el("span", { class: "dc-lb" }, o.label), o.desc ? el("span", { class: "dc-ds", text: dcDesc(o) }) : null));
+    el("span", { class: "dc-tx" }, el("span", { class: "dc-lb", safeHtml: choiceInline(o.label) }), o.desc ? el("span", { class: "dc-ds", safeHtml: choiceDescHtml(o.desc) }) : null));
 }
-const dcDesc = o => o.desc.replace(/`/g, "");   // plain lines under the name (the first says what happens, a list under it what to answer): code marks would show raw
 const dcAgain = box => () => (box === DK.box ? dkPaint() : paintDecision());   // the paint that owns a decision box, for a held repaint (paintKeep)
 // From the tap until the card is gone it stays where it was, so the dock does not move under the thumb while the chosen row fades: its height is
 // kept, and whatever arrives below it meanwhile (the working line) is taken out of its bottom margin.
@@ -557,9 +556,7 @@ function renderDecision(box, dc, picks, step) {
     if (blk) {
       if (blk.title && dc.blocks.length > 1) body.append(el("div", { class: "dc-sub", text: blk.title }));
       // Once the answer goes out the card keeps only the chosen row (the others leave), so 보냈어요 reads in the same place.
-      for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(el("button", { class: `dc-row${picks[step] && picks[step].n === o.n ? " on" : ""}`, type: "button", disabled: !!st, onclick: () => pickOption(dc, step, o) },
-        el("span", { class: "dc-key", text: String(o.n) }),
-        el("span", { class: "dc-tx" }, el("span", { class: "dc-lb" }, o.label), o.desc ? el("span", { class: "dc-ds", text: dcDesc(o) }) : null)));
+      for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(choiceRow(dc, step, o, picks, st));
     }
     kids.push(body);
     }
@@ -794,6 +791,6 @@ function dcRecordNode(e, files, mt) {
   return el("div", { class: "dc-rec", role: "note", "aria-label": TX("decision.record.aria") },
     picks.map(p => el("div", { class: "dc-rec-r" },
       q(p) ? el("span", { class: "dc-rec-k", text: TX("decision.record.q") }) : null, q(p) ? el("span", { class: "dc-rec-q", text: q(p) }) : null,
-      el("span", { class: "dc-rec-k", text: TX("decision.record.a") }), el("span", { class: "dc-rec-a", text: `${p.n}) ${p.label}${p.note ? ` - ${p.note}` : ""}` }))),
+      el("span", { class: "dc-rec-k", text: TX("decision.record.a") }), el("span", { class: "dc-rec-a", safeHtml: choiceInline(`${p.n}) ${p.label}${p.note ? ` - ${p.note}` : ""}`) }))),
     files || null, mt || null);
 }

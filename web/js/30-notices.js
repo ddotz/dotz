@@ -621,13 +621,13 @@ function ntEditNode(n, ed) {
     const vals = ed.fv || (ed.fv = []);
     const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || !fieldsNote(fields, vals), onclick: () => ntAnswer(n, ed.opt, fieldsNote(fields, vals)) }, noteGoLabel(ed.opt, false));
     const back = el("button", { class: "dc-back", type: "button", "data-k": "back", disabled: NS.busy, onclick: () => { NS.edit = null; ntSheetPaint(); } }, TX("decision.back"));
-    return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", text: ed.opt.label })), noteFieldsNode(fields, vals, () => { go.disabled = !fieldsNote(fields, vals); }, NS.busy, noteKeys(() => go.click(), () => back.click())), el("div", { class: "dc-eb" }, back, go));
+    return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", safeHtml: choiceInline(ed.opt.label) })), noteFieldsNode(fields, vals, () => { go.disabled = !fieldsNote(fields, vals); }, NS.busy, noteKeys(() => go.click(), () => back.click())), el("div", { class: "dc-eb" }, back, go));
   }
   const ta = el("textarea", { class: "dc-note", rows: "3", maxlength: own ? "1000" : "500", placeholder: own ? TX("conv.nt.own_ph") : drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": own ? TX("conv.nt.direct") : drf ? dt.aria : TX("decision.note.details"), disabled: NS.busy, oninput: () => { ed.text = ta.value; go.disabled = (own || drf) && !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });
   ta.value = ed.text;
   const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || ((own || drf) && !ta.value.trim()), onclick: () => { const note = ta.value.trim(); if (note || !(own || drf)) ntAnswer(n, ed.opt, note, true); } }, own ? TX("conv.nt.own_go") : noteGoLabel(ed.opt, drf));
   const back = el("button", { class: "dc-back", type: "button", "data-k": "back", disabled: NS.busy, onclick: () => { NS.edit = null; ntSheetPaint(); } }, TX("decision.back"));
-  return el("div", { class: "dc-edit" }, own ? null : el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", text: drf ? dt.ask : ed.opt.label })), ta, el("div", { class: "dc-eb" }, back, go));
+  return el("div", { class: "dc-edit" }, own ? null : el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", safeHtml: choiceInline(drf ? dt.ask : ed.opt.label) })), ta, el("div", { class: "dc-eb" }, back, go));
 }
 // A notice sheet's body: the text without its `[file]` lines, then those files as the same image / file chips a chat message shows (15-attachments.js).
 function ntBody(n, text) {
@@ -740,8 +740,8 @@ function ntSheetPaint() {
   if (ed) foot.append(ntEditNode(n, ed));
   else if (open) {
     for (const o of d.options) foot.append(el("button", { type: "button", class: "ds-opt", "data-k": `o${o.n}`, disabled: NS.busy, onclick: () => ntAnswer(n, o) },
-      el("span", { class: "ds-lb" }, el("span", { class: "dc-key", text: String(o.n) }), o.label),
-      o.desc ? el("span", { class: "ds-ds", text: o.desc }) : null));
+      el("span", { class: "ds-lb" }, el("span", { class: "dc-key", text: String(o.n) }), el("span", { class: "ds-lt", safeHtml: choiceInline(o.label) })),
+      o.desc ? el("span", { class: "ds-ds", safeHtml: choiceDescHtml(o.desc) }) : null));
     if (askFixed(n)) foot.append(...askLines(n).map(t => el("div", { class: "ds-st", role: "status", text: t })), askBtns(n, "ds"));
     else foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "direct", disabled: NS.busy, onclick: () => ntDirect(n), text: d.to.startsWith("auth:") ? TX("conv.nt.go_input") : TX("conv.nt.direct") }));
     const nx = ntNextOpen(n);

@@ -70,13 +70,21 @@
 .ds-md p { margin: 0 0 var(--sp-2); }
 .ds-md p:last-child { margin-bottom: 0; }
 .ds-md code { overflow-wrap: anywhere; }
-.ds-opt, .ds-direct { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--sp-05); width: 100%; min-height: var(--sheet-h); padding: var(--sp-2) var(--sp-4); border: 0; border-radius: var(--r-ctl); background: var(--fs-fill); color: var(--fg); font: inherit; text-align: left; }
+.ds-opt, .ds-direct { flex: none; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: var(--sp-05); width: 100%; min-height: var(--sheet-h); padding: var(--sp-2) var(--sp-4); border: 0; border-radius: var(--r-ctl); background: var(--fs-fill); color: var(--fg); font: inherit; text-align: left; }
+.ds-opt:has(.ds-ds) { padding: var(--sp-3) var(--sp-4); gap: var(--sp-1); }
 .ds-opt.c { align-items: center; }
 @media (hover: hover) { .ds-opt:hover, .ds-direct:hover { background: var(--hover); } }
 .ds-opt:active, .ds-direct:active { background: var(--active); }
 .ds-opt:disabled, .ds-direct:disabled { opacity: .55; }
-.ds-lb { display: flex; align-items: center; gap: var(--sp-2); font: 600 15px/22px var(--font); overflow-wrap: anywhere; }
-.ds-ds { font: 400 13px/18px var(--font); opacity: .82; overflow-wrap: anywhere; white-space: pre-line; }
+.ds-lb { display: flex; align-items: flex-start; gap: var(--sp-2); width: 100%; font: 600 15px/22px var(--font); overflow-wrap: anywhere; }
+.ds-lb > .dc-key { height: 22px; line-height: 22px; }
+.ds-lt { flex: 1; min-width: 0; }
+.ds-ds { width: 100%; color: var(--fg-2); font: 400 13px/18px var(--font); overflow-wrap: anywhere; white-space: pre-line; }
+.ds-ds:has(.dc-dl), .dc-ds:has(.dc-dl) { display: flex; flex-direction: column; gap: var(--sp-1); white-space: normal; }
+.dc-dl { display: block; position: relative; padding-left: var(--sp-3); text-wrap: pretty; }
+.dc-dl::before { content: "•"; position: absolute; left: 0; color: var(--fg-3); }
+.dc-dp { display: block; }
+:is(.ds-opt, .dc-row, .dcm-row, .dc-ctx, .dc-rec-a) code { padding: var(--sp-05) var(--sp-1); border-radius: 4px; background: color-mix(in srgb, var(--fg) 7%, transparent); font-size: .88em; }
 .ds-direct { align-items: center; background: transparent; color: var(--fg-2); font: 500 14px/20px var(--font); }
 .ds-st { color: var(--fg-3); font: 400 13px/18px var(--font); text-align: center; }
 .ds-res { display: flex; flex-direction: column; gap: var(--sp-05); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-ctl); background: var(--fs-fill); }
@@ -86,8 +94,8 @@
 .ds-more > summary::-webkit-details-marker { display: none; }
 .ds-more > summary::after { content: "›"; display: inline-block; margin-left: var(--sp-1); transition: transform var(--m-fast) var(--m-ease); }
 .ds-more[open] > summary::after { transform: rotate(90deg); }
-.fs-body.ov { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--sp-8)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - var(--sp-8)), transparent); }
-.ds-hint { position: relative; z-index: 1; flex: none; align-self: center; height: var(--sp-6); margin: calc(var(--sp-6) * -1) 0 0; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-ctl); background: var(--fs-fill); color: var(--fg-2); font: 500 12px/24px var(--font); }
+.fs-body.ov { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--sp-6)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - var(--sp-6)), transparent); }
+.ds-hint { flex: none; align-self: center; height: var(--sp-6); margin: var(--sp-1) 0; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-ctl); background: var(--fs-fill); color: var(--fg-2); font: 500 12px/24px var(--font); }
 .al-bar { flex: none; width: 100%; max-width: var(--col); margin: 0 auto; padding: var(--sp-1) var(--row-px) max(var(--sp-4), env(safe-area-inset-bottom)); }
 .al-ask { display: block; min-height: var(--row-h); padding: 0; border: 0; background: none; color: var(--accent); font: 500 14px/20px var(--font); text-align: left; }
 .ds-fixed { display: flex; gap: var(--sp-1); }

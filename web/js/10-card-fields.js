@@ -14,6 +14,6 @@ function noteFieldsNode(fields, vals, changed, disabled, keys) {
 function fieldsEditNode(opt, fields, vals, disabled, send, close) {
   const go = el("button", { class: "dc-go", type: "button", disabled: disabled || !fieldsNote(fields, vals), onclick: () => send(fieldsNote(fields, vals)) }, noteGoLabel(opt, false));
   const back = el("button", { class: "dc-back", type: "button", disabled, onclick: close }, TX("decision.back"));
-  const ctx = el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(opt.n) }), el("span", { class: "dc-lb", text: opt.label }));
+  const ctx = el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(opt.n) }), el("span", { class: "dc-lb", safeHtml: choiceInline(opt.label) }));
   return el("div", { class: "dc-edit" }, ctx, noteFieldsNode(fields, vals, () => { go.disabled = !fieldsNote(fields, vals); }, disabled, noteKeys(() => go.click(), () => back.click())), el("div", { class: "dc-eb" }, back, go));
 }
