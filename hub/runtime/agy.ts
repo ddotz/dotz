@@ -21,22 +21,20 @@
 // history and replays nothing; `/compact` as a prompt writes a CHECKPOINT step. Not seen yet: invoke_subagent frames and how a
 // steered prompt's own request answers.
 import { join } from "node:path";
-import { ownIntent, summary } from "../activity.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { createAsyncYield } from "./agy-async-yield.ts";
 import { createFinalGuard } from "./agy-final-guard.ts";
 import { BORN_IN, fileLoginBlocked, ownerGeminiDir } from "./agy-home.ts";
 import { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, installPlugin, mcpServers } from "./agy-launch.ts";
-import { promptBlocks } from "./agy-prompt.ts";
-import { pollSubagentTranscript, readLastCompactionSummary, readRecentExchanges, scanParentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
+import { clipResult, promptBlocks, textOf, toolResultText, toolRow } from "./agy-prompt.ts";
+import { pollSubagentTranscript, readLastCompactionSummary, readRecentExchanges, scanParentTranscript, subagentToolConvId, type TrackedSubagent } from "./agy-subagents.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import type { Probes } from "./claude-probes.ts";
 import { agyBin, detectBinary } from "./detect.ts";
-import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
+import type { AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
 
 const PROTOCOL_VERSION = 1;
-const MAX_TOOL_RESULT_CHARS = 4000;
 
 type Json = Record<string, any>;
 type Message = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: Json; result?: Json; error?: { code: number; message: string } };
@@ -47,49 +45,13 @@ const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn
 const AGY_QUOTA_BANNER_RE = /^⚠\s*(?:individual\s+)?quota\s+reached\b/i;
 const WAKE_UPDATES = new Set(["agent_thought_chunk", "agent_message_chunk", "tool_call"]);
 
-const textOf = (content: unknown): string => {
-	if (!content || typeof content !== "object") return "";
-	const c = content as Json;
-	if (c.type === "text") return String(c.text ?? "");
-	if (c.type === "image") return `[image: ${typeof c.mimeType === "string" && c.mimeType ? c.mimeType : "image"}]`;
-	if (c.type === "content") return textOf(c.content);
-	return "";
-};
-
-const clipResult = (s: string): string => {
-	const clean = s.replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]{128,}/gi, "[image data omitted]");
-	return clean.length > MAX_TOOL_RESULT_CHARS ? `${clean.slice(0, MAX_TOOL_RESULT_CHARS)}…` : clean;
-};
-
-function toolResultText(u: Json, clip = true): string {
-	const fromContent = Array.isArray(u.content) ? u.content.map(textOf).filter(Boolean).join("\n") : "";
-	const raw = fromContent
-		? fromContent
-		: typeof u.rawOutput === "string"
-		? u.rawOutput
-		: u.rawOutput === undefined || u.rawOutput === null
-		? ""
-		: JSON.stringify(u.rawOutput, (k, v) => (k === "data" && typeof v === "string" && v.length > 256 ? `[omitted ${v.length} chars]` : v));
-	return clip ? clipResult(raw) : raw.replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]{128,}/gi, "[image data omitted]");
-}
-
-function toolRow(u: Json): ActivityRow {
-	const args = u.rawInput && typeof u.rawInput === "object" ? (u.rawInput as Json) : {};
-	const own = typeof args.toolSummary === "string" && args.toolSummary.trim() ? args.toolSummary : undefined;
-	const tool = String(u.name ?? u.kind ?? "tool");
-	const imgSub = tool === "invoke_subagent" && args.TypeName === "image-generator";
-	const imgFallback = imgSub ? (typeof args.Role === "string" && args.Role.trim() ? args.Role : typeof args.Prompt === "string" && args.Prompt.trim() ? args.Prompt : "이미지 생성") : undefined;
-	const fallback = imgFallback ?? (typeof u.title === "string" && u.title.trim() ? u.title : undefined);
-	const label = summary(args, own ?? fallback);
-	return { type: "tool_call", tool, call_id: String(u.toolCallId ?? ""), intent: label, ...(ownIntent(args, own) ? { said: true } : {}), text: label ? `${tool}: ${label}` : tool, args: JSON.stringify(args, null, 2) };
-}
-
 /** session/update notifications -> events, and the turn around them; the process class owns the requests. */
 export class AgyUpdates {
 	busy = false;
 	compacting = false;
 	replaying = false;
 	aborting = false;
+	sessionId: string | undefined;
 	private text: string | undefined;
 	private textSealed = false;
 	private thought = "";
@@ -102,6 +64,9 @@ export class AgyUpdates {
 
 	hasPendingText(): boolean {
 		return Boolean((this.text ?? "").trim());
+	}
+	isTextSealed(): boolean {
+		return this.textSealed;
 	}
 	hasOpenTools(): boolean {
 		return this.tools.size > 0;
@@ -145,6 +110,24 @@ export class AgyUpdates {
 		if (this.compacting) {
 			if (kind === "usage_update") out.push({ type: "usage", tokens: typeof u.used === "number" ? u.used : undefined, window: typeof u.size === "number" ? u.size : undefined });
 			return out;
+		}
+		if (kind === "tool_call" || kind === "tool_call_update") {
+			const subConv = subagentToolConvId(u.toolCallId, this.sessionId, this.subByConv);
+			if (subConv) {
+				if (kind === "tool_call") {
+					const sid = this.subByConv.get(subConv);
+					const sub = sid ? this.subagents.get(sid) : undefined;
+					if (sub && sub.status === "running") {
+						const row = toolRow(u);
+						if (row.tool !== sub.tool || row.intent !== sub.intent) {
+							sub.tool = row.tool;
+							sub.intent = row.intent;
+							out.push({ type: "subagent", update: { id: sub.id, status: "running", ...(sub.tool ? { tool: sub.tool } : {}), ...(sub.intent ? { intent: sub.intent } : {}) } });
+						}
+					}
+				}
+				return out;
+			}
 		}
 		if (kind !== "agent_thought_chunk") this.flushThought(out);
 		switch (kind) {
@@ -354,27 +337,9 @@ class AgyProcess implements AgentProcess {
 	private pendingKill = false;
 	private readonly asyncYield = createAsyncYield({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
-		canYield: () =>
-			this.o.role === "orchestrator" &&
-			!this.done &&
-			Boolean(this.session) &&
-			this.updates.busy &&
-			(this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) &&
-			!this.updates.compacting &&
-			!this.updates.replaying &&
-			!this.updates.aborting &&
-			!this.updates.hasOpenTools() &&
-			!this.updates.hasAsyncWaitTool() &&
-			this.awaitingAsync() &&
-			this.updates.hasPendingText(),
+		canYield: () => this.canPreWakeYield() && this.awaitingAsync(),
 		syncSubagents: () => this.pollSubagents(),
-		onYield: () => {
-			if (this.done || !this.updates.busy) return;
-			for (const id of this.activePrompts) this.yieldedPrompts.add(id);
-			this.activePrompts.clear();
-			this.finalGuard.disarm();
-			this.push(...this.updates.endTurn({ stopReason: "end_turn" }));
-		},
+		onYield: () => this.yieldTurn(),
 	});
 	private readonly finalGuard = createFinalGuard({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
@@ -486,6 +451,18 @@ class AgyProcess implements AgentProcess {
 		if (m.method === "session/update") {
 			const u = m.params?.update ?? {};
 			const kind = String(u.sessionUpdate ?? "");
+			if ((kind === "tool_call" || kind === "tool_call_update") && subagentToolConvId(u.toolCallId, this.session, this.updates.subByConv)) {
+				return this.push(...this.updates.update(u));
+			}
+			const thoughtText = kind === "agent_thought_chunk" ? textOf(u.content).trim() : "";
+			const startsNewStep = Boolean(thoughtText) || (kind === "agent_message_chunk" && this.updates.isTextSealed() && Boolean(textOf(u.content))) || kind === "tool_call";
+			if (startsNewStep && this.canPreWakeYield()) {
+				const wakeEnd = this.asyncYield.checkBeforeWake();
+				if (wakeEnd !== undefined) {
+					this.asyncYield.advanceTo(wakeEnd);
+					this.yieldTurn();
+				}
+			}
 			if (!this.updates.busy && !this.updates.replaying && !this.updates.compacting && this.yieldedPrompts.size > 0 && WAKE_UPDATES.has(kind)) {
 				this.pollSubagents();
 				this.finalGuard.beginTurn();
@@ -500,8 +477,11 @@ class AgyProcess implements AgentProcess {
 				if (ev.type === "subagent" && ev.update.status === "running") this.ensureSubTimer();
 			}
 			const finalChunk = kind === "agent_message_chunk" || (kind === "usage_update" && this.updates.hasPendingText());
-			this.finalGuard.noteActivity(finalChunk);
-			this.asyncYield.noteActivity(finalChunk);
+			const resetsFinal = kind === "tool_call" || kind === "tool_call_update" || kind === "plan" || Boolean(thoughtText);
+			if (finalChunk || resetsFinal) {
+				this.finalGuard.noteActivity(finalChunk);
+				this.asyncYield.noteActivity(finalChunk);
+			}
 			return this.push(...events);
 		}
 		if (m.method || typeof m.id !== "number") return;
@@ -535,6 +515,18 @@ class AgyProcess implements AgentProcess {
 				this.finishTurn(m.result?.stopReason, error);
 			}
 		}
+	}
+
+	private canPreWakeYield(): boolean {
+		return this.o.role === "orchestrator" && !this.done && Boolean(this.session) && this.updates.busy && (this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) && !this.updates.compacting && !this.updates.replaying && !this.updates.aborting && !this.updates.hasOpenTools() && !this.updates.hasAsyncWaitTool() && this.updates.hasPendingText();
+	}
+
+	private yieldTurn(): void {
+		if (this.done || !this.updates.busy) return;
+		for (const id of this.activePrompts) this.yieldedPrompts.add(id);
+		this.activePrompts.clear();
+		this.finalGuard.disarm();
+		this.push(...this.updates.endTurn({ stopReason: "end_turn" }));
 	}
 
 	private finishTurn(rawStopReason?: string, error?: string): void {
@@ -593,6 +585,7 @@ class AgyProcess implements AgentProcess {
 		this.updates.replaying = false;
 		this.updates.compacting = false;
 		this.session = typeof r.sessionId === "string" ? r.sessionId : this.o.resume ? sessionIdOf(this.o.resume) : this.session;
+		this.updates.sessionId = this.session;
 		this.refreshSession();
 		this.chooseModel(r.models, this.o.model);
 		const queued = this.early.splice(0);

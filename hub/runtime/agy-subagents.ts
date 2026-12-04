@@ -20,6 +20,17 @@ export type TrackedSubagent = {
 };
 
 const SUB_TERMINAL: Record<string, "failed" | "aborted"> = { ERROR: "failed", FAILED: "failed", CANCELLED: "aborted", CANCELED: "aborted" };
+const SUBAGENT_CALL_PREFIX_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):/i;
+
+export function subagentToolConvId(toolCallId: unknown, sessionId?: string, known?: ReadonlyMap<string, string>): string | undefined {
+	if (typeof toolCallId !== "string") return undefined;
+	const colon = toolCallId.indexOf(":");
+	if (colon <= 0) return undefined;
+	const prefix = toolCallId.slice(0, colon);
+	if (known?.has(prefix)) return prefix;
+	const m = SUBAGENT_CALL_PREFIX_RE.exec(toolCallId);
+	return m && m[1] !== sessionId ? m[1] : undefined;
+}
 
 export const decodedArg = (v: unknown): unknown => {
 	if (typeof v !== "string") return v;

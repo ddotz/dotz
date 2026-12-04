@@ -88,6 +88,12 @@ async function prompt(m: Msg): Promise<void> {
 		const delay = Number(process.env.FAKE_AGY_SUB_DONE_MS ?? "0");
 		if (delay > 0) {
 			clearTimeout(asyncTimer);
+			if (process.env.FAKE_AGY_SUB_IDLE_TOOL === "1") {
+				setTimeout(() => {
+					update({ sessionUpdate: "tool_call", toolCallId: "44444444-4444-4444-4444-444444444441:call_idle_1", name: "run_command", rawInput: { CommandLine: "git push", toolSummary: "원격 푸시" } });
+					update({ sessionUpdate: "tool_call_update", toolCallId: "44444444-4444-4444-4444-444444444441:call_idle_1", status: "completed", rawOutput: "pushed" });
+				}, Math.max(10, Math.floor(delay / 3)));
+			}
 			asyncTimer = setTimeout(() => {
 				if (two) {
 					appendTranscript({ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] sender=44444444-4444-4444-4444-444444444441 content=sub1 done" });
@@ -122,6 +128,46 @@ async function prompt(m: Msg): Promise<void> {
 		const prev = asyncOpen;
 		asyncOpen = m.id;
 		send({ id: prev, result: { stopReason: "end_turn" } });
+		if (text === "interleaved-sub-tool") {
+			const reply = "리뷰 프롬프트 본문 전체";
+			chunk("agent_message_chunk", "리뷰 프롬프트 ");
+			update({ sessionUpdate: "tool_call", toolCallId: "44444444-4444-4444-4444-444444444441:call_999", name: "run_command", rawInput: { CommandLine: "git push", toolSummary: "수정 커밋 푸시" } });
+			update({ sessionUpdate: "tool_call_update", toolCallId: "44444444-4444-4444-4444-444444444441:call_999", status: "completed", rawOutput: "pushed" });
+			chunk("agent_message_chunk", "본문 전체");
+			appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: reply });
+			update({ sessionUpdate: "usage_update", used: 2200, size: 1048576 });
+			return;
+		}
+		if (text === "interleaved-wake-race" || text === "interleaved-wake-race-msg") {
+			clearTimeout(asyncTimer);
+			const reply = "리뷰 프롬프트 완료";
+			appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: reply });
+			chunk("agent_message_chunk", reply);
+			update({ sessionUpdate: "usage_update", used: 2200, size: 1048576 });
+			setTimeout(() => {
+				appendTranscript({ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] sender=44444444-4444-4444-4444-444444444441 content=sub1 done" });
+				if (text === "interleaved-wake-race") chunk("agent_thought_chunk", "서브에이전트 결과 정리");
+				appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "카드 버그 수정 완료" });
+				chunk("agent_message_chunk", "카드 버그 수정 완료");
+				update({ sessionUpdate: "usage_update", used: 2600, size: 1048576 });
+				const id = asyncOpen;
+				asyncOpen = undefined;
+				asyncSubCount = 0;
+				if (id !== undefined) send({ id, result: { stopReason: "end_turn" } });
+			}, 30);
+			return;
+		}
+		if (text === "interleaved-stop-retry") {
+			appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "차단된 초안" });
+			chunk("agent_message_chunk", "차단된 초안");
+			update({ sessionUpdate: "usage_update", used: 2200, size: 1048576 });
+			appendTranscript({ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\nStop hook blocked termination: 형식 확인 필요" });
+			chunk("agent_thought_chunk", "재작성");
+			appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "통과된 최종 답" });
+			chunk("agent_message_chunk", "통과된 최종 답");
+			update({ sessionUpdate: "usage_update", used: 2400, size: 1048576 });
+			return;
+		}
 		const reply = `interleaved: ${text}`;
 		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: reply });
 		chunk("agent_message_chunk", reply);

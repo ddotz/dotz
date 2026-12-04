@@ -1,8 +1,8 @@
-import { transcriptFinalAnswer, transcriptSize } from "./agy-final-guard.ts";
+import { transcriptCompletedBeforeWake, transcriptFinalAnswer, transcriptSize, transcriptStamp } from "./agy-final-guard.ts";
 
 export const AGY_YIELD_DEBOUNCE_MS = 300;
 const AGY_YIELD_POLL_MS = 250;
-const AGY_YIELD_MAX_POLLS = 8;
+const AGY_YIELD_MAX_POLL_MS = 2_000;
 
 const envMs = (key: string, fallback: number): number => {
 	const n = Number(process.env[key]);
@@ -30,10 +30,16 @@ export function createAsyncYield(deps: AsyncYieldDeps) {
 	let turnStartBytes = 0;
 	let timer: Timer | undefined;
 	let polls = 0;
+	let lastCheckedStamp: string | undefined;
 
 	const configuredDebounceMs = envMs("DOTZ_AGY_YIELD_MS", AGY_YIELD_DEBOUNCE_MS);
 	const debounceMs = () => deps.debounceMs?.() ?? configuredDebounceMs;
 	const pollMs = () => deps.pollMs?.() ?? Math.min(AGY_YIELD_POLL_MS, debounceMs());
+	const nextPollMs = (attempt: number): number => {
+		const base = pollMs();
+		const cap = Math.max(base, Math.min(AGY_YIELD_MAX_POLL_MS, base * 8));
+		return Math.min(cap, base * (1 << Math.min(3, Math.floor(attempt / 4))));
+	};
 
 	const clear = (): void => {
 		clearTimeout(timer);
@@ -44,6 +50,7 @@ export function createAsyncYield(deps: AsyncYieldDeps) {
 	const advanceCursor = (): void => {
 		const file = deps.transcriptFile();
 		turnStartBytes = file ? transcriptSize(file) : 0;
+		lastCheckedStamp = undefined;
 	};
 
 	const arm = (delayMs: number): void => {
@@ -56,15 +63,34 @@ export function createAsyncYield(deps: AsyncYieldDeps) {
 		timer = undefined;
 		if (!deps.canYield()) return;
 		deps.syncSubagents();
-		if (!deps.canYield()) return;
+		const stillWaiting = deps.canYield();
 		const file = deps.transcriptFile();
-		const finalText = file ? transcriptFinalAnswer(file, turnStartBytes) : undefined;
+		const st = file ? transcriptStamp(file) : undefined;
+		const stamp = st ? `${st.mtimeMs}:${st.size}` : undefined;
+		let finalText: string | undefined;
+		let nextCursor: number | undefined;
+		if (file && st && st.size > turnStartBytes && stamp !== lastCheckedStamp) {
+			lastCheckedStamp = stamp;
+			if (stillWaiting) finalText = transcriptFinalAnswer(file, turnStartBytes);
+			if (!finalText) {
+				const wake = transcriptCompletedBeforeWake(file, turnStartBytes);
+				if (wake) {
+					finalText = wake.text;
+					nextCursor = wake.wakeEndBytes;
+				}
+			}
+		}
 		if (!finalText) {
-			if (++polls < AGY_YIELD_MAX_POLLS) arm(pollMs());
+			if (stillWaiting) arm(nextPollMs(polls++));
 			return;
 		}
 		clear();
-		advanceCursor();
+		if (nextCursor !== undefined) {
+			turnStartBytes = nextCursor;
+			lastCheckedStamp = undefined;
+		} else {
+			advanceCursor();
+		}
 		deps.onYield();
 	}
 
@@ -77,6 +103,15 @@ export function createAsyncYield(deps: AsyncYieldDeps) {
 			clear();
 			if (!isFinalChunk || !deps.canYield()) return;
 			arm(debounceMs());
+		},
+		checkBeforeWake(): number | undefined {
+			const file = deps.transcriptFile();
+			return file ? transcriptCompletedBeforeWake(file, turnStartBytes)?.wakeEndBytes : undefined;
+		},
+		advanceTo(bytes: number): void {
+			clear();
+			turnStartBytes = bytes;
+			lastCheckedStamp = undefined;
 		},
 		disarm: clear,
 	};

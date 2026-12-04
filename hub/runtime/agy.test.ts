@@ -473,6 +473,9 @@ test("transcriptFinalAnswer detects completed final PLANNER_RESPONSE written aft
 	expect(transcriptFinalAnswer(file, Buffer.byteLength(prev))).toBeUndefined();
 	writeFileSync(file, `${prev}${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "  final answer  " })}\n`);
 	expect(transcriptFinalAnswer(file, Buffer.byteLength(prev))).toBe("final answer");
+	const huge = "가".repeat(30_000);
+	writeFileSync(file, `${prev}${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: huge })}\n`);
+	expect(transcriptFinalAnswer(file, Buffer.byteLength(prev))).toBe(huge);
 });
 
 test("createFinalGuard postpones while CPU grows, cancels when idle, and force-ends if cancel gets no response", async () => {
