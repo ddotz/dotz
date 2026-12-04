@@ -228,6 +228,7 @@ const authWait: WaitDeps = {
 // Every surface hands intake the owner's messages only (discord.ts OWNER, each messenger's allow list), as deliver's owner: true below says.
 // The owner's own typed words ask for a deeper turn (hub/ultrathink.ts): judged on each message's raw text, never the wrapped prompt, a quote or an attachment.
 const deepOf = (events: Record<string, any>[]): { deep?: true } => (events.some(e => !e.picks?.length && !e.decision && ownerWantsUltrathink(String(e.text ?? ""))) ? { deep: true } : {});
+const quotedIdsOf = (events: readonly { reply?: { id?: unknown } }[]): string[] => [...new Set(events.flatMap(e => (typeof e.reply?.id === "string" && e.reply.id ? [e.reply.id] : [])))];
 const inboundOf = (target: string, events: Record<string, any>[], replyTo?: string) => ({ target, text: bareText(events), owner: true, replyTo });
 /** The web's queue keeps a message from intake until the turn ends, which this wait holds off: it goes through intake instead. */
 export const authHeld = (target: string): boolean => authHolds(target, authWait);
@@ -282,10 +283,10 @@ export function flush(target: string): void {
 	const was = convs.stateOf(target);
 	digest.note(convs.keyOf(target), "owner", String(merged.text ?? ""));
 	// After a tap on the update bar: kept for the restart, acknowledged on the message (and in a Discord channel's progress line).
-	const heldRefs = b.events.flatMap(e => refOf(e) ?? []);
-	if (updateNow()?.hold(inboxText(merged), { target, replyTo: b.replyTo, owner: true }, heldRefs)) return heldForUpdate(target, heldRefs, b.replyTo);
+	const heldRefs = b.events.flatMap(e => refOf(e) ?? []), quoted = quotedIdsOf(b.events);
+	if (updateNow()?.hold(inboxText(merged), { target, replyTo: b.replyTo, ...(quoted.length ? { quoted } : {}), owner: true }, heldRefs)) return heldForUpdate(target, heldRefs, b.replyTo);
 	waitNotice(inbound, authWait);
-	const steered = deliver(inboxText(merged), { target, replyTo: b.replyTo, refs: heldRefs, owner: true, ...deepOf(b.events) });
+	const steered = deliver(inboxText(merged), { target, replyTo: b.replyTo, refs: heldRefs, ...(quoted.length ? { quoted } : {}), owner: true, ...deepOf(b.events) });
 	askFollowup.asked(target, { key: convs.keyOf(target), refs: [...heldRefs, ...(b.replyTo ? [b.replyTo] : [])], listed: askedIn(merged as HubEvent), said: { ts: String(b.events.at(-1)!.ts), text: b.events.map(e => String(e.text ?? "")).join(" ") } });
 	// Another conversation's message waits for the running turn to end and goes in as its own turn (prompts.ts deliver); a parked
 	// conversation session was started again for it.
@@ -414,7 +415,8 @@ export async function sendWeb(s: WebSend): Promise<void> {
 		const inbound = inboundOf(to, [turn], mid);
 		if (cancelReply(inbound, authWait)) return;
 		waitNotice(inbound, authWait);
-		const steered = deliver(inboxText(turn), { target: to, replyTo: mid, owner: true, ...deepOf([turn]) });
+		const quoted = quotedIdsOf([turn]);
+		const steered = deliver(inboxText(turn), { target: to, replyTo: mid, ...(quoted.length ? { quoted } : {}), owner: true, ...deepOf([turn]) });
 		askFollowup.asked(to, { key: convs.keyOf(to), refs: [mid], listed: askedIn(turn), said: { ts: event.ts, text: s.text } });
 		expectReply(to);
 		emitDelivery(to, mid, steered ? "steered" : "queued");

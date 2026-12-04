@@ -205,13 +205,17 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 		const session = typeof b.session === "string" && b.session ? b.session : MAIN;
 		if (session !== MAIN && convs.keyOf(target) !== session) return json({ delivered: false, reason: `this session answers only ${primaryTarget(session)}; hand other work to main with dotz_conv send main` }, 403);
 		const sender = convs.get(session)?.queue ?? queue;
-		const refused = session === MAIN && !b.update_key && (repostRefusal(target, String(b.text ?? "")) || reanswerRefusal(b.reply_to, id => sender.isAnswered(id)));
+		const rawReplyTo = b.reply_to ? String(b.reply_to) : undefined;
+		const resolved = !b.update_key && !target.startsWith("lane:") ? sender.resolveReplyTo(target, rawReplyTo) : { replyTo: rawReplyTo };
+		const replyTo = resolved.replyTo;
+		const refused = !b.update_key && ((session === MAIN && repostRefusal(target, String(b.text ?? ""))) || (!target.startsWith("lane:") && reanswerRefusal(replyTo, id => sender.isAnswered(id))));
 		if (refused) return json({ delivered: false, reason: refused });
+		if (resolved.correctedFrom && replyTo) log(`dotz_send reply_to ${resolved.correctedFrom} corrected to ${replyTo} in ${target} (${resolved.reason})`);
 		// `resolves` (text in the title / text of the open questions it settles, or "*" for all): this post says their matter is over.
-		if (typeof b.resolves === "string" && b.resolves.trim()) resolveNotices(b.resolves.trim() === "*" ? { all: true } : { match: b.resolves }, conv => convs.keyOf(conv ?? "") === session, agentCall(req, peer) ? ownerOnlyCard : undefined, ownerSaid(b.reply_to));
+		if (typeof b.resolves === "string" && b.resolves.trim()) resolveNotices(b.resolves.trim() === "*" ? { all: true } : { match: b.resolves }, conv => convs.keyOf(conv ?? "") === session, agentCall(req, peer) ? ownerOnlyCard : undefined, ownerSaid(replyTo));
 		if (b.update_key) {
 			try {
-				return json(await progress(target, String(b.update_key), String(b.text ?? ""), b.reply_to, session, "dotz_send"));
+				return json(await progress(target, String(b.update_key), String(b.text ?? ""), replyTo, session, "dotz_send"));
 			} catch (error) {
 				return json({ delivered: false, reason: (error as Error).message }, 502);
 			}
@@ -220,16 +224,15 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 			log(`dotz_send to ${target} not posted: the same text went there just before`);
 			return json({ delivered: true, duplicate: true, note: "this exact text was already posted to this conversation a moment ago; it was not posted again" });
 		}
-		const replyTo = b.reply_to ? String(b.reply_to) : undefined;
 		if (sender.holdEarly(target, String(b.text ?? ""), replyTo)) {
-			void progress(target, "progress", String(b.text ?? ""), b.reply_to, session, "dotz_send", true).catch(e => log(`early text not shown on the progress line: ${(e as Error).message}`));
+			void progress(target, "progress", String(b.text ?? ""), replyTo, session, "dotz_send", true).catch(e => log(`early text not shown on the progress line: ${(e as Error).message}`));
 			return json({ delivered: true, held: true, note: "held: it is shown on the progress line now and goes out together with your final answer for this request; do not send it again" });
 		}
 		const answers = sender.sent(target, String(b.text ?? ""), replyTo);
 		const cur = sender.current();
-		const keepProgress = Boolean(replyTo && cur && !cur.done && cur.target && sameConv(cur.target, target) && cur.replyTo !== replyTo && !cur.refs?.includes(replyTo));
+		const keepProgress = Boolean(answers && cur && !cur.done && cur.target && sameConv(cur.target, target) && cur.replyTo !== answers && !cur.refs?.includes(answers));
 		try {
-			return json(await out(target, String(b.text ?? ""), replyTo ?? answers, { session, cross: "dotz_send", ...(keepProgress ? { keepProgress: true } : {}) }));
+			return json(await out(target, String(b.text ?? ""), answers, { session, cross: "dotz_send", ...(keepProgress ? { keepProgress: true } : {}) }));
 		} catch (error) {
 			return json({ delivered: false, reason: (error as Error).message }, 502);
 		}

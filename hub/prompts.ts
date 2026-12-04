@@ -42,7 +42,7 @@ import { ASK_ITEM } from "./lanerelay.ts";
 import { parseDecisions } from "./choices.ts";
 import { closeHanded, closeIdless, hushedAnswer, isLoud, waitedOn, waitsOnRunning } from "./handed.ts";
 import { createAskAgain } from "./prompts-ask.ts";
-import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, RESEND_MS, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, dispatchOf, settledKey, linkKey, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
+import { NEAR_CHARS, NEAR_MIN, head, MAX_PROMPTS, MAX_ANSWERED, REPLAY_MAX_AGE_MS, ORPHAN_MAX_AGE_MS, MAX_RECENT, RESEND_MS, remember, DEFER_MAX_AGE_MS, DEFER_BLOCKS_RESTART_MS, MAX_TURNS, TURN_SLACK_MS, CANCEL_NOTE_MS, LINK_MAX_AGE_MS, MAX_LINKS, REPORT_NOTE_CHARS, labels, rejoin, dispatchOf, settledKey, linkKey, matchesPrompt, findResultFor, pickNextResult, resolveSendReplyTo, type Prompt, type OwnerMessage, type Pending, type WorkLink, type OpenRequest, type WorkRow, type Reply, type PromptDeps, type Woke, type Turn, type RunLabel } from "./prompts-model.ts";
 export type { Prompt, OwnerMessage, Pending, WorkLink, OpenRequest, WorkRow, Reply, PromptDeps } from "./prompts-model.ts";
 
 /**
@@ -55,7 +55,7 @@ function holdForRewrite(deps: PromptDeps, prompts: Prompt[], deliver: (text: str
 	const note = p.target && !p.fallback && !p.from && !p.handback && !p.quiet && !p.cancelled && !deps.keepalive?.() && !isSilent(text) ? deps.review?.(text, p.target) : undefined;
 	if (!note) return false;
 	deps.log(`the answer to ${p.target} was held for a rewrite`);
-	deliver(note, { target: p.target!, replyTo, refs, fallback: text, ...(p.run ? { run: p.run } : {}) });
+	deliver(note, { target: p.target!, replyTo, refs, ...(p.quoted?.length ? { quoted: p.quoted } : {}), fallback: text, ...(p.run ? { run: p.run } : {}) });
 	Object.assign(prompts.at(-1)!, { sent: p.sent, held: p.held });
 	p.held = undefined;
 	return true;
@@ -124,7 +124,7 @@ export function createPrompts(deps: PromptDeps) {
 		return (deps.work?.() ?? []).find(w => (w.status === "running" || w.status === "stalled") && w.target !== undefined && waiting.has(w.target) && !sameConv(w.target, target));
 	}
 
-	const pending = (p: Prompt): Pending => ({ text: p.text, at: p.at, target: p.target, replyTo: p.replyTo, ...(p.refs?.length ? { refs: p.refs } : {}), ...(p.deferred ? { deferred: p.deferred } : {}), ...labels(p) });
+	const pending = (p: Prompt): Pending => ({ text: p.text, at: p.at, target: p.target, replyTo: p.replyTo, ...(p.refs?.length ? { refs: p.refs } : {}), ...(p.quoted?.length ? { quoted: p.quoted } : {}), ...(p.deferred ? { deferred: p.deferred } : {}), ...labels(p) });
 	const save = () => {
 		const open = [...openDeferred().filter(p => p !== current), ...(current && !current.done ? [current] : []), ...prompts.filter(p => !p.cancelled)].filter(p => !isAnswered(settledKey(p))).map(pending);
 		deps.persist(open);
@@ -174,7 +174,7 @@ export function createPrompts(deps: PromptDeps) {
 		if (cards) text = `${cards}\n\n${text}`;
 		const told = reply?.owner && !gather ? deps.askerNotes?.() : undefined;
 		if (told) text = `${told}\n\n${text}`;
-		const prompt: Prompt = { key: text.slice(0, 300), text, at: Date.now(), target: reply?.target, replyTo: reply?.replyTo, ...(reply?.refs?.length ? { refs: reply.refs } : {}), sent: [], steered, ...(reply?.owner ? { owner: true } : {}), ...(reply?.deep ? { deep: true } : {}), ...(gather ? { gathered: true } : {}), ...labels(reply ?? {}) };
+		const prompt: Prompt = { key: text.slice(0, 300), text, at: Date.now(), target: reply?.target, replyTo: reply?.replyTo, ...(reply?.refs?.length ? { refs: reply.refs } : {}), ...(reply?.quoted?.length ? { quoted: reply.quoted } : {}), sent: [], steered, ...(reply?.owner ? { owner: true } : {}), ...(reply?.deep ? { deep: true } : {}), ...(gather ? { gathered: true } : {}), ...labels(reply ?? {}) };
 		prompts.push(prompt);
 		if (prompts.length > MAX_PROMPTS) prompts.splice(0, prompts.length - MAX_PROMPTS);
 		if (reply?.owner) {
@@ -206,23 +206,27 @@ export function createPrompts(deps: PromptDeps) {
 		return false;
 	}
 
+	const resolveReplyTo = (target: string, replyTo?: string) => resolveSendReplyTo(target, replyTo, { current, prompts, deferred, openDeferred: openDeferred(), woke, links, tiedOpen, isAnswered, resultFor });
 	/** Records a dotz_send: the turn's current prompt has now sent this part, and a steered prompt it answers is settled. Returns the request it answers, which the post must carry: the wake is spent here. */
 	function sent(target: string, text: string, replyTo?: string): string | undefined {
 		current?.sent.push({ target, text: text.trim() });
 		remember(recentSent, target, text.trim());
 		if (laterParts(text).later) return undefined;
-		const ref = replyTo ?? (current ? undefined : resultFor(target));
-		const answersCurrent = Boolean(current && !current.done && !current.from && current.target && sameConv(current.target, target) && replyTo && (current.replyTo === replyTo || current.refs?.includes(replyTo)));
+		const resolved = resolveReplyTo(target, replyTo);
+		if (resolved.correctedFrom && resolved.replyTo) deps.log(`dotz_send reply_to ${resolved.correctedFrom} corrected to ${resolved.replyTo} in ${target} (${resolved.reason})`);
+		const ref = resolved.replyTo;
+		const answersCurrent = Boolean(current && !current.done && !current.from && current.target && sameConv(current.target, target) && ref && matchesPrompt(current, ref));
 		if (answersCurrent) { current!.done = true; burst.close(target, current!.refs ?? []); save(); }
-		if (!current || replyTo) {
-			const d = ref ? openDeferred().find(p => p.target === target && p.replyTo === ref) : undefined;
+		if (!current || ref) {
+			const d = ref ? openDeferred().find(p => p.target !== undefined && sameConv(p.target, target) && matchesPrompt(p, ref)) : undefined;
 			if (d) { d.done = true; burst.close(target, d.refs ?? []); save(); }
-			closeResults(ref, answersCurrent ? current : undefined);
+			const closedTarget = closeResults(d?.replyTo ?? ref, answersCurrent ? current : undefined);
+			if (!current && closedTarget && !resultTo) resultTo = { target: closedTarget };
 		}
 		markAnswered(ref);
-		if (current?.done && !answersCurrent && replyTo && burst.find(target, replyTo)?.seen) (current.steeredSent ??= []).push(replyTo);
-		burst.settle(target, replyTo);
-		return ref;
+		if (current?.done && !answersCurrent && ref && burst.find(target, ref)?.seen) (current.steeredSent ??= []).push(ref);
+		const settled = burst.settle(target, ref);
+		return ref ?? settled;
 	}
 
 	const repeated = (target: string, text: string): boolean => !!text.trim() && recentSent.some(s => sameConv(s.target, target) && [text.trim(), stripLater(text).trim()].includes(s.text) && Date.now() - s.at <= RESEND_MS);
@@ -230,8 +234,8 @@ export function createPrompts(deps: PromptDeps) {
 		const p = current;
 		if (!p || p.done || p.from || p.target !== target || !text.trim()) return false;
 		if (burst.find(target, replyTo)) return false;
-		if (replyTo && !p.held?.length && (p.replyTo === replyTo || p.refs?.includes(replyTo)) && burst.find(target)) return false;
-		if (replyTo && openDeferred().some(d => d.target === target && d.replyTo === replyTo)) return false;
+		if (replyTo && !p.held?.length && matchesPrompt(p, replyTo) && burst.find(target)) return false;
+		if (replyTo && openDeferred().some(d => d.target !== undefined && sameConv(d.target, target) && matchesPrompt(d, replyTo))) return false;
 		(p.held ??= []).push(stripLater(text).trim());
 		remember(recentSent, target, stripLater(text).trim());
 		deps.log(`held an early send to ${target} until the turn's answer (${text.trim().length} chars)`);
@@ -472,45 +476,26 @@ export function createPrompts(deps: PromptDeps) {
 		return linksOf({ target: p.target, replyTo: requestOf(p), from: p.from, handedId: p.handedId }).filter(l => l.at >= from && !receiptedWorker(l));
 	}
 
-	const requestOpen = (l: WorkLink) => tiedOpen(l).length > 0;
-	/** Whose result the next answer without a prompt carries: the worker that woke the run, else the oldest finished worker whose request still waits (a link either way). */
-	function nextResult(): WorkLink | undefined {
-		const work = deps.work?.() ?? [];
-		for (let i = woke.findIndex(w => !w.in); i >= 0; i = woke.findIndex(w => !w.in)) {
-			const w = woke.splice(i, 1)[0]!;
-			const l = links.get(w.id);
-			if (l && !l.delivered && Date.now() - w.at <= ORPHAN_MAX_AGE_MS) return l;
-		}
-		return work
-			.filter(w => (w.status === "done" || w.status === "failed") && w.endedAt !== undefined)
-			.sort((a, b) => a.endedAt! - b.endedAt!)
-			.map(w => links.get(w.id))
-			.find(l => l && !l.delivered && !l.read && requestOpen(l));
-	}
-	/** The request a dotz_send to `target` from a run without a prompt answers: the one of the worker that woke it. A request its own turn already
-	 * answered (a side job started there) is not one: news of that work posted as a reply to it reads as a wrong answer (owner 2026-11-19). */
-	function resultFor(target: string): string | undefined {
-		for (const w of woke) {
-			const l = links.get(w.id), open = l ? tiedOpen(l)[0] : undefined;
-			if (!l || l.delivered || !sameConv(l.target, target) || open?.from || (!open && l.handedId && deferred.some(d => d.from && dispatchOf(d) === l.handedId))) continue;
-			return open?.replyTo ?? (isAnswered(l.replyTo) ? undefined : l.replyTo);
-		}
-		return undefined;
-	}
+	const nextResult = (): WorkLink | undefined => pickNextResult({ woke, links, deferred, tiedOpen, isAnswered, work: deps.work?.() ?? [] });
+	const resultFor = (target: string): string | undefined => findResultFor(target, { woke, links, deferred, tiedOpen, isAnswered });
 	/** The request was answered: the results that woke the session for it are spent. `of`: the prompt whose answer it was, so another hand-over of the same owner message keeps its results. */
-	function closeResults(replyTo: string | undefined, of?: Prompt): void {
-		if (!replyTo) return;
+	function closeResults(replyTo: string | undefined, of?: Prompt): string | undefined {
+		if (!replyTo) return undefined;
+		let closedTarget: string | undefined;
 		const isFor = (l?: WorkLink) => l !== undefined && ((l.replyTo === replyTo && (!of || l.handedId === dispatchOf(of))) || l.also?.includes(replyTo) === true);
 		for (const id of new Set([...woke.map(w => w.id), ...askedBack])) {
 			const l = links.get(id);
 			if (!l || !isFor(l)) continue;
+			const wasWoken = woke.some(w => w.id === id && !w.in);
 			for (const w of woke.filter(w => w.id === id)) woke.splice(woke.indexOf(w), 1);
 			if (l.delivered) continue;
 			l.delivered = true;
+			if (wasWoken && !closedTarget) closedTarget = l.target;
 			for (const d of tiedOpen(l)) d.done = true;
 			saveLinks();
 			save();
 		}
+		return closedTarget;
 	}
 
 	/** An answer that came without a prompt: to the request of the worker whose result it carries (handed back when that request was handed over), else the label rules above, else home; never a repeat of what was already sent there. */
@@ -530,14 +515,15 @@ export function createPrompts(deps: PromptDeps) {
 		// The oldest request waiting on this worker takes the reply; the others of that worker close with it.
 		const tied = result ? tiedOpen(result) : [];
 		const ask = tied[0];
+		const resultReply = result ? (ask ? ask.replyTo : result.handedId || !isAnswered(result.replyTo) ? result.replyTo : undefined) : undefined;
 		if (result) {
 			result.delivered = true;
 			if (fromWorker) resultTo = { target: result.target, from: ask?.from };
 			saveLinks();
-			deps.log(`the result of ${result.id} goes to its request ${result.replyTo ?? "(no id)"} in ${result.target}`);
+			deps.log(`the result of ${result.id} goes to its request ${resultReply ?? "(no id)"} in ${result.target}`);
 		}
 		if (!result && !fromWorker && resultTo?.from) return void deps.log(`a restatement of a result handed back to ${resultTo.from} was not posted (${t.length} chars)`);
-		const to: OwnerMessage = result ? { target: ask?.target ?? result.target, replyTo: ask ? ask.replyTo : result.replyTo, at: result.at, prompt: ask ?? deferred.find(d => d.target === result.target && d.replyTo === result.replyTo && dispatchOf(d) === result.handedId) } : !fromWorker && resultTo ? { target: resultTo.target, at: Date.now() } : (orphanTarget(fromWorker) ?? home());
+		const to: OwnerMessage = result ? { target: ask?.target ?? result.target, replyTo: resultReply, at: result.at, prompt: ask ?? (resultReply ? deferred.find(d => d.target === result.target && d.replyTo === resultReply && dispatchOf(d) === result.handedId) : undefined) } : !fromWorker && resultTo ? { target: resultTo.target, at: Date.now() } : (orphanTarget(fromWorker) ?? home());
 		if (to.prompt?.cancelled || result?.cancelled) return void deps.log(`an answer for a request the owner cancelled was dropped (${t.length} chars)`);
 		if (recentSent.some(s => sameConv(s.target, to.target) && Date.now() - s.at <= ORPHAN_MAX_AGE_MS && (s.text.includes(t) || (head(t).length >= NEAR_MIN && head(s.text) === head(t))))) return;
 		deps.log(result && !to.replyTo ? `worker ${result.id} answered its request in ${to.target} (${t.length} chars): ${t.slice(0, 80)}` : `an answer had no prompt; sent to ${to.replyTo ?? "no message"} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}`);
@@ -619,7 +605,7 @@ export function createPrompts(deps: PromptDeps) {
 		if (later && !t && p.target && !p.deferred && !p.fallback && !p.laterRefused && deps.work && !deps.regenerated?.(p.text) && waitsOnNothing(p, { work: deps.work(), spawned: [...links.values()].map(l => l.at), from: turnFrom(p) })) {
 			deps.log(`a bare [later] for ${p.target} waits on no worker; its request is asked once more to be finished or answered`);
 			p.done = true;
-			deliver(`${LATER_REFUSED}\n\n${p.text.slice(0, REPORT_NOTE_CHARS)}`, { target: p.target, replyTo: p.replyTo, refs: p.refs, ...labels(p) });
+			deliver(`${LATER_REFUSED}\n\n${p.text.slice(0, REPORT_NOTE_CHARS)}`, { target: p.target, replyTo: p.replyTo, refs: p.refs, ...(p.quoted?.length ? { quoted: p.quoted } : {}), ...labels(p) });
 			return void Object.assign(prompts.at(-1)!, { sent: p.sent, held: p.held, laterRefused: true });
 		}
 		if (later && p.target && !p.deferred) {
@@ -743,10 +729,10 @@ export function createPrompts(deps: PromptDeps) {
 		const dead = inProcess ? again.flatMap(linksOf).filter(l => !l.delivered && !l.cancelled) : [];
 		for (const l of dead) l.delivered = true;
 		if (dead.length) saveLinks();
-		for (const p of kept) deferred.push({ key: p.text.slice(0, 300), text: p.text, at: p.at ?? Date.now(), target: p.target, replyTo: p.replyTo, ...(p.refs?.length ? { refs: p.refs } : {}), sent: [], deferred: true, ...labels(p) });
+		for (const p of kept) deferred.push({ key: p.text.slice(0, 300), text: p.text, at: p.at ?? Date.now(), target: p.target, replyTo: p.replyTo, ...(p.refs?.length ? { refs: p.refs } : {}), ...(p.quoted?.length ? { quoted: p.quoted } : {}), sent: [], deferred: true, ...labels(p) });
 		if (kept.length) { deps.log(`${kept.length} request(s) keep waiting on their workers after the restart`); save(); }
 		if (again.length) deps.log(`replaying ${again.length} unanswered prompt(s) from before the restart`);
-		for (const p of again) deliver(wrap(rejoin(deps, p)), p.target ? { target: p.target, replyTo: p.replyTo, refs: p.refs, ...labels(p) } : undefined);
+		for (const p of again) deliver(wrap(rejoin(deps, p)), p.target ? { target: p.target, replyTo: p.replyTo, refs: p.refs, ...(p.quoted?.length ? { quoted: p.quoted } : {}), ...labels(p) } : undefined);
 		return again.length;
 	}
 
@@ -790,5 +776,5 @@ export function createPrompts(deps: PromptDeps) {
 	/** Messages of this conversation with a turn of their own still to come: an answer to another message there does not settle them. */
 	const waitingIds = (target: string): string[] => [...openDeferred(), ...prompts.filter(p => !p.seen)].flatMap(p => (p.target && !p.from && sameConv(p.target, target) ? [...new Set([...(p.refs ?? []), ...(p.replyTo ? [p.replyTo] : [])])] : []));
 
-	return { deliver, settleSteered: burst.settle, sent, repeated, holdEarly, cancel, retarget, markAnswered, isAnswered, redeliverSteered: burst.redeliver, onPrompt, onText, settleTurn, onAnswer, replay, reopen, waitingOnWorkers, deferredOpen, turnAt, queued: () => prompts.slice(), current: () => current, linkOf: (id: string) => links.get(id), link, workersSpawned, workersDone, workersSteered, resultFor, openRequests, dropOpen, waitingIds, stoppedByOwner: (replyTo: string) => turns.some(t => t.prompt.cancelled && (t.prompt.replyTo === replyTo || t.prompt.refs?.includes(replyTo))) };
+	return { deliver, settleSteered: burst.settle, resolveReplyTo, sent, repeated, holdEarly, cancel, retarget, markAnswered, isAnswered, redeliverSteered: burst.redeliver, onPrompt, onText, settleTurn, onAnswer, replay, reopen, waitingOnWorkers, deferredOpen, turnAt, queued: () => prompts.slice(), current: () => current, linkOf: (id: string) => links.get(id), link, workersSpawned, workersDone, workersSteered, resultFor, openRequests, dropOpen, waitingIds, stoppedByOwner: (replyTo: string) => turns.some(t => t.prompt.cancelled && (t.prompt.replyTo === replyTo || t.prompt.refs?.includes(replyTo))) };
 }

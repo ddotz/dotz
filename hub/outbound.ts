@@ -351,8 +351,8 @@ const askedAtMs = (id: string): number | undefined => {
 };
 const lateFor = (target: string, replyTo: string | undefined) => isLate(replyTo, lastOwner.get(target), replyTo ? askedAtMs(replyTo) : undefined);
 const lateRequest = (target: string) => {
-	const q = convs.forTarget(target)?.queue ?? queue;
-	return lateRequestId(target, q.current(), lastOwner.get(target), askedAtMs);
+	const q = convs.forTarget(target)?.queue ?? queue, id = lateRequestId(target, q.current(), lastOwner.get(target), askedAtMs);
+	return id && !q.isAnswered(id) ? id : undefined;
 };
 function markShown(target: string, done: Waiting[]): void {
 	for (const w of done) {

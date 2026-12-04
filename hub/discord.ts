@@ -730,7 +730,7 @@ export type Incoming = {
 	author: string;
 	content: string;
 	attachments: { name: string; url: string; type?: string }[];
-	replyTo?: { author: string; content: string };
+	replyTo?: { id?: string; author: string; content: string };
 	picks?: Pick[];
 };
 
@@ -813,7 +813,7 @@ export function connect(onMessage: (m: Incoming) => void): void {
 			lastSeen = m.id;
 			writeAtomic(SEEN_FILE, `${JSON.stringify({ last: lastSeen })}\n`);
 		}
-		const ref = m.referenced_message;
+		const ref = m.referenced_message, refId = ref?.id ?? m.message_reference?.message_id;
 		sink({
 			id: m.id,
 			channelId: m.channel_id,
@@ -822,7 +822,7 @@ export function connect(onMessage: (m: Incoming) => void): void {
 			author: m.author.global_name ?? m.author.username,
 			content: edited ?? String(m.content ?? ""),
 			attachments: (m.attachments ?? []).map((a: any) => ({ name: a.filename, url: a.url, type: a.content_type })),
-			...(ref ? { replyTo: { author: ref.author?.bot ? NAME : (ref.author?.global_name ?? ref.author?.username ?? "?"), content: String(ref.content ?? "").slice(0, 300) } } : {}),
+			...(ref ? { replyTo: { ...(refId ? { id: String(refId) } : {}), author: ref.author?.bot ? NAME : (ref.author?.global_name ?? ref.author?.username ?? "?"), content: String(ref.content ?? "").slice(0, 300) } } : {}),
 		});
 	};
 	let seq: number | null = null;

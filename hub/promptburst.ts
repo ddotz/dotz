@@ -31,7 +31,8 @@ export function createBurst(prompts: Prompt[], deps: BurstDeps) {
 		if (list.length === 1) return list[0]!;
 		for (const p of list) remove(p);
 		const text = list.map(p => p.text).join("\n\n");
-		const merged: Prompt = { key: text.slice(0, 300), text, at: list[0]!.at, target: list.at(-1)!.target, replyTo: list.findLast(p => p.replyTo)?.replyTo, refs: list.flatMap(idsOf), sent: [], owner: true, ...(list.some(p => p.deep) ? { deep: true } : {}) };
+		const quoted = [...new Set(list.flatMap(p => p.quoted ?? []))];
+		const merged: Prompt = { key: text.slice(0, 300), text, at: list[0]!.at, target: list.at(-1)!.target, replyTo: list.findLast(p => p.replyTo)?.replyTo, refs: list.flatMap(idsOf), ...(quoted.length ? { quoted } : {}), sent: [], owner: true, ...(list.some(p => p.deep) ? { deep: true } : {}) };
 		prompts.push(merged);
 		return merged;
 	}
@@ -97,11 +98,12 @@ export function createBurst(prompts: Prompt[], deps: BurstDeps) {
 	const find = (target: string, replyTo?: string) => prompts.find(p => p.steered && inConv(p, target) && (replyTo ? p.replyTo === replyTo || p.refs?.includes(replyTo) === true : true));
 
 	/** A dotz_send settles the steered prompt it answers: the one with this message id, or, when it names none, the first the model has seen. */
-	function settle(target: string, replyTo?: string): void {
+	function settle(target: string, replyTo?: string): string | undefined {
 		const p = replyTo ? find(target, replyTo) : prompts.find(q => q.seen && inConv(q, target));
-		if (!p) return;
+		if (!p) return undefined;
 		close(target, take([p]));
 		deps.save();
+		return p.replyTo;
 	}
 
 	/** The orchestrator is idle: what no answer covered goes in again, once. */

@@ -1,20 +1,22 @@
 // The prompt queue's shapes and limits: types and constants that capture no state (the queue itself is prompts.ts).
 
+import { sameConv } from "./promptburst.ts";
+
 /** The schedule runs a prompt was fired for (hub/schedule-fire.ts): `ids` the run ids (a check group has several), `sk` the schedule's kind. */
 export type RunLabel = { ids: string[]; sk: string };
 /** What became of a run's turn: answered (posted, or kept as a quiet check line), silent (nothing to tell), failed (the turn ended with no text). */
 export type RunOutcome = "answered" | "silent" | "failed";
-export type Prompt = { key: string; text: string; at: number; target?: string; replyTo?: string; refs?: string[]; sent: { target: string; text: string }[]; done?: boolean; steered?: boolean; noted?: string; seen?: boolean; gathered?: boolean; owner?: boolean; deep?: true; held?: string[]; last?: string; unmatched?: boolean; deferred?: boolean; cancelled?: boolean; told?: string[]; retry?: boolean; from?: string; handback?: true; handedId?: string; quiet?: true; bookkeeping?: true; fallback?: string; laterRefused?: true; run?: RunLabel; steeredSent?: string[] };
+export type Prompt = { key: string; text: string; at: number; target?: string; replyTo?: string; refs?: string[]; quoted?: string[]; sent: { target: string; text: string }[]; done?: boolean; steered?: boolean; noted?: string; seen?: boolean; gathered?: boolean; owner?: boolean; deep?: true; held?: string[]; last?: string; unmatched?: boolean; deferred?: boolean; cancelled?: boolean; told?: string[]; retry?: boolean; from?: string; handback?: true; handedId?: string; quiet?: true; bookkeeping?: true; fallback?: string; laterRefused?: true; run?: RunLabel; steeredSent?: string[] };
 /** An owner message the gateway delivered (or, from the inbox log, delivered before this process started). */
 export type OwnerMessage = { target: string; replyTo?: string; at: number; prompt?: Prompt };
-export type Pending = { text: string; at?: number; target?: string; replyTo?: string; refs?: string[]; deferred?: boolean; from?: string; handback?: true; handedId?: string; quiet?: true; bookkeeping?: true; fallback?: string; run?: RunLabel };
+export type Pending = { text: string; at?: number; target?: string; replyTo?: string; refs?: string[]; quoted?: string[]; deferred?: boolean; from?: string; handback?: true; handedId?: string; quiet?: true; bookkeeping?: true; fallback?: string; run?: RunLabel };
 /** A worker and the request it was spawned for (`handedId`: the hand-over, when that request is handed work). `also`: follow-ups deferred to it; `receipted`: its line was posted; `delivered`: an answer from its result went out; `read`: its result was read in a run that did not answer it. */
 export type WorkLink = { id: string; target: string; replyTo?: string; handedId?: string; at: number; description?: string; also?: string[]; receipted?: boolean; delivered?: boolean; read?: boolean; cancelled?: boolean };
 /** A request waiting on background work, for the gateway's silent-wait check (hub/waitcheck.ts). */
 export type OpenRequest = { target: string; replyTo?: string; from?: string; handback?: true; bookkeeping?: true; omp?: true; at: number; workers: { id: string; name?: string; description?: string }[] };
 /** One of this session's background workers, as hub/bgwork.ts lists it (running oldest first, then recently finished newest first). */
 export type WorkRow = { id: string; description?: string; status: "running" | "stalled" | "done" | "failed"; target?: string; replyTo?: string; startedAt: number; endedAt?: number };
-export type Reply = { target: string; replyTo?: string; refs?: string[]; owner?: boolean; deep?: true; from?: string; handback?: true; handedId?: string; quiet?: true; bookkeeping?: true; fallback?: string; run?: RunLabel }; // deep: the owner's own words ask for deeper reasoning on this turn (hub/ultrathink.ts); fallback: the answer a rewrite turn replaces, posted as it was if that turn writes nothing; quiet: a system check, see deps.quietNote; refs: every message merged into this prompt
+export type Reply = { target: string; replyTo?: string; refs?: string[]; quoted?: string[]; owner?: boolean; deep?: true; from?: string; handback?: true; handedId?: string; quiet?: true; bookkeeping?: true; fallback?: string; run?: RunLabel }; // deep: the owner's own words ask for deeper reasoning on this turn (hub/ultrathink.ts); fallback: the answer a rewrite turn replaces, posted as it was if that turn writes nothing; quiet: a system check, see deps.quietNote; refs: every message merged into this prompt
 /** A worker's result the session was just woken with: `in` is the prompted turn it landed in, `waited` that the run it woke said [later]. */
 export type Woke = { id: string; at: number; in?: Prompt; waited?: boolean };
 /** A turn that ran from a delivered prompt, oldest first: a worker belongs to the turn it was spawned in. */
@@ -142,6 +144,96 @@ export const LINK_MAX_AGE_MS = 24 * 3600_000;
 export const MAX_LINKS = 300;
 export const REPORT_NOTE_CHARS = 3000;
 /** A replayed prompt's text: its stored join note may name a worker that finished long ago; it names one of its conversation still running, or goes. */
+export const matchesPrompt = (p: Pick<Prompt, "replyTo" | "refs">, id: string): boolean => p.replyTo === id || p.refs?.includes(id) === true;
+
+export type ReplyResolution = { replyTo?: string; correctedFrom?: string; reason?: "quoted" | "worker" };
+
+type LinkState = {
+	woke: Woke[];
+	links: ReadonlyMap<string, WorkLink>;
+	deferred: readonly Prompt[];
+	tiedOpen: (l: WorkLink) => Prompt[];
+	isAnswered: (id?: string) => boolean;
+};
+
+export function findResultFor(target: string, s: LinkState): string | undefined {
+	for (const w of s.woke) {
+		if (w.in || Date.now() - w.at > ORPHAN_MAX_AGE_MS) continue;
+		const l = s.links.get(w.id), open = l ? s.tiedOpen(l)[0] : undefined;
+		if (!l || l.delivered || l.cancelled || !sameConv(l.target, target) || open?.from || (!open && l.handedId && s.deferred.some(d => d.from && dispatchOf(d) === l.handedId))) continue;
+		const id = open?.replyTo ?? (s.isAnswered(l.replyTo) ? undefined : l.replyTo);
+		if (id) return id;
+	}
+	return undefined;
+}
+
+export function pickNextResult(s: LinkState & { work: readonly WorkRow[] }): WorkLink | undefined {
+	const openWake = s.woke.findIndex(w => {
+		if (w.in || Date.now() - w.at > ORPHAN_MAX_AGE_MS) return false;
+		const l = s.links.get(w.id);
+		return Boolean(l && !l.delivered && !l.cancelled && (s.tiedOpen(l).length > 0 || (!l.handedId && l.replyTo !== undefined && !s.isAnswered(l.replyTo))));
+	});
+	if (openWake >= 0) return s.links.get(s.woke.splice(openWake, 1)[0]!.id);
+	for (let i = s.woke.findIndex(w => !w.in); i >= 0; i = s.woke.findIndex(w => !w.in)) {
+		const w = s.woke.splice(i, 1)[0]!;
+		const l = s.links.get(w.id);
+		if (l && !l.delivered && Date.now() - w.at <= ORPHAN_MAX_AGE_MS) return l;
+	}
+	return s.work
+		.filter(w => (w.status === "done" || w.status === "failed") && w.endedAt !== undefined)
+		.sort((a, b) => a.endedAt! - b.endedAt!)
+		.map(w => s.links.get(w.id))
+		.find(l => l && !l.delivered && !l.read && s.tiedOpen(l).length > 0);
+}
+
+export function resolveSendReplyTo(
+	target: string,
+	replyTo: string | undefined,
+	s: LinkState & {
+		current?: Prompt;
+		prompts: readonly Prompt[];
+		openDeferred: readonly Prompt[];
+		resultFor: (target: string) => string | undefined;
+	},
+): ReplyResolution {
+	const openIn = [
+		...(s.current && !s.current.done && !s.current.cancelled && !s.current.from && s.current.target && sameConv(s.current.target, target) ? [s.current] : []),
+		...s.prompts.filter(p => !p.done && !p.cancelled && !p.from && p.target && sameConv(p.target, target)),
+		...s.openDeferred.filter(d => !d.from && d.target && sameConv(d.target, target)),
+	];
+	if (replyTo) {
+		for (const w of s.woke) {
+			if (w.in || Date.now() - w.at > ORPHAN_MAX_AGE_MS) continue;
+			const l = s.links.get(w.id);
+			if (!l || l.delivered || l.cancelled || !sameConv(l.target, target)) continue;
+			const hit = s.tiedOpen(l).find(d => !d.from && d.quoted?.includes(replyTo) && d.replyTo && !s.isAnswered(d.replyTo));
+			if (hit?.replyTo && hit.replyTo !== replyTo) return { replyTo: hit.replyTo, correctedFrom: replyTo, reason: "quoted" };
+		}
+		const rebound = openIn.findLast(p => p.quoted?.includes(replyTo) && p.replyTo && !s.isAnswered(p.replyTo))?.replyTo;
+		if (rebound && rebound !== replyTo) return { replyTo: rebound, correctedFrom: replyTo, reason: "quoted" };
+		const isOpen =
+			!s.isAnswered(replyTo) &&
+			(openIn.some(p => matchesPrompt(p, replyTo)) ||
+				s.woke.some(w => {
+					if (w.in || Date.now() - w.at > ORPHAN_MAX_AGE_MS) return false;
+					const l = s.links.get(w.id);
+					if (!l || l.delivered || l.cancelled || !sameConv(l.target, target)) return false;
+					if (l.handedId && s.deferred.some(d => d.from && dispatchOf(d) === l.handedId)) return false;
+					return l.replyTo === replyTo || l.also?.includes(replyTo) === true;
+				}));
+		if (!s.current && !isOpen) {
+			const woken = s.resultFor(target);
+			if (woken) return { replyTo: woken, correctedFrom: replyTo, reason: "worker" };
+		}
+		return { replyTo };
+	}
+	if (!s.current) {
+		const woken = s.resultFor(target);
+		if (woken) return { replyTo: woken, reason: "worker" };
+	}
+	return {};
+}
+
 export const rejoin = (deps: PromptDeps, p: Pending): string => {
 	const lines = p.text.split("\n");
 	const at = lines.findIndex(l => deps.hasJoinNote?.(l));
