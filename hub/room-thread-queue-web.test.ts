@@ -23,7 +23,9 @@ const { waitFor, ev, run } = on(view);
 const mount = (code: string) => run(`const box = document.getElementById("rt-test") || document.body.appendChild(Object.assign(document.createElement("div"), { id: "rt-test" })); box.replaceChildren(${code})`);
 
 await view.navigate(`${hub.origin}/`);
-await waitFor(`typeof kkQueueItem === "function" && typeof cmQueueCard === "function" && RA.loaded`);
+await waitFor(`typeof loadChunk === "function" && typeof cmQueueCard === "function" && RA.loaded`);
+await run(`loadChunk("kakao")`);
+await waitFor(`typeof kkQueueItem === "function"`);
 
 test("a KakaoTalk room draft is the queue card, bare but for its 첨부 줄, and 보내기 posts send with the hash of the version shown", async () => {
 	await mount(`rqItemCard(kkQueueItem({ code: "KROOM01" }), { bare: true })`);
