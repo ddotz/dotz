@@ -124,7 +124,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	let pendingRestart = "";
 	// A model/effort change made while a turn or a compaction ran: switched in place at turn_end / when the compaction ends (applyModelChange).
 	let pendingModel = false;
-	let turnsSinceStart = 0, joinNext = false, inBootstrap = false, bootstrapPrefix = "", bootstrapSeed = "";
+	let turnsSinceStart = 0, joinNext = false, inBootstrap = false, bootstrapPrefix = "", bootstrapLater = "";
 	let lastTurnEnd = Date.now();
 	let keepalives = 0;
 	let inKeepalive = false;
@@ -385,6 +385,7 @@ export function createOrchestrator(opts: OrchOpts) {
 					transientTimer = undefined;
 					break;
 				case "turn_end":
+					if (bootstrapPrefix) bootstrapPrefix = bootstrapLater = "";
 					inBootstrap = false;
 					orch.status = orch.status === "rate-limited" ? "rate-limited" : "idle";
 					orch.resuming = false;
@@ -421,6 +422,7 @@ export function createOrchestrator(opts: OrchOpts) {
 					onWorkersSpawned(ev.workers);
 					break;
 				case "workers_done":
+					inBootstrap = false;
 					onWorkersDone(ev.ids);
 					if (orch.status === "idle" && orch.ctx.compaction.state === "queued") setTimeout(() => orch.status === "idle" && flushCompact(orch.ctx, compaction.port), 200);
 					break;
@@ -430,22 +432,22 @@ export function createOrchestrator(opts: OrchOpts) {
 				case "user": {
 					const owed = startedIndex(unstarted, ev.text);
 					if (owed >= 0) unstarted.splice(owed, 1);
-					if (bootstrapPrefix && ev.text.startsWith(bootstrapPrefix)) {
+					const t = ev.text.trimStart();
+					if (bootstrapPrefix && t.startsWith(bootstrapPrefix)) {
 						inBootstrap = true;
 						bootstrapPrefix = "";
-					} else if (inBootstrap && bootstrapSeed && ev.text.startsWith(bootstrapSeed)) {
-						bootstrapSeed = "";
-					} else {
-						inBootstrap = false;
-						bootstrapPrefix = bootstrapSeed = "";
-					}
-					if (!isResumeNote(ev.text) && onPrompt(ev.text) === true) proc?.abort();
+						if (bootstrapLater && t.includes(bootstrapLater)) bootstrapLater = "";
+					} else if ((bootstrapLater && t.startsWith(bootstrapLater)) || t.startsWith(PROBE_TEXT)) {
+						inBootstrap = true;
+						bootstrapPrefix = bootstrapLater = "";
+					} else (inBootstrap = false, bootstrapPrefix = bootstrapLater = "");
+					if (!inBootstrap && !isResumeNote(ev.text) && onPrompt(ev.text) === true) proc?.abort();
 					break;
 				}
 				case "assistant":
-					if (ev.text) {
+					if (ev.text && !inBootstrap) {
 						orch.lastText = stripLater(ev.text) || LATER_LINE;
-						if (!inBootstrap) onText(ev.text);
+						onText(ev.text);
 					}
 					if (ev.text && (ev.stop === "stop" || ev.stop === "length")) {
 						if (inBootstrap) log(`${who} dropped bootstrap reply (${ev.text.length} chars): ${ev.text.slice(0, 80)}`);
@@ -771,7 +773,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			clearInterval(ticker);
 			orch.status = "stopped";
 			inBootstrap = false;
-			bootstrapPrefix = bootstrapSeed = "";
+			bootstrapPrefix = bootstrapLater = "";
 			stuck.reset();
 			promptSync.reset();
 			if (adapter?.caps.subagents === "live") endSubagents(opts.source);
@@ -791,7 +793,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			setTimeout(() => stopping || start(), 10_000);
 		});
 		inBootstrap = false;
-		bootstrapPrefix = bootstrapSeed = "";
+		bootstrapPrefix = bootstrapLater = "";
 		if (!resume) {
 			retainNext = false; // a fresh session's start prompt (and handover) already carries it
 			asksNext = false;
@@ -807,9 +809,9 @@ export function createOrchestrator(opts: OrchOpts) {
 			const lead = rotate ? handover(runtime, prior!) : seed;
 			const later = lead + (asks ? `${rotate || seed ? "\n\n" : ""}${asks}` : "");
 			if (later) proc.send(later, "steer");
-			if (!rotate && !asks && !joinNext) {
-				bootstrapPrefix = recall.slice(0, 200);
-				bootstrapSeed = seed.slice(0, 120);
+			if (!joinNext && !switched?.again) {
+				bootstrapPrefix = recall.trimStart().slice(0, 200);
+				bootstrapLater = later.trimStart().slice(0, 120);
 			}
 			if (rotate) nightly.started(lead.length);
 		} else (asksNext = true, joinNext = false);

@@ -313,3 +313,76 @@ test("a summary that is not stale rotates at once with no compaction", async () 
 	s.o.stop();
 	await flush();
 });
+
+test("internal handover rotation drops confirmation chatter and preserves lastText across merged and split user frames, while held/replayed owner turns and worker wakes still deliver", async () => {
+	for (const merged of [true, false]) {
+		const s = await setup();
+		s.q.deliver(inbox("m-prev", "이전 요청"), { target: "web", replyTo: "m-prev", owner: true });
+		const prevText = s.agent().sent.findLast(m => m.text.includes("msg=m-prev"))!.text;
+		await s.turn({ type: "user", text: prevText }, { type: "assistant", text: "이전 요청 완료했어요.", stop: "stop" });
+		await Promise.all(s.settling);
+		expect(s.o.orch.lastText).toBe("이전 요청 완료했어요.");
+		s.posts.length = 0;
+
+		await s.quiet();
+		expect(s.o.nightlyHandover(50e6)).toBeDefined();
+		s.q.deliver(inbox("m-after", "회전 중 요청"), { target: "web", replyTo: "m-after", owner: true });
+		await flush();
+		const fresh = s.agent();
+		const [recall, later] = fresh.sent;
+		expect(recall?.mode).toBe("prompt");
+		expect(later?.mode).toBe("steer");
+		expect(later?.text).toContain("[handover]");
+		const heldPrompt = fresh.sent.find(m => m.text.includes("msg=m-after"))!.text;
+
+		const userFrames: AgentEvent[] = merged
+			? [{ type: "user", text: `${recall!.text}\n\n${later!.text}` }]
+			: [{ type: "user", text: recall!.text.trim() }, { type: "user", text: later!.text.trim() }];
+		await fresh.push(
+			{ type: "session", ref: join(s.dir, "session.jsonl") },
+			{ type: "turn_start" },
+			...userFrames,
+			{ type: "assistant", text: "`state.json`을 갱신해 두었고, 미응답 오너 메시지는 없어 대기합니다.", stop: "stop" },
+			{ type: "turn_end" },
+		);
+		await Promise.all(s.settling);
+		expect(s.posts).toEqual([]);
+		expect(s.o.orch.lastText).toBe("이전 요청 완료했어요.");
+
+		await fresh.push(
+			{ type: "turn_start" },
+			{ type: "user", text: heldPrompt },
+			{ type: "assistant", text: "회전 중 요청 처리했어요.", stop: "stop" },
+			{ type: "turn_end" },
+		);
+		await Promise.all(s.settling);
+		expect(s.posts).toEqual([["web", "회전 중 요청 처리했어요.", "m-after"]]);
+		expect(s.o.orch.lastText).toBe("회전 중 요청 처리했어요.");
+		s.o.stop();
+		await flush();
+	}
+});
+
+test("a worker completing during a rotated handover turn still delivers its answer to the deferred request", async () => {
+	const s = await setup();
+	await deferred(s, "m-wrot");
+	await s.quiet();
+	expect(s.o.nightlyHandover(50e6)).toBeDefined();
+	await flush();
+	const fresh = s.agent();
+	const [recall, later] = fresh.sent;
+	await fresh.push(
+		{ type: "session", ref: join(s.dir, "session.jsonl") },
+		{ type: "turn_start" },
+		{ type: "user", text: recall!.text.trim() },
+		{ type: "user", text: later!.text.trim() },
+		{ type: "workers_done", ids: ["st_move"] },
+		{ type: "assistant", text: "워커 작업 끝났어요.", stop: "stop" },
+		{ type: "turn_end" },
+	);
+	await Promise.all(s.settling);
+	expect(s.posts).toEqual([["web", "워커 작업 끝났어요.", "m-wrot"]]);
+	expect(s.o.orch.lastText).toBe("워커 작업 끝났어요.");
+	s.o.stop();
+	await flush();
+});

@@ -127,13 +127,21 @@ test("a restart starts only the orchestrator and replays the open prompts once; 
 	expect(started.at(-1)!.sent.some(s => s.text === o.PROBE_TEXT)).toBe(false);
 
 	replayed = 0;
+	const probeAnswers: string[] = [];
+	o.setAnswerHandlers(() => {}, text => void probeAnswers.push(text));
+	o.orch.lastText = "이전 답";
 	o.resumeAfterError();
 	await flush();
 	expect(started.at(-1)!.sent.filter(s => s.text === o.PROBE_TEXT)).toHaveLength(1);
 
-	started.at(-1)!.push({ type: "assistant", text: "-", stop: "stop" });
+	started.at(-1)!.push({ type: "turn_start" });
+	started.at(-1)!.push({ type: "user", text: o.PROBE_TEXT });
+	started.at(-1)!.push({ type: "assistant", text: "연결 확인됐고 미응답 오너 메시지는 없어 대기합니다.", stop: "stop" });
+	started.at(-1)!.push({ type: "turn_end" });
 	await flush();
 	expect(o.orch.error).toBeUndefined();
+	expect(probeAnswers).toEqual([]);
+	expect(o.orch.lastText).toBe("이전 답");
 });
 
 test("an episode over inside the hold goes to the worklog with no ask and no recovery alert; a repeat within the cooldown waits longer", async () => {

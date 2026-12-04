@@ -260,6 +260,38 @@ test("the owner wait is read from the close of the answer, in the session's own 
 	expect(waitsForOwner("어느 쪽으로 할지 알려 주세요.")).toBe(false);
 });
 
+test("negated or idle-standby sentences naming the owner do not read as waiting for the owner", () => {
+	const standby = [
+		"`state.json`의 항목을 갱신해 두었고, 미응답 오너 메시지는 없어 대기합니다.",
+		"미응답 오너 메시지는 없어 대기합니다.",
+		"처리할 오너 메시지가 없어서 대기해요.",
+		"남은 오너 요청이 없으므로 대기 중입니다.",
+		"오너 메시지가 없고 대기 상태예요.",
+		"새 오너 지시가 없으니 대기할게요.",
+		"추가 오너 메시지 없이 대기 중이에요.",
+		"처리할 오너 메시지가 없는 상태라 대기합니다.",
+		"형 메시지가 아니라 그냥 대기 중이에요.",
+		"오너가 아닌 빌드를 기다리고 있어요.",
+		"형 답을 기다리지 않고 대기해요.",
+		"오너 확인이 필요하지 않아 대기합니다.",
+		"형 지시 말고 다른 작업을 대기 중이에요.",
+		"Not waiting for your reply.",
+		"I am not waiting for the owner.",
+		"We aren't waiting for your reply.",
+		"오너 요청이 없네요, 대기합니다.",
+	];
+	for (const said of standby) {
+		expect(waitsForOwner(said)).toBe(false);
+		expect(runState({ ...base, lastTurnEnd: iso(60_000), lastAnswer: said })).toEqual({ kind: "done", since: iso(60_000) });
+	}
+	for (const realWait of [
+		"형 답이 아직 안 와서 기다리고 있어요.",
+		"오너가 아직 답을 안 줘서 기다려요.",
+		"형, 남은 일은 없고 이제 답을 기다릴게요.",
+		"형 답 없이는 진행 못 해서 기다려요.",
+	]) expect(waitsForOwner(realWait)).toBe(true);
+});
+
 test("a status emoji opening an answer is its tone", () => {
 	const end = iso(1_500_000);
 	expect(waitsForOwner("✅ 형 메시지를 기다려요")).toBe(false);

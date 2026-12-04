@@ -82,6 +82,7 @@ const realSpawn = Bun.spawn;
 const savedCfg = { orchestrator: cfg.orchestrator, lanes: cfg.lanes, models: cfg.models };
 const alerts: string[] = [];
 const notices: string[] = [];
+const answers: string[] = [];
 const realUsable = o.subscriptionCheck.usable;
 let usable: boolean | undefined;
 
@@ -99,7 +100,7 @@ beforeAll(() => {
 	o.subscriptionCheck.usable = async () => usable;
 	o.setNoticeHandler(t => notices.push(t));
 	o.setAlertHandler(t => alerts.push(t));
-	o.setAnswerHandlers(() => {}, () => {});
+	o.setAnswerHandlers(() => {}, t => void answers.push(t));
 	l.setNoticeHandler(() => {});
 	l.setReportHandler(() => {});
 	l.setIdleHandler(() => {});
@@ -128,6 +129,7 @@ async function startOnSubscription(): Promise<FakeAgent> {
 test("simulated 429: API key for the orchestrator only, fresh sessions both ways, return when the limit lifts, one notice each", async () => {
 	rmSync(authFile, { force: true });
 	alerts.length = 0;
+	answers.length = 0;
 	usable = undefined;
 	const sub = await startOnSubscription();
 	expect(current().opts).toMatchObject({ model: "anthropic/claude-opus-5-5:medium", hubSwitches: true });
@@ -149,7 +151,17 @@ test("simulated 429: API key for the orchestrator only, fresh sessions both ways
 	expect(api.agent.texts[0]).toContain("answer it now");
 	expect(alerts.filter(a => a.includes("API key in use"))).toHaveLength(1);
 	log(`step 1  simulated 429 -> ${api.opts.model}, resume=${api.opts.resume ?? "none (fresh session + handover)"}\n        alert: ${alerts.at(-1)}`);
-	await api.agent.push({ type: "session", ref: join(DATA, "api-sim-session-2.jsonl") }, ...answer("일정은 ..."));
+	await api.agent.push(
+		{ type: "session", ref: join(DATA, "api-sim-session-2.jsonl") },
+		{ type: "alive" },
+		{ type: "turn_start" },
+		{ type: "user", text: api.agent.texts[0]! },
+		{ type: "user", text: api.agent.texts[1]! },
+		{ type: "assistant", text: "일정은 ...", stop: "stop" },
+		{ type: "turn_end" },
+	);
+	expect(answers).toEqual(["일정은 ..."]);
+	expect(o.orch.lastText).toBe("일정은 ...");
 
 	// A session started meanwhile runs on the subscription, never on the key.
 	const cwd = join(DATA, "api-sim-lane");
@@ -187,8 +199,19 @@ test("simulated 429: API key for the orchestrator only, fresh sessions both ways
 	log(`step 4  usage report: usable -> ${back.opts.model}, resume=${back.opts.resume ?? "none (fresh session + handover)"}`);
 
 	// The first good turn on the subscription ends the episode: one end notice, and the start was not repeated.
-	await back.agent.push({ type: "session", ref: join(DATA, "api-sim-session-3.jsonl") }, ...answer("돌아왔어요"));
+	await back.agent.push(
+		{ type: "session", ref: join(DATA, "api-sim-session-3.jsonl") },
+		{ type: "alive" },
+		{ type: "turn_start" },
+		{ type: "user", text: back.agent.texts[0]!.trim() },
+		{ type: "user", text: back.agent.texts[1]!.trim() },
+		{ type: "assistant", text: "구독 복귀 확인했고 미응답 오너 메시지는 없어 대기합니다.", stop: "stop" },
+		{ type: "turn_end" },
+	);
+	expect(answers).toEqual(["일정은 ..."]);
+	expect(o.orch.lastText).toBe("일정은 ...");
 	await back.agent.push(...answer("또 답"));
+	expect(answers).toEqual(["일정은 ...", "또 답"]);
 	expect(alerts.filter(a => a.includes("API key in use"))).toHaveLength(1);
 	expect(alerts.filter(a => a.includes("API key no longer in use"))).toHaveLength(1);
 	expect(JSON.stringify(alerts)).not.toContain(KEY);

@@ -110,7 +110,8 @@ const sentencesOf = (body: string): string[] => body.split(/\n+|(?<=[.!?！？�
 const OWNER = "(?<![가-힣])(?:형|오너)", ANSWER = "(?:(?<![응정])답|메시지|지시|말씀|결정|승인|연락)";
 const STANDS = "(?:중|상태)", SAYS = "(?:이에요|예요|입니다|이야)?", HOLDS = "(?:어요?|습니다|을게요?)", WILL = "(?:습니다|어요?)";
 const WAITS = `(?:기다(?:릴게요?|리겠${WILL}|려요?|립니다|리고 있${HOLDS}|리는\\s${STANDS}${SAYS})|대기(?:할게요?|하겠${WILL}|해요|합니다|하고 있${HOLDS}|\\s?${STANDS}${SAYS})?)`;
-const OWNER_WAIT = new RegExp(`(?:${OWNER}(?:(?![가-힣]면\\s)[^\\n.!?]){0,24}?|${ANSWER}[변장]?[을를이가만]?\\s*(?:(?:오길|나길|올 때까지)\\s*)?)(?:${WAITS}(?:\\s*\\([^)]*\\))?[^가-힣]*$|기다리(?:느라|는\\s${STANDS}(?:이라|라|이고)))|\\bwait(?:ing)?\\s+(?:for|on)\\s+(?:the\\s+owner|your|you\\b)`, "iu");
+const OWNER_GAP_STOP = "(?:[가-힣]면\\s|없(?:어|으|고|는|기|지|음|다|습|네|이(?![가-힣]))|아니(?:라|어|고|면|지|니|므로)|아닌|않(?:고|아|으|는|은|지|기|다|습)|(?<![가-힣])말고|무관하)";
+const OWNER_WAIT = new RegExp(`(?:${OWNER}(?:(?!${OWNER_GAP_STOP})[^\\n.!?]){0,24}?|${ANSWER}[변장]?[을를이가만]?\\s*(?:(?:오길|나길|올 때까지)\\s*)?)(?:${WAITS}(?:\\s*\\([^)]*\\))?[^가-힣]*$|기다리(?:느라|는\\s${STANDS}(?:이라|라|이고)))|(?<!(?:\\bnot|n't|\\bnever|\\bno\\s+longer)\\s+)\\bwait(?:ing)?\\s+(?:for|on)\\s+(?:the\\s+owner|your|you\\b)`, "iu");
 // What it can only do once he has written: his message must come first, or it promises to go on after his answer ("답 오면 이어갈게요").
 const OWNER_FIRST = new RegExp(`${OWNER}[^\\n.!?]{0,24}?${ANSWER}[이가은는을를]?\\s*(?:와야|있어야)`, "u");
 const ANSWER_THEN = new RegExp(`${ANSWER}[이가은는을를]?\\s*(?:와야|오면|있어야|있으면|받으면)`, "u");

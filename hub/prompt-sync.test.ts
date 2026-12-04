@@ -400,11 +400,14 @@ test("agy stale resumed session auto-rotates to upgrade systemPrompt once idle a
 	const freshBaseline = planPromptSync({ runtime: agy, contract: fullContract, imageNote: msg().imageGenNote(AGY_IMAGE_MODEL), resume: false }).baseline!;
 	writeFileSync(ws.stateFile, JSON.stringify({ key: "ch:stale-up", sessionFile: ws.sessionFile, runtime: "agy", model: curModel, activeModel: curModel, promptSync: { contract: freshBaseline.contract, runtime: freshBaseline.runtime } }));
 	const stale = mod.createOrchestrator({ key: "ch:stale-up", stateFile: ws.stateFile, source: "conv:ch:stale-up", keepalive: false, asks: false, env: { DOTZ_CONV: "ch:stale-up" }, restBlocked: () => false });
+	const answers: string[] = [];
+	stale.setAnswerHandlers(() => {}, text => void answers.push(text));
 	instances.push(stale);
 
 	stale.deliver("[dotz inbox] ch:stale-up hi", true);
 	const a1 = started.at(-1)!;
-	await a1.push({ type: "session", ref: ws.sessionFile }, { type: "turn_start" }, { type: "assistant", text: "ok", stop: "stop" }, { type: "turn_end" });
+	await a1.push({ type: "session", ref: ws.sessionFile }, { type: "turn_start" }, { type: "user", text: "[dotz inbox] ch:stale-up hi" }, { type: "assistant", text: "ok", stop: "stop" }, { type: "turn_end" });
+	expect(answers).toEqual(["ok"]);
 	await advance(REST_QUIET_MS - 60_000);
 	expect(started.at(-1)).toBe(a1);
 
@@ -413,7 +416,15 @@ test("agy stale resumed session auto-rotates to upgrade systemPrompt once idle a
 	expect(a2).not.toBe(a1);
 	expect(a2.opts.resume).toBeUndefined();
 	expect(a2.sent.map(s => s.text).join("\n")).toContain("[handover]");
-	await a2.push({ type: "session", ref: upgradedFile }, { type: "turn_start" }, { type: "assistant", text: "-", stop: "stop" }, { type: "turn_end" });
+	await a2.push(
+		{ type: "session", ref: upgradedFile },
+		{ type: "turn_start" },
+		{ type: "user", text: a2.sent.map(s => s.text).join("\n\n") },
+		{ type: "assistant", text: "`state.json`을 갱신해 두었고, 미응답 오너 메시지는 없어 대기합니다.", stop: "stop" },
+		{ type: "turn_end" },
+	);
+	expect(answers).toEqual(["ok"]);
+	expect(stale.orch.lastText).toBe("ok");
 
 	const countAfterUpgrade = started.length;
 	await advance(REST_QUIET_MS + 5 * 60_000);

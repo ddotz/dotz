@@ -206,6 +206,7 @@ test("a fresh session started without a message drops a stray bootstrap reply an
 		{ type: "turn_end" },
 	);
 	expect(answers).toEqual([]);
+	expect(o.orch.lastText).toBe("");
 	o.deliver("[dotz inbox] ch:boot real request", false);
 	await a.push(
 		{ type: "turn_start" },
@@ -214,6 +215,7 @@ test("a fresh session started without a message drops a stray bootstrap reply an
 		{ type: "turn_end" },
 	);
 	expect(answers).toEqual(["처리 완료했어요."]);
+	expect(o.orch.lastText).toBe("처리 완료했어요.");
 	o.stop();
 	await advance(1000);
 });
