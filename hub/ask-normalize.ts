@@ -61,7 +61,11 @@ function optionOf(body: string, headed = false): Option | undefined {
 	if (headed && s && [...s].length > MAX_LABEL) {
 		const [, first, more] = /^(.+?)[.。]\s+(.+)$/.exec(s) ?? [];
 		if (first && [...first].length <= MAX_LABEL) [s, desc] = [first, desc || more!];
-		else [s, desc] = [[...s].slice(0, MAX_LABEL).join("").replace(/\s+\S*$/, ""), desc || s];
+		else {
+			let cut = [...s].slice(0, MAX_LABEL).join("").replace(/\s+\S*$/, "");
+			if ((cut.match(/`/g)?.length ?? 0) % 2 === 1) cut = cut.slice(0, cut.lastIndexOf("`")).trim() || cut.replace(/`/g, "");
+			[s, desc] = [cut, desc || s];
+		}
 	}
 	return !s || (!headed && ([...s].length > MAX_LABEL || NOT_LABEL.test(s))) ? undefined : { label: s, desc, rec, detail };
 }
@@ -145,17 +149,17 @@ function blockLines(f: Found): string[] {
 }
 
 // "1) 보내기 / 2) 고치기 / 3) 보내지 않기" on one line of an [ask]: no parser reads a row, and the [ask] vouches that it is the choice.
-const OPTION_ROW = /^\s*1[.)]\s*\S.*\s[/|·]\s*2[.)]\s*\S/;
+const OPTION_ROW = new RegExp(`^\\s*(?:\\*\\*\\s*)?(?:\\(1\\)|1[.)]|①)\\s*\\S.*\\s[/|·]\\s*(?:\\*\\*\\s*)?(?:\\(2\\)|2[.)]|②)\\s*\\S`);
 function rowToHead(text: string): string {
-	if (!/\[ask\]/i.test(text) || !/[/|·]\s*2[.)]/.test(text)) return text;
+	if (!/\[ask\]/i.test(text) || !/[/|·]\s*(?:\*\*\s*)?(?:\(2\)|2[.)]|②)/.test(text)) return text;
 	const { tone, head, rest } = splitTone(text);
 	const lines = rest.split("\n");
 	const fenced = fenceMap(lines);
 	const at = lines.findIndex((l, i) => !fenced[i] && OPTION_ROW.test(l));
 	if (tone !== "ask" || at < 0 || lines.some((l, i) => !fenced[i] && DECISION_HEAD.test(l))) return text;
-	const items = lines[at]!.split(/\s[/|·]\s*(?=\d[.)])/).map(x => x.replace(/^\s*\d[.)]\s*/, "").trim());
-	if (items.length > 4 || items.some(x => !x)) return text;
-	lines.splice(at, 1, `결정: ${FILLER_QUESTIONS.ko}`, ...items.map((x, i) => `**${i + 1}) ${x}**`));
+	const options = splitInlineOptions(lines[at]!.trim(), true);
+	if (!options) return text;
+	lines.splice(at, 1, `결정: ${FILLER_QUESTIONS.ko}`, ...headedLines(options.map(option => ({ option, raw: "", sameLine: !!option.desc }))));
 	return `${head}${lines.join("\n")}`;
 }
 
@@ -176,10 +180,106 @@ export const normalizeHeaded = (text: string): string => stripRecommendMark(cano
 const HEAD_DRESS = /^\s*(?:#{1,6}\s+)?(?:\*\*)?\s*(?:\d[.)]\s+)?(결정|decision)(?:\s*(?:이\s*)?(?:필요(?:해요|합니다)?|needed))?(\s*#?\d{1,2})?\s*(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(.*?)\s*(?:\*\*)?\s*$/i;
 const BARE_HEADING = /^\s*(?:#{1,6}\s+|\*\*)\s*(?:결정\s*(?:이\s*)?필요(?:해요|합니다)?|decision needed)\s*(?:\*\*)?\s*[:：]?\s*(?:\*\*)?\s*(.*)$/i;
 const CIRCLED = "①②③④⑤⑥⑦⑧⑨";
-const HEADED_OPTION = new RegExp(`^\\s*(?:\\*\\*)?\\s*(?:(\\d{1,2})(?:\\)|\\.(?!\\d))|([${CIRCLED}]))\\s*(.+)$`);
+const HEADED_OPTION = new RegExp(`^\\s*(?:\\*\\*)?\\s*(?:\\((\\d{1,2})\\)|(\\d{1,2})(?:\\)|\\.(?!\\d))|([${CIRCLED}]))\\s*(.+)$`);
+const headedMatch = (line: string): { num: number; body: string } | undefined => {
+	const m = HEADED_OPTION.exec(line);
+	if (!m) return undefined;
+	const num = m[1] ? Number(m[1]) : m[2] ? Number(m[2]) : CIRCLED.indexOf(m[3]!) + 1;
+	return { num, body: m[4]! };
+};
 const CANON_OPTION = /^\s*(?:\*\*)?\s*\d{1,2}\)\s*[^*\s][^*]*(?:\*\*)?\s*$/;
 const QUOTED = /^\s*[>|]/;
 const ASKS_ANYTHING = /[?？]|까요|나요|주세요/;
+const PAST_DECISION_KO = /(?:했|됐|였|었|았)(?:어요|습니다|다)\s*[.!]?$/;
+const PAST_DECISION_EN = /^\s*decision\s*[:：]\s*(?:kept|chose|decided|selected|confirmed|settled|merged|dropped|moved)\b.*[.!]$/i;
+const isPastDecision = (line: string): boolean => !ASKS_ANYTHING.test(line) && !ASKS_FOR.test(line) && (PAST_DECISION_KO.test(line) || PAST_DECISION_EN.test(line));
+const maskCode = (s: string): string => s.replace(/`[^`]*`/g, m => "x".repeat(m.length));
+const MAX_INLINE_OPTIONS = 4;
+const INLINE_OPEN = /^(?:\*\*\s*)?(?:(\(1\))|(1\))|(1\.(?!\d))|(①))(?:\*\*)?\s+/;
+const INLINE_SPLIT_START = new RegExp(`(?:\\s*[—–-]\\s*|\\s*[:：]\\s*|\\s+\\(\\s*|\\s+)(?=(?:\\*\\*\\s*)?(?:\\(1\\)|1\\)|1\\.(?!\\d)|①)(?:\\*\\*)?\\s+\\S)`, "g");
+
+function inlineNextRe(style: "paren" | "close" | "dot" | "circle", k: number, strictSep: boolean): RegExp {
+	const sep = strictSep || style === "close" || style === "dot" ? "\\s*[/|·;]\\s*" : "(?:\\s*[/|·,;]\\s*|\\s+)";
+	const mark = style === "paren" ? `\\(${k}\\)` : style === "close" ? `${k}\\)` : style === "dot" ? `${k}\\.(?!\\d)` : CIRCLED[k - 1]!;
+	return new RegExp(`${sep}(?:\\*\\*\\s*)?${mark}(?:\\*\\*)?\\s+`);
+}
+
+function splitInlineOptions(raw: string, strictSep = false): Option[] | undefined {
+	const trimmed = raw.trim();
+	const masked = maskCode(trimmed);
+	const open = INLINE_OPEN.exec(masked);
+	if (!open) return undefined;
+	const style = open[1] ? "paren" : open[2] ? "close" : open[3] ? "dot" : "circle";
+	const items: string[] = [];
+	let pos = open[0].length;
+	for (let k = 2; k <= MAX_INLINE_OPTIONS + 1; k++) {
+		const m = inlineNextRe(style, k, strictSep).exec(masked.slice(pos));
+		if (!m) break;
+		items.push(trimmed.slice(pos, pos + m.index).trim());
+		pos += m.index + m[0].length;
+	}
+	items.push(trimmed.slice(pos).trim());
+	if (items.length < 2 || items.length > MAX_INLINE_OPTIONS || items.some(x => !x)) return undefined;
+	const options: Option[] = [];
+	for (const item of items) {
+		const opt = boldOption(item) ?? optionOf(item, true);
+		if (!opt || /^\d{1,2}[.)]?$/.test(opt.label)) return undefined;
+		options.push(opt);
+	}
+	return options;
+}
+
+function unwrapOuterParen(opts: string): string | undefined {
+	if (!opts.endsWith(")")) return undefined;
+	const masked = maskCode(opts);
+	let depth = 1;
+	for (let i = 0; i < masked.length; i++) {
+		if (masked[i] === "(") depth++;
+		else if (masked[i] === ")") depth--;
+		if (depth === 0) return i === masked.length - 1 ? opts.slice(0, -1).trim() : undefined;
+	}
+	return undefined;
+}
+
+function inlineHeaded(headText: string): { title: string; list: Headed[] } | undefined {
+	if (isPastDecision(headText)) return undefined;
+	const masked = maskCode(headText);
+	const starts: number[] = [];
+	for (const m of masked.matchAll(INLINE_SPLIT_START)) starts.push(m.index! + m[0].length);
+	for (const at of starts.reverse()) {
+		let before = headText.slice(0, at).trimEnd();
+		let optsRaw = headText.slice(at).trim();
+		if (before.endsWith("(")) {
+			const unwrapped = unwrapOuterParen(optsRaw);
+			if (!unwrapped) continue;
+			before = before.slice(0, -1).trimEnd();
+			optsRaw = unwrapped;
+		}
+		const title = before.replace(/\s*[—–\-:：]\s*$/, "").trim();
+		if ([...title].length < 2) continue;
+		const options = splitInlineOptions(optsRaw);
+		if (!options) continue;
+		return { title, list: options.map(option => ({ option, raw: "", sameLine: !!option.desc })) };
+	}
+	return undefined;
+}
+
+function readInlineRow(lines: string[], fenced: boolean[], from: number): { list: Headed[]; lead: string[]; end: number } | undefined {
+	const lead: string[] = [];
+	for (let i = from; i < lines.length; i++) {
+		const line = lines[i]!;
+		if (!line.trim()) {
+			if (lead.length) break;
+			continue;
+		}
+		if (fenced[i] || QUOTED.test(line) || HEAD_DRESS.test(line) || D_CLOSE.test(line) || META.test(line) || RECOMMEND_LINE.test(line)) break;
+		const options = splitInlineOptions(line.trim());
+		if (options) return { list: options.map(option => ({ option, raw: "", sameLine: !!option.desc })), lead, end: i + 1 };
+		if (lead.length >= MAX_LEAD) break;
+		lead.push(line.trim());
+	}
+	return undefined;
+}
 const MAX_HEADED = 9;
 // A recommendation at the end of a list is the message going on, not one more option.
 const RECOMMEND_LINE = /^\s*[-*•]\s+(?:\*\*)?추천\s*[:：]/;
@@ -196,7 +296,7 @@ function nestedHead(lines: string[], i: number): string[] | null {
 }
 type Headed = { option: Option; raw: string; sameLine: boolean };
 const MAX_LEAD = 3;
-const BOLD_OPTION = /^\*\*\s*(?:\d{1,2}[.)]\s*)?([^*]+?)\s*\*\*\s*(?:[:：]\s*|[-–—]\s+)?(.*)$/;
+const BOLD_OPTION = /^\*\*\s*(?:\(\d{1,2}\)\s*|\d{1,2}[.)]\s*)?([^*]+?)\s*\*\*\s*(?:[:：]\s*|[-–—]\s+)?(.*)$/;
 // `**1) name**: what happens` or `**1) name** what happens`, with or without a list marker: the bold text is the name, the rest its description.
 function boldOption(line: string): Option | undefined {
 	const m = BOLD_OPTION.exec(line.trim().replace(/^[-*•]\s+/, ""));
@@ -219,12 +319,12 @@ function readHeaded(lines: string[], fenced: boolean[], from: number): { list: H
 			continue;
 		}
 		if (fenced[i] || QUOTED.test(line) || HEAD_DRESS.test(line) || D_CLOSE.test(line) || META.test(line) || RECOMMEND_LINE.test(line)) break;
-		const n = HEADED_OPTION.exec(line), b = n ? null : BULLET.exec(line);
+		const n = headedMatch(line), b = n ? null : BULLET.exec(line);
 		const at = line.length - line.trimStart().length;
-		const num = n ? (n[1] ? Number(n[1]) : CIRCLED.indexOf(n[2]!) + 1) : 0;
+		const num = n ? n.num : 0;
 		const isNext = list.length ? (numbered ? num === list.length + 1 : !!b && at <= indent) : !!n ? num === 1 : !!b;
 		if (isNext) {
-			const option = boldOption(line) ?? optionOf(n ? n[3]! : b![1]!.replace(LETTERED, "").replace(/^\d{1,2}[.)]\s+/, ""), true);
+			const option = boldOption(line) ?? optionOf(n ? n.body : b![1]!.replace(LETTERED, "").replace(/^(?:\(\d{1,2}\)|\d{1,2}[.)])\s+/, ""), true);
 			if (!option || /^\d{1,2}[.)]?$/.test(option.label)) return undefined;
 			if (!list.length) [numbered, indent] = [!!n, at];
 			list.push({ option, raw: line, sameLine: !!option.desc });
@@ -244,7 +344,7 @@ function readHeaded(lines: string[], fenced: boolean[], from: number): { list: H
 	// Bullets, a blank line, then "1)" options: the bullets are the card's evidence and the numbered list is its options.
 	let j = end;
 	while (!numbered && list.length && j < lines.length && !lines[j]!.trim()) j++;
-	if (j > end && !fenced[j] && HEADED_OPTION.exec(lines[j]!)?.[1] === "1") {
+	if (j > end && !fenced[j] && headedMatch(lines[j]!)?.num === 1) {
 		const after = readHeaded(lines, fenced, j);
 		if (after?.numbered) return { ...after, lead: [...lines.slice(from, end).filter(l => l.trim()).map(l => l.trim()), ...after.lead] };
 	}
@@ -274,16 +374,23 @@ function canonHeaded(text: string, mark = true): string {
 		}
 		const got = readHeaded(lines, fenced, i + 1);
 		// Bullets under a statement are a report of what was decided, not a question.
-		if (!got || (!got.numbered && tone !== "ask" && !ASKS_ANYTHING.test(m[3]))) {
+		const multi = got && (got.numbered || tone === "ask" || ASKS_ANYTHING.test(m[3])) ? got : undefined;
+		const inline = !multi ? inlineHeaded(m[3]) : undefined;
+		const row = !multi && !inline ? readInlineRow(lines, fenced, i + 1) : undefined;
+		if (!multi && !inline && !row) {
 			out.push(lines[i]!);
 			continue;
 		}
 		blocks++;
-		const label = `${m[1]!.replace(/^d/, "D")}${m[2] ?? ""}: ${m[3]}`;
-		const next = lines.slice(got.end).find(l => l.trim());
-		out.push(DECISION_HEAD.exec(lines[i]!)?.[1] === m[3] ? lines[i]! : label, ...got.lead, ...headedLines(got.list));
-		if (next !== undefined && lines[got.end]!.trim()) out.push("");
-		i = got.end - 1;
+		const title = inline ? inline.title : m[3];
+		const list = multi ? multi.list : inline ? inline.list : row!.list;
+		const lead = multi ? multi.lead : row ? row.lead : [];
+		const end = multi ? multi.end : inline ? i + 1 : row!.end;
+		const label = `${m[1]!.replace(/^d/, "D")}${m[2] ?? ""}: ${title}`;
+		const next = lines.slice(end).find(l => l.trim());
+		out.push(!inline && DECISION_HEAD.exec(lines[i]!)?.[1] === title ? lines[i]! : label, ...lead, ...headedLines(list));
+		if (next !== undefined && lines[end]!.trim()) out.push("");
+		i = end - 1;
 	}
 	if (!blocks) return text;
 	const clean = dropBareHeading(out, fenceMap(out)).join("\n");
@@ -426,8 +533,33 @@ export function unreadQuestions(text: string): string[] {
 	return out;
 }
 
+export function brokenDecisions(text: string): string[] {
+	if (!/결정|decision/i.test(text)) return [];
+	const { rest } = splitTone(text);
+	const lines = rest.split("\n");
+	const fenced = fenceMap(lines);
+	const broken: string[] = [];
+	let head: string | undefined;
+	let options = 0;
+	const close = () => {
+		if (head !== undefined && options < 2 && (options > 0 || !isPastDecision(head))) broken.push(head);
+	};
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i]!;
+		if (fenced[i] || QUOTED.test(line)) continue;
+		if (DECISION_HEAD.test(line) || HEAD_DRESS.test(line)) {
+			close();
+			head = line.trim();
+			options = 0;
+		} else if (head !== undefined && D_OPT.test(line)) options++;
+	}
+	close();
+	return broken;
+}
+
 export type AskFault =
 	| { kind: "unread"; questions: string[] }
+	| { kind: "broken"; heads: string[] }
 	| { kind: "title"; title: string }
 	| { kind: "long"; title: string }
 	| { kind: "lead"; cards: number }
@@ -438,6 +570,8 @@ export type AskFault =
 export function askFault(text: string): AskFault | undefined {
 	const questions = unreadQuestions(text);
 	if (questions.length) return { kind: "unread", questions };
+	const heads = brokenDecisions(text);
+	if (heads.length) return { kind: "broken", heads };
 	const title = genericTitle(text);
 	if (title !== undefined) return { kind: "title", title };
 	const long = longTitle(text);

@@ -11,6 +11,8 @@ export function askFaultNote(fault: AskFault, text: string): string {
 	switch (fault.kind) {
 		case "unread":
 			return msg().askUnread(fault.questions, text);
+		case "broken":
+			return msg().askBrokenRefused(fault.heads, text);
 		case "title":
 			return msg().askTitleRefused(fault.title, text);
 		case "long":
@@ -44,7 +46,7 @@ export function askSendNote(text: string): string | undefined {
 		note = unread.length ? msg().askUnread(unread, body) : msg().askAnswerRefused(body);
 	} else {
 		const fault = askFault(normalized);
-		if (fault && (fault.kind === "unread" || fault.kind === "prose")) note = askFaultNote(fault, body);
+		if (fault && (fault.kind === "unread" || fault.kind === "broken" || fault.kind === "prose")) note = askFaultNote(fault, body);
 	}
 	if (!note) return undefined;
 	const key = `${text.length}:${text.trim().slice(0, 200)}`;

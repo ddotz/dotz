@@ -133,4 +133,23 @@ test("options written on one line of an [ask] are a card, and what follows them 
 test("a row of numbers in a sentence, or outside an [ask], is left as written", () => {
 	const text = "오늘 한 일이에요.\n\n1) 빌드 / 2) 배포 / 3) 점검 순서로 했어요.";
 	expect(normalizeAsk(text)).toBe(text);
+	const paren = "오늘 한 일이에요 — (1) 빌드 / (2) 배포 순서로 했어요.";
+	expect(normalizeAsk(paren)).toBe(paren);
+});
+
+test("an inline (1)/(2) 결정: line on a project channel becomes a decision notice with buttons and keeps full descriptions", async () => {
+	const CH = "ch:1500000000000000099";
+	for (const n of openFor(CH)) ignoreNotice((n as any).id);
+	const seen = posted(CH);
+	const src = "작업과 확인을 마쳤어요.\n\n결정: `0.2.15` 진행 방식 — (1) `ToolA(Shell)`까지 `bundle_deps`에 추가한 뒤 `deps=true`로 빌드·발송 / (2) 지금 커밋(`abc1234`)을 먼저 `slim` 1통으로 빌드·발송하고 다음 배치에 반영\n\n-# 근거: 테스트 10개 통과";
+	await out(CH, src, undefined, { session: CH });
+	const text = String((await seen).text);
+	const open = openFor(CH);
+	expect(open).toHaveLength(1);
+	expect((open[0] as any).title).toBe("`0.2.15` 진행 방식");
+	expect(labels(open[0])).toEqual(["`ToolA(Shell)`까지 `bundle_deps`에 추가한 뒤", "지금 커밋(`abc1234`)을 먼저 `slim` 1통으로"]);
+	expect((open[0] as any).decision.options[0].desc).toContain("`ToolA(Shell)`까지 `bundle_deps`에 추가");
+	expect(buttons(text)).toEqual(["`ToolA(Shell)`까지 `bundle_deps`에 추가한 뒤", "지금 커밋(`abc1234`)을 먼저 `slim` 1통으로"]);
+	expect(text).toContain("-# 근거: 테스트 10개 통과");
+	ignoreNotice(open[0].id);
 });

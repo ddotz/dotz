@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { answerReview, askSendNote } from "./answer-words.ts";
-import { askFault, genericTitle, numberLedQuestion, proseAsk, unreadQuestions } from "./ask-normalize.ts";
+import { askFault, brokenDecisions, genericTitle, numberLedQuestion, proseAsk, unreadQuestions } from "./ask-normalize.ts";
 import { HUB_TOKEN } from "./config.ts";
 import { answersOption } from "./notices-rules.ts";
 import { createPrompts, type Pending, type PromptDeps, type Reply } from "./prompts.ts";
@@ -206,4 +206,25 @@ test("/api/send returns a cardless prose ask once, then lets the same text throu
 	expect(first.delivered).toBe(false);
 	expect(first.reason).toContain("결정:");
 	expect((await send(text)).delivered).toBe(true);
+});
+
+test("a broken 결정: head without 2+ options is caught by askFault, answerReview and /api/send, while inline numbered options and past-tense records pass", () => {
+	const review = answerReview(() => true);
+	const brokenCases = [
+		"검토를 마쳤어요.\n\n결정: 세션 방식(안 1 자동 갱신 / 안 2 확장 연동)과 `0.2.15` 빌드·발송 진행 여부",
+		"확인했어요.\n\n결정: 브라우저 확장 로드 가능 여부 확인 결과(가능 시 브리지 구현 / 불가 시 단독 구현)",
+		"결정: 세션 방식 ((1) 자동 갱신 / (2) 확장 연동)과 `0.2.15` 진행 여부",
+		"결정: 지금 배포할까요?\n**1) 지금 배포**",
+	];
+	for (const text of brokenCases) {
+		expect(brokenDecisions(text)).toHaveLength(1);
+		expect(askFault(text)?.kind).toBe("broken");
+		expect(review(text, "ch:101")).toContain("결정:");
+	}
+	const inline = "작업을 마쳤어요.\n\n결정: `0.2.15` 진행 방식 — (1) `ToolA(Shell)`까지 `bundle_deps`에 추가한 뒤 `deps=true`로 빌드·발송 / (2) 지금 커밋(`abc1234`)을 먼저 `slim` 1통으로 빌드·발송\n\n-# 근거: 테스트 10개 통과";
+	expect(review(inline, "ch:101")).toBeUndefined();
+	expect(review("결정: 사이드바를 유지했어요.\n- 너비 고정\n- 아이콘 교체", "ch:101")).toBeUndefined();
+	expect(review("오늘 한 일이에요 — (1) 빌드 / (2) 배포 순서로 정리했어요.", "ch:101")).toBeUndefined();
+	expect(askSendNote(brokenCases[0]!)).toContain("결정:");
+	expect(askSendNote(brokenCases[0]!)).toBeUndefined();
 });

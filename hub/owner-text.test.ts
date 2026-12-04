@@ -64,6 +64,12 @@ describe("every shape of an option list under a 결정 line", () => {
 		["a heading head", `### 결정: 어느 쪽으로 할까요?\n- 이름\n- 다른 이름`, ["이름", "다른 이름"]],
 		["an English block", "Decision: Which one?\n- First: does this\n- Second: does that", ["First", "Second"]],
 		["a decision with an id", "결정: 보낼까요? (mail-12)\n- 보내기\n- 보내지 않기", ["보내기", "보내지 않기"]],
+		["parenthesized numbers on separate lines", `${Q}\n(1) 이름\n(2) 다른 이름`, ["이름", "다른 이름"]],
+		["inline parenthesized options after em-dash", "결정: `0.2.15` 진행 방식 — (1) `ToolA(Shell)`까지 `bundle_deps`에 추가한 뒤 `deps=true`로 빌드·발송 / (2) 지금 커밋(`abc1234`)을 먼저 `slim` 1통으로 빌드·발송하고 다음 배치에 반영", ["`ToolA(Shell)`까지 `bundle_deps`에 추가한 뒤", "지금 커밋(`abc1234`)을 먼저 `slim` 1통으로"]],
+		["inline options in clean outer parentheses", "결정: 배포 방식 ((1) 전체 빌드 / (2) slim 먼저 발송)", ["전체 빌드", "slim 먼저 발송"]],
+		["inline options with 1) and circled markers", "결정: 배포 시각 — 1) 지금 바로 / 2) 내일 아침", ["지금 바로", "내일 아침"]],
+		["inline circled options", "결정: 배포 시각 — ① 지금 바로 / ② 내일 아침", ["지금 바로", "내일 아침"]],
+		["inline option row on the line under 결정", "결정: 배포 시각\n(1) 지금 바로 / (2) 내일 아침", ["지금 바로", "내일 아침"]],
 	];
 	for (const [name, text, want] of cases)
 		test(name, () => {
@@ -114,6 +120,8 @@ describe("what stays as written", () => {
 		["a past decision over a list of facts", "결정: 사이드바를 유지했어요.\n- 너비 고정\n- 아이콘 교체"],
 		["a report list", "오늘 한 일이에요.\n- 메일 보냈어요\n- 파일 옮겼어요"],
 		["ordinary prose", "결정을 내렸어요. 내일 다시 볼게요."],
+		["prose with inline parenthesized numbers", "오늘 한 일이에요 — (1) 빌드 / (2) 배포 순서로 정리했어요."],
+		["past decision with inline parenthesized numbers", "결정: 지난 배포는 (1) 빌드 / (2) 발송 순서로 완료했어요."],
 		["a question and a list of reasons", "왜 이렇게 됐을까요?\n1) 캐시가 낡았어요\n2) 설정이 달랐어요"],
 	];
 	for (const [name, text] of untouched) test(name, () => expect(ownerText(text)).toBe(text));

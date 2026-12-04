@@ -72,8 +72,11 @@ test("the real catalogs: inboxMail can be overridden and youAre cannot", () => {
 });
 
 test("the real catalogs: the notes that send a session's card back keep their own keys, so an install's wording for them applies", () => {
-	const keys = ["askRefused", "askTitleRefused", "askLongTitleRefused", "askLeadRefused", "askProseRefused"] as const;
-	for (const c of Object.values(CATALOGS)) for (const key of keys) expect(defaultHash(c, key, LOCKED_TEXTS)).toBeString();
+	const keys = ["askRefused", "askAnswerRefused", "askTitleRefused", "askLongTitleRefused", "askLeadRefused", "askProseRefused"] as const;
+	for (const c of Object.values(CATALOGS)) {
+		for (const key of keys) expect(defaultHash(c, key, LOCKED_TEXTS)).toBeString();
+		expect(c.askBrokenRefused(["결정: 진행 여부"], "본문")).toContain("결정:");
+	}
 	write({ askTitleRefused: { text: "제목 {1}에 주제를 넣어 주세요.\n{2}", default: defaultHash(CATALOGS.ko, "askTitleRefused") } });
 	const t = applyTexts(CATALOGS.ko, dir, LOCKED_TEXTS);
 	expect(t.askTitleRefused("어떻게 할까요?", "본문")).toBe("제목 어떻게 할까요?에 주제를 넣어 주세요.\n본문");
