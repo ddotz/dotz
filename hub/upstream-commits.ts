@@ -18,7 +18,7 @@ const PUBLIC_KEY_LINE = /namespaces="git"/;
 const EXAMPLE_ID = /(?<![\w.-])1234567890\d{7,10}(?![\w.-])/g;
 const noExampleId = (text: string) => text.replace(EXAMPLE_ID, id => ([...id].every((d, i) => Number(d) === (i + 1) % 10) ? "example-id" : id));
 const FIXTURE = /\.test\.[jt]sx?$|(?:^|\/)(?:fixtures?|__tests__)\//;
-const FIXTURE_LABELS = new Set(["email", "phone", "tailnet host", "private address", "messenger id"]);
+const FIXTURE_LABELS = new Set(["email", "phone", "tailnet host", "private address", "messenger id", "business id"]);
 
 export type Finding = { sha: string; labels: string[]; files: string[] };
 
