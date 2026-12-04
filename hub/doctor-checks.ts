@@ -4,7 +4,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { join } from "node:path";
 import { THRESHOLDS as T } from "./doctor-limits.ts";
 import { type DoctorCheck, EVIDENCE_CHARS, evidenceLines, type Finding, SUB_LINES, wrapLines } from "./doctor-types.ts";
-import { type Baseline, baselineOf, failureReport, grownClasses, isBaseline, type Report } from "./failure-report.ts";
+import { type Baseline, baselineOf, failureReport, grownClasses, isBaseline, type Report, type RestartReason, restartsOf } from "./failure-report.ts";
 import { msg } from "./i18n.ts";
 import { pluginFailuresFile } from "./plugins.ts";
 import { type AuditResult, runAudit } from "./token-audit.ts";
@@ -72,55 +72,10 @@ const found = (key: string, area: Finding["area"], now: number, what: string, ev
 const asking = (f: Finding): Finding => ({ ...f, ask: true });
 const names = (list: string[]): string => list.slice(0, SHOWN_NAMES).join(", ") + (list.length > SHOWN_NAMES ? ` +${list.length - SHOWN_NAMES}` : "");
 
-const UPDATE_INSTALLS_AT_RESTART = /^(?:self-update #\d+: updated: |harness update(?:: gateway restart| \S+ #\d+: updated: ))/;
-const OWNER_RESTART = /^gateway restart requested by owner\b/;
-const ORCHESTRATOR_RESTART = /^orchestrator restart: web restart \(/;
-const EXPLAINED_BY: [RegExp, RestartReason][] = [[UPDATE_INSTALLS_AT_RESTART, "update"], [OWNER_RESTART, "owner"], [ORCHESTRATOR_RESTART, "orchestrator"]];
-const RESTART_CAUSES = [/^deferred gateway restart goes now \((.+)\)$/, /^(omo engine changed on disk \([^)]*\))/];
-const RESTART = /^gateway restart \((.+)\)$/;
-const RESTARTED_ELSEWHERE = /^(gateway restart now \(|hub listening on )/;
 const PLANNED_STOP = /^gateway restart(?: now)? \(/;
 const STARTED = /^hub listening on /;
-const WAIT_BEGINS = /^gateway restart requested(?: by \S+)?(?:; waiting for: ([^;]+))?(?:; coalescing for \d+s)?$/;
-const REQUEST_SLACK_MS = 60e3;
 
-/** What explains a gateway restart: an update it installs, the owner who asked for it, or the owner's restart of the orchestrator it went with. */
-export type RestartReason = "update" | "owner" | "orchestrator";
-/**
- * Every gateway restart in the log rows, oldest first. `by`: a self-update or a harness update was installed, the owner asked for this restart in settings
- * (`gateway restart requested by owner`), or the owner restarted the orchestrator on the web while this restart waited for it: its request line names
- * `orchestrator` in `waiting for:` and his web restart comes after that line. An install or the owner's request counts from a minute before the request its
- * `waited Ns` gives to the restart; an install wins over the owner, the owner's request over his orchestrator restart. The owner's 지금 재시작 and a gateway
- * start line end those marks, since that restart already took the install. `why` is the log's own text in its parentheses; `cause` the last log line in the
- * same wait that says why it went (a deferred restart going now, an engine change on disk), when there is one.
- */
-export function restartsOf(rows: { at: number; text: string }[]): { at: number; why: string; explained: boolean; by?: RestartReason; cause?: string }[] {
-	const out: { at: number; why: string; explained: boolean; by?: RestartReason; cause?: string }[] = [];
-	const marks: { at: number; by: RestartReason }[] = [], causes: { at: number; text: string }[] = [];
-	let wait: { at: number; orchestrator: boolean } | undefined;
-	for (const r of rows) {
-		const m = RESTART.exec(r.text);
-		if (!m) {
-			const by = EXPLAINED_BY.find(([re]) => re.test(r.text))?.[1], begins = WAIT_BEGINS.exec(r.text);
-			if (begins) wait = { at: r.at, orchestrator: (begins[1] ?? "").split(", ").includes("orchestrator") };
-			if (RESTARTED_ELSEWHERE.test(r.text)) {
-				marks.length = causes.length = 0;
-				wait = undefined;
-			} else if (by) marks.push({ at: r.at, by });
-			const cause = RESTART_CAUSES.map(re => re.exec(r.text)?.[1]).find(Boolean);
-			if (cause) causes.push({ at: r.at, text: cause });
-			continue;
-		}
-		const start = r.at - Number(/waited (\d+)s/.exec(m[1]!)?.[1] ?? 0) * 1000 - REQUEST_SLACK_MS;
-		const waitedFor = wait?.orchestrator && wait.at >= start ? wait.at : Infinity;
-		const seen = marks.filter(k => (k.by === "orchestrator" ? k.at >= waitedFor : k.at >= start));
-		const by = EXPLAINED_BY.map(([, k]) => k).find(k => seen.some(s => s.by === k)), cause = causes.filter(c => c.at >= start).at(-1)?.text;
-		out.push({ at: r.at, why: m[1]!, explained: by !== undefined, ...(by ? { by } : {}), ...(cause ? { cause } : {}) });
-		marks.length = causes.length = 0;
-		wait = undefined;
-	}
-	return out;
-}
+export { type RestartReason, restartsOf };
 
 /** When the gateway started again after `from` with no planned stop before it (`gateway restart (` or `gateway restart now (`): a crash, a kill or a reboot. */
 export function unplannedStarts(rows: { at: number; text: string }[], from: number): number[] {

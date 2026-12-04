@@ -257,4 +257,24 @@ describe("hub.log false-positive filtering", () => {
 		expect(cls(r.hubLog, "답: 메시지 없이 전달")?.count).toBe(1);
 		expect(cls(r.hubLog, "답: 워커 결과로 연결")?.count).toBe(1);
 	});
+
+	test("explained restarts (self-update, harness update, owner request) are excluded while unexplained restarts still count", () => {
+		const home = join(root, "hublog-restarts");
+		const at = (msAgo: number) => new Date(NOW - msAgo).toISOString();
+		write(
+			join(home, ".dotz/hub.log"),
+			`${at(60_000)} self-update #1: updated: 261203.1.7 → 261204.1 받았어요.\n`,
+			`${at(58_000)} gateway restart (1 request(s) coalesced, waited 2s)\n`,
+			`${at(57_000)} hub listening on 127.0.0.1:7420 as bot\n`,
+			`${at(50_000)} harness update: gateway restarts when idle\n`,
+			`${at(48_000)} gateway restart (1 request(s) coalesced, waited 2s)\n`,
+			`${at(47_000)} hub listening on 127.0.0.1:7420 as bot\n`,
+			`${at(40_000)} gateway restart requested by owner\n`,
+			`${at(38_000)} gateway restart (1 request(s) coalesced, waited 2s)\n`,
+			`${at(37_000)} hub listening on 127.0.0.1:7420 as bot\n`,
+			`${at(20_000)} gateway restart (1 request(s) coalesced, waited 2s)\n`,
+			`${at(10_000)} gateway restart (1 request(s) coalesced, waited 5s)\n`,
+		);
+		expect(cls(run(home).hubLog, "재시작: 게이트웨이")?.count).toBe(2);
+	});
 });

@@ -70,14 +70,65 @@ const shownClass = (name: string): string => {
 const NOT_A_WAKE = new Set(["cm:senpi-task.usage", "cm:environment-context", "cm:senpi.todo-owed"]);
 
 // Hub log events worth counting; `sum` reads the number out of the line when the line stands for several things.
-const HUB_COUNTERS: { name: string; shown: string; re: RegExp; sum?: RegExp }[] = [
+// "재시작: 게이트웨이" has no regex here: hubLogRows counts only unexplained restarts via restartsOf (updates and owner restarts are not failures).
+const HUB_COUNTERS: { name: string; shown: string; re?: RegExp; sum?: RegExp }[] = [
 	{ name: "재시도: 막힌 턴", shown: "막힌 턴 다시 하기", re: /login store changed; retrying the blocked turn/ }, { name: "재시도: 메일·카드 요약", shown: "메일·카드 요약 다시 하기", re: /summary failed, retry|keep their original \(retry in/ },
 	{ name: "재시도: 답 전에 끊긴 턴", shown: "답 전에 끊긴 턴 다시 하기", re: /stopped on an error before answering; its request stays open for the retry/ },
 	{ name: "재생: 못 받은 프롬프트", shown: "못 받은 프롬프트 다시 보내기", re: /replaying \d+ unanswered prompt/, sum: /replaying (\d+) unanswered/ },
 	{ name: "답: 워커 결과로 연결", shown: "질문 없이 워커 결과로 간 답", re: /an answer had no prompt; sent to (?!no message)/ }, { name: "답: 메시지 없이 전달", shown: "질문 없이 나간 답", re: /an answer had no prompt; sent to no message/ },
 	{ name: "[later]: 프롬프트 없는 턴", shown: "질문 없이 미룬 턴", re: /a run without a prompt said \[later\]/ },
-	{ name: "재시작: 게이트웨이", shown: "게이트웨이 재시작", re: /gateway restart \(/ }, { name: "재시작: 레인 중단", shown: "재시작으로 멈춘 세션", re: /stopped for a gateway restart/ }, { name: "재시작: 오래 기다림", shown: "오래 기다린 재시작", re: /gateway restart still waiting/ },
+	{ name: "재시작: 게이트웨이", shown: "게이트웨이 재시작" }, { name: "재시작: 레인 중단", shown: "재시작으로 멈춘 세션", re: /stopped for a gateway restart/ }, { name: "재시작: 오래 기다림", shown: "오래 기다린 재시작", re: /gateway restart still waiting/ },
 ];
+
+const UPDATE_INSTALLS_AT_RESTART = /^(?:self-update #\d+: updated: |harness update(?:: gateway restart| \S+ #\d+: updated: ))/;
+const OWNER_RESTART = /^gateway restart requested by owner\b/;
+const ORCHESTRATOR_RESTART = /^orchestrator restart: web restart \(/;
+const EXPLAINED_BY: [RegExp, RestartReason][] = [[UPDATE_INSTALLS_AT_RESTART, "update"], [OWNER_RESTART, "owner"], [ORCHESTRATOR_RESTART, "orchestrator"]];
+const RESTART_CAUSES = [/^deferred gateway restart goes now \((.+)\)$/, /^(omo engine changed on disk \([^)]*\))/];
+const RESTART = /^gateway restart \((.+)\)$/;
+const RESTARTED_ELSEWHERE = /^(gateway restart now \(|hub listening on )/;
+const WAIT_BEGINS = /^gateway restart requested(?: by \S+)?(?:; waiting for: ([^;]+))?(?:; coalescing for \d+s)?$/;
+const RESTART_ROW = /^(?:gateway restart|self-update #\d+: updated: |harness update|orchestrator restart: web restart \(|hub listening on |deferred gateway restart goes now \(|omo engine changed on disk \()/;
+const REQUEST_SLACK_MS = 60e3;
+const RESTART_LOOKBACK_MS = 2 * 3600e3;
+
+/** What explains a gateway restart: an update it installs, the owner who asked for it, or the owner's restart of the orchestrator it went with. */
+export type RestartReason = "update" | "owner" | "orchestrator";
+/**
+ * Every gateway restart in the log rows, oldest first. `by`: a self-update or a harness update was installed, the owner asked for this restart in settings
+ * (`gateway restart requested by owner`), or the owner restarted the orchestrator on the web while this restart waited for it: its request line names
+ * `orchestrator` in `waiting for:` and his web restart comes after that line. An install or the owner's request counts from a minute before the request its
+ * `waited Ns` gives to the restart; an install wins over the owner, the owner's request over his orchestrator restart. The owner's 지금 재시작 and a gateway
+ * start line end those marks, since that restart already took the install. `why` is the log's own text in its parentheses; `cause` the last log line in the
+ * same wait that says why it went (a deferred restart going now, an engine change on disk), when there is one.
+ */
+export function restartsOf(rows: { at: number; text: string }[]): { at: number; why: string; explained: boolean; by?: RestartReason; cause?: string }[] {
+	const out: { at: number; why: string; explained: boolean; by?: RestartReason; cause?: string }[] = [];
+	const marks: { at: number; by: RestartReason }[] = [], causes: { at: number; text: string }[] = [];
+	let wait: { at: number; orchestrator: boolean } | undefined;
+	for (const r of rows) {
+		const m = RESTART.exec(r.text);
+		if (!m) {
+			const by = EXPLAINED_BY.find(([re]) => re.test(r.text))?.[1], begins = WAIT_BEGINS.exec(r.text);
+			if (begins) wait = { at: r.at, orchestrator: (begins[1] ?? "").split(", ").includes("orchestrator") };
+			if (RESTARTED_ELSEWHERE.test(r.text)) {
+				marks.length = causes.length = 0;
+				wait = undefined;
+			} else if (by) marks.push({ at: r.at, by });
+			const cause = RESTART_CAUSES.map(re => re.exec(r.text)?.[1]).find(Boolean);
+			if (cause) causes.push({ at: r.at, text: cause });
+			continue;
+		}
+		const start = r.at - Number(/waited (\d+)s/.exec(m[1]!)?.[1] ?? 0) * 1000 - REQUEST_SLACK_MS;
+		const waitedFor = wait?.orchestrator && wait.at >= start ? wait.at : Infinity;
+		const seen = marks.filter(k => (k.by === "orchestrator" ? k.at >= waitedFor : k.at >= start));
+		const by = EXPLAINED_BY.map(([, k]) => k).find(k => seen.some(s => s.by === k)), cause = causes.filter(c => c.at >= start).at(-1)?.text;
+		out.push({ at: r.at, why: m[1]!, explained: by !== undefined, ...(by ? { by } : {}), ...(cause ? { cause } : {}) });
+		marks.length = causes.length = 0;
+		wait = undefined;
+	}
+	return out;
+}
 
 const entry = (): Entry => ({ count: 0, tokens: 0, chars: 0, noop: 0, lost: 0, sample: "", tools: new Map() });
 function bump(t: Tally, key: string, tokens: number, o: { chars?: number; noop?: number; lost?: number; sample?: string; tool?: string; count?: number } = {}) {
@@ -222,9 +273,15 @@ function hubLogRows(file: string, since: number): Row[] {
 	} catch {
 		return rows(t, 0); // no hub.log yet: every counter is 0
 	}
+	const restartRows: { at: number; text: string }[] = [];
 	let matchedNoId: { at: number; target: string } | undefined;
 	for (const line of lines) {
-		const at = Date.parse(line.slice(0, 24));
+		const sp = line.indexOf(" ");
+		if (sp < 0) continue;
+		const at = Date.parse(line.slice(0, sp));
+		if (!(at >= since - RESTART_LOOKBACK_MS)) continue;
+		const text = line.slice(sp + 1);
+		if (RESTART_ROW.test(text)) restartRows.push({ at, text });
 		if (!(at >= since)) continue;
 		const matched = MATCHED_IDLESS_RESULT.exec(line);
 		if (matched) {
@@ -236,8 +293,10 @@ function hubLogRows(file: string, since: number): Row[] {
 			matchedNoId = undefined;
 			continue;
 		}
-		for (const c of HUB_COUNTERS) if (c.re.test(line)) bump(t, c.name, 0, { count: c.sum ? Number(line.match(c.sum)?.[1] ?? 1) : 1 });
+		for (const c of HUB_COUNTERS) if (c.re?.test(line)) bump(t, c.name, 0, { count: c.sum ? Number(line.match(c.sum)?.[1] ?? 1) : 1 });
 	}
+	const unexplainedRestarts = restartsOf(restartRows).filter(r => r.at >= since && !r.explained).length;
+	if (unexplainedRestarts) bump(t, "재시작: 게이트웨이", 0, { count: unexplainedRestarts });
 	return rows(t, 0);
 }
 
