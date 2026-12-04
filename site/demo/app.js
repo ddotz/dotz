@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "d387f0f04fad";
+const WEB_BUILD = "e6e38a11fc81";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -2105,17 +2105,31 @@ function fileLinkCode(label, url) {
   const shown = line && !label.endsWith(`:${line}`) && !label.endsWith(`#L${line}`) ? `${label}:${line}` : label;
   return `<code class="path" data-path="${esc(path)}" title="${esc(full)}">${esc(shown)}</code>`;
 }
-function inline(s) {
+function inline(s, plainLinks = false) {
   const codes = [];
   const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
     if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
     else codes.push(fileLinkCode(label.replace(/^`|`$/g, ""), url));
     return `\0${codes.length - 1}\0`;
   });
-  return dropIdNote(esc(held)).replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => `<a href="#chat/ch:${a || b}">${esc(targetName(`ch:${a || b}`))}</a>`).replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
+  let out = dropIdNote(esc(held))
+    .replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => { const n = esc(targetName(`ch:${a || b}`)); return plainLinks ? n : `<a href="#chat/ch:${a || b}">${n}</a>`; })
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, plainLinks ? "$1" : '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  if (!plainLinks) out = out.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+  return out
     .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>")
     .replace(/\0(\d+)\0/g, (_, n) => codes[n]);
+}
+const CHOICE_BULLET = /^\s*[-*•]\s+(\S[\s\S]*)$/;
+function choiceInline(s) { return inline(s, true); }
+function choiceDescHtml(s) {
+  const lines = String(s ?? "").replace(/\r\n?/g, "\n").split("\n").filter(l => l.trim());
+  if (!lines.some(l => CHOICE_BULLET.test(l))) return lines.map(choiceInline).join("\n");
+  return lines.map(l => {
+    const m = CHOICE_BULLET.exec(l);
+    return m ? `<span class="dc-dl">${choiceInline(m[1])}</span>` : `<span class="dc-dp">${choiceInline(l)}</span>`;
+  }).join("\n");
 }
 // A "|---|" separator row of a table.
 const isSep = line => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
@@ -3293,8 +3307,11 @@ const workRetry = (id, btn) => busy(btn, async () => {
   toast(TX("base.work.retried"));
   refreshState();
 });
-// A chat's own work: what was started for its open message; work no message claimed belongs to the main chat.
-const workOfTarget = t => workRunning().filter(w => (w.target ? (t === MAIN ? w.target === "web" : w.target === t) : t === MAIN));
+const workOfTarget = t => {
+  const own = ((S && S.convs) || []).find(c => convWebT(c.target) === t || c.target === t);
+  if (own) return (own.work || []).filter(w => w.status === "running" && !w.queued);
+  return workRunning().filter(w => (t === MAIN ? (!w.target || w.target === "web" || w.target === "terminal" || w.target === "chat" || w.target === MAIN) : w.target === t));
+};
 // The gateway's clock, not this device's, measures how long work has run (S.work_skew is set on every state refresh).
 const workNow = () => Date.now() + ((S && S.work_skew) || 0);
 const workMin = ms => Math.max(0, Math.floor(ms / 60000));
@@ -5165,7 +5182,7 @@ function noteFieldsNode(fields, vals, changed, disabled, keys) {
 function fieldsEditNode(opt, fields, vals, disabled, send, close) {
   const go = el("button", { class: "dc-go", type: "button", disabled: disabled || !fieldsNote(fields, vals), onclick: () => send(fieldsNote(fields, vals)) }, noteGoLabel(opt, false));
   const back = el("button", { class: "dc-back", type: "button", disabled, onclick: close }, TX("decision.back"));
-  const ctx = el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(opt.n) }), el("span", { class: "dc-lb", text: opt.label }));
+  const ctx = el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(opt.n) }), el("span", { class: "dc-lb", safeHtml: choiceInline(opt.label) }));
   return el("div", { class: "dc-edit" }, ctx, noteFieldsNode(fields, vals, () => { go.disabled = !fieldsNote(fields, vals); }, disabled, noteKeys(() => go.click(), () => back.click())), el("div", { class: "dc-eb" }, back, go));
 }
 
@@ -5623,7 +5640,7 @@ function editNode(dc, ed, st) {
   ta.value = DC.note[dc.key] ?? "";
   const go = el("button", { class: "dc-go", type: "button", disabled: !!st || (drf && !ta.value.trim()), onclick: () => { const note = ta.value.trim(); if (note || !drf) pickOption(dc, ed.bi, opt, note, true); } }, noteGoLabel(opt, drf));
   const back = el("button", { class: "dc-back", type: "button", disabled: !!st, onclick: () => { delete DC.edit[dc.key]; paintDecision(); } }, TX("decision.back"));
-  return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(opt.n) }), el("span", { class: "dc-lb", text: drf ? dt.ask : opt.label })), ta, el("div", { class: "dc-eb" }, back, go));
+  return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(opt.n) }), el("span", { class: "dc-lb", safeHtml: choiceInline(drf ? dt.ask : opt.label) })), ta, el("div", { class: "dc-eb" }, back, go));
 }
 // A decision in the full-screen overlay (30-notices.js dkOpen, 38-overlay.js): header = what it is, body = the draft or the question, sticky footer = the choices.
 // A draft waiting for send approval shows who and what in the header and 보내기 / 고치기 / 보내지 않기 in the footer. Only the body scrolls.
@@ -5684,9 +5701,8 @@ function renderSheet(box, dc, picks, step) {
 function choiceRow(dc, step, o, picks, st) {
   return el("button", { class: `dc-row${picks[step] && picks[step].n === o.n ? " on" : ""}`, type: "button", disabled: !!st, onclick: () => pickOption(dc, step, o) },
     el("span", { class: "dc-key", text: String(o.n) }),
-    el("span", { class: "dc-tx" }, el("span", { class: "dc-lb" }, o.label), o.desc ? el("span", { class: "dc-ds", text: dcDesc(o) }) : null));
+    el("span", { class: "dc-tx" }, el("span", { class: "dc-lb", safeHtml: choiceInline(o.label) }), o.desc ? el("span", { class: "dc-ds", safeHtml: choiceDescHtml(o.desc) }) : null));
 }
-const dcDesc = o => o.desc.replace(/`/g, "");   // plain lines under the name (the first says what happens, a list under it what to answer): code marks would show raw
 const dcAgain = box => () => (box === DK.box ? dkPaint() : paintDecision());   // the paint that owns a decision box, for a held repaint (paintKeep)
 // From the tap until the card is gone it stays where it was, so the dock does not move under the thumb while the chosen row fades: its height is
 // kept, and whatever arrives below it meanwhile (the working line) is taken out of its bottom margin.
@@ -5728,9 +5744,7 @@ function renderDecision(box, dc, picks, step) {
     if (blk) {
       if (blk.title && dc.blocks.length > 1) body.append(el("div", { class: "dc-sub", text: blk.title }));
       // Once the answer goes out the card keeps only the chosen row (the others leave), so 보냈어요 reads in the same place.
-      for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(el("button", { class: `dc-row${picks[step] && picks[step].n === o.n ? " on" : ""}`, type: "button", disabled: !!st, onclick: () => pickOption(dc, step, o) },
-        el("span", { class: "dc-key", text: String(o.n) }),
-        el("span", { class: "dc-tx" }, el("span", { class: "dc-lb" }, o.label), o.desc ? el("span", { class: "dc-ds", text: dcDesc(o) }) : null)));
+      for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(choiceRow(dc, step, o, picks, st));
     }
     kids.push(body);
     }
@@ -5965,7 +5979,7 @@ function dcRecordNode(e, files, mt) {
   return el("div", { class: "dc-rec", role: "note", "aria-label": TX("decision.record.aria") },
     picks.map(p => el("div", { class: "dc-rec-r" },
       q(p) ? el("span", { class: "dc-rec-k", text: TX("decision.record.q") }) : null, q(p) ? el("span", { class: "dc-rec-q", text: q(p) }) : null,
-      el("span", { class: "dc-rec-k", text: TX("decision.record.a") }), el("span", { class: "dc-rec-a", text: `${p.n}) ${p.label}${p.note ? ` - ${p.note}` : ""}` }))),
+      el("span", { class: "dc-rec-k", text: TX("decision.record.a") }), el("span", { class: "dc-rec-a", safeHtml: choiceInline(`${p.n}) ${p.label}${p.note ? ` - ${p.note}` : ""}`) }))),
     files || null, mt || null);
 }
 
@@ -8013,6 +8027,7 @@ function workRowsOf(events) { for (const e of events) if (e.work) workRowNote(e.
 function workRowsLive(e) { for (const w of e.items || []) workRowNote(w, e.at); paintSysLines(); }
 function paintSysLines() {
   for (const w of (S && S.work) || []) workRowNote(w, S.work_now || 0);
+  for (const c of (S && S.convs) || []) for (const w of c.work || []) workRowNote(w, S.work_now || 0);
   for (const [id, rows] of SYS_NODES) {
     for (const row of rows) if (row.st.isConnected) paintSysLine(row, WORK_ROWS.get(id)); else rows.delete(row);
     if (!rows.size) SYS_NODES.delete(id);
@@ -20366,7 +20381,7 @@ function monDecisionNode(n) {
   const rows = d.options.map(o => el("button", { class: `dcm-row${said.startsWith(`${o.n})`) ? " on" : ""}`, type: "button", disabled: !open || dcSending.has(n.id), "data-n": o.n,
     onclick: () => (d.draft || o.action === "form" ? noticeSheetOpen(n.pc ? n : n.id) : answerInline(n, o)) },
     el("span", { class: "dc-key", text: String(o.n) }),
-    el("span", { class: "dc-tx" }, el("span", { class: "dc-lb" }, o.label), o.desc ? el("span", { class: "dc-ds", text: dcDesc(o) }) : null)));
+    el("span", { class: "dc-tx" }, el("span", { class: "dc-lb", safeHtml: choiceInline(o.label) }), o.desc ? el("span", { class: "dc-ds", safeHtml: choiceDescHtml(o.desc) }) : null)));
   const end = open ? null : el("div", { class: "mt", text: d.state === "ignored" ? TX("mon.dec.ignored") : askClosedLine(d) || (d.expired ? TX("mon.dec.expired") : d.resolved ? TX("mon.dec.closed") : `${TX("mon.dec.answered")}${said ? ` · ${ntPlain(said)}` : ""}`) });
   return el("div", { class: "bm alert", "data-nid": n.id }, el("div", { class: "mt" }, el("span", { class: "mn", text: ntPlain(n.title) || TX("mon.dec.needs") }), ` · ${monWhen(n)}`, open ? " " : null, open ? monTag("ask") : null),
     answerParts(fl, { lead: false }), el("div", { class: "dcm fx mon-dc" }, ...rows), end);
@@ -21732,13 +21747,13 @@ function ntEditNode(n, ed) {
     const vals = ed.fv || (ed.fv = []);
     const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || !fieldsNote(fields, vals), onclick: () => ntAnswer(n, ed.opt, fieldsNote(fields, vals)) }, noteGoLabel(ed.opt, false));
     const back = el("button", { class: "dc-back", type: "button", "data-k": "back", disabled: NS.busy, onclick: () => { NS.edit = null; ntSheetPaint(); } }, TX("decision.back"));
-    return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", text: ed.opt.label })), noteFieldsNode(fields, vals, () => { go.disabled = !fieldsNote(fields, vals); }, NS.busy, noteKeys(() => go.click(), () => back.click())), el("div", { class: "dc-eb" }, back, go));
+    return el("div", { class: "dc-edit" }, el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", safeHtml: choiceInline(ed.opt.label) })), noteFieldsNode(fields, vals, () => { go.disabled = !fieldsNote(fields, vals); }, NS.busy, noteKeys(() => go.click(), () => back.click())), el("div", { class: "dc-eb" }, back, go));
   }
   const ta = el("textarea", { class: "dc-note", rows: "3", maxlength: own ? "1000" : "500", placeholder: own ? TX("conv.nt.own_ph") : drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": own ? TX("conv.nt.direct") : drf ? dt.aria : TX("decision.note.details"), disabled: NS.busy, oninput: () => { ed.text = ta.value; go.disabled = (own || drf) && !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });
   ta.value = ed.text;
   const go = el("button", { class: "dc-go", type: "button", "data-k": "send", disabled: NS.busy || ((own || drf) && !ta.value.trim()), onclick: () => { const note = ta.value.trim(); if (note || !(own || drf)) ntAnswer(n, ed.opt, note, true); } }, own ? TX("conv.nt.own_go") : noteGoLabel(ed.opt, drf));
   const back = el("button", { class: "dc-back", type: "button", "data-k": "back", disabled: NS.busy, onclick: () => { NS.edit = null; ntSheetPaint(); } }, TX("decision.back"));
-  return el("div", { class: "dc-edit" }, own ? null : el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", text: drf ? dt.ask : ed.opt.label })), ta, el("div", { class: "dc-eb" }, back, go));
+  return el("div", { class: "dc-edit" }, own ? null : el("div", { class: "dc-ctx" }, el("span", { class: "dc-key", text: String(ed.opt.n) }), el("span", { class: "dc-lb", safeHtml: choiceInline(drf ? dt.ask : ed.opt.label) })), ta, el("div", { class: "dc-eb" }, back, go));
 }
 // A notice sheet's body: the text without its `[file]` lines, then those files as the same image / file chips a chat message shows (15-attachments.js).
 function ntBody(n, text) {
@@ -21851,8 +21866,8 @@ function ntSheetPaint() {
   if (ed) foot.append(ntEditNode(n, ed));
   else if (open) {
     for (const o of d.options) foot.append(el("button", { type: "button", class: "ds-opt", "data-k": `o${o.n}`, disabled: NS.busy, onclick: () => ntAnswer(n, o) },
-      el("span", { class: "ds-lb" }, el("span", { class: "dc-key", text: String(o.n) }), o.label),
-      o.desc ? el("span", { class: "ds-ds", text: o.desc }) : null));
+      el("span", { class: "ds-lb" }, el("span", { class: "dc-key", text: String(o.n) }), el("span", { class: "ds-lt", safeHtml: choiceInline(o.label) })),
+      o.desc ? el("span", { class: "ds-ds", safeHtml: choiceDescHtml(o.desc) }) : null));
     if (askFixed(n)) foot.append(...askLines(n).map(t => el("div", { class: "ds-st", role: "status", text: t })), askBtns(n, "ds"));
     else foot.append(el("button", { type: "button", class: "ds-direct", "data-k": "direct", disabled: NS.busy, onclick: () => ntDirect(n), text: d.to.startsWith("auth:") ? TX("conv.nt.go_input") : TX("conv.nt.direct") }));
     const nx = ntNextOpen(n);
