@@ -20,6 +20,87 @@ type Response = { jsonrpc: "2.0"; id: string | number; result?: unknown; error?:
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "dotz", version: "0.1.0" };
 
+type JsonSchema = Record<string, unknown>;
+type KeyIndex = {
+	props: Record<string, JsonSchema>;
+	exact: Set<string>;
+	lower: Map<string, string | null>;
+	folded: Map<string, string | null>;
+};
+
+const schemaIndexCache = new WeakMap<JsonSchema, KeyIndex | null>();
+const foldKey = (key: string): string => key.toLowerCase().replace(/[_-]/g, "");
+
+function putUnique(map: Map<string, string | null>, alias: string, official: string): void {
+	const prev = map.get(alias);
+	if (prev === undefined) map.set(alias, official);
+	else if (prev !== official) map.set(alias, null);
+}
+
+function indexFor(schema: unknown): KeyIndex | null {
+	if (typeof schema !== "object" || schema === null) return null;
+	const obj = schema as JsonSchema;
+	const cached = schemaIndexCache.get(obj);
+	if (cached !== undefined) return cached;
+	const rawProps = obj.properties;
+	if (typeof rawProps !== "object" || rawProps === null || Array.isArray(rawProps)) {
+		schemaIndexCache.set(obj, null);
+		return null;
+	}
+	const props = rawProps as Record<string, JsonSchema>;
+	const exact = new Set<string>();
+	const lower = new Map<string, string | null>();
+	const folded = new Map<string, string | null>();
+	for (const key of Object.keys(props)) {
+		exact.add(key);
+		putUnique(lower, key.toLowerCase(), key);
+		putUnique(folded, foldKey(key), key);
+	}
+	const idx: KeyIndex = { props, exact, lower, folded };
+	schemaIndexCache.set(obj, idx);
+	return idx;
+}
+
+function normalizeValue(value: unknown, schema: unknown): unknown {
+	if (Array.isArray(value)) {
+		const itemSchema = typeof schema === "object" && schema !== null ? (schema as JsonSchema).items : undefined;
+		return itemSchema ? value.map(v => normalizeValue(v, itemSchema)) : value;
+	}
+	if (typeof value === "object" && value !== null) {
+		return normalizeObject(value as Record<string, unknown>, schema);
+	}
+	return value;
+}
+
+function normalizeObject(raw: Record<string, unknown>, schema: unknown): Record<string, unknown> {
+	const idx = indexFor(schema);
+	if (!idx) return raw;
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(raw)) {
+		if (!idx.exact.has(k)) continue;
+		out[k] = normalizeValue(v, idx.props[k]);
+	}
+	for (const [k, v] of Object.entries(raw)) {
+		if (idx.exact.has(k)) continue;
+		const byLower = idx.lower.get(k.toLowerCase());
+		const mapped = byLower !== undefined ? byLower : idx.folded.get(foldKey(k));
+		if (mapped) {
+			if (!Object.hasOwn(out, mapped) || out[mapped] === undefined) {
+				out[mapped] = normalizeValue(v, idx.props[mapped]);
+			}
+		} else if (!Object.hasOwn(out, k)) {
+			out[k] = v;
+		}
+	}
+	return out;
+}
+
+/** Normalizes tool arguments against a JSON Schema's official keys (case-insensitive and camelCase/PascalCase to snake_case), preferring exact keys when both are present. */
+export function normalizeToolArgs(raw: unknown, schema: unknown): Record<string, unknown> {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+	return normalizeObject(raw as Record<string, unknown>, schema);
+}
+
 /** The tools sessionTools registers for this process's role, collected from a host with no session (its hooks and messages go nowhere). */
 export function roleTools(): McpTool[] {
 	const tools: McpTool[] = [];
@@ -60,7 +141,7 @@ export function mcpHandler(tools: McpTool[]): (message: unknown) => Promise<Resp
 				const abort = new AbortController();
 				running.set(id, abort);
 				try {
-					return ok(await tool.execute(String(id), (params.arguments ?? {}) as Record<string, unknown>, abort.signal));
+					return ok(await tool.execute(String(id), normalizeToolArgs(params.arguments, tool.parameters), abort.signal));
 				} catch (e) {
 					return ok({ content: [{ type: "text", text: `${tool.name} failed: ${(e as Error).message}` }], isError: true });
 				} finally {

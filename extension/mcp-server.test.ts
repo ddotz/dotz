@@ -1,7 +1,10 @@
 // dotz's MCP server: the role picks the tool set (the same definitions the extension registers), and the JSON-RPC handler
 // answers initialize, tools/list and tools/call, turns a throwing tool into an error result and aborts a cancelled call.
 import { afterEach, expect, test } from "bun:test";
-import { mcpHandler, roleTools, type McpTool } from "./mcp-server.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mcpHandler, normalizeToolArgs, roleTools, type McpTool } from "./mcp-server.ts";
 
 const ROLE_ENV = ["DOTZ_LANE", "DOTZ_ORCHESTRATOR", "DOTZ_CONV", "DOTZ_RUNTIME"];
 const saved = Object.fromEntries(ROLE_ENV.map(k => [k, process.env[k]]));
@@ -59,4 +62,119 @@ test("the handler speaks MCP for initialize, tools/list and tools/call", async (
 	await started;
 	await handle({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 8 } });
 	expect((await slow)?.result).toEqual({ content: [{ type: "text", text: "aborted" }] });
+});
+
+test("mcpHandler normalizes tool arguments case-insensitively and maps PascalCase/camelCase to schema keys", async () => {
+	let received: Record<string, unknown> | undefined;
+	const tools: McpTool[] = [
+		{
+			name: "sample",
+			description: "d",
+			parameters: {
+				type: "object",
+				properties: {
+					action: { type: "string" },
+					max_results: { type: "integer" },
+					files_only: { type: "boolean" },
+					logins: {
+						type: "array",
+						items: {
+							type: "object",
+							properties: {
+								session_url: { type: "string" },
+								login_url: { type: "string" },
+							},
+						},
+					},
+					retry: { type: "object", additionalProperties: { type: "array", items: { type: "number" } } },
+				},
+			},
+			execute: async (_id, p) => {
+				received = p;
+				return { content: [{ type: "text", text: "ok" }] };
+			},
+		},
+	];
+	const handle = mcpHandler(tools);
+
+	await handle({
+		jsonrpc: "2.0",
+		id: 1,
+		method: "tools/call",
+		params: {
+			name: "sample",
+			arguments: {
+				Action: "list",
+				MaxResults: 25,
+				filesOnly: true,
+				Logins: [{ SessionUrl: "https://a.example", LoginURL: "https://b.example" }],
+				Retry: { CustomKind: [1, 5] },
+			},
+		},
+	});
+	expect(received).toEqual({
+		action: "list",
+		max_results: 25,
+		files_only: true,
+		logins: [{ session_url: "https://a.example", login_url: "https://b.example" }],
+		retry: { CustomKind: [1, 5] },
+	});
+
+	await handle({
+		jsonrpc: "2.0",
+		id: 2,
+		method: "tools/call",
+		params: { name: "sample", arguments: { Action: "wrong", action: "right", FilesOnly: true, files_only: false, MaxResults: 99, max_results: 0 } },
+	});
+	expect(received).toEqual({ action: "right", files_only: false, max_results: 0 });
+
+	await handle({
+		jsonrpc: "2.0",
+		id: 3,
+		method: "tools/call",
+		params: { name: "sample", arguments: { action: "first", Action: "second" } },
+	});
+	expect(received).toEqual({ action: "first" });
+
+	expect(normalizeToolArgs(undefined, undefined)).toEqual({});
+	expect(normalizeToolArgs(["not", "object"], { type: "object", properties: { action: { type: "string" } } })).toEqual({});
+	expect(normalizeToolArgs({ FOO_BAR: 1, FOOBAR: 2 }, { type: "object", properties: { foo_bar: { type: "number" }, fooBar: { type: "number" } } })).toEqual({ foo_bar: 1, fooBar: 2 });
+});
+
+test("mcpHandler applies argument normalization consistently across real dotz MCP tools", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-mcp-norm-"));
+	try {
+		mkdirSync(join(dir, "sub"), { recursive: true });
+		writeFileSync(join(dir, "sub", "hello.ts"), "export const GREET = 'hi';\n");
+		asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "agy" });
+		const handle = mcpHandler(roleTools());
+
+		const searchRes = await handle({
+			jsonrpc: "2.0",
+			id: 10,
+			method: "tools/call",
+			params: { name: "dotz_search", arguments: { Pattern: "GREET", Path: dir, FilesOnly: true, MaxResults: 5 } },
+		});
+		expect((searchRes?.result as { isError?: boolean; content: { text: string }[] }).isError).toBeUndefined();
+		expect((searchRes?.result as { content: { text: string }[] }).content[0]!.text).toBe("sub/hello.ts");
+
+		const findRes = await handle({
+			jsonrpc: "2.0",
+			id: 11,
+			method: "tools/call",
+			params: { name: "dotz_find", arguments: { Path: dir, MaxDepth: 1, Type: "dir" } },
+		});
+		expect((findRes?.result as { isError?: boolean; content: { text: string }[] }).isError).toBeUndefined();
+		expect((findRes?.result as { content: { text: string }[] }).content[0]!.text).toBe("sub/");
+
+		const mergeRes = await handle({
+			jsonrpc: "2.0",
+			id: 12,
+			method: "tools/call",
+			params: { name: "dotz_merge", arguments: { Action: "review", Cwd: dir } },
+		});
+		expect((mergeRes?.result as { content: { text: string }[] }).content[0]!.text).toBe("MERGE_REFUSED action=review needs verdict");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

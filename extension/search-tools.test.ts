@@ -83,3 +83,118 @@ test("dotz_find lists directories and files, honors glob and max_depth, and skip
 	const refused = await tools.dotz_find!.execute("4", { path: join(dataDir, "secrets") });
 	expect(refused.isError).toBe(true);
 });
+
+test("dotz_search supports context lines, max_results, and output size cap", async () => {
+	const { root, dataDir, home } = makeFixture();
+	const repo = join(root, "repo");
+	const lines = [
+		"line-1",
+		"before-first",
+		"NEEDLE alpha",
+		"after-first",
+		"middle-5",
+		"middle-6",
+		"middle-7",
+		"middle-8",
+		"before-second",
+		"NEEDLE beta",
+		"after-second",
+		"line-12",
+	];
+	writeFileSync(join(repo, "hub", "multi-line.ts"), `${lines.join("\n")}\n`);
+	const tools = Object.fromEntries(searchTools(dataDir, home).map(t => [t.name, t]));
+
+	const props = (tools.dotz_search!.parameters as { properties: Record<string, unknown> }).properties;
+	expect(Object.keys(props)).toEqual(expect.arrayContaining(["context", "files_only", "count", "paths"]));
+
+	const withCtx = await tools.dotz_search!.execute("c1", { pattern: "NEEDLE", path: repo, context: 1 });
+	expect(withCtx.isError).toBeUndefined();
+	expect(withCtx.content[0]!.text).toBe([
+		"hub/multi-line.ts-2-before-first",
+		"hub/multi-line.ts:3:NEEDLE alpha",
+		"hub/multi-line.ts-4-after-first",
+		"--",
+		"hub/multi-line.ts-9-before-second",
+		"hub/multi-line.ts:10:NEEDLE beta",
+		"hub/multi-line.ts-11-after-second",
+	].join("\n"));
+
+	const capped = await tools.dotz_search!.execute("c2", { pattern: "NEEDLE", path: repo, context: 1, max_results: 1 });
+	expect(capped.isError).toBeUndefined();
+	expect(capped.content[0]!.text).toContain("hub/multi-line.ts-2-before-first");
+	expect(capped.content[0]!.text).toContain("hub/multi-line.ts:3:NEEDLE alpha");
+	expect(capped.content[0]!.text).toContain("hub/multi-line.ts-4-after-first");
+	expect(capped.content[0]!.text).not.toContain("NEEDLE beta");
+	expect(capped.content[0]!.text).toContain("truncated");
+
+	const hugeLines = Array.from({ length: 400 }, (_, i) => `row-${i} ${"x".repeat(80)} BIG_MATCH`).join("\n");
+	writeFileSync(join(repo, "hub", "huge.ts"), `${hugeLines}\n`);
+	const huge = await tools.dotz_search!.execute("c3", { pattern: "BIG_MATCH", path: repo, context: 10, max_results: 200 });
+	expect(huge.isError).toBeUndefined();
+	expect(huge.content[0]!.text.length).toBeLessThanOrEqual(14_200);
+	expect(huge.content[0]!.text).toContain("truncated");
+});
+
+test("dotz_search supports files_only and count modes and rejects combining both", async () => {
+	const { root, dataDir, home } = makeFixture();
+	const repo = join(root, "repo");
+	writeFileSync(join(repo, "hub", "count-a.ts"), "HIT one\nother\nHIT two\n");
+	writeFileSync(join(repo, "hub", "count-b.ts"), "HIT single\n");
+	writeFileSync(join(repo, "node_modules", "pkg", "hit.ts"), "HIT skipped\n");
+	const tools = Object.fromEntries(searchTools(dataDir, home).map(t => [t.name, t]));
+
+	const filesOnly = await tools.dotz_search!.execute("f1", { pattern: "HIT", path: repo, files_only: true });
+	expect(filesOnly.isError).toBeUndefined();
+	expect(filesOnly.content[0]!.text.split("\n").sort()).toEqual(["hub/count-a.ts", "hub/count-b.ts"]);
+
+	const counts = await tools.dotz_search!.execute("f2", { pattern: "HIT", path: repo, count: true });
+	expect(counts.isError).toBeUndefined();
+	expect(counts.content[0]!.text.split("\n").sort()).toEqual(["hub/count-a.ts:2", "hub/count-b.ts:1"]);
+
+	const limited = await tools.dotz_search!.execute("f3", { pattern: "HIT", path: repo, files_only: true, max_results: 1 });
+	expect(limited.isError).toBeUndefined();
+	expect(limited.content[0]!.text).toContain("truncated");
+
+	const conflict = await tools.dotz_search!.execute("f4", { pattern: "HIT", path: repo, files_only: true, count: true });
+	expect(conflict.isError).toBe(true);
+});
+
+test("dotz_search supports multiple paths with security filtering across every path", async () => {
+	const { root, dataDir, home } = makeFixture();
+	const repo = join(root, "repo");
+	mkdirSync(join(repo, "pkg-a"), { recursive: true });
+	mkdirSync(join(repo, "pkg-b"), { recursive: true });
+	mkdirSync(join(repo, ".git"), { recursive: true });
+	writeFileSync(join(repo, "pkg-a", "a.ts"), "export const MULTI_TOKEN = 'from-a';\n");
+	writeFileSync(join(repo, "pkg-b", "b.ts"), "export const MULTI_TOKEN = 'from-b';\n");
+	writeFileSync(join(repo, ".git", "config"), "MULTI_TOKEN=inside-git\n");
+	writeFileSync(join(repo, "node_modules", "pkg", "m.ts"), "export const MULTI_TOKEN = 'from-nm';\n");
+	const tools = Object.fromEntries(searchTools(dataDir, home).map(t => [t.name, t]));
+
+	const multi = await tools.dotz_search!.execute("m1", { pattern: "MULTI_TOKEN", paths: [join(repo, "pkg-a"), join(repo, "pkg-b")] });
+	expect(multi.isError).toBeUndefined();
+	expect(multi.content[0]!.text.split("\n").sort()).toEqual([
+		"pkg-a/a.ts:1:export const MULTI_TOKEN = 'from-a';",
+		"pkg-b/b.ts:1:export const MULTI_TOKEN = 'from-b';",
+	]);
+
+	const skipNm = await tools.dotz_search!.execute("m2", { pattern: "MULTI_TOKEN", paths: [join(repo, "pkg-a"), join(repo, "node_modules")] });
+	expect(skipNm.isError).toBeUndefined();
+	expect(skipNm.content[0]!.text).toContain("pkg-a/a.ts:1:");
+	expect(skipNm.content[0]!.text).not.toContain("node_modules");
+
+	const blockSecret = await tools.dotz_search!.execute("m3", { pattern: "SECRET", paths: [join(repo, "pkg-a"), join(dataDir, "secrets")] });
+	expect(blockSecret.isError).toBe(true);
+	expect(blockSecret.content[0]!.text).toContain("restricted secret path");
+
+	const blockSymlink = await tools.dotz_search!.execute("m4", { pattern: "SECRET", paths: [join(repo, "pkg-a"), join(repo, "hub", "leaked-link.txt")] });
+	expect(blockSymlink.isError).toBe(true);
+	expect(blockSymlink.content[0]!.text).toContain("restricted secret path");
+
+	const blockGit = await tools.dotz_search!.execute("m5", { pattern: "MULTI_TOKEN", paths: [join(repo, "pkg-a"), join(repo, ".git")] });
+	expect(blockGit.isError).toBe(true);
+	expect(blockGit.content[0]!.text).toContain("restricted secret path");
+
+	const emptyPaths = await tools.dotz_search!.execute("m6", { pattern: "MULTI_TOKEN", paths: [] });
+	expect(emptyPaths.isError).toBe(true);
+});
