@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "9774edbaa9fa";
+const WEB_BUILD = "eafae177c681";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -1933,7 +1933,7 @@ const WPH_COPY = [".sup", ".note", ".empty", ".hc-none", ".bell-none", ".dr-none
 const WPH_SKIP = ["pre", "code", "kbd", "samp", "textarea", "input", "select", "svg", "a", "[contenteditable]", ".btn", ".chip", ".tag", ".mb", ".mb-txt", ".tv-body",
   ".clamp", "[class*='clamp']", ".ntf .bd2", ".ml-snip", ".qt", ".lg-q", ".lb", ".pj-sc .tx", ".hm-n .s", ".hm-sh .s", ".wh", ".rq-orig", ".md", ".ds-t", ".dc-q", ".dc-ds",
   ".mr-sum", ".dr-ob", ".kk-lp-t", ".kk-lp-d", ".fr-sum", ".rc-title", ".mt-head .sup", ".ended .sup", ".sh-t .sup", ".rq-text", ".dc-dr-b", ".dr-body", ".tq-tx", ".ra-other-tx",
-  ".dr-sub", ".dc-dr-v", ".wph", "#tl"].join(", ");
+  ".dr-sub", ".dc-dr-v", ".wph", "#tl", "style", "script", ".xterm", ".sh-term"].join(", ");
 
 function phraseFrag(tree) {
   const box = (into, text) => { const b = document.createElement("span"); b.className = "wph"; if (text) b.append(text); into.append(b); return b; };
@@ -1960,7 +1960,7 @@ function phraseText(t) {
   const s = t.data;
   if (s.length < 12 || !/\S\s+\S/.test(s)) return;
   const p = t.parentElement;
-  if (!p || !p.closest(WPH_COPY) || p.closest(WPH_SKIP)) return;
+  if (!p || WPH_PRUNE.has(p.nodeName) || !p.closest(WPH_COPY) || p.closest(WPH_SKIP)) return;
   const tree = phraseTree(s.trim());
   if (!tree) return;
   const lead = s.match(/^\s*/)[0], tail = s.slice(lead.length).match(/\s*$/)[0];
@@ -1973,9 +1973,9 @@ function phraseText(t) {
 const WPH_PRUNE = new Set(["PRE", "CODE", "TEXTAREA", "INPUT", "SELECT", "SCRIPT", "STYLE", "svg", "A"]);
 function phraseIn(n) {
   if (n.nodeType === 3) { if (n.isConnected) phraseText(n); return; }
-  if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || n.classList.contains("wph")) return;
+  if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || n.classList.contains("wph") || n.classList.contains("xterm") || n.classList.contains("sh-term")) return;
   const w = document.createTreeWalker(n, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode: x => x.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : WPH_PRUNE.has(x.nodeName) || x.classList.contains("wph") || x.classList.contains("mb") || x.classList.contains("mb-txt") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP });
+    { acceptNode: x => x.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : WPH_PRUNE.has(x.nodeName) || x.classList.contains("wph") || x.classList.contains("mb") || x.classList.contains("mb-txt") || x.classList.contains("xterm") || x.classList.contains("sh-term") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP });
   const ts = [];
   for (let t; (t = w.nextNode());) ts.push(t);
   for (const t of ts) phraseText(t);
@@ -5169,7 +5169,12 @@ function ntEvFold(n, text) {
 
 // An option that asks for several values (a list under it, hub/choices.ts descEnd) is answered field by field: one input per listed item, sent as one
 // line `<field>: <value>; ...` after the option (hub/askbuttons.ts fieldsModal sends the same line from Discord). Fewer than two items: the one text box.
-const optFields = o => String(o.desc || "").split("\n").filter(l => /^[-*•]\s+\S/.test(l)).map(l => l.replace(/^[-*•]\s+/, "").trim());
+const FIELD_LINK = /\[[^\]]+\]\([^)]+\)|(?:https?|file):\/\//i;
+const FIELD_KEY = /^([^:：\n]{1,40})[:：]\s*\S/;
+const FIELD_PROSE_END = /(?:[해어아예에돼워여겨져혀쳐켜펴려내줘둬봐꿔세네군]요|습니다|입니다|됩니다|합니다|한다|된다|있다|없다|않는다)(?:\s*\([^)]*\))?[.!?]?$|[.!。]\s*$/;
+const FIELD_MULTI_SENT = /[.!?。]\s+\S/;
+const isFieldItem = item => !!item && !FIELD_LINK.test(item) && !FIELD_MULTI_SENT.test(item) && !FIELD_PROSE_END.test(item) && (FIELD_KEY.test(item) || [...item].length <= 40);
+const optFields = o => (!o || !detailOf(o) ? [] : String(o.desc || "").split("\n").filter(l => /^[-*•]\s+\S/.test(l)).map(l => l.replace(/^[-*•]\s+/, "").trim()).filter(isFieldItem));
 const fieldName = f => (/^([^:：]{1,40})[:：]/.exec(f) || [null, f])[1].trim();
 const fieldsNote = (fields, vals) => fields.map((f, i) => ((vals[i] || "").trim() ? `${fieldName(f)}: ${vals[i].trim()}` : "")).filter(Boolean).join("; ");
 function noteFieldsNode(fields, vals, changed, disabled, keys) {
@@ -8314,7 +8319,7 @@ function chatPush(en, bulk) {
     // A status that updates stays where it is: no rise, and it never shrinks while the wait lasts.
     const held = e.live && !bulk ? CS.prog.get(pkey)?.node.offsetHeight || 0 : 0;
     if (pkey) { dropProgress(pkey); if (laneT) for (const [k, v] of CS.prog) if (v.target === laneT) dropProgress(k); }
-    else if (!isFixedT(target) && (e.kind === "lane_report" || (e.kind === "out" && !e.system))) {
+    else if (!isFixedT(target) && (e.kind === "lane_report" || (e.kind === "out" && !e.system && !e.keepProgress))) {
       const t = e.kind === "lane_report" || laneT ? et : String(e.target ?? "");
       for (const [k, v] of CS.prog) if (v.target === t) dropProgress(k);
     }
@@ -25260,25 +25265,33 @@ const isPasswordPrompt = line => { const t = String(line ?? "").replace(/\s+$/, 
 /* ---------- ui ---------- */
 // The slim key row for a touch screen, which has no Ctrl, Esc, Tab or arrow keys. Ctrl is sticky: it turns the next letter into its control code.
 const SH_KEYS = [["Esc", "\x1b"], ["Tab", "\t"], ["Ctrl", "ctrl"], ["↑", "\x1b[A"], ["↓", "\x1b[B"], ["←", "\x1b[D"], ["→", "\x1b[C"], ["^C", "\x03"], ["^D", "\x04"]];
-const SH = { dlg: null, term: null, fit: null, ro: null, ctl: null, alive: false, ctrl: false, pend: "", sendBuf: "", sending: false, pwRaf: 0, ui: null };
+const SH_SYMS = [["/", "/"], ["-", "-"], ["|", "|"], ["~", "~"], ["_", "_"]];
+const SH = { dlg: null, term: null, fit: null, ro: null, ctl: null, alive: false, ctrl: false, pend: "", sendBuf: "", sending: false, pwRaf: 0, fitRaf: 0, ui: null };
 const shTouch = () => !!(window.matchMedia && matchMedia("(pointer: coarse)").matches);
 
 let shLibP = null;
 // xterm.js loads when the terminal first opens, not with the app.
 function shLib() {
-  if (window.Terminal && window.FitAddon) return Promise.resolve();
+  const css = document.querySelector("link[data-sh]");
+  if (window.Terminal && window.FitAddon && css && css.sheet) return Promise.resolve();
   const add = (tag, attrs) => new Promise((res, rej) => { const n = el(tag, { ...attrs, onload: res, onerror: () => rej(new Error(TX("misc.sh.load_failed"))) }); document.head.append(n); });
   return (shLibP ||= (async () => {
-    if (!document.querySelector("link[data-sh]")) document.head.append(el("link", { rel: "stylesheet", href: "/vendor/xterm.css", "data-sh": "1" }));
-    await add("script", { src: "/vendor/xterm.js" });
-    await add("script", { src: "/vendor/addon-fit.js" });
+    if (!document.querySelector("link[data-sh]")) await add("link", { rel: "stylesheet", href: "/vendor/xterm.css", "data-sh": "1" });
+    if (!window.Terminal) await add("script", { src: "/vendor/xterm.js" });
+    if (!window.FitAddon) await add("script", { src: "/vendor/addon-fit.js" });
   })().catch(e => { shLibP = null; throw e; }));
 }
 const shCss = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 function shTheme() {
-  return { background: shCss("--tb") || "#101012", foreground: shCss("--tf") || "#e6e6ea", cursor: shCss("--tac") || "#a9a9ff", cursorAccent: shCss("--tb") || "#101012", selectionBackground: "rgba(169,169,255,.35)",
-    black: "#2b2b30", red: "#ff7b7b", green: "#4ade80", yellow: "#f5c451", blue: "#7aa2ff", magenta: "#d7a3ff", cyan: "#5ed3e0", white: "#d4d4da",
-    brightBlack: "#6b6b75", brightRed: "#ff9d9d", brightGreen: "#7ef0a3", brightYellow: "#ffd97a", brightBlue: "#a3bdff", brightMagenta: "#e6c2ff", brightCyan: "#8fe6ef", brightWhite: "#ffffff" };
+  const bg = shCss("--tb"), fg = shCss("--tf"), cur = shCss("--tac");
+  return { background: bg || "#101012", foreground: fg || "#f0f1f5", cursor: cur || "#7aa2ff", cursorAccent: bg || "#101012", selectionBackground: "rgba(122,162,255,.35)",
+    black: "#525560", red: "#ff7b7b", green: "#4ade80", yellow: "#f5c451", blue: "#7aa2ff", magenta: "#d7a3ff", cyan: "#5ed3e0", white: "#e2e4ea",
+    brightBlack: "#888c9b", brightRed: "#ff9d9d", brightGreen: "#7ef0a3", brightYellow: "#ffd97a", brightBlue: "#a3bdff", brightMagenta: "#e6c2ff", brightCyan: "#8fe6ef", brightWhite: "#ffffff" };
+}
+function shDisableAutofill(t) {
+  const ta = t.textarea;
+  if (!ta) return;
+  for (const [k, v] of [["autocomplete", "off"], ["autocorrect", "off"], ["autocapitalize", "off"], ["spellcheck", "false"], ["enterkeyhint", "send"], ["data-lpignore", "true"], ["data-1p-ignore", "true"], ["data-bwignore", "true"], ["data-form-type", "other"], ["data-gramm", "false"], ["data-gramm_editor", "false"], ["data-enable-grammarly", "false"]]) ta.setAttribute(k, v);
 }
 
 function shShowPw(on) {
@@ -25314,7 +25327,10 @@ function shFrame(raw) {
     SH.alive = d.alive !== false;
     shStatus(SH.alive ? TX("connect.state.on") : TX("misc.sh.off"), SH.alive ? "ok" : "err");
     if (!SH.alive) shNote(TX("misc.sh.off_note"));
-    else if (SH.pend) { const c = SH.pend; SH.pend = ""; shSend(c); }
+    else {
+      shScheduleResize(false);
+      if (SH.pend) { const c = SH.pend; SH.pend = ""; shSend(c); }
+    }
   } else if (ev === "out") SH.term.write(d.data || "", shSchedulePw);
   else if (ev === "exit") { SH.alive = false; shShowPw(false); shStatus(TX("misc.sh.ended"), "err"); shNote(TX("misc.sh.ended_note")); }
 }
@@ -25358,8 +25374,17 @@ async function shSend(data) {
   } finally { SH.sending = false; }
 }
 async function shRestart() {
-  try { await api("/api/pty/restart", "POST", {}); } catch (e) { toast(e.message, true); return; }
+  const body = SH.term ? { cols: SH.term.cols, rows: SH.term.rows } : {};
+  try { await api("/api/pty/restart", "POST", body); } catch (e) { toast(e.message, true); return; }
   shConnect();
+}
+async function shPaste() {
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error("no-clipboard");
+    const text = await navigator.clipboard.readText();
+    if (text) shInput(text);
+  } catch { toast(TX("misc.sh.paste_failed"), true); }
+  if (SH.term) SH.term.focus();
 }
 // What the terminal produced from the keyboard, paste or the key row.
 function shInput(data) {
@@ -25381,9 +25406,14 @@ async function shSendPw() {
   await shPost(secret, true);
 }
 // The size of the box goes to the PTY, so full-screen programs (vim, htop) and line wrapping match what the owner sees.
-function shResize() {
+function shResize(keepBottom) {
   if (!SH.term || !SH.ui || !SH.ui.host.clientWidth) return;
   try { SH.fit.fit(); } catch {}
+  if (keepBottom) SH.term.scrollToBottom();
+}
+function shScheduleResize(keepBottom) {
+  if (SH.fitRaf) cancelAnimationFrame(SH.fitRaf);
+  SH.fitRaf = requestAnimationFrame(() => { SH.fitRaf = 0; shResize(keepBottom); });
 }
 function shSetCommand(command) {
   if (command == null || command === "") return;
@@ -25400,25 +25430,58 @@ async function openShell({ command } = {}) {
   const pw = el("div", { class: "sh-pw", hidden: true },
     el("div", { class: "sh-pw-t", text: TX("misc.sh.pw_note") }),
     el("div", { class: "sh-pw-r" }, pwIn, el("button", { type: "button", class: "btn sh-pw-send", onclick: shSendPw }, TX("common.send")), el("button", { type: "button", class: "btn text", onclick: () => shShowPw(false) }, TX("common.close"))));
-  const keys = shTouch() ? el("div", { class: "sh-keys", role: "toolbar", "aria-label": TX("misc.sh.keys") },
-    ...SH_KEYS.map(([label, seq]) => el("button", { type: "button", class: "btn tonal sh-k", "data-k": seq === "ctrl" ? "ctrl" : seq,
+  const touch = shTouch();
+  const keys = touch ? el("div", { class: "sh-keys", role: "toolbar", "aria-label": TX("misc.sh.keys") },
+    ...SH_KEYS.map(([label, seq]) => el("button", { type: "button", class: "btn tonal sh-k", "data-k": seq === "ctrl" ? "ctrl" : seq, ...(seq === "ctrl" ? { "aria-pressed": "false" } : {}),
       // pointerdown keeps the terminal focused, so the soft keyboard stays up while a key is pressed
       onpointerdown: ev => ev.preventDefault(),
       onclick: () => { if (seq === "ctrl") { SH.ctrl = !SH.ctrl; shCtrlPaint(); } else { shInput(seq); } if (SH.term) SH.term.focus(); } }, label))) : null;
+  const syms = touch ? el("div", { class: "sh-syms", role: "toolbar", "aria-label": TX("misc.sh.syms") },
+    ...SH_SYMS.map(([label, seq]) => el("button", { type: "button", class: "btn tonal sh-k sh-sym",
+      onpointerdown: ev => ev.preventDefault(),
+      onclick: () => { shInput(seq); if (SH.term) SH.term.focus(); } }, label)),
+    el("button", { type: "button", class: "btn tonal sh-k sh-act", onpointerdown: ev => ev.preventDefault(), onclick: shPaste }, TX("misc.sh.paste"))) : null;
+  const bar = touch ? el("div", { class: "sh-bar" }, keys, syms) : null;
   // a failed load answers in the body, where it has room, with the way to try again (the header holds only short states)
   const fail = el("div", { class: "sh-fail", role: "alert", hidden: true }, el("p", { class: "sup" }), el("button", { type: "button", class: "btn tonal", onclick: () => boot() }, TX("misc.retry")));
-  const body = el("div", { class: "sh-wrap" }, host, fail, pw, keys);
+  const body = el("div", { class: "sh-wrap" }, host, fail, pw, bar);
   const name = (typeof prSelf === "function" && prSelf() && prSelf().name) || TX("project.pc.this");
+  const vv = window.visualViewport;
+  let lastVvH = vv ? vv.height : 0;
+  const onVvResize = () => {
+    const h = vv ? vv.height : 0;
+    const shrank = h > 0 && h < lastVvH;
+    lastVvH = h;
+    shScheduleResize(shrank);
+  };
+  if (vv) vv.addEventListener("resize", onVvResize);
   const h = dialog({ title: TX("misc.sh.title", { name }), body, wide: true, onclose: () => {
+    if (vv) vv.removeEventListener("resize", onVvResize);
+    if (SH.pwRaf) cancelAnimationFrame(SH.pwRaf);
+    if (SH.fitRaf) cancelAnimationFrame(SH.fitRaf);
     shDisconnect(); if (SH.ro) SH.ro.disconnect();
     if (SH.term) SH.term.dispose();
-    Object.assign(SH, { dlg: null, term: null, fit: null, ro: null, ui: null, ctrl: false, pend: "", sendBuf: "", alive: false });
+    Object.assign(SH, { dlg: null, term: null, fit: null, ro: null, ui: null, ctrl: false, pend: "", sendBuf: "", alive: false, pwRaf: 0, fitRaf: 0 });
   } });
   h.node.classList.add("shell");
+  h.node.addEventListener("cancel", ev => {
+    if (!pw.hidden) { ev.preventDefault(); shShowPw(false); return; }
+    if (SH.term && document.activeElement === SH.term.textarea) ev.preventDefault();
+  });
   // header: connection state, the small 암호 action, and the menu that holds 셸 다시 시작
-  const pwBtn = el("button", { type: "button", class: "ib sh-k-pw", title: TX("misc.sh.pw_enter"), "aria-label": TX("misc.sh.pw_enter"), onclick: () => shShowPw(pw.hidden) }, icon("shell"), el("span", { class: "sh-k-t", text: TX("misc.sh.pw") }));
+  const pwBtn = el("button", { type: "button", class: "ib sh-k-pw", title: TX("misc.sh.pw_enter"), "aria-label": TX("misc.sh.pw_enter"), onclick: () => shShowPw(pw.hidden) }, icon("key"), el("span", { class: "sh-k-t", text: TX("misc.sh.pw") }));
   const more = el("button", { type: "button", class: "ib sh-more", title: TX("misc.more"), "aria-label": TX("misc.more"), text: "⋯" });
-  more.onclick = () => showMenu(more, [{ value: "restart", label: TX("misc.sh.restart") }], { onPick: v => { if (v === "restart") shRestart(); } });
+  more.onclick = () => {
+    const items = [];
+    if (SH.term && SH.term.hasSelection()) items.push({ value: "copy", label: TX("connect.copy") });
+    items.push({ value: "paste", label: TX("misc.sh.paste") }, { value: "clear", label: TX("misc.sh.clear") }, { value: "restart", label: TX("misc.sh.restart") });
+    showMenu(more, items, { onPick: v => {
+      if (v === "copy" && SH.term) copyText(SH.term.getSelection()).then(ok => toast(ok ? TX("connect.copied") : TX("chat.att.copy_failed"), !ok));
+      else if (v === "paste") shPaste();
+      else if (v === "clear" && SH.term) { SH.term.clear(); SH.term.focus(); }
+      else if (v === "restart") shRestart();
+    } });
+  };
   const hb = h.node.querySelector(".fs-hb");
   if (hb) hb.prepend(st, pwBtn, more);
   SH.dlg = h; SH.ui = { host, st, pw, pwIn, pwBtn, keys };
@@ -25428,18 +25491,43 @@ async function openShell({ command } = {}) {
   try { await shLib(); } catch (e) { shStatus(""); fail.firstChild.textContent = e.message; fail.hidden = false; host.hidden = true; return; }
   if (SH.dlg !== h) return;
   host.hidden = false;
-  const touch = shTouch();
-  const t = new Terminal({ cursorBlink: true, scrollback: 5000, fontFamily: shCss("--mono") || "monospace", fontSize: touch ? 14 : 13, lineHeight: 1.2, theme: shTheme(), allowProposedApi: false, macOptionIsMeta: true });
+  const t = new Terminal({ cursorBlink: true, scrollback: 5000, fontFamily: shCss("--mono") || "monospace", fontSize: touch ? 14 : 13, lineHeight: 1.25, theme: shTheme(), allowProposedApi: false, macOptionIsMeta: true });
   const fit = new FitAddon.FitAddon();
   t.loadAddon(fit);
   t.open(host);
+  shDisableAutofill(t);
+  t.attachCustomKeyEventHandler(ev => {
+    if (ev.type !== "keydown") return true;
+    const k = ev.key.toLowerCase();
+    if ((ev.metaKey || (ev.ctrlKey && ev.shiftKey)) && !ev.altKey && k === "c" && t.hasSelection()) {
+      copyText(t.getSelection());
+      return false;
+    }
+    if (ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && k === "k") {
+      t.clear();
+      return false;
+    }
+    return true;
+  });
   SH.term = t; SH.fit = fit;
   fit.fit();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (SH.term === t) shScheduleResize(false); });
   t.onData(shInput);
   t.onResize(({ cols, rows }) => { if (SH.alive) api("/api/pty/resize", "POST", { cols, rows }).catch(() => {}); });
-  SH.ro = new ResizeObserver(() => shResize());
+  SH.ro = new ResizeObserver(() => shScheduleResize(false));
   SH.ro.observe(host);
-  host.addEventListener("pointerdown", () => { if (!pw.hidden) return; t.focus(); });
+  let tap = null;
+  host.addEventListener("pointerdown", ev => {
+    if (!pw.hidden) return;
+    tap = { x: ev.clientX, y: ev.clientY, touch: ev.pointerType === "touch" };
+    if (!tap.touch && ev.target === host) t.focus();
+  });
+  host.addEventListener("pointerup", ev => {
+    if (!tap || !pw.hidden) { tap = null; return; }
+    const moved = Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y);
+    tap = null;
+    if (moved < 10 && !t.hasSelection()) t.focus();
+  });
   if (command) SH.pend = command;
   t.focus();
   shConnect();
