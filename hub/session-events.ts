@@ -257,7 +257,7 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 			return { name: asStr(r.name), arguments: r.args };
 		});
 		const st = (asStr(o.status) ?? "").toUpperCase();
-		const stopReason = st === "ERROR" || st === "FAILED" ? "error" : calls.length ? "toolUse" : "stop";
+		const stopReason = st === "ERROR" || st === "FAILED" ? "error" : st === "CANCELED" || st === "CANCELLED" ? "aborted" : calls.length ? "toolUse" : "stop";
 		onEvent({
 			kind: "turn",
 			ts,
@@ -279,10 +279,14 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 	});
 }
 
+const CLAUDE_SHADOW_MARK_RE = /<omo-senpi-task>|mcp__custom-tools__|Not an error: this is the normal host handoff|<conversation_history>|The above is the conversation history so far/;
+
 function readClaudeEvents(file: string, onEvent: (ev: SessionEvent) => void, includeToolResults: boolean): void {
 	const buffered: SessionEvent[] = [];
 	const modelUsd = new Map<string, number>();
 	let lastModel = "";
+	let seenSdkTs = false;
+	let seenShadowMark = false;
 	type Pending = { id: string; ts: number; model: string; input: number; cw: number; cr: number; out: number; ttlMin?: number; stopReason: string; isError: boolean; errorMessage?: string; calls: ToolCallEntry[]; text: string };
 	let pending: Pending | undefined;
 	const flush = () => {
@@ -317,6 +321,8 @@ function readClaudeEvents(file: string, onEvent: (ev: SessionEvent) => void, inc
 	};
 	eachLine(file, line => {
 		if (line.length < 20) return;
+		if (!seenSdkTs && line.includes('"entrypoint":"sdk-ts"')) seenSdkTs = true;
+		if (!seenShadowMark && CLAUDE_SHADOW_MARK_RE.test(line)) seenShadowMark = true;
 		const o = parseRec(line);
 		if (!o) return;
 		const type = asStr(o.type) ?? "";
@@ -383,7 +389,9 @@ function readClaudeEvents(file: string, onEvent: (ev: SessionEvent) => void, inc
 				if (includeToolResults) {
 					for (const b of blocks) {
 						if (b.type !== "tool_result") continue;
-						buffered.push({ kind: "tool_result", ts, toolCallId: asStr(b.tool_use_id), isError: Boolean(b.is_error), text: blockText(b.content) });
+						const text = blockText(b.content);
+						const isError = Boolean(b.is_error) && !text.includes("Not an error: this is the normal host handoff");
+						buffered.push({ kind: "tool_result", ts, toolCallId: asStr(b.tool_use_id), isError, text });
 					}
 				}
 				return;
@@ -420,6 +428,7 @@ function readClaudeEvents(file: string, onEvent: (ev: SessionEvent) => void, inc
 		}
 	});
 	flush();
+	if (seenSdkTs && seenShadowMark) return;
 	if (modelUsd.size) {
 		const weightOf = (t: Extract<SessionEvent, { kind: "turn" }>) => t.input + t.cw * 1.25 + t.cr * 0.1 + t.out * 5;
 		const weights = new Map<string, number>();

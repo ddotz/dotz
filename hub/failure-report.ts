@@ -158,7 +158,7 @@ function scanFile(src: Src, since: number, acc: Acc) {
 	const role = roleOf(src);
 	const calls = new Map<string, { name: string; share: number }>();
 	let lastCall: { name: string; share: number } | undefined;
-	let lastSig = "", lastStop: string | null = null, cap = false, fileTokens = 0, turns = 0, stopTokens = 0, stopped = false;
+	let lastSig = "", lastStop: string | null = null, cap = false, fileTokens = 0, turns = 0, stopTokens = 0, stopped = false, lastTurnReported = false;
 	let wake = "start", groupTokens = 0, groupTurns = 0, lastText = "";
 	const endGroup = () => {
 		if (!groupTurns) return;
@@ -202,6 +202,7 @@ function scanFile(src: Src, since: number, acc: Acc) {
 				stopped = true;
 				stopTokens = fileTokens;
 			}
+			lastTurnReported = src.runtime === "agy" && ev.stopReason === "toolUse" && ev.calls.length > 0 && ev.calls.every(c => c.name === "send_message");
 			const share = tok / Math.max(1, ev.calls.length);
 			for (const c of ev.calls) {
 				const rec = { name: String(c.name ?? "?"), share };
@@ -217,7 +218,10 @@ function scanFile(src: Src, since: number, acc: Acc) {
 		const call = (ev.toolCallId ? calls.get(ev.toolCallId) : undefined) ?? lastCall;
 		const name = ev.toolName ?? call?.name ?? "?";
 		bump(acc.toolOutput, name, Math.round(ev.text.length / 4), { chars: ev.text.length });
-		if (ev.isError) bump(acc.toolErrors, classifyToolError(ev.text), call?.share ?? 0, { tool: name, sample: ev.text.slice(0, 120).replace(/\s+/g, " ") });
+		if (ev.isError) {
+			lastTurnReported = false;
+			bump(acc.toolErrors, classifyToolError(ev.text), call?.share ?? 0, { tool: name, sample: ev.text.slice(0, 120).replace(/\s+/g, " ") });
+		}
 	}, { includeToolResults: true });
 	endGroup();
 	if (!src.child) return;
@@ -225,7 +229,7 @@ function scanFile(src: Src, since: number, acc: Acc) {
 	else if (!cap && stopped && lastStop === "error") {
 		bump(acc.workers, FRESH_WORKER, stopTokens);
 		if (fileTokens > stopTokens) bump(acc.workers, ERR_CUT, fileTokens - stopTokens);
-	} else bump(acc.workers, cap ? CAP : lastStop === "stop" ? FRESH_WORKER : lastStop === "error" ? ERR_CUT : TOOL_CUT, fileTokens);
+	} else bump(acc.workers, cap ? CAP : lastStop === "stop" || lastTurnReported ? FRESH_WORKER : lastStop === "error" ? ERR_CUT : TOOL_CUT, fileTokens);
 }
 
 // OmO keeps task workers in <home>/.omo/agent/projects/<project>/senpi-task/children/**, and the collector only knows the stores listed in task-stores.json,
@@ -368,9 +372,29 @@ export type Grown = { name: string; label: string; grew: string; change: string;
 // no token total, and turns are what a model error or a hub.log retry happens per, so a longer or busier window dilutes them like it dilutes tokens.
 export function grownClasses(r: Pick<Report, "tokens" | "turns" | "lost">, base: Baseline | undefined, th: Thresholds): Grown[] {
 	if (!base) return [];
-	const out: Grown[] = [];
+	const baseByLabel = new Map<string, { count: number; tokens: number }>();
+	for (const [k, v] of Object.entries(base.classes)) {
+		const label = shownClass(k);
+		const prev = baseByLabel.get(label) ?? { count: 0, tokens: 0 };
+		baseByLabel.set(label, { count: prev.count + v.count, tokens: prev.tokens + v.tokens });
+	}
+	const nowByLabel = new Map<string, { names: string[]; count: number; tokens: number; top?: string; topWeight: number }>();
 	for (const c of r.lost) {
-		const b = base.classes[c.name] ?? { count: 0, tokens: 0 };
+		const label = shownClass(c.name);
+		const cur = nowByLabel.get(label) ?? { names: [], count: 0, tokens: 0, topWeight: -1 };
+		cur.names.push(c.name);
+		cur.count += c.count;
+		cur.tokens += c.tokens;
+		const w = c.tokens || c.count;
+		if (c.top && w > cur.topWeight) {
+			cur.top = c.top;
+			cur.topWeight = w;
+		}
+		nowByLabel.set(label, cur);
+	}
+	const out: Grown[] = [];
+	for (const [label, c] of nowByLabel) {
+		const b = baseByLabel.get(label) ?? { count: 0, tokens: 0 };
 		const byTokens = c.tokens > 0 || b.tokens > 0;
 		const was = byTokens ? b.tokens : b.count, now = byTokens ? c.tokens : c.count;
 		const wasTotal = byTokens ? base.tokens : base.turns, nowTotal = byTokens ? r.tokens : r.turns;
@@ -380,9 +404,10 @@ export function grownClasses(r: Pick<Report, "tokens" | "turns" | "lost">, base:
 		if (excess < (byTokens ? th.minTokens : th.minCount) || after < before * (1 + th.pct / 100)) continue;
 		const pct = before ? `+${Math.round((after / before - 1) * 100)}%` : "새로 생김";
 		const share = byTokens ? `비중 ${P(before)} → ${P(after)}` : `1천 턴당 ${(before * 1e3).toFixed(2)} → ${(after * 1e3).toFixed(2)}`;
-		const label = shownClass(c.name), change = `${byTokens ? `토큰 ${M(b.tokens)} → ${M(c.tokens)}, ` : ""}건수 ${b.count} → ${c.count}, ${share} (${pct})`;
+		const name = c.names.length === 1 ? c.names[0]! : label;
+		const change = `${byTokens ? `토큰 ${M(b.tokens)} → ${M(c.tokens)}, ` : ""}건수 ${b.count} → ${c.count}, ${share} (${pct})`;
 		out.push({
-			name: c.name, label, grew: pct, change, weight: byTokens ? excess : excess * 1e3, line: `${label}: ${change}`, byTokens,
+			name, label, grew: pct, change, weight: byTokens ? excess : excess * 1e3, line: `${label}: ${change}`, byTokens,
 			was: { count: b.count, tokens: b.tokens, share: before }, now: { count: c.count, tokens: c.tokens, share: after }, ...(c.top ? { top: c.top } : {}),
 		});
 	}

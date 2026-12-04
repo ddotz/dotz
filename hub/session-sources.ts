@@ -1,5 +1,5 @@
 import type { Dirent } from "node:fs";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { ompSessionsDir } from "./omp-dirs.ts";
 export { eachSessionEvent } from "./session-events.ts";
@@ -117,6 +117,37 @@ function readHeadChunk(file: string, bytes = 4096): string {
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException)?.code;
 		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return "";
+		throw e;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+const OMO_CLAUDE_SHADOW_RE = /"text":"<conversation_history>\\n"|"text":"The above is the conversation history so far|<omo-senpi-task>|mcp__custom-tools__|Not an error: this is the normal host handoff/;
+const CLAUDE_CLI_EP_RE = /"entrypoint":"(?:sdk-)?cli"/;
+
+function isOmoClaudeShadow(file: string): boolean {
+	let fd: number | undefined;
+	try {
+		fd = openSync(file, "r");
+		const size = fstatSync(fd).size;
+		const hLen = Math.min(size, 8192);
+		const hBuf = Buffer.allocUnsafe(hLen);
+		const hn = readSync(fd, hBuf, 0, hLen, 0);
+		const head = hBuf.toString("utf8", 0, hn);
+		let tail = "";
+		if (size > hLen) {
+			const tLen = Math.min(size - hLen, 16384);
+			const tBuf = Buffer.allocUnsafe(tLen);
+			const tn = readSync(fd, tBuf, 0, tLen, size - tLen);
+			tail = tBuf.toString("utf8", 0, tn);
+		}
+		const sample = `${head}\n${tail}`;
+		if (CLAUDE_CLI_EP_RE.test(sample)) return false;
+		return OMO_CLAUDE_SHADOW_RE.test(sample);
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return false;
 		throw e;
 	} finally {
 		if (fd !== undefined) closeSync(fd);
@@ -247,9 +278,14 @@ export function collectSessions(since: number, opts: SourceOptions): Src[] {
 			}
 			const project = projectLabel(proj.name, opts.home, opts.dataDir, words);
 			const target = targetOf(proj.name, opts.home, opts.dataDir);
+			const shadowIds = new Set<string>();
 			for (const e of entries) {
 				const p = join(projDir, e.name);
 				if (e.isFile() && e.name.endsWith(".jsonl") && fresh(p)) {
+					if (isOmoClaudeShadow(p)) {
+						shadowIds.add(basename(e.name, ".jsonl"));
+						continue;
+					}
 					const mapped = sessionMap.get(p);
 					const shortId = e.name.replace(/\.jsonl$/, "").slice(0, 8);
 					if (mapped) {
@@ -257,23 +293,25 @@ export function collectSessions(since: number, opts: SourceOptions): Src[] {
 					} else {
 						push({ file: p, child: false, runtime: "claude", label: `${project} ${shortId} [Claude]`, ...(target ? { target } : {}) });
 					}
-				} else if (e.isDirectory()) {
-					const subDir = join(p, "subagents");
-					let subs: Dirent[] = [];
-					try {
-						subs = readdirSync(subDir, { withFileTypes: true });
-					} catch (e2) {
-						const code = (e2 as NodeJS.ErrnoException)?.code;
-						if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") continue;
-						throw e2;
-					}
-					for (const sub of subs) {
-						if (!sub.isFile() || !sub.name.endsWith(".jsonl")) continue;
-						const sp = join(subDir, sub.name);
-						if (!fresh(sp)) continue;
-						const sid = basename(sub.name, ".jsonl");
-						push({ file: sp, child: true, runtime: "claude", parent: e.name, label: `${project} ${words.worker} ${sid} [Claude]` });
-					}
+				}
+			}
+			for (const e of entries) {
+				if (!e.isDirectory() || shadowIds.has(e.name)) continue;
+				const subDir = join(projDir, e.name, "subagents");
+				let subs: Dirent[] = [];
+				try {
+					subs = readdirSync(subDir, { withFileTypes: true });
+				} catch (e2) {
+					const code = (e2 as NodeJS.ErrnoException)?.code;
+					if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") continue;
+					throw e2;
+				}
+				for (const sub of subs) {
+					if (!sub.isFile() || !sub.name.endsWith(".jsonl")) continue;
+					const sp = join(subDir, sub.name);
+					if (!fresh(sp) || isOmoClaudeShadow(sp)) continue;
+					const sid = basename(sub.name, ".jsonl");
+					push({ file: sp, child: true, runtime: "claude", parent: e.name, label: `${project} ${words.worker} ${sid} [Claude]` });
 				}
 			}
 		}

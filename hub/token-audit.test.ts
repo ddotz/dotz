@@ -377,3 +377,39 @@ test("uncompacted subagents over 300K context are aggregated and flagged in find
 	expect(agg?.tokens).toBeGreaterThan(2_000_000);
 	expect(material(agg!)).toBe(true);
 });
+
+test("agy implicit cache does not permanently latch 60m TTL after one >5m hit, so a later 22m idle miss is explained as gap>5m", () => {
+	const file = join(DATA_DIR, "audit-agy-ttl.jsonl");
+	const planner = (min: number, input: number, cr: number) => JSON.stringify({
+		source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(min), model: "gemini-4-neon-high",
+		input_tokens: input, cache_read_tokens: cr, output_tokens: 300,
+	});
+	writeFileSync(file, `${[
+		JSON.stringify({ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at(0), content: "<USER_REQUEST>\nhi\n</USER_REQUEST>" }),
+		planner(0, 120_000, 0),
+		planner(7, 2_000, 120_000),
+		planner(29, 130_000, 0),
+	].join("\n")}\n`);
+	const s = analyze({ file, label: "오케스트레이터 agy-ttl [agy]", child: false, runtime: "agy" }, T0 - 1);
+	expect(s.busts).toEqual([]);
+	expect(s.explained).toEqual({ "gap>5m": 1 });
+});
+
+test("collectSessions skips OmO Claude SDK shadow files while keeping real Claude Code CLI sessions", () => {
+	const root = mkdtempSync(join(tmpdir(), "dotz-shadow-"));
+	try {
+		const home = join(root, "home");
+		const data = join(home, ".dotz");
+		const proj = data.replace(/[/.]/g, "-");
+		const shadow = join(home, ".claude", "projects", proj, "01a22a4e-75cf-7471-b68c-1ddb4acf8780.jsonl");
+		const cli = join(home, ".claude", "projects", proj, "a1e40f02-3707-460d-bb10-22bfa364be9f.jsonl");
+		mkdirSync(join(shadow, ".."), { recursive: true });
+		mkdirSync(data, { recursive: true });
+		writeFileSync(shadow, `${JSON.stringify({ type: "user", entrypoint: "sdk-ts", message: { role: "user", content: [{ type: "text", text: "<conversation_history>\n" }] } })}\n`);
+		writeFileSync(cli, `${JSON.stringify({ type: "user", entrypoint: "sdk-cli", message: { role: "user", content: "hello" } })}\n`);
+		const srcs = collectSessions(0, { home, dataDir: data, roots: [{ dir: join(home, ".claude", "projects"), runtime: "claude" }], omoStores: false });
+		expect(srcs.map(s => s.file)).toEqual([cli]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});

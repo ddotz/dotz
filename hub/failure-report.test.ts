@@ -278,3 +278,74 @@ describe("hub.log false-positive filtering", () => {
 		expect(cls(run(home).hubLog, "재시작: 게이트웨이")?.count).toBe(2);
 	});
 });
+
+describe("shadow Claude sessions, merged wake labels and agy worker completion", () => {
+	test("OmO Claude SDK shadow transcripts are excluded so host-handoff hooks and Tool result echoes never inflate errors or wakes, while real Claude CLI sessions stay", () => {
+		const home = join(root, "claude-shadow");
+		const proj = join(home, ".dotz").replace(/[/.]/g, "-");
+		const shadow = join(home, ".claude", "projects", proj, "01a22a4e-75cf-7471-b68c-1ddb4acf8780.jsonl");
+		const realCli = join(home, ".claude", "projects", proj, "a1e40f02-3707-460d-bb10-22bfa364be9f.jsonl");
+		write(
+			shadow,
+			`${JSON.stringify({ type: "user", timestamp: iso(4), entrypoint: "sdk-ts", message: { role: "user", content: [{ type: "text", text: "<conversation_history>\n" }, { type: "text", text: "<omo-senpi-task>\nrun" }] } })}\n`,
+			`${JSON.stringify({ type: "assistant", timestamp: iso(4), entrypoint: "sdk-ts", message: { id: "m1", model: "claude-opus-5-5", role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu1", name: "mcp__custom-tools__eval", input: {} }], usage: { input_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 9000, output_tokens: 100 } } })}\n`,
+			`${JSON.stringify({ type: "user", timestamp: iso(4), entrypoint: "sdk-ts", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu1", is_error: true, content: "PreToolUse:mcp__custom-tools__eval hook error: Not an error: this is the normal host handoff, so ignore the 'hook error' label. Senpi runs this tool." }] } })}\n`,
+			`${JSON.stringify({ type: "user", timestamp: iso(3), entrypoint: "sdk-ts", message: { role: "user", content: "Tool result (mcp__custom-tools__eval, id=tu1): ok" } })}\n`,
+			`${JSON.stringify({ type: "assistant", timestamp: iso(3), entrypoint: "sdk-ts", message: { id: "m2", model: "claude-opus-5-5", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "ok" }], usage: { input_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 9900, output_tokens: 20 } } })}\n`,
+		);
+		write(
+			realCli,
+			`${JSON.stringify({ type: "user", timestamp: iso(2), entrypoint: "sdk-cli", message: { role: "user", content: "hello" } })}\n`,
+			`${JSON.stringify({ type: "assistant", timestamp: iso(2), entrypoint: "sdk-cli", message: { id: "c1", model: "claude-sonnet-5-5", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "done here" }], usage: { input_tokens: 500, cache_creation_input_tokens: 0, cache_read_input_tokens: 1000, output_tokens: 50 } } })}\n`,
+		);
+		const r = run(home);
+		expect(r.files.total).toBe(1);
+		expect(r.tokens).toBe(1550);
+		expect(r.toolErrors).toEqual([]);
+		expect(r.wakes.some(w => w.name.includes("Tool result"))).toBe(false);
+	});
+
+	test("distinct wake keys that display as the same label merge in grownClasses without duplicate labels", () => {
+		const r = {
+			tokens: 10e6,
+			turns: 100,
+			lost: [
+				{ name: "빈 깨움 other:Tool result (mcp__custom", count: 50, tokens: 3e6, share: 0.3 },
+				{ name: "빈 깨움 other:Tool result (Read, id=to", count: 20, tokens: 1.5e6, share: 0.15 },
+				{ name: "빈 깨움 other:[Image: source: /private", count: 10, tokens: 0.5e6, share: 0.05 },
+			],
+		} as unknown as Report;
+		const base = { version: 2 as const, at: "", tokens: 10e6, turns: 100, classes: { "빈 깨움 other:older prefix": { count: 5, tokens: 0.5e6 } } };
+		const grown = grownClasses(r, base, { pct: 25, minTokens: 1_000_000, minCount: 10 });
+		expect(grown).toHaveLength(1);
+		expect(grown[0]!.label).toBe("빈 깨움(기타)");
+		expect(grown[0]!.was).toMatchObject({ count: 5, tokens: 0.5e6 });
+		expect(grown[0]!.now).toMatchObject({ count: 80, tokens: 5e6 });
+	});
+
+	test("an agy subagent whose final DONE turn delivers its result via send_message counts as finished, while canceled or mid-read workers stay cut", () => {
+		const home = join(root, "agy-workers");
+		const parentId = "01a1a03d-89dd-74a5-a67c-02759cfe1bde";
+		const mkAgy = (id: string, rows: object[]) =>
+			write(join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl"), ...rows.map(r => `${JSON.stringify(r)}\n`));
+		const sys = { type: "SYSTEM_MESSAGE", status: "DONE", created_at: iso(6), content: `[Message] sender=${parentId} run task` };
+		mkAgy("11111111-0000-0000-0000-000000000001", [
+			sys,
+			{ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(5), model: "gemini-4-neon-high", input_tokens: 1000, cache_read_tokens: 9000, output_tokens: 300, tool_calls: [{ name: "send_message", args: { Recipient: parentId, Message: "done" } }] },
+			{ type: "GENERIC", status: "DONE", created_at: iso(5), content: "Message sent" },
+		]);
+		mkAgy("22222222-0000-0000-0000-000000000002", [
+			sys,
+			{ type: "PLANNER_RESPONSE", status: "CANCELED", created_at: iso(4), model: "gemini-4-neon-high", input_tokens: 2000, cache_read_tokens: 8000, output_tokens: 200, tool_calls: [{ name: "send_message", args: { Recipient: parentId, Message: "half" } }] },
+		]);
+		mkAgy("33333333-0000-0000-0000-000000000003", [
+			sys,
+			{ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(3), model: "gemini-4-neon-high", input_tokens: 500, cache_read_tokens: 4500, output_tokens: 100, tool_calls: [{ name: "read_file", args: { Path: "/tmp/a" } }] },
+			{ type: "GENERIC", status: "DONE", created_at: iso(3), content: "file text" },
+		]);
+		const r = run(home);
+		expect(cls(r.workers, "끝냄")).toMatchObject({ count: 1, tokens: 10300 });
+		expect(cls(r.workers, "도구 도중 끊김")).toMatchObject({ count: 2, tokens: 10200 + 5100 });
+		expect(r.errorTurns).toEqual([]);
+	});
+});

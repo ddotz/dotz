@@ -279,8 +279,8 @@ export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisi
 			addToolCalls(s, run, calls, tokens, cost);
 		}
 		s.intended ??= model;
-		if ((src.runtime === "omo" || src.runtime === "agy") && prev && ts - prev.ts > 5 * 60e3 && cr >= prev.ctx * 0.8) longTtl = true;
-		const ttlMin = ev.ttlMin ?? (src.runtime === "omo" || src.runtime === "agy" ? (longTtl ? 60 : 5) : (prev?.ttlMin ?? 5));
+		if (src.runtime === "omo" && prev && ts - prev.ts > 5 * 60e3 && cr >= prev.ctx * 0.8) longTtl = true;
+		const ttlMin = ev.ttlMin ?? (src.runtime === "omo" ? (longTtl ? 60 : 5) : src.runtime === "agy" ? 5 : (prev?.ttlMin ?? 5));
 		prev = { ts, ctx, ttlMin, out, before: prev?.ts };
 		prevStop = ev.stopReason;
 		events = [];
