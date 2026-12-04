@@ -631,7 +631,7 @@ function ntEditNode(n, ed) {
 }
 // A notice sheet's body: the text without its `[file]` lines, then those files as the same image / file chips a chat message shows (15-attachments.js).
 function ntBody(n, text) {
-  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntCode(ntQuotes(n) ? fl.text : noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
+  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntQuotes(n) ? fl.text : ntCode(noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
   const imgs = parts[0] ? pathFiles(parts[0], n.pc) : null;
   if (imgs) parts.splice(parts.at(-1)?.classList?.contains("ans-ev") ? -1 : parts.length, 0, imgs);
   return parts;
