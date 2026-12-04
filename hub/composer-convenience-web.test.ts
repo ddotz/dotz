@@ -131,6 +131,8 @@ describe("another computer's KakaoTalk room", () => {
 	test("지켜보기 and 자동 초안 of its room are sent to that computer as a peer act, not refused", async () => {
 		decisions = [];
 		await boot(v);
+		await run(v, `loadChunk("kakao")`);
+		await waitFor(v, `typeof KK !== "undefined"`);
 		const routed = await q(v, `const was = KK.pc; KK.pc = { name: "맥미니", url: "http://mini.test" }; try { return [pqRoute("/api/kakao/rooms/100", "PUT", { watched: false }), pqRoute("/api/kakao/rooms/100", "PUT", { autoDraft: true })]; } finally { KK.pc = was; }`);
 		expect(routed).toEqual([
 			[`/api/peer/proxy?pc=${encodeURIComponent("http://mini.test")}&p=${encodeURIComponent("/api/peer/act")}`, "POST", { action: "kakao", args: { op: "room", chatId: "100", watched: false } }],

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { saveDraftBundle } from "../features/reply-drafts/lib/flow.ts";
 import { offerMailDraft } from "../features/reply-drafts/lib/offer.ts";
 import { paths } from "../features/reply-drafts/lib/settings.ts";
 import { listDrafts } from "../features/reply-drafts/lib/store.ts";
@@ -174,20 +175,20 @@ describe("files in the send sheet at 390px", () => {
 		while (stagedFiles(ref).length) await post({ remove: 0 });
 		for (const name of ["a.pdf", "b.pdf", "c.pdf"]) await post({ name, data: Buffer.from(name).toString("base64") });
 		const v = await open(390, 844);
-		await waitFor(v, `typeof raRowsApply === "function" && typeof drfLoad === "function"`);
-		const run = async (marks: string, others: number[]) => JSON.parse(await v.evaluate(`(async () => {
-			const ref = ${JSON.stringify(ref)};
-			drfStale(ref); await drfLoad(ref);
-			const rows = { recv: {}, files: { remove: ${marks}, add: [] } };
-			for (const n of ${JSON.stringify(others)}) await fetch("/api/drafts/" + ref + "/files", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ remove: n }) });
-			const out = [];
-			try { await raRowsApply(ref, rows); out.push("ok"); } catch (e) { out.push(e.status + " " + e.message); }
-			return JSON.stringify({ out, marks: rows.files.remove });
-		})()`)) as { out: string[]; marks: unknown[] };
-		expect(await run(`[{ at: 1, name: "b.pdf", size: 5 }]`, [0])).toEqual({ out: ["ok"], marks: [] });
+		await waitFor(v, `typeof raPrepareFiles === "function" && typeof drfLoad === "function"`);
+		const run = async (marks: string, others: number[]) => {
+			const files = JSON.parse(await v.evaluate(`(async () => {
+				const ref = ${JSON.stringify(ref)};
+				drfStale(ref); await drfLoad(ref);
+				for (const n of ${JSON.stringify(others)}) await fetch("/api/drafts/" + ref + "/files", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ remove: n }) });
+				return JSON.stringify(await raPrepareFiles(ref, { remove: ${marks}, add: [] }));
+			})()`)) as { remove?: { at?: number; name: string; size?: number }[] };
+			return await saveDraftBundle(ref, { files });
+		};
+		expect((await run(`[{ at: 1, name: "b.pdf", size: 5 }]`, [0])).ok).toBe(true);
 		expect(stagedFiles(ref).map(f => f.name)).toEqual(["c.pdf"]);
 		await post({ name: "d.pdf", data: Buffer.from("d").toString("base64") });
-		expect(await run(`[{ at: 1, name: "d.pdf", size: 1 }]`, [1])).toEqual({ out: ["ok"], marks: [] });
+		expect(await run(`[{ at: 1, name: "d.pdf", size: 1 }]`, [1])).toMatchObject({ ok: false, code: "changed", status: 409 });
 		expect(stagedFiles(ref).map(f => f.name)).toEqual(["c.pdf"]);
 		await post({ name: "e.pdf", data: Buffer.from("e").toString("base64") });
 		const shown = await v.evaluate(`(async () => {
@@ -205,7 +206,7 @@ describe("files in the send sheet at 390px", () => {
 		await post({ name: "x.pdf", data: Buffer.from("XX").toString("base64") });
 		await post({ name: "a.pdf", data: Buffer.from("AAAA").toString("base64") });
 		const v = await open(390, 844);
-		await waitFor(v, `typeof raRowsApply === "function" && typeof draftFilesNode === "function"`);
+		await waitFor(v, `typeof raPrepareFiles === "function" && typeof draftFilesNode === "function"`);
 		const marked = JSON.parse(await v.evaluate(`(async () => {
 			const ref = ${JSON.stringify(ref)};
 			drfStale(ref); await drfLoad(ref);
@@ -220,13 +221,8 @@ describe("files in the send sheet at 390px", () => {
 		expect(marked).toEqual([{ at: 1, name: "a.pdf", size: 4 }]);
 		await post({ remove: 1 });
 		await post({ name: "a.pdf", data: Buffer.from("BBBBBBBB").toString("base64") });
-		const out = JSON.parse(await v.evaluate(`(async () => {
-			const ref = ${JSON.stringify(ref)}, rows = { recv: {}, files: { remove: window.__stage.remove, add: [] } };
-			let res = "ok";
-			try { await raRowsApply(ref, rows); } catch (e) { res = e.status + " " + e.message; }
-			return JSON.stringify({ res, marks: rows.files.remove });
-		})()`)) as { res: string; marks: unknown[] };
-		expect(out).toEqual({ res: "ok", marks: [] });
+		const files = JSON.parse(await v.evaluate(`(async () => JSON.stringify(await raPrepareFiles(${JSON.stringify(ref)}, { remove: window.__stage.remove, add: [] })))()`)) as { remove?: { at?: number; name: string; size?: number }[] };
+		expect(await saveDraftBundle(ref, { files })).toMatchObject({ ok: false, code: "changed", status: 409 });
 		expect(stagedFiles(ref).map(f => `${f.name}:${f.size}`)).toEqual(["x.pdf:2", "a.pdf:8"]);
 	});
 

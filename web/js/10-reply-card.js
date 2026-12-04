@@ -193,7 +193,7 @@ function rqCard(c) {
   const cm = !!(c.head && c.head.who);   // a comment card: its text quoted under the head, the post title a grey hint, the draft as the body
   return el("div", { class: `rq${cm ? " cm" : ""}${c.cls ? ` ${c.cls}` : ""}`, ...(c.attrs || {}) },
     c.bare ? null : rqHeadNode(c.head), c.rcpt ? rqRcptNode(c.rcpt) : null,
-    c.bare || !c.original ? null : c.original.nodeType ? c.original : c.original.text || c.original.ref ? rqOrigNode(c.key, c.original) : null,   // a node: the caller's own block
+    (c.bare && !c.origKey) || !c.original ? null : c.original.nodeType ? c.original : c.original.text || c.original.ref ? rqOrigNode(c.origKey || c.key, c.original) : null,   // a node: the caller's own block
     c.brief || null,
     c.label ? el("div", { class: c.labelCls || "rq-lb", text: c.label }) : null,
     c.recv || null,

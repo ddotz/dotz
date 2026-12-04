@@ -13,7 +13,7 @@ const ROW = [`${t.head(DAY)} · ${t.told(3)}`, ...told(3)].join("\n");
 const CARD = cardBlock({ subject: t.diskSubject, question: t.diskQuestion, evidence: ["남은 공간 9GB (4%)"], options: [{ name: t.diskCleanName, result: t.diskCleanResult }, { name: t.diskKeepName, result: t.diskKeepResult }] });
 const WITH_CARD = `${[`${t.head(DAY)} · ${t.told(3)} · ${t.decide(1)}`, ...told(3)].join("\n")}\n\n${t.decidePart}\n\n${CARD}`;
 const OTHER = `백업이 끝났어요\n- 정리 작업이 돌았어요${DOCTOR_LOOK_KO}\n- 남은 공간 12GB`;
-const STRUCK = "오래된 ~~규칙~~ 줄이 남아 있어요", PATHL = "큰 세션: ~/Code/sample-a 3개가 쌓였어요";
+const STRUCK = "오래된 ~~규칙~~ 줄이 남아 있어요", PATHL = "큰 세션: /Users/user/Code/sample-a 3개가 쌓였어요";
 const MARKS = [`${t.head(DAY)} · ${t.told(2)}`, t.toldPart, `- ${STRUCK}${DOCTOR_LOOK_KO}`, `- ${PATHL}${DOCTOR_LOOK_KO}`, t.lookHint].join("\n");
 const SUBS = [t.restartLine("11월 24일 03:10", t.restartUnasked), t.restartLine("11월 24일 05:40", t.restartUnasked)], WHY = t.lastReason("로그인 화면에서 멈췄어요"), PATHSUB = "큰 세션: ~/Code/sample-b 01a206e4 $113.93";
 const SUBBED = [`${t.head(DAY)} · ${t.told(3)}`, t.toldPart, `- ${RESTARTED}${DOCTOR_LOOK_KO}`, ...SUBS.map(s => `  - ${s}`), `- ${STUCK}`, `- ${WATCH}${DOCTOR_LOOK_KO}`, `  - ${WHY}`, `  - ${PATHSUB}`, `  - ${STUCK}`, t.lookHint].join("\n");
@@ -125,7 +125,7 @@ for (const width of [390, 1280]) {
 		});
 
 		const drawn = (ts: string) => `[...${at(ts)}.querySelectorAll("li")].map(li => { const b = li.querySelector(".dl-btn"); return { text: li.textContent.replace(b ? b.textContent : "", "").trim(), btn: b ? b.textContent : "", aria: b ? b.getAttribute("aria-label") : "" }; })`;
-		const pathBtn = `[...${at(TS.marks)}.querySelectorAll("li")].find(li => li.textContent.includes("폴더")).querySelector(".dl-btn")`;
+		const pathBtn = `[...${at(TS.marks)}.querySelectorAll("li")].find(li => li.textContent.includes("~/Code/sample-a")).querySelector(".dl-btn")`;
 		test("a told line whose ~~ the page drops still gets its button, named by its source line", async () => {
 			await open("alert", TS.marks);
 			const [struck] = await ev<{ text: string; btn: string; aria: string }[]>(drawn(TS.marks));
@@ -135,11 +135,11 @@ for (const width of [390, 1280]) {
 			expect(await ev<string>(`${at(TS.marks)}.textContent`)).not.toContain(DOCTOR_LOOK_KO.trim());
 		});
 
-		test("a told line the Korean display rules draw differently (a ~/path shown as 폴더) gets its button, and the reply quotes the source line", async () => {
+		test("a told line the Korean display rules draw differently (a home path shown as ~/path) gets its button, and the reply quotes the source line", async () => {
 			await open("alert", TS.marks);
 			const [, path] = await ev<{ text: string; btn: string; aria: string }[]>(drawn(TS.marks));
-			expect(path!.text).toContain("폴더");
-			expect(path!.text).not.toContain("~/");
+			expect(path!.text).toContain("~/Code/sample-a");
+			expect(path!.text).not.toContain("/Users/user");
 			expect([path!.btn, path!.aria]).toEqual(["원인 찾기", `원인 찾기: ${PATHL}`]);
 			const before = sent.length;
 			await run(`${pathBtn}.click()`);
@@ -354,7 +354,7 @@ for (const width of [390, 1280]) {
 			expect(rows.map(r => [r.sub, r.btn])).toEqual([[false, 1], [true, 0], [true, 0], [false, 0], [false, 1], [true, 0], [true, 0], [true, 0]]);
 			expect(rows.map(r => r.text).filter((_, i) => i !== 6)).toEqual([RESTARTED, SUBS[0], SUBS[1], STUCK, WATCH, WHY, STUCK]);
 			const pathText = await ev<string>(`[...${at(TS.subbed)}.querySelectorAll("li")][6].textContent`);
-			expect([pathText.includes("폴더"), pathText.includes("~/")]).toEqual([true, false]);
+			expect([pathText.includes("폴더"), pathText.includes("~/Code/sample-b")]).toEqual([false, true]);
 			const [head, s1, s2, plain, watch, why, path, again] = rows as [(typeof rows)[0], (typeof rows)[0], (typeof rows)[0], (typeof rows)[0], (typeof rows)[0], (typeof rows)[0], (typeof rows)[0], (typeof rows)[0]];
 			for (const [above, sub] of [[head, s1], [s1, s2], [watch, why], [why, path], [path, again]] as const) expect(sub.top).toBeGreaterThanOrEqual(above.bottom - 1);
 			for (const sub of [s1, s2, why, path, again]) expect(sub.left).toBeGreaterThan(head.left + 8);
@@ -397,7 +397,7 @@ for (const width of [390, 1280]) {
 			await run(`const s = document.querySelector(".fs-body details.ds-more:not([open]) > summary"); if (s) s.click()`);
 			const rows = await ev<{ sub: boolean; btn: number; color: string; text: string }[]>(`[...document.querySelectorAll(".fs-body li")].map(li => ({ sub: li.classList.contains("dl-sub"), btn: li.querySelectorAll(".dl-btn").length, color: getComputedStyle(li).color, text: li.textContent }))`);
 			expect(rows.map(r => [r.sub, r.btn])).toEqual([[false, 1], [true, 0], [true, 0]]);
-			expect([rows[2]!.text.includes("폴더"), rows[2]!.text.includes("~/")]).toEqual([true, false]);
+			expect([rows[2]!.text.includes("폴더"), rows[2]!.text.includes("~/Code/sample-b")]).toEqual([false, true]);
 			expect([rows[1]!.color === rows[0]!.color, rows[2]!.color === rows[0]!.color]).toEqual([false, false]);
 			await run(`ntSheetClose()`);
 		});

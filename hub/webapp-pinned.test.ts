@@ -67,7 +67,7 @@ describe("a running gateway keeps the web app it started on", () => {
 		put(root, "web/js/01-app.js", '"use strict";\nconst A_PAGE = 2;\n');
 		put(root, "web/index.html", "<html>A2</html>");
 		const js = await get("/app.js");
-		expect(js).toContain("A_PAGE = 2");
+		expect(js).toMatch(/A_PAGE\s*=\s*2/);
 		expect(await page()).toBe("<html>A2</html>");
 		expect(web.webBuild()).not.toBe(buildA);
 	});

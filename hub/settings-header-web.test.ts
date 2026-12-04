@@ -49,7 +49,7 @@ const boot = async (width: number, height: number) => {
 	await waitFor(v, `S && NM.loaded && NT.loaded && PR.fresh`);
 	await run(v, `if (dotzTheme.get() === "dark") dotzTheme.toggle()`);
 	await run(v, `go("monitoring")`);
-	await waitFor(v, `PQ.loaded && PQ.list.length && INTG.items.length && KK`);
+	await waitFor(v, `PQ.loaded && PQ.list.length && INTG.items.length`);
 	return v;
 };
 
@@ -58,8 +58,8 @@ const PEER_KEY = `p:${MINI}|m:부티크 로그인 유지`;
 const KINDS: { name: string; open: string; after?: [string, string]; ready?: string; app: string; head: string; labeled?: boolean }[] = [
 	{ name: "mail app", open: `go("monitoring", "i:mail")`, app: "mail", head: "#mon-head" },
 	{ name: "mail", open: `go("monitoring", "c:mail:fx-1")`, ready: `target === "mail:fx-1"`, app: "mail", head: "#cv-head" },
-	{ name: "kakao app", open: `go("monitoring", "i:kakao")`, app: "kakao", head: "#mon-head" },
-	{ name: "kakao room", open: `go("monitoring", "i:kakao")`, after: ["KK.loaded", `kkOpen("100")`], ready: `KK.open === "100" && !KK.loading`, app: "kakao", head: "#kk-head" },
+	{ name: "kakao app", open: `go("monitoring", "i:kakao")`, ready: `typeof KK !== "undefined" && KK.loaded`, app: "kakao", head: "#mon-head" },
+	{ name: "kakao room", open: `go("monitoring", "i:kakao")`, after: [`typeof KK !== "undefined" && KK.loaded`, `kkOpen("100")`], ready: `typeof KK !== "undefined" && KK.open === "100" && !KK.loading`, app: "kakao", head: "#kk-head" },
 	{ name: "other app", open: `go("monitoring", "i:site")`, app: "site", head: "#mon-head", labeled: true },
 	{ name: "general monitor", open: `go("monitoring", "m:일반 감시")`, app: "w:plain-watch", head: "#mon-head", labeled: true },
 	{ name: "login keeper", open: `go("monitoring", "m:로컬 로그인 유지")`, app: "w:login-local", head: "#mon-head", labeled: true },

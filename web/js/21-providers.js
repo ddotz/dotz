@@ -27,7 +27,7 @@ const limitShort = l => {
     const n = m[1], rest = m[3];
     return /hour/i.test(m[2]) ? (rest ? TX("settings.limit.hours_short_of", { n, rest }) : TX("settings.limit.hours_short", { n })) : (rest ? TX("settings.limit.days_short_of", { n, rest }) : TX("settings.limit.days_short", { n }));
   }
-  return limitName(l).replace(/\s+한도\b/g, "");
+  return limitName(l).split(` ${TX("common.limit")}`).join("");
 };
 // The usage windows the report holds for one provider (the ones with a figure).
 function provLimits(p) {

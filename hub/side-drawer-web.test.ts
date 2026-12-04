@@ -20,7 +20,7 @@ type Drawer = { shown: boolean; label: string | null; name: string; sub: string;
 const drawer = async (v: View): Promise<Drawer> => {
 	await waitFor(v, `!H.moving`);
 	return ev<Drawer>(v, `({ shown: !sheet.hidden, label: sheet.getAttribute("aria-label"), name: $("#sh-name").textContent, sub: $("#sh-sub").textContent, tag: $("#sh-tag").hidden ? null : $("#sh-tag").textContent,
-		toList: !$("#sh-back").hidden, rows: shBody.querySelectorAll(".subrow").length, kids: shBody.children.length, ov: OV.length, card: hSel, subs: SUBD ? SUBD.id || SUBD.sources.join() : null,
+		toList: !$("#sh-back").hidden, rows: shBody.querySelectorAll(".subrow").length, kids: shBody.children.length, ov: OV.length, card: typeof hSel === "string" ? hSel : "", subs: SUBD ? SUBD.id || SUBD.sources.join() : null,
 		room: $("#harness").classList.contains("hs-open"), focus: document.activeElement ? document.activeElement.id : "" })`);
 };
 const tx = (v: View, key: string, vars: object = {}) => ev<string>(v, `TX(${JSON.stringify(key)}, ${JSON.stringify(vars)})`);

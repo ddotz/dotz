@@ -39,6 +39,8 @@ describe.each([390, 1280])("a highlight at %ipx", width => {
 	test("a KakaoTalk quote and an in-place state change keep the box too", async () => {
 		const view = await hub.view({ width, height: 844 }, "/#chat/main");
 		await on(view).waitFor(`tl.querySelector(".cv-task[data-ts]")`);
+		await on(view).run(`loadChunk("kakao")`);
+		await on(view).waitFor(`typeof kkFlash === "function"`);
 		expect(await on(view).ev(`(() => { ${BOX}
 			const m = el("div", { class: "kk-m in" }, el("div", { class: "kk-bub", text: "말풍선" })), bub = m.firstChild; tl.append(m);
 			const was = box(bub), fill = getComputedStyle(bub).backgroundColor; kkFlash(m);

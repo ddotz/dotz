@@ -19,8 +19,8 @@ const step = (ts: string, type: string, extra: object = {}) => ({ ts, kind: "act
 const activity = [10, 20, 30, 40].flatMap(m => [
 	step(at(m, 1), "turn_start"),
 	step(at(m, 2), "tool_call", { tool: "bash", call_id: `c${m}`, args: "{\"command\":\"ls\"}" }),
+	step(at(m, 12), "text", { text: "MID_TURN_DRAFT_LEAK" }),
 	step(at(m, 22), "tool_result", { tool: "bash", call_id: `c${m}`, text: "ok" }),
-	step(at(m, 25), "text", { text: "MID_TURN_DRAFT_LEAK" }),
 	step(at(m, 30), "turn_end"),
 ]);
 const hub = fakeHub({

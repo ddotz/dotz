@@ -105,7 +105,7 @@
       "why": "server value comparison: feature form names"
     },
     "web/js/30-kakao.js": {
-      "count": 5,
+      "count": 3,
       "why": "Korean month-day date shape, used only when the language is Korean"
     },
     "web/js/30-mailboxes.js": {

@@ -5,6 +5,19 @@ const FC_STR = { enforced: TX("system.str.enforced"), advisory: TX("system.str.a
 function fcSplit(c) { if (c && !c.off) { c.off = c.features.filter(f => f.inactive); c.features = c.features.filter(f => !f.inactive); } return c; }
 const fcHarness = () => (FC && FC.harness ? FC.harness.name : TX("system.harness"));
 const fcFormLabel = form => (form === "확장" ? TX("system.ext.label", { name: fcHarness() }) : form);
+const FC_NOTE = {
+  "글 지시": TX("system.fcnote.instr"),
+  "차단 명령": TX("system.fcnote.deny"),
+  "기능 폴더": TX("system.fcnote.folder"),
+  "스킬": TX("system.fcnote.skill"),
+  "확장": TX("system.fcnote.ext"),
+  "예약": TX("system.fcnote.schedule"),
+  "모니터링": TX("system.fcnote.monitor"),
+  "작업 채널 설정": TX("system.fcnote.channel"),
+  "게이트웨이 기능": TX("system.fcnote.gateway"),
+  "외부 연동": TX("system.fcnote.external"),
+  "웹 맞춤": TX("system.fcnote.web"),
+};
 const fcNote = form => (form === "확장" && FC && FC.harness ? TX("system.ext.note", { name: fcHarness(), dirs: [TX("system.ext.default"), ...FC.harness.dirs].join(", ") }) : FC_NOTE[form] || "");
 const FC_FILE_NODE = { "RULES.md": "rules", "LESSONS.md": "lessons", "identity/IDENTITY.md": "identity" };
 const fcOf = id => (FC ? FC.features.filter(f => f.stage === id) : []);

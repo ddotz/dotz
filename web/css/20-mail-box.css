@@ -162,9 +162,10 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
 @media (max-width: 639px) {
   .mr-filter { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 calc(var(--sp-3) * -1); padding: var(--sp-05) var(--sp-5) var(--sp-15) var(--sp-3); overscroll-behavior-x: contain; }
   .mr-filter::-webkit-scrollbar { display: none; }
+  .mr-lead { width: 34px; margin-left: calc(var(--sp-2) * -1); }
   .mr-chk, .mbox-all { width: 18px; height: 18px; }
   #back, #as-bar, #as-more-bar { width: 32px; height: 32px; }
-  .mbox-bar, .mbox-bar.on { gap: var(--sp-05); height: 44px; padding: 0 var(--sp-1) 0 var(--sp-2); }
+  .mbox-bar, .mbox-bar.on { gap: var(--sp-05); height: 44px; padding: 0 0 0 calc(var(--sp-2) + var(--sp-05)); }
   .mbox-bar.on .mbox-b { position: relative; width: 36px; height: 44px; padding: 0; justify-content: center; border-radius: 18px; background: none; }
   .mbox-bar.on .mbox-b::after { content: ""; position: absolute; inset: 0 calc(var(--sp-1) * -1); }   /* six or seven icons share a 360px line: each draws 36px wide and is pressed over 44 */
   .mbox-bar.on .mbox-b .ic { width: 20px; height: 20px; }

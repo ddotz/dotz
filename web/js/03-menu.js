@@ -13,10 +13,14 @@ function closeMenu(restore = true, now = false) {
 }
 function menuGuard(anchor) {
   let gone = false;
+  if (anchor && anchor.isConnected && typeof anchor.focus === "function") anchor.focus({ preventScroll: true });
   const off = () => { gone = true; };
   const onFocus = ev => { if (ev.target && ev.target !== anchor) gone = true; };
   document.addEventListener("pointerdown", off, true);
   document.addEventListener("focusin", onFocus, true);
+  document.addEventListener("input", off, true);
+  document.addEventListener("compositionstart", off, true);
+  document.addEventListener("keydown", off, true);
   return {
     ok: () => {
       if (gone || !anchor.isConnected) return false;
@@ -26,6 +30,9 @@ function menuGuard(anchor) {
     done: () => {
       document.removeEventListener("pointerdown", off, true);
       document.removeEventListener("focusin", onFocus, true);
+      document.removeEventListener("input", off, true);
+      document.removeEventListener("compositionstart", off, true);
+      document.removeEventListener("keydown", off, true);
     },
   };
 }

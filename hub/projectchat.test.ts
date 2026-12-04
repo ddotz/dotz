@@ -74,10 +74,19 @@ describe("project orchestrator target", () => {
 
 	test("the web app sorts events into the same conversations as the hub", () => {
 		const html = bundle("js").text;
-		const fn = html.match(/\nfunction eventTarget\(e\) \{[\s\S]*?\n\}\n/)?.[0];
-		const proj = html.match(/\nconst isProjT = .*\n/)?.[0];
+		const start = html.indexOf("function eventTarget(e)");
+		let end = -1;
+		if (start >= 0) {
+			let depth = 0;
+			for (let i = html.indexOf("{", start); i >= 0 && i < html.length; i++) {
+				if (html[i] === "{") depth++;
+				else if (html[i] === "}" && --depth === 0) { end = i + 1; break; }
+			}
+		}
+		const fn = start >= 0 && end > start ? html.slice(start, end) : undefined;
+		const proj = html.match(/const isProjT\s*=[^;]+;/)?.[0];
 		expect(fn && proj).toBeTruthy();
-		const webTarget = new Function("MAIN", `${proj}${fn}return eventTarget;`)("main") as (e: unknown) => string;
+		const webTarget = new Function("MAIN", `${proj}\n${fn}\nreturn eventTarget;`)("main") as (e: unknown) => string;
 		for (const [, e, want] of EVENTS) expect(webTarget(e)).toBe(want);
 	});
 });

@@ -224,7 +224,7 @@ describe("원문 보기 in the send sheet", () => {
 		await click(v, ".rq-og");
 		await waitFor(v, `document.querySelector(".od-pane .mb-frame")`);
 		await click(v, ".fs-ft .rq-acts .btn.tonal");
-		await waitFor(v, `document.querySelector(".fs-ft .dc-note")`);
+		await waitFor(v, `document.querySelector(".fs-body [data-k=fix-note]")`);
 		expect(await v.evaluate(`document.querySelector(".rq-og").getAttribute("aria-expanded")`)).toBe("true");
 		expect((await box(v, ".rq-og-wrap .od-pane"))!.w).toBeGreaterThan(300);
 	});

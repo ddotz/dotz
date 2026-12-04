@@ -144,7 +144,11 @@ async function loadOlderMsgs() {
   } catch { toast(TX("chat.load.conv_failed"), true); }
   finally { s.olderMsgs = false; if (t === target) paintOlderTop(); }
 }
-function renderAll(keepScroll) { renderAll0(keepScroll); mailSentPaint(); mbReplyPaint(); paintDecision(); paintTodo(); paintWorkers(); paintRunState(); edgeFade(timeline); edgeFade(term); }
+function mailSentDraw() {
+  if (typeof mailSentPaint === "function") mailSentPaint();
+  else if (current === "chat" && isMailT(target)) loadChunk("mail-sent").then(() => mailSentPaint(), e => console.warn(e));
+}
+function renderAll(keepScroll) { renderAll0(keepScroll); mailSentDraw(); mbReplyPaint(); paintDecision(); paintTodo(); paintWorkers(); paintRunState(); edgeFade(timeline); edgeFade(term); }
 function edgeFade(t) { const b = t.parentElement; b.classList.toggle("fade-t", t.scrollTop > 4); b.classList.toggle("fade-b", t.scrollTop + t.clientHeight < t.scrollHeight - 4); }
 // A long conversation draws its newest stretch only: what a row costs is mostly the layout of every row above it, and the owner reads the bottom or one
 // message. Older rows of the store join when the view reaches the top (loadOlderMsgs) or a jump asks for one (chatShow). "" draws everything.

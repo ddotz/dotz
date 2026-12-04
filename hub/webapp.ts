@@ -21,6 +21,7 @@ export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: r
 	relay: { js: ["44-relay-views.js"], css: ["11-relay-views.css"] },
 	kakao: { js: ["30-kakao.js", "30-kakao-views.js"], css: [] },
 	"mailboxes-set": { js: ["30-mailboxes-set.js"], css: [] },
+	"mail-sent": { js: ["30-mail-sent.js"], css: [] },
 	devices: { js: ["25-settings-devices.js"], css: [] },
 	"new-project": { js: ["31-new-project.js"], css: [] },
 };
@@ -92,9 +93,9 @@ const coreFiles = (kind: Kind): string[] => moduleFiles(kind).filter(f => !LAZY_
 // The script carries it as WEB_BUILD and /api/state reports it; a page that runs an older one fetches the new shell (23-installable-app-web.js).
 let buildHit: { key: string; id: string; checkedAt: number } | undefined;
 const BUILD_CHECK_MS = 2_000;
-export function webBuild(): string {
+export function webBuild(force = false): string {
 	const now = Date.now();
-	if (buildHit && now - buildHit.checkedAt < BUILD_CHECK_MS) return buildHit.id;
+	if (!force && buildHit && now - buildHit.checkedAt < BUILD_CHECK_MS) return buildHit.id;
 	const v = i18nView();
 	const key = `${filesKey("js")}#${filesKey("css")}#${v.key}`;
 	if (buildHit && buildHit.key === key) {
@@ -114,7 +115,7 @@ export function bundle(kind: Kind): { text: string; etag: string } {
 	const raw = joined(kind, coreFiles(kind));
 	const text =
 		kind === "js"
-			? `"use strict";\nconst WEB_BUILD = "${webBuild()}";\n${v.consts}\nconst APP_CHUNK_META=${CHUNK_META_JSON};\n${minifyJs(raw.replace('"use strict";', ""), false)}`
+			? `"use strict";\nconst WEB_BUILD = "${webBuild(true)}";\n${v.consts}\nconst APP_CHUNK_META=${CHUNK_META_JSON};\n${minifyJs(raw.replace('"use strict";', ""), false)}`
 			: minifyCss(raw);
 	const next = { key, text, etag: `W/"${createHash("sha1").update(text).digest("hex").slice(0, 16)}"` };
 	cache[kind] = next;

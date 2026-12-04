@@ -15,7 +15,9 @@ const sends = () =>
 const boot = async (width: number) => {
 	await view.resize(width, 800);
 	await view.navigate(`${hub.origin}/`);
-	await waitFor(`typeof mbCompose === "function" && S && current && document.querySelector("#kk-text")`);
+	await waitFor(`typeof mbCompose === "function" && typeof loadChunk === "function" && S && current`);
+	await run(`loadChunk("kakao")`);
+	await waitFor(`!!document.querySelector("#kk-text")`);
 };
 
 describe("Enter in the two composers", () => {

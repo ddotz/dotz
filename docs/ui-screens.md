@@ -64,7 +64,7 @@ flowchart LR
     o_core_float["float (1)"]
     o_core_overlay["overlay (1)"]
     o_core_palette["palette (1)"]
-    o_core_toast["toast (6)"]
+    o_core_toast["toast (7)"]
   end
   subgraph a_custom["custom"]
     c_custom(["custom code"])
@@ -97,7 +97,7 @@ flowchart LR
     o_mail_float["float (2)"]
     o_mail_fsOpen["fsOpen (1)"]
     o_mail_menu["menu (3)"]
-    o_mail_toast["toast (37)"]
+    o_mail_toast["toast (39)"]
   end
   subgraph a_monitoring["monitoring"]
     c_monitoring(["monitoring code"])
@@ -107,7 +107,7 @@ flowchart LR
     o_monitoring_menu["menu (1)"]
     o_monitoring_overlay["overlay (1)"]
     o_monitoring_select["select (1)"]
-    o_monitoring_toast["toast (36)"]
+    o_monitoring_toast["toast (38)"]
   end
   subgraph a_notices["notices"]
     c_notices(["notices code"])
@@ -125,16 +125,16 @@ flowchart LR
     o_peers_ask["ask (1)"]
     o_peers_dialog["dialog (1)"]
     o_peers_float["float (2)"]
-    o_peers_menu["menu (1)"]
+    o_peers_menu["menu (3)"]
     o_peers_overlay["overlay (2)"]
-    o_peers_toast["toast (9)"]
+    o_peers_toast["toast (10)"]
   end
   subgraph a_projects["projects"]
     c_projects(["projects code"])
     o_projects_dialog["dialog (1)"]
     o_projects_fsOpen["fsOpen (3)"]
     o_projects_menu["menu (1)"]
-    o_projects_toast["toast (9)"]
+    o_projects_toast["toast (11)"]
   end
   subgraph a_reply["reply"]
     c_reply(["reply code"])
@@ -178,7 +178,7 @@ flowchart LR
   c_custom -->|"go (3)"| s_home
   c_harness -->|"go (1)"| s_harness
   c_home -->|"go (2)"| s_any
-  c_home -->|"go (4)"| s_accounts
+  c_home -->|"go (5)"| s_accounts
   c_home -->|"go (2)"| s_chat
   c_home -->|"go (2)"| s_context
   c_home -->|"go (3)"| s_monitoring
@@ -205,7 +205,7 @@ flowchart LR
   c_projects -->|"go (1)"| s_chat
   c_projects -->|"go (1)"| s_monitoring
   c_projects -->|"go (4)"| s_project
-  c_projects -->|"go (1)"| s_projects
+  c_projects -->|"go (2)"| s_projects
   c_reply -->|"go (2)"| s_any
   c_reply -->|"go (3)"| s_monitoring
   c_settings -->|"go (2)"| s_any

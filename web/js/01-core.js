@@ -398,25 +398,12 @@ function kkListTime(t) {
   const d = new Date(t), now = new Date(), y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1), thisYear = d.getFullYear() === now.getFullYear();
   if (kkDay(t) === kkDay(now)) return kkTime(t);
   if (kkDay(t) === kkDay(y)) return TX("apps.kk.yesterday");
-  return I18N_LANG !== "ko" ? d.toLocaleDateString(TX_LOCALE, thisYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" }) : thisYear ? `${d.getMonth() + 1}월 ${d.getDate()}일` : `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
+  return I18N_LANG !== "ko" ? d.toLocaleDateString(TX_LOCALE, thisYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" }) : thisYear ? d.toLocaleDateString(TX_LOCALE, { month: "long", day: "numeric" }) : `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
 }
 const kkSys = m => Number(m.type) === 0;
 const kkWho = m => (m.fromMe ? "me" : String(m.authorId ?? m.sender ?? ""));
 const kkSame = (a, b) => !kkSys(a) && !kkSys(b) && kkWho(a) === kkWho(b) && Math.floor(a.sentAt / 60000) === Math.floor(b.sentAt / 60000);
 const kkDateNode = t => el("div", { class: "kk-date", text: kkDate(t) });
-const FC_NOTE = {
-  "글 지시": TX("system.fcnote.instr"),
-  "차단 명령": TX("system.fcnote.deny"),
-  "기능 폴더": TX("system.fcnote.folder"),
-  "스킬": TX("system.fcnote.skill"),
-  "확장": TX("system.fcnote.ext"),
-  "예약": TX("system.fcnote.schedule"),
-  "모니터링": TX("system.fcnote.monitor"),
-  "작업 채널 설정": TX("system.fcnote.channel"),
-  "게이트웨이 기능": TX("system.fcnote.gateway"),
-  "외부 연동": TX("system.fcnote.external"),
-  "웹 맞춤": TX("system.fcnote.web"),
-};
 const kkHue = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.codePointAt(0)) % 360; return h; };
 const kkInitial = s => [...String(s ?? "").trim()][0] || "?";
 function kkAvatar(name, cls = "") {

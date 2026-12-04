@@ -445,7 +445,7 @@ const noteKeys = (go, back) => ev => { if (imeKey(ev)) return; if (ev.key === "E
 const draftNoteText = opt => (opt.label === DRAFT_OWN ? { hint: OWN_HINT, aria: TX("decision.own.aria"), ask: TX("decision.own.ask") } : { hint: DRAFT_HINT, aria: TX("decision.revise.what"), ask: TX("decision.revise.ask") });
 function editNode(dc, ed, st) {
   const opt = ed.opt, drf = !!dc.draft, fields = drf ? [] : optFields(opt);
-  if (drf && opt.label === DRAFT_EDIT && raDraftEditable(dc.draft)) return raInlineEditNode(dc.draft, { conv: dc.t, hash: dc.draft.hash, onClose: () => { delete DC.edit[dc.key]; paintDecision(); } });
+  if (drf && opt.label === DRAFT_EDIT && raDraftEditable(dc.draft)) return raInlineEditNode(dc.draft, { conv: dc.t, hash: dc.draft.hash, origKey: dc.key, onClose: () => { delete DC.edit[dc.key]; paintDecision(); } });
   if (fields.length > 1) return fieldsEditNode(opt, fields, DC.fv[dc.key] || (DC.fv[dc.key] = []), !!st, note => pickOption(dc, ed.bi, opt, note, true), () => { delete DC.edit[dc.key]; paintDecision(); });
   const dt = draftNoteText(opt);
   const ta = el("textarea", { class: "dc-note", rows: "2", maxlength: "500", placeholder: drf ? dt.hint : TX("decision.note.reason_ph"), "aria-label": drf ? dt.aria : TX("decision.note.details"), disabled: !!st, oninput: () => { DC.note[dc.key] = ta.value; go.disabled = drf && !ta.value.trim(); }, "data-esc": "field", onkeydown: noteKeys(() => go.click(), () => back.click()) });

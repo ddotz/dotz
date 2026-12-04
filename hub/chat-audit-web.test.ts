@@ -89,6 +89,8 @@ test("a 되돌리기 whose answer was lost succeeds only when the send is gone",
 
 test("the KakaoTalk request bar gets its text back when the change is refused", async () => {
 	answer = () => json({ ok: false, error: "no" }, 422);
+	await run(`loadChunk("kakao")`);
+	await waitFor(`typeof KK !== "undefined" && typeof kkAskBot === "function"`);
 	await run(`KK.open = "room1"; KK.pc = null; KK.drafting = null; KK.drafts = [{ created: 1, code: "RA3" }]; kkAskBot("더 다정하게")`);
 	await waitFor(`kkTa.value === "더 다정하게"`);
 	expect(posts.at(-1)).toMatchObject({ ref: "RA3", action: "revise", change: "더 다정하게" });

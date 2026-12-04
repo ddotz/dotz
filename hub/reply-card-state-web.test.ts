@@ -59,6 +59,7 @@ test("a failed send with no button from the server, and one that retries by itse
 	for (const ref of ["RFAILN1", "RFAILA1"]) expect(await ev(`[...document.querySelectorAll('#ra-test [data-ref="${ref}"] button[data-k]')].map(b => [b.dataset.k, b.textContent])`)).toEqual([["close", "닫기"]]);
 	expect(await ev(`[...document.querySelectorAll('#ra-test [data-ref="RFAILB1"] button[data-k]')].map(b => b.dataset.k)`)).toEqual(["retry", "fix", "drop"]);
 	await run(`${q("RFAILN1", "[data-k=close]")}.click()`);
+	await waitFor(`!RA.busy.has("RFAILN1") && !${q("RFAILN1", "")}`);
 	expect(await ev(`!!${q("RFAILN1", "")}`)).toBe(false);
 	expect(await ev(`!!${q("RFAILA1", "")}`)).toBe(true);
 });

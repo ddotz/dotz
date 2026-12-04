@@ -108,8 +108,10 @@ async function raAct(item, action, args = {}) {
     if (r && r.item && !item.pc) {
       const prev = RA.items.get(ref);
       RA.items.set(ref, prev && prev.notice !== undefined && r.item.notice === undefined ? { ...r.item, notice: prev.notice } : r.item);
-    }
-    else if (item.kind === "card" && (sends || action === "drop")) RA.answered.set(ref, item.draft.hash);
+    } else if (action === "forget" && !item.pc) {
+      const prev = RA.items.get(ref);
+      if (prev && prev.send) { const { send: _, ...rest } = prev; RA.items.set(ref, rest); }
+    } else if (item.kind === "card" && (sends || action === "drop")) RA.answered.set(ref, item.draft.hash);
     if (action === "skip") toast(TX("decision.skipped"), false, { label: TX("common.undo"), onclick: () => raAct(item, "restore", { reopen: true }) });
     return true;
   } catch (e) {
@@ -201,9 +203,14 @@ function rqSendNode(item) {
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
   if (s.state === "sent") return rqSentNode();
   const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
-  const close = () => btn("close", TX("common.close"), ev => {
-    const card = ev.currentTarget.closest(".rq");
-    raAct(item, "forget").then(ok => { if (ok && card && card.isConnected && !RA.items.get(item.ref)?.send) card.remove(); });
+  const close = () => btn("close", TX("common.close"), () => {
+    raAct(item, "forget").then(ok => {
+      if (!ok || RA.items.get(item.ref)?.send) return;
+      const regs = RA.nodes.get(item.ref);
+      if (!regs) return;
+      for (const reg of [...regs]) { if (reg.node.isConnected) reg.node.remove(); regs.delete(reg); }
+      if (!regs.size) RA.nodes.delete(item.ref);
+    });
   });
   if (s.state === "failed" && s.auto && s.safeToAuto) return el("div", { class: "rq-send failed auto", role: "status" }, el("span", { text: `${why} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` }), el("div", { class: "dr-act dr-row rq-acts" }, close()));
   if (s.state === "failed") {
@@ -249,7 +256,7 @@ const raDraftEditable = d => {
 function raFallbackItem(d, o = {}) {
   const have = RA.items.get(d.ref);
   if (have) return have;
-  const kind = d.toLabel === "대상" ? "comment" : /^K/.test(d.ref) ? "kakao" : "mail";
+  const kind = d.toLabel === TX("chat.arg.target") || /^D/.test(d.ref) ? "comment" : /^K/.test(d.ref) ? "kakao" : "mail";
   const m = d.mail ? { ref: d.mail.ref || d.mail.id || "", to: d.mail.to || "", ...(d.mail.subject ? { subject: d.mail.subject } : {}), text: d.mail.body || "", ...(Array.isArray(d.mail.attachments) ? { attachments: d.mail.attachments } : {}) } : undefined;
   return { item: `${kind}:${d.ref}`, ref: d.ref, kind, app: kind, label: kind === "comment" ? TX("mon.cm.reply") : TX("common.mail"), conv: o.conv || "", ...(o.notice ? { notice: o.notice } : {}), ...(o.pc ? { pc: o.pc } : {}), at: Date.now(), can: { send: true, revise: true, edit: true, drop: true, restore: false }, draft: { state: "pending", toLabel: d.toLabel || TX("decision.to"), to: d.to || "", ...(Array.isArray(d.cc) && d.cc.length ? { cc: d.cc } : {}), ...(d.subject ? { subject: d.subject } : {}), text: d.body || "", ...(Array.isArray(d.attachments) ? { attachments: d.attachments } : {}), ...(Array.isArray(d.attachIssues) ? { attachIssues: d.attachIssues } : {}), ...(m ? { mail: m } : {}), ...(o.hash || d.hash ? { hash: o.hash || d.hash } : {}) } };
 }
@@ -259,7 +266,7 @@ function raInlineEditNode(d, o = {}) {
   const st = RA.fix.get(it.ref) || raFixNew();
   if (o.onClose) st.onClose = o.onClose;
   RA.fix.set(it.ref, st);
-  return rqItemCard(it, { bare: true, lead: true });
+  return rqItemCard(it, { bare: true, lead: true, ...(o.origKey ? { origKey: o.origKey } : {}) });
 }
 /** 고치기 (the panel): the draft's text as a field in the body's own place (답글 / 메일 choosing which part it shows), a mail's 제목 as a field and its 받는이 and 첨부 rows
  *  open in their own places, then one optional line to the AI, and 반영 · 닫기. 반영 checks the version first: it posts `edit` (with the hash the panel opened on) for
@@ -377,7 +384,7 @@ function rqItemCard(item, opts = {}) {
   const local = !item.pc && (item.kind === "mail" || item.kind === "webmail" || item.kind === "comment"), mail = local && item.kind !== "comment", src = local ? { ref, t: item.conv } : {};
   if (mail && !DRF.st[ref]) { drfFrom(ref, null); drfLoad(ref).then(() => raPaint(ref)); }
   const node = rqCard({
-    key: `ra:${item.item}`, bare: !!opts.bare,
+    key: `ra:${item.item}`, bare: !!opts.bare, ...(opts.origKey ? { origKey: opts.origKey } : {}),
     head: { app: item.app, label: item.label, who: item.original && (rqWho(item.original.who) || item.original.who), at: item.at, tail: opts.tail },
     open: !!opts.open,
     original: item.original ? { who: item.original.who, text: item.original.text, pics: !!opts.open, ...src } : local ? { who: "", text: "", pics: !!opts.open, ...src } : null,

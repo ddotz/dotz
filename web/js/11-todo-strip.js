@@ -481,7 +481,7 @@ function liveNode(body, tone, tap) {
 }
 // A progress note as rows: no file line, code fence, table rule, small-line or quote mark of a full message.
 const noteText = t => fileLines(t).text.split("\n").filter(l => !/^\s*```/.test(l) && !isSep(l)).map(l => l.replace(/^\s*(?:-#|>)\s+/, "")).join("\n");
-const WORK = new Set(["tool_call", "tool_result", "thinking", "error"]);
+const WORK = new Set(["tool_call", "tool_result", "thinking", "text", "error"]);
 function newGroup(wake) {
   const wsum = el("span", { class: "wsum" }), body = el("div", { class: "wbody" });
   // A fold's rows are built when it opens: a conversation holds hundreds of them and drawing them took most of a chat switch. Its summary counts stay live.
@@ -499,8 +499,10 @@ function newGroup(wake) {
     node.classList.toggle("bad", g.errs > 0);
   };
   g.add = a => {
-    waiting.push(a);
-    if (node.open) fill();
+    if (a.type !== "text") {
+      waiting.push(a);
+      if (node.open) fill();
+    }
     if (a.type === "tool_call") { g.tools++; const k = kindOf(a.tool); g.kinds.set(k, (g.kinds.get(k) || 0) + 1); }
     else if (a.type === "thinking") g.think++;
     if (a.type === "error" || (a.type === "tool_result" && a.is_error)) g.errs++;
@@ -520,6 +522,7 @@ function chatPush(en, bulk) {
   if (en.m) {
     if (cleanRestart(en.m)) return;
     const e = en.m, wake = wakeOf(e), handedCard = isHandedCard(e);
+    if (handedCard && CS.seg) { csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from || "", key: promptKey(String(e.text ?? "").trim()), hid: String(e.handed_id ?? "") }); return; }
     if (handedCard && e.handed_id && e.from) csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from, key: "", hid: String(e.handed_id) });
     if (wake && CS.seg) { csWakeQueue(wake); return; }
     if (CS.group) workDone(CS.group);
@@ -565,7 +568,6 @@ function chatPush(en, bulk) {
     if (a.type === "turn_start") turnBegin(a);
     else if (a.type === "turn_end") { const w = CS.wake; if (w && w.began && !w.ended) wakeEnded(w, bulk); csSeg("", false); }
     else if (a.type === "status" && /^>\s/.test(a.text ?? "") && !isLaneT(target)) promptBegin(a, bulk);
-    if (a.type === "text" && String(a.text ?? "").trim() === "-" && !isLaneT(target)) promptSilent(bulk);
     if (!WORK.has(a.type) || isMailT(target) || (isSettingsT(target) && !(TURN.get(target) <= (Date.parse(a.ts) || 0)))) return;
     if (!CS.group) {
       if (CS.wake && CS.wake.ended) wakeQuiet();
@@ -576,6 +578,7 @@ function chatPush(en, bulk) {
     }
     csGroupAdd(a);
     if (CS.fresh) csSeg(CS.seg, false);
+    if (a.type === "text" && String(a.text ?? "").trim() === "-" && !isLaneT(target)) promptSilent(bulk);
   }
   if (!bulk) syncLiveTags();
   const fixed = TL_TOP_NODE && TL_TOP_NODE.parentNode === tl ? 1 : 0;
