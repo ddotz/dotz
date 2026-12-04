@@ -30,7 +30,6 @@ describe("Track A audit regressions", () => {
 			emitActivity({ ts: new Date().toISOString(), kind: "activity", source: `lane:audit-ev-${i}`, type: "status", text: `s${i}` });
 		}
 		expect(activityItems("orchestrator").length).toBeGreaterThan(0);
-		// Oldest lane sources beyond cap (64) must be evicted.
 		expect(activityItems("lane:audit-ev-0").length).toBe(0);
 		expect(activityItems("lane:audit-ev-79").length).toBe(1);
 	});
