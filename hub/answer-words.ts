@@ -1,18 +1,67 @@
-// The user's 금지 낱말 목록 on a turn's final answer. The check itself is hub/prompts.ts rewrite: an answer with a listed word is held
-// and its session gets the note as that request's next prompt. This is the `review` it calls: the note for a text, or none.
+import { askFault, type AskFault, bareAsk, normalizeAsk, unreadQuestions } from "./ask-normalize.ts";
 import { attachNote } from "./attach-lines.ts";
+import { msg } from "./i18n.ts";
+import { parseTone } from "./tone.ts";
 import { bannedHits, bannedNote } from "./word-ban.ts";
 
-/**
- * `canTake` says whether the session can take a prompt now (idle or working). A stopped, starting or paused session would hold the
- * note for minutes or hours, so the answer is delivered as it is instead.
- */
-export function answerReview(canTake: () => boolean): (text: string) => string | undefined {
-	return text => {
+const returnedAsks = new Set<string>();
+const RETURNED_MAX = 500;
+
+export function askFaultNote(fault: AskFault, text: string): string {
+	switch (fault.kind) {
+		case "unread":
+			return msg().askUnread(fault.questions, text);
+		case "title":
+			return msg().askTitleRefused(fault.title, text);
+		case "long":
+			return msg().askLongTitleRefused(fault.title, text);
+		case "lead":
+			return msg().askLeadRefused(fault.cards, text);
+		case "packed":
+			return msg().askPackedRefused(fault.label, text);
+		case "prose":
+			return msg().askProseRefused(fault.line, text);
+	}
+}
+
+export function askReviewNote(text: string): string | undefined {
+	const normalized = normalizeAsk(text);
+	const body = parseTone(normalized).text;
+	if (bareAsk(normalized)) {
+		const unread = unreadQuestions(normalized);
+		return unread.length ? msg().askUnread(unread, body) : msg().askAnswerRefused(body);
+	}
+	const fault = askFault(normalized);
+	return fault ? askFaultNote(fault, body) : undefined;
+}
+
+export function askSendNote(text: string): string | undefined {
+	const normalized = normalizeAsk(text);
+	const body = parseTone(normalized).text;
+	let note: string | undefined;
+	if (bareAsk(normalized)) {
+		const unread = unreadQuestions(normalized);
+		note = unread.length ? msg().askUnread(unread, body) : msg().askAnswerRefused(body);
+	} else {
+		const fault = askFault(normalized);
+		if (fault && (fault.kind === "unread" || fault.kind === "prose")) note = askFaultNote(fault, body);
+	}
+	if (!note) return undefined;
+	const key = `${text.length}:${text.trim().slice(0, 200)}`;
+	if (returnedAsks.has(key)) return undefined;
+	returnedAsks.add(key);
+	if (returnedAsks.size > RETURNED_MAX) returnedAsks.delete(returnedAsks.values().next().value!);
+	return note;
+}
+
+export function answerReview(canTake: () => boolean): (text: string, target?: string) => string | undefined {
+	return (text, target) => {
 		if (!canTake()) return undefined;
 		const hits = bannedHits(text);
-		// The session must send the whole answer again: a bare "fixed" would replace the held answer and lose its content.
 		if (hits.length) return `[dotz gateway] ${bannedNote(hits)} That answer was held back and not delivered: send the whole answer again with only those words changed.`;
-		return attachNote(text);
+		const missingAttach = attachNote(text);
+		if (missingAttach) return missingAttach;
+		if (target === "worklog") return undefined;
+		return askReviewNote(text);
 	};
 }

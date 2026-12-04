@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
+import { answerReview, askSendNote } from "./answer-words.ts";
 import { askFault, genericTitle, numberLedQuestion, proseAsk, unreadQuestions } from "./ask-normalize.ts";
+import { HUB_TOKEN } from "./config.ts";
 import { answersOption } from "./notices-rules.ts";
+import { createPrompts, type Pending, type PromptDeps, type Reply } from "./prompts.ts";
+import { makeRoute } from "./routes.ts";
 
 const CARD = "결정: 백업 위치는 어디로 할까요?\n**1) 외장 디스크**\n**2) 클라우드**";
 
@@ -125,4 +129,81 @@ test("a title link with a quoted link title counts as its text, as the push show
 	const linked = `[PR #1234 백업 경로 정리](https://github.com/example-owner/example-repo/pull/1234 "백업 경로를 한곳으로") · 머지할까요?`;
 	expect([...linked].length).toBeGreaterThan(60);
 	expect(askFault(`[ask] 정리했어요.\n\n${cardOf(linked)}`)).toBeUndefined();
+});
+
+test("waiting on owner OK/approval or ending with a cardless decision question is caught as proseAsk; external waits and offers are not", () => {
+	for (const ask of [
+		"빌드와 메일 발송은 사용자 OK를 기다리고 있어요.",
+		"배포 진행 전 오너 승인을 기다리고 있어요.",
+		"Waiting for your approval before deploying.",
+		"로컬 사본도 지울까요?",
+		"이렇게 진행할까요?",
+		"Should I deploy this now?",
+	]) {
+		expect(proseAsk(`수정을 올렸어요.\n${ask}\n-# 근거: 테스트 통과`)).toBe(ask);
+	}
+	for (const ok of [
+		"세션의 완료 보고를 기다리고 있어요.",
+		"외부 CI 빌드 완료를 기다리고 있어요.",
+		"알림에 올려 확인을 기다리고 있어요.",
+		"다음 릴리스만 기다리고 있어요.",
+		"정시 모니터링은 여전히 사용자 답을 기다리고 있어요.",
+		"왜 실패했을까요?",
+		"원하시면 바로 반영해 드릴까요?",
+		"자세히 정리해 드릴까요?",
+	]) {
+		expect(proseAsk(`상태를 확인했어요.\n${ok}`)).toBeUndefined();
+	}
+});
+
+test("orchestrator final answers without a decision card are held once by answerReview and delivered once rewritten as a card", async () => {
+	const state = { delivered: [] as string[], posts: [] as { target: string; text: string; replyTo?: string }[] };
+	const q = createPrompts({
+		deliver: (text: string) => void state.delivered.push(text),
+		steer: () => true,
+		working: () => true,
+		keepalive: () => false,
+		note: (_t, _r, text) => text,
+		isNote: () => false,
+		post: async (target, text, replyTo) => (state.posts.push({ target, text, replyTo }), { delivered: true }),
+		review: answerReview(() => true),
+		clearProgress: () => {},
+		persist: (_open: Pending[]) => {},
+		log: () => {},
+	} as PromptDeps);
+	const req: Reply = { target: "ch:101", replyTo: "m1", owner: true };
+	q.deliver("수정해 줘", req);
+	q.onPrompt("수정해 줘");
+	q.onAnswer("수정을 마쳤고 배포는 사용자 OK를 기다리고 있어요.");
+	await Promise.resolve();
+	expect(state.posts).toEqual([]);
+	const note = state.delivered.at(-1)!;
+	expect(note).toContain("결정:");
+
+	q.onPrompt(note);
+	const card = "[ask] 수정이 끝났어요.\n\n결정: 0.2.11 배포 · 지금 진행할까요?\n**1) 지금 진행**\n빌드 후 발송해요.\n**2) 보류**\n기다려요.";
+	q.onAnswer(card);
+	await Promise.resolve();
+	expect(state.posts).toEqual([{ target: "ch:101", text: card, replyTo: "m1" }]);
+});
+
+test("answerReview skips ask checks on worklog and refuses bare [ask] on normal channels", () => {
+	const review = answerReview(() => true);
+	expect(review("수정을 마쳤고 배포는 사용자 OK를 기다리고 있어요.", "worklog")).toBeUndefined();
+	expect(review("[ask] 배포할까요?", "ch:101")).toContain("결정:");
+	expect(askSendNote("[ask] 카드 없는 질문이에요.")).toContain("결정:");
+	expect(askSendNote("[ask] 카드 없는 질문이에요.")).toBeUndefined();
+});
+
+test("/api/send returns a cardless prose ask once, then lets the same text through on retry", async () => {
+	const route = makeRoute({ busyNow: () => [], restartGateway: () => "", restartGatewayNow: () => "" });
+	const send = async (text: string) => {
+		const r = await route(new Request("http://127.0.0.1/api/send", { method: "POST", headers: { "x-dotz-token": HUB_TOKEN }, body: JSON.stringify({ target: "web", text, session: "main" }) }));
+		return (await r!.json()) as { delivered?: boolean; reason?: string };
+	};
+	const text = "수정 완료됐어요. 지금 배포 진행할까요?";
+	const first = await send(text);
+	expect(first.delivered).toBe(false);
+	expect(first.reason).toContain("결정:");
+	expect((await send(text)).delivered).toBe(true);
 });

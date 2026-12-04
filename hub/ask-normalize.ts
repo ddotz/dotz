@@ -329,16 +329,23 @@ export function bareAsk(text: string): boolean {
 export const plainBareAsk = (text: string): string => (bareAsk(text) ? parseTone(text).text : text);
 
 const ASKS_FOR = /(?:말(?:씀)?해|알려|정해|골라|선택해|답해|결정해|적어|써)\s*주(?:세요|십시오|시겠어요|실래요|시면)(?![가-힣])|\b(?:let me know|tell me|please (?:choose|pick|decide|reply|answer))\b/i;
-const OFFER = /(?:원하|필요하|궁금하|싶으|괜찮으|있으|생기)시?(?:면|다면)|언제든|\bif you (?:want|need|like|'d like)\b|\bfeel free\b|\banytime\b/i;
-/** The line a message ends on when it asks the owner for something in words ("어느 쪽이 좋은지 알려 주세요") and holds no card to answer with; an offer ("원하면 말해 주세요") asks nothing. */
+const WAITING_OWNER = /(?:(?:^|[\s,·])(?:(?:오너|사용자|[가-힣]{1,4})\s*(?:의\s*)?)?(?:OK|ok|확인|승인|허락|결정|답변|답)(?:을|를)?)\s*(?:기다리(?:고\s*있|는\s*중|겠|ㄹ게|며|니)|대기\s*중)|\b(?:waiting\s+(?:for|on)|awaiting)\s+(?:your|the\s+owner'?s?)\s+(?:ok|approval|confirmation|reply|answer|decision|go-ahead)\b/i;
+const WAITING_NOT_NEW = /알림(?:에|으로|에서)|카드(?:에|로|에서)|버튼|여전히|아직|고르시면|보고(?:를)?\s*기다리|완료(?:를)?\s*기다리|릴리스(?:만|를)?\s*기다리|기다리기로\s*한|올린\s*사람|세션(?:의)?\s*답|응답(?:을)?\s*기다리|\balready\s+(?:posted|opened|waiting)\b/i;
+const ASK_DECIDE_END = /(?:(?:진행|발송|보낼|올릴|반영|적용|빌드|배포|실행|머지|커밋|푸시|지울|삭제|바꿀|수정|고칠|만들|추가|제거|열|닫을|둘|쓸|넣을|뺄|멈출|켤|끌|다시\s*시작|재시작|보류|취소|처리)\s*(?:해\s*둘|해\s*놓을|할)?|(?:할|보낼|올릴|지울|바꿀|고칠|만들|열|닫을|둘|쓸|넣을|뺄|멈출|켤|끌))까요\s*[?？]?\s*$|\b(?:shall|should)\s+(?:i|we)\s+(?:proceed|go ahead|send|post|publish|deploy|merge|push|build|run|delete|remove|apply|update|change|fix|create|close|cancel)\b[^.!?]*[?？]\s*$/i;
+const OFFER = /(?:원하|필요하|궁금하|싶으|괜찮으|있으|생기)시?(?:면|다면)|언제든|드릴까요\s*[?？]?\s*$|\bif you (?:want|need|like|'d like)\b|\bfeel free\b|\banytime\b/i;
 export function proseAsk(text: string): string | undefined {
 	const p = parseTone(text);
 	if (parseDecisions(p.text).blocks.length || askedDraft(p.text) || /\/budget-ok/.test(text) || orchestratorOnlyAsk(p.text)) return undefined;
 	const lines = p.text.split("\n");
 	const fenced = fenceMap(lines);
 	const at = lines.findLastIndex((l, i) => !fenced[i] && l.trim() && !QUOTED.test(l) && !META.test(l) && !/^\s*-#\s/.test(l) && !isForLine(l));
-	const last = at < 0 ? "" : (sentences(plain(lines[at]!).replace(/`[^`]*`|"[^"]*"|“[^”]*”|‘[^’]*’|「[^」]*」/g, "")).at(-1) ?? "");
-	return ASKS_FOR.test(last) && !OFFER.test(last) ? lines[at]!.trim() : undefined;
+	const rawLine = at < 0 ? "" : lines[at]!.trim();
+	const last = at < 0 ? "" : (sentences(plain(rawLine).replace(/`[^`]*`|"[^"]*"|“[^”]*”|‘[^’]*’|「[^」]*」/g, "")).at(-1) ?? "");
+	if (OFFER.test(last)) return undefined;
+	if (ASKS_FOR.test(last)) return rawLine;
+	if (WAITING_OWNER.test(last) && !WAITING_NOT_NEW.test(rawLine)) return rawLine;
+	if (ASK_DECIDE_END.test(last) && !RHETORICAL.test(last) && !asksPast(last)) return rawLine;
+	return undefined;
 }
 
 const GENERIC_KO = /^(?:그럼|그러면|이제|자|그래서)?\s*(?:이걸|이거|이것을?|그걸|그거|그것을?|이대로|그대로|이렇게|그렇게|어떻게|뭘|뭐|무엇을)?\s*(?:(?:진행|처리|반영|결정|마무리|정리|적용|수정)\s*)?(?:할|해야\s*할|하면\s*될|만들|고칠|바꿀)까요$/;

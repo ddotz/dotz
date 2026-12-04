@@ -29,6 +29,7 @@ import { json, body } from "./routes-util.ts";
 import { activeFleetLaunch } from "./fleet-launch.ts";
 import { recordHanded } from "./handed.ts";
 import { attachNote } from "./attach-lines.ts";
+import { askSendNote } from "./answer-words.ts";
 import { bannedHits, bannedNote } from "./word-ban.ts";
 
 // Where a forwarded action came from (a machine name), as one short line; the event it makes carries it as `via`.
@@ -197,6 +198,8 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 		if (banned.length) return json({ error: bannedNote(banned) }, 422);
 		const unattached = target.startsWith("lane:") ? undefined : attachNote(String(b.text ?? ""));
 		if (unattached) return json({ delivered: false, reason: unattached });
+		const badAsk = target.startsWith("lane:") || target === "worklog" || b.update_key ? undefined : askSendNote(String(b.text ?? ""));
+		if (badAsk) return json({ delivered: false, reason: badAsk });
 		// A conversation's own session answers only there (hub/convsessions.ts): a post of it anywhere else, an early text, a progress note or a send with no reply_to alike, is refused, so another window's answer never lands in this one.
 		const session = typeof b.session === "string" && b.session ? b.session : MAIN;
 		if (session !== MAIN && convs.keyOf(target) !== session) return json({ delivered: false, reason: `this session answers only ${primaryTarget(session)}; hand other work to main with dotz_conv send main` }, 403);

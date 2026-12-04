@@ -52,9 +52,9 @@ export type { Prompt, OwnerMessage, Pending, WorkLink, OpenRequest, WorkRow, Rep
  * rewrite or, if it writes nothing, the held text once. A rewrite turn is not checked again. True when the answer was held.
  */
 function holdForRewrite(deps: PromptDeps, prompts: Prompt[], deliver: (text: string, reply: Reply) => boolean, p: Prompt, text: string, replyTo: string | undefined, refs: string[] | undefined): boolean {
-	const note = p.target && !p.fallback && !p.from && !p.handback && !p.quiet && !p.cancelled && !deps.keepalive?.() && !isSilent(text) ? deps.review?.(text) : undefined;
+	const note = p.target && !p.fallback && !p.from && !p.handback && !p.quiet && !p.cancelled && !deps.keepalive?.() && !isSilent(text) ? deps.review?.(text, p.target) : undefined;
 	if (!note) return false;
-	deps.log(`the answer to ${p.target} holds a word of the user's list; its session is asked to reword it`);
+	deps.log(`the answer to ${p.target} was held for a rewrite`);
 	deliver(note, { target: p.target!, replyTo, refs, fallback: text, ...(p.run ? { run: p.run } : {}) });
 	Object.assign(prompts.at(-1)!, { sent: p.sent, held: p.held });
 	p.held = undefined;

@@ -4,7 +4,8 @@ import { now, writeAtomic, log } from "./config.ts";
 import { parseTone, stripHandoff } from "./tone.ts";
 import { pendingAskFile } from "./asks.ts";
 import { lastQuestion } from "./ask-options.ts";
-import { askFault, type AskFault, bareAsk, normalizeAsk, unreadQuestions } from "./ask-normalize.ts";
+import { askFault, bareAsk, normalizeAsk, unreadQuestions } from "./ask-normalize.ts";
+import { askFaultNote } from "./answer-words.ts";
 import { parseDecisions } from "./choices.ts";
 import { join } from "node:path";
 import { workerCheck } from "./activity.ts";
@@ -53,23 +54,6 @@ export function nextLastText(lane: Lane, text: string): string {
 	return text;
 }
 
-function faultNote(fault: AskFault, text: string): string {
-	switch (fault.kind) {
-		case "unread":
-			return msg().askUnread(fault.questions, text);
-		case "title":
-			return msg().askTitleRefused(fault.title, text);
-		case "long":
-			return msg().askLongTitleRefused(fault.title, text);
-		case "lead":
-			return msg().askLeadRefused(fault.cards, text);
-		case "packed":
-			return msg().askPackedRefused(fault.label, text);
-		case "prose":
-			return msg().askProseRefused(fault.line, text);
-	}
-}
-
 // `notice` marks a gateway-written text ([lane error], [lane exited], pause/rate-limit): it is not the lane speaking, so it
 // leaves a pending ask alone. "pause": a usage-limit stop or recovery, which also starts no orchestrator turn (hub/lanerelay.ts).
 export function report(lane: Lane, written: string, notice: boolean | "pause" = false): void {
@@ -98,7 +82,7 @@ export function report(lane: Lane, written: string, notice: boolean | "pause" = 
 			lane.askRefused = true;
 			persist(lane);
 			log(`lane ${lane.name} report refused (${fault.kind}: the owner cannot answer it from a card)`);
-			return prompt(lane, faultNote(fault, parseTone(text).text));
+			return prompt(lane, askFaultNote(fault, parseTone(text).text));
 		}
 	}
 	if (!notice) {
