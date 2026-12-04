@@ -264,7 +264,7 @@ test("agy tool_call separates synthetic u.title from model toolSummary and track
 	});
 	expect(doneSpawn.find(e => e.type === "subagent")).toEqual({
 		type: "subagent",
-		update: { id: "tc-sub", status: "running", transcript: "/tmp/sub-1.jsonl" },
+		update: { id: "tc-sub", status: "running", name: "sub-1", transcript: "/tmp/sub-1.jsonl" },
 	});
 
 	u.update({ sessionUpdate: "tool_call", toolCallId: "tc-list", name: "manage_subagents", rawInput: { Action: "list" } });
@@ -367,7 +367,7 @@ test("AgyUpdates emits workers_spawned, workers_steered and workers_done, and fa
 	expect(spawned).toContainEqual({ type: "workers_spawned", workers: [{ id: "sub-1", description: "코드 분석" }] });
 
 	const updated = u.update({ sessionUpdate: "tool_call_update", toolCallId: "sub-1", status: "completed", content: [], rawOutput: 'Created the following subagent:\n{"conversationId":"11111111-1111-1111-1111-111111111111","logAbsoluteUri":"file:///tmp/sub1.jsonl"}' });
-	expect(updated).toContainEqual({ type: "subagent", update: { id: "sub-1", status: "running", transcript: "/tmp/sub1.jsonl" } });
+	expect(updated).toContainEqual({ type: "subagent", update: { id: "sub-1", status: "running", name: "11111111-1111-1111-1111-111111111111", transcript: "/tmp/sub1.jsonl" } });
 
 	const steered = u.update({ sessionUpdate: "tool_call", toolCallId: "msg-1", name: "send_message", rawInput: { Recipient: "11111111-1111-1111-1111-111111111111", Message: "continue" } });
 	expect(steered).toContainEqual({ type: "workers_steered", ids: ["sub-1"] });

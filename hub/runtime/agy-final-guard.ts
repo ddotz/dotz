@@ -1,7 +1,8 @@
-import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { descendantsOf, parseRows, processTable } from "../agent-tree.ts";
+import { statSync } from "node:fs";
+import { descendantsOf } from "../agent-tree.ts";
 import { log } from "../config.ts";
-import { readTailText } from "./agy-subagents.ts";
+import { cpuSeconds } from "../kept-procs.ts";
+import { readTailLines, readTailText } from "./agy-subagents.ts";
 
 export const AGY_FINAL_SILENT_MS = 60_000;
 export const AGY_FINAL_CANCEL_GRACE_MS = 10_000;
@@ -64,38 +65,11 @@ export function transcriptFinalAnswer(file: string, afterBytes = 0): string | un
 }
 
 export function transcriptCompletedBeforeWake(file: string, afterBytes = 0): { text: string; wakeEndBytes: number } | undefined {
-	const st = transcriptStamp(file);
-	if (!st || st.size <= afterBytes) return undefined;
-	const start = Math.max(afterBytes, st.size - FINAL_LARGE_TAIL_BYTES);
-	const len = st.size - start;
-	if (len <= 0) return undefined;
-	let buf: Buffer;
-	let got = 0;
-	let fd: number | undefined;
-	try {
-		fd = openSync(file, "r");
-		buf = Buffer.allocUnsafe(len);
-		got = readSync(fd, buf, 0, len, start);
-	} catch (e) {
-		const code = (e as NodeJS.ErrnoException)?.code;
-		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
-		throw e;
-	} finally {
-		if (fd !== undefined) closeSync(fd);
-	}
-	let pos = 0;
-	if (start > afterBytes) {
-		const nl = buf.indexOf(10, 0);
-		if (nl < 0 || nl >= got) return undefined;
-		pos = nl + 1;
-	}
+	const tail = readTailLines(file, FINAL_LARGE_TAIL_BYTES, afterBytes);
+	if (!tail || !tail.lines.length) return undefined;
 	let completed: string | undefined;
-	while (pos < got) {
-		const nl = buf.indexOf(10, pos);
-		const end = nl >= 0 && nl < got ? nl : got;
-		const raw = buf.subarray(pos, end).toString("utf8").trim();
-		const lineEndBytes = start + (nl >= 0 && nl < got ? nl + 1 : end);
-		pos = nl >= 0 && nl < got ? nl + 1 : got;
+	for (const entry of tail.lines) {
+		const raw = entry.raw.trim();
 		if (!raw) continue;
 		let step: Record<string, unknown>;
 		try {
@@ -110,7 +84,7 @@ export function transcriptCompletedBeforeWake(file: string, afterBytes = 0): { t
 			continue;
 		}
 		if (step.type === "SYSTEM_MESSAGE") {
-			if (completed && WAKE_MESSAGE_RE.test(String(step.content ?? ""))) return { text: completed, wakeEndBytes: lineEndBytes };
+			if (completed && WAKE_MESSAGE_RE.test(String(step.content ?? ""))) return { text: completed, wakeEndBytes: entry.endBytes };
 			completed = undefined;
 			continue;
 		}
@@ -119,14 +93,36 @@ export function transcriptCompletedBeforeWake(file: string, afterBytes = 0): { t
 	return undefined;
 }
 
-async function defaultSampleCpu(pid: number): Promise<number | undefined> {
+const STOP_HOOK_CMD_RE = /(?:^|[\s/"'])(?:hooks\/(?:stop|gate)(?:\.[cm]?[jt]s)?|done[-_]gate(?:\.[cm]?[jt]s)?|stop[-_]hook(?:\.[cm]?[jt]s)?)(?:[\s"']|$)/i;
+
+export type ProcArgRow = { pid: number; ppid: number; cpu?: number; args: string };
+
+export function parseProcessArgs(text: string): ProcArgRow[] {
+	const rows: ProcArgRow[] = [];
+	for (const line of text.split("\n")) {
+		const m = /^\s*(\d+)\s+(\d+)\s+(\d[\d:.]*)\s+(.*)$/.exec(line);
+		if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), cpu: cpuSeconds(m[3]!), args: m[4]!.trim() });
+	}
+	return rows;
+}
+
+export function hasStopHookDescendant(rows: readonly ProcArgRow[], pid: number): boolean {
+	return descendantsOf(rows, [pid]).some(r => STOP_HOOK_CMD_RE.test(r.args));
+}
+
+async function defaultSampleProcess(pid: number): Promise<{ cpu?: number; stopHook: boolean } | undefined> {
 	try {
-		const rows = parseRows(await processTable(0));
+		const p = Bun.spawn(["ps", "-axo", "pid=,ppid=,time=,args="], { stdout: "pipe", stderr: "ignore", timeout: 5_000, killSignal: "SIGKILL" });
+		const text = await new Response(p.stdout).text();
+		await p.exited;
+		const rows = parseProcessArgs(text);
 		const self = rows.find(r => r.pid === pid);
 		if (!self) return undefined;
-		return (self.cpu ?? 0) + descendantsOf(rows, [pid]).reduce((sum, r) => sum + (r.cpu ?? 0), 0);
+		const kids = descendantsOf(rows, [pid]);
+		const cpu = (self.cpu ?? 0) + kids.reduce((sum, r) => sum + (r.cpu ?? 0), 0);
+		return { cpu, stopHook: kids.some(r => STOP_HOOK_CMD_RE.test(r.args)) };
 	} catch (e) {
-		log(`agy final guard cpu sample failed: ${e}`);
+		log(`agy final guard process sample failed: ${e}`);
 		return undefined;
 	}
 }
@@ -139,6 +135,7 @@ export type FinalGuardDeps = {
 	onCancel: () => void;
 	onForceEnd: (finalText: string) => void;
 	sampleCpu?: (pid: number) => Promise<number | undefined>;
+	isStopHookRunning?: (pid: number) => Promise<boolean>;
 	silentMs?: () => number;
 	cancelGraceMs?: () => number;
 };
@@ -157,7 +154,6 @@ export function createFinalGuard(deps: FinalGuardDeps) {
 	const configuredCancelGraceMs = envMs("DOTZ_AGY_FINAL_CANCEL_MS", AGY_FINAL_CANCEL_GRACE_MS);
 	const silentMs = () => deps.silentMs?.() ?? configuredSilentMs;
 	const cancelGraceMs = () => deps.cancelGraceMs?.() ?? configuredCancelGraceMs;
-	const sampleCpu = deps.sampleCpu ?? defaultSampleCpu;
 
 	const clearCheck = (): void => {
 		seq++;
@@ -180,6 +176,11 @@ export function createFinalGuard(deps: FinalGuardDeps) {
 		timer.unref?.();
 	};
 
+	const probeProcess = async (pid: number): Promise<{ cpu?: number; stopHook: boolean } | undefined> => {
+		if (deps.sampleCpu) return { cpu: await deps.sampleCpu(pid), stopHook: false };
+		return defaultSampleProcess(pid);
+	};
+
 	async function check(): Promise<void> {
 		timer = undefined;
 		if (recovering || probing || !deps.canCheck()) return;
@@ -191,31 +192,56 @@ export function createFinalGuard(deps: FinalGuardDeps) {
 		const ms = silentMs();
 		const pid = deps.pid();
 		const mySeq = ++seq;
+		if (deps.isStopHookRunning && pid !== undefined) {
+			probing = true;
+			let running = false;
+			try {
+				running = await deps.isStopHookRunning(pid);
+			} finally {
+				probing = false;
+			}
+			if (seq !== mySeq || recovering || !deps.canCheck()) return;
+			if (running) {
+				lastCpu = undefined;
+				arm(Math.max(1, Math.floor(ms / 2)));
+				return;
+			}
+		}
 		if (ms >= CPU_SAMPLE_MIN_MS && pid !== undefined) {
 			if (lastCpu === undefined) {
 				probing = true;
-				let cpu: number | undefined;
+				let sample: { cpu?: number; stopHook: boolean } | undefined;
 				try {
-					cpu = await sampleCpu(pid);
+					sample = await probeProcess(pid);
 				} finally {
 					probing = false;
 				}
 				if (seq !== mySeq || recovering || !deps.canCheck()) return;
-				lastCpu = cpu ?? -1;
+				if (sample?.stopHook) {
+					lastCpu = undefined;
+					arm(Math.floor(ms / 2));
+					return;
+				}
+				lastCpu = sample?.cpu ?? -1;
 				arm(ms - Math.floor(ms / 2));
 				return;
 			}
 			if (lastCpu >= 0) {
 				probing = true;
-				let cpu: number | undefined;
+				let sample: { cpu?: number; stopHook: boolean } | undefined;
 				try {
-					cpu = await sampleCpu(pid);
+					sample = await probeProcess(pid);
 				} finally {
 					probing = false;
 				}
 				if (seq !== mySeq || recovering || !deps.canCheck()) return;
-				if (cpu !== undefined && cpu - lastCpu >= CPU_GROWTH_S) {
-					lastCpu = cpu;
+				if (sample?.stopHook) {
+					lastCpu = undefined;
+					arm(Math.floor(ms / 2));
+					return;
+				}
+				if (sample?.cpu !== undefined && sample.cpu - lastCpu >= CPU_GROWTH_S) {
+					lastCpu = sample.cpu;
 					arm(Math.floor(ms / 2));
 					return;
 				}

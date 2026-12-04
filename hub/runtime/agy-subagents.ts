@@ -17,12 +17,16 @@ export type TrackedSubagent = {
 	mtime?: number;
 	tool?: string;
 	intent?: string;
+	afterBytes?: number;
+	revivedAtBytes?: number;
+	subAfterBytes?: number;
 };
 
 const SUB_TERMINAL: Record<string, "failed" | "aborted"> = { ERROR: "failed", FAILED: "failed", CANCELLED: "aborted", CANCELED: "aborted" };
 const SUBAGENT_CALL_PREFIX_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):/i;
 const CREATED_SUBAGENT_RE = /^(?:(?:Created|Completed) At:[^\n]*\n)*Created the following subagent:/;
 const SUBAGENTS_STOPPED_RE = /All your subagents and background tasks have been stopped\b/i;
+const INCOMING_WAKE_RE = /\[Message\][^\n]*\bsender=(?!system\b)/;
 
 export function subagentToolConvId(toolCallId: unknown, sessionId?: string, known?: ReadonlyMap<string, string>): string | undefined {
 	if (typeof toolCallId !== "string") return undefined;
@@ -76,27 +80,72 @@ export function readTailText(file: string, maxBytes = 131_072): { mtime: number;
 	}
 }
 
-export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean): Partial<TrackedSubagent> | undefined {
-	if (s.status !== "running") return undefined;
-	if (!s.transcript) return parentHeard ? { status: "done" } : undefined;
-	let mtime: number;
+export function readTailLines(file: string, maxBytes = 131_072, afterBytes = 0): { mtime: number; size: number; lines: { raw: string; endBytes: number }[] } | undefined {
+	let st: ReturnType<typeof statSync>;
 	try {
-		mtime = statSync(s.transcript).mtimeMs;
+		st = statSync(file);
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException)?.code;
 		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
 		throw e;
 	}
-	if (s.mtime === mtime && !parentHeard) return undefined;
-	s.mtime = mtime;
-	const tail = readTailText(s.transcript);
-	if (!tail) return undefined;
-	const lines = tail.text.trimEnd().split("\n");
+	if (st.size <= afterBytes) return { mtime: st.mtimeMs, size: st.size, lines: [] };
+	const start = Math.max(afterBytes, st.size - maxBytes);
+	const len = st.size - start;
+	if (len <= 0) return { mtime: st.mtimeMs, size: st.size, lines: [] };
+	let buf: Buffer;
+	let got = 0;
+	let fd: number | undefined;
+	try {
+		fd = openSync(file, "r");
+		buf = Buffer.allocUnsafe(len);
+		got = readSync(fd, buf, 0, len, start);
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return undefined;
+		throw e;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+	let pos = 0;
+	if (start > afterBytes) {
+		const nl = buf.indexOf(10, 0);
+		if (nl < 0 || nl >= got) return { mtime: st.mtimeMs, size: st.size, lines: [] };
+		pos = nl + 1;
+	}
+	const lines: { raw: string; endBytes: number }[] = [];
+	while (pos < got) {
+		const nl = buf.indexOf(10, pos);
+		const end = nl >= 0 && nl < got ? nl : got;
+		const endBytes = start + (nl >= 0 && nl < got ? nl + 1 : end);
+		const raw = buf.subarray(pos, end).toString("utf8");
+		pos = nl >= 0 && nl < got ? nl + 1 : got;
+		if (raw) lines.push({ raw, endBytes });
+	}
+	return { mtime: st.mtimeMs, size: st.size, lines };
+}
+
+export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean): Partial<TrackedSubagent> | undefined {
+	if (s.status !== "running") return undefined;
+	if (!s.transcript) return parentHeard ? { status: "done" } : undefined;
+	let st: ReturnType<typeof statSync>;
+	try {
+		st = statSync(s.transcript);
+	} catch (e) {
+		const code = (e as NodeJS.ErrnoException)?.code;
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return parentHeard ? { status: "done" } : undefined;
+		throw e;
+	}
+	if (s.subAfterBytes !== undefined && st.size <= s.subAfterBytes) return parentHeard ? { status: "done" } : undefined;
+	if (s.mtime === st.mtimeMs && !parentHeard) return undefined;
+	s.mtime = st.mtimeMs;
+	const tail = readTailLines(s.transcript);
+	if (!tail) return parentHeard ? { status: "done" } : undefined;
 	const openTasks = new Set<string>();
-	for (const line of lines) {
+	for (const { raw } of tail.lines) {
 		let step: Json;
 		try {
-			step = JSON.parse(line);
+			step = JSON.parse(raw);
 		} catch (e) {
 			if (e instanceof SyntaxError) continue;
 			throw e;
@@ -110,18 +159,26 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 			if (sender) openTasks.delete(sender);
 		}
 	}
-	const lastIdx = lines.length - 1;
-	for (let i = lastIdx; i >= Math.max(0, lines.length - 15); i--) {
+	const minBytes = s.subAfterBytes ?? 0;
+	const lastIdx = tail.lines.length - 1;
+	for (let i = lastIdx; i >= Math.max(0, tail.lines.length - 15); i--) {
+		const entry = tail.lines[i]!;
+		if (minBytes > 0 && entry.endBytes <= minBytes) break;
 		let step: Json;
 		try {
-			step = JSON.parse(lines[i]!);
+			step = JSON.parse(entry.raw);
 		} catch (e) {
 			if (e instanceof SyntaxError) continue;
 			throw e;
 		}
+		if (step.type === "USER_INPUT") break;
+		if (step.type === "SYSTEM_MESSAGE") {
+			if (INCOMING_WAKE_RE.test(String(step.content ?? ""))) break;
+			continue;
+		}
 		if (step.type !== "PLANNER_RESPONSE") continue;
 		const terminal = SUB_TERMINAL[String(step.status ?? "").toUpperCase()];
-		if (terminal && i === lastIdx) return { status: terminal };
+		if (terminal) return { status: terminal };
 		const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as ToolCall[]) : [];
 		if (calls.length) {
 			const last = calls.at(-1)!;
@@ -139,28 +196,48 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 	return parentHeard ? { status: "done" } : undefined;
 }
 
-export function scanParentTranscript(file: string, prevStamp?: string): { stamp: string; created: { convId: string; transcript?: string }[]; replied: Set<string>; aborted: Set<string> } | undefined {
+export type ParentScanResult = {
+	stamp: string;
+	size: number;
+	created: { convId: string; transcript?: string }[];
+	createdAt: Map<string, number>;
+	replied: Set<string>;
+	repliedAt: Map<string, number>;
+	aborted: Set<string>;
+	stoppedAt?: number;
+	bgTasks: Map<string, number>;
+	bgTasksDone: Map<string, number>;
+};
+
+export function scanParentTranscript(file: string, prevStamp?: string): ParentScanResult | undefined {
 	let st: ReturnType<typeof statSync>;
 	try {
 		st = statSync(file);
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException)?.code;
-		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") return { stamp: "", created: [], replied: new Set(), aborted: new Set() };
+		if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") {
+			return { stamp: "", size: 0, created: [], createdAt: new Map(), replied: new Set(), repliedAt: new Map(), aborted: new Set(), bgTasks: new Map(), bgTasksDone: new Map() };
+		}
 		throw e;
 	}
 	const stamp = `${st.mtimeMs}:${st.size}`;
 	if (prevStamp !== undefined && prevStamp === stamp) return undefined;
-	const tail = readTailText(file, 262_144);
+	const tail = readTailLines(file, 262_144);
 	const created: { convId: string; transcript?: string }[] = [];
+	const createdAt = new Map<string, number>();
 	const replied = new Set<string>();
+	const repliedAt = new Map<string, number>();
 	const aborted = new Set<string>();
-	if (!tail) return { stamp, created, replied, aborted };
+	const bgTasks = new Map<string, number>();
+	const bgTasksDone = new Map<string, number>();
+	let stoppedAt: number | undefined;
+	if (!tail) return { stamp, size: st.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTasksDone };
 	const seen = new Set<string>();
 	const live = new Set<string>();
-	for (const line of tail.text.trimEnd().split("\n")) {
+	for (const { raw, endBytes } of tail.lines) {
 		let step: Json;
 		try {
-			step = JSON.parse(line);
+			step = JSON.parse(raw);
 		} catch (e) {
 			if (e instanceof SyntaxError) continue;
 			throw e;
@@ -169,35 +246,65 @@ export function scanParentTranscript(file: string, prevStamp?: string): { stamp:
 		if (step.type === "GENERIC" && CREATED_SUBAGENT_RE.test(content)) {
 			const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(content)?.[1];
 			const uri = /"logAbsoluteUri"\s*:\s*"file:\/\/([^"]+)"/.exec(content)?.[1];
-			if (convId && !seen.has(convId)) {
-				seen.add(convId);
-				created.push({ convId, ...(uri ? { transcript: decodeURIComponent(uri) } : {}) });
-				live.add(convId);
+			if (convId) {
+				createdAt.set(convId, endBytes);
+				if (!seen.has(convId)) {
+					seen.add(convId);
+					created.push({ convId, ...(uri ? { transcript: decodeURIComponent(uri) } : {}) });
+					live.add(convId);
+				}
 			}
+		} else if (step.type === "GENERIC" && String(step.status ?? "").toUpperCase() === "RUNNING") {
+			const tid = /task id:\s*([^\s\n]+)/.exec(content)?.[1];
+			if (tid) bgTasks.set(tid, endBytes);
 		} else if (step.type === "SYSTEM_MESSAGE") {
 			const sender = /\bsender=([0-9a-f-]{36})\b/.exec(content)?.[1];
 			if (sender) {
 				replied.add(sender);
+				repliedAt.set(sender, endBytes);
 				live.delete(sender);
 				aborted.delete(sender);
 			} else if (/\bsender=system\b/.test(content) && SUBAGENTS_STOPPED_RE.test(content)) {
+				stoppedAt = endBytes;
 				for (const cid of live) aborted.add(cid);
 				live.clear();
+				bgTasks.clear();
+			} else {
+				const taskSender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
+				if (taskSender && taskSender !== "system") {
+					bgTasks.delete(taskSender);
+					bgTasksDone.set(taskSender, endBytes);
+				}
 			}
 		}
 	}
-	return { stamp, created, replied, aborted };
+	return { stamp, size: tail.size, created, createdAt, replied, repliedAt, aborted, stoppedAt, bgTasks, bgTasksDone };
 }
 
-export type ParentSubState = { stamp?: string; replied: Set<string>; aborted: Set<string> };
+export type ParentSubState = {
+	stamp?: string;
+	replied: Set<string>;
+	repliedAt?: Map<string, number>;
+	createdAt?: Map<string, number>;
+	aborted: Set<string>;
+	stoppedAt?: number;
+	bgTasksDone?: Map<string, number>;
+};
 
 export function seedParentSubagents(file: string, claimedConvs: Set<string>, state: ParentSubState): void {
 	const scanned = scanParentTranscript(file);
 	if (!scanned || !scanned.stamp) return;
 	state.stamp = scanned.stamp;
+	state.repliedAt ??= new Map();
+	state.createdAt ??= new Map();
+	state.bgTasksDone ??= new Map();
 	for (const item of scanned.created) claimedConvs.add(item.convId);
+	for (const [id, at] of scanned.createdAt) state.createdAt.set(id, at);
+	for (const [id, at] of scanned.repliedAt) state.repliedAt.set(id, at);
+	for (const [id, at] of scanned.bgTasksDone) state.bgTasksDone.set(id, at);
 	for (const id of scanned.replied) state.replied.add(id);
 	for (const id of scanned.aborted) state.aborted.add(id);
+	if (scanned.stoppedAt !== undefined) state.stoppedAt = scanned.stoppedAt;
 }
 
 export function syncAndPollSubagents(
@@ -207,16 +314,26 @@ export function syncAndPollSubagents(
 	claimedConvs: Set<string>,
 	isToolOpen: (id: string) => boolean,
 	state: ParentSubState,
-): { updates: { id: string; status: TrackedSubagent["status"]; transcript?: string; tool?: string; intent?: string }[]; ended: string[]; active: number } {
-	const updates: { id: string; status: TrackedSubagent["status"]; transcript?: string; tool?: string; intent?: string }[] = [];
+): { updates: { id: string; status: TrackedSubagent["status"]; name?: string; transcript?: string; tool?: string; intent?: string }[]; ended: string[]; active: number; scanned?: ParentScanResult } {
+	const updates: { id: string; status: TrackedSubagent["status"]; name?: string; transcript?: string; tool?: string; intent?: string }[] = [];
+	state.repliedAt ??= new Map();
+	state.createdAt ??= new Map();
+	state.bgTasksDone ??= new Map();
 	const scanned = scanParentTranscript(file, state.stamp);
 	if (scanned) {
 		state.stamp = scanned.stamp;
-		for (const id of scanned.replied) {
+		for (const [id, at] of scanned.createdAt) state.createdAt.set(id, Math.max(state.createdAt.get(id) ?? 0, at));
+		for (const [id, at] of scanned.repliedAt) {
+			state.repliedAt.set(id, Math.max(state.repliedAt.get(id) ?? 0, at));
 			state.replied.add(id);
-			state.aborted.delete(id);
+			if (state.stoppedAt === undefined || at > state.stoppedAt) state.aborted.delete(id);
 		}
-		for (const id of scanned.aborted) if (!state.replied.has(id)) state.aborted.add(id);
+		for (const [id, at] of scanned.bgTasksDone) state.bgTasksDone.set(id, Math.max(state.bgTasksDone.get(id) ?? 0, at));
+		if (scanned.stoppedAt !== undefined) state.stoppedAt = Math.max(state.stoppedAt ?? 0, scanned.stoppedAt);
+		for (const id of scanned.aborted) {
+			const repAt = state.repliedAt.get(id);
+			if (repAt === undefined || (state.stoppedAt !== undefined && repAt <= state.stoppedAt)) state.aborted.add(id);
+		}
 		const unresolved = [...subagents.values()].filter(s => s.status === "running" && !s.convId && !isToolOpen(s.id));
 		for (const item of scanned.created) {
 			if (claimedConvs.has(item.convId)) continue;
@@ -225,20 +342,24 @@ export function syncAndPollSubagents(
 			claimedConvs.add(item.convId);
 			target.convId = item.convId;
 			subByConv.set(item.convId, target.id);
-			if (item.transcript) {
-				target.transcript = item.transcript;
-				updates.push({ id: target.id, status: "running", transcript: target.transcript });
-			}
+			if (item.transcript) target.transcript = item.transcript;
+			updates.push({ id: target.id, status: "running", name: item.convId, ...(target.transcript ? { transcript: target.transcript } : {}) });
 		}
 	}
 	let active = 0;
 	const ended: string[] = [];
 	for (const s of subagents.values()) {
 		if (s.status !== "running") continue;
-		const heard = Boolean(s.convId && state.replied.has(s.convId));
-		if (s.convId && !heard && state.aborted.has(s.convId)) {
+		const minReplyBytes = s.revivedAtBytes ?? 0;
+		const replyAt = s.convId ? state.repliedAt.get(s.convId) : undefined;
+		const heard = Boolean(s.convId && (replyAt !== undefined ? replyAt > minReplyBytes : minReplyBytes === 0 && state.replied.has(s.convId)));
+		const createdAt = s.convId ? state.createdAt.get(s.convId) : undefined;
+		const spawnOrReviveAt = Math.max(s.afterBytes ?? 0, s.revivedAtBytes ?? 0, createdAt ?? 0);
+		const bulkStopped = state.stoppedAt !== undefined && state.stoppedAt > spawnOrReviveAt;
+		const abortedInTail = Boolean(s.convId && state.aborted.has(s.convId) && (s.revivedAtBytes === undefined || (state.stoppedAt ?? 0) > s.revivedAtBytes));
+		if (!heard && (bulkStopped || abortedInTail)) {
 			s.status = "aborted";
-			updates.push({ id: s.id, status: "aborted" });
+			updates.push({ id: s.id, status: "aborted", ...(s.convId ? { name: s.convId } : {}) });
 			ended.push(s.id);
 			continue;
 		}
@@ -252,7 +373,7 @@ export function syncAndPollSubagents(
 		}
 		if (s.status === "running") active++;
 	}
-	return { updates, ended, active };
+	return { updates, ended, active, scanned };
 }
 
 export function readLastCompactionSummary(file: string): string | undefined {

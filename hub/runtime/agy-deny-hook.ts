@@ -4,8 +4,9 @@
 // session through before this file runs). agy hands the reason back to the model as
 // the failed tool call ("tool call denied by pre-tool hook: <reason>") and blocks the call itself when the hook exits non-zero
 // or times out, so an error here blocks too. `decision` is required: an answer without one (`{}`) is a deny with no reason.
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { codeLockReason } from "../codeguard.ts";
 import { loadPlugins } from "../plugins.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
@@ -13,10 +14,41 @@ import { denyReason, HOOK_DEADLINE_MS } from "./claude-deny-hook.ts";
 
 export const EDIT_TOOLS = ["write_to_file", "replace_file_content", "multi_replace_file_content", "edit_file", "write_file", "create_file", "edit_notebook"];
 const PATH_ARGS = ["TargetFile", "AbsolutePath", "FilePath", "Path"];
+const RESTART_PENDING_FILE = "restart-pending.json";
+const RESTART_HELD_FILE = "restart-held";
+const RESTART_HOLD_LANE = "게이트웨이 재시작 대기 중: 새 task 워커는 띄우지 않아요. 지금 도는 워커가 끝나면 재시작돼요. 지금 상태와 남은 일을 짧게 보고하고(report.md에 남아요) 멈추세요. 재시작 뒤 이어서 하라는 메시지가 와요.";
+const RESTART_HOLD_MAIN = "게이트웨이 재시작 대기 중: 새 task 워커와 세션은 띄우지 않아요. 지금 도는 워커가 끝나면 재시작돼요. 남은 일을 state.json open_tasks에 적고 멈추세요. 재시작 뒤 이어서 해요.";
 
 type Call = { name?: string; args?: Record<string, unknown> };
 
-export async function agyDenyReason(call: Call, cwd: string, dataDir: string): Promise<string | undefined> {
+function isPidAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException)?.code === "EPERM";
+	}
+}
+
+function restartHoldReason(dataDir: string, lane?: string): string | undefined {
+	let pid: unknown;
+	try {
+		pid = (JSON.parse(readFileSync(join(dataDir, RESTART_PENDING_FILE), "utf8")) as { pid?: unknown })?.pid;
+	} catch {
+		return undefined;
+	}
+	if (typeof pid !== "number" || !isPidAlive(pid)) return undefined;
+	const held = lane ? join(dataDir, "lanes", lane, RESTART_HELD_FILE) : join(dataDir, RESTART_HELD_FILE);
+	if (existsSync(dirname(held))) {
+		const tmp = `${held}.tmp`;
+		writeFileSync(tmp, `${new Date().toISOString()}\n`);
+		renameSync(tmp, held);
+	}
+	return lane ? RESTART_HOLD_LANE : RESTART_HOLD_MAIN;
+}
+
+export async function agyDenyReason(call: Call, cwd: string, dataDir: string, lane = process.env.DOTZ_LANE): Promise<string | undefined> {
+	if (call.name === "invoke_subagent") return restartHoldReason(dataDir, lane);
 	const args = call.args ?? {};
 	const locked = lockedCodeDir(dataDir);
 	if (call.name === "run_command") {

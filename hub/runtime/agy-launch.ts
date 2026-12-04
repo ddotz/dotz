@@ -21,8 +21,9 @@ export const AGY_TOOL_HYGIENE =
 export const AGY_ORCHESTRATOR_ASYNC =
 	"Antigravity async delegation: In this harness, `invoke_subagent` is the background `task` tool (`send_message` to steer, `manage_subagents` to kill). For multi-file work, research, or 2+ independent requests, spawn `invoke_subagent` (use `Workspace: \"share\"` or `\"branch\"` for concurrent edits) and end the turn immediately with `[later]`—never poll `manage_subagents list` or block the chat turn. The gateway yields your turn at once so you stay free for new owner messages and wakes you when each subagent finishes.";
 
-export function agySystemAppend(role: SpawnOpts["role"]): string {
-	return [AGY_TOOL_HYGIENE, role === "orchestrator" ? AGY_ORCHESTRATOR_ASYNC : undefined].filter(Boolean).join("\n\n");
+export function agySystemAppend(role: SpawnOpts["role"], opts?: Pick<SpawnOpts, "env">): string {
+	const light = opts?.env?.DOTZ_CONV === "quick" || Boolean(opts?.env?.DOTZ_CONV_SCOPE) || opts?.env?.DOTZ_LIGHT === "1";
+	return [AGY_TOOL_HYGIENE, role === "orchestrator" && !light ? AGY_ORCHESTRATOR_ASYNC : undefined].filter(Boolean).join("\n\n");
 }
 
 // dotz's denies reach agy as its own plugin hook (agy-deny-hook.ts), the extension point agy documents; rewritten only when it
@@ -31,7 +32,7 @@ export function agySystemAppend(role: SpawnOpts["role"]): string {
 export function installPlugin(dir = pluginDir()): void {
 	const files: Record<string, unknown> = {
 		"plugin.json": { name: "dotz", version: "1.0.0", description: "dotz: the owner's blocked commands and locked code folder in the agy sessions dotz starts.", author: "dotz" },
-		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
+		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", "invoke_subagent", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
 	};
 	mkdirSync(dir, { recursive: true });
 	for (const [name, value] of Object.entries(files)) {

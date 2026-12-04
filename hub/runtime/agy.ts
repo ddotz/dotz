@@ -12,24 +12,17 @@
 // folder is one dotz makes, <data>/lanes/<name>/agy or <data>/runtime/agy (real paths, agy-home.ts dotzOwned); any other conversation, one from before this included,
 // resumes on agy's default folder exactly as before, and dotz writes or deletes nothing in it. Every other process runs on ~/.gemini with the
 // owner's own plugins (the harness-foundation plugin's guard and done gate when the owner installed it).
-//
-// Seen against a signed-in agy 1.5.20: `session/new` (-32000 "Authentication required" until the owner signs in) answers the
-// models (ids without a provider, `gemini-4-neon-high`, also Claude ones), modes and configOptions; `_meta.antigravity.
-// systemPrompt.append` reaches the model; session/set_model takes effect on the next prompt; a turn sends usage_update
-// (used/size of a 1M window) and tool_call frames named by `name` (run_command, edit_file) with a hook denial as a failed
-// update; session/cancel answers the prompt with stopReason "cancelled" at once; session/resume in a new process keeps the
-// history and replays nothing; `/compact` as a prompt writes a CHECKPOINT step. Not seen yet: invoke_subagent frames and how a
-// steered prompt's own request answers.
 import { join } from "node:path";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { createAsyncYield } from "./agy-async-yield.ts";
-import { createFinalGuard } from "./agy-final-guard.ts";
+import { createFinalGuard, transcriptSize } from "./agy-final-guard.ts";
 import { BORN_IN, fileLoginBlocked, ownerGeminiDir } from "./agy-home.ts";
 import { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, agySystemAppend, installPlugin, mcpServers } from "./agy-launch.ts";
-import { clipResult, promptBlocks, textOf, toolResultText, toolRow } from "./agy-prompt.ts";
-import { readLastCompactionSummary, readRecentExchanges, readSummaryStale, seedParentSubagents, subagentToolConvId, syncAndPollSubagents, type ParentSubState, type TrackedSubagent } from "./agy-subagents.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
+import { promptBlocks, textOf } from "./agy-prompt.ts";
+import { readLastCompactionSummary, readRecentExchanges, readSummaryStale, seedParentSubagents, subagentToolConvId, syncAndPollSubagents, type ParentSubState } from "./agy-subagents.ts";
+import { AgyUpdates, isQuotaBanner } from "./agy-updates.ts";
 import type { Probes } from "./claude-probes.ts";
 import { agyBin, detectBinary } from "./detect.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./types.ts";
@@ -39,269 +32,10 @@ const PROTOCOL_VERSION = 1;
 type Json = Record<string, any>;
 type Message = { jsonrpc: "2.0"; id?: number | string; method?: string; params?: Json; result?: Json; error?: { code: number; message: string } };
 
-export { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, installPlugin, mcpServers, promptBlocks };
+export { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, AgyUpdates, installPlugin, isQuotaBanner, mcpServers, promptBlocks };
 
-const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn: "stop", max_tokens: "length", cancelled: "aborted" };
-const AGY_QUOTA_BANNER_RE = /^⚠\ufe0f?\s*(?:individual\s+)?quota\s+reached\b/i;
 const WAKE_UPDATES = new Set(["agent_thought_chunk", "agent_message_chunk", "tool_call"]);
 
-/** session/update notifications -> events, and the turn around them; the process class owns the requests. */
-export class AgyUpdates {
-	busy = false;
-	compacting = false;
-	replaying = false;
-	aborting = false;
-	sessionId: string | undefined;
-	private text: string | undefined;
-	private textSealed = false;
-	private thought = "";
-	private readonly tools = new Map<string, string>();
-	private readonly toolArgs = new Map<string, Json>();
-	private asyncWaitTools = 0;
-	readonly subagents = new Map<string, TrackedSubagent>();
-	readonly subByConv = new Map<string, string>();
-	readonly claimedConvs = new Set<string>();
-
-	hasPendingText(): boolean {
-		return Boolean((this.text ?? "").trim());
-	}
-	isTextSealed(): boolean {
-		return this.textSealed;
-	}
-	hasOpenTools(): boolean {
-		return this.tools.size > 0;
-	}
-	isToolOpen(id: string): boolean {
-		return this.tools.has(id);
-	}
-	hasAsyncWaitTool(): boolean {
-		return this.asyncWaitTools > 0;
-	}
-
-	startTurn(out: AgentEvent[], prompt?: string, refused?: boolean): void {
-		if (!this.busy) {
-			this.busy = true;
-			this.text = undefined;
-			this.textSealed = false;
-			this.asyncWaitTools = 0;
-			if (!this.compacting) out.push({ type: "activity", row: { type: "turn_start", text: "turn started" } }, refused ? { type: "turn_start", refused: true } : { type: "turn_start" });
-		}
-		if (prompt !== undefined && !this.compacting) out.push({ type: "activity", row: { type: "status", text: `> ${prompt.slice(0, 400)}` } }, { type: "user", text: prompt });
-	}
-
-	private flushThought(out: AgentEvent[]): void {
-		if (this.thought.trim()) out.push({ type: "activity", row: { type: "thinking", text: this.thought.trim() } });
-		this.thought = "";
-	}
-
-	private takeText(out: AgentEvent[]): string {
-		const text = (this.text ?? "").trim();
-		this.text = undefined;
-		this.textSealed = false;
-		if (text) out.push({ type: "activity", row: { type: "text", text } });
-		return text;
-	}
-
-	private flushText(out: AgentEvent[], stop: "stop" | "length" | "aborted" | "other"): void {
-		out.push({ type: "assistant", text: this.takeText(out), stop });
-	}
-
-	update(u: Json): AgentEvent[] {
-		const out: AgentEvent[] = [{ type: "alive" }];
-		if (this.replaying) return out;
-		const kind = String(u.sessionUpdate ?? "");
-		if (this.compacting) {
-			if (kind === "usage_update") out.push({ type: "usage", tokens: typeof u.used === "number" ? u.used : undefined, window: typeof u.size === "number" ? u.size : undefined });
-			return out;
-		}
-		if (kind === "tool_call" || kind === "tool_call_update") {
-			const subConv = subagentToolConvId(u.toolCallId, this.sessionId, this.subByConv);
-			if (subConv) {
-				if (kind === "tool_call") {
-					const sid = this.subByConv.get(subConv);
-					const sub = sid ? this.subagents.get(sid) : undefined;
-					if (sub && sub.status === "running") {
-						const row = toolRow(u);
-						if (row.tool !== sub.tool || row.intent !== sub.intent) {
-							sub.tool = row.tool;
-							sub.intent = row.intent;
-							out.push({ type: "subagent", update: { id: sub.id, status: "running", ...(sub.tool ? { tool: sub.tool } : {}), ...(sub.intent ? { intent: sub.intent } : {}) } });
-						}
-					}
-				}
-				return out;
-			}
-		}
-		if (kind !== "agent_thought_chunk") this.flushThought(out);
-		switch (kind) {
-			case "agent_message_chunk": {
-				const piece = textOf(u.content);
-				if (!piece) break;
-				if (this.textSealed) this.takeText(out);
-				this.text = (this.text ?? "") + piece;
-				break;
-			}
-			case "agent_thought_chunk": {
-				const piece = textOf(u.content);
-				if (!piece || (!this.thought && !piece.trim())) break;
-				if (this.text !== undefined) this.takeText(out);
-				this.thought += piece;
-				break;
-			}
-			case "tool_call": {
-				if (this.text !== undefined) this.flushText(out, "other");
-				const row = toolRow(u);
-				const id = row.call_id ?? "";
-				const args = u.rawInput && typeof u.rawInput === "object" ? (u.rawInput as Json) : {};
-				this.tools.set(id, row.tool ?? "");
-				if (row.tool === "schedule" || row.tool === "run_workflow") this.asyncWaitTools++;
-				if (row.tool === "manage_subagents") this.toolArgs.set(id, args);
-				out.push({ type: "activity", row });
-				if (row.tool === "invoke_subagent" && id) {
-					const agent = typeof args.TypeName === "string" && args.TypeName ? args.TypeName : "subagent";
-					const description = (typeof args.Role === "string" && args.Role ? args.Role : typeof args.Prompt === "string" ? args.Prompt : "").trim().slice(0, 120) || undefined;
-					const model = typeof args.Model === "string" && args.Model && args.Model !== "inherit" ? args.Model : undefined;
-					const sub: TrackedSubagent = { id, agent, description, model, status: "running" };
-					this.subagents.set(id, sub);
-					out.push({ type: "subagent", update: { id, agent, description, model, status: "running" } });
-					out.push({ type: "workers_spawned", workers: [{ id, ...(description ? { description } : {}) }] });
-				} else if (row.tool === "send_message") {
-					const sid = this.subByConv.get(String(args.Recipient ?? ""));
-					const sub = sid ? this.subagents.get(sid) : undefined;
-					if (sub) {
-						out.push({ type: "workers_steered", ids: [sub.id] });
-						if (sub.status === "done") {
-							sub.status = "running";
-							sub.mtime = undefined;
-							out.push({ type: "subagent", update: { id: sub.id, status: "running" } });
-						}
-					}
-				}
-				break;
-			}
-			case "tool_call_update": {
-				if (u.status !== "completed" && u.status !== "failed") break;
-				const id = String(u.toolCallId ?? "");
-				const tool = this.tools.get(id);
-				const args = this.toolArgs.get(id);
-				this.tools.delete(id);
-				this.toolArgs.delete(id);
-				const full = toolResultText(u, false);
-				const text = clipResult(full);
-				out.push({ type: "activity", row: { type: "tool_result", tool, call_id: id, text, is_error: u.status === "failed" } });
-				if (tool === "invoke_subagent") {
-					const sub = this.subagents.get(id);
-					if (sub) {
-						if (u.status === "failed") {
-							sub.status = "failed";
-							out.push({ type: "subagent", update: { id, status: "failed" } }, { type: "workers_done", ids: [id] });
-						} else {
-							const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(full)?.[1];
-							const uri = /"logAbsoluteUri"\s*:\s*"file:\/\/([^"]+)"/.exec(full)?.[1];
-							if (convId) {
-								if (sub.convId && sub.convId !== convId) this.subByConv.delete(sub.convId);
-								sub.convId = convId;
-								this.subByConv.set(convId, id);
-								this.claimedConvs.add(convId);
-							}
-							if (uri) sub.transcript = decodeURIComponent(uri);
-							if (sub.status === "running" && sub.transcript) out.push({ type: "subagent", update: { id, status: "running", transcript: sub.transcript } });
-						}
-					}
-				} else if (tool === "manage_subagents" && u.status === "completed") {
-					const action = String(args?.Action ?? "");
-					const ended: string[] = [];
-					if (action === "kill_all") {
-						for (const sub of this.subagents.values()) {
-							if (sub.status !== "running") continue;
-							sub.status = "aborted";
-							ended.push(sub.id);
-							out.push({ type: "subagent", update: { id: sub.id, status: "aborted" } });
-						}
-					} else if (action === "kill" && Array.isArray(args?.ConversationIds)) {
-						for (const cid of args.ConversationIds) {
-							const sid = this.subByConv.get(String(cid));
-							const sub = sid ? this.subagents.get(sid) : undefined;
-							if (!sub || sub.status !== "running") continue;
-							sub.status = "aborted";
-							ended.push(sub.id);
-							out.push({ type: "subagent", update: { id: sub.id, status: "aborted" } });
-						}
-					} else if (action === "list") {
-						const m = full.match(/\[[\s\S]*\]/);
-						if (m) {
-							let items: Json[] = [];
-							try {
-								const parsed = JSON.parse(m[0]);
-								if (Array.isArray(parsed)) items = parsed;
-							} catch (e) {
-								if (!(e instanceof SyntaxError)) throw e;
-							}
-							for (const item of items) {
-								const sid = this.subByConv.get(String(item?.conversationId ?? ""));
-								const sub = sid ? this.subagents.get(sid) : undefined;
-								if (!sub || sub.status !== "running") continue;
-								const st = String(item?.state ?? "");
-								if (st === "idle" || st === "stopped" || st === "killed") {
-									sub.status = st === "killed" ? "aborted" : "done";
-									ended.push(sub.id);
-									out.push({ type: "subagent", update: { id: sub.id, status: sub.status } });
-								}
-							}
-						}
-					}
-					if (ended.length) out.push({ type: "workers_done", ids: ended });
-				}
-				break;
-			}
-			case "plan": {
-				const entries: Json[] = Array.isArray(u.entries) ? u.entries : [];
-				const done = entries.filter(e => e.status === "completed").length;
-				out.push({ type: "activity", row: { type: "status", text: `steps ${done}/${entries.length}${entries.length ? `\n${entries.map(e => `${e.status === "completed" ? "[x]" : "[ ]"} ${e.content}`).join("\n")}` : ""}` } });
-				break;
-			}
-			case "usage_update":
-				if (this.text !== undefined) this.textSealed = true;
-				out.push({ type: "usage", tokens: typeof u.used === "number" ? u.used : undefined, window: typeof u.size === "number" ? u.size : undefined });
-				break;
-		}
-		return out;
-	}
-
-	/** The last prompt of a turn answered: its stop reason, or the error it failed with. */
-	endTurn(answer: { stopReason?: string; error?: string; tokensBefore?: number }): AgentEvent[] {
-		const out: AgentEvent[] = [];
-		this.flushThought(out);
-		const wasCompacting = this.compacting;
-		const aborted = this.aborting;
-		this.busy = this.compacting = this.aborting = this.textSealed = false;
-		this.tools.clear();
-		this.toolArgs.clear();
-		this.asyncWaitTools = 0;
-		if (wasCompacting) {
-			this.text = undefined;
-			out.push(answer.error ? { type: "compaction", state: "error", error: answer.error.slice(0, 300), requested: true } : { type: "compaction", state: "done", ...(answer.tokensBefore ? { tokensBefore: answer.tokensBefore } : {}) });
-			return out;
-		}
-		const text = (this.text ?? "").trim();
-		const bannerError = !answer.error && !aborted && text.length > 0 && text.length < 300 && !text.includes("\n") && AGY_QUOTA_BANNER_RE.test(text) ? text : undefined;
-		const error = answer.error ?? bannerError;
-		if (error && !aborted) {
-			this.text = undefined;
-			out.push({ type: "activity", row: { type: "error", text: error, is_error: true } });
-			out.push({ type: "assistant", text: "", stop: "error", error: { text: error, kind: classifyProviderError(error), compaction: false } });
-		} else {
-			if (aborted) out.push({ type: "activity", row: { type: "status", text: "aborted" } });
-			this.flushText(out, aborted ? "aborted" : (STOP[answer.stopReason ?? ""] ?? "other"));
-		}
-		out.push({ type: "activity", row: { type: "turn_end", text: "turn finished" } }, { type: "turn_end" });
-		return out;
-	}
-}
-
-// agy's own record of a session: one JSON step per line (USER_INPUT with the prompt inside <USER_REQUEST>, PLANNER_RESPONSE with
-// the answer and tool_calls whose argument values are JSON-encoded strings, SYSTEM_MESSAGE and CHECKPOINT that are agy's own).
-// That file is the session ref the hub keeps: like omp's and OmO's session file, the hub resumes a session only while its file exists.
 const transcriptOf = (id: string, geminiDir = ownerGeminiDir()): string => join(geminiDir, "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl");
 const sessionIdOf = (ref: string): string => /\/brain\/([^/]+)\/\.system_generated\//.exec(ref)?.[1] ?? ref;
 
@@ -320,7 +54,7 @@ export function summaryStale(ref: string, file = BORN_IN.test(ref) || ref.endsWi
 	return ref.endsWith(".jsonl") || /^[0-9a-f-]{36}$/.test(sessionIdOf(ref)) ? readSummaryStale(file) : false;
 }
 
-type Pending = { method: string; prompt?: boolean };
+type Pending = { method: string; prompt?: boolean; modelId?: string };
 
 class AgyProcess implements AgentProcess {
 	private seq = 0;
@@ -332,27 +66,45 @@ class AgyProcess implements AgentProcess {
 	private stderr = "";
 	private session: string | undefined;
 	private sessionError: string | undefined;
+	private newSessionParams: Json | undefined;
+	private offeredModels: string[] = [];
+	private currentModelId: string | undefined;
 	private readonly early: { text: string; mode: SendMode }[] = [];
 	private readonly followUps: string[] = [];
 	private readonly activePrompts = new Set<number>();
 	private readonly yieldedPrompts = new Set<number>();
+	private readonly silentPrompts = new Set<number>();
 	private promptImages = false;
 	private usage: { tokens?: number; window?: number } = {};
 	private compactTokensBefore: number | undefined;
 	private subTimer: Timer | undefined;
+	private turnStartBytes = 0;
+	private readonly runCallBytes = new Map<string, number>();
 	private readonly parentSub: ParentSubState = { replied: new Set(), aborted: new Set() };
 	private pendingCompact = false;
 	private pendingKill = false;
 	private readonly asyncYield = createAsyncYield({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
-		canYield: () => this.canPreWakeYield() && this.awaitingAsync(),
+		canYield: () => this.canPreWakeYield() && this.hasRunningSubagents(),
 		syncSubagents: () => this.pollSubagents(),
 		onYield: () => this.yieldTurn(),
 	});
 	private readonly finalGuard = createFinalGuard({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
 		pid: () => this.pid,
-		canCheck: () => !this.done && Boolean(this.session) && this.updates.busy && (this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) && !this.updates.compacting && !this.updates.replaying && !this.updates.aborting && !this.updates.hasOpenTools() && !this.updates.hasAsyncWaitTool() && !this.awaitingAsync() && this.updates.hasPendingText(),
+		canCheck: () =>
+			!this.done &&
+			Boolean(this.session) &&
+			this.updates.busy &&
+			!this.updates.silent &&
+			(this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) &&
+			!this.updates.compacting &&
+			!this.updates.replaying &&
+			!this.updates.aborting &&
+			!this.updates.hasOpenTools() &&
+			!this.updates.hasAsyncWaitTool() &&
+			!this.awaitingAsync() &&
+			this.updates.hasPendingText(),
 		syncSubagents: () => this.pollSubagents(),
 		onCancel: () => {
 			if (!this.session) return;
@@ -363,6 +115,10 @@ class AgyProcess implements AgentProcess {
 			if (this.done || !this.updates.busy) return;
 			this.activePrompts.clear();
 			this.yieldedPrompts.clear();
+			this.silentPrompts.clear();
+			this.updates.bgTasks.clear();
+			this.updates.killedBgTasks.clear();
+			this.runCallBytes.clear();
 			this.asyncYield.disarm();
 			this.pendingKill = true;
 			this.push({ type: "activity", row: { type: "status", text: "agy final answer completed; restarting wedged process" } }, ...this.updates.endTurn({ stopReason: "end_turn" }));
@@ -383,6 +139,15 @@ class AgyProcess implements AgentProcess {
 	}
 	get pid(): number | undefined {
 		return this.proc.pid;
+	}
+	private currentTranscriptSize(): number {
+		return this.session ? transcriptSize(transcriptOf(this.session, this.geminiDir)) : 0;
+	}
+	private hasRunningSubagents(): boolean {
+		return [...this.updates.subagents.values()].some(s => s.status === "running");
+	}
+	private allPromptsIdle(): boolean {
+		return this.activePrompts.size === 0 && this.yieldedPrompts.size === 0 && this.silentPrompts.size === 0;
 	}
 	private push(...events: AgentEvent[]): void {
 		this.queue.push(...events);
@@ -407,9 +172,9 @@ class AgyProcess implements AgentProcess {
 	private write(m: Json): void {
 		writeQuietly(this.proc.stdin, `${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`);
 	}
-	private request(method: string, params: Json, prompt = false): number {
+	private request(method: string, params: Json, prompt = false, modelId?: string): number {
 		const id = ++this.seq;
-		this.requests.set(id, { method, prompt });
+		this.requests.set(id, { method, prompt, ...(modelId ? { modelId } : {}) });
 		this.write({ id, method, params });
 		return id;
 	}
@@ -427,7 +192,7 @@ class AgyProcess implements AgentProcess {
 					try {
 						m = JSON.parse(line);
 					} catch {
-						continue; // agy's own log lines on stdout are not protocol
+						continue;
 					}
 					if (m && typeof m === "object") this.onMessage(m);
 				}
@@ -444,7 +209,6 @@ class AgyProcess implements AgentProcess {
 			this.wake?.();
 		}
 	}
-	// An undrained stderr pipe would stall agy once its buffer fills.
 	private async drainStderr(): Promise<void> {
 		const decoder = new TextDecoder();
 		try {
@@ -473,13 +237,45 @@ class AgyProcess implements AgentProcess {
 			}
 			if (!this.updates.busy && !this.updates.replaying && !this.updates.compacting && this.yieldedPrompts.size > 0 && WAKE_UPDATES.has(kind)) {
 				this.pollSubagents();
+				for (const id of this.yieldedPrompts) this.activePrompts.add(id);
+				this.yieldedPrompts.clear();
+				this.turnStartBytes = this.currentTranscriptSize();
 				this.finalGuard.beginTurn();
 				this.asyncYield.disarm();
 				const wakeOut: AgentEvent[] = [];
 				this.updates.startTurn(wakeOut);
 				this.push(...wakeOut);
 			}
+			const rawTool = kind === "tool_call" ? String(u.name ?? u.kind ?? "") : "";
+			if (rawTool === "run_command" && u.toolCallId) this.runCallBytes.set(String(u.toolCallId), this.currentTranscriptSize());
+			const sendRecipient = rawTool === "send_message" ? String(u.rawInput?.Recipient ?? "") : "";
+			const sendSid = sendRecipient ? this.updates.subByConv.get(sendRecipient) : undefined;
+			const sendSub = sendSid ? this.updates.subagents.get(sendSid) : undefined;
+			const reviving = Boolean(sendSub && (sendSub.status === "done" || (sendSub.convId && this.parentSub.replied.has(sendSub.convId))));
 			const events = this.updates.update(u);
+			if (rawTool === "invoke_subagent") {
+				const sub = this.updates.subagents.get(String(u.toolCallId ?? ""));
+				if (sub) sub.afterBytes = this.currentTranscriptSize();
+			} else if (reviving && sendSub) {
+				const parentSize = this.currentTranscriptSize();
+				sendSub.revivedAtBytes = parentSize;
+				sendSub.afterBytes = parentSize;
+				sendSub.subAfterBytes = sendSub.transcript ? transcriptSize(sendSub.transcript) : undefined;
+				if (sendSub.convId) {
+					this.parentSub.replied.delete(sendSub.convId);
+					this.parentSub.aborted.delete(sendSub.convId);
+				}
+			}
+			if (kind === "tool_call_update") {
+				const callId = String(u.toolCallId ?? "");
+				const startBytes = this.runCallBytes.get(callId);
+				if (u.status === "completed" || u.status === "failed") this.runCallBytes.delete(callId);
+				if (this.updates.hasBgTasks()) {
+					const atBytes = startBytes ?? this.turnStartBytes;
+					for (const [tid, at] of this.updates.bgTasks) if (at < 0) this.updates.bgTasks.set(tid, atBytes);
+					this.ensureSubTimer();
+				}
+			}
 			for (const ev of events) {
 				if (ev.type === "usage") this.usage = { tokens: ev.tokens ?? this.usage.tokens, window: ev.window ?? this.usage.window };
 				if (ev.type === "subagent" && ev.update.status === "running") this.ensureSubTimer();
@@ -502,37 +298,79 @@ class AgyProcess implements AgentProcess {
 			case "initialize":
 				if (error) return this.failSession(`agy acp did not start: ${error}`);
 				return this.openSession(m.result ?? {});
-			case "session/new":
 			case "session/load":
 			case "session/resume":
-				if (error) return this.failSession(m.error?.code === -32000 ? this.notLoggedIn(error) : `agy session did not open: ${error}`);
+				if (error) {
+					if (m.error?.code === -32000) return this.failSession(this.notLoggedIn(error));
+					this.updates.replaying = false;
+					this.push({ type: "activity", row: { type: "status", text: `agy could not resume session (${error}); opening a fresh session` } });
+					return this.openFreshSession();
+				}
+				return this.sessionOpened(m.result ?? {});
+			case "session/new":
+				if (error) {
+					this.failSession(m.error?.code === -32000 ? this.notLoggedIn(error) : `agy session did not open: ${error}`);
+					if (m.error?.code !== -32000) this.pendingKill = true;
+					return;
+				}
 				return this.sessionOpened(m.result ?? {});
 			case "session/set_model":
 				if (error) this.push({ type: "activity", row: { type: "error", text: `agy kept its model: ${error}`, is_error: true } });
+				else if (pending.modelId) this.currentModelId = pending.modelId;
 				return;
 		}
 		if (pending.prompt) {
+			const settleOutcome = (): "done" | "aborted" => {
+				const recovered = this.finalGuard.isRecovering();
+				const cancelled = this.updates.aborting || (!recovered && m.result?.stopReason === "cancelled");
+				return error || cancelled ? "aborted" : "done";
+			};
 			if (this.yieldedPrompts.delete(m.id)) {
-				if (this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) return;
-				this.settleCompletedSubagents(!error && !this.updates.aborting);
+				if (!this.allPromptsIdle()) return;
+				this.settleCompletedSubagents(settleOutcome());
 				if (this.updates.busy) this.finishTurn(m.result?.stopReason, error);
+				else this.updates.aborting = false;
+				return;
+			}
+			if (this.silentPrompts.delete(m.id)) {
+				if (this.allPromptsIdle()) this.settleCompletedSubagents(settleOutcome());
+				if (this.updates.silent && this.silentPrompts.size === 0 && this.activePrompts.size === 0) {
+					this.finalGuard.disarm();
+					this.asyncYield.disarm();
+					this.updates.endSilentTurn();
+				}
 				return;
 			}
 			if (this.activePrompts.delete(m.id) && this.activePrompts.size === 0) {
-				if (this.yieldedPrompts.size === 0) this.settleCompletedSubagents(!error && !this.updates.aborting);
+				if (this.allPromptsIdle()) this.settleCompletedSubagents(settleOutcome());
 				this.finishTurn(m.result?.stopReason, error);
 			}
 		}
 	}
 
 	private canPreWakeYield(): boolean {
-		return this.o.role === "orchestrator" && !this.done && Boolean(this.session) && this.updates.busy && (this.activePrompts.size > 0 || this.yieldedPrompts.size > 0) && !this.updates.compacting && !this.updates.replaying && !this.updates.aborting && !this.updates.hasOpenTools() && !this.updates.hasAsyncWaitTool() && this.updates.hasPendingText();
+		return (
+			this.o.role === "orchestrator" &&
+			!this.done &&
+			Boolean(this.session) &&
+			this.updates.busy &&
+			(this.activePrompts.size > 0 || this.yieldedPrompts.size > 0 || this.silentPrompts.size > 0) &&
+			!this.updates.compacting &&
+			!this.updates.replaying &&
+			!this.updates.aborting &&
+			!this.updates.hasOpenTools() &&
+			!this.updates.hasAsyncWaitTool() &&
+			!this.updates.hasBgTasks() &&
+			this.updates.hasPendingText()
+		);
 	}
 
 	private yieldTurn(): void {
 		if (this.done || !this.updates.busy) return;
 		for (const id of this.activePrompts) this.yieldedPrompts.add(id);
 		this.activePrompts.clear();
+		for (const id of this.silentPrompts) this.yieldedPrompts.add(id);
+		this.silentPrompts.clear();
 		this.finalGuard.disarm();
 		this.push(...this.updates.endTurn({ stopReason: "end_turn" }));
 	}
@@ -540,33 +378,41 @@ class AgyProcess implements AgentProcess {
 	private finishTurn(rawStopReason?: string, error?: string): void {
 		const tokensBefore = this.compactTokensBefore;
 		this.compactTokensBefore = undefined;
+		const wasCompacting = this.updates.compacting;
 		const recovered = this.finalGuard.isRecovering();
 		this.finalGuard.disarm();
 		this.asyncYield.disarm();
 		const stopReason = recovered && !this.updates.aborting && !error ? "end_turn" : rawStopReason;
+		if (wasCompacting) {
+			const compactErr = error ?? (this.updates.aborting || stopReason === "cancelled" ? "aborted" : undefined);
+			if (!compactErr && tokensBefore !== undefined && this.usage.tokens === undefined) {
+				this.push({ type: "usage", tokens: 0, ...(this.usage.window !== undefined ? { window: this.usage.window } : {}) });
+			} else if (compactErr && tokensBefore !== undefined && this.usage.tokens === undefined) {
+				this.usage = { ...this.usage, tokens: tokensBefore };
+			}
+		}
 		this.push(...this.updates.endTurn({ stopReason, error, tokensBefore }));
 	}
 
-	private settleCompletedSubagents(markRemainingDone: boolean): void {
+	private settleCompletedSubagents(outcome: "done" | "aborted"): void {
 		this.pollSubagents();
-		if (!markRemainingDone) return;
 		const ended: string[] = [];
 		for (const s of this.updates.subagents.values()) {
 			if (s.status !== "running") continue;
-			s.status = "done";
+			s.status = outcome;
 			ended.push(s.id);
-			this.push({ type: "subagent", update: { id: s.id, status: "done" } });
+			this.push({ type: "subagent", update: { id: s.id, status: outcome, ...(s.convId ? { name: s.convId } : {}) } });
 		}
 		if (ended.length) this.push({ type: "workers_done", ids: ended });
+		this.updates.bgTasks.clear();
+		this.updates.killedBgTasks.clear();
+		this.runCallBytes.clear();
 		if (this.subTimer && !this.awaitingAsync()) {
 			clearInterval(this.subTimer);
 			this.subTimer = undefined;
 		}
 	}
 
-	// Requests from agy to its client. dotz runs unattended, so a permission ask is answered by allowing it: the owner's denies are
-	// PreToolUse hooks that ran before any ask. Under --dangerously-skip-permissions a hook's "ask" (harness-foundation's answer
-	// when it has no verdict) runs the call without asking here (agy 1.5.20, 2026-12-01). File and terminal access stay agy's own.
 	private answerAgent(m: Message): void {
 		if (m.method === "session/request_permission") {
 			const options: Json[] = Array.isArray(m.params?.options) ? m.params.options : [];
@@ -579,14 +425,19 @@ class AgyProcess implements AgentProcess {
 	private openSession(init: Json): void {
 		const caps = init.agentCapabilities ?? {};
 		this.promptImages = Boolean(caps.promptCapabilities?.image);
-		const append = [this.o.systemNote, agySystemAppend(this.o.role)].filter(Boolean).join("\n\n");
+		const append = [this.o.systemNote, agySystemAppend(this.o.role, this.o)].filter(Boolean).join("\n\n");
 		const common = { cwd: this.o.cwd, mcpServers: mcpServers(this.o) };
+		this.newSessionParams = { ...common, ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}) };
 		const resume = this.o.resume && sessionIdOf(this.o.resume);
 		if (resume && caps.sessionCapabilities?.resume) this.request("session/resume", { ...common, sessionId: resume });
 		else if (resume && caps.loadSession) {
 			this.updates.replaying = true;
 			this.request("session/load", { ...common, sessionId: resume });
-		} else this.request("session/new", { ...common, ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}) });
+		} else this.openFreshSession();
+	}
+
+	private openFreshSession(): void {
+		this.request("session/new", this.newSessionParams ?? { cwd: this.o.cwd, mcpServers: mcpServers(this.o) });
 	}
 
 	private sessionOpened(r: Json): void {
@@ -610,17 +461,11 @@ class AgyProcess implements AgentProcess {
 	}
 
 	private chooseModel(models: Json | undefined, selector: string): void {
-		const want = agyModel(selector);
-		const offered: string[] = Array.isArray(models?.availableModels) ? models.availableModels.map((m: Json) => String(m.modelId)) : [];
-		if (!want || models?.currentModelId === want) return;
-		if (offered.length && !offered.includes(want)) {
-			this.push({ type: "activity", row: { type: "error", text: `agy does not offer ${want}; it runs ${models?.currentModelId ?? "its default"} (offered: ${offered.join(", ")})`, is_error: true } });
-			return;
-		}
-		if (this.session) this.request("session/set_model", { sessionId: this.session, modelId: want });
+		this.offeredModels = Array.isArray(models?.availableModels) ? models.availableModels.map((m: Json) => String(m.modelId)) : [];
+		this.currentModelId = typeof models?.currentModelId === "string" ? models.currentModelId : undefined;
+		this.setModel(selector);
 	}
 
-	// A gemini folder of dotz's own has no login of its own: an agy that keeps it in a file of ~/.gemini (no system keyring) is signed out there.
 	private notLoggedIn(error: string): string {
 		if (!this.geminiDir) return `agy is not logged in (${error}): run \`agy\` once in a terminal and sign in`;
 		return `agy is not logged in in dotz's gemini folder ${this.geminiDir} (${error}): this agy keeps its login in its own gemini folder, not in the system keyring, so a coding harness folder of dotz's has none. Signing in again in ~/.gemini does not help; with lanes.harness_gate set to false in config.json, coding lanes start on ~/.gemini with your login, without the coding harness`;
@@ -630,10 +475,13 @@ class AgyProcess implements AgentProcess {
 		this.updates.replaying = false;
 		this.updates.compacting = false;
 		this.sessionError = text;
+		if (this.pendingCompact) {
+			this.pendingCompact = false;
+			this.push({ type: "compaction", state: "error", error: text.slice(0, 300), requested: true });
+		}
 		for (const { text: t } of this.early.splice(0)) this.refuse(t);
 	}
 
-	// No session: every prompt becomes a failed turn, so the hub's retry and pause policy sees the cause.
 	private refuse(prompt: string): void {
 		const out: AgentEvent[] = [];
 		this.updates.startTurn(out, prompt, true);
@@ -641,7 +489,9 @@ class AgyProcess implements AgentProcess {
 	}
 
 	private prompt(text: string): void {
-		if (this.activePrompts.size === 0) {
+		if (this.updates.silent) this.updates.endSilentTurn();
+		if (!this.updates.busy) {
+			this.turnStartBytes = this.currentTranscriptSize();
 			this.finalGuard.beginTurn();
 			this.asyncYield.beginTurn();
 		}
@@ -652,27 +502,34 @@ class AgyProcess implements AgentProcess {
 		this.activePrompts.add(id);
 	}
 
-	// ACP: a prompt sent while a turn runs steers that turn; a follow-up waits for the turn to end.
 	send(text: string, mode: SendMode): void {
 		if (this.sessionError) return this.refuse(text);
 		if (!this.session) return void this.early.push({ text, mode });
-		if (mode === "followUp" && this.updates.busy) return void this.followUps.push(text);
+		if (mode === "followUp" && this.updates.busy && !this.updates.silent) return void this.followUps.push(text);
 		this.prompt(text);
 	}
 	abort(clearQueue?: boolean): void {
 		if (clearQueue) {
 			this.followUps.length = this.early.length = 0;
-			this.pendingCompact = false;
+			if (this.pendingCompact) {
+				this.pendingCompact = false;
+				this.push({ type: "compaction", state: "error", error: "aborted", requested: true });
+			}
 		}
-		if (!this.updates.busy || !this.session) return;
+		const hasOpenPrompt = this.updates.busy || this.activePrompts.size > 0 || (Boolean(clearQueue) && (this.yieldedPrompts.size > 0 || this.silentPrompts.size > 0));
+		if (!hasOpenPrompt || !this.session) return;
 		this.finalGuard.disarm();
 		this.asyncYield.disarm();
 		this.updates.aborting = true;
 		this.write({ method: "session/cancel", params: { sessionId: this.session } });
 	}
 	compact(): void {
-		if (!this.session) return;
-		if (this.updates.busy || this.activePrompts.size > 0 || this.yieldedPrompts.size > 0 || this.awaitingAsync()) {
+		if (!this.session) {
+			if (this.sessionError) this.push({ type: "compaction", state: "error", error: this.sessionError.slice(0, 300), requested: true });
+			else this.pendingCompact = true;
+			return;
+		}
+		if (this.updates.busy || !this.allPromptsIdle() || this.awaitingAsync()) {
 			this.pendingCompact = true;
 			return;
 		}
@@ -682,8 +539,8 @@ class AgyProcess implements AgentProcess {
 		this.prompt("/compact");
 	}
 	private drainNext(): void {
-		if (this.done || this.pendingKill || this.updates.busy || this.activePrompts.size > 0) return;
-		if (this.pendingCompact && this.yieldedPrompts.size === 0 && !this.awaitingAsync()) {
+		if (this.done || this.pendingKill || !this.session || (this.updates.busy && !this.updates.silent) || this.activePrompts.size > 0) return;
+		if (this.pendingCompact && this.yieldedPrompts.size === 0 && this.silentPrompts.size === 0 && !this.awaitingAsync()) {
 			this.pendingCompact = false;
 			this.compact();
 			return;
@@ -698,20 +555,35 @@ class AgyProcess implements AgentProcess {
 		if (this.session) this.push({ type: "session", ref: transcriptOf(this.session, this.geminiDir) });
 	}
 	setModel(selector: string): void {
-		if (this.session) this.request("session/set_model", { sessionId: this.session, modelId: agyModel(selector) });
+		if (!this.session) return;
+		const want = agyModel(selector);
+		if (!want || this.currentModelId === want) return;
+		if (this.offeredModels.length && !this.offeredModels.includes(want)) {
+			this.push({
+				type: "activity",
+				row: { type: "error", text: `agy does not offer ${want}; it runs ${this.currentModelId ?? "its default"} (offered: ${this.offeredModels.join(", ")})`, is_error: true },
+			});
+			return;
+		}
+		this.request("session/set_model", { sessionId: this.session, modelId: want }, false, want);
 	}
 	awaitingAsync(): boolean {
-		return [...this.updates.subagents.values()].some(s => s.status === "running");
+		return this.hasRunningSubagents() || this.updates.hasBgTasks();
 	}
 	async cancelWorker(id: string): Promise<{ cancelled: boolean }> {
 		const sub = this.updates.subagents.get(id);
-		if (!sub || sub.status !== "running") return { cancelled: false };
+		if (!sub || sub.status !== "running" || this.done || !this.session || this.sessionError) return { cancelled: false };
 		if (!sub.convId) this.pollSubagents();
+		if (sub.status !== "running" || !sub.convId) return { cancelled: false };
 		sub.status = "aborted";
-		this.push({ type: "subagent", update: { id, status: "aborted" } }, { type: "workers_done", ids: [id] });
-		if (sub.convId && this.session) {
-			this.send(`[dotz gateway] Stop subagent ${sub.convId} now via manage_subagents Action="kill" ConversationIds=["${sub.convId}"].`, "steer");
+		this.push({ type: "subagent", update: { id, status: "aborted", name: sub.convId } }, { type: "workers_done", ids: [id] });
+		const text = `[dotz gateway] Stop subagent ${sub.convId} now via manage_subagents Action="kill" ConversationIds=["${sub.convId}"].`;
+		if (!this.updates.busy) {
+			this.updates.startSilentTurn();
+			this.asyncYield.beginTurn();
 		}
+		const reqId = this.request("session/prompt", { sessionId: this.session, prompt: promptBlocks(text, false) }, true);
+		this.silentPrompts.add(reqId);
 		return { cancelled: true };
 	}
 	private ensureSubTimer(): void {
@@ -721,7 +593,7 @@ class AgyProcess implements AgentProcess {
 	}
 	private pollSubagents(): void {
 		if (!this.session) return;
-		const { updates, ended, active } = syncAndPollSubagents(
+		const { updates, ended, active, scanned } = syncAndPollSubagents(
 			transcriptOf(this.session, this.geminiDir),
 			this.updates.subagents,
 			this.updates.subByConv,
@@ -729,15 +601,31 @@ class AgyProcess implements AgentProcess {
 			id => this.updates.isToolOpen(id),
 			this.parentSub,
 		);
+		if (scanned) {
+			for (const [tid, atBytes] of scanned.bgTasks) {
+				if (this.updates.daemonTasks.has(tid) || this.updates.killedBgTasks.has(tid)) continue;
+				if (atBytes <= this.turnStartBytes) continue;
+				const doneAt = this.parentSub.bgTasksDone?.get(tid);
+				if (doneAt !== undefined && doneAt > atBytes) continue;
+				if (this.parentSub.stoppedAt !== undefined && this.parentSub.stoppedAt > atBytes) continue;
+				if (!this.updates.bgTasks.has(tid)) this.updates.bgTasks.set(tid, atBytes);
+			}
+		}
+		for (const [tid, startedAt] of [...this.updates.bgTasks]) {
+			const doneAt = this.parentSub.bgTasksDone?.get(tid);
+			if ((doneAt !== undefined && doneAt > startedAt) || (this.parentSub.stoppedAt !== undefined && this.parentSub.stoppedAt > startedAt)) {
+				this.updates.bgTasks.delete(tid);
+			}
+		}
 		for (const update of updates) this.push({ type: "subagent", update });
 		if (ended.length) this.push({ type: "workers_done", ids: ended });
-		if (!active && this.subTimer) {
+		if (!active && !this.updates.hasBgTasks() && this.subTimer) {
 			clearInterval(this.subTimer);
 			this.subTimer = undefined;
 		}
 	}
 	watchSubagents(): void {
-		if ([...this.updates.subagents.values()].some(s => s.status === "running")) this.ensureSubTimer();
+		if (this.awaitingAsync()) this.ensureSubTimer();
 	}
 	kill(force?: boolean): void {
 		this.finalGuard.disarm();
