@@ -4,9 +4,9 @@
 // not connect) and the dotz extension (its gateway calls go to a dry-run sink and its writes into the live data dir are
 // refused). DOTZ_ALLOW_LIVE=1 lets a deliberate end-to-end run through.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { scopeReaches, writeScopes, writtenPaths } from "./codeguard.ts";
 
 export const TEMP_PATH = /^\/(private\/)?(tmp|var\/folders)\//;
@@ -86,14 +86,55 @@ export function liveEmitRefusal(dataDir: string, env: Record<string, string | un
 export const testDataRefusal = (dataDir: string, env: Record<string, string | undefined> = process.env): string | undefined =>
 	env.NODE_ENV === "test" && !isTempPath(dataDir) ? `refused: a test run on the live data dir ${dataDir}. Run bun test from the repo root (bunfig.toml loads hub/runtime/test-setup.ts).` : undefined;
 
-export function liveAgyPluginRefusal(pluginDir: string, env: Record<string, string | undefined> = process.env, entry = Bun.main): string | undefined {
-	if (isTempPath(pluginDir)) return undefined;
+function resolveRealPath(path: string, depth = 0): string {
+	const abs = resolve(path);
+	try {
+		return realpathSync(abs);
+	} catch {
+		if (depth < 16 && lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			return resolveRealPath(resolve(dirname(abs), readlinkSync(abs)), depth + 1);
+		}
+		const up = dirname(abs);
+		return up === abs ? abs : join(resolveRealPath(up, depth), basename(abs));
+	}
+}
+
+export function isGitWorktree(path: string): boolean {
+	const target = resolveRealPath(path);
+	let cur = statSync(target, { throwIfNoEntry: false })?.isDirectory() ? target : dirname(target);
+	for (;;) {
+		const st = statSync(join(cur, ".git"), { throwIfNoEntry: false });
+		if (st) return st.isFile();
+		const up = dirname(cur);
+		if (up === cur) return false;
+		cur = up;
+	}
+}
+
+export function liveAgyPluginRefusal(
+	pluginDir: string,
+	env: Record<string, string | undefined> = process.env,
+	entry = Bun.main,
+	hookPath?: string,
+): string | undefined {
+	const target = resolveRealPath(pluginDir);
+	const tmpReal = `${resolveRealPath(tmpdir())}/`;
+	if (isTempPath(target) || target.startsWith(tmpReal)) return undefined;
 	if (env.NODE_ENV === "test" || env.DOTZ_TEST_DIR) {
 		return `refused: a test run cannot write the live agy plugin at ${pluginDir}. Set DOTZ_AGY_PLUGIN_DIR to a temp dir (bunfig.toml loads hub/runtime/test-setup.ts).`;
 	}
 	if (allowLive(env)) return undefined;
 	if (env.DOTZ_DRY_RUN === "1" || (env.DOTZ_DIR && isTempPath(env.DOTZ_DIR))) {
 		return `refused: a throwaway run cannot write the live agy plugin at ${pluginDir}. Set DOTZ_AGY_PLUGIN_DIR to a temp dir (or DOTZ_ALLOW_LIVE=1 for a deliberate run).`;
+	}
+	for (const source of hookPath ? [hookPath, entry] : [entry]) {
+		const sourceReal = resolveRealPath(source);
+		if (isGitWorktree(sourceReal)) {
+			return `refused: ${source} is in a git worktree and would write the live agy plugin at ${pluginDir}. Set DOTZ_AGY_PLUGIN_DIR to a temp dir (or DOTZ_ALLOW_LIVE=1 for a deliberate run).`;
+		}
+		if (isTempPath(sourceReal) || sourceReal.startsWith(tmpReal)) {
+			return `refused: ${source} is in a temp folder and would write the live agy plugin at ${pluginDir}. Set DOTZ_AGY_PLUGIN_DIR to a temp dir (or DOTZ_ALLOW_LIVE=1 for a deliberate run).`;
+		}
 	}
 	if (!GATEWAY_ENTRY.test(entry)) {
 		return `refused: ${entry} is not the gateway and would write the live agy plugin at ${pluginDir}. Set DOTZ_AGY_PLUGIN_DIR to a temp dir (or DOTZ_ALLOW_LIVE=1 for a deliberate run).`;

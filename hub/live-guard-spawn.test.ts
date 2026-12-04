@@ -1,10 +1,10 @@
 // The 2026-11-04 15:19 UTC leak: a worker's plain `bun probe.ts` (no test preload, no DOTZ_DIR) called emit("outbox", ...) and a fake draft landed in the
 // owner's real web chat. Each process here is a real one with a throwaway HOME, so its default data dir is not the live one even if a guard is gone.
 import { afterAll, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { liveAgyPluginRefusal, liveEmitRefusal, testDataRefusal } from "./live-guard.ts";
+import { isGitWorktree, liveAgyPluginRefusal, liveEmitRefusal, testDataRefusal } from "./live-guard.ts";
 
 const root = mkdtempSync(join(tmpdir(), "dotz-leak-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -61,7 +61,38 @@ test("the gateway entry and a temp DOTZ_DIR may write; a test run on a real dir 
 	expect(liveAgyPluginRefusal(livePlugin, { DOTZ_DRY_RUN: "1" }, gwEntry)).toContain("refused");
 	expect(liveAgyPluginRefusal(livePlugin, { DOTZ_DIR: "/tmp/d" }, gwEntry)).toContain("refused");
 	expect(liveAgyPluginRefusal(livePlugin, {}, "/tmp/probe.ts")).toContain("refused");
+	expect(liveAgyPluginRefusal(livePlugin, {}, "/tmp/dotz-copy/hub/main.ts")).toContain("temp folder");
+	expect(liveAgyPluginRefusal(livePlugin, {}, gwEntry, "/tmp/dotz-copy/hub/runtime/agy-deny-hook.ts")).toContain("temp folder");
 	expect(liveAgyPluginRefusal(livePlugin, { DOTZ_ALLOW_LIVE: "1" }, "/tmp/probe.ts")).toBeUndefined();
+});
+
+test("liveAgyPluginRefusal refuses a git worktree checkout even from hub/main.ts and refuses a temp symlink to a live plugin dir", async () => {
+	const wt = join(root, "wt");
+	const mainRepo = join(root, "main-repo");
+	mkdirSync(join(wt, "hub", "runtime"), { recursive: true });
+	writeFileSync(join(wt, ".git"), "gitdir: /opt/dotz/.git/worktrees/wt\n");
+	mkdirSync(join(mainRepo, ".git"), { recursive: true });
+	mkdirSync(join(mainRepo, "hub", "runtime"), { recursive: true });
+
+	expect(isGitWorktree(join(wt, "hub", "runtime", "agy-deny-hook.ts"))).toBe(true);
+	expect(isGitWorktree(wt)).toBe(true);
+	expect(isGitWorktree(join(mainRepo, "hub", "runtime", "agy-deny-hook.ts"))).toBe(false);
+	expect(isGitWorktree(mainRepo)).toBe(false);
+
+	const livePlugin = "/opt/dotz-home/.gemini/config/plugins/dotz";
+	expect(liveAgyPluginRefusal(livePlugin, {}, join(wt, "hub", "main.ts"), join(wt, "hub", "runtime", "agy-deny-hook.ts"))).toContain("git worktree");
+	expect(liveAgyPluginRefusal(livePlugin, {}, "/opt/dotz/hub/main.ts", join(wt, "hub", "runtime", "agy-deny-hook.ts"))).toContain("git worktree");
+	expect(liveAgyPluginRefusal(livePlugin, {}, join(mainRepo, "hub", "main.ts"), join(mainRepo, "hub", "runtime", "agy-deny-hook.ts"))).toContain("temp folder");
+
+	const linkToLive = join(root, "live-link");
+	symlinkSync(livePlugin, linkToLive);
+	expect(liveAgyPluginRefusal(linkToLive, {}, "/tmp/probe.ts")).toContain("refused");
+
+	const wtMain = join(wt, "hub", "main.ts");
+	writeFileSync(wtMain, `import { installPlugin } from "${hub}/runtime/agy-launch.ts";\ninstallPlugin("/dotz-not-a-temp-dir/.gemini/config/plugins/dotz");\n`);
+	const r = await run([wtMain], base, wt);
+	expect(r.text).toContain("git worktree");
+	expect(r.code).not.toBe(0);
 });
 
 test("bun test without bunfig.toml refuses installPlugin against a non-temp plugin dir even with temp DOTZ_DIR", async () => {

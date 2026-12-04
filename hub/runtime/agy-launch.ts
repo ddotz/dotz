@@ -31,7 +31,7 @@ export function agySystemAppend(role: SpawnOpts["role"], opts?: Pick<SpawnOpts, 
 // changed, so the hook always points at this install's code after an update. agy runs it in every session and blocks a call
 // whose hook fails, so outside the agy processes dotz starts (DOTZ_AGY_HOOK=1) the shell answers before bun or the file is needed.
 export function installPlugin(dir = pluginDir()): void {
-	const refused = liveAgyPluginRefusal(dir);
+	const refused = liveAgyPluginRefusal(dir, process.env, Bun.main, DENY_HOOK);
 	if (refused) throw new Error(refused);
 	const files: Record<string, unknown> = {
 		"plugin.json": { name: "dotz", version: "1.0.0", description: "dotz: the owner's blocked commands and locked code folder in the agy sessions dotz starts.", author: "dotz" },
