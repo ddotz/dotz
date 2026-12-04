@@ -14,7 +14,7 @@ import { cfg, chainAfter, compactAtFor, DATA_DIR, DEFAULTS, fallbackChain, HUB_T
 import { isNote, msg } from "./i18n.ts";
 import { markSteers, steerContract, steerToken } from "./steer-mark.ts";
 import { compactInstructions } from "./compact-instructions.ts";
-import { abandonCompact, abortAhead, type Compaction, flushCompact, newCtx, noteEvent, requestAhead, requestCompact, type RestFacts, restAhead } from "./context.ts";
+import { abandonCompact, abortAhead, type Compaction, flushCompact, newCtx, noteEvent, requestAhead, requestCompact, restAhead, restBlockers, type RestFacts } from "./context.ts";
 import { limitPauseState, limitWatchNow } from "./limit-watch.ts";
 import { stalePauseEnded } from "./pause-ended.ts";
 import { anthropicUsage, type ProviderErrorKind, rateLimitDelay, TRANSIENT_RETRIES, transientBackoff } from "./providers.ts";
@@ -264,7 +264,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	let currentModel = "";
 	const save = (s: Saved) => writeAtomic(opts.stateFile, `${JSON.stringify({ ...saved(), ...s }, null, 2)}\n`);
 	// Compaction needs an idle process: a runtime may abort a running turn to compact, so a busy orchestrator queues it until turn_end.
-	const compaction = createCompaction({ who, orch, proc: () => proc, adapter: () => adapter, compactAt, instructions: compactInstructions, rotate, rotateWhenFree: () => (orch.status === "idle" ? rotate() : void (rotateWhenIdle = true)), restart: restartWhenFree, compacted: () => void (retainNext = asksNext = true) });
+	const compaction = createCompaction({ who, orch, proc: () => proc, adapter: () => adapter, compactAt, instructions: compactInstructions, rotate, rotateWhenFree: () => (orch.status === "idle" ? rotate() : void (rotateWhenIdle = true)), restart: restartWhenFree, compacted: () => (retainNext = asksNext = true, promptSync.onCompacted()) });
 	const compacting = compaction.active;
 
 	// A failed request: a usage limit or a billing/auth problem pauses the orchestrator, a temporary provider error is retried with backoff.
@@ -660,13 +660,13 @@ export function createOrchestrator(opts: OrchOpts) {
 	const nightly = createNightly({ who, every: () => opts.key === "main" && cfg.orchestrator?.nightly_fresh !== false, bytes: () => (proc && orch.sessionFile && existsSync(orch.sessionFile) ? statSync(orch.sessionFile).size : undefined), facts: restFacts, stale: () => Boolean(orch.sessionFile && adapter?.summaryStale?.(orch.sessionFile)), compact: () => requestAhead(orch.ctx, compaction.port, who, "nightly fresh start"), ctx: () => orch.ctx, rotate: () => rotate(), open: () => loadLedger(ledgerIn(dirname(opts.stateFile))).length });
 	const nightlyHandover = nightly.ask;
 
-	function rotate(): void {
-		if (proc && !rotating) hold.run("rotating to a fresh session", rotateNow);
+	function rotate(why?: string): void {
+		if (proc && !rotating) hold.run("rotating to a fresh session", () => rotateNow(why));
 	}
-	function rotateNow(): void {
+	function rotateNow(why?: string): void {
 		if (!proc || rotating) return;
 		if (orch.status === "working") return void (rotateWhenIdle = true);
-		log(`${who} context ${orch.ctx.tokens} tokens; rotating to a fresh session`);
+		log(`${who} ${why ?? `context ${orch.ctx.tokens} tokens`}; rotating to a fresh session`);
 		rotateWhenIdle = false;
 		compaction.reset();
 		rotating = true;
@@ -1026,7 +1026,9 @@ export function createOrchestrator(opts: OrchOpts) {
 	const TICK_MS = opts.keepalive ? Math.min(60_000, Math.max(5_000, (KEEPALIVE_TO_MS - KEEPALIVE_FROM_MS) / 2)) : 60_000;
 	let ticker: Timer | undefined;
 	function tick(): void {
-		restAhead(orch.ctx, compaction.port, who, restFacts(), compactAt());
+		const facts = restFacts();
+		if (promptSync.needsSystemUpgrade() && !restBlockers(facts, orch.ctx).length) return rotate("stale system prompt");
+		restAhead(orch.ctx, compaction.port, who, facts, compactAt());
 		if (opts.keepalive) keepalive();
 		compaction.tick();
 		settleRevert(true);

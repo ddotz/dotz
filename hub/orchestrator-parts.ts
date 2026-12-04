@@ -57,23 +57,38 @@ export function modeContract(light = false): string {
 	return msg().contract({ identity, mode: light ? quickMode(full) : full });
 }
 
-export type PromptSync = { contract?: string; runtime?: string };
+type PromptHashes = { contract?: string; runtime?: string };
+export type PromptSync = PromptHashes & { system?: PromptHashes };
 type PromptSyncPlan = { text: string; next: PromptSync };
+type CompactSync = { hashes: PromptHashes; system: PromptHashes; contract: string; runtimeText: string };
 
 const promptHash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
-export function planPromptSync(o: { runtime: Pick<RuntimeAdapter, "caps" | "systemAppend">; contract: string; imageNote: string; resume: boolean; prior?: PromptSync }): { baseline?: PromptSync; pending?: PromptSyncPlan } {
+const promptTarget = (o: { runtime: Pick<RuntimeAdapter, "caps" | "systemAppend">; contract: string; imageNote: string }) => {
 	const keepsSystem = Boolean(o.runtime.caps.resumeKeepsSystem);
-	const modeInSystem = Boolean(o.runtime.caps.modeInSystem);
-	if (modeInSystem && !keepsSystem) return {};
 	const runtimeText = keepsSystem ? [o.imageNote.trim(), o.runtime.systemAppend?.("orchestrator")?.trim()].filter(Boolean).join("\n\n") : "";
-	const next: PromptSync = { ...(o.contract ? { contract: promptHash(o.contract) } : {}), ...(runtimeText ? { runtime: promptHash(runtimeText) } : {}) };
-	if (!o.resume) return { baseline: next };
-	const changed: string[] = [];
-	if (keepsSystem) {
-		if (next.runtime && o.prior?.runtime !== next.runtime) changed.push(runtimeText);
-		if (next.contract && o.prior?.contract !== next.contract) changed.push(o.contract);
-	} else if (next.contract && o.prior?.contract && o.prior.contract !== next.contract) changed.push(o.contract);
+	const hashes: PromptHashes = { ...(o.contract ? { contract: promptHash(o.contract) } : {}), ...(runtimeText ? { runtime: promptHash(runtimeText) } : {}) };
+	return { keepsSystem, runtimeText, hashes };
+};
+
+const missingParts = (hashes: PromptHashes, base: PromptHashes | undefined, contract: string, runtimeText: string): string[] => {
+	const missing: string[] = [];
+	if (hashes.runtime && base?.runtime !== hashes.runtime) missing.push(runtimeText);
+	if (hashes.contract && base?.contract !== hashes.contract) missing.push(contract);
+	return missing;
+};
+
+export function planPromptSync(o: { runtime: Pick<RuntimeAdapter, "caps" | "systemAppend">; contract: string; imageNote: string; resume: boolean; prior?: PromptSync }): { baseline?: PromptSync; pending?: PromptSyncPlan } {
+	const { keepsSystem, runtimeText, hashes } = promptTarget(o);
+	if (o.runtime.caps.modeInSystem && !keepsSystem) return {};
+	if (!o.resume) return { baseline: keepsSystem ? { ...hashes, system: hashes } : hashes };
+	const system = keepsSystem ? (o.prior?.system ?? {}) : undefined;
+	const next: PromptSync = keepsSystem ? { ...hashes, system } : hashes;
+	const changed = keepsSystem
+		? missingParts(hashes, o.prior, o.contract, runtimeText)
+		: hashes.contract && o.prior?.contract && o.prior.contract !== hashes.contract
+			? [o.contract]
+			: [];
 	if (!changed.length) return o.prior ? {} : { baseline: next };
 	return { pending: { text: msg().promptUpdated(changed.join("\n\n")), next } };
 }
@@ -84,13 +99,16 @@ export function createPromptSync(save: (promptSync: PromptSync | undefined) => v
 	let active: PromptSyncPlan | undefined;
 	let baseline: PromptSync | undefined;
 	let writeBaseline = false;
+	let compact: CompactSync | undefined;
 	return {
 		plan(o: Parameters<typeof planPromptSync>[0]): void {
 			const p = planPromptSync(o);
+			const { keepsSystem, runtimeText, hashes } = promptTarget(o);
 			pending = p.pending;
 			queued = active = undefined;
 			writeBaseline = !o.resume || Boolean(p.baseline);
 			baseline = p.baseline;
+			compact = keepsSystem ? { hashes, system: o.resume ? (o.prior?.system ?? {}) : hashes, contract: o.contract, runtimeText } : undefined;
 		},
 		sessionFields(): { promptSync?: PromptSync } {
 			if (!writeBaseline) return {};
@@ -113,8 +131,19 @@ export function createPromptSync(save: (promptSync: PromptSync | undefined) => v
 			if (ok) save(done.next);
 			else pending ??= done;
 		},
+		onCompacted(): void {
+			if (!compact) return;
+			const missing = missingParts(compact.hashes, compact.system, compact.contract, compact.runtimeText);
+			if (!missing.length) return;
+			pending = { text: msg().promptUpdated(missing.join("\n\n")), next: { ...compact.hashes, system: compact.system } };
+			queued = active = undefined;
+			save({ ...compact.system, system: compact.system });
+		},
+		needsSystemUpgrade(): boolean {
+			return Boolean(compact && missingParts(compact.hashes, compact.system, compact.contract, compact.runtimeText).length);
+		},
 		reset(): void {
-			pending = queued = active = baseline = undefined;
+			pending = queued = active = baseline = compact = undefined;
 			writeBaseline = false;
 		},
 	};

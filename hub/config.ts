@@ -210,13 +210,13 @@ export function updateNotifyPush(values: Record<string, boolean>): void {
 // handover and idle lanes at `nightly_compact_at` tokens or more are compacted.
 const positive = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback);
 // Owner value 2026-10-20 (was 400K); the 구성 page shows this default when config.json leaves it unset.
-export const LANES_COMPACT_AT = 300_000;
+export const LANES_COMPACT_AT = 400_000;
 // Defaults of the config.json keys the 구성 view shows and edits: the module that reads each key and the view (hub/harness.ts)
 // take them from here, so the screen never shows a value the gateway does not use (owner 2026-10-21: per-install values).
 // coalesce_ms 2 s (was 4 s): over 14 days (2026-11-06, 900 owner messages) 0.1% were followed within 2 s, 1.4% within 5 s, 4.3%
 // within 10 s, so a longer first wait would delay nearly every lone message for nothing.
 export const DEFAULTS = {
-	rotate_tokens: 300_000, nightly_fresh: true, effort_learn: true, nightly_at: "04:30", nightly_compact_at: 300_000, keep_recent: 40_000, rotate_mb: 50, max_rss_gb: 8, idle_stop_min: 20, worker_idle_min: 5,
+	rotate_tokens: 400_000, nightly_fresh: true, effort_learn: true, nightly_at: "04:30", nightly_compact_at: 400_000, keep_recent: 40_000, rotate_mb: 50, max_rss_gb: 8, idle_stop_min: 20, worker_idle_min: 5,
 	conv_idle_stop_min: 20,
 	orch_keep_recent: 10_000, // orchestrator.keep_recent, in the runtime's own estimate (4 characters per token): 10000 keeps about 40,000 characters of recent conversation at a compaction
 	coalesce_ms: 2000, restart_cap_min: 90, stuck_turn_min: 15, reflect_at: "04:40", day_note_at: "04:36", token_audit_at: "04:30", doctor_at: "auto", doctor_mode: "fix", update_at: "04:20", zele_poll_sec: 120, zele_brief_hour: 8, outlang_timeout_s: 30, web_port: 7420,

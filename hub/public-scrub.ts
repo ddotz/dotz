@@ -68,7 +68,7 @@ const MAX_SECRET_BYTES = 64 * 1024;
 const MAX_NOTES_BYTES = 2 * 1024 * 1024; // memory and repo text outgrow a secret's size
 const MAX_LAYER_BYTES = 1024 * 1024; // all the memory, rule and recipe text of one check together
 const MAX_LAYER_FILES = 60; // per folder
-const IDENTIFYING_KEY = /owner|guild|app_id|user_id|chat_id|(?:^|[._])id$|email|phone|host|domain|login|url|address|token|secret/i;
+const IDENTIFYING_KEY = /owner|guild|app_id|user_id|chat_id|(?:^|[._])id$|email|phone|host|domain|login|url|address|token(?!s)|secret/i;
 const NUMERIC_ID = /^\d{9,}$/; // a channel or chat id, under whatever key it is filed
 const GENERIC_MACHINE = /^(?:admin|root|user|ubuntu|runner|localhost|127\.0\.0\.1|0\.0\.0\.0|macbook|macbook-pro|macbook-air|mac-mini|imac)$/i;
 

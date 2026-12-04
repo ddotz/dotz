@@ -750,7 +750,7 @@ class AgyProcess implements AgentProcess {
 
 const base: RuntimeAdapter = {
 	id: "agy",
-	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", restCompact: true, ownerHooks: true, modeInSystem: true, resumeKeepsSystem: true, doneGate: "agy-plugin", imageGen: { model: AGY_IMAGE_MODEL } },
+	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "rotate", ownerHooks: true, modeInSystem: true, resumeKeepsSystem: true, doneGate: "agy-plugin", imageGen: { model: AGY_IMAGE_MODEL } },
 	systemAppend: agySystemAppend,
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");

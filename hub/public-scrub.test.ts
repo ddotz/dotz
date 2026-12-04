@@ -11,7 +11,7 @@ const temp = () => { const d = mkdtempSync(join(tmpdir(), "dotz-scrub-")); dirs.
 function install(): string {
 	const dir = temp();
 	mkdirSync(join(dir, "secrets"));
-	writeFileSync(join(dir, "config.json"), JSON.stringify({ discord: { owner_id: "123456", guild: "998877", token_file: "discord-bot-token" }, git: { remote: "origin" }, channels: { general: "general-room" }, models: { orchestrator: { model: "some-model" } }, web: { allow_logins: ["member@corp.test"] } }));
+	writeFileSync(join(dir, "config.json"), JSON.stringify({ discord: { owner_id: "123456", guild: "998877", token_file: "discord-bot-token" }, git: { remote: "origin" }, channels: { general: "general-room" }, orchestrator: { rotate_tokens: 350000 }, models: { orchestrator: { model: "some-model" } }, web: { allow_logins: ["member@corp.test"] } }));
 	writeFileSync(join(dir, "secrets", "hub-token"), "abcd-1234-efgh-5678\n");
 	writeFileSync(join(dir, "secrets", "shop.json"), JSON.stringify({ address: "서울 어딘가 1번지", on: true }));
 	writeFileSync(join(dir, "secrets", "privacy-terms.txt"), "우리회사\n\n");
@@ -61,6 +61,7 @@ test("installTerms takes identifying config values, secrets and the privacy list
 	expect(values).toEqual(expect.arrayContaining(["123456", "998877", "member@corp.test", "abcd-1234-efgh-5678", "서울 어딘가 1번지", "우리회사"]));
 	expect(values).not.toContain("some-model");
 	expect(values).not.toContain("discord-bot-token");
+	expect(values).not.toContain("350000");
 	for (const setting of ["origin", "general-room"]) expect(values).not.toContain(setting);
 	expect(installTerms(join(dir, "missing"))).toEqual([]);
 });

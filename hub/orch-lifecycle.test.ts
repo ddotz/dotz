@@ -141,7 +141,7 @@ test("F2-01 a compaction nobody answers is given up at the deadline: the process
 	s.o.deliver("t1", true);
 	await s.turn();
 	const a = s.agent();
-	await a.push(...longTurn(400_000));
+	await a.push(...longTurn(410_000));
 	expect(s.o.orch.ctx.compaction.state).toBe("compacting");
 	await advance(COMPACT_DEADLINE_MS - 2 * 60_000);
 	s.o.deliver("owner message", true);
@@ -160,9 +160,9 @@ test("F2-01 a compaction that ends in time is left alone", async () => {
 	s.o.deliver("t1", true);
 	await s.turn();
 	const a = s.agent();
-	await a.push(...longTurn(400_000));
+	await a.push(...longTurn(410_000));
 	await advance(10 * 60_000);
-	await a.push({ type: "compaction", state: "done", tokensBefore: 400_000 }, { type: "usage", tokens: 20_000 });
+	await a.push({ type: "compaction", state: "done", tokensBefore: 410_000 }, { type: "usage", tokens: 20_000 });
 	await advance(COMPACT_DEADLINE_MS * 2);
 	expect(a.killed).toBe(0);
 	expect(started.at(-1)).toBe(a);
@@ -208,7 +208,7 @@ test("F2-02 the same after a stop during a rotation", async () => {
 	await s.turn();
 	const old = s.agent();
 	old.slowKill = true;
-	await old.push(...longTurn(400_000));
+	await old.push(...longTurn(410_000));
 	await old.push({ type: "compaction", state: "error", error: "boom", requested: true });
 	expect(old.killed).toBe(1);
 	s.o.stop();

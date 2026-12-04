@@ -48,8 +48,9 @@ describe("Track A audit regressions", () => {
 		}
 	});
 
-	test("C2: agy supports restCompact and summaryStale from transcript CHECKPOINT", () => {
-		expect(agy.caps.restCompact).toBe(true);
+	test("C2: agy rotates at context limit without restCompact and detects summaryStale from transcript CHECKPOINT", () => {
+		expect(agy.caps.contextLimit).toBe("rotate");
+		expect(agy.caps.restCompact).toBeUndefined();
 		expect(typeof agy.summaryStale).toBe("function");
 		const dir = mkdtempSync(join(tmpdir(), "dotz-agy-stale-"));
 		try {

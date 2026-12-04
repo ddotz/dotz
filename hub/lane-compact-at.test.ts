@@ -4,11 +4,11 @@ import { expect, test } from "bun:test";
 import { cfg, LANES_COMPACT_AT, lanesCompactAt } from "./config.ts";
 import { compactDue, newCtx } from "./context.ts";
 
-test("defaults: lanes compact at 300K", () => {
+test("defaults: lanes compact at 400K", () => {
 	const saved = cfg.lanes;
 	cfg.lanes = { ...cfg.lanes, compact_at: undefined };
 	try {
-		expect(lanesCompactAt()).toBe(300_000);
+		expect(lanesCompactAt()).toBe(400_000);
 	} finally {
 		cfg.lanes = saved;
 	}
@@ -16,19 +16,19 @@ test("defaults: lanes compact at 300K", () => {
 
 test("an idle lane at or past the threshold is due a compaction; below it, or one already running, is not", () => {
 	const c = newCtx();
-	c.tokens = 299_999;
-	expect(compactDue(c, 300_000)).toBe(false);
-	c.tokens = 300_000;
-	expect(compactDue(c, 300_000)).toBe(true);
+	c.tokens = 399_999;
+	expect(compactDue(c, 400_000)).toBe(false);
+	c.tokens = 400_000;
+	expect(compactDue(c, 400_000)).toBe(true);
 	c.compaction = { state: "compacting", at: 1 };
-	expect(compactDue(c, 300_000)).toBe(false);
+	expect(compactDue(c, 400_000)).toBe(false);
 	c.compaction = { state: "queued", at: 1 };
-	expect(compactDue(c, 300_000)).toBe(false);
-	c.compaction = { state: "done", at: 1, tokensBefore: 310_000 };
-	expect(compactDue(c, 300_000)).toBe(true);
+	expect(compactDue(c, 400_000)).toBe(false);
+	c.compaction = { state: "done", at: 1, tokensBefore: 410_000 };
+	expect(compactDue(c, 400_000)).toBe(true);
 });
 
-test("the 구성 page shows the default lane compaction threshold (300K) when config.json leaves it unset", async () => {
+test("the 구성 page shows the default lane compaction threshold (400K) when config.json leaves it unset", async () => {
 	const { readFileSync, writeFileSync } = await import("node:fs");
 	const { CONFIG_FILE } = await import("./config.ts");
 	const { harnessGraph } = await import("./harness.ts");
