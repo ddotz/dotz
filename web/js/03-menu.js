@@ -11,7 +11,6 @@ function closeMenu(restore = true, now = false) {
   m.anchor.setAttribute("aria-expanded", "false");
   if (restore && m.anchor.isConnected) m.anchor.focus();
 }
-// Guards an async menu load so a late response never steals focus or closes the phone keyboard while the user moved on or started typing.
 function menuGuard(anchor) {
   let gone = false;
   const off = () => { gone = true; };
