@@ -146,7 +146,7 @@ test("390px: the same holds for the triage sheet's list toggle", async () => {
 });
 
 test("the update state tolerates a last check that carries no version, and no on-screen note shows a <placeholder>", async () => {
-	const v = await page(390, "light", `go("home")`, `typeof updState === "function" && typeof FC_NOTE === "object"`);
+	const v = await page(390, "light", `(go("home"), loadChunk("harness"))`, `typeof updState === "function" && typeof FC_NOTE === "object"`);
 	const r = await q<{ threw: string; kept: boolean; placeholders: string[] }>(v, `
 		let threw = "", kept = false;
 		try { kept = updState({ lastCheck: { remoteHead: "abc" }, disk: { commit: { sha: "a" } } }).c !== null; } catch (e) { threw = String(e.message); }

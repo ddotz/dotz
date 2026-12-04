@@ -321,7 +321,7 @@ function cpcMenuItems() {
 function cpcMenu(ev) {
   const anchor = ev.currentTarget;
   if (openMenu && openMenu.anchor === anchor) { closeMenu(); return; }
-  const cached = (Array.isArray(PR.fleet) && PR.fleet.length) || PR.list.length;
+  const cached = Array.isArray(PR.fleet) && PR.fleet.length;
   if (cached) {
     const first = cpcMenuItems(), sig = JSON.stringify(first);
     showMenu(anchor, first, { value: CPC.name, onPick: cpcPick });

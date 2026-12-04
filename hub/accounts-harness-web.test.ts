@@ -75,7 +75,7 @@ for (const width of [390, 1280]) {
 		expect(await ev(v, `[...${OWN}.querySelectorAll(".tag")].map(t => t.textContent)`)).toEqual(["로그인됨"]);
 		expect(await ev(v, groupOf("anthropic"))).toBe("omp");
 		await waitFor(v, `${OWN}.querySelectorAll(".prow-lim").length === 2`);
-		expect(await ev(v, `[...${OWN}.querySelectorAll(".prow-lim")].map(n => [n.querySelector(".k").textContent, n.querySelector(".v").textContent])`)).toEqual([["Gemini 5시간 한도", "81% 남음"], ["Gemini 7일 한도", "91% 남음"]]);
+		expect(await ev(v, `[...${OWN}.querySelectorAll(".prow-lim")].map(n => [n.querySelector(".k").textContent, n.querySelector(".v").textContent])`)).toEqual([["Gemini 5시간", "81% 남음"], ["Gemini 7일", "91% 남음"]]);
 		expect(await ev(v, `[...document.querySelectorAll("#accounts [data-prov-add]")].map(b => b.closest("[data-harness]")?.dataset.harness ?? "bar")`)).toEqual(["omp"]);
 		expect(await ev(v, `document.querySelector("#accounts .tools-bar .sup").textContent`)).toBe("2개 연결");
 		expect(await ev(v, `document.documentElement.scrollWidth <= innerWidth`)).toBe(true);
