@@ -153,9 +153,10 @@ describe("owner memory in prompts", () => {
 	test("a long owner card keeps its newest lines and says what it left out", async () => {
 		writeFileSync(owner, `# Owner\n\n${Array.from({ length: 200 }, (_, i) => `- [2026-10-01] fact number ${i}`).join("\n")}\n`);
 		const text = await firstPrompt(undefined);
+		expect(text).toContain("fact number 0");
 		expect(text).toContain("fact number 199");
 		expect(text.indexOf("fact number 199")).toBeLessThan(text.indexOf("fact number 198"));
-		expect(text).not.toContain("fact number 0\n");
+		expect(text).not.toContain("fact number 100\n");
 		expect(text).toContain(`read ${owner} for the rest`);
 	});
 });

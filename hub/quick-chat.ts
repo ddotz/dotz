@@ -7,7 +7,7 @@ import { primaryTarget, QUICK } from "./session-key.ts";
 // The sections of MODE.md the quick chat's start prompt keeps (hub/orchestrator-parts.ts recallText): how input
 // arrives, mail and calendar lookups (while zele is on), browser and testing manners, the message layout, confirmation gates, and memory and rules. The rest instructs
 // what it may not do (launch sessions, route work, monitors, reports, customization, mail) or is the orchestrator's own state (state.json, restart and resume).
-export const QUICK_MODE_SECTIONS = ["## Inputs", "## Finishing the mission", "## Mail and calendar", "## Browser and testing", "## Message layout", "## Confirmation gates", "## Memory, rules, lessons"] as const;
+export const QUICK_MODE_SECTIONS = ["## Inputs", "## Finishing the mission", "## 미션 끝내기", "## Mail and calendar", "## Browser and testing", "## Message layout", "## Confirmation gates", "## Memory, rules, lessons"] as const;
 export const quickMode = (mode: string): string => keepSections(mode, QUICK_MODE_SECTIONS);
 
 // A lone quick message waits this long before it becomes a turn (the default is gateway.coalesce_ms, 2 s): a light chat is waited on, and

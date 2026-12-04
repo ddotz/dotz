@@ -9,10 +9,11 @@ import { agy } from "./agy.ts";
 import { claude } from "./claude.ts";
 import { omo } from "./omo.ts";
 import { omp } from "./omp.ts";
-import { configuredRuntime, DEFAULT_RUNTIME } from "./runtime-id.ts";
+import { configuredRuntime, DEFAULT_RUNTIME, setRuntimeIdResolver } from "./runtime-id.ts";
 import type { Role, RuntimeAdapter } from "./types.ts";
 
 export const adapters: Record<string, RuntimeAdapter> = { omo, omp, claude, agy };
+setRuntimeIdResolver(name => (Object.hasOwn(adapters, name) ? adapters[name]!.id : undefined));
 const warned = new Set<string>();
 
 export function runtimeFor(role: Role): RuntimeAdapter {

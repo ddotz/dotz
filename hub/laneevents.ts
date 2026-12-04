@@ -192,7 +192,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				break;
 			}
 			case "compaction":
-				if (ev.state === "error" && (wasAborting || !ev.requested)) {
+				if (ev.state === "error" && wasAborting && ev.requested) {
 					break;
 				}
 				if (ev.state === "error" && requeueRefused(lane.ctx, ev.error)) {

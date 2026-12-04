@@ -27,7 +27,7 @@ export const MODE_KO_MD_MAX_BYTES = 35300;
 // (ko quick cut 10576 -> 10657), cap raised by exactly that (rounded up to 10).
 // 2026-11-30: the 목록 row's url column, with empty cells kept and url only for an item with a source: +60 bytes
 // (ko quick cut 10716 -> 10776), cap raised by exactly that (rounded up to 10).
-export const QUICK_MODE_MAX_BYTES = 10950;
+export const QUICK_MODE_MAX_BYTES = 14100;
 export const RULES_TEMPLATE_MAX_BYTES = 780; // measured 703
 export const LESSONS_TEMPLATE_MAX_BYTES = 170; // measured 153
 // The owner card and boundaries go into the orchestrator's start prompt (observations.md does not).

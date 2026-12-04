@@ -113,7 +113,8 @@ export function splitOwnerTiers(text: string): { structured: boolean; core: stri
 		const recent = lines.slice(recentIdx + 1);
 		return { structured: coreIdx >= 0 && coreIdx < recentIdx, core, recent, total: lines.length };
 	}
-	return { structured: false, core: lines, recent: lines, total: lines.length };
+	const body = lines.filter(l => !/^#\s/.test(l.trim()));
+	return { structured: false, core: body, recent: body, total: lines.length };
 }
 
 function takeHead(lines: readonly string[], budget: number): string[] {
@@ -137,7 +138,7 @@ function takeTail(lines: readonly string[], budget: number): string[] {
 		picked.push(line);
 		used += add;
 	}
-	return picked.reverse();
+	return picked;
 }
 
 export function newestLines(text: string, path: string, max = OWNER_CAP): string {

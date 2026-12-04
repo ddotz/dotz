@@ -191,12 +191,13 @@ test("a send the CLI's gate refuses because the draft is gone ends failed with i
 	expect(left(m)).toEqual([]);
 });
 
-test("the owner's retry of a mail send reaches the CLI as --retry, a first send does not", () => {
+test("the owner's retry of a mail or comment send reaches the CLI as --retry, a first send does not", () => {
 	const first = sendArgv("mail", "RAAAAAA", "send", "bun");
 	const retry = sendArgv("mail", "RAAAAAA", "send", "bun", true);
 	expect(first).not.toContain("--retry");
 	expect(retry!.slice(-3)).toEqual(["RAAAAAA", "--retry", "--no-learn"]);
-	expect(sendArgv("comment", "D1", "send", "bun", true)).not.toContain("--retry");
+	expect(sendArgv("comment", "D1", "send", "bun")).not.toContain("--retry");
+	expect(sendArgv("comment", "D1", "send", "bun", true)!.slice(-3)).toEqual(["D1", "--retry", "--no-learn"]);
 });
 
 const line = (o: object) => `DOTZ_SEND ${JSON.stringify(o)}`;

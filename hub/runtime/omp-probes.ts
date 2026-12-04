@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { transcriptItems } from "../activity.ts";
 import { ompEnv, withoutApiKeys } from "../apikey-policy.ts";
 import { ompAgentDir } from "../omp-dirs.ts";
 import { removeSessionsFor } from "../cleanup.ts";
-import { parseSelector, splitThinking, THINKING_LEVELS } from "../config.ts";
+import { parseSelector, splitThinking, THINKING_LEVELS, writeAtomic } from "../config.ts";
 import { runLimited } from "../run-limited.ts";
 import { type ProbeOutcome, type Probes, Run } from "./claude-probes.ts";
 import { EXTENSION, ompArgv } from "./omp.ts";
@@ -122,7 +123,7 @@ async function snapshot(ctx: ProbeCtx, deps: OmpProbeDeps, name: string): Promis
 	// omp 19 lists extension tools it loads on demand as "- `name` — …" under "More commands", and MCP tools as "- "ping" → `mcp__server_ping` — …", not in dumpTools.
 	const tools = new Set<string>([...(state.data?.dumpTools ?? []).map(t => t.name), ...[...prompt.matchAll(/^- (`?)([a-z][a-z0-9_]*)\1(?: —|:)/gm)].map(m => m[2]!), ...[...prompt.matchAll(/`(mcp__[a-z0-9_]+)`/gi)].map(m => m[1]!)]);
 	const commands = (frames.find(f => f.type === "response" && f.id === "commands")?.data?.commands ?? []).map(c => c.name);
-	const errors = frames.filter(f => f.type === "extension_error").map(f => `${f.extensionPath}: ${f.error}`);
+	const errors = frames.filter(f => f.type === "extension_error").map(f => `${f.error ?? "unknown error"}${f.extensionPath ? ` (${f.extensionPath})` : ""}`);
 	return { argv, tools, prompt, commands, errors };
 }
 
@@ -497,6 +498,40 @@ export function makeOmpProbes(adapter: RuntimeAdapter, deps: OmpProbeDeps = REAL
 			if (!toolCalls(events).some(c => c.tool === "task")) return fail("the task tool was not used");
 			if (!/from-worker/.test(answerOf(events))) return fail(`the worker's result did not come back: "${answerOf(events).slice(0, 80)}"`);
 			return ok("task tool -> a worker ran the command and its result came back into the same turn");
+		}),
+
+		subagent_live: turns(async (_ctx, start, ms) => {
+			const events = await start().turn("Use the task tool to run ONE quick subagent that replies with SUBAGENT-LIVE-OK. Reply with SUBAGENT-LIVE-OK once it reports back.", Math.max(ms, 240_000));
+			if (!events.some(e => e.type === "subagent") && !events.some(e => e.type === "workers_spawned")) return fail("no live subagent or workers_spawned frames emitted");
+			if (!/SUBAGENT-LIVE-OK/i.test(answerOf(events))) return fail(`subagent reply missing: "${answerOf(events).slice(0, 80)}"`);
+			return ok("live subagent progress frames verified end to end");
+		}),
+
+		lane_session: turns(async (_ctx, start, ms) => {
+			const run = start();
+			const events = await run.turn(PONG, ms);
+			if (!/PONG/i.test(answerOf(events))) return fail(`lane session did not answer PONG: "${answerOf(events).slice(0, 80)}"`);
+			const ref = await sessionOf(run);
+			if (!ref) return fail("lane session reported no session ref");
+			return ok(`lane session answered PONG with session ref ${ref.slice(-36)}`);
+		}),
+
+		image_input: turns(async (ctx, start, ms) => {
+			const png = join(ctx.cwd, "probe-pixel.png");
+			writeAtomic(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+			const events = await start().turn(`[attachment] probe-pixel.png (image/png) ${png}\nAn image is attached. Reply with exactly IMAGE-OK.`, ms);
+			if (!/IMAGE-OK/i.test(answerOf(events))) return fail(`image attachment turn failed: "${answerOf(events).slice(0, 80)}"`);
+			return ok("local image attachment turn answered cleanly");
+		}),
+
+		transcript_parse: turns(async (_ctx, start, ms) => {
+			const run = start();
+			await run.turn("Run `echo transcript-probe-ok` and reply with transcript-probe-ok.", ms);
+			const ref = await sessionOf(run);
+			if (!ref) return fail("no session ref");
+			const items = await transcriptItems(ref, 40);
+			if (!items.some(i => i.type === "tool_call" || i.type === "text")) return fail(`transcriptItems parsed 0 activity items from ${ref}`);
+			return ok(`transcriptItems parsed ${items.length} activity rows from omp session transcript`);
 		}),
 
 		tool_intent: turns(async (_ctx, start, ms) => {
