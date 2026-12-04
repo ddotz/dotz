@@ -26,7 +26,7 @@ import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { createAsyncYield } from "./agy-async-yield.ts";
 import { createFinalGuard } from "./agy-final-guard.ts";
 import { BORN_IN, fileLoginBlocked, ownerGeminiDir } from "./agy-home.ts";
-import { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, installPlugin, mcpServers } from "./agy-launch.ts";
+import { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, agySystemAppend, installPlugin, mcpServers } from "./agy-launch.ts";
 import { clipResult, promptBlocks, textOf, toolResultText, toolRow } from "./agy-prompt.ts";
 import { pollSubagentTranscript, readLastCompactionSummary, readRecentExchanges, readSummaryStale, scanParentTranscript, subagentToolConvId, type TrackedSubagent } from "./agy-subagents.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
@@ -576,7 +576,7 @@ class AgyProcess implements AgentProcess {
 	private openSession(init: Json): void {
 		const caps = init.agentCapabilities ?? {};
 		this.promptImages = Boolean(caps.promptCapabilities?.image);
-		const append = [this.o.systemNote, AGY_TOOL_HYGIENE, this.o.role === "orchestrator" ? AGY_ORCHESTRATOR_ASYNC : undefined].filter(Boolean).join("\n\n");
+		const append = [this.o.systemNote, agySystemAppend(this.o.role)].filter(Boolean).join("\n\n");
 		const common = { cwd: this.o.cwd, mcpServers: mcpServers(this.o) };
 		const resume = this.o.resume && sessionIdOf(this.o.resume);
 		if (resume && caps.sessionCapabilities?.resume) this.request("session/resume", { ...common, sessionId: resume });
@@ -773,7 +773,8 @@ class AgyProcess implements AgentProcess {
 
 const base: RuntimeAdapter = {
 	id: "agy",
-	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", restCompact: true, ownerHooks: true, modeInSystem: true, doneGate: "agy-plugin", imageGen: { model: AGY_IMAGE_MODEL } },
+	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", restCompact: true, ownerHooks: true, modeInSystem: true, resumeKeepsSystem: true, doneGate: "agy-plugin", imageGen: { model: AGY_IMAGE_MODEL } },
+	systemAppend: agySystemAppend,
 	start(o) {
 		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
 		const { cmd, env, geminiDir } = agyLaunch(o);

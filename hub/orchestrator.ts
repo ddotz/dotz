@@ -33,7 +33,7 @@ import { createCompaction } from "./orch-compaction.ts";
 import { createErrorEpisode } from "./orch-episode.ts";
 import { LATER_LINE, stripLater } from "./tone.ts";
 import { checkSoon as checkAccountSoon } from "./account-rules.ts";
-import { handover, lastAnswerAt, modeContract, newOrchState, recallText, startedIndex } from "./orchestrator-parts.ts";
+import { createPromptSync, handover, lastAnswerAt, modeContract, newOrchState, type PromptSync, recallText, startedIndex } from "./orchestrator-parts.ts";
 import { noteModelChange } from "./model-guard.ts";
 import { orchStuck, takeSnapshot } from "./stuck.ts";
 import { createOwnerCancel, stopFound, type StopFound } from "./ownerstop.ts";
@@ -47,7 +47,7 @@ export const RESTART_WINDOW_MS = 10 * 60_000;
 // pausedUntil: a usage-limit pause, so a gateway restart inside it holds messages instead of replaying them into the limit.
 // activeModel: the selector the session's process ran (a fallback entry's too); apiSince: an API-key episode is on (its
 // start was announced, its end is announced once a turn succeeds on a non-key entry).
-type Saved = { sessionFile?: string; model?: string; runtime?: string; pausedUntil?: string; pausedKind?: "owner"; pausedAuth?: number; activeModel?: string; apiSince?: string };
+type Saved = { sessionFile?: string; model?: string; runtime?: string; pausedUntil?: string; pausedKind?: "owner"; pausedAuth?: number; activeModel?: string; apiSince?: string; promptSync?: PromptSync };
 
 // Only the 5-hour and weekly windows: a scoped one (one model's slice, `scope`) is no reason to call the subscription unusable.
 export const limitsUsable = (limits: { scope?: string; amount: { remaining: number } }[]): boolean => limits.filter(l => !l.scope).every(l => l.amount.remaining >= 1);
@@ -156,6 +156,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	// Set when a session was resumed (gateway or crash restart): the next owner message carries the lane questions still
 	// waiting for the owner's answer once, as the session may not have heard them in full.
 	let asksNext = false;
+	const promptSync = createPromptSync(ps => save({ promptSync: ps }));
 	// An owner prompt leads with one line of what runs now (lanes, workers), so the orchestrator need not poll for it; the
 	// provider is registered by main.ts (lanes.ts would be an import cycle) and the line is empty when nothing runs.
 	let turnHeader: () => string = () => "";
@@ -167,11 +168,12 @@ export function createOrchestrator(opts: OrchOpts) {
 		settleRevert(false);
 		const nudge = retainNext ? `\n\n${msg().retainNudge}` : "";
 		const asks = asksNext && carriesAsks ? pendingAsksBlock() : "";
+		const sync = promptSync.take(Boolean(proc));
 		retainNext = false;
 		asksNext = false;
 		const line = header ? turnHeader() : "";
 		if (proc) unstarted.push({ text, header });
-		proc?.send((line ? `${line}\n` : "") + text + nudge + (asks ? `\n\n${asks}` : ""), mode);
+		proc?.send((line ? `${line}\n` : "") + text + nudge + (asks ? `\n\n${asks}` : "") + sync, mode);
 	}
 	// Switches the process back to its configured model once that is due: before a prompt starts a turn (a refusal, a provider
 	// error, or a usage limit that has reset), or at an idle moment for a usage limit that has reset. Never in the middle of a turn.
@@ -364,6 +366,7 @@ export function createOrchestrator(opts: OrchOpts) {
 				case "turn_start":
 					orch.resuming = false;
 					turnFailed = false;
+					promptSync.onTurnStart(inKeepalive);
 					// The turn watermark of the notices (a [done] never settles an ask of its own turn) is one per gateway: the main session's.
 					if (opts.key === "main") orchestratorTurnStarted();
 				// How long a conversation session takes from its spawn to its first turn (fresh, resumed): the warm-up decision reads it.
@@ -384,6 +387,7 @@ export function createOrchestrator(opts: OrchOpts) {
 					orch.status = orch.status === "rate-limited" ? "rate-limited" : "idle";
 					orch.resuming = false;
 					if (stuck.ended()) { replayAfterStart = true; break; }
+					promptSync.onTurnEnd(!turnFailed && orch.status !== "rate-limited", inKeepalive);
 					settleRevert(true);
 					if (orch.status === "idle" && settleChain()) break;
 					lastTurnEnd = Date.now();
@@ -478,7 +482,7 @@ export function createOrchestrator(opts: OrchOpts) {
 					break;
 				case "session":
 					orch.sessionFile = ev.ref;
-					save({ sessionFile: orch.sessionFile, model: currentModel, runtime: adapter?.id, activeModel: orch.activeModel });
+					save({ sessionFile: orch.sessionFile, model: currentModel, runtime: adapter?.id, activeModel: orch.activeModel, ...promptSync.sessionFields() });
 					if (orch.status === "starting") {
 						orch.status = "idle";
 						flushCompact(orch.ctx, compaction.port);
@@ -672,7 +676,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	function start(): void {
 		if (proc) return;
 		stopping = false;
-		const { sessionFile: prior, runtime: priorRuntime, activeModel: priorActive, model: priorModel } = saved();
+		const { sessionFile: prior, runtime: priorRuntime, activeModel: priorActive, model: priorModel, promptSync: priorPromptSync } = saved();
 		const model = selectorOf(chosen());
 		const runtime = runtimeFor("orchestrator");
 		const entries = chainAfter(model, fallbackChain("orchestrator"));
@@ -730,8 +734,10 @@ export function createOrchestrator(opts: OrchOpts) {
 		orch.activeModel = spawnModel;
 		chained = !chain && entries.length > 0;
 		const steer = steerToken(HUB_TOKEN, `orchestrator:${opts.key}`);
+		const contract = modeContract(Boolean(opts.light));
 		const imageNote = runtime.caps.imageGen ? `\n\n${msg().imageGenNote(runtime.caps.imageGen.model)}` : "";
-		proc = markSteers(runtime.start({ role: "orchestrator", cwd: DATA_DIR, model: spawnModel, ...(opts.model?.() ? { workers: spawnWorkers } : {}), fallback: chain ? [] : entries.filter(e => !e.key_file).map(e => e.model), hubSwitches: Boolean(chain), resume: resume ? prior : undefined, env, systemNote: steerContract(steer) + (runtime.caps.modeInSystem ? `\n\n${modeContract(Boolean(opts.light))}` : "") + imageNote }), steer);
+		promptSync.plan({ runtime, contract, imageNote, resume: Boolean(resume), prior: priorPromptSync });
+		proc = markSteers(runtime.start({ role: "orchestrator", cwd: DATA_DIR, model: spawnModel, ...(opts.model?.() ? { workers: spawnWorkers } : {}), fallback: chain ? [] : entries.filter(e => !e.key_file).map(e => e.model), hubSwitches: Boolean(chain), resume: resume ? prior : undefined, env, systemNote: steerContract(steer) + (runtime.caps.modeInSystem ? `\n\n${contract}` : "") + imageNote }), steer);
 		orch.status = "starting";
 		orch.stoppedBy = "";
 		orch.stoppedAt = "";
@@ -761,6 +767,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			inBootstrap = false;
 			bootstrapPrefix = bootstrapSeed = "";
 			stuck.reset();
+			promptSync.reset();
 			if (adapter?.caps.subagents === "live") endSubagents(opts.source);
 			clearTimeout(errorHold);
 			abandonCompact(orch.ctx, "the orchestrator process exited");

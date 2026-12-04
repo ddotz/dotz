@@ -25,6 +25,7 @@ export interface RuntimeCaps {
 	// The orchestrator's static contract (identity and MODE) goes in the process's system prompt, not its first message: a compaction leaves the system
 	// prompt alone and a resume builds it from the same text, so its prompt cache holds (omp). Without it both stay in the first message (OmO, claude).
 	modeInSystem?: boolean;
+	resumeKeepsSystem?: boolean;
 	/**
 	 * The process can load the coding harness payload when SpawnOpts.codingHarness names it (hub/done-gate.ts), and how: "extensions" (omp: the payload's
 	 * extensions, and the dotz extension bootstraps the gate for the orchestrator's task workers), "plugin" (Claude Code: the payload folder as a plugin,
@@ -142,6 +143,7 @@ export interface RuntimeAdapter {
 	caps: RuntimeCaps;
 	start(o: SpawnOpts): AgentProcess;
 	classifyError(text: string): ProviderErrorKind | undefined;
+	systemAppend?(role: Role): string | undefined;
 	// The selector this runtime really runs for a hub selector when it picks its own model (agy: `agy/gemini-4-neon-high` for an OmO
 	// model); absent = it runs the selector as given. What the web, the cards and hub.log show as the model a process runs.
 	runsOn?(selector: string): string;

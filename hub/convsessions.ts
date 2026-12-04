@@ -71,7 +71,7 @@ const metaFile = (c: Conv) => join(c.dir!, "state.json");
 // the last events (seedText) and not a resume of everything it said before.
 function forgetSession(c: Conv): void {
 	c.o.orch.sessionFile = "";
-	const { sessionFile: _gone, ...rest } = readJson(metaFile(c));
+	const { sessionFile: _gone, promptSync: _syncGone, ...rest } = readJson(metaFile(c));
 	writeAtomic(metaFile(c), `${JSON.stringify(rest, null, 2)}\n`);
 }
 

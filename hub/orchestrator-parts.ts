@@ -1,5 +1,6 @@
 // Pieces of the orchestrator that hold no state of their own: the start prompt and the handover text, the fresh status record,
 // and the read of when a session file last got an answer. hub/orchestrator.ts passes them what they need.
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { cfg, DATA_DIR, IDENTITY_FILE, log, paths } from "./config.ts";
@@ -54,6 +55,69 @@ export function modeContract(light = false): string {
 	const id = cfg.identity;
 	const identity = existsSync(IDENTITY_FILE) ? readFileSync(IDENTITY_FILE, "utf8").slice(0, 3000) : msg().identityFallback(id?.character ?? "", id?.tone ?? "");
 	return msg().contract({ identity, mode: light ? quickMode(full) : full });
+}
+
+export type PromptSync = { contract?: string; runtime?: string };
+type PromptSyncPlan = { text: string; next: PromptSync };
+
+const promptHash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
+
+export function planPromptSync(o: { runtime: Pick<RuntimeAdapter, "caps" | "systemAppend">; contract: string; imageNote: string; resume: boolean; prior?: PromptSync }): { baseline?: PromptSync; pending?: PromptSyncPlan } {
+	const keepsSystem = Boolean(o.runtime.caps.resumeKeepsSystem);
+	const modeInSystem = Boolean(o.runtime.caps.modeInSystem);
+	if (modeInSystem && !keepsSystem) return {};
+	const runtimeText = keepsSystem ? [o.imageNote.trim(), o.runtime.systemAppend?.("orchestrator")?.trim()].filter(Boolean).join("\n\n") : "";
+	const next: PromptSync = { ...(o.contract ? { contract: promptHash(o.contract) } : {}), ...(runtimeText ? { runtime: promptHash(runtimeText) } : {}) };
+	if (!o.resume) return { baseline: next };
+	const changed: string[] = [];
+	if (keepsSystem) {
+		if (next.runtime && o.prior?.runtime !== next.runtime) changed.push(runtimeText);
+		if (next.contract && o.prior?.contract !== next.contract) changed.push(o.contract);
+	} else if (next.contract && o.prior?.contract && o.prior.contract !== next.contract) changed.push(o.contract);
+	if (!changed.length) return o.prior ? {} : { baseline: next };
+	return { pending: { text: msg().promptUpdated(changed.join("\n\n")), next } };
+}
+
+export function createPromptSync(save: (promptSync: PromptSync | undefined) => void) {
+	let pending: PromptSyncPlan | undefined;
+	let queued: PromptSyncPlan | undefined;
+	let active: PromptSyncPlan | undefined;
+	let baseline: PromptSync | undefined;
+	let writeBaseline = false;
+	return {
+		plan(o: Parameters<typeof planPromptSync>[0]): void {
+			const p = planPromptSync(o);
+			pending = p.pending;
+			queued = active = undefined;
+			writeBaseline = !o.resume || Boolean(p.baseline);
+			baseline = p.baseline;
+		},
+		sessionFields(): { promptSync?: PromptSync } {
+			if (!writeBaseline) return {};
+			writeBaseline = false;
+			return { promptSync: baseline };
+		},
+		take(hasProc: boolean): string {
+			if (!hasProc || !pending) return "";
+			queued = pending;
+			pending = undefined;
+			return `\n\n${queued.text}`;
+		},
+		onTurnStart(inKeepalive: boolean): void {
+			if (!inKeepalive && queued) (active = queued), (queued = undefined);
+		},
+		onTurnEnd(ok: boolean, inKeepalive: boolean): void {
+			if (inKeepalive || !active) return;
+			const done = active;
+			active = undefined;
+			if (ok) save(done.next);
+			else pending ??= done;
+		},
+		reset(): void {
+			pending = queued = active = baseline = undefined;
+			writeBaseline = false;
+		},
+	};
 }
 
 // The first prompt. `light` is the quick chat's: the contract cut to quickMode, and neither the channel setups nor state.json (hub/quick-chat.ts).

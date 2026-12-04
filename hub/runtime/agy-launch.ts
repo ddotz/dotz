@@ -21,6 +21,10 @@ export const AGY_TOOL_HYGIENE =
 export const AGY_ORCHESTRATOR_ASYNC =
 	"Antigravity async delegation: In this harness, `invoke_subagent` is the background `task` tool (`send_message` to steer, `manage_subagents` to kill). For multi-file work, research, or 2+ independent requests, spawn `invoke_subagent` (use `Workspace: \"share\"` or `\"branch\"` for concurrent edits) and end the turn immediately with `[later]`—never poll `manage_subagents list` or block the chat turn. The gateway yields your turn at once so you stay free for new owner messages and wakes you when each subagent finishes.";
 
+export function agySystemAppend(role: SpawnOpts["role"]): string {
+	return [AGY_TOOL_HYGIENE, role === "orchestrator" ? AGY_ORCHESTRATOR_ASYNC : undefined].filter(Boolean).join("\n\n");
+}
+
 // dotz's denies reach agy as its own plugin hook (agy-deny-hook.ts), the extension point agy documents; rewritten only when it
 // changed, so the hook always points at this install's code after an update. agy runs it in every session and blocks a call
 // whose hook fails, so outside the agy processes dotz starts (DOTZ_AGY_HOOK=1) the shell answers before bun or the file is needed.
