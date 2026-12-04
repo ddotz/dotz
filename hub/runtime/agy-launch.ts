@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { parseSelector } from "../config.ts";
+import { parseSelector, writeAtomic } from "../config.ts";
 import { withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
+import { liveAgyPluginRefusal } from "../live-guard.ts";
 import { EDIT_TOOLS } from "./agy-deny-hook.ts";
 import { geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir } from "./agy-home.ts";
 import { agyBin } from "./detect.ts";
@@ -11,7 +12,7 @@ import type { SpawnOpts } from "./types.ts";
 type Json = Record<string, unknown>;
 
 const DENY_HOOK = join(import.meta.dir, "agy-deny-hook.ts");
-const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR ?? join(ownerGeminiDir(), "config", "plugins", "dotz");
+const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR || join(ownerGeminiDir(), "config", "plugins", "dotz");
 
 // The owner's pick for every role on agy (2026-12-01); the configured models are OmO's and stay as they are.
 export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
@@ -30,6 +31,8 @@ export function agySystemAppend(role: SpawnOpts["role"], opts?: Pick<SpawnOpts, 
 // changed, so the hook always points at this install's code after an update. agy runs it in every session and blocks a call
 // whose hook fails, so outside the agy processes dotz starts (DOTZ_AGY_HOOK=1) the shell answers before bun or the file is needed.
 export function installPlugin(dir = pluginDir()): void {
+	const refused = liveAgyPluginRefusal(dir);
+	if (refused) throw new Error(refused);
 	const files: Record<string, unknown> = {
 		"plugin.json": { name: "dotz", version: "1.0.0", description: "dotz: the owner's blocked commands and locked code folder in the agy sessions dotz starts.", author: "dotz" },
 		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", "invoke_subagent", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
@@ -38,7 +41,7 @@ export function installPlugin(dir = pluginDir()): void {
 	for (const [name, value] of Object.entries(files)) {
 		const text = `${JSON.stringify(value, null, 2)}\n`;
 		const file = join(dir, name);
-		if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text);
+		if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeAtomic(file, text);
 	}
 }
 

@@ -19,7 +19,7 @@ export const DENIED_EXEC = [
 ];
 
 // The owner's real state, relative to the real home: never written, never read.
-export const PROTECTED = [".dotz", ".omo/agent", ".omp", ".claude", ".ssh", ".config", "Library/Mobile Documents", "Library/Keychains", "Library/Application Support", "Library/Preferences", "Library/Group Containers", "Library/Messages"];
+export const PROTECTED = [".dotz", ".omo/agent", ".omp", ".claude", ".gemini", ".ssh", ".config", "Library/Mobile Documents", "Library/Keychains", "Library/Application Support", "Library/Preferences", "Library/Group Containers", "Library/Messages"];
 
 export type ProfileOpts = {
 	/** The real home directory of the owner (not the fake HOME of the run). */
@@ -107,6 +107,7 @@ export function launch(o: LaunchOpts): Launch {
 		OMO_CODING_AGENT_DIR: join(home, ".omo", "agent"),
 		DOTZ_OMO: join(SHIM_DIR, "omo"),
 		DOTZ_OMP: join(SHIM_DIR, "omp"),
+		DOTZ_AGY_PLUGIN_DIR: join(home, ".gemini", "config", "plugins", "dotz"),
 		DOTZ_TAILSCALE_BIN: "",
 		DOTZ_NO_REAL_UI: "1",
 		DOTZ_TEST_DIR: dataDir,

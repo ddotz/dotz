@@ -3,7 +3,8 @@ import { clipResult, textOf, toolResultText, toolRow } from "./agy-prompt.ts";
 import { subagentToolConvId, type TrackedSubagent } from "./agy-subagents.ts";
 import type { AgentEvent } from "./types.ts";
 
-type Json = Record<string, any>;
+type Json = Record<string, unknown>;
+const asJson = (v: unknown): Json | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined);
 
 const STOP: Record<string, "stop" | "length" | "aborted" | "other"> = { end_turn: "stop", max_tokens: "length", cancelled: "aborted" };
 const AGY_QUOTA_BANNER_RE = /^⚠\ufe0f?\s*(?:individual\s+)?quota\s+reached\b/i;
@@ -154,7 +155,7 @@ export class AgyUpdates {
 				if (this.text !== undefined) this.flushText(out, "other");
 				const row = toolRow(u);
 				const id = row.call_id ?? "";
-				const args = u.rawInput && typeof u.rawInput === "object" ? (u.rawInput as Json) : {};
+				const args = asJson(u.rawInput) ?? {};
 				this.tools.set(id, row.tool ?? "");
 				if (row.tool === "schedule" || row.tool === "run_workflow") this.asyncWaitTools++;
 				if (row.tool === "manage_subagents" || row.tool === "manage_task" || row.tool === "run_command") this.toolArgs.set(id, args);
@@ -256,14 +257,15 @@ export class AgyUpdates {
 					} else if (action === "list") {
 						const m = full.match(/\[[\s\S]*\]/);
 						if (m) {
-							let items: Json[] = [];
+							let items: unknown[] = [];
 							try {
-								const parsed = JSON.parse(m[0]);
+								const parsed: unknown = JSON.parse(m[0]);
 								if (Array.isArray(parsed)) items = parsed;
 							} catch (e) {
 								if (!(e instanceof SyntaxError)) throw e;
 							}
-							for (const item of items) {
+							for (const raw of items) {
+								const item = asJson(raw);
 								const sid = this.subByConv.get(String(item?.conversationId ?? ""));
 								const sub = sid ? this.subagents.get(sid) : undefined;
 								if (!sub || sub.status !== "running") continue;
@@ -281,9 +283,9 @@ export class AgyUpdates {
 				break;
 			}
 			case "plan": {
-				const entries: Json[] = Array.isArray(u.entries) ? u.entries : [];
+				const entries = Array.isArray(u.entries) ? u.entries.map(asJson).filter((e): e is Json => Boolean(e)) : [];
 				const done = entries.filter(e => e.status === "completed").length;
-				if (!this.silent) out.push({ type: "activity", row: { type: "status", text: `steps ${done}/${entries.length}${entries.length ? `\n${entries.map(e => `${e.status === "completed" ? "[x]" : "[ ]"} ${e.content}`).join("\n")}` : ""}` } });
+				if (!this.silent) out.push({ type: "activity", row: { type: "status", text: `steps ${done}/${entries.length}${entries.length ? `\n${entries.map(e => `${e.status === "completed" ? "[x]" : "[ ]"} ${String(e.content ?? "")}`).join("\n")}` : ""}` } });
 				break;
 			}
 			case "usage_update":

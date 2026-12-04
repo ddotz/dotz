@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { DATA_DIR, writeAtomic } from "../config.ts";
 import { codingHarnessFiles, harnessInstructions } from "../done-gate.ts";
+import { liveAgyPluginRefusal } from "../live-guard.ts";
 import type { SpawnOpts } from "./types.ts";
 
 type Json = Record<string, any>;
@@ -53,6 +54,8 @@ export function agyAgent(text: string): string {
  * to ~/.gemini), the standing instructions as rules/AGENTS.md (always on), the skills folder linked, and each agent as an agy subagent.
  */
 export function installHarnessPlugin(payload: string, geminiDir: string, dir = join(geminiDir, "config", "plugins", HARNESS_PLUGIN)): void {
+	const refused = liveAgyPluginRefusal(dir);
+	if (refused) throw new Error(refused);
 	const h = codingHarnessFiles(payload);
 	if (!h?.agyPlugin) throw new Error(`the coding harness ${payload} is not an absolute folder holding an agy plugin (adapters/agy/plugin.json, adapters/agy/hooks.json) and the gate bootstrap`);
 	const data = join(geminiDir, "antigravity-cli", "plugin_data", HARNESS_PLUGIN);

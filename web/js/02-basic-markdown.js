@@ -11,7 +11,8 @@ function fileLinkCode(label, url) {
   const shown = line && !label.endsWith(`:${line}`) && !label.endsWith(`#L${line}`) ? `${label}:${line}` : label;
   return `<code class="path" data-path="${esc(path)}" title="${esc(full)}">${esc(shown)}</code>`;
 }
-function inline(s, plainLinks = false) {
+function inline(s, plainLinks) {
+  const plain = plainLinks === true;
   const codes = [];
   const held = String(s).replace(/\0/g, "").replace(/`([^`\n]+)`|\[(`?[^\]\n]+?`?)\]\((file:\/\/(?:[^\r\n()<>]|\([^\r\n()<>]*\))+)\)/gi, (_, code, label, url) => {
     if (code !== undefined) codes.push(`<code${/^(~|\.{0,2}\/)[^\s]*$|^[\w.-]+\/[\w./-]+(:\d+(-\d+)?)?$/.test(code) ? ' class="path"' : ""}>${esc(code)}</code>`);
@@ -19,10 +20,10 @@ function inline(s, plainLinks = false) {
     return `\0${codes.length - 1}\0`;
   });
   let out = dropIdNote(esc(held))
-    .replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => { const n = esc(targetName(`ch:${a || b}`)); return plainLinks ? n : `<a href="#chat/ch:${a || b}">${n}</a>`; })
+    .replace(/&lt;#(\d{10,})&gt;|(?<![\w/:=-])ch:(\d{10,})\b/g, (_, a, b) => { const n = esc(targetName(`ch:${a || b}`)); return plain ? n : `<a href="#chat/ch:${a || b}">${n}</a>`; })
     .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, plainLinks ? "$1" : '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-  if (!plainLinks) out = out.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)\0]+)\)/g, plain ? "$1" : '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  if (!plain) out = out.replace(/(^|[^"'>=\w])(https?:\/\/[^\s<\0]*[^\s<.,;:!?)\]'"\0])/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
   return out
     .replace(/(^|[\s(\[{>*\u201c\u2018\u300c\u300e\uff08\u3010]|&quot;|&#39;|&lt;)~~(?=\S)((?:(?!~~)[^\n])+?)(?<=\S)~~(?=$|[\s.,;:!?)\]}<*\u201d\u2019\u300d\u300f\uff09\u3011\u2026]|&quot;|&#39;|&gt;)/g, "$1<s>$2</s>").replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)\*(?![*\w])/g, "$1<i>$2</i>")
     .replace(/\0(\d+)\0/g, (_, n) => codes[n]);

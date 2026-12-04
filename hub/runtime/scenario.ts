@@ -258,7 +258,7 @@ export async function orchestratorScenario(): Promise<Trace> {
 
 	await proc().push(stateResp(session, 2000));
 	await proc().push(agentStart);
-	await proc().push(asstEnd("one", "stop", { usage: { input: 10, cacheRead: 300_000, cacheWrite: 0, output: 20 } }));
+	await proc().push(asstEnd("one", "stop", { usage: { input: 10, cacheRead: 400_000, cacheWrite: 0, output: 20 } }));
 	await proc().push(agentEnd);
 	await advance(300);
 	snap("compacting in place");
@@ -266,7 +266,7 @@ export async function orchestratorScenario(): Promise<Trace> {
 	await proc().push(statsResp(1200));
 	snap("compacted in place");
 	await proc().push(agentStart);
-	await proc().push(asstEnd("two", "stop", { usage: { input: 10, cacheRead: 300_000, cacheWrite: 0, output: 20 } }));
+	await proc().push(asstEnd("two", "stop", { usage: { input: 10, cacheRead: 400_000, cacheWrite: 0, output: 20 } }));
 	await proc().push(agentEnd);
 	await proc().push({ type: "response", command: "compact", success: false, error: "compaction failed: boom" });
 	await advance(300);

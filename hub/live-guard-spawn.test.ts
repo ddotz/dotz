@@ -4,7 +4,7 @@ import { afterAll, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { liveEmitRefusal, testDataRefusal } from "./live-guard.ts";
+import { liveAgyPluginRefusal, liveEmitRefusal, testDataRefusal } from "./live-guard.ts";
 
 const root = mkdtempSync(join(tmpdir(), "dotz-leak-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -51,6 +51,29 @@ test("the gateway entry and a temp DOTZ_DIR may write; a test run on a real dir 
 	expect(testDataRefusal("/Users/x/.dotz", { NODE_ENV: "test" })).toContain("refused");
 	expect(testDataRefusal("/Users/x/.dotz", {})).toBeUndefined();
 	expect(testDataRefusal("/tmp/d", { NODE_ENV: "test" })).toBeUndefined();
+	const livePlugin = "/opt/dotz-home/.gemini/config/plugins/dotz";
+	const gwEntry = "/opt/dotz/hub/main.ts";
+	expect(liveAgyPluginRefusal(livePlugin, {}, gwEntry)).toBeUndefined();
+	expect(liveAgyPluginRefusal("/tmp/agy-plugin", { NODE_ENV: "test" }, "/tmp/probe.ts")).toBeUndefined();
+	expect(liveAgyPluginRefusal(livePlugin, { NODE_ENV: "test" }, gwEntry)).toContain("refused");
+	expect(liveAgyPluginRefusal(livePlugin, { NODE_ENV: "test", DOTZ_ALLOW_LIVE: "1" }, gwEntry)).toContain("refused");
+	expect(liveAgyPluginRefusal(livePlugin, { DOTZ_TEST_DIR: "/tmp/t" }, gwEntry)).toContain("refused");
+	expect(liveAgyPluginRefusal(livePlugin, { DOTZ_DRY_RUN: "1" }, gwEntry)).toContain("refused");
+	expect(liveAgyPluginRefusal(livePlugin, { DOTZ_DIR: "/tmp/d" }, gwEntry)).toContain("refused");
+	expect(liveAgyPluginRefusal(livePlugin, {}, "/tmp/probe.ts")).toContain("refused");
+	expect(liveAgyPluginRefusal(livePlugin, { DOTZ_ALLOW_LIVE: "1" }, "/tmp/probe.ts")).toBeUndefined();
+});
+
+test("bun test without bunfig.toml refuses installPlugin against a non-temp plugin dir even with temp DOTZ_DIR", async () => {
+	const dir = join(root, "elsewhere-agy");
+	mkdirSync(dir);
+	writeFileSync(
+		join(dir, "agy-guard.test.ts"),
+		`import { installPlugin } from "${hub}/runtime/agy-launch.ts";\nimport { test } from "bun:test";\ntest("x", () => { installPlugin("/dotz-not-a-temp-dir/.gemini/config/plugins/dotz"); });\n`,
+	);
+	const r = await run(["test", "./agy-guard.test.ts"], { ...base, DOTZ_DIR: join(root, "tmp-data") }, dir);
+	expect(r.text).toContain("refused");
+	expect(r.code).not.toBe(0);
 });
 
 test("the preload refuses the live gateway port", async () => {

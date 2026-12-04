@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { agy, agyLaunch } from "./agy.ts";
+import { agy, agyLaunch, installPlugin } from "./agy.ts";
 import { agyAgent, dotzOwned, fileLoginBlocked, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, OAUTH_TOKEN_FILE } from "./agy-home.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import { withRealProbes } from "./claude-probes.ts";
@@ -371,4 +371,16 @@ test("user_isolation surfaces turn errors instead of session none, and marks fil
 	};
 	const nonAuth = await withRealProbes(() => makeAgyProbes(failingAdapter, owner).user_isolation!({ cwd: mkdtempSync(join(tmpdir(), "agy-iso-err-")), model: "google/gemini-4-neon:low", log: () => {}, timeoutMs: 5000 }));
 	expect(nonAuth).toEqual({ result: "fail", note: "quota exceeded" });
+});
+
+test("installPlugin and agyLaunch refuse to overwrite ~/.gemini/config/plugins/dotz when DOTZ_AGY_PLUGIN_DIR is unset under tests", () => {
+	const prev = process.env.DOTZ_AGY_PLUGIN_DIR;
+	delete process.env.DOTZ_AGY_PLUGIN_DIR;
+	try {
+		expect(() => installPlugin()).toThrow("refused");
+		expect(() => agyLaunch(laneOpts())).toThrow("refused");
+	} finally {
+		if (prev === undefined) delete process.env.DOTZ_AGY_PLUGIN_DIR;
+		else process.env.DOTZ_AGY_PLUGIN_DIR = prev;
+	}
 });

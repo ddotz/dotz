@@ -86,6 +86,23 @@ export function liveEmitRefusal(dataDir: string, env: Record<string, string | un
 export const testDataRefusal = (dataDir: string, env: Record<string, string | undefined> = process.env): string | undefined =>
 	env.NODE_ENV === "test" && !isTempPath(dataDir) ? `refused: a test run on the live data dir ${dataDir}. Run bun test from the repo root (bunfig.toml loads hub/runtime/test-setup.ts).` : undefined;
 
+// Tests, throwaway runs, and non-gateway scripts must never overwrite the owner's live ~/.gemini/config/plugins/dotz/hooks.json
+// (a worktree path written there breaks every live agy tool call once the worktree is removed).
+export function liveAgyPluginRefusal(pluginDir: string, env: Record<string, string | undefined> = process.env, entry = Bun.main): string | undefined {
+	if (isTempPath(pluginDir)) return undefined;
+	if (env.NODE_ENV === "test" || env.DOTZ_TEST_DIR) {
+		return `refused: a test run cannot write the live agy plugin at ${pluginDir}. Set DOTZ_AGY_PLUGIN_DIR to a temp dir (bunfig.toml loads hub/runtime/test-setup.ts).`;
+	}
+	if (allowLive(env)) return undefined;
+	if (env.DOTZ_DRY_RUN === "1" || (env.DOTZ_DIR && isTempPath(env.DOTZ_DIR))) {
+		return `refused: a throwaway run cannot write the live agy plugin at ${pluginDir}. Set DOTZ_AGY_PLUGIN_DIR to a temp dir (or DOTZ_ALLOW_LIVE=1 for a deliberate run).`;
+	}
+	if (!GATEWAY_ENTRY.test(entry)) {
+		return `refused: ${entry} is not the gateway and would write the live agy plugin at ${pluginDir}. Set DOTZ_AGY_PLUGIN_DIR to a temp dir (or DOTZ_ALLOW_LIVE=1 for a deliberate run).`;
+	}
+	return undefined;
+}
+
 // The live data dir a throwaway must not write: the default ~/.dotz, or DOTZ_DIR unless that is a temp one.
 export const liveDataDir = (dataDir: string): string | undefined => (isTempPath(dataDir) ? undefined : resolve(dataDir));
 export const defaultDataDir = (): string => join(homedir(), ".dotz");

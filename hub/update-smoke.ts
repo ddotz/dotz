@@ -121,6 +121,8 @@ export async function smoke(root: string, o: { startMs?: number; runtime?: strin
 		DOTZ_DRY_RUN: "1",
 		DOTZ_OMO: join(tmp, "no-omo"),
 		DOTZ_OMP: join(tmp, "no-omp"),
+		DOTZ_AGY: join(tmp, "no-agy"),
+		DOTZ_AGY_PLUGIN_DIR: join(tmp, "agy-plugin"),
 		OMO_CODING_AGENT_DIR: join(tmp, "omo-agent"),
 		OMO_USER_CONFIG: join(tmp, "omo-home", "omo.json"),
 	});

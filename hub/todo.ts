@@ -10,7 +10,10 @@ type Todo = { phases: TodoPhase[]; at?: string };
 const FIRST_CHUNK = 256 * 1024;
 const MAX_CHUNK = 8 * 1024 * 1024;
 
+type Json = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === "string" ? v : "");
+const asObj = (v: unknown): Json | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined);
+const objList = (v: unknown): Json[] => (Array.isArray(v) ? v.map(asObj).filter((x): x is Json => Boolean(x)) : []);
 
 const AGY_STEP_STATUS: Record<string, string> = {
 	done: "completed",
@@ -48,34 +51,39 @@ function tasksFromAgy(list: unknown[]): TodoTask[] {
 // One jsonl line -> the todo result it holds, or undefined for any other line.
 function todoOf(line: string): Todo | undefined {
 	if (!line.includes('"todo"') && !line.includes('"update_steps"') && !line.includes('"plan"') && !line.includes('"PLAN"')) return undefined;
-	let entry: any;
+	let entry: Json | undefined;
 	try {
-		entry = JSON.parse(line);
+		entry = asObj(JSON.parse(line));
 	} catch (e) {
 		if (e instanceof SyntaxError) return undefined;
 		throw e;
 	}
-	const m = entry?.message;
-	if (m?.role === "toolResult" && m?.toolName === "todo" && Array.isArray(m?.details?.phases)) {
-		const phases: TodoPhase[] = m.details.phases
-			.filter((p: any) => p && typeof p === "object")
-			.map((p: any) => ({ name: str(p.name), tasks: (Array.isArray(p.tasks) ? p.tasks : []).filter((t: any) => t && typeof t === "object").map((t: any) => ({ content: str(t.content), status: str(t.status) })) }));
+	if (!entry) return undefined;
+	const m = asObj(entry.message);
+	const details = asObj(m?.details);
+	if (m?.role === "toolResult" && m?.toolName === "todo" && Array.isArray(details?.phases)) {
+		const phases: TodoPhase[] = objList(details.phases).map(p => ({
+			name: str(p.name),
+			tasks: objList(p.tasks).map(t => ({ content: str(t.content), status: str(t.status) })),
+		}));
 		const at = str(entry.timestamp) || (typeof m.timestamp === "number" ? new Date(m.timestamp).toISOString() : "");
 		return { phases, ...(at ? { at } : {}) };
 	}
-	if (entry?.type === "PLANNER_RESPONSE" && Array.isArray(entry.tool_calls)) {
+	if (entry.type === "PLANNER_RESPONSE" && Array.isArray(entry.tool_calls)) {
 		for (let i = entry.tool_calls.length - 1; i >= 0; i--) {
-			const tc = entry.tool_calls[i];
-			if (tc?.name !== "update_steps" && tc?.name !== "plan") continue;
-			const rawList = parseStepList(tc.args?.steps ?? tc.args?.entries);
+			const tc = asObj(entry.tool_calls[i]);
+			if (!tc || (tc.name !== "update_steps" && tc.name !== "plan")) continue;
+			const args = asObj(tc.args);
+			const rawList = parseStepList(args?.steps ?? args?.entries);
 			if (!rawList) continue;
 			const tasks = tasksFromAgy(rawList);
 			const at = str(entry.created_at) || str(entry.timestamp);
 			return { phases: tasks.length ? [{ name: "", tasks }] : [], ...(at ? { at } : {}) };
 		}
 	}
-	if ((entry?.type === "plan" || entry?.type === "PLAN" || entry?.sessionUpdate === "plan") && Array.isArray(entry.entries ?? entry.steps)) {
-		const tasks = tasksFromAgy(entry.entries ?? entry.steps);
+	const planList = entry.entries ?? entry.steps;
+	if ((entry.type === "plan" || entry.type === "PLAN" || entry.sessionUpdate === "plan") && Array.isArray(planList)) {
+		const tasks = tasksFromAgy(planList);
 		const at = str(entry.created_at) || str(entry.timestamp);
 		return { phases: tasks.length ? [{ name: "", tasks }] : [], ...(at ? { at } : {}) };
 	}
@@ -186,28 +194,30 @@ function lifecycle(file: string | undefined): Lifecycle | undefined {
 	let found = false;
 	for (let i = lines.length - 1; i >= 0; i--) {
 		if (!lines[i]!.includes('"session-lifecycle"')) continue;
-		let e: any;
+		let e: Json | undefined;
 		try {
-			e = JSON.parse(lines[i]!);
+			e = asObj(JSON.parse(lines[i]!));
 		} catch (err) {
 			if (err instanceof SyntaxError) continue;
 			throw err;
 		}
-		const d = e?.data;
+		const d = asObj(e?.data);
 		if (e?.customType !== "session-lifecycle" || !d) continue;
 		found = true;
-		const bg: any[] = Array.isArray(d.waitingOn?.background) ? d.waitingOn.background : [];
-		const kids = Number(d.waitingOn?.children) || 0;
-		life.dying = bg.filter(b => DIES_WITH_PROCESS.has(b?.source)).reduce((n, b) => n + (Number(b.activeCount) || 0), 0);
-		const human: any[] = Array.isArray(d.waitingOn?.human) ? d.waitingOn.human : [];
-		life.interrupted = human.some(h => h?.kind === "interrupted_run");
-		life.asked = human.some(h => h?.kind === "question");
-		const killed = d.state === "running" && d.lastStop?.cause !== "aborted";
+		const waitingOn = asObj(d.waitingOn);
+		const lastStop = asObj(d.lastStop);
+		const bg = objList(waitingOn?.background);
+		const kids = Number(waitingOn?.children) || 0;
+		life.dying = bg.filter(b => DIES_WITH_PROCESS.has(str(b.source))).reduce((n, b) => n + (Number(b.activeCount) || 0), 0);
+		const human = objList(waitingOn?.human);
+		life.interrupted = human.some(h => h.kind === "interrupted_run");
+		life.asked = human.some(h => h.kind === "question");
+		const killed = d.state === "running" && lastStop?.cause !== "aborted";
 		life.turnCut = life.dying > 0 || kids > 0 || life.interrupted || killed;
-		life.cut = life.turnCut || d.lastStop?.cause === "no_wake" || human.some(h => h?.kind === "stalled");
+		life.cut = life.turnCut || lastStop?.cause === "no_wake" || human.some(h => h.kind === "stalled");
 		if (String(d.state ?? "").startsWith("waiting")) {
-			const items = (src: string) => bg.filter(b => b?.source === src && b.activeCount > 0).flatMap(b => (Array.isArray(b.items) ? b.items : []));
-			const mon = items("terminal-monitors").map(x => str(x?.label ?? x?.description)).find(Boolean);
+			const items = (src: string) => bg.filter(b => b.source === src && Number(b.activeCount) > 0).flatMap(b => objList(b.items));
+			const mon = items("terminal-monitors").map(x => str(x.label ?? x.description)).find(Boolean);
 			const shells = items("terminal-background-sessions").length;
 			life.desc = mon || (shells ? `백그라운드 작업 ${shells}개` : kids ? `서브에이전트 ${kids}개` : undefined);
 		}
@@ -218,26 +228,27 @@ function lifecycle(file: string | undefined): Lifecycle | undefined {
 		let asked = false;
 		for (const line of lines) {
 			if (!line.trim()) continue;
-			let e: any;
+			let e: Json | undefined;
 			try {
-				e = JSON.parse(line);
+				e = asObj(JSON.parse(line));
 			} catch (err) {
 				if (err instanceof SyntaxError) continue;
 				throw err;
 			}
-			const content = str(e?.content);
-			if (e?.type === "GENERIC" && str(e.status).toUpperCase() === "RUNNING") {
+			if (!e) continue;
+			const content = str(e.content);
+			if (e.type === "GENERIC" && str(e.status).toUpperCase() === "RUNNING") {
 				const tid = /task id:\s*([^\s\n]+)/.exec(content)?.[1];
 				if (tid) openTasks.add(tid);
 				asked = false;
-			} else if (e?.type === "GENERIC") {
+			} else if (e.type === "GENERIC") {
 				asked = false;
-			} else if (e?.type === "SYSTEM_MESSAGE") {
+			} else if (e.type === "SYSTEM_MESSAGE") {
 				const sender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
 				if (sender) openTasks.delete(sender);
-			} else if (e?.type === "PLANNER_RESPONSE") {
-				const calls: any[] = Array.isArray(e.tool_calls) ? e.tool_calls : [];
-				asked = calls.some(c => c?.name === "ask_question");
+			} else if (e.type === "PLANNER_RESPONSE") {
+				const calls = objList(e.tool_calls);
+				asked = calls.some(c => c.name === "ask_question");
 			}
 		}
 		life.dying = openTasks.size;
@@ -276,19 +287,21 @@ export function lastAnswerText(file: string): string {
 	for (let i = lines.length - 1; i >= 0; i--) {
 		const line = lines[i]!;
 		if (!line.includes('"assistant"') && !line.includes('"PLANNER_RESPONSE"')) continue;
-		let e: any;
+		let e: Json | undefined;
 		try {
-			e = JSON.parse(line);
+			e = asObj(JSON.parse(line));
 		} catch (err) {
 			if (err instanceof SyntaxError) continue;
 			throw err;
 		}
-		if (e?.type === "PLANNER_RESPONSE") {
+		if (!e) continue;
+		if (e.type === "PLANNER_RESPONSE") {
 			return Array.isArray(e.tool_calls) && e.tool_calls.length ? "" : str(e.content);
 		}
-		if (e?.type !== "message" || e.message?.role !== "assistant") continue;
-		const parts: any[] = Array.isArray(e.message.content) ? e.message.content : [];
-		return parts.some(p => p?.type === "toolCall") ? "" : parts.filter(p => p?.type === "text").map(p => str(p.text)).join("\n");
+		const msg = asObj(e.message);
+		if (e.type !== "message" || msg?.role !== "assistant") continue;
+		const parts = objList(msg.content);
+		return parts.some(p => p.type === "toolCall") ? "" : parts.filter(p => p.type === "text").map(p => str(p.text)).join("\n");
 	}
 	return "";
 }
