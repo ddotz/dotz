@@ -1,0 +1,151 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { agyDenyReason } from "./agy-deny-hook.ts";
+import { AGY_ORCHESTRATOR_ASYNC, installPlugin } from "./agy-launch.ts";
+
+test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step break-even rule concisely", () => {
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<=4 tool steps");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("5+ tool-step");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("without `[later]`");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain('Model: "flash"');
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("dotz_lane");
+	expect(AGY_ORCHESTRATOR_ASYNC.length).toBeLessThanOrEqual(710);
+});
+
+test("installPlugin registers manage_subagents in PreToolUse matcher and excludes read_file", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-hooks-matcher-"));
+	installPlugin(dir);
+	const hooks = JSON.parse(readFileSync(join(dir, "hooks.json"), "utf8"))["dotz-deny"].PreToolUse[0];
+	const tools = hooks.matcher.split("|");
+	expect(tools).toEqual(expect.arrayContaining(["run_command", "invoke_subagent", "manage_subagents", "edit_file"]));
+	expect(tools).not.toContain("read_file");
+
+	const data = mkdtempSync(join(tmpdir(), "agy-hooks-sub-"));
+	const runHook = async (toolCall: Record<string, unknown>, env: Record<string, string | undefined>) => {
+		const merged: Record<string, string | undefined> = { ...process.env, DOTZ_DIR: data, ...env };
+		if (env.DOTZ_LANE === undefined) delete merged.DOTZ_LANE;
+		const p = Bun.spawn(["/bin/sh", "-c", hooks.hooks[0].command], {
+			stdin: new Response(JSON.stringify({ hookEventName: "PreToolUse", cwd: data, toolCall })),
+			stdout: "pipe",
+			env: merged,
+		});
+		return JSON.parse(await new Response(p.stdout).text());
+	};
+
+	expect(await runHook({ name: "manage_subagents", args: { Action: "list" } }, { DOTZ_AGY_HOOK: "1" })).toEqual({
+		decision: "deny",
+		reason: "서브에이전트가 끝나면 시스템이 자동으로 깨워 줍니다. list로 폴링하지 말고 [later]로 대기하거나 다른 작업을 이어가세요.",
+	});
+	expect(await runHook({ name: "manage_subagents", args: { Action: "kill", ConversationIds: ["c1"] } }, { DOTZ_AGY_HOOK: "1" })).toEqual({ decision: "allow" });
+	expect(await runHook({ name: "manage_subagents", args: { Action: "list" } }, { DOTZ_AGY_HOOK: "" })).toEqual({ decision: "allow" });
+});
+
+test("agyDenyReason blocks manage_subagents list only in orchestrator and allows kill/kill_all and lanes", async () => {
+	const data = mkdtempSync(join(tmpdir(), "agy-sub-poll-"));
+	const expected = "서브에이전트가 끝나면 시스템이 자동으로 깨워 줍니다. list로 폴링하지 말고 [later]로 대기하거나 다른 작업을 이어가세요.";
+	expect(await agyDenyReason({ name: "manage_subagents", args: { Action: "list" } }, data, data, "")).toBe(expected);
+	expect(await agyDenyReason({ name: "manage_subagents", args: { action: "LIST" } }, data, data, undefined)).toBe(expected);
+	expect(await agyDenyReason({ name: "manage_subagents", args: { Action: "kill", ConversationIds: ["c1"] } }, data, data, "")).toBeUndefined();
+	expect(await agyDenyReason({ name: "manage_subagents", args: { Action: "kill_all" } }, data, data, "")).toBeUndefined();
+	expect(await agyDenyReason({ name: "manage_subagents", args: { Action: "list" } }, data, data, "demo")).toBeUndefined();
+});
+
+test("agyDenyReason blocks standalone sleep and allows sleep in strings, comments, tests, and compound commands", async () => {
+	const data = mkdtempSync(join(tmpdir(), "agy-sleep-"));
+	for (const cmd of ["sleep 5", "sleep 30", "sleep 0.5", "sleep 2s", "sleep 1m", "  sleep 10\n", "/bin/sleep 5", "sleep infinity"]) {
+		const reason = await agyDenyReason({ name: "run_command", args: { CommandLine: cmd } }, data, data, "");
+		expect(reason, cmd).toContain("schedule");
+	}
+	for (const cmd of [
+		'echo "sleep 5"',
+		"# sleep 5",
+		'bun test -t "sleep 10"',
+		"bun -e 'const wait = \"sleep 10\"; console.log(wait)'",
+		"server & sleep 1 && curl http://127.0.0.1:7420/health",
+		"sleep 1 && echo ok",
+		'git commit -m "avoid sleep 5"',
+	]) {
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: cmd } }, data, data, ""), cmd).toBeUndefined();
+	}
+});
+
+test("agyDenyReason blocks non-local curl without timeout and preserves loopback, bounded, and non-command curl", async () => {
+	const data = mkdtempSync(join(tmpdir(), "agy-curl-"));
+	for (const cmd of [
+		"curl https://example.com",
+		'curl -sS -L -H "Accept: application/json" "https://api.github.com/repos/a/b"',
+		"curl -s https://example.com | jq .",
+		"TOKEN=1 curl -s https://example.com",
+		"cd /tmp && curl -s https://example.com",
+		"curl -s http://127.0.0.1:7420/a && curl -s https://example.com/b",
+		"curl -s https://localhost.evil.com/x",
+		'curl -s "https://evil.com/?next=http://localhost:3000"',
+		"curl -s -Xmethod https://example.com",
+		"curl -s -Hfoo-m https://example.com",
+		"curl --url https://example.com",
+	]) {
+		const reason = await agyDenyReason({ name: "run_command", args: { CommandLine: cmd } }, data, data, "");
+		expect(reason, cmd).toContain("--max-time");
+	}
+	for (const cmd of [
+		'curl -s -X POST -H "x-dotz-token: $(cat ~/.dotz/secrets/hub-token)" http://127.0.0.1:7420/api/gateway/restart',
+		"curl -s http://localhost:3000/api",
+		"curl -s https://localhost:8443/api",
+		"curl -s http://[::1]:7420/health",
+		'curl -s "http://127.0.0.1:${PORT}/api"',
+		"curl -s http://localhost:7420/api > /tmp/out.json 2>&1",
+		'curl -s http://localhost:7420 -H "Referer: https://example.com"',
+		"curl -s --unix-socket /tmp/app.sock http://d/health",
+		"curl --max-time 10 https://example.com",
+		"curl --max-time=10 https://example.com",
+		"curl -m 10 https://example.com",
+		"curl -m10 https://example.com",
+		"curl -sSm 15 https://example.com",
+		"curl -sSm15 https://example.com | jq .",
+		"curl --version",
+		'echo "curl https://example.com"',
+		"# curl https://example.com",
+		'git commit -m "require curl --max-time"',
+		"cat <<'EOF'\ncurl https://example.com\nEOF",
+	]) {
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: cmd } }, data, data, ""), cmd).toBeUndefined();
+	}
+});
+
+test("agyDenyReason redirects only simple standalone rg/grep/find/ls and allows pipelines, chains, redirections, subshells, and -exec", async () => {
+	const data = mkdtempSync(join(tmpdir(), "agy-search-"));
+	for (const cmd of ['rg "pattern" hub/', 'grep -rn "pattern" hub/', "LC_ALL=C grep foo bar.ts", "/usr/bin/grep foo bar.ts"]) {
+		const reason = await agyDenyReason({ name: "run_command", args: { CommandLine: cmd } }, data, data, "");
+		expect(reason, cmd).toContain("dotz_search");
+	}
+	for (const cmd of ["rg --files hub/", 'find hub -name "*.ts"', "ls -la hub/", "ls hub/"]) {
+		const reason = await agyDenyReason({ name: "run_command", args: { CommandLine: cmd } }, data, data, "");
+		expect(reason, cmd).toContain("dotz_find");
+	}
+	for (const cmd of [
+		'rg "pattern" hub/ | head -n 5',
+		"grep foo bar.ts && echo ok",
+		"grep foo bar.ts || true",
+		"ls hub/; echo done",
+		"ls hub/ > /tmp/files.txt",
+		'rg "pattern" $(echo hub)',
+		'find . -name "*.tmp" -exec rm {} +',
+		'find . -name "*.tmp" -delete',
+		'find . -name "*.tmp" | xargs wc -l',
+		"rg --version",
+		"git ls-files",
+		"git grep foo",
+		'echo "rg foo hub/"',
+	]) {
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: cmd } }, data, data, ""), cmd).toBeUndefined();
+	}
+});
+
+test("RULES.md policy denies take precedence over agy tool hygiene hints", async () => {
+	const data = mkdtempSync(join(tmpdir(), "agy-precedence-"));
+	writeFileSync(data + "/RULES.md", "## Blocked commands\n- deny: curl\\s+.*forbidden\\.example | forbidden host\n");
+	const reason = await agyDenyReason({ name: "run_command", args: { CommandLine: "curl https://forbidden.example/api" } }, data, data, "");
+	expect(reason).toContain("forbidden host");
+});

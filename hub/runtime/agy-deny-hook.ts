@@ -18,8 +18,294 @@ const RESTART_PENDING_FILE = "restart-pending.json";
 const RESTART_HELD_FILE = "restart-held";
 const RESTART_HOLD_LANE = "게이트웨이 재시작 대기 중: 새 task 워커는 띄우지 않아요. 지금 도는 워커가 끝나면 재시작돼요. 지금 상태와 남은 일을 짧게 보고하고(report.md에 남아요) 멈추세요. 재시작 뒤 이어서 하라는 메시지가 와요.";
 const RESTART_HOLD_MAIN = "게이트웨이 재시작 대기 중: 새 task 워커와 세션은 띄우지 않아요. 지금 도는 워커가 끝나면 재시작돼요. 남은 일을 state.json open_tasks에 적고 멈추세요. 재시작 뒤 이어서 해요.";
+const SUBAGENT_POLL_DENY = "서브에이전트가 끝나면 시스템이 자동으로 깨워 줍니다. list로 폴링하지 말고 [later]로 대기하거나 다른 작업을 이어가세요.";
+const SLEEP_DENY = "단독 sleep으로 대기하지 마세요. 백그라운드 작업·서브에이전트는 끝나면 시스템이 자동으로 깨워 주며, 정해진 시간 대기가 필요하면 schedule 도구를 사용하세요.";
+const CURL_TIMEOUT_DENY = "비-로컬 curl 호출에는 --max-time <초> (또는 -m <초>) 타임아웃을 지정하세요. (예: curl --max-time 15 ...)";
+const SLEEP_DURATION = /^(?:\d+(?:\.\d+)?|\.\d+|infinity)[smhd]?$/i;
+const LOOPBACK_URL = /^(?:(?:https?|ftp):\/\/)?(?:localhost|127\.0\.0\.1|\[::1\]|::1)(?::(?:\d+|\$\{?[A-Za-z_]\w*\}?))?(?:[/?#]|$)/i;
+const CURL_SHORT_WITH_ARG = new Set(["A", "b", "c", "d", "D", "e", "E", "F", "H", "K", "m", "o", "r", "T", "u", "w", "x", "X", "z"]);
+const CURL_LONG_WITH_ARG = new Set([
+	"--header", "--request", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii",
+	"--json", "--form", "--form-string", "--output", "--user", "--user-agent", "--cookie", "--cookie-jar",
+	"--dump-header", "--referer", "--proxy", "--write-out", "--connect-timeout", "--max-time", "--retry",
+	"--retry-delay", "--retry-max-time", "--resolve", "--cacert", "--cert", "--key", "--config",
+	"--unix-socket", "--abstract-unix-socket", "--oauth2-bearer", "--aws-sigv4", "--interface", "--noproxy",
+]);
+const FIND_SIDE_EFFECT_FLAGS = new Set(["-exec", "-execdir", "-ok", "-okdir", "-delete"]);
+const VERSION_OR_HELP_FLAGS = new Set(["--version", "-V", "--help"]);
 
 type Call = { name?: string; args?: Record<string, unknown> };
+type ShellToken = { value: string; quoted: boolean };
+type ShellParse = { segments: ShellToken[][]; hasCompoundOrRedir: boolean };
+
+function parseShellSegments(command: string): ShellParse {
+	const segments: ShellToken[][] = [];
+	let seg: ShellToken[] = [];
+	let cur = "";
+	let hasToken = false;
+	let quoted = false;
+	let quote: "'" | '"' | null = null;
+	let hasCompoundOrRedir = false;
+	let skipNextToken = false;
+	let pendingHeredoc: { stripTabs: boolean } | null = null;
+	const heredocs: { delim: string; stripTabs: boolean }[] = [];
+
+	const flushToken = () => {
+		if (!hasToken) return;
+		if (pendingHeredoc) {
+			heredocs.push({ delim: cur, stripTabs: pendingHeredoc.stripTabs });
+			pendingHeredoc = null;
+		} else if (skipNextToken) {
+			skipNextToken = false;
+		} else {
+			seg.push({ value: cur, quoted });
+		}
+		cur = "";
+		hasToken = false;
+		quoted = false;
+	};
+
+	const flushSeg = () => {
+		flushToken();
+		if (seg.length) {
+			segments.push(seg);
+			seg = [];
+		}
+	};
+
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i]!;
+		const next = command[i + 1];
+
+		if (quote === "'") {
+			if (ch === "'") quote = null;
+			else cur += ch;
+			continue;
+		}
+
+		if (quote === '"') {
+			if (ch === '"') {
+				quote = null;
+			} else if (ch === "\\" && next !== undefined) {
+				if (next === "\n") {
+					i++;
+				} else if (next === '"' || next === "\\" || next === "$" || next === "`") {
+					cur += next;
+					i++;
+				} else {
+					cur += ch + next;
+					i++;
+				}
+			} else {
+				if ((ch === "$" && next === "(") || ch === "`") hasCompoundOrRedir = true;
+				cur += ch;
+			}
+			continue;
+		}
+
+		if (ch === "\\" && next !== undefined) {
+			if (next === "\n") {
+				i++;
+				continue;
+			}
+			cur += next;
+			hasToken = true;
+			quoted = true;
+			i++;
+			continue;
+		}
+
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			hasToken = true;
+			quoted = true;
+			continue;
+		}
+
+		if (ch === "#" && !hasToken) {
+			while (i < command.length && command[i] !== "\n") i++;
+			i--;
+			continue;
+		}
+
+		if (ch === " " || ch === "\t" || ch === "\r") {
+			flushToken();
+			continue;
+		}
+
+		if (ch === "\n") {
+			flushSeg();
+			while (heredocs.length > 0 && i < command.length) {
+				const h = heredocs.shift()!;
+				while (i < command.length) {
+					const start = i + 1;
+					const nl = command.indexOf("\n", start);
+					const end = nl === -1 ? command.length : nl;
+					const rawLine = command.slice(start, end);
+					const check = h.stripTabs ? rawLine.replace(/^\t+/, "") : rawLine;
+					i = nl === -1 ? command.length : nl;
+					if (check === h.delim) break;
+				}
+			}
+			continue;
+		}
+
+		if (ch === ";" || ch === "|" || ch === "&") {
+			hasCompoundOrRedir = true;
+			if ((ch === "|" && next === "|") || (ch === "&" && next === "&")) {
+				flushSeg();
+				i++;
+				continue;
+			}
+			if (ch === "&" && next === ">") {
+				flushToken();
+				skipNextToken = true;
+				i += command[i + 2] === ">" ? 2 : 1;
+				continue;
+			}
+			flushSeg();
+			continue;
+		}
+
+		if (ch === "(" || ch === ")" || ch === "`" || (ch === "$" && next === "(")) {
+			hasCompoundOrRedir = true;
+			flushSeg();
+			if (ch === "$" && next === "(") i++;
+			continue;
+		}
+
+		if (ch === ">" || ch === "<") {
+			hasCompoundOrRedir = true;
+			if (hasToken && !quoted && /^\d+$/.test(cur)) {
+				cur = "";
+				hasToken = false;
+			} else {
+				flushToken();
+			}
+			if (ch === "<" && next === "<") {
+				if (command[i + 2] === "<") {
+					skipNextToken = true;
+					i += 2;
+				} else {
+					const stripTabs = command[i + 2] === "-";
+					pendingHeredoc = { stripTabs };
+					i += stripTabs ? 2 : 1;
+				}
+				continue;
+			}
+			if ((ch === ">" && (next === ">" || next === "|")) || (ch === "<" && next === ">") || next === "&") {
+				skipNextToken = true;
+				i++;
+				continue;
+			}
+			if (next === "(") {
+				flushSeg();
+				i++;
+				continue;
+			}
+			skipNextToken = true;
+			continue;
+		}
+
+		cur += ch;
+		hasToken = true;
+	}
+
+	flushSeg();
+	return { segments, hasCompoundOrRedir };
+}
+
+function commandHead(seg: ShellToken[]): { cmd: string; args: ShellToken[] } | undefined {
+	let i = 0;
+	while (i < seg.length && !seg[i]!.quoted && /^[A-Za-z_]\w*=/.test(seg[i]!.value)) i++;
+	while (i < seg.length && (seg[i]!.value === "command" || seg[i]!.value === "env")) {
+		i++;
+		while (i < seg.length && !seg[i]!.quoted && /^[A-Za-z_]\w*=/.test(seg[i]!.value)) i++;
+	}
+	if (i >= seg.length) return undefined;
+	const raw = seg[i]!.value;
+	const cmd = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+	return { cmd, args: seg.slice(i + 1) };
+}
+
+function isUnboundedNonLocalCurl(args: ShellToken[]): boolean {
+	let hasTimeout = false;
+	let isLocalSocket = false;
+	let endOfOpts = false;
+	const targets: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i]!.value;
+		if (!endOfOpts && a === "--") {
+			endOfOpts = true;
+			continue;
+		}
+		if (!endOfOpts && a.startsWith("--")) {
+			const eq = a.indexOf("=");
+			const flag = eq >= 0 ? a.slice(0, eq) : a;
+			const inlineVal = eq >= 0 ? a.slice(eq + 1) : undefined;
+			if (flag === "--version" || flag === "--help") return false;
+			if (flag === "--max-time") {
+				hasTimeout = true;
+				if (inlineVal === undefined) i++;
+				continue;
+			}
+			if (flag === "--unix-socket" || flag === "--abstract-unix-socket") {
+				isLocalSocket = true;
+				if (inlineVal === undefined) i++;
+				continue;
+			}
+			if (flag === "--url") {
+				const url = inlineVal ?? args[++i]?.value;
+				if (url) targets.push(url);
+				continue;
+			}
+			if (CURL_LONG_WITH_ARG.has(flag) && inlineVal === undefined) i++;
+			continue;
+		}
+		if (!endOfOpts && a.startsWith("-") && a.length > 1) {
+			let tookNext = false;
+			for (let j = 1; j < a.length; j++) {
+				const f = a[j]!;
+				if (f === "V" || f === "h") return false;
+				if (CURL_SHORT_WITH_ARG.has(f)) {
+					if (f === "m") hasTimeout = true;
+					if (j === a.length - 1) tookNext = true;
+					break;
+				}
+			}
+			if (tookNext) i++;
+			continue;
+		}
+		targets.push(a);
+	}
+	if (hasTimeout || isLocalSocket || targets.length === 0) return false;
+	return targets.some(t => !/^file:\/\//i.test(t) && !LOOPBACK_URL.test(t));
+}
+
+function agyCommandHygieneReason(command: string): string | undefined {
+	const parsed = parseShellSegments(command);
+	if (!parsed.hasCompoundOrRedir && parsed.segments.length === 1) {
+		const head = commandHead(parsed.segments[0]!);
+		if (head) {
+			if (head.cmd === "sleep" && head.args.length > 0 && head.args.every(a => SLEEP_DURATION.test(a.value))) return SLEEP_DENY;
+			if (!head.args.some(a => VERSION_OR_HELP_FLAGS.has(a.value))) {
+				if (head.cmd === "rg") {
+					return head.args.some(a => a.value === "--files")
+						? "단독 셸 파일 목록 명령(rg --files) 대신 dotz_find 도구를 사용하세요."
+						: "단독 셸 검색 명령(rg) 대신 dotz_search 도구를 사용하세요.";
+				}
+				if (head.cmd === "grep") return "단독 셸 검색 명령(grep) 대신 dotz_search 도구를 사용하세요.";
+				if (head.cmd === "find" && !head.args.some(a => FIND_SIDE_EFFECT_FLAGS.has(a.value))) return "단독 셸 파일 검색 명령(find) 대신 dotz_find 도구를 사용하세요.";
+				if (head.cmd === "ls") return "단독 셸 디렉터리 목록 명령(ls) 대신 dotz_find 도구(max_depth=1)를 사용하세요.";
+			}
+		}
+	}
+	for (const seg of parsed.segments) {
+		const head = commandHead(seg);
+		if (head?.cmd === "curl" && isUnboundedNonLocalCurl(head.args)) return CURL_TIMEOUT_DENY;
+	}
+	return undefined;
+}
 
 function isPidAlive(pid: number): boolean {
 	try {
@@ -49,6 +335,11 @@ function restartHoldReason(dataDir: string, lane?: string): string | undefined {
 
 export async function agyDenyReason(call: Call, cwd: string, dataDir: string, lane = process.env.DOTZ_LANE): Promise<string | undefined> {
 	if (call.name === "invoke_subagent") return restartHoldReason(dataDir, lane);
+	if (call.name === "manage_subagents") {
+		if (lane) return undefined;
+		const action = String(call.args?.Action ?? call.args?.action ?? "").trim().toLowerCase();
+		return action === "list" ? SUBAGENT_POLL_DENY : undefined;
+	}
 	const args = call.args ?? {};
 	const locked = lockedCodeDir(dataDir);
 	if (call.name === "run_command") {
@@ -57,7 +348,7 @@ export async function agyDenyReason(call: Call, cwd: string, dataDir: string, la
 		const lock = locked ? codeLockReason("bash", { command, cwd: at }, at, locked) : undefined;
 		if (lock) return lock;
 		await loadPlugins(dataDir);
-		return denyReason(command, dataDir, at);
+		return denyReason(command, dataDir, at) ?? agyCommandHygieneReason(command);
 	}
 	if (!locked || !EDIT_TOOLS.includes(call.name ?? "")) return undefined;
 	const raw = PATH_ARGS.map(k => args[k]).find(v => typeof v === "string");
