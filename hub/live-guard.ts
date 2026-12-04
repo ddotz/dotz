@@ -86,8 +86,6 @@ export function liveEmitRefusal(dataDir: string, env: Record<string, string | un
 export const testDataRefusal = (dataDir: string, env: Record<string, string | undefined> = process.env): string | undefined =>
 	env.NODE_ENV === "test" && !isTempPath(dataDir) ? `refused: a test run on the live data dir ${dataDir}. Run bun test from the repo root (bunfig.toml loads hub/runtime/test-setup.ts).` : undefined;
 
-// Tests, throwaway runs, and non-gateway scripts must never overwrite the owner's live ~/.gemini/config/plugins/dotz/hooks.json
-// (a worktree path written there breaks every live agy tool call once the worktree is removed).
 export function liveAgyPluginRefusal(pluginDir: string, env: Record<string, string | undefined> = process.env, entry = Bun.main): string | undefined {
 	if (isTempPath(pluginDir)) return undefined;
 	if (env.NODE_ENV === "test" || env.DOTZ_TEST_DIR) {
