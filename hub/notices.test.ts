@@ -835,6 +835,89 @@ test("each card stores its kind once as it opens: choice, values, send, login, a
 	authSettled("kind1", "timeout");
 });
 
+test("multi-bullet prose choice cards stay choice, while real value confirmation and field-input cards classify as values", () => {
+	post("web", [
+		"[ask] 보완 방식을 골라 주세요.",
+		"",
+		"결정: 파일 정리 차단 보완 방식",
+		"**1) 자동 이동 범위 확대**",
+		"- 변수·루프가 들어간 `rm`도 작업 폴더 안이면 자동 이동하고, `/tmp` 임시 파일은 묻지 않고 허용해요.",
+		"- 작업 폴더 밖의 진짜 삭제만 확인 창을 유지하고, [AGENTS.md](file:///workspace/sample/AGENTS.md)에 가이드를 넣어요.",
+		"**2) 휴지통으로 자동 이동**",
+		"- 작업 폴더 밖 삭제도 휴지통으로 보내 복구 가능하게 처리해요.",
+	].join("\n"));
+	post("web", [
+		"[ask] 구현을 시작할까요?",
+		"",
+		"결정: 런타임 구현 · 시작할까요?",
+		"**1) 지금 시작 (둘 다 같이)**",
+		"- 플러그인: 기존 전용 → 새 플러그인이 생겨요(4~6일)",
+		"- 런타임: 기존 3종 → 새 런타임이 추가돼요. 먼저 1단계, 이어서 2단계예요",
+		"- 되돌리기: 설정 값을 원래대로 바꾸기",
+		"**2) 보류**",
+		"- 문서만 두고 아무것도 만들지 않아요",
+	].join("\n"));
+	post("web", [
+		"[ask] 설정을 바꿀까요?",
+		"",
+		"결정: 예외 규칙 · 어떻게 적용할까요?",
+		"**1) 지금 적용**",
+		"바로 반영해요.",
+		"**2) 고치기 …**",
+		"- 바꾸고 싶은 예외 경로나 규칙을 적어 주세요.",
+		"- 작업 폴더 밖 경로는 기존처럼 확인 창을 띄워요.",
+	].join("\n"));
+	post("web", [
+		"[ask] 비어 있는 칸이 세 개예요.",
+		"",
+		"결정: 남은 신청 칸 · 이 값으로 채울까요?",
+		"- 공개일: 빈칸 → 6월 29일",
+		"- 부른 사람: 빈칸 → 항목A",
+		"- 회원 번호: 빈칸 → 번호A",
+		"**1) 이대로 채워**",
+		"세 칸을 넣어 둬요. 제출은 안 해요",
+		"**2) 고칠 게 있어 …**",
+		"바꿀 칸과 값을 알려 주세요",
+	].join("\n"));
+	post("web", [
+		"[ask] 값 확인이에요.",
+		"",
+		"결정: 신청 값 · 맞는지 확인해 주세요",
+		"- 공개일: 빈칸 → 6월 29일",
+		"- 회원 번호: 빈칸 → 번호A",
+		"**1) 이대로**",
+		"그대로 저장해요",
+		"**2) 고치기 …**",
+		"- 공개일",
+		"- 회원 번호",
+	].join("\n"));
+	emit("outbox", {
+		ts: new Date().toISOString(),
+		kind: "out",
+		source: "gateway",
+		target: "alert",
+		text: [
+			"[ask] 토큰 사용량이 늘었어요.",
+			"",
+			"결정: 토큰 급증 · 어떻게 할까요?",
+			"- 어제 사용량: 1.2M → 4.1M",
+			"**1) 상한 알림 추가**",
+			"초과하면 알려 드려요.",
+			"**2) 모델 낮추기 …**",
+			"원하는 모델을 적어 주세요.",
+		].join("\n"),
+	});
+	const kindOfTitle = (t: string) => stored().find(n => n.decision && n.title.includes(t))?.decision?.kind;
+	expect(["차단 보완 방식", "런타임 구현", "예외 규칙", "남은 신청 칸", "신청 값", "토큰 급증"].map(kindOfTitle)).toEqual([
+		"choice",
+		"choice",
+		"choice",
+		"values",
+		"values",
+		"alert",
+	]);
+});
+
 test("a login request cannot be ignored: it stays open and waiting", () => {
 	authRequested({ id: "ign1", kind: "approve", title: "로그인 승인", site: "example.com", purpose: "승인해 주세요" });
 	const n = decisions("auth:ign1")[0]!;

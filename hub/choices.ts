@@ -181,8 +181,19 @@ const descEnd = (lines: string[], at: number): number => {
 	while (isSubLine(lines[i + 1])) i++;
 	return i;
 };
-/** The values an option asks for: the list items of its description ("- 공개일: ..."), each answered in its own field. Mirrors optFields in web/js/10-decision-card.js. */
-export const optionFields = (desc: string): string[] => desc.split("\n").filter(l => /^[-*•]\s+\S/.test(l)).map(l => l.replace(/^[-*•]\s+/, "").trim());
+const FIELD_LINK = /\[[^\]]+\]\([^)]+\)|(?:https?|file):\/\//i;
+const FIELD_KEY = /^([^:：\n]{1,40})[:：]\s*\S/;
+const FIELD_PROSE_END = /(?:[해어아예에돼워여겨져혀쳐켜펴려내줘둬봐꿔세네군]요|습니다|입니다|됩니다|합니다|한다|된다|있다|없다|않는다)(?:\s*\([^)]*\))?[.!?]?$|[.!。]\s*$/;
+const FIELD_MULTI_SENT = /[.!?。]\s+\S/;
+const isFieldItem = (item: string): boolean =>
+	!!item && !FIELD_LINK.test(item) && !FIELD_MULTI_SENT.test(item) && !FIELD_PROSE_END.test(item) && (FIELD_KEY.test(item) || [...item].length <= 40);
+/** The values an option asks for: the field items listed in its description ("- 공개일: ..."), each answered in its own field. Only a typed option
+ *  (detailOf) carries fields, and prose bullets or markdown links are ignored. Mirrors optFields in web/js/10-card-fields.js. */
+export const optionFields = (opt: string | { label?: string; desc?: string; detail?: boolean }): string[] => {
+	if (typeof opt !== "string" && !detailOf({ label: opt.label ?? "", desc: opt.desc, detail: opt.detail })) return [];
+	const desc = typeof opt === "string" ? opt : (opt.desc ?? "");
+	return desc.split("\n").filter(l => /^[-*•]\s+\S/.test(l)).map(l => l.replace(/^[-*•]\s+/, "").trim()).filter(isFieldItem);
+};
 /** A field's short name: the words before its ":", else the whole item. */
 export const fieldName = (field: string): string => (/^([^:：]{1,40})[:：]/.exec(field)?.[1] ?? field).trim();
 /** The one answer line of filled fields, `<name>: <value>; ...`, empty ones left out. Mirrors fieldsNote in web/js/10-decision-card.js. */

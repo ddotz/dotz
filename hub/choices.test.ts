@@ -5,14 +5,16 @@ import fc from "fast-check";
 import { clipKeepingAsk, normalizeAsk } from "./ask-normalize.ts";
 import { ASK_A, ASK_B } from "./ask-normalize.fixture.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
-import { cardBlock, cleanChoices, decisionText, detailOf, hasDecisionHead, INERT, issueBlock, parseChoices, parseDecisions, plainDecisions, replyChoiceBlock, stripRecommendMark, unnumbered } from "./choices.ts";
+import { cardBlock, cleanChoices, decisionText, detailOf, hasDecisionHead, INERT, issueBlock, optionFields, parseChoices, parseDecisions, plainDecisions, replyChoiceBlock, stripRecommendMark, unnumbered } from "./choices.ts";
 import { decisionsOf } from "./notices-decisions.ts";
 
 const cardJs = readFileSync(join(import.meta.dir, "../web/js/10-decision-card.js"), "utf8");
 const evidenceJs = readFileSync(join(import.meta.dir, "../web/js/10-card-evidence.js"), "utf8");
-const web = new Function(`${cardJs.slice(0, cardJs.indexOf("const DC = {"))}\n${evidenceJs}\nreturn { parseChoices, inlineBody };`)() as {
-	parseChoices: (t: string) => { blocks: { title: string; evidence?: string[]; options: { label: string; desc: string }[] }[] };
+const fieldsJs = readFileSync(join(import.meta.dir, "../web/js/10-card-fields.js"), "utf8");
+const web = new Function(`${cardJs.slice(0, cardJs.indexOf("const DC = {"))}\n${evidenceJs}\n${fieldsJs}\nreturn { parseChoices, inlineBody, optFields };`)() as {
+	parseChoices: (t: string) => { blocks: { title: string; evidence?: string[]; options: { label: string; desc: string; detail?: true }[] }[] };
 	inlineBody: (t: string) => string;
+	optFields: (o: { label: string; desc?: string; detail?: boolean }) => string[];
 };
 const LEAD = "닥터 점검: 정할 것이 3가지 있어요.";
 const THREE = [
@@ -332,4 +334,59 @@ test("a message whose first line is a code fence is no question line: its decisi
 	expect([hub.question, hub.blocks.map(b => [b.title, b.options.map(o => o.label)])]).toEqual(["", [["무엇을 할까요?", ["지워요", "둬요"]]]]);
 	const shown = web.parseChoices(text);
 	expect(shown.blocks.map(b => [b.title, b.options.map(o => o.label)])).toEqual(hub.blocks.map(b => [b.title, b.options.map(o => o.label)]));
+});
+
+test("optionFields and web optFields agree: only typed options with real field items open per-field inputs, never prose bullets", () => {
+	const cases: { opt: { label: string; desc: string; detail?: true }; want: string[] }[] = [
+		{
+			opt: {
+				label: "자동 이동 범위 확대",
+				desc: "- 변수·루프가 들어간 `rm`도 작업 폴더 안이면 자동 이동해요.\n- [AGENTS.md](file:///workspace/AGENTS.md)에 가이드를 넣어요.",
+			},
+			want: [],
+		},
+		{
+			opt: {
+				label: "지금 시작",
+				desc: "- 플러그인: 기존 전용 → 새 플러그인이 생겨요(4~6일)\n- 되돌리기: 설정 값을 원래대로 바꾸기",
+			},
+			want: [],
+		},
+		{
+			opt: {
+				label: "고치기",
+				detail: true,
+				desc: "- 바꾸고 싶은 예외 경로나 규칙을 적어 주세요.\n- 작업 폴더 밖 경로는 기존처럼 확인 창을 띄워요.",
+			},
+			want: [],
+		},
+		{
+			opt: {
+				label: "고치기",
+				detail: true,
+				desc: "- 주의: 작업 폴더 밖 경로는 기존처럼 확인 창을 띄워요.\n- 참고: [AGENTS.md](file:///workspace/AGENTS.md)를 함께 고쳐요.",
+			},
+			want: [],
+		},
+		{
+			opt: {
+				label: "지금 정하기",
+				detail: true,
+				desc: "- 공개일\n- 개요\n- 회원 번호",
+			},
+			want: ["공개일", "개요", "회원 번호"],
+		},
+		{
+			opt: {
+				label: "지금 바로 정하기",
+				detail: true,
+				desc: "아래 네 가지를 한 번에 답해 주세요\n- 시작일: 처음 올린 날로 할지, 더 이른 날이 있는지\n- 담당자와 만든 곳\n- 함께 한 사람을 같이 올릴지\n- 등록 번호",
+			},
+			want: ["시작일: 처음 올린 날로 할지, 더 이른 날이 있는지", "담당자와 만든 곳", "함께 한 사람을 같이 올릴지", "등록 번호"],
+		},
+	];
+	for (const { opt, want } of cases) {
+		expect(optionFields(opt)).toEqual(want);
+		expect(web.optFields(opt)).toEqual(want);
+	}
 });

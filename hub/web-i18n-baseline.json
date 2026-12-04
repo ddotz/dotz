@@ -40,6 +40,10 @@
       "count": 4,
       "why": "server value comparison"
     },
+    "web/js/10-card-fields.js": {
+      "count": 11,
+      "why": "agent-text parsing: Korean sentence endings in option descriptions"
+    },
     "web/js/10-decision-card.js": {
       "count": 67,
       "why": "agent-text parsing and fixed answer phrases"

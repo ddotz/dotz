@@ -1,6 +1,6 @@
 // The decisions an event asks of the owner. A part of the notice store split out of hub/notices.ts, code unchanged.
 import { log, now } from "./config.ts";
-import { decisionText, hasDecisionHead, optionFields, parseDecisions } from "./choices.ts";
+import { decisionText, detailOf, hasDecisionHead, optionFields, parseDecisions } from "./choices.ts";
 import { type DraftApproval, parseDraftApproval, quotedDraft } from "./draft-approval.ts";
 import { askDefaults, askedDraft, asksSendWithoutDraft, DRAFT_OPTIONS, lastQuestion } from "./ask-options.ts";
 import { unreadQuestions } from "./ask-normalize.ts";
@@ -137,11 +137,20 @@ export const expiresAtOf = (d: { to: string; by?: string; draft?: DraftApproval 
 	const from = Date.parse(at);
 	return new Date((Number.isNaN(from) ? Date.parse(now()) : from) + (d.by === "gateway" || d.to === "alert" ? ALERT_ANSWER_WINDOW_MS : ANSWER_WINDOW_MS)).toISOString();
 };
+const VALUE_CHANGE = /^(?:[-*•]\s+)?[^:：→\n]{1,40}[:：]\s*\S.*?(?:→|->)\s*\S/;
+const VALUE_LINK = /\[[^\]]+\]\([^)]+\)|(?:https?|file):\/\//i;
+const VALUE_CONFIRM = /^(?:이대로|그대로\s*(?:채|적용|진행|저장|반영)|적용|confirm|apply|as\s+is|keep\s+as\s+is)/i;
+const hasValueChanges = (d: { evidence?: string[]; detail?: string; options: { label?: string; desc?: string; detail?: boolean }[] }): boolean => {
+	const lines = d.evidence?.length ? d.evidence : d.detail ? d.detail.split("\n") : [];
+	if (!lines.some(l => VALUE_CHANGE.test(l) && !VALUE_LINK.test(l))) return false;
+	return d.options.some(o => !detailOf({ label: o.label ?? "", desc: o.desc, detail: o.detail }) && VALUE_CONFIRM.test(o.label ?? "")) && d.options.some(o => detailOf({ label: o.label ?? "", desc: o.desc, detail: o.detail }));
+};
 /** What a card is, decided once as it opens (notices-store.ts putDecision, where every card opens: a post's cards from drafted, a login request, a
- * failed schedule run) and stored as `decision.kind`: a login request, a schedule run's card, a send approval, a card asking for several values (an
- * option listing 2+ of them, hub/choices.ts optionFields), the gateway's own alert, else a plain choice. The rules below and the web read the field. */
-export const cardKindOf = (d: { to: string; by?: string; draft?: DraftApproval; options: { desc?: string }[] }): CardKind =>
-	d.to.startsWith("auth:") ? "auth" : d.to.startsWith(RUN_DECISION) ? "run" : d.draft ? "send" : d.options.some(o => optionFields(o.desc ?? "").length > 1) ? "values" : d.by === "gateway" || d.to === "alert" ? "alert" : "choice";
+ * failed schedule run) and stored as `decision.kind`: a login request, a schedule run's card, a send approval, a card asking for or confirming values
+ * (a typed option listing 2+ fields via optionFields, or face `field: now → value` lines with a confirm/edit pair), the gateway's own alert, else
+ * a plain choice. The rules below and the web read the field. */
+export const cardKindOf = (d: { to: string; by?: string; draft?: DraftApproval; evidence?: string[]; detail?: string; options: { label?: string; desc?: string; detail?: boolean }[] }): CardKind =>
+	d.to.startsWith("auth:") ? "auth" : d.to.startsWith(RUN_DECISION) ? "run" : d.draft ? "send" : d.options.some(o => optionFields(o).length > 1) || hasValueChanges(d) ? "values" : d.by === "gateway" || d.to === "alert" ? "alert" : "choice";
 /** A card's kind: its stored field, else (a card stored before it) the same rule. */
 export const cardKind = (d: { to: string; draft?: DraftApproval; kind?: CardKind }): CardKind => d.kind ?? cardKindOf({ ...d, options: [] });
 /** A question card that 자세히 / 나중에, the close labels, the half-time reminder and the asker's note apply to: no send approval, login request or schedule run. */

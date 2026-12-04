@@ -237,5 +237,33 @@ describe("an option that lists the values it asks for", () => {
 		expect(await view.evaluate(`document.querySelectorAll('.ds-opt[data-k="o1"] .dc-dl').length`)).toBe(LISTED.length);
 		expect(await view.evaluate(`[...document.querySelectorAll(".ds-more")].map(d => d.textContent).join("").includes("등록 번호")`)).toBe(false);
 	});
+
+	test("a typed choice option with explanatory prose bullets opens the single note box, not per-field inputs", async () => {
+		const prose = [
+			"[ask] 설정을 바꿀까요?",
+			"",
+			"결정: 예외 규칙 · 어떻게 적용할까요?",
+			"**1) 지금 적용**",
+			"- 작업 폴더 안의 변수 삭제도 자동 이동해요.",
+			"- 임시 폴더 경로는 묻지 않고 허용해요.",
+			"**2) 고치기 …**",
+			"- 바꾸고 싶은 예외 경로나 규칙을 적어 주세요.",
+			"- 작업 폴더 밖 경로는 기존처럼 확인 창을 띄워요.",
+		].join("\n");
+		await openChat(prose);
+		await view.evaluate(`(${rowOf(2)}.click(), 0)`);
+		await waitFor(`document.querySelector("#dcard .dc-note")`);
+		expect(await view.evaluate(`document.querySelectorAll("#dcard .dc-fv").length`)).toBe(0);
+		expect(await posts()).toEqual([]);
+		const title = `예외규칙-${Date.now()}`;
+		emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: "web", text: prose.replace("예외 규칙 · 어떻게 적용할까요?", title) });
+		const n = listNotices(300).items.find(i => i.kind === "decision" && i.decision?.state === "open" && i.title.includes(title))!;
+		expect(n.decision!.kind).toBe("choice");
+		await load(`(noticeSheetOpen(${JSON.stringify(n.id)}), 0)`);
+		await waitFor(`document.querySelector('.ds-opt[data-k="o2"]')`);
+		await view.evaluate(`(document.querySelector('.ds-opt[data-k="o2"]').click(), 0)`);
+		await waitFor(`document.querySelector(".fs-ft .dc-note")`);
+		expect(await view.evaluate(`document.querySelectorAll(".fs-ft .dc-fv").length`)).toBe(0);
+	});
 });
 

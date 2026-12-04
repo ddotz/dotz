@@ -95,6 +95,23 @@ test("an option that lists the values it asks for opens one field per value, and
 	expect(answers).toEqual(["1) 지금 바로 정하기 - 시작일: 6월 29일; 등록 번호: A-1"]);
 });
 
+test("a typed option with explanatory prose bullets opens the single note modal, not per-field inputs", async () => {
+	const card = [
+		"[ask] 설정을 바꿀까요?",
+		"",
+		"결정: 예외 규칙 · 어떻게 적용할까요?",
+		"**1) 지금 적용**",
+		"바로 반영해요.",
+		"**2) 고치기 …**",
+		"- 바꾸고 싶은 예외 경로나 규칙을 적어 주세요.",
+		"- 작업 폴더 밖 경로는 기존처럼 확인 창을 띄워요.",
+	].join("\n");
+	const replies: { type: number; data?: any }[] = [];
+	await askInteraction(click("owner-1", `${ASK_PREFIX}:chat:2`, card), { owner: "owner-1", reply: async (_d, type, data) => void replies.push({ type, data }), answer: () => {} });
+	expect(replies[0]!.type).toBe(9);
+	expect(replies[0]!.data.components.map((r: any) => r.components[0].custom_id)).toEqual(["note"]);
+});
+
 test("무시 runs the hub's ignore for the owner, and a pick on a card that already closed turns that message's buttons off", async () => {
 	const acts: string[] = [], replies: { type: number; data?: any }[] = [];
 	const deps = { owner: "owner-1", reply: async (_d: Interaction, type: number, data?: unknown) => void replies.push({ type, data }), answer: () => msg().auth.finished, extra: (_t: string, _q: string, act: string) => (acts.push(act), "ok") };

@@ -155,7 +155,8 @@ function noteModal(target: string, o: ChoiceOption) {
 const MODAL_FIELDS = 5;
 const LABEL_CHARS = 45;
 const fieldsOfPick = (content: string, n: number): string[] => {
-	const fields = optionFields(parseDecisions(content).blocks[0]?.options.find(o => o.n === n)?.desc ?? "");
+	const opt = parseDecisions(content).blocks[0]?.options.find(o => o.n === n);
+	const fields = opt ? optionFields(opt) : [];
 	return fields.length > 1 && fields.length <= MODAL_FIELDS ? fields : [];
 };
 function fieldsModal(target: string, o: ChoiceOption, fields: string[]) {
