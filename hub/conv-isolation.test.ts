@@ -186,3 +186,31 @@ test("a run stopped by a provider error still answers its own request: that labe
 	await Promise.resolve();
 	expect(t.targets()).toEqual([["ch:A", "a1"]]);
 });
+
+test("handed work in main announces deferred cards in main, keeps web owner messages isolated, and hands the final answer back", async () => {
+	const announced: { target: string; text: string; worker?: string }[] = [];
+	const t = setup({
+		home: "web",
+		announce: (target, text, worker) => void announced.push({ target, text, worker }),
+	});
+	t.deferWith("[conversation ch:X] 카드 점검", { target: "ch:X", replyTo: "x1", from: "ch:X", handedId: "h-legacy" }, "w-legacy");
+	expect(announced).toEqual([{ target: "web", text: "백그라운드 작업으로 맡겼어요", worker: "w-legacy" }]);
+
+	t.startTurn("[conversation ch:Y] 로직 수정", { target: "web", replyTo: "y1", from: "ch:Y", handedId: "h-new" });
+	expect(t.q.deliver("메인에 새 요청", { target: "web", replyTo: "m-web", owner: true })).toBe(false);
+	expect(t.state.steered).toEqual([]);
+	expect(t.q.holdEarly("web", "메인 중간 안내")).toBe(false);
+	expect(t.q.waitingIds("web")).not.toContain("y1");
+	t.q.workersSpawned([{ id: "w-new", description: "로직 수정 워커" }]);
+	t.q.onAnswer("[later]");
+	t.state.working = false;
+	t.q.settleTurn();
+	expect(announced.at(-1)).toEqual({ target: "web", text: "백그라운드 작업으로 맡겼어요: 로직 수정 워커", worker: "w-new" });
+
+	t.q.workersDone(["w-new"]);
+	expect(t.q.resultFor("web")).toBeUndefined();
+	t.q.onAnswer("로직 수정 완료");
+	await Promise.resolve();
+	expect(t.state.posts).toEqual([]);
+	expect(t.state.handBacks).toEqual([{ from: "ch:Y", text: "로직 수정 완료", replyTo: "y1" }]);
+});

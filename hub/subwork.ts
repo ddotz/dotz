@@ -61,8 +61,8 @@ export function createSubAnnouncer(deps: AnnouncerDeps) {
 }
 
 type BindDeps = {
-	mainCurrent: () => { target?: string; quiet?: boolean } | undefined;
-	convOf: (key: string) => { primary: string; current: () => { target?: string; quiet?: boolean } | undefined } | undefined;
+	mainCurrent: () => { target?: string; quiet?: boolean; from?: string } | undefined;
+	convOf: (key: string) => { primary: string; current: () => { target?: string; quiet?: boolean; from?: string } | undefined } | undefined;
 	hasLane: (name: string) => boolean;
 	post: (target: string, text: string, id: string, source: string) => void | Promise<unknown>;
 	sweep: () => void;
@@ -73,12 +73,12 @@ export function bindSubWork(deps: BindDeps) {
 		targetOf: source => {
 			if (source === "orchestrator") {
 				const p = deps.mainCurrent();
-				return p && !p.quiet ? p.target : undefined;
+				return p && !p.quiet ? (p.from ? "web" : p.target) : undefined;
 			}
 			if (source.startsWith("conv:")) {
 				const c = deps.convOf(source.slice(5));
 				const p = c?.current();
-				return !c || p?.quiet ? undefined : p?.target ?? c.primary;
+				return !c || p?.quiet ? undefined : p?.from ? c.primary : (p?.target ?? c.primary);
 			}
 			return source.startsWith("lane:") && deps.hasLane(source.slice(5)) ? source : undefined;
 		},

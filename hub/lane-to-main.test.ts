@@ -40,7 +40,7 @@ test("a lane's request is main's handed work from that lane, recorded under its 
 	const r = await send(MAIN, { text: "cut the release", from: "lane:alpha" });
 	expect(r.status).toBe(200);
 	expect(await r.json()).toEqual({ ok: true, to: MAIN, answers_in: "lane:alpha" });
-	expect(delivered).toMatchObject([{ text: "[lane:alpha] cut the release", opts: { target: "lane:alpha", from: "lane:alpha" } }]);
+	expect(delivered).toMatchObject([{ text: "[lane:alpha] cut the release", opts: { target: primaryTarget(MAIN), from: "lane:alpha" } }]);
 	expect(handed(primaryTarget(MAIN))).toMatchObject([{ from: "lane:alpha", text: "cut the release" }]);
 });
 

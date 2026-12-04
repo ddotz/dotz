@@ -314,3 +314,23 @@ test("the stop toast follows what the gateway found: ended, still ending and not
 	expect(new Set(said).size).toBe(3);
 	expect(posts).toContain("/api/orchestrator/abort");
 }, 30_000);
+
+test("workOfTarget isolates a conversation session's running workers from main's S.work", async () => {
+	WORK = [{ ...RUNNING, id: "st_main_w", target: "web", description: "메인 작업" }];
+	CONVS = [{ target: "ch:12", name: "프로젝트A", work: [{ ...RUNNING, id: "st_conv_w", target: "ch:12", description: "채널 작업" }] }, { target: "ch:13", name: "프로젝트B", work: [] }];
+	RUNS = { main: { kind: "waiting", reason: "work", work: "st_main_w" }, "ch:12": { kind: "waiting", reason: "work", work: "st_conv_w" }, "ch:13": { kind: "idle" } };
+	try {
+		const v = await boot("#chat");
+		await waitFor(v, `S && Array.isArray(S.convs) && S.convs.length === 2`);
+		const ids = await q<Record<string, string[]>>(v, `return { main: workOfTarget(MAIN).map(w => w.id), c12: workOfTarget("ch:12").map(w => w.id), c13: workOfTarget("ch:13").map(w => w.id) };`);
+		expect(ids).toEqual({ main: ["st_main_w"], c12: ["st_conv_w"], c13: [] });
+		WORK = [{ ...RUNNING, id: "st_stale", target: "ch:13", description: "메인 인계 작업" }];
+		await v.evaluate(`refreshState().then(() => true)`);
+		await waitFor(v, `S.work[0] && S.work[0].id === "st_stale"`);
+		expect(await q<string[]>(v, `return workOfTarget("ch:13").map(w => w.id);`)).toEqual([]);
+	} finally {
+		CONVS = [];
+		WORK = [RUNNING, FAILED, DONE];
+		RUNS = {};
+	}
+}, 20_000);

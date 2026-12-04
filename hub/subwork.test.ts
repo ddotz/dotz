@@ -99,3 +99,29 @@ test("onSubagentChange fires on spawn and status transitions, and bindSubWork ro
 		off();
 	}
 });
+
+test("bindSubWork posts subagent cards to the working session even on handed work with a foreign target", async () => {
+	const posted: { target: string; text: string; id: string; source: string }[] = [];
+	let mainTurn: { target?: string; quiet?: boolean; from?: string } | undefined = { target: "ch:42", from: "ch:42" };
+	let convTurn: { target?: string; quiet?: boolean; from?: string } | undefined = { target: "web", from: "main" };
+	const announcer = bindSubWork({
+		mainCurrent: () => mainTurn,
+		convOf: key => (key === "ch:42" ? { primary: "ch:42", current: () => convTurn } : undefined),
+		hasLane: () => false,
+		post: (target, text, id, source) => void posted.push({ target, text, id, source }),
+		sweep: () => {},
+	});
+	try {
+		emitEventActivity(track("orchestrator"), { type: "subagent", update: { id: "sb-handed-main", description: "카드 렌더 점검", status: "running" } });
+		emitEventActivity(track("conv:ch:42"), { type: "subagent", update: { id: "sb-handed-conv", description: "채널 확인", status: "running" } });
+		await Promise.resolve();
+		expect(posted).toEqual([
+			{ target: "web", text: "서브에이전트를 시작했어요: 카드 렌더 점검", id: "sb-handed-main", source: "orchestrator" },
+			{ target: "ch:42", text: "서브에이전트를 시작했어요: 채널 확인", id: "sb-handed-conv", source: "conv:ch:42" },
+		]);
+		expect(announcer.has("web", "sb-handed-main")).toBe(true);
+		expect(announcer.has("ch:42", "sb-handed-main")).toBe(false);
+	} finally {
+		announcer.stop();
+	}
+});

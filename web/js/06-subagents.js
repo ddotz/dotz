@@ -34,8 +34,11 @@ const workRetry = (id, btn) => busy(btn, async () => {
   toast(TX("base.work.retried"));
   refreshState();
 });
-// A chat's own work: what was started for its open message; work no message claimed belongs to the main chat.
-const workOfTarget = t => workRunning().filter(w => (w.target ? (t === MAIN ? w.target === "web" : w.target === t) : t === MAIN));
+const workOfTarget = t => {
+  const own = ((S && S.convs) || []).find(c => convWebT(c.target) === t || c.target === t);
+  if (own) return (own.work || []).filter(w => w.status === "running" && !w.queued);
+  return workRunning().filter(w => (t === MAIN ? (!w.target || w.target === "web" || w.target === "terminal" || w.target === "chat" || w.target === MAIN) : w.target === t));
+};
 // The gateway's clock, not this device's, measures how long work has run (S.work_skew is set on every state refresh).
 const workNow = () => Date.now() + ((S && S.work_skew) || 0);
 const workMin = ms => Math.max(0, Math.floor(ms / 60000));

@@ -125,3 +125,14 @@ test("work sent to a lane from a chat turn gets its own row, which a later repor
 	expect(workRows.row(second)?.status).toBe("done");
 	expect(workRows.row(first)?.status).toBe("failed");
 });
+
+test("a lane started while main handles handed work shows its in-progress row in main, never in the requesting channel", async () => {
+	step(0);
+	const text = "[conversation ch:77] 화면 고쳐 줘";
+	queue.deliver(text, { target: "ch:77", replyTo: "m77", from: "ch:77", handedId: "h77" });
+	queue.onPrompt(text);
+	const shown = nextRow("note-handed");
+	expect((await startLane("note-handed")).status).toBe(200);
+	const row = await shown;
+	expect(row).toMatchObject({ kind: "out", target: "web", system: "lane", text: "세션에 맡겼어요: 사용량 화면 개선" });
+});

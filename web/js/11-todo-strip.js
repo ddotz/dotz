@@ -252,6 +252,7 @@ function workRowsOf(events) { for (const e of events) if (e.work) workRowNote(e.
 function workRowsLive(e) { for (const w of e.items || []) workRowNote(w, e.at); paintSysLines(); }
 function paintSysLines() {
   for (const w of (S && S.work) || []) workRowNote(w, S.work_now || 0);
+  for (const c of (S && S.convs) || []) for (const w of c.work || []) workRowNote(w, S.work_now || 0);
   for (const [id, rows] of SYS_NODES) {
     for (const row of rows) if (row.st.isConnected) paintSysLine(row, WORK_ROWS.get(id)); else rows.delete(row);
     if (!rows.size) SYS_NODES.delete(id);

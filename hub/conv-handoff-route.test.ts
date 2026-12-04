@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { HUB_TOKEN } from "./config.ts";
 import { convs } from "./convsessions.ts";
 import { queue } from "./outbound.ts";
-import { MAIN } from "./session-key.ts";
+import { MAIN, primaryTarget } from "./session-key.ts";
 import { makeRoute } from "./routes.ts";
 
 // dotz_conv send from main through the real route (hub/routes.ts): the label the handed prompt carries decides where the session's final
@@ -31,14 +31,19 @@ test("send from main with back: true: the prompt is marked as main's work, so it
 
 test("a session's quiet send to main is marked bookkeeping, so main's plain answer does not wake the session again", async () => {
 	convs.ensure("ch:79");
-	const got: { text: string; opts?: { from?: string; bookkeeping?: true } }[] = [];
+	const got: { text: string; opts?: { target?: string; from?: string; replyTo?: string; bookkeeping?: true } }[] = [];
 	const realDeliver = queue.deliver;
-	queue.deliver = ((text: string, opts?: { from?: string; bookkeeping?: true }) => void got.push({ text, opts })) as typeof queue.deliver;
+	queue.deliver = ((text: string, opts?: { target?: string; from?: string; replyTo?: string; bookkeeping?: true }) => void got.push({ text, opts })) as typeof queue.deliver;
 	try {
-		await send(MAIN, { from: "ch:79", text: "state.json 고쳐 줘", quiet: true });
-		await send(MAIN, { from: "ch:79", text: "이건 답이 필요해" });
+		const r1 = await send(MAIN, { from: "ch:79", text: "state.json 고쳐 줘", quiet: true });
+		const r2 = await send(MAIN, { from: "ch:79", text: "이건 답이 필요해" });
+		expect(await r1.json()).toEqual({ ok: true, to: MAIN, answers_in: "ch:79" });
+		expect(await r2.json()).toEqual({ ok: true, to: MAIN, answers_in: "ch:79" });
 	} finally {
 		queue.deliver = realDeliver;
 	}
-	expect(got.map(g => [g.opts?.from, g.opts?.bookkeeping])).toEqual([["ch:79", true], ["ch:79", undefined]]);
+	expect(got.map(g => [g.opts?.target, g.opts?.from, g.opts?.bookkeeping])).toEqual([
+		[primaryTarget(MAIN), "ch:79", true],
+		[primaryTarget(MAIN), "ch:79", undefined],
+	]);
 });

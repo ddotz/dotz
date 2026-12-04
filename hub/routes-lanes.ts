@@ -15,7 +15,7 @@ import { anthropicUsage, availableModels } from "./providers.ts";
 import { keepHome, parseLaneMode, persist } from "./lanestate.ts";
 import { closeLaneCards, laneVerified } from "./notices.ts";
 import { convs } from "./convsessions.ts";
-import { MAIN, QUICK } from "./session-key.ts";
+import { MAIN, primaryTarget, QUICK } from "./session-key.ts";
 import { doneProblem } from "./donesignals.ts";
 import { stripHandoff } from "./tone.ts";
 import { answerMovesToLane, lanePlace, startedIn } from "./threads.ts";
@@ -64,12 +64,10 @@ export async function budgetProblem(name: string, est: number, force: boolean, m
 const STATE_FILE = () => join(DATA_DIR, "state.json");
 const BAD_MODE = "mode must be coding or assistant";
 
-// Work a chat turn hands to a session shows in that chat as an in-progress row, as a background worker's does (hub/lanework.ts); handed work
-// (`from`) and bookkeeping turns post nothing, and a send while the lane's row there still runs adds none.
 const laneRows = new Map<string, string>();
-function laneRow(turn: { target?: string; from?: string; handback?: unknown; bookkeeping?: unknown }, name: string): void {
-	const lane = lanes.get(name), target = turn.target;
-	if (!lane || !target || turn.from || turn.handback || turn.bookkeeping || target === `lane:${name}` || openLaneRow(laneRows, target, name, n => lanes.get(n))) return;
+function laneRow(turn: { target?: string; from?: string; handback?: unknown; bookkeeping?: unknown }, name: string, home?: string): void {
+	const lane = lanes.get(name), target = turn.from ? (home ?? turn.target) : turn.target;
+	if (!lane || !target || turn.handback || turn.bookkeeping || target === `lane:${name}` || openLaneRow(laneRows, target, name, n => lanes.get(n))) return;
 	// The lane's report times come from config.now(), so the row's moment does too.
 	const id = laneWorkId(name, Date.parse(now()));
 	laneRows.set(`${target}|${name}`, id);
@@ -311,7 +309,7 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				// A session key the registry does not hold has no turn here: main's turn is never taken for it.
 				const turns = typeof b.session === "string" && b.session && b.session !== MAIN ? convs.get(b.session)?.queue : queue;
 				const asking = b.escalation || peer || !turns ? undefined : turns.current();
-				const origin = { home, asking: asking?.target, askingMessage: asking?.replyTo, isWork: (id: string) => Boolean(discord.channels.work[id]), threadParent: (id: string) => discord.channels.threads[id]?.parent };
+				const origin = { home, asking: asking?.from ? primaryTarget(conv) : asking?.target, askingMessage: asking?.from ? undefined : asking?.replyTo, isWork: (id: string) => Boolean(discord.channels.work[id]), threadParent: (id: string) => discord.channels.threads[id]?.parent };
 				const place = lanePlace({ ...origin, discordForWeb: postSettings().web_lanes });
 				const lane = launch(String(b.name), String(b.cwd), String(b.brief ?? ""), b.model, b.worker_model ? String(b.worker_model) : undefined, asked, String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode);
 				// Started from the web: it lives in the web (its session conversation, notices and push), with no Discord channel.
@@ -335,7 +333,7 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 					if (homeName) lane.homeName = homeName;
 					persist(lane);
 				}
-				if (asking) laneRow(asking, lane.name);
+				if (asking) laneRow(asking, lane.name, primaryTarget(conv));
 				// Work the owner started from a work channel or a thread is answered in the lane's thread, where its reports will come.
 				// Work another session handed over (`from`) keeps its target, so its workers and answer go back to that session
 				// (2026-11-11: a conversation session's handed fixes were answered in the new lane's conversation).
@@ -349,9 +347,10 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				const b = await body(req);
 				sendToLane(parts[2], String(b.text ?? ""));
 				// Sent in a turn the owner started, this carries his word to the session: its card waits on him no longer. Any other turn's message leaves it open.
-				const turn = (convs.get(String(b.session))?.queue ?? queue).current();
+				const conv = typeof b.session === "string" && b.session ? b.session : MAIN;
+				const turn = (convs.get(conv)?.queue ?? queue).current();
 				if (turn?.target && !turn.done) closeLaneCards(parts[2]);
-				if (turn) laneRow(turn, parts[2]!);
+				if (turn) laneRow(turn, parts[2]!, primaryTarget(conv));
 				return json({ ok: true });
 			}
 			if (req.method === "POST" && parts[3] === "restart") {

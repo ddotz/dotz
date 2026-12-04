@@ -49,7 +49,7 @@ export function closeHanded(open: readonly Prompt[], p: Prompt, linksOf: (p: Pro
 export function closeIdless(open: readonly Prompt[], p: Prompt, linksOf: (p: Prompt) => WorkLink[], work: readonly WorkRow[], nudge: boolean): void {
 	const runs = new Set(work.filter(w => w.status === "running" || w.status === "stalled").map(w => w.id));
 	for (const d of open) {
-		if (d.target !== p.target || d.replyTo || d.at > p.at) continue;
+		if (d.target !== p.target || d.from !== p.from || d.replyTo || d.at > p.at) continue;
 		const ls = linksOf(d).filter(l => !l.delivered && !l.cancelled);
 		if (d.retry ? nudge && !ls.length : ls.length > 0 && !ls.some(l => runs.has(l.id)) && (nudge || ls.some(l => p.text.includes(l.id)))) d.done = true;
 	}
