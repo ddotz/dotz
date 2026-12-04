@@ -18,7 +18,6 @@ body { display: flow-root; }
   .appbar .ib { width: 32px; height: 32px; }
   /* usage lives in the sidebar's lower row here (#sf-usage); the top bar copy is for the phone only */
   .appbar .ustrip { display: none; }
-  /* brand header row: brand button on the left and sidebar panel toggle on the right, keeping sidebar controls visually separated from main #back */
   .side-head { display: flex; align-items: center; gap: var(--sp-1); width: 100%; min-width: 0; }
   .brand { display: flex; flex: 1; align-items: center; gap: var(--sp-2); min-width: 0; width: auto; height: 40px; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-ctl); background: transparent; color: inherit; font: 600 15px/20px var(--font); letter-spacing: 0; text-align: left; }
   @media (hover: hover) { .brand:hover { background: var(--hover); } }
@@ -48,7 +47,6 @@ body { display: flow-root; }
   .sf-row.warn .sf-v { color: var(--warn); }
   .sf-row.warn .sf-bar i { background: var(--warn); }
   .sf-ring { display: none; }
-  /* sidebar panel toggle sits inside the sidebar header row (#brand right end), separated from main column #back */
   .side-tog { position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-ctl); background: transparent; color: var(--fg-3); }
   @media (hover: hover) { .side-tog:hover { background: var(--hover); color: var(--fg); } }
   .side-tog .ic { width: 16px; height: 16px; }

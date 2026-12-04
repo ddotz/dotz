@@ -31,7 +31,6 @@ screenHooks("update", { enter: updateEnter });
 screenHooks("runtime", { enter: runtimeEnter });
 screenHooks("custom", { enter: customEnter });
 
-/* the 설정 row and state for 연결된 기기 (full screen lazy-loads from 25-settings-devices.js) */
 const DEV = { items: null, fail: "", asked: false };
 async function loadDevices() {
   DEV.asked = true;

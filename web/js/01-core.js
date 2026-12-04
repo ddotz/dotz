@@ -360,7 +360,6 @@ const num = n => Number(n || 0).toLocaleString(TX_LOCALE);
 // JSON kept in localStorage, or `fallback` when the key is missing, unparsable or storage is blocked.
 const lsJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key) || "null") ?? fallback; } catch { return fallback; } };
 
-// Lazy-load low-frequency feature chunks (/app-chunk/<name>.js and optional .css), cached per chunk name.
 const APP_CHUNKS_LOADED = new Map();
 const APP_CHUNKS_READY = new Set();
 function loadChunk(name) {
@@ -388,7 +387,6 @@ function loadChunk(name) {
   APP_CHUNKS_LOADED.set(name, p);
   return p;
 }
-// Shared lightweight UI helpers used across core screens (settings, drafts, replies, comments) and lazy app chunks.
 const KK_KEY = "i:kakao";
 const kkItem = it => !!it && (it.key === KK_KEY || !!it.kk);
 const appFail = (e, what) => { const m = String((e && e.message) || ""); return !m || /^(offline|failed to fetch|load failed|networkerror.*)$/i.test(m) ? TX("mon.cm.fail_net", { what }) : m; };
@@ -442,7 +440,7 @@ if (typeof document !== "undefined" && document.body && typeof MutationObserver 
       if (n.nodeType !== 1) continue;
       if (n.matches(".ans-chart[data-chart]") || n.querySelector(".ans-chart[data-chart]")) {
         chartBoot.disconnect();
-        loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(document.body); }).catch(() => { /* retry on next chart mount if needed */ });
+        loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(document.body); }, e => { console.warn(e); chartBoot.observe(document.body, { childList: true, subtree: true }); });
         return;
       }
     }

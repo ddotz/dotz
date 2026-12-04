@@ -54,7 +54,6 @@ export type MailDeps = {
 	requestDraft?: (m: { account?: string; key: string; instruction?: string; headline?: string; body?: string; target: string; thread?: string; messageId?: string; source: string; id: string; subject: string; from?: string; to?: string; cc?: string; replyTo?: string; summary?: string; attachments?: { name: string; size: number }[]; replyFiles?: ReplyFile[] }) => Promise<string>;
 	/** Asked for every new incoming mail that has no usable summary (hub/mail-summary.ts): queues the hub's own summary, never blocks the post. `body` = the text the poster sent. */
 	summarize?: (key: string, hint: { body?: string }) => void;
-	/** Called when a new incoming mail arrives already carrying a usable summary (e.g. deadline extraction). */
 	onSummary?: (key: string) => void;
 	/** Where a new mail goes (hub/routes-mailbox.ts placeMail), asked once per new record; `quiet` / `mute` say which notices to hold back. */ placeMail?: (m: { key: string; source: string; id: string; account?: string; from?: string; to?: string; subject: string; summary?: string; body?: string }) => Placed;
 	now?: () => string;

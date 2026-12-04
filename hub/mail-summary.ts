@@ -31,7 +31,6 @@ export type SummaryDeps = {
 	store: (key: string, summary: string) => boolean;
 	/** The list updates: persist is done, tell the open screens. */
 	changed: (key: string) => void;
-	/** Called after a generated summary is stored (e.g. deadline extraction into the ledger). */
 	onSummary?: (record: MailRecord, summary: string) => void;
 	/** The text of the mail for a record that was posted earlier (mail-files body.html, the 원문 in the inbox log); undefined when none is kept. */
 	bodyOf?: (r: MailRecord) => string | undefined;

@@ -116,12 +116,10 @@ describe("Track B audit improvements", () => {
 				expect(store.list()[0]!.due).toBe("2026-12-09");
 				expect(store.list()[0]!.source).toEqual({ kind: "mail", ref: "workmail-42" });
 
-				// Repeat call must not duplicate
 				const dup = registerMailDeadline(store, { key: rec.key, subject: rec.subject, summary: (rec as any).summary, refDate: new Date(nowMs) });
 				expect(dup.added).toBe(false);
 				expect(store.list().length).toBe(1);
 
-				// Even after owner marks done, same mail ref must not be re-added
 				store.done(store.list()[0]!.id);
 				const afterDone = registerMailDeadline(store, { key: rec.key, subject: rec.subject, summary: (rec as any).summary, refDate: new Date(nowMs) });
 				expect(afterDone.added).toBe(false);
@@ -178,14 +176,12 @@ describe("Track B audit improvements", () => {
 				expect(extra).not.toContain("owner.bak.md");
 				expect(extra).not.toContain("alpha.corrupt-123.md");
 
-				// Many small files must still strictly respect EXTRA_MEMORY_CAP
 				for (let i = 0; i < 12; i++) {
 					writeFileSync(join(mem, `extra-${String(i).padStart(2, "0")}.md`), `# 추가 메모 ${i}\n${"내용".repeat(120)}`);
 				}
 				const bounded = renderExtraMemory(mem);
 				expect(bounded.length).toBeLessThanOrEqual(EXTRA_MEMORY_CAP);
 
-				// recallContract integrates extra memory automatically
 				const pkg = join(import.meta.dir, "..");
 				const rc = recallContract(dir, pkg);
 				expect(rc.text).toContain("project-alpha.md");
@@ -216,7 +212,6 @@ describe("Track B audit improvements", () => {
 				expect(compacted).toContain("사실 1:");
 				expect(compacted).toContain("사실 80:");
 
-				// Already compacted 2-tier file under cap produces no redundant prompt block
 				writeFileSync(ownerFile, compacted);
 				expect(ownerMemoryBlock(ownerFile)).toBe("");
 			} finally {
@@ -370,7 +365,6 @@ describe("Track B audit improvements", () => {
 				await run(v, `go("harness")`);
 				await waitFor(`typeof renderHarness === "function" && !!document.querySelector('#harness [data-id="orch"]')`);
 
-				// Store DOM reference and trigger quiet poll with changed status & summary only
 				await run(v, `window.__orchEl = document.querySelector('#harness [data-id="orch"]')`);
 				orchStatus = "warn";
 				orchSummary = "busy 2 turns";
@@ -387,7 +381,6 @@ describe("Track B audit improvements", () => {
 				})()`);
 				expect(patched).toEqual({ sameNode: true, hasWarnDot: true, summary: "busy 2 turns" });
 
-				// reqSeq race guard: open rules (slow), quickly switch to lessons (fast), then resolve rules late
 				await run(v, `openHSheet("rules")`);
 				await waitFor(`hSel === "rules"`);
 				await run(v, `openHSheet("lessons")`);
@@ -418,30 +411,26 @@ describe("Track B audit improvements", () => {
 					now: () => nowMs,
 				});
 
-				// First [fail] marks doneAt instead of deleting
 				const r1 = await fl.receiveReport("peer-b", { lane: "fleet-r1", title: "원격 작업", text: "[fail] 일시 실패" });
 				expect(r1.status).toBe(200);
 				expect(delivered.length).toBe(1);
-				expect(fl.sent()).toEqual([]); // active list hides completed rows
+				expect(fl.sent()).toEqual([]);
 				const stored1 = JSON.parse(readFileSync(sentFile, "utf8"));
 				expect(stored1).toHaveLength(1);
 				expect(stored1[0].doneAt).toBe(nowMs);
 
-				// 2 hours later, auto-recovery / follow-up [done] still delivers (no 404!)
 				nowMs += 2 * 3_600_000;
 				const r2 = await fl.receiveReport("peer-b", { lane: "fleet-r1", title: "원격 작업", text: "[done] 자동 복구 완료" });
 				expect(r2.status).toBe(200);
 				expect(delivered.length).toBe(2);
 				expect(delivered[1]!.text).toContain("자동 복구 완료");
 
-				// Explicit retire removes immediately
 				const rRetire = await fl.receiveReport("peer-b", { lane: "fleet-r1", event: "retire" });
 				expect(rRetire.status).toBe(200);
 				expect(JSON.parse(readFileSync(sentFile, "utf8"))).toEqual([]);
 				const rAfterRetire = await fl.receiveReport("peer-b", { lane: "fleet-r1", text: "[done] late" });
 				expect(rAfterRetire.status).toBe(404);
 
-				// 24h TTL expiry purges automatically
 				writeFileSync(sentFile, JSON.stringify([{ lane: "fleet-r2", computer: "peer-b", conv: "main", title: "만료 테스트", at: nowMs }]));
 				expect((await fl.receiveReport("peer-b", { lane: "fleet-r2", text: "[done] 완료" })).status).toBe(200);
 				nowMs += SENT_DONE_TTL_MS + 1000;

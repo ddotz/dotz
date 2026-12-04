@@ -20,13 +20,11 @@ function relayProjT(t, p) {
 const relayApi = t => { const [, adapter, ...key] = t.split(":"); return `/api/relay/${enc(adapter)}/${enc(key.join(":"))}`; };
 const relayNorm = x => String(x).replace(/\s+/g, " ").trim();
 function relayOn() { return isRelayT(target) && current === "chat" && !chatList; }
-/** The relay target shown as THE computer right now: its chat on screen, or a snapshot screen opened from it. "" for this computer. */
 function relayCur() { return relayOn() ? relayPc(target) : RELAY.cur; }
-// How each relay screen (the SCREENS relay column, RELAY_VIEWS) draws itself again; hub/relay-views-web.test.ts keeps the keys equal to that column.
 const rvDraw = () => ({ home: renderHome, projects: renderProjects, monitoring: renderMonitoring, settings: renderSettings, chat: () => { convRepaint(); } });
 function rvEnsure(cb) {
   if (typeof rvPaint === "function") return cb ? cb() : Promise.resolve();
-  return loadChunk("relay").then(() => (cb ? cb() : undefined)).catch(() => { /* relay chunk failed to load: leave screen clean */ });
+  return loadChunk("relay").then(() => (cb ? cb() : undefined)).catch(e => { toast(e.message, true); });
 }
 async function relayShow(t, name, view, project) {
   relayPick(t, name);

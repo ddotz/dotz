@@ -151,7 +151,6 @@ export type BriefContext = {
 };
 type BriefMailInput = Pick<MailRecord, "key" | "source" | "subject" | "from" | "at" | "dir" | "reply" | "summary" | "preview" | "needsReply" | "noReply" | "suggest">;
 
-/** Builds a unified morning-brief context from all mail sources in mail-conversations.json (last 24h) and open/due items in ledger.json. */
 export function briefContext(today: string, opts: { now?: number; mails?: readonly BriefMailInput[]; ledgerItems?: readonly LedgerItem[] } = {}): BriefContext {
 	const now = opts.now ?? Date.now();
 	const cutoff = now - 24 * 3_600_000;

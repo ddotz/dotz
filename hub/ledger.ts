@@ -145,7 +145,6 @@ const cleanSubject = (s: string): string =>
 	s.replace(/^\s*(?:(?:re|fw|fwd|답장|회신|전달)\s*(?:\[\d+\])?\s*[:：]\s*)+/gi, "").replace(/\s+/g, " ").trim().slice(0, 80);
 const normWhat = (s: string): string => s.replace(/\s+/g, "").toLowerCase();
 
-/** Extracts an actionable deadline candidate from a mail's summary, todo lines, body, or subject. Returns undefined for noise or non-actionable mails. */
 export function extractMailDeadline(input: MailDeadlineInput): MailDeadline | undefined {
 	const refDate = input.refDate ?? new Date();
 	const summary = (input.summary ?? "").trim();
@@ -168,7 +167,6 @@ export function extractMailDeadline(input: MailDeadlineInput): MailDeadline | un
 	return undefined;
 }
 
-/** Registers a detected mail deadline into the ledger once per mail ref (or identical open item), preventing duplicates even after completion or cancellation. */
 export function registerMailDeadline(
 	store: Ledger,
 	input: MailDeadlineInput & { key: string; project?: string },

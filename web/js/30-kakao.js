@@ -17,7 +17,7 @@ const KK = {
 };
 const kkViewSet = k => { KK.view = k; kkPaintRooms(); };   // the room-list pill picked: the only write to KK.view from outside this file
 
-/* ---- small helpers (kkDay/kkTime/kkDate/kkListTime/kkSys/kkWho/kkSame/kkDateNode live in 01-core.js) ---- */
+/* ---- small helpers ---- */
 const kkBig = s => { try { return BigInt(s); } catch { return 0n; } };
 const kkGt = (a, b) => kkBig(a) > kkBig(b);
 // What a message that is not plain text says (KakaoTalk's type codes). A reply (26) carries its own text.
@@ -389,7 +389,6 @@ async function kkAnalyze(d, btn, paint) {
   }
 }
 
-// Same author and same minute (and neither is a system line): the time sits under the last bubble of the run, not every one.
 const kkKindLine = r => (r.kind === "group" || r.kind === "multi" ? TX("apps.kk.kind.group") : r.kind === "direct" || r.kind === "dm" ? TX("apps.kk.kind.direct") : r.kind === "open" ? TX("apps.kk.kind.open") : "");
 // Under a room's name: the hub's hint (the newest message, else the member count); a room without one says its kind.
 // The group mark sits after the name (the prototype's "단체"); a room without a last line says what kind it is.

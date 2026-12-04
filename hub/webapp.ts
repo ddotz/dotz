@@ -106,13 +106,11 @@ export function webBuild(): string {
 }
 
 // The joined text, re-read only when a file changed (name list + sizes + mtimes), so an edit shows on the next load.
-// Low-frequency screens (APP_CHUNKS) stay out of initial /app.js and /app.css and load on demand via /app-chunk/<name>.(js|css).
 export function bundle(kind: Kind): { text: string; etag: string } {
 	const v = i18nView();
 	const key = kind === "js" ? `${filesKey("js")}#${filesKey("css")}#${v.key}` : filesKey(kind);
 	const hit = cache[kind];
 	if (hit && hit.key === key) return hit;
-	// WEB_BUILD and the catalog (I18N_LANG, I18N) stay on lines 2 and 3 right after "use strict", matching existing contracts.
 	const raw = joined(kind, coreFiles(kind));
 	const text =
 		kind === "js"

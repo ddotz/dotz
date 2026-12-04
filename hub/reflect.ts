@@ -421,7 +421,6 @@ export const repeatedLessons = (text: string, corrections: readonly string[]): s
 const OWNER_COMPACT_HEADER_CORE = "## 핵심 불변 규칙";
 const OWNER_COMPACT_HEADER_RECENT = "## 최근 동향";
 
-/** Deterministically compacts an oversized owner.md into a 2-tier layout (pinned core invariants + recent updates) under `maxChars`. */
 export function compactOwnerMemory(text: string, maxChars = OWNER_CAP): string {
 	const { core, recent } = splitOwnerTiers(text);
 	const dedup = (xs: readonly string[]) => [...new Set(xs.map(l => l.trim()).filter(Boolean))];
@@ -453,7 +452,6 @@ export function compactOwnerMemory(text: string, maxChars = OWNER_CAP): string {
 	return `${OWNER_COMPACT_HEADER_CORE}\n${keepCore.join("\n")}\n\n${OWNER_COMPACT_HEADER_RECENT}\n${keepRecent.join("\n")}`.trim();
 }
 
-/** Nightly prompt block asking reflect to maintain and compact owner.md in the 2-tier structure when oversized or unstructured. */
 export function ownerMemoryBlock(ownerPath = paths.owner, maxChars = OWNER_CAP): string {
 	if (!existsSync(ownerPath)) return "";
 	const text = readFileSync(ownerPath, "utf8");

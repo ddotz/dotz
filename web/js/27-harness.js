@@ -198,7 +198,6 @@ function hTopoSig() {
   ]);
 }
 
-// Background 15s poll: when topology and view mode are unchanged, patch each node's status dot, summary text and aria-label in place instead of rebuilding the DOM and SVG.
 function hTryPatchHarness() {
   if (!hMapBox || !hMapBox.isConnected || !hNodeEls.size || hOnlyOn()) return false;
   hUse();

@@ -1,4 +1,4 @@
-/* ---------- 구성: 기능 보기 (what the owner added, by implementation form; data from /api/features; FC_NOTE lives in 01-core.js) ---------- */
+/* ---------- 구성: 기능 보기 (what the owner added, by implementation form; data from /api/features) ---------- */
 const FC_STR = { enforced: TX("system.str.enforced"), advisory: TX("system.str.advisory") };
 // Extensions installed for another harness are not loaded by the one running dotz: they leave every count and stage card
 // and sit in one folded "이 하네스에선 꺼짐" group at the end of the list.

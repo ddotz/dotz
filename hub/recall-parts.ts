@@ -103,7 +103,6 @@ export function renderState(raw: string, path: string, max = STATE_CAP, now = Da
 const CORE_HEADING = /^##\s*(?:핵심\s*불변\s*규칙|핵심\s*규칙|core(?:\s+invariants?)?)\b/i;
 const RECENT_HEADING = /^##\s*(?:최근\s*동향|최근\s*맥락|recent(?:\s+updates?)?)\b/i;
 
-/** Splits owner.md into top core lines and bottom recent lines, honoring explicit 2-tier headings when present. */
 export function splitOwnerTiers(text: string): { structured: boolean; core: string[]; recent: string[]; total: number } {
 	const lines = text.replace(/\r\n?/g, "\n").split("\n").filter(line => line.trim());
 	const coreIdx = lines.findIndex(l => CORE_HEADING.test(l.trim()));
@@ -141,8 +140,6 @@ function takeTail(lines: readonly string[], budget: number): string[] {
 	return picked.reverse();
 }
 
-// owner.md grows over time: over `max` characters, keep a 2-tier view — pinned top core invariants (~1500 chars) +
-// newest recent updates (~1500 chars) — so durable early facts are never silently truncated when recent lines accumulate.
 export function newestLines(text: string, path: string, max = OWNER_CAP): string {
 	if (text.length <= max) return text;
 	const { core, recent, total } = splitOwnerTiers(text);
@@ -176,11 +173,8 @@ const SKIP_MEMORY = new Set(["owner.md", "boundaries.md", "observations.md"]);
 const BACKUP_MEMORY = /(?:^|\.)(?:bak|backup|old|tmp|orig|swp|corrupt)(?:[.-]|$)|~\.md$|\.20\d{2}-\d{2}-\d{2}\.md$/i;
 const formatSize = (bytes: number): string => (bytes < 1024 ? `${bytes}B` : `${(bytes / 1024).toFixed(1)}KB`);
 
-/**
- * Renders an index (1-line summary per file) and full content of small (<=2KB) extra `memory/*.md` files
- * (excluding owner.md, boundaries.md, observations.md and backup/corrupt files), strictly bounded to `maxChars`
- * (~300-500 tokens max per turn).
- */
+const isFsNoise = (e: unknown): boolean => typeof e === "object" && e !== null && ["ENOENT", "EACCES", "ENOTDIR"].includes(String((e as { code?: unknown }).code ?? ""));
+
 export function renderExtraMemory(memoryDir: string, opts: { maxChars?: number; smallBytes?: number } = {}): string {
 	const maxChars = opts.maxChars ?? EXTRA_MEMORY_CAP;
 	const smallBytes = opts.smallBytes ?? EXTRA_MEMORY_SMALL_BYTES;
@@ -188,9 +182,9 @@ export function renderExtraMemory(memoryDir: string, opts: { maxChars?: number; 
 	let names: string[];
 	try {
 		names = readdirSync(memoryDir).filter(n => n.endsWith(".md") && !SKIP_MEMORY.has(n.toLowerCase()) && !BACKUP_MEMORY.test(n)).sort();
-	} catch {
-		// unreadable memory folder: leave extra memory empty
-		return "";
+	} catch (e) {
+		if (isFsNoise(e)) return "";
+		throw e;
 	}
 	if (!names.length) return "";
 	const entries: { name: string; bytes: number; summary: string; content?: string }[] = [];
@@ -203,9 +197,9 @@ export function renderExtraMemory(memoryDir: string, opts: { maxChars?: number; 
 			if (!raw) continue;
 			const first = (raw.split("\n").find(l => l.trim()) ?? "").replace(/^#+\s*/, "").replace(/\s+/g, " ").trim().slice(0, 80);
 			entries.push({ name, bytes: st.size, summary: first || "(empty)", ...(st.size <= smallBytes ? { content: raw } : {}) });
-		} catch {
-			// skip unreadable or vanished memory file
-			continue;
+		} catch (e) {
+			if (isFsNoise(e)) continue;
+			throw e;
 		}
 	}
 	if (!entries.length) return "";

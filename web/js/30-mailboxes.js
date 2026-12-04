@@ -34,8 +34,8 @@ const mxsGo = (scr, box = MX.box, acct = MX.acct) => go("monitoring", `${MX.key}
 const mxChain = hash => (MX.scr && MON.sel === MX.key ? [hash.slice(0, hash.lastIndexOf("/")), hash] : [hash]);
 const mxsName = () => (MON.sel === MX.key && MX.scr ? (MX.scr === "set" ? TX("mail.box.settings") : TX("mail.box.add")) : "");
 const mxsBack = () => { if (current !== "monitoring" || !MX.it || !MX.scr) return false; mxsGo(""); return true; };
-const mxNew = () => loadChunk("mailboxes-set").then(() => { if (typeof mxOpenNew === "function") mxOpenNew(); }, () => {});
-const mxSet = id => loadChunk("mailboxes-set").then(() => { if (typeof mxOpenSet === "function") mxOpenSet(id); }, () => {});
+const mxNew = () => loadChunk("mailboxes-set").then(() => { if (typeof mxOpenNew === "function") mxOpenNew(); }, e => toast(e.message, true));
+const mxSet = id => loadChunk("mailboxes-set").then(() => { if (typeof mxOpenSet === "function") mxOpenSet(id); }, e => toast(e.message, true));
 
 /* ---- the one app ---- */
 // Every `app === "mail"` instance of monItems becomes one: mails and notices together, the counts added, `inst` the first one's. A peer's mail is not here (pqMerge adds it later).

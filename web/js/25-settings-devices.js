@@ -1,5 +1,5 @@
 // 설정 → 연결된 기기 (패스키): the browsers paired for web.access = "cloudflare" (hub/devices.ts: GET /api/devices, PATCH/DELETE /api/devices/<id>,
-// POST /api/devices/code). DEV, loadDevices and devicesRow stay in 22-settings-pages.js so the 설정 row paints before this screen lazy-loads.
+// POST /api/devices/code). The settings entry shows only when that list answers, which it does only in cloudflare mode; other installs never see it.
 // A row opens a dialog to rename or unpair the device; "새 기기 연결" explains the /pair flow and can make a code right here.
 // This year's date drops the year ("9월 30일") so the line under the name stays on one line on a phone; an older one keeps it.
 const dvDate = iso => {

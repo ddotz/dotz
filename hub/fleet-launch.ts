@@ -5,7 +5,7 @@
 // A project is the same on two computers when `normRepo` of their `origin` is the same; a folder without a git origin stays where it is.
 // Everything outside (fleet rows, git, fetch, pair, token, clock, data dir, delivery) is injected, so tests run two gateways in one process.
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, log as hubLog, writeAtomic } from "./config.ts";
 import { FLEET_V, type Computer, type FleetRow } from "./fleet.ts";
@@ -147,7 +147,7 @@ export function createFleetLaunch(deps: FleetLaunchDeps): FleetLaunch {
 	const reports = new Set<Promise<void>>();
 	const secretIn = deps.secretIn ?? (async (text: string, known: Array<string | undefined>) => (await import("../extension/peer-secrets.ts")).secretIn(text, known));
 
-	// --- what this computer sent where (active rows appear in the sheet; finished rows stay with doneAt for 24h TTL or until explicit retire) ---
+	// --- what this computer sent where (the sheet shows it; dropped when the session's final report arrives) ---
 	const sentFile = () => join(dataDir(), "fleet-sent.json");
 	const validRow = (r: unknown): r is SentRow =>
 		!!r &&
@@ -158,14 +158,17 @@ export function createFleetLaunch(deps: FleetLaunchDeps): FleetLaunch {
 		typeof (r as SentRow).at === "number" &&
 		((r as SentRow).doneAt === undefined || typeof (r as SentRow).doneAt === "number");
 	function readAllSent(): SentRow[] {
+		const file = sentFile();
+		if (!existsSync(file)) return [];
+		let rows: unknown;
 		try {
-			const rows = JSON.parse(readFileSync(sentFile(), "utf8")) as unknown;
-			const t = now();
-			return (Array.isArray(rows) ? rows : []).filter(validRow).filter(r => r.doneAt === undefined || t - r.doneAt < SENT_DONE_TTL_MS);
-		} catch {
-			// missing or corrupt fleet-sent.json: start from empty list
-			return [];
+			rows = JSON.parse(readFileSync(file, "utf8")) as unknown;
+		} catch (e) {
+			if (e instanceof SyntaxError || (typeof e === "object" && e !== null && (e as { code?: unknown }).code === "ENOENT")) return [];
+			throw e;
 		}
+		const t = now();
+		return (Array.isArray(rows) ? rows : []).filter(validRow).filter(r => r.doneAt === undefined || t - r.doneAt < SENT_DONE_TTL_MS);
 	}
 	const sent = (): SentRow[] => readAllSent().filter(r => r.doneAt === undefined);
 	const saveSent = (rows: SentRow[]): void => {

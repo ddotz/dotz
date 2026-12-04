@@ -621,7 +621,7 @@ function monChronoNodes(it, names) {
   if (withMails) {
     if (MX.scr) {
       if (typeof mxScreen === "function") return mxScreen();
-      loadChunk("mailboxes-set").then(() => { MON.sig = ""; renderMonitoring(); }, () => {});
+      loadChunk("mailboxes-set").then(() => { MON.sig = ""; renderMonitoring(); }, e => toast(e.message, true));
       return [];
     }
     return [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(t => MAILS.has(t) && mf[2](MAILS.get(t), t)))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
@@ -836,7 +836,7 @@ function renderMonitoring() {
   const kakao = kkItem(sel);
   const cm = !kakao && sel && typeof cmAppOf === "function" ? cmAppOf(sel.key) : "";
   if (typeof kkMode === "function") kkMode(kakao, kakao && !MON.list, kakao ? sel.pc : null);
-  else if (kakao) loadChunk("kakao").then(() => { MON.kkHead = ""; renderMonitoring(); }, () => {});
+  else if (kakao) loadChunk("kakao").then(() => { MON.kkHead = ""; renderMonitoring(); }, e => toast(e.message, true));
   if (typeof cmMode === "function") cmMode(cm, !!cm && !MON.list, cm ? sel.pc : null);
   const web = appsMonPaint(sel);
   mailLand(sel); mxPaint(sel);

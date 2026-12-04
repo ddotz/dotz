@@ -181,7 +181,7 @@ function go(name, tgt) {
       const h2 = SCREEN_HOOKS[name]?.hash?.(tgt);
       if (h2) navSync(name, h2);
       SCREEN_HOOKS[name]?.enter?.(tgt);
-    }).catch(() => { /* chunk load failed: loading state stays visible for retry */ });
+    }).catch(e => { toast(e.message, true); });
   } else SCREEN_HOOKS[name]?.enter?.(tgt);   // the screen's own file draws it and asks for its data (screenHooks in 03-screens.js)
   // No screen is empty on its first frame: one whose loader has not drawn yet (사용량, 컨텍스트, 구성 ...) says so, and the loader replaces this line.
   const body = $(`#v-${name} > #${name}`);

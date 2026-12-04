@@ -21,7 +21,6 @@ const loggedBody = (key: string): string | undefined => {
 };
 const bodyOf = (r: MailRecord): string | undefined => storedBodyText(r.key) ?? loggedBody(r.key);
 
-/** Inspects a recorded incoming mail for an actionable deadline and registers it in the ledger once. */
 export function registerMailDeadlineForKey(key: string, summaryOverride?: string): boolean {
 	const r = mailByKey(key);
 	if (!r || r.dir === "out") return false;

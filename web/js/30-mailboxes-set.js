@@ -13,7 +13,6 @@ const mxsFind = (app, id) => { const a = MX.accts.get(app); return a ? a.byId.ge
 const mxsList = (o, path) => path.split(".").reduce((x, k) => x[k], o);
 const mxsMails = (a, b) => [...MX.of].filter(([t, k]) => k === a.key && mxBoxOf(t) === b).map(([t]) => t);
 const mxsBlank = acct => ({ acct, step: "start", name: "", icon: "folder", mode: "ask", conds: { from: [], subj: [], body: [] }, judge: { on: false, text: "" }, how: "", greets: [], folders: [], bans: [], keys: [], count: 0, bring: false, copied: "", busy: false });
-// mxsGo, mxChain, mxsName and mxsBack live in 30-mailboxes.js so routing stays synchronous while this screen lazy-loads.
 function mxsEnter(scr, note = "", box, acct) { MXS.note = note; MXS.open = ""; MXS.add = ""; MXS.blank = 0; MXS.reply = ""; MXS.more.clear(); MXS.tone.clear(); MXS.d = null; MXS.sug = null; MXS.sugFor = ""; mxsGo(scr, box, acct); }
 // box "n:<name>" (the merged entry) opens the first account's box of that name.
 function mxOpenSet(id) {
