@@ -116,4 +116,14 @@ describe("web terminal route", () => {
 		expect(text).toContain("first");
 		await reader.cancel();
 	});
+
+	test("reconnecting the stream with new cols/rows resizes the running PTY", async () => {
+		const host = make(`trap 'printf "SZ:%s\\n" "$(stty size)"' WINCH; printf 'READY\\n'; while :; do sleep 1; done`);
+		host.start(100, 30);
+		await until(host, a => a.includes("READY"));
+		const res = (await ptyRoute(new Request("http://hub.test/api/pty/stream?cols=44&rows=18", { headers: { host: "hub.test" } }), url("/api/pty/stream?cols=44&rows=18"), host))!;
+		const seen = await until(host, a => a.includes("SZ:18 44"));
+		expect(seen).toContain("SZ:18 44");
+		await res.body!.cancel();
+	});
 });

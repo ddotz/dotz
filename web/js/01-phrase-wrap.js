@@ -66,7 +66,7 @@ const WPH_COPY = [".sup", ".note", ".empty", ".hc-none", ".bell-none", ".dr-none
 const WPH_SKIP = ["pre", "code", "kbd", "samp", "textarea", "input", "select", "svg", "a", "[contenteditable]", ".btn", ".chip", ".tag", ".mb", ".mb-txt", ".tv-body",
   ".clamp", "[class*='clamp']", ".ntf .bd2", ".ml-snip", ".qt", ".lg-q", ".lb", ".pj-sc .tx", ".hm-n .s", ".hm-sh .s", ".wh", ".rq-orig", ".md", ".ds-t", ".dc-q", ".dc-ds",
   ".mr-sum", ".dr-ob", ".kk-lp-t", ".kk-lp-d", ".fr-sum", ".rc-title", ".mt-head .sup", ".ended .sup", ".sh-t .sup", ".rq-text", ".dc-dr-b", ".dr-body", ".tq-tx", ".ra-other-tx",
-  ".dr-sub", ".dc-dr-v", ".wph", "#tl"].join(", ");
+  ".dr-sub", ".dc-dr-v", ".wph", "#tl", "style", "script", ".xterm", ".sh-term"].join(", ");
 
 function phraseFrag(tree) {
   const box = (into, text) => { const b = document.createElement("span"); b.className = "wph"; if (text) b.append(text); into.append(b); return b; };
@@ -93,7 +93,7 @@ function phraseText(t) {
   const s = t.data;
   if (s.length < 12 || !/\S\s+\S/.test(s)) return;
   const p = t.parentElement;
-  if (!p || !p.closest(WPH_COPY) || p.closest(WPH_SKIP)) return;
+  if (!p || WPH_PRUNE.has(p.nodeName) || !p.closest(WPH_COPY) || p.closest(WPH_SKIP)) return;
   const tree = phraseTree(s.trim());
   if (!tree) return;
   const lead = s.match(/^\s*/)[0], tail = s.slice(lead.length).match(/\s*$/)[0];
@@ -106,9 +106,9 @@ function phraseText(t) {
 const WPH_PRUNE = new Set(["PRE", "CODE", "TEXTAREA", "INPUT", "SELECT", "SCRIPT", "STYLE", "svg", "A"]);
 function phraseIn(n) {
   if (n.nodeType === 3) { if (n.isConnected) phraseText(n); return; }
-  if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || n.classList.contains("wph")) return;
+  if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || n.classList.contains("wph") || n.classList.contains("xterm") || n.classList.contains("sh-term")) return;
   const w = document.createTreeWalker(n, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode: x => x.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : WPH_PRUNE.has(x.nodeName) || x.classList.contains("wph") || x.classList.contains("mb") || x.classList.contains("mb-txt") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP });
+    { acceptNode: x => x.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : WPH_PRUNE.has(x.nodeName) || x.classList.contains("wph") || x.classList.contains("mb") || x.classList.contains("mb-txt") || x.classList.contains("xterm") || x.classList.contains("sh-term") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP });
   const ts = [];
   for (let t; (t = w.nextNode());) ts.push(t);
   for (const t of ts) phraseText(t);

@@ -28,7 +28,7 @@
   --seg-track: var(--line); --seg-on: var(--card);
   --scrim: rgb(0 0 0 / .4);
   /* terminal panel: dark in both themes */
-  --tb: #101012; --tf: #e6e6ea; --td: #8d8d96; --tl2: #2b2b30; --tok: #4ade80; --terr: #ff7b7b; --tac: #a9a9ff;
+  --tb: #101012; --tf: #f0f1f5; --td: #8d8d96; --tl2: #2b2b30; --tok: #4ade80; --terr: #ff7b7b; --tac: #7aa2ff;
 
   /* type scale (web/DESIGN.md Type): every screen uses a step, never a one-off size */
   --fs-page: 22px; --lh-page: 30px;          /* page title in the top bar */

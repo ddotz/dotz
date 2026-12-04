@@ -96,13 +96,13 @@ export class PtyHost {
 		if (this.alive) this.proc!.kill();
 	}
 
-	async restart(): Promise<void> {
+	async restart(cols?: number, rows?: number): Promise<void> {
 		const proc = this.proc;
 		if (proc && this.alive) {
 			proc.kill();
 			await Promise.race([proc.exited, Bun.sleep(2000)]);
 		}
-		this.start();
+		this.start(cols, rows);
 	}
 }
 
@@ -122,7 +122,10 @@ export async function ptyRoute(req: Request, url: URL, host: PtyHost = sharedHos
 	if (!sameOrigin(req)) return json({ error: "cross-origin request" }, 403);
 	const action = url.pathname.slice("/api/pty/".length);
 	if (req.method === "GET" && action === "stream") {
-		host.start(clamp(url.searchParams.get("cols"), 20, 300, 80), clamp(url.searchParams.get("rows"), 5, 120, 24));
+		const cols = clamp(url.searchParams.get("cols"), 20, 300, 80);
+		const rows = clamp(url.searchParams.get("rows"), 5, 120, 24);
+		if (host.alive) host.resize(cols, rows);
+		else host.start(cols, rows);
 		let off = () => {};
 		let ping: ReturnType<typeof setInterval> | undefined;
 		const stop = () => {
@@ -179,7 +182,10 @@ export async function ptyRoute(req: Request, url: URL, host: PtyHost = sharedHos
 		return json({ ok: true });
 	}
 	if (action === "restart") {
-		await host.restart();
+		await host.restart(
+			b.cols !== undefined ? clamp(b.cols, 20, 300, 80) : undefined,
+			b.rows !== undefined ? clamp(b.rows, 5, 120, 24) : undefined,
+		);
 		return json({ ok: true });
 	}
 	return json({ error: "not found" }, 404);

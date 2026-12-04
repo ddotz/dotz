@@ -89,13 +89,24 @@ describe("the web terminal is a real terminal, in a headless browser", () => {
 			words: document.querySelector("dialog.shell").textContent.includes("명령어") || document.querySelector("dialog.shell").textContent.includes("실행"),
 			dlgW: Math.round(document.querySelector("dialog.shell").getBoundingClientRect().width), dlgH: Math.round(document.querySelector("dialog.shell").getBoundingClientRect().height),
 			termH: Math.round(document.querySelector(".sh-term").getBoundingClientRect().height), focused: document.activeElement === document.querySelector(".xterm-helper-textarea"),
-			font: getComputedStyle(document.querySelector(".xterm-rows")).fontFamily, cols: SH.term.cols, rows: SH.term.rows, title: document.querySelector(".dtitle").textContent })`) as string);
-		expect(m).toMatchObject({ xterm: true, cmd: false, keys: false, words: false, focused: true });
+			font: getComputedStyle(document.querySelector(".xterm-rows")).fontFamily,
+			color: getComputedStyle(document.querySelector(".xterm-rows")).color,
+			styleRules: [...document.querySelectorAll(".xterm style")].map(s => s.sheet ? s.sheet.cssRules.length : 0),
+			wphInXterm: document.querySelectorAll(".xterm .wph").length,
+			taAc: document.querySelector(".xterm-helper-textarea").getAttribute("autocomplete"),
+			taSpell: document.querySelector(".xterm-helper-textarea").getAttribute("spellcheck"),
+			cols: SH.term.cols, rows: SH.term.rows, title: document.querySelector(".dtitle").textContent })`) as string);
+		expect(m).toMatchObject({ xterm: true, cmd: false, keys: false, words: false, focused: true, wphInXterm: 0, taAc: "off", taSpell: "false" });
 		expect(m.font).toMatch(/mono|Menlo|SF/i);
+		expect(m.color).toBe("rgb(240, 241, 245)");
+		expect(m.styleRules.length).toBeGreaterThan(0);
+		expect(m.styleRules.every((n: number) => n > 0)).toBe(true);
 		expect(m.dlgW).toBeLessThanOrEqual(840);
 		expect(m.termH).toBeGreaterThan(m.dlgH * 0.8);   // the terminal takes the sheet's height
 		expect(m.cols).toBeGreaterThan(60);
 		expect(m.title).toStartWith("터미널 ·");
+		const cancelPrevented = await v.evaluate(`(() => { const ev = new Event("cancel", { cancelable: true }); document.querySelector("dialog.shell").dispatchEvent(ev); return ev.defaultPrevented && !!document.querySelector("dialog.shell"); })()`);
+		expect(cancelPrevented).toBe(true);
 		await settled(v);
 	}, 90_000);
 
@@ -137,12 +148,14 @@ describe("the web terminal is a real terminal, in a headless browser", () => {
 		const v = await open(390, 844);
 		await touchOn(v);
 		await openTerm(v);
-		const m = JSON.parse(await v.evaluate(`JSON.stringify({ keys: [...document.querySelectorAll(".sh-keys .sh-k")].map(b => b.textContent), cmd: !!document.querySelector(".sh-cmd, .sh-run"), sw: document.documentElement.scrollWidth, dlgW: Math.round(document.querySelector("dialog.shell").getBoundingClientRect().width), dlgH: Math.round(document.querySelector("dialog.shell").getBoundingClientRect().height), termH: Math.round(document.querySelector(".sh-term").getBoundingClientRect().height), fits: (() => { const k = document.querySelector(".sh-keys"); return k.scrollWidth <= k.clientWidth; })(), minH: Math.min(...[...document.querySelectorAll(".sh-keys .sh-k")].map(b => b.getBoundingClientRect().height)), cols: SH.term.cols })`) as string);
+		const m = JSON.parse(await v.evaluate(`JSON.stringify({ keys: [...document.querySelectorAll(".sh-keys .sh-k")].map(b => b.textContent), syms: [...document.querySelectorAll(".sh-syms .sh-k")].map(b => b.textContent), cmd: !!document.querySelector(".sh-cmd, .sh-run"), sw: document.documentElement.scrollWidth, dlgW: Math.round(document.querySelector("dialog.shell").getBoundingClientRect().width), dlgH: Math.round(document.querySelector("dialog.shell").getBoundingClientRect().height), termH: Math.round(document.querySelector(".sh-term").getBoundingClientRect().height), fits: (() => { const k = document.querySelector(".sh-keys"); return k.scrollWidth <= k.clientWidth; })(), symsFit: (() => { const s = document.querySelector(".sh-syms"); return s.scrollWidth <= s.clientWidth; })(), minH: Math.min(...[...document.querySelectorAll(".sh-bar .sh-k")].map(b => Math.round(b.getBoundingClientRect().height))), cols: SH.term.cols })`) as string);
 		expect(m.keys).toEqual(["Esc", "Tab", "Ctrl", "↑", "↓", "←", "→", "^C", "^D"]);
+		expect(m.syms).toEqual(["/", "-", "|", "~", "_", "붙여넣기"]);
 		expect(m).toMatchObject({ cmd: false, dlgW: 390 });
 		expect(m.sw).toBeLessThanOrEqual(390);
 		expect(m.fits).toBe(true);
-		expect(m.minH).toBeGreaterThanOrEqual(36);
+		expect(m.symsFit).toBe(true);
+		expect(m.minH).toBeGreaterThanOrEqual(44);
 		expect(m.termH).toBeGreaterThan(m.dlgH * 0.6);
 		expect(m.cols).toBeGreaterThanOrEqual(30);
 		await settled(v);
@@ -152,8 +165,10 @@ describe("the web terminal is a real terminal, in a headless browser", () => {
 		await v.evaluate(`document.querySelector(".sh-keys .sh-k:nth-child(3)").click()`);
 		expect(await v.evaluate(`SH.ctrl`)).toBe(true);
 		await v.evaluate(`SH.term.input("d", true)`);
-		await waitUntil(() => typed().length >= 5);
-		expect(typed()).toBe("\x1b[A\x03\x04");
+		await v.evaluate(`document.querySelector(".sh-syms .sh-k:nth-child(1)").click()`);
+		await v.evaluate(`document.querySelector(".sh-syms .sh-k:nth-child(2)").click()`);
+		await waitUntil(() => typed().length >= 7);
+		expect(typed()).toBe("\x1b[A\x03\x04/-");
 		expect(await v.evaluate(`SH.ctrl`)).toBe(false);
 	}, 90_000);
 

@@ -368,18 +368,20 @@
   async function openTerm(id) {
     const x = u().term, sh = openSheet({ title: S.text.terms[id], sub: x.sub, body: '<div class="sh-term ob-xterm"></div><div class="note" id="ob-term-st" role="status"></div>' });
     const st = sh.q("#ob-term-st"), box = sh.q(".sh-term"), ctl = new AbortController();
-    let term = null, queue = Promise.resolve();
-    sh.onclose = () => { ctl.abort(); term?.dispose(); refresh().catch(() => {}); };
+    let term = null, ro = null, queue = Promise.resolve();
+    sh.onclose = () => { ctl.abort(); ro?.disconnect(); term?.dispose(); refresh().catch(() => {}); };
     st.textContent = x.starting;
     try {
       await loadTerm();
-      term = new Terminal({ cursorBlink: true, scrollback: 2000, fontFamily: css("--mono") || "monospace", fontSize: 13, theme: { background: css("--tb"), foreground: css("--tf"), cursor: css("--tac") } });
+      term = new Terminal({ cursorBlink: true, scrollback: 2000, fontFamily: css("--mono") || "monospace", fontSize: 13, lineHeight: 1.25, theme: { background: css("--tb"), foreground: css("--tf"), cursor: css("--tac") } });
       const fit = new FitAddon.FitAddon();
       term.loadAddon(fit); term.open(box); fit.fit();
+      if (term.textarea) term.textarea.setAttribute("autocomplete", "off");
       await api(`/api/setup/term/${id}`, "POST", { cols: term.cols, rows: term.rows });
       term.onData(data => { queue = queue.then(() => api(`/api/setup/term/${id}/input`, "POST", { data })).catch(() => {}); });
       term.onResize(({ cols, rows }) => api(`/api/setup/term/${id}/resize`, "POST", { cols, rows }).catch(() => {}));
-      new ResizeObserver(() => fit.fit()).observe(box);
+      ro = new ResizeObserver(() => fit.fit());
+      ro.observe(box);
       term.focus();
       st.textContent = x.live;
       const r = await fetch(`/api/setup/term/${id}/stream?cols=${term.cols}&rows=${term.rows}`, { signal: ctl.signal, cache: "no-store" });
