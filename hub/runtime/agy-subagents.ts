@@ -6,6 +6,22 @@ import { touchedPath, withTouchedFiles } from "./handover-files.ts";
 type Json = Record<string, unknown>;
 type ToolCall = { name?: unknown; args?: Record<string, unknown> };
 
+export const AGY_SUBAGENT_CTX_WARN_TOKENS = 260_000;
+const CTX_UPDATE_STEP_TOKENS = 10_000;
+
+export function subagentCtxWarnLimit(): number {
+	const raw = Number(process.env.DOTZ_AGY_SUBAGENT_CTX_WARN);
+	return Number.isFinite(raw) && raw > 0 ? raw : AGY_SUBAGENT_CTX_WARN_TOKENS;
+}
+
+export type SubagentCtxAlert = {
+	id: string;
+	convId?: string;
+	description?: string;
+	ctxTokens: number;
+	threshold: number;
+};
+
 export type TrackedSubagent = {
 	id: string;
 	agent?: string;
@@ -17,6 +33,9 @@ export type TrackedSubagent = {
 	mtime?: number;
 	tool?: string;
 	intent?: string;
+	ctxTokens?: number;
+	ctxWarn?: boolean;
+	ctxWarned?: boolean;
 	afterBytes?: number;
 	revivedAtBytes?: number;
 	subAfterBytes?: number;
@@ -125,7 +144,26 @@ export function readTailLines(file: string, maxBytes = 131_072, afterBytes = 0):
 	return { mtime: st.mtimeMs, size: st.size, lines };
 }
 
-export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean): Partial<TrackedSubagent> | undefined {
+export function latestSubagentContextTokens(lines: readonly { raw: string }[]): number | undefined {
+	for (let i = lines.length - 1; i >= 0; i--) {
+		let step: Json;
+		try {
+			step = JSON.parse(lines[i]!.raw);
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+		if (step.type === "CHECKPOINT") return undefined;
+		if (step.type !== "PLANNER_RESPONSE") continue;
+		const input = typeof step.input_tokens === "number" && Number.isFinite(step.input_tokens) ? step.input_tokens : 0;
+		const cr = typeof step.cache_read_tokens === "number" && Number.isFinite(step.cache_read_tokens) ? step.cache_read_tokens : 0;
+		const ctx = input + cr;
+		if (ctx > 0) return ctx;
+	}
+	return undefined;
+}
+
+export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean, ctxWarnLimit = subagentCtxWarnLimit()): Partial<TrackedSubagent> | undefined {
 	if (s.status !== "running") return undefined;
 	if (!s.transcript) return parentHeard ? { status: "done" } : undefined;
 	let st: ReturnType<typeof statSync>;
@@ -141,6 +179,13 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 	s.mtime = st.mtimeMs;
 	const tail = readTailLines(s.transcript);
 	if (!tail) return parentHeard ? { status: "done" } : undefined;
+	const ctxTokens = latestSubagentContextTokens(tail.lines);
+	const ctxWarn = ctxTokens !== undefined && ctxTokens >= ctxWarnLimit;
+	const ctxPatch: Partial<TrackedSubagent> = {
+		...(ctxTokens !== undefined ? { ctxTokens } : {}),
+		...(ctxWarn ? { ctxWarn: true } : {}),
+	};
+	const ctxChanged = ctxTokens !== undefined && (s.ctxTokens === undefined || (ctxWarn && !s.ctxWarn) || Math.abs(ctxTokens - s.ctxTokens) >= CTX_UPDATE_STEP_TOKENS);
 	const openTasks = new Set<string>();
 	for (const { raw } of tail.lines) {
 		let step: Json;
@@ -178,22 +223,22 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean)
 		}
 		if (step.type !== "PLANNER_RESPONSE") continue;
 		const terminal = SUB_TERMINAL[String(step.status ?? "").toUpperCase()];
-		if (terminal) return { status: terminal };
+		if (terminal) return { status: terminal, ...ctxPatch };
 		const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as ToolCall[]) : [];
 		if (calls.length) {
 			const last = calls.at(-1)!;
 			const tool = typeof last.name === "string" ? last.name : undefined;
 			const rawIntent = decodedArg(last.args?.toolSummary);
 			const intent = typeof rawIntent === "string" && rawIntent.trim() ? rawIntent.trim() : undefined;
-			if (parentHeard && tool === "send_message") return { status: "done" };
-			if (tool !== s.tool || intent !== s.intent) return { status: "running", tool, intent };
+			if (parentHeard && tool === "send_message") return { status: "done", ...ctxPatch };
+			if (tool !== s.tool || intent !== s.intent || ctxChanged) return { status: "running", tool, intent, ...ctxPatch };
 			return undefined;
 		}
-		if (parentHeard) return { status: "done" };
-		if (step.status === "DONE" && openTasks.size === 0) return { status: "done" };
-		return undefined;
+		if (parentHeard) return { status: "done", ...ctxPatch };
+		if (step.status === "DONE" && openTasks.size === 0) return { status: "done", ...ctxPatch };
+		return ctxChanged ? { status: "running", ...ctxPatch } : undefined;
 	}
-	return parentHeard ? { status: "done" } : undefined;
+	return parentHeard ? { status: "done", ...ctxPatch } : ctxChanged ? { status: "running", ...ctxPatch } : undefined;
 }
 
 export type ParentScanResult = {
@@ -314,8 +359,10 @@ export function syncAndPollSubagents(
 	claimedConvs: Set<string>,
 	isToolOpen: (id: string) => boolean,
 	state: ParentSubState,
-): { updates: { id: string; status: TrackedSubagent["status"]; name?: string; transcript?: string; tool?: string; intent?: string }[]; ended: string[]; active: number; scanned?: ParentScanResult } {
-	const updates: { id: string; status: TrackedSubagent["status"]; name?: string; transcript?: string; tool?: string; intent?: string }[] = [];
+	ctxWarnLimit = subagentCtxWarnLimit(),
+): { updates: { id: string; status: TrackedSubagent["status"]; name?: string; transcript?: string; tool?: string; intent?: string; ctxTokens?: number; ctxWarn?: boolean }[]; ended: string[]; active: number; scanned?: ParentScanResult; ctxAlerts: SubagentCtxAlert[] } {
+	const updates: { id: string; status: TrackedSubagent["status"]; name?: string; transcript?: string; tool?: string; intent?: string; ctxTokens?: number; ctxWarn?: boolean }[] = [];
+	const ctxAlerts: SubagentCtxAlert[] = [];
 	state.repliedAt ??= new Map();
 	state.createdAt ??= new Map();
 	state.bgTasksDone ??= new Map();
@@ -363,17 +410,30 @@ export function syncAndPollSubagents(
 			ended.push(s.id);
 			continue;
 		}
-		const next = pollSubagentTranscript(s, heard);
+		const next = pollSubagentTranscript(s, heard, ctxWarnLimit);
 		if (next) {
 			if (next.status) s.status = next.status;
 			if (next.tool !== undefined) s.tool = next.tool;
 			if (next.intent !== undefined) s.intent = next.intent;
-			updates.push({ id: s.id, status: s.status, ...(s.tool ? { tool: s.tool } : {}), ...(s.intent ? { intent: s.intent } : {}) });
+			if (next.ctxTokens !== undefined) s.ctxTokens = next.ctxTokens;
+			if (next.ctxWarn) s.ctxWarn = true;
+			updates.push({
+				id: s.id,
+				status: s.status,
+				...(s.tool ? { tool: s.tool } : {}),
+				...(s.intent ? { intent: s.intent } : {}),
+				...(s.ctxTokens !== undefined ? { ctxTokens: s.ctxTokens } : {}),
+				...(s.ctxWarn ? { ctxWarn: true } : {}),
+			});
+			if (s.status === "running" && s.ctxTokens !== undefined && s.ctxTokens >= ctxWarnLimit && !s.ctxWarned) {
+				s.ctxWarned = true;
+				ctxAlerts.push({ id: s.id, ...(s.convId ? { convId: s.convId } : {}), ...(s.description ? { description: s.description } : {}), ctxTokens: s.ctxTokens, threshold: ctxWarnLimit });
+			}
 			if (s.status !== "running") ended.push(s.id);
 		}
 		if (s.status === "running") active++;
 	}
-	return { updates, ended, active, scanned };
+	return { updates, ended, active, scanned, ctxAlerts };
 }
 
 export function readLastCompactionSummary(file: string): string | undefined {

@@ -1,4 +1,5 @@
 import { classifyProviderError } from "../providers.ts";
+import type { BgTaskMeta } from "./agy-bg-tasks.ts";
 import { clipResult, textOf, toolResultText, toolRow } from "./agy-prompt.ts";
 import { subagentToolConvId, type TrackedSubagent } from "./agy-subagents.ts";
 import type { AgentEvent } from "./types.ts";
@@ -37,6 +38,7 @@ export class AgyUpdates {
 	readonly subByConv = new Map<string, string>();
 	readonly claimedConvs = new Set<string>();
 	readonly bgTasks = new Map<string, number>();
+	readonly bgTaskMeta = new Map<string, BgTaskMeta>();
 	readonly daemonTasks = new Set<string>();
 	readonly killedBgTasks = new Set<string>();
 
@@ -228,11 +230,16 @@ export class AgyUpdates {
 						else {
 							this.killedBgTasks.delete(tid);
 							this.bgTasks.set(tid, -1);
+							const command = typeof args?.CommandLine === "string" && args.CommandLine.trim() ? args.CommandLine.trim().slice(0, 120) : undefined;
+							const rawTimeout = Number(args?.NotificationTimeoutSeconds);
+							const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout * 1000 : undefined;
+							this.bgTaskMeta.set(tid, { ...(command ? { command } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
 						}
 					}
 				} else if (tool === "manage_task" && u.status === "completed") {
 					if (String(args?.Action ?? "") === "kill" && typeof args?.TaskId === "string" && args.TaskId) {
 						this.bgTasks.delete(args.TaskId);
+						this.bgTaskMeta.delete(args.TaskId);
 						this.killedBgTasks.add(args.TaskId);
 					}
 				} else if (tool === "manage_subagents" && u.status === "completed") {

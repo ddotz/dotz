@@ -15,6 +15,8 @@ export type OmpRec = {
 	description?: string;
 	resolved_model?: { model_id: string; reasoning_effort?: string };
 	final_response?: string;
+	ctx_tokens?: number;
+	ctx_warn?: boolean;
 };
 
 /** The worker the owner stopped, as the session that runs it is told. */
@@ -159,6 +161,8 @@ export const ompRecs = (subagents: readonly SubagentFile[], source?: string): Om
 			description: s.description || name,
 			...(model ? { resolved_model: model } : {}),
 			...(report ? { final_response: report } : {}),
+			...(s.ctxTokens ? { ctx_tokens: s.ctxTokens } : {}),
+			...(s.ctxWarn ? { ctx_warn: true } : {}),
 		};
 	});
 

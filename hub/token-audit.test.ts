@@ -355,3 +355,25 @@ test("material surfaces unpriced token-only findings over 1M tokens while keepin
 	expect(material({ ...f("캐시 깨짐", 0.5), tokens: 2_000_000 })).toBe(false);
 	expect(material({ ...f("에러 연속", 0), tokens: 0 })).toBe(false);
 });
+
+test("uncompacted subagents over 300K context are aggregated and flagged in findingsOf and material", () => {
+	const mkSub = (name: string, ctxs: number[]) => {
+		const file = join(DATA_DIR, `${name}.jsonl`);
+		const rows = [
+			{ source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: at(0), content: "[Message] sender=01a1a03d-89dd-74a5-a67c-02759cfe1bde task" },
+			...ctxs.map((c, i) => ({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(i + 1), model: "gemini-4-neon-high", input_tokens: 5_000, cache_read_tokens: c - 5_000, output_tokens: 300 })),
+		];
+		writeFileSync(file, `${rows.map(r => JSON.stringify(r)).join("\n")}\n`);
+		return analyze({ file, label: `워커 ${name} [agy]`, child: true, runtime: "agy" }, T0 - 1);
+	};
+	const s1 = mkSub("sub-big-1", [320_000, 350_000, 380_000, 410_000]);
+	const s2 = mkSub("sub-big-2", [310_000, 340_000, 370_000]);
+	const small = mkSub("sub-small", [80_000, 120_000]);
+	const findings = findingsOf([s1, s2, small]);
+	const agg = findings.find(x => x.kind === "대형 하위에이전트" && x.who.includes("서브에이전트 2개"));
+	expect(agg).toBeDefined();
+	expect(agg?.flag).toBe(true);
+	expect(agg?.what).toContain("410K");
+	expect(agg?.tokens).toBeGreaterThan(2_000_000);
+	expect(material(agg!)).toBe(true);
+});

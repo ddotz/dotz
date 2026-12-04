@@ -2,7 +2,7 @@ import { parseSelector } from "./config.ts";
 import { keyedSelector } from "./fallback.ts";
 import { laneLive, laneMode, laneWorkerModel, lanes } from "./lanestate.ts";
 import { ctxView } from "./context.ts";
-import { workersOf, kstClock, formatHeader } from "./lanevis.ts";
+import { workersOf, workerHeaderLabel, kstClock, formatHeader } from "./lanevis.ts";
 import { adapters } from "./runtime/index.ts";
 import { homeChannel } from "./workchannels.ts";
 
@@ -81,4 +81,4 @@ export function laneList(): Array<Record<string, unknown>> {
 }
 
 // The leading line of an owner prompt (see formatHeader); empty when nothing runs.
-export const turnHeader = (): string => formatHeader([...lanes.values()].map(l => ({ name: l.name, status: l.status, workers: workersOf(`lane:${l.name}`).map(w => w.name) })), workersOf("orchestrator").map(w => w.name));
+export const turnHeader = (): string => formatHeader([...lanes.values()].map(l => ({ name: l.name, status: l.status, workers: workersOf(`lane:${l.name}`).map(workerHeaderLabel) })), workersOf("orchestrator").map(workerHeaderLabel));

@@ -43,6 +43,8 @@ const BUST_UNCACHED = 50_000;
 const BIG_CTX = 300_000;
 const SUB_NOTE = 20e6;
 const SUB_FLAG = 50e6;
+const SUB_BIG_STREAK = 5;
+const SUB_BIG_TOKENS_FLAG = 2_000_000;
 const IDLE_OUT = 300;
 const EFFORT_FLAG_TURNS = 5;
 
@@ -387,6 +389,27 @@ export function findingsOf(results: Stats[], exhaust: Exhaust[] = [], asked: (s:
 			});
 		}
 	}
+	const bigSubs = results.filter(s => s.src.child && s.maxCtx > BIG_CTX && s.compactions === 0);
+	if (bigSubs.length) {
+		const bigTokens = bigSubs.reduce((a, s) => a + s.bigTokens, 0);
+		const bigCost = bigSubs.reduce((a, s) => a + s.bigCost, 0);
+		const maxCtx = Math.max(...bigSubs.map(s => s.maxCtx));
+		const maxStreak = Math.max(...bigSubs.map(s => s.maxBigStreak));
+		const top = [...bigSubs].sort((a, b) => b.maxCtx - a.maxCtx).slice(0, 4).map(s => `${s.src.label} 최대 ${K(s.maxCtx)} (${M(s.bigTokens)})`).join(", ");
+		F.push({
+			flag: bigSubs.length >= 2 || maxStreak >= SUB_BIG_STREAK || bigTokens >= SUB_BIG_TOKENS_FLAG,
+			kind: "대형 하위에이전트",
+			who: `서브에이전트 ${bigSubs.length}개`,
+			tip: "서브에이전트 작업 분할·컨텍스트 상한 점검",
+			what: `압축 없이 컨텍스트 >${K(BIG_CTX)} 초과 ${bigSubs.length}개 (최대 ${K(maxCtx)})`,
+			amount: `초과 턴 ${M(bigTokens)} tok, ${usd(bigCost)}`,
+			save: 0,
+			cost: bigCost,
+			tokens: bigTokens,
+			evidence: top,
+			fix: "제안: 260K 상한을 넘는 서브에이전트는 작업을 조사·구현·검증 단계로 나누고 새 워커로 분리",
+		});
+	}
 	// Busts with a known cause in OmO's own log: one note, never the unexplained warning or its escalation.
 	const rebuilds = results.flatMap(s => s.rebuilds);
 	if (rebuilds.length) {
@@ -601,11 +624,14 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 	}
 	const ordered = [...findings].sort((a, b) => Number(b.flag) - Number(a.flag) || b.save - a.save);
 	const sorted = [...results].sort((a, b) => b.tokens - a.tokens);
+	const bigSubs = results.filter(s => s.src.child && s.maxCtx > BIG_CTX && s.compactions === 0);
+	const bigSubTokens = bigSubs.reduce((a, s) => a + s.bigTokens, 0);
 	const report = [
 		`# 토큰 누수 점검 ${today} (KST)`,
 		"",
 		`기간: ${kst(since)} ~ ${kst(now)} KST (${hours}h) · 세션 ${results.length}개 (OmO ${byRt("omo")}, omp ${byRt("omp")}, agy ${byRt("agy")}, Claude ${byRt("claude")}) · 합계 ${M(total)} tok · ${usd(totalCost)} · 캐시 쓰기 ${M(totalCw)} · 분석 ${((Date.now() - t0) / 1000).toFixed(1)}s${opts.dry ? " · dry(기록 안 함)" : ""}`,
 		`7일 중앙값: ${prior.length ? `${M(medTok)} tok / ${usd(medCost)} (${prior.length}일)` : "기록 없음"}`,
+		...(bigSubs.length ? [`서브에이전트 >${K(BIG_CTX)} (압축 0회): ${bigSubs.length}개, 초과 턴 ${M(bigSubTokens)} tok (전체의 ${total ? Math.round((bigSubTokens / total) * 100) : 0}%)`] : []),
 		"",
 		...(ownerUse.sessions ? [msg().doctor.ownerExpensive(ownerUse.sessions, usd(ownerUse.cost)), ""] : []),
 		"모든 항목은 보고만 해요. 자동 적용은 없어요. \"제안\"은 성능 트레이드오프가 없는 것만, 트레이드오프가 있는 후보는 \"보류\"로 따로 표시해요.",

@@ -56,6 +56,8 @@ export type BgWork = {
 	 * gateway's handover below). Nothing is asked of the owner about it. */
 	handled?: boolean;
 	source?: string;
+	ctx_tokens?: number;
+	ctx_warn?: boolean;
 };
 
 /** What 중단 answered: done, or why not (an HTTP status for the route). */
@@ -128,6 +130,8 @@ type Rec = {
 	effective_model?: RecModel;
 	omp?: true;
 	source?: string;
+	ctx_tokens?: number;
+	ctx_warn?: boolean;
 };
 
 const CODE_ROOT = join(import.meta.dir, "..");
@@ -499,7 +503,7 @@ export function createBgWork(deps: BgWorkDeps) {
 		const reason = stopped ? "직접 중단했어요" : status === "failed" ? failureText(error) : "";
 		const files = status === "done" ? resultFiles(report) : [];
 		const links = status === "done" ? resultLinks(report, [folder ?? "", CODE_ROOT]) : [];
-		return { id: r.task_id!, description, status, ...(queued ? { queued } : {}), started_at: started, ...(status === "running" ? {} : { ended_at: ended || started }), ...(folder ? { folder } : {}), ...(error ? { error } : {}), ...(model ? { model } : {}), ...(reason ? { reason } : {}), ...(stopped ? { cancelled: true } : {}), ...(files.length ? { files } : {}), ...(links.length ? { links } : {}), ...(r.source ? { source: r.source } : {}) };
+		return { id: r.task_id!, description, status, ...(queued ? { queued } : {}), started_at: started, ...(status === "running" ? {} : { ended_at: ended || started }), ...(folder ? { folder } : {}), ...(error ? { error } : {}), ...(model ? { model } : {}), ...(reason ? { reason } : {}), ...(stopped ? { cancelled: true } : {}), ...(files.length ? { files } : {}), ...(links.length ? { links } : {}), ...(r.source ? { source: r.source } : {}), ...(r.ctx_tokens ? { ctx_tokens: r.ctx_tokens } : {}), ...(r.ctx_warn ? { ctx_warn: true } : {}) };
 	}
 
 	/** Running work (oldest first), then what finished within the last hour (newest first). */

@@ -127,6 +127,10 @@ async function defaultSampleProcess(pid: number): Promise<{ cpu?: number; stopHo
 	}
 }
 
+export async function sampleProcessTreeCpu(pid: number): Promise<number | undefined> {
+	return (await defaultSampleProcess(pid))?.cpu;
+}
+
 export type FinalGuardDeps = {
 	transcriptFile: () => string | undefined;
 	pid: () => number | undefined;

@@ -68,7 +68,7 @@ export function emitEventActivity(source: string, ev: AgentEvent): void {
 
 // Subagents (task-tool workers) of each agent process, from the runtime's subagent events. Kept as one current list
 // per source (finished ones for 10 min) and streamed whole on every change.
-export type Subagent = { id: string; agent?: string; description?: string; status: "running" | "done" | "failed" | "aborted"; tool?: string; intent?: string; model?: string; thinking?: string; name?: string; started_at: number; updated_at: number };
+export type Subagent = { id: string; agent?: string; description?: string; status: "running" | "done" | "failed" | "aborted"; tool?: string; intent?: string; model?: string; thinking?: string; name?: string; ctxTokens?: number; ctxWarn?: boolean; started_at: number; updated_at: number };
 /** A subagent with the transcript file its runtime reported (server-side only: the page never gets it). */
 export type SubagentFile = Subagent & { transcript?: string };
 const subagents = new Map<string, Map<string, Subagent>>();
@@ -99,6 +99,8 @@ function trackSubagent(source: string, u: SubagentUpdate): void {
 	if (!list) subagents.set(source, (list = new Map()));
 	const prev = list.get(u.id);
 	if (u.transcript) transcripts.set(`${source}\n${u.id}`, u.transcript);
+	const ctxTokens = u.ctxTokens ?? prev?.ctxTokens;
+	const ctxWarn = u.ctxWarn ?? prev?.ctxWarn;
 	const next: Subagent = {
 		id: u.id,
 		agent: u.agent ?? prev?.agent,
@@ -109,6 +111,8 @@ function trackSubagent(source: string, u: SubagentUpdate): void {
 		model: u.model ?? prev?.model,
 		thinking: u.thinking ?? prev?.thinking,
 		name: u.name ?? prev?.name,
+		...(ctxTokens !== undefined ? { ctxTokens } : {}),
+		...(ctxWarn ? { ctxWarn: true } : {}),
 		started_at: prev?.started_at ?? Date.now(),
 		updated_at: Date.now(),
 	};

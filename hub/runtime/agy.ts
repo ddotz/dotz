@@ -13,9 +13,11 @@
 // resumes on agy's default folder exactly as before, and dotz writes or deletes nothing in it. Every other process runs on ~/.gemini with the
 // owner's own plugins (the harness-foundation plugin's guard and done gate when the owner installed it).
 import { join } from "node:path";
+import { log } from "../config.ts";
 import { classifyProviderError } from "../providers.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { createAsyncYield } from "./agy-async-yield.ts";
+import { createBgTaskGuard, type StalledBgTask } from "./agy-bg-tasks.ts";
 import { createFinalGuard, transcriptSize } from "./agy-final-guard.ts";
 import { BORN_IN, fileLoginBlocked, ownerGeminiDir } from "./agy-home.ts";
 import { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, agySystemAppend, installPlugin, mcpServers } from "./agy-launch.ts";
@@ -83,6 +85,12 @@ class AgyProcess implements AgentProcess {
 	private readonly parentSub: ParentSubState = { replied: new Set(), aborted: new Set() };
 	private pendingCompact = false;
 	private pendingKill = false;
+	private readonly steeredBgTasks = new Set<string>();
+	private readonly bgTaskGuard = createBgTaskGuard({
+		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
+		pid: () => this.pid,
+		onStalled: tasks => this.handleStalledBgTasks(tasks),
+	});
 	private readonly asyncYield = createAsyncYield({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
 		canYield: () => this.canPreWakeYield() && this.hasRunningSubagents(),
@@ -117,7 +125,9 @@ class AgyProcess implements AgentProcess {
 			this.yieldedPrompts.clear();
 			this.silentPrompts.clear();
 			this.updates.bgTasks.clear();
+			this.updates.bgTaskMeta.clear();
 			this.updates.killedBgTasks.clear();
+			this.bgTaskGuard.clear();
 			this.runCallBytes.clear();
 			this.asyncYield.disarm();
 			this.pendingKill = true;
@@ -203,6 +213,7 @@ class AgyProcess implements AgentProcess {
 		} finally {
 			this.finalGuard.disarm();
 			this.asyncYield.disarm();
+			this.bgTaskGuard.clear();
 			clearInterval(this.subTimer);
 			this.subTimer = undefined;
 			this.done = true;
@@ -273,6 +284,7 @@ class AgyProcess implements AgentProcess {
 				if (this.updates.hasBgTasks()) {
 					const atBytes = startBytes ?? this.turnStartBytes;
 					for (const [tid, at] of this.updates.bgTasks) if (at < 0) this.updates.bgTasks.set(tid, atBytes);
+					this.bgTaskGuard.sync(this.updates.bgTasks.keys(), this.updates.bgTaskMeta);
 					this.ensureSubTimer();
 				}
 			}
@@ -405,7 +417,10 @@ class AgyProcess implements AgentProcess {
 		}
 		if (ended.length) this.push({ type: "workers_done", ids: ended });
 		this.updates.bgTasks.clear();
+		this.updates.bgTaskMeta.clear();
 		this.updates.killedBgTasks.clear();
+		this.bgTaskGuard.clear();
+		this.steeredBgTasks.clear();
 		this.runCallBytes.clear();
 		if (this.subTimer && !this.awaitingAsync()) {
 			clearInterval(this.subTimer);
@@ -591,9 +606,41 @@ class AgyProcess implements AgentProcess {
 		this.subTimer = setInterval(() => this.pollSubagents(), 3000);
 		this.subTimer.unref?.();
 	}
+	private handleStalledBgTasks(stalled: StalledBgTask[]): void {
+		if (this.done) return;
+		const fresh = stalled.filter(t => this.updates.bgTasks.has(t.id));
+		if (!fresh.length) return;
+		for (const t of fresh) {
+			this.updates.bgTasks.delete(t.id);
+			this.updates.bgTaskMeta.delete(t.id);
+			this.updates.killedBgTasks.add(t.id);
+		}
+		const ids = fresh.map(t => t.id).join(", ");
+		const mins = Math.max(1, Math.round(Math.max(...fresh.map(t => t.silentMs)) / 60_000));
+		log(`agy stalled background task(s) ${ids} (no output for ${mins}m)`);
+		this.push({ type: "activity", row: { type: "status", text: `멈춘 백그라운드 작업 감지 (${ids}, ${mins}분 무출력)` } });
+		if (this.hasRunningSubagents()) {
+			if (this.canPreWakeYield()) this.asyncYield.noteActivity(true);
+		} else if (this.updates.busy && !this.updates.silent && !this.updates.hasOpenTools() && !this.updates.hasBgTasks()) {
+			if (this.updates.hasPendingText()) {
+				this.finalGuard.noteActivity(true);
+			} else if (this.session) {
+				const toSteer = fresh.filter(t => !this.steeredBgTasks.has(t.id));
+				if (toSteer.length) {
+					for (const t of toSteer) this.steeredBgTasks.add(t.id);
+					const list = toSteer.map(t => t.id).join(", ");
+					this.prompt(`[dotz gateway] Background task(s) ${list} produced no output for ${mins} min and appear stalled. Stop them via manage_task Action="kill" (TaskId="${toSteer[0]!.id}") and finish your response.`);
+				}
+			}
+		}
+		if (!this.hasRunningSubagents() && !this.updates.hasBgTasks() && this.subTimer) {
+			clearInterval(this.subTimer);
+			this.subTimer = undefined;
+		}
+	}
 	private pollSubagents(): void {
 		if (!this.session) return;
-		const { updates, ended, active, scanned } = syncAndPollSubagents(
+		const { updates, ended, active, scanned, ctxAlerts } = syncAndPollSubagents(
 			transcriptOf(this.session, this.geminiDir),
 			this.updates.subagents,
 			this.updates.subByConv,
@@ -615,9 +662,19 @@ class AgyProcess implements AgentProcess {
 			const doneAt = this.parentSub.bgTasksDone?.get(tid);
 			if ((doneAt !== undefined && doneAt > startedAt) || (this.parentSub.stoppedAt !== undefined && this.parentSub.stoppedAt > startedAt)) {
 				this.updates.bgTasks.delete(tid);
+				this.updates.bgTaskMeta.delete(tid);
 			}
 		}
+		this.bgTaskGuard.sync(this.updates.bgTasks.keys(), this.updates.bgTaskMeta);
+		if (this.updates.hasBgTasks()) void this.bgTaskGuard.check();
 		for (const update of updates) this.push({ type: "subagent", update });
+		for (const alert of ctxAlerts) {
+			const label = alert.description || alert.convId?.slice(0, 8) || alert.id;
+			const curK = Math.round(alert.ctxTokens / 1000);
+			const capK = Math.round(alert.threshold / 1000);
+			log(`agy subagent ${alert.convId ?? alert.id} context ${curK}K exceeded ${capK}K soft cap`);
+			this.push({ type: "activity", row: { type: "status", text: `서브에이전트 컨텍스트 주의: ${label} (${curK}K / 상한 ${capK}K)` } });
+		}
 		if (ended.length) this.push({ type: "workers_done", ids: ended });
 		if (!active && !this.updates.hasBgTasks() && this.subTimer) {
 			clearInterval(this.subTimer);
@@ -630,6 +687,7 @@ class AgyProcess implements AgentProcess {
 	kill(force?: boolean): void {
 		this.finalGuard.disarm();
 		this.asyncYield.disarm();
+		this.bgTaskGuard.clear();
 		clearInterval(this.subTimer);
 		this.subTimer = undefined;
 		killAgent(this.proc, force);
