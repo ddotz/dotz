@@ -11,6 +11,25 @@ function closeMenu(restore = true, now = false) {
   m.anchor.setAttribute("aria-expanded", "false");
   if (restore && m.anchor.isConnected) m.anchor.focus();
 }
+// Guards an async menu load so a late response never steals focus or closes the phone keyboard while the user moved on or started typing.
+function menuGuard(anchor) {
+  let gone = false;
+  const off = () => { gone = true; };
+  const onFocus = ev => { if (ev.target && ev.target !== anchor) gone = true; };
+  document.addEventListener("pointerdown", off, true);
+  document.addEventListener("focusin", onFocus, true);
+  return {
+    ok: () => {
+      if (gone || !anchor.isConnected) return false;
+      const ae = document.activeElement;
+      return !(ae && ae !== anchor && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" || ae.isContentEditable));
+    },
+    done: () => {
+      document.removeEventListener("pointerdown", off, true);
+      document.removeEventListener("focusin", onFocus, true);
+    },
+  };
+}
 // items: [{value, label, sub?, off?}] or [{header}]; `off` stays listed, greyed, and does nothing when chosen. onPick(value) runs after the menu closes.
 // sheet: a bottom sheet across the screen above the anchor (the phone tab bar), instead of a dropdown at the anchor.
 function showMenu(anchor, items, { value, onPick, sheet, end }) {

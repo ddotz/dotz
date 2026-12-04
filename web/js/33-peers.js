@@ -314,14 +314,32 @@ mnLoad();
 
 $("#brand").append(el("span", { class: "brand-c", id: "brand-c", hidden: true }, icon("drop")));
 $("#brand").onclick = () => (prTrig() ? prOpen() : (histTab(), go("home")));
-// The composer's computer chip (cpcPaint): its menu reads /api/fleet when it opens.
+// The composer's computer chip (cpcPaint): opens from cached peers at once and refreshes /api/fleet in the background.
+function cpcMenuItems() {
+  const rows = Array.isArray(PR.fleet) && !selfDown ? PR.fleet : PR.list.map(p => ({ name: p.name, self: p.self, online: p.online }));
+  return [{ header: TX("chat.chip.pc_head") }, ...rows.map(f => ({ value: f.self ? "" : f.name, label: f.self ? TX("chat.chip.pc_here") : f.name, sub: f.state ? prFleetWord(f.state) : "", off: !f.self && !f.online }))];
+}
 function cpcMenu(ev) {
   const anchor = ev.currentTarget;
+  if (openMenu && openMenu.anchor === anchor) { closeMenu(); return; }
+  const cached = (Array.isArray(PR.fleet) && PR.fleet.length) || PR.list.length;
+  if (cached) {
+    const first = cpcMenuItems(), sig = JSON.stringify(first);
+    showMenu(anchor, first, { value: CPC.name, onPick: cpcPick });
+    prFleetLoad().then(() => {
+      if (!(openMenu && openMenu.anchor === anchor)) return;
+      const fresh = cpcMenuItems();
+      if (JSON.stringify(fresh) !== sig) { closeMenu(false, true); showMenu(anchor, fresh, { value: CPC.name, onPick: cpcPick }); }
+    });
+    return;
+  }
+  const g = menuGuard(anchor);
   return busy(null, async () => {
-  if (!(openMenu && openMenu.anchor === anchor)) await prFleetLoad();
-  const rows = Array.isArray(PR.fleet) && !selfDown ? PR.fleet : PR.list.map(p => ({ name: p.name, self: p.self, online: p.online }));
-  const items = [{ header: TX("chat.chip.pc_head") }, ...rows.map(f => ({ value: f.self ? "" : f.name, label: f.self ? TX("chat.chip.pc_here") : f.name, sub: f.state ? prFleetWord(f.state) : "", off: !f.self && !f.online }))];
-  showMenu(anchor, items, { value: CPC.name, onPick: cpcPick });
+    try {
+      await prFleetLoad();
+      if (!g.ok()) return;
+      showMenu(anchor, cpcMenuItems(), { value: CPC.name, onPick: cpcPick });
+    } finally { g.done(); }
   });
 }
 $("#c-pc").onclick = cpcMenu;

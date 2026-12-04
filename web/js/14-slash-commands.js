@@ -522,7 +522,14 @@ function prefetchTV() {
 // Opens a chip menu from the cached view without waiting, then refetches; the menu is rebuilt only when the fresh view differs.
 async function chipMenu(anchor, build) {
   const k = targetParam(), hit = TV.get(k);
-  if (!hit) return build(await fetchTV(k));
+  if (!hit) {
+    const g = menuGuard(anchor);
+    try {
+      const T = await fetchTV(k);
+      if (g.ok() && targetParam() === k) build(T);
+    } finally { g.done(); }
+    return;
+  }
   build(hit);
   const sig = T => JSON.stringify([T.model, T.thinking, T.runs_as, T.own, T.inherited, T.models.map(m => m.selector)]);
   fetchTV(k).then(T => { if (openMenu && openMenu.anchor === anchor && targetParam() === k && sig(T) !== sig(hit)) { closeMenu(false); build(T); } }).catch(() => {});
@@ -565,16 +572,22 @@ $("#c-effort").onclick = ev => busy(null, () => {
   });
 });
 $("#ctx-ring").setAttribute("aria-haspopup", "listbox");
-$("#ctx-ring").onclick = ev => busy(null, async () => {
-  const anchor = ev.currentTarget, T = await api(`/api/target?target=${enc(ctxParam())}`), c = T.context || {};
-  const inFlight = c.compaction && (c.compaction.state === "queued" || c.compaction.state === "compacting");
-  const items = [{ header: c.percent != null ? TX("chat.ctx.head_pct", { pct: Math.round(c.percent), used: kfmt(c.tokens), win: kfmt(c.window) }) : TX("chat.ctx.head_tok", { tokens: kfmt(c.tokens || 0) }) }];
-  if (T.running && !inFlight) items.push({ value: "compact", label: TX("chat.ctx.compact_now"), sub: T.busy ? TX("chat.ctx.compact_later") : TX("chat.ctx.recache_once") });
-  else if (inFlight) items.push({ value: "none", label: TX("chat.ctx.compacting") });
-  else items.push({ value: "none", label: TX("chat.ctx.resting"), sub: TX("chat.ctx.resting_sub") });
-  items.push({ value: "open", label: TX("chat.ctx.open") });
-  showMenu(anchor, items, { onPick: v => v === "open" ? go("context") : v === "compact" ? busy(null, () => targetChange(targetName(target), { compact: true }, "", ctxParam())) : null });
-});
+$("#ctx-ring").onclick = ev => {
+  const anchor = ev.currentTarget, g = menuGuard(anchor);
+  return busy(null, async () => {
+    try {
+      const T = await api(`/api/target?target=${enc(ctxParam())}`), c = T.context || {};
+      if (!g.ok()) return;
+      const inFlight = c.compaction && (c.compaction.state === "queued" || c.compaction.state === "compacting");
+      const items = [{ header: c.percent != null ? TX("chat.ctx.head_pct", { pct: Math.round(c.percent), used: kfmt(c.tokens), win: kfmt(c.window) }) : TX("chat.ctx.head_tok", { tokens: kfmt(c.tokens || 0) }) }];
+      if (T.running && !inFlight) items.push({ value: "compact", label: TX("chat.ctx.compact_now"), sub: T.busy ? TX("chat.ctx.compact_later") : TX("chat.ctx.recache_once") });
+      else if (inFlight) items.push({ value: "none", label: TX("chat.ctx.compacting") });
+      else items.push({ value: "none", label: TX("chat.ctx.resting"), sub: TX("chat.ctx.resting_sub") });
+      items.push({ value: "open", label: TX("chat.ctx.open") });
+      showMenu(anchor, items, { onPick: v => v === "open" ? go("context") : v === "compact" ? busy(null, () => targetChange(targetName(target), { compact: true }, "", ctxParam())) : null });
+    } finally { g.done(); }
+  });
+};
 // 시제품 .cmp의 모양 (proto.css "/* composer *\/"): 첨부(+)는 글 상자의 왼쪽, 모델·컨텍스트 칩은 상자 아래 힌트 줄에 서요.
 // 칩을 폼 밖으로 옮겨도 각 칩의 클릭은 그대로예요 (이벤트는 요소에 붙어 있어요).
 $("#send").insertBefore($("#c-attach"), $("#text"));
