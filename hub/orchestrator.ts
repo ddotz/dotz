@@ -10,11 +10,11 @@ import { createNightly } from "./nightly-fresh.ts";
 import { emitEventActivity, endSubagents, statusActivity } from "./activity.ts";
 import { pendingAsksBlock } from "./asks.ts";
 import { workersOf } from "./lanegates.ts";
-import { cfg, chainAfter, compactAtFor, DATA_DIR, DEFAULTS, fallbackChain, HUB_TOKEN, log, now, orchestratorModel, parseSelector, selectorOf, TZ, tzLabel, writeAtomic } from "./config.ts";
+import { AGY_IDLE_ROTATE_TOKENS, cfg, chainAfter, compactAtFor, DATA_DIR, fallbackChain, HUB_TOKEN, log, now, orchestratorModel, parseSelector, rotateTokensFor, selectorOf, TZ, tzLabel, writeAtomic } from "./config.ts";
 import { isNote, msg } from "./i18n.ts";
 import { markSteers, steerContract, steerToken } from "./steer-mark.ts";
 import { compactInstructions } from "./compact-instructions.ts";
-import { abandonCompact, abortAhead, type Compaction, flushCompact, newCtx, noteEvent, requestAhead, requestCompact, restAhead, restBlockers, type RestFacts } from "./context.ts";
+import { abandonCompact, abortAhead, type Compaction, flushCompact, newCtx, noteEvent, requestAhead, requestCompact, restAhead, restBlockers, restRotateDue, type RestFacts } from "./context.ts";
 import { limitPauseState, limitWatchNow } from "./limit-watch.ts";
 import { stalePauseEnded } from "./pause-ended.ts";
 import { anthropicUsage, type ProviderErrorKind, rateLimitDelay, TRANSIENT_RETRIES, transientBackoff } from "./providers.ts";
@@ -41,7 +41,7 @@ import { createOwnerCancel, stopFound, type StopFound } from "./ownerstop.ts";
 const ROTATE_BYTES = 50e6;
 // The compaction point of a session: the running model's own (config context.models, the 컨텍스트 screen) or
 // orchestrator.rotate_tokens; the factory re-reads it at every idle point, so a saved value applies from the next turn.
-export const orchestratorCompactAt = (model = ""): number => compactAtFor(model || main.orch.activeModel || selectorOf(orchestratorModel()), cfg.orchestrator?.rotate_tokens ?? DEFAULTS.rotate_tokens);
+export const orchestratorCompactAt = (model = "", runtimeId = runtimeFor("orchestrator").id): number => compactAtFor(model || main.orch.activeModel || selectorOf(orchestratorModel()), rotateTokensFor(runtimeId));
 export const MAX_RESTARTS = 3;
 export const RESTART_WINDOW_MS = 10 * 60_000;
 // pausedUntil: a usage-limit pause, so a gateway restart inside it holds messages instead of replaying them into the limit.
@@ -99,7 +99,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	const chosen = () => (opts.model?.() ? parseSelector(opts.model()!) : orchestratorModel());
 	const workersFor = (model: string): string => workersOf(opts.model?.() ? selectorOf(orchestratorModel()) : model);
 	// This session's compaction point, from the model it is running now (config context.models or orchestrator.rotate_tokens).
-	const compactAt = () => compactAtFor(orch.activeModel || selectorOf(chosen()), cfg.orchestrator?.rotate_tokens ?? DEFAULTS.rotate_tokens);
+	const compactAt = () => compactAtFor(orch.activeModel || selectorOf(chosen()), rotateTokensFor(adapter?.id ?? runtimeFor("orchestrator").id));
 	const orch = newOrchState();
 	let proc: AgentProcess | undefined;
 	// The running turn stopped on a provider error (a usage limit, a dead login, a failure past its retries): its request was not
@@ -124,7 +124,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	let pendingRestart = "";
 	// A model/effort change made while a turn or a compaction ran: switched in place at turn_end / when the compaction ends (applyModelChange).
 	let pendingModel = false;
-	let turnsSinceStart = 0, joinNext = false, inBootstrap = false, bootstrapPrefix = "", bootstrapLater = "";
+	let turnsSinceStart = 0, joinNext = false, inBootstrap = false, bootstrapPrefix = "", bootstrapLater = "", deferBootstrap = false, pendingBootstrap = "";
 	let lastTurnEnd = Date.now();
 	let keepalives = 0;
 	let inKeepalive = false;
@@ -172,8 +172,9 @@ export function createOrchestrator(opts: OrchOpts) {
 		retainNext = false;
 		asksNext = false;
 		const line = header ? turnHeader() : "";
+		const boot = pendingBootstrap ? `${pendingBootstrap}\n\n` : ""; pendingBootstrap = "";
 		if (proc) unstarted.push({ text, header });
-		proc?.send((line ? `${line}\n` : "") + text + nudge + (asks ? `\n\n${asks}` : "") + sync, mode);
+		proc?.send(boot + (line ? `${line}\n` : "") + text + nudge + (asks ? `\n\n${asks}` : "") + sync, mode);
 	}
 	// Switches the process back to its configured model once that is due: before a prompt starts a turn (a refusal, a provider
 	// error, or a usage limit that has reset), or at an idle moment for a usage limit that has reset. Never in the middle of a turn.
@@ -792,11 +793,10 @@ export function createOrchestrator(opts: OrchOpts) {
 			orch.restarts.push(Date.now());
 			setTimeout(() => stopping || start(), 10_000);
 		});
-		inBootstrap = false;
-		bootstrapPrefix = bootstrapLater = "";
+		inBootstrap = false; bootstrapPrefix = bootstrapLater = "";
+		const defer = deferBootstrap; deferBootstrap = false;
 		if (!resume) {
-			retainNext = false; // a fresh session's start prompt (and handover) already carries it
-			asksNext = false;
+			retainNext = asksNext = false; pendingBootstrap = ""; // a fresh session's start prompt (and handover) already carries it
 			const asks = carriesAsks ? pendingAsksBlock() : "";
 			// The runtime keeps this first message through every compaction, so it carries only what must stay: the handover tail
 			// and the pending asks would be re-sent on every request after each compaction. They go in a second message, as "steer":
@@ -804,14 +804,14 @@ export function createOrchestrator(opts: OrchOpts) {
 			// (a "followUp" would wait until the first answer is done and start an extra paid turn; a "prompt" would start one too),
 			// and a queued steer is not dropped when it arrives before the turn has begun.
 			const recall = recallText(opts.scope?.() ?? "", openRequestsBlock(ledgerIn(dirname(opts.stateFile)), TZ, Date.now(), opts.skipOpen?.()), Boolean(opts.light), Boolean(runtime.caps.modeInSystem)) + switchNote;
-			proc.send(recall, "prompt");
 			const seed = rotate ? "" : (opts.seed?.(joinNext) ?? "");
 			const lead = rotate ? handover(runtime, prior!) : seed;
 			const later = lead + (asks ? `${rotate || seed ? "\n\n" : ""}${asks}` : "");
-			if (later) proc.send(later, "steer");
-			if (!joinNext && !switched?.again) {
-				bootstrapPrefix = recall.trimStart().slice(0, 200);
-				bootstrapLater = later.trimStart().slice(0, 120);
+			if (defer) pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
+			else {
+				proc.send(recall, "prompt");
+				if (later) proc.send(later, "steer");
+				if (!joinNext && !switched?.again) (bootstrapPrefix = recall.trimStart().slice(0, 200)), (bootstrapLater = later.trimStart().slice(0, 120));
 			}
 			if (rotate) nightly.started(lead.length);
 		} else (asksNext = true, joinNext = false);
@@ -1036,6 +1036,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	function tick(): void {
 		const facts = restFacts();
 		if (promptSync.needsSystemUpgrade() && !restBlockers(facts, orch.ctx).length) return rotate("stale system prompt");
+		if (opts.keepalive && restRotateDue(orch.ctx, facts, AGY_IDLE_ROTATE_TOKENS, adapter?.caps.contextLimit)) return (deferBootstrap = true), rotate(`idle ${Math.round(facts.quietMs / 60_000)}m at ${orch.ctx.tokens} tokens`);
 		restAhead(orch.ctx, compaction.port, who, facts, compactAt());
 		if (opts.keepalive) keepalive();
 		compaction.tick();

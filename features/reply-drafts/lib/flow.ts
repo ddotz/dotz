@@ -22,7 +22,7 @@ import { canAttach, sendsThroughZele, sendWith, settleAccount, threadMoved, webm
 import { carryStagedFiles, removeStagedFile, stagedFiles, stagedName, stageFiles, stageWanted, stageWantedSync, type StageOpts, type Want } from "./staged.ts";
 import { dataDir, INSTALL, loadPairs, loadSettings, ownReplies, paths, recipientFile, recordForbidden, recordPattern, type ToneKey } from "./settings.ts";
 import { draftRules, pairSource, type DraftRules } from "./draft-rules.ts";
-import { compactCorrections } from "./compact.ts";
+import { COMPACT_TIMEOUT_MS, compactCorrections } from "./compact.ts";
 import { learnLine, type LineLearned } from "./learn-line.ts";
 import { flipLearnt, keysOf, learn, learningSettled, proposeLinePattern, refineAfterCorrection, revisePattern, shownLearnt, track, type PatternProposal } from "./learn.ts";
 import { lessonOfEdit } from "./edit-lesson.ts";
@@ -50,7 +50,7 @@ export type FlowDeps = { /** Chooses among tied library files by name (stageForR
 export type Outcome = { sent: Sent; code?: string; vars?: Record<string, string | number> };
 
 /** The deps of a real send or revise outside a test: the identity model of the reply-drafts settings and the real tool runner. */
-export const realFlowDeps = (): FlowDeps => ({ analyze: defaultCall(loadSettings().model), run: realRunner, learnCall: app => replyCall(app === INSTALL ? "mail" : app), kakaoReader: defaultKakaoReader, kakaoRooms: defaultKakaoRooms });
+export const realFlowDeps = (): FlowDeps => ({ analyze: defaultCall(loadSettings().model), run: realRunner, learnCall: () => lookupCall(COMPACT_TIMEOUT_MS), kakaoReader: defaultKakaoReader, kakaoRooms: defaultKakaoRooms });
 
 async function learnEditOf(id: string, deps: FlowDeps): Promise<void> {
 	try {
@@ -89,6 +89,16 @@ export function replyCall(app: string, conv?: string, call?: ReplyCall): ModelCa
 	};
 }
 
+// Lightweight helper calls (rule matching, style judge, file pick, corrections compaction) route to the lookup role instead of the heavier reply model.
+export function lookupCall(timeoutMs?: number): ModelCall {
+	return async (system, user) => {
+		const [{ callModel, lookupModel }, { DRAFT_TIMEOUT_MS }] = await Promise.all([import("../../../hub/outlang.ts"), import("../../../hub/reply-model.ts")]);
+		return (await callModel(system, user, { model: lookupModel(), timeoutMs: timeoutMs ?? DRAFT_TIMEOUT_MS })).text;
+	};
+}
+
+const LOOKUP_WHAT = new Set(["rule", "judge", "pick"]);
+
 // One draft's model calls share one overall budget: each call gets the per-call limit or what is left of the budget, whichever is shorter, and
 // a call with too little left is not started. Every call is recorded (what, ms, tokens when the real model reports them) for the draft's log line.
 export const DRAFT_BUDGET_MS = 60_000;
@@ -115,7 +125,12 @@ function tracedCall(deps: FlowDeps, item: ReplyItem, conv: string | undefined, t
 		try {
 			const { callReplyModel, DRAFT_TIMEOUT_MS } = await import("../../../hub/reply-model.ts");
 			if (deps.call) return await withTimeout(deps.call(system, user), Math.min(left, DRAFT_TIMEOUT_MS));
-			const r = await callReplyModel(item.app ?? "mail", conv, system, user, undefined, { timeoutMs: left });
+			const r = LOOKUP_WHAT.has(what)
+				? await (async () => {
+					const { callModel, lookupModel } = await import("../../../hub/outlang.ts");
+					return callModel(system, user, { model: lookupModel(), timeoutMs: Math.min(left, DRAFT_TIMEOUT_MS) });
+				})()
+				: await callReplyModel(item.app ?? "mail", conv, system, user, undefined, { timeoutMs: left });
 			stat.tokens = { in: r.inputTokens, out: r.outputTokens };
 			return r.text;
 		} catch (e) {
@@ -128,7 +143,7 @@ function tracedCall(deps: FlowDeps, item: ReplyItem, conv: string | undefined, t
 }
 
 const modelConv = (item: ReplyItem, conv: string | undefined): string | undefined => (conv && item.kind === "mail" ? `mail:${conv.replace(/^(?:mail:)+/, "")}` : conv);
-export const callOf = (deps: FlowDeps, item: ReplyItem, conv?: string, what = "draft"): ModelCall => (deps.trace ? tracedCall(deps, item, modelConv(item, conv), deps.trace, what) : deps.call ?? replyCall(item.app ?? "mail", modelConv(item, conv)));
+export const callOf = (deps: FlowDeps, item: ReplyItem, conv?: string, what = "draft"): ModelCall => (deps.trace ? tracedCall(deps, item, modelConv(item, conv), deps.trace, what) : deps.call ?? (LOOKUP_WHAT.has(what) ? lookupCall() : replyCall(item.app ?? "mail", modelConv(item, conv))));
 /** The style judge of a draft (hub/style-judge.ts) on the mail rule matcher's call, traced as `judge`; none while config guard.style_judge is false. */
 export const judgeOf = (deps: FlowDeps, item: ReplyItem, conv?: string): JudgeAsk | undefined => (styleJudgeOn() ? judgeAsk(callOf(deps.judge ? { ...deps, call: deps.judge } : deps, item, conv, "judge")) : undefined);
 const nowOf = (deps: FlowDeps) => (deps.now ?? (() => new Date()))();

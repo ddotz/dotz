@@ -10,9 +10,10 @@ import { allNotices, decisionsOf, laneHasOpenCard, laneVerified, onDraftRepost, 
 import { orch, steer as steerOrchestrator } from "./orchestrator.ts";
 import { convs } from "./convsessions.ts";
 import { ASK_ITEM, createLaneRelay, ownerAlone } from "./lanerelay.ts";
+import { canDirectRelay, directRelay } from "./direct-relay.ts";
 import { workersOf } from "./lanevis.ts";
 import { inOrder, localize, localizeOrSkip, noteHandoffLeak } from "./outlang.ts";
-import { parkedTone, parseTone, stripHandoff } from "./tone.ts";
+import { parkedTone, parseTone, splitTone, stripHandoff } from "./tone.ts";
 import { send, deliver, onConvIdle, out, queue } from "./outbound.ts";
 import { MAIN, primaryTarget } from "./session-key.ts";
 import { dropForLine, forLines, waitsOnMain } from "./forline.ts";
@@ -89,6 +90,18 @@ export function repostRefusal(target: string, text: string): string | undefined 
 	return msg().laneAskWaiting(open.join(", "));
 }
 
+export function directResultRead(laneName: string): string[] {
+	const key = `lane:${laneName}`;
+	const ids = allNotices().filter(n => n.kind === "result" && !n.read && n.key === key).map(n => n.id);
+	if (ids.length) readNoticesByOwner({ ids });
+	return ids;
+}
+
+export function formatDirectMain(label: string, local: string): string {
+	const { head, rest } = splitTone(local);
+	return head ? `${head}**${label}**\n${rest}` : `**${label}**\n${local}`;
+}
+
 export function relayedResultsRead(e: HubEvent, taken: (key: string) => string[] = laneRelay.takeHeardResults): string[] {
 	if (e.kind !== "out" || e.source !== "orchestrator" || e.update_key || e.reply_to) return [];
 	const key = typeof e.session === "string" && e.session ? e.session : MAIN;
@@ -121,22 +134,31 @@ export function installLaneHandlers(): void {
 		const askedAlready = parseTone(text).tone === "wait" && !forLines(text) && askedMainThisTurn(lane);
 		const handed = askedAlready ? undefined : handWaitToMain(lane, text, answeringMain);
 		if (handed === "relayed") log(`lane ${lane.name} [wait] on main handed to main as its request; the answer goes back to the lane`);
-		const how = askedAlready ? "disk" : handed ?? laneRelay.report(lane.name, raw, join(paths.lanes, lane.name, "report.md"), ownerAlone(lane, pause === true, workersOf(`lane:${lane.name}`).length), lane.from);
-		if (how === "relayed" || how === "held" || how === "steered") lane.orchAsked = false;
-		if (escalations()?.reported(lane.name, parseTone(text).tone)) log(`lane ${lane.name} ended: its stronger-model step reported back`);
-		if (how === "steered") log(`lane ${lane.name} report steered into the orchestrator's turn`);
+		const ownerOnly = ownerAlone(lane, pause === true, workersOf(`lane:${lane.name}`).length);
+		const reportFile = join(paths.lanes, lane.name, "report.md");
+		const direct = !askedAlready && !handed && canDirectRelay({ relay: lane.relay, from: lane.from, ownerOnly, raw, text, claimState: lane.claim?.state, claimProblems: lane.claim?.problems });
+		const how = askedAlready ? "disk" : handed ?? laneRelay.report(lane.name, raw, reportFile, ownerOnly, lane.from, direct);
+		if (how === "relayed" || how === "held" || how === "steered" || how === "direct") lane.orchAsked = false;
+		const tone = parseTone(text).tone;
+		if (escalations()?.reported(lane.name, tone)) log(`lane ${lane.name} ended: its stronger-model step reported back`);
+		if (how === "direct") log(`lane ${lane.name} ${tone ?? "report"} posted directly to main chat (0 LLM tokens)`);
+		else if (how === "steered") log(`lane ${lane.name} report steered into the orchestrator's turn`);
 		else if (how === "relayed") log(`lane ${lane.name} report relayed to the orchestrator`);
-		else if (how !== "held") log(`lane ${lane.name} report ${how === "disk" ? "kept on disk (routine progress)" : how === "owner" ? "kept on disk (answer to the owner in the lane channel)" : "dropped (same as the last one)"}`);
-		if (how === "held") log(`lane ${lane.name} report held for the orchestrator's next idle point`);
+		else if (how === "held") log(`lane ${lane.name} report held for the orchestrator's next idle point`);
+		else log(`lane ${lane.name} report ${how === "disk" ? "kept on disk (routine progress)" : how === "owner" ? "kept on disk (answer to the owner in the lane channel)" : "dropped (same as the last one)"}`);
 		const channel = `lane:${lane.name}`;
 		// A [run] or [wait] report is progress: it edits the lane's one progress message (on the web the newest one takes the older one's place, chatPush). Results, questions and failures are real messages.
 		// A [run] text that is the answer to an owner message is that answer, not progress to edit away.
-		const running = parkedTone(parseTone(text).tone) && !answering;
+		const running = parkedTone(tone) && !answering;
 		// The owner-visible part is localized once, before it is recorded: the web chat, the bell, push and Discord all show that
 		// text (the web showed a lane's English report while only Discord got the rewrite). The orchestrator and report.md keep
 		// the raw report, and the "For <bot>:" line stays as written (notices.ts reads it).
 		const shownText = ownerErrors(text);
 		const body = dropForLine(shownText);
+		if (how === "direct" && (tone === "done" || tone === "fail" || tone === "ask")) {
+			directRelay.record({ lane: lane.name, title: lane.title ?? lane.name, tone, text: body, file: reportFile });
+		}
+		const directPost = how === "direct" && (tone === "done" || tone === "fail");
 		void inOrder(channel, async () => {
 			const local = await localize(body, channel, "lane");
 			const kept = local === body ? shownText : [local, forLines(text)].filter(Boolean).join("\n\n");
@@ -144,9 +166,16 @@ export function installLaneHandlers(): void {
 			// An ask's event carries the ask's own time: the docked card (pendingAsk) and the decision notice (this event) must name one message, or an answer on one leaves the other open (pilot-stage1 2026-11-05: tapped twice, 2 ms apart).
 			const ts = lane.pendingAsk?.text === text ? lane.pendingAsk.at : now();
 			emit("inbox", { ts, kind: "lane_report", source: channel, lane: lane.name, text: kept, ...(answering ? { answering: true } : {}) });
-			return clipKeepingAsk(local, 1800);
+			let directText: string | undefined;
+			if (directPost) {
+				directText = formatDirectMain(lane.title ?? lane.name, local);
+				emit("outbox", { ts: now(), kind: "out", source: "gateway", target: MAIN, session: lane.name, text: directText });
+				directResultRead(lane.name);
+			}
+			return { shown: clipKeepingAsk(local, 1800), directText };
 		})
-			.then(async shown => {
+			.then(async ({ shown, directText }) => {
+				if (directText && discord.channels.chat) await send("chat", clipKeepingAsk(directText, 1800));
 				if (running) return void (await discord.progress(channel, "progress", shown));
 				if ((await send(channel, shown)).delivered) await discord.clearProgress(channel);
 			})

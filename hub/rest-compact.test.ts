@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cfg, paths } from "./config.ts";
-import { abortAhead, compactDue, newCtx, noteEvent, REST_FRACTION, REST_QUIET_MS, requestAhead, requestCompact, restAhead, restDue, restGuard } from "./context.ts";
+import { AGY_IDLE_ROTATE_TOKENS, cfg, paths } from "./config.ts";
+import { abortAhead, compactDue, newCtx, noteEvent, REST_FRACTION, REST_QUIET_MS, requestAhead, requestCompact, restAhead, restDue, restGuard, restRotateDue } from "./context.ts";
 import type * as Orchestrator from "./orchestrator.ts";
+import { agy } from "./runtime/agy.ts";
 import { adapters } from "./runtime/index.ts";
 import { omo } from "./runtime/omo.ts";
 import { omp } from "./runtime/omp.ts";
@@ -338,4 +339,91 @@ test("a compaction at rest or at night is skipped within 2 h of the last one or 
 
 	requestCompact(c, port);
 	expect(calls).toEqual(["compact", "compact", "compact"]);
+});
+
+test("agy 0-token idle rotation: fires at >=10m idle & >=80K ctx on rotate runtime with 0 LLM calls, skips below 80K, while busy, or on compact runtimes", async () => {
+	expect(agy.caps.contextLimit).toBe("rotate");
+	expect(agy.caps.restCompact).toBeUndefined();
+	expect(AGY_IDLE_ROTATE_TOKENS).toBe(80_000);
+
+	// Pure restRotateDue checks
+	const baseFacts = { alive: true, canAbort: false, restCompact: false, idle: true, switching: false, failing: false, held: 0, workers: 0, limitHold: false, quietMs: REST_QUIET_MS, blocked: false };
+	const ctx80 = { ...newCtx(), tokens: AGY_IDLE_ROTATE_TOKENS };
+	expect(restRotateDue(ctx80, baseFacts, AGY_IDLE_ROTATE_TOKENS, "rotate")).toBe(true);
+	expect(restRotateDue({ ...newCtx(), tokens: AGY_IDLE_ROTATE_TOKENS - 1 }, baseFacts, AGY_IDLE_ROTATE_TOKENS, "rotate")).toBe(false);
+	expect(restRotateDue(ctx80, { ...baseFacts, quietMs: REST_QUIET_MS - 1 }, AGY_IDLE_ROTATE_TOKENS, "rotate")).toBe(false);
+	expect(restRotateDue(ctx80, { ...baseFacts, idle: false }, AGY_IDLE_ROTATE_TOKENS, "rotate")).toBe(false);
+	expect(restRotateDue(ctx80, { ...baseFacts, workers: 1 }, AGY_IDLE_ROTATE_TOKENS, "rotate")).toBe(false);
+	expect(restRotateDue(ctx80, { ...baseFacts, blocked: true }, AGY_IDLE_ROTATE_TOKENS, "rotate")).toBe(false);
+	expect(restRotateDue(ctx80, baseFacts, AGY_IDLE_ROTATE_TOKENS, "compact")).toBe(false);
+
+	// End-to-end keepalive orchestrator with a fake agy rotate runtime
+	const fakeAgy: RuntimeAdapter = {
+		id: "agy",
+		caps: { ...agy.caps },
+		start() {
+			const agent = new FakeAgent();
+			started.push(agent);
+			return agent;
+		},
+		classifyError: agy.classifyError,
+		recentExchanges: () => "IN: previous question\nOUT: previous answer",
+	};
+	adapters.fakeAgy = fakeAgy;
+	const agyAtRest = async (tokens: number, quietMin: number): Promise<FakeAgent> => {
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "fakeAgy" };
+		const session = join(DATA, "rest-rotate-session.jsonl");
+		writeFileSync(session, "{}\n");
+		rmSync(join(DATA, "orchestrator.json"), { force: true });
+		started.length = 0;
+		restGuard.blocked = () => false;
+		o.start();
+		const agent = started.at(-1)!;
+		await advance(4000);
+		await agent.push({ type: "session", ref: session }, { type: "turn_start" }, { type: "usage", tokens, window: 1_000_000 }, { type: "turn_end" });
+		expect(o.orch.status).toBe("idle");
+		await advance(quietMin * 60_000);
+		return agent;
+	};
+	try {
+		// Below 80K: stays put after 15m idle
+		const low = await agyAtRest(AGY_IDLE_ROTATE_TOKENS - 1, 15);
+		expect(started.at(-1)).toBe(low);
+		expect(low.compacts).toBe(0);
+		await finish();
+
+		// At 85K before 10m idle: stays put; while blocked past 10m: stays put until unblocked
+		const a1 = await agyAtRest(85_000, 9);
+		expect(started.at(-1)).toBe(a1);
+		restGuard.blocked = () => true;
+		await advance(5 * 60_000);
+		expect(started.at(-1)).toBe(a1);
+
+		// Unblocked & >=10m idle & >=80K ctx: rotates cleanly to a fresh session with 0 LLM calls!
+		restGuard.blocked = () => false;
+		await advance(60_000);
+		const a2 = started.at(-1)!;
+		expect(a2).not.toBe(a1);
+		expect(a1.compacts).toBe(0);
+		expect(a2.compacts).toBe(0);
+		expect(a2.sent).toEqual([]);
+		await a2.push({ type: "session", ref: join(DATA, "rest-rotate-fresh.jsonl") });
+		expect(o.orch.status).toBe("idle");
+		expect(o.orch.ctx.tokens).toBe(0);
+
+		// Staying idle at 0 tokens does not rotate again
+		const afterRotate = started.length;
+		await advance(15 * 60_000);
+		expect(started.length).toBe(afterRotate);
+
+		// Next owner message receives the disk handover + message in a single turn
+		o.deliver("[dotz inbox] hello after idle", true);
+		expect(a2.sent).toHaveLength(1);
+		expect(a2.sent[0]!.text).toContain("[handover]");
+		expect(a2.sent[0]!.text).toContain("IN: previous question");
+		expect(a2.sent[0]!.text).toContain("[dotz inbox] hello after idle");
+		await finish();
+	} finally {
+		delete adapters.fakeAgy;
+	}
 });

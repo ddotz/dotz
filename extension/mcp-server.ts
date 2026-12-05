@@ -101,15 +101,19 @@ export function normalizeToolArgs(raw: unknown, schema: unknown): Record<string,
 	return normalizeObject(raw as Record<string, unknown>, schema);
 }
 
+// Management tools refused on quick-chat sessions (DOTZ_CONV=quick): omitted from the advertised MCP tool list to save schema tokens while keeping the runtime guard intact.
+const QUICK_OMIT = new Set(["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_channel", "dotz_auth"]);
+
 /** The tools sessionTools registers for this process's role, collected from a host with no session (its hooks and messages go nowhere). */
 export function roleTools(): McpTool[] {
 	const tools: McpTool[] = [];
 	const host = { registerTool: (t: McpTool) => void tools.push(t), on() {}, sendMessage() {}, registerCommand() {} };
 	sessionTools(host);
-	if (tools.length > 0 && process.env.DOTZ_RUNTIME === "agy") {
-		tools.push(...searchTools(process.env.DOTZ_DIR ?? join(homedir(), ".dotz")));
+	const scoped = process.env.DOTZ_CONV === "quick" && !process.env.DOTZ_LANE ? tools.filter(t => !QUICK_OMIT.has(t.name)) : tools;
+	if (scoped.length > 0 && process.env.DOTZ_RUNTIME === "agy") {
+		scoped.push(...searchTools(process.env.DOTZ_DIR ?? join(homedir(), ".dotz")));
 	}
-	return tools;
+	return scoped;
 }
 
 const isRequest = (m: unknown): m is Request => typeof m === "object" && m !== null && typeof (m as Request).method === "string";

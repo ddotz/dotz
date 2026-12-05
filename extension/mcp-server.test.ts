@@ -33,6 +33,28 @@ test("a lane gets the lane tools, the orchestrator its own, any other process no
 	expect(roleTools()).toEqual([]);
 });
 
+test("quick-chat sessions omit refused management tools from MCP tools/list while main, other conversations, and lanes stay intact", async () => {
+	const OMITTED = ["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_channel", "dotz_auth"];
+
+	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "quick", DOTZ_RUNTIME: "agy" });
+	const quickTools = roleTools();
+	const quickNames = quickTools.map(t => t.name);
+	for (const name of OMITTED) expect(quickNames).not.toContain(name);
+	expect(quickNames).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_recall", "dotz_search", "dotz_find"]));
+	const handle = mcpHandler(quickTools);
+	const listed = ((await handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }))?.result as { tools: { name: string }[] }).tools.map(t => t.name);
+	for (const name of OMITTED) expect(listed).not.toContain(name);
+
+	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "agy" });
+	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(OMITTED));
+
+	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "ch:123", DOTZ_RUNTIME: "agy" });
+	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(OMITTED));
+
+	asRole({ DOTZ_LANE: "fk", DOTZ_CONV: "quick", DOTZ_RUNTIME: "agy" });
+	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(["dotz_merge", "dotz_auth"]));
+});
+
 test("the handler speaks MCP for initialize, tools/list and tools/call", async () => {
 	const { promise: started, resolve: onStart } = Promise.withResolvers<void>();
 	const tools: McpTool[] = [

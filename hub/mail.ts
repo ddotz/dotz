@@ -49,7 +49,7 @@ export type MailDeps = {
 	/** One orchestrator turn for the mail event, its answer going to `target`. */
 	wake: (event: Record<string, any>, target: string) => void;
 	/** Offered every new mail (never a duplicate), fire-and-forget: a throw is logged and never breaks postMail. features/reply-drafts offers an [ask] reply draft here. */
-	offerDraft?: (m: { account?: string; key: string; target: string; needs?: boolean; thread?: string; messageId?: string; source: string; id: string; subject: string; from?: string; to?: string; cc?: string; replyTo?: string; summary?: string; body?: string; attachments?: { name: string; size: number }[]; replyFiles?: ReplyFile[] }) => void;
+	offerDraft?: (m: { account?: string; key: string; target: string; needs?: boolean; list?: boolean; thread?: string; messageId?: string; source: string; id: string; subject: string; from?: string; to?: string; cc?: string; replyTo?: string; summary?: string; body?: string; attachments?: { name: string; size: number }[]; replyFiles?: ReplyFile[] }) => void;
 	/** 초안 작성: a reply draft the owner asked for on a recorded mail (features/reply-drafts requestMailDraft); resolves with how it went. */
 	requestDraft?: (m: { account?: string; key: string; instruction?: string; headline?: string; body?: string; target: string; thread?: string; messageId?: string; source: string; id: string; subject: string; from?: string; to?: string; cc?: string; replyTo?: string; summary?: string; attachments?: { name: string; size: number }[]; replyFiles?: ReplyFile[] }) => Promise<string>;
 	/** Asked for every new incoming mail that has no usable summary (hub/mail-summary.ts): queues the hub's own summary, never blocks the post. `body` = the text the poster sent. */
@@ -788,7 +788,7 @@ async function post(m: MailInput, key: string, target: string, deps: MailDeps, r
 	// `needs`: a mail that does not need a reply gets no automatic draft unless one of its app's draft rules is on (features/reply-drafts/lib/offer.ts).
 	// His own mail gets none at all.
 	try {
-		if (!selfSent(cue) && !place?.quiet) deps.offerDraft?.({ ...(m.account ? { account: m.account } : {}), key, target, needs, ...(thread ? { thread } : {}), ...(m.messageId ? { messageId: m.messageId } : {}), source: m.source, id: m.id, subject: m.subject, ...(m.from ? { from: m.from } : {}), ...(m.to ? { to: m.to } : {}), ...(m.cc ? { cc: m.cc } : {}), ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.summary ? { summary: m.summary } : {}), ...(m.body ? { body: m.body } : {}), ...(realFiles(attachments).length ? { attachments: realFiles(attachments) } : {}), ...(m.replyFiles ? { replyFiles: m.replyFiles } : {}) });
+		if (!selfSent(cue) && !place?.quiet) deps.offerDraft?.({ ...(m.account ? { account: m.account } : {}), key, target, needs, ...(m.list ? { list: true } : {}), ...(thread ? { thread } : {}), ...(m.messageId ? { messageId: m.messageId } : {}), source: m.source, id: m.id, subject: m.subject, ...(m.from ? { from: m.from } : {}), ...(m.to ? { to: m.to } : {}), ...(m.cc ? { cc: m.cc } : {}), ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.summary ? { summary: m.summary } : {}), ...(m.body ? { body: m.body } : {}), ...(realFiles(attachments).length ? { attachments: realFiles(attachments) } : {}), ...(m.replyFiles ? { replyFiles: m.replyFiles } : {}) });
 	} catch (error) {
 		log(`mail ${key}: reply draft offer failed: ${(error as Error).message}`);
 	}

@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { cfg, DATA_DIR, OMP } from "./config.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
 import { isTextEvent, LIMIT_ERROR, OMO_FLAGS, ompFlags, ompOverlay, runnerDeps } from "./model-runner.ts";
-import { callModel, languageMismatch, modelArgv, modelDeps, needsRewrite } from "./outlang.ts";
+import { callModel, languageMismatch, lookupModel, modelArgv, modelDeps, needsRewrite } from "./outlang.ts";
 import { OMO } from "./runtime/omo-hosts.ts";
 import { clock, flush } from "./runtime/test-clock.ts";
 
@@ -159,13 +161,15 @@ test("one limit pattern covers the provider's limit wordings and nothing else", 
 	for (const why of ["empty reply", "model call exited 1: unauthorized", "request blocked by the firewall", "model call timed out after 45s", "tokens: 4290 in"]) expect(LIMIT_ERROR.test(why)).toBe(false);
 });
 
-test("agy one-shot call omits acp-only --gemini-dir and strips DOTZ_DIR from child env", async () => {
+test("agy one-shot call omits acp-only --gemini-dir, isolates cwd in tmpdir and strips DOTZ_DIR from child env", async () => {
 	Reflect.set(cfg, "runtime", "agy");
 	let capturedArgv: string[] = [];
 	let capturedEnv: Record<string, string | undefined> | undefined;
-	modelDeps.spawn = ((argv: string[], options: { env?: Record<string, string | undefined> }) => {
+	let capturedCwd: string | undefined;
+	modelDeps.spawn = ((argv: string[], options: { cwd?: string; env?: Record<string, string | undefined> }) => {
 		capturedArgv = argv;
 		capturedEnv = options?.env;
+		capturedCwd = options?.cwd;
 		const payload = JSON.stringify({ status: "SUCCESS", response: "다듬은 답", usage: { input_tokens: 50, output_tokens: 5 } });
 		return { stdout: new Response(`${payload}\n`).body, stderr: new Response("").body, exited: Promise.resolve(0), signalCode: null };
 	}) as unknown as typeof modelDeps.spawn;
@@ -176,6 +180,17 @@ test("agy one-shot call omits acp-only --gemini-dir and strips DOTZ_DIR from chi
 	expect(capturedArgv).toContain("--output-format");
 	expect(capturedArgv).toContain("--disable-slash-commands");
 	expect(capturedArgv).toContain("-p");
+	expect(capturedCwd).toBe(join(tmpdir(), "dotz-oneshot"));
+	expect(capturedCwd).not.toBe(DATA_DIR);
+	expect(existsSync(capturedCwd!)).toBe(true);
 	expect(capturedEnv?.DOTZ_DIR).toBeUndefined();
 	expect(capturedEnv?.DOTZ_AGY_DATA_DIR).toBe(DATA_DIR);
+});
+
+test("lookupModel resolves to the lookup role (hydrogen on agy, sonnet on anthropic, never haiku)", () => {
+	Reflect.set(cfg, "runtime", "agy");
+	expect(lookupModel()).toBe("agy/gemini-4-hydrogen:medium");
+	Reflect.set(cfg, "runtime", "omp");
+	expect(lookupModel()).toBe("anthropic/claude-sonnet-5-5:medium");
+	expect(lookupModel().toLowerCase()).not.toContain("haiku");
 });

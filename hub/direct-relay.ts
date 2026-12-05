@@ -1,0 +1,118 @@
+// Zero-token direct relay for main-owned lanes: verified/clean [done], [fail] and owner-facing [ask]
+// reports go straight to main chat / 답변 필요 without waking the orchestrator, and a bounded context
+// snapshot rides along on the owner's next main message once (hub/intake.ts).
+import { forLines, orchestratorOnlyAsk } from "./forline.ts";
+import { MAIN } from "./session-key.ts";
+import { parseTone } from "./tone.ts";
+
+export type RelayMode = "direct" | "orchestrator";
+export type DirectTone = "done" | "fail" | "ask";
+export type DirectReport = {
+	lane: string;
+	title: string;
+	tone: DirectTone;
+	text: string;
+	file: string;
+	at: number;
+};
+
+export const DIRECT_FULL_WINDOW_MS = 60 * 60_000;
+export const DIRECT_FULL_MAX = 5;
+export const DIRECT_BODY_MAX = 1_500;
+export const DIRECT_COMPACT_MAX = 5;
+export const DIRECT_COMPACT_LINE_MAX = 140;
+export const DIRECT_STORE_MAX = 20;
+
+const RELAY_MODES: readonly RelayMode[] = ["direct", "orchestrator"];
+export const parseRelayMode = (v: unknown): RelayMode | undefined => RELAY_MODES.find(m => m === v);
+
+const GATEWAY_NOTICE = /^\[lane [a-z]+\]/;
+
+export function canDirectRelay(opts: {
+	relay?: RelayMode;
+	from?: string;
+	ownerOnly?: boolean;
+	raw: string;
+	text: string;
+	claimState?: string;
+	claimProblems?: readonly string[];
+}): boolean {
+	if (opts.relay === "orchestrator") return false;
+	if ((opts.from ?? MAIN) !== MAIN) return false;
+	if (opts.ownerOnly) return false;
+	if (GATEWAY_NOTICE.test(opts.raw)) return false;
+	if (forLines(opts.text) !== "") return false;
+	const { tone, text: body } = parseTone(opts.text);
+	if (orchestratorOnlyAsk(body)) return false;
+	if (tone === "done") return !(opts.claimProblems && opts.claimProblems.length > 0);
+	return tone === "fail" || tone === "ask";
+}
+
+function labelOf(item: Pick<DirectReport, "lane" | "title">): string {
+	const title = item.title.trim();
+	return title && title !== item.lane ? `${item.lane} (${title})` : item.lane;
+}
+
+function formatFull(item: DirectReport): string {
+	const trimmed = item.text.trim();
+	const clipped = trimmed.length > DIRECT_BODY_MAX;
+	const body = clipped ? `${trimmed.slice(0, DIRECT_BODY_MAX)}… (full: ${item.file})` : trimmed;
+	const head = `- lane ${labelOf(item)} status=${item.tone}${clipped ? "" : ` (full: ${item.file})`}`;
+	return body ? `${head}\n${body}` : head;
+}
+
+function formatCompact(item: DirectReport): string {
+	const first = item.text.split("\n").map(l => l.trim()).find(Boolean) ?? "";
+	const summary = first.length > DIRECT_COMPACT_LINE_MAX ? `${first.slice(0, DIRECT_COMPACT_LINE_MAX - 1)}…` : first;
+	return `- lane ${labelOf(item)} status=${item.tone}: ${summary} (full: ${item.file})`;
+}
+
+const LEAD = "(Already shown directly to the owner in main chat — do not repeat verbatim; use as context if the owner refers to them.)";
+
+export function createDirectRelayStore() {
+	const items: DirectReport[] = [];
+
+	function record(item: Omit<DirectReport, "at"> & { at?: number }): void {
+		const idx = items.findIndex(x => x.lane === item.lane);
+		if (idx >= 0) items.splice(idx, 1);
+		const entry: DirectReport = { ...item, at: item.at ?? Date.now() };
+		items.unshift(entry);
+		items.sort((a, b) => b.at - a.at);
+		if (items.length > DIRECT_STORE_MAX) items.length = DIRECT_STORE_MAX;
+	}
+
+	function formatForPrompt(now = Date.now()): string {
+		if (!items.length) return "";
+		const lines: string[] = [];
+		let full = 0;
+		let compact = 0;
+		for (const item of items) {
+			const recent = now - item.at <= DIRECT_FULL_WINDOW_MS;
+			if (recent && full < DIRECT_FULL_MAX) {
+				lines.push(formatFull(item));
+				full++;
+			} else if (compact < DIRECT_COMPACT_MAX) {
+				lines.push(formatCompact(item));
+				compact++;
+			}
+			if (full >= DIRECT_FULL_MAX && compact >= DIRECT_COMPACT_MAX) break;
+		}
+		if (!lines.length) return "";
+		return `<direct-lane-reports>\n${LEAD}\n${lines.join("\n\n")}\n</direct-lane-reports>`;
+	}
+
+	function consumeForPrompt(now = Date.now()): string {
+		const out = formatForPrompt(now);
+		items.length = 0;
+		return out;
+	}
+
+	const peek = (): DirectReport[] => items.map(x => ({ ...x }));
+	const clear = (): void => {
+		items.length = 0;
+	};
+
+	return { record, formatForPrompt, consumeForPrompt, peek, clear };
+}
+
+export const directRelay = createDirectRelayStore();

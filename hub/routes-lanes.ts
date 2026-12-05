@@ -12,7 +12,7 @@ import { emit } from "./events.ts";
 import { deleteLanes, restoreLanes as restoreTrashedLanes, trashList } from "./lanetrash.ts";
 import { abortLane, BUDGET_WINDOW_HOURS, budgetLine, budgetVerdict, estimateOf, handoverLane, isExpensive, laneJustification, lanes, laneList, launch, restartLane, resumeByName, sendToLane, setLaneMode, stopLane, titleProblem, verifyLane } from "./lanes.ts";
 import { anthropicUsage, availableModels } from "./providers.ts";
-import { keepHome, parseLaneMode, persist } from "./lanestate.ts";
+import { keepHome, parseLaneMode, parseRelayMode, persist } from "./lanestate.ts";
 import { closeLaneCards, laneVerified } from "./notices.ts";
 import { convs } from "./convsessions.ts";
 import { MAIN, primaryTarget, QUICK } from "./session-key.ts";
@@ -63,6 +63,7 @@ export async function budgetProblem(name: string, est: number, force: boolean, m
 }
 const STATE_FILE = () => join(DATA_DIR, "state.json");
 const BAD_MODE = "mode must be coding or assistant";
+const BAD_RELAY = "relay must be direct or orchestrator";
 
 const laneRows = new Map<string, string>();
 function laneRow(turn: { target?: string; from?: string; handback?: unknown; bookkeeping?: unknown }, name: string, home?: string): void {
@@ -262,6 +263,8 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				if (b.session === QUICK) return json({ error: "the quick chat does not launch sessions; hand it to main with dotz_conv send main" }, 403);
 				const mode = parseLaneMode(b.mode);
 				if (b.mode !== undefined && !mode) return json({ error: BAD_MODE }, 400);
+				const relay = parseRelayMode(b.relay);
+				if (b.relay !== undefined && !relay) return json({ error: BAD_RELAY }, 400);
 				const asked = Boolean(b.owner_asked_for_fable) || !agent;
 				const dear = [b.model, b.worker_model].filter(m => m && isExpensive(String(m)));
 				if (dear.length && !asked) return json({ error: `Fable and max/xhigh-effort models (${dear.join(", ")}) run only when the owner explicitly asks for them. Use the defaults, or relaunch with owner_asked_for_fable=true after they ask.` }, 409);
@@ -312,6 +315,10 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				const origin = { home, asking: asking?.from ? primaryTarget(conv) : asking?.target, askingMessage: asking?.from ? undefined : asking?.replyTo, isWork: (id: string) => Boolean(discord.channels.work[id]), threadParent: (id: string) => discord.channels.threads[id]?.parent };
 				const place = lanePlace({ ...origin, discordForWeb: postSettings().web_lanes });
 				const lane = launch(String(b.name), String(b.cwd), String(b.brief ?? ""), b.model, b.worker_model ? String(b.worker_model) : undefined, asked, String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode);
+				if (relay) {
+					lane.relay = relay;
+					persist(lane);
+				}
 				// Started from the web: it lives in the web (its session conversation, notices and push), with no Discord channel.
 				if (place.kind === "web") {
 					lane.web = true;

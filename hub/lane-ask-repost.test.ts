@@ -53,7 +53,7 @@ beforeEach(() => {
 function lane(): Lane {
 	const name = `pv-${++tick}`;
 	mkdirSync(join(paths.lanes, name), { recursive: true });
-	const l = { name, cwd: "/tmp", model: "m", status: "working", startedAt: "", reports: 0, lastText: "", ctx: { compaction: { state: "idle" } }, proc: { send: (t: string) => sent.push(t) } } as unknown as Lane;
+	const l = { name, cwd: "/tmp", model: "m", status: "working", startedAt: "", reports: 0, lastText: "", relay: "orchestrator", ctx: { compaction: { state: "idle" } }, proc: { send: (t: string) => sent.push(t) } } as unknown as Lane;
 	lanes.set(name, l);
 	return l;
 }

@@ -280,8 +280,8 @@ export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code,
 		const fixed = previous ? undefined : templateText(src, asked, "reply");
 		if (!deps.model && fixed === undefined) return { ok: false, reason: "초안 만들기를 쓸 수 없어요" };
 		const tokens = { in: 0, out: 0, reported: false, chars: 0, outChars: 0 };
-		const call = async (system: string, user: string): Promise<string> => {
-			const r = await deps.model!(system, user, ownerOf(src));
+		const track = async (fn: DraftModel, system: string, user: string): Promise<string> => {
+			const r = await fn(system, user, ownerOf(src));
 			tokens.in += r.inputTokens ?? 0;
 			tokens.out += r.outputTokens ?? 0;
 			tokens.reported ||= (r.inputTokens ?? 0) > 0 || (r.outputTokens ?? 0) > 0;
@@ -289,6 +289,7 @@ export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code,
 			tokens.outChars += r.text.length;
 			return r.text;
 		};
+		const call = (system: string, user: string): Promise<string> => track(deps.model!, system, user);
 		const past = mergePast(storedPairs(store, src), deps.pairs?.load(src.key) ?? []);
 		const seeds = src.pastSeed ? similarPairs(c.text, past, 3, c.thread, deps.now()) : [];
 		const matching = src.mailMatch && deps.mailMatch;
@@ -326,7 +327,7 @@ export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code,
 		const marked = c.authorId === undefined ? past : past.map(p => (p.fromId === c.authorId ? { ...p, same: true } : p));
 		const style = withExamples(styleOf(src, c.authorId, c.thread), sameFirst(c.text, marked, deps.now()), [...past].sort((a, b) => b.at - a.at).map(p => p.reply), c.text);
 		const judgeModel = deps.judge;
-		const judge = judgeModel ? judgeAsk(async (system, user) => (await judgeModel(system, user, ownerOf(src))).text) : undefined;
+		const judge = judgeModel ? judgeAsk((system, user) => track(judgeModel, system, user)) : undefined;
 		const r = fixed !== undefined ? fixedReply(fixed, item, style) : previous && change !== undefined ? await reviseReply(item, style, { to: `${c.author} 댓글`, body: previous.text }, change, call, judge) : await generateReply(item, style, call, judge);
 		// pastSeed: no empty card. An empty or skipped reply takes the closest past answer of the owner, marked 확인 필요.
 		const seed = (r.action === "skip" || !r.draft.body.trim()) && !previous ? seeds[0] : undefined;

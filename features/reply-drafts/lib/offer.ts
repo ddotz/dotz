@@ -10,8 +10,8 @@ import { threadIdOf, webmailSite } from "./senders.ts";
 import { existsSync, readFileSync, renameSync } from "node:fs";
 import { basename, join } from "node:path";
 import { retryWanted, stagedName, stageFiles, type StageOpts, type Want } from "./staged.ts";
-import { askText, attachFolder, buildDraft, callOf, candidatesFor, chosenFrom, draftTrace, mailAsksFile, replyCall, settleDraft, stageForReply, traceLine, type DraftTrace } from "./flow.ts";
-import { compactForPrompt } from "./compact.ts";
+import { askText, attachFolder, buildDraft, callOf, candidatesFor, chosenFrom, draftTrace, lookupCall, mailAsksFile, settleDraft, stageForReply, traceLine, type DraftTrace } from "./flow.ts";
+import { COMPACT_TIMEOUT_MS, compactForPrompt } from "./compact.ts";
 import { anyRuleOn, mailInstanceOf, matchMail, ruleFileMissing, ruleInstruction, rulesOf, stageRuleFiles, type MailMatch } from "./rules.ts";
 import { boxFolders, boxLines, boxRules, noAutoDraft } from "./box.ts";
 import { draftRules } from "./draft-rules.ts";
@@ -22,7 +22,7 @@ import { addDraft, draftHeads, isDrafted, markDrafted } from "./store.ts";
 import { FairQueue } from "./fair-queue.ts";
 import type { OnSentRead, Runner } from "./tone.ts";
 
-export type OfferMail = { account?: string; key: string; /** The card's first line instead of the usual one (hub/mail-unanswered.ts). */ headline?: string; /** false: the gateway judged the mail needs no reply (hub/mail.ts); only a draft rule drafts it then */ needs?: boolean; instruction?: string; messageId?: string; target: string; thread?: string; source: string; id: string; subject: string; from?: string; to?: string; cc?: string; replyTo?: string; summary?: string; body?: string; attachments?: { name: string; size?: number }[]; /** files the poster already chose for the reply (hub/mail.ts reply_files) */ replyFiles?: { path: string }[] };
+export type OfferMail = { account?: string; key: string; /** The card's first line instead of the usual one (hub/mail-unanswered.ts). */ headline?: string; /** false: the gateway judged the mail needs no reply (hub/mail.ts); only a draft rule drafts it then */ needs?: boolean; /** true: List-Id / List-Unsubscribe header was on the mail (hub/mail.ts) */ list?: boolean; instruction?: string; messageId?: string; target: string; thread?: string; source: string; id: string; subject: string; from?: string; to?: string; cc?: string; replyTo?: string; summary?: string; body?: string; attachments?: { name: string; size?: number }[]; /** files the poster already chose for the reply (hub/mail.ts reply_files) */ replyFiles?: { path: string }[] };
 export type OfferDeps = BoxDeps & {
 	send: (target: string, text: string) => unknown;
 	call?: ModelCall;
@@ -55,6 +55,15 @@ export type OfferDeps = BoxDeps & {
 
 // The text a model call sees is capped; a long thread's tail (quoted history) adds tokens and nothing for the reply.
 const BODY_MAX = 8000;
+const TRACKING_QUERY = /[?&](?:utm_[^=&]*|[^=&]*(?:click|track|redirect)[^=&]*)=/i;
+const URL_RE = /https?:\/\/[^\s<>)\]"']+/gi;
+/** Replaces long (>=60 chars after scheme) or tracking-query URLs with `[URL]` so tracking links do not consume prompt budget while short meaningful links stay intact. */
+export const normalizeUrls = (text: string): string =>
+	text.replace(URL_RE, raw => {
+		const trail = /[.,;:!?]+$/.exec(raw)?.[0] ?? "";
+		const url = trail ? raw.slice(0, -trail.length) : raw;
+		return (url.replace(/^https?:\/\//i, "").length >= 60 || TRACKING_QUERY.test(url) ? "[URL]" : url) + trail;
+	});
 
 // The full text of a mail, read before the poster's snippet is trusted (a watch posts a 300-character snippet as `body`); the snippet is the fallback.
 // A webmail watch posts the mail it already read: reading it again costs a site round trip and adds nothing.
@@ -123,7 +132,7 @@ function mayDraft(m: OfferMail, instance: string, deps: OfferDeps): boolean {
 		// A mailbox can draft with the app switch off: its mode is auto, or a judge may move the mail into such a box.
 		const viaBox = rulesAllowed(settings) && (ctx.box?.mode === "auto" || (m.needs !== false && ctx.judges.length > 0));
 		if (!(appOn(settings, "mail") || (rulesAllowed(settings) && anyRuleOn()) || viaBox)) return false;
-		return !precheck({ kind: "mail", from: m.from ?? "", self: addressesOf(m.to), subject: m.subject, text: "" }, settings.senders, { addressLater: true });
+		return !precheck({ kind: "mail", from: m.from ?? "", self: addressesOf(m.to), subject: m.subject, text: m.body ?? m.summary ?? "", ...(m.list ? { list: true } : {}) }, settings.senders, { addressLater: true });
 	} catch {
 		return false;
 	}
@@ -344,9 +353,13 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		// The judge of the other mailboxes rides on the rule match: only a mail still in the base box, that needs a reply, and nobody asked a draft for.
 		const judges = !requested && m.needs !== false && allowed ? ctx.judges : [];
 		if (!requested && !auto && !rules.length && !judges.length) return "off";
+		if (!requested && m.list === true) {
+			if (!isDrafted(looked)) markDrafted(looked);
+			return "skipped";
+		}
 		if (!requested && m.needs === false && !rules.length) return "off";
 		if (!requested && isDrafted(looked)) return "skipped";
-		const item: ReplyItem = { kind: "mail", from: m.from ?? "", self: deps.own?.(m.source) ?? addressesOf(m.to), to: addressesOf(m.to), ...(m.cc ? { cc: addressesOf(m.cc) } : {}), subject: m.subject, text: "", ...(requested ? { requested: true } : {}), ...(m.needs === true ? { expected: true } : {}), ...(requested && m.instruction?.trim() ? { instruction: m.instruction.trim().slice(0, 500) } : {}) };
+		const item: ReplyItem = { kind: "mail", from: m.from ?? "", self: deps.own?.(m.source) ?? addressesOf(m.to), to: addressesOf(m.to), ...(m.cc ? { cc: addressesOf(m.cc) } : {}), subject: m.subject, text: "", ...(requested ? { requested: true } : {}), ...(m.list ? { list: true } : {}), ...(m.needs === true ? { expected: true } : {}), ...(requested && m.instruction?.trim() ? { instruction: m.instruction.trim().slice(0, 500) } : {}) };
 		// Learning stays on the shared mail profile; only the writing, the revising and the send check read the instance's own profile.
 		if (hasOwnTone(instance)) item.profile = instance;
 		if (!requested && precheck(item, settings.senders, { addressLater: true })) {
@@ -357,7 +370,7 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		// (a mail of html or images only) leaves what the poster gave.
 		const thread = threadText((await body) ?? m.summary ?? "", ownAddresses(item.self));
 		const subjectOnly = !(thread.text.trim() || m.body?.trim() || m.summary?.trim());
-		item.text = (thread.text.trim() || m.body?.trim() || m.summary?.trim() || "").slice(0, BODY_MAX) || m.subject;
+		item.text = normalizeUrls(thread.text.trim() || m.body?.trim() || m.summary?.trim() || "").slice(0, BODY_MAX) || m.subject;
 		const earlier = await history;
 		const context = [thread.context, ...(earlier.length ? ["Earlier mail from this sender:", ...earlier] : [])].filter(Boolean).join("\n");
 		if (context) item.context = context;
@@ -385,6 +398,11 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 			}
 		}
 		const rule = hit.rule;
+		if (hit.skip && !requested && m.needs !== true) {
+			log(`reply draft: mail ${m.key} skipped by rule matcher`);
+			markDrafted(looked);
+			return "skipped";
+		}
 		if (hit.judge !== undefined) {
 			// The mail moves to the box the judge chose, and that box's mode applies; no second call.
 			box = judges[hit.judge]!;
@@ -420,9 +438,9 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		const cands = !given.length && (ruleFiles || asked) ? await candidatesFor(item, { source: m.source, ref: m.key }, rule, boxFolders(box), box?.alone).catch(e => (log(`reply draft: files for mail ${m.key} not matched: ${(e as Error).message}`), undefined)) : undefined;
 		if (cands?.files.length) item.candidates = cands.files.map(f => f.rel);
 		else if (cands && asked) item.files = [];
-		// A long 고친 점 is folded before its prompt is built (compact.ts), on the reply model of the mail's app.
+		// A long 고친 점 is folded before its prompt is built (compact.ts), on the lookup model.
 		const foldingSince = Date.now();
-		await compactForPrompt(draftRules({ ...item, ...(box ? { box: box.id, instance } : {}) }, item).key, { learnCall: app => deps.call ?? replyCall(app) }).catch(e => log(`reply draft: corrections for mail ${m.key} not compacted: ${(e as Error).message}`));
+		await compactForPrompt(draftRules({ ...item, ...(box ? { box: box.id, instance } : {}) }, item).key, { learnCall: () => deps.call ?? lookupCall(COMPACT_TIMEOUT_MS) }).catch(e => log(`reply draft: corrections for mail ${m.key} not compacted: ${(e as Error).message}`));
 		trace.deadline += Date.now() - foldingSince;
 		const built = await buildDraft(item, { ...(box ? { box: box.id, instance } : {}), source: m.source, mailId: m.id, ref: m.key, ...(m.account ? { account: m.account } : {}), ...(m.attachments?.length ? { origAttachments: m.attachments.length } : {}) }, flow);
 		if (built.action !== "draft") {

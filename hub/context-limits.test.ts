@@ -2,15 +2,17 @@
 // compaction trigger uses the running model's value, a window replaces the reported one, and bad values are refused.
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import { cfg, compactAtFor, CONFIG_FILE, ContextLimitError, setContextLimits } from "./config.ts";
+import { AGY_ROTATE_TOKENS, cfg, compactAtFor, CONFIG_FILE, ContextLimitError, DEFAULTS, rotateTokensFor, setContextLimits } from "./config.ts";
 import { contextView } from "./control.ts";
 import { orch, orchestratorCompactAt } from "./orchestrator.ts";
 
 const saved = readFileSync(CONFIG_FILE, "utf8");
 const savedCtx = cfg.context;
+const savedOrch = cfg.orchestrator;
 afterEach(() => {
 	writeFileSync(CONFIG_FILE, saved);
 	cfg.context = savedCtx;
+	cfg.orchestrator = savedOrch;
 	orch.activeModel = "";
 	orch.ctx.tokens = 0;
 	orch.ctx.window = 0;
@@ -61,4 +63,21 @@ test("the context view applies a set window to the percent and lists the model w
 	v = contextView();
 	expect(v.processes[0]).toMatchObject({ window: 200_000, percent: 50, compact_at: 150_000 });
 	expect(v.models.find(x => x.model === "anthropic/a")).toMatchObject({ window: 200_000, window_default: 1_000_000, compact_at: 150_000 });
+});
+
+test("per-runtime rotate ceiling: agy defaults to 150K while omp/omo stay at 400K, honoring explicit orchestrator.rotate_tokens", () => {
+	cfg.context = {};
+	cfg.orchestrator = { ...cfg.orchestrator, rotate_tokens: undefined };
+	expect(AGY_ROTATE_TOKENS).toBe(150_000);
+	expect(DEFAULTS.rotate_tokens).toBe(400_000);
+	expect(rotateTokensFor("agy")).toBe(150_000);
+	expect(rotateTokensFor("omp")).toBe(400_000);
+	expect(rotateTokensFor("omo")).toBe(400_000);
+	expect(orchestratorCompactAt("google/gemini-4-neon:high", "agy")).toBe(150_000);
+	expect(orchestratorCompactAt("anthropic/claude-opus-5-5:medium", "omp")).toBe(400_000);
+	expect(orchestratorCompactAt("anthropic/claude-opus-5-5:medium", "omo")).toBe(400_000);
+	cfg.orchestrator = { ...cfg.orchestrator, rotate_tokens: 250_000 };
+	expect(rotateTokensFor("agy")).toBe(250_000);
+	expect(rotateTokensFor("omp")).toBe(250_000);
+	expect(orchestratorCompactAt("google/gemini-4-neon:high", "agy")).toBe(250_000);
 });

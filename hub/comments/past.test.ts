@@ -117,3 +117,10 @@ test("the prompt's closeness is the plain similarity of the shown pairs: recency
 	expect(withExamples(style, [other, twin], [], twin.comment).closest).toBeCloseTo(1, 5);
 	expect(withExamples(style, [], [], twin.comment).closest).toBeUndefined();
 });
+
+test("URLs are stripped before n-gram similarity so shared tracking links never cause false ADAPT matches", () => {
+	const track = "https://track.example.com/click?utm_source=newsletter&utm_medium=email&utm_campaign=spring2030&token=abcdef1234567890";
+	const p = pair(`봄 세일 안내 ${track}`, "관심 감사합니다", 1);
+	expect(closeness(`가을 이벤트 ${track}`, [p])).toBe(0);
+	expect(similarPairs(`가을 이벤트 ${track}`, [p], 1, undefined, NOW)).toEqual([]);
+});

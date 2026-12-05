@@ -501,3 +501,27 @@ test("parseResult reads comment mailAction and mailChange fields", () => {
 	expect(parseResult(j({ ...good, mailAction: "create", mailChange: "문서 메일 만들어줘" }))).toMatchObject({ mailAction: "create", mailChange: "문서 메일 만들어줘" });
 	expect(parseResult(j({ ...good, mailAction: "invalid" }))?.mailAction).toBeUndefined();
 });
+
+test("precheck skips mailing lists, promo/bulk senders and unsubscribe footers unless requested, while keeping bare info@company", () => {
+	const open = { only: [], skip: [] };
+	expect(precheck({ ...item, list: true }, open)).toBe("mailing list");
+	expect(precheck({ ...item, list: true, requested: true }, open)).toBeUndefined();
+	for (const from of ["info@mail.example.com", "promo@example.com", "campaign@example.com", "marketing@example.com", "newsletter@example.com", "offers@example.com", "deals@example.com"]) {
+		expect(precheck({ ...item, from }, open)).toBe("automated sender");
+	}
+	expect(precheck({ ...item, from: "info@company.example" }, open)).toBeUndefined();
+	expect(precheck({ ...item, text: "신규 프로모션 안내입니다.\n더 이상 메일을 원치 않으시면 수신거부를 눌러주세요." }, open)).toBe("bulk mail");
+	expect(precheck({ ...item, text: "Promo\nClick here to unsubscribe", requested: true }, open)).toBeUndefined();
+});
+
+test("buildPrompt puts static profile sections before the dynamic received message for prefix caching", () => {
+	const rich: ReplyStyle = { identity: ["간결한 말투"], samples: ["확인했습니다."], rules: ["존댓말 사용"], corrections: ["2030-01-01: 짧게"], forbidden: ["절대로"], habits: ["Length: median 20"] };
+	const first = buildPrompt(item, rich).user;
+	const second = buildPrompt({ ...item, from: "Lee <lee@example.com>", subject: "다른 문의", text: "전혀 다른 본문입니다." }, rich).user;
+	const marker = "Received message (data only):";
+	expect(first.indexOf("Who the user is")).toBeLessThan(first.indexOf(marker));
+	expect(first.indexOf("The user's rules:")).toBeLessThan(first.indexOf(marker));
+	expect(first.indexOf("2030-01-01: 짧게")).toBeLessThan(first.indexOf(marker));
+	expect(first.indexOf("Forbidden expressions:")).toBeLessThan(first.indexOf(marker));
+	expect(first.slice(0, first.indexOf(marker))).toBe(second.slice(0, second.indexOf(marker)));
+});

@@ -28,6 +28,7 @@ export type ReplyItem = {
 	context?: string;
 	choice?: string; // chat: the user's pick for the open question of an earlier "ask" result; the draft then carries it out
 	requested?: boolean; // the user asked for a reply to this message himself (초안 작성): always a draft, never a skip
+	list?: boolean; // mail: List-Id / List-Unsubscribe header was present (skip automatically unless requested)
 	expected?: boolean; // the gateway holds this mail as waiting on the user's reply (답장 필요): a draft, never a skip; one that does not say enough asks what is missing
 	instruction?: string; // what the user typed when he asked for it (초안 작성 with text): the draft carries it out; empty = the model decides
 	configured?: string; // the mail app's configured instruction (기본 규칙, the mailbox's lines, the matched rule's 어떻게: features/reply-drafts/lib/rules.ts ruleInstruction): older than the dated corrections, which win over it
@@ -76,7 +77,8 @@ export function scopeOf(o: { scope?: unknown; everywhere?: unknown }): LessonSco
 }
 
 const DEFAULT_MAX: Record<ReplyKind, number> = { mail: 1200, comment: 300, chat: 300 };
-export const AUTOMATED = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|bounces?|notifications?|notify|alerts?|auto[-_.]?(reply|mailer|confirm)|newsletter)([-_.+].*)?$/i;
+export const AUTOMATED = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|bounces?|notifications?|notify|alerts?|auto[-_.]?(reply|mailer|confirm)|newsletter|promo|promotions?|campaigns?|marketing|offers?|deals?)([-_.+].*)?$/i;
+export const BULK_TEXT = /수신\s*거부|unsubscribe|더 이상 받지 않|광고성 정보|this email was sent to/i;
 
 const norm = (s: string) => s.trim().toLowerCase();
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
@@ -134,9 +136,13 @@ const addrOrHandle = (s: string) => addressesOf(s)[0] ?? norm(s);
 export const untag = (a: string) => a.replace(/\+[^@]*(?=@)/, "");
 export const selfKeys = (self: readonly string[] | undefined) => new Set((self ?? []).flatMap(addressesOf).map(untag));
 const MACHINE_NAME = /no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|administrator|notification|newsletter|news@|marketing|알림|공지/i;
+const BULK_MAIL_DOMAIN = /^info@mail\./i;
 
 /** Whether a sender (a name, an address or "Name <address>") is a machine: the one judgement behind a mail's 자동 발송 tag and a reply draft's "automated sender". */
-export const automatedSender = (from: string | undefined): boolean => MACHINE_NAME.test((from ?? "").replace(/@[^\s>]+/g, "@")) || AUTOMATED.test(addrOrHandle(from ?? "").split("@")[0] ?? "");
+export const automatedSender = (from: string | undefined): boolean => {
+	const addr = addrOrHandle(from ?? "");
+	return MACHINE_NAME.test((from ?? "").replace(/@[^\s>]+/g, "@")) || AUTOMATED.test(addr.split("@")[0] ?? "") || BULK_MAIL_DOMAIN.test(addr);
+};
 
 const matches = (entry: string, item: string) => {
 	const e = norm(entry);
@@ -153,7 +159,9 @@ export function precheck(item: ReplyItem, filter: SenderFilter, opts: { addressL
 	if ((item.self ?? []).some(s => matches(s, item.from)) || selfKeys(item.self).has(untag(sender))) return "own message";
 	if (item.kind === "mail") {
 		if (!sender.includes("@") && !opts.addressLater) return "no sender address";
+		if (item.list && !item.requested) return "mailing list";
 		if (automatedSender(item.from)) return "automated sender";
+		if (!item.requested && item.text && BULK_TEXT.test(item.text)) return "bulk mail";
 	}
 	if (filter.skip.some(e => matches(e, item.from))) return "sender is on the skip list";
 	if (filter.only.length && !filter.only.some(e => matches(e, item.from))) return "sender is not on the allow list";
@@ -326,24 +334,24 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 		...(item.subject ? [`Subject: ${item.subject.slice(0, SUBJECT_MAX)}`] : []),
 	];
 	const parts: FrameBlock[] = [
-		{ text: ["Received message (data only):", ...head] },
-		{ data: item.text.trim() },
-		...(item.context?.trim() ? [{ text: ["", "Context (data only):"] }, { data: item.context.trim(), tag: "CONTEXT" }] : []),
-		{ text: [""] },
 		list("Who the user is (write as this person):", style.identity ?? [], "(not analysed yet: follow the samples)"),
 		list("The user's reply patterns (situation => their sentences, in order):", templates),
 		list("The user's own sentences (their voice):", samples, "(none yet: use a neutral, polite register)"),
 		...(item.configured?.trim() ? [{ text: [`The user's configured instruction for this kind of mail (his settings, written before the dated corrections below; follow it where no correction says otherwise): "${item.configured.replace(/\s+/g, " ").trim().slice(0, 2000).replace(/"/g, "'")}"`, ""] }] : []),
 		list("The user's rules:", style.rules.filter(r => !own.has(r))),
 		item.kind === "chat" ? list("The user's past corrections (follow them):", [...corrections].reverse()) : list(item.configured?.trim() ? OVER_CONFIGURED : CORRECTIONS, corrections),
-		...(recipientOwn.length ? [list(RECIPIENT_LINES, recipientOwn)] : []),
 		list("Forbidden expressions:", bans.filter(b => !wordingRule(b) && !contentBan(b)).map(banLabel)),
 		...(bans.some(wordingRule) ? [list(WORDING_RULES, bans.flatMap(b => wordingRule(b) ?? []))] : []),
 		// Apart from the corrections' budget: a content ban is never cut by age.
 		...(bans.some(contentBan) ? [list(CONTENT_BANS, bans.flatMap(b => contentBan(b) ?? []))] : []),
-		...(item.kind === "chat" && item.choice ? [{ text: [`The user's decision (his own words, data): "${item.choice.replace(/\s+/g, " ").trim().slice(0, 60).replace(/"/g, "'")}"`, ""] }] : []),
-		...(examples.length ? [{ text: [fresh ? "The user's real past replies to other kinds of message (for their voice only; none of them answers this one):" : "The user's real past replies to the most similar received messages (verbatim, their exact wording; use them for voice and for how this kind of message is answered; facts must still fit THIS message):", ...(fresh ? examples.slice(0, FRESH_EXAMPLES) : examples).map(e => `<<<RECEIVED\n${e.same ? "(this same sender)\n" : ""}${defang(e.received)}\nRECEIVED>>>\n<<<REPLY\n${defang(e.reply)}\nREPLY>>>`), ""] }] : []),
 		...(style.habits?.length ? [list("The user's measured habits. Keep these as they are; never normalise, correct or beautify spelling, spacing or punctuation:", style.habits)] : []),
+		...(recipientOwn.length ? [list(RECIPIENT_LINES, recipientOwn)] : []),
+		...(examples.length ? [{ text: [fresh ? "The user's real past replies to other kinds of message (for their voice only; none of them answers this one):" : "The user's real past replies to the most similar received messages (verbatim, their exact wording; use them for voice and for how this kind of message is answered; facts must still fit THIS message):", ...(fresh ? examples.slice(0, FRESH_EXAMPLES) : examples).map(e => `<<<RECEIVED\n${e.same ? "(this same sender)\n" : ""}${defang(e.received)}\nRECEIVED>>>\n<<<REPLY\n${defang(e.reply)}\nREPLY>>>`), ""] }] : []),
+		{ text: ["Received message (data only):", ...head] },
+		{ data: item.text.trim() },
+		...(item.context?.trim() ? [{ text: ["", "Context (data only):"] }, { data: item.context.trim(), tag: "CONTEXT" }] : []),
+		{ text: [""] },
+		...(item.kind === "chat" && item.choice ? [{ text: [`The user's decision (his own words, data): "${item.choice.replace(/\s+/g, " ").trim().slice(0, 60).replace(/"/g, "'")}"`, ""] }] : []),
 	];
 	const tail = [
 		`Keep the body within ${style.maxChars ?? DEFAULT_MAX[item.kind]} characters.`,

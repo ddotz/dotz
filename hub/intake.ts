@@ -44,6 +44,8 @@ import { pluginThread } from "./plugins.ts";
 import { cancelAuth, pendingWaits } from "./auth.ts";
 import { authHolds, bareText, cancelReply, waitNotice, type WaitDeps } from "./auth-wait.ts";
 import { ownerWantsUltrathink } from "./ultrathink.ts";
+import { directRelay } from "./direct-relay.ts";
+import { MAIN } from "./session-key.ts";
 
 export { ownerWantsUltrathink };
 
@@ -127,6 +129,14 @@ function decisionLines(p: Record<string, any>): string[] {
 const openQuestionLines = (listed: ListedChoice[]): string[] => (listed.length ? [msg().openQuestions(listed.map(q => q.title))] : []);
 const askedIn = (e: HubEvent): ListedChoice[] => (e.kind === "message" && !isPeerMessage(e) && !(Array.isArray(e.parts) ? e.parts : [e]).every((p: { text?: unknown }) => isDoctorLook(String(p.text ?? ""))) ? openChoices(eventTarget(e) ?? "main") : []);
 
+// Only owner messages in main chat (web / chat / dm / terminal / main) consume main's direct lane reports;
+// project channels, mail threads, quick chat, alert/worklog, settings and lanes never steal main's context.
+const isMainOwnerChannel = (e: Record<string, any>): boolean => {
+	const ch = typeof e.channel === "string" ? e.channel : "";
+	if (!ch || ch.startsWith("ch:") || ch.startsWith("th:") || ch.startsWith("mail:") || ch.startsWith("lane:") || ch.startsWith("settings:")) return false;
+	return eventTarget(e as HubEvent) === MAIN && !isPeerMessage(e as HubEvent);
+};
+
 function inboxBody(e: Record<string, any>): string {
 	const m = msg();
 	if (e.kind === "lane_report") return `${m.inboxLaneReport(e.lane)}\n${e.text}`;
@@ -156,6 +166,10 @@ function inboxBody(e: Record<string, any>): string {
 		lines.push(...decisionLines(p));
 	}
 	lines.push(...openQuestionLines(askedIn(e as HubEvent)));
+	if (isMainOwnerChannel(e)) {
+		const reports = directRelay.consumeForPrompt();
+		if (reports) lines.push(reports);
+	}
 	if (e.plugin_note) lines.push(e.plugin_note);
 	const home = e.parent?.startsWith("ch:") ? e.parent : e.channel;
 	const ctx = home?.startsWith("ch:") ? deltaChannelContext(e.channel, home.slice(3)) : "";
@@ -284,9 +298,10 @@ export function flush(target: string): void {
 	digest.note(convs.keyOf(target), "owner", String(merged.text ?? ""));
 	// After a tap on the update bar: kept for the restart, acknowledged on the message (and in a Discord channel's progress line).
 	const heldRefs = b.events.flatMap(e => refOf(e) ?? []), quoted = quotedIdsOf(b.events);
-	if (updateNow()?.hold(inboxText(merged), { target, replyTo: b.replyTo, ...(quoted.length ? { quoted } : {}), owner: true }, heldRefs)) return heldForUpdate(target, heldRefs, b.replyTo);
+	const promptText = inboxText(merged);
+	if (updateNow()?.hold(promptText, { target, replyTo: b.replyTo, ...(quoted.length ? { quoted } : {}), owner: true }, heldRefs)) return heldForUpdate(target, heldRefs, b.replyTo);
 	waitNotice(inbound, authWait);
-	const steered = deliver(inboxText(merged), { target, replyTo: b.replyTo, refs: heldRefs, ...(quoted.length ? { quoted } : {}), owner: true, ...deepOf(b.events) });
+	const steered = deliver(promptText, { target, replyTo: b.replyTo, refs: heldRefs, ...(quoted.length ? { quoted } : {}), owner: true, ...deepOf(b.events) });
 	askFollowup.asked(target, { key: convs.keyOf(target), refs: [...heldRefs, ...(b.replyTo ? [b.replyTo] : [])], listed: askedIn(merged as HubEvent), said: { ts: String(b.events.at(-1)!.ts), text: b.events.map(e => String(e.text ?? "")).join(" ") } });
 	// Another conversation's message waits for the running turn to end and goes in as its own turn (prompts.ts deliver); a parked
 	// conversation session was started again for it.

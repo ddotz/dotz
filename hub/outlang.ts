@@ -1,5 +1,7 @@
 // config.json `output_language`: "rewrite" (default) | "off", or { mode, model, timeout_s }.
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ompEnv, withoutApiKeys } from "./apikey-policy.ts";
 import { cfg, DATA_DIR, DEFAULTS, IDENTITY_FILE, log, OMP, splitThinking } from "./config.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
@@ -134,6 +136,7 @@ export const modelDeps = { spawn: (argv: string[], options: Parameters<typeof Bu
 const OMO_SMALL = "anthropic-subscription/claude-sonnet-5-5";
 // The model of a rewrite or a card summary as its selector (dotz names; the effort, if any, after a colon): the setting, else OMO_SMALL thinking off.
 export const outlangModel = (): string => effectiveRoleModel(setting().model, "outlang", "orchestrator");
+export const lookupModel = (): string => effectiveRoleModel(undefined, "lookup", "orchestrator");
 const omoModel = (m: string | undefined) => ((!m || m.startsWith("@") ? splitThinking(outlangModel()).model || OMO_SMALL : m).replace(/^anthropic\//, "anthropic-subscription/"));
 const ompModel = (m: string | undefined) => (m ? m.replace(/^anthropic-subscription\//, "anthropic/") : splitThinking(outlangModel()).model);
 export function oneShotStore(): OneShot | undefined {
@@ -212,6 +215,12 @@ async function readRun(proc: { stdout?: unknown; stderr?: unknown }, started: nu
 	return run;
 }
 
+function oneshotCwd(): string {
+	const dir = join(tmpdir(), "dotz-oneshot");
+	mkdirSync(dir, { recursive: true });
+	return dir;
+}
+
 async function callAgyOneShot(system: string, text: string, selector: string | undefined, timeout: number, started: number): Promise<Rewrite> {
 	const resolved = effectiveRoleModel(selector, "outlang", "orchestrator");
 	const target = agyCliModel(resolved);
@@ -220,7 +229,7 @@ async function callAgyOneShot(system: string, text: string, selector: string | u
 	const env: Record<string, string | undefined> = { ...process.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
 	if (env.DOTZ_DIR) env.DOTZ_AGY_DATA_DIR = env.DOTZ_DIR;
 	delete env.DOTZ_DIR;
-	const proc = modelDeps.spawn(argv, { cwd: DATA_DIR, env, stdout: "pipe", stderr: "pipe", timeout });
+	const proc = modelDeps.spawn(argv, { cwd: oneshotCwd(), env, stdout: "pipe", stderr: "pipe", timeout });
 	const outLines: string[] = [];
 	const errLines: string[] = [];
 	await Promise.all([

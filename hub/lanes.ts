@@ -2,8 +2,8 @@ import { restartStaleLanes } from "./laneops.ts";
 import { lanes, hooks } from "./lanestate.ts";
 import { settleChain, settleRevert } from "./lanefailover.ts";
 
-export { lanes, setOwnerNoteHandlers, ownerNotes, setReportHandler, setProgressHandler, setNoticeHandler, setIdleHandler, setVerifiedHandler, setOpenCardCheck, laneWorkerModel, isTempLane, laneRunning, laneLive } from "./lanestate.ts";
-export type { LaneStatus, Lane, OwnerNoteHandlers } from "./lanestate.ts";
+export { lanes, setOwnerNoteHandlers, ownerNotes, setReportHandler, setProgressHandler, setNoticeHandler, setIdleHandler, setVerifiedHandler, setOpenCardCheck, laneWorkerModel, isTempLane, laneRunning, laneLive, parseRelayMode } from "./lanestate.ts";
+export type { LaneStatus, Lane, OwnerNoteHandlers, RelayMode } from "./lanestate.ts";
 export { LANE_MIN_HOURS, laneJustification, checkBrief, isExpensive, DEFAULT_EST, BUDGET_MARGIN, BUDGET_WINDOW_HOURS, estimateOf, budgetVerdict, budgetLine, titleProblem } from "./lanegates.ts";
 export type { BudgetOutcome } from "./lanegates.ts";
 export { approvesBudget } from "./lanereport.ts";

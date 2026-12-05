@@ -11,7 +11,7 @@ export const COMPACT_OVER = 12;
 export const COMPACT_MAX = 8;
 export const COMPACT_AT_ONCE = COMPACT_OVER + 1;
 /** How long the compaction call may take before nothing changes. */
-export const COMPACT_TIMEOUT_MS = 30_000;
+export const COMPACT_TIMEOUT_MS = 60_000;
 /** How long a profile whose compaction failed waits before a draft tries it again; the next correction tries it at once. */
 export const COMPACT_RETRY_MS = 24 * 3600_000;
 
@@ -144,7 +144,7 @@ export function compactedLines(corrections: string[], c: Compaction): { line: st
 		.map(({ line, sources }) => ({ line, sources }));
 }
 
-/** Folds the `## 고친 점` lines of exactly the profile of `key` into at most 8 conditions in ONE model call (`deps.learnCall`, 30 s at most), only when it holds more than 12 lines (with `force`, at least 2). An answer `checkCompaction` refuses, a thrown or late call, or a line added while the model was asked changes nothing and logs one line (a refused or failed call also goes on record in compactFailures until one works); otherwise every original line that goes is journalled (`merged` with the line it went into, or `dropped`) and stays in the file, marked under `## 합쳐진 고친 점` with the line it went into or why it was dropped, as the section is rewritten in one locked edit. The line counts before and after; undefined when nothing was compacted. */
+/** Folds the `## 고친 점` lines of exactly the profile of `key` into at most 8 conditions in ONE model call (`deps.learnCall`, 60 s at most), only when it holds more than 12 lines (with `force`, at least 2). An answer `checkCompaction` refuses, a thrown or late call, or a line added while the model was asked changes nothing and logs one line (a refused or failed call also goes on record in compactFailures until one works); otherwise every original line that goes is journalled (`merged` with the line it went into, or `dropped`) and stays in the file, marked under `## 합쳐진 고친 점` with the line it went into or why it was dropped, as the section is rewritten in one locked edit. The line counts before and after; undefined when nothing was compacted. */
 export async function compactCorrections(key: ToneKey | "install", deps: Pick<FlowDeps, "learnCall" | "now">, opts: { force?: boolean } = {}): Promise<{ before: number; after: number } | undefined> {
 	const all = profileBullets(key, HEADINGS.corrections);
 	if (!(all.length > COMPACT_OVER || (opts.force && all.length >= 2))) return undefined;

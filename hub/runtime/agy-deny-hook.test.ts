@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { agyDenyReason } from "./agy-deny-hook.ts";
 import { AGY_ORCHESTRATOR_ASYNC, installPlugin } from "./agy-launch.ts";
 
-test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step break-even rule concisely", () => {
-	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<=4 tool steps");
-	expect(AGY_ORCHESTRATOR_ASYNC).toContain("5+ tool-step");
+test("AGY_ORCHESTRATOR_ASYNC encodes the 6/7 tool-step break-even rule concisely", () => {
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<=6 tool steps");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("7+ tool-step");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("without `[later]`");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain('Model: "flash"');
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("dotz_lane");

@@ -47,7 +47,7 @@ import { setUsageSource, tick as accountTick } from "./account-rules.ts";
 import { onSwitch as onAccountSwitch } from "./account-sticky.ts";
 import { announceUsedChanges } from "./accounts-api.ts";
 import { activeHarness, runtimeFor } from "./runtime/index.ts";
-import { applyAccountChange as holdOrchestratorKeepalive, applyAccountPin, liveWorkers, main as mainOrch, orch, orchBusy, steer as steerOrchestrator, setErrorHandler, setIdleHandler as setOrchIdleHandler, setRestartedHandler, start as startOrchestrator, stop as stopOrchestrator } from "./orchestrator.ts";
+import { applyAccountChange as holdOrchestratorKeepalive, applyAccountPin, createOrchestrator, liveWorkers, main as mainOrch, orch, orchBusy, steer as steerOrchestrator, setErrorHandler, setIdleHandler as setOrchIdleHandler, setRestartedHandler, start as startOrchestrator, stop as stopOrchestrator } from "./orchestrator.ts";
 import { restGuard } from "./context.ts";
 import { errorAsk, startResumeWatch, watchSession } from "./orch-error.ts";
 import { interruptedLanes } from "./lanereconnect.ts";
@@ -83,7 +83,7 @@ import { watchIssuePost } from "./watch-ask.ts";
 import { watchOwner } from "./app-features.ts";
 import { blockedByOff, newsMuted, watchOff } from "./app-off.ts";
 import { loadPlugins, pluginClaim, pluginMailThread, pluginThread, startPlugins } from "./plugins.ts";
-import { cardCovers, doctorPost, startDoctor } from "./doctor.ts";
+import { cardCovers, createDoctorFix, doctorPost, startDoctor } from "./doctor.ts";
 import { startZele, zeleAccounts, zeleRead, zeleReplyTo, zeleState } from "./zele.ts";
 import { createReconciler, reconcileSummary, type ReconcileResult } from "./mail-reconcile.ts";
 import { createUnansweredWatch } from "./mail-unanswered.ts";
@@ -591,14 +591,14 @@ startRunWatch(target => {
 	return o.status === "rate-limited" && o.pauseKind === "rate";
 }, scheduleChannel);
 syncRoutineSchedules();
-startReflection(text => deliver(text), () => orch.sessionFile, text => out("alert", text, undefined, { source: "gateway", nk: "alert" }), text => void steerOrchestrator(text), recipeBlock);
+startReflection(process.env.DOTZ_NO_ORCHESTRATOR === "1" ? undefined : createOrchestrator, () => orch.sessionFile, text => out("alert", text, undefined, { source: "gateway", nk: "alert" }), text => void steerOrchestrator(text), recipeBlock, alert);
 startDayNote();
 for (const l of telemetryOff()) log(l);
 for (const l of installDotzCommand({ dir: DATA_DIR, pkg: join(import.meta.dir, ".."), bun: Bun.which("bun") ?? process.execPath, home: HOME, expose: DATA_DIR === join(HOME, ".dotz"), shell: process.env.SHELL })) log(l);
 startHarnessUpdate(...updateHooks(out, alert, restartGateway).harness);
 // The hidden doctor (hub/doctor.ts): one night run, at most one morning item: an alert when something is not fixed (a choice block when he must decide),
 // a work log entry when dotz fixed everything itself; with doctor_mode "fix" that item is a quiet wake for the assistant instead. The ledger's day-before notices (hub/ledger-tick.ts) start with it and go out as news.
-startDoctor(doctorPost(out), log, () => (zeleState() === "on" ? Number(cfg.zele?.brief_hour ?? DEFAULTS.zele_brief_hour) : undefined), { send: (text, project) => out(project ?? (discord.status.enabled ? "chat" : "web"), text, undefined, { source: "gateway", nk: "ledger", news: true }), waiting: () => draftCardCounts().open + approvals.held().length, stalled: () => stalledBlocked(Date.now()).map(s => msg().ledger.stalled(getSetup(s.key.replace(/^ch:/, ""))?.name, s.line, s.days)) }, f => cardCovers(allNotices(), Date.now(), { watch: watchLabel, harness: harnessLabel })(f), process.env.DOTZ_NO_ORCHESTRATOR === "1" ? undefined : text => wakeOnce("doctor-fix", msg().doctorFix(text), true));
+startDoctor(doctorPost(out), log, () => (zeleState() === "on" ? Number(cfg.zele?.brief_hour ?? DEFAULTS.zele_brief_hour) : undefined), { send: (text, project) => out(project ?? (discord.status.enabled ? "chat" : "web"), text, undefined, { source: "gateway", nk: "ledger", news: true }), waiting: () => draftCardCounts().open + approvals.held().length, stalled: () => stalledBlocked(Date.now()).map(s => msg().ledger.stalled(getSetup(s.key.replace(/^ch:/, ""))?.name, s.line, s.days)) }, f => cardCovers(allNotices(), Date.now(), { watch: watchLabel, harness: harnessLabel })(f), process.env.DOTZ_NO_ORCHESTRATOR === "1" ? undefined : createDoctorFix({ make: createOrchestrator, post: text => out(scheduleChannel(), text, undefined, { auto: true, session: "main" }), quietNote: text => out("worklog", msg().scheduleCheckLine(text.replace(/\s+/g, " ").slice(0, 300)), undefined, { source: "gateway", wk: "check" }), onAlert: alert, log }));
 // Settings → 업데이트: the daily check announces a new dotz version (push + a toast on open pages + one bell item); with self_update.auto_apply
 // on it applies it instead (worklog on success, alert with a choice block otherwise) and restarts through the idle restart gate.
 onUpdateResolved(updateResolved);

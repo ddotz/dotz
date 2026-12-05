@@ -7,7 +7,8 @@ import type { Correction } from "./corrections.ts";
 import type { Schedule } from "./schedule.ts";
 import { fitSubject } from "./card-text.ts";
 import { msg } from "./i18n.ts";
-import { admitLessons, correctionBlock, CORRECTIONS_MAX_CHARS, digest, dueAlerts, gateLessons, lessonCandidates, lessonChecks, lessonScore, proseClosedTopics, scheduleBlock, reflectPrompt, repeatedLessons, sendRepeatAlerts, snapshot } from "./reflect.ts";
+import { admitLessons, correctionBlock, CORRECTIONS_MAX_CHARS, digest, dueAlerts, gateLessons, lessonCandidates, lessonChecks, lessonScore, proseClosedTopics, scheduleBlock, reflectPrompt, repeatedLessons, runReflectionOnce, sendRepeatAlerts, snapshot } from "./reflect.ts";
+import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 
 const DAY = 24 * 3600_000;
 const now = Date.UTC(2026, 9, 19);
@@ -338,4 +339,87 @@ test("a snapshot on an install with an old allowlist backs up the owner memory a
 	} finally {
 		for (const p of made) rmSync(p, { recursive: true, force: true });
 	}
+});
+
+test("snapshot failure alert goes directly to owner post with 0 LLM sessions spawned", async () => {
+	const posted: string[] = [];
+	const spawned: OrchOpts[] = [];
+	const run = await runReflectionOnce({
+		make: o => (spawned.push(o), {} as Orchestrator),
+		sessionFile: () => "",
+		post: async text => void posted.push(text),
+		recipe: () => "",
+		snapshot: async () => "snapshot backup failed: push rejected",
+		digest: () => undefined,
+		sendRepeatAlerts: async () => [],
+	});
+	expect(run).toBeUndefined();
+	expect(posted).toEqual(["snapshot backup failed: push rejected"]);
+	expect(spawned).toEqual([]);
+});
+
+test("nightly reflect runs in an isolated ephemeral session (not main), disposes after turn_end, and gateLessons steers it instead of main", async () => {
+	const created: { opts: OrchOpts; delivered: string[]; steered: string[]; stopped: number; handlers?: { prompt: (t: string) => void; answer: (t: string) => void; end: (f: boolean) => void } }[] = [];
+	const mainDelivered: string[] = [];
+	const mainSteered: string[] = [];
+	const posted: string[] = [];
+	let active: { steer: (t: string) => boolean; stop: () => void; done: Promise<void> } | undefined;
+
+	const run = await runReflectionOnce({
+		make: opts => {
+			const rec: (typeof created)[number] = { opts, delivered: [], steered: [], stopped: 0 };
+			created.push(rec);
+			return {
+				setAnswerHandlers: (p, a, _t, e) => { rec.handlers = { prompt: p, answer: a, end: e }; },
+				setErrorHandler: () => {},
+				setAlertHandler: () => {},
+				deliver: text => { rec.delivered.push(text); },
+				steer: text => (rec.steered.push(text), true),
+				stop: () => { rec.stopped++; },
+				liveWorkers: () => 0,
+			} as unknown as Orchestrator;
+		},
+		sessionFile: () => "",
+		post: async text => void posted.push(text),
+		recipe: () => "",
+		snapshot: async () => undefined,
+		digest: () => "owner messages: 2",
+		sendRepeatAlerts: async () => [],
+		onActive: (r, who) => { if (r) active = r; else if (active === who) active = undefined; },
+	});
+
+	expect(run).toBeDefined();
+	expect(mainDelivered).toEqual([]);
+	expect(created).toHaveLength(1);
+	expect(created[0]!.opts.key).toBe("reflect");
+	expect(created[0]!.opts.keepalive).toBe(false);
+	expect(created[0]!.opts.env?.DOTZ_CONV).toBeUndefined();
+	expect(created[0]!.delivered[0]).toContain("[dotz reflect]");
+
+	// Lessons gate during reflect steers the ephemeral reflect session itself, not main.
+	const had = existsSync(paths.lessons) ? readFileSync(paths.lessons, "utf8") : undefined;
+	try {
+		writeFileSync(paths.lessons, "# Lessons\n- [10-01] Keep icon spacing even\n");
+		const gateNote = (text: string) => { if (!active?.steer(text)) mainSteered.push(text); };
+		gateLessons(gateNote, true);
+		writeFileSync(paths.lessons, "# Lessons\n- [10-01] Keep icon spacing even\n- [10-02] Compare layout widths\n");
+		gateLessons(gateNote);
+		expect(created[0]!.steered.length).toBe(1);
+		expect(created[0]!.steered[0]).toContain("[dotz gate]");
+		expect(mainSteered).toEqual([]);
+	} finally {
+		if (had === undefined) rmSync(paths.lessons, { force: true });
+		else writeFileSync(paths.lessons, had);
+	}
+
+	// Bootstrap turn_end does not dispose; real prompt turn_end disposes automatically.
+	created[0]!.handlers!.end(false);
+	expect(created[0]!.stopped).toBe(0);
+	created[0]!.handlers!.prompt(created[0]!.delivered[0]!);
+	created[0]!.handlers!.answer("-");
+	created[0]!.handlers!.end(false);
+	await run!.done;
+	expect(created[0]!.stopped).toBe(1);
+	expect(active).toBeUndefined();
+	expect(posted).toEqual([]);
 });

@@ -10,7 +10,8 @@ import { readCommentsSince } from "../../features/youtube-instagram/lib/yt-read.
 import { ownerHistory, ownReplies, recentUploads, replyToComment, threadsByIds, videoInfos } from "../../features/youtube-instagram/lib/youtube.ts";
 import { appBase, appEntries, commentOwner } from "../integrations.ts";
 import { featureEnabled } from "../app-feature-flags.ts";
-import { callReplyModel } from "../reply-model.ts";
+import { callModel, lookupModel } from "../outlang.ts";
+import { callReplyModel, DRAFT_TIMEOUT_MS } from "../reply-model.ts";
 import { draftRules, learnMailEdit, lessonOfEdit, replyLearning } from "../reply-mail.ts";
 import { styleJudgeOn } from "../config.ts";
 import { appOf, type DraftModel, createEngine, type Engine, type EngineDeps, type MailLink } from "./engine.ts";
@@ -36,6 +37,11 @@ export const realModel: DraftModel = async (system, user, app) => {
 	return { text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
 };
 
+export const realJudgeModel: DraftModel = async (system, user) => {
+	const r = await callModel(system, user, { model: lookupModel(), timeoutMs: DRAFT_TIMEOUT_MS });
+	return { text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
+};
+
 /** The owner's style for a comment reply in `src`: its app's tone profile and, when the comment's author has a platform id (`authorId`) with a profile of their own, that author's. A reply to a site's DM (thread `dm:<room>`) reads `<key>-dm.md` too, over the app's profile (its identity and samples stand in when that file has none). */
 export const commentStyle: NonNullable<EngineDeps["style"]> = (src, authorId, thread) => {
 	const dm = thread?.startsWith(DM_THREAD) && validApp(`${src.key}-dm`);
@@ -52,7 +58,7 @@ export function realEngine(dataDir: string, opts: { broadcast?: (e: Record<strin
 		now: Date.now,
 		collector: opts.collector ?? hostname(),
 		model: opts.model ?? realModel,
-		...(styleJudgeOn() ? { judge: opts.model ?? realModel } : {}),
+		...(styleJudgeOn() ? { judge: opts.model ?? realJudgeModel } : {}),
 		mail: opts.mail ?? realMailLink(),
 		// Used only by sources whose owner turned `mailMatch` on; read-only zele search over his own mail. Loaded on first use: zele.ts reads
 		// the gateway config at import, and the comments CLIs (onboard.ts) must run before there is one.

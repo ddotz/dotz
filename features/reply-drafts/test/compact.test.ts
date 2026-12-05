@@ -6,7 +6,7 @@ import { promptCorrections } from "../../../hub/reply-draft.ts";
 import { advance, flush } from "../../../hub/runtime/test-clock.ts";
 import { mailAdapter } from "../../../hub/reply-mail.ts";
 import { runDraft } from "../bin/draft.ts";
-import { compactCorrections, compactFailures, compactForPrompt } from "../lib/compact.ts";
+import { COMPACT_TIMEOUT_MS, compactCorrections, compactFailures, compactForPrompt } from "../lib/compact.ts";
 import { journalEntries } from "../lib/curate.ts";
 import { refineAfterCorrection } from "../lib/flow.ts";
 import { offerMailDraft } from "../lib/offer.ts";
@@ -285,13 +285,13 @@ test("a correction stored while the model is asked wins: the compaction is skipp
 	expect(lines).toEqual([expect.stringMatching(/not compacted: its lines changed while the model was asked/)]);
 });
 
-test("a thrown call, a call factory that throws and a call that never answers (30 s) change nothing; the CLI says the answer could not be used", async () => {
+test("a thrown call, a call factory that throws and a call that never answers (60 s) change nothing; the CLI says the answer could not be used", async () => {
 	const tried = async (learnCall: (app: string) => (s: string, u: string) => Promise<string>, wait?: boolean) => {
 		write(THIRTEEN);
 		const before = ledgerNow();
 		const log = quiet();
 		const running = compactCorrections(ROOM, { learnCall });
-		if (wait) await advance(30_000);
+		if (wait) await advance(COMPACT_TIMEOUT_MS);
 		const got = await running;
 		const lines = log.mock.calls.map(c => String(c[0]));
 		log.mockRestore();
@@ -305,7 +305,7 @@ test("a thrown call, a call factory that throws and a call that never answers (3
 		throw new Error("호출 없음");
 	};
 	expect(await tried(factory)).toEqual([expect.stringMatching(/not compacted: 호출 없음/)]);
-	expect(await tried(model(() => new Promise<string>(() => undefined)).learnCall, true)).toEqual([expect.stringMatching(/not compacted: no answer within 30s/)]);
+	expect(await tried(model(() => new Promise<string>(() => undefined)).learnCall, true)).toEqual([expect.stringMatching(/not compacted: no answer within 60s/)]);
 	write(THIRTEEN);
 	const before = ledgerNow();
 	const log = quiet();
@@ -411,7 +411,7 @@ test("a draft whose corrections pass the prompt's budget says on its card how ma
 	expect((await mailAdapter(() => ({}), () => undefined).get(fits.id))?.draft.notes).toBeUndefined();
 });
 
-test("the time a compaction takes before a draft is not taken from the draft's own time: two that never answer (30 s each) still leave a draft", async () => {
+test("the time a compaction takes before a draft is not taken from the draft's own time: two that never answer (60 s each) still leave a draft", async () => {
 	seedRules("install", { correction: THIRTEEN });
 	seedRules({ app: "mail" }, { correction: THIRTEEN.map(l => `${l} (메일)`) });
 	enable(env);
@@ -422,7 +422,7 @@ test("the time a compaction takes before a draft is not taken from the draft's o
 	const offered = offerMailDraft({ ...mailFixture, key: "m-slow", id: "msg-slow" }, { send: () => undefined, call });
 	for (const nth of [1, 2]) {
 		while (folding < nth) await flush();
-		await advance(30_000);
+		await advance(COMPACT_TIMEOUT_MS);
 	}
 	expect(await offered).toBe("offered");
 	log.mockRestore();

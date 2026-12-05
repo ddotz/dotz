@@ -98,6 +98,11 @@ export function restAhead(c: Ctx, port: CompactPort, who: string, f: RestFacts, 
 	if ((f.canAbort || f.restCompact) && !restBlockers(f, c).length && restDue(c, at, { busy: false, quietMs: f.quietMs }) && !aheadSkip(c)) requestAhead(c, port, who, `at rest for ${Math.round(f.quietMs / 60_000)} min`);
 }
 
+// Idle rotation for rotate-only runtimes (agy): after REST_QUIET_MS idle past the 5-min prompt cache TTL and past `threshold`,
+// rotating with a disk handover costs 0 LLM tokens and avoids a cold uncached bust on the next owner message.
+export const restRotateDue = (c: Ctx, f: RestFacts, threshold: number, contextLimit?: "compact" | "rotate"): boolean =>
+	contextLimit === "rotate" && c.tokens >= threshold && !restBlockers(f, c).length;
+
 /** A compaction the gateway starts on its own at rest or at night is not worth its cost this soon after the last one, or for this little. */
 export const AHEAD_MIN_GAP_MS = 2 * 3_600_000;
 export const AHEAD_MIN_GAIN = 40_000;

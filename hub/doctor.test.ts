@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INERT, parseDecisions } from "./choices.ts";
 import { cfg } from "./config.ts";
-import { cardCovers, compose, type DoctorStore, loadStore, morningTime, nextAt, nightTime, runMorning, runNight, shouldTell, storeFile, type CardLabels, type Deps } from "./doctor.ts";
+import { cardCovers, compose, createDoctorFix, type DoctorStore, loadStore, morningTime, nextAt, nightTime, runMorning, runNight, shouldTell, storeFile, type CardLabels, type Deps } from "./doctor.ts";
+import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 import { countTraces, failureFindings, gateway, logins, plugins, restartsOf, sessions, tokenFindings, update, watches } from "./doctor-checks.ts";
 import { THRESHOLDS as T } from "./doctor-limits.ts";
 import { DOCTOR_AREAS, type DoctorCheck, EVIDENCE_CHARS, evidenceLines, type Finding } from "./doctor-types.ts";
@@ -214,6 +215,63 @@ describe("doctor_mode fix: the assistant fixes quietly instead of telling the ow
 		await r.day();
 		expect(r.state.sent).toHaveLength(1);
 		expect(r.handed).toEqual([]);
+	});
+
+	test("createDoctorFix runs in an isolated ephemeral session (not main), keeps quietNote vs [ask]/[fail] escalation, and disposes after turn_end", async () => {
+		const spawned: { opts: OrchOpts; delivered: string[]; stopped: number; workers: number; handlers?: { prompt: (t: string) => void; answer: (t: string) => void; end: (f: boolean) => void } }[] = [];
+		const escalated: string[] = [];
+		const worklogs: string[] = [];
+		const mainDelivered: string[] = [];
+		const fix = createDoctorFix({
+			make: opts => {
+				const rec: (typeof spawned)[number] = { opts, delivered: [], stopped: 0, workers: 0 };
+				spawned.push(rec);
+				return {
+					setAnswerHandlers: (p, a, _t, e) => { rec.handlers = { prompt: p, answer: a, end: e }; },
+					setErrorHandler: () => {},
+					setAlertHandler: () => {},
+					deliver: text => { rec.delivered.push(text); },
+					steer: () => false,
+					stop: () => { rec.stopped++; },
+					liveWorkers: () => rec.workers,
+				} as unknown as Orchestrator;
+			},
+			post: text => void escalated.push(text),
+			quietNote: text => void worklogs.push(text),
+			dataDir: dir,
+			log: () => {},
+		});
+
+		// Routine fix -> quietNote (worklog), not escalated, never touches main, auto-disposes after turn_end (waits for live workers).
+		const run1 = fix("finding 1");
+		expect(mainDelivered).toEqual([]);
+		expect(spawned).toHaveLength(1);
+		expect(spawned[0]!.opts.key).toBe("doctor-fix");
+		expect(spawned[0]!.opts.keepalive).toBe(false);
+		expect(spawned[0]!.opts.env?.DOTZ_CONV).toBeUndefined();
+		expect(spawned[0]!.delivered[0]).toContain("finding 1");
+		spawned[0]!.workers = 1;
+		spawned[0]!.handlers!.prompt(spawned[0]!.delivered[0]!);
+		spawned[0]!.handlers!.answer("[later]");
+		spawned[0]!.handlers!.end(false);
+		expect(spawned[0]!.stopped).toBe(0);
+		spawned[0]!.workers = 0;
+		spawned[0]!.handlers!.answer("Fixed stale lock file.");
+		spawned[0]!.handlers!.end(false);
+		await run1.done;
+		expect(spawned[0]!.stopped).toBe(1);
+		expect(worklogs).toEqual(["Fixed stale lock file."]);
+		expect(escalated).toEqual([]);
+
+		// [ask] / [fail] -> escalates via post, not quietNote.
+		const run2 = fix("finding 2");
+		spawned[1]!.handlers!.prompt(spawned[1]!.delivered[0]!);
+		spawned[1]!.handlers!.answer("[ask] Should I delete the external cache?");
+		spawned[1]!.handlers!.end(false);
+		await run2.done;
+		expect(spawned[1]!.stopped).toBe(1);
+		expect(escalated).toEqual(["[ask] Should I delete the external cache?"]);
+		expect(worklogs).toEqual(["Fixed stale lock file."]);
 	});
 });
 

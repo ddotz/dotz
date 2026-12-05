@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { NAME } from "./config.ts";
-import { createLaneRelay, createOwnerNotes, ownerAlone } from "./lanerelay.ts";
+import { createLaneRelay, createOwnerNotes, ownerAlone, RELAY_BODY_MAX } from "./lanerelay.ts";
 import { MAIN } from "./session-key.ts";
 
 function relay() {
@@ -10,12 +10,13 @@ function relay() {
 	return { r, sent, setBusy: (b: boolean) => (busy = b) };
 }
 
-test("results, questions and failures go in whole with status and the report file; routine progress and repeats do not", () => {
+test("results, questions and failures go with status and report file (capped at RELAY_BODY_MAX); routine progress and repeats do not", () => {
 	const { r, sent } = relay();
 	const long = `[ask] which option?\n${"x".repeat(5000)}\n1. A 2. B (recommend A)`;
 	expect(r.report("web", long, "/d/lanes/web/report.md")).toBe("relayed");
 	expect(sent[0]).toContain("status=ask (full: /d/lanes/web/report.md)");
-	expect(sent[0]).toContain("1. A 2. B (recommend A)");
+	expect(sent[0]).toContain(`${long.slice(0, RELAY_BODY_MAX)}… (clipped; read full report at /d/lanes/web/report.md)`);
+	expect(sent[0]).not.toContain("1. A 2. B (recommend A)");
 	expect(r.report("web", "[run] workers started, 2 of 5 done", "/f")).toBe("disk");
 	expect(r.report("web", "[done] merged abc123", "/f")).toBe("relayed");
 	expect(r.report("web", "[done]  merged   abc123", "/f")).toBe("duplicate");
@@ -24,6 +25,21 @@ test("results, questions and failures go in whole with status and the report fil
 	expect(r.report("web", "[done] removed the button (d00d)", "/f", true)).toBe("relayed");
 	expect(r.report("web", "[lane error] socket closed", "/f", true)).toBe("relayed");
 	expect(sent).toHaveLength(4);
+});
+
+test("direct relay returns 'direct' without waking or steering the orchestrator and still deduplicates repeats", () => {
+	const sent: string[] = [];
+	const steered: string[] = [];
+	const r = createLaneRelay({ busy: () => true, deliver: t => sent.push(t), lead: n => `[${n}]`, steer: t => (steered.push(t), true) });
+	expect(r.report("web", "[done] merged abc123", "/f", false, MAIN, true)).toBe("direct");
+	expect(r.report("web", "[done]  merged   abc123", "/f", false, MAIN, true)).toBe("duplicate");
+	expect(sent).toEqual([]);
+	expect(steered).toEqual([]);
+	expect(r.held()).toEqual([]);
+	expect(r.takeHeardResults(MAIN)).toEqual([]);
+	// After main writes to the lane, the same report is news again
+	r.forget("web");
+	expect(r.report("web", "[done] merged abc123", "/f", false, MAIN, true)).toBe("direct");
 });
 
 test("a [wait] on main reaches main; a [wait] on CI, time or workers stays on disk", () => {

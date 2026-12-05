@@ -3,8 +3,9 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { cfg } from "../../../hub/config.ts";
 import { parseDraftApproval } from "../../../hub/draft-approval.ts";
+import { modelDeps } from "../../../hub/outlang.ts";
 import { requestMailDraft } from "../lib/offer.ts";
-import { traceLine } from "../lib/flow.ts";
+import { callOf, draftTrace, traceLine } from "../lib/flow.ts";
 import { paths, recordRule } from "../lib/settings.ts";
 import { fakeModel, goodReply, j, mailFixture, setupEnv, enable } from "./helpers.ts";
 
@@ -70,5 +71,26 @@ describe("a mail draft and the style judge", () => {
 
 	test("a judge call the runner reports tokens for shows them in the draft's log line", () => {
 		expect(traceLine({ deadline: 0, calls: [{ what: "draft", ms: 9490, tokens: { in: 4866, out: 863 } }, { what: "judge", ms: 820, tokens: { in: 900, out: 40 } }] })).toBe("model calls 2: draft 9490ms 4866/863 tok, judge 820ms 900/40 tok");
+	});
+
+	test("rule, judge and pick helper calls route to the lookup role while draft stays on the reply role", async () => {
+		const savedRuntime = Reflect.get(cfg, "runtime");
+		const savedSpawn = modelDeps.spawn;
+		const models: string[] = [];
+		Reflect.set(cfg, "runtime", "agy");
+		modelDeps.spawn = ((argv: string[]) => {
+			models.push(argv[argv.indexOf("--model") + 1] ?? "");
+			const payload = JSON.stringify({ status: "SUCCESS", response: "0", usage: { input_tokens: 10, output_tokens: 1 } });
+			return { stdout: new Response(`${payload}\n`).body, stderr: new Response("").body, exited: Promise.resolve(0), signalCode: null };
+		}) as unknown as typeof modelDeps.spawn;
+		try {
+			const trace = draftTrace();
+			const item = { kind: "mail" as const, from: "a@example.com", text: "hi" };
+			for (const what of ["rule", "judge", "pick", "draft"]) await callOf({ trace }, item, "m-1", what)("sys", "usr");
+			expect(models).toEqual(["gemini-4-hydrogen-medium", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-medium", "gemini-4-neon-high"]);
+		} finally {
+			Reflect.set(cfg, "runtime", savedRuntime);
+			modelDeps.spawn = savedSpawn;
+		}
 	});
 });

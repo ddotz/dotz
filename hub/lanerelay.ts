@@ -25,8 +25,11 @@ export const ownerAlone = (l: { orchAsked?: boolean; claim?: unknown }, pause: b
 
 /** A relayed session [ask] in a report body, as relayItem writes it. */
 export const ASK_ITEM = /^- lane \S+ status=ask\b/m;
+export const RELAY_BODY_MAX = 2_000;
 function relayItem(r: Relay): string {
-	return `- lane ${r.lane} status=${r.tone ?? "report"} (full: ${r.file})\n${r.text.trim()}`;
+	const raw = r.text.trim();
+	const body = raw.length > RELAY_BODY_MAX ? `${raw.slice(0, RELAY_BODY_MAX)}… (clipped; read full report at ${r.file})` : raw;
+	return `- lane ${r.lane} status=${r.tone ?? "report"} (full: ${r.file})\n${body}`;
 }
 
 // Owner messages a lane has not answered yet (2026-10-21: "내가 직접 레인에 보내는건 피드백이 안와서"). The lane's first text that ends
@@ -115,8 +118,8 @@ export function createLaneRelay(deps: { busy: (key: string) => boolean; deliver:
 		deps.deliver(body(items), key);
 	};
 
-	/** A lane's report: "relayed" (now), "steered" (into the running turn), "held" (batched for idle), "disk" (routine), "owner" (owner-only exchange) or "duplicate". */
-	function report(lane: string, text: string, file: string, ownerOnly = false, from = MAIN): "relayed" | "steered" | "held" | "disk" | "owner" | "duplicate" {
+	/** A lane's report: "relayed" (now), "steered" (into the running turn), "held" (batched for idle), "direct" (posted straight to main without waking it), "disk" (routine), "owner" (owner-only exchange) or "duplicate". */
+	function report(lane: string, text: string, file: string, ownerOnly = false, from = MAIN, direct = false): "relayed" | "steered" | "held" | "direct" | "disk" | "owner" | "duplicate" {
 		const { tone } = parseTone(text);
 		const forMain = tone === "wait" ? waitsOnMain(text) : forLines(text) !== "" && waitsOnMain(text);
 		if (parkedTone(tone) && !forMain) return "disk";
@@ -126,6 +129,7 @@ export function createLaneRelay(deps: { busy: (key: string) => boolean; deliver:
 		// that resumed a lane which died again at once must still reach the orchestrator (2026-10-20 17:16, gateway-ui).
 		if (last.get(lane) === key && !/^\[lane [a-z]+\]/.test(text)) return "duplicate";
 		last.set(lane, key);
+		if (direct) return "direct";
 		const item = { lane, tone, text, file, from };
 		if (deps.busy(from)) {
 			if (deps.steer?.(body([item]), from)) {

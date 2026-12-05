@@ -68,9 +68,9 @@ export function mergePast(...lists: PastPair[][]): PastPair[] {
 	return [...seen.values()];
 }
 
-// Character bigrams without addresses and punctuation: works for Korean and English without a tokenizer.
+// Character bigrams without URLs, addresses and punctuation: works for Korean and English without a tokenizer.
 function grams(s: string): Set<string> {
-	const t = s.replace(/[\w.+-]+@[\w.-]+/g, " ").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
+	const t = s.replace(/https?:\/\/\S+/gi, " ").replace(/[\w.+-]+@[\w.-]+/g, " ").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
 	const g = new Set<string>();
 	for (let i = 0; i + 1 < t.length; i++) g.add(t.slice(i, i + 2));
 	return g;

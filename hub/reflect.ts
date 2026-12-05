@@ -1,6 +1,6 @@
 // Nightly self-review. The gateway pre-digests the last 24h (owner corrections, failures, alerts, token use) so the
 // model reviews a few hundred tokens of facts instead of reading logs, and skips the turn entirely on a quiet day.
-import { existsSync, readdirSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pushBackup, unstageSecrets } from "./backup.ts";
 import { fitSubject } from "./card-text.ts";
@@ -10,13 +10,17 @@ import { liveRuleTitles } from "./custom-text.ts";
 import { CORRECTION, type Correction, SCAN_CHARS, TOPIC_NAMES, type Topic, topicOf } from "./corrections.ts";
 import { isPeerMessage } from "./events.ts";
 import { yesterdayNote } from "./day-note-format.ts";
+import { isLoud } from "./handed.ts";
 import { msg, withReplyLine } from "./i18n.ts";
+import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 import { LESSONS_MAX_BYTES } from "./prompt-budget.ts";
 import { OWNER_CAP, OWNER_CORE_CAP, splitOwnerTiers } from "./recall-parts.ts";
 import { trackTimer } from "./shutdown.ts";
 import { listSchedules, type Schedule, scheduleKind } from "./schedule.ts";
 import { runLimited } from "./run-limited.ts";
+import { stripSteerMark } from "./steer-mark.ts";
 import { auditSummaryLine } from "./token-audit.ts";
+import { isSilent, laterParts } from "./tone.ts";
 
 const DAY = 24 * 3600_000;
 const WEEK = 7 * DAY;
@@ -498,15 +502,149 @@ if (import.meta.main && process.argv[2] === "--candidates" && process.argv[3]) {
 	console.log(compactOwnerMemory(readFileSync(process.argv[3], "utf8")));
 }
 
-// `note` tells a running turn what the lessons gate refused. It starts no turn: the 7 turns the refusal started in 7 days (2026-11-05, 1.7M tokens) all answered "-".
-export function startReflection(deliver: (text: string) => void, sessionFile: () => string, post: (text: string) => Promise<unknown>, note: (text: string) => void, recipe: () => string): void {
-	gateLessons(note, true);
+export type EphemeralRun = {
+	steer: (text: string) => boolean;
+	stop: () => void;
+	done: Promise<void>;
+};
+
+export type EphemeralOpts = {
+	key: string;
+	prompt: string;
+	make: (o: OrchOpts) => Orchestrator;
+	dataDir?: string;
+	quiet?: boolean;
+	post?: (text: string) => Promise<unknown> | unknown;
+	quietNote?: (text: string) => Promise<unknown> | unknown;
+	onAlert?: (text: string) => void;
+	onDone?: () => void;
+	log?: (line: string) => void;
+	timeoutMs?: number;
+};
+
+/** Runs a background gateway task (`reflect`, `doctor-fix`) in an isolated fresh session (never `main`) and disposes it once the turn ends. */
+export function runEphemeral(opts: EphemeralOpts): EphemeralRun {
+	const writeLog = opts.log ?? log;
+	const dir = join(opts.dataDir ?? DATA_DIR, "ephemeral", `${opts.key}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+	mkdirSync(dir, { recursive: true });
+	const o = opts.make({
+		key: opts.key,
+		stateFile: join(dir, "state.json"),
+		source: `ephemeral:${opts.key}`,
+		keepalive: false,
+		asks: false,
+		seed: () => "",
+	});
+	let disposed = false, started = false, sawLater = false;
+	const { promise: done, resolve } = Promise.withResolvers<void>();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const dispose = (why: string) => {
+		if (disposed) return;
+		disposed = true;
+		clearTimeout(timer);
+		o.stop();
+		try {
+			rmSync(dir, { recursive: true, force: true });
+		} catch {
+			// Best-effort cleanup of the ephemeral session state directory after stop.
+		}
+		writeLog(`${opts.key}: ephemeral session disposed (${why})`);
+		opts.onDone?.();
+		resolve();
+	};
+	timer = setTimeout(() => dispose("timeout"), opts.timeoutMs ?? 30 * 60_000);
+	timer.unref?.();
+	o.setAnswerHandlers(
+		() => {
+			started = true;
+			sawLater = false;
+		},
+		raw => {
+			started = true;
+			const parts = laterParts(stripSteerMark(raw));
+			sawLater = parts.later && o.liveWorkers() > 0;
+			const text = parts.text.trim();
+			if (!text || isSilent(text)) return;
+			if (opts.quiet) {
+				if (isLoud(text)) void Promise.resolve(opts.post?.(text)).catch(e => writeLog(`${opts.key} post failed: ${e}`));
+				else void Promise.resolve(opts.quietNote?.(text)).catch(e => writeLog(`${opts.key} quiet note failed: ${e}`));
+			} else {
+				void Promise.resolve(opts.post?.(text)).catch(e => writeLog(`${opts.key} post failed: ${e}`));
+			}
+		},
+		() => {},
+		failed => {
+			if (disposed || !started) return;
+			if ((sawLater || !failed) && o.liveWorkers() > 0) return;
+			dispose(failed ? "turn failed" : "turn ended");
+		},
+	);
+	o.setErrorHandler(e => {
+		opts.onAlert?.(e.error);
+		dispose("error");
+	});
+	o.setAlertHandler(text => opts.onAlert?.(text));
+	o.deliver(opts.prompt);
+	return { steer: text => !disposed && o.steer(text), stop: () => dispose("stopped"), done };
+}
+
+export type ReflectRunDeps = {
+	make?: (o: OrchOpts) => Orchestrator;
+	sessionFile: () => string;
+	post: (text: string) => Promise<unknown>;
+	recipe: () => string;
+	alert?: (text: string) => void;
+	snapshot?: () => Promise<string | undefined>;
+	digest?: (sessionFile: string) => string | undefined;
+	sendRepeatAlerts?: (post: (text: string) => Promise<unknown>) => Promise<unknown>;
+	onActive?: (run: EphemeralRun | undefined, who: EphemeralRun) => void;
+	dataDir?: string;
+};
+
+/** Executes one nightly reflection pass: 0-token snapshot alert, rule-title pruning, isolated ephemeral self-review, and repeat alerts. */
+export async function runReflectionOnce(deps: ReflectRunDeps): Promise<EphemeralRun | undefined> {
+	const snap = await (deps.snapshot ?? snapshot)().catch(e => (log(`snapshot failed: ${e}`), undefined));
+	if (snap) await deps.post(snap).catch(e => log(`snapshot alert failed: ${e}`));
+	try {
+		const dropped = pruneRuleTitles();
+		if (dropped) log(`rule titles: dropped ${dropped} whose rule is no longer in RULES.md`);
+	} catch (e) {
+		log(`rule titles not pruned: ${e}`);
+	}
+	let run: EphemeralRun | undefined;
+	const d = (deps.digest ?? digest)(deps.sessionFile());
+	if (d && deps.make) {
+		log("reflection: starting ephemeral self-review");
+		const created = runEphemeral({
+			key: "reflect",
+			prompt: reflectPrompt(d, Date.now(), ownerCorrections(), deps.recipe()),
+			make: deps.make,
+			dataDir: deps.dataDir,
+			post: deps.post,
+			onAlert: deps.alert,
+			onDone: () => deps.onActive?.(undefined, created),
+		});
+		deps.onActive?.(created, created);
+		run = created;
+	} else if (!d) log("reflection: quiet day, skipped");
+	await (deps.sendRepeatAlerts ?? sendRepeatAlerts)(deps.post).catch(e => log(`repeat alerts failed: ${e}`));
+	return run;
+}
+
+// `note` tells a running turn what the lessons gate refused (steers the active ephemeral reflect session first, not main). It starts no turn: the 7 turns the refusal started in 7 days (2026-11-05, 1.7M tokens) all answered "-".
+export function startReflection(make: ((o: OrchOpts) => Orchestrator) | undefined, sessionFile: () => string, post: (text: string) => Promise<unknown>, note: (text: string) => void, recipe: () => string, alert?: (text: string) => void): void {
+	let active: EphemeralRun | undefined;
+	const gateNote = (text: string) => {
+		if (active?.steer(text)) return;
+		note(text);
+	};
+	gateLessons(gateNote, true);
 	let gate: ReturnType<typeof setTimeout> | undefined;
 	// The folder, not the file: an edit that replaces the file by rename ends a watch on the file itself.
 	watch(DATA_DIR, (_, name) => {
 		if (name !== "LESSONS.md") return;
 		clearTimeout(gate);
-		gate = setTimeout(() => gateLessons(note), 500);
+		gate = setTimeout(() => gateLessons(gateNote), 500);
 		trackTimer("lessons-gate", gate);
 	});
 	const at = String((cfg as { reflect_at?: string }).reflect_at ?? DEFAULTS.reflect_at);
@@ -519,20 +657,8 @@ export function startReflection(deliver: (text: string) => void, sessionFile: ()
 		return d.getTime() - Date.now();
 	};
 	const run = async () => {
-		const alert = await snapshot().catch(e => (log(`snapshot failed: ${e}`), undefined));
-		if (alert) deliver(`${alert}\n(위 내용을 오너에게 짧게 알려줘.)`);
-		try {
-			const dropped = pruneRuleTitles();
-			if (dropped) log(`rule titles: dropped ${dropped} whose rule is no longer in RULES.md`);
-		} catch (e) {
-			log(`rule titles not pruned: ${e}`);
-		}
-		const d = digest(sessionFile());
-		if (d) {
-			log("reflection: delivering nightly self-review");
-			deliver(reflectPrompt(d, Date.now(), ownerCorrections(), recipe()));
-		} else log("reflection: quiet day, skipped");
-		await sendRepeatAlerts(post).catch(e => log(`repeat alerts failed: ${e}`));
+		active?.stop();
+		await runReflectionOnce({ make, sessionFile, post, recipe, alert, onActive: (r, who) => { if (r) active = r; else if (active === who) active = undefined; } });
 		trackTimer("reflection", setTimeout(run, next()));
 	};
 	trackTimer("reflection", setTimeout(run, next()));

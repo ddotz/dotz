@@ -13,8 +13,10 @@ import { baseLanguage } from "./language.ts";
 import type { Notice as StoredNotice } from "./notices-types.ts";
 import { ledger } from "./ledger.ts";
 import { type Send, morningExtra, startLedger } from "./ledger-tick.ts";
+import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 import { promptHealth, runPromptHealth } from "./prompt-health.ts";
 import { promptReviewCheck } from "./prompt-review.ts";
+import { type EphemeralRun, runEphemeral } from "./reflect.ts";
 import { trackTimer } from "./shutdown.ts";
 import { watchSubject } from "./watch-ask.ts";
 import { HARNESS_RETRY_TITLE, SELF_UPDATE_CARD_TITLE } from "./worklog-kind.ts";
@@ -431,6 +433,37 @@ export const doctorPost = (out: (target: string, text: string, replyTo?: string,
 		const meta = ids.length ? cardMeta(ids, findings()) : {};
 		return out(open ? "alert" : "worklog", text, undefined, { source: "gateway", wk: "doctor", ...(ids.length ? { card_ids: ids } : {}), ...(Object.keys(meta).length ? { card_meta: meta } : {}) });
 	};
+
+export type DoctorFixOpts = {
+	make: (o: OrchOpts) => Orchestrator;
+	post: (text: string) => Promise<unknown> | unknown;
+	quietNote: (text: string) => Promise<unknown> | unknown;
+	onAlert?: (text: string) => void;
+	dataDir?: string;
+	log?: (line: string) => void;
+};
+
+/** Runs morning doctor-fix in an isolated ephemeral session (not `main`), keeping the quiet contract (routine fixes -> `quietNote`, `[ask]`/`[fail]` -> `post`). */
+export function createDoctorFix(opts: DoctorFixOpts): (findings: string) => EphemeralRun {
+	let active: EphemeralRun | undefined;
+	return findings => {
+		active?.stop();
+		const run = runEphemeral({
+			key: "doctor-fix",
+			prompt: msg().doctorFix(findings),
+			make: opts.make,
+			quiet: true,
+			post: opts.post,
+			quietNote: opts.quietNote,
+			onAlert: opts.onAlert,
+			dataDir: opts.dataDir,
+			log: opts.log,
+			onDone: () => { if (active === run) active = undefined; },
+		});
+		active = run;
+		return run;
+	};
+}
 
 /** `covered`: whether another gateway card covers a finding's matter (cardCovers over the notice store). */
 export function startDoctor(send: Deps["send"], log: Deps["log"], briefHour: () => number | undefined, ledgerOut?: { send: Send; waiting: () => number; stalled?: () => string[] }, covered?: Deps["covered"], fix?: Deps["fix"]): void {
