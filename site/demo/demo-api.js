@@ -801,6 +801,84 @@
     { id: "rules", label: L("내 규칙", "My rules"), empty: L("아직 적은 규칙이 없어요", "No rules yet"), items: [{ title: L("답은 해요체로 짧게", "Short, friendly replies"), line: L("세 줄 안에 끝내요", "Keep it within three lines") }, { title: L("메일은 확인 후 발송", "Mail goes out after you approve"), line: L("내가 보내기를 눌러야 나가요", "It only goes out when I press Send") }] },
     { id: "said", label: L("비서 설정", "Assistant settings"), empty: L("아직 정한 게 없어요", "Nothing set yet"), items: [{ title: L("이름", "Name"), line: "dotz" }, { title: L("말투", "Tone"), line: L("편한 해요체", "Easygoing and friendly") }] },
   ] };
+  const SKILL_PACKS_DEMO = (() => {
+    let active = [{ pack: "writing-kit", only: ["meeting-notes", "daily-brief"] }];
+    let packs = [
+      {
+        name: "writing-kit",
+        dir: "~/.dotz/skill-packs/writing-kit",
+        skills: [
+          { name: "meeting-notes", description: L("회의 녹음이나 메모를 핵심 결정과 할 일로 정리해요.", "Turns meeting notes into decisions and action items.") },
+          { name: "daily-brief", description: L("일정과 메일을 아침 한 페이지 브리핑으로 묶어요.", "Packs schedule and mail into a one-page morning brief.") },
+          { name: "tone-polish", description: L("초안을 받는 사람에 맞는 자연스러운 말투로 다듬어요.", "Polishes drafts to match the recipient's tone.") },
+        ],
+        rules: ["writing-style.md"],
+        agents: [],
+        source: { repo: "dotz-packs/writing-kit", license: "MIT" },
+        adaptNotes: L("# 맞춤 조정 메모\n\n- 사내 약어는 풀어서 적어요.\n- 요약은 항상 세 줄 이내로 끝내요.", "# Adaptation notes\n\n- Expand internal acronyms.\n- Keep summaries within three lines."),
+      },
+    ];
+    const specName = s => (typeof s === "string" ? s.trim() : String((s && s.pack) || "").trim());
+    const view = () => {
+      const byName = new Map(active.map(s => [specName(s), typeof s === "string" ? { pack: s.trim() } : s]));
+      return {
+        dotzCore: { installed: true, commit: "demo123" },
+        active,
+        packs: packs.map(p => {
+          const sp = byName.get(p.name), enabled = !!sp;
+          const only = sp && Array.isArray(sp.only) ? new Set(sp.only) : null;
+          const disabled = sp && Array.isArray(sp.disabled) ? new Set(sp.disabled) : null;
+          const skills = p.skills.map(s => ({ ...s, enabled: enabled && (!only || only.has(s.name)) && (!disabled || !disabled.has(s.name)) }));
+          return { ...p, enabled, activeSkills: skills.filter(s => s.enabled).map(s => s.name), skills };
+        }),
+      };
+    };
+    const put = next => { active = Array.isArray(next) ? next : []; return view(); };
+    const del = name => { packs = packs.filter(p => p.name !== name); active = active.filter(s => specName(s) !== name); return view(); };
+    return { view, put, del };
+  })();
+  const DEMO_INST_TEXT = {
+    "AGENTS.md": L("# 프로젝트 작업 지침\n\n- 공문 표 서식은 기존 양식을 그대로 유지해요.\n- 결과 문서는 검토 전까지 외부로 보내지 않아요.", "# Project work instructions\n\n- Keep the existing official table format.\n- Never send finished drafts out before review."),
+  };
+  function demoProjectStructure(key) {
+    const pj = F.projects.find(x => x.key === key || x.recordKey === key);
+    if (!pj) return null;
+    const skv = SKILL_PACKS_DEMO.view();
+    const override = pj.record && pj.record.skill_packs !== undefined ? pj.record.skill_packs : null;
+    const specs = override !== null ? override : skv.active;
+    const byName = new Map(skv.packs.map(p => [p.name, p]));
+    const effectivePacks = specs.map(spec => {
+      const name = typeof spec === "string" ? spec.trim() : String((spec && spec.pack) || "").trim();
+      const pack = byName.get(name);
+      const only = typeof spec === "object" && spec && Array.isArray(spec.only) ? new Set(spec.only) : null;
+      const disabled = typeof spec === "object" && spec && Array.isArray(spec.disabled) ? new Set(spec.disabled) : null;
+      const all = pack ? pack.skills.map(s => s.name) : [];
+      const activeSkills = all.filter(n => (!only || only.has(n)) && (!disabled || !disabled.has(n)));
+      return { name, activeSkills, totalSkills: all.length, ...(!pack ? { missing: true } : {}), ...(only ? { only: [...only] } : {}), ...(disabled ? { disabled: [...disabled] } : {}) };
+    });
+    const instContent = DEMO_INST_TEXT["AGENTS.md"];
+    return {
+      key: pj.key,
+      recordKey: pj.recordKey || pj.key,
+      title: (pj.record && pj.record.title) || pj.name,
+      cwd: "~/Code/demo-project",
+      isCoding: true,
+      dotzCore: skv.dotzCore,
+      runtime: { effective: "omo", global: "omo", overridden: false },
+      model: { effective: F.MODEL, global: F.MODEL, overridden: false },
+      effort: { effective: "medium", global: "medium", overridden: false },
+      skills: { inherited: override === null, override, effectivePacks, repoSkills: [{ name: "form-check", description: L("공문 양식 누락 항목을 점검해요.", "Checks form templates for missing fields."), source: ".dotz/skills" }] },
+      instructions: [{ file: "AGENTS.md", label: "AGENTS.md", bytes: instContent.length, modified: new Date().toISOString(), heading: L("프로젝트 작업 지침", "Project work instructions") }],
+      denyRules: [],
+      automation: {
+        ...(pj.record && pj.record.purpose ? { purpose: pj.record.purpose } : {}),
+        watches: (pj.monitors || []).map(m => ({ id: m.id, name: m.name, every_minutes: m.every_minutes || 60, on: m.on || "change", paused: !!m.paused })),
+        schedules: [],
+      },
+      chatTarget: pj.channel ? `ch:${pj.channel.id}` : "main",
+    };
+  }
+
   const onboard = key => ({ key, state: key === "slack" ? "idle" : "done", step: null, owner: null, error: null, url: null, updated_at: new Date().toISOString() });
   const todoOf = t => t === "main" ? json(F.todo)
     : t === "quick" || /^ch:\d+$/.test(t) ? json({ phases: [] })
@@ -901,6 +979,12 @@
     if (/^\/api\/drafts\/[^/]+\/files$/.test(p)) return json({ files: [], canAttach: true, library: false, editable: true });
     if (/^\/api\/onboarding\/[^/]+$/.test(p)) return json(onboard(p.split("/")[3]));
     if (p === "/api/notices") return json({ ...F.notices, items: F.notices.items.filter(n => !n.dismissed), unread: unread() });
+    if (p === "/api/skill-packs") return json(SKILL_PACKS_DEMO.view());
+    if (p === "/api/project-structure") { const d = demoProjectStructure(u.searchParams.get("key") || ""); return d ? json(d) : bad("project not found", 404); }
+    if (p === "/api/project-structure/file") {
+      const f = u.searchParams.get("file") || "", content = DEMO_INST_TEXT[f];
+      return content == null ? bad("file not found", 404) : json({ file: f, content, truncated: false });
+    }
     if (p === "/api/custom") return json({ dir: "", cards: [], projects: [...F.projects, BUILTIN], routines: [], links: [] });
     if (p === "/api/custom/project") return json(u.searchParams.get("key") === BUILTIN.key ? BUILTIN_DETAIL : F.projects.find(x => x.key === u.searchParams.get("key")) || {});
     if (p === "/api/activity") return json({ items: [], more: false, history: false });
@@ -926,6 +1010,9 @@
     if (/^\/api\/comments\/thread\/[^/]+\/[^/]+\/read$/.test(p) || p === "/api/ig-dm/refresh") return json({ ok: true });
     if (/^\/api\/comments\/comment\/[^/]+\/draft$/.test(p)) return json({ state: "drafting" }, 202);
     if (p === "/api/message") return json(answer(body));
+    if (p === "/api/skill-packs" && method === "PUT") return json(SKILL_PACKS_DEMO.put(body.active));
+    const skpDel = /^\/api\/skill-packs\/([^/]+)$/.exec(p);
+    if (skpDel && method === "DELETE") return json(SKILL_PACKS_DEMO.del(decodeURIComponent(skpDel[1])));
     // 업데이트 설정 화면 (hub/selfupdate.ts updateRoute, hub/harness-update.ts, hub/push.ts): the web reads these answers back, so they carry the real hub's whole shape.
     if (p === "/api/update/check") { upd.lastCheck = { at: new Date().toISOString(), version: updVersion, ok: true, upstream: "origin/main", remoteHead: updVersion.commit.sha, summary: L("업데이트 없음", "No updates"), incoming: [], incomingTotal: 0, ahead: [], dropped: [], dirty: [], blocked: [] }; return json(upd.lastCheck); }
     if (p === "/api/update/settings") { for (const k of ["auto_check", "auto_apply"]) if (typeof body[k] === "boolean") upd.settings[k] = body[k]; return json({ ok: true, settings: upd.settings }); }
@@ -941,7 +1028,10 @@
     if (p === "/api/mail/compose") return json({ ok: true, note: NOTE });
     if (p === "/api/projects" && body.key) {
       const pj = F.projects.find(x => x.key === body.key || x.recordKey === body.key);
-      if (pj) for (const k of ["title", "purpose", "goal", "milestones"]) if (body[k] !== undefined) pj.record[k] = body[k];
+      if (pj) {
+        for (const k of ["title", "purpose", "goal", "milestones"]) if (body[k] !== undefined) pj.record[k] = body[k];
+        if (body.skill_packs !== undefined) { if (body.skill_packs === null) delete pj.record.skill_packs; else pj.record.skill_packs = body.skill_packs; }
+      }
       return json({ ok: true });
     }
     const nr = /^\/api\/notices\/([^/]+)\/(answer|ignore|unignore|dismiss|undismiss|handled)$/.exec(p);

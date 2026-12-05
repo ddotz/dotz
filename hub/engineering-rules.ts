@@ -360,7 +360,7 @@ export function treeDocs(root: string): Src[] {
 	const paths = existsSync(join(root, ".git"))
 		? execFileSync("git", ["ls-files", "*.md"], { cwd: root, encoding: "utf8", timeout: 10_000 }).split("\n").filter(Boolean)
 		: readdirSync(root, { recursive: true, encoding: "utf8" }).filter(p => p.endsWith(".md") && !p.split("/").includes("node_modules"));
-	return paths.map(path => ({ path, text: readFileSync(join(root, path), "utf8") }));
+	return paths.filter(path => existsSync(join(root, path))).map(path => ({ path, text: readFileSync(join(root, path), "utf8") }));
 }
 
 // The repo is public. The owner's personal terms live one per line in an untracked file, so this list stays private; without the file (CI) nothing is checked.

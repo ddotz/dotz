@@ -23,6 +23,9 @@ export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: r
 	"mailboxes-set": { js: ["30-mailboxes-set.js"], css: [] },
 	"mail-sent": { js: ["30-mail-sent.js"], css: [] },
 	devices: { js: ["25-settings-devices.js"], css: [] },
+	discord: { js: ["25-settings-discord.js"], css: [] },
+	skills: { js: ["25-settings-skills.js"], css: [] },
+	"project-structure": { js: ["19-project-structure.js"], css: [] },
 	"new-project": { js: ["31-new-project.js"], css: [] },
 };
 const LAZY_FILES: Readonly<Record<Kind, ReadonlySet<string>>> = {

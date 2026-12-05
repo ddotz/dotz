@@ -102,7 +102,7 @@ import { setFollowupWake } from "./followup.ts";
 import { startHostSweep } from "./runtime/omo-hosts.ts";
 import { telemetryOff } from "./runtime/omo.ts";
 import { installDotzCommand } from "./dotz-command.ts";
-import { ensureCodingHarness } from "./coding-harness-install.ts";
+import { ensureCodingHarness } from "./dotz-core-install.ts";
 import { compressResponse } from "./compress.ts";
 import { sends, send, queue, deliver, deliverNow, lastOwner, receiptNote, laneFailed, out, alert, fileRoots, replayPending, replayOpen, installDelivery, clearLeftWebProgress, replies, bgWork, workRows, approvals, convOfTarget, setRefHandled } from "./outbound.ts";
 import { reconcileMailCards } from "./mail-card-reconcile.ts";

@@ -16,6 +16,7 @@ export const expand = (p: string) => p.replace(/^~(?=\/|$)/, HOME);
 // `language`: BCP-47-ish code of the identity's main language ("ko", "en", "ja", ...); setup writes it. See hub/i18n.ts.
 // `address` (what the bot calls the owner) and `timezone` (IANA name for every time shown to the owner) are per install too.
 export type Identity = { name: string; character?: string; tone?: string; avatar?: string; language?: string; address?: string; notices?: string; timezone?: string };
+export type SkillPackSpec = string | { pack: string; only?: string[]; disabled?: string[] };
 export type Config = {
 	identity?: Identity;
 	// Agent runtime of the orchestrator and the lanes unless their own section names one; see hub/runtime/index.ts.
@@ -41,7 +42,7 @@ export type Config = {
 	// get one (hub/session-key.ts CONV_KINDS), `idle_stop_min` parks an idle one, `max_live` fixes how many run at once (main and lanes not counted; unset: sized from the
 	// computer's free memory and load, hub/convcapacity.ts). `quick_chat: true` adds the 가벼운 대화 (hub/quick-chat.ts): a second, cheaper session next to main.
 	conversations?: { sessions?: boolean; kinds?: string[]; idle_stop_min?: number; max_live?: number; quick_chat?: boolean };
-	lanes: { runtime?: string; max_active?: number; compact_at?: number; keep_recent?: number; nightly_at?: string; nightly_compact_at?: number; rotate_mb?: number; max_rss_gb?: number; max_workers?: number; idle_stop_min?: number; worker_idle_min?: number; min_free_disk_gb?: number; harness_gate?: boolean };
+	lanes: { runtime?: string; max_active?: number; compact_at?: number; keep_recent?: number; nightly_at?: string; nightly_compact_at?: number; rotate_mb?: number; max_rss_gb?: number; max_workers?: number; idle_stop_min?: number; worker_idle_min?: number; min_free_disk_gb?: number; harness_gate?: boolean; gate_rules?: { no_comments?: boolean; strict_forms?: boolean; mistakes?: boolean }; skill_packs?: SkillPackSpec[] };
 	// Days an idle OmO session file is kept before the nightly hygiene deletes it (its pairs stay in recall); 0 keeps them. Default 90.
 	sessions?: { keep_days?: number };
 	// Model choice and fallback order, one block per target (the web 모델 · 폴백 screen edits exactly this).
@@ -307,6 +308,37 @@ export const lanesMaxWorkers = () => cap(cfg.lanes?.max_workers);
 export const lanesMinFreeDiskGb = () => (typeof cfg.lanes?.min_free_disk_gb === "number" && cfg.lanes.min_free_disk_gb >= 0 ? cfg.lanes.min_free_disk_gb : 10);
 /** On unless `lanes.harness_gate` is false (2026-11-18): an omp lane in coding mode (hub/lanestate.ts laneMode) loads the whole coding harness dotz installed in its data dir (done gate, guard, rules, skills; hub/done-gate.ts), never the owner's omp agent folder. A payload that is not installed makes it do nothing. */
 export const lanesHarnessGate = () => cfg.lanes?.harness_gate !== false;
+/** Optional done-gate rule toggles (`lanes.gate_rules`); off by default unless explicitly enabled. */
+export const lanesGateRules = () => cfg.lanes?.gate_rules;
+function cleanSkillPackSpec(v: unknown): SkillPackSpec | undefined {
+	if (typeof v === "string") {
+		const pack = v.trim();
+		return pack || undefined;
+	}
+	if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+	const o = v as Record<string, unknown>;
+	const pack = typeof o.pack === "string" ? o.pack.trim() : "";
+	if (!pack) return undefined;
+	const clean = (arr: unknown): string[] | undefined => {
+		if (!Array.isArray(arr)) return undefined;
+		const list = [...new Set(arr.filter((s): s is string => typeof s === "string").map(s => s.trim()).filter(Boolean))];
+		return list.length ? list : undefined;
+	};
+	const only = clean(o.only);
+	const disabled = clean(o.disabled);
+	return only || disabled ? { pack, ...(only ? { only } : {}), ...(disabled ? { disabled } : {}) } : pack;
+}
+/** Optional skill packs mounted onto coding lanes (`lanes.skill_packs`); empty by default. */
+export const lanesSkillPacks = (): SkillPackSpec[] =>
+	Array.isArray(cfg.lanes?.skill_packs) ? cfg.lanes.skill_packs.map(cleanSkillPackSpec).filter((p): p is SkillPackSpec => p !== undefined) : [];
+/** Atomically updates `lanes.skill_packs` in config.json (preserving all other keys) and mirrors it into in-memory `cfg`. */
+export function setLanesSkillPacks(specs: SkillPackSpec[]): void {
+	const cleaned = specs.map(cleanSkillPackSpec).filter((p): p is SkillPackSpec => p !== undefined);
+	const disk = readObjectForUpdate<Record<string, any>>(CONFIG_FILE);
+	disk.lanes = { ...disk.lanes, skill_packs: cleaned };
+	writeAtomic(CONFIG_FILE, `${JSON.stringify(disk, null, 2)}\n`);
+	cfg.lanes = { ...cfg.lanes, skill_packs: cleaned };
+}
 // On unless set to false (2026-11-01): with one shared session, an owner message that came while that session ran another
 // conversation's turn or one the gateway started (watch, schedule, lane report) waited for the turn to end; its own session
 // steers it into its conversation's running turn at once, as on the owner's Mac mini.

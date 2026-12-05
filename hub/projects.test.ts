@@ -106,3 +106,20 @@ test("editing the purpose of a ch:<id> project also updates its work channel set
 		clearChannel("7001");
 	}
 });
+
+test("skill_packs override stores valid specs including [], preserves on undefined, clears on null, and rejects bad values", () => {
+	const first = saveProject({ key: "ch:5", skill_packs: ["pstack", { pack: "extra", disabled: ["noisy"] }] });
+	expect(first.record.skill_packs).toEqual(["pstack", { pack: "extra", disabled: ["noisy"] }]);
+	// undefined leaves skill_packs intact
+	expect(saveProject({ key: "ch:5", title: "이름" }).record.skill_packs).toEqual(["pstack", { pack: "extra", disabled: ["noisy"] }]);
+	// explicit empty array disables all packs for this project
+	expect(saveProject({ key: "ch:5", skill_packs: [] }).record.skill_packs).toEqual([]);
+	// null resets to inherit global defaults (key deleted)
+	const cleared = saveProject({ key: "ch:5", skill_packs: null }).record;
+	expect("skill_packs" in cleared).toBe(false);
+	expect("skill_packs" in (loadProjects()["ch:5"] ?? {})).toBe(false);
+	// bad entries throw
+	for (const bad of ["pstack", ["../escape"], [{ pack: "ok", only: [123] }]]) {
+		expect(() => saveProject({ key: "ch:5", skill_packs: bad })).toThrow();
+	}
+});

@@ -491,7 +491,7 @@ export const omp: RuntimeAdapter = {
 		const key = keyProviderOf(o);
 		const proc = spawnAgent(ompArgv(o), {
 			cwd: o.cwd,
-			env: ompEnv({ PI_CACHE_RETENTION: "long", ...withoutPayloadEnv(process.env), ...o.env, ...(o.codingHarness ? codingHarnessEnv(o.codingHarness) : {}), DOTZ_RUNTIME: "omp", DOTZ_WORKER_ROUTES_FILE: routesFileOf(o) }),
+			env: ompEnv({ PI_CACHE_RETENTION: "long", ...withoutPayloadEnv(process.env), ...o.env, ...(o.codingHarness ? codingHarnessEnv(o.codingHarness, o.codingHarnessHome) : {}), DOTZ_RUNTIME: "omp", DOTZ_WORKER_ROUTES_FILE: routesFileOf(o) }),
 		});
 		const agent = new OmpRuntimeProcess(proc, o.role === "orchestrator" ? "o" : "h");
 		if (key) agent.setModel(`${key.id}/${key.models[0].id}`);

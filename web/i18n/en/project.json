@@ -227,5 +227,31 @@
   "project.unpin": "Unpin",
   "project.pinned_done": "Pinned",
   "project.unpinned_done": "Unpinned",
-  "project.info.next_ph": "One next step per line"
+  "project.info.next_ph": "One next step per line",
+  "project.structure.btn": "Setup & skills",
+  "project.structure.entry_sub": "View active skills and project guidelines",
+  "project.structure.exec_sec": "Execution",
+  "project.structure.diff_item": "{label}: {val} (global: {global})",
+  "project.structure.skills_sec": "Active skills",
+  "project.structure.skills_global": "Follow global",
+  "project.structure.skills_custom": "Customize for project",
+  "project.structure.global_skills_btn": "Global skill packs",
+  "project.structure.skills_none": "No active skill packs",
+  "project.structure.repo_skills": "Skills in this project folder",
+  "project.structure.inst_sec": "Instructions & rules",
+  "project.structure.file_agents": "Work instructions",
+  "project.structure.file_named": "{name} instructions",
+  "project.structure.file_conv": "Code conventions",
+  "project.structure.deny_sec": {
+    "one": "{n} blocked command",
+    "other": "{n} blocked commands"
+  },
+  "project.structure.inst_empty": "No project instructions yet.",
+  "project.structure.create_inst_btn": "Ask to create instructions",
+  "project.structure.create_draft": "Create project instructions (AGENTS.md) for this project: ",
+  "project.structure.refine_btn": "Refine instructions",
+  "project.structure.refine_draft": "Please update {file}: ",
+  "project.structure.truncated": "Showing the start of a large file.",
+  "project.structure.auto_sec": "Channel & automation",
+  "project.structure.auto_empty": "No purpose or automation set."
 }

@@ -5,7 +5,7 @@
 // it | an API error | a model fallback | a background task worker. Around it: spawn arguments, the per-run settings
 // with the deny hook, the hook itself, and reading a saved session.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { claude, claudeModel, recentExchanges, userAuthSettings } from "./claude.ts";
@@ -175,7 +175,7 @@ test("spawn arguments name dotz's own MCP server with the session's role, so a C
 
 test("a process handed the coding harness runs stock Claude Code plus the payload plugin and its instructions; any other process is spawned exactly as before", () => {
 	const dir = mkdtempSync(join(tmpdir(), "dotz-claude-harness-"));
-	const payload = join(dir, "coding-harness");
+	const payload = join(dir, "dotz-core");
 	const files: Record<string, string> = {
 		"extensions/done-gate.ts": "",
 		"harness/gate/bootstrap.ts": "",
@@ -183,7 +183,6 @@ test("a process handed the coding harness runs stock Claude Code plus the payloa
 		"adapters/claude/hooks.json": "{}",
 		"AGENTS.md": "# Agents\n",
 		"rules/harness-rules.md": '---\ndescription: "x"\nalwaysApply: true\n---\n# Orchestrator rules\n',
-		"rules/routines.md": "---\nalwaysApply: true\nagents: main\n---\nRoutines by request.\n",
 		"rules/typescript.md": "---\nscope: x\n---\nTypeScript only.\n",
 	};
 	for (const [f, text] of Object.entries(files)) {
@@ -203,14 +202,14 @@ test("a process handed the coding harness runs stock Claude Code plus the payloa
 	const plainSettings = settingsOf(plain.cmd);
 	const coding = spawnScripted({ ...opts, codingHarness: payload }).script;
 	// The payload plugin is switched on in the per-run settings, which win over a repo's .claude/settings(.local).json that switches it off.
-	expect(settingsOf(coding.cmd)).toEqual({ ...plainSettings, enabledPlugins: { "harness-foundation@inline": true } });
+	expect(settingsOf(coding.cmd)).toEqual({ ...plainSettings, enabledPlugins: { "dotz-core@inline": true } });
 	expect("enabledPlugins" in plainSettings).toBe(false);
 	const harness = ["--setting-sources", "project,local", "--strict-mcp-config", "--plugin-dir", payload, "--append-system-prompt-file", join(lane.dir, "claude-harness-instructions.md")];
 	const at = coding.cmd.indexOf("--setting-sources");
 	expect(coding.cmd.slice(at, at + harness.length)).toEqual(harness);
 	expect([...coding.cmd.slice(0, at), ...coding.cmd.slice(at + harness.length)]).toEqual(plain.cmd);
 	expect(coding.cmd[coding.cmd.indexOf("--append-system-prompt") + 1]).toBe("steer rule");
-	expect(readFileSync(join(lane.dir, "claude-harness-instructions.md"), "utf8")).toBe("# Agents\n\n# Orchestrator rules\n\nRoutines by request.\n");
+	expect(readFileSync(join(lane.dir, "claude-harness-instructions.md"), "utf8")).toBe("# Agents\n\n# Orchestrator rules\n");
 
 	expect(coding.env).toMatchObject({ HARNESS_AGENT_HOME: payload, DOTZ_CODING_HARNESS: payload, DOTZ_LANE: "x", DOTZ_RUNTIME: "claude", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
 	expect(coding.env.PATH!.split(":")[0]).toBe(dirname(process.execPath));
@@ -222,6 +221,39 @@ test("a process handed the coding harness runs stock Claude Code plus the payloa
 
 	rmSync(join(payload, ".claude-plugin"), { recursive: true });
 	expect(() => spawnScripted({ ...opts, codingHarness: payload })).toThrow("is not an absolute folder holding a Claude Code plugin");
+});
+
+test("a compiled skill-pack payload passes --plugin-dir <compiled> while keeping HARNESS_AGENT_HOME on the persistent coreDir", () => {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-claude-compiled-"));
+	const coreDir = join(dir, "dotz-core");
+	const compiled = join(dir, "compiled-packs", "0123456789abcdef");
+	for (const [f, text] of Object.entries({
+		"extensions/done-gate.ts": "",
+		"harness/gate/bootstrap.ts": "",
+		"adapters/claude/hooks.json": "{}",
+		"AGENTS.md": "# Core\n",
+	})) {
+		mkdirSync(dirname(join(coreDir, f)), { recursive: true });
+		writeFileSync(join(coreDir, f), text);
+	}
+	mkdirSync(join(compiled, ".claude-plugin"), { recursive: true });
+	mkdirSync(join(compiled, "rules"), { recursive: true });
+	mkdirSync(join(compiled, "skills", "s1"), { recursive: true });
+	writeFileSync(join(compiled, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "dotz-core", hooks: "./adapters/claude/hooks.json" }));
+	writeFileSync(join(compiled, "AGENTS.md"), "# Core\n\n# Pack\n");
+	writeFileSync(join(compiled, "rules", "routines.md"), "---\nalwaysApply: true\n---\nRoutines.\n");
+	writeFileSync(join(compiled, "skills", "s1", "SKILL.md"), "skill body\n");
+	for (const sub of ["harness", "extensions", "adapters"]) symlinkSync(join(coreDir, sub), join(compiled, sub), "dir");
+
+	const lane = { name: "x", dir: join(dir, "lane"), workerModel: "anthropic/claude-haiku-5-5", compactAt: 300_000, keepRecent: 30_000 };
+	const { script } = spawnScripted({ role: "lane", cwd: dir, model: "anthropic/claude-haiku-5-5", env: { DOTZ_LANE: "x", DOTZ_DIR: dir }, lane, codingHarness: compiled, codingHarnessHome: coreDir });
+	expect(script.cmd[script.cmd.indexOf("--plugin-dir") + 1]).toBe(compiled);
+	expect(script.env.HARNESS_AGENT_HOME).toBe(coreDir);
+	expect(script.env.DOTZ_CODING_HARNESS).toBe(compiled);
+	const inst = readFileSync(join(lane.dir, "claude-harness-instructions.md"), "utf8");
+	expect(inst).toContain("# Pack");
+	expect(inst).toContain("Routines.");
+	expect(inst).toContain(`\`${join(compiled, "skills")}/<name>/SKILL.md\``);
 });
 
 test("login or network settings in the user's Claude Code settings block the harness; anything else, or no file, does not", () => {

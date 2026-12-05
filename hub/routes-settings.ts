@@ -31,6 +31,8 @@ import { introOf, setIntro } from "../firstrun/first-run.ts";
 import { convOfTarget, grantExpensive, isAgentRequest, isGrantKey, ownerGate } from "./model-guard.ts";
 import { apiKeysAllowed, setApiKeysAllowed } from "./apikey-policy.ts";
 import { applyFix } from "./usage-fix.ts";
+import { routeSkillPacks } from "./skill-packs-api.ts";
+import { routeProjectStructure } from "./project-structure.ts";
 
 export async function routeSettings(req: Request, url: URL, parts: string[]): Promise<Response | undefined> {
 	if (url.pathname.startsWith("/api/mailbox/")) return mailboxRoute(req, url);
@@ -68,6 +70,10 @@ export async function routeSettings(req: Request, url: URL, parts: string[]): Pr
 	}
 	const messengers = await messengersRoute(req, url, parts);
 	if (messengers) return messengers;
+	const sp = await routeSkillPacks(req, url);
+	if (sp) return sp;
+	const ps = routeProjectStructure(req, url);
+	if (ps) return ps;
 	if (req.method === "GET" && url.pathname === "/api/models") return json(await modelsView());
 	if (req.method === "PUT" && url.pathname === "/api/models") {
 		const b = await body(req);

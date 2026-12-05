@@ -7,7 +7,8 @@ import { holdWorkOnApiKey } from "../extension/apikey-hold.ts";
 import { BOOTSTRAP_LIMIT_MS } from "../extension/harness-gate.ts";
 import dotz from "../extension/index.ts";
 import { cfg, paths } from "./config.ts";
-import { gateBootstrap, harnessGate } from "./done-gate.ts";
+import { saveProject } from "./projects.ts";
+import { codingHarnessEnv, gateBootstrap, gateRulesEnv, harnessGate, harnessInstructions } from "./done-gate.ts";
 import * as l from "./lanes.ts";
 import { laneMode, resetLaneStateForTest, type LaneMode } from "./lanestate.ts";
 import { git } from "./lanetree.ts";
@@ -22,7 +23,7 @@ resetLaneStateForTest();
 const DATA = process.env.DOTZ_DIR!;
 const TMP = mkdtempSync(join(tmpdir(), "dotz-done-gate-"));
 const AGENT = join(TMP, "agent");
-const PAYLOAD = join(DATA, "coding-harness");
+const PAYLOAD = join(DATA, "dotz-core");
 const EXTENSION = join(PAYLOAD, "extensions", "done-gate.ts");
 const BOOTSTRAP = join(PAYLOAD, "harness", "gate", "bootstrap.ts");
 const STUB_LOG = join(TMP, "stub.log");
@@ -142,6 +143,7 @@ afterEach(async () => {
 afterAll(() => {
 	for (const id of Object.keys(fakes)) delete adapters[id];
 	cfg.lanes = savedLanes;
+	resetLaneStateForTest();
 	rmSync(PAYLOAD, { recursive: true, force: true });
 });
 
@@ -207,7 +209,7 @@ async function names(agent: FakeAgent, lane: { name: string }, file: string): Pr
 	await new Promise(r => realSetTimeout(r, 5));
 	return session;
 }
-const saved = (name: string) => JSON.parse(readFileSync(join(paths.lanes, name, "lane.json"), "utf8")) as { sessionFile?: string; harnessSession?: boolean; handoverNext?: string };
+const saved = (name: string) => JSON.parse(readFileSync(join(paths.lanes, name, "lane.json"), "utf8")) as { sessionFile?: string; harnessSession?: boolean; harnessFingerprint?: string; handoverNext?: string };
 
 test("lanes.harness_gate false: a coding lane is handed no payload, no bootstrap, and its first prompt goes at once", () => {
 	cfg.lanes.harness_gate = false;
@@ -752,4 +754,201 @@ test("OmO lanes are untouched: with the setting on and the payload installed, a 
 	expect(calls()).toEqual([]); // and no bootstrap ran
 	expect(omoArgs({ ...JSON.parse(on.opts), codingHarness: PAYLOAD })).toEqual(on.argv); // the OmO argv builder ignores the field even if it were handed one
 	expect(omo.caps.doneGate).toBeUndefined();
+});
+
+test("lanes.gate_rules maps enabled toggles to DONE_GATE_* env vars and omits them by default", () => {
+	delete cfg.lanes.gate_rules;
+	expect(gateRulesEnv()).toEqual({});
+	expect(codingHarnessEnv(PAYLOAD)).toEqual({ HARNESS_AGENT_HOME: PAYLOAD, DOTZ_CODING_HARNESS: PAYLOAD });
+
+	cfg.lanes.gate_rules = { no_comments: false, strict_forms: false, mistakes: false };
+	expect(gateRulesEnv()).toEqual({});
+	expect(codingHarnessEnv(PAYLOAD)).toEqual({ HARNESS_AGENT_HOME: PAYLOAD, DOTZ_CODING_HARNESS: PAYLOAD });
+
+	cfg.lanes.gate_rules = { no_comments: true, strict_forms: false, mistakes: true };
+	expect(gateRulesEnv()).toEqual({ DONE_GATE_NO_COMMENTS: "1", DONE_GATE_MISTAKES: "1" });
+	expect(codingHarnessEnv(PAYLOAD)).toEqual({
+		HARNESS_AGENT_HOME: PAYLOAD,
+		DOTZ_CODING_HARNESS: PAYLOAD,
+		DONE_GATE_NO_COMMENTS: "1",
+		DONE_GATE_MISTAKES: "1",
+	});
+
+	cfg.lanes.gate_rules = { no_comments: true, strict_forms: true, mistakes: true };
+	expect(codingHarnessEnv(PAYLOAD)).toEqual({
+		HARNESS_AGENT_HOME: PAYLOAD,
+		DOTZ_CODING_HARNESS: PAYLOAD,
+		DONE_GATE_NO_COMMENTS: "1",
+		DONE_GATE_STRICT_FORMS: "1",
+		DONE_GATE_MISTAKES: "1",
+	});
+});
+
+test("harnessInstructions includes extra alwaysApply rules in sorted order and omits skill:// note for an empty skills dir", () => {
+	const dir = mkdtempSync(join(TMP, "inst-"));
+	mkdirSync(join(dir, "rules"), { recursive: true });
+	mkdirSync(join(dir, "skills"), { recursive: true });
+	writeFileSync(join(dir, "AGENTS.md"), "# Top\n");
+	writeFileSync(join(dir, "rules", "harness-rules.md"), "---\nalwaysApply: true\n---\n# Harness\n");
+	writeFileSync(join(dir, "rules", "b-rule.md"), "---\nalwaysApply: true\n---\nRule B\n");
+	writeFileSync(join(dir, "rules", "a-rule.md"), "---\nalwaysApply: true\n---\nRule A\n");
+	writeFileSync(join(dir, "rules", "scoped.md"), "---\nscope: ts\n---\nScoped only\n");
+
+	const emptySkills = harnessInstructions(dir);
+	expect(emptySkills).toBe("# Top\n\n# Harness\n\nRule A\n\nRule B\n");
+	expect(emptySkills).not.toContain("skill://<name>");
+
+	mkdirSync(join(dir, "skills", "demo"), { recursive: true });
+	writeFileSync(join(dir, "skills", "demo", "SKILL.md"), "demo\n");
+	const withSkills = harnessInstructions(dir);
+	expect(withSkills).toContain(`\`${join(dir, "skills")}/<name>/SKILL.md\``);
+});
+
+test("harnessFingerprint rotates Claude/agy sessions when skill_packs or gate_rules change, keeps HARNESS_AGENT_HOME on coreDir, handles legacy lanes gracefully, and lets omp resume without rotating", async () => {
+	install(PAYLOAD, [".claude-plugin/plugin.json", "adapters/claude/hooks.json", "adapters/agy/plugin.json", "adapters/agy/hooks.json"]);
+	const packDir = join(DATA, "skill-packs", "test-pack");
+	mkdirSync(join(packDir, "skills", "demo"), { recursive: true });
+	writeFileSync(join(packDir, "skills", "demo", "SKILL.md"), "v1\n");
+
+	try {
+		for (const runtime of ["fakeplugin", "fakeagy"]) {
+			cfg.lanes = { ...cfg.lanes, runtime, skill_packs: [] };
+			delete cfg.lanes.gate_rules;
+			const name = `fp-${runtime}`;
+			const repo = repoWith();
+			const { lane, opts, agent } = launch(name, repo, "coding");
+			expect(opts.codingHarness).toBe(PAYLOAD);
+			expect(opts.codingHarnessHome).toBeUndefined();
+			const baseFp = saved(name).harnessFingerprint;
+			expect(baseFp).toMatch(/^[0-9a-f]{16}$/);
+			expect(saved(name).harnessSession).toBe(true);
+			await within(agent.first.promise, "base first prompt");
+			const s1 = await names(agent, lane, `${name}-s1.jsonl`);
+
+			// Unchanged harness: resumes without rotation.
+			await l.restartLane(name);
+			expect(spawns.at(-1)!.opts.resume).toBe(s1);
+
+			// Add skill_packs -> fingerprint changes -> rotates with handover, codingHarness = compiled, codingHarnessHome = PAYLOAD.
+			cfg.lanes = { ...cfg.lanes, skill_packs: ["test-pack"] };
+			await l.restartLane(name);
+			const packed = spawns.at(-1)!;
+			expect(packed.opts.resume).toBeUndefined();
+			expect(packed.opts.codingHarness).toStartWith(join(DATA, "compiled-packs"));
+			expect(packed.opts.codingHarnessHome).toBe(PAYLOAD);
+			// Before the new conversation names itself, lane.json keeps the old fingerprint.
+			expect(saved(name).harnessFingerprint).toBe(baseFp);
+			const s2 = await names(packed.agent, lane, `${name}-s2.jsonl`);
+			const packFp = saved(name).harnessFingerprint;
+			expect(packFp).toMatch(/^[0-9a-f]{16}$/);
+			expect(packFp).not.toBe(baseFp);
+
+			// Same pack again -> resumes s2 without rotation.
+			await l.restartLane(name);
+			expect(spawns.at(-1)!.opts.resume).toBe(s2);
+
+			// Toggle gate_rules -> fingerprint changes -> rotates again.
+			cfg.lanes = { ...cfg.lanes, gate_rules: { no_comments: true } };
+			await l.restartLane(name);
+			const ruled = spawns.at(-1)!;
+			expect(ruled.opts.resume).toBeUndefined();
+			await names(ruled.agent, lane, `${name}-s3.jsonl`);
+			expect(saved(name).harnessFingerprint).not.toBe(packFp);
+		}
+
+		// Legacy lane (harnessSession: true, no harnessFingerprint): adopts without rotating when skill_packs is empty; rotates when packs are active.
+		for (const [label, packs, expectRotate] of [
+			["legacy-adopt", [], false],
+			["legacy-rotate", ["test-pack"], true],
+		] as const) {
+			cfg.lanes = { ...cfg.lanes, runtime: "fakeplugin", skill_packs: [...packs] };
+			delete cfg.lanes.gate_rules;
+			const session = join(DATA, "omo-agent", "sessions", `${label}.jsonl`);
+			writeFileSync(session, "");
+			mkdirSync(join(paths.lanes, label), { recursive: true });
+			writeFileSync(join(paths.lanes, label, "lane.json"), JSON.stringify({ name: label, cwd: TMP, model: "m", status: "exited", startedAt: "2026-11-01T00:00:00.000Z", reports: 0, mode: "coding", runtime: "claude", sessionFile: session, harnessSession: true }));
+			l.restoreLanes();
+			running.add(label);
+			l.sendToLane(label, "[owner via Discord] continue");
+			const spawned = spawns.at(-1)!;
+			expect(spawned.opts.resume).toBe(expectRotate ? undefined : session);
+			if (!expectRotate) expect(saved(label).harnessFingerprint).toMatch(/^[0-9a-f]{16}$/);
+		}
+
+		// omp (extensions): resumes without rotating even when skill_packs changes, and updates harnessFingerprint.
+		cfg.lanes = { ...cfg.lanes, runtime: "fakegate", skill_packs: [] };
+		delete cfg.lanes.gate_rules;
+		const ompLane = launch("fp-omp", repoWith(), "coding");
+		await within(ompLane.agent.first.promise, "omp first prompt");
+		const ompSession = withSession(ompLane.lane, "fp-omp.jsonl");
+		const ompFp1 = saved("fp-omp").harnessFingerprint;
+		cfg.lanes = { ...cfg.lanes, skill_packs: ["test-pack"] };
+		await l.restartLane("fp-omp");
+		const ompResumed = spawns.at(-1)!;
+		expect(ompResumed.opts.resume).toBe(ompSession);
+		expect(ompResumed.opts.codingHarness).toStartWith(join(DATA, "compiled-packs"));
+		expect(ompResumed.opts.codingHarnessHome).toBe(PAYLOAD);
+		expect(saved("fp-omp").harnessFingerprint).not.toBe(ompFp1);
+	} finally {
+		rmSync(packDir, { recursive: true, force: true });
+		rmSync(join(DATA, "compiled-packs"), { recursive: true, force: true });
+		delete cfg.lanes.skill_packs;
+		delete cfg.lanes.gate_rules;
+	}
+});
+
+test("per-project skill_packs override rotates Claude/agy sessions when changed and resets cleanly on null", async () => {
+	install(PAYLOAD, [".claude-plugin/plugin.json", "adapters/claude/hooks.json"]);
+	const packDir = join(DATA, "skill-packs", "proj-pack");
+	mkdirSync(join(packDir, "skills", "s1"), { recursive: true });
+	mkdirSync(join(packDir, "skills", "s2"), { recursive: true });
+	writeFileSync(join(packDir, "skills", "s1", "SKILL.md"), "s1\n");
+	writeFileSync(join(packDir, "skills", "s2", "SKILL.md"), "s2\n");
+	const projectsFile = join(DATA, "projects.json");
+	try {
+		cfg.lanes = { ...cfg.lanes, runtime: "fakeplugin", skill_packs: [] };
+		delete cfg.lanes.gate_rules;
+		const repo = repoWith();
+		const name = "fp-proj-override";
+		const { lane, agent } = launch(name, repo, "coding");
+		lane.home = "ch:9001";
+		await within(agent.first.promise, "first prompt");
+		const s1 = await names(agent, lane, `${name}-s1.jsonl`);
+		const fpBase = saved(name).harnessFingerprint;
+
+		// Setting project skill_packs rotates the session and mounts the compiled pack.
+		saveProject({ key: "ch:9001", skill_packs: ["proj-pack"] });
+		await l.restartLane(name);
+		const withPack = spawns.at(-1)!;
+		expect(withPack.opts.resume).toBeUndefined();
+		expect(withPack.opts.codingHarness).toStartWith(join(DATA, "compiled-packs"));
+		const s2 = await names(withPack.agent, lane, `${name}-s2.jsonl`);
+		const fpPack = saved(name).harnessFingerprint;
+		expect(fpPack).not.toBe(fpBase);
+
+		// Disabling one skill inside the project's pack rotates again.
+		saveProject({ key: "ch:9001", skill_packs: [{ pack: "proj-pack", disabled: ["s2"] }] });
+		await l.restartLane(name);
+		const filtered = spawns.at(-1)!;
+		expect(filtered.opts.resume).toBeUndefined();
+		await names(filtered.agent, lane, `${name}-s3.jsonl`);
+		const fpFiltered = saved(name).harnessFingerprint;
+		expect(fpFiltered).not.toBe(fpPack);
+		expect(s2).not.toBe(s1);
+
+		// Clearing project override back to null inherits empty global skill_packs and rotates back to base fingerprint.
+		saveProject({ key: "ch:9001", skill_packs: null });
+		await l.restartLane(name);
+		const back = spawns.at(-1)!;
+		expect(back.opts.resume).toBeUndefined();
+		expect(back.opts.codingHarness).toBe(PAYLOAD);
+		await names(back.agent, lane, `${name}-s4.jsonl`);
+		expect(saved(name).harnessFingerprint).toBe(fpBase);
+	} finally {
+		rmSync(packDir, { recursive: true, force: true });
+		rmSync(join(DATA, "compiled-packs"), { recursive: true, force: true });
+		rmSync(projectsFile, { force: true });
+		delete cfg.lanes.skill_packs;
+		delete cfg.lanes.gate_rules;
+	}
 });

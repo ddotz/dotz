@@ -30,9 +30,9 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
 
 - Assistant mode: the orchestrator, conversation sessions, and every lane that is not coding. No harness extension, rule, skill
   or prompt text. Their replies are the assistant's, and the harness's reply checks do not fit them.
-- Coding mode: an omp lane whose work is code in a git repo, and only that. The same, plus the coding harness payload in
-  `<data dir>/coding-harness` (section 5): its `done-gate`, `orchestrator-guard` and `harness-tools` extensions right after
-  dotz's extension, then the payload folder itself (its rules and agents), and its skills and `AGENTS.md` through the overlay
+- Coding mode: an omp lane whose work is code in a git repo, and only that. The same, plus the dotz-core payload in
+  `<data dir>/dotz-core` (section 5): its `done-gate`, `orchestrator-guard` and `harness-tools` extensions right after
+  dotz's extension, then the payload folder itself (its rules and, if present, agents), and its `AGENTS.md` (and skills, if present) through the overlay
   (hub/done-gate.ts `codingHarnessFiles`). It loads when `lanes.harness_gate` is not false (unset means on) and a finished
   install of the payload is there (`codingHarnessDir`, section 5). The owner's `~/.omp/agent` is never a fallback: without the payload the lane starts without the
   harness; one log line, and only when the setting is explicitly true.
@@ -52,16 +52,16 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   CLAUDE.md, user settings with their hooks, `env` and `apiKeyHelper`, user plugins, skills and MCP servers) while the CLI's login
   keeps working and the project's own `.claude/settings*.json` still load; `--plugin-dir <payload>` loads its skills, agents and
   `adapters/claude/hooks.json` (bash guard, Bash outcomes, done gate), which keep their state under `<payload>/claude-hooks/`
-  because `HARNESS_AGENT_HOME` names the payload; the payload's `AGENTS.md`, `rules/harness-rules.md` and `rules/routines.md` go in
+  because `HARNESS_AGENT_HOME` names the payload; the payload's `AGENTS.md` and `rules/harness-rules.md` go in
   through `--append-system-prompt-file` (`<lane dir>/claude-harness-instructions.md`). dotz's own `--settings` deny hook and
-  `--mcp-config` server stay; that `--settings` file also sets `enabledPlugins: {"harness-foundation@inline": true}`, so a repo's
+  `--mcp-config` server stay; that `--settings` file also sets `enabledPlugins: {"dotz-core@inline": true}`, so a repo's
   `.claude/settings*.json` (which the lane itself can write) cannot switch the payload off. `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` keeps
   the owner's auto-memory (`~/.claude/projects/<repo>/memory/`) out: such a lane neither reads nor writes it. Not loaded either, and
-  possibly a surprise: the repo's own `.mcp.json` servers (`--strict-mcp-config` takes only dotz's). The payload's skills carry
-  `disable-model-invocation`, so the Skill tool refuses them; the instructions file ends with a note that maps `skill://<name>` to
-  `<payload>/skills/<name>/SKILL.md`, which the model reads with its file tool (agy gets the same note). Its two agents are omp
-  files; the sync writes Claude Code copies to `adapters/claude/agents/` (tools mapped to Claude Code's names, no omp `model` role)
-  and the generated manifest lists only those, which replaces the plugin's default `agents/` folder, so omp keeps the originals.
+  possibly a surprise: the repo's own `.mcp.json` servers (`--strict-mcp-config` takes only dotz's). When the payload ships skills
+  carrying `disable-model-invocation`, the instructions file ends with a note that maps `skill://<name>` to
+  `<payload>/skills/<name>/SKILL.md`, which the model reads with its file tool (agy gets the same note). When the payload ships omp
+  agents, the sync writes Claude Code copies to `adapters/claude/agents/` (tools mapped to Claude Code's names, no omp `model` role)
+  and the generated manifest lists only those (omitting `agents` when none exist), so omp keeps the originals.
   Only the CLI's own login authenticates such a lane: when the owner's `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`)
   sets `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`, `gcpAuthRefresh`, `forceLoginMethod`, or an `env` entry
   `ANTHROPIC_*`, `AWS_*`, `CLAUDE_CODE_USE_*` or `HTTP(S)_PROXY`/`NO_PROXY`/`ALL_PROXY`, read only at each lane start and never
@@ -72,16 +72,17 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   plugin's hooks; the omp-only parts (the dotz extension's per-worker bootstrap, orchestrator-guard) have no Claude counterpart.
 - Coding mode on agy (`caps.doneGate: "agy-plugin"`): stock agy plus the same payload, loaded as an agy plugin in a gemini folder
   of the lane's own (hub/runtime/agy.ts, agy-home.ts). `agy acp --gemini-dir <lane dir>/agy` leaves out the owner's `~/.gemini`
-  (their plugins, the harness-foundation plugin they installed, rules, skills and settings) while the login, kept in the keychain,
+  (their plugins, the dotz-core plugin they installed, rules, skills and settings) while the login, kept in the keychain,
   keeps working; agy keeps the conversation and plugin data in that folder. Per lane, not shared: one agy process per lane writes
   it, a payload update reaches a lane at its next start and never under a running one, and the lane's conversation stays with the
-  lane. At every start dotz rewrites the two plugins in it: dotz's deny plugin and `harness-foundation`, built from
+  lane. At every start dotz rewrites the two plugins in it: dotz's deny plugin and `dotz-core` (and removes any legacy
+  `harness-foundation` plugin folder), built from
   `adapters/agy/` (manifest; `hooks.json` with each `bun ./hooks/<name>.ts` turned into the gateway's bun running that file in the
   payload, with `PLUGIN_ROOT`, `PLUGIN_DATA` and `HARNESS_AGENT_HOME` inside the lane's folder, never the adapter's fallback under
-  `~/.gemini`), the standing instructions (`AGENTS.md`, `rules/harness-rules.md`, `rules/routines.md` without frontmatter) as the
-  always-on `rules/AGENTS.md`, `skills` linked to the payload's, and each agent as an agy subagent. The tool-scoped rules
+  `~/.gemini`), the standing instructions (`AGENTS.md` and `rules/harness-rules.md` without frontmatter) as the
+  always-on `rules/AGENTS.md`, plus `skills` linked to the payload's and agents converted to agy subagents when present. The tool-scoped rules
   (`tests.md`, `typescript.md`) are omp rule syntax agy has no counterpart for; the done gate enforces their checks. agy 1.5.22 has
-  no search or listing tool besides `run_command`, so an agent whose omp tools are `read, grep, glob` (comment-sicko) gets
+  no search or listing tool besides `run_command`, so an agent whose omp tools are `read, grep, glob` gets
   `read_file` only and cannot search. A conversation resumes in the folder it was born in only when that folder lies in the dotz
   data dir (compared by real path, agy-home.ts `dotzOwned`); any other folder is the owner's, whatever its spelling (a linked
   home, another `HOME`, a custom gemini folder), and that process starts exactly as before, on agy's default folder, with nothing
@@ -122,22 +123,22 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
 
 ## 5. The coding harness payload
 
-- `vendor/coding-harness/` in the dotz code is a pinned copy of the harness's public payload, produced by the harness repository's
-  `agent/harness/ship.ts`. It is never edited by hand: `bun scripts/sync-coding-harness.ts <harness checkout> [--commit <rev>]`
-  ships into a sibling folder and swaps it in, so a failed ship keeps the old copy. `vendor/coding-harness/SHIPPED_FROM` holds the
+- `vendor/dotz-core/` in the dotz code is a pinned copy of the harness's public payload, produced by the harness repository's
+  `agent/harness/ship.ts`. It is never edited by hand: `bun scripts/sync-dotz-core.ts <dotz-harness checkout> [--commit <rev>]`
+  ships into a sibling folder and swaps it in, so a failed ship keeps the old copy. `vendor/dotz-core/SHIPPED_FROM` holds the
   harness commit. The `vendor/` segment is what the harness's own done gate reads as vendored code, so a session that syncs a
   new copy is not judged for the copied lines.
 - The sync also adds the same commit's `adapters/` (runtime files only: no tests, tsconfig, `install.ts` or `launcher.ts`; taken with
   `git archive`, never from the working tree) with their `../agent/` import paths rewritten to the payload layout, checks that every
-  relative import of those files resolves inside the payload, writes `.claude-plugin/plugin.json` (hooks: `./adapters/claude/hooks.json`)
+  relative import of those files resolves inside the payload, writes `.claude-plugin/plugin.json` (`name: "dotz-core"`, hooks: `./adapters/claude/hooks.json`)
   and runs the harness's own personal-value scan (`personalHits` of that commit's ship.ts) over the whole result; any failure keeps
   the old copy. `adapters/agy/` is bundled the same way.
-- Install: `hub/coding-harness-install.ts` runs once at every gateway start whose runtimes include omp or whose lanes run on a runtime
+- Install: `hub/dotz-core-install.ts` runs once at every gateway start whose runtimes include omp or whose lanes run on a runtime
   that loads the payload (`caps.doneGate`), and `hub/main.ts` waits for it
   before it starts the orchestrator and restores lanes, because both read the folder when they spawn. The wait is bounded (the
   `bun install` step stops after 120 s) and an install that fails is logged, never thrown. Every dotz version change
   (self-update, a re-run of `install.sh`, a `git pull`) ends in a gateway restart, so this one place sees each new copy;
-  `install.sh` and `setup.ts` need no step of their own. It fills `<data dir>/coding-harness` (never `~/.omp/agent`) and is
+  `install.sh` and `setup.ts` need no step of their own. It fills `<data dir>/dotz-core` (never `~/.omp/agent`) and is
   idempotent: with `SHIPPED_FROM` and `harness/.setup-version` equal to the vendored commit, `.payload-stamp` equal to the hash
   of the vendored files (paths, modes and bytes: the sync script also generates dotz-side files, so a re-sync at the same upstream
   commit changes the payload without changing `SHIPPED_FROM`), no `INSTALLING` marker and the dependencies in place it changes nothing. Any other state starts by writing `INSTALLING` and ends by removing it, so the
@@ -158,4 +159,4 @@ dotz runs each session in one of two modes (`laneMode` in hub/lanestate.ts). Eve
   passes it as `SpawnOpts.codingHarness` (section 2). The orchestrator and conversation sessions never get it.
 - `hub/check.ts` scans `hub/`, `extension/`, `features/`, `onboard/`, `firstrun/`, `web/`, `site/` and `setup.ts`, so
   `vendor/` and `scripts/` are outside every rule by their place. The root `package.json` has no workspaces and the
-  release install runs `bun install` at the root only, so `vendor/coding-harness/harness/package.json` joins neither.
+  release install runs `bun install` at the root only, so `vendor/dotz-core/harness/package.json` joins neither.

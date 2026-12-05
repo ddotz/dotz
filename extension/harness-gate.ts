@@ -6,7 +6,7 @@ export type HarnessGate = { extension: string; bootstrap: string };
 
 export const BOOTSTRAP_LIMIT_MS = 100_000;
 
-/** Set on a coding-harness session to its payload dir: dotz's own guard copies stand down for the payload's originals (guard-config.ts installedOriginal). */
+/** Set on a dotz-core session to its payload dir: dotz's own guard copies stand down for the payload's originals (guard-config.ts installedOriginal). */
 export const CODING_HARNESS_ENV = "DOTZ_CODING_HARNESS";
 
 export function harnessFiles(agentDir: string): HarnessGate | undefined {

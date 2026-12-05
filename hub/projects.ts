@@ -2,16 +2,17 @@
 // (`ch:<id>` or `dir:<path>`). A record overrides the derived title and purpose; no file means today's behaviour.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR, now, splitThinking, THINKING_LEVELS, writeAtomic } from "./config.ts";
+import { DATA_DIR, now, type SkillPackSpec, splitThinking, THINKING_LEVELS, writeAtomic } from "./config.ts";
 import * as discord from "./discord.ts";
 import { titleProblem } from "./lanegates.ts";
 import { MAX as INFO_MAX, setProjectNext } from "./projectinfo.ts";
 import { availableModels, type ModelInfo } from "./providers.ts";
+import { packSpecName, validateSkillPackSpecs } from "./skill-packs.ts";
 import { clearChannel, setSetupPurpose, setupChannel } from "./workchannels.ts";
 
 // A record saved before the project page lost its 단계 can still hold goal and milestones: they stay in the file, nothing reads them, and a write that sends them is ignored.
 // pinned: set from the project screen, it wins over pins.json (hub/custom.ts).
-export type ProjectRecord = { title?: string; purpose?: string; paused?: boolean; pinned?: boolean; hidden?: boolean; updated: string };
+export type ProjectRecord = { title?: string; purpose?: string; paused?: boolean; pinned?: boolean; hidden?: boolean; skill_packs?: SkillPackSpec[]; updated: string };
 
 export const MAX_TITLE = 40;
 const KEY = /^(ch:\d+|dir:.+)$/;
@@ -42,6 +43,22 @@ export function removeProject(key: string): boolean {
 	delete all[key];
 	writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);
 	return true;
+}
+
+/** Removes any references to a deleted skill pack from per-project `skill_packs` overrides in `projects.json`. */
+export function scrubProjectSkillPack(packName: string): void {
+	const all = loadProjects();
+	let changed = false;
+	for (const rec of Object.values(all)) {
+		if (!Array.isArray(rec.skill_packs)) continue;
+		const filtered = rec.skill_packs.filter(spec => packSpecName(spec) !== packName);
+		if (filtered.length !== rec.skill_packs.length) {
+			rec.skill_packs = filtered;
+			rec.updated = now();
+			changed = true;
+		}
+	}
+	if (changed) writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);
 }
 
 // The project screen's list of next steps: kept in the project's info (hub/projectinfo.ts), which only a ch:<id> project has.
@@ -82,6 +99,10 @@ export function saveProject(input: Record<string, unknown>): { key: string; reco
 			next.hidden = true;
 			delete next.pinned;
 		} else delete next.hidden;
+	}
+	if (input.skill_packs !== undefined) {
+		if (input.skill_packs === null) delete next.skill_packs;
+		else next.skill_packs = validateSkillPackSpecs(input.skill_packs);
 	}
 	all[key] = next;
 	writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);

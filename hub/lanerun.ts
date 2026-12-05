@@ -1,7 +1,10 @@
-import { type Lane, setStatus, dir, laneMode, laneWorkerModel, ownerNotes, hooks, pendingFile } from "./lanestate.ts";
+import { type Lane, persist, setStatus, dir, laneMode, laneWorkerModel, ownerNotes, hooks, pendingFile } from "./lanestate.ts";
 import { HARNESS_NAMES, runningModel, runtimeFor } from "./runtime/index.ts";
 import { msg } from "./i18n.ts";
-import { HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent } from "./config.ts";
+import { HOME, HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent, lanesSkillPacks } from "./config.ts";
+import * as discord from "./discord.ts";
+import { loadProjects } from "./projects.ts";
+import { resolveLaneSkillPacks } from "./skill-packs.ts";
 import { isExpensive } from "./lanegates.ts";
 import { markSteers, steerContract, steerToken } from "./steer-mark.ts";
 import { hubChain, Chain, keyedWorker, Reverter, runtimeChained, workerKeyEnv } from "./fallback.ts";
@@ -128,20 +131,28 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	const workerModel = keyedWorkers ?? laneWorkerModel(lane);
 	lane.workerSlots = laneLimits(lane).workers;
 	const loads = runtimeFor("lane").caps.doneGate;
-	const offered = loads && laneMode(lane) === "coding" ? harnessGate(loads) : undefined;
+	const effectivePacks = loads && laneMode(lane) === "coding" ? resolveLaneSkillPacks(lane, loadProjects(), discord.channels, lanesSkillPacks(), HOME) : undefined;
+	const offered = loads && laneMode(lane) === "coding" ? harnessGate(loads, lane.worktree?.path, effectivePacks) : undefined;
 	const blocked = offered && runtimeFor("lane").harnessBlocked?.();
 	if (blocked) log(`lane ${lane.name} starts without the coding harness, as before it: ${blocked}`);
 	const gate = blocked ? undefined : offered;
+	const desiredFingerprint = gate ? gate.fingerprint : undefined;
+	const rotatesOnHarnessChange = Boolean(loads && (loads !== "extensions" || runtimeFor("lane").caps.resumeKeepsSystem));
+	const legacySession = Boolean(lane.harnessSession && !lane.harnessFingerprint);
+	const packsActive = Boolean(gate && gate.dir !== gate.coreDir);
+	const harnessChanged = gate
+		? !lane.harnessSession || (lane.harnessFingerprint ? lane.harnessFingerprint !== desiredFingerprint : packsActive)
+		: Boolean(lane.harnessSession || lane.harnessFingerprint);
 	// Claude Code keeps the system prompt and agy the gemini folder a conversation started with, so a resume across a change of the harness
-	// (a mode switch, the payload or lanes.harness_gate changed, a conversation from before the harness) is a fresh conversation with a handover.
+	// (a mode switch, the payload, skill packs, gate_rules or lanes.harness_gate changed, a conversation from before the harness) is a fresh conversation with a handover.
 	let handover: string | undefined;
-	if (resume && loads && loads !== "extensions" && Boolean(gate) !== Boolean(lane.harnessSession)) {
+	if (resume && rotatesOnHarnessChange && harnessChanged) {
 		const previous = lane.sessionFile;
 		const tail = previous && existsSync(previous) ? runtimeFor("lane").recentExchanges(previous) : undefined;
 		const lead = msg().laneHarnessHandover(Boolean(gate), lane.cwd, join(dir(lane.name), "brief.md"), join(dir(lane.name), "report.md"));
 		handover = withWorktree(lane, `${lead}${previous ? `\n\n${msg().laneHandover(previous, tail)}` : ""}`) + footer(lane);
 		resume = false;
-		log(`lane ${lane.name}: the coding harness is ${gate ? "on" : "off"} now and its conversation started ${gate ? "without" : "with"} it, so it continues in a fresh conversation with a handover (previous ${previous ?? "none"})`);
+		log(`lane ${lane.name}: the coding harness changed (${lane.harnessFingerprint ?? (lane.harnessSession ? "legacy" : "off")} -> ${desiredFingerprint ?? "off"}), so it continues in a fresh conversation with a handover (previous ${previous ?? "none"})`);
 	}
 	lane.fresh = undefined;
 	let proc: ReturnType<ReturnType<typeof runtimeFor>["start"]>;
@@ -159,7 +170,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 		// A plain list cannot bill through a key: those entries are left out (on Claude Code one would repeat the main model).
 		fallback: lane.chain ? [] : entries.filter(e => !e.key_file).map(e => e.model),
 		hubSwitches: Boolean(lane.chain),
-		...(gate ? { codingHarness: gate.dir } : {}),
+		...(gate ? { codingHarness: gate.dir, ...(gate.coreDir !== gate.dir ? { codingHarnessHome: gate.coreDir } : {}) } : {}),
 		resume: resume ? lane.sessionFile : undefined,
 		// The omp-side orchestrator-guard blocks Fable / max-effort worker spawns unless the owner asked for them.
 		env,
@@ -173,10 +184,19 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	// A fresh session, or one resumed right after a switch to coding mode, in a worktree without a gate file waits for the harness's bootstrap there before its first prompt (hub/done-gate.ts).
 	if (gate && (!resume || lane.bootstrapDue)) proc = gateBootstrap(proc, gate, lane);
 	lane.bootstrapDue = undefined;
-	if (!resume && lane.sessionFile) lane.fresh = { ...(gate ? { harness: true as const } : {}), ...(handover ? { handover } : {}) };
+	if (!resume && lane.sessionFile) lane.fresh = { ...(gate ? { harness: true as const, fingerprint: desiredFingerprint } : {}), ...(handover ? { handover } : {}) };
 	else if (!resume) {
 		lane.harnessSession = gate ? true : undefined;
+		lane.harnessFingerprint = desiredFingerprint;
 		lane.handoverNext = handover;
+		persist(lane);
+	} else if (!rotatesOnHarnessChange) {
+		lane.harnessSession = gate ? true : undefined;
+		lane.harnessFingerprint = desiredFingerprint;
+		persist(lane);
+	} else if (gate && legacySession && !packsActive) {
+		lane.harnessFingerprint = desiredFingerprint;
+		persist(lane);
 	}
 	lane.activeModel = spawnModel;
 	lane.contractQueued = undefined; // a new process holds no queued re-read

@@ -55,6 +55,7 @@ flowchart LR
     s_runtime["runtime: 실행 하네스"]
     s_schedules["schedules: 예약한 일"]
     s_settings["settings: 설정"]
+    s_skills["skills: 스킬 팩"]
     s_slack["slack: Slack 연결"]
     s_telegram["telegram: Telegram 연결"]
     s_update["update: 업데이트"]
@@ -75,7 +76,7 @@ flowchart LR
     c_harness(["harness code"])
     o_harness_ask["ask (2)"]
     o_harness_menu["menu (1)"]
-    o_harness_select["select (2)"]
+    o_harness_select["select (1)"]
     o_harness_toast["toast (2)"]
   end
   subgraph a_home["home"]
@@ -132,9 +133,9 @@ flowchart LR
   subgraph a_projects["projects"]
     c_projects(["projects code"])
     o_projects_dialog["dialog (1)"]
-    o_projects_fsOpen["fsOpen (3)"]
+    o_projects_fsOpen["fsOpen (5)"]
     o_projects_menu["menu (1)"]
-    o_projects_toast["toast (11)"]
+    o_projects_toast["toast (13)"]
   end
   subgraph a_reply["reply"]
     c_reply(["reply code"])
@@ -146,19 +147,20 @@ flowchart LR
   end
   subgraph a_settings["settings"]
     c_settings(["settings code"])
-    o_settings_ask["ask (8)"]
+    o_settings_ask["ask (9)"]
     o_settings_dialog["dialog (17)"]
     o_settings_float["float (2)"]
+    o_settings_fsOpen["fsOpen (1)"]
     o_settings_menu["menu (3)"]
     o_settings_select["select (8)"]
-    o_settings_toast["toast (60)"]
+    o_settings_toast["toast (63)"]
   end
   subgraph a_shell["shell"]
     c_shell(["shell code"])
     o_shell_dialog["dialog (1)"]
     o_shell_float["float (1)"]
     o_shell_menu["menu (1)"]
-    o_shell_toast["toast (10)"]
+    o_shell_toast["toast (12)"]
   end
   s_any["(computed screen)"]
   c_boot -->|"go (1)"| s_any
@@ -177,6 +179,7 @@ flowchart LR
   c_custom -->|"go (2)"| s_cardform
   c_custom -->|"go (3)"| s_home
   c_harness -->|"go (1)"| s_harness
+  c_harness -->|"go (1)"| s_skills
   c_home -->|"go (2)"| s_any
   c_home -->|"go (5)"| s_accounts
   c_home -->|"go (2)"| s_chat
@@ -206,6 +209,7 @@ flowchart LR
   c_projects -->|"go (1)"| s_monitoring
   c_projects -->|"go (4)"| s_project
   c_projects -->|"go (2)"| s_projects
+  c_projects -->|"go (1)"| s_skills
   c_reply -->|"go (2)"| s_any
   c_reply -->|"go (3)"| s_monitoring
   c_settings -->|"go (2)"| s_any
@@ -221,6 +225,7 @@ flowchart LR
   c_settings -->|"go (2)"| s_notifications
   c_settings -->|"go (1)"| s_runtime
   c_settings -->|"go (1)"| s_schedules
+  c_settings -->|"go (1)"| s_skills
   c_settings -->|"go (1)"| s_update
   c_settings -->|"go (1)"| s_usage
   c_settings -->|"go (1)"| s_webaccess

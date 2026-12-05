@@ -134,6 +134,7 @@ function settingsList(go) {
     stSec(TX("settings.sec.system")), stList(
       stRow("download", TX("settings.page.update"), stUpdateSub(), () => go("update"), updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined),
       stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => go("runtime"), hvNew() ? stTag(TX("settings.tag.new_version")) : undefined),
+      stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => go("skills")),
       stRow("harness", TX("common.system"), "", () => go("harness"))),
   ];
   return nodes;

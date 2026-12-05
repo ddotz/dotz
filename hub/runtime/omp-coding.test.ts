@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CODING_HARNESS_ENV } from "../../extension/harness-gate.ts";
@@ -34,9 +34,9 @@ beforeEach(() => {
 	delete process.env.HARNESS_AGENT_HOME;
 	delete process.env[CODING_HARNESS_ENV];
 	for (const rule of ["always", "owner-only"]) touch(join(root, "agent", "rules", `${rule}.md`));
-	for (const agent of ["deep-reviewer", "owner-agent"]) touch(join(root, "agent", "agents", `${agent}.md`));
+	for (const agent of ["custom-reviewer", "owner-agent"]) touch(join(root, "agent", "agents", `${agent}.md`));
 	payload = join(root, "payload");
-	for (const f of ["extensions/done-gate.ts", "extensions/orchestrator-guard.ts", "extensions/harness-tools.ts", "harness/gate/bootstrap.ts", "skills/x/SKILL.md", "rules/always.md", "agents/deep-reviewer.md", "AGENTS.md"]) touch(join(payload, f));
+	for (const f of ["extensions/done-gate.ts", "extensions/orchestrator-guard.ts", "extensions/harness-tools.ts", "harness/gate/bootstrap.ts", "skills/x/SKILL.md", "rules/always.md", "agents/custom-reviewer.md", "AGENTS.md"]) touch(join(payload, f));
 });
 
 afterEach(() => {
@@ -149,17 +149,19 @@ test("the payload's rule and agent names are not disabled; the owner's other rul
 	expect(overlay.task?.disabledAgents).toEqual(["owner-agent"]);
 	const plain = overlayOf(ompArgv(orchestrator()));
 	expect(plain.disabledExtensions).toContain("rule:always");
-	expect(plain.task?.disabledAgents).toEqual(["deep-reviewer", "owner-agent"]);
+	expect(plain.task?.disabledAgents).toEqual(["custom-reviewer", "owner-agent"]);
 	rmSync(join(root, "agent", "agents", "owner-agent.md"));
 	expect(overlayOf(ompArgv(orchestrator({ codingHarness: payload }))).task?.disabledAgents).toEqual([]);
 });
 
-test("a payload without AGENTS.md or skills adds neither entry: both lists stay empty over the owner's", () => {
+test("a payload without AGENTS.md, skills, or agents adds neither entry and still disables all owner agents", () => {
 	rmSync(join(payload, "AGENTS.md"));
 	rmSync(join(payload, "skills"), { recursive: true });
+	rmSync(join(payload, "agents"), { recursive: true });
 	const overlay = overlayOf(ompArgv(orchestrator({ codingHarness: payload })));
 	expect(overlay.workspace?.additionalDirectories).toEqual([]);
 	expect(overlay.skills?.customDirectories).toEqual([]);
+	expect(overlay.task?.disabledAgents).toEqual(["custom-reviewer", "owner-agent"]);
 });
 
 test("without a payload the argv and overlay are what they were: no payload entry and no marker", () => {
@@ -171,4 +173,39 @@ test("without a payload the argv and overlay are what they were: no payload entr
 	expect(overlayText(unset)).toContain("  customDirectories: []\ndisabledProviders:\n");
 	expect(overlayText(unset)).toContain("workspace:\n  additionalDirectories: []\n");
 	expect(ompArgv(lane()).filter(a => a === "--extension")).toEqual(["--extension"]);
+});
+
+test("a compiled skill-pack payload loads extensions from coreDir, passes compiled as payload dir, and keeps HARNESS_AGENT_HOME on coreDir", () => {
+	const compiled = join(root, "compiled-packs", "abcdef0123456789");
+	mkdirSync(join(compiled, "rules"), { recursive: true });
+	mkdirSync(join(compiled, "agents"), { recursive: true });
+	mkdirSync(join(compiled, "skills", "pack-skill"), { recursive: true });
+	writeFileSync(join(compiled, "rules", "always.md"), "");
+	writeFileSync(join(compiled, "rules", "owner-only.md"), "");
+	writeFileSync(join(compiled, "agents", "owner-agent.md"), "");
+	writeFileSync(join(compiled, "skills", "pack-skill", "SKILL.md"), "ok\n");
+	writeFileSync(join(compiled, "AGENTS.md"), "# Merged\n");
+	for (const sub of ["harness", "extensions"]) symlinkSync(join(payload, sub), join(compiled, sub), "dir");
+
+	const argv = ompArgv(lane({ codingHarness: compiled, codingHarnessHome: payload }));
+	expect(argv).toContain(join(payload, "extensions", "done-gate.ts"));
+	expect(argv).toContain(compiled);
+	const overlay = overlayOf(argv);
+	expect(overlay.skills?.customDirectories).toEqual([join(compiled, "skills")]);
+	expect(overlay.workspace?.additionalDirectories).toEqual([compiled]);
+	expect(overlay.disabledExtensions).not.toContain("rule:owner-only");
+	expect(overlay.task?.disabledAgents).toEqual(["custom-reviewer"]);
+
+	const spawned: Record<string, string | undefined>[] = [];
+	const real = Bun.spawn;
+	patchable.spawn = (_argv: string[], opts: { env?: Record<string, string | undefined> }) => {
+		spawned.push(opts.env ?? {});
+		return { pid: 4242, stdout: new ReadableStream<Uint8Array>(), stdin: { write: () => 0, flush: () => 0 }, exited: new Promise<number>(() => {}), kill() {} };
+	};
+	try {
+		omp.start(lane({ codingHarness: compiled, codingHarnessHome: payload }));
+	} finally {
+		patchable.spawn = real;
+	}
+	expect(spawned[0]).toMatchObject({ HARNESS_AGENT_HOME: payload, [CODING_HARNESS_ENV]: compiled });
 });

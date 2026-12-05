@@ -18,12 +18,16 @@ function pjField(label, f, fmt) {
 function hProjCard(p) {
   const tone = statusTone(p.status), s = p.setup;
   const feat = [p.features.length ? TX("system.pj.feat", { n: p.features.length, names: `${p.features.slice(0, 3).map(f => f.name).join(", ")}${p.features.length > 3 ? " …" : ""}` }) : "", p.deny.length ? TX("system.pj.deny", { n: p.deny.length }) : ""].filter(Boolean).join(" · ");
+  const diffs = PJ_ROWS.filter(([, key]) => p.fields[key] && p.fields[key].source === "project");
+  const fields = diffs.length
+    ? el("div", { class: "pj-fs" }, ...diffs.map(([label, key, fmt]) => pjField(label, p.fields[key], fmt)))
+    : el("div", { class: "pj-fs" }, el("div", { class: "tx dim", text: TX("system.pj.using_global") }));
   const b = el("div", { class: `pj-card${p.overrides ? " diff" : ""}`, role: "button", tabindex: "0", "aria-label": TX("system.pj.open_map", { name: p.name }) },
     el("div", { class: "pj-top" }, el("span", { class: `dot ${tone}` }), el("span", { class: "pj-nm", text: p.name }), el("span", { class: `tag ${tone}`, text: p.status_text }),
       p.overrides ? el("span", { class: "bd m", title: TX("system.pj.diff_tip"), text: TX("system.pj.diff_n", { n: p.overrides }) }) : el("span", { class: "pj-g", text: TX("system.pj.all_global") })),
     el("div", { class: "pj-chs" }, ...p.channels.map(c => el("span", { class: "pj-tg", title: `${c.kind_text}: ${c.name}` }, `#${c.name}`, el("span", { class: "kd", text: c.kind_text })))),
     pathCopy(p.cwd, "pj-cwd"),
-    el("div", { class: "pj-fs" }, ...PJ_ROWS.map(([label, key, fmt]) => pjField(label, p.fields[key], fmt))),
+    fields,
     el("div", { class: "pj-sc" }, el("div", { class: "cl", text: TX("system.pj.files") }),
       p.files.length ? el("div", { class: "pj-chs" }, ...p.files.map(f => el("span", { class: "pj-tg", title: f.dir ? f.name : `${TX("system.pj.file_tip", { name: f.name, bytes: num(f.bytes), at: kstStamp(f.modified) })}${f.heading ? ` · ${f.heading}` : ""}` }, f.name, f.dir ? null : el("span", { class: "kd", text: pjSize(f.bytes) })))) : el("div", { class: "tx dim", text: TX("system.pj.none") })),
     el("div", { class: "pj-sc" }, el("div", { class: "cl", text: TX("system.pj.channel") }),

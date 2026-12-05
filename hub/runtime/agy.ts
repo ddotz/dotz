@@ -11,7 +11,7 @@
 // skills, its agents as agy subagents). A process resuming a conversation keeps the folder that conversation was born in when that
 // folder is one dotz makes, <data>/lanes/<name>/agy or <data>/runtime/agy (real paths, agy-home.ts dotzOwned); any other conversation, one from before this included,
 // resumes on agy's default folder exactly as before, and dotz writes or deletes nothing in it. Every other process runs on ~/.gemini with the
-// owner's own plugins (the harness-foundation plugin's guard and done gate when the owner installed it).
+// owner's own plugins (the dotz-core plugin's guard and done gate when the owner installed it).
 import { join } from "node:path";
 import { log } from "../config.ts";
 import { classifyProviderError } from "../providers.ts";

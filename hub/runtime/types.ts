@@ -133,6 +133,8 @@ export interface SpawnOpts {
 	lane?: { name: string; dir: string; workerModel: string; workerFallback?: string[]; compactAt: number; keepRecent: number; workerSlots?: number };
 	/** The coding harness payload folder this process loads (`CodingHarness` in hub/done-gate.ts), any role. The hub hands it to a coding-mode lane and to nothing else. */
 	codingHarness?: string;
+	/** Persistent `<coreDir>` (`<DATA_DIR>/dotz-core`) for `HARNESS_AGENT_HOME` when `codingHarness` is an ephemeral compiled pack dir. */
+	codingHarnessHome?: string;
 }
 
 // What a runtime's `detect()` finds on this machine; `reason` says why it is not installed.

@@ -1,15 +1,15 @@
 /* 설정 목록과 하위 화면들: one row look. A row's icon sits on its own tile (prototype .ico), a status dot stays a dot. */
-:is(#settings, #notifications, #display, #update, #runtime) > .list + .sec, #settings > .set-col > .list + .sec { margin-top: var(--sp-6); }
-:is(#settings, #notifications, #display, #update, #runtime) > .sec, #settings > .set-col > .sec { margin-bottom: var(--sp-2); }
-:is(#settings, #notifications, #display, #update, #runtime) > .sec:first-child, #settings > .set-col:first-child > .sec:first-child { margin-top: var(--sp-2); }
-:is(#settings, #notifications, #display, #update, #runtime) > .list + .list { margin-top: var(--sp-3); }
-:is(#settings, #notifications, #display, #update, #runtime) > .list:first-child { margin-top: var(--sp-2); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .list + .sec, #settings > .set-col > .list + .sec { margin-top: var(--sp-6); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .sec, #settings > .set-col > .sec { margin-bottom: var(--sp-2); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .sec:first-child, #settings > .set-col:first-child > .sec:first-child { margin-top: var(--sp-2); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .list + .list { margin-top: var(--sp-3); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .list:first-child { margin-top: var(--sp-2); }
 #custom .pmv-col:first-child > .pmv-sec:first-child { margin-top: var(--sp-2); }
 @media (min-width: 640px) { #custom .pmv-col + .pmv-col > .pmv-sec:first-child { margin-top: var(--sp-2); } }
-:is(#settings, #notifications, #display, #update, #runtime, #models, #accounts, #usage, #context, #messengers, #discord, #jandi, #slack, #telegram, #devices, #webaccess) .li > .lead:has(> .ic) {
+:is(#settings, #notifications, #display, #update, #runtime, #models, #accounts, #usage, #context, #messengers, #discord, #jandi, #slack, #telegram, #devices, #webaccess, #skills) .li > .lead:has(> .ic) {
   display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--layer); color: var(--fg-2);
 }
-:is(#settings, #notifications, #display, #update, #runtime, #messengers, #devices, #webaccess) .li > .lead:has(> .ic) .ic { width: 16px; height: 16px; }
+:is(#settings, #notifications, #display, #update, #runtime, #messengers, #devices, #webaccess, #skills) .li > .lead:has(> .ic) .ic { width: 16px; height: 16px; }
 .hs-sw::before { content: ""; position: absolute; inset: -12px -4px; }
 
 /* a state said once at a row's right: the dot and its word */
@@ -77,7 +77,13 @@
 #usage .lim.rc .kv { align-items: center; }
 #usage .rc-end { display: flex; align-items: center; gap: var(--sp-2); }
 #usage > .list + :is(.grid, .sec, .empty) { margin-top: var(--sp-3); }
-:is(#accounts, #messengers, #devices, #webaccess, #usage) > .note { margin: var(--sp-2) var(--sp-1) 0; }
+:is(#accounts, #messengers, #devices, #webaccess, #usage, #skills) > .note { margin: var(--sp-2) var(--sp-1) 0; }
+#skills .skp-bar { display: flex; align-items: center; gap: var(--sp-2); margin: var(--sp-2) 0 var(--sp-3); }
+#skills .skp-head { display: flex; flex-direction: column; gap: var(--sp-2); }
+#skills .skp-head + .sec { margin-top: var(--sp-6); }
+#skills .skp-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+#skills .skp-name { font: 700 var(--fs-big)/var(--lh-big) var(--font); color: var(--fg); overflow-wrap: anywhere; }
+.skp-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 13px/20px var(--mono); color: var(--fg); }
 
 /* 계정 창: the delete actions stand together on the left of the button row */
 dialog.dlg .dact .ac-gap { margin-right: auto; }

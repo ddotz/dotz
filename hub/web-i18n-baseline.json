@@ -105,7 +105,7 @@
       "why": "server value comparison: feature form names"
     },
     "web/js/29-harness-features.js": {
-      "count": 23,
+      "count": 19,
       "why": "server value comparison: feature form names"
     },
     "web/js/30-kakao.js": {

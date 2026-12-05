@@ -1,14 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { cfg } from "../config.ts";
 import { agy, agyLaunch, installPlugin, mcpServers } from "./agy.ts";
-import { agyAgent, dotzOwned, fileLoginBlocked, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, OAUTH_TOKEN_FILE } from "./agy-home.ts";
+import { agyAgent, dotzOwned, fileLoginBlocked, geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, LEGACY_HARNESS_PLUGIN, OAUTH_TOKEN_FILE } from "./agy-home.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import { withRealProbes } from "./claude-probes.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter, SpawnOpts } from "./types.ts";
 
-const PAYLOAD = join(import.meta.dir, "..", "..", "vendor", "coding-harness");
+const PAYLOAD = join(import.meta.dir, "..", "..", "vendor", "dotz-core");
 const FAKE = join(import.meta.dir, "fixtures", "fake-agy.ts");
 chmodSync(FAKE, 0o755);
 
@@ -79,27 +80,99 @@ test("a coding lane runs on <lane dir>/agy holding only dotz's deny plugin and t
 	expect(existsSync(legacyPlugin)).toBe(false);
 
 	const plugins = join(gem, "config", "plugins");
-	expect(readdirSync(plugins).sort()).toEqual(["dotz", "harness-foundation"]);
+	expect(readdirSync(plugins).sort()).toEqual(["dotz", "dotz-core"]);
 	expect(readdirSync(join(plugins, "dotz")).sort()).toEqual(["hooks.json", "plugin.json"]);
-	const h = join(plugins, "harness-foundation");
-	expect(readdirSync(h).sort()).toEqual(["agents", "hooks.json", "plugin.json", "rules", "skills"]);
-	expect(JSON.parse(readFileSync(join(h, "plugin.json"), "utf8")).name).toBe("harness-foundation");
-	expect(lstatSync(join(h, "skills")).isSymbolicLink()).toBe(true);
-	expect(readlinkSync(join(h, "skills"))).toBe(join(PAYLOAD, "skills"));
+	const h = join(plugins, "dotz-core");
+	expect(readdirSync(h).sort()).toEqual(["hooks.json", "plugin.json", "rules"]);
+	expect(JSON.parse(readFileSync(join(h, "plugin.json"), "utf8")).name).toBe("dotz-core");
+	expect(existsSync(join(h, "skills"))).toBe(false);
+	expect(existsSync(join(h, "agents"))).toBe(false);
 	const rules = readFileSync(join(h, "rules", "AGENTS.md"), "utf8");
+	expect(rules).toContain("# Autonomous Execution");
 	expect(rules).toContain("# Orchestrator rules");
-	expect(rules).toContain("Routines by request");
 	expect(rules).not.toContain("alwaysApply");
-	expect(rules).toContain(`\`skill://<name>\` are the file \`${join(PAYLOAD, "skills")}/<name>/SKILL.md\``);
-	expect(readFileSync(join(h, "agents", "comment-sicko.md"), "utf8")).toStartWith("---\nname: comment-sicko\n");
+	expect(rules).not.toContain("skill://<name>");
 
-	const hooks = JSON.parse(readFileSync(join(h, "hooks.json"), "utf8"))["harness-foundation"];
+	const hooks = JSON.parse(readFileSync(join(h, "hooks.json"), "utf8"))["dotz-core"];
 	expect(Object.keys(hooks).sort()).toEqual(["PostToolUse", "PreInvocation", "PreToolUse", "SessionStart", "Stop"]);
-	const data = join(gem, "antigravity-cli", "plugin_data", "harness-foundation");
+	const data = join(gem, "antigravity-cli", "plugin_data", "dotz-core");
 	expect(hooks.SessionStart[0].command).toBe(`PLUGIN_ROOT='${h}' PLUGIN_DATA='${data}' HARNESS_AGENT_HOME='${data}' exec '${process.execPath}' '${join(PAYLOAD, "adapters", "agy", "hooks", "session-start.ts")}'`);
 	expect(hooks.PreToolUse[0]).toMatchObject({ matcher: expect.stringContaining("run_command"), hooks: [{ type: "command", timeout: 15 }] });
 	expect(hooks.PreToolUse[0].matcher).not.toBe("*");
 	expect(hooks.PreToolUse[0].hooks[0].command).toEndWith(`'${join(PAYLOAD, "adapters", "agy", "hooks", "pre-tool-use.ts")}'`);
+});
+
+test("legacy and arbitrary stale plugin directories inside dotz-owned lane folders are reconciled on coding and assistant launches", () => {
+	const o = laneOpts({ codingHarness: PAYLOAD });
+	const gem = join(o.lane!.dir, "agy");
+	const legacy = join(gem, "config", "plugins", LEGACY_HARNESS_PLUGIN);
+	const stale = join(gem, "config", "plugins", "stale-custom-pack");
+	mkdirSync(legacy, { recursive: true });
+	writeFileSync(join(legacy, "plugin.json"), "{}");
+	mkdirSync(stale, { recursive: true });
+	writeFileSync(join(stale, "plugin.json"), "{}");
+
+	agyLaunch(o);
+	expect(existsSync(legacy)).toBe(false);
+	expect(existsSync(stale)).toBe(false);
+	expect(readdirSync(join(gem, "config", "plugins")).sort()).toEqual(["dotz", HARNESS_PLUGIN]);
+
+	mkdirSync(legacy, { recursive: true });
+	writeFileSync(join(legacy, "plugin.json"), "{}");
+	mkdirSync(stale, { recursive: true });
+	writeFileSync(join(stale, "plugin.json"), "{}");
+	agyLaunch({ ...o, codingHarness: undefined, resume: transcript(gem) });
+	expect(existsSync(legacy)).toBe(false);
+	expect(existsSync(stale)).toBe(false);
+	expect(readdirSync(join(gem, "config", "plugins")).sort()).toEqual(["dotz"]);
+});
+
+test("installHarnessPlugin omits skills symlink when payload has an empty skills dir", () => {
+	const root = mkdtempSync(join(tmpdir(), "agy-empty-skills-"));
+	try {
+		const payload = join(root, "payload");
+		for (const [f, text] of Object.entries({
+			"extensions/done-gate.ts": "",
+			"harness/gate/bootstrap.ts": "",
+			"adapters/agy/plugin.json": '{"name":"dotz-core"}',
+			"adapters/agy/hooks.json": '{"dotz-core":{"SessionStart":[{"type":"command","command":"bun ./hooks/session-start.ts"}]}}',
+			"AGENTS.md": "# Agents\n",
+		})) {
+			mkdirSync(dirname(join(payload, f)), { recursive: true });
+			writeFileSync(join(payload, f), text);
+		}
+		mkdirSync(join(payload, "skills"), { recursive: true });
+		const gem = join(root, "gem");
+		installHarnessPlugin(payload, gem);
+		const plugin = join(gem, "config", "plugins", HARNESS_PLUGIN);
+		expect(existsSync(join(plugin, "skills"))).toBe(false);
+		expect(readFileSync(join(plugin, "rules", "AGENTS.md"), "utf8")).not.toContain("skill://<name>");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("lanes.gate_rules toggles are forwarded to agy coding launches and omitted when unset or without codingHarness", () => {
+	const savedRules = cfg.lanes.gate_rules;
+	try {
+		delete cfg.lanes.gate_rules;
+		const plain = agyLaunch(laneOpts({ codingHarness: PAYLOAD }));
+		expect(plain.env.DONE_GATE_NO_COMMENTS).toBeUndefined();
+		expect(plain.env.DONE_GATE_STRICT_FORMS).toBeUndefined();
+		expect(plain.env.DONE_GATE_MISTAKES).toBeUndefined();
+
+		cfg.lanes.gate_rules = { no_comments: true, strict_forms: true, mistakes: false };
+		const withRules = agyLaunch(laneOpts({ codingHarness: PAYLOAD }));
+		expect(withRules.env.DONE_GATE_NO_COMMENTS).toBe("1");
+		expect(withRules.env.DONE_GATE_STRICT_FORMS).toBe("1");
+		expect(withRules.env.DONE_GATE_MISTAKES).toBeUndefined();
+
+		const assistant = agyLaunch(laneOpts());
+		expect(assistant.env.DONE_GATE_NO_COMMENTS).toBeUndefined();
+		expect(assistant.env.DONE_GATE_STRICT_FORMS).toBeUndefined();
+	} finally {
+		cfg.lanes.gate_rules = savedRules;
+	}
 });
 
 test("the payload's own SessionStart hook, run as agy runs it, keeps its state in the lane's gemini folder", async () => {
@@ -107,12 +180,12 @@ test("the payload's own SessionStart hook, run as agy runs it, keeps its state i
 	const { geminiDir } = agyLaunch(o);
 	const repo = mkdtempSync(join(tmpdir(), "agy-hook-repo-"));
 	for (const args of [["init", "-q"], ["-c", "user.email=a@b.c", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]]) Bun.spawnSync(["git", ...args], { cwd: repo });
-	const plugin = join(geminiDir!, "config", "plugins", "harness-foundation");
-	const command = JSON.parse(readFileSync(join(plugin, "hooks.json"), "utf8"))["harness-foundation"].SessionStart[0].command;
+	const plugin = join(geminiDir!, "config", "plugins", "dotz-core");
+	const command = JSON.parse(readFileSync(join(plugin, "hooks.json"), "utf8"))["dotz-core"].SessionStart[0].command;
 	const p = Bun.spawn(["/bin/sh", "-c", command], { cwd: plugin, stdin: new Response(JSON.stringify({ conversationId: "conv-1", cwd: repo, workspacePaths: [repo], hookEventName: "SessionStart" })), stdout: "pipe", stderr: "pipe", env: { ...process.env, DOTZ_RUNTIME: "agy", PLUGIN_DATA: "/nowhere", PLUGIN_ROOT: "/nowhere" } });
 	expect(await p.exited).toBe(0);
 	expect(JSON.parse(await new Response(p.stdout).text())).toEqual({});
-	const state = JSON.parse(readFileSync(join(geminiDir!, "antigravity-cli", "plugin_data", "harness-foundation", "state", "conv-1.json"), "utf8"));
+	const state = JSON.parse(readFileSync(join(geminiDir!, "antigravity-cli", "plugin_data", "dotz-core", "state", "conv-1.json"), "utf8"));
 	expect(Object.keys(state.baselines)).toHaveLength(1);
 });
 
@@ -197,11 +270,13 @@ test("an omp agent becomes an agy subagent with mapped tools, its name and descr
 	for (const description of ["Notes:", "Notes:\tmore", '"foo" and "bar"', "'foo' and 'bar'", '"foo" # "bar"', "hello # world", "hello\t# world"]) {
 		expect(front(`---\nname: g\ndescription: ${description}\n---\nBody.\n`)).toMatchObject({ name: "g", description });
 	}
-	for (const file of readdirSync(join(PAYLOAD, "agents")).filter(f => f.endsWith(".md"))) {
-		const out = agyAgent(readFileSync(join(PAYLOAD, "agents", file), "utf8"));
-		const parsed = Bun.YAML.parse(/^---\n([\s\S]*?)\n---\n/.exec(out)![1]!) as { name: string; description: string; subagent: boolean; mainAgent: boolean };
-		expect(parsed).toMatchObject({ name: basename(file, ".md"), subagent: true, mainAgent: false });
-		expect(typeof parsed.description).toBe("string");
+	if (existsSync(join(PAYLOAD, "agents"))) {
+		for (const file of readdirSync(join(PAYLOAD, "agents")).filter(f => f.endsWith(".md"))) {
+			const out = agyAgent(readFileSync(join(PAYLOAD, "agents", file), "utf8"));
+			const parsed = Bun.YAML.parse(/^---\n([\s\S]*?)\n---\n/.exec(out)![1]!) as { name: string; description: string; subagent: boolean; mainAgent: boolean };
+			expect(parsed).toMatchObject({ name: basename(file, ".md"), subagent: true, mainAgent: false });
+			expect(typeof parsed.description).toBe("string");
+		}
 	}
 });
 
@@ -270,7 +345,7 @@ const write = (file: string, text: string) => {
 	writeFileSync(file, text);
 };
 const loaded = (plugins: string[]) => (gem: string) => write(join(gem, "config", "config.json"), JSON.stringify({ plugins: Object.fromEntries(plugins.map(p => [p, { enabled: true }])) }));
-const hookRan = (gem: string) => write(join(gem, "antigravity-cli", "plugin_data", "harness-foundation", "hook-ran"), "");
+const hookRan = (gem: string) => write(join(gem, "antigravity-cli", "plugin_data", "dotz-core", "hook-ran"), "");
 const builtin = (gem: string) => mkdirSync(join(gem, "antigravity-cli", "builtin", "plugins", "swarm"), { recursive: true });
 
 async function isolation(onSend: (geminiDir: string, id: string) => void, owner = mkdtempSync(join(tmpdir(), "agy-owner-"))) {
@@ -281,24 +356,24 @@ async function isolation(onSend: (geminiDir: string, id: string) => void, owner 
 test("user_isolation passes when only dotz's two plugins and agy's built-ins load and the payload's hook ran on the lane's own folder", async () => {
 	const r = await isolation((gem, _id) => {
 		builtin(gem);
-		loaded(["dotz", "harness-foundation", "swarm"])(gem);
+		loaded(["dotz", "dotz-core", "swarm"])(gem);
 		hookRan(gem);
 	});
 	expect(r).toMatchObject({ result: "ok" });
 });
 
 test("user_isolation fails for another plugin, a hook of the owner's plugin that ran for the conversation, a payload hook that did not run, and a missing dotz or payload plugin", async () => {
-	expect((await isolation(gem => (loaded(["dotz", "harness-foundation", "owner-plugin"])(gem), hookRan(gem)))).note).toContain("owner-plugin");
+	expect((await isolation(gem => (loaded(["dotz", "dotz-core", "owner-plugin"])(gem), hookRan(gem)))).note).toContain("owner-plugin");
 	const owner = mkdtempSync(join(tmpdir(), "agy-owner-"));
 	const leaked = await isolation((gem, id) => {
-		loaded(["dotz", "harness-foundation"])(gem);
+		loaded(["dotz", "dotz-core"])(gem);
 		hookRan(gem);
-		write(join(owner, "antigravity-cli", "plugin_data", "harness-foundation", "state", `${id}.json`), "{}");
+		write(join(owner, "antigravity-cli", "plugin_data", "dotz-core", "state", `${id}.json`), "{}");
 	}, owner);
 	expect(leaked.note).toContain("a hook of the owner's own plugins ran");
-	expect((await isolation(loaded(["dotz", "harness-foundation"]))).note).toContain("hook did not run");
-	expect((await isolation(gem => (loaded(["harness-foundation"])(gem), hookRan(gem)))).note).toContain("did not load dotz");
-	expect((await isolation(gem => (loaded(["dotz"])(gem), hookRan(gem)))).note).toContain("did not load harness-foundation");
+	expect((await isolation(loaded(["dotz", "dotz-core"]))).note).toContain("hook did not run");
+	expect((await isolation(gem => (loaded(["dotz-core"])(gem), hookRan(gem)))).note).toContain("did not load dotz");
+	expect((await isolation(gem => (loaded(["dotz"])(gem), hookRan(gem)))).note).toContain("did not load dotz-core");
 });
 
 test("fileLoginBlocked detects agy's file-based OAuth token without reading it, and agy.harnessBlocked uses AGY_GEMINI_DIR", () => {

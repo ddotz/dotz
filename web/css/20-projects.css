@@ -119,3 +119,30 @@
   #v-chat.pv-on { grid-template-columns: var(--cv-w) minmax(0, 1fr) var(--pv-w); }
   #v-chat > .pv-panel { grid-column: 3; grid-row: 1 / -1; margin-bottom: var(--sp-4); }
 }
+
+/* ---- project structure & skill-pack override sheet (19-project-structure.js) ---- */
+.pmv-hrow { flex-wrap: wrap; }
+.pms-stack { gap: var(--sp-5); }
+.pms-block { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.pms-block > .sec { margin: 0 var(--sp-1); }
+.pms-block > .pmv-day { margin: var(--sp-2) var(--sp-1) 0; }
+.pms-seg { display: inline-flex; flex-wrap: nowrap; align-self: flex-start; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.pms-seg::-webkit-scrollbar { display: none; }
+.pms-seg .mr-f { position: relative; isolation: isolate; flex: none; height: var(--chip-h); padding: 0 var(--sp-3); border: 0; border-radius: 0; background: var(--seg-track); color: var(--fg-2); font: 500 13px/20px var(--font); }
+.pms-seg .mr-f:first-child { border-top-left-radius: var(--r-seg); border-bottom-left-radius: var(--r-seg); }
+.pms-seg .mr-f:last-child { border-top-right-radius: var(--r-seg); border-bottom-right-radius: var(--r-seg); }
+.pms-seg .mr-f::before { content: ""; position: absolute; inset: var(--sp-05); z-index: -1; border-radius: var(--r-seg-in); }
+@media (hover: hover) {
+  .pms-seg .mr-f:hover { background: var(--seg-track); color: var(--fg); }
+  .pms-seg .mr-f:not(.on):hover::before { background: color-mix(in srgb, var(--seg-on) 50%, transparent); }
+}
+.pms-seg .mr-f.on { color: var(--fg); font-weight: 600; }
+.pms-seg .mr-f.on::before { background: var(--seg-on); }
+:is(.pms-list, .pms-entry) .li > .lead:has(> .ic) { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--layer); color: var(--fg-2); }
+:is(.pms-list, .pms-entry) .li > .lead:has(> .ic) .ic { width: 16px; height: 16px; }
+:is(.pms-list, .pms-entry) .li .chev { width: 14px; height: 14px; color: var(--fg-3); }
+.pms-list .li .hd, .pms-list .li .sup { overflow-wrap: anywhere; }
+.pms-list .li.pms-skill { padding-left: var(--sp-8); }
+.pms-entry { margin-top: var(--sp-4); }
+.pms-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 13px/20px var(--mono); color: var(--fg); }
+.pms-prev-ft { justify-content: flex-end; }

@@ -1,0 +1,6 @@
+{
+  "name": "dotz-core",
+  "version": "0.0.0+1e6d16989a2f",
+  "description": "The dotz-core coding harness: deterministic done gate, guard, and autonomous execution core.",
+  "hooks": "./adapters/claude/hooks.json"
+}

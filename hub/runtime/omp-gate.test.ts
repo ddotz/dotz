@@ -15,8 +15,8 @@ resetLaneStateForTest();
 const patchable = Bun as unknown as { spawn: unknown };
 const TMP = mkdtempSync(join(tmpdir(), "dotz-omp-gate-"));
 const AGENT = join(TMP, "agent");
-const PAYLOAD = join(DATA_DIR, "coding-harness");
-const PAYLOAD_FILES = ["SHIPPED_FROM", "extensions/done-gate.ts", "extensions/orchestrator-guard.ts", "extensions/harness-tools.ts", "harness/gate/bootstrap.ts", "skills/x/SKILL.md", "rules/always.md", "agents/deep-reviewer.md", "AGENTS.md"];
+const PAYLOAD = join(DATA_DIR, "dotz-core");
+const PAYLOAD_FILES = ["SHIPPED_FROM", "extensions/done-gate.ts", "extensions/orchestrator-guard.ts", "extensions/harness-tools.ts", "harness/gate/bootstrap.ts", "skills/x/SKILL.md", "rules/always.md", "agents/custom-reviewer.md", "AGENTS.md"];
 const AGENT_FILES = ["extensions/done-gate.ts", "harness/gate/bootstrap.ts"];
 
 const install = (dir: string, files: string[]): void => {

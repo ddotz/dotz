@@ -1,6 +1,6 @@
 // The gemini folders an agy process runs on (agy.ts): the owner's own ~/.gemini, or a folder in a lane's dotz folder for a process
 // that loads the coding harness, which holds dotz's deny plugin and the payload as an agy plugin built here.
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { DATA_DIR, writeAtomic } from "../config.ts";
@@ -21,7 +21,8 @@ export function fileLoginBlocked(geminiDir = process.env.AGY_GEMINI_DIR ?? owner
 		: undefined;
 }
 
-export const HARNESS_PLUGIN = "harness-foundation";
+export const HARNESS_PLUGIN = "dotz-core";
+export const LEGACY_HARNESS_PLUGIN = "harness-foundation";
 const sq = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
 const HOOK_COMMAND = /^bun \.\/(hooks\/[\w-]+\.ts)$/;
 // omp tool names in an agent's `tools:` -> agy's; an agent without `tools:` gets every tool (agy would give it a read-only default set).
@@ -60,23 +61,47 @@ export function installHarnessPlugin(payload: string, geminiDir: string, dir = j
 	if (!h?.agyPlugin) throw new Error(`the coding harness ${payload} is not an absolute folder holding an agy plugin (adapters/agy/plugin.json, adapters/agy/hooks.json) and the gate bootstrap`);
 	const data = join(geminiDir, "antigravity-cli", "plugin_data", HARNESS_PLUGIN);
 	const env = `PLUGIN_ROOT=${sq(dir)} PLUGIN_DATA=${sq(data)} HARNESS_AGENT_HOME=${sq(data)}`;
+	const adaptersLink = join(payload, "adapters");
+	let agyHooksRoot = h.agyPlugin;
+	try {
+		if (lstatSync(adaptersLink).isSymbolicLink()) agyHooksRoot = join(resolve(payload, readlinkSync(adaptersLink)), "agy");
+	} catch {
+		// non-symlink adapters dir uses h.agyPlugin directly
+	}
 	const command = (c: string): string => {
 		const script = HOOK_COMMAND.exec(c)?.[1];
 		if (!script) throw new Error(`the coding harness's agy hook command "${c}" is not \`bun ./hooks/<name>.ts\``);
-		return `${env} exec ${sq(process.execPath)} ${sq(join(h.agyPlugin!, script))}`;
+		return `${env} exec ${sq(process.execPath)} ${sq(join(agyHooksRoot, script))}`;
 	};
 	const hooks: Record<string, unknown> = Object.values(JSON.parse(readFileSync(join(h.agyPlugin, "hooks.json"), "utf8")) as Record<string, Record<string, unknown>>)[0] ?? {};
 	const rewritten = Object.fromEntries(Object.entries(hooks).map(([event, list]) => [event, !Array.isArray(list) ? list : list.map(e => (Array.isArray(e.hooks) ? { ...e, hooks: e.hooks.map((k: Json) => ({ ...k, command: command(k.command) })) } : { ...e, command: command(e.command) }))]));
 	const manifest = { ...JSON.parse(readFileSync(join(h.agyPlugin, "plugin.json"), "utf8")), name: HARNESS_PLUGIN };
 	rmSync(dir, { recursive: true, force: true });
+	const legacyDir = join(geminiDir, "config", "plugins", LEGACY_HARNESS_PLUGIN);
+	if (legacyDir !== dir && !liveAgyPluginRefusal(legacyDir)) rmSync(legacyDir, { recursive: true, force: true });
 	mkdirSync(join(dir, "rules"), { recursive: true });
 	writeAtomic(join(dir, "plugin.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 	writeAtomic(join(dir, "hooks.json"), `${JSON.stringify({ [HARNESS_PLUGIN]: rewritten }, null, 2)}\n`);
 	writeAtomic(join(dir, "rules", "AGENTS.md"), harnessInstructions(payload));
 	if (h.skills) symlinkSync(h.skills, join(dir, "skills"));
 	if (h.agents) {
-		mkdirSync(join(dir, "agents"));
-		for (const f of readdirSync(h.agents).filter(f => f.endsWith(".md"))) writeAtomic(join(dir, "agents", f), agyAgent(readFileSync(join(h.agents, f), "utf8")));
+		const agentFiles = readdirSync(h.agents).filter(f => f.endsWith(".md")).sort();
+		if (agentFiles.length) {
+			mkdirSync(join(dir, "agents"));
+			for (const f of agentFiles) writeAtomic(join(dir, "agents", f), agyAgent(readFileSync(join(h.agents, f), "utf8")));
+		}
+	}
+}
+
+/** Removes any plugin directory under `<geminiDir>/config/plugins/` outside `keep`, only inside a dotz-owned gemini folder. */
+export function reconcilePlugins(geminiDir: string, keep: ReadonlySet<string>, dataDir = DATA_DIR): void {
+	if (!dotzOwned(geminiDir, dataDir)) return;
+	const pluginsRoot = join(geminiDir, "config", "plugins");
+	if (!existsSync(pluginsRoot)) return;
+	for (const name of readdirSync(pluginsRoot)) {
+		if (keep.has(name)) continue;
+		const entry = join(pluginsRoot, name);
+		if (!liveAgyPluginRefusal(entry)) rmSync(entry, { recursive: true, force: true });
 	}
 }
 

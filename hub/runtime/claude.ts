@@ -578,7 +578,7 @@ const base: RuntimeAdapter = {
 		const autocompact = o.lane ? Math.min(1_000_000, Math.max(100_000, o.lane.compactAt)) : undefined;
 		const harness = o.codingHarness ? harnessArgs(o.codingHarness, o.lane?.dir ?? join(dataDir, "runtime")) : [];
 		// The owner's auto-memory (~/.claude/projects/<repo>/memory/) is user state: a harness lane neither reads nor writes it.
-		const harnessEnv = o.codingHarness ? { ...codingHarnessEnv(o.codingHarness), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
+		const harnessEnv = o.codingHarness ? { ...codingHarnessEnv(o.codingHarness, o.codingHarnessHome), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
 		const proc = spawnAgent([CLAUDE, ...args(o, settings, autocompact, harness)], {
 			cwd: o.cwd,
 			env: { ...withoutPayloadEnv(process.env), ...o.env, ...harnessEnv, DOTZ_RUNTIME: "claude" },

@@ -388,14 +388,14 @@ test("workers on the process's own model walk the process's chain at the same th
 
 test("the owner's task agents are disabled for dotz workers, except one the lane's repo defines under the same name", () => {
 	mkdirSync(join(root, "agent", "agents"), { recursive: true });
-	for (const f of ["deep-reviewer.md", "owner-scout.md", "notes.txt"]) writeFileSync(join(root, "agent", "agents", f), "x");
+	for (const f of ["custom-reviewer.md", "owner-scout.md", "notes.txt"]) writeFileSync(join(root, "agent", "agents", f), "x");
 	const repoAgents = join(root, "delta", "work", ".omp", "agents");
 	mkdirSync(repoAgents, { recursive: true });
 	writeFileSync(join(repoAgents, "owner-scout.md"), "the repo's own agent");
 	omp.start(orchestrator());
 	omp.start(lane("delta"));
-	expect(overlayOf(started[0]!.argv)).toContain('  disabledAgents:\n    - "deep-reviewer"\n    - "owner-scout"\n');
-	expect(overlayOf(started[1]!.argv)).toContain('  disabledAgents:\n    - "deep-reviewer"\n');
+	expect(overlayOf(started[0]!.argv)).toContain('  disabledAgents:\n    - "custom-reviewer"\n    - "owner-scout"\n');
+	expect(overlayOf(started[1]!.argv)).toContain('  disabledAgents:\n    - "custom-reviewer"\n');
 	expect(overlayOf(started[1]!.argv)).not.toContain('"owner-scout"');
 });
 

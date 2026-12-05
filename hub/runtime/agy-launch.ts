@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseSelector, writeAtomic } from "../config.ts";
-import { withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
+import { DATA_DIR, parseSelector, writeAtomic } from "../config.ts";
+import { gateRulesEnv, withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
 import { liveAgyPluginRefusal } from "../live-guard.ts";
 import { EDIT_TOOLS } from "./agy-deny-hook.ts";
-import { geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir } from "./agy-home.ts";
+import { geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir, reconcilePlugins } from "./agy-home.ts";
 import { agyBin } from "./detect.ts";
 import { dotzMcp } from "./dotz-mcp.ts";
 import type { SpawnOpts } from "./types.ts";
@@ -60,10 +60,11 @@ export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, st
 		installPlugin();
 		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions"], env: agyChildEnv(o) };
 	}
+	const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
 	installPlugin(join(geminiDir, "config", "plugins", "dotz"));
 	if (o.codingHarness) installHarnessPlugin(o.codingHarness, geminiDir);
-	else rmSync(join(geminiDir, "config", "plugins", HARNESS_PLUGIN), { recursive: true, force: true });
-	const env = agyChildEnv(o, o.codingHarness ? { PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {});
+	reconcilePlugins(geminiDir, o.codingHarness ? new Set(["dotz", HARNESS_PLUGIN]) : new Set(["dotz"]), dataDir);
+	const env = agyChildEnv(o, o.codingHarness ? { ...gateRulesEnv(), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {});
 	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--gemini-dir", geminiDir], env, geminiDir };
 }
 

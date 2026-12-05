@@ -62,6 +62,7 @@ Voice (name, tone, language, length, address): ~/.dotz/identity/IDENTITY.md, eve
 - Upstream filing needs evidence (clean default config reproduces it, or a shipped default/code is at fault); say `분류: 소스 오류` or `분류: 보편 개선`; PR only via `dotz_merge` scope universal.
 - Integrations kept for the long run (mail, social, chat): existing CLI first, else a bun CLI (`--json`, `--help`); browser only where a CLI cannot (the first result may come by browser, Finishing the mission). One request runs install, login, test, watch, card; ask owner steps together. Every-install integrations: no personal data, start off.
 - App connection ("카카오톡 연결해 줘", `연결할 앱: <name>`): `docs/app-templates/<app>.md` (none: `custom.md`). A second account is another instance (docs/custom-plugins.md); owner renames and deletes it.
+- External skills or methodology packs (e.g. Matt Pocock, poteto, GitHub skill repos): read `skills/import-skills/SKILL.md`, import selected skills into `<DATA_DIR>/skill-packs/` via `bun scripts/import-skills.ts`, adapt to dotz's 5 contracts, and activate via `PUT /api/skill-packs` (or `lanes.skill_packs`) if requested.
 
 ## Chat is the hub; work channels; threads
 - chat, worklog, alert are the orchestrator level: you route there; session channel messages go to that session.

@@ -84,7 +84,7 @@ function pmPaint() {
   // Not read yet is not empty: what is already known (확인 필요, the sessions) shows, and under it a pending load says so, a failed one offers 다시 시도.
   const o = pmOverview(q, D, rows);
   if (!D) o.append(emptyNode(PM.fail ? TX("project.rest_failed") : TX("common.loading"), PM.fail ? () => { PM.fail = false; pmPaint(); pmLoad(); } : null));
-  clear(root).append(pmHead(q, !alone), o);
+  clear(root).append(pmHead(q, !alone), o, pmStructureEntry(q));
   pmSheetsPaint();
 }
 // An open drill-in page follows the detail: a save or a 20 s refresh repaints it from the re-fetched data, never under a field being typed in.
@@ -166,7 +166,10 @@ function pmSection({ kind, label, count, action, head, nodes }) {
 // Level 3: one section page over the overview. It is an overlay, so 32-history-nav gives it its own history entry: the back arrow
 // (or the browser's back) returns to the overview. Every function of the old one-page layout lives here, unchanged.
 const PM_PAGE = { info: [TX("project.sec.info"), TX("project.page.info_sub")], sessions: [TX("project.page.sessions"), TX("project.page.sessions_sub")], results: [TX("project.page.results"), TX("project.page.results_sub")], routines: [TX("project.page.routines"), TX("project.page.routines_sub")] };
+const pmKey = () => (pmProject() || {}).recordKey || PM.key;
+function pmTrackSheet(entry) { PM.sheets.add(entry); return () => PM.sheets.delete(entry); }
 function pmSheet(kind) {
+  if (kind === "structure") return loadChunk("project-structure").then(() => pmStructOpen(), e => toast((e && e.message) || TX("system.load_failed"), true));
   const [title, ey] = PM_PAGE[kind] || [TX("common.projects"), ""];
   let entry;
   const h = fsOpen({ cls: "pdv", labelledby: "pdv-t", onClose: () => PM.sheets.delete(entry) });
@@ -221,6 +224,14 @@ function pmEditable({ value, shown = value, placeholder = TX("project.edit.empty
 
 // The prototype's project header card: name + state tag + last activity, the purpose under it.
 // Another computer's project (q.relay, 44-relay-views.js) is marked with that computer's name; its time is when that computer last answered, its chat that project's chat there.
+function pmStructureEntry(q) {
+  if (!q || q.builtin || q.relay || isRelayT(q.key)) return null;
+  return el("div", { class: "list pms-entry" },
+    el("button", { class: "li tap", type: "button", "data-k": "structure", onclick: () => pmSheet("structure") },
+      el("span", { class: "lead" }, icon("harness")),
+      el("span", { class: "tx" }, el("div", { class: "hd", text: TX("project.structure.btn") }), el("div", { class: "sup", text: TX("project.structure.entry_sub") })),
+      el("span", { class: "li-end" }, icon("chev", "chev"))));
+}
 function pmHead(q, inChat) {
   const relay = q.relay, chat = inChat ? "" : relay ? q.key : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
   const open = () => relay ? rvEnsure(() => relayOpenChat(chat)) : openTarget(chat, lastChatView());
@@ -500,8 +511,8 @@ function pmResults(D) {
 const CU_TAG = "[프로젝트 커스텀 · 개인 설정]";
 const CU_KEY = "builtin:custom";
 const CU = { D: null, fail: false, sig: "", sheet: null };
-function cuAsk(text) {
-  openTarget(MAIN, lastChatView());
+function cuAsk(text, to = MAIN) {
+  openTarget(to || MAIN, lastChatView());
   ta.value = text; autosize(); saveDraft(); updateHints(); ta.focus();
 }
 const cuText = i => el("span", { class: "tx" }, el("div", { class: "hd", title: i.title, text: i.title }), i.line ? el("div", { class: "sup", text: i.line }) : null);

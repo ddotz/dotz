@@ -1,12 +1,13 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { BOOTSTRAP_LIMIT_MS, CODING_HARNESS_ENV, excludeGenerated, type HarnessGate, harnessFiles } from "../extension/harness-gate.ts";
 import { withoutApiKeys } from "./apikey-policy.ts";
-import { codingHarnessDir } from "./coding-harness-install.ts";
-import { cfg, DATA_DIR, lanesHarnessGate, log } from "./config.ts";
+import { codingHarnessDir } from "./dotz-core-install.ts";
+import { cfg, DATA_DIR, lanesGateRules, lanesHarnessGate, lanesSkillPacks, log, type SkillPackSpec } from "./config.ts";
 import { runLimited, type Ran } from "./run-limited.ts";
 import { NICE } from "./runtime/agent-proc.ts";
 import type { RuntimeCaps, SendMode } from "./runtime/types.ts";
+import { hasSkills, materializeSkillPacks, resolveHarnessHome } from "./skill-packs.ts";
 
 /**
  * The extension files an omp process loads from a coding harness payload (a pinned copy of the owner's harness in a folder dotz
@@ -21,6 +22,8 @@ export const CODING_EXTENSIONS = ["done-gate", "orchestrator-guard", "harness-to
 /** A usable payload: `extensions` are the files of CODING_EXTENSIONS that exist; `skills`, `rules`, `agents`, `context` (AGENTS.md), `plugin` (the payload folder, when it is a Claude Code plugin: its manifest and hook list) and `agyPlugin` (its agy adapter folder, when that holds an agy plugin manifest and hook list) are paths, present only when they exist. */
 export type CodingHarness = HarnessGate & {
 	dir: string;
+	coreDir: string;
+	fingerprint?: string;
 	extensions: string[];
 	skills?: string;
 	rules?: string;
@@ -33,15 +36,17 @@ export type CodingHarness = HarnessGate & {
 const existing = (path: string): string | undefined => (existsSync(path) ? path : undefined);
 
 /** The payload at `dir`, or undefined when `dir` is not an absolute folder holding the gate's two files. */
-export function codingHarnessFiles(dir: string): CodingHarness | undefined {
-	if (!isAbsolute(dir)) return undefined;
-	const gate = harnessFiles(dir);
+export function codingHarnessFiles(dir: string, coreDir = resolveHarnessHome(dir)): CodingHarness | undefined {
+	if (!isAbsolute(dir) || !harnessFiles(dir)) return undefined;
+	const gate = harnessFiles(coreDir);
 	if (!gate) return undefined;
+	const skillsDir = join(dir, "skills");
 	return {
 		...gate,
 		dir,
-		extensions: CODING_EXTENSIONS.map(n => join(dir, "extensions", `${n}.ts`)).filter(existsSync),
-		skills: existing(join(dir, "skills")),
+		coreDir,
+		extensions: CODING_EXTENSIONS.map(n => join(coreDir, "extensions", `${n}.ts`)).filter(existsSync),
+		skills: hasSkills(skillsDir) ? skillsDir : undefined,
 		rules: existing(join(dir, "rules")),
 		agents: existing(join(dir, "agents")),
 		context: existing(join(dir, "AGENTS.md")),
@@ -50,17 +55,47 @@ export function codingHarnessFiles(dir: string): CodingHarness | undefined {
 	};
 }
 
-const HARNESS_TEXTS = ["AGENTS.md", "rules/harness-rules.md", "rules/routines.md"];
-const FRONTMATTER = /^---\n[\s\S]*?\n---\n/;
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
+
+function hasAlwaysApply(content: string): boolean {
+	const m = FRONTMATTER.exec(content);
+	if (!m) return false;
+	try {
+		const parsed = Bun.YAML.parse(m[1]!) as { alwaysApply?: unknown } | null;
+		if (parsed && typeof parsed === "object" && "alwaysApply" in parsed) return parsed.alwaysApply === true;
+	} catch {
+		// fall back to regex check when frontmatter YAML has non-standard syntax
+	}
+	return /^alwaysApply:\s*true\s*$/m.test(m[1]!);
+}
 
 // The payload's skills are hidden from the model's skill tool (disable-model-invocation) and its rules name them as omp's skill:// URLs.
 const skillPaths = (skills: string): string => `\nSkill references written as \`skill://<name>\` are the file \`${skills}/<name>/SKILL.md\`, and \`skill://<name>/<path>\` is \`${skills}/<name>/<path>\`: read them there with your file-reading tool, not a skill tool.\n`;
 
-/** The payload's standing instructions for a runtime that reads neither its AGENTS.md nor an omp rule file (Claude Code, agy): AGENTS.md and its two always-applied rules, without frontmatter, as one text, then where its skill:// references are on disk. */
+/** The payload's standing instructions for a runtime that reads neither its AGENTS.md nor an omp rule file (Claude Code, agy): AGENTS.md, rules/harness-rules.md, and any additional rules/*.md with `alwaysApply: true` in sorted order, without frontmatter, as one text, then where its skill:// references are on disk when skills exist. */
 export function harnessInstructions(payload: string): string {
-	const text = HARNESS_TEXTS.map(f => join(payload, f)).filter(existsSync).map(f => readFileSync(f, "utf8").replace(FRONTMATTER, "").trim());
+	const text: string[] = [];
+	const pushFile = (file: string) => {
+		if (!existsSync(file)) return;
+		const body = readFileSync(file, "utf8").replace(FRONTMATTER, "").trim();
+		if (body) text.push(body);
+	};
+	pushFile(join(payload, "AGENTS.md"));
+	pushFile(join(payload, "rules", "harness-rules.md"));
+	const rulesDir = join(payload, "rules");
+	if (existsSync(rulesDir)) {
+		const extra = readdirSync(rulesDir)
+			.filter(f => f.endsWith(".md") && f !== "harness-rules.md")
+			.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+		for (const f of extra) {
+			const raw = readFileSync(join(rulesDir, f), "utf8");
+			if (!hasAlwaysApply(raw)) continue;
+			const body = raw.replace(FRONTMATTER, "").trim();
+			if (body) text.push(body);
+		}
+	}
 	const skills = join(payload, "skills");
-	return `${text.join("\n\n")}\n${existsSync(skills) ? skillPaths(skills) : ""}`;
+	return `${text.join("\n\n")}\n${hasSkills(skills) ? skillPaths(skills) : ""}`;
 }
 
 /** `path` with the folder of dotz's own bun first: the payload's hooks and the checks its gate runs need a bun. */
@@ -70,9 +105,18 @@ const HARNESS_HOME_ENV = "HARNESS_AGENT_HOME";
 
 const harnessHomeEnv = (dir: string): Record<string, string> => ({ [HARNESS_HOME_ENV]: dir });
 
-/** The environment of a process that loads the payload at `dir`: its state lives under `dir`, and dotz's own guard copies stand down for the payload's (CODING_HARNESS_ENV). */
-export function codingHarnessEnv(dir: string): Record<string, string> {
-	return { ...harnessHomeEnv(dir), [CODING_HARNESS_ENV]: dir };
+/** Optional done-gate rule toggles from `lanes.gate_rules` in config.json; off (omitted) by default. */
+export function gateRulesEnv(rules = lanesGateRules()): Record<string, string> {
+	return {
+		...(rules?.no_comments === true ? { DONE_GATE_NO_COMMENTS: "1" } : {}),
+		...(rules?.strict_forms === true ? { DONE_GATE_STRICT_FORMS: "1" } : {}),
+		...(rules?.mistakes === true ? { DONE_GATE_MISTAKES: "1" } : {}),
+	};
+}
+
+/** The environment of a process that loads the payload at `dir`: its persistent state lives under `homeDir` (resolved to `<coreDir>` when `dir` is a compiled pack), dotz's own guard copies stand down for the payload's (CODING_HARNESS_ENV), and any enabled `lanes.gate_rules` toggles are forwarded. */
+export function codingHarnessEnv(dir: string, homeDir = resolveHarnessHome(dir)): Record<string, string> {
+	return { ...harnessHomeEnv(homeDir), [CODING_HARNESS_ENV]: dir, ...gateRulesEnv() };
 }
 
 /** `env` without the two variables that name a payload: what the gateway itself inherited never reaches a process, which gets them only from the hub's own decision for it (`codingHarnessEnv`). */
@@ -91,12 +135,27 @@ function noteMissing(): void {
 	log(`lanes.harness_gate is true, but the coding harness dotz installs under ${DATA_DIR} at gateway start is not there, or its install did not finish (the "coding harness:" lines above say why; extensions/done-gate.ts and harness/gate/bootstrap.ts must be in it, for Claude Code lanes .claude-plugin/plugin.json and adapters/claude/hooks.json, and for agy lanes adapters/agy/plugin.json and adapters/agy/hooks.json): coding lanes start without it`);
 }
 
-/** The installed coding harness payload a coding lane loads (hub/lanerun.ts passes it as `SpawnOpts.codingHarness`), when it holds what a runtime that loads it as `kind` needs; undefined when `lanes.harness_gate` is false or dotz has no finished install of it. The owner's own agent folders are never consulted. */
-export function harnessGate(kind: NonNullable<RuntimeCaps["doneGate"]> = "extensions"): CodingHarness | undefined {
+/** The installed coding harness payload a coding lane loads (hub/lanerun.ts passes it as `SpawnOpts.codingHarness`), materialized with any active `lanes.skill_packs` and repo-local skill overlays when it holds what a runtime that loads it as `kind` needs; undefined when `lanes.harness_gate` is false or dotz has no finished install of it. The owner's own agent folders are never consulted. */
+export function harnessGate(kind: NonNullable<RuntimeCaps["doneGate"]> = "extensions", worktree?: string, packs?: readonly SkillPackSpec[]): (CodingHarness & { fingerprint: string }) | undefined {
 	if (!lanesHarnessGate()) return undefined;
-	const dir = codingHarnessDir(DATA_DIR);
-	const payload = dir ? codingHarnessFiles(dir) : undefined;
-	if (payload && (kind === "extensions" || (kind === "plugin" ? payload.plugin : payload.agyPlugin))) return payload;
+	const coreDir = codingHarnessDir(DATA_DIR);
+	const corePayload = coreDir ? codingHarnessFiles(coreDir) : undefined;
+	if (!coreDir || !corePayload || !(kind === "extensions" || (kind === "plugin" ? corePayload.plugin : corePayload.agyPlugin))) {
+		noteMissing();
+		return undefined;
+	}
+	const materialized = materializeSkillPacks({
+		coreDir,
+		dataDir: DATA_DIR,
+		skillPacks: packs ?? lanesSkillPacks(),
+		gateRules: lanesGateRules(),
+		worktree,
+		warn: log,
+	});
+	const payload = materialized.dir === coreDir ? corePayload : codingHarnessFiles(materialized.dir, coreDir);
+	if (payload && (kind === "extensions" || (kind === "plugin" ? payload.plugin : payload.agyPlugin))) {
+		return { ...payload, coreDir, fingerprint: materialized.fingerprint };
+	}
 	noteMissing();
 	return undefined;
 }
@@ -109,7 +168,7 @@ async function bootstrap(gate: CodingHarness, lane: string, worktree: string): P
 	const started = Date.now();
 	try {
 		excludeGenerated(worktree);
-		const r = await runLimited([...NICE, process.execPath, gate.bootstrap, worktree], BOOTSTRAP_LIMIT_MS, { cwd: worktree, env: withoutApiKeys({ ...withoutPayloadEnv(process.env), ...harnessHomeEnv(gate.dir) }) });
+		const r = await runLimited([...NICE, process.execPath, gate.bootstrap, worktree], BOOTSTRAP_LIMIT_MS, { cwd: worktree, env: withoutApiKeys({ ...withoutPayloadEnv(process.env), ...harnessHomeEnv(gate.coreDir) }) });
 		log(`lane ${lane}: harness bootstrap ${r.timedOut ? "timed out" : `exited ${r.code}`} after ${Math.round((Date.now() - started) / 1000)} s${said(r)}`);
 	} catch (e) {
 		log(`lane ${lane}: harness bootstrap not run: ${(e as Error).message}`);

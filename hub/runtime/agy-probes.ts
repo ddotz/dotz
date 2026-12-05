@@ -120,7 +120,7 @@ export function makeAgyProbes(adapter: RuntimeAdapter, ownerGeminiDir = join(hom
 
 		guard_extension: async () => ({
 			result: "unsupported",
-			note: "the dotz extension (worker brief rules, isolated-worker patch review, budget gate) is an OmO/omp extension agy cannot load; agy gets the RULES.md deny lines and the locked code folder from the dotz plugin hook (deny_lines), and the guard and done gate from the coding harness payload's agy plugin in a coding lane (user_isolation), elsewhere from the owner's harness-foundation plugin when it is installed",
+			note: "the dotz extension (worker brief rules, isolated-worker patch review, budget gate) is an OmO/omp extension agy cannot load; agy gets the RULES.md deny lines and the locked code folder from the dotz plugin hook (deny_lines), and the guard and done gate from the dotz-core payload's agy plugin in a coding lane (user_isolation), elsewhere from the owner's dotz-core plugin when it is installed",
 		}),
 
 		dotz_tools: probe(async (ctx, start, ms) => {

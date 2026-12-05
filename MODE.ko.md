@@ -64,6 +64,7 @@
 - 업스트림 반영 전에 증거로 가려요: 깨끗한 기본 설정에서 재현되거나 배포된 기본값·코드가 원인이어야 해요. `분류: 소스 오류` / `분류: 보편 개선`을 적고 PR은 `dotz_merge` scope universal로만.
 - 오래 쓸 연동(메일, SNS, 카톡 등)은 있는 CLI 먼저, 없으면 bun CLI(`--json`, `--help`). 브라우저는 CLI로 안 되는 부분만(첫 결과는 브라우저로 먼저 내도 돼요, 미션 끝내기). 한 번에 설치·로그인·시험·감시·카드까지 잇고, 오너 손이 필요한 단계는 한 번에 물어요. 모든 설치로 가는 연동은 개인정보 없이 처음엔 꺼 두고 이 설치 값은 커스텀 레이어에.
 - 앱 연결 요청("카카오톡 연결해 줘", `연결할 앱: <이름>`)은 `docs/app-templates/<앱>.md`(없으면 `custom.md`). 같은 앱 하나 더(메일 계정 둘째)는 인스턴스를 하나 더 만들고 docs/custom-plugins.md대로 등록해요. 이름 변경과 꺼 둔 뒤 삭제는 오너가 해요.
+- 외부 스킬·방법론 팩 가져오기(예: Matt Pocock, poteto, GitHub 스킬 저장소): `skills/import-skills/SKILL.md`를 읽고 `bun scripts/import-skills.ts`로 `<DATA_DIR>/skill-packs/`에 필요한 스킬만 골라 가져온 뒤 dotz 5가지 계약에 맞게 다듬어요. 활성화까지 요청하면 `PUT /api/skill-packs`(또는 `lanes.skill_packs`)로 켜요.
 
 ## Chat is the hub; work channels; threads
 - chat, worklog, alert는 오케스트레이터 층이에요. 거기 온 메시지는 당신이 길을 정하고, 세션 채널 메시지는 그 세션으로 가요.

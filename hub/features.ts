@@ -6,7 +6,8 @@
 //   strength "advisory": text the model is asked to follow (RULES, LESSONS, identity, skills)
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { cfg, DATA_DIR, HOME, IDENTITY_FILE, log, paths } from "./config.ts";
+import { cfg, DATA_DIR, HOME, IDENTITY_FILE, lanesSkillPacks, log, paths } from "./config.ts";
+import { activePackSkills } from "./skill-packs.ts";
 import { loadFeatureDirs, TRIGGERS } from "./featuredirs.ts";
 import { harnessGraph, type HarnessNode } from "./harness.ts";
 import { lang } from "./i18n.ts";
@@ -41,6 +42,7 @@ export type Feature = {
 	dup?: { id: string; name: string }[];
 	inactive?: boolean; // an extension installed for another harness: the one running dotz does not load it
 	origin?: "shipped" | "personal"; // shipped: comes with dotz for every user; personal: this owner's own files and settings
+	pack?: string; // skill pack name when the skill comes from lanes.skill_packs
 };
 // Owner files (RULES/LESSONS/identity, RULES deny lines, schedules, watches, channel setups) and anything under the home
 // directory (skills, omp extensions) are personal, unless it is dotz's own checkout (its extension is linked from there);
@@ -217,6 +219,35 @@ function skillFeatures(): Feature[] {
 			out.push({
 				id: `skill-${name}`, form: "스킬", name, what: firstSentence(fm.description || "설명이 없어요", 130), trigger: "항상(프롬프트)", stage: "orchestrator", strength: "advisory",
 				source: { label: short(file), line: 1 }, enabled: true, toggleable: false,
+			});
+		}
+	}
+	for (const spec of lanesSkillPacks()) {
+		const resolved = activePackSkills(spec, DATA_DIR, HOME);
+		if (resolved.missing) continue;
+		for (const s of resolved.skills) {
+			let real: string;
+			try {
+				real = realpathSync(s.file);
+			} catch {
+				// unreadable skill file is skipped
+				continue;
+			}
+			if (seenPath.has(real) || seenName.has(s.name)) continue;
+			seenPath.add(real); seenName.add(s.name);
+			out.push({
+				id: `skill-pack-${resolved.pack}-${s.name}`,
+				form: "스킬",
+				name: s.name,
+				what: firstSentence(s.description || "설명이 없어요", 130),
+				trigger: "항상(프롬프트)",
+				stage: "lanes",
+				strength: "advisory",
+				source: { label: short(s.file), line: 1 },
+				enabled: true,
+				toggleable: false,
+				origin: "personal",
+				pack: resolved.pack,
 			});
 		}
 	}
