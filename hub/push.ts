@@ -141,7 +141,7 @@ function classifyEvent(e: HubEvent, sinceOwner?: number): Classified | undefined
 		const nk = pick(noticeClass({ kind: "alert", tone: tone ?? "", text: rest, quiet, nk: named }).cls, { ask: "ask", alert: "alert" });
 		return nk ? madeFromEvent(nk, { name: NAME, conv: "alert", text: clean(text).text }, plain(rest.split("\n").some(l => DECISION_HEAD.test(l)) ? rest : doctorPreview(rest))) : undefined;
 	}
-	if (lane && (e.kind === "out" || e.kind === "lane_report")) {
+	if (lane && (e.kind === "out" || e.kind === "lane_report") && e.direct_posted !== true) {
 		// An untagged turn-end report that answers the owner, after a long turn, is the session's finished work, like the main chat's below.
 		const long = e.kind === "lane_report" && e.answering === true && !tone && (sinceOwner ?? 0) >= LONG_TURN_MS;
 		const nk = pick(noticeClass({ kind: "result", tone: long ? "done" : (tone ?? ""), nk: named }).cls, { ask: "session-ask", result: "session-done", alert: "session-fail" });

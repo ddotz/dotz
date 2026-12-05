@@ -166,3 +166,15 @@ test("lane.relay persists to lane.json and POST /api/lanes rejects invalid relay
 	expect(res?.status).toBe(400);
 	expect(await res?.json()).toEqual({ error: "relay must be direct or orchestrator" });
 });
+
+test("createDirectRelayStore persists pending reports to disk across restarts and clears on consume", () => {
+	const file = join(paths.lanes, "direct-relay-persist.json");
+	const a = createDirectRelayStore(file);
+	a.clear();
+	a.record({ lane: "restart-ok", title: "재시작 유지", tone: "done", text: "재시작 후에도 문맥이 남아요.", file: "/r/restart-ok.md", at: 1_700_000_000_000 });
+	const b = createDirectRelayStore(file);
+	expect(b.peek().map(x => x.lane)).toEqual(["restart-ok"]);
+	expect(b.consumeForPrompt(1_700_000_005_000)).toContain("재시작 후에도 문맥이 남아요.");
+	const c = createDirectRelayStore(file);
+	expect(c.peek()).toEqual([]);
+});

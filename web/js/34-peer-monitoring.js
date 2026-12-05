@@ -232,10 +232,12 @@ function pqMerge(items) {
       apps.push({ key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, unread: needs.drafts || needs.unread, unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) });
       if (it.app === "mail") mxPeerMerge(apps[apps.length - 1], it, pc);
     }
-    // Drop peer mails that were deleted on the peer computer so stale entries never linger in MAILS/CONV/PQ.of.
+    // Drop peer mails that were deleted on the peer computer so stale entries never linger in MAILS/CONV/PQ.of,
+    // while keeping mails in the local 6s undo window (MBOX.gone) bound to their peer until the delayed delete finishes.
     for (const [t, owner] of [...PQ.of]) {
-      if (owner && owner.pc && owner.pc.url === pc.url && isMailT(t) && !liveMails.has(t)) {
+      if (owner && owner.pc && owner.pc.url === pc.url && isMailT(t) && !liveMails.has(t) && !(typeof MBOX !== "undefined" && MBOX.gone.has(t))) {
         mailDrop(t); convDrop(t); PQ.of.delete(t); PQ.seen.delete(t);
+        if (monCtx === t && current === "chat") go("monitoring", MON.sel);
       }
     }
     const mons = (s.monitors || []).slice().sort((a, b) => (b.last_result === "fail") - (a.last_result === "fail") || (Date.parse(a.next_run) || Infinity) - (Date.parse(b.next_run) || Infinity));

@@ -90,7 +90,7 @@ export function orchBusy(o: Pick<typeof orch, "status" | "ctx"> = orch): string 
 // handed with its first prompt (the conversation's recent history), in the steer slot a handover uses; asks: whether the
 // lane questions still waiting for the owner ride along (main only: a conversation answers here and nothing else); model: the
 // conversation's own selector, when the owner picked one (else it inherits main's).
-export type OrchOpts = { key: string; stateFile: string; source: string; keepalive: boolean; env?: Record<string, string>; scope?: () => string; seed?: (joined?: boolean) => string; light?: boolean; skipOpen?: () => Set<string>; asks?: boolean; model?: () => string | undefined; restBlocked?: () => boolean };
+export type OrchOpts = { key: string; stateFile: string; source: string; keepalive: boolean; env?: Record<string, string>; scope?: () => string; seed?: (joined?: boolean) => string; light?: boolean; joinFirst?: boolean; skipOpen?: () => Set<string>; asks?: boolean; model?: () => string | undefined; restBlocked?: () => boolean };
 export function createOrchestrator(opts: OrchOpts) {
 	const who = opts.key === "main" ? "orchestrator" : `conversation session ${opts.key}`;
 	// A conversation's session is handed its own prompts only: another conversation's pending question in it is what made a
@@ -870,7 +870,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			held.push({ text, header: owner });
 			return void (owner && abortAhead(orch.ctx, compaction.port));
 		}
-		if (!proc) { joinNext = (Boolean(opts.light) && owner) || (Boolean(opts.light || opts.seed) && runtimeFor("orchestrator").id === "agy"); start(); }
+		if (!proc) { joinNext = Boolean(opts.joinFirst) || (Boolean(opts.light) && owner) || (Boolean(opts.light || opts.seed) && runtimeFor("orchestrator").id === "agy"); start(); }
 		sendOwner(text, owner, joinNext ? "steer" : "followUp"), (joinNext = false);
 		armWatchdog();
 	}

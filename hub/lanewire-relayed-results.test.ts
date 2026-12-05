@@ -4,11 +4,12 @@ import { join } from "node:path";
 import { cfg, paths } from "./config.ts";
 import { unreadOf } from "./conversations.ts";
 import { directRelay } from "./direct-relay.ts";
-import { emit, eventTarget, type HubEvent, onEmit } from "./events.ts";
+import { answeredSince, emit, eventTarget, type HubEvent, onEmit } from "./events.ts";
 import { hooks, type Lane } from "./lanestate.ts";
 import { directResultRead, installLaneHandlers, relayedResultsRead } from "./lanewire.ts";
 import { allNotices, listNotices, needsAnswer, resetNoticesForTest, unreadCount } from "./notices.ts";
 import { queue } from "./outbound.ts";
+import { classify } from "./push.ts";
 import { MAIN } from "./session-key.ts";
 
 const delivered: { text: string; opts?: unknown }[] = [];
@@ -70,14 +71,21 @@ test("a result main did not hear, an answer to the owner's own message, a progre
 	expect(relayedResultsRead(mainSays({ update_key: "progress" }), heard("relay2"))).toEqual([]);
 	expect(relayedResultsRead(mainSays({ target: "worklog" }), heard("relay2"))).toEqual([]);
 	expect(relayedResultsRead({ ...mainSays(), source: "gateway" }, heard("relay2"))).toEqual([]);
+	expect(relayedResultsRead(mainSays({ direct_lane: "other" }), heard("relay2"))).toEqual([]);
 	expect(result("relay2").read).toBe(false);
 });
 
-test("direct [done] posts to main chat without waking main, records context, and marks result notice read", async () => {
+test("direct [done] posts to main chat without waking main, suppresses duplicate lane_report push, and does not count as answeredSince", async () => {
+	const before = Date.now() - 1_000;
 	await reportViaWire({ name: "dir-done", title: "직접 보고", claim: { state: "verified", at: at() } }, "[done] 모든 검증을 통과했어요.");
 	expect(delivered).toEqual([]);
+	const laneRep = seen.find(e => e.kind === "lane_report" && e.lane === "dir-done")!;
+	expect(laneRep.direct_posted).toBe(true);
+	expect(classify(laneRep)).toBeUndefined();
 	const mainPosts = seen.filter(e => e.kind === "out" && e.source === "orchestrator" && e.target === "web" && e.direct_lane === "dir-done" && eventTarget(e) === MAIN);
 	expect(mainPosts).toHaveLength(1);
+	expect(classify(mainPosts[0]!)).toBeDefined();
+	expect(answeredSince("web", before)).toBe(false);
 	expect(mainPosts[0]!.text).toContain("직접 보고");
 	expect(mainPosts[0]!.text).toContain("모든 검증을 통과했어요.");
 	expect(result("dir-done").read).toBe(true);

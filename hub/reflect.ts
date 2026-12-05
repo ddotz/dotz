@@ -533,6 +533,7 @@ export function runEphemeral(opts: EphemeralOpts): EphemeralRun {
 		source: `ephemeral:${opts.key}`,
 		keepalive: false,
 		asks: false,
+		joinFirst: true,
 		seed: () => "",
 	});
 	let disposed = false, started = false, sawLater = false;

@@ -257,7 +257,7 @@ export function workAnswer(w: { target?: string; reply_to?: string; ended_at?: n
 	const since = new Date(w.ended_at ?? 0).toISOString(), home = eventTarget({ ts: since, kind: "out", source: "", text: "", ...(w.target ? { target: w.target } : {}) });
 	let first: HubEvent | undefined;
 	for (const e of (recent[0]?.ts ?? "") > since ? tailEvents(paths.outbox) : recent) {
-		if (e.ts < since || e.kind !== "out" || e.source !== "orchestrator" || e.system || e.update_key) continue;
+		if (e.ts < since || e.kind !== "out" || e.source !== "orchestrator" || e.system || e.update_key || e.direct_lane) continue;
 		if (w.reply_to && e.reply_to === w.reply_to) return { at: e.ts, conv: eventTarget(e) ?? "main", exact: true };
 		if (!first && (e.target === w.target || eventTarget(e) === home)) first = e;
 	}
@@ -403,7 +403,7 @@ export function ownerAnsweredSince(conv: string, id: string, ts: string): boolea
 
 // Did the orchestrator answer in `target` after `at` (ms)? A stored prompt without a message id counts as answered then.
 export function answeredSince(target: string, at: number): boolean {
-	return tailEvents(paths.outbox).some(e => e.kind === "out" && e.source === "orchestrator" && e.target === target && !e.update_key && Date.parse(String(e.ts)) > at);
+	return tailEvents(paths.outbox).some(e => e.kind === "out" && e.source === "orchestrator" && e.target === target && !e.update_key && !e.direct_lane && Date.parse(String(e.ts)) > at);
 }
 
 // The owner's messages in the inbox log tail (oldest first), for an answer that has no prompt after a restart (prompts.ts).

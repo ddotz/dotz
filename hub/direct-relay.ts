@@ -1,6 +1,9 @@
 // Zero-token direct relay for main-owned lanes: verified/clean [done], [fail] and owner-facing [ask]
 // reports go straight to main chat / 답변 필요 without waking the orchestrator, and a bounded context
 // snapshot rides along on the owner's next main message once (hub/intake.ts).
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DATA_DIR, writeAtomic } from "./config.ts";
 import { forLines, orchestratorOnlyAsk } from "./forline.ts";
 import { MAIN } from "./session-key.ts";
 import { parseTone } from "./tone.ts";
@@ -69,8 +72,22 @@ function formatCompact(item: DirectReport): string {
 
 const LEAD = "(Already shown directly to the owner in main chat — do not repeat verbatim; use as context if the owner refers to them.)";
 
-export function createDirectRelayStore() {
+export function createDirectRelayStore(file?: string) {
 	const items: DirectReport[] = [];
+	const load = () => {
+		if (!file || !existsSync(file)) return;
+		try {
+			const parsed = JSON.parse(readFileSync(file, "utf8"));
+			if (Array.isArray(parsed)) items.push(...parsed.filter((x): x is DirectReport => !!x && typeof x.lane === "string" && typeof x.text === "string" && typeof x.at === "number").slice(0, DIRECT_STORE_MAX));
+		} catch {}
+	};
+	const save = () => {
+		if (!file) return;
+		try {
+			writeAtomic(file, `${JSON.stringify(items)}\n`);
+		} catch {}
+	};
+	load();
 
 	function record(item: Omit<DirectReport, "at"> & { at?: number }): void {
 		const idx = items.findIndex(x => x.lane === item.lane);
@@ -79,6 +96,7 @@ export function createDirectRelayStore() {
 		items.unshift(entry);
 		items.sort((a, b) => b.at - a.at);
 		if (items.length > DIRECT_STORE_MAX) items.length = DIRECT_STORE_MAX;
+		save();
 	}
 
 	function formatForPrompt(now = Date.now()): string {
@@ -104,15 +122,17 @@ export function createDirectRelayStore() {
 	function consumeForPrompt(now = Date.now()): string {
 		const out = formatForPrompt(now);
 		items.length = 0;
+		save();
 		return out;
 	}
 
 	const peek = (): DirectReport[] => items.map(x => ({ ...x }));
 	const clear = (): void => {
 		items.length = 0;
+		save();
 	};
 
 	return { record, formatForPrompt, consumeForPrompt, peek, clear };
 }
 
-export const directRelay = createDirectRelayStore();
+export const directRelay = createDirectRelayStore(join(DATA_DIR, "direct-relay.json"));

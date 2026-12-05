@@ -200,6 +200,15 @@ describe("merged 모니터링", () => {
 		await waitFor(v, `$("#mon-tl .mr") && MAILS.has("mail:abc") && PQ.of.has("mail:abc")`);
 		await v.evaluate(`api("/api/mail/abc/action", "POST", { action: "read" })`);
 		expect(acts.some(a => a.action === "mail-action" && a.args.key === "abc" && a.args.action === "read")).toBe(true);
+		// During the 6s undo window (MBOX.gone), PQ.of must keep the peer binding so the delayed trash still routes to the peer.
+		const keptUndo = await v.evaluate<string>(`(() => {
+			MBOX.gone.set("mail:abc", "");
+			pqMerge([]);
+			const kept = PQ.of.has("mail:abc");
+			MBOX.gone.delete("mail:abc");
+			return JSON.stringify({ kept });
+		})()`);
+		expect(JSON.parse(keptUndo)).toEqual({ kept: true });
 		const pruned = await v.evaluate<string>(`(() => {
 			const p = PQ.list.find(x => x && x.url === ${JSON.stringify(MINI)});
 			p.items.conversations = p.items.conversations.filter(c => c.target !== "mail:abc");

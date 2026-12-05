@@ -25,6 +25,7 @@ import { clipKeepingAsk, normalizeAsk, plainBareAsk } from "./ask-normalize.ts";
 import { withDoneLive } from "./done-live-wire.ts";
 import { activeFleetLaunch } from "./fleet-launch.ts";
 import { errorKo } from "./notice.ts";
+import { route } from "./notify-route.ts";
 
 // A gateway-written [lane error] line carries the provider's or harness's own words ("Provider stream start timed out after 300000ms (raise
 // streamStartTimeoutMs ...)", 2026-11-11): the owner reads them in plain words. The orchestrator and report.md keep the raw report.
@@ -104,7 +105,7 @@ export function formatDirectMain(label: string, local: string): string {
 }
 
 export function relayedResultsRead(e: HubEvent, taken: (key: string) => string[] = laneRelay.takeHeardResults): string[] {
-	if (e.kind !== "out" || e.source !== "orchestrator" || e.update_key || e.reply_to) return [];
+	if (e.kind !== "out" || e.source !== "orchestrator" || e.update_key || e.reply_to || e.direct_lane) return [];
 	const key = typeof e.session === "string" && e.session ? e.session : MAIN;
 	if ((eventTarget(e) ?? MAIN) !== key) return [];
 	const lanes = taken(key).map(lane => `lane:${lane}`);
@@ -166,7 +167,7 @@ export function installLaneHandlers(): void {
 			// `answering`: the report answers an owner message (the bell and push treat it as the session's answer, hub/notices.ts, hub/push.ts).
 			// An ask's event carries the ask's own time: the docked card (pendingAsk) and the decision notice (this event) must name one message, or an answer on one leaves the other open (pilot-stage1 2026-11-05: tapped twice, 2 ms apart).
 			const ts = lane.pendingAsk?.text === text ? lane.pendingAsk.at : now();
-			emit("inbox", { ts, kind: "lane_report", source: channel, lane: lane.name, text: kept, ...(answering ? { answering: true } : {}) });
+			emit("inbox", { ts, kind: "lane_report", source: channel, lane: lane.name, text: kept, ...(answering ? { answering: true } : {}), ...(directPost ? { direct_posted: true } : {}) });
 			let directText: string | undefined;
 			if (directPost) {
 				directText = formatDirectMain(lane.title ?? lane.name, local);
@@ -176,7 +177,7 @@ export function installLaneHandlers(): void {
 			return { shown: clipKeepingAsk(local, 1800), directText };
 		})
 			.then(async ({ shown, directText }) => {
-				if (directText && discord.channels.chat) await send("chat", clipKeepingAsk(directText, 1800));
+				if (directText && discord.channels.chat && route({ target: "web", text: directText, extra: { source: "orchestrator", session: MAIN } }).messengers.discord) await send("chat", clipKeepingAsk(directText, 1800));
 				if (running) return void (await discord.progress(channel, "progress", shown));
 				if ((await send(channel, shown)).delivered) await discord.clearProgress(channel);
 			})
