@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "c88c04cbbce6";
+const WEB_BUILD = "42698e5a62be";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -4202,7 +4202,7 @@ function homeNowRow(t, label, tone, head, end) {
   const row = lane ? sessionRow(lane, { line, extra, head, ...(tone === "att" ? { word: label, tone: "warn" } : {}) }) : el("button", { class: "hr", type: "button", onclick: () => openTarget(t, lastChatView()), "aria-label": `${targetName(t)} · ${label}` },
     el("span", { class: `dot ${st}` }),
     el("span", { class: "hb" }, el("span", { class: "hn1" }, el("span", { class: "nm", text: targetName(t) })), el("span", { class: "ha", text: line })),
-    subs.length ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("home.subs.count", { done, total: subs.length }) }) : null,
+    subs.length > done ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("home.subs.count", { done, total: subs.length }) }) : null,
     el("span", { class: `hs ${st}`, text: label }));
   return end === undefined ? row : homeEnd(row, end);
 }
@@ -11313,7 +11313,7 @@ function sessionRow(l, o = {}) {
     el("span", { class: `dot ${tone}` }),
     el("span", { class: "hb" }, el("span", { class: "hn1" }, el("span", { class: "nm", text: o.head ? sessionHead(l) : name })),
       el("span", { class: "ha" }, o.head ? null : el("span", { class: `sproj${proj ? "" : " none"}`, text: proj || TX("chat.tsw.no_project") }), o.line ? el("span", { class: "sline", text: o.line }) : null, o.extra || null)),
-    subs.length ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("project.subs_count", { done, total: subs.length }) }) : null,
+    subs.length > done ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("project.subs_count", { done, total: subs.length }) }) : null,
     mode ? el("span", { class: "hp", text: mode }) : null,
     el("span", { class: `hs ${tone}`, text: word }));
 }
@@ -15529,12 +15529,17 @@ function skpCoreRow(core) {
     liEnd(el("span", { class: `tag ${on ? "ok" : "off"}`, text: TX(on ? "system.fmt.on" : "system.fmt.off") }))));
 }
 
+function skpSummary(src) {
+  return src && typeof src.summary === "string" ? src.summary.trim() : "";
+}
+
 function skpPackRow(pack) {
+  const sum = skpSummary(pack.source);
   const row = el("div", { class: "li tap", role: "button", tabindex: "0", "data-pack": pack.name, onclick: () => skpOpen(pack.name), onkeydown: ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === row) { ev.preventDefault(); skpOpen(pack.name); } } },
     el("span", { class: "lead" }, icon("spark")),
     el("span", { class: "tx" },
       el("div", { class: "hd", text: pack.name }),
-      el("div", { class: "sup", text: skpPackSub(pack) })),
+      el("div", { class: "sup", text: sum ? `${sum} · ${skpPackSub(pack)}` : skpPackSub(pack) })),
     liEnd(
       el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(pack.enabled), "aria-label": TX(pack.enabled ? "settings.skills.pack_off_aria" : "settings.skills.pack_on_aria", { name: pack.name }), "data-pack-sw": pack.name, onclick: ev => { ev.stopPropagation(); skpTogglePack(pack, ev.currentTarget); } }),
       icon("chev", "chev")));
@@ -15543,6 +15548,7 @@ function skpPackRow(pack) {
 
 function skpDetailNodes(pack) {
   const srcLine = skpSourceLine(pack.source);
+  const sum = skpSummary(pack.source);
   const allOn = pack.enabled && (!pack.skills.length || pack.activeSkills.length === pack.skills.length);
   const allOff = !pack.enabled;
   const bar = el("div", { class: "skp-bar" },
@@ -15551,6 +15557,7 @@ function skpDetailNodes(pack) {
     el("div", { class: "skp-title" },
       el("span", { class: "skp-name", text: pack.name }),
       el("span", { class: `tag ${pack.enabled ? "ok" : "off"}`, text: skpPackSub(pack) })),
+    sum ? el("div", { class: "sup", text: sum }) : null,
     srcLine ? el("div", { class: "sup", text: srcLine }) : null,
     el("div", { class: "dcs-acts" },
       el("button", { type: "button", class: "btn tonal sm", "data-skp-all": "on", disabled: allOn ? true : null, onclick: ev => skpSetAll(pack, true, ev.currentTarget), text: TX("settings.skills.all_enable") }),
