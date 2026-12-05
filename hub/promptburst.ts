@@ -82,6 +82,11 @@ export function createBurst(prompts: Prompt[], deps: BurstDeps) {
 		for (const p of prompts) if (p.noted && frame.includes(p.noted)) p.seen = true;
 	}
 	const seen = (target: string) => prompts.filter(p => p.steered && p.seen && inConv(p, target));
+	function takeSeen(target: string): Prompt[] {
+		const list = seen(target);
+		for (const p of list) remove(p);
+		return list;
+	}
 
 	/** The messages of `list` leave the queue; `close` marks them answered once the answer went out. Returns their ids. */
 	function take(list: Prompt[]): string[] {
@@ -109,5 +114,5 @@ export function createBurst(prompts: Prompt[], deps: BurstDeps) {
 	/** The orchestrator is idle: what no answer covered goes in again, once. */
 	const redeliver = () => hand(prompts.filter(p => (p.steered || p.gathered) && !p.cancelled));
 
-	return { gathers, gathered, release, see, seen, cover: (target: string) => take(seen(target)), close, find, settle, redeliver };
+	return { gathers, gathered, release, see, seen, takeSeen, cover: (target: string) => take(seen(target)), close, find, settle, redeliver };
 }

@@ -75,6 +75,26 @@ const subagents = new Map<string, Map<string, Subagent>>();
 // Transcript file of each subagent (`<source>\n<id>` -> path); server-side only, never sent to the UI.
 const transcripts = new Map<string, string>();
 const FINISHED_KEEP_MS = 10 * 60_000;
+const purgeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function schedulePurge(source: string): void {
+	const list = subagents.get(source);
+	const prev = purgeTimers.get(source);
+	if (prev) clearTimeout(prev), purgeTimers.delete(source);
+	if (!list) return;
+	let earliest = Infinity;
+	for (const s of list.values()) if (s.status !== "running") earliest = Math.min(earliest, s.updated_at + FINISHED_KEEP_MS);
+	if (!Number.isFinite(earliest)) return;
+	const delay = Math.max(50, earliest - Date.now() + 50);
+	const t = setTimeout(() => {
+		purgeTimers.delete(source);
+		const cur = subagents.get(source);
+		if (!cur) return;
+		purgeFinished(source, cur, true);
+		schedulePurge(source);
+	}, delay);
+	t.unref?.();
+	purgeTimers.set(source, t);
+}
 type SubagentListener = (source: string, sub: Subagent, spawned: boolean) => void;
 const subagentListeners = new Set<SubagentListener>();
 export function onSubagentChange(fn: SubagentListener): () => void {
@@ -85,13 +105,16 @@ function notifySubagent(source: string, sub: Subagent, spawned: boolean): void {
 	for (const fn of subagentListeners) fn(source, sub, spawned);
 }
 
-function purgeFinished(source: string, list: Map<string, Subagent>): void {
+function purgeFinished(source: string, list: Map<string, Subagent>, emit = false): void {
+	let removed = false;
 	for (const [key, s] of list) {
 		if (s.status === "running" || Date.now() - s.updated_at <= FINISHED_KEEP_MS) continue;
 		list.delete(key);
 		transcripts.delete(`${source}\n${key}`);
+		removed = true;
 	}
 	if (!list.size) subagents.delete(source);
+	if (removed && emit) broadcast({ kind: "subagents", source, items: [...list.values()] });
 }
 
 function trackSubagent(source: string, u: SubagentUpdate): void {
@@ -118,6 +141,7 @@ function trackSubagent(source: string, u: SubagentUpdate): void {
 	};
 	list.set(u.id, next);
 	purgeFinished(source, list);
+	schedulePurge(source);
 	broadcast({ kind: "subagents", source, items: [...list.values()] });
 	const spawned = !prev && next.status === "running";
 	if (spawned || prev?.status !== next.status) notifySubagent(source, next, spawned);
@@ -138,19 +162,20 @@ export function endSubagents(source: string): void {
 		ended.push(s);
 	}
 	purgeFinished(source, list);
+	schedulePurge(source);
 	broadcast({ kind: "subagents", source, items: [...list.values()] });
 	for (const s of ended) notifySubagent(source, s, false);
 }
 
 export function subagentLists(): Record<string, Subagent[]> {
-	for (const [source, list] of [...subagents]) purgeFinished(source, list);
+	for (const [source, list] of [...subagents]) purgeFinished(source, list, true);
 	return Object.fromEntries([...subagents].map(([source, list]) => [source, [...list.values()]]));
 }
 
 export function findSubagent(id: string): Subagent | undefined {
 	let fallback: Subagent | undefined;
 	for (const [source, list] of [...subagents]) {
-		purgeFinished(source, list);
+		purgeFinished(source, list, true);
 		const hit = list.get(id);
 		if (!hit) continue;
 		if (hit.status === "running") return hit;
@@ -162,7 +187,7 @@ export function findSubagent(id: string): Subagent | undefined {
 /** One source's subagents with each one's transcript file: what bgwork.ts builds omp's background-worker records from. */
 export function subagentsOf(source: string): SubagentFile[] {
 	const list = subagents.get(source);
-	if (list) purgeFinished(source, list);
+	if (list) purgeFinished(source, list, true);
 	return [...(subagents.get(source)?.values() ?? [])].map(s => ({ ...s, transcript: transcripts.get(`${source}\n${s.id}`) }));
 }
 

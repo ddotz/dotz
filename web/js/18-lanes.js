@@ -170,7 +170,7 @@ function sessionRow(l, o = {}) {
     el("span", { class: `dot ${tone}` }),
     el("span", { class: "hb" }, el("span", { class: "hn1" }, el("span", { class: "nm", text: o.head ? sessionHead(l) : name })),
       el("span", { class: "ha" }, o.head ? null : el("span", { class: `sproj${proj ? "" : " none"}`, text: proj || TX("chat.tsw.no_project") }), o.line ? el("span", { class: "sline", text: o.line }) : null, o.extra || null)),
-    subs.length ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("project.subs_count", { done, total: subs.length }) }) : null,
+    subs.length > done ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("project.subs_count", { done, total: subs.length }) }) : null,
     mode ? el("span", { class: "hp", text: mode }) : null,
     el("span", { class: `hs ${tone}`, text: word }));
 }

@@ -1970,3 +1970,65 @@ test("a hand-over still queued when another one of the same owner message was an
 	// The answered hand-over itself is not run twice.
 	expect(t.q.replay([{ text: "[conversation ch:A] build X", at: Date.now(), ...handedOne }], text => text)).toBe(0);
 });
+
+test("mid-turn tool narration before a steer is never posted as a final answer on [later], and the steered request is deferred onto the worker without duplicate redelivery", async () => {
+	const works: WorkRow[] = [];
+	const t = setup([], [], { work: () => works });
+	t.startTurn("첫 질문", { target: "web", replyTo: "m1", owner: true });
+	t.q.onText("확인해 볼게요.");
+
+	// Second request steers into the running turn and the model sees it, spawns a worker, and ends with [later].
+	expect(t.q.deliver("공지 잘림 고쳐줘", { target: "web", replyTo: "m2", owner: true })).toBe(true);
+	t.q.onPrompt(t.state.steered.at(-1)!);
+	t.q.workersSpawned([{ id: "w_fix", description: "Notice Truncation Fixer" }]);
+	works.push({ id: "w_fix", description: "Notice Truncation Fixer", status: "running", target: "web", startedAt: Date.now() });
+	t.q.onAnswer("[later]");
+	await Promise.all(t.state.settling);
+
+	// Narration is NOT posted as m1's final answer; both m1 and m2 stay deferred on w_fix.
+	expect(t.state.posts).toEqual([]);
+	expect(t.q.isAnswered("m1")).toBe(false);
+	expect(t.q.isAnswered("m2")).toBe(false);
+	expect(t.q.linkOf("w_fix")).toMatchObject({ target: "web", replyTo: "m1", also: ["m2"] });
+	expect(t.q.openRequests().map(r => r.replyTo)).toEqual(["m1", "m2"]);
+
+	// Going idle must NOT redeliver m2 as a duplicate turn.
+	const deliveredBefore = t.state.delivered.length;
+	t.state.working = false;
+	t.q.settleTurn();
+	t.q.redeliverSteered();
+	expect(t.state.delivered).toHaveLength(deliveredBefore);
+
+	// When the worker finishes, both deferred requests close cleanly.
+	works[0] = { ...works[0]!, status: "done", endedAt: Date.now() };
+	t.q.workersDone(["w_fix"]);
+	t.q.onAnswer("두 요청 모두 처리했어요.");
+	await Promise.all(t.state.settling);
+	expect(t.state.posts.at(-1)).toEqual({ target: "web", text: "두 요청 모두 처리했어요.", replyTo: "m1" });
+	expect(t.q.openRequests()).toEqual([]);
+});
+
+test("a steered request seen before [later] with no prior answer is deferred onto the worker and never redelivered at idle", async () => {
+	const works: WorkRow[] = [];
+	const t = setup([], [], { work: () => works });
+	t.startTurn("작업 1", { target: "web", replyTo: "m1", owner: true });
+	expect(t.q.deliver("작업 2", { target: "web", replyTo: "m2", owner: true })).toBe(true);
+	t.q.onPrompt(t.state.steered.at(-1)!);
+	t.q.workersSpawned([{ id: "w1", description: "통합 작업" }]);
+	works.push({ id: "w1", description: "통합 작업", status: "running", target: "web", startedAt: Date.now() });
+	t.q.onAnswer("[later]");
+
+	const deliveredBefore = t.state.delivered.length;
+	t.state.working = false;
+	t.q.settleTurn();
+	t.q.redeliverSteered();
+	expect(t.state.delivered).toHaveLength(deliveredBefore);
+	expect(t.q.linkOf("w1")).toMatchObject({ replyTo: "m1", also: ["m2"] });
+	expect(t.q.openRequests().map(r => r.replyTo)).toEqual(["m1", "m2"]);
+
+	works[0] = { ...works[0]!, status: "done", endedAt: Date.now() };
+	t.q.workersDone(["w1"]);
+	t.q.onAnswer("둘 다 끝냈어요.");
+	await Promise.all(t.state.settling);
+	expect(t.q.openRequests()).toEqual([]);
+});

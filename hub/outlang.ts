@@ -270,7 +270,7 @@ async function callAgyAcpOneShot(prompt: string, resolved: string, timeout: numb
 		})();
 		send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
 		const timedOut = await Promise.race([
-			run.then(() => false),
+			run.then(() => false, () => { failed = true; return false; }),
 			new Promise<boolean>(resolve => { timer = setTimeout(() => { proc.kill(); resolve(true); }, timeout); }),
 		]);
 		if (timedOut || failed || !text.trim()) return undefined;

@@ -611,27 +611,28 @@ export function createPrompts(deps: PromptDeps) {
 		}
 		if (later && p.target && !p.deferred) {
 			flushHeld(p, t);
-			// The answer itself waits for the worker, but the conversation must not look silent (owner 2026-10-27: "메일 내 대화에서
-			// 다른 일 시키니까 일 안하네"): one short note names who took it. It is a gateway note, so it settles no prompt.
-			// A turn the gateway woke for a request already waiting: that one entry keeps waiting.
+			const steered = p.from ? [] : burst.takeSeen(p.target);
+			const waiting: Prompt[] = [];
 			const twin = p.replyTo ? openDeferred().some(d => d.replyTo === p.replyTo && dispatchOf(d) === dispatchOf(p)) : false;
 			if (twin) p.done = true;
-			else {
-				p.deferred = true;
-				deferred.push(p);
+			else { p.deferred = true; deferred.push(p); waiting.push(p); }
+			for (const q of steered) {
+				Object.assign(q, { deferred: true, steered: false, noted: undefined, seen: undefined });
+				if (!q.replyTo || !openDeferred().some(d => d.replyTo === q.replyTo && dispatchOf(d) === dispatchOf(q))) deferred.push(q);
+				waiting.push(q);
 			}
-			// Every worker this turn spawned gets its own line, whoever else runs in the conversation (2026-11-04: st_01a1a45d and
-			// st_01a1a465 were taken for the older st_01a1a45c, the first one the conversation listed, and got none).
 			const cardTo = p.from ? home().target : p.target, fresh = newWorkers(p);
-			for (const l of fresh) receipt(l, cardTo);
+			for (const l of fresh) {
+				for (const q of steered) tie(l, q);
+				receipt(l, cardTo);
+			}
 			const told = (p.told ?? []).flatMap(id => links.get(id) ?? []);
-			for (const l of told) tie(l, p);
-			if (fresh.length || twin) return void save();
-			// The worker this turn really passed the follow-up to; the conversation's oldest running one is only a guess, which takes this request when no request owns it (2026-11-05 st_01a1aa4c: the answer left the request open).
+			for (const l of told) for (const q of waiting) tie(l, q);
+			if (fresh.length || (twin && !steered.length)) return void save();
 			const heard = told.at(-1);
 			const w = heard ? { id: heard.id, description: heard.description ?? "" } : deps.workFor?.(cardTo);
 			const unowned = !heard && w ? links.get(w.id) : undefined;
-			if (unowned && !unowned.replyTo && !unowned.handedId && !unowned.also?.length) tie(unowned, p);
+			if (unowned && !unowned.replyTo && !unowned.handedId && !unowned.also?.length) for (const q of waiting) tie(unowned, q);
 			const took = w?.description.trim();
 			const note = took ? `백그라운드 작업으로 맡겼어요: ${took}` : "백그라운드 작업으로 맡겼어요";
 			// One receipt per worker (owner 2026-10-30: the same "유튜브 답글 게시" note came 4x in 2 minutes): a later deferral in the

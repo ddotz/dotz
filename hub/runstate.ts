@@ -43,6 +43,8 @@ export type RunInput = {
 	resuming?: boolean;
 	/** The last turn ended on an error with no answer after it (lastTurnFailed): it did not finish, whatever ended it. */
 	turnFailed?: boolean;
+	/** Read free-form closing prose ("형 답을 기다릴게요") as `waiting: standby`. True for finite task lanes; false for persistent chat sessions (main/conv), where only explicit ask/[ask]/[wait] waits on the owner. */
+	proseWait?: boolean;
 	now: number;
 };
 
@@ -90,7 +92,7 @@ export function runState(i: RunInput): RunState {
 	// minutes and answered "아직 시작 안 했어".
 	if (i.lastTurnEnd && promisesWork(i.lastAnswer)) return { kind: "idle", reason: "unfinished", since: i.lastTurnEnd, detail: "말한 일을 아직 안 했어요", ...(i.acted === undefined ? {} : { acted: i.acted }) };
 	// No open work and it said it waits for the owner (lane audit-xhigh 2026-11-05: five "형 메시지를 기다려요" under 진행 중, told to go on): not finished, not stalled.
-	if (i.lastTurnEnd && waitsForOwner(i.lastAnswer)) return { kind: "waiting", reason: "standby", since: i.lastTurnEnd };
+	if (i.lastTurnEnd && i.proseWait !== false && waitsForOwner(i.lastAnswer)) return { kind: "waiting", reason: "standby", since: i.lastTurnEnd };
 	// A turn that died on an error ended, but nothing was finished: 끝났어요 under "오류 4" told the owner the opposite (owner 2026-11-04).
 	if (i.lastTurnEnd && i.turnFailed) return { kind: "error", since: i.lastTurnEnd, detail: "답을 끝내지 못했어요" };
 	if (i.lastTurnEnd) return { kind: "done", since: i.lastTurnEnd };
@@ -121,7 +123,9 @@ export function waitsForOwner(text: string | undefined): boolean {
 	const { tone, text: bare } = statedTone(String(text ?? ""));
 	return tone === "wait" || ((!tone || tone === "run") && closesOnOwner(bare));
 }
-const closesOnOwner = (body: string): boolean => sentencesOf(stripProjectInfo(body)).filter(s => !NOT_PROSE.test(s)).slice(-CLOSING_SENTENCES).some(s => OWNER_WAIT.test(s) || OWNER_FIRST.test(s) || (ANSWER_THEN.test(s) && promiseEnd(s) !== undefined));
+// Polite idle sign-offs ("남은 작업이 없어요. ... 추가 지시를 기다리는 상태예요", "waiting for further instructions") mean ready/idle, not blocked on an answer.
+const IDLE_STANDBY = /(?:(?:추가|새(?:로운)?|별도)\s*(?:지시|요청|말씀|메시지)[을를이가은는]?\s*(?:기다|대기)|\bwait(?:ing)?\s+(?:for|on)\s+(?:further|new|additional)\s+(?:instructions?|requests?|tasks?))/iu;
+const closesOnOwner = (body: string): boolean => sentencesOf(stripProjectInfo(body)).filter(s => !NOT_PROSE.test(s)).slice(-CLOSING_SENTENCES).some(s => !IDLE_STANDBY.test(s) && (OWNER_WAIT.test(s) || OWNER_FIRST.test(s) || (ANSWER_THEN.test(s) && promiseEnd(s) !== undefined)));
 
 export function promisesWork(text: string | undefined): boolean {
 	if (!text) return false;

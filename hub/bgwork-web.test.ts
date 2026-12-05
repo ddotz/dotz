@@ -334,3 +334,27 @@ test("workOfTarget isolates a conversation session's running workers from main's
 		RUNS = {};
 	}
 }, 20_000);
+
+test("homeNowRow and sessionRow hide the subagent ratio pill once no subagents are running", async () => {
+	SUBS = {
+		orchestrator: [{ id: "a1", status: "aborted", started_at: 1, description: "중단됨" }],
+		"lane:fix": [{ id: "b1", status: "done", started_at: 1, description: "끝남" }, { id: "b2", status: "running", started_at: 2, description: "도는 중" }],
+	};
+	try {
+		const v = await boot("#home");
+		await waitFor(v, `SUBS && Array.isArray(SUBS.orchestrator) && SUBS.orchestrator.length === 1`);
+		const pills = await q<{ mainAborted: string[]; laneMixed: string[]; laneDone: string[] }>(v, `
+			const hp = node => [...node.querySelectorAll(".hp")].map(n => n.textContent);
+			const mainAborted = hp(homeNowRow(MAIN, "답을 기다려요", ""));
+			const laneMixed = hp(sessionRow({ name: "fix", title: "수정", status: "working" }));
+			SUBS["lane:fix"] = [{ id: "b1", status: "done", started_at: 1, description: "끝남" }];
+			const laneDone = hp(sessionRow({ name: "fix", title: "수정", status: "idle" }));
+			return { mainAborted, laneMixed, laneDone };
+		`);
+		expect(pills.mainAborted).toEqual([]);
+		expect(pills.laneMixed).toEqual(["서브에이전트 1/2"]);
+		expect(pills.laneDone).toEqual([]);
+	} finally {
+		SUBS = {};
+	}
+}, 20_000);

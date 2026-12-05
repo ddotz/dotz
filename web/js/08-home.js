@@ -290,7 +290,7 @@ function homeNowRow(t, label, tone, head, end) {
   const row = lane ? sessionRow(lane, { line, extra, head, ...(tone === "att" ? { word: label, tone: "warn" } : {}) }) : el("button", { class: "hr", type: "button", onclick: () => openTarget(t, lastChatView()), "aria-label": `${targetName(t)} · ${label}` },
     el("span", { class: `dot ${st}` }),
     el("span", { class: "hb" }, el("span", { class: "hn1" }, el("span", { class: "nm", text: targetName(t) })), el("span", { class: "ha", text: line })),
-    subs.length ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("home.subs.count", { done, total: subs.length }) }) : null,
+    subs.length > done ? el("span", { class: "hp", title: TX("home.subs.title"), text: TX("home.subs.count", { done, total: subs.length }) }) : null,
     el("span", { class: `hs ${st}`, text: label }));
   return end === undefined ? row : homeEnd(row, end);
 }

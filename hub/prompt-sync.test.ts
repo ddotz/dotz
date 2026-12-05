@@ -377,15 +377,20 @@ test("agy auto-rotates with handover at context limit (main and project conv) in
 		expect(a2).not.toBe(a1);
 		expect(a2.opts.resume).toBeUndefined();
 		expect(a2.opts.systemNote).toContain(modeContract(false));
-		const bootstrap = a2.sent.map(s => s.text).join("\n");
-		expect(bootstrap).toContain("[handover]");
-		expect(bootstrap).toContain("IN: 이전 요청");
-		if (kind !== "main") expect(bootstrap).toContain(`Scope for ${kind}`);
+		expect(a2.sent).toEqual([]);
 
 		await a2.push({ type: "session", ref: rotatedFile });
 		const savedAfter = JSON.parse(readFileSync(w.stateFile, "utf8")) as { sessionFile?: string; promptSync?: PromptSync };
 		expect(savedAfter.sessionFile).toBe(rotatedFile);
 		expect(savedAfter.promptSync?.system).toEqual({ contract: savedAfter.promptSync?.contract, runtime: savedAfter.promptSync?.runtime });
+
+		o.deliver(`[dotz inbox] ${kind} turn 3`, true);
+		expect(a2.sent).toHaveLength(1);
+		const bootstrap = a2.sent[0]!.text;
+		expect(bootstrap).toContain("[handover]");
+		expect(bootstrap).toContain("IN: 이전 요청");
+		expect(bootstrap).toContain(`[dotz inbox] ${kind} turn 3`);
+		if (kind !== "main") expect(bootstrap).toContain(`Scope for ${kind}`);
 	}
 });
 
@@ -415,14 +420,8 @@ test("agy stale resumed session auto-rotates to upgrade systemPrompt once idle a
 	const a2 = started.at(-1)!;
 	expect(a2).not.toBe(a1);
 	expect(a2.opts.resume).toBeUndefined();
-	expect(a2.sent.map(s => s.text).join("\n")).toContain("[handover]");
-	await a2.push(
-		{ type: "session", ref: upgradedFile },
-		{ type: "turn_start" },
-		{ type: "user", text: a2.sent.map(s => s.text).join("\n\n") },
-		{ type: "assistant", text: "`state.json`을 갱신해 두었고, 미응답 오너 메시지는 없어 대기합니다.", stop: "stop" },
-		{ type: "turn_end" },
-	);
+	expect(a2.sent).toEqual([]);
+	await a2.push({ type: "session", ref: upgradedFile });
 	expect(answers).toEqual(["ok"]);
 	expect(stale.orch.lastText).toBe("ok");
 
@@ -430,4 +429,9 @@ test("agy stale resumed session auto-rotates to upgrade systemPrompt once idle a
 	await advance(REST_QUIET_MS + 5 * 60_000);
 	expect(started.length).toBe(countAfterUpgrade);
 	expect(a2.compacts).toBe(0);
+
+	stale.deliver("[dotz inbox] ch:stale-up after upgrade", true);
+	expect(a2.sent).toHaveLength(1);
+	expect(a2.sent[0]!.text).toContain("[handover]");
+	expect(a2.sent[0]!.text).toContain("[dotz inbox] ch:stale-up after upgrade");
 });

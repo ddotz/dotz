@@ -203,6 +203,7 @@ function stateRuns(): Record<string, RunState> {
 		queued: mainOrch.heldCount(),
 		watching: openMonitor(orch.sessionFile),
 		todos: openTodos(readTodo(orch.sessionFile)),
+		proseWait: false,
 		now: nowMs,
 	});
 	const lanesOut: Record<string, RunState> = {};
@@ -253,6 +254,7 @@ function stateRuns(): Record<string, RunState> {
 			lastAnswer: c.o.orch.lastText, acted: lastTurnActed(items),
 			compacting: compactingNow(c.o.orch.ctx),
 			queued: c.o.heldCount(),
+			proseWait: false,
 			watching: openMonitor(c.o.orch.sessionFile),
 			todos: openTodos(readTodo(c.o.orch.sessionFile)),
 			now: nowMs,

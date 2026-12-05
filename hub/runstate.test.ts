@@ -279,16 +279,24 @@ test("negated or idle-standby sentences naming the owner do not read as waiting 
 		"I am not waiting for the owner.",
 		"We aren't waiting for your reply.",
 		"오너 요청이 없네요, 대기합니다.",
+		"남은 작업이 없어요. 카드 잘림 수정 건(`122d169b`)은 형의 중단 요청에 따라 코드 변경 없이 종료했고, 추가 지시를 기다리는 상태예요.",
+		"별도 작업은 없어서 새 지시를 기다리고 있어요.",
+		"No remaining tasks; waiting for further instructions.",
 	];
 	for (const said of standby) {
 		expect(waitsForOwner(said)).toBe(false);
 		expect(runState({ ...base, lastTurnEnd: iso(60_000), lastAnswer: said })).toEqual({ kind: "done", since: iso(60_000) });
 	}
+	// Persistent chat sessions (main/conv, proseWait: false) only wait on explicit ask/[ask]/[wait], never free-form prose.
+	expect(runState({ ...base, lastTurnEnd: iso(60_000), lastAnswer: "형 답을 기다릴게요.", proseWait: false })).toEqual({ kind: "done", since: iso(60_000) });
+	expect(runState({ ...base, lastTurnEnd: iso(60_000), lastAnswer: "[wait] 확인을 기다려요.", proseWait: false })).toEqual({ kind: "waiting", reason: "standby", since: iso(60_000) });
+	expect(runState({ ...base, lastTurnEnd: iso(60_000), ask: { text: "진행할까요?", at: iso(60_000) }, proseWait: false })).toEqual({ kind: "waiting", reason: "ask", since: iso(60_000), detail: "진행할까요?" });
 	for (const realWait of [
 		"형 답이 아직 안 와서 기다리고 있어요.",
 		"오너가 아직 답을 안 줘서 기다려요.",
 		"형, 남은 일은 없고 이제 답을 기다릴게요.",
 		"형 답 없이는 진행 못 해서 기다려요.",
+		"다른 작업 없이 형 답을 기다려요.",
 	]) expect(waitsForOwner(realWait)).toBe(true);
 });
 

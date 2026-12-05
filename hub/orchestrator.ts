@@ -678,7 +678,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		log(`${who} ${why ?? `context ${orch.ctx.tokens} tokens`}; rotating to a fresh session`);
 		rotateWhenIdle = false;
 		compaction.reset();
-		rotating = true;
+		rotating = true; if (adapter?.caps.contextLimit === "rotate") deferBootstrap = true;
 		killHard(proc);
 	}
 
@@ -785,7 +785,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			log(`${who} exited (${code})`);
 			if (code === 143 && !restarting && !rotating && !stopping) log(`${who} got SIGTERM with no restart asked: a kill from outside the gateway, or the hung-turn check above`);
 			statusActivity(opts.source, `orchestrator exited (code ${code})`);
-			if (stopping) return void (restarting = rotating = false);
+			if (stopping) return void (restarting = rotating = deferBootstrap = false);
 			if (!rotating) replayAfterStart = true;
 			if (restarting || rotating) return start();
 			orch.restarts = orch.restarts.filter(t => Date.now() - t < RESTART_WINDOW_MS);
@@ -1036,7 +1036,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	function tick(): void {
 		const facts = restFacts();
 		if (promptSync.needsSystemUpgrade() && !restBlockers(facts, orch.ctx).length) return rotate("stale system prompt");
-		if (opts.keepalive && restRotateDue(orch.ctx, facts, AGY_IDLE_ROTATE_TOKENS, adapter?.caps.contextLimit)) return (deferBootstrap = true), rotate(`idle ${Math.round(facts.quietMs / 60_000)}m at ${orch.ctx.tokens} tokens`);
+		if (opts.keepalive && restRotateDue(orch.ctx, facts, AGY_IDLE_ROTATE_TOKENS, adapter?.caps.contextLimit)) return rotate(`idle ${Math.round(facts.quietMs / 60_000)}m at ${orch.ctx.tokens} tokens`);
 		restAhead(orch.ctx, compaction.port, who, facts, compactAt());
 		if (opts.keepalive) keepalive();
 		compaction.tick();
