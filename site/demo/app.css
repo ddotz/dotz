@@ -1610,10 +1610,10 @@ textarea.hs-ta { resize: none; }
 .tag.st.advisory { color: var(--fg-3); }
 .fc { margin-top: var(--sp-6); }
 .fc > .sec { margin-left: 0; margin-right: 0; }
-.fc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: var(--sp-2) 0 var(--sp-1); }
-.fc-bar .fi { flex: 1 1 200px; width: auto; }
+.fc-bar { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-2); margin: var(--sp-2) 0 var(--sp-1); }
+.fc-bar .fi { flex: none; width: 100%; max-width: 440px; }
 .fc-bar .sel { width: auto; min-width: 150px; }
-.fc-bar .seg { flex: none; flex-wrap: nowrap; }
+.fc-bar .seg { align-self: flex-start; flex: none; flex-wrap: nowrap; }
 .fc-bar .seg button { flex: none; padding: 0 var(--sp-3); }
 .fc-count { margin: var(--sp-1) 0 var(--sp-3); }
 .fc-gh { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2); width: 100%; padding: var(--sp-3) var(--sp-05) var(--sp-1) 0; border: 0; background: transparent; color: var(--fg); text-align: left; font: 600 13px/20px var(--font); }
@@ -1631,6 +1631,8 @@ textarea.hs-ta { resize: none; }
 .fc-card .top, .hs-ft .top { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .fc-card .nm, .hs-ft .nm { flex: 1; min-width: 0; font: 500 14px/20px var(--font); overflow-wrap: anywhere; }
 .fc-card .wh, .hs-ft .wh { color: var(--fg-2); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.fc-card .wh { -webkit-line-clamp: 1; line-clamp: 1; }
+.fc-more { margin-top: var(--sp-2); }
 .fc-card .fc-tags { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
 .fc-card .src, .hs-ft .src { color: var(--fg-3); font: 11px/16px var(--mono); overflow-wrap: anywhere; }
 .fc-card .dup, .hs-ft .dup { color: var(--warn); font-size: 11.5px; line-height: 16px; overflow-wrap: anywhere; }
@@ -2896,17 +2898,17 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 .msg-gap .btn { color: var(--fg-3); }
 
 /* 설정 목록과 하위 화면들: one row look. A row's icon sits on its own tile (prototype .ico), a status dot stays a dot. */
-:is(#settings, #notifications, #display, #update, #runtime) > .list + .sec, #settings > .set-col > .list + .sec { margin-top: var(--sp-6); }
-:is(#settings, #notifications, #display, #update, #runtime) > .sec, #settings > .set-col > .sec { margin-bottom: var(--sp-2); }
-:is(#settings, #notifications, #display, #update, #runtime) > .sec:first-child, #settings > .set-col:first-child > .sec:first-child { margin-top: var(--sp-2); }
-:is(#settings, #notifications, #display, #update, #runtime) > .list + .list { margin-top: var(--sp-3); }
-:is(#settings, #notifications, #display, #update, #runtime) > .list:first-child { margin-top: var(--sp-2); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .list + .sec, #settings > .set-col > .list + .sec { margin-top: var(--sp-6); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .sec, #settings > .set-col > .sec { margin-bottom: var(--sp-2); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .sec:first-child, #settings > .set-col:first-child > .sec:first-child { margin-top: var(--sp-2); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .list + .list { margin-top: var(--sp-3); }
+:is(#settings, #notifications, #display, #update, #runtime, #skills) > .list:first-child { margin-top: var(--sp-2); }
 #custom .pmv-col:first-child > .pmv-sec:first-child { margin-top: var(--sp-2); }
 @media (min-width: 640px) { #custom .pmv-col + .pmv-col > .pmv-sec:first-child { margin-top: var(--sp-2); } }
-:is(#settings, #notifications, #display, #update, #runtime, #models, #accounts, #usage, #context, #messengers, #discord, #jandi, #slack, #telegram, #devices, #webaccess) .li > .lead:has(> .ic) {
+:is(#settings, #notifications, #display, #update, #runtime, #models, #accounts, #usage, #context, #messengers, #discord, #jandi, #slack, #telegram, #devices, #webaccess, #skills) .li > .lead:has(> .ic) {
   display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--layer); color: var(--fg-2);
 }
-:is(#settings, #notifications, #display, #update, #runtime, #messengers, #devices, #webaccess) .li > .lead:has(> .ic) .ic { width: 16px; height: 16px; }
+:is(#settings, #notifications, #display, #update, #runtime, #messengers, #devices, #webaccess, #skills) .li > .lead:has(> .ic) .ic { width: 16px; height: 16px; }
 .hs-sw::before { content: ""; position: absolute; inset: -12px -4px; }
 
 /* a state said once at a row's right: the dot and its word */
@@ -2974,7 +2976,13 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 #usage .lim.rc .kv { align-items: center; }
 #usage .rc-end { display: flex; align-items: center; gap: var(--sp-2); }
 #usage > .list + :is(.grid, .sec, .empty) { margin-top: var(--sp-3); }
-:is(#accounts, #messengers, #devices, #webaccess, #usage) > .note { margin: var(--sp-2) var(--sp-1) 0; }
+:is(#accounts, #messengers, #devices, #webaccess, #usage, #skills) > .note { margin: var(--sp-2) var(--sp-1) 0; }
+#skills .skp-bar { display: flex; align-items: center; gap: var(--sp-2); margin: var(--sp-2) 0 var(--sp-3); }
+#skills .skp-head { display: flex; flex-direction: column; gap: var(--sp-2); }
+#skills .skp-head + .sec { margin-top: var(--sp-6); }
+#skills .skp-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+#skills .skp-name { font: 700 var(--fs-big)/var(--lh-big) var(--font); color: var(--fg); overflow-wrap: anywhere; }
+.skp-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 13px/20px var(--mono); color: var(--fg); }
 
 /* 계정 창: the delete actions stand together on the left of the button row */
 dialog.dlg .dact .ac-gap { margin-right: auto; }
@@ -4837,6 +4845,33 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
   #v-chat > .pv-panel { grid-column: 3; grid-row: 1 / -1; margin-bottom: var(--sp-4); }
 }
 
+/* ---- project structure & skill-pack override sheet (19-project-structure.js) ---- */
+.pmv-hrow { flex-wrap: wrap; }
+.pms-stack { gap: var(--sp-5); }
+.pms-block { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.pms-block > .sec { margin: 0 var(--sp-1); }
+.pms-block > .pmv-day { margin: var(--sp-2) var(--sp-1) 0; }
+.pms-seg { display: inline-flex; flex-wrap: nowrap; align-self: flex-start; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.pms-seg::-webkit-scrollbar { display: none; }
+.pms-seg .mr-f { position: relative; isolation: isolate; flex: none; height: var(--chip-h); padding: 0 var(--sp-3); border: 0; border-radius: 0; background: var(--seg-track); color: var(--fg-2); font: 500 13px/20px var(--font); }
+.pms-seg .mr-f:first-child { border-top-left-radius: var(--r-seg); border-bottom-left-radius: var(--r-seg); }
+.pms-seg .mr-f:last-child { border-top-right-radius: var(--r-seg); border-bottom-right-radius: var(--r-seg); }
+.pms-seg .mr-f::before { content: ""; position: absolute; inset: var(--sp-05); z-index: -1; border-radius: var(--r-seg-in); }
+@media (hover: hover) {
+  .pms-seg .mr-f:hover { background: var(--seg-track); color: var(--fg); }
+  .pms-seg .mr-f:not(.on):hover::before { background: color-mix(in srgb, var(--seg-on) 50%, transparent); }
+}
+.pms-seg .mr-f.on { color: var(--fg); font-weight: 600; }
+.pms-seg .mr-f.on::before { background: var(--seg-on); }
+:is(.pms-list, .pms-entry) .li > .lead:has(> .ic) { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: var(--layer); color: var(--fg-2); }
+:is(.pms-list, .pms-entry) .li > .lead:has(> .ic) .ic { width: 16px; height: 16px; }
+:is(.pms-list, .pms-entry) .li .chev { width: 14px; height: 14px; color: var(--fg-3); }
+.pms-list .li .hd, .pms-list .li .sup { overflow-wrap: anywhere; }
+.pms-list .li.pms-skill { padding-left: var(--sp-8); }
+.pms-entry { margin-top: var(--sp-4); }
+.pms-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 13px/20px var(--mono); color: var(--fg); }
+.pms-prev-ft { justify-content: flex-end; }
+
 /* ---------- element picker (web/js/15-picker.js): the app header's hint, hover box, numbered markers, composer chips ---------- */
 .pk-hint { flex: none; color: var(--fg-3); font: 400 12px/16px var(--font); white-space: nowrap; }
 .apps-hb .pk-hint { display: block; margin-top: var(--sp-05); overflow: hidden; text-overflow: ellipsis; }
@@ -4866,7 +4901,7 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
 /* the page never scrolls: a bar above the app (the update bar, the demo bar) gives .app a top margin, which would otherwise collapse through
    <body> and push the document 44px past the screen; any focus or scrollIntoView then slides the top bar away and lifts the tab bar */
 body { display: flow-root; }
-.side-head, .side-tog { display: none; }
+.side-tog { display: none; }
 @media (min-width: 1024px) {
   :root { --side-w: 232px; --bar-h: 60px; }
   .app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; height: 100dvh; padding-top: 0; }
@@ -4878,10 +4913,10 @@ body { display: flow-root; }
   .appbar .ib { width: 32px; height: 32px; }
   /* usage lives in the sidebar's lower row here (#sf-usage); the top bar copy is for the phone only */
   .appbar .ustrip { display: none; }
-  .side-head { display: flex; align-items: center; gap: var(--sp-1); width: 100%; min-width: 0; }
-  .brand { display: flex; flex: 1; align-items: center; gap: var(--sp-2); min-width: 0; width: auto; height: 40px; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-ctl); background: transparent; color: inherit; font: 600 15px/20px var(--font); letter-spacing: 0; text-align: left; }
+  /* brand: the mark and the assistant's name, 40px like the nav items below it */
+  .brand { display: flex; align-items: center; gap: var(--sp-2); width: 100%; height: 40px; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-ctl); background: transparent; color: inherit; font: 600 15px/20px var(--font); letter-spacing: 0; text-align: left; }
   @media (hover: hover) { .brand:hover { background: var(--hover); } }
-  .brand .logo { flex: none; width: 20px; height: 20px; }
+  .brand .logo { width: 20px; height: 20px; }
   /* nav: one column, 40px rows, the open item a white card */
   .rail { display: flex; flex: none; flex-direction: column; align-self: stretch; gap: var(--sp-05); width: 100%; min-width: 0; margin: 0; margin-top: var(--sp-2); }
   .ni { position: relative; display: flex; flex: none; flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--sp-2); width: 100%; height: 40px; padding: 0 var(--sp-3); border-radius: var(--r-ctl); background: transparent; color: var(--fg-2); font-size: 14px; line-height: 20px; font-weight: 500; text-align: left; }
@@ -4907,18 +4942,17 @@ body { display: flow-root; }
   .sf-row.warn .sf-v { color: var(--warn); }
   .sf-row.warn .sf-bar i { background: var(--warn); }
   .sf-ring { display: none; }
-  .side-tog { position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-ctl); background: transparent; color: var(--fg-3); }
-  @media (hover: hover) { .side-tog:hover { background: var(--hover); color: var(--fg); } }
+  /* the fold control is a bare thin chevron on the line between the sidebar and the main column, at the page title's height: out of every flow, so it takes no width and the title never moves; ‹ open, › folded */
+  .app { position: relative; }
+  .side-tog { background: transparent; } @media (hover: hover) { .side-tog:hover { background: transparent; } }
+  .side-tog { position: absolute; left: calc(var(--side-w) - 14px); top: 16px; display: inline-grid; width: 28px; height: 28px; color: var(--fg-3); }
+  @media (hover: hover) { .side-tog:hover { color: var(--fg); } }
   .side-tog .ic { width: 16px; height: 16px; }
-  @media (pointer: coarse) {
-    .side-tog::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
-  }
+  .side-min .side-tog .ic { transform: scaleX(-1); }
   /* folded (:root.side-min, 04-state.js sideToggle): a 60px icon rail. Names go to the title and the aria-label, a tab's dot sits at its icon's bottom right, the usage row is a ring of the same share and color with the number inside */
   :root.side-min { --side-w: 60px; }
   .side-min .side { padding: var(--sp-3) calc((var(--side-w) - var(--sp-10)) / 2); }
-  .side-min .side-head { flex-direction: column; align-items: center; gap: var(--sp-1); }
-  .side-min .brand { position: relative; flex: none; width: 40px; justify-content: center; padding: 0; }
-  .side-min .side-tog { width: 40px; height: 32px; }
+  .side-min .brand { position: relative; justify-content: center; padding: 0; }
   .side-min #brand-name, .side-min .brand-c .ic, .side-min .ni .nl, .side-min .sf-row .ic, .side-min .sf-k, .side-min .sf-bar, .side-min .sf-v { display: none; }
   .side-min .brand-c { position: absolute; left: 30px; top: 28px; width: 6px; height: 6px; margin: 0; }
   .side-min .brand-c.pdot::after { right: 0; bottom: 0; }

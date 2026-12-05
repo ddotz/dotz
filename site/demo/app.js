@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "eafae177c681";
+const WEB_BUILD = "c88c04cbbce6";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -341,8 +341,7 @@ const ICONS = {
   code: "M9 8l-4 4 4 4M15 8l4 4-4 4M13.5 6l-3 12",
   braces: "M9 4C7 4 6 5 6 7v3c0 1-1 2-2 2 1 0 2 1 2 2v3c0 2 1 3 3 3M15 4c2 0 3 1 3 3v3c0 1 1 2 2 2-1 0-2 1-2 2v3c0 2-1 3-3 3",
   apps: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
-  side: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16M16 15l-3-3 3-3",
-  sideOpen: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16M14 9l3 3-3 3",
+  side: "M14 6.4 10.5 12l3.5 5.6",
   pick: "M6 3l13 8-5.6 1.6L10 19zM13 13l4 6",
 };
 const icon = (n, cls = "") => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", `ic ${cls}`.trim()); s.setAttribute("aria-hidden", "true"); const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", ICONS[n]); s.append(p); return s; };
@@ -2757,13 +2756,14 @@ const SCREENS = {
   accounts: { tab: "settings", sub: true, title: TX("common.accounts"), ic: "key", html: true, keyed: true },
   usage: { tab: "settings", sub: true, title: TX("common.usage"), ic: "usage", html: true },
   context: { tab: "settings", sub: true, title: TX("common.context"), ic: "context", html: true },
-  discord: { tab: "settings", sub: true, title: TX("base.title.discord"), ic: "discord", html: true, under: "messengers" },
+  discord: { tab: "settings", sub: true, title: TX("base.title.discord"), ic: "discord", html: true, under: "messengers", chunk: "discord" },
   jandi: { tab: "settings", sub: true, title: TX("base.title.jandi"), ic: "chat", html: true, under: "messengers" },
   slack: { tab: "settings", sub: true, title: TX("base.title.slack"), ic: "chat", html: true, under: "messengers" },
   telegram: { tab: "settings", sub: true, title: TX("base.title.telegram"), ic: "chat", html: true, under: "messengers" },
   messengers: { tab: "settings", sub: true, title: TX("base.title.messengers"), ic: "chat", html: true },
   devices: { tab: "settings", sub: true, title: TX("base.title.devices"), ic: "key", html: true, chunk: "devices" },
-  webaccess: { tab: "settings", sub: true, title: TX("base.title.webaccess"), ic: "open", html: true },
+  webaccess: { tab: "settings", sub: true, title: TX("base.title.webaccess"), ic: "open", html: true, chunk: "webaccess" },
+  skills: { tab: "settings", sub: true, title: TX("settings.page.skills"), ic: "spark", html: true, chunk: "skills", keyed: true },
   project: { tab: "projects", title: TX("common.project"), ic: "projects", html: true, palette: false, keyed: true },
   projects: { tab: "projects", title: TX("common.projects"), ic: "projects", html: true, relay: true },
   monitoring: { tab: "monitoring", nav: 3, title: TX("common.apps"), ic: "apps", html: true, relay: true },
@@ -3004,8 +3004,6 @@ const SIDE_KEY = "dotz-side", SIDE_KEYS = isMac ? "⌘\\" : "Ctrl+\\";
 function sideSync() {
   const min = document.documentElement.classList.contains("side-min"), b = $("#side-tog"), word = min ? TX("base.sidebar.expand") : TX("base.sidebar.collapse");
   b.setAttribute("aria-label", word); b.setAttribute("aria-expanded", String(!min)); b.title = `${word} (${SIDE_KEYS})`;
-  b.dataset.icon = min ? "panel-left-open" : "panel-left-close";
-  b.replaceChildren(icon(min ? "sideOpen" : "side"));
 }
 function sideToggle() {
   const min = document.documentElement.classList.toggle("side-min");
@@ -3033,6 +3031,7 @@ document.addEventListener("keydown", ev => {
 });
 // 모니터링's badge (#nav-mon) counts what waits there (09-needs-you.js paintMonAttn).
 for (const [id, label] of NAV) $("#nav").append(el("button", { class: "ni", type: "button", "data-view": id, title: `${label} (${navKeyHint(id)})`, "aria-label": label, onclick: () => { if (id !== "home" && PR.node) prClose(false); id === "chat" ? chatTabTap() : id === "home" ? homeTabTap() : go(id); } }, icon(VIEW_ICON[id] || id), el("span", { class: "nl", text: label }), id === "chat" ? el("span", { class: "nb nnb", id: "nav-att", hidden: true }) : id === "home" ? el("span", { class: "nb nub pc", id: "nav-pc", hidden: true }) : id === "monitoring" ? el("span", { class: "nb nnb att", id: "nav-mon", hidden: true }) : id === "settings" ? el("span", { class: "nb nub att", id: "nav-upd", hidden: true, text: TX("base.update.badge"), title: TX("base.update.title") }) : null));
+$("#side-tog").append(icon("side"));
 $("#side-tog").onclick = sideToggle;
 sideSync();
 // Light<->dark switch (settings row and palette; the app bar has no theme button, so the system setting rules until one is picked).
@@ -11606,7 +11605,7 @@ function pmPaint() {
   // Not read yet is not empty: what is already known (확인 필요, the sessions) shows, and under it a pending load says so, a failed one offers 다시 시도.
   const o = pmOverview(q, D, rows);
   if (!D) o.append(emptyNode(PM.fail ? TX("project.rest_failed") : TX("common.loading"), PM.fail ? () => { PM.fail = false; pmPaint(); pmLoad(); } : null));
-  clear(root).append(pmHead(q, !alone), o);
+  clear(root).append(pmHead(q, !alone), o, pmStructureEntry(q));
   pmSheetsPaint();
 }
 // An open drill-in page follows the detail: a save or a 20 s refresh repaints it from the re-fetched data, never under a field being typed in.
@@ -11688,7 +11687,10 @@ function pmSection({ kind, label, count, action, head, nodes }) {
 // Level 3: one section page over the overview. It is an overlay, so 32-history-nav gives it its own history entry: the back arrow
 // (or the browser's back) returns to the overview. Every function of the old one-page layout lives here, unchanged.
 const PM_PAGE = { info: [TX("project.sec.info"), TX("project.page.info_sub")], sessions: [TX("project.page.sessions"), TX("project.page.sessions_sub")], results: [TX("project.page.results"), TX("project.page.results_sub")], routines: [TX("project.page.routines"), TX("project.page.routines_sub")] };
+const pmKey = () => (pmProject() || {}).recordKey || PM.key;
+function pmTrackSheet(entry) { PM.sheets.add(entry); return () => PM.sheets.delete(entry); }
 function pmSheet(kind) {
+  if (kind === "structure") return loadChunk("project-structure").then(() => pmStructOpen(), e => toast((e && e.message) || TX("system.load_failed"), true));
   const [title, ey] = PM_PAGE[kind] || [TX("common.projects"), ""];
   let entry;
   const h = fsOpen({ cls: "pdv", labelledby: "pdv-t", onClose: () => PM.sheets.delete(entry) });
@@ -11743,6 +11745,14 @@ function pmEditable({ value, shown = value, placeholder = TX("project.edit.empty
 
 // The prototype's project header card: name + state tag + last activity, the purpose under it.
 // Another computer's project (q.relay, 44-relay-views.js) is marked with that computer's name; its time is when that computer last answered, its chat that project's chat there.
+function pmStructureEntry(q) {
+  if (!q || q.builtin || q.relay || isRelayT(q.key)) return null;
+  return el("div", { class: "list pms-entry" },
+    el("button", { class: "li tap", type: "button", "data-k": "structure", onclick: () => pmSheet("structure") },
+      el("span", { class: "lead" }, icon("harness")),
+      el("span", { class: "tx" }, el("div", { class: "hd", text: TX("project.structure.btn") }), el("div", { class: "sup", text: TX("project.structure.entry_sub") })),
+      el("span", { class: "li-end" }, icon("chev", "chev"))));
+}
 function pmHead(q, inChat) {
   const relay = q.relay, chat = inChat ? "" : relay ? q.key : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
   const open = () => relay ? rvEnsure(() => relayOpenChat(chat)) : openTarget(chat, lastChatView());
@@ -12022,8 +12032,8 @@ function pmResults(D) {
 const CU_TAG = "[프로젝트 커스텀 · 개인 설정]";
 const CU_KEY = "builtin:custom";
 const CU = { D: null, fail: false, sig: "", sheet: null };
-function cuAsk(text) {
-  openTarget(MAIN, lastChatView());
+function cuAsk(text, to = MAIN) {
+  openTarget(to || MAIN, lastChatView());
   ta.value = text; autosize(); saveDraft(); updateHints(); ta.focus();
 }
 const cuText = i => el("span", { class: "tx" }, el("div", { class: "hd", title: i.title, text: i.title }), i.line ? el("div", { class: "sup", text: i.line }) : null);
@@ -12218,6 +12228,353 @@ function ctxDialog(m) {
   });
   usDirty(d, [win, at]);
   win.focus();
+}
+
+/* ---------- 프로젝트 구성 · 스킬 (level 3 drill-in sheet for per-project setup, skills override, instructions & automation) ---------- */
+const PMS_RT_NAME = { omo: "OmO", claude: "Claude Code", omp: "omp" };
+const PMS_FILE_NAMED = {
+  "CLAUDE.md": "Claude",
+  "GEMINI.md": "Gemini",
+  ".cursorrules": "Cursor",
+  ".github/copilot-instructions.md": "Copilot",
+};
+
+const pmsSpecName = s => (typeof s === "string" ? s.trim() : String((s && s.pack) || "").trim());
+const pmsRtLabel = id => PMS_RT_NAME[String(id || "").toLowerCase()] || String(id || "");
+const pmsBytes = n => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
+function pmsInstTitle(it) {
+  if (it.file === "AGENTS.md") return TX("project.structure.file_agents");
+  if (it.file === "CONVENTIONS.md") return TX("project.structure.file_conv");
+  if (PMS_FILE_NAMED[it.file]) return TX("project.structure.file_named", { name: PMS_FILE_NAMED[it.file] });
+  return it.label || it.file;
+}
+
+function pmsCompactSpec(pack, onSet) {
+  const all = (pack.skills || []).map(s => s.name);
+  if (!all.length) return onSet === true ? pack.name : null;
+  const on = all.filter(n => onSet.has(n));
+  if (!on.length) return null;
+  if (on.length === all.length) return pack.name;
+  return on.length <= all.length / 2
+    ? { pack: pack.name, only: on }
+    : { pack: pack.name, disabled: all.filter(n => !onSet.has(n)) };
+}
+
+function pmsReplaceSpec(specs, packName, nextSpec) {
+  const out = [];
+  let put = false;
+  for (const s of specs) {
+    if (pmsSpecName(s) !== packName) out.push(s);
+    else if (nextSpec && !put) { out.push(nextSpec); put = true; }
+  }
+  if (nextSpec && !put) out.push(nextSpec);
+  return out;
+}
+
+function pmsPackState(pack, specs) {
+  const found = specs.find(s => pmsSpecName(s) === pack.name);
+  const enabled = Boolean(found);
+  const obj = typeof found === "object" && found ? found : null;
+  const only = obj && Array.isArray(obj.only) ? new Set(obj.only) : null;
+  const disabled = obj && Array.isArray(obj.disabled) ? new Set(obj.disabled) : null;
+  const skills = (pack.skills || []).map(s => ({
+    ...s,
+    enabled: enabled && (!only || only.has(s.name)) && (!disabled || !disabled.has(s.name)),
+  }));
+  return { enabled, skills, activeCount: skills.filter(s => s.enabled).length };
+}
+
+function pmsPackSub(enabled, total, active) {
+  if (!enabled) return TX("settings.skills.off");
+  if (!total) return TX("settings.skills.on");
+  if (active === total) return TX("settings.skills.all_on", { n: total });
+  return TX("settings.skills.part_on", { total, on: active });
+}
+
+function pmsInitialOverride(data, packsData) {
+  if (packsData && Array.isArray(packsData.active)) return packsData.active.map(s => (typeof s === "string" ? s : { ...s }));
+  return ((data.skills && data.skills.effectivePacks) || []).map(ep => {
+    if (ep.only) return { pack: ep.name, only: [...ep.only] };
+    if (ep.disabled) return { pack: ep.name, disabled: [...ep.disabled] };
+    return ep.name;
+  });
+}
+
+function pmsExecBlock(data) {
+  const coreOn = Boolean(data.dotzCore && data.dotzCore.installed);
+  const rt = data.runtime || {}, md = data.model || {}, ef = data.effort || {};
+  const rtVal = pmsRtLabel(rt.effective), mdVal = modelName(md.effective), efVal = ef.effective ? thinkKo(ef.effective) : "";
+  const summary = [rtVal, mdVal, efVal].filter(Boolean).join(" · ");
+  const diffs = [];
+  if (rt.overridden) diffs.push(TX("project.structure.diff_item", { label: TX("system.pj.runtime"), val: rtVal, global: pmsRtLabel(rt.global) }));
+  if (md.overridden) diffs.push(TX("project.structure.diff_item", { label: TX("common.model"), val: mdVal, global: modelName(md.global) }));
+  if (ef.overridden) diffs.push(TX("project.structure.diff_item", { label: TX("common.reasoning"), val: efVal || TX("system.fmt.off"), global: ef.global ? thinkKo(ef.global) : TX("system.fmt.off") }));
+  const anyOver = diffs.length > 0;
+  return el("section", { class: "pms-block", "data-pms-block": "exec" },
+    el("div", { class: "sec", text: TX("project.structure.exec_sec") }),
+    el("div", { class: "list pms-list" },
+      el("div", { class: "li", "data-pms-core": "1" },
+        el("span", { class: "lead" }, icon("check")),
+        el("span", { class: "tx" },
+          el("div", { class: "hd", text: TX("settings.skills.core_title") }),
+          el("div", { class: "sup", text: TX(coreOn ? "settings.skills.core_on" : "settings.skills.core_off") })),
+        liEnd(el("span", { class: `tag ${coreOn ? "ok" : "off"}`, text: TX(coreOn ? "system.fmt.on" : "system.fmt.off") }))),
+      el("div", { class: "li", "data-pms-exec": "1" },
+        el("span", { class: "lead" }, icon("model")),
+        el("span", { class: "tx" },
+          el("div", { class: "hd", text: summary }),
+          el("div", { class: "sup", text: anyOver ? diffs.join(" · ") : TX("system.pj.using_global") })),
+        anyOver ? liEnd(el("span", { class: "tag pri", text: TX("system.pj.only_here") })) : null)));
+}
+
+async function pmsSaveSkills(st, nextSpecs, btn) {
+  if (st.busy) return;
+  st.busy = true;
+  if (btn) btn.disabled = true;
+  try {
+    await api("/api/projects", "PUT", { key: st.data.recordKey || st.key, skill_packs: nextSpecs });
+    st.data = await api(`/api/project-structure?key=${enc(st.key)}`);
+    pmLoad();
+  } catch (e) {
+    toast(TX("project.save_failed", { error: (e && e.message) || "" }), true);
+  } finally {
+    st.busy = false;
+    if (btn && btn.isConnected) btn.disabled = false;
+    st.paint();
+  }
+}
+
+function pmsSkillsBlock(st, h) {
+  const data = st.data, sk = data.skills || {}, inherited = sk.inherited !== false;
+  const effPacks = sk.effectivePacks || [], repoSkills = sk.repoSkills || [];
+  const installed = (st.packs && st.packs.packs) || [];
+  const curSpecs = Array.isArray(sk.override) ? sk.override : [];
+  const globalBtn = el("button", {
+    class: "btn text sm", type: "button", "data-pms-global-skills": "1",
+    onclick: () => { h.close(false); go("skills"); },
+    text: TX("project.structure.global_skills_btn"),
+  });
+  const toggle = el("div", { class: "pms-seg", role: "group", "aria-label": TX("project.structure.skills_sec") },
+    el("button", {
+      class: `mr-f${inherited ? " on" : ""}`, type: "button", "data-pms-mode": "global", "aria-pressed": String(inherited), disabled: st.busy || null,
+      onclick: ev => { if (!inherited) pmsSaveSkills(st, null, ev.currentTarget); },
+      text: TX("project.structure.skills_global"),
+    }),
+    el("button", {
+      class: `mr-f${!inherited ? " on" : ""}`, type: "button", "data-pms-mode": "custom", "aria-pressed": String(!inherited), disabled: st.busy || null,
+      onclick: ev => { if (inherited) pmsSaveSkills(st, pmsInitialOverride(data, st.packs), ev.currentTarget); },
+      text: TX("project.structure.skills_custom"),
+    }));
+
+  const body = [];
+  if (inherited) {
+    if (effPacks.length) {
+      body.push(el("div", { class: "list pms-list" }, ...effPacks.map(ep => {
+        const sub = ep.missing
+          ? TX("settings.skills.core_off")
+          : [pmsPackSub(true, ep.totalSkills, (ep.activeSkills || []).length), (ep.activeSkills || []).length ? ep.activeSkills.join(", ") : ""].filter(Boolean).join(" · ");
+        return el("div", { class: "li", "data-pms-eff-pack": ep.name },
+          el("span", { class: "lead" }, icon("spark")),
+          el("span", { class: "tx" },
+            el("div", { class: "hd", text: ep.name }),
+            el("div", { class: "sup", text: sub })));
+      })));
+    } else {
+      body.push(emptyNode(TX("project.structure.skills_none"), null, { compact: true }));
+    }
+  } else if (installed.length) {
+    for (const pack of installed) {
+      const ps = pmsPackState(pack, curSpecs);
+      const packSw = el("button", {
+        type: "button", class: "hs-sw", role: "switch", "aria-checked": String(ps.enabled), disabled: st.busy || null,
+        "aria-label": TX(ps.enabled ? "settings.skills.pack_off_aria" : "settings.skills.pack_on_aria", { name: pack.name }),
+        "data-pms-pack-sw": pack.name,
+        onclick: ev => {
+          const nextSpec = ps.enabled ? null : pmsCompactSpec(pack, pack.skills.length ? new Set(pack.skills.map(s => s.name)) : true);
+          pmsSaveSkills(st, pmsReplaceSpec(curSpecs, pack.name, nextSpec), ev.currentTarget);
+        },
+      });
+      const rows = [
+        el("div", { class: "li" },
+          el("span", { class: "lead" }, icon("spark")),
+          el("span", { class: "tx" },
+            el("div", { class: "hd", text: pack.name }),
+            el("div", { class: "sup", text: pmsPackSub(ps.enabled, ps.skills.length, ps.activeCount) })),
+          liEnd(packSw)),
+        ...ps.skills.map(s => el("div", { class: "li pms-skill", "data-pms-skill": s.name },
+          el("span", { class: "tx" },
+            el("div", { class: "hd", text: s.name }),
+            s.description ? el("div", { class: "sup", text: s.description }) : null),
+          liEnd(el("button", {
+            type: "button", class: "hs-sw", role: "switch", "aria-checked": String(s.enabled), disabled: st.busy || null,
+            "aria-label": TX(s.enabled ? "settings.skills.skill_off_aria" : "settings.skills.skill_on_aria", { name: s.name }),
+            "data-pms-skill-sw": s.name,
+            onclick: ev => {
+              const onSet = new Set(ps.skills.filter(x => x.enabled).map(x => x.name));
+              if (s.enabled) onSet.delete(s.name);
+              else onSet.add(s.name);
+              pmsSaveSkills(st, pmsReplaceSpec(curSpecs, pack.name, pmsCompactSpec(pack, onSet)), ev.currentTarget);
+            },
+          })))),
+      ];
+      body.push(el("div", { class: "list pms-list pms-pack", "data-pms-pack": pack.name }, ...rows));
+    }
+  } else {
+    body.push(emptyNode(TX("settings.skills.empty"), null, { compact: true }));
+  }
+
+  if (repoSkills.length) {
+    body.push(
+      el("div", { class: "pmv-day", text: TX("project.structure.repo_skills") }),
+      el("div", { class: "list pms-list", "data-pms-repo-skills": "1" }, ...repoSkills.map(rs => el("div", { class: "li" },
+        el("span", { class: "lead" }, icon("file")),
+        el("span", { class: "tx" },
+          el("div", { class: "hd", text: rs.name }),
+          el("div", { class: "sup", text: rs.description || rs.source }))))));
+  }
+
+  return el("section", { class: "pms-block", "data-pms-block": "skills" },
+    el("div", { class: "sec sec-act" }, el("span", { text: TX("project.structure.skills_sec") }), inherited ? globalBtn : null),
+    toggle,
+    ...body);
+}
+
+function pmsPreviewOpen(key, item, chatTarget) {
+  const title = pmsInstTitle(item);
+  const ph = fsOpen({ label: title, cls: "mid" });
+  const body = el("div", { class: "fs-body" }, emptyNode(TX("common.loading")));
+  const refine = el("button", {
+    class: "btn tonal sm", type: "button", "data-pms-refine": item.file,
+    onclick: () => { ph.close(false); pmSheetsClose(); cuAsk(TX("project.structure.refine_draft", { file: item.file }), chatTarget); },
+    text: TX("project.structure.refine_btn"),
+  });
+  ph.box.append(
+    fsHead([el("div", { class: "fs-ey", text: item.file }), el("h2", { class: "fs-t", text: title })], { close: () => ph.close() }),
+    body,
+    el("div", { class: "fs-ft row pms-prev-ft" }, refine),
+  );
+  api(`/api/project-structure/file?key=${enc(key)}&file=${enc(item.file)}`).then(res => {
+    if (!ph.box.isConnected) return;
+    clear(body).append(
+      res.truncated ? el("div", { class: "note", text: TX("project.structure.truncated") }) : null,
+      el("pre", { class: "pms-pre", text: res.content || "" }),
+    );
+  }, () => {
+    if (ph.box.isConnected) clear(body).append(emptyNode(TX("system.fe.load_failed")));
+  });
+}
+
+function pmsInstBlock(st) {
+  const data = st.data, insts = data.instructions || [], denies = data.denyRules || [];
+  const parts = [];
+  if (!insts.length && !denies.length) {
+    parts.push(emptyNode(TX("project.structure.inst_empty"), null, {
+      compact: true,
+      more: [el("button", {
+        class: "btn tonal sm", type: "button", "data-pms-create-inst": "1",
+        onclick: () => { pmSheetsClose(); cuAsk(TX("project.structure.create_draft"), data.chatTarget); },
+        text: TX("project.structure.create_inst_btn"),
+      })],
+    }));
+  } else {
+    if (insts.length) {
+      parts.push(el("div", { class: "list pms-list" }, ...insts.map(it => el("button", {
+        class: "li tap", type: "button", "data-pms-inst": it.file,
+        onclick: () => pmsPreviewOpen(st.key, it, data.chatTarget),
+      },
+      el("span", { class: "lead" }, icon("file")),
+      el("span", { class: "tx" },
+        el("div", { class: "hd", text: pmsInstTitle(it) }),
+        el("div", { class: "sup", text: [it.file, it.heading, pmsBytes(it.bytes)].filter(Boolean).join(" · ") })),
+      liEnd(icon("chev", "chev"))))));
+    }
+    if (denies.length) {
+      parts.push(
+        el("div", { class: "pmv-day", text: TX("project.structure.deny_sec", { n: denies.length }) }),
+        el("div", { class: "list pms-list", "data-pms-deny": "1" }, ...denies.map(d => el("div", { class: "li" },
+          el("span", { class: "tx" },
+            el("div", { class: "hd", text: d.reason || d.pattern }),
+            el("div", { class: "sup", text: [d.pattern, d.file].filter(Boolean).join(" · ") }))))));
+    }
+  }
+  return el("section", { class: "pms-block", "data-pms-block": "instructions" },
+    el("div", { class: "sec", text: TX("project.structure.inst_sec") }),
+    ...parts);
+}
+
+function pmsAutoBlock(data) {
+  const auto = data.automation || {}, rows = [];
+  if (auto.purpose) {
+    rows.push(el("div", { class: "li", "data-pms-purpose": "1" },
+      el("span", { class: "tx" },
+        el("div", { class: "hd", text: TX("project.desc") }),
+        el("div", { class: "sup pmv-wrap", text: auto.purpose }))));
+  }
+  for (const w of auto.watches || []) {
+    const sub = [w.every_minutes ? pmEvery(w.every_minutes) : "", w.paused ? TX("project.paused") : ""].filter(Boolean).join(" · ");
+    rows.push(el("div", { class: "li", "data-pms-watch": w.id },
+      el("span", { class: "tx" },
+        el("div", { class: "hd", text: w.name || w.id }),
+        sub ? el("div", { class: "sup", text: sub }) : null),
+      liEnd(el("span", { class: "tag", text: TX("project.sec.watch") }))));
+  }
+  for (const s of auto.schedules || []) {
+    const sub = [s.every_minutes ? pmEvery(s.every_minutes) : (s.at ? kstStamp(s.at) : ""), s.paused ? TX("project.paused") : ""].filter(Boolean).join(" · ");
+    rows.push(el("div", { class: "li", "data-pms-sched": s.id },
+      el("span", { class: "tx" },
+        el("div", { class: "hd", text: pmRoutineName(s) }),
+        sub ? el("div", { class: "sup", text: sub }) : null),
+      liEnd(el("span", { class: "tag", text: TX("common.schedule") }))));
+  }
+  return el("section", { class: "pms-block", "data-pms-block": "automation" },
+    el("div", { class: "sec", text: TX("project.structure.auto_sec") }),
+    rows.length ? el("div", { class: "list pms-list" }, ...rows) : emptyNode(TX("project.structure.auto_empty"), null, { compact: true }));
+}
+
+function pmStructOpen() {
+  const key = pmKey();
+  const p = pmProject();
+  if (!key) return;
+  const st = { key, data: null, packs: null, fail: false, busy: false, paint: () => {} };
+  let untrack = () => {};
+  const h = fsOpen({ cls: "pdv", labelledby: "pdv-t", onClose: () => untrack() });
+  const load = async () => {
+    st.fail = false;
+    st.paint();
+    const [sr, pr] = await Promise.allSettled([
+      api(`/api/project-structure?key=${enc(key)}`),
+      api("/api/skill-packs"),
+    ]);
+    if (!h.box.isConnected) return;
+    if (sr.status === "fulfilled") {
+      st.data = sr.value;
+      st.packs = pr.status === "fulfilled" ? pr.value : null;
+      st.fail = false;
+    } else {
+      st.fail = true;
+    }
+    st.paint();
+  };
+  st.paint = () => {
+    if (!h.box.isConnected) return;
+    const sub = (st.data && st.data.title) || (p ? prjTitle(p) : "");
+    const content = st.data
+      ? el("div", { class: "pdv-stack pms-stack", "data-pms-root": "1" },
+        pmsExecBlock(st.data),
+        pmsSkillsBlock(st, h),
+        pmsInstBlock(st),
+        pmsAutoBlock(st.data))
+      : st.fail
+        ? emptyNode(TX("system.load_failed"), load)
+        : emptyNode(TX("common.loading"));
+    clear(h.box).append(
+      el("div", { class: "pdv-hd" },
+        el("button", { class: "ib pdv-back", type: "button", "data-k": "back", "aria-label": TX("common.back"), title: TX("project.back_to"), onclick: () => h.close() }, icon("back")),
+        el("div", { class: "pdv-tt" }, el("h2", { class: "pdv-t", id: "pdv-t", text: TX("project.structure.btn") }), el("div", { class: "pdv-ey", text: sub }))),
+      el("div", { class: "fs-body pdv-body" }, content));
+  };
+  untrack = pmTrackSheet({ h, paint: () => st.paint() });
+  load();
 }
 
 /* ---------- models ---------- */
@@ -12968,6 +13325,21 @@ function devicesRow(row) {
   return row("desktop", TX("connect.dev.title"), TX("connect.dev.count", { n: DEV.items.length }), () => go("devices"));
 }
 
+const WA_MODES = [["tailscale", "Tailscale"], ["cloudflare", "Cloudflare"], ["local", TX("connect.wa.local")]];
+const WA = { data: null, draft: null, fail: "", asked: false, advOpen: false };
+const waLabel = m => (WA_MODES.find(x => x[0] === m) || [m, m])[1];
+async function loadWebAccess() {
+  WA.asked = true;
+  try { WA.data = await api("/api/web-access"); WA.fail = ""; } catch (e) { WA.data = null; WA.fail = e.message; }
+  if (WA.data && !WA.draft && typeof waReset === "function") waReset();
+  if (current === "webaccess" && typeof renderWebAccess === "function") renderWebAccess();
+  if (inSettings()) renderSettings();
+}
+function waReload() { WA.draft = null; loadWebAccess(); }
+function webAccessRow(row) {
+  return row("open", TX("connect.wa.title"), WA.data ? waLabel(WA.data.mode) : "", () => go("webaccess"));
+}
+
 /* ---------- the rows these pages share ---------- */
 const stSec = title => el("div", { class: "sec", text: title });
 const stList = (...rows) => el("div", { class: "list" }, ...rows.filter(Boolean));
@@ -13059,6 +13431,7 @@ function settingsList(go) {
     stSec(TX("settings.sec.system")), stList(
       stRow("download", TX("settings.page.update"), stUpdateSub(), () => go("update"), updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined),
       stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => go("runtime"), hvNew() ? stTag(TX("settings.tag.new_version")) : undefined),
+      stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => go("skills")),
       stRow("harness", TX("common.system"), "", () => go("harness"))),
   ];
   return nodes;
@@ -15001,29 +15374,234 @@ function msAdvanced(attr, open, body, label = TX("connect.manual")) {
   return d;
 }
 
+// 설정 → 스킬 팩: manages installed skill packs and per-skill activation (hub/skill-packs-api.ts: GET/PUT /api/skill-packs,
+// DELETE /api/skill-packs/:name). Lazy-loaded via APP_CHUNKS.skills; supports deep-link #skills/<packName>.
+const SKP = { data: null, fail: "", loading: false, open: "" };
+
+function skpRoute(tgt) { SKP.open = tgt ? String(tgt) : ""; }
+function skpHash() { return SKP.open ? `skills/${enc(SKP.open)}` : ""; }
+function skpBack() {
+  if (!SKP.open) return false;
+  SKP.open = "";
+  routeReplace("skills");
+  renderSkills();
+  return true;
+}
+function skillsEnter(tgt) {
+  SKP.open = tgt ? String(tgt) : "";
+  renderSkills();
+  loadSkills();
+}
+screenHooks("skills", { route: skpRoute, hash: skpHash, enter: skillsEnter, back: skpBack });
+
+const skpSpecName = spec => (typeof spec === "string" ? spec.trim() : String((spec && spec.pack) || "").trim());
+
+// Compact PUT /api/skill-packs spec for one pack:
+// all on -> "<name>", none on -> null (removed), <= half on -> { pack, only }, > half on -> { pack, disabled }.
+function skpBuildSpec(pack, onNames) {
+  const total = pack.skills.length;
+  if (!total) return onNames === true ? pack.name : null;
+  const set = new Set(onNames);
+  const on = pack.skills.map(s => s.name).filter(n => set.has(n));
+  if (!on.length) return null;
+  if (on.length === total) return pack.name;
+  if (on.length <= total / 2) return { pack: pack.name, only: on };
+  return { pack: pack.name, disabled: pack.skills.map(s => s.name).filter(n => !set.has(n)) };
+}
+
+function skpNextActive(packName, nextSpec) {
+  const cur = (SKP.data && Array.isArray(SKP.data.active)) ? SKP.data.active : [];
+  const out = [];
+  let placed = false;
+  for (const item of cur) {
+    if (skpSpecName(item) === packName) {
+      if (nextSpec && !placed) { out.push(nextSpec); placed = true; }
+    } else {
+      out.push(item);
+    }
+  }
+  if (nextSpec && !placed) out.push(nextSpec);
+  return out;
+}
+
+function skpPackSub(p) {
+  if (!p.enabled) return TX("settings.skills.off");
+  if (!p.skills.length) return TX("settings.skills.on");
+  if (p.activeSkills.length === p.skills.length) return TX("settings.skills.all_on", { n: p.skills.length });
+  return TX("settings.skills.part_on", { total: p.skills.length, on: p.activeSkills.length });
+}
+
+function skpSourceLine(src) {
+  if (!src || typeof src !== "object") return "";
+  return [src.repo || src.url || src.from, src.version || src.ref, src.license]
+    .filter(v => typeof v === "string" && v.trim())
+    .map(v => v.trim())
+    .join(" · ");
+}
+
+async function loadSkills() {
+  SKP.loading = true;
+  try {
+    SKP.data = await api("/api/skill-packs");
+    SKP.fail = "";
+  } catch (e) {
+    SKP.fail = (e && e.message) || TX("settings.skills.load_failed");
+  } finally {
+    SKP.loading = false;
+  }
+  if (current === "skills") renderSkills();
+}
+
+async function skpSave(nextActive, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    SKP.data = await api("/api/skill-packs", "PUT", { active: nextActive });
+    SKP.fail = "";
+    renderSkills();
+  } catch (e) {
+    toast((e && e.message) || TX("settings.skills.save_failed"), true);
+  } finally {
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
+}
+
+function skpTogglePack(pack, btn) {
+  const spec = pack.enabled ? null : (pack.skills.length ? skpBuildSpec(pack, pack.skills.map(s => s.name)) : pack.name);
+  return skpSave(skpNextActive(pack.name, spec), btn);
+}
+
+function skpToggleSkill(pack, skill, btn) {
+  const cur = new Set(pack.skills.filter(s => s.enabled).map(s => s.name));
+  if (skill.enabled) cur.delete(skill.name);
+  else cur.add(skill.name);
+  const spec = skpBuildSpec(pack, [...cur]);
+  return skpSave(skpNextActive(pack.name, spec), btn);
+}
+
+function skpSetAll(pack, on, btn) {
+  const spec = on ? (pack.skills.length ? skpBuildSpec(pack, pack.skills.map(s => s.name)) : pack.name) : null;
+  return skpSave(skpNextActive(pack.name, spec), btn);
+}
+
+function skpOpen(name) {
+  SKP.open = name;
+  routeReplace(skpHash());
+  renderSkills();
+  const views = $("#views");
+  if (views) views.scrollTop = 0;
+}
+
+function skpNotesOpen(pack) {
+  const title = TX("settings.skills.notes_title", { name: pack.name });
+  const h = fsOpen({ label: title, cls: "mid" });
+  h.box.append(
+    fsHead([el("div", { class: "fs-t", text: title })], { close: () => h.close() }),
+    el("div", { class: "fs-body" }, el("pre", { class: "skp-pre", text: pack.adaptNotes || "" })),
+  );
+}
+
+async function skpDelete(pack, btn) {
+  if (!(await ask(TX("settings.skills.del_title", { name: pack.name }), TX("settings.skills.del_body", { name: pack.name }), TX("common.delete"), true))) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/skill-packs/${enc(pack.name)}`, "DELETE");
+    SKP.data = res;
+    const target = $("#skills").querySelector("[data-skp-detail]") || $("#skills").querySelector(`[data-pack="${CSS.escape(pack.name)}"]`);
+    toast(TX("settings.skills.deleted", { name: pack.name }));
+    if (target) await motionGone(target);
+    SKP.open = "";
+    routeReplace("skills");
+    renderSkills();
+  } catch (e) {
+    toast((e && e.message) || TX("settings.skills.save_failed"), true);
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
+}
+
+function skpCoreRow(core) {
+  const on = !!(core && core.installed);
+  const tip = core && core.commit ? `dotz-core · ${core.commit}` : "dotz-core";
+  return stList(el("div", { class: "li", "data-skp-core": "1", title: tip },
+    el("span", { class: "lead" }, icon("check")),
+    el("span", { class: "tx" },
+      el("div", { class: "hd", text: TX("settings.skills.core_title") }),
+      el("div", { class: "sup", text: TX(on ? "settings.skills.core_on" : "settings.skills.core_off") })),
+    liEnd(el("span", { class: `tag ${on ? "ok" : "off"}`, text: TX(on ? "system.fmt.on" : "system.fmt.off") }))));
+}
+
+function skpPackRow(pack) {
+  const row = el("div", { class: "li tap", role: "button", tabindex: "0", "data-pack": pack.name, onclick: () => skpOpen(pack.name), onkeydown: ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === row) { ev.preventDefault(); skpOpen(pack.name); } } },
+    el("span", { class: "lead" }, icon("spark")),
+    el("span", { class: "tx" },
+      el("div", { class: "hd", text: pack.name }),
+      el("div", { class: "sup", text: skpPackSub(pack) })),
+    liEnd(
+      el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(pack.enabled), "aria-label": TX(pack.enabled ? "settings.skills.pack_off_aria" : "settings.skills.pack_on_aria", { name: pack.name }), "data-pack-sw": pack.name, onclick: ev => { ev.stopPropagation(); skpTogglePack(pack, ev.currentTarget); } }),
+      icon("chev", "chev")));
+  return row;
+}
+
+function skpDetailNodes(pack) {
+  const srcLine = skpSourceLine(pack.source);
+  const allOn = pack.enabled && (!pack.skills.length || pack.activeSkills.length === pack.skills.length);
+  const allOff = !pack.enabled;
+  const bar = el("div", { class: "skp-bar" },
+    el("button", { type: "button", class: "btn tonal sm", "data-skp-back": "1", onclick: () => skpBack() }, icon("back"), TX("settings.skills.back")));
+  const head = el("div", { class: "card skp-head", "data-skp-detail": pack.name },
+    el("div", { class: "skp-title" },
+      el("span", { class: "skp-name", text: pack.name }),
+      el("span", { class: `tag ${pack.enabled ? "ok" : "off"}`, text: skpPackSub(pack) })),
+    srcLine ? el("div", { class: "sup", text: srcLine }) : null,
+    el("div", { class: "dcs-acts" },
+      el("button", { type: "button", class: "btn tonal sm", "data-skp-all": "on", disabled: allOn ? true : null, onclick: ev => skpSetAll(pack, true, ev.currentTarget), text: TX("settings.skills.all_enable") }),
+      el("button", { type: "button", class: "btn tonal sm", "data-skp-all": "off", disabled: allOff ? true : null, onclick: ev => skpSetAll(pack, false, ev.currentTarget), text: TX("settings.skills.all_disable") }),
+      pack.adaptNotes ? el("button", { type: "button", class: "btn tonal sm", "data-skp-notes": "1", onclick: () => skpNotesOpen(pack), text: TX("settings.skills.view_notes") }) : null,
+      el("button", { type: "button", class: "btn danger sm", "data-skp-del": "1", onclick: ev => skpDelete(pack, ev.currentTarget), text: TX("settings.skills.delete") })));
+  const skillsSec = stSec(TX("settings.skills.list_sec", { n: pack.skills.length }));
+  const skillsList = pack.skills.length
+    ? stList(...pack.skills.map(s => el("div", { class: "li", "data-skill": s.name },
+      el("span", { class: "tx" },
+        el("div", { class: "hd", text: s.name }),
+        s.description ? el("div", { class: "sup", text: s.description }) : null),
+      liEnd(el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(s.enabled), "aria-label": TX(s.enabled ? "settings.skills.skill_off_aria" : "settings.skills.skill_on_aria", { name: s.name }), "data-skill-sw": s.name, onclick: ev => skpToggleSkill(pack, s, ev.currentTarget) })))))
+    : emptyNode(TX("settings.skills.no_skills"));
+  return [bar, head, skillsSec, skillsList];
+}
+
+function renderSkills() {
+  const box = $("#skills");
+  if (!box) return;
+  if (!SKP.data) {
+    clear(box).append(SKP.fail ? emptyNode(SKP.fail, loadSkills) : emptyNode(TX("common.loading")));
+    return;
+  }
+  const packs = SKP.data.packs || [];
+  if (SKP.open) {
+    const found = packs.find(p => p.name === SKP.open);
+    if (found) {
+      clear(box).append(...skpDetailNodes(found));
+      return;
+    }
+    SKP.open = "";
+    routeReplace("skills");
+  }
+  clear(box).append(
+    skpCoreRow(SKP.data.dotzCore),
+    stSec(TX("settings.skills.installed")),
+    packs.length ? stList(...packs.map(skpPackRow)) : emptyNode(TX("settings.skills.empty")));
+}
+
 // 설정 → 웹 접속: how the web app is reached (GET/PUT /api/web-access, hub/web-access.ts; POST /api/web-access/onboard,
 // hub/routes.ts). Tailscale is the default and keeps the plain PUT; Cloudflare and 이 컴퓨터만 start the onboarding flow.
 // The manual hostname/team/aud/token and the tunnel status live in the closed "직접 입력" disclosure.
-const WA_MODES = [["tailscale", "Tailscale"], ["cloudflare", "Cloudflare"], ["local", TX("connect.wa.local")]];
 const WA_HELP = {
   tailscale: TX("connect.wa.tailscale_sub"),
   cloudflare: TX("connect.wa.cloudflare_sub"),
   local: TX("connect.wa.local_sub")
 };
-const WA = { data: null, draft: null, fail: "", asked: false, advOpen: false };
-const waLabel = m => (WA_MODES.find(x => x[0] === m) || [m, m])[1];
 
 function webAccessEnter() { loadWebAccess(); loadOnboarding("web-access"); }
 screenHooks("webaccess", { enter: webAccessEnter });
-async function loadWebAccess() {
-  WA.asked = true;
-  try { WA.data = await api("/api/web-access"); WA.fail = ""; } catch (e) { WA.data = null; WA.fail = e.message; }
-  if (WA.data && !WA.draft) waReset();
-  if (current === "webaccess") renderWebAccess();
-  if (inSettings()) renderSettings();
-}
-// A finished setup flow (25-settings-onboarding.js obAfterDone): drop the draft so the reload draws the new state.
-function waReload() { WA.draft = null; loadWebAccess(); }
 function waReset() {
   const d = WA.data;
   WA.draft = { mode: d.mode, hostname: d.hostname, team: d.team, aud: d.aud, token: "" };
@@ -15031,9 +15609,6 @@ function waReset() {
 function waDirty() {
   const d = WA.data, f = WA.draft;
   return !!d && !!f && (f.hostname.trim() !== d.hostname || f.team.trim() !== d.team || f.aud.trim() !== d.aud || f.token.trim() !== "");
-}
-function webAccessRow(row) {
-  return row("open", TX("connect.wa.title"), WA.data ? waLabel(WA.data.mode) : "", () => go("webaccess"));
 }
 
 function waTunnel(d) {
@@ -15517,12 +16092,16 @@ function pjField(label, f, fmt) {
 function hProjCard(p) {
   const tone = statusTone(p.status), s = p.setup;
   const feat = [p.features.length ? TX("system.pj.feat", { n: p.features.length, names: `${p.features.slice(0, 3).map(f => f.name).join(", ")}${p.features.length > 3 ? " …" : ""}` }) : "", p.deny.length ? TX("system.pj.deny", { n: p.deny.length }) : ""].filter(Boolean).join(" · ");
+  const diffs = PJ_ROWS.filter(([, key]) => p.fields[key] && p.fields[key].source === "project");
+  const fields = diffs.length
+    ? el("div", { class: "pj-fs" }, ...diffs.map(([label, key, fmt]) => pjField(label, p.fields[key], fmt)))
+    : el("div", { class: "pj-fs" }, el("div", { class: "tx dim", text: TX("system.pj.using_global") }));
   const b = el("div", { class: `pj-card${p.overrides ? " diff" : ""}`, role: "button", tabindex: "0", "aria-label": TX("system.pj.open_map", { name: p.name }) },
     el("div", { class: "pj-top" }, el("span", { class: `dot ${tone}` }), el("span", { class: "pj-nm", text: p.name }), el("span", { class: `tag ${tone}`, text: p.status_text }),
       p.overrides ? el("span", { class: "bd m", title: TX("system.pj.diff_tip"), text: TX("system.pj.diff_n", { n: p.overrides }) }) : el("span", { class: "pj-g", text: TX("system.pj.all_global") })),
     el("div", { class: "pj-chs" }, ...p.channels.map(c => el("span", { class: "pj-tg", title: `${c.kind_text}: ${c.name}` }, `#${c.name}`, el("span", { class: "kd", text: c.kind_text })))),
     pathCopy(p.cwd, "pj-cwd"),
-    el("div", { class: "pj-fs" }, ...PJ_ROWS.map(([label, key, fmt]) => pjField(label, p.fields[key], fmt))),
+    fields,
     el("div", { class: "pj-sc" }, el("div", { class: "cl", text: TX("system.pj.files") }),
       p.files.length ? el("div", { class: "pj-chs" }, ...p.files.map(f => el("span", { class: "pj-tg", title: f.dir ? f.name : `${TX("system.pj.file_tip", { name: f.name, bytes: num(f.bytes), at: kstStamp(f.modified) })}${f.heading ? ` · ${f.heading}` : ""}` }, f.name, f.dir ? null : el("span", { class: "kd", text: pjSize(f.bytes) })))) : el("div", { class: "tx dim", text: TX("system.pj.none") })),
     el("div", { class: "pj-sc" }, el("div", { class: "cl", text: TX("system.pj.channel") }),
@@ -16097,21 +16676,19 @@ const FC_STR = { enforced: TX("system.str.enforced"), advisory: TX("system.str.a
 // and sit in one folded "이 하네스에선 꺼짐" group at the end of the list.
 function fcSplit(c) { if (c && !c.off) { c.off = c.features.filter(f => f.inactive); c.features = c.features.filter(f => !f.inactive); } return c; }
 const fcHarness = () => (FC && FC.harness ? FC.harness.name : TX("system.harness"));
-const fcFormLabel = form => (form === "확장" ? TX("system.ext.label", { name: fcHarness() }) : form);
-const FC_NOTE = {
-  "글 지시": TX("system.fcnote.instr"),
-  "차단 명령": TX("system.fcnote.deny"),
-  "기능 폴더": TX("system.fcnote.folder"),
-  "스킬": TX("system.fcnote.skill"),
-  "확장": TX("system.fcnote.ext"),
-  "예약": TX("system.fcnote.schedule"),
-  "모니터링": TX("system.fcnote.monitor"),
-  "작업 채널 설정": TX("system.fcnote.channel"),
-  "게이트웨이 기능": TX("system.fcnote.gateway"),
-  "외부 연동": TX("system.fcnote.external"),
-  "웹 맞춤": TX("system.fcnote.web"),
+const FC_FORM_FOLDER = "기능 폴더";
+const FC_GROUPS = [
+  { id: "rules", title: TX("system.fgrp.rules"), note: TX("system.fgrp.rules_note"), forms: new Set(["차단 명령", "글 지시", "Blocked command", "Text instruction"]) },
+  { id: "skills", title: TX("system.fgrp.skills"), note: TX("system.fgrp.skills_note"), forms: new Set(["스킬", FC_FORM_FOLDER, "확장", "Skill", "Feature folder", "Extension"]) },
+  { id: "auto", title: TX("system.fgrp.auto"), note: TX("system.fgrp.auto_note"), forms: new Set(["예약", "모니터링", "작업 채널 설정", "Schedule", "Monitoring", "Work channel setup"]) },
+];
+const FC_NOTE = Object.fromEntries(FC_GROUPS.map(g => [g.id, g.note]));
+const FC_OTHER_FORMS = new Set(["게이트웨이 기능", "외부 연동", "웹 맞춤", "Gateway feature", "External integration", "Web custom"]);
+const fcGroupOf = form => {
+  for (const g of FC_GROUPS) if (g.forms.has(form)) return g.id;
+  return FC_OTHER_FORMS.has(form) ? "__other" : "__other";
 };
-const fcNote = form => (form === "확장" && FC && FC.harness ? TX("system.ext.note", { name: fcHarness(), dirs: [TX("system.ext.default"), ...FC.harness.dirs].join(", ") }) : FC_NOTE[form] || "");
+let fcShowOther = false;
 const FC_FILE_NODE = { "RULES.md": "rules", "LESSONS.md": "lessons", "identity/IDENTITY.md": "identity" };
 const fcOf = id => (FC ? FC.features.filter(f => f.stage === id) : []);
 const fcDupText = f => (f.dup && f.dup.length ? TX(f.strength === "advisory" ? "system.dup.code" : "system.dup.text", { names: f.dup.map(d => d.name).join(", ") }) : "");
@@ -16129,7 +16706,7 @@ function fcBadges(ids, compact) {
 // (~/.dotz/features/<id>/ with the same id), and the switch offers the shipped repo file as an explicit second choice.
 const fcCfgKey = f => (/config\.json:([\w.]+)/.exec(f.source.label) || [])[1];
 const fcDirId = f => (/features\/([^/]+)\/feature\.md$/.exec(f.source.label) || [])[1];
-const fcCanToggle = f => f.toggleable || (hOrigin() && f.form === "기능 폴더" && !!fcDirId(f));
+const fcCanToggle = f => f.toggleable || (hOrigin() && f.form === FC_FORM_FOLDER && !!fcDirId(f));
 function fcScopeOf(f) {
   const key = fcCfgKey(f), dir = fcDirId(f);
   if (key) return { kind: "personal", where: `config.json:${key}` };
@@ -16168,8 +16745,9 @@ function fcSwitch(f) {
   return el("span", { class: "fc-sw" }, tag, sent, sw);
 }
 
-// A card opens the harness node it works in; text rules open their file editor at the line.
+// A card opens the harness node it works in; pack skills jump straight to their skill pack, and text rules open their file editor at the line.
 function fcOpenFeature(f) {
+  if (f.pack) { go("skills", f.pack); return; }
   const node = FC_FILE_NODE[f.source.file];
   if (node && f.source.line) openHSheet(node, { line: f.source.line, feature: f.id });
   else openHSheet(f.stage, { feature: f.id });
@@ -16184,19 +16762,16 @@ function fcShown(f) {
 }
 
 function fcCard(f) {
-  const node = hNode(f.stage), dup = fcDupText(f), sh = fcShown(f);
+  const sh = fcShown(f);
+  const badge = f.inactive
+    ? el("span", { class: "tag", title: TX("system.ext.not_loaded_tip", { name: fcHarness() }), text: TX("system.ext.not_loaded") })
+    : !f.enabled
+      ? el("span", { class: "tag off", text: TX("system.state.off") })
+      : el("span", { class: `tag st ${f.strength}`, title: f.strength === "enforced" ? TX("system.str.enforced_tip") : TX("system.str.advisory_tip"), text: FC_STR[f.strength] });
   const c = el("div", { class: `fc-card ${f.strength}${f.enabled ? "" : " off"}`, tabindex: "0", role: "button", "aria-label": `${sh.name}: ${sh.what}`, ...(sh.tip ? { title: sh.tip } : {}) },
     el("div", { class: "top" }, el("span", { class: "nm", text: sh.name }), fcCanToggle(f) ? fcSwitch(f) : null),
     sh.what ? el("div", { class: "wh", text: sh.what }) : null,
-    el("div", { class: "fc-tags" },
-      f.inactive ? el("span", { class: "tag", title: TX("system.ext.not_loaded_tip", { name: fcHarness() }), text: TX("system.ext.not_loaded") }) : el("span", { class: `tag st ${f.strength}`, title: f.strength === "enforced" ? TX("system.str.enforced_tip") : TX("system.str.advisory_tip"), text: FC_STR[f.strength] }),
-      el("span", { class: "tag", text: f.trigger }),
-      hOrigin() && f.origin ? el("span", { class: `tag${f.origin === "personal" ? " pri" : ""}`, title: f.origin === "personal" ? TX("system.origin.personal_tip") : TX("system.origin.shipped_tip"), text: FC_ORIGIN[f.origin] }) : null,
-      node ? el("span", { class: "tag", text: node.label.replace(/\s*\(.*\)$/, "") }) : null,
-      !f.enabled && !f.inactive ? el("span", { class: "tag", text: TX("system.state.off") }) : null,
-      dup ? el("span", { class: "tag warn", title: dup, text: TX("system.dup.tag") }) : null),
-    dup ? el("div", { class: "dup", text: dup }) : null,
-    el("div", { class: "src", text: [f.source.label, f.added ? TX("system.src.added", { added: f.added }) : "", f.lastRun ? TX("system.src.last", { at: kstStamp(f.lastRun) }) : ""].filter(Boolean).join(" · ") }));
+    el("div", { class: "fc-tags" }, badge));
   c.addEventListener("click", () => fcOpenFeature(f));
   c.addEventListener("keydown", ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === c) { ev.preventDefault(); fcOpenFeature(f); } });
   return c;
@@ -16204,25 +16779,46 @@ function fcCard(f) {
 
 const fcMatch = f => {
   const q = fcFilter.q.trim().toLowerCase();
-  return (!fcFilter.form || f.form === fcFilter.form) && (!fcFilter.strength || f.strength === fcFilter.strength) && (!fcFilter.trigger || f.trigger === fcFilter.trigger) && (!fcFilter.origin || FC_ORIGIN[f.origin] === fcFilter.origin)
+  return (!fcFilter.strength || f.strength === fcFilter.strength)
     && (!q || `${f.name} ${f.what} ${f.summary || ""} ${f.source.label} ${f.trigger} ${f.form} ${f.extra || ""}`.toLowerCase().includes(q));
 };
 
+function fcAppendGroup(id, title, note, items, filtering) {
+  const fe = items.filter(f => f.strength === "enforced").length, shut = !filtering && fcCollapsed.has(id);
+  const head = el("button", { type: "button", class: "fc-gh", "aria-expanded": String(!shut), "data-fc-grp": id }, icon("drop"), el("span", { text: title }), el("span", { class: "tag", text: TX("system.n_items", { n: items.length }) }),
+    el("span", { class: "sup", text: TX("system.fsum", { e: fe, a: items.length - fe }) }), note ? el("div", { class: "note", text: note }) : null);
+  head.addEventListener("click", () => { if (filtering) return; if (fcCollapsed.has(id)) fcCollapsed.delete(id); else fcCollapsed.add(id); fcPaintList(); });
+  fcList.append(head);
+  if (!shut) fcList.append(el("div", { class: "fc-grid" }, ...items.map(fcCard)));
+}
+
 function fcPaintList() {
-  const all = FC.features, hit = all.filter(fcMatch), filtering = !!(fcFilter.q.trim() || fcFilter.form || fcFilter.strength || fcFilter.trigger || fcFilter.origin);
-  const e = hit.filter(f => f.strength === "enforced").length;
-  fcCount.textContent = TX(filtering ? "system.fcount.hit" : "system.fcount.all", { hit: hit.length, n: all.length, e, a: hit.length - e });
+  const all = FC.features, hit = all.filter(fcMatch);
+  const searching = !!fcFilter.q.trim(), filtering = !!(searching || fcFilter.strength), showOther = searching || fcShowOther;
+  const byGrp = new Map(FC_GROUPS.map(g => [g.id, []]));
+  const other = [];
+  for (const f of hit) {
+    const gid = fcGroupOf(f.form);
+    if (byGrp.has(gid)) byGrp.get(gid).push(f);
+    else other.push(f);
+  }
+  const visible = showOther ? hit : hit.filter(f => byGrp.has(fcGroupOf(f.form)));
+  const e = visible.filter(f => f.strength === "enforced").length;
+  fcCount.textContent = TX(filtering || (!showOther && other.length) ? "system.fcount.hit" : "system.fcount.all", { hit: visible.length, n: all.length, e, a: visible.length - e });
   clear(fcList);
-  if (!hit.length) { fcList.append(emptyNode(TX("system.fnone"))); return; }
-  for (const form of FC.forms) {
-    const items = hit.filter(f => f.form === form);
-    if (!items.length) continue;
-    const fe = items.filter(f => f.strength === "enforced").length, shut = !filtering && fcCollapsed.has(form);
-    const head = el("button", { type: "button", class: "fc-gh", "aria-expanded": String(!shut) }, icon("drop"), el("span", { text: fcFormLabel(form) }), el("span", { class: "tag", text: TX("system.n_items", { n: items.length }) }),
-      el("span", { class: "sup", text: TX("system.fsum", { e: fe, a: items.length - fe }) }), el("div", { class: "note", text: fcNote(form) }));
-    head.addEventListener("click", () => { if (filtering) return; if (fcCollapsed.has(form)) fcCollapsed.delete(form); else fcCollapsed.add(form); fcPaintList(); });
-    fcList.append(head);
-    if (!shut) fcList.append(el("div", { class: "fc-grid" }, ...items.map(fcCard)));
+  if (!visible.length && !other.length) { fcList.append(emptyNode(TX("system.fnone"))); return; }
+  for (const g of FC_GROUPS) {
+    const items = byGrp.get(g.id);
+    if (items.length) fcAppendGroup(g.id, g.title, g.note, items, filtering);
+  }
+  if (!visible.length && other.length && !showOther) fcList.append(emptyNode(TX("system.fnone")));
+  if (other.length) {
+    if (showOther) {
+      fcAppendGroup("__other", TX("system.fgrp.other"), TX("system.fgrp.other_note"), other, filtering);
+      if (!searching) fcList.append(el("button", { type: "button", class: "btn text sm fc-more", "data-fc-more": "hide", text: TX("system.fgrp.more_hide"), onclick: () => { fcShowOther = false; fcPaintList(); } }));
+    } else {
+      fcList.append(el("button", { type: "button", class: "btn text sm fc-more", "data-fc-more": "show", text: TX("system.fgrp.more_show", { n: other.length }), onclick: () => { fcShowOther = true; fcPaintList(); } }));
+    }
   }
   const off = (FC.off || []).filter(fcMatch);
   if (off.length) {
@@ -16234,12 +16830,10 @@ function fcPaintList() {
   }
 }
 
-// The 기능 목록 shell (search + filters) is built once so typing is not interrupted by the 15 s refresh; only the list repaints.
+// The 기능 목록 shell (search + strength filter) is built once so typing is not interrupted by the 15 s refresh; only the list repaints.
 function fcBuild(box) {
   const q = el("input", { class: "fi", type: "text", autocomplete: "off", spellcheck: "false", placeholder: TX("system.fsearch.ph"), "aria-label": TX("system.fsearch.aria"), value: fcFilter.q });
   q.addEventListener("input", () => { fcFilter.q = q.value; fcPaintList(); });
-  const pick = (key, label, options) => selectButton({ label, items: () => [{ value: "", label: TX("system.view.all") }, ...options().map(v => ({ value: v, label: v }))], value: fcFilter[key],
-    text: v => v || TX("system.view.all"), frame: t => `${label}: ${t}`, onPick: v => { fcFilter[key] = v; fcPaintList(); } });
   const seg = el("div", { class: "seg", role: "group", "aria-label": TX("system.fstrength.aria") });
   for (const [v, t] of [["", TX("system.view.all")], ["enforced", TX("system.str.enforced")], ["advisory", TX("system.str.advisory")]]) {
     const b = el("button", { type: "button", class: fcFilter.strength === v ? "on" : "", text: t });
@@ -16250,7 +16844,7 @@ function fcBuild(box) {
   fcList = el("div");
   box.append(el("div", { class: "sec", text: TX("system.flist") }),
     el("div", { class: "sup", text: TX("system.flist.sup") }),
-    el("div", { class: "fc-bar" }, q, pick("form", TX("system.pick.form"), () => FC.forms), pick("trigger", TX("system.pick.trigger"), () => FC.triggers), hOrigin() ? pick("origin", TX("system.pick.origin"), () => Object.values(FC_ORIGIN)) : null, seg), fcCount, fcList);
+    el("div", { class: "fc-bar" }, q, seg), fcCount, fcList);
 }
 
 function renderFeatures() {
@@ -16260,7 +16854,6 @@ function renderFeatures() {
   const sig = JSON.stringify(FC.features) + (HG ? HG.nodes.map(n => n.label).join("") : "") + (hOrigin() ? "o" : "");
   if (sig === fcSig && box.firstChild) return;
   fcDrawn(sig);
-  if (!hOrigin()) fcFilter.origin = "";
   if (fcOrig !== hOrigin()) { fcOrig = hOrigin(); clear(box); }
   if (!box.firstChild) fcBuild(box);
   fcPaintList();
@@ -16273,10 +16866,16 @@ function fcSheetSection(n, focusId) {
   const e = list.filter(f => f.strength === "enforced").length;
   const rows = list.map(f => {
     const dup = fcDupText(f), jump = !!(n.file && f.source.file && f.source.line), sh = fcShown(f);
+    const meta = [f.trigger, f.source.label, f.added ? TX("system.src.added", { added: f.added }) : "", f.lastRun ? TX("system.src.last", { at: kstStamp(f.lastRun) }) : ""].filter(Boolean).join(" · ");
     const r = el("div", { class: `hs-ft ${f.strength}${jump ? " go" : ""}${f.id === focusId ? " on" : ""}`, "data-fid": f.id, ...(sh.tip ? { title: sh.tip } : {}) },
-      el("div", { class: "top" }, el("span", { class: `tag st ${f.strength}`, text: FC_STR[f.strength] }), hOrigin() && hOwn(f) ? el("span", { class: "tag m", text: TX("system.mark.mine_feat") }) : null, el("span", { class: "nm", text: sh.name }), fcCanToggle(f) ? fcSwitch(f) : null),
+      el("div", { class: "top" },
+        el("span", { class: `tag st ${f.strength}`, text: FC_STR[f.strength] }),
+        hOrigin() && f.origin ? el("span", { class: `tag${f.origin === "personal" ? " pri" : ""}`, title: f.origin === "personal" ? TX("system.origin.personal_tip") : TX("system.origin.shipped_tip"), text: FC_ORIGIN[f.origin] }) : null,
+        hOrigin() && hOwn(f) ? el("span", { class: "tag m", text: TX("system.mark.mine_feat") }) : null,
+        el("span", { class: "nm", text: sh.name }),
+        fcCanToggle(f) ? fcSwitch(f) : null),
       sh.what ? el("div", { class: "wh", text: sh.what }) : null,
-      el("div", { class: "src", text: `${f.trigger} · ${f.source.label}` }),
+      el("div", { class: "src", text: meta }),
       dup ? el("div", { class: "dup", text: dup }) : null);
     if (jump) r.addEventListener("click", () => hGoto && hGoto(f.source.line));
     return r;
@@ -17768,7 +18367,7 @@ async function mbRun(keys, action, quiet = false, btn = null, held = null) {
   else if (!quiet && unsynced.length) toast(res.length < 2 ? unsynced[0].note : unsynced.length === res.length ? TX("mail.unsynced_all_n", { n: res.length }) : TX("mail.unsynced_n", { total: res.length, n: unsynced.length }), false, back);
   else if (!quiet && done.length && MB_DONE[action]) toast(MB_DONE[action](done.length), false, back);
   if (legacy) for (const t of done) pqUnbind(t);
-  const listed = convLoad();
+  const listed = todo.some(pqPc) ? pqLoad() : convLoad();
   if (held) Promise.allSettled([listed, loadNotices()]).then(() => { for (const t of done) if (held.of.has(t) && MBOX.gone.get(t) === held.of.get(t).m.mark) MBOX.gone.delete(t); });
   Promise.allSettled([listed, loadIntegrations()]);
   return done;
@@ -24427,6 +25026,7 @@ function prLive(e) {
     return;
   }
   if (current === "monitoring" || monCtx) pqSoon();   // the snapshot is read only by 모니터링
+  else if (typeof pqDirty === "function") pqDirty();   // mark stale so opening 모니터링 reads fresh peer state immediately
   const p = PR.list.find(x => !x.self && x.url === (e.kind === "peer_counts" ? e.url : e.peer && e.peer.url));
   if (e.kind === "peer_counts") {
     if (!p) return;
@@ -25046,7 +25646,13 @@ function pqRoute(path, method, body) {
   if (wd && pqPc(`settings:w:${wd[1]}`)) return [pqProxy(pqPc(`settings:w:${wd[1]}`), "/api/peer/act"), "POST", { action: "watch", args: { op: "delete", name: wd[1] } }];
   const del = method === "DELETE" && typeof KK !== "undefined" && KK.pc ? /^\/api\/kakao\/chat\/([^/]+)\/send\/([^/?]+)$/.exec(path) : null;   // a failed send of a peer's room is deleted on its owner
   if (del) return [pqProxy(KK.pc, "/api/peer/act"), "POST", { action: "kakao", args: { op: "send-delete", chatId: decodeURIComponent(del[1]), sendId: decodeURIComponent(del[2]) } }];
-  // 답장 안 함 (POST) / 답장 필요로 표시 (DELETE) and 삭제 (DELETE /api/mail/<key>) of a peer's mail run on the computer that holds it.
+  // 답장 안 함 (POST) / 답장 필요로 표시 (DELETE), 메일 상태 변경 (POST /action, /actions) and 삭제 (DELETE /api/mail/<key>) of a peer's mail run on the computer that holds it.
+  if (method === "POST" && path === "/api/mail/actions" && body && Array.isArray(body.keys) && body.keys.length) {
+    const pc0 = pqPc(`mail:${body.keys[0]}`);
+    if (pc0 && body.keys.every(k => pqPc(`mail:${k}`)?.url === pc0.url)) return [pqProxy(pc0, "/api/peer/act"), "POST", { action: "mail-actions", args: body }];
+  }
+  const ma = method === "POST" ? /^\/api\/mail\/([^/?]+)\/action$/.exec(path) : null, mak = ma && decodeURIComponent(ma[1]), mapc = mak && pqPc(`mail:${mak}`);
+  if (mapc) return [pqProxy(mapc, "/api/peer/act"), "POST", { action: "mail-action", args: { key: mak, ...(body || {}) } }];
   const mf = /^\/api\/mail\/([^/?]+)(\/fyi)?$/.exec(path), mk = mf && decodeURIComponent(mf[1]), mpc = mk && pqPc(`mail:${mk}`);
   if (mpc && mf[2] && (method === "POST" || method === "DELETE")) return [pqProxy(mpc, "/api/peer/act"), "POST", { action: "fyi", args: { key: mk, on: method === "POST" } }];
   if (mpc && !mf[2] && method === "DELETE") return [pqProxy(mpc, "/api/peer/act"), "POST", { action: "mail-delete", args: { key: mk } }];
@@ -25096,6 +25702,7 @@ async function pqLoad() {
   monSchedule();
 }
 const pqSoon = () => { clearTimeout(PQ.t); PQ.t = setTimeout(pqLoad, 1000); };
+function pqDirty() { PQ.at = 0; }
 // A function declaration, not a const: go("monitoring") calls it from 30-monitoring.js while the boot still runs, and this file's
 // top-level consts are not initialized yet (a const here threw "Cannot access 'pqOpen' before initialization" on a #monitoring start).
 function pqOpen() { if (Date.now() - PQ.at > 5000) pqLoad(); }
@@ -25145,18 +25752,27 @@ function pqMerge(items) {
   for (const p of peers) {
     const pc = pqPcOf(p), s = p.items, key = k => `p:${p.url}|${k}`;
     if (!s) { off.push({ key: key("off"), group: MON_GROUP.plain, name: TX("misc.pq.pc_monitoring", { name: p.name }), ic: "activity", notices: [], mails: [], unread: 0, hint: TX("misc.pq.pc_offline_empty", { name: p.name }), badge: [TX("settings.prov.not_connected"), "warn"], at: "", pc, off: true }); continue; }
-    const sn = (s.notices || []).map(n => ({ ...n, pc })), shown = new Set();
+    const sn = (s.notices || []).map(n => ({ ...n, pc })), shown = new Set(), liveMails = new Set();
     const owned = monOwnedBy(s.integrations || [], s.monitors || []), ownedNames = new Set([...owned.values()].flat());
     for (const it of s.integrations || []) {
       if (it.iconPath && !ICONS[it.icon]) ICONS[it.icon] = it.iconPath;
       const notices = (it.notices || []).map(id => sn.find(n => String(n.id) === String(id))).filter(n => n && monMine(n, it));
       const mails = (s.conversations || []).filter(c => isMailT(String(c.target)) && c.mail && intgHas(it, c.target)).map(c => pqMail(c, pc, key(`i:${it.key}`))).filter(Boolean);
+      for (const t of mails) liveMails.add(t);
       for (const n of notices) shown.add(n.id);
       const needs = it.needs || { drafts: 0, unread: it.unread | 0, sentToday: 0 }, conn = it.state === "disconnected";
       const at = [...notices.map(monNoticeAt), ...mails.map(t => (CONV.get(t) || {}).ts || "")].sort().pop() || "";
       PQ.of.set(`settings:${pqApp(it.key, pc)}`, { pc, key: key(`i:${it.key}`), app: true, label: it.label });   // the app's settings conversation lives on that computer
       apps.push({ key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, unread: needs.drafts || needs.unread, unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) });
       if (it.app === "mail") mxPeerMerge(apps[apps.length - 1], it, pc);
+    }
+    // Drop peer mails that were deleted on the peer computer so stale entries never linger in MAILS/CONV/PQ.of,
+    // while keeping mails in the local 6s undo window (MBOX.gone) bound to their peer until the delayed delete finishes.
+    for (const [t, owner] of [...PQ.of]) {
+      if (owner && owner.pc && owner.pc.url === pc.url && isMailT(t) && !liveMails.has(t) && !(typeof MBOX !== "undefined" && MBOX.gone.has(t))) {
+        mailDrop(t); convDrop(t); PQ.of.delete(t); PQ.seen.delete(t);
+        if (monCtx === t && current === "chat") go("monitoring", MON.sel);
+      }
     }
     const mons = (s.monitors || []).slice().sort((a, b) => (b.last_result === "fail") - (a.last_result === "fail") || (Date.parse(a.next_run) || Infinity) - (Date.parse(b.next_run) || Infinity));
     for (const m of mons) {
