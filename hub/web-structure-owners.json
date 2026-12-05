@@ -37,7 +37,7 @@
     "TD": ["11-todo-strip.js"],
     "TS": ["09-needs-you.js"],
     "TURN": ["08-home.js"],
-    "WA": ["25-settings-web-access.js"],
+    "WA": ["22-settings-pages.js", "25-settings-web-access.js"],
     "convPend": ["31-conversations.js"],
     "fcCollapsed": ["29-harness-features.js"],
     "fcFilter": ["29-harness-features.js"],

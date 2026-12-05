@@ -104,6 +104,14 @@ function gateway(name: string, self: string, other: string, otherName: string): 
 			events.push({ target: `app:${path.split("/")[3]}`, text: `delete${new URL(req.url).search}` });
 			return Response.json({ ok: true });
 		}
+		if (req.method === "POST" && /^\/api\/mail\/[^/]+\/action$/.test(path)) {
+			events.push({ target: `mail-action:${decodeURIComponent(path.split("/")[3]!)}`, text: JSON.stringify(await req.json()) });
+			return Response.json({ ok: true, synced: false });
+		}
+		if (req.method === "POST" && path === "/api/mail/actions") {
+			events.push({ target: "mail-actions", text: JSON.stringify(await req.json()) });
+			return Response.json({ ok: true, results: [] });
+		}
 		if (path === "/api/monitors") return Response.json({ items: [{ name: `${name} 감시`, kind: "watch" }] });
 		if (path === "/api/notices") return Response.json({ items: [{ id: `n-${name}`, title: `${name} 알림`, read: false }, ...notes], unread: 1 + notes.length });
 		if (path === "/api/integrations") return Response.json({ items: [{ key: "mail", unread: events.length }] });
@@ -374,6 +382,21 @@ test("an app instance's rename, create and delete from a peer are the owner's ow
 	]);
 	expect(A.events).toEqual([]);
 	expect((await act({ op: "rm", app: "mail-2" })).status).toBe(400);
+});
+
+test("mail-action and mail-actions from a peer forward to that gateway's mail action routes, once each", async () => {
+	const { A, B } = pair();
+	const p = `/api/peer/proxy?pc=${encodeURIComponent(URL_B)}&p=${encodeURIComponent("/api/peer/act")}`;
+	const post = (action: string, args: object) => A.handle(req(p, { method: "POST", body: JSON.stringify({ action, args }) }));
+	expect((await post("mail-action", { key: "m1", action: "trash", mark: "msg-1" })).status).toBe(200);
+	expect((await post("mail-actions", { keys: ["m2", "m3"], action: "read" })).status).toBe(200);
+	expect(B.events).toEqual([
+		{ target: "mail-action:m1", text: JSON.stringify({ action: "trash", mark: "msg-1" }) },
+		{ target: "mail-actions", text: JSON.stringify({ keys: ["m2", "m3"], action: "read" }) },
+	]);
+	expect(A.events).toEqual([]);
+	expect((await post("mail-action", { key: "m1" })).status).toBe(400);
+	expect((await post("mail-actions", { keys: "m1", action: "trash" })).status).toBe(400);
 });
 
 test("a KakaoTalk reply from a peer runs on the owner's own kakao send route, once", async () => {

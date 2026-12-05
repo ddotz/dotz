@@ -220,8 +220,8 @@ describe("Track B audit improvements", () => {
 		});
 	});
 
-	describe("B-3: desktop shell sidebar panel toggle separated from main #back chevron", () => {
-		test("1280px places panel-left-close/open toggle inside sidebar header separated from #back, keeping accessibility and 390px layout clean", async () => {
+	describe("B-3: desktop shell sidebar fold chevron", () => {
+		test("1280px keeps the thin chevron on the sidebar edge with flip and accessibility, and 390px hides it cleanly", async () => {
 			const hub = fakeHub();
 			try {
 				const v = await hub.view({ width: 1280, height: 800 });
@@ -231,52 +231,43 @@ describe("Track B audit improvements", () => {
 
 				const open = await ev<{
 					inSide: boolean;
-					sameRow: boolean;
-					togRight: number;
-					sideRight: number;
-					backLeft: number;
-					icon: string;
+					off: number;
+					transform: string;
 					ariaLabel: string;
 					ariaExpanded: string;
 					focusable: boolean;
 					overflow: boolean;
 				}>(`(() => {
-					const tog = document.querySelector("#side-tog"), brand = document.querySelector("#brand"), side = document.querySelector(".side"), back = document.querySelector("#back");
+					const tog = document.querySelector("#side-tog"), main = document.querySelector(".main");
 					tog.focus();
-					const tr = tog.getBoundingClientRect(), br = brand.getBoundingClientRect(), sr = side.getBoundingClientRect(), bkr = back.getBoundingClientRect();
+					const tr = tog.getBoundingClientRect(), mr = main.getBoundingClientRect();
 					return {
-						inSide: !!tog.closest(".side") && !!tog.closest(".side-head"),
-						sameRow: Math.abs((tr.top + tr.height / 2) - (br.top + br.height / 2)) <= 4 && tr.left >= br.right - 2,
-						togRight: Math.round(tr.right),
-						sideRight: Math.round(sr.right),
-						backLeft: Math.round(bkr.left),
-						icon: tog.dataset.icon || "",
+						inSide: !!tog.closest(".side"),
+						off: Math.round(tr.left - mr.left),
+						transform: getComputedStyle(tog.querySelector(".ic")).transform,
 						ariaLabel: tog.getAttribute("aria-label") || "",
 						ariaExpanded: tog.getAttribute("aria-expanded") || "",
 						focusable: document.activeElement === tog,
 						overflow: document.documentElement.scrollWidth > innerWidth,
 					};
 				})()`);
-				expect(open.inSide).toBe(true);
-				expect(open.sameRow).toBe(true);
-				expect(open.togRight).toBeLessThanOrEqual(open.sideRight);
-				expect(open.backLeft - open.togRight).toBeGreaterThanOrEqual(24);
-				expect(open.icon).toBe("panel-left-close");
+				expect(open.inSide).toBe(false);
+				expect(open.off).toBe(-14);
+				expect(open.transform).toBe("none");
 				expect(open.ariaLabel).toContain("접기");
 				expect(open.ariaExpanded).toBe("true");
 				expect(open.focusable).toBe(true);
 				expect(open.overflow).toBe(false);
 
 				await run(v, "sideToggle()");
-				const folded = await ev<{ icon: string; ariaExpanded: string; togRight: number; sideRight: number; backLeft: number; overflow: boolean }>(`(() => {
-					const tog = document.querySelector("#side-tog"), side = document.querySelector(".side"), back = document.querySelector("#back");
-					const tr = tog.getBoundingClientRect(), sr = side.getBoundingClientRect(), bkr = back.getBoundingClientRect();
-					return { icon: tog.dataset.icon || "", ariaExpanded: tog.getAttribute("aria-expanded") || "", togRight: Math.round(tr.right), sideRight: Math.round(sr.right), backLeft: Math.round(bkr.left), overflow: document.documentElement.scrollWidth > innerWidth };
+				const folded = await ev<{ off: number; transform: string; ariaExpanded: string; overflow: boolean }>(`(() => {
+					const tog = document.querySelector("#side-tog"), main = document.querySelector(".main");
+					const tr = tog.getBoundingClientRect(), mr = main.getBoundingClientRect();
+					return { off: Math.round(tr.left - mr.left), transform: getComputedStyle(tog.querySelector(".ic")).transform, ariaExpanded: tog.getAttribute("aria-expanded") || "", overflow: document.documentElement.scrollWidth > innerWidth };
 				})()`);
-				expect(folded.icon).toBe("panel-left-open");
+				expect(folded.off).toBe(-14);
+				expect(folded.transform).toBe("matrix(-1, 0, 0, 1, 0, 0)");
 				expect(folded.ariaExpanded).toBe("false");
-				expect(folded.togRight).toBeLessThanOrEqual(folded.sideRight);
-				expect(folded.backLeft - folded.togRight).toBeGreaterThanOrEqual(24);
 				expect(folded.overflow).toBe(false);
 				await run(v, "sideToggle()");
 

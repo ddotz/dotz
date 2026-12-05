@@ -25,7 +25,7 @@ const SCREENS = {
   telegram: { tab: "settings", sub: true, title: TX("base.title.telegram"), ic: "chat", html: true, under: "messengers" },
   messengers: { tab: "settings", sub: true, title: TX("base.title.messengers"), ic: "chat", html: true },
   devices: { tab: "settings", sub: true, title: TX("base.title.devices"), ic: "key", html: true, chunk: "devices" },
-  webaccess: { tab: "settings", sub: true, title: TX("base.title.webaccess"), ic: "open", html: true },
+  webaccess: { tab: "settings", sub: true, title: TX("base.title.webaccess"), ic: "open", html: true, chunk: "webaccess" },
   skills: { tab: "settings", sub: true, title: TX("settings.page.skills"), ic: "spark", html: true, chunk: "skills", keyed: true },
   project: { tab: "projects", title: TX("common.project"), ic: "projects", html: true, palette: false, keyed: true },
   projects: { tab: "projects", title: TX("common.projects"), ic: "projects", html: true, relay: true },

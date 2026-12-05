@@ -112,7 +112,13 @@ function pqRoute(path, method, body) {
   if (wd && pqPc(`settings:w:${wd[1]}`)) return [pqProxy(pqPc(`settings:w:${wd[1]}`), "/api/peer/act"), "POST", { action: "watch", args: { op: "delete", name: wd[1] } }];
   const del = method === "DELETE" && typeof KK !== "undefined" && KK.pc ? /^\/api\/kakao\/chat\/([^/]+)\/send\/([^/?]+)$/.exec(path) : null;   // a failed send of a peer's room is deleted on its owner
   if (del) return [pqProxy(KK.pc, "/api/peer/act"), "POST", { action: "kakao", args: { op: "send-delete", chatId: decodeURIComponent(del[1]), sendId: decodeURIComponent(del[2]) } }];
-  // 답장 안 함 (POST) / 답장 필요로 표시 (DELETE) and 삭제 (DELETE /api/mail/<key>) of a peer's mail run on the computer that holds it.
+  // 답장 안 함 (POST) / 답장 필요로 표시 (DELETE), 메일 상태 변경 (POST /action, /actions) and 삭제 (DELETE /api/mail/<key>) of a peer's mail run on the computer that holds it.
+  if (method === "POST" && path === "/api/mail/actions" && body && Array.isArray(body.keys) && body.keys.length) {
+    const pc0 = pqPc(`mail:${body.keys[0]}`);
+    if (pc0 && body.keys.every(k => pqPc(`mail:${k}`)?.url === pc0.url)) return [pqProxy(pc0, "/api/peer/act"), "POST", { action: "mail-actions", args: body }];
+  }
+  const ma = method === "POST" ? /^\/api\/mail\/([^/?]+)\/action$/.exec(path) : null, mak = ma && decodeURIComponent(ma[1]), mapc = mak && pqPc(`mail:${mak}`);
+  if (mapc) return [pqProxy(mapc, "/api/peer/act"), "POST", { action: "mail-action", args: { key: mak, ...(body || {}) } }];
   const mf = /^\/api\/mail\/([^/?]+)(\/fyi)?$/.exec(path), mk = mf && decodeURIComponent(mf[1]), mpc = mk && pqPc(`mail:${mk}`);
   if (mpc && mf[2] && (method === "POST" || method === "DELETE")) return [pqProxy(mpc, "/api/peer/act"), "POST", { action: "fyi", args: { key: mk, on: method === "POST" } }];
   if (mpc && !mf[2] && method === "DELETE") return [pqProxy(mpc, "/api/peer/act"), "POST", { action: "mail-delete", args: { key: mk } }];
@@ -162,6 +168,7 @@ async function pqLoad() {
   monSchedule();
 }
 const pqSoon = () => { clearTimeout(PQ.t); PQ.t = setTimeout(pqLoad, 1000); };
+function pqDirty() { PQ.at = 0; }
 // A function declaration, not a const: go("monitoring") calls it from 30-monitoring.js while the boot still runs, and this file's
 // top-level consts are not initialized yet (a const here threw "Cannot access 'pqOpen' before initialization" on a #monitoring start).
 function pqOpen() { if (Date.now() - PQ.at > 5000) pqLoad(); }
@@ -211,18 +218,25 @@ function pqMerge(items) {
   for (const p of peers) {
     const pc = pqPcOf(p), s = p.items, key = k => `p:${p.url}|${k}`;
     if (!s) { off.push({ key: key("off"), group: MON_GROUP.plain, name: TX("misc.pq.pc_monitoring", { name: p.name }), ic: "activity", notices: [], mails: [], unread: 0, hint: TX("misc.pq.pc_offline_empty", { name: p.name }), badge: [TX("settings.prov.not_connected"), "warn"], at: "", pc, off: true }); continue; }
-    const sn = (s.notices || []).map(n => ({ ...n, pc })), shown = new Set();
+    const sn = (s.notices || []).map(n => ({ ...n, pc })), shown = new Set(), liveMails = new Set();
     const owned = monOwnedBy(s.integrations || [], s.monitors || []), ownedNames = new Set([...owned.values()].flat());
     for (const it of s.integrations || []) {
       if (it.iconPath && !ICONS[it.icon]) ICONS[it.icon] = it.iconPath;
       const notices = (it.notices || []).map(id => sn.find(n => String(n.id) === String(id))).filter(n => n && monMine(n, it));
       const mails = (s.conversations || []).filter(c => isMailT(String(c.target)) && c.mail && intgHas(it, c.target)).map(c => pqMail(c, pc, key(`i:${it.key}`))).filter(Boolean);
+      for (const t of mails) liveMails.add(t);
       for (const n of notices) shown.add(n.id);
       const needs = it.needs || { drafts: 0, unread: it.unread | 0, sentToday: 0 }, conn = it.state === "disconnected";
       const at = [...notices.map(monNoticeAt), ...mails.map(t => (CONV.get(t) || {}).ts || "")].sort().pop() || "";
       PQ.of.set(`settings:${pqApp(it.key, pc)}`, { pc, key: key(`i:${it.key}`), app: true, label: it.label });   // the app's settings conversation lives on that computer
       apps.push({ key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, unread: needs.drafts || needs.unread, unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) });
       if (it.app === "mail") mxPeerMerge(apps[apps.length - 1], it, pc);
+    }
+    // Drop peer mails that were deleted on the peer computer so stale entries never linger in MAILS/CONV/PQ.of.
+    for (const [t, owner] of [...PQ.of]) {
+      if (owner && owner.pc && owner.pc.url === pc.url && isMailT(t) && !liveMails.has(t)) {
+        mailDrop(t); convDrop(t); PQ.of.delete(t); PQ.seen.delete(t);
+      }
     }
     const mons = (s.monitors || []).slice().sort((a, b) => (b.last_result === "fail") - (a.last_result === "fail") || (Date.parse(a.next_run) || Infinity) - (Date.parse(b.next_run) || Infinity));
     for (const m of mons) {

@@ -43,6 +43,21 @@ function devicesRow(row) {
   return row("desktop", TX("connect.dev.title"), TX("connect.dev.count", { n: DEV.items.length }), () => go("devices"));
 }
 
+const WA_MODES = [["tailscale", "Tailscale"], ["cloudflare", "Cloudflare"], ["local", TX("connect.wa.local")]];
+const WA = { data: null, draft: null, fail: "", asked: false, advOpen: false };
+const waLabel = m => (WA_MODES.find(x => x[0] === m) || [m, m])[1];
+async function loadWebAccess() {
+  WA.asked = true;
+  try { WA.data = await api("/api/web-access"); WA.fail = ""; } catch (e) { WA.data = null; WA.fail = e.message; }
+  if (WA.data && !WA.draft && typeof waReset === "function") waReset();
+  if (current === "webaccess" && typeof renderWebAccess === "function") renderWebAccess();
+  if (inSettings()) renderSettings();
+}
+function waReload() { WA.draft = null; loadWebAccess(); }
+function webAccessRow(row) {
+  return row("open", TX("connect.wa.title"), WA.data ? waLabel(WA.data.mode) : "", () => go("webaccess"));
+}
+
 /* ---------- the rows these pages share ---------- */
 const stSec = title => el("div", { class: "sec", text: title });
 const stList = (...rows) => el("div", { class: "list" }, ...rows.filter(Boolean));

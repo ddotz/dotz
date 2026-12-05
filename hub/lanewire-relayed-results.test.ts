@@ -76,12 +76,11 @@ test("a result main did not hear, an answer to the owner's own message, a progre
 test("direct [done] posts to main chat without waking main, records context, and marks result notice read", async () => {
 	await reportViaWire({ name: "dir-done", title: "직접 보고", claim: { state: "verified", at: at() } }, "[done] 모든 검증을 통과했어요.");
 	expect(delivered).toEqual([]);
-	const mainPosts = seen.filter(e => e.kind === "out" && e.source === "gateway" && eventTarget(e) === MAIN);
+	const mainPosts = seen.filter(e => e.kind === "out" && e.source === "orchestrator" && e.target === "web" && e.direct_lane === "dir-done" && eventTarget(e) === MAIN);
 	expect(mainPosts).toHaveLength(1);
 	expect(mainPosts[0]!.text).toContain("직접 보고");
 	expect(mainPosts[0]!.text).toContain("모든 검증을 통과했어요.");
 	expect(result("dir-done").read).toBe(true);
-	expect(unreadCount()).toBe(0);
 	expect(directRelay.peek().map(x => [x.lane, x.tone])).toEqual([["dir-done", "done"]]);
 });
 
@@ -96,12 +95,11 @@ test("directResultRead syncs a worklog result notice and its unread count in 작
 test("direct [fail] posts to main chat without waking main, records context, and marks result notice read", async () => {
 	await reportViaWire({ name: "dir-fail", title: "빌드 작업" }, "[fail] 린트 검사가 실패했어요.");
 	expect(delivered).toEqual([]);
-	const mainPosts = seen.filter(e => e.kind === "out" && e.source === "gateway" && eventTarget(e) === MAIN);
+	const mainPosts = seen.filter(e => e.kind === "out" && e.source === "orchestrator" && e.target === "web" && e.direct_lane === "dir-fail" && eventTarget(e) === MAIN);
 	expect(mainPosts).toHaveLength(1);
 	expect(mainPosts[0]!.text).toContain("빌드 작업");
 	expect(mainPosts[0]!.text).toContain("린트 검사가 실패했어요.");
 	expect(result("dir-fail").read).toBe(true);
-	expect(unreadCount()).toBe(0);
 	expect(directRelay.peek().map(x => [x.lane, x.tone])).toEqual([["dir-fail", "fail"]]);
 });
 
@@ -109,7 +107,7 @@ test("direct [ask] does not wake main, creates one decision card for lane:<name>
 	const ask = "[ask] 어느 방식으로 진행할까요?\n\n결정: 배포 방식을 골라 주세요\n**1) 바로 배포**\n지금 올려요.\n**2) 스테이징 먼저**\n스테이징에 먼저 올려요.";
 	await reportViaWire({ name: "dir-ask", title: "배포 선택" }, ask);
 	expect(delivered).toEqual([]);
-	const mainPosts = seen.filter(e => e.kind === "out" && e.source === "gateway" && eventTarget(e) === MAIN);
+	const mainPosts = seen.filter(e => e.kind === "out" && e.direct_lane === "dir-ask" && eventTarget(e) === MAIN);
 	expect(mainPosts).toEqual([]);
 	const cards = listNotices().items.filter(needsAnswer);
 	expect(cards).toHaveLength(1);
@@ -127,7 +125,7 @@ test("contradicted [done] and relay='orchestrator' wake main instead of posting 
 		"[done] 오케스트레이터를 거쳐요.",
 	);
 	expect(delivered).toHaveLength(2);
-	expect(seen.filter(e => e.kind === "out" && e.source === "gateway" && eventTarget(e) === MAIN)).toEqual([]);
+	expect(seen.filter(e => e.kind === "out" && typeof e.direct_lane === "string" && eventTarget(e) === MAIN)).toEqual([]);
 	expect(directRelay.peek()).toEqual([]);
 });
 

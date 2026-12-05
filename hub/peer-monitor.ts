@@ -433,6 +433,12 @@ export function createPeerMonitor(deps: MonitorDeps): PeerMonitor {
 			case "mail-delete":
 				if (typeof a.key !== "string" || !a.key) return bad("key required");
 				return ask("DELETE", `/api/mail/${encodeURIComponent(a.key)}`, undefined, login, owner);
+			case "mail-action":
+				if (typeof a.key !== "string" || !a.key || typeof a.action !== "string" || !a.action) return bad("key and action required");
+				return ask("POST", `/api/mail/${encodeURIComponent(a.key)}/action`, { action: a.action, ...(typeof a.mark === "string" ? { mark: a.mark } : {}) }, login, owner);
+			case "mail-actions":
+				if (!Array.isArray(a.keys) || typeof a.action !== "string" || !a.action) return bad("keys and action required");
+				return ask("POST", "/api/mail/actions", { keys: a.keys, action: a.action, ...(a.marks && typeof a.marks === "object" && !Array.isArray(a.marks) ? { marks: a.marks } : {}) }, login, owner);
 			// A mail reply draft's files (hub/draft-attach.ts): added from the library folder or as bytes, or taken off, on the computer that owns the draft.
 			case "draft-files": {
 				const ref = encodeURIComponent(String(a.ref ?? ""));

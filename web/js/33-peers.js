@@ -63,6 +63,7 @@ function prLive(e) {
     return;
   }
   if (current === "monitoring" || monCtx) pqSoon();   // the snapshot is read only by 모니터링
+  else if (typeof pqDirty === "function") pqDirty();   // mark stale so opening 모니터링 reads fresh peer state immediately
   const p = PR.list.find(x => !x.self && x.url === (e.kind === "peer_counts" ? e.url : e.peer && e.peer.url));
   if (e.kind === "peer_counts") {
     if (!p) return;

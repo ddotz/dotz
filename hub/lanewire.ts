@@ -99,7 +99,8 @@ export function directResultRead(laneName: string): string[] {
 
 export function formatDirectMain(label: string, local: string): string {
 	const { head, rest } = splitTone(local);
-	return head ? `${head}**${label}**\n${rest}` : `**${label}**\n${local}`;
+	const body = rest.startsWith(`**${label}**`) ? rest : `**${label}**\n${rest}`;
+	return head ? `${head}${body}` : body;
 }
 
 export function relayedResultsRead(e: HubEvent, taken: (key: string) => string[] = laneRelay.takeHeardResults): string[] {
@@ -169,7 +170,7 @@ export function installLaneHandlers(): void {
 			let directText: string | undefined;
 			if (directPost) {
 				directText = formatDirectMain(lane.title ?? lane.name, local);
-				emit("outbox", { ts: now(), kind: "out", source: "gateway", target: MAIN, session: lane.name, text: directText });
+				emit("outbox", { ts: now(), kind: "out", source: "orchestrator", target: "web", session: MAIN, direct_lane: lane.name, text: directText });
 				directResultRead(lane.name);
 			}
 			return { shown: clipKeepingAsk(local, 1800), directText };

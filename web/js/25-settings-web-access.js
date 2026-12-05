@@ -1,26 +1,14 @@
 // 설정 → 웹 접속: how the web app is reached (GET/PUT /api/web-access, hub/web-access.ts; POST /api/web-access/onboard,
 // hub/routes.ts). Tailscale is the default and keeps the plain PUT; Cloudflare and 이 컴퓨터만 start the onboarding flow.
 // The manual hostname/team/aud/token and the tunnel status live in the closed "직접 입력" disclosure.
-const WA_MODES = [["tailscale", "Tailscale"], ["cloudflare", "Cloudflare"], ["local", TX("connect.wa.local")]];
 const WA_HELP = {
   tailscale: TX("connect.wa.tailscale_sub"),
   cloudflare: TX("connect.wa.cloudflare_sub"),
   local: TX("connect.wa.local_sub")
 };
-const WA = { data: null, draft: null, fail: "", asked: false, advOpen: false };
-const waLabel = m => (WA_MODES.find(x => x[0] === m) || [m, m])[1];
 
 function webAccessEnter() { loadWebAccess(); loadOnboarding("web-access"); }
 screenHooks("webaccess", { enter: webAccessEnter });
-async function loadWebAccess() {
-  WA.asked = true;
-  try { WA.data = await api("/api/web-access"); WA.fail = ""; } catch (e) { WA.data = null; WA.fail = e.message; }
-  if (WA.data && !WA.draft) waReset();
-  if (current === "webaccess") renderWebAccess();
-  if (inSettings()) renderSettings();
-}
-// A finished setup flow (25-settings-onboarding.js obAfterDone): drop the draft so the reload draws the new state.
-function waReload() { WA.draft = null; loadWebAccess(); }
 function waReset() {
   const d = WA.data;
   WA.draft = { mode: d.mode, hostname: d.hostname, team: d.team, aud: d.aud, token: "" };
@@ -28,9 +16,6 @@ function waReset() {
 function waDirty() {
   const d = WA.data, f = WA.draft;
   return !!d && !!f && (f.hostname.trim() !== d.hostname || f.team.trim() !== d.team || f.aud.trim() !== d.aud || f.token.trim() !== "");
-}
-function webAccessRow(row) {
-  return row("open", TX("connect.wa.title"), WA.data ? waLabel(WA.data.mode) : "", () => go("webaccess"));
 }
 
 function waTunnel(d) {

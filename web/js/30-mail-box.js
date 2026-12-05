@@ -135,7 +135,7 @@ async function mbRun(keys, action, quiet = false, btn = null, held = null) {
   else if (!quiet && unsynced.length) toast(res.length < 2 ? unsynced[0].note : unsynced.length === res.length ? TX("mail.unsynced_all_n", { n: res.length }) : TX("mail.unsynced_n", { total: res.length, n: unsynced.length }), false, back);
   else if (!quiet && done.length && MB_DONE[action]) toast(MB_DONE[action](done.length), false, back);
   if (legacy) for (const t of done) pqUnbind(t);
-  const listed = convLoad();
+  const listed = todo.some(pqPc) ? pqLoad() : convLoad();
   if (held) Promise.allSettled([listed, loadNotices()]).then(() => { for (const t of done) if (held.of.has(t) && MBOX.gone.get(t) === held.of.get(t).m.mark) MBOX.gone.delete(t); });
   Promise.allSettled([listed, loadIntegrations()]);
   return done;

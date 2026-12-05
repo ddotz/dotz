@@ -193,6 +193,21 @@ describe("merged 모니터링", () => {
 		await v.evaluate(`kkPeerPoll()`);
 		expect(heads()).toBe(h + 1);
 	});
+
+	test("a peer mail action forwards through /api/peer/act and a peer-deleted mail is pruned from MAILS/CONV/PQ.of on refresh", async () => {
+		const v = await boot(1280, 800);
+		await v.evaluate(`(go("monitoring", ${JSON.stringify(`p:${MINI}|i:mail`)}), 0)`);
+		await waitFor(v, `$("#mon-tl .mr") && MAILS.has("mail:abc") && PQ.of.has("mail:abc")`);
+		await v.evaluate(`api("/api/mail/abc/action", "POST", { action: "read" })`);
+		expect(acts.some(a => a.action === "mail-action" && a.args.key === "abc" && a.args.action === "read")).toBe(true);
+		const pruned = await v.evaluate<string>(`(() => {
+			const p = PQ.list.find(x => x && x.url === ${JSON.stringify(MINI)});
+			p.items.conversations = p.items.conversations.filter(c => c.target !== "mail:abc");
+			pqMerge([]);
+			return JSON.stringify({ hasMail: MAILS.has("mail:abc"), hasConv: CONV.has("mail:abc"), hasPeer: PQ.of.has("mail:abc") });
+		})()`);
+		expect(JSON.parse(pruned)).toEqual({ hasMail: false, hasConv: false, hasPeer: false });
+	});
 });
 
 for (const [w, h] of [[390, 844], [1280, 800]] as const) {
