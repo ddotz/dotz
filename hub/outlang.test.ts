@@ -187,9 +187,9 @@ test("agy one-shot call omits acp-only --gemini-dir, isolates cwd in tmpdir and 
 	expect(capturedEnv?.DOTZ_AGY_DATA_DIR).toBe(DATA_DIR);
 });
 
-test("lookupModel resolves to the lookup role (hydrogen on agy, sonnet on anthropic, never haiku)", () => {
+test("lookupModel resolves to the lookup role (hydrogen:low on agy, sonnet on anthropic, never haiku)", () => {
 	Reflect.set(cfg, "runtime", "agy");
-	expect(lookupModel()).toBe("agy/gemini-4-hydrogen:medium");
+	expect(lookupModel()).toBe("agy/gemini-4-hydrogen:low");
 	Reflect.set(cfg, "runtime", "omp");
 	expect(lookupModel()).toBe("anthropic/claude-sonnet-5-5:medium");
 	expect(lookupModel().toLowerCase()).not.toContain("haiku");

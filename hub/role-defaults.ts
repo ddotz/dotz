@@ -1,4 +1,4 @@
-import { parseSelector } from "./config.ts";
+import { cfg, parseSelector } from "./config.ts";
 import { shippedWeight } from "./effort-points.ts";
 import { learnedWeight, sweetSpot } from "./model-effort.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
@@ -6,7 +6,7 @@ import type { ModelInfo } from "./providers.ts";
 
 export type DefaultRole = "primary" | "worker" | "lookup" | "reply" | "outlang" | "summary";
 export type RoleModelLike = Pick<ModelInfo, "selector" | "provider" | "reasoning" | "thinking">;
-export type RoleDefaultsInput = { runtime: string; models?: readonly RoleModelLike[] };
+export type RoleDefaultsInput = { runtime: string; models?: readonly RoleModelLike[]; preferredProvider?: string };
 
 const ANTHROPIC_DEFAULTS: Record<DefaultRole, string> = {
 	primary: "anthropic/claude-opus-5-5:medium",
@@ -20,7 +20,7 @@ const ANTHROPIC_DEFAULTS: Record<DefaultRole, string> = {
 const AGY_DEFAULTS: Record<DefaultRole, string> = {
 	primary: "agy/gemini-4-neon:high",
 	worker: "agy/gemini-4-neon:high",
-	lookup: "agy/gemini-4-hydrogen:medium",
+	lookup: "agy/gemini-4-hydrogen:low",
 	reply: "agy/gemini-4-neon:high",
 	outlang: "agy/gemini-4-hydrogen:low",
 	summary: "agy/gemini-4-hydrogen:medium",
@@ -104,6 +104,12 @@ export function roleDefault(role: DefaultRole, input: RoleDefaultsInput): string
 	if (input.runtime === "agy") return pickAgy(role, input.models);
 	if (input.runtime === "claude") return ANTHROPIC_DEFAULTS[role];
 	const list = input.models ?? [];
+	const pref = input.preferredProvider;
+	if (pref) {
+		if (pref === "anthropic" && (!list.length || list.some(m => baseProvider(m.selector) === "anthropic"))) return ANTHROPIC_DEFAULTS[role];
+		const prefList = list.filter(m => baseProvider(m.selector) === pref || m.provider === pref);
+		if (prefList.length) return pickFromProvider(role, prefList);
+	}
 	if (!list.length || list.some(m => baseProvider(m.selector) === "anthropic")) return ANTHROPIC_DEFAULTS[role];
 	const provider = PROVIDER_ORDER.find(p => list.some(m => m.provider === p)) ?? list[0]!.provider;
 	return pickFromProvider(role, list.filter(m => m.provider === provider));
@@ -120,15 +126,28 @@ export function fitsRuntime(selector: string, runtime: string, models?: readonly
 	return providers.has(p);
 }
 
+function preferredSubscriptionProvider(runtime: string, runtimeRole: "orchestrator" | "lane", models?: readonly RoleModelLike[]): string | undefined {
+	const raw = (runtimeRole === "lane" ? cfg.models?.lanes?.model : cfg.models?.orchestrator?.model) ?? cfg.models?.orchestrator?.model;
+	if (!raw || !fitsRuntime(raw, runtime, models)) return undefined;
+	const p = baseProvider(raw);
+	return p || undefined;
+}
+
 export function defaultForRole(role: DefaultRole, runtimeRole: "orchestrator" | "lane" = role === "worker" ? "lane" : "orchestrator"): string {
-	return roleDefault(role, { runtime: runtimeIdOf(runtimeRole), models: modelsReader?.() });
+	const runtime = runtimeIdOf(runtimeRole);
+	const models = modelsReader?.();
+	return roleDefault(role, { runtime, models, preferredProvider: preferredSubscriptionProvider(runtime, runtimeRole, models) });
 }
 
 export function effectiveRoleModel(configured: string | undefined, role: DefaultRole, runtimeRole: "orchestrator" | "lane" = role === "worker" ? "lane" : "orchestrator"): string {
 	const runtime = runtimeIdOf(runtimeRole);
 	const models = modelsReader?.();
 	if (configured && fitsRuntime(configured, runtime, models)) return configured;
-	return roleDefault(role, { runtime, models });
+	if (!configured && role === "lookup" && cfg.models?.lookups?.model) {
+		const sel = cfg.models.lookups.thinking ? `${cfg.models.lookups.model}:${cfg.models.lookups.thinking}` : cfg.models.lookups.model;
+		if (fitsRuntime(sel, runtime, models)) return sel;
+	}
+	return roleDefault(role, { runtime, models, preferredProvider: preferredSubscriptionProvider(runtime, runtimeRole, models) });
 }
 
 export type ModelChoice = ModelInfo & { family?: string; version?: string; older: boolean };

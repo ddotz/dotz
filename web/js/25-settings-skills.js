@@ -153,12 +153,17 @@ function skpCoreRow(core) {
     liEnd(el("span", { class: `tag ${on ? "ok" : "off"}`, text: TX(on ? "system.fmt.on" : "system.fmt.off") }))));
 }
 
+function skpSummary(src) {
+  return src && typeof src.summary === "string" ? src.summary.trim() : "";
+}
+
 function skpPackRow(pack) {
+  const sum = skpSummary(pack.source);
   const row = el("div", { class: "li tap", role: "button", tabindex: "0", "data-pack": pack.name, onclick: () => skpOpen(pack.name), onkeydown: ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === row) { ev.preventDefault(); skpOpen(pack.name); } } },
     el("span", { class: "lead" }, icon("spark")),
     el("span", { class: "tx" },
       el("div", { class: "hd", text: pack.name }),
-      el("div", { class: "sup", text: skpPackSub(pack) })),
+      el("div", { class: "sup", text: sum ? `${sum} · ${skpPackSub(pack)}` : skpPackSub(pack) })),
     liEnd(
       el("button", { type: "button", class: "hs-sw", role: "switch", "aria-checked": String(pack.enabled), "aria-label": TX(pack.enabled ? "settings.skills.pack_off_aria" : "settings.skills.pack_on_aria", { name: pack.name }), "data-pack-sw": pack.name, onclick: ev => { ev.stopPropagation(); skpTogglePack(pack, ev.currentTarget); } }),
       icon("chev", "chev")));
@@ -167,6 +172,7 @@ function skpPackRow(pack) {
 
 function skpDetailNodes(pack) {
   const srcLine = skpSourceLine(pack.source);
+  const sum = skpSummary(pack.source);
   const allOn = pack.enabled && (!pack.skills.length || pack.activeSkills.length === pack.skills.length);
   const allOff = !pack.enabled;
   const bar = el("div", { class: "skp-bar" },
@@ -175,6 +181,7 @@ function skpDetailNodes(pack) {
     el("div", { class: "skp-title" },
       el("span", { class: "skp-name", text: pack.name }),
       el("span", { class: `tag ${pack.enabled ? "ok" : "off"}`, text: skpPackSub(pack) })),
+    sum ? el("div", { class: "sup", text: sum }) : null,
     srcLine ? el("div", { class: "sup", text: srcLine }) : null,
     el("div", { class: "dcs-acts" },
       el("button", { type: "button", class: "btn tonal sm", "data-skp-all": "on", disabled: allOn ? true : null, onclick: ev => skpSetAll(pack, true, ev.currentTarget), text: TX("settings.skills.all_enable") }),

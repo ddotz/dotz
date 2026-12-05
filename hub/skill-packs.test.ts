@@ -535,4 +535,25 @@ describe("real pstack pack materialization across omp, Claude Code, and agy", ()
 			else process.env.PI_CODING_AGENT_DIR = savedEnv.PI_CODING_AGENT_DIR;
 		}
 	});
+
+	test("listInstalledPacks prefers localized source.json descriptions while keeping SKILL.md English for prompts", () => {
+		const root = makeRoot();
+		const dataDir = join(root, "data");
+		writeTree(join(dataDir, "skill-packs", "loc-pack"), {
+			"skills/tdd/SKILL.md": "---\nname: tdd\ndescription: Test-driven development workflow\n---\nWrite tests first.\n",
+			"skills/raw/SKILL.md": "---\nname: raw\ndescription: Original English description\n---\nBody.\n",
+			"source.json": JSON.stringify({
+				repo: "example/skills",
+				summary: "테스트 중심 개발 스킬 묶음",
+				descriptions: { tdd: "구현 전 테스트를 먼저 작성하는 TDD 워크플로" },
+			}),
+		});
+		const packs = listInstalledPacks(dataDir);
+		expect(packs).toHaveLength(1);
+		expect(packs[0]!.source?.summary).toBe("테스트 중심 개발 스킬 묶음");
+		expect(packs[0]!.skills).toEqual([
+			{ name: "raw", description: "Original English description" },
+			{ name: "tdd", description: "구현 전 테스트를 먼저 작성하는 TDD 워크플로" },
+		]);
+	});
 });

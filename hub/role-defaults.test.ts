@@ -6,13 +6,14 @@ import { replyDefault } from "./reply-model.ts";
 import { agyCliModel, defaultForRole, effectiveRoleModel, fitsRuntime, modelChoices, modelHeaviness, roleDefault, setModelsReader } from "./role-defaults.ts";
 import { useWeights } from "./model-effort.ts";
 
-const was = { runtime: cfg.runtime, orchestrator: cfg.orchestrator, lanes: cfg.lanes };
+const was = { runtime: cfg.runtime, orchestrator: cfg.orchestrator, lanes: cfg.lanes, models: cfg.models };
 const realSpawn = modelDeps.spawn;
 
 afterEach(() => {
 	cfg.runtime = was.runtime;
 	cfg.orchestrator = was.orchestrator;
 	cfg.lanes = was.lanes;
+	cfg.models = was.models;
 	modelDeps.spawn = realSpawn;
 	setModelsReader(undefined);
 	useWeights(() => undefined);
@@ -49,7 +50,7 @@ test("roleDefault adapts to agy, claude, anthropic, and non-anthropic connected 
 	const agyList = parseAgyModels(AGY_MODELS_OUT);
 	expect(roleDefault("primary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
 	expect(roleDefault("worker", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
-	expect(roleDefault("lookup", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:medium");
+	expect(roleDefault("lookup", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:low");
 	expect(roleDefault("reply", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
 	expect(roleDefault("outlang", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:low");
 	expect(roleDefault("summary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:medium");
@@ -73,7 +74,7 @@ test("effectiveRoleModel replaces incompatible Claude defaults on agy while pres
 	setModelsReader(() => parseAgyModels(AGY_MODELS_OUT));
 	expect(fitsRuntime("anthropic/claude-haiku-5-5:medium", "agy")).toBe(false);
 	expect(fitsRuntime("agy/claude-opus-5-5:high", "agy")).toBe(true);
-	expect(effectiveRoleModel("anthropic/claude-haiku-5-5:medium", "lookup", "orchestrator")).toBe("agy/gemini-4-hydrogen:medium");
+	expect(effectiveRoleModel("anthropic/claude-haiku-5-5:medium", "lookup", "orchestrator")).toBe("agy/gemini-4-hydrogen:low");
 	expect(effectiveRoleModel("anthropic/claude-sonnet-5-5:high", "worker", "lane")).toBe("agy/gemini-4-neon:high");
 	expect(effectiveRoleModel("agy/claude-opus-5-5:high", "primary", "orchestrator")).toBe("agy/claude-opus-5-5:high");
 	expect(replyDefault({})).toBe("agy/gemini-4-neon:high");
@@ -125,4 +126,24 @@ test("modelHeaviness and modelChoices rank Gemini 4 Carbon > Neon > Hydrogen and
 	expect(modelChoices(nextGen).map(m => m.selector)).toEqual(["agy/gemini-5-argon", "agy/gemini-5-helium"]);
 	expect(roleDefault("lookup", { runtime: "agy", models: nextGen })).toBe("agy/gemini-5-helium:medium");
 	expect(roleDefault("primary", { runtime: "agy", models: nextGen })).toBe("agy/gemini-5-argon:medium");
+});
+
+test("lookup follows the user's active subscription provider and respects explicit models.lookups", () => {
+	const mixed = [
+		{ selector: "anthropic/claude-opus-5-5", provider: "anthropic", reasoning: true, thinking: ["low", "medium", "high"] },
+		{ selector: "anthropic/claude-sonnet-5-5", provider: "anthropic", reasoning: true, thinking: ["low", "medium", "high"] },
+		{ selector: "openai-codex/gpt-5.5", provider: "openai-codex", reasoning: true, thinking: ["low", "medium", "high"] },
+		{ selector: "openai-codex/gpt-5.5-mini", provider: "openai-codex", reasoning: true, thinking: ["low", "medium", "high"] },
+	];
+	cfg.orchestrator = { runtime: "omp" };
+	setModelsReader(() => mixed);
+	// Claude subscriber -> Claude lookup
+	cfg.models = { orchestrator: { model: "anthropic/claude-opus-5-5", thinking: "medium" } };
+	expect(effectiveRoleModel(undefined, "lookup", "orchestrator")).toBe("anthropic/claude-sonnet-5-5:medium");
+	// OpenAI Codex subscriber -> OpenAI Codex lookup even when Anthropic is also listed
+	cfg.models = { orchestrator: { model: "openai-codex/gpt-5.5", thinking: "high" } };
+	expect(effectiveRoleModel(undefined, "lookup", "orchestrator")).toBe("openai-codex/gpt-5.5-mini:medium");
+	// Explicit models.lookups override wins when compatible
+	cfg.models = { orchestrator: { model: "anthropic/claude-opus-5-5" }, lookups: { model: "openai-codex/gpt-5.5-mini", thinking: "low" } };
+	expect(effectiveRoleModel(undefined, "lookup", "orchestrator")).toBe("openai-codex/gpt-5.5-mini:low");
 });

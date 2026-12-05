@@ -9,6 +9,7 @@ import { sweetSpot } from "./model-effort.ts";
 
 export const HOME = homedir();
 export const DATA_DIR = process.env.DOTZ_DIR ?? join(HOME, ".dotz");
+export const DOTZ_ROOT = join(import.meta.dir, "..");
 const refused = testDataRefusal(DATA_DIR);
 if (refused) throw new Error(refused);
 export const expand = (p: string) => p.replace(/^~(?=\/|$)/, HOME);

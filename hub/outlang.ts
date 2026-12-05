@@ -1,9 +1,10 @@
 // config.json `output_language`: "rewrite" (default) | "off", or { mode, model, timeout_s }.
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ompEnv, withoutApiKeys } from "./apikey-policy.ts";
 import { cfg, DATA_DIR, DEFAULTS, IDENTITY_FILE, log, OMP, splitThinking } from "./config.ts";
+import { fileLoginBlocked } from "./runtime/agy-home.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { agyBin } from "./runtime/detect.ts";
 import { agyCliModel, effectiveRoleModel } from "./role-defaults.ts";
@@ -127,8 +128,9 @@ function systemPrompt(language: string): string {
 // shows whether it waited for the runtime or for the model.
 export type Rewrite = { text: string; inputTokens: number; outputTokens: number; ms: number; firstTokenMs?: number };
 
+const defaultSpawn = (argv: string[], options: Parameters<typeof Bun.spawn>[1]) => Bun.spawn(argv, options);
 // Tests swap `spawn` for a fake `omo` (as with omoRpcCommand); the hub takes Bun.spawn.
-export const modelDeps = { spawn: (argv: string[], options: Parameters<typeof Bun.spawn>[1]) => Bun.spawn(argv, options) };
+export const modelDeps = { spawn: defaultSpawn };
 
 // The small model of an OmO call: OmO has no model roles, and its `anthropic` provider bills the API key while dotz's
 // `anthropic` selectors mean the subscription (as in hub/runtime/omo.ts omoSelector). Never Haiku (owner rule), with one exception: the day note
@@ -221,10 +223,73 @@ function oneshotCwd(): string {
 	return dir;
 }
 
+function agyAcpParts(selector: string): { model: string; thought?: string } {
+	const { model, thinking } = splitThinking(selector);
+	const bare = model.replace(/^(?:agy|google)\//i, "").trim();
+	const m = /^(.*)-(low|medium|high|xhigh|max)$/.exec(bare);
+	if (m) return { model: m[1]!, thought: thinking && thinking !== "off" ? thinking : m[2]! };
+	return { model: bare && !bare.includes("/") ? bare : "gemini-4-hydrogen", ...(thinking && thinking !== "off" ? { thought: thinking } : {}) };
+}
+
+async function callAgyAcpOneShot(prompt: string, resolved: string, timeout: number, started: number): Promise<Rewrite | undefined> {
+	if (modelDeps.spawn !== defaultSpawn || fileLoginBlocked()) return undefined;
+	const dir = mkdtempSync(join(tmpdir(), "dotz-agy-oneshot-"));
+	const env: Record<string, string | undefined> = { ...process.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
+	if (env.DOTZ_DIR) env.DOTZ_AGY_DATA_DIR = env.DOTZ_DIR;
+	delete env.DOTZ_DIR;
+	const { model, thought } = agyAcpParts(resolved);
+	const proc = Bun.spawn([agyBin(), "acp", "--gemini-dir", dir, "--include-default-customizations=false"], { cwd: dir, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const send = (obj: unknown) => { proc.stdin.write(`${JSON.stringify(obj)}\n`); };
+		let text = "";
+		let inputTokens = 0;
+		let firstTokenMs: number | undefined;
+		let failed = false;
+		const run = (async () => {
+			await drain(proc.stdout, line => {
+				const t = line.trim();
+				if (!t.startsWith("{")) return;
+				let msg: { id?: number; method?: string; result?: { sessionId?: string }; error?: { code?: number; message?: string }; params?: { update?: { sessionUpdate?: string; content?: { text?: string }; used?: number } } };
+				try { msg = JSON.parse(t); } catch { return; }
+				if (msg.error) { failed = true; proc.kill(); return; }
+				if (msg.id === 1) send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: dir, mcpServers: [] } });
+				else if (msg.id === 2 && msg.result?.sessionId) {
+					const sid = msg.result.sessionId;
+					send({ jsonrpc: "2.0", id: 3, method: "session/set_config_option", params: { sessionId: sid, configId: "model", value: model } });
+					if (thought) send({ jsonrpc: "2.0", id: 4, method: "session/set_config_option", params: { sessionId: sid, configId: "thought_level", value: thought } });
+					send({ jsonrpc: "2.0", id: 5, method: "session/prompt", params: { sessionId: sid, prompt: [{ type: "text", text: prompt }] } });
+				} else if (msg.method === "session/update") {
+					const u = msg.params?.update;
+					if (u?.sessionUpdate === "agent_message_chunk" && typeof u.content?.text === "string") {
+						if (firstTokenMs === undefined) firstTokenMs = Date.now() - started;
+						text += u.content.text;
+					} else if (u?.sessionUpdate === "usage_update" && typeof u.used === "number") inputTokens = Math.max(inputTokens, u.used);
+				} else if (msg.id === 5) proc.kill();
+			});
+		})();
+		send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
+		const timedOut = await Promise.race([
+			run.then(() => false),
+			new Promise<boolean>(resolve => { timer = setTimeout(() => { proc.kill(); resolve(true); }, timeout); }),
+		]);
+		if (timedOut || failed || !text.trim()) return undefined;
+		return logCall({ text: text.trim(), inputTokens, outputTokens: 0, ms: Date.now() - started, ...(firstTokenMs !== undefined ? { firstTokenMs } : {}) }, `agy/${agyCliModel(resolved)}`, "one-shot-acp");
+	} catch {
+		return undefined;
+	} finally {
+		clearTimeout(timer);
+		try { proc.kill(); } catch {}
+		try { rmSync(dir, { recursive: true, force: true }); } catch {}
+	}
+}
+
 async function callAgyOneShot(system: string, text: string, selector: string | undefined, timeout: number, started: number): Promise<Rewrite> {
 	const resolved = effectiveRoleModel(selector, "outlang", "orchestrator");
 	const target = agyCliModel(resolved);
 	const prompt = system ? `${system}\n\n${text}` : text;
+	const acp = await callAgyAcpOneShot(prompt, resolved, timeout, started);
+	if (acp) return acp;
 	const argv = [agyBin(), "--output-format", "json", "--disable-slash-commands", "--model", target, "--print-timeout", `${Math.max(1, Math.ceil(timeout / 1000))}s`, "-p", prompt];
 	const env: Record<string, string | undefined> = { ...process.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
 	if (env.DOTZ_DIR) env.DOTZ_AGY_DATA_DIR = env.DOTZ_DIR;

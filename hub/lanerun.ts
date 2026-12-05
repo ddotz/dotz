@@ -1,7 +1,7 @@
 import { type Lane, persist, setStatus, dir, laneMode, laneWorkerModel, ownerNotes, hooks, pendingFile } from "./lanestate.ts";
 import { HARNESS_NAMES, runningModel, runtimeFor } from "./runtime/index.ts";
 import { msg } from "./i18n.ts";
-import { HOME, HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent, lanesSkillPacks } from "./config.ts";
+import { DOTZ_ROOT, HOME, HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent, lanesSkillPacks } from "./config.ts";
 import * as discord from "./discord.ts";
 import { loadProjects } from "./projects.ts";
 import { resolveLaneSkillPacks } from "./skill-packs.ts";
@@ -161,6 +161,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	if (!existsSync(lane.cwd)) throw new Error(`working directory does not exist: ${lane.cwd}`);
 	// Rewritten at every spawn, with the rest of the lane's settings: the extension re-reads it after a compaction.
 	env.DOTZ_LANE_CONTRACT = writeContract(lane);
+	env.DOTZ_ROOT = DOTZ_ROOT;
 	const steer = steerToken(HUB_TOKEN, `lane:${lane.name}`);
 	proc = markSteers(runtimeFor("lane").start({
 		role: "lane",

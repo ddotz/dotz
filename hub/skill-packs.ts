@@ -357,10 +357,6 @@ export function listInstalledPacks(dataDir: string): InstalledPackMeta[] {
 		const dir = join(packsRoot, name);
 		if (!isDir(dir)) continue;
 		const resolved = inspectPack(dir);
-		const skills = resolved.skills.map(([skillName, skillDir]) => ({
-			name: skillName,
-			description: parseSkillMeta(join(skillDir, "SKILL.md"), skillName).description,
-		}));
 		let source: Record<string, unknown> | undefined;
 		const sourceFile = join(dir, "source.json");
 		if (isFile(sourceFile)) {
@@ -371,6 +367,16 @@ export function listInstalledPacks(dataDir: string): InstalledPackMeta[] {
 				// malformed source.json is omitted rather than failing pack listing
 			}
 		}
+		const localized = source && typeof source.descriptions === "object" && source.descriptions && !Array.isArray(source.descriptions)
+			? (source.descriptions as Record<string, unknown>)
+			: undefined;
+		const skills = resolved.skills.map(([skillName, skillDir]) => {
+			const custom = typeof localized?.[skillName] === "string" ? localized[skillName].trim() : "";
+			return {
+				name: skillName,
+				description: custom || parseSkillMeta(join(skillDir, "SKILL.md"), skillName).description,
+			};
+		});
 		let adaptNotes: string | undefined;
 		const notesFile = join(dir, "adapt-notes.md");
 		if (isFile(notesFile)) {
