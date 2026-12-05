@@ -177,7 +177,7 @@ export const normalizeAsk = (text: string): string => stripRecommendMark(toChoic
 export const normalizeHeaded = (text: string): string => stripRecommendMark(canonHeaded(text, false));
 
 // A "결정:" line however the model dressed it ("**결정:** x", "### 결정: x", "**1) 결정: x**", "결정 필요: x"); a line inside a quote never matches.
-const HEAD_DRESS = /^\s*(?:#{1,6}\s+)?(?:\*\*)?\s*(?:\d[.)]\s+)?(결정|decision)(?:\s*(?:이\s*)?(?:필요(?:해요|합니다)?|needed))?(\s*#?\d{1,2})?\s*(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(.*?)\s*(?:\*\*)?\s*$/i;
+const HEAD_DRESS = /^\s*(?:#{1,6}\s+)?(?:\*\*)?\s*(?:(?:\d[.)]|[-*•])\s+)?(결정|decision)(?:\s*(?:이\s*)?(?:필요(?:해요|합니다)?|needed))?(\s*#?\d{1,2})?\s*(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(.*?)\s*(?:\*\*)?\s*$/i;
 const BARE_HEADING = /^\s*(?:#{1,6}\s+|\*\*)\s*(?:결정\s*(?:이\s*)?필요(?:해요|합니다)?|decision needed)\s*(?:\*\*)?\s*[:：]?\s*(?:\*\*)?\s*(.*)$/i;
 const CIRCLED = "①②③④⑤⑥⑦⑧⑨";
 const HEADED_OPTION = new RegExp(`^\\s*(?:\\*\\*)?\\s*(?:\\((\\d{1,2})\\)|(\\d{1,2})(?:\\)|\\.(?!\\d))|([${CIRCLED}]))\\s*(.+)$`);
@@ -440,11 +440,12 @@ export function bareAsk(text: string): boolean {
 }
 export const plainBareAsk = (text: string): string => (bareAsk(text) ? parseTone(text).text : text);
 
-const ASKS_FOR = /(?:말(?:씀)?해|알려|정해|골라|선택해|답해|결정해|적어|써)\s*주(?:세요|십시오|시겠어요|실래요|시면)(?![가-힣])|\b(?:let me know|tell me|please (?:choose|pick|decide|reply|answer))\b/i;
-const WAITING_OWNER = /(?:(?:^|[\s,·])(?:(?:오너|사용자|[가-힣]{1,4})\s*(?:의\s*)?)?(?:OK|ok|확인|승인|허락|결정|답변|답)(?:을|를)?)\s*(?:기다리(?:고\s*있|는\s*중|겠|ㄹ게|며|니)|대기\s*중)|\b(?:waiting\s+(?:for|on)|awaiting)\s+(?:your|the\s+owner'?s?)\s+(?:ok|approval|confirmation|reply|answer|decision|go-ahead)\b/i;
+const ASKS_FOR = /(?:말(?:씀)?해|알려|정해|골라|선택해|답해|결정해|적어|써)\s*주(?:세요|십시오|시겠어요|실래요|시면)(?![가-힣])|(?:확인|승인|허락|선택|결정|회신|답변|컨펌)(?:을|를)?\s*(?:부탁(?:드려요|드립니다|해요|합니다)|주(?:세요|십시오|시면))|\b(?:let me know|tell me|please (?:choose|pick|decide|reply|answer|confirm|approve))\b/i;
+const WAITING_OWNER = /(?:(?:^|[\s,·])(?:(?:오너|사용자|[가-힣]{1,4})\s*(?:의\s*)?)?(?:OK|ok|확인|승인|허락|결정|답변|답|컨펌)(?:을|를)?)\s*(?:기다리(?:고\s*있|는\s*중|겠|ㄹ게|며|니)|대기\s*중|주시면)|\b(?:waiting\s+(?:for|on)|awaiting)\s+(?:your|the\s+owner'?s?)\s+(?:ok|approval|confirmation|reply|answer|decision|go-ahead)\b/i;
 const WAITING_NOT_NEW = /알림(?:에|으로|에서)|카드(?:에|로|에서)|버튼|여전히|아직|고르시면|보고(?:를)?\s*기다리|완료(?:를)?\s*기다리|릴리스(?:만|를)?\s*기다리|기다리기로\s*한|올린\s*사람|세션(?:의)?\s*답|응답(?:을)?\s*기다리|\balready\s+(?:posted|opened|waiting)\b/i;
-const ASK_DECIDE_END = /(?:(?:진행|발송|보낼|올릴|반영|적용|빌드|배포|실행|머지|커밋|푸시|지울|삭제|바꿀|수정|고칠|만들|추가|제거|열|닫을|둘|쓸|넣을|뺄|멈출|켤|끌|다시\s*시작|재시작|보류|취소|처리)\s*(?:해\s*둘|해\s*놓을|할)?|(?:할|보낼|올릴|지울|바꿀|고칠|만들|열|닫을|둘|쓸|넣을|뺄|멈출|켤|끌))까요\s*[?？]?\s*$|\b(?:shall|should)\s+(?:i|we)\s+(?:proceed|go ahead|send|post|publish|deploy|merge|push|build|run|delete|remove|apply|update|change|fix|create|close|cancel)\b[^.!?]*[?？]\s*$/i;
-const OFFER = /(?:원하|필요하|궁금하|싶으|괜찮으|있으|생기)시?(?:면|다면)|언제든|드릴까요\s*[?？]?\s*$|\bif you (?:want|need|like|'d like)\b|\bfeel free\b|\banytime\b/i;
+const ASK_DECIDE_END = /(?:(?:진행|발송|보낼|올릴|반영|적용|빌드|배포|실행|머지|커밋|푸시|지울|삭제|바꿀|수정|고칠|만들|추가|제거|열|닫을|둘|쓸|넣을|뺄|멈출|켤|끌|다시\s*시작|재시작|시작|보류|취소|처리|넘길|합칠)\s*(?:해\s*둘|해\s*놓을|해\s*볼|할)?|(?:할|갈|볼|보낼|올릴|지울|바꿀|고칠|만들|열|닫을|둘|쓸|넣을|뺄|멈출|켤|끌)|(?:[가-힣]{1,6}(?:해|가|보내|올려|지워|바꿔|고쳐|넣어|빼|열어|닫아|멈춰|켜|꺼|둬)|해|가)도\s*(?:될|괜찮을))까요\s*[?？]?\s*$|(?:진행|발송|보내|올리|반영|적용|빌드|배포|실행|머지|커밋|푸시|지우|삭제|바꾸|수정|고치|만들|추가|제거|시작|보류|취소|처리|선택|결정|하)\s*(?:하시겠|시겠)(?:어요|습니까)\s*[?？]?\s*$|\b(?:shall|should)\s+(?:i|we)\s+(?:proceed|go ahead|send|post|publish|deploy|merge|push|build|run|delete|remove|apply|update|change|fix|create|close|cancel)\b[^.!?]*[?？]\s*$|\b(?:would you like|do you want)\s+(?:me|us)\s+to\b[^.!?]*[?？]\s*$/i;
+const DECIDED_LINE = /^\s*(?:정한\s*것|decided)\s*[:：]/i;
+const OFFER = /(?:원하|필요하|궁금하|싶으|괜찮으|있으|생기)시?(?:면|다면)|(?:바꾸|변경하|고치|다르게\s*하|되돌리|취소하)(?:려|시려)면|다른\s+\S+\s*(?:이|가)\s*좋(?:으시)?면|나중에\s+[^.!?\n]{0,30}(?:때|면)\s*(?:말(?:씀)?해|알려)|언제든|드릴까요\s*[?？]?\s*$|\bif you (?:want|need|like|'d like|prefer to change)\b|\bfeel free\b|\banytime\b/i;
 export function proseAsk(text: string): string | undefined {
 	const p = parseTone(text);
 	if (parseDecisions(p.text).blocks.length || askedDraft(p.text) || /\/budget-ok/.test(text) || orchestratorOnlyAsk(p.text)) return undefined;
@@ -452,6 +453,7 @@ export function proseAsk(text: string): string | undefined {
 	const fenced = fenceMap(lines);
 	const at = lines.findLastIndex((l, i) => !fenced[i] && l.trim() && !QUOTED.test(l) && !META.test(l) && !/^\s*-#\s/.test(l) && !isForLine(l));
 	const rawLine = at < 0 ? "" : lines[at]!.trim();
+	if (DECIDED_LINE.test(rawLine)) return undefined;
 	const last = at < 0 ? "" : (sentences(plain(rawLine).replace(/`[^`]*`|"[^"]*"|“[^”]*”|‘[^’]*’|「[^」]*」/g, "")).at(-1) ?? "");
 	if (OFFER.test(last)) return undefined;
 	if (ASKS_FOR.test(last)) return rawLine;

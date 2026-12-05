@@ -16,10 +16,12 @@ const COMMAND = /^\s*[/!]\S/;
 
 // First match wins, so the narrow topics go first. Lessons are matched too (lessonTopic in reflect.ts), hence the English words.
 // 표현 and 설명 are everyday verbs and nouns, so "copy" takes them only beside a complaint; a 문구 that is cut off is a display fault, not wording.
+const NON_ASK_CARD = /(?:홈\s*(?:화면\s*)?|분류|백그라운드\s*작업\s*|작업\s*|진행\s*중\s*|리스트\s*|초안\s*(?:작성한\s*)?|신용|체크|교통|기프트|현대|삼성|국민|롯데)\s*카드|카드\s*(?:고릴라|내에|에서\s*보내기)|답변한[^\n]{0,20}카드[^\n]{0,20}(?:안\s*사라|남아)|빠른\s*답장[^\n]{0,20}카드/gi;
+const NO_CARD = /(?:결정|선택|질문|확인|승인)\s*카드|선택지|복수\s*선택|ask\s*처리|decision\s*card|choice\s*card|왜\s*(?:또\s*)?카드|카드\s*(?:없|안\s*(?:나오|떠|뜨|만들|렌더|보여|보이)|로\s*물어|만들어|왜\s*(?:없|안|또\s*깨지)|가\s*없|가\s*안|는\s*왜)/i;
 const TOPICS = [
 	["linebreak", /줄바꿈|자막|line.?break/i],
 	["copy", /ai\s*(?:티|같|특유|slop)|slop|문체|문구(?![이가은는을를]?\s*잘[리려림렸])|카피|wording|copywriting|(?:어색한|이상한|딱딱한|촌스러운)\s*(?:표현|설명)|(?:표현|설명)[이가은는을를]?\s*(?:너무|(?:좀\s*)?(?:어색|이상[해하한함]|별로|구려|구리|딱딱|촌스|장황|고쳐|고치|바꿔|바꾸|다듬|수정))/i],
-	["no-card", /카드|선택지|복수 선택|decision card|choice card/i],
+	["no-card", NO_CARD],
 	["duplicate", /중복|합쳐|같은 역할|이원화|duplicate/i],
 	["stalled", /멈(?:춰|췄|추|춤)|죽은|살아있|쉬고|쉰다|돌긴|계속해|마저해|진행중으로|작업중|진행상황|보고해|보냈냐|stall|stuck|\bhang|keep going/i],
 	["misread", /그게 아니|그거 아|아니.{0,12}(?:라고|말한|물어|는데|야\b)|말고|^아니|물어보|알려줬|misread|misunderst|not what i/i],
@@ -33,7 +35,7 @@ export const TOPIC_NAMES: readonly Topic[] = [...TOPICS.map(t => t[0]), "other"]
 
 export function topicOf(text: string): Topic {
 	const head = text.slice(0, SCAN_CHARS);
-	return TOPICS.find(([, re]) => re.test(head))?.[0] ?? "other";
+	return TOPICS.find(([topic, re]) => re.test(topic === "no-card" ? head.replace(NON_ASK_CARD, " ") : head))?.[0] ?? "other";
 }
 
 export function isCorrectionText(text: string): boolean {

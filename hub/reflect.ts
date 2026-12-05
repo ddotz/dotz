@@ -375,7 +375,9 @@ const plainWord = (w: string): boolean => PLAIN.has(w) || CORRECTION.test(w);
 export function sameComplaint(a: readonly string[], b: readonly string[]): boolean {
 	const [small, big] = a.length <= b.length ? [a, b] : [b, a];
 	const hit = small.filter(w => big.some(s => sameWord(w, s)));
-	return hit.length >= 2 && hit.length / small.length >= LIKELY && !hit.every(plainWord);
+	const specific = hit.filter(w => !plainWord(w));
+	const smallSpecific = small.filter(w => !plainWord(w));
+	return hit.length >= 2 && hit.length / small.length >= LIKELY && (specific.length >= 2 || (specific.length === 1 && smallSpecific.length <= 1));
 }
 /** The largest group of entries (oldest first) that all make the same complaint as each other: every pair must match, so a message that touches
  *  two others cannot chain them. Two different complaints in a topic stay two groups. */

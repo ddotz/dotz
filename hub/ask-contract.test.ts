@@ -228,3 +228,102 @@ test("a broken 결정: head without 2+ options is caught by askFault, answerRevi
 	expect(askSendNote(brokenCases[0]!)).toContain("결정:");
 	expect(askSendNote(brokenCases[0]!)).toBeUndefined();
 });
+
+test("cardless permission/confirmation asks and bulleted 결정 heads are caught while MODE 정한 것 lines and future offers pass", () => {
+	const review = answerReview(() => true);
+	for (const ask of [
+		"지금 바로 배포해도 될까요?",
+		"이대로 진행해도 괜찮을까요?",
+		"1안으로 갈까요?",
+		"먼저 실행해 볼까요?",
+		"어느 쪽으로 진행하시겠어요?",
+		"배포 승인 부탁드려요.",
+		"진행 여부 확인 부탁드립니다.",
+		"OK 주시면 바로 빌드할게요.",
+		"Would you like me to deploy this now?",
+		"Do you want me to proceed?",
+	]) {
+		expect(proseAsk(`작업을 마쳤어요.\n${ask}`)).toBe(ask);
+		expect(review(`작업을 마쳤어요.\n${ask}`, "ch:101")).toContain("결정:");
+	}
+	for (const ok of [
+		"정한 것: 0.2.15는 slim으로 먼저 내요 (바꾸려면 말해 주세요)",
+		"정한 것: 캐릭터는 3x3 격자 배치 (다른 배치가 좋으면 말해 주세요)",
+		"정한 것: 이 설정은 그대로 유지해요(변경하려면 알려 주세요).",
+		"Decided: keep the compact layout (let me know if you prefer to change it).",
+		"나중에 다시 켤 때 말씀해 주시면 기존 설정 그대로 바로 복구해 둘게요.",
+	]) {
+		expect(proseAsk(`작업을 마쳤어요.\n${ok}`)).toBeUndefined();
+		expect(review(`작업을 마쳤어요.\n${ok}`, "ch:101")).toBeUndefined();
+	}
+	expect(brokenDecisions("확인했어요.\n- 결정: 세션 방식(안 1 / 안 2)")).toHaveLength(1);
+	expect(review("확인했어요.\n- 결정: 세션 방식(안 1 / 안 2)", "ch:101")).toContain("결정:");
+	expect(review("확인했어요.\n- 결정: 세션 방식 — (1) 자동 갱신 / (2) 확장 연동", "ch:101")).toBeUndefined();
+	expect(review("확인했어요.\n- 결정: 기존 배치를 유지했어요.", "ch:101")).toBeUndefined();
+});
+
+test("loud quiet-check, handback, and unasked report turns without a decision card are held once by answerReview", async () => {
+	const make = () => {
+		const state = { delivered: [] as string[], posts: [] as { target: string; text: string; replyTo?: string }[], quietNotes: [] as string[] };
+		const q = createPrompts({
+			deliver: (text: string) => void state.delivered.push(text),
+			steer: () => true,
+			working: () => true,
+			keepalive: () => false,
+			note: (_t, _r, text) => text,
+			isNote: () => false,
+			post: async (target, text, replyTo) => (state.posts.push({ target, text, replyTo }), { delivered: true }),
+			quietNote: (_t, text) => void state.quietNotes.push(text),
+			review: answerReview(() => true),
+			clearProgress: () => {},
+			persist: (_open: Pending[]) => {},
+			log: () => {},
+		} as PromptDeps);
+		return { q, state };
+	};
+	const card = "[ask] 확인이 필요해요.\n\n결정: 캐시 정리 · 지금 지울까요?\n**1) 지금 지우기**\n여유 공간을 확보해요.\n**2) 그대로 두기**\n지우지 않아요.";
+
+	const qCheck = make();
+	qCheck.q.deliver("정기 점검", { target: "web", quiet: true });
+	qCheck.q.onPrompt("정기 점검");
+	qCheck.q.onAnswer("[ask] 캐시를 지금 지울까요?");
+	await Promise.resolve();
+	expect(qCheck.state.posts).toEqual([]);
+	expect(qCheck.state.delivered.at(-1)).toContain("결정:");
+	qCheck.q.onPrompt(qCheck.state.delivered.at(-1)!);
+	qCheck.q.onAnswer(card);
+	await Promise.resolve();
+	expect(qCheck.state.posts).toEqual([{ target: "web", text: card, replyTo: undefined }]);
+
+	const qQuiet = make();
+	qQuiet.q.deliver("정기 점검", { target: "web", quiet: true });
+	qQuiet.q.onPrompt("정기 점검");
+	qQuiet.q.onAnswer("이상 없어요. 필요할 때 알려 주세요.");
+	await Promise.resolve();
+	expect(qQuiet.state.delivered).toHaveLength(1);
+	expect(qQuiet.state.quietNotes).toEqual(["이상 없어요. 필요할 때 알려 주세요."]);
+
+	const qHandback = make();
+	qHandback.q.deliver("[dotz gateway] 일을 넘긴 세션이 답했어요: 확인 완료", { target: "ch:101", replyTo: "m1", handback: true });
+	qHandback.q.onPrompt("[dotz gateway] 일을 넘긴 세션이 답했어요: 확인 완료");
+	qHandback.q.onAnswer("확인을 마쳤어요. 지금 바로 배포해도 될까요?");
+	await Promise.resolve();
+	expect(qHandback.state.posts).toEqual([]);
+	expect(qHandback.state.delivered.at(-1)).toContain("결정:");
+	qHandback.q.onPrompt(qHandback.state.delivered.at(-1)!);
+	qHandback.q.onAnswer(card);
+	await Promise.resolve();
+	expect(qHandback.state.posts).toEqual([{ target: "ch:101", text: card, replyTo: "m1" }]);
+
+	const qUnasked = make();
+	qUnasked.q.deliver("[dotz inbox] 세션 보고 1건:\n- lane work status=done\n[done] 완료됐어요.");
+	qUnasked.q.onPrompt("[dotz inbox] 세션 보고 1건:\n- lane work status=done\n[done] 완료됐어요.");
+	qUnasked.q.onAnswer("[ask] 바로 배포할까요?");
+	await Promise.resolve();
+	expect(qUnasked.state.posts).toEqual([]);
+	expect(qUnasked.state.delivered.at(-1)).toContain("결정:");
+	qUnasked.q.onPrompt(qUnasked.state.delivered.at(-1)!);
+	qUnasked.q.onAnswer(card);
+	await Promise.resolve();
+	expect(qUnasked.state.posts).toEqual([{ target: "web", text: card, replyTo: undefined }]);
+});

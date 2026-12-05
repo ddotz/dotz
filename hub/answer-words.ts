@@ -56,13 +56,15 @@ export function askSendNote(text: string): string | undefined {
 	return note;
 }
 
-export function answerReview(canTake: () => boolean): (text: string, target?: string) => string | undefined {
-	return (text, target) => {
+export function answerReview(canTake: () => boolean): (text: string, target?: string, askOnly?: boolean) => string | undefined {
+	return (text, target, askOnly = false) => {
 		if (!canTake()) return undefined;
-		const hits = bannedHits(text);
-		if (hits.length) return `[dotz gateway] ${bannedNote(hits)} That answer was held back and not delivered: send the whole answer again with only those words changed.`;
-		const missingAttach = attachNote(text);
-		if (missingAttach) return missingAttach;
+		if (!askOnly) {
+			const hits = bannedHits(text);
+			if (hits.length) return `[dotz gateway] ${bannedNote(hits)} That answer was held back and not delivered: send the whole answer again with only those words changed.`;
+			const missingAttach = attachNote(text);
+			if (missingAttach) return missingAttach;
+		}
 		if (target === "worklog") return undefined;
 		return askReviewNote(text);
 	};

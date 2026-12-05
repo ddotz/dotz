@@ -190,6 +190,12 @@ test("words any complaint uses make no repeat, and two complaints linked by a th
 	expect(dueAlerts(plain.map(t => correction(t, "ui")), "", {}, now)).toEqual([]);
 	const chain = ["저장 버튼 달력 위치", "달력 위치 사진 목록", "사진 목록 검색 결과"];
 	expect(dueAlerts(chain.map(t => correction(t, "ui")), "", {}, now)).toEqual([]);
+	const oneNounPlusPlain = [
+		"답변한것들 카드가 왜 안사라지는거지 확인 후 수정해",
+		"가벼운 대화 백그라운드 작업 카드 구현 확인하고 수정해",
+		"선택카드 리스트 카드 안나오는 중임 확인하고 수정해놔",
+	];
+	expect(dueAlerts(oneNounPlusPlain.map(t => correction(t, "no-card")), "", {}, now)).toEqual([]);
 });
 
 test("a lesson broken on two nights raises a card under its topic, merged with that topic's corrections; an enforced one does not", () => {

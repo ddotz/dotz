@@ -51,8 +51,8 @@ export type { Prompt, OwnerMessage, Pending, WorkLink, OpenRequest, WorkRow, Rep
  * The note's prompt keeps the target and reply id and carries the held text as `fallback`, so the turn it starts either posts the
  * rewrite or, if it writes nothing, the held text once. A rewrite turn is not checked again. True when the answer was held.
  */
-function holdForRewrite(deps: PromptDeps, prompts: Prompt[], deliver: (text: string, reply: Reply) => boolean, p: Prompt, text: string, replyTo: string | undefined, refs: string[] | undefined): boolean {
-	const note = p.target && !p.fallback && !p.from && !p.handback && !p.quiet && !p.cancelled && !deps.keepalive?.() && !isSilent(text) ? deps.review?.(text, p.target) : undefined;
+function holdForRewrite(deps: PromptDeps, prompts: Prompt[], deliver: (text: string, reply: Reply) => boolean, p: Prompt, text: string, replyTo: string | undefined, refs: string[] | undefined, askOnly = false): boolean {
+	const note = p.target && !p.fallback && !p.from && (!p.quiet || isLoud(text)) && !p.cancelled && !deps.keepalive?.() && !isSilent(text) ? deps.review?.(text, p.target, askOnly) : undefined;
 	if (!note) return false;
 	deps.log(`the answer to ${p.target} was held for a rewrite`);
 	deliver(note, { target: p.target!, replyTo, refs, ...(p.quoted?.length ? { quoted: p.quoted } : {}), fallback: text, ...(p.run ? { run: p.run } : {}) });
@@ -565,6 +565,7 @@ export function createPrompts(deps: PromptDeps) {
 		const to = home().target;
 		if (ASK_ITEM.test(p.text) && (parseTone(t).tone === "ask" || parseDecisions(t).blocks.length)) return void deps.log(`an answer that repeats the session's open question was not posted (${t.length} chars)`);
 		if (p.sent.some(s => sameConv(s.target, to) && s.text.includes(t))) return;
+		if (holdForRewrite(deps, prompts, deliver, { ...p, target: to }, t, undefined, undefined, true)) return;
 		p.sent.push({ target: to, text: t });
 		deps.log(`the answer of a turn no one waits on goes to ${to} (${t.length} chars): ${t.slice(0, 80)}`);
 		void deps.post(to, t, undefined, postedRun(p.run)).catch(e => deps.log(`reply to ${to} failed: ${e}`));

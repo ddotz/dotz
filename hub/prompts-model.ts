@@ -37,7 +37,7 @@ export type PromptDeps = {
 	/** Keeps the answer of a quiet check (a plain one that does not begin with [ask] or [fail]) as one worklog line; it is posted nowhere else and notifies no one. */
 	quietNote?: (target: string, text: string) => void;
 	/** The note that asks the session to reword a final answer holding a word of the user's 금지 낱말 목록; undefined when the answer needs none or the session cannot take it now. */
-	review?: (text: string, target?: string) => string | undefined;
+	review?: (text: string, target?: string, askOnly?: boolean) => string | undefined;
 	/** Starts a normal orchestrator turn with this prompt. */
 	deliver: (text: string, owner?: boolean, deep?: boolean) => void;
 	/** The conversation an answer with no label goes to (the session's own primary target); "web" when unset. */

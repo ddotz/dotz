@@ -73,6 +73,33 @@ test("everyday 표현 and 설명 are no wording complaint; a complaint about the
 	for (const t of ["- [11-01] 딱딱한 표현을 쓰지 않아요", "- [11-01] Keep the wording plain"]) expect(topicOf(t)).toBe("copy");
 });
 
+test("non-ask UI cards, credit cards and answered-card dismissal bugs are not classified as no-card; real missing or broken decision cards are", () => {
+	for (const t of [
+		"답변한것들 카드가 왜 안사라지는거지 확인 후 수정해",
+		"백그라운드 작업은 제대로 구현되었나 카드랑?",
+		"홈카드에서 새 메일브리핑은 가로로 풀 사이즈로 해야할듯",
+		"홈화면에 분류카드는 ui 기준 충족 못함",
+		"홈 화면 카드에서 외부메일은 완료 처리가 안되었네",
+		"서비스A 말고 서비스B랑 카드고릴라 이런 다른 곳들도 추가로 해봐",
+		"메일 자동초안 써진거는 카드로 ui 출력시키고 초안 작성한 카드들이 안보여",
+		"아니 카드에서 보내기 했는데 왜 안보내냐",
+		"빠른 답장에 떠 있는 카드들 모두 상태 확인해",
+		"왜 여기에서 진행중 카드를 만들었냐",
+	]) {
+		expect(topicOf(t)).not.toBe("no-card");
+	}
+	for (const t of [
+		"답요청할거면 카드 만들어서 알림띄워야지. ask처리 왜 안된거지",
+		"지금 결정 관련해서 카드로 물어봐야하는데 또 렌더링 안되었거든?",
+		"선택카드에 다른걸 답변하려고 하는데 선택지가 안나오네",
+		"이거 왜 카드 안 뜨냐",
+		"복수 선택 카드가 또 깨지네",
+		"decision card missing on ask",
+	]) {
+		expect(topicOf(t)).toBe("no-card");
+	}
+});
+
 test("replayed night by night, the labeled week raises a card only where words the mask left still repeat one complaint", () => {
 	const at = (ts: string) => Date.parse(`2026-${ts.replace(" ", "T")}:00+09:00`);
 	const entries = flagged.map(r => ({ ts: new Date(at(r.ts)).toISOString(), topic: topicOf(r.t), conv: "web", text: r.t, attachments: [], previous: "" }) as Correction);
