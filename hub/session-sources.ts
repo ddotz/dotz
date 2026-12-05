@@ -2,7 +2,8 @@ import type { Dirent } from "node:fs";
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { ompSessionsDir } from "./omp-dirs.ts";
-export { eachSessionEvent } from "./session-events.ts";
+import { httpStatusCodeOf } from "./session-events.ts";
+export { eachSessionEvent, httpStatusCodeOf } from "./session-events.ts";
 
 export type Runtime = "omp" | "omo" | "agy" | "claude";
 export type Src = { file: string; label: string; child: boolean; runtime: Runtime; requested?: string; target?: string; parent?: string };
@@ -363,7 +364,7 @@ export function addErrorTurn(s: { errTurns: number; maxErrStreak: number; errCod
 	s.errTurns++;
 	const next = streak + 1;
 	s.maxErrStreak = Math.max(s.maxErrStreak, next);
-	const code = ev.statusCode ?? String(ev.errorMessage ?? "").match(/\b([45]\d\d)\b/)?.[1] ?? "other";
+	const code = ev.statusCode ?? httpStatusCodeOf(ev.errorMessage) ?? "other";
 	s.errCodes[code] = (s.errCodes[code] ?? 0) + 1;
 	if (/compaction/i.test(ev.errorMessage ?? "")) s.compactErr++;
 	return next;

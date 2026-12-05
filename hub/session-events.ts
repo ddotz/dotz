@@ -78,6 +78,9 @@ const blockText = (blocks: unknown): string => {
 
 const watchOf = (text: string): string | undefined => text.match(/\[dotz inbox\] watch (\S+) matched /)?.[1];
 const capFailOf = (text: string): boolean => text.includes("dotz task token cap") && text.includes("[fail]");
+const HOST_PORT_RE = /(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d+/gi;
+export const httpStatusCodeOf = (msg: string | undefined): string | undefined =>
+	msg ? msg.replace(HOST_PORT_RE, "").match(/\b([45]\d\d)\b/)?.[1] : undefined;
 
 function readPiEvents(file: string, onEvent: (ev: SessionEvent) => void, includeToolResults: boolean, bustHints: readonly RegExp[]): void {
 	eachLine(file, line => {
@@ -229,7 +232,7 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 				out: 0,
 				stopReason: "error",
 				errorMessage: err,
-				statusCode: err.match(/\b([45]\d\d)\b/)?.[1],
+				statusCode: httpStatusCodeOf(err),
 				calls: [],
 			});
 			return;
@@ -313,7 +316,7 @@ function readClaudeEvents(file: string, onEvent: (ev: SessionEvent) => void, inc
 			out: p.out,
 			stopReason,
 			errorMessage: p.errorMessage,
-			statusCode: p.errorMessage?.match(/\b([45]\d\d)\b/)?.[1],
+			statusCode: httpStatusCodeOf(p.errorMessage),
 			calls: p.calls,
 			ttlMin: p.ttlMin,
 			text: includeToolResults ? p.text : undefined,
@@ -421,7 +424,7 @@ function readClaudeEvents(file: string, onEvent: (ev: SessionEvent) => void, inc
 					out: 0,
 					stopReason: "error",
 					errorMessage: err,
-					statusCode: err.match(/\b([45]\d\d)\b/)?.[1],
+					statusCode: httpStatusCodeOf(err),
 					calls: [],
 				});
 			}

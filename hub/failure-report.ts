@@ -34,7 +34,7 @@ const FRESH_WORKER = "끝냄", CAP = "토큰 상한", ERR_CUT = "오류로 끊�
 const TOOL_ERR: [string, RegExp][] = [
 	["얇은 브리프", /worker brief|done-condition|Acceptance:|Done when|brief rejected/i],
 	["런타임 끊김", /token cap|INTERRUPTED|Operation aborted|\babort|cancel|interrupted/i],
-	["정책 차단", /Blocked by dotz|orchestrator-guard|budget gate|denied|not allowed|refused|forbidden|EACCES|EPERM|answers only|looks like a codename/i],
+	["정책 차단", /Blocked by dotz|orchestrator-guard|budget gate|denied|not allowed|refused|forbidden|EACCES|EPERM|answers only|looks like a codename|isolated in the worktree|<tool_use_error>Blocked:|PreToolUse:\S+ hook error/i],
 	["기한 초과", /timed? ?out|deadline|ETIMEDOUT/i],
 	["입력 오류", /^Tool \S+ not found|oldText|exact text|did not match|must match|not unique|no match|multiple matches|overlap|Validation failed|SyntaxError|TypeError|ReferenceError|is not a function|is not defined|EISDIR|identical content|conflicting shapes|must be |required|invalid|malformed|JSON Parse/i],
 	["낡은 경로·선택자", /ENOENT|no such file|not found|does not exist|cannot find|unavailable|selector|locator|strict mode|no tab|No terminal session/i],
@@ -159,12 +159,12 @@ function scanFile(src: Src, since: number, acc: Acc) {
 	const calls = new Map<string, { name: string; share: number }>();
 	let lastCall: { name: string; share: number } | undefined;
 	let lastSig = "", lastStop: string | null = null, cap = false, fileTokens = 0, turns = 0, stopTokens = 0, stopped = false, lastTurnReported = false;
-	let wake = "start", groupTokens = 0, groupTurns = 0, lastText = "";
+	let wake = "start", groupTokens = 0, groupTurns = 0, groupCalls = 0, lastText = "";
 	const endGroup = () => {
 		if (!groupTurns) return;
-		const noop = groupTurns === 1 && lastText.length < 8;
+		const noop = groupTurns === 1 && groupCalls === 0 && lastText.length < 8;
 		bump(acc.wakes, wake, groupTokens, { noop: noop ? 1 : 0, lost: noop ? groupTokens : 0 });
-		groupTokens = groupTurns = 0;
+		groupTokens = groupTurns = groupCalls = 0;
 	};
 	const trigger = (next: string) => {
 		if (NOT_A_WAKE.has(next)) return;
@@ -196,6 +196,7 @@ function scanFile(src: Src, since: number, acc: Acc) {
 				bump(acc.roles, role, tok);
 				groupTokens += tok;
 				groupTurns++;
+				groupCalls += ev.calls.length;
 				lastText = (ev.text ?? "").trim();
 			}
 			if (ev.stopReason === "stop") {

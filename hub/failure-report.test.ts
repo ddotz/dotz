@@ -348,4 +348,23 @@ describe("shadow Claude sessions, merged wake labels and agy worker completion",
 		expect(cls(r.workers, "도구 도중 끊김")).toMatchObject({ count: 2, tokens: 10200 + 5100 });
 		expect(r.errorTurns).toEqual([]);
 	});
+
+	test("single-turn wake that executes tool calls is not counted as an empty wake, and worktree/hook blocks classify as 정책 차단", () => {
+		const home = join(root, "agy-subagent-calls");
+		const subId = "44444444-0000-0000-0000-000000000004";
+		write(
+			join(home, ".gemini", "antigravity-cli", "brain", "55555555-0000-0000-0000-000000000005", ".system_generated", "logs", "transcript.jsonl"),
+			`${JSON.stringify({ type: "USER_INPUT", status: "DONE", created_at: iso(8), content: "<USER_REQUEST>\n[dotz gateway] start\n</USER_REQUEST>" })}\n`,
+			`${JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", created_at: iso(7), content: `[Message] sender=${subId} part 1` })}\n`,
+			`${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(7), model: "gemini-4-neon-high", input_tokens: 1000, cache_read_tokens: 9000, output_tokens: 100, content: "", tool_calls: [{ name: "read_file", args: { Path: "/tmp/a" } }] })}\n`,
+			`${JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", created_at: iso(6), content: `[Message] sender=${subId} part 2` })}\n`,
+			`${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(6), model: "gemini-4-neon-high", input_tokens: 500, cache_read_tokens: 4500, output_tokens: 20, content: "ok" })}\n`,
+		);
+		const r = run(home);
+		const wake = r.wakes.find(w => w.name === "cm:agy:subagent-msg");
+		expect(wake).toMatchObject({ count: 2, noop: 1, lost: 5020 });
+		expect(classifyToolError("This agent is isolated in the worktree /tmp/wt")).toBe("정책 차단");
+		expect(classifyToolError("<tool_use_error>Blocked: sleep 45")).toBe("정책 차단");
+		expect(classifyToolError("PreToolUse:AskUserQuestion hook error: blocked")).toBe("정책 차단");
+	});
 });

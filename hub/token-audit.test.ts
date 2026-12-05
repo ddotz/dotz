@@ -413,3 +413,18 @@ test("collectSessions skips OmO Claude SDK shadow files while keeping real Claud
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+test("agy TCP port :443 connection resets are not misparsed as HTTP status 443 while real 429/503 status codes still match", () => {
+	const file = join(DATA_DIR, "audit-agy-port443.jsonl");
+	const errRow = (min: number, error: string) => JSON.stringify({
+		source: "MODEL", type: "ERROR_MESSAGE", status: "DONE", created_at: at(min), error,
+	});
+	writeFileSync(file, `${[
+		errRow(0, 'API error (attempt 1): stream reading error: read tcp 192.168.0.251:50441->172.217.117.4:443: read: connection reset by peer'),
+		errRow(1, 'API error (attempt 2): dial tcp api.googleapis.com:443: i/o timeout'),
+		errRow(2, 'API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity'),
+		errRow(3, 'status:429 Too Many Requests'),
+	].join("\n")}\n`);
+	const s = analyze({ file, label: "오케스트레이터 agy-net [agy]", child: false, runtime: "agy" }, T0 - 1);
+	expect(s.errCodes).toEqual({ other: 2, "503": 1, "429": 1 });
+});
