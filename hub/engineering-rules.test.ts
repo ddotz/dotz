@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	boundaryEdges, ceilingsRaised, configImporters, cycles, deadExports, deadWebGlobals, duplicateGlobals, entryModules, freezeReport, helperCopies, hubWebImports, importGraph, longFunctions,
-	nonAtomicWrites, oversizeFiles, pastedBlocks, prodOf, swallowedErrors, testTiming, treeDocs, unboundedCalls, unmappedModules, webJs, webStaticImports, type Src,
+	boundaryEdges, ceilingsRaised, configImporters, cycles, deadExports, deadWebGlobals, duplicateGlobals, entryModules, freezeReport, handlerParityFindings, helperCopies, hubWebImports, importGraph, longFunctions,
+	MAIN_ONLY_SETTERS, nonAtomicWrites, oversizeFiles, pastedBlocks, prodOf, swallowedErrors, testTiming, treeDocs, unboundedCalls, unmappedModules, webJs, webStaticImports, type Src,
 } from "./engineering-rules.ts";
 
 // The detectors of hub/engineering-rules.ts proven on seeded violations. The same detectors measure the real tree in `bun hub/check.ts` (ceilings, lists, docs/engineering-standards.md).
@@ -127,6 +127,65 @@ describe("detectors can fail", () => {
 		expect(two(twelve, ["const other = 1;", ...twelve])).toHaveLength(1);
 		expect(two(twelve.slice(1), ["const other = 1;", ...twelve.slice(1)])).toEqual([]);
 		expect(pastedBlocks(src([...twelve, ...twelve.map(l => `${l} // again`)].join("\n")))).toEqual([]);
+	});
+	test("16 an Orchestrator setter wired only on main fails unless wired on conv:* or in MAIN_ONLY_SETTERS with a reason", () => {
+		const baseMain = [
+			'import { main as mainOrch, setErrorHandler, setIdleHandler as setOrchIdleHandler, setRestartedHandler } from "./orchestrator.ts";',
+			'import { setIdleHandler as setLaneIdleHandler } from "./lanes.ts";',
+			"setErrorHandler(() => {});",
+			"setRestartedHandler(() => ({ replayed: 0, texts: [] }));",
+			"setOrchIdleHandler(() => {});",
+			"setLaneIdleHandler(() => {});",
+			"discord.setClaimHandler(() => {});",
+		].join("\n");
+		const baseOutbound = [
+			"function wireAnswers(c: Conv): void {",
+			"\tc.o.setAnswerHandlers(() => {}, () => {});",
+			"\tc.o.setWorkerHandlers(() => {}, () => {}, () => {});",
+			"\tif (c.key === MAIN) {",
+			"\t\tc.o.setTurnHeader(() => \"\");",
+			"\t\tc.o.setAlertHandler(() => {});",
+			"\t} else {",
+			"\t\tc.o.setTurnHeader(() => \"\");",
+			"\t\tc.o.setAlertHandler(() => {});",
+			"\t}",
+			"}",
+			"setWiring(c => {",
+			"\twireAnswers(c);",
+			"\tc.o.setRestartedHandler(() => ({ replayed: 0, texts: [] }));",
+			"\tc.o.setIdleHandler(() => {});",
+			"\tc.o.setErrorHandler(() => {});",
+			"\treturn { queue, bg };",
+			"});",
+			"export function installDelivery(): void { wireAnswers(mainConv); }",
+		].join("\n");
+		const tree = (mainText: string, outboundText = baseOutbound, extra: Src[] = []): Src[] => [
+			{ path: "hub/main.ts", text: mainText },
+			{ path: "hub/outbound.ts", text: outboundText },
+			...extra,
+		];
+
+		expect(handlerParityFindings(tree(baseMain), MAIN_ONLY_SETTERS)).toEqual([]);
+
+		const withNewMainOnly = `${baseMain.replace("setRestartedHandler", "setRestartedHandler, setAuditHandler as setOrchAuditHandler")}\nsetOrchAuditHandler(() => {});`;
+		expect(handlerParityFindings(tree(withNewMainOnly))).toEqual([
+			"setAuditHandler is wired on main (hub/main.ts) but missing from conv:* wiring (wireAnswers/setWiring) and MAIN_ONLY_SETTERS",
+		]);
+
+		expect(handlerParityFindings(tree(withNewMainOnly, baseOutbound.replace("return { queue, bg };", "c.o.setAuditHandler(() => {});\n\treturn { queue, bg };")))).toEqual([]);
+		expect(handlerParityFindings(tree(withNewMainOnly, baseOutbound, [{ path: "hub/lanewire.ts", text: "convs.everyInstance(c => c.o.setAuditHandler(() => {}));" }]))).toEqual([]);
+		expect(handlerParityFindings(tree(withNewMainOnly), { setAuditHandler: "main owns global audit log" })).toEqual([]);
+		expect(handlerParityFindings(tree(withNewMainOnly), { setAuditHandler: "   " })).toHaveLength(1);
+
+		expect(handlerParityFindings(tree(`${baseMain}\nmainOrch.setSpecialHandler(() => {});`))).toEqual([
+			"setSpecialHandler is wired on main (hub/main.ts) but missing from conv:* wiring (wireAnswers/setWiring) and MAIN_ONLY_SETTERS",
+		]);
+		expect(handlerParityFindings(tree(baseMain, baseOutbound.replace("c.o.setAlertHandler(() => {});", "c.o.setAlertHandler(() => {});\n\t\tc.o.setMainBranchHandler(() => {});")))).toEqual([
+			"setMainBranchHandler is wired on main (hub/outbound.ts wireAnswers) but missing from conv:* wiring (wireAnswers/setWiring) and MAIN_ONLY_SETTERS",
+		]);
+		expect(handlerParityFindings(tree(baseMain, baseOutbound.replace("c.o.setErrorHandler(() => {});", "// c.o.setErrorHandler(() => {});")))).toEqual([
+			"setErrorHandler is wired on main (hub/main.ts) but missing from conv:* wiring (wireAnswers/setWiring) and MAIN_ONLY_SETTERS",
+		]);
 	});
 });
 

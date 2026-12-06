@@ -732,7 +732,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		chain = nextChain;
 		capped = undefined;
 		usable = undefined;
-		const env: Record<string, string> = { DOTZ_ORCHESTRATOR: "1", DOTZ_ROOT, ...(runtime.caps.modeInSystem ? { DOTZ_MODE_IN_SYSTEM: "1" } : {}), ...opts.env };
+		const env: Record<string, string> = { DOTZ_ORCHESTRATOR: "1", DOTZ_ROOT, ...(runtime.caps.modeInSystem ? { DOTZ_MODE_IN_SYSTEM: "1" } : {}), ...(opts.light ? { DOTZ_LIGHT: "1" } : {}), ...opts.env };
 		// The orchestrator's task workers run on its own model (runtime/omo.ts writeOrchestratorProfile): on an API-key entry with
 		// `workers` on, the key's copy of that entry's model; the task-worker settings and chain are the lanes' workers'.
 		if (chain) Object.assign(env, chain.env(chain.active, chain.list[chain.active].model));
@@ -745,7 +745,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		const steer = steerToken(HUB_TOKEN, `orchestrator:${opts.key}`);
 		const contract = modeContract(Boolean(opts.light));
 		const imageNote = runtime.caps.imageGen ? `\n\n${msg().imageGenNote(runtime.caps.imageGen.model)}` : "";
-		promptSync.plan({ runtime, contract, imageNote, resume: Boolean(resume), prior: priorPromptSync });
+		promptSync.plan({ runtime, contract, imageNote, resume: Boolean(resume), prior: priorPromptSync, light: Boolean(opts.light), env });
 		proc = markSteers(runtime.start({ role: "orchestrator", cwd: DATA_DIR, model: spawnModel, ...(opts.model?.() ? { workers: spawnWorkers } : {}), fallback: chain ? [] : entries.filter(e => !e.key_file).map(e => e.model), hubSwitches: Boolean(chain), resume: resume ? prior : undefined, env, systemNote: steerContract(steer) + (runtime.caps.modeInSystem ? `\n\n${contract}` : "") + imageNote }), steer);
 		orch.status = "starting";
 		orch.stoppedBy = "";

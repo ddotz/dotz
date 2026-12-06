@@ -64,9 +64,10 @@ type CompactSync = { hashes: PromptHashes; system: PromptHashes; contract: strin
 
 const promptHash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
-const promptTarget = (o: { runtime: Pick<RuntimeAdapter, "caps" | "systemAppend">; contract: string; imageNote: string }) => {
+const promptTarget = (o: { runtime: Pick<RuntimeAdapter, "caps" | "systemAppend">; contract: string; imageNote: string; light?: boolean; env?: Record<string, string> }) => {
 	const keepsSystem = Boolean(o.runtime.caps.resumeKeepsSystem);
-	const runtimeText = keepsSystem ? [o.imageNote.trim(), o.runtime.systemAppend?.("orchestrator")?.trim()].filter(Boolean).join("\n\n") : "";
+	const appendOpts = o.light || o.env ? { env: { ...(o.light ? { DOTZ_LIGHT: "1" } : {}), ...o.env } } : undefined;
+	const runtimeText = keepsSystem ? [o.imageNote.trim(), o.runtime.systemAppend?.("orchestrator", appendOpts)?.trim()].filter(Boolean).join("\n\n") : "";
 	const hashes: PromptHashes = { ...(o.contract ? { contract: promptHash(o.contract) } : {}), ...(runtimeText ? { runtime: promptHash(runtimeText) } : {}) };
 	return { keepsSystem, runtimeText, hashes };
 };
@@ -78,7 +79,7 @@ const missingParts = (hashes: PromptHashes, base: PromptHashes | undefined, cont
 	return missing;
 };
 
-export function planPromptSync(o: { runtime: Pick<RuntimeAdapter, "caps" | "systemAppend">; contract: string; imageNote: string; resume: boolean; prior?: PromptSync }): { baseline?: PromptSync; pending?: PromptSyncPlan } {
+export function planPromptSync(o: { runtime: Pick<RuntimeAdapter, "caps" | "systemAppend">; contract: string; imageNote: string; resume: boolean; prior?: PromptSync; light?: boolean; env?: Record<string, string> }): { baseline?: PromptSync; pending?: PromptSyncPlan } {
 	const { keepsSystem, runtimeText, hashes } = promptTarget(o);
 	if (o.runtime.caps.modeInSystem && !keepsSystem) return {};
 	if (!o.resume) return { baseline: keepsSystem ? { ...hashes, system: hashes } : hashes };

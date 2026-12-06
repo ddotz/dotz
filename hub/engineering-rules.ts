@@ -355,6 +355,117 @@ const reaches = (graph: Map<string, string[]>, from: string, to: string): boolea
 export const configImporters = (files: readonly Src[], graph = importGraph(prodOf(files))): string[] =>
 	entryModules(files).filter(e => reaches(graph, e, CONFIG_MODULE));
 
+export const MAIN_ONLY_SETTERS: Readonly<Record<string, string>> = {};
+const ORCH_IMPORT = /import\s*\{([^}]*)\}\s*from\s*["']\.\/orchestrator\.ts["']/g;
+const ORCH_SETTER = /^set[A-Z]\w*$/;
+
+function orchImports(text: string): { setters: Map<string, string>; mains: Set<string> } {
+	const setters = new Map<string, string>(), mains = new Set<string>();
+	for (const m of text.matchAll(ORCH_IMPORT)) {
+		for (const raw of (m[1] ?? "").split(",")) {
+			const part = raw.trim();
+			if (!part || /^type\s+/.test(part)) continue;
+			const as = /^([\w$]+)(?:\s+as\s+([\w$]+))?$/.exec(part);
+			if (!as) continue;
+			const orig = as[1]!, local = as[2] ?? orig;
+			if (orig === "main") mains.add(local);
+			else if (ORCH_SETTER.test(orig)) setters.set(local, orig);
+		}
+	}
+	return { setters, mains };
+}
+
+function collectDotSetters(code: string, targetRe: RegExp, out: Set<string>): void {
+	for (const m of code.matchAll(new RegExp(`${targetRe.source}\\.(set[A-Z]\\w*)\\s*\\(`, "g"))) out.add(m[1]!);
+}
+
+export function handlerParityFindings(files: readonly Src[], allow: Readonly<Record<string, string>> = MAIN_ONLY_SETTERS): string[] {
+	const hub = prodOf(files).filter(f => /^hub\/[^/]+\.ts$/.test(f.path) && f.path !== "hub/orchestrator.ts");
+	const mainOnly = new Map<string, Set<string>>();
+	const convWired = new Set<string>();
+	const noteMain = (name: string, where: string) => (mainOnly.get(name) ?? mainOnly.set(name, new Set()).get(name))!.add(where);
+
+	for (const { path, text } of hub) {
+		const { setters, mains } = orchImports(text);
+		for (const [local, orig] of setters) {
+			if ([...hits(text, new RegExp(`(?<![\\w$.])${local}\\s*\\(`))].length) noteMain(orig, path);
+		}
+		for (const alias of mains) {
+			for (const m of hits(text, new RegExp(`(?<![\\w$.])${alias}\\.(set[A-Z]\\w*)\\s*\\(`))) noteMain(m[1]!, path);
+		}
+		for (const m of hits(text, /\bconvs\.everyInstance\s*\(/)) {
+			const { code } = scan(text, m.index + m[0].length, ")");
+			collectDotSetters(code, /\b[\w$]+\.o/, convWired);
+		}
+	}
+
+	const outbound = hub.find(f => f.path === "hub/outbound.ts");
+	if (outbound) {
+		const { text } = outbound;
+		for (const m of hits(text, /\bmainConv\.o\.(set[A-Z]\w*)\s*\(/)) noteMain(m[1]!, "hub/outbound.ts");
+
+		const wireDef = /\bfunction\s+wireAnswers\s*\(\s*([\w$]+)/.exec(text);
+		const wireShared = new Set<string>(), wireMain = new Set<string>(), wireConv = new Set<string>();
+		if (wireDef) {
+			const open = text.indexOf("{", wireDef.index + wireDef[0].length);
+			if (open >= 0) {
+				const param = wireDef[1]!;
+				const body = scan(text, open + 1, "}").code;
+				const ifRe = new RegExp(`\\bif\\s*\\(\\s*${param}\\.key\\s*===\\s*MAIN\\s*\\)\\s*\\{`, "g");
+				let shared = "", cursor = 0;
+				for (const im of body.matchAll(ifRe)) {
+					shared += body.slice(cursor, im.index);
+					const mainBlk = scan(body, im.index + im[0].length, "}");
+					collectDotSetters(mainBlk.code, new RegExp(`\\b${param}\\.o`), wireMain);
+					const afterMain = body.slice(mainBlk.end + 1);
+					const elseM = /^\s*else\s*\{/.exec(afterMain);
+					if (elseM) {
+						const elseStart = mainBlk.end + 1 + elseM[0].length;
+						const elseBlk = scan(body, elseStart, "}");
+						collectDotSetters(elseBlk.code, new RegExp(`\\b${param}\\.o`), wireConv);
+						cursor = elseBlk.end + 1;
+					} else {
+						cursor = mainBlk.end + 1;
+					}
+				}
+				shared += body.slice(cursor);
+				collectDotSetters(shared, new RegExp(`\\b${param}\\.o`), wireShared);
+			}
+		}
+
+		const bgDef = /\b(?:const|function)\s+sessionBg\b[^(]*\(\s*[\w$]+(?:\s*:[^,)]+)?\s*,\s*([\w$]+)/.exec(text);
+		const bgSetters = new Set<string>();
+		if (bgDef) {
+			const open = text.indexOf("{", bgDef.index + bgDef[0].length);
+			if (open >= 0) collectDotSetters(scan(text, open + 1, "}").code, new RegExp(`\\b${bgDef[1]!}`), bgSetters);
+		}
+
+		for (const m of hits(text, /\bsetWiring\s*\(/)) {
+			const { code } = scan(text, m.index + m[0].length, ")");
+			collectDotSetters(code, /\b[\w$]+\.o/, convWired);
+			if (/\bwireAnswers\s*\(/.test(code)) {
+				for (const s of wireShared) convWired.add(s);
+				for (const s of wireConv) convWired.add(s);
+			}
+			if (/\bsessionBg\s*\(/.test(code)) for (const s of bgSetters) convWired.add(s);
+		}
+
+		if ([...hits(text, /\bwireAnswers\s*\(\s*mainConv\b/)].length) {
+			for (const s of wireMain) noteMain(s, "hub/outbound.ts wireAnswers");
+			for (const s of wireShared) noteMain(s, "hub/outbound.ts wireAnswers");
+		}
+	}
+
+	const findings: string[] = [];
+	for (const [setter, places] of [...mainOnly.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+		if (convWired.has(setter)) continue;
+		const reason = allow[setter];
+		if (typeof reason === "string" && reason.trim()) continue;
+		findings.push(`${setter} is wired on main (${[...places].sort().join(", ")}) but missing from conv:* wiring (wireAnswers/setWiring) and MAIN_ONLY_SETTERS`);
+	}
+	return findings;
+}
+
 // The markdown files of the tree: the tracked ones in a checkout, every one in an export with no git (the pre-push hook's `git archive` tree).
 export function treeDocs(root: string): Src[] {
 	const paths = existsSync(join(root, ".git"))

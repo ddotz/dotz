@@ -64,6 +64,13 @@ const SIZE_ALLOWED: Record<string, [number, number]> = {
 	"20-apps.css": [4, 0], "20-mail-box.css": [25, 14], "20-mail-thread.css": [7, 4], "20-monitoring.css": [7, 2],
 	"20-projects.css": [4, 2], "21-picker.css": [1, 3], "22-shell.css": [7, 3],
 };
+export const PANEL_MEDIA_ALLOWED: Record<string, number> = {
+	"07-chat.css": 1,
+	"10-conversations.css": 2,
+	"13-code-shell.css": 2,
+	"16-result-card.css": 6,
+};
+const MEDIA_MAX_WIDTH = /@media\b[^{;]*(?:\(\s*max-width\s*:|\(\s*width\s*<=)/gi;
 const SPACE_NUDGES = 3;
 // Lines of a script that are another document's CSS, not the app's: the mail iframe stylesheet.
 const SPACE_JS_EXEMPT: Record<string, RegExp> = { "11-mailbody.js": /^const MB_CSS\b/ };
@@ -159,26 +166,34 @@ export function auditCss(sheets: Source[]): string[] {
 	const out: string[] = [];
 	const sizes = new Map<string, [number, number]>();
 	const spaces = new Map<string, [off: number, raw: number, nudges: number]>();
-	for (const [file, text] of sheets) for (const r of parseCss(file, text)) {
-		if (!spaces.has(file)) spaces.set(file, [0, 0, 0]);
-		const at = `${file} ${r.selector}`;
-		for (const s of stripes(r)) out.push(`stripe: ${at} ${s}`);
-		const keyframes = /^(from|to|[\d.]+%)/.test(r.selector);
-		for (const [prop, value, nudge] of r.decls) {
-			if (prop === "content") continue;
-			if (SPACE_PROP.test(prop) && !keyframes) {
-				const [off, raw] = spacePx(value);
-				const n = spaces.get(file)!;
-				if (off + raw && nudge) n[2]++;
-				else { n[0] += off; n[1] += raw; }
+	for (const [file, text] of sheets) {
+		if (file in PANEL_MEDIA_ALLOWED) {
+			const stripped = text.replace(/\/\*[\s\S]*?\*\//g, "");
+			const mediaCount = (stripped.match(MEDIA_MAX_WIDTH) ?? []).length;
+			const maxMedia = PANEL_MEDIA_ALLOWED[file]!;
+			if (mediaCount > maxMedia) out.push(`media: ${file} has ${mediaCount} @media (max-width) queries, allowed ${maxMedia}; use @container instead`);
+		}
+		for (const r of parseCss(file, text)) {
+			if (!spaces.has(file)) spaces.set(file, [0, 0, 0]);
+			const at = `${file} ${r.selector}`;
+			for (const s of stripes(r)) out.push(`stripe: ${at} ${s}`);
+			const keyframes = /^(from|to|[\d.]+%)/.test(r.selector);
+			for (const [prop, value, nudge] of r.decls) {
+				if (prop === "content") continue;
+				if (SPACE_PROP.test(prop) && !keyframes) {
+					const [off, raw] = spacePx(value);
+					const n = spaces.get(file)!;
+					if (off + raw && nudge) n[2]++;
+					else { n[0] += off; n[1] += raw; }
+				}
+				if (/var\(--(ok|warn|err)\b/.test(value) && !STATE_WORD.test(r.selector) && !keyframes && !STATUS_ALLOWED.has(r.selector)) out.push(`status: ${at} ${prop}: ${value}`);
+				if (!(prop.startsWith("--") && TOKEN_SCOPE.test(r.selector)) && hues(value).length && !COLOR_ALLOWED.has(at)) out.push(`color: ${at} ${prop}: ${value}`);
+				if (/^(transition|animation)/.test(prop) && !prop.endsWith("-name") && !prop.endsWith("-property") && value.replace(/var\([^)]*\)/g, "").match(/(^|[\s,])(?!0m?s\b)[\d.]+m?s\b/) && !DURATION_ALLOWED.has(at)) out.push(`duration: ${at} ${prop}: ${value}`);
+				const n = sizes.get(file) ?? [0, 0];
+				if (prop === "font-size" && /^[\d.]+px/.test(value)) n[0]++;
+				if (/^border(-[a-z]+)*-radius$/.test(prop) && value.match(/[\d.]+px/g)?.some(px => parseFloat(px) > 4)) n[1]++;
+				sizes.set(file, n);
 			}
-			if (/var\(--(ok|warn|err)\b/.test(value) && !STATE_WORD.test(r.selector) && !keyframes && !STATUS_ALLOWED.has(r.selector)) out.push(`status: ${at} ${prop}: ${value}`);
-			if (!(prop.startsWith("--") && TOKEN_SCOPE.test(r.selector)) && hues(value).length && !COLOR_ALLOWED.has(at)) out.push(`color: ${at} ${prop}: ${value}`);
-			if (/^(transition|animation)/.test(prop) && !prop.endsWith("-name") && !prop.endsWith("-property") && value.replace(/var\([^)]*\)/g, "").match(/(^|[\s,])(?!0m?s\b)[\d.]+m?s\b/) && !DURATION_ALLOWED.has(at)) out.push(`duration: ${at} ${prop}: ${value}`);
-			const n = sizes.get(file) ?? [0, 0];
-			if (prop === "font-size" && /^[\d.]+px/.test(value)) n[0]++;
-			if (/^border(-[a-z]+)*-radius$/.test(prop) && value.match(/[\d.]+px/g)?.some(px => parseFloat(px) > 4)) n[1]++;
-			sizes.set(file, n);
 		}
 	}
 	for (const [file, [fonts, radii]] of sizes) {

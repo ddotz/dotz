@@ -6,6 +6,38 @@ import { basename } from "node:path";
 
 const BRIEF_MAX = 8000;
 const DONE_RE = /(done[- ]?when|done\s*=|acceptance|완료\s*조건)/i;
+const SURFACE_LINE_RE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:surfaces?|표면)(?:\*\*)?[ \t]*:[ \t]*\S/im;
+const PATH_TOKEN_RE = /(?:^|[\s`"'(])(?:(?:web|hub|features|extension)\/[^\s`"',)]+|mail[a-z0-9_-]*\.(?:ts|js|css|sh)\b|mail\/[^\s`"',)]*)/gi;
+
+type SurfacePair = { label: string; path: RegExp; pair: [RegExp, RegExp]; hint: string };
+const SURFACE_PAIRS: SurfacePair[] = [
+	{
+		label: "web UI/CSS",
+		path: /\bweb\/(?:js|css)\//i,
+		pair: [/(?:모바일|폰|mobile|phone|390(?:px|×|x)?|좁은|narrow)/i, /(?:데스크톱|데스크탑|desktop|1280(?:px|×|x)?|넓은|wide)/i],
+		hint: "모바일/데스크톱",
+	},
+	{
+		label: "orchestrator/conv",
+		path: /\bhub\/(?:orchestrator|convsessions)/i,
+		pair: [/(?:메인|main|오케스트레이터|orchestrator)/i, /(?:프로젝트|project|\bconv(?:sessions?)?\b|작업\s*채널|대화\s*세션)/i],
+		hint: "메인/프로젝트·conv",
+	},
+	{
+		label: "mail",
+		path: /(?:^|[\s`"'(])(?:(?:hub|features|extension)\/[^\s`"',)]*mail[^\s`"',)]*|mail[a-z0-9_-]*\.(?:ts|js|css|sh)\b|mail\/)/i,
+		pair: [/(?:내부|internal|인바운드|inbound|수신|inbox|메일함|mailbox|원문)/i, /(?:외부|external|아웃바운드|outbound|발신|sent|답장|reply|스레드|thread|초안|draft)/i],
+		hint: "내부/외부",
+	},
+];
+
+function checkBriefSurfaces(brief: string): string | undefined {
+	if (SURFACE_LINE_RE.test(brief)) return undefined;
+	const prose = brief.replace(PATH_TOKEN_RE, " ");
+	const missing = SURFACE_PAIRS.filter(s => s.path.test(brief) && !(s.pair[0].test(prose) && s.pair[1].test(prose)));
+	if (!missing.length) return undefined;
+	return `brief touches multi-surface paths (${missing.map(m => `${m.label}: ${m.hint}`).join("; ")}): add a "Surfaces: ..." / "표면: ..." line or name the peer surfaces`;
+}
 
 // A lane is for multi-hour, multi-step project work (the earlier secretary's rule): anything shorter the orchestrator does itself or
 // with task subagents, whose results come back into its own session, so no channel, worktree or report relay is spent on
@@ -26,7 +58,7 @@ export function checkBrief(brief: string): string | undefined {
 	if (!brief.trim()) return "brief is empty";
 	if (brief.length > BRIEF_MAX) return `brief is ${brief.length} chars (max ${BRIEF_MAX}): pass paths, not pasted contents`;
 	if (!DONE_RE.test(brief)) return "brief needs an observable done-condition line (\"Done when: ...\")";
-	return undefined;
+	return checkBriefSurfaces(brief);
 }
 
 // A model or thinking level the install's guard config names (guard.expensive_models, on only with guard.ask_before_expensive) is spent

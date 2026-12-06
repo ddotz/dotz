@@ -145,7 +145,7 @@ export interface RuntimeAdapter {
 	caps: RuntimeCaps;
 	start(o: SpawnOpts): AgentProcess;
 	classifyError(text: string): ProviderErrorKind | undefined;
-	systemAppend?(role: Role): string | undefined;
+	systemAppend?(role: Role, opts?: Pick<SpawnOpts, "env">): string | undefined;
 	// The selector this runtime really runs for a hub selector when it picks its own model (agy: `agy/gemini-4-neon-high` for an OmO
 	// model); absent = it runs the selector as given. What the web, the cards and hub.log show as the model a process runs.
 	runsOn?(selector: string): string;
