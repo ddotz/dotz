@@ -77,6 +77,7 @@ describe("classifiers", () => {
 		expect(classifyToolError("Blocked by dotz (custom plugin acme)")).toBe("정책 차단");
 		expect(classifyToolError("Command timed out after 30s")).toBe("기한 초과");
 		expect(classifyToolError("Validation failed for tool eval")).toBe("입력 오류");
+		expect(classifyToolError("target content not found in the file; the Target must exactly match existing file text, including whitespace")).toBe("입력 오류");
 		expect(classifyToolError("ENOENT: no such file or directory")).toBe("낡은 경로·선택자");
 		expect(classifyToolError("Command exited with code 1")).toBe("기타");
 	});

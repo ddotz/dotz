@@ -36,7 +36,7 @@ const TOOL_ERR: [string, RegExp][] = [
 	["런타임 끊김", /token cap|INTERRUPTED|Operation aborted|\babort|cancel|interrupted/i],
 	["정책 차단", /Blocked by dotz|orchestrator-guard|budget gate|denied|not allowed|refused|forbidden|EACCES|EPERM|answers only|looks like a codename|isolated in the worktree|<tool_use_error>Blocked:|PreToolUse:\S+ hook error/i],
 	["기한 초과", /timed? ?out|deadline|ETIMEDOUT/i],
-	["입력 오류", /^Tool \S+ not found|oldText|exact text|did not match|must match|not unique|no match|multiple matches|overlap|Validation failed|SyntaxError|TypeError|ReferenceError|is not a function|is not defined|EISDIR|identical content|conflicting shapes|must be |required|invalid|malformed|JSON Parse/i],
+	["입력 오류", /^Tool \S+ not found|oldText|exact text|did not match|must (?:exactly )?match|target content not found|not unique|no match|multiple matches|overlap|Validation failed|SyntaxError|TypeError|ReferenceError|is not a function|is not defined|EISDIR|identical content|conflicting shapes|must be |required|invalid|malformed|JSON Parse/i],
 	["낡은 경로·선택자", /ENOENT|no such file|not found|does not exist|cannot find|unavailable|selector|locator|strict mode|no tab|No terminal session/i],
 ];
 export const classifyToolError = (text: string): string => TOOL_ERR.find(([, re]) => re.test(text.slice(0, 400)))?.[0] ?? "기타";
