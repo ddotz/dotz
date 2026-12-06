@@ -94,7 +94,7 @@ function paintMonAttn() {
   if (n) rollCount(b, n > 99 ? "99+" : String(n)); else b.textContent = "";
   if (rise) motionPop(b);
   if (NM.loaded && NT.loaded && INTG.loaded) b.dataset.seen = "1";
-  b.parentElement.setAttribute("aria-label", say ? TX("home.attn.mon_aria", { say }) : TX("common.apps"));
+  b.parentElement.setAttribute("aria-label", say ? TX("home.attn.mon_aria", { say }) : TX("common.connections"));
 }
 // The other computers' snapshot (pqLoad) is read only by 모니터링.
 setInterval(() => { if (!document.hidden && (current !== "home" || monCtx)) loadMonitors(); }, 60_000);
@@ -305,18 +305,19 @@ function paintStrip() {
   b.title = TX("home.usage.title", { word, pct }); b.setAttribute("aria-label", b.title);
   // the strip is drawn again on every read; the gauge keeps what is shown, so a recovery fills and counts from there (01-motion-gauge.js)
   const lab = gaugeSplit(TX("home.usage.left", { word, pct: GAUGE_MARK })), upct = gaugeSplit(`${word} ${GAUGE_MARK}%`), fill = el("i");
-  clear(b).append(el("span", { class: "ulab" }, ...lab.nodes), el("span", { class: "ubar" }, fill), el("span", { class: "uring" }), el("span", { class: "upct" }, ...upct.nodes));
+  const mRing = svgQuotaRing(16, 6.2, 2, "uring-track", "uring-arc", "uring-svg");
+  clear(b).append(el("span", { class: "ulab" }, ...lab.nodes), el("span", { class: "ubar" }, fill), el("span", { class: "uring" }, mRing.svg), el("span", { class: "upct" }, ...upct.nodes));
   let sideBit = () => {};
-  // the sidebar's lower area says the same in a row (22-shell.css): the tightest limit, its bar, and the share left; the folded rail shows only the ring
+  // desktop slim left rail footer: 28x28 circular SVG weekly quota ring with centered tabular number
   if (side) {
     side.classList.toggle("warn", pct <= 40);
-    const sv = gaugeSplit(`${word} ${GAUGE_MARK}%`), sfill = el("i"), ring = el("span", { class: "sf-ring pring" });
+    const sv = gaugeSplit(`${word} ${GAUGE_MARK}%`), sfill = el("i"), dRing = svgQuotaRing(28, 11.5, 2.2, "sf-ring-track", "sf-ring-arc", "uring-svg"), dNum = el("span", { class: "sf-ring-n" }), ring = el("span", { class: "sf-ring" }, dRing.svg, dNum);
     clear(side).append(icon("usage"), el("span", { class: "sf-k", text: TX("common.usage") }), el("span", { class: "sf-bar" }, sfill), el("span", { class: "sf-v" }, ...sv.nodes), ring);
     side.title = TX("home.usage.title", { word, pct }); side.setAttribute("aria-label", side.title);
-    sideBit = s => { sfill.style.width = `${s.w.toFixed(2)}%`; ring.style.setProperty("--p", String(+s.w.toFixed(2))); ring.textContent = String(s.n); gaugeNum(sv.sp, s); };
+    sideBit = s => { sfill.style.width = `${s.w.toFixed(2)}%`; ring.style.setProperty("--p", String(+s.w.toFixed(2))); dRing.set(s.w); dNum.textContent = String(s.n); gaugeNum(sv.sp, s); };
   }
   gaugeSet("strip", pct, s => {
-    fill.style.width = `${s.w.toFixed(2)}%`; b.style.setProperty("--p", String(+s.w.toFixed(2)));
+    fill.style.width = `${s.w.toFixed(2)}%`; b.style.setProperty("--p", String(+s.w.toFixed(2))); mRing.set(s.w);
     gaugeNum(lab.sp, s); gaugeNum(upct.sp, s); sideBit(s);
   });
 }

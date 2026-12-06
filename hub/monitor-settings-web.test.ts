@@ -200,8 +200,8 @@ describe("monitor settings at desktop width", async () => {
 		await run(v, `document.querySelector('#tl .as-card [data-as="cancel"]').click()`);
 		await waitFor(v, `document.querySelector("#tl .as-done.cancelled")`);
 		expect(patches.length).toBe(before);
-		// an empty request field has a switched-off send arrow (the chat composer's look)
-		expect(await q(v, `ta.value = ""; ta.dispatchEvent(new Event("input", { bubbles: true })); const s = getComputedStyle(document.querySelector("#send-btn")); return [s.opacity, s.pointerEvents]`)).toEqual(["0.4", "none"]);
+		// an empty request field has a switched-off send arrow (Stitch v2 muted fill + pointer-events none)
+		expect(await q(v, `ta.value = ""; ta.dispatchEvent(new Event("input", { bubbles: true })); const s = getComputedStyle(document.querySelector("#send-btn")); return [s.pointerEvents]`)).toEqual(["none"]);
 		await run(v, `ta.value = "밤에는 확인하지 마"; sendChat()`);
 		await sent.until(() => !(!sent.length));
 		expect(sent[0]).toMatchObject({ text: "밤에는 확인하지 마", settings: "w:t-web" });

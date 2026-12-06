@@ -86,6 +86,7 @@ function prLive(e) {
 function prOpenItem(p, id) { pushLand({ pc: p.url, hash: "", at: "", nid: "", dec: String(id) }, { pressed: true }); }
 
 const prTrig = () => !!prSelf() && PR.list.length >= 2;
+const prBrandTrig = () => !!prSelf() && PR.list.length >= 1;
 // The phone's bottom tab bar carries the same dot on its Home icon, from the same "more" / "need" as the bot name's (the page title's dot is gone on a conversation and on
 // every other tab it is only at the top); a wide screen hides it (the brand row has the dot there).
 function prHomeDot(more, need) {
@@ -97,25 +98,26 @@ function prHomeDot(more, need) {
 function prPaint() {
   relayNames();
   relayPaint();   // a chat opened by address before the list came: the note line and the title wait for its names
-  const me = prSelf(), on = prTrig(), chev = $("#brand-c"), names = [chev, $("#title")], brand = $("#brand"), title = $("#title");
+  const me = prSelf(), on = prTrig(), brandOn = prBrandTrig(), chev = $("#brand-c"), names = [chev, $("#title")], brand = $("#brand"), title = $("#title");
   $("#appbar").classList.toggle("hasp", on);
-  chev.hidden = !on;
-  if (!on) {
+  chev.hidden = !brandOn;
+  if (!brandOn) {
     for (const n of names) n.classList.remove("pdot", "p-need");
     prHomeDot(false, false);
-    brand.setAttribute("aria-label", TX("shell.aria.home")); brand.title = TX("shell.aria.home"); brand.removeAttribute("aria-haspopup");
+    brand.setAttribute("aria-label", TX("shell.aria.home")); brand.title = TX("shell.aria.home"); brand.removeAttribute("aria-haspopup"); brand.removeAttribute("aria-expanded");
     title.removeAttribute("tabindex"); title.removeAttribute("aria-haspopup");
     prClose(false); cpcPaint(); return;
   }
   // The TLS handshake to the other computer is paid now, not when the owner taps it.
   for (const p of prOthers()) if (p.online && !p.via && !document.head.querySelector(`link[rel=preconnect][href="${p.url}"]`)) document.head.append(el("link", { rel: "preconnect", href: p.url }));
-  const others = prOthers(), more = others.some(p => p.unread > 0 || p.need > 0), need = others.some(p => p.need > 0);
+  const others = prOthers(), more = on && others.some(p => p.unread > 0 || p.need > 0), need = on && others.some(p => p.need > 0);
   for (const n of names) { n.classList.toggle("pdot", more); n.classList.toggle("p-need", need); }
   prHomeDot(more, need);
   const label = TX(more ? "misc.pr.switch_more" : "misc.pr.switch", { name: relayCur() ? targetName(relayCur()) : me.name });
-  brand.setAttribute("aria-label", label); brand.setAttribute("aria-haspopup", "dialog");
-  brand.title = TX("misc.pr.switch_tip", { key: prKeyHint });
-  title.tabIndex = 0; title.setAttribute("aria-haspopup", "dialog");
+  brand.setAttribute("aria-label", label); brand.setAttribute("aria-haspopup", "menu"); brand.setAttribute("aria-expanded", String(!!PR.node));
+  brand.title = on ? TX("misc.pr.switch_tip", { key: prKeyHint }) : label;
+  if (on) { title.tabIndex = 0; title.setAttribute("aria-haspopup", "dialog"); }
+  else { title.removeAttribute("tabindex"); title.removeAttribute("aria-haspopup"); }
   cpcPaint();
   if (PR.node) prSheet();
 }
@@ -218,27 +220,40 @@ function cpcPick(name) { CPC.name = name; cpcPaint(); }
 const cpcTake = () => { const name = target === MAIN ? CPC.name : ""; return name ? { computer: name } : {}; };
 
 function prSheet() {
+  const anch = PR.node.classList.contains("anch");
   const rows = PR.list.map(p => {
     // while this computer's gateway is unreachable the other rows' flags are stale: "확인 못 함", still selectable (prPick tries anyway)
     const here = relayCur() ? isRelayRow(p) && relayCur() === relayTargetOf(p) : p.self;
     const off = !p.self && !p.online && !selfDown, alert = !p.self && (p.unread > 0 || p.need > 0);
-    const fl = prFleetNow(p);
+    const fl = prFleetNow(p), up = p.self ? !selfDown : p.online && !selfDown;
     const st = fl ? prFleetWord(fl.state) : p.self ? (selfDown ? TX("settings.prov.not_connected") : "") : selfDown ? TX("misc.pr.unchecked") : p.online ? TX("connect.state.on") : TX("settings.prov.not_connected");
-    // the prototype's switcher row: a status dot, the name over one quiet line, and at the right the check (this one) or the count of what waits there
-    // a computer that cannot be reached says so at the right as a dot and one word (row anatomy: the status is last), not as the quiet line
     const bad = !fl && !alert && !isRelayRow(p) && (st === TX("settings.prov.not_connected") || st === TX("misc.pr.unchecked"));
-    const sub = fl ? [alert ? prText(p) : "", prFleetLine(fl) || (p.self ? TX("project.pc.this") : "")].filter(Boolean).join(" · ") : p.self ? (bad ? TX("project.pc.this") : st || TX("project.pc.this")) : isRelayRow(p) ? [p.note, p.online ? "" : st].filter(Boolean).join(" · ") : alert ? prText(p) : bad ? "" : st;
-    const row = el("button", { type: "button", class: `pr-row${here ? " on" : ""}${off ? " off" : ""}`, "aria-current": here ? "true" : null, "aria-disabled": off ? "true" : null,
+    const sub = fl ? [alert ? prText(p) : "", prFleetLine(fl) || (p.self ? TX("misc.pr.current") : "")].filter(Boolean).join(" · ") : p.self ? (bad ? TX("misc.pr.current") : st || TX("misc.pr.current")) : isRelayRow(p) ? [p.note, p.online ? "" : st].filter(Boolean).join(" · ") : alert ? prText(p) : bad ? "" : st;
+    const relayEnd = !anch && isRelayRow(p) && !here && p.online ? el("span", { class: "pr-relay ok" }, el("span", { class: "pr-dot ok", "aria-hidden": "true" }), el("span", { text: TX("misc.pr.relay") })) : null;
+    const end = anch
+      ? [fl ? el("span", { class: `tag ${PR_FLEET_TONE[fl.state] || "off"}`, text: st }) : null,
+          bad ? el("span", { class: "tag off", text: st }) : alert ? el("span", { class: `pr-n${p.need > 0 ? " need" : ""}`, text: String((p.need || 0) + (p.unread || 0)) }) : null,
+          el("span", { class: `pr-dot${up ? " ok" : ""}`, "aria-hidden": "true" })]
+      : [fl ? el("span", { class: `tag ${PR_FLEET_TONE[fl.state] || "off"}`, text: st }) : null,
+          bad ? el("span", { class: "tag off", text: st }) : alert ? el("span", { class: `pr-n${p.need > 0 ? " need" : ""}`, text: String((p.need || 0) + (p.unread || 0)) }) : here ? icon("check", "pr-ck") : relayEnd];
+    const row = el("button", { type: "button", class: `pr-row tap-btn${here ? " on" : ""}${off ? " off" : ""}`, role: anch ? "menuitemradio" : null, "aria-checked": anch ? String(here) : null, "aria-current": here ? "true" : null, "aria-disabled": off ? "true" : null,
       "aria-label": [p.name, here ? TX("misc.pr.here") : "", st, alert ? prText(p) : ""].filter(Boolean).join(", "), onclick: () => prPick(p) },
-      el("span", { class: `dot${(p.self ? !selfDown : p.online && !selfDown) ? " ok" : ""}` }),
       el("span", { class: "pr-tx" }, el("span", { class: "pr-t", text: p.name }), sub ? el("span", { class: "pr-sub", text: sub }) : null),
-      fl ? el("span", { class: `tag ${PR_FLEET_TONE[fl.state] || "off"}`, text: st }) : null,
-      bad ? el("span", { class: "tag off", text: st }) : alert ? el("span", { class: `pr-n${p.need > 0 ? " need" : ""}`, text: String((p.need || 0) + (p.unread || 0)) }) : here ? icon("check", "pr-ck") : null);
+      ...end);
     const screen = dskRowBtn(p) || prForgetBtn(p, off);
     return screen ? el("div", { class: "pr-line" }, row, screen) : row;
   });
-  const manage = el("button", { type: "button", class: "pr-row pr-manage", onclick: () => { prClose(false); go("settings"); } }, icon("settings"), el("span", { class: "pr-t", text: TX("misc.pr.manage") }));
-  clear(PR.node.firstElementChild).append(el("div", { class: "pr-hd", id: "pr-t", text: TX("misc.pr.mine") }), el("div", { class: "pr-list" }, rows, manage));
+  const goManage = () => { prClose(false); go("monitoring"); };
+  if (anch) {
+    const manage = el("button", { type: "button", class: "pr-row pr-manage tap-btn", role: "menuitem", onclick: goManage }, el("span", { class: "pr-t", text: TX("misc.pr.manage") }), icon("chev", "pr-mchev"));
+    clear(PR.node.firstElementChild).append(el("div", { class: "pr-list" }, rows), el("div", { class: "pr-sep", role: "separator" }), manage);
+    return;
+  }
+  const head = el("div", { class: "pr-hd" },
+    el("h2", { class: "pr-title", id: "pr-t", text: TX("misc.pr.mine") }),
+    el("button", { type: "button", class: "ib tap-btn pr-x", "aria-label": TX("common.close"), onclick: () => prClose() }, icon("close")));
+  const manage = el("button", { type: "button", class: "pr-row pr-manage pr-manage-btn tap-btn", onclick: goManage }, el("span", { text: TX("misc.pr.manage") }), icon("chev", "pr-mchev"));
+  clear(PR.node.firstElementChild).append(el("div", { class: "pr-grab", "aria-hidden": "true" }), head, el("div", { class: "pr-list" }, rows), manage);
 }
 
 function prKey(ev) {
@@ -256,21 +271,25 @@ function prKey(ev) {
 function prOpen() {
   if (PR.node) return;
   PR.opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  PR.node = el("div", { class: "ds-bd", onpointerdown: ev => { if (ev.target === PR.node) prClose(); } }, el("div", { class: "ds-sheet pr-sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "pr-t" }));
+  PR.node = el("div", { class: "ds-bd pr-bd", onpointerdown: ev => { if (ev.target === PR.node) prClose(); } }, el("div", { class: "ds-sheet pr-sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "pr-t" }));
   document.body.append(PR.node);
   // On the phone the tab bar stays free below the sheet, so tapping 홈 again (homeTabTap) can close it, as the 채팅 tab does with its list.
   const nr = $("#nav").getBoundingClientRect();
   if (nr.top > innerHeight / 2 && nr.height < innerHeight / 4) PR.node.style.bottom = `${Math.max(0, innerHeight - nr.top)}px`;
-  // With the sidebar's brand row on screen the switcher opens under it as a popover (no scrim), as the prototype draws it; the phone keeps its bottom sheet.
+  // With the top bar's brand trigger on screen the switcher opens under it as a popover (no scrim); the phone keeps its bottom sheet.
   const brand = $("#brand");
   if (brand.offsetParent) {
     const r = brand.getBoundingClientRect(), sh = PR.node.firstElementChild;
-    PR.node.classList.add("anch"); sh.style.left = `${Math.max(12, Math.round(r.left - 8))}px`; sh.style.top = `${Math.round(r.bottom + 6)}px`;
+    PR.node.classList.add("anch");
+    sh.setAttribute("role", "menu"); sh.removeAttribute("aria-modal"); sh.removeAttribute("aria-labelledby");
+    sh.style.left = `${Math.max(12, Math.round(r.left))}px`; sh.style.top = `${Math.round(r.bottom + 4)}px`;
   }
+  brand.setAttribute("aria-expanded", "true");
+  $("#appbar").classList.add("pr-open");
   PR.ov = ovOpen(() => prClose(false));
   document.addEventListener("keydown", prKey, true);
   prSheet();
-  // the sidebar popover fades in 8px under its row (150ms); the phone sheet and the centered dialog use the sheet motion
+  // the desktop popover fades in under its trigger (150ms); the phone sheet uses the sheet motion
   if (PR.node.classList.contains("anch")) motionIn(PR.node.firstElementChild, "top", M_MS.fast); else motionSheet(PR.node.firstElementChild, PR.node);
   const cur = PR.node.querySelector(".pr-row.on") || PR.node.querySelector(".pr-row");
   if (cur) cur.focus({ preventScroll: true });
@@ -281,6 +300,8 @@ function prOpen() {
 function prClose(restore = true) {
   if (!PR.node) return;
   const gone = PR.node; PR.node = null;
+  $("#brand").setAttribute("aria-expanded", "false");
+  $("#appbar").classList.remove("pr-open");
   gone.style.pointerEvents = "none"; motionSheetOut(gone).then(() => gone.remove());
   ovDone(PR.ov); PR.ov = null;
   document.removeEventListener("keydown", prKey, true);
@@ -314,7 +335,7 @@ const mnRow = () => MN.info && el("button", { class: "li tap", type: "button", o
 mnLoad();
 
 $("#brand").append(el("span", { class: "brand-c", id: "brand-c", hidden: true }, icon("drop")));
-$("#brand").onclick = () => (prTrig() ? prOpen() : (histTab(), go("home")));
+$("#brand").onclick = () => (prBrandTrig() ? (PR.node ? prClose() : prOpen()) : (histTab(), go("home")));
 function cpcMenuItems() {
   const rows = Array.isArray(PR.fleet) && !selfDown ? PR.fleet : PR.list.map(p => ({ name: p.name, self: p.self, online: p.online }));
   return [{ header: TX("chat.chip.pc_head") }, ...rows.map(f => ({ value: f.self ? "" : f.name, label: f.self ? TX("chat.chip.pc_here") : f.name, sub: f.state ? prFleetWord(f.state) : "", off: !f.self && !f.online }))];

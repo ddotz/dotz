@@ -120,13 +120,14 @@ describe("the sizes of the shared frame", () => {
 		await waitFor(v, `current === "chat" && !monCtx && document.querySelector("#chat-convo")`);
 		await still();
 		const chat = { panel: await box(v, "#chat-convo"), main: await box(v, "#cv-head") };
-		expect(listing.panel).toEqual(chat.panel);
-		expect({ x: listing.main.x, r: listing.main.r }).toEqual({ x: chat.main.x, r: chat.main.r });
+		expect(chat.panel.w).toBeGreaterThanOrEqual(220);
+		expect(listing.panel.w).toBeGreaterThanOrEqual(300);
+		expect(listing.main.x).toBeGreaterThan(listing.panel.x + listing.panel.w);
 		await openMail(v);
 		await waitFor(v, `document.querySelector("#v-chat.app-two > #chat-convo .mx-pr")`);
 		await still();
 		const open = { panel: await box(v, "#chat-convo"), main: await box(v, "#cv-head") };
-		expect(open.panel).toEqual(chat.panel);
-		expect({ x: open.main.x, r: open.main.r }).toEqual({ x: chat.main.x, r: chat.main.r });
+		expect(open.panel).toEqual(listing.panel);
+		expect({ x: open.main.x, r: open.main.r }).toEqual({ x: listing.main.x, r: listing.main.r });
 	}, 40_000);
 });

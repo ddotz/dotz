@@ -135,7 +135,7 @@ test("home: an empty card is as tall as its content, not as its neighbour", asyn
 		return { run: Math.round(run.getBoundingClientRect().height), runBody: body(run), end: Math.round(end.getBoundingClientRect().height), sameRow: Math.round(run.getBoundingClientRect().top - end.getBoundingClientRect().top) };`);
 	expect(h.sameRow).toBe(0);
 	expect(h.run).toBeLessThan(h.end!);
-	expect(h.run).toBeLessThanOrEqual(h.runBody! + 20);
+	expect(h.run).toBeLessThanOrEqual(h.runBody! + 21);
 });
 
 test("project detail: a finished task's 완료 row and a session's result row show three chips; a row with none shows nothing", async () => {

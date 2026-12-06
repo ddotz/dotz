@@ -1,0 +1,46 @@
+/* Stitch v2 Settings (#settings): desktop 2-column category nav + detail card, mobile 3 stacked divided cards. */
+#settings { display: block; max-width: 1060px; margin: 0 auto; }
+@media (min-width: 1100px) {
+  #settings { display: block; }
+}
+
+.st2-desk { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--sp-5); align-items: start; }
+.st2-mob { display: flex; flex-direction: column; gap: var(--sp-3); }
+.st2-mob > .sec { margin: var(--sp-2) var(--sp-1) 0; }
+
+.st2-nav { min-width: 0; }
+.st2-nav-item { min-height: var(--row-h); padding: var(--sp-3) var(--sp-4); }
+.st2-nav-item.on .hd { font-weight: 600; }
+
+.st2-main { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
+.st2-pane { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-5); }
+.st2-pane > .list { margin-top: 0; }
+.st2-pane > .sec { margin: var(--sp-2) var(--sp-1) 0; }
+
+.st2-hd { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding-bottom: var(--sp-4); border-bottom: 1px solid var(--line); }
+.st2-title { margin: 0; font-size: var(--fs-card); line-height: var(--lh-card); font-weight: 600; color: var(--fg); }
+.st2-ver { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--fg-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.st2-blk { display: flex; flex-direction: column; gap: var(--sp-4); padding-bottom: var(--sp-4); border-bottom: 1px solid var(--line); }
+.st2-ctl-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-4); min-width: 0; }
+.st2-ctl-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-05); }
+.st2-ctl-t { font-size: var(--fs-row); line-height: var(--lh-row); font-weight: 600; color: var(--fg); }
+.st2-ctl-end { flex: none; display: flex; align-items: center; }
+.st2-ctl-end > .sel { min-width: 180px; max-width: 260px; height: var(--btn-h); border: 1px solid var(--line); background: var(--bg); }
+.st2-eff { flex: none; flex-wrap: nowrap; }
+.st2-eff > button { flex: none; padding: 0 var(--sp-3); }
+
+.st2-quota { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-4); border-bottom: 1px solid var(--line); }
+.st2-qhd { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); min-width: 0; }
+.st2-qlab { font-size: var(--fs-row); line-height: var(--lh-row); font-weight: 600; color: var(--fg); }
+.st2-qval { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.st2-qval.warn { color: var(--warn-ink); }
+.st2-quota > .bar { height: 6px; margin-top: 0; border-radius: var(--r-seg-in); }
+.st2-qft { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.st2-qgo { padding: 0 var(--sp-2); }
+
+/* Mobile quota row inside divided card */
+.st2-qrow { padding: var(--sp-3) var(--row-px); }
+.st2-qrow > .tx { display: flex; flex-direction: column; gap: var(--sp-15); }
+.st2-qrow .bar { height: 6px; margin-top: 0; border-radius: var(--r-seg-in); }
+.st2-qrow .st2-qval { font-size: var(--fs-meta); line-height: var(--lh-meta); }

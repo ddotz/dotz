@@ -1,0 +1,562 @@
+/* ---------- home review hub (Stitch v2): unified approvals, questions, alerts, inline draft edit & one-tap answers ---------- */
+const HUB = {
+  filter: "all", selectedId: "", editingId: "", draftText: "", draftHash: "",
+  pickedOpt: null, pickedFor: "", customText: "", busyId: "", toastMsg: "", toastTimer: 0,
+  swapping: false, swapTimer: 0, origLoaded: new Set(), drfLoaded: new Set(),
+  deferred: new Map(), removedAtts: new Set(),
+};
+
+function hubShowToast(msg) {
+  HUB.toastMsg = msg || "";
+  clearTimeout(HUB.toastTimer);
+  const pill = $("#hub-toast");
+  if (pill) { pill.textContent = HUB.toastMsg; pill.hidden = !HUB.toastMsg; }
+  if (HUB.toastMsg) HUB.toastTimer = setTimeout(() => { HUB.toastMsg = ""; const cur = $("#hub-toast"); if (cur) cur.hidden = true; }, 2200);
+}
+
+const hubTimeText = at => (!at ? "" : typeof rqWhen === "function" ? rqWhen(at) : typeof homeAgo === "function" ? homeAgo(at) : "");
+
+function hubAttsOf(item) {
+  const ref = item && item.ref, local = item && !item.pc && (item.kind === "mail" || item.kind === "webmail");
+  const st = ref && typeof DRF !== "undefined" ? DRF.st[ref] : null;
+  if (local && ref && !st && !HUB.drfLoaded.has(ref) && typeof drfLoad === "function") {
+    HUB.drfLoaded.add(ref);
+    drfLoad(ref).then(() => hubRepaint(false), () => {});
+  }
+  const raw = st && !st.failed && st.tracked !== false && Array.isArray(st.files)
+    ? st.files : Array.isArray(item && item.draft && item.draft.attachments) ? item.draft.attachments : [];
+  return raw.map((f, at) => ({ ...f, at, key: `${at}:${f.name || ""}` }));
+}
+
+function hubCollectApprovals() {
+  const out = [], seen = new Set();
+  const push = it => {
+    if (!it || !it.ref || !it.draft) return;
+    const key = `${it.pc ? it.pc.url : ""}|${it.ref}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const channel = it.label || (typeof rqAppName === "function" ? rqAppName(it.app) : "") || TX("common.mail");
+    const who = (it.original && (rqWho(it.original.who) || it.original.who)) || rqRcptName(it.draft.to) || channel;
+    const subj = String(it.draft.subject || "").replace(/^Re:\s*/i, "").trim(), atts = hubAttsOf(it);
+    out.push({
+      id: `ap:${key}`, kind: "approval", item: it, at: it.at || 0, who, channel, atts,
+      title: TX("decision.rq.reply_to", { who }),
+      rowTitle: [who, subj || channel].filter(Boolean).join(" · "),
+      rowSub: [it.pc ? it.pc.name : "", channel, atts.length ? TX("decision.attach.count", { n: atts.length }) : ""].filter(Boolean).join(" · "),
+      meta: [it.pc ? it.pc.name : "", rqClean(it.draft.to), it.draft.subject].filter(Boolean).join(" · "),
+    });
+  };
+  if (typeof raItems === "function") for (const it of raItems("waiting")) push(it);
+  if (typeof rqRows === "function") for (const r of rqRows()) if (r && r.state !== "sent" && r.it && r.it.draft) push(r.it);
+  return out.sort((a, b) => (HUB.deferred.get(a.id) || 0) - (HUB.deferred.get(b.id) || 0) || (b.at || 0) - (a.at || 0));
+}
+
+function hubQuestionFromNotice(n, subkind = "decision") {
+  const parts = ntParts(n), title = parts.title || ntPlain(n.title) || hcLine(n), d = n.decision || null;
+  const options = d && Array.isArray(d.options) ? d.options : [];
+  const rawBody = d && options.length ? choiceBody(parts.rest, ntPlain(n.title)) : parts.rest;
+  const fl = typeof fileLines === "function" ? fileLines(rawBody || "") : { text: rawBody || "", files: [] };
+  const extraFiles = Array.isArray(n.files) ? n.files.filter(f => f && f.path) : [];
+  const ctx = d ? ntDecCtx(n) : (ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : ""));
+  const loginId = ntLoginOf(n) || (d && d.to && d.to.startsWith("auth:") ? d.to.slice(5) : "");
+  const isLogin = subkind === "login" || ntLoginCard(n);
+  return {
+    id: `q:n:${n.id}`, kind: "question", subkind: isLogin ? "login" : subkind, notice: n,
+    target: (d && d.to) || n.src || n.open || "", at: ntAt(n), title, rowTitle: title,
+    rowSub: [isLogin ? TX("home.hub.kind_login") : TX("home.hub.kind_question"), ctx].filter(Boolean).join(" · "),
+    meta: [ctx, ntWhen(n)].filter(Boolean).join(" · "), body: fl.text.trim(),
+    options, files: [...fl.files, ...extraFiles], loginId,
+  };
+}
+
+function hubCollectQuestions() {
+  const out = [], seenN = new Set(), seenT = new Set(), seenKey = new Set();
+  if (typeof NT !== "undefined" && Array.isArray(NT.items)) {
+    for (const n of NT.items.filter(x => ntOpenDec(x) && !x.pc && !x.decision.draft).sort((a, b) => ntAt(b) - ntAt(a))) {
+      const nid = String(n.id);
+      if (seenN.has(nid)) continue;
+      seenN.add(nid);
+      if (n.decision && n.decision.to && isLaneT(n.decision.to)) seenT.add(n.decision.to);
+      out.push(hubQuestionFromNotice(n, "decision"));
+    }
+  }
+  if (typeof nyList === "function") {
+    for (const it of nyList()) {
+      if (it.n) {
+        const nid = String(it.n.id);
+        if (!seenN.has(nid)) { seenN.add(nid); out.push(hubQuestionFromNotice(it.n, it.n.decision ? "decision" : "ask")); }
+      } else if (it.t && !seenT.has(it.t)) {
+        seenT.add(it.t);
+        const ask = (targetInfo(it.t) || {}).ask, name = targetName(it.t), text = ask ? friendlyLine(ask.text) : "";
+        out.push({
+          id: `q:t:${it.t}`, kind: "question", subkind: "lane", notice: null, target: it.t,
+          at: Date.parse((ask && ask.at) || it.at || "") || 0, title: text || name, rowTitle: text || name,
+          rowSub: [TX("home.hub.kind_question"), name].filter(Boolean).join(" · "), meta: name,
+          body: ask ? String(ask.text || "").trim() : "", options: [], files: [], loginId: "",
+        });
+      } else if (it.m && !seenKey.has(`m:${it.key}`)) {
+        seenKey.add(`m:${it.key}`);
+        const title = monTitle(it.m), failTxt = TX("home.watch.fails", { n: Number(it.m.fails || 0) });
+        out.push({
+          id: `q:m:${it.key}`, kind: "question", subkind: "monitor", notice: null, monKey: it.key, target: "",
+          at: Date.parse(it.at || "") || 0, title, rowTitle: title,
+          rowSub: [TX("home.hub.kind_question"), failTxt].filter(Boolean).join(" · "), meta: failTxt,
+          body: monClean(it.m.last_summary || ""), options: [], files: [], loginId: "",
+        });
+      }
+    }
+  }
+  if (typeof nyLogins === "function") {
+    for (const lg of nyLogins()) {
+      const id = String(lg.id || "");
+      if (id.startsWith("i:") && !seenKey.has(id)) {
+        seenKey.add(id);
+        const intg = (typeof INTG !== "undefined" ? INTG.items : []).find(x => x.key === id.slice(2));
+        const title = TX("home.ny.login_lost", { app: (intg && intg.label) || TX("home.ny.app") });
+        out.push({
+          id: `q:l:${id}`, kind: "question", subkind: "login", notice: null, monKey: id, target: "", at: Date.now(),
+          title, rowTitle: title, rowSub: TX("home.hub.kind_login"), meta: TX("home.ny.relogin_hint"),
+          body: TX("home.ny.relogin_hint"), options: [], files: [], loginId: "",
+        });
+      } else if (id && !seenN.has(id)) {
+        const n = ntById(id);
+        if (n) { seenN.add(id); out.push(hubQuestionFromNotice(n, "login")); }
+      }
+    }
+  }
+  return { items: out.sort((a, b) => (HUB.deferred.get(a.id) || 0) - (HUB.deferred.get(b.id) || 0) || (b.at || 0) - (a.at || 0)), seenN };
+}
+
+function hubCollectAlerts(seenN) {
+  if (typeof hcRecent !== "function" || typeof hcFyi !== "function") return [];
+  return hcRecent(hcFyi).filter(n => !seenN.has(String(n.id))).map(n => {
+    const title = hcLine(n), parts = ntParts(n);
+    const src = ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : TX("common.alerts"));
+    return {
+      id: `al:${n.id}`, kind: "alert", notice: n, at: ntAt(n), tone: n.tone || "", title, rowTitle: title,
+      rowSub: [TX("home.hub.kind_alert"), src].filter(Boolean).join(" · "),
+      meta: [src, ntWhen(n)].filter(Boolean).join(" · "), body: parts.rest || ntPlain(n.text) || "",
+    };
+  });
+}
+
+function hubCollect() {
+  const approvals = hubCollectApprovals(), { items: questions, seenN } = hubCollectQuestions(), alerts = hubCollectAlerts(seenN);
+  const primary = [...approvals, ...questions];
+  return { approvals, questions, alerts, primary, all: primary.length ? primary : alerts };
+}
+
+function hubVisible(q) {
+  const list = HUB.filter === "approval" ? q.approvals : HUB.filter === "question" ? q.questions : HUB.filter === "alert" ? q.alerts : q.all;
+  const active = list.find(e => e.id === HUB.selectedId) || list[0] || null;
+  if (active && HUB.selectedId !== active.id) {
+    HUB.selectedId = active.id;
+    if (HUB.editingId && HUB.editingId !== active.id) { HUB.editingId = ""; HUB.removedAtts.clear(); }
+  }
+  if (!active) { HUB.selectedId = ""; HUB.editingId = ""; HUB.removedAtts.clear(); }
+  const pool = active ? (active.kind === "approval" ? q.approvals : active.kind === "question" ? q.questions : q.alerts) : [];
+  return { list, active, idx: active ? Math.max(0, pool.findIndex(e => e.id === active.id)) + 1 : 0, total: pool.length };
+}
+
+function hubOrigText(item) {
+  if (!item) return { text: "", loading: false };
+  const local = !item.pc && (item.kind === "mail" || item.kind === "webmail" || item.kind === "comment");
+  if (local && item.ref && typeof orgSt === "function") {
+    const s = orgSt(item.ref);
+    if (s.load === "ok" && s.data) {
+      const body = String(s.data.text || "").trim();
+      if (body) return { text: body, loading: false };
+    } else if (!s.load && !HUB.origLoaded.has(item.ref) && typeof orgLoad === "function") {
+      HUB.origLoaded.add(item.ref);
+      orgLoad(item.ref, item.conv, () => hubRepaint(false));
+    }
+  }
+  if (item.original && item.original.text) return { text: String(item.original.text).trim(), loading: false };
+  const mo = typeof rqMailOriginal === "function" ? rqMailOriginal(item.draft, item.conv) : null;
+  if (mo && mo.text) return { text: String(mo.text).trim(), loading: false };
+  const s = local && item.ref && typeof orgSt === "function" ? orgSt(item.ref) : null;
+  return { text: "", loading: !!(s && s.load === "busy") };
+}
+
+function hubSelect(id) {
+  if (!id || id === HUB.selectedId) return;
+  clearTimeout(HUB.swapTimer);
+  const detail = $("#home-hub .hub-detail");
+  HUB.swapping = true;
+  if (detail) detail.classList.add("is-swapping");
+  HUB.swapTimer = setTimeout(() => {
+    HUB.selectedId = id; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.customText = ""; HUB.swapping = false;
+    hubRepaint(true);
+  }, 90);
+}
+
+function hubSetFilter(next) {
+  if (HUB.filter === next) return;
+  HUB.filter = next; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.selectedId = "";
+  hubRepaint(true);
+}
+
+function hubAdvance(curId, msg) {
+  if (msg) hubShowToast(msg);
+  const v = hubVisible(hubCollect()), curIdx = v.list.findIndex(e => e.id === curId);
+  const next = curIdx >= 0 && v.list.length > 1 ? v.list[(curIdx + 1) % v.list.length] : v.list[0];
+  HUB.selectedId = next ? next.id : ""; HUB.editingId = ""; HUB.customText = ""; HUB.removedAtts.clear();
+  if (typeof renderHomeNow === "function") renderHomeNow(); else hubRepaint(true);
+}
+
+const hubDefer = entry => { HUB.deferred.set(entry.id, Date.now()); hubAdvance(entry.id, TX("home.hub.toast_held")); };
+
+async function hubRunBusy(entryId, job) {
+  if (HUB.busyId) return;
+  HUB.busyId = entryId;
+  hubRepaint(true);
+  try { await job(); } finally { HUB.busyId = ""; hubRepaint(true); }
+}
+
+function hubToastFail(ref) {
+  const f = typeof RA !== "undefined" ? RA.fail.get(ref) : null;
+  if (f && f.text) toast(f.why ? `${f.text} · ${f.why}` : f.text, true);
+}
+
+async function hubSendApproval(entry, item) {
+  let asIs = false;
+  if (Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length) {
+    if (!await rqAsIsAsk(item.draft)) return;
+    asIs = true;
+  }
+  await hubRunBusy(entry.id, async () => {
+    if (await raAct(item, "send", asIs ? { asIs: true } : {})) hubAdvance(entry.id, TX("home.hub.toast_sent"));
+    else hubToastFail(item.ref);
+  });
+}
+
+const hubDropApproval = (entry, item) => hubRunBusy(entry.id, async () => {
+  if (await raAct(item, "drop")) hubAdvance(entry.id, TX("home.hub.toast_dropped"));
+  else hubToastFail(item.ref);
+});
+
+async function hubHoldApproval(entry, item) {
+  if (item.can && item.can.skip) {
+    await hubRunBusy(entry.id, async () => {
+      if (await raAct(item, "skip")) hubAdvance(entry.id, TX("home.hub.toast_held"));
+      else hubToastFail(item.ref);
+    });
+    return;
+  }
+  hubDefer(entry);
+}
+
+function hubEditArgs(item) {
+  const text = HUB.draftText.trim();
+  const remove = hubAttsOf(item).filter(f => HUB.removedAtts.has(f.key)).map(f => ({ at: f.at, name: f.name, ...(typeof f.bytes === "number" ? { size: f.bytes } : {}) }));
+  const textChanged = text !== String(item.draft.text || "").trim();
+  return {
+    changed: textChanged || remove.length > 0,
+    args: { ...(textChanged ? { text } : {}), ...(remove.length ? { files: { remove } } : {}), ...(HUB.draftHash ? { hash: HUB.draftHash } : {}) },
+  };
+}
+
+async function hubSaveDraft(entry, item, andSend) {
+  if (!HUB.draftText.trim()) return;
+  const { changed, args } = hubEditArgs(item);
+  await hubRunBusy(entry.id, async () => {
+    if (changed) {
+      if (!(await raAct(item, "edit", args))) { hubToastFail(item.ref); return; }
+      if (args.files) {
+        if (typeof drForget === "function") drForget(item.ref);
+        HUB.drfLoaded.delete(item.ref);
+      }
+    }
+    let latest = (typeof RA !== "undefined" && !item.pc && RA.items.get(item.ref)) || item;
+    if (item.pc && changed && typeof raSeen === "function") {
+      const seen = await raSeen(item);
+      if (seen && seen.now) latest = { ...seen.now, pc: item.pc };
+    }
+    if (!andSend) {
+      HUB.editingId = ""; HUB.removedAtts.clear(); hubShowToast(TX("home.hub.toast_saved"));
+      if (typeof renderHomeNow === "function") renderHomeNow();
+      return;
+    }
+    let asIs = false;
+    if (Array.isArray(latest.draft.attachIssues) && latest.draft.attachIssues.length) {
+      if (!await rqAsIsAsk(latest.draft)) { HUB.editingId = ""; HUB.removedAtts.clear(); return; }
+      asIs = true;
+    }
+    if (await raAct(latest, "send", asIs ? { asIs: true } : {})) hubAdvance(entry.id, TX("home.hub.toast_sent"));
+    else hubToastFail(latest.ref);
+  });
+}
+
+async function hubSubmitQuestion(entry) {
+  if (HUB.busyId) return;
+  if (entry.subkind === "login") return entry.loginId ? ntLoginOpen(entry.loginId) : entry.notice ? noticeOpen(entry.notice) : entry.monKey ? go("monitoring", entry.monKey) : go("accounts");
+  if (entry.subkind === "monitor") return go("monitoring", entry.monKey);
+  const custom = HUB.customText.trim(), useCustom = HUB.pickedOpt === "custom" || !entry.options.length;
+  const picked = !useCustom ? entry.options.find(o => o.n === HUB.pickedOpt) : null;
+  if (useCustom && !custom) return;
+  if (picked && picked.action === "form" && entry.notice) { ntDirect(entry.notice); return; }
+  await hubRunBusy(entry.id, async () => {
+    try {
+      if (entry.notice && ntIsDec(entry.notice)) {
+        await ntPost(entry.notice, picked ? picked.n : undefined, custom || undefined, undefined, picked ? picked.label : "");
+      } else if (entry.target) {
+        const t = entry.target, bodyText = picked ? `${picked.n}) ${picked.label}${custom ? ` - ${custom}` : ""}` : custom;
+        await sendMsgOut(t, bodyText, {
+          text: bodyText, ...(isLaneT(t) ? { lane: laneOf(t) } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}),
+          ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isRowT(t) ? { conv: t } : {}),
+        });
+      } else return;
+      HUB.customText = "";
+      hubAdvance(entry.id, TX("home.hub.toast_answered"));
+    } catch (e) { toast(e && e.message ? e.message : TX("decision.fail.act"), true); }
+  });
+}
+
+async function hubCancelQuestion(entry) {
+  if (entry.notice && !ntLoginCard(entry.notice) && (ntNeeds(entry.notice) || ntLater(entry.notice))) {
+    await hubRunBusy(entry.id, async () => { await ntIgnore(entry.notice); hubAdvance(entry.id, ""); });
+    return;
+  }
+  hubDefer(entry);
+}
+
+async function hubHoldQuestion(entry) {
+  if (entry.notice && typeof askFixed === "function" && askFixed(entry.notice) && typeof askSend === "function") {
+    await hubRunBusy(entry.id, async () => { await askSend(entry.notice, "later", { for: "hour" }); hubAdvance(entry.id, TX("home.hub.toast_held")); });
+    return;
+  }
+  hubDefer(entry);
+}
+
+function hubHeadNode(tone, badgeText, entry) {
+  return el("div", { class: "hub-head" },
+    el("div", { class: "hub-head-tx" },
+      el("div", { class: "hub-head-top" },
+        el("span", { class: `hub-badge ${tone}` }, el("span", { class: `hub-dot ${tone}`, "aria-hidden": "true" }), badgeText),
+        el("span", { class: "hub-head-time", text: hubTimeText(entry.at) })),
+      el("h2", { class: "hub-title", text: entry.title }),
+      entry.meta ? el("div", { class: "hub-meta", text: entry.meta }) : null),
+    el("span", { id: "hub-toast", class: "hub-toast", role: "status", "aria-live": "polite", hidden: !HUB.toastMsg, text: HUB.toastMsg }));
+}
+
+function hubAttChips(atts, editable) {
+  const visible = atts.filter(f => !editable || !HUB.removedAtts.has(f.key));
+  if (!visible.length) return null;
+  return el("div", { class: "hub-atts" }, ...visible.map(f => el("div", { class: "hub-att hub-att-ok" },
+    icon("clip"),
+    el("span", { class: "hub-att-tx", text: [f.name, f.size].filter(Boolean).join(" · ") }),
+    editable ? el("button", { class: "hub-att-x", type: "button", "aria-label": TX("home.hub.remove_att"), onclick: () => { HUB.removedAtts.add(f.key); hubRepaint(true); } }, icon("close")) : null)));
+}
+
+function hubDetailApproval(entry, idx, total) {
+  const item = entry.item, editing = HUB.editingId === entry.id, busy = HUB.busyId === entry.id;
+  const orig = hubOrigText(item), origBody = orig.text || (orig.loading ? TX("decision.org.loading") : TX("decision.org.none"));
+  const canRemoveAtt = editing && !item.pc && (item.kind === "mail" || item.kind === "webmail") && !!(item.can && item.can.edit);
+  const attNode = hubAttChips(entry.atts, canRemoveAtt);
+  const issues = Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length
+    ? el("div", { class: "hub-warn-line", role: "alert", text: item.draft.attachIssues.join(" · ") }) : null;
+  const head = hubHeadNode(editing ? "pri" : "warn", editing ? TX("home.hub.badge_edit", { app: entry.channel }) : TX("home.hub.badge_reply", { app: entry.channel, i: idx, n: total }), entry);
+
+  let rightCol, foot;
+  if (editing) {
+    const ta = el("textarea", {
+      id: "hub-draft-editor", class: "hub-editor", rows: "5", disabled: busy, "data-esc": "field",
+      oninput: ev => { HUB.draftText = ev.currentTarget.value; },
+      onkeydown: ev => {
+        if (imeKey(ev)) return;
+        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); HUB.editingId = ""; HUB.removedAtts.clear(); hubRepaint(true); }
+        else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); hubSaveDraft(entry, item, true); }
+      },
+    });
+    ta.value = HUB.draftText;
+    rightCol = el("div", { class: "hub-col-right" }, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues);
+    foot = el("div", { class: "hub-foot hub-foot-edit" },
+      el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { HUB.editingId = ""; HUB.removedAtts.clear(); hubRepaint(true); } }),
+      el("div", { class: "hub-foot-main" },
+        el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: busy, text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) }),
+        el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy, text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) })));
+  } else {
+    rightCol = el("div", { class: "hub-col-right" }, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: item.draft.text || "" }), attNode, issues);
+    foot = el("div", { class: "hub-foot hub-foot-approval" },
+      el("div", { class: "hub-foot-quiet" },
+        el("button", { class: "btn danger tap-btn hub-btn-drop", type: "button", disabled: busy || !(item.can && item.can.drop), text: TX("home.hub.discard"), onclick: () => hubDropApproval(entry, item) }),
+        el("button", { class: "btn text tap-btn hub-btn-hold", type: "button", disabled: busy, text: TX("home.hub.hold"), onclick: () => hubHoldApproval(entry, item) })),
+      el("div", { class: "hub-foot-main" },
+        el("button", { class: "btn tonal tap-btn hub-btn-edit", type: "button", disabled: busy || !(item.can && item.can.edit), text: TX("decision.fix"), onclick: () => {
+          HUB.editingId = entry.id; HUB.draftText = item.draft.text || ""; HUB.draftHash = item.draft.hash || ""; HUB.removedAtts.clear();
+          hubRepaint(true);
+          const ed = $("#hub-draft-editor");
+          if (ed) { ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
+        } }),
+        el("button", { class: "btn tap-btn hub-btn-send", type: "button", disabled: busy || !(item.can && item.can.send), text: TX("common.send"), onclick: () => hubSendApproval(entry, item) })));
+  }
+
+  const leftCol = el("div", { class: "hub-col-left" },
+    el("span", { class: "hub-col-lbl hub-orig-lbl", text: TX("home.hub.orig_label") }),
+    el("p", { class: "hub-orig-body" }, el("span", { class: "hub-orig-pref", text: TX("home.hub.orig_prefix") }), origBody));
+
+  return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "approval", "data-id": entry.id },
+    head, el("div", { class: "hub-cmp" }, leftCol, rightCol), foot);
+}
+
+function hubSyncChoices() {
+  const box = $("#home-hub .hub-choices");
+  if (!box) return;
+  const customOn = HUB.pickedOpt === "custom";
+  for (const row of box.children) {
+    const isCustom = row.classList.contains("hub-choice-custom"), on = isCustom && customOn;
+    row.classList.toggle("on", on);
+    if (!isCustom) row.setAttribute("aria-pressed", "false");
+    const ic = row.querySelector(".hub-choice-ic");
+    if (ic) { ic.classList.toggle("on", on); clear(ic).append(icon(on ? "checkCircle" : "radio")); }
+    const d = row.querySelector(".hub-choice-d");
+    if (d) d.classList.toggle("on", on);
+  }
+  const done = $("#home-hub .hub-btn-q-done");
+  if (done) done.disabled = !!HUB.busyId || (customOn && !HUB.customText.trim());
+}
+
+function hubDetailQuestion(entry, idx, total) {
+  const busy = HUB.busyId === entry.id;
+  if (HUB.pickedFor !== entry.id) {
+    HUB.pickedFor = entry.id;
+    const rec = entry.options.find(o => o.rec);
+    HUB.pickedOpt = rec ? rec.n : entry.options.length ? entry.options[0].n : "custom";
+  }
+  const head = hubHeadNode("pri", TX("home.hub.badge_question", { i: idx, n: total }), entry);
+  const fileChips = entry.files && entry.files.length ? el("div", { class: "hub-atts" }, ...entry.files.map(f => {
+    const name = f.name || String(f.path || "").split("/").pop();
+    return el("div", { class: "hub-att hub-att-ok" }, icon("clip"), el("span", { class: "hub-att-tx", text: [name, f.size].filter(Boolean).join(" · ") }));
+  })) : null;
+  const ctxBlock = entry.body || fileChips ? el("div", { class: "hub-q-ctx" }, entry.body ? el("p", { class: "hub-q-body", text: entry.body }) : null, fileChips) : null;
+
+  if (entry.subkind === "login" || entry.subkind === "monitor") {
+    return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "question", "data-id": entry.id },
+      head, ctxBlock,
+      el("div", { class: "hub-foot hub-foot-alert" },
+        el("button", { class: "btn text tap-btn", type: "button", disabled: busy, text: TX("home.hub.hold"), onclick: () => hubHoldQuestion(entry) }),
+        el("button", { class: "btn tap-btn", type: "button", disabled: busy, text: entry.subkind === "login" ? TX("home.ny.relogin") : TX("decision.open"), onclick: () => hubSubmitQuestion(entry) })));
+  }
+
+  const pickRow = o => {
+    const on = HUB.pickedOpt === o.n, descText = [o.rec ? TX("home.hub.rec") : "", o.desc || ""].filter(Boolean).join(" · ");
+    const choose = () => { HUB.pickedOpt = o.n; hubRepaint(true); };
+    return el("div", { class: `hub-choice${on ? " on" : ""}`, role: "button", tabindex: "0", "aria-pressed": String(on), onclick: choose, onkeydown: ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); choose(); } } },
+      el("div", { class: "hub-choice-tx" }, el("div", { class: "hub-choice-t", text: o.label }), descText ? el("div", { class: `hub-choice-d${on ? " on" : ""}`, text: descText }) : null),
+      el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio")));
+  };
+
+  const customOn = HUB.pickedOpt === "custom";
+  const customIn = el("input", {
+    class: "hub-custom-in", type: "text", disabled: busy, placeholder: TX("home.hub.custom_ph"), "aria-label": TX("home.hub.custom_aria"), "data-esc": "field",
+    onfocus: () => { if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } },
+    oninput: ev => {
+      HUB.customText = ev.currentTarget.value;
+      if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); }
+      const done = $("#home-hub .hub-btn-q-done");
+      if (done) done.disabled = busy || !HUB.customText.trim();
+    },
+    onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
+  });
+  customIn.value = HUB.customText;
+
+  const customRow = el("div", {
+    class: `hub-choice hub-choice-custom${customOn ? " on" : ""}`,
+    onclick: ev => { if (ev.target !== customIn) customIn.focus(); if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } },
+  },
+    el("div", { class: "hub-choice-top" }, el("div", { class: "hub-choice-t", text: TX("home.hub.custom") }), el("span", { class: `hub-choice-ic${customOn ? " on" : ""}` }, icon(customOn ? "checkCircle" : "radio"))),
+    customIn);
+
+  const canSubmit = !busy && (HUB.pickedOpt !== "custom" ? entry.options.some(o => o.n === HUB.pickedOpt) : !!HUB.customText.trim());
+  const choices = el("div", { class: "hub-q-group" },
+    el("span", { class: "hub-col-lbl", text: TX("home.hub.ask_how") }),
+    el("div", { class: "hub-choices list" }, ...entry.options.map(pickRow), customRow));
+
+  const foot = el("div", { class: "hub-foot hub-foot-q" },
+    el("div", { class: "hub-foot-quiet" },
+      el("button", { class: "btn danger tap-btn hub-btn-q-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => hubCancelQuestion(entry) }),
+      el("button", { class: "btn text tap-btn hub-btn-q-hold", type: "button", disabled: busy, text: TX("home.hub.hold"), onclick: () => hubHoldQuestion(entry) })),
+    el("button", { class: "btn tap-btn hub-btn-q-done", type: "button", disabled: !canSubmit, text: TX("home.hub.done_pick"), onclick: () => hubSubmitQuestion(entry) }));
+
+  return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "question", "data-id": entry.id },
+    head, ctxBlock, choices, foot);
+}
+
+function hubDetailAlert(entry, idx, total) {
+  const tone = entry.tone === "fail" ? "err" : entry.tone === "warn" ? "warn" : "pri";
+  return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "alert", "data-id": entry.id },
+    hubHeadNode(tone, TX("home.hub.badge_alert", { i: idx, n: total }), entry),
+    entry.body ? el("div", { class: "hub-q-ctx" }, el("p", { class: "hub-q-body", text: entry.body })) : null,
+    el("div", { class: "hub-foot hub-foot-alert" },
+      el("button", { class: "btn tonal tap-btn", type: "button", text: TX("home.hub.mark_read"), onclick: () => { ntRead(entry.notice); hubAdvance(entry.id, TX("home.hub.toast_read")); } }),
+      el("button", { class: "btn tap-btn", type: "button", text: TX("decision.open"), onclick: () => noticeOpen(entry.notice) })));
+}
+
+function hubTabsNode(q) {
+  const defs = [
+    ["all", TX("home.hub.tab_all")],
+    ["approval", q.approvals.length ? TX("home.hub.tab_approval", { n: q.approvals.length }) : TX("home.hub.tab_approval_zero")],
+    ["question", q.questions.length ? TX("home.hub.tab_question", { n: q.questions.length }) : TX("home.hub.tab_question_zero")],
+    ["alert", q.alerts.length ? TX("home.hub.tab_alert", { n: q.alerts.length }) : TX("home.hub.tab_alert_zero")],
+  ];
+  return el("div", { class: "hub-tabs seg seg-full", role: "tablist", "aria-label": TX("home.hub.aria") }, ...defs.map(([k, label]) =>
+    el("button", { type: "button", role: "tab", class: `tap-btn${HUB.filter === k ? " on" : ""}`, "data-filter": k, "aria-selected": String(HUB.filter === k), text: label, onclick: () => hubSetFilter(k) })));
+}
+
+function hubListNode(q, list, active) {
+  const showQuiet = HUB.filter === "all" && q.primary.length > 0 && q.alerts.length > 0;
+  const rows = list.map(e => {
+    const on = !!active && active.id === e.id, isEdit = HUB.editingId === e.id, timeText = hubTimeText(e.at);
+    const subText = isEdit ? [TX("home.hub.editing_sub"), e.atts && e.atts.length ? TX("decision.attach.count", { n: e.atts.length }) : ""].filter(Boolean).join(" · ") : e.rowSub;
+    const subPri = isEdit || e.kind === "question", timeWarn = on && e.kind === "approval" && timeText === TX("home.ago.now");
+    return el("button", { type: "button", class: `hub-row tap-btn${on ? " on" : ""}`, "data-kind": e.kind, "data-id": e.id, "aria-current": on ? "true" : null, onclick: () => hubSelect(e.id) },
+      el("span", { class: "hub-row-tx" }, el("span", { class: "hub-row-t", text: e.rowTitle }), subText ? el("span", { class: `hub-row-s${subPri ? " pri" : ""}`, text: subText }) : null),
+      el("span", { class: "hub-row-end" }, timeText ? el("span", { class: `hub-time${timeWarn ? " warn" : ""}`, text: timeText }) : null, el("span", { class: "hub-chev", "aria-hidden": "true" }, icon("chev"))));
+  });
+  if (showQuiet) {
+    rows.push(el("button", { type: "button", class: "hub-quiet tap-btn", "data-kind": "alert", onclick: () => hubSetFilter("alert") },
+      el("span", { class: "hub-quiet-l" }, icon("bellOff"), el("span", { text: TX("home.hub.quiet_alerts", { n: q.alerts.length }) })),
+      el("span", { class: "hub-quiet-c", "aria-hidden": "true" }, icon("chev"))));
+  } else if (HUB.filter === "alert") {
+    rows.push(el("button", { type: "button", class: "hub-quiet tap-btn", onclick: () => nscGo() },
+      el("span", { class: "hub-quiet-l" }, icon("bell"), el("span", { text: TX("home.hub.all_alerts") })),
+      el("span", { class: "hub-quiet-c", "aria-hidden": "true" }, icon("chev"))));
+  }
+  return el("div", { class: "hub-list list" }, ...rows);
+}
+
+function hubEmptyDetail() {
+  const node = emptyNode(TX("home.hub.empty"), null, {
+    role: "status",
+    more: [
+      el("div", { class: "sup", text: TX("home.hub.empty_hint") }),
+      el("button", { class: "btn tonal tap-btn", type: "button", text: TX("home.hub.empty_chat"), onclick: () => go("chat") }),
+    ],
+  });
+  node.classList.add("hub-detail", "card-swap");
+  return node;
+}
+
+function hubBuildChildren() {
+  const q = hubCollect(), v = hubVisible(q), tabs = hubTabsNode(q), listNode = hubListNode(q, v.list, v.active);
+  const detail = !v.active ? hubEmptyDetail() : v.active.kind === "approval" ? hubDetailApproval(v.active, v.idx, v.total) : v.active.kind === "question" ? hubDetailQuestion(v.active, v.idx, v.total) : hubDetailAlert(v.active, v.idx, v.total);
+  return { kids: [tabs, listNode, detail], hasRows: listNode.childElementCount > 0 };
+}
+
+function hubRepaint(force = true) {
+  const host = $("#home-hub");
+  if (!host) return;
+  const active = typingIn();
+  if (!force && active && host.contains(active)) {
+    active.addEventListener("focusout", () => afterTap(() => hubRepaint(false)), { once: true });
+    return;
+  }
+  const { kids, hasRows } = hubBuildChildren();
+  host.classList.toggle("hub-single", !hasRows);
+  clear(host).append(...kids);
+}
+
+function homeHubNode() {
+  const { kids, hasRows } = hubBuildChildren();
+  return el("section", { id: "home-hub", class: `hub${hasRows ? "" : " hub-single"}`, "aria-label": TX("home.hub.aria") }, ...kids);
+}

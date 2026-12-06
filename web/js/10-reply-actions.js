@@ -33,6 +33,8 @@ async function raLoad() {
   } catch (e) { RA.err = e; }   // the next event or open reads it again; what was shown stays
   for (const ref of [...RA.nodes.keys()]) raPaint(ref, undefined, true);
   paintDecision();   // a send approval the queue now holds leaves the dock for its card (10-decision-card.js dcQueued)
+  if (typeof crvSchedule === "function") crvSchedule();
+  if (typeof hubRepaint === "function") hubRepaint(false);
 }
 const raSoon = () => { clearTimeout(RA.t); RA.t = setTimeout(raLoad, 300); };
 function raCardNotice(n) {
@@ -78,6 +80,8 @@ function raLive(e) {
   raPaint(e.ref, undefined, true);
   if (fresh) paintDecision();   // a draft the queue did not hold yet: its question leaves the dock (10-decision-card.js dcQueued)
   tqLive();
+  if (typeof crvSchedule === "function") crvSchedule();
+  if (typeof hubRepaint === "function") hubRepaint(false);
 }
 const raOther = d => ({ reply: d.text, mail: d.mail ? d.mail.text : "" });
 async function raSeen(item) {
@@ -136,6 +140,7 @@ async function raAct(item, action, args = {}) {
   } finally {
     RA.busy.delete(ref);
     raPaint(ref);
+    if (typeof crvSchedule === "function") crvSchedule();
   }
 }
 

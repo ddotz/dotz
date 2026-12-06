@@ -526,10 +526,18 @@ function renderHomeNowRaw() {
   // card (the drafts to check, the comments not answered), each with a count per source; every row still opens its own item.
   const running = el("div", { class: "hn", "data-k": "running", "data-cap": "running" }, ...waitT.map(t => homeNowRow(t, SESSION_WORD.wait[0], "att", true)), ...runT.map(t => homeNowRow(t, targetState(t)[0], "", true, homeSince(t))), ...convWork.map(x => x.conv ? workRow(x) : homeConvRow(x)), ...bg.map(workRow),
     ...(working || waitT.length || bg.length ? [] : [hcNone(hmState() || TX("home.card.nothing_running"))]));
-  clear(now).append(homeGreeting(h), ...[pushOffRow(), acctConnectRow()].filter(Boolean),
-    el("div", { class: "hneeds" },
-      el("div", { class: "hn-h hneeds-h" }, el("h2", { text: TX("common.needs_reply") }), waiting ? el("span", { class: "sup", text: `${waiting}` }) : null, crit ? el("span", { class: "tag warn", text: TX("home.card.critical_n", { n: crit }) }) : null),
-      list));
+  const topNodes = [homeGreeting(h), ...[pushOffRow(), acctConnectRow()].filter(Boolean)];
+  const needsNode = el("div", { class: "hneeds" },
+    el("div", { class: "hn-h hneeds-h" }, el("h2", { text: TX("common.needs_reply") }), waiting ? el("span", { class: "sup", text: `${waiting}` }) : null, crit ? el("span", { class: "tag warn", text: TX("home.card.critical_n", { n: crit }) }) : null),
+    list);
+  const keepHub = now.querySelector(":scope > #home-hub"), activeInput = typingIn();
+  if (keepHub && activeInput && keepHub.contains(activeInput)) {
+    for (const c of [...now.children]) if (c !== keepHub) c.remove();
+    keepHub.before(...topNodes);
+    keepHub.after(needsNode);
+  } else {
+    clear(now).append(...topNodes, homeHubNode(), needsNode);
+  }
   if (S && NT.loaded && HOME_READY) {
     const rows = [...now.querySelectorAll(".hr")], keys = rows.map(r => `${(r.closest(".hn") || {}).dataset?.k || ""}|${r.dataset.t || r.dataset.wait || r.dataset.work || r.dataset.mon || r.dataset.id || r.dataset.k || (r.querySelector(".nm") || {}).textContent || ""}`);
     const fresh = freshKeys(HOME_ROWS, keys);

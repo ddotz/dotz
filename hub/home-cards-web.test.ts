@@ -167,7 +167,7 @@ describe("홈 cards at 1100px", () => {
 			const box = document.querySelector('.bi[data-id="notices:worklog"]'), head = box.querySelector(".ch").getBoundingClientRect(), line = box.querySelector(".card > .hc-none").getBoundingClientRect();
 			return { list: !!box.querySelector(".hc-list"), gap: Math.round(line.top - head.bottom), below: Math.round(box.querySelector(".card").getBoundingClientRect().bottom - line.bottom) };
 		})())`)) as string);
-		expect(emptyCard).toEqual({ list: false, gap: 8, below: 20 });
+		expect(emptyCard).toEqual({ list: false, gap: 8, below: 21 });
 	});
 
 	test("Esc during a mouse drag puts the card back and saves nothing", async () => {

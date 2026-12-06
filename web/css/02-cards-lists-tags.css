@@ -1,7 +1,7 @@
 /* cards, lists, tags, bars: the base every screen draws on (tokens in 01-tokens.css) */
 .col { display: flex; flex-direction: column; gap: var(--sp-3); }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--sp-3); }
-.card { position: relative; min-width: 0; border: 0; border-radius: var(--r-card); background: var(--card); padding: var(--sp-5); }
+.card { position: relative; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); padding: var(--sp-5); }
 .card.tap { cursor: pointer; }
 @media (hover: hover) { .card.tap:hover { background: var(--card-hover); } }
 .card.tap:focus-visible { outline-offset: 0; }
@@ -67,7 +67,9 @@ button.cchip.mr-draft .ic { width: 14px; height: 14px; stroke-width: 2; }
 .more { margin-top: var(--sp-3); color: var(--fg-3); font-size: 12px; }
 .sec { margin: var(--sp-6) var(--sp-1) var(--sp-2); color: var(--fg-2); font: 600 var(--fs-sec)/var(--lh-sec) var(--font); }
 .sec:first-child { margin-top: 0; }
-.list { border: 0; border-radius: var(--r-card); background: var(--card); overflow: hidden; }
+.list { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); overflow: hidden; }
+.list > :first-child { border-top-left-radius: calc(var(--r-card) - 1px); border-top-right-radius: calc(var(--r-card) - 1px); }
+.list > :last-child { border-bottom-left-radius: calc(var(--r-card) - 1px); border-bottom-right-radius: calc(var(--r-card) - 1px); }
 .list > * + * { border-top: 1px solid var(--line); }
 .li { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; min-height: var(--row-h); padding: var(--row-py) var(--row-px); color: inherit; text-align: left; width: 100%; border: 0; background: transparent; }
 @media (hover: hover) { button.li:hover, .li.tap:hover { background: var(--card-hover); } }

@@ -206,13 +206,11 @@ describe("screens", () => {
 		await v.evaluate(`(RA.items = new Map(), NM.items.forEach(m => { m.last_result = "ok"; m.connection = "connected"; }), INTG.items.forEach(i => { i.state = "connected"; i.needs = { drafts: 0, unread: 0, unreplied: 0, sentToday: 0 }; }), NT.items.push({ id: "w-news", kind: "watch", read: false, at: new Date().toISOString(), title: "새 소식" }), monSchedule(), 0)`);
 		await v.evaluate(until(`(b => b && !b.hidden && b.classList.contains("nub"))(document.querySelector("#nav-mon"))`, "dot not shown"));
 		const dotBg = (theme: string) => q<string>(v, `document.documentElement.dataset.theme = "${theme}"; return getComputedStyle(document.querySelector("#nav-mon")).backgroundColor`);
-		expect(await dotBg("dark")).toBe("rgb(245, 165, 36)");
-		expect(await dotBg("light")).toBe("rgb(49, 130, 246)");
-		const g = await q<{ text: string; dotRight: number; dotBottom: number; labelRight: number; labelBottom: number }>(v, `const b = document.querySelector("#nav-mon"), l = b.parentElement.querySelector(".nl").getBoundingClientRect(), d = b.getBoundingClientRect();
-			return { text: b.textContent, dotRight: d.right, dotBottom: d.bottom, labelRight: l.right, labelBottom: l.bottom };`);
-		expect(g.text).toBe("");
-		expect(g.dotRight).toBeGreaterThan(g.labelRight);
-		expect(Math.abs(g.dotBottom - g.labelBottom)).toBeLessThanOrEqual(4);
+		expect(await dotBg("dark")).toBe("rgb(251, 191, 36)");
+		expect(await dotBg("light")).toBe("rgb(39, 98, 212)");
+		const g = await q<{ text: string; dotW: number; inBtn: boolean }>(v, `const b = document.querySelector("#nav-mon"), p = b.parentElement.getBoundingClientRect(), d = b.getBoundingClientRect();
+			return { text: b.textContent, dotW: Math.round(d.width), inBtn: d.right <= p.right && d.bottom <= p.bottom && d.left >= p.left && d.top >= p.top };`);
+		expect(g).toEqual({ text: "", dotW: 6, inBtn: true });
 		await v.evaluate(`(NT.items.find(n => n.id === "w-news").read = true, monSchedule(), 0)`);
 		await v.evaluate(until(`document.querySelector("#nav-mon").hidden`, "dot did not clear"));
 	});

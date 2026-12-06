@@ -167,10 +167,11 @@ function convOnRead(e) {
 // first unread message of that moment and stays until the owner leaves. A mail without a divider opens at its top, not at the bottom. Opening again after reading shows no divider.
 function convSync() {
   const key = current === "chat" && !convListing() ? target : "";
-  if (key === CV.key) return false;
+  if (key === CV.key) { crvSync(); return false; }
   chatUnpin(); clearTimeout(CV.gateT);
   Object.assign(CV, { key, div: "", divNode: null, jump: "", seeded: false, captured: false, failed: false, placed: false, full: false, snap: null, openAt: performance.now() });
   convCapture();
+  crvSync();
   return !!key;   // the caller draws the conversation: the divider is in it from the first paint
 }
 function convCapture() {
@@ -456,10 +457,11 @@ function convRow(r) {
   const sel = r.sel !== undefined ? r.sel : r.t === target && current === "chat";
   // 채팅 목록은 시제품의 채팅 행 (proto .li): 아이콘, 제목·미리보기, 오른쪽에 시각과 대기 표시. 모니터링 목록은 시각 없이 그대로예요.
   const when = !monCtx && r.last && r.last.ts ? prjAgo(Date.parse(r.last.ts)) : "";
-  return el("button", { class: `cv-row${r.sub ? " sub" : ""}${r.hint ? " pv" : ""}${r.unread || r.bold ? " unread" : ""}${sel ? " on" : ""}${r.last || r.hint ? "" : " none"}${r.fold ? " cv-fold" : ""}`, type: "button", "data-t": r.t || null, "data-k": r.k || null, "data-of": r.of || null, "aria-current": sel ? "true" : null, "aria-expanded": r.fold ? String(!!r.expanded) : null, onclick: r.open || (() => go("chat", r.t)) },
+  const badge = r.badge || (r.t && isRelayT(r.t) ? [TX("misc.pr.relay"), "ok"] : null);
+  return el("button", { class: `cv-row tap-btn${r.sub ? " sub" : ""}${r.hint ? " pv" : ""}${r.unread || r.bold ? " unread" : ""}${sel ? " on" : ""}${r.last || r.hint ? "" : " none"}${r.fold ? " cv-fold" : ""}`, type: "button", "data-t": r.t || null, "data-k": r.k || null, "data-of": r.of || null, "aria-current": sel ? "true" : null, "aria-expanded": r.fold ? String(!!r.expanded) : null, onclick: r.open || (() => go("chat", r.t)) },
     r.av || convAvatar(r.t),
     el("span", { class: "cv-b" }, el("span", { class: "cv-n", title: r.name, text: r.name }), r.hint ? el("span", { class: "cv-p", text: r.hint }) : null),
-    el("span", { class: "cv-m" }, when ? el("span", { class: "cv-t", text: when }) : null, el("span", { class: "cv-m2" }, r.pj ? el("span", { class: `dot ${r.need ? "warn" : r.pj.tone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word }) : r.need && !r.chips && !r.k && !r.badge ? el("span", { class: "dot warn", role: "img", "aria-label": TX("common.needs_reply") }) : null, ...(r.chips || []).map(c => el("span", { class: `tag ${c[1]}`, text: c[0] })), cntSpan(`cv-row:${r.t || r.k || r.name}`, "nb", r.unread, { "aria-label": TX("conv.unread_n", { n: r.unread }) }), r.unreplied ? unrepCount(r.unreplied) : null, r.badge ? el("span", { class: `tag ${r.badge[1]}`, text: r.badge[0] }) : null)));
+    el("span", { class: "cv-m" }, when ? el("span", { class: "cv-t", text: when }) : null, el("span", { class: "cv-m2" }, r.pj ? el("span", { class: `dot ${r.need ? "warn" : r.pj.tone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word }) : r.need && !r.chips && !r.k && !badge ? el("span", { class: "dot warn", role: "img", "aria-label": TX("common.needs_reply") }) : null, ...(r.chips || []).map(c => el("span", { class: `tag ${c[1]}`, text: c[0] })), cntSpan(`cv-row:${r.t || r.k || r.name}`, "nb", r.unread, { "aria-label": TX("conv.unread_n", { n: r.unread }) }), r.unreplied ? unrepCount(r.unreplied) : null, badge ? el("span", { class: `tag ${badge[1]}`, text: badge[0] }) : null)));
 }
 const convSide = el("aside", { id: "chat-convo", class: "cv-side", "aria-label": TX("conv.list_aria") });
 // Wide screens: the name and state of the open conversation above its timeline (phones put the name in the app bar).
@@ -552,6 +554,7 @@ function convPaint() {
   convPaintHead();
   pvSync(); pvAddr();
   paneHeads();
+  crvSync();
 }
 // Whether the owner can type into conversation t. The 알림 record is read-only (no composer): a question asked there is answered in its sheet (30-notices.js ntDirect).
 const convTakesText = t => t !== "alert";
@@ -599,6 +602,7 @@ function convChrome() {
   convTitle();
   convSig = ""; convHeadSig = "";
   convSchedule();
+  crvSync();
 }
 matchMedia("(max-width: 1099px)").addEventListener("change", () => {
   if (current === "projects" || current === "project") go(current, current === "project" ? ppCur : undefined);
@@ -606,6 +610,7 @@ matchMedia("(max-width: 1099px)").addEventListener("change", () => {
   if (convSync()) renderAll();
   document.querySelectorAll(".thead").forEach(b => { b.dataset.sig = ""; });
   renderBars();
+  crvSync(true);
 });
 convLoad();
 

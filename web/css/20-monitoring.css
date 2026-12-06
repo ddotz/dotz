@@ -41,7 +41,7 @@
 /* connected, but the last check failed: a warning, not the outage colour */
 
 /* 감시 소식 opens with this: one compact row per plain monitor, what needs the owner first */
-.mon-ov { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3); border-radius: var(--r-card); background: var(--card); }
+.mon-ov { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
 .mon-ov-h { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--btn-hit); padding: 0 var(--sp-1); border: 0; background: transparent; color: var(--fg); font: 700 14px/20px var(--font); text-align: left; cursor: pointer; }
 .mon-ov-ht { flex: none; }
 .mon-ov-sum { min-width: 0; color: var(--fg-3); font: 400 12px/16px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -73,7 +73,7 @@
 :is(#mon-side, #chat-convo.mon-side) .mon-grp + .card.empty { margin-top: var(--sp-4); }
 :is(#mon-side, #chat-convo.mon-side) .mon-sec { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; margin: var(--sp-4) var(--sp-1) var(--sp-15); color: var(--fg-2); font: 600 13px/18px var(--font); }
 :is(#mon-side, #chat-convo.mon-side) .mon-sec:first-child { margin-top: 0; }
-:is(#mon-side, #chat-convo.mon-side) .mon-grp { min-width: 0; border-radius: var(--r-card); background: var(--card); overflow: hidden; }
+:is(#mon-side, #chat-convo.mon-side) .mon-grp { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); overflow: hidden; }
 :is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row { align-items: center; min-height: 48px; padding: var(--sp-2) var(--sp-4); gap: var(--sp-3); border-radius: 0; }
 /* the rule between rows is an inset line, not a border: a row is as tall first in its card as anywhere below it */
 :is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row + .cv-row { margin-top: 0; border-top: 0; box-shadow: inset 0 1px 0 var(--line); }
@@ -145,7 +145,7 @@
 
 /* the open item's header (owner 2026-11-04, compact and the same for a mail and a watch): one row - icon, name, place, the moment, the actions -
    and under it one 20px line indented to the name: a mail's state, or a watch's words, slim 3px bar and result tag. No empty band, no second row of buttons. */
-#mon-head .mon-hdwrap { display: flex; flex: 1; flex-direction: column; gap: var(--sp-05); min-width: 0; padding: var(--sp-2) var(--sp-4) var(--sp-2); border-radius: var(--r-card); background: var(--card); }
+#mon-head .mon-hdwrap { display: flex; flex: 1; flex-direction: column; gap: var(--sp-05); min-width: 0; padding: var(--sp-2) var(--sp-4) var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
 #mon-head .mon-hdrow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); min-width: 0; min-height: 32px; }
 #mon-head .mon-hdrow .cv-av { width: 32px; height: 32px; border-radius: 50%; background: var(--layer); color: var(--fg-2); font-size: 14px; }
 #mon-head .mon-hdrow .cv-b { flex: 1 1 160px; min-width: 0; }
@@ -168,11 +168,11 @@
 #mon-tl > .mon-sec { margin: var(--sp-2) 0 calc(var(--sp-2) - var(--sp-4)); /* the list's 16px gap adds to these: 24px above, 8px to its card, like .sec */ color: var(--fg-2); font: 600 13px/18px var(--font); }
 #mon-tl > .mon-sec:first-child { margin-top: 0; }
 /* a phone opens the conversation with the same card: the wait, a down banner and the actions sit together, not loose on the page */
-#mon-tl > .mon-topcard { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; padding: var(--sp-3) var(--sp-4); border-radius: var(--r-card); background: var(--card); }
+#mon-tl > .mon-topcard { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; padding: var(--sp-3) var(--sp-4); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
 #mon-tl > .mon-topcard .mon-actions { justify-content: flex-end; }
 
 /* a monitor's 확인 기록 / 실행 기록 (30-monitoring.js monLogRow): the prototype's detail list - one card, compact rows (dot, result line, small line, time at the right) */
-#mon-tl > .mon-log { min-width: 0; border-radius: var(--r-card); background: var(--card); overflow: hidden; }
+#mon-tl > .mon-log { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); overflow: hidden; }
 .mon-lr { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; min-height: 48px; padding: var(--sp-2) var(--sp-4); }
 .mon-lr + .mon-lr { box-shadow: inset 0 1px 0 var(--line); }
 .mon-lr[role="button"] { cursor: pointer; }
@@ -191,4 +191,4 @@
 /* the inner screens of 모니터링 on a phone (an app, a mail, a room) drop the usage ring from the app bar: the title keeps the room (31-conversations.js convChrome) */
 .appbar.mon-in .ustrip { display: none; }
 /* a phone inside a watch: the machine's name stands in the description line under the bar (monTopNodes), so the title does not carry it a second time */
-.main:has(#mon-tl > .mon-topcard .mon-pc) .appbar.mon-in h1 > .mon-pc { display: none; }
+.app:has(#mon-tl > .mon-topcard .mon-pc) .appbar.mon-in h1 > .mon-pc { display: none; }

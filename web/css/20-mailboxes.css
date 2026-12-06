@@ -58,9 +58,9 @@
   .mx-acc { flex: 0 1 auto; min-width: 0; }
   .mx-acc > :not(.mx-ac-t) { flex: none; }
   .mx-ac-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .main:has(#v-monitoring.mx-on:not(.mx-scr):not([hidden])) #title { min-width: calc(var(--btn-hit) * 2); }
+  .app:has(#v-monitoring.mx-on:not(.mx-scr):not([hidden])) #title { min-width: calc(var(--btn-hit) * 2); }
 }
-.main:has(#v-monitoring.mx-on:not(.mx-scr):not([hidden])) .mx-acc { display: inline-flex; }
+.app:has(#v-monitoring.mx-on:not(.mx-scr):not([hidden])) .mx-acc { display: inline-flex; }
 
 .mr-mv { flex: none; }
 

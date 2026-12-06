@@ -89,7 +89,7 @@ async function dskSet(patch, said) {
 // (17-state-refresh.js), which already runs on events: no timer of its own. A tap opens 설정, where sharing is switched off.
 function dskPillNode() {
   if (!DSK.pill) {
-    DSK.pill = el("button", { type: "button", class: "tag pri dsk-pill", id: "dsk-pill", hidden: true, onclick: () => go("settings") });
+    DSK.pill = el("button", { type: "button", class: "tag pri dsk-pill", id: "dsk-pill", hidden: true, onclick: () => { if (typeof st2OpenTab === "function") st2OpenTab("security"); go("settings"); } });
     const bar = $("#ustrip");
     if (bar) bar.before(DSK.pill);
   }

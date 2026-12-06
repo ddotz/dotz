@@ -83,7 +83,7 @@ describe("캔버스 at 1680px", () => {
 			return { fold: c.classList.contains("cnv-fold"), btn: !!c.querySelector(":scope > .pane-ls"), side: b("#chat-convo"), comp: b("#composer"), canvas: b("#canvas") };`);
 		expect(r.fold).toBe(false);
 		expect(r.btn).toBe(false);
-		expect(r.side.w).toBe(340);
+		expect(r.side.w).toBe(240);
 		expect(r.comp.l).toBeGreaterThanOrEqual(r.side.r);
 		expect(r.canvas.l).toBeGreaterThanOrEqual(r.comp.r);
 		expect(r.canvas.w).toBeGreaterThanOrEqual(400);
@@ -102,7 +102,9 @@ describe("캔버스 at 1280px", () => {
 	}, 30_000);
 
 	test("with no room for the list beside the conversation and a 400px canvas, the list column folds like split panes' and the 목록 button brings it back over the conversation", async () => {
-		const v = await open(1280, 800, "light");
+		const v = await open(1120, 800, "light");
+		await v.evaluate(`(document.querySelector("#v-chat").style.setProperty("--cnv-min", "560px"), cnvFoldSync(), 0)`);
+		await waitOn(v, `document.querySelector("#v-chat").classList.contains("cnv-fold")`);
 		const lay = () => get(v, `const b = s => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), w: Math.round(r.width) }; };
 			const c = document.querySelector("#v-chat"), side = document.querySelector("#chat-convo"), ls = c.querySelector(":scope > .pane-ls");
 			return { fold: c.classList.contains("cnv-fold"), open: c.classList.contains("ls-open"), sideShown: getComputedStyle(side).display !== "none", side: b("#chat-convo"), canvas: b("#canvas"), comp: b("#composer"),
@@ -119,7 +121,7 @@ describe("캔버스 at 1280px", () => {
 		await waitOn(v, `document.querySelector("#v-chat").classList.contains("ls-open")`);
 		const o = await lay();
 		expect(o.sideShown).toBe(true);
-		expect(o.side!.w).toBe(340);
+		expect(o.side!.w).toBe(240);
 		expect(o.btn!.expanded).toBe("true");
 		expect(o.canvas).toEqual(a.canvas);
 		expect(o.comp).toEqual(a.comp);
@@ -132,11 +134,13 @@ describe("캔버스 at 1280px", () => {
 		await waitOn(v, `document.querySelector("#canvas").hidden && !document.querySelector("#v-chat").classList.contains("cnv-fold")`);
 		const z = await lay();
 		expect(z).toMatchObject({ fold: false, open: false, sideShown: true, btn: null });
-		expect(z.side).toMatchObject({ l: 260, w: 340 });
+		expect(z.side).toMatchObject({ w: 240 });
 	}, 30_000);
 
 	for (const theme of ["light", "dark"] as const) test(`the list opened over the conversation is a layer of its own (${theme})`, async () => {
-		const v = await open(1280, 800, theme);
+		const v = await open(1120, 800, theme);
+		await v.evaluate(`(document.querySelector("#v-chat").style.setProperty("--cnv-min", "560px"), cnvFoldSync(), 0)`);
+		await waitOn(v, `document.querySelector("#v-chat").classList.contains("cnv-fold") && !!document.querySelector("#v-chat > .pane-ls")`);
 		await v.evaluate(`(document.querySelector("#v-chat > .pane-ls").click(), 0)`);
 		await waitOn(v, `document.querySelector("#v-chat").classList.contains("ls-open") && getComputedStyle(document.querySelector("#chat-convo")).opacity === "1"`);
 		await Bun.write(join(SHOTS, `canvas-fold-list-1280-${theme}.png`), await v.screenshot());

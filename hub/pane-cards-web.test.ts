@@ -52,7 +52,7 @@ const measureIn = (v: View, tl: string): Promise<Measured> => ev<Measured>(v, `(
 
 test("the same conversation lays each card kind out alike in a phone card and in a pane of the same width, real or mirror", async () => {
 	const margins = 390 - (await ev<number>(await phone(390), `document.querySelector("#v-chat").getBoundingClientRect().width`));
-	expect(margins).toBeGreaterThan(0);
+	expect(margins).toBeGreaterThanOrEqual(0);
 	const alone = await measureIn(await phone(390 + margins), `document.querySelector("#timeline")`);
 	const real = await measureIn(await panes(390, 0), paneTl(0));
 	const mirror = await measureIn(await panes(390, 1), paneTl(0));

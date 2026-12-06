@@ -205,11 +205,11 @@ test("390px: the notices screen's 실패 tag is a word; the red lead dot of the 
 	dots.forEach(d => expect(d.kind).toBe("none"));
 });
 
-/* 8. type sizes: 11-16 or 20-22px text, and a line at least 1.295 of its size */
+/* 8. type sizes: 11-16 or 18-22px text, and a line at least 1.295 of its size */
 const typeBad = (v: View, sel: string) => q<{ n: number; bad: string[] }>(v, `
 	const els = [...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => e.getClientRects().length);
 	const bad = els.map(e => { const c = getComputedStyle(e), fs = parseFloat(c.fontSize), ratio = c.lineHeight === "normal" ? 1.2 : parseFloat(c.lineHeight) / fs;
-		return ((fs >= 11 && fs <= 16) || (fs >= 20 && fs <= 22)) && ratio >= 1.295 ? "" : e.tagName + "." + e.className + " " + fs + "px x" + Math.round(ratio * 100) / 100; }).filter(Boolean);
+		return ((fs >= 11 && fs <= 16) || (fs >= 18 && fs <= 22)) && ratio >= 1.295 ? "" : e.tagName + "." + e.className + " " + fs + "px x" + Math.round(ratio * 100) / 100; }).filter(Boolean);
 	return { n: els.length, bad };`);
 const typeOk = async (v: View, sel: string) => { const r = await typeBad(v, sel); expect(r.n).toBeGreaterThan(0); expect(r.bad).toEqual([]); };
 test("1280px: the open web app's title in the 앱 tab is a 20px title line, not 18px", async () => {
@@ -263,36 +263,33 @@ for (const w of [390, 1280]) {
 	});
 }
 
-/* settings first screen: two columns from 1100px, one column below with the same gap before every group title */
-const SETTINGS_READY = `current === "settings" && document.querySelectorAll("#settings > .set-col").length === 2 && document.querySelectorAll("#settings .list").length >= 4`;
+/* settings first screen (Stitch v2): 2-col category rail + active card from 1024px, 1-col stacked cards below */
+const SETTINGS_READY = `current === "settings" && !!document.querySelector("#settings .st2-desk, #settings .st2-mob")`;
 test("1280px: the settings first screen is two columns that start at one height and need no scroll", async () => {
 	const v = await page(1280, "light", `go("settings")`, SETTINGS_READY);
 	await shot(v, "settings-two-columns");
-	const m = await q<{ cols: { top: number; left: number; right: number; secTop: number; n: number }[]; scroll: number[] }>(v, `
-		const cols = [...document.querySelectorAll("#settings > .set-col")].map(e => { const b = e.getBoundingClientRect(), s = e.querySelector(".sec").getBoundingClientRect(); return { top: b.top, left: b.left, right: b.right, secTop: s.top, n: e.querySelectorAll(".sec").length }; });
-		const v = document.querySelector(".views");
-		return { cols, scroll: [v.scrollHeight, v.clientHeight, document.documentElement.scrollWidth, innerWidth] };`);
-	expect(m.cols.length).toBe(2);
-	expect(m.cols[0].top).toBe(m.cols[1].top);
-	expect(m.cols[0].secTop).toBe(m.cols[1].secTop);
-	expect(m.cols[1].left).toBeGreaterThanOrEqual(m.cols[0].right);
-	expect(m.cols[1].right).toBeLessThanOrEqual(m.scroll[3]);
-	expect(m.cols.every(c => c.n >= 2)).toBe(true);
-	expect(m.scroll[0]).toBeLessThanOrEqual(m.scroll[1]);
+	const m = await q<{ nav: { top: number; left: number; right: number; rows: number }; pane: { top: number; left: number; right: number }; scroll: number[] }>(v, `
+		const nav = document.querySelector("#settings .st2-nav"), pane = document.querySelector("#settings .st2-pane:not([hidden])");
+		const nb = nav.getBoundingClientRect(), pb = pane.getBoundingClientRect(), vw = document.querySelector(".views");
+		return { nav: { top: Math.round(nb.top), left: Math.round(nb.left), right: Math.round(nb.right), rows: nav.querySelectorAll(".li").length },
+			pane: { top: Math.round(pb.top), left: Math.round(pb.left), right: Math.round(pb.right) },
+			scroll: [vw.scrollHeight, vw.clientHeight, document.documentElement.scrollWidth, innerWidth] };`);
+	expect(m.nav.rows).toBe(4);
+	expect(m.nav.top).toBe(m.pane.top);
+	expect(m.pane.left).toBeGreaterThanOrEqual(m.nav.right);
+	expect(m.pane.right).toBeLessThanOrEqual(m.scroll[3]);
 	expect(m.scroll[2]).toBe(m.scroll[3]);
 });
-for (const w of [390, 1099]) {
-	test(`${w}px: the settings first screen stays one column and every group title after the first has the same gap above it`, async () => {
+for (const w of [390, 1023]) {
+	test(`${w}px: the settings first screen stays one column with evenly spaced stacked cards`, async () => {
 		const v = await page(w, "light", `go("settings")`, SETTINGS_READY);
-		const m = await q<{ lefts: number[]; widths: number[]; gaps: number[]; stacked: boolean }>(v, `
-			const cols = [...document.querySelectorAll("#settings > .set-col")].map(e => e.getBoundingClientRect());
-			const items = [...document.querySelectorAll("#settings .sec, #settings .list")].map(e => ({ sec: e.classList.contains("sec"), b: e.getBoundingClientRect() }));
-			const gaps = items.map((x, i) => (x.sec && i > 0 ? x.b.top - items[i - 1].b.bottom : null)).filter(g => g !== null);
-			return { lefts: cols.map(c => c.left), widths: cols.map(c => c.width), gaps, stacked: cols[1].top >= cols[0].bottom };`);
+		const m = await q<{ lefts: number[]; widths: number[]; gaps: number[] }>(v, `
+			const cards = [...document.querySelectorAll("#settings .st2-mob > .list")].map(e => e.getBoundingClientRect());
+			const gaps = cards.slice(1).map((b, i) => Math.round(b.top - cards[i].bottom));
+			return { lefts: cards.map(c => Math.round(c.left)), widths: cards.map(c => Math.round(c.width)), gaps };`);
+		expect(m.lefts.length).toBeGreaterThanOrEqual(3);
 		expect(new Set(m.lefts).size).toBe(1);
 		expect(new Set(m.widths).size).toBe(1);
-		expect(m.stacked).toBe(true);
-		expect(m.gaps.length).toBeGreaterThanOrEqual(3);
 		expect(new Set(m.gaps).size).toBe(1);
 		expect(m.gaps[0]).toBeGreaterThan(0);
 	});

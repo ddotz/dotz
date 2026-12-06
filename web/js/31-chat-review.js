@@ -1,0 +1,374 @@
+/* ---------- chat review (Stitch v2): desktop inline approval card + mobile collapsible review sheet ---------- */
+// Mounted inside #v-chat (aside#chat-review-pane on desktop >= 1100px) and inside #composer right above #send
+// (div#chat-review-sheet on mobile < 1100px). Driven by raItems("waiting") and wired to raAct / orgLoad / rqMailOriginal.
+const CRV = {
+  pane: null,
+  sheet: null,
+  ref: "",
+  tab: "draft",
+  collapsed: false,
+  held: new Set(),
+  toast: "",
+  toastT: 0,
+  swapT: 0,
+  raf: 0,
+  sig: "",
+};
+
+function crvItems() {
+  const vc = $("#v-chat");
+  if (!vc || vc.hidden || current !== "chat" || convListing() || monCtx || isRelayT(target) || target === "alert" || vc.classList.contains("mail-open") || vc.classList.contains("canvas-open") || vc.classList.contains("in-pane") || vc.classList.contains("pv-on")) return [];
+  const all = typeof raItems === "function" ? raItems("waiting") : [];
+  const matched = target === MAIN ? all : all.filter(it => it.conv === target);
+  return [...matched].sort((a, b) => {
+    const ha = CRV.held.has(a.ref) ? 1 : 0, hb = CRV.held.has(b.ref) ? 1 : 0;
+    return ha - hb || (b.at || 0) - (a.at || 0);
+  });
+}
+
+function crvAppLabel(item) {
+  return item.label || rqAppName(item.app) || TX("common.mail");
+}
+
+function crvChannel(item) {
+  return rqClean(item.draft.to) || crvAppLabel(item);
+}
+
+function crvTitle(item) {
+  const who = (item.original && (rqWho(item.original.who) || item.original.who)) || rqRcptName(item.draft.to);
+  if (who) return TX("decision.rq.reply_to", { who });
+  if (item.draft.subject) return item.draft.subject;
+  return TX("chat.crv.kind_reply", { app: crvAppLabel(item) });
+}
+
+function crvBodyText(item) {
+  const d = item.draft;
+  return Array.isArray(d.parts) && d.parts.length > 1 ? d.parts.join("\n\n") : String(d.text || "");
+}
+
+function crvAttachList(item) {
+  const staged = typeof DRF !== "undefined" && DRF.st[item.ref] && Array.isArray(DRF.st[item.ref].files) ? DRF.st[item.ref].files : null;
+  const list = staged && staged.length ? staged : Array.isArray(item.draft.attachments) ? item.draft.attachments : [];
+  return list.map(f => ({
+    name: String(f.name || ""),
+    size: typeof f.size === "number" ? (typeof mailSize === "function" ? mailSize(f.size) : "") : String(f.size || ""),
+  })).filter(f => f.name);
+}
+
+function crvOrigInfo(item) {
+  const s = orgSt(item.ref);
+  const canLoad = !item.pc && (item.kind === "mail" || item.kind === "webmail" || item.kind === "comment");
+  const fbObj = item.original && (item.original.who || item.original.text) ? item.original : rqMailOriginal(item.draft, item.conv);
+  const fbText = (fbObj && fbObj.text) || (item.draft && item.draft.origin && item.draft.origin.text) || "";
+  const fbWho = (fbObj && fbObj.who) || "";
+  if (s.load === "ok" && s.data) {
+    const m = s.data;
+    if (m.kind === "comment") {
+      return {
+        sender: [m.author || fbWho, m.date ? kstStamp(m.date) : ""].filter(Boolean).join(" · "),
+        subject: (m.post && m.post.title) || "",
+        body: String(m.text || "").trim() || fbText,
+        loading: false,
+        canLoad: false,
+      };
+    }
+    return {
+      sender: [rqWho(m.from) || m.from || fbWho, m.date ? kstStamp(m.date) : ""].filter(Boolean).join(" · "),
+      subject: String(m.subject || item.draft.subject || ""),
+      body: String(m.text || "").trim() || fbText,
+      loading: false,
+      canLoad: false,
+    };
+  }
+  if (s.load === "busy") {
+    return { sender: fbWho, subject: item.draft.subject || "", body: fbText, loading: !fbText, canLoad: false };
+  }
+  return {
+    sender: fbWho,
+    subject: item.draft.subject || "",
+    body: fbText,
+    loading: false,
+    canLoad: canLoad && s.load === "",
+  };
+}
+
+function crvToast(msg) {
+  clearTimeout(CRV.toastT);
+  CRV.toast = msg;
+  CRV.sig = "";
+  crvSync();
+  CRV.toastT = setTimeout(() => {
+    CRV.toast = "";
+    CRV.sig = "";
+    crvSync();
+  }, 2000);
+}
+
+function crvSwap(fn) {
+  clearTimeout(CRV.swapT);
+  if (CRV.pane && !CRV.pane.hidden) CRV.pane.classList.add("is-swapping");
+  CRV.swapT = setTimeout(() => {
+    fn();
+    CRV.sig = "";
+    crvSync();
+    if (CRV.pane) CRV.pane.classList.remove("is-swapping");
+  }, 90);
+}
+
+function crvStep(items, delta) {
+  if (items.length < 2) return;
+  const idx = Math.max(0, items.findIndex(it => it.ref === CRV.ref));
+  const next = items[(idx + delta + items.length) % items.length];
+  crvSwap(() => {
+    CRV.ref = next.ref;
+    CRV.tab = "draft";
+  });
+}
+
+function crvEdit(item) {
+  ta.value = TX("chat.crv.edit_prompt", { title: crvTitle(item) });
+  autosize();
+  saveDraft();
+  updateHints();
+  if (narrowChat()) CRV.collapsed = true;
+  crvToast(TX("chat.crv.toast_edit"));
+  ta.focus({ preventScroll: true });
+}
+
+async function crvRun(item, action, toastKey, items) {
+  if (RA.busy.has(item.ref)) return;
+  const failToast = () => {
+    const f = RA.fail.get(item.ref);
+    if (f && f.text) toast(f.why ? `${f.text} · ${f.why}` : f.text, true);
+  };
+  if (action === "hold") {
+    if (item.can && item.can.skip) {
+      const ok = await raAct(item, "skip");
+      if (ok) crvToast(TX(toastKey)); else failToast();
+      CRV.sig = "";
+      crvSync();
+      return;
+    }
+    CRV.held.add(item.ref);
+    if (items.length > 1) crvStep(items, 1);
+    crvToast(TX(toastKey));
+    return;
+  }
+  let args = {};
+  if (action === "send" && Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length && typeof rqAsIsAsk === "function") {
+    if (!await rqAsIsAsk(item.draft)) return;
+    args = { asIs: true };
+  }
+  const ok = await raAct(item, action, args);
+  if (ok) {
+    CRV.held.delete(item.ref);
+    crvToast(TX(toastKey));
+  } else {
+    failToast();
+  }
+  CRV.sig = "";
+  crvSync();
+}
+
+function crvActionsNode(item, items) {
+  const busy = RA.busy.has(item.ref);
+  return el("div", { class: "crv-acts" },
+    el("div", { class: "crv-act-row" },
+      el("button", { class: "btn tonal tap-btn crv-btn", type: "button", "data-k": "crv-edit", disabled: busy, text: TX("chat.crv.edit"), onclick: () => crvEdit(item) }),
+      el("button", { class: "btn tap-btn crv-btn", type: "button", "data-k": "crv-send", disabled: busy || !item.can.send, text: TX("chat.crv.send"), onclick: () => crvRun(item, "send", "chat.crv.toast_sent", items) })),
+    el("div", { class: "crv-act-row" },
+      el("button", { class: "btn danger outlined tap-btn crv-btn", type: "button", "data-k": "crv-discard", disabled: busy || !item.can.drop, text: TX("chat.crv.discard"), onclick: () => crvRun(item, "drop", "chat.crv.toast_discarded", items) }),
+      el("button", { class: "btn outlined tap-btn crv-btn", type: "button", "data-k": "crv-hold", disabled: busy, text: TX("chat.crv.hold"), onclick: () => crvRun(item, "hold", "chat.crv.toast_held", items) })));
+}
+
+function crvNavNode(items) {
+  if (items.length < 2) return null;
+  return el("div", { class: "crv-nav" },
+    el("button", { class: "ib tap-btn crv-step", type: "button", "aria-label": TX("chat.crv.prev"), onclick: () => crvStep(items, -1) }, icon("back")),
+    el("button", { class: "ib tap-btn crv-step", type: "button", "aria-label": TX("chat.crv.next"), onclick: () => crvStep(items, 1) }, icon("chev")));
+}
+
+function crvWarnNode(item) {
+  return Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length
+    ? el("div", { class: "crv-warn", role: "alert", text: item.draft.attachIssues.join(" · ") })
+    : null;
+}
+
+function crvTabsNode(isDraft, setTab) {
+  return el("div", { class: "seg seg-full crv-tabs", role: "tablist" },
+    el("button", { class: `tap-btn${isDraft ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(isDraft), onclick: () => setTab("draft") }, icon("pencil"), el("span", { text: TX("chat.crv.tab_draft") })),
+    el("button", { class: `tap-btn${!isDraft ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(!isDraft), onclick: () => setTab("orig") }, icon("mail"), el("span", { text: TX("chat.crv.tab_orig") })));
+}
+
+function crvDesktopPaint(item, idx, items) {
+  const atts = crvAttachList(item);
+  const chan = crvChannel(item);
+  const isDraft = CRV.tab === "draft";
+  const orig = isDraft ? null : crvOrigInfo(item);
+  if (orig && orig.canLoad) orgLoad(item.ref, item.conv, () => { CRV.sig = ""; crvSchedule(); });
+  const setTab = next => {
+    if (CRV.tab === next) return;
+    CRV.tab = next;
+    CRV.sig = "";
+    crvSync();
+  };
+  const origMeta = orig ? [crvMetaRow(TX("decision.from"), orig.sender), crvMetaRow(TX("decision.subject"), orig.subject)].filter(Boolean) : [];
+  clear(CRV.pane).append(
+    el("div", { class: "crv-top" },
+      el("div", { class: "crv-hd" },
+        el("span", { class: "crv-badge warn" },
+          el("span", { class: "crv-dot warn", "aria-hidden": "true" }),
+          el("span", { text: TX("chat.crv.badge", { i: idx + 1, n: items.length }) })),
+        el("div", { class: "crv-hd-end" },
+          chan ? el("span", { class: "crv-chan", title: chan, text: chan }) : null,
+          crvNavNode(items))),
+      el("h2", { class: "crv-title", text: crvTitle(item) }),
+      crvTabsNode(isDraft, setTab),
+      el("div", { class: "crv-body-wrap", hidden: !isDraft },
+        el("p", { class: "crv-body", text: crvBodyText(item) }),
+        atts.length ? el("div", { class: "crv-atts" }, ...atts.map(f =>
+          el("div", { class: "crv-att" },
+            el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
+            el("span", { class: "crv-att-name", text: f.name }),
+            f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
+        crvWarnNode(item)),
+      el("div", { class: "crv-panel", hidden: isDraft },
+        origMeta.length ? el("div", { class: "crv-meta" }, ...origMeta) : null,
+        el("p", { class: "crv-orig-box", text: orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty") })),
+      CRV.toast ? el("div", { class: "crv-toast", role: "status", "aria-live": "polite", text: CRV.toast }) : null),
+    crvActionsNode(item, items));
+}
+
+function crvMetaRow(label, value) {
+  if (!value) return null;
+  return el("div", { class: "crv-mrow" },
+    el("span", { class: "crv-mk", text: label }),
+    el("span", { class: "crv-mv", text: value }));
+}
+
+function crvMobilePaint(item, idx, items) {
+  const app = crvAppLabel(item);
+  const kind = TX("chat.crv.kind_reply", { app });
+  const title = crvTitle(item);
+  const atts = crvAttachList(item);
+  const isDraft = CRV.tab === "draft";
+  const orig = isDraft ? null : crvOrigInfo(item);
+  if (orig && orig.canLoad) orgLoad(item.ref, item.conv, () => { CRV.sig = ""; crvSchedule(); });
+
+  const setTab = next => {
+    if (CRV.tab === next) return;
+    CRV.tab = next;
+    CRV.sig = "";
+    crvSync();
+  };
+  const setCollapsed = next => {
+    if (CRV.collapsed === next) return;
+    CRV.collapsed = next;
+    CRV.sig = "";
+    crvSync();
+  };
+
+  const rcpt = rqClean(item.draft.to);
+  const subj = String(item.draft.subject || "");
+  const draftMeta = [crvMetaRow(TX("decision.to"), rcpt), crvMetaRow(TX("decision.subject"), subj)].filter(Boolean);
+  const origMeta = orig ? [crvMetaRow(TX("decision.from"), orig.sender), crvMetaRow(TX("decision.subject"), orig.subject)].filter(Boolean) : [];
+
+  const expanded = el("section", { class: "crv-sheet", "aria-label": TX("chat.crv.sheet_aria"), hidden: CRV.collapsed },
+    el("div", { class: "crv-grab", "aria-hidden": "true" }),
+    el("div", { class: "crv-sh-hd" },
+      el("div", { class: "crv-sh-tt" },
+        el("span", { class: "crv-badge warn" },
+          el("span", { class: "crv-dot warn", "aria-hidden": "true" }),
+          el("span", { text: TX("chat.crv.sheet_badge", { kind, i: idx + 1, n: items.length }) })),
+        el("h2", { class: "crv-title", text: title })),
+      el("div", { class: "crv-hd-end" },
+        crvNavNode(items),
+        el("button", { class: "ib tap-btn crv-tog", type: "button", "aria-label": TX("chat.crv.collapse"), "aria-expanded": "true", onclick: () => setCollapsed(true) }, icon("drop")))),
+    crvTabsNode(isDraft, setTab),
+    el("div", { class: "crv-panel", hidden: !isDraft },
+      draftMeta.length ? el("div", { class: "crv-meta" }, ...draftMeta) : null,
+      el("p", { class: "crv-m-body", text: crvBodyText(item) }),
+      atts.length ? el("div", { class: "crv-m-atts" }, ...atts.map(f =>
+        el("div", { class: "crv-m-att" },
+          el("span", { class: "crv-m-att-l" },
+            el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
+            el("span", { class: "crv-att-name", text: f.name })),
+          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
+      crvWarnNode(item)),
+    el("div", { class: "crv-panel", hidden: isDraft },
+      origMeta.length ? el("div", { class: "crv-meta" }, ...origMeta) : null,
+      el("p", { class: "crv-orig-box", text: orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty") })),
+    crvActionsNode(item, items));
+
+  const collapsed = el("section", { class: "crv-bar", "aria-label": TX("chat.crv.bar_aria"), hidden: !CRV.collapsed },
+    el("div", { class: "crv-bar-tt" },
+      el("span", { class: "crv-badge warn" },
+        el("span", { class: "crv-dot warn", "aria-hidden": "true" }),
+        el("span", { text: TX("chat.crv.collapsed_badge", { i: idx + 1, n: items.length }) })),
+      el("span", { class: "crv-bar-title", text: title })),
+    el("button", { class: "btn tonal sm tap-btn crv-expand", type: "button", "aria-expanded": "false", onclick: () => setCollapsed(false) },
+      el("span", { text: TX("chat.crv.expand") }),
+      icon("up")));
+
+  clear(CRV.sheet).append(...[
+    CRV.toast ? el("div", { class: "crv-m-toast", role: "status", "aria-live": "polite" },
+      el("span", { class: "crv-dot ok", "aria-hidden": "true" }),
+      el("span", { text: CRV.toast })) : null,
+    expanded,
+    collapsed,
+  ].filter(Boolean));
+}
+
+function crvMount() {
+  if (!CRV.pane) {
+    CRV.pane = el("aside", { id: "chat-review-pane", class: "crv-pane card-swap", "aria-label": TX("chat.crv.pane_aria"), hidden: true });
+    $("#v-chat").append(CRV.pane);
+  }
+  if (!CRV.sheet) {
+    CRV.sheet = el("div", { id: "chat-review-sheet", class: "crv-sheet-wrap", hidden: true });
+    $("#send").before(CRV.sheet);
+  }
+}
+
+function crvSync(force) {
+  crvMount();
+  const vc = $("#v-chat");
+  const items = crvItems();
+  const has = items.length > 0;
+  vc.classList.toggle("crv-has", has);
+  if (!has) {
+    CRV.pane.hidden = true;
+    CRV.sheet.hidden = true;
+    CRV.ref = "";
+    CRV.sig = "";
+    return;
+  }
+  let idx = items.findIndex(it => it.ref === CRV.ref);
+  if (idx < 0) {
+    idx = 0;
+    CRV.ref = items[0].ref;
+    CRV.tab = "draft";
+  }
+  const item = items[idx];
+  const mobile = narrowChat();
+  CRV.pane.hidden = mobile;
+  CRV.sheet.hidden = !mobile;
+  const os = orgSt(item.ref);
+  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.text, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), os.load]);
+  if (!force && sig === CRV.sig) return;
+  CRV.sig = sig;
+  if (mobile) crvMobilePaint(item, idx, items);
+  else crvDesktopPaint(item, idx, items);
+}
+
+function crvSchedule() {
+  if (!CRV.raf) CRV.raf = requestAnimationFrame(() => { CRV.raf = 0; crvSync(); });
+}
+
+if (typeof MutationObserver !== "undefined") {
+  const crvObs = new MutationObserver(() => crvSchedule());
+  const ql = $("#qline"), vc = $("#v-chat");
+  if (ql) crvObs.observe(ql, { attributes: true, childList: true, subtree: true, characterData: true });
+  if (vc) crvObs.observe(vc, { attributes: true, attributeFilter: ["hidden", "class"] });
+}
+crvMount();

@@ -117,6 +117,7 @@ function stPushSub() {
 /* ---------- 설정 (the list) ---------- */
 // The first screen's groups (a .sec title + its .list) go into two .set-col boxes: 앱 and 시스템 on the right, every other group on the left. One column on a narrow window (18-app-settings.css).
 function settingsCols(nodes) {
+  if (typeof st2Build === "function") return st2Build(go);
   const left = el("div", { class: "set-col" }), right = el("div", { class: "set-col" });
   let col = left;
   for (const n of nodes) {

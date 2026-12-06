@@ -318,8 +318,23 @@ const ICONS = {
   apps: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
   side: "M14 6.4 10.5 12l3.5 5.6",
   pick: "M6 3l13 8-5.6 1.6L10 19zM13 13l4 6",
+  up: "M6 15l6-6 6 6",
+  bellOff: "M6 16V11a6 6 0 0 1 11.4-2.5M18 14v2l2 2H4l2-2v-3M10 20a2 2 0 0 0 4 0M3 3l18 18",
+  radio: "M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16z",
+  checkCircle: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM8.5 12.5l2.5 2.5 4.5-5",
 };
 const icon = (n, cls = "") => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", `ic ${cls}`.trim()); s.setAttribute("aria-hidden", "true"); const p = document.createElementNS("http://www.w3.org/2000/svg", "path"); p.setAttribute("d", ICONS[n]); s.append(p); return s; };
+function svgQuotaRing(size, r, sw, trackCls, arcCls, svgCls) {
+  const ns = "http://www.w3.org/2000/svg", c = size / 2, circ = 2 * Math.PI * r;
+  const s = document.createElementNS(ns, "svg");
+  s.setAttribute("width", String(size)); s.setAttribute("height", String(size)); s.setAttribute("viewBox", `0 0 ${size} ${size}`);
+  s.setAttribute("class", svgCls); s.setAttribute("aria-hidden", "true");
+  const mk = cls => { const ci = document.createElementNS(ns, "circle"); ci.setAttribute("cx", String(c)); ci.setAttribute("cy", String(c)); ci.setAttribute("r", String(r)); ci.setAttribute("fill", "none"); ci.setAttribute("stroke-width", String(sw)); ci.setAttribute("class", cls); return ci; };
+  const track = mk(trackCls), arc = mk(arcCls);
+  arc.setAttribute("stroke-linecap", "round"); arc.setAttribute("stroke-dasharray", circ.toFixed(2)); arc.setAttribute("stroke-dashoffset", circ.toFixed(2));
+  s.append(track, arc);
+  return { svg: s, arc, set: pct => { const p = Math.max(0, Math.min(100, pct)); arc.setAttribute("stroke-dashoffset", (circ * (1 - p / 100)).toFixed(2)); } };
+}
 
 /* ---------- formatting ---------- */
 const KST = { timeZone: "Asia/Seoul" };

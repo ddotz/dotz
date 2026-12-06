@@ -8,8 +8,8 @@
 .od-tg svg { flex: none; width: 16px; height: 16px; }
 .od-tt { color: var(--fg); font-weight: 600; }
 .od-seg { display: none; }
-.od-sg { min-height: 36px; padding: 0 var(--sp-3); border: 0; border-radius: 8px; background: transparent; color: var(--fg-3); font: 600 14px/20px var(--font); }
-.od-sg[aria-pressed="true"] { background: var(--card); color: var(--fg); box-shadow: 0 1px 3px rgb(0 0 0 / .14); }
+.od-sg { min-height: 36px; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-seg-in); background: transparent; color: var(--fg-3); font: 600 var(--fs-row)/var(--lh-row) var(--font); }
+.od-sg[aria-pressed="true"] { background: var(--card); color: var(--fg); }
 .od-stage, .od-draftcol { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .od-orig { display: flex; flex-direction: column; min-width: 0; color: var(--fg); transition: opacity var(--m-slow) var(--m-ease), transform var(--m-slow) var(--m-ease), visibility 0s; }
 .od-orig[inert] { visibility: hidden; transition-delay: 0s, 0s, .25s; }
@@ -20,7 +20,7 @@
 .od-pane .dc-dh { align-items: flex-start; }
 .od-pane .dc-dr-k { flex: none; }
 .od-pane .dc-dr-v { min-width: 0; overflow-wrap: anywhere; }
-.od-body { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line-2); min-width: 0; }
+.od-body { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); min-width: 0; }
 .od-body .mb-txt { max-width: none; padding: 0; border: 0; background: transparent; }
 .od-files { display: flex; flex-direction: column; gap: var(--sp-15); margin-top: var(--sp-3); }
 .od-post { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; margin-bottom: var(--sp-3); }
@@ -38,7 +38,7 @@
 .od-cwrap { flex: none; display: flex; flex-direction: column; }
 .od-cwrap > .od-bar { margin: 0 0 var(--sp-15); }
 .od-cwrap .od-stage { flex: none; }
-.od-cwrap .od-orig { background: var(--card); border-radius: var(--r-card); box-shadow: var(--shadow-panel); max-height: min(46dvh, 360px); }
+.od-cwrap .od-orig { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); max-height: min(46dvh, 360px); }
 .od-cwrap .od-oh { padding: var(--sp-2) var(--sp-1) 0 var(--sp-4); }
 .od-cwrap .od-ot { font: 600 14px/20px var(--font); }
 .od-cwrap .od-x { width: 36px; height: 36px; }
@@ -48,7 +48,7 @@
 @media (min-width: 900px) {
   .fs-card.tall.od-host { --od-p: clamp(300px, calc(100vw - 784px), 480px); position: relative; overflow: visible; transition: transform var(--m-slow) var(--m-ease), width var(--m-slow) var(--m-ease); }
   .fs-card.tall.od-host.od-on { width: min(720px, calc(100vw - 64px - var(--od-p))); transform: translateX(calc((var(--od-p) + 16px) / 2)); }
-  .fs-card .od-orig { position: absolute; top: 0; bottom: 0; right: calc(100% + 16px); width: var(--od-p); background: var(--card); border-radius: 20px; box-shadow: var(--float); overflow: hidden; opacity: 0; transform: translateX(24px); }
+  .fs-card .od-orig { position: absolute; top: 0; bottom: 0; right: calc(100% + 16px); width: var(--od-p); background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); box-shadow: var(--float); overflow: hidden; opacity: 0; transform: translateX(24px); }
   .od-on > .od-stage > .od-orig { opacity: 1; transform: none; }
   .od-cwrap .od-stage { flex-direction: row; align-items: stretch; }
   .od-cwrap .od-orig { flex: 0 0 0; opacity: 0; transform: translateX(-16px); overflow: hidden; transition: flex-basis var(--m-slow) var(--m-ease), margin var(--m-slow) var(--m-ease), opacity var(--m-slow) var(--m-ease), transform var(--m-slow) var(--m-ease), visibility 0s; }
@@ -60,7 +60,7 @@
   .od-bar { margin: 0 max(var(--sp-2), env(safe-area-inset-left)) var(--sp-2) max(var(--sp-2), env(safe-area-inset-left)); }
   .od-cwrap > .od-bar { margin: 0 0 var(--sp-15); }
   .od-tg { display: none; }
-  .od-seg { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-05); padding: 3px; /* nudge: 3px tray keeps the 11px corner concentric with the 8px cells */ border-radius: 11px; background: var(--layer); }
+  .od-seg { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-1); padding: var(--sp-1); border-radius: var(--r-seg); background: var(--seg-track); }
   .od-stage { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); overflow: hidden; }
   .od-draftcol, .od-orig, .od-cwrap .kk-draft { grid-area: 1 / 1; min-width: 0; min-height: 0; }
   .od-draftcol, .od-cwrap .kk-draft { transition: transform var(--m-slow) var(--m-ease), visibility 0s; }

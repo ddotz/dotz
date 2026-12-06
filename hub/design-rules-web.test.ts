@@ -74,8 +74,8 @@ describe("web/DESIGN.md rules", () => {
 			dt.remove();
 			return out;
 		})()`);
-		// DESIGN.md Type: 11 to 16 for tags, meta, rows and card titles, 20 to 22 for page and sheet titles
-		const off = Object.entries(sizes).filter(([, px]) => !(px >= 11 && px <= 16 || px >= 20 && px <= 22)).map(([el, px]) => `${el} ${px}px`);
+		// Stitch v2 Type: 11 to 16 for tags, meta, rows and card titles, 18 to 22 for page and sheet titles
+		const off = Object.entries(sizes).filter(([, px]) => !(px >= 11 && px <= 16 || px >= 18 && px <= 22)).map(([el, px]) => `${el} ${px}px`);
 		expect(off).toEqual([]);
 	});
 

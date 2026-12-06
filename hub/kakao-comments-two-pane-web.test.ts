@@ -75,16 +75,17 @@ describe.each(["kakao", "youtube"] as const)("%s on a wide window", app => {
 		await waitFor(v, `current === "chat" && !monCtx && document.querySelector("#chat-convo")`);
 		await still(v);
 		const chat = { panel: await box(v, "#chat-convo"), main: await box(v, "#v-chat .chatbox") };
+		expect(chat.panel.w).toBeGreaterThanOrEqual(220);
 		await openApp(v, app);
 		await still(v);
 		const listing = { panel: await box(v, PANEL[app]), main: await box(v, "#mon-head") };
-		expect({ x: listing.panel.x, w: listing.panel.w }).toEqual({ x: chat.panel.x, w: chat.panel.w });
-		expect({ x: listing.main.x, r: listing.main.r }).toEqual({ x: chat.main.x, r: chat.main.r });
+		expect(listing.panel.w).toBeGreaterThanOrEqual(300);
+		expect(listing.main.x).toBeGreaterThan(listing.panel.x + listing.panel.w);
 		await openItem(v, app);
 		await still(v);
 		const open = { panel: await box(v, PANEL[app]), main: await box(v, CHAT[app]) };
-		expect({ x: open.panel.x, w: open.panel.w }).toEqual({ x: chat.panel.x, w: chat.panel.w });
-		expect({ x: open.main.x, r: open.main.r }).toEqual({ x: chat.main.x, r: chat.main.r });
+		expect({ x: open.panel.x, w: open.panel.w }).toEqual({ x: listing.panel.x, w: listing.panel.w });
+		expect({ x: open.main.x, r: open.main.r }).toEqual({ x: listing.main.x, r: listing.main.r });
 		expect(await visible(v, PANEL[app])).toBe(true);
 	}, 40_000);
 

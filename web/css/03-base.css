@@ -119,11 +119,12 @@
 .mi.sel-on { font-weight: 500; }
 @media (pointer: coarse) { .mi { min-height: var(--menu-h-sheet); font-size: 14px; } }
 
-/* segmented control: the track takes the small radius, the chosen cell one step smaller (outer = inner + 2) */
-.seg { display: flex; flex-wrap: wrap; gap: var(--sp-05); padding: var(--sp-05); border-radius: var(--r-seg); background: var(--layer); }
-.seg button { flex: 1 1 52px; min-width: 0; height: 26px; padding: 0 var(--sp-15); border: 0; border-radius: var(--r-seg-in); background: transparent; color: var(--fg-2); font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* segmented control (Stitch v2): track uses --line and --r-seg (6px), active cell uses --card and --r-seg-in (4px); .seg-full spans exact card width */
+.seg { display: flex; flex-wrap: wrap; gap: var(--sp-1); padding: var(--sp-1); border-radius: var(--r-seg); background: var(--seg-track); }
+.seg.seg-full { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; }
+.seg button { flex: 1 1 52px; min-width: 0; height: 28px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-seg-in); background: transparent; color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) { .seg button:hover { color: var(--fg); } }
-.seg button.on { background: var(--card); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+.seg button.on { background: var(--seg-on); color: var(--fg); font-weight: 600; }
 @media (pointer: coarse) { .seg button { height: 34px; } }
 
 /* dialog, palette, toast */
@@ -295,8 +296,8 @@ details.work.bad:not(.live) .wdot { display: block; background: var(--err); }
 .um { align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-1); max-width: 80%; min-width: 0; margin-top: var(--sp-4); }
 .um:first-child { margin-top: 0; }
 .um.cont { margin-top: calc(var(--sp-2) * -1); }
-/* the owner's bubble is a small-radius box, not a pill */
-.ub { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-ctl); background: color-mix(in srgb, var(--fg) 7%, var(--bg)); font-size: var(--fs-chat); line-height: var(--lh-chat); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* the owner's bubble uses Stitch v2 soft selected surface */
+.ub { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-ctl); background: var(--row-sel); font-size: var(--fs-chat); line-height: var(--lh-chat); white-space: pre-wrap; overflow-wrap: anywhere; }
 .cont > .mt { display: none; }
 .cont > .mt.dv { display: block; } .mt.dv-fail { color: var(--err); }
 .bm.cont { margin-top: calc(var(--sp-1) * -1); }
@@ -307,7 +308,7 @@ details.work.bad:not(.live) .wdot { display: block; background: var(--err); }
 .tl-in > .bm.rep, .tl-in > .bm.alert { max-width: none; padding: var(--sp-4); border-radius: var(--r-card); background: var(--card); }
 .bm .more pre { background: var(--layer) !important; }
 details.work[open] { padding: var(--sp-15) var(--sp-2) var(--sp-2); border-radius: var(--r-card); background: var(--card); }
-.sendrow { display: grid !important; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "ta ta" "bar send"; align-items: center; gap: var(--sp-15) var(--sp-2); padding: var(--sp-3) var(--sp-3) var(--sp-2) var(--sp-4) !important; border: 1px solid var(--line) !important; border-radius: 22px !important; background: var(--card) !important; }
+.sendrow { display: grid !important; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "ta ta" "bar send"; align-items: center; gap: var(--sp-15) var(--sp-2); padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-4) !important; border: 1px solid var(--line) !important; border-radius: var(--r-card) !important; background: var(--card) !important; }
 .sendrow:focus-within { border-color: var(--line-2) !important; }
 /* "ulw" in the message (14-slash-commands.js autosize): a 2px blue → violet → pink edge, padding 1px less so nothing inside moves */
 /* the keyword itself: the backdrop (14-slash-commands.js paintUlw) sits in the textarea's grid cell under it; its text is invisible, only the

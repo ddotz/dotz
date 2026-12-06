@@ -104,7 +104,7 @@ test("a login that dropped is the first row of 답변 필요 once: no strip abov
 		{ id: "news1", kind: "alert", cls: "alert", title: "새 소식", text: "새 소식", ts }]; renderHomeNow(); })()`);
 	const got = JSON.parse(await view.evaluate(`(() => { const l = document.querySelector('#v-home [data-k="needs"]'), r = l.firstElementChild;
 		return JSON.stringify({ strip: [...document.querySelectorAll(".hstrip")].some(e => e.textContent.includes("로그인이 풀렸어요")), nm: r.querySelector(".nm").textContent, ha: r.querySelector(".ha").textContent, hs: r.querySelector(".hs").textContent, dots: l.querySelectorAll(".dot").length,
-			once: (document.querySelector("#v-home").textContent.match(/로그인이 풀렸어요/g) || []).length, sup: document.querySelector("#home-now .hneeds-h .sup").textContent,
+			once: ((document.querySelector("#home-now .hneeds").textContent + document.querySelector("#home-cards").textContent).match(/로그인이 풀렸어요/g) || []).length, sup: document.querySelector("#home-now .hneeds-h .sup").textContent,
 			alert: [...document.querySelectorAll('.bi[data-id="notices:alert"] .hc-row')].map(e => e.textContent) }); })()`) as string);
 	expect(got).toMatchObject({ strip: false, nm: "인스타그램 로그인이 풀렸어요", hs: "다시 로그인", dots: 0, once: 1, sup: "1" });
 	expect(got.ha.startsWith("인스타그램 · ")).toBe(true);

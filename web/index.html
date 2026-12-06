@@ -5,7 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f2f4f6" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#121214" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/sun-typeface/SUIT/fonts/variable/woff2/SUIT-Variable.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+KR:wght@400;500;600;700&display=swap">
 <link rel="manifest" href="/manifest.webmanifest?v=6">
 <script>
 // The first answers are asked for here, before the script is downloaded and parsed: api() (02-basic-markdown.js) takes over the request with the same path.
@@ -64,7 +69,7 @@
     const dark = get() === "dark";
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     // both metas take the chosen theme's color, so a manual light/dark choice wins over the system preference
-    const tc = dark ? "#121214" : "#f2f4f6";
+    const tc = dark ? "#111113" : "#f2f4f6";
     for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = tc;
     window.dispatchEvent(new Event("dotz-theme"));
   };
@@ -79,23 +84,24 @@
 </head>
 <body>
 <div class="app" id="app">
+  <header class="appbar" id="appbar">
+    <button class="brand tap-btn" id="brand" type="button" aria-label="{{shell.aria.home}}"><span class="logo"></span><span id="brand-name">dotz</span></button>
+    <span class="crumb-sep" id="crumb-sep" aria-hidden="true"></span>
+    <button class="ib" id="back" type="button" aria-label="{{common.back}}" hidden></button>
+    <h1 id="title">dotz</h1>
+    <div class="thead" id="thead" data-mode="chat" hidden></div>
+    <button class="conn" id="conn" type="button" hidden>{{shell.conn.lost}}</button>
+    <button class="ib" id="vtog" type="button" hidden></button>
+    <button class="ib cmdk tap-btn" id="cmdk" type="button" aria-label="{{shell.aria.command}}"></button>
+    <button class="ib bellbtn tap-btn" id="bell" type="button" aria-label="{{common.alerts}}"><span class="bd" id="bell-n" hidden></span></button>
+    <button class="ustrip tap-btn" id="ustrip" type="button" hidden></button>
+  </header>
   <aside class="side">
-    <button class="brand" id="brand" type="button" aria-label="{{shell.aria.home}}"><span class="logo"></span><span id="brand-name">dotz</span></button>
     <nav class="rail" id="nav" aria-label="{{shell.aria.menu}}"></nav>
-    <div class="sfoot"><button class="sf-row" id="sf-usage" type="button" hidden></button></div>
+    <div class="sfoot"><button class="sf-row tap-btn" id="sf-usage" type="button" hidden></button></div>
   </aside>
-  <button class="ib side-tog" id="side-tog" type="button"></button>
+  <button class="ib side-tog" id="side-tog" type="button" hidden></button>
   <div class="main">
-    <header class="appbar" id="appbar">
-      <button class="ib" id="back" type="button" aria-label="{{common.back}}" hidden></button>
-      <h1 id="title">dotz</h1>
-      <div class="thead" id="thead" data-mode="chat" hidden></div>
-      <button class="conn" id="conn" type="button" hidden>{{shell.conn.lost}}</button>
-      <button class="ib" id="vtog" type="button" hidden></button>
-      <button class="ib cmdk" id="cmdk" type="button" aria-label="{{shell.aria.command}}"></button>
-      <button class="ib bellbtn" id="bell" type="button" aria-label="{{common.alerts}}"><span class="bd" id="bell-n" hidden></span></button>
-      <button class="ustrip" id="ustrip" type="button" hidden></button>
-    </header>
     <div class="gban" id="gban" role="status" hidden><span class="dot" id="gban-dot"></span><span class="tx" id="gban-tx"></span><button class="x" id="gban-x" type="button" aria-label="{{shell.gban.close}}">×</button></div>
     <div class="oerr" id="oerr" role="alert" hidden><span class="dot warn"></span><span class="tx" id="oerr-tx"></span><button class="btn" id="oerr-btn" type="button">{{shell.oerr.restart}}</button></div>
     <div class="views" id="views">

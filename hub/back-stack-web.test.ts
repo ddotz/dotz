@@ -379,10 +379,10 @@ for (const width of [390, 1280]) {
 	});
 }
 
-test("390: an old #apps address opens the 앱 tab, #apps/<id> opens it on that app, and the bar has four tabs", async () => {
+test("390: an old #apps address opens the 연동 tab, #apps/<id> opens it on that app, and the bar has four tabs", async () => {
 	const v = await openAt(390, "apps");
-	await until(v, `current === "monitoring" && MON.list && location.hash === "#monitoring"`, "#apps did not open the 앱 tab");
-	expect(await ev(v, `({ tabs: [...document.querySelectorAll("#nav .ni")].map(b => b.dataset.view), title: document.querySelector("#title").textContent })`)).toEqual({ tabs: ["home", "chat", "monitoring", "settings"], title: "앱" });
+	await until(v, `current === "monitoring" && MON.list && location.hash === "#monitoring"`, "#apps did not open the 연동 tab");
+	expect(await ev(v, `({ tabs: [...document.querySelectorAll("#nav .ni")].map(b => b.dataset.view), title: document.querySelector("#title").textContent })`)).toEqual({ tabs: ["home", "chat", "monitoring", "settings"], title: "연동" });
 	expect(await lit(v)).toEqual(["monitoring"]);
 	expect(await ev(v, `[parseHash("#apps"), parseHash("#apps/mydocs"), parseHash("#apps/a%20b")]`)).toEqual([{ view: "monitoring", t: "" }, { view: "monitoring", t: "x:mydocs" }, { view: "monitoring", t: "x:a b" }]);
 	await v.evaluate(`(go("home"), location.hash = "#apps/mydocs", true)`);

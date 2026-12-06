@@ -23,7 +23,7 @@ flowchart LR
     o_chat_rawdialog["rawdialog (1)"]
     o_chat_reveal["reveal (3)"]
     o_chat_select["select (1)"]
-    o_chat_toast["toast (62)"]
+    o_chat_toast["toast (63)"]
   end
   subgraph a_comments["comments"]
     c_comments(["comments code"])
@@ -83,7 +83,7 @@ flowchart LR
     c_home(["home code"])
     o_home_ask["ask (2)"]
     o_home_menu["menu (5)"]
-    o_home_toast["toast (7)"]
+    o_home_toast["toast (9)"]
   end
   subgraph a_kakao["kakao"]
     c_kakao(["kakao code"])
@@ -102,13 +102,13 @@ flowchart LR
   end
   subgraph a_monitoring["monitoring"]
     c_monitoring(["monitoring code"])
-    o_monitoring_ask["ask (1)"]
+    o_monitoring_ask["ask (2)"]
     o_monitoring_dialog["dialog (1)"]
     o_monitoring_fsOpen["fsOpen (2)"]
     o_monitoring_menu["menu (1)"]
     o_monitoring_overlay["overlay (1)"]
     o_monitoring_select["select (1)"]
-    o_monitoring_toast["toast (38)"]
+    o_monitoring_toast["toast (41)"]
   end
   subgraph a_notices["notices"]
     c_notices(["notices code"])
@@ -152,7 +152,7 @@ flowchart LR
     o_settings_float["float (2)"]
     o_settings_fsOpen["fsOpen (1)"]
     o_settings_menu["menu (3)"]
-    o_settings_select["select (8)"]
+    o_settings_select["select (9)"]
     o_settings_toast["toast (63)"]
   end
   subgraph a_shell["shell"]
@@ -181,16 +181,19 @@ flowchart LR
   c_harness -->|"go (1)"| s_harness
   c_harness -->|"go (1)"| s_skills
   c_home -->|"go (2)"| s_any
-  c_home -->|"go (5)"| s_accounts
-  c_home -->|"go (2)"| s_chat
+  c_home -->|"go (6)"| s_accounts
+  c_home -->|"go (3)"| s_chat
   c_home -->|"go (2)"| s_context
-  c_home -->|"go (3)"| s_monitoring
+  c_home -->|"go (5)"| s_monitoring
   c_home -->|"go (2)"| s_usage
   c_kakao -->|"go (4)"| s_any
   c_mail -->|"go (2)"| s_any
   c_mail -->|"go (6)"| s_monitoring
+  c_monitoring -->|"go (5)"| s_any
+  c_monitoring -->|"go (2)"| s_accounts
   c_monitoring -->|"go (2)"| s_chat
-  c_monitoring -->|"go (12)"| s_monitoring
+  c_monitoring -->|"go (1)"| s_devices
+  c_monitoring -->|"go (17)"| s_monitoring
   c_notices -->|"go (1)"| s_any
   c_notices -->|"go (1)"| s_accounts
   c_notices -->|"go (1)"| s_chat
@@ -203,8 +206,8 @@ flowchart LR
   c_peers -->|"go (2)"| s_any
   c_peers -->|"go (3)"| s_chat
   c_peers -->|"go (2)"| s_home
+  c_peers -->|"go (2)"| s_monitoring
   c_peers -->|"go (1)"| s_project
-  c_peers -->|"go (1)"| s_settings
   c_projects -->|"go (1)"| s_chat
   c_projects -->|"go (1)"| s_monitoring
   c_projects -->|"go (4)"| s_project

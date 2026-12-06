@@ -41,7 +41,7 @@
 .rq-att[data-k="none"] .dr-none { margin-top: var(--sp-2); }
 /* the 첨부 줄 of a card that only reads its files (10-reply-card.js rqAttachNode): the count, then one quiet line per file with its size */
 .rq-att[data-k="files"] { display: grid; gap: var(--sp-05); min-width: 0; margin-top: var(--sp-2); }
-.rq-af { display: flex; align-items: center; gap: var(--sp-15); min-width: 0; color: var(--fg-2); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
+.rq-af { display: inline-flex; align-items: center; gap: var(--sp-15); width: fit-content; max-width: 100%; min-width: 0; padding: var(--sp-1) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--fg-2); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
 .rq-af .ic { flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .rq-af .rq-afn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
 /* 보냈어요: 버튼 행과 같은 높이, 그 자리에서 바뀝니다(원칙 6) */
@@ -105,7 +105,7 @@
 .rq-r.on { background: var(--row-sel); }
 /* the card fits the column the way the sheet fits the window: its head stays and a long draft scrolls in its body */
 #mon-tl:has(> .rq-pane) { display: flex; flex-direction: column; height: 100%; }
-.rq-pane { --ff-fill: var(--layer); display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; border-radius: var(--r-card); background: var(--card); }
+.rq-pane { --ff-fill: var(--layer); display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
 #v-monitoring.rq-on .tl-in { max-width: none; }
 .bm.q-fold .md > :not(:first-child), .bm.q-fold .ra-inl { display: none; }
 .bm:has(> .ra-inl) > .md > blockquote, .bm:has(> .ra-inl) > .md > p.meta { display: none; }
@@ -138,7 +138,7 @@
 /* 고치기 panel (10-reply-actions.js rqFixNodes): every part of the draft is a field in its own place, filled like every field of the card (--ff-fill). The text takes the
    body's place with 답글 | 메일 above it when a mail rides along, a mail's 제목 its subject line, its 받는이 and 첨부 rows open where they stand; the line to the AI and 반영 · 닫기 are the foot. */
 .ra-editbox { display: flex; flex-direction: column; gap: var(--sp-2); }
-.ra-edit, .ra-sub { display: block; width: 100%; box-sizing: border-box; padding: var(--sp-2) var(--sp-3); border: 0; border-radius: var(--r-ctl); background: var(--ff-fill); color: var(--fg); }
+.ra-edit, .ra-sub { display: block; width: 100%; box-sizing: border-box; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-2); border-radius: var(--r-ctl); background: var(--bg); color: var(--fg); }
 .ra-edit { min-height: calc(var(--sp-6) * 5); font: inherit; resize: vertical; }
 .ra-sub { min-height: var(--field-h-touch); font: 600 var(--fs-card)/var(--lh-card) var(--font); }
 .ra-edit:focus, .ra-sub:focus { outline: 0; box-shadow: var(--ff-ring); }
@@ -160,4 +160,4 @@
 .rq-list:has(> .rq-c) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); background: none; overflow: visible; }
 .rq-c { min-width: 0; overflow-wrap: anywhere; }
 .rq-list > .rq-c + .rq-c { border-top: 0; }
-.rq-c { background: var(--card); border-radius: var(--r-card); padding: var(--sp-3); }
+.rq-c { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--sp-4); }

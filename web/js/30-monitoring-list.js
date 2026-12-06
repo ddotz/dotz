@@ -22,6 +22,7 @@ function monFineSum(calm, now) {
 function monFoldSet(g, on) { if (on) MONL.fold.add(g); else MONL.fold.delete(g); monDirty(true); }
 
 function monRows(items, sel) {
+  if (typeof cnSchedule === "function" && typeof current === "string" && current === "monitoring") cnSchedule(items);
   const now = Date.now(), on = it => !!sel && it.key === sel.key && !MON.list;
   const row = it => ({ k: it.key, name: it.name, av: monIcon(it.ic), hint: it.hint, unread: it.unread, unreplied: it.unreplied | 0, badge: it.badge || null, chips: it.chips, sel: on(it), open: () => go("monitoring", monRowGo(it)) });
   const rq = items.find(i => i.rq), feed = items.find(i => i.key === "notice"), mons = items.filter(i => i.mon || i.off);

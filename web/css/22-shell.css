@@ -1,102 +1,92 @@
-/* ---------- shell: the prototype's frame (site/prototype/proto.css "/* shell *\/") ----------
-   Wide (1024px and up): a 232px sidebar (foldable to a 60px icon rail) holds the brand, the computer picker row, the five nav items with their counts and the
-   usage row at the bottom; the main column holds the top bar (page title, search, bell, connection and usage chips) and the views.
-   Narrow: the sidebar becomes the bottom tab bar (the same #nav, one component), the brand/picker/footer step aside, and the top
-   bar keeps back + title + search + bell. Everything below only restates the frame; colors and sizes come from 01-tokens.css. */
-/* the page never scrolls: a bar above the app (the update bar, the demo bar) gives .app a top margin, which would otherwise collapse through
-   <body> and push the document 44px past the screen; any focus or scrollIntoView then slides the top bar away and lifts the tab bar */
+/* ---------- shell (Stitch v2): desktop top breadcrumb + 56px slim left rail; mobile top bar with circular SVG quota ring + 4-tab bottom bar ---------- */
 body { display: flow-root; }
-.side-tog { display: none; }
+.side-tog { display: none !important; }
+.crumb-sep { display: none; }
+
 @media (min-width: 1024px) {
-  :root { --side-w: 232px; --bar-h: 60px; }
-  .app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; height: 100dvh; padding-top: 0; }
-  .side { order: 0; display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; min-height: 0; padding: var(--sp-3); overflow-y: auto; border-top: 0; background: var(--bg); }
-  .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  :root { --side-w: 56px; --bar-h: 48px; }
+  .app { position: relative; display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); grid-template-rows: var(--bar-h) minmax(0, 1fr); height: 100vh; height: 100dvh; padding-top: 0; }
+  .appbar { grid-column: 1 / -1; grid-row: 1; display: flex; flex: none; align-items: center; gap: var(--sp-2); height: var(--bar-h); padding: 0 var(--sp-4); background: var(--bg); }
+  .appbar .ib { width: 32px; height: 32px; }
+  .appbar .ustrip { display: none; }
+  /* top-left gateway breadcrumb trigger: dotz mark + gateway name + chevron; clicking opens gateway dropdown */
+  .brand { display: inline-flex; flex: none; align-items: center; gap: var(--sp-15); width: auto; height: 32px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--fg); font: 600 var(--fs-body)/var(--lh-body) var(--font); letter-spacing: 0; text-align: left; }
+  @media (hover: hover) { .brand:hover { background: var(--hover); } }
+  .brand .logo { width: 16px; height: 16px; }
+  .crumb-sep { display: inline-flex; flex: none; align-items: center; color: var(--fg-3); }
+  .crumb-sep .ic { width: 16px; height: 16px; }
+  /* 56px slim left icon rail under the top bar */
+  .side { grid-column: 1; grid-row: 2; order: 0; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: var(--sp-2); width: var(--side-w); min-width: 0; min-height: 0; padding: var(--sp-2) 0 var(--sp-3); overflow-y: auto; border-top: 0; background: var(--bg); }
+  .app > .main { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .gban, .oerr { flex: none; grid-row: auto; grid-column: auto; }
   .views { flex: 1; min-height: 0; grid-row: auto; grid-column: auto; }
-  .appbar { display: flex; flex: none; align-items: center; gap: var(--sp-1); height: var(--bar-h); padding: 0 var(--sp-5) 0 var(--sp-6); background: transparent; }
-  .appbar .ib { width: 32px; height: 32px; }
-  /* usage lives in the sidebar's lower row here (#sf-usage); the top bar copy is for the phone only */
-  .appbar .ustrip { display: none; }
-  /* brand: the mark and the assistant's name, 40px like the nav items below it */
-  .brand { display: flex; align-items: center; gap: var(--sp-2); width: 100%; height: 40px; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-ctl); background: transparent; color: inherit; font: 600 15px/20px var(--font); letter-spacing: 0; text-align: left; }
-  @media (hover: hover) { .brand:hover { background: var(--hover); } }
-  .brand .logo { width: 20px; height: 20px; }
-  /* nav: one column, 40px rows, the open item a white card */
-  .rail { display: flex; flex: none; flex-direction: column; align-self: stretch; gap: var(--sp-05); width: 100%; min-width: 0; margin: 0; margin-top: var(--sp-2); }
-  .ni { position: relative; display: flex; flex: none; flex-direction: row; align-items: center; justify-content: flex-start; gap: var(--sp-2); width: 100%; height: 40px; padding: 0 var(--sp-3); border-radius: var(--r-ctl); background: transparent; color: var(--fg-2); font-size: 14px; line-height: 20px; font-weight: 500; text-align: left; }
+  /* slim icon rail tabs: 36x36 rounded-ctl buttons, active tab sits on crisp card with 1px border */
+  .rail { display: flex; flex: none; flex-direction: column; align-items: center; gap: var(--sp-1); width: 100%; min-width: 0; margin: 0; }
+  .ni { position: relative; display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border: 1px solid transparent; border-radius: var(--r-ctl); background: transparent; color: var(--fg-3); }
   @media (hover: hover) { .ni:hover { background: var(--hover); color: var(--fg); } }
-  .ni.on { background: var(--card); color: var(--fg); font-weight: 700; }
+  .ni.on { background: var(--card); border-color: var(--line); color: var(--fg); }
   .ni.on::after, .ni.on::before { content: none; }
-  .ni .ic { display: block; width: 16px; height: 16px; }
-  .ni .nl { min-width: 0; }
-  /* a tab with something new carries one small dot at the bottom right of its text, no count (the count stays in the aria-label and the title); the phone tab bar draws the same badges */
-  .ni .nnb, .ni .nub { position: static; flex: none; align-self: flex-end; width: 6px; min-width: 6px; height: 6px; margin: 0 0 13px calc(var(--sp-1) * -1); /* nudge: dot at the text's bottom right, 3px above the text line */ padding: 0; overflow: hidden; border-radius: 50%; font-size: 0; line-height: 0; }
+  .ni .ic { display: block; width: 20px; height: 20px; }
+  .ni .nl { display: none; }
+  /* slim rail dot badges sit at bottom-right of icon */
+  .ni .nnb, .ni .nub { position: absolute; right: 5px; bottom: 5px; left: auto; top: auto; width: 6px; min-width: 6px; height: 6px; margin: 0; padding: 0; overflow: hidden; border-radius: 50%; font-size: 0; line-height: 0; }
   .ni .nnb { background: var(--warn); }
-  /* the other computers' dot on the Home icon is the phone tab bar's; here the brand row has it (33-peers.js prHomeDot) */
   .ni .nub.pc { display: none; }
-  /* lower area: what the limits say now; a tap opens 사용량 */
-  .sfoot { margin-top: auto; padding-top: var(--sp-2); }
-  .sf-row { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 40px; padding: var(--sp-15) var(--sp-3); border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--fg-2); text-align: left; }
+  /* bottom weekly quota circular SVG ring */
+  .sfoot { margin-top: auto; padding-top: var(--sp-2); display: flex; flex-direction: column; align-items: center; }
+  .sf-row { display: inline-grid; place-items: center; width: 36px; height: 36px; min-height: 36px; padding: 0; border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--fg-2); }
   @media (hover: hover) { .sf-row:hover { background: var(--hover); color: var(--fg); } }
-  .sf-row .ic { color: var(--fg-3); }
-  .sf-row .sf-k { flex: none; font-size: 12px; line-height: 16px; font-weight: 500; }
-  .sf-row .sf-bar { flex: 1; min-width: 0; height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
-  .sf-row .sf-bar i { display: block; height: 100%; border-radius: 2px; background: var(--fg-2); }
-  .sf-row .sf-v { flex: none; margin-left: auto; color: var(--fg-3); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-  .sf-row.warn .sf-v { color: var(--warn); }
-  .sf-row.warn .sf-bar i { background: var(--warn); }
-  .sf-ring { display: none; }
-  /* the fold control is a bare thin chevron on the line between the sidebar and the main column, at the page title's height: out of every flow, so it takes no width and the title never moves; ‹ open, › folded */
-  .app { position: relative; }
-  .side-tog { background: transparent; } @media (hover: hover) { .side-tog:hover { background: transparent; } }
-  .side-tog { position: absolute; left: calc(var(--side-w) - 14px); top: 16px; display: inline-grid; width: 28px; height: 28px; color: var(--fg-3); }
-  @media (hover: hover) { .side-tog:hover { color: var(--fg); } }
-  .side-tog .ic { width: 16px; height: 16px; }
-  .side-min .side-tog .ic { transform: scaleX(-1); }
-  /* folded (:root.side-min, 04-state.js sideToggle): a 60px icon rail. Names go to the title and the aria-label, a tab's dot sits at its icon's bottom right, the usage row is a ring of the same share and color with the number inside */
-  :root.side-min { --side-w: 60px; }
-  .side-min .side { padding: var(--sp-3) calc((var(--side-w) - var(--sp-10)) / 2); }
-  .side-min .brand { position: relative; justify-content: center; padding: 0; }
-  .side-min #brand-name, .side-min .brand-c .ic, .side-min .ni .nl, .side-min .sf-row .ic, .side-min .sf-k, .side-min .sf-bar, .side-min .sf-v { display: none; }
-  .side-min .brand-c { position: absolute; left: 30px; top: 28px; width: 6px; height: 6px; margin: 0; }
-  .side-min .brand-c.pdot::after { right: 0; bottom: 0; }
-  .side-min .ni { justify-content: center; padding: 0; }
-  .side-min .ni .nnb, .side-min .ni .nub { position: absolute; left: 25px; top: 24px; margin: 0; }
-  .side-min .sf-row { justify-content: center; padding: 0; }
-  .side-min .sf-ring { display: grid; width: 36px; height: 36px; font-size: 11px; }
-  .side-min .sf-row.warn .sf-ring { color: var(--warn); }
-  /* top bar: title always names the page (the sidebar carries the tabs), then search, bell, connection and usage */
+  .sf-row .ic, .sf-row .sf-k, .sf-row .sf-bar, .sf-row .sf-v { display: none; }
+  .sf-ring { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; color: var(--accent); }
+  .sf-row.warn .sf-ring { color: var(--warn); }
+  .sf-ring-track { stroke: var(--line); }
+  .sf-ring-arc { stroke: currentColor; }
+  .sf-ring-n { position: absolute; inset: 0; display: grid; place-items: center; color: var(--fg-2); font-size: var(--fs-meta); line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums; transform: scale(.86); }
+  .sf-row.warn .sf-ring-n { color: var(--warn); }
+  /* top bar: breadcrumb title on left, command search pill + bell on right */
   .appbar #back { margin: 0; align-self: center; }
-  /* inside a 모니터링 app: ‹ 모니터링 where the page title stands; the empty title keeps the bar's right side in place */
-  .appbar #back.mon-up { display: inline-flex; align-items: center; gap: var(--sp-05); width: auto; padding: 0 var(--sp-2) 0 var(--sp-05); color: var(--fg); font: 700 22px/30px var(--font); letter-spacing: -.02em; }
+  .appbar #back.mon-up { display: inline-flex; align-items: center; gap: var(--sp-05); width: auto; padding: 0 var(--sp-2) 0 var(--sp-05); color: var(--fg); font: 700 var(--fs-page)/var(--lh-page) var(--font); letter-spacing: -.015em; }
   .appbar:has(#back.mon-up) h1 { visibility: hidden; }
-  .appbar h1, .appbar:not(.back) h1 { display: block; align-self: center; flex: 1; min-width: 0; max-width: none; margin: 0; font: 700 22px/30px var(--font); letter-spacing: -.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .appbar h1, .appbar:not(.back) h1 { display: block; align-self: center; flex: 1; min-width: 0; max-width: none; margin: 0; font: 700 var(--fs-page)/var(--lh-page) var(--font); letter-spacing: -.015em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .appbar.tv h1 { flex: 0 0 auto; max-width: 260px; }
   .appbar .thead { flex: 1; min-width: 0; margin: 0 var(--sp-1); }
-  .appbar .cmdk { display: inline-flex; align-items: center; gap: var(--sp-15); width: auto; height: 32px; margin: 0; padding: 0 var(--sp-15) 0 var(--sp-3); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-3); font-size: 13px; }
+  .appbar .cmdk { display: inline-flex; align-items: center; gap: var(--sp-15); width: auto; height: 32px; margin: 0; padding: 0 var(--sp-2) 0 var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); }
+  @media (hover: hover) { .appbar .cmdk:hover { background: var(--hover); color: var(--fg); } }
   .appbar .cmdk .tx { display: inline; }
-  .appbar .cmdk kbd { display: inline-block; }
+  .appbar .cmdk kbd { display: inline-block; border: 0; background: var(--bg); color: var(--fg-3); font-family: var(--mono); }
   .appbar .conn, #vtog, .appbar .ustrip { margin-left: 0; }
-  /* content starts 8px under the bar, like proto .view (the 24px of settings pages and the project list was a second gap) */
-  .view, .views.pp { padding-top: var(--sp-2); }
+  .view, .views.pp { padding-top: var(--sp-4); }
 }
 
-/* the notice bell: the count sits on its top-right corner, as the prototype's .ib .bd */
+/* the notice bell: the count sits on its top-right corner */
 .bellbtn { position: relative; }
-#bell-n { position: absolute; top: 1px; right: 1px; min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: 8px; background: var(--warn); color: var(--bg); font-size: var(--fs-tag); line-height: var(--lh-tag); font-weight: 600; text-align: center; }
+#bell-n { position: absolute; top: 1px; right: 1px; min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: var(--r-ctl); background: var(--warn); color: var(--bg); font-size: var(--fs-tag); line-height: var(--lh-tag); font-weight: 600; text-align: center; }
 #bell-n[hidden] { display: none; }
 
+/* mobile topbar circular SVG quota ring (7일 62%) */
+.ustrip .uring-svg { display: block; flex: none; transform: rotate(-90deg); }
+.ustrip .uring-track { stroke: var(--line); }
+.ustrip .uring-arc { stroke: var(--accent); }
+.ustrip.warn .uring-arc { stroke: var(--warn); }
+
 @media (max-width: 1023px) {
-  /* phone / tablet: the sidebar is the bottom tab bar (proto .tabbar), the brand and footer step aside */
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; padding-top: 0; }
+  .appbar { grid-row: 1; display: flex; flex: none; align-items: center; gap: var(--sp-1); height: calc(48px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) var(--sp-4) 0 var(--sp-4); background: var(--bg); }
+  .appbar.back { padding-left: var(--sp-2); }
+  .brand, .crumb-sep { display: none; }
+  .app > .main { grid-row: 2; order: 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .sfoot { display: none; }
-  .side { padding-bottom: max(var(--sp-05), calc(env(safe-area-inset-bottom) - var(--sp-2))); }
-  .ni { height: 56px; }
-  .ni.on::before { left: 28%; right: 28%; }
-  .appbar { height: calc(56px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) var(--sp-2) 0 var(--sp-4); }
-  .appbar.back { padding-left: var(--sp-1); }
-  .appbar h1, .appbar:not(.back) h1 { font-size: 20px; line-height: 28px; }
+  .side { grid-row: 3; order: 0; display: flex; min-width: 0; min-height: 0; padding: 0 var(--sp-1) max(var(--sp-05), calc(env(safe-area-inset-bottom) - var(--sp-2))); border-top: 1px solid var(--line); background: var(--card); }
+  .rail { flex: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); min-width: 0; gap: 0; margin: 0; }
+  .ni { height: 56px; font-size: var(--fs-tag); line-height: var(--lh-tag); font-weight: 500; color: var(--fg-3); }
+  .ni.on { color: var(--fg); font-weight: 600; }
+  .ni.on::before { left: 16%; right: 16%; }
+  .appbar h1, .appbar:not(.back) h1 { display: block; flex: 1; min-width: 0; max-width: none; margin: 0; font: 700 var(--fs-page-sm)/var(--lh-page-sm) var(--font); letter-spacing: -.015em; }
   .appbar .ib { width: 36px; height: 36px; }
+  .ustrip { gap: var(--sp-1); padding: 0 var(--sp-1); font-size: var(--fs-meta); font-weight: 600; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+  .ustrip .ulab, .ustrip .ubar { display: none; }
+  .ustrip .uring, .ustrip .upct { display: inline-flex; align-items: center; }
+  .ustrip .uring { width: auto; height: auto; border-radius: 0; background: none; -webkit-mask: none; mask: none; }
 }
 /* The computer beside a title (.mon-pc, convTitle) stays on the title's one line when it fits; when it does not it wraps to a second row, which the bar clips (1lh), so the head never grows a second line. The row is one tap height tall so the clip is clean. The 1lh counts the content alone (content-box): the phone's tap area around the title (h1.pdot border below) would otherwise come out of that one line and cut its letters in half. */
 .appbar h1:has(> .mon-pc) { box-sizing: content-box; display: flex; flex-wrap: wrap; align-items: center; max-height: 1lh; line-height: var(--btn-hit); overflow: hidden; white-space: nowrap; }
