@@ -5,9 +5,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataDir } from "./config.ts";
 
-export type Gateway = (method: string, path: string, body?: unknown) => Promise<any>;
+export type Gateway = (method: string, path: string, body?: unknown, timeoutMs?: number) => Promise<any>;
 
 const DEFAULT_PORT = 7420;
+const DEFAULT_TIMEOUT_MS = 20_000;
 
 function base(): string {
 	let port = Number(process.env.DOTZ_PORT);
@@ -21,15 +22,18 @@ function base(): string {
 	return `http://127.0.0.1:${port || DEFAULT_PORT}`;
 }
 
-export const liveGateway: Gateway = async (method, path, body) => {
+export const liveGateway: Gateway = async (method, path, body, timeoutMs = DEFAULT_TIMEOUT_MS) => {
 	const tokenFile = join(dataDir(), "secrets", "hub-token");
 	if (!existsSync(tokenFile)) throw new Error("게이트웨이 토큰이 없어요 (dotz 설치가 끝났는지 확인해 주세요)");
 	const headers: Record<string, string> = { "x-dotz-token": readFileSync(tokenFile, "utf8").trim() };
 	if (body !== undefined) headers["content-type"] = "application/json";
 	let res: Response;
 	try {
-		res = await fetch(`${base()}${path}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) });
-	} catch {
+		res = await fetch(`${base()}${path}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(timeoutMs) });
+	} catch (e) {
+		if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
+			throw new Error(`게이트웨이 응답 시간이 초과됐어요 (${Math.round(timeoutMs / 1000)}초)`);
+		}
 		throw new Error("게이트웨이에 연결하지 못했어요 (게이트웨이가 켜져 있나요?)");
 	}
 	const text = await res.text();

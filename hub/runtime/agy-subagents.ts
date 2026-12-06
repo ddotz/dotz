@@ -490,6 +490,12 @@ export function readRecentExchanges(file: string): string | undefined {
 			const p = EDIT_TOOLS.includes(String(c.name)) ? touchedPath(decodedArg(c.args?.Path ?? c.args?.TargetFile)) : undefined;
 			if (p) files.push(p);
 		}
+		if (step.type === "SYSTEM_MESSAGE") {
+			const m = /\[Message\][^\n]*\bsender=([^\s\n]+)[^\n]*\bcontent=([\s\S]*?)(?:\n<\/SYSTEM_MESSAGE>|$)/.exec(String(step.content ?? ""));
+			const body = m?.[2]?.trim();
+			if (body) turns.push(`SUBAGENT(${m![1]}): ${body.length > 1200 ? `${body.slice(0, 1200)}...` : body}`);
+			continue;
+		}
 		const user = step.type === "USER_INPUT" && step.source === "USER_EXPLICIT";
 		if (!user && (step.type !== "PLANNER_RESPONSE" || calls.length)) continue;
 		const content = String(step.content ?? "");

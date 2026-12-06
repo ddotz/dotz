@@ -983,10 +983,15 @@ describe("onboard steps", () => {
 
 	test("a missing permission is one printed step (exit 3), and a rerun resumes without redoing the build", async () => {
 		let granted = false;
+		const timeouts: (number | undefined)[] = [];
 		const t = io({ gateway: (m, p, b) => (granted ? okGateway(m, p, b) : p === "/api/desk/status" ? { available: true } : { screen: false, accessibility: false, step: "화면 기록에서 bun을 켜 주세요" }) });
+		const origGw = t.io.gateway;
+		t.io.gateway = (m, p, b, ms) => (timeouts.push(ms), origGw(m, p, b, ms));
 		const first = await runOnboard(t.io, {});
 		expect(first).toMatchObject({ code: 3, status: "waiting", step: "permissions" });
 		expect(t.said).toContain("화면 기록에서 bun을 켜 주세요");
+		expect(t.said.join("\n")).toContain("손쉬운 사용");
+		expect(timeouts).toContain(60_000);
 		expect(state(t).done).toEqual(["preflight", "deps", "build", "link", "enable", "gateway"]);
 		const before = t.execs.length;
 		granted = true;

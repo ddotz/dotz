@@ -439,11 +439,16 @@ export function createDesk(d: DeskDeps) {
 		}
 		const check = async (k: keyof typeof JXA) => (await d.host.exec(["osascript", "-l", "JavaScript", "-e", JXA[k]], { timeoutMs: 15_000 })).stdout.trim() === "true";
 		let step: string | undefined;
-		if (b.grant === true)
+		if (b.grant === true) {
 			for (const key of ["screen", "accessibility"] as const) {
+				if (await check(key)) continue;
 				const g = await grantPermission(d.host, { key, row: "bun", path: process.execPath, check: () => check(key) });
-				step ??= g.step;
+				if (g.step) {
+					step = g.step;
+					break;
+				}
 			}
+		}
 		return json({ screen: await check("screen"), accessibility: await check("accessibility"), ...(step ? { step } : {}) });
 	}
 	async function api(req: Request, url: URL, mode: string): Promise<Response> {

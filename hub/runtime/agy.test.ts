@@ -193,6 +193,18 @@ test("recentExchanges reads agy's saved transcript: the prompts and final answer
 	expect(recentExchanges(ref, join(file, "missing"))).toBeUndefined();
 });
 
+test("recentExchanges preserves subagent SYSTEM_MESSAGE reports so rotation never loses finished worker output", () => {
+	const ref = "dd202ec3-402e-4185-86a9-98d61b526a32";
+	const file = join(mkdtempSync(join(tmpdir(), "agy-sub-handover-")), "transcript.jsonl");
+	const steps = [
+		{ source: "USER_EXPLICIT", type: "USER_INPUT", content: "<USER_REQUEST>\nEnable voxl\n</USER_REQUEST>" },
+		{ source: "MODEL", type: "PLANNER_RESPONSE", content: "[later]" },
+		{ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T05:52:42Z sender=sub-123 priority=HIGH content=voxl build complete; waiting on screen permission\n</SYSTEM_MESSAGE>" },
+	];
+	writeFileSync(file, `${steps.map(s => JSON.stringify(s)).join("\n")}\n`);
+	expect(recentExchanges(ref, file)).toContain("SUBAGENT(sub-123): voxl build complete; waiting on screen permission");
+});
+
 test("the dotz agy plugin: hooks.json points run_command and file edits at the deny hook, which refuses only in dotz's own agy", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "agy-plugin-"));
 	installPlugin(dir);

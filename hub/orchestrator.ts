@@ -807,7 +807,8 @@ export function createOrchestrator(opts: OrchOpts) {
 			const seed = rotate ? "" : (opts.seed?.(joinNext) ?? "");
 			const lead = rotate ? handover(runtime, prior!) : seed;
 			const later = lead + (asks ? `${rotate || seed ? "\n\n" : ""}${asks}` : "");
-			if (defer) pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
+			const openCount = rotate ? loadLedger(ledgerIn(dirname(opts.stateFile))).length : 0;
+			if (defer && !(rotate && openCount > 0 && /SUBAGENT\(/.test(lead))) pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
 			else {
 				proc.send(recall, "prompt");
 				if (later) proc.send(later, "steer");

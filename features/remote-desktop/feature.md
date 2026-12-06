@@ -5,6 +5,7 @@ trigger: 항상(프롬프트)
 stage: guard
 enabled: false
 applies_to: orchestrator
+setup: for remote desktop/screen sharing (화면 공유, 원격 접속, voxl), NEVER hack macOS VNC/osascript — run `bun {repo}/features/remote-desktop/bin/onboard.ts` directly (no subagent). Exit 0 done; exit 3 relay the printed macOS permission step (화면 기록/손쉬운 사용 for bun) and rerun once granted; exit 1 report reason.
 ---
 이 컴퓨터의 화면을 다른 기기의 크롬에서 보고 조작하는 기능이에요. 처음엔 꺼져 있고, 오너가 화면 공유를 쓰고 싶다고 할 때만 켜요. macOS만 되고, Linux와 Windows에서는 켜지 않고 이유를 알려요.
 

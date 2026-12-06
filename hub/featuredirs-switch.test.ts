@@ -61,3 +61,10 @@ test("a long feature body costs one line and its path in the prompt; a short one
 	expect(prompt).toContain("does zz-long.");
 	expect(prompt).toContain("short body");
 });
+
+test("shipped off features remote-desktop and webmail-no-api expose their one-command setup in the orchestrator prompt", () => {
+	const d = mkdtempSync(join(tmpdir(), "dotz-feat-"));
+	const prompt = featurePrompt(d, "orchestrator");
+	expect(prompt).toContain("features/remote-desktop/bin/onboard.ts");
+	expect(prompt).toContain("features/webmail-no-api/bin/onboard.ts");
+});

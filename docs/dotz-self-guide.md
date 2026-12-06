@@ -29,7 +29,8 @@ Read this file first whenever the owner asks about **dotz's own features, settin
 | **Project channels & structure** | `dotz_channel`, `GET/PUT /api/projects`, `<project-info>` block | `$DOTZ_ROOT/docs/ARCHITECTURE.md` |
 | **Recurring checks / monitors** | `dotz_watch` (0-token shell check until changed) | `$DOTZ_ROOT/docs/watch-examples/` |
 | **Timed reminders / tasks** | `dotz_schedule` (`owner`, `task`, `check`) | `config.json` -> `doctor_at`, `reflect_at` |
-| **Mail / comments / Kakao reply drafts** | `features/reply-drafts`, `/api/mail/*`, `/api/comments/*`, `/api/kakao/*` | `$DOTZ_ROOT/docs/app-templates/`, `$DOTZ_ROOT/docs/custom-plugins.md` |
+| **Remote desktop / screen sharing (`voxl`, macOS)** | `bun "$DOTZ_ROOT/features/remote-desktop/bin/onboard.ts"` (`--status`, `--rebuild`; exit 0 done / 3 owner macOS permission / 1 fail); `/api/desk/{status,probe,settings}` | `$DOTZ_ROOT/features/remote-desktop/feature.md` (NEVER hack macOS VNC; run CLI directly) |
+| **Mail / comments / Kakao / webmail onboarding** | Mail drafts: `bun "$DOTZ_ROOT/features/reply-drafts/bin/onboard.ts" on`; Comments: `bun "$DOTZ_ROOT/features/comments/bin/onboard.ts" on --app youtube\|instagram`; Kakao: `bun "$DOTZ_ROOT/hub/kakao/cli.ts" setup`; Webmail: `bun "$DOTZ_ROOT/features/webmail-no-api/bin/onboard.ts"` | `$DOTZ_ROOT/features/*/feature.md`, `$DOTZ_ROOT/docs/app-templates/` |
 | **Models & runtimes (`agy`/`omp`/`omo`/`claude`)** | `models.orchestrator`, `models.lanes`, `models.workers`, `models.lookups` | `lookup` auto-follows the user's active subscription unless `models.lookups` is set |
 | **Secrets & login / 2FA** | `dotz_auth` | Never read or paste secrets into prompts/logs |
 | **Multi-computer peers / fleet** | `dotz_peer`, `dotz_lane launch computer=<name>` | `$DOTZ_ROOT/docs/fleet.md`, `$DOTZ_ROOT/docs/peer-monitoring.md` |

@@ -106,10 +106,12 @@ export async function runOnboard(io: Io, flags: Flags): Promise<Result> {
 	done("gateway");
 
 	// Asked from the gateway's own process: macOS ties the permission to the program that asks, never to a terminal.
-	const perm = await io.gateway("POST", "/api/desk/probe", { grant: true }).catch(e => ({ error: (e as Error).message }));
+	const perm = await io.gateway("POST", "/api/desk/probe", { grant: true }, 60_000).catch(e => ({ error: (e as Error).message }));
 	if (perm.error) return fail("permissions", `권한 확인이 실패했어요: ${perm.error}`);
 	if (!perm.screen || !perm.accessibility) {
-		io.say(perm.step ?? `시스템 설정 > 개인정보 보호 및 보안 > ${perm.screen ? "손쉬운 사용" : "화면 기록"}에서 bun을 켜 주세요`);
+		const missing = [!perm.screen ? "화면 기록" : "", !perm.accessibility ? "손쉬운 사용" : ""].filter(Boolean);
+		io.say(perm.step ?? `시스템 설정 > 개인정보 보호 및 보안 > ${missing.join(", ")}에서 bun을 켜 주세요`);
+		if (perm.step && missing.length === 2 && !perm.step.includes("손쉬운 사용")) io.say("함께 필요한 권한: 화면 기록, 손쉬운 사용 (둘 다 bun 허용)");
 		io.say("켠 뒤 같은 명령을 다시 돌려요");
 		return { code: 3, status: "waiting", step: "permissions" };
 	}
