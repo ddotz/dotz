@@ -8,7 +8,7 @@ import { eventTarget, historyEvents, type HubEvent } from "./events.ts";
 import { shortTitle } from "./notice-title.ts";
 import { replaceFileLinks } from "./spec-inline.ts";
 import { parseTone, stripHandoff } from "./tone.ts";
-import type { CardEdit, CardKind, DecisionOpt } from "./notices-types.ts";
+import type { CardEdit, CardKind, DecisionOpt, Notice } from "./notices-types.ts";
 import { RUN_DECISION } from "./notices-schedule.ts";
 import { ALERT_ANSWER_WINDOW_MS, ANSWER_WINDOW_MS, DRAFT_TEXT_MAX, TEXT_MAX, authorOf, laneTone, refOf } from "./notices-rules.ts";
 import { say } from "./notices-read.ts";
@@ -110,7 +110,7 @@ function drafted(e: HubEvent): Draft[] {
 	const files = sendDraft || askDraft ? "" : messageFiles(stripHandoff(String(e.text ?? "")));
 	const withFiles = (s: string): string => s.slice(0, Math.max(0, cap - files.length)) + files;
 	const draft = (title: string, given: DecisionOpt[], group: number, idx: number): Draft => ({ title, detail: withFiles(detail), options: askDraft ? DRAFT_OPTIONS.map(o => ({ ...o })) : given, to, replyTo: e.ts, group, place: idx, ...(by ? { by } : {}), ...(ref ? { ref } : {}), key: `dec:${to}:${hashOf(`${idx}|${title}|${(askDraft ? DRAFT_OPTIONS : given).map(o => o.label).join("/")}${sendDraft ? `|${sendDraft.to}|${sendDraft.subject ?? ""}|${sendDraft.body}` : ""}`)}`, ...(sendDraft ? { draft: sendDraft } : {}) });
-	const unread = askDraft ? [] : unreadQuestions(stripHandoff(String(e.text ?? "")));
+	const unread = sendDraft || askDraft ? [] : unreadQuestions(stripHandoff(String(e.text ?? "")));
 	// No choice block (a plain question, often in a mail or work thread): the budget question's buttons, else yes / no or send defaults (ask-options.ts).
 	if (!pc.blocks.length) {
 		if (to.startsWith("lane:") && /\/budget-ok/.test(body)) return [draft(line || "답변이 필요해요", BUDGET_OPTIONS, 1, 0)];
@@ -155,6 +155,24 @@ export const cardKindOf = (d: { to: string; by?: string; draft?: DraftApproval; 
 export const cardKind = (d: { to: string; draft?: DraftApproval; kind?: CardKind }): CardKind => d.kind ?? cardKindOf({ ...d, options: [] });
 /** A question card that 자세히 / 나중에, the close labels, the half-time reminder and the asker's note apply to: no send approval, login request or schedule run. */
 export const plainCard = (d: { to: string; draft?: DraftApproval; kind?: CardKind }): boolean => !["send", "auth", "run"].includes(cardKind(d));
+
+/** Fixes legacy 0-option send cards persisted before `sendDraft` skipped `unreadQuestions`: dismisses duplicates of an open card for the same `draft.ref`, else restores `DRAFT_OPTIONS`. */
+export function fixLegacySendCards(items: Notice[], settle: (n: Notice) => void): number {
+	let fixed = 0;
+	for (const i of items) {
+		const d = i.decision;
+		if (d?.state !== "open" || d.options.length || d.to.startsWith("auth:")) continue;
+		if (!(d.kind === "send" || (!d.kind && !!d.draft)) || !d.draft?.ref) continue;
+		const dup = items.some(o => o !== i && o.decision?.state === "open" && !o.dismissed && o.decision.draft?.ref === d.draft!.ref && o.decision.options.length > 0);
+		if (dup) {
+			settle(i);
+			i.read = true;
+			i.dismissed = true;
+		} else d.options = DRAFT_OPTIONS.map(o => ({ ...o }));
+		fixed++;
+	}
+	return fixed;
+}
 
 // The label a button answer shows (the sent text may be longer): set while its message is on the way, since that message settles the notice too.
 export const sending = new Map<string, string>();

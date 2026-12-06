@@ -206,7 +206,12 @@ export async function learn(input: LearnInput, deps: FlowDeps & { deferRefine?: 
 
 async function store(rec: Rec, o: { kind?: LearnKind; forbid: string[]; evidence?: LearnInput["evidence"] }, deps: FlowDeps, later: boolean): Promise<void> {
 	const key = keyIn(rec.scope, rec.keys), kind = o.kind ?? kindIn(key), now = deps.now!();
-	const [recorded, proposed] = await Promise.allSettled([learnLine(key, rec.line, kind, deps, rec.ref), o.evidence ? revisePattern(key, rec.line, o.evidence, o.forbid, deps) : undefined]);
+	const call = deps.learnCall;
+	const [recorded, proposed, conflicted] = await Promise.allSettled([
+		learnLine(key, rec.line, kind, deps, rec.ref),
+		o.evidence ? revisePattern(key, rec.line, o.evidence, o.forbid, deps) : undefined,
+		kind === "correction" && call ? configConflicts(key, rec.line, call(key.app)) : undefined,
+	]);
 	if (recorded.status === "rejected") console.error(`reply draft: lesson of ${key.app} not recorded: ${(recorded.reason as Error).message}`);
 	if (proposed.status === "rejected") console.error(`reply draft: wording pattern of ${key.app} not recorded: ${(proposed.reason as Error).message}`);
 	const learned = recorded.status === "fulfilled" ? recorded.value : undefined;
@@ -236,8 +241,8 @@ async function store(rec: Rec, o: { kind?: LearnKind; forbid: string[]; evidence
 	}
 	if (recorded.status === "rejected" && !rec.forbid.length) Object.assign(rec, { state: "once", failed: true });
 	if (!learned?.stored || learned.kind !== "correction") return;
-	const call = deps.learnCall;
-	const clash = call ? await configConflicts(key, rec.line, call(key.app)).catch((e: Error) => (console.error(`reply draft: correction of ${key.app} not checked against its settings: ${e.message}`), { settings: [], other: [] })) : { settings: [], other: [] };
+	if (conflicted.status === "rejected") console.error(`reply draft: correction of ${key.app} not checked against its settings: ${(conflicted.reason as Error).message}`);
+	const clash = conflicted.status === "fulfilled" && conflicted.value ? conflicted.value : { settings: [], other: [] };
 	const short = (c: string): string => (c.length > 60 ? `${c.slice(0, 60)}…` : c);
 	for (const c of clash.settings) {
 		setState([c.id], "off", learned.id);

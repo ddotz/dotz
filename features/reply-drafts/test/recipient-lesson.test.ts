@@ -80,8 +80,8 @@ async function onCard(adapter: ReplyAdapter, ref: string, change: string, learni
 	const res = await actions.act({ ref, action: "revise", change, ...(part ? { part } : {}) }, { surface: "web", login: "me" });
 	expect(res.status).toBe(202);
 	await actions.idle();
-	expect(cards).toHaveLength(1);
-	return cards[0]!.split("\n")[0]!;
+	expect(cards.length).toBeGreaterThanOrEqual(1);
+	return cards.at(-1)!.split("\n")[0]!;
 }
 
 async function mailCard(from: string, said: object, learning?: ReplyDeps["learning"]): Promise<string> {

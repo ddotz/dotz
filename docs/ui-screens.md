@@ -83,7 +83,7 @@ flowchart LR
     c_home(["home code"])
     o_home_ask["ask (2)"]
     o_home_menu["menu (5)"]
-    o_home_toast["toast (9)"]
+    o_home_toast["toast (10)"]
   end
   subgraph a_kakao["kakao"]
     c_kakao(["kakao code"])
@@ -214,7 +214,8 @@ flowchart LR
   c_projects -->|"go (2)"| s_projects
   c_projects -->|"go (1)"| s_skills
   c_reply -->|"go (2)"| s_any
-  c_reply -->|"go (3)"| s_monitoring
+  c_reply -->|"go (1)"| s_chat
+  c_reply -->|"go (10)"| s_monitoring
   c_settings -->|"go (2)"| s_any
   c_settings -->|"go (1)"| s_accounts
   c_settings -->|"go (1)"| s_chat

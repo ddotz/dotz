@@ -292,3 +292,50 @@ test("the opened mail's summary: two sentences with the to-do in bold, an older 
 	expect(got.children).toBe(0);
 	expect(got.text).toBe("요약 · <img src=x onerror=alert(1)>예요. <u>금요일까지 회신</u>해 주세요.");
 }, 30_000);
+
+test("mail detail at 1280px lays out original mail (left) and unfolded draft or reply composer (right) side-by-side with zero nested scroll", async () => {
+	const v = await openPage(1280, "monitoring/i:mail");
+	await openMail(v, "fx-4");
+	// Mount a long pending reply draft inline (same DOM shape as raInline) and open the inline reply composer
+	const longDraft = Array.from({ length: 12 }, (_, i) => `${i + 1}번째 답장 문장입니다. 검토 결과를 공유드립니다.`).join("\n");
+	await v.evaluate(`(() => {
+		const it = { item: "mail:RSPLIT1", ref: "RSPLIT1", kind: "mail", app: "mail", label: "메일", conv: "mail:fx-4", at: Date.now(),
+			can: { send: true, revise: true, edit: true, drop: true, restore: false },
+			draft: { state: "pending", toLabel: "받는이", to: "sender@example.com", subject: "Re: 월간 점검 보고서", text: ${JSON.stringify(longDraft)}, hash: "RSPLIT1-v1" },
+			original: { who: "Alex Sender", text: "월간 점검 보고서" } };
+		RA.items.set("RSPLIT1", it);
+		const msg = el("div", { class: "bm" }, el("div", { class: "ra-inl" }, rqItemCard(it)));
+		document.querySelector("#tl").append(msg);
+	})()`);
+	const got = await ev(v, `(() => {
+		const orig = document.querySelector("#tl > .bm.rc.mopen"), draftWrap = document.querySelector("#tl > .bm:has(> .ra-inl)"), card = draftWrap.querySelector(".ra-card");
+		const origR = orig.getBoundingClientRect(), draftR = draftWrap.getBoundingClientRect();
+		const raw = orig.querySelector(".rc-rawbody"), rawS = raw ? getComputedStyle(raw) : null;
+		const body = card.querySelector(".rq-body");
+		return {
+			sideBySide: draftR.left >= origR.right - 1,
+			noClamp: !body.classList.contains("clamp"),
+			noMore: !card.querySelector(".rq-more"),
+			noOrigRepeat: !card.querySelector(".rq-og-wrap"),
+			rawOv: rawS ? rawS.overflowY : "",
+			rawMaxH: rawS ? rawS.maxHeight : "",
+			over: document.documentElement.scrollWidth > innerWidth,
+		};
+	})()`);
+	expect(got).toEqual({ sideBySide: true, noClamp: true, noMore: true, noOrigRepeat: true, rawOv: "visible", rawMaxH: "none", over: false });
+
+	// Remove the inline draft and open manual reply composer to verify side-by-side + no nested scroll on .mbox-qt
+	await v.evaluate(`(() => { document.querySelector("#tl > .bm:has(> .ra-inl)").remove(); mbOpenReply("mail:fx-4", "reply"); const d = document.querySelector("#tl .mbox-quote"); if (d) d.open = true; })()`);
+	const reply = await ev(v, `(() => {
+		const orig = document.querySelector("#tl > .bm.rc.mopen"), box = document.querySelector("#tl > .mbox-reply.open"), qt = box.querySelector(".mbox-qt");
+		const origR = orig.getBoundingClientRect(), boxR = box.getBoundingClientRect();
+		const qtS = qt ? getComputedStyle(qt) : null;
+		return {
+			sideBySide: boxR.left >= origR.right - 1,
+			qtOv: qtS ? qtS.overflowY : "",
+			qtMaxH: qtS ? qtS.maxHeight : "",
+			over: document.documentElement.scrollWidth > innerWidth,
+		};
+	})()`);
+	expect(reply).toEqual({ sideBySide: true, qtOv: "visible", qtMaxH: "none", over: false });
+}, 30_000);

@@ -305,9 +305,10 @@ function draftCardNode(n, o = {}) {
   if (qi) {
     // Its card is the queue's (10-reply-actions.js rqItemCard): the same actions and 고치기 panel, the marked words of a rewrite and the send's own state as on every other surface. A mail
     // keeps the parts this screen has from its notice (the brief, the folded 받는이, the 첨부 줄, 원문 보기); the state tag stays at the head's end.
-    const card = rqItemCard(qi, { lead: true, cls: `bm alert rc dr ${st}`, attrs: { "data-nid": n.id }, sure: dr.warning || (dr.attachments || []).length ? () => drfSure(dr, d.to) : null,
-      ...(mp ? { parts: { ...mp, extra: [draftOriginNode(dr)] } } : { tail: head.tail }) });
-    raReg(qi.ref, { node: card, make: () => draftCardNode(ntById(n.id) || n) });   // a change of the queue item draws this same card again in place (raPaint)
+    const sp = o.split ? { split: true, full: true } : o.full ? { full: true } : {};
+    const card = rqItemCard(qi, { lead: true, open: !!o.split, cls: `bm alert rc dr ${st}`, attrs: { "data-nid": n.id }, sure: dr.warning || (dr.attachments || []).length ? () => drfSure(dr, d.to) : null,
+      ...(mp ? { parts: { ...mp, ...sp, extra: [draftOriginNode(dr)] } } : { tail: head.tail, ...(o.split || o.full ? { parts: sp } : {}) }) });
+    raReg(qi.ref, { node: card, make: () => draftCardNode(ntById(n.id) || n, o) });   // a change of the queue item draws this same card again in place (raPaint)
     return card;
   }
   // Answered through its notice (another computer's draft, or one the queue does not hold); 고치기 opens that notice's card.

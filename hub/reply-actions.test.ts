@@ -210,13 +210,47 @@ test("보내지 않기 the store refuses records no pick and closes no card", as
 	expect(w.linesOf("close")).toEqual([]);
 });
 
-test("revise: 202 at once; the model runs, the new draft is stored, then the lesson goes to the learning entry, then the cards move and one event names the new ref", async () => {
-	const w = world({ lesson: "마감은 넉넉히 잡아서 쓴다" });
+test("revise: 202 at once; the model runs, the new draft is stored, cards move and emit immediately, then background learning updates the headline", async () => {
+	const gate = Promise.withResolvers<void>();
+	const w = world({ lesson: "마감은 넉넉히 잡아서 쓴다", held: gate.promise });
 	const r = await w.replies.act({ ref: "RAAAAAA", action: "revise", change: "마감을 목요일로" }, owner);
 	expect(r.status).toBe(202);
 	expect((await w.replies.act({ ref: "RAAAAAA", action: "revise", change: "또" }, owner)).body).toMatchObject({ code: "revising" });
+	gate.resolve();
 	await w.replies.idle();
-	expect(w.log).toEqual(["pick 고치기 - 마감을 목요일로", "event RAAAAAA revising", "model 마감을 목요일로", "stored RBBBBBB", "learn mail channel 마감은 넉넉히 잡아서 쓴다", "cards RAAAAAA->RBBBBBB", "event RAAAAAA->RBBBBBB"]);
+	expect(w.log).toEqual(["pick 고치기 - 마감을 목요일로", "event RAAAAAA revising", "model 마감을 목요일로", "stored RBBBBBB", "cards RAAAAAA->RBBBBBB", "event RAAAAAA->RBBBBBB", "learn mail channel 마감은 넉넉히 잡아서 쓴다", "rewrite RBBBBBB", "event RBBBBBB"]);
+});
+
+test("revise emits the updated draft and moves the card BEFORE slow learning.learn() finishes, then applies the learning headline once it completes", async () => {
+	const learnGate = Promise.withResolvers<void>();
+	let shown: { ref: string; state: "remembered"; line: string; scope: "channel"; scopeLabel: string; scopes: ("channel" | "everywhere")[]; text: string } | undefined;
+	const w = world({
+		lesson: "마감은 넉넉히 잡아서 쓴다",
+		learning: {
+			learn: async i => {
+				await learnGate.promise;
+				shown = { ref: i.ref, state: "remembered", line: i.words, scope: "channel", scopeLabel: "이 앱", scopes: ["channel", "everywhere"], text: `기억했어요: "${i.words}" · 범위: 이 앱` };
+				return shown;
+			},
+			shown: ref => (shown?.ref === ref ? shown : undefined),
+			flip: async () => undefined,
+		},
+	});
+	const r = await w.replies.act({ ref: "RAAAAAA", action: "revise", change: "마감을 목요일로" }, owner);
+	expect(r.status).toBe(202);
+	// Flush microtasks so revise + card replace + initial emit settle while learn() is still gated.
+	for (let i = 0; i < 6; i++) await flush();
+	expect(w.log).toContain("cards RAAAAAA->RBBBBBB");
+	expect(w.log).toContain("event RAAAAAA->RBBBBBB");
+	expect(w.log).not.toContain("rewrite RBBBBBB");
+	expect(w.replies.revising("RAAAAAA")).toBe(false);
+	expect(w.replies.revising("RBBBBBB")).toBe(false);
+	expect((await w.replies.view("RBBBBBB"))?.draft.learned).toBeUndefined();
+	// Release learning: follow-up rewrite and emit apply the learning headline.
+	learnGate.resolve();
+	await w.replies.idle();
+	expect(w.log.slice(-2)).toEqual(["rewrite RBBBBBB", "event RBBBBBB"]);
+	expect((await w.replies.view("RBBBBBB"))?.draft.learned).toMatchObject({ state: "remembered", text: '기억했어요: "마감은 넉넉히 잡아서 쓴다" · 범위: 이 앱' });
 });
 
 test("revise: the new draft cannot be sent until its cards moved; a revise that keeps the same ref is a failed revise", async () => {

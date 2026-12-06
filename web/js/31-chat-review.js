@@ -18,11 +18,19 @@ const CRV = {
 function crvItems() {
   const vc = $("#v-chat");
   if (!vc || vc.hidden || current !== "chat" || convListing() || monCtx || isRelayT(target) || target === "alert" || vc.classList.contains("mail-open") || vc.classList.contains("canvas-open") || vc.classList.contains("in-pane") || vc.classList.contains("pv-on")) return [];
-  const all = typeof raItems === "function" ? raItems("waiting") : [];
+  const raw = typeof raItems === "function" ? [...raItems("attention"), ...raItems("waiting")] : [];
+  const seen = new Set(), all = [];
+  for (const it of raw) {
+    if (!it || seen.has(it.ref)) continue;
+    seen.add(it.ref);
+    all.push(it);
+  }
   const matched = target === MAIN ? all : all.filter(it => it.conv === target);
+  const bad = it => !!(it.send && (it.send.state === "failed" || it.send.state === "unsure"));
   return [...matched].sort((a, b) => {
+    const ba = bad(a) ? 0 : 1, bb = bad(b) ? 0 : 1;
     const ha = CRV.held.has(a.ref) ? 1 : 0, hb = CRV.held.has(b.ref) ? 1 : 0;
-    return ha - hb || (b.at || 0) - (a.at || 0);
+    return ba - bb || ha - hb || (b.at || 0) - (a.at || 0);
   });
 }
 
@@ -135,7 +143,7 @@ function crvEdit(item) {
   ta.focus({ preventScroll: true });
 }
 
-async function crvRun(item, action, toastKey, items) {
+async function crvRun(item, action, toastKey, items, extraArgs) {
   if (RA.busy.has(item.ref)) return;
   const failToast = () => {
     const f = RA.fail.get(item.ref);
@@ -154,15 +162,15 @@ async function crvRun(item, action, toastKey, items) {
     crvToast(TX(toastKey));
     return;
   }
-  let args = {};
-  if (action === "send" && Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length && typeof rqAsIsAsk === "function") {
+  let args = extraArgs ? { ...extraArgs } : {};
+  if (action === "send" && !args.asIs && !args.part && Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length && typeof rqAsIsAsk === "function") {
     if (!await rqAsIsAsk(item.draft)) return;
-    args = { asIs: true };
+    args = { ...args, asIs: true };
   }
   const ok = await raAct(item, action, args);
   if (ok) {
     CRV.held.delete(item.ref);
-    crvToast(TX(toastKey));
+    if (toastKey) crvToast(TX(toastKey));
   } else {
     failToast();
   }
@@ -172,10 +180,43 @@ async function crvRun(item, action, toastKey, items) {
 
 function crvActionsNode(item, items) {
   const busy = RA.busy.has(item.ref);
+  const s = item.send;
+  if (s && (s.state === "failed" || s.state === "unsure")) {
+    const has = k => (s.actions || []).includes(k);
+    const btn = (k, text, fn, cls = "btn tonal tap-btn crv-btn") => el("button", { class: cls, type: "button", "data-k": k, disabled: busy, text, onclick: fn });
+    const acts = [];
+    if (s.state === "failed" && s.auto && s.safeToAuto) {
+      acts.push(btn("close", TX("common.close"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
+    } else if (s.state === "failed") {
+      if (has("retry")) acts.push(btn("retry", TX("reply.retry"), () => crvRun(item, "retry", "chat.crv.toast_sent", items), "btn tap-btn crv-btn"));
+      else if (has("send")) acts.push(btn("send", TX("common.send"), () => crvRun(item, "send", "chat.crv.toast_sent", items), "btn tap-btn crv-btn"));
+      else if (has("send-mail")) acts.push(btn("send-mail", TX("reply.only_mail"), () => crvRun(item, "send", "chat.crv.toast_sent", items, { part: "mail" }), "btn tap-btn crv-btn"));
+      if (has("send_as_is")) acts.push(btn("send-as-is", TX("decision.send_anyway"), () => crvRun(item, "send", "chat.crv.toast_sent", items, { asIs: true })));
+      if (has("relogin")) acts.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), acts.length ? "btn tonal tap-btn crv-btn" : "btn tap-btn crv-btn"));
+      if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
+      if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item)));
+      if (typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise))) acts.push(btn("fix", TX("chat.crv.edit"), () => crvEdit(item)));
+      if (item.can && item.can.drop) acts.push(btn("drop", TX("chat.crv.discard"), () => crvRun(item, "drop", "chat.crv.toast_discarded", items), "btn danger outlined tap-btn crv-btn"));
+      if (has("dismiss")) acts.push(btn("dismiss", TX("mail.remove"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
+      if (!acts.length || (has("send-mail") && !has("dismiss"))) acts.push(btn("close", TX("mail.remove"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
+    } else {
+      if (has("resolve_sent")) acts.push(btn("resolve-sent", TX("reply.went_out"), () => crvRun(item, "resolve", "chat.crv.toast_sent", items, { as: "sent" }), "btn tap-btn crv-btn"));
+      if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
+      if (has("resolve_retry")) acts.push(btn("resolve-retry", TX("reply.retry"), () => crvRun(item, "resolve", "chat.crv.toast_sent", items, { as: "retry" })));
+      if (has("send-mail")) acts.push(btn("send-mail", TX("reply.only_mail"), () => crvRun(item, "send", "chat.crv.toast_sent", items, { part: "mail" })));
+      if (has("dismiss")) acts.push(btn("dismiss", TX("mail.remove"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
+    }
+    const rows = [];
+    for (let i = 0; i < acts.length; i += 2) rows.push(el("div", { class: "crv-act-row" }, ...acts.slice(i, i + 2)));
+    return el("div", { class: "crv-acts" }, ...rows);
+  }
+  const mailLeft = !(item.can && item.can.send) && Array.isArray(item.can && item.can.sends) && item.can.sends.includes("send-mail");
   return el("div", { class: "crv-acts" },
     el("div", { class: "crv-act-row" },
       el("button", { class: "btn tonal tap-btn crv-btn", type: "button", "data-k": "crv-edit", disabled: busy, text: TX("chat.crv.edit"), onclick: () => crvEdit(item) }),
-      el("button", { class: "btn tap-btn crv-btn", type: "button", "data-k": "crv-send", disabled: busy || !item.can.send, text: TX("chat.crv.send"), onclick: () => crvRun(item, "send", "chat.crv.toast_sent", items) })),
+      mailLeft
+        ? el("button", { class: "btn tap-btn crv-btn", type: "button", "data-k": "send-mail", disabled: busy, text: TX("reply.only_mail"), onclick: () => crvRun(item, "send", "chat.crv.toast_sent", items, { part: "mail" }) })
+        : el("button", { class: "btn tap-btn crv-btn", type: "button", "data-k": "crv-send", disabled: busy || !item.can.send, text: TX("chat.crv.send"), onclick: () => crvRun(item, "send", "chat.crv.toast_sent", items) })),
     el("div", { class: "crv-act-row" },
       el("button", { class: "btn danger outlined tap-btn crv-btn", type: "button", "data-k": "crv-discard", disabled: busy || !item.can.drop, text: TX("chat.crv.discard"), onclick: () => crvRun(item, "drop", "chat.crv.toast_discarded", items) }),
       el("button", { class: "btn outlined tap-btn crv-btn", type: "button", "data-k": "crv-hold", disabled: busy, text: TX("chat.crv.hold"), onclick: () => crvRun(item, "hold", "chat.crv.toast_held", items) })));
@@ -189,9 +230,16 @@ function crvNavNode(items) {
 }
 
 function crvWarnNode(item) {
-  return Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length
-    ? el("div", { class: "crv-warn", role: "alert", text: item.draft.attachIssues.join(" · ") })
-    : null;
+  const lines = [];
+  const s = item.send;
+  if (s && (s.state === "failed" || s.state === "unsure")) {
+    const why = s.reason && s.reason.text ? s.reason.text : "";
+    lines.push(s.state === "failed"
+      ? (s.auto && s.safeToAuto ? `${TX("reply.failed", { why })} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` : TX("reply.failed", { why }))
+      : `${TX("reply.unsure")}${why ? ` · ${why}` : ""} · ${TX("reply.no_auto")}`);
+  }
+  if (Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length) lines.push(item.draft.attachIssues.join(" · "));
+  return lines.length ? el("div", { class: "crv-warn", role: "alert", text: lines.join("\n") }) : null;
 }
 
 function crvTabsNode(isDraft, setTab) {
@@ -354,7 +402,7 @@ function crvSync(force) {
   CRV.pane.hidden = mobile;
   CRV.sheet.hidden = !mobile;
   const os = orgSt(item.ref);
-  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.text, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), os.load]);
+  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.text, item.send ? [item.send.state, item.send.reason && item.send.reason.text, item.send.actions] : null, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), os.load]);
   if (!force && sig === CRV.sig) return;
   CRV.sig = sig;
   if (mobile) crvMobilePaint(item, idx, items);

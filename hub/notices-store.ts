@@ -23,7 +23,7 @@ import { snapshotResults } from "./files.ts";
 import { type ResultFile, type ResultLink, resultFiles, resultLinks } from "./result-refs.ts";
 import { broadcast, summary } from "./notices-read.ts";
 import { QUIET_MS, awaitingReply, isViewing, ownerWroteAt, quietReplies, viewers } from "./notices-viewing.ts";
-import { decisionsOf, expiresAtOf, holds, cardKindOf, noteDroppedIds, plainCard, sending } from "./notices-decisions.ts";
+import { decisionsOf, expiresAtOf, fixLegacySendCards, holds, cardKindOf, noteDroppedIds, plainCard, sending } from "./notices-decisions.ts";
 import { askedAgain, moreMatches, optionsOf, sameQuestion, withAskedLine } from "./notices-repeat.ts";
 import { worklogKind } from "./worklog-kind.ts";
 import { en } from "./i18n-en.ts";
@@ -638,7 +638,7 @@ function upgradeMessages(nowMs = Date.now()): number {
 export function reconcileStored(): void {
 	replaying = true;
 	try {
-		const redrawn = rerenderPending() + upgradeMessages();
+		const redrawn = rerenderPending() + upgradeMessages() + fixLegacySendCards(items, i => settleDecision(i, "", now(), true));
 		// An open question stored without options (made before ask-options.ts) gets them by the same rule, in memory only: the file keeps what
 		// was stored until the item changes for another reason.
 		for (const i of items)

@@ -165,13 +165,17 @@ describe("the mail thread of the commenter is kept on the draft (CM-13)", () => 
 		return { engine, calls };
 	}
 
-	test("a mail that arrives after the first check is matched when the reply is revised, and the draft carries the link", async () => {
+	test("a wording-only revise reuses previous mailMatch notes without re-searching, while an explicit mail revise re-searches and links an arriving mail", async () => {
 		const { engine, calls } = matching([notFound, lines("안 보냄")]);
 		await engine.collect({ force: true });
 		const first = await engine.makeDraft(commentId("youtube", "c1"));
 		if (!first.ok) throw new Error(first.reason);
 		expect(first.draft.mailThread).toBeUndefined();
-		const revised = await engine.revise(first.draft.code, "더 짧게");
+		const wording = await engine.revise(first.draft.code, "더 짧게");
+		if (!wording.ok) throw new Error(wording.reason);
+		expect(calls).toHaveLength(1);
+		expect(wording.draft.notes).toContain(notFound[0]!);
+		const revised = await engine.revise(wording.draft.code, "메일 다시 확인해서 고쳐 줘");
 		if (!revised.ok) throw new Error(revised.reason);
 		expect(calls).toHaveLength(2);
 		expect(revised.draft.mailThread).toEqual({ id: "t1", answered: false });
@@ -184,19 +188,24 @@ describe("the mail thread of the commenter is kept on the draft (CM-13)", () => 
 		const first = await engine.makeDraft(commentId("youtube", "c1"));
 		if (!first.ok) throw new Error(first.reason);
 		expect(first.draft.mailThread).toEqual({ id: "t1", answered: true });
-		const revised = await engine.revise(first.draft.code, "더 짧게");
+		const revised = await engine.revise(first.draft.code, "메일 다시 확인해 줘");
 		if (!revised.ok) throw new Error(revised.reason);
 		expect(calls).toHaveLength(1);
 		expect(revised.draft.mailThread).toEqual({ id: "t1", answered: true });
 		expect(revised.draft.notes).toContain(lines("보냄")[0]!);
 	});
 
-	test("a thread still waiting for his answer is looked at again, so a later answer shows", async () => {
+	test("a thread still waiting for his answer is reused on wording revise and re-checked when the change mentions mail", async () => {
 		const { engine, calls } = matching([lines("안 보냄"), lines("보냄")]);
 		await engine.collect({ force: true });
 		const first = await engine.makeDraft(commentId("youtube", "c1"));
 		if (!first.ok) throw new Error(first.reason);
-		const revised = await engine.revise(first.draft.code, "더 짧게");
+		const wording = await engine.revise(first.draft.code, "더 짧게");
+		if (!wording.ok) throw new Error(wording.reason);
+		expect(calls).toHaveLength(1);
+		expect(wording.draft.mailThread).toEqual({ id: "t1", answered: false });
+		expect(wording.draft.notes).toContain(lines("안 보냄")[0]!);
+		const revised = await engine.revise(wording.draft.code, "메일 답장 여부 다시 확인해 줘");
 		if (!revised.ok) throw new Error(revised.reason);
 		expect(calls).toHaveLength(2);
 		expect(revised.draft.mailThread).toEqual({ id: "t1", answered: true });
@@ -207,7 +216,7 @@ describe("the mail thread of the commenter is kept on the draft (CM-13)", () => 
 		await engine.collect({ force: true });
 		const first = await engine.makeDraft(commentId("youtube", "c1"));
 		if (!first.ok) throw new Error(first.reason);
-		const revised = await engine.revise(first.draft.code, "더 짧게");
+		const revised = await engine.revise(first.draft.code, "메일 확인해서 고쳐 줘");
 		if (!revised.ok) throw new Error(revised.reason);
 		expect(calls).toHaveLength(2);
 		expect(revised.draft.mailThread).toEqual({ id: "t1", answered: false });

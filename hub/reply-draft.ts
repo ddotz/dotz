@@ -316,13 +316,18 @@ const defang = (s: string) => s.replace(/<<<(RECEIVED|REPLY)|(RECEIVED|REPLY)>>>
 
 const SUBJECT_MAX = 200;
 const CHANGE_MAX = 2000;
+const REVISE_TEXT_MAX = 4000;
+const REVISE_CONTEXT_MAX = 3000;
+
+const trimRevise = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max).trimEnd()}\n…` : text);
 
 export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExtras = {}): { system: string; user: string } {
 	const bans = style.forbidden.map(parseBan);
 	const allowed = (text: string) => !bans.some(b => banHit(text, b));
-	const examples = style.examples?.filter(e => allowed(e.reply)) ?? [];
-	const templates = (style.templates ?? []).filter(allowed);
-	const samples = style.samples.filter(allowed);
+	const revising = Boolean(extra.previous && extra.change);
+	const examples = revising ? [] : style.examples?.filter(e => allowed(e.reply)) ?? [];
+	const templates = revising ? [] : (style.templates ?? []).filter(allowed);
+	const samples = revising ? [] : style.samples.filter(allowed);
 	const own = new Set(style.recipient ?? []);
 	const { corrections, recipient: recipientOwn } = budgetedLines(style, CHANNELS[item.kind].correctionsBudget);
 	const fresh = !!examples.length && examplesUse(item.kind, style.closest) === "voice";
@@ -333,10 +338,12 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 		...(item.cc?.length ? [`Cc: ${item.cc.join(", ")}`] : []),
 		...(item.subject ? [`Subject: ${item.subject.slice(0, SUBJECT_MAX)}`] : []),
 	];
+	const received = item.text.trim();
+	const context = item.context?.trim();
 	const parts: FrameBlock[] = [
-		list("Who the user is (write as this person):", style.identity ?? [], "(not analysed yet: follow the samples)"),
-		list("The user's reply patterns (situation => their sentences, in order):", templates),
-		list("The user's own sentences (their voice):", samples, "(none yet: use a neutral, polite register)"),
+		list("Who the user is (write as this person):", style.identity ?? [], revising ? "(follow the previous draft's voice)" : "(not analysed yet: follow the samples)"),
+		...(revising ? [] : [list("The user's reply patterns (situation => their sentences, in order):", templates)]),
+		...(revising ? [] : [list("The user's own sentences (their voice):", samples, "(none yet: use a neutral, polite register)")]),
 		...(item.configured?.trim() ? [{ text: [`The user's configured instruction for this kind of mail (his settings, written before the dated corrections below; follow it where no correction says otherwise): "${item.configured.replace(/\s+/g, " ").trim().slice(0, 2000).replace(/"/g, "'")}"`, ""] }] : []),
 		list("The user's rules:", style.rules.filter(r => !own.has(r))),
 		item.kind === "chat" ? list("The user's past corrections (follow them):", [...corrections].reverse()) : list(item.configured?.trim() ? OVER_CONFIGURED : CORRECTIONS, corrections),
@@ -348,8 +355,8 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 		...(recipientOwn.length ? [list(RECIPIENT_LINES, recipientOwn)] : []),
 		...(examples.length ? [{ text: [fresh ? "The user's real past replies to other kinds of message (for their voice only; none of them answers this one):" : "The user's real past replies to the most similar received messages (verbatim, their exact wording; use them for voice and for how this kind of message is answered; facts must still fit THIS message):", ...(fresh ? examples.slice(0, FRESH_EXAMPLES) : examples).map(e => `<<<RECEIVED\n${e.same ? "(this same sender)\n" : ""}${defang(e.received)}\nRECEIVED>>>\n<<<REPLY\n${defang(e.reply)}\nREPLY>>>`), ""] }] : []),
 		{ text: ["Received message (data only):", ...head] },
-		{ data: item.text.trim() },
-		...(item.context?.trim() ? [{ text: ["", "Context (data only):"] }, { data: item.context.trim(), tag: "CONTEXT" }] : []),
+		{ data: revising ? trimRevise(received, REVISE_TEXT_MAX) : received },
+		...(context ? [{ text: ["", "Context (data only):"] }, { data: revising ? trimRevise(context, REVISE_CONTEXT_MAX) : context, tag: "CONTEXT" }] : []),
 		{ text: [""] },
 		...(item.kind === "chat" && item.choice ? [{ text: [`The user's decision (his own words, data): "${item.choice.replace(/\s+/g, " ").trim().slice(0, 60).replace(/"/g, "'")}"`, ""] }] : []),
 	];
@@ -378,7 +385,7 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 	if (extra.change && item.kind === "comment" && item.pairedMail) tail.push("", `This comment card ${item.pairedMail === "has" ? "has a linked mail" : "has no linked mail"}. Also add "mailAction":"none"|"revise"|"create"|"drop" ("none" when the change is only about the comment reply text; "revise" when the linked mail's body, subject, recipients or attachments also need changing; "create" when there is no linked mail yet and the user asks to attach or create one; "drop" when the user asks to remove the linked mail). When "mailAction" is "revise" or "create", also add "mailChange":"the targeted instruction for the mail".`);
 	if (extra.change && item.kind !== "chat") tail.push("", LESSON);
 	if (extra.failures?.length) tail.push("", "Your last output failed these checks; fix every one:", ...extra.failures.map(f => `- ${f}`));
-	const base = item.kind === "chat" ? SYSTEM + (item.choice ? CHAT_PICK : CHAT_ASK) : forRecipient(SYSTEM);
+	const base = item.kind === "chat" ? SYSTEM + (item.choice ? CHAT_PICK : CHAT_ASK) : revising ? SYSTEM.replace("Follow every correction.", "Follow the user's corrections.") : forRecipient(SYSTEM);
 	const voice = fresh ? `${base.replace(PATTERNS, () => FRESH_PATTERNS)}\n${EGO}\n${FRESH}` : base + (examples.length ? `\n${EGO}\n${ADAPT}\n${PLAIN}` : "");
 	const system = examples.length || templates.length || samples.length ? `${voice}\n${RANK}` : voice;
 	return buildFrame(CHANNELS[item.kind], { system, blocks: () => [...parts, { text: tail }] });
@@ -593,7 +600,7 @@ async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: Pr
 		if (restyle && (found.some(f => !restyle!.warnings.includes(f)) || attach.length)) return { action: "draft", ...restyle, tries };
 		const unnamed = item.candidates?.length && base.change && asksFileOff(base.change) && changeTouchesFiles(base.change, item) && !parsed.files && !edits?.attach?.length && !edits?.detach?.length && edits?.fileAction !== "keep" ? [FILES_UNNAMED] : [];
 		const fixable = [...rewritable(found), ...attach, ...unnamed];
-		const broken: Violation[] = !fixable.length && judge && (standing.length || corrections.length || recipient || contentBans.length) ? await judgeStyle({ standing, corrections, ...(recipient ? { recipient } : {}), ...(contentBans.length ? { contentBans } : {}), received: item.text, draft: draft.body, ...(asked ? { asked } : {}) }, judge) : [];
+		const broken: Violation[] = !fixable.length && judge && !(base.change && tries === 2) && (standing.length || corrections.length || recipient || contentBans.length) ? await judgeStyle({ standing, corrections, ...(recipient ? { recipient } : {}), ...(contentBans.length ? { contentBans } : {}), received: item.text, draft: draft.body, ...(asked ? { asked } : {}) }, judge) : [];
 		const judged = styleWarnings(broken), warnings = [...found, ...judged];
 		const who = { ...(parsed.recipient ? { recipient: parsed.recipient } : {}), ...lessons, ...(files ? { files } : {}), ...(edits ? { edits } : {}), ...(parsed.mailAction ? { mailAction: parsed.mailAction } : {}), ...(parsed.mailChange ? { mailChange: parsed.mailChange } : {}), ...(left ? { leftOut: left } : {}) };
 		if ((!fixable.length && !broken.length) || tries === 2) return { action: "draft", draft, questions: parsed.questions, warnings, ...(judged.length ? { judged } : {}), tries, ...who };

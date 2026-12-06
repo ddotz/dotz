@@ -243,7 +243,7 @@ function rqSheetPaint(found) {
   const sig = JSON.stringify([r.key, r.state, r.why]);
   if (sig === RQ.shSig) return;
   RQ.shSig = sig;
-  const body = el("div", { class: "rq-sb" }, r.why && r.state !== "sent" ? el("div", { class: "note rq-why", role: "note", text: r.why }) : null, rqItemCard(r.it, { lead: true })), old = h.box.querySelector(".rq-sb");
+  const body = el("div", { class: "rq-sb" }, r.why && r.state !== "sent" ? el("div", { class: "note rq-why", role: "note", text: r.why }) : null, rqItemCard(r.it, { lead: true, open: true, split: true, full: true, parts: { split: true, full: true } })), old = h.box.querySelector(".rq-sb");
   if (!h.box.querySelector(".fs-hd")) h.box.append(fsHead([el("div", { class: "fs-t", text: TX("decision.check_reply") })], { close: () => h.close() }));
   if (old) { const top = old.scrollTop; old.replaceWith(body); body.scrollTop = top; } else h.box.append(body);   // a redraw keeps the place in a long draft
 }

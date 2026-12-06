@@ -70,15 +70,21 @@ async function openAt(width: number) {
 	await h.waitFor(`TQ.h && document.querySelector("${CARD}")`);
 	return { view, ...h };
 }
-const shown = `(() => { const c = document.querySelector("${CARD}"), og = c.querySelector(".rq-og"), pane = c.querySelector(".rq-og-wrap .od-pane"), body = c.querySelector(".rq-body"), more = c.querySelector(".rq-more"), f = c.querySelector(".mb-frame");
-	return { ref: c.dataset.ref, og: og && og.getAttribute("aria-expanded"), pane: !!pane && !pane.hidden, clamp: body.classList.contains("clamp"), more: more && more.getAttribute("aria-expanded"),
+const shown = `(() => { const c = document.querySelector("${CARD}"), cmp = c.querySelector(".rq-cmp"), origCol = c.querySelector(".rq-col-orig"), draftCol = c.querySelector(".rq-col-draft"), og = c.querySelector(".rq-og"), pane = c.querySelector(".rq-og-wrap .od-pane"), body = c.querySelector(".rq-body"), more = c.querySelector(".rq-more"), f = c.querySelector(".mb-frame");
+	const origRect = origCol && origCol.getBoundingClientRect(), draftRect = draftCol && draftCol.getBoundingClientRect();
+	const paneStyle = pane ? getComputedStyle(pane) : null;
+	return { ref: c.dataset.ref, split: c.classList.contains("rq-split"), cmp: !!cmp, origCol: !!origCol, draftCol: !!draftCol,
+		sideBySide: !!(origRect && draftRect && draftRect.left >= origRect.right - 1),
+		stacked: !!(origRect && draftRect && draftRect.top >= origRect.bottom - 1),
+		og: !!og, pane: !!pane && !pane.hidden, paneOv: paneStyle ? paneStyle.overflowY : "", paneMaxH: paneStyle ? paneStyle.maxHeight : "",
+		clamp: body.classList.contains("clamp"), more: !!more,
 		full: body.scrollHeight <= body.clientHeight + 1, frame: f ? f.offsetHeight : 0, inline: !!f && f.srcdoc.includes('src="data:image/png'), remote: !!f && f.srcdoc.includes('/api/remote-'), note: (c.querySelector(".mb-note") || { textContent: "" }).textContent }; })()`;
 const framed = `(() => { const f = document.querySelector("${CARD} .mb-frame"); return !!f && f.offsetHeight > 150 && f.srcdoc.includes("/api/remote-"); })()`;
 
 for (const width of [390, 1280]) {
 	describe(`빠른 처리 at ${width}px`, async () => {
 		const { view, waitFor, ev, run } = await openAt(width);
-		test("the card opens whole: the original and the whole draft show without a tap, and the mail's own and remote pictures load in it", async () => {
+		test("the card opens side-by-side on desktop (stacked on mobile) with unfolded original & draft, no 펼치기 clamp, and no nested scroll", async () => {
 			const loaded = await waitFor(framed, 8_000).then(() => true, () => false);
 			if (SHOTS) {
 				await waitFor(`document.getAnimations().every(a => a.playState !== "running")`);
@@ -90,23 +96,22 @@ for (const width of [390, 1280]) {
 				await run(`document.querySelector(".tq-body").scrollTop = 0`);
 			}
 			expect(loaded).toBe(true);
-			expect(await ev(shown)).toMatchObject({ ref: "ROPEN1", og: "true", pane: true, clamp: false, more: "true", full: true, inline: true, remote: true, note: "바깥 이미지를 보고 있어요" });
+			expect(await ev(shown)).toMatchObject({
+				ref: "ROPEN1", split: true, cmp: true, origCol: true, draftCol: true,
+				sideBySide: width >= 1024, stacked: width < 1024,
+				og: false, pane: true, paneOv: "visible", paneMaxH: "none",
+				clamp: false, more: false, full: true, inline: true, remote: true, note: "바깥 이미지를 보고 있어요",
+			});
 			expect(hits).toContain("/api/remote-1.png");
 		}, 30_000);
 		if (width === 1280) {
-			test("the next card's original and pictures are fetched while this one is read, so → shows it whole", async () => {
+			test("the next card's original and pictures are fetched while this one is read, so → shows it whole side-by-side", async () => {
 				await Promise.all(["/api/drafts/ROPEN2/original", "/api/mail/org-2/body", "/api/mail/org-2/img", "/api/remote-2.png"].map(requested));
 				await run(`document.body.focus(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))`);
 				await waitFor(`document.querySelector("${CARD}").dataset.ref === "ROPEN2"`);
 				await waitFor(framed);
-				expect(await ev(shown)).toMatchObject({ ref: "ROPEN2", og: "true", pane: true, clamp: false, more: "true" });
+				expect(await ev(shown)).toMatchObject({ ref: "ROPEN2", split: true, cmp: true, sideBySide: true, og: false, pane: true, paneOv: "visible", clamp: false, more: false, full: true });
 			}, 30_000);
-			test("원문 숨기기 and 접기 still fold the card, and a repaint keeps them folded", async () => {
-				await run(`document.querySelector("${CARD} .rq-og").click(); document.querySelector("${CARD} .rq-more").click()`);
-				expect(await ev(shown)).toMatchObject({ og: "false", pane: false, clamp: true, more: "false" });
-				await run(`tqPaint()`);
-				expect(await ev(shown)).toMatchObject({ og: "false", pane: false, clamp: true, more: "false" });
-			});
 		}
 	});
 }

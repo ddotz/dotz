@@ -80,7 +80,8 @@ describe("one rule bundle for every mail path", () => {
 		const made = await composeOf(link, (await link.write!(spec))!);
 		if (!made.ok) throw new Error(made.reason);
 		expect((await link.revise(made.id, "더 짧게")).ok).toBe(true);
-		expect({ prompt: prompted(model.calls[2]!), check: checked(model.calls[3]!.user) }).toEqual({ prompt: SEEN, check: FULL });
+		// Revise omits bulky past-reply examples (previous draft carries the voice) while keeping all bans and configured instructions.
+		expect({ prompt: prompted(model.calls[2]!), check: checked(model.calls[3]!.user) }).toEqual({ prompt: { ...SEEN, example: false }, check: FULL });
 	});
 	test("compose check: the same bans, kept on the draft for the card and the gate", async () => {
 		const made = await composeOf(riding().link, BAD);

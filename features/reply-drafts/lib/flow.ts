@@ -199,6 +199,7 @@ const CANNOT = /못|없|불가|can'?not|can'?t|unable|not able|no access|don'?t 
 export const claimsNoFile = (q: string): boolean => fileWord().test(q) && CANNOT.test(q);
 // The owner's change is about the files of the draft (not its wording): the model then chooses the files again.
 const fileChange = withFileWords(({ document, audio }) => new RegExp(`${FILE_WORD}|음원|자료|사진${document}${audio}`, "i"));
+const FILE_MENTION = /문서|가사|영상|pdf|mp3|wav/i;
 const ADDS_FILE = /붙[여이]|동봉|(?:같이|함께)\s*(?:보내|넣)/;
 type Revision = { lib: LibraryFile[]; names: string[]; hasFolder: boolean; changeHits: boolean };
 
@@ -406,7 +407,7 @@ export async function stageForReply(rec: DraftRec, deps: FlowDeps, files?: Promi
 // A revised draft looks for files again with the same library pick (the first one ran before the words existed): when the owner's change names a file,
 // those matches are added; else when the draft asks for a file or promises one and none is staged, the mail's own pick runs. Files already on the draft
 // (the owner's own, or an earlier pick) stay. Returns why a matched file is not on the draft.
-async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps, choice?: { rev: Revision; chosen: string[]; detached?: string[]; delta?: boolean }): Promise<string[]> {
+async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps, choice?: { rev: Revision; chosen: string[]; detached?: string[]; delta?: boolean }, skipLibraryScan = false): Promise<string[]> {
 	if (rec.kind !== "mail" || !canAttach(rec.source)) return [];
 	if (choice) {
 		const have = stagedFiles(rec.id);
@@ -428,6 +429,7 @@ async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps,
 		}
 		return failed;
 	}
+	if (skipLibraryScan) return [];
 	const roots = await attachFolders(rec);
 	if (!roots.length) return [];
 	const have = () => new Set(stagedFiles(rec.id).map(f => f.name));
@@ -467,7 +469,13 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	// The words are rewritten knowing which files ride on the draft now.
 	const held = stagedFiles(old.id).map(f => f.name);
 	const before = heldAndWanted(old);
-	const rev = await revisionCandidates(old, change);
+	const mentionsHeld = held.some(h => {
+		const stem = h.replace(/\.[^.]+$/, "").toLowerCase();
+		return stem.length >= 2 && change.toLowerCase().includes(stem);
+	});
+	const hasMissingFile = !held.length && (Boolean(old.libraryMiss) || claimsAttachment(ownClaimText(old.subject, old.body)));
+	const wantsCandidates = fileChange().test(change) || FILE_MENTION.test(change) || ADDS_FILE.test(change) || asksFileOff(change) || mentionsHeld || hasMissingFile;
+	const rev = wantsCandidates ? await revisionCandidates(old, change) : undefined;
 	const asked = old.request === undefined ? old.item : { ...old.item, text: old.request };
 	const item = rev
 		? { ...asked, ...(held.length ? { files: held } : {}), ...(rev.names.length ? { candidates: rev.names } : {}), ...(rev.hasFolder ? { librarySearched: true } : {}) }
@@ -475,7 +483,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 			? { ...asked, files: held }
 			: asked;
 	const rules = draftRules(old, asked);
-	const r = await reviseReply(item, await rules.examples(), { to: old.to, ...(old.cc?.length ? { cc: old.cc } : {}), subject: old.subject, body: old.body }, opts.ask ?? change, callOf(traced, old.item, old.ref, "revise"), judgeOf(traced, old.item, old.ref));
+	const r = await reviseReply(item, rules.style(), { to: old.to, ...(old.cc?.length ? { cc: old.cc } : {}), subject: old.subject, body: old.body }, opts.ask ?? change, callOf(traced, old.item, old.ref, "revise"));
 	if (r.action === "skip") return { ok: false, text: `고친 초안을 만들지 못했어요: ${r.reason}` };
 	const rec = toRec(old.item, { ...(old.box && old.instance ? { box: old.box, instance: old.instance } : {}), source: old.source, mailId: old.mailId, ref: old.ref, ...(old.account ? { account: old.account } : {}), ...(old.origAttachments ? { origAttachments: old.origAttachments } : {}) }, r, [...old.changes, change], traced);
 	if (r.edits?.subject) {
@@ -503,6 +511,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 		rec.ownerRecipients = true;
 	} else if (kept.cc?.length) rec.cc = kept.cc;
 	rec.replaces = old.id;
+	if (!rec.recipient && old.recipient) rec.recipient = old.recipient;
 	if (old.brief) rec.brief = old.brief;
 	if (kept.mode) rec.mode = kept.mode;
 	if (old.asksFile) rec.asksFile = true;
@@ -517,7 +526,9 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	const explicitDelta = !!(r.edits?.attach?.length || r.edits?.detach?.length);
 	const wantsFileEdit = explicitDelta || fileChange().test(change) || ADDS_FILE.test(change) || Boolean(rev?.changeHits && (asksFileOff(change) || r.files));
 	const fileChoice = rev && r.files && wantsFileEdit ? { rev, chosen: r.files, ...(explicitDelta ? { delta: true, detached: r.edits?.detach } : {}) } : undefined;
-	const notStaged = await restageForRevision(rec, change, traced, fileChoice).catch(e => [(e as Error).message]);
+	const newlyClaims = !stagedFiles(rec.id).length && claimsAttachment(ownClaimText(rec.subject, rec.body)) && !claimsAttachment(ownClaimText(old.subject, old.body));
+	const skipLibraryScan = !fileChoice && !wantsCandidates && !newlyClaims;
+	const notStaged = await restageForRevision(rec, change, traced, fileChoice, skipLibraryScan).catch(e => [(e as Error).message]);
 	if (r.edits?.missingFiles?.length) notStaged.push(`첨부 파일 폴더에서 찾지 못했어요: ${r.edits.missingFiles.join(", ")}`);
 	// The change asked for other files and none came: the card says so instead of a rewritten body that only promises them.
 	if (rec.kind === "mail" && canAttach(rec.source) && (fileChange().test(change) || !!r.edits?.missingFiles?.length) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && asksFileOff(change) ? { fileChangeWhy: "undecided" } : (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" });

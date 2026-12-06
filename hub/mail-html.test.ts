@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { HUB_TOKEN } from "./config.ts";
 import { mailByKey, postMail, type MailDeps } from "./mail.ts";
-import { sanitizeMailHtml } from "./mailhtml.ts";
+import { cleanStyle, sanitizeMailHtml } from "./mailhtml.ts";
 import { makeRoute } from "./routes.ts";
 
 const events: Record<string, any>[] = [];
@@ -56,4 +56,16 @@ test("a mail without HTML, an unknown key and a traversal key have no body route
 test("an HTML body that is only markup noise is not kept", async () => {
 	const r = await postMail({ source: "fixture", id: "html-empty", subject: "빈 HTML", html: "<script>1</script><style>a{}</style>" }, deps);
 	expect(mailByKey(r.key)!.html).toBeUndefined();
+});
+
+test("cleanStyle and sanitizeMailHtml strip overflow, overflow-y and max-height from quoted blocks while keeping safe styles", async () => {
+	expect(cleanStyle("overflow-y: auto; max-height: 220px; color: #333; border-left: 2px solid #ccc")).toBe("color: #333; border-left: 2px solid #ccc");
+	expect(cleanStyle("overflow: scroll; overflow-x: auto; overflow-wrap: break-word; line-height: 1.5")).toBe("overflow-x: auto; overflow-wrap: break-word; line-height: 1.5");
+	expect(cleanStyle("max-height: 300px")).toBe("");
+	const html = `<blockquote style="overflow-y:auto;max-height:200px;color:#555"><div style="overflow:auto;padding-left:8px">이전 메일 원문</div></blockquote>`;
+	const out = await sanitizeMailHtml(html);
+	expect(out).not.toMatch(/overflow-y|overflow\s*:|max-height/i);
+	expect(out).toContain("color:#555");
+	expect(out).toContain("padding-left:8px");
+	expect(out).toContain("이전 메일 원문");
 });

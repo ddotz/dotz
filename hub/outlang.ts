@@ -234,8 +234,8 @@ function oneshotCwd(): string {
 	return dir;
 }
 
-const AGY_WARM_MAX = 3;
-const AGY_WARM_IDLE_MS = 180_000;
+const AGY_WARM_MAX = 5;
+const AGY_WARM_IDLE_MS = 900_000;
 
 type AgyRpcMsg = {
 	id?: number;

@@ -1,9 +1,10 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { parseDraftApproval } from "../../../hub/draft-approval.ts";
 import { askText, reviseDraft } from "../lib/flow.ts";
+import * as library from "../lib/library.ts";
 import { sendWith } from "../lib/senders.ts";
 import { addStagedFile, removeStagedFile, stagedFiles } from "../lib/staged.ts";
 import { paths } from "../lib/settings.ts";
@@ -90,6 +91,26 @@ describe("the files of a draft stay on it", () => {
 		addStagedFile(first.id, join(lib, "점검보고서.pdf"));
 		const step = await reviseDraft(first.id, "점수표 설명 문구를 더 공손하게", { call: fakeModel([j({ action: "draft", reason: "r", to: "kim@example.com", subject: "Re: 점검 결과", body: "점검보고서 보내드립니다.", questions: [] })]).call }, { learn: false });
 		expect(stagedFiles(step.id!).map(f => f.name)).toEqual(["점검보고서.pdf"]);
+	});
+
+	test("wording-only 고치기 skips scanning the attachment library folder", async () => {
+		enable(env, { attachFolders: { mail: lib } });
+		const first = rec();
+		addDraft(first);
+		addStagedFile(first.id, join(lib, "점검보고서.pdf"));
+		const scan = spyOn(library, "listLibraries");
+		try {
+			const model = fakeModel([j({ action: "draft", reason: "shorter", to: "kim@example.com", subject: "Re: 점검 결과", body: "점검보고서 보내드립니다.", questions: [] })]);
+			const step = await reviseDraft(first.id, "더 짧게", { call: model.call }, { learn: false });
+			expect(step.ok).toBe(true);
+			expect(scan).toHaveBeenCalledTimes(0);
+			// No library scan -> unattached library candidate "점수표.csv" is never listed in the prompt.
+			expect(model.calls[0]!.user).not.toContain('"점수표.csv"');
+			expect(model.calls[0]!.user).toContain('"점검보고서.pdf"');
+			expect(stagedFiles(step.id!).map(f => f.name)).toEqual(["점검보고서.pdf"]);
+		} finally {
+			scan.mockRestore();
+		}
 	});
 
 	test("a file is gone only when the owner takes it off, and the card follows", () => {

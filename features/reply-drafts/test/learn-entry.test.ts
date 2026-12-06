@@ -74,7 +74,7 @@ async function reviseOnCard(lesson: Lesson, learning: ReplyDeps["learning"], ada
 	const actions = createReplyActions({ adapters: [base], sender, recordPick: () => undefined, learning, cards: { open: () => [], replace: () => undefined, rewrite: () => undefined, repost: async () => undefined, close: () => undefined }, toBot: async () => undefined, emit: () => undefined, log: () => undefined });
 	expect((await actions.act({ ref, action: "revise", change: CHANGE }, { surface: "web", login: "me" })).status).toBe(202);
 	await actions.idle();
-	return { headline: asks[0], item: await actions.view(`${ref}-2`) };
+	return { headline: asks.at(-1), item: await actions.view(`${ref}-2`) };
 }
 
 test("a revise on the card ends visibly, remembered or once, whatever the model proposed or failed to", async () => {
@@ -212,7 +212,7 @@ async function reviseWith(a: ReplyAdapter, ref: string, part?: "mail"): Promise<
 	expect((await actions.act({ ref, action: "revise", change: CHANGE, ...(part ? { part } : {}) }, { surface: "web", login: "me" })).status).toBe(202);
 	await actions.idle();
 	await learningSettled();
-	return asks[0];
+	return asks.at(-1);
 }
 
 const youtube: SourceConfig = { key: "youtube", kind: "youtube", label: "유튜브 댓글", watch: ["*"], autoDraft: false };

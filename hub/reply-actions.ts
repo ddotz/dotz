@@ -105,6 +105,38 @@ function sendAction(input: ActInput): keyof typeof SEND_LABEL {
 	return input.asIs ? "send-as-is" : "send";
 }
 
+/** Runs revise learning in the background after the revised draft is already shown, then updates the card headline and emits a follow-up event. */
+function runReviseLearning(
+	c: { deps: ReplyDeps; itemOf: (v: DraftView) => ReplyItem; running: Set<Promise<void>> },
+	a: ReplyAdapter,
+	ref: string,
+	lesson: NonNullable<Extract<Awaited<ReturnType<ReplyAdapter["revise"]>>, { ok: true }>["lesson"]>,
+	fallback: DraftView | undefined,
+	drawn: boolean,
+): void {
+	const learnRun = (async () => {
+		try {
+			const taught = await c.deps.learning.learn({ source: "revise", ref, ...lesson });
+			if (!taught) return;
+			const latest = (await a.get(ref)) ?? fallback;
+			if (drawn && (!latest || latest.draft.state === "pending")) {
+				try {
+					const text = await a.ask(ref, `고친 초안이에요. ${taught.text}`);
+					if (text) c.deps.cards.rewrite(ref, text, latest && approvalHash(latest));
+				} catch (e) {
+					c.deps.log(`reply ${ref}: card headline update after learning failed: ${(e as Error).message}`);
+				}
+			}
+			c.deps.emit({ kind: "reply", ref, ...(latest ? { item: c.itemOf(latest) } : {}) });
+		} catch (e) {
+			c.deps.log(`reply learning for ${ref} failed: ${(e as Error).message}`);
+		}
+	})().finally(() => {
+		c.running.delete(learnRun);
+	});
+	c.running.add(learnRun);
+}
+
 /** The cards of `ref` show the version the store holds now, and keep its hash (a pick from one of them is checked against it). */
 async function redraw(deps: ReplyDeps, a: ReplyAdapter, ref: string, now: DraftView | undefined, headline?: string) {
 	const text = await a.ask(ref, headline ?? deps.learning.shown(ref)?.text);
@@ -305,10 +337,10 @@ export function createReplyActions(deps: ReplyDeps) {
 		}
 		const moved = r.ref !== view.ref;
 		if (moved) revising.add(r.ref);
-		const [next, taught] = await Promise.all([a.get(r.ref), r.lesson ? deps.learning.learn({ source: "revise", ref: r.ref, ...r.lesson }).catch(e => (deps.log(`reply learning for ${r.ref} failed: ${(e as Error).message}`), undefined)) : undefined]);
+		const next = await a.get(r.ref);
 		let drawn = true;
 		try {
-			const text = await a.ask(r.ref, taught ? `고친 초안이에요. ${taught.text}` : undefined);
+			const text = await a.ask(r.ref);
 			if (text && !moved) deps.cards.rewrite(view.ref, text, next && approvalHash(next));
 			else if (text) deps.cards.replace(view.ref, r.ref, text, next && approvalHash(next));
 		} catch (e) {
@@ -320,7 +352,9 @@ export function createReplyActions(deps: ReplyDeps) {
 		} finally {
 			if (moved) revising.delete(r.ref);
 		}
+		if (!moved) revising.delete(view.ref);
 		if (drawn) deps.emit({ kind: "reply", ref: view.ref, ...(moved ? { next: r.ref } : {}), ...(next ? { item: itemOf(next) } : {}) });
+		if (r.lesson) runReviseLearning({ deps, itemOf, running }, a, r.ref, r.lesson, next, drawn);
 	}
 
 	/** A draft that can still change: no revise replacing it, pending, with no send waiting, running or unsure. */

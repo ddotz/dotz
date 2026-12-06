@@ -128,7 +128,8 @@
 .dc-dr-h { display: flex; gap: var(--sp-2); font-size: 13px; line-height: 20px; }
 .dc-dr-k { flex: none; color: var(--fg-3); }
 .dc-dr-v { min-width: 0; color: var(--fg); font-weight: 500; }
-.dc-dr-b { max-height: min(22dvh, 180px); margin-top: var(--sp-05); overflow-y: auto; overscroll-behavior: contain; color: var(--fg); font-size: 14px; line-height: 22px; white-space: pre-wrap; }
+.dc-dr-b { max-height: none; margin-top: var(--sp-05); overflow: visible; overscroll-behavior: auto; color: var(--fg); font-size: 14px; line-height: 22px; white-space: pre-wrap; }
+.dc-body .dc-dr-b { max-height: none; overflow: visible; overscroll-behavior: auto; }
 .dc-edit { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); }
 .dc-ctx { display: flex; align-items: flex-start; gap: var(--sp-2); }
 .dc-ctx .dc-lb { flex: 1; min-width: 0; }

@@ -25,9 +25,9 @@
 .rc-raw > summary::before { content: ""; flex: none; width: 5px; height: 5px; border-right: 1.5px solid var(--fg-2); border-bottom: 1.5px solid var(--fg-2); transform: rotate(-45deg); transition: transform var(--m-fast) var(--m-ease); }
 .rc-raw[open] > summary::before { transform: rotate(45deg); }
 @media (hover: hover) { .rc-raw > summary:hover { background: var(--hover); color: var(--fg); } }
-.rc-rawbody { margin-top: var(--sp-2); padding: var(--sp-3) var(--sp-4); max-height: 60vh; overflow: auto; border-radius: var(--r-ctl); background: var(--layer); color: var(--fg-2); }
+.rc-rawbody { margin-top: var(--sp-2); padding: var(--sp-3) var(--sp-4); max-height: none; overflow: visible; border-radius: var(--r-ctl); background: var(--layer); color: var(--fg-2); }
 .bm.rc .rc-rawbody .md { font-size: 14px; line-height: 22px; }
-.rc-rawbody .md .tbl { background: var(--card); }
+.rc-rawbody .md .tbl { background: var(--card); overflow-x: auto; }
 /* the original of a mail (11-mailbody.js): the HTML frame (white page, auto height, no inner scroll) or the laid-out text */
 .rc-rawbody.own { padding: 0; max-height: none; overflow: visible; background: none; }
 .mb { display: flex; flex-direction: column; gap: var(--sp-15); min-width: 0; }

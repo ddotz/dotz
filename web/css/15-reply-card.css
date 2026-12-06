@@ -16,12 +16,15 @@
 /* 원문: 회색·왼쪽 괘선·두 줄, 길면 원문 보기 (원칙 5: 남의 글은 조용한 인용, 초안과 눈에 띄게 나뉨) */
 .rq-og-wrap { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; margin-top: var(--sp-2); }
 .rq-orig { min-width: 0; max-width: 100%; padding: 0 0 0 var(--sp-3); border-left: 2px solid var(--line-2); color: var(--fg-2); font: 400 13px/19px var(--font); overflow-wrap: anywhere; }
+.rq-orig[hidden] { display: none; }
 .rq-orig .rq-oh { margin-bottom: var(--sp-05); color: var(--fg-3); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
 .rq-orig .rq-ot { display: block; }
 .rq-orig.clamp .rq-ot { --fade: 19px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent); }
 .rq-og { height: 28px; min-height: 0; margin-top: var(--sp-05); padding: 0 var(--sp-1); color: var(--fg-3); font-size: var(--fs-meta); }
 @media (hover: hover) { .rq-og:hover { color: var(--fg); } }
 .rq-og-wrap .rq-op { align-self: stretch; margin-top: var(--sp-2); }   /* the full original (10-reply-card.js rqOrigNode) takes the card's width */
+.rq-og-wrap .od-pane.rq-op, .rq-col-orig .od-pane.rq-op { flex: none; min-height: auto; max-height: none; overflow: visible; overscroll-behavior: auto; padding: var(--sp-1) 0 0; }
+.rq-col-orig .od-pane.rq-op { margin-top: 0; padding: 0; }
 /* 초안: 카드의 본문, 상자 없이 (원칙 1·5) */
 .rq-body { margin-top: var(--sp-2); font: 400 15px/24px var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
 .rq-body.clamp { --fade: 48px; max-height: calc(24px * 6); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent); }
@@ -161,3 +164,17 @@
 .rq-c { min-width: 0; overflow-wrap: anywhere; }
 .rq-list > .rq-c + .rq-c { border-top: 0; }
 .rq-c { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--sp-4); }
+
+/* side-by-side original (left) + unfolded draft (right) for Quick Review and reply detail panes/sheets */
+.rq-split > .rq-hd { padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
+.rq-cmp { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); align-items: start; margin-top: var(--sp-3); }
+.rq-col-orig, .rq-col-draft { display: flex; flex-direction: column; min-width: 0; }
+.rq-col-lb { margin-bottom: var(--sp-15); color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; }
+.rq-col-orig .rq-og-wrap { margin-top: 0; }
+.rq-col-draft > .ra-sub, .rq-col-draft > .dr-recv { margin-top: var(--sp-2); }
+@media (min-width: 1024px) {
+  .fs-card.rq-sheet { width: min(1140px, calc(100% - 48px)); }
+  .rq-cmp { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: var(--sp-5); }
+  .rq-col-orig { border-right: 1px solid var(--line); padding-right: var(--sp-5); }
+  .rq-col-draft { position: sticky; top: 0; }
+}

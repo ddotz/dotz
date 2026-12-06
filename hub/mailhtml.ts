@@ -16,7 +16,7 @@ const ATTRS = new Set(["align", "alt", "bgcolor", "border", "cellpadding", "cell
 const DATA_IMG = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[a-z0-9+/=\s]+$/i;
 const SAFE_LINK = /^(?:https?:|mailto:|tel:)/i;
 
-/** An inline style without anything that loads, runs or covers the page: url() other than data images, expression(), @import, fixed/absolute positioning. */
+/** An inline style without anything that loads, runs, covers the page, or traps nested scrolling: url() other than data images, expression(), @import, fixed/absolute positioning, overflow/overflow-y/max-height. */
 export function cleanStyle(s: string): string {
 	return s
 		.replace(/\/\*[\s\S]*?\*\//g, "")
@@ -24,7 +24,11 @@ export function cleanStyle(s: string): string {
 		.replace(/url\s*\(\s*(['"]?)(data:image\/[a-z+.-]+;base64,[a-z0-9+/=]+)\1\s*\)/gi, (_, _q, d) => `url("${d}")`)
 		.replace(/url\s*\((?!\s*"data:image\/)[^)]*\)/gi, "none")
 		.replace(/expression\s*\(|javascript:|behavior\s*:|-moz-binding\s*:|@import/gi, "x")
-		.replace(/position\s*:\s*(?:fixed|absolute|sticky)/gi, "position:static");
+		.replace(/position\s*:\s*(?:fixed|absolute|sticky)/gi, "position:static")
+		.replace(/(?:^|;)\s*(?:overflow(?:-y)?|max-height)\s*:[^;]*/gi, m => (m.startsWith(";") ? ";" : ""))
+		.replace(/^;+|;+$/g, "")
+		.replace(/;;+/g, ";")
+		.trim();
 }
 
 /** Sanitizes a mail's HTML. `cids` maps a Content-ID (without `cid:`) to the route that serves that attachment. */

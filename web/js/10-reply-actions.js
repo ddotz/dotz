@@ -192,6 +192,59 @@ function raTick() {
   setTimeout(raTick, 1000);
 }
 
+function raCloseOverlays() {
+  while (typeof FS !== "undefined" && FS.length) {
+    const prev = FS.length;
+    FS[FS.length - 1].close(false);
+    if (FS.length >= prev) break;
+  }
+  if (typeof RQ !== "undefined" && RQ.sheet) RQ.sheet.close(false);
+}
+
+function raRelogin(item) {
+  raCloseOverlays();
+  const n = item && item.notice && typeof ntById === "function" ? ntById(item.notice) : null;
+  const loginId = n && typeof ntLoginOf === "function" ? ntLoginOf(n) : "";
+  if (loginId && typeof ntLoginOpen === "function") { ntLoginOpen(loginId); return; }
+  const app = (item && item.app) || "mail";
+  go("monitoring", item && item.pc ? `p:${item.pc.url}|i:${app}` : `i:${app}`);
+}
+
+function raOpenChannel(item) {
+  raCloseOverlays();
+  if (!item) { go("monitoring"); return; }
+  const conv = String(item.conv || ""), pc = item.pc;
+  if (item.kind === "kakao") {
+    const m = /^kakao:(.+)$/.exec(conv), chatId = m ? m[1] : "";
+    go("monitoring", pc ? `p:${pc.url}|${KK_KEY}` : KK_KEY);
+    if (chatId) {
+      if (typeof loadChunk === "function") loadChunk("kakao").then(() => { if (typeof kkOpen === "function") kkOpen(chatId); });
+      else if (typeof kkOpen === "function") kkOpen(chatId);
+    }
+    return;
+  }
+  if (item.kind === "comment") {
+    go("monitoring", pc ? `p:${pc.url}|i:${item.app}` : `i:${item.app}`);
+    return;
+  }
+  if (item.kind === "mail" || item.kind === "webmail") {
+    if (typeof validTarget === "function" && validTarget(conv)) {
+      if (pc && typeof pqBind === "function") pqBind(conv, pc, conv.slice(5));
+      go("monitoring", `c:${conv}`);
+    } else {
+      const app = item.app || "mail";
+      go("monitoring", pc ? `p:${pc.url}|i:${app}` : `i:${app}`);
+    }
+    return;
+  }
+  if (typeof validTarget === "function" && validTarget(conv)) {
+    if (typeof monOwned === "function" && monOwned(conv)) go("monitoring", `c:${conv}`);
+    else go("chat", conv);
+    return;
+  }
+  go("monitoring");
+}
+
 /** The foot of a card whose send the queue holds: the countdown with 되돌리기, sending, sent, or the cause with the server's buttons. A failed send offers 다시 보내기
  *  (그래도 보내기 where the server lists `send_as_is`, the attachment or recipient check having refused it: that one sends it as it is, despite the finding) · 고치기 · 보내지 않기. */
 function rqSendNode(item) {
@@ -208,7 +261,7 @@ function rqSendNode(item) {
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
   if (s.state === "sent") return rqSentNode();
   const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
-  const close = () => btn("close", TX("common.close"), () => {
+  const forget = () => {
     raAct(item, "forget").then(ok => {
       if (!ok || RA.items.get(item.ref)?.send) return;
       const regs = RA.nodes.get(item.ref);
@@ -216,17 +269,28 @@ function rqSendNode(item) {
       for (const reg of [...regs]) { if (reg.node.isConnected) reg.node.remove(); regs.delete(reg); }
       if (!regs.size) RA.nodes.delete(item.ref);
     });
-  });
+  };
+  const close = () => btn("close", TX("common.close"), forget);
   if (s.state === "failed" && s.auto && s.safeToAuto) return el("div", { class: "rq-send failed auto", role: "status" }, el("span", { text: `${why} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` }), el("div", { class: "dr-act dr-row rq-acts" }, close()));
   if (s.state === "failed") {
     const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", TX("common.send"), () => raAct(item, "send"), "btn tonal sm")] : has("send-mail") ? [btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm")] : [];
     if (has("send_as_is")) acts.push(btn("send-as-is", TX("decision.send_anyway"), () => raAct(item, "send", { asIs: true })));
+    if (has("relogin")) acts.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), acts.length ? "btn text sm" : "btn tonal sm"));
+    if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
+    if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item)));
     if (raCanFix(item)) acts.push(btn("fix", TX("decision.fix"), () => raFixOpen(item)));
     if (item.can.drop) acts.push(btn("drop", TX("decision.drop"), () => raAct(item, "drop")));
+    if (has("dismiss")) acts.push(btn("dismiss", TX("mail.remove"), forget));
     if (!acts.length || has("send-mail")) acts.push(close());
     return el("div", { class: "rq-send failed" }, el("div", { class: "rq-why", role: "alert", text: TX("reply.failed", { why }) }), el("div", { class: "dr-act dr-row rq-acts" }, ...acts));
   }
-  const acts = [has("resolve_sent") ? btn("resolve-sent", TX("reply.went_out"), () => raAct(item, "resolve", { as: "sent" }), "btn tonal sm") : null, has("open_channel") ? btn("open", TX("reply.check"), () => go("monitoring", `c:${item.conv}`)) : null, has("resolve_retry") ? btn("resolve-retry", TX("reply.retry"), () => raAct(item, "resolve", { as: "retry" })) : null, has("send-mail") ? btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm") : null].filter(Boolean);
+  const acts = [
+    has("resolve_sent") ? btn("resolve-sent", TX("reply.went_out"), () => raAct(item, "resolve", { as: "sent" }), "btn tonal sm") : null,
+    has("open_channel") ? btn("open", TX("reply.check"), () => raOpenChannel(item)) : null,
+    has("resolve_retry") ? btn("resolve-retry", TX("reply.retry"), () => raAct(item, "resolve", { as: "retry" })) : null,
+    has("send-mail") ? btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm") : null,
+    has("dismiss") ? btn("dismiss", TX("mail.remove"), forget) : null,
+  ].filter(Boolean);
   return el("div", { class: "rq-send unsure" },
     el("div", { class: "rq-why warn", role: "alert", text: TX("reply.unsure") }), el("div", { class: "rq-sub2", text: `${why} · ${TX("reply.no_auto")}` }),
     ...(acts.length ? [el("div", { class: "dr-act dr-row rq-acts" }, ...acts)] : []));
@@ -399,10 +463,10 @@ function rqItemCard(item, opts = {}) {
     attach: mail ? draftFilesNode({ ref, toLabel: d.toLabel, attachments: d.attachments, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, edit: false }) : d.attachments,
     rcpt: { label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: item.kind === "mail" || item.kind === "webmail" },
     ...(p || {}), ...(fx ? fx.card : {}),
-    cls: `ra-card${opts.lead ? " lead" : ""}${opts.cls ? ` ${opts.cls}` : ""}${p && p.cls ? ` ${p.cls}` : ""}`, attrs: { "data-ref": ref, "data-item": item.item, ...opts.attrs },
+    cls: `ra-card${opts.lead ? " lead" : ""}${opts.inline ? " inline" : ""}${opts.cls ? ` ${opts.cls}` : ""}${p && p.cls ? ` ${p.cls}` : ""}`, attrs: { "data-ref": ref, "data-item": item.item, ...opts.attrs },
     // Which version this is, said above the body: the owner's own text, or the model's rewrite with what it changed marked against the draft it replaced (rqDiffBody).
     label: d.edited ? TX("reply.edited") : d.replaces ? TX("reply.revised") : "",
-    body: fx && fx.body ? { node: fx.body, full: true } : (d.replaces && !d.edited && rqDiffBody(d)) || { text: d.text, parts: d.parts, sentParts: d.sentParts },
+    body: fx && fx.body ? { node: fx.body, full: true } : (d.replaces && !d.edited && rqDiffBody(d)) || { text: d.text, parts: d.parts, sentParts: d.sentParts, ...(opts.full ? { full: true } : {}) },
     extra: [rqAnsweredNode(item.answeredElsewhere), ...(d.notes || []).map(n => el("div", { class: "dr-wn", text: n })), rqLearnedNode(item),
       // The mail a comment reply carries goes out with it, so it stands in the card: who gets it, its subject, its text and its files.
       d.mail ? draftMailNode({ ...(local ? { ref: d.mail.ref } : {}), to: d.mail.to, account: d.mail.account, accountHeld: d.mail.accountHeld, subject: d.mail.subject, body: d.mail.text, attachments: d.mail.attachments }, { t: item.conv, fix: fx && fx.mail }) : null, ...((p && p.extra) || [])],
@@ -437,7 +501,7 @@ function raInline(blocks, draw) {
   return blocks.flatMap(b => {
     const ref = dcSendRef(b);
     if (!ref) return [];
-    const make = it => el("div", { class: "ra-inl" }, rqItemCard(it));
+    const make = it => el("div", { class: "ra-inl" }, rqItemCard(it, isMailT(it.conv) ? { inline: true, full: true } : {}));
     if (RA.items.has(ref)) return [[b, make(RA.items.get(ref))]];
     const node = draw([b]);
     raReg(ref, { node, make });

@@ -241,12 +241,12 @@
 .kk-choices { flex-wrap: wrap; }
 .kk-draft .btn { height: var(--btn-h-sm); padding: 0 var(--sp-3); font-size: 13px; }
 @media (pointer: coarse), (max-width: 639px) { .kk-draft .btn { height: var(--btn-hit); } }   /* a thumb: not smaller than the buttons around the card */
-/* the room's reply card sits under the chat: at most 40% of the screen, only the bubbles scroll, the buttons stay */
+/* the room's reply card sits under the chat: .kk-drafts owns scrolling cleanly with no nested inner scrollbars */
 #kk-chat .kk-drafts { margin: 0 0 var(--sp-2); min-height: 0; max-height: 40dvh; overflow-y: auto; }
-#kk-chat .kk-draft { display: flex; flex-direction: column; min-height: 0; max-height: 40dvh; }
+#kk-chat .kk-draft { display: flex; flex-direction: column; min-height: 0; max-height: none; }
 #kk-chat .kk-draft > * { flex: none; }
-#kk-chat .kk-draft > .rq-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
-.kk-dt { max-height: min(16dvh, 120px); margin: var(--sp-05) 0 var(--sp-2); overflow-y: auto; font: 400 14px/21px var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+#kk-chat .kk-draft > .rq-body { flex: none; min-height: auto; overflow-y: visible; }
+.kk-dt { max-height: none; margin: var(--sp-05) 0 var(--sp-2); overflow-y: visible; font: 400 14px/21px var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
 .kk-rq { margin: var(--sp-05) 0 var(--sp-15); color: var(--fg-2); font: 600 13px/18px var(--font); }
 .kk-rv { width: 100%; box-sizing: border-box; min-height: 40px; margin: 0 0 var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 0; border-radius: var(--r-ctl); background: var(--ff-fill); color: inherit; font: 400 16px/22px var(--font); }
 .kk-rv:focus { outline: 0; box-shadow: var(--ff-ring); }

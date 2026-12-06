@@ -525,3 +525,33 @@ test("buildPrompt puts static profile sections before the dynamic received messa
 	expect(first.indexOf("Forbidden expressions:")).toBeLessThan(first.indexOf(marker));
 	expect(first.slice(0, first.indexOf(marker))).toBe(second.slice(0, second.indexOf(marker)));
 });
+
+test("revise prompt omits bulky style.examples, templates, samples, and RECIPIENT analysis while keeping previous, change, rules, corrections, and bans", () => {
+	const bulky: ReplyStyle = {
+		identity: ["간결한 말투"],
+		templates: ["문의 => 패턴 문장입니다"],
+		samples: ["샘플 문장입니다."],
+		rules: ["존댓말을 유지한다"],
+		corrections: ["2030-01-01: 끝인사는 짧게"],
+		forbidden: ["절대로"],
+		examples: [{ received: "지난 문의 내용", reply: "지난 답장 예시 본문" }],
+		closest: 0.9,
+	};
+	const cold = buildPrompt(item, bulky);
+	const rev = buildPrompt(item, bulky, { previous: { to: "kim@example.com", subject: "Re: 회의 일정 문의", body: "이전 초안 본문입니다." }, change: "더 짧게 고쳐 줘" });
+	expect(cold.user).toContain("지난 답장 예시 본문");
+	expect(cold.user).toContain("패턴 문장입니다");
+	expect(cold.user).toContain("샘플 문장입니다.");
+	expect(cold.system).toContain("Before writing, work out who is writing");
+
+	expect(rev.user).not.toContain("지난 답장 예시 본문");
+	expect(rev.user).not.toContain("패턴 문장입니다");
+	expect(rev.user).not.toContain("샘플 문장입니다.");
+	expect(rev.system).not.toContain("Before writing, work out who is writing");
+	expect(rev.user).toContain("간결한 말투");
+	expect(rev.user).toContain("존댓말을 유지한다");
+	expect(rev.user).toContain("2030-01-01: 끝인사는 짧게");
+	expect(rev.user).toContain("절대로");
+	expect(rev.user).toContain("이전 초안 본문입니다.");
+	expect(rev.user).toContain("더 짧게 고쳐 줘");
+});

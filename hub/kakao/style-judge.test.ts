@@ -116,23 +116,31 @@ test("a KakaoTalk rewrite the judge asked for that fails the lint, skips, throws
 	}
 });
 
-test("a KakaoTalk revise is judged with the owner's request in its own block, and teaches what its first try said", async () => {
+test("a KakaoTalk revise skips the blocking style judge, uses cached rooms and skips learnVoice when a room profile exists, while still teaching its lesson", async () => {
 	const first: ModelReply = { text: JSON.stringify({ action: "draft", body: "3시에 봐", summary: "", once: false, forbid: [], scope: "recipient" }) };
-	const rewrite: ModelReply = { text: JSON.stringify({ action: "draft", body: "3시에 뵐게요", summary: "", once: true, forbid: [], scope: "everywhere" }) };
-	const r = room([first, rewrite], [violations([{ rule: 1, quote: "3시에 봐", why: "반말" }]), violations([])]);
+	const r = room([first], [violations([{ rule: 1, quote: "3시에 봐", why: "반말" }])]);
+	const freshFlags: (boolean | undefined)[] = [];
+	let voiceCalls = 0;
+	r.ctx.allRooms = async (_cfg, fresh) => (freshFlags.push(fresh), { all: [{ chatId: DIRECT, name: "Alex", type: 1, kind: "direct" as const, unread: 0, lastAt: 1 }] });
+	r.ctx.deps.learnVoice = async () => void voiceCalls++;
 	const made = await makeDraft(r.ctx, r.config, DIRECT, undefined, { code: "old", draft: "3시에 뵙겠습니다", change: "반말로 편하게 바꿔 줘" });
 	expect(made).toMatchObject({ ok: true, learned: { line: "반말로 편하게 바꿔 줘", once: false, forbid: [], scope: "recipient" } });
-	expect(r.judgeCalls[0]).toContain("Standing rules (the owner set these; they always hold):\n1. 존댓말로 쓴다\n\nPast corrections, newest first:\n2. 약속은 시간을 먼저 말한다\n\nThe owner's request for this draft (it wins: never report a rule that this request overrides or conflicts with):\n반말로 편하게 바꿔 줘\n");
+	expect(r.judgeCalls).toHaveLength(0);
+	expect(r.draftCalls).toHaveLength(1);
+	expect(freshFlags).toEqual([false]);
+	expect(voiceCalls).toBe(0);
 	r.close();
 });
 
-test("a KakaoTalk revise whose judged rewrite fails the lint stores the first try and teaches its lesson", async () => {
-	const first: ModelReply = { text: JSON.stringify({ action: "draft", body: "3시에 봐", summary: "", once: false, forbid: [] }) };
-	const rewrite: ModelReply = { text: JSON.stringify({ action: "draft", body: "[이름]님 3시에 뵐게요", summary: "", once: true, forbid: [], scope: "everywhere" }) };
-	const r = room([first, rewrite], [violations([{ rule: 1, quote: "3시에 봐", why: "반말" }]), violations([])]);
+test("a KakaoTalk revise still runs deterministic lint and retries once on lint failure without invoking the style judge", async () => {
+	const bad: ModelReply = { text: JSON.stringify({ action: "draft", body: "[이름]님 3시에 봐", summary: "", once: false, forbid: [] }) };
+	const ok: ModelReply = { text: JSON.stringify({ action: "draft", body: "3시에 봐", summary: "", once: false, forbid: [], scope: "channel" }) };
+	const r = room([bad, ok], [violations([{ rule: 1, quote: "3시에 봐", why: "반말" }])]);
 	const made = await makeDraft(r.ctx, r.config, DIRECT, undefined, { code: "old", draft: "3시에 뵙겠습니다", change: "반말로 편하게 바꿔 줘" });
 	expect(made).toMatchObject({ ok: true, learned: { line: "반말로 편하게 바꿔 줘", once: false, forbid: [], scope: "channel" } });
-	expect((await r.pending()).map(d => [d.text, d.notes])).toEqual([["3시에 봐", [NOTE]]]);
+	expect(r.judgeCalls).toHaveLength(0);
+	expect(r.draftCalls).toHaveLength(2);
+	expect((await r.pending()).map(d => [d.text, d.notes ?? []])).toEqual([["3시에 봐", []]]);
 	r.close();
 });
 

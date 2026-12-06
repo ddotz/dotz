@@ -57,7 +57,8 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 	return error ? { ok: false, error } : made ? { ok: true, ...made } : { ok: true };
 };
 	try {
-		const room = eligible((await allRooms(config, true)).all, config).find(r => r.chatId === chatId);
+		const findRoom = (all: Room[]) => eligible(all, config).find(r => r.chatId === chatId);
+		const room = findRoom((await allRooms(config, !revise)).all) ?? (revise ? findRoom((await allRooms(config, true)).all) : undefined);
 		if (!room) return done("대화방을 찾지 못했어요");
 		const db = await getDb(config);
 		const recent = await messages(db, chatId, DRAFT_READ, config.userId ?? "");
@@ -67,9 +68,19 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 		// A message of his own has no message to answer: its basis is the room's newest row (nothing older makes it stale).
 		const basis = compose ? (await roomHead(db, chatId)) || "0" : basisOf(window, self);
 		if (!basis) return done(NO_REPLY);
-		if (deps.learnVoice) {
+		let style: StyleHint | undefined;
+		const readStyle = (): StyleHint | undefined => {
 			try {
-				const db = await getDb(config);
+				return deps.draftStyle?.(chatId);
+			} catch (e) {
+				noted("room style unreadable", e);
+				return undefined;
+			}
+		};
+		if (revise) style = readStyle();
+		const hasVoice = Boolean(style && ((style.rules?.length ?? 0) > 0 || (style.standing?.length ?? 0) > 0 || (style.samples?.length ?? 0) > 0 || (style.corrections?.length ?? 0) > 0));
+		if (deps.learnVoice && !(revise && hasVoice)) {
+			try {
 				const me = config.userId ?? "";
 				const all = (await allRooms(config)).all;
 				const excluded = new Set(config.exclude_chats ?? []);
@@ -78,12 +89,9 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 			} catch (e) {
 				noted("voice learning failed", e);
 			}
-		}
-		let style: StyleHint | undefined;
-		try {
-			style = deps.draftStyle?.(chatId);
-		} catch (e) {
-			noted("room style unreadable", e);
+			style = readStyle();
+		} else if (!revise) {
+			style = readStyle();
 		}
 		// The register from his own last lines of the room, not only those among the last messages: a busy group room has few of them there.
 		const ownLines = await ownTexts(db, chatId, config.userId ?? "", REGISTER_LINES);
@@ -93,7 +101,7 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 		const group = room.kind === "group" || room.kind === "open";
 		const chat = chatLines(window, compose);
 		const { system, user, leftOut } = buildDraftPrompt({ lines: chat, ...(intent ? { match: (shown: number) => matchLines(recent, intent, shown) } : {}), context, group, summary: readJsonText(summaryFile(chatId)), pairs, samples: ownSamples(recent), register: registerOf(ownLines), style, ...(choice ? { choice } : {}), ...(revise ? { revise: { draft: revise.draft, change: revise.change } } : {}), ...(intent ? { intent } : {}), ...(opts.known ? { known: true } : {}) });
-		const judgeModel = deps.judgeModel;
+		const judgeModel = revise ? undefined : deps.judgeModel;
 		const { standing, corrections } = judgeModel && style ? styleConditions(style, CHANNELS.kakao.correctionsBudget) : { standing: [], corrections: [] };
 		const ask = judgeModel ? judgeAsk(async (s, u) => (await judgeModel(s, u, chatId)).text) : undefined;
 		const asked = revise?.change ?? intent;

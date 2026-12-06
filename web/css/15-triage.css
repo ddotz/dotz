@@ -3,6 +3,10 @@
 
 /* the prototype's #triage: a compact card that is as tall as its draft, not a screen-high dialog */
 .fs-card.tr { width: min(680px, calc(100% - 48px)); height: auto; max-height: min(92dvh, 820px); }
+@media (min-width: 1024px) {
+  .fs-card.tr { width: min(1140px, calc(100% - 48px)); }
+  .tr-pane { width: 100%; }
+}
 /* a wide 모니터링: the screen stands in the right column like the reply card (.rq-pane, 15-reply-card.css), with the same insets */
 .tr-pane { --fs-fill: var(--layer); color: var(--fg); }
 .tr-pane:focus { outline: 0; }

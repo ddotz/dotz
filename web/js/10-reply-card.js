@@ -131,16 +131,25 @@ const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code"
 // whole body, or the original comment (owner 2026-11-04), loaded through the 원문 panel's own loader and pane (10-draft-original.js orgLoad / orgFill).
 // With no text to quote (the original is not on this page) the button stands alone: nothing else is ever shown in the quote's place.
 const RQ_OG = new Set();
-function rqOrigNode(key, o) {
-  const text = String(o.text || ""), long = [...text].length > 84 || text.includes("\n"), open = RQ_OG.has(key), full = !!o.ref;
+const rqHasOrig = o => !!o && (!!o.nodeType || !!o.text || !!o.ref);
+function rqOrigNode(key, o, alwaysOpen) {
+  const text = String(o.text || ""), long = !alwaysOpen && ([...text].length > 84 || text.includes("\n")), open = !!alwaysOpen || RQ_OG.has(key), full = !!o.ref;
   const box = text ? el("div", { class: `rq-orig${long && !open ? " clamp" : ""}`, title: text },
     el("div", { class: "rq-oh" }, el("span", { class: "rq-ow", text: o.who || TX("decision.org.original") })),
     el("span", { class: "rq-ot", text })) : null;
   if (!long && !full) return el("div", { class: "rq-og-wrap" }, box);
   const pane = full ? el("div", { class: "od-pane rq-op", role: "region", "aria-label": TX("decision.org.original"), hidden: !open }) : null;
   const s = full ? orgSt(o.ref) : null;
-  const paint = () => { if (!RQ_OG.has(key)) return; orgFill(pane, { ref: o.ref, pics: o.pics }, o.t, () => { s.load = ""; load(); }); };
+  const paint = () => {
+    if (!alwaysOpen && !RQ_OG.has(key)) return;
+    orgFill(pane, { ref: o.ref, pics: o.pics }, o.t, () => { s.load = ""; load(); });
+    if (alwaysOpen && box) box.hidden = s.load === "ok" && !pane.querySelector(".od-note");
+  };
   const load = () => { (s.subs ||= new Set()).add(paint); orgLoad(o.ref, o.t, paint); paint(); };
+  if (alwaysOpen) {
+    if (pane) load();
+    return el("div", { class: "rq-og-wrap" }, box, pane);
+  }
   const btn = el("button", { class: "btn text rq-og", type: "button", "aria-expanded": String(open), text: open ? TX("decision.org.hide") : TX("decision.org.show"), onclick: ev => {
     ev.stopPropagation();
     const on = !RQ_OG.has(key); if (on) RQ_OG.add(key); else RQ_OG.delete(key);
@@ -191,14 +200,38 @@ function rqCard(c) {
   const foot = c.foot ? c.foot : c.sent ? rqSentNode(c.sentAt) : c.acts ? rqActsNode(c.acts) : null;
   const att = c.attach && c.attach.nodeType ? c.attach : rqAttachNode(c.attach);
   const cm = !!(c.head && c.head.who);   // a comment card: its text quoted under the head, the post title a grey hint, the draft as the body
+  const inMailDetail = !c.open && !c.split && !c.bare && !(c.cls || "").includes("dr")
+    && typeof current !== "undefined" && current === "chat"
+    && typeof target !== "undefined" && isMailT(target)
+    && !(typeof TQ !== "undefined" && TQ.h)
+    && !!c.original && c.original.t === target;
+  const hideOrig = !!(c.hideOrig || inMailDetail);
+  const showOrig = !(c.bare && !c.origKey) && !hideOrig && rqHasOrig(c.original);
+  const split = !!(c.split || c.open) && !c.bare && showOrig;
+  const full = !!(c.full || c.split || c.open || hideOrig);
+  const bodyArg = full ? { ...c.body, full: true } : c.body;
+  const subj = c.subject && c.subject.nodeType ? c.subject : c.subject ? el("div", { class: "dr-sub rq-sub", text: c.subject }) : null;
+  if (split) {
+    const origNode = c.original.nodeType ? c.original : rqOrigNode(c.origKey || c.key, c.original, true);
+    return el("div", { class: `rq${cm ? " cm" : ""} rq-split${c.cls ? ` ${c.cls}` : ""}`, ...(c.attrs || {}) },
+      c.bare ? null : rqHeadNode(c.head),
+      el("div", { class: "rq-cmp" },
+        el("div", { class: "rq-col-orig" }, el("div", { class: "rq-col-lb", text: TX("home.hub.orig_label") }), origNode),
+        el("div", { class: "rq-col-draft" }, el("div", { class: "rq-col-lb", text: TX("home.hub.draft_label") }),
+          c.rcpt ? rqRcptNode(c.rcpt) : null,
+          c.brief || null,
+          c.label ? el("div", { class: c.labelCls || "rq-lb", text: c.label }) : null,
+          c.recv || null, subj,
+          rqBodyNode(c.key, bodyArg), att, ...(c.extra || []).filter(Boolean),
+          c.fail ? rqFailNode(c.fail) : null, foot)));
+  }
   return el("div", { class: `rq${cm ? " cm" : ""}${c.cls ? ` ${c.cls}` : ""}`, ...(c.attrs || {}) },
     c.bare ? null : rqHeadNode(c.head), c.rcpt ? rqRcptNode(c.rcpt) : null,
-    (c.bare && !c.origKey) || !c.original ? null : c.original.nodeType ? c.original : c.original.text || c.original.ref ? rqOrigNode(c.origKey || c.key, c.original) : null,   // a node: the caller's own block
+    !showOrig ? null : c.original.nodeType ? c.original : rqOrigNode(c.origKey || c.key, c.original),   // a node: the caller's own block
     c.brief || null,
     c.label ? el("div", { class: c.labelCls || "rq-lb", text: c.label }) : null,
-    c.recv || null,
-    c.subject && c.subject.nodeType ? c.subject : c.subject ? el("div", { class: "dr-sub rq-sub", text: c.subject }) : null,
-    rqBodyNode(c.key, c.body), att, ...(c.extra || []).filter(Boolean),
+    c.recv || null, subj,
+    rqBodyNode(c.key, bodyArg), att, ...(c.extra || []).filter(Boolean),
     c.fail ? rqFailNode(c.fail) : null, foot);
 }
 // 보냈어요 in the card's own foot: the action row's place, so nothing below moves (the landing demo card's 보냈어요 · 방금).

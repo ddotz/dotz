@@ -20,7 +20,9 @@
 .od-pane .dc-dh { align-items: flex-start; }
 .od-pane .dc-dr-k { flex: none; }
 .od-pane .dc-dr-v { min-width: 0; overflow-wrap: anywhere; }
-.od-body { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); min-width: 0; }
+.od-body { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); min-width: 0; max-height: none; overflow-y: visible; }
+.od-pane .od-quote, .od-pane blockquote { max-height: none; overflow-y: visible; }
+.rq-og-wrap .od-pane.rq-op, .rq-col-orig .od-pane.rq-op { flex: none; min-height: auto; max-height: none; overflow: visible; overscroll-behavior: auto; }
 .od-body .mb-txt { max-width: none; padding: 0; border: 0; background: transparent; }
 .od-files { display: flex; flex-direction: column; gap: var(--sp-15); margin-top: var(--sp-3); }
 .od-post { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; margin-bottom: var(--sp-3); }

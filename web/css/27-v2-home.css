@@ -138,6 +138,36 @@
 .hub-att-x .ic { width: 14px; height: 14px; color: currentColor; }
 .hub-warn-line { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--warn-ink); }
 
+/* Send failure / unsure status banner & 정할 것 block */
+.hub-send-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--bg);
+}
+.hub-send-banner.failed { border-color: color-mix(in srgb, var(--err) 35%, var(--line)); background: color-mix(in srgb, var(--err) 7%, var(--bg)); }
+.hub-send-banner.warn { border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); background: color-mix(in srgb, var(--warn) 8%, var(--bg)); }
+.hub-send-title { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
+.hub-send-banner.failed .hub-send-title { color: var(--err); }
+.hub-send-banner.warn .hub-send-title { color: var(--warn-ink); }
+.hub-send-sub,
+.hub-send-detail { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--fg-2); overflow-wrap: anywhere; }
+
+.hub-decide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--bg);
+}
+.hub-decide-k { font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; color: var(--fg-2); }
+.hub-decide ul { margin: 0; padding-left: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-05); font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg); }
+
 /* Question & Alert context + Choice group */
 .hub-q-ctx { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
 .hub-q-body { margin: 0; font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -154,7 +184,12 @@
 @media (hover: hover) { .hub-choice:hover { background: var(--hover); } }
 .hub-choice.on { background: var(--row-sel); }
 @media (hover: hover) { .hub-choice.on:hover { background: var(--row-sel); } }
-.hub-choice-custom { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
+.hub-choice-custom,
+.hub-choice-detail { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
+.hub-detail-box { display: flex; flex-direction: column; gap: var(--sp-2); }
+.hub-fields { display: flex; flex-direction: column; gap: var(--sp-2); }
+.hub-field { display: flex; flex-direction: column; gap: var(--sp-1); }
+.hub-field-k { font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 500; color: var(--fg-2); }
 .hub-choice-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
 .hub-choice-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-05); }
 .hub-choice-t { font-size: var(--fs-row); line-height: var(--lh-row); font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
@@ -186,6 +221,12 @@
 .hub-foot-approval .hub-foot-quiet { order: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .hub-foot-approval .hub-btn-drop,
 .hub-foot-approval .hub-btn-hold { border-color: var(--line); }
+
+.hub-foot-send { display: flex; flex-direction: column; gap: var(--sp-2); }
+.hub-foot-send .hub-foot-main,
+.hub-foot-send .hub-foot-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.hub-foot-send .hub-foot-main { order: 1; }
+.hub-foot-send .hub-foot-quiet { order: 2; }
 
 .hub-foot-edit { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .hub-foot-edit .hub-foot-main { display: contents; }
@@ -246,6 +287,10 @@
   .hub-foot-approval .hub-foot-main { order: 0; display: flex; align-items: center; gap: var(--sp-2); }
   .hub-foot-approval .hub-btn-drop,
   .hub-foot-approval .hub-btn-hold { border-color: transparent; }
+
+  .hub-foot-send { flex-direction: row; align-items: center; justify-content: space-between; }
+  .hub-foot-send .hub-foot-quiet { order: 0; }
+  .hub-foot-send .hub-foot-main { order: 0; justify-content: flex-end; }
 
   .hub-foot-edit { display: flex; align-items: center; justify-content: space-between; }
   .hub-foot-edit .hub-foot-main { display: flex; align-items: center; gap: var(--sp-2); }
