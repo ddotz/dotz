@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "a49ddbeda42e";
+const WEB_BUILD = "658cf73520d4";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -3929,7 +3929,8 @@ function makeBoard(container, key, opts = {}) {
 /* ---------- home review hub (Stitch v2): unified approvals, questions, alerts, inline draft edit & one-tap answers ---------- */
 const HUB = {
   filter: "all", selectedId: "", editingId: "", draftText: "", draftHash: "",
-  pickedOpt: null, pickedFor: "", customText: "", busyId: "", toastMsg: "", toastTimer: 0,
+  pickedOpt: null, pickedFor: "", customText: "", detailText: "", fieldVals: [],
+  busyId: "", toastMsg: "", toastTimer: 0,
   swapping: false, swapTimer: 0, origLoaded: new Set(), drfLoaded: new Set(),
   deferred: new Map(), removedAtts: new Set(),
 };
@@ -3966,15 +3967,20 @@ function hubCollectApprovals() {
     const channel = it.label || (typeof rqAppName === "function" ? rqAppName(it.app) : "") || TX("common.mail");
     const who = (it.original && (rqWho(it.original.who) || it.original.who)) || rqRcptName(it.draft.to) || channel;
     const subj = String(it.draft.subject || "").replace(/^Re:\s*/i, "").trim(), atts = hubAttsOf(it);
+    const sendSt = it.send && (it.send.state === "failed" || it.send.state === "unsure") ? it.send.state : "";
+    const sendTag = sendSt === "failed" ? TX("reply.q.st.failed") : sendSt === "unsure" ? TX("reply.q.st.unsure") : "";
     out.push({
-      id: `ap:${key}`, kind: "approval", item: it, at: it.at || 0, who, channel, atts,
+      id: `ap:${key}`, kind: "approval", item: it, at: it.at || 0, who, channel, atts, sendSt,
       title: TX("decision.rq.reply_to", { who }),
       rowTitle: [who, subj || channel].filter(Boolean).join(" · "),
-      rowSub: [it.pc ? it.pc.name : "", channel, atts.length ? TX("decision.attach.count", { n: atts.length }) : ""].filter(Boolean).join(" · "),
+      rowSub: [sendTag, it.pc ? it.pc.name : "", channel, atts.length ? TX("decision.attach.count", { n: atts.length }) : ""].filter(Boolean).join(" · "),
       meta: [it.pc ? it.pc.name : "", rqClean(it.draft.to), it.draft.subject].filter(Boolean).join(" · "),
     });
   };
-  if (typeof raItems === "function") for (const it of raItems("waiting")) push(it);
+  if (typeof raItems === "function") {
+    for (const it of raItems("waiting")) push(it);
+    for (const it of raItems()) if (Array.isArray(it.can && it.can.sends) && it.can.sends.includes("send-mail") && !(it.send && it.send.state === "sent")) push(it);
+  }
   if (typeof rqRows === "function") for (const r of rqRows()) if (r && r.state !== "sent" && r.it && r.it.draft) push(r.it);
   return out.sort((a, b) => (HUB.deferred.get(a.id) || 0) - (HUB.deferred.get(b.id) || 0) || (b.at || 0) - (a.at || 0));
 }
@@ -3987,11 +3993,12 @@ function hubQuestionFromNotice(n, subkind = "decision") {
   const extraFiles = Array.isArray(n.files) ? n.files.filter(f => f && f.path) : [];
   const ctx = d ? ntDecCtx(n) : (ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : ""));
   const loginId = ntLoginOf(n) || (d && d.to && d.to.startsWith("auth:") ? d.to.slice(5) : "");
-  const isLogin = subkind === "login" || ntLoginCard(n);
+  const isAuth = !!(d && d.to && d.to.startsWith("auth:") && options.length);
+  const isLogin = !isAuth && (subkind === "login" || ntLoginCard(n));
   return {
-    id: `q:n:${n.id}`, kind: "question", subkind: isLogin ? "login" : subkind, notice: n,
+    id: `q:n:${n.id}`, kind: "question", subkind: isLogin ? "login" : subkind, notice: n, isAuth,
     target: (d && d.to) || n.src || n.open || "", at: ntAt(n), title, rowTitle: title,
-    rowSub: [isLogin ? TX("home.hub.kind_login") : TX("home.hub.kind_question"), ctx].filter(Boolean).join(" · "),
+    rowSub: [isLogin || isAuth ? TX("home.hub.kind_login") : TX("home.hub.kind_question"), ctx].filter(Boolean).join(" · "),
     meta: [ctx, ntWhen(n)].filter(Boolean).join(" · "), body: fl.text.trim(),
     options, files: [...fl.files, ...extraFiles], loginId,
   };
@@ -4113,14 +4120,14 @@ function hubSelect(id) {
   HUB.swapping = true;
   if (detail) detail.classList.add("is-swapping");
   HUB.swapTimer = setTimeout(() => {
-    HUB.selectedId = id; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.customText = ""; HUB.swapping = false;
+    HUB.selectedId = id; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = []; HUB.swapping = false;
     hubRepaint(true);
   }, 90);
 }
 
 function hubSetFilter(next) {
   if (HUB.filter === next) return;
-  HUB.filter = next; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.selectedId = "";
+  HUB.filter = next; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.selectedId = ""; HUB.detailText = ""; HUB.fieldVals = [];
   hubRepaint(true);
 }
 
@@ -4128,7 +4135,7 @@ function hubAdvance(curId, msg) {
   if (msg) hubShowToast(msg);
   const v = hubVisible(hubCollect()), curIdx = v.list.findIndex(e => e.id === curId);
   const next = curIdx >= 0 && v.list.length > 1 ? v.list[(curIdx + 1) % v.list.length] : v.list[0];
-  HUB.selectedId = next ? next.id : ""; HUB.editingId = ""; HUB.customText = ""; HUB.removedAtts.clear();
+  HUB.selectedId = next ? next.id : ""; HUB.editingId = ""; HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = []; HUB.removedAtts.clear();
   if (typeof renderHomeNow === "function") renderHomeNow(); else hubRepaint(true);
 }
 
@@ -4162,6 +4169,29 @@ const hubDropApproval = (entry, item) => hubRunBusy(entry.id, async () => {
   if (await raAct(item, "drop")) hubAdvance(entry.id, TX("home.hub.toast_dropped"));
   else hubToastFail(item.ref);
 });
+
+const hubActApproval = (entry, item, action, args = {}, toastKey = "") => hubRunBusy(entry.id, async () => {
+  if (await raAct(item, action, args)) hubAdvance(entry.id, toastKey ? TX(toastKey) : "");
+  else hubToastFail(item.ref);
+});
+
+function hubOpenFix(item) {
+  if (typeof raFixOpen === "function") raFixOpen(item);
+  if ((typeof RA === "undefined" || !RA.nodes.has(item.ref)) && typeof rqSheetOpen === "function" && typeof rqItemRow === "function") {
+    rqSheetOpen(rqItemRow(item));
+  }
+}
+
+function hubStartEdit(entry, item) {
+  if (item.can && item.can.edit) {
+    HUB.editingId = entry.id; HUB.draftText = item.draft.text || ""; HUB.draftHash = item.draft.hash || ""; HUB.removedAtts.clear();
+    hubRepaint(true);
+    const ed = $("#hub-draft-editor");
+    if (ed) { ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
+    return;
+  }
+  if (item.can && item.can.revise) hubOpenFix(item);
+}
 
 async function hubHoldApproval(entry, item) {
   if (item.can && item.can.skip) {
@@ -4215,6 +4245,28 @@ async function hubSaveDraft(entry, item, andSend) {
   });
 }
 
+function hubOptFields(o) {
+  if (!o || o.say || o.action) return [];
+  if (Array.isArray(o.fields) && o.fields.length) return o.fields.map(f => (typeof f === "string" ? f : (f && (f.label || f.name)) || "")).filter(Boolean);
+  return typeof optFields === "function" ? optFields(o) : [];
+}
+
+function hubNeedsDetail(o) {
+  if (!o || o.say || o.action) return false;
+  if (hubOptFields(o).length > 1) return true;
+  return typeof detailOf === "function" ? detailOf(o) : !!o.detail;
+}
+
+function hubFieldsValue(fields, vals) {
+  if (typeof fieldsNote === "function") return fieldsNote(fields, vals);
+  return fields.map((f, i) => {
+    const v = String((vals && vals[i]) || "").trim();
+    if (!v) return "";
+    const name = (/^([^:：]{1,40})[:：]/.exec(f) || [null, f])[1].trim();
+    return `${name}: ${v}`;
+  }).filter(Boolean).join("; ");
+}
+
 async function hubSubmitQuestion(entry) {
   if (HUB.busyId) return;
   if (entry.subkind === "login") return entry.loginId ? ntLoginOpen(entry.loginId) : entry.notice ? noticeOpen(entry.notice) : entry.monKey ? go("monitoring", entry.monKey) : go("accounts");
@@ -4223,18 +4275,30 @@ async function hubSubmitQuestion(entry) {
   const picked = !useCustom ? entry.options.find(o => o.n === HUB.pickedOpt) : null;
   if (useCustom && !custom) return;
   if (picked && picked.action === "form" && entry.notice) { ntDirect(entry.notice); return; }
+  if (picked && picked.action === "cancel" && entry.notice && typeof ntCancelAuth === "function") {
+    await hubRunBusy(entry.id, async () => {
+      try { await ntCancelAuth(entry.notice); hubAdvance(entry.id, TX("home.hub.toast_answered")); }
+      catch (e) { toast(e && e.message ? e.message : TX("decision.fail.act"), true); }
+    });
+    return;
+  }
+  const fields = picked ? hubOptFields(picked) : [];
+  const needDetail = !!(picked && hubNeedsDetail(picked));
+  const detailVal = needDetail ? (fields.length > 1 ? hubFieldsValue(fields, HUB.fieldVals) : HUB.detailText.trim()) : "";
+  if (needDetail && !detailVal) return;
+  const note = useCustom ? custom : detailVal || undefined;
   await hubRunBusy(entry.id, async () => {
     try {
       if (entry.notice && ntIsDec(entry.notice)) {
-        await ntPost(entry.notice, picked ? picked.n : undefined, custom || undefined, undefined, picked ? picked.label : "");
+        await ntPost(entry.notice, picked ? picked.n : undefined, note, undefined, picked ? picked.label : "");
       } else if (entry.target) {
-        const t = entry.target, bodyText = picked ? `${picked.n}) ${picked.label}${custom ? ` - ${custom}` : ""}` : custom;
+        const t = entry.target, bodyText = picked ? `${picked.n}) ${picked.label}${note ? ` - ${note}` : ""}` : custom;
         await sendMsgOut(t, bodyText, {
           text: bodyText, ...(isLaneT(t) ? { lane: laneOf(t) } : {}), ...(isProjT(t) ? { project: projOf(t) } : {}),
           ...(isMailT(t) ? { mail: mailOf(t) } : {}), ...(isRowT(t) ? { conv: t } : {}),
         });
       } else return;
-      HUB.customText = "";
+      HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = [];
       hubAdvance(entry.id, TX("home.hub.toast_answered"));
     } catch (e) { toast(e && e.message ? e.message : TX("decision.fail.act"), true); }
   });
@@ -4276,6 +4340,68 @@ function hubAttChips(atts, editable) {
     editable ? el("button", { class: "hub-att-x", type: "button", "aria-label": TX("home.hub.remove_att"), onclick: () => { HUB.removedAtts.add(f.key); hubRepaint(true); } }, icon("close")) : null)));
 }
 
+function hubSendBanner(item) {
+  const s = item && item.send;
+  if (!s || (s.state !== "failed" && s.state !== "unsure")) return null;
+  const why = s.reason && s.reason.text ? s.reason.text : "";
+  const detail = s.detail && String(s.detail).trim() && String(s.detail).trim() !== why ? String(s.detail).trim() : "";
+  if (s.state === "failed") {
+    const line = s.auto && s.safeToAuto ? `${TX("reply.failed", { why })} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` : TX("reply.failed", { why });
+    return el("div", { class: "hub-send-banner failed", role: "alert" },
+      el("div", { class: "hub-send-title", text: line }),
+      detail ? el("div", { class: "hub-send-detail", text: detail }) : null);
+  }
+  return el("div", { class: "hub-send-banner unsure warn", role: "alert" },
+    el("div", { class: "hub-send-title", text: TX("reply.unsure") }),
+    el("div", { class: "hub-send-sub", text: `${why ? `${why} · ` : ""}${TX("reply.no_auto")}` }),
+    detail ? el("div", { class: "hub-send-detail", text: detail }) : null);
+}
+
+function hubDecideNode(entry, item) {
+  const n = entry.notice || (item && item.notice && typeof ntById === "function" ? ntById(item.notice) : null);
+  const decide = (item && item.draft && Array.isArray(item.draft.decide) && item.draft.decide.length ? item.draft.decide : null)
+    || (n && n.decision && n.decision.draft && Array.isArray(n.decision.draft.decide) && n.decision.draft.decide.length ? n.decision.draft.decide : null);
+  if (!decide) return null;
+  return el("div", { class: "hub-decide" },
+    el("div", { class: "hub-decide-k", text: TX("decision.decide") }),
+    el("ul", {}, ...decide.map(q => el("li", { text: q }))));
+}
+
+function hubSendFoot(entry, item, busy) {
+  const s = item.send, has = k => (s.actions || []).includes(k);
+  const btn = (k, text, fn, cls = "btn tonal tap-btn") => el("button", { class: cls, type: "button", "data-k": k, disabled: busy, text, onclick: fn });
+  if (s.state === "failed" && s.auto && s.safeToAuto) {
+    return el("div", { class: "hub-foot hub-foot-send" }, btn("close", TX("common.close"), () => hubActApproval(entry, item, "forget", {}, ""), "btn text tap-btn"));
+  }
+  const main = [], quiet = [];
+  if (s.state === "failed") {
+    if (has("retry")) main.push(btn("retry", TX("reply.retry"), () => hubActApproval(entry, item, "retry", {}, "home.hub.toast_sent"), "btn tap-btn"));
+    else if (has("send")) main.push(btn("send", TX("common.send"), () => hubSendApproval(entry, item), "btn tap-btn"));
+    else if (has("send-mail")) main.push(btn("send-mail", TX("reply.only_mail"), () => hubActApproval(entry, item, "send", { part: "mail" }, "home.hub.toast_sent"), "btn tap-btn"));
+    if (has("send_as_is")) main.push(btn("send-as-is", TX("decision.send_anyway"), () => hubActApproval(entry, item, "send", { asIs: true }, "home.hub.toast_sent")));
+    if (has("relogin")) main.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), main.length ? "btn tonal tap-btn" : "btn tap-btn"));
+    if (has("open_channel")) main.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
+    if (has("pick_account")) main.push(btn("pick-account", TX("reply.rcpt.account"), () => hubOpenFix(item)));
+    if (typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise))) {
+      quiet.push(btn("fix", TX("decision.fix"), () => hubStartEdit(entry, item), "btn tonal tap-btn"));
+    }
+    if (item.can && item.can.drop) quiet.push(btn("drop", TX("home.hub.discard"), () => hubDropApproval(entry, item), "btn danger tap-btn"));
+    if (has("dismiss")) quiet.push(btn("dismiss", TX("mail.remove"), () => hubActApproval(entry, item, "forget", {}, ""), "btn text tap-btn"));
+    if ((!main.length && !quiet.length) || (has("send-mail") && !has("dismiss"))) {
+      quiet.push(btn("close", TX("mail.remove"), () => hubActApproval(entry, item, "forget", {}, ""), "btn text tap-btn"));
+    }
+  } else {
+    if (has("resolve_sent")) main.push(btn("resolve-sent", TX("reply.went_out"), () => hubActApproval(entry, item, "resolve", { as: "sent" }, "home.hub.toast_sent"), "btn tap-btn"));
+    if (has("open_channel")) main.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
+    if (has("resolve_retry")) main.push(btn("resolve-retry", TX("reply.retry"), () => hubActApproval(entry, item, "resolve", { as: "retry" }, "home.hub.toast_sent")));
+    if (has("send-mail")) main.push(btn("send-mail", TX("reply.only_mail"), () => hubActApproval(entry, item, "send", { part: "mail" }, "home.hub.toast_sent")));
+    if (has("dismiss")) quiet.push(btn("dismiss", TX("mail.remove"), () => hubActApproval(entry, item, "forget", {}, ""), "btn text tap-btn"));
+  }
+  return el("div", { class: "hub-foot hub-foot-send" },
+    quiet.length ? el("div", { class: "hub-foot-quiet" }, ...quiet) : null,
+    main.length ? el("div", { class: "hub-foot-main" }, ...main) : null);
+}
+
 function hubDetailApproval(entry, idx, total) {
   const item = entry.item, editing = HUB.editingId === entry.id, busy = HUB.busyId === entry.id;
   const orig = hubOrigText(item), origBody = orig.text || (orig.loading ? TX("decision.org.loading") : TX("decision.org.none"));
@@ -4283,7 +4409,10 @@ function hubDetailApproval(entry, idx, total) {
   const attNode = hubAttChips(entry.atts, canRemoveAtt);
   const issues = Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length
     ? el("div", { class: "hub-warn-line", role: "alert", text: item.draft.attachIssues.join(" · ") }) : null;
-  const head = hubHeadNode(editing ? "pri" : "warn", editing ? TX("home.hub.badge_edit", { app: entry.channel }) : TX("home.hub.badge_reply", { app: entry.channel, i: idx, n: total }), entry);
+  const send = item.send, isBad = !!(send && (send.state === "failed" || send.state === "unsure"));
+  const isLive = !!(send && (send.state === "undo" || send.state === "queued" || send.state === "sending"));
+  const sendBanner = hubSendBanner(item), decideNode = hubDecideNode(entry, item);
+  const head = hubHeadNode(editing ? "pri" : send && send.state === "failed" ? "err" : "warn", editing ? TX("home.hub.badge_edit", { app: entry.channel }) : TX("home.hub.badge_reply", { app: entry.channel, i: idx, n: total }), entry);
 
   let rightCol, foot;
   if (editing) {
@@ -4297,26 +4426,31 @@ function hubDetailApproval(entry, idx, total) {
       },
     });
     ta.value = HUB.draftText;
-    rightCol = el("div", { class: "hub-col-right" }, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues);
+    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues);
     foot = el("div", { class: "hub-foot hub-foot-edit" },
       el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { HUB.editingId = ""; HUB.removedAtts.clear(); hubRepaint(true); } }),
       el("div", { class: "hub-foot-main" },
         el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: busy, text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) }),
         el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy, text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) })));
   } else {
-    rightCol = el("div", { class: "hub-col-right" }, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: item.draft.text || "" }), attNode, issues);
-    foot = el("div", { class: "hub-foot hub-foot-approval" },
-      el("div", { class: "hub-foot-quiet" },
-        el("button", { class: "btn danger tap-btn hub-btn-drop", type: "button", disabled: busy || !(item.can && item.can.drop), text: TX("home.hub.discard"), onclick: () => hubDropApproval(entry, item) }),
-        el("button", { class: "btn text tap-btn hub-btn-hold", type: "button", disabled: busy, text: TX("home.hub.hold"), onclick: () => hubHoldApproval(entry, item) })),
-      el("div", { class: "hub-foot-main" },
-        el("button", { class: "btn tonal tap-btn hub-btn-edit", type: "button", disabled: busy || !(item.can && item.can.edit), text: TX("decision.fix"), onclick: () => {
-          HUB.editingId = entry.id; HUB.draftText = item.draft.text || ""; HUB.draftHash = item.draft.hash || ""; HUB.removedAtts.clear();
-          hubRepaint(true);
-          const ed = $("#hub-draft-editor");
-          if (ed) { ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
-        } }),
-        el("button", { class: "btn tap-btn hub-btn-send", type: "button", disabled: busy || !(item.can && item.can.send), text: TX("common.send"), onclick: () => hubSendApproval(entry, item) })));
+    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: item.draft.text || "" }), attNode, issues);
+    if (isBad) {
+      foot = hubSendFoot(entry, item, busy);
+    } else if (isLive && typeof rqSendNode === "function") {
+      foot = el("div", { class: "hub-foot hub-foot-send" }, rqSendNode(item));
+    } else {
+      const canFix = typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise));
+      const mailLeft = !(item.can && item.can.send) && Array.isArray(item.can && item.can.sends) && item.can.sends.includes("send-mail");
+      foot = el("div", { class: "hub-foot hub-foot-approval" },
+        el("div", { class: "hub-foot-quiet" },
+          el("button", { class: "btn danger tap-btn hub-btn-drop", type: "button", disabled: busy || !(item.can && item.can.drop), text: TX("home.hub.discard"), onclick: () => hubDropApproval(entry, item) }),
+          el("button", { class: "btn text tap-btn hub-btn-hold", type: "button", disabled: busy, text: TX("home.hub.hold"), onclick: () => hubHoldApproval(entry, item) })),
+        el("div", { class: "hub-foot-main" },
+          el("button", { class: "btn tonal tap-btn hub-btn-edit", type: "button", disabled: busy || !canFix, text: TX("decision.fix"), onclick: () => hubStartEdit(entry, item) }),
+          mailLeft
+            ? el("button", { class: "btn tap-btn hub-btn-send", type: "button", "data-k": "send-mail", disabled: busy, text: TX("reply.only_mail"), onclick: () => hubActApproval(entry, item, "send", { part: "mail" }, "home.hub.toast_sent") })
+            : el("button", { class: "btn tap-btn hub-btn-send", type: "button", disabled: busy || !(item.can && item.can.send), text: TX("common.send"), onclick: () => hubSendApproval(entry, item) })));
+    }
   }
 
   const leftCol = el("div", { class: "hub-col-left" },
@@ -4339,6 +4473,8 @@ function hubSyncChoices() {
     if (ic) { ic.classList.toggle("on", on); clear(ic).append(icon(on ? "checkCircle" : "radio")); }
     const d = row.querySelector(".hub-choice-d");
     if (d) d.classList.toggle("on", on);
+    const det = row.querySelector(".hub-detail-box");
+    if (det && customOn) det.hidden = true;
   }
   const done = $("#home-hub .hub-btn-q-done");
   if (done) done.disabled = !!HUB.busyId || (customOn && !HUB.customText.trim());
@@ -4350,6 +4486,7 @@ function hubDetailQuestion(entry, idx, total) {
     HUB.pickedFor = entry.id;
     const rec = entry.options.find(o => o.rec);
     HUB.pickedOpt = rec ? rec.n : entry.options.length ? entry.options[0].n : "custom";
+    HUB.detailText = ""; HUB.fieldVals = [];
   }
   const head = hubHeadNode("pri", TX("home.hub.badge_question", { i: idx, n: total }), entry);
   const fileChips = entry.files && entry.files.length ? el("div", { class: "hub-atts" }, ...entry.files.map(f => {
@@ -4368,14 +4505,56 @@ function hubDetailQuestion(entry, idx, total) {
 
   const pickRow = o => {
     const on = HUB.pickedOpt === o.n, descText = [o.rec ? TX("home.hub.rec") : "", o.desc || ""].filter(Boolean).join(" · ");
-    const choose = () => { HUB.pickedOpt = o.n; hubRepaint(true); };
-    return el("div", { class: `hub-choice${on ? " on" : ""}`, role: "button", tabindex: "0", "aria-pressed": String(on), onclick: choose, onkeydown: ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); choose(); } } },
+    const needDetail = hubNeedsDetail(o), fields = needDetail ? hubOptFields(o) : [];
+    const choose = () => {
+      if (HUB.pickedOpt !== o.n) { HUB.pickedOpt = o.n; HUB.detailText = ""; HUB.fieldVals = []; }
+      hubRepaint(true);
+      if (needDetail) {
+        const inp = $("#home-hub .hub-detail-in, #home-hub .hub-field-in");
+        if (inp) inp.focus();
+      }
+    };
+    let detailBox = null;
+    if (on && needDetail) {
+      if (fields.length > 1) {
+        detailBox = el("div", { class: "hub-detail-box hub-fields", onclick: ev => ev.stopPropagation() }, ...fields.map((f, fi) => {
+          const inp = el("input", {
+            class: "hub-custom-in hub-field-in", type: "text", disabled: busy, "aria-label": f, "data-esc": "field",
+            oninput: ev => {
+              HUB.fieldVals[fi] = ev.currentTarget.value;
+              const done = $("#home-hub .hub-btn-q-done");
+              if (done) done.disabled = busy || !hubFieldsValue(fields, HUB.fieldVals);
+            },
+            onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
+          });
+          inp.value = HUB.fieldVals[fi] || "";
+          return el("label", { class: "hub-field" }, el("span", { class: "hub-field-k", text: f }), inp);
+        }));
+      } else {
+        const detIn = el("input", {
+          class: "hub-custom-in hub-detail-in", type: "text", disabled: busy, placeholder: TX("decision.note.details"), "aria-label": TX("decision.note.details"), "data-esc": "field",
+          onclick: ev => ev.stopPropagation(),
+          oninput: ev => {
+            HUB.detailText = ev.currentTarget.value;
+            const done = $("#home-hub .hub-btn-q-done");
+            if (done) done.disabled = busy || !HUB.detailText.trim();
+          },
+          onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
+        });
+        detIn.value = HUB.detailText;
+        detailBox = el("div", { class: "hub-detail-box", onclick: ev => ev.stopPropagation() }, detIn);
+      }
+    }
+    const top = el("div", { class: "hub-choice-top" },
       el("div", { class: "hub-choice-tx" }, el("div", { class: "hub-choice-t", text: o.label }), descText ? el("div", { class: `hub-choice-d${on ? " on" : ""}`, text: descText }) : null),
       el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio")));
+    return el("div", { class: `hub-choice${needDetail ? " hub-choice-detail" : ""}${on ? " on" : ""}`, role: "button", tabindex: "0", "data-n": String(o.n), "aria-pressed": String(on), onclick: choose, onkeydown: ev => { if (ev.target === ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); choose(); } } },
+      needDetail ? top : el("div", { class: "hub-choice-tx" }, el("div", { class: "hub-choice-t", text: o.label }), descText ? el("div", { class: `hub-choice-d${on ? " on" : ""}`, text: descText }) : null),
+      needDetail ? detailBox : el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio")));
   };
 
   const customOn = HUB.pickedOpt === "custom";
-  const customIn = el("input", {
+  const customIn = entry.isAuth ? null : el("input", {
     class: "hub-custom-in", type: "text", disabled: busy, placeholder: TX("home.hub.custom_ph"), "aria-label": TX("home.hub.custom_aria"), "data-esc": "field",
     onfocus: () => { if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } },
     oninput: ev => {
@@ -4386,16 +4565,20 @@ function hubDetailQuestion(entry, idx, total) {
     },
     onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
   });
-  customIn.value = HUB.customText;
+  if (customIn) customIn.value = HUB.customText;
 
-  const customRow = el("div", {
+  const customRow = customIn ? el("div", {
     class: `hub-choice hub-choice-custom${customOn ? " on" : ""}`,
     onclick: ev => { if (ev.target !== customIn) customIn.focus(); if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } },
   },
     el("div", { class: "hub-choice-top" }, el("div", { class: "hub-choice-t", text: TX("home.hub.custom") }), el("span", { class: `hub-choice-ic${customOn ? " on" : ""}` }, icon(customOn ? "checkCircle" : "radio"))),
-    customIn);
+    customIn) : null;
 
-  const canSubmit = !busy && (HUB.pickedOpt !== "custom" ? entry.options.some(o => o.n === HUB.pickedOpt) : !!HUB.customText.trim());
+  const picked = HUB.pickedOpt !== "custom" ? entry.options.find(o => o.n === HUB.pickedOpt) : null;
+  const pickedFields = picked ? hubOptFields(picked) : [];
+  const canSubmit = !busy && (HUB.pickedOpt === "custom"
+    ? !!HUB.customText.trim()
+    : !!picked && (!hubNeedsDetail(picked) || (pickedFields.length > 1 ? !!hubFieldsValue(pickedFields, HUB.fieldVals) : !!HUB.detailText.trim())));
   const choices = el("div", { class: "hub-q-group" },
     el("span", { class: "hub-col-lbl", text: TX("home.hub.ask_how") }),
     el("div", { class: "hub-choices list" }, ...entry.options.map(pickRow), customRow));
@@ -7120,6 +7303,59 @@ function raTick() {
   setTimeout(raTick, 1000);
 }
 
+function raCloseOverlays() {
+  while (typeof FS !== "undefined" && FS.length) {
+    const prev = FS.length;
+    FS[FS.length - 1].close(false);
+    if (FS.length >= prev) break;
+  }
+  if (typeof RQ !== "undefined" && RQ.sheet) RQ.sheet.close(false);
+}
+
+function raRelogin(item) {
+  raCloseOverlays();
+  const n = item && item.notice && typeof ntById === "function" ? ntById(item.notice) : null;
+  const loginId = n && typeof ntLoginOf === "function" ? ntLoginOf(n) : "";
+  if (loginId && typeof ntLoginOpen === "function") { ntLoginOpen(loginId); return; }
+  const app = (item && item.app) || "mail";
+  go("monitoring", item && item.pc ? `p:${item.pc.url}|i:${app}` : `i:${app}`);
+}
+
+function raOpenChannel(item) {
+  raCloseOverlays();
+  if (!item) { go("monitoring"); return; }
+  const conv = String(item.conv || ""), pc = item.pc;
+  if (item.kind === "kakao") {
+    const m = /^kakao:(.+)$/.exec(conv), chatId = m ? m[1] : "";
+    go("monitoring", pc ? `p:${pc.url}|${KK_KEY}` : KK_KEY);
+    if (chatId) {
+      if (typeof loadChunk === "function") loadChunk("kakao").then(() => { if (typeof kkOpen === "function") kkOpen(chatId); });
+      else if (typeof kkOpen === "function") kkOpen(chatId);
+    }
+    return;
+  }
+  if (item.kind === "comment") {
+    go("monitoring", pc ? `p:${pc.url}|i:${item.app}` : `i:${item.app}`);
+    return;
+  }
+  if (item.kind === "mail" || item.kind === "webmail") {
+    if (typeof validTarget === "function" && validTarget(conv)) {
+      if (pc && typeof pqBind === "function") pqBind(conv, pc, conv.slice(5));
+      go("monitoring", `c:${conv}`);
+    } else {
+      const app = item.app || "mail";
+      go("monitoring", pc ? `p:${pc.url}|i:${app}` : `i:${app}`);
+    }
+    return;
+  }
+  if (typeof validTarget === "function" && validTarget(conv)) {
+    if (typeof monOwned === "function" && monOwned(conv)) go("monitoring", `c:${conv}`);
+    else go("chat", conv);
+    return;
+  }
+  go("monitoring");
+}
+
 /** The foot of a card whose send the queue holds: the countdown with 되돌리기, sending, sent, or the cause with the server's buttons. A failed send offers 다시 보내기
  *  (그래도 보내기 where the server lists `send_as_is`, the attachment or recipient check having refused it: that one sends it as it is, despite the finding) · 고치기 · 보내지 않기. */
 function rqSendNode(item) {
@@ -7136,7 +7372,7 @@ function rqSendNode(item) {
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
   if (s.state === "sent") return rqSentNode();
   const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
-  const close = () => btn("close", TX("common.close"), () => {
+  const forget = () => {
     raAct(item, "forget").then(ok => {
       if (!ok || RA.items.get(item.ref)?.send) return;
       const regs = RA.nodes.get(item.ref);
@@ -7144,17 +7380,28 @@ function rqSendNode(item) {
       for (const reg of [...regs]) { if (reg.node.isConnected) reg.node.remove(); regs.delete(reg); }
       if (!regs.size) RA.nodes.delete(item.ref);
     });
-  });
+  };
+  const close = () => btn("close", TX("common.close"), forget);
   if (s.state === "failed" && s.auto && s.safeToAuto) return el("div", { class: "rq-send failed auto", role: "status" }, el("span", { text: `${why} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` }), el("div", { class: "dr-act dr-row rq-acts" }, close()));
   if (s.state === "failed") {
     const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", TX("common.send"), () => raAct(item, "send"), "btn tonal sm")] : has("send-mail") ? [btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm")] : [];
     if (has("send_as_is")) acts.push(btn("send-as-is", TX("decision.send_anyway"), () => raAct(item, "send", { asIs: true })));
+    if (has("relogin")) acts.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), acts.length ? "btn text sm" : "btn tonal sm"));
+    if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
+    if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item)));
     if (raCanFix(item)) acts.push(btn("fix", TX("decision.fix"), () => raFixOpen(item)));
     if (item.can.drop) acts.push(btn("drop", TX("decision.drop"), () => raAct(item, "drop")));
+    if (has("dismiss")) acts.push(btn("dismiss", TX("mail.remove"), forget));
     if (!acts.length || has("send-mail")) acts.push(close());
     return el("div", { class: "rq-send failed" }, el("div", { class: "rq-why", role: "alert", text: TX("reply.failed", { why }) }), el("div", { class: "dr-act dr-row rq-acts" }, ...acts));
   }
-  const acts = [has("resolve_sent") ? btn("resolve-sent", TX("reply.went_out"), () => raAct(item, "resolve", { as: "sent" }), "btn tonal sm") : null, has("open_channel") ? btn("open", TX("reply.check"), () => go("monitoring", `c:${item.conv}`)) : null, has("resolve_retry") ? btn("resolve-retry", TX("reply.retry"), () => raAct(item, "resolve", { as: "retry" })) : null, has("send-mail") ? btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm") : null].filter(Boolean);
+  const acts = [
+    has("resolve_sent") ? btn("resolve-sent", TX("reply.went_out"), () => raAct(item, "resolve", { as: "sent" }), "btn tonal sm") : null,
+    has("open_channel") ? btn("open", TX("reply.check"), () => raOpenChannel(item)) : null,
+    has("resolve_retry") ? btn("resolve-retry", TX("reply.retry"), () => raAct(item, "resolve", { as: "retry" })) : null,
+    has("send-mail") ? btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm") : null,
+    has("dismiss") ? btn("dismiss", TX("mail.remove"), forget) : null,
+  ].filter(Boolean);
   return el("div", { class: "rq-send unsure" },
     el("div", { class: "rq-why warn", role: "alert", text: TX("reply.unsure") }), el("div", { class: "rq-sub2", text: `${why} · ${TX("reply.no_auto")}` }),
     ...(acts.length ? [el("div", { class: "dr-act dr-row rq-acts" }, ...acts)] : []));
@@ -7327,10 +7574,10 @@ function rqItemCard(item, opts = {}) {
     attach: mail ? draftFilesNode({ ref, toLabel: d.toLabel, attachments: d.attachments, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, edit: false }) : d.attachments,
     rcpt: { label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: item.kind === "mail" || item.kind === "webmail" },
     ...(p || {}), ...(fx ? fx.card : {}),
-    cls: `ra-card${opts.lead ? " lead" : ""}${opts.cls ? ` ${opts.cls}` : ""}${p && p.cls ? ` ${p.cls}` : ""}`, attrs: { "data-ref": ref, "data-item": item.item, ...opts.attrs },
+    cls: `ra-card${opts.lead ? " lead" : ""}${opts.inline ? " inline" : ""}${opts.cls ? ` ${opts.cls}` : ""}${p && p.cls ? ` ${p.cls}` : ""}`, attrs: { "data-ref": ref, "data-item": item.item, ...opts.attrs },
     // Which version this is, said above the body: the owner's own text, or the model's rewrite with what it changed marked against the draft it replaced (rqDiffBody).
     label: d.edited ? TX("reply.edited") : d.replaces ? TX("reply.revised") : "",
-    body: fx && fx.body ? { node: fx.body, full: true } : (d.replaces && !d.edited && rqDiffBody(d)) || { text: d.text, parts: d.parts, sentParts: d.sentParts },
+    body: fx && fx.body ? { node: fx.body, full: true } : (d.replaces && !d.edited && rqDiffBody(d)) || { text: d.text, parts: d.parts, sentParts: d.sentParts, ...(opts.full ? { full: true } : {}) },
     extra: [rqAnsweredNode(item.answeredElsewhere), ...(d.notes || []).map(n => el("div", { class: "dr-wn", text: n })), rqLearnedNode(item),
       // The mail a comment reply carries goes out with it, so it stands in the card: who gets it, its subject, its text and its files.
       d.mail ? draftMailNode({ ...(local ? { ref: d.mail.ref } : {}), to: d.mail.to, account: d.mail.account, accountHeld: d.mail.accountHeld, subject: d.mail.subject, body: d.mail.text, attachments: d.mail.attachments }, { t: item.conv, fix: fx && fx.mail }) : null, ...((p && p.extra) || [])],
@@ -7365,7 +7612,7 @@ function raInline(blocks, draw) {
   return blocks.flatMap(b => {
     const ref = dcSendRef(b);
     if (!ref) return [];
-    const make = it => el("div", { class: "ra-inl" }, rqItemCard(it));
+    const make = it => el("div", { class: "ra-inl" }, rqItemCard(it, isMailT(it.conv) ? { inline: true, full: true } : {}));
     if (RA.items.has(ref)) return [[b, make(RA.items.get(ref))]];
     const node = draw([b]);
     raReg(ref, { node, make });
@@ -7517,16 +7764,25 @@ const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code"
 // whole body, or the original comment (owner 2026-11-04), loaded through the 원문 panel's own loader and pane (10-draft-original.js orgLoad / orgFill).
 // With no text to quote (the original is not on this page) the button stands alone: nothing else is ever shown in the quote's place.
 const RQ_OG = new Set();
-function rqOrigNode(key, o) {
-  const text = String(o.text || ""), long = [...text].length > 84 || text.includes("\n"), open = RQ_OG.has(key), full = !!o.ref;
+const rqHasOrig = o => !!o && (!!o.nodeType || !!o.text || !!o.ref);
+function rqOrigNode(key, o, alwaysOpen) {
+  const text = String(o.text || ""), long = !alwaysOpen && ([...text].length > 84 || text.includes("\n")), open = !!alwaysOpen || RQ_OG.has(key), full = !!o.ref;
   const box = text ? el("div", { class: `rq-orig${long && !open ? " clamp" : ""}`, title: text },
     el("div", { class: "rq-oh" }, el("span", { class: "rq-ow", text: o.who || TX("decision.org.original") })),
     el("span", { class: "rq-ot", text })) : null;
   if (!long && !full) return el("div", { class: "rq-og-wrap" }, box);
   const pane = full ? el("div", { class: "od-pane rq-op", role: "region", "aria-label": TX("decision.org.original"), hidden: !open }) : null;
   const s = full ? orgSt(o.ref) : null;
-  const paint = () => { if (!RQ_OG.has(key)) return; orgFill(pane, { ref: o.ref, pics: o.pics }, o.t, () => { s.load = ""; load(); }); };
+  const paint = () => {
+    if (!alwaysOpen && !RQ_OG.has(key)) return;
+    orgFill(pane, { ref: o.ref, pics: o.pics }, o.t, () => { s.load = ""; load(); });
+    if (alwaysOpen && box) box.hidden = s.load === "ok" && !pane.querySelector(".od-note");
+  };
   const load = () => { (s.subs ||= new Set()).add(paint); orgLoad(o.ref, o.t, paint); paint(); };
+  if (alwaysOpen) {
+    if (pane) load();
+    return el("div", { class: "rq-og-wrap" }, box, pane);
+  }
   const btn = el("button", { class: "btn text rq-og", type: "button", "aria-expanded": String(open), text: open ? TX("decision.org.hide") : TX("decision.org.show"), onclick: ev => {
     ev.stopPropagation();
     const on = !RQ_OG.has(key); if (on) RQ_OG.add(key); else RQ_OG.delete(key);
@@ -7577,14 +7833,38 @@ function rqCard(c) {
   const foot = c.foot ? c.foot : c.sent ? rqSentNode(c.sentAt) : c.acts ? rqActsNode(c.acts) : null;
   const att = c.attach && c.attach.nodeType ? c.attach : rqAttachNode(c.attach);
   const cm = !!(c.head && c.head.who);   // a comment card: its text quoted under the head, the post title a grey hint, the draft as the body
+  const inMailDetail = !c.open && !c.split && !c.bare && !(c.cls || "").includes("dr")
+    && typeof current !== "undefined" && current === "chat"
+    && typeof target !== "undefined" && isMailT(target)
+    && !(typeof TQ !== "undefined" && TQ.h)
+    && !!c.original && c.original.t === target;
+  const hideOrig = !!(c.hideOrig || inMailDetail);
+  const showOrig = !(c.bare && !c.origKey) && !hideOrig && rqHasOrig(c.original);
+  const split = !!(c.split || c.open) && !c.bare && showOrig;
+  const full = !!(c.full || c.split || c.open || hideOrig);
+  const bodyArg = full ? { ...c.body, full: true } : c.body;
+  const subj = c.subject && c.subject.nodeType ? c.subject : c.subject ? el("div", { class: "dr-sub rq-sub", text: c.subject }) : null;
+  if (split) {
+    const origNode = c.original.nodeType ? c.original : rqOrigNode(c.origKey || c.key, c.original, true);
+    return el("div", { class: `rq${cm ? " cm" : ""} rq-split${c.cls ? ` ${c.cls}` : ""}`, ...(c.attrs || {}) },
+      c.bare ? null : rqHeadNode(c.head),
+      el("div", { class: "rq-cmp" },
+        el("div", { class: "rq-col-orig" }, el("div", { class: "rq-col-lb", text: TX("home.hub.orig_label") }), origNode),
+        el("div", { class: "rq-col-draft" }, el("div", { class: "rq-col-lb", text: TX("home.hub.draft_label") }),
+          c.rcpt ? rqRcptNode(c.rcpt) : null,
+          c.brief || null,
+          c.label ? el("div", { class: c.labelCls || "rq-lb", text: c.label }) : null,
+          c.recv || null, subj,
+          rqBodyNode(c.key, bodyArg), att, ...(c.extra || []).filter(Boolean),
+          c.fail ? rqFailNode(c.fail) : null, foot)));
+  }
   return el("div", { class: `rq${cm ? " cm" : ""}${c.cls ? ` ${c.cls}` : ""}`, ...(c.attrs || {}) },
     c.bare ? null : rqHeadNode(c.head), c.rcpt ? rqRcptNode(c.rcpt) : null,
-    (c.bare && !c.origKey) || !c.original ? null : c.original.nodeType ? c.original : c.original.text || c.original.ref ? rqOrigNode(c.origKey || c.key, c.original) : null,   // a node: the caller's own block
+    !showOrig ? null : c.original.nodeType ? c.original : rqOrigNode(c.origKey || c.key, c.original),   // a node: the caller's own block
     c.brief || null,
     c.label ? el("div", { class: c.labelCls || "rq-lb", text: c.label }) : null,
-    c.recv || null,
-    c.subject && c.subject.nodeType ? c.subject : c.subject ? el("div", { class: "dr-sub rq-sub", text: c.subject }) : null,
-    rqBodyNode(c.key, c.body), att, ...(c.extra || []).filter(Boolean),
+    c.recv || null, subj,
+    rqBodyNode(c.key, bodyArg), att, ...(c.extra || []).filter(Boolean),
     c.fail ? rqFailNode(c.fail) : null, foot);
 }
 // 보냈어요 in the card's own foot: the action row's place, so nothing below moves (the landing demo card's 보냈어요 · 방금).
@@ -7751,7 +8031,7 @@ const MB = { cache: new Map(), max: 12, img: 20, imgBytes: 4_000_000 };
 const MB_LINK = /^(?:https?:|mailto:|tel:)/i;
 // No scrollbar of its own at all (owner 2026-10-27: the original shows whole): the frame is always exactly as tall as this document (mbMeasure),
 // so the page's one scroll moves it, and a table wider than the frame is scaled down to the frame's width (mbFitCss) instead of scrolling sideways.
-const MB_CSS = "html{color-scheme:light;overflow:hidden}body{margin:0;padding:14px 16px;background:#fff;color:#1b1f24;font:15px/1.6 -apple-system,BlinkMacSystemFont,system-ui,'Apple SD Gothic Neo','Noto Sans KR',sans-serif;overflow-wrap:anywhere;word-break:break-word}img{max-width:100%;height:auto}table{max-width:100%}.mb-wide{max-width:100%;overflow:hidden}a{color:#1a5fd0}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d0d7de;color:#57606a}pre{white-space:pre-wrap}";
+const MB_CSS = "html{color-scheme:light;overflow:hidden}body{margin:0;padding:14px 16px;background:#fff;color:#1b1f24;font:15px/1.6 -apple-system,BlinkMacSystemFont,system-ui,'Apple SD Gothic Neo','Noto Sans KR',sans-serif;overflow-wrap:anywhere;word-break:break-word}img{max-width:100%;height:auto}table{max-width:100%}.mb-wide{max-width:100%;overflow:hidden}a{color:#1a5fd0}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d0d7de;color:#57606a}blockquote,div,section,article{max-height:none!important;overflow-y:visible!important}pre{white-space:pre-wrap;overflow-x:auto}";
 const mbPut = (k, v) => { MB.cache.delete(k); MB.cache.set(k, v); while (MB.cache.size > MB.max) MB.cache.delete(MB.cache.keys().next().value); return v; };
 
 async function mbDataUrl(src) {
@@ -22303,9 +22583,10 @@ function draftCardNode(n, o = {}) {
   if (qi) {
     // Its card is the queue's (10-reply-actions.js rqItemCard): the same actions and 고치기 panel, the marked words of a rewrite and the send's own state as on every other surface. A mail
     // keeps the parts this screen has from its notice (the brief, the folded 받는이, the 첨부 줄, 원문 보기); the state tag stays at the head's end.
-    const card = rqItemCard(qi, { lead: true, cls: `bm alert rc dr ${st}`, attrs: { "data-nid": n.id }, sure: dr.warning || (dr.attachments || []).length ? () => drfSure(dr, d.to) : null,
-      ...(mp ? { parts: { ...mp, extra: [draftOriginNode(dr)] } } : { tail: head.tail }) });
-    raReg(qi.ref, { node: card, make: () => draftCardNode(ntById(n.id) || n) });   // a change of the queue item draws this same card again in place (raPaint)
+    const sp = o.split ? { split: true, full: true } : o.full ? { full: true } : {};
+    const card = rqItemCard(qi, { lead: true, open: !!o.split, cls: `bm alert rc dr ${st}`, attrs: { "data-nid": n.id }, sure: dr.warning || (dr.attachments || []).length ? () => drfSure(dr, d.to) : null,
+      ...(mp ? { parts: { ...mp, ...sp, extra: [draftOriginNode(dr)] } } : { tail: head.tail, ...(o.split || o.full ? { parts: sp } : {}) }) });
+    raReg(qi.ref, { node: card, make: () => draftCardNode(ntById(n.id) || n, o) });   // a change of the queue item draws this same card again in place (raPaint)
     return card;
   }
   // Answered through its notice (another computer's draft, or one the queue does not hold); 고치기 opens that notice's card.
@@ -24119,7 +24400,7 @@ function rqSheetPaint(found) {
   const sig = JSON.stringify([r.key, r.state, r.why]);
   if (sig === RQ.shSig) return;
   RQ.shSig = sig;
-  const body = el("div", { class: "rq-sb" }, r.why && r.state !== "sent" ? el("div", { class: "note rq-why", role: "note", text: r.why }) : null, rqItemCard(r.it, { lead: true })), old = h.box.querySelector(".rq-sb");
+  const body = el("div", { class: "rq-sb" }, r.why && r.state !== "sent" ? el("div", { class: "note rq-why", role: "note", text: r.why }) : null, rqItemCard(r.it, { lead: true, open: true, split: true, full: true, parts: { split: true, full: true } })), old = h.box.querySelector(".rq-sb");
   if (!h.box.querySelector(".fs-hd")) h.box.append(fsHead([el("div", { class: "fs-t", text: TX("decision.check_reply") })], { close: () => h.close() }));
   if (old) { const top = old.scrollTop; old.replaceWith(body); body.scrollTop = top; } else h.box.append(body);   // a redraw keeps the place in a long draft
 }
@@ -24337,7 +24618,7 @@ function tqPaint() {
   const tog = el("button", { class: "btn text sm tr-tog", type: "button", "aria-pressed": String(TQ.list), onclick: () => { TQ.list = !TQ.list; tqPaint(); } }, icon("list"), el("span", { text: TQ.list ? TX("triage.tog.one") : TX("triage.tog.list") }));
   $(".fs-hb", head).prepend(tog);
   const cur = !TQ.list && TQ.i < n ? tqItem(TQ.items[TQ.i].ref) : null;
-  const body = TQ.list ? tqListView() : cur ? [rqItemCard(cur, { lead: true, open: true, after: tqAfter, send: tqSend }), tqKeysNode(cur)] : tqDoneView();
+  const body = TQ.list ? tqListView() : cur ? [rqItemCard(cur, { lead: true, open: true, split: true, full: true, parts: { split: true, full: true }, after: tqAfter, send: tqSend }), tqKeysNode(cur)] : tqDoneView();
   if (cur && TQ.i + 1 < n) rqWarm(tqItem(TQ.items[TQ.i + 1].ref));
   // The body scrolls under the fixed head; a repaint (a pick, a live send state) keeps the place in a long list, a new card starts at its top.
   const was = TQ.h.box.querySelector(".tq-body"), top = was && was.dataset.at === String(TQ.list ? "list" : TQ.i) ? was.scrollTop : 0;
@@ -24421,11 +24702,19 @@ const CRV = {
 function crvItems() {
   const vc = $("#v-chat");
   if (!vc || vc.hidden || current !== "chat" || convListing() || monCtx || isRelayT(target) || target === "alert" || vc.classList.contains("mail-open") || vc.classList.contains("canvas-open") || vc.classList.contains("in-pane") || vc.classList.contains("pv-on")) return [];
-  const all = typeof raItems === "function" ? raItems("waiting") : [];
+  const raw = typeof raItems === "function" ? [...raItems("attention"), ...raItems("waiting")] : [];
+  const seen = new Set(), all = [];
+  for (const it of raw) {
+    if (!it || seen.has(it.ref)) continue;
+    seen.add(it.ref);
+    all.push(it);
+  }
   const matched = target === MAIN ? all : all.filter(it => it.conv === target);
+  const bad = it => !!(it.send && (it.send.state === "failed" || it.send.state === "unsure"));
   return [...matched].sort((a, b) => {
+    const ba = bad(a) ? 0 : 1, bb = bad(b) ? 0 : 1;
     const ha = CRV.held.has(a.ref) ? 1 : 0, hb = CRV.held.has(b.ref) ? 1 : 0;
-    return ha - hb || (b.at || 0) - (a.at || 0);
+    return ba - bb || ha - hb || (b.at || 0) - (a.at || 0);
   });
 }
 
@@ -24538,7 +24827,7 @@ function crvEdit(item) {
   ta.focus({ preventScroll: true });
 }
 
-async function crvRun(item, action, toastKey, items) {
+async function crvRun(item, action, toastKey, items, extraArgs) {
   if (RA.busy.has(item.ref)) return;
   const failToast = () => {
     const f = RA.fail.get(item.ref);
@@ -24557,15 +24846,15 @@ async function crvRun(item, action, toastKey, items) {
     crvToast(TX(toastKey));
     return;
   }
-  let args = {};
-  if (action === "send" && Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length && typeof rqAsIsAsk === "function") {
+  let args = extraArgs ? { ...extraArgs } : {};
+  if (action === "send" && !args.asIs && !args.part && Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length && typeof rqAsIsAsk === "function") {
     if (!await rqAsIsAsk(item.draft)) return;
-    args = { asIs: true };
+    args = { ...args, asIs: true };
   }
   const ok = await raAct(item, action, args);
   if (ok) {
     CRV.held.delete(item.ref);
-    crvToast(TX(toastKey));
+    if (toastKey) crvToast(TX(toastKey));
   } else {
     failToast();
   }
@@ -24575,10 +24864,43 @@ async function crvRun(item, action, toastKey, items) {
 
 function crvActionsNode(item, items) {
   const busy = RA.busy.has(item.ref);
+  const s = item.send;
+  if (s && (s.state === "failed" || s.state === "unsure")) {
+    const has = k => (s.actions || []).includes(k);
+    const btn = (k, text, fn, cls = "btn tonal tap-btn crv-btn") => el("button", { class: cls, type: "button", "data-k": k, disabled: busy, text, onclick: fn });
+    const acts = [];
+    if (s.state === "failed" && s.auto && s.safeToAuto) {
+      acts.push(btn("close", TX("common.close"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
+    } else if (s.state === "failed") {
+      if (has("retry")) acts.push(btn("retry", TX("reply.retry"), () => crvRun(item, "retry", "chat.crv.toast_sent", items), "btn tap-btn crv-btn"));
+      else if (has("send")) acts.push(btn("send", TX("common.send"), () => crvRun(item, "send", "chat.crv.toast_sent", items), "btn tap-btn crv-btn"));
+      else if (has("send-mail")) acts.push(btn("send-mail", TX("reply.only_mail"), () => crvRun(item, "send", "chat.crv.toast_sent", items, { part: "mail" }), "btn tap-btn crv-btn"));
+      if (has("send_as_is")) acts.push(btn("send-as-is", TX("decision.send_anyway"), () => crvRun(item, "send", "chat.crv.toast_sent", items, { asIs: true })));
+      if (has("relogin")) acts.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), acts.length ? "btn tonal tap-btn crv-btn" : "btn tap-btn crv-btn"));
+      if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
+      if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item)));
+      if (typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise))) acts.push(btn("fix", TX("chat.crv.edit"), () => crvEdit(item)));
+      if (item.can && item.can.drop) acts.push(btn("drop", TX("chat.crv.discard"), () => crvRun(item, "drop", "chat.crv.toast_discarded", items), "btn danger outlined tap-btn crv-btn"));
+      if (has("dismiss")) acts.push(btn("dismiss", TX("mail.remove"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
+      if (!acts.length || (has("send-mail") && !has("dismiss"))) acts.push(btn("close", TX("mail.remove"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
+    } else {
+      if (has("resolve_sent")) acts.push(btn("resolve-sent", TX("reply.went_out"), () => crvRun(item, "resolve", "chat.crv.toast_sent", items, { as: "sent" }), "btn tap-btn crv-btn"));
+      if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
+      if (has("resolve_retry")) acts.push(btn("resolve-retry", TX("reply.retry"), () => crvRun(item, "resolve", "chat.crv.toast_sent", items, { as: "retry" })));
+      if (has("send-mail")) acts.push(btn("send-mail", TX("reply.only_mail"), () => crvRun(item, "send", "chat.crv.toast_sent", items, { part: "mail" })));
+      if (has("dismiss")) acts.push(btn("dismiss", TX("mail.remove"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
+    }
+    const rows = [];
+    for (let i = 0; i < acts.length; i += 2) rows.push(el("div", { class: "crv-act-row" }, ...acts.slice(i, i + 2)));
+    return el("div", { class: "crv-acts" }, ...rows);
+  }
+  const mailLeft = !(item.can && item.can.send) && Array.isArray(item.can && item.can.sends) && item.can.sends.includes("send-mail");
   return el("div", { class: "crv-acts" },
     el("div", { class: "crv-act-row" },
       el("button", { class: "btn tonal tap-btn crv-btn", type: "button", "data-k": "crv-edit", disabled: busy, text: TX("chat.crv.edit"), onclick: () => crvEdit(item) }),
-      el("button", { class: "btn tap-btn crv-btn", type: "button", "data-k": "crv-send", disabled: busy || !item.can.send, text: TX("chat.crv.send"), onclick: () => crvRun(item, "send", "chat.crv.toast_sent", items) })),
+      mailLeft
+        ? el("button", { class: "btn tap-btn crv-btn", type: "button", "data-k": "send-mail", disabled: busy, text: TX("reply.only_mail"), onclick: () => crvRun(item, "send", "chat.crv.toast_sent", items, { part: "mail" }) })
+        : el("button", { class: "btn tap-btn crv-btn", type: "button", "data-k": "crv-send", disabled: busy || !item.can.send, text: TX("chat.crv.send"), onclick: () => crvRun(item, "send", "chat.crv.toast_sent", items) })),
     el("div", { class: "crv-act-row" },
       el("button", { class: "btn danger outlined tap-btn crv-btn", type: "button", "data-k": "crv-discard", disabled: busy || !item.can.drop, text: TX("chat.crv.discard"), onclick: () => crvRun(item, "drop", "chat.crv.toast_discarded", items) }),
       el("button", { class: "btn outlined tap-btn crv-btn", type: "button", "data-k": "crv-hold", disabled: busy, text: TX("chat.crv.hold"), onclick: () => crvRun(item, "hold", "chat.crv.toast_held", items) })));
@@ -24592,9 +24914,16 @@ function crvNavNode(items) {
 }
 
 function crvWarnNode(item) {
-  return Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length
-    ? el("div", { class: "crv-warn", role: "alert", text: item.draft.attachIssues.join(" · ") })
-    : null;
+  const lines = [];
+  const s = item.send;
+  if (s && (s.state === "failed" || s.state === "unsure")) {
+    const why = s.reason && s.reason.text ? s.reason.text : "";
+    lines.push(s.state === "failed"
+      ? (s.auto && s.safeToAuto ? `${TX("reply.failed", { why })} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` : TX("reply.failed", { why }))
+      : `${TX("reply.unsure")}${why ? ` · ${why}` : ""} · ${TX("reply.no_auto")}`);
+  }
+  if (Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length) lines.push(item.draft.attachIssues.join(" · "));
+  return lines.length ? el("div", { class: "crv-warn", role: "alert", text: lines.join("\n") }) : null;
 }
 
 function crvTabsNode(isDraft, setTab) {
@@ -24757,7 +25086,7 @@ function crvSync(force) {
   CRV.pane.hidden = mobile;
   CRV.sheet.hidden = !mobile;
   const os = orgSt(item.ref);
-  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.text, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), os.load]);
+  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.text, item.send ? [item.send.state, item.send.reason && item.send.reason.text, item.send.actions] : null, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), os.load]);
   if (!force && sig === CRV.sig) return;
   CRV.sig = sig;
   if (mobile) crvMobilePaint(item, idx, items);

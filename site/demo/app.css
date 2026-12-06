@@ -1805,7 +1805,8 @@ textarea.hs-ta { resize: none; }
 .dc-dr-h { display: flex; gap: var(--sp-2); font-size: 13px; line-height: 20px; }
 .dc-dr-k { flex: none; color: var(--fg-3); }
 .dc-dr-v { min-width: 0; color: var(--fg); font-weight: 500; }
-.dc-dr-b { max-height: min(22dvh, 180px); margin-top: var(--sp-05); overflow-y: auto; overscroll-behavior: contain; color: var(--fg); font-size: 14px; line-height: 22px; white-space: pre-wrap; }
+.dc-dr-b { max-height: none; margin-top: var(--sp-05); overflow: visible; overscroll-behavior: auto; color: var(--fg); font-size: 14px; line-height: 22px; white-space: pre-wrap; }
+.dc-body .dc-dr-b { max-height: none; overflow: visible; overscroll-behavior: auto; }
 .dc-edit { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); }
 .dc-ctx { display: flex; align-items: flex-start; gap: var(--sp-2); }
 .dc-ctx .dc-lb { flex: 1; min-width: 0; }
@@ -2640,7 +2641,9 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 .od-pane .dc-dh { align-items: flex-start; }
 .od-pane .dc-dr-k { flex: none; }
 .od-pane .dc-dr-v { min-width: 0; overflow-wrap: anywhere; }
-.od-body { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); min-width: 0; }
+.od-body { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); min-width: 0; max-height: none; overflow-y: visible; }
+.od-pane .od-quote, .od-pane blockquote { max-height: none; overflow-y: visible; }
+.rq-og-wrap .od-pane.rq-op, .rq-col-orig .od-pane.rq-op { flex: none; min-height: auto; max-height: none; overflow: visible; overscroll-behavior: auto; }
 .od-body .mb-txt { max-width: none; padding: 0; border: 0; background: transparent; }
 .od-files { display: flex; flex-direction: column; gap: var(--sp-15); margin-top: var(--sp-3); }
 .od-post { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; margin-bottom: var(--sp-3); }
@@ -2731,12 +2734,15 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 /* 원문: 회색·왼쪽 괘선·두 줄, 길면 원문 보기 (원칙 5: 남의 글은 조용한 인용, 초안과 눈에 띄게 나뉨) */
 .rq-og-wrap { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; margin-top: var(--sp-2); }
 .rq-orig { min-width: 0; max-width: 100%; padding: 0 0 0 var(--sp-3); border-left: 2px solid var(--line-2); color: var(--fg-2); font: 400 13px/19px var(--font); overflow-wrap: anywhere; }
+.rq-orig[hidden] { display: none; }
 .rq-orig .rq-oh { margin-bottom: var(--sp-05); color: var(--fg-3); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
 .rq-orig .rq-ot { display: block; }
 .rq-orig.clamp .rq-ot { --fade: 19px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent); }
 .rq-og { height: 28px; min-height: 0; margin-top: var(--sp-05); padding: 0 var(--sp-1); color: var(--fg-3); font-size: var(--fs-meta); }
 @media (hover: hover) { .rq-og:hover { color: var(--fg); } }
 .rq-og-wrap .rq-op { align-self: stretch; margin-top: var(--sp-2); }   /* the full original (10-reply-card.js rqOrigNode) takes the card's width */
+.rq-og-wrap .od-pane.rq-op, .rq-col-orig .od-pane.rq-op { flex: none; min-height: auto; max-height: none; overflow: visible; overscroll-behavior: auto; padding: var(--sp-1) 0 0; }
+.rq-col-orig .od-pane.rq-op { margin-top: 0; padding: 0; }
 /* 초안: 카드의 본문, 상자 없이 (원칙 1·5) */
 .rq-body { margin-top: var(--sp-2); font: 400 15px/24px var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
 .rq-body.clamp { --fade: 48px; max-height: calc(24px * 6); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent); }
@@ -2876,6 +2882,20 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 .rq-c { min-width: 0; overflow-wrap: anywhere; }
 .rq-list > .rq-c + .rq-c { border-top: 0; }
 .rq-c { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--sp-4); }
+
+/* side-by-side original (left) + unfolded draft (right) for Quick Review and reply detail panes/sheets */
+.rq-split > .rq-hd { padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
+.rq-cmp { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); align-items: start; margin-top: var(--sp-3); }
+.rq-col-orig, .rq-col-draft { display: flex; flex-direction: column; min-width: 0; }
+.rq-col-lb { margin-bottom: var(--sp-15); color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; }
+.rq-col-orig .rq-og-wrap { margin-top: 0; }
+.rq-col-draft > .ra-sub, .rq-col-draft > .dr-recv { margin-top: var(--sp-2); }
+@media (min-width: 1024px) {
+  .fs-card.rq-sheet { width: min(1140px, calc(100% - 48px)); }
+  .rq-cmp { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: var(--sp-5); }
+  .rq-col-orig { border-right: 1px solid var(--line); padding-right: var(--sp-5); }
+  .rq-col-draft { position: sticky; top: 0; }
+}
 
 /* ---------- reply: quoted message above the composer, the swipe pull and the desktop hover button (web/js/39-reply.js) ---------- */
 [data-rid] { position: relative; touch-action: pan-y; }
@@ -3056,6 +3076,10 @@ dialog.dlg .rl-do > .sel { flex: 1 1 160px; width: auto; min-width: 0; }
 
 /* the prototype's #triage: a compact card that is as tall as its draft, not a screen-high dialog */
 .fs-card.tr { width: min(680px, calc(100% - 48px)); height: auto; max-height: min(92dvh, 820px); }
+@media (min-width: 1024px) {
+  .fs-card.tr { width: min(1140px, calc(100% - 48px)); }
+  .tr-pane { width: 100%; }
+}
 /* a wide 모니터링: the screen stands in the right column like the reply card (.rq-pane, 15-reply-card.css), with the same insets */
 .tr-pane { --fs-fill: var(--layer); color: var(--fg); }
 .tr-pane:focus { outline: 0; }
@@ -3184,9 +3208,9 @@ dialog.dlg .rl-do > .sel { flex: 1 1 160px; width: auto; min-width: 0; }
 .rc-raw > summary::before { content: ""; flex: none; width: 5px; height: 5px; border-right: 1.5px solid var(--fg-2); border-bottom: 1.5px solid var(--fg-2); transform: rotate(-45deg); transition: transform var(--m-fast) var(--m-ease); }
 .rc-raw[open] > summary::before { transform: rotate(45deg); }
 @media (hover: hover) { .rc-raw > summary:hover { background: var(--hover); color: var(--fg); } }
-.rc-rawbody { margin-top: var(--sp-2); padding: var(--sp-3) var(--sp-4); max-height: 60vh; overflow: auto; border-radius: var(--r-ctl); background: var(--layer); color: var(--fg-2); }
+.rc-rawbody { margin-top: var(--sp-2); padding: var(--sp-3) var(--sp-4); max-height: none; overflow: visible; border-radius: var(--r-ctl); background: var(--layer); color: var(--fg-2); }
 .bm.rc .rc-rawbody .md { font-size: 14px; line-height: 22px; }
-.rc-rawbody .md .tbl { background: var(--card); }
+.rc-rawbody .md .tbl { background: var(--card); overflow-x: auto; }
 /* the original of a mail (11-mailbody.js): the HTML frame (white page, auto height, no inner scroll) or the laid-out text */
 .rc-rawbody.own { padding: 0; max-height: none; overflow: visible; background: none; }
 .mb { display: flex; flex-direction: column; gap: var(--sp-15); min-width: 0; }
@@ -3689,12 +3713,12 @@ a.dr-att:active { background: var(--active); }
 .kk-choices { flex-wrap: wrap; }
 .kk-draft .btn { height: var(--btn-h-sm); padding: 0 var(--sp-3); font-size: 13px; }
 @media (pointer: coarse), (max-width: 639px) { .kk-draft .btn { height: var(--btn-hit); } }   /* a thumb: not smaller than the buttons around the card */
-/* the room's reply card sits under the chat: at most 40% of the screen, only the bubbles scroll, the buttons stay */
+/* the room's reply card sits under the chat: .kk-drafts owns scrolling cleanly with no nested inner scrollbars */
 #kk-chat .kk-drafts { margin: 0 0 var(--sp-2); min-height: 0; max-height: 40dvh; overflow-y: auto; }
-#kk-chat .kk-draft { display: flex; flex-direction: column; min-height: 0; max-height: 40dvh; }
+#kk-chat .kk-draft { display: flex; flex-direction: column; min-height: 0; max-height: none; }
 #kk-chat .kk-draft > * { flex: none; }
-#kk-chat .kk-draft > .rq-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
-.kk-dt { max-height: min(16dvh, 120px); margin: var(--sp-05) 0 var(--sp-2); overflow-y: auto; font: 400 14px/21px var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+#kk-chat .kk-draft > .rq-body { flex: none; min-height: auto; overflow-y: visible; }
+.kk-dt { max-height: none; margin: var(--sp-05) 0 var(--sp-2); overflow-y: visible; font: 400 14px/21px var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
 .kk-rq { margin: var(--sp-05) 0 var(--sp-15); color: var(--fg-2); font: 600 13px/18px var(--font); }
 .kk-rv { width: 100%; box-sizing: border-box; min-height: 40px; margin: 0 0 var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 0; border-radius: var(--r-ctl); background: var(--ff-fill); color: inherit; font: 400 16px/22px var(--font); }
 .kk-rv:focus { outline: 0; box-shadow: var(--ff-ring); }
@@ -4201,7 +4225,7 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
 .mbox-reply .mbox-sf { padding: var(--sp-3) 0 0; }
 .mbox-quote { margin: var(--sp-2) 0 var(--sp-1); color: var(--fg-3); font-size: 13px; }
 .mbox-quote summary { display: flex; align-items: center; width: fit-content; height: 28px; padding: 0 var(--sp-2); border-radius: var(--r-ctl); color: var(--fg-2); font-weight: 500; line-height: 20px; cursor: pointer; }
-.mbox-qt { max-height: 220px; margin: var(--sp-15) 0 0; padding-left: var(--sp-3); overflow: auto; border-left: 2px solid var(--line-2); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mbox-qt { max-height: none; margin: var(--sp-15) 0 0; padding-left: var(--sp-3); overflow: visible; border-left: 2px solid var(--line-2); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* A phone keeps the sender's name whole: the unread tag is the bold row itself (the row's aria-label still says 안 읽음), the paperclip count
    is in the open mail, and the one tag that stays is small. */
@@ -4344,6 +4368,49 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
   #v-chat.mail-thr #mail-thread { display: flex; flex-direction: column; flex: 0 0 280px; min-height: 0; margin: 0 0 var(--sp-4); padding: var(--sp-2) var(--sp-15) var(--sp-2) var(--sp-2); border-radius: var(--r-card); background: var(--card); overflow: hidden; }
   #mail-thread[hidden] { display: none; }
   #mail-thread > .mth-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+}
+
+/* Mail detail: unfold inline draft immediately and hide redundant 원문 보기 when the open mail is right beside it */
+:is(#tl, #mon-tl):has(> .bm.rc.mopen) .ra-inl .rq-og-wrap,
+:is(#tl, #mon-tl):has(> .bm.rc.mopen) .ra-inl .rq-more { display: none; }
+:is(#tl, #mon-tl):has(> .bm.rc.mopen) .ra-inl .rq-body.clamp { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
+
+/* Mail detail desktop (>=1100px): original mail (left) + sticky unfolded draft or reply composer (right) */
+@media (min-width: 1100px) {
+  :is(#v-chat:not(.mail-thr) #tl, #mon-tl):has(> .bm.rc.mopen):has(> .bm > .ra-inl, > .mbox-reply.open) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    column-gap: var(--sp-5);
+    row-gap: var(--sp-3);
+    align-items: start;
+    grid-auto-flow: dense;
+  }
+  :is(#v-chat:not(.mail-thr) #tl, #mon-tl):has(> .bm.rc.mopen):has(> .bm > .ra-inl, > .mbox-reply.open) > * {
+    grid-column: 1;
+    min-width: 0;
+  }
+  :is(#v-chat:not(.mail-thr) #tl, #mon-tl):has(> .bm.rc.mopen):has(> .bm > .ra-inl, > .mbox-reply.open) > .bm:has(> .ra-inl) {
+    grid-column: 2;
+    grid-row: 1;
+    position: sticky;
+    top: 0;
+    margin-top: 0;
+    border-left: 1px solid var(--line);
+    padding-left: var(--sp-5);
+  }
+  :is(#v-chat:not(.mail-thr) #tl, #mon-tl):has(> .bm.rc.mopen):has(> .bm > .ra-inl, > .mbox-reply.open) > .mbox-reply.open {
+    grid-column: 2;
+    grid-row: 1;
+    position: sticky;
+    top: 0;
+    margin: 0;
+    border: 1px solid var(--line);
+  }
+  :is(#v-chat:not(.mail-thr) #tl, #mon-tl):has(> .bm.rc.mopen):has(> .bm > .ra-inl, > .mbox-reply.open) > .bm:has(> .ra-inl) ~ .mbox-reply.open,
+  :is(#v-chat:not(.mail-thr) #tl, #mon-tl):has(> .bm.rc.mopen):has(> .bm > .ra-inl, > .mbox-reply.open) > .bm:has(> .ra-inl) ~ .bm:has(> .ra-inl) {
+    grid-row: auto;
+    position: static;
+  }
 }
 
 /* The two screens that replace the mail list in the same view (web/js/30-mailboxes-set.js): 메일함 설정 and 메일함 추가, ported from site/prototype/mailbox.css onto the web tokens. */
@@ -5631,6 +5698,36 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .hub-att-x .ic { width: 14px; height: 14px; color: currentColor; }
 .hub-warn-line { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--warn-ink); }
 
+/* Send failure / unsure status banner & 정할 것 block */
+.hub-send-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--bg);
+}
+.hub-send-banner.failed { border-color: color-mix(in srgb, var(--err) 35%, var(--line)); background: color-mix(in srgb, var(--err) 7%, var(--bg)); }
+.hub-send-banner.warn { border-color: color-mix(in srgb, var(--warn) 35%, var(--line)); background: color-mix(in srgb, var(--warn) 8%, var(--bg)); }
+.hub-send-title { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; color: var(--fg); overflow-wrap: anywhere; }
+.hub-send-banner.failed .hub-send-title { color: var(--err); }
+.hub-send-banner.warn .hub-send-title { color: var(--warn-ink); }
+.hub-send-sub,
+.hub-send-detail { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--fg-2); overflow-wrap: anywhere; }
+
+.hub-decide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--bg);
+}
+.hub-decide-k { font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; color: var(--fg-2); }
+.hub-decide ul { margin: 0; padding-left: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-05); font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg); }
+
 /* Question & Alert context + Choice group */
 .hub-q-ctx { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
 .hub-q-body { margin: 0; font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -5647,7 +5744,12 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 @media (hover: hover) { .hub-choice:hover { background: var(--hover); } }
 .hub-choice.on { background: var(--row-sel); }
 @media (hover: hover) { .hub-choice.on:hover { background: var(--row-sel); } }
-.hub-choice-custom { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
+.hub-choice-custom,
+.hub-choice-detail { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
+.hub-detail-box { display: flex; flex-direction: column; gap: var(--sp-2); }
+.hub-fields { display: flex; flex-direction: column; gap: var(--sp-2); }
+.hub-field { display: flex; flex-direction: column; gap: var(--sp-1); }
+.hub-field-k { font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 500; color: var(--fg-2); }
 .hub-choice-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
 .hub-choice-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-05); }
 .hub-choice-t { font-size: var(--fs-row); line-height: var(--lh-row); font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
@@ -5679,6 +5781,12 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .hub-foot-approval .hub-foot-quiet { order: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .hub-foot-approval .hub-btn-drop,
 .hub-foot-approval .hub-btn-hold { border-color: var(--line); }
+
+.hub-foot-send { display: flex; flex-direction: column; gap: var(--sp-2); }
+.hub-foot-send .hub-foot-main,
+.hub-foot-send .hub-foot-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.hub-foot-send .hub-foot-main { order: 1; }
+.hub-foot-send .hub-foot-quiet { order: 2; }
 
 .hub-foot-edit { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .hub-foot-edit .hub-foot-main { display: contents; }
@@ -5739,6 +5847,10 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
   .hub-foot-approval .hub-foot-main { order: 0; display: flex; align-items: center; gap: var(--sp-2); }
   .hub-foot-approval .hub-btn-drop,
   .hub-foot-approval .hub-btn-hold { border-color: transparent; }
+
+  .hub-foot-send { flex-direction: row; align-items: center; justify-content: space-between; }
+  .hub-foot-send .hub-foot-quiet { order: 0; }
+  .hub-foot-send .hub-foot-main { order: 0; justify-content: flex-end; }
 
   .hub-foot-edit { display: flex; align-items: center; justify-content: space-between; }
   .hub-foot-edit .hub-foot-main { display: flex; align-items: center; gap: var(--sp-2); }
