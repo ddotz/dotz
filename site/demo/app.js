@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "e6688a3eb655";
+const WEB_BUILD = "fc1dc08186e4";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -30190,6 +30190,7 @@ function rvMonitors(s) {
   if (pushOpenTs && h.view === "chat") cvJump(pushOpenTs);   // the first draw lands on the tapped message (chatOpen); 30-notices.js pushOpen finishes by its kind
   // The first paint needs the history and the plan, not the state: ask for all of them at once instead of state first (the state
   // is the biggest answer and nothing the conversation draws waits for it; a lane that is gone is switched away from inside refreshState).
+  const bootAt = Date.now();
   const state = refreshState();
   // #notices needs the state and the notices (asked for in index.html), not the main chat: go() loads a conversation when it is first opened.
   // Landing on 홈 (every computer switch from a conversation does) the hidden conversation waits for the state: its activity is the slowest answer on a busy gateway.
@@ -30200,14 +30201,6 @@ function rvMonitors(s) {
   prjLoad().then(() => renderBars(), () => {});
   // 알림 and 작업내역 sit one tap away and their answers are small: read ahead once the page has settled, so their first opening has something to show.
   if (h.view !== "notices") setTimeout(() => { for (const t of ["worklog"]) if (t !== target && !ts(t).hLoaded) loadTarget(t, true).catch(() => {}); }, 1500);
-  await state;
-  paneRestore();
-  if (pushOpenTs) { pushOpenTs = ""; pushLand(PUSH_ADDR, { cold: true }); }
-  else if (!pushQ.has("n") && !PUSH_FOLLOW) pushTapCold();
-  introStart();   // the screen tour (42-intro.js) asks the gateway after a pause; nothing here waits for it
-  loadModels(true);
-  loadProviderData().then(() => { if (current === "home") renderHome(); }, () => {});
-  loadSubs(); loadQueue(); loadContext(true).then(renderCtxRing);
   let opened = false, es, lastId = "", fast = true, retryT = 0, tries = 0, parkedAt = 0;
   // The stream is a function so a page that comes back from the back/forward cache (the browser closes the stream when it freezes the page) can open a new one.
   // `live` names the stream to the gateway (it closes a stream nobody vouches for, hub/events.ts); `last` replays what a new stream missed, as the browser does on its own reconnect.
@@ -30222,8 +30215,8 @@ function rvMonitors(s) {
     lastId = m.lastEventId;
     raLoad();   // the one reply queue (10-reply-actions.js): what waits may have changed while the stream was away
     // The drawn conversation stays as it is: loadTarget redraws it only when the read brought something new.
-    // The first reset reads the open conversation again too when its history already came: what was sent between that answer and this stream is in neither.
-    const reread = opened || ts(target).hLoaded;
+    // Skip the duplicate refetch on the initial reset right after boot (<2s); every reconnect (`opened`) always rereads so zero messages are missed.
+    const reread = opened || (ts(target).hLoaded && Date.now() - bootAt >= 2000);
     if (opened) { refreshState(); loadNotices(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); if (typeof kkResync === "function") kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
     if (reread) { loadTarget(target, hasCached(ts(target))); convLoad(); }
     opened = true;
@@ -30271,6 +30264,14 @@ function rvMonitors(s) {
   };
   };
   openStream();
+  await state;
+  paneRestore();
+  if (pushOpenTs) { pushOpenTs = ""; pushLand(PUSH_ADDR, { cold: true }); }
+  else if (!pushQ.has("n") && !PUSH_FOLLOW) pushTapCold();
+  introStart();   // the screen tour (42-intro.js) asks the gateway after a pause; nothing here waits for it
+  loadModels(true);
+  loadProviderData().then(() => { if (current === "home") renderHome(); }, () => {});
+  loadSubs(); loadQueue(); loadContext(true).then(renderCtxRing);
   // Leaving for the other computer (33-peers.js) and coming back with the back button restores this page frozen from the bfcache: its stream is
   // dead and nothing booted again. pagehide closes the stream on purpose; pageshow(persisted) opens a new one (its first frame is a "reset", which refetches everything).
   addEventListener("pagehide", () => { if (es) es.close(); });
