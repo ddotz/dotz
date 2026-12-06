@@ -5,7 +5,7 @@
 // A project is the same on two computers when `normRepo` of their `origin` is the same; a folder without a git origin stays where it is.
 // Everything outside (fleet rows, git, fetch, pair, token, clock, data dir, delivery) is injected, so tests run two gateways in one process.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, log as hubLog, writeAtomic } from "./config.ts";
 import { FLEET_V, type Computer, type FleetRow } from "./fleet.ts";
@@ -62,14 +62,24 @@ export async function repoOf(cwd: string, git: Git = runGit): Promise<string | u
 	const r = await git(cwd, ["config", "--get", "remote.origin.url"]);
 	return r.code === 0 ? normRepo(r.out) : undefined;
 }
-// A peer reads the list often (the sidebar); one folder's origin is read again after a minute.
+// A peer reads the list often (the sidebar); one folder's origin is read again after a minute (or when .git/config changes).
+function gitConfigSig(cwd: string): string | undefined {
+	try {
+		const st = statSync(join(cwd, ".git", "config"), { bigint: true });
+		return `${st.mtimeNs}:${st.size}:${st.ino}`;
+	} catch {
+		// Plain dir, worktree, or bare repo without .git/config: fall back to TTL alone.
+		return undefined;
+	}
+}
 const REPO_TTL_MS = 60_000;
-const repoCache = new Map<string, { at: number; repo: string | undefined }>();
+const repoCache = new Map<string, { at: number; sig: string | undefined; repo: string | undefined }>();
 export async function repoOfCached(cwd: string, git: Git = runGit, now: () => number = Date.now): Promise<string | undefined> {
+	const sig = git === runGit ? gitConfigSig(cwd) : undefined;
 	const hit = repoCache.get(cwd);
-	if (hit && now() - hit.at < REPO_TTL_MS) return hit.repo;
+	if (git === runGit && hit && hit.sig === sig && now() - hit.at < REPO_TTL_MS) return hit.repo;
 	const repo = await repoOf(cwd, git);
-	repoCache.set(cwd, { at: now(), repo });
+	if (git === runGit) repoCache.set(cwd, { at: now(), sig, repo });
 	return repo;
 }
 
@@ -248,7 +258,7 @@ export function createFleetLaunch(deps: FleetLaunchDeps): FleetLaunch {
 			candidates = others.filter(r => !refusal(r, false)).sort((a, b) => (a.state === b.state ? 0 : a.state === "idle" ? -1 : 1) || free(b) - free(a)).map(row => ({ row }));
 			if (!candidates.length) return fail(msg().fleetNoRoom);
 		}
-		const repo = await repoOf(req.cwd, git);
+		const repo = await (git === runGit ? repoOfCached(req.cwd, git) : repoOf(req.cwd, git));
 		if (!repo) return fail(msg().fleetNotGit);
 		const remote = await git(req.cwd, ["branch", "-r", "--contains", "HEAD"]);
 		if (remote.code !== 0 || !remote.out) return fail(msg().fleetPush);
@@ -289,7 +299,7 @@ export function createFleetLaunch(deps: FleetLaunchDeps): FleetLaunch {
 		if (!repo || !title || !brief || !why || !conv) return refuse(msg().fleetBadRequest, 400);
 		let folder: string | undefined;
 		for (const dir of deps.folders?.() ?? []) {
-			if ((await repoOf(dir, git)) === repo) {
+			if ((await (git === runGit ? repoOfCached(dir, git) : repoOf(dir, git))) === repo) {
 				folder = dir;
 				break;
 			}

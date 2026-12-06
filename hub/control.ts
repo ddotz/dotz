@@ -121,7 +121,7 @@ export async function modelsView() {
 		notes: { orchestrator: ORCHESTRATOR_NOTE, workers: workersNote(), fallback: FALLBACK_NOTE },
 		fallbacks: fallbacksView(),
 		in_use: liveModelsInUse(),
-		replies: await (await import("./reply-model-choices.ts")).replyDefaultView(),
+		replies: await (await import("./reply-model-choices.ts")).replyDefaultView(available),
 	};
 }
 

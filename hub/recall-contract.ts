@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { featurePrompt } from "./featuredirs.ts";
 import { baseLanguage, detectLanguage, languageName } from "./language.ts";
+import { quickMode } from "./quick-chat.ts";
 import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderSetups, renderState, sessionRules } from "./recall-parts.ts";
 
 export type RecallParts = { identity: string; mode: string; rules: string; features: string; lessons: string; owner: string; boundaries: string; setups: string; state: string };
@@ -39,10 +40,12 @@ export function laneContract(contractFile: string | undefined): string {
  * compaction leaves that alone, so the re-read leaves both out and says where they are. `parts` holds them either way: what hub/prompt-health.ts measures is the
  * whole contract, wherever a runtime keeps it, so it calls this without the option.
  */
-export function recallContract(data: string, pkg: string, opts: { modeInSystem?: boolean } = {}): { text: string; parts: RecallParts; modeFile: string } {
+export function recallContract(data: string, pkg: string, opts: { modeInSystem?: boolean; light?: boolean; conv?: string } = {}): { text: string; parts: RecallParts; modeFile: string } {
 	const file = (p: string, max: number) => (existsSync(p) ? readFileSync(p, "utf8").slice(0, max) : "");
 	const code = language(data);
 	const base = baseLanguage(code);
+	const light = opts.light === true;
+	const slimRecipes = opts.conv === "quick" || Boolean(opts.conv?.startsWith("mail:"));
 	const chain = [...(base === "en" ? [] : [join(data, `MODE.${base}.md`), join(pkg, `MODE.${base}.md`)]), join(data, "MODE.md"), join(pkg, "MODE.md")];
 	// Same as the start prompt (hub/orchestrator-parts.ts modeContract and recallText): no mail section while zele is off, state at STATE_CAP, setups one line each.
 	let zeleOn = true;
@@ -53,8 +56,9 @@ export function recallContract(data: string, pkg: string, opts: { modeInSystem?:
 	}
 	const modeFile = chain.find(existsSync) ?? join(pkg, "MODE.md");
 	const modeText = file(modeFile, 30000);
-	const mode = zeleOn ? modeText : dropSection(modeText, "## Mail and calendar");
-	const features = featurePrompt(data, "orchestrator");
+	const fullMode = zeleOn ? modeText : dropSection(modeText, "## Mail and calendar");
+	const mode = light ? quickMode(fullMode) : fullMode;
+	const features = featurePrompt(data, "orchestrator", undefined, undefined, { off: !light, recipes: !slimRecipes });
 	const stateFile = join(data, "state.json");
 	const setupsFile = join(data, "channel-setups.json");
 	const rules = sessionRules(file(join(data, "RULES.md"), Number.POSITIVE_INFINITY)).slice(0, 12000);
@@ -63,10 +67,14 @@ export function recallContract(data: string, pkg: string, opts: { modeInSystem?:
 	const boundaries = boundaryEntries(file(join(data, "memory", "boundaries.md"), Number.POSITIVE_INFINITY));
 	const extraMemory = renderExtraMemory(join(data, "memory"));
 	const memory = [owner, boundaries, extraMemory].filter(Boolean).join("\n\n");
-	const parts = { identity: identityText(data), rules: rules + (features ? `\n\n${features}` : ""), lessons: file(join(data, "LESSONS.md"), 3000), setups: existsSync(setupsFile) ? renderSetups(readFileSync(setupsFile, "utf8")) : "", state: (existsSync(stateFile) && renderState(readFileSync(stateFile, "utf8"), stateFile)) || "{}" };
+	const parts = { identity: identityText(data), rules: rules + (features ? `\n\n${features}` : ""), lessons: file(join(data, "LESSONS.md"), 3000), setups: !light && existsSync(setupsFile) ? renderSetups(readFileSync(setupsFile, "utf8")) : "", state: light ? "" : (existsSync(stateFile) && renderState(readFileSync(stateFile, "utf8"), stateFile)) || "{}" };
 	const split: RecallParts = { identity: parts.identity, mode, rules, features, lessons: parts.lessons, owner, boundaries, setups: parts.setups, state: parts.state };
 	const sys = opts.modeInSystem === true;
-	if (base === "ko") return { text: `[dotz] 컨텍스트 압축 뒤 계약을 다시 읽어요${sys ? " (정체성과 계약은 시스템 프롬프트에 있어요)" : ""}:\n\n${sys ? "" : `정체성:\n${parts.identity}\n\n${mode}\n\n`}오너 규칙:\n${parts.rules}\n\n교훈:\n${parts.lessons}\n\n오너 메모리:\n${memory || "(없음)"}\n\n작업 채널 설정 (자세한 건 dotz_channel list):\n${parts.setups || "(없음)"}\n\n현재 state.json:\n${parts.state}`, parts: split, modeFile };
+	if (base === "ko") {
+		const tail = light ? "" : `\n\n작업 채널 설정 (자세한 건 dotz_channel list):\n${parts.setups || "(없음)"}\n\n현재 state.json:\n${parts.state}`;
+		return { text: `[dotz] 컨텍스트 압축 뒤 계약을 다시 읽어요${sys ? " (정체성과 계약은 시스템 프롬프트에 있어요)" : ""}:\n\n${sys ? "" : `정체성:\n${parts.identity}\n\n${mode}\n\n`}오너 규칙:\n${parts.rules}\n\n교훈:\n${parts.lessons}\n\n오너 메모리:\n${memory || "(없음)"}${tail}`, parts: split, modeFile };
+	}
 	const reply = base === "en" ? "" : `\n\nReply to the owner in ${languageName(code)} (${code}).`;
-	return { text: `[dotz] Contract re-read after compaction${sys ? " (your identity and the contract are in your system prompt)" : ""}:\n\n${sys ? "" : `Identity:\n${parts.identity}\n\n${mode}\n\n`}Owner rules:\n${parts.rules}\n\nLessons:\n${parts.lessons}\n\nOwner memory:\n${memory || "(none)"}\n\nWork channel setups (dotz_channel list for details):\n${parts.setups || "(none)"}\n\nCurrent state.json:\n${parts.state}${reply}`, parts: split, modeFile };
+	const tail = light ? "" : `\n\nWork channel setups (dotz_channel list for details):\n${parts.setups || "(none)"}\n\nCurrent state.json:\n${parts.state}`;
+	return { text: `[dotz] Contract re-read after compaction${sys ? " (your identity and the contract are in your system prompt)" : ""}:\n\n${sys ? "" : `Identity:\n${parts.identity}\n\n${mode}\n\n`}Owner rules:\n${parts.rules}\n\nLessons:\n${parts.lessons}\n\nOwner memory:\n${memory || "(none)"}${tail}${reply}`, parts: split, modeFile };
 }

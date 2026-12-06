@@ -287,3 +287,28 @@ test("the owner's answer reaches B's session through the message action with tar
 	expect(r.status).toBe(200);
 	expect(B.messages).toEqual([{ lane: "fleet-b1", text: "그대로 진행해", via: "맥미니" }]);
 });
+
+test("an injected custom git mock bypasses repoOfCached and runs on every launch", async () => {
+	let url = "https://git.example.test/o/first.git", calls = 0;
+	const mock = createFleetLaunch({
+		name: () => "mock",
+		fleet: async () => [row("mock", URL_A, { self: true }), row("맥북", URL_B)],
+		computers: async () => [{ name: "mock", url: URL_A, self: true }, { name: "맥북", url: URL_B, self: false }],
+		folders: () => [A.folder],
+		fetch: netFetch,
+		token: () => TOKEN,
+		secrets: () => [],
+		dataDir: () => A.data,
+		log: () => {},
+		git: async (_cwd, args) => {
+			if (args[0] === "config") { calls++; return { code: 0, out: url, err: "" }; }
+			return { code: 0, out: "origin/main", err: "" };
+		},
+	});
+	const r1 = await mock.placeLaunch(req(), { computer: "맥북" });
+	expect(r1.ok).toBe(false);
+	url = "https://git.example.test/o/second.git";
+	const r2 = await mock.placeLaunch(req(), { computer: "맥북" });
+	expect(r2.ok).toBe(false);
+	expect(calls).toBe(2);
+});

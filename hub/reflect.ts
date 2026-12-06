@@ -474,15 +474,15 @@ const localMd = (now: number): string => { const d = new Date(now); return `${St
 function candidateBlock(now: number, corrections: readonly string[] = []): string {
 	const stale = existsSync(paths.observations) ? lessonCandidates(readFileSync(paths.observations, "utf8"), now).stale : [];
 	// recallText already includes LESSONS.md; only list lessons that are likely broken today or already broken before so reflectPrompt does not duplicate the whole file.
-	const checks = existsSync(paths.lessons) ? lessonChecks(readFileSync(paths.lessons, "utf8"), corrections) : [];
+	const lessonsText = existsSync(paths.lessons) ? readFileSync(paths.lessons, "utf8") : "";
+	const checks = lessonsText ? lessonChecks(lessonsText, corrections) : [];
 	const shown = corrections.length ? checks.filter(c => c.broken >= 1 || c.score >= LIKELY) : checks.filter(c => c.broken >= 2);
-	const closed = existsSync(paths.lessons) ? proseClosedTopics(readFileSync(paths.lessons, "utf8")) : [];
-	return lessonBlock(now) + ownerMemoryBlock(paths.owner) + (closed.length ? msg().lessonGate(closed) : "") + (shown.length ? msg().lessonRepeats(shown.map(c => ({ ...c, likely: c.score >= LIKELY })), localMd(now)) : "") + (stale.length ? msg().staleObservations(stale) : "");
+	const closed = lessonsText ? proseClosedTopics(lessonsText) : [];
+	return lessonBlock(now, lessonsText) + ownerMemoryBlock(paths.owner) + (closed.length ? msg().lessonGate(closed) : "") + (shown.length ? msg().lessonRepeats(shown.map(c => ({ ...c, likely: c.score >= LIKELY })), localMd(now)) : "") + (stale.length ? msg().staleObservations(stale) : "");
 }
 
-function lessonBlock(now: number): string {
-	if (!existsSync(paths.lessons)) return "";
-	const text = readFileSync(paths.lessons, "utf8");
+function lessonBlock(now: number, text: string): string {
+	if (!text) return "";
 	const { stale, duplicates } = lessonCandidates(text, now);
 	const bytes = Buffer.byteLength(text);
 	const over = bytes > LESSONS_MAX_BYTES ? `${bytes} bytes > cap ${LESSONS_MAX_BYTES} (hub/prompt-budget.ts)` : "";

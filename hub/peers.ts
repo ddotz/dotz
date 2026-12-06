@@ -151,13 +151,34 @@ async function counts(url: string, get: Fetcher = getJson, token: (url: string) 
 }
 
 const TAILSCALE_STATUS_MS = 10_000; // a status read from the local daemon: seconds
-export async function tailscaleStatus(): Promise<TsStatus | undefined> {
+const TAILSCALE_CACHE_MS = 10_000; // coalesce concurrent tailscaleStatus() calls within <=15s; never cache transient failures
+export function tailscaleCoalescer(
+	read: () => Promise<TsStatus | undefined>,
+	ttlMs = TAILSCALE_CACHE_MS,
+	clock: () => number = Date.now,
+): () => Promise<TsStatus | undefined> {
+	let hit: { at: number; st: TsStatus } | undefined;
+	let inflight: Promise<TsStatus | undefined> | undefined;
+	return () => {
+		if (hit && clock() - hit.at < ttlMs) return Promise.resolve(hit.st);
+		return (inflight ??= read()
+			.then(st => {
+				if (st?.Self?.DNSName) hit = { at: clock(), st };
+				return st;
+			})
+			.finally(() => {
+				inflight = undefined;
+			}));
+	};
+}
+async function readTailscaleStatus(): Promise<TsStatus | undefined> {
 	for (const bin of ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]) {
-		const st = await runJson([bin, "status", "--json"], TAILSCALE_STATUS_MS) as TsStatus | undefined;
+		const st = (await runJson([bin, "status", "--json"], TAILSCALE_STATUS_MS)) as TsStatus | undefined;
 		if (st?.Self?.DNSName) return st;
 	}
 	return undefined;
 }
+export const tailscaleStatus = tailscaleCoalescer(readTailscaleStatus);
 
 // The tailscale login (e-mail) this node runs as; undefined for a tagged node or when tailscale cannot be read (then no peer is paired with it).
 export function loginOf(st: TsStatus | undefined): string | undefined {

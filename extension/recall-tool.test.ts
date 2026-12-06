@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { jsonZod } from "./schema.ts";
-import { findBun, recallArgv, recallTool, type RunCli } from "./recall-tool.ts";
+import { findBun, RECALL_DESCRIPTION, recallArgv, recallTool, type RunCli } from "./recall-tool.ts";
 
 function register(run: RunCli) {
 	const tools: any[] = [];
@@ -42,5 +42,9 @@ describe("findBun", () => {
 		expect(findBun("/x/omo", { PATH: "/a:/b" }, has("/b/bun"))).toBe("/b/bun");
 		expect(findBun("/x/omo", { PATH: "/a", HOME: "/h" }, has("/h/.bun/bin/bun"))).toBe("/h/.bun/bin/bun");
 		expect(findBun("/x/omo", { PATH: "/a", HOME: "/h" }, has())).toBe("bun");
+	});
+
+	test("RECALL_DESCRIPTION preserves query/open=<id> two-step instructions and do not guess constraint", () => {
+		for (const tok of ["query", "open=<id>", "do not guess"]) expect(RECALL_DESCRIPTION).toContain(tok);
 	});
 });

@@ -167,8 +167,14 @@ export function startStallSweep(nudge: (conversation: string, r: RunState) => vo
 	}, 30_000);
 	timer.unref();
 }
+type ConvWork = { conv: ReturnType<typeof convs.conversations>[number]; list: ReturnType<typeof bgWork.list> };
+function liveConvWorks(): Map<string, ConvWork> {
+	const works = new Map<string, ConvWork>();
+	for (const c of convs.conversations()) if (convs.live(c)) works.set(c.key, { conv: c, list: c.bg.list() });
+	return works;
+}
 // The run state of every conversation (/api/state `runs`): what each session is doing, and when it is idle with plan tasks left, why.
-function stateRuns(): Record<string, RunState> {
+function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks()): Record<string, RunState> {
 	const nowMs = Date.now();
 	const works = bgWork.list();
 	const running = works.filter(w => w.status === "running");
@@ -232,9 +238,8 @@ function stateRuns(): Record<string, RunState> {
 	// A conversation with a session of its own (hub/convsessions.ts) shows that session's line, so its window shows its turn, its
 	// waiting worker and its own 중단; its state wins over the worker-only line below.
 	const convOut: Record<string, RunState> = {};
-	for (const c of convs.conversations()) {
-		if (!convs.live(c)) continue;
-		const source = `conv:${c.key}`, items = activityItems(source), own = c.bg.list();
+	for (const { conv: c, list: own } of convWorks.values()) {
+		const source = `conv:${c.key}`, items = activityItems(source);
 		convOut[c.primary] = runState({
 			status: c.o.orch.status,
 			since: (c.o.orch.status === "stopped" ? c.o.orch.stoppedAt || c.o.orch.startedAt : turnStart(source, c.o.orch.startedAt)) || undefined,
@@ -267,10 +272,10 @@ function stateRuns(): Record<string, RunState> {
 }
 // The app conversations whose own session runs (/api/state `convs`, 홈 지금 진행 중 in 08-home.js): the mail's subject as its title
 // (the page may not have loaded the mail list) and the background workers that session runs now, listed under its row.
-function stateConvs(): { target: string; name?: string; work: ReturnType<typeof bgWork.list> }[] {
-	return convs.conversations().filter(c => convs.live(c)).map(c => {
+function stateConvs(convWorks: Map<string, ConvWork> = liveConvWorks()): { target: string; name?: string; work: ReturnType<typeof bgWork.list> }[] {
+	return [...convWorks.values()].map(({ conv: c, list }) => {
 		const mail = c.primary.startsWith("mail:") ? mailByKey(c.primary.slice(5)) : undefined;
-		return { target: c.primary, ...(mail?.subject ? { name: mail.subject } : {}), work: c.bg.list().filter(w => w.status === "running").map(w => ({ ...w, target: c.primary })) };
+		return { target: c.primary, ...(mail?.subject ? { name: mail.subject } : {}), work: list.filter(w => w.status === "running").map(w => ({ ...w, target: c.primary })) };
 	});
 }
 async function cancelInSession(id: string, source: string): Promise<CancelResult> {
@@ -287,10 +292,15 @@ async function cancelWorkOfAnySession(id: string, source?: string): Promise<Canc
 	for (const lane of lanes.values()) if (!stopped.ok && stopped.status === 404) stopped = await cancelInSession(id, `lane:${lane.name}`);
 	return stopped;
 }
-export const stateWaitlist = () => buildWaitlist({
+export const stateWaitlist = (convWorks?: Map<string, ConvWork>) => buildWaitlist({
 	deferred: limitWaits(join(DATA_DIR, "state.json")),
 	lanes: laneSummary(),
-	work: [...bgWork.queuedWork(), ...convs.conversations().filter(c => convs.live(c)).flatMap(c => c.bg.queuedWork().map(w => ({ ...w, target: c.primary })))],
+	work: [
+		...bgWork.queuedWork(),
+		...(convWorks
+			? [...convWorks.values()].flatMap(({ conv: c, list }) => list.filter(w => w.status === "running" && w.queued).map(w => ({ ...w, target: c.primary })))
+			: convs.conversations().filter(c => convs.live(c)).flatMap(c => c.bg.queuedWork().map(w => ({ ...w, target: c.primary })))),
+	],
 });
 // Fleet (hub/fleet.ts): this computer's load for its peers, and GET /api/fleet for the computer sheet.
 const fleet = createFleet({ name: () => resolveName(cfg.web?.machine_name, machineHost()), sent: () => activeFleetLaunch()?.sent() ?? [], local: () => loadCore({ sessions: maxLiveView(), capacity: laneCapacity(), waitlist: stateWaitlist().length, orchestrator: orch.status, lanes: laneSummary(), convs: convs.conversations().filter(c => convs.live(c)).map(c => ({ status: c.o.orch.status })) }) });
@@ -361,6 +371,12 @@ function maybeSyncCardFiles(req: Request, url: URL): void {
 	}
 }
 
+async function peerDenied(req: Request, url: URL, srv: Server<unknown> | undefined, tailnet: boolean, cfAccess: ReturnType<typeof webAccess.cfAccess>, devices: ReturnType<typeof webAccess.devices>): Promise<Response | undefined> {
+	const [cfOk, devOk] = await Promise.all([cfAccess ? cfAccess.verifyRequest(req) : false, devices ? devices.verifySession(req) : false]);
+	if (authorized(req, cfOk, devOk, srv?.requestIP(req)?.address, tailnet)) return undefined;
+	return devices ? devices.denied(req, url) : webAccess.mode() === "local" ? localLogin.hint(req, srv?.requestIP(req)?.address) : new Response("forbidden", { status: 403 });
+}
+
 export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile }: RestartHooks): (req: Request, srv?: Server<unknown>) => Promise<Response> {
 	lastCardSync = 0;
 	const setupGate = createSetupGate({ dir: DATA_DIR, localHeaders: () => localLogin.sessionHeaders(), restart: () => void restartGatewayNow(), providers: routeSettings, log });
@@ -401,7 +417,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		if (peer === "none" && req.method === "POST" && url.pathname === "/local-login/request") return localLogin.request(req, url, webAccess.mode(), srv?.requestIP(req)?.address);
 		if (peer === "none" && req.method === "GET" && url.pathname === "/local-login/status") return localLogin.status(req, url, webAccess.mode(), srv?.requestIP(req)?.address);
 		if (peer === "none") { const r = await setupGate.route(req, url, srv?.requestIP(req)?.address); if (r) return r; }
-		if (peer === "none" && !authorized(req, !!cfAccess && (await cfAccess.verifyRequest(req)), !!devices && (await devices.verifySession(req)), srv?.requestIP(req)?.address, tailnet)) return devices ? devices.denied(req, url) : webAccess.mode() === "local" ? localLogin.hint(req, srv?.requestIP(req)?.address) : new Response("forbidden", { status: 403 });
+		if (peer === "none") { const r = await peerDenied(req, url, srv, tailnet, cfAccess, devices); if (r) return r; }
 		if (peer === "none") { const r = ambientWrite(req, url.pathname); if (r) return r; } // a cookie or tailnet login writes only from its own page
 		const deviceApi = peer === "none" ? await devices?.apiRoute(req, url) : undefined;
 		if (deviceApi) return deviceApi;
@@ -547,8 +563,10 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			return json({ ok: true, to });
 		}
 		if (req.method === "POST" && url.pathname === "/api/gateway/restart") return json({ ok: true, output: restartGateway({ auto: (await body(req)).now !== true }) });
-		if (url.pathname === "/api/state")
-			return json({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(laneSummary(), discord.channels), runs: stateRuns(), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(Number(url.searchParams.get("limit") ?? 100)).map(shownEvent), notices_unread: unreadCount(), work: bgWork.list(), convs: stateConvs(), waitlist: stateWaitlist(), work_now: Date.now(), web_build: webBuild(), desk: desk.summary() });
+		if (url.pathname === "/api/state") {
+			const convWorks = liveConvWorks();
+			return json({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(laneSummary(), discord.channels), runs: stateRuns(convWorks), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(Number(url.searchParams.get("limit") ?? 100)).map(shownEvent), notices_unread: unreadCount(), work: bgWork.list(), convs: stateConvs(convWorks), waitlist: stateWaitlist(convWorks), work_now: Date.now(), web_build: webBuild(), desk: desk.summary() });
+		}
 		maybeSyncCardFiles(req, url);
 		if (req.method === "GET" && url.pathname === "/api/notices") return json({ ...listNotices(Number(url.searchParams.get("limit") ?? 100), true), gone: dismissedAlertAts() });
 		if (req.method === "GET" && url.pathname === "/api/monitors") return json({ items: listMonitors() });

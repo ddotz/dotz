@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { featurePrompt, INLINE_MAX, loadFeatureDirs } from "./featuredirs.ts";
@@ -81,4 +81,33 @@ test("shipped off features expose their inline setup in the orchestrator prompt 
 	expect(loaded.rawSetupLen).toBeLessThanOrEqual(INLINE_MAX);
 	expect(loaded.setup!.length).toBeGreaterThan(INLINE_MAX);
 	expect(featurePrompt(d, "orchestrator")).toContain(loaded.setup!);
+});
+
+test("featurePrompt options keep off and recipes on by default, selectively omit offText/recipeIndex while keeping custom features, and sort equal-mtime recipes deterministically", () => {
+	const d = mkdtempSync(join(tmpdir(), "dotz-feat-opts-"));
+	mkdirSync(join(d, "features", "f-on"), { recursive: true });
+	mkdirSync(join(d, "custom", "recipes", "b-rec"), { recursive: true });
+	mkdirSync(join(d, "custom", "recipes", "a-rec"), { recursive: true });
+	writeFileSync(join(d, "features", "f-on", "feature.md"), "---\nname: f-on\nwhat: custom active\ntrigger: 메시지 도착\nstage: s\napplies_to: orchestrator\ncustom: true\n---\ncustom-body-keep\n");
+	const recA = join(d, "custom", "recipes", "a-rec", "recipe.md"), recB = join(d, "custom", "recipes", "b-rec", "recipe.md");
+	writeFileSync(recB, "---\nname: B Recipe\nwhen: second\n---\nb\n");
+	writeFileSync(recA, "---\nname: A Recipe\nwhen: first\n---\na\n");
+	const same = new Date("2026-10-01T00:00:00Z");
+	utimesSync(recA, same, same);
+	utimesSync(recB, same, same);
+
+	const def = featurePrompt(d, "orchestrator");
+	expect(def).toContain("Off until the owner asks");
+	expect(def).toContain("custom-body-keep");
+	expect(def.indexOf("a-rec")).toBeLessThan(def.indexOf("b-rec"));
+
+	const noOff = featurePrompt(d, "orchestrator", undefined, undefined, { off: false });
+	expect(noOff).not.toContain("Off until the owner asks");
+	expect(noOff).toContain("custom-body-keep");
+	expect(noOff).toContain("## Saved recipes");
+
+	const slim = featurePrompt(d, "orchestrator", undefined, undefined, { off: false, recipes: false });
+	expect(slim).toContain("custom-body-keep");
+	expect(slim).not.toContain("Off until the owner asks");
+	expect(slim).not.toContain("## Saved recipes");
 });

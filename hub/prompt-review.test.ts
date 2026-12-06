@@ -427,4 +427,35 @@ describe("promptReviewCheck", () => {
 		expect(await promptReviewCheck({ now: NOW, dataDir: dir, home: root })).toEqual([]);
 		expect(prompts).toHaveLength(0);
 	});
+
+	test("review omits owner memory, extraMemory, setups, state, off-features, and recipes while keeping identity, rules, boundaries, lessons, enabled features, and --dry parity", async () => {
+		mkdirSync(join(dir, "identity"), { recursive: true });
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		mkdirSync(join(dir, "features", "f-on"), { recursive: true });
+		mkdirSync(join(dir, "features", "f-off"), { recursive: true });
+		mkdirSync(join(dir, "custom", "recipes", "r-one"), { recursive: true });
+		writeFileSync(join(dir, "identity", "IDENTITY.md"), "id-review-marker");
+		writeFileSync(join(dir, "MODE.md"), "# Mode\n\nmode-review-marker\n");
+		writeFileSync(join(dir, "config.json"), JSON.stringify({ identity: { language: "en" } }));
+		writeFileSync(join(dir, "LESSONS.md"), "- [2026-10-01] lesson-review-marker\n");
+		writeFileSync(join(dir, "memory", "boundaries.md"), `# Boundaries\n\n- [10-17] "boundary-review-marker"\n`);
+		writeFileSync(join(dir, "memory", "owner.md"), "# Owner\n\n- [2026-11-01] owner-secret-drop\n");
+		writeFileSync(join(dir, "memory", "extra.md"), "- extra-memory-drop\n");
+		writeFileSync(join(dir, "channel-setups.json"), JSON.stringify([{ name: "ops", channel: "1", purpose: "setup-drop" }]));
+		writeFileSync(join(dir, "state.json"), JSON.stringify({ open_tasks: [{ id: "t1", what: "state-drop" }] }));
+		writeFileSync(join(dir, "features", "f-on", "feature.md"), "---\nname: f-on\nwhat: enabled\ntrigger: 메시지 도착\nstage: s\napplies_to: orchestrator\ncustom: true\n---\nfeature-on-keep\n");
+		writeFileSync(join(dir, "features", "f-off", "feature.md"), "---\nname: f-off\nwhat: off\ntrigger: 메시지 도착\nstage: s\nenabled: false\napplies_to: orchestrator\ncustom: true\nsetup: setup-off-drop\n---\noff-body\n");
+		writeFileSync(join(dir, "custom", "recipes", "r-one", "recipe.md"), "---\nname: recipe-drop\nwhen: when-drop\n---\nsteps\n");
+
+		const { call, prompts } = answer("[]");
+		await runPromptReview(ctx(call));
+		const sent = prompts[0]!;
+		for (const keep of ["id-review-marker", "mode-review-marker", LINE_A, "boundary-review-marker", "lesson-review-marker", "feature-on-keep"]) expect(sent).toContain(keep);
+		for (const drop of ["owner-secret-drop", "extra-memory-drop", "setup-drop", "state-drop", "setup-off-drop", "recipe-drop"]) expect(sent).not.toContain(drop);
+
+		const dry = Bun.spawnSync([process.execPath, join(import.meta.dir, "prompt-review.ts"), "--dry"], { cwd: join(import.meta.dir, ".."), env: { ...process.env, DOTZ_DIR: dir }, stdout: "pipe", stderr: "pipe" });
+		expect(dry.exitCode, dry.stderr.toString()).toBe(0);
+		const result = JSON.parse(dry.stdout.toString().trim().split("\n").pop()!.replace(/^RESULT /, "")) as { promptChars: number };
+		expect(result.promptChars).toBe(sent.length);
+	});
 });

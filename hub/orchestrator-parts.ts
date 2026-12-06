@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { cfg, DATA_DIR, IDENTITY_FILE, log, paths } from "./config.ts";
+import { cfg, DATA_DIR, IDENTITY_FILE, log, NAME, paths } from "./config.ts";
 import { SUMMARY_MAX_CHARS } from "./compact-instructions.ts";
 import { newCtx } from "./context.ts";
 import { yesterdayNote } from "./day-note-format.ts";
@@ -11,7 +11,7 @@ import { featurePrompt } from "./featuredirs.ts";
 import { modeFile, msg, withReplyLine } from "./i18n.ts";
 import type { OrchError } from "./orch-error.ts";
 import { LESSONS_MAX_BYTES } from "./prompt-budget.ts";
-import { quickMode } from "./quick-chat.ts";
+import { quickMode, quickScope } from "./quick-chat.ts";
 import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderState, sessionRules } from "./recall-parts.ts";
 import type { RuntimeAdapter } from "./runtime/types.ts";
 import { setupsSummary } from "./workchannels.ts";
@@ -152,16 +152,18 @@ export function createPromptSync(save: (promptSync: PromptSync | undefined) => v
 
 // The first prompt. `light` is the quick chat's: the contract cut to quickMode, and neither the channel setups nor state.json (hub/quick-chat.ts).
 // `modeInSystem`: identity and MODE are in the system note (modeContract), so the prompt leaves them out and says where they are.
-export function recallText(scope: string, ledger = "", light = false, modeInSystem = false): string {
+export function recallText(scope: string, ledger = "", light = false, modeInSystem = false, conv?: string): string {
+	const resolvedConv = conv ?? process.env.DOTZ_CONV ?? (light && scope === quickScope(NAME) ? "quick" : light && /\(mail:[^)\s]+\)/.test(scope) ? "mail:" : undefined);
+	const slimRecipes = resolvedConv === "quick" || Boolean(resolvedConv?.startsWith("mail:"));
 	const stateFile = join(DATA_DIR, "state.json");
-	const state = existsSync(stateFile) ? renderState(readFileSync(stateFile, "utf8"), stateFile) : "{}";
+	const state = !light && existsSync(stateFile) ? renderState(readFileSync(stateFile, "utf8"), stateFile) : "{}";
 	// A cut file says so: RULES.md outgrew the old 6000-character cap and silently lost its last lines (blocked commands).
 	const whole = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
 	const file = (p: string, max: number) => {
 		const t = whole(p);
 		return t.length > max ? `${t.slice(0, max)}\n[... cut at ${max} characters; read ${p} for the rest]` : t;
 	};
-	const features = featurePrompt(DATA_DIR, "orchestrator", log);
+	const features = featurePrompt(DATA_DIR, "orchestrator", log, undefined, { off: !light, recipes: !slimRecipes });
 	const rulesBody = sessionRules(whole(paths.rules));
 	const rules = (rulesBody.length > 12000 ? `${rulesBody.slice(0, 12000)}\n[... cut at 12000 characters; read ${paths.rules} for the rest]` : rulesBody) + (features ? `\n\n${features}` : "");
 	const memory = [newestLines(whole(paths.owner), paths.owner), boundaryEntries(whole(paths.boundaries)), renderExtraMemory(join(DATA_DIR, "memory"))].filter(Boolean).join("\n\n");

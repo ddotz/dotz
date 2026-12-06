@@ -1,8 +1,9 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { addDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
+import { addDraft, getDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { setupEnv } from "../features/reply-drafts/test/helpers.ts";
 import { afterSent } from "./after-sent.ts";
-import { ANSWERED_NOTE, answeredNumbers, closeAnsweredByNewMail, gatewayAnswerJudge, setAnswerJudge } from "./answered-by-new-mail.ts";
+import { ANSWERED_NOTE, answeredNumbers, answersPrompt, closeAnsweredByNewMail, gatewayAnswerJudge, setAnswerJudge } from "./answered-by-new-mail.ts";
+import { onBroadcast } from "./events.ts";
 import { cfg } from "./config.ts";
 import { mailByKey, mailTarget, postMail, type MailDeps } from "./mail.ts";
 import { modelDeps } from "./outlang.ts";
@@ -72,6 +73,17 @@ test("a mail he composed and sent through dotz is checked once, however often it
 	expect(asked).toHaveLength(1);
 });
 
+test("H4: closeAnsweredByNewMail immediately closes pending reply drafts of the answered mail as answered", async () => {
+	const who = `${uid("park")}@example.com`;
+	const key = await waiting(`Park <${who}>`, "자료D 요청", "자료D 보내 주세요");
+	const pendingId = `R${uid("P").toUpperCase().replace(/[^A-Z0-9]/g, "")}`.slice(0, 12);
+	addDraft({ id: pendingId, kind: "mail", app: "mail", source: "fx", mailId: "1", ref: key, to: who, subject: "Re: 자료D 요청", body: "자료D 보내드립니다.", status: "pending", created: new Date().toISOString(), changes: [], questions: [], item: { kind: "mail", app: "mail", from: who, subject: "자료D 요청", text: "자료D 보내 주세요" } } as DraftRec);
+	judge("1");
+	expect(await closeAnsweredByNewMail(sentNow(who, "자료D 보내드립니다"))).toEqual([key]);
+	expect(mailByKey(key)!.reply).toBe("replied");
+	expect(getDraft(pendingId)?.status).toBe("answered");
+});
+
 test("gatewayAnswerJudge routes classification through lookupModel instead of heavy reply model", async () => {
 	const savedOrch = cfg.orchestrator;
 	const realSpawn = modelDeps.spawn;
@@ -94,5 +106,65 @@ test("gatewayAnswerJudge routes classification through lookupModel instead of he
 	} finally {
 		cfg.orchestrator = savedOrch;
 		modelDeps.spawn = realSpawn;
+	}
+});
+
+test("answersPrompt and closeAnsweredByNewMail trim quoted threads and tracking URLs via trimSummaryBody while keeping summary/todo", async () => {
+	const direct = answersPrompt(
+		{ to: "kim@example.com", subject: "Re", body: "핵심 답장입니다.\n\nOn Tue Kim wrote:\n> 긴 인용문\n\n--\n서명 블록", at: new Date().toISOString() },
+		[{ subject: "문의", text: "요약 유지" }],
+	);
+	expect(direct).toContain("핵심 답장입니다.");
+	expect(direct).not.toContain("긴 인용문");
+	expect(direct).not.toContain("서명 블록");
+
+	const who = `${uid("trim")}@example.com`;
+	const html = "<p>본문 첫 줄</p><p>https://track.example.com/p?utm_source=long&id=1</p><p>--</p><p>긴 회사 서명</p>";
+	const key = (await postMail({ source: "fx", id: uid("in"), subject: "계약 확인", from: `Trim <${who}>`, to: "me@example.com", body: "본문 첫 줄", html, needsReply: true, at: new Date(new Date().getTime() - 3600_000).toISOString() }, deps)).key;
+	mailByKey(key)!.summary = "> 인용 모양 요약 유지";
+	mailByKey(key)!.todo = ["할 일 유지"];
+	judge("0");
+	await closeAnsweredByNewMail({ to: who, subject: "확인", body: "알겠습니다.\n\nOn Mon wrote:\n> 오래된 스레드", at: new Date().toISOString() });
+	expect(asked[0]).toContain("> 인용 모양 요약 유지");
+	expect(asked[0]).toContain("할 일 유지");
+	expect(asked[0]).toContain("본문 첫 줄");
+	expect(asked[0]).toContain("[URL]");
+	expect(asked[0]).not.toContain("긴 회사 서명");
+	expect(asked[0]).not.toContain("오래된 스레드");
+});
+
+test("closeAnsweredByNewMail fast-closes matching compose drafts with zero LLM calls and routes ambiguous ones through batch LLM with onComposeAnswered + reply SSE", async () => {
+	const who = `${uid("comp")}@example.com`;
+	const at = "2026-12-06T12:00:00.000Z";
+	const fastId = `R${uid("FAST").toUpperCase().replace(/[^A-Z0-9]/g, "")}`.slice(0, 12);
+	const batchId = `R${uid("BAT").toUpperCase().replace(/[^A-Z0-9]/g, "")}`.slice(0, 12);
+	const futureId = `R${uid("FUT").toUpperCase().replace(/[^A-Z0-9]/g, "")}`.slice(0, 12);
+	addDraft({ id: fastId, kind: "mail", app: "mail", source: "zele", mailId: "c1", ref: `compose-${fastId.toLowerCase()}`, compose: true, to: who, subject: "견적서 송부", body: "견적서 보내드립니다", status: "pending", created: "2026-12-06T11:50:00.000Z", changes: [], questions: [], item: { kind: "mail", from: "", text: "" } } as DraftRec);
+	addDraft({ id: batchId, kind: "mail", app: "mail", source: "zele", mailId: "c2", ref: `compose-${batchId.toLowerCase()}`, compose: true, to: who, subject: "다른 안내 제목", body: "12월 일정 안내드립니다", status: "pending", created: "2026-12-06T11:51:00.000Z", changes: [], questions: [], item: { kind: "mail", from: "", text: "" } } as DraftRec);
+	addDraft({ id: futureId, kind: "mail", app: "mail", source: "zele", mailId: "c3", ref: `compose-${futureId.toLowerCase()}`, compose: true, to: who, subject: "견적서 송부", body: "미래 초안", status: "pending", created: "2026-12-06T12:10:00.000Z", changes: [], questions: [], item: { kind: "mail", from: "", text: "" } } as DraftRec);
+
+	const emitted: string[] = [], composed: [string, number, string | undefined][] = [];
+	let listening = true;
+	onBroadcast(e => void (listening && e.kind === "reply" && typeof e.ref === "string" && emitted.push(e.ref)));
+	try {
+		// Fast zero-LLM match even without judge
+		setAnswerJudge(undefined);
+		const fastClosed = await closeAnsweredByNewMail({ to: who, subject: "Re: 견적서 송부", body: "견적서 전달합니다.", at }, { onComposeAnswered: (id, ts, s) => composed.push([id, ts, s]) });
+		expect(fastClosed).toEqual([fastId]);
+		expect(getDraft(fastId)).toMatchObject({ status: "answered", closedHow: "external", closedAt: at });
+		expect(composed).toEqual([[fastId, Date.parse(at), "Re: 견적서 송부"]]);
+		expect(emitted).toContain(fastId);
+		expect(getDraft(futureId)?.status).toBe("pending");
+
+		// Ambiguous subject compose draft checked via batch LLM judge
+		judge("1");
+		const batchClosed = await closeAnsweredByNewMail({ to: who, subject: "미팅 공지", body: "12월 일정 알려드립니다.", at }, { onComposeAnswered: (id, ts, s) => composed.push([id, ts, s]) });
+		expect(batchClosed).toEqual([batchId]);
+		expect(getDraft(batchId)).toMatchObject({ status: "answered", closedHow: "external", closedAt: at });
+		expect(asked).toHaveLength(1);
+		expect(asked[0]).toContain("다른 안내 제목");
+		expect(emitted).toContain(batchId);
+	} finally {
+		listening = false;
 	}
 });

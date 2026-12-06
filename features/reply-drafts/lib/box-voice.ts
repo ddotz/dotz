@@ -5,6 +5,7 @@
 // its own 고친 점 and hand-written sections stay, and a mailbox's 기본 지시 still goes over the voice (box.ts boxLines).
 import { existsSync, readFileSync } from "node:fs";
 import { boxesOf, loadMailboxes, type Box } from "../../../hub/mailbox.ts";
+import { mapLimit } from "../../../hub/map-limit.ts";
 import type { ModelCall } from "../../../hub/reply-draft.ts";
 import { pastPass } from "../../../hub/routes-mailbox.ts";
 import { defaultCall } from "./flow.ts";
@@ -68,6 +69,12 @@ export const voiceExamples = (instance: string, box: string): { received: string
 
 const busy = new Set<string>();
 export type Learn = "learned" | "few" | "empty" | "busy";
+let writeChain: Promise<void> = Promise.resolve();
+function withWriteLock<T>(fn: () => T | Promise<T>): Promise<T> {
+	const next = writeChain.then(fn, fn);
+	writeChain = next.then(() => undefined, () => undefined);
+	return next;
+}
 
 /** One model call over the newest VOICE_MAX replies of a mailbox. The file is copied first; 고친 점 and sections he wrote stay, and a first learning keeps the 답장 틀 and 예시 a file already had. */
 export async function learnBox(instance: string, box: Box, call: ModelCall, now = new Date(), mine = ownPairs(instance).get(box.id) ?? []): Promise<Learn> {
@@ -79,14 +86,17 @@ export async function learnBox(instance: string, box: Box, call: ModelCall, now 
 		const used = mine.slice(0, VOICE_MAX), texts = used.map(asText);
 		const a = await analyzeTone(texts, `메일함 "${box.name}"에서 보낸 메일`, call);
 		if (!a.identity.length) return "empty";
-		const had = !!readVoices()[id], examples = pickExamples(texts);
-		backupTone(key, now);
-		const sections: [string, string[]][] = [[HEADINGS.identity, a.identity]];
-		if (had || !templatesOf(key).length) sections.push([HEADINGS.templates, a.templates]);
-		if (examples.length && (had || !hasSamples(key))) sections.push([HEADINGS.samples, examples]);
-		writeSections(key, sections);
-		writeAtomic(corpusFile(key), `${corpusOf(texts)}\n`);
-		writeAtomic(paths.voices(), `${JSON.stringify({ ...readVoices(), [id]: { at: now.toISOString(), texts: used.length, seen: used.map(seenOf) } })}\n`);
+		const examples = pickExamples(texts);
+		await withWriteLock(() => {
+			const had = !!readVoices()[id];
+			backupTone(key, now);
+			const sections: [string, string[]][] = [[HEADINGS.identity, a.identity]];
+			if (had || !templatesOf(key).length) sections.push([HEADINGS.templates, a.templates]);
+			if (examples.length && (had || !hasSamples(key))) sections.push([HEADINGS.samples, examples]);
+			writeSections(key, sections);
+			writeAtomic(corpusFile(key), `${corpusOf(texts)}\n`);
+			writeAtomic(paths.voices(), `${JSON.stringify({ ...readVoices(), [id]: { at: now.toISOString(), texts: used.length, seen: used.map(seenOf) } })}\n`);
+		});
 		return "learned";
 	} finally {
 		busy.delete(id);
@@ -110,23 +120,39 @@ function stale(instance: string, box: string, mine: Pair[], had: Learned | undef
 	return Math.max([...now].filter(s => !then.has(s)).length, [...then].filter(s => !now.has(s)).length) >= Math.max(VOICE_MIN, then.size / 4);
 }
 
+const refreshByInstance = new Map<string, Promise<void>>();
 /** Beside the pair refresh of a draft (offer.ts): costs no model call unless a mailbox is due, a mailbox tries at most once a day, and an account with one mailbox does nothing. */
 export async function refreshVoices(instance: string, call: ModelCall, log: (line: string) => void = console.error, now = new Date()): Promise<void> {
-	const boxes = boxesOf(dataDir(), instance);
-	if (boxes.length < 2) return;
-	const own = ownPairs(instance), voices = readVoices(), tried = readLearned();
-	let left = PER_PASS;
-	for (const box of boxes) {
-		const mine = own.get(box.id) ?? [], id = idOf(instance, box.id), had = voices[id], mark = `${id}@box~tried`;
-		if (mine.length < VOICE_MIN) {
-			if (had) forget(instance, box.id, now);
-			continue;
-		}
-		if (!left || !stale(instance, box.id, mine, had) || now.getTime() - Date.parse(tried[mark] ?? "") < RETRY_MS) continue;
-		left--;
-		markLearned([mark], now);
-		await learnBox(instance, box, call, now, mine).catch(e => log(`reply draft: voice of mailbox ${id} not learned: ${(e as Error).message}`));
+	while (refreshByInstance.has(instance)) {
+		await refreshByInstance.get(instance)!.catch(() => { /* prior caller handles its own error before the next pass inspects fresh state */ });
 	}
+	const run = (async () => {
+		const boxes = boxesOf(dataDir(), instance);
+		if (boxes.length < 2) return;
+		const own = ownPairs(instance), voices = readVoices(), tried = readLearned();
+		const due: Array<{ box: Box; mine: Pair[]; id: string; mark: string }> = [];
+		let left = PER_PASS;
+		for (const box of boxes) {
+			const mine = own.get(box.id) ?? [], id = idOf(instance, box.id), had = voices[id], mark = `${id}@box~tried`;
+			if (mine.length < VOICE_MIN) {
+				if (had) await withWriteLock(() => forget(instance, box.id, now));
+				continue;
+			}
+			if (!left || !stale(instance, box.id, mine, had) || now.getTime() - Date.parse(tried[mark] ?? "") < RETRY_MS) continue;
+			left--;
+			due.push({ box, mine, id, mark });
+		}
+		if (!due.length) return;
+		await withWriteLock(() => markLearned(due.map(d => d.mark), now));
+		await mapLimit(due, 2, async ({ box, mine, id }) => {
+			await learnBox(instance, box, call, now, mine).catch(e => log(`reply draft: voice of mailbox ${id} not learned: ${(e as Error).message}`));
+		});
+	})();
+	const tracked = run.finally(() => {
+		if (refreshByInstance.get(instance) === tracked) refreshByInstance.delete(instance);
+	});
+	refreshByInstance.set(instance, tracked);
+	return tracked;
 }
 
 /** 다시 배우기: learned now when the mailbox has enough; with too few, the sent folder is read in the background and learning follows without him. */

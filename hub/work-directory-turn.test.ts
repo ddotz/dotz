@@ -32,3 +32,15 @@ test("a running turn whose prompt lacks the list (or a changed list) gets it", (
 	state.current = "[dotz lane report] something else";
 	expect(inboxText(ev("other"))).toContain(LIST);
 });
+
+test("work directory entries are sorted deterministically by channel id", () => {
+	const saved = discord.channels.work;
+	try {
+		discord.channels.work = { z9: "z-name", a1: "a-name" };
+		state.status = "idle";
+		state.current = undefined;
+		expect(inboxText(ev("sorted"))).toContain(msg().workChannels(["#a-name ch:a1", "#z-name ch:z9"]));
+	} finally {
+		discord.channels.work = saved;
+	}
+});

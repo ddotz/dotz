@@ -85,3 +85,31 @@ test("recallContract strips ## Blocked commands from RULES.md while keeping ## R
 	expect(read.text).not.toContain("blocked-marker-8c4d");
 	expect(read.parts.rules).not.toContain("blocked-marker-8c4d");
 });
+
+test("recallContract light mode applies quickMode, omits setups/state and off-features, preserves recipes for reflect, and strips recipes for quick/mail", () => {
+	const { data, pkg } = install("light", "en");
+	mkdirSync(join(data, "memory"), { recursive: true });
+	mkdirSync(join(data, "features", "f-on"), { recursive: true });
+	mkdirSync(join(data, "features", "f-off"), { recursive: true });
+	mkdirSync(join(data, "custom", "recipes", "r-one"), { recursive: true });
+	writeFileSync(join(pkg, "MODE.md"), "# Mode\n\n## Inputs\nmode-keep-9a1b\n\n## Routing\nmode-drop-4c8d\n");
+	writeFileSync(join(data, "memory", "boundaries.md"), `# Boundaries\n\n- [11-01] "boundary-marker-6e2f"\n`);
+	writeFileSync(join(data, "features", "f-on", "feature.md"), "---\nname: f-on\nwhat: custom rule\ntrigger: 메시지 도착\nstage: s\napplies_to: orchestrator\ncustom: true\n---\ncustom-feature-marker-3d7a\n");
+	writeFileSync(join(data, "features", "f-off", "feature.md"), "---\nname: f-off\nwhat: off feature\ntrigger: 메시지 도착\nstage: s\nenabled: false\napplies_to: orchestrator\ncustom: true\nsetup: setup-marker-8f1c\n---\noff-body\n");
+	writeFileSync(join(data, "custom", "recipes", "r-one", "recipe.md"), "---\nname: Recipe One\nwhen: weekly report\n---\nsteps\n");
+
+	const full = recallContract(data, pkg);
+	for (const s of ["mode-keep-9a1b", "mode-drop-4c8d", "setup marker 2b6d", "state marker 5e10", "setup-marker-8f1c", "Recipe One", "custom-feature-marker-3d7a", "boundary-marker-6e2f"]) expect(full.text).toContain(s);
+
+	const reflect = recallContract(data, pkg, { light: true });
+	for (const keep of ["identity marker 7f3a", "mode-keep-9a1b", "rule marker 41c9", "lesson marker 88d2", "boundary-marker-6e2f", "custom-feature-marker-3d7a", "Recipe One"]) expect(reflect.text).toContain(keep);
+	for (const drop of ["mode-drop-4c8d", "setup marker 2b6d", "state marker 5e10", "setup-marker-8f1c", "Work channel setups", "Current state.json:"]) expect(reflect.text).not.toContain(drop);
+	expect([reflect.parts.setups, reflect.parts.state]).toEqual(["", ""]);
+
+	for (const conv of ["quick", "mail:acme-1"]) {
+		const slim = recallContract(data, pkg, { light: true, conv });
+		expect(slim.text).not.toContain("Recipe One");
+		expect(slim.text).toContain("custom-feature-marker-3d7a");
+		expect(slim.text).toContain("boundary-marker-6e2f");
+	}
+});

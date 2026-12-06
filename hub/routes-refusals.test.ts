@@ -25,3 +25,11 @@ test("an unknown or finished subagent is a 404 with the catalog text", async () 
 test("mail routes in a process without mail answer 503 with the catalog text", async () => {
 	for (const path of ["/api/mail/compose", "/api/mail/reconcile", "/api/mail"]) expect(await call("POST", path)).toEqual({ status: 503, error: msg().refuse.mailNotReady });
 });
+
+test("/api/state includes live convs/runs/waitlist and unknown app settings returns 404", async () => {
+	const stateRes = await route(new Request("http://hub.test/api/state", { headers: { "x-dotz-token": HUB_TOKEN } }));
+	expect(stateRes?.status).toBe(200);
+	const body = (await stateRes!.json()) as { runs: unknown; convs: unknown; waitlist: unknown };
+	expect([typeof body.runs, Array.isArray(body.convs), Array.isArray(body.waitlist)]).toEqual(["object", true, true]);
+	expect(await call("GET", "/api/integrations/unknown/settings")).toMatchObject({ status: 404 });
+});

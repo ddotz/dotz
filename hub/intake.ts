@@ -64,7 +64,7 @@ function sessionStamp(target: string): string | undefined {
 
 function workDirectory(target: string): string {
 	const setups = new Map(listSetups().map(s => [s.channel, s.purpose]));
-	const list = msg().workChannels(Object.entries(discord.channels.work).slice(0, 20).map(([id, name]) => `#${name} ch:${id}${setups.has(id) ? ` (${setups.get(id)!.slice(0, 60)})` : ""}`));
+	const list = msg().workChannels(Object.entries(discord.channels.work).sort((a, b) => a[0].localeCompare(b[0])).slice(0, 20).map(([id, name]) => `#${name} ch:${id}${setups.has(id) ? ` (${setups.get(id)!.slice(0, 60)})` : ""}`));
 	const c = convs.forTarget(target);
 	if (c?.o.orch.status === "working" && c.queue.current()?.text.includes(list)) return "";
 	const stamp = sessionStamp(target);

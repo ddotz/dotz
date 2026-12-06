@@ -327,3 +327,31 @@ test("a webmail reply (source 'naver') follows the move of its conversation stor
 	expect(placed.get("b-work")?.map(p => p.reply)).toEqual([reply.reply]);
 	expect(placed.get("b-pals")).toBeUndefined();
 });
+
+test("refreshVoices runs at most 2 concurrent analyzeTone calls across 3 due boxes and serializes box-voice/tone writes", async () => {
+	const B3 = { id: "b-third", name: "세째", conds: { from: ["@third.example.com"] } };
+	boxes(BASE, WORK, PALS, B3);
+	savePairs("mail", [...many(VOICE_MIN, "work.example.com", FORMAL), ...many(VOICE_MIN, "pals.example.com", CASUAL), ...many(VOICE_MIN, "third.example.com", "감사합니다")]);
+	let inFlight = 0, peak = 0;
+	const gates: Array<() => void> = [];
+	const gatedCall = async (_s: string, user: string) => {
+		inFlight++;
+		peak = Math.max(peak, inFlight);
+		await new Promise<void>(r => gates.push(r));
+		inFlight--;
+		const label = user.includes(FORMAL) ? "업무 말투" : user.includes(CASUAL) ? "친구 말투" : "세째 말투";
+		return j({ identity: [label], templates: [] });
+	};
+	const run = refreshVoices("mail", gatedCall);
+	while (gates.length < 2) await Promise.resolve();
+	expect(peak).toBe(2);
+	gates.shift()!();
+	while (gates.length < 2) await Promise.resolve();
+	expect(peak).toBe(2);
+	gates.shift()!();
+	gates.shift()!();
+	await run;
+	const voices = JSON.parse(readFileSync(paths.voices(), "utf8"));
+	expect(Object.keys(voices).sort()).toEqual(["mail/b-pals", "mail/b-third", "mail/b-work"]);
+	expect([identityOf({ app: "mail", room: "b-work" }), identityOf({ app: "mail", room: "b-pals" }), identityOf({ app: "mail", room: "b-third" })]).toEqual([["업무 말투"], ["친구 말투"], ["세째 말투"]]);
+});

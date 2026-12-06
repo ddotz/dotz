@@ -39,6 +39,12 @@ test("a lane re-reads its identity and footer for the next turn after a compacti
 		expect(lane[0]!.content).not.toContain("orchestrator only"); // not the orchestrator's state
 
 		expect(reread({ ...env, OMO_SENPI_TASK_DEPTH: "1" })).toEqual([]);
+
+		const msgs = compactMessages(env).map(m => m.content);
+		const dotzIdx = msgs.findIndex(c => c.includes("[dotz lane alpha]"));
+		const guardIdx = msgs.findIndex(c => c.startsWith("[orchestrator-guard] "));
+		expect(dotzIdx).toBeGreaterThanOrEqual(0);
+		expect(guardIdx).toBeGreaterThan(dotzIdx);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

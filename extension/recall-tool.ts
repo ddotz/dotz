@@ -13,7 +13,7 @@ export const RECALL_TOOL = "dotz_recall";
 
 export interface RecallParams { query?: string; also?: string[]; after?: string; before?: string; project?: string; limit?: number; open?: string }
 
-export const RECALL_DESCRIPTION = `Search the owner's past conversations (this machine only) for what was said, decided or done earlier. Work out the period, project and topic from your current context first. query: plain words. also: 2 or 3 other phrasings, in words the original conversation likely used. after/before (YYYY-MM-DD): only from a real time hint, with a margin. project: name of the project or room. Results are short and each starts with an id: call again with open=<id> for the raw text, open the best candidates and answer from the raw text. If nothing fits, say it was not found; do not guess.`;
+export const RECALL_DESCRIPTION = `Search past local conversations for prior decisions/work. Derive topic, project, period from context first. query: plain words; also: 2-3 alternate phrasings likely in original; after/before (YYYY-MM-DD): only with time hint; project: project/room name. Results start with id: call open=<id> for raw text of best candidates and answer from it. If nothing fits, say not found; do not guess.`;
 
 /** The CLI arguments for a call: `open` alone when set, else a search; the query goes after `--` so it can never read as a flag. */
 export function recallArgv(p: RecallParams): string[] {

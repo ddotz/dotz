@@ -14,8 +14,9 @@ console.log(JSON.stringify(sent.map(m => String(m.content))));
 process.exit(0);`;
 
 function compactMessages(dataDir: string, extraEnv: Record<string, string> = {}): string[] {
-	const env = { ...process.env, DOTZ_DIR: dataDir, DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "omo", ...extraEnv } as Record<string, string | undefined>;
+	const env = { ...process.env, DOTZ_DIR: dataDir, DOTZ_ORCHESTRATOR: "1", DOTZ_RUNTIME: "omo" } as Record<string, string | undefined>;
 	for (const k of ["OMO_SENPI_TASK_DEPTH", "DOTZ_LANE", "DOTZ_CONV"]) delete env[k];
+	Object.assign(env, extraEnv);
 	const r = Bun.spawnSync([process.execPath, "-e", SCRIPT], { cwd: join(import.meta.dir, ".."), env: env as Record<string, string>, stdout: "pipe", stderr: "pipe" });
 	return JSON.parse(r.stdout.toString().trim().split("\n").pop() ?? "[]");
 }
@@ -25,7 +26,7 @@ test("after a compaction the state is the newest-first task list under the budge
 	try {
 		const open_tasks = Array.from({ length: 120 }, (_, i) => ({ id: `task-${i}`, what: `work item number ${i}`, since: "2026-11-01", next: "keep going" }));
 		writeFileSync(join(dir, "state.json"), JSON.stringify({ open_tasks, notes: { long: "x".repeat(5000) } }, null, 2));
-		const text = compactMessages(dir).join("\n");
+		const text = reread(dir);
 		const state = text.slice(text.search(/Current state\.json:\n/) + "Current state.json:\n".length);
 		expect(state.length).toBeLessThanOrEqual(4000);
 		const ids = [...state.matchAll(/^- task-(\d+):/gm)].map(m => Number(m[1]));
@@ -76,6 +77,31 @@ test("without the flag the re-read is unchanged: identity, MODE, rules, lessons 
 		const at = ["identity marker 7f3a", MODE_HEADINGS.at(-1)!, "Owner rules:\nrule marker 41c9", "Lessons:\nlesson marker 88d2", "Current state.json:\nopen_tasks:\n- t1: state marker 5e10"].map(part => text.indexOf(part));
 		expect(at.every(i => i >= 0)).toBe(true);
 		expect(at).toEqual(at.toSorted((a, b) => a - b));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("on session_compact dotz-mode precedes orchestrator-state and DOTZ_LIGHT=1 with DOTZ_CONV=mail:* drops state/setups/recipes while keeping convScope", () => {
+	const dir = contractDir();
+	try {
+		mkdirSync(join(dir, "custom", "recipes", "r1"), { recursive: true });
+		mkdirSync(join(dir, "memory"), { recursive: true });
+		writeFileSync(join(dir, "memory", "boundaries.md"), `# Boundaries\n\n- [11-01] "boundary keep marker"\n`);
+		writeFileSync(join(dir, "custom", "recipes", "r1", "recipe.md"), "---\nname: Drop Recipe\nwhen: always\n---\nx\n");
+		writeFileSync(join(dir, "channel-setups.json"), JSON.stringify([{ name: "ops", channel: "1", purpose: "setup drop marker" }]));
+		const msgs = compactMessages(dir);
+		const dotzIdx = msgs.findIndex(m => m.startsWith("[dotz] "));
+		const guardIdx = msgs.findIndex(m => m.startsWith("[orchestrator-guard] "));
+		expect(dotzIdx).toBeGreaterThanOrEqual(0);
+		expect(guardIdx).toBeGreaterThan(dotzIdx);
+
+		const light = compactMessages(dir, { DOTZ_LIGHT: "1", DOTZ_CONV: "mail:acme-1", DOTZ_CONV_NAME: "Acme" }).find(m => m.startsWith("[dotz] "))!;
+		expect(light).toContain("rule marker 41c9");
+		expect(light).toContain("boundary keep marker");
+		expect(light).toContain("lesson marker 88d2");
+		expect(light).toContain("mail:acme-1");
+		for (const dropped of ["state marker 5e10", "setup drop marker", "Drop Recipe", "## Routing"]) expect(light).not.toContain(dropped);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

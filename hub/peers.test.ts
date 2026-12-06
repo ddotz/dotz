@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bindPeer, bindPublic, boundPeer } from "./peer-pair.ts";
 import { cfg } from "./config.ts";
-import { baseUrl, cached, forgetPeer, forgetRoute, candidatePorts, countsFrom, discover, extraUrls, friendlyName, isDotz, isPublicHost, joinPublic, knownComputers, listPeers, peerName, pool, publicPeer, refreshCounts, resolveNode, sameUserNodes, selfFound, uniqueNames } from "./peers.ts";
+import { baseUrl, cached, forgetPeer, forgetRoute, candidatePorts, countsFrom, discover, extraUrls, friendlyName, isDotz, isPublicHost, joinPublic, knownComputers, listPeers, peerName, pool, publicPeer, refreshCounts, resolveNode, sameUserNodes, selfFound, tailscaleCoalescer, uniqueNames } from "./peers.ts";
 import { setWebBase } from "./weblink.ts";
 
 const roots: string[] = [];
@@ -340,4 +340,31 @@ test("bindPeer keeps the public address bindPublic set; bindPublic sets it on a 
 	expect(boundPeer("a.ts.net.", dir)?.public).toBe("https://a.example.com");
 	bindPublic("b.ts.net.", "https://b.example.com", dir);
 	expect(boundPeer("b.ts.net.", dir)).toBeUndefined();
+});
+
+test("tailscaleCoalescer coalesces concurrent calls, uses short TTL <=15s, and never caches transient failures", async () => {
+	let clock = 0, calls = 0;
+	const ok = { Self: { DNSName: "mini.ts.net.", UserID: 1, Online: true } };
+	let next: () => Promise<typeof ok | undefined> = async () => { calls++; return undefined; };
+	const read = tailscaleCoalescer(() => next(), 10_000, () => clock);
+
+	expect(await read()).toBeUndefined();
+	expect(await read()).toBeUndefined();
+	expect(calls).toBe(2);
+
+	const gate = Promise.withResolvers<typeof ok>();
+	next = () => { calls++; return gate.promise; };
+	const [a, b] = [read(), read()];
+	gate.resolve(ok);
+	expect(await Promise.all([a, b])).toEqual([ok, ok]);
+	expect(calls).toBe(3);
+
+	clock = 9_999;
+	expect(await read()).toEqual(ok);
+	expect(calls).toBe(3);
+
+	clock = 10_000;
+	next = async () => { calls++; return ok; };
+	expect(await read()).toEqual(ok);
+	expect(calls).toBe(4);
 });

@@ -2,9 +2,9 @@
 // behind a context-only turn, and the short coalesce wait. The orchestrator runs against a fake agent, as in orch-instances.test.ts.
 // New exports are read through namespaces so a missing one fails its own test and not the whole file.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cfg } from "./config.ts";
+import { cfg, NAME } from "./config.ts";
 import * as budget from "./prompt-budget.ts";
 import * as quick from "./quick-chat.ts";
 import type * as Orchestrator from "./orchestrator.ts";
@@ -109,6 +109,25 @@ test("the lean start prompt leaves out the channel setups and state.json, and ke
 	expect(lean).toContain(DATA); // the owner rules / memory paths it must read
 	for (const marker of ["Current state.json:", "현재 state.json:", "Work channel setups", "작업 채널 설정"]) expect(lean).not.toContain(marker);
 	expect(full).toContain("Current state.json:");
+});
+
+test("recallText keeps saved recipes for reflect (light without quick/mail conv) and drops them for quick and mail sessions", () => {
+	const recDir = join(DATA, "custom", "recipes", "test-rec");
+	mkdirSync(recDir, { recursive: true });
+	writeFileSync(join(recDir, "recipe.md"), "---\nname: Test Recipe\nwhen: always\n---\nsteps\n");
+	try {
+		const reflectPrompt = (recallText as unknown as (scope: string, ledger: string, light: boolean) => string)("", "", true);
+		expect(reflectPrompt).toContain("Test Recipe");
+		expect(reflectPrompt).not.toContain("Off until the owner asks");
+		const quickPrompt = (recallText as unknown as (scope: string, ledger: string, light: boolean) => string)(quick.quickScope(NAME), "", true);
+		expect(quickPrompt).not.toContain("Test Recipe");
+		const explicitConv = recallText("other scope", "", true, false, "quick");
+		expect(explicitConv).not.toContain("Test Recipe");
+		const mailPrompt = (recallText as unknown as (scope: string, ledger: string, light: boolean) => string)("You are dotz's session for Mail (mail:m1).", "", true);
+		expect(mailPrompt).not.toContain("Test Recipe");
+	} finally {
+		rmSync(recDir, { recursive: true, force: true });
+	}
 });
 
 test("on a runtime that keeps its system prompt, the quick chat's note carries the lean MODE and another conversation's the whole of it", async () => {

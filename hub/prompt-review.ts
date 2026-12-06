@@ -11,6 +11,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type DoctorCheck, EVIDENCE_LINES, evidenceLines, type Finding, lineSubject } from "./doctor-types.ts";
 import { ENFORCED_RULES } from "./enforced-rules.ts";
+import { featurePrompt } from "./featuredirs.ts";
 import { lang, msg } from "./i18n.ts";
 import { languageName } from "./language.ts";
 import { bareLine, type Change, editLines, enforcedFindings, type Located, locate, notOne, type PromptCard, promptGrowth, readState, ruleSources, withUndo } from "./prompt-health.ts";
@@ -188,6 +189,22 @@ const fitContract = (read: ReturnType<typeof recallContract>): string => {
 	return read.text.replace(mode, mode.slice(0, keep)).slice(0, CONTRACT_MAX_CHARS);
 };
 
+// Build the prompt-review contract from rules, identity, boundaries, lessons, and enabled features only (omitting volatile state/setups, owner memory, off-feature setup hints, and recipe index).
+function reviewContract(dataDir: string, pkg: string): ReturnType<typeof recallContract> {
+	const read = recallContract(dataDir, pkg);
+	const features = featurePrompt(dataDir, "orchestrator", undefined, undefined, { off: false, recipes: false });
+	const { identity, mode, rules, lessons, boundaries } = read.parts;
+	const ruleBlock = [rules, features].filter(Boolean).join("\n\n");
+	const text = [
+		identity && `Identity:\n${identity}`,
+		mode,
+		ruleBlock && `Owner rules:\n${ruleBlock}`,
+		boundaries && `Boundaries:\n${boundaries}`,
+		lessons && `Lessons:\n${lessons}`,
+	].filter(Boolean).join("\n\n");
+	return { text, parts: { identity, mode, rules, features, lessons, owner: "", boundaries, setups: "", state: "" }, modeFile: read.modeFile };
+}
+
 export async function runPromptReview(ctx: ReviewContext): Promise<ReviewResult> {
 	const log = ctx.log ?? ((line: string) => console.error(line));
 	const growth = (() => {
@@ -199,7 +216,7 @@ export async function runPromptReview(ctx: ReviewContext): Promise<ReviewResult>
 	const tight = typeof ctx.budgetTight === "function" ? await ctx.budgetTight() : ctx.budgetTight;
 	if (tight) return { findings: [], tokens: none, skipped: "budget" };
 
-	const pkg = join(import.meta.dir, ".."), read = recallContract(ctx.dataDir, pkg), contract = fitContract(read);
+	const pkg = join(import.meta.dir, ".."), read = reviewContract(ctx.dataDir, pkg), contract = fitContract(read);
 	const rules = ruleSources(ctx.dataDir, pkg, read.parts, read.modeFile), sources = [...rules, { path: join(ctx.dataDir, "identity", "IDENTITY.md"), file: join("identity", "IDENTITY.md") }];
 	const ownPkg = new RegExp(`${pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\w)`, "g");
 	let reply: Awaited<ReturnType<ReviewCall>>;
@@ -267,7 +284,7 @@ export const promptReviewCheck: DoctorCheck = async ctx =>
 
 if (import.meta.main && process.argv.includes("--dry")) {
 	const dataDir = process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
-	const prompt = buildReviewPrompt(fitContract(recallContract(dataDir, join(import.meta.dir, ".."))));
+	const prompt = buildReviewPrompt(fitContract(reviewContract(dataDir, join(import.meta.dir, ".."))));
 	// Measured on a real run: a mostly Korean prompt of 26,074 chars cost 22,961 input tokens, so about 1.1 chars a token.
 	const estInputTokens = Math.round(prompt.length / 1.1);
 	console.log(`prompt ${prompt.length} chars, about ${estInputTokens} input tokens (chars/1.1), up to ${MAX_OUTPUT_TOKENS} output tokens; no model called`);

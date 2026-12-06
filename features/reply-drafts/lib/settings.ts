@@ -1,7 +1,7 @@
 // Per-install settings and the user's style file of the reply-drafts feature (DESIGN.md). Everything personal lives under
 // <DATA_DIR>/custom/reply-drafts/; nothing about a person is in the repo. Pure fs; never imports hub/config.ts (it loads the
 // gateway config at import time), so the data dir is read from DOTZ_DIR on every call and tests can point it anywhere.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { withLock } from "../../../hub/file-lock.ts";
@@ -20,13 +20,46 @@ export type Settings = { enabled: boolean; decided: boolean; auto: boolean; apps
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x.trim()).map(x => x.trim()) : []);
 
+const CACHE_MAX = 64;
+type StatEntry<T> = { mtimeNs: bigint; size: bigint; ino: bigint; value: T };
+const settingsCache = new Map<string, StatEntry<Settings>>();
+const pairsCache = new Map<string, StatEntry<Pair[]>>();
+
+const fileStat = (file: string): { mtimeNs: bigint; size: bigint; ino: bigint } | undefined => {
+	try {
+		const st = statSync(file, { bigint: true });
+		return { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino };
+	} catch {
+		// Missing or inaccessible file: caller handles fallback and removes any stale cache entry.
+		return undefined;
+	}
+};
+const cacheHit = <T>(cache: Map<string, StatEntry<T>>, file: string, st: { mtimeNs: bigint; size: bigint; ino: bigint }): T | undefined => {
+	const hit = cache.get(file);
+	return hit && hit.mtimeNs === st.mtimeNs && hit.size === st.size && hit.ino === st.ino ? structuredClone(hit.value) : undefined;
+};
+const cachePut = <T>(cache: Map<string, StatEntry<T>>, file: string, st: { mtimeNs: bigint; size: bigint; ino: bigint }, value: T): void => {
+	if (!cache.has(file) && cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
+	cache.set(file, { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino, value: structuredClone(value) });
+};
+const emptySettings = (): Settings => ({ enabled: false, decided: false, auto: true, apps: {}, senders: { only: [], skip: [] } });
+
 // A missing or unreadable config is "off": the feature does nothing until an install turns it on. `dir`: another data dir than DOTZ_DIR's.
 export function loadSettings(dir?: string): Settings {
+	const file = paths.config(dir);
+	const st = fileStat(file);
+	if (!st) {
+		settingsCache.delete(file);
+		return emptySettings();
+	}
+	const hit = cacheHit(settingsCache, file, st);
+	if (hit) return hit;
 	let raw: Record<string, any> = {};
 	try {
-		raw = JSON.parse(readFileSync(paths.config(dir), "utf8")) ?? {};
+		raw = JSON.parse(readFileSync(file, "utf8")) ?? {};
 	} catch {
-		return { enabled: false, decided: false, auto: true, apps: {}, senders: { only: [], skip: [] } };
+		settingsCache.delete(file);
+		return emptySettings();
 	}
 	const apps: Settings["apps"] = {};
 	for (const [app, v] of Object.entries(raw.apps && typeof raw.apps === "object" ? (raw.apps as Record<string, any>) : {})) if (validApp(app)) apps[app] = { auto: v?.auto === true };
@@ -44,7 +77,7 @@ export function loadSettings(dir?: string): Settings {
 	const draftRules = raw.draftRules && typeof raw.draftRules === "object" && !Array.isArray(raw.draftRules) ? (raw.draftRules as Record<string, unknown>) : undefined;
 	const draftDefaults: Record<string, string> = {};
 	for (const [app, v] of Object.entries(raw.draftDefaults && typeof raw.draftDefaults === "object" ? (raw.draftDefaults as Record<string, any>) : {})) if (validApp(app) && typeof v === "string" && v.trim()) draftDefaults[app] = v.trim();
-	return {
+	const out: Settings = {
 		enabled: raw.enabled === true,
 		decided: typeof raw.enabled === "boolean",
 		auto: raw.auto !== false,
@@ -57,12 +90,17 @@ export function loadSettings(dir?: string): Settings {
 		...(draftRules && Object.keys(draftRules).length ? { draftRules } : {}),
 		...(Object.keys(draftDefaults).length ? { draftDefaults } : {}),
 	};
+	cachePut(settingsCache, file, st, out);
+	return out;
 }
 
 export function saveSettings(patch: Partial<Settings>): Settings {
-	return withLock(paths.config(), "답장 설정", () => {
+	const file = paths.config();
+	return withLock(file, "답장 설정", () => {
+		settingsCache.delete(file);
 		const { decided: _d, ...base } = { ...loadSettings(), ...patch };
-		writeAtomic(paths.config(), `${JSON.stringify(base, null, 2)}\n`, 0o644);
+		writeAtomic(file, `${JSON.stringify(base, null, 2)}\n`, 0o644);
+		settingsCache.delete(file);
 		return { ...base, decided: true };
 	});
 }
@@ -320,7 +358,13 @@ export const MAX_PAIRS = 1000;
 
 export function loadPairs(app: string): Pair[] {
 	const file = paths.pairs(app);
-	if (!existsSync(file)) return [];
+	const st = fileStat(file);
+	if (!st) {
+		pairsCache.delete(file);
+		return [];
+	}
+	const hit = cacheHit(pairsCache, file, st);
+	if (hit) return hit;
 	const out: Pair[] = [];
 	let unreadable = 0;
 	for (const line of readFileSync(file, "utf8").split("\n")) {
@@ -333,6 +377,7 @@ export function loadPairs(app: string): Pair[] {
 		}
 	}
 	if (unreadable) console.error(`reply draft: ${unreadable} unreadable line(s) in ${file} skipped`);
+	else cachePut(pairsCache, file, st, out);
 	return out;
 }
 
@@ -352,7 +397,9 @@ export function savePairs(app: string, pairs: Pair[]): void {
 		count.set(p.source ?? "", n);
 		return n <= MAX_PAIRS;
 	});
-	writeAtomic(paths.pairs(app), kept.reverse().map(p => JSON.stringify(p)).join("\n") + (kept.length ? "\n" : ""));
+	const file = paths.pairs(app);
+	writeAtomic(file, kept.reverse().map(p => JSON.stringify(p)).join("\n") + (kept.length ? "\n" : ""));
+	pairsCache.delete(file);
 }
 
 // What a first sweep learned, shown at the end of onboarding so the owner can say whether it sounds like them. A correction or a line under `## 말투` outlives a relearn; an edit to the identity does not.

@@ -176,7 +176,7 @@ export const recipesDir = (dataDir: string) => join(dataDir, "custom", "recipes"
 function recipeIndex(dataDir: string): string {
 	const dir = recipesDir(dataDir);
 	if (!existsSync(dir)) return "";
-	const files = readdirSync(dir).map(id => ({ id, file: join(dir, id, "recipe.md") })).filter(r => existsSync(r.file)).map(r => ({ ...r, at: statSync(r.file).mtimeMs })).toSorted((a, b) => b.at - a.at);
+	const files = readdirSync(dir).map(id => ({ id, file: join(dir, id, "recipe.md") })).filter(r => existsSync(r.file)).map(r => ({ ...r, at: statSync(r.file).mtimeMs })).toSorted((a, b) => b.at - a.at || a.id.localeCompare(b.id));
 	const lines: string[] = [];
 	let room = RECIPE_LINES_MAX;
 	for (const { id, file } of files) {
@@ -197,13 +197,13 @@ const CAP = 12_000;
 export const INLINE_MAX = 400;
 const onDemand = (f: FeatureDir) => `${f.what.replace(/\.?\s*$/, ".")} Read that file before such work; only this line is loaded here.`;
 // Enabled bodies for one audience, one heading per feature, cut like the RULES.md block (marker names where to read the rest).
-export function featurePrompt(dataDir: string, role: "orchestrator" | "lanes", warn?: (msg: string) => void, max = CAP): string {
+export function featurePrompt(dataDir: string, role: "orchestrator" | "lanes", warn?: (msg: string) => void, max = CAP, opts: { off?: boolean; recipes?: boolean } = {}): string {
 	const all = loadFeatureDirs(dataDir, warn).features;
 	const mine = all.filter(f => f.enabled && f.body && (f.appliesTo === "all" || f.appliesTo === role || (role === "lanes" && f.appliesTo === "workers")));
 	// Off features cost one line each, so a request like "connect X" finds its setup without the full body in every prompt.
-	const off = role === "orchestrator" ? all.filter(f => !f.enabled && f.setup) : [];
+	const off = (opts.off ?? true) && role === "orchestrator" ? all.filter(f => !f.enabled && f.setup) : [];
 	const offText = off.length ? `\n\nOff until the owner asks (then run the setup; it is the whole onboarding):\n${off.map(f => `- ${f.name}: ${f.what.replace(/\.?\s*$/, ".")} Setup: ${(f.rawSetupLen ?? f.setup!.length) <= INLINE_MAX ? f.setup : `the setup line of ${f.file}`}`).join("\n")}` : "";
-	const recipes = recipeIndex(dataDir);
+	const recipes = (opts.recipes ?? true) ? recipeIndex(dataDir) : "";
 	if (!mine.length && !offText) return recipes;
 	const text = mine.map(f => `### ${f.name} (${f.file}${f.appliesTo === "workers" ? "; pass this to your task workers in their briefs" : ""})\n${f.body.length <= INLINE_MAX ? f.body : onDemand(f)}`).join("\n\n");
 	const body = (text.length > max ? `${text.slice(0, max)}\n[... cut at ${max} characters; read the feature.md named in each heading for the rest]` : text) + offText;

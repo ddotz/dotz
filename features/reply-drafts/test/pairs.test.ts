@@ -10,7 +10,7 @@ import { offerMailDraft } from "../lib/offer.ts";
 import { habitsOf } from "../../../hub/comments/past.ts";
 import { addPair, styleWithExamples } from "../lib/pairs.ts";
 import { learnFirst, learnSiteSent, MAIL_TONE_VERSION } from "../lib/persona.ts";
-import { identityOf, listProfiles, loadPairs, loadStyle, MAX_PAIRS, paths, savePairs, toneFile } from "../lib/settings.ts";
+import { identityOf, listProfiles, loadPairs, loadSettings, loadStyle, MAX_PAIRS, paths, savePairs, saveSettings, toneFile } from "../lib/settings.ts";
 import { getDraft, listDrafts as storedDrafts } from "../lib/store.ts";
 import { learnTone, ownText, pickExamples, quotedText, sentMail, sentPairs, type PluginSent, type Runner, type SentMail } from "../lib/tone.ts";
 import { enable, fakeModel, j, mailFixture, pick, seedRules, setupEnv } from "./helpers.ts";
@@ -548,4 +548,21 @@ test("the same reply typed with decomposed Hangul is the same pair", () => {
 	const reply = "자료 확인했습니다. 내일 보내드릴게요.";
 	savePairs("mail", [{ received: "자료 부탁드립니다", reply, at: day }, { received: "자료 부탁드립니다".normalize("NFD"), reply: reply.normalize("NFD"), at: day + 1 }]);
 	expect(loadPairs("mail")).toHaveLength(1);
+});
+
+test("loadSettings and loadPairs cache by stat, clone outputs so callers cannot mutate cache, and invalidate on save", () => {
+	saveSettings({ enabled: true, model: "anthropic/claude-sonnet-5-5", apps: { mail: { auto: true } } });
+	const s1 = loadSettings();
+	s1.apps.mail = { auto: false };
+	expect(loadSettings().apps.mail).toEqual({ auto: true });
+	saveSettings({ model: "anthropic/claude-opus-5-5", apps: { mail: { auto: false } } });
+	expect(loadSettings().model).toBe("anthropic/claude-opus-5-5");
+
+	savePairs("mail", [{ received: "q1", reply: "r1", at: day }]);
+	const p1 = loadPairs("mail");
+	p1.sort(() => -1);
+	p1.push({ received: "extra", reply: "extra", at: day + 1 });
+	expect(loadPairs("mail")).toHaveLength(1);
+	savePairs("mail", [{ received: "q1", reply: "r1", at: day }, { received: "q2", reply: "r2", at: day + 1 }]);
+	expect(loadPairs("mail")).toHaveLength(2);
 });

@@ -3,7 +3,7 @@ import { cfg, DATA_DIR } from "./config.ts";
 import { UnreadableFileError } from "./json-update.ts";
 import { convs } from "./convsessions.ts";
 import { unreadOf } from "./conversations.ts";
-import { appEntries, INTEGRATIONS, integrationAvailable, integrationContext, integrationItems, withConnection, withStoreDrafts } from "./integrations.ts";
+import { appEntries, inConv, INTEGRATIONS, integrationAvailable, integrationContext, integrationItems, withConnection, withStoreDrafts } from "./integrations.ts";
 import { createApp, deleteApp, removalPlan, removeApp } from "./app-off.ts";
 import { readAppTemplates } from "./app-templates.ts";
 import { allWatches, approveWatch, removeWatch, runWatch } from "./watch.ts";
@@ -14,7 +14,9 @@ import { mailSuggests, mailTarget, mailTargets, type unrepliedMails } from "./ma
 import { withBoxes } from "./routes-mailbox.ts";
 import { allNotices } from "./notices.ts";
 import { json, body } from "./routes-util.ts";
-import { commentFlags, commentNeeds } from "./comments/gateway.ts";
+import { draftViews, unlessUnreadable } from "./reply-mail.ts";
+import { sinceMidnight } from "./reply-route.ts";
+import { commentConnectionIssues, commentFlags, commentNeeds, commentSentToday } from "./comments/gateway.ts";
 import { appHealth, loadUserApps, PROXY_ROOT, removeUserApp, setUserAppOff, userApp } from "./user-apps.ts";
 import { kakaoPendingCount, kakaoUnreplied } from "./kakao/gateway.ts";
 
@@ -24,10 +26,29 @@ export async function routeApps(req: Request, url: URL, unrepliedMailList: () =>
 	// The KakaoTalk reply drafts waiting in watched rooms count as the kakao app's drafts beside the comment apps' (hub/integrations.ts needs.drafts).
 	const draftNeeds = () => withStoreDrafts(commentNeeds(), "kakao", kakaoPendingCount(noticeDraftRefs()));
 	const integrationView = () => {
+		const now = Date.now();
 		const convUnread = Object.fromEntries(mailTargets().map(t => [t, unreadOf(t)]));
 		const ctx = integrationContext(DATA_DIR, (cfg as { zele?: { enabled?: boolean } }).zele?.enabled !== false && Bun.which("zele") ? ["zele", ...commentFlags()] : commentFlags());
-		const own = ownedWatches(DATA_DIR, allWatches());
-		const items = integrationItems({ ...ctx, own }, allNotices(), convUnread, 100, undefined, mailSuggests(), Date.now(), draftNeeds(), { targets: unrepliedMailList().map(m => mailTarget(m.key)), apps: { kakao: kakaoUnreplied() } }).map(i => withBoxes(withConnection({ ...i, own: own.get(i.key) ?? [] }, allWatches()), DATA_DIR));
+		const watches = allWatches();
+		const own = ownedWatches(DATA_DIR, watches);
+		const sentTodayByApp: Record<string, number> = { ...commentSentToday(now) };
+		const mailEntries = (ctx.entries ?? []).filter(e => (e.app ?? e.key) === "mail");
+		for (const d of unlessUnreadable(() => draftViews(), [])) {
+			if (d.kind !== "mail" || d.status !== "sent" || !d.sentAt) continue;
+			const at = Date.parse(d.sentAt);
+			if (!Number.isFinite(at) || !sinceMidnight(at, now)) continue;
+			const target = !d.compose && d.ref ? mailTarget(d.ref) : undefined;
+			const app = (target ? mailEntries.find(e => inConv(e, target, d.account))?.key : undefined) ?? d.instance ?? d.app ?? "mail";
+			sentTodayByApp[app] = (sentTodayByApp[app] ?? 0) + 1;
+		}
+		const commentIssues = commentConnectionIssues();
+		const withCommentConnection = <T extends { key: string; state: "connected" | "disconnected"; since?: string; hint?: string }>(item: T): T => {
+			if (item.state !== "connected") return item;
+			const issue = commentIssues[item.key];
+			if (!issue) return item;
+			return { ...item, state: "disconnected", ...(issue.since ? { since: issue.since } : {}), hint: issue.hint };
+		};
+		const items = integrationItems({ ...ctx, own }, allNotices(), convUnread, 100, undefined, mailSuggests(), now, draftNeeds(), { targets: unrepliedMailList().map(m => mailTarget(m.key)), apps: { kakao: kakaoUnreplied() } }, sentTodayByApp).map(i => withBoxes(withCommentConnection(withConnection({ ...i, own: own.get(i.key) ?? [] }, watches)), DATA_DIR));
 		return { items, available: integrationAvailable(items, ctx) };
 	};
 	if (req.method === "GET" && url.pathname === "/api/integrations") return json(integrationView());
@@ -111,8 +132,9 @@ export async function routeApps(req: Request, url: URL, unrepliedMailList: () =>
 	if (appSettings && (req.method === "GET" || req.method === "PATCH")) {
 		const app = appSettings[1]!;
 		try {
-			await refreshReplyModelChoices();
-			if (!fieldsOf(app).length || !appEntries(DATA_DIR).some(e => e.key === app && !e.gone)) throw new SettingsError(`${app}: 바꿀 수 있는 설정이 없어요`, 404);
+			const schema = fieldsOf(app);
+			if (!schema.length || !appEntries(DATA_DIR).some(e => e.key === app && !e.gone)) throw new SettingsError(`${app}: 바꿀 수 있는 설정이 없어요`, 404);
+			if (schema.some(f => f.key === "reply_model")) await refreshReplyModelChoices();
 			const fields = req.method === "GET" ? readSettings(DATA_DIR, app) : writeSettings(DATA_DIR, app, (await body(req)).values);
 			// The mail app's 이 메일에서 쓸 모델 changed: the mail conversations with no pick of their own move to it at their next turn (hub/convsessions.ts).
 			if (req.method === "PATCH" && app.split("-")[0] === "mail") convs.followKind("mail");
