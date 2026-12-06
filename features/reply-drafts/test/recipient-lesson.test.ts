@@ -290,7 +290,7 @@ test("a comment draft puts up to three past replies to the same author id first,
 		await w.draft(2);
 		const order = (prompt: string) => [...prompt.matchAll(/<<<RECEIVED\n(\(this same sender\)\n)?[^]*?<<<REPLY\n(\w+)\n/g)].map(m => `${m[2]}${m[1] ? "*" : ""}`);
 		expect(order(w.prompts[0]!).slice(0, 3)).toEqual(["A4*", "A3*", "A2*"]);
-		expect(order(w.prompts[0]!).slice(3).toSorted()).toEqual(["A1*", "B1", "N1"]);
+		expect(order(w.prompts[0]!).slice(3).toSorted()).toEqual(["B1", "N1"]);
 		expect(order(w.prompts[1]!)[0]).toBe("B1*");
 		expect(order(w.prompts[1]!).filter(e => e.endsWith("*"))).toEqual(["B1*"]);
 		expect(order(w.prompts[2]!).some(e => e.endsWith("*"))).toBe(false);

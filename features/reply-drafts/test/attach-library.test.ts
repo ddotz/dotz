@@ -130,7 +130,7 @@ describe("drafting a reply that promises a file", () => {
 		enable(env, { attachFolders: { mail: lib } });
 		const out = sink();
 		const asked: string[] = [];
-		let evicted = 2;
+		let evicted = 1;
 		const copy = (src: string, to: string) => {
 			if (evicted-- > 0) throw Object.assign(new Error("EDEADLK: resource deadlock avoided, copyfile"), { code: "EDEADLK" });
 			copyFileSync(src, to);

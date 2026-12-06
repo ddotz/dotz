@@ -9,8 +9,8 @@ import type { Draft, Reply } from "./store.ts";
 /** `same`: the reply went to the very sender of the message being drafted (a mail's address, lib/pairs.ts styleFrom; a comment's author by `authorId`, hub/comments/draft-run.ts). `edited`: the owner changed the draft by hand before sending. `from`: the display name of who wrote the comment, kept as stored and never used to tell authors apart. `fromId`: the platform id of who wrote it, when it gave one. */
 export type PastPair = { comment: string; reply: string; at: number; thread: string; same?: boolean; edited?: true; from?: string; fromId?: string };
 
-export const EXAMPLES = 8;
-export const SIDE_MAX = 1500;
+export const EXAMPLES = 5;
+export const SIDE_MAX = 900;
 const MIN_HABITS = 5;
 /** Usable pairs one source reads back from its platform, newest first (engine.ts refreshPast); closeness of retrieved replies flattens near 100 to 300. */
 export const PAST_TARGET = 1000;

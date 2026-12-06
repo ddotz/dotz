@@ -240,10 +240,13 @@ export function resolvePackPath(entry: string, dataDir: string, home = homedir()
 }
 
 const warnedMissing = new Set<string>();
+const MAX_FINGERPRINT_CACHE = 256;
+const fingerprintCache = new Map<string, string>();
 
 /** Resets the warn-once missing-pack tracker for unit tests. */
 export function resetSkillPackWarningsForTest(): void {
 	warnedMissing.clear();
+	fingerprintCache.clear();
 }
 
 function collectSkillEntries(root: string): Array<[name: string, dir: string]> {
@@ -266,6 +269,37 @@ function collectMdFiles(dir: string): Array<[name: string, file: string]> {
 		if (isFile(full)) out.push([name, full]);
 	}
 	return out;
+}
+
+function statDirectoryTree(parts: string[], root: string, prefix: string): void {
+	const visited = new Set<string>();
+	const visit = (dir: string, relDir: string) => {
+		let real: string;
+		try {
+			real = realpathSync(dir);
+		} catch {
+			// broken symlink target cannot be statted
+			return;
+		}
+		if (visited.has(real)) return;
+		visited.add(real);
+		let names: string[];
+		try {
+			names = readdirSync(dir).sort(byCodePoint);
+		} catch {
+			// unreadable directory is skipped
+			return;
+		}
+		for (const name of names) {
+			const full = join(dir, name);
+			const rel = relDir ? `${relDir}/${name}` : name;
+			const st = statSync(full, { throwIfNoEntry: false, bigint: true });
+			if (!st) continue;
+			if (st.isDirectory()) visit(full, rel);
+			else if (st.isFile()) parts.push(`F\0${prefix}\0${rel}\0${st.size}\0${st.mtimeNs}\0${st.ctimeNs}\0${st.ino}`);
+		}
+	};
+	visit(root, "");
 }
 
 function hashDirectoryTree(hash: ReturnType<typeof createHash>, root: string, prefix: string): void {
@@ -447,10 +481,26 @@ export function resolveLaneSkillPacks(
 }
 
 function computeFingerprint(coreDir: string, gateRules: GateRulesConfig | undefined, packs: readonly ResolvedPack[], repoSkills: readonly (readonly [string, string])[]): string {
+	const coreStamp = coreStampOf(coreDir);
+	const rulesStamp = `${Boolean(gateRules?.no_comments)}:${Boolean(gateRules?.strict_forms)}:${Boolean(gateRules?.mistakes)}`;
+	const sigParts = [`v2\0core:${coreStamp}\0gate_rules:${rulesStamp}`];
+	packs.forEach((pack, i) => {
+		const activeSkills = pack.skills.map(([name]) => name).sort(byCodePoint);
+		sigParts.push(`pack:${i}\0${pack.dir}\0only:${(pack.only ?? []).join(",")}\0disabled:${(pack.disabled ?? []).join(",")}\0active:${activeSkills.join(",")}`);
+		statDirectoryTree(sigParts, pack.dir, `p${i}`);
+	});
+	repoSkills.forEach(([name, skillDir], i) => {
+		sigParts.push(`repo:${i}:${name}\0${skillDir}`);
+		statDirectoryTree(sigParts, skillDir, `r${i}/${name}`);
+	});
+	const sig = sigParts.join("\n");
+	const cached = fingerprintCache.get(sig);
+	if (cached) return cached;
+
 	const h = createHash("sha256");
 	h.update("v2\0");
-	h.update(`core:${coreStampOf(coreDir)}\0`);
-	h.update(`gate_rules:${Boolean(gateRules?.no_comments)}:${Boolean(gateRules?.strict_forms)}:${Boolean(gateRules?.mistakes)}\0`);
+	h.update(`core:${coreStamp}\0`);
+	h.update(`gate_rules:${rulesStamp}\0`);
 	packs.forEach((pack, i) => {
 		const activeSkills = pack.skills.map(([name]) => name).sort(byCodePoint);
 		h.update(`pack:${i}\0`);
@@ -463,7 +513,10 @@ function computeFingerprint(coreDir: string, gateRules: GateRulesConfig | undefi
 		h.update(`repo:${i}:${name}\0`);
 		hashDirectoryTree(h, skillDir, `r${i}/${name}`);
 	});
-	return h.digest("hex").slice(0, 16);
+	const fp = h.digest("hex").slice(0, 16);
+	if (fingerprintCache.size >= MAX_FINGERPRINT_CACHE) fingerprintCache.delete(fingerprintCache.keys().next().value!);
+	fingerprintCache.set(sig, fp);
+	return fp;
 }
 
 function readCoreManifestMeta(coreDir: string, fingerprint: string): { version: string; description: string } {

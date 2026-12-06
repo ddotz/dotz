@@ -348,7 +348,21 @@ function manifestBody(file: string): string {
 	return body;
 }
 
+const CARD_SYNC_TTL_MS = 3_000;
+let lastCardSync = 0;
+function maybeSyncCardFiles(req: Request, url: URL): void {
+	if (req.method === "GET" && url.pathname === "/api/notices") {
+		const at = Date.now();
+		if (at >= lastCardSync && at - lastCardSync < CARD_SYNC_TTL_MS) return;
+		lastCardSync = at;
+		syncCardFiles();
+	} else if (req.method !== "GET" && req.method !== "HEAD" && /^\/api\/(notices|drafts|reply|mail|send)\b/.test(url.pathname)) {
+		lastCardSync = 0;
+	}
+}
+
 export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile }: RestartHooks): (req: Request, srv?: Server<unknown>) => Promise<Response> {
+	lastCardSync = 0;
 	const setupGate = createSetupGate({ dir: DATA_DIR, localHeaders: () => localLogin.sessionHeaders(), restart: () => void restartGatewayNow(), providers: routeSettings, log });
 	// Before any onboarding route can run: the real browser/exec, a gateway restart only after a flow changed config, and the live web-access switch.
 	setOnboardDeps(
@@ -535,7 +549,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		if (req.method === "POST" && url.pathname === "/api/gateway/restart") return json({ ok: true, output: restartGateway({ auto: (await body(req)).now !== true }) });
 		if (url.pathname === "/api/state")
 			return json({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(laneSummary(), discord.channels), runs: stateRuns(), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(Number(url.searchParams.get("limit") ?? 100)).map(shownEvent), notices_unread: unreadCount(), work: bgWork.list(), convs: stateConvs(), waitlist: stateWaitlist(), work_now: Date.now(), web_build: webBuild(), desk: desk.summary() });
-		if (req.method === "GET" && url.pathname === "/api/notices") syncCardFiles();
+		maybeSyncCardFiles(req, url);
 		if (req.method === "GET" && url.pathname === "/api/notices") return json({ ...listNotices(Number(url.searchParams.get("limit") ?? 100), true), gone: dismissedAlertAts() });
 		if (req.method === "GET" && url.pathname === "/api/monitors") return json({ items: listMonitors() });
 		// Run one watch now (the web's 지금 확인 / 지금 다시 확인): the same runner the timer uses, awaited so the answer carries the new result.

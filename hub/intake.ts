@@ -388,7 +388,7 @@ export async function sendWeb(s: WebSend): Promise<void> {
 		if (s.mode === "interrupt" && lanes.get(name)?.status === "working") {
 			abortLane(name);
 			// Let the aborted turn end first, or the message would be steered into it.
-			for (let i = 0; i < 50 && lanes.get(name)?.status === "working"; i++) await Bun.sleep(200);
+			for (let i = 0; i < 250 && lanes.get(name)?.status === "working"; i++) await Bun.sleep(40);
 		}
 		// The state of this message shows in its meta line at once (hub/events.ts emitDelivery); a refusal comes back as a
 		// gateway message in the session's chat, not only as the request's error.

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { emit } from "./events.ts";
 import { mailByKey, mailCard, postMail, recordMail, setMailSummary, type MailDeps } from "./mail.ts";
-import { createMailSummarizer, isFailedSummary, tidySummary } from "./mail-summary.ts";
+import { BODY_CAP, createMailSummarizer, isFailedSummary, tidySummary, trimSummaryBody } from "./mail-summary.ts";
 
 const PLACEHOLDER = "(요약 실패 — 스레드에서 원문 확인)";
 const GOOD = "견적서를 보냈다는 메일이에요.\n**금요일까지 견적 검토 후 회신**해 주세요.";
@@ -154,5 +154,41 @@ describe("hub-made mail summaries", () => {
 		expect(tidySummary("**요약**\n• 첫째예요\n• 둘째예요\n• 셋째예요")).toBe("첫째예요\n둘째예요");
 		expect(tidySummary("• 한 줄")).toBe("한 줄");
 		expect(tidySummary(PLACEHOLDER)).toBe("");
+	});
+
+	test("trimSummaryBody strips quoted thread replies, normalizes long/tracking URLs, and caps at BODY_CAP (2500)", async () => {
+		expect(BODY_CAP).toBe(2500);
+		const raw = [
+			"새 요청입니다. 짧은 링크 https://example.com/ok 확인 부탁드려요.",
+			"추적 링크 https://example.com/go?utm_source=newsletter&id=1 참고.",
+			`긴 링크 https://example.com/${"a".repeat(70)}.`,
+			"-- ",
+			"서명 텍스트",
+			"On Oct 20, 2026, Kim <kim@example.com> wrote:",
+			"> 이전 스레드 인용 내용",
+		].join("\n");
+		const trimmed = trimSummaryBody(raw);
+		expect(trimmed).toContain("새 요청입니다.");
+		expect(trimmed).toContain("https://example.com/ok");
+		expect(trimmed).toContain("[URL]");
+		expect(trimmed).not.toContain("utm_source");
+		expect(trimmed).not.toContain("서명 텍스트");
+		expect(trimmed).not.toContain("이전 스레드 인용 내용");
+		expect(trimSummaryBody("가".repeat(4000)).length).toBe(2500);
+
+		const t = setup(async () => GOOD);
+		await post(t.deps, { body: raw });
+		await t.summarizer.drain();
+		expect(t.calls).toHaveLength(1);
+		expect(t.calls[0]!.text).not.toContain("이전 스레드 인용 내용");
+		expect(t.calls[0]!.text).not.toContain("utm_source");
+	});
+
+	test("list mails and quiet-box mails skip hub summarization", async () => {
+		const t = setup(async () => GOOD);
+		await post(t.deps, { list: true });
+		await post({ ...t.deps, placeMail: () => ({ box: "quiet-box", quiet: true }) }, {});
+		await t.summarizer.drain();
+		expect(t.calls).toHaveLength(0);
 	});
 });

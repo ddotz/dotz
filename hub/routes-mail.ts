@@ -22,7 +22,7 @@ import { manualDraft } from "./mail-manual.ts";
 import { askText } from "../features/reply-drafts/lib/flow.ts";
 import { pluginMailAction, pluginMailActions } from "./plugins.ts";
 import { webmailSite } from "../features/reply-drafts/lib/senders.ts";
-import { getDraft, holdDrafts, holdDraftsOf, listDrafts, restoreDrafts, restoreDraftsOf } from "../features/reply-drafts/lib/store.ts";
+import { draftHeads, getDraft, holdDrafts, holdDraftsOf, restoreDrafts, restoreDraftsOf } from "../features/reply-drafts/lib/store.ts";
 import { FileError, ownerFiles } from "./files.ts";
 import { liveLanes } from "./lanes.ts";
 import { settleHandledDrafts, readConversationNotices, reopenDraftNotices } from "./notices.ts";
@@ -32,7 +32,7 @@ import { json, body, BodyError } from "./routes-util.ts";
 
 // The pending reply drafts of one mail are dropped (the same store step as 보내지 않기) and their approval cards settled at once.
 const dropMailDrafts = async (key: string) => {
-	const pending = listDrafts().filter(d => d.ref === key && (d.status === "pending" || d.status === "held"));
+	const pending = draftHeads().filter(d => d.ref === key && (d.status === "pending" || d.status === "held"));
 	if (pending.length) {
 		const { dropDraft } = await import("../features/reply-drafts/lib/flow.ts");
 		for (const d of pending) { const r = dropDraft(d.id); if (!r.ok) log(`draft ${d.id}: not dropped with its mail: ${r.text}`); }
@@ -131,13 +131,13 @@ const parseMailStates = (raw: unknown): { source: string; items: MailSourceState
 };
 
 // The sent reply refs and the mails still waiting for a reply: the lists the apps routes (routes-apps.ts) and the conversation list both read.
-export const sentMailRefs = () => sentReplyRefs(listDrafts());
+export const sentMailRefs = () => sentReplyRefs(draftHeads());
 export const unrepliedMailList = () => unrepliedMails(sentMailRefs());
 export type MailRouteDeps = { peer: string; mailDeps?: () => MailDeps; mailReconcile?: (limit: number) => Promise<{ checked: number; replied: number; notChecked: number; skipped: number }> };
 // /api/conversations, a mail's files / marks / actions / delete / draft request / body, a draft's files, /api/followup and the routes that write mail in (compose, reconcile, state, post, move).
 export async function routeMail(req: Request, url: URL, { peer, mailDeps, mailReconcile }: MailRouteDeps): Promise<Response | undefined> {
 	if (req.method === "GET" && url.pathname === "/api/conversations") {
-		const drafts = listDrafts();
+		const drafts = draftHeads();
 		settleMailDrafts(drafts);
 		const sent = sentReplyRefs(drafts);
 		const owed = new Set(unrepliedMails(sent).map(m => m.key));

@@ -102,8 +102,8 @@ export function normalizeToolArgs(raw: unknown, schema: unknown): Record<string,
 }
 
 // Management tools omitted from advertised MCP tool lists on scoped sessions to save schema tokens while keeping ch:* full capability and runtime guards intact.
-const QUICK_OMIT = new Set(["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_channel", "dotz_auth"]);
-const MAIL_OMIT = new Set(["dotz_lane", "dotz_merge", "dotz_watch", "dotz_channel"]);
+const QUICK_OMIT = new Set(["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_channel", "dotz_auth", "dotz_connect", "dotz_peer", "dotz_verify", "dotz_escalate"]);
+const MAIL_OMIT = new Set(["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_channel", "dotz_auth", "dotz_connect", "dotz_peer", "dotz_verify", "dotz_escalate"]);
 
 /** The tools sessionTools registers for this process's role, collected from a host with no session (its hooks and messages go nowhere). */
 export function roleTools(): McpTool[] {

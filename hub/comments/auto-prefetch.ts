@@ -26,8 +26,11 @@ export function prefetchLinkedMail(
 	const to = ADDRESS.exec(c.text)?.[0];
 	if (!to) return undefined;
 	const mailApp = src.mailApp;
+	const fixed = templateText(src, asked, "mail");
+	// Avoid speculative mail.write() LLM calls before comment run() confirms a draft will not skip.
+	if (mail.write && !fixed) return undefined;
 	return (async (): Promise<PrefetchedMail> => {
-		const title = postTitleOf(c), fixed = templateText(src, asked, "mail");
+		const title = postTitleOf(c);
 		const matched = await resolveLinkMailFiles(mail, mailApp, to, title, asked.text);
 		let writeNote: string | undefined;
 		const body = (await mail.write?.({ app: mailApp, to, author: c.author, text: asked.text, postTitle: title, ...(fixed ? { fixed } : {}), ...(matched ? { files: matched.files.map(f => f.name) } : {}) }).catch(e => {

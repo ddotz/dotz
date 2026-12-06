@@ -1,9 +1,9 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { BOOTSTRAP_LIMIT_MS, CODING_HARNESS_ENV, excludeGenerated, type HarnessGate, harnessFiles } from "../extension/harness-gate.ts";
 import { withoutApiKeys } from "./apikey-policy.ts";
 import { codingHarnessDir } from "./dotz-core-install.ts";
-import { cfg, DATA_DIR, lanesGateRules, lanesHarnessGate, lanesSkillPacks, log, type SkillPackSpec } from "./config.ts";
+import { cfg, DATA_DIR, lanesGateRules, lanesHarnessGate, lanesSkillPacks, log, writeAtomic, type SkillPackSpec } from "./config.ts";
 import { runLimited, type Ran } from "./run-limited.ts";
 import { NICE } from "./runtime/agent-proc.ts";
 import type { RuntimeCaps, SendMode } from "./runtime/types.ts";
@@ -163,11 +163,83 @@ export function harnessGate(kind: NonNullable<RuntimeCaps["doneGate"]> = "extens
 // The script's own words, on one log line.
 const said = (r: Ran): string => ` (${[r.stdout, r.stderr].join("\n").trim().replace(/\s*\n\s*/g, " | ").slice(0, 300) || "no output"})`;
 
+const GENERATED_EXCLUDES = ["/.omp/gate.json", "/.omp/lint/"];
+
+// Resolves the git common dir and base repo for a worktree from `.git` metadata alone (no `git` subprocess).
+function worktreeGitInfo(worktree: string): { commonDir?: string; baseRepo?: string } {
+	const dotGit = join(worktree, ".git");
+	const st = statSync(dotGit, { throwIfNoEntry: false });
+	if (!st) return {};
+	if (st.isDirectory()) return { commonDir: dotGit };
+	if (!st.isFile()) return {};
+	try {
+		const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"));
+		if (!m) return {};
+		const gitDir = resolve(worktree, m[1]!.trim());
+		const commonFile = join(gitDir, "commondir");
+		const commonDir = existsSync(commonFile) ? resolve(gitDir, readFileSync(commonFile, "utf8").trim()) : gitDir;
+		const baseRepo = basename(commonDir) === ".git" ? dirname(commonDir) : undefined;
+		return { commonDir, baseRepo };
+	} catch {
+		// unreadable worktree .git metadata falls back to standard git exclusion/bootstrap
+		return {};
+	}
+}
+
+// Fast-path skip for excludeGenerated when info/exclude already lists both generated .omp entries (zero git spawns).
+function ensureGeneratedExcluded(worktree: string, commonDir?: string): void {
+	const dir = commonDir ?? worktreeGitInfo(worktree).commonDir;
+	if (dir) {
+		const excludeFile = join(dir, "info", "exclude");
+		try {
+			const lines = new Set(readFileSync(excludeFile, "utf8").split("\n").map(l => l.trim()));
+			if (GENERATED_EXCLUDES.every(line => lines.has(line))) return;
+		} catch {
+			// missing or unreadable exclude file falls through to excludeGenerated
+		}
+	}
+	excludeGenerated(worktree);
+}
+
+// Reuses a valid `.omp/gate.json` (and optional `.omp/lint`) from the worktree's base repo so a fresh worktree skips running bootstrap.ts.
+function reuseBaseGate(lane: string, worktree: string, repoHint?: string): boolean {
+	const { commonDir, baseRepo } = worktreeGitInfo(worktree);
+	const candidate = repoHint || baseRepo;
+	if (!candidate || resolve(candidate) === resolve(worktree)) return false;
+	const baseGate = join(candidate, ".omp", "gate.json");
+	if (!existsSync(baseGate)) return false;
+	let raw: string;
+	try {
+		raw = readFileSync(baseGate, "utf8");
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+	} catch {
+		// invalid or unreadable base gate.json falls back to running bootstrap.ts
+		return false;
+	}
+	try {
+		ensureGeneratedExcluded(worktree, commonDir);
+		const destDir = join(worktree, ".omp");
+		mkdirSync(destDir, { recursive: true });
+		writeAtomic(join(destDir, "gate.json"), raw);
+		const baseLint = join(candidate, ".omp", "lint");
+		const destLint = join(destDir, "lint");
+		if (statSync(baseLint, { throwIfNoEntry: false })?.isDirectory() && !existsSync(destLint)) {
+			cpSync(baseLint, destLint, { recursive: true });
+		}
+		log(`lane ${lane}: reused .omp/gate.json from ${candidate}`);
+		return true;
+	} catch (e) {
+		log(`lane ${lane}: could not reuse .omp/gate.json from ${candidate}: ${(e as Error).message}`);
+		return false;
+	}
+}
+
 // Never throws: the lane starts whatever the bootstrap did.
 async function bootstrap(gate: CodingHarness, lane: string, worktree: string): Promise<void> {
 	const started = Date.now();
 	try {
-		excludeGenerated(worktree);
+		ensureGeneratedExcluded(worktree);
 		const r = await runLimited([...NICE, process.execPath, gate.bootstrap, worktree], BOOTSTRAP_LIMIT_MS, { cwd: worktree, env: withoutApiKeys({ ...withoutPayloadEnv(process.env), ...harnessHomeEnv(gate.coreDir) }) });
 		log(`lane ${lane}: harness bootstrap ${r.timedOut ? "timed out" : `exited ${r.code}`} after ${Math.round((Date.now() - started) / 1000)} s${said(r)}`);
 	} catch (e) {
@@ -187,13 +259,15 @@ function bootstrapOnce(gate: CodingHarness, lane: string, worktree: string): Pro
 }
 
 /**
- * For a lane's fresh session (not a resume) in a worktree that has no `.omp/gate.json`: starts the harness's bootstrap there at once, while the
- * process starts up, and holds back every message to `proc` until it is done (or killed at BOOTSTRAP_LIMIT_MS), in the order they were sent, so
- * the first prompt starts a turn that finds the gate file in place. Any other lane (no worktree, a gate file already there) gets `proc` untouched.
+ * For a lane's fresh session (not a resume) in a worktree that has no `.omp/gate.json`: reuses a valid `.omp/gate.json` from its base
+ * repo when one exists, otherwise starts the harness's bootstrap there at once while the process starts up and holds back every message to
+ * `proc` until it is done (or killed at BOOTSTRAP_LIMIT_MS), in the order they were sent, so the first prompt starts a turn that finds the
+ * gate file in place. Any other lane (no worktree, a gate file already there) gets `proc` untouched.
  */
-export function gateBootstrap<P extends { send(text: string, mode: SendMode): void }>(proc: P, gate: CodingHarness, lane: { name: string; worktree?: { path: string } }): P {
+export function gateBootstrap<P extends { send(text: string, mode: SendMode): void }>(proc: P, gate: CodingHarness, lane: { name: string; worktree?: { path: string; repo?: string } }): P {
 	const worktree = lane.worktree?.path;
 	if (!worktree || !existsSync(worktree) || existsSync(join(worktree, ".omp", "gate.json"))) return proc;
+	if (reuseBaseGate(lane.name, worktree, lane.worktree?.repo)) return proc;
 	const send = proc.send.bind(proc);
 	let held: [string, SendMode][] | undefined = [];
 	proc.send = (text, mode) => (held ? void held.push([text, mode]) : send(text, mode));

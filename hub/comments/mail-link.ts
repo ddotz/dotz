@@ -25,12 +25,13 @@ const INSTRUCTION = "This message is a request for material. The requested mater
 export async function writeMail(spec: MailWrite, call?: ModelCall, seen?: (context: { box?: string; configured?: string; rule?: { id: string; name: string; app?: string }; judged?: string[] }) => void, lookup?: ModelCall): Promise<string | undefined> {
 	const replyCall: ModelCall = call ?? (async (system, user) => (await callReplyModel(spec.app, undefined, system, user)).text);
 	const helperCall: ModelCall = lookup ?? (call ?? (async (system, user) => (await callModel(system, user, { model: lookupModel() })).text));
-	const { box, configured, rule } = await outgoingMail(spec.app, { to: spec.to, subject: spec.postTitle, text: spec.text }, helperCall);
-	const item = { kind: "mail" as const, app: spec.app, from: spec.to, text: spec.text, instruction: INSTRUCTION, ...(configured ? { configured } : {}), ...(spec.postTitle ? { context: spec.postTitle } : {}), ...(spec.files ? { files: spec.files } : {}) };
-	const rules = draftRules({ app: spec.app, ...(box ? { box, instance: spec.app } : {}) }, item), loaded = rules.style();
+	// A fixed template mail needs only its local mailbox + base/box instruction (for later revise/lint), never an LLM matchMail call.
+	const { box, configured, rule } = await outgoingMail(spec.app, { to: spec.to, subject: spec.postTitle, text: spec.text }, spec.fixed ? async () => "0" : helperCall);
 	const context = { ...(box ? { box } : {}), ...(configured ? { configured } : {}), ...(rule ? { rule } : {}) };
 	seen?.(context);
 	if (spec.fixed) return spec.fixed;
+	const item = { kind: "mail" as const, app: spec.app, from: spec.to, text: spec.text, instruction: INSTRUCTION, ...(configured ? { configured } : {}), ...(spec.postTitle ? { context: spec.postTitle } : {}), ...(spec.files ? { files: spec.files } : {}) };
+	const rules = draftRules({ app: spec.app, ...(box ? { box, instance: spec.app } : {}) }, item), loaded = rules.style();
 	if (!loaded.samples.length && !loaded.identity?.length) return undefined;
 	const r = await generateReply(item, await rules.examples(), replyCall, styleJudgeOn() ? judgeAsk(helperCall) : undefined);
 	if (r.action === "draft") seen?.({ ...context, judged: r.judged ?? [] });

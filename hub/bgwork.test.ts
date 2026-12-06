@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBgWork, FINISHED_KEEP_MS, HANDOVER_AFTER_MS, STALL_ERROR_MS, type OpenDeferred, retryText, runningOmoWork, workConversation, workModel } from "./bgwork.ts";
+import { advance } from "./runtime/test-clock.ts";
 
 const ROOT = "01a159d6-b330-71dd-b28a-301dd01d6031";
 const T0 = Date.parse("2026-10-21T06:00:00.000Z");
@@ -218,7 +219,7 @@ test("a lane's running workers are real records: description, start and model", 
 	expect(runningOmoWork(undefined)).toEqual([]);
 });
 
-test("lanes read in one synchronous run share one scan, each sees only its own root, and the next tick scans again", async () => {
+test("lanes read within the scan TTL share one scan, each sees only its own root, and once the TTL elapses it scans again", async () => {
 	const other = "01a159d6-0000-0000-0000-000000000000";
 	const otherSession = join(dir, "sessions", "p1", `2026-10-21T05-00-00-000Z_${other}.jsonl`);
 	record("st_a", { pid: process.pid });
@@ -227,8 +228,34 @@ test("lanes read in one synchronous run share one scan, each sees only its own r
 
 	record("st_c", { pid: process.pid, root_session_id: other });
 	await Promise.resolve();
+	expect(runningOmoWork(otherSession).map(x => x.id)).toEqual(["st_b"]);
+
+	await advance(1_500);
 	expect(runningOmoWork(otherSession).map(x => x.id).sort()).toEqual(["st_b", "st_c"]);
 	expect(runningOmoWork(session).map(x => x.id)).toEqual(["st_a"]);
+});
+
+test("directory scan is cached within the 1.5s TTL and invalidated immediately on state mutation or explicit invalidate", async () => {
+	record("st_1", { pid: 4242 });
+	let t = T0 + 60_000;
+	let up = true;
+	const work = createBgWork({ sessionFile: () => session, deferred: () => [], now: () => t, alive: () => up, kill: () => { up = false; } });
+	expect(work.list().map(w => w.id)).toEqual(["st_1"]);
+
+	// New task added inside the TTL window does not trigger a rescan until TTL expires or state mutates.
+	record("st_2", { pid: 4243 });
+	t += 1_000;
+	expect(work.list().map(w => w.id)).toEqual(["st_1"]);
+
+	// Explicit invalidation sees the new task immediately without waiting for TTL.
+	work.invalidate();
+	expect(work.list().map(w => w.id).sort()).toEqual(["st_1", "st_2"]);
+
+	// State mutation via cancel() also invalidates the cached scan immediately.
+	record("st_3", { pid: 4244 });
+	expect(work.list().map(w => w.id).sort()).toEqual(["st_1", "st_2"]);
+	expect(await work.cancel("st_1")).toEqual({ ok: true });
+	expect(work.list().map(w => w.id).sort()).toEqual(["st_1", "st_2", "st_3"]);
 });
 
 test("a worker names the model it runs on, as OmO's record says (Mac mini st_01a17c04, 2026-10-27)", () => {

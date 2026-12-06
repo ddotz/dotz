@@ -43,13 +43,13 @@ test("every agy process without the coding harness starts on ~/.gemini with the 
 			const launch = agyLaunch(o);
 			const { DOTZ_DIR: explicitDir, ...oEnvNoDir } = o.env;
 			const expectedDataDir = explicitDir ?? inheritedDir;
-			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false"]);
+			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry"]);
 			expect(launch.env.DOTZ_DIR).toBeUndefined();
 			expect(launch.env).toEqual({ ...gateway, ...oEnvNoDir, ...(expectedDataDir ? { DOTZ_AGY_DATA_DIR: expectedDataDir } : {}), DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" });
 			const mcpEnv = Object.fromEntries((mcpServers(o)[0]!.env as { name: string; value: string }[]).map(e => [e.name, e.value]));
 			expect(mcpEnv.DOTZ_DIR).toBe(expectedDataDir);
 			expect(launch.geminiDir).toBeUndefined();
-			expect(readdirSync(legacyPlugin).sort()).toEqual(["hooks.json", "plugin.json"]);
+			expect(readdirSync(legacyPlugin).sort()).toEqual(["agents", "hooks.json", "plugin.json"]);
 		}
 		expect(existsSync(join(plain.lane!.dir, "agy"))).toBe(false);
 	} finally {
@@ -69,7 +69,7 @@ test("a coding lane runs on <lane dir>/agy holding only dotz's deny plugin and t
 	const launch = agyLaunch(o);
 	const gem = join(o.lane!.dir, "agy");
 	expect(launch.geminiDir).toBe(gem);
-	expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--gemini-dir", gem]);
+	expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry", "--gemini-dir", gem]);
 	expect(launch.cmd[0]).toBe(plain.cmd[0]);
 	expect(launch.env.PATH!.split(":")[0]).toBe(dirname(process.execPath));
 	expect(launch.env.DOTZ_DIR).toBeUndefined();
@@ -81,7 +81,7 @@ test("a coding lane runs on <lane dir>/agy holding only dotz's deny plugin and t
 
 	const plugins = join(gem, "config", "plugins");
 	expect(readdirSync(plugins).sort()).toEqual(["dotz", "dotz-core"]);
-	expect(readdirSync(join(plugins, "dotz")).sort()).toEqual(["hooks.json", "plugin.json"]);
+	expect(readdirSync(join(plugins, "dotz")).sort()).toEqual(["agents", "hooks.json", "plugin.json"]);
 	const h = join(plugins, "dotz-core");
 	expect(readdirSync(h).sort()).toEqual([".dotz-fingerprint", "hooks.json", "plugin.json", "rules"]);
 	expect(JSON.parse(readFileSync(join(h, "plugin.json"), "utf8")).name).toBe("dotz-core");
@@ -199,7 +199,7 @@ test("a resumed conversation keeps the folder it was born in: a lane's own folde
 
 	agyLaunch(o);
 	const assistant = agyLaunch({ ...o, codingHarness: undefined, resume: transcript(own) });
-	expect(assistant.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--gemini-dir", own]);
+	expect(assistant.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry", "--gemini-dir", own]);
 	expect(readdirSync(join(own, "config", "plugins"))).toEqual(["dotz"]);
 	expect(assistant.env.PATH).toBe(process.env.PATH);
 });
@@ -219,7 +219,7 @@ test("a resumed conversation born outside the dotz data dir is the owner's, what
 		for (const folder of [owner, alias]) {
 			rmSync(legacyPlugin, { recursive: true, force: true });
 			const launch = agyLaunch({ ...o, resume: transcript(folder) });
-			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false"]);
+			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry"]);
 			expect(launch.geminiDir).toBeUndefined();
 			expect(readdirSync(join(owner, "config", "plugins"))).toEqual([HARNESS_PLUGIN]);
 			expect(readFileSync(join(ownPlugin, "plugin.json"), "utf8")).toBe("{}");
@@ -298,7 +298,7 @@ test("a coding lane started through the adapter runs agy on its folder and keeps
 	const own = join(o.lane!.dir, "agy");
 	expect(ref).toBe(transcript(own, "s-1"));
 	const argv = readFileSync(log, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)).find(m => m.method === "argv").params.argv;
-	expect(argv).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--gemini-dir", own]);
+	expect(argv).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry", "--gemini-dir", own]);
 });
 
 function fakeAgy(onSend: (geminiDir: string, id: string) => void): RuntimeAdapter {

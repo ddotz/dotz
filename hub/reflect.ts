@@ -473,10 +473,9 @@ export function ownerMemoryBlock(ownerPath = paths.owner, maxChars = OWNER_CAP):
 const localMd = (now: number): string => { const d = new Date(now); return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 function candidateBlock(now: number, corrections: readonly string[] = []): string {
 	const stale = existsSync(paths.observations) ? lessonCandidates(readFileSync(paths.observations, "utf8"), now).stale : [];
-	// With corrections today, every unenforced lesson goes to the turn (LESSONS.md is capped, so this stays small); a lesson already broken on
-	// two nights is listed even on a quiet day of matches, since it is a repeat by count, not by words.
+	// recallText already includes LESSONS.md; only list lessons that are likely broken today or already broken before so reflectPrompt does not duplicate the whole file.
 	const checks = existsSync(paths.lessons) ? lessonChecks(readFileSync(paths.lessons, "utf8"), corrections) : [];
-	const shown = corrections.length ? checks : checks.filter(c => c.broken >= 2);
+	const shown = corrections.length ? checks.filter(c => c.broken >= 1 || c.score >= LIKELY) : checks.filter(c => c.broken >= 2);
 	const closed = existsSync(paths.lessons) ? proseClosedTopics(readFileSync(paths.lessons, "utf8")) : [];
 	return lessonBlock(now) + ownerMemoryBlock(paths.owner) + (closed.length ? msg().lessonGate(closed) : "") + (shown.length ? msg().lessonRepeats(shown.map(c => ({ ...c, likely: c.score >= LIKELY })), localMd(now)) : "") + (stale.length ? msg().staleObservations(stale) : "");
 }
@@ -544,6 +543,7 @@ export function runEphemeral(opts: EphemeralOpts): EphemeralRun {
 		keepalive: false,
 		asks: false,
 		joinFirst: true,
+		light: true,
 		model,
 		seed: () => "",
 	});

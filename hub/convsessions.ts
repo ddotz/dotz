@@ -146,7 +146,7 @@ export function createConvSessions(d: ConvDeps) {
 			scope: () => scopeText(c.meta),
 			skipOpen: () => owedIds(c.queue),
 			restBlocked: () => c.queue.queued().length > 0 || c.queue.deferredOpen().length > 0,
-			light: key === QUICK,
+			light: key === QUICK || key.startsWith("mail:"),
 			seed: joined => {
 				const owed = owedIds(c.queue);
 				return seedText(c.primary, d.history(key, SEED_EVENTS).filter(e => !owed.has(String(e.mid ?? e.message_id))), SEED_CHARS, joined);

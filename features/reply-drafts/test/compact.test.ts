@@ -396,6 +396,7 @@ test("a draft whose corrections pass the prompt's budget says on its card how ma
 	// Every call, the compaction's too, gets the plain draft: no usable compaction, so the 20 lines of 300 characters stay and 13 of them fit 4000.
 	const model = fakeModel([j(goodReply)]);
 	await offerMailDraft({ ...mailFixture }, { send: () => undefined, call: model.call });
+	await flush();
 	log.mockRestore();
 	const rec = listDrafts()[0]!;
 	expect(rec.leftOut).toBe(7);
@@ -411,7 +412,7 @@ test("a draft whose corrections pass the prompt's budget says on its card how ma
 	expect((await mailAdapter(() => ({}), () => undefined).get(fits.id))?.draft.notes).toBeUndefined();
 });
 
-test("the time a compaction takes before a draft is not taken from the draft's own time: two that never answer (60 s each) still leave a draft", async () => {
+test("offerMailDraft does not block on slow compactForPrompt: the draft finishes immediately while compaction runs in the background and deduplicates by profile", async () => {
 	seedRules("install", { correction: THIRTEEN });
 	seedRules({ app: "mail" }, { correction: THIRTEEN.map(l => `${l} (메일)`) });
 	enable(env);
@@ -419,15 +420,23 @@ test("the time a compaction takes before a draft is not taken from the draft's o
 	const drafted: string[] = [];
 	let folding = 0;
 	const call = (system: string, user: string): Promise<string> => (system.startsWith("You keep a reply assistant's style conditions tidy") ? (folding++, new Promise<string>(() => undefined)) : (drafted.push(user), Promise.resolve(j(goodReply))));
-	const offered = offerMailDraft({ ...mailFixture, key: "m-slow", id: "msg-slow" }, { send: () => undefined, call });
-	for (const nth of [1, 2]) {
-		while (folding < nth) await flush();
-		await advance(COMPACT_TIMEOUT_MS);
+	try {
+		expect(await offerMailDraft({ ...mailFixture, key: "m-slow", id: "msg-slow" }, { send: () => undefined, call })).toBe("offered");
+		const firstCalls = drafted.length;
+		expect(firstCalls).toBeGreaterThan(0);
+		expect(listDrafts().some(d => d.mailId === "msg-slow")).toBe(true);
+		// A second offer while the same profile is still compacting does not start a duplicate compaction.
+		expect(await offerMailDraft({ ...mailFixture, key: "m-slow-2", id: "msg-slow-2" }, { send: () => undefined, call })).toBe("offered");
+		expect(drafted.length).toBeGreaterThan(firstCalls);
+		expect(folding).toBe(1);
+	} finally {
+		for (const nth of [1, 2]) {
+			while (folding < nth) await flush();
+			await advance(COMPACT_TIMEOUT_MS);
+		}
+		await flush();
+		log.mockRestore();
 	}
-	expect(await offered).toBe("offered");
-	log.mockRestore();
-	expect(drafted.length).toBeGreaterThan(0);
-	expect(listDrafts().some(d => d.mailId === "msg-slow")).toBe(true);
 });
 
 const TEXTS = ["끝인사는 짧게", "존댓말로 쓴다", "이모지 😀 하나", "\"따옴표\" $(rm) `x`", "", " ", "줄\n바꿈", "2030-05-05: 날짜 붙은 줄", "가".repeat(300), "가".repeat(301)];

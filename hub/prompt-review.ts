@@ -19,7 +19,7 @@ import { recallContract } from "./recall-contract.ts";
 const DAY_MS = 86_400_000;
 export const REVIEW_EVERY_MS = 7 * DAY_MS;
 export const GROWTH_EARLY_MS = 3 * DAY_MS;
-export const CONTRACT_MAX_CHARS = 40_000;
+export const CONTRACT_MAX_CHARS = 24_000;
 export const MAX_OUTPUT_TOKENS = 2_000;
 const MAX_ITEMS = 3;
 const LINE_MAX = 2_000;
@@ -180,6 +180,14 @@ function toFinding(item: Item, now: number, at: Extract<Located, { kind: "found"
 
 const none = { input: 0, output: 0 };
 
+const fitContract = (read: ReturnType<typeof recallContract>): string => {
+	if (read.text.length <= CONTRACT_MAX_CHARS) return read.text;
+	const mode = read.parts.mode;
+	if (!mode || !read.text.includes(mode)) return read.text.slice(0, CONTRACT_MAX_CHARS);
+	const keep = Math.max(0, mode.length - (read.text.length - CONTRACT_MAX_CHARS));
+	return read.text.replace(mode, mode.slice(0, keep)).slice(0, CONTRACT_MAX_CHARS);
+};
+
 export async function runPromptReview(ctx: ReviewContext): Promise<ReviewResult> {
 	const log = ctx.log ?? ((line: string) => console.error(line));
 	const growth = (() => {
@@ -191,7 +199,7 @@ export async function runPromptReview(ctx: ReviewContext): Promise<ReviewResult>
 	const tight = typeof ctx.budgetTight === "function" ? await ctx.budgetTight() : ctx.budgetTight;
 	if (tight) return { findings: [], tokens: none, skipped: "budget" };
 
-	const pkg = join(import.meta.dir, ".."), read = recallContract(ctx.dataDir, pkg), contract = read.text.slice(0, CONTRACT_MAX_CHARS);
+	const pkg = join(import.meta.dir, ".."), read = recallContract(ctx.dataDir, pkg), contract = fitContract(read);
 	const rules = ruleSources(ctx.dataDir, pkg, read.parts, read.modeFile), sources = [...rules, { path: join(ctx.dataDir, "identity", "IDENTITY.md"), file: join("identity", "IDENTITY.md") }];
 	const ownPkg = new RegExp(`${pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\w)`, "g");
 	let reply: Awaited<ReturnType<ReviewCall>>;
@@ -239,7 +247,7 @@ export async function runPromptReview(ctx: ReviewContext): Promise<ReviewResult>
 
 /** Where the gateway's own model call, budget reader and ordinary model are reached; loaded on first use so this module stays free of gateway state. Tests replace the members. */
 export const reviewDeps = {
-	model: async (): Promise<string | undefined> => (await import("../features/reply-drafts/lib/settings.ts")).loadSettings().model,
+	model: async (): Promise<string | undefined> => (await import("./role-defaults.ts")).defaultForRole("summary", "orchestrator"),
 	budgetTight: async (): Promise<boolean> => {
 		const { budgetProblem } = await import("./routes-lanes.ts");
 		const { estimateOf } = await import("./lanes.ts");
@@ -259,7 +267,7 @@ export const promptReviewCheck: DoctorCheck = async ctx =>
 
 if (import.meta.main && process.argv.includes("--dry")) {
 	const dataDir = process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
-	const prompt = buildReviewPrompt(recallContract(dataDir, join(import.meta.dir, "..")).text);
+	const prompt = buildReviewPrompt(fitContract(recallContract(dataDir, join(import.meta.dir, ".."))));
 	// Measured on a real run: a mostly Korean prompt of 26,074 chars cost 22,961 input tokens, so about 1.1 chars a token.
 	const estInputTokens = Math.round(prompt.length / 1.1);
 	console.log(`prompt ${prompt.length} chars, about ${estInputTokens} input tokens (chars/1.1), up to ${MAX_OUTPUT_TOKENS} output tokens; no model called`);

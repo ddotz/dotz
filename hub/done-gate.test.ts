@@ -595,6 +595,34 @@ test("a worktree that already has the gate file is left alone: no bootstrap, no 
 	expect(exclude(repo)).toBe(before);
 });
 
+test("gateBootstrap reuses a valid untracked base-repo .omp/gate.json without spawning bootstrap.ts and falls back when invalid", async () => {
+	const repo = repoWith();
+	mkdirSync(join(repo, ".omp", "lint"), { recursive: true });
+	const gateJson = JSON.stringify({ checks: ["bun test"] }, null, 2) + "\n";
+	writeFileSync(join(repo, ".omp", "gate.json"), gateJson);
+	writeFileSync(join(repo, ".omp", "lint", "sgconfig.yml"), "ruleDirs: []\n");
+
+	const { lane, opts, agent } = launch("gate-reuse", repo);
+	expect(opts.codingHarness).toBe(PAYLOAD);
+	// Prompt went immediately with no bootstrap hold or stub invocation.
+	expect(agent.sent).toHaveLength(1);
+	expect(agent.sent[0]!.gateFile).toBe(true);
+	expect(calls()).toEqual([]);
+	expect(readFileSync(join(lane.worktree!.path, ".omp", "gate.json"), "utf8")).toBe(gateJson);
+	expect(existsSync(join(lane.worktree!.path, ".omp", "lint", "sgconfig.yml"))).toBe(true);
+	expect(exclude(repo).split("\n").filter(x => x.startsWith("/.omp/"))).toEqual(["/.omp/gate.json", "/.omp/lint/"]);
+	expect(git(lane.worktree!.path, "status", "--porcelain").out).toBe("");
+
+	// Corrupt base gate.json must not be reused: falls back to running bootstrap.ts.
+	const badRepo = repoWith();
+	mkdirSync(join(badRepo, ".omp"), { recursive: true });
+	writeFileSync(join(badRepo, ".omp", "gate.json"), "{broken");
+	const bad = launch("gate-reuse-bad", badRepo);
+	expect(bad.agent.sent).toHaveLength(0);
+	await within(bad.agent.first.promise, "fallback bootstrap after corrupt base gate.json");
+	expect(calls()).toEqual([bad.lane.worktree!.path]);
+});
+
 test("a payload that is not installed, or only half of it, does nothing, and the omp agent folder is never a fallback", () => {
 	for (const gone of [BOOTSTRAP, EXTENSION]) {
 		rmSync(gone);

@@ -12,13 +12,14 @@ import { maskSecrets, secretFileValues } from "./public-scrub.ts";
 import { extractPairs, type Pair, sessionHeader } from "./recall-extract.ts";
 import { readLines } from "./recall-index.ts";
 import { renderState } from "./recall-parts.ts";
+import { defaultForRole } from "./role-defaults.ts";
 import { OMO } from "./runtime/omo-hosts.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { trackTimer } from "./shutdown.ts";
 
 export const WINDOW_MAX_MS = 72 * 3_600_000;
 export const PAIRS_MAX_CHARS = 30_000;
-export const COMPACTION_MAX_CHARS = 40_000;
+export const COMPACTION_MAX_CHARS = 16_000;
 export const STATE_MAX_CHARS = 2500;
 const PAIR_OWNER_CAP = 500;
 const PAIR_ANSWER_CAP = 400;
@@ -399,7 +400,7 @@ const realDeps = (): RunDeps => ({
 	now: () => Date.now(),
 	on: () => conf().enabled === true,
 	pinned: () => conf().model ?? "",
-	fallback: workerModel,
+	fallback: () => (runtimeIdOf("orchestrator") === "agy" ? defaultForRole("summary", "orchestrator") : workerModel()),
 	dir: daysDir(),
 	stateFile: join(DATA_DIR, "state.json"),
 	files: mainSessionFiles,

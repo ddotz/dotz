@@ -265,14 +265,16 @@ export const HANDOVER_AFTER_MS = 3 * 60_000;
 // 중단 waits this long for a worker to end on SIGTERM before it is killed outright.
 const STOP_GRACE_MS = 3_000;
 
+const SCAN_TTL_MS = 1_500;
 type Scan = Map<string, { file: string; store: string }[]>;
-// One scan of a projects folder, grouped by root session, shared by every records() call of the same synchronous run (a loop over
-// lanes): dropped on the next microtask, so the next request or sweep scans again. It holds file names: records() reads each again (a stat
-// and the cache), so a record rewritten in the same run is seen as it is now.
-function scanOf(scans: Map<string, Scan>, projects: string, recordAt: (file: string) => Rec | undefined): Scan {
-	let scan = scans.get(projects);
-	if (scan) return scan;
-	scan = new Map();
+type ScanEntry = { at: number; scan: Scan };
+// One scan of a projects folder, grouped by root session, memoized for SCAN_TTL_MS so /api/state bursts and lane loops share it
+// instead of hammering the filesystem on every request; invalidated immediately on state mutations. It holds file names: records()
+// reads each again (a stat and the cache), so a record rewritten within the TTL is still seen as it is now.
+function scanOf(scans: Map<string, ScanEntry>, projects: string, recordAt: (file: string) => Rec | undefined, at: number): Scan {
+	const hit = scans.get(projects);
+	if (hit && at >= hit.at && at - hit.at < SCAN_TTL_MS) return hit.scan;
+	const scan: Scan = new Map();
 	for (const project of readdirSync(projects)) {
 		const store = join(projects, project, "senpi-task");
 		const tasks = join(store, "tasks");
@@ -285,8 +287,7 @@ function scanOf(scans: Map<string, Scan>, projects: string, recordAt: (file: str
 			else scan.set(rec.root_session_id, [{ file, store }]);
 		}
 	}
-	if (scans.size === 0) queueMicrotask(() => scans.clear());
-	scans.set(projects, scan);
+	scans.set(projects, { at, scan });
 	return scan;
 }
 
@@ -339,13 +340,14 @@ export function createBgWork(deps: BgWorkDeps) {
 	const stallMs = deps.stallMs ?? STALL_IDLE_MS;
 	const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
 
-	const scans = new Map<string, Scan>();
+	const scans = new Map<string, ScanEntry>();
+	const invalidate = () => { scans.clear(); };
 	function records(sessionFile: string): Rec[] {
 		const root = /_([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/.exec(sessionFile)?.[1];
 		const projects = sessionProjects(sessionFile);
 		if (!root || !existsSync(projects)) return [];
 		const out: Rec[] = [];
-		for (const { file, store } of scanOf(scans, projects, recordAt).get(root) ?? []) {
+		for (const { file, store } of scanOf(scans, projects, recordAt, now()).get(root) ?? []) {
 			const rec = recordAt(file);
 			if (rec?.root_session_id !== root || !rec.task_id) continue;
 			out.push(rec);
@@ -555,6 +557,7 @@ export function createBgWork(deps: BgWorkDeps) {
 			}
 			if (!deps.handover || handed.has(w.id) || (!early && t - (w.ended_at ?? 0) < HANDOVER_AFTER_MS) || deps.busy?.()) continue;
 			handed.add(w.id);
+			scans.clear();
 			deps.log?.(`background work ${w.id} failed and no turn took it up: handed to the session to fix and finish`);
 			deps.handover(w);
 		}
@@ -575,6 +578,7 @@ export function createBgWork(deps: BgWorkDeps) {
 			}
 			if (!deps.stalled || woken.has(w.id) || deps.busy?.() || deps.paused?.()) continue;
 			woken.add(w.id);
+			scans.clear();
 			deps.stalled(w);
 		}
 	}
@@ -639,11 +643,13 @@ export function createBgWork(deps: BgWorkDeps) {
 	 * stopped from then on. A worker with no process id cannot be ended from here, and that is said instead of claimed done.
 	 */
 	async function cancel(id: string, file = deps.sessionFile()): Promise<CancelResult> {
+		scans.clear();
 		const omp = ompRecOf(deps, id);
 		if (omp) {
 			const stopped = await cancelOmp(omp, deps.cancelOmpWorker, deps.ownerStopped);
 			if (stopped.ok) {
 				cancelled.set(id, now());
+				scans.clear();
 				deps.log?.(`background work ${id} stopped by the owner`);
 			}
 			return stopped;
@@ -671,11 +677,12 @@ export function createBgWork(deps: BgWorkDeps) {
 			if ((e as NodeJS.ErrnoException).code !== "ESRCH") return { ok: false, status: 500, error: `작업을 멈추지 못했어요: ${(e as Error).message}` };
 		}
 		cancelled.set(id, now());
+		scans.clear();
 		deps.log?.(`background work ${id} stopped by the owner (pid ${pid})`);
 		return { ok: true };
 	}
 
-	return { list, running, runningWork, quietWork, deadWork, handed, queuedWork, takeStalled, cancel, reportOf, byId };
+	return { list, running, runningWork, quietWork, deadWork, handed, queuedWork, takeStalled, cancel, reportOf, byId, invalidate };
 }
 
 const anySession = createBgWork({ sessionFile: () => undefined, deferred: () => [] });

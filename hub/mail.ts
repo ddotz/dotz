@@ -789,6 +789,8 @@ async function post(m: MailInput, key: string, target: string, deps: MailDeps, r
 	} catch (error) {
 		log(`mail ${key}: reply draft offer failed: ${(error as Error).message}`);
 	}
-	if (!summary) deps.summarize?.(key, { ...(m.body ? { body: m.body } : {}) }); else deps.onSummary?.(key);
+	if (!summary) {
+		if (!selfSent(cue) && !place?.quiet && !m.list) deps.summarize?.(key, { ...(m.body ? { body: m.body } : {}) });
+	} else deps.onSummary?.(key);
 	return { ok: true, key, target, ...(thread ? { thread } : {}) };
 }

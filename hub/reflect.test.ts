@@ -104,18 +104,20 @@ test("every unenforced lesson is checked: broken nights first, then the likely o
 	expect(repeatedLessons(text, ["또 체크아웃했어? 작업 파일 날아갔잖아"])).toEqual(["- [10-21] 다른 사람 작업이 있는 파일은 체크아웃하지 마세요"]);
 });
 
-test("the nightly prompt hands over every unenforced lesson on a day with corrections, and on a day without only those broken on 2+ nights", () => {
+test("the nightly prompt hands over only likely or broken lessons on a day with corrections, and on a day without only those broken on 2+ nights", () => {
 	const had = existsSync(paths.lessons) ? readFileSync(paths.lessons, "utf8") : undefined;
-	const twice = "- [10-22] 재시작 전에 커밋 시각을 비교하세요 (broken: 10-23, 10-25)", once = "- [10-21] 다른 사람 작업이 있는 파일은 체크아웃하지 마세요";
-	writeFileSync(paths.lessons, `# Lessons\n${once}\n${twice}\n`);
+	const twice = "- [10-22] 재시작 전에 커밋 시각을 비교하세요 (broken: 10-23, 10-25)", once = "- [10-21] 다른 사람 작업이 있는 파일은 체크아웃하지 마세요", unrelated = "- [10-20] 배포 전 버전을 확인하세요";
+	writeFileSync(paths.lessons, `# Lessons\n${unrelated}\n${once}\n${twice}\n`);
 	try {
 		const at = Date.UTC(2026, 9, 28);   // after the lessons' dates, so none of them reads as last year's (stale)
 		const withCorr = reflectPrompt("digest", at, ["또 체크아웃했어? 작업 파일 날아갔잖아"]);
 		expect(withCorr).toContain(`${twice} [broken 2]`);
 		expect(withCorr).toMatch(/체크아웃하지 마세요 \[likely \d/);
+		expect(withCorr).not.toContain(unrelated);
 		const quiet = reflectPrompt("digest", at, []);
 		expect(quiet).toContain(`${twice} [broken 2]`);
 		expect(quiet).not.toContain(once);
+		expect(quiet).not.toContain(unrelated);
 	} finally {
 		if (had === undefined) rmSync(paths.lessons, { force: true }); else writeFileSync(paths.lessons, had);
 	}
@@ -449,6 +451,7 @@ test("runEphemeral uses lighter reply model on agy, tracks activeEphemeralKeys, 
 			},
 		});
 		expect(capturedOpts?.model?.()).toBe("agy/gemini-4-neon:medium");
+		expect(capturedOpts?.light).toBe(true);
 		expect(activeEphemeralKeys()).toContain("ephemeral:reflect");
 
 		// 4 min awake, then 3 h macOS sleep -> must NOT timeout on wake.

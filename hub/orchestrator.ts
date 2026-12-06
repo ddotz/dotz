@@ -416,7 +416,7 @@ export function createOrchestrator(opts: OrchOpts) {
 					}
 					if (orch.status === "idle") {
 						onTurnEnd(turnFailed);
-						setTimeout(() => orch.status === "idle" && onIdle(), 200);
+						setTimeout(() => orch.status === "idle" && onIdle(), 0);
 					}
 					break;
 				case "workers_spawned":
@@ -425,7 +425,7 @@ export function createOrchestrator(opts: OrchOpts) {
 				case "workers_done":
 					inBootstrap = false;
 					onWorkersDone(ev.ids);
-					if (orch.status === "idle" && orch.ctx.compaction.state === "queued") setTimeout(() => orch.status === "idle" && flushCompact(orch.ctx, compaction.port), 200);
+					if (orch.status === "idle" && orch.ctx.compaction.state === "queued") setTimeout(() => orch.status === "idle" && flushCompact(orch.ctx, compaction.port), 0);
 					break;
 				case "workers_steered":
 					onWorkersSteered(ev.ids);

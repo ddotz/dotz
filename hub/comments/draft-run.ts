@@ -32,15 +32,16 @@ export const commentKeys = (app: string, c: Pick<Comment, "authorId"> | undefine
 export type EditLessons = { lessonOfEdit: LessonOfEdit; learn: (input: LearnInput) => Promise<void>; mail: (mailId: string) => Promise<void> };
 
 /** What a sent comment draft the owner edited teaches, stored through `edits.learn` and awaited: its `editLearned` mark is claimed first (Store claimEditLearned), so any number of callers in any process learn it once; then `lessonOfEdit` reads his text against the model's and the comment it answers through the reply model of the source's app (`ownerOf`); the lesson goes to the source's profile, or install when it holds everywhere. Nothing before it went out, nothing once marked, and nothing without a model or `edits`. Never rejects: a failure logs one line. */
-export async function learnEdited(store: Store, draftCode: string, deps: Pick<EngineDeps, "model" | "edits">, ownerOf: (src: SourceConfig) => string): Promise<void> {
+export async function learnEdited(store: Store, draftCode: string, deps: Pick<EngineDeps, "model" | "judge" | "edits">, ownerOf: (src: SourceConfig) => string): Promise<void> {
 	const d = store.drafts().find(x => x.code === draftCode);
-	const { model, edits } = deps;
-	if (d?.status !== "sent" || d.editedFrom === undefined || !model || !edits) return;
+	const { judge, model, edits } = deps;
+	const ask = judge ?? model;
+	if (d?.status !== "sent" || d.editedFrom === undefined || !ask || !edits) return;
 	try {
 		if (!store.claimEditLearned(draftCode)) return;
 		const src = store.config().sources[d.source];
 		const comment = store.comments().find(c => c.id === d.commentId);
-		const taught = await edits.lessonOfEdit({ before: d.editedFrom, after: d.text, received: comment?.text ?? "" }, async (system, user) => (await model(system, user, src ? ownerOf(src) : d.source)).text).catch(e => (console.error(`comments: what the edit of ${draftCode} teaches was not read: ${e instanceof Error ? e.message : "error"}`), undefined));
+		const taught = await edits.lessonOfEdit({ before: d.editedFrom, after: d.text, received: comment?.text ?? "" }, async (system, user) => (await ask(system, user, src ? ownerOf(src) : d.source)).text).catch(e => (console.error(`comments: what the edit of ${draftCode} teaches was not read: ${e instanceof Error ? e.message : "error"}`), undefined));
 		await edits.learn({ source: "edit", ref: draftCode, keys: commentKeys(d.source, comment), words: taught?.lesson ?? "", ...(taught?.everywhere ? { proposal: { scope: "everywhere" } } : {}) });
 	} catch (e) {
 		console.error(`comments: what the edit of ${draftCode} teaches was not recorded: ${e instanceof Error ? e.message : "error"}`);
@@ -48,7 +49,7 @@ export async function learnEdited(store: Store, draftCode: string, deps: Pick<En
 }
 
 /** What a send of `part` of comment draft `draftCode` teaches, both parts when absent: the reply's edit (`learnEdited`) and the edit of the mail it carried (`edits.mail`): the card's mail, or after 메일만 the one the draft kept (`mailKept`). A send of the whole card never reaches back to a mail an earlier 메일만 sent. Never rejects. */
-export function learnSentParts(store: Store, draftCode: string, part: Part | undefined, deps: Pick<EngineDeps, "model" | "edits">, ownerOf: (src: SourceConfig) => string): Promise<unknown> {
+export function learnSentParts(store: Store, draftCode: string, part: Part | undefined, deps: Pick<EngineDeps, "model" | "judge" | "edits">, ownerOf: (src: SourceConfig) => string): Promise<unknown> {
 	const d = part === "reply" ? undefined : store.drafts().find(x => x.code === draftCode);
 	const mailId = part === "mail" ? (d?.mail ?? d?.mailKept) : d?.mail;
 	return Promise.all([part === "mail" ? undefined : learnEdited(store, draftCode, deps, ownerOf), mailId ? deps.edits?.mail(mailId) : undefined]);

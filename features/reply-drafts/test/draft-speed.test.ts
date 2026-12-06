@@ -1,14 +1,17 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { parseDraftApproval } from "../../../hub/draft-approval.ts";
 import type { ModelCall } from "../../../hub/reply-draft.ts";
 import { buildDraft, draftTrace } from "../lib/flow.ts";
 import { offerMailDraft, requestMailDraft } from "../lib/offer.ts";
+import { stageRuleFiles } from "../lib/rules.ts";
+import { settleAccount } from "../lib/senders.ts";
 import { paths } from "../lib/settings.ts";
-import { stagedFiles } from "../lib/staged.ts";
-import { listDrafts } from "../lib/store.ts";
+import { stagedFiles, type Want } from "../lib/staged.ts";
+import { listDrafts, type DraftRec } from "../lib/store.ts";
+import type { Runner } from "../lib/tone.ts";
 import { enable, fakeModel, j, mailFixture, setupEnv } from "./helpers.ts";
 
 const env = setupEnv();
@@ -118,5 +121,60 @@ describe("one budget for the whole draft", () => {
 		expect(n).toBe(1);
 		expect(built).toMatchObject({ action: "draft", warnings: ["the text contains a placeholder"] });
 		expect(trace.calls).toHaveLength(1);
+	});
+});
+
+describe("deferred reads, batched rule staging and parallel account probing", () => {
+	test("offerMailDraft does not wait for slow history or replyTo when matchMail skips the mail", async () => {
+		const rule = { id: "r1", name: "자료 요청", when: "신청서 요청", how: "짧게 답장", files: [], on: true };
+		enable(env, { apps: { mail: { auto: true } }, draftRules: { mail: [rule] } });
+		const historyGate = Promise.withResolvers<string[]>();
+		const replyToGate = Promise.withResolvers<undefined>();
+		const model = fakeModel(["SKIP"]);
+		const result = await offerMailDraft(
+			{ ...mailFixture, key: "skip-fast", id: "skip-fast", messageId: "1|msg-skip", needs: false },
+			{ send: () => {}, call: model.call, log: () => {}, history: () => historyGate.promise, replyTo: () => replyToGate.promise },
+		);
+		expect(result).toBe("skipped");
+		expect(model.calls).toHaveLength(1);
+		historyGate.resolve([]);
+		replyToGate.resolve(undefined);
+	});
+
+	test("stageRuleFiles batches multiple rule files into one concurrent stageFiles call", async () => {
+		const attempts: string[] = [];
+		const evicted = new Set(["캐논_a.pdf", "캐논_b.pdf"]);
+		const copy = (src: string, to: string) => {
+			const name = basename(src);
+			attempts.push(name);
+			if (evicted.delete(name)) throw Object.assign(new Error("EDEADLK"), { code: "EDEADLK" });
+			copyFileSync(src, to);
+		};
+		const later = { want: [] as Want[], why: [] as string[] };
+		const rule = { id: "r1", name: "묶음", when: "요청", how: "", files: ["캐논_a.pdf", "캐논_b.pdf", "없는파일.pdf"], on: true };
+		const missing = await stageRuleFiles("R-batch", rule, lib, { copy, download: () => {}, tries: 1, waitMs: 1 }, later);
+		expect(missing).toEqual(["없는파일.pdf"]);
+		expect(later).toEqual({ want: [], why: [] });
+		// Both files run attempt 0 before either runs attempt 1 (batched Promise.all, not serial per file).
+		expect(attempts.slice(0, 2)).toEqual(["캐논_a.pdf", "캐논_b.pdf"]);
+		expect(attempts.slice(2)).toEqual(["캐논_a.pdf", "캐논_b.pdf"]);
+		expect(stagedFiles("R-batch").map(f => f.name).sort()).toEqual(["캐논_a.pdf", "캐논_b.pdf"]);
+	});
+
+	test("settleAccount probes multiple zele accounts in parallel", async () => {
+		const secondStarted = Promise.withResolvers<void>();
+		const run: Runner = async argv => {
+			if (argv[1] === "whoami") return { code: 0, stdout: "a@example.com\nb@example.com\n", stderr: "" };
+			const acct = argv[argv.indexOf("--account") + 1];
+			if (acct === "a@example.com") {
+				// Would deadlock if accounts were probed sequentially.
+				await secondStarted.promise;
+				return { code: 1, stdout: "", stderr: "not found" };
+			}
+			secondStarted.resolve();
+			return { code: 0, stdout: "ok", stderr: "" };
+		};
+		const rec = { id: "R-par", kind: "mail", app: "mail", source: "zele", mailId: "t-par", ref: "r-par", to: "kim@example.com", body: "ok", status: "pending", created: new Date().toISOString(), changes: [], questions: [], item: { kind: "mail", from: "kim@example.com", text: "x" } } as unknown as DraftRec;
+		expect(await settleAccount(rec, run)).toEqual({ account: "b@example.com", found: true });
 	});
 });

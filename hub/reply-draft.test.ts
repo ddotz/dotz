@@ -555,3 +555,44 @@ test("revise prompt omits bulky style.examples, templates, samples, and RECIPIEN
 	expect(rev.user).toContain("이전 초안 본문입니다.");
 	expect(rev.user).toContain("더 짧게 고쳐 줘");
 });
+
+test("buildPrompt omits samples when examples >= 3, slices samples to at most 5 otherwise, and caps context at 2000 chars keeping the newest tail", () => {
+	const manySamples = Array.from({ length: 10 }, (_, i) => `샘플 문장 ${i}번입니다.`);
+	const threeExamples = Array.from({ length: 3 }, (_, i) => ({ received: `질문 ${i}`, reply: `답장 ${i}` }));
+	const withManyEx = buildPrompt(item, { ...style, samples: manySamples, examples: threeExamples, closest: 0.9 });
+	expect(withManyEx.user).not.toContain("The user's own sentences (their voice):");
+	expect(withManyEx.user).not.toContain("샘플 문장 0번입니다.");
+
+	const withTwoEx = buildPrompt(item, { ...style, samples: manySamples, examples: threeExamples.slice(0, 2), closest: 0.9 });
+	expect(withTwoEx.user).toContain("샘플 문장 4번입니다.");
+	expect(withTwoEx.user).not.toContain("샘플 문장 5번입니다.");
+
+	const longContext = `OLD_HEAD_${"가".repeat(2500)}_NEW_TAIL`;
+	const withCtx = buildPrompt({ ...item, context: longContext }, style).user;
+	const ctxBody = /<<<CONTEXT\n([\s\S]*?)\nCONTEXT>>>/.exec(withCtx)![1]!;
+	expect(ctxBody.length).toBeLessThanOrEqual(2000);
+	expect(ctxBody.startsWith("…\n")).toBe(true);
+	expect(ctxBody).toContain("_NEW_TAIL");
+	expect(ctxBody).not.toContain("OLD_HEAD_");
+});
+
+test("buildPrompt trims oversized prompts within 16,000 chars dropping extra examples beyond 2, then samples, context, and older corrections", () => {
+	const examples = Array.from({ length: 5 }, (_, i) => ({ received: `EX_REC_${i} ${"가".repeat(850)}`, reply: `EX_REP_${i} ${"나".repeat(850)}` }));
+	const corrections = Array.from({ length: 12 }, (_, i) => `2030-01-${String(i + 1).padStart(2, "0")}: CORR_${i} ${"다".repeat(260)}`);
+	const oversized: ReplyStyle = {
+		identity: ["간결한 말투"],
+		samples: Array.from({ length: 5 }, (_, i) => `SAMP_${i} ${"라".repeat(100)}`),
+		rules: ["존댓말 유지"],
+		corrections,
+		forbidden: [],
+		examples,
+		closest: 0.9,
+	};
+	const prompt = buildPrompt({ ...item, text: "본문 ".repeat(900), context: `CTX ${"마".repeat(1900)}` }, oversized);
+	expect(prompt.system.length + prompt.user.length).toBeLessThanOrEqual(16_000);
+	// Closest two examples and newest correction are preserved while extra examples / context are dropped first.
+	expect(prompt.user).toContain("EX_REP_0");
+	expect(prompt.user).toContain("EX_REP_1");
+	expect(prompt.user).not.toContain("EX_REP_4");
+	expect(prompt.user).toContain("CORR_11");
+});

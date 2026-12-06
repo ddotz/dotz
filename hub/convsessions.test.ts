@@ -122,10 +122,13 @@ function setup(opts: { pin?: () => string; on?: boolean; maxLive?: number; idleM
 }
 
 test("an owner message in a mail conversation goes to that conversation's own session, never into main", () => {
-	const { registry, delivered, created } = setup();
+	const { registry, delivered, created, makes } = setup();
 	expect(registry.keyOf("mail:k1")).toBe("mail:k1");
 	registry.deliverTo("mail:k1", "이거 파일 어디감?", { target: "mail:k1", replyTo: "m1", owner: true });
 	expect(created).toEqual(["mail:k1"]);
+	expect(makes.get("mail:k1")?.light).toBe(true);
+	registry.ensure("ch:10");
+	expect(makes.get("ch:10")?.light).toBe(false);
 	expect(delivered).toEqual([{ key: "mail:k1", text: "이거 파일 어디감?", target: "mail:k1" }]);
 	expect(delivered.some(d => d.key === MAIN)).toBe(false);
 });

@@ -170,14 +170,15 @@ export function recallText(scope: string, ledger = "", light = false, modeInSyst
 	return note ? `${text}\n${msg().dayNote.line(note)}` : text;
 }
 
-// The whole handover (framing, the previous session's last compaction summary, recent exchanges) is cut at this many characters, about 6K tokens:
+// The whole handover (framing, the previous session's last compaction summary, recent exchanges) is cut at this many characters, about 4K tokens:
 // the summary (at most SUMMARY_MAX_CHARS, the size the compaction asks for) goes in first, the recent exchanges fill what is left, newest kept.
-export const HANDOVER_MAX_CHARS = 16_000;
+export const HANDOVER_MAX_CHARS = 10_000;
 
 export function handover(runtime: RuntimeAdapter, previous: string): string {
 	const exchanges = runtime.recentExchanges(previous);
 	if (exchanges === undefined) return "";
-	const summary = runtime.lastCompactionSummary?.(previous)?.slice(0, SUMMARY_MAX_CHARS) ?? "";
+	const summaryCap = Math.min(SUMMARY_MAX_CHARS, Math.floor(HANDOVER_MAX_CHARS * 0.6));
+	const summary = runtime.lastCompactionSummary?.(previous)?.slice(0, summaryCap) ?? "";
 	const room = HANDOVER_MAX_CHARS - msg().handover(previous, "", summary).length;
 	if (exchanges.length <= room) return msg().handover(previous, exchanges, summary);
 	const newest = exchanges.slice(exchanges.length - Math.max(0, room));

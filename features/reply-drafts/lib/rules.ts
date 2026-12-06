@@ -130,22 +130,27 @@ export function ruleFilePath(entry: string, folder: string | undefined): string 
 /** Stages the rule's files on the draft `ref`; returns the entries that were not found. With `later`, a file that cannot be copied is kept in `later.want` (the draft's wantFiles) with its reason in `later.why` instead of counting as missing. */
 export async function stageRuleFiles(ref: string, rule: DraftRule, folder: string | undefined, opts?: StageOpts, later?: { want: Want[]; why: string[] }): Promise<string[]> {
 	const missing: string[] = [];
+	const found: { entry: string; path: string }[] = [];
 	for (const entry of rule.files) {
 		const path = ruleFilePath(entry, folder);
-		if (!path) {
-			missing.push(entry);
-			continue;
-		}
-		if (later) {
-			later.why.push(...(await stageFiles(ref, [path], later.want, opts)));
-			continue;
-		}
+		if (!path) missing.push(entry);
+		else found.push({ entry, path });
+	}
+	if (!found.length) return missing;
+	if (later) {
+		later.why.push(...(await stageFiles(ref, found.map(f => f.path), later.want, opts)));
+		return missing;
+	}
+	const failed = await Promise.all(found.map(async ({ entry, path }) => {
 		try {
 			await stageLibraryFile(ref, path, opts);
+			return undefined;
 		} catch {
-			missing.push(entry);
+			// stage failure without `later` reports the entry as missing
+			return entry;
 		}
-	}
+	}));
+	for (const entry of failed) if (entry) missing.push(entry);
 	return missing;
 }
 

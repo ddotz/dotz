@@ -2,8 +2,10 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { addDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { setupEnv } from "../features/reply-drafts/test/helpers.ts";
 import { afterSent } from "./after-sent.ts";
-import { ANSWERED_NOTE, answeredNumbers, closeAnsweredByNewMail, setAnswerJudge } from "./answered-by-new-mail.ts";
+import { ANSWERED_NOTE, answeredNumbers, closeAnsweredByNewMail, gatewayAnswerJudge, setAnswerJudge } from "./answered-by-new-mail.ts";
+import { cfg } from "./config.ts";
 import { mailByKey, mailTarget, postMail, type MailDeps } from "./mail.ts";
+import { modelDeps } from "./outlang.ts";
 
 const env = setupEnv();
 afterAll(() => (setAnswerJudge(undefined), env.cleanup()));
@@ -68,4 +70,29 @@ test("a mail he composed and sent through dotz is checked once, however often it
 	await afterSent(draft);
 	expect(mailByKey(key)!.reply).toBe("replied");
 	expect(asked).toHaveLength(1);
+});
+
+test("gatewayAnswerJudge routes classification through lookupModel instead of heavy reply model", async () => {
+	const savedOrch = cfg.orchestrator;
+	const realSpawn = modelDeps.spawn;
+	let captured: string[] = [];
+	cfg.orchestrator = { runtime: "agy" };
+	modelDeps.spawn = ((argv: string[]) => {
+		captured = argv;
+		const payload = JSON.stringify({ status: "SUCCESS", response: "0", usage: { input_tokens: 50, output_tokens: 1, cache_read_tokens: 0 } });
+		return {
+			stdout: new Response(`${payload}\n`).body,
+			stderr: new Response("").body,
+			exited: Promise.resolve(0),
+			signalCode: null,
+		} as unknown as ReturnType<typeof Bun.spawn>;
+	}) as typeof modelDeps.spawn;
+	try {
+		const j = gatewayAnswerJudge(() => undefined);
+		expect(await j.call("sys", "user")).toBe("0");
+		expect(captured).toContain("gemini-4-hydrogen-low");
+	} finally {
+		cfg.orchestrator = savedOrch;
+		modelDeps.spawn = realSpawn;
+	}
 });

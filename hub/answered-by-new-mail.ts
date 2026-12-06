@@ -2,9 +2,9 @@ import { log } from "./config.ts";
 import { broadcast } from "./events.ts";
 import { mailRecords, mailTarget, sentReplyRefs, setMailReply, storedBodyText, type MailRecord } from "./mail.ts";
 import { selfSent } from "./mail-state.ts";
+import { callModel, lookupModel } from "./outlang.ts";
 import type { ModelCall } from "./reply-draft.ts";
 import { listDrafts } from "./reply-mail.ts";
-import { callReplyModel } from "./reply-model.ts";
 import { mailUnreplied } from "./unreplied.ts";
 
 export type NewMail = { to: string; cc?: string[]; subject?: string; body: string; files?: string[]; at: string };
@@ -14,7 +14,7 @@ let judge: AnswerJudge | undefined;
 export const setAnswerJudge = (j: AnswerJudge | undefined): void => void (judge = j);
 const JUDGE_TIMEOUT_MS = 15_000;
 export const gatewayAnswerJudge = (tell: NonNullable<AnswerJudge["tell"]>): AnswerJudge => ({
-	call: async (system, user) => (await callReplyModel("mail", undefined, system, user, undefined, { timeoutMs: JUDGE_TIMEOUT_MS })).text,
+	call: async (system, user) => (await callModel(system, user, { model: lookupModel(), timeoutMs: JUDGE_TIMEOUT_MS })).text,
 	sentRefs: () => sentReplyRefs(listDrafts()),
 	tell,
 });

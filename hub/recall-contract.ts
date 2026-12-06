@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { featurePrompt } from "./featuredirs.ts";
 import { baseLanguage, detectLanguage, languageName } from "./language.ts";
-import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderSetups, renderState } from "./recall-parts.ts";
+import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderSetups, renderState, sessionRules } from "./recall-parts.ts";
 
 export type RecallParts = { identity: string; mode: string; rules: string; features: string; lessons: string; owner: string; boundaries: string; setups: string; state: string };
 
@@ -57,7 +57,7 @@ export function recallContract(data: string, pkg: string, opts: { modeInSystem?:
 	const features = featurePrompt(data, "orchestrator");
 	const stateFile = join(data, "state.json");
 	const setupsFile = join(data, "channel-setups.json");
-	const rules = file(join(data, "RULES.md"), 12000);
+	const rules = sessionRules(file(join(data, "RULES.md"), Number.POSITIVE_INFINITY)).slice(0, 12000);
 	const ownerFile = join(data, "memory", "owner.md");
 	const owner = newestLines(file(ownerFile, Number.POSITIVE_INFINITY), ownerFile);
 	const boundaries = boundaryEntries(file(join(data, "memory", "boundaries.md"), Number.POSITIVE_INFINITY));

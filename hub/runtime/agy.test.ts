@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { agy, AGY_IMAGE_MODEL, AGY_TOOL_HYGIENE, agyModel, AgyUpdates, installPlugin, lastCompactionSummary, promptBlocks, recentExchanges } from "./agy.ts";
+import { installOneshotAgent, ONESHOT_AGENT, ONESHOT_AGENT_MD } from "./agy-launch.ts";
 import { createFinalGuard, transcriptFinalAnswer } from "./agy-final-guard.ts";
 import { pollSubagentTranscript, scanParentTranscript, type TrackedSubagent } from "./agy-subagents.ts";
 import { advance } from "./test-clock.ts";
@@ -224,6 +225,23 @@ test("the dotz agy plugin: hooks.json points run_command and file edits at the d
 	expect(await hook({ DOTZ_AGY_HOOK: "1" })).toMatchObject({ decision: "deny", reason: expect.stringContaining("probe rule") });
 	expect(await hook({ DOTZ_AGY_HOOK: "1", DOTZ_DIR: undefined, DOTZ_AGY_DATA_DIR: data })).toMatchObject({ decision: "deny", reason: expect.stringContaining("probe rule") });
 	expect(await hook({ DOTZ_AGY_HOOK: "" })).toEqual({ decision: "allow" });
+});
+
+test("installPlugin and installOneshotAgent write agents/dotz-oneshot.md with inheritCustomizations: false and tools: []", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-oneshot-plugin-"));
+	installPlugin(dir);
+	const pluginMd = readFileSync(join(dir, "agents", `${ONESHOT_AGENT}.md`), "utf8");
+	expect(pluginMd).toBe(ONESHOT_AGENT_MD);
+	expect(pluginMd).toContain("mainAgent: true");
+	expect(pluginMd).toContain("hidden: true");
+	expect(pluginMd).toContain("inheritCustomizations: false");
+	expect(pluginMd).toContain("tools: []");
+
+	const gem = mkdtempSync(join(tmpdir(), "agy-oneshot-gem-"));
+	installOneshotAgent(gem);
+	const oneshotDir = join(gem, "config", "plugins", ONESHOT_AGENT);
+	expect(JSON.parse(readFileSync(join(oneshotDir, "plugin.json"), "utf8")).name).toBe(ONESHOT_AGENT);
+	expect(readFileSync(join(oneshotDir, "agents", `${ONESHOT_AGENT}.md`), "utf8")).toBe(ONESHOT_AGENT_MD);
 });
 
 test("model selectors and the installed binary", async () => {

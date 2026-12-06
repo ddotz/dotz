@@ -12,6 +12,7 @@ import { basename, join } from "node:path";
 import { retryWanted, stagedName, stageFiles, type StageOpts, type Want } from "./staged.ts";
 import { askText, attachFolder, buildDraft, callOf, candidatesFor, chosenFrom, draftTrace, lookupCall, mailAsksFile, settleDraft, stageForReply, traceLine, type DraftTrace } from "./flow.ts";
 import { COMPACT_TIMEOUT_MS, compactForPrompt } from "./compact.ts";
+import { profileOf } from "./curate.ts";
 import { anyRuleOn, mailInstanceOf, matchMail, ruleFileMissing, ruleInstruction, rulesOf, stageRuleFiles, type MailMatch } from "./rules.ts";
 import { boxFolders, boxLines, boxRules, noAutoDraft } from "./box.ts";
 import { draftRules } from "./draft-rules.ts";
@@ -54,7 +55,7 @@ export type OfferDeps = BoxDeps & {
 };
 
 // The text a model call sees is capped; a long thread's tail (quoted history) adds tokens and nothing for the reply.
-const BODY_MAX = 8000;
+const BODY_MAX = 4500;
 const TRACKING_QUERY = /[?&](?:utm_[^=&]*|[^=&]*(?:click|track|redirect)[^=&]*)=/i;
 const URL_RE = /https?:\/\/[^\s<>)\]"']+/gi;
 /** Replaces long (>=60 chars after scheme) or tracking-query URLs with `[URL]` so tracking links do not consume prompt budget while short meaningful links stay intact. */
@@ -162,6 +163,7 @@ const OFFER_TRIES = RETRY_MS.length + 1;
 const RESET_MARGIN_MS = 60_000;
 const limitEnd = new WeakMap<OfferMail, number>();
 const retrying = new Set<string>();
+const compacting = new Set<string>();
 type Queued = { mail: OfferMail; tries: number };
 type QueueFile = Record<string, Queued>;
 const logOf = (deps: OfferDeps): ((line: string) => void) => deps.log ?? console.error;
@@ -371,22 +373,17 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		const thread = threadText((await body) ?? m.summary ?? "", ownAddresses(item.self));
 		const subjectOnly = !(thread.text.trim() || m.body?.trim() || m.summary?.trim());
 		item.text = normalizeUrls(thread.text.trim() || m.body?.trim() || m.summary?.trim() || "").slice(0, BODY_MAX) || m.subject;
-		const earlier = await history;
-		const context = [thread.context, ...(earlier.length ? ["Earlier mail from this sender:", ...earlier] : [])].filter(Boolean).join("\n");
-		if (context) item.context = context;
 		// A source that reports the sender by name only: the address comes from the mail's own text (its quoted headers, the signature).
 		item.from = withSenderAddress(item.from, item.text, item.self);
 		if (!requested && precheck(item, settings.senders)) {
 			markDrafted(looked);
 			return "skipped";
 		}
-		const found = await replyTo;
-		const named = m.replyTo ?? (found?.from && addressesOf(found.from)[0] === addressesOf(item.from)[0] ? found.replyTo : undefined);
-		if (usableReplyTo(named, item.self)) item.replyTo = named;
+		const bodyDone = Date.now();
 		// One budget for every model call of this draft: the rule match, the draft call and the file tie-break.
 		trace = draftTrace();
 		// A short wait for an iCloud file to come back (the offer queue waits on this draft); what is still away is retried in the background (wantFiles).
-		const flow = { call: deps.call, judge: deps.judge, pick: deps.pick, trace, stage: { tries: 5, ...deps.stage } };
+		const flow = { call: deps.call, judge: deps.judge, pick: deps.pick, trace, stage: { tries: 1, waitMs: 500, ...deps.stage } };
 		let hit: MailMatch = {};
 		if (rules.length || judges.length) {
 			try {
@@ -421,6 +418,12 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 			markDrafted(looked);
 			return "skipped";
 		}
+		const ruleDone = Date.now();
+		const [earlier, found] = await Promise.all([history, replyTo]);
+		const context = [thread.context, ...(earlier.length ? ["Earlier mail from this sender:", ...earlier] : [])].filter(Boolean).join("\n");
+		if (context) item.context = context;
+		const named = m.replyTo ?? (found?.from && addressesOf(found.from)[0] === addressesOf(item.from)[0] ? found.replyTo : undefined);
+		if (usableReplyTo(named, item.self)) item.replyTo = named;
 		const configured = ruleInstruction(box?.alone ? "" : own?.base ?? "", rule, boxLines(box, item.from));
 		if (configured) item.configured = configured;
 		const read = Date.now();
@@ -438,10 +441,15 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		const cands = !given.length && (ruleFiles || asked) ? await candidatesFor(item, { source: m.source, ref: m.key }, rule, boxFolders(box), box?.alone).catch(e => (log(`reply draft: files for mail ${m.key} not matched: ${(e as Error).message}`), undefined)) : undefined;
 		if (cands?.files.length) item.candidates = cands.files.map(f => f.rel);
 		else if (cands && asked) item.files = [];
-		// A long 고친 점 is folded before its prompt is built (compact.ts), on the lookup model.
-		const foldingSince = Date.now();
-		await compactForPrompt(draftRules({ ...item, ...(box ? { box: box.id, instance } : {}) }, item).key, { learnCall: () => deps.call ?? lookupCall(COMPACT_TIMEOUT_MS) }).catch(e => log(`reply draft: corrections for mail ${m.key} not compacted: ${(e as Error).message}`));
-		trace.deadline += Date.now() - foldingSince;
+		// A long 고친 점 is folded in the background (compact.ts), on the lookup model; budgetedLines already trims corrections to budget for this draft.
+		const compactKey = draftRules({ ...item, ...(box ? { box: box.id, instance } : {}) }, item).key;
+		const pk = profileOf(compactKey);
+		if (!compacting.has(pk)) {
+			compacting.add(pk);
+			void compactForPrompt(compactKey, { learnCall: () => deps.call ?? lookupCall(COMPACT_TIMEOUT_MS) })
+				.catch(e => log(`reply draft: corrections for mail ${m.key} not compacted: ${(e as Error).message}`))
+				.finally(() => void compacting.delete(pk));
+		}
 		const built = await buildDraft(item, { ...(box ? { box: box.id, instance } : {}), source: m.source, mailId: m.id, ref: m.key, ...(m.account ? { account: m.account } : {}), ...(m.attachments?.length ? { origAttachments: m.attachments.length } : {}) }, flow);
 		if (built.action !== "draft") {
 			log(`reply draft: mail ${m.key} skipped: ${built.reason}`);
@@ -483,8 +491,8 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		} catch (e) {
 			log(`reply draft: card of draft ${built.rec.id} (mail ${m.key}) not posted, the draft waits in the queue: ${(e as Error).message}`);
 		}
-		// Where the time went, so a slow draft can be traced: queue wait, body read, identity sweep (first draft only), the draft model call and the rest.
-		log(`reply draft: mail ${m.key} offered in ${Date.now() - queued}ms (queue ${started - queued}, body ${read - started}, identity ${learned - read}, draft+files ${Date.now() - learned})`);
+		// Where the time went, so a slow draft can be traced: queue wait, body read, rule match, history/reply-to wait, identity sweep (first draft only), the draft model call and the rest.
+		log(`reply draft: mail ${m.key} offered in ${Date.now() - queued}ms (queue ${started - queued}, body ${bodyDone - started}, rule ${ruleDone - bodyDone}, history ${read - ruleDone}, identity ${learned - read}, draft+files ${Date.now() - learned})`);
 		return "offered";
 	} catch (e) {
 		log(`reply draft: offer for mail ${m.key} failed: ${(e as Error).message}`);

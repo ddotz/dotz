@@ -100,7 +100,7 @@ const modelsStamp = (): string => [authFile(), join(dirname(authFile()), "models
 const authStamp = (): string => `${authFile()}:${mtimeOf(authFile())}`;
 let cache: { models?: Cached<ModelInfo[]>; auth?: Cached<StoredAuth[]>; usage?: Cached<OmpUsageReport[]> } = {};
 // A read in flight is shared: pages asking at the same moment wait for one process instead of starting one each.
-const loading = new Map<keyof typeof cache, Promise<unknown>>();
+const loading = new Map<keyof typeof cache, { run: Promise<unknown>; stamp?: string }>();
 /** Forgets every cached read, the model list included, as a login does. */
 export const forgetProviderReads = (): void => { cache = {}; loading.clear(); };
 const invalidate = forgetProviderReads;
@@ -113,21 +113,22 @@ export const onModelsLoaded = (id: string, listener: () => void): void => void m
 async function cached<K extends keyof typeof cache>(key: K, load: () => Promise<NonNullable<(typeof cache)[K]>["value"] | undefined>): Promise<NonNullable<(typeof cache)[K]>["value"] | undefined> {
 	type V = NonNullable<(typeof cache)[K]>["value"] | undefined;
 	const stamp = key === "models" ? modelsStamp() : key === "auth" ? authStamp() : undefined;
-	const hit = cache[key];
-	if (hit && Date.now() - hit.at < (key === "models" ? MODELS_TTL_MS : TTL_MS) && hit.stamp === stamp) return hit.value;
+	const hit = cache[key], stale = Boolean(hit && hit.stamp === stamp);
+	if (stale && Date.now() - hit!.at < (key === "models" ? MODELS_TTL_MS : TTL_MS)) return hit!.value;
 	const pending = loading.get(key);
-	if (pending) return pending as Promise<V>;
+	if (pending?.stamp === stamp) return stale ? hit!.value : (pending.run as Promise<V>);
 	const run = (async (): Promise<V> => {
 		const value = await load();
-		if (value !== undefined && loading.get(key) === run) {
+		if (value !== undefined && loading.get(key)?.run === run) {
 			cache = { ...cache, [key]: { at: Date.now(), value, stamp } };
 			if (key === "models") for (const [id, listener] of modelsListeners) { modelsListeners.delete(id); listener(); }
 		}
 		return value;
 	})().finally(() => {
-		if (loading.get(key) === run) loading.delete(key);
+		if (loading.get(key)?.run === run) loading.delete(key);
 	});
-	loading.set(key, run);
+	loading.set(key, { run, stamp });
+	if (stale) { void run.catch(e => log(`provider ${key} refresh failed: ${(e as Error).message}`)); return hit!.value; }
 	return run;
 }
 

@@ -5,8 +5,8 @@ import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { authFile } from "./apikey-policy.ts";
-import { availableModels } from "./providers.ts";
-import { clock } from "./runtime/test-clock.ts";
+import { availableModels, forgetProviderReads } from "./providers.ts";
+import { clock, flush } from "./runtime/test-clock.ts";
 
 const BARE = "provider  model  context  max-out  thinking  images\nanthropic-subscription  claude-opus-5-5  1M  128K  yes  yes\n";
 const row = (id: string) => `anthropic-subscription  ${id}  1M  128K  yes  yes\n`;
@@ -14,10 +14,21 @@ const row = (id: string) => `anthropic-subscription  ${id}  1M  128K  yes  yes\n
 let TABLE = BARE + ["claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2"].map(row).join("");
 const OMP_JSON = JSON.stringify({ models: [{ kind: "chat", selector: "anthropic/claude-opus-5-5", provider: "anthropic", reasoning: true }] });
 let spawns = 0;
+let gate: Promise<void> | undefined;
 const spy = spyOn(Bun, "spawn").mockImplementation(((argv: string[]) => {
 	spawns++;
 	const text = argv.includes("--list-models") ? TABLE : OMP_JSON;
-	return { stdout: new Response(text).body, exited: Promise.resolve(0), kill() {} };
+	const pending = gate;
+	const stdout = pending
+		? new ReadableStream<Uint8Array>({
+				async start(c) {
+					await pending;
+					c.enqueue(new TextEncoder().encode(text));
+					c.close();
+				},
+			})
+		: new Response(text).body;
+	return { stdout, exited: pending ? pending.then(() => 0) : Promise.resolve(0), kill() {} };
 }) as unknown as typeof Bun.spawn);
 afterAll(() => spy.mockRestore());
 
@@ -92,4 +103,39 @@ test("the Mythos models OmO's Claude login lacks are written to models.json and 
 	clock.now += 1000;
 	await availableModels();
 	expect(spawns).toBe(0);
+});
+
+test("stale-while-revalidate returns cached models immediately on expired TTL and refreshes in background, while forgetProviderReads forces a fresh read", async () => {
+	TABLE = BARE + row("claude-mythos-5") + row("claude-mythos-5-1") + row("claude-mythos-5-2");
+	forgetProviderReads();
+	const initial = await availableModels();
+	expect(initial.map(m => m.selector)).not.toContain("anthropic/claude-sonnet-6");
+
+	// Expire TTL without changing file stamps; hold the background refresh open behind a gate.
+	let release!: () => void;
+	gate = new Promise<void>(r => (release = r));
+	TABLE = BARE + row("claude-mythos-5") + row("claude-mythos-5-1") + row("claude-mythos-5-2") + row("claude-sonnet-6");
+	clock.now += 11 * 60_000;
+	spawns = 0;
+	const staleReply = await availableModels();
+	// Returned immediately without waiting for `release()`, while triggering one background refresh.
+	expect(staleReply.map(m => m.selector)).toEqual(initial.map(m => m.selector));
+	expect(spawns).toBeGreaterThan(0);
+
+	// Complete the background refresh; the next read serves the fresh catalog with no new spawn.
+	release();
+	gate = undefined;
+	await flush();
+	spawns = 0;
+	const freshReply = await availableModels();
+	expect(spawns).toBe(0);
+	expect(freshReply.map(m => m.selector)).toContain("anthropic/claude-sonnet-6");
+
+	// Explicit invalidation still forces a blocking fresh read.
+	TABLE = BARE + row("claude-mythos-5") + row("claude-mythos-5-1") + row("claude-mythos-5-2");
+	forgetProviderReads();
+	spawns = 0;
+	const forced = await availableModels();
+	expect(spawns).toBeGreaterThan(0);
+	expect(forced.map(m => m.selector)).not.toContain("anthropic/claude-sonnet-6");
 });

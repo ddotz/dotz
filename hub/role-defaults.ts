@@ -23,7 +23,7 @@ const AGY_DEFAULTS: Record<DefaultRole, string> = {
 	lookup: "agy/gemini-4-hydrogen:low",
 	reply: "agy/gemini-4-neon:medium",
 	outlang: "agy/gemini-4-hydrogen:low",
-	summary: "agy/gemini-4-hydrogen:medium",
+	summary: "agy/gemini-4-hydrogen:low",
 };
 
 const PROVIDER_ORDER = ["openai-codex", "chatgpt-subscription", "openai", "google", "agy"];

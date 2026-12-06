@@ -13,7 +13,7 @@ export const MIN_SCORE = 2;
 const SUBJECT_WEIGHT = 2;
 const EXACT_WEIGHT = 2;
 const VARIANT_WEIGHT = 1;
-const LIB_CACHE_TTL_MS = 5_000;
+const LIB_CACHE_TTL_MS = 60_000;
 const LIB_CACHE_MAX = 32;
 
 /** `size` 0: a file that is only in iCloud (its size is not known until it is downloaded). */

@@ -56,7 +56,7 @@ import { createRestartGate, gatewayCodeChanged, markRestartPending, promptHeadCh
 import { modeContract } from "./orchestrator-parts.ts";
 import { createWaitCheck, wakeReply } from "./waitcheck.ts";
 import { ownerMessage } from "./events.ts";
-import { forgetAccountUsage, onQuota, QUOTA_REFRESH_MS, refreshQuota, usageSnapshot } from "./providers.ts";
+import { availableModels, forgetAccountUsage, onQuota, QUOTA_REFRESH_MS, refreshQuota, usageSnapshot } from "./providers.ts";
 import { sealPlainSecrets } from "./secretbox.ts";
 import { allNotices, backfillNotices, draftCardCounts, dropChannelNotices, flushNotices, refreshStoredDrafts, setAppLabelResolver, setDraftHandled, settleHandledDrafts, setConvNameResolver, setLaneTitleResolver, setAppBlocker, setAppResolver, setOrchestratorAvailable, setWatchLabelResolver, setWatchSummarizer, sweepQuestions, tagStoredApps, updateAvailable, updateResolved } from "./notices.ts";
 import { channelTitle, laneTitle } from "./notices-lanes.ts";
@@ -109,7 +109,7 @@ import { reconcileMailCards } from "./mail-card-reconcile.ts";
 import { laneBusyLines, sessionBusyLines } from "./busy-lines.ts";
 import { convs } from "./convsessions.ts";
 import { primaryTarget } from "./session-key.ts";
-import { timeoutMs as outlangTimeoutMs } from "./outlang.ts";
+import { prewarmAgyPool, timeoutMs as outlangTimeoutMs } from "./outlang.ts";
 import { inboxText, bursts, intake, flush, answerCommand, QUEUE_SWEEP_MS, flushQueue, sendWeb, ownerWantsUltrathink } from "./intake.ts";
 import { laneRelay, installLaneHandlers } from "./lanewire.ts";
 import { mailAction } from "./mail-sync.ts";
@@ -677,6 +677,7 @@ startPlugins({
 });
 writeAtomic(paths.pid, String(process.pid));
 log(`hub listening on 127.0.0.1:${server.port} as ${NAME} (discord ${discord.status.enabled ? "on" : discord.dryRunReason ? `off, dry run: ${discord.dryRunReason}; DOTZ_ALLOW_LIVE=1 connects` : "off"})`);
+setTimeout(() => { prewarmAgyPool(); void availableModels().catch(e => log(`model pre-warm failed: ${(e as Error).message}`)); }, 2_000).unref?.();
 for (const sig of ["SIGTERM", "SIGINT"] as const)
 	process.on(sig, () => {
 		log(`hub ${sig}`);

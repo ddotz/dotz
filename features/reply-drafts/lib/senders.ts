@@ -18,7 +18,7 @@ import { dataDir } from "./settings.ts";
 import { recipientList } from "./recipients.ts";
 import { stagedFiles } from "./staged.ts";
 import { patchDraft, type DraftRec } from "./store.ts";
-import type { Runner, RunResult } from "./tone.ts";
+import { realRunner, type Runner, type RunResult } from "./tone.ts";
 
 /** Where a send left the mail: it went out, it surely did not, or it may have (design 1.5). */
 export type Sent = "yes" | "no" | "maybe";
@@ -98,8 +98,15 @@ function addressedLogin(rec: Pick<DraftRec, "ref">, logins: string[]): string | 
 }
 
 const ADDRESS = /[\w.+-]+@[\w-]+\.[\w.-]+/g;
+const LOGINS_TTL_MS = 5 * 60_000;
 type Run = { code: number; stdout: string; stderr: string };
-const whoami = (run: Runner): Promise<Run> => run(["zele", "whoami"]).catch(e => ({ code: 1, stdout: "", stderr: String(e) }));
+let loginsCache: { at: number; run: Run } | undefined;
+const whoami = async (run: Runner): Promise<Run> => {
+	if (run === realRunner && loginsCache && Date.now() - loginsCache.at < LOGINS_TTL_MS) return loginsCache.run;
+	const r = await run(["zele", "whoami"]).catch(e => ({ code: 1, stdout: "", stderr: String(e) }));
+	if (run === realRunner && r.code === 0) loginsCache = { at: Date.now(), run: r };
+	return r;
+};
 const loginsIn = (stdout: string): string[] => [...new Set(stdout.match(ADDRESS) ?? [])];
 export const zeleLogins = async (run: Runner): Promise<string[]> => {
 	const r = await whoami(run);
@@ -123,10 +130,10 @@ export async function settleAccount(rec: DraftRec, run: Runner): Promise<{ accou
 	if (rec.compose) return { several: logins };
 	const addressed = addressedLogin(rec, logins);
 	if (addressed) return { account: addressed, found: true };
+	const probed = await Promise.all(logins.map(async a => ({ account: a, seen: await run(readArgv(threadOf(rec), a)) })));
 	const holders: string[] = [];
 	const unread: Run[] = [];
-	for (const a of logins) {
-		const seen = await run(readArgv(threadOf(rec), a));
+	for (const { account: a, seen } of probed) {
 		if (seen.code === 0) holders.push(a);
 		else unread.push(seen);
 	}

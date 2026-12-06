@@ -75,3 +75,13 @@ test("the re-read carries the owner memory: owner.md and every boundaries.md ent
 	for (const marker of ["owner marker 3c1e", "bracketed marker 22c4", "bare marker 9a0b"]) expect(rest).toContain(marker);
 	expect(rest.indexOf("Owner memory:")).toBeLessThan(rest.indexOf("bare marker 9a0b"));
 });
+
+test("recallContract strips ## Blocked commands from RULES.md while keeping ## Rules", () => {
+	const { data, pkg } = install("blocked", "en");
+	writeFileSync(join(data, "RULES.md"), "# Owner rules\n\n## Rules\n- keep-rule-marker-3f2a\n\n## Blocked commands\n- deny: rm\\s+-rf | blocked-marker-8c4d\n");
+	const read = recallContract(data, pkg);
+	expect(read.text).toContain("keep-rule-marker-3f2a");
+	expect(read.parts.rules).toContain("keep-rule-marker-3f2a");
+	expect(read.text).not.toContain("blocked-marker-8c4d");
+	expect(read.parts.rules).not.toContain("blocked-marker-8c4d");
+});

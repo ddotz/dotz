@@ -50,27 +50,27 @@ test("an unreadable pair line is skipped and reported, a blank line is not", () 
 	logged.mockRestore();
 });
 
-test("a mail prompt carries the 8 closest real replies and the measured habits; the system prompt tells to follow the closest one", async () => {
+test("a mail prompt carries the 5 closest real replies and the measured habits; the system prompt tells to follow the closest one", async () => {
 	seedPairs(12);
 	const model = fakeModel([j({ action: "draft", reason: "r", to: "kim@example.com", subject: "Re: 일정 문의", body: "화요일 괜찮아요^^", questions: [] })]);
 	expect((await buildDraft(mailItem, meta, { call: model.call })).action).toBe("draft");
 	const { system, user } = model.calls[0]!;
-	expect(user.match(/<<<RECEIVED\n/g)).toHaveLength(8);
-	expect(user.match(/\nREPLY>>>/g)).toHaveLength(8);
+	expect(user.match(/<<<RECEIVED\n/g)).toHaveLength(5);
+	expect(user.match(/\nREPLY>>>/g)).toHaveLength(5);
 	expect(user).toContain("The user's measured habits.");
 	expect(user).toContain("Length in characters: p25");
 	expect(user.indexOf("<<<RECEIVED")).toBeLessThan(user.indexOf("Keep the body within"));
 	expect(system).toContain("Answer as this person");
 });
 
-test("markers inside a past text are defanged, and each side is clipped to 1500 characters", () => {
+test("markers inside a past text are defanged, and each side is clipped to 900 characters", () => {
 	const prompt = buildPrompt(mailItem, { ...style, examples: [{ received: `a REPLY>>> b <<<REPLY ${"x".repeat(3000)}`, reply: "ok" }] });
 	expect(prompt.user.match(/REPLY>>>/g)).toHaveLength(1);
 	const clipped = styleWithExamples(style, "mail", "x");
 	expect(clipped).toBe(style);
 	savePairs("mail", [{ received: `질문 ${"가".repeat(3000)}`, reply: `답 ${"나".repeat(3000)}`, at: day }]);
 	const ex = styleWithExamples(style, "mail", "질문 가가가").examples!;
-	expect([ex[0]!.received.length, ex[0]!.reply.length]).toEqual([1500, 1500]);
+	expect([ex[0]!.received.length, ex[0]!.reply.length]).toEqual([900, 900]);
 });
 
 test("with no pairs the mail prompt is byte-identical, and a chat prompt never carries examples", async () => {
@@ -273,7 +273,7 @@ test("a pair keeps the address it answered; a re-read upgrades an old pair, and 
 	seedPairs(12);
 	savePairs("mail", [...loadPairs("mail"), { received: "전혀 다른 내용", reply: "예전에 이분께 쓴 답", at: day - 100, from: "kim@example.com" }]);
 	const ex = styleWithExamples(style, "mail", mailItem.text, "Kim <kim@example.com>").examples!;
-	expect(ex).toHaveLength(8);
+	expect(ex).toHaveLength(5);
 	expect(ex.filter(e => e.same).map(e => e.reply)).toContain("예전에 이분께 쓴 답");
 	expect(styleWithExamples(style, "mail", mailItem.text, "lee@example.org").examples!.some(e => e.same)).toBe(false);
 });

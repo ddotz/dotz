@@ -34,8 +34,8 @@ test("a lane gets the lane tools, the orchestrator its own, any other process no
 	expect(roleTools()).toEqual([]);
 });
 
-test("quick-chat sessions omit refused management tools from MCP tools/list while main, other conversations, and lanes stay intact", async () => {
-	const OMITTED = ["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_channel", "dotz_auth"];
+test("quick-chat and mail sessions omit refused management tools from MCP tools/list while main, other conversations, and lanes stay intact", async () => {
+	const OMITTED = ["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_channel", "dotz_auth", "dotz_connect", "dotz_peer", "dotz_verify", "dotz_escalate"];
 
 	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "quick", DOTZ_RUNTIME: "agy" });
 	const quickTools = roleTools();
@@ -54,8 +54,8 @@ test("quick-chat sessions omit refused management tools from MCP tools/list whil
 
 	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "mail:acme-1", DOTZ_RUNTIME: "agy" });
 	const mailNames = roleTools().map(t => t.name);
-	for (const name of ["dotz_lane", "dotz_merge", "dotz_watch", "dotz_channel"]) expect(mailNames).not.toContain(name);
-	expect(mailNames).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_auth", "dotz_schedule", "dotz_search", "dotz_find"]));
+	for (const name of OMITTED) expect(mailNames).not.toContain(name);
+	expect(mailNames).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_recall", "dotz_search", "dotz_find"]));
 
 	asRole({ DOTZ_LANE: "fk", DOTZ_CONV: "quick", DOTZ_RUNTIME: "agy" });
 	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(["dotz_merge", "dotz_auth"]));

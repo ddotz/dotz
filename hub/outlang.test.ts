@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cfg, DATA_DIR, IDENTITY_FILE, OMP } from "./config.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
 import { isTextEvent, LIMIT_ERROR, OMO_FLAGS, ompFlags, ompOverlay, runnerDeps } from "./model-runner.ts";
-import { callModel, languageMismatch, lookupModel, modelArgv, modelDeps, needsRewrite, tone } from "./outlang.ts";
+import { callModel, languageMismatch, lookupModel, modelArgv, modelDeps, needsRewrite, stopAgyWarmPool, tone } from "./outlang.ts";
+import { ONESHOT_AGENT } from "./runtime/agy-launch.ts";
 import { OMO } from "./runtime/omo-hosts.ts";
 import { clock, flush } from "./runtime/test-clock.ts";
 
@@ -161,7 +162,7 @@ test("one limit pattern covers the provider's limit wordings and nothing else", 
 	for (const why of ["empty reply", "model call exited 1: unauthorized", "request blocked by the firewall", "model call timed out after 45s", "tokens: 4290 in"]) expect(LIMIT_ERROR.test(why)).toBe(false);
 });
 
-test("agy one-shot call omits acp-only --gemini-dir, isolates cwd in tmpdir and strips DOTZ_DIR from child env", async () => {
+test("agy one-shot call omits acp-only flags, uses --agent dotz-oneshot, isolates cwd in tmpdir and strips DOTZ_DIR from child env", async () => {
 	Reflect.set(cfg, "runtime", "agy");
 	let capturedArgv: string[] = [];
 	let capturedEnv: Record<string, string | undefined> | undefined;
@@ -177,16 +178,74 @@ test("agy one-shot call omits acp-only --gemini-dir, isolates cwd in tmpdir and 
 	expect(r.text).toBe("다듬은 답");
 	expect(capturedArgv).not.toContain("--gemini-dir");
 	expect(capturedArgv).not.toContain("--gemini_dir");
+	expect(capturedArgv).not.toContain("--include-default-customizations=false");
 	expect(capturedArgv).toContain("--output-format");
 	expect(capturedArgv).toContain("--disable-slash-commands");
-	expect(capturedArgv).toContain("--include-default-customizations=false");
+	expect(flag(capturedArgv, "--agent")).toBe(ONESHOT_AGENT);
 	expect(capturedArgv).toContain("-p");
-	expect(modelArgv("Translate", undefined, "agy")).toContain("--include-default-customizations=false");
+	expect(modelArgv("Translate", undefined, "agy")).not.toContain("--include-default-customizations=false");
+	expect(flag(modelArgv("Translate", undefined, "agy"), "--agent")).toBe(ONESHOT_AGENT);
 	expect(capturedCwd).toBe(join(tmpdir(), "dotz-oneshot"));
 	expect(capturedCwd).not.toBe(DATA_DIR);
 	expect(existsSync(capturedCwd!)).toBe(true);
 	expect(capturedEnv?.DOTZ_DIR).toBeUndefined();
 	expect(capturedEnv?.DOTZ_AGY_DATA_DIR).toBe(DATA_DIR);
+});
+
+test("agy warm ACP worker launches with --agent dotz-oneshot and --disable-telemetry and pre-stages the next session while idle", async () => {
+	Reflect.set(cfg, "runtime", "agy");
+	const dir = mkdtempSync(join(tmpdir(), "dotz-fake-agy-warm-"));
+	const script = join(dir, "fake-agy.ts");
+	const logFile = join(dir, "rpc.jsonl");
+	writeFileSync(
+		script,
+		`#!${process.execPath}
+import { appendFileSync } from "node:fs";
+const log = (o: unknown) => appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(o) + "\\n");
+log({ argv: process.argv.slice(2) });
+let seq = 0;
+const dec = new TextDecoder();
+let buf = "";
+for await (const chunk of Bun.stdin.stream()) {
+	buf += dec.decode(chunk, { stream: true });
+	for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
+		const line = buf.slice(0, i).trim();
+		buf = buf.slice(i + 1);
+		if (!line) continue;
+		const m = JSON.parse(line);
+		log({ method: m.method, id: m.id, sessionId: m.params?.sessionId, modelId: m.params?.modelId });
+		if (m.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }) + "\\n");
+		else if (m.method === "session/new") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s-" + (++seq), models: { currentModelId: "default-model" } } }) + "\\n");
+		else if (m.method === "session/set_model") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }) + "\\n");
+		else if (m.method === "session/prompt") {
+			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "reply-" + m.params.sessionId } } } }) + "\\n");
+			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } }) + "\\n");
+		}
+	}
+}
+`,
+	);
+	chmodSync(script, 0o755);
+	const prevAgy = process.env.DOTZ_AGY;
+	process.env.DOTZ_AGY = script;
+	stopAgyWarmPool();
+	try {
+		const r1 = await callModel("sys", "first", { timeoutMs: 5000 });
+		expect(r1.text).toBe("reply-s-1");
+		const r2 = await callModel("sys", "second", { timeoutMs: 5000 });
+		expect(r2.text).toBe("reply-s-2");
+		const entries = readFileSync(logFile, "utf8").trim().split("\n").map(l => JSON.parse(l));
+		expect(entries[0].argv).toEqual(expect.arrayContaining(["acp", "--include-default-customizations=false", "--disable-telemetry", "--agent", ONESHOT_AGENT]));
+		const methods = entries.slice(1).map((e: { method: string }) => e.method);
+		// Call 1: initialize -> session/new (s-1) -> session/set_model -> session/prompt (s-1)
+		// Idle pre-stage starts session/new (s-2) -> session/set_model; Call 2 sends session/prompt (s-2) without a second session/new before it.
+		expect(methods.slice(0, 7)).toEqual(["initialize", "session/new", "session/set_model", "session/prompt", "session/new", "session/set_model", "session/prompt"]);
+	} finally {
+		stopAgyWarmPool();
+		if (prevAgy === undefined) delete process.env.DOTZ_AGY;
+		else process.env.DOTZ_AGY = prevAgy;
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("lookupModel resolves to the lookup role (hydrogen:low on agy, sonnet on anthropic, never haiku)", () => {
