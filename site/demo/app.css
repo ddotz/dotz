@@ -47,7 +47,7 @@
 
   /* shape (Stitch v2): restrained corners separating containers (12/16) from controls (4/6/8/10) */
   --r-card: 12px; --r-sheet: 16px; --r-menu: 10px; --r-ctl: 8px; --r-seg: 6px; --r-seg-in: 4px; --r-pill: 9999px;
-  --edge: 24px; --frame-list-w: 320px; --frame-gap: var(--sp-5); --view-w: 1180px; --sheet-w: 480px; --lead-ind: calc(var(--row-px) + var(--sp-6) + var(--sp-3)); --back-x: calc(var(--sp-6) - var(--sp-15)); --back-w: calc(var(--sp-8) + var(--sp-05));
+  --edge: 24px; --frame-list-w: 288px; --frame-gap: var(--sp-5); --view-w: 1180px; --sheet-w: 480px; --lead-ind: calc(var(--row-px) + var(--sp-6) + var(--sp-3)); --back-x: calc(var(--sp-6) - var(--sp-15)); --back-w: calc(var(--sp-8) + var(--sp-05));
 
   /* heights: rows, menu items, controls and every button tier take their height here */
   --row-h: 44px; --row-py: 8px; --row-px: 16px;
@@ -122,7 +122,8 @@ code, pre { font-family: var(--mono); }
 .card, .list, .fs-card, .ccard, .cv-card, .ms-card, .pj-card, .fc-card, .hcb-card, .apps-card, .kk-draft, .kk-lp, .kk-chat, .kk-rooms, .mbox-reply, .tr-n, .rq, .sheet, .bm.rep, .bm.alert, .cv-side { --ff-fill: var(--layer); }
 dialog.dlg { --ff-fill: var(--ff-pop); }
 .fs-body.panel { --ff-fill: var(--card); }
-@media (max-width: 639px) { .fs-card, dialog.dlg.fs-card[open] { --ff-fill: var(--card); } .fs-body.panel { --ff-fill: var(--layer); } #v-chat { --ff-fill: var(--layer); } } /* a phone sheet is grey with white panels; the phone chat is white */
+@media (max-width: 1099px) { #v-chat:not(.cv-listing) { --ff-fill: var(--card); } }
+@media (max-width: 639px) { .fs-card, dialog.dlg.fs-card[open] { --ff-fill: var(--card); } .fs-body.panel { --ff-fill: var(--layer); } } /* a phone sheet is grey with white panels; mobile chat sits on --bg */
 svg.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 button:disabled { opacity: .4; cursor: default; pointer-events: none; }
 kbd { display: inline-block; flex: none; padding: 0 var(--sp-15); border: 1px solid var(--line-2); border-radius: 4px; background: var(--layer); color: var(--fg-3); font: 500 11px/16px var(--font); }
@@ -793,6 +794,24 @@ details.work[open] { padding: var(--sp-15) var(--sp-2) var(--sp-2); border-radiu
 @media (hover: hover) { .mfiles .fatt:hover { background: var(--hover); } }
 /* a session row on a fallback model: the model it runs and the 폴백 중 tag (08-home.js homeNowRow) */
 .srow .smodel { display: inline-flex; align-items: center; gap: var(--sp-15); margin-left: var(--sp-15); }
+
+/* Hide pure-unread indicators when dotz-hide-unread is enabled (keeps needs-reply, drafts, failures, checks visible) */
+body.hide-unread .tag.unread,
+body.hide-unread .mr-dot,
+body.hide-unread .mr-unread,
+body.hide-unread .hr .dot.un,
+body.hide-unread .fr.un .rc-src::before,
+body.hide-unread .mx-dot.un,
+body.hide-unread .mr-f[data-filter="unread"],
+body.hide-unread .kk-views .mr-f[data-view="unread"],
+body.hide-unread .nb:not(.warn):not(.err):not(.unreplied):not(.nnb):not(.nub):not(.drafted) { display: none !important; }
+body.hide-unread .cv-row.unread .cv-n,
+body.hide-unread .mr.unread .mr-who,
+body.hide-unread .mr.unread .mr-subj { font-weight: 500; }
+body.hide-unread .mr.mr-new .rc-src { color: var(--fg-2); }
+body.hide-unread .mr.mr-new .rc-title { color: var(--fg-2); font-weight: 400; }
+body.hide-unread #mon-tl > .bm.rc.mr.mr-new { background: transparent; }
+body.hide-unread .mr.unread { --mr-w: 400; }
 
 /* every file in a message carries its own download button (thumbnails: top-right corner, chips: right end) */
 .fitem { flex: none; display: flex; flex-direction: column; align-items: flex-start; max-width: 100%; }
@@ -1694,13 +1713,13 @@ textarea.hs-ta { resize: none; }
 /* ---------- 채팅 대화 카드 안의 차례 (proto .cv: 머리 -> todo -> 타임라인 -> 진행 줄 -> 확인 카드 -> 컴포저) ---------- */
 /* todo 스트립: 대화 카드 안, 타임라인 바로 위, 카드와 같은 회색 면 (proto .todo) */
 :is(#v-chat, .pane-chat) > .todo { background: var(--layer); }
-/* 타임라인 위아래 경계는 .kk-tl(17-kakao.css)과 같은 12px 마스크로 글자를 흐려요. 더 스크롤할 쪽에만 걸려요(edgeFade의 fade-t, fade-b).
+/* 타임라인 위아래 경계는 20px(--sp-5) 마스크로 글자를 부드럽게 흐려요. 더 스크롤할 쪽에만 걸려요(edgeFade의 fade-t, fade-b).
    맨 아래에서는 마지막 줄이 그대로 보이고, 맨 아래로 버튼과 입력창은 .timeline 밖이라 흐려지지 않아요. 03-base의 덮개 페이드는 여기서 꺼요.
    메일을 열면 .mtop이 맨 위에 붙어 있어서 위쪽은 흐리지 않아요. */
 :is(#v-chat, .pane-chat) .chatbox::before, :is(#v-chat, .pane-chat) .chatbox::after { content: none; transition: none; }
-:is(#v-chat, .pane-chat) .timeline { --edge-t: 0px; --edge-b: 0px; -webkit-mask-image: linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent); mask-image: linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent); }
-:is(#v-chat, .pane-chat) .chatbox.fade-t:not(:has(.mtop)) > .timeline { --edge-t: var(--sp-3); }
-:is(#v-chat, .pane-chat) .chatbox.fade-b > .timeline { --edge-b: var(--sp-3); }
+:is(#v-chat, .pane-chat) .timeline { --edge-t: 0px; --edge-b: 0px; padding-top: var(--sp-3); padding-bottom: var(--sp-4); -webkit-mask-image: linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent); mask-image: linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent); }
+:is(#v-chat, .pane-chat) .chatbox.fade-t:not(:has(.mtop)) > .timeline { --edge-t: var(--sp-5); }
+:is(#v-chat, .pane-chat) .chatbox.fade-b > .timeline { --edge-b: var(--sp-5); }
 
 /* ---------- 컴포저: 시제품 .cmp — [첨부 · 글 · 원형 전송] 회색 18px 상자 (모든 입력 줄의 공통 기반) ----------
    .sendrow 자체가 기반이에요: 채팅 입력줄(#send)과 메신저 방 입력줄(#kk-form) 같은 어떤 입력줄도 .sendrow 안에 [#c-attach(첨부, 선택) · textarea · .ib(보내기)]와
@@ -2278,15 +2297,14 @@ button.nt-x:active { background: var(--active); color: var(--fg); }
   /* 모니터링: 채팅과 같은 두 단 (docs/web-app-design.md 앱 틀). 왼쪽은 --frame-list-w의 목록(또는 앱의 패널), 오른쪽은 채팅 내용 상자까지 이어지는 내용이에요 */
   #v-monitoring { display: grid; width: 100%; max-width: none; column-gap: var(--frame-gap); grid-template-columns: var(--frame-list-w) minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
   #v-monitoring > * { grid-column: 2; }
-  #v-monitoring > .cv-side { grid-column: 1; grid-row: 1 / -1; min-height: 0; margin-bottom: var(--sp-4); padding: var(--sp-2); }
-  #v-monitoring:not(.app-two):not(.kk-on):not(.mx-on) > .cv-side { display: block; }
+  #v-monitoring > .cv-side { grid-column: 1; grid-row: 1 / -1; display: block; min-height: 0; margin-bottom: var(--sp-4); padding: var(--sp-2); }
   :root:has(#v-monitoring:not([hidden])) { --mbox-r: var(--edge); }   /* the mail column now ends at the frame's right margin, not at a centred page */
   #v-monitoring > .cv-head { grid-row: 1; display: flex; align-items: center; gap: var(--sp-3); min-width: 0; padding: 0 0 var(--sp-3); }
   #v-monitoring > .chatbox { grid-row: 4; }
   /* 채팅: 시제품의 두 단 (proto .chat2 = 340px 목록 + 대화 카드 하나). 카드는 ::before가 그려 머리·todo·타임라인·컴포저가 한 면 안에 있어요 */
   :is(#v-chat, .pane-chat) { --cv-w: var(--frame-list-w); position: relative; display: grid; max-width: none; column-gap: var(--frame-gap); grid-template-columns: var(--cv-w) minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; }
   #v-chat::before { content: ""; grid-column: 2; grid-row: 1 / -1; border-radius: var(--r-card); background: var(--card); }
-  #v-chat.mail-open { --cv-w: 272px; }   /* 메일 스레드 패널이 대화 옆에 서면 목록 단을 적당히 조절해 원문·목록 폭을 함께 지켜요 */
+  #v-chat.mail-open { --cv-w: 256px; }   /* 메일 스레드 패널이 대화 옆에 서면 목록 단을 적당히 조절해 원문·목록 폭을 함께 지켜요 */
   :is(#v-chat, .pane-chat) > * { grid-column: 2; position: relative; z-index: 1; }
   #v-chat > .cv-side { grid-column: 1; grid-row: 1 / -1; display: block; min-height: 0; margin-bottom: var(--sp-4); padding: 0; }
   :is(#v-chat, .pane-chat) > .cv-head { grid-row: 1; display: flex; align-items: center; gap: var(--sp-2); min-width: 0; padding: var(--sp-3) var(--sp-4); }
@@ -2385,8 +2403,18 @@ button.nt-x:active { background: var(--active); color: var(--fg); }
 .pr-row.pr-manage-btn { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); width: 100%; min-height: 40px; height: 40px; padding: 0 var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--fg); font: 500 var(--fs-body)/var(--lh-body) var(--font); }
 @media (hover: hover) { .pr-row.pr-manage-btn:hover { background: var(--hover); } }
 .pr-mchev { flex: none; width: 16px; height: 16px; color: var(--fg-3); }
-.pr-line { display: flex; align-items: center; gap: var(--sp-1); }
+.pr-line { display: flex; align-items: center; gap: var(--sp-1); padding-right: var(--sp-3); }
 .pr-line > .pr-row { flex: 1; min-width: 0; }
+.pr-line:has(> .pr-row.on) { background: var(--row-sel); }
+.pr-line > .pr-row.on { background: transparent; }
+@media (hover: hover) {
+  .pr-line:has(> .pr-row:not(.on, .off):hover) { background: var(--hover); }
+  .pr-line > .pr-row:not(.on):hover { background: transparent; }
+}
+.pr-line:has(> .pr-row:not(.off):active) { background: var(--active); }
+.pr-line > .pr-row:active { background: transparent; }
+.pr-line > .btn.tonal:is(.pr-desk, .pr-forget) { margin-right: 0; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+@media (hover: hover) { .pr-line > .btn.tonal:is(.pr-desk, .pr-forget):hover { border-color: var(--line-2); background: var(--card-hover); } }
 .pr-line .chev { flex: none; align-self: center; color: var(--fg-3); }
 
 /* Desktop anchored popover below #brand (Stitch v2 #gateway-menu) */
@@ -2397,6 +2425,8 @@ button.nt-x:active { background: var(--active); color: var(--fg); }
 .anch .pr-row { min-height: 44px; padding: var(--sp-2); border-radius: var(--r-ctl); gap: var(--sp-2); }
 .anch .pr-t { font: 500 var(--fs-body)/var(--lh-body) var(--font); }
 .anch .pr-row.on .pr-t { font-weight: 600; }
+.anch .pr-line { padding-right: var(--sp-2); border-radius: var(--r-ctl); }
+.anch .pr-line > .btn.tonal:is(.pr-desk, .pr-forget) { margin-right: 0; }
 .anch .pr-sep { height: 1px; margin: var(--sp-1); background: var(--line); }
 .anch .pr-row.pr-manage { min-height: 36px; padding: var(--sp-15) var(--sp-2); border-radius: var(--r-ctl); color: var(--fg-2); }
 .anch .pr-row.pr-manage .pr-t { font-weight: 500; color: var(--fg-2); }
@@ -2883,16 +2913,33 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 .rq-list > .rq-c + .rq-c { border-top: 0; }
 .rq-c { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--sp-4); }
 
-/* side-by-side original (left) + unfolded draft (right) for Quick Review and reply detail panes/sheets */
+/* horizontal 1-card-at-a-time deck in 답장 대기 (30-replies.js) */
+.rq-deck { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.rq-deck-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
+.rq-deck-nav { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+.rq-deck-btn { gap: var(--sp-1); }
+.rq-deck-btn .ic { width: 14px; height: 14px; }
+.rq-deck-info { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; padding: 0 var(--sp-1); }
+.rq-deck-pos { font: 600 var(--fs-body)/var(--lh-body) var(--font); color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rq-deck-app { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
+.rq-deck-mode { flex: none; margin-left: auto; }
+.rq-undo-bar { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.rq-undo-item { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
+.rq-undo-item .rq-send { margin-top: 0; }
+.rq-undo-who { color: var(--fg-2); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
+.rq-linkmail { margin-top: var(--sp-2); }
+
+/* side-by-side original (left) + unfolded draft (right) for Quick Review, Reply Queue, Mail and reply detail panes/sheets */
 .rq-split > .rq-hd { padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
 .rq-cmp { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); align-items: start; margin-top: var(--sp-3); }
-.rq-col-orig, .rq-col-draft { display: flex; flex-direction: column; min-width: 0; }
+.rq-col-orig, .rq-col-draft { display: flex; flex-direction: column; min-width: 0; overflow: visible; }
 .rq-col-lb { margin-bottom: var(--sp-15); color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; }
 .rq-col-orig .rq-og-wrap { margin-top: 0; }
+.rq-col-orig .rq-orig, .rq-col-orig .od-pane, .rq-col-orig .od-body, .rq-col-draft .rq-body, .rq-col-draft .dr-mailpart { max-height: none; overflow: visible; }
 .rq-col-draft > .ra-sub, .rq-col-draft > .dr-recv { margin-top: var(--sp-2); }
-@media (min-width: 1024px) {
+@media (min-width: 860px) {
   .fs-card.rq-sheet { width: min(1140px, calc(100% - 48px)); }
-  .rq-cmp { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: var(--sp-5); }
+  .rq-cmp { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: var(--sp-5); }
   .rq-col-orig { border-right: 1px solid var(--line); padding-right: var(--sp-5); }
   .rq-col-draft { position: sticky; top: 0; }
 }
@@ -3122,7 +3169,7 @@ dialog.dlg .rl-do > .sel { flex: 1 1 160px; width: auto; min-width: 0; }
 
 /* Assistant answers drawn by their shape (02-answer-shapes.js, prototype answers.css). Rows are the result card's .rc-row; this file only adds the card
    around them, a wider key and the phone stack. Every word is plain selectable text: a selection copies what it covers. */
-.ans-card { position: relative; min-width: 0; margin: var(--sp-3) 0; padding: var(--sp-4); border-radius: var(--r-card); background: var(--layer); }
+.ans-card { position: relative; min-width: 0; margin: var(--sp-3) 0; padding: var(--sp-4); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--layer); }
 .ans-card:first-child { margin-top: 0; }
 .ans-card:last-child { margin-bottom: 0; }
 .ans-lead { font-weight: 600; }
@@ -3167,6 +3214,13 @@ dialog.dlg .rl-do > .sel { flex: 1 1 160px; width: auto; min-width: 0; }
 .ans-files .fi-n { flex: 1; min-width: 0; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 400; }
 .ans-files .fi-m { flex: none; }
 .ans-files .fbox > .fatt + .fdl { top: 50%; right: 0; transform: translateY(-50%); }
+/* --bg 캔버스 위에 직접 놓이는 답변/파일 카드는 --card + 1px 테두리로 띄우고, 그 안의 아이콘/단계 타일은 --layer로 대비를 줘요 */
+:is(.sheet, #mon-tl) .ans-card { background: var(--card); }
+:is(.sheet, #mon-tl) .ans-files .fi-ic, :is(.sheet, #mon-tl) .ans-steps .rc-k { background: var(--layer); }
+@media (hover: hover) { :is(.sheet, #mon-tl) .ans-files .fbox > .fatt + .fdl:hover { background: var(--hover); } }
+:is(.sheet, #mon-tl) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-card { background: var(--layer); }
+:is(.sheet, #mon-tl) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-files .fi-ic,
+:is(.sheet, #mon-tl) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-steps .rc-k { background: var(--card); }
 .ans-ev { display: flex; flex-wrap: wrap; column-gap: var(--sp-3); margin-top: var(--sp-3); padding: 0 var(--sp-1); color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .ans-ev code { padding: 0; background: none; font-size: var(--fs-meta); }
 @container tlcol (max-width: 559.98px) {
@@ -3570,7 +3624,7 @@ a.dr-att:active { background: var(--active); }
 .kk-chat > .kk-box { flex: 1 0 min(400px, 52dvh); }
 #kk-chat > .kk-box { flex: 1 1 0; min-height: 0; }
 /* Messages leaving the list fade out at both edges instead of being cut; the padding keeps the first and last one clear of the fade at rest. */
-.kk-tl { flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: var(--sp-1) var(--sp-6) var(--sp-3); -webkit-mask-image: linear-gradient(transparent, #000 12px, #000 calc(100% - 12px), transparent); mask-image: linear-gradient(transparent, #000 12px, #000 calc(100% - 12px), transparent); }
+.kk-tl { flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: var(--sp-3) var(--sp-6) var(--sp-4); -webkit-mask-image: linear-gradient(transparent, #000 12px, #000 calc(100% - 12px), transparent); mask-image: linear-gradient(transparent, #000 12px, #000 calc(100% - 12px), transparent); }
 /* the chat window's column fills the main slot, with the insets of the general chat's timeline (.kk-tl) */
 .kk-in { display: flex; flex-direction: column; gap: var(--sp-1); width: 100%; min-width: 0; }
 .kk-in > .kk-note { margin: auto; color: var(--kk-time); }
@@ -3901,7 +3955,7 @@ textarea.as-in.as-ta { padding-top: var(--sp-15); padding-bottom: var(--sp-15); 
 /* the conversation: the card surface, a hairline under the head */
 .cm .kk-chat { background: var(--card); }
 .cm .kk-head { border-bottom: 1px solid var(--line); }
-.cm .kk-tl { padding: var(--sp-1) var(--sp-6) var(--sp-3); }
+.cm .kk-tl { padding: var(--sp-3) var(--sp-6) var(--sp-4); }
 .cm .kk-in { gap: 0; }
 .cm .kk-in > .kk-note { color: var(--fg-3); }
 /* a day is a quiet label with a hairline, not a dark pill */
@@ -3964,6 +4018,15 @@ textarea.as-in.as-ta { padding-top: var(--sp-15); padding-bottom: var(--sp-15); 
 .cm .kk-m.pend { margin-top: 0; }
 .cm .kk-st { color: var(--fg-3); }
 .cm .kk-m.pend.failed .kk-st { color: var(--err); }
+
+/* individual card mode for comments (default for Instagram, toggleable on any comment app) */
+.cm-mode { flex: none; margin-left: auto; }
+.cm-cfilter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); padding: var(--sp-2) 0 var(--sp-3); }
+.cm-deck { gap: var(--sp-3); padding-bottom: var(--sp-4); }
+.cm-deck-card { background: var(--bg); }
+.cm-card-orig-tx { color: var(--fg); font: 400 14px/22px var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cm-card-hint { color: var(--fg-3); font: 400 var(--fs-body)/var(--lh-body) var(--font); }
+.cm-undrafted .rq-acts { margin-top: var(--sp-3); }
 
 
 /* A lot piled up (web/js/30-monitoring.js monBar / monFeedNodes / monGroupNode): the view chips with their
@@ -4102,10 +4165,10 @@ textarea.as-in.as-ta { padding-top: var(--sp-15); padding-bottom: var(--sp-15); 
 .mbox-bar.on { gap: var(--sp-1); }
 .mbox-bar.on .mbox-n { margin-right: var(--sp-1); color: var(--fg); font-weight: 600; }
 .mbox-bar.on .mbox-b { padding: 0 var(--sp-2); }
-.mbox-b { display: inline-flex; align-items: center; gap: var(--sp-15); height: 32px; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-ctl); background: var(--layer); color: var(--fg); font: inherit; font-size: 13px; line-height: 20px; font-weight: 600; cursor: pointer; white-space: nowrap; }
-@media (hover: hover) { .mbox-b:hover:not(:disabled, .off) { background: var(--hover); } }
+.mbox-b { display: inline-flex; align-items: center; gap: var(--sp-15); height: 32px; padding: 0 var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg); font: inherit; font-size: 13px; line-height: 20px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+@media (hover: hover) { .mbox-b:hover:not(:disabled, .off) { border-color: var(--line-2); background: var(--card-hover); } }
 .mbox-b:disabled { opacity: .6; color: var(--accent); cursor: progress; }
-.mbox-b.off { opacity: .5; background: none; color: var(--fg-3); cursor: default; }
+.mbox-b.off { opacity: .5; border-color: transparent; background: none; color: var(--fg-3); cursor: default; }
 .mbox-b .ic { width: 16px; height: 16px; }
 .mbox-b.danger { color: var(--err); }   /* 삭제 keeps the destructive tone of the menus (.mi.danger) */
 .mbox-b.mbox-x { width: 32px; padding: 0; justify-content: center; margin-right: var(--sp-1); }
@@ -4165,8 +4228,9 @@ textarea.as-in.as-ta { padding-top: var(--sp-15); padding-bottom: var(--sp-15); 
 .mbox-fab-gap { flex: none; height: calc(var(--sp-12) + var(--sp-8)); }   /* the button's 56px and its 24px from the edge */
 .mbox-fab:hover { filter: brightness(1.06); }
 .mbox-fab .ic { width: 20px; height: 20px; }
-/* A phone keeps the button above the compact tab bar (web/css/01-tokens.css .side: a 46px row), not on top of its tabs. */
-@media (max-width: 639px) { .mbox-fab-gap { height: calc(var(--sp-12) + var(--sp-12) + var(--sp-8) + env(safe-area-inset-bottom)); } .mbox-fab { right: 16px; bottom: calc(72px + env(safe-area-inset-bottom)); width: 56px; height: 56px; padding: 0; } .mbox-fab-t { display: none; } }
+/* A phone and tablet up to 1023px keep the floating compose button clear of the bottom tab bar (22-shell.css); wide pill text stays visible from 640px. */
+@media (max-width: 1023px) { .mbox-fab-gap { height: calc(var(--sp-12) + var(--sp-12) + var(--sp-8) + env(safe-area-inset-bottom)); } .mbox-fab { bottom: calc(72px + env(safe-area-inset-bottom)); } }
+@media (max-width: 639px) { .mbox-fab { right: 16px; width: 56px; height: 56px; padding: 0; } .mbox-fab-t { display: none; } }
 
 /* 메일 쓰기 is a centered sheet on a wide screen (ui-spec 시트·대화창: 560px, 20px corners, --pop, --float), a full screen on a phone (editing); minimized it docks as a bar at the bottom right */
 .mbox-sheet { position: fixed; z-index: 60; inset: 0; margin: auto; display: flex; flex-direction: column; width: min(560px, calc(100% - 48px)); height: fit-content; max-height: min(86dvh, 820px); border-radius: 20px; background: var(--pop); color: var(--fg); box-shadow: var(--float); overflow: hidden; }
@@ -4242,7 +4306,7 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
   .mr-chk, .mbox-all { width: 18px; height: 18px; }
   #back, #as-bar, #as-more-bar { width: 32px; height: 32px; }
   .mbox-bar, .mbox-bar.on { gap: var(--sp-05); height: 44px; padding: 0 0 0 calc(var(--sp-2) + var(--sp-05)); }
-  .mbox-bar.on .mbox-b { position: relative; width: 36px; height: 44px; padding: 0; justify-content: center; border-radius: 18px; background: none; }
+  .mbox-bar.on .mbox-b { position: relative; width: 36px; height: 44px; padding: 0; justify-content: center; border: 0; border-radius: 18px; background: none; }
   .mbox-bar.on .mbox-b::after { content: ""; position: absolute; inset: 0 calc(var(--sp-1) * -1); }   /* six or seven icons share a 360px line: each draws 36px wide and is pressed over 44 */
   .mbox-bar.on .mbox-b .ic { width: 20px; height: 20px; }
   .mbox-bar.on .mbox-bt { display: none; }
@@ -4272,10 +4336,10 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
 #mon-tl > .mr .rc-hd .ib { width: 28px; height: 28px; margin: -3px calc(var(--sp-1) * -1); /* nudge: 28px button inside a 22px text line */ color: var(--fg-3); }
 #mon-tl > .mr .rc-hd .ib .ic { width: 16px; height: 16px; }
 @media (hover: hover) { #mon-tl > .mr .rc-hd .ib:hover { background: var(--active); color: var(--fg); } }
+@media (max-width: 639px) { #mon-tl > .mr .rc-hd .mr-draft { display: none; } }
 @media (pointer: coarse), (max-width: 639px) {
-  #mon-tl > .mr .rc-hd .mr-draft { display: none; }
   #mon-tl > .mr .rc-hd .ib { margin-inline: 0; }
-  #mon-tl > .mr .rc-hd .mr-mv + .ib { margin-left: calc(var(--sp-2) + var(--sp-05)); }
+  #mon-tl > .mr .rc-hd :is(.mr-draft, .mr-mv) + .ib { margin-left: calc(var(--sp-2) + var(--sp-05)); }
 }
 #mon-tl > .mr > .rc-title { flex: 1 1 0; min-width: 0; font-size: 15px; line-height: 22px; }
 #mon-tl > .mr > .mr-reply { flex: none; }
@@ -4284,16 +4348,25 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
 #mon-tl > .mr > .mr-pts li::before { content: none; }
 #mon-tl > .mr > .mr-pts li + li::before { content: " · "; position: static; width: auto; height: auto; background: none; color: var(--fg-3); }
 #mon-tl > .mr > :is(.mr-to, .mr-todo) { display: none; }
-@media (min-width: 1100px) {
-  /* the list uses the whole content area right of the app list (owner 2026-11-03, like Messenger or Instagram): the folder chips, the 메일 N개 row and the rows
-     start at one left line (the row's 16px, the select-all box on the row checkbox's x) and the extra width goes to the subject and the preview */
+@media (min-width: 640px) and (max-width: 899px) {
+  /* Fold unfolded portrait / tablet width: sender, badges, time & actions on row 1; subject + inline summary side by side on row 2 */
+  .mbox-bar { padding-left: calc(var(--sp-2) + var(--sp-05)); }
+  #mon-tl > .bm.rc.mr { padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-4); column-gap: var(--sp-2); row-gap: var(--sp-1); }
+  #mon-tl > .mr > .rc-hd { gap: var(--sp-2); }
+  #mon-tl > .mr .rc-hd > .mr-lead { margin-left: calc((var(--sp-2) + var(--sp-05)) * -1); }
+  #mon-tl > .mr > .rc-title:has(~ .mr-sum) { flex: 0 1 auto; max-width: 66%; }
+  #mon-tl > .mr > .mr-sum { flex: 1 1 0; min-width: 0; color: var(--fg-3); }
+  #mon-tl > .mr > .mr-sum::before { content: "- "; }
+}
+@media (min-width: 900px) {
+  /* Fold landscape & desktop: one compact horizontal row with full column alignment */
   .mbox-bar { padding-left: calc(var(--sp-2) + var(--sp-05)); }
   #mon-tl > .bm.rc.mr { flex-wrap: nowrap; column-gap: var(--sp-2); height: 48px; padding: 0 var(--sp-3) 0 var(--sp-4); }
   #mon-tl > .mr > .rc-hd { display: contents; }
   #mon-tl > .mr .rc-hd > * { order: 2; }
   #mon-tl > .mr .rc-hd > .mr-lead { order: 0; margin: 0 0 0 calc((var(--sp-2) + var(--sp-05)) * -1); }
   #mon-tl > .mr .rc-hd > .mr-lead::after { left: calc(var(--sp-15) * -1); top: calc(var(--sp-15) * -1); width: 48px; height: 48px; }
-  #mon-tl > .mr .rc-hd > .rc-src { order: 1; flex: 0 0 168px; }
+  #mon-tl > .mr .rc-hd > .rc-src { order: 1; flex: 0 0 144px; }
   #mon-tl > .mr > .rc-title { order: 3; flex: 0 1 auto; max-width: 50%; }
   #mon-tl > .mr > .mr-reply { order: 4; }
   #mon-tl > .mr > .mr-sum { order: 5; flex: 1 1 0; min-width: 0; color: var(--fg-3); }
@@ -4303,6 +4376,14 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
   #mon-tl > .mr .rc-hd > .mr-draft { order: 8; }
   #mon-tl > .mr .rc-hd > .mr-more { order: 9; }
 }
+@media (min-width: 1100px) { #mon-tl > .mr .rc-hd > .rc-src { flex-basis: 168px; } }
+
+.mr-search { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); height: var(--field-h); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-3); }
+.mr-search .ic { width: 16px; height: 16px; flex: none; }
+.mr-search-in { flex: 1; min-width: 0; height: 100%; padding: 0; background: transparent; color: var(--fg); }
+.mr-search-in:focus { box-shadow: none; }
+.mr-search:focus-within { border-color: var(--accent); box-shadow: var(--ff-ring); }
+.mr-search-x { flex: none; width: 24px; height: 24px; color: var(--fg-3); }
 
 /* ---------- a mail's people and its thread (web/js/30-mail-thread.js): 보낸 사람 / 받는 사람 / 참조, and the same-sender panel ---------- */
 .mhd { display: flex; flex-direction: column; gap: var(--sp-05); margin-top: var(--sp-3); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-ctl); background: var(--layer); color: var(--fg-2); font-size: 13px; line-height: 20px; }
@@ -4554,12 +4635,13 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
 .mx-exp.down { background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .mx-exp .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .mx-exp b { color: var(--fg); font-weight: 500; }
-.mx-exp .btn { flex: none; height: var(--btn-h-sm); background: var(--card); }
+.mx-exp .btn { flex: none; height: var(--btn-h-sm); border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+@media (hover: hover) { .mx-exp .btn:hover { border-color: var(--line-2); background: var(--card-hover); opacity: 1; } }
 
 /* the account chip of the app bar: only while the mail screen is open */
-.mx-acc { display: none; flex: none; align-items: center; gap: var(--sp-1); height: 28px; margin-right: var(--sp-1); padding: 0 var(--sp-2); border: 0; border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); font-weight: 500; white-space: nowrap; }
-@media (pointer: coarse), (max-width: 639px) { .mx-acc { position: relative; } .mx-acc::after { content: ""; position: absolute; inset: calc(var(--sp-2) * -1) 0; } }
-@media (hover: hover) { .mx-acc:hover { background: var(--card-hover); } }
+.mx-acc { display: none; flex: none; align-items: center; gap: var(--sp-1); height: 28px; margin-right: var(--sp-1); padding: 0 var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); font-weight: 500; white-space: nowrap; }
+@media (pointer: coarse), (max-width: 639px) { .mx-acc { position: relative; } .mx-acc::after { content: ""; position: absolute; inset: calc((var(--sp-2) + var(--sp-05)) * -1) 0; } }
+@media (hover: hover) { .mx-acc:hover { border-color: var(--line-2); background: var(--card-hover); color: var(--fg); } }
 .mx-acc .ic { width: 14px; height: 14px; }
 /* on a phone the bar also holds back, title, the app buttons, search, bell and usage: the chip gives way (its name ends in …) before the title is squeezed */
 @media (max-width: 639px) {
@@ -4586,18 +4668,16 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
 .mx-tf { display: flex; justify-content: flex-end; gap: var(--sp-1); margin-top: var(--sp-1); }
 .mx-tf .btn { height: var(--btn-h-sm); }
 
-@media (min-width: 1100px) {
-  /* the pane stands beside the scrolling list at the left edge: the app frame (.app-two, 20-monitoring.css) that the open mail keeps */
-  #mon-tl > .mx-tabs:not(.mr-place) { display: none; }
-  #v-monitoring.mx-on #mon-tl { padding-top: 0; }
-  /* 메일함 설정 and 메일함 추가 take the whole view */
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing):not(:has(> .kk.chat-open:not([hidden]))) { max-width: var(--view-w); grid-template-columns: minmax(0, 1fr); }
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing) > * { grid-column: 1; }
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing) > #mx-pane { display: none; }
+@media (min-width: 900px) {
   #mon-tl > .mr .rc-hd > .mr-mv { order: 9; }
   /* the sender gives its column to the account mark and the box name */
   #mon-tl > .mr .rc-hd > .rc-src:has(+ .mx-am, + .mx-bt) { flex-basis: 104px; }
   #mon-tl > .mr .rc-hd > .mx-bt { flex: none; max-width: 96px; }
+}
+@media (min-width: 1100px) {
+  /* the pane stands beside the scrolling list at the left edge: the app frame (.app-two, 20-monitoring.css) that the open mail keeps */
+  #mon-tl > .mx-tabs:not(.mr-place) { display: none; }
+  #v-monitoring.mx-on #mon-tl { padding-top: 0; }
 }
 /* beside the 340px app panel the list is 456px at 1100 and under 640px until 1280: the subject keeps its words. The box name (the pane already marks the box) and the preview go,
    the sender is narrower, and where a pointer hovers the row's icons wait for it and take the time's place; touch keeps them. */
@@ -4613,12 +4693,13 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
 }
 /* the list that failed to load: the sentence and its retry stand alone, nothing to filter yet */
 #mon-tl > .mx-fail ~ :is(.mx-tabs, .mr-filter, .mbox-bar, .empty) { display: none; }
+@media (max-width: 1023px) { .mx-teach { bottom: calc(72px + env(safe-area-inset-bottom)); } }
 @media (max-width: 639px) {
   .mx-bh .meta, .mx-setb span { display: none; }
   .mx-setb { width: var(--field-h); padding: 0; }
   .mx-note { align-items: flex-start; }
   .mr .mx-am + .mx-bt { display: none; }
-  .mx-teach { left: var(--sp-3); right: var(--sp-3); bottom: calc(72px + env(safe-area-inset-bottom)); width: auto; }
+  .mx-teach { left: var(--sp-3); right: var(--sp-3); width: auto; }
 }
 
 /* 모니터링 (web/js/30-monitoring.js): a monitor's wait drawn as a thin bar from its last run to its next, the result as a tag, the connection
@@ -4685,6 +4766,16 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
 .mon-continue { flex: none; }
 .mon-continue.btn.tonal { background: var(--card); }
 @media (hover: hover) { .mon-continue.btn.tonal:hover { background: var(--hover); } }
+.mon-chat-top .mon-actions .btn,
+#mon-tl > .mon-topcard .mon-actions .btn,
+#mon-head .mon-hdacts .btn.tonal,
+.mon-chat-top .mon-banner .btn.tonal { border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+@media (hover: hover) {
+  .mon-chat-top .mon-actions .btn:hover,
+  #mon-tl > .mon-topcard .mon-actions .btn:hover,
+  #mon-head .mon-hdacts .btn.tonal:hover,
+  .mon-chat-top .mon-banner .btn.tonal:hover { border-color: var(--line-2); background: var(--card-hover); opacity: 1; }
+}
 
 
 /* ---------- the monitoring list: the prototype's sections and rows (site/prototype/s-work.js #monitoring, proto.css .sec/.list/.li) ----------
@@ -4698,6 +4789,8 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
 :is(#mon-side, #chat-convo.mon-side) .mon-sec:first-child { margin-top: 0; }
 :is(#mon-side, #chat-convo.mon-side) .mon-grp { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); overflow: hidden; }
 :is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row { align-items: center; min-height: 48px; padding: var(--sp-2) var(--sp-4); gap: var(--sp-3); border-radius: 0; }
+:is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row:first-child { border-top-left-radius: var(--r-card); border-top-right-radius: var(--r-card); }
+:is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row:last-child { border-bottom-left-radius: var(--r-card); border-bottom-right-radius: var(--r-card); }
 /* the rule between rows is an inset line, not a border: a row is as tall first in its card as anywhere below it */
 :is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row + .cv-row { margin-top: 0; border-top: 0; box-shadow: inset 0 1px 0 var(--line); }
 @media (hover: hover) { :is(#mon-side, #chat-convo.mon-side) .cv-row:hover { background: var(--card-hover); } }
@@ -4730,33 +4823,26 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
   #v-monitoring > .as-pane > .as-card { --ff-fill: var(--layer); display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; border-radius: var(--r-card); background: var(--card); }
   #v-monitoring > .as-pane > .as-card:focus { outline: 0; }
   #v-monitoring > .as-pane .app-sw { max-width: none; }
-  /* the mail app's 메일함 설정 and 메일함 추가 keep the panel at the left and open in the right column (30-mailboxes.js keeps .mx-scr, not .app-two, there) */
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing):not(:has(> .kk.chat-open:not([hidden]))) { max-width: none; grid-template-columns: var(--frame-list-w) minmax(0, 1fr); }
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing) > * { grid-column: 2; }
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing) > #mx-pane { grid-column: 1; grid-row: 1 / -1; display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; margin-bottom: var(--sp-4); padding: 0; overflow: hidden auto; scrollbar-width: none; }
+  /* Unified desktop sidebar: #mon-side stays visible in column 1 across all Monitoring views; #mx-pane and populated #kk-rooms/#cm-rooms are hidden here (their sub-items render in #mon-side accordions), while empty-state cards (#kk-empty/#cm-empty/#dm-empty) render cleanly in column 2.
+     #v-chat.app-two keeps .app-side (#chat-convo) for an open mail conversation. */
+  #v-monitoring > #mx-pane, #v-monitoring > .kk > .kk-rooms:not(:has(#kk-empty, #cm-empty, #dm-empty)) { display: none !important; }
+  #v-monitoring > .kk > .kk-rooms:has(#kk-empty, #cm-empty, #dm-empty) { grid-column: 2; grid-row: 4; align-self: start; min-height: 0; margin-bottom: var(--sp-4); }
+  #v-monitoring > .kk:has(> .kk-rooms :is(#kk-empty, #cm-empty, #dm-empty)) > .kk-chat { display: none; }
   #v-monitoring.mx-on.mx-scr .mxs { max-width: none; margin: 0; }
   #v-chat > .mon-chat-top { grid-row: 3; }
-  /* The app frame (owner 2026-11-11): an app's own panel at the left edge, its content beside it - the way 채팅 stands. The view takes .app-two, its panel is the child with
-     .app-side (column 1, the whole height), and every other child is the main slot (column 2), so what opens in the main slot (a list, then one mail) changes nothing else.
-     The mail app uses it on #v-monitoring (the list) and on #v-chat (the open mail, whose side column is the same panel: mxTwo in 30-mailboxes.js). */
-  #v-monitoring.app-two, #v-chat.app-two { --app-side: var(--frame-list-w); }   /* the sizes of 채팅 and 프로젝트: 01-tokens.css --frame-list-w, --frame-gap */
+  #v-monitoring.app-two, #v-chat.app-two { --app-side: var(--frame-list-w); }
   #v-chat.app-two { --cv-w: var(--app-side); }
-  #v-monitoring.app-two:not(.cv-listing):not(:has(> .kk.chat-open:not([hidden]))) { max-width: none; margin: 0; column-gap: var(--frame-gap); grid-template-columns: var(--app-side) minmax(0, 1fr); }
-  #v-monitoring.app-two:not(.cv-listing) > * { grid-column: 2; }
-  :is(#v-monitoring, #v-chat).app-two > .app-side { grid-column: 1; grid-row: 1 / -1; display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; margin-bottom: var(--sp-4); padding: 0; border-radius: 0; background: none; overflow: hidden auto; scrollbar-width: none; }
+  #v-chat.app-two > .app-side { grid-column: 1; grid-row: 1 / -1; display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; margin-bottom: var(--sp-4); padding: 0; border-radius: 0; background: none; overflow: hidden auto; scrollbar-width: none; }
   body:has(:is(#v-monitoring, #v-chat).app-two:not([hidden])) { --mbox-r: var(--edge); }   /* the page runs to the right edge beside the panel: 20-mail-box.css --mbox-r */
-  /* Messenger and the comment apps (30-kakao.js, 30-monitoring-comments.js) use the same frame: .kk is only their wrapper, so its rooms (or posts, or Instagram's DMs) are the
-     panel and its chat is the main slot. Nothing open: the head card (#mon-head) over one quiet line to pick one; a room open: the chat takes the whole slot, with its own head. */
-  #v-monitoring.app-two.kk-on:not(.cv-listing):has(> .kk:not([hidden])) { max-width: none; margin: 0; column-gap: var(--frame-gap); grid-template-columns: var(--app-side) minmax(0, 1fr); }
-  #v-monitoring.app-two.kk-on > .kk:not([hidden]) { display: contents; }
-  #v-monitoring.app-two.kk-on > .kk > .kk-rooms { grid-column: 1; grid-row: 1 / -1; min-height: 0; margin-bottom: var(--sp-4); }
-  #v-monitoring.app-two.kk-on > .kk > .kk-chat { grid-column: 2; grid-row: 4; margin-bottom: var(--sp-4); }
-  #v-monitoring.app-two.kk-on > .kk.chat-open > .kk-chat { grid-row: 1 / -1; }
-  #v-monitoring.app-two.kk-on:has(> .kk.chat-open) > #mon-head { display: none; }
-  #v-monitoring.app-two.kk-on:not(.as-on) > .kk:not(.chat-open) > .kk-chat { display: flex; align-self: start; background: none; }
-  #v-monitoring.app-two.kk-on > .kk:not(.chat-open) > .kk-chat > :not(.kk-box) { display: none; }
-  #v-monitoring.app-two.kk-on > .kk:not(.chat-open) .kk-box { flex: none; min-height: 0; background: none; }
-  #v-monitoring.app-two.kk-on > .kk:not(.chat-open) .kk-in > .kk-note { color: var(--fg-3); }
+  /* Messenger and comment apps keep column 2 for #kk-chat / #cm-chat while #mon-side stays in column 1 */
+  #v-monitoring.kk-on > .kk:not([hidden]) { display: contents; }
+  #v-monitoring.kk-on > .kk > .kk-chat { grid-column: 2; grid-row: 4; margin-bottom: var(--sp-4); }
+  #v-monitoring.kk-on > .kk.chat-open > .kk-chat { grid-row: 1 / -1; }
+  #v-monitoring.kk-on:has(> .kk.chat-open) > #mon-head { display: none; }
+  #v-monitoring.kk-on:not(.as-on) > .kk:not(.chat-open) > .kk-chat { display: flex; align-self: start; background: none; }
+  #v-monitoring.kk-on > .kk:not(.chat-open) > .kk-chat > :not(.kk-box) { display: none; }
+  #v-monitoring.kk-on > .kk:not(.chat-open) .kk-box { flex: none; min-height: 0; background: none; }
+  #v-monitoring.kk-on > .kk:not(.chat-open) .kk-in > .kk-note { color: var(--fg-3); }
 }
 /* over a monitor's conversation: the wait, a down banner, 지금 확인 and 소식 */
 #v-chat > .mon-chat-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); min-width: 0; padding: var(--sp-1) var(--sp-4) var(--sp-2); border-bottom: 1px solid var(--line); }
@@ -4811,6 +4897,7 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
 .mon-l1 .nw-chg s { color: var(--fg-3); }
 .mon-l1 .nw-chg em { font-style: normal; font-weight: 600; color: var(--accent); }
 #mon-tl > .mon-chips { justify-content: flex-start; margin-top: var(--sp-2); }
+#mon-tl > .empty > .btn.tonal { border: 1px solid var(--line); background: var(--card); }
 /* the inner screens of 모니터링 on a phone (an app, a mail, a room) drop the usage ring from the app bar: the title keeps the room (31-conversations.js convChrome) */
 .appbar.mon-in .ustrip { display: none; }
 /* a phone inside a watch: the machine's name stands in the description line under the bar (monTopNodes), so the title does not carry it a second time */
@@ -5001,8 +5088,7 @@ body { display: flow-root; }
   .brand { display: inline-flex; flex: none; align-items: center; gap: var(--sp-15); width: auto; height: 32px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--fg); font: 600 var(--fs-body)/var(--lh-body) var(--font); letter-spacing: 0; text-align: left; }
   @media (hover: hover) { .brand:hover { background: var(--hover); } }
   .brand .logo { width: 16px; height: 16px; }
-  .crumb-sep { display: inline-flex; flex: none; align-items: center; color: var(--fg-3); }
-  .crumb-sep .ic { width: 16px; height: 16px; }
+  .crumb-sep { display: none; }
   /* 56px slim left icon rail under the top bar */
   .side { grid-column: 1; grid-row: 2; order: 0; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: var(--sp-2); width: var(--side-w); min-width: 0; min-height: 0; padding: var(--sp-2) 0 var(--sp-3); overflow-y: auto; border-top: 0; background: var(--bg); }
   .app > .main { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -5177,8 +5263,8 @@ body { display: flow-root; }
   .rq-hd2 .nsc-f { margin-top: calc(var(--sp-2) * -1); }
   .pl-chips { padding-block: var(--sp-2); margin-block: calc(var(--sp-2) * -1); }
   .mr-filter { padding-top: var(--sp-2); margin-top: calc(var(--sp-15) * -1); }
-  #kk-rooms .kk-views { padding: var(--sp-05) 0 calc(var(--sp-3) + var(--sp-05)); margin-bottom: calc(var(--sp-3) * -1); }
-  #kk-rooms .kk-lh { padding-bottom: var(--sp-3); }
+  #kk-rooms .kk-views { padding: var(--sp-05) 0; margin-bottom: 0; }
+  #kk-rooms .kk-lh { padding-bottom: var(--sp-2); }
   #kk-rooms .kk-views .mr-f::after, .kk-add-btn::after { top: 0; height: var(--btn-hit); transform: translateX(-50%); }
   #kk-rooms .kk-views .mr-f::after { top: calc(var(--sp-05) * -1); }
   .ct-body { padding-block: var(--sp-4); margin-block: calc(var(--sp-4) * -1); }
@@ -5307,7 +5393,7 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .sendrow:not(.ulw) { padding: var(--sp-15) var(--sp-2) var(--sp-15) var(--sp-3) !important; border: 1px solid var(--line) !important; border-radius: var(--r-card) !important; background: var(--bg) !important; }
 .sendrow:not(.ulw):focus-within { border-color: var(--line-2) !important; }
 .sendrow > .ib, .sendrow > .ib.pri { border-radius: var(--r-seg); }
-.sendrow:not(.has-att):has(textarea:placeholder-shown) > .ib.pri:not(.stop) { background: var(--layer); color: var(--fg-3); opacity: 1; pointer-events: none; }
+.sendrow:not(.has-att):has(textarea:placeholder-shown) > .ib.pri:not(.stop) { background: var(--layer); color: var(--fg-3); opacity: .4; pointer-events: none; }
 #cbar .cchip { border-radius: var(--r-seg-in); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 
 /* Subagent / background task summary cards inside chat stream */
@@ -5345,6 +5431,8 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .crv-att-size { flex: none; color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); font-variant-numeric: tabular-nums; }
 .crv-toast { padding: var(--sp-15) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--fg); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
 .crv-warn { padding: var(--sp-15) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--warn-ink); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
+.crv-undo { margin-bottom: var(--sp-2); }
+.crv-undo .rq-undo-item { padding: var(--sp-15) var(--sp-25); }
 .crv-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1); }
 .crv-tabs .ic { width: 14px; height: 14px; }
 .crv-panel { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
@@ -5353,6 +5441,10 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .crv-mk { flex: none; color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
 .crv-mv { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
 .crv-orig-box { margin: 0; padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--fg); font: 400 var(--fs-body)/var(--lh-body) var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+.crv-both { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.crv-sec { display: flex; flex-direction: column; gap: var(--sp-15); min-width: 0; }
+.crv-sec-lbl { color: var(--fg-3); font: 600 var(--fs-meta)/var(--lh-meta) var(--font); }
+.crv-sec-draft { padding-top: var(--sp-2); border-top: 1px solid var(--line); }
 .crv-acts { display: flex; flex-direction: column; gap: var(--sp-15); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
 .crv-act-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .crv-btn { width: 100%; min-width: 0; height: var(--btn-h); padding: 0 var(--sp-2); }
@@ -5375,8 +5467,8 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
   }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane)::before { content: ""; grid-column: 1; grid-row: 1 / -1; justify-self: end; width: 1px; border-radius: 0; background: var(--line); pointer-events: none; z-index: 2; }
   #v-chat.crv-has:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane):not(.pv-on) {
-    --cv-w: 288px;
-    grid-template-columns: var(--cv-w) minmax(0, 1fr) 340px;
+    --cv-w: 260px;
+    grid-template-columns: var(--cv-w) minmax(0, 1fr) 360px;
   }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo {
     position: absolute;
@@ -5407,7 +5499,7 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
   #chat-review-pane {
     position: absolute;
     inset: 0 0 0 auto;
-    width: 340px;
+    width: 360px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -5420,9 +5512,9 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
   }
 }
 @media (min-width: 1440px) {
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: 356px; }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) { --cv-w: 356px; }
-  #v-chat.crv-has:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane):not(.pv-on) { --cv-w: var(--frame-list-w); }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: 296px; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) { --cv-w: 296px; }
+  #v-chat.crv-has:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane):not(.pv-on) { --cv-w: 260px; }
   #v-chat.pv-on:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) {
     grid-template-columns: var(--cv-w) minmax(0, 1fr) var(--pv-w);
   }
@@ -5438,8 +5530,32 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 @media (max-width: 1099px) {
   #chat-review-pane { display: none !important; }
   #v-chat:not(.cv-listing) { height: 100%; margin: 0; border-radius: 0; background: var(--bg); }
+  #v-chat:not(.cv-listing) > .pv-seg { padding-inline: var(--sp-2); background: var(--bg); box-shadow: inset 0 -1px 0 var(--line); -webkit-mask-image: none; mask-image: none; }
+  #v-chat:not(.cv-listing):has(> .pv-seg[hidden]):has(> .mon-chat-top[hidden]):has(> .todo[hidden]) > .chatbox { border-top: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) > .todo { background: var(--card); border: 1px solid var(--line); }
   #v-chat:not(.cv-listing) .cv-task { background: var(--card); }
-  #v-chat:not(.cv-listing) > .composer { background: var(--card); border-top: 1px solid var(--line); padding: var(--sp-2) var(--sp-4) var(--sp-3); }
+  #v-chat:not(.cv-listing) .ub { background: var(--row-sel); }
+  #v-chat:not(.cv-listing) .ans-card { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .ans-files .fi-ic, #v-chat:not(.cv-listing) .ans-steps .rc-k { background: var(--layer); }
+  #v-chat:not(.cv-listing) .mfiles:not(.ans-files) .fatt { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .mfiles:not(.ans-files) .fatt .fi-ic { background: var(--layer); }
+  #v-chat:not(.cv-listing) :is(.hcb-card, .sn, .bm.pmc > .ccard, .tl-in > .bm.rep, .tl-in > .bm.alert, .tl-in > .ccard) { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .hcb-chip { background: var(--layer); }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) :is(.md > pre, .md blockquote, .md .tbl, .md .cb) { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .md .tbl { overflow: hidden; }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .more pre { background: var(--card) !important; border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) details > summary { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .md :not(pre) > code:not(.path) { background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-card { background: var(--layer); }
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-files .fi-ic,
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-steps .rc-k { background: var(--card); }
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .mfiles:not(.ans-files) .fatt { background: var(--layer); }
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .mfiles:not(.ans-files) .fatt .fi-ic { background: var(--card); }
+  #v-chat:not(.cv-listing) .bm.pmc > .ccard .md :not(pre) > code:not(.path) { background: var(--layer); box-shadow: none; }
+  #v-chat:not(.cv-listing) #composer > .dcard { background: var(--card); border: 1px solid var(--line); --ff-fill: var(--layer); }
+  #v-chat:not(.cv-listing) .qline { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) > .composer { background: var(--bg); border-top: 0; padding: var(--sp-1) var(--sp-4) var(--sp-3); }
+  #v-chat:not(.cv-listing) > .composer .sendrow:not(.ulw) { background: var(--card) !important; }
   #v-chat.crv-has:not(.cv-listing) > .composer { border-top: 0; padding: 0; }
   #v-chat.crv-has:not(.cv-listing) > .composer > #send { margin: var(--sp-2) var(--sp-4) var(--sp-3); }
   #v-chat.crv-has:not(.cv-listing) > .composer > :is(.runstate, .pausenote, .relaynote, #dcard) { margin-inline: var(--sp-4); }
@@ -5480,11 +5596,60 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
   #v-chat.cv-listing #chat-convo .cv-row .cv-p { margin-top: var(--sp-05); color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
 }
 
-/* Stitch v2 Connections (#v-monitoring): segmented filter, gateway/channel rows, mobile attention card, and gateway relay detail card. */
-.cn-top { display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); min-width: 0; }
-.cn-tabs { width: 100%; }
-.cn-tabs .cn-tab-warn { color: var(--warn-ink); }
-.cn-tabs .cn-tab-warn.on { color: var(--warn-ink); }
+/* Stitch v2 Connections (#v-monitoring): channel/monitor tab switcher, unified accordion sidebar, attention cards, unread toggle & messenger rows. */
+.cn-top { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); min-width: 0; }
+.cn-bot { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3); min-width: 0; }
+.cn-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+.cn-seg > button { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-15); min-width: 0; }
+.cn-tab-badge { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-tag); line-height: var(--lh-tag); font-weight: 600; font-variant-numeric: tabular-nums; }
+.cn-tab-badge.err { color: var(--err); }
+.cn-tab-badge.warn { color: var(--warn-ink); }
+.cn-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); }
+.cn-unread-tog { display: inline-flex; align-items: center; gap: var(--sp-15); height: var(--chip-h); padding: 0 var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 500; }
+.cn-unread-tog .ic { width: 14px; height: 14px; flex: none; }
+.cn-unread-tog.on { border-color: var(--accent); background: var(--row-sel); color: var(--fg); font-weight: 600; }
+@media (hover: hover) { .cn-unread-tog:hover { background: var(--hover); color: var(--fg); } }
+
+/* Unified desktop accordion inside #mon-side */
+#mon-side .mon-grp > .cv-row.mon-acc-hd::after { content: none; }
+#mon-side .mon-acc-tog { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--sp-6); height: var(--sp-6); margin-right: calc(var(--sp-1) * -1); border-radius: var(--r-seg); color: var(--fg-3); }
+@media (hover: hover) { #mon-side .mon-acc-tog:hover { background: var(--hover); color: var(--fg); } }
+#mon-side .mon-acc-tog .chev { width: 14px; height: 14px; transform: none; transition: transform var(--m-fast) var(--m-ease); }
+#mon-side .cv-row.mon-acc-hd[aria-expanded="true"] .mon-acc-tog .chev { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { #mon-side .mon-acc-tog .chev { transition: none; } }
+
+#mon-side .mon-acc-body { display: flex; flex-direction: column; gap: var(--sp-15); min-width: 0; padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4); background: color-mix(in srgb, var(--layer) 40%, var(--card)); box-shadow: inset 0 1px 0 var(--line); }
+#mon-side .mon-acc-body + .cv-row { box-shadow: inset 0 1px 0 var(--line); }
+#mon-side .mon-acc-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-15); min-width: 0; }
+#mon-side .mon-acc-pills, #mon-side .mon-acc-tabs, #mon-side .mon-acc-filter { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1); min-width: 0; }
+#mon-side .mon-acc-body .mr-f { height: var(--chip-h); min-height: var(--chip-h); padding: 0 var(--sp-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+#mon-side .mon-acc-add-btn { flex: none; height: var(--chip-h); min-height: var(--chip-h); gap: var(--sp-1); padding: 0 var(--sp-2); font-size: var(--fs-meta); }
+#mon-side .mon-acc-add-btn .ic { width: 14px; height: 14px; }
+#mon-side .mon-acc-search { height: var(--ctl-h); padding: 0 var(--sp-2); border-radius: var(--r-ctl); background: var(--card); border: 1px solid var(--line); }
+#mon-side .mon-acc-search .ic { width: 14px; height: 14px; }
+#mon-side .mon-acc-q { width: 100%; min-width: 0; border: 0; background: transparent; color: var(--fg); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); outline: 0; }
+#mon-side .mon-acc-list { display: flex; flex-direction: column; gap: var(--sp-05); min-width: 0; }
+
+#mon-side .mon-acc-item { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-width: 0; min-height: var(--btn-h); padding: var(--sp-15) var(--sp-2); border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--fg); text-align: left; }
+@media (hover: hover) { #mon-side .mon-acc-item:hover { background: var(--hover); } }
+#mon-side .mon-acc-item.on { background: var(--row-sel); }
+@media (hover: hover) { #mon-side .mon-acc-item.on:hover { background: var(--row-sel); } }
+#mon-side .mon-acc-item.mx-pr + .mx-pr { box-shadow: none; }
+#mon-side .mon-acc-item.mx-pr .av { width: var(--sp-6); height: var(--sp-6); border-radius: 50%; }
+#mon-side .mon-acc-item.mx-pr .av .ic { width: 14px; height: 14px; }
+#mon-side .mon-acc-item.mx-pr .hd { font-size: var(--fs-body); line-height: var(--lh-sec); }
+#mon-side .mon-acc-item.on .hd, #mon-side .mon-acc-item.on .mon-acc-t, #mon-side .mon-acc-item.unread .mon-acc-t { font-weight: 600; }
+#mon-side .mon-acc-item .kk-av { width: var(--sp-6); height: var(--sp-6); font-size: var(--fs-meta); }
+#mon-side .mon-acc-b { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#mon-side .mon-acc-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 var(--fs-body)/var(--lh-sec) var(--font); color: var(--fg); }
+#mon-side .mon-acc-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--fs-meta)/var(--lh-meta) var(--font); color: var(--fg-3); }
+#mon-side .mon-acc-end { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); }
+#mon-side .mon-acc-end .nb { min-width: 18px; height: 18px; border-radius: var(--r-pill); font-size: var(--fs-tag); line-height: var(--lh-tag); }
+#mon-side .mon-acc-more, #mon-side .mon-acc-add { width: 100%; justify-content: flex-start; height: var(--btn-h-row); min-height: var(--btn-h-row); padding: 0 var(--sp-2); font-size: var(--fs-meta); }
+#mon-side .mon-acc-note { padding: var(--sp-2); color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
+@media (max-width: 1099px) {
+  #mon-side .mon-acc-body, #mon-side .mon-acc-tog { display: none; }
+}
 
 .cn-card { min-width: 0; }
 .cn-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); width: 100%; min-width: 0; min-height: var(--row-h); padding: var(--sp-3) var(--sp-4); border: 0; background: transparent; color: inherit; text-align: left; }
@@ -5582,6 +5747,14 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .hub-tabs { grid-area: tabs; }
 .hub-list { grid-area: list; }
 .hub-detail { grid-area: detail; display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-4); }
+.hub-undo { grid-area: undo; margin-bottom: 0; }
+.hub.has-undo {
+  grid-template-areas:
+    "undo"
+    "tabs"
+    "detail"
+    "list";
+}
 .hub-list:empty { display: none; }
 
 /* Segmented tabs: exact card width on both desktop (320px left column) and mobile (full width) */
@@ -5662,8 +5835,19 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .hub-col-lbl { font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; color: var(--fg-3); }
 .hub-orig-lbl { display: none; }
 .hub-orig-body { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-body); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hub-orig-post { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-15); padding: var(--sp-15) var(--sp-2); border-radius: var(--r-seg); background: var(--bg); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.hub-orig-post-k { flex: none; font-weight: 600; color: var(--fg-3); }
+.hub-orig-post-v { min-width: 0; font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
 .hub-orig-pref { font-weight: 600; color: var(--fg-3); }
 .hub-draft-body { font-size: var(--fs-chat); line-height: var(--lh-chat); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hub-linked-mail { display: flex; flex-direction: column; gap: var(--sp-15); margin-top: var(--sp-1); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); min-width: 0; }
+.hub-linked-hd { display: flex; align-items: center; gap: var(--sp-15); color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; }
+.hub-linked-hd .ic { width: 14px; height: 14px; color: var(--accent); }
+.hub-linked-meta { display: flex; flex-direction: column; gap: var(--sp-05); padding-bottom: var(--sp-15); border-bottom: 1px solid var(--line); }
+.hub-linked-row { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.hub-linked-k { flex: none; color: var(--fg-3); }
+.hub-linked-v { min-width: 0; color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
+.hub-linked-body { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Inline Draft Editor */
 .hub-editor {
@@ -5810,6 +5994,7 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 
 /* Empty hub detail fills width cleanly */
 .hub.hub-single { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tabs" "detail"; }
+.hub.hub-single.has-undo { grid-template-areas: "undo" "tabs" "detail"; }
 .hub-detail.empty { align-items: center; justify-content: center; gap: var(--sp-2); padding: var(--sp-8) var(--sp-4); }
 
 /* Mobile (< 1024px): featured top card shows active item; queue below shows remaining rows with chevrons */
@@ -5835,6 +6020,14 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
     grid-template-columns: 320px minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas:
+      "tabs detail"
+      "list detail";
+  }
+  .hub.has-undo,
+  .hub.hub-single.has-undo {
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "undo undo"
       "tabs detail"
       "list detail";
   }
@@ -5872,7 +6065,7 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 }
 
 @media (min-width: 1280px) {
-  .hub, .hub.hub-single { grid-template-columns: 360px minmax(0, 1fr); }
+  .hub, .hub.hub-single { grid-template-columns: 330px minmax(0, 1fr); }
 }
 
 /* Harmonize existing .hneeds card with Stitch v2 crisp 1px borders */

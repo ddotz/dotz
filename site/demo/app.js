@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "fc1dc08186e4";
+const WEB_BUILD = "90a9c5473382";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -475,6 +475,25 @@ if (typeof document !== "undefined" && document.body && typeof MutationObserver 
 }
 // localStorage.setItem that never throws (storage full or blocked): the value is lost, the page goes on.
 const lsSet = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
+// Hide pure-unread indicators across monitoring/mail/comments/chat while keeping needs-reply, drafts, failures and checks visible.
+const HIDE_UNREAD_KEY = "dotz-hide-unread";
+function hideUnreadOn() {
+  try { return localStorage.getItem(HIDE_UNREAD_KEY) === "1"; } catch { return false; }
+}
+function applyHideUnread() {
+  if (typeof document !== "undefined" && document.body) document.body.classList.toggle("hide-unread", hideUnreadOn());
+}
+function setHideUnread(on) {
+  lsSet(HIDE_UNREAD_KEY, on ? "1" : "0");
+  applyHideUnread();
+  if (typeof monDirty === "function") monDirty(true);
+  if (typeof homeSoon === "function") homeSoon();
+  if (typeof convRepaint === "function") convRepaint();
+  if (typeof paintAttn === "function") paintAttn();
+  if (typeof cmRoomsSig === "function") cmRoomsSig("");
+  if (typeof current !== "undefined" && current === "settings" && typeof renderSettings === "function") renderSettings();
+}
+applyHideUnread();
 
 // web.access = "cloudflare": the gateway answers an unpaired browser with 403 and X-Dotz-Pair (hub/devices.ts); the app then goes to the pairing page.
 const pairGate = (status, pair) => {
@@ -3056,7 +3075,6 @@ const themeNext = () => themeIs() === "dark" ? TX("base.theme.light") : TX("base
 function toggleTheme() { dotzTheme.toggle(); if (current === "settings") renderSettings(); }
 window.addEventListener("dotz-theme", () => { if (current === "settings") renderSettings(); });
 $("#cmdk").append(icon("search"), el("span", { class: "tx", text: TX("base.command") }), el("kbd", { text: isMac ? "⌘K" : "Ctrl K" }));
-if ($("#crumb-sep")) $("#crumb-sep").append(icon("chev"));
 const setBrand = () => { $("#brand-name").textContent = relayBrand(); paintAttn(); };
 $("#send-btn").append(icon("send"));
 $("#back").append(icon("back"), el("span", { class: "bk-l", text: titles.monitoring }));
@@ -3931,8 +3949,8 @@ const HUB = {
   filter: "all", selectedId: "", editingId: "", draftText: "", draftHash: "",
   pickedOpt: null, pickedFor: "", customText: "", detailText: "", fieldVals: [],
   busyId: "", toastMsg: "", toastTimer: 0,
-  swapping: false, swapTimer: 0, origLoaded: new Set(), drfLoaded: new Set(),
-  deferred: new Map(), removedAtts: new Set(),
+  swapping: false, swapTimer: 0, origLoaded: new Set(), drfLoaded: new Map(), drfPending: new Map(),
+  deferred: new Map(), removedAtts: new Set(), stage: null,
 };
 
 function hubShowToast(msg) {
@@ -3945,22 +3963,28 @@ function hubShowToast(msg) {
 
 const hubTimeText = at => (!at ? "" : typeof rqWhen === "function" ? rqWhen(at) : typeof homeAgo === "function" ? homeAgo(at) : "");
 
-function hubAttsOf(item) {
-  const ref = item && item.ref, local = item && !item.pc && (item.kind === "mail" || item.kind === "webmail");
-  const st = ref && typeof DRF !== "undefined" ? DRF.st[ref] : null;
-  if (local && ref && !st && !HUB.drfLoaded.has(ref) && typeof drfLoad === "function") {
-    HUB.drfLoaded.add(ref);
-    drfLoad(ref).then(() => hubRepaint(false), () => {});
+function hubAttsOf(item, mailObj, localForce) {
+  const obj = mailObj || (item && item.draft), ref = mailObj ? mailObj.ref : item && item.ref;
+  const local = localForce !== undefined ? localForce : item && !item.pc && (item.kind === "mail" || item.kind === "webmail");
+  const hash = (item && item.draft && item.draft.hash) || "1", st = ref && typeof DRF !== "undefined" ? DRF.st[ref] : null;
+  if (local && ref && (!st || HUB.drfLoaded.get(ref) !== hash) && HUB.drfPending.get(ref) !== hash && typeof drfLoad === "function") {
+    if (typeof drSeen === "function" && item && item.draft && item.draft.hash) drSeen(ref, item.draft.hash);
+    HUB.drfLoaded.set(ref, hash);
+    HUB.drfPending.set(ref, hash);
+    drfLoad(ref).finally(() => { if (HUB.drfPending.get(ref) === hash) HUB.drfPending.delete(ref); }).then(() => hubRepaint(false), () => {});
   }
-  const raw = st && !st.failed && st.tracked !== false && Array.isArray(st.files)
-    ? st.files : Array.isArray(item && item.draft && item.draft.attachments) ? item.draft.attachments : [];
-  return raw.map((f, at) => ({ ...f, at, key: `${at}:${f.name || ""}` }));
+  const st2 = ref && typeof DRF !== "undefined" ? DRF.st[ref] : null;
+  const raw = st2 && !st2.failed && st2.tracked !== false && Array.isArray(st2.files)
+    ? st2.files : Array.isArray(obj && obj.attachments) ? obj.attachments : [];
+  return raw.map((f, at) => ({ ...f, at, key: `${mailObj ? "lm:" : ""}${at}:${f.name || ""}` }));
 }
 
 function hubCollectApprovals() {
   const out = [], seen = new Set();
   const push = it => {
     if (!it || !it.ref || !it.draft) return;
+    const st = it.send && it.send.state, slow = !!(it.send && it.send.slow);
+    if (st === "undo" || (st === "queued" && !slow) || st === "sending" || st === "sent") return;
     const key = `${it.pc ? it.pc.url : ""}|${it.ref}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -3968,7 +3992,7 @@ function hubCollectApprovals() {
     const who = (it.original && (rqWho(it.original.who) || it.original.who)) || rqRcptName(it.draft.to) || channel;
     const subj = String(it.draft.subject || "").replace(/^Re:\s*/i, "").trim(), atts = hubAttsOf(it);
     const sendSt = it.send && (it.send.state === "failed" || it.send.state === "unsure") ? it.send.state : "";
-    const sendTag = sendSt === "failed" ? TX("reply.q.st.failed") : sendSt === "unsure" ? TX("reply.q.st.unsure") : "";
+    const sendTag = sendSt === "failed" ? TX("reply.q.st.failed") : sendSt === "unsure" ? TX("reply.q.st.unsure") : slow ? TX("reply.slow") : "";
     out.push({
       id: `ap:${key}`, kind: "approval", item: it, at: it.at || 0, who, channel, atts, sendSt,
       title: TX("decision.rq.reply_to", { who }),
@@ -3981,7 +4005,7 @@ function hubCollectApprovals() {
     for (const it of raItems("waiting")) push(it);
     for (const it of raItems()) if (Array.isArray(it.can && it.can.sends) && it.can.sends.includes("send-mail") && !(it.send && it.send.state === "sent")) push(it);
   }
-  if (typeof rqRows === "function") for (const r of rqRows()) if (r && r.state !== "sent" && r.it && r.it.draft) push(r.it);
+  if (typeof rqRows === "function") for (const r of rqRows()) if (r && r.state !== "sent" && r.state !== "sending" && r.state !== "leaving" && r.it && r.it.draft) push(r.it);
   return out.sort((a, b) => (HUB.deferred.get(a.id) || 0) - (HUB.deferred.get(b.id) || 0) || (b.at || 0) - (a.at || 0));
 }
 
@@ -4065,30 +4089,21 @@ function hubCollectQuestions() {
 function hubCollectAlerts(seenN) {
   if (typeof hcRecent !== "function" || typeof hcFyi !== "function") return [];
   return hcRecent(hcFyi).filter(n => !seenN.has(String(n.id))).map(n => {
-    const title = hcLine(n), parts = ntParts(n);
-    const src = ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : TX("common.alerts"));
-    return {
-      id: `al:${n.id}`, kind: "alert", notice: n, at: ntAt(n), tone: n.tone || "", title, rowTitle: title,
-      rowSub: [TX("home.hub.kind_alert"), src].filter(Boolean).join(" · "),
-      meta: [src, ntWhen(n)].filter(Boolean).join(" · "), body: parts.rest || ntPlain(n.text) || "",
-    };
+    const title = hcLine(n), parts = ntParts(n), src = ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : TX("common.alerts"));
+    return { id: `al:${n.id}`, kind: "alert", notice: n, at: ntAt(n), tone: n.tone || "", title, rowTitle: title, rowSub: [TX("home.hub.kind_alert"), src].filter(Boolean).join(" · "), meta: [src, ntWhen(n)].filter(Boolean).join(" · "), body: parts.rest || ntPlain(n.text) || "" };
   });
 }
 
 function hubCollect() {
-  const approvals = hubCollectApprovals(), { items: questions, seenN } = hubCollectQuestions(), alerts = hubCollectAlerts(seenN);
-  const primary = [...approvals, ...questions];
+  const approvals = hubCollectApprovals(), { items: questions, seenN } = hubCollectQuestions(), alerts = hubCollectAlerts(seenN), primary = [...approvals, ...questions];
   return { approvals, questions, alerts, primary, all: primary.length ? primary : alerts };
 }
 
 function hubVisible(q) {
   const list = HUB.filter === "approval" ? q.approvals : HUB.filter === "question" ? q.questions : HUB.filter === "alert" ? q.alerts : q.all;
   const active = list.find(e => e.id === HUB.selectedId) || list[0] || null;
-  if (active && HUB.selectedId !== active.id) {
-    HUB.selectedId = active.id;
-    if (HUB.editingId && HUB.editingId !== active.id) { HUB.editingId = ""; HUB.removedAtts.clear(); }
-  }
-  if (!active) { HUB.selectedId = ""; HUB.editingId = ""; HUB.removedAtts.clear(); }
+  if (active && HUB.selectedId !== active.id) { HUB.selectedId = active.id; if (HUB.editingId && HUB.editingId !== active.id) hubResetEdit(); }
+  if (!active) { HUB.selectedId = ""; hubResetEdit(); }
   const pool = active ? (active.kind === "approval" ? q.approvals : active.kind === "question" ? q.questions : q.alerts) : [];
   return { list, active, idx: active ? Math.max(0, pool.findIndex(e => e.id === active.id)) + 1 : 0, total: pool.length };
 }
@@ -4120,14 +4135,15 @@ function hubSelect(id) {
   HUB.swapping = true;
   if (detail) detail.classList.add("is-swapping");
   HUB.swapTimer = setTimeout(() => {
-    HUB.selectedId = id; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = []; HUB.swapping = false;
+    HUB.selectedId = id; hubResetEdit(); HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = []; HUB.swapping = false;
     hubRepaint(true);
   }, 90);
 }
 
+const hubResetEdit = () => { HUB.editingId = ""; HUB.removedAtts.clear(); HUB.stage = null; };
 function hubSetFilter(next) {
   if (HUB.filter === next) return;
-  HUB.filter = next; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.selectedId = ""; HUB.detailText = ""; HUB.fieldVals = [];
+  HUB.filter = next; hubResetEdit(); HUB.selectedId = ""; HUB.detailText = ""; HUB.fieldVals = [];
   hubRepaint(true);
 }
 
@@ -4135,7 +4151,7 @@ function hubAdvance(curId, msg) {
   if (msg) hubShowToast(msg);
   const v = hubVisible(hubCollect()), curIdx = v.list.findIndex(e => e.id === curId);
   const next = curIdx >= 0 && v.list.length > 1 ? v.list[(curIdx + 1) % v.list.length] : v.list[0];
-  HUB.selectedId = next ? next.id : ""; HUB.editingId = ""; HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = []; HUB.removedAtts.clear();
+  HUB.selectedId = next ? next.id : ""; hubResetEdit(); HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = [];
   if (typeof renderHomeNow === "function") renderHomeNow(); else hubRepaint(true);
 }
 
@@ -4153,14 +4169,22 @@ function hubToastFail(ref) {
   if (f && f.text) toast(f.why ? `${f.text} · ${f.why}` : f.text, true);
 }
 
+function hubAfterSend(entry, item, msg) {
+  if (typeof raUndoToast === "function") raUndoToast(item, msg || TX("home.hub.toast_sent"));
+  hubAdvance(entry.id, msg);
+}
+
+async function hubSendArgs(item, extra = {}) {
+  if (typeof raNeedsConfirm === "function" && !raNeedsConfirm(item, extra)) return extra;
+  const fn = () => (typeof raSendArgs === "function" ? raSendArgs(item, extra) : Promise.resolve(extra));
+  return typeof raConfirm === "function" ? raConfirm(item.ref, fn) : fn();
+}
 async function hubSendApproval(entry, item) {
-  let asIs = false;
-  if (Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length) {
-    if (!await rqAsIsAsk(item.draft)) return;
-    asIs = true;
-  }
+  if (HUB.busyId) return;
+  const args = await hubSendArgs(item);
+  if (!args) return;
   await hubRunBusy(entry.id, async () => {
-    if (await raAct(item, "send", asIs ? { asIs: true } : {})) hubAdvance(entry.id, TX("home.hub.toast_sent"));
+    if (await raAct(item, "send", args)) hubAfterSend(entry, item, TX("home.hub.toast_sent"));
     else hubToastFail(item.ref);
   });
 }
@@ -4170,21 +4194,29 @@ const hubDropApproval = (entry, item) => hubRunBusy(entry.id, async () => {
   else hubToastFail(item.ref);
 });
 
-const hubActApproval = (entry, item, action, args = {}, toastKey = "") => hubRunBusy(entry.id, async () => {
-  if (await raAct(item, action, args)) hubAdvance(entry.id, toastKey ? TX(toastKey) : "");
-  else hubToastFail(item.ref);
-});
+async function hubActApproval(entry, item, action, args = {}, toastKey = "") {
+  const sends = action === "send" || action === "retry" || (action === "resolve" && args.as === "retry");
+  const sendArgs = action === "send" ? await hubSendArgs(item, args) : args;
+  if (!sendArgs) return;
+  await hubRunBusy(entry.id, async () => {
+    if (await raAct(item, action, sendArgs)) {
+      const msg = toastKey ? TX(toastKey) : "";
+      if (sends) hubAfterSend(entry, item, msg); else hubAdvance(entry.id, msg);
+    } else hubToastFail(item.ref);
+  });
+}
 
-function hubOpenFix(item) {
-  if (typeof raFixOpen === "function") raFixOpen(item);
-  if ((typeof RA === "undefined" || !RA.nodes.has(item.ref)) && typeof rqSheetOpen === "function" && typeof rqItemRow === "function") {
-    rqSheetOpen(rqItemRow(item));
-  }
+function hubOpenFix(item, opts) {
+  if (typeof raFixOpen === "function") raFixOpen(item, opts);
+  if (!(typeof raHasVisibleNode === "function" && raHasVisibleNode(item.ref)) && typeof rqSheetOpen === "function" && typeof rqItemRow === "function") rqSheetOpen(rqItemRow(item));
 }
 
 function hubStartEdit(entry, item) {
   if (item.can && item.can.edit) {
-    HUB.editingId = entry.id; HUB.draftText = item.draft.text || ""; HUB.draftHash = item.draft.hash || ""; HUB.removedAtts.clear();
+    const d = item.draft || {}, mk = item.kind === "mail" || item.kind === "webmail";
+    const ref = !item.pc ? (mk ? item.ref : item.kind === "comment" && d.mail && d.mail.ref ? d.mail.ref : "") : "";
+    HUB.editingId = entry.id; HUB.draftText = d.text || ""; HUB.draftHash = d.hash || ""; HUB.removedAtts.clear();
+    HUB.stage = ref ? { ref, recv: {}, files: { remove: [], add: [] } } : null;
     hubRepaint(true);
     const ed = $("#hub-draft-editor");
     if (ed) { ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
@@ -4204,44 +4236,51 @@ async function hubHoldApproval(entry, item) {
   hubDefer(entry);
 }
 
+const hubStageHas = s => !!s && (Object.keys(s.recv).length > 0 || s.files.remove.length > 0 || s.files.add.length > 0);
 function hubEditArgs(item) {
-  const text = HUB.draftText.trim();
-  const remove = hubAttsOf(item).filter(f => HUB.removedAtts.has(f.key)).map(f => ({ at: f.at, name: f.name, ...(typeof f.bytes === "number" ? { size: f.bytes } : {}) }));
-  const textChanged = text !== String(item.draft.text || "").trim();
-  return {
-    changed: textChanged || remove.length > 0,
-    args: { ...(textChanged ? { text } : {}), ...(remove.length ? { files: { remove } } : {}), ...(HUB.draftHash ? { hash: HUB.draftHash } : {}) },
-  };
+  const text = HUB.draftText.trim(), textChanged = text !== String(item.draft.text || "").trim(), sg = HUB.stage;
+  const remove = sg ? [] : hubAttsOf(item).filter(f => HUB.removedAtts.has(f.key)).map(f => ({ at: f.at, name: f.name, ...(typeof f.bytes === "number" ? { size: f.bytes } : {}) }));
+  return { changed: textChanged || remove.length > 0 || hubStageHas(sg), textChanged, text, remove, sg };
+}
+
+function hubRefreshStale(item) {
+  const fresh = typeof raLiveItem === "function" ? raLiveItem(item) : item;
+  HUB.draftText = (fresh && fresh.draft && fresh.draft.text) || "";
+  HUB.draftHash = (fresh && fresh.draft && fresh.draft.hash) || "";
+  HUB.removedAtts.clear();
+  if (HUB.stage) HUB.stage = { ref: HUB.stage.ref, recv: {}, files: { remove: [], add: [] } };
+  HUB.drfLoaded.delete(item.ref);
+  HUB.drfPending.delete(item.ref);
 }
 
 async function hubSaveDraft(entry, item, andSend) {
   if (!HUB.draftText.trim()) return;
-  const { changed, args } = hubEditArgs(item);
+  const ed = hubEditArgs(item);
   await hubRunBusy(entry.id, async () => {
-    if (changed) {
-      if (!(await raAct(item, "edit", args))) { hubToastFail(item.ref); return; }
-      if (args.files) {
-        if (typeof drForget === "function") drForget(item.ref);
-        HUB.drfLoaded.delete(item.ref);
+    if (ed.changed) {
+      let filesPayload = ed.remove.length ? { remove: ed.remove } : null;
+      if (ed.sg && (ed.sg.files.remove.length || ed.sg.files.add.length) && typeof raPrepareFiles === "function") {
+        try { filesPayload = await raPrepareFiles(ed.sg.ref, ed.sg.files); }
+        catch (e) { toast(e instanceof TypeError ? TX("decision.err.offline_change") : e.message, true); return; }
       }
+      const args = { ...(ed.textChanged ? { text: ed.text } : {}), ...(ed.sg && Object.keys(ed.sg.recv).length ? { recipients: { ...ed.sg.recv } } : {}), ...(filesPayload && Object.keys(filesPayload).length ? { files: filesPayload } : {}), ...(HUB.draftHash ? { hash: HUB.draftHash } : {}) };
+      if (!(await raAct(item, "edit", args))) {
+        if (typeof RA !== "undefined" && RA.fail.get(item.ref)?.code === "changed") hubRefreshStale(item);
+        hubToastFail(item.ref);
+        return;
+      }
+      if (args.files) { if (typeof drForget === "function") drForget(ed.sg ? ed.sg.ref : item.ref); HUB.drfLoaded.delete(item.ref); HUB.drfPending.delete(item.ref); }
     }
-    let latest = (typeof RA !== "undefined" && !item.pc && RA.items.get(item.ref)) || item;
-    if (item.pc && changed && typeof raSeen === "function") {
+    let latest = (typeof raLiveItem === "function" && raLiveItem(item)) || item;
+    if (item.pc && ed.changed && typeof raSeen === "function") {
       const seen = await raSeen(item);
       if (seen && seen.now) latest = { ...seen.now, pc: item.pc };
     }
-    if (!andSend) {
-      HUB.editingId = ""; HUB.removedAtts.clear(); hubShowToast(TX("home.hub.toast_saved"));
-      if (typeof renderHomeNow === "function") renderHomeNow();
-      return;
-    }
-    let asIs = false;
-    if (Array.isArray(latest.draft.attachIssues) && latest.draft.attachIssues.length) {
-      if (!await rqAsIsAsk(latest.draft)) { HUB.editingId = ""; HUB.removedAtts.clear(); return; }
-      asIs = true;
-    }
-    if (await raAct(latest, "send", asIs ? { asIs: true } : {})) hubAdvance(entry.id, TX("home.hub.toast_sent"));
-    else hubToastFail(latest.ref);
+    if (!andSend) { hubResetEdit(); hubShowToast(TX("home.hub.toast_saved")); if (typeof renderHomeNow === "function") renderHomeNow(); return; }
+    const sendArgs = await hubSendArgs(latest);
+    if (!sendArgs) { hubResetEdit(); return; }
+    if (await raAct(latest, "send", sendArgs)) hubAfterSend(entry, latest, TX("home.hub.toast_sent"));
+    else { if (typeof RA !== "undefined" && RA.fail.get(latest.ref)?.code === "changed") hubRefreshStale(latest); hubToastFail(latest.ref); }
   });
 }
 
@@ -4375,13 +4414,15 @@ function hubSendFoot(entry, item, busy) {
   }
   const main = [], quiet = [];
   if (s.state === "failed") {
+    const mailClaim = !!(s.reason && s.reason.code === "mail_claim_unsent");
+    const sendLbl = mailClaim && item.draft && item.draft.mail ? TX("reply.send_both") : TX("common.send");
     if (has("retry")) main.push(btn("retry", TX("reply.retry"), () => hubActApproval(entry, item, "retry", {}, "home.hub.toast_sent"), "btn tap-btn"));
-    else if (has("send")) main.push(btn("send", TX("common.send"), () => hubSendApproval(entry, item), "btn tap-btn"));
+    else if (has("send")) main.push(btn("send", sendLbl, () => hubSendApproval(entry, item), "btn tap-btn"));
     else if (has("send-mail")) main.push(btn("send-mail", TX("reply.only_mail"), () => hubActApproval(entry, item, "send", { part: "mail" }, "home.hub.toast_sent"), "btn tap-btn"));
-    if (has("send_as_is")) main.push(btn("send-as-is", TX("decision.send_anyway"), () => hubActApproval(entry, item, "send", { asIs: true }, "home.hub.toast_sent")));
+    if (has("send_as_is")) main.push(btn("send-as-is", mailClaim ? TX("reply.send_reply_only") : TX("decision.send_anyway"), () => hubActApproval(entry, item, "send", mailClaim ? { part: "reply", asIs: true } : { asIs: true }, "home.hub.toast_sent")));
     if (has("relogin")) main.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), main.length ? "btn tonal tap-btn" : "btn tap-btn"));
     if (has("open_channel")) main.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
-    if (has("pick_account")) main.push(btn("pick-account", TX("reply.rcpt.account"), () => hubOpenFix(item)));
+    if (has("pick_account")) main.push(btn("pick-account", TX("reply.rcpt.account"), () => hubOpenFix(item, { pickAccount: true })));
     if (typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise))) {
       quiet.push(btn("fix", TX("decision.fix"), () => hubStartEdit(entry, item), "btn tonal tap-btn"));
     }
@@ -4403,39 +4444,78 @@ function hubSendFoot(entry, item, busy) {
 }
 
 function hubDetailApproval(entry, idx, total) {
-  const item = entry.item, editing = HUB.editingId === entry.id, busy = HUB.busyId === entry.id;
+  const item = entry.item, d = item.draft || {}, editing = HUB.editingId === entry.id;
+  const busy = HUB.busyId === entry.id || (typeof RA !== "undefined" && (RA.busy.has(item.ref) || RA.linking.has(item.ref) || RA.checking.has(item.ref)));
   const orig = hubOrigText(item), origBody = orig.text || (orig.loading ? TX("decision.org.loading") : TX("decision.org.none"));
-  const canRemoveAtt = editing && !item.pc && (item.kind === "mail" || item.kind === "webmail") && !!(item.can && item.can.edit);
-  const attNode = hubAttChips(entry.atts, canRemoveAtt);
-  const issues = Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length
-    ? el("div", { class: "hub-warn-line", role: "alert", text: item.draft.attachIssues.join(" · ") }) : null;
-  const send = item.send, isBad = !!(send && (send.state === "failed" || send.state === "unsure"));
-  const isLive = !!(send && (send.state === "undo" || send.state === "queued" || send.state === "sending"));
+  const mailKind = item.kind === "mail" || item.kind === "webmail", sg = editing ? HUB.stage : null;
+  const canRemoveAtt = editing && !item.pc && mailKind && !!(item.can && item.can.edit);
+  const attNode = sg && mailKind && typeof draftFilesNode === "function"
+    ? draftFilesNode({ ref: item.ref, toLabel: d.toLabel, attachments: entry.atts, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => {} })
+    : hubAttChips(entry.atts, canRemoveAtt);
+  const issues = Array.isArray(d.attachIssues) && d.attachIssues.length ? el("div", { class: "hub-warn-line", role: "alert", text: d.attachIssues.join(" · ") }) : null;
+  const rcptWarn = d.recipientWarning ? el("div", { class: "hub-warn-line", role: "alert", text: TX("decision.rcpt.check", { warning: d.recipientWarning }) }) : null;
+  const ccList = Array.isArray(d.cc) ? d.cc : typeof drrSplit === "function" ? drrSplit(d.cc) : [];
+  const rcptNode = sg && mailKind && typeof draftToNode === "function"
+    ? draftToNode({ ref: item.ref, toLabel: d.toLabel, to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, accounts: d.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => {} })
+    : (mailKind || ccList.length || d.account || d.accountHeld) && typeof rqRcptNode === "function"
+      ? rqRcptNode({ label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: mailKind }) : null;
+  const noteNodes = Array.isArray(d.notes) ? d.notes.map(n => el("div", { class: "dr-wn", text: n })) : [];
+  const linkMailNode = typeof raLinkMailNode === "function" ? raLinkMailNode(item) : null;
+  const send = item.send, isBad = !!(send && (send.state === "failed" || send.state === "unsure")), isSlow = !!(send && send.state === "queued" && send.slow);
+  const isLive = !!(send && (send.state === "undo" || (send.state === "queued" && !send.slow) || send.state === "sending"));
   const sendBanner = hubSendBanner(item), decideNode = hubDecideNode(entry, item);
   const head = hubHeadNode(editing ? "pri" : send && send.state === "failed" ? "err" : "warn", editing ? TX("home.hub.badge_edit", { app: entry.channel }) : TX("home.hub.badge_reply", { app: entry.channel, i: idx, n: total }), entry);
 
+  const lm = d.mail && (d.mail.to || (Array.isArray(d.mail.cc) ? d.mail.cc.length : d.mail.cc) || d.mail.account || d.mail.accountHeld || d.mail.subject || d.mail.text) ? d.mail : null;
+  const lmAtts = lm ? hubAttsOf(item, lm, !item.pc && !!lm.ref) : [];
+  const lmCc = lm ? (Array.isArray(lm.cc) ? lm.cc : typeof drrSplit === "function" ? drrSplit(lm.cc) : []).map(rqClean).filter(Boolean).join(", ") : "";
+  const lmEdit = !!(sg && !mailKind && lm && lm.ref && sg.ref === lm.ref && typeof draftToNode === "function");
+  const linkedMailNode = lm ? el("div", { class: "hub-linked-mail" },
+    el("div", { class: "hub-linked-hd" }, icon("mail"), el("span", { text: TX("home.hub.linked_mail") })),
+    lmEdit ? draftToNode({ ref: lm.ref, toLabel: TX("decision.to"), to: lm.to, cc: lm.cc, account: lm.account, accountHeld: lm.accountHeld, accounts: lm.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => {} })
+      : el("div", { class: "hub-linked-meta" },
+        lm.to ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.to") }), el("span", { class: "hub-linked-v", text: rqClean(lm.to) || lm.to })) : null,
+        lmCc ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.cc") }), el("span", { class: "hub-linked-v", text: lmCc })) : null,
+        lm.accountHeld || lm.account ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("reply.rcpt.account") }), el("span", { class: "hub-linked-v", text: lm.accountHeld ? TX("reply.rcpt.account_held") : lm.account })) : null,
+        lm.subject ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.subject") }), el("span", { class: "hub-linked-v", text: lm.subject })) : null),
+    lmEdit && lm.subject ? el("div", { class: "hub-linked-meta" }, el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.subject") }), el("span", { class: "hub-linked-v", text: lm.subject }))) : null,
+    lm.recipientWarning ? el("div", { class: "hub-warn-line", role: "alert", text: TX("decision.rcpt.check", { warning: lm.recipientWarning }) }) : null,
+    lm.text ? el("div", { class: "hub-linked-body", text: lm.text }) : null,
+    lmEdit && typeof draftFilesNode === "function" ? draftFilesNode({ ref: lm.ref, toLabel: TX("decision.to"), attachments: lmAtts, attachIssues: lm.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => {} })
+      : lmAtts.length ? hubAttChips(lmAtts, false) : null,
+    Array.isArray(lm.attachIssues) && lm.attachIssues.length && !lmEdit ? el("div", { class: "hub-warn-line", role: "alert", text: lm.attachIssues.join(" · ") }) : null) : null;
+
   let rightCol, foot;
   if (editing) {
+    const emptyDraft = !HUB.draftText.trim();
+    const saveBtn = el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: busy || emptyDraft, text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) });
+    const sendEditBtn = el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy || emptyDraft, text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) });
     const ta = el("textarea", {
       id: "hub-draft-editor", class: "hub-editor", rows: "5", disabled: busy, "data-esc": "field",
-      oninput: ev => { HUB.draftText = ev.currentTarget.value; },
+      oninput: ev => { HUB.draftText = ev.currentTarget.value; saveBtn.disabled = sendEditBtn.disabled = busy || !HUB.draftText.trim(); },
       onkeydown: ev => {
         if (imeKey(ev)) return;
-        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); HUB.editingId = ""; HUB.removedAtts.clear(); hubRepaint(true); }
+        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); hubResetEdit(); hubRepaint(true); }
         else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); hubSaveDraft(entry, item, true); }
       },
     });
     ta.value = HUB.draftText;
-    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues);
+    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues, ...noteNodes, linkMailNode, linkedMailNode);
     foot = el("div", { class: "hub-foot hub-foot-edit" },
-      el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { HUB.editingId = ""; HUB.removedAtts.clear(); hubRepaint(true); } }),
-      el("div", { class: "hub-foot-main" },
-        el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: busy, text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) }),
-        el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy, text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) })));
+      el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { hubResetEdit(); hubRepaint(true); } }),
+      el("div", { class: "hub-foot-main" }, saveBtn, sendEditBtn));
   } else {
-    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: item.draft.text || "" }), attNode, issues);
+    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: d.text || "" }), attNode, issues, ...noteNodes, linkMailNode, typeof raCheckExternalNode === "function" ? raCheckExternalNode(item, "btn text tap-btn") : null, linkedMailNode);
     if (isBad) {
       foot = hubSendFoot(entry, item, busy);
+    } else if (isSlow) {
+      const canFix = typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise));
+      foot = el("div", { class: "hub-foot hub-foot-send" },
+        el("div", { class: "rq-send sending slow", role: "status" },
+          el("span", { text: TX("reply.slow") }),
+          el("div", { class: "dr-act dr-row rq-acts" },
+            canFix ? el("button", { class: "btn tonal sm", type: "button", "data-k": "fix", disabled: busy, text: TX("decision.fix"), onclick: () => hubStartEdit(entry, item) }) : null,
+            item.can && item.can.drop ? el("button", { class: "btn text sm", type: "button", "data-k": "drop", disabled: busy, text: TX("decision.drop"), onclick: () => hubDropApproval(entry, item) }) : null)));
     } else if (isLive && typeof rqSendNode === "function") {
       foot = el("div", { class: "hub-foot hub-foot-send" }, rqSendNode(item));
     } else {
@@ -4453,8 +4533,10 @@ function hubDetailApproval(entry, idx, total) {
     }
   }
 
+  const origPost = item.original && item.original.post ? String(item.original.post).trim() : "";
   const leftCol = el("div", { class: "hub-col-left" },
     el("span", { class: "hub-col-lbl hub-orig-lbl", text: TX("home.hub.orig_label") }),
+    origPost ? el("div", { class: "hub-orig-post" }, el("span", { class: "hub-orig-post-k", text: TX("home.hub.orig_post") }), el("span", { class: "hub-orig-post-v", text: origPost })) : null,
     el("p", { class: "hub-orig-body" }, el("span", { class: "hub-orig-pref", text: TX("home.hub.orig_prefix") }), origBody));
 
   return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "approval", "data-id": entry.id },
@@ -4518,29 +4600,17 @@ function hubDetailQuestion(entry, idx, total) {
     if (on && needDetail) {
       if (fields.length > 1) {
         detailBox = el("div", { class: "hub-detail-box hub-fields", onclick: ev => ev.stopPropagation() }, ...fields.map((f, fi) => {
-          const inp = el("input", {
-            class: "hub-custom-in hub-field-in", type: "text", disabled: busy, "aria-label": f, "data-esc": "field",
-            oninput: ev => {
-              HUB.fieldVals[fi] = ev.currentTarget.value;
-              const done = $("#home-hub .hub-btn-q-done");
-              if (done) done.disabled = busy || !hubFieldsValue(fields, HUB.fieldVals);
-            },
-            onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
-          });
+          const inp = el("input", { class: "hub-custom-in hub-field-in", type: "text", disabled: busy, "aria-label": f, "data-esc": "field",
+            oninput: ev => { HUB.fieldVals[fi] = ev.currentTarget.value; const done = $("#home-hub .hub-btn-q-done"); if (done) done.disabled = busy || !hubFieldsValue(fields, HUB.fieldVals); },
+            onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } } });
           inp.value = HUB.fieldVals[fi] || "";
           return el("label", { class: "hub-field" }, el("span", { class: "hub-field-k", text: f }), inp);
         }));
       } else {
-        const detIn = el("input", {
-          class: "hub-custom-in hub-detail-in", type: "text", disabled: busy, placeholder: TX("decision.note.details"), "aria-label": TX("decision.note.details"), "data-esc": "field",
+        const detIn = el("input", { class: "hub-custom-in hub-detail-in", type: "text", disabled: busy, placeholder: TX("decision.note.details"), "aria-label": TX("decision.note.details"), "data-esc": "field",
           onclick: ev => ev.stopPropagation(),
-          oninput: ev => {
-            HUB.detailText = ev.currentTarget.value;
-            const done = $("#home-hub .hub-btn-q-done");
-            if (done) done.disabled = busy || !HUB.detailText.trim();
-          },
-          onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
-        });
+          oninput: ev => { HUB.detailText = ev.currentTarget.value; const done = $("#home-hub .hub-btn-q-done"); if (done) done.disabled = busy || !HUB.detailText.trim(); },
+          onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } } });
         detIn.value = HUB.detailText;
         detailBox = el("div", { class: "hub-detail-box", onclick: ev => ev.stopPropagation() }, detIn);
       }
@@ -4553,26 +4623,15 @@ function hubDetailQuestion(entry, idx, total) {
       needDetail ? detailBox : el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio")));
   };
 
-  const customOn = HUB.pickedOpt === "custom";
-  const customIn = entry.isAuth ? null : el("input", {
+  const customOn = HUB.pickedOpt === "custom", customIn = entry.isAuth ? null : el("input", {
     class: "hub-custom-in", type: "text", disabled: busy, placeholder: TX("home.hub.custom_ph"), "aria-label": TX("home.hub.custom_aria"), "data-esc": "field",
     onfocus: () => { if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } },
-    oninput: ev => {
-      HUB.customText = ev.currentTarget.value;
-      if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); }
-      const done = $("#home-hub .hub-btn-q-done");
-      if (done) done.disabled = busy || !HUB.customText.trim();
-    },
+    oninput: ev => { HUB.customText = ev.currentTarget.value; if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } const done = $("#home-hub .hub-btn-q-done"); if (done) done.disabled = busy || !HUB.customText.trim(); },
     onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
   });
   if (customIn) customIn.value = HUB.customText;
-
-  const customRow = customIn ? el("div", {
-    class: `hub-choice hub-choice-custom${customOn ? " on" : ""}`,
-    onclick: ev => { if (ev.target !== customIn) customIn.focus(); if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } },
-  },
-    el("div", { class: "hub-choice-top" }, el("div", { class: "hub-choice-t", text: TX("home.hub.custom") }), el("span", { class: `hub-choice-ic${customOn ? " on" : ""}` }, icon(customOn ? "checkCircle" : "radio"))),
-    customIn) : null;
+  const customRow = customIn ? el("div", { class: `hub-choice hub-choice-custom${customOn ? " on" : ""}`, onclick: ev => { if (ev.target !== customIn) customIn.focus(); if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } } },
+    el("div", { class: "hub-choice-top" }, el("div", { class: "hub-choice-t", text: TX("home.hub.custom") }), el("span", { class: `hub-choice-ic${customOn ? " on" : ""}` }, icon(customOn ? "checkCircle" : "radio"))), customIn) : null;
 
   const picked = HUB.pickedOpt !== "custom" ? entry.options.find(o => o.n === HUB.pickedOpt) : null;
   const pickedFields = picked ? hubOptFields(picked) : [];
@@ -4650,8 +4709,10 @@ function hubEmptyDetail() {
 
 function hubBuildChildren() {
   const q = hubCollect(), v = hubVisible(q), tabs = hubTabsNode(q), listNode = hubListNode(q, v.list, v.active);
+  const undos = typeof raItems === "function" ? raItems().filter(i => i && i.send && i.send.state === "undo") : [];
+  const undoBar = typeof raUndoBarNode === "function" ? raUndoBarNode(undos, "hub-undo") : null;
   const detail = !v.active ? hubEmptyDetail() : v.active.kind === "approval" ? hubDetailApproval(v.active, v.idx, v.total) : v.active.kind === "question" ? hubDetailQuestion(v.active, v.idx, v.total) : hubDetailAlert(v.active, v.idx, v.total);
-  return { kids: [tabs, listNode, detail], hasRows: listNode.childElementCount > 0 };
+  return { kids: [undoBar, tabs, listNode, detail].filter(Boolean), hasRows: listNode.childElementCount > 0, hasUndo: !!undoBar };
 }
 
 function hubRepaint(force = true) {
@@ -4662,14 +4723,15 @@ function hubRepaint(force = true) {
     active.addEventListener("focusout", () => afterTap(() => hubRepaint(false)), { once: true });
     return;
   }
-  const { kids, hasRows } = hubBuildChildren();
+  const { kids, hasRows, hasUndo } = hubBuildChildren();
   host.classList.toggle("hub-single", !hasRows);
+  host.classList.toggle("has-undo", hasUndo);
   clear(host).append(...kids);
 }
 
 function homeHubNode() {
-  const { kids, hasRows } = hubBuildChildren();
-  return el("section", { id: "home-hub", class: `hub${hasRows ? "" : " hub-single"}`, "aria-label": TX("home.hub.aria") }, ...kids);
+  const { kids, hasRows, hasUndo } = hubBuildChildren();
+  return el("section", { id: "home-hub", class: `hub${hasRows ? "" : " hub-single"}${hasUndo ? " has-undo" : ""}`, "aria-label": TX("home.hub.aria") }, ...kids);
 }
 
 /* ---------- home: every status at a glance, each card navigates ---------- */
@@ -5186,7 +5248,7 @@ function renderHomeNowRaw() {
   // 홈 is this computer's alone (owner 2026-10-31): the other computers' items live in 모니터링, and the computer chip's dot says they want something.
   // A login that dropped is the first row of 답변 필요 card, the notice itself is left out of 알림 (taken); the drafts and the unanswered comments close the list as one row each.
   const logins = nyLogins(), taken = new Set(logins.map(x => x.id));
-  const owed = monItems().filter(i => i.app && i.unreplied && !i.pc), drafts = rqRows().filter(r => r.state !== "sent");
+  const owed = monItems().filter(i => i.app && i.unreplied && !i.pc), drafts = rqRows().filter(rqOwed);
   const list = nyListNode(needs, logins.map(x => x.node), [...(drafts.length ? [homeRepliesRow(drafts)] : []), ...(owed.length ? [homeOwedRow(owed)] : [])]);
   const waiting = list.querySelectorAll(":scope > .hr").length;
   // Four groups, and an item sits in exactly one (the table in docs/ui-spec.md): 할일 was received and has not started; 지금 진행 중 runs now (a turn, a
@@ -5484,7 +5546,8 @@ const attnLabel = k => ({ ask: TX("common.needs_reply"), limit: TX("common.statu
 // 세션; its question, rate limit and finished turn keep their own marks (home, 세션, toasts) and never hold this badge.
 const chatUnreadCount = (targets, unreadOf) => targets.filter(t => unreadOf(t) > 0).length;
 function paintAttn() {
-  const n = S ? chatUnreadCount([MAIN, "worklog", ...projTargets()], t => ts(t).unread) : 0, b = $("#nav-att");
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const n = !hu && S ? chatUnreadCount([MAIN, "worklog", ...projTargets()], t => ts(t).unread) : 0, b = $("#nav-att");
   const say = n ? TX("home.attn.unread_chats", { n }) : "", rise = n && b.hidden && b.dataset.seen;
   b.hidden = !n; b.title = say;
   if (n) rollCount(b, n > 99 ? "99+" : String(n)); else b.textContent = "";   // the digit that changed rolls; a hidden badge forgets, so it appears whole
@@ -5515,7 +5578,7 @@ let monAttnT = 0;
 const monAttnSoon = () => { if (!monAttnT) monAttnT = setTimeout(() => { monAttnT = 0; paintMonAttn(); }, 0); };
 // 모니터링 has news when nothing waits but something new came in there: an unread watch report, or an app with unread items (its row's badge).
 // The tab then carries the small dot, like the other tabs; reading them there clears it.
-const monNews = () => NT.items.some(n => n.kind === "watch" && n.cls !== "log" && !n.read && !n.dismissed) || INTG.items.some(it => ((it.needs || {}).unread | 0) > 0);
+const monNews = () => !(typeof hideUnreadOn === "function" && hideUnreadOn()) && (NT.items.some(n => n.kind === "watch" && n.cls !== "log" && !n.read && !n.dismissed) || INTG.items.some(it => ((it.needs || {}).unread | 0) > 0));
 function paintMonAttn() {
   const b = $("#nav-mon");
   if (!b) return;
@@ -6033,15 +6096,10 @@ const isChoiceMsg = pc => pc.blocks.some(b => b.options.length > 1);
 const isHeadedChoice = pc => pc.blocks.some(b => b.headed && b.options.length > 1);
 const choiceAsks = (e, tone, pc) => tone === "ask" || isHeadedChoice(pc) || (e.kind === "out" && e.source === "gateway" && e.target === "alert" && isChoiceMsg(pc));
 const DC = { cur: null, picks: {}, step: {}, fold: {}, st: {}, edit: {}, fresh: "", note: {}, fv: {} };
-function dcUnfold(t) { DC.fold[t] = false; }
-function dcMarkSent(key, pick) { DC.picks[key] = [pick]; DC.st[key] = "sent"; delete DC.edit[key]; }   // an answer given elsewhere (a revised draft's sheet, 30-notices.js dkPaint)
-function dcForget(t) { for (const k of Object.keys(DC.st)) if (k.startsWith(`${t}|`)) { delete DC.st[k]; delete DC.picks[k]; delete DC.step[k]; } }
-function dcGiveBack(n, opt, note) {
-  const dc = decisionOf(n.decision.to), bi = !dc ? -1 : dc.each ? dc.blocks.findIndex(b => b.nd && String(b.nd.id) === String(n.id)) : dc.at === n.decision.reply_to ? 0 : -1;
-  if (bi < 0) return;
-  DC.edit[dc.key] = { bi, opt };
-  DC.note[dc.key] = note;
-}
+const dcUnfold = t => { DC.fold[t] = false; };
+const dcMarkSent = (key, pick) => { DC.picks[key] = [pick]; DC.st[key] = "sent"; delete DC.edit[key]; };
+const dcForget = t => { for (const k of Object.keys(DC.st)) if (k.startsWith(`${t}|`)) { delete DC.st[k]; delete DC.picks[k]; delete DC.step[k]; } };
+const dcGiveBack = (n, opt, note) => { const dc = decisionOf(n.decision.to), bi = !dc ? -1 : dc.each ? dc.blocks.findIndex(b => b.nd && String(b.nd.id) === String(n.id)) : dc.at === n.decision.reply_to ? 0 : -1; if (bi >= 0) { DC.edit[dc.key] = { bi, opt }; DC.note[dc.key] = note; } };
 { const k = kept("dc", () => ({ edit: DC.edit, note: DC.note })) || {}; Object.assign(DC.edit, k.edit); Object.assign(DC.note, k.note); }   // the open field and its text outlive a reload (01-core.js kept)
 // A draft waiting for send approval (hub/draft-approval.ts): the notice carries it, the sheet shows it above 보내기 / 고치기 / 보내지 않기.
 const DRAFT_EDIT = "고치기", DRAFT_OWN = "어떻게 보낼지 직접 입력";
@@ -6107,10 +6165,7 @@ function decisionOne(t) {
   const question = !info.ask && pc.blocks.length === 1 && pc.blocks[0].title ? pc.blocks[0].title : pc.question;
   return { key: `${t}|${sig}`, t, sig, at, question, blocks: pc.blocks };
 }
-const dcSettledAt = (t, at) => {
-  const ns = NT.items.filter(n => ntIsDec(n) && !n.pc && n.decision.to === t && n.decision.reply_to === at);
-  return ns.length > 0 && !ns.some(ntOpenDec);
-};
+const dcSettledAt = (t, at) => { const ns = NT.items.filter(n => ntIsDec(n) && !n.pc && n.decision.to === t && n.decision.reply_to === at); return ns.length > 0 && !ns.some(ntOpenDec); };
 async function answerDecision(dc, text, opt, note) {
   const t = dc.t, lane = isLaneT(t) ? laneOf(t) : "";   // the card's own conversation: the notice sheet may answer for one that is not on screen
   DC.st[dc.key] = "sending"; paintDecision();
@@ -6133,9 +6188,14 @@ function pickOption(dc, bi, opt, note, typed) {
   if (DC.st[dc.key]) return;
   if (dc.draft && (DRAFT_ACTS[opt.label] || [])[0] === "send" && drfUploading(dc.draft)) { toast(TX("chat.send.uploading")); return; }
   // A mail whose files disagree with its words is not sent by 보내기: the owner is shown what is off and 이대로 보내기 is the pick that sends it (cancel keeps the card).
-  const asIs = dc.draft && (dc.draft.attachIssues || []).length && dc.blocks[bi] && dc.blocks[bi].options.find(o => o.label === "이대로 보내기");
-  if (asIs && opt.label === "보내기" && !opt.sure) { rqAsIsAsk(dc.draft).then(ok => { if (ok) pickOption(dc, bi, { ...asIs, sure: true }, note); }); return; }
-  if (dc.draft && (dc.draft.warning || (dc.draft.attachments || []).length) && opt.label === "보내기" && !opt.sure) { drfSure(dc.draft, dc.t).then(ok => { if (ok) pickOption(dc, bi, { ...opt, sure: true }, note); }); return; }
+  const iss = dc.draft ? rqIssuesDraft(dc.draft) : null, asIs = iss && dc.blocks[bi] && dc.blocks[bi].options.find(o => o.label === "이대로 보내기");
+  if (asIs && opt.label === "보내기" && !opt.sure) { rqAsIsAsk(iss).then(ok => ok && drfSure(dc.draft, dc.t).then(s => s && pickOption(dc, bi, { ...asIs, sure: true }, note))); return; }
+  if (opt.label === "보내기" && !opt.sure && dc.draft) {
+    const hasSt = dc.draft.ref && typeof DRF !== "undefined" ? DRF.st[dc.draft.ref] : null, m = dc.draft.mail;
+    if (iss || dc.draft.warning || dc.draft.recipientWarning || (dc.draft.attachments || []).length || (hasSt && !hasSt.canAttach) || (dc.draft.ref && typeof DRF !== "undefined" && DRF.wait && DRF.wait[dc.draft.ref]) || (m && (m.warning || m.recipientWarning || (m.attachments || []).length))) {
+      (iss ? rqAsIsAsk(iss) : Promise.resolve(true)).then(ok => ok && drfSure(dc.draft, dc.t).then(s => s && pickOption(dc, bi, { ...opt, sure: true }, note))); return;
+    }
+  }
   // fresh: the paint that draws the field this tap opened gives it the focus, once; a later live repaint never takes the focus
   if (!note && !typed && needsNote(dc, opt)) { DC.edit[dc.key] = { bi, opt }; DC.fresh = dc.key; paintDecision(); return; }
   const p = DC.picks[dc.key] || [];
@@ -6196,13 +6256,22 @@ async function drfWrite(ref, body) {
 }
 async function drfHold(ref, job) { DRF.busy[ref] = true; try { return await job(); } finally { DRF.busy[ref] = false; } }
 // 보내기 on a draft whose mail account cannot send files: the owner is asked once more (resolves true to go on).
-async function drfSure(d, t) {
-  const ref = d.ref;
-  if (!ref || d.toLabel !== "받는이") return true;
-  if (!DRF.st[ref]) { DRF.pc[ref] = t ? pqPc(t) : null; await drfLoad(ref); }
-  const st = DRF.st[ref];
-  if (st.tracked === false && (d.attachments || []).length) return ask(TX("decision.attach.unknown_title"), TX("decision.attach.unknown_body"), TX("decision.send_anyway"));
-  return !(st.editable && !st.canAttach && (st.files.length || d.warning)) || ask(TX("decision.attach.without_title"), TX("decision.attach.without_body"), TX("decision.send_anyway"));
+async function drfSure(d, t, o = {}) {
+  if (!d) return true;
+  const rw = (o.part !== "mail" && d.recipientWarning) || (o.part !== "reply" && d.mail && d.mail.recipientWarning) || "";
+  if (rw && !(await ask(TX("reply.rcpt.check_title"), TX("reply.rcpt.check_body", { warning: rw }), TX("decision.send_anyway")))) return false;
+  const st0 = d.ref ? DRF.st[d.ref] : null;
+  const parts = [
+    o.part !== "mail" && d.ref && (o.mail || d.toLabel === "받는이" || !d.toLabel || (st0 && !st0.canAttach) || (d.attachments || []).length || (d.attachIssues || []).length || d.warning) ? d : null,
+    o.part !== "reply" && d.mail && d.mail.ref ? d.mail : null,
+  ].filter(Boolean);
+  for (const p of parts) {
+    if (!DRF.st[p.ref]) { DRF.pc[p.ref] = t ? pqPc(t) : null; await drfLoad(p.ref); }
+    const st = DRF.st[p.ref], hasIssues = !!((st.attachIssues && st.attachIssues.length) || (p.attachIssues && p.attachIssues.length));
+    if (st.tracked === false && (p.attachments || []).length && !(await ask(TX("decision.attach.unknown_title"), TX("decision.attach.unknown_body"), TX("decision.send_anyway")))) return false;
+    if (st.editable && !st.canAttach && (st.files.length || (p.attachments || []).length || p.warning || hasIssues) && !(await ask(TX("decision.attach.without_title"), TX("decision.attach.without_body"), TX("decision.send_anyway")))) return false;
+  }
+  return true;
 }
 function draftFilesNode(d, o = {}) {
   const ref = d.ref, sg = o.stage, box = el("div", { class: "dr-files" });
@@ -6232,7 +6301,7 @@ function draftFilesNode(d, o = {}) {
     const can = live && st.editable && o.edit !== false, busy = !!DRF.busy[ref] || !!o.hold;   // o.hold: the sheet is sending; the rows stay, off
     const warn = d.warning && !fl.length;
     const noSend = live && st.editable && !st.canAttach && (fl.length || d.warning);
-    const issues = live && st.attachIssues ? st.attachIssues : d.attachIssues || [];
+    const issues = live && Array.isArray(st.attachIssues) ? st.attachIssues : d.attachIssues || [];
     const warns = [
       issues.length ? rqAttachWarnNode(issues) : null,
       warn && !issues.length ? el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: d.warning }), d.note ? el("span", { class: "dr-wn", text: d.note }) : null)) : null,
@@ -6279,7 +6348,7 @@ const drrSplit = s => String(s || "").split(/\s*,\s*/).map(a => a.trim()).filter
 async function drrLoad(ref) { try { const r = await api(drrPath(ref)); DRR.st[ref] = r && Array.isArray(r.to) ? r : DRR_NONE; } catch { DRR.st[ref] = DRR_NONE; } }
 async function drrWrite(ref, body) {
   const r = await api(drrPath(ref), "POST", body, CARD_WAIT_MS).catch(async e => { if (e && e.status === 409) await drrLoad(ref); throw e; });
-  DRR.st[ref] = { to: r.to || [], cc: r.cc || [], mode: r.mode || "reply", editable: !!r.editable, reply: !!r.reply };
+  DRR.st[ref] = { to: r.to || [], cc: r.cc || [], mode: r.mode || "reply", editable: !!r.editable, reply: !!r.reply, ...(r.account !== undefined ? { account: r.account } : body.account !== undefined ? { account: body.account } : {}), ...(r.accountHeld ? { accountHeld: true } : {}), ...(Array.isArray(r.accounts) ? { accounts: r.accounts } : {}) };
   DRR.add[ref] = ""; DRR.edit[ref] = "";
   return DRR.st[ref];
 }
@@ -6294,12 +6363,13 @@ function draftToNode(d, o = {}) {
   const run = async job => {
     if (!ref || DRR.busy[ref]) return;
     DRR.busy[ref] = true; paint();
-    try { const st = await job(); Object.assign(d, { to: st.to.join(", ") }); if (st.cc.length) d.cc = st.cc; else delete d.cc; d.mode = st.mode; }
+    try { const st = await job(); Object.assign(d, { to: st.to.join(", ") }); if (st.cc.length) d.cc = st.cc; else delete d.cc; d.mode = st.mode; if (st.account) { d.account = st.account; delete d.accountHeld; } else if (st.account === "" && !st.accountHeld) delete d.account; }
     catch (e) { toast(e instanceof TypeError ? TX("decision.err.offline_change") : e.message, true); }
     DRR.busy[ref] = false; paint();
   };
   const put = body => {
     if (!sg) return run(() => drrWrite(ref, body));
+    if (body.account !== undefined) { if (body.account === (base.account || "")) delete sg.account; else sg.account = body.account; paint(); o.onstage(); return; }
     if (body.mode) for (const k of ["to", "cc", "mode"]) delete sg[k];
     if (body.mode !== base.mode) Object.assign(sg, body);   // choosing the one the draft already has marks nothing
     DRR.add[ref] = ""; DRR.edit[ref] = ""; paint(); o.onstage();
@@ -6331,13 +6401,25 @@ function draftToNode(d, o = {}) {
   function paint() {
     const st = ref ? DRR.st[ref] : null;
     // No record of this draft (a block a session wrote): the hub has no list, the card's own 받는이 stands and nothing here can change it.
-    base = st && !st.failed && (st.to.length || st.editable) ? st : { to: drrSplit(d.to), cc: Array.isArray(d.cc) ? d.cc : [], mode: d.mode || "reply", editable: !!st && !!st.failed && !!ref && o.edit !== false, reply: !!d.mode };
-    const live = sg ? { ...base, ...sg } : base, refill = !!sg && !!sg.mode;
-    const editable = live.editable && o.edit !== false, off = busy();
+    base = st && !st.failed && (st.to.length || st.editable)
+      ? { ...st, account: st.account !== undefined ? st.account : d.account || "", accountHeld: typeof st.accountHeld === "boolean" ? st.accountHeld : !!d.accountHeld, accounts: drrAccounts(d, st) }
+      : { to: drrSplit(d.to), cc: Array.isArray(d.cc) ? d.cc : drrSplit(d.cc), mode: d.mode || "reply", account: d.account || "", accountHeld: !!d.accountHeld, accounts: drrAccounts(d, st), editable: ((!st && !!sg) || !!(st && st.failed)) && !!ref && o.edit !== false, reply: !!d.mode };
+    const live = sg ? { ...base, ...sg } : base, refill = !!sg && !!sg.mode, editable = live.editable && o.edit !== false, off = busy();
     const seg = live.reply ? el("div", { class: "seg dr-seg", role: "group", "aria-label": TX("decision.reply_scope") },
       ...[["reply", TX("decision.reply")], ["all", TX("decision.reply_all")]].map(([k, text]) => el("button", { class: live.mode === k ? "on" : "", type: "button", "data-k": `mode-${k}`, "aria-pressed": String(live.mode === k), disabled: off || !editable, text, onclick: () => { if (editable && !off && live.mode !== k) put({ mode: k }); } }))) : null;
-    const ccRow = live.cc.length || (live.reply && editable) ? row("cc", TX("decision.cc"), live.cc, editable) : null;
-    clear(box).append(...(refill ? [seg, el("div", { class: "dr-to dr-rcrow", "data-row": "refill" }, el("span", { class: "dr-k", text: TX("decision.rc.refill") }))] : [seg, live.reply || live.to.length || o.always ? row("to", TX("decision.to"), live.to, editable) : null, ccRow]).filter(Boolean));
+    const ccRow = live.cc.length || editable ? row("cc", TX("decision.cc"), live.cc, editable) : null;
+    const accs = live.accounts || [], held = !!(sg && sg.account ? false : live.accountHeld) && !live.account;
+    const showAcc = editable ? (accs.length > 1 || (accs.length && (held || o.pickAccount || live.account || (st && Array.isArray(st.accounts) && st.accounts.length) || (d && Array.isArray(d.accounts) && d.accounts.length))) || o.pickAccount) : (!!live.account || held) && !o.hideAccount;
+    let accEl = null;
+    if (showAcc) {
+      if (!editable) accEl = el("span", { class: "dr-chip", text: held ? TX("reply.rcpt.account_held") : live.account });
+      else if (accs.length && typeof selectButton === "function") {
+        accEl = selectButton({ label: TX("reply.rcpt.account"), items: accs.map(a => ({ value: a, label: a })), value: live.account || "", text: v => v || (held ? TX("reply.rcpt.account_held") : TX("reply.rcpt.account_pick")), onPick: v => put({ account: v }) });
+        accEl.dataset.k = "pick-account"; accEl.classList.add("dr-acct"); if (off) accEl.disabled = true;
+      } else accEl = editor(TX("reply.rcpt.account_pick"), live.account || "", v => put({ account: v }));
+    }
+    const accRow = accEl ? el("div", { class: "dr-to dr-rcrow", "data-row": "account" }, el("span", { class: "dr-k", text: TX("reply.rcpt.account") }), el("div", { class: "dr-rc-list" }, accEl)) : null;
+    clear(box).append(...(refill ? [seg, el("div", { class: "dr-to dr-rcrow", "data-row": "refill" }, el("span", { class: "dr-k", text: TX("decision.rc.refill") })), accRow] : [seg, live.reply || live.to.length || o.always ? row("to", TX("decision.to"), live.to, editable) : null, ccRow, accRow]).filter(Boolean));
     box.hidden = !box.querySelector(".dr-rcrow");
     if (o.onpaint) o.onpaint(live);
   }
@@ -6347,14 +6429,9 @@ function draftToNode(d, o = {}) {
 }
 // The 자동 초안 규칙 that drafted a draft or a mail (hub/draft-approval.ts "> 규칙:", hub/mail.ts rule): its name as a plain tag, the same on the mail row,
 // the reply card and the chat card.
-const draftRuleTag = (name, cls) => el("span", { class: `tag ${cls}`, "data-rule": name, title: TX("decision.rule.title", { name }), text: name });
-const draftRuleNode = d => d.rule ? el("div", { class: "dr-rulebar" }, draftRuleTag(d.rule, "dr-rule")) : null;
+const draftRuleTag = (name, cls) => el("span", { class: `tag ${cls}`, "data-rule": name, title: TX("decision.rule.title", { name }), text: name }), draftRuleNode = d => d.rule ? el("div", { class: "dr-rulebar" }, draftRuleTag(d.rule, "dr-rule")) : null;
 // "댓글 답글에 이어서" (+ the comment's link): a draft made as the follow-up of an approved action says where it came from (hub/draft-approval.ts 이어서).
-function draftOriginNode(d) {
-  const o = d.origin;
-  if (!o || !o.text) return null;
-  return el("div", { class: "dr-origin" }, icon("open"), o.link ? el("a", { href: o.link, target: "_blank", rel: "noopener", text: o.text }) : el("span", { text: o.text }));
-}
+const draftOriginNode = d => (d.origin && d.origin.text ? el("div", { class: "dr-origin" }, icon("open"), d.origin.link ? el("a", { href: d.origin.link, target: "_blank", rel: "noopener", text: d.origin.text }) : el("span", { text: d.origin.text })) : null);
 // The mail that goes out right after a comment reply, in the same card (hub/draft-approval.ts "함께 보낼 메일"): recipient, subject, files, body.
 // m.ref / m.id = the mail draft its files are staged under (GET /api/drafts/<id>/files/<n>), so each file row opens the file.
 // o.fix (the 고치기 panel of the queue's card, 10-reply-actions.js rqFixNodes) = { subject (its 제목 field), recv, files (the stages of that mail draft's 받는이 and 첨부
@@ -6362,10 +6439,13 @@ function draftOriginNode(d) {
 function draftMailNode(m, o = {}) {
   if (!m) return null;
   const ref = m.ref || m.id, fx = o.fix, part = ref ? { ...m, ref, toLabel: "받는이" } : m, row = (k, v, cls = "") => el("div", { class: "dc-dr-h" }, el("span", { class: "dc-dr-k", text: k }), el("span", { class: `dc-dr-v${cls}`, text: v }));
+  const ccList = Array.isArray(m.cc) ? m.cc : drrSplit(m.cc), recvEl = fx && fx.recv ? draftToNode(part, { t: o.t, edit: true, always: true, stage: fx.recv, onstage: fx.onstage, pickAccount: !!fx.pickAccount }) : null;
   return el("div", { class: "dr-mailpart" },
     el("div", { class: "dr-mh" }, icon("mail"), el("span", { text: TX("decision.mail.along") })),
-    fx && fx.recv ? draftToNode(part, { t: o.t, edit: true, always: true, stage: fx.recv, onstage: fx.onstage }) : row(m.toLabel || TX("decision.to"), m.to || "-"),
-    m.accountHeld ? row(TX("reply.rcpt.account"), TX("reply.rcpt.account_held")) : m.account ? row(TX("reply.rcpt.account"), m.account) : null,
+    recvEl || row(m.toLabel || TX("decision.to"), m.to || "-"),
+    !recvEl && ccList.length ? row(TX("decision.cc"), ccList.map(rqClean).join(", ")) : null,
+    !recvEl || !recvEl.querySelector('[data-row="account"]') ? (m.accountHeld ? row(TX("reply.rcpt.account"), TX("reply.rcpt.account_held")) : m.account ? row(TX("reply.rcpt.account"), m.account) : null) : null,
+    m.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: m.recipientWarning }) })) : null,
     fx ? fx.subject : m.subject ? row(TX("decision.subject"), m.subject, " sub") : null,
     fx ? null : draftBodyNode(m.body, "dc-dr-b", { tabindex: "0", role: "region", "aria-label": TX("decision.mail.along_body") }),
     draftFilesNode(part, { edit: !!(fx && fx.files), live: !!ref, t: o.t, stage: fx && fx.files, onstage: fx && fx.onstage }));
@@ -6461,11 +6541,7 @@ function renderSheet(box, dc, picks, step) {
     else foot.append(el("div", { class: "dc-acts" }, ...opts.map((o, i) => el("button", { class: `dc-act${i === 0 ? " main" : o.label === DRAFT_EDIT ? " alt" : ""}${picks[0] && picks[0].n === o.n ? " on" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, o.label))));
   } else if (dc.blocks.length > 1) foot.append(...multiNodes(dc, picks, st));
   else {
-    const blk = dc.blocks[step];
-    if (blk) {
-      if (blk.title && dc.blocks.length > 1) foot.append(el("div", { class: "dc-sub", text: blk.title }));
-      for (const o of blk.options) foot.append(choiceRow(dc, step, o, picks, st));
-    }
+    const blk = dc.blocks[step]; if (blk) { if (blk.title && dc.blocks.length > 1) foot.append(el("div", { class: "dc-sub", text: blk.title })); for (const o of blk.options) foot.append(choiceRow(dc, step, o, picks, st)); }
   }
   const sn = mail && st ? null : dcStNode(dc, st); if (sn) foot.append(sn);
   if (org) col.append(body);   // the button row stays outside the sliding column: it is the same under 초안 and 원문
@@ -6486,13 +6562,7 @@ function dcHold(box, on) {
   if (!on) { delete box.dataset.hold; box.style.height = ""; box.style.marginBottom = ""; return; }
   if (box.dataset.hold || !box.offsetHeight) return;
   box.dataset.hold = "1"; box.style.height = `${box.offsetHeight}px`;
-  const top0 = box.getBoundingClientRect().top;
-  const keep = () => {
-    if (!box.dataset.hold) return;
-    const drift = box.getBoundingClientRect().top - top0;
-    if (Math.abs(drift) > 0.5) box.style.marginBottom = `${parseFloat(getComputedStyle(box).marginBottom) + drift}px`;
-    requestAnimationFrame(keep);
-  };
+  const top0 = box.getBoundingClientRect().top, keep = () => { if (!box.dataset.hold) return; const d = box.getBoundingClientRect().top - top0; if (Math.abs(d) > 0.5) box.style.marginBottom = `${parseFloat(getComputedStyle(box).marginBottom) + d}px`; requestAnimationFrame(keep); };
   requestAnimationFrame(keep);
 }
 function renderDecision(box, dc, picks, step) {
@@ -6516,13 +6586,9 @@ function renderDecision(box, dc, picks, step) {
     if (ed) { body.append(editNode(dc, ed, st)); kids.push(body); }
     else if (dc.blocks.length > 1) { body.append(...multiNodes(dc, picks, st)); kids.push(body); }
     else {
-    const blk = dc.blocks[step];
-    if (blk) {
-      if (blk.title && dc.blocks.length > 1) body.append(el("div", { class: "dc-sub", text: blk.title }));
-      // Once the answer goes out the card keeps only the chosen row (the others leave), so 보냈어요 reads in the same place.
-      for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(choiceRow(dc, step, o, picks, st));
-    }
-    kids.push(body);
+      const blk = dc.blocks[step];
+      if (blk) { if (blk.title && dc.blocks.length > 1) body.append(el("div", { class: "dc-sub", text: blk.title })); for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(choiceRow(dc, step, o, picks, st)); }
+      kids.push(body);
     }
   }
   const goneN = dcGoneNotice(dc), sn = dcStNode(dc, st), ax = fold || st ? null : askCardNode(dc); if (ax) kids.push(ax); if (goneN) kids.push(el("div", { class: "dc-gonebox" }, ...dcGoneNodes(goneN, true))); if (sn) kids.push(sn);
@@ -6548,22 +6614,17 @@ function syncInlineChoices() {
     }
   }
 }
-// A tap on a message that is no longer the pending card: answered through the notice path, so the notice and the buttons settle together.
-async function answerInline(nd, opt) {
-  if (dcSending.has(nd.id)) return false;   // a second press while the first waits sends nothing
-  const qa = raAnswer(nd, opt);   // a draft the one queue holds is answered there
-  if (qa) return qa;
-  // An option that needs detail opens the notice sheet with its text field; nothing is sent from the row. A draft's own sheet
-  // (ntDraftSheet) is the decision card, so its 고치기 field is that card's edit state.
+// A decision card's options in place inside the timeline; a send block becomes its queue card (10-reply-actions.js raInline).
+function answerInline(nd, opt) {
+  if (dcSending.has(nd.id)) return Promise.resolve(false);
+  const qa = raAnswer(nd, opt); if (qa) return qa;
   if (ntNeedsNote(nd, opt)) {
-    if (nd.decision.draft && !nd.pc) { DC.edit[`dk:${nd.id}`] = { bi: 0, opt }; ntDraftSheet(nd); return; }
-    await noticeSheetOpen(nd.pc ? nd : nd.id); ntAnswer(nd, opt); return;
+    if (nd.decision.draft && !nd.pc) { DC.edit[`dk:${nd.id}`] = { bi: 0, opt }; ntDraftSheet(nd); return Promise.resolve(); }
+    return noticeSheetOpen(nd.pc ? nd : nd.id).then(() => ntAnswer(nd, opt));
   }
   const fk = rqNtKey(nd), act = opt.label === "보내기" ? "send" : opt.label === DRAFT_EDIT ? "fix" : draftAct(opt.label) === "skip" ? "skip" : "drop";
-  dcSending.add(nd.id); rqFail.delete(fk); rqPress.set(fk, act); syncInlineChoices(); let ok = true;
-  try { dcAnswerToast(nd, opt, await ntPost(nd, opt.n, undefined, undefined, opt.label)); } catch (e) { ok = false; dcGoneFail(nd, e, opt); if (nd.decision.draft) rqFail.set(fk, rqFailOf(e, act)); else toast(e.message, true); }
-  dcSending.delete(nd.id); rqPress.delete(fk); syncInlineChoices();
-  return ok;
+  dcSending.add(nd.id); rqFail.delete(fk); rqPress.set(fk, act); syncInlineChoices();
+  return ntPost(nd, opt.n, undefined, undefined, opt.label).then(held => { dcAnswerToast(nd, opt, held); return true; }, e => { dcGoneFail(nd, e, opt); if (nd.decision.draft) rqFail.set(fk, rqFailOf(e, act)); else toast(e.message, true); return false; }).finally(() => { dcSending.delete(nd.id); rqPress.delete(fk); syncInlineChoices(); });
 }
 // What a draft answered in place did, with the next step: 보냈어요 · 메일 열기 (the mail it answered), 보내지 않았어요 · 되돌리기 (the draft waits again).
 function dcAnswerToast(nd, opt, held) {
@@ -6671,17 +6732,13 @@ function paintDecision() {
   else if (waiting) dcPointer(box, waiting);
   else if (!dc) { box.hidden = true; dcHold(box, false); delete box.dataset.sig; delete box.dataset.key; delete box.dataset.st; clear(box); }
   else {
-    const picks = DC.picks[dc.key] || [], step = DC.step[dc.key] ?? Math.max(0, dc.blocks.findIndex((_, i) => !picks[i]));
-    const sig = dcSig(dc, picks, step);
+    const picks = DC.picks[dc.key] || [], step = DC.step[dc.key] ?? Math.max(0, dc.blocks.findIndex((_, i) => !picks[i])), sig = dcSig(dc, picks, step);
     box.hidden = false;
     if (box.dataset.sig !== sig) {
-      // The answer goes out: this same card turns into 보내는 중 / 보냈어요 in place instead of being replaced.
-      const st = DC.st[dc.key] || "", fresh = box.dataset.key !== dc.key, swap = box.dataset.key === dc.key && (box.dataset.st || "") !== st;
-      const draw = () => renderDecision(box, dc, picks, step);
-      if (swap) motionSwap(box, draw); else draw();
+      const st = DC.st[dc.key] || "", fresh = box.dataset.key !== dc.key, draw = () => renderDecision(box, dc, picks, step);
+      if (box.dataset.key === dc.key && (box.dataset.st || "") !== st) motionSwap(box, draw); else draw();
       box.dataset.sig = sig; box.dataset.key = dc.key; box.dataset.st = st;
-      if (arrived) motionIn(box);
-      if (fresh && dc.draft) dcShowDraft(dc);
+      if (arrived) motionIn(box); if (fresh && dc.draft) dcShowDraft(dc);
     }
   }
   syncInlineChoices();
@@ -7123,7 +7180,71 @@ async function drfUpload(ref, f) {
 // RA.nodes: every card of a ref on screen, a set of registrations per ref (raReg).
 // loaded: the first read came back; min: how many waiting items make the 답장 대기 head offer 빠른 처리 and the app filter (the queue's triageMin);
 // err: the last failed read, kept for 답장 대기's 다시 시도.
-const RA = { items: new Map(), fallback: new Map(), loaded: false, min: 1, err: null, busy: new Map(), fail: new Map(), fix: new Map(), asked: new Map(), answered: new Map(), nodes: new Map(), t: 0, ticking: false };
+const RA = { items: new Map(), fallback: new Map(), loaded: false, min: 1, err: null, busy: new Map(), linking: new Set(), confirming: new Set(), checking: new Set(), fail: new Map(), fix: new Map(), asked: new Map(), answered: new Map(), nodes: new Map(), t: 0, ticking: false };
+const raChecking = ref => RA.checking.has(ref);
+const raPendingAction = ref => RA.busy.get(ref) || "";
+const raHasVisibleNode = ref => [...(RA.nodes.get(ref) || [])].some(r => r.node && r.node.isConnected && r.node.offsetParent !== null);
+const raLiveItem = item => (!item ? null : !item.pc ? RA.items.get(item.ref) || item : raPeerItems().find(i => i.ref === item.ref && i.pc && i.pc.url === item.pc.url) || item);
+function raUndoToast(item, msg) {
+  const latest = raLiveItem(item);
+  if (latest && latest.send && latest.send.state === "undo" && typeof toast === "function") {
+    toast(msg, false, { label: TX("common.undo"), onclick: () => raAct(latest, "undo") }, 10000);
+  }
+}
+function raUndoBarNode(undos, cls = "") {
+  if (!undos || !undos.length) return null;
+  return el("div", { class: `rq-undo-bar${cls ? ` ${cls}` : ""}` }, ...undos.map(it => {
+    const who = (it.original && (rqWho(it.original.who) || it.original.who)) || rqRcptName(it.draft && it.draft.to) || it.label || "";
+    const app = it.label || (typeof rqAppName === "function" ? rqAppName(it.app) : "");
+    const f = RA.fail.get(it.ref);
+    return el("div", { class: "rq-undo-item", "data-ref": it.ref },
+      el("span", { class: "rq-undo-who", text: [who || app, app && who && app !== who ? app : ""].filter(Boolean).join(" · ") }),
+      rqSendNode(it),
+      f && f.text ? el("div", { class: "ra-lint err", role: "alert", text: f.why ? `${f.text} · ${f.why}` : f.text }) : null);
+  }));
+}
+async function raConfirm(ref, fn) {
+  if (!ref || RA.confirming.has(ref) || RA.busy.has(ref)) return null;
+  RA.confirming.add(ref);
+  try { return await fn(); }
+  finally { RA.confirming.delete(ref); }
+}
+function raNeedsConfirm(item, extra = {}) {
+  const d = item && item.draft;
+  if (!d) return false;
+  const part = extra.part || "", st = item.ref && typeof DRF !== "undefined" ? DRF.st[item.ref] : null;
+  const mst = d.mail && d.mail.ref && typeof DRF !== "undefined" ? DRF.st[d.mail.ref] : null;
+  if (!extra.asIs && (rqIssuesDraft(d, part) || (part !== "mail" && st && Array.isArray(st.attachIssues) && st.attachIssues.length) || (part !== "reply" && mst && Array.isArray(mst.attachIssues) && mst.attachIssues.length))) return true;
+  const needMain = part !== "mail" && (!!d.recipientWarning || !!d.warning || !!(d.attachments && d.attachments.length) || item.kind === "webmail" || (!!st && (st.tracked === false || (st.editable && !st.canAttach))));
+  const needMail = part !== "reply" && !!d.mail && (!!d.mail.recipientWarning || !!d.mail.warning || !!(d.mail.attachments && d.mail.attachments.length) || (!!mst && (mst.tracked === false || (mst.editable && !mst.canAttach))));
+  return needMain || needMail;
+}
+async function raSendArgs(item, extra = {}) {
+  const d = item && item.draft;
+  if (!d) return extra;
+  const part = extra.part || "", st = item.ref && typeof DRF !== "undefined" ? DRF.st[item.ref] : null;
+  const mst = d.mail && d.mail.ref && typeof DRF !== "undefined" ? DRF.st[d.mail.ref] : null;
+  const dFull = { ...d, ref: item.ref, ...(part !== "mail" && st && Array.isArray(st.attachIssues) && st.attachIssues.length ? { attachIssues: st.attachIssues } : {}), ...(d.mail ? { mail: { ...d.mail, ...(part !== "reply" && mst && Array.isArray(mst.attachIssues) && mst.attachIssues.length ? { attachIssues: mst.attachIssues } : {}) } } : {}) };
+  const iss = !extra.asIs ? rqIssuesDraft(dFull, part) : null;
+  let asIs = !!extra.asIs;
+  if (iss) {
+    if (!(await rqAsIsAsk(iss))) return null;
+    asIs = true;
+  }
+  if (typeof drfSure === "function") {
+    const ok = await drfSure(dFull, item.conv, { part, mail: item.kind === "mail" || item.kind === "webmail" });
+    if (!ok) return null;
+  }
+  return { ...extra, ...(asIs ? { asIs: true } : {}) };
+}
+function raSyncUi() {
+  if (typeof monDirty === "function") monDirty(true);
+  if (typeof monAttnSoon === "function") monAttnSoon();
+  if (typeof homeSoon === "function") homeSoon();
+  if (typeof hubRepaint === "function") hubRepaint(false);
+  if (typeof rqSheetPaint === "function") rqSheetPaint();
+  if (typeof rqSyncCountsNow === "function") rqSyncCountsNow();
+}
 function raKeep(it) { if (!RA.items.has(it.ref) && !it.pc) RA.items.set(it.ref, it); }   // a queue item this computer's list has not read yet (30-replies.js)
 const raRowsKeep = rows => Object.fromEntries(Object.entries(rows || {}).map(([r, x]) => [r, { recv: x.recv, remove: x.files.remove, library: x.files.add.filter(a => a.library) }]));
 const raRowsBack = kept => Object.fromEntries(Object.entries(kept && typeof kept === "object" ? kept : {}).map(([r, x]) => [r, { recv: x && typeof x.recv === "object" && x.recv ? x.recv : {}, files: { remove: Array.isArray(x && x.remove) ? x.remove : [], add: Array.isArray(x && x.library) ? x.library : [] } }]));
@@ -7145,7 +7266,7 @@ async function raLoad() {
   for (const ref of [...RA.nodes.keys()]) raPaint(ref, undefined, true);
   paintDecision();   // a send approval the queue now holds leaves the dock for its card (10-decision-card.js dcQueued)
   if (typeof crvSchedule === "function") crvSchedule();
-  if (typeof hubRepaint === "function") hubRepaint(false);
+  raSyncUi();
 }
 const raSoon = () => { clearTimeout(RA.t); RA.t = setTimeout(raLoad, 300); };
 function raCardNotice(n) {
@@ -7185,6 +7306,7 @@ function raLive(e) {
     RA.nodes.delete(e.ref);
     RA.nodes.set(e.next, new Set([...(RA.nodes.get(e.next) || []), ...regs]));
     if (RA.items.has(e.next)) raPaint(e.next, e.ref); else raSoon();
+    raSyncUi();
     return;
   }
   if (!it && !e.item) raSoon();
@@ -7192,7 +7314,7 @@ function raLive(e) {
   if (fresh) paintDecision();   // a draft the queue did not hold yet: its question leaves the dock (10-decision-card.js dcQueued)
   tqLive();
   if (typeof crvSchedule === "function") crvSchedule();
-  if (typeof hubRepaint === "function") hubRepaint(false);
+  raSyncUi();
 }
 const raOther = d => ({ reply: d.text, mail: d.mail ? d.mail.text : "" });
 async function raSeen(item) {
@@ -7211,29 +7333,38 @@ const raOtherNode = (f, st) => {
 // meanwhile it answers 409 `changed` with the item as it is now: nothing went out, and the card is drawn again from that item with a line saying so.
 async function raAct(item, action, args = {}) {
   const ref = item.ref, sends = action === "send" || action === "retry" || (action === "resolve" && args.as === "retry");
-  if (RA.busy.has(ref)) return false;
+  const shiftsCount = sends || action === "drop" || action === "skip" || action === "forget" || action === "resolve" || action === "undo" || action === "restore";
+  if (RA.busy.has(ref) || RA.linking.has(ref)) return false;
   if (sends && drfUploading({ ref, mail: item.draft.mail })) { RA.fail.set(ref, { text: TX("chat.send.uploading") }); raPaint(ref); return false; }
   RA.busy.set(ref, action);
   RA.fail.delete(ref);
   raPaint(ref);
+  if (shiftsCount) raSyncUi();
   try {
     // Another computer's item runs there, through its own queue (hub/peer-monitor.ts "reply").
     const body = { ref, action, ...args, ...(sends && item.draft.hash ? { hash: item.draft.hash } : {}) };
     const r = item.pc ? await api(pqProxy(item.pc, "/api/peer/act"), "POST", { action: "reply", args: body }, CARD_WAIT_MS) : await api("/api/reply/act", "POST", body, CARD_WAIT_MS);
-    if (r && r.item && !item.pc) {
+    if (item.pc) {
+      if (typeof pqReplyPatch === "function") pqReplyPatch(item.pc, ref, r && r.item, action === "forget");
+      if (typeof pqSoon === "function") pqSoon();
+    } else if (r && r.item) {
       const prev = RA.items.get(ref);
       RA.items.set(ref, prev && prev.notice !== undefined && r.item.notice === undefined ? { ...r.item, notice: prev.notice } : r.item);
-    } else if (action === "forget" && !item.pc) {
+    } else if (action === "forget") {
       const prev = RA.items.get(ref);
       if (prev && prev.send) { const { send: _, ...rest } = prev; RA.items.set(ref, rest); }
     } else if (item.kind === "card" && (sends || action === "drop")) RA.answered.set(ref, item.draft.hash);
     if (action === "skip") toast(TX("decision.skipped"), false, { label: TX("common.undo"), onclick: () => raAct(item, "restore", { reopen: true }) });
+    if (shiftsCount) raSyncUi();
     return true;
   } catch (e) {
     const d = (e && e.data) || {};
     if (d.code === "changed") {
       drForget(ref); if (item.draft.mail) drForget(item.draft.mail.ref);
-      if (d.item && !item.pc) RA.items.set(ref, { ...RA.items.get(ref), ...d.item });
+      if (d.item) {
+        if (item.pc && typeof pqReplyPatch === "function") pqReplyPatch(item.pc, ref, d.item, false);
+        else if (!item.pc) RA.items.set(ref, { ...RA.items.get(ref), ...d.item });
+      }
       RA.fail.set(ref, { text: TX(action === "edit" ? "reply.fix.changed" : "reply.changed"), code: "changed", ...(action === "edit" && d.item ? { other: raOther(d.item.draft) } : {}) });
       return false;
     }
@@ -7242,7 +7373,29 @@ async function raAct(item, action, args = {}) {
     // through only when the send is gone (none, or failed); a window that closed meanwhile means the mail went, and that is said, never taken for success.
     if (e && !e.status) {
       const seen = await raSeen(item), now = seen && seen.now, st = i => (i.send ? i.send.state : "");
-      if (seen && (action === "undo" ? !!now && (!now.send || now.send.state === "failed") : !now || (sends ? !!now.send && st(now) !== st(item) : now.draft.state !== item.draft.state || st(now) !== st(item) || now.draft.text !== item.draft.text))) return true;
+      const oldHash = (item.draft && item.draft.hash) || item.hash || "", nowHash = now ? ((now.draft && now.draft.hash) || now.hash || "") : "";
+      if (seen) {
+        if (action === "undo") {
+          if (now && (!now.send || now.send.state === "failed")) return true;
+        } else if (!sends) {
+          if (!now || now.draft.state !== item.draft.state || st(now) !== st(item) || now.draft.text !== item.draft.text || nowHash !== oldHash || (action === "revise" && !!now.draft.revising && !item.draft.revising)) return true;
+        } else {
+          const cur = now ? st(now) : "", prev = st(item), sendOk = cur === "undo" || cur === "queued" || cur === "sending" || cur === "sent";
+          if (now && nowHash !== oldHash && !sendOk) {
+            drForget(ref); if (item.draft.mail) drForget(item.draft.mail.ref);
+            RA.fail.set(ref, { text: TX("reply.changed"), code: "changed" });
+            return false;
+          }
+          const curTry = (now && now.send && (now.send.attempts || now.send.attempt)) || 0, prevTry = (item.send && (item.send.attempts || item.send.attempt)) || 0;
+          const newTry = !!(now && now.send && (curTry > prevTry || now.send.at !== (item.send && item.send.at)));
+          if (!now || (sendOk && (cur !== prev || newTry))) return true;
+          if ((cur === "failed" || cur === "unsure") && (cur !== prev || newTry || (now.send.reason && now.send.reason.code) !== (item.send && item.send.reason && item.send.reason.code))) {
+            const why = (now.send.reason && now.send.reason.text) || "";
+            RA.fail.set(ref, { text: cur === "unsure" ? TX("reply.unsure") : TX("reply.failed", { why }) });
+            return false;
+          }
+        }
+      }
       RA.fail.set(ref, { text: TX(action === "undo" ? "reply.undo_net" : sends ? "reply.act_net" : "reply.act_net_change") });
       return false;
     }
@@ -7252,6 +7405,7 @@ async function raAct(item, action, args = {}) {
     RA.busy.delete(ref);
     raPaint(ref);
     if (typeof crvSchedule === "function") crvSchedule();
+    if (shiftsCount) raSyncUi();
   }
 }
 
@@ -7327,24 +7481,46 @@ function raOpenChannel(item) {
   const conv = String(item.conv || ""), pc = item.pc;
   if (item.kind === "kakao") {
     const m = /^kakao:(.+)$/.exec(conv), chatId = m ? m[1] : "";
+    if (chatId && typeof kkWantOpen === "function") kkWantOpen(chatId);
     go("monitoring", pc ? `p:${pc.url}|${KK_KEY}` : KK_KEY);
     if (chatId) {
-      if (typeof loadChunk === "function") loadChunk("kakao").then(() => { if (typeof kkOpen === "function") kkOpen(chatId); });
+      if (typeof loadChunk === "function") loadChunk("kakao").then(() => { if (typeof kkWantOpen === "function") kkWantOpen(chatId); if (typeof kkOpen === "function") kkOpen(chatId); });
       else if (typeof kkOpen === "function") kkOpen(chatId);
     }
     return;
   }
   if (item.kind === "comment") {
     go("monitoring", pc ? `p:${pc.url}|i:${item.app}` : `i:${item.app}`);
+    if (typeof cmOpenMatch === "function") cmOpenMatch(item);
     return;
   }
   if (item.kind === "mail" || item.kind === "webmail") {
-    if (typeof validTarget === "function" && validTarget(conv)) {
-      if (pc && typeof pqBind === "function") pqBind(conv, pc, conv.slice(5));
+    const hasMail = typeof MAILS !== "undefined" && MAILS.has(conv);
+    const orphan = /^mail:(?:indi(?:-dm)?:|compose-)/.test(conv);
+    const unsure = !!(item.send && item.send.state === "unsure");
+    if (!unsure && !orphan && hasMail && typeof validTarget === "function" && validTarget(conv)) {
+      if (pc && typeof pqBind === "function") pqBind(conv, pc, `p:${pc.url}|i:${item.app || "mail"}`);
       go("monitoring", `c:${conv}`);
     } else {
       const app = item.app || "mail";
-      go("monitoring", pc ? `p:${pc.url}|i:${app}` : `i:${app}`);
+      const dest = pc ? `p:${pc.url}|i:${app}` : (typeof mxKeyOf === "function" ? mxKeyOf(app) : `i:${app}`);
+      const acct = item.app && item.app !== "mail" ? item.app : "all";
+      const rawTo = String((item.draft && item.draft.to) || "").trim();
+      const addrMatch = /([^\s<>@,]+@[^\s<>@,]+\.[^\s<>@,]+)/.exec(rawTo);
+      const addr = addrMatch ? addrMatch[1] : rawTo.split(/\s*,\s*/)[0].trim();
+      if (unsure && !pc && item.ref) api(`/api/reply/check-sent?ref=${enc(item.ref)}`).catch(() => { /* optional server check: sent mailbox opens either way */ });
+      go("monitoring", pc ? dest : `${dest}/${enc(acct)}/all`);
+      if (typeof monMailFilter === "function") monMailFilter("sent");
+      if (typeof monMailQ === "function") monMailQ(addr);
+      if (typeof monDirty === "function") monDirty();
+      if (addrMatch && item.kind !== "webmail") {
+        const gmailUrl = `https://mail.google.com/mail/u/0/#search/${enc(`in:sent to:${addrMatch[1]}`)}`;
+        toast(TX("reply.mail_sent_search", { to: addrMatch[1] }), false, { label: TX("reply.open_gmail_sent"), onclick: () => window.open(gmailUrl, "_blank", "noopener,noreferrer") });
+      } else if (addrMatch) {
+        toast(TX("reply.mail_sent_search", { to: addrMatch[1] }));
+      } else {
+        toast(TX("reply.mail_sent_open"));
+      }
     }
     return;
   }
@@ -7362,7 +7538,7 @@ function rqSendNode(item) {
   const s = item.send, busy = RA.busy.has(item.ref), btn = (k, text, fn, cls = "btn text sm") => el("button", { class: cls, type: "button", "data-k": k, disabled: busy, text, onclick: fn });
   if (s.state === "undo") {
     const left = el("span", { "data-until": String(s.until), text: TX("reply.undo_in", { n: Math.max(0, Math.ceil((s.until - Date.now()) / 1000)) }) });
-    if (!RA.ticking) setTimeout(raTick, 1000);
+    if (!RA.ticking) { RA.ticking = true; setTimeout(raTick, 1000); }
     return el("div", { class: "rq-send undo", role: "status" }, left, btn("undo", TX("common.undo"), () => raAct(item, "undo")));
   }
   if (s.state === "queued" && s.slow) {
@@ -7370,7 +7546,7 @@ function rqSendNode(item) {
     return el("div", { class: "rq-send sending slow", role: "status" }, el("span", { text: TX("reply.slow") }), ...(acts.length ? [el("div", { class: "dr-act dr-row rq-acts" }, ...acts)] : []));
   }
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
-  if (s.state === "sent") return rqSentNode();
+  if (s.state === "sent") return s.how === "external" ? el("div", { class: "rq-sent", role: "status", "data-state": "external" }, icon("check"), el("span", { text: TX("triage.sent.external") }), s.at ? el("span", { class: "rq-sent-at", text: `· ${typeof rqWhen === "function" ? rqWhen(s.at) : TX("decision.just_now")}` }) : null) : rqSentNode();
   const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
   const forget = () => {
     raAct(item, "forget").then(ok => {
@@ -7384,11 +7560,14 @@ function rqSendNode(item) {
   const close = () => btn("close", TX("common.close"), forget);
   if (s.state === "failed" && s.auto && s.safeToAuto) return el("div", { class: "rq-send failed auto", role: "status" }, el("span", { text: `${why} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` }), el("div", { class: "dr-act dr-row rq-acts" }, close()));
   if (s.state === "failed") {
-    const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", TX("common.send"), () => raAct(item, "send"), "btn tonal sm")] : has("send-mail") ? [btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm")] : [];
-    if (has("send_as_is")) acts.push(btn("send-as-is", TX("decision.send_anyway"), () => raAct(item, "send", { asIs: true })));
+    const mailClaim = !!(s.reason && s.reason.code === "mail_claim_unsent");
+    const sendLbl = mailClaim && item.draft && item.draft.mail ? TX("reply.send_both") : TX("common.send");
+    const goSend = extra => (raNeedsConfirm(item, extra) ? raConfirm(item.ref, () => raSendArgs(item, extra)).then(a => a && raAct(item, "send", a)) : raAct(item, "send", extra));
+    const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", sendLbl, () => goSend({}), "btn tonal sm")] : has("send-mail") ? [btn("send-mail", TX("reply.only_mail"), () => goSend({ part: "mail" }), "btn tonal sm")] : [];
+    if (has("send_as_is")) acts.push(btn("send-as-is", mailClaim ? TX("reply.send_reply_only") : TX("decision.send_anyway"), () => raAct(item, "send", mailClaim ? { part: "reply", asIs: true } : { asIs: true })));
     if (has("relogin")) acts.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), acts.length ? "btn text sm" : "btn tonal sm"));
     if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
-    if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item)));
+    if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item, { pickAccount: true })));
     if (raCanFix(item)) acts.push(btn("fix", TX("decision.fix"), () => raFixOpen(item)));
     if (item.can.drop) acts.push(btn("drop", TX("decision.drop"), () => raAct(item, "drop")));
     if (has("dismiss")) acts.push(btn("dismiss", TX("mail.remove"), forget));
@@ -7411,9 +7590,11 @@ function rqSendNode(item) {
 // reply that carries a mail has two), the line to the AI, and what he marks on the 받는이 and 첨부 rows of a mail draft (rows[its draft ref] = { recv, files }, the `stage`
 // of 10-decision-card.js draftToNode and draftFilesNode).
 const raCanFix = item => item.can.edit || item.can.revise;
-function raFixOpen(item) {
+function raFixOpen(item, opts = {}) {
   if (!RA.fix.has(item.ref)) RA.fix.set(item.ref, raFixNew());
+  if (opts && opts.pickAccount) RA.fix.get(item.ref).pickAccount = true;
   raPaint(item.ref);
+  if (typeof crvSchedule === "function") crvSchedule();
 }
 async function raPrepareFiles(ref, files) {
   const uploads = [];
@@ -7437,8 +7618,8 @@ function raFallbackItem(d, o = {}) {
   const have = RA.items.get(d.ref);
   if (have) return have;
   const kind = d.toLabel === TX("chat.arg.target") || /^D/.test(d.ref) ? "comment" : /^K/.test(d.ref) ? "kakao" : "mail";
-  const m = d.mail ? { ref: d.mail.ref || d.mail.id || "", to: d.mail.to || "", ...(d.mail.subject ? { subject: d.mail.subject } : {}), text: d.mail.body || "", ...(Array.isArray(d.mail.attachments) ? { attachments: d.mail.attachments } : {}) } : undefined;
-  return { item: `${kind}:${d.ref}`, ref: d.ref, kind, app: kind, label: kind === "comment" ? TX("mon.cm.reply") : TX("common.mail"), conv: o.conv || "", ...(o.notice ? { notice: o.notice } : {}), ...(o.pc ? { pc: o.pc } : {}), at: Date.now(), can: { send: true, revise: true, edit: true, drop: true, restore: false }, draft: { state: "pending", toLabel: d.toLabel || TX("decision.to"), to: d.to || "", ...(Array.isArray(d.cc) && d.cc.length ? { cc: d.cc } : {}), ...(d.subject ? { subject: d.subject } : {}), text: d.body || "", ...(Array.isArray(d.attachments) ? { attachments: d.attachments } : {}), ...(Array.isArray(d.attachIssues) ? { attachIssues: d.attachIssues } : {}), ...(m ? { mail: m } : {}), ...(o.hash || d.hash ? { hash: o.hash || d.hash } : {}) } };
+  const m = d.mail ? { ref: d.mail.ref || d.mail.id || "", to: d.mail.to || "", ...(Array.isArray(d.mail.cc) && d.mail.cc.length ? { cc: d.mail.cc } : {}), ...(d.mail.account ? { account: d.mail.account } : {}), ...(d.mail.accountHeld ? { accountHeld: true } : {}), ...(Array.isArray(d.mail.accounts) && d.mail.accounts.length ? { accounts: d.mail.accounts } : {}), ...(d.mail.subject ? { subject: d.mail.subject } : {}), text: d.mail.body || "", ...(Array.isArray(d.mail.attachments) ? { attachments: d.mail.attachments } : {}), ...(Array.isArray(d.mail.attachIssues) ? { attachIssues: d.mail.attachIssues } : {}), ...(d.mail.recipientWarning ? { recipientWarning: d.mail.recipientWarning } : {}) } : undefined;
+  return { item: `${kind}:${d.ref}`, ref: d.ref, kind, app: kind, label: kind === "comment" ? TX("mon.cm.reply") : TX("common.mail"), conv: o.conv || "", ...(o.notice ? { notice: o.notice } : {}), ...(o.pc ? { pc: o.pc } : {}), at: Date.now(), can: { send: true, revise: true, edit: true, drop: true, restore: false }, draft: { state: "pending", toLabel: d.toLabel || TX("decision.to"), to: d.to || "", ...(Array.isArray(d.cc) && d.cc.length ? { cc: d.cc } : {}), ...(d.account ? { account: d.account } : {}), ...(d.accountHeld ? { accountHeld: true } : {}), ...(Array.isArray(d.accounts) && d.accounts.length ? { accounts: d.accounts } : {}), ...(d.recipientWarning ? { recipientWarning: d.recipientWarning } : {}), ...(d.subject ? { subject: d.subject } : {}), text: d.body || "", ...(Array.isArray(d.attachments) ? { attachments: d.attachments } : {}), ...(Array.isArray(d.attachIssues) ? { attachIssues: d.attachIssues } : {}), ...(m ? { mail: m } : {}), ...(o.hash || d.hash ? { hash: o.hash || d.hash } : {}) } };
 }
 function raInlineEditNode(d, o = {}) {
   const it = raFallbackItem(d, o);
@@ -7476,7 +7657,7 @@ function rqFixNodes(item, lead) {
   const marked = () => !!rows && Object.keys(rows.recv).length + rows.files.remove.length + rows.files.add.length > 0;
   // A card with no text of its own to edit (a hand-written card, hub/reply-actions.ts cardItem) has only the line to the AI: its empty text never holds 반영 back.
   const ready = () => !off() && (!hand || parts.every(p => st.text[p].trim() && (!was.subject[p] || st.subject[p].trim()))) && (edits().length > 0 || !!st.note.trim() || marked());
-  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); if (onClose) onClose(); };
+  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); if (typeof crvSchedule === "function") crvSchedule(); if (onClose) onClose(); };
   const save = async () => {
     if (!ready()) return;
     const todo = edits(), change = st.note.trim(), hasRows = marked();
@@ -7535,9 +7716,9 @@ function rqFixNodes(item, lead) {
       again.length ? el("div", { class: "ra-lint", role: "status", "data-k": "fix-repick", text: TX("reply.fix.repick", { n: again.length, names: again.join(", ") }) }) : null,
       el("div", { class: "btns" }, go, el("button", { class: "btn text sm", type: "button", "data-k": "fix-close", disabled: off(), text: TX("common.close"), onclick: close }))),
     card: { ...(mailKind && hand ? { subject: subject("reply") } : {}),
-      ...(rows && mailKind ? { recv: draftToNode({ ref, toLabel: d.toLabel, to: d.to, cc: d.cc, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: rows.recv, onstage: sync }),
+      ...(rows && mailKind ? { recv: draftToNode({ ref, toLabel: d.toLabel, to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, accounts: d.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: rows.recv, onstage: sync, pickAccount: !!st.pickAccount }),
         attach: draftFilesNode({ ref, toLabel: d.toLabel, attachments: d.attachments }, { t: item.conv, stage: rows.files, onstage: sync }) } : {}) },
-    mail: d.mail && hand ? { subject: subject("mail"), ...(rows && !mailKind ? { recv: rows.recv, files: rows.files, onstage: sync } : {}) } : null };
+    mail: d.mail && hand ? { subject: subject("mail"), ...(rows && !mailKind ? { recv: rows.recv, files: rows.files, onstage: sync, pickAccount: !!st.pickAccount } : {}) } : null };
 }
 
 const raStateText = s => s === "dropped" ? TX("reply.state.dropped") : s === "stale" ? TX("reply.state.stale") : s === "sent" ? TX("reply.state.sent") : TX("reply.state.closed");
@@ -7553,6 +7734,73 @@ function rqLearnedNode(item) {
       scopes.length > 1 ? btn("scope", "learn-scope", { scope: scopes[(scopes.indexOf(l.scope) + 1) % scopes.length] }, TX("reply.learn.scope")) : null,
       once ? btn("keep", "learn-keep", {}, TX("reply.learn.keep")) : btn("once", "learn-once", {}, TX("reply.learn.once"))));
 }
+async function raLinkMail(item) {
+  if (!item || !item.ref || RA.linking.has(item.ref)) return;
+  RA.linking.add(item.ref);
+  raPaint(item.ref);
+  if (typeof hubRepaint === "function") hubRepaint(false);
+  if (typeof crvSchedule === "function") crvSchedule();
+  try {
+    const r = await api("/api/comments/link-mail", "POST", { code: item.ref }, CARD_WAIT_MS);
+    if (r && r.ok) {
+      toast(TX("reply.link_mail_done"));
+      await raLoad();
+      if (typeof cmReload === "function") cmReload();
+    } else {
+      toast((r && (r.error || r.skipped)) || TX("reply.link_mail_none"), true);
+    }
+  } catch (e) {
+    toast((e && e.data && e.data.error) || (e && e.message) || TX("reply.act_fail"), true);
+  } finally {
+    RA.linking.delete(item.ref);
+    raPaint(item.ref);
+    if (typeof hubRepaint === "function") hubRepaint(false);
+    if (typeof crvSchedule === "function") crvSchedule();
+  }
+}
+function raLinkMailNode(item) {
+  const d = item && item.draft;
+  if (!item || item.pc || item.kind !== "comment" || !d || d.state !== "pending" || d.mail) return null;
+  if (!Array.isArray(d.notes) || !d.notes.some(n => /\uba54\uc77c\s*\ucd08\uc548\uc774\s*\uc5c6\uc5b4\uc694|no\s+mail\s+draft/i.test(String(n)))) return null;
+  const busy = RA.linking.has(item.ref) || RA.busy.has(item.ref);
+  return el("div", { class: "rq-linkmail" },
+    el("button", { class: "btn tonal sm", type: "button", "data-k": "link-mail", disabled: busy, text: RA.linking.has(item.ref) ? TX("reply.link_mail_busy") : TX("reply.link_mail"), onclick: () => raLinkMail(item) }));
+}
+const raCanCheckExternal = item => !!(item && !item.pc && item.ref && item.draft && item.draft.state === "pending" && (!item.send || (item.send.state === "queued" && item.send.slow) || item.send.state === "unsure"));
+async function raCheckExternal(item, btn) {
+  if (!item || !item.ref || RA.checking.has(item.ref) || RA.busy.has(item.ref)) return null;
+  RA.checking.add(item.ref);
+  if (btn) btn.disabled = true;
+  raPaint(item.ref);
+  if (typeof hubRepaint === "function") hubRepaint(false);
+  if (typeof crvSchedule === "function") crvSchedule();
+  try {
+    const r = await api(`/api/reply/check-sent?ref=${encodeURIComponent(item.ref)}`, "GET", undefined, CARD_WAIT_MS);
+    if (r && r.state === "sent") {
+      if (typeof rqSoon === "function") rqSoon();
+      await raLoad();
+      toast(TX("reply.ext_check_found"));
+    } else {
+      toast(TX("reply.ext_check_none"));
+    }
+    return r || null;
+  } catch (e) {
+    toast((e && e.data && e.data.error) || (e && e.message) || TX("reply.act_fail"), true);
+    return null;
+  } finally {
+    RA.checking.delete(item.ref);
+    if (btn && btn.isConnected) btn.disabled = false;
+    raPaint(item.ref);
+    if (typeof hubRepaint === "function") hubRepaint(false);
+    if (typeof crvSchedule === "function") crvSchedule();
+  }
+}
+function raCheckExternalNode(item, cls = "btn text sm") {
+  if (!raCanCheckExternal(item)) return null;
+  const checking = RA.checking.has(item.ref), busy = checking || RA.busy.has(item.ref);
+  return el("div", { class: "rq-linkmail rq-extcheck" },
+    el("button", { class: cls, type: "button", "data-k": "check-external", disabled: busy, text: checking ? TX("reply.ext_check_busy") : TX("reply.ext_check"), onclick: ev => raCheckExternal(item, ev.currentTarget) }));
+}
 /** The one card of a reply, on every surface. */
 function rqItemCard(item, opts = {}) {
   drSeen(item.ref, item.draft.hash); if (item.draft.mail) drSeen(item.draft.mail.ref, item.draft.hash);
@@ -7566,7 +7814,7 @@ function rqItemCard(item, opts = {}) {
   const node = rqCard({
     key: `ra:${item.item}`, bare: !!opts.bare, ...(opts.origKey ? { origKey: opts.origKey } : {}),
     head: { app: item.app, label: item.label, who: item.original && (rqWho(item.original.who) || item.original.who), at: item.at, tail: opts.tail },
-    open: !!opts.open,
+    open: !!opts.open, split: !!opts.split, full: !!opts.full,
     original: item.original ? { who: item.original.who, text: item.original.text, pics: !!opts.open, ...src } : local ? { who: "", text: "", pics: !!opts.open, ...src } : null,
     subject: d.subject,
     // Outside the 고치기 panel every row is only read: a mail's files as the hub holds them, any other draft's as the item lists them. The panel's own fields and open rows
@@ -7578,19 +7826,22 @@ function rqItemCard(item, opts = {}) {
     // Which version this is, said above the body: the owner's own text, or the model's rewrite with what it changed marked against the draft it replaced (rqDiffBody).
     label: d.edited ? TX("reply.edited") : d.replaces ? TX("reply.revised") : "",
     body: fx && fx.body ? { node: fx.body, full: true } : (d.replaces && !d.edited && rqDiffBody(d)) || { text: d.text, parts: d.parts, sentParts: d.sentParts, ...(opts.full ? { full: true } : {}) },
-    extra: [rqAnsweredNode(item.answeredElsewhere), ...(d.notes || []).map(n => el("div", { class: "dr-wn", text: n })), rqLearnedNode(item),
+    extra: [rqAnsweredNode(item.answeredElsewhere), d.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: d.recipientWarning }) })) : null, ...(d.notes || []).map(n => el("div", { class: "dr-wn", text: n })), raLinkMailNode(item), raCheckExternalNode(item), rqLearnedNode(item),
       // The mail a comment reply carries goes out with it, so it stands in the card: who gets it, its subject, its text and its files.
-      d.mail ? draftMailNode({ ...(local ? { ref: d.mail.ref } : {}), to: d.mail.to, account: d.mail.account, accountHeld: d.mail.accountHeld, subject: d.mail.subject, body: d.mail.text, attachments: d.mail.attachments }, { t: item.conv, fix: fx && fx.mail }) : null, ...((p && p.extra) || [])],
+      d.mail ? draftMailNode({ ...(local ? { ref: d.mail.ref } : {}), to: d.mail.to, cc: d.mail.cc, account: d.mail.account, accountHeld: d.mail.accountHeld, accounts: d.mail.accounts, subject: d.mail.subject, body: d.mail.text, attachments: d.mail.attachments, attachIssues: d.mail.attachIssues, recipientWarning: d.mail.recipientWarning }, { t: item.conv, fix: fx && fx.mail }) : null, ...((p && p.extra) || [])],
     fail: fail && !fx ? fail : null,
     foot,
     // A draft that no longer waits (dropped, sent, replaced) offers nothing to press.
-    acts: d.state !== "pending" && !mailOnly ? null : { quiet: !opts.lead, busy: busy || RA.answered.has(ref), press: RA.busy.get(ref),
-      send: !item.can.send ? null : opts.send ? () => opts.send(item) : () => (opts.sure ? opts.sure().then(ok => ok && raAct(item, "send")) : raAct(item, "send")).then(ok => ok && opts.after && opts.after("send")),
-      // A reply with its mail: 보내기 sends both, and the card also offers each part alone (hub/reply-actions.ts sendAction).
-      only: (item.can.sends || []).filter(s => s !== "send").map(s => { const part = s === "send-main" ? "reply" : "mail"; return { k: s, text: part === "reply" ? TX("reply.only_reply") : TX("reply.only_mail"), fn: () => raAct(item, "send", { part }).then(ok => ok && opts.after && opts.after("send")) }; }),
-      fix: raCanFix(item) ? () => raFixOpen(item) : null,
-      drop: item.can.drop ? () => raAct(item, "drop").then(ok => ok && opts.after && opts.after("drop")) : null,
-      skip: item.can.skip ? () => raAct(item, "skip").then(ok => ok && opts.after && opts.after("drop")) : null },
+    acts: d.state !== "pending" && !mailOnly ? null : (() => {
+      const sendAct = extra => (raNeedsConfirm(item, extra) ? raConfirm(ref, () => raSendArgs(item, extra)).then(a => (a ? raAct(item, "send", a) : false)) : raAct(item, "send", extra)).then(ok => ok && opts.after && opts.after("send"));
+      return { quiet: !opts.lead, busy: busy || RA.linking.has(ref) || RA.checking.has(ref) || RA.answered.has(ref), press: RA.busy.get(ref),
+        send: !item.can.send ? null : opts.send ? () => opts.send(item) : opts.sure ? () => raConfirm(ref, async () => { const iss = rqIssuesDraft(d); if (iss && !(await rqAsIsAsk(iss))) return false; if (!(await opts.sure())) return false; return iss ? { asIs: true } : {}; }).then(a => a && raAct(item, "send", a)).then(ok => ok && opts.after && opts.after("send")) : () => sendAct({}),
+        // A reply with its mail: 보내기 sends both, and the card also offers each part alone (hub/reply-actions.ts sendAction).
+        only: (item.can.sends || []).filter(s => s !== "send").map(s => { const part = s === "send-main" ? "reply" : "mail"; return { k: s, text: part === "reply" ? TX("reply.only_reply") : TX("reply.only_mail"), fn: () => sendAct({ part }) }; }),
+        fix: raCanFix(item) ? () => raFixOpen(item) : null,
+        drop: item.can.drop ? () => raAct(item, "drop").then(ok => ok && opts.after && opts.after("drop")) : null,
+        skip: item.can.skip ? () => raAct(item, "skip").then(ok => ok && opts.after && opts.after("drop")) : null };
+    })(),
   });
   raReg(ref, { node, opts });
   return node;
@@ -7754,7 +8005,14 @@ function rqAttachNode(fl) {
   return el("div", { class: "rq-att", "data-k": "none" }, el("div", { class: "dr-none", role: "status" }, icon("clip"), el("span", { text: TX("decision.attach.none") })));
 }
 // 보내기 on a draft whose words and files disagree: what is off, and 그래도 보내기 (resolves true) sends it as it is.
-const rqAsIsAsk = d => { const issues = d.attachIssues.join(". "); return ask(TX("decision.attach.check_title"), d.to ? TX("decision.attach.asis_to", { to: d.to, issues }) : TX("decision.attach.asis", { issues }), TX("decision.send_anyway")); };
+function rqIssuesDraft(d, part = "") {
+  if (!d) return null;
+  const main = part !== "mail" && Array.isArray(d.attachIssues) ? d.attachIssues : [];
+  const mail = part !== "reply" && d.mail && Array.isArray(d.mail.attachIssues) ? d.mail.attachIssues : [];
+  const issues = [...main, ...mail];
+  return issues.length ? { to: !main.length && d.mail ? d.mail.to : d.to, attachIssues: issues } : null;
+}
+const rqAsIsAsk = d => { const issues = (d.attachIssues || []).join(". "); return ask(TX("decision.attach.check_title"), d.to ? TX("decision.attach.asis_to", { to: d.to, issues }) : TX("decision.attach.asis", { issues }), TX("decision.send_anyway")); };
 const rqAttachWarnNode = issues => el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: TX("decision.attach.check") }), el("span", { class: "dr-wn", text: issues.join(" · ") })));
 // The line a failed action leaves above the buttons. f: { text, why, code (the server's reason when the card must tell one from another: `changed`) }
 const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code": f.code || null, title: f.why || "", text: f.text });
@@ -7807,6 +8065,16 @@ const rqWho = s => {
   return !name ? addr : name.includes("@") && name.toLowerCase() !== addr.toLowerCase() ? `${name} <${addr}>` : name;
 };
 const rqRcptName = s => rqWho(String(s || "").split(/\s*,\s*/)[0]);
+function drrAccounts(d, st) {
+  const raw = Array.isArray(st && st.accounts) && st.accounts.length ? st.accounts : Array.isArray(d && d.accounts) ? d.accounts : [];
+  const out = [...raw], seen = new Set(out.map(a => String(a || "")));
+  if (typeof INTG !== "undefined" && Array.isArray(INTG.items)) {
+    for (const x of INTG.items) if (x && x.app === "mail" && x.account && !seen.has(x.account)) { seen.add(x.account); out.push(x.account); }
+  }
+  const cur = (st && st.account) || (d && d.account) || "";
+  if (cur && !seen.has(cur)) out.push(cur);
+  return out;
+}
 function rqMailOriginal(dr, t) {
   const m = String(t || "").startsWith("mail:") ? MAILS.get(t) : null, src = { ref: dr.ref, t };   // ref: 원문 보기 loads the full original
   if (m) return { who: rqWho(m.from) || String(m.from || ""), text: m.subject || mailBrief(m, t), ...src };
@@ -7825,9 +8093,12 @@ function rqMailParts(dr, o) {
 // extra (nodes under the body: the mail that goes along), then one of: sent (보냈어요 at sentAt), acts (rqActsNode: { send, fix, drop, busy, press, quiet }),
 // fail (rqFailNode: the line above the buttons after a failed action), foot (a node that stands in the foot instead: 10-reply-actions.js rqSendNode, or the
 // AI line and 반영 / 닫기 of rqFixNodes) }.
-const rqRcptNode = r => el("div", { class: "rq-rcpt", "data-k": "rcpt" },
-  ...[[r.label, rqClean(r.to) || "-"], ...(r.mail ? [[TX("decision.cc"), (r.cc || []).map(rqClean).join(", ") || TX("reply.rcpt.none")], [TX("reply.rcpt.account"), r.accountHeld ? TX("reply.rcpt.account_held") : r.account || TX("reply.rcpt.account_default")]] : [])]
-    .map(([k, v]) => el("span", { class: "rq-rc" }, el("span", { class: "dr-k", text: k }), el("span", { class: "rq-rv", text: v }))));
+const rqRcptNode = r => {
+  const cc = Array.isArray(r.cc) ? r.cc : drrSplit(r.cc);
+  return el("div", { class: "rq-rcpt", "data-k": "rcpt" },
+    ...[[r.label, rqClean(r.to) || "-"], ...(r.mail || cc.length || r.account || r.accountHeld ? [[TX("decision.cc"), cc.map(rqClean).join(", ") || TX("reply.rcpt.none")], [TX("reply.rcpt.account"), r.accountHeld ? TX("reply.rcpt.account_held") : r.account || TX("reply.rcpt.account_default")]] : [])]
+      .map(([k, v]) => el("span", { class: "rq-rc" }, el("span", { class: "dr-k", text: k }), el("span", { class: "rq-rv", text: v }))));
+};
 function rqCard(c) {
   if (c.open && !RQ_WHOLE.has(c.key)) { RQ_WHOLE.add(c.key); RQ_OG.add(c.key); RQ_OPEN.add(c.key); }
   const foot = c.foot ? c.foot : c.sent ? rqSentNode(c.sentAt) : c.acts ? rqActsNode(c.acts) : null;
@@ -7879,8 +8150,8 @@ function draftRecvFold(d, o = {}) {
   const sync = () => { const on = open ?? bad; btn.setAttribute("aria-expanded", String(on)); if (panel) panel.hidden = !on; };
   const inner = draftToNode(d, { ...o, always: true, onpaint: live => {
     const first = rqRcptName(live.to[0]) || TX("decision.rcpt.none"), more = live.to.length - 1;
-    bad = !live.to.length || live.to.some(a => !draftAddr(a));
-    text.textContent = [more > 0 ? TX("decision.rcpt.to_more", { first, n: more }) : TX("decision.rcpt.to", { first }), live.reply ? (live.mode === "all" ? TX("decision.reply_all") : TX("decision.reply")) : "", live.cc.length ? TX("decision.rcpt.cc", { n: live.cc.length }) : ""].filter(Boolean).join(" · ");
+    bad = !live.to.length || live.to.some(a => !draftAddr(a)) || !!live.accountHeld || !!o.pickAccount;
+    text.textContent = [more > 0 ? TX("decision.rcpt.to_more", { first, n: more }) : TX("decision.rcpt.to", { first }), live.reply ? (live.mode === "all" ? TX("decision.reply_all") : TX("decision.reply")) : "", live.cc.length ? TX("decision.rcpt.cc", { n: live.cc.length }) : "", live.accountHeld ? TX("reply.rcpt.account_held") : live.account || ""].filter(Boolean).join(" · ");
     sync();
   } });
   panel = el("div", { class: "rq-recvbox" }, inner);
@@ -7894,7 +8165,7 @@ function mailSheetBody(dc, d, st, warnBox) {
   const p = rqMailParts(d, { t: dc.t, at: dc.at, edit: true, hold: !!st, warn: warnBox, tail: [open] });   // sending: the rows stay where they are, off, so nothing under them moves
   return el("div", { class: "fs-body rq-sb", tabindex: "0", role: "region", "aria-label": TX("decision.body_label") },
     d.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: d.recipientWarning }) })) : null, decideNode(d), draftRuleNode(d),
-    rqCard({ key: dc.key, ...p, body: { node: draftBodyNode(d.body, "dc-dr-b"), full: true }, extra: [draftOriginNode(d)] }));
+    rqCard({ key: dc.key, ...p, split: true, open: true, body: { node: draftBodyNode(d.body, "dc-dr-b"), full: true }, extra: [draftOriginNode(d)] }));
 }
 
 const DL_KEY = "dotz.doctor-look", DL_KEEP = 100, DL_STATUS_MARK = /^\s*\[[^\]\n]{1,10}\][ \t]*/, DL_WATCH_MS = 1000;
@@ -14313,8 +14584,10 @@ function settingsList(go) {
 
 /* ---------- 표시 ---------- */
 function displayPage() {
+  const hideUnread = typeof hideUnreadOn === "function" && hideUnreadOn();
   return [stList(
     stToggle(themeIc(), TX("settings.display.mode"), "", TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
+    stToggle("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), TX("settings.display.hide_unread"), [["on", TX("settings.fb.sw_on")], ["off", TX("settings.fb.sw_off")]], hideUnread ? "on" : "off", v => { if (typeof setHideUnread === "function") setHideUnread(v === "on"); renderSettings(); }),
     stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); })),
     stSec(TX("settings.sec.diagnostics")), stList(...kbdRows())];
 }
@@ -14461,6 +14734,7 @@ function st2ModelPane(goFn) {
     stList(
       stToggle("send", TX("settings.v2.ask_ext"), TX("settings.v2.ask_ext_sub"), TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
       stToggle("context", TX("settings.v2.auto_sum"), stContextSub() || TX("settings.v2.auto_sum_sub"), TX("settings.v2.auto_sum"), onOff, autoSum ? "on" : "off", v => { st2FlagSet(ST2_LS_SUM, v === "on"); renderSettings(); }),
+      st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => goFn("accounts")),
       stRow("model", TX("settings.v2.all_models"), omSummary, () => openModels("orchestrator")),
@@ -14479,6 +14753,7 @@ function st2ApprovalPane(goFn) {
       stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
       stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
+      st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
       stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
       stRow(themeIc(), TX("settings.page.display"), [themeIs() === "dark" ? TX("settings.theme.dark") : TX("settings.theme.light"), chatTabMode() === "main" ? TX("settings.row.chat_tab_main") : TX("settings.row.chat_tab_last")].join(" · "), () => goFn("display"))));
 }
@@ -14571,6 +14846,7 @@ function st2Mobile(goFn) {
 
   const cardRules = stList(
     stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
+    st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
     st2SwitchRow("bellOff", TX("settings.v2.quiet_bundle"), TX("settings.v2.quiet_bundle_sub"), quiet, on => { st2FlagSet(ST2_LS_QUIET, on); renderSettings(); }),
     stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
     msHubRow(),
@@ -18279,10 +18555,10 @@ addEventListener("message", ev => {
 });
 addEventListener("resize", () => { if (CVS.path && CVS.narrow !== narrowChat()) canvasHead(); });
 
-/* ---------- Connections v2 (Stitch v2 #monitoring: gateways, channels, attention & relay detail) ---------- */
+/* ---------- Connections v2 (#monitoring): attention cards, unread toggle & messenger channels ---------- */
 // Hooks into #v-monitoring after renderMonitoring() via cnSchedule() called from 30-monitoring-list.js.
-// Reads PR, MSS, NM, INTG, PQ, P, MN, NT, RQ/RA without writing foreign state or modifying 30-monitoring.js.
-const CN = { filter: "all", gw: "", items: [], scheduled: false, fetchedMs: false, fetchedFleet: false, fetchedPeers: false };
+// Gateways live in the top-left machine switcher; this screen focuses directly on Attention cards + Channels.
+const CN = { items: [], scheduled: false, fetchedMs: false, seq: 0 };
 
 const cnIsMobile = () => matchMedia("(max-width: 1099px)").matches;
 const cnSelfName = () => {
@@ -18292,55 +18568,9 @@ const cnSelfName = () => {
   return (typeof botName === "string" && botName) || "dotz";
 };
 
-function cnGateways() {
-  const list = typeof PR !== "undefined" && Array.isArray(PR.list) ? PR.list : [];
-  if (list.length) return list;
-  return [{
-    name: cnSelfName(),
-    url: location.origin,
-    self: true,
-    online: typeof selfDown !== "undefined" ? !selfDown : true,
-    localOnly: true,
-  }];
-}
-
 function cnMessengers() {
   if (typeof MSS === "undefined" || !Array.isArray(MSS.items)) return [];
   return MSS.items.filter(m => m && (m.configured || m.state === "error"));
-}
-
-function cnPendingCount(p) {
-  let n = 0;
-  if (p.self) {
-    if (typeof rqRows === "function") n += rqRows().filter(r => !r.pc && rqOwed(r)).length;
-    if (typeof NT !== "undefined" && Array.isArray(NT.items) && typeof ntNeeds === "function") {
-      n += NT.items.filter(x => !x.read && ntNeeds(x)).length;
-    }
-    return n;
-  }
-  n += Number(p.need || 0);
-  if (typeof rqRows === "function") n += rqRows().filter(r => r.pc && r.pc.url === p.url && rqOwed(r)).length;
-  return n;
-}
-
-function cnGwStatus(p) {
-  const down = typeof selfDown !== "undefined" && selfDown;
-  const on = p.self ? !down : !!p.online && !down;
-  const relay = typeof isRelayRow === "function" && isRelayRow(p);
-  if (!on) return { on: false, relay, tag: TX("settings.prov.not_connected"), tone: "off" };
-  if (relay) return { on: true, relay: true, tag: TX("mon.cn.st_relay"), detailTag: TX("mon.cn.st_relay_on"), tone: "ok" };
-  return { on: true, relay: false, tag: TX("connect.state.on"), detailTag: TX("connect.state.on"), tone: "ok" };
-}
-
-function cnGwSub(p) {
-  const st = cnGwStatus(p);
-  if (p.self) return TX("mon.cn.gw_default");
-  const pend = cnPendingCount(p);
-  const pendTx = pend > 0 ? TX("mon.cn.pending_n", { n: pend }) : "";
-  if (st.relay) return [TX("mon.cn.gw_relay"), p.note || "", pendTx].filter(Boolean).join(" · ");
-  const fl = typeof prFleetNow === "function" ? prFleetNow(p) : null;
-  const flLine = fl && typeof prFleetLine === "function" ? prFleetLine(fl) : "";
-  return [TX("mon.cn.gw_peer"), flLine || (typeof prText === "function" ? prText(p) : ""), pendTx].filter(Boolean).join(" · ");
 }
 
 function cnItemHasAttn(it) {
@@ -18350,24 +18580,29 @@ function cnItemHasAttn(it) {
   return false;
 }
 
-function cnAttentionItems(gws, ms, items) {
+function cnAttentionItems(ms, items, tab) {
   const out = [];
   const host = cnSelfName();
-  for (const m of ms) {
-    if (m.state !== "error") continue;
-    const title = m.label || (typeof MS_LABELS !== "undefined" && MS_LABELS[m.id]) || m.id;
-    out.push({
-      id: `ms:${m.id}`,
-      title,
-      host,
-      sub: m.error || TX("mon.cn.ms_err"),
-      tag: TX("mon.cn.attn_reauth"),
-      detail: () => go(m.id),
-      fix: () => go(m.id),
-    });
+  const isChan = tab !== "monitors";
+  if (isChan) {
+    for (const m of ms) {
+      if (m.state !== "error") continue;
+      const title = m.label || (typeof MS_LABELS !== "undefined" && MS_LABELS[m.id]) || m.id;
+      out.push({
+        id: `ms:${m.id}`,
+        title,
+        host,
+        sub: m.error || TX("mon.cn.ms_err"),
+        tag: TX("mon.cn.attn_reauth"),
+        detail: () => go(m.id),
+        fix: () => go(m.id),
+      });
+    }
   }
   for (const it of items) {
     if (!cnItemHasAttn(it)) continue;
+    const isMon = !!(it.mon || it.off);
+    if (isChan ? isMon : !isMon) continue;
     out.push({
       id: `mon:${it.key}`,
       title: it.name,
@@ -18378,7 +18613,7 @@ function cnAttentionItems(gws, ms, items) {
       fix: () => go("monitoring", it.key),
     });
   }
-  if (typeof P !== "undefined" && P && Array.isArray(P.providers) && typeof needsAttention === "function") {
+  if (isChan && typeof P !== "undefined" && P && Array.isArray(P.providers) && typeof needsAttention === "function") {
     for (const pr of P.providers) {
       if (!needsAttention(pr)) continue;
       out.push({
@@ -18392,109 +18627,44 @@ function cnAttentionItems(gws, ms, items) {
       });
     }
   }
-  for (const p of gws) {
-    if (p.self || cnGwStatus(p).on) continue;
-    out.push({
-      id: `gw:${p.url}`,
-      title: p.name,
-      host: p.via || "",
-      sub: TX("settings.prov.not_connected"),
-      tag: TX("mon.tag.warn"),
-      detail: () => cnOpenGw(p),
-      fix: ev => cnTestGw(p, ev && ev.currentTarget),
-    });
-  }
   return out;
 }
 
-function cnOpenGw(p) {
-  if (!p) return;
-  CN.gw = p.url;
-  if (typeof MON !== "undefined" && !MON.list) {
-    go("monitoring");
-    return;
-  }
-  const pane = $("#cn-gw-pane");
-  if (pane && typeof motionSwap === "function") motionSwap(pane, cnPaint);
-  else cnPaint();
+function cnBack() { return false; }
+
+function cnTabSwitcher(items, tab) {
+  const iss = typeof monMonitorIssues === "function" ? monMonitorIssues(items) : { err: 0, warn: 0 };
+  const alertN = iss.err + iss.warn;
+  const tone = iss.err ? "err" : iss.warn ? "warn" : "";
+  const pick = t => () => { if (typeof monTabSet === "function") monTabSet(t); };
+  return el("div", { class: "seg cn-seg", role: "tablist", "aria-label": TX("mon.tab.aria") },
+    el("button", {
+      type: "button",
+      role: "tab",
+      class: tab === "channels" ? "on" : null,
+      "data-mon-tab": "channels",
+      "aria-selected": String(tab === "channels"),
+      onclick: pick("channels"),
+    }, el("span", { text: TX("mon.tab.channels") })),
+    el("button", {
+      type: "button",
+      role: "tab",
+      class: tab === "monitors" ? "on" : null,
+      "data-mon-tab": "monitors",
+      "aria-selected": String(tab === "monitors"),
+      onclick: pick("monitors"),
+    },
+    el("span", { text: TX("mon.tab.monitors") }),
+    alertN ? el("span", { class: `cn-tab-badge ${tone}`, "aria-label": TX("mon.tab.alert_aria", { n: alertN }) },
+      el("span", { class: `cn-dot ${tone}`, "aria-hidden": "true" }),
+      el("span", { text: String(alertN) })) : null));
 }
 
-async function cnTestGw(p, btn) {
-  const run = async () => {
-    if (typeof prLoad === "function") await prLoad();
-    if (typeof prFleetLoad === "function") await prFleetLoad();
-    const fresh = cnGateways().find(x => x.url === p.url) || p;
-    const ok = cnGwStatus(fresh).on;
-    toast(TX(ok ? "mon.cn.test_ok" : "mon.cn.test_fail", { name: fresh.name }), !ok);
-    cnPaint();
-  };
-  return btn && typeof busy === "function" ? busy(btn, run) : run();
-}
-
-async function cnDisconnectGw(p, btn) {
-  if (!await ask(TX("misc.pr.remove_title", { name: p.name }), TX("misc.pr.remove_body"), TX("mon.cn.disconnect"), true)) return;
-  const run = async () => {
-    try {
-      await api(`/api/peers?url=${enc(p.url)}`, "DELETE");
-      toast(TX("misc.pr.removed", { name: p.name }));
-      if (CN.gw === p.url) CN.gw = "";
-      if (typeof prLoad === "function") await prLoad();
-      cnPaint();
-    } catch {
-      toast(TX("misc.pr.remove_failed", { name: p.name }), true);
-    }
-  };
-  return btn && typeof busy === "function" ? busy(btn, run) : run();
-}
-
-function cnSetFilter(k) {
-  if (CN.filter === k) return;
-  CN.filter = k;
-  if (k === "gw" && !cnIsMobile() && !CN.gw) {
-    const gws = cnGateways();
-    const pick = gws.find(p => !p.self) || gws[0];
-    if (pick && typeof MON !== "undefined" && MON.list) CN.gw = pick.url;
-  } else if (k !== "gw" && CN.gw) {
-    CN.gw = "";
-  }
-  const side = $("#mon-side");
-  if (side && typeof motionSwap === "function") motionSwap(side, cnPaint);
-  else cnPaint();
-}
-
-function cnBack() {
-  if (current !== "monitoring" || !CN.gw) return false;
-  CN.gw = "";
-  cnPaint();
-  return true;
-}
-
-function cnFilterBar(mob, gwN, chN, attnN) {
-  const tabs = mob
-    ? [
-        ["all", TX("mon.filter.all"), false],
-        ["gw", TX("mon.cn.tab_dev", { n: gwN }), false],
-        ["ch", TX("mon.cn.tab_ch", { n: chN }), false],
-        ["attn", TX("mon.cn.tab_attn", { n: attnN }), attnN > 0],
-      ]
-    : [
-        ["all", TX("mon.filter.all"), false],
-        ["gw", TX("mon.cn.tab_gw", { n: gwN }), false],
-        ["ch", TX("mon.cn.tab_ch", { n: chN }), false],
-      ];
-  return el("div", { class: "cn-tabs seg seg-full", role: "tablist", "aria-label": TX("mon.cn.filter_aria") },
-    ...tabs.map(([k, label, warn]) => {
-      const on = CN.filter === k;
-      return el("button", {
-        type: "button",
-        role: "tab",
-        class: `${on ? "on" : ""}${warn ? " cn-tab-warn" : ""}`.trim() || null,
-        "aria-selected": String(on),
-        "data-cn-tab": k,
-        onclick: () => cnSetFilter(k),
-        text: label,
-      });
-    }));
+function cnSideSig(items) {
+  const list = Array.isArray(items) && items.length ? items : CN.items;
+  const ms = cnMessengers();
+  const iss = typeof monMonitorIssues === "function" ? monMonitorIssues(list) : { err: 0, warn: 0 };
+  return [iss.err, iss.warn, ms.map(m => [m.id, m.state, m.error]), cnIsMobile()];
 }
 
 function cnAttentionCard(item) {
@@ -18508,24 +18678,6 @@ function cnAttentionCard(item) {
     el("div", { class: "cn-attn-ft" },
       el("button", { type: "button", class: "btn tonal", text: TX("mon.cn.attn_detail"), onclick: item.detail }),
       el("button", { type: "button", class: "btn", text: TX("mon.reconnect"), onclick: item.fix })));
-}
-
-function cnGwRow(p, mob) {
-  const st = cnGwStatus(p);
-  const sel = !!CN.gw && CN.gw === p.url && (typeof MON === "undefined" || MON.list);
-  return el("button", {
-    type: "button",
-    class: `cn-row tap-btn${sel ? " on" : ""}`,
-    "data-cn-gw": p.url,
-    "aria-current": sel ? "true" : null,
-    onclick: () => cnOpenGw(p),
-  },
-    el("span", { class: "cn-row-tx" },
-      el("span", { class: "cn-row-t", text: p.name }),
-      el("span", { class: `cn-row-sub${p.self && st.on && mob ? " cn-ok" : ""}`, text: cnGwSub(p) })),
-    el("span", { class: "cn-row-end" },
-      mob ? null : el("span", { class: `cn-tag ${st.tone}` }, el("span", { class: `cn-dot ${st.tone}`, "aria-hidden": "true" }), st.tag),
-      mob ? icon("chev", "cn-chev") : null));
 }
 
 function cnMsRow(m, mob) {
@@ -18546,161 +18698,71 @@ function cnMsRow(m, mob) {
       mob ? icon("chev", "cn-chev") : null));
 }
 
-function cnGwChannels(p) {
-  const out = [];
-  if (p.self) {
-    for (const m of cnMessengers()) {
-      const title = m.label || (typeof MS_LABELS !== "undefined" && MS_LABELS[m.id]) || m.id;
-      const err = m.state === "error";
-      out.push({ title, sub: m.error || TX("mon.cn.ms_sub"), err, action: () => go(m.id) });
-    }
-    if (typeof INTG !== "undefined" && Array.isArray(INTG.items)) {
-      for (const it of INTG.items) {
-        const err = it.state === "disconnected";
-        out.push({ title: it.label || it.key, sub: it.hint || TX("connect.state.on"), err, action: () => go("monitoring", `i:${it.key}`) });
-      }
-    }
-    return out;
-  }
-  if (typeof isRelayRow === "function" && isRelayRow(p) && p.via) {
-    const label = (typeof MS_LABELS !== "undefined" && MS_LABELS[p.via]) || p.via;
-    const ms = typeof msItem === "function" ? msItem(p.via) : null;
-    const err = !!(ms && ms.state === "error");
-    out.push({ title: label, sub: (ms && ms.error) || p.note || TX("mon.cn.gw_relay"), err, action: () => go(p.via) });
-  }
-  const snap = typeof PQ !== "undefined" && Array.isArray(PQ.list) ? PQ.list.find(x => x && x.url === p.url) : null;
-  if (snap && snap.items) {
-    const openPeer = k => { CN.gw = ""; go("monitoring", `p:${p.url}|${k}`); };
-    for (const it of snap.items.integrations || []) {
-      const err = it.state === "disconnected";
-      out.push({ title: it.label || it.key, sub: it.hint || TX("connect.state.on"), err, action: () => openPeer(`i:${it.key}`) });
-    }
-    for (const m of snap.items.monitors || []) {
-      const err = m.connection === "disconnected" || m.last_result === "fail";
-      out.push({ title: typeof monTitle === "function" ? monTitle(m) : m.name, sub: m.last_summary || (err ? TX("mon.banner.fail") : TX("mon.tag.ok")), err, action: () => openPeer(`m:${m.name}`) });
-    }
-  }
-  return out;
+function cnUnreadToggle() {
+  const hidden = typeof hideUnreadOn === "function" && hideUnreadOn();
+  return el("div", { class: "cn-tools" },
+    el("button", {
+      type: "button",
+      class: `chip cn-unread-tog${hidden ? " on" : ""}`,
+      "data-k": "toggle-unread",
+      "aria-pressed": String(hidden),
+      "aria-label": TX("mon.unread_toggle_aria"),
+      onclick: () => { if (typeof setHideUnread === "function") setHideUnread(!hidden); cnPaint(); },
+    }, icon(hidden ? "bellOff" : "bell"), el("span", { text: hidden ? TX("mon.unread_toggle_hide") : TX("mon.unread_toggle_show") })));
 }
 
-function cnDetailCard(p, mob) {
-  const st = cnGwStatus(p);
-  const addr = st.relay ? `relay://${p.key || p.name}${p.note ? ` · ${p.note}` : ""}` : [p.url, p.note || ""].filter(Boolean).join(" · ");
-  const via = p.self ? TX("mon.cn.local_run") : p.via ? ((typeof MS_LABELS !== "undefined" && MS_LABELS[p.via]) || p.via) : (cnSelfName() || TX("mon.cn.direct"));
-  const pend = cnPendingCount(p);
-  const fl = typeof prFleetNow === "function" ? prFleetNow(p) : null;
-  const stateWord = fl && typeof prFleetWord === "function" ? prFleetWord(fl.state) : (st.on ? TX("connect.state.on") : TX("settings.prov.not_connected"));
-  const channels = cnGwChannels(p);
-  const canRemove = !p.self && !st.on && !st.relay && !p.public && !p.localOnly;
-
-  // Allow at most ONE accent-filled button in the detail card (the first channel needing re-auth) to respect the one-accent rule.
-  let usedAccent = false;
-  const chanNodes = channels.length
-    ? el("div", { class: "cn-ch-list" }, ...channels.map(ch => {
-        let trail;
-        if (ch.err) {
-          const pri = !usedAccent;
-          usedAccent = true;
-          trail = el("button", { type: "button", class: pri ? "btn sm" : "btn tonal sm", text: TX("mon.cn.st_reauth"), onclick: ch.action });
-        } else {
-          trail = el("div", { class: "cn-ch-end" },
-            el("span", { class: "cn-tag ok", text: TX("mon.cn.st_active") }),
-            el("button", { type: "button", class: "btn tonal sm", text: TX("mon.cn.open_set"), onclick: ch.action }));
-        }
-        return el("div", { class: "cn-ch-row" },
-          el("div", { class: "cn-ch-tx" },
-            el("div", { class: "cn-ch-t", text: ch.title }),
-            el("div", { class: `cn-ch-sub${ch.err ? " warn" : ""}`, text: ch.sub })),
-          trail);
-      }))
-    : emptyNode(TX("mon.cn.no_channels"), null, { compact: true });
-
-  const footer = el("div", { class: "cn-det-ft" },
-    canRemove ? el("button", { type: "button", class: "btn danger sm", text: TX("mon.cn.disconnect"), onclick: ev => cnDisconnectGw(p, ev.currentTarget) }) : el("span", { class: "cn-det-note", text: p.self ? TX("mon.cn.current_gw") : "" }),
-    !p.self
-      ? el("button", { type: "button", class: "btn tonal sm", text: TX("mon.cn.switch_gw"), onclick: () => prPick(p) })
-      : el("button", { type: "button", class: "btn tonal sm", text: TX("connect.dev.title"), onclick: () => go("devices") }));
-
-  return [
-    mob ? el("button", { type: "button", class: "btn text sm cn-back", onclick: () => { CN.gw = ""; cnPaint(); } }, icon("back"), TX("mon.cn.back_list")) : null,
-    el("section", { class: "cn-detail card card-swap", "data-cn-detail": p.url },
-      el("div", { class: "cn-det-hd" },
-        el("div", { class: "cn-det-id" },
-          el("span", { class: `cn-tag ${st.tone}` }, el("span", { class: `cn-dot ${st.tone}`, "aria-hidden": "true" }), st.detailTag || st.tag),
-          el("h2", { class: "cn-gw-name", text: p.name }),
-          el("span", { class: "cn-gw-addr", text: addr })),
-        el("button", { type: "button", class: "btn tonal sm", text: TX("mon.cn.test_btn"), onclick: ev => cnTestGw(p, ev.currentTarget) })),
-      el("div", { class: "cn-det-blk" },
-        el("span", { class: "cn-det-sec", text: TX("mon.cn.sync_sec") }),
-        el("div", { class: "cn-stats" },
-          el("div", { class: "cn-stat" }, el("span", { class: "cn-stat-k", text: TX("mon.cn.via_gw") }), el("span", { class: "cn-stat-v", text: via })),
-          el("div", { class: "cn-stat" }, el("span", { class: "cn-stat-k", text: TX("mon.cn.pending_ap") }), el("span", { class: "cn-stat-v", text: pend > 0 ? TX("mon.cn.pending_n", { n: pend }) : TX("mon.cn.pending_none") })),
-          el("div", { class: "cn-stat" }, el("span", { class: "cn-stat-k", text: TX("mon.cn.status") }), el("span", { class: "cn-stat-v", text: stateWord })))),
-      el("div", { class: "cn-det-blk" },
-        el("span", { class: "cn-det-sec", text: TX("mon.cn.channels_sec") }),
-        chanNodes),
-      footer),
-  ].filter(Boolean);
-}
-
-function cnPaint() {
+function cnPaint(liveItems) {
   CN.scheduled = false;
+  CN.seq++;
+  if (Array.isArray(liveItems)) CN.items = liveItems;
   if (typeof current !== "string" || current !== "monitoring") return;
   const view = $("#v-monitoring"), side = $("#mon-side");
   if (!view || !side || view.hidden) return;
-  if (typeof PR !== "undefined" && !PR.fresh && !CN.fetchedPeers && typeof prLoad === "function") {
-    CN.fetchedPeers = true;
-    prLoad().then(() => { if (current === "monitoring") cnSchedule(CN.items); }, () => { /* prLoad retries internally */ });
-  }
+  const at = document.activeElement;
+  const prevTop = side.querySelector("#cn-top");
+  const focusK = at && prevTop && prevTop.contains(at)
+    ? (at.dataset.monTab ? `[data-mon-tab="${at.dataset.monTab}"]` : at.dataset.k ? `[data-k="${at.dataset.k}"]` : "") : "";
   if (typeof MSS !== "undefined" && !MSS.asked && !CN.fetchedMs && typeof loadMessengerIndex === "function") {
     CN.fetchedMs = true;
     loadMessengerIndex().then(() => { if (current === "monitoring") cnSchedule(CN.items); }, () => { /* loadMessengerIndex records MSS.fail */ });
   }
-  if (typeof PR !== "undefined" && !PR.fleet && !CN.fetchedFleet && typeof prFleetLoad === "function") {
-    CN.fetchedFleet = true;
-    prFleetLoad().then(() => { if (current === "monitoring") cnSchedule(CN.items); }, () => { /* optional fleet status */ });
-  }
-  if (typeof MON !== "undefined" && !MON.list && CN.gw) CN.gw = "";
 
   const mob = cnIsMobile();
-  const narrow = typeof narrowChat === "function" ? narrowChat() : mob;
-  if (!mob && CN.filter === "attn") CN.filter = "all";
-
-  const gws = cnGateways();
+  const tab = typeof monTab === "function" ? monTab() : "channels";
   const ms = cnMessengers();
   const items = CN.items.length ? CN.items : (typeof monItems === "function" ? monItems() : []);
-  const chCount = ms.length + items.filter(i => i && (i.app || i.mon || i.off)).length;
-  const attn = cnAttentionItems(gws, ms, items);
+  const attn = cnAttentionItems(ms, items, tab);
 
-  // Build top Connections v2 region inside #mon-side without touching existing .mon-grp / .mon-sec rows.
-  const top = el("div", { class: "cn-top", id: "cn-top" }, cnFilterBar(mob, gws.length, chCount, attn.length));
-  if (mob && attn.length && (CN.filter === "all" || CN.filter === "attn")) top.append(cnAttentionCard(attn[0]));
-
-  const listRows = [];
-  if (CN.filter === "all" || CN.filter === "gw") {
-    for (const p of gws) listRows.push(cnGwRow(p, mob));
+  const top = el("div", { class: "cn-top", id: "cn-top" });
+  top.append(cnTabSwitcher(items, tab));
+  if (attn.length) {
+    for (const a of (mob ? attn.slice(0, 1) : attn)) top.append(cnAttentionCard(a));
   }
-  if (CN.filter === "all" || CN.filter === "ch") {
-    for (const m of ms) listRows.push(cnMsRow(m, mob));
-  }
-  if (CN.filter === "attn") {
-    for (const p of gws) if (!p.self && !cnGwStatus(p).on) listRows.push(cnGwRow(p, mob));
-    for (const m of ms) if (m.state === "error") listRows.push(cnMsRow(m, mob));
-  }
-  if (listRows.length) {
-    top.append(el("div", { class: "cn-card list", "data-cn-list": CN.filter }, ...listRows));
-  } else if (CN.filter === "gw") {
-    top.append(emptyNode(TX("mon.cn.gw_empty"), null, { compact: true }));
-  } else if (CN.filter === "attn" && !attn.length) {
-    top.append(emptyNode(TX("mon.cn.attn_empty"), null, { compact: true }));
-  }
+  if (tab === "channels") top.append(cnUnreadToggle());
 
   const prev = side.querySelector("#cn-top");
   if (prev) prev.replaceWith(top);
   else side.prepend(top);
+  if (focusK) {
+    const f = top.querySelector(focusK);
+    if (f) f.focus({ preventScroll: true });
+  }
 
-  side.classList.toggle("cn-only-gw", CN.filter === "gw");
-  side.classList.toggle("cn-only-attn", CN.filter === "attn");
+  const prevBot = side.querySelector("#cn-bot");
+  if (tab === "channels" && ms.length) {
+    const bot = el("div", { class: "cn-bot", id: "cn-bot" },
+      el("div", { class: "cn-card list", "data-cn-list": "ch" }, ...ms.map(m => cnMsRow(m, mob))));
+    if (prevBot) prevBot.replaceWith(bot);
+    else side.append(bot);
+  } else if (prevBot) {
+    prevBot.remove();
+  }
+
+  side.classList.remove("cn-only-gw", "cn-only-attn");
+  view.classList.remove("cn-gw-on");
+  const pane = view.querySelector("#cn-gw-pane");
+  if (pane) pane.remove();
+
   const attnKeys = new Set(items.filter(cnItemHasAttn).map(i => i.key));
   for (const r of side.querySelectorAll(".mon-grp > .cv-row")) {
     r.classList.toggle("cn-is-attn", attnKeys.has(r.dataset.k || ""));
@@ -18708,29 +18770,14 @@ function cnPaint() {
   for (const grp of side.querySelectorAll(".mon-grp")) {
     grp.classList.toggle("cn-has-attn", !!grp.querySelector(".cv-row.cn-is-attn"));
   }
-
-  // Gateway detail pane (desktop column 2 / mobile drill-in)
-  const gw = CN.gw && (typeof MON === "undefined" || MON.list) ? gws.find(p => p.url === CN.gw) : null;
-  if (!gw && CN.gw) CN.gw = "";
-  const gwOn = !!gw;
-  view.classList.toggle("cn-gw-on", gwOn);
-  let pane = view.querySelector("#cn-gw-pane");
-  if (gwOn) {
-    if (!pane) {
-      pane = el("div", { class: "cn-gw-pane", id: "cn-gw-pane" });
-      view.append(pane);
-    }
-    clear(pane).append(...cnDetailCard(gw, narrow));
-  } else if (pane) {
-    clear(pane);
-  }
 }
 
 function cnSchedule(items) {
   if (Array.isArray(items)) CN.items = items;
   if (CN.scheduled) return;
   CN.scheduled = true;
-  Promise.resolve().then(cnPaint);
+  const seq = ++CN.seq;
+  Promise.resolve().then(() => { if (CN.seq === seq) cnPaint(); });
 }
 
 matchMedia("(max-width: 1099px)").addEventListener("change", () => {
@@ -18804,8 +18851,15 @@ const KK = {
   stick: true, pill: false, pin: "", placed: false, readSent: "", sending: false, drafting: "", draftT: 0, tailing: false, again: false,
   view: "all", typed: new Map(), headSig: "", rseq: 0, timer: 0, intgT: 0, pc: null, reading: false, readAgain: false, q: "",
   peerT: 0, peerBusy: false, peerHead: "", lp: new Map(), olderBusy: false, olderAgain: false,
+  wantOpen: "", loadingRooms: false, cache: new Map(),
 };
 const kkViewSet = k => { KK.view = k; kkPaintRooms(); };   // the room-list pill picked: the only write to KK.view from outside this file
+const kkWantOpen = chatId => { KK.wantOpen = chatId || ""; };
+const kkCacheKey = pc => (pc ? pc.url : "");
+function kkCacheSet(pc, patch) {
+  const key = kkCacheKey(pc), prev = KK.cache.get(key) || { rooms: [], loaded: false, failed: false, on: true, error: "", loading: false };
+  KK.cache.set(key, { ...prev, ...patch });
+}
 
 /* ---- small helpers ---- */
 const kkBig = s => { try { return BigInt(s); } catch { return 0n; } };
@@ -19274,7 +19328,8 @@ new ResizeObserver(() => {
 
 /* ---- rooms: choose which to watch, and the watched ones as conversation rows ---- */
 async function kkLoadRooms() {
-  const seq = ++KK.rseq;
+  const seq = ++KK.rseq, pc = KK.pc;
+  kkCacheSet(pc, { loading: true });
   try {
     const r = await api("/api/kakao/rooms");
     if (seq !== KK.rseq) return;
@@ -19284,11 +19339,97 @@ async function kkLoadRooms() {
     if (seq !== KK.rseq) return;
     KK.failed = true; KK.loaded = true; KK.rooms = []; KK.error = TX("apps.kk.err_rooms");
   }
+  kkCacheSet(pc, { on: KK.on, error: KK.error, rooms: KK.rooms, loaded: true, failed: KK.failed, loading: false });
   // A room that is not watched stays open (read-only); only a room gone from the list closes.
   if (KK.open && !kkRoom(KK.open) && !KK.failed) kkClose();
+  if (KK.wantOpen && KK.vis && kkRoom(KK.wantOpen)) {
+    const id = KK.wantOpen; KK.wantOpen = "";
+    kkOpen(id);
+  }
   kkPaintRooms();
   if (KK.open) kkPaintChat();
   convRepaint();   // the 채팅 list's 메일 card
+}
+async function kkEnsureLoaded(pc) {
+  const key = kkCacheKey(pc), cur = KK.cache.get(key);
+  if (cur && (cur.loaded || cur.loading)) return;
+  kkCacheSet(pc, { loading: true });
+  try {
+    const path = pc ? pqProxy(pc, "/api/kakao/rooms") : "/api/kakao/rooms";
+    const r = await api(path);
+    const data = { on: r.on !== false, error: typeof r.error === "string" ? r.error : "", rooms: Array.isArray(r.rooms) ? r.rooms : [], loaded: true, failed: false, loading: false };
+    kkCacheSet(pc, data);
+    if (kkCacheKey(KK.pc) === key && !KK.loaded) {
+      Object.assign(KK, { on: data.on, error: data.error, rooms: data.rooms, loaded: true, failed: false });
+      if (KK.vis) kkPaintRooms();
+    }
+  } catch {
+    kkCacheSet(pc, { rooms: [], loaded: true, failed: true, error: TX("apps.kk.err_rooms"), loading: false });
+  }
+  if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
+}
+function kkAccOpen(it, chatId) {
+  if (current === "monitoring" && !MON.list && MON.sel === it.key && KK.vis) { kkOpen(chatId); return; }
+  KK.wantOpen = chatId;
+  go("monitoring", it.key);
+}
+function kkAccSig(it) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
+  const isCur = KK.vis && kkCacheKey(KK.pc) === kkCacheKey(it.pc) && isSel;
+  const entry = isCur ? KK : (KK.cache.get(kkCacheKey(it.pc)) || { rooms: [], loaded: false, failed: false, on: true, error: "" });
+  return [hu, isSel, isCur, entry.loaded, entry.failed, entry.on, entry.error, KK.view, isCur ? KK.open : "", entry.rooms.map(r => [r.chatId, r.name, r.watched, r.unread, r.unreplied, r.hint, r.lastAt])];
+}
+function kkAccNodes(it) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
+  const isCur = KK.vis && kkCacheKey(KK.pc) === kkCacheKey(it.pc) && isSel;
+  const entry = isCur ? KK : (KK.cache.get(kkCacheKey(it.pc)) || { rooms: [], loaded: false, failed: false, on: true, error: "", loading: false });
+  if (!isCur && !entry.loaded && !entry.loading) kkEnsureLoaded(it.pc);
+  const watched = entry.rooms.filter(r => r.watched).sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+  const note = !entry.loaded ? TX("common.loading") : !entry.on ? TX("apps.kk.off") : entry.error, ready = entry.loaded && !note;
+  const accViews = [["all", TX("apps.kk.view.all"), () => true], ["unreplied", TX("apps.unreplied"), r => r.unreplied]];
+  const curV = KK.view === "unreplied" ? "unreplied" : "all";
+  const pred = curV === "unreplied" ? (r => r.unreplied) : () => true;
+  const shown = watched.filter(pred);
+  const bar = el("div", { class: "mon-acc-bar" },
+    ready && watched.length ? el("div", { class: "mon-acc-pills", role: "tablist", "aria-label": TX("apps.kk.view_aria") }, ...accViews.map(([k, label, ok]) => {
+      const n = k === "all" ? watched.length : watched.filter(ok).length;
+      return el("button", { class: `cchip mr-f${k === curV ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === curV), "data-view": k, onclick: () => kkViewSet(k) }, label, n ? el("span", { class: "mr-fn", text: String(n) }) : null);
+    })) : null,
+    isCur && ready && entry.rooms.length ? el("button", { class: "btn tonal sm mon-acc-add-btn", type: "button", "data-k": "kk-add", onclick: () => kkAddOpen() }, icon("add"), el("span", { text: TX("apps.kk.add") })) : null);
+  const out = [];
+  if (bar.childNodes.length) out.push(bar);
+  if (note) {
+    out.push(el("div", { class: "mon-acc-note", role: "status", text: note }));
+    if (entry.failed) out.push(appRetry(() => (isCur ? kkLoadRooms() : (KK.cache.delete(kkCacheKey(it.pc)), kkEnsureLoaded(it.pc)))));
+    return out;
+  }
+  if (!shown.length) {
+    out.push(el("div", { class: "mon-acc-note", role: "status", text: watched.length ? TX("apps.kk.view.no_unreplied") : entry.rooms.length ? TX("apps.kk.add_prompt") : TX("apps.kk.no_rooms") }));
+    return out;
+  }
+  const lim = typeof MON_ACC_LIMIT === "number" ? MON_ACC_LIMIT : 8;
+  const all = typeof monAccShownAll === "function" && monAccShownAll(it.key);
+  const vis = all ? shown : shown.slice(0, lim);
+  const list = el("div", { class: "mon-acc-list" }, ...vis.map(r => {
+    const on = isSel && KK.open === r.chatId, sub = kkSubLine(r);
+    const unread = hu ? 0 : (r.unread | 0);
+    const owed = r.unreplied && curV !== "unreplied";
+    return el("button", { class: `mon-acc-item${unread ? " unread" : ""}${on ? " on" : ""}`, type: "button", "data-chat": r.chatId, "aria-current": on ? "true" : null, onclick: () => kkAccOpen(it, r.chatId) },
+      kkAvatar(r.name),
+      el("span", { class: "mon-acc-b" },
+        el("span", { class: "mon-acc-t", title: r.name, text: r.name }),
+        sub ? el("span", { class: "mon-acc-sub", text: sub }) : null),
+      owed || unread ? el("span", { class: "mon-acc-end" },
+        owed ? unrepPill() : null,
+        unread ? el("span", { class: "nb", "aria-label": TX("apps.kk.unread_aria", { n: unread }), text: unread > 99 ? "99+" : String(unread) }) : null) : null);
+  }));
+  out.push(list);
+  if (!all && shown.length > lim) {
+    out.push(el("button", { class: "btn text sm mon-acc-more", type: "button", "data-acc-more": it.key, text: TX("mon.acc.more", { n: shown.length - lim }), onclick: () => { if (typeof monAccShowAll === "function") monAccShowAll(it.key); } }));
+  }
+  return out;
 }
 async function kkSetRoom(r, patch) {
   const was = { watched: r.watched, autoDraft: r.autoDraft };
@@ -19363,6 +19504,7 @@ function kkPaintRooms() {
     if (had) { const n = [...pl.children].find(x => x.dataset.chat === had); if (n) n.focus({ preventScroll: true }); }
   }
   kkPaintAuto();
+  if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
 }
 
 /* ---- the chat ---- */
@@ -19399,11 +19541,16 @@ function kkWatching() {
 }
 // 답장 안 함 of the open room: the pill leaves the header and the room row at the tap; a failed request puts it back.
 function kkNoReply(r) {
+  const chatId = r.chatId;
   return el("button", { class: "cchip unrep-no", type: "button", "data-k": "no-reply", text: TX("apps.kk.no_reply"), onclick: ev => {
     ev.stopPropagation();
+    const cur = kkRoom(chatId) || r;
+    cur.unreplied = false;
     r.unreplied = false;
     kkPaintRooms(); kkPaintChat();
-    api(`/api/kakao/chat/${enc(r.chatId)}/no-reply`, "POST", {}).then(() => { toast(TX("apps.kk.no_reply_done")); loadIntegrations(); }, e => {
+    api(`/api/kakao/chat/${enc(chatId)}/no-reply`, "POST", {}).then(() => { toast(TX("apps.kk.no_reply_done")); loadIntegrations(); }, e => {
+      const live = kkRoom(chatId) || cur;
+      live.unreplied = true;
       r.unreplied = true;
       kkPaintRooms(); kkPaintChat();
       toast(e.message, true);
@@ -19840,9 +19987,14 @@ function kkMode(item, shown, pc) {
   $("#v-monitoring").classList.toggle("kk-on", item);
   kkPane.hidden = !item;
   if (shown && !KK.vis) {
+    const cached = KK.cache.get(kkCacheKey(KK.pc));
+    if (cached && cached.loaded && !KK.loaded) {
+      Object.assign(KK, { on: cached.on, error: cached.error, rooms: cached.rooms, loaded: true, failed: cached.failed });
+    }
     KK.vis = true; KK.open = ""; KK.seq++;
-    kkPaintAll();
-    kkLoadRooms();
+    const want = KK.wantOpen;
+    if (want && KK.loaded && kkRoom(want)) { KK.wantOpen = ""; kkOpen(want); }
+    else { kkPaintAll(); kkLoadRooms(); }
     clearInterval(KK.timer);
     KK.timer = setInterval(() => { if (document.visibilityState === "visible") kkResync(); }, 60000);
     clearInterval(KK.peerT);
@@ -19942,12 +20094,27 @@ function mbApply(t, a) {
   const m = MAILS.get(t);
   if (!m) return () => {};
   const unread = ts(t).unread, conv = CONV.get(t), f = MB_FIELD[a];
-  if (a === "trash") { mailDrop(t); convDrop(t); MBOX.sel.delete(t); return () => { ts(t).unread = unread; mailPut(t, m); if (conv) convLastSet(t, conv); }; }
+  const adj = (k, d) => { if (!pqPc(t) && typeof cvpAdjustMailFilter === "function") cvpAdjustMailFilter(k, d); };
+  if (a === "trash") {
+    const wasUn = !m.archived && mailUnread(t, m), wasOw = !m.archived && mailOwed(m), wasArc = !!m.archived, wasSent = m.dir === "out";
+    mailDrop(t); convDrop(t); MBOX.sel.delete(t);
+    if (wasUn) adj("unread", -1); if (wasOw) adj("owed", -1); if (wasArc) adj("archived", -1); if (wasSent) adj("sent", -1);
+    return () => { ts(t).unread = unread; mailPut(t, m); if (conv) convLastSet(t, conv); if (wasUn) adj("unread", 1); if (wasOw) adj("owed", 1); if (wasArc) adj("archived", 1); if (wasSent) adj("sent", 1); };
+  }
   if (!f) return () => {};
-  const was = m[f];
+  const was = m[f], wasUn = !m.archived && mailUnread(t, m), wasOw = !m.archived && mailOwed(m), wasArc = !!m.archived;
   m[f] = a === "read" || a === "archive";
   if (a === "read") ts(t).unread = 0;
-  return () => { m[f] = was; if (f === "read") ts(t).unread = unread; };
+  const nowUn = !m.archived && mailUnread(t, m), nowOw = !m.archived && mailOwed(m), nowArc = !!m.archived;
+  if (wasUn !== nowUn) adj("unread", nowUn ? 1 : -1);
+  if (wasOw !== nowOw) adj("owed", nowOw ? 1 : -1);
+  if (wasArc !== nowArc) adj("archived", nowArc ? 1 : -1);
+  return () => {
+    m[f] = was; if (f === "read") ts(t).unread = unread;
+    if (wasUn !== nowUn) adj("unread", wasUn ? 1 : -1);
+    if (wasOw !== nowOw) adj("owed", wasOw ? 1 : -1);
+    if (wasArc !== nowArc) adj("archived", wasArc ? 1 : -1);
+  };
 }
 const MB_DONE = { read: n => (n > 1 ? TX("mail.done_n.read", { n }) : TX("mail.done.read")), unread: n => (n > 1 ? TX("mail.done_n.unread", { n }) : TX("mail.done.unread")), archive: n => (n > 1 ? TX("mail.done_n.archive", { n }) : TX("mail.done.archive")), unarchive: n => (n > 1 ? TX("mail.done_n.unarchive", { n }) : TX("mail.done.unarchive")), trash: n => (n > 1 ? TX("mail.done_n.trash", { n }) : TX("mail.done.trash")) };
 const MB_BACK = { archive: "unarchive", unarchive: "archive", read: "unread", unread: "read" };
@@ -20094,7 +20261,12 @@ async function mbFyi(keys, on = true, btn = null) {
   if (on && keys.length > MB_FYI_ASK && !await ask(TX("mail.fyi.title"), TX("mail.fyi.ask_n", { n: keys.length }), TX("mail.fyi.go_n", { n: keys.length }))) return [];
   const was = new Map(keys.map(t => { const m = MAILS.get(t); return [t, { reply: m.reply, unreplied: m.unreplied }]; })), byPc = new Map(), mark = { reply: on ? "fyi" : "needs", unreplied: !on }, keep = mailFilterOf()[2];
   // A row that leaves this list stays until the hub said yes; the others change at once.
-  const wait = new Set(keys.filter(t => !keep({ ...MAILS.get(t), ...mark }, t))), put = t => { mailMark(t, mark); MBOX.sel.delete(t); };
+  const wait = new Set(keys.filter(t => !keep({ ...MAILS.get(t), ...mark }, t))), put = t => {
+    const m = MAILS.get(t), wasOwed = m && !m.archived && mailOwed(m);
+    mailMark(t, mark); MBOX.sel.delete(t);
+    const nowOwed = m && !m.archived && mailOwed(m);
+    if (!pqPc(t) && wasOwed !== nowOwed && typeof cvpAdjustMailFilter === "function") cvpAdjustMailFilter("owed", nowOwed ? 1 : -1);
+  };
   for (const t of keys) {
     if (!wait.has(t)) put(t);
     const pc = pqPc(t), k = pc ? pc.url : "";
@@ -20107,11 +20279,16 @@ async function mbFyi(keys, on = true, btn = null) {
     const body = { keys: g.keys.map(mbKey), on };
     try {
       const r = await (g.pc ? api(pqProxy(g.pc, "/api/peer/act"), "POST", { action: "fyi", args: body }) : api("/api/mail/fyi", "POST", body));
-      for (const x of r.results) if (!x.ok) bad.add(`mail:${x.key}`);
+      for (const x of r.results) if (!x.ok) bad.add(String(x.key).startsWith("mail:") ? x.key : `mail:${x.key}`);
     } catch (e) { g.keys.forEach(t => bad.add(t)); return e.message; }
   }));
   unwait();
-  for (const t of bad) if (!wait.has(t) && MAILS.has(t)) mailMark(t, was.get(t));
+  for (const t of bad) if (!wait.has(t) && MAILS.has(t)) {
+    const m = MAILS.get(t), curOwed = m && !m.archived && mailOwed(m);
+    mailMark(t, was.get(t));
+    const backOwed = m && !m.archived && mailOwed(m);
+    if (!pqPc(t) && curOwed !== backOwed && typeof cvpAdjustMailFilter === "function") cvpAdjustMailFilter("owed", backOwed ? 1 : -1);
+  }
   const done = keys.filter(t => !bad.has(t));
   for (const t of done) if (wait.has(t) && MAILS.has(t)) put(t);
   const leaving = mbRowsOut(done.filter(t => wait.has(t)));
@@ -20225,8 +20402,9 @@ function mbDrawn(scope) {
 // A mail row's node is kept while everything the row shows is the same (its signature): the mail card, its conversation, the unread count, the tick,
 // an open decision, the opened original, the summary line and the time text. Only rows drawn by the last repaint are kept (mbRowsPrune).
 function mbRow(t, label) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   const m = MAILS.get(t), last = CONV.get(t), when = (m ? mailRowWhen : rcWhen)(last ? last.ts : m && m.at);
-  const sig = JSON.stringify([label, m, last, ts(t).unread, MBOX.sel.has(t), ntHasDecision(t), MR_OG.has(t), m ? mailBrief(m, t) : "", when, mxSig(t)]), hit = MBOX.rows.get(t);
+  const sig = JSON.stringify([hu, label, m, last, ts(t).unread, MBOX.sel.has(t), ntHasDecision(t), MR_OG.has(t), m ? mailBrief(m, t) : "", when, mxSig(t)]), hit = MBOX.rows.get(t);
   MBOX.pass.add(t);
   if (hit && hit.sig === sig) return hit.node;
   const node = monConvNode(t, label);
@@ -20319,6 +20497,7 @@ function mbChips(files, onRemove, busyNames = []) {
     el("button", { class: "mbox-cx", type: "button", "aria-label": TX("decision.remove_named", { name: f.name }), onclick: () => onRemove(i) }, icon("close")))),
     ...busyNames.map(n => el("span", { class: "mbox-chip wait", title: n }, icon("clip"), el("span", { class: "mbox-cn", text: n }), el("span", { class: "mbox-cs", text: TX("decision.file.uploading") }))));
 }
+const mbPeerOf = t => (t && pqPc(t)) || (typeof MX !== "undefined" && (MX.pc || (MX.it && MX.it.pc))) || null;
 // A form state {to, cc, subject, body, files, up:[names being uploaded]} painted into `host`; the fields write straight into the state, so a repaint keeps them.
 function mbForm(st, host, o) {
   const field = (k, label, ph, extra = {}) => el("label", { class: `mbox-f mbox-f-${k}` }, el("span", { class: "mbox-fk", text: label }),
@@ -20328,9 +20507,14 @@ function mbForm(st, host, o) {
   const files = el("div", { class: "mbox-fw" });
   const paintFiles = () => clear(files).append(mbChips(st.files, i => { st.files.splice(i, 1); paintFiles(); }, st.up));
   const add = async list => {
+    const pc = st.pc || mbPeerOf(st.target);
     for (const f of list) {
       st.up.push(f.name); paintFiles();
-      try { const u = await uploadFile(await upNamed(f)); st.files.push({ name: u.name, ...(u.original ? { original: u.original } : {}), path: u.path, size: u.size, type: u.type }); }
+      try {
+        const named = await upNamed(f);
+        const u = pc && typeof pqUpload === "function" ? (await pqUpload(pc, [{ raw: named, name: named.name, type: named.type }]))[0] : await uploadFile(named);
+        st.files.push({ name: u.name, ...(u.original ? { original: u.original } : {}), path: u.path, size: u.size, type: u.type });
+      }
       catch (e) { toast(e.message || TX("mail.upload_failed"), true); }
       st.up.splice(st.up.indexOf(f.name), 1); paintFiles();
     }
@@ -20376,7 +20560,7 @@ async function mbSave(st, extra, btn) {
     try { r = await api("/api/mail/compose", "POST", mbPayload(st, extra)); }
     catch (e) { toast(e && /^HTTP 404/.test(e.message) ? TX("mail.err.compose_unsupported") : (e && e.message) || TX("mail.draft_failed"), true); }
   });
-  if (r) { toast(TX("mail.draft_made")); loadNotices(); }
+  if (r) { toast(TX("mail.draft_made")); const pc = st.pc || mbPeerOf(extra.reply_to ? `mail:${extra.reply_to}` : st.target); if (pc && typeof pqLoad === "function") pqLoad(); else loadNotices(); }
   return r;
 }
 // The floating sheet: docked at the bottom right of a wide screen (minimize / close), the whole screen on a phone. Closing a sheet with text asks first.
@@ -20393,7 +20577,7 @@ function mbFold(node, min) {
 }
 function mbCompose(init = {}) {
   if (MBOX.cs && MBOX.cs.node.isConnected) { mbFold(MBOX.cs.node, false); MBOX.cs.node.querySelector(".mbox-in").focus(); return; }
-  const st = { to: "", cc: "", subject: "", body: "", files: [], up: [], showCc: false, ...init };
+  const st = { to: "", cc: "", subject: "", body: "", files: [], up: [], showCc: false, pc: mbPeerOf(), ...init };
   const host = el("div", { class: "mbox-sb" });
   const form = mbForm(st, host, { rows: "10" });
   const node = el("div", { class: "mbox-sheet", role: "dialog", "aria-label": TX("mail.new_mail") });
@@ -20417,7 +20601,7 @@ function mbCompose(init = {}) {
   MBOX.cs = { node, st };
   node.querySelector(".mbox-in").focus();
 }
-const mbKeepFields = st => ({ to: st.to, cc: st.cc, subject: st.subject, body: st.body, files: st.files, showCc: !!st.showCc });
+const mbKeepFields = st => ({ to: st.to, cc: st.cc, subject: st.subject, body: st.body, files: st.files, showCc: !!st.showCc, ...(st.pc ? { pc: st.pc } : {}) });
 const mbKeepCs = () => (MBOX.cs && !mbEmpty(MBOX.cs.st) ? { ...mbKeepFields(MBOX.cs.st), min: MBOX.cs.node.classList.contains("min") } : null);
 const mbKeepBox = b => (b.open && b.st && (b.st.body.trim() || b.st.files.length) ? { mode: b.mode, ...mbKeepFields(b.st) } : null);
 {
@@ -20466,7 +20650,7 @@ function mbOpenReply(t, mode) {
   const b = mbBox(t), m = MAILS.get(t) || {};
   const keep = b.st ? { body: b.st.body, files: b.st.files } : { body: "", files: [] }, opening = !b.open;
   b.open = true; b.mode = mode;
-  b.st = { ...mbDefaults(t, mode), showCc: mode === "all", up: [], ...keep };
+  b.st = { ...mbDefaults(t, mode), showCc: mode === "all", up: [], target: t, pc: mbPeerOf(t), ...keep };
   if (mode === "forward" && !b.st.body) b.st.body = `\n\n${TX("mail.fwd.head", { from: m.from || "", subject: m.subject || "" })}\n\n${mbQuoteText(t)}`;
   mbReplyPaint(true);
   if (opening && typeof tl !== "undefined" && tl) motionIn(tl.querySelector(":scope > .mbox-reply"));   // the reply box opens; a change of mode inside it moves nothing
@@ -20505,7 +20689,7 @@ function mbReplyPaint(force) {
 // A peer's mail reads its drafts from that computer's snapshot (PQ.list), so both views are the same; only the machine chip in the head differs.
 const MS = { open: new Set(), gone: new Set() };
 const msKey = n => `${n.pc ? n.pc.url : ""}|${n.id}`;
-const MS_LABEL = { send: TX("mail.sent.send"), expired: TX("mail.sent.expired"), ignored: TX("mail.sent.ignored"), edit: TX("mail.sent.edit") };
+const MS_LABEL = { send: TX("mail.sent.send"), external: TX("mail.sent.external"), expired: TX("mail.sent.expired"), ignored: TX("mail.sent.ignored"), edit: TX("mail.sent.edit") };
 function mailDraftsOf(t) {
   const pc = pqPc(t), mine = n => !n.dismissed && !!(n.decision && n.decision.draft) && n.decision.to === t;
   if (!pc) return NT.items.filter(mine);
@@ -20518,7 +20702,7 @@ function mailSentList(t) {
   return all.filter(n => {
     if (mailDraftHeld(n) || MS.gone.has(msKey(n))) return false;
     const st = drState(n.decision);
-    return st === "send" || (st !== "drop" && newest.get(mailDraftKey(n)) === n);
+    return st === "send" || st === "external" || (st !== "drop" && newest.get(mailDraftKey(n)) === n);
   }).sort((a, b) => ntAt(a) - ntAt(b));
 }
 // quiet: one of 모두 지우기's items (mailSentClear says the outcome once). Resolves whether it was removed.
@@ -20559,7 +20743,7 @@ function mailSentNode(n) {
   const d = n.decision, dr = d.draft, k = msKey(n), open = MS.open.has(k), st = drState(d);
   const toggle = () => { if (open) MS.open.delete(k); else MS.open.add(k); mailSentPaint(); };
   const line = el("button", { class: "ms-line", type: "button", "aria-expanded": String(open), "data-nid": n.id, onclick: toggle },
-    icon(st === "send" ? "send" : "mail"), el("span", { class: "ms-k", text: `${MS_LABEL[st] || TX("mail.sent.handled")} · ${ntTime(d.answered_at || n.updated || n.ts)}` }),
+    icon(st === "send" || st === "external" ? "send" : "mail"), el("span", { class: "ms-k", text: `${MS_LABEL[st] || TX("mail.sent.handled")} · ${ntTime(d.answered_at || n.updated || n.ts)}` }),
     el("span", { class: "ms-m", text: `${dr.toLabel || TX("decision.to")} ${dr.to || "-"}` }), icon("drop", "ms-ch"));
   const body = open ? el("div", { class: "ms-body" }, draftCardNode(n, { bare: true }),
     el("div", { class: "ms-ft" }, el("button", { class: "btn text sm ms-rm", type: "button", "aria-label": TX("mail.sent.remove_this"), onclick: ev => mailSentRemove(n, ev.currentTarget) }, icon("trash"), el("span", { text: TX("mail.remove") })))) : null;
@@ -20569,7 +20753,7 @@ function mailSentNode(n) {
 function mailSentPaint() {
   if (typeof tl === "undefined" || !tl) return;
   const t = target, list = current === "chat" && isMailT(t) ? mailSentList(t) : [];
-  const sig = JSON.stringify([t, list.map(n => [msKey(n), n.updated, n.decision.state, n.decision.answer, MS.open.has(msKey(n))]), mailLinesOpen(t)]);
+  const sig = JSON.stringify([t, list.map(n => [msKey(n), n.updated, n.decision.state, n.decision.answer, n.decision.closed_how || "", MS.open.has(msKey(n))]), mailLinesOpen(t)]);
   let slot = tl.querySelector(":scope > .ms-slot");
   if (slot && slot.dataset.sig === sig) return;
   if (!list.length) { if (slot) slot.remove(); return; }
@@ -21063,7 +21247,7 @@ const mxKeyOf = inst => (mxMail().some(x => x.key === inst) ? `i:${(mxMail().fin
 const mxRouteSet = x => { MX.scr = x.scr; if (x.acct !== undefined) { MX.acct = x.acct; MX.box = x.box; } };
 const mxHash = sel => (sel === MX.key ? monHashOf({ sel, mx: MX }).slice(`monitoring/${enc(sel)}`.length) : "");
 function mxRoute(tgt) { const r = monParse(tgt); if (!r.mx) return tgt; mxRouteSet(r.mx); return r.sel; }
-const mxSync = () => { monSigReset(); const box = $("#mon-timeline"); if (box) box.scrollTop = 0; routeReplace(monHash()); monSchedule(); };
+const mxSync = () => { monSigReset(true); const box = $("#mon-timeline"); if (box) box.scrollTop = 0; routeReplace(monHash()); monSchedule(); };
 // A box picked in the panel beside an open mail (30-mailboxes.js mxTwo) goes back to that box's list; on the list it filters it in place.
 const mxBox = id => { MX.box = id; MX.scr = ""; if (current === "chat") { monFromTop(); go("monitoring", MON.sel); } else mxSync(); };
 const mxPick = a => { MX.acct = a; MX.box = "all"; MX.scr = ""; mxSync(); };
@@ -21092,7 +21276,7 @@ function mxMerge(items) {
   });
   const sum = f => mine.reduce((c, i) => c + (i[f] | 0), 0), down = accts.filter(a => a.conn);
   MX.key = top.key;
-  Object.assign(top, { accounts: accts, mails: mine.flatMap(i => i.mails), notices: mine.flatMap(i => i.notices), drafts: sum("drafts"), unread: sum("unread"), unreplied: sum("unreplied") });
+  Object.assign(top, { accounts: accts, mails: mine.flatMap(i => i.mails), notices: mine.flatMap(i => i.notices), drafts: sum("drafts"), draftBadge: sum("drafts") > 0, unread: sum("unread"), unreplied: sum("unreplied") });
   if (accts.length > 1) Object.assign(top, { name: TX("common.mail"), conn: false, owned: mine.flatMap(i => i.owned || []), msig: mine.map(i => i.msig).join("|"), at: mine.map(i => i.at).sort().pop(),
     hint: down.length ? down[0].hint : monNeedLine({ drafts: top.drafts, unreplied: top.unreplied, unread: top.unread }, false), badge: down.length ? [TX("mail.disconnected"), "err"] : mine.map(i => i.badge).find(Boolean) || null });
   for (const i of mine) if (i !== top) items.splice(items.indexOf(i), 1);
@@ -21148,17 +21332,18 @@ function mxScope(it) {
   MX.show = MX.box === "all" ? 2 : mxGroup(MX.box) ? 1 : 0;
   MX.mark = it.accounts.length > 1 && MX.acct === "all";
   const sc = MX.acct === "all" ? it.accounts : it.accounts.filter(a => a.key === MX.acct), all = cnt.get("all") || MX_ZERO;
-  const line = [it.accounts.length > 1 ? (MX.acct === "all" ? TX("mail.accounts_n", { n: it.accounts.length }) : sc[0].account || sc[0].label) : "", TX("mail.unread_n", { n: all.unread }), TX("mail.boxes_n", { n: sc.reduce((c, a) => c + a.boxes.length, 0) })].filter(Boolean).join(" · ");
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const line = [it.accounts.length > 1 ? (MX.acct === "all" ? TX("mail.accounts_n", { n: it.accounts.length }) : sc[0].account || sc[0].label) : "", !hu ? TX("mail.unread_n", { n: all.unread }) : "", TX("mail.boxes_n", { n: sc.reduce((c, a) => c + a.boxes.length, 0) })].filter(Boolean).join(" · ");
   const rows = ents.map(e => ({ ...e, c: cnt.get(mxGroup(e.id) ? e.id : e.k) || MX_ZERO }));
   // listed: the app has stored mail, so a box with none of it still draws as a mail list. A list that never loaded draws too, to say so (mxFail).
   const failed = CV.failed && !CV.loaded && !it.mails.some(t => MAILS.has(t));
-  return { ...it, failed, listed: !!MX.scr || failed || it.mails.some(t => MAILS.has(t)), mails: MX.scr ? [] : mails, notices: MX.scr ? [] : cut ? it.notices.filter(n => (MX.box === "all" ? MX.nof.get(n.id) === MX.acct : ok.has(mxNoticeMail(n)))) : it.notices, mxk: `|${MX.acct}|${MX.box}|${MX.scr}|${failed ? "fail" : ""}`, mxLine: it.conn ? "" : line, all, rows,
-    esig: JSON.stringify([MX.acct, MX.box, all, rows.map(e => [e.id, e.b.name, e.b.icon, !!e.b.base, e.b.mode, e.n, e.c]), it.accounts.map(a => [a.key, a.label, a.mk])]) };
+  return { ...it, failed, listed: !!MX.scr || failed || it.mails.some(t => MAILS.has(t)), mails: MX.scr ? [] : mails, notices: MX.scr ? [] : cut ? it.notices.filter(n => (MX.box === "all" ? MX.nof.get(n.id) === MX.acct : ok.has(mxNoticeMail(n)))) : it.notices, mxk: `|${MX.acct}|${MX.box}|${MX.scr}|${failed ? "fail" : ""}|${hu ? "hu" : ""}`, mxLine: it.conn ? "" : line, all, rows,
+    esig: JSON.stringify([MX.acct, MX.box, hu, all, rows.map(e => [e.id, e.b.name, e.b.icon, !!e.b.base, e.b.mode, e.n, e.c]), it.accounts.map(a => [a.key, a.label, a.mk])]) };
 }
 
 /* ---- the pane and the chips ---- */
 const mxMark = a => el("span", { class: `mx-am t-${a.n % 4}`, title: TX("mail.account_named", { name: a.label }), text: a.mk });
-const mxDot = c => (c.needs ? el("span", { class: "dot warn", title: TX("mail.needs_reply") }) : c.unread ? el("span", { class: "dot pri", title: TX("common.unread") }) : null);
+const mxDot = c => (c.needs ? el("span", { class: "dot warn", title: TX("mail.needs_reply") }) : c.unread && !(typeof hideUnreadOn === "function" && hideUnreadOn()) ? el("span", { class: "dot pri mx-dot un", title: TX("common.unread") }) : null);
 const mxSub = e => (e.n ? TX("mail.accounts_n", { n: e.n }) : mxModeOf(e.b));
 const mxAcctMark = (it, e) => (MX.mark && !e.n ? mxMark(it.accounts.find(a => e.k.startsWith(`${a.key}|`))) : null);
 function mxPaneRow(id, name, sub, icn, c, extra) {
@@ -21167,7 +21352,7 @@ function mxPaneRow(id, name, sub, icn, c, extra) {
     el("span", { class: "av" }, mxIc(icn)), el("span", { class: "tx" }, el("span", { class: "hd" }, name, ...extra), el("span", { class: "sup", text: sub })),
     el("span", { class: "mx-pn" }, mxDot(c), el("span", { text: String(c.live) })));
 }
-const mxPaneNodes = it => [el("div", { class: "list" }, mxPaneRow("all", TX("mail.all"), TX("mail.unread_n", { n: it.all.unread }), "mail", it.all, [])),
+const mxPaneNodes = it => [el("div", { class: "list" }, mxPaneRow("all", TX("mail.all"), typeof hideUnreadOn === "function" && hideUnreadOn() ? (it.all.needs ? TX("mail.needs_reply_n", { n: it.all.needs }) : TX("mail.emails_n", { n: it.all.live })) : TX("mail.unread_n", { n: it.all.unread }), "mail", it.all, [])),
   el("div", { class: "list" }, ...it.rows.map(e => mxPaneRow(e.id, e.b.name, mxSub(e), e.b.icon, e.c, [e.b.base ? el("span", { class: "tag mx-base", text: TX("mail.default_tag") }) : null, mxAcctMark(it, e)]))),
   el("button", { class: "btn text sm mx-add", type: "button", disabled: !!it.pc, title: it.pc ? mxWhy(it.pc) : null, onclick: mxNew }, icon("add"), TX("mail.box.add"))];
 function mxPane(it) {
@@ -21177,6 +21362,66 @@ function mxPane(it) {
   const top = pane.scrollTop;
   clear(pane).append(...mxPaneNodes(it));
   pane.scrollTop = top;
+}
+function mxPreview(it) {
+  if (MX.it && MX.it.key === it.key) return MX.it;
+  const acct = MX.acct !== "all" && it.accounts.some(a => a.key === MX.acct) ? MX.acct : "all";
+  const a = it.accounts.find(x => x.key === acct) || (it.accounts.length === 1 ? it.accounts[0] : null);
+  const ents = [];
+  if (a) for (const b of a.boxes) ents.push({ id: b.id, b, k: `${a.key}|${b.id}`, n: 0 });
+  else {
+    const by = new Map();
+    for (const x of it.accounts) for (const b of x.boxes) by.set(b.name, [...(by.get(b.name) || []), { x, b }]);
+    for (const l of by.values()) ents.push(l.length === 1 && !l[0].b.base ? { id: l[0].b.id, b: l[0].b, k: `${l[0].x.key}|${l[0].b.id}`, n: 0 } : { id: `n:${l[0].b.name}`, b: l[0].b, k: `n:${l[0].b.name}`, n: l.length });
+    ents.sort((p, q) => (p.n > 0) - (q.n > 0));
+  }
+  ents.sort((p, q) => !!p.b.base - !!q.b.base);
+  const cnt = new Map();
+  for (const t of it.mails) {
+    const m = MAILS.get(t), at = MX.of.get(t);
+    if (!m || !at || (acct !== "all" && at !== acct)) continue;
+    const b = mxBoxOf(t), live = m.dir !== "out" && !m.archived;
+    if (!b || !live) continue;
+    for (const k of ["all", `${at}|${b.id}`, `n:${b.name}`]) {
+      const c = cnt.get(k) || cnt.set(k, { live: 0, unread: 0, needs: 0 }).get(k);
+      c.live++; if (mailUnread(t, m)) c.unread++; if (mailOwed(m)) c.needs++;
+    }
+  }
+  const all = cnt.get("all") || MX_ZERO, hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const rows = ents.map(e => ({ ...e, c: cnt.get(mxGroup(e.id) ? e.id : e.k) || MX_ZERO }));
+  return { ...it, all, rows, esig: JSON.stringify([acct, MX.box, hu, all, rows.map(e => [e.id, e.b.name, e.b.icon, !!e.b.base, e.b.mode, e.n, e.c]), it.accounts.map(x => [x.key, x.label, x.mk])]) };
+}
+function mxAccPick(key, id) {
+  if (current === "monitoring" && !MON.list && MON.sel === key) { mxBox(id); return; }
+  MX.box = id; MX.scr = "";
+  go("monitoring", `${key}/${enc(MX.acct)}/${enc(id)}`);
+}
+function mxAccSig(it) {
+  const sc = mxPreview(it);
+  return [MON.sel === it.key && !MON.list, MX.scr, sc.esig];
+}
+function mxAccNodes(it) {
+  const sc = mxPreview(it), isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
+  const mark = sc.accounts.length > 1 && MX.acct === "all";
+  const accRow = (id, name, sub, icn, c, extra) => {
+    const on = isSel && MX.box === id;
+    return el("button", { class: `mx-pr mon-acc-item${on ? " on" : ""}`, type: "button", "data-box": id, "aria-current": on ? "true" : null, onclick: () => mxAccPick(it.key, id) },
+      el("span", { class: "av" }, mxIc(icn)),
+      el("span", { class: "tx" }, el("span", { class: "hd" }, name, ...extra), sub ? el("span", { class: "sup", text: sub }) : null),
+      el("span", { class: "mx-pn" }, mxDot(c), el("span", { text: String(c.live) })));
+  };
+  const allSub = typeof hideUnreadOn === "function" && hideUnreadOn()
+    ? (sc.all.needs ? TX("mail.needs_reply_n", { n: sc.all.needs }) : TX("mail.emails_n", { n: sc.all.live }))
+    : TX("mail.unread_n", { n: sc.all.unread });
+  return [
+    el("div", { class: "mon-acc-list" },
+      accRow("all", TX("mail.all"), allSub, "mail", sc.all, []),
+      ...sc.rows.map(e => accRow(e.id, e.b.name, mxSub(e), e.b.icon, e.c, [
+        e.b.base ? el("span", { class: "tag mx-base", text: TX("mail.default_tag") }) : null,
+        mark && !e.n ? mxMark(sc.accounts.find(a => e.k.startsWith(`${a.key}|`))) : null,
+      ]))),
+    el("button", { class: "btn text sm mx-add mon-acc-add", type: "button", disabled: !!it.pc, title: it.pc ? mxWhy(it.pc) : null, onclick: mxNew }, icon("add"), TX("mail.box.add")),
+  ];
 }
 // The chip row of a phone: the first node of the timeline, kept (its sideways scroll too) until what it shows changes.
 function mxTabs(it) {
@@ -21201,14 +21446,14 @@ const mxNote = it => { const e = it.rows.find(x => x.id === MX.box); return e &&
 const mxDown = it => it.accounts.length < 2 ? [] : it.accounts.filter(a => a.conn && (MX.acct === "all" || MX.acct === a.key)).map(a => {
   const names = a.owned.map(m => m.watch).filter(Boolean);
   return el("div", { class: "mx-exp down", "data-acct": a.key }, el("span", { class: "dot warn" }), el("span", { class: "tx" }, el("b", { text: TX("mail.down.title", { name: a.label }) }), el("span", { text: TX("mail.down.body") })),
-    names.length ? el("button", { class: "btn tonal sm", type: "button", text: TX("mail.reconnect"), onclick: ev => monRecheckApp(ev.currentTarget, { key: `i:${a.key}` }, names) }) : null);
+    names.length ? el("button", { class: "btn tonal sm", type: "button", disabled: names.some(n => MON.running.has(n)), text: TX("mail.reconnect"), onclick: ev => monRecheckApp(ev.currentTarget, { key: `i:${a.key}` }, names) }) : null);
 });
 // A list that failed to load says so in the app's one failure shape (emptyNode: a sentence and 다시 시도) and the rows' filters under it give way (20-mailboxes.css .mx-fail).
 const mxFail = it => { const n = it.failed ? emptyNode(TX("mail.load_failed"), () => convLoad()) : null; if (n) n.classList.add("mx-fail"); return n; };
 const mxTop = it => (it.accounts ? [mxTabs(it), mxTitle(it), ...mxDown(it), mxNote(it), mxFail(it)].filter(Boolean) : []);
 
 /* ---- the account chip of the app bar ---- */
-const mxTone = a => (a.conn || a.needs.drafts || a.needs.unreplied ? "warn" : a.needs.unread ? "pri" : undefined);
+const mxTone = a => (a.conn || a.needs.drafts || a.needs.unreplied ? "warn" : a.needs.unread && !(typeof hideUnreadOn === "function" && hideUnreadOn()) ? "pri" : undefined);
 function mxChip(it) {
   const old = $("#appbar .mx-acc"), multi = !!it && it.accounts.length > 1, sig = multi ? JSON.stringify([MX.acct, it.accounts.map(a => [a.key, a.label, a.mk, mxTone(a), a.conn])]) : "";
   if (sig === MX.chip && (old || !multi)) return;
@@ -21223,7 +21468,8 @@ function mxAcctPop(btn) {
   const it = MX.it;
   if (!it) return;
   const n = f => it.accounts.reduce((c, a) => c + a.needs[f], 0);
-  showMenu(btn, [{ value: "all", label: TX("mail.acct.all"), sub: [TX("mail.unread_n", { n: n("unread") }), TX("mail.needs_reply_n", { n: n("drafts") + n("unreplied") })].join(" · ") },
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  showMenu(btn, [{ value: "all", label: TX("mail.acct.all"), sub: [!hu ? TX("mail.unread_n", { n: n("unread") }) : "", TX("mail.needs_reply_n", { n: n("drafts") + n("unreplied") })].filter(Boolean).join(" · ") },
     ...it.accounts.map(a => ({ value: a.key, label: el("span", { class: "mx-al" }, mxMark(a), a.label), sub: a.conn ? TX("mail.signed_out") : a.account, tone: mxTone(a) })), { value: "+", label: TX("mail.acct.add") }],
   { value: MX.acct, sheet: matchMedia("(max-width: 639px)").matches, onPick: v => (v === "+" ? asAddSheet() : mxPick(v)) });
 }
@@ -21235,6 +21481,8 @@ function mxTwo() {
 }
 function mxPaint(sel) {
   const on = !!(sel && sel.accounts) && !MON.list;
+  const mp = $("#mx-pane");
+  if (mp) mp.hidden = !on;
   $("#v-monitoring").classList.toggle("mx-on", on);
   $("#v-monitoring").classList.toggle("app-two", on && !MX.scr);
   $("#v-monitoring").classList.toggle("mx-scr", on && !!MX.scr);
@@ -21314,8 +21562,19 @@ async function mxUndo() {
 const mxTeachClose = () => { const el0 = $(".mx-teach"); MX.teach = null; if (el0) el0.remove(); };
 // Picking one teaches it (POST /api/mailbox/learn); 이 메일만, 닫기 and picking nothing teach nothing.
 function mxLearn(k, label) {
-  const t = MX.teach, body = k === "ex" ? { box: t.from.id, kind: "not", value: t.who.addr } : k === "from" ? { box: t.to.id, kind: "from", value: t.who.addr } : { box: t.to.id, kind: "subj", value: t.kw };
-  api("/api/mailbox/learn", "POST", body).then(() => { if (MX.teach === t) { t.done = label; mxTeachShow(); } }, e => toast((e && e.data && e.data.error) || (e && e.message) || TX("mail.teach.failed"), true));
+  const t = MX.teach;
+  if (!t || t.busy) return;
+  t.busy = true;
+  mxTeachShow();
+  const body = k === "ex" ? { box: t.from.id, kind: "not", value: t.who.addr } : k === "from" ? { box: t.to.id, kind: "from", value: t.who.addr } : { box: t.to.id, kind: "subj", value: t.kw };
+  api("/api/mailbox/learn", "POST", body).then(() => {
+    t.busy = false;
+    if (MX.teach === t) { t.done = label; mxTeachShow(); }
+  }, e => {
+    t.busy = false;
+    if (MX.teach === t) mxTeachShow();
+    toast((e && e.data && e.data.error) || (e && e.message) || TX("mail.teach.failed"), true);
+  });
 }
 function mxTeachShow() {
   const t = MX.teach;
@@ -21329,8 +21588,8 @@ function mxTeachShow() {
   clear(box).append(el("div", { class: "mx-tt" }, el("b", { text: TX("mail.teach.moved", { box: t.to.name }) }), n > t.keys.length ? el("span", { class: "meta", text: TX("mail.teach.with_thread", { n }) }) : null,
     el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: mxTeachClose }, icon("close"))),
   t.done ? el("div", { class: "mx-tq", text: TX("mail.teach.saved", { rule: t.done }) }) : el("div", { class: "mx-tq", text: TX("mail.teach.ask") }),
-  ...(t.done ? [] : [el("div", { class: "mx-to", role: "radiogroup" }, ...opts.map(([k, label]) => el("button", { type: "button", role: "radio", "aria-checked": "false", "data-k": k, onclick: () => (k === "only" ? mxTeachClose() : mxLearn(k, label)) }, el("span", { class: "mx-rd" }), label))),
-    el("div", { class: "mx-tf" }, el("button", { class: "btn text sm", type: "button", "data-k": "undo", text: TX("common.undo"), onclick: mxUndo }))]));
+  ...(t.done ? [] : [el("div", { class: "mx-to", role: "radiogroup" }, ...opts.map(([k, label]) => el("button", { type: "button", role: "radio", "aria-checked": "false", "data-k": k, disabled: !!t.busy, onclick: () => (k === "only" ? mxTeachClose() : mxLearn(k, label)) }, el("span", { class: "mx-rd" }), label))),
+    el("div", { class: "mx-tf" }, el("button", { class: "btn text sm", type: "button", "data-k": "undo", disabled: !!t.busy, text: TX("common.undo"), onclick: mxUndo }))]));
 }
 
 // 모니터링 항목의 대화 (owner 2026-11-06): what a monitor's row opens, the left list beside it and the strip over its conversation. Runs only from paints and clicks.
@@ -21344,18 +21603,7 @@ const monRowGo = it => { const c = monChatOf(it); return c ? `c:${c}` : it.key; 
 // The monitor whose conversation is open now.
 const monChatIt = (items = monItems()) => { if (!monCtx || !isSettingsT(target)) return null; const it = items.find(i => i.key === MON.sel); return it && monChatOf(it) === target ? it : null; };
 function monListRows(items, sel) {
-  const rows = monRows(items, sel);
-  if (!sel || !sel.mon || MON.list) return rows;
-  const out = [];
-  let head = null;
-  for (const r of rows) {
-    if (r.header) { head = r; continue; }
-    const it = items.find(i => i.key === r.k) || {};
-    if (!it.mon && !it.rq && !r.fold) continue;
-    if (head) { out.push(head); head = null; }
-    out.push(r);
-  }
-  return out;
+  return monRows(items, sel);
 }
 // Over a monitor's conversation: how far its wait has come, a down banner, 지금 확인 and the way to its reports (소식, with the unread count).
 function monChatTopNodes(it) {
@@ -21416,6 +21664,7 @@ function dmPaintRooms() {
   else if (DM.loaded && DM.perm !== "missing") list.append(emptyNode(TX("mon.dm.empty"), null, { id: "dm-empty" }));
   clear(cmRooms).append(...(tabs ? [tabs] : []), bar, list);
   cmRooms.scrollTop = top;
+  if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
 }
 async function dmOpen(c) {
   const seq = ++DM.seq;
@@ -21484,7 +21733,11 @@ function dmPaintChat(stick) {
 // A request that did not get through reads as a sentence about what did not load, never the bare transport word ('offline'); 다시 시도 stands under it, the same in every empty or failed place of the kakao and comment panes.
 const appRetry = fn => el("button", { class: "btn tonal sm", type: "button", "data-k": "retry", text: TX("appset.retry"), onclick: fn });
 const CM = { apps: new Set(), sources: [], local: { sources: [], apps: new Set() }, pc: null, vis: false, app: "", threads: [], loaded: false, error: "", open: null, view: null, loading: false, viewErr: "", seq: 0, rseq: 0,
-  drafting: new Map(), raMiss: "", pickD: null, tab: "comments", posts: new Map(), timer: 0, intgT: 0, readSent: "", roomsSig: "", chatSig: "", q: "", f: "all" };
+  drafting: new Map(), raMiss: "", pickD: null, tab: "comments", posts: new Map(), timer: 0, intgT: 0, readSent: "", roomsSig: "", headSig: "", chatSig: "", q: "", f: "all",
+  viewMode: "", cardFilter: "need", cardIdx: 0, wantOpen: null, wantThread: null, wantFilter: null, cache: new Map() };
+const cmCacheKey = (app, pc) => `${pc ? pc.url : ""}|${app}`;
+const cmIsIgApp = app => app === "instagram" || String(app || "").startsWith("instagram-");
+const cmViewMode = () => CM.viewMode || (cmIsIgApp(CM.app) ? "cards" : "thread");
 // An app item "i:<instance id>" opens the comment pane when one of its sources is followed. A source carries the instance that owns it (`app`: the
 // default instance of its app, or an added one such as site-mapia); an older gateway sends none, then the app of its kind.
 const cmAppOfKind = k => (k === "website" ? "site" : k);
@@ -21538,18 +21791,60 @@ async function cmLoadSources() {
   cmPickPaint(); asPaint();
 }
 async function cmLoad() {
-  const seq = ++CM.rseq;
+  const seq = ++CM.rseq, app = CM.app, pc = CM.pc;
   await cmLoadSources();
+  if (seq !== CM.rseq) return;
   if (CM.tab === "dm") { cmPaintRooms(); return; }
   try {
-    const r = await cmApi(`/api/comments/threads?app=${enc(CM.app)}`);
+    const path = `/api/comments/threads?app=${enc(app)}`;
+    const r = await api(pc ? pqProxy(pc, path) : path);
     if (seq !== CM.rseq) return;
     CM.threads = Array.isArray(r.threads) ? r.threads : []; CM.error = ""; CM.loaded = true;
   } catch (e) {
     if (seq !== CM.rseq) return;
     CM.threads = []; CM.loaded = true; CM.error = TX("mon.cm.list_fail");
   }
+  CM.cache.set(cmCacheKey(app, pc), { threads: CM.threads, loaded: true, error: CM.error, loading: false });
   cmPaintRooms();
+  cmTryWantOpen();
+  if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
+}
+async function cmEnsureApp(app, pc) {
+  if (!app) return;
+  const key = cmCacheKey(app, pc), cur = CM.cache.get(key);
+  if (cur && (cur.loaded || cur.loading)) return;
+  CM.cache.set(key, { threads: [], loaded: false, error: "", loading: true });
+  try {
+    const path = `/api/comments/threads?app=${enc(app)}`;
+    const r = await api(pc ? pqProxy(pc, path) : path);
+    CM.cache.set(key, { threads: Array.isArray(r.threads) ? r.threads : [], loaded: true, error: "", loading: false });
+  } catch {
+    CM.cache.set(key, { threads: [], loaded: true, error: TX("mon.cm.list_fail"), loading: false });
+  }
+  if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
+}
+function cmOpenMatch(item) {
+  CM.wantOpen = item || null;
+  cmTryWantOpen();
+}
+function cmTryWantOpen() {
+  if (CM.wantThread && CM.vis && CM.app === CM.wantThread.app) {
+    const wt = CM.wantThread.thread;
+    CM.wantThread = null;
+    if (!CM.open || CM.open.source !== wt.source || CM.open.thread !== wt.thread) cmOpen(wt);
+    return;
+  }
+  const it = CM.wantOpen;
+  if (!it || !CM.vis || !CM.loaded || !CM.threads.length) return;
+  if (it.app && it.app !== CM.app) return;
+  const conv = String(it.conv || ""), subj = String((it.original && it.original.post) || (it.draft && it.draft.subject) || "").trim().toLowerCase();
+  const match = CM.threads.find(t => conv && (conv === t.thread || conv.endsWith(`:${t.thread}`) || conv === `${t.source}:${t.thread}`))
+    || (subj && CM.threads.find(t => String(t.title || "").toLowerCase().includes(subj)))
+    || CM.threads.find(t => t.drafts > 0 || t.unreplied > 0)
+    || CM.threads[0];
+  if (!match) return;
+  CM.wantOpen = null;
+  if (!CM.open || CM.open.source !== match.source || CM.open.thread !== match.thread) cmOpen(match);
 }
 
 /* ---- choose what to follow ---- */
@@ -21626,17 +21921,30 @@ function cmMark(t) {
   return null;
 }
 function cmRow(t) {
-  const on = CM.open && CM.open.source === t.source && CM.open.thread === t.thread, n = t.unread + t.drafts, mark = cmMark(t);
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const on = CM.open && CM.open.source === t.source && CM.open.thread === t.thread, n = (hu ? 0 : t.unread) + t.drafts, mark = cmMark(t);
   return el("button", { class: `cv-row pv kk-row${n ? " unread" : ""}${on ? " on" : ""}`, type: "button", "data-thread": t.thread, "aria-current": on ? "true" : null, onclick: () => cmOpen(t) },
     cmThumb(t.title, t.thumb),
     el("span", { class: "cv-b" }, el("span", { class: "cv-n", title: t.title, text: t.title }), el("span", { class: "cv-p", text: `${t.lastAuthor}: ${t.lastText}` })),
     el("span", { class: "cv-m" }, el("span", { class: "kk-t", text: kkListTime(t.lastAt) }), mark ? el("span", { class: "kk-rmeta" }, mark) : null));
 }
+function cmModeSeg() {
+  const mode = cmViewMode();
+  const pick = next => {
+    if (mode === next) return;
+    CM.viewMode = next; CM.cardIdx = 0; CM.headSig = ""; CM.chatSig = "";
+    cmPaintChat(false);
+  };
+  return el("div", { class: "seg cm-mode", role: "tablist", "aria-label": TX("mon.cm.mode_aria") },
+    el("button", { type: "button", role: "tab", class: mode === "cards" ? "on" : null, "aria-selected": String(mode === "cards"), "data-cm-mode": "cards", text: TX("mon.cm.mode_cards"), onclick: () => pick("cards") }),
+    el("button", { type: "button", role: "tab", class: mode === "thread" ? "on" : null, "aria-selected": String(mode === "thread"), "data-cm-mode": "thread", text: TX("mon.cm.mode_thread"), onclick: () => pick("thread") }));
+}
 // The post at the top of its conversation (the head above it is hidden on a phone): thumbnail, title, link to the original.
 function cmPostCard(thread, kind) {
   return el("div", { class: "cm-post" }, cmThumb(thread.title, thread.thumb),
     el("span", { class: "cv-b" }, el("span", { class: "cm-pt", text: thread.title }),
-      thread.link ? el("a", { class: "cm-pl", href: thread.link, target: "_blank", rel: "noopener noreferrer", text: cmOpenWord(kind) }) : null));
+      thread.link ? el("a", { class: "cm-pl", href: thread.link, target: "_blank", rel: "noopener noreferrer", text: cmOpenWord(kind) }) : null),
+    cmModeSeg());
 }
 const cmOpenWord = kind => (kind === "youtube" ? TX("mon.cm.open_video") : TX("mon.cm.open_post"));
 // DM is this computer's own (one DM state, /api/ig-dm here): another computer's Instagram shows no DM tab, never this computer's DMs under its name.
@@ -21669,8 +21977,8 @@ const cmShown = () => {
 function cmPaintRooms() {
   if (!CM.vis) return;
   if (CM.tab === "dm") { dmPaintRooms(); return; }
-  const top = cmRooms.scrollTop, srcs = cmSources();
-  const sig = JSON.stringify([CM.app, CM.threads, srcs, CM.open && [CM.open.source, CM.open.thread], CM.loaded, CM.error, cmHasTabs(), CM.q, CM.f]);
+  const top = cmRooms.scrollTop, srcs = cmSources(), hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const sig = JSON.stringify([hu, CM.app, CM.threads, srcs, CM.open && [CM.open.source, CM.open.thread], CM.loaded, CM.error, cmHasTabs(), CM.q, CM.f]);
   if (sig === CM.roomsSig) {   // nothing changed: only the relative times move, in place
     for (const t of CM.threads) { const n = cmRooms.querySelector(`[data-thread="${CSS.escape(t.thread)}"] .kk-t`); if (n && n.textContent !== kkListTime(t.lastAt)) n.textContent = kkListTime(t.lastAt); }
     return;
@@ -21694,13 +22002,127 @@ function cmPaintRooms() {
   else if (tabs) cmFind.before(tabs);
   cmRooms.append(list);
   cmRooms.scrollTop = top;
+  if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
+}
+function cmAccOpen(it, t) {
+  const app = cmAppOf(it.key);
+  if (current === "monitoring" && !MON.list && MON.sel === it.key && CM.vis && CM.app === app) { cmOpen(t); return; }
+  CM.wantThread = { app, thread: t };
+  go("monitoring", it.key);
+}
+function cmAccFilter(it, f) {
+  const app = cmAppOf(it.key);
+  CM.f = f;
+  if (current === "monitoring" && !MON.list && MON.sel === it.key && CM.vis && CM.app === app) cmPaintRooms();
+  else { CM.wantFilter = { app, f }; go("monitoring", it.key); }
+}
+function cmAccSig(it) {
+  const app = cmAppOf(it.key), pcUrl = it.pc ? it.pc.url : "";
+  const isCur = CM.vis && CM.app === app && (CM.pc ? CM.pc.url : "") === pcUrl && current === "monitoring" && !MON.list && MON.sel === it.key;
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  if (isCur && CM.tab === "dm") {
+    return ["dm", hu, DM.loaded, DM.busy, DM.error, DM.perm, DM.open && DM.open.id, DM.convs.map(c => [c.id, c.peer, c.last, c.lastAt]), cmHasTabs()];
+  }
+  const entry = isCur ? CM : (CM.cache.get(cmCacheKey(app, it.pc)) || { threads: [], loaded: false, error: "" });
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const typingQ = !!(activeEl && activeEl.dataset && activeEl.dataset.accQ === it.key);
+  return ["cm", hu, app, isCur, isCur ? CM.tab : "comments", isCur ? CM.f : "all", typingQ ? "" : (isCur ? CM.q : ""), isCur && CM.open ? [CM.open.source, CM.open.thread] : null, entry.loaded, entry.error, isCur && cmHasTabs(), entry.threads.map(t => [t.source, t.thread, t.title, t.lastAuthor, t.lastText, t.unread, t.unreplied, t.drafts, t.mails && t.mails.failed])];
+}
+function cmAccListNodes(it, app, isCur, entry) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const threads = entry.threads || [];
+  const f = isCur ? CM.f : "all", q = isCur ? CM.q.trim().toLowerCase() : "";
+  const ok = (CM_FILTERS.find(x => x[0] === f) || CM_FILTERS[0])[2];
+  const shown = threads.filter(t => ok(t) && (!q || [t.title, t.lastAuthor, t.lastText].some(x => String(x ?? "").toLowerCase().includes(q))));
+  if (!entry.loaded) return [el("div", { class: "mon-acc-note", role: "status", text: TX("common.loading") })];
+  if (entry.error) {
+    return [el("div", { class: "mon-acc-note", role: "status", text: entry.error }),
+      appRetry(() => (isCur ? cmLoad() : (CM.cache.delete(cmCacheKey(app, it.pc)), cmEnsureApp(app, it.pc))))];
+  }
+  if (!shown.length) {
+    if (threads.length) return [el("div", { class: "mon-acc-note", role: "status", text: TX("mon.cm.no_match") })];
+    return [el("div", { class: "mon-acc-note", role: "status", text: TX("mon.cm.empty") })];
+  }
+  const lim = typeof MON_ACC_LIMIT === "number" ? MON_ACC_LIMIT : 8;
+  const showAll = !!q || (typeof monAccShownAll === "function" && monAccShownAll(it.key));
+  const vis = showAll ? shown : shown.slice(0, lim);
+  const rows = vis.map(t => {
+    const on = isCur && CM.open && CM.open.source === t.source && CM.open.thread === t.thread;
+    const n = (hu ? 0 : t.unread) + t.drafts, mark = cmMark(t);
+    const sub = [t.lastAuthor, t.lastText].filter(Boolean).join(": ");
+    return el("button", { class: `mon-acc-item${n ? " unread" : ""}${on ? " on" : ""}`, type: "button", "data-thread": t.thread, "aria-current": on ? "true" : null, onclick: () => cmAccOpen(it, t) },
+      el("span", { class: "mon-acc-b" },
+        el("span", { class: "mon-acc-t", title: t.title, text: t.title }),
+        sub ? el("span", { class: "mon-acc-sub", text: sub }) : null),
+      mark ? el("span", { class: "mon-acc-end" }, mark) : null);
+  });
+  if (!showAll && shown.length > lim) {
+    rows.push(el("button", { class: "btn text sm mon-acc-more", type: "button", "data-acc-more": it.key, text: TX("mon.acc.more", { n: shown.length - lim }), onclick: () => { if (typeof monAccShowAll === "function") monAccShowAll(it.key); } }));
+  }
+  return rows;
+}
+function cmAccNodes(it) {
+  const app = cmAppOf(it.key), pcUrl = it.pc ? it.pc.url : "";
+  const isCur = CM.vis && CM.app === app && (CM.pc ? CM.pc.url : "") === pcUrl && current === "monitoring" && !MON.list && MON.sel === it.key;
+  const out = [];
+  if (isCur && cmHasTabs()) {
+    const tb = (id, text) => el("button", { type: "button", class: `cchip mr-f${CM.tab === id ? " on" : ""}`, role: "tab", "data-tab": id, "aria-selected": String(CM.tab === id), text, onclick: () => cmTab(id) });
+    out.push(el("div", { class: "mon-acc-tabs", role: "tablist", "aria-label": TX("mon.cm.view_aria") }, tb("comments", TX("mon.cm.comments")), tb("dm", "DM")));
+  }
+  if (isCur && CM.tab === "dm") {
+    out.push(el("div", { class: "mon-acc-bar" },
+      el("span", { class: "dm-note", text: TX("mon.dm.ro") }),
+      el("button", { class: "btn text sm", type: "button", disabled: DM.busy, text: DM.busy ? TX("common.loading") : TX("settings.refresh"), onclick: dmRefresh })));
+    if (DM.perm === "missing") out.push(el("div", { class: "mon-acc-note", role: "status", text: DM.line }));
+    else if (DM.error) out.push(el("div", { class: "mon-acc-note", role: "status", text: DM.error }));
+    if (DM.convs.length) {
+      const lim = typeof MON_ACC_LIMIT === "number" ? MON_ACC_LIMIT : 8;
+      const showAll = typeof monAccShownAll === "function" && monAccShownAll(it.key);
+      const vis = showAll ? DM.convs : DM.convs.slice(0, lim);
+      out.push(el("div", { class: "mon-acc-list" }, ...vis.map(c => {
+        const on = DM.open && DM.open.id === c.id;
+        return el("button", { class: `mon-acc-item${on ? " on" : ""}`, type: "button", "data-conv": c.id, "aria-current": on ? "true" : null, onclick: () => dmOpen(c) },
+          el("span", { class: "mon-acc-b" },
+            el("span", { class: "mon-acc-t", title: c.peer, text: c.peer }),
+            c.last ? el("span", { class: "mon-acc-sub", text: c.last }) : null));
+      })));
+      if (!showAll && DM.convs.length > lim) {
+        out.push(el("button", { class: "btn text sm mon-acc-more", type: "button", "data-acc-more": it.key, text: TX("mon.acc.more", { n: DM.convs.length - lim }), onclick: () => { if (typeof monAccShowAll === "function") monAccShowAll(it.key); } }));
+      }
+    } else if (DM.loaded && DM.perm !== "missing") {
+      out.push(el("div", { class: "mon-acc-note", role: "status", text: TX("mon.dm.empty") }));
+    }
+    return out;
+  }
+  const entry = isCur ? CM : (CM.cache.get(cmCacheKey(app, it.pc)) || { threads: [], loaded: false, error: "" });
+  if (!isCur && !entry.loaded) cmEnsureApp(app, it.pc);
+  const threads = entry.threads || [];
+  const f = isCur ? CM.f : "all";
+  if (entry.loaded && !entry.error && threads.length) {
+    out.push(el("div", { class: "mon-acc-filter", role: "tablist", "aria-label": TX("mon.cm.filter_aria") }, ...CM_FILTERS.map(([k, label, ok]) => {
+      const n = k === "all" ? 0 : threads.filter(ok).length;
+      return el("button", { class: `cchip mr-f${k === f ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === f), "data-filter": k, onclick: () => cmAccFilter(it, k) }, label, n ? el("span", { class: "mr-fn", text: String(n) }) : null);
+    })));
+  }
+  const listBox = el("div", { class: "mon-acc-list", "data-acc-list": it.key }, ...cmAccListNodes(it, app, isCur, entry));
+  if (isCur && entry.loaded && !entry.error && (threads.length > 6 || CM.q)) {
+    const inp = el("input", { class: "mon-acc-q", type: "search", "data-acc-q": it.key, placeholder: TX("mon.cm.search"), "aria-label": TX("mon.cm.search"), autocomplete: "off", enterkeyhint: "search" });
+    inp.value = CM.q;
+    inp.addEventListener("input", () => {
+      CM.q = inp.value; cmQ.value = inp.value;
+      clear(listBox).append(...cmAccListNodes(it, app, true, CM));
+    });
+    out.push(el("label", { class: "pl-search mon-acc-search" }, icon("search"), inp));
+  }
+  out.push(listBox);
+  return out;
 }
 
 /* ---- one post's conversation ---- */
 const cmUrl = t => `/api/comments/thread/${enc(t.source)}/${enc(t.thread)}`;
 async function cmOpen(t) {
   const seq = ++CM.seq;
-  CM.open = { source: t.source, thread: t.thread, title: t.title }; CM.view = null; CM.loading = true; CM.viewErr = "";
+  CM.open = { source: t.source, thread: t.thread, title: t.title }; CM.view = null; CM.loading = true; CM.viewErr = ""; CM.cardIdx = 0;
   cmPaintAll(); bkCmSync();
   await cmReload(seq, true);
 }
@@ -21787,17 +22209,100 @@ function cmSendNode(s) {
   return el("div", { class: `kk-m me pend ${s.state} first`, "data-send": s.id }, el("div", { class: "kk-line" }, el("div", { class: "kk-bub", text: s.text })),
     el("div", { class: "kk-st", role: failed || unsure ? "alert" : "status" }, s.state === "sent" ? rqSentNode() : el("span", { class: "kk-state", text: st })));
 }
+function cmCardEntries(v) {
+  const allQi = raItems();
+  const byComment = new Map();
+  for (const d of v.drafts) byComment.set(d.commentId, d);
+  const out = [];
+  for (const c of v.comments) {
+    if (c.mine) continue;
+    const draft = byComment.get(c.id) || null;
+    const qi = draft ? allQi.find(i => i.ref === draft.code) || null : null;
+    const send = v.sends.filter(s => s.commentId === c.id).sort((p, q) => p.at - q.at).at(-1) || null;
+    const bad = !!(qi && qi.send && (qi.send.state === "failed" || qi.send.state === "unsure")) || !!(send && (send.state === "failed" || send.state === "unsure"));
+    const pending = !!(draft || qi);
+    const need = !!(c.unreplied || c.needsReply);
+    const pri = bad ? 0 : pending ? 1 : need ? 2 : 3;
+    out.push({ key: c.id, c, draft, qi, send, pri, at: c.at || 0 });
+  }
+  const ids = new Set(v.comments.map(c => c.id));
+  for (const d of v.drafts) {
+    if (ids.has(d.commentId)) continue;
+    const qi = allQi.find(i => i.ref === d.code) || null;
+    out.push({ key: `d:${d.code}`, c: null, draft: d, qi, send: null, pri: qi && qi.send && (qi.send.state === "failed" || qi.send.state === "unsure") ? 0 : 1, at: (qi && qi.at) || 0 });
+  }
+  return out.sort((a, b) => a.pri - b.pri || b.at - a.at);
+}
+function cmUndraftedCard(entry, v) {
+  const c = entry.c, send = entry.send;
+  const pill = c && c.unreplied ? unrepPill() : null;
+  const make = c && !c.mine && c.needsReply && !entry.draft ? el("button", { class: "btn tonal sm", type: "button", "data-k": "draft", disabled: CM.drafting.has(c.id), onclick: () => cmMakeDraft(c),
+    text: CM.drafting.has(c.id) ? TX("mon.cm.drafting_dots") : TX("mon.cm.reply_draft") }) : null;
+  const no = c && (c.unreplied || c.needsReply) ? el("button", { class: "btn text sm cm-no", type: "button", text: TX("mail.fyi.title"), onclick: ev => cmNoReply(ev, c) }) : null;
+  return el("div", { class: "rq cm rq-split cm-undrafted", "data-id": c ? c.id : entry.key },
+    el("div", { class: "rq-hd" },
+      c ? kkAvatar(c.author, "rq-av") : null,
+      el("span", { class: "rq-meta" }, el("span", { class: "rq-wt", text: c ? c.author : TX("mon.cm.reply") }),
+        c && c.at ? el("span", { class: "rq-src", text: ` · ${kkTime(c.at)}` }) : null),
+      pill),
+    el("div", { class: "rq-cmp" },
+      el("div", { class: "rq-col-orig" },
+        el("div", { class: "rq-col-lb", text: TX("home.hub.orig_label") }),
+        c ? el("div", { class: "cm-card-orig-tx", text: c.text }) : null,
+        c ? cmProgress(c, v) : null),
+      el("div", { class: "rq-col-draft" },
+        el("div", { class: "rq-col-lb", text: TX("home.hub.draft_label") }),
+        send ? cmSendNode(send) : el("div", { class: "cm-card-hint", text: TX("mon.cm.no_draft_hint") }),
+        make || no ? el("div", { class: "dr-act dr-row rq-acts" }, make, no) : null)));
+}
+function cmCardNodes(v) {
+  const all = cmCardEntries(v), need = all.filter(e => e.pri <= 2);
+  const shown = CM.cardFilter === "need" ? need : all;
+  const bar = el("div", { class: "cm-cfilter", role: "tablist", "aria-label": TX("mon.cm.view_aria") },
+    el("button", { type: "button", role: "tab", class: `cchip mr-f${CM.cardFilter === "need" ? " on" : ""}`, "data-cm-cf": "need", "aria-selected": String(CM.cardFilter === "need"),
+      onclick: () => { CM.cardFilter = "need"; CM.cardIdx = 0; CM.chatSig = ""; cmPaintChat(false); } }, TX("mon.cm.cards_need"), need.length ? el("span", { class: "mr-fn", text: String(need.length) }) : null),
+    el("button", { type: "button", role: "tab", class: `cchip mr-f${CM.cardFilter === "all" ? " on" : ""}`, "data-cm-cf": "all", "aria-selected": String(CM.cardFilter === "all"),
+      onclick: () => { CM.cardFilter = "all"; CM.cardIdx = 0; CM.chatSig = ""; cmPaintChat(false); } }, TX("mon.cm.cards_all"), all.length ? el("span", { class: "mr-fn", text: String(all.length) }) : null));
+  if (!shown.length) {
+    return [bar, emptyNode(CM.cardFilter === "need" ? TX("mon.cm.cards_empty_need") : TX("mon.cm.cards_empty_all"), null, { role: "status" })];
+  }
+  CM.cardIdx = Math.max(0, Math.min(CM.cardIdx, shown.length - 1));
+  const cur = shown[CM.cardIdx];
+  if (cur.draft && !cur.qi && CM.raMiss !== cur.draft.code) {
+    CM.raMiss = cur.draft.code;
+    raLoad().then(() => { CM.chatSig = ""; cmPaintChat(false); });
+  }
+  const step = d => {
+    const next = Math.max(0, Math.min(shown.length - 1, CM.cardIdx + d));
+    if (next === CM.cardIdx) return;
+    CM.cardIdx = next; CM.chatSig = ""; cmPaintChat(false);
+  };
+  const who = cur.c ? cur.c.author : (cur.qi && cur.qi.original && cur.qi.original.who) || "";
+  const pager = el("div", { class: "rq-deck-bar cm-deck-bar" },
+    el("div", { class: "rq-deck-nav" },
+      el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "cm-prev", disabled: CM.cardIdx <= 0, onclick: () => step(-1) }, icon("back"), el("span", { text: TX("triage.deck.prev") })),
+      el("div", { class: "rq-deck-info" },
+        el("span", { class: "rq-deck-pos", text: TX("triage.deck.pos", { i: CM.cardIdx + 1, n: shown.length }) }),
+        who ? el("span", { class: "rq-deck-app", text: who }) : null),
+      el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "cm-next", disabled: CM.cardIdx >= shown.length - 1, onclick: () => step(1) }, el("span", { text: TX("triage.deck.next") }), icon("chev"))));
+  const card = cur.qi
+    ? el("div", { class: "rq-c cm-deck-card" }, rqItemCard(cur.qi, { lead: true, open: true, split: true, full: true, parts: { split: true, full: true } }))
+    : cur.draft
+      ? el("div", { class: "rq-c cm-deck-card" }, el("div", { class: "kk-note", role: "status", text: TX("common.loading") }))
+      : el("div", { class: "rq-c cm-deck-card" }, cmUndraftedCard(cur, v));
+  return [bar, el("div", { class: "rq-deck cm-deck" }, pager, card)];
+}
 function cmPaintChat(stick) {
   if (CM.tab === "dm") { dmPaintChat(); return; }
-  const open = CM.open, v = CM.view;
+  const open = CM.open, v = CM.view, mode = cmViewMode();
   cmFoot.hidden = true; dmRo.hidden = true;   // drafts sit under the comment they answer (cmThreadNodes), not pinned here
-  const sig = open ? `${open.source}/${open.thread}/${open.title}/${v && v.thread.title}/${v && v.thread.thumb}` : "";
+  const sig = open ? `${open.source}/${open.thread}/${open.title}/${v && v.thread.title}/${v && v.thread.thumb}/${mode}` : "";
   if (sig !== CM.headSig) {
     CM.headSig = sig; clear(cmHead);
     if (open) cmHead.append(cmThumb(open.title, v && v.thread.thumb), el("span", { class: "cv-b" }, el("span", { class: "cv-n", text: open.title }),
-      v && v.thread.link ? el("a", { class: "cv-p", href: v.thread.link, target: "_blank", rel: "noopener noreferrer", text: cmOpenWord(v.source.kind) }) : el("span", { class: "cv-p", text: TX("mon.cm.comments") })));
+      v && v.thread.link ? el("a", { class: "cv-p", href: v.thread.link, target: "_blank", rel: "noopener noreferrer", text: cmOpenWord(v.source.kind) }) : el("span", { class: "cv-p", text: TX("mon.cm.comments") })), cmModeSeg());
   }
-  const csig = JSON.stringify([open, CM.loading, CM.viewErr, v && { ...v, read: null }, [...CM.drafting], v && v.sends.some(x => x.state === "sent" && Date.now() - x.at < 120000) ? Math.floor(Date.now() / 20000) : 0]);
+  const csig = JSON.stringify([open, mode, CM.cardFilter, CM.cardIdx, CM.loading, CM.viewErr, v && { ...v, read: null }, [...CM.drafting], v && v.sends.some(x => x.state === "sent" && Date.now() - x.at < 120000) ? Math.floor(Date.now() / 20000) : 0]);
   if (!stick && csig === CM.chatSig) return;
   CM.chatSig = csig;
   if (!open) { clear(cmIn).append(el("div", { class: "kk-note", text: TX("mon.cm.pick_post") })); return; }
@@ -21805,10 +22310,10 @@ function cmPaintChat(stick) {
   if (CM.viewErr || !v) { clear(cmIn).append(el("div", { class: "kk-note", role: "status", text: CM.viewErr }), appRetry(() => { CM.loading = true; CM.viewErr = ""; cmPaintChat(false); cmReload(); })); return; }
   // A repaint while he types what to change (the queue card's 고치기 field) draws a new field: give it the focus and the caret the old one had.
   const a = document.activeElement, typing = a && a.matches(".rq-edit input") && cmIn.contains(a) ? [a.selectionStart, a.selectionEnd, a.selectionDirection] : null;
-  const nodes = [cmPostCard(v.thread, v.source.kind), ...cmThreadNodes(v)];
+  const nodes = [cmPostCard(v.thread, v.source.kind), ...(mode === "cards" ? cmCardNodes(v) : cmThreadNodes(v))];
   const keep = cmTl.scrollTop;
   if (!paintKeep(cmIn, nodes, () => { CM.chatSig = ""; cmPaintChat(); })) return;
-  cmTl.scrollTop = stick && !typing ? cmTl.scrollHeight : keep;
+  cmTl.scrollTop = stick && !typing ? (mode === "cards" ? 0 : cmTl.scrollHeight) : keep;
   const inp = typing && $(".rq-edit input", cmIn);
   if (inp) { inp.focus({ preventScroll: true }); inp.setSelectionRange(...typing); }
   clear(cmDrafts);
@@ -21865,7 +22370,7 @@ function cmQueueCard(d) {
 /* ---- live and mode ---- */
 function cmLive(e) {
   cmIntgSoon();
-  if (e.kind === "comment_draft") rqSoon();
+  if ((e.kind === "comment_draft" || e.kind === "comment") && typeof rqSoon === "function") rqSoon();
   if (CM.pc) return;   // the stream is this computer's; the peer's comments are read again by the timer
   if (e.kind === "comment_sources") { cmLoadSources(); return; }
   if (e.kind === "comment_draft" && e.error) toast(e.error, true);
@@ -21881,27 +22386,33 @@ function cmMode(app, shown, pc) {
   if (app) $("#v-monitoring").classList.add("kk-on");
   cmPane.hidden = !app;
   if (swap) {   // another computer's comments: start from an empty pane (this computer's sources stay for its app rows)
-    Object.assign(CM, { vis: false, sources: [], apps: new Set(), threads: [], loaded: false, open: null, view: null, headSig: "", roomsSig: "", chatSig: "", error: "" }); CM.seq++; clearInterval(CM.timer); cmFindReset();
+    Object.assign(CM, { vis: false, sources: [], apps: new Set(), threads: [], loaded: false, open: null, view: null, headSig: "", roomsSig: "", chatSig: "", error: "" }); CM.seq++; CM.rseq++; clearInterval(CM.timer); cmFindReset();
   }
   CM.pc = app ? pc || null : null;
   if (shown && (!CM.vis || CM.app !== app)) {
     // The DM tab is this computer's Instagram app only; another computer's comment app starts on its comments.
     const dm = !CM.pc && DM.on && DM.connected && app === DM_APP && !CM.sources.some(s => cmOwner(s) === app && (s.watch || []).length);
-    Object.assign(CM, { vis: true, app, threads: [], loaded: false, open: null, view: null, headSig: "", roomsSig: "", chatSig: "", tab: dm ? "dm" : "comments" }); CM.seq++; cmFindReset();
+    const cached = CM.cache.get(cmCacheKey(app, CM.pc));
+    const keepF = CM.wantFilter && CM.wantFilter.app === app ? CM.wantFilter.f : "all";
+    CM.wantFilter = null;
+    Object.assign(CM, { vis: true, app, threads: cached ? cached.threads : [], loaded: !!(cached && cached.loaded), error: cached ? cached.error : "", open: null, view: null, headSig: "", roomsSig: "", chatSig: "", tab: dm ? "dm" : "comments", viewMode: "", cardFilter: "need", cardIdx: 0 }); CM.seq++; cmFindReset();
+    CM.f = keepF;
     dmReset(true);
     cmPaintAll(); cmLoad();
     if (CM.tab === "dm") dmRefresh();
+    if (CM.wantThread && CM.wantThread.app === app) cmTryWantOpen();
     clearInterval(CM.timer);
     // A peer's comments do not stream here (its events are its own), so its pane is read again on a short timer.
     CM.timer = setInterval(() => { if (document.visibilityState === "visible") { cmLoad(); if (CM.open) cmReload(); } }, CM.pc ? 15000 : 60000);
   } else if (!shown && CM.vis) {
-    CM.vis = false; CM.open = null; CM.seq++; dmReset(); clearInterval(CM.timer); cmFindReset();
+    CM.vis = false; CM.open = null; CM.seq++; CM.rseq++; CM.wantOpen = null; CM.wantThread = null; CM.wantFilter = null; dmReset(); clearInterval(CM.timer); cmFindReset();
   }
   bkCmSync();
 }
 cmLoadSources();
 
-const MONL = { fold: new Set() };
+const MONL = { fold: new Set(), tab: "channels", expanded: new Set(), showAll: new Set() };
+const MON_ACC_LIMIT = 8;
 const APP_PINS = "dotz-app-pins";
 const appPins = () => { const l = lsJson(APP_PINS, []); return Array.isArray(l) ? l.filter(k => typeof k === "string") : []; };
 const appPinned = k => appPins().includes(k);
@@ -21910,7 +22421,7 @@ function appPinSet(k, on) {
   lsSet(APP_PINS, JSON.stringify(on ? [...rest, k] : rest));
   monDirty(true);
 }
-const appBusy = it => (it.drafts | 0) + (it.unread | 0) + (it.unreplied | 0) > 0;
+const appBusy = it => (it.drafts | 0) + (it.unreplied | 0) + (typeof hideUnreadOn === "function" && hideUnreadOn() ? 0 : (it.unread | 0)) > 0;
 function appsOrder(apps) {
   const pins = appPins(), at = k => { const i = pins.indexOf(k); return i < 0 ? pins.length : i; };
   return apps.slice().sort((a, b) => at(a.key) - at(b.key) || appBusy(b) - appBusy(a) || String(a.name).localeCompare(String(b.name), TX_LOCALE));
@@ -21924,31 +22435,162 @@ function monFineSum(calm, now) {
 }
 function monFoldSet(g, on) { if (on) MONL.fold.add(g); else MONL.fold.delete(g); monDirty(true); }
 
+const monTab = () => MONL.tab;
+function monTabSet(tab) {
+  const next = tab === "monitors" ? "monitors" : "channels";
+  if (MONL.tab === next) return;
+  MONL.tab = next;
+  monDirty(true);
+}
+const monIsMonitorKey = k => k === "notice" || k.startsWith("m:") || /^p:[^|]+\|(?:m|off):/.test(k);
+const monIsChannelKey = k => k === "replies" || k.startsWith("i:") || k.startsWith("x:") || /^p:[^|]+\|i:/.test(k);
+function monNavSync(key) {
+  const k = String(key || "");
+  if (!k) return;
+  if (monIsMonitorKey(k)) { MONL.tab = "monitors"; return; }
+  if (monIsChannelKey(k)) {
+    MONL.tab = "channels";
+    if (k.startsWith("i:") || /^p:[^|]+\|i:/.test(k)) MONL.expanded.add(k);
+  }
+}
+const monWideAcc = () => typeof narrowChat === "function" && !narrowChat() && typeof current === "string" && current === "monitoring";
+const monAccShownAll = key => MONL.showAll.has(key);
+function monAccShowAll(key) { MONL.showAll.add(key); monDirty(true); }
+function monAppAccKind(it) {
+  if (!it || !it.app) return "";
+  if (it.accounts) return "mail";
+  if (typeof kkItem === "function" && kkItem(it)) return "kakao";
+  if (typeof cmAppOf === "function" && cmAppOf(it.key)) return "comments";
+  return "";
+}
+function monAccEnsure(it) {
+  const kind = monAppAccKind(it);
+  if (kind === "kakao") {
+    if (typeof kkEnsureLoaded === "function") kkEnsureLoaded(it.pc);
+    else if (typeof loadChunk === "function") loadChunk("kakao").then(() => { if (typeof kkEnsureLoaded === "function") kkEnsureLoaded(it.pc); monDirty(true); }, () => {});
+  } else if (kind === "comments" && typeof cmEnsureApp === "function") {
+    cmEnsureApp(cmAppOf(it.key), it.pc);
+  }
+}
+function monAccToggle(key, it) {
+  if (MONL.expanded.has(key)) MONL.expanded.delete(key);
+  else { MONL.expanded.add(key); monAccEnsure(it); }
+  monDirty(true);
+}
+function monMonitorIssues(items) {
+  let err = 0, warn = 0;
+  const now = Date.now();
+  for (const i of items || []) {
+    if (i.off) { err++; continue; }
+    if (!i.mon) continue;
+    if (i.mon.connection === "disconnected" || i.mon.last_result === "fail") err++;
+    else if (monStatus(i.mon, now).tone === "warn") warn++;
+  }
+  return { err, warn };
+}
+
 function monRows(items, sel) {
   if (typeof cnSchedule === "function" && typeof current === "string" && current === "monitoring") cnSchedule(items);
-  const now = Date.now(), on = it => !!sel && it.key === sel.key && !MON.list;
-  const row = it => ({ k: it.key, name: it.name, av: monIcon(it.ic), hint: it.hint, unread: it.unread, unreplied: it.unreplied | 0, badge: it.badge || null, chips: it.chips, sel: on(it), open: () => go("monitoring", monRowGo(it)) });
-  const rq = items.find(i => i.rq), feed = items.find(i => i.key === "notice"), mons = items.filter(i => i.mon || i.off);
+  const now = Date.now(), on = it => !!sel && it.key === sel.key && !MON.list, wide = monWideAcc();
+  const row = it => {
+    const selected = on(it), accKind = wide ? monAppAccKind(it) : "";
+    const base = { k: it.key, name: it.name, av: monIcon(it.ic), hint: it.hint, unread: it.unread, draftBadge: !!it.draftBadge, unreplied: it.unreplied | 0, badge: it.badge || null, chips: it.chips, sel: selected, msig: it.msig, open: () => go("monitoring", monRowGo(it)) };
+    if (!accKind) return base;
+    const expanded = MONL.expanded.has(it.key);
+    base.acc = { it, kind: accKind, expanded, onChev: () => monAccToggle(it.key, it) };
+    base.open = () => {
+      if (selected) { monAccToggle(it.key, it); return; }
+      MONL.expanded.add(it.key);
+      monAccEnsure(it);
+      go("monitoring", monRowGo(it));
+    };
+    return base;
+  };
+  if (MONL.tab === "monitors") {
+    const feed = items.find(i => i.key === "notice"), mons = items.filter(i => i.mon || i.off);
+    const pcOf = i => (i.pc ? i.pc.url : "");
+    const group = g => {
+      const list = mons.filter(i => i.group === g), picked = i => !!sel && i.key === sel.key, calm = list.filter(i => monCalm(i, now) && !picked(i));
+      return [...list.filter(i => !calm.includes(i)).map(row), ...[...new Set(calm.map(pcOf))].flatMap(pc => {
+        const mine = calm.filter(i => pcOf(i) === pc), k = pc ? `fold:${g}|${pc}` : `fold:${g}`, open = MONL.fold.has(k);
+        const where = pc ? TX("misc.pq.runs_on", { name: mine[0].pc.name }) : "";
+        return [{ k, fold: true, expanded: open, name: monFineSum(mine, now), hint: [where, TX("mon.ov.count", { n: mine.length })].filter(Boolean).join(" · "), av: monIcon("check"), sel: false, open: () => monFoldSet(k, !open) }, ...(open ? mine.map(row) : [])];
+      })];
+    };
+    const projects = [...new Set(mons.map(i => i.group))].filter(g => g !== MON_GROUP.plain);
+    return [
+      { header: TX("common.monitoring"), k: "notice", sel: !!feed && on(feed), open: () => go("monitoring", "notice") },
+      ...group(MON_GROUP.plain),
+      ...(feed && feed.notices.length ? [{ ...row(feed), name: TX("mon.other_log") }] : []),
+      ...(NM.loaded ? [] : [{ k: "state", state: NM.failed ? "failed" : "loading", hint: NM.failed ? TX("mon.load_failed") : TX("common.loading") }]),
+      ...projects.flatMap(g => [{ header: g }, ...group(g)]),
+    ];
+  }
+  const rq = items.find(i => i.rq);
   const apps = [...items.filter(i => i.group === MON_GROUP.app).map(row), { k: "add-app", name: TX("mon.manage_apps"), av: monIcon("add"), hint: asAddHint(), sel: false, open: () => asAddSheet() }];
   apps[0].split = true;
-  const pcOf = i => (i.pc ? i.pc.url : "");
-  const group = g => {
-    const list = mons.filter(i => i.group === g), picked = i => !!sel && i.key === sel.key, calm = list.filter(i => monCalm(i, now) && !picked(i));
-    return [...list.filter(i => !calm.includes(i)).map(row), ...[...new Set(calm.map(pcOf))].flatMap(pc => {
-      const mine = calm.filter(i => pcOf(i) === pc), k = pc ? `fold:${g}|${pc}` : `fold:${g}`, open = MONL.fold.has(k);
-      const where = pc ? TX("misc.pq.runs_on", { name: mine[0].pc.name }) : "";
-      return [{ k, fold: true, expanded: open, name: monFineSum(mine, now), hint: [where, TX("mon.ov.count", { n: mine.length })].filter(Boolean).join(" · "), av: monIcon("check"), sel: false, open: () => monFoldSet(k, !open) }, ...(open ? mine.map(row) : [])];
-    })];
-  };
-  const projects = [...new Set(mons.map(i => i.group))].filter(g => g !== MON_GROUP.plain);
-  return [...(rq ? [row(rq)] : []), ...apps,
-    { header: TX("common.monitoring"), k: "notice", sel: !!feed && on(feed), open: () => go("monitoring", "notice") },
-    ...group(MON_GROUP.plain),
-    ...(feed && feed.notices.length ? [{ ...row(feed), name: TX("mon.other_log") }] : []),
-    ...(NM.loaded ? [] : [{ k: "state", state: NM.failed ? "failed" : "loading", hint: NM.failed ? TX("mon.load_failed") : TX("common.loading") }]),
-    ...projects.flatMap(g => [{ header: g }, ...group(g)])];
+  return [...(rq ? [row(rq)] : []), ...apps];
+}
+
+function monAccSig(acc) {
+  if (!acc || !acc.expanded) return 0;
+  if (acc.kind === "mail" && typeof mxAccSig === "function") return mxAccSig(acc.it);
+  if (acc.kind === "kakao") return typeof kkAccSig === "function" ? kkAccSig(acc.it) : "loading";
+  if (acc.kind === "comments" && typeof cmAccSig === "function") return cmAccSig(acc.it);
+  return acc.kind;
+}
+function monSideSig(rows, hu, items) {
+  const cnSig = typeof cnSideSig === "function" ? cnSideSig(items) : 0;
+  return JSON.stringify([hu, MONL.tab, monWideAcc(), cnSig, rows.map(r => [r.k, r.name, r.hint, r.state, r.unread, !!r.draftBadge, r.unreplied, r.badge, r.header, r.sel, r.chips, r.msig, r.fold ? !!r.expanded : 0, r.acc ? [r.acc.expanded, MONL.showAll.has(r.k), monAccSig(r.acc)] : 0])]);
+}
+function monAccBodyNode(acc) {
+  if (!acc || !acc.expanded) return null;
+  let kids = [];
+  if (acc.kind === "mail" && typeof mxAccNodes === "function") kids = mxAccNodes(acc.it);
+  else if (acc.kind === "kakao") {
+    if (typeof kkAccNodes === "function") kids = kkAccNodes(acc.it);
+    else {
+      if (typeof loadChunk === "function") loadChunk("kakao").then(() => { if (typeof kkEnsureLoaded === "function") kkEnsureLoaded(acc.it.pc); monDirty(true); }, () => {});
+      kids = [el("div", { class: "mon-acc-note", role: "status", text: TX("common.loading") })];
+    }
+  } else if (acc.kind === "comments" && typeof cmAccNodes === "function") kids = cmAccNodes(acc.it);
+  if (!kids || !kids.length) return null;
+  return el("div", { class: "mon-acc-body", "data-acc": acc.it.key, "data-acc-kind": acc.kind }, ...kids);
+}
+function monSideNodes(rows) {
+  const out = [];
+  let list = null;
+  for (const r of rows) {
+    if (r.header) { out.push(r.open ? monSecBtn(r) : el("div", { class: "mon-sec", role: "presentation", text: r.header })); list = null; continue; }
+    if (r.state) { out.push(emptyNode(r.hint, r.state === "failed" ? () => loadMonitors() : null)); list = null; continue; }
+    if (!list || r.split) { list = el("div", { class: "mon-grp" }); out.push(list); }
+    const rowNode = convRow(r);
+    if (r.acc) {
+      rowNode.classList.add("mon-acc-hd");
+      rowNode.setAttribute("aria-expanded", String(!!r.acc.expanded));
+      rowNode.append(el("span", {
+        class: "mon-acc-tog",
+        role: "button",
+        tabindex: "-1",
+        "data-acc-tog": r.k,
+        "aria-label": TX(r.acc.expanded ? "mon.acc.collapse" : "mon.acc.expand", { name: r.name }),
+        onclick: ev => { ev.stopPropagation(); r.acc.onChev(); },
+      }, icon("chev", "chev")));
+    }
+    list.append(rowNode);
+    if (r.acc && r.acc.expanded) {
+      const body = monAccBodyNode(r.acc);
+      if (body) list.append(body);
+    }
+  }
+  return out;
 }
 const monSecBtn = r => el("button", { class: `mon-sec mon-sec-go${r.sel ? " on" : ""}`, type: "button", "data-k": r.k, "aria-current": r.sel ? "true" : null, onclick: r.open }, el("span", { class: "mon-sec-t", text: r.header }));
+if (typeof matchMedia === "function") {
+  matchMedia("(max-width: 1099px)").addEventListener("change", () => {
+    if (typeof current === "string" && current === "monitoring") monDirty(true);
+  });
+}
 
 // The mail side of 모니터링 (30-monitoring.js): a mail's row, its summary lines, files, reply state, the list filters, the 초안 작성 box and the ⋯ actions.
 // Everything here is a declaration (functions and constants read later by the screen), so loading before 30-monitoring.js is fine; nothing runs at load.
@@ -22010,14 +22652,22 @@ const mailReplyChip = sg => {
 // else none. Read / unread is never a state (a row has its own 안 읽음 N pill), and skipped / fyi are the same mark to the owner: 답장 안 함.
 // An outgoing mail is 내가 보냄 in the thread list of a mail (30-mail-thread.js), where both directions sit together; a list row has no tag for it.
 const MAIL_STATE = { needs: [TX("mail.needs_reply"), "warn"], draft: [TX("mon.mail.state.draft"), "warn"], replied: [TX("mon.mail.state.replied"), "ok"], skipped: [TX("mail.fyi.title"), ""], fyi: [TX("mail.fyi.title"), ""] };
-const mailStateOf = m => m.dir === "out" ? [TX("mon.mail.state.out"), ""] : MAIL_STATE[m.reply] || ["", ""];
+const mailStateOf = m => {
+  if (!m) return ["", ""];
+  if (m.dir === "out") return [TX("mon.mail.state.out"), ""];
+  if (m.reply === "replied" && (m.reply_external || (m.reply_by && m.reply_by !== "dotz"))) return [TX("mail.replied_external"), "ok"];
+  return MAIL_STATE[m.reply] || ["", ""];
+};
 // A sent mail that went out with an approval card's 보내기 (hub/mail.ts cardSendOf): 카드로 보냄, with the send time in its title (the row and the
-// open mail already show the time). A mail written in the mailbox or sent by a script has none.
+// open mail already show the time); an outgoing mail sent outside dotz (!m.card) carries the subtle 외부에서 보냄 tag.
 const mailCardTag = m => {
-  const c = m && m.dir === "out" && m.card;
-  if (!c) return null;
-  const when = rcWhen(c.at);
-  return el("span", { class: "tag ok mr-card", "data-k": "card-sent", title: TX("mail.card_sent.title", { when }), text: TX("mail.card_sent") });
+  if (!m || m.dir !== "out") return null;
+  const c = m.card;
+  if (c) {
+    const when = rcWhen(c.at);
+    return el("span", { class: "tag ok mr-card", "data-k": "card-sent", title: TX("mail.card_sent.title", { when }), text: TX("mail.card_sent") });
+  }
+  return el("span", { class: "tag mr-card mr-ext", "data-k": "external-sent", text: TX("mail.sent_external") });
 };
 // An app whose conversation is a list of mails (메일 and its instances): newest on top, opened at the top.
 const monMailList = it => !!(it && it.app && !it.mon && (it.listed || it.mails.some(t => MAILS.has(t))));
@@ -22028,9 +22678,17 @@ const MAIL_FILTERS = [["all", TX("mail.all"), m => m.dir !== "out" && !m.archive
 // While the hub still holds older mails the loaded rows undercount; the whole mail app (all accounts) then shows the hub's count over every mail
 // (GET /api/conversations counts.mail.filters). One account's list counts what is loaded until its pages are in.
 const mailChipCount = (k, loaded) => {
+  if (k === "unread" && typeof hideUnreadOn === "function" && hideUnreadOn()) return 0;
   const all = CVP.more && CVP.counts && (typeof MX === "undefined" || MX.acct === "all") ? CVP.counts.mail.filters[k] : undefined;
   return typeof all === "number" ? Math.max(all, loaded) : loaded;
 };
+function mailMatchQ(m, rawQ) {
+  const q = String(rawQ || "").trim().toLowerCase();
+  if (!q) return true;
+  if (!m) return false;
+  const hay = [m.to, m.from, m.subject, ...(Array.isArray(m.cc) ? m.cc : []), m.summary, m.preview].filter(Boolean).join(" ").toLowerCase();
+  return hay.includes(q);
+}
 // What an empty list of the mail app says, in the words of the tab it is under.
 const MAIL_EMPTY = { pending: TX("mon.mail.empty.pending"), unread: TX("mon.mail.empty.unread"), owed: TX("mon.mail.empty.owed"), replied: TX("mon.mail.empty.replied"), archived: TX("mon.mail.empty.archived"), sent: TX("mon.mail.empty.sent") };
 const mailEmptyText = () => MAIL_EMPTY[mailFilterOf()[0]] || TX("mon.mail.empty.all");
@@ -22065,6 +22723,8 @@ function mailLand(sel) {
 // the five ways to sift it. MON.mailFilter keeps its seven values; the place is read from it, and MON.mailIn is the sift 받은 메일 comes back to.
 const MAIL_PLACES = [["in", TX("mon.mail.inbox")], ["sent", TX("mon.mail.sent")], ["archived", TX("mon.mail.archive")]];
 function mailFilterBar(mails, notices) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  if (hu && MON.mailFilter === "unread") monMailFilter("all");
   const cur = mailFilterOf()[0], place = cur === "sent" || cur === "archived" ? cur : "in";
   if (place === "in") monMailIn(cur);
   const count = (k, ok) => k === "all" ? 0 : k === "pending" ? [...mailDraftLive(notices).values()].filter(mailDraftOpen).length : mailChipCount(k, mails.filter(t => MAILS.has(t) && ok(MAILS.get(t), t)).length);
@@ -22072,11 +22732,19 @@ function mailFilterBar(mails, notices) {
   const tabs = segKeep(el("div", { class: "mx-tabs mr-place", role: "tablist", "aria-label": TX("mon.mail.place_aria") }, ...MAIL_PLACES.map(([k, label]) =>
     el("button", { class: `mx-tab${k === place ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === place), "data-filter": k, onclick: pick(k === "in" ? MON.mailIn || "all" : k) },
       label, k === "in" ? null : cntSpan(`mail-filter:${k}`, "mr-fn", count(k, MAIL_FILTERS.find(f => f[0] === k)[2]))))));
-  if (place !== "in") return [tabs];
-  const chips = segKeep(el("div", { class: "mr-filter mr-mail", role: "tablist", "aria-label": TX("mon.mail.view_aria") }, ...MAIL_FILTERS.filter(f => f[0] !== "archived" && f[0] !== "sent").map(([k, label, ok]) =>
+  const q = String(MON.mailQ || "");
+  const searchBar = place === "sent" || q ? (() => {
+    const inp = el("input", { class: "fi mr-search-in", type: "search", "data-k": "mail-search", placeholder: TX("mail.search_ph"), "aria-label": TX("mail.search_ph"),
+      oninput: ev => { monMailQ(ev.currentTarget.value); monDirty(); } });
+    inp.value = q;
+    return el("div", { class: "mr-search" }, icon("search"), inp,
+      q ? el("button", { class: "ib mr-search-x", type: "button", "data-k": "mail-search-clear", "aria-label": TX("mail.search_clear"), onclick: () => { monMailQ(""); monDirty(); } }, icon("close")) : null);
+  })() : null;
+  if (place !== "in") return [tabs, ...(searchBar ? [searchBar] : [])];
+  const chips = segKeep(el("div", { class: "mr-filter mr-mail", role: "tablist", "aria-label": TX("mon.mail.view_aria") }, ...MAIL_FILTERS.filter(f => f[0] !== "archived" && f[0] !== "sent" && !(hu && f[0] === "unread")).map(([k, label, ok]) =>
     el("button", { class: `cchip mr-f${k === cur ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === cur), "data-filter": k, onclick: pick(k) }, label, cntSpan(`mail-filter:${k}`, "mr-fn", count(k, ok))))));
   const waiting = count("pending");
-  return [tabs, chips, ...(waiting && cur !== "pending" ? [el("button", { class: "mx-note", type: "button", "data-k": "mail-pending", onclick: pick("pending"), text: TX("mon.mail.pending_banner", { n: waiting }) })] : [])];
+  return [tabs, chips, ...(searchBar ? [searchBar] : []), ...(waiting && cur !== "pending" ? [el("button", { class: "mx-note", type: "button", "data-k": "mail-pending", onclick: pick("pending"), text: TX("mon.mail.pending_banner", { n: waiting }) })] : [])];
 }
 // A mail or chat of an integration is its own conversation in 채팅. A mail is a Gmail-like flat row: sender and time on one line (with
 // a paperclip and the file count when it has files), the subject with the reply-draft state beside it, and a one-line summary. The
@@ -22086,7 +22754,8 @@ function mailFilterBar(mails, notices) {
 // A mail row's time: today's clock, else the day alone ("1월 15일"); the open mail keeps the full date and time.
 const mailRowWhen = t => !t || !Number.isFinite(Date.parse(t)) ? "" : kstDay(t) === kstDay(Date.now()) ? kstHM(t) : new Date(t).toLocaleDateString(TX_LOCALE, { ...KST, month: "long", day: "numeric" });
 function monConvNode(t, label) {
-  const m = MAILS.get(t), last = CONV.get(t), n = m ? mailUnread(t, m) : ts(t).unread, open = () => go("monitoring", `c:${t}`);
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const m = MAILS.get(t), last = CONV.get(t), n = hu ? 0 : (m ? mailUnread(t, m) : ts(t).unread), open = () => go("monitoring", `c:${t}`);
   if (!m && isMailT(t)) return null;
   const [stateText, stateTone] = m && m.dir !== "out" ? mailStateOf(m) : ["", ""];
   // A mail is one item: unread is one mark, however many messages (the mail, the bot's note on it) its conversation holds unread.
@@ -22162,7 +22831,13 @@ async function mailSetFyi(t, on, btn = null) {
   const pc = pqPc(t), unwait = mbWait(btn);
   try { await api(`/api/mail/${t.slice(5)}/fyi`, on ? "POST" : "DELETE", on ? {} : undefined); } finally { unwait(); }
   const m = MAILS.get(t);
-  if (m) { m.reply = on ? "fyi" : m.reply === "draft" ? "draft" : "needs"; m.unreplied = !on; }
+  if (m) {
+    const wasOwed = mailOwed(m);
+    m.reply = on ? "fyi" : m.reply === "draft" ? "draft" : "needs";
+    m.unreplied = !on;
+    const nowOwed = mailOwed(m);
+    if (!pc && wasOwed !== nowOwed && typeof cvpAdjustMailFilter === "function") cvpAdjustMailFilter("owed", nowOwed ? 1 : -1);
+  }
   document.querySelectorAll(".mtop-fyi").forEach(mailFyiPaint);
   monDirty(true);
   toast(on ? TX("mail.fyi.done") : TX("mail.fyi.undone"), false, on ? { label: TX("common.undo"), onclick: () => busy(null, () => mailSetFyi(t, false)) } : undefined);
@@ -22224,14 +22899,15 @@ screenHooks("monitoring", { back: monBack, enter: monEnter, chain: monChain, con
 // screen ({ scr } alone when it names none: the item opens as it was); c: the conversation a `c:<target>` address opens inside 모니터링 (go() in 05-command-palette.js).
 // The address: `monitoring`, `monitoring/<item>`, and after a mail item `/<account>/<box>` and `/set` or `/new` (30-mailboxes-set.js); the box is encoded twice
 // so a name with a slash stays one part.
-const MON_MAIL = /^(i:[^/]+)(?:\/([^/]*)\/([^/]*)(?:\/([^/]*))?)?$/;
+const MON_MAIL = /^((?:p:[^|]+\|)?i:[^/]+)(?:\/([^/]*)\/([^/]*)(?:\/([^/]*))?)?$/;
 // Reads an address target and changes nothing. Any mail instance opens the one mail item (30-mailboxes.js mxKeyOf); an instance that is not that item's key
 // opens it on its own account.
 function monParse(tgt) {
   const t = tgt || "", m = MON_MAIL.exec(t);
   if (!m) return !t || t === "list" ? { list: true, sel: "" } : t.startsWith("c:") ? { list: false, sel: t, c: t.slice(2) } : { list: false, sel: t };
-  const sel = mxKeyOf(m[1].slice(2)), scr = m[4] === "set" || m[4] === "new" ? m[4] : "";
-  return { list: false, sel, mx: m[2] !== undefined ? { acct: mxDec(m[2]), box: mxDec(m[3]), scr } : sel !== m[1] ? { acct: m[1].slice(2), box: "all", scr } : { scr } };
+  const isPeer = m[1].startsWith("p:");
+  const sel = isPeer ? m[1] : mxKeyOf(m[1].slice(2)), scr = m[4] === "set" || m[4] === "new" ? m[4] : "";
+  return { list: false, sel, mx: m[2] !== undefined ? { acct: mxDec(m[2]), box: mxDec(m[3]), scr } : !isPeer && sel !== m[1] ? { acct: m[1].slice(2), box: "all", scr } : { scr } };
 }
 // The conversation a `monitoring/c:<target>` address opens inside 모니터링 (go()'s conv hook).
 function monConvOf(tgt) { return monParse(tgt).c; }
@@ -22240,9 +22916,10 @@ function monApply(r) {
   MON.miss = false;
   if (r.mx) mxRouteSet(r.mx);
   if (r.list) { MON.list = true; return; }
-  if (r.sel !== MON.sel) { MON.filter = "all"; MON.open.clear(); MON.more.clear(); }   // another item: its list starts whole and folded
+  if (r.sel !== MON.sel) { MON.filter = "all"; MON.mailQ = ""; MON.open.clear(); MON.more.clear(); }   // another item: its list starts whole and folded
   MON.autoArmed = false; MON.olderBusy = false;
   MON.sel = r.sel; MON.list = false;
+  if (typeof monNavSync === "function") monNavSync(r.sel);
 }
 function monHashOf(r) {
   if (r.list || !r.sel) return "monitoring";
@@ -22265,13 +22942,14 @@ function monDrawn(sig, key) { MON.sig = sig; MON.shown = key; }
 // A box picked beside an open mail (30-mailboxes.js mxBox): its list is drawn again from the top.
 function monFromTop() { MON.sig = ""; MON.tlTop = 0; }
 // A conversation opened inside 모니터링 (go() in 05-command-palette.js) sits on its item, which is open behind it.
-function monConvIn(t) { const k = monItemOf(t); if (k) MON.sel = k; MON.list = false; }
+function monConvIn(t) { const k = monItemOf(t); if (k) { MON.sel = k; if (typeof monNavSync === "function") monNavSync(k); } MON.list = false; }
 // The open item follows its conversation (31-conversations.js) or a schedule renamed in its pane (32-app-settings.js asPaneFollow).
 function monSelSet(k) { MON.sel = k; }
 // The mail list's landing and its filters (30-monitoring-mail.js mailLand, mailFilterBar).
 function monMailLand(key) { MON.land = key; }
 function monMailFilter(k) { MON.mailFilter = k; }
 function monMailIn(k) { MON.mailIn = k; }
+function monMailQ(q) { MON.mailQ = String(q || ""); }
 // A jump to a notice (30-notices.js monOpen): the notice it is reaching (fresh: the item's list whole and drawn again), then the row it lit for ms.
 function monWant(id, fresh) { MON.want = id; if (fresh) { MON.filter = "all"; MON.sig = ""; } }
 function monLit(id, ms) { MON.hl = id; MON.hlUntil = Date.now() + ms; }
@@ -22291,7 +22969,7 @@ const monitorsFresh = () => NM.loaded && Date.now() - NM.at < NM_FRESH_MS;
 const MON_GROUP = { app: TX("common.apps"), plain: TX("mon.group.plain") };
 // sel: the open item's key ("notice", "i:<integration>", "m:<monitor name>"); list: the list is on screen instead of the item, on every width. An app's item has the whole column; a monitor opens beside the list of monitors (monListRows).
 // filter: 전체 / 답 필요 / 실패 of the open item; open: the rows unfolded ("g:<source>", "n:<notice id>"); more: pages shown per list; grew: older reports were just added above.
-const MON = { sel: "", list: true, shown: "", sig: "", side: "", seenT: 0, mailFilter: "all", mailIn: "all", filter: "all", open: new Set(), more: new Map(), grew: false, running: new Set(), autoArmed: false, olderBusy: false, want: "", hl: "", hlUntil: 0, ovOpen: undefined, miss: false, top: 0, tlTop: 0, tlFor: "", land: "" };   // want: the notice a jump is reaching (monOpen in 30-notices.js); hl: the row it lit, lit again if a redraw replaces it
+const MON = { sel: "", list: true, shown: "", sig: "", side: "", seenT: 0, mailFilter: "all", mailIn: "all", mailQ: "", filter: "all", open: new Set(), more: new Map(), grew: false, running: new Set(), autoArmed: false, olderBusy: false, want: "", hl: "", hlUntil: 0, ovOpen: undefined, miss: false, top: 0, tlTop: 0, tlFor: "", land: "" };   // want: the notice a jump is reaching (monOpen in 30-notices.js); hl: the row it lit, lit again if a redraw replaces it
 const monConv = () => current === "monitoring" && !MON.list;
 // A mail is a conversation of 모니터링 (go() in 05-command-palette.js draws it with the chat view while the tab stays 모니터링); monItemOf: the list item it sits under.
 const monOwned = t => isMailT(String(t || "")) || isSettingsT(String(t || ""));
@@ -22446,9 +23124,9 @@ const MON_FEED = TX("mon.feed");
 // The badge is the count that waits on him (drafts first, else unread). A row with such a count says when the last item came (`when`, ntTime of the newest), else nothing.
 // "확인할 것 없어요" only for a connected app with every count 0; `down` (the app is disconnected) says 연결 끊김 instead.
 function monNeedLine(n, down, when) {
-  const parts = [];
+  const parts = [], hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   if (n.sentToday) parts.push(TX("mon.need.sent_today", { n: n.sentToday }));
-  return parts.join(" · ") || (n.drafts || n.unreplied || n.unread ? (when ? TX("mon.last_news", { t: when }) : "") : down ? TX("mon.tag.disconnected") : TX("mon.need.none"));
+  return parts.join(" · ") || (n.drafts || n.unreplied || (!hu && n.unread) ? (when ? TX("mon.last_news", { t: when }) : "") : down ? TX("mon.tag.disconnected") : TX("mon.need.none"));
 }
 // A watch an app owns (it.watches / it.watchesNot of GET /api/integrations, hub/integrations.ts) belongs to that app: no row of its own in 일반 모니터링,
 // its status is in the app's panel and a failing one marks the app's row.
@@ -22470,7 +23148,8 @@ function monItems() {
     for (const n of notices) shown.add(n.id);
     const cands = [...notices.map(n => ({ at: monNoticeAt(n), text: monLine(n) })), ...mails.filter(t => CONV.get(t)).map(t => ({ at: CONV.get(t).ts, text: (MAILS.get(t) || {}).subject || CONV.get(t).text }))].sort((a, b) => b.at.localeCompare(a.at));
     const needs = it.needs || { drafts: 0, unread: monUnread(notices.filter(n => !mails.includes(n.open) && !mails.includes(n.src))) + mails.filter(t => (ts(t).unread | 0) > 0).length, sentToday: 0 }, conn = it.state === "disconnected", own = owned.get(it.key) || [], bad = own.some(m => m.last_result === "fail");
-    items.push({ key: `i:${it.key}`, group: MON_GROUP[it.kind || "app"] || MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, app: true, conn, inst: it.key, drafts: needs.drafts | 0, unread: needs.drafts || needs.unread, unreplied: needs.unreplied | 0, hint: conn && it.hint ? it.hint : bad ? TX("mon.check_failed") : monNeedLine(needs, conn, cands[0] ? ntTime(cands[0].at) : ""), at: cands[0] ? cands[0].at : "", owned: own, msig: conn ? "conn" : bad ? "fail" : "",
+    const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+    items.push({ key: `i:${it.key}`, group: MON_GROUP[it.kind || "app"] || MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, app: true, conn, inst: it.key, drafts: needs.drafts | 0, draftBadge: (needs.drafts | 0) > 0, unread: needs.drafts || (hu ? 0 : needs.unread), unreplied: needs.unreplied | 0, hint: conn && it.hint ? it.hint : bad ? TX("mon.check_failed") : monNeedLine(needs, conn, cands[0] ? ntTime(cands[0].at) : ""), at: cands[0] ? cands[0].at : "", owned: own, msig: conn ? "conn" : bad ? "fail" : "",
       badge: conn ? [TX("mon.tag.disconnected"), "err"] : monFail(owned.get(it.key) || []) });
   }
   const ownedNames = new Set([...owned.values()].flat());
@@ -22482,7 +23161,8 @@ function monItems() {
     // The row says the newest result in words: the newest report, unless a later run said nothing (an "ok" run posts no report).
     const fresh = last && (!m.last_run || ntAt(last) >= Date.parse(m.last_run) - 60_000);
     const need = notices.filter(monNeed).length, conn = m.connection === "disconnected", running = !!m.watch && MON.running.has(m.watch);
-    (monProject(m) ? proj : plain).push({ key: `m:${m.name}`, group: monGroupOf(m), ...(monProject(m) ? { proj: true } : {}), name: monTitle(m), raw: monRaw(m), ic: "activity", notices, mails: [], mon: m, unread: monUnread(notices), need, chips: monNeedChips(need),
+    const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+    (monProject(m) ? proj : plain).push({ key: `m:${m.name}`, group: monGroupOf(m), ...(monProject(m) ? { proj: true } : {}), name: monTitle(m), raw: monRaw(m), ic: "activity", notices, mails: [], mon: m, unread: hu ? 0 : monUnread(notices), need, chips: monNeedChips(need),
       hint: conn ? monConnShort(m) : running ? TX("mon.checking_now") : m.kind === "schedule" ? monRunLine(m) : m.last_result === "fail" && m.last_summary ? monClean(m.last_summary, monRunLine(m)) : fresh ? monClean(monStrip(monLine(last), names), monRunLine(m)) : monRunLine(m), at: m.last_run || (last ? monNoticeAt(last) : ""),
       msig: [m.last_run, m.next_run, m.last_result, m.paused, m.connection, running].join("|"),
       badge: (st => [st.text, st.tone])(monStatus(m)) });
@@ -22491,7 +23171,8 @@ function monItems() {
   // A report the hub marked as an app's (n.app, hub/notices.ts) is never here, even before the app list below has loaded.
   const feed = ntWithRepeats(NT.items).filter(n => n.kind === "watch" && !n.app && !shown.has(n.id)), need = feed.filter(monNeed).length;
   // The feed's row: what waits on the owner as its chip (counted apart from the plain reports, like an app row), the head line under the name (monFeedHead).
-  items.unshift({ key: "notice", group: "", name: MON_FEED, ic: "list", notices: feed, mails: [], unread: monUnread(feed), need, chips: monNeedChips(need), ...monFeedHead(feed) });
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  items.unshift({ key: "notice", group: "", name: MON_FEED, ic: "list", notices: feed, mails: [], unread: hu ? 0 : monUnread(feed), need, chips: monNeedChips(need), ...monFeedHead(feed) });
   items.splice(1, 0, rqMonItem());
   return pqMerge(items);
 }
@@ -22517,12 +23198,13 @@ const monNeedChips = need => (need ? [[TX("mon.need_chip", { n: need }), "warn"]
 const monSel = items => items.find(i => i.key === MON.sel) || null;
 const monName = () => { const it = monItems().find(i => i.key === MON.sel); return kkItem(it) && typeof KK !== "undefined" && KK.open && KK.room ? KK.room.name : typeof CM !== "undefined" && CM.vis && CM.tab === "dm" && typeof DM !== "undefined" && DM.open ? DM.open.peer : it ? mxsName() || it.name : titles.monitoring; };
 function monState(it) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   if (it.off) return TX("mon.state.off");
   // The progress block under the name already carries the two runs in words, so the state line says only where it stands.
   if (it.mon) { const st = monStatus(it.mon); return st.key === "disconnected" ? "" : st.text; }
   if (it.rq) return it.unread ? TX("mon.state.rq", { n: it.unread }) : it.hint;
-  if (it.key === "notice") return [it.need ? TX("mon.state.need", { n: it.need }) : "", it.unread ? TX("mon.state.unread", { n: it.unread }) : ""].filter(Boolean).join(" · ") || TX("mon.state.results");
-  return it.app ? it.mxLine || it.hint : it.unread ? TX("mon.state.unread", { n: it.unread }) : TX("mon.state.connected");
+  if (it.key === "notice") return [it.need ? TX("mon.state.need", { n: it.need }) : "", !hu && it.unread ? TX("mon.state.unread", { n: it.unread }) : ""].filter(Boolean).join(" · ") || TX("mon.state.results");
+  return it.app ? it.mxLine || it.hint : !hu && it.unread ? TX("mon.state.unread", { n: it.unread }) : TX("mon.state.connected");
 }
 
 /* ---- the conversation ---- */
@@ -22536,9 +23218,10 @@ const monTag = tone => { const t = MON_TONE[tone]; return t ? el("span", { class
 // 직접 입력 is not here: its words go to the bot. The numbers move with the card (이대로 보내기 and 답글만 보내기 share the fourth place), so nothing reads them.
 const DRAFT_ACTS = { 보내기: ["send"], [DRAFT_EDIT]: ["revise"], "보내지 않기": ["drop"], "답글만 보내기": ["send", { part: "reply" }], "메일만 보내기": ["send", { part: "mail" }], "이대로 보내기": ["send", { asIs: true }], "답장 안 함": ["skip"] };
 const draftAct = label => (DRAFT_ACTS[label] || [])[0];
-const DR_STATE = { open: [TX("mon.dr.st.open"), "warn"], send: [TX("mon.dr.st.send"), "ok"], revise: [TX("mon.dr.st.revise"), "pri"], revising: [TX("mon.dr.st.revising"), "pri"], drop: [TX("mon.dr.st.drop"), ""], skip: [TX("mon.dr.st.skip"), ""], own: [TX("mon.dr.st.own"), "pri"], expired: [TX("mon.dr.st.expired"), ""], ignored: [TX("mon.dr.st.ignored"), ""] };
+const DR_STATE = { open: [TX("mon.dr.st.open"), "warn"], send: [TX("mon.dr.st.send"), "ok"], external: [TX("mon.dr.st.external"), "ok"], revise: [TX("mon.dr.st.revise"), "pri"], revising: [TX("mon.dr.st.revising"), "pri"], drop: [TX("mon.dr.st.drop"), ""], skip: [TX("mon.dr.st.skip"), ""], own: [TX("mon.dr.st.own"), "pri"], expired: [TX("mon.dr.st.expired"), ""], ignored: [TX("mon.dr.st.ignored"), ""] };
 function drState(d) {
   if (d.state === "open" || d.state === "ignored") return d.state;
+  if (d.closed_how === "external") return "external";
   if (d.draft && ntRevising({ kind: "decision", decision: d })) return "revising";   // 고치기 answered, the new draft has not landed
   const m = /^\s*(\d+)\)/.exec(String(d.answer || "")), o = m && d.options.find(x => x.n === Number(m[1]));
   return d.resolved || !o ? "expired" : (DRAFT_ACTS[o.label] || [o.label === DRAFT_OWN ? "own" : "expired"])[0];
@@ -22592,6 +23275,7 @@ function draftCardNode(n, o = {}) {
   // Answered through its notice (another computer's draft, or one the queue does not hold); 고치기 opens that notice's card.
   const acts = gone || !open ? null : { send: oSend ? () => { if (!busy) monDraftRun(n, oSend); } : null, fix: () => ntDraftSheet(n), drop: oDrop ? () => { if (!busy) monDraftRun(n, oDrop); } : null, busy, press: rqPress.get(rqNtKey(n)) };
   return rqCard({ key: `dr:${n.id}`, attrs: { "data-nid": n.id }, fail: rqFail.get(rqNtKey(n)),
+    ...(o.split ? { split: true, open: true, full: true } : o.full ? { full: true } : {}),
     ...(mp ? { ...mp, cls: `bm alert rc dr ${st} ${mp.cls}` } : { cls: `bm alert rc dr ${st}`, head, label: open ? null : q || null, labelCls: "rc-title dr-q",   // a waiting draft's title asks to confirm it: the state tag says so already
       recv: recv(), subject: dr.subject, ...(who && orig ? { original: { text: orig, ...(dr.ref ? { ref: dr.ref, t: d.to } : {}) } } : {}), brief: who ? (seen ? null : mailLinesNode(b.todo, b.questions)) : draftBriefNode(dr.brief, seen),
       // A draft always shows its 첨부 줄 right before 보내기, only read like the 받는이 rows.
@@ -22605,7 +23289,7 @@ function draftCardNode(n, o = {}) {
 // A decision: the question and the same choice rows a chat message has; an open one is answered here, an answered one shows what was chosen.
 function monDecisionNode(n) {
   const d = n.decision, open = d.state === "open", said = d.state === "answered" ? String(d.answer || "") : "";
-  if (d.draft) return ntRevising(n) && ntSuccessor(n) ? null : draftCardNode(n);   // the rewritten draft replaces the one that was sent back
+  if (d.draft) return ntRevising(n) && ntSuccessor(n) ? null : draftCardNode(n, { split: true });   // the rewritten draft replaces the one that was sent back
   // The buttons show the options and the card's head the question (10-decision-card.js choiceBody).
   const fl = fileLines(d.options.length ? choiceBody(n.text, ntPlain(n.title)) : n.text);
   const rows = d.options.map(o => el("button", { class: `dcm-row${said.startsWith(`${o.n})`) ? " on" : ""}`, type: "button", disabled: !open || dcSending.has(n.id), "data-n": o.n,
@@ -22643,41 +23327,46 @@ function monItemNode(n) {
 }
 // Runs the monitor once now, on the computer that owns it (a peer's through /api/peer/act). The route answers after the check with the new
 // row, so the bar's right edge moves at once; a peer has no row to read here, so its list is re-read through pqSoon.
-const monRunNow = (btn, m) => busy(btn, async () => {
-  if (!m || !m.watch) return;
-  MON.running.add(m.watch); monDirty(true);
-  const was = btn && btn.textContent;
-  if (btn) btn.textContent = TX("mon.running");
-  try {
-    const r = await api(`/api/watches/${enc(m.watch)}/run`, "POST", {});
-    if (r && r.item && r.item.watch) {
-      const i = NM.items.findIndex(x => x.watch === r.item.watch);
-      if (i >= 0) NM.items[i] = r.item; else NM.items.push(r.item);
+const monRunNow = (btn, m) => {
+  if (!m || !m.watch || MON.running.has(m.watch)) return Promise.resolve();
+  return busy(btn, async () => {
+    MON.running.add(m.watch); monDirty(true);
+    const was = btn && btn.textContent;
+    if (btn) btn.textContent = TX("mon.running");
+    try {
+      const r = await api(`/api/watches/${enc(m.watch)}/run`, "POST", {});
+      if (r && r.item && r.item.watch) {
+        const i = NM.items.findIndex(x => x.watch === r.item.watch);
+        if (i >= 0) NM.items[i] = r.item; else NM.items.push(r.item);
+      }
+      await loadMonitors();
+      if (m.pc) pqSoon();
+      toast(r && r.approved ? MON_RECONNECT : r && r.item && r.item.connection === "disconnected" ? TX("mon.run.still_down") : TX("mon.run.checked"));
+    } finally {
+      MON.running.delete(m.watch); monDirty(true);
+      if (btn) btn.textContent = was;
     }
-    await loadMonitors();
-    if (m.pc) pqSoon();
-    toast(r && r.approved ? MON_RECONNECT : r && r.item && r.item.connection === "disconnected" ? TX("mon.run.still_down") : TX("mon.run.checked"));
-  } finally {
-    MON.running.delete(m.watch); monDirty(true);
-    if (btn) btn.textContent = was;
-  }
-});
+  });
+};
 // A down watch behind an approval gate is approved by the tap (hub/routes-lanes.ts run): its login may now ask the owner on his phone.
 const MON_RECONNECT = TX("mon.reconnect_asked");
 // 다시 연결 on a disconnected app: every watch the app owns runs on this computer, then the app and the list are read again.
-const monRecheckApp = (btn, it, names) => busy(btn, async () => {
-  for (const n of names) MON.running.add(n);
-  monDirty(true);
-  // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
-  // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
-  const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
-  const res = await Promise.allSettled(names.map(runOne));
-  for (const n of names) MON.running.delete(n);
-  await Promise.allSettled([loadMonitors(), it.pc ? pqLoad() : loadIntegrations()]);
-  monDirty(true);
-  const bad = res.filter(r => r.status === "rejected").length, asked = res.some(r => r.status === "fulfilled" && r.value && r.value.approved);
-  toast(bad ? TX("mon.recheck.partial", { total: names.length, n: bad }) : asked ? MON_RECONNECT : TX("mon.recheck.done"), !!bad);
-});
+const monRecheckApp = (btn, it, names) => {
+  if (!Array.isArray(names) || !names.length || names.some(n => MON.running.has(n))) return Promise.resolve();
+  return busy(btn, async () => {
+    for (const n of names) MON.running.add(n);
+    monDirty(true);
+    // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
+    // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
+    const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
+    const res = await Promise.allSettled(names.map(runOne));
+    for (const n of names) MON.running.delete(n);
+    await Promise.allSettled([loadMonitors(), it.pc ? pqLoad() : loadIntegrations()]);
+    monDirty(true);
+    const bad = res.filter(r => r.status === "rejected").length, asked = res.some(r => r.status === "fulfilled" && r.value && r.value.approved);
+    toast(bad ? TX("mon.recheck.partial", { total: names.length, n: bad }) : asked ? MON_RECONNECT : TX("mon.recheck.done"), !!bad);
+  });
+};
 // An item reads like a chat: its reports and mails oldest to newest, a monitor's latest run last. The 감시 소식 feed is a list, not a chat: newest on top.
 const monFeed = it => it.key === "notice";
 
@@ -22876,7 +23565,8 @@ function monChronoNodes(it, names) {
       return x;
     } }];
   };
-  const msgs = [...(it.mon && !held ? [{ at: Date.parse(it.mon.last_run) || 0, node: () => monRunRow(it) }] : []), ...runs.slice(cut).flatMap(rep), ...(held ? [] : mf ? it.mails.filter(t => MAILS.has(t) && mf[2](MAILS.get(t), t)) : it.mails).map(t => ({ at: Date.parse((CONV.get(t) || {}).ts) || Date.parse((MAILS.get(t) || {}).at) || 0, mail: true, node: () => withMails ? mbRow(t, it.name) : monConvNode(t, it.name) }))];
+  const mailMatch = t => MAILS.has(t) && mf[2](MAILS.get(t), t) && (!MON.mailQ || mailMatchQ(MAILS.get(t), MON.mailQ));
+  const msgs = [...(it.mon && !held ? [{ at: Date.parse(it.mon.last_run) || 0, node: () => monRunRow(it) }] : []), ...runs.slice(cut).flatMap(rep), ...(held ? [] : mf ? it.mails.filter(mailMatch) : it.mails).map(t => ({ at: Date.parse((CONV.get(t) || {}).ts) || Date.parse((MAILS.get(t) || {}).at) || 0, mail: true, node: () => withMails ? mbRow(t, it.name) : monConvNode(t, it.name) }))];
   // A mail app reads like a mailbox, newest on top (owner 2026-10-27); a monitor stays a chat, oldest to newest. Equal times keep their order.
   // A monitor's log reads like the prototype's list, newest on top; its latest run leads on a tie.
   const newestTop = monMailList(it) || !!it.mon;
@@ -22903,7 +23593,7 @@ function monChronoNodes(it, names) {
       loadChunk("mailboxes-set").then(() => { MON.sig = ""; renderMonitoring(); }, e => toast(e.message, true));
       return [];
     }
-    return [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(t => MAILS.has(t) && mf[2](MAILS.get(t), t)))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
+    return [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(mailMatch))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
   }
   return nodes;
 }
@@ -23005,8 +23695,8 @@ function monBannerNode(kind, detail, btn, head = kind === "down" ? TX("mon.banne
 // The app hint the hub writes for a down app starts with the row word ("연결 끊김 · ..."); the banner has its own head, so only the why is kept.
 const monHintWhy = h => String(h || "").replace(/^\s*연결\s*(끊김|이 끊겼어요)\s*(·\s*)?/, "");
 const monRunnable = it => !!it.mon && (!!it.mon.watch || (!!it.mon.schedule && !it.pc));
-const monRunBtn = (m, text) => el("button", { class: "btn tonal sm mon-run", type: "button", "data-run": m.watch || m.schedule, text: text || (m.watch ? TX("mon.run_btn") : TX("sched.run_btn")), onclick: ev => (m.watch ? monRunNow : schedRunNow)(ev.currentTarget, m) });
-const monRecheckBtn = (watch, onclick, text = TX("mon.recheck_btn")) => el("button", { class: "btn tonal sm mon-recheck", type: "button", "data-watch": watch, text, onclick });
+const monRunBtn = (m, text) => el("button", { class: "btn tonal sm mon-run", type: "button", "data-run": m.watch || m.schedule, disabled: !!(m.watch && MON.running.has(m.watch)), text: text || (m.watch ? TX("mon.run_btn") : TX("sched.run_btn")), onclick: ev => (m.watch ? monRunNow : schedRunNow)(ev.currentTarget, m) });
+const monRecheckBtn = (watch, onclick, text = TX("mon.recheck_btn"), disabled = false) => el("button", { class: "btn tonal sm mon-recheck", type: "button", "data-watch": watch, disabled: !!disabled, text, onclick });
 // One re-check control per conversation: a down or failing monitor, and a down app, get the banner and its button; a healthy one gets 지금 확인
 // in the head (a phone at the top of the timeline). The latest-run card never repeats it.
 // Which banner a monitor gets: "down" (다시 연결) only for a lost login, or a hub that gives no reason; a plain check that keeps failing is a
@@ -23018,11 +23708,11 @@ function monBannerOf(it) {
     if (!kind) return null;
     const detail = down ? monConnWhy(m) : streak ? [m.since ? TX("mon.conn.since", { t: monTime(m.since) }) : "", monClean(m.last_summary || "")].filter(Boolean).join(" · ")
       : m.kind === "schedule" ? monRunLine(m) : [m.fails > 1 ? TX("mon.fail_streak", { n: m.fails }) : TX("mon.run.fail"), monClean(m.last_summary || "")].filter(Boolean).join(" · ");
-    return monBannerNode(kind, detail, m.watch ? monRecheckBtn(m.watch, ev => monRunNow(ev.currentTarget, m), down ? TX("mon.reconnect") : undefined) : monRunnable(it) ? monRunBtn(m, TX("sched.rerun_btn")) : null, streak ? TX("mon.conn.failing") : undefined);
+    return monBannerNode(kind, detail, m.watch ? monRecheckBtn(m.watch, ev => monRunNow(ev.currentTarget, m), down ? TX("mon.reconnect") : undefined, MON.running.has(m.watch)) : monRunnable(it) ? monRunBtn(m, TX("sched.rerun_btn")) : null, streak ? TX("mon.conn.failing") : undefined);
   }
   if (!it.conn) return null;
   const names = (it.owned || []).map(m => m.watch).filter(Boolean);
-  return monBannerNode("down", monHintWhy(it.hint), names.length ? monRecheckBtn(it.key, ev => monRecheckApp(ev.currentTarget, it, names), TX("mon.reconnect")) : null);
+  return monBannerNode("down", monHintWhy(it.hint), names.length ? monRecheckBtn(it.key, ev => monRecheckApp(ev.currentTarget, it, names), TX("mon.reconnect"), names.some(n => MON.running.has(n))) : null);
 }
 // The title bar of an open item; the kakao pane puts the gear in its room head once a room is open.
 // A monitor adds its own progress block and 지금 확인 under the name, so the conversation always says how far the wait has come.
@@ -23104,12 +23794,24 @@ function renderMonitoring() {
   if (!sel && !MON.list) { MON.miss = true; MON.list = true; convChrome(); }
   else if (sel && MON.miss) { MON.miss = false; MON.list = false; convChrome(); }
   $("#v-monitoring").classList.toggle("mon-two", !!sel && !!sel.mon && !MON.list);
-  const rows = monListRows(items, sel), sideSig = JSON.stringify([rows.map(r => [r.k, r.name, r.hint, r.state, r.unread, r.unreplied, r.badge, r.header, r.sel, r.chips, r.msig])]);
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const rows = monListRows(items, sel), sideSig = monSideSig(rows, hu, items);
   if (sideSig !== MON.side) {
     MON.side = sideSig;
     const top = side.scrollTop;
+    const at = document.activeElement;
+    const accQ = at && side.contains(at) && at.matches && at.matches("input[data-acc-q]")
+      ? { k: at.dataset.accQ, s: at.selectionStart, e: at.selectionEnd, d: at.selectionDirection } : null;
     clear(side).append(...monSideNodes(rows));
+    if (typeof cnPaint === "function") cnPaint(items);
     side.scrollTop = top;
+    if (accQ) {
+      const inp = [...side.querySelectorAll("input[data-acc-q]")].find(x => x.dataset.accQ === accQ.k);
+      if (inp) {
+        inp.focus({ preventScroll: true });
+        if (accQ.s != null && inp.setSelectionRange) inp.setSelectionRange(accQ.s, accQ.e, accQ.d || "none");
+      }
+    }
   }
   monTickStart();
   const kakao = kkItem(sel);
@@ -23137,7 +23839,7 @@ function renderMonitoring() {
     return;
   }
   MON.kkHead = "";
-  const sig = JSON.stringify([sel.key, sel.name, monState(sel), sel.unreplied | 0, sel.conn | 0, sel.mon && !!sel.mon.watch && MON.running.has(sel.mon.watch), sel.notices.map(n => [n.id, n.updated, n.read, n.text, n.decision, n.tone, n.item, n.item && n.item.key ? MAILS.get(`mail:${n.item.key}`) : null]), sel.mails.map(t => [t, (CONV.get(t) || {}).ts, ts(t).unread, MAILS.get(t), MAILS.has(t) ? mailBrief(MAILS.get(t), t) : ""]), sel.mon, NM.loaded, NT.loaded, MON.mailFilter || "all", pqSig(sel), sel.mxk]);
+  const sig = JSON.stringify([hu, MON.mailQ || "", sel.key, sel.name, monState(sel), sel.unreplied | 0, sel.conn | 0, sel.mon && !!sel.mon.watch && MON.running.has(sel.mon.watch), (sel.owned || []).some(m => m.watch && MON.running.has(m.watch)), sel.notices.map(n => [n.id, n.updated, n.read, n.text, n.decision, n.tone, n.item, n.item && n.item.key ? MAILS.get(`mail:${n.item.key}`) : null]), sel.mails.map(t => [t, (CONV.get(t) || {}).ts, ts(t).unread, MAILS.get(t), MAILS.has(t) ? mailBrief(MAILS.get(t), t) : ""]), sel.mon, NM.loaded, NT.loaded, MON.mailFilter || "all", pqSig(sel), sel.mxk]);
   if (sig !== MON.sig) {
     MON.sig = sig;
     const again = MON.shown === sel.key, keep = box.scrollTop, was = box.scrollHeight, stick = !again || box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
@@ -23161,18 +23863,7 @@ function renderMonitoring() {
   convTitle();
   monSeen();
 }
-// The list column as the prototype draws it (#monitoring): section labels sit between one card per section, never inside one long card.
-function monSideNodes(rows) {
-  const out = [];
-  let list = null;
-  for (const r of rows) {
-    if (r.header) { out.push(r.open ? monSecBtn(r) : el("div", { class: "mon-sec", role: "presentation", text: r.header })); list = null; continue; }
-    if (r.state) { out.push(emptyNode(r.hint, r.state === "failed" ? () => loadMonitors() : null)); list = null; continue; }
-    if (!list || r.split) { list = el("div", { class: "mon-grp" }); out.push(list); }
-    list.append(convRow(r));
-  }
-  return out;
-}
+// monSideNodes lives in 30-monitoring-list.js.
 // A monitor row is the shared convRow: a title and ONE sub line (monItems' hint: the last result, or what failed). Its bar and wait times stay in the item's own
 // screen (monHead, monTopNodes). The chat's list (31-conversations.js) still calls this after drawing its rows: a row left over from an older draw loses its bar.
 function monDecorateRows(side) {
@@ -24161,7 +24852,7 @@ loadNotices();
 // and the others' snapshots): a waiting or failed item is its card (rqItemCard) right in the list, acted on with raAct (another computer's through its own
 // queue); a sent one (today) is a row that opens the same card in ONE sheet. The stop reason of a failed row is the send's own reason, never invented.
 // rqWaiting() (답 필요 + 실패) is the ONE number: #nav-mon, the tab counts, the list row and 홈 read it.
-const RQ = { loaded: false, app: "", tab: "all", cur: "", sheet: null, shSig: "", rows: null, top: null, mark: "", err: "", t: 0, mid: 0, lim: {}, reset: false };
+const RQ = { loaded: false, app: "", tab: "all", mode: "card", idx: 0, cur: "", sheet: null, shSig: "", rows: null, top: null, mark: "", err: "", t: 0, mid: 0, lim: {}, reset: false };
 const RQ_KEY = "replies";
 
 async function rqLoad() {
@@ -24178,22 +24869,36 @@ const rqPcKey = pc => (pc ? pc.url : "");
 const rqFilterKey = (pc, inst) => `${rqPcKey(pc)}|${inst}`;
 
 /* ---- the rows ---- */
-const RQ_SENT = { owner: TX("triage.sent.owner"), rule: TX("triage.sent.rule"), retry: TX("triage.sent.retry") };   // the prototype's words by `how`
+const RQ_SENT = {
+  owner: TX("triage.sent.owner"),
+  rule: TX("triage.sent.rule"),
+  retry: TX("triage.sent.retry"),
+  auto: TX("triage.sent.rule"),
+  confirmed: TX("triage.sent.owner"),
+  proved: TX("triage.sent.owner"),
+  external: TX("triage.sent.external"),
+};   // the prototype's words by `how`
+const rqSentWhy = how => (typeof RQ_SENT[how] === "function" ? RQ_SENT[how]() : RQ_SENT[how]) || TX("decision.sent");
 const RQ_TONE = { ask: "warn", fail: "err", sent: "ok" };
 // Every row of the screen, from the one queue of every computer: failed / unsure first, then what waits (newest first), then what went out today.
 function rqRows() {
   const byAt = (a, b) => (b.at || 0) - (a.at || 0), all = raItems(), day = new Date().setHours(0, 0, 0, 0);
-  const items = all.filter(i => i.draft.state === "pending" || (i.send && i.send.state !== "sent"));
-  const sent = all.filter(i => i.send && i.send.state === "sent" && (i.send.today !== undefined ? i.send.today : (i.send.at || 0) >= day)).map(i => ({ ...rqItemRow(i), state: "sent", at: i.send.at, why: RQ_SENT[i.send.how] || "" }));
+  const items = all.filter(i => (!i.send || i.send.state !== "sent") && (i.draft.state === "pending" || !!i.send));
+  const sent = all.filter(i => i.send && i.send.state === "sent" && (i.send.today !== undefined ? i.send.today : (i.send.at || 0) >= day)).map(i => ({ ...rqItemRow(i), state: "sent", at: i.send.at, why: rqSentWhy(i.send.how) }));
   return [...items.map(rqItemRow).sort((a, b) => (a.state === b.state ? byAt(a, b) : a.state === "fail" ? -1 : 1)), ...sent.sort(byAt)];
 }
-// One queue item as a row of the screen: failed and unsure are 실패, the rest waits.
+// One queue item as a row of the screen: failed and unsure are 실패, in-flight sends are sending, the rest waits.
 function rqItemRow(i) {
-  const bad = i.send && (i.send.state === "failed" || i.send.state === "unsure");
-  return { key: `i:${rqPcKey(i.pc)}|${i.ref}`, state: bad ? "fail" : "ask", who: (i.original && i.original.who) || i.draft.to || "", what: i.draft.text, inst: i.app, app: i.label, pc: i.pc || null, at: i.at, why: bad && i.send.reason ? i.send.reason.text : "", slow: !!(i.send && i.send.slow), it: i };
+  const st = i.send && i.send.state;
+  const slow = !!(i.send && i.send.slow);
+  const pa = typeof raPendingAction === "function" ? raPendingAction(i.ref) : "";
+  const sending = st === "undo" || (st === "queued" && !slow) || st === "sending" || pa === "send" || pa === "retry";
+  const leaving = pa === "drop" || pa === "skip" || pa === "forget";
+  const bad = !sending && !leaving && (st === "failed" || st === "unsure");
+  return { key: `i:${rqPcKey(i.pc)}|${i.ref}`, state: leaving ? "leaving" : sending ? "sending" : bad ? "fail" : "ask", who: (i.original && i.original.who) || i.draft.to || "", what: i.draft.text, inst: i.app, app: i.label, pc: i.pc || null, at: i.at, why: bad && i.send.reason ? i.send.reason.text : "", slow, it: i };
 }
 // The one number: what waits on the owner (답 필요 + 실패 as the screen shows them), of every computer.
-const rqOwed = r => r.state !== "sent" && !r.slow;
+const rqOwed = r => r.state !== "sent" && r.state !== "sending" && r.state !== "leaving" && !r.slow;
 const rqWaiting = () => rqRows().filter(rqOwed).length;
 const rqAskCount = () => rqRows().filter(r => r.state === "ask" && !r.slow).length;
 
@@ -24202,7 +24907,7 @@ function rqMonItem() {
   // the line under the name is the home row's (08-home.js homeRepliesRow): the count per source, the total at the row's right
   const by = new Map(), at = Math.max(0, ...rows.map(r => r.at || 0));
   for (const r of rows) { const k = r.app || TX("home.replies.other"); by.set(k, (by.get(k) || 0) + 1); }
-  return { key: RQ_KEY, group: "", name: TX("triage.rq.name"), ic: "send", notices: [], mails: [], unread: n, rq: true,
+  return { key: RQ_KEY, group: "", name: TX("triage.rq.name"), ic: "send", notices: [], mails: [], unread: n, draftBadge: n > 0, rq: true,
     hint: n ? countsLine(by) : sent ? TX("triage.rq.sent_today", { n: sent }) : TX("triage.rq.none"), at: at ? new Date(at).toISOString() : "" };
 }
 // Opens the queue, filtered to one app of one computer when given (an app's own 답장 대기 button).
@@ -24218,21 +24923,46 @@ function rqUi() {
   if (RQ_UI.hd) return RQ_UI;
   const tabs = el("div", { class: "nsc-f rq-tabs", role: "tablist", "aria-label": TX("triage.rq.state_aria") }, ...RQ_TABS.map(([k, l]) =>
     el("button", { class: "nsc-fb", type: "button", role: "tab", "data-f": k, onclick: () => rqTab(k) }, l, el("span", { class: `n${k === "fail" ? " err" : ""}`, "data-n": k }))));
-  const mt = el("span", { class: "meta" }), fast = el("button", { class: "btn tonal sm rq-fast", type: "button", "data-k": "triage", onclick: () => tqOpen() }, icon("spark"), el("span", { text: TX("triage.fast") }));
-  const meta = el("div", { class: "nsc-m rq-qm" }, mt, el("span", { class: "sp" }), fast), chips = el("div", { class: "rq-chips" });
-  return Object.assign(RQ_UI, { hd: el("div", { class: "rq-hd2" }, tabs, meta, chips), tabs, mt, fast, meta, chips, ls: el("div", { class: "rq-ls" }), seq: 0 });
+  const mt = el("span", { class: "meta" }), modeBtn = el("button", { class: "btn text sm rq-mode", type: "button", "data-k": "rq-mode", onclick: () => rqToggleMode() });
+  const fast = el("button", { class: "btn tonal sm rq-fast", type: "button", "data-k": "triage", onclick: () => tqOpen() }, icon("spark"), el("span", { text: TX("triage.fast") }));
+  const meta = el("div", { class: "nsc-m rq-qm" }, mt, el("span", { class: "sp" }), modeBtn, fast), chips = el("div", { class: "rq-chips" });
+  return Object.assign(RQ_UI, { hd: el("div", { class: "rq-hd2" }, tabs, meta, chips), tabs, mt, modeBtn, fast, meta, chips, ls: el("div", { class: "rq-ls" }), seq: 0 });
+}
+function rqToggleMode() {
+  RQ.mode = RQ.mode === "card" ? "list" : "card";
+  RQ.now = true; RQ.reset = true;
+  monRenderNow();
+}
+function rqDeckStep(delta, len) {
+  if (len < 2) return;
+  const next = Math.max(0, Math.min(len - 1, RQ.idx + delta));
+  if (next === RQ.idx) return;
+  RQ.idx = next; RQ.now = true;
+  monRenderNow();
 }
 function rqTab(k) {
   if (RQ.tab === k) return;
-  RQ.tab = k; RQ.now = true; RQ.reset = true; RQ.lim = {};
+  RQ.tab = k; RQ.idx = 0; RQ.now = true; RQ.reset = true; RQ.lim = {};
   motionSwap(rqUi().ls, () => monRenderNow());
   const box = $("#mon-timeline"); if (box) box.scrollTop = 0;
+}
+function rqSyncCountsNow() {
+  const rows = (RQ.rows = rqRows());
+  if (RQ_UI.hd) {
+    if (RQ_UI.hd.isConnected && !RQ.sheet) {
+      rqPaint(rows);
+    } else {
+      const mine = RQ.app ? rows.filter(r => rqFilterKey(r.pc, r.inst) === RQ.app) : rows;
+      rqPaintHead(mine);
+    }
+  }
+  if (typeof paintMonAttn === "function") paintMonAttn();
 }
 // The app filter with each app's count in its menu items: shown while two or more apps wait and the waiting count reaches the triage minimum, or while one app is picked (an app row's 답장 대기 button).
 // The state tabs are the one segment of this screen; the app is the 앱 select at the right end of their row (a short row under them on a phone).
 function rqFilterBar(rows) {
   const by = new Map();
-  for (const r of rows) { if (r.state === "sent") continue; const k = rqFilterKey(r.pc, r.inst), cur = by.get(k); by.set(k, { n: (cur ? cur.n : 0) + 1, text: `${r.app || rqAppName(r.inst) || TX("home.replies.other")}${r.pc ? ` · ${r.pc.name}` : ""}` }); }
+  for (const r of rows) { if (!rqOwed(r)) continue; const k = rqFilterKey(r.pc, r.inst), cur = by.get(k); by.set(k, { n: (cur ? cur.n : 0) + 1, text: `${r.app || rqAppName(r.inst) || TX("home.replies.other")}${r.pc ? ` · ${r.pc.name}` : ""}` }); }
   if (RQ.app && !by.has(RQ.app)) RQ.app = "";
   const total = [...by.values()].reduce((c, v) => c + v.n, 0);
   if (!(RQ.app || (by.size >= 2 && total >= RA.min))) return null;
@@ -24255,19 +24985,26 @@ function rqRowNode(r) {
 // A row as a keyed descriptor: rqSync keeps its node while the signature (everything the row shows) is the same.
 const rqRowDesc = r => ({ key: `r:${r.key}`, sig: JSON.stringify([r.state, r.who, r.what, r.app, r.why, rqWhen(r.at), RQ.mark === r.key]), make: () => rqRowNode(r) });
 // Replies the owner approved that are in their undo window, queued or on their way, of this computer and the others.
-const rqSending = () => raCounts().sending;
+const rqSending = () => Math.max(raCounts().sending, rqRows().filter(r => r.state === "sending").length);
 function rqPaintHead(rows) {
   const u = rqUi(), n = { ask: 0, fail: 0, sent: 0 };
-  for (const r of rows) if (!r.slow) n[r.state]++;
+  for (const r of rows) if (!r.slow && r.state in n) n[r.state]++;
   for (const b of u.tabs.children) {
     const k = b.dataset.f, on = RQ.tab === k;
     b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on));
     rollCount(b.querySelector(".n"), k === "all" || !n[k] ? "" : String(n[k]));
   }
   // the count is said once, on the filter chips; the line under them keeps only what the chips do not say
+  const hasCards = RQ.tab !== "sent" && (RQ.tab === "fail" ? n.fail > 0 : RQ.tab === "ask" ? n.ask > 0 : (n.ask + n.fail) > 0);
   const fast = (RQ.tab === "all" || RQ.tab === "ask") && n.ask >= RA.min;
   const sending = rqSending(), text = [RQ.tab === "sent" && n.sent ? TX("triage.rq.sent_today", { n: n.sent }) : "", sending ? TX("triage.rq.sending_n", { n: sending }) : ""].filter(Boolean).join(" · ");
-  u.mt.textContent = text; u.fast.hidden = !fast; u.meta.hidden = !text && !fast;
+  u.mt.textContent = text;
+  if (u.modeBtn) {
+    u.modeBtn.hidden = !hasCards || RQ.mode === "card";
+    u.modeBtn.textContent = RQ.mode === "card" ? TX("triage.tog.list") : TX("triage.tog.one");
+  }
+  u.fast.hidden = !fast;
+  u.meta.hidden = !text && !fast && (!u.modeBtn || u.modeBtn.hidden);
 }
 const RQ_PAGE = 200;   // rows drawn per section; 더 보기 adds a page (the failed section always draws all)
 // Keyed update of one box: a child stays when its key and signature are the same, the rest is removed, replaced or inserted in order.
@@ -24304,11 +25041,65 @@ function rowHold(a) {
   if (n) a.box.scrollTop += n.getBoundingClientRect().top - a.box.getBoundingClientRect().top - a.off;
 }
 const rqAnchor = () => rowAnchor(rqUi().ls, ".rq-c, .rq-r", "qr");
-// What the list holds: the section heads and one box of rows per section (their own descriptors under `rows`).
-function rqDescs(shown) {
-  if (!shown.length && RQ.err && !(RQ.rows || []).length) return [{ key: "empty", sig: RQ.err, make: () => emptyNode(RQ.err, () => rqLoad(), { role: "status" }) }];   // the load failed: a sentence and 다시 시도
-  if (!shown.length) { const text = RQ.loaded || NT.loaded ? RQ_EMPTY[RQ.tab] : TX("common.loading"); return [{ key: "empty", sig: text, make: () => emptyNode(text, null, { role: "status" }) }]; }
-  const out = [];
+const RQ_SPLIT_OPTS = { lead: true, open: true, split: true, full: true, parts: { split: true, full: true } };
+function rqUndoDescs(rows) {
+  const undos = rows.filter(r => r.state === "sending" && r.it && r.it.send && r.it.send.state === "undo");
+  if (!undos.length) return [];
+  return [{
+    key: "undo-bar",
+    sig: JSON.stringify(undos.map(r => [r.key, r.it.send.until, RA.busy.get(r.it.ref) || "", RA.fail.get(r.it.ref) || ""])),
+    make: () => el("div", { class: "rq-undo-bar" }, ...undos.map(r => {
+      const f = RA.fail.get(r.it.ref);
+      return el("div", { class: "rq-undo-item" },
+        el("span", { class: "rq-undo-who", text: [r.who || r.app, r.app && r.who ? r.app : ""].filter(Boolean).join(" · ") }),
+        rqSendNode(r.it),
+        f && f.text ? el("div", { class: "ra-lint err", role: "alert", text: f.why ? `${f.text} · ${f.why}` : f.text }) : null);
+    })),
+  }];
+}
+// What the list holds: horizontal 1-card deck (default) or vertical sections, plus today's sent rows below.
+function rqDescs(shown, allMine) {
+  const undoPart = rqUndoDescs(allMine || shown);
+  if (!shown.length && !undoPart.length && RQ.err && !(RQ.rows || []).length) return [{ key: "empty", sig: RQ.err, make: () => emptyNode(RQ.err, () => rqLoad(), { role: "status" }) }];   // the load failed: a sentence and 다시 시도
+  if (!shown.length && !undoPart.length) { const text = RQ.loaded || NT.loaded ? RQ_EMPTY[RQ.tab] : TX("common.loading"); return [{ key: "empty", sig: text, make: () => emptyNode(text, null, { role: "status" }) }]; }
+  if (RQ.mode === "card" && RQ.tab !== "sent") {
+    const cards = shown.filter(r => r.state === "fail" || r.state === "ask");
+    const sent = shown.filter(r => r.state === "sent");
+    const out = [...undoPart];
+    if (cards.length) {
+      RQ.idx = Math.max(0, Math.min(RQ.idx, cards.length - 1));
+      const r = cards[RQ.idx];
+      raKeep(r.it);
+      const statusText = r.state === "fail" ? TX("mon.tag.fail") : TX("mon.filter.need");
+      const tagText = [r.app || rqAppName(r.inst) || "", r.pc ? r.pc.name : ""].filter(Boolean).join(" · ");
+      out.push({
+        key: "deck",
+        sig: JSON.stringify([RQ.idx, cards.length, r.key, r.state, tagText, r.it, RA.busy.get(r.it.ref) || "", RA.fail.get(r.it.ref) || "", RA.linking.has(r.it.ref), typeof raChecking === "function" && raChecking(r.it.ref), RA.fix.has(r.it.ref)]),
+        make: () => el("div", { class: "rq-deck", role: "region", "aria-label": TX("triage.deck.aria") },
+          el("div", { class: "rq-deck-bar" },
+            el("div", { class: "rq-deck-nav" },
+              el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-prev", disabled: RQ.idx <= 0, onclick: () => rqDeckStep(-1, cards.length) }, icon("back"), el("span", { text: TX("triage.deck.prev") })),
+              el("div", { class: "rq-deck-info" },
+                el("span", { class: "rq-deck-pos", text: TX("triage.deck.pos", { i: RQ.idx + 1, n: cards.length }) }),
+                el("span", { class: `tag${r.state === "fail" ? " err" : " warn"}`, text: statusText }),
+                tagText ? el("span", { class: "rq-deck-app", text: tagText }) : null),
+              el("button", { class: "btn tonal sm rq-deck-btn", type: "button", "data-k": "rq-next", disabled: RQ.idx >= cards.length - 1, onclick: () => rqDeckStep(1, cards.length) }, el("span", { text: TX("triage.deck.next") }), icon("chev"))),
+            el("button", { class: "btn text sm rq-deck-mode", type: "button", "data-k": "rq-mode", text: TX("triage.tog.list"), onclick: () => rqToggleMode() })),
+          el("div", { class: "rq-c rq-deck-card", "data-qr": r.key }, rqItemCard(r.it, RQ_SPLIT_OPTS))),
+      });
+    } else if (!sent.length && !undoPart.length) {
+      const text = RQ.loaded || NT.loaded ? RQ_EMPTY[RQ.tab] : TX("common.loading");
+      return [{ key: "empty", sig: text, make: () => emptyNode(text, null, { role: "status" }) }];
+    }
+    if (sent.length) {
+      if (RQ.tab === "all") out.push({ key: "sec:sent", sig: TX("triage.tab.sent"), make: () => el("div", { class: "sec", text: TX("triage.tab.sent") }) });
+      const lim = RQ.lim.sent || RQ_PAGE, rows = sent.slice(0, lim).map(rqRowDesc);
+      if (sent.length > lim) rows.push({ key: "more:sent", sig: String(sent.length - lim), make: () => moreRow(TX("mon.more_n", { n: sent.length - lim }), () => { RQ.lim.sent = lim + RQ_PAGE; monDirty(); }) });
+      out.push({ key: "list:sent", sig: "", make: () => el("div", { class: "list rq-list" }), rows });
+    }
+    return out;
+  }
+  const out = [...undoPart];
   for (const [s, label] of RQ_SECS) {
     const part = shown.filter(r => r.state === s);
     if (!part.length) continue;
@@ -24319,27 +25110,29 @@ function rqDescs(shown) {
   }
   return out;
 }
-// A queue item as its card (rqItemCard): only the first waiting card's 보내기 is filled; it is drawn again when its item changes.
+// A queue item as its card (rqItemCard): unfolded side-by-side split layout; only the first waiting card's 보내기 is filled in list mode.
 function rqCardDesc(r, shown) {
   const lead = r.state === "ask" && !r.slow && shown.find(x => x.state === "ask" && !x.slow) === r;
   raKeep(r.it);
-  return { key: `r:${r.key}`, sig: JSON.stringify([r.it, lead, RA.busy.get(r.it.ref) || "", RA.fail.get(r.it.ref) || ""]), make: () => el("div", { class: "rq-c", "data-qr": r.key }, rqItemCard(r.it, { lead })) };
+  return { key: `r:${r.key}`, sig: JSON.stringify([r.it, lead, RA.busy.get(r.it.ref) || "", RA.fail.get(r.it.ref) || "", RA.linking.has(r.it.ref), typeof raChecking === "function" && raChecking(r.it.ref), RA.fix.has(r.it.ref)]), make: () => el("div", { class: "rq-c", "data-qr": r.key }, rqItemCard(r.it, { ...RQ_SPLIT_OPTS, lead })) };
 }
 function rqPaintList(rows) {
-  const u = rqUi(), shown = RQ.tab === "all" ? rows : rows.filter(r => r.state === RQ.tab), reset = RQ.reset;
+  const u = rqUi(), visible = rows.filter(r => r.state !== "sending" && r.state !== "leaving");
+  const shown = RQ.tab === "all" ? visible : visible.filter(r => r.state === RQ.tab), reset = RQ.reset;
+  const cardMode = RQ.mode === "card" && RQ.tab !== "sent";
   RQ.reset = false;
   const apply = () => {
-    const at = document.activeElement, f = at && u.ls.contains(at) ? at.closest(".rq-r") : null, fk = f ? f.dataset.rk : "", anchor = rqAnchor();
+    const at = document.activeElement, f = at && u.ls.contains(at) ? at.closest(".rq-r") : null, fk = f ? f.dataset.rk : "", anchor = cardMode ? null : rqAnchor();
     if (reset) clear(u.ls);
-    const top = rqDescs(shown);
+    const top = rqDescs(shown, rows);
     rqSync(u.ls, top);
     for (const d of top) if (d.rows) rqSync([...u.ls.children].find(n => n.dataset.rk === d.key), d.rows);
     u.ls.dataset.on = "1";
     if (fk) { const n = [...u.ls.querySelectorAll(".rq-r")].find(e => e.dataset.rk === fk), b = n && n.querySelector(".tx"); if (b && document.activeElement !== b) b.focus({ preventScroll: true }); }
     rowHold(anchor);
   };
-  // Rows that left (answered, sent again, dropped: the hub already said yes) fold away first and the rows below glide up; a tab change redraws at once.
-  const keys = new Set(shown.map(r => r.key)), gone = RQ.now || !u.ls.dataset.on ? [] : [...u.ls.querySelectorAll("[data-qr]")].filter(n => !keys.has(n.dataset.qr));
+  // In card mode swap smoothly in place with zero vertical jump (no motionGone collapse); list mode keeps glide-up on row leave.
+  const keys = new Set(shown.map(r => r.key)), gone = cardMode || RQ.now || !u.ls.dataset.on ? [] : [...u.ls.querySelectorAll("[data-qr]")].filter(n => !keys.has(n.dataset.qr));
   RQ.now = false;
   const seq = ++u.seq;
   if (gone.length) Promise.all(gone.map(n => motionGone(n))).then(() => { if (u.seq === seq) apply(); });
@@ -24397,7 +25190,7 @@ function rqSheetPaint(found) {
   if (!h || h.tr) return;   // 빠른 처리 (30-triage.js) draws its own pane
   const key = found ? found.key : RQ.cur, r = rqRows().find(x => x.key === key);
   if (!r) { h.close(false); return; }   // its item left: answered, sent, dropped
-  const sig = JSON.stringify([r.key, r.state, r.why]);
+  const sig = JSON.stringify([r.key, r.state, r.why, r.it && r.it.draft && r.it.draft.hash, r.it && typeof raChecking === "function" && raChecking(r.it.ref)]);
   if (sig === RQ.shSig) return;
   RQ.shSig = sig;
   const body = el("div", { class: "rq-sb" }, r.why && r.state !== "sent" ? el("div", { class: "note rq-why", role: "note", text: r.why }) : null, rqItemCard(r.it, { lead: true, open: true, split: true, full: true, parts: { split: true, full: true } })), old = h.box.querySelector(".rq-sb");
@@ -24407,12 +25200,29 @@ function rqSheetPaint(found) {
 // What the screen shows; it is redrawn only when this changes.
 function rqSig() {
   const rows = (RQ.rows = rqRows());
-  return JSON.stringify([RQ.app, RQ.tab, RQ.lim, RQ.err, RQ.mark, !!(RQ.sheet && RQ.sheet.pane), rqSending(), RA.min, RQ.loaded, rows.map(r => [r.key, r.state, r.at, r.who, r.what, r.app, r.why])]);
+  return JSON.stringify([RQ.app, RQ.tab, RQ.mode, RQ.idx, RQ.lim, RQ.err, RQ.mark, !!(RQ.sheet && RQ.sheet.pane), rqSending(), RA.min, RQ.loaded, rows.map(r => [r.key, r.state, r.at, r.who, r.what, r.app, r.why, r.it && r.it.send && r.it.send.state])]);
 }
+addEventListener("keydown", ev => {
+  if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+  if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) return;
+  if (typeof current === "undefined" || current !== "monitoring" || typeof MON === "undefined") return;
+  const onDeck = (MON.sel === RQ_KEY && !MON.list) || (MON.list && typeof narrowChat === "function" && !narrowChat());
+  if (!onDeck) return;
+  if (RQ.mode !== "card" || RQ.tab === "sent") return;
+  if (RQ.sheet || (typeof FS !== "undefined" && FS.length) || document.querySelector("dialog[open]")) return;
+  if (typingIn()) return;
+  const rows = (RQ.rows || rqRows()).filter(r => r.state !== "sending" && r.state !== "leaving");
+  const mine = RQ.app ? rows.filter(r => rqFilterKey(r.pc, r.inst) === RQ.app) : rows;
+  const shown = RQ.tab === "all" ? mine : mine.filter(r => r.state === RQ.tab);
+  const cards = shown.filter(r => r.state === "fail" || r.state === "ask");
+  if (cards.length < 2) return;
+  ev.preventDefault();
+  rqDeckStep(ev.key === "ArrowLeft" ? -1 : 1, cards.length);
+});
 rqLoad();
 // A press on a waiting draft's button: the card is drawn again at once with the buttons off in place (the pressed one says what is going on), and again
 // if the request failed, now with the reason above the buttons (10-decision-card.js answerInline keeps it in rqFail). A second press is ignored there.
-const monDraftPaint = n => { const c = [...document.querySelectorAll(".rq[data-nid]")].find(x => x.dataset.nid === String(n.id)); if (c) c.replaceWith(draftCardNode(n)); };
+const monDraftPaint = n => { const c = [...document.querySelectorAll(".rq[data-nid]")].find(x => x.dataset.nid === String(n.id)); if (c) c.replaceWith(draftCardNode(n, { split: true })); };
 async function monDraftRun(n, opt) {
   const p = answerInline(n, opt);
   if (dcSending.has(n.id)) monDraftPaint(n);
@@ -24591,14 +25401,13 @@ function tqLive() { if (TQ.h && !TQ.h.box.contains(typingIn())) tqPaint(); }
 // A mail whose words and files disagree asks first, as the decision card does, and 그래도 보내기 sends it as it is; a mail with files asks drfSure's question.
 // Resolves the send's args, or null when he cancels.
 async function tqSure(it) {
-  const d = { ...it.draft, ref: it.ref }, asIs = (d.attachIssues || []).length > 0;
-  if (asIs && !(await rqAsIsAsk(d))) return null;
-  if ((asIs || (d.attachments || []).length) && !(await drfSure(d, it.conv))) return null;
-  return asIs ? { asIs: true } : {};
+  if (typeof raNeedsConfirm === "function" && !raNeedsConfirm(it)) return {};
+  const run = () => (typeof raSendArgs === "function" ? raSendArgs(it) : Promise.resolve({}));
+  return typeof raConfirm === "function" ? raConfirm(it.ref, run) : run();
 }
 async function tqSend(it) {
   if (RA.busy.has(it.ref)) return;
-  const args = await tqSure(it);
+  const args = typeof raNeedsConfirm === "function" && !raNeedsConfirm(it) ? {} : await tqSure(it);
   if (!args || RA.busy.has(it.ref)) return;
   TQ.press.add(it.ref); TQ.bad.delete(it.ref);
   const sent = raAct(it, "send", args);
@@ -24651,11 +25460,22 @@ function tqRowNode(i) {
       else { const args = k === "send" ? await tqSure(it) : {}; if (!args) return; TQ.picks[i.ref] = { k, it, args }; }
       tqPaint();
     } });
+  const mailCc = d.mail ? (Array.isArray(d.mail.cc) ? d.mail.cc : drrSplit(d.mail.cc)).map(rqClean).filter(Boolean).join(", ") : "";
+  const mailAcc = d.mail ? (d.mail.accountHeld ? TX("reply.rcpt.account_held") : d.mail.account || "") : "";
+  const hasRcpt = it.kind === "mail" || it.kind === "webmail" || (Array.isArray(d.cc) ? d.cc.length > 0 : !!d.cc) || !!d.account || !!d.accountHeld;
   const row = RA.fix.has(i.ref) ? el("div", { class: "tq-row", "data-ref": i.ref }, rqItemCard(it)) : el("div", { class: "tq-row", role: "group", "data-ref": i.ref },
     el("div", { class: "tq-line" }, el("span", { class: "tq-who", text: (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || d.to }), el("span", { class: "tq-app", text: it.label }), st ? el("span", { class: `tq-st${st === "failed" || st === "unsure" ? " err" : ""}`, text: st === "dropped" ? TX("decision.not_sent") : TQ_ST[st] ? TX(TQ_ST[st], st === "undo" ? { n: Math.max(0, Math.ceil(((it.send.until || 0) - Date.now()) / 1000)) } : {}) : "" }) : null),
+    hasRcpt ? rqRcptNode({ label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: it.kind === "mail" || it.kind === "webmail" }) : null,
+    d.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: d.recipientWarning }) })) : null,
     it.original && it.original.text ? el("div", { class: "rq-orig tq-og", "data-k": "orig", title: it.original.text, text: it.original.text }) : null,
     el("div", { class: "tq-tx", text: d.text }), rqAttachNode(d.attachments), (d.attachIssues || []).length ? rqAttachWarnNode(d.attachIssues) : null,
-    ...(d.mail ? [el("div", { class: "tq-ml", "data-k": "mail" }, icon("mail"), el("span", { text: [TX("decision.mail.along"), d.mail.to, d.mail.subject].filter(Boolean).join(" · ") })), rqAttachNode(d.mail.attachments)] : []),
+    ...(d.mail ? [
+      el("div", { class: "tq-ml", "data-k": "mail" }, icon("mail"), el("span", { text: [TX("decision.mail.along"), rqClean(d.mail.to), mailCc ? `${TX("decision.cc")} ${mailCc}` : "", mailAcc ? `${TX("reply.rcpt.account")} ${mailAcc}` : "", d.mail.subject].filter(Boolean).join(" · ") })),
+      d.mail.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: d.mail.recipientWarning }) })) : null,
+      d.mail.text ? el("div", { class: "tq-tx tq-ml-tx", "data-k": "mail-text", text: d.mail.text }) : null,
+      rqAttachNode(d.mail.attachments),
+      (d.mail.attachIssues || []).length ? rqAttachWarnNode(d.mail.attachIssues) : null,
+    ] : []),
     fail ? rqFailNode(fail) : null,
     el("div", { class: "dr-act dr-row rq-acts" }, b("send", TX("common.send"), it.can.send),
       el("button", { class: "btn text sm", type: "button", "data-k": "fix", disabled: off || !raCanFix(it), text: TX("decision.fix"), onclick: () => raFixOpen(it) }), b("skip", TX("reply.q.skip"))));
@@ -24697,12 +25517,17 @@ const CRV = {
   swapT: 0,
   raf: 0,
   sig: "",
+  hashes: new Map(),
 };
 
 function crvItems() {
   const vc = $("#v-chat");
   if (!vc || vc.hidden || current !== "chat" || convListing() || monCtx || isRelayT(target) || target === "alert" || vc.classList.contains("mail-open") || vc.classList.contains("canvas-open") || vc.classList.contains("in-pane") || vc.classList.contains("pv-on")) return [];
-  const raw = typeof raItems === "function" ? [...raItems("attention"), ...raItems("waiting")] : [];
+  const raw = typeof raItems === "function" ? [
+    ...raItems("attention"),
+    ...raItems("waiting"),
+    ...raItems().filter(i => Array.isArray(i.can && i.can.sends) && i.can.sends.includes("send-mail") && !(i.send && i.send.state === "sent")),
+  ] : [];
   const seen = new Set(), all = [];
   for (const it of raw) {
     if (!it || seen.has(it.ref)) continue;
@@ -24716,6 +25541,22 @@ function crvItems() {
     const ha = CRV.held.has(a.ref) ? 1 : 0, hb = CRV.held.has(b.ref) ? 1 : 0;
     return ba - bb || ha - hb || (b.at || 0) - (a.at || 0);
   });
+}
+
+function crvUndoItems() {
+  const vc = $("#v-chat");
+  if (!vc || vc.hidden || current !== "chat" || convListing() || monCtx || isRelayT(target) || target === "alert" || vc.classList.contains("mail-open") || vc.classList.contains("canvas-open") || vc.classList.contains("in-pane") || vc.classList.contains("pv-on")) return [];
+  const raw = typeof raItems === "function" ? raItems().filter(i => i && i.send && i.send.state === "undo") : [];
+  return target === MAIN ? raw : raw.filter(it => it.conv === target);
+}
+
+function crvUndoNode(undos) {
+  return typeof raUndoBarNode === "function" ? raUndoBarNode(undos, "crv-undo") : null;
+}
+
+function crvOpenFix(item, opts = {}) {
+  if (typeof raFixOpen === "function") raFixOpen(item, opts);
+  if (!(typeof raHasVisibleNode === "function" && raHasVisibleNode(item.ref)) && typeof rqSheetOpen === "function" && typeof rqItemRow === "function") rqSheetOpen(rqItemRow(item));
 }
 
 function crvAppLabel(item) {
@@ -24738,9 +25579,24 @@ function crvBodyText(item) {
   return Array.isArray(d.parts) && d.parts.length > 1 ? d.parts.join("\n\n") : String(d.text || "");
 }
 
+function crvEnsureFiles(item, d, refOverride) {
+  const ref = refOverride || (d && d.ref);
+  if (!ref || item.pc || typeof DRF === "undefined" || typeof drfLoad !== "function") return null;
+  const hash = (item.draft && item.draft.hash) || "1", prev = CRV.hashes.get(ref);
+  if (prev !== hash) {
+    CRV.hashes.set(ref, hash);
+    if (prev && typeof drfStale === "function") drfStale(ref);
+  }
+  const st = DRF.st[ref];
+  const should = !refOverride || item.kind === "mail" || item.kind === "webmail" || (Array.isArray(d.attachments) && d.attachments.length > 0);
+  if (!st && should) drfLoad(ref).then(() => { CRV.sig = ""; crvSchedule(); }, () => {});
+  return DRF.st[ref] || null;
+}
+
 function crvAttachList(item) {
-  const staged = typeof DRF !== "undefined" && DRF.st[item.ref] && Array.isArray(DRF.st[item.ref].files) ? DRF.st[item.ref].files : null;
-  const list = staged && staged.length ? staged : Array.isArray(item.draft.attachments) ? item.draft.attachments : [];
+  const d = item.draft, st = crvEnsureFiles(item, d, item.ref);
+  const live = st && !st.failed && st.tracked !== false && Array.isArray(st.files);
+  const list = live ? st.files : Array.isArray(d.attachments) ? d.attachments : [];
   return list.map(f => ({
     name: String(f.name || ""),
     size: typeof f.size === "number" ? (typeof mailSize === "function" ? mailSize(f.size) : "") : String(f.size || ""),
@@ -24817,18 +25673,22 @@ function crvStep(items, delta) {
   });
 }
 
-function crvEdit(item) {
-  ta.value = TX("chat.crv.edit_prompt", { title: crvTitle(item) });
-  autosize();
-  saveDraft();
-  updateHints();
-  if (narrowChat()) CRV.collapsed = true;
-  crvToast(TX("chat.crv.toast_edit"));
-  ta.focus({ preventScroll: true });
+function crvEdit(item, opts = {}) {
+  const can = typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise));
+  if (!can) return;
+  if (typeof raFixOpen === "function") raFixOpen(item, opts);
+  if (typeof rqFixNodes === "function") {
+    CRV.collapsed = false;
+    CRV.tab = "draft";
+    CRV.sig = "";
+    crvSync(true);
+  } else {
+    crvOpenFix(item, opts);
+  }
 }
 
 async function crvRun(item, action, toastKey, items, extraArgs) {
-  if (RA.busy.has(item.ref)) return;
+  if (RA.busy.has(item.ref) || (RA.confirming && RA.confirming.has(item.ref))) return;
   const failToast = () => {
     const f = RA.fail.get(item.ref);
     if (f && f.text) toast(f.why ? `${f.text} · ${f.why}` : f.text, true);
@@ -24847,13 +25707,15 @@ async function crvRun(item, action, toastKey, items, extraArgs) {
     return;
   }
   let args = extraArgs ? { ...extraArgs } : {};
-  if (action === "send" && !args.asIs && !args.part && Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length && typeof rqAsIsAsk === "function") {
-    if (!await rqAsIsAsk(item.draft)) return;
-    args = { ...args, asIs: true };
+  if (action === "send" && typeof raNeedsConfirm === "function" && raNeedsConfirm(item, args)) {
+    args = typeof raConfirm === "function" ? await raConfirm(item.ref, () => raSendArgs(item, args)) : await raSendArgs(item, args);
+    if (!args) return;
   }
   const ok = await raAct(item, action, args);
   if (ok) {
     CRV.held.delete(item.ref);
+    const sends = action === "send" || action === "retry" || (action === "resolve" && args.as === "retry");
+    if (sends && typeof raUndoToast === "function") raUndoToast(item, TX(toastKey || "chat.crv.toast_sent"));
     if (toastKey) crvToast(TX(toastKey));
   } else {
     failToast();
@@ -24863,7 +25725,7 @@ async function crvRun(item, action, toastKey, items, extraArgs) {
 }
 
 function crvActionsNode(item, items) {
-  const busy = RA.busy.has(item.ref);
+  const busy = RA.busy.has(item.ref) || RA.linking.has(item.ref) || RA.checking.has(item.ref);
   const s = item.send;
   if (s && (s.state === "failed" || s.state === "unsure")) {
     const has = k => (s.actions || []).includes(k);
@@ -24872,13 +25734,15 @@ function crvActionsNode(item, items) {
     if (s.state === "failed" && s.auto && s.safeToAuto) {
       acts.push(btn("close", TX("common.close"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
     } else if (s.state === "failed") {
+      const mailClaim = !!(s.reason && s.reason.code === "mail_claim_unsent");
+      const sendLbl = mailClaim && item.draft && item.draft.mail ? TX("reply.send_both") : TX("common.send");
       if (has("retry")) acts.push(btn("retry", TX("reply.retry"), () => crvRun(item, "retry", "chat.crv.toast_sent", items), "btn tap-btn crv-btn"));
-      else if (has("send")) acts.push(btn("send", TX("common.send"), () => crvRun(item, "send", "chat.crv.toast_sent", items), "btn tap-btn crv-btn"));
+      else if (has("send")) acts.push(btn("send", sendLbl, () => crvRun(item, "send", "chat.crv.toast_sent", items), "btn tap-btn crv-btn"));
       else if (has("send-mail")) acts.push(btn("send-mail", TX("reply.only_mail"), () => crvRun(item, "send", "chat.crv.toast_sent", items, { part: "mail" }), "btn tap-btn crv-btn"));
-      if (has("send_as_is")) acts.push(btn("send-as-is", TX("decision.send_anyway"), () => crvRun(item, "send", "chat.crv.toast_sent", items, { asIs: true })));
+      if (has("send_as_is")) acts.push(btn("send-as-is", mailClaim ? TX("reply.send_reply_only") : TX("decision.send_anyway"), () => crvRun(item, "send", "chat.crv.toast_sent", items, mailClaim ? { part: "reply", asIs: true } : { asIs: true })));
       if (has("relogin")) acts.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), acts.length ? "btn tonal tap-btn crv-btn" : "btn tap-btn crv-btn"));
       if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
-      if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item)));
+      if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => (typeof rqFixNodes === "function" && (typeof raCanFix !== "function" || raCanFix(item)) ? crvEdit(item, { pickAccount: true }) : crvOpenFix(item, { pickAccount: true }))));
       if (typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise))) acts.push(btn("fix", TX("chat.crv.edit"), () => crvEdit(item)));
       if (item.can && item.can.drop) acts.push(btn("drop", TX("chat.crv.discard"), () => crvRun(item, "drop", "chat.crv.toast_discarded", items), "btn danger outlined tap-btn crv-btn"));
       if (has("dismiss")) acts.push(btn("dismiss", TX("mail.remove"), () => crvRun(item, "forget", "", items), "btn outlined tap-btn crv-btn"));
@@ -24895,9 +25759,10 @@ function crvActionsNode(item, items) {
     return el("div", { class: "crv-acts" }, ...rows);
   }
   const mailLeft = !(item.can && item.can.send) && Array.isArray(item.can && item.can.sends) && item.can.sends.includes("send-mail");
+  const canFix = typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise));
   return el("div", { class: "crv-acts" },
     el("div", { class: "crv-act-row" },
-      el("button", { class: "btn tonal tap-btn crv-btn", type: "button", "data-k": "crv-edit", disabled: busy, text: TX("chat.crv.edit"), onclick: () => crvEdit(item) }),
+      el("button", { class: "btn tonal tap-btn crv-btn", type: "button", "data-k": "crv-edit", disabled: busy || !canFix, text: TX("chat.crv.edit"), onclick: () => crvEdit(item) }),
       mailLeft
         ? el("button", { class: "btn tap-btn crv-btn", type: "button", "data-k": "send-mail", disabled: busy, text: TX("reply.only_mail"), onclick: () => crvRun(item, "send", "chat.crv.toast_sent", items, { part: "mail" }) })
         : el("button", { class: "btn tap-btn crv-btn", type: "button", "data-k": "crv-send", disabled: busy || !item.can.send, text: TX("chat.crv.send"), onclick: () => crvRun(item, "send", "chat.crv.toast_sent", items) })),
@@ -24922,6 +25787,7 @@ function crvWarnNode(item) {
       ? (s.auto && s.safeToAuto ? `${TX("reply.failed", { why })} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` : TX("reply.failed", { why }))
       : `${TX("reply.unsure")}${why ? ` · ${why}` : ""} · ${TX("reply.no_auto")}`);
   }
+  if (item.draft.recipientWarning) lines.push(TX("decision.rcpt.check", { warning: item.draft.recipientWarning }));
   if (Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length) lines.push(item.draft.attachIssues.join(" · "));
   return lines.length ? el("div", { class: "crv-warn", role: "alert", text: lines.join("\n") }) : null;
 }
@@ -24932,21 +25798,67 @@ function crvTabsNode(isDraft, setTab) {
     el("button", { class: `tap-btn${!isDraft ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(!isDraft), onclick: () => setTab("orig") }, icon("mail"), el("span", { text: TX("chat.crv.tab_orig") })));
 }
 
-function crvDesktopPaint(item, idx, items) {
+function crvNotesNodes(item) {
+  const out = [];
+  if (Array.isArray(item.draft.notes) && item.draft.notes.length) {
+    for (const n of item.draft.notes) out.push(el("div", { class: "dr-wn crv-note", text: n }));
+  }
+  const linkMail = typeof raLinkMailNode === "function" ? raLinkMailNode(item) : null;
+  if (linkMail) out.push(linkMail);
+  const checkExt = typeof raCheckExternalNode === "function" ? raCheckExternalNode(item, "btn text sm tap-btn") : null;
+  if (checkExt) out.push(checkExt);
+  return out;
+}
+
+function crvDraftMetaRows(item) {
+  const d = item.draft, rcpt = rqClean(d.to), subj = String(d.subject || "");
+  const cc = (Array.isArray(d.cc) ? d.cc : typeof drrSplit === "function" ? drrSplit(d.cc) : []).map(rqClean).filter(Boolean).join(", ");
+  const acc = d.accountHeld ? TX("reply.rcpt.account_held") : String(d.account || "");
+  return [
+    crvMetaRow(d.toLabel || TX("decision.to"), rcpt),
+    cc ? crvMetaRow(TX("decision.cc"), cc) : null,
+    acc ? crvMetaRow(TX("reply.rcpt.account"), acc) : null,
+    crvMetaRow(TX("decision.subject"), subj),
+  ].filter(Boolean);
+}
+
+function crvMailNode(item, fx) {
+  const m = item && item.draft && item.draft.mail;
+  if (!m) return null;
+  const local = !item.pc && !!m.ref;
+  if (local) crvEnsureFiles(item, m);
+  if (typeof draftMailNode === "function") {
+    return draftMailNode({ ...(local ? { ref: m.ref } : {}), to: m.to, cc: m.cc, account: m.account, accountHeld: m.accountHeld, accounts: m.accounts, subject: m.subject, body: m.text, attachments: m.attachments, attachIssues: m.attachIssues, recipientWarning: m.recipientWarning }, { t: item.conv, fix: fx && fx.mail });
+  }
+  return null;
+}
+
+function crvDesktopPaint(item, idx, items, undos) {
   const atts = crvAttachList(item);
   const chan = crvChannel(item);
-  const isDraft = CRV.tab === "draft";
-  const orig = isDraft ? null : crvOrigInfo(item);
+  const orig = crvOrigInfo(item);
   if (orig && orig.canLoad) orgLoad(item.ref, item.conv, () => { CRV.sig = ""; crvSchedule(); });
-  const setTab = next => {
-    if (CRV.tab === next) return;
-    CRV.tab = next;
-    CRV.sig = "";
-    crvSync();
-  };
   const origMeta = orig ? [crvMetaRow(TX("decision.from"), orig.sender), crvMetaRow(TX("decision.subject"), orig.subject)].filter(Boolean) : [];
+  const origBody = orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty");
+  const fx = typeof rqFixNodes === "function" && typeof RA !== "undefined" && RA.fix.has(item.ref) ? rqFixNodes(item, true) : null;
+  const draftMeta = fx ? [] : crvDraftMetaRows(item);
+  const bodyNodes = fx
+    ? [fx.card && fx.card.recv, fx.card && fx.card.subject, fx.body, fx.card && fx.card.attach, crvWarnNode(item), ...crvNotesNodes(item), crvMailNode(item, fx)].filter(Boolean)
+    : [
+      draftMeta.length ? el("div", { class: "crv-meta" }, ...draftMeta) : null,
+      el("p", { class: "crv-body", text: crvBodyText(item) }),
+      atts.length ? el("div", { class: "crv-atts" }, ...atts.map(f =>
+        el("div", { class: "crv-att" },
+          el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
+          el("span", { class: "crv-att-name", text: f.name }),
+          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
+      crvWarnNode(item),
+      ...crvNotesNodes(item),
+      crvMailNode(item, null),
+    ].filter(Boolean);
   clear(CRV.pane).append(
     el("div", { class: "crv-top" },
+      crvUndoNode(undos),
       el("div", { class: "crv-hd" },
         el("span", { class: "crv-badge warn" },
           el("span", { class: "crv-dot warn", "aria-hidden": "true" }),
@@ -24955,20 +25867,16 @@ function crvDesktopPaint(item, idx, items) {
           chan ? el("span", { class: "crv-chan", title: chan, text: chan }) : null,
           crvNavNode(items))),
       el("h2", { class: "crv-title", text: crvTitle(item) }),
-      crvTabsNode(isDraft, setTab),
-      el("div", { class: "crv-body-wrap", hidden: !isDraft },
-        el("p", { class: "crv-body", text: crvBodyText(item) }),
-        atts.length ? el("div", { class: "crv-atts" }, ...atts.map(f =>
-          el("div", { class: "crv-att" },
-            el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
-            el("span", { class: "crv-att-name", text: f.name }),
-            f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
-        crvWarnNode(item)),
-      el("div", { class: "crv-panel", hidden: isDraft },
-        origMeta.length ? el("div", { class: "crv-meta" }, ...origMeta) : null,
-        el("p", { class: "crv-orig-box", text: orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty") })),
+      el("div", { class: "crv-both" },
+        el("div", { class: "crv-sec crv-sec-orig" },
+          el("span", { class: "crv-sec-lbl", text: TX("chat.crv.orig_label") }),
+          origMeta.length ? el("div", { class: "crv-meta" }, ...origMeta) : null,
+          el("p", { class: "crv-orig-box", text: origBody })),
+        el("div", { class: "crv-sec crv-sec-draft" },
+          el("span", { class: "crv-sec-lbl", text: TX("chat.crv.draft_label") }),
+          el("div", { class: "crv-body-wrap" }, ...bodyNodes))),
       CRV.toast ? el("div", { class: "crv-toast", role: "status", "aria-live": "polite", text: CRV.toast }) : null),
-    crvActionsNode(item, items));
+    fx ? fx.foot : crvActionsNode(item, items));
 }
 
 function crvMetaRow(label, value) {
@@ -24978,7 +25886,7 @@ function crvMetaRow(label, value) {
     el("span", { class: "crv-mv", text: value }));
 }
 
-function crvMobilePaint(item, idx, items) {
+function crvMobilePaint(item, idx, items, undos) {
   const app = crvAppLabel(item);
   const kind = TX("chat.crv.kind_reply", { app });
   const title = crvTitle(item);
@@ -25000,10 +25908,24 @@ function crvMobilePaint(item, idx, items) {
     crvSync();
   };
 
-  const rcpt = rqClean(item.draft.to);
-  const subj = String(item.draft.subject || "");
-  const draftMeta = [crvMetaRow(TX("decision.to"), rcpt), crvMetaRow(TX("decision.subject"), subj)].filter(Boolean);
+  const fx = typeof rqFixNodes === "function" && typeof RA !== "undefined" && RA.fix.has(item.ref) ? rqFixNodes(item, true) : null;
+  const draftMeta = fx ? [] : crvDraftMetaRows(item);
   const origMeta = orig ? [crvMetaRow(TX("decision.from"), orig.sender), crvMetaRow(TX("decision.subject"), orig.subject)].filter(Boolean) : [];
+  const draftPanelKids = fx
+    ? [fx.card && fx.card.recv, fx.card && fx.card.subject, fx.body, fx.card && fx.card.attach, crvWarnNode(item), ...crvNotesNodes(item), crvMailNode(item, fx)].filter(Boolean)
+    : [
+      draftMeta.length ? el("div", { class: "crv-meta" }, ...draftMeta) : null,
+      el("p", { class: "crv-m-body", text: crvBodyText(item) }),
+      atts.length ? el("div", { class: "crv-m-atts" }, ...atts.map(f =>
+        el("div", { class: "crv-m-att" },
+          el("span", { class: "crv-m-att-l" },
+            el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
+            el("span", { class: "crv-att-name", text: f.name })),
+          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
+      crvWarnNode(item),
+      ...crvNotesNodes(item),
+      crvMailNode(item, null),
+    ].filter(Boolean);
 
   const expanded = el("section", { class: "crv-sheet", "aria-label": TX("chat.crv.sheet_aria"), hidden: CRV.collapsed },
     el("div", { class: "crv-grab", "aria-hidden": "true" }),
@@ -25017,20 +25939,11 @@ function crvMobilePaint(item, idx, items) {
         crvNavNode(items),
         el("button", { class: "ib tap-btn crv-tog", type: "button", "aria-label": TX("chat.crv.collapse"), "aria-expanded": "true", onclick: () => setCollapsed(true) }, icon("drop")))),
     crvTabsNode(isDraft, setTab),
-    el("div", { class: "crv-panel", hidden: !isDraft },
-      draftMeta.length ? el("div", { class: "crv-meta" }, ...draftMeta) : null,
-      el("p", { class: "crv-m-body", text: crvBodyText(item) }),
-      atts.length ? el("div", { class: "crv-m-atts" }, ...atts.map(f =>
-        el("div", { class: "crv-m-att" },
-          el("span", { class: "crv-m-att-l" },
-            el("span", { class: "crv-att-ic ok", "aria-hidden": "true" }, icon("clip")),
-            el("span", { class: "crv-att-name", text: f.name })),
-          f.size ? el("span", { class: "crv-att-size", text: f.size }) : null))) : null,
-      crvWarnNode(item)),
+    el("div", { class: "crv-panel", hidden: !isDraft }, ...draftPanelKids),
     el("div", { class: "crv-panel", hidden: isDraft },
       origMeta.length ? el("div", { class: "crv-meta" }, ...origMeta) : null,
       el("p", { class: "crv-orig-box", text: orig && orig.loading ? TX("decision.org.loading") : (orig && orig.body) || TX("chat.crv.orig_empty") })),
-    crvActionsNode(item, items));
+    fx ? fx.foot : crvActionsNode(item, items));
 
   const collapsed = el("section", { class: "crv-bar", "aria-label": TX("chat.crv.bar_aria"), hidden: !CRV.collapsed },
     el("div", { class: "crv-bar-tt" },
@@ -25043,6 +25956,7 @@ function crvMobilePaint(item, idx, items) {
       icon("up")));
 
   clear(CRV.sheet).append(...[
+    crvUndoNode(undos),
     CRV.toast ? el("div", { class: "crv-m-toast", role: "status", "aria-live": "polite" },
       el("span", { class: "crv-dot ok", "aria-hidden": "true" }),
       el("span", { text: CRV.toast })) : null,
@@ -25066,13 +25980,32 @@ function crvSync(force) {
   crvMount();
   const vc = $("#v-chat");
   const items = crvItems();
-  const has = items.length > 0;
+  const undos = crvUndoItems();
+  const has = items.length > 0 || undos.length > 0;
   vc.classList.toggle("crv-has", has);
   if (!has) {
     CRV.pane.hidden = true;
     CRV.sheet.hidden = true;
     CRV.ref = "";
     CRV.sig = "";
+    return;
+  }
+  const mobile = narrowChat();
+  CRV.pane.hidden = mobile;
+  CRV.sheet.hidden = !mobile;
+  const active = typingIn();
+  if (!force && active && (CRV.pane.contains(active) || CRV.sheet.contains(active))) {
+    active.addEventListener("focusout", () => afterTap(() => crvSync(false)), { once: true });
+    return;
+  }
+  const undoSig = undos.map(u => [u.ref, u.send.until, RA.busy.get(u.ref) || "", (RA.fail.get(u.ref) || {}).text || ""]);
+  if (!items.length) {
+    CRV.ref = "";
+    const sig = JSON.stringify(["undo-only", mobile, undoSig, CRV.toast]);
+    if (!force && sig === CRV.sig) return;
+    CRV.sig = sig;
+    if (mobile) clear(CRV.sheet).append(...[crvUndoNode(undos)].filter(Boolean));
+    else clear(CRV.pane).append(el("div", { class: "crv-top" }, crvUndoNode(undos)));
     return;
   }
   let idx = items.findIndex(it => it.ref === CRV.ref);
@@ -25082,15 +26015,13 @@ function crvSync(force) {
     CRV.tab = "draft";
   }
   const item = items[idx];
-  const mobile = narrowChat();
-  CRV.pane.hidden = mobile;
-  CRV.sheet.hidden = !mobile;
   const os = orgSt(item.ref);
-  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.text, item.send ? [item.send.state, item.send.reason && item.send.reason.text, item.send.actions] : null, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), os.load]);
+  const drfSig = typeof DRF !== "undefined" ? [DRF.st[item.ref]?.files || null, item.draft.mail?.ref ? DRF.st[item.draft.mail.ref]?.files || null : null] : null;
+  const sig = JSON.stringify([mobile, idx, items.length, item.ref, item.draft.hash, item.draft.to, item.draft.cc || null, item.draft.account || "", !!item.draft.accountHeld, item.draft.subject || "", item.draft.text, item.draft.recipientWarning || "", item.draft.attachIssues || null, item.draft.notes || null, item.draft.mail || null, item.send ? [item.send.state, item.send.reason && item.send.reason.text, item.send.actions] : null, CRV.tab, CRV.collapsed, CRV.toast, RA.busy.has(item.ref), RA.linking.has(item.ref), RA.checking.has(item.ref), RA.fix.has(item.ref), (RA.fail.get(item.ref) || {}).text || "", drfSig, os.load, undoSig]);
   if (!force && sig === CRV.sig) return;
   CRV.sig = sig;
-  if (mobile) crvMobilePaint(item, idx, items);
-  else crvDesktopPaint(item, idx, items);
+  if (mobile) crvMobilePaint(item, idx, items, undos);
+  else crvDesktopPaint(item, idx, items, undos);
 }
 
 function crvSchedule() {
@@ -25164,6 +26095,11 @@ function convNote(e, t, was) {
 // The list comes a page of mails at a time (hub/conversations-page.ts): CVP.next is the cursor of the older ones (empty = all loaded), CVP.counts the hub's
 // counts over every mail, from the first page. A refresh of the first page only judges the mails inside its range; the older ones stay as loaded.
 const CVP = { next: "", more: false, counts: null, busy: null };
+function cvpAdjustMailFilter(k, delta) {
+  const f = CVP.counts && CVP.counts.mail && CVP.counts.mail.filters;
+  if (!f || typeof f[k] !== "number" || !delta) return;
+  f[k] = Math.max(0, f[k] + delta);
+}
 let convHadMail = new Set();
 const convInRange = (t, cursor) => {
   if (!cursor) return true;
@@ -25192,7 +26128,7 @@ function coalesced(fn) {
   live.busy = () => busy;
   return live;
 }
-const mailLive = coalesced(() => Promise.allSettled([convLoad(), loadIntegrations()]));
+const mailLive = coalesced(() => { if (typeof rqSoon === "function") rqSoon(); return Promise.allSettled([convLoad(), loadIntegrations()]); });
 const monitorsLive = coalesced(() => loadMonitors());
 // The rows of one answer into the stores.
 function convApply(items) {
@@ -25568,7 +26504,7 @@ function convRow(r) {
   return el("button", { class: `cv-row tap-btn${r.sub ? " sub" : ""}${r.hint ? " pv" : ""}${r.unread || r.bold ? " unread" : ""}${sel ? " on" : ""}${r.last || r.hint ? "" : " none"}${r.fold ? " cv-fold" : ""}`, type: "button", "data-t": r.t || null, "data-k": r.k || null, "data-of": r.of || null, "aria-current": sel ? "true" : null, "aria-expanded": r.fold ? String(!!r.expanded) : null, onclick: r.open || (() => go("chat", r.t)) },
     r.av || convAvatar(r.t),
     el("span", { class: "cv-b" }, el("span", { class: "cv-n", title: r.name, text: r.name }), r.hint ? el("span", { class: "cv-p", text: r.hint }) : null),
-    el("span", { class: "cv-m" }, when ? el("span", { class: "cv-t", text: when }) : null, el("span", { class: "cv-m2" }, r.pj ? el("span", { class: `dot ${r.need ? "warn" : r.pj.tone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word }) : r.need && !r.chips && !r.k && !badge ? el("span", { class: "dot warn", role: "img", "aria-label": TX("common.needs_reply") }) : null, ...(r.chips || []).map(c => el("span", { class: `tag ${c[1]}`, text: c[0] })), cntSpan(`cv-row:${r.t || r.k || r.name}`, "nb", r.unread, { "aria-label": TX("conv.unread_n", { n: r.unread }) }), r.unreplied ? unrepCount(r.unreplied) : null, badge ? el("span", { class: `tag ${badge[1]}`, text: badge[0] }) : null)));
+    el("span", { class: "cv-m" }, when ? el("span", { class: "cv-t", text: when }) : null, el("span", { class: "cv-m2" }, r.pj ? el("span", { class: `dot ${r.need ? "warn" : r.pj.tone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word }) : r.need && !r.chips && !r.k && !badge ? el("span", { class: "dot warn", role: "img", "aria-label": TX("common.needs_reply") }) : null, ...(r.chips || []).map(c => el("span", { class: `tag ${c[1]}`, text: c[0] })), cntSpan(`cv-row:${r.t || r.k || r.name}`, r.draftBadge ? "nb drafted" : "nb", r.unread, { "aria-label": TX("conv.unread_n", { n: r.unread }) }), r.unreplied ? unrepCount(r.unreplied) : null, badge ? el("span", { class: `tag ${badge[1]}`, text: badge[0] }) : null)));
 }
 const convSide = el("aside", { id: "chat-convo", class: "cv-side", "aria-label": TX("conv.list_aria") });
 // Wide screens: the name and state of the open conversation above its timeline (phones put the name in the app bar).
@@ -25635,7 +26571,7 @@ function convPaint() {
   mailSentDraw();
   mbReplyPaint();
   if (monCtx && isSettingsT(target)) monSelSet(monItemOf(target) || MON.sel);   // the monitor list may have loaded after this conversation opened
-  const two = mxTwo(), items = monCtx ? monItems() : null, rows = items ? monListRows(items, items.find(i => i.key === MON.sel) || null) : convRows(), sig = JSON.stringify([rows.map(r => [r.t, r.k, r.key, r.name, r.last, r.unread, r.badge, r.dotOnly, r.header, r.hint, r.sel, r.need, r.more, r.empty, r.pj, r.sub, r.expanded]), target, current, !!monCtx, CV.loaded, CV.failed, two ? [two.esig, MX.box] : 0]);
+  const two = mxTwo(), items = monCtx ? monItems() : null, rows = items ? monListRows(items, items.find(i => i.key === MON.sel) || null) : convRows(), sig = JSON.stringify([rows.map(r => [r.t, r.k, r.key, r.name, r.last, r.unread, !!r.draftBadge, r.badge, r.dotOnly, r.header, r.hint, r.sel, r.need, r.more, r.empty, r.pj, r.sub, r.expanded]), target, current, !!monCtx, CV.loaded, CV.failed, two ? [two.esig, MX.box] : 0]);
   if (sig !== convSig && motionAfter(convSide, convPaint)) return;   // a session leaves 진행 중 right now: the list is drawn once it is gone
   if (sig !== convSig) {
     convSig = sig;
@@ -27078,8 +28014,8 @@ function prLive(e) {
     for (const s of document.querySelectorAll(".snack[data-peer-nid]")) if ((e.ids || []).includes(s.dataset.peerNid)) s.remove();
     return;
   }
-  if (current === "monitoring" || monCtx) pqSoon();   // the snapshot is read only by 모니터링
-  else if (typeof pqDirty === "function") pqDirty();   // mark stale so opening 모니터링 reads fresh peer state immediately
+  if (current === "monitoring" || current === "home" || monCtx) pqSoon();   // the snapshot is read by 모니터링 and 홈
+  else if (typeof pqDirty === "function") pqDirty();   // mark stale so opening 모니터링/홈 reads fresh peer state immediately
   const p = PR.list.find(x => !x.self && x.url === (e.kind === "peer_counts" ? e.url : e.peer && e.peer.url));
   if (e.kind === "peer_counts") {
     if (!p) return;
@@ -27670,6 +28606,10 @@ function pqAct(path, body) {
   if (md && pqPc(`mail:${decodeURIComponent(md[1])}`)) return { pc: pqPc(`mail:${decodeURIComponent(md[1])}`), action: "mail-draft", args: { key: decodeURIComponent(md[1]), ...(body && body.instruction ? { instruction: body.instruction } : {}) } };
   const nm = /^\/api\/mail\/([^/?]+)\/no-reply$/.exec(path);
   if (nm && pqPc(`mail:${decodeURIComponent(nm[1])}`)) return { pc: pqPc(`mail:${decodeURIComponent(nm[1])}`), action: "no-reply", args: { kind: "mail", key: decodeURIComponent(nm[1]) } };
+  if (path === "/api/mail/compose") {
+    const pc = (b.reply_to && pqPc(`mail:${b.reply_to}`)) || (typeof MBOX !== "undefined" && MBOX.cs && MBOX.cs.st && MBOX.cs.st.pc) || (typeof MX !== "undefined" && (MX.pc || (MX.it && MX.it.pc))) || null;
+    if (pc) return { pc, action: "mail-compose", args: b };
+  }
   if (path === "/api/read") return { pc: pqPc(b.target), action: "read", args: { target: pqBare(b.target), ts: b.ts } };
   // The comments pane of another computer (CM.pc, 30-monitoring-comments.js): its drafted replies, read marks and source switches run there,
   // on the routes hub/peer-monitor.ts act "comments" forwards (once per click). Its drafts are the queue's items (raAct, act "reply").
@@ -27680,7 +28620,7 @@ function pqAct(path, body) {
     const t = /^\/api\/comments\/thread\/([^/]+)\/([^/]+)\/read$/.exec(path);
     if (t) return { pc: c, action: "comments", args: { op: "read", source: e(t[1]), thread: e(t[2]) } };
     const k = /^\/api\/comments\/sources\/([^/]+)$/.exec(path);
-    if (k) return { pc: c, action: "comments", args: { op: "source", key: e(k[1]), ...(typeof b.watch !== "undefined" ? { watch: b.watch } : {}), ...(typeof b.autoDraft !== "undefined" ? { autoDraft: b.autoDraft } : {}) } };
+    if (k) return { pc: c, action: "comments", args: { op: "source", key: e(k[1]), ...(typeof b.watch !== "undefined" ? { watch: b.watch } : {}), ...(typeof b.autoDraft !== "undefined" ? { autoDraft: b.autoDraft } : {}), ...(typeof b.autoMail !== "undefined" ? { autoMail: b.autoMail } : {}), ...(typeof b.mailApp !== "undefined" ? { mailApp: b.mailApp } : {}), ...(typeof b.template !== "undefined" ? { template: b.template } : {}) } };
   }
   if (!path.startsWith("/api/kakao/") || typeof KK === "undefined" || !KK.pc) return null;
   const nk = /^\/api\/kakao\/chat\/([^/]+)\/no-reply$/.exec(path);
@@ -27688,7 +28628,7 @@ function pqAct(path, body) {
   const id = k && decodeURIComponent(k[1]);
   if (k && k[2] === "send") return { pc: KK.pc, action: "kakao", args: { op: "send", chatId: id, text: b.text } };
   if (k && k[2] === "read") return { pc: KK.pc, action: "kakao", args: { op: "read", chatId: id, logId: b.logId } };
-  if (k && k[2] === "draft") return { pc: KK.pc, action: "kakao", args: { op: "draft", chatId: id, ...(typeof b.choice === "string" ? { choice: b.choice } : {}), ...(b.known === true ? { known: true } : {}) } };
+  if (k && k[2] === "draft") return { pc: KK.pc, action: "kakao", args: { op: "draft", chatId: id, ...(typeof b.choice === "string" ? { choice: b.choice } : {}), ...(typeof b.intent === "string" ? { intent: b.intent } : {}), ...(typeof b.known === "boolean" ? { known: b.known } : {}) } };
   if (k && k[2] === "ask/drop") return { pc: KK.pc, action: "kakao", args: { op: "ask-drop", chatId: id } };
   // 지켜보기 / 자동 초안 of a room (PUT /api/kakao/rooms/<id>): the same change on the computer that has the room.
   const rm = /^\/api\/kakao\/rooms\/([^/?]+)$/.exec(path);
@@ -27760,6 +28700,25 @@ async function pqNoticesRead(list) {
   if (by.size) { monDirty(); pqSoon(); }
 }
 
+function pqReplyPatch(pc, ref, nextItem, forget) {
+  if (!pc || !pc.url) return;
+  const p = PQ.list.find(x => x && x.url === pc.url);
+  const items = p && p.items && p.items.reply && Array.isArray(p.items.reply.items) ? p.items.reply.items : null;
+  if (!items) return;
+  const idx = items.findIndex(i => i && i.ref === ref);
+  if (nextItem) {
+    if (idx >= 0) {
+      const prev = items[idx];
+      items[idx] = prev && prev.notice !== undefined && nextItem.notice === undefined ? { ...nextItem, notice: prev.notice } : nextItem;
+    } else {
+      items.push(nextItem);
+    }
+  } else if (forget && idx >= 0 && items[idx].send) {
+    const { send: _, ...rest } = items[idx];
+    items[idx] = rest;
+  }
+}
+
 async function pqLoad() {
   clearTimeout(PQ.t);
   if (PQ.busy) { PQ.again = true; return; }
@@ -27774,6 +28733,10 @@ async function pqLoad() {
   if (!pqSelf() && !MN.info) await mnLoad();
   paintPause();
   monSchedule();
+  if (typeof homeSoon === "function") homeSoon();
+  if (typeof hubRepaint === "function") hubRepaint(false);
+  if (typeof crvSchedule === "function") crvSchedule();
+  if (typeof rqSyncCountsNow === "function") rqSyncCountsNow();
 }
 const pqSoon = () => { clearTimeout(PQ.t); PQ.t = setTimeout(pqLoad, 1000); };
 function pqDirty() { PQ.at = 0; }
@@ -27837,7 +28800,8 @@ function pqMerge(items) {
       const needs = it.needs || { drafts: 0, unread: it.unread | 0, sentToday: 0 }, conn = it.state === "disconnected";
       const at = [...notices.map(monNoticeAt), ...mails.map(t => (CONV.get(t) || {}).ts || "")].sort().pop() || "";
       PQ.of.set(`settings:${pqApp(it.key, pc)}`, { pc, key: key(`i:${it.key}`), app: true, label: it.label });   // the app's settings conversation lives on that computer
-      apps.push({ key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, unread: needs.drafts || needs.unread, unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) });
+      const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+      apps.push({ key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, draftBadge: (needs.drafts | 0) > 0, unread: needs.drafts || (hu ? 0 : needs.unread), unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) });
       if (it.app === "mail") mxPeerMerge(apps[apps.length - 1], it, pc);
     }
     // Drop peer mails that were deleted on the peer computer so stale entries never linger in MAILS/CONV/PQ.of,
