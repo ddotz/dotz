@@ -145,7 +145,7 @@
 }
 
 @media (min-width: 1100px) {
-  :root { --cv-w: 240px; }
+  :root { --cv-w: var(--frame-list-w); }
   /* 모니터링: 채팅과 같은 두 단 (docs/web-app-design.md 앱 틀). 왼쪽은 --frame-list-w의 목록(또는 앱의 패널), 오른쪽은 채팅 내용 상자까지 이어지는 내용이에요 */
   #v-monitoring { display: grid; width: 100%; max-width: none; column-gap: var(--frame-gap); grid-template-columns: var(--frame-list-w) minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
   #v-monitoring > * { grid-column: 2; }
@@ -157,7 +157,7 @@
   /* 채팅: 시제품의 두 단 (proto .chat2 = 340px 목록 + 대화 카드 하나). 카드는 ::before가 그려 머리·todo·타임라인·컴포저가 한 면 안에 있어요 */
   :is(#v-chat, .pane-chat) { --cv-w: var(--frame-list-w); position: relative; display: grid; max-width: none; column-gap: var(--frame-gap); grid-template-columns: var(--cv-w) minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; }
   #v-chat::before { content: ""; grid-column: 2; grid-row: 1 / -1; border-radius: var(--r-card); background: var(--card); }
-  #v-chat.mail-open { --cv-w: 240px; }   /* 메일 스레드 패널이 대화 옆에 서면 목록 단을 좁혀 메일 원문 폭을 지켜요 */
+  #v-chat.mail-open { --cv-w: 272px; }   /* 메일 스레드 패널이 대화 옆에 서면 목록 단을 적당히 조절해 원문·목록 폭을 함께 지켜요 */
   :is(#v-chat, .pane-chat) > * { grid-column: 2; position: relative; z-index: 1; }
   #v-chat > .cv-side { grid-column: 1; grid-row: 1 / -1; display: block; min-height: 0; margin-bottom: var(--sp-4); padding: 0; }
   :is(#v-chat, .pane-chat) > .cv-head { grid-row: 1; display: flex; align-items: center; gap: var(--sp-2); min-width: 0; padding: var(--sp-3) var(--sp-4); }

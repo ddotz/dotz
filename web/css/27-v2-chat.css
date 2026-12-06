@@ -60,12 +60,12 @@
 .crv-act-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .crv-btn { width: 100%; min-width: 0; height: var(--btn-h); padding: 0 var(--sp-2); }
 
-/* Desktop Chat Workspace (>= 1100px): unified 1px bordered card with 240px room list + center stream + optional 340px right approval pane */
+/* Desktop Chat Workspace (>= 1100px): unified 1px bordered card with spacious room list (320px, 356px >= 1440px) + center stream + optional 340px right approval pane */
 @media (min-width: 1100px) {
   #chat-review-sheet { display: none !important; }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: 240px; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: var(--frame-list-w); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) {
-    --cv-w: 240px;
+    --cv-w: var(--frame-list-w);
     height: calc(100% - var(--sp-5));
     margin: var(--sp-1) var(--sp-5) var(--sp-4) var(--sp-2);
     padding: 0;
@@ -78,6 +78,7 @@
   }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane)::before { content: ""; grid-column: 1; grid-row: 1 / -1; justify-self: end; width: 1px; border-radius: 0; background: var(--line); pointer-events: none; z-index: 2; }
   #v-chat.crv-has:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane):not(.pv-on) {
+    --cv-w: 288px;
     grid-template-columns: var(--cv-w) minmax(0, 1fr) 340px;
   }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo {
@@ -95,8 +96,11 @@
   }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-card { border-radius: 0; background: transparent; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-card + .cv-card { margin-top: 0; border-top: 1px solid var(--line); }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-sec { margin: 0; padding: var(--sp-3) var(--sp-4) var(--sp-15); border-top: 1px solid var(--line); color: var(--fg-3); font: 600 var(--fs-meta)/var(--lh-meta) var(--font); }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row { min-height: 44px; padding: var(--sp-2) var(--sp-4); border-radius: 0; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-sec { margin: 0; padding: var(--sp-3) var(--sp-3) var(--sp-15); border-top: 1px solid var(--line); color: var(--fg-3); font: 600 var(--fs-meta)/var(--lh-meta) var(--font); }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row { min-height: 44px; padding: var(--sp-2) var(--sp-3); gap: var(--sp-2); border-radius: 0; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-av { width: 30px; height: 30px; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-av .ic { width: 16px; height: 16px; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-m { gap: var(--sp-15); max-width: 40%; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row + .cv-row { margin-top: 0; border-top: 1px solid var(--line); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row.on { background: var(--row-sel); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row.on .cv-n { font-weight: 600; }
@@ -119,6 +123,9 @@
   }
 }
 @media (min-width: 1440px) {
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: 356px; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) { --cv-w: 356px; }
+  #v-chat.crv-has:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane):not(.pv-on) { --cv-w: var(--frame-list-w); }
   #v-chat.pv-on:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) {
     grid-template-columns: var(--cv-w) minmax(0, 1fr) var(--pv-w);
   }

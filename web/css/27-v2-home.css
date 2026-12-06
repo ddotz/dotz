@@ -304,5 +304,9 @@
   .hub-foot-q .hub-btn-q-done { flex: none; padding: 0 var(--sp-5); }
 }
 
+@media (min-width: 1280px) {
+  .hub, .hub.hub-single { grid-template-columns: 360px minmax(0, 1fr); }
+}
+
 /* Harmonize existing .hneeds card with Stitch v2 crisp 1px borders */
 .hneeds { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
