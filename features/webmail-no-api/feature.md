@@ -5,7 +5,7 @@ trigger: 항상(프롬프트)
 stage: guard
 enabled: false
 applies_to: orchestrator
-setup: for webmail without API/IMAP/zele (웹메일/사내 메일 연결), run `bun {repo}/features/webmail-no-api/bin/onboard.ts <site> --url <inbox-url> --channel ch:<id> --label "<name>"` directly (exit 3 asks owner once, then rerun with `--approve`).
+setup: 웹메일/사내메일 연결: `bun {repo}/features/webmail-no-api/bin/onboard.ts <site> --url <url> --channel ch:<id> --label "<name>"` (exit 3 후 `--approve` 재실행).
 ---
 API도 IMAP도 zele 지원도 없는 메일 사이트(사내 웹메일 등)를 오너의 Aside 브라우저 로그인으로 쓰는 기능이에요. 처음엔 꺼져 있고, 오너가 zele로 안 되는 메일을 쓰고 싶다고 할 때 켜요. zele로 되는 계정이면 zele가 먼저예요. 메일을 다른 컴퓨터가 맡는 설치(그런 개인 규칙)에서는 그 규칙을 따르고, 온보딩도 사전 확인에서 멈춰요.
 

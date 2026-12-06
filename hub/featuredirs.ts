@@ -195,7 +195,7 @@ const CAP = 12_000;
 // A longer body loads on demand, like an OmO skill: its one-line `what` and the path go into every prompt, the body is read when the
 // work matches. reply-drafts' 7.4K body rode along in every re-read after a compaction (2026-11-11: 12K of a 46K contract).
 export const INLINE_MAX = 400;
-const onDemand = (f: FeatureDir) => `${f.what.replace(/\.?\s*$/, ".")} Read that file before such work; only this line is loaded here.`;
+const onDemand = (f: FeatureDir) => `${f.what.replace(/\.?\s*$/, ".")} Read that file before use.`;
 // Enabled bodies for one audience, one heading per feature, cut like the RULES.md block (marker names where to read the rest).
 export function featurePrompt(dataDir: string, role: "orchestrator" | "lanes", warn?: (msg: string) => void, max = CAP, opts: { off?: boolean; recipes?: boolean } = {}): string {
 	const all = loadFeatureDirs(dataDir, warn).features;

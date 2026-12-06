@@ -271,7 +271,7 @@ export function renderSetups(raw: string, max = 3000): string {
 	if (!Array.isArray(list)) return raw.slice(0, max);
 	const text = list
 		.filter(s => s && typeof s === "object")
-		.map(s => `- #${s.name} (ch:${s.channel}): ${cut(s.purpose)}${s.standing ? ` | standing: ${s.standing} (${s.scope ?? "no limit set"}${s.expires ? `, until ${s.expires}` : ""})` : ""} | logins: ${(s.logins ?? []).join(", ") || "none"} | monitors: ${(s.monitors ?? []).length}`)
+		.map(s => `- #${s.name} (ch:${s.channel}): ${cut(s.purpose)}${s.standing ? ` | standing: ${cut(s.standing)} (${s.scope ?? "no limit set"}${s.expires ? `, until ${s.expires}` : ""})` : ""} | logins: ${(s.logins ?? []).join(", ") || "none"} | monitors: ${(s.monitors ?? []).length}`)
 		.join("\n");
 	return text.length > max ? `${text.slice(0, max)}\n[... cut at ${max} characters; dotz_channel list]` : text;
 }

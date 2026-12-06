@@ -5,7 +5,7 @@ trigger: 변화 감지
 stage: watch
 enabled: false
 applies_to: orchestrator
-setup: when asked to connect KakaoTalk (카톡 연결/켜기), run `bun {repo}/hub/kakao/cli.ts setup --to <the asking target>` once and reply in one line that it started. It detaches, handles deps/permissions/login/read/watch/card, updates one progress message, asks owner-only steps directly, and resumes on rerun.
+setup: 카톡 연결/켜기: `bun {repo}/hub/kakao/cli.ts setup --to <target>` 한 번 실행 후 시작 알림(백그라운드 자동 진행·재실행 시 이어감).
 deny:
   - (^|[\s;&|(])kmsg\s+(send|send-image|auth|mcp-server)\b | KakaoTalk replies go out only from a draft card, sent by the gateway when the owner picks 보내기
   - (^|[\s;&|(])kakaocli\s+(send|login|harvest)\b | KakaoTalk sends and logins go only through hub/kakao/cli.ts

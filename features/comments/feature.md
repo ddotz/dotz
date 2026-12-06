@@ -5,7 +5,7 @@ trigger: 변화 감지
 stage: watch
 enabled: false
 applies_to: orchestrator
-setup: when asked to turn on comment replies (유튜브/인스타/웹사이트 댓글 답글), run `bun {repo}/features/comments/bin/onboard.ts on --app youtube|instagram` (website: `--app site`, see `docs/comments-api.md`) and relay its summary. Resumable; exit 3 = relay owner steps in ONE message & rerun; `--import-from <path>` imports old tokens.
+setup: 유튜브/인스타/웹사이트 댓글 답글 연결: `bun {repo}/features/comments/bin/onboard.ts on --app youtube|instagram|site` (site: `docs/comments-api.md`, `--import-from <path>`, exit 3 = 오너 단계 안내 후 재실행).
 deny:
   - (>|\btee\b|\bcp\b|\bmv\b|\bsed\s+-i).*\binbox\.jsonl | inbox.jsonl is the gateway's record of the owner's messages (it holds the send approvals); only the gateway writes it
 ---

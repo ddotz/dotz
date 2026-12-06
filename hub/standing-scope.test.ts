@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { paths } from "./config.ts";
 import { inboxText } from "./intake.ts";
 import { allWatches, removeWatch } from "./watch.ts";
+import { renderSetups } from "./recall-parts.ts";
 import { channelContext, clearChannel, endStanding, getSetup, lapseStandings, listSetups, setupChannel, setupsSummary, standingLive, standingTerm, STANDING_HOURS_MAX, watchWakeEvent, type Setup } from "./workchannels.ts";
 
 const CH = "1500000000007000001";
@@ -140,14 +141,21 @@ test("a setup that drops the standing ends it quietly: the owner already read th
 	expect(lapsedNow()).toEqual([]);
 });
 
-test("setupsSummary truncates long purposes at 120 chars and caps total output at 2500 chars", () => {
+test("setupsSummary and renderSetups truncate long purposes and standings at 120 chars and cap total output at 2500 chars", () => {
 	const extras: string[] = [];
 	try {
 		const longPurpose = `${"P".repeat(150)} TAIL-MUST-BE-CUT`;
-		setupChannel({ channel: `ch:${CH}`, purpose: longPurpose }, "긴-목적", "");
+		const longStanding = `${"S".repeat(150)} STANDING-TAIL-CUT`;
+		setupChannel({ channel: `ch:${CH}`, purpose: longPurpose, standing: longStanding, basis: BASIS, scope: "task" }, "긴-목적", "");
 		const single = setupsSummary();
 		expect(single).toContain(`${"P".repeat(120)}…`);
 		expect(single).not.toContain("TAIL-MUST-BE-CUT");
+		expect(single).toContain(`${"S".repeat(120)}…`);
+		expect(single).not.toContain("STANDING-TAIL-CUT");
+		const rendered = renderSetups(JSON.stringify([{ name: "긴-목적", channel: CH, purpose: longPurpose, standing: longStanding, scope: "task", logins: [], monitors: [] }]));
+		expect(rendered).toContain(`${"P".repeat(120)}…`);
+		expect(rendered).toContain(`${"S".repeat(120)}…`);
+		expect(rendered).not.toContain("STANDING-TAIL-CUT");
 
 		for (let i = 0; i < 25; i++) {
 			const id = `150000000000799${String(i).padStart(4, "0")}`;

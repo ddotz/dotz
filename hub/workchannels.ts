@@ -210,7 +210,7 @@ const trimPurpose = (p: string): string => {
 export function setupsSummary(max = SETUPS_SUMMARY_MAX): string {
 	if (!setups.length) return "(none)";
 	const text = setups
-		.map(s => `- #${s.name} (ch:${s.channel}): ${trimPurpose(s.purpose)}${s.standing ? ` | standing: ${standingLive(s) ? `${s.standing} (${s.scope ?? "no limit set"})` : "ended"}` : ""} | logins: ${s.logins.join(", ") || "none"} | monitors: ${s.monitors.length}`)
+		.map(s => `- #${s.name} (ch:${s.channel}): ${trimPurpose(s.purpose)}${s.standing ? ` | standing: ${standingLive(s) ? `${trimPurpose(s.standing)} (${s.scope ?? "no limit set"})` : "ended"}` : ""} | logins: ${s.logins.join(", ") || "none"} | monitors: ${s.monitors.length}`)
 		.join("\n");
 	if (text.length <= max) return text;
 	const note = "\n[... cut; use dotz_channel list]";
