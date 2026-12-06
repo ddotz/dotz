@@ -48,13 +48,24 @@ test("the bot opens the exact pane, presses the app's switch and finishes withou
 	expect(f.runs[1]!.slice(5)).toEqual(["bun", "/x/bun"]);
 });
 
-test("macOS refusing the switch ends with one exact owner step, after every try, with no sleep after the last", async () => {
+test("macOS refusing the switch fast-fails with one exact owner step and skips Allow retries and sleeps", async () => {
 	const f = fake({ toggle: "refused" });
 	let checks = 0;
 	const r = await grantPermission(f.h, { key: "accessibility", row: "bun", path: "/x/bun", tries: 3, check: async () => (checks++, false) });
 	expect(r.status).toBe("needs-owner");
+	expect(r.tried).toEqual(["pane", "toggle:refused"]);
 	expect(r.step).toContain("손쉬운 사용");
 	expect(r.step).toContain("/x/bun");
+	expect(checks).toBe(1);
+	expect(f.sleeps()).toBe(0);
+	expect(f.runs).toHaveLength(2);
+});
+
+test("a non-refused toggle retries Allow up to tries times, with no sleep after the last", async () => {
+	const f = fake({ toggle: "error" });
+	let checks = 0;
+	const r = await grantPermission(f.h, { key: "accessibility", row: "bun", path: "/x/bun", tries: 3, check: async () => (checks++, false) });
+	expect(r.status).toBe("needs-owner");
 	expect(checks).toBe(4);
 	expect(f.sleeps()).toBe(2);
 });

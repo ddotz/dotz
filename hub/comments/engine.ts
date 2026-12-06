@@ -18,6 +18,7 @@ import { ADDRESS, checkNoMail, EXTRA_NOTE, MAIL_FAILED_NOTE, MAIL_NO_APP_NOTE, m
 import { type ClosedReason, createStore, type Draft, type MailOutcome, type Reply, type Store } from "./store.ts";
 import { type CommentNotice, sendFailedNotice, waitingNotice } from "./news.ts";
 import { unrepliedFresh } from "../unreplied.ts";
+import { mapLimit } from "../map-limit.ts";
 import type { MailQuery } from "./mail-match.ts";
 import { createPastRefresh, type PastDeps } from "./past-refresh.ts";
 
@@ -130,6 +131,7 @@ export type MailMark = { state: "drafted" | "sent" | "failed"; label: string };
 // `merged`: Instagram reply rows stored twice that became one (issue #31); only when there were any.
 export type ReconcileResult = { answered: number; gone: number; draftsClosed: number; merged?: number; errors?: Record<string, string> };
 const DEFAULT_EVERY_MIN = 5;
+const SOURCE_CONCURRENCY = 3;
 const SAMPLES = 5;
 const CONTEXT_COMMENTS = 6;
 const CLIP = 240;
@@ -460,15 +462,15 @@ export function createEngine(deps: EngineDeps) {
 		for (let i = 0, n = mergeIgTwins(store, UNKNOWN_USER); n && i < 5; i++, n = mergeIgTwins(store, UNKNOWN_USER)) merged += n;
 		if (merged) out.merged = merged;
 		if (opts.recheck)
-			for (const src of Object.values(cfg.sources)) {
+			await mapLimit(Object.values(cfg.sources), SOURCE_CONCURRENCY, async src => {
 				const adapter = deps.adapters[src.kind];
-				if (!adapter?.recheck || !src.watch.length) continue;
+				if (!adapter?.recheck || !src.watch.length) return;
 				// Once per Instagram source (issue #31): his rows stored top-level although they may be replies are read again so they find their comment.
 				const parentsKey = `${src.key}#parents`;
 				const orphans = src.kind === "instagram" && !store.cursors()[parentsKey] ? store.comments().filter(c => c.source === src.key && c.mine && !c.parent && !c.gone && watches(src, c.thread)) : [];
 				const open = recheckBatch(src);
 				const batch = [...open, ...orphans.filter(o => !open.some(c => c.id === o.id))];
-				if (!batch.length) continue;
+				if (!batch.length) return;
 				const replies = store.replies();
 				const waiting = batch.filter(c => !c.parent && !c.mine && !answeredBy(c, replies));
 				try {
@@ -485,7 +487,7 @@ export function createEngine(deps: EngineDeps) {
 				} catch (e) {
 					(out.errors ??= {})[src.key] = e instanceof Error ? clip(e.message, 160) : "다시 확인하지 못했어요";
 				}
-			}
+			});
 		out.draftsClosed = settle();
 		return out;
 	}
@@ -501,14 +503,13 @@ export function createEngine(deps: EngineDeps) {
 		const cfg = store.config();
 		if (!cfg.enabled) return out;
 		const late = () => opts.deadline !== undefined && deps.now() >= opts.deadline;
-		for (const src of Object.values(cfg.sources)) {
+		await mapLimit(Object.values(cfg.sources), SOURCE_CONCURRENCY, async src => {
 			const adapter = deps.adapters[src.kind];
-			if (!adapter || !src.watch.length) continue;
-			if (late()) break;
+			if (!adapter || !src.watch.length || late()) return;
 			const prior = store.cursors()[src.key] ?? {};
 			if (!opts.force && prior.ranAt && deps.now() - prior.ranAt < (src.everyMin ?? DEFAULT_EVERY_MIN) * 60_000) {
 				await autoDrafts(src, out, late);
-				continue;
+				return;
 			}
 			let fresh: Comment[];
 			try {
@@ -526,7 +527,7 @@ export function createEngine(deps: EngineDeps) {
 				const reason = e instanceof Error ? clip(e.message, 160) : "읽지 못했어요";
 				out.errors[src.key] = reason;
 				store.setCursor(src.key, { ...prior, ranAt: deps.now(), error: reason });
-				continue;
+				return;
 			}
 			await retitle(src, adapter);
 			out.added.push(...fresh);
@@ -535,7 +536,7 @@ export function createEngine(deps: EngineDeps) {
 			const queued = new Set(store.cursors()[src.key]?.queue), carded = new Set(store.drafts().map(d => d.commentId));
 			const waiting = prior.ranAt && replyOn(src) ? waitingNotice(src, fresh.filter(c => needsReply(c) && !queued.has(c.id) && !carded.has(c.id))) : undefined;
 			if (waiting) out.notices.push(waiting);
-		}
+		});
 		// Settle what the reads showed; the slow part (re-reading open comments on the platforms) runs at most every RECHECK_EVERY_MS unless forced.
 		const last = store.cursors().reconcile?.ranAt ?? 0;
 		const due = opts.force === true || deps.now() - last >= RECHECK_EVERY_MS;

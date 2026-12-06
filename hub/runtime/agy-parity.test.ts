@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { newCtx, noteEvent } from "../context.ts";
 import { agy, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, AgyUpdates, installPlugin, isQuotaBanner } from "./agy.ts";
 import { agyDenyReason } from "./agy-deny-hook.ts";
-import { createFinalGuard, hasStopHookDescendant, parseProcessArgs } from "./agy-final-guard.ts";
+import { AGY_FINAL_CANCEL_GRACE_MS, AGY_FINAL_SILENT_MS, createFinalGuard, hasStopHookDescendant, parseProcessArgs } from "./agy-final-guard.ts";
 import { agySystemAppend } from "./agy-launch.ts";
 import { pollSubagentTranscript, seedParentSubagents, syncAndPollSubagents, type ParentSubState, type TrackedSubagent } from "./agy-subagents.ts";
 import { advance } from "./test-clock.ts";
@@ -153,6 +153,16 @@ function handle(m) {
 		chunk("agent_message_chunk", "[later]");
 		update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 });
 		openPrompt = m.id;
+		return;
+	}
+	if (text === "yield-error") {
+		const subId = "88888888-8888-8888-8888-888888888889";
+		update({ sessionUpdate: "tool_call", toolCallId: "sub-ye", name: "invoke_subagent", rawInput: { TypeName: "research", Role: "오류 조사" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "sub-ye", status: "completed", rawOutput: JSON.stringify({ conversationId: subId, logAbsoluteUri: "file://" + process.env.FAKE_TX + ".sub" }) });
+		appendTx({ type: "PLANNER_RESPONSE", status: "DONE", content: "[later]" });
+		chunk("agent_message_chunk", "[later]");
+		update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 });
+		setTimeout(() => send({ id: m.id, error: { code: -32001, message: "rate limit exceeded" } }), 60);
 		return;
 	}
 	if (text === "steer-during-wake") {
@@ -620,4 +630,99 @@ test("seedParentSubagents preserves stoppedAt baseline so newly spawned subagent
 	const res = syncAndPollSubagents(parentFile, subs, new Map(), claimed, () => false, state);
 	expect(subs.get("new-call")!.status).toBe("running");
 	expect(res.active).toBe(1);
+});
+
+test("finalGuard uses faster defaults (15s/4s) and retries transient ps failures up to 2 times instead of immediately bypassing CPU probe", async () => {
+	expect(AGY_FINAL_SILENT_MS).toBe(15_000);
+	expect(AGY_FINAL_CANCEL_GRACE_MS).toBe(4_000);
+
+	const dir = mkdtempSync(join(tmpdir(), "agy-fg-retry-"));
+	const file = join(dir, "transcript.jsonl");
+	writeFileSync(file, `${JSON.stringify({ type: "USER_INPUT", status: "DONE", content: "go" })}\n`);
+
+	let cancels = 0;
+	const samples: (number | undefined)[] = [undefined, undefined, 10, 14, 14.1];
+	const guard = createFinalGuard({
+		transcriptFile: () => file,
+		pid: () => 5555,
+		canCheck: () => true,
+		syncSubagents: () => {},
+		onCancel: () => cancels++,
+		onForceEnd: () => {},
+		sampleCpu: async () => samples.shift(),
+		silentMs: () => 15_000,
+		cancelGraceMs: () => 4_000,
+	});
+	guard.beginTurn();
+	writeFileSync(file, `${readFileSync(file, "utf8")}${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "done" })}\n`);
+	guard.noteActivity(true);
+
+	await advance(7_500);
+	expect(cancels).toBe(0);
+	await advance(7_500);
+	expect(cancels).toBe(0);
+	await advance(7_500);
+	expect(cancels).toBe(0);
+	await advance(7_500);
+	expect(cancels).toBe(0);
+	await advance(7_500);
+	expect(cancels).toBe(1);
+	guard.disarm();
+});
+
+test("pollSubagentTranscript keeps subagent running while nested invoke_subagent or schedule has no completion SYSTEM_MESSAGE yet", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-sub-nested-"));
+	const subFile = join(dir, "sub.jsonl");
+	const childId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+	writeFileSync(
+		subFile,
+		[
+			JSON.stringify({ type: "USER_INPUT", status: "DONE", content: "run nested" }),
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "invoke_subagent", args: { Role: "child" } }] }),
+			JSON.stringify({ type: "GENERIC", status: "DONE", content: `Created the following subagent:\n{"conversationId":"${childId}","logAbsoluteUri":"file:///tmp/child.jsonl"}` }),
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Waiting for child subagent." }),
+		].join("\n") + "\n",
+	);
+	const tracked: TrackedSubagent = { id: "s-nested", convId: "11111111-1111-1111-1111-111111111199", transcript: subFile, status: "running" };
+	expect(pollSubagentTranscript(tracked, false)?.status).not.toBe("done");
+
+	writeFileSync(
+		subFile,
+		`${readFileSync(subFile, "utf8")}${JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: `[Message] sender=${childId} content=child done` })}\n${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "All finished." })}\n`,
+	);
+	expect(pollSubagentTranscript(tracked, false)).toMatchObject({ status: "done" });
+
+	const schedFile = join(dir, "sched.jsonl");
+	writeFileSync(
+		schedFile,
+		[
+			JSON.stringify({ type: "USER_INPUT", status: "DONE", content: "wait timer" }),
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "schedule", args: { DurationSeconds: 30, Prompt: "wake" } }] }),
+			JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Waiting for timer." }),
+		].join("\n") + "\n",
+	);
+	const trackedSched: TrackedSubagent = { id: "s-sched", convId: "11111111-1111-1111-1111-111111111198", transcript: schedFile, status: "running" };
+	expect(pollSubagentTranscript(trackedSched, false)?.status).not.toBe("done");
+
+	writeFileSync(
+		schedFile,
+		`${readFileSync(schedFile, "utf8")}${JSON.stringify({ type: "SYSTEM_MESSAGE", status: "DONE", content: "[Message] sender=timer content=wake" })}\n${JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Timer fired and completed." })}\n`,
+	);
+	expect(pollSubagentTranscript(trackedSched, false)).toMatchObject({ status: "done" });
+});
+
+test("yielded prompt JSON-RPC error emits activity error and assistant error event instead of being silently swallowed", async () => {
+	const id = "cccccccc-cccc-cccc-cccc-ccccccccccc9";
+	const tx = mkTranscript(id);
+	const run = startScripted({ resume: tx }, { FAKE_TX: tx, FAKE_SID: id, DOTZ_AGY_YIELD_MS: "20" });
+	run.proc.send("yield-error", "prompt");
+	const u1 = await run.until(e => e.type === "usage");
+	await advance(25);
+	const end1 = await run.until(e => e.type === "turn_end", u1);
+	expect((run.proc as unknown as { hasYieldedPrompts?: () => boolean }).hasYieldedPrompts?.()).toBe(true);
+
+	const errIdx = await run.until(e => e.type === "assistant" && e.stop === "error", end1 + 1);
+	expect(run.events[errIdx]).toMatchObject({ type: "assistant", stop: "error" });
+	expect(run.events.slice(end1 + 1).some(e => e.type === "activity" && e.row.type === "error" && e.row.text.includes("rate limit exceeded"))).toBe(true);
 });

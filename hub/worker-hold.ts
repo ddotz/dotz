@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { runningSubagents, subagentsOf, type SubagentFile } from "./activity.ts";
 import type { AgentProcess } from "./runtime/types.ts";
 
@@ -5,15 +6,46 @@ import type { AgentProcess } from "./runtime/types.ts";
 export const WORKER_HOLD_MS = 30 * 60_000;
 const WORKER_HOLD_STEP_MS = 5_000;
 
-type Hold = { act: () => void; since: number; process: unknown };
+export const STALE_PARKED_MS = 30 * 60_000;
+export const STALE_PARKED_BYTES = 150_000;
+export const STALE_OLD_MS = 2 * 60 * 60_000;
+export const STALE_OLD_BYTES = 80_000;
+
+/** True when a parked rotate-only session file is stale and large enough that resuming it would pay a cold KV cache bust instead of a compact handover. */
+export function staleRotatePrior(file: string, lastAt?: number, now = Date.now()): boolean {
+	let st: ReturnType<typeof statSync>;
+	try {
+		st = statSync(file);
+	} catch {
+		// Missing or unreadable session file cannot be stale-rotated.
+		return false;
+	}
+	const idleMs = now - (lastAt ?? st.mtimeMs);
+	return (idleMs > STALE_PARKED_MS && st.size > STALE_PARKED_BYTES) || (idleMs > STALE_OLD_MS && st.size > STALE_OLD_BYTES);
+}
+
+/** Whether an agy-like process still holds yielded prompts awaiting an async subagent wake turn. */
+export const hasYieldedPrompts = (proc: unknown): boolean => Boolean((proc as { hasYieldedPrompts?: () => boolean } | undefined)?.hasYieldedPrompts?.());
+
+type Hold = { act: () => void; since: number; process: unknown; quietSince?: number };
 
 /**
- * Holds a restart or a rotation of one session's process while its background workers run: omp kills them with the process.
+ * Holds a restart or a rotation of one session's process while its background workers run: omp/agy kill them with the process.
  * One hold at a time (the first request is the one carried out, later ones while it waits add nothing), re-checked every few
- * seconds, ended by the workers' end, by the bound, or by the process changing under it (a stop, an exit, a restart of its own).
+ * seconds, ended by the workers' end (plus optional wakeGraceMs / ready check for async wakeups), by the bound, or by the
+ * process changing under it (a stop, an exit, a restart of its own).
  */
-export function createWorkerHold(deps: { process: () => unknown; live: () => number; log: (line: string) => void; boundMs?: number }) {
+export function createWorkerHold(deps: {
+	process: () => unknown;
+	live: () => number;
+	log: (line: string) => void;
+	boundMs?: number;
+	wakeGraceMs?: number | (() => number);
+	ready?: () => boolean;
+}) {
 	const bound = deps.boundMs ?? WORKER_HOLD_MS;
+	const grace = (): number => Math.max(0, typeof deps.wakeGraceMs === "function" ? deps.wakeGraceMs() : (deps.wakeGraceMs ?? 0));
+	const isReady = (): boolean => (deps.ready ? deps.ready() : true);
 	let hold: Hold | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -25,21 +57,45 @@ export function createWorkerHold(deps: { process: () => unknown; live: () => num
 			hold = undefined;
 			return;
 		}
-		const waited = Date.now() - h.since;
-		if (deps.live() > 0 && waited < bound) {
-			timer = setTimeout(check, WORKER_HOLD_STEP_MS);
+		const now = Date.now();
+		const waited = now - h.since;
+		if (deps.live() > 0) {
+			h.quietSince = undefined;
+			if (waited < bound) {
+				timer = setTimeout(check, WORKER_HOLD_STEP_MS);
+				return;
+			}
+			hold = undefined;
+			deps.log(`background workers still run after ${Math.round(waited / 60_000)} min; going ahead and cutting them`);
+			h.act();
 			return;
 		}
+		const g = grace();
+		if (waited < bound && (g > 0 || !isReady())) {
+			h.quietSince ??= now;
+			const quiet = now - h.quietSince;
+			if (quiet < g || !isReady()) {
+				const step = !isReady() ? WORKER_HOLD_STEP_MS : Math.max(250, Math.min(WORKER_HOLD_STEP_MS, g - quiet));
+				timer = setTimeout(check, step);
+				return;
+			}
+		}
 		hold = undefined;
-		if (deps.live() > 0) deps.log(`background workers still run after ${Math.round(waited / 60_000)} min; going ahead and cutting them`);
+		if (!isReady()) deps.log(`async wake still pending after ${Math.round(waited / 60_000)} min; going ahead`);
 		h.act();
 	}
 
 	function run(why: string, act: () => void): void {
 		if (hold) return;
-		if (deps.live() === 0) return act();
-		deps.log(`${why}: waiting for ${deps.live()} background worker(s), at most ${Math.round(bound / 60_000)} min`);
-		hold = { act, since: Date.now(), process: deps.process() };
+		const live = deps.live();
+		if (live === 0 && isReady()) return act();
+		if (live > 0) {
+			deps.log(`${why}: waiting for ${live} background worker(s), at most ${Math.round(bound / 60_000)} min`);
+			hold = { act, since: Date.now(), process: deps.process() };
+		} else {
+			deps.log(`${why}: waiting for async wake, at most ${Math.round(bound / 60_000)} min`);
+			hold = { act, since: Date.now(), process: deps.process(), quietSince: Date.now() };
+		}
 		timer = setTimeout(check, WORKER_HOLD_STEP_MS);
 	}
 

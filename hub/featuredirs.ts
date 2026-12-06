@@ -24,6 +24,8 @@ type FeatureDir = {
 	deny: { pattern: string; reason: string; line: number }[];
 	body: string;
 	setup?: string;
+	/** Length of `setup:` before `{repo}` expansion so long checkout paths never collapse an inline setup. */
+	rawSetupLen?: number;
 	file: string; // absolute feature.md
 	origin: "shipped" | "personal";
 	/** A personal folder that owns its whole text (`custom: true`), instead of only switching the shipped feature of the same id. */
@@ -116,7 +118,8 @@ function loadOne(dir: string, id: string, origin: FeatureDir["origin"]): Feature
 	}
 	const repo = (s: string) => s.replaceAll("{repo}", join(SHIPPED_ROOT, ".."));
 	const setup = meta.setup ? repo(meta.setup) : undefined;
-	return { id, name: meta.name, what: meta.what, trigger: meta.trigger, stage: meta.stage, enabled: meta.enabled !== "false", appliesTo: applies, deny, body: repo(p.body), ...(setup ? { setup } : {}), file, origin, ...(meta.custom === "true" ? { custom: true } : {}), ...(watch ? { watch } : {}), ...(schedule ? { schedule } : {}) };
+	const rawSetupLen = meta.setup ? meta.setup.length : undefined;
+	return { id, name: meta.name, what: meta.what, trigger: meta.trigger, stage: meta.stage, enabled: meta.enabled !== "false", appliesTo: applies, deny, body: repo(p.body), ...(setup ? { setup, rawSetupLen } : {}), file, origin, ...(meta.custom === "true" ? { custom: true } : {}), ...(watch ? { watch } : {}), ...(schedule ? { schedule } : {}) };
 }
 
 type Entry = { sig: string; feature?: FeatureDir; reason?: string };
@@ -199,7 +202,7 @@ export function featurePrompt(dataDir: string, role: "orchestrator" | "lanes", w
 	const mine = all.filter(f => f.enabled && f.body && (f.appliesTo === "all" || f.appliesTo === role || (role === "lanes" && f.appliesTo === "workers")));
 	// Off features cost one line each, so a request like "connect X" finds its setup without the full body in every prompt.
 	const off = role === "orchestrator" ? all.filter(f => !f.enabled && f.setup) : [];
-	const offText = off.length ? `\n\nOff until the owner asks (then run the setup; it is the whole onboarding):\n${off.map(f => `- ${f.name}: ${f.what.replace(/\.?\s*$/, ".")} Setup: ${f.setup!.length <= INLINE_MAX ? f.setup : `the setup line of ${f.file}`}`).join("\n")}` : "";
+	const offText = off.length ? `\n\nOff until the owner asks (then run the setup; it is the whole onboarding):\n${off.map(f => `- ${f.name}: ${f.what.replace(/\.?\s*$/, ".")} Setup: ${(f.rawSetupLen ?? f.setup!.length) <= INLINE_MAX ? f.setup : `the setup line of ${f.file}`}`).join("\n")}` : "";
 	const recipes = recipeIndex(dataDir);
 	if (!mine.length && !offText) return recipes;
 	const text = mine.map(f => `### ${f.name} (${f.file}${f.appliesTo === "workers" ? "; pass this to your task workers in their briefs" : ""})\n${f.body.length <= INLINE_MAX ? f.body : onDemand(f)}`).join("\n\n");

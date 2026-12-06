@@ -24,7 +24,7 @@ test("an agy role reports the agy model it runs, not the OmO selector it was giv
 	cfg.runtime = "omo";
 	cfg.lanes = { runtime: "agy" };
 	cfg.orchestrator = {};
-	expect(runningModel("lane", "anthropic/claude-opus-5-5:medium")).toBe("agy/gemini-4-neon-high");
+	expect(runningModel("lane", "anthropic/claude-opus-5-5:medium")).toBe("agy/gemini-4-neon-medium");
 	expect(runningModel("lane", "google/gemini-4-carbon:low")).toBe("agy/gemini-4-carbon-low");
 	expect(runningModel("orchestrator", "anthropic/claude-opus-5-5:medium")).toBe("anthropic/claude-opus-5-5:medium");
 	expect(runningModel("lane", "")).toBe("");

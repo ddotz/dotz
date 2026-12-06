@@ -3,9 +3,10 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { McpTool } from "./mcp-server.ts";
 
-const MAX_OUTPUT_CHARS = 14_000;
+const MAX_OUTPUT_CHARS = 8_000;
 const SEARCH_TIMEOUT_MS = 10_000;
 const MAX_FALLBACK_FILE_BYTES = 1024 * 1024;
+const MAX_WALK_VISITED = 20_000;
 const SKIP_DIRS = new Set([".git", "node_modules"]);
 const SENSITIVE_FILES = /^(?:\.env(?:\..+)?|\.(?:netrc|npmrc|zsh_history|bash_history)|id_(?:rsa|ed25519|ecdsa)(?:\.pub)?)$/i;
 const SENSITIVE_EXTS = /\.(?:pem|key|p12|pfx|keychain|keychain-db)$/i;
@@ -44,29 +45,36 @@ function restrictedRoots(dataDir: string, home: string): string[] {
 	return roots;
 }
 
+function isRestrictedPathName(candidate: string, roots: readonly string[]): boolean {
+	if (roots.some(root => underOrEqual(candidate, root))) return true;
+	const parts = candidate.split(sep);
+	if (parts.includes(".git")) return true;
+	const name = basename(candidate);
+	return SENSITIVE_FILES.test(name) || SENSITIVE_EXTS.test(name);
+}
+
+function isRestrictedChild(parentAbs: string, parentReal: string, name: string, isSymlink: boolean, roots: readonly string[]): boolean {
+	if (name === ".git" || SENSITIVE_FILES.test(name) || SENSITIVE_EXTS.test(name)) return true;
+	const fullAbs = join(parentAbs, name);
+	const fullReal = parentReal === parentAbs ? fullAbs : join(parentReal, name);
+	if (roots.some(root => underOrEqual(fullAbs, root) || (fullReal !== fullAbs && underOrEqual(fullReal, root)))) return true;
+	if (isSymlink) return isRestrictedPathName(canonicalPath(fullAbs), roots);
+	return false;
+}
+
 /** Whether `targetPath` points into a sensitive secret directory or credential file that search/find must never inspect. */
 export function isRestrictedSearchPath(targetPath: string, dataDir: string, home = homedir()): boolean {
 	const abs = resolve(targetPath);
 	const real = canonicalPath(abs);
 	const roots = restrictedRoots(dataDir, home);
-	for (const candidate of [abs, real]) {
-		if (roots.some(root => underOrEqual(candidate, root))) return true;
-		const parts = candidate.split(sep);
-		if (parts.includes(".git")) return true;
-		const name = basename(candidate);
-		if (SENSITIVE_FILES.test(name) || SENSITIVE_EXTS.test(name)) return true;
-	}
-	return false;
+	return isRestrictedPathName(abs, roots) || (real !== abs && isRestrictedPathName(real, roots));
 }
 
 function hasSkippedDir(targetPath: string): boolean {
 	const abs = resolve(targetPath);
+	if (abs.split(sep).some(part => SKIP_DIRS.has(part))) return true;
 	const real = canonicalPath(abs);
-	for (const candidate of [abs, real]) {
-		const parts = candidate.split(sep);
-		if (parts.some(part => SKIP_DIRS.has(part))) return true;
-	}
-	return false;
+	return real !== abs && real.split(sep).some(part => SKIP_DIRS.has(part));
 }
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
@@ -179,31 +187,81 @@ async function runRipgrepStream(
 	return { code: truncated ? 0 : code, stderr, truncated };
 }
 
-function walkFiles(root: string, dataDir: string, home: string, maxFiles: number): string[] {
+function makeGlobMatcher(globPattern?: string): ((shown: string, file: string) => boolean) | undefined {
+	if (!globPattern) return undefined;
+	const negate = globPattern.startsWith("!");
+	const raw = negate ? globPattern.slice(1) : globPattern;
+	if (!raw) return undefined;
+	const glob = new Bun.Glob(raw);
+	return (shown, file) => {
+		const hit = glob.match(shown) || glob.match(basename(file));
+		return negate ? !hit : hit;
+	};
+}
+
+function findGitRoot(startDir: string): string | undefined {
+	let cur = resolve(startDir);
+	for (;;) {
+		if (existsSync(join(cur, ".git"))) return cur;
+		const parent = dirname(cur);
+		if (parent === cur) return undefined;
+		cur = parent;
+	}
+}
+
+function walkFiles(
+	root: string,
+	dataDir: string,
+	home: string,
+	maxFiles: number,
+	deadline = Date.now() + SEARCH_TIMEOUT_MS,
+	maxVisited = MAX_WALK_VISITED,
+): { files: string[]; truncated: boolean } {
+	const roots = restrictedRoots(dataDir, home);
+	const rootAbs = resolve(root);
+	const rootReal = canonicalPath(rootAbs);
 	const out: string[] = [];
-	const queue: string[] = [root];
-	while (queue.length > 0 && out.length < maxFiles) {
-		const current = queue.shift()!;
+	const queue: Array<{ dir: string; real: string }> = [{ dir: rootAbs, real: rootReal }];
+	let head = 0;
+	let visited = 0;
+	let truncated = false;
+	while (head < queue.length && out.length < maxFiles) {
+		if (Date.now() >= deadline) {
+			truncated = true;
+			break;
+		}
+		const { dir, real } = queue[head++]!;
 		let entries;
 		try {
-			entries = readdirSync(current, { withFileTypes: true });
+			entries = readdirSync(dir, { withFileTypes: true });
 		} catch (e) {
 			const code = (e as NodeJS.ErrnoException)?.code;
 			if (code === "ENOENT" || code === "EACCES" || code === "EPERM" || code === "ENOTDIR") continue;
 			throw e;
 		}
 		for (const entry of entries) {
+			visited++;
+			if (visited > maxVisited) {
+				truncated = true;
+				break;
+			}
 			if (SKIP_DIRS.has(entry.name)) continue;
-			const full = join(current, entry.name);
-			if (isRestrictedSearchPath(full, dataDir, home) || hasSkippedDir(full)) continue;
-			if (entry.isDirectory()) queue.push(full);
-			else if (entry.isFile()) {
+			const isSymlink = entry.isSymbolicLink();
+			if (isRestrictedChild(dir, real, entry.name, isSymlink, roots)) continue;
+			const full = join(dir, entry.name);
+			if (entry.isDirectory()) {
+				queue.push({ dir: full, real: real === dir ? full : join(real, entry.name) });
+			} else if (entry.isFile()) {
 				out.push(full);
-				if (out.length >= maxFiles) break;
+				if (out.length >= maxFiles) {
+					truncated = true;
+					break;
+				}
 			}
 		}
+		if (truncated) break;
 	}
-	return out;
+	return { files: out, truncated };
 }
 
 type SearchOptions = {
@@ -227,7 +285,7 @@ function fallbackSearch(
 	const singleTarget = displayTargets.length === 1 ? displayTargets[0] : undefined;
 	const singleIsFile = Boolean(singleTarget && lstatSync(singleTarget).isFile());
 	const base = singleTarget ? (singleIsFile ? dirname(singleTarget) : singleTarget) : commonDir(displayTargets);
-	const glob = opts.globPattern ? new Bun.Glob(opts.globPattern) : undefined;
+	const matchGlob = makeGlobMatcher(opts.globPattern);
 	const needle = opts.ignoreCase ? opts.pattern.toLowerCase() : opts.pattern;
 	const regex = opts.literal ? undefined : new RegExp(opts.pattern, opts.ignoreCase ? "i" : "");
 	const seenFiles = new Set<string>();
@@ -235,6 +293,7 @@ function fallbackSearch(
 	let outChars = 0;
 	let matchCount = 0;
 	let truncated = false;
+	const deadline = Date.now() + SEARCH_TIMEOUT_MS;
 
 	const pushLine = (text: string): boolean => {
 		const add = lines.length === 0 ? text.length : text.length + 1;
@@ -248,13 +307,22 @@ function fallbackSearch(
 	};
 
 	for (const target of targets) {
+		if (Date.now() >= deadline) {
+			truncated = true;
+			break;
+		}
 		const st = lstatSync(target);
-		const files = st.isFile() ? [target] : walkFiles(target, dataDir, home, 2_000);
-		for (const file of files) {
+		const walked = st.isFile() ? { files: [target], truncated: false } : walkFiles(target, dataDir, home, 2_000, deadline);
+		if (walked.truncated) truncated = true;
+		for (const file of walked.files) {
+			if (Date.now() >= deadline) {
+				truncated = true;
+				return { lines, truncated };
+			}
 			if (seenFiles.has(file)) continue;
 			seenFiles.add(file);
 			const shown = formatDisplayPath(file, singleTarget, base, singleIsFile);
-			if (glob && !glob.match(shown) && !glob.match(basename(file))) continue;
+			if (matchGlob && !matchGlob(shown, file)) continue;
 			let content: string;
 			try {
 				const info = lstatSync(file);
@@ -322,8 +390,131 @@ function fallbackSearch(
 	return { lines, truncated };
 }
 
+async function executeGitGrep(
+	gitBin: string,
+	searchable: string[],
+	displayTargets: string[],
+	opts: SearchOptions,
+	dataDir: string,
+	home: string,
+	signal?: AbortSignal,
+): Promise<{ content: { type: string; text: string }[]; isError?: boolean } | undefined> {
+	const singleTarget = displayTargets.length === 1 ? searchable[0] : undefined;
+	const singleIsFile = Boolean(singleTarget && lstatSync(singleTarget).isFile());
+	const runCwd = singleTarget ? (singleIsFile ? dirname(singleTarget) : singleTarget) : commonDir(displayTargets);
+	const gitRoot = findGitRoot(runCwd);
+	if (!gitRoot) return undefined;
+	const gitRootReal = canonicalPath(gitRoot);
+	if (!searchable.every(t => underOrEqual(canonicalPath(t), gitRootReal))) return undefined;
+
+	const searchArgs = singleTarget
+		? [singleIsFile ? basename(singleTarget) : "."]
+		: searchable.map(t => relative(runCwd, t) || ".");
+	const args = [gitBin, "grep", "--no-color", "-I", "--untracked"];
+	if (opts.filesOnly) args.push("-l");
+	else if (opts.count) args.push("-c", "-z");
+	else if (opts.context > 0) args.push("-n", "-C", String(opts.context));
+	else args.push("-n", "-z");
+	args.push(opts.literal ? "-F" : "-E");
+	if (opts.ignoreCase) args.push("-i");
+	args.push("-e", opts.pattern, "--", ...searchArgs, ":(exclude)node_modules", ":(exclude)**/node_modules/**");
+
+	const matchGlob = makeGlobMatcher(opts.globPattern);
+	const allowedCache = new Map<string, boolean>();
+	const isAllowed = (absFile: string): boolean => {
+		let ok = allowedCache.get(absFile);
+		if (ok === undefined) {
+			ok = !isRestrictedSearchPath(absFile, dataDir, home) && !hasSkippedDir(absFile);
+			allowedCache.set(absFile, ok);
+		}
+		return ok;
+	};
+
+	const out: string[] = [];
+	let outChars = 0;
+	let matchCount = 0;
+	let trailingAfterLimit = 0;
+	let lastMatchFile = "";
+	let pendingSep = false;
+	const pushLine = (text: string): boolean => {
+		const add = out.length === 0 ? text.length : text.length + 1;
+		if (outChars + add > MAX_OUTPUT_CHARS) return true;
+		out.push(text);
+		outChars += add;
+		return false;
+	};
+
+	const ran = await runRipgrepStream(
+		args,
+		runCwd,
+		line => {
+			if (opts.filesOnly) {
+				const absFile = resolve(runCwd, line);
+				const shown = formatDisplayPath(absFile, singleTarget, runCwd, singleIsFile);
+				if (!isAllowed(absFile) || (matchGlob && !matchGlob(shown, absFile))) return false;
+				if (out.length >= opts.maxResults) return true;
+				return pushLine(shown);
+			}
+			if (opts.count) {
+				const nulIdx = line.indexOf("\0");
+				if (nulIdx <= 0) return false;
+				const absFile = resolve(runCwd, line.slice(0, nulIdx));
+				const shown = formatDisplayPath(absFile, singleTarget, runCwd, singleIsFile);
+				if (!isAllowed(absFile) || (matchGlob && !matchGlob(shown, absFile))) return false;
+				if (out.length >= opts.maxResults) return true;
+				return pushLine(`${shown}:${line.slice(nulIdx + 1)}`);
+			}
+			if (opts.context === 0) {
+				const nul1 = line.indexOf("\0");
+				const nul2 = nul1 > 0 ? line.indexOf("\0", nul1 + 1) : -1;
+				if (nul1 <= 0 || nul2 <= nul1 + 1) return false;
+				const absFile = resolve(runCwd, line.slice(0, nul1));
+				const shown = formatDisplayPath(absFile, singleTarget, runCwd, singleIsFile);
+				if (!isAllowed(absFile) || (matchGlob && !matchGlob(shown, absFile))) return false;
+				if (matchCount >= opts.maxResults) return true;
+				const lineno = line.slice(nul1 + 1, nul2);
+				const content = line.slice(nul2 + 1).slice(0, 400);
+				if (pushLine(`${shown}:${lineno}:${content}`)) return true;
+				matchCount++;
+				return false;
+			}
+			if (line === "--") {
+				if (matchCount >= opts.maxResults) return true;
+				if (out.length > 0) pendingSep = true;
+				return false;
+			}
+			const m = /^(.+?)([:-])(\d+)\2(.*)$/.exec(line);
+			if (!m) return false;
+			const absFile = resolve(runCwd, m[1]!);
+			const shown = formatDisplayPath(absFile, singleTarget, runCwd, singleIsFile);
+			if (!isAllowed(absFile) || (matchGlob && !matchGlob(shown, absFile))) return false;
+			const sepChar = m[2]!;
+			const isMatch = sepChar === ":";
+			if (matchCount >= opts.maxResults) {
+				if (isMatch || absFile !== lastMatchFile || trailingAfterLimit >= opts.context) return true;
+				trailingAfterLimit++;
+			}
+			if (pendingSep) {
+				pendingSep = false;
+				if (pushLine("--")) return true;
+			}
+			if (pushLine(`${shown}${sepChar}${m[3]!}${sepChar}${m[4]!.slice(0, 400)}`)) return true;
+			if (isMatch) {
+				matchCount++;
+				lastMatchFile = absFile;
+			}
+			return false;
+		},
+		signal,
+	);
+	if (ran.code === 1 && out.length === 0) return { content: [{ type: "text", text: "no matches" }] };
+	if (ran.code !== 0) return undefined;
+	return { content: [{ type: "text", text: formatLines(out, ran.truncated, "no matches") }] };
+}
+
 async function executeSearch(
 	rgBin: string | null,
+	gitBin: string | null,
 	p: Record<string, unknown>,
 	dataDir: string,
 	home: string,
@@ -403,13 +594,23 @@ async function executeSearch(
 			return false;
 		};
 
+		const allowedCache = new Map<string, boolean>();
+		const isAllowed = (absFile: string): boolean => {
+			let ok = allowedCache.get(absFile);
+			if (ok === undefined) {
+				ok = !isRestrictedSearchPath(absFile, dataDir, home) && !hasSkippedDir(absFile);
+				allowedCache.set(absFile, ok);
+			}
+			return ok;
+		};
+
 		const ran = await runRipgrepStream(
 			args,
 			runCwd,
 			line => {
 				if (filesOnly) {
 					const absFile = resolve(runCwd, line);
-					if (isRestrictedSearchPath(absFile, dataDir, home) || hasSkippedDir(absFile)) return false;
+					if (!isAllowed(absFile)) return false;
 					if (out.length >= maxResults) return true;
 					return pushLine(formatDisplayPath(absFile, singleTarget, runCwd, singleIsFile));
 				}
@@ -417,7 +618,7 @@ async function executeSearch(
 					const nulIdx = line.indexOf("\0");
 					if (nulIdx <= 0) return false;
 					const absFile = resolve(runCwd, line.slice(0, nulIdx));
-					if (isRestrictedSearchPath(absFile, dataDir, home) || hasSkippedDir(absFile)) return false;
+					if (!isAllowed(absFile)) return false;
 					if (out.length >= maxResults) return true;
 					return pushLine(`${formatDisplayPath(absFile, singleTarget, runCwd, singleIsFile)}:${line.slice(nulIdx + 1)}`);
 				}
@@ -429,7 +630,7 @@ async function executeSearch(
 				const nulIdx = line.indexOf("\0");
 				if (nulIdx <= 0) return false;
 				const absFile = resolve(runCwd, line.slice(0, nulIdx));
-				if (isRestrictedSearchPath(absFile, dataDir, home) || hasSkippedDir(absFile)) return false;
+				if (!isAllowed(absFile)) return false;
 				const rest = line.slice(nulIdx + 1);
 				let digits = 0;
 				while (digits < rest.length && rest.charCodeAt(digits) >= 48 && rest.charCodeAt(digits) <= 57) digits++;
@@ -458,19 +659,20 @@ async function executeSearch(
 		return { content: [{ type: "text", text: formatLines(out, ran.truncated, "no matches") }] };
 	}
 
-	const { lines, truncated } = fallbackSearch(
-		searchable,
-		resolved.targets,
-		{ pattern, globPattern: glob, literal, ignoreCase, context, filesOnly, count, maxResults },
-		dataDir,
-		home,
-	);
+	const opts: SearchOptions = { pattern, globPattern: glob, literal, ignoreCase, context, filesOnly, count, maxResults };
+	if (gitBin) {
+		const gitRes = await executeGitGrep(gitBin, searchable, resolved.targets, opts, dataDir, home, signal);
+		if (gitRes) return gitRes;
+	}
+
+	const { lines, truncated } = fallbackSearch(searchable, resolved.targets, opts, dataDir, home);
 	return { content: [{ type: "text", text: formatLines(lines, truncated, "no matches") }] };
 }
 
 /** Read-only `dotz_search` and `dotz_find` MCP tools for Antigravity sessions, replacing shell-based `rg`/`find`/`ls` exploration. */
-export function searchTools(dataDir: string, home = homedir()): McpTool[] {
-	const rgBin = Bun.which("rg");
+export function searchTools(dataDir: string, home = homedir(), opts?: { rgBin?: string | null; gitBin?: string | null }): McpTool[] {
+	const rgBin = opts && "rgBin" in opts ? (opts.rgBin ?? null) : Bun.which("rg");
+	const gitBin = opts && "gitBin" in opts ? (opts.gitBin ?? null) : Bun.which("git");
 	return [
 		{
 			name: "dotz_search",
@@ -492,7 +694,7 @@ export function searchTools(dataDir: string, home = homedir()): McpTool[] {
 				required: ["pattern"],
 			},
 			execute(_id, p, signal) {
-				return executeSearch(rgBin, p, dataDir, home, signal);
+				return executeSearch(rgBin, gitBin, p, dataDir, home, signal);
 			},
 		},
 		{
@@ -519,11 +721,20 @@ export function searchTools(dataDir: string, home = homedir()): McpTool[] {
 				const maxDepth = clampInt(p.max_depth, 6, 1, 12);
 				const maxResults = clampInt(p.max_results, 100, 1, 300);
 
+				const roots = restrictedRoots(dataDir, home);
+				const targetReal = canonicalPath(target);
+				const deadline = Date.now() + SEARCH_TIMEOUT_MS;
 				const results: string[] = [];
 				let truncated = false;
-				const queue: Array<{ dir: string; depth: number }> = [{ dir: target, depth: 0 }];
-				while (queue.length > 0 && !truncated) {
-					const { dir, depth } = queue.shift()!;
+				let visited = 0;
+				const queue: Array<{ dir: string; real: string; depth: number }> = [{ dir: target, real: targetReal, depth: 0 }];
+				let head = 0;
+				while (head < queue.length && !truncated) {
+					if (Date.now() >= deadline) {
+						truncated = true;
+						break;
+					}
+					const { dir, real, depth } = queue[head++]!;
 					let entries;
 					try {
 						entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -533,9 +744,14 @@ export function searchTools(dataDir: string, home = homedir()): McpTool[] {
 						throw e;
 					}
 					for (const entry of entries) {
+						visited++;
+						if (visited > MAX_WALK_VISITED) {
+							truncated = true;
+							break;
+						}
 						if (SKIP_DIRS.has(entry.name)) continue;
+						if (isRestrictedChild(dir, real, entry.name, entry.isSymbolicLink(), roots)) continue;
 						const full = join(dir, entry.name);
-						if (isRestrictedSearchPath(full, dataDir, home)) continue;
 						const isDir = entry.isDirectory();
 						const rel = relative(target, full);
 						const kindMatch = type === "all" || (type === "dir" ? isDir : !isDir);
@@ -547,7 +763,7 @@ export function searchTools(dataDir: string, home = homedir()): McpTool[] {
 								break;
 							}
 						}
-						if (isDir && depth + 1 < maxDepth) queue.push({ dir: full, depth: depth + 1 });
+						if (isDir && depth + 1 < maxDepth) queue.push({ dir: full, real: real === dir ? full : join(real, entry.name), depth: depth + 1 });
 					}
 				}
 				return { content: [{ type: "text", text: formatLines(results, truncated, "no matching files") }] };

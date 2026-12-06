@@ -150,6 +150,19 @@ describe("owner memory in prompts", () => {
 		}
 	});
 
+	test("the orchestrator first prompt strips ## Blocked commands from RULES.md while keeping ## Rules", async () => {
+		const before = existsSync(paths.rules) ? readFileSync(paths.rules, "utf8") : undefined;
+		writeFileSync(paths.rules, "# Owner rules\n\n## Rules\n- keep-rule-marker-9a1c\n\n## Blocked commands\n- deny: rm\\s+-rf | blocked-marker-7b2d\n");
+		try {
+			const text = await firstPrompt(undefined);
+			expect(text).toContain("keep-rule-marker-9a1c");
+			expect(text).not.toContain("blocked-marker-7b2d");
+		} finally {
+			if (before === undefined) rmSync(paths.rules, { force: true });
+			else writeFileSync(paths.rules, before);
+		}
+	});
+
 	test("a long owner card keeps its newest lines and says what it left out", async () => {
 		writeFileSync(owner, `# Owner\n\n${Array.from({ length: 200 }, (_, i) => `- [2026-10-01] fact number ${i}`).join("\n")}\n`);
 		const text = await firstPrompt(undefined);

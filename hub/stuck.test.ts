@@ -610,3 +610,52 @@ test("b) at most 20 snapshot files are kept and a failing runner still ends in a
 		return cmd[0] === "/bin/ps" ? psOut : "sample line";
 	});
 });
+
+test("f) schedule DurationSeconds persists asyncUntil after tool_result closes open, and clears after deadline or next turn", async () => {
+	const s = session("main");
+	const t = await turn(s, "wait on schedule", chat("chat", "m-sched"));
+	await t.push(
+		{ type: "activity", row: { type: "tool_call", tool: "schedule", call_id: "sch-1", text: "schedule", args: JSON.stringify({ DurationSeconds: 1800, Prompt: "check" }) } },
+		{ type: "activity", row: { type: "tool_result", tool: "schedule", call_id: "sch-1", text: "scheduled" } },
+	);
+	// tool_result closed open, yet the turn must stay exempt for the full 1800s DurationSeconds.
+	await quiet(STUCK_MS * 2 + 5 * 60_000); // 25 min < 30 min
+	expect(t.aborts).toBe(0);
+	// Past 30 min + STUCK_MS (10 min): silence counts again and aborts.
+	await quiet(5 * 60_000 + STUCK_MS + 60_000);
+	expect(t.aborts).toBeGreaterThan(0);
+	s.o.stop();
+	await quiet(1000);
+});
+
+test("f) orchStuck with asyncWait exempts busy idle-of-tools turns (agy subagent wait) while still aborting hung open tools", async () => {
+	let working = true;
+	let busy = true;
+	let aborts = 0;
+	const os = stuck.orchStuck({
+		key: "agy-async",
+		pid: () => undefined,
+		sessionFile: () => undefined,
+		working: () => working,
+		busy: () => busy,
+		asyncWait: () => true,
+		abort: () => aborts++,
+		restart: () => {},
+		alert: () => {},
+	});
+	os.event({ type: "turn_start" });
+	os.begin();
+	// invoke_subagent returned tool_result -> open is empty while busy is true -> exempt.
+	os.event({ type: "activity", row: { type: "tool_call", tool: "invoke_subagent", call_id: "sub-1", text: "invoke_subagent" } });
+	os.event({ type: "activity", row: { type: "tool_result", tool: "invoke_subagent", call_id: "sub-1", text: "created" } });
+	await quiet(STUCK_MS * 2);
+	expect(aborts).toBe(0);
+
+	// A hung non-wait open tool (e.g. run_command) is NOT exempt even while busy is true.
+	os.event({ type: "activity", row: { type: "tool_call", tool: "run_command", call_id: "cmd-1", text: "run_command" } });
+	await quiet(STUCK_MS);
+	expect(aborts).toBe(1);
+	working = false;
+	busy = false;
+	os.reset();
+});

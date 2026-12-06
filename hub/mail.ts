@@ -98,6 +98,19 @@ const aliases = cfg as unknown as { mail?: { own_addresses?: unknown }; zele?: {
 setOwnAddresses("config", [aliases.mail?.own_addresses, aliases.zele?.aliases].flatMap(v => (Array.isArray(v) ? v : [])).filter((v): v is string => typeof v === "string"));
 setToOnlyDir(DATA_DIR);
 const saveRecords = (): void => writeAtomic(FILE, `${JSON.stringify(records)}\n`);
+// Batches mail-conversations.json writes across sync/settle passes: one atomic write when the outermost scope finishes.
+let batchDepth = 0, batchDirty = false;
+const markRecordsDirty = (): void => { if (batchDepth > 0) batchDirty = true; else saveRecords(); };
+const finishBatch = (): void => { if (--batchDepth === 0 && batchDirty) { batchDirty = false; saveRecords(); } };
+export function withMailBatch<T>(fn: () => T): T {
+	batchDepth++;
+	try {
+		const r = fn();
+		if (r && typeof (r as PromiseLike<unknown>).then === "function") return (r as unknown as Promise<unknown>).finally(finishBatch) as unknown as T;
+		finishBatch();
+		return r;
+	} catch (e) { finishBatch(); throw e; }
+}
 if (migrateMails(records as StoredMail[])) saveRecords();
 
 export const mailByKey = (key: string): MailRecord | undefined => byKey.get(key);
@@ -152,21 +165,20 @@ function replyNext(r: MailRecord, event: MailReplyEvent, at: string, by?: ReplyB
 /** A mail whose reply draft was dropped or replaced (보내지 않기, a newer draft, a stale one) and has no other draft waiting no longer has a draft:
  *  its 초안 있음 chip goes and the state goes back to 답장 필요. A new-mail row (composeMail) whose draft ended loses its chip the same way.
  *  `drafts` is the reply-drafts list; true when a record changed. */
-export function settleMailDrafts(drafts: ReadonlyArray<{ id: string; ref: string; status: string }>): boolean {
+export const settleMailDrafts = (drafts: ReadonlyArray<{ id: string; ref: string; status: string }>): boolean => withMailBatch(() => {
 	const live = new Set(drafts.filter(d => d.status === "pending" || d.status === "held").map(d => d.ref));
 	const ended = new Map(drafts.filter(d => d.status === "dropped" || d.status === "stale").map(d => [d.id, d.ref]));
 	let changed = false;
 	for (const r of [...records]) {
 		if (live.has(r.key)) continue;
 		const ref = r.suggest && (r.suggest.state ?? "draft") === "draft" ? r.suggest.ref : undefined;
-		const chip = !!ref && (r.dir === "out" ? r.id === `compose-${ref}` && ended.has(ref) : ended.get(ref) === r.key);
-		if (!chip) continue;
+		if (!ref || !(r.dir === "out" ? r.id === `compose-${ref}` && ended.has(ref) : ended.get(ref) === r.key)) continue;
 		const { suggest: _s, ...rest } = r;
 		recordMail({ ...rest, ...(r.reply === "draft" ? { reply: "needs" as const } : {}) });
 		changed = true;
 	}
 	return changed;
-}
+});
 /** The keys whose reply draft was sent (from the drafts list); a draft sent before the thread was reopened by a newer message does not count. */
 export function sentReplyRefs(drafts: ReadonlyArray<{ ref: string; status: string; created: string }>): Set<string> {
 	return new Set(drafts.filter(d => d.status === "sent" && !(d.created < (byKey.get(d.ref)?.reopenedAt ?? ""))).map(d => d.ref));
@@ -215,7 +227,7 @@ export function deleteMail(key: string): boolean {
 	if (!r) return false;
 	byKey.delete(key);
 	records = records.filter(x => x.key !== key);
-	saveRecords();
+	markRecordsDirty();
 	delete deleted[key];
 	deleted[key] = r.msg ?? "";
 	saveDeleted();
@@ -239,15 +251,11 @@ export type MailSourceState = { id: string; read?: boolean; unread?: boolean; re
  * Then every stored mail's 답장 필요 is checked again against the main-recipient rules (hub/mail-state.ts replyExclusion), so older
  * records follow them with no migration. Returns the mail targets that changed (read or reply state). Ids it does not hold are ignored.
  */
-export function syncMailStates(source: string, items: readonly MailSourceState[], markRead: (target: string, ts: string) => boolean, at = new Date().toISOString()): string[] {
+export const syncMailStates = (source: string, items: readonly MailSourceState[], markRead: (target: string, ts: string) => boolean, at = new Date().toISOString()): string[] => withMailBatch(() => {
 	const changed = new Set<string>();
 	for (const it of items) {
 		let key: string;
-		try {
-			key = mailKey(source, it.id);
-		} catch {
-			continue;
-		}
+		try { key = mailKey(source, it.id); } catch { /* ignore invalid source/id */ continue; }
 		const r = byKey.get(key);
 		if (!r || r.dir === "out") continue;
 		if (it.read && r.box?.read === undefined && markRead(mailTarget(key), r.at)) changed.add(mailTarget(key));
@@ -255,7 +263,7 @@ export function syncMailStates(source: string, items: readonly MailSourceState[]
 	}
 	for (const k of settleNotMine()) changed.add(mailTarget(k));
 	return [...changed];
-}
+});
 // The other way: a mail he opened in dotz is marked read in its mailbox where that is one cheap call (zele: `zele mail read-mark`, wired in
 // hub/main.ts). Called once per move of the read position (POST /api/read), never by the sync above.
 let readOut: ((r: MailRecord) => void) | undefined;
@@ -263,11 +271,7 @@ export const setMailReadOut = (fn: ((r: MailRecord) => void) | undefined): void 
 export function mailOpened(target: string): void {
 	const r = target.startsWith("mail:") ? byKey.get(target.slice(5)) : undefined;
 	if (!r || r.dir === "out" || !readOut) return;
-	try {
-		readOut(r);
-	} catch (error) {
-		log(`mail ${r.key}: not marked read in its mailbox: ${(error as Error).message}`);
-	}
+	try { readOut(r); } catch (error) { log(`mail ${r.key}: not marked read in its mailbox: ${(error as Error).message}`); }
 }
 /** 답장 필요 that the gateway or a poster set on a mail he is not a main recipient of or wrote himself goes (his own 답장 필요로 표시 stays). One write. */
 function settleNotMine(): string[] {
@@ -278,7 +282,7 @@ function settleNotMine(): string[] {
 		delete r.reply;
 		gone.push(r.key);
 	}
-	if (gone.length) saveRecords();
+	if (gone.length) markRecordsDirty();
 	return gone;
 }
 // The reply states of the mails (the 모니터링 app lines count them: hub/integrations.ts).
@@ -299,17 +303,14 @@ export function recordMail(r: MailRecord): void {
 	while (at > 0 && records[at - 1]!.at.localeCompare(r.at) > 0) at--;
 	records.splice(at, 0, r);
 	records = evictSurplus(records, mailKeep(), KEEP_MAX, k => byKey.delete(k));
-	saveRecords();
+	markRecordsDirty();
 }
 
 // A derived summary is written a moment later, in one write however many mails the start-up fills in.
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 function persistSoon(): void {
 	if (flushTimer) return;
-	flushTimer = setTimeout(() => {
-		flushTimer = undefined;
-		saveRecords();
-	}, 200);
+	flushTimer = setTimeout(() => { flushTimer = undefined; saveRecords(); }, 200);
 	flushTimer.unref?.();
 }
 
@@ -373,13 +374,7 @@ export function parseMail(raw: unknown): MailInput {
 	};
 }
 
-const real = (p: string): string | undefined => {
-	try {
-		return realpathSync(p);
-	} catch {
-		return undefined;
-	}
-};
+const real = (p: string): string | undefined => { try { return realpathSync(p); } catch { /* missing path */ return undefined; } };
 
 /** The real path of `p` when it is a regular file inside MAIL_FILES (symlinks and `..` resolved first), else undefined. */
 export function insideMailFiles(p: string): string | undefined {
@@ -680,9 +675,11 @@ async function recordOutgoing(m: MailInput, key: string, target: string, deps: M
 	// The body the poster sent is kept like an incoming mail's (the sanitized HTML next to the record), so the sent mail can be opened in full.
 	const attachments = markInline(saveAttachments(key, m.attachments), m.html);
 	const html = await saveHtml(key, m.html ?? plainAsHtml(m.body), attachments);
-	recordMail({ key, source: m.source, id: m.id, subject: m.subject, from: m.from ?? "", ...(m.to ? { to: m.to } : {}), ...(m.cc ? { cc: m.cc } : {}), ...(m.account ? { account: m.account } : {}), at: sentAt, dir: "out", ...(summary ? { summary } : {}), ...(m.todo ? { todo: m.todo } : {}), ...(m.questions ? { questions: m.questions } : {}), ...(preview ? { preview } : {}), ...(attachments.length ? { attachments } : {}), ...(html ? { html: true as const } : {}) });
 	const answered = answeredBy({ subject: m.subject, to: m.to, cc: m.cc, at: sentAt });
-	for (const k of answered) setMailReply(k, "sent", sentAt);
+	withMailBatch(() => {
+		recordMail({ key, source: m.source, id: m.id, subject: m.subject, from: m.from ?? "", ...(m.to ? { to: m.to } : {}), ...(m.cc ? { cc: m.cc } : {}), ...(m.account ? { account: m.account } : {}), at: sentAt, dir: "out", ...(summary ? { summary } : {}), ...(m.todo ? { todo: m.todo } : {}), ...(m.questions ? { questions: m.questions } : {}), ...(preview ? { preview } : {}), ...(attachments.length ? { attachments } : {}), ...(html ? { html: true as const } : {}) });
+		for (const k of answered) setMailReply(k, "sent", sentAt);
+	});
 	return { ok: true, key, target, direction: "out", ...(answered.length ? { replied: true as const } : {}), ...(html ? { html: true as const } : {}) };
 }
 

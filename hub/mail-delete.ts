@@ -20,7 +20,8 @@ import { log, writeAtomic } from "./config.ts";
 import { appEntries } from "./integrations.ts";
 import { isOwnAddress, ownAddresses } from "./mail-state.ts";
 import { canOf, deleteLine, type SyncDeps } from "./mail-sync.ts";
-import { mailByKey, mailRecords, type MailRecord } from "./mail.ts";
+import { mailByKey, mailRecords, withMailBatch, type MailRecord } from "./mail.ts";
+import { mapLimit } from "./map-limit.ts";
 import { instanceOf } from "./reply-model.ts";
 import { parseThread, zeleRead, type ThreadMessage } from "./zele.ts";
 
@@ -111,9 +112,16 @@ export async function deleteOriginal(key: string, d: OriginalDeps): Promise<Orig
 	}
 }
 
+const DELETE_CONCURRENCY = 3;
 export async function deleteOriginals(keys: readonly string[], d: OriginalDeps): Promise<Array<OriginalResult & { key: string }>> {
-	const results: Array<OriginalResult & { key: string }> = [];
-	for (const key of keys) results.push({ key, ...(await deleteOriginal(key, d)) });
+	const results = new Array<OriginalResult & { key: string }>(keys.length);
+	const positions = new Map<string, number[]>();
+	for (const [i, key] of keys.entries()) positions.set(key, [...(positions.get(key) ?? []), i]);
+	await withMailBatch(() =>
+		mapLimit([...positions], DELETE_CONCURRENCY, async ([key, at]) => {
+			for (const i of at) results[i] = { key, ...(await deleteOriginal(key, d)) };
+		}),
+	);
 	return results;
 }
 

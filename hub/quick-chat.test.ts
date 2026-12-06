@@ -168,21 +168,28 @@ test("registry: with quick chat off, web:quick is main's and nothing is created 
 	expect(delivered).toEqual([{ key: MAIN, text: "가벼운 질문", target: "web:quick" }]);
 });
 
-test("model: quick chat runs on Sonnet 5.5 at high effort unless the owner picked another, and never follows main", () => {
+test("model: quick chat runs on the active runtime's lookup default unless the owner picked another, and never follows main", () => {
 	const pick = "anthropic/claude-opus-5-5:medium";
 	const fresh = tmp();
-	expect(convKindModel(fresh, "quick")).toMatch(/claude-sonnet-5-5:high$/);
+	expect(convKindModel(fresh, "quick")).toMatch(/claude-sonnet-5-5:medium$/);
 	expect(convKindModel(fresh, MAIN)).toBeUndefined();
+	const savedOrch = config.cfg.orchestrator;
+	config.cfg.orchestrator = { ...savedOrch, runtime: "agy" };
+	try {
+		expect(convKindModel(fresh, "quick")).toBe("agy/gemini-4-hydrogen:low");
+	} finally {
+		config.cfg.orchestrator = savedOrch;
+	}
 	const { registry, makes, fakes } = setup({ quick: true, kindModel: convKindModel });
-	expect(registry.kindModel("quick")).toMatch(/claude-sonnet-5-5:high$/);
+	expect(registry.kindModel("quick")).toMatch(/claude-sonnet-5-5:medium$/);
 	registry.ensure("quick");
 	const effective = () => makes.get("quick")!.model?.();
-	expect(effective()).toMatch(/claude-sonnet-5-5:high$/);
+	expect(effective()).toMatch(/claude-sonnet-5-5:medium$/);
 	// Main's model changed: quick chat is told nothing and keeps its model.
 	const applied = fakes.get("quick")!.applied;
 	registry.followMain();
 	expect(fakes.get("quick")!.applied).toBe(applied);
-	expect(effective()).toMatch(/claude-sonnet-5-5:high$/);
+	expect(effective()).toMatch(/claude-sonnet-5-5:medium$/);
 	// The owner's own pick wins over the default, and survives main's change.
 	registry.setOwnModel("quick", pick);
 	expect(effective()).toBe(pick);

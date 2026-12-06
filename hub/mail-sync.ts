@@ -28,7 +28,7 @@
 //   "base": the subject without Re:/Fwd:, the key the sent replies and the incoming mails of one thread share (sent mails have "dir": "out").
 //
 // Everything outside (zele, plugins, the read position, deleting) is injected (SyncDeps), so the tests run it with fakes.
-import { mailByKey, recordMail, type MailRecord, type MailSourceState } from "./mail.ts";
+import { mailByKey, recordMail, withMailBatch, type MailRecord, type MailSourceState } from "./mail.ts";
 import { mapLimit } from "./map-limit.ts";
 import { runLimited } from "./run-limited.ts";
 
@@ -128,9 +128,11 @@ export async function mailActions(keys: readonly string[], action: MailAction, d
 	const results = new Array<ActionResult & { key: string }>(keys.length);
 	const positions = new Map<string, number[]>();
 	for (const [i, key] of keys.entries()) positions.set(key, [...(positions.get(key) ?? []), i]);
-	await mapLimit([...positions], MAIL_ACTIONS_AT_ONCE, async ([key, at]) => {
-		for (const i of at) results[i] = { key, ...(await mailAction(key, action, d, Object.hasOwn(marks, key) ? { mark: marks[key] } : {})) };
-	});
+	await withMailBatch(() =>
+		mapLimit([...positions], MAIL_ACTIONS_AT_ONCE, async ([key, at]) => {
+			for (const i of at) results[i] = { key, ...(await mailAction(key, action, d, Object.hasOwn(marks, key) ? { mark: marks[key] } : {})) };
+		}),
+	);
 	return results;
 }
 
@@ -149,42 +151,44 @@ const readOf = (it: MailSourceState): boolean | undefined => (it.read !== undefi
  * Returns the mail targets that changed. `trashed` removes the mail; ids that are not stored are ignored.
  */
 export async function applyMailboxFlags(source: string, items: readonly MailSourceState[], d: Pick<SyncDeps, "setRead" | "remove" | "log"> & { keyOf: (source: string, id: string) => string | undefined }): Promise<string[]> {
-	const changed: string[] = [];
-	for (const it of items) {
-		const key = d.keyOf(source, it.id);
-		const r = key ? mailByKey(key) : undefined;
-		if (!key || !r || r.dir === "out") continue;
-		const seen: Box = r.box ?? {};
-		const next: Box = { ...seen };
-		const next$ = { ...r } as MailRecord;
-		let moved = false;
-		const read = readOf(it);
-		if (read !== undefined) {
-			if (seen.read !== read) {
-				if (read) d.setRead(`mail:${key}`, r.at, "read");
-				else if (seen.read !== undefined) d.setRead(`mail:${key}`, new Date(Date.parse(r.at) - 1).toISOString(), "unread");
-				moved = moved || seen.read !== undefined || read;
+	return withMailBatch(async () => {
+		const changed: string[] = [];
+		for (const it of items) {
+			const key = d.keyOf(source, it.id);
+			const r = key ? mailByKey(key) : undefined;
+			if (!key || !r || r.dir === "out") continue;
+			const seen: Box = r.box ?? {};
+			const next: Box = { ...seen };
+			const next$ = { ...r } as MailRecord;
+			let moved = false;
+			const read = readOf(it);
+			if (read !== undefined) {
+				if (seen.read !== read) {
+					if (read) d.setRead(`mail:${key}`, r.at, "read");
+					else if (seen.read !== undefined) d.setRead(`mail:${key}`, new Date(Date.parse(r.at) - 1).toISOString(), "unread");
+					moved = moved || seen.read !== undefined || read;
+				}
+				next.read = read;
 			}
-			next.read = read;
-		}
-		for (const f of ["archived", "starred"] as const) {
-			const v = it[f];
-			if (v === undefined) continue;
-			if (seen[f] !== v && (seen[f] !== undefined || v)) {
-				if (v) next$[f] = true;
-				else delete next$[f];
-				moved = true;
+			for (const f of ["archived", "starred"] as const) {
+				const v = it[f];
+				if (v === undefined) continue;
+				if (seen[f] !== v && (seen[f] !== undefined || v)) {
+					if (v) next$[f] = true;
+					else delete next$[f];
+					moved = true;
+				}
+				next[f] = v;
 			}
-			next[f] = v;
+			if (it.trashed === true && seen.trashed !== true) {
+				next.trashed = true;
+				if (await d.remove(key)) changed.push(`mail:${key}`);
+				continue;
+			}
+			next$.box = next;
+			if (JSON.stringify(next$) !== JSON.stringify(r)) recordMail(next$);
+			if (moved) changed.push(`mail:${key}`);
 		}
-		if (it.trashed === true && seen.trashed !== true) {
-			next.trashed = true;
-			if (await d.remove(key)) changed.push(`mail:${key}`);
-			continue;
-		}
-		next$.box = next;
-		if (JSON.stringify(next$) !== JSON.stringify(r)) recordMail(next$);
-		if (moved) changed.push(`mail:${key}`);
-	}
-	return changed;
+		return changed;
+	});
 }

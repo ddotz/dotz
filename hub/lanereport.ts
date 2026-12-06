@@ -167,6 +167,10 @@ export function report(lane: Lane, written: string, notice: boolean | "pause" = 
 			}
 			log(`lane ${lane.name} ${what} contradicted by task metadata: ${problems.join("; ")}`);
 			hooks.report(lane, `${text}\n\n${msg().checkContradicted(problems.length)}`, answering);
+		})
+		.catch(err => {
+			log(`lane ${lane.name} ${what} gateway check failed: ${(err as Error).message ?? err}`);
+			hooks.report(lane, text, answering);
 		});
 }
 // The gateway reads a machine-checkable Done-when back itself (donesignals.ts, dori done-flow.ts settle) instead of spending
@@ -258,9 +262,16 @@ export function scheduleReport(lane: Lane): void {
 	lane.silent = undefined;
 	// A turn that wrote no text of its own (aborted, empty) has nothing new to report.
 	if (!lane.unreported) return void rmSync(pendingFile(lane), { force: true });
-	if (lane.lastText) writeAtomic(pendingFile(lane), lane.lastText);
 	clearTimeout(lane.timer);
+	lane.timer = undefined;
+	if (!lane.lastText) return;
+	if (REPORT_DEBOUNCE_MS <= 0) {
+		if (lane.status === "idle") report(lane, lane.lastText, lane.lastText.startsWith("[lane error]"));
+		return;
+	}
+	writeAtomic(pendingFile(lane), lane.lastText);
 	lane.timer = setTimeout(() => {
+		lane.timer = undefined;
 		if (lane.status !== "idle" || !lane.lastText) return;
 		report(lane, lane.lastText, lane.lastText.startsWith("[lane error]"));
 	}, REPORT_DEBOUNCE_MS);

@@ -92,3 +92,35 @@ test("a rebase stopped half way keeps the worktree", () => {
 	expect(dropWorktree(lane)).toContain("worktree kept");
 	expect(existsSync(path)).toBe(true);
 });
+
+test("laneWorktree checks .git (not just folder existence) and prunes stale worktree metadata before recreating", () => {
+	const { repo } = setup("tree-stale-base");
+	const first = laneWorktree("tree-stale", repo);
+	expect(first.worktree).toBeDefined();
+	expect(existsSync(join(first.worktree!.path, ".git"))).toBe(true);
+	// Simulate a half-deleted / corrupt worktree folder (no .git file inside, stale git worktree metadata left in repo).
+	const wtPath = first.worktree!.path;
+	const { rmSync } = require("node:fs") as typeof import("node:fs");
+	rmSync(wtPath, { recursive: true, force: true });
+	mkdirSync(wtPath, { recursive: true });
+	writeFileSync(join(wtPath, "leftover.txt"), "junk\n");
+	expect(existsSync(join(wtPath, ".git"))).toBe(false);
+
+	const recreated = laneWorktree("tree-stale", repo);
+	expect(recreated.worktree?.path).toBe(wtPath);
+	expect(existsSync(join(wtPath, ".git"))).toBe(true);
+	expect(existsSync(join(wtPath, "a.txt"))).toBe(true);
+});
+
+test("dropWorktree forces removal after unlanded passes even when ignored build artifacts sit in the worktree", () => {
+	const { repo, path, lane } = setup("tree-artifacts");
+	writeFileSync(join(repo, ".gitignore"), "dist/\n");
+	sh(repo, "add", "-f", ".gitignore");
+	sh(repo, "commit", "-qm", "ignore dist");
+	// Fast-forward lane branch to include .gitignore, then leave ignored build artifacts inside worktree.
+	sh(path, "merge", "--ff-only", "main");
+	mkdirSync(join(path, "dist"), { recursive: true });
+	writeFileSync(join(path, "dist", "bundle.js"), "console.log(1);\n");
+	expect(dropWorktree(lane)).toContain("worktree removed");
+	expect(existsSync(path)).toBe(false);
+});

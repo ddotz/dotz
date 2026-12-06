@@ -98,7 +98,9 @@ function owedIds(q: Prompts): Set<string> {
 }
 
 export const scopeText = (m: ConvMeta): string =>
-	m.key === QUICK ? quickScope(NAME) : `You are ${NAME}'s session for the conversation ${m.name || m.primary} (${m.primary}). You answer only here; the main session oversees every conversation; to hand work elsewhere use dotz_conv send main.`;
+	m.key === QUICK
+		? quickScope(NAME)
+		: `You are ${NAME}'s session for the conversation ${m.name || m.primary} (${m.primary}). Answer directly in your reply here — do not call dotz_send to worklog or main for normal replies; the main session oversees every conversation, and only use dotz_conv send main when handing work elsewhere.`;
 
 // Under the memory cap a session resting this long is parked at once (a session between two quick messages keeps running).
 export const PRESSURE_IDLE_MS = 60_000;

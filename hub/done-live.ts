@@ -86,19 +86,15 @@ export function gitResolver(o: ResolverOptions): Resolver {
 		origins.set(dir, key);
 		return key;
 	};
-	const rev = (dir: string, ref: string): string | undefined => {
-		const r = git(dir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
-		return r.code === 0 && r.out ? r.out : undefined;
-	};
 	const probe = (hash: string, boot: string): Live => {
 		if (installOrigin?.boot !== boot) installOrigin = { boot, key: originOf(o.installDir) };
 		const { key } = installOrigin;
 		if (!key) return "unknown"; // not a git install, or no origin: no way to tell what a dotz commit is
-		const same = [o.installDir, ...o.devDirs().filter(d => d !== o.installDir)].filter(d => d === o.installDir || originOf(d) === key);
+		const dirs = [...new Set([o.installDir, ...o.devDirs()])];
+		const same = dirs.filter(d => d === o.installDir || originOf(d) === key);
+		// One git call per checkout: ^{commit} requires both refs to exist as commits (exit 128 -> try next checkout; 0 -> live, 1 -> not-live).
 		for (const dir of same.slice(0, MAX_DIRS)) {
-			const full = rev(dir, hash);
-			if (!full || !rev(dir, boot)) continue; // a checkout without the boot commit cannot judge ancestry
-			const r = git(dir, ["merge-base", "--is-ancestor", full, boot]);
+			const r = git(dir, ["merge-base", "--is-ancestor", `${hash}^{commit}`, `${boot}^{commit}`]);
 			if (r.code === 0) return "live";
 			if (r.code === 1) return "not-live";
 		}

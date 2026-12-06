@@ -131,7 +131,7 @@ test("dotz_search supports context lines, max_results, and output size cap", asy
 	writeFileSync(join(repo, "hub", "huge.ts"), `${hugeLines}\n`);
 	const huge = await tools.dotz_search!.execute("c3", { pattern: "BIG_MATCH", path: repo, context: 10, max_results: 200 });
 	expect(huge.isError).toBeUndefined();
-	expect(huge.content[0]!.text.length).toBeLessThanOrEqual(14_200);
+	expect(huge.content[0]!.text.length).toBeLessThanOrEqual(8_200);
 	expect(huge.content[0]!.text).toContain("truncated");
 });
 
@@ -197,4 +197,29 @@ test("dotz_search supports multiple paths with security filtering across every p
 
 	const emptyPaths = await tools.dotz_search!.execute("m6", { pattern: "MULTI_TOKEN", paths: [] });
 	expect(emptyPaths.isError).toBe(true);
+});
+
+test("dotz_search falls back to git grep in git repos and fast non-symlink walkFiles outside git while blocking secret symlinks", async () => {
+	const { root, dataDir, home } = makeFixture();
+	const repo = join(root, "repo");
+	// Fallback JS walkFiles (no rg, no git) still finds source matches and blocks symlinked secrets + .env + node_modules.
+	const walkTools = Object.fromEntries(searchTools(dataDir, home, { rgBin: null, gitBin: null }).map(t => [t.name, t]));
+	const walkHit = await walkTools.dotz_search!.execute("w1", { pattern: "POLICY_MARKER", path: repo });
+	expect(walkHit.isError).toBeUndefined();
+	expect(walkHit.content[0]!.text).toBe("hub/apikey-policy.ts:1:export const POLICY_MARKER = 'allow-source-files';");
+	expect((await walkTools.dotz_search!.execute("w2", { pattern: "SECRET_TOKEN_VALUE", path: repo })).content[0]!.text).toBe("no matches");
+	expect((await walkTools.dotz_search!.execute("w3", { pattern: "API_SECRET", path: repo })).content[0]!.text).toBe("no matches");
+
+	// With git initialized and rg absent, git grep handles normal, files_only, count, and context queries cleanly.
+	Bun.spawnSync(["git", "init", "-q"], { cwd: repo });
+	const gitTools = Object.fromEntries(searchTools(dataDir, home, { rgBin: null }).map(t => [t.name, t]));
+	const gitHit = await gitTools.dotz_search!.execute("g1", { pattern: "POLICY_MARKER", path: repo });
+	expect(gitHit.isError).toBeUndefined();
+	expect(gitHit.content[0]!.text).toBe("hub/apikey-policy.ts:1:export const POLICY_MARKER = 'allow-source-files';");
+	const gitFiles = await gitTools.dotz_search!.execute("g2", { pattern: "POLICY_MARKER", path: repo, files_only: true });
+	expect(gitFiles.content[0]!.text).toBe("hub/apikey-policy.ts");
+	const gitCount = await gitTools.dotz_search!.execute("g3", { pattern: "POLICY_MARKER", path: repo, count: true });
+	expect(gitCount.content[0]!.text).toBe("hub/apikey-policy.ts:1");
+	expect((await gitTools.dotz_search!.execute("g4", { pattern: "SECRET_TOKEN_VALUE", path: repo })).content[0]!.text).toBe("no matches");
+	expect((await gitTools.dotz_search!.execute("g5", { pattern: "API_SECRET", path: repo })).content[0]!.text).toBe("no matches");
 });

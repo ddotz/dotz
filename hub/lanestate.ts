@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { mkdirSync, readFileSync } from "node:fs";
 import { broadcast } from "./events.ts";
 import { TEMP_PATH } from "./live-guard.ts";
+import { laneLive as laneWorkersLive } from "./lanehold.ts";
 
 export type LaneStatus = "starting" | "working" | "idle" | "rate-limited" | "exited";
 // A lane in a git repo works in its own worktree (repo = the owner's checkout, base = the branch it lands on).
@@ -53,10 +54,13 @@ export type Lane = Record_ & {
 	proc?: AgentProcess;
 	timer?: ReturnType<typeof setTimeout>;
 	watchdog?: ReturnType<typeof setTimeout>;
+	compactTimer?: ReturnType<typeof setTimeout>;
 	resumeTimer?: ReturnType<typeof setTimeout>;
+	bootstrapping?: boolean;
+	onBootstrapFlush?: () => void;
 	quiet?: boolean;
-	// Set to restart the process on the same session once it exits: text is the resume prompt (none = back to idle).
-	revive?: { text?: string };
+	// Set to restart the process on the same session once it exits: text is the resume prompt (none = back to idle). `fresh` starts a new session when none was emitted yet.
+	revive?: { text?: string; fresh?: boolean };
 	closing?: { proc: AgentProcess; why?: "stop" | "shutdown" };
 	restarting?: Promise<void>;
 	restored?: string[];
@@ -244,8 +248,8 @@ export function setStatus(lane: Lane, status: LaneStatus): void {
 	broadcast({ kind: "lanes", lane: lane.name, status, live: laneLive(lane), was_live: wasLive });
 }
 
-// Compaction needs an idle process: a runtime may abort a running turn to compact, so a busy lane queues it until turn_end.
-export const portOf = (lane: Lane): CompactPort => ({ idle: () => lane.status === "idle", compact: () => lane.proc?.compact(), refreshUsage: () => lane.proc?.refreshUsage() });
+// Compaction needs an idle process with no live subagents: a runtime may abort a running turn or cut subagents to compact, so a busy lane queues it until idle and worker-free.
+export const portOf = (lane: Lane): CompactPort => ({ idle: () => lane.status === "idle" && laneWorkersLive(lane) === 0, compact: () => lane.proc?.compact(), refreshUsage: () => lane.proc?.refreshUsage() });
 
 // A finished turn's report goes out at turn_end, as the earlier secretary replied the moment its turn ended (DOTZ_REPORT_DEBOUNCE_MS
 // can add a wait). It is kept on disk until sent, so a gateway restart in between sends it on the next start.

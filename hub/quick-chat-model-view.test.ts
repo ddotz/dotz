@@ -25,7 +25,7 @@ const stateFile = join(DATA_DIR, "conv-sessions", safeDir(QUICK), "state.json");
 test("with no quick conversation yet, the model list carries its default: no pick, not running", async () => {
 	expect(convs.get(QUICK)).toBeUndefined();
 	const { conversations } = await modelsView();
-	expect(conversations[QUICK]).toEqual({ own: "", active: "", kind: expect.stringMatching(/claude-sonnet-5-5:high$/) });
+	expect(conversations[QUICK]).toEqual({ own: "", active: "", kind: expect.stringMatching(/claude-sonnet-5-5:medium$/) });
 });
 
 test("a model and effort picked before the first message are stored and are what the session starts on", async () => {

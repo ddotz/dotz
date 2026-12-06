@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { callSignal, HUB_CALL_TIMEOUT_MS } from "./index.ts";
 import { mcpHandler, normalizeToolArgs, roleTools, type McpTool } from "./mcp-server.ts";
 
 const ROLE_ENV = ["DOTZ_LANE", "DOTZ_ORCHESTRATOR", "DOTZ_CONV", "DOTZ_RUNTIME"];
@@ -51,8 +52,27 @@ test("quick-chat sessions omit refused management tools from MCP tools/list whil
 	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "ch:123", DOTZ_RUNTIME: "agy" });
 	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(OMITTED));
 
+	asRole({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "mail:acme-1", DOTZ_RUNTIME: "agy" });
+	const mailNames = roleTools().map(t => t.name);
+	for (const name of ["dotz_lane", "dotz_merge", "dotz_watch", "dotz_channel"]) expect(mailNames).not.toContain(name);
+	expect(mailNames).toEqual(expect.arrayContaining(["dotz_send", "dotz_conv", "dotz_auth", "dotz_schedule", "dotz_search", "dotz_find"]));
+
 	asRole({ DOTZ_LANE: "fk", DOTZ_CONV: "quick", DOTZ_RUNTIME: "agy" });
 	expect(roleTools().map(t => t.name)).toEqual(expect.arrayContaining(["dotz_merge", "dotz_auth"]));
+});
+
+test("callSignal applies default 30s timeout and combines with caller AbortSignal", async () => {
+	expect(HUB_CALL_TIMEOUT_MS).toBe(30_000);
+	const timed = callSignal(undefined, 20);
+	expect(timed.aborted).toBe(false);
+	await new Promise<void>(resolve => timed.addEventListener("abort", () => resolve(), { once: true }));
+	expect(timed.aborted).toBe(true);
+
+	const caller = new AbortController();
+	const combined = callSignal(caller.signal, 30_000);
+	expect(combined.aborted).toBe(false);
+	caller.abort(new Error("caller-cancelled"));
+	expect(combined.aborted).toBe(true);
 });
 
 test("the handler speaks MCP for initialize, tools/list and tools/call", async () => {

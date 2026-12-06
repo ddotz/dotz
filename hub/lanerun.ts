@@ -13,12 +13,13 @@ import { statusActivity, endSubagents } from "./activity.ts";
 import { laneLive } from "./lanehold.ts";
 import { createStuckWatch, stuckLine, takeSnapshot } from "./stuck.ts";
 import { readEvents } from "./laneevents.ts";
-import { abandonCompact } from "./context.ts";
+import { abandonCompact, newCtx } from "./context.ts";
 import { report, withHeld } from "./lanereport.ts";
 import { withWorktree } from "./lanetree.ts";
 import { prompt } from "./laneprompt.ts";
 import { footer, writeContract } from "./lanefooter.ts";
 import { gateBootstrap, harnessGate } from "./done-gate.ts";
+import { endedFor, exclusive, stopProcess } from "./laneclose.ts";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { laneLimits } from "./lanelimits.ts";
@@ -26,6 +27,75 @@ import { unfinishedWork } from "./laneunfinished.ts";
 
 export const RECOVERY_MAX = 3;
 export const RECOVERY_WINDOW_MS = 60 * 60_000;
+export const COMPACT_TIMEOUT_MS = 5 * 60_000;
+
+export function clearCompactDeadline(lane: Lane): void {
+	clearTimeout(lane.compactTimer);
+	lane.compactTimer = undefined;
+}
+
+export function armCompactDeadline(lane: Lane): void {
+	clearCompactDeadline(lane);
+	if (lane.ctx.compaction.state !== "compacting" || !lane.proc) return;
+	const proc = lane.proc;
+	lane.compactTimer = setTimeout(() => {
+		lane.compactTimer = undefined;
+		if (lane.proc !== proc || lane.ctx.compaction.state !== "compacting") return;
+		log(`lane ${lane.name} compaction timed out after ${Math.round(COMPACT_TIMEOUT_MS / 60_000)}m; abandoning compaction`);
+		abandonCompact(lane.ctx, "compaction timed out");
+		if ((runtimeFor("lane").caps.contextLimit === "rotate" || lane.runtime === "agy") && !lane.restarting && !lane.revive && laneLive(lane) === 0) {
+			void rotateLaneSession(lane, "compaction timed out").catch(e => log(`lane ${lane.name} rotation after compaction timeout failed: ${(e as Error).message}`));
+		} else if (lane.sessionFile) {
+			recover(lane, COMPACTION_FAILED, false);
+		}
+	}, COMPACT_TIMEOUT_MS);
+}
+
+export async function rotateLaneSession(lane: Lane, why: string, continueAfter = false): Promise<void> {
+	return exclusive(lane, () => rotateNow(lane, why, continueAfter));
+}
+
+async function rotateNow(lane: Lane, why: string, continueAfter: boolean): Promise<void> {
+	const previous = lane.sessionFile;
+	const old = lane.proc;
+	if (!old) return;
+	if (lane.timer && lane.unreported && lane.lastText) {
+		clearTimeout(lane.timer);
+		lane.timer = undefined;
+		report(lane, lane.lastText, lane.lastText.startsWith("[lane error]"));
+	}
+	clearCompactDeadline(lane);
+	lane.quiet = true;
+	stopProcess(lane);
+	await old.exited;
+	const ended = endedFor(lane, old);
+	if (ended === "stop") {
+		lane.quiet = false;
+		setStatus(lane, "exited");
+	}
+	if (ended !== undefined) return;
+	lane.ctx = newCtx();
+	lane.retainNext = lane.contractDue = undefined; // the fresh session's handover already carries the nudge and the footer
+	if (!spawn(lane, false) || !lane.proc) {
+		const err = lane.startError ?? "unknown";
+		report(lane, `[fail] 세션을 새 대화로 교체하지 못했어요: ${err}. 원인(작업 폴더, 하네스, 모델)을 고쳐 다시 띄우세요.`, true);
+		throw new Error(`lane ${lane.name} could not start: ${err}`);
+	}
+	const tail = previous && existsSync(previous) ? runtimeFor("lane").recentExchanges(previous) : undefined;
+	const brief = join(dir(lane.name), "brief.md");
+	const lastReport = join(dir(lane.name), "report.md");
+	// The fresh session has neither the launch prompt nor a compaction hook to carry the lane's identity and rules: the footer goes in with it.
+	const body = `${msg().laneRotated(why, lane.cwd, brief, lastReport)}${previous ? `\n\n${msg().laneHandover(previous, tail)}` : ""}${footer(lane)}`;
+	const held = lane.held?.splice(0);
+	if (held?.length) {
+		lane.held = undefined;
+		persist(lane);
+	}
+	const base = continueAfter ? `${body}\n\n${msg().laneCompactFailed}` : body;
+	const text = held?.length ? msg().heldMessages(base, held) : base;
+	prompt(lane, text);
+	if (!continueAfter && !held?.length) lane.silent = { lastText: lane.lastText };
+}
 
 const watches = new WeakMap<Lane, ReturnType<typeof createStuckWatch>>();
 /** One stuck-turn watch per lane (hub/stuck.ts), fed by the lane's events (laneevents.ts): it aborts a turn that shows no progress for stuckTurnMs() and recovers the lane on the same session when the abort does not end the turn. A running subagent excuses a silent turn only while it sits in wait or task; a compaction and an owner question excuse it too. The line goes to the lane's own channel only; past the hourly cap the orchestrator is told once. */
@@ -36,7 +106,7 @@ export function laneStuck(lane: Lane): ReturnType<typeof createStuckWatch> {
 			key: `lane:${lane.name}`,
 			pid: () => lane.proc?.pid,
 			sessionFile: () => lane.sessionFile,
-			exempt: () => lane.status !== "working" || !lane.proc || (laneLive(lane) > 0 && w!.waiting()) || w!.inOwnTimeout() || lane.ctx.compaction.state === "queued" || lane.ctx.compaction.state === "compacting" || Boolean(lane.pendingAsk),
+			exempt: () => lane.status !== "working" || !lane.proc || (laneLive(lane) > 0 && (w!.waiting() || Boolean(lane.proc.awaitingAsync?.()))) || w!.inOwnTimeout() || lane.ctx.compaction.state === "queued" || lane.ctx.compaction.state === "compacting" || Boolean(lane.pendingAsk),
 			abort: () => lane.proc?.abort(lane.runtime === "omp" || lane.runtime === "agy"),
 			restart: why => recover(lane, `${why} (턴이 끝나지 않았어요)`, true, true),
 			stuck: minutes => hooks.notice(lane, `작업이 ${minutes}분 동안 멈춰 있어서 끊고 다시 이어가요.`),
@@ -183,7 +253,28 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 		return false;
 	}
 	// A fresh session, or one resumed right after a switch to coding mode, in a worktree without a gate file waits for the harness's bootstrap there before its first prompt (hub/done-gate.ts).
-	if (gate && (!resume || lane.bootstrapDue)) proc = gateBootstrap(proc, gate, lane);
+	lane.bootstrapping = undefined;
+	lane.onBootstrapFlush = undefined;
+	clearCompactDeadline(lane);
+	if (gate && (!resume || lane.bootstrapDue)) {
+		const worktree = lane.worktree?.path;
+		const willBootstrap = Boolean(worktree && existsSync(worktree) && !existsSync(join(worktree, ".omp", "gate.json")));
+		if (willBootstrap) {
+			const innerSend = proc.send.bind(proc);
+			const target = proc;
+			lane.bootstrapping = true;
+			proc.send = (text, mode) => {
+				lane.bootstrapping = undefined;
+				innerSend(text, mode);
+				if (lane.proc === target && mode === "prompt") {
+					const flush = lane.onBootstrapFlush;
+					lane.onBootstrapFlush = undefined;
+					flush?.();
+				}
+			};
+		}
+		proc = gateBootstrap(proc, gate, lane);
+	}
 	lane.bootstrapDue = undefined;
 	if (!resume && lane.sessionFile) lane.fresh = { ...(gate ? { harness: true as const, fingerprint: desiredFingerprint } : {}), ...(handover ? { handover } : {}) };
 	else if (!resume) {
@@ -220,7 +311,12 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 		if (lane.proc !== proc) return;
 		lane.proc = undefined;
 		abandonCompact(lane.ctx, "the lane process exited");
+		clearCompactDeadline(lane);
 		clearTimeout(lane.watchdog);
+		lane.watchdog = undefined;
+		lane.startingOn = undefined;
+		lane.bootstrapping = undefined;
+		lane.onBootstrapFlush = undefined;
 		clearTimeout(lane.abortTimer);
 		lane.abortTimer = undefined;
 		laneStuck(lane).reset();
@@ -240,13 +336,20 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 		setStatus(lane, "exited");
 		log(`lane ${lane.name} exited (${code})`);
 		if (!lane.revive) ownerNotes.lost(lane.name);
-		if (lane.revive && lane.sessionFile) {
-			const { text } = lane.revive;
-			if (text) resumeLane(lane, text);
+		if (lane.revive && (lane.sessionFile || lane.revive.fresh)) {
+			const { text, fresh } = lane.revive;
+			if (fresh || !lane.sessionFile) {
+				if (spawn(lane, false) && lane.proc) {
+					if (text) prompt(lane, withHeld(lane, text));
+					else setStatus(lane, "idle");
+				}
+			} else if (text) resumeLane(lane, text);
 			else if (spawn(lane, true)) setStatus(lane, "idle");
 			return;
 		}
+		const explicitStop = Boolean(lane.ownerStopped || lane.parked || endedFor(lane, proc) === "stop" || endedFor(lane, proc) === "shutdown");
 		if (code !== 0 && code !== 143) report(lane, `[lane exited] 프로세스가 종료됐어요 (code ${code}). 마지막 상태: ${lane.lastText.slice(0, 300) || "없음"}`, true);
+		else if (!lane.sessionFile && !explicitStop) report(lane, `[lane exited] 세션이 시작되기 전에 프로세스가 종료됐어요 (code ${code}). 마지막 상태: ${lane.lastText.slice(0, 300) || "없음"}`, true);
 	});
 	proc.watchSubagents();
 	setTimeout(() => lane.proc?.refreshSession(), 3000);
@@ -276,10 +379,10 @@ export function resumeLane(lane: Lane, text: string): void {
 // The reason laneevents.ts recovers a failed compaction with: its revive text names the compaction, not a process that stopped responding.
 export const COMPACTION_FAILED = "컨텍스트 압축이 실패했어요";
 
-// Recovers a lane that cannot go on (a stuck turn that ignored its abort, or a failed compaction) by killing its process,
-// then resumes the same session: a turn that was running is told to continue, an idle lane just comes back idle.
-export function recover(lane: Lane, why: string, wasWorking: boolean, stuck = false): void {
-	if (!lane.proc || !lane.sessionFile || lane.revive) return;
+// Recovers a lane that cannot go on (a stuck turn that ignored its abort, a failed compaction, or a stalled first prompt) by killing its process,
+// then resumes the same session (or starts a fresh one when no sessionFile exists yet): a turn that was running is told to continue, an idle lane just comes back idle.
+export function recover(lane: Lane, why: string, wasWorking: boolean, stuck = false, reviveText?: string): void {
+	if (!lane.proc || (!lane.sessionFile && !reviveText) || lane.revive) return;
 	const t = Date.now();
 	lane.recoveries = (lane.recoveries ?? []).filter(at => t - at < RECOVERY_WINDOW_MS);
 	if (lane.recoveries.length >= RECOVERY_MAX) {
@@ -293,18 +396,20 @@ export function recover(lane: Lane, why: string, wasWorking: boolean, stuck = fa
 	lane.recoveryCapped = false;
 	lane.recoveries.push(t);
 	clearTimeout(lane.timer);
+	lane.timer = undefined;
 	rmSync(pendingFile(lane), { force: true });
 	if (lane.lastText.startsWith("[lane error]")) lane.lastText = "";
 	log(`lane ${lane.name} recovering: ${why}`);
 	// Bookkeeping: not a chat message and not an orchestrator turn. Only the final "[lane stuck]" above is reported.
-	log(`lane ${lane.name} recovery ${lane.recoveries.length}/${RECOVERY_MAX}: restarting on the same session`);
+	const fresh = !lane.sessionFile;
+	log(`lane ${lane.name} recovery ${lane.recoveries.length}/${RECOVERY_MAX}: restarting ${fresh ? "in a fresh session" : "on the same session"}`);
 	// Owner messages steered into the cut-off turn may not have been read: they go along with the continue text.
 	const steered = wasWorking ? (lane.steered ?? []) : [];
 	// A stuck recovery opens the revive text with the shape of the call the turn froze in, so it is not repeated.
 	const info = stuck ? laneStuck(lane).info() : undefined;
 	const lead = info ? `${stuckLine(info)}\n\n` : "";
-	const stopped = !stuck && why === COMPACTION_FAILED ? msg().laneCompactFailed : msg().laneStopped;
-	lane.revive = { text: wasWorking ? lead + stopped + (steered.length ? `\n\n${msg().laneSteered(steered)}` : "") : undefined };
+	const stopped = reviveText ?? (!stuck && why === COMPACTION_FAILED ? msg().laneCompactFailed : msg().laneStopped);
+	lane.revive = { text: wasWorking || reviveText ? lead + stopped + (steered.length ? `\n\n${msg().laneSteered(steered)}` : "") : undefined, ...(fresh ? { fresh: true } : {}) };
 	const p = lane.proc;
 	// A stuck process leaves a diagnostic file first (hub/stuck.ts, a few seconds at most); the kill follows whatever happens to it.
 	if (stuck) void takeSnapshot(`lane:${lane.name}`, p.pid, lane.sessionFile).then(() => lane.proc === p && p.kill(true));

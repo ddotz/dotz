@@ -14,13 +14,13 @@ type Json = Record<string, unknown>;
 const DENY_HOOK = join(import.meta.dir, "agy-deny-hook.ts");
 const pluginDir = (): string => process.env.DOTZ_AGY_PLUGIN_DIR || join(ownerGeminiDir(), "config", "plugins", "dotz");
 
-// The owner's pick for every role on agy (2026-12-01); the configured models are OmO's and stay as they are.
-export const AGY_DEFAULT_MODEL = "gemini-4-neon-high";
+// Default model for roles on agy when no explicit thinking level is configured; the configured models are OmO's and stay as they are.
+export const AGY_DEFAULT_MODEL = "gemini-4-neon-medium";
 export const AGY_IMAGE_MODEL = "Nano Banana 2";
 export const AGY_TOOL_HYGIENE =
-	"Antigravity tool efficiency: Prefer `mcp_dotz_dotz_search` and `mcp_dotz_dotz_find` over `run_command` (`rg`/`grep`/`find`/`ls`) for code search and directory listing. `read_file` supports up to 800 lines / 46KB per call: read files <= 800 lines in a single call without narrow `StartLine`/`EndLine` slices, and avoid re-reading unchanged files within the same turn. Always bound network/stream commands (e.g. `curl --max-time`) and terminate temporary background tasks (`manage_task` Action=\"kill\") before finishing a turn; leftover non-daemon tasks prevent `agy acp` from closing the turn.";
+	"Antigravity tool efficiency: All dotz MCP tools are prefixed `mcp_dotz_dotz_*`; prefer `mcp_dotz_dotz_search`/`mcp_dotz_dotz_find` over shell search. Pass `toolSummary` ONLY on tools that declare it (e.g. `run_command`), NEVER on `read_file`/`edit_file`/`manage_task`/`invoke_subagent`. One-shot parallel discovery: run needed read-only checks (reads, search, web, 1 compound shell probe) in PARALLEL in Turn 1; batch independent shell probes into ONE `run_command`; read <=800-line files in one `read_file` call and don't re-read unchanged files. Bound slow commands (`curl --max-time`, `osascript`/`sudo`/`aside repl` timeouts), never poll `manage_task Action=\"status\"` in a loop, and kill non-daemon tasks (`manage_task` Action=\"kill\") before finishing.";
 export const AGY_ORCHESTRATOR_ASYNC =
-	"Antigravity async delegation: `invoke_subagent` is the background `task` tool (`send_message` to steer, `manage_subagents` to kill). Handle chat, questions, lookups, and known 1-2 file tasks (<=4 tool steps) directly without `[later]`; if mixed, answer quick parts now and delegate the rest (`[later]`). Delegate bug investigations, multi-file reads, code fixes with tests, research, or 5+ tool-step work to `invoke_subagent` after <=2 locating checks (or `dotz_lane` for multi-hour work; `Workspace: \"share\"`/`\"branch\"` for parallel edits; `Model: \"flash\"` for light lookups unless pinned) and end with `[later]`. Never poll `manage_subagents list`; the gateway yields and wakes you on completion.";
+	"Antigravity async delegation: `invoke_subagent` runs background tasks (`send_message` steers, `manage_subagents` kills). Handle chat, lookups, single CLI runs (`onboard.ts`/`mail-cli.ts`), and 1-2 file tasks (<=4 tool steps) directly without `[later]`. Avoid 5+ parallel full-file `read_file` calls: delegate bug investigations, multi-file reads, fixes+tests, research, or 5+ tool-step work to `invoke_subagent` (pass known facts/paths; `Model: \"flash\"` for lookups/checks/1-script tasks; `Workspace: \"share\"`/`\"branch\"` for parallel edits; `dotz_lane` for multi-hour work) and end with `[later]`. Never poll `manage_subagents list`.";
 
 export function agySystemAppend(role: SpawnOpts["role"], opts?: Pick<SpawnOpts, "env">): string {
 	const light = opts?.env?.DOTZ_CONV === "quick" || Boolean(opts?.env?.DOTZ_CONV_SCOPE) || opts?.env?.DOTZ_LIGHT === "1";
@@ -58,25 +58,28 @@ export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, st
 	const geminiDir = geminiDirOf(o);
 	if (!geminiDir) {
 		installPlugin();
-		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions"], env: agyChildEnv(o) };
+		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--include-default-customizations=false"], env: agyChildEnv(o) };
 	}
 	const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
 	installPlugin(join(geminiDir, "config", "plugins", "dotz"));
 	if (o.codingHarness) installHarnessPlugin(o.codingHarness, geminiDir);
 	reconcilePlugins(geminiDir, o.codingHarness ? new Set(["dotz", HARNESS_PLUGIN]) : new Set(["dotz"]), dataDir);
 	const env = agyChildEnv(o, o.codingHarness ? { ...gateRulesEnv(), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {});
-	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--gemini-dir", geminiDir], env, geminiDir };
+	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--gemini-dir", geminiDir], env, geminiDir };
 }
 
 /** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes and a thinking level becomes the id's own effort
  * suffix (`gemini-4-neon:high` -> `gemini-4-neon-high`), the way agy names its models. A selector of another provider (the
- * OmO model in config.json) runs on AGY_DEFAULT_MODEL. */
+ * OmO model in config.json) preserves its explicit thinking level on `gemini-4-neon-<thinking>`, else runs on AGY_DEFAULT_MODEL. */
+const AGY_THINKING_RE = /^(low|medium|high|xhigh|max)$/;
 export function agyModel(selector: string): string {
 	const { model, thinking } = parseSelector(selector);
 	const slash = model.indexOf("/");
-	if (slash >= 0 && !/^(google|agy)$/.test(model.slice(0, slash))) return AGY_DEFAULT_MODEL;
+	if (slash >= 0 && !/^(google|agy)$/.test(model.slice(0, slash))) {
+		return thinking && AGY_THINKING_RE.test(thinking) ? `gemini-4-neon-${thinking}` : AGY_DEFAULT_MODEL;
+	}
 	const id = model.slice(slash + 1);
-	return thinking && /^(low|medium|high|xhigh|max)$/.test(thinking) && !/-(low|medium|high|xhigh|max)$/.test(id) ? `${id}-${thinking}` : id;
+	return thinking && AGY_THINKING_RE.test(thinking) && !/-(low|medium|high|xhigh|max)$/.test(id) ? `${id}-${thinking}` : id;
 }
 
 export function mcpServers(o: SpawnOpts): Json[] {

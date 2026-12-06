@@ -201,6 +201,10 @@ test("a prompt file over its cap is reported once per file", () => {
 	expect(keys(run(1)).filter(k => k.startsWith("prompt:cap:"))).toEqual([]);
 });
 
+test("every shipped feature setup line fits within INLINE_MAX and prompt-health flags none", () => {
+	expect(keys(run(0)).filter(k => k.endsWith(":setup"))).toEqual([]);
+});
+
 test("a corrupt state file starts over as a first run", () => {
 	setRules("a".repeat(1000));
 	writeFileSync(join(dir, "prompt-health.json"), "{not json");

@@ -373,6 +373,10 @@ test("agy auto-rotates with handover at context limit (main and project conv) in
 
 		a1.asyncBusy = false;
 		await advance(5_000);
+		expect(started.at(-1)).toBe(a1);
+		await advance(5_000);
+		await advance(5_000);
+		await advance(5_000);
 		const a2 = started.at(-1)!;
 		expect(a2).not.toBe(a1);
 		expect(a2.opts.resume).toBeUndefined();

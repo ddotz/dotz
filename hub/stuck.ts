@@ -361,6 +361,7 @@ export type StuckWatchOpts = {
 };
 
 const WAIT_TOOL = /^(?:wait|task|invoke_subagent|schedule)$/;
+const ASYNC_WAIT_TOOL = /^(?:invoke_subagent|schedule)$/;
 const WAIT_CELL = /\btool\.(?:wait|task|invoke_subagent|schedule)\b/;
 /** The longest own `timeout` of a tool call that still counts as a wait (a cell polling a build quietly with timeout 1900 s is not stuck). */
 const OWN_TIMEOUT_MAX_S = 3600;
@@ -391,15 +392,24 @@ export function createStuckWatch(o: StuckWatchOpts) {
 	// Tool calls started and not yet answered, in start order: the last one is what a stuck turn was inside.
 	const open = new Map<string, { tool?: string; shape: string; until?: number }>();
 	let openSeq = 0;
+	// Turn-scoped deadline from `schedule` (whose tool_result returns at once, closing `open`) and whether this turn launched an async wait tool.
+	let asyncUntil: number | undefined;
+	let sawAsync = false;
 	let info: StuckInfo | undefined;
 
 	function progress(signal: string, ev?: AgentEvent): void {
 		s.lastAt = Date.now();
 		last = signal;
-		if (ev?.type === "turn_start") open.clear();
-		else if (ev?.type === "activity" && ev.row.type === "tool_call")
-			open.set(ev.row.call_id ?? `#${++openSeq}`, { tool: ev.row.tool, shape: callShape(ev.row.tool, ev.row.args), until: ownDeadline(ev.row.args, Date.now()) });
-		else if (ev?.type === "activity" && ev.row.type === "tool_result") {
+		if (ev?.type === "turn_start") {
+			open.clear();
+			asyncUntil = undefined;
+			sawAsync = false;
+		} else if (ev?.type === "activity" && ev.row.type === "tool_call") {
+			const until = ownDeadline(ev.row.args, Date.now());
+			open.set(ev.row.call_id ?? `#${++openSeq}`, { tool: ev.row.tool, shape: callShape(ev.row.tool, ev.row.args), until });
+			if (ev.row.tool === "schedule" && until !== undefined) asyncUntil = Math.max(asyncUntil ?? 0, until);
+			if (ASYNC_WAIT_TOOL.test(ev.row.tool ?? "")) sawAsync = true;
+		} else if (ev?.type === "activity" && ev.row.type === "tool_result") {
 			const id = ev.row.call_id ?? [...open].reverse().find(([, c]) => c.tool === ev.row.tool)?.[0];
 			if (id !== undefined) open.delete(id);
 		}
@@ -408,6 +418,8 @@ export function createStuckWatch(o: StuckWatchOpts) {
 		clearInterval(timer);
 		timer = undefined;
 		s.abortedAt = undefined;
+		asyncUntil = undefined;
+		sawAsync = false;
 		size = cpu = undefined;
 	}
 	/** A turn opens: sampling starts. */
@@ -493,13 +505,16 @@ export function createStuckWatch(o: StuckWatchOpts) {
 		const call = [...open.values()].at(-1);
 		return call !== undefined && (WAIT_TOOL.test(call.tool ?? "") || WAIT_CELL.test(call.shape));
 	}
-	/** The open call is still inside the timeout it set itself (a quiet poll), workers or not. */
+	/** The open call is still inside the timeout it set itself (a quiet poll or an async `schedule` timer), workers or not. */
 	function inOwnTimeout(): boolean {
+		const now = Date.now();
+		if (asyncUntil !== undefined && now < asyncUntil) return true;
 		const until = [...open.values()].at(-1)?.until;
-		return until !== undefined && Date.now() < until;
+		return until !== undefined && now < until;
 	}
+	const hasOpenTool = (): boolean => open.size > 0;
 	/** What the last abort found: the open tool call's shape and the minutes of silence; kept until the next turn starts. */
-	return { progress, begin, end, reset: stop, tick, waiting, inOwnTimeout, info: (): StuckInfo | undefined => info };
+	return { progress, begin, end, reset: stop, tick, waiting, inOwnTimeout, hasOpenTool, sawAsync: (): boolean => sawAsync, info: (): StuckInfo | undefined => info };
 }
 
 export type OrchStuckHost = {
@@ -508,6 +523,8 @@ export type OrchStuckHost = {
 	sessionFile: () => string | undefined;
 	working: () => boolean;
 	busy: () => boolean;
+	/** Runtime uses non-blocking async subagent/bg waits (agy), so idle-of-tools with live workers is a legitimate wait. */
+	asyncWait?: () => boolean;
 	/** Mark the turn failed (its request stays open) and abort the process. */
 	abort: () => void;
 	/** Restart the process, a diagnostic snapshot first (orchestrator.ts restart). */
@@ -534,7 +551,7 @@ export function orchStuck(h: OrchStuckHost) {
 		key: h.key,
 		pid: h.pid,
 		sessionFile: h.sessionFile,
-		exempt: () => !h.working() || (h.busy() && watch.waiting()) || watch.inOwnTimeout() || guard(),
+		exempt: () => !h.working() || (h.busy() && (watch.waiting() || (!watch.hasOpenTool() && (Boolean(h.asyncWait?.()) || watch.sawAsync())))) || watch.inOwnTimeout() || guard(),
 		abort: h.abort,
 		restart: why => stuckRestart(`stuck turn: ${why}`),
 		stuck: minutes => onStuck(minutes),

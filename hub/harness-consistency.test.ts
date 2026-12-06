@@ -31,12 +31,12 @@ test("on agy, contextView, convKindModel(QUICK), pickReplyModel, and replyModelC
 	setModelsReader(() => agyModels);
 
 	const ctx = contextView();
-	expect(ctx.processes[0]!.model).toBe("agy/gemini-4-neon-high");
+	expect(ctx.processes[0]!.model).toBe("agy/gemini-4-neon-medium");
 	expect(ctx.models.map(m => m.model)).toEqual(["agy/gemini-4-neon"]);
 	expect(ctx.limits.applies).toContain("Antigravity");
 
-	expect(convKindModel("/tmp", QUICK)).toBe("agy/gemini-4-neon:high");
-	expect(pickReplyModel({ models: { mail: "anthropic/claude-sonnet-5-5:high" } }, "mail")).toBe("agy/gemini-4-neon:high");
+	expect(convKindModel("/tmp", QUICK)).toBe("agy/gemini-4-neon:medium");
+	expect(pickReplyModel({ models: { mail: "anthropic/claude-sonnet-5-5:high" } }, "mail")).toBe("agy/gemini-4-neon:medium");
 
 	const choices = replyModelChoices(agyModels);
 	expect(choices.options).toContain("agy/gemini-4-neon:xhigh");
@@ -56,7 +56,7 @@ test("modelsView workers note uses active runtime worker default", async () => {
 	cfg.lanes = { runtime: "agy" };
 	setModelsReader(() => [{ selector: "agy/gemini-4-neon", name: "Gemini 4 Neon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"] }]);
 	const mv = await modelsView();
-	expect(mv.notes.workers).toContain("agy/gemini-4-neon:high");
+	expect(mv.notes.workers).toContain("agy/gemini-4-neon:medium");
 });
 
 test("POST /api/orchestrator/resume with a conversation target resumes that conversation session instead of main", async () => {

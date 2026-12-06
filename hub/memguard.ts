@@ -10,7 +10,7 @@ import { lanesMaxRssGb, log } from "./config.ts";
 import { msg } from "./i18n.ts";
 import { lanes, restartLane } from "./lanes.ts";
 import { laneLive, runningNames } from "./lanehold.ts";
-import { orch, orchestratorPid, restart as restartOrchestrator } from "./orchestrator.ts";
+import { main, orch, orchestratorPid, type Orchestrator } from "./orchestrator.ts";
 import { convs } from "./convsessions.ts";
 import { trackTimer } from "./shutdown.ts";
 
@@ -39,13 +39,19 @@ async function rssOf(pids: number[]): Promise<Map<number, number>> {
 
 type Agent = { key: string; pid: number; busy: boolean; restart: (note: string) => Promise<void> | void; held?: () => string[] };
 
+const heldWorkers = (o: Pick<Orchestrator, "liveWorkers" | "ompWorkers">): string[] => {
+	if (o.liveWorkers() <= 0) return [];
+	const names = o.ompWorkers().filter(s => s.status === "running").map(s => s.description ?? s.agent ?? s.name ?? s.id);
+	return names.length ? names : ["async worker"];
+};
+
 function agents(): Agent[] {
 	const list: Agent[] = [];
 	const op = orchestratorPid();
-	if (op && orch.status !== "rate-limited") list.push({ key: "orchestrator", pid: op, busy: orch.status === "working", restart: note => restartOrchestrator(`memory guard: ${note}`) });
+	if (op && orch.status !== "rate-limited") list.push({ key: "orchestrator", pid: op, busy: orch.status === "working", restart: note => main.restartSafe(`memory guard: ${note}`), held: () => heldWorkers(main) });
 	for (const c of convs.conversations()) {
 		const pid = c.o.orchestratorPid();
-		if (pid && c.o.orch.status !== "rate-limited") list.push({ key: `conv:${c.key}`, pid, busy: c.o.orch.status === "working", restart: note => c.o.restart(`memory guard: ${note}`) });
+		if (pid && c.o.orch.status !== "rate-limited") list.push({ key: `conv:${c.key}`, pid, busy: c.o.orch.status === "working", restart: note => c.o.restartSafe(`memory guard: ${note}`), held: () => heldWorkers(c.o) });
 	}
 	for (const lane of lanes.values()) {
 		if (!lane.proc || lane.status === "rate-limited") continue;

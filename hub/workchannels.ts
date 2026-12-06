@@ -200,6 +200,21 @@ export function channelContext(channel?: string): string {
 	].filter(Boolean).join(" ");
 }
 
-export function setupsSummary(): string {
-	return setups.length ? setups.map(s => `- #${s.name} (ch:${s.channel}): ${s.purpose}${s.standing ? ` | standing: ${standingLive(s) ? `${s.standing} (${s.scope ?? "no limit set"})` : "ended"}` : ""} | logins: ${s.logins.join(", ") || "none"} | monitors: ${s.monitors.length}`).join("\n") : "(none)";
+const SETUP_PURPOSE_MAX = 120;
+const SETUPS_SUMMARY_MAX = 2500;
+const trimPurpose = (p: string): string => {
+	const t = p.replace(/\s+/g, " ").trim();
+	return t.length > SETUP_PURPOSE_MAX ? `${t.slice(0, SETUP_PURPOSE_MAX)}…` : t;
+};
+
+export function setupsSummary(max = SETUPS_SUMMARY_MAX): string {
+	if (!setups.length) return "(none)";
+	const text = setups
+		.map(s => `- #${s.name} (ch:${s.channel}): ${trimPurpose(s.purpose)}${s.standing ? ` | standing: ${standingLive(s) ? `${s.standing} (${s.scope ?? "no limit set"})` : "ended"}` : ""} | logins: ${s.logins.join(", ") || "none"} | monitors: ${s.monitors.length}`)
+		.join("\n");
+	if (text.length <= max) return text;
+	const note = "\n[... cut; use dotz_channel list]";
+	const cut = text.slice(0, Math.max(0, max - note.length));
+	const nl = cut.lastIndexOf("\n");
+	return `${nl > 0 ? cut.slice(0, nl) : cut}${note}`;
 }

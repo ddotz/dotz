@@ -220,25 +220,23 @@ export const AGY_IDLE_ROTATE_TOKENS = 80_000;
 export const rotateTokensFor = (runtimeId: string): number => cfg.orchestrator?.rotate_tokens ?? (runtimeId === "agy" ? AGY_ROTATE_TOKENS : DEFAULTS.rotate_tokens);
 // Defaults of the config.json keys the 구성 view shows and edits: the module that reads each key and the view (hub/harness.ts)
 // take them from here, so the screen never shows a value the gateway does not use (owner 2026-10-21: per-install values).
-// coalesce_ms 2 s (was 4 s): over 14 days (2026-11-06, 900 owner messages) 0.1% were followed within 2 s, 1.4% within 5 s, 4.3%
-// within 10 s, so a longer first wait would delay nearly every lone message for nothing.
+// coalesce_ms 400 ms (was 2 s): catches rapid multi-paste splits while cutting 1.6 s of dead-air off single messages;
+// messages arriving after the turn starts are steered in natively.
 export const DEFAULTS = {
 	rotate_tokens: 400_000, nightly_fresh: true, effort_learn: true, nightly_at: "04:30", nightly_compact_at: 400_000, keep_recent: 40_000, rotate_mb: 50, max_rss_gb: 8, idle_stop_min: 20, worker_idle_min: 5,
 	conv_idle_stop_min: 20,
 	orch_keep_recent: 10_000, // orchestrator.keep_recent, in the runtime's own estimate (4 characters per token): 10000 keeps about 40,000 characters of recent conversation at a compaction
-	coalesce_ms: 2000, restart_cap_min: 90, stuck_turn_min: 15, reflect_at: "04:40", day_note_at: "04:36", token_audit_at: "04:30", doctor_at: "auto", doctor_mode: "fix", update_at: "04:20", zele_poll_sec: 120, zele_brief_hour: 8, outlang_timeout_s: 30, web_port: 7420,
+	coalesce_ms: 400, restart_cap_min: 90, stuck_turn_min: 15, reflect_at: "04:40", day_note_at: "04:36", token_audit_at: "04:30", doctor_at: "auto", doctor_mode: "fix", update_at: "04:20", zele_poll_sec: 120, zele_brief_hour: 8, outlang_timeout_s: 30, web_port: 7420,
 } as const;
 // The web server listens only here; the tailnet reaches it through `tailscale serve` (web.tailscale_https_port).
 export const HOST = "127.0.0.1";
 // Messages of one channel merge for at most this long after the first (hub/main.ts intake).
 export const COALESCE_MAX_MS = 20_000;
 // The owner is mid-burst when the message comes at most BURST_GAP_MS after the previous one in that conversation and that one is
-// still unanswered, or when a burst is already gathering: 10% of messages (73 of 722 web, Discord and terminal messages), and the
-// earlier message is still being worked on then, so the wait costs little. Their next message came within 8 s in 7%, 10 s in 8%,
-// 12 s in 14%, 15 s in 18%, 30 s in 33%: 12 s holds the 3-12 s gaps without holding a message for half a minute, and what escapes
-// the window is gathered behind the turn (hub/promptburst.ts).
+// still unanswered, or when a burst is already gathering. BURST_WAIT_MS 3 s (was 12 s): merges rapid follow-ups without 9 s dead-air,
+// while late follow-ups are steered cleanly into the active turn (hub/promptburst.ts).
 export const BURST_GAP_MS = 30_000;
-export const BURST_WAIT_MS = 12_000;
+export const BURST_WAIT_MS = 3_000;
 export const ACCOUNT_HISTORY_DAYS = 3;
 export const accountHistoryDays = () => positive(cfg.accounts?.history_days, ACCOUNT_HISTORY_DAYS);
 export const lanesCompactAt = () => positive(cfg.lanes?.compact_at, LANES_COMPACT_AT);

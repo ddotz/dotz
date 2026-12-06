@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cfg } from "./config.ts";
-import { convWorkers, createConvSessions, type BgWork, type Conv, type ConvDeps, type Prompts } from "./convsessions.ts";
+import { convWorkers, createConvSessions, scopeText, type BgWork, type Conv, type ConvDeps, type Prompts } from "./convsessions.ts";
 import type { HubEvent } from "./events.ts";
 import { createPrompts } from "./prompts.ts";
 import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
@@ -346,6 +346,14 @@ test("a prompt that names no target goes to the conversation session's own conve
 	registry.deliverTo(MAIN, "hello", undefined);
 	expect(delivered.at(-1)).toEqual({ key: MAIN, text: "hello", target: undefined });
 	expect(log).toHaveLength(1);
+});
+
+test("scopeText instructs scoped conversation sessions to answer directly without calling dotz_send to worklog or main", () => {
+	const text = scopeText({ key: "ch:proj", primary: "ch:proj", aliases: [], name: "Project", createdAt: "2026-12-01T00:00:00Z" });
+	expect(text).toContain("Answer directly");
+	expect(text).toContain("dotz_send");
+	expect(text).toContain("worklog");
+	expect(text).toContain("dotz_conv send main");
 });
 
 test("an omp session with a running subagent or a pending async wake is never parked or resumed over; with neither it is", () => {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { cfg } from "../config.ts";
@@ -43,7 +43,7 @@ test("every agy process without the coding harness starts on ~/.gemini with the 
 			const launch = agyLaunch(o);
 			const { DOTZ_DIR: explicitDir, ...oEnvNoDir } = o.env;
 			const expectedDataDir = explicitDir ?? inheritedDir;
-			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions"]);
+			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false"]);
 			expect(launch.env.DOTZ_DIR).toBeUndefined();
 			expect(launch.env).toEqual({ ...gateway, ...oEnvNoDir, ...(expectedDataDir ? { DOTZ_AGY_DATA_DIR: expectedDataDir } : {}), DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" });
 			const mcpEnv = Object.fromEntries((mcpServers(o)[0]!.env as { name: string; value: string }[]).map(e => [e.name, e.value]));
@@ -69,7 +69,7 @@ test("a coding lane runs on <lane dir>/agy holding only dotz's deny plugin and t
 	const launch = agyLaunch(o);
 	const gem = join(o.lane!.dir, "agy");
 	expect(launch.geminiDir).toBe(gem);
-	expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--gemini-dir", gem]);
+	expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--gemini-dir", gem]);
 	expect(launch.cmd[0]).toBe(plain.cmd[0]);
 	expect(launch.env.PATH!.split(":")[0]).toBe(dirname(process.execPath));
 	expect(launch.env.DOTZ_DIR).toBeUndefined();
@@ -83,7 +83,7 @@ test("a coding lane runs on <lane dir>/agy holding only dotz's deny plugin and t
 	expect(readdirSync(plugins).sort()).toEqual(["dotz", "dotz-core"]);
 	expect(readdirSync(join(plugins, "dotz")).sort()).toEqual(["hooks.json", "plugin.json"]);
 	const h = join(plugins, "dotz-core");
-	expect(readdirSync(h).sort()).toEqual(["hooks.json", "plugin.json", "rules"]);
+	expect(readdirSync(h).sort()).toEqual([".dotz-fingerprint", "hooks.json", "plugin.json", "rules"]);
 	expect(JSON.parse(readFileSync(join(h, "plugin.json"), "utf8")).name).toBe("dotz-core");
 	expect(existsSync(join(h, "skills"))).toBe(false);
 	expect(existsSync(join(h, "agents"))).toBe(false);
@@ -199,7 +199,7 @@ test("a resumed conversation keeps the folder it was born in: a lane's own folde
 
 	agyLaunch(o);
 	const assistant = agyLaunch({ ...o, codingHarness: undefined, resume: transcript(own) });
-	expect(assistant.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--gemini-dir", own]);
+	expect(assistant.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--gemini-dir", own]);
 	expect(readdirSync(join(own, "config", "plugins"))).toEqual(["dotz"]);
 	expect(assistant.env.PATH).toBe(process.env.PATH);
 });
@@ -219,7 +219,7 @@ test("a resumed conversation born outside the dotz data dir is the owner's, what
 		for (const folder of [owner, alias]) {
 			rmSync(legacyPlugin, { recursive: true, force: true });
 			const launch = agyLaunch({ ...o, resume: transcript(folder) });
-			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions"]);
+			expect(launch.cmd.slice(1)).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false"]);
 			expect(launch.geminiDir).toBeUndefined();
 			expect(readdirSync(join(owner, "config", "plugins"))).toEqual([HARNESS_PLUGIN]);
 			expect(readFileSync(join(ownPlugin, "plugin.json"), "utf8")).toBe("{}");
@@ -298,7 +298,7 @@ test("a coding lane started through the adapter runs agy on its folder and keeps
 	const own = join(o.lane!.dir, "agy");
 	expect(ref).toBe(transcript(own, "s-1"));
 	const argv = readFileSync(log, "utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)).find(m => m.method === "argv").params.argv;
-	expect(argv).toEqual(["acp", "--dangerously-skip-permissions", "--gemini-dir", own]);
+	expect(argv).toEqual(["acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--gemini-dir", own]);
 });
 
 function fakeAgy(onSend: (geminiDir: string, id: string) => void): RuntimeAdapter {
@@ -464,5 +464,42 @@ test("installPlugin and agyLaunch refuse to overwrite ~/.gemini/config/plugins/d
 	} finally {
 		if (prev === undefined) delete process.env.DOTZ_AGY_PLUGIN_DIR;
 		else process.env.DOTZ_AGY_PLUGIN_DIR = prev;
+	}
+});
+
+test("installHarnessPlugin caches by .dotz-fingerprint and rebuilds only when payload inputs change", () => {
+	const root = mkdtempSync(join(tmpdir(), "agy-fp-cache-"));
+	try {
+		const payload = join(root, "payload");
+		for (const [f, text] of Object.entries({
+			"extensions/done-gate.ts": "",
+			"harness/gate/bootstrap.ts": "",
+			"adapters/agy/plugin.json": '{"name":"dotz-core","version":"1.0.0"}',
+			"adapters/agy/hooks.json": '{"dotz-core":{"SessionStart":[{"type":"command","command":"bun ./hooks/session-start.ts"}]}}',
+			"AGENTS.md": "# Agents v1\n",
+		})) {
+			mkdirSync(dirname(join(payload, f)), { recursive: true });
+			writeFileSync(join(payload, f), text);
+		}
+		const gem = join(root, "gem");
+		installHarnessPlugin(payload, gem);
+		const pluginDir = join(gem, "config", "plugins", HARNESS_PLUGIN);
+		const manifestPath = join(pluginDir, "plugin.json");
+		const marker = join(pluginDir, ".keep-marker");
+		writeFileSync(marker, "untouched");
+		const inoBefore = statSync(manifestPath).ino;
+
+		// Identical inputs skip rmSync + rewrite (marker and inode survive).
+		installHarnessPlugin(payload, gem);
+		expect(existsSync(marker)).toBe(true);
+		expect(statSync(manifestPath).ino).toBe(inoBefore);
+
+		// Changing AGENTS.md invalidates the fingerprint and rebuilds the directory cleanly.
+		writeFileSync(join(payload, "AGENTS.md"), "# Agents v2\n");
+		installHarnessPlugin(payload, gem);
+		expect(existsSync(marker)).toBe(false);
+		expect(readFileSync(join(pluginDir, "rules", "AGENTS.md"), "utf8")).toContain("Agents v2");
+	} finally {
+		rmSync(root, { recursive: true, force: true });
 	}
 });

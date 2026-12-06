@@ -18,6 +18,7 @@ type TrackedBgTask = {
 	lastMtime: number;
 	deadlineAt?: number;
 	lastCpu?: number;
+	cpuSampledAt?: number;
 	command?: string;
 };
 
@@ -116,6 +117,7 @@ export function createBgTaskGuard(deps: BgTaskGuardDeps) {
 					entry.lastMtime = st.mtimeMs;
 					entry.lastActivityAt = t;
 					entry.lastCpu = undefined;
+					entry.cpuSampledAt = undefined;
 					continue;
 				}
 				const silentSince = entry.deadlineAt !== undefined ? Math.max(entry.lastActivityAt, entry.deadlineAt) : entry.lastActivityAt;
@@ -124,20 +126,25 @@ export function createBgTaskGuard(deps: BgTaskGuardDeps) {
 				if (silentMs < threshold) {
 					if (useCpu && entry.lastCpu === undefined && silentMs >= Math.floor(threshold / 2)) {
 						const cpu = await readCpu();
-						if (cpu !== undefined) entry.lastCpu = cpu;
+						if (cpu !== undefined) {
+							entry.lastCpu = cpu;
+							entry.cpuSampledAt = t;
+						}
 					}
 					continue;
 				}
 				if (useCpu) {
+					if (entry.lastCpu !== undefined && entry.cpuSampledAt !== undefined && t - entry.cpuSampledAt < CPU_SAMPLE_MIN_MS) continue;
 					const cpu = await readCpu();
 					if (cpu !== undefined) {
-						if (entry.lastCpu === undefined) {
+						if (entry.lastCpu === undefined || entry.cpuSampledAt === undefined) {
 							entry.lastCpu = cpu;
-							entry.lastActivityAt = t - Math.floor(threshold / 2);
+							entry.cpuSampledAt = t;
 							continue;
 						}
 						if (cpu - entry.lastCpu >= CPU_GROWTH_S) {
 							entry.lastCpu = cpu;
+							entry.cpuSampledAt = t;
 							entry.lastActivityAt = t;
 							continue;
 						}

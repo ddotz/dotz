@@ -345,3 +345,49 @@ test("stalled bg task with no pending final text steers session to kill it, and 
 	expect(run2.proc.awaitingAsync?.()).toBe(true);
 	expect(received(run2.log).some(m => m.method === "session/cancel")).toBe(false);
 });
+
+test("createBgTaskGuard measures CPU growth over actual elapsed seconds since cpuSampledAt, never over a 1-3s tick after deadlineAt", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-bg-cpu-elapsed-"));
+	const tx = join(dir, ".system_generated", "logs", "transcript.jsonl");
+	const tasksDir = join(dir, ".system_generated", "tasks");
+	mkdirSync(dirname(tx), { recursive: true });
+	mkdirSync(tasksDir, { recursive: true });
+	writeFileSync(tx, "");
+	writeFileSync(join(tasksDir, "task-cpu.log"), "running\n");
+
+	let t = 1_000_000;
+	const cpuSamples = [10, 12.5, 12.6];
+	const stalled: string[][] = [];
+	const guard = createBgTaskGuard({
+		transcriptFile: () => tx,
+		pid: () => 4242,
+		now: () => t,
+		stallMs: () => 60_000,
+		sampleCpu: async () => cpuSamples.shift(),
+		onStalled: list => stalled.push(list.map(x => x.id)),
+	});
+	guard.sync(new Set(["s/task-cpu"]), new Map([["s/task-cpu", { command: "long-job", timeoutMs: 120_000 }]]));
+
+	// First check right past deadlineAt + stallMs: takes baseline sample (10) and must NOT stall yet.
+	t += 180_000;
+	await guard.check();
+	expect(stalled).toEqual([]);
+	expect(cpuSamples).toHaveLength(2);
+
+	// 3s later: elapsed since cpuSampledAt is < CPU_SAMPLE_MIN_MS (10s) -> must NOT sample or false-stall.
+	t += 3_000;
+	await guard.check();
+	expect(stalled).toEqual([]);
+	expect(cpuSamples).toHaveLength(2);
+
+	// 10s after baseline sample: reads 12.5 (delta 2.5s >= 2s) -> stays alive and resets lastActivityAt.
+	t += 7_000;
+	await guard.check();
+	expect(stalled).toEqual([]);
+	expect(cpuSamples).toHaveLength(1);
+
+	// Another 60s of silence with no CPU growth (12.6 - 12.5 < 2s) -> stalls.
+	t += 60_000;
+	await guard.check();
+	expect(stalled).toEqual([["s/task-cpu"]]);
+});

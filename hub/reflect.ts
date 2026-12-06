@@ -15,6 +15,8 @@ import { msg, withReplyLine } from "./i18n.ts";
 import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 import { LESSONS_MAX_BYTES } from "./prompt-budget.ts";
 import { OWNER_CAP, OWNER_CORE_CAP, splitOwnerTiers } from "./recall-parts.ts";
+import { defaultForRole } from "./role-defaults.ts";
+import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { trackTimer } from "./shutdown.ts";
 import { listSchedules, type Schedule, scheduleKind } from "./schedule.ts";
 import { runLimited } from "./run-limited.ts";
@@ -520,13 +522,21 @@ export type EphemeralOpts = {
 	onDone?: () => void;
 	log?: (line: string) => void;
 	timeoutMs?: number;
+	model?: () => string | undefined;
 };
+
+const EPHEMERAL_SLEEP_GAP_FACTOR = 3;
+const activeEphemerals = new Set<{ key: string }>();
+
+/** Active ephemeral sessions (`reflect`, `doctor-fix`) that a gateway restart waits for. */
+export const activeEphemeralKeys = (): string[] => [...activeEphemerals].map(e => `ephemeral:${e.key}`);
 
 /** Runs a background gateway task (`reflect`, `doctor-fix`) in an isolated fresh session (never `main`) and disposes it once the turn ends. */
 export function runEphemeral(opts: EphemeralOpts): EphemeralRun {
 	const writeLog = opts.log ?? log;
 	const dir = join(opts.dataDir ?? DATA_DIR, "ephemeral", `${opts.key}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
 	mkdirSync(dir, { recursive: true });
+	const model = opts.model ?? (() => (runtimeIdOf("orchestrator") === "agy" ? defaultForRole("reply", "orchestrator") : undefined));
 	const o = opts.make({
 		key: opts.key,
 		stateFile: join(dir, "state.json"),
@@ -534,15 +544,20 @@ export function runEphemeral(opts: EphemeralOpts): EphemeralRun {
 		keepalive: false,
 		asks: false,
 		joinFirst: true,
+		model,
 		seed: () => "",
 	});
+	const activeToken = { key: opts.key };
+	activeEphemerals.add(activeToken);
 	let disposed = false, started = false, sawLater = false;
 	const { promise: done, resolve } = Promise.withResolvers<void>();
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	let timer: ReturnType<typeof setInterval> | undefined;
 	const dispose = (why: string) => {
 		if (disposed) return;
 		disposed = true;
-		clearTimeout(timer);
+		activeEphemerals.delete(activeToken);
+		clearInterval(timer);
+		timer = undefined;
 		o.stop();
 		try {
 			rmSync(dir, { recursive: true, force: true });
@@ -553,7 +568,17 @@ export function runEphemeral(opts: EphemeralOpts): EphemeralRun {
 		opts.onDone?.();
 		resolve();
 	};
-	timer = setTimeout(() => dispose("timeout"), opts.timeoutMs ?? 30 * 60_000);
+	const timeoutMs = opts.timeoutMs ?? 30 * 60_000;
+	const stepMs = Math.min(60_000, Math.max(250, Math.floor(timeoutMs / 4)));
+	let awakeMs = 0;
+	let lastTick = Date.now();
+	timer = setInterval(() => {
+		const t = Date.now();
+		const delta = Math.max(0, t - lastTick);
+		lastTick = t;
+		if (delta <= EPHEMERAL_SLEEP_GAP_FACTOR * stepMs) awakeMs += delta;
+		if (awakeMs >= timeoutMs) dispose("timeout");
+	}, stepMs);
 	timer.unref?.();
 	o.setAnswerHandlers(
 		() => {

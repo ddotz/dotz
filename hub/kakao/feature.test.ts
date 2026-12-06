@@ -1,4 +1,4 @@
-// The shipped KakaoTalk feature is off by default: one setup line in the orchestrator prompt (its long setup is read from feature.md),
+// The shipped KakaoTalk feature is off by default: one inline setup line in the orchestrator prompt,
 // no body, no active deny lines. A personal copy with `enabled: true` (what setup writes) turns the on-demand line and the send guards on.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,13 +9,14 @@ import { blockedByFeatures, featurePrompt, loadFeatureDirs } from "../featuredir
 const REPO = join(import.meta.dir, "..", "..");
 const SHIPPED = join(REPO, "features", "kakao", "feature.md");
 
-test("shipped kakao feature is off: a setup line for the orchestrator only, guards inactive", () => {
+test("shipped kakao feature is off: an inline setup line for the orchestrator only, guards inactive", () => {
 	const data = mkdtempSync(join(tmpdir(), "kk-feat-"));
 	const f = loadFeatureDirs(data).features.find(x => x.id === "kakao")!;
 	expect(f.enabled).toBe(false);
 	expect(f.deny.length).toBeGreaterThanOrEqual(2);
 	const orch = featurePrompt(data, "orchestrator");
-	expect(orch).toContain(SHIPPED);
+	expect(orch).toContain(`${REPO}/hub/kakao/cli.ts setup`);
+	expect(orch).not.toContain(`the setup line of ${SHIPPED}`);
 	expect(orch).not.toContain("{repo}");
 	expect(orch).not.toContain("kakao chat=<id>");
 	expect(featurePrompt(data, "lanes")).not.toContain("카톡");

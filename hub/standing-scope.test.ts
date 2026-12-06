@@ -139,3 +139,25 @@ test("a setup that drops the standing ends it quietly: the owner already read th
 	expect(standingTerm(setupOf())).toBeUndefined();
 	expect(lapsedNow()).toEqual([]);
 });
+
+test("setupsSummary truncates long purposes at 120 chars and caps total output at 2500 chars", () => {
+	const extras: string[] = [];
+	try {
+		const longPurpose = `${"P".repeat(150)} TAIL-MUST-BE-CUT`;
+		setupChannel({ channel: `ch:${CH}`, purpose: longPurpose }, "긴-목적", "");
+		const single = setupsSummary();
+		expect(single).toContain(`${"P".repeat(120)}…`);
+		expect(single).not.toContain("TAIL-MUST-BE-CUT");
+
+		for (let i = 0; i < 25; i++) {
+			const id = `150000000000799${String(i).padStart(4, "0")}`;
+			extras.push(id);
+			setupChannel({ channel: `ch:${id}`, purpose: `Project ${i} ${"x".repeat(110)}` }, `proj-${i}`, "");
+		}
+		const capped = setupsSummary();
+		expect(capped.length).toBeLessThanOrEqual(2500);
+		expect(capped).toContain("[... cut; use dotz_channel list]");
+	} finally {
+		for (const id of extras) clearChannel(id);
+	}
+});

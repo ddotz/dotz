@@ -447,7 +447,7 @@ export async function sendWeb(s: WebSend): Promise<void> {
 }
 
 // Web messages queued while their target works (see queue.ts) go out when that target is idle again: oldest first, as
-// one message through the normal path (main: intake, which merges messages of one burst into one turn; lane: one prompt).
+// one message delivered immediately without re-entering the coalesce timer (main: merged into one burst and flushed; lane: one prompt).
 export const QUEUE_SWEEP_MS = 5000;
 const queueFailed = new Map<string, string>();
 export function flushQueue(target: string): void {
@@ -474,11 +474,21 @@ export function flushQueue(target: string): void {
 			}
 			livestatus.begin(target, target, true);
 		} else {
+			let b = bursts.get("web");
+			if (!b) {
+				b = { events: [], first: Date.now() };
+				bursts.set("web", b);
+			}
+			clearTimeout(b.timer);
 			for (const i of items) {
 				const event = { ts: now(), kind: "message", source: "web", channel: "web", author: i.author ?? "local", text: i.text, mid: i.id, ...(i.cid ? { cid: i.cid } : {}) };
 				emit("inbox", event);
-				intake(event, "web", i.id);
+				b.events.push(event);
+				b.replyTo = i.id;
+				lastOwner.set("web", i.id);
 			}
+			lastAsked.set("web", Date.now());
+			flush("web");
 		}
 		queueFailed.delete(target);
 	} catch (error) {

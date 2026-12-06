@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { cfg, DATA_DIR, OMP } from "./config.ts";
+import { dirname, join } from "node:path";
+import { cfg, DATA_DIR, IDENTITY_FILE, OMP } from "./config.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
 import { isTextEvent, LIMIT_ERROR, OMO_FLAGS, ompFlags, ompOverlay, runnerDeps } from "./model-runner.ts";
-import { callModel, languageMismatch, lookupModel, modelArgv, modelDeps, needsRewrite } from "./outlang.ts";
+import { callModel, languageMismatch, lookupModel, modelArgv, modelDeps, needsRewrite, tone } from "./outlang.ts";
 import { OMO } from "./runtime/omo-hosts.ts";
 import { clock, flush } from "./runtime/test-clock.ts";
 
@@ -179,7 +179,9 @@ test("agy one-shot call omits acp-only --gemini-dir, isolates cwd in tmpdir and 
 	expect(capturedArgv).not.toContain("--gemini_dir");
 	expect(capturedArgv).toContain("--output-format");
 	expect(capturedArgv).toContain("--disable-slash-commands");
+	expect(capturedArgv).toContain("--include-default-customizations=false");
 	expect(capturedArgv).toContain("-p");
+	expect(modelArgv("Translate", undefined, "agy")).toContain("--include-default-customizations=false");
 	expect(capturedCwd).toBe(join(tmpdir(), "dotz-oneshot"));
 	expect(capturedCwd).not.toBe(DATA_DIR);
 	expect(existsSync(capturedCwd!)).toBe(true);
@@ -193,4 +195,20 @@ test("lookupModel resolves to the lookup role (hydrogen:low on agy, sonnet on an
 	Reflect.set(cfg, "runtime", "omp");
 	expect(lookupModel()).toBe("anthropic/claude-sonnet-5-5:medium");
 	expect(lookupModel().toLowerCase()).not.toContain("haiku");
+});
+
+test("tone() caches IDENTITY.md by mtime/size and updates when the file changes", () => {
+	const had = existsSync(IDENTITY_FILE);
+	const prev = had ? readFileSync(IDENTITY_FILE, "utf8") : undefined;
+	mkdirSync(dirname(IDENTITY_FILE), { recursive: true });
+	try {
+		writeFileSync(IDENTITY_FILE, "- Tone: calm and concise\n");
+		expect(tone()).toBe("calm and concise");
+		expect(tone()).toBe("calm and concise");
+		writeFileSync(IDENTITY_FILE, "- Tone: direct, warm, and crisp\n");
+		expect(tone()).toBe("direct, warm, and crisp");
+	} finally {
+		if (prev === undefined) rmSync(IDENTITY_FILE, { force: true });
+		else writeFileSync(IDENTITY_FILE, prev);
+	}
 });

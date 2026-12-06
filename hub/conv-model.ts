@@ -10,10 +10,10 @@ export const isMailTarget = (t: string): boolean => /^mail:[a-z0-9._-]+$/.test(t
 
 /**
  * The selector the mail instance that owns conversation `key` (`mail:<key>`) set for its conversations, or undefined. The quick chat runs on
- * the active runtime's worker default and never follows main. Other kinds have none.
+ * the active runtime's lookup default and never follows main. Other kinds have none.
  */
 export function convKindModel(dataDir: string, key: string): string | undefined {
-	if (key === QUICK) return defaultForRole("worker", "orchestrator");
+	if (key === QUICK) return defaultForRole("lookup", "orchestrator");
 	if (!isMailTarget(key)) return undefined;
 	const own = kindModelOf(readAppsFile(dataDir)[instanceOf(appEntries(dataDir), "mail", key)]?.conv_model);
 	return own && selectorOf(own);

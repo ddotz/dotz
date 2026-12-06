@@ -18,8 +18,8 @@ const ANTHROPIC_DEFAULTS: Record<DefaultRole, string> = {
 };
 
 const AGY_DEFAULTS: Record<DefaultRole, string> = {
-	primary: "agy/gemini-4-neon:high",
-	worker: "agy/gemini-4-neon:high",
+	primary: "agy/gemini-4-neon:medium",
+	worker: "agy/gemini-4-neon:medium",
 	lookup: "agy/gemini-4-hydrogen:low",
 	reply: "agy/gemini-4-neon:medium",
 	outlang: "agy/gemini-4-hydrogen:low",
@@ -205,6 +205,7 @@ export const modelName = (selector: string): string => {
 export function agyCliModel(selector: string): string {
 	const [raw, thinking = ""] = selector.trim().split(":");
 	const id = (raw ?? "").replace(/^(?:agy|google)\//i, "");
-	if (!id || id.includes("/")) return "gemini-4-neon-high";
-	return /^(low|medium|high|xhigh|max)$/.test(thinking) && !/-(low|medium|high|xhigh|max)$/.test(id) ? `${id}-${thinking}` : id;
+	const validThinking = /^(low|medium|high|xhigh|max)$/.test(thinking);
+	if (!id || id.includes("/")) return validThinking ? `gemini-4-neon-${thinking}` : "gemini-4-neon-medium";
+	return validThinking && !/-(low|medium|high|xhigh|max)$/.test(id) ? `${id}-${thinking}` : id;
 }

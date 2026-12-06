@@ -87,7 +87,7 @@ test("on agy, targetView scopes models to agy and setModel accepts agy models, e
 		forgetProviderReads();
 		updateModels("orchestrator", { model: "anthropic/claude-opus-5-5", thinking: "medium" });
 		const tv = (await targetView("main")) as { runs_as?: string; models: { selector: string }[] };
-		expect(tv.runs_as).toBe("agy/gemini-4-neon-high");
+		expect(tv.runs_as).toBe("agy/gemini-4-neon-medium");
 		expect(tv.models.map(m => m.selector)).toEqual(["agy/gemini-4-neon", "agy/gemini-4-hydrogen", "agy/gemini-pro-orchestrator-neon"]);
 
 		const effOnly = await setModel("orchestrator", undefined, "xhigh");

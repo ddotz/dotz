@@ -142,6 +142,8 @@ export async function grantPermission(
 	if (o.key !== "automation" && o.key !== "files") {
 		toggled = await toggleApp(h, o.row, o.path ?? "");
 		tried.push(`toggle:${toggled}`);
+		// System Events cannot drive the switch (requires owner password/Touch ID or Accessibility): return immediately without Allow retries.
+		if (toggled === "refused") return { status: "needs-owner", tried, step: ownerStep(o.key, o.row, o.path ?? "", toggled) };
 	}
 	const tries = o.tries ?? 8;
 	for (let i = 0; i < tries; i++) {

@@ -12,7 +12,7 @@ import { modeFile, msg, withReplyLine } from "./i18n.ts";
 import type { OrchError } from "./orch-error.ts";
 import { LESSONS_MAX_BYTES } from "./prompt-budget.ts";
 import { quickMode } from "./quick-chat.ts";
-import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderState } from "./recall-parts.ts";
+import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderState, sessionRules } from "./recall-parts.ts";
 import type { RuntimeAdapter } from "./runtime/types.ts";
 import { setupsSummary } from "./workchannels.ts";
 
@@ -162,8 +162,10 @@ export function recallText(scope: string, ledger = "", light = false, modeInSyst
 		return t.length > max ? `${t.slice(0, max)}\n[... cut at ${max} characters; read ${p} for the rest]` : t;
 	};
 	const features = featurePrompt(DATA_DIR, "orchestrator", log);
+	const rulesBody = sessionRules(whole(paths.rules));
+	const rules = (rulesBody.length > 12000 ? `${rulesBody.slice(0, 12000)}\n[... cut at 12000 characters; read ${paths.rules} for the rest]` : rulesBody) + (features ? `\n\n${features}` : "");
 	const memory = [newestLines(whole(paths.owner), paths.owner), boundaryEntries(whole(paths.boundaries)), renderExtraMemory(join(DATA_DIR, "memory"))].filter(Boolean).join("\n\n");
-	const text = withReplyLine(msg().recall({ contract: modeInSystem ? undefined : modeContract(light), rules: file(paths.rules, 12000) + (features ? `\n\n${features}` : ""), lessons: file(paths.lessons, LESSONS_MAX_BYTES), memory, ...(light ? {} : { setups: setupsSummary(), state }) }) + (ledger ? `\n\n${ledger}` : "") + (scope ? `\n\n${scope}` : ""));
+	const text = withReplyLine(msg().recall({ contract: modeInSystem ? undefined : modeContract(light), rules, lessons: file(paths.lessons, LESSONS_MAX_BYTES), memory, ...(light ? {} : { setups: setupsSummary(), state }) }) + (ledger ? `\n\n${ledger}` : "") + (scope ? `\n\n${scope}` : ""));
 	const note = yesterdayNote();
 	return note ? `${text}\n${msg().dayNote.line(note)}` : text;
 }

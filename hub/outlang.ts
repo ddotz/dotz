@@ -1,5 +1,5 @@
 // config.json `output_language`: "rewrite" (default) | "off", or { mode, model, timeout_s }.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ompEnv, withoutApiKeys } from "./apikey-policy.ts";
@@ -110,12 +110,23 @@ export function needsRewrite(text: string, source?: string): boolean {
 	return languageMismatch(text, lang()) && !parseDraftApproval(text);
 }
 
+let toneCache: { file: string; mtimeMs: number; size: number; value?: string } | undefined;
 // The Tone line of IDENTITY.md ("- Tone: ..."), else identity.tone from config.json.
 export function tone(): string {
 	try {
-		const line = readFileSync(IDENTITY_FILE, "utf8").split("\n").find(l => /^\s*[-*]?\s*Tone\s*[:：]/i.test(l));
-		if (line) return line.replace(/^\s*[-*]?\s*Tone\s*[:：]\s*/i, "").trim().slice(0, 300);
-	} catch {}
+		const st = statSync(IDENTITY_FILE);
+		if (toneCache && toneCache.file === IDENTITY_FILE && toneCache.mtimeMs === st.mtimeMs && toneCache.size === st.size) {
+			if (toneCache.value !== undefined) return toneCache.value;
+		} else {
+			const line = readFileSync(IDENTITY_FILE, "utf8").split("\n").find(l => /^\s*[-*]?\s*Tone\s*[:：]/i.test(l));
+			const value = line ? line.replace(/^\s*[-*]?\s*Tone\s*[:：]\s*/i, "").trim().slice(0, 300) : undefined;
+			toneCache = { file: IDENTITY_FILE, mtimeMs: st.mtimeMs, size: st.size, value };
+			if (value !== undefined) return value;
+		}
+	} catch {
+		// missing or unreadable IDENTITY.md falls back to config.json identity.tone
+		toneCache = undefined;
+	}
 	return (cfg.identity?.tone ?? "").trim().slice(0, 300);
 }
 
@@ -170,7 +181,7 @@ const unshield = (t: string): string => t.replace(/@\u200B/g, "@").replace(/^(\s
  */
 export function modelArgv(system: string, selector: string | undefined, runtime: OneShot = oneShotRuntime()): string[] {
 	const { model, thinking = "off" } = selector ? splitThinking(selector) : { model: undefined };
-	if (runtime === "agy") return [agyBin(), "--output-format", "json", "--disable-slash-commands", "--model", agyCliModel(effectiveRoleModel(selector, "outlang", "orchestrator")), "--print-timeout", `${Math.max(1, Math.ceil(timeoutMs() / 1000))}s`, "-p", system];
+	if (runtime === "agy") return [agyBin(), "--output-format", "json", "--disable-slash-commands", "--include-default-customizations=false", "--model", agyCliModel(effectiveRoleModel(selector, "outlang", "orchestrator")), "--print-timeout", `${Math.max(1, Math.ceil(timeoutMs() / 1000))}s`, "-p", system];
 	if (runtime === "omp") return [OMP, "-p", "--mode", "json", ...ompFlags(), "--thinking", thinking, "--model", ompModel(model), "--system-prompt", system];
 	return [OMO, "-p", "--mode", "json", ...OMO_FLAGS, "--thinking", thinking, "--model", omoModel(model), "--system-prompt", system, "-"];
 }
@@ -229,7 +240,7 @@ const AGY_WARM_IDLE_MS = 180_000;
 type AgyRpcMsg = {
 	id?: number;
 	method?: string;
-	result?: { sessionId?: string };
+	result?: { sessionId?: string; models?: { currentModelId?: string } };
 	error?: { code?: number; message?: string };
 	params?: { update?: { sessionUpdate?: string; content?: { text?: string }; used?: number } };
 };
@@ -242,6 +253,7 @@ type AgyWarmWorker = {
 	busy: boolean;
 	closed: boolean;
 	seq: number;
+	currentModelId?: string;
 	idleTimer?: ReturnType<typeof setTimeout>;
 	onMsg?: (msg: AgyRpcMsg) => void;
 	onClose?: () => void;
@@ -352,6 +364,10 @@ async function callAgyAcpWarm(prompt: string, target: string, timeout: number, s
 			newId = ++w.seq;
 			w.send({ jsonrpc: "2.0", id: newId, method: "session/new", params: { cwd: w.dir, mcpServers: [] } });
 		};
+		const sendPrompt = () => {
+			promptId = ++w.seq;
+			w.send({ jsonrpc: "2.0", id: promptId, method: "session/prompt", params: { sessionId: sid, prompt: [{ type: "text", text: prompt }] } });
+		};
 		w.onClose = () => finish(false);
 		w.onMsg = msg => {
 			if (msg.error) {
@@ -364,11 +380,16 @@ async function callAgyAcpWarm(prompt: string, target: string, timeout: number, s
 				startSession();
 			} else if (msg.id === newId && msg.result?.sessionId) {
 				sid = msg.result.sessionId;
-				modelId = ++w.seq;
-				w.send({ jsonrpc: "2.0", id: modelId, method: "session/set_model", params: { sessionId: sid, modelId: target } });
-			} else if (msg.id === modelId) {
-				promptId = ++w.seq;
-				w.send({ jsonrpc: "2.0", id: promptId, method: "session/prompt", params: { sessionId: sid, prompt: [{ type: "text", text: prompt }] } });
+				w.currentModelId = typeof msg.result.models?.currentModelId === "string" ? msg.result.models.currentModelId : undefined;
+				if (w.currentModelId === target) {
+					sendPrompt();
+				} else {
+					modelId = ++w.seq;
+					w.send({ jsonrpc: "2.0", id: modelId, method: "session/set_model", params: { sessionId: sid, modelId: target } });
+				}
+			} else if (modelId && msg.id === modelId) {
+				w.currentModelId = target;
+				sendPrompt();
 			} else if (msg.method === "session/update") {
 				const u = msg.params?.update;
 				if (u?.sessionUpdate === "agent_message_chunk" && typeof u.content?.text === "string") {
@@ -420,7 +441,7 @@ async function callAgyOneShot(system: string, text: string, selector: string | u
 	const prompt = system ? `${system}\n\n${text}` : text;
 	const acp = await callAgyAcpWarm(prompt, target, timeout, started);
 	if (acp) return acp;
-	const argv = [agyBin(), "--output-format", "json", "--disable-slash-commands", "--model", target, "--print-timeout", `${Math.max(1, Math.ceil(timeout / 1000))}s`, "-p", prompt];
+	const argv = [agyBin(), "--output-format", "json", "--disable-slash-commands", "--include-default-customizations=false", "--model", target, "--print-timeout", `${Math.max(1, Math.ceil(timeout / 1000))}s`, "-p", prompt];
 	const env: Record<string, string | undefined> = { ...process.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
 	if (env.DOTZ_DIR) env.DOTZ_AGY_DATA_DIR = env.DOTZ_DIR;
 	delete env.DOTZ_DIR;

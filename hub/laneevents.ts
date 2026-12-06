@@ -1,12 +1,13 @@
 import { type Lane, portOf, pendingFile, setStatus, ownerNotes, persist, hooks } from "./lanestate.ts";
 import { type AgentProcess } from "./runtime/types.ts";
 import { emitEventActivity } from "./activity.ts";
-import { noteEvent, compactDue, requestCompact, flushCompact, requeueRefused, type Ctx } from "./context.ts";
+import { noteEvent, compactDue, requestCompact, flushCompact, requeueRefused, abandonCompact, type Ctx } from "./context.ts";
 import { rmSync } from "node:fs";
 import { handleError, laneRanOn, laneRecovered, settleRevert, settleChain } from "./lanefailover.ts";
 import { nextLastText, scheduleReport, REPORT_DEBOUNCE_MS, report } from "./lanereport.ts";
 import { compactAtFor, lanesCompactAt, log, now } from "./config.ts";
-import { COMPACTION_FAILED, laneStuck, recover } from "./lanerun.ts";
+import { COMPACTION_FAILED, armCompactDeadline, clearCompactDeadline, laneStuck, recover, rotateLaneSession } from "./lanerun.ts";
+import { laneLive as laneWorkersLive } from "./lanehold.ts";
 import { prompt } from "./laneprompt.ts";
 import { msg } from "./i18n.ts";
 import { revertWhy } from "./fallback.ts";
@@ -91,8 +92,19 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 						}
 					}
 				}
+				if (lane.timer && lane.unreported && lane.lastText) {
+					clearTimeout(lane.timer);
+					lane.timer = undefined;
+					report(lane, lane.lastText, lane.lastText.startsWith("[lane error]"));
+				} else {
+					clearTimeout(lane.timer);
+					lane.timer = undefined;
+				}
 				clearTimeout(lane.watchdog);
-				clearTimeout(lane.timer);
+				lane.watchdog = undefined;
+				lane.onBootstrapFlush = undefined;
+				clearCompactDeadline(lane);
+				if (lane.ctx.compaction.state === "compacting") abandonCompact(lane.ctx, "a new turn started before compaction finished");
 				clearTimeout(lane.transientTimer);
 				clearTimeout(lane.errorHold);
 				lane.failing = false;
@@ -172,8 +184,18 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					lane.proc?.refreshUsage();
 					// OmO lanes do not read lanes.compact_at (only the omp overlay does), so the hub compacts an idle lane at it, or at
 					// the running model's own point (config context.models, the 컨텍스트 screen), re-read here at every turn end.
-					if (compactDue(lane.ctx, compactAtFor(lane.activeModel || lane.model, lanesCompactAt()))) requestCompact(lane.ctx, portOf(lane));
-					else flushCompact(lane.ctx, portOf(lane));
+					const rotateOnly = runtimeFor("lane").caps.contextLimit === "rotate" || lane.runtime === "agy";
+					const at = compactAtFor(lane.activeModel || lane.model, lanesCompactAt());
+					if (rotateOnly) {
+						if (compactDue(lane.ctx, at) && portOf(lane).idle() && lane.startingOn !== lane.proc && !lane.restarting && !lane.revive) {
+							log(`lane ${lane.name} context ${lane.ctx.tokens} reached ${at} on rotate-only runtime; rotating to a fresh session`);
+							void rotateLaneSession(lane, `context ${lane.ctx.tokens} tokens`).catch(e => log(`lane ${lane.name} context rotation failed: ${(e as Error).message}`));
+						}
+					} else {
+						if (compactDue(lane.ctx, at)) requestCompact(lane.ctx, portOf(lane));
+						else flushCompact(lane.ctx, portOf(lane));
+						armCompactDeadline(lane);
+					}
 				}
 				if (lane.status === "idle") setTimeout(() => lane.status === "idle" && !hooks.turnEnd(lane) && hooks.idle(lane.name), REPORT_DEBOUNCE_MS + 100);
 				break;
@@ -192,8 +214,20 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				if (reached?.capped) lane.capped = reached;
 				break;
 			}
-			case "compaction":
+			case "compaction": {
+				clearCompactDeadline(lane);
 				if (ev.state === "error" && wasAborting && ev.requested) {
+					break;
+				}
+				const rotateOnly = runtimeFor("lane").caps.contextLimit === "rotate" || lane.runtime === "agy";
+				if (ev.state === "error" && rotateOnly) {
+					compactFailed.delete(lane.name);
+					if (lane.proc && !lane.restarting && !lane.revive && laneWorkersLive(lane) === 0) {
+						log(`lane ${lane.name} compaction failed on rotate-only runtime (${ev.error.slice(0, 120)}); rotating to a fresh session`);
+						void rotateLaneSession(lane, "compaction failed", wasWorking).catch(e => log(`lane ${lane.name} rotation after compaction failure failed: ${(e as Error).message}`));
+					} else if (lane.sessionFile) {
+						recover(lane, COMPACTION_FAILED, wasWorking);
+					}
 					break;
 				}
 				if (ev.state === "error" && requeueRefused(lane.ctx, ev.error)) {
@@ -201,17 +235,27 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					// The refusal's own retry is this failure's one retry: a failure of that retry restarts the lane.
 					compactFailed.set(lane.name, { working: wasWorking, before: lane.ctx.compaction });
 					flushCompact(lane.ctx, portOf(lane));
+					armCompactDeadline(lane);
 				} else if (ev.state === "error" && !compactFailed.has(lane.name)) {
 					compactFailed.set(lane.name, { working: wasWorking, before: lane.ctx.compaction });
 					lane.ctx.compaction = { state: "queued", at: now() };
 					log(`lane ${lane.name} compaction failed (${ev.error.slice(0, 120)}); retrying once at the next idle point`);
 					flushCompact(lane.ctx, portOf(lane));
+					armCompactDeadline(lane);
 				} else if (ev.state === "error") {
 					// The restart leaves the compaction state as it was before the first failure, not the retry it queued.
 					const first = compactFailed.get(lane.name);
 					compactFailed.delete(lane.name);
 					if (first) lane.ctx.compaction = first.before;
-					recover(lane, COMPACTION_FAILED, wasWorking || Boolean(first?.working));
+					const shouldContinue = wasWorking || Boolean(first?.working);
+					const at = compactAtFor(lane.activeModel || lane.model, lanesCompactAt());
+					const canRotate = runtimeFor("lane").caps.sessionTranscript && lane.ctx.tokens >= at && Boolean(lane.proc) && !lane.restarting && !lane.revive && laneWorkersLive(lane) === 0;
+					if (canRotate) {
+						log(`lane ${lane.name} compaction failed twice at ${lane.ctx.tokens} tokens (limit ${at}); rotating to a fresh session with handover`);
+						void rotateLaneSession(lane, COMPACTION_FAILED, shouldContinue).catch(e => log(`lane ${lane.name} rotation after repeated compaction failure failed: ${(e as Error).message}`));
+					} else {
+						recover(lane, COMPACTION_FAILED, shouldContinue);
+					}
 				} else {
 					compactFailed.delete(lane.name);
 					lane.ctx.tokens = 0;
@@ -229,6 +273,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					}
 				}
 				break;
+			}
 			case "fallback": {
 				log(`lane ${lane.name} model fallback${ev.worker ? " (task worker)" : ""}: ${ev.from} -> ${ev.to}${ev.reason ? ` (${ev.reason.replace(/\s+/g, " ").slice(0, 200)})` : ""}`);
 				let line = msg().modelFallback(ev.from, ev.to, ev.reason ? (/refusal/i.test(ev.reason) ? "refusal" : runtimeFor("lane").classifyError(ev.reason)) : undefined, ev.worker);

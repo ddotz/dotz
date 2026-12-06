@@ -4,10 +4,11 @@ import { log } from "../config.ts";
 import { cpuSeconds } from "../kept-procs.ts";
 import { readTailLines, readTailText } from "./agy-subagents.ts";
 
-export const AGY_FINAL_SILENT_MS = 60_000;
-export const AGY_FINAL_CANCEL_GRACE_MS = 10_000;
+export const AGY_FINAL_SILENT_MS = 15_000;
+export const AGY_FINAL_CANCEL_GRACE_MS = 4_000;
 const CPU_GROWTH_S = 2;
-const CPU_SAMPLE_MIN_MS = 10_000;
+const CPU_SAMPLE_MIN_MS = 6_000;
+const MAX_PROBE_RETRIES = 2;
 const FINAL_TAIL_BYTES = 65_536;
 const FINAL_LARGE_TAIL_BYTES = 524_288;
 const WAKE_MESSAGE_RE = /\[Message\][^\n]*\bsender=([^\s\n]+)/;
@@ -150,6 +151,7 @@ export function createFinalGuard(deps: FinalGuardDeps) {
 	let graceTimer: Timer | undefined;
 	let recovering = false;
 	let lastCpu: number | undefined;
+	let probeRetries = 0;
 	let lastAnswer: string | undefined;
 	let probing = false;
 	let seq = 0;
@@ -164,6 +166,7 @@ export function createFinalGuard(deps: FinalGuardDeps) {
 		clearTimeout(timer);
 		timer = undefined;
 		lastCpu = undefined;
+		probeRetries = 0;
 	};
 
 	const disarm = (): void => {
@@ -181,7 +184,10 @@ export function createFinalGuard(deps: FinalGuardDeps) {
 	};
 
 	const probeProcess = async (pid: number): Promise<{ cpu?: number; stopHook: boolean } | undefined> => {
-		if (deps.sampleCpu) return { cpu: await deps.sampleCpu(pid), stopHook: false };
+		if (deps.sampleCpu) {
+			const cpu = await deps.sampleCpu(pid);
+			return cpu === undefined ? undefined : { cpu, stopHook: false };
+		}
 		return defaultSampleProcess(pid);
 	};
 
@@ -223,10 +229,22 @@ export function createFinalGuard(deps: FinalGuardDeps) {
 				if (seq !== mySeq || recovering || !deps.canCheck()) return;
 				if (sample?.stopHook) {
 					lastCpu = undefined;
+					probeRetries = 0;
 					arm(Math.floor(ms / 2));
 					return;
 				}
-				lastCpu = sample?.cpu ?? -1;
+				if (sample?.cpu === undefined) {
+					if (probeRetries < MAX_PROBE_RETRIES) {
+						probeRetries++;
+						arm(Math.max(1, Math.floor(ms / 2)));
+						return;
+					}
+					lastCpu = -1;
+					arm(ms - Math.floor(ms / 2));
+					return;
+				}
+				probeRetries = 0;
+				lastCpu = sample.cpu;
 				arm(ms - Math.floor(ms / 2));
 				return;
 			}
@@ -241,13 +259,23 @@ export function createFinalGuard(deps: FinalGuardDeps) {
 				if (seq !== mySeq || recovering || !deps.canCheck()) return;
 				if (sample?.stopHook) {
 					lastCpu = undefined;
+					probeRetries = 0;
 					arm(Math.floor(ms / 2));
 					return;
 				}
-				if (sample?.cpu !== undefined && sample.cpu - lastCpu >= CPU_GROWTH_S) {
-					lastCpu = sample.cpu;
-					arm(Math.floor(ms / 2));
-					return;
+				if (sample?.cpu === undefined) {
+					if (probeRetries < MAX_PROBE_RETRIES) {
+						probeRetries++;
+						arm(Math.max(1, Math.floor(ms / 2)));
+						return;
+					}
+				} else {
+					probeRetries = 0;
+					if (sample.cpu - lastCpu >= CPU_GROWTH_S) {
+						lastCpu = sample.cpu;
+						arm(Math.floor(ms / 2));
+						return;
+					}
 				}
 			}
 		}

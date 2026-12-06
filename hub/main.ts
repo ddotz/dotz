@@ -61,7 +61,7 @@ import { sealPlainSecrets } from "./secretbox.ts";
 import { allNotices, backfillNotices, draftCardCounts, dropChannelNotices, flushNotices, refreshStoredDrafts, setAppLabelResolver, setDraftHandled, settleHandledDrafts, setConvNameResolver, setLaneTitleResolver, setAppBlocker, setAppResolver, setOrchestratorAvailable, setWatchLabelResolver, setWatchSummarizer, sweepQuestions, tagStoredApps, updateAvailable, updateResolved } from "./notices.ts";
 import { channelTitle, laneTitle } from "./notices-lanes.ts";
 import { startDayNote } from "./day-note.ts";
-import { startReflection } from "./reflect.ts";
+import { activeEphemeralKeys, startReflection } from "./reflect.ts";
 import { recipeBlock } from "./recipes.ts";
 import { stalledBlocked } from "./projectinfo.ts";
 import { syncFeatureWatches } from "./features.ts";
@@ -724,7 +724,7 @@ function busyNow(): string[] {
 	return [
 		...orchestrator,
 		...sessions,
-		replies.size() ? "reply" : "", ...stopWorkBusy(),
+		replies.size() ? "reply" : "", ...stopWorkBusy(), ...activeEphemeralKeys(),
 		...[...lanes.values()].flatMap(l => laneBusyLines(l.name, laneBusy(l), laneWorkers(l))),
 	].filter(Boolean);
 }

@@ -1,4 +1,4 @@
-import { type Lane, persist, setStatus } from "./lanestate.ts";
+import { type Lane, dir, persist, setStatus } from "./lanestate.ts";
 import { settleRevert } from "./lanefailover.ts";
 import { msg, lang } from "./i18n.ts";
 import { languageName } from "./language.ts";
@@ -6,8 +6,37 @@ import { log } from "./config.ts";
 import { handoffNote } from "./outlang.ts";
 import { footer } from "./lanefooter.ts";
 import { askerLines, askerNotes } from "./asker-notes.ts";
+import { recover } from "./lanerun.ts";
+import type { AgentProcess } from "./runtime/types.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
-const WATCHDOG_MS = 120_000;
+export const WATCHDOG_MS = 120_000;
+
+function readBriefFallback(lane: Lane): string | undefined {
+	const file = join(dir(lane.name), "brief.md");
+	if (!existsSync(file)) return undefined;
+	try {
+		const brief = readFileSync(file, "utf8").trim();
+		return brief ? brief + footer(lane) : undefined;
+	} catch {
+		// unreadable brief.md falls back to default revive text
+		return undefined;
+	}
+}
+
+function armWatchdog(lane: Lane, target: AgentProcess | undefined): void {
+	clearTimeout(lane.watchdog);
+	lane.watchdog = undefined;
+	if (!target) return;
+	lane.watchdog = setTimeout(() => {
+		lane.watchdog = undefined;
+		if (lane.proc !== target || lane.startingOn !== target) return;
+		log(`lane ${lane.name} did not start a turn after a prompt; restarting it`);
+		const reviveText = !lane.sessionFile ? (lane.prompted || readBriefFallback(lane)) : undefined;
+		recover(lane, "프롬프트 뒤 턴이 시작되지 않았어요", true, false, reviveText);
+	}, WATCHDOG_MS);
+}
 
 /** An extension command the owner approves in chat (the omp budget gate's /budget-ok): the process runs it itself and starts no turn. */
 export const isCommand = (text: string): boolean => /^\/[a-z][\w-]*$/i.test(text.trim());
@@ -55,9 +84,14 @@ export function prompt(lane: Lane, text: string): void {
 	lane.prompted = text;
 	lane.startingOn = lane.proc;
 	clearTimeout(lane.watchdog);
-	lane.watchdog = setTimeout(() => {
-		log(`lane ${lane.name} did not start a turn after a prompt; restarting it`);
-		lane.revive = { text: msg().laneStopped };
-		lane.proc?.kill(true);
-	}, WATCHDOG_MS);
+	lane.watchdog = undefined;
+	const target = lane.proc;
+	if (lane.bootstrapping && target) {
+		lane.onBootstrapFlush = () => {
+			if (lane.proc === target && lane.startingOn === target) armWatchdog(lane, target);
+		};
+	} else {
+		lane.onBootstrapFlush = undefined;
+		armWatchdog(lane, target);
+	}
 }

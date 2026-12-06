@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { featureEnabled } from "../app-feature-flags.ts";
+import { mapLimit } from "../map-limit.ts";
 import { callsOwner } from "./address.ts";
 import { bodiesOf, isDraftCandidate, isEmoticon, maxLogId, newSince, ownerNames, ownUserId, REPLY_TYPE, roomKinds, sentAtMs, sqlcipherDb, TEXT_TYPE, type KakaoDb } from "./db.ts";
 import { defaultRunner, type KakaoConfig, kakaoPaths } from "./types.ts";
@@ -24,6 +25,7 @@ export type WatchDeps = {
 export type WatchResult = { lines: string[]; code: number };
 
 const FETCH_LIMIT = 500;
+const WATCH_CONCURRENCY = 3;
 // A message older than this is never reported: a room switched to 자동 초안 later must not wake the bot for old talk.
 const MAX_AGE_MS = 30 * 60 * 1000;
 
@@ -110,8 +112,8 @@ export async function runWatch(deps: WatchDeps): Promise<WatchResult> {
 		const open = rows.filter((r) => kinds.get(r.chatId) === "open");
 		if (open.length > 0) {
 			const bodies = new Map((await bodiesOf(db, open.map((r) => r.logId))).map((b) => [b.logId, b]));
-			const names = new Map<string, string[]>();
-			for (const chatId of new Set(open.map((r) => r.chatId))) names.set(chatId, await ownerNames(db, chatId, me ?? ""));
+			const openChats = [...new Set(open.map((r) => r.chatId))];
+			const names = new Map<string, string[]>(await mapLimit(openChats, WATCH_CONCURRENCY, async chatId => [chatId, await ownerNames(db, chatId, me ?? "")] as const));
 			const calling = new Set(open.filter((r) => {
 				const b = bodies.get(r.logId);
 				return !!b && callsOwner(b, { id: String(me ?? ""), names: names.get(r.chatId) ?? [] });
@@ -127,6 +129,7 @@ export async function runWatch(deps: WatchDeps): Promise<WatchResult> {
 	const maxPerRun = config.max_per_run ?? 10;
 	const nextHeld: Record<string, string> = {};
 	const lines: string[] = [];
+	const toDraft: Array<{ chatId: string; first: string }> = [];
 	let dispatched = 0;
 	for (const [chatId, batch] of batches) {
 		const first = batch[0]?.logId as string;
@@ -139,11 +142,17 @@ export async function runWatch(deps: WatchDeps): Promise<WatchResult> {
 		dispatched++;
 		const last = batch[batch.length - 1]?.logId as string;
 		if (deps.draft) {
-			// Drafted by the gateway's one generator; a room it did not take is tried again on the next run, never handed to the bot.
-			if (!(await deps.draft(chatId).catch(e => (console.error(`kakao auto draft of ${chatId} not asked: ${(e as Error).message}`), false)))) nextHeld[chatId] = first;
+			toDraft.push({ chatId, first });
 			continue;
 		}
 		lines.push(`kakao chat=${chatId} new=${batch.length} from=${first} to=${last} at=${new Date(newest).toISOString()}`);
+	}
+	if (deps.draft && toDraft.length) {
+		// Drafted by the gateway's one generator; a room it did not take is tried again on the next run, never handed to the bot.
+		const ok = await mapLimit(toDraft, WATCH_CONCURRENCY, ({ chatId }) =>
+			deps.draft!(chatId).catch(e => (console.error(`kakao auto draft of ${chatId} not asked: ${(e as Error).message}`), false)),
+		);
+		for (let i = 0; i < toDraft.length; i++) if (!ok[i]) nextHeld[toDraft[i]!.chatId] = toDraft[i]!.first;
 	}
 
 	writeAtomic(file("held.json"), JSON.stringify(nextHeld));

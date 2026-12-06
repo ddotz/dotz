@@ -1,5 +1,6 @@
 // The gemini folders an agy process runs on (agy.ts): the owner's own ~/.gemini, or a folder in a lane's dotz folder for a process
 // that loads the coding harness, which holds dotz's deny plugin and the payload as an agy plugin built here.
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -49,8 +50,10 @@ export function agyAgent(text: string): string {
 	return `---\n${head.join("\n")}\n---\n${front ? text.slice(front[0].length) : text}`;
 }
 
+const HARNESS_FINGERPRINT_FILE = ".dotz-fingerprint";
+
 /**
- * The payload as an agy plugin at `dir` (rewritten whole: one process per lane folder, and it is not running): the adapter's manifest, its hooks
+ * The payload as an agy plugin at `dir` (rewritten whole when inputs change; skipped when `.dotz-fingerprint` matches): the adapter's manifest, its hooks
  * run by dotz's bun from the payload itself with PLUGIN_ROOT, PLUGIN_DATA and HARNESS_AGENT_HOME inside `geminiDir` (the adapter would fall back
  * to ~/.gemini), the standing instructions as rules/AGENTS.md (always on), the skills folder linked, and each agent as an agy subagent.
  */
@@ -68,29 +71,53 @@ export function installHarnessPlugin(payload: string, geminiDir: string, dir = j
 	} catch {
 		// non-symlink adapters dir uses h.agyPlugin directly
 	}
+	const hooksRaw = readFileSync(join(h.agyPlugin, "hooks.json"), "utf8");
+	const pluginRaw = readFileSync(join(h.agyPlugin, "plugin.json"), "utf8");
+	const instructions = harnessInstructions(payload);
+	const agentFiles = h.agents ? readdirSync(h.agents).filter(f => f.endsWith(".md")).sort() : [];
+	const agentContents = h.agents ? agentFiles.map(f => [f, readFileSync(join(h.agents!, f), "utf8")] as const) : [];
+
+	const fp = createHash("sha256");
+	for (const part of [payload, geminiDir, dir, process.execPath, agyHooksRoot, h.skills ?? "", pluginRaw, hooksRaw, instructions]) {
+		fp.update(part).update("\0");
+	}
+	for (const [f, content] of agentContents) fp.update(f).update("\0").update(content).update("\0");
+	const fingerprint = `${fp.digest("hex")}\n`;
+
+	const legacyDir = join(geminiDir, "config", "plugins", LEGACY_HARNESS_PLUGIN);
+	if (legacyDir !== dir && existsSync(legacyDir) && !liveAgyPluginRefusal(legacyDir)) rmSync(legacyDir, { recursive: true, force: true });
+
+	const fpFile = join(dir, HARNESS_FINGERPRINT_FILE);
+	if (
+		existsSync(fpFile) &&
+		existsSync(join(dir, "plugin.json")) &&
+		existsSync(join(dir, "hooks.json")) &&
+		existsSync(join(dir, "rules", "AGENTS.md")) &&
+		(!h.skills || existsSync(join(dir, "skills"))) &&
+		readFileSync(fpFile, "utf8") === fingerprint
+	) {
+		return;
+	}
+
 	const command = (c: string): string => {
 		const script = HOOK_COMMAND.exec(c)?.[1];
 		if (!script) throw new Error(`the coding harness's agy hook command "${c}" is not \`bun ./hooks/<name>.ts\``);
 		return `${env} exec ${sq(process.execPath)} ${sq(join(agyHooksRoot, script))}`;
 	};
-	const hooks: Record<string, unknown> = Object.values(JSON.parse(readFileSync(join(h.agyPlugin, "hooks.json"), "utf8")) as Record<string, Record<string, unknown>>)[0] ?? {};
+	const hooks: Record<string, unknown> = Object.values(JSON.parse(hooksRaw) as Record<string, Record<string, unknown>>)[0] ?? {};
 	const rewritten = Object.fromEntries(Object.entries(hooks).map(([event, list]) => [event, !Array.isArray(list) ? list : list.map(e => (Array.isArray(e.hooks) ? { ...e, hooks: e.hooks.map((k: Json) => ({ ...k, command: command(k.command) })) } : { ...e, command: command(e.command) }))]));
-	const manifest = { ...JSON.parse(readFileSync(join(h.agyPlugin, "plugin.json"), "utf8")), name: HARNESS_PLUGIN };
+	const manifest = { ...JSON.parse(pluginRaw), name: HARNESS_PLUGIN };
 	rmSync(dir, { recursive: true, force: true });
-	const legacyDir = join(geminiDir, "config", "plugins", LEGACY_HARNESS_PLUGIN);
-	if (legacyDir !== dir && !liveAgyPluginRefusal(legacyDir)) rmSync(legacyDir, { recursive: true, force: true });
 	mkdirSync(join(dir, "rules"), { recursive: true });
 	writeAtomic(join(dir, "plugin.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 	writeAtomic(join(dir, "hooks.json"), `${JSON.stringify({ [HARNESS_PLUGIN]: rewritten }, null, 2)}\n`);
-	writeAtomic(join(dir, "rules", "AGENTS.md"), harnessInstructions(payload));
+	writeAtomic(join(dir, "rules", "AGENTS.md"), instructions);
 	if (h.skills) symlinkSync(h.skills, join(dir, "skills"));
-	if (h.agents) {
-		const agentFiles = readdirSync(h.agents).filter(f => f.endsWith(".md")).sort();
-		if (agentFiles.length) {
-			mkdirSync(join(dir, "agents"));
-			for (const f of agentFiles) writeAtomic(join(dir, "agents", f), agyAgent(readFileSync(join(h.agents, f), "utf8")));
-		}
+	if (agentContents.length) {
+		mkdirSync(join(dir, "agents"));
+		for (const [f, content] of agentContents) writeAtomic(join(dir, "agents", f), agyAgent(content));
 	}
+	writeAtomic(fpFile, fingerprint);
 }
 
 /** Removes any plugin directory under `<geminiDir>/config/plugins/` outside `keep`, only inside a dotz-owned gemini folder. */

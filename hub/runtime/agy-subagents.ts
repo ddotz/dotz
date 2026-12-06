@@ -31,6 +31,7 @@ export type TrackedSubagent = {
 	convId?: string;
 	status: "running" | "done" | "failed" | "aborted";
 	mtime?: number;
+	lastSize?: number;
 	tool?: string;
 	intent?: string;
 	ctxTokens?: number;
@@ -144,15 +145,9 @@ export function readTailLines(file: string, maxBytes = 131_072, afterBytes = 0):
 	return { mtime: st.mtimeMs, size: st.size, lines };
 }
 
-export function latestSubagentContextTokens(lines: readonly { raw: string }[]): number | undefined {
-	for (let i = lines.length - 1; i >= 0; i--) {
-		let step: Json;
-		try {
-			step = JSON.parse(lines[i]!.raw);
-		} catch (e) {
-			if (e instanceof SyntaxError) continue;
-			throw e;
-		}
+function contextTokensFromSteps(steps: readonly Json[]): number | undefined {
+	for (let i = steps.length - 1; i >= 0; i--) {
+		const step = steps[i]!;
 		if (step.type === "CHECKPOINT") return undefined;
 		if (step.type !== "PLANNER_RESPONSE") continue;
 		const input = typeof step.input_tokens === "number" && Number.isFinite(step.input_tokens) ? step.input_tokens : 0;
@@ -161,6 +156,19 @@ export function latestSubagentContextTokens(lines: readonly { raw: string }[]): 
 		if (ctx > 0) return ctx;
 	}
 	return undefined;
+}
+
+export function latestSubagentContextTokens(lines: readonly { raw: string }[]): number | undefined {
+	const steps: Json[] = [];
+	for (const { raw } of lines) {
+		try {
+			steps.push(JSON.parse(raw));
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+	}
+	return contextTokensFromSteps(steps);
 }
 
 export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean, ctxWarnLimit = subagentCtxWarnLimit()): Partial<TrackedSubagent> | undefined {
@@ -175,11 +183,21 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean,
 		throw e;
 	}
 	if (s.subAfterBytes !== undefined && st.size <= s.subAfterBytes) return parentHeard ? { status: "done" } : undefined;
-	if (s.mtime === st.mtimeMs && !parentHeard) return undefined;
+	if (s.mtime === st.mtimeMs && s.lastSize === st.size && !parentHeard) return undefined;
 	s.mtime = st.mtimeMs;
+	s.lastSize = st.size;
 	const tail = readTailLines(s.transcript);
 	if (!tail) return parentHeard ? { status: "done" } : undefined;
-	const ctxTokens = latestSubagentContextTokens(tail.lines);
+	const parsed: { step: Json; endBytes: number }[] = [];
+	for (const entry of tail.lines) {
+		try {
+			parsed.push({ step: JSON.parse(entry.raw), endBytes: entry.endBytes });
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+	}
+	const ctxTokens = contextTokensFromSteps(parsed.map(p => p.step));
 	const ctxWarn = ctxTokens !== undefined && ctxTokens >= ctxWarnLimit;
 	const ctxPatch: Partial<TrackedSubagent> = {
 		...(ctxTokens !== undefined ? { ctxTokens } : {}),
@@ -187,35 +205,58 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean,
 	};
 	const ctxChanged = ctxTokens !== undefined && (s.ctxTokens === undefined || (ctxWarn && !s.ctxWarn) || Math.abs(ctxTokens - s.ctxTokens) >= CTX_UPDATE_STEP_TOKENS);
 	const openTasks = new Set<string>();
-	for (const { raw } of tail.lines) {
-		let step: Json;
-		try {
-			step = JSON.parse(raw);
-		} catch (e) {
-			if (e instanceof SyntaxError) continue;
-			throw e;
-		}
+	let pendingSubagent = 0;
+	let pendingSchedule = 0;
+	let lastCallNames = new Set<string>();
+	for (const { step } of parsed) {
 		const content = String(step.content ?? "");
-		if (step.type === "GENERIC" && String(step.status ?? "").toUpperCase() === "RUNNING") {
+		if (step.type === "USER_INPUT") {
+			pendingSubagent = 0;
+			pendingSchedule = 0;
+			lastCallNames = new Set();
+		} else if (step.type === "PLANNER_RESPONSE") {
+			const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as ToolCall[]) : [];
+			lastCallNames = new Set(calls.map(c => String(c.name ?? "")));
+			for (const c of calls) {
+				if (c.name === "invoke_subagent") pendingSubagent++;
+				else if (c.name === "schedule") pendingSchedule++;
+			}
+		} else if (step.type === "GENERIC" && String(step.status ?? "").toUpperCase() === "RUNNING") {
 			const tid = /task id:\s*([^\s\n]+)/.exec(content)?.[1];
-			if (tid) openTasks.add(tid);
+			if (tid) {
+				openTasks.add(tid);
+				if (pendingSchedule > 0 && lastCallNames.has("schedule") && !lastCallNames.has("run_command")) pendingSchedule--;
+			}
+		} else if (step.type === "GENERIC" && CREATED_SUBAGENT_RE.test(content)) {
+			const convId = /"conversationId"\s*:\s*"([^"]+)"/.exec(content)?.[1];
+			if (convId) {
+				openTasks.add(convId);
+				if (pendingSubagent > 0) pendingSubagent--;
+			}
 		} else if (step.type === "SYSTEM_MESSAGE") {
+			if (/\bsender=system\b/.test(content) && SUBAGENTS_STOPPED_RE.test(content)) {
+				openTasks.clear();
+				pendingSubagent = 0;
+				pendingSchedule = 0;
+				continue;
+			}
 			const sender = /\bsender=([^\s\n]+)/.exec(content)?.[1];
-			if (sender) openTasks.delete(sender);
+			if (sender && openTasks.delete(sender)) continue;
+			if (sender && /^[0-9a-f-]{36}$/i.test(sender)) {
+				if (pendingSubagent > 0) pendingSubagent--;
+			} else if (pendingSchedule > 0) {
+				pendingSchedule--;
+			} else if (pendingSubagent > 0) {
+				pendingSubagent--;
+			}
 		}
 	}
+	const hasPendingAsync = openTasks.size > 0 || pendingSubagent > 0 || pendingSchedule > 0;
 	const minBytes = s.subAfterBytes ?? 0;
-	const lastIdx = tail.lines.length - 1;
-	for (let i = lastIdx; i >= Math.max(0, tail.lines.length - 15); i--) {
-		const entry = tail.lines[i]!;
-		if (minBytes > 0 && entry.endBytes <= minBytes) break;
-		let step: Json;
-		try {
-			step = JSON.parse(entry.raw);
-		} catch (e) {
-			if (e instanceof SyntaxError) continue;
-			throw e;
-		}
+	const lastIdx = parsed.length - 1;
+	for (let i = lastIdx; i >= Math.max(0, parsed.length - 15); i--) {
+		const { step, endBytes } = parsed[i]!;
+		if (minBytes > 0 && endBytes <= minBytes) break;
 		if (step.type === "USER_INPUT") break;
 		if (step.type === "SYSTEM_MESSAGE") {
 			if (INCOMING_WAKE_RE.test(String(step.content ?? ""))) break;
@@ -235,7 +276,7 @@ export function pollSubagentTranscript(s: TrackedSubagent, parentHeard: boolean,
 			return undefined;
 		}
 		if (parentHeard) return { status: "done", ...ctxPatch };
-		if (step.status === "DONE" && openTasks.size === 0) return { status: "done", ...ctxPatch };
+		if (step.status === "DONE" && !hasPendingAsync) return { status: "done", ...ctxPatch };
 		return ctxChanged ? { status: "running", ...ctxPatch } : undefined;
 	}
 	return parentHeard ? { status: "done", ...ctxPatch } : ctxChanged ? { status: "running", ...ctxPatch } : undefined;

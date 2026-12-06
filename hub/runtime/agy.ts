@@ -131,6 +131,7 @@ class AgyProcess implements AgentProcess {
 			this.runCallBytes.clear();
 			this.asyncYield.disarm();
 			this.pendingKill = true;
+			log(`agy final-guard force-ending wedged process (session ${this.session ?? "-"})`);
 			this.push({ type: "activity", row: { type: "status", text: "agy final answer completed; restarting wedged process" } }, ...this.updates.endTurn({ stopReason: "end_turn" }));
 		},
 	});
@@ -338,10 +339,26 @@ class AgyProcess implements AgentProcess {
 				return error || cancelled ? "aborted" : "done";
 			};
 			if (this.yieldedPrompts.delete(m.id)) {
-				if (!this.allPromptsIdle()) return;
+				if (!this.allPromptsIdle()) {
+					if (error && !this.updates.aborting) {
+						log(`agy yielded prompt failed: ${error}`);
+						this.push({ type: "activity", row: { type: "error", text: `agy yielded prompt failed: ${error}`, is_error: true } });
+					}
+					return;
+				}
 				this.settleCompletedSubagents(settleOutcome());
 				if (this.updates.busy) this.finishTurn(m.result?.stopReason, error);
-				else this.updates.aborting = false;
+				else {
+					const wasAborting = this.updates.aborting;
+					this.updates.aborting = false;
+					if (error && !wasAborting) {
+						log(`agy yielded prompt failed: ${error}`);
+						this.push({ type: "activity", row: { type: "error", text: `agy yielded prompt failed: ${error}`, is_error: true } });
+						const out: AgentEvent[] = [];
+						this.updates.startTurn(out, undefined, true);
+						this.push(...out, ...this.updates.endTurn({ error }));
+					}
+				}
 				return;
 			}
 			if (this.silentPrompts.delete(m.id)) {
@@ -585,6 +602,9 @@ class AgyProcess implements AgentProcess {
 	awaitingAsync(): boolean {
 		return this.hasRunningSubagents() || this.updates.hasBgTasks();
 	}
+	hasYieldedPrompts(): boolean {
+		return this.yieldedPrompts.size > 0;
+	}
 	async cancelWorker(id: string): Promise<{ cancelled: boolean }> {
 		const sub = this.updates.subagents.get(id);
 		if (!sub || sub.status !== "running" || this.done || !this.session || this.sessionError) return { cancelled: false };
@@ -603,7 +623,7 @@ class AgyProcess implements AgentProcess {
 	}
 	private ensureSubTimer(): void {
 		if (this.subTimer || this.done) return;
-		this.subTimer = setInterval(() => this.pollSubagents(), 3000);
+		this.subTimer = setInterval(() => this.pollSubagents(), 1000);
 		this.subTimer.unref?.();
 	}
 	private handleStalledBgTasks(stalled: StalledBgTask[]): void {

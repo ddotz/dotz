@@ -1,15 +1,15 @@
-import { DATA_DIR, log, paths, selectorOf, lanesModel, now, chainAfter, fallbackChain, parseSelector } from "./config.ts";
+import { DATA_DIR, log, paths, selectorOf, lanesModel, now, chainAfter, fallbackChain, parseSelector, writeAtomic } from "./config.ts";
 import { markDeep } from "./deepmark.ts";
 import { type Lane, type LaneMode, hooks, laneLive, laneMode, laneWorkerModel, lanes, dir, persist, ownerNotes, setStatus, portOf, type Record_, pendingFile } from "./lanestate.ts";
 import { broadcast } from "./events.ts";
-import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { RESTART_HELD_FILE } from "./restart.ts";
 import { msg, lang } from "./i18n.ts";
 import { laneWorktree, dropWorktree, withWorktree, unlanded } from "./lanetree.ts";
 import { checkBrief } from "./lanegates.ts";
 import { newCtx, type Compaction, requestCompact } from "./context.ts";
 import { join } from "node:path";
-import { spawn, runtimeMismatch, resumeLane, harnessName, sessionRuntime } from "./lanerun.ts";
+import { spawn, runtimeMismatch, resumeLane, harnessName, sessionRuntime, armCompactDeadline, rotateLaneSession } from "./lanerun.ts";
 import { isCommand, prompt } from "./laneprompt.ts";
 import { footer } from "./lanefooter.ts";
 import { checkSoon as checkAccountSoon } from "./account-rules.ts";
@@ -59,12 +59,16 @@ export function startQueuedLanes(): string[] {
 			break;
 		}
 		lane.waiting = undefined;
+		lane.startError = undefined;
 		try {
-			begin(lane, readFileSync(join(dir(lane.name), "brief.md"), "utf8").trim());
+			const brief = readFileSync(join(dir(lane.name), "brief.md"), "utf8").trim();
+			begin(lane, brief);
 			started.push(lane.name);
 		} catch (e) {
 			// nobody waits on a queued start: the orchestrator gets the failure to fix
-			report(lane, `[fail] 기다리던 세션을 시작하지 못했어요: ${lane.startError ?? (e as Error).message}. 원인(작업 폴더, 하네스, 모델)을 고쳐 다시 띄우세요.`, true);
+			lane.startError ??= (e as Error).message;
+			setStatus(lane, "exited");
+			report(lane, `[fail] 기다리던 세션을 시작하지 못했어요: ${lane.startError}. 원인(작업 폴더, 하네스, 모델)을 고쳐 다시 띄우세요.`, true);
 		}
 	}
 	return started;
@@ -93,8 +97,15 @@ export function launch(name: string, cwd: string, brief: string, model?: string,
 	if (!existsSync(place.cwd)) throw new Error(`lane ${name}: working directory does not exist: ${place.cwd}`);
 	const lane: Lane = { name, ...(title ? { title } : {}), cwd: place.cwd, worktree: place.worktree, mode: laneMode({ mode, worktree: place.worktree }), model: selector, workerModel: worker || undefined, fableOk: fableOk || undefined, status: "starting", startedAt: now(), lastText: "", reports: 0, ctx: newCtx(), orchAsked: true, ...(from ? { from } : {}), ...(peer ? { peer } : {}), ...(why ? { waiting: why } : {}) };
 	lanes.set(name, lane);
-	persist(lane);
-	writeFileSync(join(dir(name), "brief.md"), `${brief}\n`);
+	try {
+		persist(lane);
+		writeAtomic(join(dir(name), "brief.md"), `${brief}\n`);
+	} catch (e) {
+		lane.startError = (e as Error).message;
+		if (prior) lanes.set(name, prior);
+		else lanes.delete(name);
+		throw e;
+	}
 	if (why) log(`lane ${name} queued, ${why} (starts when the limits allow)`);
 	else begin(lane, brief);
 	return lane;
@@ -427,7 +438,9 @@ function switchLaneInPlace(lane: Lane): boolean {
 export function compactLane(name: string): Compaction {
 	const lane = known(name);
 	if (!lane.proc) throw new Error(`lane ${name} is not running (resume it first)`);
-	return requestCompact(lane.ctx, portOf(lane));
+	const res = requestCompact(lane.ctx, portOf(lane));
+	armCompactDeadline(lane);
+	return res;
 }
 
 // Asks a running lane's runtime for its current context numbers (they arrive as a usage event).
@@ -444,25 +457,7 @@ export async function rotateLane(name: string, why: string): Promise<void> {
 	if (!lane.proc || lane.status !== "idle") throw new Error(`lane ${name} is not idle`);
 	if (lane.restarting) throw new Error(`lane ${name} is being restarted`);
 	if ((lane.runtime === "omp" || lane.runtime === "agy") && laneLive(lane) > 0) throw new Error(`lane ${name} has ${lane.runtime} subagent(s) running (${runningNames(lane).join(", ") || "background work"}); a rotation would cut them`);
-	return exclusive(lane, () => rotateNow(lane, why));
-}
-
-async function rotateNow(lane: Lane, why: string): Promise<void> {
-	const previous = lane.sessionFile;
-	const old = lane.proc!;
-	lane.quiet = true;
-	stopProcess(lane);
-	await old.exited;
-	if (endedMeanwhile(lane, old)) return;
-	lane.ctx = newCtx();
-	lane.retainNext = lane.contractDue = undefined; // the fresh session's handover already carries the nudge and the footer
-	spawn(lane, false);
-	const tail = previous && existsSync(previous) ? runtimeFor("lane").recentExchanges(previous) : undefined;
-	const brief = join(dir(lane.name), "brief.md");
-	const lastReport = join(dir(lane.name), "report.md");
-	// The fresh session has neither the launch prompt nor a compaction hook to carry the lane's identity and rules: the footer goes in with it.
-	prompt(lane, `${msg().laneRotated(why, lane.cwd, brief, lastReport)}${previous ? `\n\n${msg().laneHandover(previous, tail)}` : ""}${footer(lane)}`);
-	lane.silent = { lastText: lane.lastText };
+	return rotateLaneSession(lane, why);
 }
 
 // The same lane in a fresh session on the current runtime, for a session another runtime wrote (runtimeMismatch): the
@@ -486,7 +481,12 @@ export function handoverLane(name: string, text?: string): void {
 	const lastReport = join(dir(name), "report.md");
 	const prior = previous ? `\n\n${msg().laneHandover(previous, tail)}` : "";
 	const lead = owner ? msg().laneRuntimeHandover(from, to, lane.cwd, brief, lastReport) : msg().laneRotated(`${from} -> ${to}`, lane.cwd, brief, lastReport);
-	spawn(lane, false);
+	if (!spawn(lane, false) || !lane.proc) {
+		const err = lane.startError ?? "unknown";
+		if (owner) lane.pendingHandover = owner;
+		report(lane, `[fail] 세션을 새 런타임으로 인계하지 못했어요: ${err}. 원인(작업 폴더, 하네스, 모델)을 고쳐 다시 시도하세요.`, true);
+		throw new Error(`lane ${name} could not start: ${err}`);
+	}
 	const body = withWorktree(lane, `${lead}${prior}`) + footer(lane);
 	log(`lane ${name} handed over to a fresh ${to} session (previous ${from} session ${previous ?? "none"})`);
 	if (owner) return prompt(lane, withHeld(lane, `${body}\n\n${owner}`));

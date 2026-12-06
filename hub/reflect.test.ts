@@ -7,7 +7,8 @@ import type { Correction } from "./corrections.ts";
 import type { Schedule } from "./schedule.ts";
 import { fitSubject } from "./card-text.ts";
 import { msg } from "./i18n.ts";
-import { admitLessons, correctionBlock, CORRECTIONS_MAX_CHARS, digest, dueAlerts, gateLessons, lessonCandidates, lessonChecks, lessonScore, proseClosedTopics, scheduleBlock, reflectPrompt, repeatedLessons, runReflectionOnce, sendRepeatAlerts, snapshot } from "./reflect.ts";
+import { activeEphemeralKeys, admitLessons, correctionBlock, CORRECTIONS_MAX_CHARS, digest, dueAlerts, gateLessons, lessonCandidates, lessonChecks, lessonScore, proseClosedTopics, scheduleBlock, reflectPrompt, repeatedLessons, runEphemeral, runReflectionOnce, sendRepeatAlerts, snapshot } from "./reflect.ts";
+import { advance, clock } from "./runtime/test-clock.ts";
 import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 
 const DAY = 24 * 3600_000;
@@ -422,4 +423,47 @@ test("nightly reflect runs in an isolated ephemeral session (not main), disposes
 	expect(created[0]!.stopped).toBe(1);
 	expect(active).toBeUndefined();
 	expect(posted).toEqual([]);
+});
+
+test("runEphemeral uses lighter reply model on agy, tracks activeEphemeralKeys, and skips macOS sleep gaps on timeout", async () => {
+	const savedOrch = cfg.orchestrator;
+	cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+	let capturedOpts: OrchOpts | undefined;
+	let stopped = 0;
+	try {
+		const run = runEphemeral({
+			key: "reflect",
+			prompt: "review",
+			timeoutMs: 10 * 60_000,
+			make: opts => {
+				capturedOpts = opts;
+				return {
+					setAnswerHandlers: () => {},
+					setErrorHandler: () => {},
+					setAlertHandler: () => {},
+					deliver: () => {},
+					steer: () => false,
+					stop: () => { stopped++; },
+					liveWorkers: () => 0,
+				} as unknown as Orchestrator;
+			},
+		});
+		expect(capturedOpts?.model?.()).toBe("agy/gemini-4-neon:medium");
+		expect(activeEphemeralKeys()).toContain("ephemeral:reflect");
+
+		// 4 min awake, then 3 h macOS sleep -> must NOT timeout on wake.
+		await advance(4 * 60_000);
+		expect(stopped).toBe(0);
+		clock.now += 3 * 60 * 60_000;
+		await advance(60_000);
+		expect(stopped).toBe(0);
+
+		// 6 more awake minutes reach the 10-minute awake timeout.
+		await advance(6 * 60_000);
+		await run.done;
+		expect(stopped).toBe(1);
+		expect(activeEphemeralKeys()).not.toContain("ephemeral:reflect");
+	} finally {
+		cfg.orchestrator = savedOrch;
+	}
 });

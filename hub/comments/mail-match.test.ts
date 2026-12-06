@@ -70,6 +70,30 @@ test("found and answered by the owner; not found names the near miss; a search f
 	expect(matchLines(await findMail(q, broken, NOW))).toEqual(["메일 대조: 확인 실패 - zele mail search: not authenticated"]);
 });
 
+test("findMail runs candidate search queries in parallel rather than serially", async () => {
+	let inFlight = 0;
+	let maxInFlight = 0;
+	const gates: Array<() => void> = [];
+	const box: MailSearch = {
+		own: async () => new Set([OWN]),
+		read: async () => [],
+		search: async () => {
+			inFlight++;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			await new Promise<void>(resolve => {
+				gates.push(resolve);
+				// Release once all 4 candidate queries (author + 3 title words) are simultaneously in flight.
+				if (gates.length === 4) for (const g of gates) g();
+			});
+			inFlight--;
+			return [];
+		},
+	};
+	const res = await findMail(q, box, NOW);
+	expect(res).toEqual({ found: false, searched: 0 });
+	expect(maxInFlight).toBe(4);
+});
+
 let dir: string;
 beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "mail-match-"));

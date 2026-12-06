@@ -48,8 +48,8 @@ test("parseAgyModels groups effort-suffixed agy models and keeps non-effort mode
 
 test("roleDefault adapts to agy, claude, anthropic, and non-anthropic connected providers", () => {
 	const agyList = parseAgyModels(AGY_MODELS_OUT);
-	expect(roleDefault("primary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
-	expect(roleDefault("worker", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
+	expect(roleDefault("primary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:medium");
+	expect(roleDefault("worker", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:medium");
 	expect(roleDefault("lookup", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:low");
 	expect(roleDefault("reply", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:medium");
 	expect(roleDefault("outlang", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:low");
@@ -75,7 +75,7 @@ test("effectiveRoleModel replaces incompatible Claude defaults on agy while pres
 	expect(fitsRuntime("anthropic/claude-haiku-5-5:medium", "agy")).toBe(false);
 	expect(fitsRuntime("agy/claude-opus-5-5:high", "agy")).toBe(true);
 	expect(effectiveRoleModel("anthropic/claude-haiku-5-5:medium", "lookup", "orchestrator")).toBe("agy/gemini-4-hydrogen:low");
-	expect(effectiveRoleModel("anthropic/claude-sonnet-5-5:high", "worker", "lane")).toBe("agy/gemini-4-neon:high");
+	expect(effectiveRoleModel("anthropic/claude-sonnet-5-5:high", "worker", "lane")).toBe("agy/gemini-4-neon:medium");
 	expect(effectiveRoleModel("agy/claude-opus-5-5:high", "primary", "orchestrator")).toBe("agy/claude-opus-5-5:high");
 	expect(replyDefault({})).toBe("agy/gemini-4-neon:medium");
 	expect(outlangModel()).toBe("agy/gemini-4-hydrogen:low");
@@ -83,6 +83,9 @@ test("effectiveRoleModel replaces incompatible Claude defaults on agy while pres
 	expect(oneShotStore()).toBe("agy");
 	expect(agyCliModel("agy/gemini-4-hydrogen:low")).toBe("gemini-4-hydrogen-low");
 	expect(agyCliModel("anthropic/claude-sonnet-5-5:high")).toBe("gemini-4-neon-high");
+	expect(agyCliModel("anthropic/claude-opus-5-5:medium")).toBe("gemini-4-neon-medium");
+	expect(agyCliModel("openai-codex/gpt-5:low")).toBe("gemini-4-neon-low");
+	expect(agyCliModel("anthropic/claude-sonnet-5-5")).toBe("gemini-4-neon-medium");
 });
 
 test("callModel runs agy print mode when orchestrator runtime is agy", async () => {

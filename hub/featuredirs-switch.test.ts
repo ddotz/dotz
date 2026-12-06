@@ -62,9 +62,23 @@ test("a long feature body costs one line and its path in the prompt; a short one
 	expect(prompt).toContain("short body");
 });
 
-test("shipped off features remote-desktop and webmail-no-api expose their one-command setup in the orchestrator prompt", () => {
+test("shipped off features expose their inline setup in the orchestrator prompt even with a long checkout path", () => {
 	const d = mkdtempSync(join(tmpdir(), "dotz-feat-"));
+	const shipped = loadFeatureDirs(d).features.filter(f => f.origin === "shipped" && f.setup);
+	expect(shipped.length).toBeGreaterThanOrEqual(6);
+	for (const f of shipped) expect(f.rawSetupLen!).toBeLessThanOrEqual(INLINE_MAX);
 	const prompt = featurePrompt(d, "orchestrator");
 	expect(prompt).toContain("features/remote-desktop/bin/onboard.ts");
 	expect(prompt).toContain("features/webmail-no-api/bin/onboard.ts");
+	expect(prompt).toContain("features/comments/bin/onboard.ts");
+	expect(prompt).toContain("hub/kakao/cli.ts setup");
+	expect(prompt).not.toContain("the setup line of ");
+	// A feature whose pre-{repo} setup is <= INLINE_MAX stays inline even when {repo} expands past INLINE_MAX.
+	const pad = "x".repeat(INLINE_MAX - 10);
+	mkdirSync(join(d, "features", "zz-repo-pad"), { recursive: true });
+	writeFileSync(join(d, "features", "zz-repo-pad", "feature.md"), `---\nname: zz-repo-pad\nwhat: test\ntrigger: 메시지 도착\nstage: s\nenabled: false\napplies_to: orchestrator\ncustom: true\nsetup: ${pad} {repo}\n---\nbody\n`);
+	const loaded = loadFeatureDirs(d).features.find(f => f.id === "zz-repo-pad")!;
+	expect(loaded.rawSetupLen).toBeLessThanOrEqual(INLINE_MAX);
+	expect(loaded.setup!.length).toBeGreaterThan(INLINE_MAX);
+	expect(featurePrompt(d, "orchestrator")).toContain(loaded.setup!);
 });

@@ -1,11 +1,12 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cfg, DATA_DIR } from "./config.ts";
 import { REST_QUIET_MS } from "./context.ts";
 import { COMPACT_ABORT_GRACE_MS, COMPACT_DEADLINE_MS } from "./orch-compaction.ts";
 import { startedIndex } from "./orchestrator-parts.ts";
+import { ledgerIn } from "./recall-parts.ts";
 import type * as Orchestrator from "./orchestrator.ts";
 import { adapters } from "./runtime/index.ts";
 import { omp } from "./runtime/omp.ts";
@@ -451,4 +452,101 @@ test("F4-07 a session holds no timer while it has no process", async () => {
 		globalThis.setInterval = set;
 		globalThis.clearInterval = clear;
 	}
+});
+
+test("watchdog is cleared on stop, ignores stale process timers, and restarts cleanly without counting as a crash", async () => {
+	const s = setup();
+	s.o.deliver("first", true);
+	const a = s.agent();
+	await a.push({ type: "session", ref: s.sessionFile });
+	// Watchdog fires after 120s with no turn_start -> restarts cleanly via restartWhenFree (restarting = true, 0 crash count).
+	await advance(120_500);
+	await flush();
+	const b = s.agent();
+	expect(b).not.toBe(a);
+	expect(a.killed).toBe(1);
+	expect(s.o.orch.restarts).toEqual([]);
+
+	// Stopping clears watchdog so no delayed kill fires later.
+	s.o.deliver("second", true);
+	s.o.stop();
+	await advance(130_000);
+	expect(s.agent()).toBe(b);
+});
+
+test("agy conv-session rotates stale parked session with handover, rotates idle conv-session past 80K, and defers fresh boot unless open requests exist on rotate", async () => {
+	const agyFake: RuntimeAdapter = {
+		id: "agy",
+		caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "rotate", modeInSystem: true },
+		start: () => {
+			const a = new FakeAgent();
+			started.push(a);
+			return a;
+		},
+		classifyError: omp.classifyError,
+		recentExchanges: () => "IN: old question\n\nYOU: old answer",
+	};
+	adapters.agyLife = agyFake;
+	cfg.orchestrator = { ...cfg.orchestrator, runtime: "agyLife" };
+	try {
+		const dir = mkdtempSync(join(tmpdir(), "orch-agy-life-"));
+		dirs.push(dir);
+		const prior = join(dir, "prior.jsonl");
+		writeFileSync(prior, "x".repeat(160_000));
+		const oldTime = new Date(Date.now() - 45 * 60_000);
+		utimesSync(prior, oldTime, oldTime);
+		const stateFile = join(dir, "state.json");
+		writeFileSync(stateFile, JSON.stringify({ sessionFile: prior, runtime: "agy", model: "anthropic/claude-opus-5-5:medium" }));
+
+		// Fresh main boot on agy defers bootstrap (0 LLM turns sent at start).
+		const m = mod.createOrchestrator({ key: "main", stateFile: join(dir, "main.json"), source: `agy-main:${++seq}`, keepalive: true });
+		instances.push(m);
+		m.start();
+		expect(started.at(-1)!.sent).toEqual([]);
+
+		// Parked stale conv-session rotates to fresh session with handover instead of resuming cold cache.
+		const c = mod.createOrchestrator({ key: "ch:stale", stateFile, source: `agy-conv:${++seq}`, keepalive: false });
+		instances.push(c);
+		c.deliver("wake up", true);
+		const p1 = started.at(-1)!;
+		expect(p1.sent).toHaveLength(1);
+		expect(p1.sent[0]!.text).toContain("[handover]");
+		expect(p1.sent[0]!.text).toContain("wake up");
+
+		// Idle conv-session (keepalive: false) past 10m & >=80K rotates cleanly via restRotateDue.
+		const freshRef = join(dir, "fresh.jsonl");
+		writeFileSync(freshRef, "{}\n");
+		await p1.push({ type: "session", ref: freshRef }, { type: "turn_start" }, { type: "usage", tokens: 90_000, window: 1_000_000 }, { type: "turn_end" });
+		await advance(12 * 60_000);
+		const p2 = started.at(-1)!;
+		expect(p2).not.toBe(p1);
+		expect(p2.sent).toEqual([]);
+
+		// Rotation with open ledger requests NEVER defers bootstrap, even without SUBAGENT( in handover.
+		writeFileSync(ledgerIn(dir), JSON.stringify([{ id: "m-open", target: "ch:stale", text: "still open", at: Date.now(), state: "deferred" }]));
+		await p2.push({ type: "session", ref: freshRef }, { type: "turn_start" }, { type: "usage", tokens: 95_000, window: 1_000_000 }, { type: "turn_end" });
+		await advance(12 * 60_000);
+		const p3 = started.at(-1)!;
+		expect(p3).not.toBe(p2);
+		expect(p3.sent.length).toBeGreaterThanOrEqual(2);
+		expect(p3.sent[0]!.mode).toBe("prompt");
+		expect(p3.sent[1]!.mode).toBe("steer");
+	} finally {
+		delete adapters.agyLife;
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "lifecycle" };
+	}
+});
+
+test("restartSafe and applyAccountPin wait for live workers instead of killing them mid-flight", async () => {
+	const s = setup();
+	s.o.deliver("first", true);
+	await s.turn();
+	const old = s.agent();
+	await old.push(sub("w-pin"));
+	expect(s.o.applyAccountPin()).toBe("after-turn");
+	await flush();
+	expect(old.killed).toBe(0);
+	await old.push(sub("w-pin", "done"));
+	await advance(6_000);
+	expect(old.killed).toBe(1);
 });

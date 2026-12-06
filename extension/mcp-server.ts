@@ -101,15 +101,18 @@ export function normalizeToolArgs(raw: unknown, schema: unknown): Record<string,
 	return normalizeObject(raw as Record<string, unknown>, schema);
 }
 
-// Management tools refused on quick-chat sessions (DOTZ_CONV=quick): omitted from the advertised MCP tool list to save schema tokens while keeping the runtime guard intact.
+// Management tools omitted from advertised MCP tool lists on scoped sessions to save schema tokens while keeping ch:* full capability and runtime guards intact.
 const QUICK_OMIT = new Set(["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_channel", "dotz_auth"]);
+const MAIL_OMIT = new Set(["dotz_lane", "dotz_merge", "dotz_watch", "dotz_channel"]);
 
 /** The tools sessionTools registers for this process's role, collected from a host with no session (its hooks and messages go nowhere). */
 export function roleTools(): McpTool[] {
 	const tools: McpTool[] = [];
 	const host = { registerTool: (t: McpTool) => void tools.push(t), on() {}, sendMessage() {}, registerCommand() {} };
 	sessionTools(host);
-	const scoped = process.env.DOTZ_CONV === "quick" && !process.env.DOTZ_LANE ? tools.filter(t => !QUICK_OMIT.has(t.name)) : tools;
+	const conv = process.env.DOTZ_CONV;
+	const omit = !process.env.DOTZ_LANE ? (conv === "quick" ? QUICK_OMIT : conv?.startsWith("mail:") ? MAIL_OMIT : undefined) : undefined;
+	const scoped = omit ? tools.filter(t => !omit.has(t.name)) : tools;
 	if (scoped.length > 0 && process.env.DOTZ_RUNTIME === "agy") {
 		scoped.push(...searchTools(process.env.DOTZ_DIR ?? join(homedir(), ".dotz")));
 	}

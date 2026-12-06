@@ -23,7 +23,7 @@ import { pinnedLimitNotice } from "./accounts-api.ts";
 import { authStamp, blockText, limitAccount, limitKind, markTold, noteBlock, noteRecovered, ownerRetryMs, providerOf, recoveryText, watchAuth } from "./limit-alert.ts";
 import { markDeep } from "./deepmark.ts";
 import { runningModel, runtimeFor } from "./runtime/index.ts";
-import { createOmpFeed, createWorkerHold } from "./worker-hold.ts";
+import { createOmpFeed, createWorkerHold, hasYieldedPrompts, staleRotatePrior } from "./worker-hold.ts";
 import { writeOrchestratorProfile } from "./runtime/omo.ts";
 import { atTime, Chain, ERROR_STREAK_STOP, ErrorStreak, failsOver, failureReason, hubChain, keyedSelector, type Move, quotaResetAt, Reverter, revertWhy, runtimeChained } from "./fallback.ts";
 import type { AgentError, AgentProcess, RuntimeAdapter } from "./runtime/types.ts";
@@ -110,14 +110,14 @@ export function createOrchestrator(opts: OrchOpts) {
 	const orchestratorPid = (): number | undefined => proc?.pid;
 	const feed = createOmpFeed({ source: opts.source, process: () => proc, omp: () => adapter?.id === "omp" || adapter?.id === "agy", free: () => !rotating && !restarting && !compacting() });
 	const { count: workerCount, tasks: taskCount, live: liveWorkers, list: ompWorkers, tell } = feed;
-	const hold = createWorkerHold({ process: () => proc, live: liveWorkers, log: line => log(`${who} ${line}`) });
+	const hold = createWorkerHold({ process: () => proc, live: liveWorkers, log: line => log(`${who} ${line}`), wakeGraceMs: () => (adapter?.caps.contextLimit === "rotate" || adapter?.id === "agy" ? 15_000 : 0), ready: () => !hasYieldedPrompts(proc) });
+	const restartSafe = (why: string): void => hold.run(why, () => restart(why));
 	function restartWhenFree(why: string): boolean {
-		let went = false;
-		hold.run(why, () => (orch.status === "working" ? (pendingRestart = why) : (restart(why), (went = true))));
+		let went = false; hold.run(why, () => (orch.status === "working" ? (pendingRestart = why) : (restart(why), (went = true))));
 		return went;
 	}
 	// A turn with no progress for stuckTurnMs() is aborted (its request stays open), then restarted when the abort does not end it (hub/stuck.ts).
-	const stuck = orchStuck({ key: opts.key, pid: orchestratorPid, sessionFile: () => orch.sessionFile, working: () => orch.status === "working", busy: () => workerCount() > 0, abort: () => ((turnFailed = true), proc?.abort()), restart: why => restart(why, true), alert: text => onAlert(text) });
+	const stuck = orchStuck({ key: opts.key, pid: orchestratorPid, sessionFile: () => orch.sessionFile, working: () => orch.status === "working", busy: () => workerCount() > 0, asyncWait: () => adapter?.id === "agy", abort: () => ((turnFailed = true), proc?.abort()), restart: why => restart(why, true), alert: text => onAlert(text) });
 	let stopping = false;
 	let rotating = false;
 	let restarting = false;
@@ -317,7 +317,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		}
 		freshSwitch = { again };
 		continueAfterSwitch = again;
-		restart(`model chain moved to ${chain.label(move.to)}`);
+		restartSafe(`model chain moved to ${chain.label(move.to)}`);
 		return true;
 	}
 	// At an idle moment: act on a spend cap reached during the turn, or go back to an earlier entry whose limit has reset.
@@ -542,9 +542,10 @@ export function createOrchestrator(opts: OrchOpts) {
 	function armWatchdog(): void {
 		clearTimeout(watchdog);
 		if (orch.status === "working" || orch.status === "rate-limited") return;
+		const target = proc;
 		watchdog = setTimeout(() => {
-			log(`${who} did not start a turn after a delivery; restarting it`);
-			if (proc) killHard(proc);
+			watchdog = undefined; if (!target || proc !== target) return;
+			log(`${who} did not start a turn after a delivery; restarting it`), restartWhenFree("did not start a turn after a delivery");
 		}, WATCHDOG_MS);
 	}
 
@@ -713,7 +714,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		// restarted across the change) does take a fresh session with a handover: it has no cache worth keeping by then.
 		const keyMove = Boolean(priorActive) && priorActive !== spawnModel && (keyedSelector(priorActive) || keyedSelector(spawnModel));
 		const modelMove = opts.key !== "main" && Boolean(priorModel) && priorModel !== model;
-		const rotate = prior && existsSync(prior) && (rotating || Boolean(freshSwitch) || keyMove || modelMove || statSync(prior).size > ROTATE_BYTES || (priorRuntime ?? "omp") !== runtime.id);
+		const rotate = prior && existsSync(prior) && (rotating || Boolean(freshSwitch) || keyMove || modelMove || (opts.key !== "main" && runtime.caps.contextLimit === "rotate" && staleRotatePrior(prior, lastAnswerAt(prior))) || statSync(prior).size > ROTATE_BYTES || (priorRuntime ?? "omp") !== runtime.id);
 		const switched = freshSwitch ?? (keyMove ? { again: false } : undefined);
 		freshSwitch = undefined;
 		rotating = restarting = false;
@@ -778,7 +779,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			stuck.reset();
 			promptSync.reset();
 			if (adapter?.caps.subagents === "live") endSubagents(opts.source);
-			clearTimeout(errorHold);
+			clearTimeout(errorHold); clearTimeout(watchdog); watchdog = undefined;
 			abandonCompact(orch.ctx, "the orchestrator process exited");
 			if (unstarted.length) log(`${who} exited with ${unstarted.length} prompt(s) it never started; holding them for the next process`);
 			held.unshift(...unstarted.splice(0));
@@ -794,7 +795,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			setTimeout(() => stopping || start(), 10_000);
 		});
 		inBootstrap = false; bootstrapPrefix = bootstrapLater = "";
-		const defer = deferBootstrap; deferBootstrap = false;
+		const defer = deferBootstrap || Boolean(runtime.caps.modeInSystem && runtime.caps.contextLimit === "rotate"); deferBootstrap = false;
 		if (!resume) {
 			retainNext = asksNext = false; pendingBootstrap = ""; // a fresh session's start prompt (and handover) already carries it
 			const asks = carriesAsks ? pendingAsksBlock() : "";
@@ -808,7 +809,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			const lead = rotate ? handover(runtime, prior!) : seed;
 			const later = lead + (asks ? `${rotate || seed ? "\n\n" : ""}${asks}` : "");
 			const openCount = rotate ? loadLedger(ledgerIn(dirname(opts.stateFile))).length : 0;
-			if (defer && !(rotate && openCount > 0 && /SUBAGENT\(/.test(lead))) pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
+			if (defer && !(rotate && openCount > 0)) pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
 			else {
 				proc.send(recall, "prompt");
 				if (later) proc.send(later, "steer");
@@ -891,7 +892,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			orch.stoppedAt = now();
 		}
 		// A pause timer (usage limit, spent chain) must not start a stopped orchestrator again.
-		clearResume();
+		clearResume(); clearTimeout(watchdog); watchdog = undefined;
 		episode.cancelAsk();
 		if (proc) killHard(proc);
 	}
@@ -1005,8 +1006,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			save({ pausedUntil: undefined, pausedKind: undefined, pausedAuth: undefined });
 			orch.status = "idle";
 		}
-		restart("account pin changed");
-		return "restarted";
+		return restartWhenFree("account pin changed") ? "restarted" : "after-turn";
 	}
 
 	function abort(): void {
@@ -1037,7 +1037,7 @@ export function createOrchestrator(opts: OrchOpts) {
 	function tick(): void {
 		const facts = restFacts();
 		if (promptSync.needsSystemUpgrade() && !restBlockers(facts, orch.ctx).length) return rotate("stale system prompt");
-		if (opts.keepalive && restRotateDue(orch.ctx, facts, AGY_IDLE_ROTATE_TOKENS, adapter?.caps.contextLimit)) return rotate(`idle ${Math.round(facts.quietMs / 60_000)}m at ${orch.ctx.tokens} tokens`);
+		if (restRotateDue(orch.ctx, facts, AGY_IDLE_ROTATE_TOKENS, adapter?.caps.contextLimit)) return rotate(`idle ${Math.round(facts.quietMs / 60_000)}m at ${orch.ctx.tokens} tokens`);
 		restAhead(orch.ctx, compaction.port, who, facts, compactAt());
 		if (opts.keepalive) keepalive();
 		compaction.tick();
@@ -1063,7 +1063,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		return true;
 	}
 
-	return { key: opts.key, source: opts.source, orch, orchestratorPid, setTurnHeader, setResumeExtra, setWorkerHandlers, setNoticeHandler, setAlertHandler, setErrorHandler, setRestartedHandler, setStuckHandler: stuck.setHandler, setStuckGuard: stuck.setGuard, resumeAfterError, canResume, resumeNow, liftLimit, limitPaused, limitModel, setIdleHandler, setAnswerHandlers, nightlyHandover, start, keepaliveSupported, deliver, steer, stop, park, restart, applyModelChange, applyChainChange, applyAccountChange, applyAccountPin, abort, setOwnerCancel, onOwnerCancel, cancelByOwner, compact, lastTurnEndAt: () => lastTurnEnd, inKeepalive: () => inKeepalive, heldCount: () => held.length + unstarted.length, turnFailed: () => turnFailed, liveWorkers, cancelWorker: (id: string) => proc?.cancelWorker?.(id), tell, ompWorkers };
+	return { key: opts.key, source: opts.source, orch, orchestratorPid, setTurnHeader, setResumeExtra, setWorkerHandlers, setNoticeHandler, setAlertHandler, setErrorHandler, setRestartedHandler, setStuckHandler: stuck.setHandler, setStuckGuard: stuck.setGuard, resumeAfterError, canResume, resumeNow, liftLimit, limitPaused, limitModel, setIdleHandler, setAnswerHandlers, nightlyHandover, start, keepaliveSupported, deliver, steer, stop, park, restart, restartSafe, applyModelChange, applyChainChange, applyAccountChange, applyAccountPin, abort, setOwnerCancel, onOwnerCancel, cancelByOwner, compact, lastTurnEndAt: () => lastTurnEnd, inKeepalive: () => inKeepalive, heldCount: () => held.length + unstarted.length, turnFailed: () => turnFailed, liveWorkers, cancelWorker: (id: string) => proc?.cancelWorker?.(id), tell, ompWorkers };
 }
 export type Orchestrator = ReturnType<typeof createOrchestrator>;
 

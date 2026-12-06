@@ -441,6 +441,7 @@ export type DoctorFixOpts = {
 	onAlert?: (text: string) => void;
 	dataDir?: string;
 	log?: (line: string) => void;
+	model?: () => string | undefined;
 };
 
 /** Runs morning doctor-fix in an isolated ephemeral session (not `main`), keeping the quiet contract (routine fixes -> `quietNote`, `[ask]`/`[fail]` -> `post`). */
@@ -458,6 +459,7 @@ export function createDoctorFix(opts: DoctorFixOpts): (findings: string) => Ephe
 			onAlert: opts.onAlert,
 			dataDir: opts.dataDir,
 			log: opts.log,
+			model: opts.model,
 			onDone: () => { if (active === run) active = undefined; },
 		});
 		active = run;

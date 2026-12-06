@@ -324,7 +324,10 @@ export function capFindings(dataDir: string, now: number): Finding[] {
 	if (rules !== undefined) over("RULES.md", rules.length, RULES_MAX_CHARS, "chars");
 	const boundaries = read(join("memory", "boundaries.md"));
 	if (boundaries !== undefined) over("memory/boundaries.md", boundaries.length, BOUNDARIES_MAX_CHARS, "chars", m.promptInboxOver(boundaries.length, BOUNDARIES_MAX_CHARS));
-	for (const f of loadFeatureDirs(dataDir).features) if (f.enabled && f.body) over(`features/${f.id}/feature.md`, f.what.length, INLINE_MAX, "chars");
+	for (const f of loadFeatureDirs(dataDir).features) {
+		if (f.enabled && f.body) over(`features/${f.id}/feature.md`, f.what.length, INLINE_MAX, "chars");
+		if ((f.origin === "shipped" || f.switchFile) && f.setup !== undefined) over(`features/${f.id}/feature.md:setup`, f.rawSetupLen ?? f.setup.length, INLINE_MAX, "chars");
+	}
 	return out;
 }
 

@@ -8,6 +8,7 @@
 // several accounts the mail is skipped and counted as not checked, never guessed. Everything outside (zele, the stores) is injected.
 import type { MailRecord } from "./mail.ts";
 import { isOwnAddress } from "./mail-state.ts";
+import { mapLimit } from "./map-limit.ts";
 import type { MailThreadMessage, MailThreadRequest } from "./plugins.ts";
 import { parseThread, threadDate } from "./zele.ts";
 
@@ -110,44 +111,70 @@ export async function reconcileMails(deps: ReconcileDeps, opts: { limit: number 
 
 	const noPlugin = new Set<string>(); // sources found unread this round: each costs one question, not one per mail
 	const failing = new Set<string>(); // plugin sources that failed this round: a mailbox that hangs costs one wait, the mail it failed on goes last next round
+	const probed = new Set<string>(); // plugin sources already confirmed readable this round
+	const probing = new Map<string, Promise<void>>();
 	const skip = (source: string) => {
 		result.skipped++;
 		result.skippedBySource[source] = (result.skippedBySource[source] ?? 0) + 1;
 	};
-	let reads = 0;
-	for (const r of waiting) {
-		if (noPlugin.has(r.source)) {
-			skip(r.source);
-			continue;
+	let claimed = 0;
+	let nextIdx = 0;
+	const RECONCILE_CONCURRENCY = 3;
+	const worker = async (): Promise<void> => {
+		while (true) {
+			if (nextIdx >= waiting.length) return;
+			const r = waiting[nextIdx++]!;
+			if (r.source !== "zele" && probing.has(r.source)) await probing.get(r.source);
+			if (noPlugin.has(r.source)) {
+				skip(r.source);
+				continue;
+			}
+			if (failing.has(r.source)) {
+				result.notChecked++;
+				continue;
+			}
+			while (claimed >= opts.limit && probing.size > 0) await Promise.race(probing.values());
+			if (claimed >= opts.limit) continue;
+			if (r.source !== "zele" && !probed.has(r.source) && probing.has(r.source)) {
+				await probing.get(r.source);
+				if (noPlugin.has(r.source)) { skip(r.source); continue; }
+				if (failing.has(r.source)) { result.notChecked++; continue; }
+				if (claimed >= opts.limit) continue;
+			}
+			claimed++;
+			let doneProbe: (() => void) | undefined;
+			if (r.source !== "zele" && !probed.has(r.source)) {
+				probing.set(r.source, new Promise<void>(res => { doneProbe = res; }));
+			}
+			lastLooked.set(r.key, now());
+			let thread: Thread | undefined;
+			let at: string | undefined;
+			try {
+				thread = await (r.source === "zele" ? zeleThread(r) : pluginThread(r));
+				if (thread) at = answerIn(thread.messages, thread.own, r.at);
+			} catch {
+				// Unreadable thread or failing plugin is counted as notChecked; non-zele source fails once per round.
+				result.notChecked++;
+				if (r.source !== "zele") failing.add(r.source);
+				if (doneProbe) { probing.delete(r.source); doneProbe(); }
+				continue;
+			}
+			if (!thread) {
+				noPlugin.add(r.source);
+				skip(r.source);
+				claimed--;
+				if (doneProbe) { probing.delete(r.source); doneProbe(); }
+				continue;
+			}
+			if (r.source !== "zele") probed.add(r.source);
+			if (doneProbe) { probing.delete(r.source); doneProbe(); }
+			result.checked++;
+			if (at === undefined) continue;
+			if (deps.markReplied(r.key, at || new Date(now()).toISOString())) result.replied++;
+			deps.answerDrafts(r.key);
 		}
-		if (failing.has(r.source)) {
-			result.notChecked++;
-			continue;
-		}
-		if (reads >= opts.limit) continue;
-		lastLooked.set(r.key, now());
-		let thread: Thread | undefined;
-		let at: string | undefined;
-		try {
-			thread = await (r.source === "zele" ? zeleThread(r) : pluginThread(r));
-			if (thread) at = answerIn(thread.messages, thread.own, r.at);
-		} catch {
-			reads++;
-			result.notChecked++;
-			if (r.source !== "zele") failing.add(r.source);
-			continue;
-		}
-		if (!thread) {
-			noPlugin.add(r.source);
-			skip(r.source);
-			continue;
-		}
-		reads++;
-		result.checked++;
-		if (at === undefined) continue;
-		if (deps.markReplied(r.key, at || new Date(now()).toISOString())) result.replied++;
-		deps.answerDrafts(r.key);
-	}
+	};
+	if (waiting.length) await mapLimit(Array.from({ length: Math.min(RECONCILE_CONCURRENCY, waiting.length) }), RECONCILE_CONCURRENCY, worker);
 	return result;
 }
 

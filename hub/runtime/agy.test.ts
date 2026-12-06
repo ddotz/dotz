@@ -230,7 +230,11 @@ test("model selectors and the installed binary", async () => {
 	expect(agyModel("google/gemini-4-neon:high")).toBe("gemini-4-neon-high");
 	expect(agyModel("agy/claude-sonnet-5-5-medium")).toBe("claude-sonnet-5-5-medium");
 	expect(agyModel("gemini-4-carbon-low:high")).toBe("gemini-4-carbon-low");
-	expect(agyModel("anthropic/claude-opus-5-5:medium")).toBe("gemini-4-neon-high");
+	expect(agyModel("anthropic/claude-opus-5-5:medium")).toBe("gemini-4-neon-medium");
+	expect(agyModel("openai-codex/gpt-5:low")).toBe("gemini-4-neon-low");
+	expect(agyModel("anthropic/claude-sonnet:high")).toBe("gemini-4-neon-high");
+	expect(agyModel("anthropic/claude-opus-5-5")).toBe("gemini-4-neon-medium");
+	expect(agyModel("anthropic/claude-opus-5-5:off")).toBe("gemini-4-neon-medium");
 	const before = process.env.DOTZ_AGY;
 	process.env.DOTZ_AGY = FAKE;
 	try {

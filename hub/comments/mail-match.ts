@@ -81,9 +81,10 @@ export async function findMail(q: MailQuery, s: MailSearch, now: number): Promis
 	const win = `after:${ymd(q.at - WINDOW_DAYS * DAY)} before:${ymd(Math.min(q.at + (WINDOW_DAYS + 1) * DAY, now + DAY))} -from:me`;
 	let items: MailItem[];
 	try {
-		const own = await s.own();
+		const queries = [`${win} "${base}"`, ...titleWords(q.postTitle).slice(0, 3).map(w => `${win} "${w}"`)];
+		const [own, batches] = await Promise.all([s.own(), Promise.all(queries.map(query => s.search(query)))]);
 		const byId = new Map<string, MailItem>();
-		for (const query of [`${win} "${base}"`, ...titleWords(q.postTitle).slice(0, 3).map(w => `${win} "${w}"`)]) for (const m of await s.search(query)) byId.set(m.id, m);
+		for (const list of batches) for (const m of list) byId.set(m.id, m);
 		items = [...byId.values()].filter(m => !isOwnAddress(m.from, own) && !/no-?reply/i.test(m.from));
 		const scored = items.map(m => ({ m, sc: scoreMail(m, q) }));
 		const ok = scored.filter(x => x.sc.accepted).sort((a, b) => Number(!!b.sc.title) - Number(!!a.sc.title));

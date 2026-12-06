@@ -1,7 +1,7 @@
 import { type Lane, persist, type Worktree, dir } from "./lanestate.ts";
 import { msg } from "./i18n.ts";
 import { join, relative } from "node:path";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 
 // Gives a lane whose worktree went with its merge a fresh one; the text gets the new path in front.
 export function withWorktree(lane: Lane, text: string): string {
@@ -34,7 +34,9 @@ export function laneWorktree(name: string, cwd: string): { cwd: string; worktree
 	const rel = relative(realpathSync(repo.out), realpathSync(cwd));
 	if (rel && !git(repo.out, "ls-tree", "-d", "--name-only", "HEAD", "--", rel).out) return { cwd };
 	const w: Worktree = { path: join(dir(name), "worktree"), repo: repo.out, branch: `lane/${name}`, base: base.out };
-	if (!existsSync(w.path)) {
+	if (!existsSync(join(w.path, ".git"))) {
+		if (existsSync(w.path)) rmSync(w.path, { recursive: true, force: true });
+		git(w.repo, "worktree", "prune");
 		const exists = git(w.repo, "rev-parse", "--verify", "--quiet", `refs/heads/${w.branch}`).ok;
 		const add = git(w.repo, "worktree", "add", ...(exists ? [w.path, w.branch] : ["-b", w.branch, w.path, "HEAD"]));
 		if (!add.ok) throw new Error(`could not create the lane worktree: ${add.err}`);
@@ -49,7 +51,7 @@ export function dropWorktree(lane: Lane): string {
 	if (!w || !existsSync(w.path)) return "";
 	const why = unlanded(w);
 	if (why) return `worktree kept: ${why}`;
-	const rm = git(w.repo, "worktree", "remove", w.path);
+	const rm = git(w.repo, "worktree", "remove", "--force", w.path);
 	if (!rm.ok) return `worktree kept: ${rm.err}`;
 	git(w.repo, "branch", "-d", w.branch);
 	lane.cwd = join(w.repo, relative(w.path, lane.cwd));
