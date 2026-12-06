@@ -291,12 +291,12 @@ function agyCommandHygieneReason(command: string): string | undefined {
 			if (!head.args.some(a => VERSION_OR_HELP_FLAGS.has(a.value))) {
 				if (head.cmd === "rg") {
 					return head.args.some(a => a.value === "--files")
-						? "단독 셸 파일 목록 명령(rg --files) 대신 dotz_find 도구를 사용하세요."
-						: "단독 셸 검색 명령(rg) 대신 dotz_search 도구를 사용하세요.";
+						? "단독 셸 파일 목록 명령(rg --files) 대신 mcp_dotz_dotz_find 도구를 사용하세요."
+						: "단독 셸 검색 명령(rg) 대신 mcp_dotz_dotz_search 도구를 사용하세요.";
 				}
-				if (head.cmd === "grep") return "단독 셸 검색 명령(grep) 대신 dotz_search 도구를 사용하세요.";
-				if (head.cmd === "find" && !head.args.some(a => FIND_SIDE_EFFECT_FLAGS.has(a.value))) return "단독 셸 파일 검색 명령(find) 대신 dotz_find 도구를 사용하세요.";
-				if (head.cmd === "ls") return "단독 셸 디렉터리 목록 명령(ls) 대신 dotz_find 도구(max_depth=1)를 사용하세요.";
+				if (head.cmd === "grep") return "단독 셸 검색 명령(grep) 대신 mcp_dotz_dotz_search 도구를 사용하세요.";
+				if (head.cmd === "find" && !head.args.some(a => FIND_SIDE_EFFECT_FLAGS.has(a.value))) return "단독 셸 파일 검색 명령(find) 대신 mcp_dotz_dotz_find 도구를 사용하세요.";
+				if (head.cmd === "ls") return "단독 셸 디렉터리 목록 명령(ls) 대신 mcp_dotz_dotz_find 도구(max_depth=1)를 사용하세요.";
 			}
 		}
 	}

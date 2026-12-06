@@ -21,7 +21,7 @@ const AGY_DEFAULTS: Record<DefaultRole, string> = {
 	primary: "agy/gemini-4-neon:high",
 	worker: "agy/gemini-4-neon:high",
 	lookup: "agy/gemini-4-hydrogen:low",
-	reply: "agy/gemini-4-neon:high",
+	reply: "agy/gemini-4-neon:medium",
 	outlang: "agy/gemini-4-hydrogen:low",
 	summary: "agy/gemini-4-hydrogen:medium",
 };

@@ -106,19 +106,27 @@ export function createSummarizer(deps: SummarizerDeps) {
 		log(`card summaries: some texts keep their original (retry in ${Math.round((retryAt - deps.now()) / 1000)}s): ${reason}`);
 	};
 
+	const BATCH_CONCURRENCY = 3;
+
 	async function fill(): Promise<void> {
-		for (;;) {
-			const c = load();
-			const batch = [...pending].filter(([h]) => wanted.has(h) && !c[h]).slice(0, deps.batchSize);
-			if (!batch.length) return;
+		const active = new Set<string>();
+		let failedReason: string | undefined;
+		const runBatch = async (batch: [string, string][], langNow: string, voiceNow: string): Promise<void> => {
 			let parsed: (string | undefined)[] | undefined;
 			try {
-				const r = await deps.call(systemPrompt(language, voice), JSON.stringify(batch.map(([, text]) => text)), { timeoutMs: CALL_TIMEOUT_MS });
+				const r = await deps.call(systemPrompt(langNow, voiceNow), JSON.stringify(batch.map(([, text]) => text)), { timeoutMs: CALL_TIMEOUT_MS });
 				parsed = parseBatch(r.text, batch.length);
 			} catch (e) {
-				return fail(e instanceof Error ? e.message : String(e));
+				failedReason ??= e instanceof Error ? e.message : String(e);
+				return;
+			} finally {
+				for (const [h] of batch) active.delete(h);
 			}
-			if (!parsed) return fail("reply is not a JSON array of the right size");
+			if (!parsed) {
+				failedReason ??= "reply is not a JSON array of the right size";
+				return;
+			}
+			const c = load();
 			let got = 0;
 			batch.forEach(([h], i) => {
 				const s = parsed[i];
@@ -129,16 +137,29 @@ export function createSummarizer(deps: SummarizerDeps) {
 			});
 			if (got) {
 				save();
-				log(`card summaries: ${got} of ${batch.length} texts summarized in ${language}`);
-				if (got === batch.length) {
-					failures = 0;
-					retryAt = 0;
-					continue;
-				}
+				log(`card summaries: ${got} of ${batch.length} texts summarized in ${langNow}`);
 			}
-			// A bad element keeps its original and is retried by a later summarize() after the backoff.
-			return fail(`${batch.length - got} of ${batch.length} summaries unusable`);
+			if (got < batch.length) failedReason ??= `${batch.length - got} of ${batch.length} summaries unusable`;
+		};
+
+		const inFlight = new Set<Promise<void>>();
+		while (!failedReason) {
+			const c = load();
+			while (!failedReason && inFlight.size < BATCH_CONCURRENCY) {
+				const batch = [...pending].filter(([h]) => wanted.has(h) && !c[h] && !active.has(h)).slice(0, deps.batchSize);
+				if (!batch.length) break;
+				for (const [h] of batch) active.add(h);
+				const p = runBatch(batch, language, voice);
+				inFlight.add(p);
+				void p.finally(() => inFlight.delete(p));
+			}
+			if (!inFlight.size) break;
+			await Promise.race(inFlight);
 		}
+		if (inFlight.size) await Promise.all(inFlight);
+		if (failedReason) return fail(failedReason);
+		failures = 0;
+		retryAt = 0;
 	}
 
 	// Summaries known right now, by `key`, from the cache; the ones still missing are filled in the background (never

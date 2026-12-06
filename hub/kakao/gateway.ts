@@ -13,6 +13,7 @@ import { claimLease, postLease } from "../send-lease.ts";
 import { getSecret } from "./creds.ts";
 import { type KakaoDb, sqlcipherDb } from "./db.ts";
 import { callReplyModel } from "../reply-model.ts";
+import { callModel, lookupModel } from "../outlang.ts";
 import { lessonOfEdit, replyLearning } from "../reply-mail.ts";
 import { kakaoAdapter } from "./reply-adapter.ts";
 import { type DraftModel, type StyleHint, type VoiceSource } from "./draft.ts";
@@ -38,6 +39,10 @@ const live = createLive({ paths, readConfig: () => readConfig(paths), openDb, su
 // 답장 모델, else the reply-drafts `model`, else the subagent model (hub/reply-model.ts); never Haiku, mini or the omp @tiny role.
 const draftModel: DraftModel = async (system, user, chatId) => {
 	const r = await callReplyModel("kakao", chatId ? `kakao:${chatId}` : undefined, system, user);
+	return { text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
+};
+const judgeModel: DraftModel = async (system, user) => {
+	const r = await callModel(system, user, { model: lookupModel() });
 	return { text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
 };
 const draftStyle = (chatId: string): StyleHint => {
@@ -75,7 +80,7 @@ const web = createKakaoWeb({
 	collector: machine,
 	lease,
 	draftModel,
-	...(styleJudgeOn() ? { judgeModel: draftModel } : {}),
+	...(styleJudgeOn() ? { judgeModel } : {}),
 	draftStyle,
 	learnVoice,
 	log,

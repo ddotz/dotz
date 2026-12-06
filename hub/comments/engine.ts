@@ -5,6 +5,7 @@ import { ownerLint, type ReplyStyle } from "../reply-draft.ts";
 import type { EditBundle, EditFiles, EditRecipients, Lesson, Part, RequestKind } from "../reply-types.ts";
 import { absorbComments, mergeIgTwins } from "./absorb.ts";
 import { failAuto, leaveQueue } from "./auto-queue.ts";
+import { nextAutoWave, prefetchLinkedMail, type PrefetchedMail } from "./auto-prefetch.ts";
 import { createDraftRun, dropRidingMail, earlierMailTo, editCommentBundle, type EditLessons, followMailDecision, learnSentParts, MAIL_SAME_ADDRESS_NOTE, mailJson, mailRefusal, POSTING_REASON, resolveLinkMailFiles, reviseRidingMail, tokenStats } from "./draft-run.ts";
 import { createSendRecovery } from "./recover.ts";
 import { patchSource, type SourcePatch } from "./source-patch.ts";
@@ -239,9 +240,10 @@ export function createEngine(deps: EngineDeps) {
 		if (!c || !src) return Promise.resolve({ ok: false, reason: "원댓글을 찾지 못했어요", permanent: true });
 		if (!replyOn(src)) return Promise.resolve({ ok: false, reason: OFF_REASON, permanent: true });
 		if (c.mine) return Promise.resolve({ ok: false, reason: "내가 쓴 댓글에는 답글 초안을 만들지 않아요", permanent: true });
+		const pre = prefetchLinkedMail(c, src, deps.mail, store.comments);
 		return run(c, src).then(async (step): Promise<Step> => {
-			if (!step.ok) return step;
-			if (src.autoMail) await linkMail(step.draft.code);
+			if (!step.ok) { await pre; return step; }
+			if (src.autoMail) await linkMail(step.draft.code, pre ? await pre : undefined);
 			return { ok: true, draft: noMailChecked(step.draft.code) ?? step.draft };
 		}).catch(e => ({ ok: false as const, reason: e instanceof Error && e.message ? clip(e.message, 160) : "초안을 만들지 못했어요. 잠시 뒤에 다시 눌러 주세요" }));
 	}
@@ -250,7 +252,7 @@ export function createEngine(deps: EngineDeps) {
 	// chosen from the library by the post title alone, never other words of the comment; no title, no files: NO_TITLE_NOTE), shown in the same card and sent only with the owner's 보내기. Idempotent: a draft that
 	// already has its pending mail keeps it. A skip is told back as the reason; a missing mail app or a failed compose is also a "확인:" line on the card.
 	const linking = new Set<string>();
-	async function linkMail(code: string): Promise<{ ok: true; mail: string; existing?: true } | { ok: false; reason: string }> {
+	async function linkMail(code: string, prefetched?: PrefetchedMail): Promise<{ ok: true; mail: string; existing?: true } | { ok: false; reason: string }> {
 		const d = store.drafts().find(x => x.code === code);
 		const c = d && find(d.commentId);
 		const src = d && sourceOf(d.source);
@@ -275,13 +277,17 @@ export function createEngine(deps: EngineDeps) {
 		linking.add(code);
 		try {
 			const title = postTitleOf(c), fixed = templateText(src, asked, "mail");
-			const matched = await resolveLinkMailFiles(deps.mail, src.mailApp, to, title, asked.text);
+			const matched = prefetched ? prefetched.matched : await resolveLinkMailFiles(deps.mail, src.mailApp, to, title, asked.text);
+			if (prefetched?.writeNote) addNote(prefetched.writeNote);
+			const wrote = prefetched
+				? prefetched.body
+				: (await deps.mail.write?.({ app: src.mailApp, to, author: c.author, text: asked.text, postTitle: title, ...(fixed ? { fixed } : {}), ...(matched ? { files: matched.files.map(f => f.name) } : {}) }).catch(e => (addNote(`확인: 메일 본문을 쓰지 못해 기본 문구로 했어요 - ${e instanceof Error && e.message ? clip(e.message, 160) : "알 수 없는 이유"}`), undefined)))?.trim();
 			const subjectTitle = title.length > 80 ? title.slice(0, 80).trim() : title;
 			const made = await deps.mail.compose({
 				app: src.mailApp,
 				to,
 				subject: subjectTitle ? `${subjectTitle} 자료 보내드립니다` : "요청하신 자료 보내드립니다",
-				body: (await deps.mail.write?.({ app: src.mailApp, to, author: c.author, text: asked.text, postTitle: title, ...(fixed ? { fixed } : {}), ...(matched ? { files: matched.files.map(f => f.name) } : {}) }).catch(e => (addNote(`확인: 메일 본문을 쓰지 못해 기본 문구로 했어요 - ${e instanceof Error && e.message ? clip(e.message, 160) : "알 수 없는 이유"}`), undefined)))?.trim() || fixed || `안녕하세요, ${c.author}님.\n\n댓글로 요청하신 자료를 보내드립니다. 확인 후 부족한 점이 있으면 편하게 말씀해 주세요.\n\n감사합니다.`,
+				body: wrote || fixed || `안녕하세요, ${c.author}님.\n\n댓글로 요청하신 자료를 보내드립니다. 확인 후 부족한 점이 있으면 편하게 말씀해 주세요.\n\n감사합니다.`,
 				...(matched ? { ...(matched.files.length ? { attach: matched.files.map(f => f.path) } : {}), ...(matched.notes?.length || matched.libraryMiss ? { preMatched: { notes: matched.notes, libraryMiss: matched.libraryMiss } } : {}), ...(title ? { postTitle: title } : {}) } : title ? { fromLibrary: title, postTitle: title } : {}),
 				request: asked.text,
 			}).catch((e): { ok: false; reason: string } => ({ ok: false, reason: e instanceof Error && e.message ? clip(e.message, 160) : "메일 초안을 만들지 못했어요" }));
@@ -541,30 +547,23 @@ export function createEngine(deps: EngineDeps) {
 
 	async function autoDrafts(src: SourceConfig, out: { drafted: Draft[]; sent: Reply[]; notices: CommentNotice[]; errors: Record<string, string> }, late: () => boolean): Promise<void> {
 		if (!src.autoDraft || !replyOn(src)) return;
-		let made = 0;
+		const eligible: Comment[] = [];
 		for (const id of store.cursors()[src.key]?.queue ?? []) {
-			if (made >= MAX_AUTO_PER_RUN || late()) break;
+			if (eligible.length >= MAX_AUTO_PER_RUN || late()) break;
 			const c = find(id);
-			if (!c || store.drafts().some(d => d.commentId === id) || !needsReply(c)) {
-				leaveQueue(store, src.key, id);
-				continue;
-			}
-			made++;
-			const step = await makeDraft(c.id);
-			if (!step.ok) {
-				if (step.permanent) leaveQueue(store, src.key, id);
-				else failAuto(store, src.key, id, step.reason, out.errors);
-				continue;
-			}
-			leaveQueue(store, src.key, id);
-			out.drafted.push(step.draft);
-			if (ruleAllows(src, c.text)) {
-				const r = send(step.draft.code, { by: "rule" });
-				if (r.ok) {
-					const rep = await r.done;
-					if (rep.state === "sent") out.sent.push(rep);
-					else out.notices.push(sendFailedNotice(src, c, rep));
-				}
+			if (!c || store.drafts().some(d => d.commentId === id) || !needsReply(c)) { leaveQueue(store, src.key, id); continue; }
+			eligible.push(c);
+		}
+		for (let i = 0; i < eligible.length && !late();) {
+			const wave = nextAutoWave(eligible, i, 2, src.autoMail);
+			i += wave.length;
+			const steps = await Promise.all(wave.map(c => makeDraft(c.id)));
+			for (let j = 0; j < wave.length; j++) {
+				const c = wave[j]!, step = steps[j]!;
+				if (!step.ok) { if (step.permanent) leaveQueue(store, src.key, c.id); else failAuto(store, src.key, c.id, step.reason, out.errors); continue; }
+				leaveQueue(store, src.key, c.id);
+				out.drafted.push(step.draft);
+				if (ruleAllows(src, c.text)) { const r = send(step.draft.code, { by: "rule" }); if (r.ok) { const rep = await r.done; if (rep.state === "sent") out.sent.push(rep); else out.notices.push(sendFailedNotice(src, c, rep)); } }
 			}
 		}
 	}

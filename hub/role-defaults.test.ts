@@ -51,7 +51,7 @@ test("roleDefault adapts to agy, claude, anthropic, and non-anthropic connected 
 	expect(roleDefault("primary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
 	expect(roleDefault("worker", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
 	expect(roleDefault("lookup", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:low");
-	expect(roleDefault("reply", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:high");
+	expect(roleDefault("reply", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:medium");
 	expect(roleDefault("outlang", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:low");
 	expect(roleDefault("summary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:medium");
 
@@ -77,7 +77,7 @@ test("effectiveRoleModel replaces incompatible Claude defaults on agy while pres
 	expect(effectiveRoleModel("anthropic/claude-haiku-5-5:medium", "lookup", "orchestrator")).toBe("agy/gemini-4-hydrogen:low");
 	expect(effectiveRoleModel("anthropic/claude-sonnet-5-5:high", "worker", "lane")).toBe("agy/gemini-4-neon:high");
 	expect(effectiveRoleModel("agy/claude-opus-5-5:high", "primary", "orchestrator")).toBe("agy/claude-opus-5-5:high");
-	expect(replyDefault({})).toBe("agy/gemini-4-neon:high");
+	expect(replyDefault({})).toBe("agy/gemini-4-neon:medium");
 	expect(outlangModel()).toBe("agy/gemini-4-hydrogen:low");
 	expect(defaultForRole("summary")).toBe("agy/gemini-4-hydrogen:medium");
 	expect(oneShotStore()).toBe("agy");

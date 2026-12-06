@@ -223,72 +223,202 @@ function oneshotCwd(): string {
 	return dir;
 }
 
-function agyAcpParts(selector: string): { model: string; thought?: string } {
-	const { model, thinking } = splitThinking(selector);
-	const bare = model.replace(/^(?:agy|google)\//i, "").trim();
-	const m = /^(.*)-(low|medium|high|xhigh|max)$/.exec(bare);
-	if (m) return { model: m[1]!, thought: thinking && thinking !== "off" ? thinking : m[2]! };
-	return { model: bare && !bare.includes("/") ? bare : "gemini-4-hydrogen", ...(thinking && thinking !== "off" ? { thought: thinking } : {}) };
+const AGY_WARM_MAX = 3;
+const AGY_WARM_IDLE_MS = 180_000;
+
+type AgyRpcMsg = {
+	id?: number;
+	method?: string;
+	result?: { sessionId?: string };
+	error?: { code?: number; message?: string };
+	params?: { update?: { sessionUpdate?: string; content?: { text?: string }; used?: number } };
+};
+
+type AgyWarmWorker = {
+	proc: ReturnType<typeof Bun.spawn>;
+	dir: string;
+	isolated: boolean;
+	initialized: boolean;
+	busy: boolean;
+	closed: boolean;
+	seq: number;
+	idleTimer?: ReturnType<typeof setTimeout>;
+	onMsg?: (msg: AgyRpcMsg) => void;
+	onClose?: () => void;
+	send: (obj: unknown) => void;
+};
+
+const agyWarmPool: AgyWarmWorker[] = [];
+let agyExitHooked = false;
+
+function killAgyWorker(w: AgyWarmWorker): void {
+	if (w.closed) return;
+	w.closed = true;
+	clearTimeout(w.idleTimer);
+	w.idleTimer = undefined;
+	const idx = agyWarmPool.indexOf(w);
+	if (idx >= 0) agyWarmPool.splice(idx, 1);
+	w.proc.kill();
+	if (w.isolated) rmSync(w.dir, { recursive: true, force: true });
+	w.onClose?.();
 }
 
-async function callAgyAcpOneShot(prompt: string, resolved: string, timeout: number, started: number): Promise<Rewrite | undefined> {
-	if (modelDeps.spawn !== defaultSpawn || fileLoginBlocked()) return undefined;
-	const dir = mkdtempSync(join(tmpdir(), "dotz-agy-oneshot-"));
+export function stopAgyWarmPool(): void {
+	for (const w of [...agyWarmPool]) killAgyWorker(w);
+}
+
+function spawnAgyWorker(): AgyWarmWorker {
+	if (!agyExitHooked) {
+		agyExitHooked = true;
+		process.on("exit", stopAgyWarmPool);
+	}
+	const isolated = !fileLoginBlocked();
+	const dir = isolated ? mkdtempSync(join(tmpdir(), "dotz-agy-oneshot-")) : oneshotCwd();
 	const env: Record<string, string | undefined> = { ...process.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
 	if (env.DOTZ_DIR) env.DOTZ_AGY_DATA_DIR = env.DOTZ_DIR;
 	delete env.DOTZ_DIR;
-	const { model, thought } = agyAcpParts(resolved);
-	const proc = Bun.spawn([agyBin(), "acp", "--gemini-dir", dir, "--include-default-customizations=false"], { cwd: dir, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	try {
-		const send = (obj: unknown) => { proc.stdin.write(`${JSON.stringify(obj)}\n`); };
-		let text = "";
-		let inputTokens = 0;
-		let firstTokenMs: number | undefined;
-		let failed = false;
-		const run = (async () => {
-			await drain(proc.stdout, line => {
-				const t = line.trim();
-				if (!t.startsWith("{")) return;
-				let msg: { id?: number; method?: string; result?: { sessionId?: string }; error?: { code?: number; message?: string }; params?: { update?: { sessionUpdate?: string; content?: { text?: string }; used?: number } } };
-				try { msg = JSON.parse(t); } catch { return; }
-				if (msg.error) { failed = true; proc.kill(); return; }
-				if (msg.id === 1) send({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: dir, mcpServers: [] } });
-				else if (msg.id === 2 && msg.result?.sessionId) {
-					const sid = msg.result.sessionId;
-					send({ jsonrpc: "2.0", id: 3, method: "session/set_config_option", params: { sessionId: sid, configId: "model", value: model } });
-					if (thought) send({ jsonrpc: "2.0", id: 4, method: "session/set_config_option", params: { sessionId: sid, configId: "thought_level", value: thought } });
-					send({ jsonrpc: "2.0", id: 5, method: "session/prompt", params: { sessionId: sid, prompt: [{ type: "text", text: prompt }] } });
-				} else if (msg.method === "session/update") {
-					const u = msg.params?.update;
-					if (u?.sessionUpdate === "agent_message_chunk" && typeof u.content?.text === "string") {
-						if (firstTokenMs === undefined) firstTokenMs = Date.now() - started;
-						text += u.content.text;
-					} else if (u?.sessionUpdate === "usage_update" && typeof u.used === "number") inputTokens = Math.max(inputTokens, u.used);
-				} else if (msg.id === 5) proc.kill();
-			});
-		})();
-		send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
-		const timedOut = await Promise.race([
-			run.then(() => false, () => { failed = true; return false; }),
-			new Promise<boolean>(resolve => { timer = setTimeout(() => { proc.kill(); resolve(true); }, timeout); }),
-		]);
-		if (timedOut || failed || !text.trim()) return undefined;
-		return logCall({ text: text.trim(), inputTokens, outputTokens: 0, ms: Date.now() - started, ...(firstTokenMs !== undefined ? { firstTokenMs } : {}) }, `agy/${agyCliModel(resolved)}`, "one-shot-acp");
-	} catch {
-		return undefined;
-	} finally {
-		clearTimeout(timer);
-		try { proc.kill(); } catch {}
-		try { rmSync(dir, { recursive: true, force: true }); } catch {}
+	const argv = isolated
+		? [agyBin(), "acp", "--gemini-dir", dir, "--include-default-customizations=false"]
+		: [agyBin(), "acp", "--include-default-customizations=false"];
+	const proc = Bun.spawn(argv, { cwd: dir, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+	const w: AgyWarmWorker = {
+		proc,
+		dir,
+		isolated,
+		initialized: false,
+		busy: true,
+		closed: false,
+		seq: 0,
+		send: obj => {
+			if (!w.closed) proc.stdin.write(`${JSON.stringify(obj)}\n`);
+		},
+	};
+	agyWarmPool.push(w);
+	void drain(proc.stdout, line => {
+		const t = line.trim();
+		if (!t.startsWith("{")) return;
+		let msg: AgyRpcMsg;
+		try { msg = JSON.parse(t); } catch { return; }
+		if (typeof msg.method === "string" && msg.id !== undefined) {
+			if (msg.method === "session/request_permission") w.send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "cancelled" } } });
+			else w.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "unsupported" } });
+			return;
+		}
+		w.onMsg?.(msg);
+	}).finally(() => killAgyWorker(w));
+	void drain(proc.stderr, () => undefined);
+	return w;
+}
+
+function acquireAgyWorker(): { worker: AgyWarmWorker; reused: boolean } | undefined {
+	const free = agyWarmPool.find(w => !w.busy && !w.closed);
+	if (free) {
+		clearTimeout(free.idleTimer);
+		free.idleTimer = undefined;
+		free.busy = true;
+		return { worker: free, reused: true };
 	}
+	if (agyWarmPool.length < AGY_WARM_MAX) return { worker: spawnAgyWorker(), reused: false };
+	return undefined;
+}
+
+async function callAgyAcpWarm(prompt: string, target: string, timeout: number, started: number): Promise<Rewrite | undefined> {
+	if (modelDeps.spawn !== defaultSpawn || Reflect.get(cfg, "model_warm") === false) return undefined;
+	const acquired = acquireAgyWorker();
+	if (!acquired) return undefined;
+	const { worker: w, reused } = acquired;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let text = "";
+	let inputTokens = 0;
+	let firstTokenMs: number | undefined;
+	let rpcError: string | undefined;
+	let timedOut = false;
+
+	const run = new Promise<boolean>(resolve => {
+		let initId = 0;
+		let newId = 0;
+		let modelId = 0;
+		let promptId = 0;
+		let sid = "";
+		let settled = false;
+		const finish = (ok: boolean) => {
+			if (settled) return;
+			settled = true;
+			w.onMsg = undefined;
+			w.onClose = undefined;
+			resolve(ok);
+		};
+		const startSession = () => {
+			newId = ++w.seq;
+			w.send({ jsonrpc: "2.0", id: newId, method: "session/new", params: { cwd: w.dir, mcpServers: [] } });
+		};
+		w.onClose = () => finish(false);
+		w.onMsg = msg => {
+			if (msg.error) {
+				rpcError = msg.error.message || "acp error";
+				finish(false);
+				return;
+			}
+			if (initId && msg.id === initId) {
+				w.initialized = true;
+				startSession();
+			} else if (msg.id === newId && msg.result?.sessionId) {
+				sid = msg.result.sessionId;
+				modelId = ++w.seq;
+				w.send({ jsonrpc: "2.0", id: modelId, method: "session/set_model", params: { sessionId: sid, modelId: target } });
+			} else if (msg.id === modelId) {
+				promptId = ++w.seq;
+				w.send({ jsonrpc: "2.0", id: promptId, method: "session/prompt", params: { sessionId: sid, prompt: [{ type: "text", text: prompt }] } });
+			} else if (msg.method === "session/update") {
+				const u = msg.params?.update;
+				if (u?.sessionUpdate === "agent_message_chunk" && typeof u.content?.text === "string") {
+					if (firstTokenMs === undefined) firstTokenMs = Date.now() - started;
+					text += u.content.text;
+				} else if (u?.sessionUpdate === "usage_update" && typeof u.used === "number") {
+					inputTokens = Math.max(inputTokens, u.used);
+				}
+			} else if (promptId && msg.id === promptId) {
+				finish(true);
+			}
+		};
+		if (w.initialized) startSession();
+		else {
+			initId = ++w.seq;
+			w.send({ jsonrpc: "2.0", id: initId, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
+		}
+	});
+
+	timer = setTimeout(() => {
+		timedOut = true;
+		killAgyWorker(w);
+	}, timeout);
+	const ok = await run;
+	clearTimeout(timer);
+
+	if (timedOut) throw new Error(`model call timed out after ${Math.round(timeout / 1000)}s`);
+	if (rpcError && LIMIT_ERROR.test(rpcError)) {
+		killAgyWorker(w);
+		invalidateHealth();
+		throw new Error(rpcError);
+	}
+	if (!ok || !text.trim()) {
+		killAgyWorker(w);
+		return undefined;
+	}
+	w.busy = false;
+	w.idleTimer = setTimeout(() => killAgyWorker(w), AGY_WARM_IDLE_MS);
+	return logCall(
+		{ text: text.trim(), inputTokens, outputTokens: 0, ms: Date.now() - started, ...(firstTokenMs !== undefined ? { firstTokenMs } : {}) },
+		`agy/${target}`,
+		reused ? "warm" : "one-shot",
+	);
 }
 
 async function callAgyOneShot(system: string, text: string, selector: string | undefined, timeout: number, started: number): Promise<Rewrite> {
 	const resolved = effectiveRoleModel(selector, "outlang", "orchestrator");
 	const target = agyCliModel(resolved);
 	const prompt = system ? `${system}\n\n${text}` : text;
-	const acp = await callAgyAcpOneShot(prompt, resolved, timeout, started);
+	const acp = await callAgyAcpWarm(prompt, target, timeout, started);
 	if (acp) return acp;
 	const argv = [agyBin(), "--output-format", "json", "--disable-slash-commands", "--model", target, "--print-timeout", `${Math.max(1, Math.ceil(timeout / 1000))}s`, "-p", prompt];
 	const env: Record<string, string | undefined> = { ...process.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };

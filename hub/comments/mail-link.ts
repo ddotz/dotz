@@ -10,6 +10,7 @@ import { addressesOf, generateReply, type ModelCall } from "../reply-draft.ts";
 import { styleJudgeOn } from "../config.ts";
 import { judgeAsk } from "../style-judge.ts";
 import { callReplyModel } from "../reply-model.ts";
+import { callModel, lookupModel } from "../outlang.ts";
 import { composeMail, matchComposeFiles } from "../mail-cli.ts";
 import type { MailLink, MailSpec, MailView, MailWrite } from "./engine.ts";
 import { mailRecordOf, mailViewOf } from "./linked.ts";
@@ -21,15 +22,17 @@ const LIBRARY_MISS_NOTE = "확인: 첨부 파일 폴더에서 맞는 파일을 �
 const INSTRUCTION = "This message is a request for material. The requested material goes by this mail: write the mail that sends it (the files ride on it), not a reply that asks anything back. What is asked for is the work of the post (the context): never ask which song or file is meant.";
 
 /** The mail text in the owner's voice, by the reply model of the mail app (`call`), judged against the owner's style and content bans like every draft (its remaining notes go to `seen`, and so to the compose check); undefined = no profile yet or the model skipped. A failed model call throws. It is set up as a mail draft of that app is (rules.ts outgoingMail): the box its recipient falls in gives its tone (draftRules, with the recipient's own conditions as the mail's lint reads them), and the configured instruction is the 기본 규칙, that box's lines and the matching rule's 어떻게; the fixed material-mail instruction is the owner's word for it. A `fixed` text (the source's template) is set up the same way and comes back as it is, the model never asked to write it. */
-export async function writeMail(spec: MailWrite, call: ModelCall = async (system, user) => (await callReplyModel(spec.app, undefined, system, user)).text, seen?: (context: { box?: string; configured?: string; rule?: { id: string; name: string; app?: string }; judged?: string[] }) => void): Promise<string | undefined> {
-	const { box, configured, rule } = await outgoingMail(spec.app, { to: spec.to, subject: spec.postTitle, text: spec.text }, call);
+export async function writeMail(spec: MailWrite, call?: ModelCall, seen?: (context: { box?: string; configured?: string; rule?: { id: string; name: string; app?: string }; judged?: string[] }) => void, lookup?: ModelCall): Promise<string | undefined> {
+	const replyCall: ModelCall = call ?? (async (system, user) => (await callReplyModel(spec.app, undefined, system, user)).text);
+	const helperCall: ModelCall = lookup ?? (call ?? (async (system, user) => (await callModel(system, user, { model: lookupModel() })).text));
+	const { box, configured, rule } = await outgoingMail(spec.app, { to: spec.to, subject: spec.postTitle, text: spec.text }, helperCall);
 	const item = { kind: "mail" as const, app: spec.app, from: spec.to, text: spec.text, instruction: INSTRUCTION, ...(configured ? { configured } : {}), ...(spec.postTitle ? { context: spec.postTitle } : {}), ...(spec.files ? { files: spec.files } : {}) };
 	const rules = draftRules({ app: spec.app, ...(box ? { box, instance: spec.app } : {}) }, item), loaded = rules.style();
 	const context = { ...(box ? { box } : {}), ...(configured ? { configured } : {}), ...(rule ? { rule } : {}) };
 	seen?.(context);
 	if (spec.fixed) return spec.fixed;
 	if (!loaded.samples.length && !loaded.identity?.length) return undefined;
-	const r = await generateReply(item, await rules.examples(), call, styleJudgeOn() ? judgeAsk(call) : undefined);
+	const r = await generateReply(item, await rules.examples(), replyCall, styleJudgeOn() ? judgeAsk(helperCall) : undefined);
 	if (r.action === "draft") seen?.({ ...context, judged: r.judged ?? [] });
 	return r.action === "draft" ? r.draft.body.trim() || undefined : undefined;
 }

@@ -87,7 +87,7 @@ describe("a mail draft and the style judge", () => {
 			const trace = draftTrace();
 			const item = { kind: "mail" as const, from: "a@example.com", text: "hi" };
 			for (const what of ["rule", "judge", "pick", "draft"]) await callOf({ trace }, item, "m-1", what)("sys", "usr");
-			expect(models).toEqual(["gemini-4-hydrogen-medium", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-medium", "gemini-4-neon-high"]);
+			expect(models).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-low", "gemini-4-hydrogen-low", "gemini-4-neon-medium"]);
 		} finally {
 			Reflect.set(cfg, "runtime", savedRuntime);
 			modelDeps.spawn = savedSpawn;

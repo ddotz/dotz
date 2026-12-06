@@ -81,7 +81,7 @@ test("realJudgeModel routes comment style judging through the lookup role", asyn
 	}) as unknown as typeof modelDeps.spawn;
 	try {
 		const r = await realJudgeModel("sys", "usr", "youtube");
-		expect(model).toBe("gemini-4-hydrogen-medium");
+		expect(model).toBe("gemini-4-hydrogen-low");
 		expect(r).toEqual({ text: '{"violations":[]}', inputTokens: 100, outputTokens: 5 });
 	} finally {
 		Reflect.set(cfg, "runtime", savedRuntime);
