@@ -50,16 +50,16 @@ function load(notices: N[], integrations: N[], monitors: N[]) {
 		convPreview: (s: string) => String(s ?? "").split("\n")[0], el, icon: (k: string) => el("i", { class: `ic ${k}` }),
 		resultCard: (o: N) => { drawn.push({ text: o.title ?? o.text }); return el("div", { class: "bm alert rc" }, el("span", { class: "rc-src", text: String(o.src) })); },
 		cardNode: () => { throw new Error("a fact card is not a conversation message"); },
-		ts: () => ({ unread: 0 }), narrowChat: () => false, go: (...a: string[]) => went.push(a), current: "monitoring", enc: encodeURIComponent,
+		ts: () => ({ unread: 0 }), narrowChat: () => false, go: (...a: string[]) => went.push(a), current: "monitoring", enc: encodeURIComponent, monSchedule: () => {},
 		api: async () => ({}), homeSoon: () => {}, titles: { monitoring: "모니터링" }, ntIsDec: (n: N) => n.kind === "decision" && !!n.decision, ntNeeds: () => false,
 		ntWithRepeats: (l: unknown[]) => l, noticeOpen: () => {}, asEntry: () => [], kkItem: () => false, KK: {}, asChipTexts: () => [], asAsk: () => {}, nwChangeNode: () => null, nwChangeLine: () => "", asAddHint: () => "", asAddSheet: () => {}, isSettingsT: () => false, settingsApp: () => "", isProjT: (t: string) => /^ch:\d+$/.test(t), S: null, projTargets: () => [], toast: () => {}, openTarget: () => {}, DRAFT_EDIT: "고치기",
 	};
 	const body = `${i18nPrelude()}${chatSrc}\n${mailSrc}\n${routeSrc}\n${listSrc}\n${between("const NM =", "async function loadMonitors")}\n${between("// Failed ones first", "// The owner is looking at an open item")}
 NM.items = MONS; NM.loaded = true;
-return { MON, monRoute, monItems, monSel, monRows, monTimeline, monHead, monKeyOf };`;
+return { MON, MONL, monTabSet, monRoute, monItems, monSel, monRows, monTimeline, monHead, monKeyOf };`;
 	const api = new Function(...Object.keys(env), "MONS", body)(...Object.values(env), monitors);
 	return { ...api, drawn, went } as {
-		MON: { sel: string; list: boolean }; monRoute: (t?: string) => void; monItems: () => (N & { key: string; notices: N[]; name: string; hint: string })[];
+		MON: { sel: string; list: boolean }; MONL: { tab: string; expanded: Set<string> }; monTabSet: (tab: string) => void; monRoute: (t?: string) => void; monItems: () => (N & { key: string; notices: N[]; name: string; hint: string })[];
 		monSel: (items: unknown[]) => (N & { key: string; notices: N[] }) | null; monRows: (items: unknown[], sel: unknown) => (N & { open?: () => void })[];
 		monTimeline: (it: unknown) => Node[]; monHead: (it: unknown) => Node[]; monKeyOf: (n: N) => string; drawn: N[]; went: string[][];
 	};
@@ -104,23 +104,46 @@ describe("모니터링 lists only what a watch, a schedule or an integration pro
 	});
 });
 
-describe("앱 tab list order (S8)", () => {
-	test("승인 대기 first, then the apps with 앱 관리 last and no header, then 모니터링: a failed watch as its row and 기타 감시 기록 for a report no row owns", () => {
-		const m = load(store(), integrations, monitors), rows = m.monRows(m.monItems(), null);
-		const order = rows.map(r => (r.header ? `#${r.header}` : String(r.k)));
-		expect(order).toEqual(["replies", "i:mail", "i:kakao", "add-app", "#모니터링", "m:node security updates", "notice"]);
-		expect(rows.find(r => !r.header && r.k === "notice")!.name).toBe("기타 감시 기록");
+describe("채널 | 감시 tab separation in #mon-side", () => {
+	test("채널 (default) shows ONLY 승인 대기, connected apps and 앱 관리; 감시 shows ONLY 모니터링 header, watches and 기타 감시 기록", () => {
+		const m = load(store(), integrations, monitors), items = m.monItems();
+		const chRows = m.monRows(items, null);
+		expect(m.MONL.tab).toBe("channels");
+		expect(chRows.map(r => (r.header ? `#${r.header}` : String(r.k)))).toEqual(["replies", "i:mail", "i:kakao", "add-app"]);
+
+		m.monTabSet("monitors");
+		const monRows = m.monRows(items, null);
+		expect(monRows.map(r => (r.header ? `#${r.header}` : String(r.k)))).toEqual(["#모니터링", "m:node security updates", "notice"]);
+		expect(monRows.find(r => !r.header && r.k === "notice")!.name).toBe("기타 감시 기록");
 	});
 
-	test("with no app and no report outside a row: 승인 대기, 앱 관리, then the 모니터링 header over its watch, and no 기타 감시 기록", () => {
-		const m = load([], [], monitors);
-		expect(m.monRows(m.monItems(), null).map(r => (r.header ? `#${r.header}` : String(r.k)))).toEqual(["replies", "add-app", "#모니터링", "m:node security updates"]);
+	test("with no app and no report outside a row: 채널 has 승인 대기 + 앱 관리, 감시 has 모니터링 header + watch", () => {
+		const m = load([], [], monitors), items = m.monItems();
+		expect(m.monRows(items, null).map(r => (r.header ? `#${r.header}` : String(r.k)))).toEqual(["replies", "add-app"]);
+		m.monTabSet("monitors");
+		expect(m.monRows(items, null).map(r => (r.header ? `#${r.header}` : String(r.k)))).toEqual(["#모니터링", "m:node security updates"]);
 	});
 
 	test("the 모니터링 header opens what the 감시 소식 row opened", () => {
-		const m = load([], [], monitors), head = m.monRows(m.monItems(), null).find(r => r.header === "모니터링")!;
+		const m = load([], [], monitors);
+		m.monTabSet("monitors");
+		const head = m.monRows(m.monItems(), null).find(r => r.header === "모니터링")!;
 		head.open!();
 		expect(m.went).toEqual([["monitoring", "notice"]]);
+	});
+
+	test("navigating directly to a monitor/notice switches to 감시 tab; navigating to an app/replies switches to 채널 and expands the app", () => {
+		const m = load(store(), integrations, monitors);
+		expect(m.MONL.tab).toBe("channels");
+		m.monRoute("m:node security updates");
+		expect(m.MONL.tab).toBe("monitors");
+		m.monRoute("i:mail");
+		expect(m.MONL.tab).toBe("channels");
+		expect(m.MONL.expanded.has("i:mail")).toBe(true);
+		m.monRoute("notice");
+		expect(m.MONL.tab).toBe("monitors");
+		m.monRoute("replies");
+		expect(m.MONL.tab).toBe("channels");
 	});
 });
 
@@ -144,6 +167,7 @@ describe("a watch row", () => {
 
 	test("opens its conversation; its report log: the reports and the latest run as message cards, no fact card", () => {
 		const m = load(store(), integrations, monitors), items = m.monItems();
+		m.monTabSet("monitors");
 		const row = m.monRows(items, null).find(r => r.k === "m:node security updates")!;
 		row.open!();
 		expect(m.went).toEqual([["monitoring", "c:settings:w:node-security-updates"]]);

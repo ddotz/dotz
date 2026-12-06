@@ -22,12 +22,12 @@ const edges = `(() => { const s = getComputedStyle($("#timeline")); return [s.ge
 test("the fade follows the edges that have more to scroll", async () => {
 	const v = await hub.view({ width: 390, height: 844 }, "/#chat");
 	await waitFor(v, `${box}.classList.contains("fade-t") && !${box}.classList.contains("fade-b") && $("#chat-jump").hidden`);
-	expect(await ev(v, edges)).toEqual(["12px", "0px"]);
+	expect(await ev(v, edges)).toEqual(["20px", "0px"]);
 
 	// Scrolled and checked on each frame: a late first-load redraw puts a timeline that still counts as stuck back at the bottom.
-	await waitFor(v, `(() => { const t = $("#timeline"); t.scrollTop = t.scrollHeight / 2; t.dispatchEvent(new Event("scroll")); return JSON.stringify(${edges}) === '["12px","12px"]' && !$("#chat-jump").hidden; })()`);
+	await waitFor(v, `(() => { const t = $("#timeline"); t.scrollTop = t.scrollHeight / 2; t.dispatchEvent(new Event("scroll")); return JSON.stringify(${edges}) === '["20px","20px"]' && !$("#chat-jump").hidden; })()`);
 
 	await v.evaluate(`$("#chat-jump").click(), 0`);
 	await waitFor(v, `!${box}.classList.contains("fade-b")`);
-	expect(await ev(v, edges)).toEqual(["12px", "0px"]);
+	expect(await ev(v, edges)).toEqual(["20px", "0px"]);
 });

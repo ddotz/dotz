@@ -58,14 +58,22 @@ const mailReplyChip = sg => {
 // else none. Read / unread is never a state (a row has its own 안 읽음 N pill), and skipped / fyi are the same mark to the owner: 답장 안 함.
 // An outgoing mail is 내가 보냄 in the thread list of a mail (30-mail-thread.js), where both directions sit together; a list row has no tag for it.
 const MAIL_STATE = { needs: [TX("mail.needs_reply"), "warn"], draft: [TX("mon.mail.state.draft"), "warn"], replied: [TX("mon.mail.state.replied"), "ok"], skipped: [TX("mail.fyi.title"), ""], fyi: [TX("mail.fyi.title"), ""] };
-const mailStateOf = m => m.dir === "out" ? [TX("mon.mail.state.out"), ""] : MAIL_STATE[m.reply] || ["", ""];
+const mailStateOf = m => {
+  if (!m) return ["", ""];
+  if (m.dir === "out") return [TX("mon.mail.state.out"), ""];
+  if (m.reply === "replied" && (m.reply_external || (m.reply_by && m.reply_by !== "dotz"))) return [TX("mail.replied_external"), "ok"];
+  return MAIL_STATE[m.reply] || ["", ""];
+};
 // A sent mail that went out with an approval card's 보내기 (hub/mail.ts cardSendOf): 카드로 보냄, with the send time in its title (the row and the
-// open mail already show the time). A mail written in the mailbox or sent by a script has none.
+// open mail already show the time); an outgoing mail sent outside dotz (!m.card) carries the subtle 외부에서 보냄 tag.
 const mailCardTag = m => {
-  const c = m && m.dir === "out" && m.card;
-  if (!c) return null;
-  const when = rcWhen(c.at);
-  return el("span", { class: "tag ok mr-card", "data-k": "card-sent", title: TX("mail.card_sent.title", { when }), text: TX("mail.card_sent") });
+  if (!m || m.dir !== "out") return null;
+  const c = m.card;
+  if (c) {
+    const when = rcWhen(c.at);
+    return el("span", { class: "tag ok mr-card", "data-k": "card-sent", title: TX("mail.card_sent.title", { when }), text: TX("mail.card_sent") });
+  }
+  return el("span", { class: "tag mr-card mr-ext", "data-k": "external-sent", text: TX("mail.sent_external") });
 };
 // An app whose conversation is a list of mails (메일 and its instances): newest on top, opened at the top.
 const monMailList = it => !!(it && it.app && !it.mon && (it.listed || it.mails.some(t => MAILS.has(t))));
@@ -76,9 +84,17 @@ const MAIL_FILTERS = [["all", TX("mail.all"), m => m.dir !== "out" && !m.archive
 // While the hub still holds older mails the loaded rows undercount; the whole mail app (all accounts) then shows the hub's count over every mail
 // (GET /api/conversations counts.mail.filters). One account's list counts what is loaded until its pages are in.
 const mailChipCount = (k, loaded) => {
+  if (k === "unread" && typeof hideUnreadOn === "function" && hideUnreadOn()) return 0;
   const all = CVP.more && CVP.counts && (typeof MX === "undefined" || MX.acct === "all") ? CVP.counts.mail.filters[k] : undefined;
   return typeof all === "number" ? Math.max(all, loaded) : loaded;
 };
+function mailMatchQ(m, rawQ) {
+  const q = String(rawQ || "").trim().toLowerCase();
+  if (!q) return true;
+  if (!m) return false;
+  const hay = [m.to, m.from, m.subject, ...(Array.isArray(m.cc) ? m.cc : []), m.summary, m.preview].filter(Boolean).join(" ").toLowerCase();
+  return hay.includes(q);
+}
 // What an empty list of the mail app says, in the words of the tab it is under.
 const MAIL_EMPTY = { pending: TX("mon.mail.empty.pending"), unread: TX("mon.mail.empty.unread"), owed: TX("mon.mail.empty.owed"), replied: TX("mon.mail.empty.replied"), archived: TX("mon.mail.empty.archived"), sent: TX("mon.mail.empty.sent") };
 const mailEmptyText = () => MAIL_EMPTY[mailFilterOf()[0]] || TX("mon.mail.empty.all");
@@ -113,6 +129,8 @@ function mailLand(sel) {
 // the five ways to sift it. MON.mailFilter keeps its seven values; the place is read from it, and MON.mailIn is the sift 받은 메일 comes back to.
 const MAIL_PLACES = [["in", TX("mon.mail.inbox")], ["sent", TX("mon.mail.sent")], ["archived", TX("mon.mail.archive")]];
 function mailFilterBar(mails, notices) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  if (hu && MON.mailFilter === "unread") monMailFilter("all");
   const cur = mailFilterOf()[0], place = cur === "sent" || cur === "archived" ? cur : "in";
   if (place === "in") monMailIn(cur);
   const count = (k, ok) => k === "all" ? 0 : k === "pending" ? [...mailDraftLive(notices).values()].filter(mailDraftOpen).length : mailChipCount(k, mails.filter(t => MAILS.has(t) && ok(MAILS.get(t), t)).length);
@@ -120,11 +138,19 @@ function mailFilterBar(mails, notices) {
   const tabs = segKeep(el("div", { class: "mx-tabs mr-place", role: "tablist", "aria-label": TX("mon.mail.place_aria") }, ...MAIL_PLACES.map(([k, label]) =>
     el("button", { class: `mx-tab${k === place ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === place), "data-filter": k, onclick: pick(k === "in" ? MON.mailIn || "all" : k) },
       label, k === "in" ? null : cntSpan(`mail-filter:${k}`, "mr-fn", count(k, MAIL_FILTERS.find(f => f[0] === k)[2]))))));
-  if (place !== "in") return [tabs];
-  const chips = segKeep(el("div", { class: "mr-filter mr-mail", role: "tablist", "aria-label": TX("mon.mail.view_aria") }, ...MAIL_FILTERS.filter(f => f[0] !== "archived" && f[0] !== "sent").map(([k, label, ok]) =>
+  const q = String(MON.mailQ || "");
+  const searchBar = place === "sent" || q ? (() => {
+    const inp = el("input", { class: "fi mr-search-in", type: "search", "data-k": "mail-search", placeholder: TX("mail.search_ph"), "aria-label": TX("mail.search_ph"),
+      oninput: ev => { monMailQ(ev.currentTarget.value); monDirty(); } });
+    inp.value = q;
+    return el("div", { class: "mr-search" }, icon("search"), inp,
+      q ? el("button", { class: "ib mr-search-x", type: "button", "data-k": "mail-search-clear", "aria-label": TX("mail.search_clear"), onclick: () => { monMailQ(""); monDirty(); } }, icon("close")) : null);
+  })() : null;
+  if (place !== "in") return [tabs, ...(searchBar ? [searchBar] : [])];
+  const chips = segKeep(el("div", { class: "mr-filter mr-mail", role: "tablist", "aria-label": TX("mon.mail.view_aria") }, ...MAIL_FILTERS.filter(f => f[0] !== "archived" && f[0] !== "sent" && !(hu && f[0] === "unread")).map(([k, label, ok]) =>
     el("button", { class: `cchip mr-f${k === cur ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === cur), "data-filter": k, onclick: pick(k) }, label, cntSpan(`mail-filter:${k}`, "mr-fn", count(k, ok))))));
   const waiting = count("pending");
-  return [tabs, chips, ...(waiting && cur !== "pending" ? [el("button", { class: "mx-note", type: "button", "data-k": "mail-pending", onclick: pick("pending"), text: TX("mon.mail.pending_banner", { n: waiting }) })] : [])];
+  return [tabs, chips, ...(searchBar ? [searchBar] : []), ...(waiting && cur !== "pending" ? [el("button", { class: "mx-note", type: "button", "data-k": "mail-pending", onclick: pick("pending"), text: TX("mon.mail.pending_banner", { n: waiting }) })] : [])];
 }
 // A mail or chat of an integration is its own conversation in 채팅. A mail is a Gmail-like flat row: sender and time on one line (with
 // a paperclip and the file count when it has files), the subject with the reply-draft state beside it, and a one-line summary. The
@@ -134,7 +160,8 @@ function mailFilterBar(mails, notices) {
 // A mail row's time: today's clock, else the day alone ("1월 15일"); the open mail keeps the full date and time.
 const mailRowWhen = t => !t || !Number.isFinite(Date.parse(t)) ? "" : kstDay(t) === kstDay(Date.now()) ? kstHM(t) : new Date(t).toLocaleDateString(TX_LOCALE, { ...KST, month: "long", day: "numeric" });
 function monConvNode(t, label) {
-  const m = MAILS.get(t), last = CONV.get(t), n = m ? mailUnread(t, m) : ts(t).unread, open = () => go("monitoring", `c:${t}`);
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const m = MAILS.get(t), last = CONV.get(t), n = hu ? 0 : (m ? mailUnread(t, m) : ts(t).unread), open = () => go("monitoring", `c:${t}`);
   if (!m && isMailT(t)) return null;
   const [stateText, stateTone] = m && m.dir !== "out" ? mailStateOf(m) : ["", ""];
   // A mail is one item: unread is one mark, however many messages (the mail, the bot's note on it) its conversation holds unread.
@@ -210,7 +237,13 @@ async function mailSetFyi(t, on, btn = null) {
   const pc = pqPc(t), unwait = mbWait(btn);
   try { await api(`/api/mail/${t.slice(5)}/fyi`, on ? "POST" : "DELETE", on ? {} : undefined); } finally { unwait(); }
   const m = MAILS.get(t);
-  if (m) { m.reply = on ? "fyi" : m.reply === "draft" ? "draft" : "needs"; m.unreplied = !on; }
+  if (m) {
+    const wasOwed = mailOwed(m);
+    m.reply = on ? "fyi" : m.reply === "draft" ? "draft" : "needs";
+    m.unreplied = !on;
+    const nowOwed = mailOwed(m);
+    if (!pc && wasOwed !== nowOwed && typeof cvpAdjustMailFilter === "function") cvpAdjustMailFilter("owed", nowOwed ? 1 : -1);
+  }
   document.querySelectorAll(".mtop-fyi").forEach(mailFyiPaint);
   monDirty(true);
   toast(on ? TX("mail.fyi.done") : TX("mail.fyi.undone"), false, on ? { label: TX("common.undo"), onclick: () => busy(null, () => mailSetFyi(t, false)) } : undefined);

@@ -10,7 +10,7 @@
 .sendrow:not(.ulw) { padding: var(--sp-15) var(--sp-2) var(--sp-15) var(--sp-3) !important; border: 1px solid var(--line) !important; border-radius: var(--r-card) !important; background: var(--bg) !important; }
 .sendrow:not(.ulw):focus-within { border-color: var(--line-2) !important; }
 .sendrow > .ib, .sendrow > .ib.pri { border-radius: var(--r-seg); }
-.sendrow:not(.has-att):has(textarea:placeholder-shown) > .ib.pri:not(.stop) { background: var(--layer); color: var(--fg-3); opacity: 1; pointer-events: none; }
+.sendrow:not(.has-att):has(textarea:placeholder-shown) > .ib.pri:not(.stop) { background: var(--layer); color: var(--fg-3); opacity: .4; pointer-events: none; }
 #cbar .cchip { border-radius: var(--r-seg-in); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 
 /* Subagent / background task summary cards inside chat stream */
@@ -48,6 +48,8 @@
 .crv-att-size { flex: none; color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); font-variant-numeric: tabular-nums; }
 .crv-toast { padding: var(--sp-15) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--fg); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
 .crv-warn { padding: var(--sp-15) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--warn-ink); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
+.crv-undo { margin-bottom: var(--sp-2); }
+.crv-undo .rq-undo-item { padding: var(--sp-15) var(--sp-25); }
 .crv-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1); }
 .crv-tabs .ic { width: 14px; height: 14px; }
 .crv-panel { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
@@ -56,6 +58,10 @@
 .crv-mk { flex: none; color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
 .crv-mv { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
 .crv-orig-box { margin: 0; padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--fg); font: 400 var(--fs-body)/var(--lh-body) var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+.crv-both { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.crv-sec { display: flex; flex-direction: column; gap: var(--sp-15); min-width: 0; }
+.crv-sec-lbl { color: var(--fg-3); font: 600 var(--fs-meta)/var(--lh-meta) var(--font); }
+.crv-sec-draft { padding-top: var(--sp-2); border-top: 1px solid var(--line); }
 .crv-acts { display: flex; flex-direction: column; gap: var(--sp-15); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
 .crv-act-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .crv-btn { width: 100%; min-width: 0; height: var(--btn-h); padding: 0 var(--sp-2); }
@@ -78,8 +84,8 @@
   }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane)::before { content: ""; grid-column: 1; grid-row: 1 / -1; justify-self: end; width: 1px; border-radius: 0; background: var(--line); pointer-events: none; z-index: 2; }
   #v-chat.crv-has:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane):not(.pv-on) {
-    --cv-w: 288px;
-    grid-template-columns: var(--cv-w) minmax(0, 1fr) 340px;
+    --cv-w: 260px;
+    grid-template-columns: var(--cv-w) minmax(0, 1fr) 360px;
   }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo {
     position: absolute;
@@ -110,7 +116,7 @@
   #chat-review-pane {
     position: absolute;
     inset: 0 0 0 auto;
-    width: 340px;
+    width: 360px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -123,9 +129,9 @@
   }
 }
 @media (min-width: 1440px) {
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: 356px; }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) { --cv-w: 356px; }
-  #v-chat.crv-has:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane):not(.pv-on) { --cv-w: var(--frame-list-w); }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: 296px; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) { --cv-w: 296px; }
+  #v-chat.crv-has:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane):not(.pv-on) { --cv-w: 260px; }
   #v-chat.pv-on:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) {
     grid-template-columns: var(--cv-w) minmax(0, 1fr) var(--pv-w);
   }
@@ -141,8 +147,32 @@
 @media (max-width: 1099px) {
   #chat-review-pane { display: none !important; }
   #v-chat:not(.cv-listing) { height: 100%; margin: 0; border-radius: 0; background: var(--bg); }
+  #v-chat:not(.cv-listing) > .pv-seg { padding-inline: var(--sp-2); background: var(--bg); box-shadow: inset 0 -1px 0 var(--line); -webkit-mask-image: none; mask-image: none; }
+  #v-chat:not(.cv-listing):has(> .pv-seg[hidden]):has(> .mon-chat-top[hidden]):has(> .todo[hidden]) > .chatbox { border-top: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) > .todo { background: var(--card); border: 1px solid var(--line); }
   #v-chat:not(.cv-listing) .cv-task { background: var(--card); }
-  #v-chat:not(.cv-listing) > .composer { background: var(--card); border-top: 1px solid var(--line); padding: var(--sp-2) var(--sp-4) var(--sp-3); }
+  #v-chat:not(.cv-listing) .ub { background: var(--row-sel); }
+  #v-chat:not(.cv-listing) .ans-card { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .ans-files .fi-ic, #v-chat:not(.cv-listing) .ans-steps .rc-k { background: var(--layer); }
+  #v-chat:not(.cv-listing) .mfiles:not(.ans-files) .fatt { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .mfiles:not(.ans-files) .fatt .fi-ic { background: var(--layer); }
+  #v-chat:not(.cv-listing) :is(.hcb-card, .sn, .bm.pmc > .ccard, .tl-in > .bm.rep, .tl-in > .bm.alert, .tl-in > .ccard) { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .hcb-chip { background: var(--layer); }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) :is(.md > pre, .md blockquote, .md .tbl, .md .cb) { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .md .tbl { overflow: hidden; }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .more pre { background: var(--card) !important; border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) details > summary { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .md :not(pre) > code:not(.path) { background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-card { background: var(--layer); }
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-files .fi-ic,
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-steps .rc-k { background: var(--card); }
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .mfiles:not(.ans-files) .fatt { background: var(--layer); }
+  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .mfiles:not(.ans-files) .fatt .fi-ic { background: var(--card); }
+  #v-chat:not(.cv-listing) .bm.pmc > .ccard .md :not(pre) > code:not(.path) { background: var(--layer); box-shadow: none; }
+  #v-chat:not(.cv-listing) #composer > .dcard { background: var(--card); border: 1px solid var(--line); --ff-fill: var(--layer); }
+  #v-chat:not(.cv-listing) .qline { background: var(--card); border: 1px solid var(--line); }
+  #v-chat:not(.cv-listing) > .composer { background: var(--bg); border-top: 0; padding: var(--sp-1) var(--sp-4) var(--sp-3); }
+  #v-chat:not(.cv-listing) > .composer .sendrow:not(.ulw) { background: var(--card) !important; }
   #v-chat.crv-has:not(.cv-listing) > .composer { border-top: 0; padding: 0; }
   #v-chat.crv-has:not(.cv-listing) > .composer > #send { margin: var(--sp-2) var(--sp-4) var(--sp-3); }
   #v-chat.crv-has:not(.cv-listing) > .composer > :is(.runstate, .pausenote, .relaynote, #dcard) { margin-inline: var(--sp-4); }

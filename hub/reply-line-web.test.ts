@@ -68,7 +68,9 @@ describe("the chat with send approvals waiting", () => {
 		expect(got.dock).toBe(false);
 		expect(got.pointer).toBe(false);
 		await run(`document.querySelector("#qline").click()`);
-		await waitFor(`current === "monitoring" && MON.sel === "replies" && document.querySelectorAll("#mon-tl .rq-c").length === 3`);
+		await waitFor(`current === "monitoring" && MON.sel === "replies" && document.querySelector("#mon-tl .rq-deck-pos")?.textContent === "1 / 3"`);
+		await run(`document.querySelector("#mon-tl .rq-deck [data-k=rq-mode]").click()`);
+		await waitFor(`document.querySelectorAll("#mon-tl .rq-c").length === 3`);
 	});
 
 	test("a question that is not a draft keeps its dock card next to the line", async () => {

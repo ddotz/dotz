@@ -135,6 +135,14 @@ const hub = fakeHub({
 			if (sends(b)) it.send = { state: "sending", at: NOW, attempt: 1, actions: [] };
 			return json({ ok: true, item: it }, b.action === "revise" ? 202 : 200);
 		}
+		const orig = /^\/api\/drafts\/([^/]+)\/original$/.exec(p);
+		if (orig) {
+			const it = queue.find(i => i.ref === decodeURIComponent(orig[1]!));
+			const o = it?.original as { who?: string; text?: string } | undefined;
+			if (!it || !o) return json({ error: "not_found" }, 404);
+			if (it.kind === "comment") return json({ kind: "comment", author: o.who || "", date: new Date(Number(it.at || NOW)).toISOString(), text: o.text || "" });
+			return json({ kind: "mail", key: it.ref, from: o.who || "", to: it.draft.to || "", date: new Date(Number(it.at || NOW)).toISOString(), subject: it.draft.subject || "", text: o.text || "", attachments: [] });
+		}
 		const m = /^\/api\/drafts\/([^/]+)\/(recipients|files)$/.exec(p), r = m ? rowsByDraftRef.get(m[1]!) : undefined;
 		if (!m || !r) return undefined;
 		if (req.method === "POST") {
@@ -174,6 +182,8 @@ await view.navigate(`${hub.origin}/`);
 await waitFor(`typeof rqItemCard === "function" && RA.loaded && NT.loaded`);
 await run(`document.documentElement.dataset.theme = "light"`);
 await run(`go("monitoring", "replies")`);
+await waitFor(`!!document.querySelector("#mon-timeline .rq-deck [data-k=rq-mode]")`);
+await run(`document.querySelector("#mon-timeline .rq-deck [data-k=rq-mode]").click()`);
 await waitFor(`!!document.querySelector(${q(card("RUNS01"))})`);
 
 test("every card has the same three actions, keyed send · fix · drop, and the screen fills one control", async () => {
@@ -421,7 +431,7 @@ test("a mail's subject is a field: changed alone it is saved with the text as it
 
 	const c = card("DCOM01");
 	await fix("DCOM01");
-	expect([await has(`${c} > [data-k=fix-subject]`), await value(`${c} .dr-mailpart [data-k=fix-subject]`)]).toEqual([false, "3부 자료 보내드려요"]);
+	expect([await has(`${c} .rq-col-draft > [data-k=fix-subject]`), await value(`${c} .dr-mailpart [data-k=fix-subject]`)]).toEqual([false, "3부 자료 보내드려요"]);
 	await type(`${c} .dr-mailpart [data-k=fix-subject]`, "3부 자료와 안내");
 	await click(`${c} [data-k=fix-apply]`);
 	expect(await acted("DCOM01", "edit")).toEqual([{ ref: "DCOM01", action: "edit", hash: "DCOM01-v1", text: "요청하신 3부 자료를 붙였습니다.", subject: "3부 자료와 안내", part: "mail" }]);
@@ -459,9 +469,9 @@ test("every card says what goes with it: each file with its size, or that there 
 	await waitFor(`!!document.querySelector(${q(`${card("RROW03")} .dr-files .dr-fn`)}) && !!document.querySelector(${q(`${card("DCOM05")} .dr-mailpart .dr-files .dr-fn`)})`);
 	expect([await texts(`${card("RROW03")} .dr-files .dr-fn`), (await texts(`${card("RROW03")} .dr-files .dr-fm`))[0]]).toEqual([["견적서.pdf"], expect.stringContaining("120KB")]);
 	expect(await has(`${card("RPEN01")} .dr-files [data-k=none]`)).toBe(true);
-	expect(await has(`${card("DCOM02")} > .rq-att[data-k=none]`)).toBe(true);
-	expect(await has(`${card("KKAO01")} > .rq-att[data-k=none]`)).toBe(true);
-	expect([await has(`${card("DCOM05")} > .rq-att[data-k=none]`), await texts(`${card("DCOM05")} .dr-mailpart .dr-files .dr-fn`), (await texts(`${card("DCOM05")} .dr-mailpart .dr-files .dr-fm`))[0]]).toEqual([true, ["자료_3부.pdf"], expect.stringContaining("88KB")]);
+	expect(await has(`${card("DCOM02")} .rq-col-draft > .rq-att[data-k=none]`)).toBe(true);
+	expect(await has(`${card("KKAO01")} .rq-col-draft > .rq-att[data-k=none]`)).toBe(true);
+	expect([await has(`${card("DCOM05")} .rq-col-draft > .rq-att[data-k=none]`), await texts(`${card("DCOM05")} .dr-mailpart .dr-files .dr-fn`), (await texts(`${card("DCOM05")} .dr-mailpart .dr-files .dr-fm`))[0]]).toEqual([true, ["자료_3부.pdf"], expect.stringContaining("88KB")]);
 	expect(await has(`${card("DCOM03")} .dr-mailpart .dr-files [data-k=none]`)).toBe(true);
 
 	await run(`document.body.appendChild(Object.assign(document.createElement("div"), { id: "bare-test" })).append(rqItemCard(RA.items.get("KKAO01"), { bare: true }), rqItemCard(RA.items.get("DCOM02"), { bare: true }), rqItemCard(RA.items.get("DCOM03"), { bare: true }))`);
@@ -495,7 +505,7 @@ test("a reply the site holds back stays approved: its card says so, offers 고�
 	const c = card("DSLOW1");
 	expect(await texts(`${c} .rq-send.slow > span`)).toEqual(["승인됨 · 사이트가 잠시 막아서 천천히 올리는 중"]);
 	expect([await keys(`${c} .rq-send`), await has(`${c} [data-k=send], ${c} [data-k=retry]`)]).toEqual([["fix", "drop"], false]);
-	expect(await ev(`[rqRows().filter(r => r.slow).length, rqRows().filter(r => r.state !== "sent").length - rqWaiting()]`)).toEqual([1, 1]);
+	expect(await ev(`[rqRows().filter(r => r.slow).length, rqRows().filter(r => r.state !== "sent" && r.state !== "sending" && r.state !== "leaving").length - rqWaiting()]`)).toEqual([1, 1]);
 });
 
 test("a 보내기 of a version the hub no longer holds sends nothing: the card is drawn again from the fresh item with a line saying so, and the next press sends that one", async () => {
@@ -521,14 +531,19 @@ test("a rewritten draft marks the words that came in and strikes the ones that w
 	expect(await has(`${card("RDIF01")} .rq-lb`)).toBe(true);
 	expect(await has(`${card("RPEN01")} .rq-lb`)).toBe(false);
 
-	const fold = () => ev<{ lines: number; gaps: number; open: string }>(`(() => { const c = document.querySelector(${q(card("RDIF02"))}); return { lines: c.querySelectorAll(".rq-dl").length, gaps: c.querySelectorAll(".rq-dgap").length, open: c.querySelector("[data-k=more]").getAttribute("aria-expanded") }; })()`);
-	expect(await fold()).toEqual({ lines: 2, gaps: 3, open: "false" });
+	// Queue cards render unfolded in split mode; compact (non-split) card still folds long diffs to changed lines
+	expect(await ev(`document.querySelectorAll(${q(`${card("RDIF02")} .rq-dl`)}).length`)).toBe(LONG_NEW.length);
+	expect(await has(`${card("RDIF02")} [data-k=more]`)).toBe(false);
 	expect(await words("RDIF02", "ins")).toEqual(["목요일 오전에", "이 메일에 붙였습니다."]);
+	expect(await withoutStruckWords("RDIF02")).toBe(LONG_NEW.join("\n"));
 	await centre(view, card("RDIF01"));
 	await shot(view, "05-revised-diff-1280.png");
-	await click(`${card("RDIF02")} [data-k=more]`);
+	await run(`RQ_OPEN.delete("ra:mail:RDIF02"); document.body.appendChild(Object.assign(document.createElement("div"), { id: "fold-test" })).append(rqItemCard(RA.items.get("RDIF02")))`);
+	const fold = () => ev<{ lines: number; gaps: number; open: string }>(`(() => { const c = document.querySelector('#fold-test [data-ref="RDIF02"]'); return { lines: c.querySelectorAll(".rq-dl").length, gaps: c.querySelectorAll(".rq-dgap").length, open: c.querySelector("[data-k=more]").getAttribute("aria-expanded") }; })()`);
+	expect(await fold()).toEqual({ lines: 2, gaps: 3, open: "false" });
+	await click(`#fold-test [data-ref="RDIF02"] [data-k=more]`);
 	expect(await fold()).toEqual({ lines: LONG_NEW.length, gaps: 0, open: "true" });
-	expect(await withoutStruckWords("RDIF02")).toBe(LONG_NEW.join("\n"));
+	await run(`document.getElementById("fold-test").remove()`);
 	await run(`document.documentElement.dataset.theme = "dark"`);
 	await centre(view, card("RDIF01"));
 	await shot(view, "05-revised-diff-1280-dark.png");
@@ -539,7 +554,7 @@ test("the panel of a mail holds its subject, 받는이 and 첨부 rows, the text
 	const c = card("RROW03");
 	await fix("RROW03");
 	await waitFor(`!!document.querySelector(${q(`${c} .dr-recv [data-row=cc] .dr-rc-add`)}) && !!document.querySelector(${q(`${c} .dr-files .dr-x`)})`);
-	expect(await ev(`[...document.querySelector(${q(c)}).children].map(n => n.matches(".dr-recv") ? "recv" : n.matches("[data-k=fix-subject]") ? "subject" : n.querySelector("[data-k=fix-text]") ? "text" : n.matches(".dr-files") ? "files" : n.querySelector("[data-k=fix-note]") ? "foot" : "").filter(Boolean)`))
+	expect(await ev(`[...(document.querySelector(${q(`${c} .rq-col-draft`)}) || document.querySelector(${q(c)})).children].map(n => n.matches(".dr-recv") ? "recv" : n.matches("[data-k=fix-subject]") ? "subject" : n.querySelector("[data-k=fix-text]") ? "text" : n.matches(".dr-files") ? "files" : n.querySelector("[data-k=fix-note]") ? "foot" : "").filter(Boolean)`))
 		.toEqual(["recv", "subject", "text", "files", "foot"]);
 	await type(`${c} [data-k=fix-note]`, "더 짧게, 존댓말로");
 	await centre(view, c);
@@ -590,6 +605,8 @@ test("on a phone the three actions stay on one line and 고치기 opens the same
 	const p = on(v);
 	await p.waitFor(`typeof rqItemCard === "function" && RA.loaded`);
 	await p.run(`document.documentElement.dataset.theme = "light"; go("monitoring", "replies")`);
+	await p.waitFor(`!!document.querySelector("#mon-timeline .rq-deck [data-k=rq-mode]")`);
+	await p.run(`document.querySelector("#mon-timeline .rq-deck [data-k=rq-mode]").click()`);
 	await p.waitFor(`!!document.querySelector(${q(card("RFRT03"))})`);
 	const row = await p.ev<{ keys: string[]; tops: number[]; wide: boolean }>(`(() => { const r = document.querySelector(${q(`${card("RPEN01")} .rq-acts`)}), b = [...r.children]; return { keys: b.map(x => x.dataset.k), tops: [...new Set(b.map(x => Math.round(x.getBoundingClientRect().top)))], wide: r.scrollWidth > r.clientWidth }; })()`);
 	expect(row).toEqual({ keys: ["send", "fix", "drop"], tops: [expect.any(Number)], wide: false });

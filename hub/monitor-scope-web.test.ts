@@ -18,12 +18,19 @@ const hub = fakeHub({
 });
 afterAll(() => hub.stop());
 
-async function rows(list: object[]): Promise<string[]> {
+async function rows(list: object[]): Promise<{ channels: string[]; monitors: string[] }> {
 	monitors = list;
 	const v = await hub.view({ width: 390, height: 844 });
 	await v.navigate(`${hub.origin}/`);
 	await waitFor(v, `S && NM.loaded && INTG.items.length`);
-	return ev<string[]>(v, `monRows(monItems(), null).map(r => r.header || (r.fold ? r.k : r.name))`);
+	return ev<{ channels: string[]; monitors: string[] }>(v, `(() => {
+		const read = () => monRows(monItems(), null).map(r => r.header || (r.fold ? r.k : r.name));
+		monTabSet("channels");
+		const channels = read();
+		monTabSet("monitors");
+		const monitors = read();
+		return { channels, monitors };
+	})()`);
 }
 
 test("an app's, a project's and a plain monitor each land in their own section (S8: the plain ones under 모니터링, a project after them)", async () => {
@@ -32,7 +39,8 @@ test("an app's, a project's and a plain monitor each land in their own section (
 		mon("ch-1-1", "dotz PR 감시", { channel: `ch:${CH}`, scope: "project", project: `ch:${CH}`, project_title: "dotz", last_result: "fail", fails: 1 }),
 		mon("disk-check", "디스크 점검", { scope: "plain", last_result: "fail", fails: 1 }),
 	]);
-	expect(list).toEqual(["승인 대기", "메일", "앱 관리", "모니터링", "디스크 점검", "프로젝트 · dotz", "dotz PR 감시"]);
+	expect(list.channels).toEqual(["승인 대기", "메일", "앱 관리"]);
+	expect(list.monitors).toEqual(["모니터링", "디스크 점검", "프로젝트 · dotz", "dotz PR 감시"]);
 });
 
 test("a fine watch of a project folds under that project's group, a fine plain one under 모니터링, an app's own watch has no row (S8)", async () => {
@@ -41,18 +49,19 @@ test("a fine watch of a project folds under that project's group, a fine plain o
 		mon("ch-1-1", "dotz PR 감시", { channel: `ch:${CH}`, scope: "project", project: `ch:${CH}`, project_title: "dotz" }),
 		mon("disk-check", "디스크 점검", { scope: "plain" }),
 	]);
-	expect(list).toEqual(["승인 대기", "메일", "앱 관리", "모니터링", "fold:일반 모니터링", "프로젝트 · dotz", "fold:프로젝트 · dotz"]);
+	expect(list.channels).toEqual(["승인 대기", "메일", "앱 관리"]);
+	expect(list.monitors).toEqual(["모니터링", "fold:일반 모니터링", "프로젝트 · dotz", "fold:프로젝트 · dotz"]);
 });
 
 test("an internal monitor is hidden while it is fine and listed as plain once it fails", async () => {
 	const fine = await rows([mon("omonyang-housekeeping", "리뷰 스레드 정리", { scope: "internal" })]);
-	expect(fine.slice(fine.indexOf("모니터링") + 1)).toEqual([]);
+	expect(fine.monitors.slice(fine.monitors.indexOf("모니터링") + 1)).toEqual([]);
 	const failing = await rows([mon("omonyang-housekeeping", "리뷰 스레드 정리", { scope: "internal", last_result: "fail", fails: 3 })]);
-	expect(failing.slice(failing.indexOf("모니터링") + 1)).toEqual(["리뷰 스레드 정리"]);
+	expect(failing.monitors.slice(failing.monitors.indexOf("모니터링") + 1)).toEqual(["리뷰 스레드 정리"]);
 });
 
 test("a hub that sends no scope lists every monitor as plain: a fine one folds under 모니터링 (S8)", async () => {
 	const list = await rows([mon("disk-check", "디스크 점검")]);
-	expect(list.slice(list.indexOf("모니터링") + 1)).toEqual(["fold:일반 모니터링"]);
-	expect(list.some(r => r.startsWith("프로젝트"))).toBe(false);
+	expect(list.monitors.slice(list.monitors.indexOf("모니터링") + 1)).toEqual(["fold:일반 모니터링"]);
+	expect(list.monitors.some(r => r.startsWith("프로젝트"))).toBe(false);
 });

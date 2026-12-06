@@ -65,6 +65,8 @@ test("another computer's item still waiting, or one whose queue cannot be read, 
 test("an edit refused as changed shows the version the other device saved in the panel, and keeps the typed text", async () => {
 	queue = [item("RAAAAAA", "초안 가"), item("RBBBBBB", "초안 나")];
 	await run(`RA.fail.clear(); RA.items = new Map(${JSON.stringify(queue)}.map(i => [i.ref, i])); go("monitoring", "replies")`);
+	await waitFor(`document.querySelector("#mon-timeline .rq-deck [data-k=rq-mode]")`);
+	await run(`document.querySelector("#mon-timeline .rq-deck [data-k=rq-mode]").click()`);
 	await waitFor(`document.querySelector("#mon-timeline [data-ref=RBBBBBB] [data-k=fix]")`);
 	refuse = { code: "changed", error: "바뀌었어요", item: item("RBBBBBB", "다른 기기에서 쓴 글", { draft: { state: "pending", toLabel: "받는이", to: "kim@example.com", text: "다른 기기에서 쓴 글", hash: "RBBBBBB-v2" } }) };
 	await run(`document.querySelector("#mon-timeline [data-ref=RBBBBBB] [data-k=fix]").click()`);

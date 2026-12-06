@@ -13,8 +13,7 @@ body { display: flow-root; }
   .brand { display: inline-flex; flex: none; align-items: center; gap: var(--sp-15); width: auto; height: 32px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--fg); font: 600 var(--fs-body)/var(--lh-body) var(--font); letter-spacing: 0; text-align: left; }
   @media (hover: hover) { .brand:hover { background: var(--hover); } }
   .brand .logo { width: 16px; height: 16px; }
-  .crumb-sep { display: inline-flex; flex: none; align-items: center; color: var(--fg-3); }
-  .crumb-sep .ic { width: 16px; height: 16px; }
+  .crumb-sep { display: none; }
   /* 56px slim left icon rail under the top bar */
   .side { grid-column: 1; grid-row: 2; order: 0; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: var(--sp-2); width: var(--side-w); min-width: 0; min-height: 0; padding: var(--sp-2) 0 var(--sp-3); overflow-y: auto; border-top: 0; background: var(--bg); }
   .app > .main { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -189,8 +188,8 @@ body { display: flow-root; }
   .rq-hd2 .nsc-f { margin-top: calc(var(--sp-2) * -1); }
   .pl-chips { padding-block: var(--sp-2); margin-block: calc(var(--sp-2) * -1); }
   .mr-filter { padding-top: var(--sp-2); margin-top: calc(var(--sp-15) * -1); }
-  #kk-rooms .kk-views { padding: var(--sp-05) 0 calc(var(--sp-3) + var(--sp-05)); margin-bottom: calc(var(--sp-3) * -1); }
-  #kk-rooms .kk-lh { padding-bottom: var(--sp-3); }
+  #kk-rooms .kk-views { padding: var(--sp-05) 0; margin-bottom: 0; }
+  #kk-rooms .kk-lh { padding-bottom: var(--sp-2); }
   #kk-rooms .kk-views .mr-f::after, .kk-add-btn::after { top: 0; height: var(--btn-hit); transform: translateX(-50%); }
   #kk-rooms .kk-views .mr-f::after { top: calc(var(--sp-05) * -1); }
   .ct-body { padding-block: var(--sp-4); margin-block: calc(var(--sp-4) * -1); }

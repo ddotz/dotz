@@ -449,5 +449,7 @@
   "settings.v2.all_models": "전체 모델·폴백",
   "settings.v2.theme_sub": "라이트 · 다크",
   "settings.v2.ver_label": "dotz {version}",
-  "settings.v2.version": "버전"
+  "settings.v2.version": "버전",
+  "settings.display.hide_unread": "미읽음 숨김",
+  "settings.display.hide_unread_sub": "켜면 안 읽음 점·배지를 숨기고 답장 필요와 초안만 보여요"
 }

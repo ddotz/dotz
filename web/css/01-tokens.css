@@ -47,7 +47,7 @@
 
   /* shape (Stitch v2): restrained corners separating containers (12/16) from controls (4/6/8/10) */
   --r-card: 12px; --r-sheet: 16px; --r-menu: 10px; --r-ctl: 8px; --r-seg: 6px; --r-seg-in: 4px; --r-pill: 9999px;
-  --edge: 24px; --frame-list-w: 320px; --frame-gap: var(--sp-5); --view-w: 1180px; --sheet-w: 480px; --lead-ind: calc(var(--row-px) + var(--sp-6) + var(--sp-3)); --back-x: calc(var(--sp-6) - var(--sp-15)); --back-w: calc(var(--sp-8) + var(--sp-05));
+  --edge: 24px; --frame-list-w: 288px; --frame-gap: var(--sp-5); --view-w: 1180px; --sheet-w: 480px; --lead-ind: calc(var(--row-px) + var(--sp-6) + var(--sp-3)); --back-x: calc(var(--sp-6) - var(--sp-15)); --back-w: calc(var(--sp-8) + var(--sp-05));
 
   /* heights: rows, menu items, controls and every button tier take their height here */
   --row-h: 44px; --row-py: 8px; --row-px: 16px;
@@ -122,7 +122,8 @@ code, pre { font-family: var(--mono); }
 .card, .list, .fs-card, .ccard, .cv-card, .ms-card, .pj-card, .fc-card, .hcb-card, .apps-card, .kk-draft, .kk-lp, .kk-chat, .kk-rooms, .mbox-reply, .tr-n, .rq, .sheet, .bm.rep, .bm.alert, .cv-side { --ff-fill: var(--layer); }
 dialog.dlg { --ff-fill: var(--ff-pop); }
 .fs-body.panel { --ff-fill: var(--card); }
-@media (max-width: 639px) { .fs-card, dialog.dlg.fs-card[open] { --ff-fill: var(--card); } .fs-body.panel { --ff-fill: var(--layer); } #v-chat { --ff-fill: var(--layer); } } /* a phone sheet is grey with white panels; the phone chat is white */
+@media (max-width: 1099px) { #v-chat:not(.cv-listing) { --ff-fill: var(--card); } }
+@media (max-width: 639px) { .fs-card, dialog.dlg.fs-card[open] { --ff-fill: var(--card); } .fs-body.panel { --ff-fill: var(--layer); } } /* a phone sheet is grey with white panels; mobile chat sits on --bg */
 svg.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 button:disabled { opacity: .4; cursor: default; pointer-events: none; }
 kbd { display: inline-block; flex: none; padding: 0 var(--sp-15); border: 1px solid var(--line-2); border-radius: 4px; background: var(--layer); color: var(--fg-3); font: 500 11px/16px var(--font); }

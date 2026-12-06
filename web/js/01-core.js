@@ -450,3 +450,22 @@ if (typeof document !== "undefined" && document.body && typeof MutationObserver 
 }
 // localStorage.setItem that never throws (storage full or blocked): the value is lost, the page goes on.
 const lsSet = (key, value) => { try { localStorage.setItem(key, value); } catch {} };
+// Hide pure-unread indicators across monitoring/mail/comments/chat while keeping needs-reply, drafts, failures and checks visible.
+const HIDE_UNREAD_KEY = "dotz-hide-unread";
+function hideUnreadOn() {
+  try { return localStorage.getItem(HIDE_UNREAD_KEY) === "1"; } catch { return false; }
+}
+function applyHideUnread() {
+  if (typeof document !== "undefined" && document.body) document.body.classList.toggle("hide-unread", hideUnreadOn());
+}
+function setHideUnread(on) {
+  lsSet(HIDE_UNREAD_KEY, on ? "1" : "0");
+  applyHideUnread();
+  if (typeof monDirty === "function") monDirty(true);
+  if (typeof homeSoon === "function") homeSoon();
+  if (typeof convRepaint === "function") convRepaint();
+  if (typeof paintAttn === "function") paintAttn();
+  if (typeof cmRoomsSig === "function") cmRoomsSig("");
+  if (typeof current !== "undefined" && current === "settings" && typeof renderSettings === "function") renderSettings();
+}
+applyHideUnread();

@@ -33,7 +33,7 @@
 /* the conversation: the card surface, a hairline under the head */
 .cm .kk-chat { background: var(--card); }
 .cm .kk-head { border-bottom: 1px solid var(--line); }
-.cm .kk-tl { padding: var(--sp-1) var(--sp-6) var(--sp-3); }
+.cm .kk-tl { padding: var(--sp-3) var(--sp-6) var(--sp-4); }
 .cm .kk-in { gap: 0; }
 .cm .kk-in > .kk-note { color: var(--fg-3); }
 /* a day is a quiet label with a hairline, not a dark pill */
@@ -96,4 +96,13 @@
 .cm .kk-m.pend { margin-top: 0; }
 .cm .kk-st { color: var(--fg-3); }
 .cm .kk-m.pend.failed .kk-st { color: var(--err); }
+
+/* individual card mode for comments (default for Instagram, toggleable on any comment app) */
+.cm-mode { flex: none; margin-left: auto; }
+.cm-cfilter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-15); padding: var(--sp-2) 0 var(--sp-3); }
+.cm-deck { gap: var(--sp-3); padding-bottom: var(--sp-4); }
+.cm-deck-card { background: var(--bg); }
+.cm-card-orig-tx { color: var(--fg); font: 400 14px/22px var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cm-card-hint { color: var(--fg-3); font: 400 var(--fs-body)/var(--lh-body) var(--font); }
+.cm-undrafted .rq-acts { margin-top: var(--sp-3); }
 

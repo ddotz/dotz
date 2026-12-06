@@ -288,12 +288,14 @@ describe("이 기기에서 쓰기, 제거 and 앱 추가 at phone width (390x844
 	// 새로 추가 asks one plain question; the app templates stay in docs/app-templates for the bot to read when the owner names an app (owner 2026-10-26).
 	const NEW_DRAFT = "연결할 앱: ";
 
-	test("앱 관리 (S8) is the last row of the app block, right under the apps, with no 앱 header and 모니터링 after it", async () => {
+	test("앱 관리 (S8) is the last row of the app block, right under the apps, with no 앱 header and 모니터링 in 감시 tab", async () => {
 		await run(v, `go("monitoring")`);
 		await waitFor(v, `document.querySelector('#mon-side [data-k="add-app"]')`);
 		expect(await q(v, `return document.querySelector('#mon-side [data-k="i:kakao"]')`)).toBe(null);
 		const keys = await q<string[]>(v, `return monRows(monItems(), null).map(r => r.header ? "#" + r.header : r.k)`);
-		expect(keys.slice(0, keys.indexOf("#모니터링"))).toEqual(["replies", "i:mail", "i:youtube", "add-app"]);
+		expect(keys).toEqual(["replies", "i:mail", "i:youtube", "add-app"]);
+		const monKeys = await q<string[]>(v, `MONL.tab = "monitors"; const out = monRows(monItems(), null).map(r => r.header ? "#" + r.header : r.k); MONL.tab = "channels"; return out`);
+		expect(monKeys[0]).toBe("#모니터링");
 		await shot(v, "07-phone-add-app-row.png");
 	});
 

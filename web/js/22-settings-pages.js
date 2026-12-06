@@ -158,8 +158,10 @@ function settingsList(go) {
 
 /* ---------- 표시 ---------- */
 function displayPage() {
+  const hideUnread = typeof hideUnreadOn === "function" && hideUnreadOn();
   return [stList(
     stToggle(themeIc(), TX("settings.display.mode"), "", TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
+    stToggle("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), TX("settings.display.hide_unread"), [["on", TX("settings.fb.sw_on")], ["off", TX("settings.fb.sw_off")]], hideUnread ? "on" : "off", v => { if (typeof setHideUnread === "function") setHideUnread(v === "on"); renderSettings(); }),
     stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); })),
     stSec(TX("settings.sec.diagnostics")), stList(...kbdRows())];
 }

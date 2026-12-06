@@ -249,4 +249,17 @@ describe("a live update", () => {
 		expect(await ev<number>(v, `__added`)).toBe(1);
 		expect(await rowKeys(v)).toContain("p-9");
 	}, 30_000);
+
+	test("desktop unified accordion renders mailboxes inside #mon-side and filters cleanly on click", async () => {
+		const v = await open(1280);
+		await waitFor(v, `document.querySelector('#mon-side .mon-acc-body[data-acc="i:mail"] .mx-pr')`);
+		expect(await ev<boolean>(v, `document.querySelector("#mon-side").getClientRects().length > 0 && document.querySelector("#mx-pane").getClientRects().length === 0`)).toBe(true);
+		await run(v, `[...document.querySelectorAll('#mon-side .mon-acc-body[data-acc="i:mail"] .mx-pr')].find(r => r.dataset.box === "b-pay").click()`);
+		await waitFor(v, `MX.box === "b-pay" && document.querySelectorAll("#mon-tl > .mr").length === 1`);
+		expect(await rowKeys(v)).toEqual(["p-3"]);
+		// Collapsing via chevron keeps Mail selected
+		await run(v, `document.querySelector('#mon-side [data-acc-tog="i:mail"]').click()`);
+		await waitFor(v, `!document.querySelector('#mon-side .mon-acc-body[data-acc="i:mail"]')`);
+		expect(await ev<string>(v, `MON.sel`)).toBe("i:mail");
+	}, 30_000);
 });

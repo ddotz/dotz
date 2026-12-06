@@ -15,6 +15,8 @@ const { waitFor, ev, run } = on(view);
 await view.navigate(`${hub.origin}/`);
 await waitFor(`typeof rqItemCard === "function" && RA.loaded`);
 await run(`go("monitoring", "replies")`);
+await waitFor(`document.querySelector("#mon-timeline [data-k=rq-mode]")`);
+await run(`document.querySelector("#mon-timeline [data-k=rq-mode]").click()`);
 await waitFor(`document.querySelectorAll("#mon-timeline .rq-c").length === 2`);
 
 test("a redraw of the list for a change in the card being typed in keeps its field; the card is drawn again once the field is left", async () => {

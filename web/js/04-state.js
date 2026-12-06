@@ -233,7 +233,6 @@ const themeNext = () => themeIs() === "dark" ? TX("base.theme.light") : TX("base
 function toggleTheme() { dotzTheme.toggle(); if (current === "settings") renderSettings(); }
 window.addEventListener("dotz-theme", () => { if (current === "settings") renderSettings(); });
 $("#cmdk").append(icon("search"), el("span", { class: "tx", text: TX("base.command") }), el("kbd", { text: isMac ? "⌘K" : "Ctrl K" }));
-if ($("#crumb-sep")) $("#crumb-sep").append(icon("chev"));
 const setBrand = () => { $("#brand-name").textContent = relayBrand(); paintAttn(); };
 $("#send-btn").append(icon("send"));
 $("#back").append(icon("back"), el("span", { class: "bk-l", text: titles.monitoring }));

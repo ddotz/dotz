@@ -22,8 +22,9 @@ let drafts: { code: string; commentId: string; text: string; notes: string[]; cl
 let sends: { id: string; commentId: string; text: string; state: string; reason?: string; at: number }[] = [];
 let reqs: Req[] = [];
 let threadRows: Record<string, unknown>[] | null = null;
+let igThreads: Record<string, unknown>[] | null = null;
 let waiters: { pred: (r: Req) => boolean; res: (r: Req) => void }[] = [];
-const reset = () => { drafts = [{ code: "Dabc234", commentId: "cm:youtube:c1", text: "고마워요! 자막은 이번 주 안에 올릴게요.", notes: [], clean: true, created: at(22, 3, 0) }]; sends = []; reqs = []; waiters = []; threadRows = null; };
+const reset = () => { drafts = [{ code: "Dabc234", commentId: "cm:youtube:c1", text: "고마워요! 자막은 이번 주 안에 올릴게요.", notes: [], clean: true, created: at(22, 3, 0) }]; sends = []; reqs = []; waiters = []; threadRows = null; igThreads = null; };
 const record = (r: Req) => { reqs.push(r); waiters = waiters.filter(w => (w.pred(r) ? (w.res(r), false) : true)); };
 const expectReq = (pred: (r: Req) => boolean, ms = 3500): Promise<Req> => {
 	const have = reqs.find(pred);
@@ -50,9 +51,22 @@ const hub = fakeHub({
 		if (p === "/api/conversations") return json({ items: [] });
 		if (p === "/api/notices") return json({ unread: 0, items: [] });
 		if (p === "/api/monitors") return json({ items: [] });
-		if (p === "/api/integrations") return json({ items: [{ key: "youtube", label: "유튜브", icon: "youtube", kind: "app", conv: [], notices: [], unread: 2, needs: { drafts: drafts.length, unread: 2, sentToday: 0 } }] });
-		if (p === "/api/comments/sources") return json({ on: true, sources: [{ key: "youtube", kind: "youtube", label: "유튜브 댓글", watch: ["*"], autoDraft: false, autoSend: false, error: null, ranAt: at(22, 3, 0) }] });
-		if (p === "/api/comments/threads") return json({ threads: threadRows ?? [{ source: "youtube", thread: "v1", title: "첫 번째 영상", link: "https://video.example/v1", lastAt: at(22, 2, 0), lastText: "다음 주에 올릴게요", lastAuthor: "나", unread: 2, drafts: drafts.length }] });
+		if (p === "/api/integrations") return json({ items: [
+			{ key: "youtube", label: "유튜브", icon: "youtube", kind: "app", conv: [], notices: [], unread: 2, needs: { drafts: drafts.length, unread: 2, sentToday: 0 } },
+			...(igThreads ? [{ key: "instagram", label: "인스타그램", icon: "instagram", kind: "app", conv: [], notices: [], unread: 1, needs: { drafts: 0, unread: 1, sentToday: 0 } }] : []),
+		] });
+		if (p === "/api/comments/sources") return json({ on: true, sources: [
+			{ key: "youtube", kind: "youtube", label: "유튜브 댓글", watch: ["*"], autoDraft: false, autoSend: false, error: null, ranAt: at(22, 3, 0) },
+			...(igThreads ? [{ key: "instagram", kind: "instagram", label: "인스타그램 댓글", watch: ["*"], autoDraft: false, autoSend: false, error: null, ranAt: at(22, 3, 0) }] : []),
+		] });
+		if (p === "/api/comments/threads") {
+			const app = url.searchParams.get("app");
+			if (app === "instagram" && igThreads) return json({ threads: igThreads });
+			return json({ threads: threadRows ?? [{ source: "youtube", thread: "v1", title: "첫 번째 영상", link: "https://video.example/v1", lastAt: at(22, 2, 0), lastText: "다음 주에 올릴게요", lastAuthor: "나", unread: 2, drafts: drafts.length }] });
+		}
+		if (p === "/api/comments/thread/instagram/ig1" && req.method === "GET")
+			return json({ source: { key: "instagram", kind: "instagram", label: "인스타그램 댓글" }, thread: { id: "ig1", title: "인스타 첫 게시물", link: "https://ig.example/ig1" }, comments: [{ id: "cm:instagram:ic1", parent: null, author: "인스타팬", text: "자료 공유 감사해요", at: at(22, 2, 0), mine: false, needsReply: true, unreplied: true }], read: null, drafts: [], sends: [] });
+		if (p === "/api/comments/thread/instagram/ig1/read") return json({ ok: true });
 		if (p === "/api/integrations/youtube/settings") return json({ fields: [] });
 		if (p === "/api/reply/queue") return json({ items: drafts.map(queueItem), counts: {}, triageMin: 1, undoSec: 10 });
 		const body = req.method === "GET" ? null : ((await req.json().catch(() => ({}))) as Record<string, unknown>);
@@ -301,7 +315,7 @@ describe("댓글 on a phone (390x844)", async () => {
 		await run(v, `document.querySelector('[data-setting="watch-posts"] [data-k="pick-open"]').click()`);
 		await waitFor(v, `document.querySelector('#cm-pick[open] .kk-pick-src[data-src="youtube"] [data-k="all"]')`);
 		// the title is the sibling sheet's own heading (h2.fs-t, same size), and 지켜볼 글 고르기 is the settings list row: a button.li with a chevron
-		expect(await q(v, `const d = document.querySelector('#cm-pick'), t = d.querySelector('.fs-t'), b = d.querySelector('[data-k="posts"]'); return { tag: t.tagName, size: getComputedStyle(t).fontSize, row: b.tagName + (b.classList.contains('li') ? '.li' : ''), chev: !!b.querySelector('.li-end svg') }`)).toEqual({ tag: "H2", size: "20px", row: "BUTTON.li", chev: true });
+		expect(await q(v, `const d = document.querySelector('#cm-pick'), t = d.querySelector('.fs-t'), b = d.querySelector('[data-k="posts"]'); return { tag: t.tagName, size: getComputedStyle(t).fontSize, row: b.tagName + (b.classList.contains('li') ? '.li' : ''), chev: !!b.querySelector('.li-end svg') }`)).toEqual({ tag: "H2", size: "18px", row: "BUTTON.li", chev: true });
 		await run(v, `document.querySelector('#cm-pick .fs-x').click(); ASC.h.close()`);
 		await waitFor(v, `!CM.pickD && !ASC.h`);
 	});
@@ -327,22 +341,73 @@ describe("댓글 at 1280x800", async () => {
 		await chip(v, "all");
 	});
 
-	test("the app is the frame: its posts are the panel with the quiet line beside them, ‹ closes a post first and then leaves for the list, the entry under the app is the list", async () => {
-		const seen = () => q<Record<string, unknown>>(v, `return { list: !!document.querySelector("#mon-side").offsetParent, chat: !!document.querySelector("#cm-chat").offsetParent, rooms: document.querySelector("#cm-rooms").offsetWidth, back: document.querySelector("#back").hidden ? "" : document.querySelector("#back").textContent, hash: location.hash }`);
+	test("unified desktop accordion keeps #mon-side visible with inline posts, ‹ closes a post first and then leaves for the list", async () => {
+		const seen = () => q<Record<string, unknown>>(v, `return { list: !!document.querySelector("#mon-side").offsetParent, sideW: document.querySelector("#mon-side").offsetWidth, roomsHidden: !document.querySelector("#cm-rooms").offsetParent, accItems: document.querySelectorAll('#mon-side .mon-acc-body[data-acc="i:youtube"] .mon-acc-item').length, chat: !!document.querySelector("#cm-chat").offsetParent, back: document.querySelector("#back").hidden ? "" : document.querySelector("#back").textContent, hash: location.hash }`);
 		await boot(v);
+		await waitFor(v, `document.querySelector('#mon-side .mon-acc-body[data-acc="i:youtube"] .mon-acc-item')`);
 		const app = await seen();
-		expect(app).toMatchObject({ list: false, chat: true, back: "유튜브" });   // the bar names the app, the way mail's does (‹ 메일); it still leads to 모니터링
-		await run(v, `document.querySelector("#cm .kk-row").click()`);
+		expect(app).toMatchObject({ list: true, roomsHidden: true, accItems: 1, chat: true, back: "유튜브" });
+		await run(v, `document.querySelector('#mon-side .mon-acc-body[data-acc="i:youtube"] .mon-acc-item').click()`);
 		await waitFor(v, `CM.open && document.querySelector("#cm-chat").offsetParent`);
-		expect((await seen()).rooms).toBe(app.rooms);
+		expect((await seen()).sideW).toBe(app.sideW);
 		await run(v, `document.querySelector("#back").click()`);
 		await waitFor(v, `!CM.open`);
-		expect(await seen()).toMatchObject({ list: false, rooms: app.rooms, back: "유튜브" });
+		expect(await seen()).toMatchObject({ list: true, sideW: app.sideW, back: "유튜브" });
 		await run(v, `document.querySelector("#back").click()`);
 		await waitFor(v, `MON.list && document.querySelector("#mon-side").offsetParent`);
 		expect(await seen()).toMatchObject({ back: "", hash: "#monitoring" });
 		await run(v, `go("monitoring", "i:youtube")`);
-		await waitFor(v, `!MON.list && !document.querySelector("#mon-side").offsetParent`);
+		await waitFor(v, `!MON.list && document.querySelector('#mon-side .mon-acc-body[data-acc="i:youtube"]')`);
 		expect(await q(v, `return history.state.c`)).toEqual(["home", "monitoring", "monitoring/i%3Ayoutube"]);
+	});
+
+	test("desktop accordion caps visible threads at 8 with 더 보기 (N개) and toggles cleanly via chevron", async () => {
+		threadRows = Array.from({ length: 12 }, (_, i) => ({
+			source: "youtube", thread: `t${i}`, title: `영상 ${i + 1}`, link: null, lastAt: at(22, 2, i), lastText: `댓글 ${i + 1}`, lastAuthor: "시청자", unread: 0, drafts: 0, unreplied: 0,
+		}));
+		await boot(v);
+		await waitFor(v, `document.querySelectorAll('#mon-side .mon-acc-body[data-acc="i:youtube"] .mon-acc-item').length === 8`);
+		expect(await q<string>(v, `return document.querySelector('#mon-side [data-acc-more="i:youtube"]').textContent`)).toBe("더 보기 (4개)");
+		await run(v, `document.querySelector('#mon-side [data-acc-more="i:youtube"]').click()`);
+		await waitFor(v, `document.querySelectorAll('#mon-side .mon-acc-body[data-acc="i:youtube"] .mon-acc-item').length === 12`);
+		// Clicking chevron collapses without breaking selection
+		await run(v, `document.querySelector('#mon-side [data-acc-tog="i:youtube"]').click()`);
+		await waitFor(v, `!document.querySelector('#mon-side .mon-acc-body[data-acc="i:youtube"]')`);
+		expect(await q<string>(v, `return MON.sel`)).toBe("i:youtube");
+		await run(v, `document.querySelector('#mon-side [data-acc-tog="i:youtube"]').click()`);
+		await waitFor(v, `document.querySelector('#mon-side .mon-acc-body[data-acc="i:youtube"]')`);
+	});
+
+	test("expanding and switching between two comment apps isolates their threads in the accordion", async () => {
+		igThreads = [{ source: "instagram", thread: "ig1", title: "인스타 첫 게시물", link: "https://ig.example/ig1", lastAt: at(22, 2, 0), lastText: "자료 공유 감사해요", lastAuthor: "인스타팬", unread: 1, drafts: 0, unreplied: 1 }];
+		await boot(v);
+		await waitFor(v, `document.querySelector('#mon-side .cv-row[data-k="i:instagram"]') && document.querySelector('#mon-side .mon-acc-body[data-acc="i:youtube"] .mon-acc-item')`);
+		await run(v, `document.querySelector('#mon-side [data-acc-tog="i:instagram"]').click()`);
+		await waitFor(v, `document.querySelector('#mon-side .mon-acc-body[data-acc="i:instagram"] .mon-acc-item[data-thread="ig1"]')`);
+		const both = await q<{ yt: string[]; ig: string[] }>(v, `return {
+			yt: [...document.querySelectorAll('#mon-side .mon-acc-body[data-acc="i:youtube"] .mon-acc-t')].map(n => n.textContent),
+			ig: [...document.querySelectorAll('#mon-side .mon-acc-body[data-acc="i:instagram"] .mon-acc-t')].map(n => n.textContent),
+		}`);
+		expect(both.yt).toEqual(["첫 번째 영상"]);
+		expect(both.ig).toEqual(["인스타 첫 게시물"]);
+		// Clicking an Instagram thread from the accordion switches CM.app to instagram and opens it in cards mode
+		await run(v, `document.querySelector('#mon-side .mon-acc-body[data-acc="i:instagram"] .mon-acc-item[data-thread="ig1"]').click()`);
+		await waitFor(v, `CM.app === "instagram" && CM.open && CM.open.thread === "ig1" && document.querySelector("#cm-in .cm-deck")`);
+		expect(await q<string>(v, `return cmViewMode()`)).toBe("cards");
+	});
+
+	test("individual card mode defaults on for instagram and toggles cleanly between cards and thread", async () => {
+		await boot(v);
+		await run(v, `document.querySelector("#cm .kk-row").click()`);
+		await waitFor(v, `CM.open && document.querySelector("#cm-head [data-cm-mode=cards]")`);
+		// youtube defaults to thread; clicking 개별 카드 switches to split card deck
+		expect(await q(v, `return cmViewMode()`)).toBe("thread");
+		await run(v, `document.querySelector("#cm-head [data-cm-mode=cards]").click()`);
+		await waitFor(v, `document.querySelector("#cm-in .cm-deck .cm-deck-card")`);
+		expect(await q(v, `return { mode: cmViewMode(), pos: document.querySelector("#cm-in .rq-deck-pos").textContent, split: !!document.querySelector("#cm-in .rq-split") }`)).toEqual({ mode: "cards", pos: "1 / 2", split: true });
+		// instagram app defaults to cards when viewMode is unset
+		expect(await q(v, `const prev = CM.app, prevM = CM.viewMode; CM.app = "instagram"; CM.viewMode = ""; const m = cmViewMode(); CM.app = prev; CM.viewMode = prevM; return m`)).toBe("cards");
+		await run(v, `document.querySelector("#cm-head [data-cm-mode=thread]").click()`);
+		await waitFor(v, `document.querySelector("#cm-in .cm-th")`);
 	});
 });

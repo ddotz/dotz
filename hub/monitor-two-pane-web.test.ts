@@ -48,6 +48,11 @@ const shot = async (v: View, name: string) => {
 	await waitFor(v, `document.getAnimations().every(a => a.playState !== "running")`);
 	await Bun.write(join(SHOTS, name), await v.screenshot());
 };
+const openTab = async (v: View, tab: "channels" | "monitors") => {
+	await waitFor(v, `document.querySelector('#mon-side [data-mon-tab="${tab}"]')`);
+	await run(v, `document.querySelector('#mon-side [data-mon-tab="${tab}"]').click()`);
+	await waitFor(v, `monTab() === "${tab}"`);
+};
 const openRow = async (v: View, key: string) => {
 	const row = `[...document.querySelectorAll('.cv-row[data-k="${key}"]')].find(r => r.offsetWidth)`;
 	await waitFor(v, row);
@@ -64,12 +69,13 @@ test("wide: a monitor has 채팅's list and conversation columns, a row switches
 	expect(chat.list[1]).toBeGreaterThanOrEqual(220);
 	await shot(v, "chat-1280.png");
 	await run(v, `go("monitoring", "list")`);
+	await openTab(v, "monitors");
 	await openRow(v, "m:가격 감시");
 	await waitFor(v, `target === "settings:w:price" && (${lastText} || "").includes("settings:w:price 대화예요")`);
 	await waitFor(v, `document.querySelector('#chat-convo .cv-row.on[data-k="m:가격 감시"]')`);
-	expect(await ev(v, `[...document.querySelectorAll("#chat-convo .cv-row[data-k]")].map(r => r.dataset.k)`)).toEqual(["replies", "m:가격 감시", "m:주간 정리", "m:배포 상태"]);
+	expect(await ev(v, `[...document.querySelectorAll("#chat-convo .cv-row[data-k]")].map(r => r.dataset.k)`)).toEqual(["m:가격 감시", "m:주간 정리", "m:배포 상태"]);
 	const mon = { list: await ev<[number, number]>(v, box("#chat-convo")), conv: await ev<[number, number]>(v, box("#timeline")) };
-	expect(mon.list[1]).toBeGreaterThanOrEqual(300);
+	expect(mon.list[1]).toBeGreaterThanOrEqual(260);
 	expect(mon.conv[0]).toBeGreaterThan(mon.list[0] + mon.list[1]);
 	await shot(v, "monitoring-1280.png");
 	await openRow(v, "m:배포 상태");
@@ -84,6 +90,7 @@ test("wide: a monitor has 채팅's list and conversation columns, a row switches
 	await waitFor(v, `current === "monitoring" && MON.sel === "m:주간 정리" && document.querySelector("#v-monitoring.mon-two")`);
 	expect(await ev(v, box("#mon-side"))).toEqual(mon.list);
 	await run(v, `go("monitoring")`);
+	await openTab(v, "channels");
 	await openRow(v, "i:mail");
 	await waitFor(v, `MON.sel === "i:mail"`);
 	expect(await ev(v, `document.querySelector("#v-monitoring").classList.contains("mon-two")`)).toBe(false);
@@ -96,11 +103,13 @@ test("another computer's monitor opens its conversation; one named like a local 
 	await run(v, `pqLoad()`);
 	await waitFor(v, `PQ.loaded && PQ.list.length === 1`);
 	await run(v, `go("monitoring", "list")`);
+	await openTab(v, "monitors");
 	const key = (name: string) => `monItems().find(i => i.pc && i.name === "${name}").key`;
 	await waitFor(v, `monItems().some(i => i.pc)`);
 	await openRow(v, await ev<string>(v, key("서버 감시")));
 	await waitFor(v, `target === "settings:w:server" && document.querySelector("#v-chat").classList.contains("mon-two")`);
 	await run(v, `go("monitoring", "list")`);
+	await openTab(v, "monitors");
 	const same = await ev<string>(v, key("가격 감시"));
 	await openRow(v, same);
 	await waitFor(v, `current === "monitoring" && MON.sel === ${JSON.stringify(same)}`);
@@ -116,6 +125,7 @@ test("phone: the list, then the conversation, then back to the list", async () =
 	await shot(v, "chat-390.png");
 	await run(v, `go("monitoring", "list")`);
 	await waitFor(v, `${box("#mon-side")}`);
+	await openTab(v, "monitors");
 	await shot(v, "monitoring-list-390.png");
 	await openRow(v, "m:가격 감시");
 	await waitFor(v, `target === "settings:w:price" && (${lastText} || "").includes("settings:w:price 대화예요")`);

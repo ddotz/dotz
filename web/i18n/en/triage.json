@@ -11,6 +11,7 @@
   "triage.sent.owner": "Sent after your OK",
   "triage.sent.rule": "Sent automatically",
   "triage.sent.retry": "Sent again",
+  "triage.sent.external": "Sent externally",
   "triage.rq.name": "Approvals",
   "triage.rq.none": "Nothing waiting",
   "triage.empty.all": "No replies waiting",
@@ -28,5 +29,9 @@
   },
   "triage.rq.sending_n": "Sending {n}",
   "triage.keys": "Keyboard shortcuts",
-  "triage.key.move": "Move"
+  "triage.key.move": "Move",
+  "triage.deck.prev": "Previous",
+  "triage.deck.next": "Next",
+  "triage.deck.pos": "{i} / {n}",
+  "triage.deck.aria": "Reply draft pager"
 }

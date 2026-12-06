@@ -190,50 +190,39 @@ const mountCard = (v: View, ref: string) =>
 		box.append(cmQueueCard({ code: ${JSON.stringify(ref)}, commentId: ${JSON.stringify(commentId("youtube", "top"))} })); })()`);
 
 describe("원문 보기 in the send sheet", () => {
-	test("closed by default and nothing fetched; the sheet has one close button and no tabs; 원문 보기 opens the original in place and keeps it", async () => {
+	test("side-by-side original opens immediately with one close button, no tabs, and fetches once", async () => {
 		const ref = drafts.plain!;
 		for (const [w, h] of [[390, 844], [1280, 800]] as const) {
 			const v = await open(w, h);
 			delete hits[ref];
-			await openSheet(v, ref, "", ".rq-og");
+			await openSheet(v, ref, "", ".rq-og-wrap .od-pane");
 			expect(await v.evaluate(`document.querySelectorAll(".fs-hd .fs-x").length`)).toBe(1);
 			expect(await v.evaluate(`document.querySelectorAll(".fs-hd .fs-ign, .od-tg, .od-sg").length`)).toBe(0);
-			expect(await v.evaluate(`document.querySelector(".rq-og").getAttribute("aria-expanded")`)).toBe("false");
-			expect(await v.evaluate(`document.querySelector(".rq-og-wrap .od-pane").hidden`)).toBe(true);
-			expect(hits[ref] ?? 0).toBe(0);
-			await click(v, ".rq-og");
 			await waitFor(v, `document.querySelector(".od-pane .mb-txt")`);
 			expect(hits[ref]).toBe(1);
-			expect(await v.evaluate(`document.querySelector(".rq-og").getAttribute("aria-expanded")`)).toBe("true");
 			const card = (await box(v, ".fs-card"))!, pane = (await box(v, ".rq-og-wrap .od-pane"))!;
 			expect(pane.l).toBeGreaterThanOrEqual(card.l);
 			expect(pane.r).toBeLessThanOrEqual(card.r);
 			expect(await text(v, ".od-pane")).toContain("Kim Minsu <kim@example.com>");
-			await click(v, ".rq-og");
-			expect(await v.evaluate(`document.querySelector(".rq-og-wrap .od-pane").hidden`)).toBe(true);
-			await click(v, ".rq-og");
-			expect(await v.evaluate(`document.querySelector(".rq-og").getAttribute("aria-expanded")`)).toBe("true");
-			expect(hits[ref]).toBe(1);
 			v.close();
 		}
 	});
 
 	test("the sheet stays open on the original when it repaints (고치기 asks for the change)", async () => {
 		const v = await open(1280, 800);
-		await openSheet(v, drafts.html!, "", ".rq-og");
-		await click(v, ".rq-og");
+		await openSheet(v, drafts.html!, "", ".rq-og-wrap .od-pane");
 		await waitFor(v, `document.querySelector(".od-pane .mb-frame")`);
 		await click(v, ".fs-ft .rq-acts .btn.tonal");
 		await waitFor(v, `document.querySelector(".fs-body [data-k=fix-note]")`);
-		expect(await v.evaluate(`document.querySelector(".rq-og").getAttribute("aria-expanded")`)).toBe("true");
-		expect((await box(v, ".rq-og-wrap .od-pane"))!.w).toBeGreaterThan(300);
+		expect(await v.evaluate(`!document.querySelector(".rq-og-wrap .od-pane").hidden`)).toBe(true);
+		expect((await box(v, ".rq-og-wrap .od-pane"))!.w).toBeGreaterThan(200);
 	});
 
 	test("the draft's buttons are one row: 보내기, 고치기, 보내지 않기 and 답장 안 함, and nothing more on a card the reply queue does not hold", async () => {
 		for (const [w, h] of [[390, 844], [1280, 800]] as const) {
 			const v = await open(w, h);
 			await theme(v, "light");
-			await openSheet(v, drafts.plain!, "", ".rq-og");
+			await openSheet(v, drafts.plain!, "", ".rq-og-wrap .od-pane");
 			expect(await v.evaluate(`[...document.querySelectorAll(".fs-ft .rq-acts button")].map(b => b.dataset.n).join()`)).toBe("1,2,3,4");
 			const row = (await box(v, ".fs-ft .rq-acts"))!, main = (await box(v, ".fs-ft .rq-acts .btn:nth-child(1)"))!, third = (await box(v, ".fs-ft .rq-acts .btn:nth-child(3)"))!, fourth = (await box(v, ".fs-ft .rq-acts .btn:nth-child(4)"))!;
 			expect(main.l).toBe(row.l);
@@ -249,7 +238,7 @@ describe("원문 보기 in the send sheet", () => {
 
 	test("보내지 않기 in the row posts the answer once", async () => {
 		const v = await open(1280, 800);
-		await openSheet(v, drafts.peer!, "", ".rq-og");
+		await openSheet(v, drafts.peer!, "", ".rq-og-wrap .od-pane");
 		await v.evaluate(`(() => { window.__posts = []; const f = window.fetch; window.fetch = (u, o) => { if (o && o.method === "POST") window.__posts.push(String(u)); return f(u, o); }; })()`);
 		await click(v, ".fs-ft .rq-acts .dr-drop");
 		await waitFor(v, `window.__posts.length > 0`);
@@ -261,8 +250,7 @@ describe("원문 보기 in the send sheet", () => {
 		const ref = drafts.gone!;
 		gone.add(ref);
 		const v = await open(390, 844);
-		await openSheet(v, ref, "", ".rq-og");
-		await click(v, ".rq-og");
+		await openSheet(v, ref, "", ".rq-og-wrap .od-pane");
 		await waitFor(v, `document.querySelector(".od-pane").textContent === "원문을 찾을 수 없어요"`);
 		expect(await text(v, ".od-pane")).toBe("원문을 찾을 수 없어요");
 		expect(await v.evaluate(`!document.querySelector(".fs-ft .dr-send").disabled`)).toBe(true);
@@ -272,9 +260,8 @@ describe("원문 보기 in the send sheet", () => {
 		const ref = drafts.peer!;
 		const v = await open(1280, 800);
 		const t = find(ref).decision!.to;
-		await openSheet(v, ref, `PQ.of.set(${JSON.stringify(t)}, { pc: { name: "mini", url: "http://mini.test:7777" }, key: ${JSON.stringify(t)} })`, ".rq-og");
 		delete hits[ref];
-		await click(v, ".rq-og");
+		await openSheet(v, ref, `PQ.of.set(${JSON.stringify(t)}, { pc: { name: "mini", url: "http://mini.test:7777" }, key: ${JSON.stringify(t)} })`, ".rq-og-wrap .od-pane");
 		await waitFor(v, `document.querySelector(".od-pane .mb-txt")`);
 		expect(proxied.filter(u => u.endsWith("/original"))).toEqual([`http://mini.test:7777/api/drafts/${ref}/original`]);
 		expect(hits[ref] ?? 0).toBe(0);
@@ -410,13 +397,11 @@ describe("원문 보기 for a comment reply draft", () => {
 });
 
 describe("screenshots", () => {
-	test("a mail draft: closed and open at 390 and 1280, light", async () => {
+	test("a mail draft: open side-by-side at 390 and 1280, light", async () => {
 		for (const [w, h] of [[390, 844], [1280, 800]] as const) {
 			const v = await open(w, h);
 			await theme(v, "light");
-			await openSheet(v, drafts.html!, "", ".rq-og");
-			await Bun.write(`${SNAP}/mail-closed-${w}-light.png`, await v.screenshot());
-			await click(v, ".rq-og");
+			await openSheet(v, drafts.html!, "", ".rq-og-wrap .od-pane");
 			await waitFor(v, `document.querySelector(".od-pane .mb-frame")`);
 			await settled(v);
 			await Bun.write(`${SNAP}/mail-open-${w}-light.png`, await v.screenshot());

@@ -115,7 +115,7 @@ for (const [width, height] of [[390, 900], [1280, 900]] as const) {
 			expect(await titles(v)).toEqual(["일정 조율"]);
 			await pick(v, "sent");
 			expect(await titles(v)).toEqual(["Re: 일정 조율"]);
-			expect(await states(v)).toEqual({ "Re: 일정 조율": "" });
+			expect(await states(v)).toEqual({ "Re: 일정 조율": "외부에서 보냄" });
 			expect(await q<string>(v, `return document.querySelector("#mon-tl .mr .rc-src").textContent`)).toBe("나 → Han");
 			await shot(v, `mail-filter-sent-${width}-light.png`);
 			await pick(v, "all");

@@ -49,6 +49,7 @@ function dmPaintRooms() {
   else if (DM.loaded && DM.perm !== "missing") list.append(emptyNode(TX("mon.dm.empty"), null, { id: "dm-empty" }));
   clear(cmRooms).append(...(tabs ? [tabs] : []), bar, list);
   cmRooms.scrollTop = top;
+  if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
 }
 async function dmOpen(c) {
   const seq = ++DM.seq;

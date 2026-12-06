@@ -13,7 +13,7 @@ const monitorsFresh = () => NM.loaded && Date.now() - NM.at < NM_FRESH_MS;
 const MON_GROUP = { app: TX("common.apps"), plain: TX("mon.group.plain") };
 // sel: the open item's key ("notice", "i:<integration>", "m:<monitor name>"); list: the list is on screen instead of the item, on every width. An app's item has the whole column; a monitor opens beside the list of monitors (monListRows).
 // filter: 전체 / 답 필요 / 실패 of the open item; open: the rows unfolded ("g:<source>", "n:<notice id>"); more: pages shown per list; grew: older reports were just added above.
-const MON = { sel: "", list: true, shown: "", sig: "", side: "", seenT: 0, mailFilter: "all", mailIn: "all", filter: "all", open: new Set(), more: new Map(), grew: false, running: new Set(), autoArmed: false, olderBusy: false, want: "", hl: "", hlUntil: 0, ovOpen: undefined, miss: false, top: 0, tlTop: 0, tlFor: "", land: "" };   // want: the notice a jump is reaching (monOpen in 30-notices.js); hl: the row it lit, lit again if a redraw replaces it
+const MON = { sel: "", list: true, shown: "", sig: "", side: "", seenT: 0, mailFilter: "all", mailIn: "all", mailQ: "", filter: "all", open: new Set(), more: new Map(), grew: false, running: new Set(), autoArmed: false, olderBusy: false, want: "", hl: "", hlUntil: 0, ovOpen: undefined, miss: false, top: 0, tlTop: 0, tlFor: "", land: "" };   // want: the notice a jump is reaching (monOpen in 30-notices.js); hl: the row it lit, lit again if a redraw replaces it
 const monConv = () => current === "monitoring" && !MON.list;
 // A mail is a conversation of 모니터링 (go() in 05-command-palette.js draws it with the chat view while the tab stays 모니터링); monItemOf: the list item it sits under.
 const monOwned = t => isMailT(String(t || "")) || isSettingsT(String(t || ""));
@@ -168,9 +168,9 @@ const MON_FEED = TX("mon.feed");
 // The badge is the count that waits on him (drafts first, else unread). A row with such a count says when the last item came (`when`, ntTime of the newest), else nothing.
 // "확인할 것 없어요" only for a connected app with every count 0; `down` (the app is disconnected) says 연결 끊김 instead.
 function monNeedLine(n, down, when) {
-  const parts = [];
+  const parts = [], hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   if (n.sentToday) parts.push(TX("mon.need.sent_today", { n: n.sentToday }));
-  return parts.join(" · ") || (n.drafts || n.unreplied || n.unread ? (when ? TX("mon.last_news", { t: when }) : "") : down ? TX("mon.tag.disconnected") : TX("mon.need.none"));
+  return parts.join(" · ") || (n.drafts || n.unreplied || (!hu && n.unread) ? (when ? TX("mon.last_news", { t: when }) : "") : down ? TX("mon.tag.disconnected") : TX("mon.need.none"));
 }
 // A watch an app owns (it.watches / it.watchesNot of GET /api/integrations, hub/integrations.ts) belongs to that app: no row of its own in 일반 모니터링,
 // its status is in the app's panel and a failing one marks the app's row.
@@ -192,7 +192,8 @@ function monItems() {
     for (const n of notices) shown.add(n.id);
     const cands = [...notices.map(n => ({ at: monNoticeAt(n), text: monLine(n) })), ...mails.filter(t => CONV.get(t)).map(t => ({ at: CONV.get(t).ts, text: (MAILS.get(t) || {}).subject || CONV.get(t).text }))].sort((a, b) => b.at.localeCompare(a.at));
     const needs = it.needs || { drafts: 0, unread: monUnread(notices.filter(n => !mails.includes(n.open) && !mails.includes(n.src))) + mails.filter(t => (ts(t).unread | 0) > 0).length, sentToday: 0 }, conn = it.state === "disconnected", own = owned.get(it.key) || [], bad = own.some(m => m.last_result === "fail");
-    items.push({ key: `i:${it.key}`, group: MON_GROUP[it.kind || "app"] || MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, app: true, conn, inst: it.key, drafts: needs.drafts | 0, unread: needs.drafts || needs.unread, unreplied: needs.unreplied | 0, hint: conn && it.hint ? it.hint : bad ? TX("mon.check_failed") : monNeedLine(needs, conn, cands[0] ? ntTime(cands[0].at) : ""), at: cands[0] ? cands[0].at : "", owned: own, msig: conn ? "conn" : bad ? "fail" : "",
+    const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+    items.push({ key: `i:${it.key}`, group: MON_GROUP[it.kind || "app"] || MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, app: true, conn, inst: it.key, drafts: needs.drafts | 0, draftBadge: (needs.drafts | 0) > 0, unread: needs.drafts || (hu ? 0 : needs.unread), unreplied: needs.unreplied | 0, hint: conn && it.hint ? it.hint : bad ? TX("mon.check_failed") : monNeedLine(needs, conn, cands[0] ? ntTime(cands[0].at) : ""), at: cands[0] ? cands[0].at : "", owned: own, msig: conn ? "conn" : bad ? "fail" : "",
       badge: conn ? [TX("mon.tag.disconnected"), "err"] : monFail(owned.get(it.key) || []) });
   }
   const ownedNames = new Set([...owned.values()].flat());
@@ -204,7 +205,8 @@ function monItems() {
     // The row says the newest result in words: the newest report, unless a later run said nothing (an "ok" run posts no report).
     const fresh = last && (!m.last_run || ntAt(last) >= Date.parse(m.last_run) - 60_000);
     const need = notices.filter(monNeed).length, conn = m.connection === "disconnected", running = !!m.watch && MON.running.has(m.watch);
-    (monProject(m) ? proj : plain).push({ key: `m:${m.name}`, group: monGroupOf(m), ...(monProject(m) ? { proj: true } : {}), name: monTitle(m), raw: monRaw(m), ic: "activity", notices, mails: [], mon: m, unread: monUnread(notices), need, chips: monNeedChips(need),
+    const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+    (monProject(m) ? proj : plain).push({ key: `m:${m.name}`, group: monGroupOf(m), ...(monProject(m) ? { proj: true } : {}), name: monTitle(m), raw: monRaw(m), ic: "activity", notices, mails: [], mon: m, unread: hu ? 0 : monUnread(notices), need, chips: monNeedChips(need),
       hint: conn ? monConnShort(m) : running ? TX("mon.checking_now") : m.kind === "schedule" ? monRunLine(m) : m.last_result === "fail" && m.last_summary ? monClean(m.last_summary, monRunLine(m)) : fresh ? monClean(monStrip(monLine(last), names), monRunLine(m)) : monRunLine(m), at: m.last_run || (last ? monNoticeAt(last) : ""),
       msig: [m.last_run, m.next_run, m.last_result, m.paused, m.connection, running].join("|"),
       badge: (st => [st.text, st.tone])(monStatus(m)) });
@@ -213,7 +215,8 @@ function monItems() {
   // A report the hub marked as an app's (n.app, hub/notices.ts) is never here, even before the app list below has loaded.
   const feed = ntWithRepeats(NT.items).filter(n => n.kind === "watch" && !n.app && !shown.has(n.id)), need = feed.filter(monNeed).length;
   // The feed's row: what waits on the owner as its chip (counted apart from the plain reports, like an app row), the head line under the name (monFeedHead).
-  items.unshift({ key: "notice", group: "", name: MON_FEED, ic: "list", notices: feed, mails: [], unread: monUnread(feed), need, chips: monNeedChips(need), ...monFeedHead(feed) });
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  items.unshift({ key: "notice", group: "", name: MON_FEED, ic: "list", notices: feed, mails: [], unread: hu ? 0 : monUnread(feed), need, chips: monNeedChips(need), ...monFeedHead(feed) });
   items.splice(1, 0, rqMonItem());
   return pqMerge(items);
 }
@@ -239,12 +242,13 @@ const monNeedChips = need => (need ? [[TX("mon.need_chip", { n: need }), "warn"]
 const monSel = items => items.find(i => i.key === MON.sel) || null;
 const monName = () => { const it = monItems().find(i => i.key === MON.sel); return kkItem(it) && typeof KK !== "undefined" && KK.open && KK.room ? KK.room.name : typeof CM !== "undefined" && CM.vis && CM.tab === "dm" && typeof DM !== "undefined" && DM.open ? DM.open.peer : it ? mxsName() || it.name : titles.monitoring; };
 function monState(it) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   if (it.off) return TX("mon.state.off");
   // The progress block under the name already carries the two runs in words, so the state line says only where it stands.
   if (it.mon) { const st = monStatus(it.mon); return st.key === "disconnected" ? "" : st.text; }
   if (it.rq) return it.unread ? TX("mon.state.rq", { n: it.unread }) : it.hint;
-  if (it.key === "notice") return [it.need ? TX("mon.state.need", { n: it.need }) : "", it.unread ? TX("mon.state.unread", { n: it.unread }) : ""].filter(Boolean).join(" · ") || TX("mon.state.results");
-  return it.app ? it.mxLine || it.hint : it.unread ? TX("mon.state.unread", { n: it.unread }) : TX("mon.state.connected");
+  if (it.key === "notice") return [it.need ? TX("mon.state.need", { n: it.need }) : "", !hu && it.unread ? TX("mon.state.unread", { n: it.unread }) : ""].filter(Boolean).join(" · ") || TX("mon.state.results");
+  return it.app ? it.mxLine || it.hint : !hu && it.unread ? TX("mon.state.unread", { n: it.unread }) : TX("mon.state.connected");
 }
 
 /* ---- the conversation ---- */
@@ -258,9 +262,10 @@ const monTag = tone => { const t = MON_TONE[tone]; return t ? el("span", { class
 // 직접 입력 is not here: its words go to the bot. The numbers move with the card (이대로 보내기 and 답글만 보내기 share the fourth place), so nothing reads them.
 const DRAFT_ACTS = { 보내기: ["send"], [DRAFT_EDIT]: ["revise"], "보내지 않기": ["drop"], "답글만 보내기": ["send", { part: "reply" }], "메일만 보내기": ["send", { part: "mail" }], "이대로 보내기": ["send", { asIs: true }], "답장 안 함": ["skip"] };
 const draftAct = label => (DRAFT_ACTS[label] || [])[0];
-const DR_STATE = { open: [TX("mon.dr.st.open"), "warn"], send: [TX("mon.dr.st.send"), "ok"], revise: [TX("mon.dr.st.revise"), "pri"], revising: [TX("mon.dr.st.revising"), "pri"], drop: [TX("mon.dr.st.drop"), ""], skip: [TX("mon.dr.st.skip"), ""], own: [TX("mon.dr.st.own"), "pri"], expired: [TX("mon.dr.st.expired"), ""], ignored: [TX("mon.dr.st.ignored"), ""] };
+const DR_STATE = { open: [TX("mon.dr.st.open"), "warn"], send: [TX("mon.dr.st.send"), "ok"], external: [TX("mon.dr.st.external"), "ok"], revise: [TX("mon.dr.st.revise"), "pri"], revising: [TX("mon.dr.st.revising"), "pri"], drop: [TX("mon.dr.st.drop"), ""], skip: [TX("mon.dr.st.skip"), ""], own: [TX("mon.dr.st.own"), "pri"], expired: [TX("mon.dr.st.expired"), ""], ignored: [TX("mon.dr.st.ignored"), ""] };
 function drState(d) {
   if (d.state === "open" || d.state === "ignored") return d.state;
+  if (d.closed_how === "external") return "external";
   if (d.draft && ntRevising({ kind: "decision", decision: d })) return "revising";   // 고치기 answered, the new draft has not landed
   const m = /^\s*(\d+)\)/.exec(String(d.answer || "")), o = m && d.options.find(x => x.n === Number(m[1]));
   return d.resolved || !o ? "expired" : (DRAFT_ACTS[o.label] || [o.label === DRAFT_OWN ? "own" : "expired"])[0];
@@ -314,6 +319,7 @@ function draftCardNode(n, o = {}) {
   // Answered through its notice (another computer's draft, or one the queue does not hold); 고치기 opens that notice's card.
   const acts = gone || !open ? null : { send: oSend ? () => { if (!busy) monDraftRun(n, oSend); } : null, fix: () => ntDraftSheet(n), drop: oDrop ? () => { if (!busy) monDraftRun(n, oDrop); } : null, busy, press: rqPress.get(rqNtKey(n)) };
   return rqCard({ key: `dr:${n.id}`, attrs: { "data-nid": n.id }, fail: rqFail.get(rqNtKey(n)),
+    ...(o.split ? { split: true, open: true, full: true } : o.full ? { full: true } : {}),
     ...(mp ? { ...mp, cls: `bm alert rc dr ${st} ${mp.cls}` } : { cls: `bm alert rc dr ${st}`, head, label: open ? null : q || null, labelCls: "rc-title dr-q",   // a waiting draft's title asks to confirm it: the state tag says so already
       recv: recv(), subject: dr.subject, ...(who && orig ? { original: { text: orig, ...(dr.ref ? { ref: dr.ref, t: d.to } : {}) } } : {}), brief: who ? (seen ? null : mailLinesNode(b.todo, b.questions)) : draftBriefNode(dr.brief, seen),
       // A draft always shows its 첨부 줄 right before 보내기, only read like the 받는이 rows.
@@ -327,7 +333,7 @@ function draftCardNode(n, o = {}) {
 // A decision: the question and the same choice rows a chat message has; an open one is answered here, an answered one shows what was chosen.
 function monDecisionNode(n) {
   const d = n.decision, open = d.state === "open", said = d.state === "answered" ? String(d.answer || "") : "";
-  if (d.draft) return ntRevising(n) && ntSuccessor(n) ? null : draftCardNode(n);   // the rewritten draft replaces the one that was sent back
+  if (d.draft) return ntRevising(n) && ntSuccessor(n) ? null : draftCardNode(n, { split: true });   // the rewritten draft replaces the one that was sent back
   // The buttons show the options and the card's head the question (10-decision-card.js choiceBody).
   const fl = fileLines(d.options.length ? choiceBody(n.text, ntPlain(n.title)) : n.text);
   const rows = d.options.map(o => el("button", { class: `dcm-row${said.startsWith(`${o.n})`) ? " on" : ""}`, type: "button", disabled: !open || dcSending.has(n.id), "data-n": o.n,
@@ -365,41 +371,46 @@ function monItemNode(n) {
 }
 // Runs the monitor once now, on the computer that owns it (a peer's through /api/peer/act). The route answers after the check with the new
 // row, so the bar's right edge moves at once; a peer has no row to read here, so its list is re-read through pqSoon.
-const monRunNow = (btn, m) => busy(btn, async () => {
-  if (!m || !m.watch) return;
-  MON.running.add(m.watch); monDirty(true);
-  const was = btn && btn.textContent;
-  if (btn) btn.textContent = TX("mon.running");
-  try {
-    const r = await api(`/api/watches/${enc(m.watch)}/run`, "POST", {});
-    if (r && r.item && r.item.watch) {
-      const i = NM.items.findIndex(x => x.watch === r.item.watch);
-      if (i >= 0) NM.items[i] = r.item; else NM.items.push(r.item);
+const monRunNow = (btn, m) => {
+  if (!m || !m.watch || MON.running.has(m.watch)) return Promise.resolve();
+  return busy(btn, async () => {
+    MON.running.add(m.watch); monDirty(true);
+    const was = btn && btn.textContent;
+    if (btn) btn.textContent = TX("mon.running");
+    try {
+      const r = await api(`/api/watches/${enc(m.watch)}/run`, "POST", {});
+      if (r && r.item && r.item.watch) {
+        const i = NM.items.findIndex(x => x.watch === r.item.watch);
+        if (i >= 0) NM.items[i] = r.item; else NM.items.push(r.item);
+      }
+      await loadMonitors();
+      if (m.pc) pqSoon();
+      toast(r && r.approved ? MON_RECONNECT : r && r.item && r.item.connection === "disconnected" ? TX("mon.run.still_down") : TX("mon.run.checked"));
+    } finally {
+      MON.running.delete(m.watch); monDirty(true);
+      if (btn) btn.textContent = was;
     }
-    await loadMonitors();
-    if (m.pc) pqSoon();
-    toast(r && r.approved ? MON_RECONNECT : r && r.item && r.item.connection === "disconnected" ? TX("mon.run.still_down") : TX("mon.run.checked"));
-  } finally {
-    MON.running.delete(m.watch); monDirty(true);
-    if (btn) btn.textContent = was;
-  }
-});
+  });
+};
 // A down watch behind an approval gate is approved by the tap (hub/routes-lanes.ts run): its login may now ask the owner on his phone.
 const MON_RECONNECT = TX("mon.reconnect_asked");
 // 다시 연결 on a disconnected app: every watch the app owns runs on this computer, then the app and the list are read again.
-const monRecheckApp = (btn, it, names) => busy(btn, async () => {
-  for (const n of names) MON.running.add(n);
-  monDirty(true);
-  // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
-  // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
-  const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
-  const res = await Promise.allSettled(names.map(runOne));
-  for (const n of names) MON.running.delete(n);
-  await Promise.allSettled([loadMonitors(), it.pc ? pqLoad() : loadIntegrations()]);
-  monDirty(true);
-  const bad = res.filter(r => r.status === "rejected").length, asked = res.some(r => r.status === "fulfilled" && r.value && r.value.approved);
-  toast(bad ? TX("mon.recheck.partial", { total: names.length, n: bad }) : asked ? MON_RECONNECT : TX("mon.recheck.done"), !!bad);
-});
+const monRecheckApp = (btn, it, names) => {
+  if (!Array.isArray(names) || !names.length || names.some(n => MON.running.has(n))) return Promise.resolve();
+  return busy(btn, async () => {
+    for (const n of names) MON.running.add(n);
+    monDirty(true);
+    // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
+    // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
+    const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
+    const res = await Promise.allSettled(names.map(runOne));
+    for (const n of names) MON.running.delete(n);
+    await Promise.allSettled([loadMonitors(), it.pc ? pqLoad() : loadIntegrations()]);
+    monDirty(true);
+    const bad = res.filter(r => r.status === "rejected").length, asked = res.some(r => r.status === "fulfilled" && r.value && r.value.approved);
+    toast(bad ? TX("mon.recheck.partial", { total: names.length, n: bad }) : asked ? MON_RECONNECT : TX("mon.recheck.done"), !!bad);
+  });
+};
 // An item reads like a chat: its reports and mails oldest to newest, a monitor's latest run last. The 감시 소식 feed is a list, not a chat: newest on top.
 const monFeed = it => it.key === "notice";
 
@@ -598,7 +609,8 @@ function monChronoNodes(it, names) {
       return x;
     } }];
   };
-  const msgs = [...(it.mon && !held ? [{ at: Date.parse(it.mon.last_run) || 0, node: () => monRunRow(it) }] : []), ...runs.slice(cut).flatMap(rep), ...(held ? [] : mf ? it.mails.filter(t => MAILS.has(t) && mf[2](MAILS.get(t), t)) : it.mails).map(t => ({ at: Date.parse((CONV.get(t) || {}).ts) || Date.parse((MAILS.get(t) || {}).at) || 0, mail: true, node: () => withMails ? mbRow(t, it.name) : monConvNode(t, it.name) }))];
+  const mailMatch = t => MAILS.has(t) && mf[2](MAILS.get(t), t) && (!MON.mailQ || mailMatchQ(MAILS.get(t), MON.mailQ));
+  const msgs = [...(it.mon && !held ? [{ at: Date.parse(it.mon.last_run) || 0, node: () => monRunRow(it) }] : []), ...runs.slice(cut).flatMap(rep), ...(held ? [] : mf ? it.mails.filter(mailMatch) : it.mails).map(t => ({ at: Date.parse((CONV.get(t) || {}).ts) || Date.parse((MAILS.get(t) || {}).at) || 0, mail: true, node: () => withMails ? mbRow(t, it.name) : monConvNode(t, it.name) }))];
   // A mail app reads like a mailbox, newest on top (owner 2026-10-27); a monitor stays a chat, oldest to newest. Equal times keep their order.
   // A monitor's log reads like the prototype's list, newest on top; its latest run leads on a tie.
   const newestTop = monMailList(it) || !!it.mon;
@@ -625,7 +637,7 @@ function monChronoNodes(it, names) {
       loadChunk("mailboxes-set").then(() => { MON.sig = ""; renderMonitoring(); }, e => toast(e.message, true));
       return [];
     }
-    return [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(t => MAILS.has(t) && mf[2](MAILS.get(t), t)))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
+    return [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(mailMatch))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
   }
   return nodes;
 }
@@ -727,8 +739,8 @@ function monBannerNode(kind, detail, btn, head = kind === "down" ? TX("mon.banne
 // The app hint the hub writes for a down app starts with the row word ("연결 끊김 · ..."); the banner has its own head, so only the why is kept.
 const monHintWhy = h => String(h || "").replace(/^\s*연결\s*(끊김|이 끊겼어요)\s*(·\s*)?/, "");
 const monRunnable = it => !!it.mon && (!!it.mon.watch || (!!it.mon.schedule && !it.pc));
-const monRunBtn = (m, text) => el("button", { class: "btn tonal sm mon-run", type: "button", "data-run": m.watch || m.schedule, text: text || (m.watch ? TX("mon.run_btn") : TX("sched.run_btn")), onclick: ev => (m.watch ? monRunNow : schedRunNow)(ev.currentTarget, m) });
-const monRecheckBtn = (watch, onclick, text = TX("mon.recheck_btn")) => el("button", { class: "btn tonal sm mon-recheck", type: "button", "data-watch": watch, text, onclick });
+const monRunBtn = (m, text) => el("button", { class: "btn tonal sm mon-run", type: "button", "data-run": m.watch || m.schedule, disabled: !!(m.watch && MON.running.has(m.watch)), text: text || (m.watch ? TX("mon.run_btn") : TX("sched.run_btn")), onclick: ev => (m.watch ? monRunNow : schedRunNow)(ev.currentTarget, m) });
+const monRecheckBtn = (watch, onclick, text = TX("mon.recheck_btn"), disabled = false) => el("button", { class: "btn tonal sm mon-recheck", type: "button", "data-watch": watch, disabled: !!disabled, text, onclick });
 // One re-check control per conversation: a down or failing monitor, and a down app, get the banner and its button; a healthy one gets 지금 확인
 // in the head (a phone at the top of the timeline). The latest-run card never repeats it.
 // Which banner a monitor gets: "down" (다시 연결) only for a lost login, or a hub that gives no reason; a plain check that keeps failing is a
@@ -740,11 +752,11 @@ function monBannerOf(it) {
     if (!kind) return null;
     const detail = down ? monConnWhy(m) : streak ? [m.since ? TX("mon.conn.since", { t: monTime(m.since) }) : "", monClean(m.last_summary || "")].filter(Boolean).join(" · ")
       : m.kind === "schedule" ? monRunLine(m) : [m.fails > 1 ? TX("mon.fail_streak", { n: m.fails }) : TX("mon.run.fail"), monClean(m.last_summary || "")].filter(Boolean).join(" · ");
-    return monBannerNode(kind, detail, m.watch ? monRecheckBtn(m.watch, ev => monRunNow(ev.currentTarget, m), down ? TX("mon.reconnect") : undefined) : monRunnable(it) ? monRunBtn(m, TX("sched.rerun_btn")) : null, streak ? TX("mon.conn.failing") : undefined);
+    return monBannerNode(kind, detail, m.watch ? monRecheckBtn(m.watch, ev => monRunNow(ev.currentTarget, m), down ? TX("mon.reconnect") : undefined, MON.running.has(m.watch)) : monRunnable(it) ? monRunBtn(m, TX("sched.rerun_btn")) : null, streak ? TX("mon.conn.failing") : undefined);
   }
   if (!it.conn) return null;
   const names = (it.owned || []).map(m => m.watch).filter(Boolean);
-  return monBannerNode("down", monHintWhy(it.hint), names.length ? monRecheckBtn(it.key, ev => monRecheckApp(ev.currentTarget, it, names), TX("mon.reconnect")) : null);
+  return monBannerNode("down", monHintWhy(it.hint), names.length ? monRecheckBtn(it.key, ev => monRecheckApp(ev.currentTarget, it, names), TX("mon.reconnect"), names.some(n => MON.running.has(n))) : null);
 }
 // The title bar of an open item; the kakao pane puts the gear in its room head once a room is open.
 // A monitor adds its own progress block and 지금 확인 under the name, so the conversation always says how far the wait has come.
@@ -826,12 +838,24 @@ function renderMonitoring() {
   if (!sel && !MON.list) { MON.miss = true; MON.list = true; convChrome(); }
   else if (sel && MON.miss) { MON.miss = false; MON.list = false; convChrome(); }
   $("#v-monitoring").classList.toggle("mon-two", !!sel && !!sel.mon && !MON.list);
-  const rows = monListRows(items, sel), sideSig = JSON.stringify([rows.map(r => [r.k, r.name, r.hint, r.state, r.unread, r.unreplied, r.badge, r.header, r.sel, r.chips, r.msig])]);
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const rows = monListRows(items, sel), sideSig = monSideSig(rows, hu, items);
   if (sideSig !== MON.side) {
     MON.side = sideSig;
     const top = side.scrollTop;
+    const at = document.activeElement;
+    const accQ = at && side.contains(at) && at.matches && at.matches("input[data-acc-q]")
+      ? { k: at.dataset.accQ, s: at.selectionStart, e: at.selectionEnd, d: at.selectionDirection } : null;
     clear(side).append(...monSideNodes(rows));
+    if (typeof cnPaint === "function") cnPaint(items);
     side.scrollTop = top;
+    if (accQ) {
+      const inp = [...side.querySelectorAll("input[data-acc-q]")].find(x => x.dataset.accQ === accQ.k);
+      if (inp) {
+        inp.focus({ preventScroll: true });
+        if (accQ.s != null && inp.setSelectionRange) inp.setSelectionRange(accQ.s, accQ.e, accQ.d || "none");
+      }
+    }
   }
   monTickStart();
   const kakao = kkItem(sel);
@@ -859,7 +883,7 @@ function renderMonitoring() {
     return;
   }
   MON.kkHead = "";
-  const sig = JSON.stringify([sel.key, sel.name, monState(sel), sel.unreplied | 0, sel.conn | 0, sel.mon && !!sel.mon.watch && MON.running.has(sel.mon.watch), sel.notices.map(n => [n.id, n.updated, n.read, n.text, n.decision, n.tone, n.item, n.item && n.item.key ? MAILS.get(`mail:${n.item.key}`) : null]), sel.mails.map(t => [t, (CONV.get(t) || {}).ts, ts(t).unread, MAILS.get(t), MAILS.has(t) ? mailBrief(MAILS.get(t), t) : ""]), sel.mon, NM.loaded, NT.loaded, MON.mailFilter || "all", pqSig(sel), sel.mxk]);
+  const sig = JSON.stringify([hu, MON.mailQ || "", sel.key, sel.name, monState(sel), sel.unreplied | 0, sel.conn | 0, sel.mon && !!sel.mon.watch && MON.running.has(sel.mon.watch), (sel.owned || []).some(m => m.watch && MON.running.has(m.watch)), sel.notices.map(n => [n.id, n.updated, n.read, n.text, n.decision, n.tone, n.item, n.item && n.item.key ? MAILS.get(`mail:${n.item.key}`) : null]), sel.mails.map(t => [t, (CONV.get(t) || {}).ts, ts(t).unread, MAILS.get(t), MAILS.has(t) ? mailBrief(MAILS.get(t), t) : ""]), sel.mon, NM.loaded, NT.loaded, MON.mailFilter || "all", pqSig(sel), sel.mxk]);
   if (sig !== MON.sig) {
     MON.sig = sig;
     const again = MON.shown === sel.key, keep = box.scrollTop, was = box.scrollHeight, stick = !again || box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
@@ -883,18 +907,7 @@ function renderMonitoring() {
   convTitle();
   monSeen();
 }
-// The list column as the prototype draws it (#monitoring): section labels sit between one card per section, never inside one long card.
-function monSideNodes(rows) {
-  const out = [];
-  let list = null;
-  for (const r of rows) {
-    if (r.header) { out.push(r.open ? monSecBtn(r) : el("div", { class: "mon-sec", role: "presentation", text: r.header })); list = null; continue; }
-    if (r.state) { out.push(emptyNode(r.hint, r.state === "failed" ? () => loadMonitors() : null)); list = null; continue; }
-    if (!list || r.split) { list = el("div", { class: "mon-grp" }); out.push(list); }
-    list.append(convRow(r));
-  }
-  return out;
-}
+// monSideNodes lives in 30-monitoring-list.js.
 // A monitor row is the shared convRow: a title and ONE sub line (monItems' hint: the last result, or what failed). Its bar and wait times stay in the item's own
 // screen (monHead, monTopNodes). The chat's list (31-conversations.js) still calls this after drawing its rows: a row left over from an older draw loses its bar.
 function monDecorateRows(side) {

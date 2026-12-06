@@ -15,14 +15,15 @@ screenHooks("monitoring", { back: monBack, enter: monEnter, chain: monChain, con
 // screen ({ scr } alone when it names none: the item opens as it was); c: the conversation a `c:<target>` address opens inside 모니터링 (go() in 05-command-palette.js).
 // The address: `monitoring`, `monitoring/<item>`, and after a mail item `/<account>/<box>` and `/set` or `/new` (30-mailboxes-set.js); the box is encoded twice
 // so a name with a slash stays one part.
-const MON_MAIL = /^(i:[^/]+)(?:\/([^/]*)\/([^/]*)(?:\/([^/]*))?)?$/;
+const MON_MAIL = /^((?:p:[^|]+\|)?i:[^/]+)(?:\/([^/]*)\/([^/]*)(?:\/([^/]*))?)?$/;
 // Reads an address target and changes nothing. Any mail instance opens the one mail item (30-mailboxes.js mxKeyOf); an instance that is not that item's key
 // opens it on its own account.
 function monParse(tgt) {
   const t = tgt || "", m = MON_MAIL.exec(t);
   if (!m) return !t || t === "list" ? { list: true, sel: "" } : t.startsWith("c:") ? { list: false, sel: t, c: t.slice(2) } : { list: false, sel: t };
-  const sel = mxKeyOf(m[1].slice(2)), scr = m[4] === "set" || m[4] === "new" ? m[4] : "";
-  return { list: false, sel, mx: m[2] !== undefined ? { acct: mxDec(m[2]), box: mxDec(m[3]), scr } : sel !== m[1] ? { acct: m[1].slice(2), box: "all", scr } : { scr } };
+  const isPeer = m[1].startsWith("p:");
+  const sel = isPeer ? m[1] : mxKeyOf(m[1].slice(2)), scr = m[4] === "set" || m[4] === "new" ? m[4] : "";
+  return { list: false, sel, mx: m[2] !== undefined ? { acct: mxDec(m[2]), box: mxDec(m[3]), scr } : !isPeer && sel !== m[1] ? { acct: m[1].slice(2), box: "all", scr } : { scr } };
 }
 // The conversation a `monitoring/c:<target>` address opens inside 모니터링 (go()'s conv hook).
 function monConvOf(tgt) { return monParse(tgt).c; }
@@ -31,9 +32,10 @@ function monApply(r) {
   MON.miss = false;
   if (r.mx) mxRouteSet(r.mx);
   if (r.list) { MON.list = true; return; }
-  if (r.sel !== MON.sel) { MON.filter = "all"; MON.open.clear(); MON.more.clear(); }   // another item: its list starts whole and folded
+  if (r.sel !== MON.sel) { MON.filter = "all"; MON.mailQ = ""; MON.open.clear(); MON.more.clear(); }   // another item: its list starts whole and folded
   MON.autoArmed = false; MON.olderBusy = false;
   MON.sel = r.sel; MON.list = false;
+  if (typeof monNavSync === "function") monNavSync(r.sel);
 }
 function monHashOf(r) {
   if (r.list || !r.sel) return "monitoring";
@@ -56,13 +58,14 @@ function monDrawn(sig, key) { MON.sig = sig; MON.shown = key; }
 // A box picked beside an open mail (30-mailboxes.js mxBox): its list is drawn again from the top.
 function monFromTop() { MON.sig = ""; MON.tlTop = 0; }
 // A conversation opened inside 모니터링 (go() in 05-command-palette.js) sits on its item, which is open behind it.
-function monConvIn(t) { const k = monItemOf(t); if (k) MON.sel = k; MON.list = false; }
+function monConvIn(t) { const k = monItemOf(t); if (k) { MON.sel = k; if (typeof monNavSync === "function") monNavSync(k); } MON.list = false; }
 // The open item follows its conversation (31-conversations.js) or a schedule renamed in its pane (32-app-settings.js asPaneFollow).
 function monSelSet(k) { MON.sel = k; }
 // The mail list's landing and its filters (30-monitoring-mail.js mailLand, mailFilterBar).
 function monMailLand(key) { MON.land = key; }
 function monMailFilter(k) { MON.mailFilter = k; }
 function monMailIn(k) { MON.mailIn = k; }
+function monMailQ(q) { MON.mailQ = String(q || ""); }
 // A jump to a notice (30-notices.js monOpen): the notice it is reaching (fresh: the item's list whole and drawn again), then the row it lit for ms.
 function monWant(id, fresh) { MON.want = id; if (fresh) { MON.filter = "all"; MON.sig = ""; } }
 function monLit(id, ms) { MON.hl = id; MON.hlUntil = Date.now() + ms; }

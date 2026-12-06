@@ -3,8 +3,8 @@ const HUB = {
   filter: "all", selectedId: "", editingId: "", draftText: "", draftHash: "",
   pickedOpt: null, pickedFor: "", customText: "", detailText: "", fieldVals: [],
   busyId: "", toastMsg: "", toastTimer: 0,
-  swapping: false, swapTimer: 0, origLoaded: new Set(), drfLoaded: new Set(),
-  deferred: new Map(), removedAtts: new Set(),
+  swapping: false, swapTimer: 0, origLoaded: new Set(), drfLoaded: new Map(), drfPending: new Map(),
+  deferred: new Map(), removedAtts: new Set(), stage: null,
 };
 
 function hubShowToast(msg) {
@@ -17,22 +17,28 @@ function hubShowToast(msg) {
 
 const hubTimeText = at => (!at ? "" : typeof rqWhen === "function" ? rqWhen(at) : typeof homeAgo === "function" ? homeAgo(at) : "");
 
-function hubAttsOf(item) {
-  const ref = item && item.ref, local = item && !item.pc && (item.kind === "mail" || item.kind === "webmail");
-  const st = ref && typeof DRF !== "undefined" ? DRF.st[ref] : null;
-  if (local && ref && !st && !HUB.drfLoaded.has(ref) && typeof drfLoad === "function") {
-    HUB.drfLoaded.add(ref);
-    drfLoad(ref).then(() => hubRepaint(false), () => {});
+function hubAttsOf(item, mailObj, localForce) {
+  const obj = mailObj || (item && item.draft), ref = mailObj ? mailObj.ref : item && item.ref;
+  const local = localForce !== undefined ? localForce : item && !item.pc && (item.kind === "mail" || item.kind === "webmail");
+  const hash = (item && item.draft && item.draft.hash) || "1", st = ref && typeof DRF !== "undefined" ? DRF.st[ref] : null;
+  if (local && ref && (!st || HUB.drfLoaded.get(ref) !== hash) && HUB.drfPending.get(ref) !== hash && typeof drfLoad === "function") {
+    if (typeof drSeen === "function" && item && item.draft && item.draft.hash) drSeen(ref, item.draft.hash);
+    HUB.drfLoaded.set(ref, hash);
+    HUB.drfPending.set(ref, hash);
+    drfLoad(ref).finally(() => { if (HUB.drfPending.get(ref) === hash) HUB.drfPending.delete(ref); }).then(() => hubRepaint(false), () => {});
   }
-  const raw = st && !st.failed && st.tracked !== false && Array.isArray(st.files)
-    ? st.files : Array.isArray(item && item.draft && item.draft.attachments) ? item.draft.attachments : [];
-  return raw.map((f, at) => ({ ...f, at, key: `${at}:${f.name || ""}` }));
+  const st2 = ref && typeof DRF !== "undefined" ? DRF.st[ref] : null;
+  const raw = st2 && !st2.failed && st2.tracked !== false && Array.isArray(st2.files)
+    ? st2.files : Array.isArray(obj && obj.attachments) ? obj.attachments : [];
+  return raw.map((f, at) => ({ ...f, at, key: `${mailObj ? "lm:" : ""}${at}:${f.name || ""}` }));
 }
 
 function hubCollectApprovals() {
   const out = [], seen = new Set();
   const push = it => {
     if (!it || !it.ref || !it.draft) return;
+    const st = it.send && it.send.state, slow = !!(it.send && it.send.slow);
+    if (st === "undo" || (st === "queued" && !slow) || st === "sending" || st === "sent") return;
     const key = `${it.pc ? it.pc.url : ""}|${it.ref}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -40,7 +46,7 @@ function hubCollectApprovals() {
     const who = (it.original && (rqWho(it.original.who) || it.original.who)) || rqRcptName(it.draft.to) || channel;
     const subj = String(it.draft.subject || "").replace(/^Re:\s*/i, "").trim(), atts = hubAttsOf(it);
     const sendSt = it.send && (it.send.state === "failed" || it.send.state === "unsure") ? it.send.state : "";
-    const sendTag = sendSt === "failed" ? TX("reply.q.st.failed") : sendSt === "unsure" ? TX("reply.q.st.unsure") : "";
+    const sendTag = sendSt === "failed" ? TX("reply.q.st.failed") : sendSt === "unsure" ? TX("reply.q.st.unsure") : slow ? TX("reply.slow") : "";
     out.push({
       id: `ap:${key}`, kind: "approval", item: it, at: it.at || 0, who, channel, atts, sendSt,
       title: TX("decision.rq.reply_to", { who }),
@@ -53,7 +59,7 @@ function hubCollectApprovals() {
     for (const it of raItems("waiting")) push(it);
     for (const it of raItems()) if (Array.isArray(it.can && it.can.sends) && it.can.sends.includes("send-mail") && !(it.send && it.send.state === "sent")) push(it);
   }
-  if (typeof rqRows === "function") for (const r of rqRows()) if (r && r.state !== "sent" && r.it && r.it.draft) push(r.it);
+  if (typeof rqRows === "function") for (const r of rqRows()) if (r && r.state !== "sent" && r.state !== "sending" && r.state !== "leaving" && r.it && r.it.draft) push(r.it);
   return out.sort((a, b) => (HUB.deferred.get(a.id) || 0) - (HUB.deferred.get(b.id) || 0) || (b.at || 0) - (a.at || 0));
 }
 
@@ -137,30 +143,21 @@ function hubCollectQuestions() {
 function hubCollectAlerts(seenN) {
   if (typeof hcRecent !== "function" || typeof hcFyi !== "function") return [];
   return hcRecent(hcFyi).filter(n => !seenN.has(String(n.id))).map(n => {
-    const title = hcLine(n), parts = ntParts(n);
-    const src = ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : TX("common.alerts"));
-    return {
-      id: `al:${n.id}`, kind: "alert", notice: n, at: ntAt(n), tone: n.tone || "", title, rowTitle: title,
-      rowSub: [TX("home.hub.kind_alert"), src].filter(Boolean).join(" · "),
-      meta: [src, ntWhen(n)].filter(Boolean).join(" · "), body: parts.rest || ntPlain(n.text) || "",
-    };
+    const title = hcLine(n), parts = ntParts(n), src = ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : TX("common.alerts"));
+    return { id: `al:${n.id}`, kind: "alert", notice: n, at: ntAt(n), tone: n.tone || "", title, rowTitle: title, rowSub: [TX("home.hub.kind_alert"), src].filter(Boolean).join(" · "), meta: [src, ntWhen(n)].filter(Boolean).join(" · "), body: parts.rest || ntPlain(n.text) || "" };
   });
 }
 
 function hubCollect() {
-  const approvals = hubCollectApprovals(), { items: questions, seenN } = hubCollectQuestions(), alerts = hubCollectAlerts(seenN);
-  const primary = [...approvals, ...questions];
+  const approvals = hubCollectApprovals(), { items: questions, seenN } = hubCollectQuestions(), alerts = hubCollectAlerts(seenN), primary = [...approvals, ...questions];
   return { approvals, questions, alerts, primary, all: primary.length ? primary : alerts };
 }
 
 function hubVisible(q) {
   const list = HUB.filter === "approval" ? q.approvals : HUB.filter === "question" ? q.questions : HUB.filter === "alert" ? q.alerts : q.all;
   const active = list.find(e => e.id === HUB.selectedId) || list[0] || null;
-  if (active && HUB.selectedId !== active.id) {
-    HUB.selectedId = active.id;
-    if (HUB.editingId && HUB.editingId !== active.id) { HUB.editingId = ""; HUB.removedAtts.clear(); }
-  }
-  if (!active) { HUB.selectedId = ""; HUB.editingId = ""; HUB.removedAtts.clear(); }
+  if (active && HUB.selectedId !== active.id) { HUB.selectedId = active.id; if (HUB.editingId && HUB.editingId !== active.id) hubResetEdit(); }
+  if (!active) { HUB.selectedId = ""; hubResetEdit(); }
   const pool = active ? (active.kind === "approval" ? q.approvals : active.kind === "question" ? q.questions : q.alerts) : [];
   return { list, active, idx: active ? Math.max(0, pool.findIndex(e => e.id === active.id)) + 1 : 0, total: pool.length };
 }
@@ -192,14 +189,15 @@ function hubSelect(id) {
   HUB.swapping = true;
   if (detail) detail.classList.add("is-swapping");
   HUB.swapTimer = setTimeout(() => {
-    HUB.selectedId = id; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = []; HUB.swapping = false;
+    HUB.selectedId = id; hubResetEdit(); HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = []; HUB.swapping = false;
     hubRepaint(true);
   }, 90);
 }
 
+const hubResetEdit = () => { HUB.editingId = ""; HUB.removedAtts.clear(); HUB.stage = null; };
 function hubSetFilter(next) {
   if (HUB.filter === next) return;
-  HUB.filter = next; HUB.editingId = ""; HUB.removedAtts.clear(); HUB.selectedId = ""; HUB.detailText = ""; HUB.fieldVals = [];
+  HUB.filter = next; hubResetEdit(); HUB.selectedId = ""; HUB.detailText = ""; HUB.fieldVals = [];
   hubRepaint(true);
 }
 
@@ -207,7 +205,7 @@ function hubAdvance(curId, msg) {
   if (msg) hubShowToast(msg);
   const v = hubVisible(hubCollect()), curIdx = v.list.findIndex(e => e.id === curId);
   const next = curIdx >= 0 && v.list.length > 1 ? v.list[(curIdx + 1) % v.list.length] : v.list[0];
-  HUB.selectedId = next ? next.id : ""; HUB.editingId = ""; HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = []; HUB.removedAtts.clear();
+  HUB.selectedId = next ? next.id : ""; hubResetEdit(); HUB.customText = ""; HUB.detailText = ""; HUB.fieldVals = [];
   if (typeof renderHomeNow === "function") renderHomeNow(); else hubRepaint(true);
 }
 
@@ -225,14 +223,22 @@ function hubToastFail(ref) {
   if (f && f.text) toast(f.why ? `${f.text} · ${f.why}` : f.text, true);
 }
 
+function hubAfterSend(entry, item, msg) {
+  if (typeof raUndoToast === "function") raUndoToast(item, msg || TX("home.hub.toast_sent"));
+  hubAdvance(entry.id, msg);
+}
+
+async function hubSendArgs(item, extra = {}) {
+  if (typeof raNeedsConfirm === "function" && !raNeedsConfirm(item, extra)) return extra;
+  const fn = () => (typeof raSendArgs === "function" ? raSendArgs(item, extra) : Promise.resolve(extra));
+  return typeof raConfirm === "function" ? raConfirm(item.ref, fn) : fn();
+}
 async function hubSendApproval(entry, item) {
-  let asIs = false;
-  if (Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length) {
-    if (!await rqAsIsAsk(item.draft)) return;
-    asIs = true;
-  }
+  if (HUB.busyId) return;
+  const args = await hubSendArgs(item);
+  if (!args) return;
   await hubRunBusy(entry.id, async () => {
-    if (await raAct(item, "send", asIs ? { asIs: true } : {})) hubAdvance(entry.id, TX("home.hub.toast_sent"));
+    if (await raAct(item, "send", args)) hubAfterSend(entry, item, TX("home.hub.toast_sent"));
     else hubToastFail(item.ref);
   });
 }
@@ -242,21 +248,29 @@ const hubDropApproval = (entry, item) => hubRunBusy(entry.id, async () => {
   else hubToastFail(item.ref);
 });
 
-const hubActApproval = (entry, item, action, args = {}, toastKey = "") => hubRunBusy(entry.id, async () => {
-  if (await raAct(item, action, args)) hubAdvance(entry.id, toastKey ? TX(toastKey) : "");
-  else hubToastFail(item.ref);
-});
+async function hubActApproval(entry, item, action, args = {}, toastKey = "") {
+  const sends = action === "send" || action === "retry" || (action === "resolve" && args.as === "retry");
+  const sendArgs = action === "send" ? await hubSendArgs(item, args) : args;
+  if (!sendArgs) return;
+  await hubRunBusy(entry.id, async () => {
+    if (await raAct(item, action, sendArgs)) {
+      const msg = toastKey ? TX(toastKey) : "";
+      if (sends) hubAfterSend(entry, item, msg); else hubAdvance(entry.id, msg);
+    } else hubToastFail(item.ref);
+  });
+}
 
-function hubOpenFix(item) {
-  if (typeof raFixOpen === "function") raFixOpen(item);
-  if ((typeof RA === "undefined" || !RA.nodes.has(item.ref)) && typeof rqSheetOpen === "function" && typeof rqItemRow === "function") {
-    rqSheetOpen(rqItemRow(item));
-  }
+function hubOpenFix(item, opts) {
+  if (typeof raFixOpen === "function") raFixOpen(item, opts);
+  if (!(typeof raHasVisibleNode === "function" && raHasVisibleNode(item.ref)) && typeof rqSheetOpen === "function" && typeof rqItemRow === "function") rqSheetOpen(rqItemRow(item));
 }
 
 function hubStartEdit(entry, item) {
   if (item.can && item.can.edit) {
-    HUB.editingId = entry.id; HUB.draftText = item.draft.text || ""; HUB.draftHash = item.draft.hash || ""; HUB.removedAtts.clear();
+    const d = item.draft || {}, mk = item.kind === "mail" || item.kind === "webmail";
+    const ref = !item.pc ? (mk ? item.ref : item.kind === "comment" && d.mail && d.mail.ref ? d.mail.ref : "") : "";
+    HUB.editingId = entry.id; HUB.draftText = d.text || ""; HUB.draftHash = d.hash || ""; HUB.removedAtts.clear();
+    HUB.stage = ref ? { ref, recv: {}, files: { remove: [], add: [] } } : null;
     hubRepaint(true);
     const ed = $("#hub-draft-editor");
     if (ed) { ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
@@ -276,44 +290,51 @@ async function hubHoldApproval(entry, item) {
   hubDefer(entry);
 }
 
+const hubStageHas = s => !!s && (Object.keys(s.recv).length > 0 || s.files.remove.length > 0 || s.files.add.length > 0);
 function hubEditArgs(item) {
-  const text = HUB.draftText.trim();
-  const remove = hubAttsOf(item).filter(f => HUB.removedAtts.has(f.key)).map(f => ({ at: f.at, name: f.name, ...(typeof f.bytes === "number" ? { size: f.bytes } : {}) }));
-  const textChanged = text !== String(item.draft.text || "").trim();
-  return {
-    changed: textChanged || remove.length > 0,
-    args: { ...(textChanged ? { text } : {}), ...(remove.length ? { files: { remove } } : {}), ...(HUB.draftHash ? { hash: HUB.draftHash } : {}) },
-  };
+  const text = HUB.draftText.trim(), textChanged = text !== String(item.draft.text || "").trim(), sg = HUB.stage;
+  const remove = sg ? [] : hubAttsOf(item).filter(f => HUB.removedAtts.has(f.key)).map(f => ({ at: f.at, name: f.name, ...(typeof f.bytes === "number" ? { size: f.bytes } : {}) }));
+  return { changed: textChanged || remove.length > 0 || hubStageHas(sg), textChanged, text, remove, sg };
+}
+
+function hubRefreshStale(item) {
+  const fresh = typeof raLiveItem === "function" ? raLiveItem(item) : item;
+  HUB.draftText = (fresh && fresh.draft && fresh.draft.text) || "";
+  HUB.draftHash = (fresh && fresh.draft && fresh.draft.hash) || "";
+  HUB.removedAtts.clear();
+  if (HUB.stage) HUB.stage = { ref: HUB.stage.ref, recv: {}, files: { remove: [], add: [] } };
+  HUB.drfLoaded.delete(item.ref);
+  HUB.drfPending.delete(item.ref);
 }
 
 async function hubSaveDraft(entry, item, andSend) {
   if (!HUB.draftText.trim()) return;
-  const { changed, args } = hubEditArgs(item);
+  const ed = hubEditArgs(item);
   await hubRunBusy(entry.id, async () => {
-    if (changed) {
-      if (!(await raAct(item, "edit", args))) { hubToastFail(item.ref); return; }
-      if (args.files) {
-        if (typeof drForget === "function") drForget(item.ref);
-        HUB.drfLoaded.delete(item.ref);
+    if (ed.changed) {
+      let filesPayload = ed.remove.length ? { remove: ed.remove } : null;
+      if (ed.sg && (ed.sg.files.remove.length || ed.sg.files.add.length) && typeof raPrepareFiles === "function") {
+        try { filesPayload = await raPrepareFiles(ed.sg.ref, ed.sg.files); }
+        catch (e) { toast(e instanceof TypeError ? TX("decision.err.offline_change") : e.message, true); return; }
       }
+      const args = { ...(ed.textChanged ? { text: ed.text } : {}), ...(ed.sg && Object.keys(ed.sg.recv).length ? { recipients: { ...ed.sg.recv } } : {}), ...(filesPayload && Object.keys(filesPayload).length ? { files: filesPayload } : {}), ...(HUB.draftHash ? { hash: HUB.draftHash } : {}) };
+      if (!(await raAct(item, "edit", args))) {
+        if (typeof RA !== "undefined" && RA.fail.get(item.ref)?.code === "changed") hubRefreshStale(item);
+        hubToastFail(item.ref);
+        return;
+      }
+      if (args.files) { if (typeof drForget === "function") drForget(ed.sg ? ed.sg.ref : item.ref); HUB.drfLoaded.delete(item.ref); HUB.drfPending.delete(item.ref); }
     }
-    let latest = (typeof RA !== "undefined" && !item.pc && RA.items.get(item.ref)) || item;
-    if (item.pc && changed && typeof raSeen === "function") {
+    let latest = (typeof raLiveItem === "function" && raLiveItem(item)) || item;
+    if (item.pc && ed.changed && typeof raSeen === "function") {
       const seen = await raSeen(item);
       if (seen && seen.now) latest = { ...seen.now, pc: item.pc };
     }
-    if (!andSend) {
-      HUB.editingId = ""; HUB.removedAtts.clear(); hubShowToast(TX("home.hub.toast_saved"));
-      if (typeof renderHomeNow === "function") renderHomeNow();
-      return;
-    }
-    let asIs = false;
-    if (Array.isArray(latest.draft.attachIssues) && latest.draft.attachIssues.length) {
-      if (!await rqAsIsAsk(latest.draft)) { HUB.editingId = ""; HUB.removedAtts.clear(); return; }
-      asIs = true;
-    }
-    if (await raAct(latest, "send", asIs ? { asIs: true } : {})) hubAdvance(entry.id, TX("home.hub.toast_sent"));
-    else hubToastFail(latest.ref);
+    if (!andSend) { hubResetEdit(); hubShowToast(TX("home.hub.toast_saved")); if (typeof renderHomeNow === "function") renderHomeNow(); return; }
+    const sendArgs = await hubSendArgs(latest);
+    if (!sendArgs) { hubResetEdit(); return; }
+    if (await raAct(latest, "send", sendArgs)) hubAfterSend(entry, latest, TX("home.hub.toast_sent"));
+    else { if (typeof RA !== "undefined" && RA.fail.get(latest.ref)?.code === "changed") hubRefreshStale(latest); hubToastFail(latest.ref); }
   });
 }
 
@@ -447,13 +468,15 @@ function hubSendFoot(entry, item, busy) {
   }
   const main = [], quiet = [];
   if (s.state === "failed") {
+    const mailClaim = !!(s.reason && s.reason.code === "mail_claim_unsent");
+    const sendLbl = mailClaim && item.draft && item.draft.mail ? TX("reply.send_both") : TX("common.send");
     if (has("retry")) main.push(btn("retry", TX("reply.retry"), () => hubActApproval(entry, item, "retry", {}, "home.hub.toast_sent"), "btn tap-btn"));
-    else if (has("send")) main.push(btn("send", TX("common.send"), () => hubSendApproval(entry, item), "btn tap-btn"));
+    else if (has("send")) main.push(btn("send", sendLbl, () => hubSendApproval(entry, item), "btn tap-btn"));
     else if (has("send-mail")) main.push(btn("send-mail", TX("reply.only_mail"), () => hubActApproval(entry, item, "send", { part: "mail" }, "home.hub.toast_sent"), "btn tap-btn"));
-    if (has("send_as_is")) main.push(btn("send-as-is", TX("decision.send_anyway"), () => hubActApproval(entry, item, "send", { asIs: true }, "home.hub.toast_sent")));
+    if (has("send_as_is")) main.push(btn("send-as-is", mailClaim ? TX("reply.send_reply_only") : TX("decision.send_anyway"), () => hubActApproval(entry, item, "send", mailClaim ? { part: "reply", asIs: true } : { asIs: true }, "home.hub.toast_sent")));
     if (has("relogin")) main.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), main.length ? "btn tonal tap-btn" : "btn tap-btn"));
     if (has("open_channel")) main.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
-    if (has("pick_account")) main.push(btn("pick-account", TX("reply.rcpt.account"), () => hubOpenFix(item)));
+    if (has("pick_account")) main.push(btn("pick-account", TX("reply.rcpt.account"), () => hubOpenFix(item, { pickAccount: true })));
     if (typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise))) {
       quiet.push(btn("fix", TX("decision.fix"), () => hubStartEdit(entry, item), "btn tonal tap-btn"));
     }
@@ -475,39 +498,78 @@ function hubSendFoot(entry, item, busy) {
 }
 
 function hubDetailApproval(entry, idx, total) {
-  const item = entry.item, editing = HUB.editingId === entry.id, busy = HUB.busyId === entry.id;
+  const item = entry.item, d = item.draft || {}, editing = HUB.editingId === entry.id;
+  const busy = HUB.busyId === entry.id || (typeof RA !== "undefined" && (RA.busy.has(item.ref) || RA.linking.has(item.ref) || RA.checking.has(item.ref)));
   const orig = hubOrigText(item), origBody = orig.text || (orig.loading ? TX("decision.org.loading") : TX("decision.org.none"));
-  const canRemoveAtt = editing && !item.pc && (item.kind === "mail" || item.kind === "webmail") && !!(item.can && item.can.edit);
-  const attNode = hubAttChips(entry.atts, canRemoveAtt);
-  const issues = Array.isArray(item.draft.attachIssues) && item.draft.attachIssues.length
-    ? el("div", { class: "hub-warn-line", role: "alert", text: item.draft.attachIssues.join(" · ") }) : null;
-  const send = item.send, isBad = !!(send && (send.state === "failed" || send.state === "unsure"));
-  const isLive = !!(send && (send.state === "undo" || send.state === "queued" || send.state === "sending"));
+  const mailKind = item.kind === "mail" || item.kind === "webmail", sg = editing ? HUB.stage : null;
+  const canRemoveAtt = editing && !item.pc && mailKind && !!(item.can && item.can.edit);
+  const attNode = sg && mailKind && typeof draftFilesNode === "function"
+    ? draftFilesNode({ ref: item.ref, toLabel: d.toLabel, attachments: entry.atts, attachIssues: d.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => {} })
+    : hubAttChips(entry.atts, canRemoveAtt);
+  const issues = Array.isArray(d.attachIssues) && d.attachIssues.length ? el("div", { class: "hub-warn-line", role: "alert", text: d.attachIssues.join(" · ") }) : null;
+  const rcptWarn = d.recipientWarning ? el("div", { class: "hub-warn-line", role: "alert", text: TX("decision.rcpt.check", { warning: d.recipientWarning }) }) : null;
+  const ccList = Array.isArray(d.cc) ? d.cc : typeof drrSplit === "function" ? drrSplit(d.cc) : [];
+  const rcptNode = sg && mailKind && typeof draftToNode === "function"
+    ? draftToNode({ ref: item.ref, toLabel: d.toLabel, to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, accounts: d.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => {} })
+    : (mailKind || ccList.length || d.account || d.accountHeld) && typeof rqRcptNode === "function"
+      ? rqRcptNode({ label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: mailKind }) : null;
+  const noteNodes = Array.isArray(d.notes) ? d.notes.map(n => el("div", { class: "dr-wn", text: n })) : [];
+  const linkMailNode = typeof raLinkMailNode === "function" ? raLinkMailNode(item) : null;
+  const send = item.send, isBad = !!(send && (send.state === "failed" || send.state === "unsure")), isSlow = !!(send && send.state === "queued" && send.slow);
+  const isLive = !!(send && (send.state === "undo" || (send.state === "queued" && !send.slow) || send.state === "sending"));
   const sendBanner = hubSendBanner(item), decideNode = hubDecideNode(entry, item);
   const head = hubHeadNode(editing ? "pri" : send && send.state === "failed" ? "err" : "warn", editing ? TX("home.hub.badge_edit", { app: entry.channel }) : TX("home.hub.badge_reply", { app: entry.channel, i: idx, n: total }), entry);
 
+  const lm = d.mail && (d.mail.to || (Array.isArray(d.mail.cc) ? d.mail.cc.length : d.mail.cc) || d.mail.account || d.mail.accountHeld || d.mail.subject || d.mail.text) ? d.mail : null;
+  const lmAtts = lm ? hubAttsOf(item, lm, !item.pc && !!lm.ref) : [];
+  const lmCc = lm ? (Array.isArray(lm.cc) ? lm.cc : typeof drrSplit === "function" ? drrSplit(lm.cc) : []).map(rqClean).filter(Boolean).join(", ") : "";
+  const lmEdit = !!(sg && !mailKind && lm && lm.ref && sg.ref === lm.ref && typeof draftToNode === "function");
+  const linkedMailNode = lm ? el("div", { class: "hub-linked-mail" },
+    el("div", { class: "hub-linked-hd" }, icon("mail"), el("span", { text: TX("home.hub.linked_mail") })),
+    lmEdit ? draftToNode({ ref: lm.ref, toLabel: TX("decision.to"), to: lm.to, cc: lm.cc, account: lm.account, accountHeld: lm.accountHeld, accounts: lm.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: sg.recv, onstage: () => {} })
+      : el("div", { class: "hub-linked-meta" },
+        lm.to ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.to") }), el("span", { class: "hub-linked-v", text: rqClean(lm.to) || lm.to })) : null,
+        lmCc ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.cc") }), el("span", { class: "hub-linked-v", text: lmCc })) : null,
+        lm.accountHeld || lm.account ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("reply.rcpt.account") }), el("span", { class: "hub-linked-v", text: lm.accountHeld ? TX("reply.rcpt.account_held") : lm.account })) : null,
+        lm.subject ? el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.subject") }), el("span", { class: "hub-linked-v", text: lm.subject })) : null),
+    lmEdit && lm.subject ? el("div", { class: "hub-linked-meta" }, el("div", { class: "hub-linked-row" }, el("span", { class: "hub-linked-k", text: TX("decision.subject") }), el("span", { class: "hub-linked-v", text: lm.subject }))) : null,
+    lm.recipientWarning ? el("div", { class: "hub-warn-line", role: "alert", text: TX("decision.rcpt.check", { warning: lm.recipientWarning }) }) : null,
+    lm.text ? el("div", { class: "hub-linked-body", text: lm.text }) : null,
+    lmEdit && typeof draftFilesNode === "function" ? draftFilesNode({ ref: lm.ref, toLabel: TX("decision.to"), attachments: lmAtts, attachIssues: lm.attachIssues, hash: d.hash }, { t: item.conv, stage: sg.files, onstage: () => {} })
+      : lmAtts.length ? hubAttChips(lmAtts, false) : null,
+    Array.isArray(lm.attachIssues) && lm.attachIssues.length && !lmEdit ? el("div", { class: "hub-warn-line", role: "alert", text: lm.attachIssues.join(" · ") }) : null) : null;
+
   let rightCol, foot;
   if (editing) {
+    const emptyDraft = !HUB.draftText.trim();
+    const saveBtn = el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: busy || emptyDraft, text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) });
+    const sendEditBtn = el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy || emptyDraft, text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) });
     const ta = el("textarea", {
       id: "hub-draft-editor", class: "hub-editor", rows: "5", disabled: busy, "data-esc": "field",
-      oninput: ev => { HUB.draftText = ev.currentTarget.value; },
+      oninput: ev => { HUB.draftText = ev.currentTarget.value; saveBtn.disabled = sendEditBtn.disabled = busy || !HUB.draftText.trim(); },
       onkeydown: ev => {
         if (imeKey(ev)) return;
-        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); HUB.editingId = ""; HUB.removedAtts.clear(); hubRepaint(true); }
+        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); hubResetEdit(); hubRepaint(true); }
         else if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); hubSaveDraft(entry, item, true); }
       },
     });
     ta.value = HUB.draftText;
-    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues);
+    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues, ...noteNodes, linkMailNode, linkedMailNode);
     foot = el("div", { class: "hub-foot hub-foot-edit" },
-      el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { HUB.editingId = ""; HUB.removedAtts.clear(); hubRepaint(true); } }),
-      el("div", { class: "hub-foot-main" },
-        el("button", { class: "btn tonal tap-btn hub-btn-save", type: "button", disabled: busy, text: TX("home.hub.save_draft"), onclick: () => hubSaveDraft(entry, item, false) }),
-        el("button", { class: "btn tap-btn hub-btn-send-edit", type: "button", disabled: busy, text: TX("home.hub.send_edited"), onclick: () => hubSaveDraft(entry, item, true) })));
+      el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { hubResetEdit(); hubRepaint(true); } }),
+      el("div", { class: "hub-foot-main" }, saveBtn, sendEditBtn));
   } else {
-    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: item.draft.text || "" }), attNode, issues);
+    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: d.text || "" }), attNode, issues, ...noteNodes, linkMailNode, typeof raCheckExternalNode === "function" ? raCheckExternalNode(item, "btn text tap-btn") : null, linkedMailNode);
     if (isBad) {
       foot = hubSendFoot(entry, item, busy);
+    } else if (isSlow) {
+      const canFix = typeof raCanFix === "function" ? raCanFix(item) : !!(item.can && (item.can.edit || item.can.revise));
+      foot = el("div", { class: "hub-foot hub-foot-send" },
+        el("div", { class: "rq-send sending slow", role: "status" },
+          el("span", { text: TX("reply.slow") }),
+          el("div", { class: "dr-act dr-row rq-acts" },
+            canFix ? el("button", { class: "btn tonal sm", type: "button", "data-k": "fix", disabled: busy, text: TX("decision.fix"), onclick: () => hubStartEdit(entry, item) }) : null,
+            item.can && item.can.drop ? el("button", { class: "btn text sm", type: "button", "data-k": "drop", disabled: busy, text: TX("decision.drop"), onclick: () => hubDropApproval(entry, item) }) : null)));
     } else if (isLive && typeof rqSendNode === "function") {
       foot = el("div", { class: "hub-foot hub-foot-send" }, rqSendNode(item));
     } else {
@@ -525,8 +587,10 @@ function hubDetailApproval(entry, idx, total) {
     }
   }
 
+  const origPost = item.original && item.original.post ? String(item.original.post).trim() : "";
   const leftCol = el("div", { class: "hub-col-left" },
     el("span", { class: "hub-col-lbl hub-orig-lbl", text: TX("home.hub.orig_label") }),
+    origPost ? el("div", { class: "hub-orig-post" }, el("span", { class: "hub-orig-post-k", text: TX("home.hub.orig_post") }), el("span", { class: "hub-orig-post-v", text: origPost })) : null,
     el("p", { class: "hub-orig-body" }, el("span", { class: "hub-orig-pref", text: TX("home.hub.orig_prefix") }), origBody));
 
   return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "approval", "data-id": entry.id },
@@ -590,29 +654,17 @@ function hubDetailQuestion(entry, idx, total) {
     if (on && needDetail) {
       if (fields.length > 1) {
         detailBox = el("div", { class: "hub-detail-box hub-fields", onclick: ev => ev.stopPropagation() }, ...fields.map((f, fi) => {
-          const inp = el("input", {
-            class: "hub-custom-in hub-field-in", type: "text", disabled: busy, "aria-label": f, "data-esc": "field",
-            oninput: ev => {
-              HUB.fieldVals[fi] = ev.currentTarget.value;
-              const done = $("#home-hub .hub-btn-q-done");
-              if (done) done.disabled = busy || !hubFieldsValue(fields, HUB.fieldVals);
-            },
-            onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
-          });
+          const inp = el("input", { class: "hub-custom-in hub-field-in", type: "text", disabled: busy, "aria-label": f, "data-esc": "field",
+            oninput: ev => { HUB.fieldVals[fi] = ev.currentTarget.value; const done = $("#home-hub .hub-btn-q-done"); if (done) done.disabled = busy || !hubFieldsValue(fields, HUB.fieldVals); },
+            onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } } });
           inp.value = HUB.fieldVals[fi] || "";
           return el("label", { class: "hub-field" }, el("span", { class: "hub-field-k", text: f }), inp);
         }));
       } else {
-        const detIn = el("input", {
-          class: "hub-custom-in hub-detail-in", type: "text", disabled: busy, placeholder: TX("decision.note.details"), "aria-label": TX("decision.note.details"), "data-esc": "field",
+        const detIn = el("input", { class: "hub-custom-in hub-detail-in", type: "text", disabled: busy, placeholder: TX("decision.note.details"), "aria-label": TX("decision.note.details"), "data-esc": "field",
           onclick: ev => ev.stopPropagation(),
-          oninput: ev => {
-            HUB.detailText = ev.currentTarget.value;
-            const done = $("#home-hub .hub-btn-q-done");
-            if (done) done.disabled = busy || !HUB.detailText.trim();
-          },
-          onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
-        });
+          oninput: ev => { HUB.detailText = ev.currentTarget.value; const done = $("#home-hub .hub-btn-q-done"); if (done) done.disabled = busy || !HUB.detailText.trim(); },
+          onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } } });
         detIn.value = HUB.detailText;
         detailBox = el("div", { class: "hub-detail-box", onclick: ev => ev.stopPropagation() }, detIn);
       }
@@ -625,26 +677,15 @@ function hubDetailQuestion(entry, idx, total) {
       needDetail ? detailBox : el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio")));
   };
 
-  const customOn = HUB.pickedOpt === "custom";
-  const customIn = entry.isAuth ? null : el("input", {
+  const customOn = HUB.pickedOpt === "custom", customIn = entry.isAuth ? null : el("input", {
     class: "hub-custom-in", type: "text", disabled: busy, placeholder: TX("home.hub.custom_ph"), "aria-label": TX("home.hub.custom_aria"), "data-esc": "field",
     onfocus: () => { if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } },
-    oninput: ev => {
-      HUB.customText = ev.currentTarget.value;
-      if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); }
-      const done = $("#home-hub .hub-btn-q-done");
-      if (done) done.disabled = busy || !HUB.customText.trim();
-    },
+    oninput: ev => { HUB.customText = ev.currentTarget.value; if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } const done = $("#home-hub .hub-btn-q-done"); if (done) done.disabled = busy || !HUB.customText.trim(); },
     onkeydown: ev => { if (plainEnter(ev)) { ev.preventDefault(); hubSubmitQuestion(entry); } },
   });
   if (customIn) customIn.value = HUB.customText;
-
-  const customRow = customIn ? el("div", {
-    class: `hub-choice hub-choice-custom${customOn ? " on" : ""}`,
-    onclick: ev => { if (ev.target !== customIn) customIn.focus(); if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } },
-  },
-    el("div", { class: "hub-choice-top" }, el("div", { class: "hub-choice-t", text: TX("home.hub.custom") }), el("span", { class: `hub-choice-ic${customOn ? " on" : ""}` }, icon(customOn ? "checkCircle" : "radio"))),
-    customIn) : null;
+  const customRow = customIn ? el("div", { class: `hub-choice hub-choice-custom${customOn ? " on" : ""}`, onclick: ev => { if (ev.target !== customIn) customIn.focus(); if (HUB.pickedOpt !== "custom") { HUB.pickedOpt = "custom"; hubSyncChoices(); } } },
+    el("div", { class: "hub-choice-top" }, el("div", { class: "hub-choice-t", text: TX("home.hub.custom") }), el("span", { class: `hub-choice-ic${customOn ? " on" : ""}` }, icon(customOn ? "checkCircle" : "radio"))), customIn) : null;
 
   const picked = HUB.pickedOpt !== "custom" ? entry.options.find(o => o.n === HUB.pickedOpt) : null;
   const pickedFields = picked ? hubOptFields(picked) : [];
@@ -722,8 +763,10 @@ function hubEmptyDetail() {
 
 function hubBuildChildren() {
   const q = hubCollect(), v = hubVisible(q), tabs = hubTabsNode(q), listNode = hubListNode(q, v.list, v.active);
+  const undos = typeof raItems === "function" ? raItems().filter(i => i && i.send && i.send.state === "undo") : [];
+  const undoBar = typeof raUndoBarNode === "function" ? raUndoBarNode(undos, "hub-undo") : null;
   const detail = !v.active ? hubEmptyDetail() : v.active.kind === "approval" ? hubDetailApproval(v.active, v.idx, v.total) : v.active.kind === "question" ? hubDetailQuestion(v.active, v.idx, v.total) : hubDetailAlert(v.active, v.idx, v.total);
-  return { kids: [tabs, listNode, detail], hasRows: listNode.childElementCount > 0 };
+  return { kids: [undoBar, tabs, listNode, detail].filter(Boolean), hasRows: listNode.childElementCount > 0, hasUndo: !!undoBar };
 }
 
 function hubRepaint(force = true) {
@@ -734,12 +777,13 @@ function hubRepaint(force = true) {
     active.addEventListener("focusout", () => afterTap(() => hubRepaint(false)), { once: true });
     return;
   }
-  const { kids, hasRows } = hubBuildChildren();
+  const { kids, hasRows, hasUndo } = hubBuildChildren();
   host.classList.toggle("hub-single", !hasRows);
+  host.classList.toggle("has-undo", hasUndo);
   clear(host).append(...kids);
 }
 
 function homeHubNode() {
-  const { kids, hasRows } = hubBuildChildren();
-  return el("section", { id: "home-hub", class: `hub${hasRows ? "" : " hub-single"}`, "aria-label": TX("home.hub.aria") }, ...kids);
+  const { kids, hasRows, hasUndo } = hubBuildChildren();
+  return el("section", { id: "home-hub", class: `hub${hasRows ? "" : " hub-single"}${hasUndo ? " has-undo" : ""}`, "aria-label": TX("home.hub.aria") }, ...kids);
 }

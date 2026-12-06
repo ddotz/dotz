@@ -81,7 +81,7 @@ const boot = async (width: number, height: number) => {
 	const v = await open(width, height);
 	await waitFor(v, `S && NM.loaded && NT.loaded && PR.fresh`);
 	await v.evaluate(`(go("monitoring"), 0)`);
-	await waitFor(v, `PQ.loaded && ${rowOf(`p:${MINI}|m:peer-backup`)}`);
+	await waitFor(v, `PQ.loaded && ${rowOf(`p:${MINI}|i:mail`)}`);
 	return v;
 };
 
@@ -90,16 +90,18 @@ describe("merged 모니터링", () => {
 		const v = await boot(1280, 800);
 		// [status words on the right, subtitle, bars] of a row
 		const row = async (key: string) => JSON.parse(await text(v, `(r => JSON.stringify([[...r.querySelectorAll(".cv-m .tag")].map(t => t.textContent), (r.querySelector(".cv-p") || {}).textContent || "", r.querySelectorAll(".mon-prog").length]))(${rowOf(key)})`)) as [string[], string, number];
-		const backup = await row(`p:${MINI}|m:peer-backup`);
-		expect(backup[0]).toEqual([await text(v, `monStatus(PQ.list[0].items.monitors[0]).text`)]);
-		expect(backup[1]).toStartWith("맥미니에서 돌아요 · ");
-		expect(backup[2]).toBe(0);   // a list row is a title and one sub line; the bar is in the monitor's own screen
 		expect((await row(`p:${MINI}|i:mail`))[1]).toStartWith("맥미니에서 돌아요");
-		expect((await row("m:local-check"))[0]).toHaveLength(1);
 		// the other computer's disconnected app says so here too, not "확인할 것 없어요"
 		const kakao = await row(`p:${MINI}|i:kakao`);
 		expect(kakao[0]).toEqual(["연결 끊김"]);
 		expect(kakao[1]).toBe(`맥미니에서 돌아요 · ${PEER_DOWN}`);
+		await v.evaluate(`(document.querySelector('#mon-side [data-mon-tab="monitors"]').click(), 0)`);
+		await waitFor(v, `${rowOf(`p:${MINI}|m:peer-backup`)}`);
+		const backup = await row(`p:${MINI}|m:peer-backup`);
+		expect(backup[0]).toEqual([await text(v, `monStatus(PQ.list[0].items.monitors[0]).text`)]);
+		expect(backup[1]).toStartWith("맥미니에서 돌아요 · ");
+		expect(backup[2]).toBe(0);   // a list row is a title and one sub line; the bar is in the monitor's own screen
+		expect((await row("m:local-check"))[0]).toHaveLength(1);
 		// a computer that does not answer: 연결 안 됨 is the one status, and a paused watch there still says 꺼짐; neither draws a bar
 		expect(await row("p:http://study.test|m:study-disk")).toEqual([["연결 안 됨"], "서재에서 돌아요 · 서재 연결 안 됨", 0]);
 		expect(await row("p:http://study.test|m:study-sync")).toEqual([["꺼짐"], "서재에서 돌아요 · 서재 연결 안 됨", 0]);

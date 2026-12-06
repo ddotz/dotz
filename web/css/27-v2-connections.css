@@ -1,8 +1,57 @@
-/* Stitch v2 Connections (#v-monitoring): segmented filter, gateway/channel rows, mobile attention card, and gateway relay detail card. */
-.cn-top { display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); min-width: 0; }
-.cn-tabs { width: 100%; }
-.cn-tabs .cn-tab-warn { color: var(--warn-ink); }
-.cn-tabs .cn-tab-warn.on { color: var(--warn-ink); }
+/* Stitch v2 Connections (#v-monitoring): channel/monitor tab switcher, unified accordion sidebar, attention cards, unread toggle & messenger rows. */
+.cn-top { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); min-width: 0; }
+.cn-bot { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3); min-width: 0; }
+.cn-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+.cn-seg > button { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-15); min-width: 0; }
+.cn-tab-badge { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-tag); line-height: var(--lh-tag); font-weight: 600; font-variant-numeric: tabular-nums; }
+.cn-tab-badge.err { color: var(--err); }
+.cn-tab-badge.warn { color: var(--warn-ink); }
+.cn-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); }
+.cn-unread-tog { display: inline-flex; align-items: center; gap: var(--sp-15); height: var(--chip-h); padding: 0 var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 500; }
+.cn-unread-tog .ic { width: 14px; height: 14px; flex: none; }
+.cn-unread-tog.on { border-color: var(--accent); background: var(--row-sel); color: var(--fg); font-weight: 600; }
+@media (hover: hover) { .cn-unread-tog:hover { background: var(--hover); color: var(--fg); } }
+
+/* Unified desktop accordion inside #mon-side */
+#mon-side .mon-grp > .cv-row.mon-acc-hd::after { content: none; }
+#mon-side .mon-acc-tog { display: inline-flex; align-items: center; justify-content: center; flex: none; width: var(--sp-6); height: var(--sp-6); margin-right: calc(var(--sp-1) * -1); border-radius: var(--r-seg); color: var(--fg-3); }
+@media (hover: hover) { #mon-side .mon-acc-tog:hover { background: var(--hover); color: var(--fg); } }
+#mon-side .mon-acc-tog .chev { width: 14px; height: 14px; transform: none; transition: transform var(--m-fast) var(--m-ease); }
+#mon-side .cv-row.mon-acc-hd[aria-expanded="true"] .mon-acc-tog .chev { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { #mon-side .mon-acc-tog .chev { transition: none; } }
+
+#mon-side .mon-acc-body { display: flex; flex-direction: column; gap: var(--sp-15); min-width: 0; padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4); background: color-mix(in srgb, var(--layer) 40%, var(--card)); box-shadow: inset 0 1px 0 var(--line); }
+#mon-side .mon-acc-body + .cv-row { box-shadow: inset 0 1px 0 var(--line); }
+#mon-side .mon-acc-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-15); min-width: 0; }
+#mon-side .mon-acc-pills, #mon-side .mon-acc-tabs, #mon-side .mon-acc-filter { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1); min-width: 0; }
+#mon-side .mon-acc-body .mr-f { height: var(--chip-h); min-height: var(--chip-h); padding: 0 var(--sp-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+#mon-side .mon-acc-add-btn { flex: none; height: var(--chip-h); min-height: var(--chip-h); gap: var(--sp-1); padding: 0 var(--sp-2); font-size: var(--fs-meta); }
+#mon-side .mon-acc-add-btn .ic { width: 14px; height: 14px; }
+#mon-side .mon-acc-search { height: var(--ctl-h); padding: 0 var(--sp-2); border-radius: var(--r-ctl); background: var(--card); border: 1px solid var(--line); }
+#mon-side .mon-acc-search .ic { width: 14px; height: 14px; }
+#mon-side .mon-acc-q { width: 100%; min-width: 0; border: 0; background: transparent; color: var(--fg); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); outline: 0; }
+#mon-side .mon-acc-list { display: flex; flex-direction: column; gap: var(--sp-05); min-width: 0; }
+
+#mon-side .mon-acc-item { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-width: 0; min-height: var(--btn-h); padding: var(--sp-15) var(--sp-2); border: 0; border-radius: var(--r-ctl); background: transparent; color: var(--fg); text-align: left; }
+@media (hover: hover) { #mon-side .mon-acc-item:hover { background: var(--hover); } }
+#mon-side .mon-acc-item.on { background: var(--row-sel); }
+@media (hover: hover) { #mon-side .mon-acc-item.on:hover { background: var(--row-sel); } }
+#mon-side .mon-acc-item.mx-pr + .mx-pr { box-shadow: none; }
+#mon-side .mon-acc-item.mx-pr .av { width: var(--sp-6); height: var(--sp-6); border-radius: 50%; }
+#mon-side .mon-acc-item.mx-pr .av .ic { width: 14px; height: 14px; }
+#mon-side .mon-acc-item.mx-pr .hd { font-size: var(--fs-body); line-height: var(--lh-sec); }
+#mon-side .mon-acc-item.on .hd, #mon-side .mon-acc-item.on .mon-acc-t, #mon-side .mon-acc-item.unread .mon-acc-t { font-weight: 600; }
+#mon-side .mon-acc-item .kk-av { width: var(--sp-6); height: var(--sp-6); font-size: var(--fs-meta); }
+#mon-side .mon-acc-b { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#mon-side .mon-acc-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 500 var(--fs-body)/var(--lh-sec) var(--font); color: var(--fg); }
+#mon-side .mon-acc-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--fs-meta)/var(--lh-meta) var(--font); color: var(--fg-3); }
+#mon-side .mon-acc-end { flex: none; display: inline-flex; align-items: center; gap: var(--sp-1); }
+#mon-side .mon-acc-end .nb { min-width: 18px; height: 18px; border-radius: var(--r-pill); font-size: var(--fs-tag); line-height: var(--lh-tag); }
+#mon-side .mon-acc-more, #mon-side .mon-acc-add { width: 100%; justify-content: flex-start; height: var(--btn-h-row); min-height: var(--btn-h-row); padding: 0 var(--sp-2); font-size: var(--fs-meta); }
+#mon-side .mon-acc-note { padding: var(--sp-2); color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
+@media (max-width: 1099px) {
+  #mon-side .mon-acc-body, #mon-side .mon-acc-tog { display: none; }
+}
 
 .cn-card { min-width: 0; }
 .cn-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); width: 100%; min-width: 0; min-height: var(--row-h); padding: var(--sp-3) var(--sp-4); border: 0; background: transparent; color: inherit; text-align: left; }

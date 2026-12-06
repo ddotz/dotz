@@ -140,6 +140,7 @@ function st2ModelPane(goFn) {
     stList(
       stToggle("send", TX("settings.v2.ask_ext"), TX("settings.v2.ask_ext_sub"), TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
       stToggle("context", TX("settings.v2.auto_sum"), stContextSub() || TX("settings.v2.auto_sum_sub"), TX("settings.v2.auto_sum"), onOff, autoSum ? "on" : "off", v => { st2FlagSet(ST2_LS_SUM, v === "on"); renderSettings(); }),
+      st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => goFn("accounts")),
       stRow("model", TX("settings.v2.all_models"), omSummary, () => openModels("orchestrator")),
@@ -158,6 +159,7 @@ function st2ApprovalPane(goFn) {
       stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
       stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
+      st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
       stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
       stRow(themeIc(), TX("settings.page.display"), [themeIs() === "dark" ? TX("settings.theme.dark") : TX("settings.theme.light"), chatTabMode() === "main" ? TX("settings.row.chat_tab_main") : TX("settings.row.chat_tab_last")].join(" · "), () => goFn("display"))));
 }
@@ -250,6 +252,7 @@ function st2Mobile(goFn) {
 
   const cardRules = stList(
     stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
+    st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
     st2SwitchRow("bellOff", TX("settings.v2.quiet_bundle"), TX("settings.v2.quiet_bundle_sub"), quiet, on => { st2FlagSet(ST2_LS_QUIET, on); renderSettings(); }),
     stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
     msHubRow(),

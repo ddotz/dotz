@@ -46,12 +46,13 @@
 .mx-exp.down { background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .mx-exp .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .mx-exp b { color: var(--fg); font-weight: 500; }
-.mx-exp .btn { flex: none; height: var(--btn-h-sm); background: var(--card); }
+.mx-exp .btn { flex: none; height: var(--btn-h-sm); border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+@media (hover: hover) { .mx-exp .btn:hover { border-color: var(--line-2); background: var(--card-hover); opacity: 1; } }
 
 /* the account chip of the app bar: only while the mail screen is open */
-.mx-acc { display: none; flex: none; align-items: center; gap: var(--sp-1); height: 28px; margin-right: var(--sp-1); padding: 0 var(--sp-2); border: 0; border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); font-weight: 500; white-space: nowrap; }
-@media (pointer: coarse), (max-width: 639px) { .mx-acc { position: relative; } .mx-acc::after { content: ""; position: absolute; inset: calc(var(--sp-2) * -1) 0; } }
-@media (hover: hover) { .mx-acc:hover { background: var(--card-hover); } }
+.mx-acc { display: none; flex: none; align-items: center; gap: var(--sp-1); height: 28px; margin-right: var(--sp-1); padding: 0 var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-2); font-size: var(--fs-meta); font-weight: 500; white-space: nowrap; }
+@media (pointer: coarse), (max-width: 639px) { .mx-acc { position: relative; } .mx-acc::after { content: ""; position: absolute; inset: calc((var(--sp-2) + var(--sp-05)) * -1) 0; } }
+@media (hover: hover) { .mx-acc:hover { border-color: var(--line-2); background: var(--card-hover); color: var(--fg); } }
 .mx-acc .ic { width: 14px; height: 14px; }
 /* on a phone the bar also holds back, title, the app buttons, search, bell and usage: the chip gives way (its name ends in …) before the title is squeezed */
 @media (max-width: 639px) {
@@ -78,18 +79,16 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
 .mx-tf { display: flex; justify-content: flex-end; gap: var(--sp-1); margin-top: var(--sp-1); }
 .mx-tf .btn { height: var(--btn-h-sm); }
 
-@media (min-width: 1100px) {
-  /* the pane stands beside the scrolling list at the left edge: the app frame (.app-two, 20-monitoring.css) that the open mail keeps */
-  #mon-tl > .mx-tabs:not(.mr-place) { display: none; }
-  #v-monitoring.mx-on #mon-tl { padding-top: 0; }
-  /* 메일함 설정 and 메일함 추가 take the whole view */
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing):not(:has(> .kk.chat-open:not([hidden]))) { max-width: var(--view-w); grid-template-columns: minmax(0, 1fr); }
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing) > * { grid-column: 1; }
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing) > #mx-pane { display: none; }
+@media (min-width: 900px) {
   #mon-tl > .mr .rc-hd > .mr-mv { order: 9; }
   /* the sender gives its column to the account mark and the box name */
   #mon-tl > .mr .rc-hd > .rc-src:has(+ .mx-am, + .mx-bt) { flex-basis: 104px; }
   #mon-tl > .mr .rc-hd > .mx-bt { flex: none; max-width: 96px; }
+}
+@media (min-width: 1100px) {
+  /* the pane stands beside the scrolling list at the left edge: the app frame (.app-two, 20-monitoring.css) that the open mail keeps */
+  #mon-tl > .mx-tabs:not(.mr-place) { display: none; }
+  #v-monitoring.mx-on #mon-tl { padding-top: 0; }
 }
 /* beside the 340px app panel the list is 456px at 1100 and under 640px until 1280: the subject keeps its words. The box name (the pane already marks the box) and the preview go,
    the sender is narrower, and where a pointer hovers the row's icons wait for it and take the time's place; touch keeps them. */
@@ -105,10 +104,11 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
 }
 /* the list that failed to load: the sentence and its retry stand alone, nothing to filter yet */
 #mon-tl > .mx-fail ~ :is(.mx-tabs, .mr-filter, .mbox-bar, .empty) { display: none; }
+@media (max-width: 1023px) { .mx-teach { bottom: calc(72px + env(safe-area-inset-bottom)); } }
 @media (max-width: 639px) {
   .mx-bh .meta, .mx-setb span { display: none; }
   .mx-setb { width: var(--field-h); padding: 0; }
   .mx-note { align-items: flex-start; }
   .mr .mx-am + .mx-bt { display: none; }
-  .mx-teach { left: var(--sp-3); right: var(--sp-3); bottom: calc(72px + env(safe-area-inset-bottom)); width: auto; }
+  .mx-teach { left: var(--sp-3); right: var(--sp-3); width: auto; }
 }

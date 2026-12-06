@@ -61,6 +61,7 @@
   "mail.teach.saved": "Saved · {rule}",
   "mail.teach.ask": "What about next time?",
   "mail.sent.send": "Sent reply",
+  "mail.sent.external": "Sent externally",
   "mail.sent.expired": "Expired draft",
   "mail.sent.ignored": "Ignored draft",
   "mail.sent.edit": "Revised draft",
@@ -91,6 +92,8 @@
   "mail.thread.count": "Emails with this person: {n}",
   "mail.card_sent": "Sent from card",
   "mail.card_sent.title": "Sent with Send on an approval card · {when}",
+  "mail.sent_external": "Sent externally",
+  "mail.replied_external": "Replied externally",
   "mail.people.details": "Sender and recipient details",
   "mail.thread.aria": "Emails with the same person",
   "mail.thread.title": "Emails with this person",
@@ -322,5 +325,7 @@
   "mail.reply.aria": "Write a reply",
   "mail.reply.quote": "Earlier email",
   "mail.reply.ph": "Your reply",
-  "mail.reply.fold": "Collapse"
+  "mail.reply.fold": "Collapse",
+  "mail.search_ph": "Search recipient or subject",
+  "mail.search_clear": "Clear search"
 }

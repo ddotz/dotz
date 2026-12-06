@@ -1,6 +1,6 @@
 /* Assistant answers drawn by their shape (02-answer-shapes.js, prototype answers.css). Rows are the result card's .rc-row; this file only adds the card
    around them, a wider key and the phone stack. Every word is plain selectable text: a selection copies what it covers. */
-.ans-card { position: relative; min-width: 0; margin: var(--sp-3) 0; padding: var(--sp-4); border-radius: var(--r-card); background: var(--layer); }
+.ans-card { position: relative; min-width: 0; margin: var(--sp-3) 0; padding: var(--sp-4); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--layer); }
 .ans-card:first-child { margin-top: 0; }
 .ans-card:last-child { margin-bottom: 0; }
 .ans-lead { font-weight: 600; }
@@ -45,6 +45,13 @@
 .ans-files .fi-n { flex: 1; min-width: 0; font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 400; }
 .ans-files .fi-m { flex: none; }
 .ans-files .fbox > .fatt + .fdl { top: 50%; right: 0; transform: translateY(-50%); }
+/* --bg 캔버스 위에 직접 놓이는 답변/파일 카드는 --card + 1px 테두리로 띄우고, 그 안의 아이콘/단계 타일은 --layer로 대비를 줘요 */
+:is(.sheet, #mon-tl) .ans-card { background: var(--card); }
+:is(.sheet, #mon-tl) .ans-files .fi-ic, :is(.sheet, #mon-tl) .ans-steps .rc-k { background: var(--layer); }
+@media (hover: hover) { :is(.sheet, #mon-tl) .ans-files .fbox > .fatt + .fdl:hover { background: var(--hover); } }
+:is(.sheet, #mon-tl) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-card { background: var(--layer); }
+:is(.sheet, #mon-tl) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-files .fi-ic,
+:is(.sheet, #mon-tl) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-steps .rc-k { background: var(--card); }
 .ans-ev { display: flex; flex-wrap: wrap; column-gap: var(--sp-3); margin-top: var(--sp-3); padding: 0 var(--sp-1); color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .ans-ev code { padding: 0; background: none; font-size: var(--fs-meta); }
 @container tlcol (max-width: 559.98px) {

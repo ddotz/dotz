@@ -499,5 +499,7 @@
   "settings.v2.all_models": "All models & fallbacks",
   "settings.v2.theme_sub": "Light · Dark",
   "settings.v2.ver_label": "dotz {version}",
-  "settings.v2.version": "Version"
+  "settings.v2.version": "Version",
+  "settings.display.hide_unread": "Hide unread status",
+  "settings.display.hide_unread_sub": "When on, hides unread dots and badges and keeps needs-reply and drafts"
 }

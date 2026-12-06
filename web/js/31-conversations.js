@@ -57,6 +57,11 @@ function convNote(e, t, was) {
 // The list comes a page of mails at a time (hub/conversations-page.ts): CVP.next is the cursor of the older ones (empty = all loaded), CVP.counts the hub's
 // counts over every mail, from the first page. A refresh of the first page only judges the mails inside its range; the older ones stay as loaded.
 const CVP = { next: "", more: false, counts: null, busy: null };
+function cvpAdjustMailFilter(k, delta) {
+  const f = CVP.counts && CVP.counts.mail && CVP.counts.mail.filters;
+  if (!f || typeof f[k] !== "number" || !delta) return;
+  f[k] = Math.max(0, f[k] + delta);
+}
 let convHadMail = new Set();
 const convInRange = (t, cursor) => {
   if (!cursor) return true;
@@ -85,7 +90,7 @@ function coalesced(fn) {
   live.busy = () => busy;
   return live;
 }
-const mailLive = coalesced(() => Promise.allSettled([convLoad(), loadIntegrations()]));
+const mailLive = coalesced(() => { if (typeof rqSoon === "function") rqSoon(); return Promise.allSettled([convLoad(), loadIntegrations()]); });
 const monitorsLive = coalesced(() => loadMonitors());
 // The rows of one answer into the stores.
 function convApply(items) {
@@ -461,7 +466,7 @@ function convRow(r) {
   return el("button", { class: `cv-row tap-btn${r.sub ? " sub" : ""}${r.hint ? " pv" : ""}${r.unread || r.bold ? " unread" : ""}${sel ? " on" : ""}${r.last || r.hint ? "" : " none"}${r.fold ? " cv-fold" : ""}`, type: "button", "data-t": r.t || null, "data-k": r.k || null, "data-of": r.of || null, "aria-current": sel ? "true" : null, "aria-expanded": r.fold ? String(!!r.expanded) : null, onclick: r.open || (() => go("chat", r.t)) },
     r.av || convAvatar(r.t),
     el("span", { class: "cv-b" }, el("span", { class: "cv-n", title: r.name, text: r.name }), r.hint ? el("span", { class: "cv-p", text: r.hint }) : null),
-    el("span", { class: "cv-m" }, when ? el("span", { class: "cv-t", text: when }) : null, el("span", { class: "cv-m2" }, r.pj ? el("span", { class: `dot ${r.need ? "warn" : r.pj.tone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word }) : r.need && !r.chips && !r.k && !badge ? el("span", { class: "dot warn", role: "img", "aria-label": TX("common.needs_reply") }) : null, ...(r.chips || []).map(c => el("span", { class: `tag ${c[1]}`, text: c[0] })), cntSpan(`cv-row:${r.t || r.k || r.name}`, "nb", r.unread, { "aria-label": TX("conv.unread_n", { n: r.unread }) }), r.unreplied ? unrepCount(r.unreplied) : null, badge ? el("span", { class: `tag ${badge[1]}`, text: badge[0] }) : null)));
+    el("span", { class: "cv-m" }, when ? el("span", { class: "cv-t", text: when }) : null, el("span", { class: "cv-m2" }, r.pj ? el("span", { class: `dot ${r.need ? "warn" : r.pj.tone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word }) : r.need && !r.chips && !r.k && !badge ? el("span", { class: "dot warn", role: "img", "aria-label": TX("common.needs_reply") }) : null, ...(r.chips || []).map(c => el("span", { class: `tag ${c[1]}`, text: c[0] })), cntSpan(`cv-row:${r.t || r.k || r.name}`, r.draftBadge ? "nb drafted" : "nb", r.unread, { "aria-label": TX("conv.unread_n", { n: r.unread }) }), r.unreplied ? unrepCount(r.unreplied) : null, badge ? el("span", { class: `tag ${badge[1]}`, text: badge[0] }) : null)));
 }
 const convSide = el("aside", { id: "chat-convo", class: "cv-side", "aria-label": TX("conv.list_aria") });
 // Wide screens: the name and state of the open conversation above its timeline (phones put the name in the app bar).
@@ -528,7 +533,7 @@ function convPaint() {
   mailSentDraw();
   mbReplyPaint();
   if (monCtx && isSettingsT(target)) monSelSet(monItemOf(target) || MON.sel);   // the monitor list may have loaded after this conversation opened
-  const two = mxTwo(), items = monCtx ? monItems() : null, rows = items ? monListRows(items, items.find(i => i.key === MON.sel) || null) : convRows(), sig = JSON.stringify([rows.map(r => [r.t, r.k, r.key, r.name, r.last, r.unread, r.badge, r.dotOnly, r.header, r.hint, r.sel, r.need, r.more, r.empty, r.pj, r.sub, r.expanded]), target, current, !!monCtx, CV.loaded, CV.failed, two ? [two.esig, MX.box] : 0]);
+  const two = mxTwo(), items = monCtx ? monItems() : null, rows = items ? monListRows(items, items.find(i => i.key === MON.sel) || null) : convRows(), sig = JSON.stringify([rows.map(r => [r.t, r.k, r.key, r.name, r.last, r.unread, !!r.draftBadge, r.badge, r.dotOnly, r.header, r.hint, r.sel, r.need, r.more, r.empty, r.pj, r.sub, r.expanded]), target, current, !!monCtx, CV.loaded, CV.failed, two ? [two.esig, MX.box] : 0]);
   if (sig !== convSig && motionAfter(convSide, convPaint)) return;   // a session leaves 진행 중 right now: the list is drawn once it is gone
   if (sig !== convSig) {
     convSig = sig;

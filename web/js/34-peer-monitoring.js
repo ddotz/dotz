@@ -62,6 +62,10 @@ function pqAct(path, body) {
   if (md && pqPc(`mail:${decodeURIComponent(md[1])}`)) return { pc: pqPc(`mail:${decodeURIComponent(md[1])}`), action: "mail-draft", args: { key: decodeURIComponent(md[1]), ...(body && body.instruction ? { instruction: body.instruction } : {}) } };
   const nm = /^\/api\/mail\/([^/?]+)\/no-reply$/.exec(path);
   if (nm && pqPc(`mail:${decodeURIComponent(nm[1])}`)) return { pc: pqPc(`mail:${decodeURIComponent(nm[1])}`), action: "no-reply", args: { kind: "mail", key: decodeURIComponent(nm[1]) } };
+  if (path === "/api/mail/compose") {
+    const pc = (b.reply_to && pqPc(`mail:${b.reply_to}`)) || (typeof MBOX !== "undefined" && MBOX.cs && MBOX.cs.st && MBOX.cs.st.pc) || (typeof MX !== "undefined" && (MX.pc || (MX.it && MX.it.pc))) || null;
+    if (pc) return { pc, action: "mail-compose", args: b };
+  }
   if (path === "/api/read") return { pc: pqPc(b.target), action: "read", args: { target: pqBare(b.target), ts: b.ts } };
   // The comments pane of another computer (CM.pc, 30-monitoring-comments.js): its drafted replies, read marks and source switches run there,
   // on the routes hub/peer-monitor.ts act "comments" forwards (once per click). Its drafts are the queue's items (raAct, act "reply").
@@ -72,7 +76,7 @@ function pqAct(path, body) {
     const t = /^\/api\/comments\/thread\/([^/]+)\/([^/]+)\/read$/.exec(path);
     if (t) return { pc: c, action: "comments", args: { op: "read", source: e(t[1]), thread: e(t[2]) } };
     const k = /^\/api\/comments\/sources\/([^/]+)$/.exec(path);
-    if (k) return { pc: c, action: "comments", args: { op: "source", key: e(k[1]), ...(typeof b.watch !== "undefined" ? { watch: b.watch } : {}), ...(typeof b.autoDraft !== "undefined" ? { autoDraft: b.autoDraft } : {}) } };
+    if (k) return { pc: c, action: "comments", args: { op: "source", key: e(k[1]), ...(typeof b.watch !== "undefined" ? { watch: b.watch } : {}), ...(typeof b.autoDraft !== "undefined" ? { autoDraft: b.autoDraft } : {}), ...(typeof b.autoMail !== "undefined" ? { autoMail: b.autoMail } : {}), ...(typeof b.mailApp !== "undefined" ? { mailApp: b.mailApp } : {}), ...(typeof b.template !== "undefined" ? { template: b.template } : {}) } };
   }
   if (!path.startsWith("/api/kakao/") || typeof KK === "undefined" || !KK.pc) return null;
   const nk = /^\/api\/kakao\/chat\/([^/]+)\/no-reply$/.exec(path);
@@ -80,7 +84,7 @@ function pqAct(path, body) {
   const id = k && decodeURIComponent(k[1]);
   if (k && k[2] === "send") return { pc: KK.pc, action: "kakao", args: { op: "send", chatId: id, text: b.text } };
   if (k && k[2] === "read") return { pc: KK.pc, action: "kakao", args: { op: "read", chatId: id, logId: b.logId } };
-  if (k && k[2] === "draft") return { pc: KK.pc, action: "kakao", args: { op: "draft", chatId: id, ...(typeof b.choice === "string" ? { choice: b.choice } : {}), ...(b.known === true ? { known: true } : {}) } };
+  if (k && k[2] === "draft") return { pc: KK.pc, action: "kakao", args: { op: "draft", chatId: id, ...(typeof b.choice === "string" ? { choice: b.choice } : {}), ...(typeof b.intent === "string" ? { intent: b.intent } : {}), ...(typeof b.known === "boolean" ? { known: b.known } : {}) } };
   if (k && k[2] === "ask/drop") return { pc: KK.pc, action: "kakao", args: { op: "ask-drop", chatId: id } };
   // 지켜보기 / 자동 초안 of a room (PUT /api/kakao/rooms/<id>): the same change on the computer that has the room.
   const rm = /^\/api\/kakao\/rooms\/([^/?]+)$/.exec(path);
@@ -152,6 +156,25 @@ async function pqNoticesRead(list) {
   if (by.size) { monDirty(); pqSoon(); }
 }
 
+function pqReplyPatch(pc, ref, nextItem, forget) {
+  if (!pc || !pc.url) return;
+  const p = PQ.list.find(x => x && x.url === pc.url);
+  const items = p && p.items && p.items.reply && Array.isArray(p.items.reply.items) ? p.items.reply.items : null;
+  if (!items) return;
+  const idx = items.findIndex(i => i && i.ref === ref);
+  if (nextItem) {
+    if (idx >= 0) {
+      const prev = items[idx];
+      items[idx] = prev && prev.notice !== undefined && nextItem.notice === undefined ? { ...nextItem, notice: prev.notice } : nextItem;
+    } else {
+      items.push(nextItem);
+    }
+  } else if (forget && idx >= 0 && items[idx].send) {
+    const { send: _, ...rest } = items[idx];
+    items[idx] = rest;
+  }
+}
+
 async function pqLoad() {
   clearTimeout(PQ.t);
   if (PQ.busy) { PQ.again = true; return; }
@@ -166,6 +189,10 @@ async function pqLoad() {
   if (!pqSelf() && !MN.info) await mnLoad();
   paintPause();
   monSchedule();
+  if (typeof homeSoon === "function") homeSoon();
+  if (typeof hubRepaint === "function") hubRepaint(false);
+  if (typeof crvSchedule === "function") crvSchedule();
+  if (typeof rqSyncCountsNow === "function") rqSyncCountsNow();
 }
 const pqSoon = () => { clearTimeout(PQ.t); PQ.t = setTimeout(pqLoad, 1000); };
 function pqDirty() { PQ.at = 0; }
@@ -229,7 +256,8 @@ function pqMerge(items) {
       const needs = it.needs || { drafts: 0, unread: it.unread | 0, sentToday: 0 }, conn = it.state === "disconnected";
       const at = [...notices.map(monNoticeAt), ...mails.map(t => (CONV.get(t) || {}).ts || "")].sort().pop() || "";
       PQ.of.set(`settings:${pqApp(it.key, pc)}`, { pc, key: key(`i:${it.key}`), app: true, label: it.label });   // the app's settings conversation lives on that computer
-      apps.push({ key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, unread: needs.drafts || needs.unread, unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) });
+      const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+      apps.push({ key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, draftBadge: (needs.drafts | 0) > 0, unread: needs.drafts || (hu ? 0 : needs.unread), unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) });
       if (it.app === "mail") mxPeerMerge(apps[apps.length - 1], it, pc);
     }
     // Drop peer mails that were deleted on the peer computer so stale entries never linger in MAILS/CONV/PQ.of,

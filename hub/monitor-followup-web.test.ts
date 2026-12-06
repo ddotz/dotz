@@ -72,9 +72,15 @@ const openScreen = async (v: View) => {
 };
 const rowNames = async (v: View) => {
 	await waitFor(v, `document.querySelector('#mon-side [data-k^="p:"]')`);
+	const ch = await q<string[]>(v, `return [...document.querySelectorAll("#mon-side .cv-row .cv-n")].map(n => n.textContent)`);
+	await run(v, `document.querySelector('#mon-side [data-mon-tab="monitors"]').click()`);
+	await waitFor(v, `monTab() === "monitors" && document.querySelector('#mon-side [data-k^="m:"], #mon-side .cv-fold')`);
 	await run(v, `for (const f of document.querySelectorAll('#mon-side .cv-fold[aria-expanded="false"]')) f.click()`);
 	await waitFor(v, `!document.querySelector('#mon-side .cv-fold[aria-expanded="false"]')`);
-	return q<string[]>(v, `return [...document.querySelectorAll("#mon-side .cv-row .cv-n")].map(n => n.textContent)`);
+	const mon = await q<string[]>(v, `return [...document.querySelectorAll("#mon-side .cv-row .cv-n")].map(n => n.textContent)`);
+	await run(v, `document.querySelector('#mon-side [data-mon-tab="channels"]').click()`);
+	await waitFor(v, `monTab() === "channels" && document.querySelector('#mon-side [data-k^="i:"]')`);
+	return [...ch, ...mon];
 };
 
 describe("a watch an app owns belongs to the app", () => {

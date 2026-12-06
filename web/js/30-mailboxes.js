@@ -26,7 +26,7 @@ const mxKeyOf = inst => (mxMail().some(x => x.key === inst) ? `i:${(mxMail().fin
 const mxRouteSet = x => { MX.scr = x.scr; if (x.acct !== undefined) { MX.acct = x.acct; MX.box = x.box; } };
 const mxHash = sel => (sel === MX.key ? monHashOf({ sel, mx: MX }).slice(`monitoring/${enc(sel)}`.length) : "");
 function mxRoute(tgt) { const r = monParse(tgt); if (!r.mx) return tgt; mxRouteSet(r.mx); return r.sel; }
-const mxSync = () => { monSigReset(); const box = $("#mon-timeline"); if (box) box.scrollTop = 0; routeReplace(monHash()); monSchedule(); };
+const mxSync = () => { monSigReset(true); const box = $("#mon-timeline"); if (box) box.scrollTop = 0; routeReplace(monHash()); monSchedule(); };
 // A box picked in the panel beside an open mail (30-mailboxes.js mxTwo) goes back to that box's list; on the list it filters it in place.
 const mxBox = id => { MX.box = id; MX.scr = ""; if (current === "chat") { monFromTop(); go("monitoring", MON.sel); } else mxSync(); };
 const mxPick = a => { MX.acct = a; MX.box = "all"; MX.scr = ""; mxSync(); };
@@ -55,7 +55,7 @@ function mxMerge(items) {
   });
   const sum = f => mine.reduce((c, i) => c + (i[f] | 0), 0), down = accts.filter(a => a.conn);
   MX.key = top.key;
-  Object.assign(top, { accounts: accts, mails: mine.flatMap(i => i.mails), notices: mine.flatMap(i => i.notices), drafts: sum("drafts"), unread: sum("unread"), unreplied: sum("unreplied") });
+  Object.assign(top, { accounts: accts, mails: mine.flatMap(i => i.mails), notices: mine.flatMap(i => i.notices), drafts: sum("drafts"), draftBadge: sum("drafts") > 0, unread: sum("unread"), unreplied: sum("unreplied") });
   if (accts.length > 1) Object.assign(top, { name: TX("common.mail"), conn: false, owned: mine.flatMap(i => i.owned || []), msig: mine.map(i => i.msig).join("|"), at: mine.map(i => i.at).sort().pop(),
     hint: down.length ? down[0].hint : monNeedLine({ drafts: top.drafts, unreplied: top.unreplied, unread: top.unread }, false), badge: down.length ? [TX("mail.disconnected"), "err"] : mine.map(i => i.badge).find(Boolean) || null });
   for (const i of mine) if (i !== top) items.splice(items.indexOf(i), 1);
@@ -111,17 +111,18 @@ function mxScope(it) {
   MX.show = MX.box === "all" ? 2 : mxGroup(MX.box) ? 1 : 0;
   MX.mark = it.accounts.length > 1 && MX.acct === "all";
   const sc = MX.acct === "all" ? it.accounts : it.accounts.filter(a => a.key === MX.acct), all = cnt.get("all") || MX_ZERO;
-  const line = [it.accounts.length > 1 ? (MX.acct === "all" ? TX("mail.accounts_n", { n: it.accounts.length }) : sc[0].account || sc[0].label) : "", TX("mail.unread_n", { n: all.unread }), TX("mail.boxes_n", { n: sc.reduce((c, a) => c + a.boxes.length, 0) })].filter(Boolean).join(" · ");
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const line = [it.accounts.length > 1 ? (MX.acct === "all" ? TX("mail.accounts_n", { n: it.accounts.length }) : sc[0].account || sc[0].label) : "", !hu ? TX("mail.unread_n", { n: all.unread }) : "", TX("mail.boxes_n", { n: sc.reduce((c, a) => c + a.boxes.length, 0) })].filter(Boolean).join(" · ");
   const rows = ents.map(e => ({ ...e, c: cnt.get(mxGroup(e.id) ? e.id : e.k) || MX_ZERO }));
   // listed: the app has stored mail, so a box with none of it still draws as a mail list. A list that never loaded draws too, to say so (mxFail).
   const failed = CV.failed && !CV.loaded && !it.mails.some(t => MAILS.has(t));
-  return { ...it, failed, listed: !!MX.scr || failed || it.mails.some(t => MAILS.has(t)), mails: MX.scr ? [] : mails, notices: MX.scr ? [] : cut ? it.notices.filter(n => (MX.box === "all" ? MX.nof.get(n.id) === MX.acct : ok.has(mxNoticeMail(n)))) : it.notices, mxk: `|${MX.acct}|${MX.box}|${MX.scr}|${failed ? "fail" : ""}`, mxLine: it.conn ? "" : line, all, rows,
-    esig: JSON.stringify([MX.acct, MX.box, all, rows.map(e => [e.id, e.b.name, e.b.icon, !!e.b.base, e.b.mode, e.n, e.c]), it.accounts.map(a => [a.key, a.label, a.mk])]) };
+  return { ...it, failed, listed: !!MX.scr || failed || it.mails.some(t => MAILS.has(t)), mails: MX.scr ? [] : mails, notices: MX.scr ? [] : cut ? it.notices.filter(n => (MX.box === "all" ? MX.nof.get(n.id) === MX.acct : ok.has(mxNoticeMail(n)))) : it.notices, mxk: `|${MX.acct}|${MX.box}|${MX.scr}|${failed ? "fail" : ""}|${hu ? "hu" : ""}`, mxLine: it.conn ? "" : line, all, rows,
+    esig: JSON.stringify([MX.acct, MX.box, hu, all, rows.map(e => [e.id, e.b.name, e.b.icon, !!e.b.base, e.b.mode, e.n, e.c]), it.accounts.map(a => [a.key, a.label, a.mk])]) };
 }
 
 /* ---- the pane and the chips ---- */
 const mxMark = a => el("span", { class: `mx-am t-${a.n % 4}`, title: TX("mail.account_named", { name: a.label }), text: a.mk });
-const mxDot = c => (c.needs ? el("span", { class: "dot warn", title: TX("mail.needs_reply") }) : c.unread ? el("span", { class: "dot pri", title: TX("common.unread") }) : null);
+const mxDot = c => (c.needs ? el("span", { class: "dot warn", title: TX("mail.needs_reply") }) : c.unread && !(typeof hideUnreadOn === "function" && hideUnreadOn()) ? el("span", { class: "dot pri mx-dot un", title: TX("common.unread") }) : null);
 const mxSub = e => (e.n ? TX("mail.accounts_n", { n: e.n }) : mxModeOf(e.b));
 const mxAcctMark = (it, e) => (MX.mark && !e.n ? mxMark(it.accounts.find(a => e.k.startsWith(`${a.key}|`))) : null);
 function mxPaneRow(id, name, sub, icn, c, extra) {
@@ -130,7 +131,7 @@ function mxPaneRow(id, name, sub, icn, c, extra) {
     el("span", { class: "av" }, mxIc(icn)), el("span", { class: "tx" }, el("span", { class: "hd" }, name, ...extra), el("span", { class: "sup", text: sub })),
     el("span", { class: "mx-pn" }, mxDot(c), el("span", { text: String(c.live) })));
 }
-const mxPaneNodes = it => [el("div", { class: "list" }, mxPaneRow("all", TX("mail.all"), TX("mail.unread_n", { n: it.all.unread }), "mail", it.all, [])),
+const mxPaneNodes = it => [el("div", { class: "list" }, mxPaneRow("all", TX("mail.all"), typeof hideUnreadOn === "function" && hideUnreadOn() ? (it.all.needs ? TX("mail.needs_reply_n", { n: it.all.needs }) : TX("mail.emails_n", { n: it.all.live })) : TX("mail.unread_n", { n: it.all.unread }), "mail", it.all, [])),
   el("div", { class: "list" }, ...it.rows.map(e => mxPaneRow(e.id, e.b.name, mxSub(e), e.b.icon, e.c, [e.b.base ? el("span", { class: "tag mx-base", text: TX("mail.default_tag") }) : null, mxAcctMark(it, e)]))),
   el("button", { class: "btn text sm mx-add", type: "button", disabled: !!it.pc, title: it.pc ? mxWhy(it.pc) : null, onclick: mxNew }, icon("add"), TX("mail.box.add"))];
 function mxPane(it) {
@@ -140,6 +141,66 @@ function mxPane(it) {
   const top = pane.scrollTop;
   clear(pane).append(...mxPaneNodes(it));
   pane.scrollTop = top;
+}
+function mxPreview(it) {
+  if (MX.it && MX.it.key === it.key) return MX.it;
+  const acct = MX.acct !== "all" && it.accounts.some(a => a.key === MX.acct) ? MX.acct : "all";
+  const a = it.accounts.find(x => x.key === acct) || (it.accounts.length === 1 ? it.accounts[0] : null);
+  const ents = [];
+  if (a) for (const b of a.boxes) ents.push({ id: b.id, b, k: `${a.key}|${b.id}`, n: 0 });
+  else {
+    const by = new Map();
+    for (const x of it.accounts) for (const b of x.boxes) by.set(b.name, [...(by.get(b.name) || []), { x, b }]);
+    for (const l of by.values()) ents.push(l.length === 1 && !l[0].b.base ? { id: l[0].b.id, b: l[0].b, k: `${l[0].x.key}|${l[0].b.id}`, n: 0 } : { id: `n:${l[0].b.name}`, b: l[0].b, k: `n:${l[0].b.name}`, n: l.length });
+    ents.sort((p, q) => (p.n > 0) - (q.n > 0));
+  }
+  ents.sort((p, q) => !!p.b.base - !!q.b.base);
+  const cnt = new Map();
+  for (const t of it.mails) {
+    const m = MAILS.get(t), at = MX.of.get(t);
+    if (!m || !at || (acct !== "all" && at !== acct)) continue;
+    const b = mxBoxOf(t), live = m.dir !== "out" && !m.archived;
+    if (!b || !live) continue;
+    for (const k of ["all", `${at}|${b.id}`, `n:${b.name}`]) {
+      const c = cnt.get(k) || cnt.set(k, { live: 0, unread: 0, needs: 0 }).get(k);
+      c.live++; if (mailUnread(t, m)) c.unread++; if (mailOwed(m)) c.needs++;
+    }
+  }
+  const all = cnt.get("all") || MX_ZERO, hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const rows = ents.map(e => ({ ...e, c: cnt.get(mxGroup(e.id) ? e.id : e.k) || MX_ZERO }));
+  return { ...it, all, rows, esig: JSON.stringify([acct, MX.box, hu, all, rows.map(e => [e.id, e.b.name, e.b.icon, !!e.b.base, e.b.mode, e.n, e.c]), it.accounts.map(x => [x.key, x.label, x.mk])]) };
+}
+function mxAccPick(key, id) {
+  if (current === "monitoring" && !MON.list && MON.sel === key) { mxBox(id); return; }
+  MX.box = id; MX.scr = "";
+  go("monitoring", `${key}/${enc(MX.acct)}/${enc(id)}`);
+}
+function mxAccSig(it) {
+  const sc = mxPreview(it);
+  return [MON.sel === it.key && !MON.list, MX.scr, sc.esig];
+}
+function mxAccNodes(it) {
+  const sc = mxPreview(it), isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
+  const mark = sc.accounts.length > 1 && MX.acct === "all";
+  const accRow = (id, name, sub, icn, c, extra) => {
+    const on = isSel && MX.box === id;
+    return el("button", { class: `mx-pr mon-acc-item${on ? " on" : ""}`, type: "button", "data-box": id, "aria-current": on ? "true" : null, onclick: () => mxAccPick(it.key, id) },
+      el("span", { class: "av" }, mxIc(icn)),
+      el("span", { class: "tx" }, el("span", { class: "hd" }, name, ...extra), sub ? el("span", { class: "sup", text: sub }) : null),
+      el("span", { class: "mx-pn" }, mxDot(c), el("span", { text: String(c.live) })));
+  };
+  const allSub = typeof hideUnreadOn === "function" && hideUnreadOn()
+    ? (sc.all.needs ? TX("mail.needs_reply_n", { n: sc.all.needs }) : TX("mail.emails_n", { n: sc.all.live }))
+    : TX("mail.unread_n", { n: sc.all.unread });
+  return [
+    el("div", { class: "mon-acc-list" },
+      accRow("all", TX("mail.all"), allSub, "mail", sc.all, []),
+      ...sc.rows.map(e => accRow(e.id, e.b.name, mxSub(e), e.b.icon, e.c, [
+        e.b.base ? el("span", { class: "tag mx-base", text: TX("mail.default_tag") }) : null,
+        mark && !e.n ? mxMark(sc.accounts.find(a => e.k.startsWith(`${a.key}|`))) : null,
+      ]))),
+    el("button", { class: "btn text sm mx-add mon-acc-add", type: "button", disabled: !!it.pc, title: it.pc ? mxWhy(it.pc) : null, onclick: mxNew }, icon("add"), TX("mail.box.add")),
+  ];
 }
 // The chip row of a phone: the first node of the timeline, kept (its sideways scroll too) until what it shows changes.
 function mxTabs(it) {
@@ -164,14 +225,14 @@ const mxNote = it => { const e = it.rows.find(x => x.id === MX.box); return e &&
 const mxDown = it => it.accounts.length < 2 ? [] : it.accounts.filter(a => a.conn && (MX.acct === "all" || MX.acct === a.key)).map(a => {
   const names = a.owned.map(m => m.watch).filter(Boolean);
   return el("div", { class: "mx-exp down", "data-acct": a.key }, el("span", { class: "dot warn" }), el("span", { class: "tx" }, el("b", { text: TX("mail.down.title", { name: a.label }) }), el("span", { text: TX("mail.down.body") })),
-    names.length ? el("button", { class: "btn tonal sm", type: "button", text: TX("mail.reconnect"), onclick: ev => monRecheckApp(ev.currentTarget, { key: `i:${a.key}` }, names) }) : null);
+    names.length ? el("button", { class: "btn tonal sm", type: "button", disabled: names.some(n => MON.running.has(n)), text: TX("mail.reconnect"), onclick: ev => monRecheckApp(ev.currentTarget, { key: `i:${a.key}` }, names) }) : null);
 });
 // A list that failed to load says so in the app's one failure shape (emptyNode: a sentence and 다시 시도) and the rows' filters under it give way (20-mailboxes.css .mx-fail).
 const mxFail = it => { const n = it.failed ? emptyNode(TX("mail.load_failed"), () => convLoad()) : null; if (n) n.classList.add("mx-fail"); return n; };
 const mxTop = it => (it.accounts ? [mxTabs(it), mxTitle(it), ...mxDown(it), mxNote(it), mxFail(it)].filter(Boolean) : []);
 
 /* ---- the account chip of the app bar ---- */
-const mxTone = a => (a.conn || a.needs.drafts || a.needs.unreplied ? "warn" : a.needs.unread ? "pri" : undefined);
+const mxTone = a => (a.conn || a.needs.drafts || a.needs.unreplied ? "warn" : a.needs.unread && !(typeof hideUnreadOn === "function" && hideUnreadOn()) ? "pri" : undefined);
 function mxChip(it) {
   const old = $("#appbar .mx-acc"), multi = !!it && it.accounts.length > 1, sig = multi ? JSON.stringify([MX.acct, it.accounts.map(a => [a.key, a.label, a.mk, mxTone(a), a.conn])]) : "";
   if (sig === MX.chip && (old || !multi)) return;
@@ -186,7 +247,8 @@ function mxAcctPop(btn) {
   const it = MX.it;
   if (!it) return;
   const n = f => it.accounts.reduce((c, a) => c + a.needs[f], 0);
-  showMenu(btn, [{ value: "all", label: TX("mail.acct.all"), sub: [TX("mail.unread_n", { n: n("unread") }), TX("mail.needs_reply_n", { n: n("drafts") + n("unreplied") })].join(" · ") },
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  showMenu(btn, [{ value: "all", label: TX("mail.acct.all"), sub: [!hu ? TX("mail.unread_n", { n: n("unread") }) : "", TX("mail.needs_reply_n", { n: n("drafts") + n("unreplied") })].filter(Boolean).join(" · ") },
     ...it.accounts.map(a => ({ value: a.key, label: el("span", { class: "mx-al" }, mxMark(a), a.label), sub: a.conn ? TX("mail.signed_out") : a.account, tone: mxTone(a) })), { value: "+", label: TX("mail.acct.add") }],
   { value: MX.acct, sheet: matchMedia("(max-width: 639px)").matches, onPick: v => (v === "+" ? asAddSheet() : mxPick(v)) });
 }
@@ -198,6 +260,8 @@ function mxTwo() {
 }
 function mxPaint(sel) {
   const on = !!(sel && sel.accounts) && !MON.list;
+  const mp = $("#mx-pane");
+  if (mp) mp.hidden = !on;
   $("#v-monitoring").classList.toggle("mx-on", on);
   $("#v-monitoring").classList.toggle("app-two", on && !MX.scr);
   $("#v-monitoring").classList.toggle("mx-scr", on && !!MX.scr);
@@ -277,8 +341,19 @@ async function mxUndo() {
 const mxTeachClose = () => { const el0 = $(".mx-teach"); MX.teach = null; if (el0) el0.remove(); };
 // Picking one teaches it (POST /api/mailbox/learn); 이 메일만, 닫기 and picking nothing teach nothing.
 function mxLearn(k, label) {
-  const t = MX.teach, body = k === "ex" ? { box: t.from.id, kind: "not", value: t.who.addr } : k === "from" ? { box: t.to.id, kind: "from", value: t.who.addr } : { box: t.to.id, kind: "subj", value: t.kw };
-  api("/api/mailbox/learn", "POST", body).then(() => { if (MX.teach === t) { t.done = label; mxTeachShow(); } }, e => toast((e && e.data && e.data.error) || (e && e.message) || TX("mail.teach.failed"), true));
+  const t = MX.teach;
+  if (!t || t.busy) return;
+  t.busy = true;
+  mxTeachShow();
+  const body = k === "ex" ? { box: t.from.id, kind: "not", value: t.who.addr } : k === "from" ? { box: t.to.id, kind: "from", value: t.who.addr } : { box: t.to.id, kind: "subj", value: t.kw };
+  api("/api/mailbox/learn", "POST", body).then(() => {
+    t.busy = false;
+    if (MX.teach === t) { t.done = label; mxTeachShow(); }
+  }, e => {
+    t.busy = false;
+    if (MX.teach === t) mxTeachShow();
+    toast((e && e.data && e.data.error) || (e && e.message) || TX("mail.teach.failed"), true);
+  });
 }
 function mxTeachShow() {
   const t = MX.teach;
@@ -292,6 +367,6 @@ function mxTeachShow() {
   clear(box).append(el("div", { class: "mx-tt" }, el("b", { text: TX("mail.teach.moved", { box: t.to.name }) }), n > t.keys.length ? el("span", { class: "meta", text: TX("mail.teach.with_thread", { n }) }) : null,
     el("button", { class: "ib", type: "button", "aria-label": TX("common.close"), onclick: mxTeachClose }, icon("close"))),
   t.done ? el("div", { class: "mx-tq", text: TX("mail.teach.saved", { rule: t.done }) }) : el("div", { class: "mx-tq", text: TX("mail.teach.ask") }),
-  ...(t.done ? [] : [el("div", { class: "mx-to", role: "radiogroup" }, ...opts.map(([k, label]) => el("button", { type: "button", role: "radio", "aria-checked": "false", "data-k": k, onclick: () => (k === "only" ? mxTeachClose() : mxLearn(k, label)) }, el("span", { class: "mx-rd" }), label))),
-    el("div", { class: "mx-tf" }, el("button", { class: "btn text sm", type: "button", "data-k": "undo", text: TX("common.undo"), onclick: mxUndo }))]));
+  ...(t.done ? [] : [el("div", { class: "mx-to", role: "radiogroup" }, ...opts.map(([k, label]) => el("button", { type: "button", role: "radio", "aria-checked": "false", "data-k": k, disabled: !!t.busy, onclick: () => (k === "only" ? mxTeachClose() : mxLearn(k, label)) }, el("span", { class: "mx-rd" }), label))),
+    el("div", { class: "mx-tf" }, el("button", { class: "btn text sm", type: "button", "data-k": "undo", disabled: !!t.busy, text: TX("common.undo"), onclick: mxUndo }))]));
 }

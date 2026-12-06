@@ -633,7 +633,7 @@ describe("the /pair page, drawn", () => {
 
 	test("light and dark, desktop and phone: the app's canvas, card, type size and one 220ms arrive; screenshots saved", async () => {
 		await t.pair(await Authenticator.make(-7));
-		const want = { light: ["rgb(242, 244, 246)", "rgb(255, 255, 255)"], dark: ["rgb(18, 18, 20)", "rgb(29, 29, 33)"] } as const;
+		const want = { light: ["rgb(242, 244, 246)", "rgb(255, 255, 255)"], dark: ["rgb(17, 17, 19)", "rgb(24, 24, 27)"] } as const;
 		for (const [width, height] of [[1280, 800], [390, 844]] as const) {
 			for (const theme of ["light", "dark"] as const) {
 				const v = await hub.view({ width, height }, "/pair?theme=" + theme);
@@ -642,9 +642,9 @@ describe("the /pair page, drawn", () => {
 				const got = await ev<string[]>(v, '(() => { const c = e => getComputedStyle(document.querySelector(e)); return [c("body").backgroundColor, c("main").backgroundColor, c("main").animationName, c("main").animationDuration, c("h1").fontSize, c("#go").height, c("#go").backgroundColor]; })()');
 				expect(got.slice(0, 2)).toEqual([...want[theme]]);
 				expect(got.slice(2, 4)).toEqual(["arrive", "0.22s"]);
-				expect(got[4]).toBe(width > 639 ? "22px" : "20px");
+				expect(got[4]).toBe(width > 639 ? "19px" : "18px");
 				expect(got[5]).toBe("36px");
-				expect(got[6]).toBe(theme === "light" ? "rgb(49, 130, 246)" : "rgb(108, 167, 255)");
+				expect(got[6]).toBe(theme === "light" ? "rgb(39, 98, 212)" : "rgb(96, 165, 250)");
 				await Bun.write(SHOTS + "/pair-" + width + "-" + theme + ".png", await v.screenshot());
 			}
 		}

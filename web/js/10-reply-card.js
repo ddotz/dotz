@@ -121,7 +121,14 @@ function rqAttachNode(fl) {
   return el("div", { class: "rq-att", "data-k": "none" }, el("div", { class: "dr-none", role: "status" }, icon("clip"), el("span", { text: TX("decision.attach.none") })));
 }
 // 보내기 on a draft whose words and files disagree: what is off, and 그래도 보내기 (resolves true) sends it as it is.
-const rqAsIsAsk = d => { const issues = d.attachIssues.join(". "); return ask(TX("decision.attach.check_title"), d.to ? TX("decision.attach.asis_to", { to: d.to, issues }) : TX("decision.attach.asis", { issues }), TX("decision.send_anyway")); };
+function rqIssuesDraft(d, part = "") {
+  if (!d) return null;
+  const main = part !== "mail" && Array.isArray(d.attachIssues) ? d.attachIssues : [];
+  const mail = part !== "reply" && d.mail && Array.isArray(d.mail.attachIssues) ? d.mail.attachIssues : [];
+  const issues = [...main, ...mail];
+  return issues.length ? { to: !main.length && d.mail ? d.mail.to : d.to, attachIssues: issues } : null;
+}
+const rqAsIsAsk = d => { const issues = (d.attachIssues || []).join(". "); return ask(TX("decision.attach.check_title"), d.to ? TX("decision.attach.asis_to", { to: d.to, issues }) : TX("decision.attach.asis", { issues }), TX("decision.send_anyway")); };
 const rqAttachWarnNode = issues => el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: TX("decision.attach.check") }), el("span", { class: "dr-wn", text: issues.join(" · ") })));
 // The line a failed action leaves above the buttons. f: { text, why, code (the server's reason when the card must tell one from another: `changed`) }
 const rqFailNode = f => el("div", { class: "rq-fail", role: "alert", "data-code": f.code || null, title: f.why || "", text: f.text });
@@ -174,6 +181,16 @@ const rqWho = s => {
   return !name ? addr : name.includes("@") && name.toLowerCase() !== addr.toLowerCase() ? `${name} <${addr}>` : name;
 };
 const rqRcptName = s => rqWho(String(s || "").split(/\s*,\s*/)[0]);
+function drrAccounts(d, st) {
+  const raw = Array.isArray(st && st.accounts) && st.accounts.length ? st.accounts : Array.isArray(d && d.accounts) ? d.accounts : [];
+  const out = [...raw], seen = new Set(out.map(a => String(a || "")));
+  if (typeof INTG !== "undefined" && Array.isArray(INTG.items)) {
+    for (const x of INTG.items) if (x && x.app === "mail" && x.account && !seen.has(x.account)) { seen.add(x.account); out.push(x.account); }
+  }
+  const cur = (st && st.account) || (d && d.account) || "";
+  if (cur && !seen.has(cur)) out.push(cur);
+  return out;
+}
 function rqMailOriginal(dr, t) {
   const m = String(t || "").startsWith("mail:") ? MAILS.get(t) : null, src = { ref: dr.ref, t };   // ref: 원문 보기 loads the full original
   if (m) return { who: rqWho(m.from) || String(m.from || ""), text: m.subject || mailBrief(m, t), ...src };
@@ -192,9 +209,12 @@ function rqMailParts(dr, o) {
 // extra (nodes under the body: the mail that goes along), then one of: sent (보냈어요 at sentAt), acts (rqActsNode: { send, fix, drop, busy, press, quiet }),
 // fail (rqFailNode: the line above the buttons after a failed action), foot (a node that stands in the foot instead: 10-reply-actions.js rqSendNode, or the
 // AI line and 반영 / 닫기 of rqFixNodes) }.
-const rqRcptNode = r => el("div", { class: "rq-rcpt", "data-k": "rcpt" },
-  ...[[r.label, rqClean(r.to) || "-"], ...(r.mail ? [[TX("decision.cc"), (r.cc || []).map(rqClean).join(", ") || TX("reply.rcpt.none")], [TX("reply.rcpt.account"), r.accountHeld ? TX("reply.rcpt.account_held") : r.account || TX("reply.rcpt.account_default")]] : [])]
-    .map(([k, v]) => el("span", { class: "rq-rc" }, el("span", { class: "dr-k", text: k }), el("span", { class: "rq-rv", text: v }))));
+const rqRcptNode = r => {
+  const cc = Array.isArray(r.cc) ? r.cc : drrSplit(r.cc);
+  return el("div", { class: "rq-rcpt", "data-k": "rcpt" },
+    ...[[r.label, rqClean(r.to) || "-"], ...(r.mail || cc.length || r.account || r.accountHeld ? [[TX("decision.cc"), cc.map(rqClean).join(", ") || TX("reply.rcpt.none")], [TX("reply.rcpt.account"), r.accountHeld ? TX("reply.rcpt.account_held") : r.account || TX("reply.rcpt.account_default")]] : [])]
+      .map(([k, v]) => el("span", { class: "rq-rc" }, el("span", { class: "dr-k", text: k }), el("span", { class: "rq-rv", text: v }))));
+};
 function rqCard(c) {
   if (c.open && !RQ_WHOLE.has(c.key)) { RQ_WHOLE.add(c.key); RQ_OG.add(c.key); RQ_OPEN.add(c.key); }
   const foot = c.foot ? c.foot : c.sent ? rqSentNode(c.sentAt) : c.acts ? rqActsNode(c.acts) : null;
@@ -246,8 +266,8 @@ function draftRecvFold(d, o = {}) {
   const sync = () => { const on = open ?? bad; btn.setAttribute("aria-expanded", String(on)); if (panel) panel.hidden = !on; };
   const inner = draftToNode(d, { ...o, always: true, onpaint: live => {
     const first = rqRcptName(live.to[0]) || TX("decision.rcpt.none"), more = live.to.length - 1;
-    bad = !live.to.length || live.to.some(a => !draftAddr(a));
-    text.textContent = [more > 0 ? TX("decision.rcpt.to_more", { first, n: more }) : TX("decision.rcpt.to", { first }), live.reply ? (live.mode === "all" ? TX("decision.reply_all") : TX("decision.reply")) : "", live.cc.length ? TX("decision.rcpt.cc", { n: live.cc.length }) : ""].filter(Boolean).join(" · ");
+    bad = !live.to.length || live.to.some(a => !draftAddr(a)) || !!live.accountHeld || !!o.pickAccount;
+    text.textContent = [more > 0 ? TX("decision.rcpt.to_more", { first, n: more }) : TX("decision.rcpt.to", { first }), live.reply ? (live.mode === "all" ? TX("decision.reply_all") : TX("decision.reply")) : "", live.cc.length ? TX("decision.rcpt.cc", { n: live.cc.length }) : "", live.accountHeld ? TX("reply.rcpt.account_held") : live.account || ""].filter(Boolean).join(" · ");
     sync();
   } });
   panel = el("div", { class: "rq-recvbox" }, inner);
@@ -261,5 +281,5 @@ function mailSheetBody(dc, d, st, warnBox) {
   const p = rqMailParts(d, { t: dc.t, at: dc.at, edit: true, hold: !!st, warn: warnBox, tail: [open] });   // sending: the rows stay where they are, off, so nothing under them moves
   return el("div", { class: "fs-body rq-sb", tabindex: "0", role: "region", "aria-label": TX("decision.body_label") },
     d.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: d.recipientWarning }) })) : null, decideNode(d), draftRuleNode(d),
-    rqCard({ key: dc.key, ...p, body: { node: draftBodyNode(d.body, "dc-dr-b"), full: true }, extra: [draftOriginNode(d)] }));
+    rqCard({ key: dc.key, ...p, split: true, open: true, body: { node: draftBodyNode(d.body, "dc-dr-b"), full: true }, extra: [draftOriginNode(d)] }));
 }

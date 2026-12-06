@@ -12,7 +12,71 @@
 // RA.nodes: every card of a ref on screen, a set of registrations per ref (raReg).
 // loaded: the first read came back; min: how many waiting items make the 답장 대기 head offer 빠른 처리 and the app filter (the queue's triageMin);
 // err: the last failed read, kept for 답장 대기's 다시 시도.
-const RA = { items: new Map(), fallback: new Map(), loaded: false, min: 1, err: null, busy: new Map(), fail: new Map(), fix: new Map(), asked: new Map(), answered: new Map(), nodes: new Map(), t: 0, ticking: false };
+const RA = { items: new Map(), fallback: new Map(), loaded: false, min: 1, err: null, busy: new Map(), linking: new Set(), confirming: new Set(), checking: new Set(), fail: new Map(), fix: new Map(), asked: new Map(), answered: new Map(), nodes: new Map(), t: 0, ticking: false };
+const raChecking = ref => RA.checking.has(ref);
+const raPendingAction = ref => RA.busy.get(ref) || "";
+const raHasVisibleNode = ref => [...(RA.nodes.get(ref) || [])].some(r => r.node && r.node.isConnected && r.node.offsetParent !== null);
+const raLiveItem = item => (!item ? null : !item.pc ? RA.items.get(item.ref) || item : raPeerItems().find(i => i.ref === item.ref && i.pc && i.pc.url === item.pc.url) || item);
+function raUndoToast(item, msg) {
+  const latest = raLiveItem(item);
+  if (latest && latest.send && latest.send.state === "undo" && typeof toast === "function") {
+    toast(msg, false, { label: TX("common.undo"), onclick: () => raAct(latest, "undo") }, 10000);
+  }
+}
+function raUndoBarNode(undos, cls = "") {
+  if (!undos || !undos.length) return null;
+  return el("div", { class: `rq-undo-bar${cls ? ` ${cls}` : ""}` }, ...undos.map(it => {
+    const who = (it.original && (rqWho(it.original.who) || it.original.who)) || rqRcptName(it.draft && it.draft.to) || it.label || "";
+    const app = it.label || (typeof rqAppName === "function" ? rqAppName(it.app) : "");
+    const f = RA.fail.get(it.ref);
+    return el("div", { class: "rq-undo-item", "data-ref": it.ref },
+      el("span", { class: "rq-undo-who", text: [who || app, app && who && app !== who ? app : ""].filter(Boolean).join(" · ") }),
+      rqSendNode(it),
+      f && f.text ? el("div", { class: "ra-lint err", role: "alert", text: f.why ? `${f.text} · ${f.why}` : f.text }) : null);
+  }));
+}
+async function raConfirm(ref, fn) {
+  if (!ref || RA.confirming.has(ref) || RA.busy.has(ref)) return null;
+  RA.confirming.add(ref);
+  try { return await fn(); }
+  finally { RA.confirming.delete(ref); }
+}
+function raNeedsConfirm(item, extra = {}) {
+  const d = item && item.draft;
+  if (!d) return false;
+  const part = extra.part || "", st = item.ref && typeof DRF !== "undefined" ? DRF.st[item.ref] : null;
+  const mst = d.mail && d.mail.ref && typeof DRF !== "undefined" ? DRF.st[d.mail.ref] : null;
+  if (!extra.asIs && (rqIssuesDraft(d, part) || (part !== "mail" && st && Array.isArray(st.attachIssues) && st.attachIssues.length) || (part !== "reply" && mst && Array.isArray(mst.attachIssues) && mst.attachIssues.length))) return true;
+  const needMain = part !== "mail" && (!!d.recipientWarning || !!d.warning || !!(d.attachments && d.attachments.length) || item.kind === "webmail" || (!!st && (st.tracked === false || (st.editable && !st.canAttach))));
+  const needMail = part !== "reply" && !!d.mail && (!!d.mail.recipientWarning || !!d.mail.warning || !!(d.mail.attachments && d.mail.attachments.length) || (!!mst && (mst.tracked === false || (mst.editable && !mst.canAttach))));
+  return needMain || needMail;
+}
+async function raSendArgs(item, extra = {}) {
+  const d = item && item.draft;
+  if (!d) return extra;
+  const part = extra.part || "", st = item.ref && typeof DRF !== "undefined" ? DRF.st[item.ref] : null;
+  const mst = d.mail && d.mail.ref && typeof DRF !== "undefined" ? DRF.st[d.mail.ref] : null;
+  const dFull = { ...d, ref: item.ref, ...(part !== "mail" && st && Array.isArray(st.attachIssues) && st.attachIssues.length ? { attachIssues: st.attachIssues } : {}), ...(d.mail ? { mail: { ...d.mail, ...(part !== "reply" && mst && Array.isArray(mst.attachIssues) && mst.attachIssues.length ? { attachIssues: mst.attachIssues } : {}) } } : {}) };
+  const iss = !extra.asIs ? rqIssuesDraft(dFull, part) : null;
+  let asIs = !!extra.asIs;
+  if (iss) {
+    if (!(await rqAsIsAsk(iss))) return null;
+    asIs = true;
+  }
+  if (typeof drfSure === "function") {
+    const ok = await drfSure(dFull, item.conv, { part, mail: item.kind === "mail" || item.kind === "webmail" });
+    if (!ok) return null;
+  }
+  return { ...extra, ...(asIs ? { asIs: true } : {}) };
+}
+function raSyncUi() {
+  if (typeof monDirty === "function") monDirty(true);
+  if (typeof monAttnSoon === "function") monAttnSoon();
+  if (typeof homeSoon === "function") homeSoon();
+  if (typeof hubRepaint === "function") hubRepaint(false);
+  if (typeof rqSheetPaint === "function") rqSheetPaint();
+  if (typeof rqSyncCountsNow === "function") rqSyncCountsNow();
+}
 function raKeep(it) { if (!RA.items.has(it.ref) && !it.pc) RA.items.set(it.ref, it); }   // a queue item this computer's list has not read yet (30-replies.js)
 const raRowsKeep = rows => Object.fromEntries(Object.entries(rows || {}).map(([r, x]) => [r, { recv: x.recv, remove: x.files.remove, library: x.files.add.filter(a => a.library) }]));
 const raRowsBack = kept => Object.fromEntries(Object.entries(kept && typeof kept === "object" ? kept : {}).map(([r, x]) => [r, { recv: x && typeof x.recv === "object" && x.recv ? x.recv : {}, files: { remove: Array.isArray(x && x.remove) ? x.remove : [], add: Array.isArray(x && x.library) ? x.library : [] } }]));
@@ -34,7 +98,7 @@ async function raLoad() {
   for (const ref of [...RA.nodes.keys()]) raPaint(ref, undefined, true);
   paintDecision();   // a send approval the queue now holds leaves the dock for its card (10-decision-card.js dcQueued)
   if (typeof crvSchedule === "function") crvSchedule();
-  if (typeof hubRepaint === "function") hubRepaint(false);
+  raSyncUi();
 }
 const raSoon = () => { clearTimeout(RA.t); RA.t = setTimeout(raLoad, 300); };
 function raCardNotice(n) {
@@ -74,6 +138,7 @@ function raLive(e) {
     RA.nodes.delete(e.ref);
     RA.nodes.set(e.next, new Set([...(RA.nodes.get(e.next) || []), ...regs]));
     if (RA.items.has(e.next)) raPaint(e.next, e.ref); else raSoon();
+    raSyncUi();
     return;
   }
   if (!it && !e.item) raSoon();
@@ -81,7 +146,7 @@ function raLive(e) {
   if (fresh) paintDecision();   // a draft the queue did not hold yet: its question leaves the dock (10-decision-card.js dcQueued)
   tqLive();
   if (typeof crvSchedule === "function") crvSchedule();
-  if (typeof hubRepaint === "function") hubRepaint(false);
+  raSyncUi();
 }
 const raOther = d => ({ reply: d.text, mail: d.mail ? d.mail.text : "" });
 async function raSeen(item) {
@@ -100,29 +165,38 @@ const raOtherNode = (f, st) => {
 // meanwhile it answers 409 `changed` with the item as it is now: nothing went out, and the card is drawn again from that item with a line saying so.
 async function raAct(item, action, args = {}) {
   const ref = item.ref, sends = action === "send" || action === "retry" || (action === "resolve" && args.as === "retry");
-  if (RA.busy.has(ref)) return false;
+  const shiftsCount = sends || action === "drop" || action === "skip" || action === "forget" || action === "resolve" || action === "undo" || action === "restore";
+  if (RA.busy.has(ref) || RA.linking.has(ref)) return false;
   if (sends && drfUploading({ ref, mail: item.draft.mail })) { RA.fail.set(ref, { text: TX("chat.send.uploading") }); raPaint(ref); return false; }
   RA.busy.set(ref, action);
   RA.fail.delete(ref);
   raPaint(ref);
+  if (shiftsCount) raSyncUi();
   try {
     // Another computer's item runs there, through its own queue (hub/peer-monitor.ts "reply").
     const body = { ref, action, ...args, ...(sends && item.draft.hash ? { hash: item.draft.hash } : {}) };
     const r = item.pc ? await api(pqProxy(item.pc, "/api/peer/act"), "POST", { action: "reply", args: body }, CARD_WAIT_MS) : await api("/api/reply/act", "POST", body, CARD_WAIT_MS);
-    if (r && r.item && !item.pc) {
+    if (item.pc) {
+      if (typeof pqReplyPatch === "function") pqReplyPatch(item.pc, ref, r && r.item, action === "forget");
+      if (typeof pqSoon === "function") pqSoon();
+    } else if (r && r.item) {
       const prev = RA.items.get(ref);
       RA.items.set(ref, prev && prev.notice !== undefined && r.item.notice === undefined ? { ...r.item, notice: prev.notice } : r.item);
-    } else if (action === "forget" && !item.pc) {
+    } else if (action === "forget") {
       const prev = RA.items.get(ref);
       if (prev && prev.send) { const { send: _, ...rest } = prev; RA.items.set(ref, rest); }
     } else if (item.kind === "card" && (sends || action === "drop")) RA.answered.set(ref, item.draft.hash);
     if (action === "skip") toast(TX("decision.skipped"), false, { label: TX("common.undo"), onclick: () => raAct(item, "restore", { reopen: true }) });
+    if (shiftsCount) raSyncUi();
     return true;
   } catch (e) {
     const d = (e && e.data) || {};
     if (d.code === "changed") {
       drForget(ref); if (item.draft.mail) drForget(item.draft.mail.ref);
-      if (d.item && !item.pc) RA.items.set(ref, { ...RA.items.get(ref), ...d.item });
+      if (d.item) {
+        if (item.pc && typeof pqReplyPatch === "function") pqReplyPatch(item.pc, ref, d.item, false);
+        else if (!item.pc) RA.items.set(ref, { ...RA.items.get(ref), ...d.item });
+      }
       RA.fail.set(ref, { text: TX(action === "edit" ? "reply.fix.changed" : "reply.changed"), code: "changed", ...(action === "edit" && d.item ? { other: raOther(d.item.draft) } : {}) });
       return false;
     }
@@ -131,7 +205,29 @@ async function raAct(item, action, args = {}) {
     // through only when the send is gone (none, or failed); a window that closed meanwhile means the mail went, and that is said, never taken for success.
     if (e && !e.status) {
       const seen = await raSeen(item), now = seen && seen.now, st = i => (i.send ? i.send.state : "");
-      if (seen && (action === "undo" ? !!now && (!now.send || now.send.state === "failed") : !now || (sends ? !!now.send && st(now) !== st(item) : now.draft.state !== item.draft.state || st(now) !== st(item) || now.draft.text !== item.draft.text))) return true;
+      const oldHash = (item.draft && item.draft.hash) || item.hash || "", nowHash = now ? ((now.draft && now.draft.hash) || now.hash || "") : "";
+      if (seen) {
+        if (action === "undo") {
+          if (now && (!now.send || now.send.state === "failed")) return true;
+        } else if (!sends) {
+          if (!now || now.draft.state !== item.draft.state || st(now) !== st(item) || now.draft.text !== item.draft.text || nowHash !== oldHash || (action === "revise" && !!now.draft.revising && !item.draft.revising)) return true;
+        } else {
+          const cur = now ? st(now) : "", prev = st(item), sendOk = cur === "undo" || cur === "queued" || cur === "sending" || cur === "sent";
+          if (now && nowHash !== oldHash && !sendOk) {
+            drForget(ref); if (item.draft.mail) drForget(item.draft.mail.ref);
+            RA.fail.set(ref, { text: TX("reply.changed"), code: "changed" });
+            return false;
+          }
+          const curTry = (now && now.send && (now.send.attempts || now.send.attempt)) || 0, prevTry = (item.send && (item.send.attempts || item.send.attempt)) || 0;
+          const newTry = !!(now && now.send && (curTry > prevTry || now.send.at !== (item.send && item.send.at)));
+          if (!now || (sendOk && (cur !== prev || newTry))) return true;
+          if ((cur === "failed" || cur === "unsure") && (cur !== prev || newTry || (now.send.reason && now.send.reason.code) !== (item.send && item.send.reason && item.send.reason.code))) {
+            const why = (now.send.reason && now.send.reason.text) || "";
+            RA.fail.set(ref, { text: cur === "unsure" ? TX("reply.unsure") : TX("reply.failed", { why }) });
+            return false;
+          }
+        }
+      }
       RA.fail.set(ref, { text: TX(action === "undo" ? "reply.undo_net" : sends ? "reply.act_net" : "reply.act_net_change") });
       return false;
     }
@@ -141,6 +237,7 @@ async function raAct(item, action, args = {}) {
     RA.busy.delete(ref);
     raPaint(ref);
     if (typeof crvSchedule === "function") crvSchedule();
+    if (shiftsCount) raSyncUi();
   }
 }
 
@@ -216,24 +313,46 @@ function raOpenChannel(item) {
   const conv = String(item.conv || ""), pc = item.pc;
   if (item.kind === "kakao") {
     const m = /^kakao:(.+)$/.exec(conv), chatId = m ? m[1] : "";
+    if (chatId && typeof kkWantOpen === "function") kkWantOpen(chatId);
     go("monitoring", pc ? `p:${pc.url}|${KK_KEY}` : KK_KEY);
     if (chatId) {
-      if (typeof loadChunk === "function") loadChunk("kakao").then(() => { if (typeof kkOpen === "function") kkOpen(chatId); });
+      if (typeof loadChunk === "function") loadChunk("kakao").then(() => { if (typeof kkWantOpen === "function") kkWantOpen(chatId); if (typeof kkOpen === "function") kkOpen(chatId); });
       else if (typeof kkOpen === "function") kkOpen(chatId);
     }
     return;
   }
   if (item.kind === "comment") {
     go("monitoring", pc ? `p:${pc.url}|i:${item.app}` : `i:${item.app}`);
+    if (typeof cmOpenMatch === "function") cmOpenMatch(item);
     return;
   }
   if (item.kind === "mail" || item.kind === "webmail") {
-    if (typeof validTarget === "function" && validTarget(conv)) {
-      if (pc && typeof pqBind === "function") pqBind(conv, pc, conv.slice(5));
+    const hasMail = typeof MAILS !== "undefined" && MAILS.has(conv);
+    const orphan = /^mail:(?:indi(?:-dm)?:|compose-)/.test(conv);
+    const unsure = !!(item.send && item.send.state === "unsure");
+    if (!unsure && !orphan && hasMail && typeof validTarget === "function" && validTarget(conv)) {
+      if (pc && typeof pqBind === "function") pqBind(conv, pc, `p:${pc.url}|i:${item.app || "mail"}`);
       go("monitoring", `c:${conv}`);
     } else {
       const app = item.app || "mail";
-      go("monitoring", pc ? `p:${pc.url}|i:${app}` : `i:${app}`);
+      const dest = pc ? `p:${pc.url}|i:${app}` : (typeof mxKeyOf === "function" ? mxKeyOf(app) : `i:${app}`);
+      const acct = item.app && item.app !== "mail" ? item.app : "all";
+      const rawTo = String((item.draft && item.draft.to) || "").trim();
+      const addrMatch = /([^\s<>@,]+@[^\s<>@,]+\.[^\s<>@,]+)/.exec(rawTo);
+      const addr = addrMatch ? addrMatch[1] : rawTo.split(/\s*,\s*/)[0].trim();
+      if (unsure && !pc && item.ref) api(`/api/reply/check-sent?ref=${enc(item.ref)}`).catch(() => { /* optional server check: sent mailbox opens either way */ });
+      go("monitoring", pc ? dest : `${dest}/${enc(acct)}/all`);
+      if (typeof monMailFilter === "function") monMailFilter("sent");
+      if (typeof monMailQ === "function") monMailQ(addr);
+      if (typeof monDirty === "function") monDirty();
+      if (addrMatch && item.kind !== "webmail") {
+        const gmailUrl = `https://mail.google.com/mail/u/0/#search/${enc(`in:sent to:${addrMatch[1]}`)}`;
+        toast(TX("reply.mail_sent_search", { to: addrMatch[1] }), false, { label: TX("reply.open_gmail_sent"), onclick: () => window.open(gmailUrl, "_blank", "noopener,noreferrer") });
+      } else if (addrMatch) {
+        toast(TX("reply.mail_sent_search", { to: addrMatch[1] }));
+      } else {
+        toast(TX("reply.mail_sent_open"));
+      }
     }
     return;
   }
@@ -251,7 +370,7 @@ function rqSendNode(item) {
   const s = item.send, busy = RA.busy.has(item.ref), btn = (k, text, fn, cls = "btn text sm") => el("button", { class: cls, type: "button", "data-k": k, disabled: busy, text, onclick: fn });
   if (s.state === "undo") {
     const left = el("span", { "data-until": String(s.until), text: TX("reply.undo_in", { n: Math.max(0, Math.ceil((s.until - Date.now()) / 1000)) }) });
-    if (!RA.ticking) setTimeout(raTick, 1000);
+    if (!RA.ticking) { RA.ticking = true; setTimeout(raTick, 1000); }
     return el("div", { class: "rq-send undo", role: "status" }, left, btn("undo", TX("common.undo"), () => raAct(item, "undo")));
   }
   if (s.state === "queued" && s.slow) {
@@ -259,7 +378,7 @@ function rqSendNode(item) {
     return el("div", { class: "rq-send sending slow", role: "status" }, el("span", { text: TX("reply.slow") }), ...(acts.length ? [el("div", { class: "dr-act dr-row rq-acts" }, ...acts)] : []));
   }
   if (s.state === "queued" || s.state === "sending") return el("div", { class: "rq-send sending", role: "status", text: TX("reply.sending") });
-  if (s.state === "sent") return rqSentNode();
+  if (s.state === "sent") return s.how === "external" ? el("div", { class: "rq-sent", role: "status", "data-state": "external" }, icon("check"), el("span", { text: TX("triage.sent.external") }), s.at ? el("span", { class: "rq-sent-at", text: `· ${typeof rqWhen === "function" ? rqWhen(s.at) : TX("decision.just_now")}` }) : null) : rqSentNode();
   const why = s.reason ? s.reason.text : "", has = k => (s.actions || []).includes(k);
   const forget = () => {
     raAct(item, "forget").then(ok => {
@@ -273,11 +392,14 @@ function rqSendNode(item) {
   const close = () => btn("close", TX("common.close"), forget);
   if (s.state === "failed" && s.auto && s.safeToAuto) return el("div", { class: "rq-send failed auto", role: "status" }, el("span", { text: `${why} · ${TX("reply.auto_retry", { n: s.auto.attempt, max: s.auto.max })}` }), el("div", { class: "dr-act dr-row rq-acts" }, close()));
   if (s.state === "failed") {
-    const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", TX("common.send"), () => raAct(item, "send"), "btn tonal sm")] : has("send-mail") ? [btn("send-mail", TX("reply.only_mail"), () => raAct(item, "send", { part: "mail" }), "btn tonal sm")] : [];
-    if (has("send_as_is")) acts.push(btn("send-as-is", TX("decision.send_anyway"), () => raAct(item, "send", { asIs: true })));
+    const mailClaim = !!(s.reason && s.reason.code === "mail_claim_unsent");
+    const sendLbl = mailClaim && item.draft && item.draft.mail ? TX("reply.send_both") : TX("common.send");
+    const goSend = extra => (raNeedsConfirm(item, extra) ? raConfirm(item.ref, () => raSendArgs(item, extra)).then(a => a && raAct(item, "send", a)) : raAct(item, "send", extra));
+    const acts = has("retry") ? [btn("retry", TX("reply.retry"), () => raAct(item, "retry"), "btn tonal sm")] : has("send") ? [btn("send", sendLbl, () => goSend({}), "btn tonal sm")] : has("send-mail") ? [btn("send-mail", TX("reply.only_mail"), () => goSend({ part: "mail" }), "btn tonal sm")] : [];
+    if (has("send_as_is")) acts.push(btn("send-as-is", mailClaim ? TX("reply.send_reply_only") : TX("decision.send_anyway"), () => raAct(item, "send", mailClaim ? { part: "reply", asIs: true } : { asIs: true })));
     if (has("relogin")) acts.push(btn("relogin", TX("home.ny.relogin"), () => raRelogin(item), acts.length ? "btn text sm" : "btn tonal sm"));
     if (has("open_channel")) acts.push(btn("open", TX("reply.check"), () => raOpenChannel(item)));
-    if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item)));
+    if (has("pick_account")) acts.push(btn("pick-account", TX("reply.rcpt.account"), () => raFixOpen(item, { pickAccount: true })));
     if (raCanFix(item)) acts.push(btn("fix", TX("decision.fix"), () => raFixOpen(item)));
     if (item.can.drop) acts.push(btn("drop", TX("decision.drop"), () => raAct(item, "drop")));
     if (has("dismiss")) acts.push(btn("dismiss", TX("mail.remove"), forget));
@@ -300,9 +422,11 @@ function rqSendNode(item) {
 // reply that carries a mail has two), the line to the AI, and what he marks on the 받는이 and 첨부 rows of a mail draft (rows[its draft ref] = { recv, files }, the `stage`
 // of 10-decision-card.js draftToNode and draftFilesNode).
 const raCanFix = item => item.can.edit || item.can.revise;
-function raFixOpen(item) {
+function raFixOpen(item, opts = {}) {
   if (!RA.fix.has(item.ref)) RA.fix.set(item.ref, raFixNew());
+  if (opts && opts.pickAccount) RA.fix.get(item.ref).pickAccount = true;
   raPaint(item.ref);
+  if (typeof crvSchedule === "function") crvSchedule();
 }
 async function raPrepareFiles(ref, files) {
   const uploads = [];
@@ -326,8 +450,8 @@ function raFallbackItem(d, o = {}) {
   const have = RA.items.get(d.ref);
   if (have) return have;
   const kind = d.toLabel === TX("chat.arg.target") || /^D/.test(d.ref) ? "comment" : /^K/.test(d.ref) ? "kakao" : "mail";
-  const m = d.mail ? { ref: d.mail.ref || d.mail.id || "", to: d.mail.to || "", ...(d.mail.subject ? { subject: d.mail.subject } : {}), text: d.mail.body || "", ...(Array.isArray(d.mail.attachments) ? { attachments: d.mail.attachments } : {}) } : undefined;
-  return { item: `${kind}:${d.ref}`, ref: d.ref, kind, app: kind, label: kind === "comment" ? TX("mon.cm.reply") : TX("common.mail"), conv: o.conv || "", ...(o.notice ? { notice: o.notice } : {}), ...(o.pc ? { pc: o.pc } : {}), at: Date.now(), can: { send: true, revise: true, edit: true, drop: true, restore: false }, draft: { state: "pending", toLabel: d.toLabel || TX("decision.to"), to: d.to || "", ...(Array.isArray(d.cc) && d.cc.length ? { cc: d.cc } : {}), ...(d.subject ? { subject: d.subject } : {}), text: d.body || "", ...(Array.isArray(d.attachments) ? { attachments: d.attachments } : {}), ...(Array.isArray(d.attachIssues) ? { attachIssues: d.attachIssues } : {}), ...(m ? { mail: m } : {}), ...(o.hash || d.hash ? { hash: o.hash || d.hash } : {}) } };
+  const m = d.mail ? { ref: d.mail.ref || d.mail.id || "", to: d.mail.to || "", ...(Array.isArray(d.mail.cc) && d.mail.cc.length ? { cc: d.mail.cc } : {}), ...(d.mail.account ? { account: d.mail.account } : {}), ...(d.mail.accountHeld ? { accountHeld: true } : {}), ...(Array.isArray(d.mail.accounts) && d.mail.accounts.length ? { accounts: d.mail.accounts } : {}), ...(d.mail.subject ? { subject: d.mail.subject } : {}), text: d.mail.body || "", ...(Array.isArray(d.mail.attachments) ? { attachments: d.mail.attachments } : {}), ...(Array.isArray(d.mail.attachIssues) ? { attachIssues: d.mail.attachIssues } : {}), ...(d.mail.recipientWarning ? { recipientWarning: d.mail.recipientWarning } : {}) } : undefined;
+  return { item: `${kind}:${d.ref}`, ref: d.ref, kind, app: kind, label: kind === "comment" ? TX("mon.cm.reply") : TX("common.mail"), conv: o.conv || "", ...(o.notice ? { notice: o.notice } : {}), ...(o.pc ? { pc: o.pc } : {}), at: Date.now(), can: { send: true, revise: true, edit: true, drop: true, restore: false }, draft: { state: "pending", toLabel: d.toLabel || TX("decision.to"), to: d.to || "", ...(Array.isArray(d.cc) && d.cc.length ? { cc: d.cc } : {}), ...(d.account ? { account: d.account } : {}), ...(d.accountHeld ? { accountHeld: true } : {}), ...(Array.isArray(d.accounts) && d.accounts.length ? { accounts: d.accounts } : {}), ...(d.recipientWarning ? { recipientWarning: d.recipientWarning } : {}), ...(d.subject ? { subject: d.subject } : {}), text: d.body || "", ...(Array.isArray(d.attachments) ? { attachments: d.attachments } : {}), ...(Array.isArray(d.attachIssues) ? { attachIssues: d.attachIssues } : {}), ...(m ? { mail: m } : {}), ...(o.hash || d.hash ? { hash: o.hash || d.hash } : {}) } };
 }
 function raInlineEditNode(d, o = {}) {
   const it = raFallbackItem(d, o);
@@ -365,7 +489,7 @@ function rqFixNodes(item, lead) {
   const marked = () => !!rows && Object.keys(rows.recv).length + rows.files.remove.length + rows.files.add.length > 0;
   // A card with no text of its own to edit (a hand-written card, hub/reply-actions.ts cardItem) has only the line to the AI: its empty text never holds 반영 back.
   const ready = () => !off() && (!hand || parts.every(p => st.text[p].trim() && (!was.subject[p] || st.subject[p].trim()))) && (edits().length > 0 || !!st.note.trim() || marked());
-  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); if (onClose) onClose(); };
+  const close = () => { const onClose = st.onClose; RA.fix.delete(ref); RA.fallback.delete(ref); RA.fail.delete(ref); if (rowRef) drRowIdle(rowRef); raPaint(ref); if (typeof crvSchedule === "function") crvSchedule(); if (onClose) onClose(); };
   const save = async () => {
     if (!ready()) return;
     const todo = edits(), change = st.note.trim(), hasRows = marked();
@@ -424,9 +548,9 @@ function rqFixNodes(item, lead) {
       again.length ? el("div", { class: "ra-lint", role: "status", "data-k": "fix-repick", text: TX("reply.fix.repick", { n: again.length, names: again.join(", ") }) }) : null,
       el("div", { class: "btns" }, go, el("button", { class: "btn text sm", type: "button", "data-k": "fix-close", disabled: off(), text: TX("common.close"), onclick: close }))),
     card: { ...(mailKind && hand ? { subject: subject("reply") } : {}),
-      ...(rows && mailKind ? { recv: draftToNode({ ref, toLabel: d.toLabel, to: d.to, cc: d.cc, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: rows.recv, onstage: sync }),
+      ...(rows && mailKind ? { recv: draftToNode({ ref, toLabel: d.toLabel, to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, accounts: d.accounts, hash: d.hash }, { t: item.conv, edit: true, always: true, stage: rows.recv, onstage: sync, pickAccount: !!st.pickAccount }),
         attach: draftFilesNode({ ref, toLabel: d.toLabel, attachments: d.attachments }, { t: item.conv, stage: rows.files, onstage: sync }) } : {}) },
-    mail: d.mail && hand ? { subject: subject("mail"), ...(rows && !mailKind ? { recv: rows.recv, files: rows.files, onstage: sync } : {}) } : null };
+    mail: d.mail && hand ? { subject: subject("mail"), ...(rows && !mailKind ? { recv: rows.recv, files: rows.files, onstage: sync, pickAccount: !!st.pickAccount } : {}) } : null };
 }
 
 const raStateText = s => s === "dropped" ? TX("reply.state.dropped") : s === "stale" ? TX("reply.state.stale") : s === "sent" ? TX("reply.state.sent") : TX("reply.state.closed");
@@ -442,6 +566,73 @@ function rqLearnedNode(item) {
       scopes.length > 1 ? btn("scope", "learn-scope", { scope: scopes[(scopes.indexOf(l.scope) + 1) % scopes.length] }, TX("reply.learn.scope")) : null,
       once ? btn("keep", "learn-keep", {}, TX("reply.learn.keep")) : btn("once", "learn-once", {}, TX("reply.learn.once"))));
 }
+async function raLinkMail(item) {
+  if (!item || !item.ref || RA.linking.has(item.ref)) return;
+  RA.linking.add(item.ref);
+  raPaint(item.ref);
+  if (typeof hubRepaint === "function") hubRepaint(false);
+  if (typeof crvSchedule === "function") crvSchedule();
+  try {
+    const r = await api("/api/comments/link-mail", "POST", { code: item.ref }, CARD_WAIT_MS);
+    if (r && r.ok) {
+      toast(TX("reply.link_mail_done"));
+      await raLoad();
+      if (typeof cmReload === "function") cmReload();
+    } else {
+      toast((r && (r.error || r.skipped)) || TX("reply.link_mail_none"), true);
+    }
+  } catch (e) {
+    toast((e && e.data && e.data.error) || (e && e.message) || TX("reply.act_fail"), true);
+  } finally {
+    RA.linking.delete(item.ref);
+    raPaint(item.ref);
+    if (typeof hubRepaint === "function") hubRepaint(false);
+    if (typeof crvSchedule === "function") crvSchedule();
+  }
+}
+function raLinkMailNode(item) {
+  const d = item && item.draft;
+  if (!item || item.pc || item.kind !== "comment" || !d || d.state !== "pending" || d.mail) return null;
+  if (!Array.isArray(d.notes) || !d.notes.some(n => /\uba54\uc77c\s*\ucd08\uc548\uc774\s*\uc5c6\uc5b4\uc694|no\s+mail\s+draft/i.test(String(n)))) return null;
+  const busy = RA.linking.has(item.ref) || RA.busy.has(item.ref);
+  return el("div", { class: "rq-linkmail" },
+    el("button", { class: "btn tonal sm", type: "button", "data-k": "link-mail", disabled: busy, text: RA.linking.has(item.ref) ? TX("reply.link_mail_busy") : TX("reply.link_mail"), onclick: () => raLinkMail(item) }));
+}
+const raCanCheckExternal = item => !!(item && !item.pc && item.ref && item.draft && item.draft.state === "pending" && (!item.send || (item.send.state === "queued" && item.send.slow) || item.send.state === "unsure"));
+async function raCheckExternal(item, btn) {
+  if (!item || !item.ref || RA.checking.has(item.ref) || RA.busy.has(item.ref)) return null;
+  RA.checking.add(item.ref);
+  if (btn) btn.disabled = true;
+  raPaint(item.ref);
+  if (typeof hubRepaint === "function") hubRepaint(false);
+  if (typeof crvSchedule === "function") crvSchedule();
+  try {
+    const r = await api(`/api/reply/check-sent?ref=${encodeURIComponent(item.ref)}`, "GET", undefined, CARD_WAIT_MS);
+    if (r && r.state === "sent") {
+      if (typeof rqSoon === "function") rqSoon();
+      await raLoad();
+      toast(TX("reply.ext_check_found"));
+    } else {
+      toast(TX("reply.ext_check_none"));
+    }
+    return r || null;
+  } catch (e) {
+    toast((e && e.data && e.data.error) || (e && e.message) || TX("reply.act_fail"), true);
+    return null;
+  } finally {
+    RA.checking.delete(item.ref);
+    if (btn && btn.isConnected) btn.disabled = false;
+    raPaint(item.ref);
+    if (typeof hubRepaint === "function") hubRepaint(false);
+    if (typeof crvSchedule === "function") crvSchedule();
+  }
+}
+function raCheckExternalNode(item, cls = "btn text sm") {
+  if (!raCanCheckExternal(item)) return null;
+  const checking = RA.checking.has(item.ref), busy = checking || RA.busy.has(item.ref);
+  return el("div", { class: "rq-linkmail rq-extcheck" },
+    el("button", { class: cls, type: "button", "data-k": "check-external", disabled: busy, text: checking ? TX("reply.ext_check_busy") : TX("reply.ext_check"), onclick: ev => raCheckExternal(item, ev.currentTarget) }));
+}
 /** The one card of a reply, on every surface. */
 function rqItemCard(item, opts = {}) {
   drSeen(item.ref, item.draft.hash); if (item.draft.mail) drSeen(item.draft.mail.ref, item.draft.hash);
@@ -455,7 +646,7 @@ function rqItemCard(item, opts = {}) {
   const node = rqCard({
     key: `ra:${item.item}`, bare: !!opts.bare, ...(opts.origKey ? { origKey: opts.origKey } : {}),
     head: { app: item.app, label: item.label, who: item.original && (rqWho(item.original.who) || item.original.who), at: item.at, tail: opts.tail },
-    open: !!opts.open,
+    open: !!opts.open, split: !!opts.split, full: !!opts.full,
     original: item.original ? { who: item.original.who, text: item.original.text, pics: !!opts.open, ...src } : local ? { who: "", text: "", pics: !!opts.open, ...src } : null,
     subject: d.subject,
     // Outside the 고치기 panel every row is only read: a mail's files as the hub holds them, any other draft's as the item lists them. The panel's own fields and open rows
@@ -467,19 +658,22 @@ function rqItemCard(item, opts = {}) {
     // Which version this is, said above the body: the owner's own text, or the model's rewrite with what it changed marked against the draft it replaced (rqDiffBody).
     label: d.edited ? TX("reply.edited") : d.replaces ? TX("reply.revised") : "",
     body: fx && fx.body ? { node: fx.body, full: true } : (d.replaces && !d.edited && rqDiffBody(d)) || { text: d.text, parts: d.parts, sentParts: d.sentParts, ...(opts.full ? { full: true } : {}) },
-    extra: [rqAnsweredNode(item.answeredElsewhere), ...(d.notes || []).map(n => el("div", { class: "dr-wn", text: n })), rqLearnedNode(item),
+    extra: [rqAnsweredNode(item.answeredElsewhere), d.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: d.recipientWarning }) })) : null, ...(d.notes || []).map(n => el("div", { class: "dr-wn", text: n })), raLinkMailNode(item), raCheckExternalNode(item), rqLearnedNode(item),
       // The mail a comment reply carries goes out with it, so it stands in the card: who gets it, its subject, its text and its files.
-      d.mail ? draftMailNode({ ...(local ? { ref: d.mail.ref } : {}), to: d.mail.to, account: d.mail.account, accountHeld: d.mail.accountHeld, subject: d.mail.subject, body: d.mail.text, attachments: d.mail.attachments }, { t: item.conv, fix: fx && fx.mail }) : null, ...((p && p.extra) || [])],
+      d.mail ? draftMailNode({ ...(local ? { ref: d.mail.ref } : {}), to: d.mail.to, cc: d.mail.cc, account: d.mail.account, accountHeld: d.mail.accountHeld, accounts: d.mail.accounts, subject: d.mail.subject, body: d.mail.text, attachments: d.mail.attachments, attachIssues: d.mail.attachIssues, recipientWarning: d.mail.recipientWarning }, { t: item.conv, fix: fx && fx.mail }) : null, ...((p && p.extra) || [])],
     fail: fail && !fx ? fail : null,
     foot,
     // A draft that no longer waits (dropped, sent, replaced) offers nothing to press.
-    acts: d.state !== "pending" && !mailOnly ? null : { quiet: !opts.lead, busy: busy || RA.answered.has(ref), press: RA.busy.get(ref),
-      send: !item.can.send ? null : opts.send ? () => opts.send(item) : () => (opts.sure ? opts.sure().then(ok => ok && raAct(item, "send")) : raAct(item, "send")).then(ok => ok && opts.after && opts.after("send")),
-      // A reply with its mail: 보내기 sends both, and the card also offers each part alone (hub/reply-actions.ts sendAction).
-      only: (item.can.sends || []).filter(s => s !== "send").map(s => { const part = s === "send-main" ? "reply" : "mail"; return { k: s, text: part === "reply" ? TX("reply.only_reply") : TX("reply.only_mail"), fn: () => raAct(item, "send", { part }).then(ok => ok && opts.after && opts.after("send")) }; }),
-      fix: raCanFix(item) ? () => raFixOpen(item) : null,
-      drop: item.can.drop ? () => raAct(item, "drop").then(ok => ok && opts.after && opts.after("drop")) : null,
-      skip: item.can.skip ? () => raAct(item, "skip").then(ok => ok && opts.after && opts.after("drop")) : null },
+    acts: d.state !== "pending" && !mailOnly ? null : (() => {
+      const sendAct = extra => (raNeedsConfirm(item, extra) ? raConfirm(ref, () => raSendArgs(item, extra)).then(a => (a ? raAct(item, "send", a) : false)) : raAct(item, "send", extra)).then(ok => ok && opts.after && opts.after("send"));
+      return { quiet: !opts.lead, busy: busy || RA.linking.has(ref) || RA.checking.has(ref) || RA.answered.has(ref), press: RA.busy.get(ref),
+        send: !item.can.send ? null : opts.send ? () => opts.send(item) : opts.sure ? () => raConfirm(ref, async () => { const iss = rqIssuesDraft(d); if (iss && !(await rqAsIsAsk(iss))) return false; if (!(await opts.sure())) return false; return iss ? { asIs: true } : {}; }).then(a => a && raAct(item, "send", a)).then(ok => ok && opts.after && opts.after("send")) : () => sendAct({}),
+        // A reply with its mail: 보내기 sends both, and the card also offers each part alone (hub/reply-actions.ts sendAction).
+        only: (item.can.sends || []).filter(s => s !== "send").map(s => { const part = s === "send-main" ? "reply" : "mail"; return { k: s, text: part === "reply" ? TX("reply.only_reply") : TX("reply.only_mail"), fn: () => sendAct({ part }) }; }),
+        fix: raCanFix(item) ? () => raFixOpen(item) : null,
+        drop: item.can.drop ? () => raAct(item, "drop").then(ok => ok && opts.after && opts.after("drop")) : null,
+        skip: item.can.skip ? () => raAct(item, "skip").then(ok => ok && opts.after && opts.after("drop")) : null };
+    })(),
   });
   raReg(ref, { node, opts });
   return node;

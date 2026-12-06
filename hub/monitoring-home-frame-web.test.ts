@@ -46,11 +46,9 @@ async function boot(width: number): Promise<View> {
 	await run(v, `if (dotzTheme.get() === "dark") dotzTheme.toggle()`);
 	return v;
 }
-async function chatBoxes(v: View) {
-	await run(v, `go("chat")`);
-	await waitFor(v, `current === "chat" && !monCtx && document.querySelector("#chat-convo")`);
-	await still(v);
-	return { list: await box(v, "#chat-convo"), main: await box(v, "#v-chat .chatbox") };
+async function monBoxes(v: View) {
+	await home(v);
+	return { list: await box(v, "#v-monitoring > .cv-side"), main: await box(v, "#v-monitoring > .chatbox") };
 }
 const sameList = (a: Box, b: Box) => expect({ x: a.x, w: a.w }).toEqual({ x: b.x, w: b.w });
 const sameMain = (a: Box, b: Box) => expect({ x: a.x, r: a.r }).toEqual({ x: b.x, r: b.r });
@@ -61,77 +59,75 @@ const home = async (v: View) => {
 };
 
 describe.each([1280, 1920])("모니터링 at %d", width => {
-	test("the home: the item list at the chat list's box, 답장 대기 at the chat content box", async () => {
+	test("the home: the item list and 답장 대기 align cleanly inside the monitoring frame", async () => {
 		const v = await boot(width);
-		const chat = await chatBoxes(v);
-		await home(v);
-		sameList(await box(v, "#v-monitoring > .cv-side"), chat.list);
-		sameMain(await box(v, "#v-monitoring > .chatbox"), chat.main);
+		const frame = await monBoxes(v);
+		expect(frame.list.w).toBeGreaterThanOrEqual(276);
+		expect(frame.main.x).toBeGreaterThan(frame.list.r);
+		expect(frame.main.r).toBeLessThanOrEqual(width);
 		expect(await ev<boolean>(v, `location.hash === "#monitoring"`)).toBe(true);
 	}, 40_000);
 
 	test("a queue row opens its card in the right column, and back returns to the queue with the row marked", async () => {
 		const v = await boot(width);
-		const chat = await chatBoxes(v);
-		await home(v);
+		const frame = await monBoxes(v);
 		await run(v, `document.querySelector('.rq-r[data-qr] .tx').click()`);
 		await waitFor(v, `RQ.sheet && RQ.sheet.pane && document.querySelector(".rq-pane .ra-card")`);
 		await still(v);
-		sameList(await box(v, "#v-monitoring > .cv-side"), chat.list);
-		sameMain(await box(v, ".rq-pane"), chat.main);
+		sameList(await box(v, "#v-monitoring > .cv-side"), frame.list);
+		sameMain(await box(v, ".rq-pane"), frame.main);
 		expect(await ev<number>(v, `document.querySelectorAll(".fs-bd .ra-card, .fs-card .ra-card").length`)).toBe(0);
 		await run(v, `document.querySelector("#back").click()`);
 		await waitFor(v, `!RQ.sheet && !document.querySelector(".rq-pane") && document.querySelector(".rq-r.on")`);
-		sameMain(await box(v, "#v-monitoring > .chatbox"), chat.main);
+		sameMain(await box(v, "#v-monitoring > .chatbox"), frame.main);
 	}, 40_000);
 
 	test("a watch feed and a watch log stand in the same content box", async () => {
 		const v = await boot(width);
-		const chat = await chatBoxes(v);
-		await home(v);
+		const frame = await monBoxes(v);
 		const keys = await ev<string[]>(v, `monItems().filter(i => !i.rq && !i.app).map(i => i.key)`);
 		expect(keys.length).toBeGreaterThan(1);
 		for (const k of keys) {
 			await run(v, `go("monitoring", ${JSON.stringify(k)})`);
 			await waitFor(v, `current === "monitoring" && MON.sel === ${JSON.stringify(k)} && !MON.list && document.querySelector("#mon-head > *")`);
 			await still(v);
-			sameList(await box(v, "#v-monitoring > .cv-side"), chat.list);
-			sameMain(await box(v, "#v-monitoring > .chatbox"), chat.main);
+			sameList(await box(v, "#v-monitoring > .cv-side"), frame.list);
+			sameMain(await box(v, "#v-monitoring > .chatbox"), frame.main);
 		}
 	}, 40_000);
 
-	test("an app's settings open in the right column beside the app's panel", async () => {
+	test("an app's settings open in the right column beside #mon-side", async () => {
 		const v = await boot(width);
-		const chat = await chatBoxes(v);
+		const homeBox = await monBoxes(v);
 		await run(v, `go("monitoring", "i:kakao")`);
-		await waitFor(v, `!$("#kk").hidden && KK.loaded && document.querySelector("#kk-rooms .kk-row")`);
+		await waitFor(v, `!$("#kk").hidden && KK.loaded && document.querySelector('#mon-side .mon-acc-body[data-acc="i:kakao"] .mon-acc-item')`);
 		await still(v);
-		const panel = await box(v, "#kk-rooms");
+		const panel = await box(v, "#mon-side");
 		await run(v, `asScreen("kakao")`);
 		await waitFor(v, `document.querySelector("#as-pane .as-card #app-sw")`);
 		await still(v);
-		sameList(await box(v, "#kk-rooms"), chat.list);
-		expect((await box(v, "#kk-rooms")).x).toBe(panel.x);
-		sameMain(await box(v, "#as-pane .as-card"), chat.main);
+		sameList(await box(v, "#mon-side"), homeBox.list);
+		expect((await box(v, "#mon-side")).x).toBe(panel.x);
+		sameMain(await box(v, "#as-pane .as-card"), homeBox.main);
 		expect(await ev<boolean>(v, `!document.querySelector(".fs-bd")`)).toBe(true);
 		await run(v, `document.querySelector("#back").click()`);
 		await waitFor(v, `!document.querySelector("#as-pane .as-card") && current === "monitoring" && !MON.list`);
 	}, 40_000);
 
-	test("an open web app: the list at the chat list's box, the app at the chat content box", async () => {
+	test("an open web app: the list and the app stay in the same monitoring frame", async () => {
 		webApps = true;
 		try {
 			const v = await boot(width);
-			const chat = await chatBoxes(v);
+			const frame = await monBoxes(v);
 			await run(v, `go("monitoring", "x:memo")`);
 			await waitFor(v, `current === "monitoring" && MON.sel === "x:memo" && document.querySelector("#mon-app .apps-frame") && $("#mon-app").offsetWidth > 0`);
 			await still(v);
-			sameList(await box(v, "#v-monitoring > .cv-side"), chat.list);
-			sameMain(await box(v, "#mon-app"), chat.main);
+			sameList(await box(v, "#v-monitoring > .cv-side"), frame.list);
+			sameMain(await box(v, "#mon-app"), frame.main);
 			expect(await ev<number>(v, `document.querySelectorAll('#mon-side .cv-row[data-k^="x:"]').length`)).toBe(2);
 			await run(v, `document.querySelector('#mon-side .cv-row[data-k="x:todo"]').click()`);
 			await waitFor(v, `MON.sel === "x:todo" && document.querySelector("#mon-app .apps-n").textContent === "할 일"`);
-			sameMain(await box(v, "#mon-app"), chat.main);
+			sameMain(await box(v, "#mon-app"), frame.main);
 		} finally { webApps = false; }
 	}, 40_000);
 });

@@ -52,7 +52,8 @@ const attnLabel = k => ({ ask: TX("common.needs_reply"), limit: TX("common.statu
 // 세션; its question, rate limit and finished turn keep their own marks (home, 세션, toasts) and never hold this badge.
 const chatUnreadCount = (targets, unreadOf) => targets.filter(t => unreadOf(t) > 0).length;
 function paintAttn() {
-  const n = S ? chatUnreadCount([MAIN, "worklog", ...projTargets()], t => ts(t).unread) : 0, b = $("#nav-att");
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const n = !hu && S ? chatUnreadCount([MAIN, "worklog", ...projTargets()], t => ts(t).unread) : 0, b = $("#nav-att");
   const say = n ? TX("home.attn.unread_chats", { n }) : "", rise = n && b.hidden && b.dataset.seen;
   b.hidden = !n; b.title = say;
   if (n) rollCount(b, n > 99 ? "99+" : String(n)); else b.textContent = "";   // the digit that changed rolls; a hidden badge forgets, so it appears whole
@@ -83,7 +84,7 @@ let monAttnT = 0;
 const monAttnSoon = () => { if (!monAttnT) monAttnT = setTimeout(() => { monAttnT = 0; paintMonAttn(); }, 0); };
 // 모니터링 has news when nothing waits but something new came in there: an unread watch report, or an app with unread items (its row's badge).
 // The tab then carries the small dot, like the other tabs; reading them there clears it.
-const monNews = () => NT.items.some(n => n.kind === "watch" && n.cls !== "log" && !n.read && !n.dismissed) || INTG.items.some(it => ((it.needs || {}).unread | 0) > 0);
+const monNews = () => !(typeof hideUnreadOn === "function" && hideUnreadOn()) && (NT.items.some(n => n.kind === "watch" && n.cls !== "log" && !n.read && !n.dismissed) || INTG.items.some(it => ((it.needs || {}).unread | 0) > 0));
 function paintMonAttn() {
   const b = $("#nav-mon");
   if (!b) return;

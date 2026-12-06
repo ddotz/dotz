@@ -87,12 +87,27 @@ function mbApply(t, a) {
   const m = MAILS.get(t);
   if (!m) return () => {};
   const unread = ts(t).unread, conv = CONV.get(t), f = MB_FIELD[a];
-  if (a === "trash") { mailDrop(t); convDrop(t); MBOX.sel.delete(t); return () => { ts(t).unread = unread; mailPut(t, m); if (conv) convLastSet(t, conv); }; }
+  const adj = (k, d) => { if (!pqPc(t) && typeof cvpAdjustMailFilter === "function") cvpAdjustMailFilter(k, d); };
+  if (a === "trash") {
+    const wasUn = !m.archived && mailUnread(t, m), wasOw = !m.archived && mailOwed(m), wasArc = !!m.archived, wasSent = m.dir === "out";
+    mailDrop(t); convDrop(t); MBOX.sel.delete(t);
+    if (wasUn) adj("unread", -1); if (wasOw) adj("owed", -1); if (wasArc) adj("archived", -1); if (wasSent) adj("sent", -1);
+    return () => { ts(t).unread = unread; mailPut(t, m); if (conv) convLastSet(t, conv); if (wasUn) adj("unread", 1); if (wasOw) adj("owed", 1); if (wasArc) adj("archived", 1); if (wasSent) adj("sent", 1); };
+  }
   if (!f) return () => {};
-  const was = m[f];
+  const was = m[f], wasUn = !m.archived && mailUnread(t, m), wasOw = !m.archived && mailOwed(m), wasArc = !!m.archived;
   m[f] = a === "read" || a === "archive";
   if (a === "read") ts(t).unread = 0;
-  return () => { m[f] = was; if (f === "read") ts(t).unread = unread; };
+  const nowUn = !m.archived && mailUnread(t, m), nowOw = !m.archived && mailOwed(m), nowArc = !!m.archived;
+  if (wasUn !== nowUn) adj("unread", nowUn ? 1 : -1);
+  if (wasOw !== nowOw) adj("owed", nowOw ? 1 : -1);
+  if (wasArc !== nowArc) adj("archived", nowArc ? 1 : -1);
+  return () => {
+    m[f] = was; if (f === "read") ts(t).unread = unread;
+    if (wasUn !== nowUn) adj("unread", wasUn ? 1 : -1);
+    if (wasOw !== nowOw) adj("owed", wasOw ? 1 : -1);
+    if (wasArc !== nowArc) adj("archived", wasArc ? 1 : -1);
+  };
 }
 const MB_DONE = { read: n => (n > 1 ? TX("mail.done_n.read", { n }) : TX("mail.done.read")), unread: n => (n > 1 ? TX("mail.done_n.unread", { n }) : TX("mail.done.unread")), archive: n => (n > 1 ? TX("mail.done_n.archive", { n }) : TX("mail.done.archive")), unarchive: n => (n > 1 ? TX("mail.done_n.unarchive", { n }) : TX("mail.done.unarchive")), trash: n => (n > 1 ? TX("mail.done_n.trash", { n }) : TX("mail.done.trash")) };
 const MB_BACK = { archive: "unarchive", unarchive: "archive", read: "unread", unread: "read" };
@@ -239,7 +254,12 @@ async function mbFyi(keys, on = true, btn = null) {
   if (on && keys.length > MB_FYI_ASK && !await ask(TX("mail.fyi.title"), TX("mail.fyi.ask_n", { n: keys.length }), TX("mail.fyi.go_n", { n: keys.length }))) return [];
   const was = new Map(keys.map(t => { const m = MAILS.get(t); return [t, { reply: m.reply, unreplied: m.unreplied }]; })), byPc = new Map(), mark = { reply: on ? "fyi" : "needs", unreplied: !on }, keep = mailFilterOf()[2];
   // A row that leaves this list stays until the hub said yes; the others change at once.
-  const wait = new Set(keys.filter(t => !keep({ ...MAILS.get(t), ...mark }, t))), put = t => { mailMark(t, mark); MBOX.sel.delete(t); };
+  const wait = new Set(keys.filter(t => !keep({ ...MAILS.get(t), ...mark }, t))), put = t => {
+    const m = MAILS.get(t), wasOwed = m && !m.archived && mailOwed(m);
+    mailMark(t, mark); MBOX.sel.delete(t);
+    const nowOwed = m && !m.archived && mailOwed(m);
+    if (!pqPc(t) && wasOwed !== nowOwed && typeof cvpAdjustMailFilter === "function") cvpAdjustMailFilter("owed", nowOwed ? 1 : -1);
+  };
   for (const t of keys) {
     if (!wait.has(t)) put(t);
     const pc = pqPc(t), k = pc ? pc.url : "";
@@ -252,11 +272,16 @@ async function mbFyi(keys, on = true, btn = null) {
     const body = { keys: g.keys.map(mbKey), on };
     try {
       const r = await (g.pc ? api(pqProxy(g.pc, "/api/peer/act"), "POST", { action: "fyi", args: body }) : api("/api/mail/fyi", "POST", body));
-      for (const x of r.results) if (!x.ok) bad.add(`mail:${x.key}`);
+      for (const x of r.results) if (!x.ok) bad.add(String(x.key).startsWith("mail:") ? x.key : `mail:${x.key}`);
     } catch (e) { g.keys.forEach(t => bad.add(t)); return e.message; }
   }));
   unwait();
-  for (const t of bad) if (!wait.has(t) && MAILS.has(t)) mailMark(t, was.get(t));
+  for (const t of bad) if (!wait.has(t) && MAILS.has(t)) {
+    const m = MAILS.get(t), curOwed = m && !m.archived && mailOwed(m);
+    mailMark(t, was.get(t));
+    const backOwed = m && !m.archived && mailOwed(m);
+    if (!pqPc(t) && curOwed !== backOwed && typeof cvpAdjustMailFilter === "function") cvpAdjustMailFilter("owed", backOwed ? 1 : -1);
+  }
   const done = keys.filter(t => !bad.has(t));
   for (const t of done) if (wait.has(t) && MAILS.has(t)) put(t);
   const leaving = mbRowsOut(done.filter(t => wait.has(t)));
@@ -370,8 +395,9 @@ function mbDrawn(scope) {
 // A mail row's node is kept while everything the row shows is the same (its signature): the mail card, its conversation, the unread count, the tick,
 // an open decision, the opened original, the summary line and the time text. Only rows drawn by the last repaint are kept (mbRowsPrune).
 function mbRow(t, label) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   const m = MAILS.get(t), last = CONV.get(t), when = (m ? mailRowWhen : rcWhen)(last ? last.ts : m && m.at);
-  const sig = JSON.stringify([label, m, last, ts(t).unread, MBOX.sel.has(t), ntHasDecision(t), MR_OG.has(t), m ? mailBrief(m, t) : "", when, mxSig(t)]), hit = MBOX.rows.get(t);
+  const sig = JSON.stringify([hu, label, m, last, ts(t).unread, MBOX.sel.has(t), ntHasDecision(t), MR_OG.has(t), m ? mailBrief(m, t) : "", when, mxSig(t)]), hit = MBOX.rows.get(t);
   MBOX.pass.add(t);
   if (hit && hit.sig === sig) return hit.node;
   const node = monConvNode(t, label);
@@ -464,6 +490,7 @@ function mbChips(files, onRemove, busyNames = []) {
     el("button", { class: "mbox-cx", type: "button", "aria-label": TX("decision.remove_named", { name: f.name }), onclick: () => onRemove(i) }, icon("close")))),
     ...busyNames.map(n => el("span", { class: "mbox-chip wait", title: n }, icon("clip"), el("span", { class: "mbox-cn", text: n }), el("span", { class: "mbox-cs", text: TX("decision.file.uploading") }))));
 }
+const mbPeerOf = t => (t && pqPc(t)) || (typeof MX !== "undefined" && (MX.pc || (MX.it && MX.it.pc))) || null;
 // A form state {to, cc, subject, body, files, up:[names being uploaded]} painted into `host`; the fields write straight into the state, so a repaint keeps them.
 function mbForm(st, host, o) {
   const field = (k, label, ph, extra = {}) => el("label", { class: `mbox-f mbox-f-${k}` }, el("span", { class: "mbox-fk", text: label }),
@@ -473,9 +500,14 @@ function mbForm(st, host, o) {
   const files = el("div", { class: "mbox-fw" });
   const paintFiles = () => clear(files).append(mbChips(st.files, i => { st.files.splice(i, 1); paintFiles(); }, st.up));
   const add = async list => {
+    const pc = st.pc || mbPeerOf(st.target);
     for (const f of list) {
       st.up.push(f.name); paintFiles();
-      try { const u = await uploadFile(await upNamed(f)); st.files.push({ name: u.name, ...(u.original ? { original: u.original } : {}), path: u.path, size: u.size, type: u.type }); }
+      try {
+        const named = await upNamed(f);
+        const u = pc && typeof pqUpload === "function" ? (await pqUpload(pc, [{ raw: named, name: named.name, type: named.type }]))[0] : await uploadFile(named);
+        st.files.push({ name: u.name, ...(u.original ? { original: u.original } : {}), path: u.path, size: u.size, type: u.type });
+      }
       catch (e) { toast(e.message || TX("mail.upload_failed"), true); }
       st.up.splice(st.up.indexOf(f.name), 1); paintFiles();
     }
@@ -521,7 +553,7 @@ async function mbSave(st, extra, btn) {
     try { r = await api("/api/mail/compose", "POST", mbPayload(st, extra)); }
     catch (e) { toast(e && /^HTTP 404/.test(e.message) ? TX("mail.err.compose_unsupported") : (e && e.message) || TX("mail.draft_failed"), true); }
   });
-  if (r) { toast(TX("mail.draft_made")); loadNotices(); }
+  if (r) { toast(TX("mail.draft_made")); const pc = st.pc || mbPeerOf(extra.reply_to ? `mail:${extra.reply_to}` : st.target); if (pc && typeof pqLoad === "function") pqLoad(); else loadNotices(); }
   return r;
 }
 // The floating sheet: docked at the bottom right of a wide screen (minimize / close), the whole screen on a phone. Closing a sheet with text asks first.
@@ -538,7 +570,7 @@ function mbFold(node, min) {
 }
 function mbCompose(init = {}) {
   if (MBOX.cs && MBOX.cs.node.isConnected) { mbFold(MBOX.cs.node, false); MBOX.cs.node.querySelector(".mbox-in").focus(); return; }
-  const st = { to: "", cc: "", subject: "", body: "", files: [], up: [], showCc: false, ...init };
+  const st = { to: "", cc: "", subject: "", body: "", files: [], up: [], showCc: false, pc: mbPeerOf(), ...init };
   const host = el("div", { class: "mbox-sb" });
   const form = mbForm(st, host, { rows: "10" });
   const node = el("div", { class: "mbox-sheet", role: "dialog", "aria-label": TX("mail.new_mail") });
@@ -562,7 +594,7 @@ function mbCompose(init = {}) {
   MBOX.cs = { node, st };
   node.querySelector(".mbox-in").focus();
 }
-const mbKeepFields = st => ({ to: st.to, cc: st.cc, subject: st.subject, body: st.body, files: st.files, showCc: !!st.showCc });
+const mbKeepFields = st => ({ to: st.to, cc: st.cc, subject: st.subject, body: st.body, files: st.files, showCc: !!st.showCc, ...(st.pc ? { pc: st.pc } : {}) });
 const mbKeepCs = () => (MBOX.cs && !mbEmpty(MBOX.cs.st) ? { ...mbKeepFields(MBOX.cs.st), min: MBOX.cs.node.classList.contains("min") } : null);
 const mbKeepBox = b => (b.open && b.st && (b.st.body.trim() || b.st.files.length) ? { mode: b.mode, ...mbKeepFields(b.st) } : null);
 {
@@ -611,7 +643,7 @@ function mbOpenReply(t, mode) {
   const b = mbBox(t), m = MAILS.get(t) || {};
   const keep = b.st ? { body: b.st.body, files: b.st.files } : { body: "", files: [] }, opening = !b.open;
   b.open = true; b.mode = mode;
-  b.st = { ...mbDefaults(t, mode), showCc: mode === "all", up: [], ...keep };
+  b.st = { ...mbDefaults(t, mode), showCc: mode === "all", up: [], target: t, pc: mbPeerOf(t), ...keep };
   if (mode === "forward" && !b.st.body) b.st.body = `\n\n${TX("mail.fwd.head", { from: m.from || "", subject: m.subject || "" })}\n\n${mbQuoteText(t)}`;
   mbReplyPaint(true);
   if (opening && typeof tl !== "undefined" && tl) motionIn(tl.querySelector(":scope > .mbox-reply"));   // the reply box opens; a change of mode inside it moves nothing

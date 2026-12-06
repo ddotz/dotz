@@ -26,10 +26,10 @@
 .mbox-bar.on { gap: var(--sp-1); }
 .mbox-bar.on .mbox-n { margin-right: var(--sp-1); color: var(--fg); font-weight: 600; }
 .mbox-bar.on .mbox-b { padding: 0 var(--sp-2); }
-.mbox-b { display: inline-flex; align-items: center; gap: var(--sp-15); height: 32px; padding: 0 var(--sp-3); border: 0; border-radius: var(--r-ctl); background: var(--layer); color: var(--fg); font: inherit; font-size: 13px; line-height: 20px; font-weight: 600; cursor: pointer; white-space: nowrap; }
-@media (hover: hover) { .mbox-b:hover:not(:disabled, .off) { background: var(--hover); } }
+.mbox-b { display: inline-flex; align-items: center; gap: var(--sp-15); height: 32px; padding: 0 var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg); font: inherit; font-size: 13px; line-height: 20px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+@media (hover: hover) { .mbox-b:hover:not(:disabled, .off) { border-color: var(--line-2); background: var(--card-hover); } }
 .mbox-b:disabled { opacity: .6; color: var(--accent); cursor: progress; }
-.mbox-b.off { opacity: .5; background: none; color: var(--fg-3); cursor: default; }
+.mbox-b.off { opacity: .5; border-color: transparent; background: none; color: var(--fg-3); cursor: default; }
 .mbox-b .ic { width: 16px; height: 16px; }
 .mbox-b.danger { color: var(--err); }   /* 삭제 keeps the destructive tone of the menus (.mi.danger) */
 .mbox-b.mbox-x { width: 32px; padding: 0; justify-content: center; margin-right: var(--sp-1); }
@@ -89,8 +89,9 @@
 .mbox-fab-gap { flex: none; height: calc(var(--sp-12) + var(--sp-8)); }   /* the button's 56px and its 24px from the edge */
 .mbox-fab:hover { filter: brightness(1.06); }
 .mbox-fab .ic { width: 20px; height: 20px; }
-/* A phone keeps the button above the compact tab bar (web/css/01-tokens.css .side: a 46px row), not on top of its tabs. */
-@media (max-width: 639px) { .mbox-fab-gap { height: calc(var(--sp-12) + var(--sp-12) + var(--sp-8) + env(safe-area-inset-bottom)); } .mbox-fab { right: 16px; bottom: calc(72px + env(safe-area-inset-bottom)); width: 56px; height: 56px; padding: 0; } .mbox-fab-t { display: none; } }
+/* A phone and tablet up to 1023px keep the floating compose button clear of the bottom tab bar (22-shell.css); wide pill text stays visible from 640px. */
+@media (max-width: 1023px) { .mbox-fab-gap { height: calc(var(--sp-12) + var(--sp-12) + var(--sp-8) + env(safe-area-inset-bottom)); } .mbox-fab { bottom: calc(72px + env(safe-area-inset-bottom)); } }
+@media (max-width: 639px) { .mbox-fab { right: 16px; width: 56px; height: 56px; padding: 0; } .mbox-fab-t { display: none; } }
 
 /* 메일 쓰기 is a centered sheet on a wide screen (ui-spec 시트·대화창: 560px, 20px corners, --pop, --float), a full screen on a phone (editing); minimized it docks as a bar at the bottom right */
 .mbox-sheet { position: fixed; z-index: 60; inset: 0; margin: auto; display: flex; flex-direction: column; width: min(560px, calc(100% - 48px)); height: fit-content; max-height: min(86dvh, 820px); border-radius: 20px; background: var(--pop); color: var(--fg); box-shadow: var(--float); overflow: hidden; }
@@ -166,7 +167,7 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
   .mr-chk, .mbox-all { width: 18px; height: 18px; }
   #back, #as-bar, #as-more-bar { width: 32px; height: 32px; }
   .mbox-bar, .mbox-bar.on { gap: var(--sp-05); height: 44px; padding: 0 0 0 calc(var(--sp-2) + var(--sp-05)); }
-  .mbox-bar.on .mbox-b { position: relative; width: 36px; height: 44px; padding: 0; justify-content: center; border-radius: 18px; background: none; }
+  .mbox-bar.on .mbox-b { position: relative; width: 36px; height: 44px; padding: 0; justify-content: center; border: 0; border-radius: 18px; background: none; }
   .mbox-bar.on .mbox-b::after { content: ""; position: absolute; inset: 0 calc(var(--sp-1) * -1); }   /* six or seven icons share a 360px line: each draws 36px wide and is pressed over 44 */
   .mbox-bar.on .mbox-b .ic { width: 20px; height: 20px; }
   .mbox-bar.on .mbox-bt { display: none; }
@@ -196,10 +197,10 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
 #mon-tl > .mr .rc-hd .ib { width: 28px; height: 28px; margin: -3px calc(var(--sp-1) * -1); /* nudge: 28px button inside a 22px text line */ color: var(--fg-3); }
 #mon-tl > .mr .rc-hd .ib .ic { width: 16px; height: 16px; }
 @media (hover: hover) { #mon-tl > .mr .rc-hd .ib:hover { background: var(--active); color: var(--fg); } }
+@media (max-width: 639px) { #mon-tl > .mr .rc-hd .mr-draft { display: none; } }
 @media (pointer: coarse), (max-width: 639px) {
-  #mon-tl > .mr .rc-hd .mr-draft { display: none; }
   #mon-tl > .mr .rc-hd .ib { margin-inline: 0; }
-  #mon-tl > .mr .rc-hd .mr-mv + .ib { margin-left: calc(var(--sp-2) + var(--sp-05)); }
+  #mon-tl > .mr .rc-hd :is(.mr-draft, .mr-mv) + .ib { margin-left: calc(var(--sp-2) + var(--sp-05)); }
 }
 #mon-tl > .mr > .rc-title { flex: 1 1 0; min-width: 0; font-size: 15px; line-height: 22px; }
 #mon-tl > .mr > .mr-reply { flex: none; }
@@ -208,16 +209,25 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
 #mon-tl > .mr > .mr-pts li::before { content: none; }
 #mon-tl > .mr > .mr-pts li + li::before { content: " · "; position: static; width: auto; height: auto; background: none; color: var(--fg-3); }
 #mon-tl > .mr > :is(.mr-to, .mr-todo) { display: none; }
-@media (min-width: 1100px) {
-  /* the list uses the whole content area right of the app list (owner 2026-11-03, like KakaoTalk or Instagram): the folder chips, the 메일 N개 row and the rows
-     start at one left line (the row's 16px, the select-all box on the row checkbox's x) and the extra width goes to the subject and the preview */
+@media (min-width: 640px) and (max-width: 899px) {
+  /* Fold unfolded portrait / tablet width: sender, badges, time & actions on row 1; subject + inline summary side by side on row 2 */
+  .mbox-bar { padding-left: calc(var(--sp-2) + var(--sp-05)); }
+  #mon-tl > .bm.rc.mr { padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-4); column-gap: var(--sp-2); row-gap: var(--sp-1); }
+  #mon-tl > .mr > .rc-hd { gap: var(--sp-2); }
+  #mon-tl > .mr .rc-hd > .mr-lead { margin-left: calc((var(--sp-2) + var(--sp-05)) * -1); }
+  #mon-tl > .mr > .rc-title:has(~ .mr-sum) { flex: 0 1 auto; max-width: 66%; }
+  #mon-tl > .mr > .mr-sum { flex: 1 1 0; min-width: 0; color: var(--fg-3); }
+  #mon-tl > .mr > .mr-sum::before { content: "- "; }
+}
+@media (min-width: 900px) {
+  /* Fold landscape & desktop: one compact horizontal row with full column alignment */
   .mbox-bar { padding-left: calc(var(--sp-2) + var(--sp-05)); }
   #mon-tl > .bm.rc.mr { flex-wrap: nowrap; column-gap: var(--sp-2); height: 48px; padding: 0 var(--sp-3) 0 var(--sp-4); }
   #mon-tl > .mr > .rc-hd { display: contents; }
   #mon-tl > .mr .rc-hd > * { order: 2; }
   #mon-tl > .mr .rc-hd > .mr-lead { order: 0; margin: 0 0 0 calc((var(--sp-2) + var(--sp-05)) * -1); }
   #mon-tl > .mr .rc-hd > .mr-lead::after { left: calc(var(--sp-15) * -1); top: calc(var(--sp-15) * -1); width: 48px; height: 48px; }
-  #mon-tl > .mr .rc-hd > .rc-src { order: 1; flex: 0 0 168px; }
+  #mon-tl > .mr .rc-hd > .rc-src { order: 1; flex: 0 0 144px; }
   #mon-tl > .mr > .rc-title { order: 3; flex: 0 1 auto; max-width: 50%; }
   #mon-tl > .mr > .mr-reply { order: 4; }
   #mon-tl > .mr > .mr-sum { order: 5; flex: 1 1 0; min-width: 0; color: var(--fg-3); }
@@ -227,3 +237,11 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
   #mon-tl > .mr .rc-hd > .mr-draft { order: 8; }
   #mon-tl > .mr .rc-hd > .mr-more { order: 9; }
 }
+@media (min-width: 1100px) { #mon-tl > .mr .rc-hd > .rc-src { flex-basis: 168px; } }
+
+.mr-search { display: flex; align-items: center; gap: var(--sp-2); padding: 0 var(--sp-3); height: var(--field-h); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg-3); }
+.mr-search .ic { width: 16px; height: 16px; flex: none; }
+.mr-search-in { flex: 1; min-width: 0; height: 100%; padding: 0; background: transparent; color: var(--fg); }
+.mr-search-in:focus { box-shadow: none; }
+.mr-search:focus-within { border-color: var(--accent); box-shadow: var(--ff-ring); }
+.mr-search-x { flex: none; width: 24px; height: 24px; color: var(--fg-3); }

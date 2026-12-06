@@ -62,6 +62,16 @@
 .mon-continue { flex: none; }
 .mon-continue.btn.tonal { background: var(--card); }
 @media (hover: hover) { .mon-continue.btn.tonal:hover { background: var(--hover); } }
+.mon-chat-top .mon-actions .btn,
+#mon-tl > .mon-topcard .mon-actions .btn,
+#mon-head .mon-hdacts .btn.tonal,
+.mon-chat-top .mon-banner .btn.tonal { border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+@media (hover: hover) {
+  .mon-chat-top .mon-actions .btn:hover,
+  #mon-tl > .mon-topcard .mon-actions .btn:hover,
+  #mon-head .mon-hdacts .btn.tonal:hover,
+  .mon-chat-top .mon-banner .btn.tonal:hover { border-color: var(--line-2); background: var(--card-hover); opacity: 1; }
+}
 
 
 /* ---------- the monitoring list: the prototype's sections and rows (site/prototype/s-work.js #monitoring, proto.css .sec/.list/.li) ----------
@@ -75,6 +85,8 @@
 :is(#mon-side, #chat-convo.mon-side) .mon-sec:first-child { margin-top: 0; }
 :is(#mon-side, #chat-convo.mon-side) .mon-grp { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); overflow: hidden; }
 :is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row { align-items: center; min-height: 48px; padding: var(--sp-2) var(--sp-4); gap: var(--sp-3); border-radius: 0; }
+:is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row:first-child { border-top-left-radius: var(--r-card); border-top-right-radius: var(--r-card); }
+:is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row:last-child { border-bottom-left-radius: var(--r-card); border-bottom-right-radius: var(--r-card); }
 /* the rule between rows is an inset line, not a border: a row is as tall first in its card as anywhere below it */
 :is(#mon-side, #chat-convo.mon-side) .mon-grp > .cv-row + .cv-row { margin-top: 0; border-top: 0; box-shadow: inset 0 1px 0 var(--line); }
 @media (hover: hover) { :is(#mon-side, #chat-convo.mon-side) .cv-row:hover { background: var(--card-hover); } }
@@ -107,33 +119,26 @@
   #v-monitoring > .as-pane > .as-card { --ff-fill: var(--layer); display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; border-radius: var(--r-card); background: var(--card); }
   #v-monitoring > .as-pane > .as-card:focus { outline: 0; }
   #v-monitoring > .as-pane .app-sw { max-width: none; }
-  /* the mail app's 메일함 설정 and 메일함 추가 keep the panel at the left and open in the right column (30-mailboxes.js keeps .mx-scr, not .app-two, there) */
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing):not(:has(> .kk.chat-open:not([hidden]))) { max-width: none; grid-template-columns: var(--frame-list-w) minmax(0, 1fr); }
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing) > * { grid-column: 2; }
-  #v-monitoring.mx-on.mx-scr:not(.cv-listing) > #mx-pane { grid-column: 1; grid-row: 1 / -1; display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; margin-bottom: var(--sp-4); padding: 0; overflow: hidden auto; scrollbar-width: none; }
+  /* Unified desktop sidebar: #mon-side stays visible in column 1 across all Monitoring views; #mx-pane and populated #kk-rooms/#cm-rooms are hidden here (their sub-items render in #mon-side accordions), while empty-state cards (#kk-empty/#cm-empty/#dm-empty) render cleanly in column 2.
+     #v-chat.app-two keeps .app-side (#chat-convo) for an open mail conversation. */
+  #v-monitoring > #mx-pane, #v-monitoring > .kk > .kk-rooms:not(:has(#kk-empty, #cm-empty, #dm-empty)) { display: none !important; }
+  #v-monitoring > .kk > .kk-rooms:has(#kk-empty, #cm-empty, #dm-empty) { grid-column: 2; grid-row: 4; align-self: start; min-height: 0; margin-bottom: var(--sp-4); }
+  #v-monitoring > .kk:has(> .kk-rooms :is(#kk-empty, #cm-empty, #dm-empty)) > .kk-chat { display: none; }
   #v-monitoring.mx-on.mx-scr .mxs { max-width: none; margin: 0; }
   #v-chat > .mon-chat-top { grid-row: 3; }
-  /* The app frame (owner 2026-11-11): an app's own panel at the left edge, its content beside it - the way 채팅 stands. The view takes .app-two, its panel is the child with
-     .app-side (column 1, the whole height), and every other child is the main slot (column 2), so what opens in the main slot (a list, then one mail) changes nothing else.
-     The mail app uses it on #v-monitoring (the list) and on #v-chat (the open mail, whose side column is the same panel: mxTwo in 30-mailboxes.js). */
-  #v-monitoring.app-two, #v-chat.app-two { --app-side: var(--frame-list-w); }   /* the sizes of 채팅 and 프로젝트: 01-tokens.css --frame-list-w, --frame-gap */
+  #v-monitoring.app-two, #v-chat.app-two { --app-side: var(--frame-list-w); }
   #v-chat.app-two { --cv-w: var(--app-side); }
-  #v-monitoring.app-two:not(.cv-listing):not(:has(> .kk.chat-open:not([hidden]))) { max-width: none; margin: 0; column-gap: var(--frame-gap); grid-template-columns: var(--app-side) minmax(0, 1fr); }
-  #v-monitoring.app-two:not(.cv-listing) > * { grid-column: 2; }
-  :is(#v-monitoring, #v-chat).app-two > .app-side { grid-column: 1; grid-row: 1 / -1; display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; margin-bottom: var(--sp-4); padding: 0; border-radius: 0; background: none; overflow: hidden auto; scrollbar-width: none; }
+  #v-chat.app-two > .app-side { grid-column: 1; grid-row: 1 / -1; display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; margin-bottom: var(--sp-4); padding: 0; border-radius: 0; background: none; overflow: hidden auto; scrollbar-width: none; }
   body:has(:is(#v-monitoring, #v-chat).app-two:not([hidden])) { --mbox-r: var(--edge); }   /* the page runs to the right edge beside the panel: 20-mail-box.css --mbox-r */
-  /* KakaoTalk and the comment apps (30-kakao.js, 30-monitoring-comments.js) use the same frame: .kk is only their wrapper, so its rooms (or posts, or Instagram's DMs) are the
-     panel and its chat is the main slot. Nothing open: the head card (#mon-head) over one quiet line to pick one; a room open: the chat takes the whole slot, with its own head. */
-  #v-monitoring.app-two.kk-on:not(.cv-listing):has(> .kk:not([hidden])) { max-width: none; margin: 0; column-gap: var(--frame-gap); grid-template-columns: var(--app-side) minmax(0, 1fr); }
-  #v-monitoring.app-two.kk-on > .kk:not([hidden]) { display: contents; }
-  #v-monitoring.app-two.kk-on > .kk > .kk-rooms { grid-column: 1; grid-row: 1 / -1; min-height: 0; margin-bottom: var(--sp-4); }
-  #v-monitoring.app-two.kk-on > .kk > .kk-chat { grid-column: 2; grid-row: 4; margin-bottom: var(--sp-4); }
-  #v-monitoring.app-two.kk-on > .kk.chat-open > .kk-chat { grid-row: 1 / -1; }
-  #v-monitoring.app-two.kk-on:has(> .kk.chat-open) > #mon-head { display: none; }
-  #v-monitoring.app-two.kk-on:not(.as-on) > .kk:not(.chat-open) > .kk-chat { display: flex; align-self: start; background: none; }
-  #v-monitoring.app-two.kk-on > .kk:not(.chat-open) > .kk-chat > :not(.kk-box) { display: none; }
-  #v-monitoring.app-two.kk-on > .kk:not(.chat-open) .kk-box { flex: none; min-height: 0; background: none; }
-  #v-monitoring.app-two.kk-on > .kk:not(.chat-open) .kk-in > .kk-note { color: var(--fg-3); }
+  /* KakaoTalk and comment apps keep column 2 for #kk-chat / #cm-chat while #mon-side stays in column 1 */
+  #v-monitoring.kk-on > .kk:not([hidden]) { display: contents; }
+  #v-monitoring.kk-on > .kk > .kk-chat { grid-column: 2; grid-row: 4; margin-bottom: var(--sp-4); }
+  #v-monitoring.kk-on > .kk.chat-open > .kk-chat { grid-row: 1 / -1; }
+  #v-monitoring.kk-on:has(> .kk.chat-open) > #mon-head { display: none; }
+  #v-monitoring.kk-on:not(.as-on) > .kk:not(.chat-open) > .kk-chat { display: flex; align-self: start; background: none; }
+  #v-monitoring.kk-on > .kk:not(.chat-open) > .kk-chat > :not(.kk-box) { display: none; }
+  #v-monitoring.kk-on > .kk:not(.chat-open) .kk-box { flex: none; min-height: 0; background: none; }
+  #v-monitoring.kk-on > .kk:not(.chat-open) .kk-in > .kk-note { color: var(--fg-3); }
 }
 /* over a monitor's conversation: the wait, a down banner, 지금 확인 and 소식 */
 #v-chat > .mon-chat-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); min-width: 0; padding: var(--sp-1) var(--sp-4) var(--sp-2); border-bottom: 1px solid var(--line); }
@@ -188,6 +193,7 @@
 .mon-l1 .nw-chg s { color: var(--fg-3); }
 .mon-l1 .nw-chg em { font-style: normal; font-weight: 600; color: var(--accent); }
 #mon-tl > .mon-chips { justify-content: flex-start; margin-top: var(--sp-2); }
+#mon-tl > .empty > .btn.tonal { border: 1px solid var(--line); background: var(--card); }
 /* the inner screens of 모니터링 on a phone (an app, a mail, a room) drop the usage ring from the app bar: the title keeps the room (31-conversations.js convChrome) */
 .appbar.mon-in .ustrip { display: none; }
 /* a phone inside a watch: the machine's name stands in the description line under the bar (monTopNodes), so the title does not carry it a second time */

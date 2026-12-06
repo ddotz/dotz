@@ -51,8 +51,18 @@
 .pr-row.pr-manage-btn { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); width: 100%; min-height: 40px; height: 40px; padding: 0 var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); color: var(--fg); font: 500 var(--fs-body)/var(--lh-body) var(--font); }
 @media (hover: hover) { .pr-row.pr-manage-btn:hover { background: var(--hover); } }
 .pr-mchev { flex: none; width: 16px; height: 16px; color: var(--fg-3); }
-.pr-line { display: flex; align-items: center; gap: var(--sp-1); }
+.pr-line { display: flex; align-items: center; gap: var(--sp-1); padding-right: var(--sp-3); }
 .pr-line > .pr-row { flex: 1; min-width: 0; }
+.pr-line:has(> .pr-row.on) { background: var(--row-sel); }
+.pr-line > .pr-row.on { background: transparent; }
+@media (hover: hover) {
+  .pr-line:has(> .pr-row:not(.on, .off):hover) { background: var(--hover); }
+  .pr-line > .pr-row:not(.on):hover { background: transparent; }
+}
+.pr-line:has(> .pr-row:not(.off):active) { background: var(--active); }
+.pr-line > .pr-row:active { background: transparent; }
+.pr-line > .btn.tonal:is(.pr-desk, .pr-forget) { margin-right: 0; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+@media (hover: hover) { .pr-line > .btn.tonal:is(.pr-desk, .pr-forget):hover { border-color: var(--line-2); background: var(--card-hover); } }
 .pr-line .chev { flex: none; align-self: center; color: var(--fg-3); }
 
 /* Desktop anchored popover below #brand (Stitch v2 #gateway-menu) */
@@ -63,6 +73,8 @@
 .anch .pr-row { min-height: 44px; padding: var(--sp-2); border-radius: var(--r-ctl); gap: var(--sp-2); }
 .anch .pr-t { font: 500 var(--fs-body)/var(--lh-body) var(--font); }
 .anch .pr-row.on .pr-t { font-weight: 600; }
+.anch .pr-line { padding-right: var(--sp-2); border-radius: var(--r-ctl); }
+.anch .pr-line > .btn.tonal:is(.pr-desk, .pr-forget) { margin-right: 0; }
 .anch .pr-sep { height: 1px; margin: var(--sp-1); background: var(--line); }
 .anch .pr-row.pr-manage { min-height: 36px; padding: var(--sp-15) var(--sp-2); border-radius: var(--r-ctl); color: var(--fg-2); }
 .anch .pr-row.pr-manage .pr-t { font-weight: 500; color: var(--fg-2); }

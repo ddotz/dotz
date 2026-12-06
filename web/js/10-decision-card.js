@@ -69,15 +69,10 @@ const isChoiceMsg = pc => pc.blocks.some(b => b.options.length > 1);
 const isHeadedChoice = pc => pc.blocks.some(b => b.headed && b.options.length > 1);
 const choiceAsks = (e, tone, pc) => tone === "ask" || isHeadedChoice(pc) || (e.kind === "out" && e.source === "gateway" && e.target === "alert" && isChoiceMsg(pc));
 const DC = { cur: null, picks: {}, step: {}, fold: {}, st: {}, edit: {}, fresh: "", note: {}, fv: {} };
-function dcUnfold(t) { DC.fold[t] = false; }
-function dcMarkSent(key, pick) { DC.picks[key] = [pick]; DC.st[key] = "sent"; delete DC.edit[key]; }   // an answer given elsewhere (a revised draft's sheet, 30-notices.js dkPaint)
-function dcForget(t) { for (const k of Object.keys(DC.st)) if (k.startsWith(`${t}|`)) { delete DC.st[k]; delete DC.picks[k]; delete DC.step[k]; } }
-function dcGiveBack(n, opt, note) {
-  const dc = decisionOf(n.decision.to), bi = !dc ? -1 : dc.each ? dc.blocks.findIndex(b => b.nd && String(b.nd.id) === String(n.id)) : dc.at === n.decision.reply_to ? 0 : -1;
-  if (bi < 0) return;
-  DC.edit[dc.key] = { bi, opt };
-  DC.note[dc.key] = note;
-}
+const dcUnfold = t => { DC.fold[t] = false; };
+const dcMarkSent = (key, pick) => { DC.picks[key] = [pick]; DC.st[key] = "sent"; delete DC.edit[key]; };
+const dcForget = t => { for (const k of Object.keys(DC.st)) if (k.startsWith(`${t}|`)) { delete DC.st[k]; delete DC.picks[k]; delete DC.step[k]; } };
+const dcGiveBack = (n, opt, note) => { const dc = decisionOf(n.decision.to), bi = !dc ? -1 : dc.each ? dc.blocks.findIndex(b => b.nd && String(b.nd.id) === String(n.id)) : dc.at === n.decision.reply_to ? 0 : -1; if (bi >= 0) { DC.edit[dc.key] = { bi, opt }; DC.note[dc.key] = note; } };
 { const k = kept("dc", () => ({ edit: DC.edit, note: DC.note })) || {}; Object.assign(DC.edit, k.edit); Object.assign(DC.note, k.note); }   // the open field and its text outlive a reload (01-core.js kept)
 // A draft waiting for send approval (hub/draft-approval.ts): the notice carries it, the sheet shows it above 보내기 / 고치기 / 보내지 않기.
 const DRAFT_EDIT = "고치기", DRAFT_OWN = "어떻게 보낼지 직접 입력";
@@ -143,10 +138,7 @@ function decisionOne(t) {
   const question = !info.ask && pc.blocks.length === 1 && pc.blocks[0].title ? pc.blocks[0].title : pc.question;
   return { key: `${t}|${sig}`, t, sig, at, question, blocks: pc.blocks };
 }
-const dcSettledAt = (t, at) => {
-  const ns = NT.items.filter(n => ntIsDec(n) && !n.pc && n.decision.to === t && n.decision.reply_to === at);
-  return ns.length > 0 && !ns.some(ntOpenDec);
-};
+const dcSettledAt = (t, at) => { const ns = NT.items.filter(n => ntIsDec(n) && !n.pc && n.decision.to === t && n.decision.reply_to === at); return ns.length > 0 && !ns.some(ntOpenDec); };
 async function answerDecision(dc, text, opt, note) {
   const t = dc.t, lane = isLaneT(t) ? laneOf(t) : "";   // the card's own conversation: the notice sheet may answer for one that is not on screen
   DC.st[dc.key] = "sending"; paintDecision();
@@ -169,9 +161,14 @@ function pickOption(dc, bi, opt, note, typed) {
   if (DC.st[dc.key]) return;
   if (dc.draft && (DRAFT_ACTS[opt.label] || [])[0] === "send" && drfUploading(dc.draft)) { toast(TX("chat.send.uploading")); return; }
   // A mail whose files disagree with its words is not sent by 보내기: the owner is shown what is off and 이대로 보내기 is the pick that sends it (cancel keeps the card).
-  const asIs = dc.draft && (dc.draft.attachIssues || []).length && dc.blocks[bi] && dc.blocks[bi].options.find(o => o.label === "이대로 보내기");
-  if (asIs && opt.label === "보내기" && !opt.sure) { rqAsIsAsk(dc.draft).then(ok => { if (ok) pickOption(dc, bi, { ...asIs, sure: true }, note); }); return; }
-  if (dc.draft && (dc.draft.warning || (dc.draft.attachments || []).length) && opt.label === "보내기" && !opt.sure) { drfSure(dc.draft, dc.t).then(ok => { if (ok) pickOption(dc, bi, { ...opt, sure: true }, note); }); return; }
+  const iss = dc.draft ? rqIssuesDraft(dc.draft) : null, asIs = iss && dc.blocks[bi] && dc.blocks[bi].options.find(o => o.label === "이대로 보내기");
+  if (asIs && opt.label === "보내기" && !opt.sure) { rqAsIsAsk(iss).then(ok => ok && drfSure(dc.draft, dc.t).then(s => s && pickOption(dc, bi, { ...asIs, sure: true }, note))); return; }
+  if (opt.label === "보내기" && !opt.sure && dc.draft) {
+    const hasSt = dc.draft.ref && typeof DRF !== "undefined" ? DRF.st[dc.draft.ref] : null, m = dc.draft.mail;
+    if (iss || dc.draft.warning || dc.draft.recipientWarning || (dc.draft.attachments || []).length || (hasSt && !hasSt.canAttach) || (dc.draft.ref && typeof DRF !== "undefined" && DRF.wait && DRF.wait[dc.draft.ref]) || (m && (m.warning || m.recipientWarning || (m.attachments || []).length))) {
+      (iss ? rqAsIsAsk(iss) : Promise.resolve(true)).then(ok => ok && drfSure(dc.draft, dc.t).then(s => s && pickOption(dc, bi, { ...opt, sure: true }, note))); return;
+    }
+  }
   // fresh: the paint that draws the field this tap opened gives it the focus, once; a later live repaint never takes the focus
   if (!note && !typed && needsNote(dc, opt)) { DC.edit[dc.key] = { bi, opt }; DC.fresh = dc.key; paintDecision(); return; }
   const p = DC.picks[dc.key] || [];
@@ -232,13 +229,22 @@ async function drfWrite(ref, body) {
 }
 async function drfHold(ref, job) { DRF.busy[ref] = true; try { return await job(); } finally { DRF.busy[ref] = false; } }
 // 보내기 on a draft whose mail account cannot send files: the owner is asked once more (resolves true to go on).
-async function drfSure(d, t) {
-  const ref = d.ref;
-  if (!ref || d.toLabel !== "받는이") return true;
-  if (!DRF.st[ref]) { DRF.pc[ref] = t ? pqPc(t) : null; await drfLoad(ref); }
-  const st = DRF.st[ref];
-  if (st.tracked === false && (d.attachments || []).length) return ask(TX("decision.attach.unknown_title"), TX("decision.attach.unknown_body"), TX("decision.send_anyway"));
-  return !(st.editable && !st.canAttach && (st.files.length || d.warning)) || ask(TX("decision.attach.without_title"), TX("decision.attach.without_body"), TX("decision.send_anyway"));
+async function drfSure(d, t, o = {}) {
+  if (!d) return true;
+  const rw = (o.part !== "mail" && d.recipientWarning) || (o.part !== "reply" && d.mail && d.mail.recipientWarning) || "";
+  if (rw && !(await ask(TX("reply.rcpt.check_title"), TX("reply.rcpt.check_body", { warning: rw }), TX("decision.send_anyway")))) return false;
+  const st0 = d.ref ? DRF.st[d.ref] : null;
+  const parts = [
+    o.part !== "mail" && d.ref && (o.mail || d.toLabel === "받는이" || !d.toLabel || (st0 && !st0.canAttach) || (d.attachments || []).length || (d.attachIssues || []).length || d.warning) ? d : null,
+    o.part !== "reply" && d.mail && d.mail.ref ? d.mail : null,
+  ].filter(Boolean);
+  for (const p of parts) {
+    if (!DRF.st[p.ref]) { DRF.pc[p.ref] = t ? pqPc(t) : null; await drfLoad(p.ref); }
+    const st = DRF.st[p.ref], hasIssues = !!((st.attachIssues && st.attachIssues.length) || (p.attachIssues && p.attachIssues.length));
+    if (st.tracked === false && (p.attachments || []).length && !(await ask(TX("decision.attach.unknown_title"), TX("decision.attach.unknown_body"), TX("decision.send_anyway")))) return false;
+    if (st.editable && !st.canAttach && (st.files.length || (p.attachments || []).length || p.warning || hasIssues) && !(await ask(TX("decision.attach.without_title"), TX("decision.attach.without_body"), TX("decision.send_anyway")))) return false;
+  }
+  return true;
 }
 function draftFilesNode(d, o = {}) {
   const ref = d.ref, sg = o.stage, box = el("div", { class: "dr-files" });
@@ -268,7 +274,7 @@ function draftFilesNode(d, o = {}) {
     const can = live && st.editable && o.edit !== false, busy = !!DRF.busy[ref] || !!o.hold;   // o.hold: the sheet is sending; the rows stay, off
     const warn = d.warning && !fl.length;
     const noSend = live && st.editable && !st.canAttach && (fl.length || d.warning);
-    const issues = live && st.attachIssues ? st.attachIssues : d.attachIssues || [];
+    const issues = live && Array.isArray(st.attachIssues) ? st.attachIssues : d.attachIssues || [];
     const warns = [
       issues.length ? rqAttachWarnNode(issues) : null,
       warn && !issues.length ? el("div", { class: "dr-warn", role: "alert" }, icon("clip"), el("span", { class: "dr-wt" }, el("span", { text: d.warning }), d.note ? el("span", { class: "dr-wn", text: d.note }) : null)) : null,
@@ -315,7 +321,7 @@ const drrSplit = s => String(s || "").split(/\s*,\s*/).map(a => a.trim()).filter
 async function drrLoad(ref) { try { const r = await api(drrPath(ref)); DRR.st[ref] = r && Array.isArray(r.to) ? r : DRR_NONE; } catch { DRR.st[ref] = DRR_NONE; } }
 async function drrWrite(ref, body) {
   const r = await api(drrPath(ref), "POST", body, CARD_WAIT_MS).catch(async e => { if (e && e.status === 409) await drrLoad(ref); throw e; });
-  DRR.st[ref] = { to: r.to || [], cc: r.cc || [], mode: r.mode || "reply", editable: !!r.editable, reply: !!r.reply };
+  DRR.st[ref] = { to: r.to || [], cc: r.cc || [], mode: r.mode || "reply", editable: !!r.editable, reply: !!r.reply, ...(r.account !== undefined ? { account: r.account } : body.account !== undefined ? { account: body.account } : {}), ...(r.accountHeld ? { accountHeld: true } : {}), ...(Array.isArray(r.accounts) ? { accounts: r.accounts } : {}) };
   DRR.add[ref] = ""; DRR.edit[ref] = "";
   return DRR.st[ref];
 }
@@ -330,12 +336,13 @@ function draftToNode(d, o = {}) {
   const run = async job => {
     if (!ref || DRR.busy[ref]) return;
     DRR.busy[ref] = true; paint();
-    try { const st = await job(); Object.assign(d, { to: st.to.join(", ") }); if (st.cc.length) d.cc = st.cc; else delete d.cc; d.mode = st.mode; }
+    try { const st = await job(); Object.assign(d, { to: st.to.join(", ") }); if (st.cc.length) d.cc = st.cc; else delete d.cc; d.mode = st.mode; if (st.account) { d.account = st.account; delete d.accountHeld; } else if (st.account === "" && !st.accountHeld) delete d.account; }
     catch (e) { toast(e instanceof TypeError ? TX("decision.err.offline_change") : e.message, true); }
     DRR.busy[ref] = false; paint();
   };
   const put = body => {
     if (!sg) return run(() => drrWrite(ref, body));
+    if (body.account !== undefined) { if (body.account === (base.account || "")) delete sg.account; else sg.account = body.account; paint(); o.onstage(); return; }
     if (body.mode) for (const k of ["to", "cc", "mode"]) delete sg[k];
     if (body.mode !== base.mode) Object.assign(sg, body);   // choosing the one the draft already has marks nothing
     DRR.add[ref] = ""; DRR.edit[ref] = ""; paint(); o.onstage();
@@ -367,13 +374,25 @@ function draftToNode(d, o = {}) {
   function paint() {
     const st = ref ? DRR.st[ref] : null;
     // No record of this draft (a block a session wrote): the hub has no list, the card's own 받는이 stands and nothing here can change it.
-    base = st && !st.failed && (st.to.length || st.editable) ? st : { to: drrSplit(d.to), cc: Array.isArray(d.cc) ? d.cc : [], mode: d.mode || "reply", editable: !!st && !!st.failed && !!ref && o.edit !== false, reply: !!d.mode };
-    const live = sg ? { ...base, ...sg } : base, refill = !!sg && !!sg.mode;
-    const editable = live.editable && o.edit !== false, off = busy();
+    base = st && !st.failed && (st.to.length || st.editable)
+      ? { ...st, account: st.account !== undefined ? st.account : d.account || "", accountHeld: typeof st.accountHeld === "boolean" ? st.accountHeld : !!d.accountHeld, accounts: drrAccounts(d, st) }
+      : { to: drrSplit(d.to), cc: Array.isArray(d.cc) ? d.cc : drrSplit(d.cc), mode: d.mode || "reply", account: d.account || "", accountHeld: !!d.accountHeld, accounts: drrAccounts(d, st), editable: ((!st && !!sg) || !!(st && st.failed)) && !!ref && o.edit !== false, reply: !!d.mode };
+    const live = sg ? { ...base, ...sg } : base, refill = !!sg && !!sg.mode, editable = live.editable && o.edit !== false, off = busy();
     const seg = live.reply ? el("div", { class: "seg dr-seg", role: "group", "aria-label": TX("decision.reply_scope") },
       ...[["reply", TX("decision.reply")], ["all", TX("decision.reply_all")]].map(([k, text]) => el("button", { class: live.mode === k ? "on" : "", type: "button", "data-k": `mode-${k}`, "aria-pressed": String(live.mode === k), disabled: off || !editable, text, onclick: () => { if (editable && !off && live.mode !== k) put({ mode: k }); } }))) : null;
-    const ccRow = live.cc.length || (live.reply && editable) ? row("cc", TX("decision.cc"), live.cc, editable) : null;
-    clear(box).append(...(refill ? [seg, el("div", { class: "dr-to dr-rcrow", "data-row": "refill" }, el("span", { class: "dr-k", text: TX("decision.rc.refill") }))] : [seg, live.reply || live.to.length || o.always ? row("to", TX("decision.to"), live.to, editable) : null, ccRow]).filter(Boolean));
+    const ccRow = live.cc.length || editable ? row("cc", TX("decision.cc"), live.cc, editable) : null;
+    const accs = live.accounts || [], held = !!(sg && sg.account ? false : live.accountHeld) && !live.account;
+    const showAcc = editable ? (accs.length > 1 || (accs.length && (held || o.pickAccount || live.account || (st && Array.isArray(st.accounts) && st.accounts.length) || (d && Array.isArray(d.accounts) && d.accounts.length))) || o.pickAccount) : (!!live.account || held) && !o.hideAccount;
+    let accEl = null;
+    if (showAcc) {
+      if (!editable) accEl = el("span", { class: "dr-chip", text: held ? TX("reply.rcpt.account_held") : live.account });
+      else if (accs.length && typeof selectButton === "function") {
+        accEl = selectButton({ label: TX("reply.rcpt.account"), items: accs.map(a => ({ value: a, label: a })), value: live.account || "", text: v => v || (held ? TX("reply.rcpt.account_held") : TX("reply.rcpt.account_pick")), onPick: v => put({ account: v }) });
+        accEl.dataset.k = "pick-account"; accEl.classList.add("dr-acct"); if (off) accEl.disabled = true;
+      } else accEl = editor(TX("reply.rcpt.account_pick"), live.account || "", v => put({ account: v }));
+    }
+    const accRow = accEl ? el("div", { class: "dr-to dr-rcrow", "data-row": "account" }, el("span", { class: "dr-k", text: TX("reply.rcpt.account") }), el("div", { class: "dr-rc-list" }, accEl)) : null;
+    clear(box).append(...(refill ? [seg, el("div", { class: "dr-to dr-rcrow", "data-row": "refill" }, el("span", { class: "dr-k", text: TX("decision.rc.refill") })), accRow] : [seg, live.reply || live.to.length || o.always ? row("to", TX("decision.to"), live.to, editable) : null, ccRow, accRow]).filter(Boolean));
     box.hidden = !box.querySelector(".dr-rcrow");
     if (o.onpaint) o.onpaint(live);
   }
@@ -383,14 +402,9 @@ function draftToNode(d, o = {}) {
 }
 // The 자동 초안 규칙 that drafted a draft or a mail (hub/draft-approval.ts "> 규칙:", hub/mail.ts rule): its name as a plain tag, the same on the mail row,
 // the reply card and the chat card.
-const draftRuleTag = (name, cls) => el("span", { class: `tag ${cls}`, "data-rule": name, title: TX("decision.rule.title", { name }), text: name });
-const draftRuleNode = d => d.rule ? el("div", { class: "dr-rulebar" }, draftRuleTag(d.rule, "dr-rule")) : null;
+const draftRuleTag = (name, cls) => el("span", { class: `tag ${cls}`, "data-rule": name, title: TX("decision.rule.title", { name }), text: name }), draftRuleNode = d => d.rule ? el("div", { class: "dr-rulebar" }, draftRuleTag(d.rule, "dr-rule")) : null;
 // "댓글 답글에 이어서" (+ the comment's link): a draft made as the follow-up of an approved action says where it came from (hub/draft-approval.ts 이어서).
-function draftOriginNode(d) {
-  const o = d.origin;
-  if (!o || !o.text) return null;
-  return el("div", { class: "dr-origin" }, icon("open"), o.link ? el("a", { href: o.link, target: "_blank", rel: "noopener", text: o.text }) : el("span", { text: o.text }));
-}
+const draftOriginNode = d => (d.origin && d.origin.text ? el("div", { class: "dr-origin" }, icon("open"), d.origin.link ? el("a", { href: d.origin.link, target: "_blank", rel: "noopener", text: d.origin.text }) : el("span", { text: d.origin.text })) : null);
 // The mail that goes out right after a comment reply, in the same card (hub/draft-approval.ts "함께 보낼 메일"): recipient, subject, files, body.
 // m.ref / m.id = the mail draft its files are staged under (GET /api/drafts/<id>/files/<n>), so each file row opens the file.
 // o.fix (the 고치기 panel of the queue's card, 10-reply-actions.js rqFixNodes) = { subject (its 제목 field), recv, files (the stages of that mail draft's 받는이 and 첨부
@@ -398,10 +412,13 @@ function draftOriginNode(d) {
 function draftMailNode(m, o = {}) {
   if (!m) return null;
   const ref = m.ref || m.id, fx = o.fix, part = ref ? { ...m, ref, toLabel: "받는이" } : m, row = (k, v, cls = "") => el("div", { class: "dc-dr-h" }, el("span", { class: "dc-dr-k", text: k }), el("span", { class: `dc-dr-v${cls}`, text: v }));
+  const ccList = Array.isArray(m.cc) ? m.cc : drrSplit(m.cc), recvEl = fx && fx.recv ? draftToNode(part, { t: o.t, edit: true, always: true, stage: fx.recv, onstage: fx.onstage, pickAccount: !!fx.pickAccount }) : null;
   return el("div", { class: "dr-mailpart" },
     el("div", { class: "dr-mh" }, icon("mail"), el("span", { text: TX("decision.mail.along") })),
-    fx && fx.recv ? draftToNode(part, { t: o.t, edit: true, always: true, stage: fx.recv, onstage: fx.onstage }) : row(m.toLabel || TX("decision.to"), m.to || "-"),
-    m.accountHeld ? row(TX("reply.rcpt.account"), TX("reply.rcpt.account_held")) : m.account ? row(TX("reply.rcpt.account"), m.account) : null,
+    recvEl || row(m.toLabel || TX("decision.to"), m.to || "-"),
+    !recvEl && ccList.length ? row(TX("decision.cc"), ccList.map(rqClean).join(", ")) : null,
+    !recvEl || !recvEl.querySelector('[data-row="account"]') ? (m.accountHeld ? row(TX("reply.rcpt.account"), TX("reply.rcpt.account_held")) : m.account ? row(TX("reply.rcpt.account"), m.account) : null) : null,
+    m.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: m.recipientWarning }) })) : null,
     fx ? fx.subject : m.subject ? row(TX("decision.subject"), m.subject, " sub") : null,
     fx ? null : draftBodyNode(m.body, "dc-dr-b", { tabindex: "0", role: "region", "aria-label": TX("decision.mail.along_body") }),
     draftFilesNode(part, { edit: !!(fx && fx.files), live: !!ref, t: o.t, stage: fx && fx.files, onstage: fx && fx.onstage }));
@@ -497,11 +514,7 @@ function renderSheet(box, dc, picks, step) {
     else foot.append(el("div", { class: "dc-acts" }, ...opts.map((o, i) => el("button", { class: `dc-act${i === 0 ? " main" : o.label === DRAFT_EDIT ? " alt" : ""}${picks[0] && picks[0].n === o.n ? " on" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, o.label))));
   } else if (dc.blocks.length > 1) foot.append(...multiNodes(dc, picks, st));
   else {
-    const blk = dc.blocks[step];
-    if (blk) {
-      if (blk.title && dc.blocks.length > 1) foot.append(el("div", { class: "dc-sub", text: blk.title }));
-      for (const o of blk.options) foot.append(choiceRow(dc, step, o, picks, st));
-    }
+    const blk = dc.blocks[step]; if (blk) { if (blk.title && dc.blocks.length > 1) foot.append(el("div", { class: "dc-sub", text: blk.title })); for (const o of blk.options) foot.append(choiceRow(dc, step, o, picks, st)); }
   }
   const sn = mail && st ? null : dcStNode(dc, st); if (sn) foot.append(sn);
   if (org) col.append(body);   // the button row stays outside the sliding column: it is the same under 초안 and 원문
@@ -522,13 +535,7 @@ function dcHold(box, on) {
   if (!on) { delete box.dataset.hold; box.style.height = ""; box.style.marginBottom = ""; return; }
   if (box.dataset.hold || !box.offsetHeight) return;
   box.dataset.hold = "1"; box.style.height = `${box.offsetHeight}px`;
-  const top0 = box.getBoundingClientRect().top;
-  const keep = () => {
-    if (!box.dataset.hold) return;
-    const drift = box.getBoundingClientRect().top - top0;
-    if (Math.abs(drift) > 0.5) box.style.marginBottom = `${parseFloat(getComputedStyle(box).marginBottom) + drift}px`;
-    requestAnimationFrame(keep);
-  };
+  const top0 = box.getBoundingClientRect().top, keep = () => { if (!box.dataset.hold) return; const d = box.getBoundingClientRect().top - top0; if (Math.abs(d) > 0.5) box.style.marginBottom = `${parseFloat(getComputedStyle(box).marginBottom) + d}px`; requestAnimationFrame(keep); };
   requestAnimationFrame(keep);
 }
 function renderDecision(box, dc, picks, step) {
@@ -552,13 +559,9 @@ function renderDecision(box, dc, picks, step) {
     if (ed) { body.append(editNode(dc, ed, st)); kids.push(body); }
     else if (dc.blocks.length > 1) { body.append(...multiNodes(dc, picks, st)); kids.push(body); }
     else {
-    const blk = dc.blocks[step];
-    if (blk) {
-      if (blk.title && dc.blocks.length > 1) body.append(el("div", { class: "dc-sub", text: blk.title }));
-      // Once the answer goes out the card keeps only the chosen row (the others leave), so 보냈어요 reads in the same place.
-      for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(choiceRow(dc, step, o, picks, st));
-    }
-    kids.push(body);
+      const blk = dc.blocks[step];
+      if (blk) { if (blk.title && dc.blocks.length > 1) body.append(el("div", { class: "dc-sub", text: blk.title })); for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(choiceRow(dc, step, o, picks, st)); }
+      kids.push(body);
     }
   }
   const goneN = dcGoneNotice(dc), sn = dcStNode(dc, st), ax = fold || st ? null : askCardNode(dc); if (ax) kids.push(ax); if (goneN) kids.push(el("div", { class: "dc-gonebox" }, ...dcGoneNodes(goneN, true))); if (sn) kids.push(sn);
@@ -584,22 +587,17 @@ function syncInlineChoices() {
     }
   }
 }
-// A tap on a message that is no longer the pending card: answered through the notice path, so the notice and the buttons settle together.
-async function answerInline(nd, opt) {
-  if (dcSending.has(nd.id)) return false;   // a second press while the first waits sends nothing
-  const qa = raAnswer(nd, opt);   // a draft the one queue holds is answered there
-  if (qa) return qa;
-  // An option that needs detail opens the notice sheet with its text field; nothing is sent from the row. A draft's own sheet
-  // (ntDraftSheet) is the decision card, so its 고치기 field is that card's edit state.
+// A decision card's options in place inside the timeline; a send block becomes its queue card (10-reply-actions.js raInline).
+function answerInline(nd, opt) {
+  if (dcSending.has(nd.id)) return Promise.resolve(false);
+  const qa = raAnswer(nd, opt); if (qa) return qa;
   if (ntNeedsNote(nd, opt)) {
-    if (nd.decision.draft && !nd.pc) { DC.edit[`dk:${nd.id}`] = { bi: 0, opt }; ntDraftSheet(nd); return; }
-    await noticeSheetOpen(nd.pc ? nd : nd.id); ntAnswer(nd, opt); return;
+    if (nd.decision.draft && !nd.pc) { DC.edit[`dk:${nd.id}`] = { bi: 0, opt }; ntDraftSheet(nd); return Promise.resolve(); }
+    return noticeSheetOpen(nd.pc ? nd : nd.id).then(() => ntAnswer(nd, opt));
   }
   const fk = rqNtKey(nd), act = opt.label === "보내기" ? "send" : opt.label === DRAFT_EDIT ? "fix" : draftAct(opt.label) === "skip" ? "skip" : "drop";
-  dcSending.add(nd.id); rqFail.delete(fk); rqPress.set(fk, act); syncInlineChoices(); let ok = true;
-  try { dcAnswerToast(nd, opt, await ntPost(nd, opt.n, undefined, undefined, opt.label)); } catch (e) { ok = false; dcGoneFail(nd, e, opt); if (nd.decision.draft) rqFail.set(fk, rqFailOf(e, act)); else toast(e.message, true); }
-  dcSending.delete(nd.id); rqPress.delete(fk); syncInlineChoices();
-  return ok;
+  dcSending.add(nd.id); rqFail.delete(fk); rqPress.set(fk, act); syncInlineChoices();
+  return ntPost(nd, opt.n, undefined, undefined, opt.label).then(held => { dcAnswerToast(nd, opt, held); return true; }, e => { dcGoneFail(nd, e, opt); if (nd.decision.draft) rqFail.set(fk, rqFailOf(e, act)); else toast(e.message, true); return false; }).finally(() => { dcSending.delete(nd.id); rqPress.delete(fk); syncInlineChoices(); });
 }
 // What a draft answered in place did, with the next step: 보냈어요 · 메일 열기 (the mail it answered), 보내지 않았어요 · 되돌리기 (the draft waits again).
 function dcAnswerToast(nd, opt, held) {
@@ -707,17 +705,13 @@ function paintDecision() {
   else if (waiting) dcPointer(box, waiting);
   else if (!dc) { box.hidden = true; dcHold(box, false); delete box.dataset.sig; delete box.dataset.key; delete box.dataset.st; clear(box); }
   else {
-    const picks = DC.picks[dc.key] || [], step = DC.step[dc.key] ?? Math.max(0, dc.blocks.findIndex((_, i) => !picks[i]));
-    const sig = dcSig(dc, picks, step);
+    const picks = DC.picks[dc.key] || [], step = DC.step[dc.key] ?? Math.max(0, dc.blocks.findIndex((_, i) => !picks[i])), sig = dcSig(dc, picks, step);
     box.hidden = false;
     if (box.dataset.sig !== sig) {
-      // The answer goes out: this same card turns into 보내는 중 / 보냈어요 in place instead of being replaced.
-      const st = DC.st[dc.key] || "", fresh = box.dataset.key !== dc.key, swap = box.dataset.key === dc.key && (box.dataset.st || "") !== st;
-      const draw = () => renderDecision(box, dc, picks, step);
-      if (swap) motionSwap(box, draw); else draw();
+      const st = DC.st[dc.key] || "", fresh = box.dataset.key !== dc.key, draw = () => renderDecision(box, dc, picks, step);
+      if (box.dataset.key === dc.key && (box.dataset.st || "") !== st) motionSwap(box, draw); else draw();
       box.dataset.sig = sig; box.dataset.key = dc.key; box.dataset.st = st;
-      if (arrived) motionIn(box);
-      if (fresh && dc.draft) dcShowDraft(dc);
+      if (arrived) motionIn(box); if (fresh && dc.draft) dcShowDraft(dc);
     }
   }
   syncInlineChoices();

@@ -245,10 +245,10 @@
   "chat.crv.send": "Send",
   "chat.crv.discard": "Discard",
   "chat.crv.hold": "Hold",
-  "chat.crv.edit_prompt": "Make the draft for {title} a bit more concise",
   "chat.crv.toast_sent": "Sent",
   "chat.crv.toast_discarded": "Draft discarded",
   "chat.crv.toast_held": "Moved to hold",
-  "chat.crv.toast_edit": "Added edit request to composer",
-  "chat.crv.orig_empty": "No original message"
+  "chat.crv.orig_empty": "No original message",
+  "chat.crv.orig_label": "Original",
+  "chat.crv.draft_label": "Reply draft"
 }

@@ -78,14 +78,13 @@ function tqLive() { if (TQ.h && !TQ.h.box.contains(typingIn())) tqPaint(); }
 // A mail whose words and files disagree asks first, as the decision card does, and 그래도 보내기 sends it as it is; a mail with files asks drfSure's question.
 // Resolves the send's args, or null when he cancels.
 async function tqSure(it) {
-  const d = { ...it.draft, ref: it.ref }, asIs = (d.attachIssues || []).length > 0;
-  if (asIs && !(await rqAsIsAsk(d))) return null;
-  if ((asIs || (d.attachments || []).length) && !(await drfSure(d, it.conv))) return null;
-  return asIs ? { asIs: true } : {};
+  if (typeof raNeedsConfirm === "function" && !raNeedsConfirm(it)) return {};
+  const run = () => (typeof raSendArgs === "function" ? raSendArgs(it) : Promise.resolve({}));
+  return typeof raConfirm === "function" ? raConfirm(it.ref, run) : run();
 }
 async function tqSend(it) {
   if (RA.busy.has(it.ref)) return;
-  const args = await tqSure(it);
+  const args = typeof raNeedsConfirm === "function" && !raNeedsConfirm(it) ? {} : await tqSure(it);
   if (!args || RA.busy.has(it.ref)) return;
   TQ.press.add(it.ref); TQ.bad.delete(it.ref);
   const sent = raAct(it, "send", args);
@@ -138,11 +137,22 @@ function tqRowNode(i) {
       else { const args = k === "send" ? await tqSure(it) : {}; if (!args) return; TQ.picks[i.ref] = { k, it, args }; }
       tqPaint();
     } });
+  const mailCc = d.mail ? (Array.isArray(d.mail.cc) ? d.mail.cc : drrSplit(d.mail.cc)).map(rqClean).filter(Boolean).join(", ") : "";
+  const mailAcc = d.mail ? (d.mail.accountHeld ? TX("reply.rcpt.account_held") : d.mail.account || "") : "";
+  const hasRcpt = it.kind === "mail" || it.kind === "webmail" || (Array.isArray(d.cc) ? d.cc.length > 0 : !!d.cc) || !!d.account || !!d.accountHeld;
   const row = RA.fix.has(i.ref) ? el("div", { class: "tq-row", "data-ref": i.ref }, rqItemCard(it)) : el("div", { class: "tq-row", role: "group", "data-ref": i.ref },
     el("div", { class: "tq-line" }, el("span", { class: "tq-who", text: (it.original && String(it.original.who).replace(/\s*<[^<>]*>\s*$/, "")) || d.to }), el("span", { class: "tq-app", text: it.label }), st ? el("span", { class: `tq-st${st === "failed" || st === "unsure" ? " err" : ""}`, text: st === "dropped" ? TX("decision.not_sent") : TQ_ST[st] ? TX(TQ_ST[st], st === "undo" ? { n: Math.max(0, Math.ceil(((it.send.until || 0) - Date.now()) / 1000)) } : {}) : "" }) : null),
+    hasRcpt ? rqRcptNode({ label: d.toLabel || TX("decision.to"), to: d.to, cc: d.cc, account: d.account, accountHeld: d.accountHeld, mail: it.kind === "mail" || it.kind === "webmail" }) : null,
+    d.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: d.recipientWarning }) })) : null,
     it.original && it.original.text ? el("div", { class: "rq-orig tq-og", "data-k": "orig", title: it.original.text, text: it.original.text }) : null,
     el("div", { class: "tq-tx", text: d.text }), rqAttachNode(d.attachments), (d.attachIssues || []).length ? rqAttachWarnNode(d.attachIssues) : null,
-    ...(d.mail ? [el("div", { class: "tq-ml", "data-k": "mail" }, icon("mail"), el("span", { text: [TX("decision.mail.along"), d.mail.to, d.mail.subject].filter(Boolean).join(" · ") })), rqAttachNode(d.mail.attachments)] : []),
+    ...(d.mail ? [
+      el("div", { class: "tq-ml", "data-k": "mail" }, icon("mail"), el("span", { text: [TX("decision.mail.along"), rqClean(d.mail.to), mailCc ? `${TX("decision.cc")} ${mailCc}` : "", mailAcc ? `${TX("reply.rcpt.account")} ${mailAcc}` : "", d.mail.subject].filter(Boolean).join(" · ") })),
+      d.mail.recipientWarning ? el("div", { class: "dr-warn dc-rw", role: "alert" }, el("span", { text: TX("decision.rcpt.check", { warning: d.mail.recipientWarning }) })) : null,
+      d.mail.text ? el("div", { class: "tq-tx tq-ml-tx", "data-k": "mail-text", text: d.mail.text }) : null,
+      rqAttachNode(d.mail.attachments),
+      (d.mail.attachIssues || []).length ? rqAttachWarnNode(d.mail.attachIssues) : null,
+    ] : []),
     fail ? rqFailNode(fail) : null,
     el("div", { class: "dr-act dr-row rq-acts" }, b("send", TX("common.send"), it.can.send),
       el("button", { class: "btn text sm", type: "button", "data-k": "fix", disabled: off || !raCanFix(it), text: TX("decision.fix"), onclick: () => raFixOpen(it) }), b("skip", TX("reply.q.skip"))));

@@ -7,7 +7,7 @@
 // A peer's mail reads its drafts from that computer's snapshot (PQ.list), so both views are the same; only the machine chip in the head differs.
 const MS = { open: new Set(), gone: new Set() };
 const msKey = n => `${n.pc ? n.pc.url : ""}|${n.id}`;
-const MS_LABEL = { send: TX("mail.sent.send"), expired: TX("mail.sent.expired"), ignored: TX("mail.sent.ignored"), edit: TX("mail.sent.edit") };
+const MS_LABEL = { send: TX("mail.sent.send"), external: TX("mail.sent.external"), expired: TX("mail.sent.expired"), ignored: TX("mail.sent.ignored"), edit: TX("mail.sent.edit") };
 function mailDraftsOf(t) {
   const pc = pqPc(t), mine = n => !n.dismissed && !!(n.decision && n.decision.draft) && n.decision.to === t;
   if (!pc) return NT.items.filter(mine);
@@ -20,7 +20,7 @@ function mailSentList(t) {
   return all.filter(n => {
     if (mailDraftHeld(n) || MS.gone.has(msKey(n))) return false;
     const st = drState(n.decision);
-    return st === "send" || (st !== "drop" && newest.get(mailDraftKey(n)) === n);
+    return st === "send" || st === "external" || (st !== "drop" && newest.get(mailDraftKey(n)) === n);
   }).sort((a, b) => ntAt(a) - ntAt(b));
 }
 // quiet: one of 모두 지우기's items (mailSentClear says the outcome once). Resolves whether it was removed.
@@ -61,7 +61,7 @@ function mailSentNode(n) {
   const d = n.decision, dr = d.draft, k = msKey(n), open = MS.open.has(k), st = drState(d);
   const toggle = () => { if (open) MS.open.delete(k); else MS.open.add(k); mailSentPaint(); };
   const line = el("button", { class: "ms-line", type: "button", "aria-expanded": String(open), "data-nid": n.id, onclick: toggle },
-    icon(st === "send" ? "send" : "mail"), el("span", { class: "ms-k", text: `${MS_LABEL[st] || TX("mail.sent.handled")} · ${ntTime(d.answered_at || n.updated || n.ts)}` }),
+    icon(st === "send" || st === "external" ? "send" : "mail"), el("span", { class: "ms-k", text: `${MS_LABEL[st] || TX("mail.sent.handled")} · ${ntTime(d.answered_at || n.updated || n.ts)}` }),
     el("span", { class: "ms-m", text: `${dr.toLabel || TX("decision.to")} ${dr.to || "-"}` }), icon("drop", "ms-ch"));
   const body = open ? el("div", { class: "ms-body" }, draftCardNode(n, { bare: true }),
     el("div", { class: "ms-ft" }, el("button", { class: "btn text sm ms-rm", type: "button", "aria-label": TX("mail.sent.remove_this"), onclick: ev => mailSentRemove(n, ev.currentTarget) }, icon("trash"), el("span", { text: TX("mail.remove") })))) : null;
@@ -71,7 +71,7 @@ function mailSentNode(n) {
 function mailSentPaint() {
   if (typeof tl === "undefined" || !tl) return;
   const t = target, list = current === "chat" && isMailT(t) ? mailSentList(t) : [];
-  const sig = JSON.stringify([t, list.map(n => [msKey(n), n.updated, n.decision.state, n.decision.answer, MS.open.has(msKey(n))]), mailLinesOpen(t)]);
+  const sig = JSON.stringify([t, list.map(n => [msKey(n), n.updated, n.decision.state, n.decision.answer, n.decision.closed_how || "", MS.open.has(msKey(n))]), mailLinesOpen(t)]);
   let slot = tl.querySelector(":scope > .ms-slot");
   if (slot && slot.dataset.sig === sig) return;
   if (!list.length) { if (slot) slot.remove(); return; }

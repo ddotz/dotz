@@ -14,7 +14,7 @@ flowchart LR
   end
   subgraph a_chat["chat"]
     c_chat(["chat code"])
-    o_chat_ask["ask (4)"]
+    o_chat_ask["ask (5)"]
     o_chat_dialog["dialog (2)"]
     o_chat_float["float (1)"]
     o_chat_fsOpen["fsOpen (1)"]
@@ -22,7 +22,7 @@ flowchart LR
     o_chat_overlay["overlay (1)"]
     o_chat_rawdialog["rawdialog (1)"]
     o_chat_reveal["reveal (3)"]
-    o_chat_select["select (1)"]
+    o_chat_select["select (2)"]
     o_chat_toast["toast (63)"]
   end
   subgraph a_comments["comments"]
@@ -83,7 +83,7 @@ flowchart LR
     c_home(["home code"])
     o_home_ask["ask (2)"]
     o_home_menu["menu (5)"]
-    o_home_toast["toast (10)"]
+    o_home_toast["toast (11)"]
   end
   subgraph a_kakao["kakao"]
     c_kakao(["kakao code"])
@@ -102,13 +102,13 @@ flowchart LR
   end
   subgraph a_monitoring["monitoring"]
     c_monitoring(["monitoring code"])
-    o_monitoring_ask["ask (2)"]
+    o_monitoring_ask["ask (1)"]
     o_monitoring_dialog["dialog (1)"]
     o_monitoring_fsOpen["fsOpen (2)"]
     o_monitoring_menu["menu (1)"]
     o_monitoring_overlay["overlay (1)"]
     o_monitoring_select["select (1)"]
-    o_monitoring_toast["toast (41)"]
+    o_monitoring_toast["toast (38)"]
   end
   subgraph a_notices["notices"]
     c_notices(["notices code"])
@@ -143,7 +143,7 @@ flowchart LR
     o_reply_fsOpen["fsOpen (2)"]
     o_reply_overlay["overlay (1)"]
     o_reply_select["select (1)"]
-    o_reply_toast["toast (3)"]
+    o_reply_toast["toast (13)"]
   end
   subgraph a_settings["settings"]
     c_settings(["settings code"])
@@ -172,6 +172,7 @@ flowchart LR
   c_chat -->|"go (1)"| s_home
   c_chat -->|"go (4)"| s_monitoring
   c_chat -->|"go (1)"| s_usage
+  c_comments -->|"go (2)"| s_monitoring
   c_core -->|"go (9)"| s_any
   c_core -->|"go (2)"| s_chat
   c_core -->|"go (1)"| s_home
@@ -187,13 +188,13 @@ flowchart LR
   c_home -->|"go (5)"| s_monitoring
   c_home -->|"go (2)"| s_usage
   c_kakao -->|"go (4)"| s_any
+  c_kakao -->|"go (1)"| s_monitoring
   c_mail -->|"go (2)"| s_any
-  c_mail -->|"go (6)"| s_monitoring
-  c_monitoring -->|"go (5)"| s_any
+  c_mail -->|"go (7)"| s_monitoring
+  c_monitoring -->|"go (3)"| s_any
   c_monitoring -->|"go (2)"| s_accounts
   c_monitoring -->|"go (2)"| s_chat
-  c_monitoring -->|"go (1)"| s_devices
-  c_monitoring -->|"go (17)"| s_monitoring
+  c_monitoring -->|"go (15)"| s_monitoring
   c_notices -->|"go (1)"| s_any
   c_notices -->|"go (1)"| s_accounts
   c_notices -->|"go (1)"| s_chat

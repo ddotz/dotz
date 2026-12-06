@@ -40,18 +40,18 @@ export async function checkChart(text: string): Promise<ChartCheck> {
 // The app's tokens (web/css/01-tokens.css, web/DESIGN.md) as ztd-charts theme tokens, so a chart reads as one of the message's cards: the card is --card
 // with the --line-2 border of a 목록 block, the one highlighted item is --accent and the rest --line-2, labels are --fg-3 (5.4:1 on --card in both themes).
 // Light only: the blue reaches 3.7:1 on white, so accent text is --fg and text on an accent fill is the dark ink of the dark theme's --on-accent (5.0:1).
-const FONT = `Pretendard, "Pretendard Variable", -apple-system, BlinkMacSystemFont, system-ui, "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", sans-serif`;
-const MONO = `ui-monospace, "SF Mono", "Geist Mono", SFMono-Regular, Menlo, Consolas, monospace`;
+const FONT = `"SUIT Variable", "Noto Sans KR", -apple-system, BlinkMacSystemFont, system-ui, "Apple SD Gothic Neo", "Segoe UI", sans-serif`;
+const MONO = `"JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace`;
 const APP_THEME = {
 	light: {
-		name: "dotz-light", bg: "#f2f4f6", panel: "#ffffff", ink: "#191f28", muted: "#616b78", dim: "#d1d6db", accent: "#3182f6", accentText: "#191f28", onAccent: "#121214",
-		onInk: "#ffffff", line: "#d1d6db", line2: "#e5e8eb", neutral: "#d1d6db", neutralStrong: "#616b78", onNeutralStrong: "#ffffff", neutralSoft: "#e5e8eb", lift: "#f9fafb",
-		tint: "rgba(49, 130, 246, 0.14)", fontFamily: FONT, monoFamily: MONO, radius: 12,
+		name: "dotz-light", bg: "#f2f4f6", panel: "#ffffff", ink: "#191f28", muted: "#5f6976", dim: "#d1d6db", accent: "#2762d4", accentText: "#191f28", onAccent: "#ffffff",
+		onInk: "#ffffff", line: "#d1d6db", line2: "#e5e8eb", neutral: "#d1d6db", neutralStrong: "#5f6976", onNeutralStrong: "#ffffff", neutralSoft: "#e5e8eb", lift: "#f7f9fb",
+		tint: "rgba(39, 98, 212, 0.14)", fontFamily: FONT, monoFamily: MONO, radius: 12,
 	},
 	dark: {
-		name: "dotz-dark", bg: "#121214", panel: "#1d1d21", ink: "#ececf0", muted: "#8e939c", dim: "#3d3d45", accent: "#6ca7ff", accentText: "#6ca7ff", onAccent: "#121214",
-		onInk: "#1d1d21", line: "#3d3d45", line2: "#2b2b31", neutral: "#3d3d45", neutralStrong: "#8e939c", onNeutralStrong: "#1d1d21", neutralSoft: "#34343b", lift: "#232328",
-		tint: "rgba(108, 167, 255, 0.14)", fontFamily: FONT, monoFamily: MONO, radius: 12,
+		name: "dotz-dark", bg: "#111113", panel: "#18181b", ink: "#f4f4f5", muted: "#a1a1aa", dim: "#3f3f46", accent: "#60a5fa", accentText: "#60a5fa", onAccent: "#0f172a",
+		onInk: "#18181b", line: "#3f3f46", line2: "#27272a", neutral: "#3f3f46", neutralStrong: "#a1a1aa", onNeutralStrong: "#18181b", neutralSoft: "#27272a", lift: "#202024",
+		tint: "rgba(96, 165, 250, 0.14)", fontFamily: FONT, monoFamily: MONO, radius: 12,
 	},
 } as const;
 // ztd-charts has no size tokens and draws the card title at 800 22px, the number 17px and the takeaway 800 17px. They become the 목록 block title

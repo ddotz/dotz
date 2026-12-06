@@ -44,6 +44,8 @@ describe("답장 대기 with a big backlog", () => {
 	test("the app filter is one 앱 select with each app's count in its menu, shown while two or more apps wait and the count reaches the triage minimum", async () => {
 		const v = await boot();
 		await seed(v, [...comments(2, "youtube", "유튜브"), ...comments(2, "instagram", "인스타그램")]);
+		await waitFor(v, `document.querySelector("#mon-tl [data-k=rq-mode]")`);
+		await run(v, `document.querySelector("#mon-tl [data-k=rq-mode]").click()`);
 		await waitFor(v, `document.querySelectorAll("#mon-tl .rq-c").length === 4`);
 		const sel = `document.querySelectorAll("#mon-tl .rq-chips .sel")`;
 		expect(await ev<number[]>(v, `[${sel}.length, document.querySelectorAll("#mon-tl .rq-chips .mr-f").length, document.querySelectorAll("#mon-tl .rq-tabs").length]`)).toEqual([1, 0, 1]);
@@ -71,6 +73,8 @@ describe("답장 대기 with a big backlog", () => {
 		const v = await boot();
 		const list = comments(458);
 		await seed(v, list);
+		await waitFor(v, `document.querySelector("#mon-tl [data-k=rq-mode]")`);
+		await run(v, `document.querySelector("#mon-tl [data-k=rq-mode]").click()`);
 		await waitFor(v, `document.querySelectorAll("#mon-tl .rq-c").length > 100`);
 		const probe = `(() => { const box = $("#mon-timeline"), top = box.getBoundingClientRect().top, r = [...document.querySelectorAll("#mon-tl .rq-c")].find(e => e.getBoundingClientRect().bottom > top); return { key: r.dataset.qr, off: r.getBoundingClientRect().top - top, st: box.scrollTop }; })()`;
 		await run(v, `window.__keep = [...document.querySelectorAll("#mon-tl .rq-c")].slice(0, 40); $("#mon-timeline").scrollTop = 3000; window.__mo = new MutationObserver(() => {}); __mo.observe(rqUi().ls, { childList: true, subtree: true })`);
@@ -89,7 +93,9 @@ describe("답장 대기 with a big backlog", () => {
 		const v = await boot();
 		const failed = Array.from({ length: 250 }, (_, i) => qItem(`F${i}`, "mail", "메일", Date.now() - i * 1000, { send: { state: "failed", at: Date.now(), reason: { code: "offline", text: `이유 ${i}` }, actions: ["retry"] } }));
 		await seed(v, [...comments(458), ...failed]);
-		await waitFor(v, `document.querySelectorAll("#mon-tl .rq-c").length > 0`);
+		await waitFor(v, `document.querySelector("#mon-tl [data-k=rq-mode]")`);
+		await run(v, `document.querySelector("#mon-tl [data-k=rq-mode]").click()`);
+		await waitFor(v, `document.querySelectorAll("#mon-tl .rq-c").length > 100`);
 		const ask = `document.querySelectorAll("#mon-tl .rq-c:not(:has(.rq-send))").length`;
 		expect(await ev<number>(v, `document.querySelectorAll("#mon-tl .rq-c").length`)).toBe(450);
 		expect(await ev<number>(v, `document.querySelectorAll("#mon-tl .rq-c:has(.rq-send.failed)").length`)).toBe(250);

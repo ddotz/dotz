@@ -512,7 +512,7 @@ function renderHomeNowRaw() {
   // 홈 is this computer's alone (owner 2026-10-31): the other computers' items live in 모니터링, and the computer chip's dot says they want something.
   // A login that dropped is the first row of 답변 필요 card, the notice itself is left out of 알림 (taken); the drafts and the unanswered comments close the list as one row each.
   const logins = nyLogins(), taken = new Set(logins.map(x => x.id));
-  const owed = monItems().filter(i => i.app && i.unreplied && !i.pc), drafts = rqRows().filter(r => r.state !== "sent");
+  const owed = monItems().filter(i => i.app && i.unreplied && !i.pc), drafts = rqRows().filter(rqOwed);
   const list = nyListNode(needs, logins.map(x => x.node), [...(drafts.length ? [homeRepliesRow(drafts)] : []), ...(owed.length ? [homeOwedRow(owed)] : [])]);
   const waiting = list.querySelectorAll(":scope > .hr").length;
   // Four groups, and an item sits in exactly one (the table in docs/ui-spec.md): 할일 was received and has not started; 지금 진행 중 runs now (a turn, a

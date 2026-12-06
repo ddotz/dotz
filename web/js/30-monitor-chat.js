@@ -9,18 +9,7 @@ const monRowGo = it => { const c = monChatOf(it); return c ? `c:${c}` : it.key; 
 // The monitor whose conversation is open now.
 const monChatIt = (items = monItems()) => { if (!monCtx || !isSettingsT(target)) return null; const it = items.find(i => i.key === MON.sel); return it && monChatOf(it) === target ? it : null; };
 function monListRows(items, sel) {
-  const rows = monRows(items, sel);
-  if (!sel || !sel.mon || MON.list) return rows;
-  const out = [];
-  let head = null;
-  for (const r of rows) {
-    if (r.header) { head = r; continue; }
-    const it = items.find(i => i.key === r.k) || {};
-    if (!it.mon && !it.rq && !r.fold) continue;
-    if (head) { out.push(head); head = null; }
-    out.push(r);
-  }
-  return out;
+  return monRows(items, sel);
 }
 // Over a monitor's conversation: how far its wait has come, a down banner, 지금 확인 and the way to its reports (소식, with the unread count).
 function monChatTopNodes(it) {

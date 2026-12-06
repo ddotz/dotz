@@ -14,8 +14,15 @@ const KK = {
   stick: true, pill: false, pin: "", placed: false, readSent: "", sending: false, drafting: "", draftT: 0, tailing: false, again: false,
   view: "all", typed: new Map(), headSig: "", rseq: 0, timer: 0, intgT: 0, pc: null, reading: false, readAgain: false, q: "",
   peerT: 0, peerBusy: false, peerHead: "", lp: new Map(), olderBusy: false, olderAgain: false,
+  wantOpen: "", loadingRooms: false, cache: new Map(),
 };
 const kkViewSet = k => { KK.view = k; kkPaintRooms(); };   // the room-list pill picked: the only write to KK.view from outside this file
+const kkWantOpen = chatId => { KK.wantOpen = chatId || ""; };
+const kkCacheKey = pc => (pc ? pc.url : "");
+function kkCacheSet(pc, patch) {
+  const key = kkCacheKey(pc), prev = KK.cache.get(key) || { rooms: [], loaded: false, failed: false, on: true, error: "", loading: false };
+  KK.cache.set(key, { ...prev, ...patch });
+}
 
 /* ---- small helpers ---- */
 const kkBig = s => { try { return BigInt(s); } catch { return 0n; } };
@@ -484,7 +491,8 @@ new ResizeObserver(() => {
 
 /* ---- rooms: choose which to watch, and the watched ones as conversation rows ---- */
 async function kkLoadRooms() {
-  const seq = ++KK.rseq;
+  const seq = ++KK.rseq, pc = KK.pc;
+  kkCacheSet(pc, { loading: true });
   try {
     const r = await api("/api/kakao/rooms");
     if (seq !== KK.rseq) return;
@@ -494,11 +502,97 @@ async function kkLoadRooms() {
     if (seq !== KK.rseq) return;
     KK.failed = true; KK.loaded = true; KK.rooms = []; KK.error = TX("apps.kk.err_rooms");
   }
+  kkCacheSet(pc, { on: KK.on, error: KK.error, rooms: KK.rooms, loaded: true, failed: KK.failed, loading: false });
   // A room that is not watched stays open (read-only); only a room gone from the list closes.
   if (KK.open && !kkRoom(KK.open) && !KK.failed) kkClose();
+  if (KK.wantOpen && KK.vis && kkRoom(KK.wantOpen)) {
+    const id = KK.wantOpen; KK.wantOpen = "";
+    kkOpen(id);
+  }
   kkPaintRooms();
   if (KK.open) kkPaintChat();
   convRepaint();   // the 채팅 list's 메일 · 카카오톡 card
+}
+async function kkEnsureLoaded(pc) {
+  const key = kkCacheKey(pc), cur = KK.cache.get(key);
+  if (cur && (cur.loaded || cur.loading)) return;
+  kkCacheSet(pc, { loading: true });
+  try {
+    const path = pc ? pqProxy(pc, "/api/kakao/rooms") : "/api/kakao/rooms";
+    const r = await api(path);
+    const data = { on: r.on !== false, error: typeof r.error === "string" ? r.error : "", rooms: Array.isArray(r.rooms) ? r.rooms : [], loaded: true, failed: false, loading: false };
+    kkCacheSet(pc, data);
+    if (kkCacheKey(KK.pc) === key && !KK.loaded) {
+      Object.assign(KK, { on: data.on, error: data.error, rooms: data.rooms, loaded: true, failed: false });
+      if (KK.vis) kkPaintRooms();
+    }
+  } catch {
+    kkCacheSet(pc, { rooms: [], loaded: true, failed: true, error: TX("apps.kk.err_rooms"), loading: false });
+  }
+  if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
+}
+function kkAccOpen(it, chatId) {
+  if (current === "monitoring" && !MON.list && MON.sel === it.key && KK.vis) { kkOpen(chatId); return; }
+  KK.wantOpen = chatId;
+  go("monitoring", it.key);
+}
+function kkAccSig(it) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
+  const isCur = KK.vis && kkCacheKey(KK.pc) === kkCacheKey(it.pc) && isSel;
+  const entry = isCur ? KK : (KK.cache.get(kkCacheKey(it.pc)) || { rooms: [], loaded: false, failed: false, on: true, error: "" });
+  return [hu, isSel, isCur, entry.loaded, entry.failed, entry.on, entry.error, KK.view, isCur ? KK.open : "", entry.rooms.map(r => [r.chatId, r.name, r.watched, r.unread, r.unreplied, r.hint, r.lastAt])];
+}
+function kkAccNodes(it) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
+  const isCur = KK.vis && kkCacheKey(KK.pc) === kkCacheKey(it.pc) && isSel;
+  const entry = isCur ? KK : (KK.cache.get(kkCacheKey(it.pc)) || { rooms: [], loaded: false, failed: false, on: true, error: "", loading: false });
+  if (!isCur && !entry.loaded && !entry.loading) kkEnsureLoaded(it.pc);
+  const watched = entry.rooms.filter(r => r.watched).sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+  const note = !entry.loaded ? TX("common.loading") : !entry.on ? TX("apps.kk.off") : entry.error, ready = entry.loaded && !note;
+  const accViews = [["all", TX("apps.kk.view.all"), () => true], ["unreplied", TX("apps.unreplied"), r => r.unreplied]];
+  const curV = KK.view === "unreplied" ? "unreplied" : "all";
+  const pred = curV === "unreplied" ? (r => r.unreplied) : () => true;
+  const shown = watched.filter(pred);
+  const bar = el("div", { class: "mon-acc-bar" },
+    ready && watched.length ? el("div", { class: "mon-acc-pills", role: "tablist", "aria-label": TX("apps.kk.view_aria") }, ...accViews.map(([k, label, ok]) => {
+      const n = k === "all" ? watched.length : watched.filter(ok).length;
+      return el("button", { class: `cchip mr-f${k === curV ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === curV), "data-view": k, onclick: () => kkViewSet(k) }, label, n ? el("span", { class: "mr-fn", text: String(n) }) : null);
+    })) : null,
+    isCur && ready && entry.rooms.length ? el("button", { class: "btn tonal sm mon-acc-add-btn", type: "button", "data-k": "kk-add", onclick: () => kkAddOpen() }, icon("add"), el("span", { text: TX("apps.kk.add") })) : null);
+  const out = [];
+  if (bar.childNodes.length) out.push(bar);
+  if (note) {
+    out.push(el("div", { class: "mon-acc-note", role: "status", text: note }));
+    if (entry.failed) out.push(appRetry(() => (isCur ? kkLoadRooms() : (KK.cache.delete(kkCacheKey(it.pc)), kkEnsureLoaded(it.pc)))));
+    return out;
+  }
+  if (!shown.length) {
+    out.push(el("div", { class: "mon-acc-note", role: "status", text: watched.length ? TX("apps.kk.view.no_unreplied") : entry.rooms.length ? TX("apps.kk.add_prompt") : TX("apps.kk.no_rooms") }));
+    return out;
+  }
+  const lim = typeof MON_ACC_LIMIT === "number" ? MON_ACC_LIMIT : 8;
+  const all = typeof monAccShownAll === "function" && monAccShownAll(it.key);
+  const vis = all ? shown : shown.slice(0, lim);
+  const list = el("div", { class: "mon-acc-list" }, ...vis.map(r => {
+    const on = isSel && KK.open === r.chatId, sub = kkSubLine(r);
+    const unread = hu ? 0 : (r.unread | 0);
+    const owed = r.unreplied && curV !== "unreplied";
+    return el("button", { class: `mon-acc-item${unread ? " unread" : ""}${on ? " on" : ""}`, type: "button", "data-chat": r.chatId, "aria-current": on ? "true" : null, onclick: () => kkAccOpen(it, r.chatId) },
+      kkAvatar(r.name),
+      el("span", { class: "mon-acc-b" },
+        el("span", { class: "mon-acc-t", title: r.name, text: r.name }),
+        sub ? el("span", { class: "mon-acc-sub", text: sub }) : null),
+      owed || unread ? el("span", { class: "mon-acc-end" },
+        owed ? unrepPill() : null,
+        unread ? el("span", { class: "nb", "aria-label": TX("apps.kk.unread_aria", { n: unread }), text: unread > 99 ? "99+" : String(unread) }) : null) : null);
+  }));
+  out.push(list);
+  if (!all && shown.length > lim) {
+    out.push(el("button", { class: "btn text sm mon-acc-more", type: "button", "data-acc-more": it.key, text: TX("mon.acc.more", { n: shown.length - lim }), onclick: () => { if (typeof monAccShowAll === "function") monAccShowAll(it.key); } }));
+  }
+  return out;
 }
 async function kkSetRoom(r, patch) {
   const was = { watched: r.watched, autoDraft: r.autoDraft };
@@ -573,6 +667,7 @@ function kkPaintRooms() {
     if (had) { const n = [...pl.children].find(x => x.dataset.chat === had); if (n) n.focus({ preventScroll: true }); }
   }
   kkPaintAuto();
+  if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
 }
 
 /* ---- the chat ---- */
@@ -609,11 +704,16 @@ function kkWatching() {
 }
 // 답장 안 함 of the open room: the pill leaves the header and the room row at the tap; a failed request puts it back.
 function kkNoReply(r) {
+  const chatId = r.chatId;
   return el("button", { class: "cchip unrep-no", type: "button", "data-k": "no-reply", text: TX("apps.kk.no_reply"), onclick: ev => {
     ev.stopPropagation();
+    const cur = kkRoom(chatId) || r;
+    cur.unreplied = false;
     r.unreplied = false;
     kkPaintRooms(); kkPaintChat();
-    api(`/api/kakao/chat/${enc(r.chatId)}/no-reply`, "POST", {}).then(() => { toast(TX("apps.kk.no_reply_done")); loadIntegrations(); }, e => {
+    api(`/api/kakao/chat/${enc(chatId)}/no-reply`, "POST", {}).then(() => { toast(TX("apps.kk.no_reply_done")); loadIntegrations(); }, e => {
+      const live = kkRoom(chatId) || cur;
+      live.unreplied = true;
       r.unreplied = true;
       kkPaintRooms(); kkPaintChat();
       toast(e.message, true);
@@ -1050,9 +1150,14 @@ function kkMode(item, shown, pc) {
   $("#v-monitoring").classList.toggle("kk-on", item);
   kkPane.hidden = !item;
   if (shown && !KK.vis) {
+    const cached = KK.cache.get(kkCacheKey(KK.pc));
+    if (cached && cached.loaded && !KK.loaded) {
+      Object.assign(KK, { on: cached.on, error: cached.error, rooms: cached.rooms, loaded: true, failed: cached.failed });
+    }
     KK.vis = true; KK.open = ""; KK.seq++;
-    kkPaintAll();
-    kkLoadRooms();
+    const want = KK.wantOpen;
+    if (want && KK.loaded && kkRoom(want)) { KK.wantOpen = ""; kkOpen(want); }
+    else { kkPaintAll(); kkLoadRooms(); }
     clearInterval(KK.timer);
     KK.timer = setInterval(() => { if (document.visibilityState === "visible") kkResync(); }, 60000);
     clearInterval(KK.peerT);

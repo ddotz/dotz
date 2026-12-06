@@ -374,5 +374,7 @@
   "home.hub.empty": "Nothing to review right now",
   "home.hub.empty_hint": "New reply drafts, questions, and alerts will appear here",
   "home.hub.empty_chat": "Open chat",
-  "home.hub.remove_att": "Remove attachment"
+  "home.hub.remove_att": "Remove attachment",
+  "home.hub.orig_post": "Post",
+  "home.hub.linked_mail": "Linked email draft"
 }

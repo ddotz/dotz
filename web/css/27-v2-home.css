@@ -15,6 +15,14 @@
 .hub-tabs { grid-area: tabs; }
 .hub-list { grid-area: list; }
 .hub-detail { grid-area: detail; display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-4); }
+.hub-undo { grid-area: undo; margin-bottom: 0; }
+.hub.has-undo {
+  grid-template-areas:
+    "undo"
+    "tabs"
+    "detail"
+    "list";
+}
 .hub-list:empty { display: none; }
 
 /* Segmented tabs: exact card width on both desktop (320px left column) and mobile (full width) */
@@ -95,8 +103,19 @@
 .hub-col-lbl { font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; color: var(--fg-3); }
 .hub-orig-lbl { display: none; }
 .hub-orig-body { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-body); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hub-orig-post { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-15); padding: var(--sp-15) var(--sp-2); border-radius: var(--r-seg); background: var(--bg); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.hub-orig-post-k { flex: none; font-weight: 600; color: var(--fg-3); }
+.hub-orig-post-v { min-width: 0; font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
 .hub-orig-pref { font-weight: 600; color: var(--fg-3); }
 .hub-draft-body { font-size: var(--fs-chat); line-height: var(--lh-chat); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hub-linked-mail { display: flex; flex-direction: column; gap: var(--sp-15); margin-top: var(--sp-1); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--bg); min-width: 0; }
+.hub-linked-hd { display: flex; align-items: center; gap: var(--sp-15); color: var(--fg-2); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; }
+.hub-linked-hd .ic { width: 14px; height: 14px; color: var(--accent); }
+.hub-linked-meta { display: flex; flex-direction: column; gap: var(--sp-05); padding-bottom: var(--sp-15); border-bottom: 1px solid var(--line); }
+.hub-linked-row { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.hub-linked-k { flex: none; color: var(--fg-3); }
+.hub-linked-v { min-width: 0; color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
+.hub-linked-body { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Inline Draft Editor */
 .hub-editor {
@@ -243,6 +262,7 @@
 
 /* Empty hub detail fills width cleanly */
 .hub.hub-single { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tabs" "detail"; }
+.hub.hub-single.has-undo { grid-template-areas: "undo" "tabs" "detail"; }
 .hub-detail.empty { align-items: center; justify-content: center; gap: var(--sp-2); padding: var(--sp-8) var(--sp-4); }
 
 /* Mobile (< 1024px): featured top card shows active item; queue below shows remaining rows with chevrons */
@@ -268,6 +288,14 @@
     grid-template-columns: 320px minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     grid-template-areas:
+      "tabs detail"
+      "list detail";
+  }
+  .hub.has-undo,
+  .hub.hub-single.has-undo {
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "undo undo"
       "tabs detail"
       "list detail";
   }
@@ -305,7 +333,7 @@
 }
 
 @media (min-width: 1280px) {
-  .hub, .hub.hub-single { grid-template-columns: 360px minmax(0, 1fr); }
+  .hub, .hub.hub-single { grid-template-columns: 330px minmax(0, 1fr); }
 }
 
 /* Harmonize existing .hneeds card with Stitch v2 crisp 1px borders */

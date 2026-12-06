@@ -165,16 +165,33 @@
 .rq-list > .rq-c + .rq-c { border-top: 0; }
 .rq-c { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--sp-4); }
 
-/* side-by-side original (left) + unfolded draft (right) for Quick Review and reply detail panes/sheets */
+/* horizontal 1-card-at-a-time deck in 답장 대기 (30-replies.js) */
+.rq-deck { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.rq-deck-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
+.rq-deck-nav { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; }
+.rq-deck-btn { gap: var(--sp-1); }
+.rq-deck-btn .ic { width: 14px; height: 14px; }
+.rq-deck-info { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; padding: 0 var(--sp-1); }
+.rq-deck-pos { font: 600 var(--fs-body)/var(--lh-body) var(--font); color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rq-deck-app { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-3); font: 400 var(--fs-meta)/var(--lh-meta) var(--font); }
+.rq-deck-mode { flex: none; margin-left: auto; }
+.rq-undo-bar { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.rq-undo-item { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
+.rq-undo-item .rq-send { margin-top: 0; }
+.rq-undo-who { color: var(--fg-2); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
+.rq-linkmail { margin-top: var(--sp-2); }
+
+/* side-by-side original (left) + unfolded draft (right) for Quick Review, Reply Queue, Mail and reply detail panes/sheets */
 .rq-split > .rq-hd { padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
 .rq-cmp { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); align-items: start; margin-top: var(--sp-3); }
-.rq-col-orig, .rq-col-draft { display: flex; flex-direction: column; min-width: 0; }
+.rq-col-orig, .rq-col-draft { display: flex; flex-direction: column; min-width: 0; overflow: visible; }
 .rq-col-lb { margin-bottom: var(--sp-15); color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; }
 .rq-col-orig .rq-og-wrap { margin-top: 0; }
+.rq-col-orig .rq-orig, .rq-col-orig .od-pane, .rq-col-orig .od-body, .rq-col-draft .rq-body, .rq-col-draft .dr-mailpart { max-height: none; overflow: visible; }
 .rq-col-draft > .ra-sub, .rq-col-draft > .dr-recv { margin-top: var(--sp-2); }
-@media (min-width: 1024px) {
+@media (min-width: 860px) {
   .fs-card.rq-sheet { width: min(1140px, calc(100% - 48px)); }
-  .rq-cmp { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: var(--sp-5); }
+  .rq-cmp { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: var(--sp-5); }
   .rq-col-orig { border-right: 1px solid var(--line); padding-right: var(--sp-5); }
   .rq-col-draft { position: sticky; top: 0; }
 }

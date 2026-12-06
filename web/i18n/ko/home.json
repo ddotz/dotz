@@ -299,5 +299,7 @@
   "home.hub.empty": "지금 검토할 항목이 없어요",
   "home.hub.empty_hint": "새 답장 초안이나 질문, 알림이 오면 여기서 바로 처리할 수 있어요",
   "home.hub.empty_chat": "채팅 열기",
-  "home.hub.remove_att": "첨부파일 제거"
+  "home.hub.remove_att": "첨부파일 제거",
+  "home.hub.orig_post": "원글",
+  "home.hub.linked_mail": "함께 보낼 메일 초안"
 }
