@@ -8,7 +8,8 @@ import { featureEnabled } from "../app-feature-flags.ts";
 import { mapLimit } from "../map-limit.ts";
 import { callsOwner } from "./address.ts";
 import { bodiesOf, isDraftCandidate, isEmoticon, maxLogId, newSince, ownerNames, ownUserId, REPLY_TYPE, roomKinds, sentAtMs, sqlcipherDb, TEXT_TYPE, type KakaoDb } from "./db.ts";
-import { defaultRunner, type KakaoConfig, kakaoPaths } from "./types.ts";
+import { answerChatDrafts } from "./send.ts";
+import { defaultRunner, type KakaoConfig, type KakaoPaths, kakaoPaths } from "./types.ts";
 import { createHub } from "./hub.ts";
 
 export type WatchDeps = {
@@ -17,6 +18,8 @@ export type WatchDeps = {
 	stateDir: string;
 	now: () => number;
 	dbFiles?: string[];
+	paths?: KakaoPaths;
+	onSettled?: (chatId: string, codes: string[]) => Promise<void> | void;
 	/** 답장 초안 (hub/app-feature-flags.ts) is off: no room wakes the bot, whatever 자동 초안 rooms are chosen. */
 	replyDraftOff?: boolean;
 	/** The gateway drafts a 자동 초안 room itself (POST /api/kakao/chat/<id>/draft { auto: true }); true = it took the room. Without it, a line wakes the bot (tests, an older gateway). */
@@ -100,7 +103,19 @@ export async function runWatch(deps: WatchDeps): Promise<WatchResult> {
 	});
 
 	let rows = candidates.filter((r) => (r.type === TEXT_TYPE || ((isEmoticon(r.type) || r.type === REPLY_TYPE) && r.hasText)) && auto.has(r.chatId) && now() - sentAtMs(r.sentAt) <= MAX_AGE_MS);
-	const me = rows.length > 0 ? (config.userId !== undefined ? String(config.userId) : await ownUserId(db)) : undefined;
+	const watched = new Set(config.watch_chats ?? []);
+	const watchedOwnPool = deps.paths ? candidates.filter((r) => watched.has(r.chatId)) : [];
+	const me = rows.length > 0 || watchedOwnPool.length > 0 ? (config.userId !== undefined ? String(config.userId) : await ownUserId(db)) : undefined;
+	if (deps.paths && me !== undefined) {
+		const ownByChat = new Map<string, { logId: string; sentAt: number }>();
+		for (const r of watchedOwnPool) if (r.authorId === me) ownByChat.set(r.chatId, { logId: r.logId, sentAt: r.sentAt });
+		for (const [chatId, own] of ownByChat) {
+			const msgMs = own.sentAt > 1e11 ? own.sentAt : own.sentAt * 1000 + 999;
+			const at = new Date(msgMs > now() - 60_000 ? Math.max(now(), msgMs) : msgMs).toISOString();
+			const closed = answerChatDrafts(deps.paths, chatId, { afterLogId: own.logId, at });
+			if (closed.length) await deps.onSettled?.(chatId, closed);
+		}
+	}
 	if (rows.length > 0) rows = rows.filter((r) => r.authorId !== me);
 	if (rows.length > 0) {
 		const kinds = await roomKinds(db);
@@ -224,6 +239,7 @@ if (import.meta.main) {
 			stateDir,
 			now: Date.now,
 			dbFiles: config?.dbPath ? [config.dbPath, `${config.dbPath}-wal`] : undefined,
+			paths,
 			replyDraftOff: !featureEnabled(paths.dataDir, "kakao", "reply_draft"),
 			draft: async chatId => (await createHub(paths.dataDir).post(`/api/kakao/chat/${encodeURIComponent(chatId)}/draft`, { auto: true })).status === 202,
 		});

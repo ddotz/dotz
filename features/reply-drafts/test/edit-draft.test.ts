@@ -152,3 +152,95 @@ test("saveDraftBundle leaves draft and staged files untouched when any part fail
 	expect(untouched.cc).toBeUndefined();
 	expect(stagedFiles("RBNDL2").map(f => f.name)).toEqual(["원본.pdf"]);
 });
+
+test("reviseDraft ignores unrequested model recipient edits, keeps detach when files omitted, preserves uploads on additive revise, and re-downloads carried wantFiles", async () => {
+	const libDir = join(env.dir, "lib-rev");
+	mkdirSync(libDir, { recursive: true });
+	writeFileSync(join(libDir, "신규.pdf"), "new-bytes");
+	writeFileSync(join(env.dir, "custom", "reply-drafts", "config.json"), JSON.stringify({ enabled: true, attachFolders: { mail: libDir } }));
+
+	// 1) Wording-only change: unsolicited setTo/setCc from model does NOT mutate recipients or stamp ownerRecipients.
+	addDraft(rec({ id: "RREV_R1", item: { kind: "mail", text: "문의드립니다", from: "Kim <kim@example.com>", subject: "문의", self: ["me@example.net"] } }));
+	const sneaky = fakeModel([j({ ...goodReply, setTo: ["stranger@example.org"], setCc: ["cc@example.org"], body: "더 공손하게 답변드립니다." })]);
+	const r1 = await reviseDraft("RREV_R1", "더 공손하게 고쳐줘", { call: sneaky.call });
+	expect(r1.ok).toBe(true);
+	const d1 = getDraft(r1.id!)!;
+	expect(d1.to).toBe("kim@example.com");
+	expect(d1.cc).toBeUndefined();
+	expect(d1.ownerRecipients).toBeUndefined();
+
+	// Explicit recipient change: allowed and stamps ownerRecipients for newly typed external address.
+	const expl = fakeModel([j({ ...goodReply, setTo: ["other@example.org"], body: "전달드립니다." })]);
+	const r1b = await reviseDraft(r1.id!, "받는이를 other@example.org 로 바꿔줘", { call: expl.call });
+	expect(r1b.ok).toBe(true);
+	expect(getDraft(r1b.id!)!.to).toBe("other@example.org");
+	expect(getDraft(r1b.id!)!.ownerRecipients).toBe(true);
+
+	// 2) detach without r.files must drop detached file and preserve non-detached staged uploads + re-trigger wantFiles download.
+	const cloudPath = join(libDir, "cloud-only.pdf");
+	writeFileSync(join(libDir, ".cloud-only.pdf.icloud"), "placeholder");
+	const downloads: string[] = [];
+	addDraft(rec({ id: "RREV_F1", wantFiles: [{ name: "cloud-only.pdf", path: cloudPath }] }));
+	addStagedBytes("RREV_F1", "manual-upload.pdf", Buffer.from("upload"));
+	addStagedBytes("RREV_F1", "drop-me.pdf", Buffer.from("drop"));
+	const det = fakeModel([j({ ...goodReply, detach: ["drop-me.pdf"], body: "불필요한 파일은 뺐습니다." })]);
+	const r2 = await reviseDraft("RREV_F1", "drop-me 파일 빼줘", { call: det.call, stage: { download: p => downloads.push(p), retry: false } });
+	expect(r2.ok).toBe(true);
+	expect(stagedFiles(r2.id!).map(f => f.name)).toEqual(["manual-upload.pdf"]);
+	expect(downloads).toContain(cloudPath);
+
+	// 3) Additive revise ("신규 파일도 같이 보내줘") preserves manual-upload.pdf alongside 신규.pdf.
+	const addCall = fakeModel([j({ ...goodReply, files: ["신규.pdf"], body: "신규 파일도 함께 보내드립니다." })]);
+	const r3 = await reviseDraft(r2.id!, "신규 파일도 추가로 같이 보내줘", { call: addCall.call, stage: { download: p => downloads.push(p), retry: false } });
+	expect(r3.ok).toBe(true);
+	expect(stagedFiles(r3.id!).map(f => f.name)).toEqual(["manual-upload.pdf", "신규.pdf"]);
+});
+
+test("editDraftBundle triggers download for missing iCloud placeholder and updates optional account", async () => {
+	const libDir = join(env.dir, "lib-bndl");
+	mkdirSync(libDir, { recursive: true });
+	const cloudTarget = join(libDir, "remote.pdf");
+	writeFileSync(join(libDir, ".remote.pdf.icloud"), "stub");
+	writeFileSync(join(env.dir, "custom", "reply-drafts", "config.json"), JSON.stringify({ enabled: true, attachFolders: { mail: libDir } }));
+	addDraft(rec({ id: "RBNDL_DL" }));
+
+	const { editDraftBundle } = await import("../lib/edit-bundle.ts");
+	const { withRecipient } = await import("../lib/flow.ts");
+	const { stripControl } = await import("../../../hub/reply-draft.ts");
+	const downloaded: string[] = [];
+	const miss = await editDraftBundle("RBNDL_DL", { files: { library: ["remote.pdf"] } }, {
+		attachFolders: async () => [libDir],
+		withRecipient,
+		stripControl,
+		download: p => downloaded.push(p),
+	});
+	expect(miss).toMatchObject({ ok: false, code: "attach_missing", status: 404 });
+	const { realpathSync } = await import("node:fs");
+	expect(downloaded).toEqual([join(realpathSync(libDir), "remote.pdf")]);
+
+	const okAcc = await editDraftBundle("RBNDL_DL", { recipients: { account: "Work <work@example.net>" } }, {
+		attachFolders: async () => [libDir],
+		withRecipient,
+		stripControl,
+	});
+	expect(okAcc).toEqual({ ok: true });
+	expect(getDraft("RBNDL_DL")?.account).toBe("work@example.net");
+});
+
+test("askText wires recipientCheck for native mail drafts while skipping ownerRecipients", async () => {
+	const { askText } = await import("../lib/flow.ts");
+	const typoRec = rec({
+		id: "RASK_TYPO",
+		to: "reader@gmial.com",
+		item: { kind: "mail", from: "Reader <reader@gmial.com>", text: "reader@gmial.com 으로 부탁드려요", subject: "문의" },
+	});
+	expect(askText(typoRec, [])).toContain("reader@gmail.com?");
+
+	const ownerRec = rec({
+		id: "RASK_OWN",
+		to: "friend@example.org",
+		ownerRecipients: true,
+		item: { kind: "mail", from: "Reader <reader@gmail.com>", text: "reader@gmail.com 으로 부탁드려요", subject: "문의" },
+	});
+	expect(askText(ownerRec, [])).not.toContain("원문에 적힌 주소");
+});

@@ -337,3 +337,26 @@ describe("draft.ts attach / detach", () => {
 		expect((await runDraft(["attach", "NOPE", "alpha-song.pdf"], "")).code).toBe(1);
 	});
 });
+
+describe("narrowed send-as-is safety", () => {
+	test("4) 이대로 보내기 keeps file_pending blocked while a wanted file is still missing locally", async () => {
+		const rec = draft("확인했습니다.", { wantFiles: [{ name: "beta-other.pdf", path: join(lib, "not-here", "beta-other.pdf") }] });
+		choose(rec.id, 4, "이대로 보내기");
+		const s = fakeSend();
+		const res = await sendDraft(rec.id, { send: s.send, stage: { retry: false } });
+		expect(res).toMatchObject({ ok: false, sent: "no", code: "file_pending" });
+		expect(s.sent).toEqual([]);
+	});
+
+	test("4) 이대로 보내기 does not silently waive recipient_not_on_mail when attachIssues or libraryMiss are present", async () => {
+		const r1 = draft(PROMISE, { to: "stranger@example.org" });
+		choose(r1.id, 4, "이대로 보내기");
+		const s = fakeSend();
+		expect(await sendDraft(r1.id, { send: s.send })).toMatchObject({ ok: false, sent: "no", code: "recipient_not_on_mail" });
+
+		const r2 = draft("확인했습니다.", { to: "stranger@example.org", libraryMiss: true });
+		choose(r2.id, 4, "이대로 보내기");
+		expect(await sendDraft(r2.id, { send: s.send })).toMatchObject({ ok: false, sent: "no", code: "recipient_not_on_mail" });
+		expect(s.sent).toEqual([]);
+	});
+});

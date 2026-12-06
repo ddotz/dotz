@@ -70,6 +70,32 @@ test("mail.ts sent prints one JSON line per mail with its receiver, time and bod
 	}
 });
 
+test("runSent paces individual body fetches (150-400ms) and aborts cleanly on HTTP 429", async () => {
+	const sleeps: number[] = [];
+	const fetched: string[] = [];
+	const spec = { version: 1, site: "corp", origin: "http://corp.test", cookieHosts: ["corp.test"], list: { path: "/m", listPath: "mails", fields: { id: "id" } }, read: { path: "/m/{id}", bodyPath: "body" }, sent: { path: "/sent", params: {}, mailbox: "200", listPath: "mails", fields: { id: "id", to: "to", subject: "subject", time: "date" } } } as unknown as SiteSpec;
+	const ctx: Ctx = {
+		cookieHeader: async () => "s=1",
+		now: () => 1_700_000_000_000,
+		sleep: async ms => void sleeps.push(ms),
+		log: () => {},
+		fetch: (async (url: string | URL) => {
+			const u = String(url);
+			if (u.includes("/sent")) return Response.json({ mails: [1, 2, 3, 4].map(n => mkSent(n)) });
+			const id = u.split("/").pop()!;
+			fetched.push(id);
+			if (id === "2") return new Response("slow down", { status: 429 });
+			return Response.json({ body: `body ${id}` });
+		}) as unknown as typeof fetch,
+	};
+	const out = await runSent(ctx, spec);
+	expect(out.code).toBe(1);
+	expect(fetched).toEqual(["1", "2"]);
+	expect(out.lines.map(l => JSON.parse(l).id)).toEqual(["1"]);
+	expect(sleeps).toHaveLength(1);
+	expect(sleeps[0]! >= 150 && sleeps[0]! <= 400).toBe(true);
+});
+
 test("captureSent keeps the list template, changes only the mailbox, and is nothing for the inbox again", async () => {
 	const srv = startFakeServer([mkMail(2), mkMail(1)]);
 	try {

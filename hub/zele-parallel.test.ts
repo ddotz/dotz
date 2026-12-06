@@ -1,10 +1,10 @@
-import { beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
 import { resetOwnAddresses, setOwnAddresses } from "./mail-state.ts";
-import { flush } from "./runtime/test-clock.ts";
-import { tick, type NewMail } from "./zele.ts";
+import { advance, flush } from "./runtime/test-clock.ts";
+import { nextZelePollMs, startZele, tick, type NewMail } from "./zele.ts";
 
 const ME = "Me <me@example.com>";
 const KIM = "Kim <kim@example.com>";
@@ -51,4 +51,81 @@ test("the inbox and sent lists, the two calendar lists and the thread reads each
 	expect(t.most.get("read")).toBeLessThanOrEqual(3);
 	expect(reading.toSorted()).toEqual(ids);
 	expect(posted).toEqual(ids);
+});
+
+describe("vanished lookUp parallelism and polling jitter/backoff", () => {
+	let inFlight = 0, maxInFlight = 0;
+	let spawnSpy: ReturnType<typeof spyOn>;
+	let whichSpy: ReturnType<typeof spyOn>;
+	beforeAll(() => {
+		whichSpy = spyOn(Bun, "which").mockReturnValue("/bin/zele");
+		spawnSpy = spyOn(Bun, "spawn").mockImplementation(((cmd: string[]) => {
+			if (cmd[1] === "whoami") {
+				return { pid: 0, stdout: new Response("me@example.com\n").body, stderr: new Response("").body, exited: Promise.resolve(0), kill() {} };
+			}
+			inFlight++;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			return {
+				pid: 0,
+				stdout: new Response("").body,
+				stderr: new Response(`Error: event "${cmd[3]}" not found`).body,
+				exited: flush(1).then(() => (inFlight--, 1)),
+				kill() {},
+			};
+		}) as unknown as typeof Bun.spawn);
+	});
+	afterAll(() => {
+		spawnSpy.mockRestore();
+		whichSpy.mockRestore();
+	});
+
+	test("vanished lookUp calls run in parallel (cap 3) and fire cancellation alerts in original order", async () => {
+		const events = ["e1", "e2", "e3", "e4", "e5"].map(id => ({ id, summary: `S-${id}`, start: "1월 20일, 오전 10:00", end: "", account: "me@example.com" }));
+		const alerts: string[] = [];
+		const hooks = { alert: (t: string) => void alerts.push(t), brief: () => {}, mail: async () => {} };
+		await tick(hooks, new Date(2026, 0, 15, 12, 0, 0), async args => (args[0] === "cal" && args.includes("--days") ? events : []), async () => "");
+		await tick(hooks, new Date(2026, 0, 15, 12, 5, 0), async () => [], async () => "");
+		expect(maxInFlight).toBeGreaterThan(1);
+		expect(maxInFlight).toBeLessThanOrEqual(3);
+		expect(alerts).toEqual(events.map(e => `일정 취소: 1/20 10:00 · ${e.summary}`));
+	});
+
+	test("nextZelePollMs and startZele apply +-15% jitter and exponential backoff up to 15m on failures/429", async () => {
+		expect(nextZelePollMs(0, 60_000, () => 0)).toBe(51_000);
+		expect(nextZelePollMs(0, 60_000, () => 1)).toBe(69_000);
+		expect(nextZelePollMs(1, 60_000, () => 0.5)).toBe(120_000);
+		expect(nextZelePollMs(2, 60_000, () => 0.5)).toBe(240_000);
+		expect(nextZelePollMs(5, 60_000, () => 0.5)).toBe(900_000);
+
+		const ac = new AbortController();
+		let calls = 0;
+		const alerts: string[] = [];
+		try {
+			await startZele(
+				{ alert: t => void alerts.push(t), brief: () => {}, mail: async () => {} },
+				{
+					pollMs: 60_000,
+					rand: () => 0.5,
+					signal: ac.signal,
+					runTick: async () => {
+						calls++;
+						if (calls <= 2) throw new Error("http 429 rate limit");
+					},
+				},
+			);
+			expect(calls).toBe(1);
+			await advance(119_999);
+			expect(calls).toBe(1);
+			await advance(1); // fails=1 -> 120_000ms
+			expect(calls).toBe(2);
+			await advance(239_999);
+			expect(calls).toBe(2);
+			await advance(1); // fails=2 -> 240_000ms, succeeds -> fails=0
+			expect(calls).toBe(3);
+			await advance(60_000); // reset back to 60_000ms
+			expect(calls).toBe(4);
+		} finally {
+			ac.abort();
+		}
+	});
 });

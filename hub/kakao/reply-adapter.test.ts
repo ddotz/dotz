@@ -206,3 +206,33 @@ test("an unconfirmed KakaoTalk send is learned only once the owner says it went 
 	await flush();
 	expect([r.learned, r.asked.length]).toEqual([[{ source: "edit", ref: r.code, keys: ROOM_KEYS, words: EDIT_LESSON }], 1]);
 });
+
+test("externally answered Kakao drafts today appear in list() and get() with sent.how='external' and state='closed', while older ones stay out of list()", async () => {
+	const today = Date.now(), yesterday = localMidnight() - 3_600_000;
+	const a = kakaoAdapter(kit);
+	const dToday = await draft();
+	const dOld = await draft();
+	await Bun.write(join(dir, "kakao", "drafts.json"), JSON.stringify(readDrafts(paths).map(x => ({
+		...x,
+		status: "answered",
+		closedHow: "external",
+		closedAt: new Date(x.code === dToday.code ? today : yesterday).toISOString(),
+	}))));
+	expect((await a.list()).map(v => v.ref)).toEqual([dToday.code]);
+	expect(await a.get(dToday.code)).toMatchObject({ draft: { state: "closed" }, can: { send: false }, sent: { at: today, how: "external" } });
+	expect(await a.get(dOld.code)).toMatchObject({ draft: { state: "closed" }, sent: { at: yesterday, how: "external" } });
+});
+
+test("kakaoAdapter.prove uses proveExternal on pending and unconfirmed drafts to settle as 'sent'", async () => {
+	let result: "confirmed" | "external" | "unknown" = "unknown";
+	const a = kakaoAdapter({ ...kit, proveExternal: async () => result });
+	const d1 = await draft();
+	expect(await a.prove!(d1.code)).toBe("unknown");
+	result = "external";
+	expect(await a.prove!(d1.code)).toBe("sent");
+
+	const d2 = await draft();
+	await Bun.write(join(dir, "kakao", "drafts.json"), JSON.stringify(readDrafts(paths).map(x => (x.code === d2.code ? { ...x, status: "sent", unconfirmed: true } : x))));
+	result = "confirmed";
+	expect(await a.prove!(d2.code)).toBe("sent");
+});

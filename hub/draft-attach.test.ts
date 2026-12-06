@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { draftAttachRoute, stageCardFiles } from "./draft-attach.ts";
+import { onBroadcast } from "./events.ts";
+import { loadPlugins, pluginsLoaded } from "./plugins.ts";
 import { saveMailboxes } from "./mailbox.ts";
 import { addDraft, getDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { addStagedFile, fileDigest, stagedFiles } from "../features/reply-drafts/lib/staged.ts";
@@ -110,6 +112,39 @@ describe("fileDigest bounded cache", () => {
 			expect(fileDigest(p0)).not.toBe(before);
 		} finally {
 			rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("plugin load before canAttach and SSE reply broadcast on file edit", () => {
+	test("draftAttachRoute loads plugins before checking canAttach and emits reply SSE on POST", async () => {
+		const plugDir = join(dir, "custom", "plugins");
+		mkdirSync(plugDir, { recursive: true });
+		writeFileSync(join(plugDir, "custom-files.ts"), `export default { name: "custom-files", repliesWithFiles: (s: string) => s === "custommail" };\n`);
+		writeFileSync(join(srcDir, "guide.pdf"), "guide-bytes");
+		mkdirSync(join(dir, "custom", "reply-drafts"), { recursive: true });
+		writeFileSync(join(dir, "custom", "reply-drafts", "config.json"), JSON.stringify({ enabled: true, attachFolders: { mail: srcDir } }));
+		const events: Record<string, unknown>[] = [];
+		onBroadcast(e => events.push(e));
+		const rec = makeDraft("RPLUG01", { source: "custommail" });
+		addDraft(rec);
+		try {
+			const res = await draftAttachRoute(new Request(`http://x/api/drafts/${rec.id}/files`), new URL(`http://x/api/drafts/${rec.id}/files`), rec.id, "files");
+			const view = (await res.json()) as { canAttach: boolean };
+			expect(pluginsLoaded()).toBe(true);
+			expect(view.canAttach).toBe(true);
+
+			const post = await draftAttachRoute(
+				new Request(`http://x/api/drafts/${rec.id}/files`, { method: "POST", body: JSON.stringify({ library: "guide.pdf" }) }),
+				new URL(`http://x/api/drafts/${rec.id}/files`),
+				rec.id,
+				"files",
+			);
+			expect(post.status).toBe(200);
+			expect(events.some(e => e.kind === "reply" && e.ref === rec.id)).toBe(true);
+		} finally {
+			rmSync(plugDir, { recursive: true, force: true });
+			await loadPlugins(dir);
 		}
 	});
 });

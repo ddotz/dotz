@@ -123,3 +123,28 @@ test("1) 보내기 of the one card sends the reply and then its mail, even when 
 	expect(t.posted).toEqual(["요청하신 자료는 메일로 보내드렸습니다"]);
 	expect(getDraft(mailId)?.status).toBe("sent");
 });
+
+test("이대로 보내기 (asIs: true) bypasses mail_claim_unsent for the owner, while rule sends stay held", async () => {
+	expect((await compose(["--origin", `comment:${t.id}`])).code).toBe(0);
+	const code = await reply("메일로 보내드렸어요. 확인해 주세요");
+	expect(t.engine.send(code, { by: "owner" })).toMatchObject({ ok: false, code: "mail_claim_unsent" });
+	expect(t.engine.send(code, { by: "rule", asIs: true })).toMatchObject({ ok: false, code: "mail_claim_unsent" });
+	const r = t.engine.send(code, { by: "owner", asIs: true });
+	expect(r.ok).toBe(true);
+	if (r.ok) expect((await r.done).state).toBe("sent");
+	expect(t.posted).toEqual(["메일로 보내드렸어요. 확인해 주세요"]);
+});
+
+test("addDraft with riding mail persists comment origin and superseding addDraft drops the old riding mail without leaking an orphan card", async () => {
+	await t.engine.collect({ force: true });
+	const first = await t.engine.addDraft(t.id, "메일로 보내드릴게요", undefined, { app: "mail", to: ADDRESS, subject: "자료A", body: BODY, attach: [FILE] });
+	if (!first.ok) throw new Error(first.reason);
+	const oldMailId = first.draft.mail!;
+	expect(getDraft(oldMailId)?.origin).toEqual({ kind: "comment", id: t.id, text: "댓글 답글에 이어서" });
+	expect(await mailRefs()).not.toContain(oldMailId);
+
+	const second = await t.engine.addDraft(t.id, "다시 작성한 답글이에요");
+	if (!second.ok) throw new Error(second.reason);
+	expect(getDraft(oldMailId)?.status).toBe("dropped");
+	expect(await mailRefs()).toEqual([]);
+});

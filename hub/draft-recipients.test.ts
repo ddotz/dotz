@@ -3,7 +3,7 @@
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { parseDraftApproval } from "./draft-approval.ts";
 import { draftRecipientsRoute } from "./draft-recipients.ts";
-import { emit } from "./events.ts";
+import { emit, onBroadcast } from "./events.ts";
 import { postMail, type MailDeps } from "./mail.ts";
 import { setReplies } from "./reply-actions.ts";
 import { resetOwnAddresses, setOwnAddresses } from "./mail-state.ts";
@@ -192,5 +192,27 @@ describe("only a pending mail draft", () => {
 		const r = await post(rec.id, { mode: "all" });
 		expect(r.status).toBe(400);
 		expect((await post(rec.id, { to: ["lee@example.com"] })).status).toBe(200);
+	});
+});
+
+describe("mode clear, Gmail self normalization, and SSE reply events", () => {
+	test("mode switch clears stale ownerRecipients, rejects Gmail dot/googlemail self variants, and broadcasts SSE reply events", async () => {
+		const events: Record<string, unknown>[] = [];
+		onBroadcast(e => events.push(e));
+		setOwnAddresses("config", ["me.owner@gmail.com"]);
+		const rec = draft({ to: "stranger@example.org", ownerRecipients: true });
+		addDraft(rec);
+		const code = `CM_SSE_${rec.id}`;
+		createStore(commentsDir(dataDir())).putDraft({ code, commentId: `cm:x:${rec.id}`, source: "x", thread: "t", text: "답글", status: "pending", created: 1, changes: [], clean: true, notes: [], mail: rec.id });
+
+		expect((await post(rec.id, { cc: ["meowner+vip@googlemail.com"] })).status).toBe(400);
+
+		const res = await post(rec.id, { mode: "reply" });
+		expect(res.status).toBe(200);
+		expect(getDraft(rec.id)?.to).toBe("kim@example.com");
+		expect(getDraft(rec.id)?.ownerRecipients).toBeUndefined();
+		const replyRefs = events.filter(e => e.kind === "reply").map(e => e.ref);
+		expect(replyRefs).toContain(rec.id);
+		expect(replyRefs).toContain(code);
 	});
 });

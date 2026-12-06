@@ -162,3 +162,35 @@ describe("sending what the card chose", () => {
 		expect((await sendDraft(d.id, { run: f.run }, { withReply: true, asIs: true })).ok).toBe(true);
 	});
 });
+
+describe("Gmail dots/googlemail normalization, CLI flag safety, and exact addressedLogin match", () => {
+	test("Gmail dots, +tags, and googlemail.com aliases count as self in replyRecipients and parseRecipients", () => {
+		const self = ["alice.kim@gmail.com"];
+		expect(replyRecipients({ sender: "bob@example.com", to: "alicekim+work@googlemail.com, carol@example.com", cc: "al.ice.kim@googlemail.com", self }).all).toEqual({ to: ["bob@example.com", "carol@example.com"], cc: [] });
+		expect(parseRecipients(["alicekim+test@googlemail.com"], self)).toEqual({ ok: false, error: "alicekim+test@googlemail.com은(는) 내 주소라서 받는 사람이 될 수 없어요" });
+	});
+
+	test("replyArgv and sendArgv isolate leading-hyphen values and guard leading-hyphen mailId without altering normal 2-arg form", async () => {
+		const { readArgv } = await import("../lib/senders.ts");
+		expect(replyArgv("-id123", "-to@example.com", "-body", ["-att.pdf"], ["-cc@example.com"], "-acct@example.com")).toEqual([
+			"zele", "mail", "reply", "--", "-id123", "--account=-acct@example.com", "--to=-to@example.com", "--cc=-cc@example.com", "--body=-body", "--attach=-att.pdf",
+		]);
+		expect(sendArgv("-to@example.com", "-subj", "-body", ["-att.pdf"], ["-cc@example.com"], "-acct@example.com")).toEqual([
+			"zele", "mail", "send", "--account=-acct@example.com", "--to=-to@example.com", "--subject=-subj", "--cc=-cc@example.com", "--body=-body", "--attach=-att.pdf",
+		]);
+		expect(readArgv("-id123", "-acct@example.com")).toEqual(["zele", "mail", "read", "--", "-id123", "--account=-acct@example.com"]);
+	});
+
+	test("settleAccount addressedLogin matches parsed addressKey strictly rather than substrings", async () => {
+		const { writeFileSync } = await import("node:fs");
+		const { settleAccount } = await import("../lib/senders.ts");
+		writeFileSync(join(env.dir, "mail-conversations.json"), JSON.stringify([{ key: "zele-sub-1", source: "zele", to: "Senior Manager <team.a@example.com>" }]));
+		const f = async (argv: string[]) => {
+			if (argv[1] === "whoami") return { code: 0, stdout: "a@example.com\nmanager+tag@example.com\n", stderr: "" };
+			return { code: 1, stdout: "", stderr: "not found" };
+		};
+		const res = await settleAccount(rec({ ref: "zele-sub-1", account: undefined }), f);
+		expect(res.found).toBeUndefined();
+		expect(res.several).toEqual(["a@example.com", "manager+tag@example.com"]);
+	});
+});

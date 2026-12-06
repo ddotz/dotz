@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { appendSealed } from "../approval-seal.ts";
 import { parseDecisions } from "../choices.ts";
 import { approvalHash } from "../draft-approval.ts";
-import { approval, confirmSent, createDraft, draftBlock, editDraft, forgetWarm, kakaoView, listDrafts, readDrafts, sendDraft, sendText, type Draft } from "./send.ts";
+import { answerChatDrafts, approval, confirmSent, createDraft, draftBlock, draftClaimFile, editDraft, forgetWarm, kakaoView, listDrafts, readDrafts, sendDraft, sendText, type Draft } from "./send.ts";
+import { claimSend } from "../draft-claim.ts";
 import { KAKAO_BUNDLE, kakaoPaths, type Runner } from "./types.ts";
 import { type FakeRow, fakeScreen } from "./ui.fixture.ts";
 
@@ -621,4 +622,87 @@ test("a message the owner typed himself skips the newer-message check; a reply d
 	const reply = await make({ chatId: "300" });
 	expect(await sendDraft(reply.code, { ...sender(k, "999"), ownerApproved: true })).toMatchObject({ ok: false, code: "stale" });
 	expect(k.calls).toHaveLength(1);
+});
+
+test("editDraft and confirmSent reject unconfirmed / live-claim drafts with typed error codes", async () => {
+	const d = await make();
+	const release = claimSend(draftClaimFile(paths, d.code), true)!;
+	try {
+		expect(editDraft(d.code, "바꾼 글", { paths })).toMatchObject({ ok: false, code: "already_sending" });
+	} finally {
+		release();
+	}
+
+	writeFileSync(paths.drafts, JSON.stringify(readDrafts(paths).map(x => (x.code === d.code ? { ...x, unconfirmed: true } : x))));
+	expect(editDraft(d.code, "바꾼 글", { paths })).toMatchObject({ ok: false, code: "needs_resolve" });
+
+	const { d: unconf } = await (async () => {
+		const x = await make({ text: "둘 중\n\n하나" });
+		const s = fakeScreen(ROWS, { axSend: (_n, req) => (req.text === "하나" ? { ok: false, why: "unclear", pressed: true } : { ok: true }) });
+		await sendDraft(x.code, { ...sender({ calls: s.sends, focus: s.focus, runner: s.runner }), ownerApproved: true, sleep: async () => {}, confirm: async () => false });
+		return { d: x };
+	})();
+	const rel2 = claimSend(draftClaimFile(paths, unconf.code), true)!;
+	try {
+		expect(confirmSent(unconf.code, { paths })).toMatchObject({ ok: false, code: "already_sending" });
+	} finally {
+		rel2();
+	}
+	expect(confirmSent(unconf.code, { paths })).toEqual({ ok: true });
+});
+
+test("answerChatDrafts closes matching external-answered pending drafts and skips pressing or live-claimed drafts", async () => {
+	const d1 = await make({ chatId: "400" });
+	const d2 = await createDraft({ ...base, chatId: "402", own: true, text: "직접 보낼 말" }, { paths, runner: fakeKmsg().runner, now: () => T0 + 10_000 });
+	const d3 = await make({ chatId: "403", text: "누르는 중" });
+	const d4 = await make({ chatId: "404", text: "live 잠금" });
+	const dOther = await make({ chatId: "401" });
+
+	writeFileSync(paths.drafts, JSON.stringify(readDrafts(paths).map(x => (x.code === d3.code ? { ...x, pressing: { part: 0, text: x.text, at: T0 } } : x))));
+	const rel = claimSend(draftClaimFile(paths, d4.code), true)!;
+	try {
+		expect(answerChatDrafts(paths, "400", { afterLogId: "600", at: at(5) })).toEqual([d1.code]);
+		expect(answerChatDrafts(paths, "402", { afterLogId: "600", at: at(5) })).toEqual([]);
+		expect(answerChatDrafts(paths, "403", { afterLogId: "600", at: at(5) })).toEqual([]);
+		expect(answerChatDrafts(paths, "404", { afterLogId: "600", at: at(5) })).toEqual([]);
+	} finally {
+		rel();
+	}
+
+	const after = readDrafts(paths);
+	expect(after.find(x => x.code === d1.code)).toMatchObject({ status: "answered", closedAt: at(5), closedHow: "external" });
+	expect(after.find(x => x.code === d2.code)?.status).toBe("pending");
+	expect(after.find(x => x.code === d3.code)?.status).toBe("pending");
+	expect(after.find(x => x.code === d4.code)?.status).toBe("pending");
+	expect(after.find(x => x.code === dOther.code)?.status).toBe("pending");
+});
+
+test("recentOwn pre-send guard catches manual fromMe replies for normal, intent, and own drafts, while tolerating confirmed sentParts", async () => {
+	const tOwn = Math.floor((T0 + 5_000) / 1000);
+	for (const extra of [{}, { own: true as const }, { intent: "안내 보내기" }] as const) {
+		const d = await createDraft({ ...base, ...extra }, { paths, runner: fakeKmsg().runner, now: () => T0 });
+		const k = fakeKmsg();
+		const r = await sendDraft(d.code, { ...sender(k), ownerApproved: true, recentOwn: async () => [{ logId: "501", text: "직접 답했어요", sentAt: tOwn }] });
+		expect(r).toMatchObject({ ok: false, code: "stale", reason: "이미 카카오톡에서 직접 답장했어요" });
+		expect(k.calls).toEqual([]);
+		expect((await stored(d.code))).toMatchObject({ status: "answered", closedAt: at(60), closedHow: "external" });
+	}
+
+	// Partial send: confirmed first part alone must not trip external guard; an extra manual message does.
+	const p1 = await make({ chatId: "500", text: "첫째\n\n둘째" });
+	writeFileSync(paths.drafts, JSON.stringify(readDrafts(paths).map(x => (x.code === p1.code ? { ...x, sentParts: 1 } : x))));
+	const k1 = fakeKmsg();
+	expect(await sendDraft(p1.code, { ...sender(k1), ownerApproved: true, recentOwn: async () => [{ logId: "501", text: "첫째", sentAt: tOwn }] })).toMatchObject({ ok: true });
+	expect(k1.calls).toEqual([["ax-send", "스터디방", "둘째"]]);
+
+	const p2 = await make({ chatId: "501", text: "첫째\n\n둘째" });
+	writeFileSync(paths.drafts, JSON.stringify(readDrafts(paths).map(x => (x.code === p2.code ? { ...x, sentParts: 1 } : x))));
+	const k2 = fakeKmsg();
+	expect(await sendDraft(p2.code, {
+		...sender(k2),
+		ownerApproved: true,
+		recentOwn: async () => [{ logId: "501", text: "첫째", sentAt: tOwn }, { logId: "502", text: "추가 수기 답장", sentAt: tOwn + 1 }],
+	})).toMatchObject({ ok: false, code: "stale", reason: "이미 카카오톡에서 직접 답장했어요" });
+	expect(k2.calls).toEqual([]);
+	expect((await stored(p2.code)).status).toBe("answered");
 });

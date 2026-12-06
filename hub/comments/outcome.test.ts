@@ -229,3 +229,46 @@ test("a refused send leaves no claim behind: an unsure reply waits for the owner
 	expect(existsSync(claimFile("D1"))).toBe(false);
 	expect(posts).toBe(0);
 });
+
+test("retrying an unsure reply refuses with recheck_failed when recheck throws and never double-posts", async () => {
+	let posts = 0;
+	writeFileSync(join(dir, "config.json"), JSON.stringify({ enabled: true, sources: { s: src("youtube") } }));
+	const store = createStore(dir);
+	store.addComments([comment("s")]);
+	store.putDraft({ code: "D1", commentId: "cm:s:c1", source: "s", thread: "p1", text: "고마워요", status: "pending", created: NOW - 500, changes: [], clean: true, notes: [] });
+	store.putReply({ id: "send:cm:s:c1", commentId: "cm:s:c1", source: "s", thread: "p1", text: "고마워요", state: "unsure", at: NOW - 100, draft: "D1", via: "owner", collector: "t", reason: "?", code: "unknown" });
+	const adapter: CommentAdapter = {
+		kind: "youtube",
+		list: async () => ({ comments: [] }),
+		recheck: async () => { throw new Error("timeout during recheck"); },
+		reply: async () => (posts++, { ok: true, ref: "r1" }),
+	};
+	const g = dispatchReply({ code: "D1", approval: { by: "owner" }, resend: true }, { store, adapters: { youtube: adapter }, now: () => NOW, collector: "t", inflight: new Set(), claimFile });
+	expect(g.ok).toBe(true);
+	if (!g.ok) throw new Error(g.reason);
+	expect(await g.done).toMatchObject({ state: "unsure", code: "recheck_failed", reason: "올라갔는지 확인하지 못해 다시 보내지 않았어요" });
+	expect(posts).toBe(0);
+	expect(store.replies()[0]?.state).toBe("unsure");
+});
+
+test("retrying an unsure reply transitions stored state to failed when recheck reports original_gone", async () => {
+	writeFileSync(join(dir, "config.json"), JSON.stringify({ enabled: true, sources: { s: src("youtube") } }));
+	const store = createStore(dir);
+	store.addComments([comment("s")]);
+	store.putDraft({ code: "D1", commentId: "cm:s:c1", source: "s", thread: "p1", text: "고마워요", status: "pending", created: NOW - 500, changes: [], clean: true, notes: [] });
+	store.putReply({ id: "send:cm:s:c1", commentId: "cm:s:c1", source: "s", thread: "p1", text: "고마워요", state: "unsure", at: NOW - 100, draft: "D1", via: "owner", collector: "t", reason: "?", code: "unknown" });
+	const states: string[] = [];
+	const adapter: CommentAdapter = {
+		kind: "youtube",
+		list: async () => ({ comments: [] }),
+		recheck: async () => ({ comments: [], gone: ["c1"] }),
+		reply: async () => ({ ok: true, ref: "r1" }),
+	};
+	const g = dispatchReply({ code: "D1", approval: { by: "owner" }, resend: true }, { store, adapters: { youtube: adapter }, now: () => NOW, collector: "t", inflight: new Set(), claimFile, onState: r => states.push(r.state) });
+	expect(g.ok).toBe(true);
+	if (!g.ok) throw new Error(g.reason);
+	expect(await g.done).toMatchObject({ state: "failed", code: "original_gone" });
+	expect(store.replies()[0]?.state).toBe("failed");
+	expect(store.replies()[0]?.code).toBe("original_gone");
+	expect(states).toEqual(["failed"]);
+});

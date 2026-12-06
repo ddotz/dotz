@@ -1,7 +1,7 @@
 import type { Comment, SourceConfig } from "./contract.ts";
 import { resolveLinkMailFiles } from "./draft-run.ts";
 import type { MailLink } from "./engine.ts";
-import { ADDRESS, withAsk } from "./no-mail.ts";
+import { extractEmails, withAsk } from "./no-mail.ts";
 import { postTitleOf, templateText } from "./template.ts";
 import { asksForFile } from "../draft-approval.ts";
 
@@ -23,7 +23,7 @@ export function prefetchLinkedMail(
 	if (!src.autoMail || !mail || !src.mailApp) return undefined;
 	const asked = withAsk(c, comments);
 	if (!asksForFile(asked.text)) return undefined;
-	const to = ADDRESS.exec(c.text)?.[0];
+	const to = extractEmails(c.text)[0];
 	if (!to) return undefined;
 	const mailApp = src.mailApp;
 	const fixed = templateText(src, asked, "mail");
@@ -47,7 +47,7 @@ export function nextAutoWave(eligible: readonly Comment[], start: number, limit:
 	const emails = new Set<string>();
 	for (let i = start; i < eligible.length && wave.length < limit; i++) {
 		const next = eligible[i]!;
-		const addr = autoMail ? ADDRESS.exec(next.text)?.[0]?.toLowerCase() : undefined;
+		const addr = autoMail ? extractEmails(next.text)[0]?.toLowerCase() : undefined;
 		if (addr && emails.has(addr)) break;
 		if (addr) emails.add(addr);
 		wave.push(next);

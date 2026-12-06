@@ -14,11 +14,17 @@ export type ReplyRouteDeps = { replies: Replies | undefined; login: string; agen
 /** The reply routes; undefined for any other path. */
 export async function replyRoute(req: Request, url: URL, deps: ReplyRouteDeps): Promise<Response | undefined> {
 	const queue = url.pathname === "/api/reply/queue" && req.method === "GET";
+	const checkSent = url.pathname === "/api/reply/check-sent" && req.method === "GET";
 	const act = url.pathname === "/api/reply/act" && req.method === "POST";
 	const save = url.pathname === "/api/reply/save" && req.method === "POST";
-	if (!queue && !act && !save) return undefined;
+	if (!queue && !checkSent && !act && !save) return undefined;
 	if (!deps.replies) return json({ ok: false, code: "not_wired", error: "답장 기능이 아직 준비되지 않았어요" }, 503);
 	const ctx = { surface: deps.surface ?? ("web" as const), login: deps.login, agent: deps.agent === true };
+	if (checkSent) {
+		const ref = url.searchParams.get("ref")?.trim() ?? "";
+		if (!ref) return json({ ok: false, code: "bad_request", error: "ref가 필요해요" }, 400);
+		return json(await deps.replies.prove(ref));
+	}
 	if (queue) {
 		const refs = url.searchParams.get("refs")?.split(",").filter(Boolean);
 		const all = await deps.replies.list();

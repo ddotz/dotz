@@ -83,7 +83,7 @@ test("a hand-written send card with [file] lines: the queue item holds the files
 	await untilOnRealClock(() => getDraft(rec.id)?.status === "sent");
 
 	expect(getDraft(rec.id)?.status).toBe("sent");
-	const sends = sentCalls().filter(c => c[0] === "mail");
+	const sends = sentCalls().filter(c => c[0] === "mail" && c[1] === "send");
 	expect(sends).toHaveLength(1);
 	const argv = sends[0]!;
 	expect(argv.slice(0, 2)).toEqual(["mail", "send"]);

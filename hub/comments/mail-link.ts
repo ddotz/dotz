@@ -2,7 +2,7 @@
 // revised through the same reply-drafts flow, so its lint, files and sender are the ones of every other mail. It is not listed in the web mail
 // app on its own (the card of the comment reply is the one place to approve it).
 import { accountHold, draftAttachIssues, draftRefusals, draftRules, dropDraft, editDraft, notYetStaged, withRecipient, outgoingMail, realRunner, reviseDraft, saveDraftBundle, sendAccountOf, sendDraft, stageWantedSync, type FlowDeps } from "../../features/reply-drafts/lib/flow.ts";
-import { getDraft, listDrafts, patchDraft } from "../../features/reply-drafts/lib/store.ts";
+import { getDraft, listDrafts, patchDraft, setStatus } from "../../features/reply-drafts/lib/store.ts";
 import { messageFiles } from "../files.ts";
 import { mailByKey } from "../mail.ts";
 import { ownAddresses } from "../mail-state.ts";
@@ -12,6 +12,7 @@ import { judgeAsk } from "../style-judge.ts";
 import { callReplyModel } from "../reply-model.ts";
 import { callModel, lookupModel } from "../outlang.ts";
 import { composeMail, matchComposeFiles } from "../mail-cli.ts";
+import { updateDraftRecipients } from "../notices.ts";
 import type { MailLink, MailSpec, MailView, MailWrite } from "./engine.ts";
 import { mailRecordOf, mailViewOf } from "./linked.ts";
 
@@ -41,7 +42,7 @@ export async function writeMail(spec: MailWrite, call?: ModelCall, seen?: (conte
 function withAccount(v: MailView | undefined): MailView | undefined {
 	const rec = v && getDraft(v.id);
 	const from = rec ? sendAccountOf(rec) : {};
-	return v && { ...v, ...(from.account ? { account: from.account } : {}), ...(from.held ? { accountHeld: true as const } : {}) };
+	return v && { ...v, ...(from.account ? { account: from.account } : {}), ...(from.held ? { accountHeld: true as const } : {}), ...(rec?.accounts?.length ? { accounts: rec.accounts } : {}) };
 }
 
 export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink {
@@ -62,7 +63,7 @@ export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink
 			const key = writtenKey(spec.app, spec.to, spec.request ?? "");
 			const context = written.get(key);
 			written.delete(key);
-			const r = await composeMail({ app: spec.app, written: { instruction: INSTRUCTION, ...context, ...(spec.postTitle ? { postTitle: spec.postTitle } : {}) }, to, subject: spec.subject.trim(), body: spec.body.trim(), ...(spec.attach?.length ? { attach: spec.attach } : {}), ...(spec.fromLibrary ? { fromLibrary: spec.fromLibrary } : {}), ...(spec.preMatched ? { preMatched: spec.preMatched } : {}), ...(spec.request ? { request: spec.request } : {}), notify: false }, deps);
+			const r = await composeMail({ app: spec.app, written: { instruction: INSTRUCTION, ...context, ...(spec.postTitle ? { postTitle: spec.postTitle } : {}) }, to, subject: spec.subject.trim(), body: spec.body.trim(), ...(spec.attach?.length ? { attach: spec.attach } : {}), ...(spec.fromLibrary ? { fromLibrary: spec.fromLibrary } : {}), ...(spec.preMatched ? { preMatched: spec.preMatched } : {}), ...(spec.request ? { request: spec.request } : {}), ...(spec.commentId ? { origin: { kind: "comment", id: spec.commentId, text: "댓글 답글에 이어서", ...(spec.postLink ? { link: spec.postLink } : {}) } } : {}), notify: false }, deps);
 			return r.ok ? { ok: true, id: r.rec.id, notes: r.notes, ...(r.rec.libraryMiss ? { libraryMiss: true } : {}) } : { ok: false, reason: r.error };
 		},
 		state: id => getDraft(id)?.status,
@@ -83,12 +84,18 @@ export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink
 		},
 		lint: (id, opts) => {
 			const rec = getDraft(id);
-			const hold = rec && accountHold(rec);
-			return rec ? [...draftRefusals(withRecipient(rec), opts?.asIs ? { anyRecipient: true } : {}), ...(hold ? [hold] : [])] : [];
+			if (!rec) return [];
+			const hold = accountHold(rec);
+			const allowAnyRcpt = opts?.asIs && !draftAttachIssues(rec).length && !rec.libraryMiss;
+			return [...draftRefusals(withRecipient(rec), allowAnyRcpt ? { anyRecipient: true } : {}), ...(hold ? [hold] : [])];
 		},
 		drop: id => void dropDraft(id),
+		markSent: id => void (getDraft(id)?.status === "pending" && setStatus(id, "sent")),
 		retarget: (id, to) => {
-			if (getDraft(id)?.status === "pending") patchDraft(id, { to });
+			const rec = getDraft(id);
+			if (rec?.status !== "pending") return;
+			patchDraft(id, { to, item: { ...rec.item, from: to } });
+			updateDraftRecipients(id, { to, cc: rec.cc ?? [] });
 		},
 		edit: (id, text, subject) => {
 			const r = editDraft(id, text, subject);

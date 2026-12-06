@@ -510,28 +510,27 @@ async function runOnce(w: Watch): Promise<void> {
 	}
 }
 
-// What is left of the interval since the last run; 0 when it is overdue or never ran.
+const BACKOFF_CAP_MS = 30 * 60_000;
+let timingOverride: { jitter?: () => number; stagger?: boolean } | undefined;
+export const setWatchTiming = (opts?: { jitter?: () => number; stagger?: boolean }) => void (timingOverride = opts);
 const dueIn = (w: Watch): number => {
 	const last = w.state.lastRun ? Date.parse(w.state.lastRun) : Number.NaN;
 	return Number.isFinite(last) ? Math.max(0, last + w.every_minutes * 60_000 - Date.now()) : 0;
 };
-
-// The next run: at the retry time a failure kind set, else every_minutes after this one. At boot (a restart has no run in
-// flight) the interval counts from the last run, so an overdue watch runs at once and a restart never pushes a run back.
-function arm(w: Watch, boot = false): void {
+// The next run: retry/session nextAt, else dueIn at boot, else every_minutes with exponential backoff on failures (30m cap) and +-10% jitter.
+function arm(w: Watch, boot = false, overdueIdx = 0): void {
 	clearTimeout(timers.get(w.id));
 	if (w.paused) return;
-	const wait = w.state.nextAt ? Math.max(0, w.state.nextAt - Date.now()) : boot ? dueIn(w) : w.every_minutes * 60_000;
+	const base = w.every_minutes * 60_000, testMode = process.env.NODE_ENV === "test";
+	const raw = w.state.nextAt ? Math.max(0, w.state.nextAt - Date.now()) : boot ? dueIn(w) : w.state.fails ? Math.min(Math.max(base, BACKOFF_CAP_MS), base * 2 ** (w.state.fails - 1)) : base;
+	const rand = timingOverride?.jitter ?? (testMode ? () => 0.5 : Math.random);
+	const wait = raw === 0 && boot ? ((timingOverride?.stagger ?? !testMode) ? overdueIdx * 3_000 + Math.floor(rand() * 2_000) : 0) : Math.round(raw * (0.9 + rand() * 0.2));
 	timers.set(w.id, setTimeout(() => void run(w), wait));
 }
 
+const clearTimers = () => { for (const t of timers.values()) clearTimeout(t); timers.clear(); stopAllHeals(); };
 // Shutdown: no watch runs again.
-export function stopWatches(): void {
-	stopped = true;
-	for (const t of timers.values()) clearTimeout(t);
-	timers.clear();
-	stopAllHeals();
-}
+export function stopWatches(): void { stopped = true; clearTimers(); }
 
 export function runWatch(idOrName: string): Promise<void> {
 	const w = items.find(x => x.id === idOrName || x.name === idOrName);
@@ -562,25 +561,24 @@ export function approveWatch(idOrName: string): Watch {
 	return w;
 }
 
-export function startWatches(handler: typeof notify): void {
-	notify = handler;
-	stopped = false;   // a start after stopWatches (tests share this module) re-arms edits and resumes too
+function armBoot(): void {
+	let overdueIdx = 0;
 	for (const w of items) {
-		arm(w, true);
+		const due = w.state.nextAt ? Math.max(0, w.state.nextAt - Date.now()) : dueIn(w);
+		arm(w, true, !w.paused && due === 0 ? overdueIdx++ : 0);
 		resumeHeal(w);
 	}
 }
-
+export function startWatches(handler: typeof notify): void {
+	notify = handler;
+	stopped = false; // a start after stopWatches (tests share this module) re-arms edits and resumes too
+	armBoot();
+}
 // What a gateway restart does: the watches come back from watches.json (their state folders stay on disk) and are armed again.
 export function reloadWatches(): void {
-	for (const t of timers.values()) clearTimeout(t);
-	timers.clear();
-	stopAllHeals();
+	clearTimers();
 	items.splice(0, items.length, ...loadItems());
-	for (const w of items) {
-		arm(w, true);
-		resumeHeal(w);
-	}
+	armBoot();
 }
 
 // The first comment line of a script ("# 재고 확인"), which says what the check is for; "" when there is none.

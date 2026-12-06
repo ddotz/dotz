@@ -114,3 +114,94 @@ test("a reply goes to the comment id, even for a comment without a username", as
 	}
 	expect(t.state.replied).toEqual(["k9", "k9"]);
 });
+
+test("follower-to-follower sub-replies (parent set) are never counted as unreplied", async () => {
+	const t = setup();
+	t.state.list = [
+		top("k1", "fan1", "2030-06-15T12:10:00Z", "nice post", {
+			replies: [
+				{ id: "r_owner", username: "owner_ig", fromId: "17841", text: "thanks!", timestamp: "2030-06-15T12:15:00Z" },
+				{ id: "r_fan2", username: "fan2", text: "me too!", timestamp: "2030-06-15T12:20:00Z" },
+			],
+		}),
+	];
+	await t.engine.collect({ force: true });
+	const view = t.engine.threadView("instagram", "m1")!;
+	const sub = view.comments.find(c => c.id === "cm:instagram:r_fan2")!;
+	expect(sub.parent).toBe("k1");
+	expect(sub.needsReply).toBe(false);
+	expect(sub.unreplied).toBe(false);
+	expect(open(t.engine)).toBe(0);
+	expect(t.engine.threads("instagram")[0]!.unreplied).toBe(0);
+});
+
+test("M3: original commenter follow-ups and replies to owner's top-level comment still surface as unreplied while third-party banter stays excluded", async () => {
+	const t = setup();
+	t.state.list = [
+		top("k1", "fan1", "2030-06-15T12:10:00Z", "question 1", {
+			replies: [
+				{ id: "r_owner", username: "owner_ig", fromId: "17841", text: "answer 1", timestamp: "2030-06-15T12:15:00Z" },
+				{ id: "r_fan2", username: "fan2", text: "@fan1 nice!", timestamp: "2030-06-15T12:16:00Z" },
+				{ id: "r_fan1_more", username: "fan1", text: "follow up question?", timestamp: "2030-06-15T12:20:00Z" },
+			],
+		}),
+		top("k_own", "owner_ig", "2030-06-15T12:00:00Z", "pinned announcement", {
+			fromId: "17841",
+			replies: [
+				{ id: "r_to_owner", username: "fan3", text: "when does it open?", timestamp: "2030-06-15T12:25:00Z" },
+			],
+		}),
+	];
+	await t.engine.collect({ force: true });
+	const view = t.engine.threadView("instagram", "m1")!;
+	const unrepliedIds = view.comments.filter(c => c.unreplied).map(c => c.id);
+	expect(unrepliedIds).toEqual(["cm:instagram:r_fan1_more", "cm:instagram:r_to_owner"]);
+	expect(view.comments.find(c => c.id === "cm:instagram:r_fan2")!.unreplied).toBe(false);
+	expect(open(t.engine)).toBe(2);
+});
+
+test("M4: IG recheck includes owner's top-level @mention comment, platformStop stops as stale, absorbs it into store, and settle preserves riding mail", async () => {
+	const owedMails: string[] = [];
+	const state = { list: [top("k1", "bob", "2030-06-15T12:10:00Z", "file please bob@example.com")] as IgComment[], replied: [] as string[] };
+	const api: InstagramApi = {
+		username: () => "owner_ig",
+		userId: () => "17841",
+		media: async (): Promise<IgMedia[]> => [{ id: "m1", caption: "post", comments_count: state.list.length, timestamp: "2030-06-01T00:00:00Z" }],
+		comments: async () => state.list,
+		reply: async id => (state.replied.push(id), "ref"),
+	};
+	const mailDrafts = new Map([["M1", { id: "M1", to: "bob@example.com", subject: "file", body: "here", attachments: [] }]]);
+	const engine = createEngine({
+		dir,
+		now: () => NOW,
+		collector: "t",
+		adapters: { instagram: instagramAdapter(() => api) },
+		mailOwed: id => owedMails.push(id),
+		mail: {
+			compose: async () => ({ ok: true, id: "M1" }),
+			send: async () => ({ ok: true, text: "ok" }),
+			drop: id => void mailDrafts.delete(id),
+			revise: async () => ({ ok: false, reason: "no" }),
+			view: id => mailDrafts.get(id),
+		},
+	});
+	await engine.collect({ force: true });
+	const added = await engine.addDraft("cm:instagram:k1", "보내드렸어요!", undefined, { app: "mail", to: "bob@example.com", subject: "file", body: "here" });
+	if (!added.ok) throw new Error(added.reason);
+
+	// Owner answers on IG via a top-level @bob comment (no parent)
+	state.list = [...state.list, top("k_mention", "owner_ig", "2030-06-15T12:30:00Z", "@bob 보내드렸습니다!", { fromId: "17841" })];
+	const sent = engine.send(added.draft.code, { by: "owner" });
+	if (!sent.ok) throw new Error(sent.reason);
+	const done = await sent.done;
+	expect(done.state).toBe("failed");
+	expect(done.code).toBe("stale");
+	expect(state.replied).toEqual([]);
+	// Owner's @mention comment was absorbed into store by platformStop
+	expect(engine.store.comments().some(c => c.native === "k_mention" && c.mine)).toBe(true);
+	// platformStop immediately settles the draft as external and preserves M1 via mailOwed; a follow-up reconcile is idempotent
+	expect(engine.store.drafts().find(d => d.code === added.draft.code)).toMatchObject({ status: "answered", closedReason: "answered-on-platform", closedAt: NOW, closedHow: "external", mailKept: "M1" });
+	expect(owedMails).toEqual(["M1"]);
+	const rec = await engine.reconcile();
+	expect(rec.draftsClosed).toBe(0);
+});

@@ -303,7 +303,7 @@ describe("the combined card", () => {
 		expect(t.log).toEqual(["compose M1", "drop M1", "reply"]);
 	});
 
-	test("a mail gone after the pick: nothing is posted, and only a pick made on the card without it posts the reply", async () => {
+	test("a mail gone after the pick: mail and mailAt are stripped, plain 보내기 refuses a reply promising a mail, and 이대로 보내기 posts it", async () => {
 		const t = setup();
 		const d = await withMail(t);
 		await pick(t, d.code, 1);
@@ -311,15 +311,44 @@ describe("the combined card", () => {
 		t.clock.now = NOW + 9000;
 		const out = await runComments(["send", d.code], t.engine, t.inbox);
 		expect(out.code).toBe(1);
-		// The pick named the version with the mail: refused `changed`, and the card is the reply alone now.
+		// The pick named the version with the mail: refused `changed`, and both `mail` and `mailAt` leave the draft.
 		expect(out.lines.join("\n")).toContain(reasonOf("changed").text);
 		expect(t.log).toEqual(["compose M1", "drop M1"]);
-		expect(t.engine.store.drafts().find(x => x.code === d.code)!.mail).toBeUndefined();
+		const stripped = t.engine.store.drafts().find(x => x.code === d.code)!;
+		expect(stripped.mail).toBeUndefined();
+		expect(stripped.mailAt).toBeUndefined();
 		expect((await runComments(["send", d.code], t.engine, t.inbox)).code).toBe(1);
 		expect(t.log).toEqual(["compose M1", "drop M1"]);
+		// Plain 보내기 refuses because the reply promises a mail whose draft disappeared (mailCovered is false without mailAt).
 		await pick(t, d.code, 1, NOW + 10000);
-		expect((await runComments(["send", d.code], t.engine, t.inbox)).code).toBe(0);
+		const refusedNoMail = await runComments(["send", d.code], t.engine, t.inbox);
+		expect(refusedNoMail.code).toBe(1);
+		expect(t.log).toEqual(["compose M1", "drop M1"]);
+		// 이대로 보내기 posts the reply alone.
+		const hash = await shownHash(t.engine, d.code);
+		appendSealed(t.inbox, { ts: new Date(NOW + 11000).toISOString(), kind: "message", source: "web", text: "4) 이대로 보내기", picks: [{ q: `이 답글 올릴까요? (${d.code})`, n: 4, label: "이대로 보내기", ...(hash ? { hash } : {}) }] });
+		expect((await runComments(["send", d.code, "--as-is"], t.engine, t.inbox)).code).toBe(0);
 		expect(t.log).toEqual(["compose M1", "drop M1", "reply"]);
+	});
+
+	test("C1: mail_claim_unsent with 답글만 이대로 보내기 (--only reply --as-is) posts reply only and never touches the riding mail", async () => {
+		const t = setup();
+		await t.engine.collect({ force: true });
+		const s = await t.engine.addDraft(t.id, "메일로 보내드렸습니다!", undefined, MAIL);
+		if (!s.ok) throw new Error(s.reason);
+		const d = s.draft;
+		const hash = await shownHash(t.engine, d.code);
+		// Plain 답글만 보내기 is refused as mail_claim_unsent while the riding mail is unsent.
+		appendSealed(t.inbox, { ts: new Date(NOW + 5000).toISOString(), kind: "message", source: "web", text: "4) 답글만 보내기", picks: [{ q: `이 답글을 올리고 메일도 보낼까요? (${d.code})`, n: 4, label: "답글만 보내기", ...(hash ? { hash } : {}) }] });
+		const held = await runComments(["send", d.code, "--only", "reply"], t.engine, t.inbox);
+		expect(held.code).toBe(1);
+		expect(t.log).toEqual(["compose M1"]);
+		// 답글만 이대로 보내기 (--only reply --as-is) bypasses mail_claim_unsent and posts reply ONLY (M1 is NEVER sent).
+		appendSealed(t.inbox, { ts: new Date(NOW + 6000).toISOString(), kind: "message", source: "web", text: "4) 답글만 이대로 보내기", picks: [{ q: `이 답글을 올리고 메일도 보낼까요? (${d.code})`, n: 4, label: "답글만 이대로 보내기", ...(hash ? { hash } : {}) }] });
+		const ok = await runComments(["send", d.code, "--only", "reply", "--as-is"], t.engine, t.inbox);
+		expect(ok.code).toBe(0);
+		expect(t.log).toEqual(["compose M1", "reply"]);
+		expect(t.mail!.view("M1")).toBeDefined();
 	});
 
 	test("sending a draft already sent again leaves its record alone", async () => {
@@ -352,6 +381,29 @@ describe("the combined card", () => {
 		expect(t.engine.store.drafts()[0]!.status).toBe("dropped");
 		expect(t.engine.send(d.code, { by: "owner" })).toMatchObject({ ok: false });
 		expect(t.log.filter(l => l.startsWith("send"))).toEqual([]);
+	});
+
+	test("mailGoneRefusal strips both mail and mailAt so mailCovered becomes false and plain send re-enforces promisesMail", async () => {
+		const t = setup();
+		const d = await withMail(t);
+		t.mail!.drop("M1");
+		const first = t.engine.send(d.code, { by: "owner" });
+		expect(first).toMatchObject({ ok: false, reason: expect.stringContaining("메일 초안이 더 이상 없어요") });
+		const after = t.engine.store.drafts().find(x => x.code === d.code)!;
+		expect(after.mail).toBeUndefined();
+		expect(after.mailAt).toBeUndefined();
+		expect(t.engine.send(d.code, { by: "owner" })).toMatchObject({ ok: false, code: "attach_mismatch" });
+		const forced = t.engine.send(d.code, { by: "owner", asIs: true });
+		expect(forced.ok && (await forced.done).state).toBe("sent");
+	});
+
+	test("addDraft superseding a pending draft drops its old riding mail", async () => {
+		const t = setup();
+		const first = await withMail(t);
+		const second = await t.engine.addDraft(t.id, "새 답글이에요");
+		if (!second.ok) throw new Error(second.reason);
+		expect(t.engine.store.drafts().find(x => x.code === first.code)!.status).toBe("stale");
+		expect(t.log).toContain("drop M1");
 	});
 });
 
@@ -653,5 +705,71 @@ describe("sending one part of the card (send --only)", () => {
 		} finally {
 			delete process.env.DOTZ_GATEWAY_SEND;
 		}
+	});
+
+	test("resendPostedMail and sendMailOnly return typed sent/code on refusals and exceptions", async () => {
+		const t = setup();
+		const d = await withMail(t);
+		expect(await t.engine.sendMailOnly("NOPE")).toMatchObject({ ok: false, sent: "no", code: "gone" });
+
+		t.engine.store.putDraft({ ...t.engine.store.drafts().find(x => x.code === d.code)!, status: "sent", mail: undefined });
+		expect(await t.engine.sendMailOnly(d.code)).toMatchObject({ ok: false, sent: "no", code: "mail_gone" });
+
+		const throwMail: MailLink = {
+			compose: async () => ({ ok: true, id: "MT1" }),
+			send: async () => { throw new Error("smtp socket dropped"); },
+			drop: () => undefined,
+			revise: async id => ({ ok: true, id }),
+			view: () => ({ id: "MT1", to: "fan@example.com", subject: "자료", body: "보내드려요", attachments: [] }),
+		};
+		const dir2 = mkdtempSync(join(tmpdir(), "combined-throw-"));
+		try {
+			writeFileSync(join(dir2, "config.json"), JSON.stringify({ enabled: true, sources: { youtube: source } }));
+			const e2 = createEngine({ dir: dir2, now: () => NOW, collector: "mac-a", adapters: { youtube: { kind: "youtube", list: async () => ({ comments: [raw("c1")], cursor: "1" }), reply: async () => ({ ok: true, ref: "r1" }) } }, mail: throwMail });
+			await e2.collect({ force: true });
+			const added = await e2.addDraft(commentId("youtube", "c1"), "메일 드려요", undefined, MAIL);
+			if (!added.ok) throw new Error(added.reason);
+			expect(await e2.sendMailOnly(added.draft.code)).toMatchObject({ ok: false, sent: "maybe", code: "unknown" });
+
+			e2.store.putReply({ id: "send:" + commentId("youtube", "c1"), commentId: commentId("youtube", "c1"), source: "youtube", thread: "p1", text: "메일 드려요", state: "sent", at: NOW, draft: added.draft.code, via: "owner", collector: "mac-a", mail: { state: "failed", text: "SMTP 오류", sent: "no" } });
+			e2.store.setDraftStatus(added.draft.code, "sent");
+			expect(await e2.sendMailOnly(added.draft.code)).toMatchObject({ ok: false, sent: "maybe", code: "unknown" });
+		} finally {
+			rmSync(dir2, { recursive: true, force: true });
+		}
+	});
+
+	test("mailLintRefusal and CLI comments send preserve lint codes and route sent+send-as-is to sendMailOnly({ asIs: true })", async () => {
+		process.env.DOTZ_GATEWAY_SEND = "1";
+		try {
+			for (const [idx, [lintMsg, expectedCode]] of ([
+				["메일 계정이 여러 개예요 (account_needed)", "account_needed"],
+				["'stranger@example.org' is not the sender, reply-to or a cc of the original", "recipient_not_on_mail"],
+				["the text contains a placeholder", "placeholder"],
+			] as const).entries()) {
+				const t = setup({ sub: `lint-${idx}`, lint: [lintMsg] });
+				const d = await withMail(t);
+				await pick(t, d.code, 1);
+				const res = await runComments(["send", d.code], t.engine, t.inbox);
+				expect(res.code).toBe(1);
+				expect(outcomeOf({ code: res.code, out: res.lines.join("\n") })).toMatchObject({ sent: "no", code: expectedCode });
+			}
+		} finally {
+			delete process.env.DOTZ_GATEWAY_SEND;
+		}
+
+		// When reply already sent + mail left owed, picking 4) 이대로 보내기 on CLI routes through sendMailOnly({ asIs: true })
+		const opts: Parameters<typeof setup>[0] = { failSend: "SMTP 거부", sub: "as-is-cli", issues: ["본문에 파일을 보낸다고 썼지만 첨부파일이 없어요"] };
+		const t = setup(opts);
+		const d = await withMail(t);
+		const h1 = await shownHash(t.engine, d.code);
+		appendSealed(t.inbox, { ts: new Date(NOW + 5000).toISOString(), kind: "message", source: "web", text: "4) 이대로 보내기", picks: [{ q: `이 답글을 올리고 메일도 보낼까요? (${d.code})`, n: 4, label: "이대로 보내기", ...(h1 ? { hash: h1 } : {}) }] });
+		expect((await runComments(["send", d.code, "--as-is"], t.engine, t.inbox)).code).toBe(1);
+		delete opts.failSend;
+		const h2 = await shownHash(t.engine, d.code);
+		appendSealed(t.inbox, { ts: new Date(NOW + 9000).toISOString(), kind: "message", source: "web", text: "4) 이대로 보내기", picks: [{ q: `보내지 못한 메일만 보낼까요? (${d.code})`, n: 4, label: "이대로 보내기", ...(h2 ? { hash: h2 } : {}) }] });
+		const asIsRetry = await runComments(["send", d.code], t.engine, t.inbox);
+		expect(asIsRetry.code).toBe(0);
+		expect(t.log).toEqual(["compose M1", "reply", "send M1 as-is", "send M1 as-is"]);
 	});
 });

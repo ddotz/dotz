@@ -29,11 +29,25 @@ export class QuotaError extends Error {
 }
 
 export class TransientError extends Error {
-	constructor(message = "temporary network or server failure") {
+	readonly retryAfterMs?: number;
+	constructor(message = "temporary network or server failure", retryAfterMs?: number) {
 		super(message);
 		this.name = "TransientError";
+		if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs >= 0) this.retryAfterMs = retryAfterMs;
 	}
 }
+
+export function parseRetryAfterMs(header: string | null | undefined, nowMs = Date.now()): number | undefined {
+	if (!header) return undefined;
+	const trimmed = header.trim();
+	if (!trimmed) return undefined;
+	if (/^\d+(?:\.\d+)?$/.test(trimmed)) return Math.round(Number(trimmed) * 1000);
+	const at = Date.parse(trimmed);
+	return Number.isFinite(at) ? Math.max(0, at - nowMs) : undefined;
+}
+
+export const jitteredDelayMs = (minMs: number, maxMs: number, rand = Math.random): number =>
+	minMs + Math.floor(rand() * Math.max(1, maxMs - minMs + 1));
 
 // The owner's external token source (lib/token-source.ts) could not be read or its token does not work; shown after the 2nd failed run in a row.
 export class TokenSourceError extends Error {
@@ -43,7 +57,8 @@ export class TokenSourceError extends Error {
 	}
 }
 
-const RETRY_WAIT_MS = 3_000;
+const BACKOFF_MS = [10_000, 30_000, 60_000] as const;
+const MAX_IN_RUN_RETRY_MS = 90_000;
 const FAILS_BEFORE_ALERT = 3;
 
 export const fail = (kind: string, detail?: string): RunResult => ({ lines: detail ? [`DOTZ_FAIL ${kind}`, oneLine(detail, 200)] : [`DOTZ_FAIL ${kind}`], code: 1 });
@@ -126,7 +141,10 @@ export async function runWatch<S>(ctx: Ctx, opts: { quiet?: boolean; body: (cfg:
 			out = await opts.body(cfg, stored.data);
 		} catch (e) {
 			if (!(e instanceof TransientError)) throw e;
-			await ctx.sleep(RETRY_WAIT_MS);
+			if (e.retryAfterMs !== undefined && e.retryAfterMs > MAX_IN_RUN_RETRY_MS) throw e;
+			const base = BACKOFF_MS[Math.min(stored.fails, BACKOFF_MS.length - 1)]!;
+			const waitMs = Math.max(e.retryAfterMs ?? 0, base + Math.floor(Math.random() * Math.round(base * 0.25)));
+			await ctx.sleep(waitMs);
 			out = await opts.body(cfg, stored.data);
 		}
 		if (out === "skip") return { lines: [], code: 0 };

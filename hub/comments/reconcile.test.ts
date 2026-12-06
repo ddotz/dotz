@@ -6,9 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IgComment, IgMedia } from "../../features/youtube-instagram/lib/instagram.ts";
 import type { YtComment } from "../../features/youtube-instagram/lib/youtube.ts";
+import { InstagramError } from "../../features/youtube-instagram/lib/instagram.ts";
+import { AuthError, TransientError } from "../../features/youtube-instagram/lib/watchkit.ts";
 import { type InstagramApi, instagramAdapter, type YoutubeApi, youtubeAdapter } from "./adapters/google-meta.ts";
 import { type Comment, type CommentAdapter, type RawComment, type SourceConfig, type SourceKind, toComment } from "./contract.ts";
-import { createEngine, MAIL_KEPT_NOTE } from "./engine.ts";
+import { createEngine, MAIL_EXTERNALLY_SENT_NOTE, MAIL_KEPT_NOTE } from "./engine.ts";
+import { NO_MAIL_NOTE } from "./no-mail.ts";
 import { createStore, type Draft } from "./store.ts";
 
 const NOW = Date.parse("2030-06-16T00:00:00.000Z");
@@ -98,9 +101,9 @@ describe("owner replies that come in later close the comment and its draft", () 
 		expect(await engine.reconcile({ recheck: true })).toEqual({ answered: 0, gone: 0, draftsClosed: 0 });
 
 		state.threads = { hwa: { videoId: "p1", replies: [{ id: "hwa.1", parentId: "hwa", author: "지수", text: "감사합니다", publishedAt: new Date(NOW - DAY + 5 * 60_000).toISOString() }] } };
-		expect(await engine.reconcile({ recheck: true })).toEqual({ answered: 1, gone: 0, draftsClosed: 1 });
+		expect(await engine.reconcile({ recheck: true })).toEqual({ answered: 1, gone: 0, draftsClosed: 1, settled: [{ code: "Dhwa", source: "youtube", thread: "p1" }] });
 		expect(engine.store.comments().find(c => c.native === "hwa.1")).toMatchObject({ mine: true, parent: "hwa", thread: "p1", postTitle: "소개 영상" });
-		expect(engine.store.drafts()[0]).toMatchObject({ status: "answered", closedReason: "answered-on-platform" });
+		expect(engine.store.drafts()[0]).toMatchObject({ status: "answered", closedReason: "answered-on-platform", closedAt: NOW, closedHow: "external" });
 		expect(engine.needs().youtube?.unreplied).toBe(0);
 		expect(state.ids[0]).toEqual(["hwa"]);
 	});
@@ -209,7 +212,7 @@ describe("reconcile is idempotent", () => {
 		for (const n of ["c1", "c2", "c3"]) engine.store.putDraft(draft({ code: `D${n}`, commentId: `cm:youtube:${n}`, source: "youtube" }));
 		yt.st.recheck = open => ({ comments: open.filter(c => c.native === "c1").map(c => raw("c1.r", { parent: c.native, mine: true, at: NOW - 1000 })), gone: ["c2"] });
 		const first = await engine.reconcile({ recheck: true });
-		expect(first).toEqual({ answered: 1, gone: 1, draftsClosed: 2 });
+		expect(first).toEqual({ answered: 1, gone: 1, draftsClosed: 2, settled: [{ code: "Dc1", source: "youtube", thread: "p1" }] });
 		const after = snapshot();
 		expect(await engine.reconcile({ recheck: true })).toEqual({ answered: 0, gone: 0, draftsClosed: 0 });
 		expect(snapshot()).toEqual(after);
@@ -329,7 +332,7 @@ describe("Instagram reply authors", () => {
 		store.putDraft(draft({ code: "Dsyn", commentId: "cm:instagram:k1.1", source: "instagram", thread: "m1", status: "dropped" }));
 		store.putDraft(draft({ code: "Dk2", commentId: "cm:instagram:k2", source: "instagram", thread: "m1" }));
 		const { engine } = engineWith({});
-		expect(await engine.reconcile()).toEqual({ answered: 0, gone: 0, draftsClosed: 1, merged: 3 });
+		expect(await engine.reconcile()).toEqual({ answered: 0, gone: 0, draftsClosed: 1, merged: 3, settled: [{ code: "Dk2", source: "instagram", thread: "m1" }] });
 		const rows = engine.store.comments().map(c => [c.native, c.parent ?? null, c.author, c.mine]);
 		expect(rows).toEqual([["k1", null, "fan1", false], ["r1", "k1", "owner_ig", true], ["r2", "k1", "owner_ig", true], ["k2", null, "fan2", false], ["r3", "k2", "owner_ig", true]]);
 		expect(engine.store.drafts().find(d => d.code === "Dsyn")!.commentId).toBe("cm:instagram:r2");
@@ -375,7 +378,7 @@ describe("Instagram reply authors", () => {
 		state.list = [top("k1", "fan1", "2030-06-15T12:10:00Z", "자료 부탁드려요", { replies: [{ id: "r1", username: UNKNOWN, text: "보내 드렸어요", timestamp: "2030-06-15T13:00:00Z" }] })];
 		state.authors = { r1: { username: "owner_ig", fromId: "17841" } };
 		const engine = ig(state);
-		expect(await engine.reconcile({ recheck: true })).toEqual({ answered: 1, gone: 0, draftsClosed: 1 });
+		expect(await engine.reconcile({ recheck: true })).toEqual({ answered: 1, gone: 0, draftsClosed: 1, settled: [{ code: "Dk1", source: "instagram", thread: "m1" }] });
 		const ids = engine.store.comments().map(c => c.id);
 		expect(ids).toEqual(["cm:instagram:k1", "cm:instagram:r1"]);
 		expect(engine.store.comments()[1]).toMatchObject({ author: "owner_ig", mine: true, parent: "k1", text: "보내 드렸어요" });
@@ -420,6 +423,79 @@ describe("Instagram reply authors", () => {
 		expect(engine.store.comments().find(c => c.native === "r1")).toMatchObject({ author: "owner_ig", mine: true });
 		expect(engine.needs().instagram?.unreplied).toBe(0);
 		expect(state.lookups).toEqual(["r1"]);
+	});
+
+	test("withAuthors deduplicates unknown reply ids, paces lookups (100-250ms), ignores per-comment misses, and aborts immediately on AuthError / rate-limit TransientError", async () => {
+		config([source("instagram", "instagram")]);
+		const store = createStore(dir);
+		const lookups: string[] = [];
+		const sleeps: number[] = [];
+		let mode: "ok" | "auth" | "rate" = "ok";
+		const list: IgComment[] = [
+			top("k1", "fan1", "2030-06-15T12:10:00Z", "q1", {
+				replies: [
+					{ id: "r1", username: UNKNOWN, text: "a", timestamp: "2030-06-15T12:11:00Z" },
+					{ id: "r1", username: UNKNOWN, text: "a-dup", timestamp: "2030-06-15T12:12:00Z" },
+					{ id: "r_miss", username: UNKNOWN, text: "b", timestamp: "2030-06-15T12:13:00Z" },
+					{ id: "r2", username: UNKNOWN, text: "c", timestamp: "2030-06-15T12:14:00Z" },
+				],
+			}),
+		];
+		const api: InstagramApi = {
+			username: () => "owner_ig",
+			userId: () => "17841",
+			media: async () => [{ id: "m1", caption: "post", comments_count: 4, timestamp: "2030-06-01T00:00:00Z" }],
+			comments: async () => list,
+			read: async () => ({ comments: list, complete: true }),
+			reply: async () => "ref",
+			author: async id => {
+				lookups.push(id);
+				if (id === "r_miss") throw new InstagramError(400, "GraphMethodException", 100);
+				if (id === "r2" && mode === "auth") throw new AuthError("instagram");
+				if (id === "r2" && mode === "rate") throw new TransientError("instagram http 429", 30_000);
+				return { username: `user_${id}`, fromId: `id_${id}` };
+			},
+			authorCache: { get: id => store.authors()[id], put: e => store.putAuthors(e) },
+		};
+		const adapter = instagramAdapter(() => api, { sleep: async ms => void sleeps.push(ms) });
+		await adapter.list(source("instagram", "instagram"), undefined);
+		expect(lookups).toEqual(["r1", "r_miss", "r2"]);
+		expect(sleeps).toHaveLength(2);
+		expect(sleeps.every(ms => ms >= 100 && ms <= 250)).toBe(true);
+
+		store.putAuthors({} as never);
+		const store2 = createStore(mkdtempSync(join(tmpdir(), "reconcile-auth-")));
+		lookups.length = 0;
+		mode = "rate";
+		const api2: InstagramApi = {
+			...api,
+			authorCache: { get: id => store2.authors()[id], put: e => store2.putAuthors(e) },
+			author: async id => {
+				lookups.push(id);
+				if (id === "r1") return { username: "saved_first", fromId: "1" };
+				if (id === "r_miss") throw new TransientError("instagram http 429", 30_000);
+				return { username: "never_called" };
+			},
+		};
+		const adapter2 = instagramAdapter(() => api2, { sleep: async () => {} });
+		await expect(adapter2.list(source("instagram", "instagram"), undefined)).rejects.toBeInstanceOf(TransientError);
+		expect(lookups).toEqual(["r1", "r_miss"]);
+		expect(store2.authors().r1).toEqual({ username: "saved_first", fromId: "1" });
+
+		const authApi: InstagramApi = {
+			...api,
+			media: async () => [
+				{ id: "m1", caption: "p1", comments_count: 1, timestamp: "2030-06-01T00:00:00Z" },
+				{ id: "m2", caption: "p2", comments_count: 1, timestamp: "2030-06-01T00:00:00Z" },
+			],
+			read: async id => {
+				lookups.push(`read:${id}`);
+				throw new AuthError("instagram");
+			},
+		};
+		lookups.length = 0;
+		await expect(instagramAdapter(() => authApi).history!(source("instagram", "instagram"), { target: 10, deadline: Date.now() + 1e6 })).rejects.toBeInstanceOf(AuthError);
+		expect(lookups).toEqual(["read:m1"]);
 	});
 
 	test("a comment missing from a complete read is gone; from a read that stopped early it is not", async () => {
@@ -496,5 +572,171 @@ describe("needs() badge", () => {
 		for (const [code, n] of [["Da", "a"], ["Dg", "g"], ["Do", "o"]] as const) store.putDraft(draft({ code, commentId: `cm:youtube:${n}`, source: "youtube", thread: "v1" }));
 		const { engine } = engineWith({});
 		expect(engine.needs().youtube!.drafts).toBe(1);
+	});
+});
+
+describe("draft recheck cadence, child comment recheck, IG child/direct reply, and external riding mail", () => {
+	test("DRAFT_RECHECK_MS rechecks pending drafts every 2 minutes without touching backlog until 30 minutes", async () => {
+		let now = NOW;
+		config([source("youtube", "youtube", { everyMin: 1 })]);
+		const yt = fake("youtube");
+		yt.st.pages = [[raw("c_backlog", { at: NOW - DAY }), raw("c_drafted", { at: NOW - DAY + 1000 })]];
+		const engine = createEngine({ dir, now: () => now, collector: "t", adapters: { youtube: yt.adapter } });
+		await engine.collect({ force: true });
+		expect(yt.st.batches).toEqual([["c_backlog", "c_drafted"]]);
+
+		engine.store.putDraft(draft({ code: "Dc_draft", commentId: "cm:youtube:c_drafted", source: "youtube" }));
+		now += 2 * 60_000;
+		await engine.collect();
+		expect(yt.st.batches).toEqual([["c_backlog", "c_drafted"], ["c_drafted"]]);
+
+		engine.store.setDraftStatus("Dc_draft", "dropped");
+		now += 2 * 60_000;
+		await engine.collect();
+		expect(yt.st.batches).toHaveLength(2);
+
+		now += 26 * 60_000;
+		await engine.collect();
+		expect(yt.st.batches.at(-1)).toEqual(["c_backlog", "c_drafted"]);
+	});
+
+	test("YouTube child comments resolve c.parent ?? c.native in recheck to settle external owner replies and deleted parent threads", async () => {
+		config([source("youtube", "youtube")]);
+		const state = {
+			threads: {
+				top1: { videoId: "p1", replies: [] },
+				top2: { videoId: "p2", replies: [] },
+			} as Record<string, { videoId: string; replies: { id: string; parentId: string; author: string; text: string; publishedAt: string }[] }>,
+			ids: [] as string[][],
+		};
+		const api: YoutubeApi = {
+			channelId: () => "UCme",
+			threadsSince: async () => ({ comments: [], newest: "n" }),
+			uploads: async () => [],
+			videos: async () => ({}),
+			reply: async () => "r",
+			ownReplies: async () => [],
+			threadsByIds: async (_c, ids) => (state.ids.push(ids), state.threads),
+		};
+		const store = createStore(dir);
+		store.addComments([
+			{ id: "cm:youtube:top1", source: "youtube", native: "top1", thread: "p1", author: "fanA", text: "q1", postTitle: "P1", at: NOW - DAY, mine: false, collector: "t" },
+			{ id: "cm:youtube:child1", source: "youtube", native: "child1", parent: "top1", thread: "p1", author: "fanA", text: "follow up", postTitle: "P1", at: NOW - DAY + 10_000, mine: false, collector: "t" },
+			{ id: "cm:youtube:child2", source: "youtube", native: "child2", parent: "top2", thread: "p2", author: "fanB", text: "follow up 2", postTitle: "P2", at: NOW - DAY + 20_000, mine: false, collector: "t" },
+		]);
+		store.putDraft(draft({ code: "Dchild1", commentId: "cm:youtube:child1", source: "youtube", thread: "p1" }));
+		store.putDraft(draft({ code: "Dchild2", commentId: "cm:youtube:child2", source: "youtube", thread: "p2" }));
+		const { engine } = engineWith({ youtube: youtubeAdapter(() => api) });
+
+		expect(await engine.reconcile({ recheck: "drafts" })).toEqual({ answered: 0, gone: 0, draftsClosed: 0 });
+		expect(state.ids[0]).toEqual(["top1", "top2"]);
+
+		state.threads = { top1: { videoId: "p1", replies: [{ id: "r_own", parentId: "top1", author: "owner", text: "해결해 드렸어요", publishedAt: new Date(NOW - DAY + 60_000).toISOString() }] } };
+		const rec = await engine.reconcile({ recheck: "drafts" });
+		expect(rec).toEqual({ answered: 1, gone: 1, draftsClosed: 2, settled: [{ code: "Dchild1", source: "youtube", thread: "p1" }] });
+		expect(engine.store.drafts().find(d => d.code === "Dchild1")).toMatchObject({ status: "answered", closedReason: "answered-on-platform", closedAt: NOW, closedHow: "external" });
+		expect(engine.store.comments().find(c => c.native === "child2")?.gone).toBe(NOW);
+		expect(engine.store.drafts().find(d => d.code === "Dchild2")).toMatchObject({ status: "answered", closedReason: "deleted" });
+	});
+
+	test("Instagram recheck detects child gone only when complete and answered() matches direct owner replies without @mention", async () => {
+		config([source("instagram", "instagram")]);
+		const list: IgComment[] = [
+			{ id: "k1", username: "fan1", text: "top question", timestamp: "2030-06-15T12:10:00Z", replies: [{ id: "r_child", username: "fan1", text: "detail?", timestamp: "2030-06-15T12:11:00Z" }] },
+			{ id: "k2", username: "fan2", text: "second q", timestamp: "2030-06-15T12:12:00Z", replies: [] },
+		];
+		const state = { list, complete: false };
+		const api: InstagramApi = {
+			username: () => "owner_ig",
+			userId: () => "17841",
+			media: async (): Promise<IgMedia[]> => [{ id: "m1", caption: "post", comments_count: 3, timestamp: "2030-06-01T00:00:00Z" }],
+			comments: async () => state.list,
+			read: async () => ({ comments: state.list, complete: state.complete }),
+			reply: async () => "ref",
+		};
+		const adapter = instagramAdapter(() => api);
+		expect(adapter.answered!({ id: "cm:instagram:k1", source: "instagram", native: "k1", thread: "m1", author: "fan1", text: "q", postTitle: "p", at: 100, mine: false, collector: "t" }, [{ id: "cm:instagram:r1", source: "instagram", native: "r1", parent: "k1", thread: "m1", author: "owner_ig", text: "direct answer without handle", postTitle: "p", at: 200, mine: true, collector: "t" }])).toBe(true);
+
+		const { engine } = engineWith({ instagram: adapter });
+		await engine.collect({ force: true });
+		engine.store.putDraft(draft({ code: "Drchild", commentId: "cm:instagram:r_child", source: "instagram", thread: "m1" }));
+		engine.store.putDraft(draft({ code: "Dk2", commentId: "cm:instagram:k2", source: "instagram", thread: "m1" }));
+
+		state.list = [{ id: "k1", username: "fan1", text: "top question", timestamp: "2030-06-15T12:10:00Z", replies: [] }, { id: "k2", username: "fan2", text: "second q", timestamp: "2030-06-15T12:12:00Z", replies: [{ id: "r_k2", username: "owner_ig", fromId: "17841", text: "네 확인했어요", timestamp: "2030-06-15T12:20:00Z" }] }];
+		state.complete = false;
+		const partial = await engine.reconcile({ recheck: "drafts" });
+		expect(partial).toEqual({ answered: 1, gone: 0, draftsClosed: 1, settled: [{ code: "Dk2", source: "instagram", thread: "m1" }] });
+		expect(engine.store.comments().find(c => c.native === "r_child")?.gone).toBeUndefined();
+
+		state.complete = true;
+		const done = await engine.reconcile({ recheck: "drafts" });
+		expect(done).toEqual({ answered: 0, gone: 1, draftsClosed: 1 });
+		expect(engine.store.comments().find(c => c.native === "r_child")?.gone).toBe(NOW);
+		expect(engine.store.drafts().find(d => d.code === "Drchild")).toMatchObject({ status: "answered", closedReason: "deleted" });
+	});
+
+	test("onExternalMailSent detaches mail onto mailExternallySent, preserves it on revise, avoids double mail send, and suppresses mailKept on settle", async () => {
+		config([source("youtube", "youtube")]);
+		const events: Record<string, unknown>[] = [];
+		const sentMails: string[] = [];
+		const owedMails: string[] = [];
+		const mails = new Map([["M1", { id: "M1", to: "fan@example.com", subject: "파일", body: "첨부해요", attachments: [] }]]);
+		const engine = createEngine({
+			dir,
+			now: () => NOW,
+			collector: "t",
+			broadcast: e => void events.push(e),
+			mailOwed: id => void owedMails.push(id),
+			adapters: { youtube: { kind: "youtube", list: async () => ({ comments: [raw("c1")] }), reply: async () => ({ ok: true }) } },
+			model: async () => ({ text: `\`\`\`json\n${JSON.stringify({ action: "draft", reason: "q", to: "", body: "메일도 보냈습니다!", questions: [] })}\n\`\`\`` }),
+			mail: {
+				compose: async () => ({ ok: false, reason: "n/a" }),
+				send: async id => (sentMails.push(id), { ok: true, text: "sent" }),
+				drop: () => undefined,
+				revise: async () => ({ ok: false, reason: "n/a" }),
+				view: id => mails.get(id),
+			},
+		});
+		await engine.collect({ force: true });
+		engine.store.putDraft(draft({
+			code: "DEXT1",
+			commentId: "cm:youtube:c1",
+			source: "youtube",
+			mail: "M1",
+			mailAt: NOW - 10_000,
+			clean: false,
+			notes: ["확인: 답글과 메일이 달라요 - 메일 주소를 다시 확인해 주세요", NO_MAIL_NOTE],
+		}));
+
+		events.length = 0;
+		expect(engine.onExternalMailSent("M1", NOW - 1000, "파일 안내")).toBe(1);
+		expect(engine.onExternalMailSent("MISSING", NOW)).toBe(0);
+		const detached = engine.store.drafts()[0]!;
+		expect(detached.mail).toBeUndefined();
+		expect(detached.mailExternallySent).toEqual({ id: "M1", at: NOW - 1000, subject: "파일 안내" });
+		expect(detached.notes).toEqual([MAIL_EXTERNALLY_SENT_NOTE]);
+		expect(events).toEqual([{ kind: "comment_draft", source: "youtube", thread: "p1" }, { kind: "reply", ref: "DEXT1" }]);
+
+		const rev = await engine.revise("DEXT1", "더 친절하게");
+		if (!rev.ok) throw new Error(rev.reason);
+		expect(rev.draft.mail).toBeUndefined();
+		expect(rev.draft.mailExternallySent).toEqual({ id: "M1", at: NOW - 1000, subject: "파일 안내" });
+		expect(rev.draft.notes).toContain(MAIL_EXTERNALLY_SENT_NOTE);
+
+		const res = engine.send(rev.draft.code, { by: "owner" });
+		if (!res.ok) throw new Error(res.reason);
+		expect((await res.done).state).toBe("sent");
+		expect(sentMails).toEqual([]);
+
+		// If settled by an external comment answer after external mail send, no duplicate mailKept / mailOwed opens
+		engine.store.putDraft(draft({ code: "DEXT2", commentId: "cm:youtube:c2", source: "youtube", mail: "M1", mailAt: NOW - 5000 }));
+		engine.store.addComments([toComment(source("youtube", "youtube"), raw("c2", { at: NOW - 10_000 }), "t")]);
+		engine.onExternalMailSent("M1", NOW - 1000, "파일 안내");
+		engine.store.addComments([toComment(source("youtube", "youtube"), raw("c2.r", { parent: "c2", mine: true, author: "me", at: NOW }), "t")]);
+		await engine.reconcile();
+		const closed = engine.store.drafts().find(d => d.code === "DEXT2")!;
+		expect(closed).toMatchObject({ status: "answered", closedReason: "answered-on-platform", closedHow: "external" });
+		expect(closed.mailKept).toBeUndefined();
+		expect(owedMails).toEqual([]);
 	});
 });

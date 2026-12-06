@@ -67,3 +67,36 @@ test("an edit that leaves the address alone still notes the draft once, and read
 	expect(w.mail.view("M1")?.to).toBe("old@example.com");
 	expect(w.engine.store.comments().find(c => c.id === w.id)?.text).toBe("문서 받을 수 있을까요? old@example.com");
 });
+
+test("retarget updates realMailLink item.from so lintReply passes without recipient_not_on_mail and editFollower flags multi-email", async () => {
+	const { afterAll } = await import("bun:test");
+	const { addDraft, getDraft } = await import("../../features/reply-drafts/lib/store.ts");
+	const { setupEnv } = await import("../../features/reply-drafts/test/helpers.ts");
+	const { MULTI_EMAIL_NOTE } = await import("./no-mail.ts");
+	const { realMailLink } = await import("./mail-link.ts");
+	const env = setupEnv();
+	try {
+		const link = realMailLink({});
+		addDraft({
+			id: "RRET1", kind: "mail", app: "mail", source: "zele", mailId: "m-ret", ref: "compose-ret", compose: true,
+			to: "old@example.com", subject: "Re: 자료", body: "보내드립니다.", status: "pending", created: new Date(NOW).toISOString(), changes: [], questions: [],
+			item: { kind: "mail", app: "mail", from: "old@example.com", subject: "자료", text: "old@example.com" },
+		});
+		link.retarget?.("RRET1", "updated@example.com");
+		expect(getDraft("RRET1")?.to).toBe("updated@example.com");
+		expect(getDraft("RRET1")?.item.from).toBe("updated@example.com");
+		expect(link.lint?.("RRET1")).toEqual([]);
+	} finally {
+		env.cleanup();
+	}
+
+	const w = world();
+	await w.engine.collect({ force: true });
+	const s = await w.engine.addDraft(w.id, "메일 드릴게요", undefined, MAIL);
+	if (!s.ok) throw new Error(s.reason);
+	w.edit("one@example.com 또는 two@example.com 으로 부탁해요");
+	await w.engine.collect({ force: true });
+	const multi = w.engine.store.drafts().find(x => x.code === s.draft.code)!;
+	expect(multi.notes).toContain(MULTI_EMAIL_NOTE);
+	expect(afterAll).toBeDefined();
+});

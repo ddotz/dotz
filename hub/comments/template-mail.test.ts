@@ -107,4 +107,19 @@ describe("a template-made draft and a model-made draft", () => {
 		expect(fixed.replier.calls).toEqual([]);
 		expect(written.writer.calls.length).toBeGreaterThan(0);
 	});
+
+	test("when a fixed reply template is active, draftRun skips pairs.load similarity scan while preserving styleOf", async () => {
+		const { spyOn } = await import("bun:test");
+		const pastMod = await import("./past.ts");
+		let pairLoads = 0;
+		const spy = spyOn(pastMod, "loadCommentPairs").mockImplementation((() => (pairLoads++, [])) as never);
+		try {
+			const t = world({ reply: "{author}님, 무조건 보내드릴게요" });
+			const made = await t.drafted();
+			expect(pairLoads).toBe(0);
+			expect(made.d.notes.some(n => n.includes("무조건"))).toBe(true);
+		} finally {
+			spy.mockRestore();
+		}
+	});
 });

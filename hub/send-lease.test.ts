@@ -180,3 +180,20 @@ test("claimLease: the room stays with the computer that sent until the lease exp
 	expect(await claimLease({ key: K, self: "맥미니", ttlMs: 60_000, peers: ["a"], post: toA, now, path: pb })).toEqual({ ok: true });
 	expect(await claimLease({ key: K, self: "맥북", ttlMs: 60_000, peers: ["b"], post: toB, now, path: pa })).toMatchObject({ ok: false, holder: "맥미니" });
 });
+
+test("handleLease computes expiration from receiver now + clamped ttlMs regardless of sender clock skew", async () => {
+	const p = store();
+	// Sender thinks time is 10_000_000, receiver clock is 1_000. ttlMs=5000 must expire at receiver 6_000, and ttlMs > MAX_LEASE_MS is clamped.
+	expect(handleLease({ op: "claim", key: K, holder: "skewed", until: 99_999_999, ttlMs: 5_000 }, 1_000, p)).toEqual({ ok: true, holder: "skewed" });
+	expect(handleLease({ op: "claim", key: K, holder: "other", ttlMs: 1_000 }, 5_999, p)).toEqual({ ok: false, holder: "skewed", reason: "held" });
+	expect(handleLease({ op: "claim", key: K, holder: "other", ttlMs: 1_000 }, 6_000, p)).toEqual({ ok: true, holder: "other" });
+
+	const posted: LeaseReq[] = [];
+	const w = pair();
+	await sendOnce({
+		key: "kakao:skew", id: "d-skew", self: "a", ttlMs: 7_500, peers: ["b"], now: () => 9_999_000, path: w.paths.a,
+		post: async (peer, path, body) => (posted.push(body), w.postFromA(peer, path, body)),
+		send: async () => "ok",
+	});
+	expect(posted.find(r => r.op === "claim")?.ttlMs).toBe(7_500);
+});

@@ -86,6 +86,63 @@ test("when InnerTube fails the Data API answers if it may, and nothing is read i
 	expect(r!.comments.map(c => c.id)).toEqual(["a1"]);
 });
 
+test("Lower PARALLEL=2, inter-video pacing 300-800ms, realistic headers, and comments-disabled isolation without API fallback", async () => {
+	const ctx = fakeCtx(env);
+	const fourVideos = `<feed>${[1, 2, 3, 4].map(n => `<entry><yt:videoId>vid0000000${n}</yt:videoId><title>V${n}</title></entry>`).join("")}</feed>`;
+	let inFlight = 0;
+	let maxInFlight = 0;
+	ctx.routes["GET https://www.youtube.com/feeds/videos.xml"] = () => new Response(fourVideos);
+	ctx.routes["GET https://www.youtube.com/watch"] = call => {
+		const id = new URL(call.url).searchParams.get("v")!;
+		if (id === "vid00000002") return new Response(`<script>var ytcfg={"INNERTUBE_API_KEY":"K","INNERTUBE_CLIENT_VERSION":"2.1"}</script><script>var ytInitialData = {"a":1};</script>`);
+		return new Response(page(`t-${id}`));
+	};
+	ctx.routes["POST https://www.youtube.com/youtubei/v1/next"] = call => {
+		const token = JSON.parse(call.body).continuation as string;
+		const id = token.startsWith("t-") ? token.slice(2) : token.slice("newest-".length);
+		return token.startsWith("t-") ? headerFor(id) : newest(entity(`c-${id}`, "fan", "UCfan", "hi", "1 minute ago"));
+	};
+	const baseFetch = ctx.fetch;
+	ctx.fetch = async (url, init) => {
+		const watch = url.includes("/watch");
+		if (watch) {
+			inFlight++;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+		}
+		try {
+			await Promise.resolve();
+			return await baseFetch(url, init);
+		} finally {
+			if (watch) inFlight--;
+		}
+	};
+	const res = await readCommentsSince(ctx, CHANNEL, NOW, 3, { scope: "watch", allowApi: true });
+	expect(res?.comments).toEqual([]); // first read records seen
+	const watchCall = ctx.calls.find(c => c.url.includes("/watch"))!;
+	expect(watchCall.headers["user-agent"]).toContain("Chrome/");
+	expect(watchCall.headers["accept-language"]).toBe("en-US,en;q=0.9");
+	expect(maxInFlight).toBeLessThanOrEqual(2);
+	expect(ctx.sleeps.length).toBeGreaterThanOrEqual(2);
+	for (const ms of ctx.sleeps) expect(ms >= 300 && ms <= 800).toBe(true);
+	expect(ctx.calls.some(c => c.url.includes("googleapis.com"))).toBe(false);
+});
+
+test("HTTP 429 on watch page aborts remaining videos immediately with TransientError and Retry-After", async () => {
+	const ctx = fakeCtx(env);
+	const fourVideos = `<feed>${[1, 2, 3, 4].map(n => `<entry><yt:videoId>vid0000000${n}</yt:videoId><title>V${n}</title></entry>`).join("")}</feed>`;
+	ctx.routes["GET https://www.youtube.com/feeds/videos.xml"] = () => new Response(fourVideos);
+	ctx.routes["GET https://www.youtube.com/watch"] = call => {
+		const id = new URL(call.url).searchParams.get("v");
+		if (id === "vid00000001") return new Response("rate limit", { status: 429, headers: { "retry-after": "45" } });
+		return new Response(page(`t-${id}`));
+	};
+	const err = await readCommentsSince(ctx, CHANNEL, NOW, 3, { scope: "watch", allowApi: true }).catch(e => e);
+	expect(err.constructor.name).toBe("TransientError");
+	expect(err.retryAfterMs).toBe(45_000);
+	expect(ctx.calls.filter(c => c.url.includes("/watch")).length).toBeLessThanOrEqual(2);
+	expect(ctx.calls.some(c => c.url.includes("googleapis.com"))).toBe(false);
+});
+
 test("the watch prints the video title from InnerTube without asking the Data API, and the first run prints nothing", async () => {
 	const ctx = fakeCtx(env);
 	serve(ctx);

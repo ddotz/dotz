@@ -7,8 +7,14 @@ import { type DraftRec, getDraft, setStatus } from "../../features/reply-drafts/
 import type { MailView } from "./engine.ts";
 import { commentsDir, createStore, type Draft, type Store } from "./store.ts";
 
-/** The pending comment draft that carries the mail draft `mailId`, or undefined when it is a mail of its own. */
-export const linkedComment = (mailId: string): string | undefined => createStore(commentsDir(dataDir())).drafts().find(d => d.status === "pending" && d.mail === mailId)?.code;
+function ownedDrafts(store: Store): Draft[] {
+	const mailState = new Map<string, string>();
+	for (const r of store.replies()) if (r.mail) mailState.set(r.draft, r.mail.state);
+	return store.drafts().filter(d => !!d.mail && (d.status === "pending" || (d.status === "sent" && mailState.get(d.code) === "failed")));
+}
+
+/** The comment draft (pending, or posted with a failed/unsure riding mail) that carries the mail draft `mailId`, or undefined when it is a mail of its own. */
+export const linkedComment = (mailId: string): string | undefined => ownedDrafts(createStore(commentsDir(dataDir()))).find(d => d.mail === mailId)?.code;
 
 /** The comment a mail draft rode on (the comment draft that carries it, or kept it after 메일만 보내기), whatever their states: its source key and text. */
 export function mailComment(mailId: string): { source: string; text: string } | undefined {
@@ -18,8 +24,8 @@ export function mailComment(mailId: string): { source: string; text: string } | 
 	return d && c ? { source: d.source, text: c.text } : undefined;
 }
 
-/** The mail drafts that ride on a pending comment draft: the reply queue shows each inside that reply's card, not as a card of its own. */
-export const ridingMails = (): Set<string> => new Set(createStore(commentsDir(dataDir())).drafts().flatMap(d => (d.status === "pending" && d.mail ? [d.mail] : [])));
+/** The mail drafts that ride on a pending comment draft or a posted comment whose riding mail is still owed: the reply queue shows each inside that reply's card, not as a card of its own. */
+export const ridingMails = (): Set<string> => new Set(ownedDrafts(createStore(commentsDir(dataDir()))).map(d => d.mail!));
 /** The mail drafts that went out together with a comment reply (the reply's send record carries a sent mail outcome): that reply's row shows each, so it is never a sent row of its own.
  * A mail that failed after its reply was posted, or was left behind by 답글만 보내기 and sent later alone, is not one of them. */
 export const pairedMails = (): Set<string> => {
@@ -40,10 +46,10 @@ export function attachMail(store: Store, code: string, mailId: string, now: numb
 /** The mail draft as the card shows it; `from` is the account its send goes out from (features/reply-drafts sendAccountOf), none when the caller has none to name. */
 export function mailPartOf(rec: DraftRec, from: { account?: string; held?: true } = {}): DraftPart {
 	const attachments = stagedFiles(rec.id).map(f => ({ name: f.name, size: f.size }));
-	return { id: rec.id, to: rec.to, ...(from.account ? { account: from.account } : {}), ...(from.held ? { accountHeld: true as const } : {}), ...(rec.subject ? { subject: rec.subject } : {}), body: rec.body, ...(attachments.length ? { attachments } : {}), ...(rec.asksFile ? { asksFile: true } : {}), ...(rec.libraryMiss ? { libraryMiss: true } : {}) };
+	return { id: rec.id, to: rec.to, ...(rec.cc?.length ? { cc: rec.cc } : {}), ...(from.account ? { account: from.account } : {}), ...(from.held ? { accountHeld: true as const } : {}), ...(rec.subject ? { subject: rec.subject } : {}), body: rec.body, ...(attachments.length ? { attachments } : {}), ...(rec.asksFile ? { asksFile: true } : {}), ...(rec.libraryMiss ? { libraryMiss: true } : {}) };
 }
 
-const viewOfRec = (rec: DraftRec): MailView => ({ id: rec.id, to: rec.to, ...(rec.subject ? { subject: rec.subject } : {}), body: rec.body, attachments: stagedFiles(rec.id).map(f => ({ name: f.name, size: f.size, digest: fileDigest(f.path) })), ...(rec.asksFile ? { asksFile: true } : {}), ...(rec.libraryMiss ? { libraryMiss: true } : {}) });
+const viewOfRec = (rec: DraftRec): MailView => ({ id: rec.id, to: rec.to, ...(rec.cc?.length ? { cc: rec.cc } : {}), ...(rec.accounts?.length ? { accounts: rec.accounts } : {}), ...(rec.subject ? { subject: rec.subject } : {}), body: rec.body, attachments: stagedFiles(rec.id).map(f => ({ name: f.name, size: f.size, digest: fileDigest(f.path) })), ...(rec.asksFile ? { asksFile: true } : {}), ...(rec.libraryMiss ? { libraryMiss: true } : {}) });
 
 /** The pending mail draft `id` for the engine (card, sheet), or undefined when it is gone or already handled. */
 export function mailViewOf(id: string): MailView | undefined {

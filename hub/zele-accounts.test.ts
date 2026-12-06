@@ -2,15 +2,17 @@
 // The CLI is replaced two ways: the injected `list` of tick() records the argv of the watch's own calls, and a spy on Bun.spawn records the calls
 // that go straight to the binary (the event check, a thread read, a mail search). No zele process starts, no network.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zeleMailSearch } from "./comments/mail-match.ts";
 import { cfg, DATA_DIR } from "./config.ts";
 import { ownAddresses, resetOwnAddresses, setOwnAddresses } from "./mail-state.ts";
+import { advance } from "./runtime/test-clock.ts";
 import * as zele from "./zele.ts";
 import type { NewMail } from "./zele.ts";
 
-const { tick, zeleRead } = zele;
+const { tick, zeleAccounts, zeleRead } = zele;
 
 const A = "a@example.com";
 const B = "b@example.com";
@@ -145,6 +147,72 @@ describe("what the watch does with a filtered list", () => {
 		expect(alerts).toEqual([]);
 		expect(calls.filter(c => c.startsWith("mail")).every(c => c.includes(`--account ${A}`) && !c.includes(B))).toBe(true);
 		expect(calls.slice(-4).filter(c => c.startsWith("cal")).every(c => c.includes(`--account ${B}`) && !c.includes(A))).toBe(true);
+	});
+});
+
+describe("zeleAccounts caching and coalescing", () => {
+	const origPath = process.env.PATH;
+	const origHome = process.env.HOME;
+	let tempDirs: string[] = [];
+	afterEach(() => {
+		process.env.PATH = origPath;
+		process.env.HOME = origHome;
+		for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
+		tempDirs = [];
+	});
+	const uniqueEnv = () => {
+		const d = mkdtempSync(join(tmpdir(), "zele-acct-"));
+		tempDirs.push(d);
+		process.env.PATH = `${d}:${origPath ?? ""}`;
+		process.env.HOME = d;
+	};
+
+	test("coalesces concurrent calls and caches non-empty results for 60s keyed by PATH+HOME, never caching empty", async () => {
+		uniqueEnv();
+		let spawns = 0;
+		let release!: () => void;
+		const gate = new Promise<void>(r => (release = r));
+		let out = "a@example.com\nb@example.com\n";
+		const which = spyOn(Bun, "which").mockReturnValue("/bin/zele");
+		const spawn = spyOn(Bun, "spawn").mockImplementation((() => {
+			spawns++;
+			return {
+				pid: 0,
+				stdout: new Response(out).body,
+				stderr: new Response("").body,
+				exited: gate.then(() => 0),
+				kill() {},
+			};
+		}) as unknown as typeof Bun.spawn);
+		try {
+			const [r1, r2, r3] = [zeleAccounts(), zeleAccounts(), zeleAccounts()];
+			release();
+			expect(await Promise.all([r1, r2, r3])).toEqual([["a@example.com", "b@example.com"], ["a@example.com", "b@example.com"], ["a@example.com", "b@example.com"]]);
+			expect(spawns).toBe(1);
+
+			// Subsequent call within 60s hits cache
+			expect(await zeleAccounts()).toEqual(["a@example.com", "b@example.com"]);
+			expect(spawns).toBe(1);
+
+			// Changing HOME invalidates key
+			uniqueEnv();
+			out = "";
+			expect(await zeleAccounts()).toEqual([]);
+			expect(spawns).toBe(2);
+			// Empty [] was NOT cached
+			out = "c@example.com\n";
+			expect(await zeleAccounts()).toEqual(["c@example.com"]);
+			expect(spawns).toBe(3);
+
+			// Past 60s TTL refreshes
+			await advance(60_000);
+			out = "d@example.com\n";
+			expect(await zeleAccounts()).toEqual(["d@example.com"]);
+			expect(spawns).toBe(4);
+		} finally {
+			which.mockRestore();
+			spawn.mockRestore();
+		}
 	});
 });
 

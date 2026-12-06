@@ -184,6 +184,16 @@ test("다시 보내기 of a failed 답글만 / 메일만 보내기 sends that pa
 	expect(jobs.map(j => j.action)).toEqual(["send-mail", "send-mail"]);
 });
 
+test("C1: send with part: reply and asIs: true queues send-main-as-is with --only reply --as-is and never sends the riding mail", async () => {
+	const w = world({ comment: true });
+	const jobs = spy(w.sender);
+	expect((await w.replies.act({ ref: "RAAAAAA", action: "send", part: "reply", asIs: true, hash: w.seen("RAAAAAA") }, owner)).status).toBe(200);
+	await w.sender.idle();
+	expect(jobs.map(j => j.action)).toEqual(["send-main-as-is"]);
+	expect(w.linesOf("pick")).toEqual(["pick 답글만 이대로 보내기"]);
+	expect(w.ran[0]!.slice(2)).toEqual(["send", "RAAAAAA", "--only", "reply", "--as-is", "--no-learn"]);
+});
+
 test("a posted reply whose mail is still owed takes 메일만 보내기 only, as a fresh approval that may go out again after 확인 필요; nothing else sends it", async () => {
 	const w = world({ outcome: 'DOTZ_SEND {"sent":"maybe","code":"net_cut"}', comment: true });
 	const jobs = spy(w.sender);
@@ -880,4 +890,45 @@ test("atomic edit/save bundle validates hash first and applies edits + recipient
 	const okRes = await replies.act({ ref: "RAAAAAA", action: "save", hash: w.seen("RAAAAAA"), text: "원자 저장 본문", subject: "새 제목", recipients: { cc: ["lee@example.com"] }, files: { remove: [{ at: 0, name: "old.pdf" }] } } as ActInput, owner);
 	expect(okRes.status).toBe(200);
 	expect(w.drafts.get("RAAAAAA")!.draft).toMatchObject({ text: "원자 저장 본문", subject: "새 제목", cc: ["lee@example.com"] });
+});
+
+test("send action honors input.asIs when retrying a mailLeft draft", async () => {
+	const w = world({ comment: true });
+	const view = w.drafts.get("RAAAAAA")!;
+	view.draft.state = "sent";
+	view.mailLeft = true;
+	const queued: string[] = [];
+	const sender = {
+		...w.sender,
+		enqueue: (job: { action?: string }) => {
+			queued.push(String(job.action));
+			return true;
+		},
+	};
+	const adapter: ReplyAdapter = {
+		kind: "comment",
+		get: async ref => w.drafts.get(ref),
+		list: async () => [...w.drafts.values()],
+		target: () => ({ kind: "comment", lane: "comment:x" }),
+		revise: async () => ({ ok: false, reason: reasonOf("revise_failed") }),
+		edit: async () => ({ ok: true }),
+		drop: async () => ({ ok: true }),
+		restore: async () => ({ ok: true }),
+		markSent: async () => ({ ok: true }),
+		ask: async ref => `[ask] (${ref})`,
+		question: ref => `이 답글 올릴까요? (${ref})`,
+	};
+	const replies = createReplyActions({
+		adapters: [adapter],
+		sender: sender as never,
+		recordPick: () => undefined,
+		learning: { learn: async () => { throw new Error("unused"); }, shown: () => undefined, flip: async () => undefined },
+		cards: { open: () => [], replace: () => undefined, rewrite: () => undefined, repost: async () => undefined, close: () => undefined },
+		toBot: async () => undefined,
+		emit: () => undefined,
+		log: () => undefined,
+	});
+	const res = await replies.act({ ref: "RAAAAAA", action: "send", part: "mail", asIs: true, hash: w.seen("RAAAAAA") }, owner);
+	expect(res.status).toBe(200);
+	expect(queued).toEqual(["send-as-is"]);
 });

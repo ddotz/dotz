@@ -6,6 +6,7 @@
 import { existsSync, rmSync } from "node:fs";
 import { type Ctx, type InstagramSecret, paths, readJson, writeJson } from "./config.ts";
 import { conversationMessages, conversations, DM_PERMISSION, isPermissionError } from "./instagram.ts";
+import { jitteredDelayMs } from "./watchkit.ts";
 
 export type DmMessage = { id: string; text: string; mine: boolean; from: string; at: number; attach: ("image" | "video" | "audio" | "file")[] };
 export type DmConversation = { id: string; peer: string; updated: string; lastAt: number; last: string; messages: DmMessage[] };
@@ -69,6 +70,7 @@ export async function syncDms(ctx: Ctx, opts: { enabled: () => boolean; own: { i
 	for (const c of list) {
 		if (fetched >= MAX_FETCH_PER_RUN) break;
 		if (convs[c.id]?.updated === String(c.updated_time)) continue;
+		if (fetched > 0) await ctx.sleep(jitteredDelayMs(200, 500));
 		fetched++;
 		const raw = await conversationMessages(ctx, c.id);
 		const mine = (p: { id?: string; username?: string }) => (p.id !== undefined && p.id === opts.own.id) || (p.username !== undefined && p.username.toLowerCase() === owner);

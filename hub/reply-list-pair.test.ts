@@ -46,15 +46,15 @@ async function postedWithFailedMail(mailId: string, sendMail: (id: string) => Pr
 	return engine;
 }
 
-test("a comment reply posted whose mail failed leaves the mail as a waiting row of its own, and the reply's row says the mail is still owed", async () => {
-	for (const [postedAt, expected] of [[Date.now(), ["comment:DPOST0001:sent", "mail:RPAIRM1:pending"]], [Date.now() - 3 * 86_400_000, ["mail:RPAIRM1:pending"]]] as const) {
+test("a comment reply posted whose mail failed stays exclusively owned by the comment row (no duplicate standalone mail row), even past midnight", async () => {
+	for (const postedAt of [Date.now(), Date.now() - 3 * 86_400_000]) {
 		rmSync(join(dir, "custom"), { recursive: true, force: true });
 		mkdirSync(join(dir, "custom", "reply-drafts"), { recursive: true });
 		writeFileSync(join(dir, "custom", "reply-drafts", "config.json"), JSON.stringify({ enabled: true }));
 		addDraft(mailRec("RPAIRM1"));
 		const engine = await postedWithFailedMail("RPAIRM1", async () => ({ ok: false, text: "smtp 거부" }), postedAt);
 		const rows = [...(await commentAdapter(engine).list()), ...(await mailAdapter().list())].map(v => `${v.kind}:${v.ref}:${v.draft.state}`);
-		expect(rows).toEqual(expected);
+		expect(rows).toEqual(["comment:DPOST0001:sent"]);
 		expect((await commentAdapter(engine).get("DPOST0001"))?.mailLeft).toBe(true);
 	}
 });
@@ -153,15 +153,16 @@ async function world(first: MailOut, kept?: { store: { load: () => unknown[]; sa
 const FAILED: MailOut = { ok: false, message: "첨부 확인", sent: "no", code: "attach_mismatch" };
 const UNSURE: MailOut = { ok: false, message: "timeout", sent: "maybe", code: "unknown" };
 
-test("a reply posted whose mail came back unsure stays unsure on a read-back, and 메일만 보내기 on its card sends the mail alone, once, never the reply again", async () => {
+test("a reply posted whose mail came back unsure stays unsure on a read-back with no duplicate mail row, preserves resolve_sent/open_channel/send-mail, and 메일만 보내기 sends the mail alone", async () => {
 	const w = await world(UNSURE);
 	await w.post(REPLY);
-	expect(await w.rows()).toEqual([`mail:${MAIL}:pending:-`, `comment:${REPLY}:sent:unsure`]);
+	expect(await w.rows()).toEqual([`comment:${REPLY}:sent:unsure`]);
 	w.sender.recheck();
 	for (let i = 0; i < 50; i++) await Promise.resolve();
 	expect(w.sender.results().findLast(r => r.ref === REPLY)?.state).toBe("unsure");
 	const reply = (await w.acts.list()).find(i => i.ref === REPLY)!;
 	expect(reply.can.sends).toEqual(["send-mail"]);
+	expect(reply.send?.actions).toEqual(["resolve_sent", "open_channel", "send-mail"]);
 	expect(await w.act(REPLY, "send", { hash: reply.draft.hash })).toMatchObject({ status: 409, body: { code: "already_sent" } });
 	expect(await w.act(REPLY, "retry", { hash: reply.draft.hash })).toMatchObject({ status: 409 });
 	expect(await w.act(REPLY, "resolve", { as: "retry", hash: reply.draft.hash })).toMatchObject({ status: 409 });
@@ -179,26 +180,24 @@ test("a reply posted whose mail came back unsure stays unsure on a read-back, an
 	expect((await w.rows()).filter(r => r.includes("pending"))).toEqual([]);
 });
 
-test("a reply posted whose mail failed: its row keeps only send-mail, the mail row sends the mail alone, and the failed record leaves with it", async () => {
+test("a reply posted whose mail failed: its row keeps only send-mail with no duplicate mail row, and sending the mail alone settles the failed record", async () => {
 	const w = await world(FAILED);
 	await w.post(REPLY);
-	expect(await w.rows()).toEqual([`mail:${MAIL}:pending:-`, `comment:${REPLY}:sent:failed`]);
+	expect(await w.rows()).toEqual([`comment:${REPLY}:sent:failed`]);
 	const reply = (await w.acts.list()).find(i => i.ref === REPLY)!;
 	expect(reply.send).toMatchObject({ state: "failed", actions: ["send-mail"] });
 	expect(reply.can).toMatchObject({ send: false, edit: false, revise: false, drop: false });
 	for (const action of ["send", "retry", "edit", "drop"]) expect((await w.act(REPLY, action, { text: "고침", hash: reply.draft.hash })).status).toBe(409);
 	expect(w.argvs).toHaveLength(1);
 	expect(w.posts()).toBe(1);
-	expect((await w.act(MAIL, "send", { hash: await w.hash(MAIL) })).status).toBe(200);
+	w.mailOut.ok = true;
+	w.mailOut.sent = "yes";
+	expect((await w.act(REPLY, "send", { part: "mail", hash: reply.draft.hash })).status).toBe(200);
 	await w.sender.idle();
-	expect(w.argvs.map(a => a[3])).toEqual([REPLY, MAIL]);
 	expect(w.posts()).toBe(1);
 	expect(getDraft(MAIL)?.status).toBe("sent");
-	expect(await w.acts.settleOwed()).toBe(1);
 	expect((await w.rows()).filter(r => r.includes("failed"))).toEqual([]);
-	const after = await w.acts.list();
-	expect(after.find(i => i.ref === REPLY)!.draft.mail).toBeUndefined();
-	expect(after.find(i => i.ref === MAIL)?.send?.state).toBe("sent");
+	expect(w.sender.results().findLast(r => r.ref === REPLY)?.state).toBe("sent");
 });
 
 test("a reply posted whose mail failed: 메일만 보내기 on its card goes through the gate, and a second failure leaves the same one way forward", async () => {
@@ -221,7 +220,7 @@ test("a reply posted whose mail failed: 메일만 보내기 on its card goes thr
 test("보내지 않기 on the waiting mail of a posted reply drops the mail draft: it is no row, cannot be sent by its ref, and the reply's owed record goes", async () => {
 	const w = await world(UNSURE);
 	await w.post(REPLY);
-	expect((await w.act(MAIL, "drop", { hash: await w.hash(MAIL) })).status).toBe(200);
+	expect((await w.act(MAIL, "drop")).status).toBe(200);
 	expect(getDraft(MAIL)?.status).toBe("dropped");
 	expect((await w.rows()).filter(r => r.startsWith("mail:") && r.includes("pending"))).toEqual([]);
 	w.argvs.length = 0;
@@ -232,13 +231,87 @@ test("보내지 않기 on the waiting mail of a posted reply drops the mail draf
 	expect(w.sender.results().filter(r => r.ref === REPLY)).toEqual([]);
 });
 
-test("나갔어요 on the unsure row of a posted reply clears that record and nothing else: the mail draft is not marked sent and still waits", async () => {
+test("나갔어요 on the unsure row of a posted reply with mailLeft marks the owed mail sent, updates Reply.mail and settles the ledger as sent", async () => {
 	const w = await world(UNSURE);
 	await w.post(REPLY);
 	expect((await w.act(REPLY, "resolve", { as: "sent" })).status).toBe(200);
-	expect(w.sender.results().filter(r => r.ref === REPLY)).toEqual([]);
-	expect(getDraft(MAIL)?.status).toBe("pending");
-	expect(await w.rows()).toContain(`mail:${MAIL}:pending:-`);
+	expect(w.sender.results().findLast(r => r.ref === REPLY)?.state).toBe("sent");
+	expect(getDraft(MAIL)?.status).toBe("sent");
+	expect(w.engine.store.replies().find(r => r.draft === REPLY)?.mail?.state).toBe("sent");
+	expect((await w.rows()).filter(r => r.includes("pending"))).toEqual([]);
+});
+
+test("H2 case 2: 나갔어요 on an unsure pending comment+mail draft settles ledger as failed (send-mail) so 메일만 보내기 is NOT refused 409 already_sent", async () => {
+	const w = await world(FAILED);
+	const c = w.engine.store.comments()[0]!;
+	// Simulate reply ended unsure before mail ran (draft still pending, reply record unsure with mailWith)
+	w.engine.store.putReply({ id: `send:${c.id}`, commentId: c.id, source: "youtube", thread: "p1", text: "자료는 메일로 보내드렸어요", state: "unsure", at: Date.now(), draft: REPLY, via: "owner", collector: "mac", mailWith: MAIL, code: "unknown", reason: "확인 필요" });
+	const h = await w.hash(REPLY);
+	w.sender.enqueue({ ref: REPLY, conv: "comment:youtube", action: "send", title: `q (${REPLY})`, hash: h, by: "owner" });
+	// Force ledger into unsure by settling from external unsure state: simulate via fresh sender with unsure outcome
+	const commentAd = commentAdapter(w.engine);
+	const sender = createApprovalSender({
+		kind: ref => commentAd.target(ref),
+		fingerprint: async ref => ((v => v && approvalHash(v))(await commentAd.get(ref))),
+		run: async argv => {
+			if (argv.includes("--only")) {
+				const m = await w.engine.sendMailOnly(REPLY);
+				return m.ok ? { code: 0, out: line("yes", "mail") } : { code: 1, out: line("no", "mail", "unknown") };
+			}
+			return { code: 1, out: line("maybe", "reply", "unknown") };
+		},
+		report: () => undefined,
+		log: () => undefined,
+		undoMs: () => 0,
+		after: () => undefined,
+	});
+	const acts = createReplyActions({
+		adapters: [commentAd],
+		sender,
+		recordPick: () => undefined,
+		learning: { learn: async i => ({ ref: i.ref, state: "once", line: "", scope: "channel", scopeLabel: "이 앱", scopes: ["channel"], text: "" }), shown: () => undefined, flip: async () => undefined },
+		cards: { open: () => [], replace: () => undefined, rewrite: () => undefined, repost: async () => undefined, close: () => undefined },
+		toBot: async () => undefined,
+		emit: () => undefined,
+		log: () => undefined,
+	});
+	await acts.act({ ref: REPLY, action: "send", hash: h }, owner);
+	await sender.idle();
+	expect(sender.results().at(-1)?.state).toBe("unsure");
+
+	// Owner presses 나갔어요 -> reply becomes sent, mailLeft is true, ledger becomes failed (not sent!)
+	const resolved = await acts.act({ ref: REPLY, action: "resolve", as: "sent" }, owner);
+	expect(resolved.status).toBe(200);
+	expect(sender.results().at(-1)?.state).toBe("failed");
+	expect(resolved.body.ok && resolved.body.item?.send?.actions).toEqual(["send-mail"]);
+
+	// Clicking 메일만 보내기 succeeds instead of 409 already_sent
+	w.mailOut.ok = true;
+	w.mailOut.sent = "yes";
+	const nextHash = approvalHash((await commentAd.get(REPLY))!);
+	const mailOnly = await acts.act({ ref: REPLY, action: "send", part: "mail", hash: nextHash }, owner);
+	expect(mailOnly.status).toBe(200);
+	await sender.idle();
+	expect(getDraft(MAIL)?.status).toBe("sent");
+	expect(sender.results().at(-1)?.state).toBe("sent");
+});
+
+test("H2 case 3: markSent on a pending comment with no Reply record writes a sent Reply so the comment leaves unreplied and cannot be re-sent", async () => {
+	const w = await world(FAILED);
+	const c = w.engine.store.comments()[0]!;
+	// Remove riding mail so it's a plain comment draft with no Reply record yet
+	const d = w.engine.store.drafts().find(x => x.code === REPLY)!;
+	const { mail: _m, mailAt: _a, ...plain } = d;
+	w.engine.store.putDraft(plain);
+	expect(w.engine.store.replies()).toEqual([]);
+	expect(w.engine.unreplied(c)).toBe(true);
+
+	const commentAd = commentAdapter(w.engine);
+	expect(await commentAd.markSent(REPLY)).toEqual({ ok: true });
+	expect(w.engine.store.drafts().find(x => x.code === REPLY)?.status).toBe("sent");
+	expect(w.engine.store.replies().find(r => r.commentId === c.id)?.state).toBe("sent");
+	expect(w.engine.unreplied(c)).toBe(false);
+	expect(w.engine.needsReply(c)).toBe(false);
 });
 
 test("나갔어요 on an unsure mail whose draft was closed elsewhere (dropped, stale, answered) clears the record and does not turn the draft into a sent one", async () => {

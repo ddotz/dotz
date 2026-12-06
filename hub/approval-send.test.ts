@@ -285,11 +285,14 @@ describe("approval sender", () => {
 		expect(sendArgv("comment", "D1", "send", "bun").slice(2)).toEqual(["send", "D1", "--no-learn"]);
 		expect(sendArgv("comment", "D1", "send", "bun", true)!.slice(2)).toEqual(["send", "D1", "--retry", "--no-learn"]);
 		expect(sendArgv("comment", "D1", "send-main", "bun", true)!.slice(2)).toEqual(["send", "D1", "--only", "reply", "--retry", "--no-learn"]);
+		expect(sendArgv("comment", "D1", "send-main-as-is", "bun")!.slice(2)).toEqual(["send", "D1", "--only", "reply", "--as-is", "--no-learn"]);
+		expect(sendArgv("comment", "D1", "send-main-as-is", "bun", true)!.slice(2)).toEqual(["send", "D1", "--only", "reply", "--as-is", "--retry", "--no-learn"]);
 		expect(sendArgv("comment", "D1", "send-as-is", "bun", true)!.slice(2)).toEqual(["send", "D1", "--as-is", "--retry", "--no-learn"]);
 		expect(sendArgv("comment", "D1", "send-mail", "bun").slice(2)).toEqual(["send", "D1", "--only", "mail", "--no-learn"]);
 		expect(sendArgv("comment", "D1", "send-mail", "bun", true)!.slice(2)).toEqual(["send", "D1", "--only", "mail", "--retry", "--no-learn"]);
 		expect(sendArgv("mail", "RAAAAAA", "send", "bun")!.slice(1)).toEqual([expect.stringMatching(/features\/reply-drafts\/bin\/draft\.ts$/), "send", "RAAAAAA", "--no-learn"]);
 		expect(sendActionOf("보내기")).toBe("send");
+		expect(sendActionOf("답글만 이대로 보내기")).toBe("send-main-as-is");
 		expect(sendActionOf("고치기")).toBeUndefined();
 		expect(sendActionOf("어떻게 보낼지 직접 입력")).toBeUndefined();
 		expect(refOfQuestion("이대로 보낼까? (D2jwqz9)")).toBe("D2jwqz9");

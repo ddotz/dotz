@@ -15,7 +15,7 @@ const STATE: Record<DraftRec["status"], DraftView["draft"]["state"]> = { pending
 const kindOf = (rec: DraftRec): ReplyKind => (webmailSite(rec.source) ? "webmail" : "mail");
 
 /** The mail record a draft answers (hub/mail.ts mailByKey): its text, read only for a draft that kept none, and its 댓글로 이미 답했어요 mark (CM-13). */
-export type MailOf = (key: string) => { from?: string; subject?: string; summary?: string; preview?: string; commentReplyAt?: string } | undefined;
+export type MailOf = (key: string) => { from?: string; subject?: string; summary?: string; preview?: string; commentReplyAt?: string; reply?: string } | undefined;
 
 function answeredByComment(rec: DraftRec, mailOf: MailOf): Pick<DraftView, "answeredElsewhere"> {
 	const mark = rec.compose ? undefined : mailOf(rec.ref)?.commentReplyAt;
@@ -82,6 +82,7 @@ export function mailView(rec: DraftRec, mailOf: MailOf = () => undefined): Draft
 			...(rec.cc?.length ? { cc: rec.cc } : {}),
 			...(sendsFrom.account ? { account: sendsFrom.account } : {}),
 			...(sendsFrom.held ? { accountHeld: true as const } : {}),
+			...(rec.accounts?.length ? { accounts: rec.accounts } : {}),
 			...(rec.subject ? { subject: rec.subject } : {}),
 			text: rec.body,
 			...(attachments.length ? { attachments } : {}),

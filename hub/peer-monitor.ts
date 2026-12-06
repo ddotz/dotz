@@ -89,6 +89,27 @@ export type PeerMonitor = {
 	route: (req: Request, url: URL) => Promise<Response | undefined>;
 };
 
+function kakaoForward(a: Record<string, any>, id: string): { method: string; path: string; data?: unknown } | string {
+	if (a.op === "send" && a.chatId) return { method: "POST", path: `/api/kakao/chat/${id}/send`, data: { text: a.text } };
+	if (a.op === "send-delete" && a.chatId && a.sendId) return { method: "DELETE", path: `/api/kakao/chat/${id}/send/${encodeURIComponent(String(a.sendId))}` };
+	if (a.op === "read" && a.chatId) return { method: "POST", path: `/api/kakao/chat/${id}/read`, data: { logId: a.logId } };
+	if (a.op === "draft" && a.chatId) return { method: "POST", path: `/api/kakao/chat/${id}/draft`, data: { ...(typeof a.choice === "string" ? { choice: a.choice } : {}), ...(a.known === true ? { known: true } : {}), ...(typeof a.intent === "string" ? { intent: a.intent } : {}) } };
+	if (a.op === "ask-drop" && a.chatId) return { method: "POST", path: `/api/kakao/chat/${id}/ask/drop`, data: {} };
+	if (a.op === "room" && a.chatId) return { method: "PUT", path: `/api/kakao/rooms/${id}`, data: { watched: a.watched, autoDraft: a.autoDraft } };
+	return "op must be send, send-delete, read, draft, ask-drop or room";
+}
+function mailComposeData(a: Record<string, any>): Record<string, unknown> {
+	return {
+		...(typeof a.to === "string" ? { to: a.to } : {}),
+		...(typeof a.cc === "string" ? { cc: a.cc } : {}),
+		...(typeof a.subject === "string" ? { subject: a.subject } : {}),
+		...(typeof a.body === "string" ? { body: a.body } : {}),
+		...(typeof a.reply_to === "string" ? { reply_to: a.reply_to } : {}),
+		...(typeof a.app === "string" ? { app: a.app } : {}),
+		...(Array.isArray(a.attachments) ? { attachments: a.attachments } : {}),
+	};
+}
+
 export function createPeerMonitor(deps: MonitorDeps): PeerMonitor {
 	const f: Fetcher = deps.fetch ?? ((u, init) => peerFetch(u, init));
 	const now = deps.now ?? Date.now;
@@ -117,13 +138,13 @@ export function createPeerMonitor(deps: MonitorDeps): PeerMonitor {
 	const read = async (path: string): Promise<any> => (await ask("GET", path)).json();
 
 	const PARTS = ["/api/monitors", "/api/notices?limit=100", "/api/integrations", "/api/conversations?all=1"];
-	const build = (name: string, [m, n, i, c]: any[], bot?: string): Snapshot => {
-		const part = { name, ...(bot ? { bot } : {}), monitors: m?.items ?? [], notices: n?.items ?? [], integrations: i?.items ?? [], available: i?.available ?? [], conversations: (c?.items ?? []).filter(isConv), ...(deps.orchestrator ? { orchestrator: deps.orchestrator() } : {}), ...(deps.runs ? { runs: deps.runs() } : {}) };
+	const build = (name: string, [m, n, i, c]: any[], bot?: string, reply?: { items: unknown[] }): Snapshot => {
+		const part = { name, ...(bot ? { bot } : {}), monitors: m?.items ?? [], notices: n?.items ?? [], integrations: i?.items ?? [], available: i?.available ?? [], conversations: (c?.items ?? []).filter(isConv), ...(deps.orchestrator ? { orchestrator: deps.orchestrator() } : {}), ...(deps.runs ? { runs: deps.runs() } : {}), ...(reply ? { reply } : {}) };
 		return { ...part, rev: createHash("sha1").update(JSON.stringify(part)).digest("hex").slice(0, 12) };
 	};
 	// The one reply queue (hub/reply-wire.ts GET /api/reply/queue) is optional: a handler without it (or one that fails) leaves `reply` out instead of failing the snapshot.
 	const queue = async (): Promise<{ items: unknown[] } | undefined> => { try { const r = await ask("GET", "/api/reply/queue"); if (!r.ok) return undefined; const b = (await r.json()) as { items?: unknown }; return Array.isArray(b.items) ? { items: b.items } : undefined; } catch { return undefined; } };
-	const snapshot = async (): Promise<Snapshot> => { const [parts, q] = await Promise.all([Promise.all(PARTS.map(read)), queue()]); return { ...build(deps.name(), parts, deps.bot?.()), ...(q ? { reply: q } : {}) }; };
+	const snapshot = async (): Promise<Snapshot> => { const [parts, q] = await Promise.all([Promise.all(PARTS.map(read)), queue()]); return build(deps.name(), parts, deps.bot?.(), q); };
 
 	// An older peer (404 on /api/peer/monitoring) or no shared token here: the four plain reads, which the peer allows through the owner's
 	// tailnet identity like the computer switcher's reads. Read-only: forwarded actions always need the token.
@@ -397,13 +418,8 @@ export function createPeerMonitor(deps: MonitorDeps): PeerMonitor {
 			case "kakao": {
 				const id = encodeURIComponent(String(a.chatId ?? ""));
 				if (!id) return bad("chatId required");
-				if (a.op === "send" && a.chatId) return ask("POST", `/api/kakao/chat/${id}/send`, { text: a.text }, login, owner);
-				if (a.op === "read" && a.chatId) return ask("POST", `/api/kakao/chat/${id}/read`, { logId: a.logId }, login, owner);
-				if (a.op === "draft" && a.chatId) return ask("POST", `/api/kakao/chat/${id}/draft`, typeof a.choice === "string" ? { choice: a.choice } : a.known === true ? { known: true } : {}, login, owner);
-				if (a.op === "ask-drop" && a.chatId) return ask("POST", `/api/kakao/chat/${id}/ask/drop`, {}, login, owner);
-				// 지켜보기 / 자동 초안 of a room, switched from the other computer: the owner's own room PUT, which checks the values.
-				if (a.op === "room" && a.chatId) return ask("PUT", `/api/kakao/rooms/${id}`, { watched: a.watched, autoDraft: a.autoDraft }, login, owner);
-				return bad("op must be send, read, draft, ask-drop or room");
+				const fw = kakaoForward(a, id);
+				return typeof fw === "string" ? bad(fw) : ask(fw.method, fw.path, fw.data, login, owner);
 			}
 			// Comments (hub/comments/web.ts) of a source the other computer collects: a draft request, 답장 안 함, read and the source switches run there; a draft's own actions are the "reply" act.
 			case "comments": {
@@ -411,9 +427,11 @@ export function createPeerMonitor(deps: MonitorDeps): PeerMonitor {
 				if (a.op === "draft" && a.commentId) return ask("POST", `/api/comments/comment/${e(a.commentId)}/draft`, {}, login, owner);
 				if (a.op === "no-reply" && a.commentId) return ask(a.on === false ? "DELETE" : "POST", `/api/comments/comment/${e(a.commentId)}/no-reply`, a.on === false ? undefined : {}, login, owner);
 				if (a.op === "read" && a.source && a.thread) return ask("POST", `/api/comments/thread/${e(a.source)}/${e(a.thread)}/read`, {}, login, owner);
-				if (a.op === "source" && a.key) return ask("PUT", `/api/comments/sources/${e(a.key)}`, { ...(a.watch !== undefined ? { watch: a.watch } : {}), ...(a.autoDraft !== undefined ? { autoDraft: a.autoDraft } : {}) }, login, owner);
+				if (a.op === "source" && a.key) return ask("PUT", `/api/comments/sources/${e(a.key)}`, { ...(a.watch !== undefined ? { watch: a.watch } : {}), ...(a.autoDraft !== undefined ? { autoDraft: a.autoDraft } : {}), ...(a.autoMail !== undefined ? { autoMail: a.autoMail } : {}), ...(a.mailApp !== undefined ? { mailApp: a.mailApp } : {}), ...(a.template !== undefined ? { template: a.template } : {}) }, login, owner);
 				return bad("op must be draft, no-reply, read or source");
 			}
+			case "mail-compose":
+				return ask("POST", "/api/mail/compose", mailComposeData(a), login, owner);
 			// 초안 작성 on a mail the other computer holds: its draft is made and offered there.
 			case "mail-draft":
 				if (typeof a.key !== "string" || !a.key) return bad("key required");
@@ -448,8 +466,8 @@ export function createPeerMonitor(deps: MonitorDeps): PeerMonitor {
 			// The 받는 사람·참조 and 답장 | 전체 답장 of a mail reply draft (hub/draft-recipients.ts), changed on the computer that owns the draft.
 			case "draft-recipients": {
 				if (typeof a.ref !== "string" || !a.ref) return bad("ref required");
-				const body = { ...(a.mode === "reply" || a.mode === "all" ? { mode: a.mode } : {}), ...(a.to !== undefined ? { to: a.to } : {}), ...(a.cc !== undefined ? { cc: a.cc } : {}) };
-				if (!Object.keys(body).length) return bad("mode, to or cc required");
+				const body = { ...(a.mode === "reply" || a.mode === "all" ? { mode: a.mode } : {}), ...(a.to !== undefined ? { to: a.to } : {}), ...(a.cc !== undefined ? { cc: a.cc } : {}), ...(typeof a.account === "string" ? { account: a.account } : {}) };
+				if (!Object.keys(body).length) return bad("mode, to, cc or account required");
 				return ask("POST", `/api/drafts/${encodeURIComponent(a.ref)}/recipients`, body, login, owner);
 			}
 			// A project on this machine (hub/projectdelete.ts): what deleting it removes, and the delete itself.

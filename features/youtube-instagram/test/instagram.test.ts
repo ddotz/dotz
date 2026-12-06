@@ -95,6 +95,53 @@ test("error mapping: 190 and 401 are AuthError, 5xx and rate limits transient, t
 	).toBeInstanceOf(TransientError);
 });
 
+test("GET retries up to 3 times on 429 and Meta rate-limit codes honoring Retry-After, while POST never retries", async () => {
+	const key = `GET ${IG}/me/media`;
+	const ok = { data: [{ id: "m1", timestamp: "2030-06-01T00:00:00+0000" }] };
+	const ctx = fakeCtx(env, {
+		routes: {
+			[key]: (_c, n) => (n < 3 ? new Response(JSON.stringify({ error: { code: 17 } }), { status: 429, headers: { "Retry-After": "12" } }) : ok),
+		},
+	});
+	expect((await mediaWithCounts(ctx)).map(m => m.id)).toEqual(["m1"]);
+	expect(ctx.calls).toHaveLength(4);
+	expect(ctx.sleeps).toHaveLength(3);
+	expect(ctx.sleeps.every(ms => ms >= 12_000)).toBe(true);
+
+	const exhausted = fakeCtx(env, {
+		routes: { [key]: () => new Response(JSON.stringify({ error: { code: 613 } }), { status: 429, headers: { "Retry-After": "25" } }) },
+	});
+	const errGet = await mediaWithCounts(exhausted).catch(e => e);
+	expect(errGet).toBeInstanceOf(TransientError);
+	expect(errGet.retryAfterMs).toBe(25_000);
+	expect(exhausted.calls).toHaveLength(4);
+
+	const postCtx = fakeCtx(env, {
+		routes: { [`POST ${IG}/k1/replies`]: () => new Response(JSON.stringify({ error: { code: 4 } }), { status: 429, headers: { "Retry-After": "30" } }) },
+	});
+	const errPost = await reply(postCtx, "k1", "hi").catch(e => e);
+	expect(errPost).toBeInstanceOf(TransientError);
+	expect(errPost.retryAfterMs).toBe(30_000);
+	expect(postCtx.calls).toHaveLength(1);
+	expect(postCtx.sleeps).toHaveLength(0);
+});
+
+test("X-App-Usage and X-Business-Use-Case-Usage >= 85% trigger adaptive 1-5s cooldown", async () => {
+	const key = `GET ${IG}/me/media`;
+	const low = fakeCtx(env, {
+		routes: { [key]: () => Response.json({ data: [] }, { headers: { "X-App-Usage": JSON.stringify({ call_count: 84, total_time: 10 }) } }) },
+	});
+	await mediaWithCounts(low);
+	expect(low.sleeps).toEqual([]);
+
+	const high = fakeCtx(env, {
+		routes: { [key]: () => Response.json({ data: [] }, { headers: { "X-Business-Use-Case-Usage": JSON.stringify({ "17841": [{ call_count: 92, total_cputime: 20 }] }) } }) },
+	});
+	await mediaWithCounts(high);
+	expect(high.sleeps).toHaveLength(1);
+	expect(high.sleeps[0]! >= 1_000 && high.sleeps[0]! <= 5_000).toBe(true);
+});
+
 test("refreshIfNeeded leaves a fresh token alone", async () => {
 	const ctx = fakeCtx(env);
 	expect(await refreshIfNeeded(ctx)).toEqual({ refreshed: false });

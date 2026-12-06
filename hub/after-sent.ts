@@ -4,7 +4,7 @@
 // 확인 필요 and was found sent later (the owner's 나갔어요, a boot's look, a proof). Every step leaves its mark (the draft's status, the mail's reply state,
 // the draft's `after` list, the follow-up's fired list), so a second call does nothing twice. What the owner's edit teaches is learned by the same queue's
 // `learn` hook right after (hub/approval-send.ts learnFrom, marked by the draft's `editLearned`), or by the CLI itself when no gateway ran it.
-import { stagedFiles } from "../features/reply-drafts/lib/staged.ts";
+import { stagedFiles, unclaimAfter } from "../features/reply-drafts/lib/staged.ts";
 import { log } from "./config.ts";
 import { closeAnsweredByNewMail } from "./answered-by-new-mail.ts";
 import { broadcast } from "./events.ts";
@@ -28,21 +28,32 @@ export function afterSent(draft: DraftRec): Promise<FollowupResult> {
 async function steps(draft: DraftRec): Promise<FollowupResult> {
 	const { id } = draft, rec = getDraft(id) ?? draft;
 	let followup: FollowupResult = "duplicate";
-	const step = async (what: string, run: () => unknown): Promise<void> => {
+	const step = async (what: string, run: () => unknown): Promise<boolean> => {
 		try {
 			await run();
+			return true;
 		} catch (e) {
 			log(`sent draft ${id}: ${what} failed: ${(e as Error).message}`);
+			return false;
 		}
 	};
 	if (rec.status === "pending") await step("status", () => setStatus(id, "sent"));
 	// A new mail he wrote answers none: its row is already the sent mail's row.
 	if (!rec.compose) await step("reply mark", () => void setMailReply(rec.ref, "sent"));
-	if (claimAfter(id, "recorded")) await step("sent mail record", () => recordSentByDotz({ id, source: rec.source, to: rec.to, cc: rec.cc, subject: rec.subject, body: rec.body, files: stagedFiles(id) }, rec.compose ? { compose: mailKey(rec.source, `compose-${id.toLowerCase()}`) } : { answers: rec.ref }));
+	if (claimAfter(id, "recorded")) {
+		const ok = await step("sent mail record", () => recordSentByDotz({ id, source: rec.source, to: rec.to, cc: rec.cc, subject: rec.subject, body: rec.body, files: stagedFiles(id) }, rec.compose ? { compose: mailKey(rec.source, `compose-${id.toLowerCase()}`) } : { answers: rec.ref }));
+		if (!ok) unclaimAfter(id, "recorded");
+	}
 	// A draft a follow-up made never starts another one.
 	if (rec.compose) followup = "none";
-	else if (claimAfter(id, "followup")) await step("follow-up", () => void (followup = triggerFollowup({ app: mailInstance(rec.ref), kind: "mail", key: id, ids: { draft: id, mail: rec.ref } })));
+	else if (claimAfter(id, "followup")) {
+		const ok = await step("follow-up", () => void (followup = triggerFollowup({ app: mailInstance(rec.ref), kind: "mail", key: id, ids: { draft: id, mail: rec.ref } })));
+		if (!ok) unclaimAfter(id, "followup");
+	}
 	if (!rec.compose && claimAfter(id, "closed")) broadcast({ kind: "mail_unreplied", target: mailTarget(rec.ref) });
-	if (rec.compose && claimAfter(id, "answers")) await step("waiting mails it answers", () => closeAnsweredByNewMail({ to: rec.to, cc: rec.cc, subject: rec.subject, body: rec.body, files: stagedFiles(id).map(f => f.name), at: new Date().toISOString() }));
+	if (rec.compose && claimAfter(id, "answers")) {
+		const ok = await step("waiting mails it answers", () => closeAnsweredByNewMail({ to: rec.to, cc: rec.cc, subject: rec.subject, body: rec.body, files: stagedFiles(id).map(f => f.name), at: new Date().toISOString() }));
+		if (!ok) unclaimAfter(id, "answers");
+	}
 	return followup;
 }

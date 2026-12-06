@@ -212,12 +212,33 @@ export function briefPrompt(today: string, only_: string, cal_: string, hasCalen
 	return `morning brief for ${today}, in this shape: one opening sentence naming it 아침 브리핑; ${cal}use the unified mail context below (all mail sources including zele and external/custom mail plugins; you may run \`zele mail list --filter "is:unread newer_than:1d"${only_}\` only to catch any unstored personal mail without double-counting) and keep the count line exact ("새 메일 N통, 답장할 메일 M통이에요.") with at most 5 short "- " lines for the mail that needs the owner across all sources; also include a short "장부 마감/할 일" section when open/due ledger items exist. Short, no bold headings.${skip} ${skipRule}\n\n${sections}`;
 }
 
-export async function zeleAccounts(): Promise<string[]> {
+const ACCOUNTS_TTL_MS = 60_000;
+const accountsCache = new Map<string, { at: number; list: string[] }>();
+const accountsInFlight = new Map<string, Promise<string[]>>();
+
+export async function zeleAccounts(run: (argv: string[], ms: number) => Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> = runLimited): Promise<string[]> {
 	if (!Bun.which("zele")) return [];
-	const r = await runLimited(["zele", "whoami"], WHOAMI_MS);
-	const text = r.stdout;
-	if (r.code !== 0 || /not authenticated/i.test(text)) return [];
-	return [...new Set(text.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) ?? [])];
+	const useCache = run === runLimited;
+	const key = `${process.env.PATH ?? ""}\0${process.env.HOME ?? ""}`;
+	const now = Date.now();
+	if (useCache) {
+		const hit = accountsCache.get(key);
+		if (hit && now - hit.at < ACCOUNTS_TTL_MS) return hit.list;
+		const busy = accountsInFlight.get(key);
+		if (busy) return busy;
+	}
+	const fetchAccounts = (async () => {
+		const r = await run(["zele", "whoami"], WHOAMI_MS);
+		const text = r.stdout;
+		if (r.timedOut || r.code !== 0 || /not authenticated/i.test(text)) return [];
+		const list = [...new Set(text.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) ?? [])];
+		if (useCache && list.length) accountsCache.set(key, { at: Date.now(), list });
+		return list;
+	})();
+	if (!useCache) return fetchAccounts;
+	const tracked = fetchAccounts.finally(() => accountsInFlight.delete(key));
+	accountsInFlight.set(key, tracked);
+	return tracked;
 }
 
 // `zele mail read <thread>` prints a header, then one block per message split by a line of `─`: `From: Name <addr> [unread]`, `To:`, `Date:`,
@@ -491,8 +512,8 @@ export async function tick(h: Hooks, now = new Date(), list: (args: string[]) =>
 			if (s.seeded) (h.calendar ?? h.alert)(`일정 변경: ${whenSeen(old)} · ${old.summary} -> ${whenSeen(e)} · ${e.summary}`);
 		} else if (s.seeded && !entered.has(id)) (h.calendar ?? h.alert)(`새 일정: ${whenSeen(e)} · ${e.summary}`);
 	}
-	for (const [id, e] of vanished) {
-		const found = s.seeded ? await lookUp(id, e, calOnly) : "gone";
+	const resolved = vanished.length ? await mapLimit(vanished, 3, async ([id, e]) => [id, e, s.seeded ? await lookUp(id, e, calOnly) : ("gone" as const)] as const) : [];
+	for (const [id, e, found] of resolved) {
 		if (found === "gone") {
 			if (s.seeded) (h.calendar ?? h.alert)(`일정 취소: ${whenSeen(e)} · ${e.summary}`);
 			delete s.events[id];
@@ -521,15 +542,21 @@ export async function tick(h: Hooks, now = new Date(), list: (args: string[]) =>
 	save(s);
 }
 
+const ZELE_BACKOFF_CAP_MS = 15 * 60_000;
+export function nextZelePollMs(fails: number, baseMs = POLL_MS, rand = Math.random, rateLimited = false): number {
+	const exp = fails > 0 ? Math.min(Math.max(baseMs, ZELE_BACKOFF_CAP_MS), baseMs * 2 ** (rateLimited ? Math.max(1, fails) : fails)) : baseMs;
+	return Math.round(exp * (0.85 + rand() * 0.3));
+}
+
 const said = new Set<string>(); // listed addresses already reported as not logged in: once, not at every retry
-export async function startZele(h: Hooks): Promise<void> {
+export async function startZele(h: Hooks, opts?: { pollMs?: number; rand?: () => number; runTick?: (h: Hooks) => Promise<void>; signal?: AbortSignal }): Promise<void> {
 	if (zcfg.enabled === false) return;
 	const accounts = await zeleAccounts();
 	const { watch, missing, none } = resolveWatch(accounts, wanted());
 	if (accounts.length) for (const a of missing) if (!said.has(a.toLowerCase())) (said.add(a.toLowerCase()), log(`zele: ${a} in zele.accounts is not logged in (zele login), ignored`));
 	if (!accounts.length || none) {
 		log("zele: no accounts (zele login), mail and calendar watching off; checking again in 10 min");
-		setTimeout(() => void startZele(h), NO_ACCOUNT_RETRY_MS);
+		if (!opts?.signal?.aborted) setTimeout(() => void startZele(h, opts), NO_ACCOUNT_RETRY_MS);
 		return;
 	}
 	// Every logged-in account stays the owner's own address, watched or not: his mail from an account dotz does not watch is still his.
@@ -539,18 +566,25 @@ export async function startZele(h: Hooks): Promise<void> {
 	const cal = resolveWatch(accounts, wantedCalendar());
 	for (const a of cal.missing) if (!said.has(a.toLowerCase())) (said.add(a.toLowerCase()), log(`zele: ${a} in zele.calendar_accounts is not logged in (zele login), ignored`));
 	calendarWatching = cal.watch;
-	log(`zele: watching ${(watch.length ? watch : accounts).join(", ")} every ${POLL_MS / 1000}s${cal.watch.length ? `, calendar from ${cal.watch.join(", ")}` : ""}`);
+	const basePollMs = opts?.pollMs ?? POLL_MS;
+	const rand = opts?.rand ?? (process.env.NODE_ENV === "test" ? () => 0.5 : Math.random);
+	const runTick = opts?.runTick ?? tick;
+	log(`zele: watching ${(watch.length ? watch : accounts).join(", ")} every ${basePollMs / 1000}s${cal.watch.length ? `, calendar from ${cal.watch.join(", ")}` : ""}`);
 	let fails = 0;
 	const loop = async () => {
+		if (opts?.signal?.aborted) return;
+		let rateLimited = false;
 		try {
-			await tick(h);
+			await runTick(h);
 			fails = 0;
 		} catch (error) {
 			fails++;
-			log(`zele: ${(error as Error).message}`);
-			if (fails === 3) h.alert(`메일·일정 확인이 3번 연속 실패했어요: ${(error as Error).message.slice(0, 200)}. zele whoami / zele login으로 계정을 확인해 주세요.`);
+			const msg = (error as Error).message;
+			rateLimited = /\b429\b|rate.?limit|quota|too many requests/i.test(msg);
+			log(`zele: ${msg}`);
+			if (fails === 3) h.alert(`메일·일정 확인이 3번 연속 실패했어요: ${msg.slice(0, 200)}. zele whoami / zele login으로 계정을 확인해 주세요.`);
 		}
-		setTimeout(loop, POLL_MS);
+		if (!opts?.signal?.aborted) setTimeout(loop, nextZelePollMs(fails, basePollMs, rand, rateLimited));
 	};
 	void loop();
 }

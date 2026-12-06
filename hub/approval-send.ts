@@ -45,7 +45,7 @@ import { runLimited } from "./run-limited.ts";
 export type SendKind = "comment" | "mail" | "kakao";
 /** What the gateway knows of a ref: which CLI sends it, and the place it goes to (sends to one place stay in order). */
 export type SendTarget = { kind: SendKind; lane: string };
-export type SendAction = "send" | "send-main" | "send-mail" | "send-as-is";
+export type SendAction = "send" | "send-main" | "send-main-as-is" | "send-mail" | "send-as-is";
 /** `retry`: the owner pressed 다시 보내기 on a failed send (no cancel window). `force`: his 다시 보내기 after 확인 필요: it may send an unsure one again and the mail CLI takes over a claim a dead sender left (features/reply-drafts/lib/flow.ts sendDraft). */
 /** `hash`: the approvalHash of the version the owner approved. `by`: his own act, or code's retry of one; nothing else may queue a send. */
 export type SendJob = { ref: string; conv: string; action: SendAction; title: string; retry?: true; force?: true; hash?: string; by?: "owner" | "auto" };
@@ -71,7 +71,7 @@ const ROOT = join(import.meta.dir, "..");
 /** The send action a picked label asks the gateway for, or undefined when the bot has to read it (고치기, 보내지 않기, 직접 입력). */
 export function sendActionOf(label: string): SendAction | undefined {
 	const a = draftActionOf(label);
-	return a === "send" || a === "send-main" || a === "send-mail" || a === "send-as-is" ? a : undefined;
+	return a === "send" || a === "send-main" || a === "send-main-as-is" || a === "send-mail" || a === "send-as-is" ? a : undefined;
 }
 
 /** The one fingerprint (hub/draft-approval.ts approvalHash), for the gateway's modules that read it with the queue. */
@@ -84,7 +84,7 @@ const NO_LEARN = "--no-learn";
 
 /** The command that sends draft `ref` (a comment reply draft, a mail draft of features/reply-drafts), or undefined. It always carries `--no-learn`: what the owner's edit teaches is learned by this process once the send went out (SenderDeps.learn), never by the CLI. */
 export function sendArgv(kind: SendKind, ref: string, action: SendAction, bun = process.execPath, retry = false): string[] | undefined {
-	if (kind === "comment") return [bun, join(ROOT, "features/comments/bin/comments.ts"), "send", ref, ...(action === "send-main" ? ["--only", "reply"] : action === "send-mail" ? ["--only", "mail"] : action === "send-as-is" ? ["--as-is"] : []), ...(retry ? ["--retry"] : []), NO_LEARN];
+	if (kind === "comment") return [bun, join(ROOT, "features/comments/bin/comments.ts"), "send", ref, ...(action === "send-main" ? ["--only", "reply"] : action === "send-main-as-is" ? ["--only", "reply", "--as-is"] : action === "send-mail" ? ["--only", "mail"] : action === "send-as-is" ? ["--as-is"] : []), ...(retry ? ["--retry"] : []), NO_LEARN];
 	// A mail draft has one body; 답글만 / 메일만 belong to a comment card. Both 보내기 and 이대로 보내기 run the same send: it reads the owner's pick.
 	return action === "send" || action === "send-as-is" ? [bun, join(ROOT, "features/reply-drafts/bin/draft.ts"), "send", ref, ...(retry ? ["--retry"] : []), NO_LEARN] : undefined;
 }
@@ -487,7 +487,7 @@ async function repairFirst(deps: Pick<SenderDeps, "repair" | "fingerprint" | "lo
 }
 function loadKept(store: NonNullable<SenderDeps["store"]>, log: SenderDeps["log"]): Kept[] | undefined {
 	try {
-		return store.load().filter((x): x is Kept => !!x && typeof x === "object" && typeof (x as Kept).ref === "string" && typeof (x as Kept).conv === "string" && typeof (x as Kept).title === "string" && ["send", "send-main", "send-mail", "send-as-is"].includes((x as Kept).action) && ["queued", "sending", "undo", "failed", "unsure"].includes((x as Kept).state));
+		return store.load().filter((x): x is Kept => !!x && typeof x === "object" && typeof (x as Kept).ref === "string" && typeof (x as Kept).conv === "string" && typeof (x as Kept).title === "string" && ["send", "send-main", "send-main-as-is", "send-mail", "send-as-is"].includes((x as Kept).action) && ["queued", "sending", "undo", "failed", "unsure"].includes((x as Kept).state));
 	} catch (e) {
 		log(`approved sends: the job file is unreadable: ${(e as Error).message}`);
 		return undefined;

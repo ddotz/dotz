@@ -194,6 +194,39 @@ test("updateVideo merges localizations, backs up once and restoreVideo puts the 
 	await expect(restoreVideo(ctx, "nope")).rejects.toThrow(/noBackup/);
 });
 
+test("concurrent accessToken calls coalesce into one refresh_token grant, and 429/503 parse Retry-After", async () => {
+	rmSync(paths.ytAccess());
+	let resolves!: (r: Response) => void;
+	const gate = new Promise<Response>(r => (resolves = r));
+	const ctx = fakeCtx(env);
+	let tokenFetches = 0;
+	const baseFetch = ctx.fetch;
+	ctx.fetch = async (url, init) => {
+		if (url === TOKEN_URL) {
+			tokenFetches++;
+			return await gate;
+		}
+		return baseFetch(url, init);
+	};
+	const p1 = accessToken(ctx);
+	const p2 = accessToken(ctx);
+	const p3 = accessToken(ctx);
+	resolves(Response.json({ access_token: "coalesced", expires_in: 3600 }));
+	expect(await Promise.all([p1, p2, p3])).toEqual(["coalesced", "coalesced", "coalesced"]);
+	expect(tokenFetches).toBe(1);
+
+	rmSync(paths.ytAccess());
+	const rateLimited = fakeCtx(env, { routes: { [TOKEN]: () => new Response("slow down", { status: 429, headers: { "Retry-After": "120" } }) } });
+	const err429 = await accessToken(rateLimited).catch(e => e);
+	expect(err429).toBeInstanceOf(TransientError);
+	expect(err429.retryAfterMs).toBe(120_000);
+
+	const unavail = fakeCtx(env, { routes: { [`GET ${YT}/channels`]: () => new Response("busy", { status: 503, headers: { "Retry-After": "15" } }) } });
+	const err503 = await myChannel(unavail, "explicit").catch(e => e);
+	expect(err503).toBeInstanceOf(TransientError);
+	expect(err503.retryAfterMs).toBe(15_000);
+});
+
 test("replyToComment posts a reply with the parent id and books 50 units", async () => {
 	const ctx = fakeCtx(env, { routes: { [`POST ${YT}/comments`]: () => ({ id: "r1" }) } });
 	expect(await replyToComment(ctx, "c1", "thanks")).toBe("r1");

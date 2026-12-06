@@ -9,6 +9,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { claimHolder, claimSend } from "../draft-claim.ts";
 import { claimLearned } from "../edit-learned.ts";
+import { withLock } from "../file-lock.ts";
 import { readState } from "../statefile.ts";
 import { approvalHash, draftApprovalBlock, draftVerdict, type DraftVerdict, SPENT_REFUSED, WAITING_REFUSED } from "../draft-approval.ts";
 import { ownerLint } from "../reply-draft.ts";
@@ -20,7 +21,7 @@ import { draftParts } from "./draft.ts";
 import { type AxStep, axSend, closeWindow, type Focus, type FoundRow, normalizeTitle, openRoom, previewSame, REFUSE, type RoomFact, sameText, type SendOut, twinsOf } from "./room.ts";
 import { KAKAO_BUNDLE, type KakaoPaths, type Runner } from "./types.ts";
 
-export type DraftStatus = "pending" | "sent" | "dropped" | "stale";
+export type DraftStatus = "pending" | "sent" | "dropped" | "stale" | "answered";
 // tokens: what the one model call behind the draft used (estimated = counted from characters, not reported by the model).
 export type DraftTokens = { in: number; out: number; estimated?: true };
 // unconfirmed: the 전송 button was pressed but the send was not confirmed; the draft counts as sent so it is never sent again.
@@ -31,11 +32,12 @@ export type DraftTokens = { in: number; out: number; estimated?: true };
 export type Pressing = { part: number; text: string; at: number };
 // replaces: the code of the draft this one replaced (a revise). editedFrom: the model's text before the owner's first direct edit (editDraft),
 // never overwritten. own: a message the owner typed himself; its send skips the newer-incoming-message check, as a typed send does.
-export type Draft = { code: string; chatId: string; roomName: string; text: string; basisLogId: string; created: string; status: DraftStatus; sentAt?: string; tokens?: DraftTokens; unconfirmed?: true; sentParts?: number; intent?: string; pressing?: Pressing; replaces?: string; editedFrom?: string; own?: true; /** What the draft-time lint still found after one retry (design 3.6), shown on the card. */ notes?: string[] };
+export type Draft = { code: string; chatId: string; roomName: string; text: string; basisLogId: string; created: string; status: DraftStatus; sentAt?: string; tokens?: DraftTokens; unconfirmed?: true; sentParts?: number; intent?: string; pressing?: Pressing; replaces?: string; editedFrom?: string; own?: true; closedAt?: string; closedHow?: "external"; /** What the draft-time lint still found after one retry (design 3.6), shown on the card. */ notes?: string[] };
+export type OwnMsg = { logId: string; text: string; sentAt: number };
 // `later`: how the idle close of a kept window is scheduled (tests pass their own; the default is an unref'd timer). `sleep`: how a
 // confirmation poll waits (tests pass the fake clock). `confirm`: whether a pressed text reached the database; without it an install's own
 // database is asked through confirm.ts, and when there is none the press result stands.
-export type SendDeps = { paths: KakaoPaths; runner: Runner; now?: () => number; later?: (fn: () => void, ms: number) => void; sleep?: (ms: number) => Promise<void>; confirm?: Confirmer };
+export type SendDeps = { paths: KakaoPaths; runner: Runner; now?: () => number; later?: (fn: () => void, ms: number) => void; sleep?: (ms: number) => Promise<void>; confirm?: Confirmer; recentOwn?: (chatId: string) => Promise<OwnMsg[]> };
 // ms: wall time of each phase of one send; ax: every Accessibility step of it (room.ts AxStep) with its time and, where it failed, the exact
 // failing step. Both are kept on the send record (sends.json), so a slow or failed send can be read from data.
 export type SendMs = { front: number; pick: number; send: number; total: number; keep?: true };
@@ -80,6 +82,7 @@ export function readDrafts(paths: KakaoPaths): Draft[] {
 }
 
 const writeDrafts = (paths: KakaoPaths, list: Draft[]) => writePrivate(paths.drafts, `${JSON.stringify(list.slice(-MAX_DRAFTS), null, 1)}\n`);
+const lockDrafts = <T>(paths: KakaoPaths, fn: () => T): T => withLock(paths.drafts, "카카오톡 초안 저장소", fn);
 
 /** Marks sent draft `code` as taken for learning the owner's edit, in `edit-learned.json` beside the drafts file (claimLearned): true for the one caller that marks it, false when it is gone, not sent or already marked. */
 export function claimEditLearned(paths: KakaoPaths, code: string): boolean {
@@ -103,11 +106,13 @@ export async function createDraft(input: { chatId: string; roomName: string; tex
 	if (bad) throw new Error(bad);
 	if (!input.chatId || !input.roomName.trim()) throw new Error("대화방 정보가 비어 있어요");
 	if (input.roomName.trim() === "(unknown)") throw new Error("이름을 알 수 없는 대화방이라 화면 자동화로 찾을 수 없어요");
-	const list = readDrafts(deps.paths);
-	for (const d of list) if (d.chatId === input.chatId && d.status === "pending") d.status = "stale";
-	const draft: Draft = { code: newCode(new Set(list.map(d => d.code))), ...input, created: new Date(nowMs(deps)).toISOString(), status: "pending" };
-	writeDrafts(deps.paths, [...list, draft]);
-	return draft;
+	return lockDrafts(deps.paths, () => {
+		const list = readDrafts(deps.paths);
+		for (const d of list) if (d.chatId === input.chatId && d.status === "pending") d.status = "stale";
+		const draft: Draft = { code: newCode(new Set(list.map(d => d.code))), ...input, created: new Date(nowMs(deps)).toISOString(), status: "pending" };
+		writeDrafts(deps.paths, [...list, draft]);
+		return draft;
+	});
 }
 
 export function draftBlock(d: Draft): string {
@@ -118,7 +123,7 @@ const ms = (ts: string) => Date.parse(ts);
 
 type Verdict = "approved" | "cancelled" | "none" | "waiting" | "spent";
 
-const VERDICT_OF: Record<DraftVerdict["verdict"], Verdict> = { send: "approved", edit: "cancelled", drop: "cancelled", skip: "cancelled", "send-main": "none", "send-mail": "none", own: "none", "send-as-is": "approved", undo: "none", none: "none", changed: "none", waiting: "waiting", spent: "spent" };
+const VERDICT_OF: Record<DraftVerdict["verdict"], Verdict> = { send: "approved", edit: "cancelled", drop: "cancelled", skip: "cancelled", "send-main": "none", "send-main-as-is": "none", "send-mail": "none", own: "none", "send-as-is": "approved", undo: "none", none: "none", changed: "none", waiting: "waiting", spent: "spent" };
 
 const STATE: Record<string, DraftView["draft"]["state"]> = { pending: "pending", dropped: "dropped", stale: "stale", sent: "sent" };
 /** A room draft as the one reply flow shows it (hub/kakao/reply-adapter.ts): the view its cards draw and its approvalHash reads; `drafts` holds the one it replaced. */
@@ -159,8 +164,45 @@ export async function approval(code: string, deps: SendDeps): Promise<boolean> {
 	return d ? verdict(d, deps.paths) === "approved" : false;
 }
 
-const setStatus = (paths: KakaoPaths, code: string, status: DraftStatus, extra: Partial<Draft> = {}) =>
+const updateDraftStatus = (paths: KakaoPaths, code: string, status: DraftStatus, extra: Partial<Draft> = {}) =>
 	writeDrafts(paths, readDrafts(paths).map(d => (d.code === code ? { ...d, ...extra, status } : d)));
+
+const setStatus = (paths: KakaoPaths, code: string, status: DraftStatus, extra: Partial<Draft> = {}) =>
+	lockDrafts(paths, () => updateDraftStatus(paths, code, status, extra));
+
+const ownMs = (sentAt: number): number => (sentAt > 1e11 ? sentAt : sentAt * 1000);
+const afterDraft = (d: Draft, m: OwnMsg): boolean => {
+	const createdMs = Date.parse(d.created);
+	if (Number.isFinite(createdMs)) return ownMs(m.sentAt) > createdMs;
+	return !d.own && !!d.basisLogId && !!m.logId && newer(m.logId, d.basisLogId);
+};
+
+/** Finds a manual owner `fromMe` message after draft `d` (excluding already-confirmed `sentParts`). */
+export function hasManualOwnReply(d: Draft, own: readonly OwnMsg[]): OwnMsg | undefined {
+	const after = own.filter(m => afterDraft(d, m));
+	const confirmed = draftParts(d.text).slice(0, d.sentParts ?? 0);
+	return after.findLast(m => { const i = confirmed.findIndex(p => sameText(p, m.text)); return i >= 0 ? (confirmed.splice(i, 1), false) : true; });
+}
+
+/** Closes pending (or targeted `code`) drafts in `chatId` answered externally via a newer `fromMe` row; skips in-flight sends. */
+export function answerChatDrafts(paths: KakaoPaths, chatId: string, opts: { afterLogId?: string; at?: string; code?: string } = {}): string[] {
+	return lockDrafts(paths, () => {
+		const list = readDrafts(paths), closed: string[] = [], optAt = opts.at !== undefined ? Date.parse(opts.at) : Number.NaN;
+		const next = list.map(d => {
+			const hit = opts.code ? d.code === opts.code && (d.status === "pending" || (d.status === "sent" && d.unconfirmed)) : d.chatId === chatId && d.status === "pending";
+			if (!hit || d.pressing || claimHolder(claimFile(paths, d.code)) === "live") return d;
+			const createdMs = Date.parse(d.created);
+			const match = !!opts.code || (opts.at === undefined && opts.afterLogId === undefined) || (Number.isFinite(optAt) && Number.isFinite(createdMs) && createdMs <= optAt) || (!d.own && !!opts.afterLogId && !!d.basisLogId && newer(opts.afterLogId, d.basisLogId));
+			if (!match) return d;
+			closed.push(d.code);
+			const { unconfirmed: _u, ...rest } = d;
+			const closedAt = opts.at && (!Number.isFinite(createdMs) || Date.parse(opts.at) >= createdMs) ? opts.at : new Date().toISOString();
+			return { ...rest, status: "answered" as const, closedAt, closedHow: "external" as const };
+		});
+		if (closed.length) writeDrafts(paths, next);
+		return closed;
+	});
+}
 
 export const newer = (latest: string, basis: string) => (/^\d+$/.test(latest) && /^\d+$/.test(basis) ? BigInt(latest) > BigInt(basis) : latest !== basis);
 
@@ -582,48 +624,59 @@ const sendTextNow = async (input: { chatId: string; roomName: string; text: stri
 export const sendText = (input: { chatId: string; roomName: string; text: string; parts?: string[] }, deps: SendDeps & { roomNames?: RoomNames }): Promise<SendResult> => oneAtATime(() => sendTextNow(input, deps));
 
 const claimFile = (paths: KakaoPaths, code: string) => join(dirname(paths.drafts), "sending", code);
+export const draftClaimFile = claimFile;
 
 export function dropDraft(code: string, deps: Pick<SendDeps, "paths">): SendResult {
-	const d = readDrafts(deps.paths).find(x => x.code === code);
-	if (!d) return refuse("그 초안을 찾지 못했어요", "gone");
-	if (d.status !== "pending") return refuse("더 이상 보낼 수 없는 초안이에요", "not_pending");
-	if (d.pressing || claimHolder(claimFile(deps.paths, code)) === "live") return refuse("보내는 중인 초안이라 버릴 수 없어요", "already_sending");
-	setStatus(deps.paths, code, "dropped");
-	return { ok: true };
+	return lockDrafts(deps.paths, () => {
+		const d = readDrafts(deps.paths).find(x => x.code === code);
+		if (!d) return refuse("그 초안을 찾지 못했어요", "gone");
+		if (d.status !== "pending") return refuse("더 이상 보낼 수 없는 초안이에요", "not_pending");
+		if (d.pressing || claimHolder(claimFile(deps.paths, code)) === "live") return refuse("보내는 중인 초안이라 버릴 수 없어요", "already_sending");
+		updateDraftStatus(deps.paths, code, "dropped");
+		return { ok: true };
+	});
 }
 
 // 되돌리기 after 보내지 않기: the dropped draft waits again, unless a newer draft of the room came meanwhile (that one is the room's draft now).
 export function restoreDraft(code: string, deps: Pick<SendDeps, "paths">): SendResult {
-	const list = readDrafts(deps.paths), d = list.find(x => x.code === code);
-	if (!d) return refuse("그 초안을 찾지 못했어요", "gone");
-	if (d.status !== "dropped") return refuse("보내지 않기로 한 초안만 되돌릴 수 있어요", "not_pending");
-	if (list.some(x => x.chatId === d.chatId && x.code !== code && x.status === "pending")) return refuse("그사이 새 초안이 와서 되돌리지 않았어요", "not_pending");
-	setStatus(deps.paths, code, "pending");
-	return { ok: true };
+	return lockDrafts(deps.paths, () => {
+		const list = readDrafts(deps.paths), d = list.find(x => x.code === code);
+		if (!d) return refuse("그 초안을 찾지 못했어요", "gone");
+		if (d.status !== "dropped") return refuse("보내지 않기로 한 초안만 되돌릴 수 있어요", "not_pending");
+		if (list.some(x => x.chatId === d.chatId && x.code !== code && x.status === "pending")) return refuse("그사이 새 초안이 와서 되돌리지 않았어요", "not_pending");
+		updateDraftStatus(deps.paths, code, "pending");
+		return { ok: true };
+	});
 }
 
 // 직접 수정: the owner's text replaces the draft's under the same code, as it is. The model's text is kept once in `editedFrom`. Refused once
 // a part is in the room (an edit then could not be told apart from what is there) and while a press is under way.
 export function editDraft(code: string, text: string, deps: Pick<SendDeps, "paths">): SendResult {
-	const d = readDrafts(deps.paths).find(x => x.code === code);
-	if (!d) return refuse("그 초안을 찾지 못했어요", "gone");
-	if (d.status !== "pending") return refuse("더 이상 고칠 수 없는 초안이에요", "not_pending");
-	if (d.sentParts) return refuse("일부가 이미 대화방에 나간 초안이라 고칠 수 없어요", "already_sent");
-	if (d.pressing) return refuse("보내는 중인 초안이라 고칠 수 없어요", "already_sending");
-	const bad = draftTextError(text);
-	if (bad) return refuse(bad, textCode(text));
-	if (ownerLint({ body: text }, { kind: "chat", app: "kakao", from: "", text: "" }, { rules: [], corrections: [], forbidden: [], samples: [] }).length) return refuse(reasonOf("placeholder").text, "placeholder");
-	setStatus(deps.paths, code, "pending", { text, editedFrom: d.editedFrom ?? d.text });
-	return { ok: true };
+	return lockDrafts(deps.paths, () => {
+		const d = readDrafts(deps.paths).find(x => x.code === code);
+		if (!d) return refuse("그 초안을 찾지 못했어요", "gone");
+		if (d.status !== "pending") return refuse("더 이상 고칠 수 없는 초안이에요", "not_pending");
+		if (d.unconfirmed) return refuse("전송 버튼을 이미 눌렀던 초안이라 고칠 수 없어요. 카카오톡에서 확인해 주세요", "needs_resolve");
+		if (d.sentParts) return refuse("일부가 이미 대화방에 나간 초안이라 고칠 수 없어요", "already_sent");
+		if (d.pressing || claimHolder(claimFile(deps.paths, code)) === "live") return refuse("보내는 중인 초안이라 고칠 수 없어요", "already_sending");
+		const bad = draftTextError(text);
+		if (bad) return refuse(bad, textCode(text));
+		if (ownerLint({ body: text }, { kind: "chat", app: "kakao", from: "", text: "" }, { rules: [], corrections: [], forbidden: [], samples: [] }).length) return refuse(reasonOf("placeholder").text, "placeholder");
+		updateDraftStatus(deps.paths, code, "pending", { text, editedFrom: d.editedFrom ?? d.text });
+		return { ok: true };
+	});
 }
 
 // The owner says an unconfirmed send went out (나갔어요): the draft is plainly sent.
 export function confirmSent(code: string, deps: Pick<SendDeps, "paths">): SendResult {
-	const d = readDrafts(deps.paths).find(x => x.code === code);
-	if (!d) return refuse("그 초안을 찾지 못했어요", "gone");
-	if (d.status !== "sent" || !d.unconfirmed) return refuse("확인할 전송이 없는 초안이에요", "not_pending");
-	setStatus(deps.paths, code, "sent", { unconfirmed: undefined });
-	return { ok: true };
+	return lockDrafts(deps.paths, () => {
+		const d = readDrafts(deps.paths).find(x => x.code === code);
+		if (!d) return refuse("그 초안을 찾지 못했어요", "gone");
+		if (d.status !== "sent" || !d.unconfirmed) return refuse("확인할 전송이 없는 초안이에요", "not_pending");
+		if (d.pressing || claimHolder(claimFile(deps.paths, code)) === "live") return refuse("보내는 중인 초안이라 완료할 수 없어요", "already_sending");
+		updateDraftStatus(deps.paths, code, "sent", { unconfirmed: undefined });
+		return { ok: true };
+	});
 }
 
 // `ownerApproved`: the owner clicked 보내기 in the web app, which replaces the inbox verdict; every other check stays. `text`: the owner's edit.
@@ -699,18 +752,16 @@ async function sendClaimed(code: string, deps: SendDeps & { latestIncoming: (cha
 	// A message the owner typed himself answers what he sees: no newer-message check, as a typed send never had one.
 	if (!d.own) {
 		let latest: string | undefined;
-		try {
-			latest = await deps.latestIncoming(d.chatId);
-		} catch {
-			return refuse("새 메시지가 왔는지 확인하지 못해서 보내지 않았어요", "app_not_ready");
-		}
-		if (latest && newer(latest, d.basisLogId)) {
-			setStatus(deps.paths, code, "stale");
-			return refuse("그사이 새 메시지가 와서 초안이 낡았어요", "stale");
-		}
-		const now = readDrafts(deps.paths).find(x => x.code === code);
-		if (now?.status !== "pending") return refuse(now ? "더 이상 보낼 수 없는 초안이에요" : "그 초안을 찾지 못했어요", "gone");
+		try { latest = await deps.latestIncoming(d.chatId); } catch { return refuse("새 메시지가 왔는지 확인하지 못해서 보내지 않았어요", "app_not_ready"); }
+		if (latest && newer(latest, d.basisLogId)) { setStatus(deps.paths, code, "stale"); return refuse("그사이 새 메시지가 와서 초안이 낡았어요", "stale"); }
 	}
+	if (deps.recentOwn) {
+		let own: OwnMsg[];
+		try { own = await deps.recentOwn(d.chatId); } catch { return refuse("이미 직접 답장했는지 확인하지 못해서 보내지 않았어요", "app_not_ready"); }
+		if (hasManualOwnReply(d, own)) { setStatus(deps.paths, code, "answered", { closedAt: new Date(nowMs(deps)).toISOString(), closedHow: "external" }); return refuse("이미 카카오톡에서 직접 답장했어요", "stale"); }
+	}
+	const now = readDrafts(deps.paths).find(x => x.code === code);
+	if (now?.status !== "pending") return refuse(now ? "더 이상 보낼 수 없는 초안이에요" : "그 초안을 찾지 못했어요", "gone");
 	// Each part is its own message, in order. The count of parts in the room is stored after every part, so a failed part is retried alone
 	// and an unconfirmed press ends the draft as sent (never pressed again).
 	const parts = draftParts(text);

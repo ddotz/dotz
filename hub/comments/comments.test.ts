@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cli as commentsCli, run as runComments } from "../../features/comments/bin/comments.ts";
+import { run as runWatch } from "../../features/comments/bin/watch.ts";
 import { type Comment, type CommentAdapter, commentId, type RawComment, type SourceConfig } from "./contract.ts";
 import { createEngine, type DraftModel, type Engine } from "./engine.ts";
 import { approvalHash } from "../draft-approval.ts";
@@ -577,7 +578,7 @@ describe("the send gate looks at the platform before it posts (CM-4)", () => {
 		expect(await r.done).toMatchObject({ state: "failed", code: "stale", reason: "이미 답했어요" });
 		expect(asked).toEqual([["c1"]]);
 		expect(t.state.posted).toEqual([]);
-		expect(t.engine.store.drafts().find(d => d.code === t.code)!.status).toBe("pending");
+		expect(t.engine.store.drafts().find(d => d.code === t.code)).toMatchObject({ status: "answered", closedReason: "answered-on-platform", closedAt: NOW, closedHow: "external" });
 	});
 
 	test("the recheck finds the comment deleted: not posted, and the comment is marked gone", async () => {
@@ -657,4 +658,101 @@ describe("cross-process store locking", () => {
 		expect(t.engine.store.drafts()).toHaveLength(40);
 		expect(t.engine.store.replies()).toHaveLength(40);
 	}, 30_000);
+});
+
+describe("corrupted non-array store JSON and status helpers", () => {
+	test("non-array JSON in comments/drafts/replies and non-array cursor queue degrade safely without throwing", async () => {
+		const t = setup([src({ autoDraft: true, autoSince: 0 })]);
+		writeFileSync(join(dir, "comments.json"), JSON.stringify({ broken: true }));
+		writeFileSync(join(dir, "drafts.json"), JSON.stringify({ broken: true }));
+		writeFileSync(join(dir, "replies.json"), JSON.stringify("not-an-array"));
+		writeFileSync(join(dir, "cursors.json"), JSON.stringify({ youtube: { queue: "bad-queue" } }));
+		expect(t.engine.store.comments()).toEqual([]);
+		expect(t.engine.store.drafts()).toEqual([]);
+		expect(t.engine.store.replies()).toEqual([]);
+		t.state.pages = [[raw("c1")]];
+		const out = await t.engine.collect({ force: true });
+		expect(out.added).toHaveLength(1);
+		expect(out.drafted).toHaveLength(1);
+	});
+
+	test("sentToday counts today's sent replies per app and ignores older or failed replies", async () => {
+		const today = Date.parse("2026-10-23T14:00:00+09:00");
+		const t = setup([src(), src({ key: "site-blog", kind: "website", label: "블로그" })], { clock: () => today });
+		t.engine.store.putReply({ id: "r1", commentId: "cm:youtube:c1", source: "youtube", thread: "p1", text: "ok", state: "sent", at: Date.parse("2026-10-23T09:00:00+09:00"), draft: "D1", via: "owner", collector: "m" });
+		t.engine.store.putReply({ id: "r2", commentId: "cm:youtube:c2", source: "youtube", thread: "p1", text: "old", state: "sent", at: Date.parse("2026-10-22T23:59:00+09:00"), draft: "D2", via: "owner", collector: "m" });
+		t.engine.store.putReply({ id: "r3", commentId: "cm:youtube:c3", source: "youtube", thread: "p1", text: "fail", state: "failed", at: Date.parse("2026-10-23T10:00:00+09:00"), draft: "D3", via: "owner", collector: "m" });
+		t.engine.store.putReply({ id: "r4", commentId: "cm:site-blog:c4", source: "site-blog", thread: "p1", text: "ok", state: "sent", at: Date.parse("2026-10-23T11:00:00+09:00"), draft: "D4", via: "rule", collector: "m" });
+		expect(t.engine.sentToday(today)).toEqual({ youtube: 1, site: 1 });
+	});
+
+	test("connectionIssues detects login-expired pending replies and cursor errors on watched sources", () => {
+		const t = setup([src(), src({ key: "site-blog", kind: "website", label: "블로그" }), src({ key: "site-off", kind: "website", label: "안봄", watch: [] })]);
+		t.engine.store.putDraft({ code: "DYT1", commentId: "cm:youtube:c1", source: "youtube", thread: "p1", text: "답", status: "pending", created: NOW, changes: [], clean: true, notes: [] });
+		t.engine.store.putReply({ id: "send:cm:youtube:c1", commentId: "cm:youtube:c1", source: "youtube", thread: "p1", text: "답", state: "failed", code: "login_expired", reason: "유튜브 로그인이 풀렸어요", at: NOW, draft: "DYT1", via: "owner", collector: "m" });
+		t.engine.store.setCursor("site-blog", { ranAt: NOW, error: "502 bad gateway" });
+		t.engine.store.setCursor("site-off", { ranAt: NOW, error: "401 unauthorized" });
+		const issues = t.engine.connectionIssues("Asia/Seoul");
+		expect(issues.youtube).toMatchObject({ reason: "login", since: new Date(NOW).toISOString() });
+		expect(issues.youtube!.hint).toContain("다시 로그인 필요");
+		expect(issues.site).toMatchObject({ reason: "check", since: new Date(NOW).toISOString() });
+		expect(issues.site!.hint).toContain("확인이 계속 실패해요");
+		expect(Object.keys(issues).sort()).toEqual(["site", "youtube"]);
+
+		// H6: a newer successful send on the same source auto-clears the older login_expired issue
+		t.engine.store.putReply({ id: "send:cm:youtube:c2", commentId: "cm:youtube:c2", source: "youtube", thread: "p1", text: "답2", state: "sent", at: NOW + 10_000, draft: "DYT2", via: "owner", collector: "m" });
+		const after = t.engine.connectionIssues("Asia/Seoul");
+		expect(after.youtube).toBeUndefined();
+		expect(Object.keys(after)).toEqual(["site"]);
+
+		// A login_expired failure newer than the latest successful send still reports
+		t.engine.store.putDraft({ code: "DYT3", commentId: "cm:youtube:c3", source: "youtube", thread: "p1", text: "답3", status: "pending", created: NOW + 20_000, changes: [], clean: true, notes: [] });
+		t.engine.store.putReply({ id: "send:cm:youtube:c3", commentId: "cm:youtube:c3", source: "youtube", thread: "p1", text: "답3", state: "failed", code: "login_expired", reason: "유튜브 로그인이 풀렸어요", at: NOW + 20_000, draft: "DYT3", via: "owner", collector: "m" });
+		expect(t.engine.connectionIssues("Asia/Seoul").youtube).toMatchObject({ reason: "login", since: new Date(NOW + 20_000).toISOString() });
+	});
+});
+
+describe("watch-to-gateway settled sync & child platformStop", () => {
+	test("watch run() forwards settled draft codes & draftThreads to POST /api/comments/changed, which broadcasts comment_draft, reply, and invokes onSettled", async () => {
+		let now = NOW;
+		const recheckReplies: RawComment[] = [];
+		const t = setup([src({ everyMin: 1 })], { clock: () => now, recheck: async () => ({ comments: recheckReplies, gone: [] }) });
+		t.state.pages = [[raw("c1", { at: NOW - 2000 })]];
+		await t.engine.collect({ force: true });
+		const added = await t.engine.addDraft(commentId("youtube", "c1"), "감사합니다");
+		if (!added.ok) throw new Error(added.reason);
+
+		now += 3 * 60_000;
+		recheckReplies.push(raw("c1.own", { parent: "c1", author: "나", mine: true, text: "직접 답글", at: NOW - 1000 }));
+		const posted: { threads: unknown[]; mails: string[]; sent: string[]; settled: string[]; draftThreads: unknown[] }[] = [];
+		await runWatch(dir, t.engine, async (threads, mails, sent, settled, draftThreads) => {
+			posted.push({ threads, mails, sent, settled, draftThreads });
+		});
+		expect(posted).toHaveLength(1);
+		expect(posted[0]!).toMatchObject({ settled: [added.draft.code], draftThreads: [{ source: "youtube", thread: "p1" }] });
+
+		const webEvents: Record<string, unknown>[] = [];
+		let settledHits = 0;
+		const web = createCommentsWeb({ engine: t.engine, broadcast: e => void webEvents.push(e), onSettled: () => void settledHits++ });
+		const res = await web.route(new Request("http://local/api/comments/changed", { method: "POST", body: JSON.stringify(posted[0]) }), new URL("http://local/api/comments/changed"), ["api", "comments", "changed"]);
+		expect(res?.status).toBe(200);
+		expect(settledHits).toBe(1);
+		expect(webEvents).toContainEqual({ kind: "comment_draft", source: "youtube", thread: "p1" });
+		expect(webEvents).toContainEqual({ kind: "reply", ref: added.draft.code });
+	});
+
+	test("platformStop on a child YouTube comment settles the pending draft to external answered immediately", async () => {
+		let armed = false;
+		const t = setup([src()], { recheck: async () => (armed ? { comments: [raw("r_own", { parent: "top1", author: "나", mine: true, text: "직접 달았어요", at: NOW })], gone: [] } : { comments: [], gone: [] }) });
+		t.state.pages = [[raw("top1", { at: NOW - 5000 }), raw("child1", { parent: "top1", at: NOW - 1000 })]];
+		await t.engine.collect({ force: true });
+		const added = await t.engine.addDraft(commentId("youtube", "child1"), "답글 초안");
+		if (!added.ok) throw new Error(added.reason);
+		armed = true;
+		const s = t.engine.send(added.draft.code, { by: "owner" });
+		if (!s.ok) throw new Error(s.reason);
+		expect(await s.done).toMatchObject({ state: "failed", code: "stale" });
+		expect(t.state.posted).toEqual([]);
+		expect(t.engine.store.drafts().find(d => d.code === added.draft.code)).toMatchObject({ status: "answered", closedReason: "answered-on-platform", closedAt: NOW, closedHow: "external" });
+	});
 });

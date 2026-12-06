@@ -133,7 +133,17 @@ export function withSenderAddress(from: string, text: string, self: readonly str
 }
 
 const addrOrHandle = (s: string) => addressesOf(s)[0] ?? norm(s);
-export const untag = (a: string) => a.replace(/\+[^@]*(?=@)/, "");
+export const gmailKey = (a: string): string => {
+	const c = a.trim().toLowerCase();
+	const at = c.indexOf("@");
+	if (at < 1) return c;
+	let u = c.slice(0, at);
+	let d = c.slice(at + 1);
+	if (d === "googlemail.com") d = "gmail.com";
+	if (d === "gmail.com") u = u.replace(/\./g, "");
+	return `${u}@${d}`;
+};
+export const untag = (a: string): string => gmailKey(a.replace(/\+[^@]*(?=@)/, ""));
 export const selfKeys = (self: readonly string[] | undefined) => new Set((self ?? []).flatMap(addressesOf).map(untag));
 const MACHINE_NAME = /no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|administrator|notification|newsletter|news@|marketing|알림|공지/i;
 const BULK_MAIL_DOMAIN = /^info@mail\./i;
@@ -486,22 +496,25 @@ const PLACEHOLDER = /\[(?:이름|성함|name|날짜|시간|회사|받는\s*분|�
 
 // Deterministic checks, run on a fresh draft and again right before sending; returns the failures (empty = clean).
 // `anyRecipient`: the owner chose the addresses himself on the card (a new colleague, a group list), so only the other checks apply.
-export function lintReply(draft: DraftOut, item: ReplyItem, style: ReplyStyle, opts: { anyRecipient?: boolean; anySubject?: boolean } = {}): string[] {
+export function lintReply(draft: DraftOut, item: ReplyItem, style: ReplyStyle, opts: { anyRecipient?: boolean; anyCc?: boolean; anySubject?: boolean } = {}): string[] {
 	const out: string[] = [];
 	const body = draft.body ?? "";
 	if (!body.trim()) out.push("the body is empty");
 	const max = style.maxChars ?? DEFAULT_MAX[item.kind];
 	if ([...body].length > max) out.push(`the body is ${[...body].length} characters; the limit is ${max}`);
 	if (item.kind === "mail") {
-		const allowed = new Set([item.from, item.replyTo ?? "", ...(item.cc ?? []), ...(item.to ?? [])].flatMap(addressesOf));
+		const allowed = new Set([item.from, item.replyTo ?? "", ...(item.cc ?? []), ...(item.to ?? [])].flatMap(addressesOf).map(gmailKey));
 		const self = selfKeys(item.self);
 		const to = addressesOf(draft.to);
 		if (!to.length) out.push(NO_RECIPIENT);
 		for (const a of to) {
 			if (self.has(untag(a))) out.push(`'${a}' is the user's own address`);
-			else if (!allowed.has(a) && !opts.anyRecipient) out.push(`'${a}' is not the sender, reply-to or a cc of the original`);
+			else if (!allowed.has(gmailKey(a)) && !opts.anyRecipient) out.push(`'${a}' is not the sender, reply-to or a cc of the original`);
 		}
-		for (const a of (draft.cc ?? []).flatMap(addressesOf)) if (self.has(untag(a))) out.push(`'${a}' is the user's own address`);
+		for (const a of (draft.cc ?? []).flatMap(addressesOf)) {
+			if (self.has(untag(a))) out.push(`'${a}' is the user's own address`);
+			else if (!allowed.has(gmailKey(a)) && !opts.anyRecipient && !opts.anyCc) out.push(`'${a}' is not the sender, reply-to or a cc of the original`);
+		}
 		if (item.subject?.trim() && !opts.anySubject && !/^re\s*:/i.test((draft.subject ?? "").trim())) out.push("the subject must start with 'Re:'");
 	}
 	if (PLACEHOLDER.test(`${draft.subject ?? ""}\n${body}`)) out.push("the text contains a placeholder");
@@ -512,7 +525,7 @@ export function lintReply(draft: DraftOut, item: ReplyItem, style: ReplyStyle, o
 // The owner's own text (직접 수정): the same checks without the style's length, with the channel's hard limit instead. A file mismatch is never
 // among them: for his own words it is a note on the card, not a refusal.
 const OWNER_MAX: Record<ReplyKind, number> = { mail: 6000, comment: 2000, chat: 3000 };
-export const ownerLint = (draft: DraftOut, item: ReplyItem, style: ReplyStyle, opts: { anyRecipient?: boolean; anySubject?: boolean } = {}): string[] => lintReply(draft, item, { ...style, maxChars: OWNER_MAX[item.kind] }, opts);
+export const ownerLint = (draft: DraftOut, item: ReplyItem, style: ReplyStyle, opts: { anyRecipient?: boolean; anyCc?: boolean; anySubject?: boolean } = {}): string[] => lintReply(draft, item, { ...style, maxChars: OWNER_MAX[item.kind] }, opts);
 
 // Findings a rewrite by the model can fix; the rest (a recipient the model cannot know, the user's own address) come back as warnings, never as a retry.
 const REWRITABLE = /^the body is empty$|^the body is \d+ characters|^the text contains a placeholder$|^it uses the forbidden expression |^it breaks the owner's wording rule |^it says something was already sent|^the recipient evidence |^it breaks the owner's rule /;
@@ -540,6 +553,10 @@ const FILE_OFF = /빼|제외|없애|지워|말고|상관\s*없|관계\s*없|바�
 const FILE_TOPIC = /파일|첨부|음원|자료|사진|문서|가사|영상|pdf|mp3|wav|attach|file/i;
 /** The owner's change takes a file off the reply or swaps one. */
 export const asksFileOff = (change: string): boolean => FILE_OFF.test(change);
+export const isAdditiveFileChange = (change: string): boolean =>
+	!asksFileOff(change) && !/(?:말고|대신|바꿔|교체|빼|제외|지워|삭제|하나만|만\s*(?:보내|붙)|다시\s*골라|\bonly\b)/i.test(change);
+export const asksRecipientChange = (change: string): boolean =>
+	addressesOf(change).length > 0 || /받는\s*(?:이|사람)|수신자|참조|\b(?:to|cc|recipient)\b/i.test(change);
 const changeTouchesFiles = (change: string, item: ReplyItem): boolean =>
 	FILE_TOPIC.test(change) || [...(item.files ?? []), ...(item.candidates ?? [])].some(name => {
 		const stem = name.replace(/\.[^.]+$/, "").toLowerCase();
@@ -565,7 +582,7 @@ function recipientOf(to: string, item: ReplyItem): string {
 	const [want] = addressesOf(known);
 	if (!want) return to || known;
 	const got = addressesOf(to);
-	return got.length && got.every(a => a === want) ? to : known;
+	return got.length && got.every(a => gmailKey(a) === gmailKey(want)) ? to : known;
 }
 
 // A mail reply's subject is the original's with Re: in front; the model's own subject stays when it already starts with Re:.
@@ -579,7 +596,7 @@ async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: Pr
 	let restyle: typeof first;
 	const taught: string[] = [];
 	const { left } = budgetedLines(style, CHANNELS[item.kind].correctionsBudget);
-	const { standing, corrections, recipient, contentBans = [] } = judge ? styleConditions(style) : { standing: [], corrections: [], recipient: undefined };
+	const { standing, corrections, recipient, contentBans = [] } = judge ? styleConditions(style, CHANNELS[item.kind].correctionsBudget) : { standing: [], corrections: [], recipient: undefined };
 	const asked = [base.change, item.instruction].map(s => s?.trim()).filter(Boolean).join("\n");
 	for (let tries = 1; tries <= 2; tries++) {
 		const p = buildPrompt(item, style, { ...base, ...(failures ? { failures } : {}) });
@@ -609,15 +626,25 @@ async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: Pr
 			failures = [item.choice ? "the user already decided: action must be draft" : "action ask needs a chat message, a question and 2 to 4 choices"];
 			continue;
 		}
-		const edits = base.change ? parsed.edits : undefined;
+		const rawEdits = base.change ? parsed.edits : undefined;
+		const asksRcpt = base.change ? asksRecipientChange(base.change) : false;
+		const trimmedEdits = rawEdits
+			? (Object.fromEntries(Object.entries(rawEdits).filter(([k, v]) => v !== undefined && (asksRcpt || (k !== "to" && k !== "cc")))) as StructuredEdits)
+			: undefined;
+		const edits = trimmedEdits && Object.keys(trimmedEdits).length ? trimmedEdits : undefined;
 		const to = edits?.to?.length ? edits.to.join(", ") : base.change && base.previous?.to ? base.previous.to : recipientOf(parsed.to, item);
 		const cc = edits?.cc !== undefined ? edits.cc : base.change && base.previous?.cc?.length ? [...base.previous.cc] : undefined;
 		const subject = edits?.subject ? edits.subject : subjectOf(parsed.subject, item);
 		const draft: DraftOut = { to, ...(cc !== undefined ? { cc } : {}), ...(subject ? { subject } : {}), body: parsed.body };
 		const lessons = { ...lessonsOf(first ?? {}), ...lessonsOf(restyle ?? parsed) };
 		if (base.change) for (const w of learnedOf(lessons, base.change).forbid) if (![...style.forbidden, ...taught].some(f => banKey(parseBan(f)) === banKey(parseBan(w)))) taught.push(w);
-		const found = [...lintReply(draft, item, taught.length ? { ...style, forbidden: [...style.forbidden, ...taught] } : style, { anyRecipient: !!(base.change && (edits?.to?.length || base.previous?.to)), anySubject: !!edits?.subject }), ...(unfoundedSend(draft.body, item, base) ? [SENT_CLAIM_FAILURE] : []), ...(unfoundedRecipient(parsed.recipient, item) ? [RECIPIENT_FAILURE] : [])];
+		const prevAddrs = new Set([base.previous?.to ?? "", ...(base.previous?.cc ?? [])].flatMap(addressesOf).map(gmailKey));
+		const changeAddrs = new Set(addressesOf(base.change).map(gmailKey));
+		const allRcpts = [...addressesOf(draft.to), ...(draft.cc ?? []).flatMap(addressesOf)];
+		const anyRecipient = Boolean(base.change && allRcpts.length > 0 && allRcpts.every(a => prevAddrs.has(gmailKey(a)) || changeAddrs.has(gmailKey(a))));
+		const found = [...lintReply(draft, item, taught.length ? { ...style, forbidden: [...style.forbidden, ...taught] } : style, { anyRecipient, anySubject: !!edits?.subject }), ...(unfoundedSend(draft.body, item, base) ? [SENT_CLAIM_FAILURE] : []), ...(unfoundedRecipient(parsed.recipient, item) ? [RECIPIENT_FAILURE] : [])];
 		const matchCand = (name: string) => item.candidates?.find(c => fileNameKey(c) === fileNameKey(name));
+		const additive = Boolean(base.change && !edits?.attach?.length && !edits?.detach?.length && isAdditiveFileChange(base.change));
 		const files = edits?.fileAction === "keep"
 			? undefined
 			: edits?.attach?.length || edits?.detach?.length
@@ -626,7 +653,7 @@ async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: Pr
 					...(edits.attach ?? []).flatMap(a => matchCand(a) ?? []),
 				])]
 				: item.candidates?.length && parsed.files
-					? [...new Set(parsed.files.flatMap(f => matchCand(f) ?? []))]
+					? [...new Set([...(additive ? (item.files ?? []) : []), ...parsed.files.flatMap(f => matchCand(f) ?? [])])]
 					: undefined;
 		const attach = [...(files ? attachIssues({ subject: draft.subject, body: draft.body, files, request: item.text }).flatMap(i => ATTACH_FAILURE[i.kind] ?? []) : []), ...(subjectOutrunsBody(draft.subject, draft.body) ? [SUBJECT_AHEAD] : [])];
 		if (restyle && (found.some(f => !restyle!.warnings.includes(f)) || attach.length)) return { action: "draft", ...restyle, tries };

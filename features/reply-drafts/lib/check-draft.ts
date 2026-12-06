@@ -13,7 +13,7 @@ const BAN_FINDING = /^it uses the forbidden expression |^it breaks the owner's w
 /** The findings of `rec` now, with `judged` (the style judge's notes, kept from the check that asked the model) as they are: no model, so the send and the card read it as often as they like.
  *  `anyRecipient`: the owner confirmed this send's addresses (이대로 보내기), as when he set them himself. */
 export function checkText(rec: DraftRec, judged: readonly string[], o: { anyRecipient?: true } = {}): DraftCheck {
-	const found = (rec.editedFrom !== undefined ? ownerLint : lintReply)({ to: rec.to, cc: rec.cc, subject: rec.subject, body: rec.body }, rec.item, draftRules(rec, rec.item).checkStyle(), { anyRecipient: rec.ownerRecipients === true || o.anyRecipient === true, anySubject: rec.subjectEdited === true });
+	const found = (rec.editedFrom !== undefined ? ownerLint : lintReply)({ to: rec.to, cc: rec.cc, subject: rec.subject, body: rec.body }, rec.item, draftRules(rec, rec.item).checkStyle(), { anyRecipient: rec.ownerRecipients === true || o.anyRecipient === true, anyCc: rec.ownerCc === true, anySubject: rec.subjectEdited === true });
 	return { refuse: found.filter(f => !BAN_FINDING.test(f)), warn: [...found.filter(f => BAN_FINDING.test(f)), ...judged], judged: [...judged] };
 }
 

@@ -86,16 +86,18 @@ describe("mail-cli compose", () => {
 		pick(env, id, 1);
 		const sent = await runMailCli(["send", "--draft", id], "", h.deps);
 		expect(sent.code).toBe(0);
-		expect(h.argvs).toHaveLength(1);
-		expect(h.argvs[0]!.slice(0, 5)).toEqual(["zele", "mail", "send", "--to", "fan@example.com"]);
-		expect(h.argvs[0]).toContain("--attach");
-		expect(h.argvs[0]!.some(a => a.endsWith("brief.pdf"))).toBe(true);
+		const sends = h.argvs.filter(a => a[2] === "send");
+		expect(sends).toHaveLength(1);
+		expect(sends[0]!.slice(0, 5)).toEqual(["zele", "mail", "send", "--to", "fan@example.com"]);
+		expect(sends[0]).toContain("--attach");
+		expect(sends[0]!.some(a => a.endsWith("brief.pdf"))).toBe(true);
 		expect(getDraft(id)?.status).toBe("sent");
 		expect(h.posts).toEqual([{ path: "/api/mail/compose", body: { ref: id, source: "zele", state: "sent" } }]);
 		// a sent compose draft is never a trigger for another follow-up
 		expect(h.posts.some(p => p.path === "/api/followup")).toBe(false);
+		const beforeSecond = h.argvs.length;
 		expect((await runMailCli(["send", "--draft", id], "", h.deps)).code).toBe(1);
-		expect(h.argvs).toHaveLength(1);
+		expect(h.argvs).toHaveLength(beforeSecond);
 	});
 
 	test("the owner's 보내지 않기 sends nothing", async () => {

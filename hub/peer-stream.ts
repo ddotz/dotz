@@ -24,7 +24,7 @@ const SEEN_MAX = 500;
 // A peer's frames that say its stored state changed (a mail answered or deleted, a draft sent or made, a room or conversation read): this computer
 // reads that peer again (its counts, and the merged 모니터링 the page draws from), so a mail sent on the other computer, or from here through it,
 // stops showing 초안 있음 without a re-click (owner 2026-10-28). Activity, answers and progress lines change nothing the lists show.
-const STATE_KINDS = new Set(["mail_unreplied", "read", "comment", "comment_send", "comment_draft", "comment_sources", "kakao", "kakao_send", "kakao_draft", "kakao_rooms", "kakao_read", "kakao_unreplied", "queue"]);
+const STATE_KINDS = new Set(["reply", "mail", "mail_unreplied", "read", "comment", "comment_send", "comment_draft", "comment_sources", "kakao", "kakao_send", "kakao_draft", "kakao_rooms", "kakao_read", "kakao_unreplied", "queue"]);
 
 // Which notices toast: what the owner is asked or told about (a question, a finished or failed piece of work, an alert), not the progress lines
 // (작업내역) or monitor results, and only while unread. A question and its [ask] message twin are one matter: the caller dedupes by `noticeKey`.

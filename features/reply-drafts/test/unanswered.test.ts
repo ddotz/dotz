@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fieldsOf, unansweredSettings, writeSettings } from "../../../hub/app-settings.ts";
 import { parseDraftApproval } from "../../../hub/draft-approval.ts";
 import type { MailRecord } from "../../../hub/mail.ts";
+import { flush } from "../../../hub/runtime/test-clock.ts";
 import { createUnansweredWatch } from "../../../hub/mail-unanswered.ts";
 import { requestMailDraft } from "../lib/offer.ts";
 import { addDraft, listDrafts, setStatus } from "../lib/store.ts";
@@ -262,6 +263,43 @@ describe("tracking ends", () => {
 		h.at(30);
 		await h.watch.tick();
 		expect(h.model.calls).toHaveLength(1);
+	});
+
+	test("d.accounts() is memoized once per round and threadAnswered prefetches in parallel (cap 3) before sequential draft offers", async () => {
+		turnOn();
+		let accountCalls = 0;
+		let flying = 0, maxFlying = 0;
+		const offered: string[] = [];
+		const mails = [1, 2, 3, 4, 5].map(n => sentMail({ key: `zele-m${n}`, id: `m${n}`, subject: `확인 요청 ${n}`, to: `p${n}@example.com` }));
+		let now = START;
+		const watch = createUnansweredWatch({
+			settings: () => unansweredSettings(env.dir),
+			mails: () => mails,
+			body: () => "확인 부탁드립니다.",
+			accounts: async () => (accountCalls++, [ME]),
+			read: async () => {
+				flying++;
+				maxFlying = Math.max(maxFlying, flying);
+				await flush(1);
+				flying--;
+				return `From: ${ME}\nTo: ${PEER}\nDate: 2030-01-10\n\n확인 부탁드립니다`;
+			},
+			own: () => new Set([ME]),
+			openDraft: () => undefined,
+			closeDraft: () => {},
+			clearChip: () => {},
+			requestDraft: async m => (offered.push(m.key), "offered"),
+			target: key => `mail:${key}`,
+			log: () => {},
+			now: () => now,
+		}, { file: STATE(), everyMs: 0 });
+		await watch.tick();
+		now = START + 4 * DAY;
+		await watch.tick();
+		expect(accountCalls).toBe(1);
+		expect(maxFlying).toBeGreaterThan(1);
+		expect(maxFlying).toBeLessThanOrEqual(3);
+		expect(offered).toEqual(mails.map(m => m.key));
 	});
 
 	test("turning it off forgets the watch; turning it on again starts from then", async () => {

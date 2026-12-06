@@ -121,8 +121,8 @@ export type Decision = {
 	more_at?: string;
 	/** The owner chose 나중에 (POST /api/notices/<id>/later): off the open lists, read, and not pushed until this time; then it reopens once with one push. */
 	later_until?: string;
-	/** How a card closed when no button answered it: `words` (the owner's message, `words`, judged its answer), `expired`, `gone` (its session ended), `done` (its work ended). */
-	closed_how?: "words" | "expired" | "gone" | "done";
+	/** How a card closed when no button answered it: `words` (the owner's message, `words`, judged its answer), `expired`, `gone` (its session ended), `done` (its work ended), `external` (sent externally outside dotz). */
+	closed_how?: "words" | "expired" | "gone" | "done" | "external";
 	/** With `closed_how: "words"`: the owner's message that answered it, trimmed to 80 characters. */
 	words?: string;
 	/** An owner message (its event ts, text up to 80 characters) went to the model with this card listed as an open question; cleared by `closed_how: "words"` or `kept_open`. */
@@ -135,6 +135,6 @@ export type Decision = {
 	tell?: string;
 };
 /** How settleDecision closes a card no button answered (Decision.closed_how); `words` carries the owner's message. */
-export type Closing = { how: "words"; words: string } | { how: "expired" | "gone" | "done" };
+export type Closing = { how: "words"; words: string } | { how: "expired" | "gone" | "done" | "external" };
 /** An owner message as the gateway knows it: its event ts and text. */
 export type OwnerSaid = { ts: string; text: string };

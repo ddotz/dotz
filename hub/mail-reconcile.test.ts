@@ -1,7 +1,7 @@
 // Mail reconcile (hub/mail-reconcile.ts): a mail that waits and was answered outside dotz becomes 답장함 and its drafts close; zele is never really called.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mailDraftHandled } from "./draft-handled.ts";
-import { createReconciler, movedOn, reconcileMails, reconcileSummary, resetReconcile, type ReconcileDeps, type ReconcileMail } from "./mail-reconcile.ts";
+import { createOpenDraftReconciler, createReconciler, movedOn, reconcileMails, reconcileSummary, resetReconcile, type OpenReconcileDraft, type ReconcileDeps, type ReconcileMail } from "./mail-reconcile.ts";
 import { threadDate } from "./zele.ts";
 import { resetOwnAddresses, setOwnAddresses } from "./mail-state.ts";
 import { mailByKey, postMail, setMailReply, type MailDeps } from "./mail.ts";
@@ -312,5 +312,75 @@ describe("POST /api/mail/reconcile", () => {
 	test("without mail wired in the process it says so", async () => {
 		const route = makeRoute({ busyNow: () => [], restartGateway: () => "", restartGatewayNow: () => "" });
 		expect((await post(route)).status).toBe(503);
+	});
+});
+
+describe("NaN date guards and exact movedOn timestamp boundary (no SLACK_MS)", () => {
+	test("answerIn ignores NaN incoming timestamps and movedOn rejects NaN draft created timestamps", async () => {
+		const { answerIn } = await import("./mail-reconcile.ts");
+		const own = new Set([ME]);
+		expect(answerIn([{ from: ME, to: KIM, date: "2026-10-30T05:00:00Z", body: "ok" }], own, "not-a-date")).toBeUndefined();
+		expect(answerIn([{ from: ME, to: KIM, date: "Nov 3", body: "ok" }], own, "2026-10-30T01:00:00Z")).toBeUndefined();
+		expect(movedOn([{ from: ME, to: KIM, date: "2026-10-30T05:00:00Z", body: "ok" }], own, "not-a-date")).toBeUndefined();
+	});
+
+	test("movedOn triggers immediately 10s after draft creation without waiting for 60s SLACK_MS", () => {
+		const now = Date.parse("2030-06-01T12:00:00.000Z");
+		const own = new Set([ME]);
+		const created = new Date(now - 60_000).toISOString();
+		const plus10s = new Date(now - 50_000).toISOString();
+		const exactCreated = created;
+		expect(movedOn([{ from: KIM, to: ME, date: created, body: "" }, { from: ME, to: KIM, date: plus10s, body: "" }], own, created, now)).toBe("answered");
+		expect(movedOn([{ from: KIM, to: ME, date: plus10s, body: "" }], own, created, now)).toBe("newer");
+		expect(movedOn([{ from: KIM, to: ME, date: exactCreated, body: "" }], own, created, now)).toBeUndefined();
+	});
+});
+
+describe("createOpenDraftReconciler (60s open-draft tick)", () => {
+	test("skips completely when no open mail drafts exist, and checks open incoming + compose drafts when due, stamping external & notifying", async () => {
+		const drafts: OpenReconcileDraft[] = [];
+		const closed: string[] = [];
+		const notified: string[][] = [];
+		const s = setup([mail("T1"), mail("T2", { at: "2026-10-30T01:00:00.000Z" })], { threads: { T1: gmailReply } });
+		const deps: ReconcileDeps = {
+			...s.deps,
+			draftRefs: () => new Set(drafts.map(d => d.ref)),
+			answerDrafts: key => {
+				const hit = drafts.filter(d => !d.compose && d.ref === key && d.status === "pending");
+				for (const d of hit) { d.status = "answered"; closed.push(d.id); }
+				return hit.map(d => d.id);
+			},
+			openDrafts: () => drafts,
+			answerDraftById: id => {
+				const d = drafts.find(x => x.id === id && x.status === "pending");
+				if (!d) return false;
+				d.status = "answered";
+				closed.push(d.id);
+				return true;
+			},
+			checkExternalDraft: async d => (d.id === "RCMP1" ? { at: "2026-10-30T06:00:00.000Z" } : undefined),
+			onDraftsClosed: ids => void notified.push([...ids]),
+		};
+		const rec = createOpenDraftReconciler(deps, { perRun: 10, everyMs: 60_000 });
+		// Empty drafts -> skips immediately without calling reads
+		expect(await rec.tick(100_000)).toBeUndefined();
+		expect(s.reads).toEqual([]);
+
+		// Add open incoming T1 draft (answered in thread) + open compose draft RCMP1 (answered in sent check)
+		drafts.push(
+			{ id: "RINC1", ref: "zele-T1", kind: "mail", source: "zele", mailId: "T1", to: KIM, created: "2026-10-30T01:00:00.000Z", status: "pending" },
+			{ id: "RCMP1", ref: "compose-rcmp1", kind: "mail", source: "zele", mailId: "x", compose: true, to: KIM, subject: "새 안내", created: "2026-10-30T01:00:00.000Z", status: "pending" },
+		);
+		const first = await rec.tick(100_000);
+		expect(first).toMatchObject({ checked: 2, replied: 2 });
+		// Only T1 (which has an open draft) was read; T2 (undrafted) was NOT read in fast open-draft pass
+		expect(s.reads).toEqual([["T1", A1]]);
+		expect(closed.sort()).toEqual(["RCMP1", "RINC1"]);
+		expect(notified.flat().sort()).toEqual(["RCMP1", "RINC1"]);
+
+		// Throttled under 60s
+		drafts.push({ id: "RINC2", ref: "zele-T2", kind: "mail", source: "zele", mailId: "T2", to: KIM, created: "2026-10-30T01:00:00.000Z", status: "pending" });
+		expect(await rec.tick(159_000)).toBeUndefined();
+		expect(await rec.tick(160_000)).toMatchObject({ checked: 1, replied: 0 });
 	});
 });

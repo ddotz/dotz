@@ -65,7 +65,8 @@ export type CommentAdapter = {
 export const sameWords = (a: string, b: string): boolean => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
 /** Whether the owner's own row among `rows` carries `text` under `comment` (a private message: in its room, not older than it): the proof that a reply went up. */
 export const repliedWith = (rows: RawComment[], comment: Pick<Comment, "thread" | "parent" | "native" | "at">, text: string): boolean => {
-	const under = comment.thread.startsWith(DM_THREAD) ? (x: RawComment) => x.thread === comment.thread && x.at >= comment.at : (x: RawComment) => x.parent === (comment.parent ?? comment.native);
+	const top = comment.parent ?? comment.native;
+	const under = comment.thread.startsWith(DM_THREAD) ? (x: RawComment) => x.thread === comment.thread && x.at >= comment.at : (x: RawComment) => (x.parent === top || (x.parent === comment.native && x.at >= comment.at));
 	return rows.some(x => x.mine === true && under(x) && sameWords(x.text, text));
 };
 export const commentId = (source: string, native: string): string => `cm:${source}:${native}`;
@@ -81,7 +82,7 @@ export function toComment(src: SourceConfig, r: RawComment, collector: string): 
 export type Approval = { by: "owner" } | { by: "rule" };
 /** `resend`: the owner's 다시 보내기 of a reply nobody can say went up, the only send that passes an unsure record. */
 export type ReplyRequest = { code: string; approval: Approval; text?: string; resend?: true; mail?: string };
-export type GateDeps = { store: Store; adapters: Partial<Record<SourceKind, CommentAdapter>>; now: () => number; collector: string; inflight: Set<string>; claimFile: (draft: string) => string; onState?: (r: Reply) => void; log?: (line: string) => void };
+export type GateDeps = { store: Store; adapters: Partial<Record<SourceKind, CommentAdapter>>; now: () => number; collector: string; inflight: Set<string>; claimFile: (draft: string) => string; onState?: (r: Reply) => void; onAnswered?: (draftCode: string) => void; log?: (line: string) => void };
 /** A refusal carries the reason code of hub/reply-reasons.ts when the gate gave it. */
 export type GateResult = { ok: true; reply: Reply; done: Promise<Posted> } | { ok: false; reason: string; code?: string };
 type Posted = Reply & { detail?: string; said?: string };
@@ -116,15 +117,19 @@ const ANSWERED_REASON = "이미 답했어요";
 function answeredStored(store: Store, comment: Comment, adapter: CommentAdapter): boolean {
 	const top = comment.parent ?? comment.native;
 	const mine = store.comments().filter(x => x.mine && x.source === comment.source && x.thread === comment.thread);
-	return mine.some(x => (x.native === top || x.parent === top) && x.at >= comment.at) || (adapter.answered?.(comment, mine) ?? false);
+	return mine.some(x => (x.native === top || x.parent === top || x.parent === comment.native) && x.at >= comment.at) || (adapter.answered?.(comment, mine) ?? false);
 }
-async function platformStop(p: { adapter: CommentAdapter; src: SourceConfig; comment: Comment; store: Store; now: () => number; log?: (line: string) => void; sendId: string; proves?: string }): Promise<{ reason: string; code: string; proved?: true } | undefined> {
+async function platformStop(p: { adapter: CommentAdapter; src: SourceConfig; comment: Comment; store: Store; collector: string; now: () => number; log?: (line: string) => void; sendId: string; proves?: string }): Promise<{ reason: string; code: string; proved?: true } | undefined> {
 	if (!p.adapter.recheck) return undefined;
 	const { comment } = p;
 	let read: { comments: RawComment[]; gone: string[] };
 	try {
 		read = await p.adapter.recheck(p.src, [comment]);
 	} catch (e) {
+		if (p.proves !== undefined) {
+			p.log?.(`comments: ${p.sendId} recheck failed while confirming unsure reply: ${e instanceof Error ? e.message : String(e)}`);
+			return { reason: "올라갔는지 확인하지 못해 다시 보내지 않았어요", code: "recheck_failed" };
+		}
 		p.log?.(`comments: ${p.sendId} recheck failed, posting anyway: ${e instanceof Error ? e.message : String(e)}`);
 		return undefined;
 	}
@@ -132,8 +137,12 @@ async function platformStop(p: { adapter: CommentAdapter; src: SourceConfig; com
 		p.store.patchComments({ [comment.id]: { gone: p.now() } });
 		return { reason: GONE_REASON, code: "original_gone" };
 	}
+	const mineRead = read.comments.filter(r => r.mine);
+	if (mineRead.length) p.store.addComments(mineRead.map(r => toComment(p.src, r, p.collector)));
 	const top = comment.parent ?? comment.native;
-	if (!read.comments.some(r => r.mine && r.parent === top && r.at >= comment.at)) return undefined;
+	const mineStored = mineRead.length ? p.store.comments().filter(x => x.mine && x.source === comment.source && x.thread === comment.thread) : [];
+	const answered = mineRead.some(r => (r.parent === top || r.parent === comment.native) && r.at >= comment.at) || (mineStored.length > 0 && (p.adapter.answered?.(comment, mineStored) ?? false));
+	if (!answered) return undefined;
 	return { reason: ANSWERED_REASON, code: "stale", ...(p.proves !== undefined && repliedWith(read.comments, comment, p.proves) ? { proved: true as const } : {}) };
 }
 
@@ -169,7 +178,14 @@ export function dispatchReply(req: ReplyRequest, deps: GateDeps): GateResult {
 	const adapter = deps.adapters[src.kind];
 	if (!adapter) return refuse("이 댓글 종류를 보낼 수 없어요", "config");
 	if (comment.gone) return refuse(GONE_REASON, "original_gone");
-	if (answeredStored(store, comment, adapter)) return refuse(ANSWERED_REASON, "stale");
+	const settleAnswered = () => {
+		if (deps.onAnswered) deps.onAnswered(draft.code);
+		else store.patchDraft(draft.code, { status: "answered", closedReason: "answered-on-platform", closedAt: now(), closedHow: "external" });
+	};
+	if (answeredStored(store, comment, adapter)) {
+		if (!store.replies().some(r => r.commentId === comment.id && r.state === "sent")) settleAnswered();
+		return refuse(ANSWERED_REASON, "stale");
+	}
 	const record: Reply = { id: sendId, commentId: comment.id, source: src.key, thread: comment.thread, text, state: "sending", at: now(), draft: draft.code, via: req.approval.by, collector: deps.collector, ...(req.mail ? { mailWith: req.mail } : {}), ...(prior?.state === "failed" || prior?.state === "unsure" ? { attempts: (prior.attempts ?? 1) + 1 } : {}) };
 	const release = claimSend(deps.claimFile(draft.code), true);
 	if (!release) return refuse("이미 보내는 중이에요", "already_sending");
@@ -182,9 +198,17 @@ export function dispatchReply(req: ReplyRequest, deps: GateDeps): GateResult {
 	deps.inflight.add(sendId);
 	const done = (async (): Promise<Posted> => {
 		try {
-			const stop = adapter.recheck ? await platformStop({ adapter, src, comment, store, now, ...(deps.log ? { log: deps.log } : {}), sendId, ...(prior?.state === "unsure" ? { proves: prior.text } : {}) }) : undefined;
+			const stop = adapter.recheck ? await platformStop({ adapter, src, comment, store, collector: deps.collector, now, ...(deps.log ? { log: deps.log } : {}), sendId, ...(prior?.state === "unsure" ? { proves: prior.text } : {}) }) : undefined;
 			if (stop && prior?.state === "unsure") {
-				if (!stop.proved) return { ...prior, reason: stop.reason, code: stop.code };
+				if (!stop.proved) {
+					if (stop.code === "original_gone") {
+						const failed: Reply = { ...prior, state: "failed", reason: stop.reason, code: stop.code };
+						store.putReply(failed);
+						deps.onState?.(failed);
+						return failed;
+					}
+					return { ...prior, reason: stop.reason, code: stop.code };
+				}
 				const { reason: _reason, code: _code, mailWith: _mail, ...up } = prior;
 				const sent: Reply = { ...up, state: "sent", ...(req.mail ? { mailWith: req.mail } : {}) };
 				store.putReply(sent);
@@ -193,6 +217,7 @@ export function dispatchReply(req: ReplyRequest, deps: GateDeps): GateResult {
 				return sent;
 			}
 			if (stop) {
+				if (stop.code === "stale") settleAnswered();
 				const failed: Reply = { ...record, state: "failed", reason: stop.reason, code: stop.code };
 				store.putReply(failed);
 				deps.onState?.(failed);

@@ -11,7 +11,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import { expand, paths } from "./config.ts";
 import { sentFiles, tailEvents } from "./events.ts";
-import { attachFolders, draftAttachIssues } from "../features/reply-drafts/lib/flow.ts";
+import { attachFolders, dataDir, draftAttachIssues, webmailSite } from "../features/reply-drafts/lib/flow.ts";
 // The gateway posts a mail draft's card with the text the CLI prints, and checks a card against the recipient it shows (reply-wire.ts); one hub file holds the edge to flow.ts.
 export { askText, withRecipient } from "../features/reply-drafts/lib/flow.ts";
 import { libraryFile, listLibraries, rankLibrary } from "../features/reply-drafts/lib/library.ts";
@@ -19,17 +19,19 @@ import { canAttach } from "../features/reply-drafts/lib/senders.ts";
 import { addStagedBytes, addStagedFile, cloudFile, cloudPlaceholder, EMPTY_FILE, fileDigest, removeStagedFile, resumeWantedFiles, retryWanted, STAGED_MAX, STAGED_TOTAL_MAX, stagedFiles, stagedName, stageFiles, type StageOpts, TOTAL_LIMIT } from "../features/reply-drafts/lib/staged.ts";
 import { claimFile, getDraft, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { type DraftApproval, type DraftFileIn, fileSizeText, parseDraftApproval } from "./draft-approval.ts";
+import { withLock } from "./file-lock.ts";
+import { loadPlugins, pluginsLoaded } from "./plugins.ts";
 import { syncDraftFiles } from "./notices.ts";
 import { fileLinePaths, messageFiles, resolveAllowed, secretPath } from "./files.ts";
 import { commentDraftOf, commentOriginalOf } from "./comments/gateway.ts";
 import type { CommentOriginal } from "./comments/original.ts";
 import { attachmentList, mailByKey } from "./mail.ts";
-import { sendHold } from "./draft-recipients.ts";
-import { linkedComment } from "./comments/linked.ts";
-import { claimHolder } from "./draft-claim.ts";
-import { useReplies } from "./reply-actions.ts";
-import { reasonOf } from "./reply-reasons.ts";
+import { draftEditBlock, emitDraftReply, sendHold } from "./draft-recipients.ts";
 import { json } from "./routes-util.ts";
+
+const ensurePlugins = async (source: string): Promise<void> => {
+	if (source !== "zele" && !webmailSite(source) && !pluginsLoaded()) await loadPlugins(dataDir());
+};
 
 const LIBRARY_LIST_MAX = 100;
 
@@ -136,6 +138,7 @@ export const askedFile = (ref: string, n: number): { path: string; name: string 
 
 async function view(rec: DraftRec | undefined, ref: string) {
 	const editable = !!rec && rec.kind === "mail" && rec.status === "pending";
+	if (rec) await ensurePlugins(rec.source);
 	const asked = rec ? undefined : askedFiles(ref);
 	return {
 		files: asked ? asked.map(f => ({ name: f.name, size: f.size })) : stagedFiles(rec?.id ?? ref).map(f => ({ name: f.name, size: fileSizeText(f.size), bytes: f.size })),
@@ -198,32 +201,41 @@ export async function draftAttachRoute(req: Request, url: URL, ref: string, tail
 			return json({ items: ranked.slice(0, LIBRARY_LIST_MAX).map(r => ({ rel: r.file.rel, name: basename(r.file.rel), size: fileSizeText(r.file.size), match: r.score > 0 })) });
 		}
 		if (tail === "files" && req.method === "POST") {
-			const hold = sendHold(rec.id);
-			if (hold) return hold;
-			const linked = linkedComment(rec.id);
-			const revising = useReplies()?.revising(rec.id) || (linked !== undefined && useReplies()?.revising(linked)) || claimHolder(`${claimFile(rec.id)}.revise`) === "live";
-			if (revising) return json({ ok: false, code: "revising", error: reasonOf("revising").text }, 409);
+			await ensurePlugins(rec.source);
 			const b = (await req.json().catch(() => ({}))) as Record<string, any>;
-			if (!Number.isInteger(b.remove) && !canAttach(rec.source)) return json({ error: "이 메일은 파일을 붙여 보낼 수 없어요" }, 409);
-			if (Number.isInteger(b.remove)) {
-				const marked = typeof b.name === "string" ? stagedFiles(rec.id)[b.remove] : undefined;
-				if (typeof b.name === "string" && (marked?.name !== b.name || (typeof b.size === "number" && marked?.size !== b.size))) return json({ error: "첨부 파일이 바뀌었어요. 목록을 다시 불러왔어요", code: "changed", ...(await view(rec, ref)) }, 409);
-				if (!removeStagedFile(rec.id, b.remove)) return json({ error: "그런 첨부파일이 없어요" }, 404);
-			} else if (typeof b.library === "string") {
-				const roots = await attachFolders(rec);
-				const f = roots.length ? libraryFile(roots, b.library) : undefined;
-				if (!f) return json({ error: "첨부 파일 폴더에서 그 파일을 찾지 못했어요" }, 404);
-				addStagedFile(rec.id, f.path);
-			} else if (b.upload && typeof b.upload === "object") {
-				const up = messageFiles([b.upload])[0];
-				if (!up) return json({ error: "올린 파일을 찾지 못했어요" }, 404);
-				// Not the stored file's own name: that has the timestamp in front and the safe spelling of what he picked.
-				addStagedBytes(rec.id, up.original ?? up.name, readFileSync(up.path));
-			} else if (typeof b.name === "string" && typeof b.data === "string") {
-				addStagedBytes(rec.id, b.name, Buffer.from(b.data, "base64"));
-			} else return json({ error: "upload, library, or name and data required" }, 400);
+			const roots = typeof b.library === "string" ? await attachFolders(rec) : undefined;
+			const result = withLock(`${claimFile(rec.id)}.edit`, "초안 파일 편집", () => {
+				const cur = getDraft(rec.id);
+				if (!cur || cur.kind !== "mail" || cur.status !== "pending") return { status: cur ? 409 : 404, error: "이 초안은 파일을 바꿀 수 없어요" } as const;
+				const hold = sendHold(cur.id);
+				if (hold) return { response: hold } as const;
+				const block = draftEditBlock(cur.id);
+				if (block) return { status: 409, code: block.code, error: block.error } as const;
+				if (!Number.isInteger(b.remove) && !canAttach(cur.source)) return { status: 409, error: "이 메일은 파일을 붙여 보낼 수 없어요" } as const;
+				if (Number.isInteger(b.remove)) {
+					const marked = typeof b.name === "string" ? stagedFiles(cur.id)[b.remove] : undefined;
+					if (typeof b.name === "string" && (marked?.name !== b.name || (typeof b.size === "number" && marked?.size !== b.size))) return { conflict: true, cur } as const;
+					if (!removeStagedFile(cur.id, b.remove)) return { status: 404, error: "그런 첨부파일이 없어요" } as const;
+				} else if (typeof b.library === "string") {
+					const f = roots?.length ? libraryFile(roots, b.library) : undefined;
+					if (!f) return { status: 404, error: "첨부 파일 폴더에서 그 파일을 찾지 못했어요" } as const;
+					addStagedFile(cur.id, f.path);
+				} else if (b.upload && typeof b.upload === "object") {
+					const up = messageFiles([b.upload])[0];
+					if (!up) return { status: 404, error: "올린 파일을 찾지 못했어요" } as const;
+					// Not the stored file's own name: that has the timestamp in front and the safe spelling of what he picked.
+					addStagedBytes(cur.id, up.original ?? up.name, readFileSync(up.path));
+				} else if (typeof b.name === "string" && typeof b.data === "string") {
+					addStagedBytes(cur.id, b.name, Buffer.from(b.data, "base64"));
+				} else return { status: 400, error: "upload, library, or name and data required" } as const;
+				return { ok: true, cur } as const;
+			});
+			if ("response" in result) return result.response;
+			if ("conflict" in result) return json({ error: "첨부 파일이 바뀌었어요. 목록을 다시 불러왔어요", code: "changed", ...(await view(result.cur, ref)) }, 409);
+			if ("error" in result) return json({ ...(result.code ? { ok: false, code: result.code } : {}), error: result.error }, result.status);
 			syncCardFiles();
-			return json({ ok: true, ...(await view(rec, ref)) });
+			emitDraftReply(result.cur.id);
+			return json({ ok: true, ...(await view(result.cur, ref)) });
 		}
 		return json({ error: "not found" }, 404);
 	} catch (error) {

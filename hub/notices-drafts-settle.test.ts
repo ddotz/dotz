@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, rmSync } from "node:fs";
 import { paths } from "../features/reply-drafts/lib/settings.ts";
-import { addDraft, DRAFT_ID, draftHeads, draftStoreIntact, newId, type DraftRec } from "../features/reply-drafts/lib/store.ts";
+import { addDraft, answerDraftById, DRAFT_ID, draftHeads, draftStoreIntact, newId, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
 import { draftHandled } from "./draft-handled.ts";
 import { emit } from "./events.ts";
@@ -78,4 +78,18 @@ test("a store that cannot be read closes no failed-send mark, and it closes them
 	chmodSync(paths.drafts(), 0o600);
 	await settleHandledDrafts();
 	expect(waiting()).toEqual([]);
+});
+
+test("settleHandledDrafts closes open approval notices whose drafts were answered externally with closed_how external", async () => {
+	const extRef = newId(), sentRef = newId();
+	mailDraft(extRef, "mail-ext-1", "pending");
+	mailDraft(sentRef, "mail-sent-1", "sent");
+	emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: `mail:ext-${extRef}`, text: ask(extRef) });
+	emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: `mail:sent-${sentRef}`, text: ask(sentRef) });
+	answerDraftById(extRef, { at: "2026-12-06T12:00:00.000Z", how: "external" });
+
+	expect(await settleHandledDrafts("2026-12-06T12:01:00.000Z")).toBe(2);
+	expect(card(extRef).decision).toMatchObject({ state: "answered", resolved: true, closed_how: "external" });
+	expect(card(sentRef).decision).toMatchObject({ state: "answered", resolved: true });
+	expect(card(sentRef).decision!.closed_how).toBeUndefined();
 });

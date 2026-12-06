@@ -21,7 +21,8 @@ export function reconcileSummary(r: ReconcileResult): string | undefined {
 	if (!r.skipped) return base;
 	return `${base}, ${r.skipped} skipped because no plugin reads the source (${Object.entries(r.skippedBySource).map(([source, n]) => `${source} ${n}`).join(", ")})`;
 }
-export type ReconcileMail = Pick<MailRecord, "key" | "source" | "id" | "at"> & Partial<Pick<MailRecord, "account" | "dir" | "reply">>;
+export type ReconcileMail = Pick<MailRecord, "key" | "source" | "id" | "at"> & Partial<Pick<MailRecord, "account" | "dir" | "reply" | "sentAt">>;
+export type OpenReconcileDraft = { id: string; ref: string; kind: string; source: string; mailId: string; compose?: boolean; account?: string; to: string; cc?: string[]; subject?: string; created: string; status: string };
 export type ReconcileDeps = {
 	mails: () => readonly ReconcileMail[];
 	/** The mail keys that have a reply draft waiting (pending or held). */
@@ -39,7 +40,15 @@ export type ReconcileDeps = {
 	/** The mail is 답장함 (hub/mail.ts setMailReply "sent"); true when the mail is known. */
 	markReplied: (key: string, at: string) => boolean;
 	/** Closes the mail's waiting reply drafts as answered (reply-drafts store answerDrafts); returns their ids. */
-	answerDrafts: (key: string) => string[];
+	answerDrafts: (key: string, opts?: { at?: string; how?: "external" | "new-mail" }) => string[];
+	/** Waiting mail drafts for the fast open-draft reconcile tick (pending or held). */
+	openDrafts?: () => readonly OpenReconcileDraft[];
+	/** Closes a single waiting draft by id when answered externally. */
+	answerDraftById?: (id: string, opts?: { at?: string; how?: "external" | "new-mail" }) => boolean;
+	/** Checks an open compose or unplugin'd mail draft against local/channel sent history. */
+	checkExternalDraft?: (d: OpenReconcileDraft) => Promise<{ at?: string } | undefined>;
+	/** Notifies listeners (e.g. reply SSE + notice settleSoon) when drafts close as answered. */
+	onDraftsClosed?: (ids: readonly string[]) => void;
 	now?: () => number;
 };
 
@@ -56,17 +65,19 @@ const waits = (r: ReconcileMail, drafts: ReadonlySet<string>) => r.reply === "ne
  * The owner's answer in a thread, if any: the incoming message is the newest message that is not the owner's (and not newer than the record), and
  * an owner's message after it is the answer. Returns when it was sent (ISO) or "" when the date cannot be read; undefined = not answered.
  */
-export function answerIn(messages: readonly MailThreadMessage[], own: ReadonlySet<string>, at: string): string | undefined {
-	const limit = Date.parse(at) + SLACK_MS;
+export function answerIn(messages: readonly MailThreadMessage[], own: ReadonlySet<string>, at: string, now: number = Date.now()): string | undefined {
+	const base = Date.parse(at);
+	if (Number.isNaN(base)) return undefined;
+	const limit = base + SLACK_MS;
 	let incoming = -1;
 	messages.forEach((m, i) => {
-		const t = Date.parse(m.date);
-		if (!isOwnAddress(m.from, own) && (Number.isNaN(t) || Number.isNaN(limit) || t <= limit)) incoming = i;
+		const t = threadDate(m.date, now);
+		if (!isOwnAddress(m.from, own) && (Number.isNaN(t) || t <= limit)) incoming = i;
 	});
 	if (incoming < 0) return undefined;
 	const reply = messages.slice(incoming + 1).find(m => isOwnAddress(m.from, own));
 	if (!reply) return undefined;
-	const t = Date.parse(reply.date);
+	const t = threadDate(reply.date, now);
 	return Number.isNaN(t) ? "" : new Date(t).toISOString();
 }
 
@@ -75,19 +86,21 @@ export function answerIn(messages: readonly MailThreadMessage[], own: ReadonlySe
  * answered it, or the sender wrote again after it. undefined = nothing moved.
  */
 export function movedOn(messages: readonly MailThreadMessage[], own: ReadonlySet<string>, at: string, now: number = Date.now()): "answered" | "newer" | undefined {
-	if (answerIn(messages, own, at) !== undefined) return "answered";
-	const limit = Date.parse(at) + SLACK_MS;
-	return messages.some(m => !isOwnAddress(m.from, own) && threadDate(m.date, now) > limit) ? "newer" : undefined;
+	if (answerIn(messages, own, at, now) !== undefined) return "answered";
+	const createdAt = Date.parse(at);
+	if (Number.isNaN(createdAt)) return undefined;
+	return messages.some(m => !isOwnAddress(m.from, own) && threadDate(m.date, now) > createdAt) ? "newer" : undefined;
 }
 
 /** One round: reads at most `limit` waiting mails (oldest looked-at first) and closes the ones the owner answered. */
-export async function reconcileMails(deps: ReconcileDeps, opts: { limit: number }): Promise<ReconcileResult> {
+export async function reconcileMails(deps: ReconcileDeps, opts: { limit: number; onlyKeys?: ReadonlySet<string> }): Promise<ReconcileResult> {
 	const now = deps.now ?? Date.now;
 	const result: ReconcileResult = { checked: 0, replied: 0, notChecked: 0, skipped: 0, skippedBySource: {} };
 	const drafts = deps.draftRefs();
-	const all = deps.mails().filter(r => r.dir !== "out");
+	const all = deps.mails().filter(r => r.dir !== "out" && (!opts.onlyKeys || opts.onlyKeys.has(r.key)));
+	const closedIds: string[] = [];
 	// A mail already 답장함 whose reply draft still waits (it was answered some other way): the draft is closed, no thread to read.
-	for (const r of all) if (r.reply === "replied" && drafts.has(r.key)) deps.answerDrafts(r.key);
+	for (const r of all) if (r.reply === "replied" && drafts.has(r.key)) closedIds.push(...deps.answerDrafts(r.key, { ...(r.sentAt ? { at: r.sentAt } : {}), how: "external" }));
 	const waiting = all
 		.filter(r => r.reply !== "replied" && waits(r, drafts))
 		.sort((a, b) => (lastLooked.get(a.key) ?? 0) - (lastLooked.get(b.key) ?? 0) || a.at.localeCompare(b.at));
@@ -151,7 +164,7 @@ export async function reconcileMails(deps: ReconcileDeps, opts: { limit: number 
 			let at: string | undefined;
 			try {
 				thread = await (r.source === "zele" ? zeleThread(r) : pluginThread(r));
-				if (thread) at = answerIn(thread.messages, thread.own, r.at);
+				if (thread) at = answerIn(thread.messages, thread.own, r.at, now());
 			} catch {
 				// Unreadable thread or failing plugin is counted as notChecked; non-zele source fails once per round.
 				result.notChecked++;
@@ -170,12 +183,63 @@ export async function reconcileMails(deps: ReconcileDeps, opts: { limit: number 
 			if (doneProbe) { probing.delete(r.source); doneProbe(); }
 			result.checked++;
 			if (at === undefined) continue;
-			if (deps.markReplied(r.key, at || new Date(now()).toISOString())) result.replied++;
-			deps.answerDrafts(r.key);
+			const repliedAt = at || new Date(now()).toISOString();
+			if (deps.markReplied(r.key, repliedAt)) result.replied++;
+			closedIds.push(...deps.answerDrafts(r.key, { at: repliedAt, how: "external" }));
 		}
 	};
 	if (waiting.length) await mapLimit(Array.from({ length: Math.min(RECONCILE_CONCURRENCY, waiting.length) }), RECONCILE_CONCURRENCY, worker);
+	if (closedIds.length) deps.onDraftsClosed?.([...new Set(closedIds)]);
 	return result;
+}
+
+/** Fast reconcile for waiting (pending/held) mail drafts only: skips completely when no open mail drafts exist. */
+export async function reconcileOpenDrafts(deps: ReconcileDeps, opts: { limit: number }): Promise<ReconcileResult> {
+	const now = deps.now ?? Date.now;
+	const open = (deps.openDrafts?.() ?? []).filter(d => d.kind === "mail" && (d.status === "pending" || d.status === "held"));
+	if (!open.length) return { checked: 0, replied: 0, notChecked: 0, skipped: 0, skippedBySource: {} };
+	const incomingRefs = new Set(open.filter(d => !d.compose).map(d => d.ref));
+	const result = incomingRefs.size ? await reconcileMails(deps, { limit: opts.limit, onlyKeys: incomingRefs }) : { checked: 0, replied: 0, notChecked: 0, skipped: 0, skippedBySource: {} };
+	if (deps.checkExternalDraft && opts.limit > result.checked) {
+		const stillOpen = (deps.openDrafts?.() ?? []).filter(d => d.kind === "mail" && (d.status === "pending" || d.status === "held"));
+		const targets = stillOpen.filter(d => d.compose || Boolean(result.skippedBySource[d.source])).slice(0, opts.limit - result.checked);
+		const extraClosed: string[] = [];
+		for (const d of targets) {
+			try {
+				const hit = await deps.checkExternalDraft(d);
+				result.checked++;
+				if (!hit) continue;
+				const atIso = hit.at?.trim() ? hit.at : new Date(now()).toISOString();
+				if (deps.answerDraftById?.(d.id, { at: atIso, how: "external" })) {
+					extraClosed.push(d.id);
+					if (!d.compose) deps.markReplied(d.ref, atIso);
+					result.replied++;
+				}
+			} catch {
+				// Transient external check failure leaves draft open for the next tick.
+				result.notChecked++;
+			}
+		}
+		if (extraClosed.length) deps.onDraftsClosed?.(extraClosed);
+	}
+	return result;
+}
+
+/** Lightweight open-draft reconciler: runs at most once per `everyMs`, only when open mail drafts exist. */
+export function createOpenDraftReconciler(deps: ReconcileDeps, opts: { perRun: number; everyMs: number }) {
+	let last = 0;
+	let busy: Promise<ReconcileResult> | undefined;
+	const run = (limit: number): Promise<ReconcileResult> => (busy ??= reconcileOpenDrafts(deps, { limit }).finally(() => void (busy = undefined)));
+	return {
+		run,
+		async tick(at: number = (deps.now ?? Date.now)()): Promise<ReconcileResult | undefined> {
+			if (busy || at - last < opts.everyMs) return undefined;
+			const hasOpen = (deps.openDrafts?.() ?? []).some(d => d.kind === "mail" && (d.status === "pending" || d.status === "held"));
+			if (!hasOpen) return undefined;
+			last = at;
+			return run(opts.perRun);
+		},
+	};
 }
 
 /** The round on a timer and on demand: `tick` runs at most once per `everyMs` with `perRun` mails; `run` is the owner's own request. One round at a time. */

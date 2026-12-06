@@ -14,6 +14,7 @@ test("every code has a class and only surely-unsent codes carry an automatic ret
 	for (const code of ["net_cut", "timeout", "interrupted", "server_error", "press_unconfirmed", "readback_mismatch", "state_write", "unknown"] as const) expect(policyOf(code)).toMatchObject({ class: "maybe", actions: ["resolve_sent", "open_channel", "resolve_retry"] });
 	expect(isReasonCode("offline")).toBe(true);
 	expect(isReasonCode("toString")).toBe(false);
+	expect(policyOf("mail_claim_unsent")).toEqual({ class: "no", actions: ["send", "send_as_is"], reopen: true });
 });
 
 test("a filled reason has no leftover braces, with or without its values", () => {

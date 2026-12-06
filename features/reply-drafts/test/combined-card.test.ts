@@ -155,13 +155,14 @@ describe("compose --with-comment", () => {
 		const out = await runComments(["send", code], t.engine, paths.inbox());
 		expect(out.code).toBe(0);
 		expect(t.posted).toEqual(["문서는 메일로 보내 드릴게요"]);
-		expect(t.argvs).toHaveLength(1);
-		expect(t.argvs[0]!.slice(0, 5)).toEqual(["zele", "mail", "send", "--to", "fan@example.com"]);
-		expect(t.argvs[0]!.some(a => a.endsWith("brief.pdf"))).toBe(true);
+		expect(t.argvs.filter(a => a[2] === "send")).toHaveLength(1);
+		const sendCmd = t.argvs.find(a => a[2] === "send")!;
+		expect(sendCmd.slice(0, 5)).toEqual(["zele", "mail", "send", "--to", "fan@example.com"]);
+		expect(sendCmd.some(a => a.endsWith("brief.pdf"))).toBe(true);
 		expect(getDraft(mailId)?.status).toBe("sent");
 	});
 
-	test("a mail the sender refuses leaves the reply posted, says so, and the mail can be asked for again alone", async () => {
+	test("a mail the sender refuses leaves the reply posted and keeps the mail owned by the comment card until sent via --only mail", async () => {
 		const t = setup();
 		const code = await draftReply(t);
 		await compose(t, code);
@@ -174,8 +175,7 @@ describe("compose --with-comment", () => {
 		expect(t.posted).toHaveLength(1);
 		expect(getDraft(mailId)?.status).toBe("pending");
 		const again = await runMailCli(["ask", "--draft", mailId], "", t.deps);
-		expect(again.code).toBe(0);
-		expect(parseDraftApproval(again.lines[0]!)).toMatchObject({ to: "fan@example.com", subject: "문서 보내드립니다" });
+		expect(again.code).toBe(2);
 	});
 
 	test("composing again for the same card replaces the earlier mail and 보내지 않기 drops it", async () => {

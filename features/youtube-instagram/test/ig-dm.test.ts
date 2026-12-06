@@ -81,6 +81,20 @@ test("other API errors are not taken for a missing permission", async () => {
 	expect(readDms().perm).toBe("unknown");
 });
 
+test("syncDms paces consecutive DM fetches (200-500ms) and honors instagram rate-limit retries", async () => {
+	const ctx = fakeCtx(env, {
+		routes: {
+			[LIST]: () => ({ data: [{ id: "c1", updated_time: "2030-06-15T11:30:00+0000" }, { id: "c2", updated_time: "2030-06-15T10:00:00+0000" }] }),
+			[`GET ${IG}/c1`]: () => messages,
+			[`GET ${IG}/c2`]: (_c, n) => (n === 0 ? new Response(JSON.stringify({ error: { code: 4 } }), { status: 429, headers: { "Retry-After": "3" } }) : { messages: { data: [] } }),
+		},
+	});
+	expect(await syncDms(ctx, { enabled: () => true, own: OWN })).toEqual({ perm: "ok", fetched: 2 });
+	expect(ctx.sleeps.length).toBe(2);
+	expect(ctx.sleeps[0]! >= 200 && ctx.sleeps[0]! <= 500).toBe(true);
+	expect(ctx.sleeps[1]!).toBeGreaterThanOrEqual(3_000);
+});
+
 test("with the feature off the watch requests nothing and the stored DMs are deleted", async () => {
 	const on = fakeCtx(env, { routes: { [LIST]: () => ({ data: [{ id: "c1", updated_time: "2030-06-15T11:30:00+0000" }] }), [`GET ${IG}/c1`]: () => messages } });
 	await syncDms(on, { enabled: () => true, own: OWN });

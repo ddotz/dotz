@@ -9,7 +9,11 @@
 import { endpointUrl, getPath, parseJson, requestInit, type SiteSpec } from "./spec.ts";
 import { UA, type Ctx } from "./config.ts";
 
-export type LoginState = { kind: "ok"; body: unknown } | { kind: "loggedout"; why: string } | { kind: "error"; msg: string };
+export type LoginState =
+	| { kind: "ok"; body: unknown }
+	| { kind: "loggedout"; why: string }
+	| { kind: "rate_limited"; msg: string; retryAfterMs?: number }
+	| { kind: "error"; msg: string };
 
 export function headers(spec: SiteSpec, cookie: string, extra: Record<string, string> = {}): Record<string, string> {
 	return { Cookie: cookie, "User-Agent": UA, ...(spec.headers ?? {}), ...extra };
@@ -20,6 +24,8 @@ export function headers(spec: SiteSpec, cookie: string, extra: Record<string, st
 export function classifyList(spec: SiteSpec, status: number, body: string): LoginState {
 	if (status >= 300 && status < 400) return { kind: "loggedout", why: `redirect ${status}` };
 	if (status === 401 || status === 403) return { kind: "loggedout", why: `status ${status}` };
+	if (status === 429) return { kind: "rate_limited", msg: "status 429" };
+	if (status >= 500) return { kind: "error", msg: `status ${status}` };
 	try {
 		const json = parseJson(body);
 		if (Array.isArray(getPath(json, spec.list.listPath))) return { kind: "ok", body: json };
@@ -39,17 +45,42 @@ export function listRequest(spec: SiteSpec, cookie: string, extra: Record<string
 	return { url: endpointUrl(spec.origin, spec.list, tokens), init: { method, headers: h, ...(body !== undefined ? { body } : {}), redirect: "manual", signal: AbortSignal.timeout(30_000) } };
 }
 
+function retryAfterFrom(header: string | null, nowMs: number): number | undefined {
+	if (!header) return undefined;
+	const s = header.trim();
+	if (/^\d+(?:\.\d+)?$/.test(s)) return Math.round(Number(s) * 1000);
+	const at = Date.parse(s);
+	return Number.isFinite(at) ? Math.max(0, at - nowMs) : undefined;
+}
+
+const MAX_GET_RETRIES = 2;
+async function fetchGetWithRetry(ctx: Ctx, url: string, init: RequestInit): Promise<Response> {
+	const canRetry = (init.method ?? "GET").toUpperCase() === "GET";
+	for (let attempt = 0; ; attempt++) {
+		const r = await ctx.fetch(url, init);
+		if (!canRetry || (r.status !== 429 && r.status !== 503) || attempt >= MAX_GET_RETRIES) return r;
+		const retryAfterMs = retryAfterFrom(r.headers.get("retry-after"), ctx.now());
+		const base = retryAfterMs ?? 1_000 * 2 ** attempt;
+		await ctx.sleep(base + Math.floor(Math.random() * 500));
+	}
+}
+
 export async function fetchList(ctx: Ctx, spec: SiteSpec, cookie: string): Promise<LoginState> {
 	const { url, init } = listRequest(spec, cookie);
 	try {
-		const r = await ctx.fetch(url, init);
-		return classifyList(spec, r.status, await r.text());
+		const r = await fetchGetWithRetry(ctx, url, init);
+		const c = classifyList(spec, r.status, await r.text());
+		if (c.kind === "rate_limited") {
+			const retryAfterMs = retryAfterFrom(r.headers.get("retry-after"), ctx.now());
+			return retryAfterMs === undefined ? c : { ...c, retryAfterMs };
+		}
+		return c;
 	} catch (e) {
 		return { kind: "error", msg: String(e).slice(0, 200) };
 	}
 }
 
-export type KeepaliveResult = { status: "ok" | "notmodified" | "loggedout" | "error"; etag?: string; lastModified?: string; body?: unknown; note: string };
+export type KeepaliveResult = { status: "ok" | "notmodified" | "loggedout" | "rate_limited" | "error"; etag?: string; lastModified?: string; body?: unknown; retryAfterMs?: number; note: string };
 
 // A cheap conditional request against the list endpoint. 304 Not Modified is the best outcome (session extended, nothing
 // transferred or parsed). A validator (ETag / Last-Modified) from the previous call is sent back so the server can answer
@@ -60,13 +91,17 @@ export async function keepalive(ctx: Ctx, spec: SiteSpec, cookie: string, prev: 
 	if (prev.lastModified) cond["If-Modified-Since"] = prev.lastModified;
 	const { url, init } = listRequest(spec, cookie, cond);
 	try {
-		const r = await ctx.fetch(url, init);
+		const r = await fetchGetWithRetry(ctx, url, init);
 		const etag = r.headers.get("etag") ?? undefined;
 		const lastModified = r.headers.get("last-modified") ?? undefined;
 		if (r.status === 304) return { status: "notmodified", etag: etag ?? prev.etag, lastModified: lastModified ?? prev.lastModified, note: "304 not modified" };
 		const c = classifyList(spec, r.status, await r.text());
 		if (c.kind === "ok") return { status: "ok", etag, lastModified, body: c.body, note: "200 ok" };
 		if (c.kind === "loggedout") return { status: "loggedout", note: c.why };
+		if (c.kind === "rate_limited") {
+			const retryAfterMs = retryAfterFrom(r.headers.get("retry-after"), ctx.now());
+			return { status: "rate_limited", ...(retryAfterMs === undefined ? {} : { retryAfterMs }), note: c.msg };
+		}
 		return { status: "error", note: c.msg };
 	} catch (e) {
 		return { status: "error", note: String(e).slice(0, 200) };

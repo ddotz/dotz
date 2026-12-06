@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { MailSearch } from "../../../hub/comments/mail-match.ts";
 import { log } from "../../../hub/config.ts";
 import { movedOn } from "../../../hub/mail-reconcile.ts";
-import { ownAddresses } from "../../../hub/mail-state.ts";
+import { addressKey, ownAddresses, subjectKey } from "../../../hub/mail-state.ts";
 import { msg } from "../../../hub/i18n.ts";
 import { type AppRaw, readAppsFile } from "../../../hub/integrations.ts";
 import { addressesOf } from "../../../hub/reply-draft.ts";
@@ -17,7 +17,7 @@ import { parseThread } from "../../../hub/zele.ts";
 import { dataDir } from "./settings.ts";
 import { recipientList } from "./recipients.ts";
 import { stagedFiles } from "./staged.ts";
-import { patchDraft, type DraftRec } from "./store.ts";
+import { answerDraftById, patchDraft, type DraftRec } from "./store.ts";
 import { realRunner, type Runner, type RunResult } from "./tone.ts";
 
 /** Where a send left the mail: it went out, it surely did not, or it may have (design 1.5). */
@@ -32,22 +32,23 @@ const MANUAL = "이 메일은 여기서 보낼 수 없어서 직접 보내야 �
 // zele refuses a reply unless `zele mail read <id>` ran first and showed the latest message of the thread; --to overrides the recipients
 // (one address or a comma list) and --cc adds 참조.
 // `--account` is always passed when the mail's account is known: with two zele accounts every command without it ends in "Multiple accounts matched".
-const accountArgv = (account?: string): string[] => (account ? ["--account", account] : []);
-export const readArgv = (mailId: string, account?: string): string[] => ["zele", "mail", "read", mailId, ...accountArgv(account)];
+const valueArgv = (flag: string, value: string): string[] => (value.startsWith("-") ? [`${flag}=${value}`] : [flag, value]);
+const accountArgv = (account?: string): string[] => (account ? valueArgv("--account", account) : []);
+const mailIdArgv = (mailId: string): string[] => (mailId.startsWith("-") ? ["--", mailId] : [mailId]);
+export const readArgv = (mailId: string, account?: string): string[] => ["zele", "mail", "read", ...mailIdArgv(mailId), ...accountArgv(account)];
 // zele takes `--to` / `--cc` as bare addresses split on commas: "Kim <kim@x>" would be written as the address itself (and a name with a comma split in two,
 // which ends in "API call failed: Error: Invalid"). A value that is already a bare address or a list of them, or has no address at all, goes as it is.
 const bareList = (list: string): string => (list.split(",").every(p => /^[^\s<>"]+$/.test(p.trim())) ? list : addressesOf(list).join(", ") || list);
-const ccArgv = (cc: readonly string[]): string[] => (cc.length ? ["--cc", bareList(cc.join(", "))] : []);
-// why(vendor): goke@6.17.0 (zele's argument parser) reads `--body -x` as a flag with no value; `--body=-x` passes the value.
-const valueArgv = (flag: string, value: string): string[] => (value.startsWith("-") ? [`${flag}=${value}`] : [flag, value]);
+const ccArgv = (cc: readonly string[]): string[] => (cc.length ? valueArgv("--cc", bareList(cc.join(", "))) : []);
+const attachArgv = (files: readonly string[]): string[] => files.flatMap(f => valueArgv("--attach", f));
 // A new mail (hub/mail-cli.ts compose): no mail to answer, so no `mail read` first.
-export const sendArgv = (to: string, subject: string, body: string, files: string[] = [], cc: string[] = [], account?: string): string[] => ["zele", "mail", "send", ...accountArgv(account), "--to", bareList(to), ...valueArgv("--subject", subject), ...ccArgv(cc), ...valueArgv("--body", body), ...files.flatMap(f => ["--attach", f])];
-export const replyArgv = (mailId: string, to: string, body: string, files: string[] = [], cc: string[] = [], account?: string): string[] => ["zele", "mail", "reply", mailId, ...accountArgv(account), "--to", bareList(to), ...ccArgv(cc), ...valueArgv("--body", body), ...files.flatMap(f => ["--attach", f])];
+export const sendArgv = (to: string, subject: string, body: string, files: string[] = [], cc: string[] = [], account?: string): string[] => ["zele", "mail", "send", ...accountArgv(account), ...valueArgv("--to", bareList(to)), ...valueArgv("--subject", subject), ...ccArgv(cc), ...valueArgv("--body", body), ...attachArgv(files)];
+export const replyArgv = (mailId: string, to: string, body: string, files: string[] = [], cc: string[] = [], account?: string): string[] => ["zele", "mail", "reply", ...mailIdArgv(mailId), ...accountArgv(account), ...valueArgv("--to", bareList(to)), ...ccArgv(cc), ...valueArgv("--body", body), ...attachArgv(files)];
 
 // The zele account a mail belongs to: the one the draft recorded, else the one the stored mail came to (mail-conversations.json, read as plain
 // data so the CLI process needs no gateway), else the account of the app instance (custom/apps.json filter.account). A new mail takes the account
 // of the mail it follows. Never guessed: settleAccount goes on from here with what zele itself can tell.
-type StoredMail = { key?: string; source?: string; account?: string; to?: string };
+type StoredMail = { key?: string; source?: string; account?: string; to?: string; cc?: string; subject?: string; at?: string; dir?: string; id?: string; card?: unknown; reply?: string };
 // undefined: the file is there but unreadable, so it can say nothing either way.
 function storedMails(): StoredMail[] | undefined {
 	try {
@@ -62,6 +63,7 @@ function storedMails(): StoredMail[] | undefined {
 }
 const storedMail = (ref: string): StoredMail | undefined => storedMails()?.find(r => r.key === ref);
 export const mailAccountOf = (ref: string): string | undefined => storedMail(ref)?.account || undefined;
+export const mailReplyState = (ref: string): string | undefined => storedMail(ref)?.reply;
 // A draft's `app` is its tone profile (`mail`), so a category mail (source orders = instance mail-orders) finds its instance by the source. `zele` is the
 // whole mailbox, not a category: an instance with that source says nothing about which account one mail came to.
 export function appAccountOf(app: string, source?: string): string | undefined {
@@ -92,8 +94,9 @@ export const zeleAccountOf = (rec: AccountRec): string | undefined => rec.accoun
 
 // The one logged-in account the stored mail was addressed to: all an older stored mail, with no account of its own, can tell.
 function addressedLogin(rec: Pick<DraftRec, "ref">, logins: string[]): string | undefined {
-	const to = storedMail(rec.ref)?.to?.toLowerCase() ?? "";
-	const hits = logins.filter(a => to.includes(a.toLowerCase()));
+	const toKeys = new Set(addressesOf(storedMail(rec.ref)?.to).map(a => addressKey(a)));
+	if (!toKeys.size) return undefined;
+	const hits = logins.filter(a => toKeys.has(addressKey(a)));
 	return hits.length === 1 ? hits[0] : undefined;
 }
 
@@ -211,6 +214,7 @@ const CUT = /ECONNRESET|ETIMEDOUT|socket hang up|fetch failed|timed? ?out/i;
 const STALE = /newer message|latest message|new messages? (?:in|on) (?:the|this) thread|read (?:it|the thread) first/i;
 const BAD_RECIPIENT = /recipient|invalid (?:to|address|email)|address.{0,20}invalid/i;
 const REFUSED = /\b4\d\d\b|\bInvalid\b|Bad Request|Forbidden|not allowed|rejected|\b552\b|too (?:large|big)|size (?:exceeds|limit)/i;
+const PLUGIN_REJECTED = /\bInvalid threadId\b|API call failed:\s*Error:\s*Invalid\b|Invalid id value/i;
 function zeleVerdict(said: string): Verdict {
 	const raw = spoken(said);
 	if (LOGIN_LOST.test(raw)) return { sent: "no", code: "login_expired" };
@@ -260,8 +264,138 @@ export async function threadMoved(rec: DraftRec, run: Runner, account?: string):
 	const moved = movedOn(thread, ownAddresses([...(account ? [account] : []), ...(await zeleLogins(run))]), rec.created);
 	return moved ? { moved } : {};
 }
-export async function sendWith(rec: DraftRec, run: Runner): Promise<SendOutcome> {
+export type WebmailSentItem = { id: string; to?: string; subject: string; time: string };
+export type WebmailSentReader = (site: string) => Promise<WebmailSentItem[]>;
+export type DuplicateCheckOpts = { run?: Runner; account?: string; skipLocal?: boolean; skipChannel?: boolean; webmailSent?: WebmailSentReader };
+
+const AGO_UNIT = { m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
+const AGO_AGE = /^(?:(just now)|(\d{1,3})([mhd]) ago)$/i;
+function mailTimeAfter(raw: unknown, sinceMs: number, cutoff: number): number | undefined {
+	if (typeof raw !== "string" && typeof raw !== "number") return undefined;
+	const t = String(raw).trim();
+	if (!t) return undefined;
+	if (/^\d{10}$/.test(t)) return Number(t) * 1000 >= cutoff ? Number(t) * 1000 : undefined;
+	if (/^\d{13}$/.test(t)) return Number(t) >= cutoff ? Number(t) : undefined;
+	const ago = AGO_AGE.exec(t);
+	if (ago) {
+		const ms = ago[1] ? Date.now() : Date.now() - Number(ago[2]) * AGO_UNIT[ago[3]!.toLowerCase() as keyof typeof AGO_UNIT];
+		return ms >= sinceMs - 60_000 ? ms : undefined;
+	}
+	const parsed = Date.parse(t);
+	return Number.isFinite(parsed) && parsed >= cutoff ? parsed : undefined;
+}
+function loadWebmailSentSpec(site: string): { hasSent: boolean; hasTo: boolean } {
+	try {
+		const spec = JSON.parse(readFileSync(join(dataDir(), "custom", "webmail", site, "spec.json"), "utf8")) as { sent?: { fields?: { to?: string } } };
+		return { hasSent: Boolean(spec?.sent), hasTo: Boolean(spec?.sent?.fields?.to) };
+	} catch {
+		// Missing or unreadable site spec means no configured sent folder.
+		return { hasSent: false, hasTo: false };
+	}
+}
+/** Reads page 1 of a webmail site's sent folder (1 HTTP GET only, never paginates). */
+export async function readWebmailSentPage1(site: string): Promise<WebmailSentItem[]> {
+	const [{ loadSpec, liveCtx }, { sentList }, { cookieHeaderFromAside }] = await Promise.all([
+		import("../../webmail-no-api/lib/config.ts"),
+		import("../../webmail-no-api/lib/adapter.ts"),
+		import("../../webmail-no-api/lib/cookies.ts"),
+	]);
+	const spec = loadSpec(site);
+	if (!spec?.sent) return [];
+	const s = spec.sent;
+	const page1Spec = {
+		...spec,
+		sent: {
+			...s,
+			path: s.path.replaceAll("{page}", "1"),
+			...(s.params ? { params: Object.fromEntries(Object.entries(s.params).map(([k, v]) => [k, v.replaceAll("{page}", "1")])) } : {}),
+			...(s.body ? { body: s.body.replaceAll("{page}", "1") } : {}),
+		},
+	};
+	return await sentList(liveCtx(cookieHeaderFromAside), page1Spec, 15);
+}
+function parseZeleSearch(stdout: string): { id?: string; subject?: string; date?: string }[] {
+	try {
+		const parsed = Bun.YAML.parse(stdout.normalize("NFC")) as { items?: unknown } | unknown[] | null;
+		const items = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" && Array.isArray(parsed.items) ? parsed.items : [];
+		return items.filter((x): x is { id?: string; subject?: string; date?: string } => typeof x === "object" && x !== null);
+	} catch {
+		// Fake/empty runner output or unparseable YAML yields no hits.
+		return [];
+	}
+}
+/** Checks local mail history and (when live/mocked) channel sent folder before sending compose or webmail drafts; returns `{ at }` if already sent outside dotz. */
+export async function checkExternalDuplicate(rec: Pick<DraftRec, "id" | "kind" | "source" | "compose" | "mailId" | "ref" | "account" | "app" | "origin" | "to" | "cc" | "subject" | "created" | "item">, opts: DuplicateCheckOpts = {}): Promise<{ at?: string } | undefined> {
+	const site = webmailSite(rec.source);
+	if (rec.kind !== "mail" || (!rec.compose && !site)) return undefined;
+	const createdMs = Date.parse(rec.created);
+	if (!Number.isFinite(createdMs)) return undefined;
+	const cutoff = Math.floor(createdMs / 1000) * 1000;
+	const fallbackTo = !rec.compose ? (storedMail(rec.ref) as { from?: string } | undefined)?.from ?? rec.item?.from ?? "" : "";
+	const recAddrs = new Set([...addressesOf(rec.to?.trim() ? rec.to : fallbackTo), ...(rec.cc ?? []).flatMap(addressesOf)].map(a => addressKey(a)).filter(Boolean));
+	if (!recAddrs.size) return undefined;
+	const rawSubj = rec.subject ?? (!rec.compose ? storedMail(rec.ref)?.subject ?? rec.item?.subject : undefined) ?? "";
+	const subKey = subjectKey(rawSubj);
+	const wantSubj = subKey && subKey !== "(제목 없음)" ? subKey : "";
+
+	if (!opts.skipLocal) {
+		for (const r of storedMails() ?? []) {
+			if (r.dir !== "out" || (r.id?.startsWith("compose-") && !r.card)) continue;
+			const rAt = Date.parse(r.at ?? "");
+			if (!Number.isFinite(rAt) || rAt < cutoff) continue;
+			const rAddrs = [...addressesOf(r.to ?? ""), ...addressesOf(r.cc ?? "")].map(addressKey).filter(Boolean);
+			if (!rAddrs.some(a => recAddrs.has(a))) continue;
+			const keyHit = !rec.compose && (r.key === rec.ref || r.id === rec.mailId);
+			const subjHit = Boolean(wantSubj) && subjectKey(r.subject ?? "") === wantSubj;
+			if (keyHit || subjHit) return { at: r.at };
+		}
+	}
+
+	if (opts.skipChannel) return undefined;
+	if (rec.compose && rec.source === "zele" && opts.run && wantSubj) {
+		const addr = [...recAddrs][0]!;
+		const after = new Date(createdMs - 86_400_000).toISOString().slice(0, 10).replaceAll("-", "/");
+		const res = await opts.run(["zele", "mail", "search", `in:sent to:${addr} after:${after}`, "--limit", "15", ...accountArgv(opts.account ?? zeleAccountOf(rec))]).catch(e => { log(`reply draft: pre-send sent search failed: ${(e as Error).message}`); return undefined; });
+		if (res?.code === 0 && res.stdout.trim()) {
+			for (const m of parseZeleSearch(res.stdout)) {
+				const ts = mailTimeAfter(m.date, createdMs, cutoff);
+				if (ts !== undefined && subjectKey(String(m.subject ?? "")) === wantSubj) return { at: new Date(ts).toISOString() };
+			}
+		}
+	}
+	if (site) {
+		const specInfo = loadWebmailSentSpec(site);
+		if (specInfo.hasSent && (opts.webmailSent || opts.run === realRunner)) {
+			try {
+				const sent = await (opts.webmailSent ?? readWebmailSentPage1)(site);
+				for (const m of sent) {
+					const ts = mailTimeAfter(m.time, createdMs, cutoff);
+					if (ts === undefined) continue;
+					const mAddrs = m.to ? addressesOf(m.to).map(addressKey).filter(Boolean) : [];
+					if (m.to?.trim() || specInfo.hasTo) {
+						if (!mAddrs.some(a => recAddrs.has(a))) continue;
+					}
+					if ((wantSubj && subjectKey(m.subject) === wantSubj) || (!rec.compose && !wantSubj && mAddrs.some(a => recAddrs.has(a)))) {
+						return { at: new Date(ts).toISOString() };
+					}
+				}
+			} catch (e) {
+				log(`reply draft: pre-send webmail sent check failed for ${site}: ${(e as Error).message}`);
+			}
+		}
+	}
+	return undefined;
+}
+
+export async function sendWith(rec: DraftRec, run: Runner, opts?: { precheckedLocal?: boolean; webmailSent?: WebmailSentReader }): Promise<SendOutcome> {
 	if (rec.kind !== "mail") return fail(MANUAL, "manual_only");
+	if (!opts?.precheckedLocal) {
+		const localDup = await checkExternalDuplicate(rec, { skipChannel: true });
+		if (localDup) {
+			answerDraftById(rec.id, { at: localDup.at, how: "external" });
+			return fail("이미 외부에서 보낸 메일이에요", "stale");
+		}
+	}
 	const files = stagedFiles(rec.id), cc = rec.cc ?? [];
 	if (rec.source !== "zele" && !webmailSite(rec.source) && !pluginsLoaded()) await loadPlugins(dataDir());
 	if (files.length && !canAttach(rec.source)) return fail("이 메일은 첨부파일을 보낼 수 없어서 보내지 않았어요. 첨부를 빼거나 직접 보내야 해요", "cannot_attach");
@@ -275,6 +409,11 @@ export async function sendWith(rec: DraftRec, run: Runner): Promise<SendOutcome>
 	if (settled.found && account) {
 		patchDraft(rec.id, { account });
 		return fail(`보내는 메일 계정을 ${account}(으)로 정했어요. 카드에서 계정을 확인하고 다시 보내 주세요`, "changed");
+	}
+	const channelDup = await checkExternalDuplicate(rec, { run, account, skipLocal: true, webmailSent: opts?.webmailSent });
+	if (channelDup) {
+		answerDraftById(rec.id, { at: channelDup.at, how: "external" });
+		return fail("이미 외부에서 보낸 메일이에요", "stale");
 	}
 	if (rec.compose && rec.source === "zele") {
 		const vanished = vanishedFile(files);
@@ -308,7 +447,11 @@ export async function sendWith(rec: DraftRec, run: Runner): Promise<SendOutcome>
 		// A plugin often words its failure around its tool's stderr ("보내지 못했어요: (node:8498) ExperimentalWarning: ..."): the owner reads it without the warnings.
 		const message = withoutRuntimeWarnings(sent.message).trim();
 		if (message !== sent.message.trim()) log(`reply draft: plugin send failed: ${sent.message}`);
-		return sent.sent === "no" ? { ...sent, message, sent: "no", code: "rejected", vars: { said: maskSecrets(message).text.slice(0, 300) } } : { ...sent, message, sent: "maybe", code: "unknown" };
+		if (sent.sent === "no") return { ...sent, message, sent: "no", code: "rejected", vars: { said: maskSecrets(message).text.slice(0, 300) } };
+		if (sent.sent === "maybe") return { ...sent, message, sent: "maybe", code: "unknown" };
+		const said = spoken(message);
+		if (PLUGIN_REJECTED.test(said)) return { ...sent, message, sent: "no", code: "rejected", vars: { said: maskSecrets(message).text.slice(0, 300) } };
+		return { ...sent, message, sent: "maybe", code: "unknown" };
 	}
 	const saved = await run(["bun", WEBMAIL_MAIL, site, "draft", "--", rec.to, rec.subject ?? "", rec.body]);
 	const id = /초안 저장:\s*(\S+)/.exec(saved.stdout)?.[1];

@@ -87,6 +87,28 @@ test("a KakaoTalk draft is handled when his own message ended the wait; an unwat
 	expect(await draftHandled("unknown", facts({}))).toBe(false);
 });
 
+test("kakaoDraftHandled keeps unanswered own/intent drafts open, checks fresh waiting, and closes when hasOwnMessageAfter confirms external fromMe", async () => {
+	const freshFlags: boolean[] = [];
+	let ownAnswered = false;
+	const baseFacts = (extra: { own?: true; intent?: string } = {}): Omit<KakaoFacts, "idShape" | "intact"> => ({
+		drafts: async () => [{ code: "KOWN1", chatId: "r1", status: "pending", created: "2026-10-01T00:00:00.000Z", basisLogId: "10", ...extra }],
+		waiting: async (_chatId, opts) => {
+			freshFlags.push(opts?.fresh === true);
+			return false;
+		},
+		hasOwnMessageAfter: async () => ownAnswered,
+	});
+
+	expect(await kakaoDraftHandled("KOWN1", baseFacts({ own: true }))).toBe(false);
+	expect(await kakaoDraftHandled("KOWN1", baseFacts({ intent: "먼저 보내기" }))).toBe(false);
+	expect(await kakaoDraftHandled("KOWN1", baseFacts({}))).toBe(true);
+	expect(freshFlags).toEqual([true]);
+
+	ownAnswered = true;
+	expect(await kakaoDraftHandled("KOWN1", baseFacts({ own: true }))).toBe(true);
+	expect(await kakaoDraftHandled("KOWN1", baseFacts({ intent: "먼저 보내기" }))).toBe(true);
+});
+
 const ask = (to: string, ref: string, who: string) => `[ask] 답장 초안을 만들었어요\n${draftApprovalBlock({ to: who, toLabel: "받는이", subject: "Re: 샘플", body: "샘플 답장입니다", ref, question: "이 답장 보낼까요?" })}`;
 const post = (to: string, ref: string, who: string) => emit("outbox", { ts: new Date().toISOString(), kind: "out", source: "orchestrator", target: to, text: ask(to, ref, who) });
 const open = () => listNotices(100).items.filter(i => i.decision?.state === "open" && i.decision.draft);

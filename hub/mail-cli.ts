@@ -12,18 +12,18 @@
 // Attachments go out through the reply path's sender (zele `--attach`); a mail source that cannot send a new mail is refused at compose time.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
-import { dirname as posixDirname } from "node:path/posix";
 import { withoutKindWords } from "./attach-check.ts";
 import { addressesOf } from "./reply-draft.ts";
 import { readAppsFile } from "./integrations.ts";
+import { ownAddressesFor } from "./mail-state.ts";
 import { replyDraft, sourceOf } from "./mail-manual.ts";
 import { type HubLike, notifyGateway, reportSendFailed } from "./followup.ts";
 import { commentAsk } from "./comments/ask.ts";
 import { attachMail, linkedComment, mailPartOf } from "./comments/linked.ts";
 import { commentsDir, createStore } from "./comments/store.ts";
 import { accountHold, askText, attachFolders, boxOfOutgoing, checkDraft, draftAttachIssues, judgeOf, learningSettled, ownerWarning, realFlowDeps, realRunner, sendAccountOf, sendDraft, settleDraft, type FlowDeps } from "../features/reply-drafts/lib/flow.ts";
-import { canAttach, zeleLogins } from "../features/reply-drafts/lib/senders.ts";
-import { listLibraries, rankLibrary, LIBRARY_PICK_MAX, MIN_SCORE } from "../features/reply-drafts/lib/library.ts";
+import { appAccountOf, canAttach, zeleLogins } from "../features/reply-drafts/lib/senders.ts";
+import { AUTO_ATTACH_ERR, isWithheld, LIBRARY_PICK_MAX, listLibraries, MIN_SCORE, NARROW_MISS_NOTE, narrowMatched, narrowRuleOf, rankLibrary } from "../features/reply-drafts/lib/library.ts";
 import { cloudFile, cloudPlaceholder, retryWanted, STAGED_MAX, stageFiles, type Want } from "../features/reply-drafts/lib/staged.ts";
 import { dataDir } from "../features/reply-drafts/lib/settings.ts";
 import { addDraft, getDraft, newId, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
@@ -73,7 +73,7 @@ export async function matchComposeFiles(i: { app: string; fromLibrary: string; r
 	if (!roots.length) return { ok: false, error: `${i.app}에 첨부 파일 폴더가 정해져 있지 않아요 (설정 > 첨부 파일 폴더)` };
 	const rules = autoAttach();
 	const notes: string[] = [];
-	if (rules.error) notes.push(`확인: auto-attach.json을 쓸 수 없어 첨부는 비워 뒀어요 - ${rules.error}`);
+	if (rules.error) notes.push(AUTO_ATTACH_ERR(rules.error));
 	const allFiles = rules.error ? [] : listLibraries(roots);
 	const cleaned = withoutKindWords(i.fromLibrary);
 	const fullScore = cleaned === i.fromLibrary ? undefined : new Map(rankLibrary(allFiles, { subject: i.fromLibrary, text: i.fromLibrary }).map(r => [r.file.path, r.score]));
@@ -81,23 +81,18 @@ export async function matchComposeFiles(i: { app: string; fromLibrary: string; r
 	const ranked = rules.error
 		? []
 		: rankLibrary(allFiles, { subject: cleaned, text: cleaned })
-			.filter(r => r.score > 0 && !rules.withhold.some(re => re.test(r.file.rel.normalize("NFC"))))
+			.filter(r => r.score > 0 && !isWithheld(r.file.rel, rules))
 			.map(r => ({ ...r, full: fullScore?.get(r.file.path) ?? r.score }))
 			.sort((a, b) => b.score - a.score || b.full - a.full || a.file.rel.localeCompare(b.file.rel));
 	// Only the best-scoring files, and only when the best is a real match: three different songs on one mail were never asked for.
 	const top = ranked[0]?.score ?? 0;
 	const topFull = ranked[0]?.full ?? 0;
 	let found = top >= MIN_SCORE ? ranked.filter(r => r.score === top && r.full === topFull).slice(0, LIBRARY_PICK_MAX) : [];
-	const request = i.request?.normalize("NFC").toLowerCase();
-	const narrow = request === undefined ? undefined : rules.narrow?.when.some(w => request.includes(w)) ? rules.narrow : undefined;
+	const narrow = narrowRuleOf(i.request, rules);
 	if (narrow) {
 		// Only the files of the one work he names; a weak match or files of several works is a guess, so nothing is attached.
-		const only = ranked.filter(r => narrow.only.test(r.file.rel.normalize("NFC")));
-		const onlyTop = only[0]?.score ?? 0;
-		const onlyFull = only[0]?.full ?? 0;
-		const best = only.filter(r => r.score === onlyTop && r.full === onlyFull);
-		found = onlyTop >= NARROW_MIN_SCORE && new Set(best.map(r => posixDirname(r.file.rel))).size === 1 ? best.slice(0, LIBRARY_PICK_MAX) : [];
-		if (!found.length) notes.push(narrow.note ?? "확인 필요: 이 요청에 맞는 파일을 확실히 찾지 못했어요. 첨부는 비워 뒀어요");
+		found = narrowMatched(ranked, narrow, NARROW_MIN_SCORE, LIBRARY_PICK_MAX);
+		if (!found.length) notes.push(narrow.note ?? NARROW_MISS_NOTE);
 	}
 	const files = found.map(r => ({ name: basename(r.file.path), path: r.file.path }));
 	const libraryMiss = !files.length && !rules.error ? true : undefined;
@@ -111,7 +106,8 @@ export async function composeMail(i: ComposeInput, deps: MailCliDeps = {}): Prom
 	const { app, subject, body, to, origin } = i;
 	const via = sourceOf(app);
 	if ("error" in via) return fail(via.error);
-	if (i.account && (via.source !== "zele" || !(await zeleLogins(deps.run ?? realRunner)).includes(i.account))) return fail(`이 앱으로 보낼 수 있는 메일 계정이 아니에요: ${i.account}`);
+	const logins = via.source === "zele" && (deps.run || i.account) ? await zeleLogins(deps.run ?? realRunner) : [];
+	if (i.account && (via.source !== "zele" || !logins.includes(i.account))) return fail(`이 앱으로 보낼 수 있는 메일 계정이 아니에요: ${i.account}`);
 	if ((i.attach?.length || i.fromLibrary) && !canAttach(via.source)) return fail("이 메일은 파일을 붙여 보낼 수 없어요");
 	const paths: string[] = [];
 	for (const given of i.attach ?? []) {
@@ -133,7 +129,9 @@ export async function composeMail(i: ComposeInput, deps: MailCliDeps = {}): Prom
 	}
 	if (paths.length > STAGED_MAX) return fail(`첨부파일은 ${STAGED_MAX}개까지 붙일 수 있어요`);
 
-	const item = { kind: "mail" as const, app, from: to.join(", "), text: body, ...(w?.instruction ? { instruction: w.instruction } : {}), ...(w?.configured ? { configured: w.configured } : {}), ...(w?.postTitle ? { context: w.postTitle } : {}) };
+	const appAcct = appAccountOf(app, via.source);
+	const self = [...new Set([...ownAddressesFor(via.source), ...(i.account ? [i.account] : []), ...(appAcct ? [appAcct] : []), ...logins])].filter(Boolean);
+	const item = { kind: "mail" as const, app, from: to.join(", "), ...(self.length ? { self } : {}), text: body, ...(w?.instruction ? { instruction: w.instruction } : {}), ...(w?.configured ? { configured: w.configured } : {}), ...(w?.postTitle ? { context: w.postTitle } : {}) };
 	const draft = { to: to.join(", "), subject, body };
 
 	const id = newId();

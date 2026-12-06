@@ -44,7 +44,8 @@ export type DraftRec = {
 	to: string; // the 받는 사람, one address or a comma list (features/reply-drafts/lib/recipients.ts recipientText)
 	cc?: string[]; // 참조 addresses; absent = none
 	mode?: "reply" | "all"; // 답장 | 전체 답장 of the card: which answer the recipients came from (absent on older records and on a chat or comment draft)
-	ownerRecipients?: true; // the owner set the 받는 사람·참조 himself on the card: any address he added is sent, not only the original's people
+	ownerRecipients?: true; // the owner set the 받는 사람 himself on the card: any address he added is sent, not only the original's people
+	ownerCc?: true; // the owner set an off-thread 참조 address himself on the card: lets his typed cc pass lint without waiving 받는 사람 checks
 	rule?: { id: string; name: string; app?: string }; // the 자동 초안 규칙 that drafted it (lib/rules.ts): its name is the card's badge; `app` the mail app instance holding it (none for a mailbox's own rule), where a lesson of that request kind is kept
 	subject?: string;
 	body: string;
@@ -60,6 +61,8 @@ export type DraftRec = {
 	/** What hub/after-sent.ts already did for this sent draft, besides its status and the reply mark (those are their own marks): each step once, whichever path got there first. */
 	after?: AfterStage[];
 	closedAt?: string;
+	/** How an answered draft was closed outside dotz ("external" = sent from owner's own client, "new-mail" = answered by a separate new mail). */
+	closedHow?: "external" | "new-mail";
 	changes: string[];
 	questions: string[];
 	/** Stored by checkDraft before the card; the card and the send read it. */
@@ -81,7 +84,7 @@ export const DRAFT_ID = new RegExp(`^R[${ALPHABET}]{6}$`);
 
 // The parsed file is kept while its identity (path, inode, mtime, size) is the same: every write is an atomic rename, so a write by the CLI in another
 // process changes the inode. Every public read hands out a copy of what it returns; `read()` (the write paths) works on a copy too.
-let cached: { id: string; file: File; heads?: readonly DraftHead[] } | undefined;
+let cached: { id: string; file: File; heads?: readonly DraftHead[]; views?: readonly DraftRec[] } | undefined;
 
 /** drafts.json exists but could not be read (EACCES, EMFILE, ...): no reader may take it for an empty store and no writer may write over it. */
 export class DraftStoreUnreadable extends Error {}
@@ -196,6 +199,12 @@ export function draftHeads(): readonly DraftHead[] {
 	if (cached?.file !== file) return file.drafts.map(({ id, ref, status, created }) => ({ id, ref, status, created }));
 	return (cached.heads ??= file.drafts.map(({ id, ref, status, created }) => ({ id, ref, status, created })));
 }
+/** Read-only view of all stored drafts built once per version of the file without cloning. Do not mutate returned objects. */
+export function draftViews(): readonly DraftRec[] {
+	const file = parsed();
+	if (cached?.file !== file) return file.drafts;
+	return (cached.views ??= file.drafts);
+}
 export const getDraft = (id: string): DraftRec | undefined => {
 	const d = parsed().drafts.find(x => x.id === id);
 	return d && structuredClone(d);
@@ -240,7 +249,7 @@ export function addRevision(rec: DraftRec, id: string): RevisionConflict | undef
 	});
 }
 
-export function patchDraft(id: string, patch: Partial<Pick<DraftRec, "to" | "cc" | "mode" | "ownerRecipients" | "item" | "questions" | "body" | "wantFiles" | "editedFrom" | "subject" | "subjectEdited" | "account" | "check">>): void {
+export function patchDraft(id: string, patch: Partial<Pick<DraftRec, "to" | "cc" | "mode" | "ownerRecipients" | "ownerCc" | "item" | "questions" | "body" | "wantFiles" | "editedFrom" | "subject" | "subjectEdited" | "account" | "check">>): void {
 	locked(() => {
 		const f = read();
 		write({ ...f, drafts: f.drafts.map(d => (d.id === id ? { ...d, ...patch } : d)) });
@@ -274,12 +283,29 @@ export function restoreDraftsOf(refs: ReadonlySet<string>): string[] {
 }
 
 // The mail was answered outside dotz: its waiting drafts (pending or held) are closed as answered. Returns their ids.
-export function answerDrafts(ref: string): string[] {
+export function answerDrafts(ref: string, opts?: { at?: string; how?: "external" | "new-mail" }): string[] {
 	return locked(() => {
 		const f = read();
 		const hit = f.drafts.filter(d => waiting(d, ref));
-		if (hit.length) write({ ...f, drafts: f.drafts.map(d => (hit.includes(d) ? { ...d, status: "answered" as const } : d)) });
+		if (hit.length) {
+			const at = opts?.at?.trim() ? opts.at : new Date(Date.now()).toISOString();
+			const how = opts?.how ?? "external";
+			write({ ...f, drafts: f.drafts.map(d => (hit.includes(d) ? { ...d, status: "answered" as const, closedAt: at, closedHow: how } : d)) });
+		}
 		return hit.map(d => d.id);
+	});
+}
+
+/** Closes one waiting (pending or held) draft by id as externally answered; returns true when it changed. */
+export function answerDraftById(id: string, opts?: { at?: string; how?: "external" | "new-mail" }): boolean {
+	return locked(() => {
+		const f = read();
+		const hit = f.drafts.find(d => d.id === id && (d.status === "pending" || d.status === "held"));
+		if (!hit) return false;
+		const at = opts?.at?.trim() ? opts.at : new Date(Date.now()).toISOString();
+		const how = opts?.how ?? "external";
+		write({ ...f, drafts: f.drafts.map(d => (d === hit ? { ...d, status: "answered" as const, closedAt: at, closedHow: how } : d)) });
+		return true;
 	});
 }
 
@@ -298,6 +324,18 @@ export function claimAfter(id: string, stage: AfterStage): boolean {
 		const d = f.drafts.find(x => x.id === id);
 		if (!d || d.after?.includes(stage)) return false;
 		write({ ...f, drafts: f.drafts.map(x => (x.id === id ? { ...x, after: [...(x.after ?? []), stage] } : x)) });
+		return true;
+	});
+}
+
+/** Releases a claimed `after` stage under lock so a failed follow-up step can run on a later retry. */
+export function unclaimAfter(id: string, stage: AfterStage): boolean {
+	return locked(() => {
+		const f = read();
+		const d = f.drafts.find(x => x.id === id);
+		if (!d || !d.after?.includes(stage)) return false;
+		const next = d.after.filter(s => s !== stage);
+		write({ ...f, drafts: f.drafts.map(x => (x.id === id ? (next.length ? { ...x, after: next } : (({ after: _a, ...rest }) => rest)(x)) : x)) });
 		return true;
 	});
 }

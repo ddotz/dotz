@@ -4,8 +4,10 @@
 // The web only shows relative times ("3 hours ago"), so published times here are estimates; callers that need exact baselines
 // use ids (lib/yt-read.ts). Anything unexpected throws InnerTubeError so the caller can fall back to the Data API.
 import type { Ctx } from "./config.ts";
+import { jitteredDelayMs, parseRetryAfterMs, TransientError } from "./watchkit.ts";
 
 export class InnerTubeError extends Error {}
+export class CommentsDisabledError extends InnerTubeError {}
 
 export type InnerComment = { id: string; videoId: string; videoTitle: string; author: string; authorChannelId?: string; text: string; publishedAt: string; replyCount: number };
 export type FeedVideo = { id: string; title: string };
@@ -13,11 +15,16 @@ export type PageInfo = { key: string; version: string; token: string };
 
 const FEED_MAX = 15;
 const PER_VIDEO_MAX = 40;
-const PARALLEL = 3;
+const PARALLEL = 2;
+const PACE_MIN_MS = 300;
+const PACE_MAX_MS = 800;
 const WATCH = "https://www.youtube.com/watch";
 const NEXT = "https://www.youtube.com/youtubei/v1/next";
 const FEED = "https://www.youtube.com/feeds/videos.xml";
-const HEADERS = { "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15", "accept-language": "en-US,en;q=0.9" };
+const HEADERS = {
+	"user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
+	"accept-language": "en-US,en;q=0.9",
+};
 
 const unxml = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, "&");
 
@@ -72,7 +79,7 @@ export function parseWatchPage(html: string): PageInfo {
 	walk(initialData(html), o => {
 		if (!token && o.sectionIdentifier === "comment-item-section") token = findToken(o);
 	});
-	if (!token) throw new InnerTubeError("no comments continuation (comments off?)");
+	if (!token) throw new CommentsDisabledError("no comments continuation (comments off?)");
 	return { key, version, token };
 }
 
@@ -139,7 +146,11 @@ export function parseComments(resp: unknown, video: FeedVideo, now: Date): Inner
 }
 
 async function getText(ctx: Ctx, url: string): Promise<string> {
-	const res = await ctx.fetch(url, { headers: HEADERS });
+	const res = await ctx.fetch(url, { headers: { ...HEADERS, accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" } });
+	if (res.status === 429) {
+		const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"), ctx.now().getTime());
+		throw new TransientError(`innertube http 429${retryAfterMs !== undefined ? ` (retry-after ${retryAfterMs}ms)` : ""}`, retryAfterMs);
+	}
 	if (!res.ok) throw new InnerTubeError(`http ${res.status}`);
 	return res.text();
 }
@@ -147,35 +158,70 @@ async function getText(ctx: Ctx, url: string): Promise<string> {
 async function next(ctx: Ctx, page: PageInfo, token: string): Promise<unknown> {
 	const res = await ctx.fetch(`${NEXT}?${new URLSearchParams({ key: page.key, prettyPrint: "false" })}`, {
 		method: "POST",
-		headers: { ...HEADERS, "content-type": "application/json" },
+		headers: {
+			...HEADERS,
+			"content-type": "application/json",
+			origin: "https://www.youtube.com",
+			referer: "https://www.youtube.com/",
+			"x-youtube-client-name": "1",
+			"x-youtube-client-version": page.version,
+		},
 		body: JSON.stringify({ context: { client: { clientName: "WEB", clientVersion: page.version, hl: "en" } }, continuation: token }),
 	});
+	if (res.status === 429) {
+		const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"), ctx.now().getTime());
+		throw new TransientError(`innertube next http 429${retryAfterMs !== undefined ? ` (retry-after ${retryAfterMs}ms)` : ""}`, retryAfterMs);
+	}
 	if (!res.ok) throw new InnerTubeError(`next http ${res.status}`);
 	return res.json();
 }
 
-async function videoComments(ctx: Ctx, video: FeedVideo): Promise<InnerComment[]> {
+async function videoComments(ctx: Ctx, video: FeedVideo, isAborted: () => boolean): Promise<InnerComment[]> {
 	const page = parseWatchPage(await getText(ctx, `${WATCH}?${new URLSearchParams({ v: video.id, hl: "en" })}`));
+	if (isAborted()) return [];
 	const first = await next(ctx, page, page.token);
+	if (isAborted()) return [];
 	const sorted = newestToken(first);
 	return parseComments(sorted ? await next(ctx, page, sorted) : first, video, ctx.now());
 }
 
-// Newest comments of the channel's newest public videos (the uploads feed lists at most 15). Any failure throws, so a half-read feed
-// is never taken for "no new comments".
-export async function innertubeComments(ctx: Ctx, channelId: string): Promise<InnerComment[]> {
+// Newest comments of the channel's newest public videos (the uploads feed lists at most 15). Per-video comments-disabled
+// returns []; rate-limit (429) aborts immediately as TransientError; other unexpected failures throw InnerTubeError for Data API fallback.
+export async function innertubeComments(ctx: Ctx, channelId: string, opts?: { sleep?: (ms: number) => Promise<void>; rand?: () => number }): Promise<InnerComment[]> {
 	let videos: FeedVideo[];
 	try {
 		videos = parseFeed(await getText(ctx, `${FEED}?${new URLSearchParams({ channel_id: channelId })}`));
 	} catch (e) {
-		throw e instanceof InnerTubeError ? e : new InnerTubeError("feed unreachable");
+		if (e instanceof TransientError || e instanceof InnerTubeError) throw e;
+		throw new InnerTubeError("feed unreachable");
 	}
 	if (!videos.length) throw new InnerTubeError("empty uploads feed");
 	const out: InnerComment[] = [];
+	const sleep = opts?.sleep ?? ctx.sleep;
+	let aborted = false;
+	const pace = () => sleep(jitteredDelayMs(PACE_MIN_MS, PACE_MAX_MS, opts?.rand));
+	const readVideo = async (v: FeedVideo, delay: boolean): Promise<InnerComment[]> => {
+		if (delay) await pace();
+		if (aborted) return [];
+		try {
+			return await videoComments(ctx, v, () => aborted);
+		} catch (e) {
+			if (e instanceof CommentsDisabledError) return [];
+			if (e instanceof TransientError) aborted = true;
+			throw e;
+		}
+	};
 	try {
-		for (let i = 0; i < videos.length; i += PARALLEL) out.push(...(await Promise.all(videos.slice(i, i + PARALLEL).map(v => videoComments(ctx, v)))).flat());
+		for (let i = 0; i < videos.length; i += PARALLEL) {
+			if (aborted) break;
+			if (i > 0) await pace();
+			if (aborted) break;
+			const batch = videos.slice(i, i + PARALLEL);
+			out.push(...(await Promise.all(batch.map((v, idx) => readVideo(v, idx > 0)))).flat());
+		}
 	} catch (e) {
-		throw e instanceof InnerTubeError ? e : new InnerTubeError("watch page unreachable");
+		if (e instanceof TransientError || e instanceof InnerTubeError) throw e;
+		throw new InnerTubeError("watch page unreachable");
 	}
 	return out;
 }

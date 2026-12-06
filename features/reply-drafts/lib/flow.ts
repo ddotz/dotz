@@ -1,25 +1,25 @@
 // The draft life cycle shared by the gateway offer (offer.ts) and the CLI (bin/draft.ts): build -> ask -> revise | send | drop.
 // Nothing here sends without the user's 1) 보내기 pick for exactly that draft id, read from the inbox log.
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import type { DraftRule } from "../../../hub/app-settings.ts";
 import { linkedComment, mailComment } from "../../../hub/comments/linked.ts";
 import { claimHolder, claimSend, claimToken, keepClaimToken } from "../../../hub/draft-claim.ts";
 import { ownWords, withoutKindWords } from "../../../hub/attach-check.ts";
-import { withFileWords } from "../../../hub/auto-attach.ts";
+import { autoAttach, withFileWords } from "../../../hub/auto-attach.ts";
 import { claimsAttachment, ownClaimText } from "../../../hub/attach-claim.ts";
-import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, LINT_REFUSED, approvalHash, asksForFile, briefLines, draftApprovalBlock, draftVerdict, type DraftVerdict, SPENT_REFUSED, WAITING_REFUSED } from "../../../hub/draft-approval.ts";
+import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, LINT_REFUSED, approvalHash, asksForFile, briefLines, draftApprovalBlock, draftVerdict, type DraftVerdict, recipientCheck, SPENT_REFUSED, WAITING_REFUSED } from "../../../hub/draft-approval.ts";
 import type { ReplyCall } from "../../../hub/reply-model.ts";
-import { addressesOf, asksFileOff, fileNameKey, generateChatReply, learnedOf, NO_RECIPIENT, RECIPIENT_FAILURE, reviseReply, SENT_CLAIM_FAILURE, withSenderAddress, type LessonScope, type ModelCall, type Recipient, type ReplyItem, type ReplyKind, type ReplyStyle } from "../../../hub/reply-draft.ts";
+import { addressesOf, asksFileOff, asksRecipientChange, fileNameKey, generateChatReply, gmailKey, isAdditiveFileChange, learnedOf, NO_RECIPIENT, RECIPIENT_FAILURE, reviseReply, SENT_CLAIM_FAILURE, withSenderAddress, type LessonScope, type ModelCall, type Recipient, type ReplyItem, type ReplyKind, type ReplyStyle } from "../../../hub/reply-draft.ts";
 import { lintCode, ownerWarning } from "./lint-findings.ts";
 import { styleJudgeOn } from "../../../hub/config.ts";
 import { judgeAsk, type JudgeAsk } from "../../../hub/style-judge.ts";
-import { listLibraries, matchLibrary, MIN_SCORE, rankLibrary, type LibraryFile } from "./library.ts";
-import { basename } from "node:path";
+import { AUTO_ATTACH_ERR, isWithheld, listLibraries, matchLibrary, MIN_SCORE, narrowMatched, narrowRuleOf, rankLibrary, type LibraryFile } from "./library.ts";
+import { basename, relative, sep } from "node:path";
 import { boxById, boxFolders } from "./box.ts";
 import { checkDraft, checkText, readCheck } from "./check-draft.ts";
 import { configConflicts, outgoingMail, ruleFilePath } from "./rules.ts";
-import { canAttach, sendsThroughZele, sendWith, settleAccount, threadMoved, webmailSite, zeleAccountOf, type Sent, type SendOutcome } from "./senders.ts";
-import { carryStagedFiles, removeStagedFile, stagedFiles, stagedName, stageFiles, stageWanted, stageWantedSync, type StageOpts, type Want } from "./staged.ts";
+import { canAttach, checkExternalDuplicate, mailReplyState, readMailBody, readWebmailSentPage1, sendsThroughZele, sendWith, settleAccount, threadMoved, type WebmailSentReader, webmailSite, zeleAccountOf, type Sent, type SendOutcome } from "./senders.ts";
+import { carryStagedFiles, cloudPlaceholder, removeStagedFile, requestDownload, retryWanted, stagedFiles, stagedName, stageFiles, stageWanted, stageWantedSync, type StageOpts, type Want } from "./staged.ts";
 import { dataDir, INSTALL, loadPairs, loadSettings, ownReplies, paths, recipientFile, recordForbidden, recordPattern, type ToneKey } from "./settings.ts";
 import { draftRules, pairSource, type DraftRules } from "./draft-rules.ts";
 import { COMPACT_TIMEOUT_MS, compactCorrections } from "./compact.ts";
@@ -31,7 +31,7 @@ import { maybeRefine } from "./persona.ts";
 import { addPair } from "./pairs.ts";
 import { editDraftBundle, type BundleCtx, type BundleResult, type MailBundleInput } from "./edit-bundle.ts";
 import { parseRecipients, recipientText } from "./recipients.ts";
-import { addRevision, claimEditLearned, claimFile, getDraft, listDrafts, newId, patchDraft, type RevisionConflict, setStatus, type DraftRec } from "./store.ts";
+import { addRevision, answerDraftById, claimEditLearned, claimFile, draftViews, getDraft, listDrafts, newId, patchDraft, type RevisionConflict, setStatus, type DraftRec } from "./store.ts";
 import { realRunner, type Runner } from "./tone.ts";
 import { draftAttachIssues, FILE_CHANGE_MISSED, FILE_CHANGE_NO_FOLDER, FILE_CHANGE_UNDECIDED, mailHash, mailView, notYetStaged, sendAccountOf, sortedNames, type MailOf } from "./view.ts";
 import { reasonOf } from "../../../hub/reply-reasons.ts";
@@ -42,10 +42,10 @@ export { realRunner };
 // What hub/reply-mail.ts (the hub's single door into this feature) needs beside the flow itself.
 export { boxOfOutgoing } from "./box-place.ts";
 export { dataDir, validApp } from "./settings.ts";
-export { checkDraft, configConflicts, draftAttachIssues, draftRules, FILE_CHANGE_MISSED, FILE_CHANGE_NO_FOLDER, FILE_CHANGE_UNDECIDED, flipLearnt, learn, learningSettled, learnLine, lessonOfEdit, type LineLearned, mailView, notYetStaged, outgoingMail, ownerWarning, proposeLinePattern, type PatternProposal, recordForbidden, refineAfterCorrection, revisePattern, sendAccountOf, shownLearnt, stageWantedSync, webmailSite, type MailOf };
+export { checkDraft, configConflicts, draftAttachIssues, draftRules, FILE_CHANGE_MISSED, FILE_CHANGE_NO_FOLDER, FILE_CHANGE_UNDECIDED, flipLearnt, learn, learningSettled, learnLine, lessonOfEdit, type LineLearned, mailView, notYetStaged, outgoingMail, ownerWarning, proposeLinePattern, type PatternProposal, readMailBody, readWebmailSentPage1, recordForbidden, refineAfterCorrection, revisePattern, sendAccountOf, shownLearnt, stageWantedSync, webmailSite, type MailOf };
 
 // `analyze` = the model call of the identity sweep and its refinement (persona.ts); absent, no identity is analysed or refined.
-export type FlowDeps = { /** Chooses among tied library files by name (stageForReply); the default is one short model call. */ pick?: (names: string[]) => Promise<string[]>; call?: ModelCall; judge?: ModelCall; /** The model calls of one draft and its overall budget (draftTrace); buildDraft makes one when absent. */ trace?: DraftTrace; analyze?: ModelCall; run?: Runner; now?: () => Date; send?: (rec: DraftRec) => Promise<SendOutcome>; /** How library files are copied onto a draft (tests). */ stage?: StageOpts; /** Told where an approved send left the mail, right after the transport answered and before any bookkeeping write (bin/draft.ts prints its DOTZ_SEND line). */ onOutcome?: (o: Outcome) => void; learnCall?: (app: string) => ModelCall; kakaoReader?: (chatId: string) => Promise<OwnerReader>; kakaoRooms?: () => Promise<RoomsReader> };
+export type FlowDeps = { /** Chooses among tied library files by name (stageForReply); the default is one short model call. */ pick?: (names: string[]) => Promise<string[]>; call?: ModelCall; judge?: ModelCall; /** The model calls of one draft and its overall budget (draftTrace); buildDraft makes one when absent. */ trace?: DraftTrace; analyze?: ModelCall; run?: Runner; now?: () => Date; send?: (rec: DraftRec) => Promise<SendOutcome>; /** Test hook for webmail page-1 sent check before sending. */ webmailSent?: WebmailSentReader; /** How library files are copied onto a draft (tests). */ stage?: StageOpts; /** Told where an approved send left the mail, right after the transport answered and before any bookkeeping write (bin/draft.ts prints its DOTZ_SEND line). */ onOutcome?: (o: Outcome) => void; learnCall?: (app: string) => ModelCall; kakaoReader?: (chatId: string) => Promise<OwnerReader>; kakaoRooms?: () => Promise<RoomsReader> };
 /** Where a send left the mail and why (design 1.5, 2.2): what sendDraft tells `onOutcome` and carries on a Step that did not send. */
 export type Outcome = { sent: Sent; code?: string; vars?: Record<string, string | number> };
 
@@ -209,7 +209,8 @@ async function revisionCandidates(old: DraftRec, change: string): Promise<Revisi
 	const staged = stagedFiles(old.id).map(f => f.name);
 	const wanted = (old.wantFiles ?? []).map(w => stagedName(w.name)).filter(n => !staged.includes(n));
 	const held = [...staged, ...wanted];
-	const library = roots.length ? listLibraries(roots) : [];
+	const rules = autoAttach();
+	const library = roots.length && !rules.error ? listLibraries(roots).filter(f => !isWithheld(f.rel, rules)) : [];
 	const seen = new Set(held);
 	const lib: LibraryFile[] = [];
 	const add = (f: LibraryFile) => {
@@ -217,15 +218,18 @@ async function revisionCandidates(old: DraftRec, change: string): Promise<Revisi
 		if (held.length + lib.length >= CANDIDATE_MAX || seen.has(name) || lib.some(x => x.path === f.path)) return;
 		lib.push(f);
 	};
-	const fromChange = library.length ? [...rankLibrary(library, { subject: withoutKindWords(change), text: withoutKindWords(change) }), ...rankLibrary(library, { subject: change, text: change })].filter(r => r.score > 0) : [];
+	const narrow = narrowRuleOf([change, old.request, old.subject, old.item.subject, old.item.text].filter(Boolean).join("\n"), rules);
+	const rankFor = (q: { subject: string; text: string }) => {
+		const raw = rankLibrary(library, q).filter(r => r.score > 0);
+		return narrow ? narrowMatched(raw, narrow, MIN_SCORE, CANDIDATE_MAX) : raw;
+	};
+	const fromChange = library.length ? [...rankFor({ subject: withoutKindWords(change), text: withoutKindWords(change) }), ...rankFor({ subject: change, text: change })] : [];
 	const changeHits = fromChange.some(r => r.score >= MIN_SCORE) || held.some(h => { const stem = h.replace(/\.[^.]+$/, "").toLowerCase(); return stem.length >= 2 && change.toLowerCase().includes(stem); });
 	for (const r of fromChange) add(r.file);
 	if (library.length) {
 		const subj = [old.subject, old.item.subject, old.item.context].filter(Boolean).join(" ");
 		const body = [old.request, old.item.text].filter(Boolean).join("\n");
-		const origWork = rankLibrary(library, { subject: withoutKindWords(subj), text: withoutKindWords(body) });
-		const origAll = rankLibrary(library, { subject: subj, text: body });
-		for (const r of [...origWork, ...origAll]) if (r.score > 0) add(r.file);
+		for (const r of [...rankFor({ subject: withoutKindWords(subj), text: withoutKindWords(body) }), ...rankFor({ subject: subj, text: body })]) add(r.file);
 	}
 	const names = [...held, ...lib.map(f => f.rel)];
 	return names.length || roots.length ? { lib, names, hasFolder: roots.length > 0, changeHits } : undefined;
@@ -292,7 +296,9 @@ export function askText(draft: DraftRec, warnings: string[], headline = draft.co
 	const rec = withRecipient(draft);
 	if (rec !== draft) warnings = warnings.filter(w => w !== NO_RECIPIENT);
 	const check = readCheck(rec);
-	warnings = [...new Set([...check.refuse, ...check.warn, ...(rec.editedFrom === undefined ? (rec.notes ?? []) : []), ...warnings])];
+	const rcptSource = rec.ownerRecipients ? "" : [rec.item.from, rec.item.replyTo, ...(rec.item.to ?? []), ...(rec.item.cc ?? []), rec.item.text, rec.request].filter(Boolean).join("\n");
+	const rcptWarn = rec.kind === "mail" ? recipientCheck([rec.to, ...(rec.cc ?? [])].filter(Boolean).join(", "), rcptSource) : undefined;
+	warnings = [...new Set([...check.refuse, ...check.warn, ...(rec.editedFrom === undefined ? (rec.notes ?? []) : []), ...(rcptWarn ? [rcptWarn] : []), ...warnings])];
 	// An account set in the meantime answers it: the send finds that one.
 	const hold = accountHold(rec);
 	if (hold) warnings = [...warnings, hold];
@@ -341,12 +347,12 @@ function pickByModel(item: ReplyItem, ref: string, deps: FlowDeps): (names: stri
 // The 첨부 파일 폴더 files for a mail, matched by name in plain code; undefined when the source cannot send files or has no folder. It needs only the
 // mail (subject, text, names), so offer.ts starts it beside the draft call: a tie is broken by the model only for a mail that asks for a file, and
 // then concurrently with the draft, never after it. Any other tie takes the best-ranked files without a model call.
-export async function libraryFor(item: ReplyItem, meta: { source: string; ref: string; app?: string; compose?: boolean; box?: string; instance?: string }, deps: FlowDeps): Promise<LibraryFile[] | undefined> {
+export async function libraryFor(item: ReplyItem, meta: { source: string; ref: string; app?: string; compose?: boolean; box?: string; instance?: string; request?: string }, deps: FlowDeps, notes?: string[]): Promise<LibraryFile[] | undefined> {
 	if (item.kind !== "mail" || !canAttach(meta.source)) return undefined;
 	const roots = await attachFolders(meta.app ? { ref: meta.ref, app: meta.app, compose: meta.compose, box: meta.box, instance: meta.instance } : meta.ref);
 	if (!roots.length) return undefined;
 	const pick = asksForFile(item.text) ? deps.pick ?? pickByModel(item, meta.ref, deps) : undefined;
-	return matchLibrary(roots, { subject: item.subject ?? "", text: item.text }, pick);
+	return matchLibrary(roots, { subject: item.subject ?? "", text: item.text }, pick, { request: [meta.request, item.subject, item.text].filter(Boolean).join("\n"), ...(notes ? { notes } : {}) });
 }
 
 export const CANDIDATE_MAX = 12;
@@ -359,21 +365,33 @@ export async function candidatesFor(item: ReplyItem, meta: { source: string; ref
 	if (item.kind !== "mail" || !canAttach(meta.source)) return undefined;
 	const roots = await attachFolders(meta.box ? { ref: meta.ref, app: item.app ?? "mail", box: meta.box, instance: meta.instance } : meta.ref, { ...(folders.length || alone ? { folders, alone } : {}) });
 	if (!roots.length) return undefined;
-	const library = listLibraries(roots);
+	const rules = autoAttach();
+	if (rules.error) return { files: [], missing: [] };
+	const library = listLibraries(roots).filter(f => !isWithheld(f.rel, rules));
+	const narrow = narrowRuleOf(`${item.subject ?? ""}\n${item.text}`, rules);
 	const files: LibraryFile[] = [], missing: string[] = [];
 	const add = (f: LibraryFile) => void (files.length < CANDIDATE_MAX && !files.some(x => x.path === f.path) && files.push(f));
 	for (const entry of rule?.files ?? []) {
-		const path = roots.map(r => ruleFilePath(entry, r)).find(Boolean);
-		if (!path) missing.push(entry);
-		else add(library.find(f => f.path === path) ?? { rel: basename(path), path, size: statSync(path).size });
+		const found = roots.map(r => {
+			const p = ruleFilePath(entry, r);
+			return p ? { rel: relative(r, p).split(sep).join("/"), path: p } : undefined;
+		}).find(Boolean);
+		if (!found) missing.push(entry);
+		else if (!isWithheld(found.rel, rules) && (!narrow || narrow.only.test(found.rel.normalize("NFC")))) {
+			add(library.find(f => f.path === found.path) ?? { rel: basename(found.path), path: found.path, size: statSync(found.path).size });
+		}
 	}
 	// The words that name the work first: "음원" alone would fill the list with every song's audio and leave the asked song's score off it.
 	const q = { subject: item.subject ?? "", text: item.text };
 	const work = { subject: withoutKindWords(q.subject), text: withoutKindWords(q.text) };
 	// A mail that quotes the earlier mail: the works its sender names himself go first, or the works of the quote fill the list and the asked one's files fall off it.
 	const own = ownWords(item.text);
-	const asked = own === item.text ? [] : rankLibrary(library, { subject: "", text: withoutKindWords(own) });
-	for (const r of [...asked, ...rankLibrary(library, work), ...rankLibrary(library, q)]) if (r.score > 0) add(r.file);
+	const rankQuery = (qq: { subject: string; text: string }) => {
+		const raw = rankLibrary(library, qq).filter(r => r.score > 0);
+		return narrow ? narrowMatched(raw, narrow, MIN_SCORE, CANDIDATE_MAX) : raw;
+	};
+	const asked = own === item.text ? [] : rankQuery({ subject: "", text: withoutKindWords(own) });
+	for (const r of [...asked, ...rankQuery(work), ...rankQuery(q)]) add(r.file);
 	return { files, missing };
 }
 
@@ -392,7 +410,15 @@ export async function stageForReply(rec: DraftRec, deps: FlowDeps, files?: Promi
 	if (rec.kind !== "mail") return [];
 	rec.asksFile = mailAsksFile(rec.item) || undefined;
 	const wants = !!rec.asksFile || claimsAttachment(ownClaimText(rec.subject, rec.body));
-	const found = files ? await files : wants ? await libraryFor(rec.item, rec, deps) : undefined;
+	const attachNotes: string[] = [];
+	const found = files ? await files : wants ? await libraryFor(rec.item, rec, deps, attachNotes) : undefined;
+	const attachErr = autoAttach().error;
+	if (attachErr) {
+		const note = AUTO_ATTACH_ERR(attachErr);
+		if (!rec.notes?.includes(note)) rec.notes = [...(rec.notes ?? []), note];
+		return [];
+	}
+	for (const n of attachNotes) if (!rec.notes?.includes(n)) rec.notes = [...(rec.notes ?? []), n];
 	if (!found || (!found.length && !wants)) return [];
 	if (!found.length) rec.libraryMiss = true;
 	// Together, not one by one: each evicted iCloud file may wait for its download, and the offer queue waits on this draft.
@@ -407,17 +433,22 @@ export async function stageForReply(rec: DraftRec, deps: FlowDeps, files?: Promi
 // A revised draft looks for files again with the same library pick (the first one ran before the words existed): when the owner's change names a file,
 // those matches are added; else when the draft asks for a file or promises one and none is staged, the mail's own pick runs. Files already on the draft
 // (the owner's own, or an earlier pick) stay. Returns why a matched file is not on the draft.
-async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps, choice?: { rev: Revision; chosen: string[]; detached?: string[]; delta?: boolean }, skipLibraryScan = false): Promise<string[]> {
+async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps, choice?: { rev: Revision; chosen: string[]; detached?: string[]; delta?: boolean; additive?: boolean }, skipLibraryScan = false, notesOut?: string[]): Promise<string[]> {
 	if (rec.kind !== "mail" || !canAttach(rec.source)) return [];
 	if (choice) {
 		const have = stagedFiles(rec.id);
 		const chosenKeys = new Set(choice.chosen.map(fileNameKey));
-		for (let i = have.length - 1; i >= 0; i--) if (!chosenKeys.has(fileNameKey(have[i]!.name))) removeStagedFile(rec.id, i);
+		if (!choice.additive) {
+			for (let i = have.length - 1; i >= 0; i--) if (!chosenKeys.has(fileNameKey(have[i]!.name))) removeStagedFile(rec.id, i);
+		}
 		const add = choice.rev.lib.filter(f => chosenKeys.has(fileNameKey(f.rel)) && !have.some(h => h.name === stagedName(basename(f.path))));
 		const keptWant = (rec.wantFiles ?? []).filter(w => {
+			if (choice.additive) return true;
 			if (choice.delta) return !(choice.detached ?? []).some(d => fileNameKey(d) === fileNameKey(w.name) || fileNameKey(d) === fileNameKey(stagedName(w.name)));
 			return chosenKeys.has(fileNameKey(w.name)) || chosenKeys.has(fileNameKey(stagedName(w.name)));
 		});
+		const download = deps.stage?.download ?? requestDownload;
+		for (const w of keptWant) if (deps.stage?.download || !existsSync(w.path) || existsSync(cloudPlaceholder(w.path))) download(w.path);
 		const want: Want[] = [...keptWant];
 		const toStage = add.filter(f => !want.some(w => w.path === f.path));
 		const failed = await stageFiles(rec.id, toStage.map(f => f.path), want, deps.stage);
@@ -430,17 +461,23 @@ async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps,
 		return failed;
 	}
 	if (skipLibraryScan) return [];
+	const rules = autoAttach();
+	if (rules.error) {
+		notesOut?.push(AUTO_ATTACH_ERR(rules.error));
+		return [];
+	}
 	const roots = await attachFolders(rec);
 	if (!roots.length) return [];
 	const have = () => new Set(stagedFiles(rec.id).map(f => f.name));
+	const reqText = [change, rec.request, rec.item.subject, rec.item.text].filter(Boolean).join("\n");
 	const pick = deps.pick ?? pickByModel({ ...rec.item, subject: change, text: `${change}\n${rec.request ?? rec.item.text}` }, rec.ref, deps);
-	const named = fileChange().test(change) || ADDS_FILE.test(change) ? await matchLibrary(roots, { subject: change, text: change }, pick) : [];
+	const named = fileChange().test(change) || ADDS_FILE.test(change) ? await matchLibrary(roots, { subject: change, text: change }, pick, { request: reqText, ...(notesOut ? { notes: notesOut } : {}) }) : [];
 	let found = named.filter(f => !have().has(stagedName(basename(f.path))));
 	const wants = asksForFile(rec.item.text) || claimsAttachment(ownClaimText(rec.subject, rec.body));
 	let missed = false;
 	if (!named.length && !have().size && wants) {
-		found = (await libraryFor(rec.item, rec, deps)) ?? [];
-		missed = !found.length;
+		found = (await libraryFor(rec.item, rec, deps, notesOut)) ?? [];
+		missed = !found.length && !autoAttach().error;
 	}
 	const want = rec.wantFiles ?? [];
 	const failed = await stageFiles(rec.id, found.map(f => f.path), want, deps.stage);
@@ -496,19 +533,25 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	const edited = getDraft(id);
 	const kept = edited?.status === "pending" ? withRecipient(edited) : old;
 	const selfAddrs = old.item.self ?? [];
-	const parsedTo = r.edits?.to?.length ? parseRecipients(r.edits.to, selfAddrs) : undefined;
+	const asksRcpt = asksRecipientChange(change);
+	const changeAddrs = new Set(addressesOf(change).map(gmailKey));
+	const allowed = new Set([old.item.from, old.item.replyTo ?? "", ...(old.item.cc ?? []), ...(old.item.to ?? [])].flatMap(addressesOf).map(gmailKey));
+	const parsedTo = asksRcpt && r.edits?.to?.length ? parseRecipients(r.edits.to, selfAddrs) : undefined;
 	if (parsedTo?.ok && parsedTo.list.length) {
 		rec.to = recipientText(parsedTo.list);
-		rec.ownerRecipients = true;
+		const allExplicit = parsedTo.list.every(a => allowed.has(gmailKey(a)) || changeAddrs.has(gmailKey(a)));
+		if (allExplicit && (parsedTo.list.some(a => !allowed.has(gmailKey(a))) || kept.ownerRecipients)) rec.ownerRecipients = true;
 	} else {
 		rec.to = kept.to;
 		if (kept.ownerRecipients) rec.ownerRecipients = true;
 	}
-	const parsedCc = r.edits?.cc !== undefined ? parseRecipients(r.edits.cc, selfAddrs) : undefined;
+	const parsedCc = asksRcpt && r.edits?.cc !== undefined ? parseRecipients(r.edits.cc, selfAddrs) : undefined;
 	if (parsedCc?.ok) {
-		if (parsedCc.list.length) rec.cc = parsedCc.list;
-		else delete rec.cc;
-		rec.ownerRecipients = true;
+		if (parsedCc.list.length) {
+			rec.cc = parsedCc.list;
+			const ccExplicit = parsedCc.list.every(a => allowed.has(gmailKey(a)) || changeAddrs.has(gmailKey(a)));
+			if (ccExplicit && parsedCc.list.some(a => !allowed.has(gmailKey(a)))) rec.ownerCc = true;
+		} else delete rec.cc;
 	} else if (kept.cc?.length) rec.cc = kept.cc;
 	rec.replaces = old.id;
 	if (!rec.recipient && old.recipient) rec.recipient = old.recipient;
@@ -525,20 +568,26 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	carryStagedFiles(old.id, rec.id);
 	const explicitDelta = !!(r.edits?.attach?.length || r.edits?.detach?.length);
 	const wantsFileEdit = explicitDelta || fileChange().test(change) || ADDS_FILE.test(change) || Boolean(rev?.changeHits && (asksFileOff(change) || r.files));
-	const fileChoice = rev && r.files && wantsFileEdit ? { rev, chosen: r.files, ...(explicitDelta ? { delta: true, detached: r.edits?.detach } : {}) } : undefined;
+	const additive = !explicitDelta && !!r.files && isAdditiveFileChange(change);
+	const detachKeys = new Set((r.edits?.detach ?? []).map(fileNameKey));
+	const chosen = r.files ?? [...held.filter(h => !detachKeys.has(fileNameKey(h))), ...(r.edits?.attach ?? [])];
+	const fileChoice = rev && wantsFileEdit && (r.files || explicitDelta) ? { rev, chosen, ...(explicitDelta ? { delta: true, detached: r.edits?.detach } : {}), ...(additive ? { additive: true } : {}) } : undefined;
 	const newlyClaims = !stagedFiles(rec.id).length && claimsAttachment(ownClaimText(rec.subject, rec.body)) && !claimsAttachment(ownClaimText(old.subject, old.body));
 	const skipLibraryScan = !fileChoice && !wantsCandidates && !newlyClaims;
-	const notStaged = await restageForRevision(rec, change, traced, fileChoice, skipLibraryScan).catch(e => [(e as Error).message]);
+	const restageNotes: string[] = [];
+	const notStaged = await restageForRevision(rec, change, traced, fileChoice, skipLibraryScan, restageNotes).catch(e => [(e as Error).message]);
 	if (r.edits?.missingFiles?.length) notStaged.push(`첨부 파일 폴더에서 찾지 못했어요: ${r.edits.missingFiles.join(", ")}`);
 	// The change asked for other files and none came: the card says so instead of a rewritten body that only promises them.
 	if (rec.kind === "mail" && canAttach(rec.source) && (fileChange().test(change) || !!r.edits?.missingFiles?.length) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && asksFileOff(change) ? { fileChangeWhy: "undecided" } : (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" });
 	await checkDraft(rec, undefined, r.judged ?? []);
 	keepCallNotes(rec, r.warnings, old.notes);
+	for (const n of restageNotes) if (!rec.notes?.includes(n)) rec.notes = [...(rec.notes ?? []), n];
 	const conflict = addRevision(rec, old.id);
 	if (conflict) {
 		for (let n = stagedFiles(rec.id).length; n > 0; n--) removeStagedFile(rec.id, n - 1);
 		return { ok: false, text: revisionRefused(id, conflict) };
 	}
+	if (rec.wantFiles?.length) retryWanted(rec.id, traced.stage);
 	// Learned only once the new draft is stored: a revise that failed teaches nothing.
 	const learnt = learnedOf(r, change);
 	const lesson: Lesson = { keys: keysOf(rules, rec), words: learnt.line, proposal: { once: learnt.once, scope: learnt.scope, forbid: learnt.forbid }, evidence: { draft: old.body, change } };
@@ -587,8 +636,8 @@ export async function restoreDraft(ref: string, deps: Pick<FlowDeps, "run"> = {}
 	if (!d) return { ok: false, text: `초안 ${ref}을(를) 찾지 못했어요` };
 	if (d.status === "pending") return { ok: true, text: `초안 ${ref}은(는) 이미 기다리는 중이에요` };
 	if (d.status !== "dropped") return { ok: false, text: `초안 ${ref}은(는) 이미 ${d.status} 상태라 되돌릴 수 없어요` };
-	if (listDrafts().some(x => x.id !== d.id && x.ref === d.ref && x.status === "pending")) return { ok: false, text: `같은 메일에 새 초안이 있어서 초안 ${ref}은(는) 되돌리지 않았어요` };
-	if (listDrafts().some(x => x.id !== d.id && x.ref === d.ref && x.created > d.created && (x.status === "sent" || x.status === "answered"))) return { ok: false, text: `이미 답한 메일이라 초안 ${ref}은(는) 되돌리지 않았어요` };
+	if (draftViews().some(x => x.id !== d.id && x.ref === d.ref && x.status === "pending")) return { ok: false, text: `같은 메일에 새 초안이 있어서 초안 ${ref}은(는) 되돌리지 않았어요` };
+	if (draftViews().some(x => x.id !== d.id && x.ref === d.ref && x.created > d.created && (x.status === "sent" || x.status === "answered"))) return { ok: false, text: `이미 답한 메일이라 초안 ${ref}은(는) 되돌리지 않았어요` };
 	if (deps.run && d.source === "zele" && !d.compose) {
 		const seen = await threadMoved(d, deps.run, zeleAccountOf(d));
 		if (seen.unread) console.error(`reply draft: ${ref} restored without reading its thread: ${seen.unread.stderr.trim() || `exit ${seen.unread.code}`}`);
@@ -628,12 +677,23 @@ export async function sendDraft(id: string, deps: FlowDeps, opts: { withReply?: 
 	const heldBefore = stagedFiles(id).map(f => f.name);
 	const chosen = (d.wantFiles ?? []).map(w => stagedName(w.name)).filter(name => !heldBefore.includes(name));
 	if (d.wantFiles?.length && (await stageWanted(id, deps.stage))) d.wantFiles = getDraft(id)?.wantFiles;
-	const issues = v.verdict === "send" ? draftAttachIssues(d) : [];
-	const owned = v.verdict === "send-as-is" ? { anyRecipient: true as const } : {};
+	const pendingFiles = notYetStaged(d);
+	if (pendingFiles.length && v.verdict === "send-as-is") {
+		return { ok: false, text: `${ATTACH_REFUSED} 아직 못 붙인 파일: ${pendingFiles.join(", ")}`, sent: "no", code: "file_pending" };
+	}
+	const attachWarn = draftAttachIssues(d);
+	const issues = v.verdict === "send" ? attachWarn : [];
+	const owned = v.verdict === "send-as-is" && attachWarn.length === 0 && !d.libraryMiss ? { anyRecipient: true as const } : {};
 	// Only a chosen file still on its way (and nothing else wrong) is `file_pending`, which code may retry; any other mismatch waits for the owner.
-	if (issues.length) return { ok: false, text: `${ATTACH_REFUSED} ${issues.join(" · ")}. ${ATTACH_AS_IS_HINT}`, sent: "no", ...(issues.length === 1 && notYetStaged(d).length ? { code: "file_pending" } : { code: "attach_mismatch", vars: { issues: issues.join(" · ") } }) };
+	if (issues.length) return { ok: false, text: `${ATTACH_REFUSED} ${issues.join(" · ")}. ${ATTACH_AS_IS_HINT}`, sent: "no", ...(issues.length === 1 && pendingFiles.length ? { code: "file_pending" } : { code: "attach_mismatch", vars: { issues: issues.join(" · ") } }) };
 	const found = readCheck(d, owned).refuse;
 	if (found.length) return { ok: false, text: `${LINT_REFUSED} ${found.map(ownerWarning).join(" · ")}`, sent: "no", ...lintCode(found[0]!) };
+	if (!d.compose && d.kind === "mail" && mailReplyState(d.ref) === "replied") return { ok: false, text: "이미 이 메일에 답했어요. 이 초안은 보내지 않았어요", sent: "no", code: "stale" };
+	const extDup = await checkExternalDuplicate(d, { run: deps.run, skipChannel: !deps.send || (!deps.run && !deps.webmailSent), webmailSent: deps.webmailSent });
+	if (extDup) {
+		answerDraftById(d.id, { at: extDup.at, how: "external" });
+		return { ok: false, text: "이미 외부에서 보낸 메일이에요", sent: "no", code: "stale" };
+	}
 	// One approval, one run (qa-clean-8 N15): the run that took the claim under this token (the gateway's `go`, or a pick no gateway holds) used it
 	// up, even one killed mid-send; a takeover (`--retry`) or a second run under it needs a new `go` or the owner's new pick.
 	if (v.token && (v.go || opts.retry) && claimToken(claimFile(id)) === v.token) return { ok: false, text: SPENT_REFUSED, sent: "no", code: "not_approved" };
@@ -652,7 +712,7 @@ export async function sendDraft(id: string, deps: FlowDeps, opts: { withReply?: 
 		if (!alike || (v.verdict === "send" && draftAttachIssues(fresh).length) || readCheck(fresh, owned).refuse.length) return { ok: false, text: reasonOf("changed").text, sent: "no", code: "changed" };
 		let out: SendOutcome;
 		try {
-			out = await (deps.send ?? (rec => sendWith(rec, deps.run ?? realRunner)))(withRecipient(now));
+			out = await (deps.send ?? (rec => sendWith(rec, deps.run ?? realRunner, { precheckedLocal: true, webmailSent: deps.webmailSent })))(withRecipient(now));
 		} catch (e) {
 			console.error(`reply draft: sending ${id} threw: ${(e as Error).stack ?? (e as Error).message}`);
 			out = { ok: false, message: `보내지 못했어요: ${(e as Error).message}`, sent: "maybe", code: "unknown" };

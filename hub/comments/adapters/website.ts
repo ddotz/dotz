@@ -238,6 +238,25 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 			const c = read.cursor ?? at.c, d = dms.cursor ?? at.d;
 			return { comments: [...read.comments, ...dms.comments], cursor: JSON.stringify({ ...(c !== undefined ? { c } : {}), ...(d !== undefined ? { d } : {}) }), ...(error ? { error } : {}) };
 		},
+		// Re-reads open comments or DM rooms on the site so external owner replies close waiting drafts and platformStop guards before posting.
+		async recheck(src, open) {
+			const site = siteOf(src);
+			const webOpen = open.filter(c => !c.thread.startsWith(DM_THREAD));
+			const dmOpen = open.filter(c => c.thread.startsWith(DM_THREAD));
+			const comments: RawComment[] = [];
+			if (webOpen.length) {
+				const threads = new Set(webOpen.map(c => c.thread));
+				const read = await readComments(site, undefined);
+				comments.push(...read.comments.filter(r => r.mine === true && threads.has(r.thread)));
+			}
+			if (dmOpen.length && site.dm) {
+				for (const room of new Set(dmOpen.map(c => c.thread.slice(DM_THREAD.length)))) {
+					const dm = await readDms(site.dm, undefined, room);
+					comments.push(...dm.comments.filter(r => r.mine === true && r.thread === `${DM_THREAD}${room}`));
+				}
+			}
+			return { comments, gone: [] };
+		},
 		// Past replies for the pair file: one read from the beginning. The DM inbox is not read (reading a room can mark it read on the site). A failure throws.
 		async history(src, opts) {
 			const site = siteOf(src);

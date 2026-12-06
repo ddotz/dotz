@@ -17,7 +17,7 @@ export type ReasonCode =
 
 /** `text` is plain Korean; raw tool output never leaves hub.log. */
 export type Reason = { code: ReasonCode; text: string };
-export type SentHow = "owner" | "rule" | "retry" | "auto" | "confirmed" | "proved";
+export type SentHow = "owner" | "rule" | "retry" | "auto" | "confirmed" | "proved" | "external";
 /** `failed` always means surely not sent; `unsure` always means it may have gone out. There is no third bucket. */
 export type SendState =
 	| { state: "undo"; at: number; until: number }
@@ -29,10 +29,10 @@ export type SendState =
 
 export type ReplyKind = "mail" | "webmail" | "comment" | "kakao" | "card";
 export type Part = "reply" | "mail";
-export type EditRecipients = { mode?: "reply" | "all"; to?: string[]; cc?: string[] };
+export type EditRecipients = { mode?: "reply" | "all"; to?: string[]; cc?: string[]; account?: string };
 export type EditFiles = { remove?: { at?: number; name: string; size?: number }[]; library?: string[]; uploads?: { path: string; name?: string; original?: string }[] };
 export type EditPart = { part?: Part; text?: string; subject?: string };
-export type EditBundle = { edits?: EditPart[]; recipients?: EditRecipients; files?: EditFiles };
+export type EditBundle = { edits?: EditPart[]; account?: string; recipients?: EditRecipients; files?: EditFiles };
 /** For whom a lesson holds: the person the reply goes to, this channel (the kind of message, the app, room or mailbox), or every reply. */
 /** `request`: the 자동 초안 규칙 (request kind) the draft answered, in the mail app that holds it, so the lesson reaches comment replies and mail drafts of that kind alike. */
 export type LessonScope = "recipient" | "channel" | "request" | "everywhere";
@@ -77,11 +77,12 @@ export type ReplyItem = {
 		cc?: string[];
 		account?: string;
 		accountHeld?: true;
+		accounts?: string[];
 		subject?: string;
 		text: string;
 		parts?: string[];
 		sentParts?: number;
-		mail?: { ref: string; to: string; account?: string; accountHeld?: true; subject?: string; text: string; attachments?: FileShown[]; attachIssues?: string[] };
+		mail?: { ref: string; to: string; cc?: string[]; account?: string; accountHeld?: true; accounts?: string[]; subject?: string; text: string; attachments?: FileShown[]; attachIssues?: string[] };
 		attachments?: FileShown[];
 		/** A pending mail draft whose words and files disagree (flow.ts draftAttachIssues): the card's `첨부 확인` line, and its 보내기 asks first. No part of the hash. */
 		attachIssues?: string[];
@@ -102,7 +103,7 @@ export type ReplyItem = {
 	send?: SendState & { actions: OwnerAction[] };
 	back?: { at: number; cause: "restart" };
 	/** CM-13: the same person was already answered the other way (a comment reply posted to a mail's sender, or a mail reply sent to a commenter), and when, if known. Shown only; no part of the approvalHash. */
-	answeredElsewhere?: { via: "comment" | "mail"; at?: number };
+	answeredElsewhere?: { via: "comment" | "mail"; at?: number; external?: true };
 	/** One plain line for the tag: a failure reason, or why a rule did not send it. */
 	why?: string;
 };
@@ -143,8 +144,8 @@ export type ReplyAdapter = {
 	skip?(ref: string, on: boolean): Promise<Done>;
 	/** The owner says it went out: closed as sent, nothing is sent. */
 	markSent(ref: string): Promise<Done>;
-	/** Proof read back from the channel for an unsure send. It can say "sent", never "not sent". */
-	prove?(ref: string): Promise<"sent" | "unknown">;
+	/** Proof read back from the channel for an unsure send or an open external-send check. It can say "sent", never "not sent". */
+	prove?(ref: string, opts?: { unsure?: boolean }): Promise<"sent" | "unknown">;
 	/** Code repair before an auto retry (a background re-login). */
 	repair?(ref: string, code: ReasonCode): Promise<"fixed" | "needs_owner" | "failed">;
 	/** The card text for a conversation or Discord, built from the store, never by patching an old card. */

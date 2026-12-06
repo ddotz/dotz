@@ -86,16 +86,20 @@ test("a kept mail gets its card once: after the owner ignores it and the card le
 	expect(mailCards(owed)).toEqual([]);
 });
 
-test("partial failure (posted reply whose mail failed or ended unsure) emits cardOwedMail for the still-pending mail", async () => {
+test("cardOwedMail is emitted ONLY when reply went out alone (state: sent), NEVER on failed or unsure partial sends", async () => {
 	const failedMail = mailDraft("부분 실패 메일");
 	const unsureMail = mailDraft("부분 미확정 메일");
+	const detachedMail = mailDraft("답글만 보낸 뒤 남은 메일");
 	store.putDraft({ ...pendingDraft("DPARTIAL01", "p1", failedMail), status: "sent" });
 	store.putDraft({ ...pendingDraft("DPARTIAL02", "p2", unsureMail), status: "sent" });
+	store.putDraft({ ...pendingDraft("DPARTIAL03", "p3", detachedMail), status: "sent" });
 	reportSend({ ref: "DPARTIAL01", conv: "main", title: "q (DPARTIAL01)", action: "send", state: "failed", text: "메일 실패", at: Date.now() });
 	await flush();
-	expect(mailCards(failedMail)).toHaveLength(1);
-	ignoreNotice(mailCards(failedMail)[0]!.id);
+	expect(mailCards(failedMail)).toHaveLength(0);
 	reportSend({ ref: "DPARTIAL02", conv: "main", title: "q (DPARTIAL02)", action: "send", state: "unsure", text: "메일 확인 필요", at: Date.now() });
 	await flush();
-	expect(mailCards(unsureMail)).toHaveLength(1);
+	expect(mailCards(unsureMail)).toHaveLength(0);
+	reportSend({ ref: "DPARTIAL03", conv: "main", title: "q (DPARTIAL03)", action: "send-main", state: "sent", text: "", at: Date.now() });
+	await flush();
+	expect(mailCards(detachedMail)).toHaveLength(1);
 });

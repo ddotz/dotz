@@ -81,23 +81,28 @@ export function youtubeAdapter(api: () => YoutubeApi): CommentAdapter {
 			const id = a.channelId();
 			return (await a.history(id, opts)).flatMap(c => ytRows(c, id, { postTitle: FALLBACK_TITLE.youtube, postLink: videoLink(c.videoId) }));
 		},
-		// The owner may answer an old comment long after it was read (the list reads "since newest"): look at the open ones again, by id.
+		// The owner may answer an old comment long after it was read (the list reads "since newest"): look at the open ones again, by top-level thread id.
 		async recheck(_src, open) {
 			const a = api();
-			const tops = open.filter(c => !c.parent);
-			if (!a.threadsByIds || !tops.length) return { comments: [], gone: [] };
+			if (!a.threadsByIds || !open.length) return { comments: [], gone: [] };
+			const byTop = new Map<string, Comment[]>();
+			for (const c of open) {
+				const top = c.parent ?? c.native;
+				byTop.set(top, [...(byTop.get(top) ?? []), c]);
+			}
 			const channelId = a.channelId();
-			const found = await a.threadsByIds(channelId, tops.map(c => c.native));
+			const found = await a.threadsByIds(channelId, [...byTop.keys()]);
 			const comments: RawComment[] = [];
 			const gone: string[] = [];
-			for (const c of tops) {
-				const t = found[c.native];
+			for (const [top, group] of byTop) {
+				const t = found[top];
 				if (!t) {
-					gone.push(c.native);
+					for (const c of group) gone.push(c.native);
 					continue;
 				}
-				if (!c.authorId && t.authorChannelId) comments.push(withAuthorId(c, t.authorChannelId));
-				for (const r of t.replies) comments.push({ native: r.id, thread: c.thread, parent: c.native, author: r.author, authorId: channelId, text: r.text, postTitle: c.postTitle, ...(c.postLink ? { postLink: c.postLink } : {}), ...(c.thumb ? { thumb: c.thumb } : {}), at: Date.parse(r.publishedAt) || 0, mine: true });
+				for (const c of group) if (!c.parent && !c.authorId && t.authorChannelId) comments.push(withAuthorId(c, t.authorChannelId));
+				const ref = group.find(c => !c.parent) ?? group[0]!;
+				for (const r of t.replies) comments.push({ native: r.id, thread: ref.thread, parent: top, author: r.author, authorId: channelId, text: r.text, postTitle: ref.postTitle, ...(ref.postLink ? { postLink: ref.postLink } : {}), ...(ref.thumb ? { thumb: ref.thumb } : {}), at: Date.parse(r.publishedAt) || 0, mine: true });
 			}
 			return { comments, gone };
 		},
@@ -137,34 +142,57 @@ export type InstagramApi = {
 };
 const MAX_AUTHOR_LOOKUPS = 150;
 const MAX_HISTORY_LOOKUPS = 1000;
+const IG_RATE_LIMIT_CODES = new Set([4, 17, 32, 613]);
 
-// Fills in the author of replies that came without one: from the cache first, else one single-object GET per reply (then cached).
-// A lookup that fails (deleted reply, rate limit) leaves that reply as it was; a later read tries again.
+function isFatalInstagramError(e: unknown): boolean {
+	if (!e || typeof e !== "object") return false;
+	const name = (e as Error).constructor?.name || (e as { name?: string }).name || "";
+	if (name === "AuthError" || name === "TransientError") return true;
+	const status = (e as { status?: unknown }).status;
+	if (status === 401 || status === 429 || (typeof status === "number" && status >= 500)) return true;
+	const code = (e as { code?: unknown }).code;
+	return code === 190 || (typeof code === "number" && IG_RATE_LIMIT_CODES.has(code));
+}
+
+// Fills in the author of replies that came without one: from the cache first, deduplicating per-id lookups, with pacing and immediate abort on auth/rate-limit errors.
 // `budget`: lookups left, shared by the media of one history read.
-async function withAuthors(a: InstagramApi, list: IgComment[], budget = { left: MAX_AUTHOR_LOOKUPS }): Promise<IgComment[]> {
+async function withAuthors(a: InstagramApi, list: IgComment[], budget = { left: MAX_AUTHOR_LOOKUPS }, pace?: { sleep: (ms: number) => Promise<void>; rand?: () => number }): Promise<IgComment[]> {
 	if (!a.author) return list;
 	const fresh: Record<string, IgAuthor> = {};
+	const attempted = new Map<string, IgAuthor | undefined>();
+	let lookups = 0;
 	// A reply the list also gives at top level (the owner's, pinned ones) has its author there: no lookup for it (igRows borrows it).
 	const topAuthor = new Set(list.filter(c => known(c.username)).map(c => c.id));
 	const out: IgComment[] = [];
-	for (const c of list) {
-		const replies = [];
-		for (const r of c.replies ?? []) {
-			if (!r.id || r.username !== UNKNOWN_USER || topAuthor.has(r.id)) {
-				replies.push(r);
-				continue;
+	try {
+		for (const c of list) {
+			const replies = [];
+			for (const r of c.replies ?? []) {
+				if (!r.id || r.username !== UNKNOWN_USER || topAuthor.has(r.id)) {
+					replies.push(r);
+					continue;
+				}
+				let who = a.authorCache?.get(r.id) ?? (attempted.has(r.id) ? attempted.get(r.id) : undefined);
+				if (!who && !attempted.has(r.id) && budget.left > 0) {
+					if (lookups > 0 && pace) await pace.sleep(100 + Math.floor((pace.rand ?? Math.random)() * 151));
+					lookups++;
+					budget.left--;
+					try {
+						who = await a.author(r.id);
+					} catch (e) {
+						if (isFatalInstagramError(e)) throw e;
+						who = undefined;
+					}
+					attempted.set(r.id, who);
+					if (who && (who.username || who.fromId)) fresh[r.id] = who;
+				}
+				replies.push(who ? { ...r, username: who.username || r.username, fromId: who.fromId ?? r.fromId } : r);
 			}
-			let who = a.authorCache?.get(r.id);
-			if (!who && budget.left > 0) {
-				budget.left--;
-				who = await a.author(r.id).catch(() => undefined);
-				if (who && (who.username || who.fromId)) fresh[r.id] = who;
-			}
-			replies.push(who ? { ...r, username: who.username || r.username, fromId: who.fromId ?? r.fromId } : r);
+			out.push({ ...c, replies });
 		}
-		out.push({ ...c, replies });
+	} finally {
+		if (Object.keys(fresh).length) a.authorCache?.put(fresh);
 	}
-	a.authorCache?.put(fresh);
 	return out;
 }
 const readMedia = async (a: InstagramApi, mediaId: string): Promise<IgCommentRead> => (a.read ? a.read(mediaId) : { comments: await a.comments(mediaId), complete: true });
@@ -213,9 +241,13 @@ function withMentionParents(rows: RawComment[]): RawComment[] {
 
 // A media is read again only when its comment count moved since the last run (the count comes with the media list), so a quiet
 // account costs one request per run.
-export function instagramAdapter(api: () => InstagramApi): CommentAdapter {
+export function instagramAdapter(api: () => InstagramApi, opts?: { sleep?: (ms: number) => Promise<void>; rand?: () => number }): CommentAdapter {
 	// The media list of the last list() call: retitle() right after it needs no second request.
 	let lastMedia: IgMedia[] | undefined;
+	const pace = {
+		sleep: opts?.sleep ?? (process.env.NODE_ENV === "test" ? async (_ms: number) => {} : (ms: number) => Bun.sleep(ms)),
+		rand: opts?.rand,
+	};
 	return {
 		kind: "instagram",
 		async list(src, cursor) {
@@ -230,7 +262,7 @@ export function instagramAdapter(api: () => InstagramApi): CommentAdapter {
 				if (!m.comments_count || (!src.watch.includes("*") && !src.watch.includes(m.id)) || prev.counts?.[m.id] === m.comments_count) continue;
 				const title = igTitle(m), link = m.permalink, thumb = igThumb(m);
 				const shown = { postTitle: title, ...(link ? { postLink: link } : {}), ...(thumb ? { thumb } : {}) };
-				const list = await withAuthors(a, (await readMedia(a, m.id)).comments);
+				const list = await withAuthors(a, (await readMedia(a, m.id)).comments, undefined, pace);
 				// Replies carry no author in the list: it is looked up per reply (withAuthors); the owner's are found by author, by id and by his @mentions (lib/ig-owner.ts).
 				raw.push(...igRows(list, ownerView(list, owner).isOwner, m.id, shown));
 			}
@@ -251,22 +283,23 @@ export function instagramAdapter(api: () => InstagramApi): CommentAdapter {
 			for (const [mediaId, rows] of byMedia) {
 				try {
 					const res = await readMedia(a, mediaId);
-					const list = await withAuthors(a, res.comments);
-					const wanted = new Set(rows.map(r => r.parent ?? r.native));
+					const list = await withAuthors(a, res.comments, undefined, pace);
+					const wanted = new Set(rows.flatMap(r => (r.parent ? [r.parent, r.native] : [r.native])));
 					const first = rows[0]!;
 					const shown = { postTitle: first.postTitle, ...(first.postLink ? { postLink: first.postLink } : {}), ...(first.thumb ? { thumb: first.thumb } : {}) };
 					// His own rows handed over (stored top-level, issue #31) come back with their comment when they are replies.
 					const selves = new Set(rows.filter(r => r.mine).map(r => r.native));
 					const listed = igRows(list, ownerView(list, owner).isOwner, mediaId, shown);
-					comments.push(...listed.filter(r => r.mine && r.parent && (wanted.has(r.parent) || selves.has(r.native)) && !/\.\d+$/.test(r.native)));
+					comments.push(...listed.filter(r => r.mine && !/\.\d+$/.test(r.native) && (!r.parent || wanted.has(r.parent) || selves.has(r.native))));
 					for (const c of rows) {
 						const id = c.authorId ? undefined : listed.find(r => r.native === c.native)?.authorId;
 						if (id) comments.push(withAuthorId(c, id));
 					}
 					const seen = new Set(list.flatMap(c => [c.id, ...(c.replies ?? []).flatMap(r => (r.id ? [r.id] : []))]));
-					if (res.complete) for (const r of rows) if (!r.parent && !seen.has(r.native)) gone.push(r.native);
+					if (res.complete) for (const r of rows) if (!r.mine && !/\.\d+$/.test(r.native) && !seen.has(r.native)) gone.push(r.native);
 					read++;
 				} catch (e) {
+					if (isFatalInstagramError(e)) throw e;
 					failure ??= e;
 				}
 			}
@@ -290,7 +323,7 @@ export function instagramAdapter(api: () => InstagramApi): CommentAdapter {
 				try {
 					const link = m.permalink, thumb = igThumb(m);
 					const shown = { postTitle: igTitle(m), ...(link ? { postLink: link } : {}), ...(thumb ? { thumb } : {}) };
-					const list = await withAuthors(a, (await readMedia(a, m.id)).comments, budget);
+					const list = await withAuthors(a, (await readMedia(a, m.id)).comments, budget, pace);
 					const rows = withMentionParents(igRows(list, ownerView(list, owner).isOwner, m.id, shown));
 					const answers = rows.filter(r => r.mine && r.parent && !/\.\d+$/.test(r.native));
 					const asked = new Set(answers.map(r => r.parent));
@@ -298,13 +331,14 @@ export function instagramAdapter(api: () => InstagramApi): CommentAdapter {
 					replies += answers.length;
 					read++;
 				} catch (e) {
+					if (isFatalInstagramError(e)) throw e;
 					failure ??= e;
 				}
 			}
 			if (failure && !read) throw failure;
 			return out;
 		},
-		answered: (c, mine) => mine.some(x => x.at >= c.at && mentions(x.text, c.author)),
+		answered: (c, mine) => mine.some(x => (x.parent === c.native && x.at > c.at) || (x.at >= c.at && mentions(x.text, c.author))),
 		// The target is always a comment id (a reply goes to its top-level comment), never a username.
 		async reply(_src, c, text) {
 			try {

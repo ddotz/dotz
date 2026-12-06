@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { banHit, parseBan } from "./ban.ts";
-import { ADAPT, addressesOf, automatedSender, buildPrompt, examplesUse, FAMILIAR_AT, generateReply, learnedOf, lintReply, NO_RECIPIENT, parseResult, precheck, promptCorrections, reviseReply, usableReplyTo, type ModelCall, type ReplyItem, type ReplyStyle } from "./reply-draft.ts";
+import { ADAPT, addressesOf, automatedSender, buildPrompt, CHANNELS, examplesUse, FAMILIAR_AT, generateReply, learnedOf, lintReply, NO_RECIPIENT, parseResult, precheck, promptCorrections, reviseReply, styleConditions, usableReplyTo, type ModelCall, type ReplyItem, type ReplyStyle } from "./reply-draft.ts";
 import { replyExclusion } from "./mail-state.ts";
 
 const item: ReplyItem = { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "회의 일정 문의", text: "다음 주 회의 일정을 알려 주실 수 있을까요?" };
@@ -595,4 +595,53 @@ test("buildPrompt trims oversized prompts within 16,000 chars dropping extra exa
 	expect(prompt.user).toContain("EX_REP_1");
 	expect(prompt.user).not.toContain("EX_REP_4");
 	expect(prompt.user).toContain("CORR_11");
+});
+
+test("lintReply checks draft.cc against allowed and normalizes Gmail dots and googlemail.com domains", () => {
+	const mailItem: ReplyItem = {
+		kind: "mail",
+		from: "Alice Kim <al.ice.kim@gmail.com>",
+		to: ["o.w.ner@googlemail.com"],
+		cc: ["bo.b@gmail.com"],
+		self: ["owner@gmail.com"],
+		subject: "문의",
+		text: "안녕하세요",
+	};
+	expect(lintReply({ to: "alicekim@googlemail.com", cc: ["bob@googlemail.com"], subject: "Re: 문의", body: "확인했어요." }, mailItem, style)).toEqual([]);
+	expect(lintReply({ to: "alicekim@gmail.com", cc: ["stranger@example.org"], subject: "Re: 문의", body: "확인했어요." }, mailItem, style)).toEqual([
+		"'stranger@example.org' is not the sender, reply-to or a cc of the original",
+	]);
+	expect(lintReply({ to: "alicekim@gmail.com", cc: ["o.wner+tag@gmail.com"], subject: "Re: 문의", body: "확인했어요." }, mailItem, style)).toEqual([
+		"'o.wner+tag@gmail.com' is the user's own address",
+	]);
+	expect(lintReply({ to: "alicekim@gmail.com", cc: ["stranger@example.org"], subject: "Re: 문의", body: "확인했어요." }, mailItem, style, { anyRecipient: true })).toEqual([]);
+});
+
+test("run passes CHANNELS[item.kind].correctionsBudget to styleConditions when judging style", async () => {
+	const oldBudget = CHANNELS.mail.correctionsBudget;
+	CHANNELS.mail.correctionsBudget = 30;
+	try {
+		const judgeInputs: string[] = [];
+		const richStyle: ReplyStyle = {
+			...style,
+			corrections: ["2030-01-01: 첫 번째 오래된 교정", "2030-01-02: 두 번째 최신 교정입니다"],
+		};
+		const r = await generateReply(
+			item,
+			richStyle,
+			fake([j(good)]).call,
+			async prompt => {
+				judgeInputs.push(prompt);
+				return JSON.stringify({ violations: [] });
+			},
+		);
+		expect(r.action).toBe("draft");
+		const expected = styleConditions(richStyle, 30);
+		expect(expected.corrections).toHaveLength(1);
+		expect(judgeInputs).toHaveLength(1);
+		expect(judgeInputs[0]).toContain(expected.corrections[0]!);
+		expect(judgeInputs[0]).not.toContain("첫 번째 오래된 교정");
+	} finally {
+		CHANNELS.mail.correctionsBudget = oldBudget;
+	}
 });

@@ -1,6 +1,7 @@
 // Send-approval cards: staged files, recipients, Discord post, the settle pass. A part of the notice store split out of hub/notices.ts, code unchanged.
 import { createHash } from "node:crypto";
 import { log, now } from "./config.ts";
+import { getDraft, unlessUnreadable } from "./reply-mail.ts";
 import { msg } from "./i18n.ts";
 import { parseDecisions } from "./choices.ts";
 import { ATTACH_REFUSED, blockDraftRef, type DraftApproval, type DraftFileIn, MAIL_MARK, parseDraftApproval, refreshDraft, rewriteDraftTo, sameDraft, withAttachIssues, withStagedFiles } from "./draft-approval.ts";
@@ -225,10 +226,22 @@ export const setSendOwed = (fn: SendOwed): SendOwed => {
 	sendOwed = fn;
 	return was;
 };
+export type DraftExternal = (d: Decision, ref: string) => boolean;
+let draftExternal: DraftExternal = () => false;
+export const setDraftExternal = (fn: DraftExternal): DraftExternal => {
+	const was = draftExternal;
+	draftExternal = fn;
+	return was;
+};
 // The owner already answered this draft on another card after this one was asked: the close settleDecision gives twins at answer time,
 // for a card left open before it did (or missed it). A card closed as misprinted (draftCardRedo) is no answer.
 const answeredOnTwin = (i: Notice, ref: string): boolean =>
 	items.some(n => n !== i && n.decision?.state === "answered" && !n.decision.resolved && n.decision.answer !== msg().draftCardRedo && openDraftRef(n) === ref && Date.parse(n.decision.answered_at ?? "") > Date.parse(i.at ?? i.ts));
+const isExternalAnswer = (d: Decision, ref: string): boolean => {
+	const rec = unlessUnreadable(() => getDraft(ref), undefined, line => log(`notices: draft ${ref} not read for external close check: ${line}`));
+	if (rec) return rec.closedHow === "external" || rec.status === "answered";
+	return draftExternal(d, ref);
+};
 export async function settleHandledDrafts(at = now()): Promise<number> {
 	const open = items.flatMap(i => {
 		const ref = isOpenDecision(i) && !i.decision!.to.startsWith("auth:") ? openDraftRef(i) : undefined;
@@ -239,13 +252,18 @@ export async function settleHandledDrafts(at = now()): Promise<number> {
 		const ref = d && d.state !== "open" && (state === "failed" || state === "unsure") && !d.to.startsWith("auth:") && typeof i.handled !== "string" && !i.dismissed ? openDraftRef(i) : undefined;
 		return ref ? [{ i, ref }] : [];
 	});
-	const hit: Notice[] = [];
-	for (const { i, ref } of open)
-		if (answeredOnTwin(i, ref) || (await (async () => draftHandled(i.decision!, i, ref))().catch(() => false))) hit.push(i);
+	const hit: { i: Notice; external: boolean }[] = [];
+	for (const { i, ref } of open) {
+		if (answeredOnTwin(i, ref)) {
+			hit.push({ i, external: false });
+			continue;
+		}
+		if (await (async () => draftHandled(i.decision!, i, ref))().catch(() => false)) hit.push({ i, external: isExternalAnswer(i.decision!, ref) });
+	}
 	const ended: Notice[] = [];
 	for (const { i, ref } of marked)
 		if ((await (async () => draftHandled(i.decision!, i, ref))().catch(() => false)) && !(await sendOwed(ref).catch(() => true))) ended.push(i);
-	for (const i of hit) if (isOpenDecision(i)) settleDecision(i, "", at, true);
+	for (const { i, external } of hit) if (isOpenDecision(i)) settleDecision(i, "", at, true, external ? { how: "external" } : undefined);
 	for (const i of ended) {
 		i.handled = at;
 		i.read = true;

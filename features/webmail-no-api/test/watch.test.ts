@@ -1,7 +1,11 @@
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { saveState } from "../bin/watch.ts";
 import { defaultConfig, type Ctx } from "../lib/config.ts";
-import { initialState, pollOnce, postToGateway } from "../lib/watchkit.ts";
-import { startFakeServer, mkMail } from "./fakeserver.ts";
+import { initialState, pollOnce, postSentToGateway, postToGateway } from "../lib/watchkit.ts";
+import { startFakeServer, mkMail, mkSent } from "./fakeserver.ts";
 
 const config = defaultConfig("fake");
 const ctxFor = (srv: ReturnType<typeof startFakeServer>): Ctx => ({ fetch: (...a) => fetch(...a), cookieHeader: srv.cookieHeader, now: () => 1_700_000_000_000, sleep: async () => {}, log: () => {} });
@@ -151,6 +155,47 @@ test("a transient network error is absorbed until three in a row", async () => {
 	}
 });
 
+test("pollOnce cools down before recursive retry on recover, caps recursion depth to 1, and treats 429 as transient", async () => {
+	const srv = startFakeServer([mkMail(1)]);
+	try {
+		const sleeps: number[] = [];
+		const ctx: Ctx = { ...ctxFor(srv), sleep: async ms => void sleeps.push(ms) };
+		const seeded = (await pollOnce(ctx, srv.spec, config, initialState(), noRecover)).state;
+		srv.setLoggedOut(true);
+		// recover returns true but server stays logged out: depth cap stops after 1 recursive poll
+		let recovers = 0;
+		const stillOut = await pollOnce(ctx, srv.spec, config, seeded, async () => (recovers++, true));
+		expect(stillOut.fail).toBe("DOTZ_FAIL webmail-login");
+		expect(recovers).toBe(1);
+		expect(sleeps).toHaveLength(1);
+		expect(sleeps[0]! >= 500 && sleeps[0]! < 1_500).toBe(true);
+
+		const rateCtx: Ctx = {
+			...ctxFor(srv),
+			fetch: (async () => new Response(JSON.stringify({ error: "rate limit" }), { status: 429 })) as unknown as typeof fetch,
+		};
+		const r = await pollOnce(rateCtx, srv.spec, config, seeded, async () => { throw new Error("must not recover on 429"); });
+		expect(r.fail).toBeUndefined();
+		expect(r.state.fails).toBe(1);
+		expect(r.state.loggedOut).toBe(false);
+	} finally {
+		srv.close();
+	}
+});
+
+test("bin/watch saveState writes cursor atomically with 0600 permissions", () => {
+	const dir = mkdtempSync(join(tmpdir(), "wm-watch-state-"));
+	try {
+		const f = join(dir, "state.json");
+		saveState(f, { ...initialState(), seeded: true, etag: "e1" });
+		expect(existsSync(f)).toBe(true);
+		expect(statSync(f).mode & 0o777).toBe(0o600);
+		expect(readdirSync(dir)).toEqual(["state.json"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("a logged-out poll the owner approved signs in again (second factor included), even after the silent recover was spent", async () => {
 	const srv = startFakeServer([mkMail(1)]);
 	try {
@@ -168,6 +213,56 @@ test("a logged-out poll the owner approved signs in again (second factor include
 		const back = await pollOnce(ctx, srv.spec, config, refused.state, noRecover, async () => (signIns++, srv.setLoggedOut(false), true));
 		expect([back.fail, back.state.loggedOut, signIns]).toEqual([undefined, false, 2]);
 		expect(back.mails.map((m) => m.id)).toEqual(["2"]);
+	} finally {
+		srv.close();
+	}
+});
+
+test("page-1 sent polling seeds silently once, polls only page 1 even on 304 inbox, posts new sent mails via /api/mail, and absorbs transient sent errors", async () => {
+	const srv = startFakeServer([mkMail(1)]);
+	try {
+		const ctx = ctxFor(srv);
+		// Multi-page sent box (pageSize=2 on fakeserver): page 1 has 12 & 11, page 2 has 10 & 9
+		srv.setSent([mkSent(12), mkSent(11), mkSent(10), mkSent(9)], { pageSize: 2 });
+		const spec = {
+			...srv.spec,
+			sent: { path: "/mail/mboxes/{mailbox}/mails", mailbox: "200", listPath: "mails", params: { page: "{page}" }, fields: { id: "id", from: "from", to: "to", subject: "subject", time: "date", read: "read" } },
+		};
+
+		// First run: silent seed of page 1 only (1 HTTP GET)
+		const r1 = await pollOnce(ctx, spec, config, initialState(), noRecover);
+		expect(r1.fail).toBeUndefined();
+		expect(r1.sentMails).toBeUndefined();
+		expect(r1.state.sentSeeded).toBe(true);
+		expect(r1.state.seenSentIds).toEqual(["12", "11"]);
+		expect(srv.sentPages).toEqual([1]);
+
+		// Second run: 304 inbox + new sent item 13 pushed -> detects 13 in 1 HTTP GET
+		srv.setSent([mkSent(13), mkSent(12), mkSent(11), mkSent(10)], { pageSize: 2 });
+		const r2 = await pollOnce(ctx, spec, config, r1.state, noRecover);
+		expect(r2.note).toBe("not modified");
+		expect(r2.sentMails?.map(m => m.id)).toEqual(["13"]);
+		expect(r2.state.seenSentIds?.slice(0, 3)).toEqual(["13", "12", "11"]);
+		expect(srv.sentPages).toEqual([1, 1]);
+
+		// postSentToGateway posts direction:"out" with body and survives readBody errors
+		const posted: { path: string; body: any }[] = [];
+		const n = await postSentToGateway(
+			async (_m, path, body) => (posted.push({ path, body }), { ok: true }),
+			"fake",
+			r2.sentMails!,
+			() => {},
+			{ from: "me@fake.test", readBody: async () => { throw new Error("read transient error"); } },
+		);
+		expect(n).toBe(1);
+		expect(posted[0]).toMatchObject({ path: "/api/mail", body: { source: "fake", id: "13", direction: "out", from: "me@fake.test", to: "rcpt13@example.test", subject: "Re: subject 13" } });
+
+		// Transient sent endpoint failure never fails inbox poll
+		const badSentSpec = { ...spec, sent: { ...spec.sent, path: "/mail/missing-sent" } };
+		srv.addMail(mkMail(2, "still gets inbox"));
+		const r3 = await pollOnce(ctx, badSentSpec, config, r2.state, noRecover);
+		expect(r3.fail).toBeUndefined();
+		expect(r3.mails.map(m => m.id)).toEqual(["2"]);
 	} finally {
 		srv.close();
 	}

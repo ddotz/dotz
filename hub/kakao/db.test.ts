@@ -459,4 +459,38 @@ describe("read counters (watermarks)", () => {
 		expect((await watermarkSignatures(odb, ["1"])).size).toBe(0);
 		odb.close();
 	});
+
+	test("hasLinks caches result per KakaoDb instance and evicts transient non-schema errors", async () => {
+		const sqls: string[] = [];
+		let failTransient = true;
+		const transientDb = {
+			query: async (sql: string) => {
+				sqls.push(sql);
+				if (sql.includes("SELECT linkId FROM NTChatRoom")) {
+					if (failTransient) throw new Error("SQLITE_BUSY: database is locked");
+					return [];
+				}
+				return [];
+			},
+			close: () => undefined,
+		};
+		await rooms(transientDb as never);
+		failTransient = false;
+		await rooms(transientDb as never);
+		await rooms(transientDb as never);
+		expect(sqls.filter(s => s.includes("SELECT linkId FROM NTChatRoom"))).toHaveLength(2);
+
+		const schemaMissSqls: string[] = [];
+		const oldSchemaDb = {
+			query: async (sql: string) => {
+				schemaMissSqls.push(sql);
+				if (sql.includes("SELECT linkId FROM NTChatRoom")) throw new Error("no such column: linkId");
+				return [];
+			},
+			close: () => undefined,
+		};
+		await rooms(oldSchemaDb as never);
+		await rooms(oldSchemaDb as never);
+		expect(schemaMissSqls.filter(s => s.includes("SELECT linkId FROM NTChatRoom"))).toHaveLength(1);
+	});
 });

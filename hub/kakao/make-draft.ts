@@ -58,16 +58,23 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 };
 	try {
 		const findRoom = (all: Room[]) => eligible(all, config).find(r => r.chatId === chatId);
-		const room = findRoom((await allRooms(config, !revise)).all) ?? (revise ? findRoom((await allRooms(config, true)).all) : undefined);
+		let all = (await allRooms(config, !revise)).all;
+		let room = findRoom(all);
+		if (!room && revise) {
+			all = (await allRooms(config, true)).all;
+			room = findRoom(all);
+		}
 		if (!room) return done("대화방을 찾지 못했어요");
 		const db = await getDb(config);
-		const recent = await messages(db, chatId, DRAFT_READ, config.userId ?? "");
-		const self = room.kind === "self";
 		const compose = !!intent;
+		const [recent, head] = await Promise.all([messages(db, chatId, DRAFT_READ, config.userId ?? ""), compose ? roomHead(db, chatId) : Promise.resolve("")]);
+		const self = room.kind === "self";
 		const window = compose ? recent : sinceOwnLast(recent, self);
 		// A message of his own has no message to answer: its basis is the room's newest row (nothing older makes it stale).
-		const basis = compose ? (await roomHead(db, chatId)) || "0" : basisOf(window, self);
+		const basis = compose ? head || "0" : basisOf(window, self);
 		if (!basis) return done(NO_REPLY);
+		// The register from his own last lines of the room, started alongside any voice learning so both share db wait.
+		const ownLinesP = ownTexts(db, chatId, config.userId ?? "", REGISTER_LINES);
 		let style: StyleHint | undefined;
 		const readStyle = (): StyleHint | undefined => {
 			try {
@@ -82,7 +89,6 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 		if (deps.learnVoice && !(revise && hasVoice)) {
 			try {
 				const me = config.userId ?? "";
-				const all = (await allRooms(config)).all;
 				const excluded = new Set(config.exclude_chats ?? []);
 				const recentRooms = all.filter(r => (r.kind === "direct" || r.kind === "group") && !excluded.has(r.chatId)).sort((a, b) => b.lastAt - a.lastAt).slice(0, VOICE_ROOMS).map(r => r.chatId);
 				await deps.learnVoice({ chatId, ownCounts: ids => ownTextCounts(db, ids, me), ownTexts: (id, limit) => ownTexts(db, id, me, limit), messages: (id, limit) => messages(db, id, limit, me), ask: deps.draftModel, recentRooms: async () => recentRooms });
@@ -93,8 +99,7 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 		} else if (!revise) {
 			style = readStyle();
 		}
-		// The register from his own last lines of the room, not only those among the last messages: a busy group room has few of them there.
-		const ownLines = await ownTexts(db, chatId, config.userId ?? "", REGISTER_LINES);
+		const ownLines = await ownLinesP;
 		const context = compose ? [] : contextLines(recent, window);
 		// The pairs come from before the context, so the prompt does not spend its budget on the same lines twice.
 		const pairs = ownPairs(compose ? recent : recent.slice(0, recent.length - window.length - context.length));

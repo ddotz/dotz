@@ -6,7 +6,7 @@
 // (`confirm`, the reply intent design 2026-11-16) sends nothing: it posts the card again to be pressed. Everything it touches is injected: it
 // imports no adapter, no notice code and no route.
 import { approvalHash, type SendJob, type SendResult } from "./approval-send.ts";
-import { DRAFT_DROP, DRAFT_HAND_EDIT, DRAFT_SKIP, draftApprovalBlock, parseDraftApproval } from "./draft-approval.ts";
+import { DRAFT_DROP, DRAFT_HAND_EDIT, DRAFT_ONLY_MAIN_AS_IS, DRAFT_SKIP, draftApprovalBlock, parseDraftApproval } from "./draft-approval.ts";
 import { draftHead } from "./reply-chat.ts";
 import { policyOf, reasonOf } from "./reply-reasons.ts";
 import { sinceMidnight } from "./reply-route.ts";
@@ -17,7 +17,7 @@ import type { DraftView, EditBundle, EditFiles, EditPart, EditRecipients, FileSh
 export type ActCtx = { surface: "web" | "discord" | "chat" | "peer" | "cli"; login?: string; agent?: boolean; owner?: { mid: string; text: string }; notice?: string };
 /** `hash`: the draft.hash of the item the caller showed (a send act of another version is refused `changed`; "" = it showed none the hub can
  * name, refused the same). `scope`: where `learn-scope` moves what the card learned. `subject`: an edit's new subject (mail, or the bundled mail with part "mail"). */
-export type ActInput = { ref: string; action: string; change?: string; text?: string; subject?: string; edits?: EditPart[]; recipients?: EditRecipients; files?: EditFiles; part?: Part; noMail?: boolean; dropMail?: boolean; scope?: LessonScope; asIs?: boolean; as?: "sent" | "retry"; hash?: string; reopen?: true };
+export type ActInput = { ref: string; action: string; change?: string; text?: string; subject?: string; account?: string; edits?: EditPart[]; recipients?: EditRecipients; files?: EditFiles; part?: Part; noMail?: boolean; dropMail?: boolean; scope?: LessonScope; asIs?: boolean; as?: "sent" | "retry"; hash?: string; reopen?: true };
 export type ActResult = { status: number; body: { ok: true; item?: ReplyItem } | { ok: false; code: ReasonCode | "bad_request" | "unknown_ref" | "card_mismatch"; error: string; lint?: string[]; item?: ReplyItem } };
 type Sender = {
 	enqueue: (j: SendJob, approved?: (until: number) => void) => boolean;
@@ -59,7 +59,7 @@ export type ReplyDeps = {
 
 /** What a card closed by the bot's `[handled]` marker shows as its answer, before the reason. */
 export const HANDLED_LABEL = "이미 처리됨";
-const SEND_LABEL = { send: "보내기", "send-as-is": "이대로 보내기", "send-main": "답글만 보내기", "send-mail": "메일만 보내기" } as const;
+const SEND_LABEL = { send: "보내기", "send-as-is": "이대로 보내기", "send-main": "답글만 보내기", "send-main-as-is": DRAFT_ONLY_MAIN_AS_IS, "send-mail": "메일만 보내기" } as const;
 const ACTIONS = new Set(["send", "revise", "edit", "save", "drop", "skip", "restore", "retry", "resolve", "undo", "forget", "learn-scope", "learn-once", "learn-keep"]);
 const PARTS = new Set<unknown>(["reply", "mail"] satisfies Part[]), SCOPES = new Set<unknown>(["recipient", "channel", "request", "everywhere"] satisfies LessonScope[]);
 const BAD_ACT = "ref와 action이 필요하고, 다른 값은 정해진 형식이어야 해요";
@@ -68,7 +68,7 @@ const isEditPart = (v: unknown): v is EditPart => isRecObj(v) && (v.part === und
 function isActInput(x: unknown): x is ActInput {
 	if (!isRecObj(x)) return false;
 	const text = (v: unknown) => v === undefined || typeof v === "string";
-	return typeof x.ref === "string" && !!x.ref && typeof x.action === "string" && ACTIONS.has(x.action) && text(x.change) && text(x.text) && text(x.subject) && text(x.hash)
+	return typeof x.ref === "string" && !!x.ref && typeof x.action === "string" && ACTIONS.has(x.action) && text(x.change) && text(x.text) && text(x.subject) && text(x.account) && text(x.hash)
 		&& (x.edits === undefined || (Array.isArray(x.edits) && x.edits.every(isEditPart))) && (x.recipients === undefined || isRecObj(x.recipients)) && (x.files === undefined || isRecObj(x.files))
 		&& (x.part === undefined || PARTS.has(x.part)) && (x.noMail === undefined || typeof x.noMail === "boolean") && (x.dropMail === undefined || typeof x.dropMail === "boolean") && (x.scope === undefined || SCOPES.has(x.scope)) && (x.asIs === undefined || typeof x.asIs === "boolean")
 		&& (x.as === undefined || x.as === "sent" || x.as === "retry") && (x.reopen === undefined || x.reopen === true);
@@ -100,7 +100,7 @@ const SENDS = new Set(["send", "retry", "resolve"]);
 const job = (a: ReplyAdapter, view: DraftView, action: keyof typeof SEND_LABEL, extra: Partial<SendJob> = {}): SendJob => ({ ref: view.ref, conv: view.conv, action, title: a.question(view.ref), hash: approvalHash(view), by: "owner", ...extra });
 
 function sendAction(input: ActInput): keyof typeof SEND_LABEL {
-	if (input.part === "reply") return "send-main";
+	if (input.part === "reply") return input.asIs ? "send-main-as-is" : "send-main";
 	if (input.part === "mail") return "send-mail";
 	return input.asIs ? "send-as-is" : "send";
 }
@@ -179,7 +179,7 @@ async function applyEdit(c: { deps: ReplyDeps; editable: (v: DraftView) => ActRe
 	if (!view.can.edit) return refused(409, "not_supported");
 	const guard = c.editable(view);
 	if (guard) return guard;
-	const isBundle = input.action === "save" || input.edits !== undefined || input.recipients !== undefined || input.files !== undefined;
+	const isBundle = input.action === "save" || input.edits !== undefined || input.recipients !== undefined || input.files !== undefined || input.account !== undefined;
 	if (isBundle) {
 		const edits: EditPart[] = input.edits ?? (input.text !== undefined || input.subject !== undefined ? [{ ...(input.part ? { part: input.part } : {}), ...(input.text !== undefined ? { text: input.text } : {}), ...(input.subject !== undefined ? { subject: input.subject } : {}) }] : []);
 		for (const e of edits) {
@@ -187,9 +187,9 @@ async function applyEdit(c: { deps: ReplyDeps; editable: (v: DraftView) => ActRe
 			const mp = e.part === "mail" ? !!view.draft.mail : view.kind === "mail" || view.kind === "webmail";
 			if (e.subject !== undefined && !mp) return fail(400, "bad_request", "제목은 메일에만 있어요");
 		}
-		if (!edits.length && !input.recipients && !input.files) return fail(400, "bad_request", "바뀐 내용이 없어요");
+		if (!edits.length && !input.recipients && !input.files && input.account === undefined) return fail(400, "bad_request", "바뀐 내용이 없어요");
 		if (!a.editBundle) return refused(409, "not_supported");
-		const bundle: EditBundle = { ...(edits.length ? { edits } : {}), ...(input.recipients ? { recipients: input.recipients } : {}), ...(input.files ? { files: input.files } : {}) };
+		const bundle = { ...(edits.length ? { edits } : {}), ...(input.recipients ? { recipients: input.recipients } : {}), ...(input.files ? { files: input.files } : {}), ...(input.account !== undefined ? { account: input.account } : {}) } as EditBundle;
 		const r = await a.editBundle(view.ref, bundle);
 		if (!r.ok) {
 			if (r.reason.code === "changed") {
@@ -251,7 +251,7 @@ export function createReplyActions(deps: ReplyDeps) {
 	/** The owner's 보내기 on the version `view` holds: his pick carries its fingerprint and the end of its undo window (the sender's own, handed
 	 *  over before the job is held or queued), so no CLI counts it before the gateway's sender would run it (qa-clean-7 N13). */
 	const sendPicked = (ctx: ActCtx, a: ReplyAdapter, view: DraftView, action: keyof typeof SEND_LABEL, extra: Partial<SendJob> = {}): ActResult => {
-		if (!deps.sender.enqueue(job(a, view, action, extra), until => pick(deps, ctx, a, view, action === "send-as-is" ? 4 : 1, SEND_LABEL[action], { hash: approvalHash(view), until }))) return refused(409, "not_supported");
+		if (!deps.sender.enqueue(job(a, view, action, extra), until => pick(deps, ctx, a, view, action === "send-as-is" || action === "send-main-as-is" ? 4 : 1, SEND_LABEL[action], { hash: approvalHash(view), until }))) return refused(409, "not_supported");
 		return { status: 200, body: { ok: true, item: itemOf(view) } };
 	};
 	/** Why a send of `ref` holds its draft still: one waits, runs or may have gone out. */
@@ -275,7 +275,7 @@ export function createReplyActions(deps: ReplyDeps) {
 	async function send(ctx: ActCtx, a: ReplyAdapter, view: DraftView, input: ActInput): Promise<ActResult> {
 		if (input.part === "mail" && view.draft.state === "sent" && view.mailLeft === true) {
 			const st = ledger(view.ref)?.state, code = st && LIVE.has(st) ? "already_sending" : st === "sent" ? "already_sent" : revising.has(view.ref) ? "revising" : undefined;
-			return code ? refused(409, code) : sendPicked(ctx, a, view, "send-mail", st === "unsure" ? { force: true } : {});
+			return code ? refused(409, code) : sendPicked(ctx, a, view, input.asIs ? "send-as-is" : "send-mail", st === "unsure" ? { force: true } : {});
 		}
 		const no = unsendable(view);
 		if (no) return no;
@@ -392,25 +392,7 @@ export function createReplyActions(deps: ReplyDeps) {
 		return { status: 200, body: { ok: true, item: itemOf((await announce(a, view.ref)) ?? view) } };
 	}
 
-	async function resolveSend(ctx: ActCtx, a: ReplyAdapter, view: DraftView, as: ActInput["as"]): Promise<ActResult> {
-		if (ledger(view.ref)?.state !== "unsure") return refused(409, "not_pending");
-		if (as === "sent") {
-			if (view.draft.state !== "pending") {
-				deps.sender.forget(view.ref), deps.cards.close(view.ref);
-				return { status: 200, body: { ok: true, item: itemOf((await announce(a, view.ref)) ?? view) } };
-			}
-			const r = await a.markSent(view.ref);
-			if (!r.ok) return fail(409, r.reason.code, r.reason.text);
-			deps.sender.settle(job(a, view, "send"), "sent");
-			deps.recordText?.(view.conv, "나갔어요");
-			deps.cards.close(view.ref);
-			return { status: 200, body: { ok: true, item: itemOf((await announce(a, view.ref)) ?? view) } };
-		}
-		if (as !== "retry") return fail(400, "bad_request", "as는 sent 또는 retry여야 해요");
-		// The owner decided again after 확인 필요: a fresh 보내기, and the send may go out again (force).
-		if (view.draft.state !== "pending") return refused(409, view.draft.state === "sent" ? "already_sent" : "not_pending");
-		return sendPicked(ctx, a, view, ledger(view.ref)?.action ?? "send", { force: true });
-	}
+	const resolveSend = (ctx: ActCtx, a: ReplyAdapter, view: DraftView, as: ActInput["as"]): Promise<ActResult> => resolveUnsure({ deps, ledger, announce, itemOf, sendPicked }, ctx, a, view, as);
 
 	function undo(view: DraftView): ActResult {
 		const r = deps.sender.cancel(view.ref);
@@ -455,9 +437,15 @@ export function createReplyActions(deps: ReplyDeps) {
 	return {
 		act,
 		held,
-		confirm: async (input: { ref: string }, ctx: ActCtx): Promise<ActResult> => confirm({ deps, found: await resolve(input.ref), unsendable, itemOf }, input.ref, ctx),
+		forget: (ref: string): boolean => deps.sender.forget(ref),
+		notify: (ref: string): void => {
+			deps.emit({ kind: "reply", ref });
+			void known(ref).then(k => k && deps.emit({ kind: "reply", ref, item: itemOf(k.view) }), e => deps.log(`reply ${ref}: notify view failed: ${(e as Error).message}`));
+		},
+		confirm: (input: { ref: string }, ctx: ActCtx): Promise<ActResult> => withRefLock(input.ref, async () => confirm({ deps, found: await resolve(input.ref), unsendable, itemOf }, input.ref, ctx)),
 		revising: (ref: string): boolean => revising.has(ref),
-		handled: async (input: { ref: string; why: string }): Promise<ActResult> => handled({ deps, found: await resolve(input.ref), editable, announce, itemOf }, input),
+		handled: (input: { ref: string; why: string }): Promise<ActResult> => withRefLock(input.ref, async () => handled({ deps, found: await resolve(input.ref), editable, announce, itemOf }, input)),
+		prove: (ref: string) => withRefLock(ref, () => proveRef({ deps, known, ledger, announce }, ref)),
 		/** A 고치기 form posted as one (Discord's; the reply clarity design, amendment A): the owner's own text is saved first, then his words, if any,
 		 * revise that saved version. A failed save revises nothing. */
 		async amend(input: { ref: string; text: string; change?: string; part?: Part }, ctx: ActCtx): Promise<ActResult> {
@@ -595,10 +583,80 @@ const owes = (v: DraftView): boolean => v.draft.state === "pending" || v.mailLef
 function itemFor(v: DraftView, last: SendResult | undefined, revising: boolean, now: number, learnt: Learnt | undefined): ReplyItem {
 	const { sent, mailLeft: _m, ...view } = v;
 	const held = sendOf(!owes(v) && OWED.has(last?.state ?? "") ? undefined : last, now);
-	const send = (held && v.draft.state !== "pending" && (held.state === "failed" || held.state === "unsure") ? { ...held, actions: v.mailLeft ? (["send-mail"] as OwnerAction[]) : [] } : held) ?? (sent && { state: "sent" as const, at: sent.at, how: sent.how, today: sinceMidnight(sent.at, now), actions: [] });
+	const send = (held && v.draft.state !== "pending" && (held.state === "failed" || held.state === "unsure") ? { ...held, actions: v.mailLeft ? ((held.state === "unsure" ? ["resolve_sent", "open_channel", "send-mail"] : ["send-mail"]) as OwnerAction[]) : [] } : held) ?? (sent && { state: "sent" as const, at: sent.at, how: sent.how, today: sinceMidnight(sent.at, now), actions: [] });
 	const back = last?.state === "back" && last.cause === "restart" && v.draft.state === "pending" ? { at: last.at, cause: "restart" as const } : undefined;
 	return { ...view, draft: { ...view.draft, hash: approvalHash(view), ...(revising ? { revising: true as const } : {}), ...(learnt ? { learned: { state: learnt.state, text: learnt.text, scope: learnt.scope, scopes: learnt.scopes } } : {}) }, ...(send ? { send, why: "reason" in send ? send.reason.text : view.why } : {}), ...(back && !send ? { back } : {}) };
 }
+const MAIL_LEFT_TEXT = "답글은 올라갔지만 함께 보낼 메일은 아직 보내지 않았어요";
+async function resolveUnsure(
+	c: { deps: ReplyDeps; ledger: (ref: string) => SendResult | undefined; announce: (a: ReplyAdapter, ref: string) => Promise<DraftView | undefined>; itemOf: (v: DraftView) => ReplyItem; sendPicked: (ctx: ActCtx, a: ReplyAdapter, view: DraftView, action: keyof typeof SEND_LABEL, extra?: Partial<SendJob>) => ActResult },
+	ctx: ActCtx,
+	a: ReplyAdapter,
+	view: DraftView,
+	as: ActInput["as"],
+): Promise<ActResult> {
+	if (c.ledger(view.ref)?.state !== "unsure") return refused(409, "not_pending");
+	if (as === "sent") {
+		if (view.draft.state !== "pending" && !view.mailLeft) {
+			c.deps.sender.forget(view.ref), c.deps.cards.close(view.ref);
+			return { status: 200, body: { ok: true, item: c.itemOf((await c.announce(a, view.ref)) ?? view) } };
+		}
+		const r = await a.markSent(view.ref);
+		if (!r.ok) return fail(409, r.reason.code, r.reason.text);
+		const refreshed = await a.get(view.ref);
+		if (refreshed?.mailLeft) {
+			c.deps.sender.settle(job(a, view, "send"), "failed", MAIL_LEFT_TEXT);
+			c.deps.recordText?.(view.conv, "나갔어요");
+			return { status: 200, body: { ok: true, item: c.itemOf((await c.announce(a, view.ref)) ?? refreshed) } };
+		}
+		c.deps.sender.settle(job(a, view, view.mailLeft ? "send-mail" : "send"), "sent");
+		c.deps.recordText?.(view.conv, "나갔어요");
+		c.deps.cards.close(view.ref);
+		return { status: 200, body: { ok: true, item: c.itemOf((await c.announce(a, view.ref)) ?? view) } };
+	}
+	if (as !== "retry") return fail(400, "bad_request", "as는 sent 또는 retry여야 해요");
+	// The owner decided again after 확인 필요: a fresh 보내기, and the send may go out again (force).
+	if (view.draft.state !== "pending") return refused(409, view.draft.state === "sent" ? "already_sent" : "not_pending");
+	return c.sendPicked(ctx, a, view, c.ledger(view.ref)?.action ?? "send", { force: true });
+}
+async function proveRef(
+	c: { deps: ReplyDeps; known: (ref: string) => Promise<{ adapter: ReplyAdapter; view: DraftView } | undefined>; ledger: (ref: string) => SendResult | undefined; announce: (a: ReplyAdapter, ref: string) => Promise<DraftView | undefined> },
+	ref: string,
+): Promise<{ ok: true; state: "sent" | "unknown"; how?: "external" | "proved"; at?: number; checked: true; query?: string }> {
+	const found = await c.known(ref);
+	if (!found) return { ok: true, state: "unknown", checked: true };
+	const rawTo = found.view.kind === "mail" || found.view.kind === "webmail" ? found.view.draft.to : found.view.mailLeft ? found.view.draft.mail?.to : undefined;
+	const addr = rawTo ? (/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/.exec(rawTo)?.[0] ?? rawTo.trim()) : undefined;
+	const query = addr ? `in:sent to:${addr}` : undefined;
+	const wasUnsure = c.ledger(ref)?.state === "unsure";
+	let state = (await found.adapter.prove?.(ref, { unsure: wasUnsure }).catch(e => (c.deps.log(`reply ${ref}: prove failed: ${(e as Error).message}`), "unknown" as const))) ?? "unknown";
+	let ridingAt: number | undefined;
+	if (state !== "sent" && found.view.mailLeft && found.view.draft.mail?.ref) {
+		const mailKnown = await c.known(found.view.draft.mail.ref);
+		if (mailKnown) {
+			state = (await mailKnown.adapter.prove?.(mailKnown.view.ref, { unsure: false }).catch(e => (c.deps.log(`reply ${ref}: riding mail prove failed: ${(e as Error).message}`), "unknown" as const))) ?? "unknown";
+			if (state === "sent") ridingAt = (await mailKnown.adapter.get(mailKnown.view.ref))?.sent?.at ?? Date.now();
+		}
+	}
+	if (state !== "sent") return { ok: true, state: "unknown", checked: true, ...(query ? { query } : {}) };
+	if (wasUnsure) {
+		const last = c.ledger(ref)!;
+		c.deps.sender.settle(job(found.adapter, found.view, last.action ?? "send"), "sent");
+		c.deps.cards.close(ref);
+		c.deps.settle?.();
+		const view = await c.announce(found.adapter, ref);
+		const at = ridingAt ?? view?.sent?.at ?? c.ledger(ref)?.at ?? Date.now();
+		return { ok: true, state: "sent", how: ridingAt !== undefined ? "external" : "proved", at, checked: true, ...(query ? { query } : {}) };
+	}
+	c.deps.sender.forget(ref);
+	c.deps.cards.close(ref);
+	c.deps.settle?.();
+	const view = (await c.announce(found.adapter, ref)) ?? found.view;
+	const how: "external" | "proved" = ridingAt !== undefined || view.sent?.how === "external" || view.draft.state === "closed" ? "external" : "proved";
+	const at = ridingAt ?? view.sent?.at ?? Date.now();
+	return { ok: true, state: "sent", how, at, checked: true, ...(query ? { query } : {}) };
+}
+
 type Settler = { deps: ReplyDeps; known: (ref: string) => Promise<{ view: DraftView } | undefined>; ledger: (ref: string) => SendResult | undefined; revising: Set<string> };
 async function settleOwed(c: Settler): Promise<number> {
 	let n = 0;

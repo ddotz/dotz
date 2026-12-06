@@ -15,9 +15,9 @@ const validMail = (m: any): boolean =>
 	&& (m.fromLibrary === undefined || typeof m.fromLibrary === "string");
 
 /** `posted`: the draft codes whose reply the watch's rule posted in its own process, for the gateway's 댓글로 이미 답했어요 marks (CM-13). */
-export type WebDeps = { engine: Engine; broadcast: (event: Record<string, unknown>) => void; mailOwed?: (mailId: string) => void; posted?: (codes: string[]) => void };
+export type WebDeps = { engine: Engine; broadcast: (event: Record<string, unknown>) => void; mailOwed?: (mailId: string) => void; posted?: (codes: string[]) => void; onSettled?: () => void };
 
-export function createCommentsWeb({ engine, broadcast, mailOwed, posted }: WebDeps) {
+export function createCommentsWeb({ engine, broadcast, mailOwed, posted, onSettled }: WebDeps) {
 	const drafting = new Set<string>();
 	const pending = new Set<Promise<unknown>>();
 	const track = (p: Promise<unknown>) => {
@@ -36,9 +36,13 @@ export function createCommentsWeb({ engine, broadcast, mailOwed, posted }: WebDe
 		if (area === "changed" && method === "POST") {
 			const b = await body();
 			for (const s of Array.isArray(b.threads) ? b.threads.slice(0, 50) : []) if (typeof s?.source === "string") broadcast({ kind: "comment", source: s.source, thread: String(s.thread ?? "") });
+			for (const s of Array.isArray(b.draftThreads) ? b.draftThreads.slice(0, 50) : []) if (typeof s?.source === "string") broadcast({ kind: "comment_draft", source: s.source, thread: String(s.thread ?? "") });
+			const settled = (Array.isArray(b.settled) ? b.settled.slice(0, 50) : []).filter((c: unknown): c is string => typeof c === "string" && c.length > 0);
+			for (const ref of settled) broadcast({ kind: "reply", ref });
 			for (const id of Array.isArray(b.mails) ? b.mails.slice(0, 50) : []) if (typeof id === "string" && id) mailOwed?.(id);
 			const sent = (Array.isArray(b.sent) ? b.sent.slice(0, 50) : []).filter((c: unknown): c is string => typeof c === "string" && c.length > 0);
 			if (sent.length) posted?.(sent);
+			if (settled.length) onSettled?.();
 			return json({ ok: true });
 		}
 		// Backfill: re-read the open comments on the platforms and close what is answered or deleted (idempotent; posts nothing). Answers the counts.
@@ -46,6 +50,7 @@ export function createCommentsWeb({ engine, broadcast, mailOwed, posted }: WebDe
 			if (!cfg.enabled) return json(OFF, 409);
 			const r = await engine.reconcile({ recheck: true });
 			for (const src of Object.values(cfg.sources)) broadcast({ kind: "comment", source: src.key, thread: "" });
+			if (r.settled?.length) onSettled?.();
 			return json(r);
 		}
 		// Backfill: puts a linked mail (hub/comments/engine.ts linkMail) on an existing pending reply draft; idempotent. Posts and sends nothing.

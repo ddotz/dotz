@@ -4,7 +4,7 @@
 import type { SendJob } from "../approval-send.ts";
 import { sinceMidnight } from "../reply-route.ts";
 import { isReasonCode } from "../reply-reasons.ts";
-import type { DraftView, LearnInput, LessonOfEdit, ReasonCode, ReplyAdapter, SendOutcome } from "../reply-types.ts";
+import type { DraftView, LearnInput, LessonOfEdit, ReasonCode, ReplyAdapter, SendOutcome, SentHow } from "../reply-types.ts";
 import { dispatchSend, type DispatchDeps } from "./contract.ts";
 import type { Made } from "./make-draft.ts";
 import { claimEditLearned, confirmSent, type Draft, draftBlock, dropDraft, editDraft, kakaoView, readDrafts, restoreDraft, type SendResult } from "./send.ts";
@@ -12,7 +12,7 @@ import type { KakaoPaths } from "./types.ts";
 
 /** What createKakaoWeb hands the adapter: the store, a revise through its own model call, and the deps of one send. */
 // original: the message a draft answers (absent in tests that build the adapter alone).
-export type KakaoKit = { paths: KakaoPaths; original?: (d: Draft) => Promise<DraftView["original"]>; revise: (chatId: string, revise: { code: string; draft: string; change: string; intent?: string }) => Promise<Made>; sendDeps: () => Promise<DispatchDeps>; edits?: EditLearning; noReply?: (chatId: string, on: boolean) => Promise<boolean> };
+export type KakaoKit = { paths: KakaoPaths; original?: (d: Draft) => Promise<DraftView["original"]>; revise: (chatId: string, revise: { code: string; draft: string; change: string; intent?: string }) => Promise<Made>; sendDeps: () => Promise<DispatchDeps>; edits?: EditLearning; noReply?: (chatId: string, on: boolean) => Promise<boolean>; proveExternal?: (d: Draft) => Promise<"confirmed" | "external" | "unknown"> };
 /** What a sent draft the owner edited teaches (design 3.4): the chat lines the draft answered, the room's reply model, the lesson reader, and the learning entry it goes to (kakaoKeys: that room's profile). */
 export type EditLearning = { answered: (d: Draft) => Promise<string>; ask: (system: string, user: string, chatId: string) => Promise<string>; lessonOfEdit: LessonOfEdit; learn: (input: LearnInput) => void };
 
@@ -32,17 +32,21 @@ export function outcomeOf(r: SendResult): SendOutcome {
 
 export function kakaoAdapter(kit: KakaoKit): ReplyAdapter {
 	const draftOf = (ref: string): Draft | undefined => readDrafts(kit.paths).find(d => d.code === ref);
-	const sentAtOf = (d: Draft): number | undefined => {
+	const sentOf = (d: Draft): DraftView["sent"] | undefined => {
+		if (d.status === "answered" && d.closedHow === "external" && d.closedAt) {
+			const at = Date.parse(d.closedAt);
+			return Number.isFinite(at) ? { at, how: "external" as SentHow } : undefined;
+		}
 		const at = d.status === "sent" && !d.unconfirmed && d.sentAt ? Date.parse(d.sentAt) : Number.NaN;
-		return Number.isFinite(at) ? at : undefined;
+		return Number.isFinite(at) ? { at, how: "owner" as const } : undefined;
 	};
 	// The card quotes the message it answers; a database that cannot be read leaves the draft without the quote. The view itself is the one the
 	// inbox verdict hashes too (send.ts kakaoView).
 	const withOriginal = async (d: Draft): Promise<DraftView> => {
 		const v = kakaoView(d, readDrafts(kit.paths)), original = kit.original ? await kit.original(d).catch(() => undefined) : undefined;
-		const at = sentAtOf(d);
+		const sent = sentOf(d);
 		const closable = v.draft.state === "pending" && !!kit.noReply;
-		return { ...v, ...(closable ? { can: { ...v.can, skip: true } } : {}), ...(original ? { original } : {}), ...(at === undefined ? {} : { sent: { at, how: "owner" as const } }) };
+		return { ...v, ...(closable ? { can: { ...v.can, skip: true } } : {}), ...(original ? { original } : {}), ...(sent ? { sent } : {}) };
 	};
 	const done = (r: SendResult) => (r.ok ? { ok: true as const } : { ok: false as const, reason: { code: codeOf(r.code), text: r.reason ?? "" } });
 	const learnEdit = (ref: string): void => {
@@ -64,7 +68,7 @@ export function kakaoAdapter(kit: KakaoKit): ReplyAdapter {
 			const d = draftOf(ref);
 			return d ? withOriginal(d) : undefined;
 		},
-		list: async () => Promise.all(readDrafts(kit.paths).filter(d => d.status === "pending" || sinceMidnight(sentAtOf(d) ?? Number.NEGATIVE_INFINITY)).map(withOriginal)),
+		list: async () => Promise.all(readDrafts(kit.paths).filter(d => d.status === "pending" || sinceMidnight(sentOf(d)?.at ?? Number.NEGATIVE_INFINITY)).map(withOriginal)),
 		target: ref => (draftOf(ref) ? { kind: "kakao", lane: "kakao" } : undefined),
 		// The inbox verdict is skipped (ownerApproved) only because every job the queue runs is the owner's own act or code's retry of one, and the
 		// queue's gate (hub/approval-send.ts) checked it carries the version he approved; any other job is refused. The 다시 보내기 after 확인 필요
@@ -93,7 +97,13 @@ export function kakaoAdapter(kit: KakaoKit): ReplyAdapter {
 		markSent: async ref => done(confirmSent(ref, { paths: kit.paths })),
 		prove: async ref => {
 			const d = draftOf(ref);
-			return d?.status === "sent" && !d.unconfirmed ? "sent" : "unknown";
+			if (!d) return "unknown";
+			if ((d.status === "sent" && !d.unconfirmed) || (d.status === "answered" && d.closedHow === "external")) return "sent";
+			if (kit.proveExternal && (d.status === "pending" || (d.status === "sent" && d.unconfirmed))) {
+				const r = await kit.proveExternal(d);
+				return r === "confirmed" || r === "external" ? "sent" : "unknown";
+			}
+			return "unknown";
 		},
 		// The ladder brings KakaoTalk's window up itself on the next attempt; a login needs the owner.
 		repair: async (_ref, code) => (code === "app_not_ready" ? "fixed" : "needs_owner"),

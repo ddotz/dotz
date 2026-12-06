@@ -22,10 +22,11 @@ import { manualDraft } from "./mail-manual.ts";
 import { askText } from "../features/reply-drafts/lib/flow.ts";
 import { pluginMailAction, pluginMailActions } from "./plugins.ts";
 import { webmailSite } from "../features/reply-drafts/lib/senders.ts";
-import { draftHeads, getDraft, holdDrafts, holdDraftsOf, restoreDrafts, restoreDraftsOf } from "../features/reply-drafts/lib/store.ts";
+import { answerDrafts, draftHeads, getDraft, holdDrafts, holdDraftsOf, restoreDrafts, restoreDraftsOf } from "../features/reply-drafts/lib/store.ts";
 import { FileError, ownerFiles } from "./files.ts";
 import { liveLanes } from "./lanes.ts";
 import { settleHandledDrafts, readConversationNotices, reopenDraftNotices } from "./notices.ts";
+import { settleSoon } from "./notices-drafts.ts";
 import { out } from "./outbound.ts";
 import { convs } from "./convsessions.ts";
 import { json, body, BodyError } from "./routes-util.ts";
@@ -115,6 +116,13 @@ export async function applyMailStates(source: string, items: readonly MailSource
 		if (r.ok) readConversationNotices(r.target, r.ts);
 		return r.ok && r.moved;
 	});
+	let closedDrafts = false;
+	for (const it of items) {
+		if (!it.replied) continue;
+		const key = keyOfSource(source, it.id);
+		if (key && mailByKey(key)?.reply === "replied" && answerDrafts(key).length) closedDrafts = true;
+	}
+	if (closedDrafts) settleSoon();
 	// Then what changed in the mailbox since its last report: unread / starred / archived / trashed (hub/mail-sync.ts applyMailboxFlags).
 	const flags = await applyMailboxFlags(source, items, { ...mailSyncDeps, keyOf: keyOfSource });
 	for (const target of new Set([...changed, ...flags])) broadcast({ kind: "mail_unreplied", target });

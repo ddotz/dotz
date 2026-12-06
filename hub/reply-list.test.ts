@@ -170,14 +170,17 @@ test("a failed or unsure send of a draft that went out with no mail left is no r
 	}
 });
 
-test("a failed or unsure send of a comment reply whose mail is still owed stays a row with send-mail; the settle pass clears its record once the mail no longer waits", async () => {
-	for (const [cli, state] of [[REJECTED, "failed"], [{ code: 1, out: 'DOTZ_SEND {"sent":"maybe","code":"unknown"}' }, "unsure"]] as const) {
+test("a failed or unsure send of a comment reply whose mail is still owed stays a row with send-mail (and resolve/open on unsure); the settle pass clears its record once the mail no longer waits", async () => {
+	for (const [cli, state, actions] of [
+		[REJECTED, "failed", ["send-mail"]],
+		[{ code: 1, out: 'DOTZ_SEND {"sent":"maybe","code":"unknown"}' }, "unsure", ["resolve_sent", "open_channel", "send-mail"]],
+	] as const) {
 		const w = world({ kind: "comment", cli, afterRun: sentMailLeft });
 		await w.acts.act({ ref: REF, action: "send", hash: approvalHash(w.drafts.get(REF)!) }, owner);
 		await w.sender.idle();
 		const listed = await row(w.acts);
 		expect(listed?.send?.state).toBe(state);
-		expect(listed?.send?.actions).toEqual(["send-mail"]);
+		expect(listed?.send?.actions).toEqual([...actions]);
 		expect(await w.acts.settleOwed()).toBe(0);
 		expect(w.settles).toEqual([]);
 		const mailGone = { ...w.drafts.get(REF)! };

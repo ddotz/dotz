@@ -6,7 +6,7 @@ import { HUB_TOKEN } from "./config.ts";
 import { afterSentSettled } from "./after-sent.ts";
 import { onBroadcast } from "./events.ts";
 import { setFollowupWake } from "./followup.ts";
-import { mailByKey, mailKey, mailTarget, postMail, recordMail, type MailDeps } from "./mail.ts";
+import { composeMail, mailByKey, mailKey, mailTarget, postMail, recordMail, type MailDeps } from "./mail.ts";
 import { sender } from "./reply-wire.ts";
 import { makeRoute } from "./routes.ts";
 
@@ -112,4 +112,52 @@ describe("보낸 뒤 처리", () => {
 			expect([await p.listed(), p.turns.length, p.marks()]).toEqual([1, 1, 1]);
 		});
 	}
+
+	test("when a side-effect step throws, afterSent unclaims that stage so a retry completes it", async () => {
+		const { spyOn } = await import("bun:test");
+		const mailMod = await import("./mail.ts");
+		const closedMod = await import("./answered-by-new-mail.ts");
+		const { afterSent } = await import("./after-sent.ts");
+
+		const p = await prepare();
+		const s1 = spyOn(mailMod, "recordSentByDotz").mockRejectedValueOnce(new Error("temp io"));
+		setFollowupWake(() => {
+			throw new Error("wake failed");
+		});
+		try {
+			await afterSent(getDraft(p.id)!);
+			expect(getDraft(p.id)?.after ?? []).not.toContain("recorded");
+			expect(getDraft(p.id)?.after ?? []).not.toContain("followup");
+			expect(await p.listed()).toBe(0);
+		} finally {
+			s1.mockRestore();
+		}
+
+		// Reset followups fired record so retry fires again cleanly
+		const { rmSync } = await import("node:fs");
+		const { join } = await import("node:path");
+		rmSync(join(env.dir, "followups.json"), { force: true });
+		const turns: string[] = [];
+		setFollowupWake(t => void turns.push(t));
+		await afterSent(getDraft(p.id)!);
+		expect(await p.listed()).toBe(1);
+		expect(turns).toHaveLength(1);
+		expect(getDraft(p.id)?.after).toContain("recorded");
+		expect(getDraft(p.id)?.after).toContain("followup");
+
+		const compId = `R${uid("CA").toUpperCase().replace(/[^A-Z0-9]/g, "")}`.slice(0, 12);
+		composeMail({ ref: compId, source: "fx", app: "mail", to: "kim@example.com", subject: "새 메일" }, deps);
+		addDraft(draft(compId, `compose-${compId.toLowerCase()}`, { compose: true, source: "fx", to: "kim@example.com", subject: "새 메일", body: "완료 안내" }));
+		const s2 = spyOn(closedMod, "closeAnsweredByNewMail").mockImplementationOnce(() => {
+			throw new Error("temp answers fail");
+		});
+		try {
+			await afterSent(getDraft(compId)!);
+			expect(getDraft(compId)?.after ?? []).not.toContain("answers");
+		} finally {
+			s2.mockRestore();
+		}
+		await afterSent(getDraft(compId)!);
+		expect(getDraft(compId)?.after).toContain("answers");
+	});
 });

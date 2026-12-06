@@ -73,11 +73,13 @@ export function commentDraftHandled(code: string, f: Omit<CommentFacts, keyof St
 }
 
 /** A KakaoTalk reply draft: handled when the room no longer waits (his own message in the room, a finished send, 답장 안 함). */
-export type KakaoDraftLike = { code: string; chatId: string; status: string; created: string };
+export type KakaoDraftLike = { code: string; chatId: string; status: string; created: string; basisLogId?: string; own?: true; intent?: string };
 export type KakaoFacts = StoreFacts & {
 	drafts: () => Promise<KakaoDraftLike[]>;
 	/** undefined = the room is not watched or the database cannot be read; else whether the room still waits for a reply. */
-	waiting: (chatId: string) => Promise<boolean | undefined>;
+	waiting: (chatId: string, opts?: { fresh?: boolean }) => Promise<boolean | undefined>;
+	/** Optional direct Chat.db check for an owner `fromMe` message after the draft (covers `own` & `intent` drafts and syncs `answered` / `"external"`). */
+	hasOwnMessageAfter?: (chatId: string, basisLogId?: string, created?: string, own?: boolean, code?: string) => Promise<boolean | undefined>;
 };
 export async function kakaoDraftHandled(code: string, f: Omit<KakaoFacts, keyof StoreFacts>): Promise<boolean | undefined> {
 	const all = await f.drafts();
@@ -85,7 +87,12 @@ export async function kakaoDraftHandled(code: string, f: Omit<KakaoFacts, keyof 
 	if (!d) return undefined;
 	if (d.status !== "pending") return true;
 	if (all.some(x => x.code !== d.code && x.chatId === d.chatId && x.status === "pending" && x.created > d.created)) return true;
-	const w = await f.waiting(d.chatId);
+	if (f.hasOwnMessageAfter) {
+		const answered = await f.hasOwnMessageAfter(d.chatId, d.basisLogId, d.created, d.own, d.code);
+		if (answered === true) return true;
+	}
+	if (d.own || d.intent) return false;
+	const w = await f.waiting(d.chatId, { fresh: true });
 	return w === undefined ? false : !w;
 }
 

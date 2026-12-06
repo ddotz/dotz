@@ -8,7 +8,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { type Ctx, type Lang, paths, readJson, SetupError, writeJson, type YoutubeAccess, type YoutubeOauth } from "./config.ts";
 import { COSTS, markExhausted, spend } from "./quota.ts";
-import { AuthError, QuotaError, TransientError } from "./watchkit.ts";
+import { AuthError, parseRetryAfterMs, QuotaError, TransientError } from "./watchkit.ts";
 
 const API = "https://www.googleapis.com/youtube/v3";
 const UPLOAD_API = "https://www.googleapis.com/upload/youtube/v3/videos";
@@ -49,7 +49,10 @@ async function send(ctx: Ctx, url: string, init: RequestInit): Promise<Response>
 		throw new TransientError("youtube network error");
 	}
 	if (res.status === 401) throw new AuthError("youtube");
-	if (res.status === 429 || res.status >= 500) throw new TransientError(`youtube http ${res.status}`);
+	if (res.status === 429 || res.status >= 500) {
+		const retryAfterMs = res.status === 429 || res.status === 503 ? parseRetryAfterMs(res.headers.get("retry-after"), ctx.now().getTime()) : undefined;
+		throw new TransientError(`youtube http ${res.status}`, retryAfterMs);
+	}
 	return res;
 }
 
@@ -80,28 +83,40 @@ function cachedAccess(ctx: Ctx): string | undefined {
 	return undefined;
 }
 
+const inFlightAccess = new Map<string, Promise<string>>();
+
 export async function accessToken(ctx: Ctx): Promise<string> {
 	const cached = cachedAccess(ctx);
 	if (cached) return cached;
 	const oauth = readJson<YoutubeOauth>(paths.ytOauth());
 	if (!oauth?.client_id || !oauth.client_secret || !oauth.refresh_token) throw new SetupError("youtube login is not set up");
-	let res: Response;
-	try {
-		res = await ctx.fetch(TOKEN_URL, {
-			method: "POST",
-			headers: { "Content-Type": "application/x-www-form-urlencoded" },
-			body: new URLSearchParams({ client_id: oauth.client_id, client_secret: oauth.client_secret, refresh_token: oauth.refresh_token, grant_type: "refresh_token" }),
-		});
-	} catch {
-		throw new TransientError("youtube token network error");
-	}
-	if (res.status === 429 || res.status >= 500) throw new TransientError(`youtube token http ${res.status}`);
-	const j = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
-	if (res.status === 401 || (res.status === 400 && ["invalid_grant", "invalid_client", "unauthorized_client"].includes(String(j.error)))) throw new AuthError("youtube");
-	if (!res.ok || !j.access_token) throw new YoutubeError(res.status, String(j.error ?? "token"));
-	const access: YoutubeAccess = { access_token: j.access_token, expires_at: new Date(ctx.now().getTime() + (Number(j.expires_in) || 3600) * 1000).toISOString() };
-	writeJson(paths.ytAccess(), access, true);
-	return access.access_token;
+	const key = `${paths.ytAccess()}\0${oauth.client_id}\0${oauth.refresh_token}`;
+	const pending = inFlightAccess.get(key);
+	if (pending) return pending;
+	const refresh = (async () => {
+		let res: Response;
+		try {
+			res = await ctx.fetch(TOKEN_URL, {
+				method: "POST",
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams({ client_id: oauth.client_id, client_secret: oauth.client_secret, refresh_token: oauth.refresh_token, grant_type: "refresh_token" }),
+			});
+		} catch {
+			throw new TransientError("youtube token network error");
+		}
+		if (res.status === 429 || res.status >= 500) {
+			const retryAfterMs = res.status === 429 || res.status === 503 ? parseRetryAfterMs(res.headers.get("retry-after"), ctx.now().getTime()) : undefined;
+			throw new TransientError(`youtube token http ${res.status}`, retryAfterMs);
+		}
+		const j = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
+		if (res.status === 401 || (res.status === 400 && ["invalid_grant", "invalid_client", "unauthorized_client"].includes(String(j.error)))) throw new AuthError("youtube");
+		if (!res.ok || !j.access_token) throw new YoutubeError(res.status, String(j.error ?? "token"));
+		const access: YoutubeAccess = { access_token: j.access_token, expires_at: new Date(ctx.now().getTime() + (Number(j.expires_in) || 3600) * 1000).toISOString() };
+		writeJson(paths.ytAccess(), access, true);
+		return access.access_token;
+	})().finally(() => inFlightAccess.delete(key));
+	inFlightAccess.set(key, refresh);
+	return refresh;
 }
 
 export async function myChannel(ctx: Ctx, token?: string): Promise<{ id: string; title: string }> {

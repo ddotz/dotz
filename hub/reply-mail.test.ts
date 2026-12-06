@@ -3,9 +3,9 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addDraft, getDraft, setStatus, type DraftRec } from "../features/reply-drafts/lib/store.ts";
+import { addDraft, answerDraftById, getDraft, setStatus, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import type { Runner } from "../features/reply-drafts/lib/tone.ts";
-import { mailAdapter } from "./reply-mail.ts";
+import { localSentMatch, mailAdapter, proveZeleMail } from "./reply-mail.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "reply-mail-"));
 const before = process.env.DOTZ_DIR;
@@ -117,4 +117,64 @@ test("a reply that kept no text of the mail it answers quotes that mail from the
 	mails.k3 = { from: "Lee <lee@example.com>", subject: "일정" };
 	addDraft(rec({ id: "RMAILCC", ref: "k3", item: { kind: "mail", from: "", text: "" } as DraftRec["item"] }));
 	expect((await a.get("RMAILCC"))!.original).toEqual({ who: "Lee <lee@example.com>", text: "일정", subject: "일정" });
+});
+
+test("H1: prove checks mailOf reply state and injected sent-folder lookup (proveZeleMail) with tight recipient/subject/time match", async () => {
+	const created = "2026-12-06T10:00:00.000Z";
+	const now = Date.parse("2026-12-06T10:05:00.000Z");
+	const d = rec({ id: "RPROVE1", ref: "k-replied", mailId: "T99", to: "Kim <kim@example.com>", subject: "Re: 자료 요청", created });
+	addDraft(d);
+	// mailOf says mail is already replied -> proved sent without calling proveSent
+	let called = 0;
+	const a1 = mailAdapter(undefined, key => (key === "k-replied" ? { reply: "replied" } : undefined), undefined, async () => (called++, "unknown"));
+	expect(await a1.prove!("RPROVE1")).toBe("sent");
+	expect(called).toBe(0);
+
+	// proveZeleMail matches sent item after created (same thread or normalized subject), rejects older or mismatched items
+	const queries: string[] = [];
+	expect(await proveZeleMail(d, async q => (queries.push(q), [{ id: "T99", subject: "자료 요청", date: "2026-12-06T10:01:00.000Z" }]), now)).toBe("sent");
+	expect(queries[0]).toContain("in:sent to:kim@example.com");
+	expect(await proveZeleMail(d, async () => [{ id: "T99", subject: "자료 요청", date: "2026-12-06T09:50:00.000Z" }], now)).toBe("unknown");
+	expect(await proveZeleMail({ ...d, compose: true }, async () => [{ id: "X1", subject: "다른 제목", date: "2026-12-06T10:02:00.000Z" }], now)).toBe("unknown");
+	expect(await proveZeleMail({ ...d, compose: true }, async () => [{ id: "X1", subject: "Re: 자료 요청", date: "just now" }], now)).toBe("sent");
+	expect(await proveZeleMail({ ...d, source: "webmail:naver" }, async () => [{ id: "T99", subject: "자료 요청", date: "just now" }], now)).toBe("unknown");
+
+	// Injected proveSent swallows errors safely, marks pending draft answered/external by default, and marks unsure draft sent
+	addDraft(rec({ id: "RPROVE2", ref: "k-open", mailId: "T100", to: "Kim <kim@example.com>", subject: "Re: 자료 요청", created }));
+	const a2 = mailAdapter(undefined, () => undefined, undefined, async () => { throw new Error("zele blocked"); });
+	expect(await a2.prove!("RPROVE2")).toBe("unknown");
+	expect(getDraft("RPROVE2")?.status).toBe("pending");
+	const a3 = mailAdapter(undefined, () => undefined, undefined, async () => ({ state: "sent", at: now }));
+	expect(await a3.prove!("RPROVE2")).toBe("sent");
+	expect(getDraft("RPROVE2")).toMatchObject({ status: "answered", closedHow: "external" });
+	addDraft(rec({ id: "RPROVE3", ref: "k-unsure", mailId: "T101", to: "Kim <kim@example.com>", subject: "Re: 자료 요청", created }));
+	expect(await a3.prove!("RPROVE3", { unsure: true })).toBe("sent");
+	expect(getDraft("RPROVE3")?.status).toBe("sent");
+});
+
+test("list and get include today's externally answered mail drafts as closed with sent.how external, and localSentMatch closes open pending draft on prove", async () => {
+	const a = mailAdapter();
+	const nowIso = new Date(Date.now()).toISOString();
+	const yesterdayIso = new Date(Date.now() - 2 * 86_400_000).toISOString();
+	addDraft(rec({ id: "REXTTODAY", ref: "k-ext-1", compose: true, status: "pending", created: nowIso }));
+	addDraft(rec({ id: "REXTYEST", ref: "k-ext-2", compose: true, status: "pending", created: yesterdayIso }));
+	addDraft(rec({ id: "RFUPONLY", ref: "k-fup-1", status: "pending", created: nowIso }));
+	answerDraftById("REXTTODAY", { at: nowIso, how: "external" });
+	answerDraftById("REXTYEST", { at: yesterdayIso, how: "external" });
+	setStatus("RFUPONLY", "answered"); // e.g. unansweredWatch recipient replied (no closedHow: "external")
+
+	expect(await a.get("REXTTODAY")).toMatchObject({ draft: { state: "closed" }, sent: { at: Date.parse(nowIso), how: "external" } });
+	expect(await a.get("RFUPONLY")).toMatchObject({ draft: { state: "closed" } });
+	expect((await a.get("RFUPONLY"))?.sent).toBeUndefined();
+	expect((await a.list()).map(v => v.ref)).toEqual(["REXTTODAY"]);
+
+	// localSentMatch skips unsent compose placeholders and matches real outgoing record
+	const created = "2026-12-06T10:00:00.000Z";
+	const openRec = rec({ id: "RLOCAL1", ref: "compose-rlocal1", compose: true, to: "Kim <kim@example.com>", subject: "자료 보내드립니다", created });
+	expect(localSentMatch(openRec, [
+		{ key: "zele-compose-rlocal1", source: "zele", id: "compose-RLOCAL1", subject: "자료 보내드립니다", from: "", to: "kim@example.com", at: "2026-12-06T10:02:00.000Z", dir: "out", suggest: { kind: "reply-draft", label: "메일 초안", ref: "RLOCAL1", state: "draft" } },
+	])).toBeUndefined();
+	expect(localSentMatch(openRec, [
+		{ key: "zele-out99", source: "zele", id: "out99", subject: "Re: 자료 보내드립니다", from: "me@example.net", to: "kim@example.com", at: "2026-12-06T10:05:00.000Z", dir: "out" },
+	])).toEqual({ at: Date.parse("2026-12-06T10:05:00.000Z") });
 });

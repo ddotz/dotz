@@ -1,12 +1,14 @@
 // Real wiring of the comment routes inside the gateway (hub/routes.ts imports this). The watch itself is a dotz_watch script
 // (features/comments/bin/watch.ts), so the gateway holds no timer and a quiet install costs nothing.
 import { hostname } from "node:os";
+import { join } from "node:path";
 import { MAY_HAVE_GONE_OUT, type SendLook } from "../approval-send.ts";
 import { cfg, DATA_DIR, log } from "../config.ts";
 import { sentReplyRefs } from "../mail.ts";
 import { listDrafts, unlessUnreadable } from "../reply-mail.ts";
 import { broadcast } from "../events.ts";
 import { resolveName } from "../machine-name.ts";
+import { settleSoon } from "../notices-drafts.ts";
 import { triggerFollowup } from "../followup.ts";
 import { commentOriginal } from "./original.ts";
 import { mailAnsweredLookup, markCommentReplied, matchedMailKey } from "./mail-mark.ts";
@@ -14,11 +16,12 @@ import { realEngine } from "./real.ts";
 import { POST_UNKNOWN } from "./recover.ts";
 import { COMMENT_CODE } from "./engine.ts";
 import { commentAdapter, mailOwed } from "./reply-adapter.ts";
+import { commentsDir } from "./store.ts";
 import { createCommentsWeb } from "./web.ts";
 
 let owedHook: (mailId: string) => void = () => {};
 export const onCommentMailOwed = (hook: (mailId: string) => void): void => void (owedHook = hook);
-const mailOwed = (mailId: string): void => owedHook(mailId);
+const notifyMailOwed = (mailId: string): void => owedHook(mailId);
 let answeredHook: (mailKey: string) => void = () => {};
 /** Called with the key of a mail that was just marked 댓글로 이미 답했어요 (CM-13), so the surfaces that show it are drawn again. */
 export const onCommentAnsweredMail = (hook: (mailKey: string) => void): void => void (answeredHook = hook);
@@ -35,13 +38,16 @@ const engine = realEngine(DATA_DIR, {
 	broadcast,
 	collector: resolveName(cfg.web?.machine_name, hostname()),
 	sent: (app, r) => triggerFollowup({ app, kind: "comment", key: r.id, ids: { comment: r.commentId, source: r.source, thread: r.thread.replace(/\s+/g, "_"), draft: r.draft } }),
-	mailOwed,
+	mailOwed: notifyMailOwed,
 	answeredMailThread,
 });
-const web = createCommentsWeb({ engine, broadcast, mailOwed, posted: codes => commentMarkMails(codes) });
+const web = createCommentsWeb({ engine, broadcast, mailOwed: notifyMailOwed, posted: codes => commentMarkMails(codes), onSettled: settleSoon });
 // Once at start (also the migration of an install that has stale open comments / pending drafts): re-read the open comments, close what is answered or deleted.
 void engine.reconcile({ recheck: true }).then(
-	r => log(`comments reconcile: ${JSON.stringify({ answered: r.answered, gone: r.gone, draftsClosed: r.draftsClosed, ...(r.merged ? { merged: r.merged } : {}) })}${r.errors ? ` errors=${JSON.stringify(r.errors)}` : ""}`),
+	r => {
+		if (r.settled?.length) settleSoon();
+		log(`comments reconcile: ${JSON.stringify({ answered: r.answered, gone: r.gone, draftsClosed: r.draftsClosed, ...(r.merged ? { merged: r.merged } : {}) })}${r.errors ? ` errors=${JSON.stringify(r.errors)}` : ""}`);
+	},
 	e => log(`comments reconcile failed: ${e instanceof Error ? e.message : String(e)}`),
 );
 
@@ -63,9 +69,12 @@ export const commentDraftsOnMail = (key: string): string[] => engine.store.draft
 export const commentOriginalOf = (code: string) => commentOriginal(engine.store, code);
 // What waits per integration key ("youtube", "instagram", "site") and whether a website source exists; read by GET /api/integrations.
 export const commentNeeds = () => engine.needs();
+export const commentSentToday = (now?: number) => engine.sentToday(now);
+export const commentConnectionIssues = (timeZone?: string) => engine.connectionIssues(timeZone);
 /** On boot: a reply left `sending` by the run that stopped ends unsure (recover.ts): only proof read back from the platform or the owner's own pick ends it. */
 export const commentSettleSending = (): number => engine.leaveUnsure();
 /** Every sweep: a reply left `sending` by a sender that is gone (older than the send CLI's limit, no live claim) ends unsure too. */
+export const commentClaimFile = (draft: string): string => join(commentsDir(DATA_DIR), "sending", draft);
 export const commentSettleStale = (live: (draft: string) => boolean): number => engine.leaveUnsure({ live: r => live(r.draft) });
 export const commentProveSends = () => engine.proveSends();
 /** How the last send of comment draft `code` ended, when the store knows. */
@@ -89,9 +98,16 @@ export const commentDraftFacts = {
 export const commentDraftOf = (code: string) => engine.store.drafts().find(d => d.code === code && d.status === "pending");
 /** The comment draft `code` whose reply is already posted (a combined card whose mail may still be owed). */
 export const commentPostedOf = (code: string) => engine.store.drafts().find(d => d.code === code && d.status === "sent");
+/** The linked mail id of comment draft `code` (active `mail` or detached `mailKept`), whatever its status. */
+export const commentMailIdOf = (code: string): string | undefined => {
+	const d = engine.store.drafts().find(x => x.code === code);
+	return d?.mail ?? d?.mailKept;
+};
 export const commentKeptMails = (): { code: string; mail: string }[] => engine.store.drafts().flatMap(d => (d.status === "answered" && d.closedReason === "answered-on-platform" && d.mailKept && !d.mailCarded ? [{ code: d.code, mail: d.mailKept }] : []));
 export const commentMailCarded = (code: string): void => {
 	const d = engine.store.drafts().find(x => x.code === code);
 	if (d) engine.store.putDraft({ ...d, mailCarded: true });
 };
+/** Detaches a riding mail on pending comment draft(s) when that mail was sent outside dotz, so only the reply sends and no duplicate mail card opens. */
+export const notifyExternalRidingMail = (mailId: string, at: number, subject?: string): number => engine.onExternalMailSent(mailId, at, subject);
 export const commentFlags = (): string[] => (Object.values(engine.store.config().sources).some(s => s.kind === "website") && engine.store.config().enabled ? ["comments-site"] : []);

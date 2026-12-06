@@ -16,7 +16,7 @@ import { offerMailDraft } from "../lib/offer.ts";
 import { readArgv, readMailBody, replyArgv, sendArgv, sendReasonKey, sendWith, zeleAccountOf } from "../lib/senders.ts";
 import { paths } from "../lib/settings.ts";
 import { addStagedFile, stagedFiles, stagedName } from "../lib/staged.ts";
-import { addDraft, answerDrafts, getDraft, listDrafts, type DraftRec } from "../lib/store.ts";
+import { addDraft, answerDraftById, answerDrafts, getDraft, listDrafts, type DraftRec } from "../lib/store.ts";
 import { mailHash, mailView } from "../lib/view.ts";
 import type { Runner } from "../lib/tone.ts";
 import { enable, fakeModel, goodReply, j, mailFixture, setupEnv } from "./helpers.ts";
@@ -173,7 +173,51 @@ describe("zele argv with several accounts", () => {
 		const out = await sendWith(rec({ source: "orders", ref: "order-t42" }), fake().run);
 		rmSync(plugin);
 		await loadPlugins(env.dir);
-		expect(out).toEqual({ ok: false, message: "보내지 못했어요: API call failed: Error: Invalid", sent: "maybe", code: "unknown" });
+		expect(out).toEqual({ ok: false, message: "보내지 못했어요: API call failed: Error: Invalid", sent: "no", code: "rejected", vars: { said: "보내지 못했어요: API call failed: Error: Invalid" } });
+	});
+
+	test("plugin failures without sent: \"no\" only classify unmistakable pre-send invalid-arg/thread errors as not sent and keep ambiguous or auto-retryable ones unsure", async () => {
+		const cases: [string, { sent: "no" | "maybe"; code: string }][] = [
+			["API call failed: Error: Invalid threadId", { sent: "no", code: "rejected" }],
+			["API call failed: Error: Invalid id value", { sent: "no", code: "rejected" }],
+			["API call failed: Error: Invalid", { sent: "no", code: "rejected" }],
+			["invalid_grant: token expired", { sent: "maybe", code: "unknown" }],
+			["connect ECONNREFUSED 127.0.0.1:443", { sent: "maybe", code: "unknown" }],
+			["Invalid recipient address", { sent: "maybe", code: "unknown" }],
+			["400 Bad Request", { sent: "maybe", code: "unknown" }],
+			["404 Not Found", { sent: "maybe", code: "unknown" }],
+			["보내지 못했어요: unexpected error", { sent: "maybe", code: "unknown" }],
+			["TypeError: boom\n    at send (/app/plugin.js:400:12)", { sent: "maybe", code: "unknown" }],
+		];
+		mkdirSync(join(env.dir, "custom", "plugins"), { recursive: true });
+		const plugin = join(env.dir, "custom", "plugins", "classify.ts");
+		writeFileSync(plugin, `export default { reply: async () => ({ ok: false, message: process.env.TEST_PLUGIN_MSG ?? "" }) };`);
+		await loadPlugins(env.dir);
+		try {
+			for (const [message, want] of cases) {
+				process.env.TEST_PLUGIN_MSG = message;
+				const out = await sendWith(rec({ source: "orders", ref: "order-classify" }), fake().run);
+				expect({ ok: out.ok, sent: out.sent, code: out.code }).toEqual({ ok: false, ...want });
+			}
+		} finally {
+			delete process.env.TEST_PLUGIN_MSG;
+			rmSync(plugin, { force: true });
+			await loadPlugins(env.dir);
+		}
+	});
+
+	test("plugin failures with explicit sent: \"maybe\" are never overwritten even when message matches invalid-thread pattern", async () => {
+		mkdirSync(join(env.dir, "custom", "plugins"), { recursive: true });
+		const plugin = join(env.dir, "custom", "plugins", "explicit-maybe.ts");
+		writeFileSync(plugin, `export default { reply: async () => ({ ok: false, sent: "maybe", message: "API call failed: Error: Invalid threadId" }) };`);
+		await loadPlugins(env.dir);
+		try {
+			const out = await sendWith(rec({ source: "orders", ref: "order-maybe" }), fake().run);
+			expect({ ok: out.ok, sent: out.sent, code: out.code }).toEqual({ ok: false, sent: "maybe", code: "unknown" });
+		} finally {
+			rmSync(plugin, { force: true });
+			await loadPlugins(env.dir);
+		}
 	});
 
 	test("a plugin that says nothing left (sent: \"no\") ends as a failed send whose card carries the plugin's own words; without it the send stays unsure", async () => {
@@ -208,7 +252,8 @@ describe("zele argv with several accounts", () => {
 		writeFileSync(join(env.dir, "custom", "apps.json"), JSON.stringify({ "mail-2": { app: "mail", label: "학교", filter: { account: A2 } } }));
 		const f = fake();
 		await sendWith(rec({ app: "mail-2", compose: true, mailId: "compose-x", ref: "compose-x" }), f.run);
-		expect(f.calls).toEqual([["zele", "mail", "send", "--account", A2, "--to", "kim@example.com", "--subject", "Re: 회의", "--body", "네, 확인했습니다."]]);
+		expect(f.calls.map(c => c.slice(0, 3))).toEqual([["zele", "mail", "search"], ["zele", "mail", "send"]]);
+		expect(f.calls.at(-1)).toEqual(["zele", "mail", "send", "--account", A2, "--to", "kim@example.com", "--subject", "Re: 회의", "--body", "네, 확인했습니다."]);
 	});
 
 	test("a category instance (filter.source score) composes a new mail through zele, on its account", async () => {
@@ -221,7 +266,7 @@ describe("zele argv with several accounts", () => {
 		expect(made).toMatchObject({ app: "mail-orders", source: "zele", compose: true });
 		const f = fake();
 		await sendWith(made, f.run);
-		expect(f.calls[0]!.slice(0, 5)).toEqual(["zele", "mail", "send", "--account", A1]);
+		expect(f.calls.at(-1)!.slice(0, 5)).toEqual(["zele", "mail", "send", "--account", A1]);
 	});
 
 	describe("a new mail of a category instance that names no account", () => {
@@ -569,7 +614,36 @@ describe("answered drafts", () => {
 	test("answerDrafts closes the pending and held drafts of a mail as answered, once", () => {
 		addDraft(rec({ id: "RANSWER1", ref: "zele-ans" }));
 		expect(answerDrafts("zele-ans")).toEqual(["RANSWER1"]);
-		expect(getDraft("RANSWER1")!.status).toBe("answered");
+		expect(getDraft("RANSWER1")).toMatchObject({ status: "answered", closedHow: "external", closedAt: expect.any(String) });
 		expect(answerDrafts("zele-ans")).toEqual([]);
+	});
+
+	test("answerDraftById closes one pending or held draft by id with closedAt/closedHow and leaves closed ones untouched", () => {
+		const at = "2026-12-06T12:00:00.000Z";
+		addDraft(rec({ id: "RBYID01", ref: "compose-1", compose: true, status: "pending" }));
+		addDraft(rec({ id: "RBYID02", ref: "compose-2", compose: true, status: "sent" }));
+		expect(answerDraftById("RBYID01", { at, how: "external" })).toBe(true);
+		expect(getDraft("RBYID01")).toMatchObject({ status: "answered", closedAt: at, closedHow: "external" });
+		expect(answerDraftById("RBYID01")).toBe(false);
+		expect(answerDraftById("RBYID02")).toBe(false);
+	});
+
+	test("H4: sendDraft refuses a non-compose mail draft as stale when mail-conversations.json marks the mail replied (webmail/plugin guard)", async () => {
+		stored([{ key: "naver-replied-1", source: "naver", reply: "replied" }]);
+		addDraft(rec({ id: "RSTALE01", source: "naver", ref: "naver-replied-1" }));
+		emitApproval("RSTALE01");
+		let sentCalled = false;
+		const out = await sendDraft("RSTALE01", { send: async () => (sentCalled = true, { ok: true, message: "sent", sent: "yes" }) });
+		expect(out).toMatchObject({ ok: false, sent: "no", code: "stale", text: "이미 이 메일에 답했어요. 이 초안은 보내지 않았어요" });
+		expect(sentCalled).toBe(false);
+		expect(getDraft("RSTALE01")!.status).toBe("pending");
+	});
+
+	test("L2: realMailLink.compose forwards postLink into draft origin.link", async () => {
+		enable(env, {});
+		const r = await realMailLink({}).compose({ app: "mail", to: "kim@example.com", subject: "자료", body: "자료 보내드립니다.", commentId: "cm:youtube:c1", postLink: "https://www.youtube.com/watch?v=abc123" });
+		expect(r.ok).toBe(true);
+		if (!r.ok) return;
+		expect(getDraft(r.id)?.origin).toEqual({ kind: "comment", id: "cm:youtube:c1", text: "댓글 답글에 이어서", link: "https://www.youtube.com/watch?v=abc123" });
 	});
 });

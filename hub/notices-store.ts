@@ -430,7 +430,7 @@ export function settleDecision(item: Notice, answer: string, at = now(), resolve
 	if (resolved) d.resolved = true;
 	else d.answer = (sending.get(item.id) ?? answer).slice(0, 200);
 	const closing = how ?? (resolved ? { how: "done" as const } : undefined);
-	if (closing && plainCard(d)) Object.assign(d, closing.how === "words" ? { closed_how: "words", words: closing.words } : { closed_how: closing.how });
+	if (closing && (plainCard(d) || closing.how === "external")) Object.assign(d, closing.how === "words" ? { closed_how: "words", words: closing.words } : { closed_how: closing.how });
 	delete d.judging;
 	delete d.later_until;
 	d.answered_at = at;

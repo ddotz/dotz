@@ -1,7 +1,7 @@
 import { CONDITION_END, claimsAttachment, NO_CLAIM } from "../attach-claim.ts";
 import { MAIL_PROMISE, PAIR_NOTE, asksForFile } from "../draft-approval.ts";
 import { type Comment, isUntitled, type SourceConfig } from "./contract.ts";
-import type { Draft, Store } from "./store.ts";
+import type { Draft, Reply, Store } from "./store.ts";
 
 /** The card line of a comment whose mail app is not set, so no mail draft was written. */
 export const MAIL_NO_APP_NOTE = "확인: 메일 앱이 정해지지 않아 메일 초안은 만들지 않았어요";
@@ -17,6 +17,71 @@ export const EXTRA_NOTE = "함께 할 일: ";
 export const NO_MAIL_REFUSED = "답글은 메일이나 파일을 보낸다고 하는데 함께 보낼 메일이 없어요";
 /** A mail address as a comment writes it. */
 export const ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/;
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+/** Strips invisible formatting/directional marks before parsing an address from text. */
+export const stripInvisible = (text: string): string => text.replace(INVISIBLE, "");
+export const MULTI_EMAIL_NOTE = "확인: 댓글에 이메일이 여러 개 있어요";
+/** Extracts unique email addresses (case-insensitive) from `text` after removing invisible unicode chars. */
+export function extractEmails(text: string): string[] {
+	const seen = new Set<string>(), out: string[] = [];
+	for (const a of stripInvisible(text).match(new RegExp(ADDRESS.source, "g")) ?? []) {
+		const k = a.toLowerCase();
+		if (seen.has(k)) continue;
+		seen.add(k);
+		out.push(a);
+	}
+	return out;
+}
+export type CommentIndex = { byId: Map<string, Comment>; byStream: Map<string, Comment[]>; mineByThread: Map<string, Comment[]> };
+const EMPTY_COMMENTS: Comment[] = [];
+const commentCache = new WeakMap<readonly Comment[], CommentIndex>();
+const streamKey = (source: string, thread: string, root: string) => `${source}\0${thread}\0${root}`;
+const mineThreadKey = (source: string, thread: string) => `${source}\0${thread}`;
+/** Builds per-snapshot lookup indexes keyed by `store.comments()` reference so O(C^2) scans run in O(C). */
+export function commentIndex(list: readonly Comment[]): CommentIndex {
+	let hit = commentCache.get(list);
+	if (hit) return hit;
+	const byId = new Map<string, Comment>(), byStream = new Map<string, Comment[]>(), mineByThread = new Map<string, Comment[]>();
+	for (const c of list) {
+		byId.set(c.id, c);
+		const sk = streamKey(c.source, c.thread, c.parent ?? c.native);
+		let sb = byStream.get(sk);
+		if (!sb) byStream.set(sk, (sb = []));
+		sb.push(c);
+		if (c.mine) {
+			const mk = mineThreadKey(c.source, c.thread);
+			let mb = mineByThread.get(mk);
+			if (!mb) mineByThread.set(mk, (mb = []));
+			mb.push(c);
+		}
+	}
+	hit = { byId, byStream, mineByThread };
+	commentCache.set(list, hit);
+	return hit;
+}
+export const streamComments = (list: readonly Comment[], c: Comment): Comment[] => commentIndex(list).byStream.get(streamKey(c.source, c.thread, c.parent ?? c.native)) ?? EMPTY_COMMENTS;
+export const mineInThread = (list: readonly Comment[], c: Comment): Comment[] => commentIndex(list).mineByThread.get(mineThreadKey(c.source, c.thread)) ?? EMPTY_COMMENTS;
+const replyCache = new WeakMap<readonly Reply[], { sent: Set<string>; active: Set<string> }>();
+export function replyIds(replies: readonly Reply[]): { sent: Set<string>; active: Set<string> } {
+	let hit = replyCache.get(replies);
+	if (hit) return hit;
+	const sent = new Set<string>(), active = new Set<string>();
+	for (const r of replies) {
+		if (r.state === "sent") sent.add(r.commentId);
+		if (r.state !== "failed") active.add(r.commentId);
+	}
+	hit = { sent, active };
+	replyCache.set(replies, hit);
+	return hit;
+}
+const pendingCache = new WeakMap<readonly Draft[], Set<string>>();
+export function pendingCommentIds(drafts: readonly Draft[]): Set<string> {
+	let hit = pendingCache.get(drafts);
+	if (hit) return hit;
+	hit = new Set(drafts.filter(d => d.status === "pending").map(d => d.commentId));
+	pendingCache.set(drafts, hit);
+	return hit;
+}
 export const NO_MAIL_NOTE = "확인: 메일 초안이 없어요";
 const CONDITION_WORD = new RegExp(`${CONDITION_END},?$|^(?:if|once|when|unless),?$`, "i");
 const EARLIER_MAIL = /(?:보내\s*드린|보내\s*드렸던|보낸|보냈던)\s*\S+|보내\s*주(?:신|셨던)\s*\S+/g;
@@ -40,20 +105,20 @@ export const promisesMail = (text: string): boolean => text.split(/(?<=[.!?。])
 
 /** A comment that only names an address carries the same writer's earlier ask for a file on that post after its own text. */
 export function withAsk(c: Comment, all: () => readonly Comment[]): Comment {
-	if (c.mine || asksForFile(c.text) || !ADDRESS.test(c.text)) return c;
+	if (c.mine || asksForFile(c.text) || !extractEmails(c.text).length) return c;
 	const who = (x: Comment) => x.authorId ?? x.author;
 	const ask = all().filter(x => !x.mine && !x.gone && x.source === c.source && x.thread === c.thread && who(x) === who(c) && x.at <= c.at && asksForFile(x.text)).sort((a, b) => b.at - a.at)[0];
 	return ask ? { ...c, text: `${c.text}\n${ask.text}` } : c;
 }
 
 /** Whether writing the reply to `c` also writes its linked mail draft (engine.ts linkMail): the comment asks for a file and names an address. */
-export const mailPlanned = (c: Comment, src: SourceConfig, mailOn: boolean): boolean => mailOn && !!src.autoMail && !!src.mailApp && asksForFile(c.text) && ADDRESS.test(c.text);
+export const mailPlanned = (c: Comment, src: SourceConfig, mailOn: boolean): boolean => mailOn && !!src.autoMail && !!src.mailApp && asksForFile(c.text) && extractEmails(c.text).length > 0;
 
 function noMailReason(c: Comment, src: SourceConfig, mailOn: boolean): string {
 	if (!src.autoMail) return "이 출처는 메일 자동 초안이 꺼져 있어요";
 	if (!mailOn) return "메일을 쓸 수 없어요";
 	if (!asksForFile(c.text)) return "파일 요청이 아니에요";
-	if (!ADDRESS.test(c.text)) return "주소가 없어요";
+	if (!extractEmails(c.text).length) return "주소가 없어요";
 	if (!src.mailApp) return "메일 앱이 정해지지 않았어요";
 	return "메일을 만들지 못했어요";
 }

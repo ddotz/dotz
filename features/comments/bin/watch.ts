@@ -12,12 +12,23 @@ const HARD_STOP_MS = 480_000;
 const HISTORY_MS = 400_000;
 
 const owedMails: string[] = [];
-export async function run(dir = dataDir(), engine = realEngine(dir, { mailOwed: id => void owedMails.push(id) }), notify: (threads: { source: string; thread: string }[], mails: string[], sent: string[]) => Promise<void> = async (t, mails, sent) => void (await createHub(dir).post("/api/comments/changed", { threads: t, mails, sent })).status, deadline = Date.now() + RUN_BUDGET_MS): Promise<string[]> {
+type ThreadRef = { source: string; thread: string };
+export async function run(
+	dir = dataDir(),
+	engine = realEngine(dir, { mailOwed: id => void owedMails.push(id) }),
+	notify: (threads: ThreadRef[], mails: string[], sent: string[], settled: string[], draftThreads: ThreadRef[]) => Promise<void> = async (t, mails, sent, settled, draftThreads) =>
+		void (await createHub(dir).post("/api/comments/changed", { threads: t, mails, sent, settled, draftThreads })).status,
+	deadline = Date.now() + RUN_BUDGET_MS,
+): Promise<string[]> {
 	const r = await engine.collect({ deadline });
-	const touched = [...new Map([...r.added, ...r.drafted.map(d => ({ source: d.source, thread: d.thread }))].map(x => [`${x.source}/${x.thread}`, { source: x.source, thread: x.thread }])).values()];
+	const settledRows = r.settled ?? [];
+	const touched = [...new Map([...r.added, ...r.drafted.map(d => ({ source: d.source, thread: d.thread })), ...settledRows.map(s => ({ source: s.source, thread: s.thread }))].map(x => [`${x.source}/${x.thread}`, { source: x.source, thread: x.thread }])).values()];
+	const draftThreads = [...new Map(settledRows.map(s => [`${s.source}/${s.thread}`, { source: s.source, thread: s.thread }])).values()];
+	const settled = settledRows.map(s => s.code);
 	const mails = owedMails.splice(0);
 	const sent = r.sent.map(s => s.draft);
-	if (touched.length || mails.length || sent.length) await notify(touched, mails, sent).catch(e => console.error(`comments: telling the gateway failed: ${e instanceof Error ? e.message : String(e)}`));
+	if (touched.length || mails.length || sent.length || settled.length || draftThreads.length)
+		await notify(touched, mails, sent, settled, draftThreads).catch(e => console.error(`comments: telling the gateway failed: ${e instanceof Error ? e.message : String(e)}`));
 	// A failure here costs nothing: the pair file keeps what it has and a failed read waits a day (`~tried`).
 	await engine.refreshPast({ deadline: deadline - RUN_BUDGET_MS + HISTORY_MS, read: Date.now() < deadline }).catch(() => {});
 	const cfg = engine.store.config();

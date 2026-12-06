@@ -85,18 +85,19 @@ import { blockedByOff, newsMuted, watchOff } from "./app-off.ts";
 import { loadPlugins, pluginClaim, pluginMailThread, pluginThread, startPlugins } from "./plugins.ts";
 import { cardCovers, createDoctorFix, doctorPost, startDoctor } from "./doctor.ts";
 import { startZele, zeleAccounts, zeleRead, zeleReplyTo, zeleState } from "./zele.ts";
-import { createReconciler, reconcileSummary, type ReconcileResult } from "./mail-reconcile.ts";
+import { createOpenDraftReconciler, createReconciler, reconcileSummary, type ReconcileResult } from "./mail-reconcile.ts";
 import { createUnansweredWatch } from "./mail-unanswered.ts";
 import { backfillMailSummaries, mailSummarizer, registerMailDeadlineForKey } from "./mail-summary-live.ts";
 import { placeMail } from "./routes-mailbox.ts";
-import { mailByKey, mailDraftBrief, mailByThread, mailRecords, mailTarget, migrateStoredMails, postMail, sentReplyRefs, setMailReadOut, setMailReply, setMailSuggest, storedBodyText, type MailDeps } from "./mail.ts";
+import { mailByKey, mailDraftBrief, mailByThread, mailRecords, mailTarget, migrateStoredMails, postMail, sentReplyRefs, setMailReadOut, setMailReply, setMailSuggest, storedBodyText, withMailBatch, type MailDeps } from "./mail.ts";
 import { ownAddresses, ownAddressesFor, replyExpected } from "./mail-state.ts";
 import { offerMailDraft, requestMailDraft, resumeOffers, type OfferDeps } from "../features/reply-drafts/lib/offer.ts";
-import { DRAFT_ID, draftStoreIntact, listDrafts, unlessUnreadable } from "../features/reply-drafts/lib/store.ts";
+import { answerDraftById, answerDrafts, DRAFT_ID, draftHeads, draftStoreIntact, draftViews, listDrafts, unlessUnreadable } from "../features/reply-drafts/lib/store.ts";
 import { readMailBody, zeleHistory } from "../features/reply-drafts/lib/senders.ts";
 import { installSentMail, realRunner, refreshPairs } from "../features/reply-drafts/lib/tone.ts";
 import { defaultCall } from "./reply-mail.ts";
-import { gatewayAnswerJudge, setAnswerJudge } from "./answered-by-new-mail.ts";
+import { gatewayAnswerJudge, setAnswerJudge, triggerOutgoingCheck } from "./answered-by-new-mail.ts";
+import { checkOpenDraftExternal, notifyAnsweredDraft, notifyClosedMailDrafts } from "./reply-wire.ts";
 import { loadSettings } from "../features/reply-drafts/lib/settings.ts";
 import { setFollowupWake } from "./followup.ts";
 import { startHostSweep } from "./runtime/omo-hosts.ts";
@@ -127,10 +128,11 @@ import { setAuthOpened, setFormLink } from "./auth.ts";
 import { openedText } from "./auth-wait.ts";
 import { webBase as getWebBase, webLink } from "./weblink.ts";
 import { kakaoDraftFacts, startKakaoLive, stopKakaoLive } from "./kakao/gateway.ts";
-import { commentDraftFacts } from "./comments/gateway.ts";
+import { commentDraftFacts, notifyExternalRidingMail } from "./comments/gateway.ts";
 import { draftHandled } from "./draft-handled.ts";
 import { syncCardFiles } from "./draft-attach.ts";
-import { answerDrafts, draftHeads, listDrafts as listMailDrafts, setStatus as setDraftStatus } from "../features/reply-drafts/lib/store.ts";
+import { setManualReplyHook } from "./mail-manual.ts";
+import { useReplies } from "./reply-actions.ts";
 
 // 앱 기억 (hub/app-settings.ts applyMemory): a bot answer that keeps an app's attach folder or follow-up rule is stored at once, in whatever
 // conversation the owner said it; other setting changes stay a card the owner applies.
@@ -178,35 +180,25 @@ try {
 }
 tagStoredApps();
 // A change to how cards show files reaches the cards already waiting: each is re-checked against its staged files once on start.
-{
-	const n = syncCardFiles();
-	if (n) log(`notices: ${n} draft card(s) now show their staged files`);
-}
+{ const n = syncCardFiles(); if (n) log(`notices: ${n} draft card(s) now show their staged files`); }
 // A file that was still downloading (iCloud) when its draft was made is retried in the background; the waiting card updates when it lands.
 const cardFilesChanged = () => void syncCardFiles();
 setAppLabelResolver(key => appEntries(DATA_DIR).find(e => e.key === key)?.label ?? key);
 // One answer for the notices and the approval queue: is the item behind this send-approval ref (in this conversation) already handled?
 const refHandled = (ref: string, conv: string) => draftHandled(ref, { mail: { drafts: draftHeads, record: mailByKey, idShape: DRAFT_ID, intact: draftStoreIntact }, comment: commentDraftFacts, kakao: kakaoDraftFacts }, conv);
-setDraftHandled((d, _n, ref) => refHandled(ref, d.to));
-setRefHandled(refHandled);
+setDraftHandled((d, _n, ref) => refHandled(ref, d.to)); setRefHandled(refHandled);
+setManualReplyHook({ held: id => useReplies()?.held(id), revising: id => useReplies()?.revising(id) ?? false, forget: id => useReplies()?.forget?.(id), notify: ref => useReplies()?.notify?.(ref) });
 // Mails that wait are checked against their real thread (zele or a plugin's mailThread, read-only): an answer sent from Gmail or another script makes the mail 답장함 and closes its cards
 // and drafts. At most MAIL_RECONCILE_PER_RUN threads per 10 minutes on the sweep timer below; a larger pass at start.
-const MAIL_RECONCILE_PER_RUN = 20, MAIL_RECONCILE_EVERY_MS = 10 * 60_000, MAIL_RECONCILE_AT_START = 100;
-const mailReconciler = createReconciler({
-	mails: mailRecords,
-	draftRefs: () => new Set(draftHeads().filter(d => d.status === "pending" || d.status === "held").map(d => d.ref)),
-	accounts: zeleAccounts,
-	read: zeleRead,
-	own: accounts => ownAddresses(accounts),
-	pluginThread: pluginMailThread,
-	ownOf: ownAddressesFor,
-	markReplied: (key, at) => {
-		const ok = setMailReply(key, "sent", at);
-		if (ok) broadcast({ kind: "mail_unreplied", target: mailTarget(key) });
-		return ok;
-	},
-	answerDrafts,
-}, { perRun: MAIL_RECONCILE_PER_RUN, everyMs: MAIL_RECONCILE_EVERY_MS });
+const MAIL_RECONCILE_PER_RUN = 20, MAIL_RECONCILE_EVERY_MS = 10 * 60_000, OPEN_DRAFT_RECONCILE_MS = 60_000, MAIL_RECONCILE_AT_START = 100;
+const reconcileDeps = {
+	mails: mailRecords, draftRefs: () => new Set(draftHeads().filter(d => d.status === "pending" || d.status === "held").map(d => d.ref)),
+	accounts: zeleAccounts, read: zeleRead, own: (accounts: readonly string[]) => ownAddresses(accounts), pluginThread: pluginMailThread, ownOf: ownAddressesFor,
+	markReplied: (key: string, at: string) => { const ok = setMailReply(key, "sent", at); if (ok) broadcast({ kind: "mail_unreplied", target: mailTarget(key) }); return ok; },
+	answerDrafts, answerDraftById, openDrafts: draftViews, checkExternalDraft: checkOpenDraftExternal, onDraftsClosed: notifyClosedMailDrafts,
+};
+const mailReconciler = createReconciler(reconcileDeps, { perRun: MAIL_RECONCILE_PER_RUN, everyMs: MAIL_RECONCILE_EVERY_MS });
+const openDraftReconciler = createOpenDraftReconciler(reconcileDeps, { perRun: MAIL_RECONCILE_PER_RUN, everyMs: OPEN_DRAFT_RECONCILE_MS });
 // 답 없는 메일 다시 묻기, in the same 10-minute beat: no model call until a sent mail is due, and nothing at all while the setting is off.
 const unansweredWatch = createUnansweredWatch({
 	settings: () => unansweredSettings(DATA_DIR),
@@ -216,7 +208,7 @@ const unansweredWatch = createUnansweredWatch({
 	read: zeleRead,
 	own: accounts => ownAddresses(accounts),
 	openDraft: key => draftHeads().findLast(d => d.ref === key && (d.status === "pending" || d.status === "held"))?.id,
-	closeDraft: id => setDraftStatus(id, "answered"),
+	closeDraft: notifyAnsweredDraft,
 	clearChip: key => void setMailSuggest(key, undefined),
 	requestDraft: async m => (await mailDeps().requestDraft?.(m)) ?? "off",
 	target: mailTarget,
@@ -224,7 +216,7 @@ const unansweredWatch = createUnansweredWatch({
 }, { file: join(DATA_DIR, "mail-unanswered.json"), everyMs: MAIL_RECONCILE_EVERY_MS });
 let lastSkippedReconcile = "";
 const reconcileLog = (r: ReconcileResult | undefined) => { const line = r && reconcileSummary(r); if (!line || (!r.checked && !r.notChecked && r.skipped && line === lastSkippedReconcile)) return; lastSkippedReconcile = !r.checked && !r.notChecked && r.skipped ? line : ""; log(line); };
-const reconcileMails = (limit: number) => mailReconciler.run(limit).then(r => (reconcileLog(r), r));
+const reconcileMails = (limit: number) => withMailBatch(() => mailReconciler.run(limit)).then(r => (reconcileLog(r), r));
 const settleSweep = () => {
 	settleSends();
 	// Questions past their answer time close here, in the pass that already settles handled drafts: no timer of their own.
@@ -236,7 +228,7 @@ const settleSweep = () => {
 const startupSettled = settleSweep();
 const HANDLED_SWEEP_MS = 30_000;
 const watchUnanswered = () => void unansweredWatch.tick()?.catch(e => log(`mail unanswered failed: ${(e as Error).message}`));
-setInterval(() => void mailReconciler.tick().then(reconcileLog).catch(e => log(`mail reconcile failed: ${(e as Error).message}`)).then(watchUnanswered).then(settleSweep).then(() => approvals.releaseAll()).catch(e => log(`approval queue sweep failed: ${(e as Error).message}`)), HANDLED_SWEEP_MS);
+setInterval(() => void withMailBatch(() => openDraftReconciler.tick()).then(reconcileLog).catch(e => log(`open draft reconcile failed: ${(e as Error).message}`)).then(() => withMailBatch(() => mailReconciler.tick())).then(reconcileLog).catch(e => log(`mail reconcile failed: ${(e as Error).message}`)).then(watchUnanswered).then(settleSweep).then(() => approvals.releaseAll()).catch(e => log(`approval queue sweep failed: ${(e as Error).message}`)), HANDLED_SWEEP_MS);
 // Start: once, after the sweep above settled what it can (the migration of replies sent from outside dotz).
 void startupSettled.then(() => reconcileMails(MAIL_RECONCILE_AT_START)).catch(e => log(`mail reconcile failed: ${(e as Error).message}`));
 installLaneHandlers();
@@ -385,7 +377,8 @@ const mailDeps = (): MailDeps => ({
 	emit: event => emit("inbox", event as Parameters<typeof emit>[1]),
 	wake: (event, target) => deliver(inboxText(event), { target }),
 	offerDraft: m => void offerMailDraft(m, draftDeps()).then(r => r === "failed" && log(`mail ${m.key}: reply draft not offered`)),
-	requestDraft: m => requestMailDraft(m, draftDeps()),
+	requestDraft: m => requestMailDraft(m, draftDeps()), answerDrafts,
+	onOutgoing: (o, info) => { for (const k of info.repliedKeys) broadcast({ kind: "mail_unreplied", target: mailTarget(k) }); notifyClosedMailDrafts(info.closedRefs); triggerOutgoingCheck(o, (s, id, acc) => readMailBody(s, id, realRunner, acc)); },
 });
 
 function classifyStoredMails(): void {
@@ -394,7 +387,7 @@ function classifyStoredMails(): void {
 	if (n) log(`mail: ${n} stored mails classified`);
 }
 classifyStoredMails();
-setAnswerJudge(gatewayAnswerJudge((target, text) => void out(target, text, undefined, { source: "gateway", nk: "gateway-note" }).catch(e => log(`answered-mail note to ${target} failed: ${e}`))));
+setAnswerJudge(gatewayAnswerJudge((target, text) => void out(target, text, undefined, { source: "gateway", nk: "gateway-note" }).catch(e => log(`answered-mail note to ${target} failed: ${e}`)), (id, at, subject) => { notifyExternalRidingMail(id, at, subject); notifyClosedMailDrafts([id]); }));
 backfillMailSummaries();
 void resumeOffers(draftDeps()).then(results => results.length && log(`mail: ${results.length} reply draft offers resumed from the queue file`));
 // A mail he opened in dotz is read in its mailbox too (zele: `mail read-mark`, a plugin: its mailAction): hub/mail-sync.ts, mailbox side only.

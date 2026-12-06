@@ -359,3 +359,27 @@ test("asksForFile reads the mail's own words, not a quote of an older one; pairC
 	expect(pairCheck("확인 후 내일 따로 자료 보내드릴게요", mail)).toEqual([]);
 	expect(pairCheck("견적서 첨부드립니다.", mail)).toHaveLength(1);
 });
+
+test("approvalHash includes sorted d.mail.cc and domainTypo recognizes expanded mail providers", () => {
+	const makeView = (cc?: string[]) => ({
+		item: "comment:c1", ref: "DC1", kind: "comment", app: "youtube", label: "YouTube", conv: "youtube", at: 0,
+		can: { send: true, revise: true, edit: true, drop: true, restore: false },
+		draft: {
+			state: "pending", toLabel: "대상", to: "fan", text: "보내드렸어요",
+			mail: { to: "fan@example.com", ...(cc ? { cc } : {}), subject: "자료", text: "확인 부탁드립니다", attachments: [] },
+		},
+	}) as never;
+	expect(approvalHash(makeView())).not.toBe(approvalHash(makeView(["b@example.com", "a@example.com"])));
+	expect(approvalHash(makeView(["b@example.com", "a@example.com"]))).toBe(approvalHash(makeView(["a@example.com", "b@example.com"])));
+	for (const [typo, expected] of [
+		["outlok.com", "outlook.com"],
+		["hotmal.com", "hotmail.com"],
+		["iclod.com", "icloud.com"],
+		["yaho.com", "yahoo.com"],
+		["mee.com", "me.com"],
+		["lve.com", "live.com"],
+		["kora.com", "korea.com"],
+	] as const) {
+		expect(domainTypo(typo)).toBe(expected);
+	}
+});

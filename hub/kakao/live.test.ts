@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type KakaoDb, sqliteDb } from "./db.ts";
 import { addMessage, BASE_LOG, BASE_TIME, bplistOfInts, makeFixtureDb, OWNER, ROOM } from "./fixture.ts";
-import { createLive } from "./live.ts";
+import { createLive, type LiveDeps } from "./live.ts";
 import { type KakaoConfig, kakaoPaths } from "./types.ts";
 
 const id = (n: number) => String(BASE_LOG + BigInt(n));
@@ -22,7 +22,7 @@ const drain = async () => {
 	for (let i = 0; i < 100; i++) await Promise.resolve();
 };
 
-function setup(over: Partial<KakaoConfig> = {}, stat = false) {
+function setup(over: Partial<KakaoConfig> = {}, stat = false, extra: Partial<LiveDeps> = {}) {
 	const paths = kakaoPaths(dir, dir);
 	const dbPath = join(dir, "k.sqlite");
 	const w = makeFixtureDb(dbPath);
@@ -63,6 +63,7 @@ function setup(over: Partial<KakaoConfig> = {}, stat = false) {
 			return { close: () => void (entry.closed = true) };
 		},
 		timers: { set: (fn, ms) => (timers.set(++handle, { fn, ms }), handle), clear: h => void timers.delete(h as number) },
+		...extra,
 	});
 	return {
 		paths,
@@ -293,5 +294,42 @@ describe("live watcher", () => {
 		expect(t.events).toEqual([{ kind: "kakao_draft", chatId: DIRECT }]);
 		t.live.pollDrafts();
 		expect(t.events).toHaveLength(1);
+	});
+
+	test("when subscribers=0, hasPendingDrafts keeps statTick active and closes drafts on OWNER fromMe rows; with false it costs zero", async () => {
+		let pending = false;
+		const ownMsgs: string[] = [];
+		let settledHits = 0;
+		const nowMs = (BASE_TIME + 500) * 1000;
+		const t = setup({ watch_chats: [DIRECT] }, true, {
+			hasPendingDrafts: () => pending,
+			onOwnMessage: chatId => void ownMsgs.push(chatId),
+			onSettled: () => void settledHits++,
+			now: () => nowMs,
+		});
+		await t.live.sync();
+		t.sub.n = 0;
+		const qIdle = t.stats.queries;
+		t.st.sig = "idle-ignored";
+		await t.fireStat();
+		expect(t.st.calls).toBe(0);
+		expect(t.stats.queries).toBe(qIdle);
+
+		mkdirSync(join(dir, "kakao"), { recursive: true });
+		writeFileSync(t.paths.drafts, JSON.stringify([{ code: "KEXT1", chatId: DIRECT, roomName: "Alex", text: "답장", basisLogId: id(8), created: new Date((BASE_TIME + 1) * 1000).toISOString(), status: "pending" }]));
+		pending = true;
+		t.add(9, ROOM.direct, OWNER);
+		t.st.sig = "own-sent";
+		await t.fireStat();
+		expect(t.st.calls).toBe(1);
+		expect(ownMsgs).toEqual([DIRECT]);
+		expect(settledHits).toBe(1);
+		expect(t.events).toEqual([
+			{ kind: "kakao_unreplied" },
+			{ kind: "kakao_draft", chatId: DIRECT },
+			{ kind: "reply", ref: "KEXT1" },
+		]);
+		const drafts = JSON.parse(await Bun.file(t.paths.drafts).text()) as Array<{ code: string; status: string; closedHow?: string }>;
+		expect(drafts[0]).toMatchObject({ code: "KEXT1", status: "answered", closedHow: "external" });
 	});
 });

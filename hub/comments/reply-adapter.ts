@@ -3,10 +3,11 @@
 import { fileSizeText } from "../draft-approval.ts";
 import { reasonOf } from "../reply-reasons.ts";
 import { sinceMidnight } from "../reply-route.ts";
-import type { DraftView, ReasonCode, ReplyAdapter } from "../reply-types.ts";
+import type { DraftView, ReasonCode, ReplyAdapter, SentHow } from "../reply-types.ts";
 import { commentAsk } from "./ask.ts";
 import type { Comment, SourceConfig } from "./contract.ts";
 import type { Engine } from "./engine.ts";
+import { MAIL_LEFT } from "./recover.ts";
 import type { Draft, Reply } from "./store.ts";
 
 const STATE: Record<string, DraftView["draft"]["state"]> = { pending: "pending", dropped: "dropped", stale: "stale", sent: "sent", answered: "closed" };
@@ -34,6 +35,7 @@ export function commentAdapter(engine: Engine, mailAnswered: () => (thread: stri
 		return { posted, mailed, mailFailed };
 	};
 	const sentOf = (d: Draft, sends: Sends): DraftView["sent"] => {
+		if (d.status === "answered" && d.closedHow === "external" && typeof d.closedAt === "number") return { at: d.closedAt, how: "external" as SentHow };
 		const r = d.status === "sent" ? sends.posted.get(d.code) : undefined;
 		return r && { at: r.at, how: r.via === "rule" ? "rule" : "owner" };
 	};
@@ -64,7 +66,7 @@ export function commentAdapter(engine: Engine, mailAnswered: () => (thread: stri
 				to: `${c.author} 댓글`,
 				text: d.text,
 				...(d.notes.length ? { notes: d.notes } : {}),
-				...(mail ? { mail: { ref: mail.id, to: mail.to, ...(mail.account ? { account: mail.account } : {}), ...(mail.accountHeld ? { accountHeld: true as const } : {}), ...(mail.subject ? { subject: mail.subject } : {}), text: mail.body, ...(mail.attachments.length ? { attachments: mail.attachments.map(f => ({ name: f.name, ...(f.size !== undefined ? { size: fileSizeText(f.size) } : {}), ...(f.digest ? { digest: f.digest } : {}) })) } : {}), ...(mail.attachIssues?.length ? { attachIssues: mail.attachIssues } : {}) } } : {}),
+				...(mail ? { mail: { ref: mail.id, to: mail.to, ...(mail.cc?.length ? { cc: mail.cc } : {}), ...(mail.account ? { account: mail.account } : {}), ...(mail.accountHeld ? { accountHeld: true as const } : {}), ...(mail.accounts?.length ? { accounts: mail.accounts } : {}), ...(mail.subject ? { subject: mail.subject } : {}), text: mail.body, ...(mail.attachments.length ? { attachments: mail.attachments.map(f => ({ name: f.name, ...(f.size !== undefined ? { size: fileSizeText(f.size) } : {}), ...(f.digest ? { digest: f.digest } : {}) })) } : {}), ...(mail.attachIssues?.length ? { attachIssues: mail.attachIssues } : {}) } as DraftView["draft"]["mail"] } : {}),
 				...(before ? { replaces: { ref: before.code, text: before.text } } : {}),
 				...(d.editedFrom !== undefined ? { edited: true as const } : {}),
 			},
@@ -84,7 +86,12 @@ export function commentAdapter(engine: Engine, mailAnswered: () => (thread: stri
 		list: async () => {
 			const sends = sendsOf(), answered = mailAnswered();
 			const allDrafts = engine.store.drafts();
-			const wanted = allDrafts.filter(d => d.status === "pending" || sinceMidnight(sentOf(d, sends)?.at ?? Number.NEGATIVE_INFINITY));
+			const wanted = allDrafts.filter(
+				d => d.status === "pending"
+					|| (d.status === "answered" && d.closedHow === "external" && sinceMidnight(d.closedAt ?? Number.NEGATIVE_INFINITY))
+					|| sinceMidnight(sentOf(d, sends)?.at ?? Number.NEGATIVE_INFINITY)
+					|| (d.status === "sent" && sends.mailFailed.has(d.code) && !!engine.mailView(d)),
+			);
 			if (!wanted.length) return [];
 			const snap: Snap = {
 				sources: engine.store.config().sources,
@@ -118,21 +125,35 @@ export function commentAdapter(engine: Engine, mailAnswered: () => (thread: stri
 			return d && engine.noReply(d.commentId, on) ? { ok: true } : { ok: false, reason: reasonOf("gone") };
 		},
 		markSent: async ref => {
+			const d = draftOf(ref);
 			const r = engine.store.replies().filter(x => x.draft === ref).at(-1);
+			if (d?.status === "sent" && mailOwed(engine, d) && d.mail && r) {
+				engine.markMailSent(d.mail);
+				engine.store.putReply({ ...r, mail: { state: "sent", text: "보냈어요" } });
+				return { ok: true };
+			}
 			if (r?.state === "unsure") return done(engine.markPosted(r.id));
 			if (r?.state === "sending" && engine.markPosted(r.id).ok) return { ok: true };
-			if (draftOf(ref)?.status !== "pending") return { ok: false, reason: reasonOf("gone") };
+			if (d?.status !== "pending") return { ok: false, reason: reasonOf("gone") };
+			engine.store.putReply({ id: `send:${d.commentId}`, commentId: d.commentId, source: d.source, thread: d.thread, text: d.text, state: "sent", at: Date.now(), draft: d.code, via: "owner", collector: "owner", ...(d.mail && engine.mailView(d) ? { mailWith: d.mail, mail: { state: "failed", text: MAIL_LEFT, sent: "no" } } : {}) });
 			engine.store.setDraftStatus(ref, "sent");
 			return { ok: true };
 		},
-		// Proof read back from the platform: only an unsure reply whose words show there becomes sent.
+		// Proof read back from the platform: an unsure reply whose words show there becomes sent, or a pending draft answered externally closes as external.
 		prove: async ref => {
 			const proved = (): "sent" | "unknown" => {
 				const d = draftOf(ref);
+				if (d?.status === "answered" && d.closedHow === "external") return "sent";
 				return d?.status === "sent" && !mailOwed(engine, d) ? "sent" : "unknown";
 			};
 			if (proved() === "sent") return "sent";
-			await engine.proveSends();
+			const cur = draftOf(ref);
+			const unsure = cur && engine.store.replies().some(r => r.draft === ref && r.state === "unsure");
+			if (unsure || cur?.status !== "pending") {
+				await engine.proveSends();
+				return proved();
+			}
+			await engine.recheckComment(cur.commentId);
 			return proved();
 		},
 		ask: async (ref, headline) => {
@@ -141,7 +162,7 @@ export function commentAdapter(engine: Engine, mailAnswered: () => (thread: stri
 			const c = d && engine.store.comments().find(x => x.id === d.commentId);
 			if (!d || !src || !c) return undefined;
 			const mail = engine.mailView(d);
-			return commentAsk(src, c, d, headline, mail ? { to: mail.to, ...(mail.account ? { account: mail.account } : {}), ...(mail.accountHeld ? { accountHeld: true as const } : {}), ...(mail.subject ? { subject: mail.subject } : {}), body: mail.body, id: mail.id, ...(mail.attachments.length ? { attachments: mail.attachments.map(f => ({ name: f.name, ...(f.size !== undefined ? { size: f.size } : {}) })) } : {}), ...(mail.attachIssues?.length ? { attachIssues: mail.attachIssues } : {}), ...(mail.asksFile ? { asksFile: true } : {}), ...(mail.libraryMiss ? { libraryMiss: true } : {}), ...(mail.notes ? { notes: mail.notes } : {}) } : undefined);
+			return commentAsk(src, c, d, headline, mail ? { to: mail.to, ...(mail.cc?.length ? { cc: mail.cc } : {}), ...(mail.account ? { account: mail.account } : {}), ...(mail.accountHeld ? { accountHeld: true as const } : {}), ...(mail.subject ? { subject: mail.subject } : {}), body: mail.body, id: mail.id, ...(mail.attachments.length ? { attachments: mail.attachments.map(f => ({ name: f.name, ...(f.size !== undefined ? { size: f.size } : {}) })) } : {}), ...(mail.attachIssues?.length ? { attachIssues: mail.attachIssues } : {}), ...(mail.asksFile ? { asksFile: true } : {}), ...(mail.libraryMiss ? { libraryMiss: true } : {}), ...(mail.notes ? { notes: mail.notes } : {}) } : undefined);
 		},
 		question: ref => `${question(draftOf(ref))} (${ref})`,
 	};

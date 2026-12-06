@@ -15,7 +15,7 @@ import { pick, setupEnv } from "./helpers.ts";
 const env = setupEnv();
 afterAll(env.cleanup);
 beforeEach(() => {
-	for (const p of [paths.config(), paths.drafts(), paths.inbox(), join(env.dir, "draft-files"), join(env.dir, "custom", "reply-drafts", "sending")]) rmSync(p, { force: true, recursive: true });
+	for (const p of [paths.config(), paths.drafts(), paths.inbox(), join(env.dir, "draft-files"), join(env.dir, "custom", "reply-drafts", "sending"), join(env.dir, "mail-conversations.json")]) rmSync(p, { force: true, recursive: true });
 	mkdirSync(join(env.dir, "custom", "webmail", "corp"), { recursive: true });
 	writeFileSync(join(env.dir, "custom", "webmail", "corp", "spec.json"), "{}");
 });
@@ -353,5 +353,71 @@ describe("draft.ts send under the gateway", () => {
 		} finally {
 			log.mockRestore();
 		}
+	});
+});
+
+describe("pre-send external duplicate guard", () => {
+	test("refuses compose (zele/webmail) and !compose webmail when mail-conversations.json already shows matching dir out after draft created, and ignores placeholders/older mails", async () => {
+		const created = "2026-12-06T10:00:00.000Z";
+		const olderAt = "2026-12-06T09:50:00.000Z";
+		const newerAt = "2026-12-06T10:02:00.000Z";
+		writeFileSync(join(env.dir, "mail-conversations.json"), JSON.stringify([
+			{ key: "zele-compose-rz1", source: "zele", id: "compose-RZ1", subject: "자료 송부", from: "", to: "kim@example.com", at: newerAt, dir: "out", suggest: { kind: "reply-draft", ref: "RZ1", state: "draft" } },
+			{ key: "zele-old", source: "zele", id: "old1", subject: "다른 안건", from: "me@example.net", to: "kim@example.com", at: olderAt, dir: "out" },
+			{ key: "zele-out2", source: "zele", id: "out2", subject: "Re: 자료 송부", from: "me@example.net", to: "kim@example.com", at: newerAt, dir: "out" },
+			{ key: "corp-out3", source: "corp", id: "wout3", subject: "Re: 문의", from: "me@corp.test", to: "kim@example.com", at: newerAt, dir: "out" },
+		]));
+		// 1. compose draft matching real out2 is blocked and marked answered/external
+		addDraft(rec({ id: "RZ1", compose: true, ref: "compose-rz1", subject: "자료 송부", created }));
+		pick(env, "RZ1", 1);
+		let calls = 0;
+		const zOut = await sendDraft("RZ1", { send: async () => (calls++, { ok: true, message: "sent" }) });
+		expect(zOut).toMatchObject({ ok: false, code: "stale", sent: "no", text: "이미 외부에서 보낸 메일이에요" });
+		expect(calls).toBe(0);
+		expect(getDraft("RZ1")).toMatchObject({ status: "answered", closedHow: "external" });
+
+		// 2. !compose webmail matching wout3 is blocked
+		addDraft(rec({ id: "RW1", source: "corp", ref: "corp-m1", subject: "Re: 문의", created }));
+		pick(env, "RW1", 1);
+		const wOut = await sendDraft("RW1", { send: async () => (calls++, { ok: true, message: "sent" }) });
+		expect(wOut).toMatchObject({ ok: false, code: "stale", sent: "no", text: "이미 외부에서 보낸 메일이에요" });
+		expect(calls).toBe(0);
+		expect(getDraft("RW1")).toMatchObject({ status: "answered", closedHow: "external" });
+
+		// 3. older dir:out mail or placeholder alone never blocks
+		addDraft(rec({ id: "ROK1", compose: true, ref: "compose-rok1", subject: "다른 안건", created }));
+		pick(env, "ROK1", 1);
+		const okOut = await sendDraft("ROK1", { send: async () => (calls++, { ok: true, message: "sent" }) });
+		expect(okOut.ok).toBe(true);
+		expect(calls).toBe(1);
+	});
+
+	test("blocks zele compose via in:sent search and webmail via page-1 webmailSent check when spec.sent exists", async () => {
+		const created = "2026-12-06T10:00:00.000Z";
+		addDraft(rec({ id: "RZSEARCH", compose: true, ref: "compose-rzs", subject: "계약서 전달", created }));
+		pick(env, "RZSEARCH", 1);
+		const argvSeen: string[][] = [];
+		const zeleSearchHit: Runner = async argv => {
+			argvSeen.push(argv);
+			if (argv[2] === "search") return { code: 0, stdout: 'items:\n  - id: s1\n    subject: "Re: 계약서 전달"\n    date: "2026-12-06T10:03:00.000Z"\n', stderr: "" };
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		const r1 = await sendDraft("RZSEARCH", { run: zeleSearchHit });
+		expect(r1).toMatchObject({ ok: false, code: "stale", sent: "no", text: "이미 외부에서 보낸 메일이에요" });
+		expect(argvSeen.some(a => a[2] === "send")).toBe(false);
+		expect(getDraft("RZSEARCH")).toMatchObject({ status: "answered", closedHow: "external" });
+
+		// webmail pre-send page-1 sent check when spec.sent is configured
+		writeFileSync(join(env.dir, "custom", "webmail", "corp", "spec.json"), JSON.stringify({ sent: { path: "/sent", listPath: "mails", fields: { id: "id", to: "to", subject: "subject", time: "date" } } }));
+		addDraft(rec({ id: "RWM1", source: "corp", ref: "corp-m99", subject: "Re: 확인 요청", created }));
+		pick(env, "RWM1", 1);
+		const wmArgvs: string[][] = [];
+		const r2 = await sendDraft("RWM1", {
+			run: async argv => (wmArgvs.push(argv), { code: 0, stdout: "", stderr: "" }),
+			webmailSent: async () => [{ id: "s9", to: "Kim <kim@example.com>", subject: "Re: 확인 요청", time: "2026-12-06T10:04:00.000Z" }],
+		});
+		expect(r2).toMatchObject({ ok: false, code: "stale", sent: "no", text: "이미 외부에서 보낸 메일이에요" });
+		expect(wmArgvs).toEqual([]);
+		expect(getDraft("RWM1")).toMatchObject({ status: "answered", closedHow: "external" });
 	});
 });

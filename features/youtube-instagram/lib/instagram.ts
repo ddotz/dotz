@@ -5,7 +5,7 @@
 import { type Ctx, type InstagramSecret, paths, readJson, SetupError, writeJson } from "./config.ts";
 import { PUBLISH_MISSING_KO, clearPublishMissing, setPublishMissing } from "./ig-publish.ts";
 import { UNKNOWN_USER } from "./ig-owner.ts";
-import { AuthError, TransientError } from "./watchkit.ts";
+import { AuthError, parseRetryAfterMs, TransientError } from "./watchkit.ts";
 
 const BASE = "https://graph.instagram.com/v23.0";
 const REFRESH_URL = "https://graph.instagram.com/refresh_access_token";
@@ -17,6 +17,12 @@ const MIN_REFRESH_AGE_MS = DAY_MS;
 const POLL_TRIES = 30;
 const POLL_WAIT_MS = 5_000;
 const RATE_LIMIT_CODES = [4, 17, 32, 613];
+const MAX_GET_RETRIES = 3;
+const RETRY_BASE_MS = 1_000;
+const RETRY_CAP_MS = 15_000;
+const USAGE_WARN_PCT = 85;
+const USAGE_COOLDOWN_MIN_MS = 1_000;
+const USAGE_COOLDOWN_MAX_MS = 5_000;
 
 export class InstagramError extends Error {
 	readonly status: number;
@@ -55,21 +61,79 @@ function secret(): InstagramSecret {
 	return s;
 }
 
-async function graph<T>(ctx: Ctx, url: string, token: string, init: RequestInit = {}, tokenInQuery = false): Promise<T> {
-	let res: Response;
-	try {
-		res = tokenInQuery
-			? await ctx.fetch(`${url}${url.includes("?") ? "&" : "?"}${new URLSearchParams({ access_token: token })}`, init)
-			: await ctx.fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` } });
-	} catch {
-		throw new TransientError("instagram network error");
+type UsageInfo = { pct: number; regainMs?: number };
+
+function parseUsageHeaders(headers: Headers): UsageInfo {
+	let pct = 0;
+	let regainMs: number | undefined;
+	const readEntry = (o: unknown) => {
+		if (!o || typeof o !== "object") return;
+		const rec = o as Record<string, unknown>;
+		for (const k of ["call_count", "total_cputime", "total_time"]) {
+			const v = Number(rec[k]);
+			if (Number.isFinite(v) && v > pct) pct = v;
+		}
+		const mins = Number(rec.estimated_time_to_regain_access);
+		if (Number.isFinite(mins) && mins > 0) regainMs = Math.max(regainMs ?? 0, Math.round(mins * 60_000));
+	};
+	const appRaw = headers.get("x-app-usage");
+	if (appRaw) {
+		try {
+			readEntry(JSON.parse(appRaw));
+		} catch {
+			// malformed usage header
+		}
 	}
-	const body = (await res.json().catch(() => ({}))) as T & GraphError;
-	const code = body.error?.code;
-	if (res.status === 401 || code === 190) throw new AuthError("instagram");
-	if (res.status === 429 || res.status >= 500 || (code !== undefined && RATE_LIMIT_CODES.includes(code))) throw new TransientError(`instagram http ${res.status}`);
-	if (!res.ok || body.error) throw new InstagramError(res.status, String(body.error?.type ?? "error"), code);
-	return body;
+	const bizRaw = headers.get("x-business-use-case-usage");
+	if (bizRaw) {
+		try {
+			const parsed = JSON.parse(bizRaw);
+			if (parsed && typeof parsed === "object") {
+				for (const entries of Object.values(parsed as Record<string, unknown>)) {
+					if (Array.isArray(entries)) for (const entry of entries) readEntry(entry);
+				}
+			}
+		} catch {
+			// malformed usage header
+		}
+	}
+	return { pct, regainMs };
+}
+
+async function graph<T>(ctx: Ctx, url: string, token: string, init: RequestInit = {}, tokenInQuery = false): Promise<T> {
+	const isGet = (init.method ?? "GET").toUpperCase() === "GET";
+	for (let attempt = 0; ; attempt++) {
+		let res: Response;
+		try {
+			res = tokenInQuery
+				? await ctx.fetch(`${url}${url.includes("?") ? "&" : "?"}${new URLSearchParams({ access_token: token })}`, init)
+				: await ctx.fetch(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` } });
+		} catch {
+			throw new TransientError("instagram network error");
+		}
+		const body = (await (typeof res.clone === "function" ? res.clone() : res).json().catch(() => ({}))) as T & GraphError;
+		const code = body.error?.code;
+		if (res.status === 401 || code === 190) throw new AuthError("instagram");
+		const usage = parseUsageHeaders(res.headers);
+		const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"), ctx.now().getTime()) ?? usage.regainMs;
+		const rateLimited = res.status === 429 || (code !== undefined && RATE_LIMIT_CODES.includes(code));
+		if (rateLimited) {
+			if (isGet && attempt < MAX_GET_RETRIES) {
+				const exp = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** attempt);
+				await ctx.sleep(Math.max(retryAfterMs ?? 0, Math.floor(Math.random() * exp)));
+				continue;
+			}
+			throw new TransientError(`instagram http ${res.status}`, retryAfterMs);
+		}
+		if (res.status >= 500) throw new TransientError(`instagram http ${res.status}`, retryAfterMs);
+		if (!res.ok || body.error) throw new InstagramError(res.status, String(body.error?.type ?? "error"), code);
+		if (usage.pct >= USAGE_WARN_PCT) {
+			const ratio = Math.min(1, Math.max(0, (usage.pct - USAGE_WARN_PCT) / (100 - USAGE_WARN_PCT)));
+			const base = USAGE_COOLDOWN_MIN_MS + Math.round(ratio * (USAGE_COOLDOWN_MAX_MS - USAGE_COOLDOWN_MIN_MS));
+			await ctx.sleep(Math.min(USAGE_COOLDOWN_MAX_MS, Math.max(USAGE_COOLDOWN_MIN_MS, base + Math.floor((Math.random() - 0.5) * 800))));
+		}
+		return body;
+	}
 }
 
 const form = (fields: Record<string, string>): RequestInit => ({ method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields) });

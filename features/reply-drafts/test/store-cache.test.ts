@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { paths } from "../lib/settings.ts";
-import { addDraft, draftHeads, getDraft, isDrafted, listDrafts, type DraftRec } from "../lib/store.ts";
+import { addDraft, claimAfter, draftHeads, draftViews, getDraft, isDrafted, listDrafts, unclaimAfter, type DraftRec } from "../lib/store.ts";
 import { writeAtomic } from "../lib/settings.ts";
 import { setupEnv } from "./helpers.ts";
 
@@ -52,4 +52,26 @@ test("the draft heads are not copied per question and follow a changed file", ()
 	expect(draftHeads()[3]).toEqual({ id: "R3", ref: "k3", status: "pending", created: new Date(3000).toISOString() });
 	writeAtomic(paths.drafts(), `${JSON.stringify({ drafts: [{ ...rec(3), status: "sent" }], keys: ["k3"] })}\n`);
 	expect(draftHeads()).toEqual([{ id: "R3", ref: "k3", status: "sent", created: new Date(3000).toISOString() }]);
+});
+
+test("draftViews shares cached read-only records without structuredClone while keeping draftHeads 4-key exact", () => {
+	for (let i = 0; i < 5; i++) addDraft(rec(i));
+	const clone = spyOn(globalThis, "structuredClone");
+	const v1 = draftViews();
+	const v2 = draftViews();
+	const copies = clone.mock.calls.length;
+	clone.mockRestore();
+	expect(copies).toBe(0);
+	expect(v1).toBe(v2);
+	expect(v1[2]!.to).toBe("a@example.com");
+	expect(Object.keys(draftHeads()[2]!).sort()).toEqual(["created", "id", "ref", "status"]);
+});
+
+test("unclaimAfter releases a failed side-effect stage under lock so a retry can re-run it", () => {
+	addDraft(rec(10));
+	expect(claimAfter("R10", "recorded")).toBe(true);
+	expect(claimAfter("R10", "recorded")).toBe(false);
+	expect(unclaimAfter("R10", "recorded")).toBe(true);
+	expect(unclaimAfter("R10", "recorded")).toBe(false);
+	expect(claimAfter("R10", "recorded")).toBe(true);
 });

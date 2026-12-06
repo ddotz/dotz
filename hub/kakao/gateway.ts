@@ -7,6 +7,7 @@ import { loadStyle } from "../../features/reply-drafts/lib/settings.ts";
 import { cfg, DATA_DIR, log, styleJudgeOn } from "../config.ts";
 import { broadcast, subscriberCount } from "../events.ts";
 import { resolveName } from "../machine-name.ts";
+import { settleSoon } from "../notices-drafts.ts";
 import { peerHeaders, peerTokenFor } from "../peer-auth.ts";
 import { knownComputers } from "../peers.ts";
 import { claimLease, postLease } from "../send-lease.ts";
@@ -18,6 +19,7 @@ import { lessonOfEdit, replyLearning } from "../reply-mail.ts";
 import { kakaoAdapter } from "./reply-adapter.ts";
 import { type DraftModel, type StyleHint, type VoiceSource } from "./draft.ts";
 import { createLive } from "./live.ts";
+import { readDrafts } from "./send.ts";
 import { defaultRunner, type KakaoConfig, kakaoPaths } from "./types.ts";
 import { createKakaoWeb, readConfig } from "./web.ts";
 
@@ -34,7 +36,22 @@ const openDb = async (config: KakaoConfig): Promise<KakaoDb> => {
 	return opened.db;
 };
 
-const live = createLive({ paths, readConfig: () => readConfig(paths), openDb, subscribers: subscriberCount, broadcast, log, statPollMs: 500 });
+let onOwn = () => {};
+const live = createLive({
+	paths,
+	readConfig: () => readConfig(paths),
+	openDb,
+	subscribers: subscriberCount,
+	broadcast,
+	hasPendingDrafts: () => {
+		const c = readConfig(paths);
+		return c?.enabled === true && readDrafts(paths).some(d => d.status === "pending" && (c.watch_chats ?? []).includes(d.chatId));
+	},
+	onOwnMessage: () => onOwn(),
+	onSettled: settleSoon,
+	log,
+	statPollMs: 500,
+});
 // The one model call of a draft request (subscription only: outlang.ts never falls back to an API key). The model is the room's app setting
 // 답장 모델, else the reply-drafts `model`, else the subagent model (hub/reply-model.ts); never Haiku, mini or the omp @tiny role.
 const draftModel: DraftModel = async (system, user, chatId) => {
@@ -90,6 +107,7 @@ const web = createKakaoWeb({
 });
 
 export const kakaoRoute = web.route;
+onOwn = web.invalidateWaiting;
 // The KakaoTalk adapter of the one reply flow (hub/reply-wire.ts).
 export const kakaoReply = kakaoAdapter(web.replyKit);
 export const kakaoUnreplied = web.unrepliedCount;

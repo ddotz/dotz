@@ -131,7 +131,7 @@ test("a new notice on A reaches B's stream once, named for A, then A's counts fo
 
 test("a state change on A (a mail answered, a draft sent, a room read) makes B read A again: its counts and the merged monitoring follow at once", async () => {
 	await until(() => aStreams.size === 1);
-	for (const kind of ["mail_unreplied", "comment_send", "kakao_draft", "read"]) {
+	for (const kind of ["mail_unreplied", "comment_send", "kakao_draft", "read", "reply", "mail"]) {
 		const before = ofKind("peer_counts").length, arms = armed;
 		sendA({ kind, target: "mail:k1" });
 		await until(() => armed > arms);

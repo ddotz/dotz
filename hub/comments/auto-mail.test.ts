@@ -9,7 +9,8 @@ import { ATTACH_REFUSED } from "../draft-approval.ts";
 import { type CommentAdapter, commentId, type RawComment, type SourceConfig } from "./contract.ts";
 import { createEngine, type MailLink, type MailSpec, type MailView } from "./engine.ts";
 import fc from "fast-check";
-import { ADDRESS, MAIL_NO_APP_NOTE, NO_TITLE_NOTE, withAsk } from "./no-mail.ts";
+import { ADDRESS, extractEmails, MAIL_NO_APP_NOTE, MULTI_EMAIL_NOTE, NO_TITLE_NOTE, withAsk } from "./no-mail.ts";
+import { createStore } from "./store.ts";
 import { asksForFile } from "../draft-approval.ts";
 import { createCommentsWeb } from "./web.ts";
 
@@ -537,5 +538,39 @@ describe("a follow-up comment that only names the address", () => {
 		expect(matchCalls).toEqual([longTitle]);
 		expect(seenWrite).toEqual([expect.objectContaining({ postTitle: longTitle, files: ["푸른숲.pdf"] })]);
 		expect(t.mail.specs[0]).toMatchObject({ attach: ["/lib/푸른숲.pdf"] });
+	});
+
+	test("invisible unicode chars are stripped before email extraction and multiple distinct emails emit a warning note", async () => {
+		expect(extractEmails("문서 부탁해요 f\u200Ban@ex\uFEFFample.com")).toEqual(["fan@example.com"]);
+		expect(extractEmails("a\u2060@example.com 또는 b\u202E@example.com")).toEqual(["a@example.com", "b@example.com"]);
+
+		const t = setup({
+			source: { autoMail: true, mailApp: "mail" },
+			comments: [{ native: "cmulti", thread: "p1", author: "팬", text: "문서 부탁해요 f\u200Ban@example.com 또는 alt@example.org 로 주세요", postTitle: "숲과 나나미", at: NOW - 500 }],
+		});
+		await t.engine.collect({ force: true });
+		expect(t.mail.specs[0]?.to).toBe("fan@example.com");
+		const d = t.engine.store.drafts().find(x => x.commentId === commentId("youtube", "cmulti"))!;
+		expect(d.notes).toContain(MULTI_EMAIL_NOTE);
+	});
+
+	test("store caches replies, cursors, reads, dismissed, and authors across unchanged reads and invalidates on write", () => {
+		const s = createStore(dir);
+		s.setCursor("youtube", { cursor: "c1", at: NOW });
+		s.markRead("youtube:p1", NOW);
+		s.dismiss("cm:youtube:c1", NOW, true);
+		s.putAuthors({ a1: { note: "friendly" } as never });
+		s.putReply({ id: "send:cm:youtube:c1", commentId: "cm:youtube:c1", source: "youtube", thread: "p1", text: "ok", state: "sent", at: NOW, via: "owner", collector: "mac-a" });
+
+		expect(s.replies()).toBe(s.replies());
+		expect(s.cursors()).toBe(s.cursors());
+		expect(s.reads()).toBe(s.reads());
+		expect(s.dismissed()).toBe(s.dismissed());
+		expect(s.authors()).toBe(s.authors());
+
+		const prevReplies = s.replies();
+		s.setCursor("youtube", { cursor: "c2", at: NOW + 1 });
+		expect(s.cursors().youtube?.cursor).toBe("c2");
+		expect(s.replies()).toBe(prevReplies);
 	});
 });

@@ -46,6 +46,7 @@ export function discardDraft(site: string, draftId: string): void {
 export async function runList(ctx: Ctx, spec: SiteSpec): Promise<{ lines: string[]; code: number }> {
 	const { state, mails } = await list(ctx, spec);
 	if (state.kind === "loggedout") return { lines: [`로그인이 풀렸어요 (${state.why}). Aside에서 다시 로그인해 주세요`], code: 1 };
+	if (state.kind === "rate_limited") return { lines: [`요청이 많아 잠시 뒤에 다시 확인해야 해요 (${state.msg})`], code: 1 };
 	if (state.kind === "error") return { lines: [`메일 목록을 못 가져왔어요: ${state.msg}`], code: 1 };
 	return { lines: mails.slice(0, 30).map((m) => `${m.read ? " " : "•"} ${m.id}\t${m.time}\t${m.from}\t${m.subject}`), code: 0 };
 }
@@ -65,13 +66,25 @@ const atOf = (time: string): number => (/^\d{10}$/.test(time) ? Number(time) * 1
 
 // The newest `limit` sent mails as one JSON line per mail `{id,to,subject,at,body}` (reply-drafts SentMail), newest first. A mail that cannot be read is left out. Read-only.
 // One read at a time: a real server answered reads run side by side with blank bodies.
-export async function runSent(ctx: Ctx, spec: SiteSpec, limit = SENT_LIMIT): Promise<{ lines: string[]; code: number }> {
+export async function runSent(ctx: Ctx, spec: SiteSpec, limit = SENT_LIMIT, opts?: { rand?: () => number }): Promise<{ lines: string[]; code: number }> {
 	if (!spec.sent) return { lines: ["이 사이트 스펙에는 보낸편지함(sent)이 없어요"], code: 1 };
 	const mails = await sentList(ctx, spec, limit);
 	const lines: string[] = [];
-	for (const m of mails) {
-		const d = await read(ctx, spec, m.id).catch((e: Error) => void ctx.log(`sent ${m.id}: ${e.message}`));
-		if (d) lines.push(JSON.stringify({ id: m.id, to: m.to ?? "", subject: m.subject, at: atOf(m.time), body: d.body }));
+	for (let i = 0; i < mails.length; i++) {
+		const m = mails[i]!;
+		if (i > 0 && process.env.DOTZ_WEBMAIL_NO_PACE !== "1") {
+			await ctx.sleep(150 + Math.floor((opts?.rand ?? Math.random)() * 251));
+		}
+		try {
+			const d = await read(ctx, spec, m.id);
+			lines.push(JSON.stringify({ id: m.id, to: m.to ?? "", subject: m.subject, at: atOf(m.time), body: d.body }));
+		} catch (e) {
+			const msg = (e as Error).message;
+			ctx.log(`sent ${m.id}: ${msg}`);
+			if (/\bHTTP 429\b/i.test(msg)) {
+				return { lines: lines.length ? lines : [`요청이 많아 보낸편지함 읽기를 멈췄어요 (${msg})`], code: 1 };
+			}
+		}
 	}
 	return { lines, code: 0 };
 }
@@ -111,6 +124,7 @@ function postThrew(error: Error & { code?: string }): SendRun {
 function refusedWith(status: number): SendRun {
 	const line = `전송 실패: HTTP ${status}`;
 	if (status === 401 || status === 403) return { lines: [line], code: 4, reason: { sent: "no", code: "login_expired" } };
+	if (status === 429) return notSent(line, "rate_limited");
 	if (status >= 400 && status < 500) return notSent(line, "rejected");
 	return { lines: [line], code: 3, reason: { sent: "maybe", code: "server_error" } };
 }

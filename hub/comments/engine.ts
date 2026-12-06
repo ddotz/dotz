@@ -11,13 +11,14 @@ import { createSendRecovery } from "./recover.ts";
 import { patchSource, type SourcePatch } from "./source-patch.ts";
 import { postTitleOf, templateText, templateWarnings } from "./template.ts";
 import { replyPosted } from "./posted.ts";
-import { type Comment, type CommentAdapter, dispatchReply, type GateResult, isUntitled, type Post, ruleAllows, type SourceConfig, type SourceKind, threadKey, watches } from "./contract.ts";
+import { type Comment, type CommentAdapter, dispatchReply, DM_THREAD, type GateResult, isUntitled, type Post, ruleAllows, type SourceConfig, type SourceKind, threadKey, watches } from "./contract.ts";
 import { UNKNOWN_USER } from "../../features/youtube-instagram/lib/ig-owner.ts";
-import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, LINT_REFUSED, PAIR_NOTE, asksForFile, pairCheck, recipientCheck } from "../draft-approval.ts";
-import { ADDRESS, checkNoMail, EXTRA_NOTE, MAIL_FAILED_NOTE, MAIL_NO_APP_NOTE, mailPlanned, NO_MAIL_REFUSED, NO_TITLE_NOTE, postAsked, promisesMail, withAsk } from "./no-mail.ts";
-import { type ClosedReason, createStore, type Draft, type MailOutcome, type Reply, type Store } from "./store.ts";
+import { ATTACH_AS_IS_HINT, ATTACH_REFUSED, LINT_REFUSED, lintReasonCode, PAIR_NOTE, asksForFile, pairCheck, recipientCheck } from "../draft-approval.ts";
+import { checkNoMail, commentIndex, extractEmails, EXTRA_NOTE, MAIL_FAILED_NOTE, MAIL_NO_APP_NOTE, mailPlanned, mineInThread, MULTI_EMAIL_NOTE, NO_MAIL_NOTE, NO_MAIL_REFUSED, NO_TITLE_NOTE, pendingCommentIds, postAsked, promisesMail, replyIds, streamComments, withAsk } from "./no-mail.ts";
+import { buildClosedDraft, type ClosedReason, computeCommentNeeds, countThreadMails, createStore, detachMailFromPendingDrafts, type Draft, MAIL_EXTERNALLY_SENT_NOTE, type MailOutcome, refuseGoneMail, refuseUnsentMailClaim, type Reply, type Store } from "./store.ts";
 import { type CommentNotice, sendFailedNotice, waitingNotice } from "./news.ts";
 import { unrepliedFresh } from "../unreplied.ts";
+import { connectionIssuesOf, sentTodayOf } from "./status.ts";
 import { mapLimit } from "../map-limit.ts";
 import type { MailQuery } from "./mail-match.ts";
 import { createPastRefresh, type PastDeps } from "./past-refresh.ts";
@@ -25,8 +26,8 @@ import { createPastRefresh, type PastDeps } from "./past-refresh.ts";
 // The mail that rides on a comment reply (hub/comments/mail-link.ts is the real one): written with the draft, shown in the same card, sent right
 // after the reply is posted, revised or dropped with it.
 // `request`: the writer's own words, for the install's narrow rule (hub/auto-attach.ts; see hub/mail-cli.ts composeMail).
-export type MailSpec = { app: string; to: string; subject: string; body: string; attach?: string[]; fromLibrary?: string; preMatched?: { notes?: string[]; libraryMiss?: boolean }; request?: string; postTitle?: string };
-export type MailView = { id: string; to: string; account?: string; accountHeld?: true; subject?: string; body: string; attachments: { name: string; size?: number; digest?: string }[]; asksFile?: boolean; libraryMiss?: boolean; /** Warnings the owner reads before approving, shown with the mail. */ notes?: string[]; /** Where the mail's words and files disagree (flow.ts draftAttachIssues): the card's `첨부 확인` line. */ attachIssues?: string[]; /** The 자동 초안 규칙 (request kind) the mail met, in the mail app that holds it: a lesson taught on the card can hold for that kind, replies and mails alike. */ rule?: RequestKind };
+export type MailSpec = { app: string; to: string; subject: string; body: string; attach?: string[]; fromLibrary?: string; preMatched?: { notes?: string[]; libraryMiss?: boolean }; request?: string; postTitle?: string; postLink?: string; commentId?: string };
+export type MailView = { id: string; to: string; cc?: string[]; account?: string; accountHeld?: true; accounts?: string[]; subject?: string; body: string; attachments: { name: string; size?: number; digest?: string }[]; asksFile?: boolean; libraryMiss?: boolean; /** Warnings the owner reads before approving, shown with the mail. */ notes?: string[]; /** Where the mail's words and files disagree (flow.ts draftAttachIssues): the card's `첨부 확인` line. */ attachIssues?: string[]; /** The 자동 초안 규칙 (request kind) the mail met, in the mail app that holds it: a lesson taught on the card can hold for that kind, replies and mails alike. */ rule?: RequestKind };
 /** What the mail text is written from: the comment, its author and post, the mail app of the source and the address the mail goes to. */
 export type MailWrite = { app: string; to: string; author: string; text: string; postTitle: string; /** The source's own fixed mail text (SourceConfig.template): set up as a written mail is, but this text is the one that comes back. */ fixed?: string; files?: string[] };
 export type MailLink = {
@@ -52,10 +53,11 @@ export type MailLink = {
 	/** What the mail's send-time lint would refuse (placeholder, forbidden expression, recipient), as the owner reads it; checked before the reply is posted, also for 이대로 보내기. Missing = nothing to check. */
 	lint?: (id: string, opts?: { asIs?: true }) => string[];
 	drop: (id: string) => void;
+	markSent?: (id: string) => void;
 	revise: (id: string, change: string, userChange?: string) => Promise<{ ok: true; id: string; lesson?: Lesson } | { ok: false; reason: string }>;
 	/** The owner's own text for the mail, saved as written (직접 수정); refused with the lint's lines. Missing = the mail cannot be edited here. */
 	edit?: (id: string, text: string, subject?: string) => { ok: true } | { ok: false; reason: string; code?: string; lint?: string[] };
-	editBundle?: (id: string, bundle: { text?: string; subject?: string; recipients?: EditRecipients; files?: EditFiles }) => Promise<{ ok: true } | { ok: false; reason: string; code?: string; lint?: string[]; status?: number }>;
+	editBundle?: (id: string, bundle: { text?: string; subject?: string; account?: string; recipients?: EditRecipients; files?: EditFiles }) => Promise<{ ok: true } | { ok: false; reason: string; code?: string; lint?: string[]; status?: number }>;
 	retarget?: (id: string, to: string) => void;
 	view: (id: string) => MailView | undefined;
 };
@@ -90,19 +92,7 @@ export const appOf = (src: Pick<SourceConfig, "kind">): string => (src.kind === 
 // The owner's 이대로 보내기 (`asIs`) lets an address the original mail never named through, as the mail's own send does.
 function mailLintRefusal(mail: MailLink | undefined, mailId: string, asIs?: true): GateResult | undefined {
 	const found = mail?.lint?.(mailId, asIs ? { asIs } : undefined) ?? [];
-	return found.length ? { ok: false, reason: `${LINT_REFUSED} ${found.join(" · ")}. 답글도 올리지 않았어요.` } : undefined;
-}
-// Approved with a mail that has since gone: nothing goes, and the card without it needs a pick of its own (`mailAt`).
-function mailGoneRefusal(store: { putDraft: (d: Draft) => void }, d: Draft, now: number): GateResult {
-	const { mail: _gone, ...rest } = d;
-	store.putDraft({ ...rest, mailAt: now });
-	return { ok: false, reason: "이 답글에 붙어 있던 메일 초안이 더 이상 없어요. 답글도 올리지 않았어요. 답글만 올리려면 다시 승인해 주세요." };
-}
-// A reply whose words say the mail already went out (보내드렸습니다, 발송했어요, emailed) while that mail still waits would tell the commenter something untrue:
-// it is held and the owner decides (1) 보내기 of the one card sends both; or he rewrites the reply). Nothing is sent by code.
-const MAIL_SENT_CLAIM = /(메일|e-?mail)[^.!?\n]{0,15}(보내\s?드렸|보냈|발송\s?(해\s?드렸|했|하였|됐|되었))|\be-?mailed\b|\bsent\b[^.!?\n]{0,20}\be-?mail\b/i;
-function mailClaimRefusal(text: string, mailId: string | undefined): GateResult | undefined {
-	return mailId && MAIL_SENT_CLAIM.test(text) ? { ok: false, code: "mail_claim_unsent", reason: `답글에 메일을 보냈다고 썼는데 그 메일(${mailId})은 아직 나가지 않았어요. 답글도 올리지 않았어요. 답글과 메일을 함께 보내려면 한 카드에서 1) 보내기를, 답글만 올리려면 답글을 고쳐 주세요.` } : undefined;
+	return found.length ? { ok: false, code: lintReasonCode(found[0]!), reason: `${LINT_REFUSED} ${found.join(" · ")}. 답글도 올리지 않았어요.` } : undefined;
 }
 // After either part of a reply + mail card changed: the pair-check lines (draft-approval.ts pairCheck) of the draft `code` are replaced by fresh ones, so
 // they never pile up and go once both agree. `hadMail`: the card carried a mail before this change (a line of an earlier check says so too).
@@ -112,7 +102,7 @@ function recheckPair(store: Store, view: (d: Draft) => MailView | undefined, emi
 	const kept = d.notes.filter(n => !PAIR_NOTE.test(n));
 	const mail = view(d);
 	const had = hadMail || !!d.mail || kept.length < d.notes.length;
-	const found = mail || promisesMail(d.text) ? pairCheck(d.text, mail, had) : [];
+	const found = d.mailExternallySent && !d.mail ? [] : mail || promisesMail(d.text) ? pairCheck(d.text, mail, had) : [];
 	if ([...kept, ...found].join("\n") === d.notes.join("\n")) return d;
 	const next: Draft = { ...d, notes: [...kept, ...found], ...(found.length ? { clean: false } : {}) };
 	store.putDraft(next);
@@ -123,13 +113,16 @@ export const OFF_REASON = "댓글 답글이 꺼져 있어요. 앱 설정에서 �
 const MAX_AUTO_PER_RUN = 5;
 const RECHECK_CAP = 200;
 const RECHECK_EVERY_MS = 30 * 60_000;
+const DRAFT_RECHECK_MS = 2 * 60_000;
+export { MAIL_EXTERNALLY_SENT_NOTE };
 export const MAIL_KEPT_NOTE = "확인: 댓글은 이미 답했어요. 메일은 따로 확인해 주세요";
 const LIBRARY_MISS_NOTE = "확인: 첨부 파일 폴더에서 맞는 파일을 찾지 못했어요";
 const MAIL_REVISING_REASON = "메일을 고치는 중이에요. 끝난 뒤에 다시 보내 주세요";
 /** The linked mail of a comment as the item shows it: 메일 초안 작성됨 / 메일 보냄 / 메일 실패: <이유>. */
 export type MailMark = { state: "drafted" | "sent" | "failed"; label: string };
+export type SettledDraft = { code: string; source: string; thread: string };
 // `merged`: Instagram reply rows stored twice that became one (issue #31); only when there were any.
-export type ReconcileResult = { answered: number; gone: number; draftsClosed: number; merged?: number; errors?: Record<string, string> };
+export type ReconcileResult = { answered: number; gone: number; draftsClosed: number; settled?: SettledDraft[]; merged?: number; errors?: Record<string, string> };
 const DEFAULT_EVERY_MIN = 5;
 const SOURCE_CONCURRENCY = 3;
 const SAMPLES = 5;
@@ -146,16 +139,7 @@ export function newCommentCode(taken: ReadonlySet<string>): string {
 /** The shape of a draft code newCommentCode() makes. */
 export const COMMENT_CODE = new RegExp(`^D[${BASE32}]{6}$`);
 const clip = (s: string, n = CLIP) => s.replace(/\s+/g, " ").trim().slice(0, n);
-
-// Only comments that ever carried a mail are looked up: a thread list runs on every comment watched.
-function threadMailCounts(replies: Reply[], drafts: Draft[], stateOf: (commentId: string) => MailMark["state"] | undefined) {
-	const mailed = new Set([...replies.filter(r => r.mail), ...drafts.filter(d => d.mail || d.mailKept)].map(x => x.commentId));
-	return (list: Comment[]) => {
-		const states = list.flatMap(c => (mailed.has(c.id) ? [stateOf(c.id)] : [])).filter(s => s);
-		const n = (s: MailMark["state"]) => states.filter(x => x === s).length;
-		return states.length ? { mails: { drafted: n("drafted"), sent: n("sent"), failed: n("failed") } } : {};
-	};
-}
+const thirdPartySub = (c: Comment, s: Comment[]): boolean => { if (!c.parent) return false; const root = s.find(x => x.native === c.parent); return !root?.mine && !(root && (c.authorId && root.authorId ? c.authorId === root.authorId : c.author !== UNKNOWN_USER && c.author === root.author)); };
 
 /** `permanent`: asking again changes nothing (comment gone or mine, source off, the model chose to skip). */
 export type Step = { ok: true; draft: Draft } | { ok: false; reason: string; permanent?: true };
@@ -167,11 +151,11 @@ const sendOpts = (o: { retry?: true; asIs?: true }): { asIs?: true; retry?: true
  * 다시 보내기 of a combined card whose reply is posted while its mail failed (Reply.mail): that mail alone goes out, the reply is never posted twice.
  * Refused once the mail went out or its draft is gone.
  */
-async function resendPostedMail(store: Store, mail: MailLink | undefined, d: Draft, opts: { retry?: true; asIs?: true }, emit: (e: Record<string, unknown>) => void): Promise<{ ok: boolean; text: string }> {
+async function resendPostedMail(store: Store, mail: MailLink | undefined, d: Draft, opts: { retry?: true; asIs?: true }, emit: (e: Record<string, unknown>) => void): Promise<{ ok: boolean; text: string; sent?: "no" | "maybe"; code?: string }> {
 	const rep = store.replies().filter(r => r.draft === d.code && r.state === "sent").at(-1);
-	if (!d.mail || !mail) return { ok: false, text: "이 초안에는 함께 보낼 메일이 없어요" };
-	if (rep?.mail?.state !== "failed" || (mail.state?.(d.mail) ?? (mail.view(d.mail) ? "pending" : undefined)) !== "pending") return { ok: false, text: "함께 보낼 메일은 이미 나갔거나 초안이 없어요" };
-	const m = await mail.send(d.mail, sendOpts(opts)).catch(e => ({ ok: false, text: e instanceof Error && e.message ? e.message.slice(0, 160) : "메일을 보내는 중 오류가 났어요" }));
+	if (!d.mail || !mail) return { ok: false, text: "이 초안에는 함께 보낼 메일이 없어요", sent: "no", code: "mail_gone" };
+	if (rep?.mail?.state !== "failed" || (mail.state?.(d.mail) ?? (mail.view(d.mail) ? "pending" : undefined)) !== "pending") return { ok: false, text: "함께 보낼 메일은 이미 나갔거나 초안이 없어요", sent: "no", code: "mail_gone" };
+	const m = await mail.send(d.mail, sendOpts(opts)).catch(e => ({ ok: false, sent: "maybe" as const, code: "unknown", text: e instanceof Error && e.message ? e.message.slice(0, 160) : "메일을 보내는 중 오류가 났어요" }));
 	if (m.ok) {
 		store.putReply({ ...rep, mail: { state: "sent", text: m.text } });
 		emit({ kind: "comment_send", source: rep.source, thread: rep.thread, id: rep.id, state: rep.state, mail: "sent" });
@@ -187,7 +171,7 @@ export function createEngine(deps: EngineDeps) {
 	const learnSent = (draftCode: string, part?: Part): Promise<unknown> => track(learnSentParts(store, draftCode, part, deps, ownerOf));
 	const emit = (e: Record<string, unknown>) => deps.broadcast?.(e);
 	const replyOn = (src: SourceConfig): boolean => deps.featureOn?.(ownerOf(src), "comment_reply") ?? true;
-	const gate = { store, adapters: deps.adapters, now: deps.now, collector: deps.collector, inflight, claimFile: (draft: string) => `${deps.dir}/sending/${draft}`, onState: (r: Reply) => {
+	const gate = { store, adapters: deps.adapters, now: deps.now, collector: deps.collector, inflight, claimFile: (draft: string) => `${deps.dir}/sending/${draft}`, onAnswered: (code: string) => { const d = store.drafts().find(x => x.code === code && x.status === "pending"); if (d) closeDraft(d, "answered-on-platform", store.replies()); }, onState: (r: Reply) => {
 		emit({ kind: "comment_send", source: r.source, thread: r.thread, id: r.id, state: r.state, ...(r.reason ? { reason: r.reason } : {}) });
 		const src = store.config().sources[r.source];
 		// A reply that carries a mail wakes no 이어서 할 일 rule: the mail it would draft is already in the card.
@@ -199,27 +183,24 @@ export function createEngine(deps: EngineDeps) {
 
 	const ownerOf = (src: SourceConfig): string => deps.owner?.(src) ?? appOf(src);
 	const sourceOf = (id: string): SourceConfig | undefined => store.config().sources[id];
-	const find = (id: string): Comment | undefined => store.comments().find(c => c.id === id);
-	const stream = (c: Comment): Comment[] => {
-		const top = c.parent ?? c.native;
-		return store.comments().filter(x => x.source === c.source && x.thread === c.thread && (x.native === top || x.parent === top));
-	};
+	const find = (id: string): Comment | undefined => commentIndex(store.comments()).byId.get(id);
+	const stream = (c: Comment): Comment[] => streamComments(store.comments(), c);
 	const posting = (commentId: string): boolean => inflight.has(`send:${commentId}`) || store.replies().some(r => r.commentId === commentId && r.state === "sending");
 	const revisingMail = new Map<string, number>();
 	const mailRevising = (code: string): boolean => store.drafts().some(x => x.code === code && x.status === "pending" && revisingMail.has(x.commentId));
 	const answeredOnPlatform = (c: Comment): boolean => {
 		const src = sourceOf(c.source);
 		const check = src && deps.adapters[src.kind]?.answered;
-		return check ? check(c, store.comments().filter(x => x.mine && x.source === c.source && x.thread === c.thread)) : false;
+		return check ? check(c, mineInThread(store.comments(), c)) : false;
 	};
 	// A comment needs the owner's reply when it starts a stream, is not his own, and nobody of his (or a sent reply) answered it yet.
 	const needsReply = (c: Comment): boolean =>
-		!c.mine && !c.gone && !c.parent && !stream(c).some(x => x.mine && x.parent === c.native) && !store.replies().some(r => r.commentId === c.id && r.state !== "failed") && !store.drafts().some(d => d.commentId === c.id && d.status === "pending") && !answeredOnPlatform(c);
+		!c.mine && !c.gone && !c.parent && !stream(c).some(x => x.mine && x.parent === c.native) && !replyIds(store.replies()).active.has(c.id) && !pendingCommentIds(store.drafts()).has(c.id) && !answeredOnPlatform(c);
 
 	// 미답장 (hub/unreplied.ts): someone else's comment stays open until a reply was sent for it, a comment of his own came after it in the same
 	// stream (he answered on the platform), or he tapped 답장 안 함. Reading it changes nothing.
 	const unrepliedWith = (c: Comment, replies: Reply[], dismissed: Record<string, number>): boolean =>
-		!c.mine && !c.gone && unrepliedFresh(c.at, deps.now()) && !dismissed[c.id] && !replies.some(r => r.commentId === c.id && r.state !== "failed") && !stream(c).some(x => x.mine && x.at >= c.at) && !answeredOnPlatform(c);
+		!c.mine && !c.gone && !thirdPartySub(c, stream(c)) && unrepliedFresh(c.at, deps.now()) && !dismissed[c.id] && !replyIds(replies).active.has(c.id) && !stream(c).some(x => x.mine && x.at >= c.at) && !answeredOnPlatform(c);
 	const unreplied = (c: Comment): boolean => unrepliedWith(c, store.replies(), store.dismissed());
 
 	const contextOf = (c: Comment): string => {
@@ -264,7 +245,7 @@ export function createEngine(deps: EngineDeps) {
 		if (!deps.mail) return { ok: false, reason: "메일 초안을 쓸 수 없어요" };
 		const asked = withAsk(c, store.comments);
 		if (!asksForFile(asked.text)) return { ok: false, reason: "파일을 요청한 댓글이 아니에요" };
-		const to = ADDRESS.exec(c.text)?.[0];
+		const emails = extractEmails(c.text), to = emails[0];
 		if (!to) return { ok: false, reason: "댓글에 메일 주소가 없어요" };
 		if (linking.has(code)) return { ok: false, reason: "메일 초안을 만드는 중이에요" };
 		const addNote = (note: string): void => {
@@ -291,7 +272,7 @@ export function createEngine(deps: EngineDeps) {
 				subject: subjectTitle ? `${subjectTitle} 자료 보내드립니다` : "요청하신 자료 보내드립니다",
 				body: wrote || fixed || `안녕하세요, ${c.author}님.\n\n댓글로 요청하신 자료를 보내드립니다. 확인 후 부족한 점이 있으면 편하게 말씀해 주세요.\n\n감사합니다.`,
 				...(matched ? { ...(matched.files.length ? { attach: matched.files.map(f => f.path) } : {}), ...(matched.notes?.length || matched.libraryMiss ? { preMatched: { notes: matched.notes, libraryMiss: matched.libraryMiss } } : {}), ...(title ? { postTitle: title } : {}) } : title ? { fromLibrary: title, postTitle: title } : {}),
-				request: asked.text,
+				request: asked.text, commentId: c.id, ...(c.postLink ? { postLink: c.postLink } : {}),
 			}).catch((e): { ok: false; reason: string } => ({ ok: false, reason: e instanceof Error && e.message ? clip(e.message, 160) : "메일 초안을 만들지 못했어요" }));
 			if (!made.ok) {
 				addNote(`${MAIL_FAILED_NOTE} - ${made.reason}`);
@@ -306,7 +287,7 @@ export function createEngine(deps: EngineDeps) {
 			if (cur.mail && cur.mail !== made.id) deps.mail.drop(cur.mail);
 			const check = recipientCheck(to, c.text);
 			const earlier = earlierMailTo({ store, mail: deps.mail, now: deps.now(), to, commentId: c.id, mailId: made.id });
-			const found = [...(title || matched?.files.length ? [] : [NO_TITLE_NOTE]), ...(made.notes ?? []), ...(made.libraryMiss && !made.notes?.some(n => n.includes("찾지 못했어요")) ? [LIBRARY_MISS_NOTE] : []), ...(check ? [`확인: ${check}`] : []), ...(earlier ? [`${MAIL_SAME_ADDRESS_NOTE} (${earlier})`] : [])];
+			const found = [...(title || matched?.files.length ? [] : [NO_TITLE_NOTE]), ...(made.notes ?? []), ...(made.libraryMiss && !made.notes?.some(n => n.includes("찾지 못했어요")) ? [LIBRARY_MISS_NOTE] : []), ...(check ? [`확인: ${check}`] : []), ...(emails.length > 1 ? [MULTI_EMAIL_NOTE] : []), ...(earlier ? [`${MAIL_SAME_ADDRESS_NOTE} (${earlier})`] : [])];
 			const notes = [...cur.notes.filter(n => n !== MAIL_NO_APP_NOTE), ...found.filter((n, i) => !cur.notes.includes(n) && found.indexOf(n) === i)];
 			store.putDraft({ ...cur, mail: made.id, mailAt: deps.now(), clean: false, notes });
 			emit({ kind: "comment_draft", source: d.source, thread: d.thread });
@@ -323,12 +304,12 @@ export function createEngine(deps: EngineDeps) {
 		if (!c || !src) return { ok: false, reason: "원댓글을 찾지 못했어요" };
 		if (c.mine) return { ok: false, reason: "내가 쓴 댓글에는 답글 초안을 만들지 않아요" };
 		if (mail && !deps.mail) return { ok: false, reason: "메일 초안을 쓸 수 없어요" };
-		const made = mail ? await deps.mail!.compose(mail).catch((e): { ok: false; reason: string } => ({ ok: false, reason: e instanceof Error && e.message ? clip(e.message, 160) : "메일 초안을 만들지 못했어요" })) : undefined;
+		const made = mail ? await deps.mail!.compose({ ...mail, commentId: mail.commentId ?? c.id, ...(mail.postLink ?? c.postLink ? { postLink: mail.postLink ?? c.postLink } : {}) }).catch((e): { ok: false; reason: string } => ({ ok: false, reason: e instanceof Error && e.message ? clip(e.message, 160) : "메일 초안을 만들지 못했어요" })) : undefined;
 		if (made && !made.ok) return { ok: false, reason: made.reason };
 		// The mail goes to the address the comment wrote, as written: one that differs (or looks like the writer's typo) is a line on the card.
 		const toCheck = mail ? recipientCheck(mail.to, c.text) : undefined;
-		const notes = [...(extra ? [`${EXTRA_NOTE}${extra}`] : []), ...(toCheck ? [`확인: ${toCheck}`] : [])];
-		for (const d of store.drafts()) if (d.commentId === c.id && d.status === "pending") store.setDraftStatus(d.code, "stale");
+		const notes = [...(extra ? [`${EXTRA_NOTE}${extra}`] : []), ...(toCheck ? [`확인: ${toCheck}`] : []), ...(extractEmails(c.text).length > 1 ? [MULTI_EMAIL_NOTE] : [])];
+		for (const d of store.drafts()) if (d.commentId === c.id && d.status === "pending") { store.setDraftStatus(d.code, "stale"); if (d.mail && d.mail !== made?.id) deps.mail?.drop?.(d.mail); }
 		const draft: Draft = { code: code(), commentId: c.id, source: src.key, thread: c.thread, text, status: "pending", created: deps.now(), changes: [], clean: !notes.length && !made, notes, ...(made ? { mail: made.id, mailAt: deps.now() } : {}) };
 		store.putDraft(draft);
 		emit({ kind: "comment_draft", source: src.key, thread: c.thread });
@@ -342,12 +323,12 @@ export function createEngine(deps: EngineDeps) {
 	function send(codeOrId: string, opts: { text?: string; by: "owner" | "rule"; only?: "reply"; asIs?: true; resend?: true }): GateResult {
 		if (mailRevising(codeOrId)) return { ok: false, code: "already_sending", reason: MAIL_REVISING_REASON };
 		const linked = opts.by === "owner" && opts.only !== "reply" ? store.drafts().find(d => d.code === codeOrId) : undefined;
-		if (linked?.status === "pending" && linked.mail && !mailView(linked)) return mailGoneRefusal(store, linked, deps.now());
+		if (linked?.status === "pending" && linked.mail && !mailView(linked)) return refuseGoneMail(store, linked);
 		const mailId = linked?.mail;
 		const d = store.drafts().find(x => x.code === codeOrId && x.status === "pending");
-		// A mail that does not go with this send but still waits for the same comment: the reply may not say it went out.
+		// A mail that does not go with this send but still waits for the same comment: the reply may not say it went out unless the owner picked 이대로 보내기.
 		const owed = d && !mailId ? (d.mail && mailView(d) ? d.mail : deps.mail?.pendingFor?.(d.commentId)) : undefined;
-		const held = d && mailClaimRefusal(opts.text ?? d.text, owed);
+		const held = d && (opts.by === "rule" || !opts.asIs) ? refuseUnsentMailClaim(opts.text ?? d.text, owed) : undefined;
 		if (held) return held;
 		if (d && !mailCovered(d) && (opts.by === "rule" || !opts.asIs) && promisesMail(opts.text ?? d.text)) return opts.by === "rule" ? { ok: false, code: "not_approved", reason: `${NO_MAIL_REFUSED}. 자동으로는 올리지 않아요` } : { ok: false, code: "attach_mismatch", reason: `${ATTACH_REFUSED} ${NO_MAIL_REFUSED}. 답글도 올리지 않았어요. ${ATTACH_AS_IS_HINT}` };
 		const r = (mailId ? mailLintRefusal(deps.mail, mailId, opts.asIs) : undefined) ?? (mailId && !opts.asIs ? mailRefusal(deps.mail, mailId) : undefined) ?? dispatchReply({ code: codeOrId, approval: { by: opts.by }, ...(opts.text !== undefined ? { text: opts.text } : {}), ...(opts.resend ? { resend: true as const } : {}), ...(mailId ? { mail: mailId } : {}) }, gate);
@@ -373,12 +354,12 @@ export function createEngine(deps: EngineDeps) {
 	}
 
 	// 메일만 보내기 (owner only): the mail of a reply + mail card goes out now; the reply draft stays pending alone and is asked again.
-	async function sendMailOnly(draftCode: string, opts: { retry?: true; asIs?: true } = {}): Promise<{ ok: boolean; text: string }> {
+	async function sendMailOnly(draftCode: string, opts: { retry?: true; asIs?: true } = {}): Promise<{ ok: boolean; text: string; sent?: "no" | "maybe"; code?: string }> {
 		const d = store.drafts().find(x => x.code === draftCode);
-		if (!d || d.status !== "pending") return d?.status === "sent" ? resendPostedMail(store, deps.mail, d, opts, emit) : { ok: false, text: "그 초안을 찾지 못했거나 이미 처리됐어요" };
-		if (mailRevising(draftCode)) return { ok: false, text: MAIL_REVISING_REASON };
-		if (!d.mail || !deps.mail) return { ok: false, text: "이 초안에는 함께 보낼 메일이 없어요" };
-		const m = await deps.mail.send(d.mail, sendOpts(opts)).catch(e => ({ ok: false, text: e instanceof Error && e.message ? clip(e.message, 160) : "메일을 보내는 중 오류가 났어요" }));
+		if (!d || d.status !== "pending") return d?.status === "sent" ? resendPostedMail(store, deps.mail, d, opts, emit) : { ok: false, text: "그 초안을 찾지 못했거나 이미 처리됐어요", sent: "no", code: "gone" };
+		if (mailRevising(draftCode)) return { ok: false, text: MAIL_REVISING_REASON, sent: "no", code: "already_sending" };
+		if (!d.mail || !deps.mail) return { ok: false, text: "이 초안에는 함께 보낼 메일이 없어요", sent: "no", code: "mail_gone" };
+		const m = await deps.mail.send(d.mail, sendOpts(opts)).catch(e => ({ ok: false, sent: "maybe" as const, code: "unknown", text: e instanceof Error && e.message ? clip(e.message, 160) : "메일을 보내는 중 오류가 났어요" }));
 		if (m.ok) {
 			const { mail: _mail, mailAt: _mailAt, ...rest } = d;
 			store.putDraft({ ...rest, clean: !rest.notes.length, mailKept: d.mail });
@@ -389,7 +370,7 @@ export function createEngine(deps: EngineDeps) {
 
 	const mailView = (d: Draft): MailView | undefined => (d.mail ? deps.mail?.view(d.mail) : undefined);
 	const mailRecord = (d: Draft): MailView | undefined => (d.mail ? deps.mail?.record?.(d.mail) : undefined);
-	const mailCovered = (d: Draft): boolean => !!mailView(d) || d.mailAt !== undefined || d.mailKept !== undefined || d.notes.some(n => n.startsWith(EXTRA_NOTE)) || !!deps.mail?.pendingFor?.(d.commentId);
+	const mailCovered = (d: Draft): boolean => !!mailView(d) || d.mailAt !== undefined || d.mailKept !== undefined || d.mailExternallySent !== undefined || d.notes.some(n => n.startsWith(EXTRA_NOTE)) || !!deps.mail?.pendingFor?.(d.commentId);
 
 	// The linked mail of a comment, from the send record (the mail went out or failed after the reply) or from its draft: the mail draft that rides on a
 	// pending reply, or one left on its own (reply answered elsewhere, 답글만/메일만 보내기). A mail draft that is gone shows nothing.
@@ -397,6 +378,7 @@ export function createEngine(deps: EngineDeps) {
 		const rep = replies.filter(r => r.commentId === commentId && r.mail).at(-1);
 		if (rep?.mail) return rep.mail.state === "sent" ? { state: "sent", label: "메일 보냄" } : { state: "failed", label: `메일 실패: ${clip(rep.mail.text, 80)}` };
 		for (const d of drafts.filter(x => x.commentId === commentId).reverse()) {
+			if (d.mailExternallySent) return { state: "sent", label: "메일 보냄" };
 			const id = d.status === "pending" ? d.mail : d.mailKept ?? (d.status === "sent" ? d.mail : undefined);
 			if (!id) continue;
 			const st = deps.mail?.state?.(id) ?? (deps.mail?.view(id) ? "pending" : undefined);
@@ -408,7 +390,7 @@ export function createEngine(deps: EngineDeps) {
 
 	// Whether the owner has answered a comment, whatever the platform or the app was the place: a comment of his under it, a reply sent from here, or the
 	// adapter's own sign (Instagram: he @mentioned the author).
-	const answeredBy = (c: Comment, replies: Reply[]): boolean => stream(c).some(x => x.mine && x.at >= c.at) || answeredOnPlatform(c) || replies.some(r => r.commentId === c.id && r.state === "sent");
+	const answeredBy = (c: Comment, replies: Reply[]): boolean => stream(c).some(x => x.mine && x.at >= c.at) || answeredOnPlatform(c) || replyIds(replies).sent.has(c.id);
 
 	// Why a pending draft of comment `c` no longer waits (settle closes it; needs never counts it), or undefined while it still waits.
 	const closing = (c: Comment, replies: Reply[], dismissed: Record<string, unknown>): ClosedReason | undefined => (c.gone ? "deleted" : dismissed[c.id] ? "dismissed" : answeredBy(c, replies) ? "answered-on-platform" : undefined);
@@ -416,8 +398,20 @@ export function createEngine(deps: EngineDeps) {
 	// A pending draft whose comment stopped waiting (answered on the platform, deleted, 답장 안 함) is closed as "answered" with the reason. A mail that rode
 	// on it is detached, as 메일만 보내기 does: it stays a pending mail draft of its own, and the closed draft says so. Closed drafts are never reopened.
 
-	function settle(): number {
-		const replies = store.replies(), dismissed = store.dismissed();
+	function closeDraft(d: Draft, reason: ClosedReason, replies: Reply[]): SettledDraft | undefined {
+		const pendingMail = d.mail && mailView(d) ? d.mail : undefined;
+		if (reason === "deleted" && pendingMail) deps.mail?.drop(pendingMail);
+		const external = reason === "answered-on-platform" && !replyIds(replies).sent.has(d.commentId);
+		store.putDraft(buildClosedDraft(d, reason, { now: deps.now(), external, pendingMail, keptNote: MAIL_KEPT_NOTE }));
+		if (pendingMail && reason === "answered-on-platform") deps.mailOwed?.(pendingMail);
+		emit({ kind: "comment_draft", source: d.source, thread: d.thread });
+		if (!external) return undefined;
+		emit({ kind: "reply", ref: d.code });
+		return { code: d.code, source: d.source, thread: d.thread };
+	}
+
+	function settle(): { closed: number; settled: SettledDraft[] } {
+		const replies = store.replies(), dismissed = store.dismissed(), settled: SettledDraft[] = [];
 		let closed = 0;
 		for (const d of store.drafts()) {
 			if (d.status !== "pending") continue;
@@ -425,24 +419,18 @@ export function createEngine(deps: EngineDeps) {
 			if (!c || replies.some(r => r.commentId === c.id && (r.state === "sending" || r.state === "unsure"))) continue;
 			const reason = closing(c, replies, dismissed);
 			if (!reason) continue;
-			const { mail, mailAt: _mailAt, ...rest } = d;
-			const pendingMail = mail && mailView(d) ? mail : undefined;
-			const dropMail = reason === "deleted" ? pendingMail : undefined;
-			if (dropMail) deps.mail?.drop(dropMail);
-			store.putDraft({ ...rest, status: "answered", closedReason: reason, ...(mail && !dropMail ? { notes: [...rest.notes, MAIL_KEPT_NOTE], mailKept: mail } : {}) });
-			if (pendingMail && reason === "answered-on-platform") deps.mailOwed?.(pendingMail);
-			emit({ kind: "comment_draft", source: d.source, thread: d.thread });
+			const ext = closeDraft(d, reason, replies);
+			if (ext) settled.push(ext);
 			closed++;
 		}
-		return closed;
+		return { closed, settled };
 	}
 
-	// The still-open comments of a source, for adapter.recheck: top-level comments that wait for a reply or hold a pending draft, and stored replies whose author
-	// the adapter could not name yet (so it can resolve them). Oldest first, so a capped run rotates through them (cursor `<source>#recheck`).
-	function recheckBatch(src: SourceConfig): Comment[] {
-		const drafted = new Set(store.drafts().filter(d => d.status === "pending").map(d => d.commentId));
-		const all = store.comments().filter(c => c.source === src.key && !c.mine && !c.gone && watches(src, c.thread) && (c.parent ? c.author === UNKNOWN_USER : unreplied(c) || drafted.has(c.id))).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
-		if (all.length <= RECHECK_CAP) return all;
+	// The still-open comments of a source, for adapter.recheck: open/drafted comments (including child comments with pending drafts) and unnamed IG replies.
+	function recheckBatch(src: SourceConfig, draftsOnly = false): Comment[] {
+		const drafted = pendingCommentIds(store.drafts());
+		const all = store.comments().filter(c => c.source === src.key && !c.mine && !c.gone && watches(src, c.thread) && (draftsOnly ? drafted.has(c.id) : c.parent ? c.author === UNKNOWN_USER || drafted.has(c.id) : (!c.thread.startsWith(DM_THREAD) && unreplied(c)) || drafted.has(c.id))).sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+		if (draftsOnly || all.length <= RECHECK_CAP) return all;
 		const key = `${src.key}#recheck`;
 		const from = Number(store.cursors()[key]?.cursor) || 0;
 		const start = from < all.length ? from : 0;
@@ -450,36 +438,31 @@ export function createEngine(deps: EngineDeps) {
 		return [...all, ...all].slice(start, start + RECHECK_CAP);
 	}
 
-	// Makes the stored comments match the platforms, and is safe to run again and again: with `recheck` each adapter that can re-reads the still-open comments
-	// (owner's replies found later, deleted comments); then every pending draft whose comment no longer waits is closed (settle). Never posts anything.
-	async function reconcile(opts: { recheck?: boolean } = {}): Promise<ReconcileResult> {
+	async function reconcile(opts: { recheck?: boolean | "drafts" } = {}): Promise<ReconcileResult> {
 		const out: ReconcileResult = { answered: 0, gone: 0, draftsClosed: 0 };
 		const cfg = store.config();
 		if (!cfg.enabled) return out;
-		// A reply can have two copies (`k.0` and `k.1` of one reply, read twice with a shifted index): each pass merges one copy per real row, so it runs
-		// until nothing is left to merge.
 		let merged = 0;
 		for (let i = 0, n = mergeIgTwins(store, UNKNOWN_USER); n && i < 5; i++, n = mergeIgTwins(store, UNKNOWN_USER)) merged += n;
 		if (merged) out.merged = merged;
-		if (opts.recheck)
+		if (opts.recheck) {
+			const draftsOnly = opts.recheck === "drafts";
 			await mapLimit(Object.values(cfg.sources), SOURCE_CONCURRENCY, async src => {
 				const adapter = deps.adapters[src.kind];
 				if (!adapter?.recheck || !src.watch.length) return;
-				// Once per Instagram source (issue #31): his rows stored top-level although they may be replies are read again so they find their comment.
 				const parentsKey = `${src.key}#parents`;
-				const orphans = src.kind === "instagram" && !store.cursors()[parentsKey] ? store.comments().filter(c => c.source === src.key && c.mine && !c.parent && !c.gone && watches(src, c.thread)) : [];
-				const open = recheckBatch(src);
+				const orphans = !draftsOnly && src.kind === "instagram" && !store.cursors()[parentsKey] ? store.comments().filter(c => c.source === src.key && c.mine && !c.parent && !c.gone && watches(src, c.thread)) : [];
+				const open = recheckBatch(src, draftsOnly);
 				const batch = [...open, ...orphans.filter(o => !open.some(c => c.id === o.id))];
 				if (!batch.length) return;
-				const replies = store.replies();
-				const waiting = batch.filter(c => !c.parent && !c.mine && !answeredBy(c, replies));
+				const replies = store.replies(), drafted = pendingCommentIds(store.drafts());
+				const waiting = batch.filter(c => (!c.parent || drafted.has(c.id)) && !c.mine && !answeredBy(c, replies));
 				try {
 					const res = await adapter.recheck(src, batch);
 					absorbComments(store, deps.collector, UNKNOWN_USER, src, res.comments, editFollower(store, deps.mail, emit));
-					const at = deps.now();
-					const gone = new Set(res.gone);
+					const at = deps.now(), gone = new Set(res.gone);
 					if (orphans.length) store.setCursor(parentsKey, { ranAt: at });
-					const marks = Object.fromEntries(batch.filter(c => !c.parent && !c.mine && gone.has(c.native)).map(c => [c.id, { gone: at }]));
+					const marks = Object.fromEntries(batch.filter(c => (!c.parent || drafted.has(c.id)) && !c.mine && gone.has(c.native)).map(c => [c.id, { gone: at }]));
 					store.patchComments(marks);
 					out.gone += Object.keys(marks).length;
 					const now = store.replies();
@@ -488,18 +471,30 @@ export function createEngine(deps: EngineDeps) {
 					(out.errors ??= {})[src.key] = e instanceof Error ? clip(e.message, 160) : "다시 확인하지 못했어요";
 				}
 			});
-		out.draftsClosed = settle();
+		}
+		const { closed, settled } = settle();
+		out.draftsClosed = closed;
+		if (settled.length) out.settled = settled;
 		return out;
 	}
 
-	// The script part of the watch: reads new comments of every source the owner chose, stores the new ids, then (only for sources with
-	// auto-draft on) drafts, and (only with the owner's rule) sends through the gate. Nothing is read for a source with nothing chosen.
-	// New comments that need an auto-draft go to the source's queue (cursors.json) before any model call; a run drafts at most
-	// MAX_AUTO_PER_RUN of them and starts nothing after `deadline` (the watch's run budget), so the rest waits for the next run. A comment
-	// leaves the queue only after its draft is stored, and one that already has a draft is skipped: a run killed mid-draft loses nothing and
-	// drafts nothing twice.
-	async function collect(opts: { force?: boolean; deadline?: number } = {}): Promise<{ added: Comment[]; drafted: Draft[]; sent: Reply[]; notices: CommentNotice[]; errors: Record<string, string> }> {
-		const out = { added: [] as Comment[], drafted: [] as Draft[], sent: [] as Reply[], notices: [] as CommentNotice[], errors: {} as Record<string, string> };
+	async function recheckComment(commentId: string): Promise<void> {
+		const c = find(commentId), src = c && sourceOf(c.source), adapter = src && deps.adapters[src.kind];
+		if (!c || !src || !adapter?.recheck || c.mine || c.gone) { settle(); return; }
+		const res = await adapter.recheck(src, [c]);
+		absorbComments(store, deps.collector, UNKNOWN_USER, src, res.comments, editFollower(store, deps.mail, emit));
+		if ((!c.parent || pendingCommentIds(store.drafts()).has(c.id)) && res.gone.includes(c.native)) store.patchComments({ [c.id]: { gone: deps.now() } });
+		settle();
+	}
+
+	function onExternalMailSent(mailId: string, at: number, subject?: string): number {
+		const updated = detachMailFromPendingDrafts(store, mailId, at, subject, n => PAIR_NOTE.test(n) || n.startsWith(NO_MAIL_NOTE));
+		for (const d of updated) { emit({ kind: "comment_draft", source: d.source, thread: d.thread }); emit({ kind: "reply", ref: d.code }); }
+		return updated.length;
+	}
+
+	async function collect(opts: { force?: boolean; deadline?: number } = {}): Promise<{ added: Comment[]; drafted: Draft[]; sent: Reply[]; notices: CommentNotice[]; errors: Record<string, string>; settled: SettledDraft[] }> {
+		const out = { added: [] as Comment[], drafted: [] as Draft[], sent: [] as Reply[], notices: [] as CommentNotice[], errors: {} as Record<string, string>, settled: [] as SettledDraft[] };
 		const cfg = store.config();
 		if (!cfg.enabled) return out;
 		const late = () => opts.deadline !== undefined && deps.now() >= opts.deadline;
@@ -520,7 +515,7 @@ export function createEngine(deps: EngineDeps) {
 				fresh = absorbComments(store, deps.collector, UNKNOWN_USER, src, res.comments.map(r => (r.at > now ? { ...r, at: now } : r)), editFollower(store, deps.mail, emit));
 				const wanted = src.autoDraft && replyOn(src) ? fresh.filter(c => c.at >= (src.autoSince ?? 0) && needsReply(c)).map(c => c.id) : [];
 				// Not capped: a waiting comment is never dropped silently. It is bounded anyway: only stored comments (MAX_COMMENTS) are queued, and a queue entry whose comment is gone or answered is settled without a model call.
-				const queue = [...new Set([...(prior.queue ?? []), ...wanted])];
+				const queue = [...new Set([...(Array.isArray(prior.queue) ? prior.queue : []), ...wanted])];
 				store.setCursor(src.key, { cursor: res.cursor ?? prior.cursor, ranAt: deps.now(), ...(res.error ? { error: clip(res.error, 160) } : {}), ...(queue.length ? { queue } : {}), ...(prior.tries ? { tries: prior.tries } : {}) });
 				if (res.error) out.errors[src.key] = clip(res.error, 160);
 			} catch (e) {
@@ -533,23 +528,28 @@ export function createEngine(deps: EngineDeps) {
 			out.added.push(...fresh);
 			for (const t of new Set(fresh.map(c => c.thread))) emit({ kind: "comment", source: src.key, thread: t });
 			await autoDrafts(src, out, late);
-			const queued = new Set(store.cursors()[src.key]?.queue), carded = new Set(store.drafts().map(d => d.commentId));
+			const queued = new Set(Array.isArray(store.cursors()[src.key]?.queue) ? store.cursors()[src.key]!.queue : []), carded = new Set(store.drafts().map(d => d.commentId));
 			const waiting = prior.ranAt && replyOn(src) ? waitingNotice(src, fresh.filter(c => needsReply(c) && !queued.has(c.id) && !carded.has(c.id))) : undefined;
 			if (waiting) out.notices.push(waiting);
 		});
-		// Settle what the reads showed; the slow part (re-reading open comments on the platforms) runs at most every RECHECK_EVERY_MS unless forced.
-		const last = store.cursors().reconcile?.ranAt ?? 0;
-		const due = opts.force === true || deps.now() - last >= RECHECK_EVERY_MS;
-		if (due) store.setCursor("reconcile", { ranAt: deps.now() });
-		const rec = await reconcile({ recheck: due });
+		const cursors = store.cursors();
+		const fullLast = cursors.reconcile?.ranAt ?? 0;
+		const fullDue = opts.force === true || deps.now() - fullLast >= RECHECK_EVERY_MS;
+		const hasPending = store.drafts().some(d => d.status === "pending");
+		const draftLast = Math.max(fullLast, cursors["reconcile#drafts"]?.ranAt ?? 0);
+		const draftDue = !fullDue && hasPending && deps.now() - draftLast >= DRAFT_RECHECK_MS;
+		if (fullDue) store.setCursor("reconcile", { ranAt: deps.now() });
+		else if (draftDue) store.setCursor("reconcile#drafts", { ranAt: deps.now() });
+		const rec = await reconcile({ recheck: fullDue ? true : draftDue ? "drafts" : false });
 		for (const [k, v] of Object.entries(rec.errors ?? {})) out.errors[`${k}#recheck`] = v;
+		if (rec.settled?.length) out.settled = rec.settled;
 		return out;
 	}
 
 	async function autoDrafts(src: SourceConfig, out: { drafted: Draft[]; sent: Reply[]; notices: CommentNotice[]; errors: Record<string, string> }, late: () => boolean): Promise<void> {
 		if (!src.autoDraft || !replyOn(src)) return;
 		const eligible: Comment[] = [];
-		for (const id of store.cursors()[src.key]?.queue ?? []) {
+		for (const id of Array.isArray(store.cursors()[src.key]?.queue) ? store.cursors()[src.key]!.queue! : []) {
 			if (eligible.length >= MAX_AUTO_PER_RUN || late()) break;
 			const c = find(id);
 			if (!c || store.drafts().some(d => d.commentId === id) || !needsReply(c)) { leaveQueue(store, src.key, id); continue; }
@@ -624,9 +624,9 @@ export function createEngine(deps: EngineDeps) {
 	function pendingDrafts() {
 		const cfg = store.config();
 		if (!cfg.enabled) return [];
-		const comments = store.comments(), replies = store.replies(), all = store.drafts();
+		const { byId } = commentIndex(store.comments()), replies = store.replies(), all = store.drafts();
 		return all.filter(d => d.status === "pending" && cfg.sources[d.source]).map(d => {
-			const src = cfg.sources[d.source]!, c = comments.find(x => x.id === d.commentId);
+			const src = cfg.sources[d.source]!, c = byId.get(d.commentId);
 			// A comment reply goes out as text only, so its card always says so (첨부: 없음 · 파일을 붙일 수 없는 곳): a file goes only with the mail that rides along,
 			// and those files are the mail's own (mailJson).
 			return { code: d.code, app: ownerOf(src), kind: src.kind, source: src.key, sourceLabel: src.label, thread: d.thread, commentId: d.commentId, title: c?.postTitle ?? "", link: c?.postLink ?? null, to: c?.author ?? "", text: d.text, notes: d.notes, created: d.created, attachmentsNone: true, cannotAttach: [],
@@ -654,7 +654,9 @@ export function createEngine(deps: EngineDeps) {
 			.then(async step => {
 				if (step.ok && noMail && d.mail) deps.mail?.drop(d.mail);
 				if (!step.ok) return step;
-				const draft = !noMail && deps.mail ? await followMailDecision(mailCtx(deps.mail), step.draft, change.trim(), d.text, { mailAction: step.mailAction, mailChange: step.mailChange }, linkMail) : step.draft;
+				const base = d.mailExternallySent ? { ...step.draft, clean: false, notes: [...step.draft.notes, MAIL_EXTERNALLY_SENT_NOTE], mailExternallySent: d.mailExternallySent } : step.draft;
+				if (d.mailExternallySent) store.putDraft(base);
+				const draft = !noMail && deps.mail ? await followMailDecision(mailCtx(deps.mail), base, change.trim(), d.text, { mailAction: step.mailAction, mailChange: step.mailChange }, linkMail) : base;
 				return { ...step, draft: paired(draft.code, !!d.mail || d.notes.some(n => PAIR_NOTE.test(n))) ?? draft };
 			})
 			.catch(e => ({ ok: false as const, reason: e instanceof Error && e.message ? clip(e.message, 160) : "고친 초안을 만들지 못했어요" }));
@@ -707,18 +709,21 @@ export function createEngine(deps: EngineDeps) {
 	function threads(app: string) {
 		const cfg = store.config();
 		const mine = new Set(Object.values(cfg.sources).filter(s => ownerOf(s) === app).map(s => s.key));
-		const reads = store.reads();
-		const pendingDrafts = store.drafts().filter(d => d.status === "pending");
-		const replies = store.replies(), dismissed = store.dismissed(), allDrafts = store.drafts();
-		const mailCounts = threadMailCounts(replies, allDrafts, id => mailMarkOf(id, replies, allDrafts)?.state);
+		const reads = store.reads(), replies = store.replies(), dismissed = store.dismissed(), allDrafts = store.drafts();
+		const draftCounts = new Map<string, number>();
+		for (const d of allDrafts) if (d.status === "pending") { const k = threadKey(d.source, d.thread); draftCounts.set(k, (draftCounts.get(k) ?? 0) + 1); }
+		const mailState = (id: string) => mailMarkOf(id, replies, allDrafts)?.state;
 		const by = new Map<string, Comment[]>();
-		for (const c of store.comments()) if (mine.has(c.source) && watches(cfg.sources[c.source]!, c.thread)) by.set(threadKey(c.source, c.thread), [...(by.get(threadKey(c.source, c.thread)) ?? []), c]);
-		return [...by.values()]
-			.map(list => {
-				const last = list[list.length - 1]!;
-				return { source: last.source, thread: last.thread, kind: cfg.sources[last.source]!.kind, title: last.postTitle, link: last.postLink ?? null, thumb: last.thumb ?? null, lastAt: last.at, lastText: clip(last.text, 80), lastAuthor: last.mine ? "나" : last.author, unread: list.filter(c => unreadOf(c, reads)).length, drafts: pendingDrafts.filter(d => d.source === last.source && d.thread === last.thread).length, unreplied: list.filter(c => unrepliedWith(c, replies, dismissed)).length, ...mailCounts(list) };
-			})
-			.sort((a, b) => b.lastAt - a.lastAt);
+		for (const c of store.comments()) if (mine.has(c.source) && watches(cfg.sources[c.source]!, c.thread)) {
+			const k = threadKey(c.source, c.thread);
+			let bucket = by.get(k);
+			if (!bucket) by.set(k, (bucket = []));
+			bucket.push(c);
+		}
+		return [...by.values()].map(list => {
+			const last = list[list.length - 1]!, k = threadKey(last.source, last.thread);
+			return { source: last.source, thread: last.thread, kind: cfg.sources[last.source]!.kind, title: last.postTitle, link: last.postLink ?? null, thumb: last.thumb ?? null, lastAt: last.at, lastText: clip(last.text, 80), lastAuthor: last.mine ? "나" : last.author, unread: list.filter(c => unreadOf(c, reads)).length, drafts: draftCounts.get(k) ?? 0, unreplied: list.filter(c => unrepliedWith(c, replies, dismissed)).length, ...countThreadMails(replies, allDrafts, mailState, list) };
+		}).sort((a, b) => b.lastAt - a.lastAt);
 	}
 
 	function threadView(source: string, thread: string) {
@@ -746,28 +751,7 @@ export function createEngine(deps: EngineDeps) {
 	}
 
 	// What waits on the owner per app (the 모니터링 status line): pending drafts and unread comments of the sources he chose.
-	function needs(): Record<string, { drafts: number; unread: number; unreplied: number }> {
-		const cfg = store.config();
-		const out: Record<string, { drafts: number; unread: number; unreplied: number }> = {};
-		if (!cfg.enabled) return out;
-		const reads = store.reads(), replies = store.replies(), dismissed = store.dismissed();
-		for (const src of Object.values(cfg.sources)) out[ownerOf(src)] ??= { drafts: 0, unread: 0, unreplied: 0 };
-		// The badge counts drafts by the comment's state as it is now: a pending draft on an answered, deleted or dismissed comment is not one (settle closes it).
-		const all = store.comments();
-		// One read of comments.json for every draft's lookup (needs runs on each status refresh).
-		const byId = new Map(all.map(c => [c.id, c]));
-		for (const d of store.drafts()) {
-			const s = cfg.sources[d.source];
-			const c = s && d.status === "pending" ? byId.get(d.commentId) : undefined;
-			if (s && c && !closing(c, replies, dismissed)) out[ownerOf(s)]!.drafts++;
-		}
-		for (const c of all) {
-			const s = cfg.sources[c.source];
-			if (s && watches(s, c.thread) && unreadOf(c, reads)) out[ownerOf(s)]!.unread++;
-			if (s && watches(s, c.thread) && unrepliedWith(c, replies, dismissed)) out[ownerOf(s)]!.unreplied++;
-		}
-		return out;
-	}
+	const needs = () => computeCommentNeeds(store, { ownerOf, watches, isClosed: closing, isUnread: unreadOf, isUnreplied: unrepliedWith, byId: commentIndex(store.comments()).byId });
 
 	// 답장 안 함 (or undone with `on` false): the owner's mark that this comment needs no reply. false = no such comment.
 	function noReply(id: string, on = true): boolean {
@@ -792,6 +776,6 @@ export function createEngine(deps: EngineDeps) {
 		while (pending.size) await Promise.all([...pending]);
 	};
 	const editBundle = (draftCode: string, bundle: EditBundle) => editCommentBundle({ store, mail: deps.mail, find, sourceOf, styleOf, posting, emit, paired }, draftCode, bundle);
-	return { store, ownerOf, ...createSendRecovery({ store, adapters: deps.adapters, onState: gate.onState, now: deps.now, inflight }), collect, refreshPast: createPastRefresh(store, deps, ownerOf), reconcile, makeDraft, revise, edit, editBundle, drop, dropMail, restore, retrySend, dismissSend, pendingDrafts, send, sendMailOnly, update, templateWarnings: templateWarned, threads, threadView, markRead, addDraft, linkMail, mailView, mailRecord, mailMarkOf, needs, noReply, unreplied, tokenStats: () => tokenStats(store), posts, ownReplies, idle, learnSent, needsReply };
+	return { store, ownerOf, ...createSendRecovery({ store, adapters: deps.adapters, onState: gate.onState, now: deps.now, inflight }), collect, refreshPast: createPastRefresh(store, deps, ownerOf), reconcile, recheckComment, onExternalMailSent, makeDraft, revise, edit, editBundle, drop, dropMail, restore, retrySend, dismissSend, pendingDrafts, send, sendMailOnly, update, templateWarnings: templateWarned, threads, threadView, markRead, addDraft, linkMail, mailView, mailRecord, mailMarkOf, mailState: (id: string) => deps.mail?.state?.(id), markMailSent: (id: string) => deps.mail?.markSent?.(id), needs, sentToday: (now = deps.now()) => sentTodayOf(store, ownerOf, now), connectionIssues: (timeZone?: string) => connectionIssuesOf(store, ownerOf, timeZone), noReply, unreplied, tokenStats: () => tokenStats(store), posts, ownReplies, idle, learnSent, needsReply };
 }
 export type Engine = ReturnType<typeof createEngine>;

@@ -9,6 +9,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { writeAtomic } from "./config.ts";
 import type { MailRecord } from "./mail.ts";
 import { addressKey, isOwnAddress, ownAddressesFor, recipientKeys, sentExpectsReply, subjectKey } from "./mail-state.ts";
+import { mapLimit } from "./map-limit.ts";
 import { parseThread, type ThreadMessage } from "./zele.ts";
 
 const DAY_MS = 86_400_000;
@@ -33,6 +34,8 @@ export type UnansweredDeps = {
 	openDraft: (key: string) => string | undefined;
 	/** Closes that one draft as answered: an answer that arrives may have a reply draft of its own under the same mail key. */
 	closeDraft: (id: string) => void;
+	/** Optional notification hook called after `closeDraft` closes a follow-up draft. */
+	onDraftClosed?: (id: string, key: string) => void;
 	/** Takes the 답장 초안 chip off the sent mail's row. */
 	clearChip: (key: string) => void;
 	requestDraft: (m: UnansweredDraft) => Promise<string>;
@@ -79,6 +82,26 @@ async function readThread(r: UnansweredMail, d: UnansweredDeps): Promise<{ messa
 }
 
 async function track(s: State, on: UnansweredSettings, d: UnansweredDeps, mails: readonly UnansweredMail[], now: number): Promise<void> {
+	const toPrefetch: UnansweredMail[] = [];
+	const seenConv = new Set<string>();
+	for (const r of mails) {
+		if (toPrefetch.length >= DUE_PER_RUN) break;
+		if (r.dir !== "out" || s.watched[r.key] || !hasMailboxId(r)) continue;
+		const { instance, days } = on.of(r.key);
+		const since = s.since[instance];
+		if (!days || !since || r.at < since) continue;
+		const own = ownAddressesFor(r.source);
+		const to = recipientKeys(r.to).filter(a => !own.has(a) && a !== addressKey(r.account));
+		const subject = subjectKey(r.subject);
+		const taken = Object.values(s.watched).some(w => w.state !== "none" && w.subject === subject && w.to.some(a => to.includes(a)));
+		if (!to.length || taken) continue;
+		if (d.body(r.key) !== undefined || r.source !== "zele") continue;
+		const convKey = `${subject}\0${to.slice().sort().join(",")}`;
+		if (seenConv.has(convKey)) continue;
+		seenConv.add(convKey);
+		toPrefetch.push(r);
+	}
+	const prefetched = new Map(toPrefetch.length ? await mapLimit(toPrefetch, 3, async r => [r.key, await readThread(r, d)] as const) : []);
 	let reads = 0;
 	for (const r of mails) {
 		if (r.dir !== "out" || s.watched[r.key] || !hasMailboxId(r)) continue;
@@ -99,7 +122,7 @@ async function track(s: State, on: UnansweredSettings, d: UnansweredDeps, mails:
 		let settled = body !== undefined;
 		if (!settled && r.source === "zele" && reads < DUE_PER_RUN) {
 			reads++;
-			const thread = await readThread(r, d);
+			const thread = prefetched.has(r.key) ? prefetched.get(r.key) : await readThread(r, d);
 			if (thread) {
 				body = thread.messages.findLast(m => isOwnAddress(m.from, thread.own))?.body;
 				settled = true;
@@ -141,6 +164,8 @@ async function round(d: UnansweredDeps, file: string, now: number): Promise<void
 		if (existsSync(file)) rmSync(file, { force: true });
 		return;
 	}
+	let cachedAccounts: Promise<string[]> | undefined;
+	const deps: UnansweredDeps = { ...d, accounts: () => (cachedAccounts ??= Promise.resolve().then(() => d.accounts())) };
 	const s = loadState(file);
 	const before = JSON.stringify(s);
 	const save = () => writeAtomic(file, `${JSON.stringify(s, null, 2)}\n`);
@@ -150,11 +175,12 @@ async function round(d: UnansweredDeps, file: string, now: number): Promise<void
 	const byKey = new Map(mails.map(r => [r.key, r]));
 	for (const [key, w] of Object.entries(s.watched)) if (!s.since[w.instance] || (!open(w) && !byKey.has(key) && now - Date.parse(w.at) > KEEP_MS)) delete s.watched[key];
 
-	await track(s, on, d, mails, now);
+	await track(s, on, deps, mails, now);
 	const due: { r: UnansweredMail; w: Watched; days: number }[] = [];
 	const cards: { r: UnansweredMail; w: Watched; card: string }[] = [];
 	const close = (key: string, w: Watched, card: string) => {
 		d.closeDraft(card);
+		d.onDraftClosed?.(card, key);
 		d.clearChip(key);
 		w.state = "done";
 	};
@@ -173,14 +199,18 @@ async function round(d: UnansweredDeps, file: string, now: number): Promise<void
 			if (days && now - Date.parse(w.at) >= days * DAY_MS) due.push({ r, w, days });
 		}
 	}
-	for (const { r, w, card } of nextUp(cards)) {
+	const cardsUp = nextUp(cards);
+	const cardAnswers = new Map(cardsUp.length ? await mapLimit(cardsUp, 3, async ({ r }) => [r.key, await threadAnswered(r, deps)] as const) : []);
+	for (const { r, w, card } of cardsUp) {
 		w.looked = now;
-		if (await threadAnswered(r, d)) close(r.key, w, card);
+		if (cardAnswers.get(r.key)) close(r.key, w, card);
 	}
 	if (JSON.stringify(s) !== before) save();
 
-	for (const { r, w, days } of nextUp(due)) {
-		const replied = await threadAnswered(r, d);
+	const dueUp = nextUp(due);
+	const dueAnswers = new Map(dueUp.length ? await mapLimit(dueUp, 3, async ({ r }) => [r.key, await threadAnswered(r, deps)] as const) : []);
+	for (const { r, w, days } of dueUp) {
+		const replied = dueAnswers.get(r.key);
 		if (replied === undefined) {
 			w.looked = now;
 			save();

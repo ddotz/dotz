@@ -12,7 +12,7 @@ import type { Notice } from "./notices-types.ts";
 import { SLOT_SKIPPED_EXIT } from "./release-exit.ts";
 import { advance, clock } from "./runtime/test-clock.ts";
 import type { ReloginOpts, ReloginResult } from "./autologin.ts";
-import { addWatch, allWatches, approveWatch, exec, learnLife, listWatches, patchWatch, putWatchScript, reloadWatches, removeWatch, runWatch, sessionGapMs, setSessionIo, startWatches, wakeTarget, watchScript, watchShell } from "./watch.ts";
+import { addWatch, allWatches, approveWatch, exec, learnLife, listWatches, patchWatch, putWatchScript, reloadWatches, removeWatch, runWatch, sessionGapMs, setSessionIo, setWatchTiming, startWatches, wakeTarget, watchScript, watchShell } from "./watch.ts";
 import { watchChoice, watchIssueText } from "./watch-ask.ts";
 
 const notes: { name: string; reason: string; down?: number }[] = [];
@@ -25,6 +25,7 @@ beforeAll(() =>
 	}),
 );
 afterEach(() => {
+	setWatchTiming();
 	for (const w of allWatches()) removeWatch(w.id);
 	notes.length = 0;
 });
@@ -666,6 +667,48 @@ test("a watch made in a conversation session belongs to it; the wake target is c
 	expect(inMain.conv).toBeUndefined();
 	expect([inCh, inMain, named, chan, proj, folder].map(wakeTarget)).toEqual(["ch:7", undefined, "th:4", "ch:9", "ch:3", undefined]);
 	expect(() => addWatch({ name: "t-conv-bad", command: "echo g", conv: "nope" }, "")).toThrow("conv must be a conversation target");
+});
+
+test("overdue startup watches stagger (idx*3000 + jitter), reschedule adds +-10% jitter, and repeated failures back off exponentially up to 30m", async () => {
+	for (const name of ["w-one", "w-two"]) {
+		const counter = join(DATA_DIR, `stagger-${name}.txt`);
+		writeFileSync(counter, "0");
+		addWatch({ name, command: `n=$(cat '${counter}'); echo $((n + 1)) > '${counter}'; echo $n`, every_minutes: 60, on: "change", to: "alert" }, "");
+		await runWatch(name);
+		state(name).lastRun = new Date(clock.now - 120 * 60_000).toISOString();
+	}
+	patchWatch("w-two", {});
+	setWatchTiming({ stagger: true, jitter: () => 0.25 }); // 0.25 -> stagger jitter 500ms; +-10% multiplier 0.95
+	reloadWatches();
+	await advance(499);
+	expect(notes).toEqual([]);
+	const first = nextNote();
+	await advance(1);
+	await first;
+	expect(notes.map(n => n.name)).toEqual(["w-one"]);
+	await advance(2_999);
+	expect(notes.map(n => n.name)).toEqual(["w-one"]);
+	const second = nextNote();
+	await advance(1);
+	await second;
+	expect(notes.map(n => n.name)).toEqual(["w-one", "w-two"]);
+
+	// Reschedule +-10% jitter (0.25 -> 0.95x) and exponential backoff on failures (10m base -> 10m, 20m, 30m cap -> 0.95 * 30m)
+	const fifo = join(mkdtempSync(join(tmpdir(), "dotz-backoff-")), "tick");
+	expect(await Bun.spawn(["mkfifo", fifo]).exited).toBe(0);
+	const gateFile = join(DATA_DIR, "backoff-gate");
+	addWatch({ name: "w-backoff", command: `if [ -e '${gateFile}' ]; then echo tick > '${fifo}'; fi; exit 1`, every_minutes: 10, on: "fail", to: "alert" }, "");
+	await runWatch("w-backoff"); // fails = 1 -> raw 10m * 0.95 = 9.5m
+	writeFileSync(gateFile, "1");
+	for (const [waitMs, wantFails] of [[9 * 60_000 + 30_000, 2], [19 * 60_000, 3], [28 * 60_000 + 30_000, 4]] as const) {
+		await advance(waitMs - 1);
+		expect(state("w-backoff").fails).toBe(wantFails - 1);
+		await advance(1);
+		const inflight = runWatch("w-backoff");
+		expect(await readFile(fifo, "utf8")).toBe("tick\n");
+		await inflight;
+		expect(state("w-backoff").fails).toBe(wantFails);
+	}
 });
 
 test("a failure that stays tells the owner again after 12 hours, then after 24 hours, then every 3 days", async () => {

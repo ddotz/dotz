@@ -1,6 +1,7 @@
 // What hub/kakao/web.ts builds from its inputs alone: the unreplied-room scan, a reply-draft card, a room's chat payload and the lists a watch
 // switch changes. Each takes what it reads as arguments; the state (caches, files, the clock) stays in createKakaoWeb.
 import { kakaoUnreplied } from "../unreplied.ts";
+import { mapLimit } from "../map-limit.ts";
 import { owedMessage } from "./address.ts";
 import { messageId } from "./contract.ts";
 import { type KakaoDb, messageById, messages, ownerNames, readText, roomKinds, sentAtMs, unreadCount, watermarks } from "./db.ts";
@@ -17,16 +18,22 @@ const OWED_READ = 50;
 export async function owedRooms(db: KakaoDb, config: KakaoConfig, sends: { chatId: string; at: number }[], dismissed: Record<string, string>, now: () => number): Promise<Map<string, string>> {
 	const out = new Map<string, string>();
 	const me = String(config.userId ?? "");
-	const kinds = (config.watch_chats ?? []).length ? await roomKinds(db) : new Map<string, Room["kind"]>();
-	for (const chatId of config.watch_chats ?? []) {
+	const watched = config.watch_chats ?? [];
+	const kinds = watched.length ? await roomKinds(db) : new Map<string, Room["kind"]>();
+	const hits = await mapLimit(watched, 4, async chatId => {
 		const kind = kinds.get(chatId) ?? "other";
 		const many = kind === "group" || kind === "open";
-		const owed = owedMessage(await messages(db, chatId, many ? OWED_READ : 10, me), kind, { id: me, names: many ? await ownerNames(db, chatId, me) : [] });
-		if (!owed) continue;
+		const [msgs, names] = await Promise.all([
+			messages(db, chatId, many ? OWED_READ : 10, me),
+			many ? ownerNames(db, chatId, me) : Promise.resolve<string[]>([]),
+		]);
+		const owed = owedMessage(msgs, kind, { id: me, names });
+		if (!owed) return undefined;
 		const sentAt = sentAtMs(owed.sentAt);
-		if (sends.some(s => s.chatId === chatId && s.at >= sentAt)) continue;
-		if (kakaoUnreplied({ logId: owed.logId, fromMe: false, sentAt }, dismissed[chatId], now())) out.set(chatId, owed.logId);
-	}
+		if (sends.some(s => s.chatId === chatId && s.at >= sentAt)) return undefined;
+		return kakaoUnreplied({ logId: owed.logId, fromMe: false, sentAt }, dismissed[chatId], now()) ? ([chatId, owed.logId] as const) : undefined;
+	});
+	for (const h of hits) if (h) out.set(h[0], h[1]);
 	return out;
 }
 

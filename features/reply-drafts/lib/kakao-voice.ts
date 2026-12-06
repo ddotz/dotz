@@ -4,6 +4,7 @@
 // last ~1000 messages ("## 대화 이해"), and the record of what it was based on ("## 학습 기록"). Recent lines weigh double; junk lines (numbers,
 // links, test lines) never reach a profile. After STALE_AFTER new own lines the model only updates the old profile from the new lines.
 // The source is injected (hub/kakao/web.ts builds it from the read-only database; tests use the fixture database).
+import { mapLimit } from "../../../hub/map-limit.ts";
 import { type DraftModel, ownPairs, type Pair, registerOf, type Register, type VoiceSource } from "../../../hub/kakao/draft.ts";
 import { HEADINGS, loadSettings, profileBullets, saveSettings, writeSections } from "./settings.ts";
 
@@ -278,12 +279,14 @@ export async function ensureKakaoVoice(src: VoiceSource, at: Date = new Date()):
 	const globalRec = readRecord(globalKey);
 	const globalN = recent.reduce((n, id) => n + (counts.get(id) ?? 0), 0);
 	if (globalN > 0 && (globalRec?.v !== FORMAT || globalN >= globalRec.own + STALE_AFTER)) {
+		const active = recent.filter(id => (counts.get(id) ?? 0) > 0);
+		const perRoom = await mapLimit(active, 4, async id =>
+			cleanLines(id === src.chatId && roomTexts ? roomTexts.slice(0, GLOBAL_TEXTS_PER_ROOM) : await src.ownTexts(id, GLOBAL_TEXTS_PER_ROOM)),
+		);
 		const all: string[] = [];
 		const weights: number[] = [];
 		const tally = { rooms: 0, casual: 0, polite: 0, mixed: 0 };
-		for (const id of recent) {
-			if (!(counts.get(id) ?? 0)) continue;
-			const texts = cleanLines(id === src.chatId && roomTexts ? roomTexts.slice(0, GLOBAL_TEXTS_PER_ROOM) : await src.ownTexts(id, GLOBAL_TEXTS_PER_ROOM));
+		for (const texts of perRoom) {
 			all.push(...texts);
 			weights.push(...texts.map((_, i) => (i < GLOBAL_RECENT ? RECENT_WEIGHT : 1)));
 			const label = registerOf(texts)?.label;

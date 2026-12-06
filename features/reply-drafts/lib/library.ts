@@ -2,8 +2,9 @@
 // A reply that asks for or promises a file gets the best filename matches staged (offer.ts); filename matching is plain code, a model sees names only on a tie.
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
+import { dirname as posixDirname } from "node:path/posix";
 import { wordVariants } from "../../../hub/attach-check.ts";
-import { autoAttach } from "../../../hub/auto-attach.ts";
+import { autoAttach, type AutoAttach } from "../../../hub/auto-attach.ts";
 import { cloudFile, STAGED_TOTAL_MAX } from "./staged.ts";
 
 export const LIBRARY_PICK_MAX = 3;
@@ -160,13 +161,55 @@ export function rankLibrary(files: LibraryFile[], q: Query): { file: LibraryFile
 		.sort((a, b) => b.score - a.score || a.file.rel.localeCompare(b.file.rel));
 }
 
+export const AUTO_ATTACH_ERR = (err: string): string => `확인: auto-attach.json을 쓸 수 없어 첨부는 비워 뒀어요 - ${err}`;
+export const NARROW_MISS_NOTE = "확인 필요: 이 요청에 맞는 파일을 확실히 찾지 못했어요. 첨부는 비워 뒀어요";
+export const isWithheld = (rel: string, rules: AutoAttach = autoAttach()): boolean =>
+	rules.withhold.some(re => re.test(rel.normalize("NFC")));
+
+export function narrowRuleOf(request: string | undefined, rules: AutoAttach = autoAttach()): AutoAttach["narrow"] | undefined {
+	const req = request?.normalize("NFC").toLowerCase();
+	return req === undefined ? undefined : rules.narrow?.when.some(w => req.includes(w)) ? rules.narrow : undefined;
+}
+
+/** Keeps only files matching `narrow.only` from a single work directory with at least `minScore`; returns empty on ambiguity or weak matches. */
+export function narrowMatched<T extends { file: LibraryFile; score: number; full?: number }>(
+	ranked: readonly T[],
+	narrow: NonNullable<AutoAttach["narrow"]>,
+	minScore = MIN_SCORE,
+	max = LIBRARY_PICK_MAX,
+): T[] {
+	const only = ranked.filter(r => narrow.only.test(r.file.rel.normalize("NFC")));
+	const onlyTop = only[0]?.score ?? 0;
+	const onlyFull = only[0]?.full ?? onlyTop;
+	const best = only.filter(r => r.score === onlyTop && (r.full ?? r.score) === onlyFull);
+	return onlyTop >= minScore && new Set(best.map(r => posixDirname(r.file.rel))).size === 1 ? best.slice(0, max) : [];
+}
+
 // `pick` is asked only when more than LIBRARY_PICK_MAX files tie for the best score; it sees names, never contents. No pick, or an empty one, means no files.
-export async function matchLibrary(folder: string | readonly string[], q: Query, pick?: (names: string[]) => Promise<string[]>): Promise<LibraryFile[]> {
-	const files = typeof folder === "string" ? listLibrary(folder) : listLibraries(folder);
-	const ranked = rankLibrary(files, q);
-	const top = ranked[0]?.score ?? 0;
-	if (top < MIN_SCORE) return [];
-	const best = ranked.filter(r => r.score === top).map(r => r.file);
+export async function matchLibrary(
+	folder: string | readonly string[],
+	q: Query,
+	pick?: (names: string[]) => Promise<string[]>,
+	opts?: { request?: string; notes?: string[] },
+): Promise<LibraryFile[]> {
+	const rules = autoAttach();
+	if (rules.error) {
+		opts?.notes?.push(AUTO_ATTACH_ERR(rules.error));
+		return [];
+	}
+	const files = (typeof folder === "string" ? listLibrary(folder) : listLibraries(folder)).filter(f => !isWithheld(f.rel, rules));
+	const ranked = rankLibrary(files, q).filter(r => r.score > 0);
+	const narrow = narrowRuleOf(opts?.request ?? `${q.subject}\n${q.text}`, rules);
+	let best: LibraryFile[];
+	if (narrow) {
+		best = narrowMatched(ranked, narrow, MIN_SCORE, Number.POSITIVE_INFINITY).map(r => r.file);
+		if (!best.length) opts?.notes?.push(narrow.note ?? NARROW_MISS_NOTE);
+	} else {
+		const top = ranked[0]?.score ?? 0;
+		if (top < MIN_SCORE) return [];
+		best = ranked.filter(r => r.score === top).map(r => r.file);
+	}
+	if (!best.length) return [];
 	if (best.length <= LIBRARY_PICK_MAX) return best;
 	const named = await pick?.(best.slice(0, 30).map(f => f.rel)).catch((): string[] => []);
 	return best.filter(f => named?.includes(f.rel)).slice(0, LIBRARY_PICK_MAX);

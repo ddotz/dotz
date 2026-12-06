@@ -15,7 +15,7 @@ import { commentAsk } from "../../../hub/comments/ask.ts";
 import type { Engine } from "../../../hub/comments/engine.ts";
 import { realEngine } from "../../../hub/comments/real.ts";
 import { commentAdapter } from "../../../hub/comments/reply-adapter.ts";
-import { approvalHash, ATTACH_REFUSED, draftVerdict, LINT_REFUSED, SPENT_REFUSED, WAITING_REFUSED } from "../../../hub/draft-approval.ts";
+import { approvalHash, ATTACH_REFUSED, draftVerdict, LINT_REFUSED, lintReasonCode, SPENT_REFUSED, WAITING_REFUSED } from "../../../hub/draft-approval.ts";
 import { reasonOf } from "../../../hub/reply-reasons.ts";
 import { dataDir } from "../../reply-drafts/lib/settings.ts";
 import { type HubLike, notifyGateway } from "../../../hub/followup.ts";
@@ -28,8 +28,8 @@ type Part = "reply" | "mail";
 type Sent = "yes" | "no" | "maybe";
 const sendLine = (sent: Sent, part: Part, code?: string, detail?: string, vars?: Record<string, string>): string => `DOTZ_SEND ${JSON.stringify({ sent, ...(code ? { code } : {}), part, ...(vars ? { vars } : {}), ...(detail ? { detail } : {}) })}`;
 // A refusal the engine gives before the gate (the linked mail's checks) has no code of its own: it is named by its first words.
-const refusalCode = (r: { reason: string; code?: string }): string => r.code ?? (r.reason.startsWith(ATTACH_REFUSED) ? "attach_mismatch" : r.reason.startsWith(LINT_REFUSED) ? "tool_before_send" : "mail_gone");
-const mailFailure = (m: { text: string; sent?: "no" | "maybe"; code?: string }): [Sent, string] => (m.text.startsWith(ATTACH_REFUSED) ? ["no", m.code ?? "attach_mismatch"] : m.sent ? [m.sent, m.code ?? "unknown"] : ["maybe", "unknown"]);
+const refusalCode = (r: { reason: string; code?: string }): string => r.code ?? (r.reason.startsWith(ATTACH_REFUSED) ? "attach_mismatch" : r.reason.startsWith(LINT_REFUSED) ? lintReasonCode(r.reason) : "mail_gone");
+const mailFailure = (m: { text: string; sent?: "no" | "maybe"; code?: string }): [Sent, string] => (m.text.startsWith(ATTACH_REFUSED) ? ["no", m.code ?? "attach_mismatch"] : m.text.startsWith(LINT_REFUSED) ? ["no", m.code ?? lintReasonCode(m.text)] : m.sent ? [m.sent, m.code ?? "unknown"] : ["maybe", "unknown"]);
 
 export async function run(args: string[], engine: Engine = realEngine(dataDir()), inbox = join(dataDir(), "inbox.jsonl")): Promise<Out> {
 	const out = await runCmd(args, engine, inbox);
@@ -78,7 +78,7 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 			if (!found) return { ...fail("그 초안을 찾지 못했어요"), send: [sendLine("no", "reply", "gone")] };
 			// A mail that rode on the reply and has gone (sent on its own, dropped) is off the card already (the view and its hash read none), so the
 			// draft lets it go: a pick made on the card with the mail names another version and is refused below; one made on the reply alone posts it.
-			const d = found.status === "pending" && found.mail && !engine.mailView(found) ? (({ mail: _gone, ...rest }) => (engine.store.putDraft(rest), rest))(found) : found;
+			const d = found.status === "pending" && found.mail && !engine.mailView(found) ? (({ mail: gone, mailAt: _at, ...rest }) => { const next = engine.mailState(gone!) === "sent" ? { ...rest, mailKept: gone } : rest; engine.store.putDraft(next); return next; })(found) : found;
 			const only = flag(args, "--only");
 			// The parts this command answers for, each told in one line; a refusal before anything went out tells them all "no".
 			const parts: Part[] = only === "reply" || only === "mail" ? [only] : d.mail ? ["reply", "mail"] : ["reply"];
@@ -93,11 +93,13 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 			if (v.verdict === "waiting" || v.verdict === "spent") return refused(v.verdict === "waiting" ? WAITING_REFUSED : SPENT_REFUSED, "not_approved");
 			// Labels of the send-mode options on the card (hub/draft-approval.ts, when the card offers them).
 			const picked: string = v.verdict;
-			const allowed = ["send", "own", "send-as-is", ...(only === "reply" ? ["send-main"] : only === "mail" ? ["send-mail"] : [])];
-			if (args.includes("--as-is") && picked !== "send-as-is") return refused("사용자가 이대로 보내기를 고른 기록이 없어서 보내지 않았어요", "not_approved");
+			const allowed = ["send", "own", "send-as-is", ...(only === "reply" ? ["send-main", "send-main-as-is"] : only === "mail" ? ["send-mail"] : [])];
+			const asIsPick = picked === "send-as-is" || (only === "reply" && picked === "send-main-as-is");
+			if (args.includes("--as-is") && !asIsPick) return refused("사용자가 이대로 보내기를 고른 기록이 없어서 보내지 않았어요", "not_approved");
 			if (!allowed.includes(picked)) return refused(`사용자가 1) 보내기를 고른 기록이 없어서 보내지 않았어요 (${v.verdict === "none" ? "고른 기록 없음" : v.verdict})`, "not_approved");
 			const said = picked === "own" && v.detail ? [`사용자 지시: ${v.detail}`] : [];
-			if (only === "mail") {
+			const mailAsIsOnly = only === undefined && d.status === "sent" && picked === "send-as-is" && !!d.mail;
+			if (only === "mail" || mailAsIsOnly) {
 				const m = await engine.sendMailOnly(d.code, { ...(args.includes("--retry") ? { retry: true as const } : {}), ...(picked === "send-as-is" ? { asIs: true as const } : {}) });
 				// A refusal for the files keeps its first words: the card opens again on them (hub/notices-drafts.ts markDraftSend).
 				if (!m.ok) {
@@ -109,7 +111,7 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 				if (d.status === "sent") return { lines: [...said, `메일만 다시 보냈어요. 답글은 이미 올라가 있어요 (${d.code})`], code: 0, send: sent };
 				return { lines: [...said, `메일만 보냈어요. 답글은 아직 올리지 않았어요 (${d.code})`, askOf(d.code, "메일은 보냈어요. 답글은 따로 물어봐요") ?? ""].filter(Boolean), code: 0, send: sent };
 			}
-			const r = engine.send(d.code, { by: "owner", ...(only === "reply" ? { only } : {}), ...(picked === "send-as-is" ? { asIs: true as const } : {}), ...(args.includes("--retry") ? { resend: true as const } : {}) });
+			const r = engine.send(d.code, { by: "owner", ...(only === "reply" ? { only } : {}), ...(asIsPick ? { asIs: true as const } : {}), ...(args.includes("--retry") ? { resend: true as const } : {}) });
 			if (!r.ok) {
 				// Another sender still runs (no line: the queue keeps it sending), or an earlier send may have gone up (needs_resolve: no line, never "no").
 				if (r.code === "already_sending" || r.code === "needs_resolve") return fail(r.reason);

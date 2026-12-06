@@ -102,6 +102,18 @@ describe("a slot that vanished", () => {
 		addStagedBytes("RGAP02", "c.txt", new TextEncoder().encode("c"));
 		expect(names("RGAP02")).toEqual(["a.txt", "c.txt"]);
 	});
+
+	test("removeStagedFile removes files cleanly even when numeric slots on disk are non-contiguous", async () => {
+		const { removeStagedFile } = await import("../lib/staged.ts");
+		for (const n of ["zero.txt", "one.txt", "two.txt", "three.txt"]) addStagedBytes("RGAP03", n, new TextEncoder().encode(n));
+		rmSync(join(env.dir, "draft-files", "RGAP03", "1"), { recursive: true, force: true });
+		// Slots on disk are now 0 ("zero.txt"), 2 ("two.txt"), 3 ("three.txt"). Removing index 1 deletes slot 2 and packs cleanly to 0, 1.
+		expect(removeStagedFile("RGAP03", 1)).toBe(true);
+		expect(names("RGAP03")).toEqual(["zero.txt", "three.txt"]);
+		expect(removeStagedFile("RGAP03", 1)).toBe(true);
+		expect(names("RGAP03")).toEqual(["zero.txt"]);
+		expect(removeStagedFile("RGAP03", 5)).toBe(false);
+	});
 });
 
 describe("hashing a staged file", () => {

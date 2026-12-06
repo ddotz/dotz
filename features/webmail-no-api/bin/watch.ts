@@ -3,14 +3,14 @@
 // gateway did not take (the orchestrator then opens the thread itself) and nothing when the inbox is unchanged, so an idle inbox costs no tokens.
 // Logout is recovered once with a silent background tab load, then reported to the owner; `DOTZ_FAIL webmail-login` /
 // `DOTZ_FAIL network` make the gateway raise it as an issue. State lives in the per-watch dir the gateway sets.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig, loadSpec, liveCtx, paths, writeJson } from "../lib/config.ts";
 import { cookieHeaderFromAside } from "../lib/cookies.ts";
 import { endpointUrl } from "../lib/spec.ts";
 import { liveGateway } from "../lib/gateway.ts";
-import { initialState, pollOnce, postStates, postToGateway, type WatchState } from "../lib/watchkit.ts";
-import { describeMail } from "../lib/adapter.ts";
+import { initialState, pollOnce, postSentToGateway, postStates, postToGateway, type WatchState } from "../lib/watchkit.ts";
+import { describeMail, read } from "../lib/adapter.ts";
 import { beforeKill, loginViaRepl } from "../lib/login.ts";
 import { loadOnboard } from "../lib/onboard.ts";
 
@@ -22,7 +22,7 @@ function stateFile(): string {
 	return join(dir, "state.json");
 }
 const loadState = (f: string): WatchState => (existsSync(f) ? { ...initialState(), ...JSON.parse(readFileSync(f, "utf8")) } : initialState());
-const saveState = (f: string, s: WatchState) => writeFileSync(f, `${JSON.stringify(s)}\n`, { mode: 0o600 });
+export const saveState = (f: string, s: WatchState) => writeJson(f, s, 0o600);
 
 // A single safe recovery attempt: load the site's origin in a background Aside tab (never focused, closed at once). This
 // renews a soft-expired session from refresh cookies without sending any second factor; a hard logout stays logged out and
@@ -71,6 +71,7 @@ async function main(): Promise<number> {
 	const newCount = res.mails.length;
 	writeJson(paths.status(SITE), { lastRun: new Date(ctx.now()).toISOString(), lastOk: res.state.lastOk, loggedOut: res.state.loggedOut, failing: res.fail ?? null, ...(newCount ? { lastNewAt: new Date(ctx.now()).toISOString(), lastNewCount: newCount } : {}) }, 0o644);
 	for (const line of await postToGateway(liveGateway, SITE, res, ctx.log, (m) => describeMail(ctx, spec, m.id))) console.log(line);
+	await postSentToGateway(liveGateway, SITE, res.sentMails ?? [], ctx.log, { from: (spec as { account?: string }).account ?? "", readBody: async (m) => ({ body: (await read(ctx, spec, m.id)).body }) });
 	await postStates(liveGateway, SITE, res, ctx.log);
 	ctx.log(`watch ${SITE}: ${res.note} (${endpointUrl(spec.origin, spec.list, { mailbox: spec.list.mailbox })})`);
 	if (res.fail) {

@@ -511,4 +511,44 @@ describe("the sent folder and the reply state", () => {
 		expect([ka, kb, kc].map(k => mailByKey(k!)!.suggest?.state)).toEqual([undefined, "draft", "sent"]);
 		expect(settleMailDrafts(drafts)).toBe(false);
 	});
+
+	test("recordOutgoing invokes answerDrafts for both known incoming replies and brand-new outgoing sends, and incoming collision keeps dir out", async () => {
+		const { deps } = fakes(false);
+		const closed: string[] = [];
+		deps.answerDrafts = k => closed.push(k);
+		const inc1 = uid("ao1"), inc2 = uid("ao2"), out2 = uid("ao_out"), coll = uid("col");
+		await postMail({ source: "zele", id: inc1, subject: "단독 문의", from: "kim@example.com" }, deps);
+		await postMail({ source: "zele", id: inc2, subject: "스레드 문의", from: "lee@example.com" }, deps);
+
+		// Same thread key becoming dir:"out" closes its own draft
+		await postMail({ source: "zele", id: inc1, subject: "Re: 단독 문의", from: "me@example.com", to: "kim@example.com", direction: "out" }, deps);
+		expect(closed).toContain(mailKey("zele", inc1));
+
+		// Brand-new outgoing id answers matching prior incoming mail and closes its draft
+		await postMail({ source: "zele", id: out2, subject: "Re: 스레드 문의", from: "me@example.com", to: "lee@example.com", direction: "out", at: "2035-01-01T00:00:00.000Z" }, deps);
+		expect(closed).toContain(mailKey("zele", inc2));
+
+		// Sent-folder mail recorded first keeps dir:"out" when an incoming poll collides on the same key
+		await postMail({ source: "zele", id: coll, subject: "보낸 메일", from: "me@example.com", to: "park@example.com", direction: "out", at: "2030-05-01T00:00:00.000Z" }, deps);
+		const res = await postMail({ source: "zele", id: coll, subject: "보낸 메일", from: "kim@example.com", at: "2030-05-01T00:00:00.000Z" }, deps);
+		expect(res.direction).toBe("out");
+		expect(mailByKey(mailKey("zele", coll))?.dir).toBe("out");
+	});
+
+	test("recordOutgoing passes how external + sentAt to answerDrafts and invokes onOutgoing with repliedKeys and closedRefs", async () => {
+		const { deps } = fakes(false);
+		const calls: { key: string; opts?: unknown }[] = [];
+		const outgoing: { key: string; repliedKeys: string[]; closedRefs: string[] }[] = [];
+		deps.answerDrafts = (key, opts) => {
+			calls.push({ key, opts });
+			return [`DR_${key}`];
+		};
+		deps.onOutgoing = (out, info) => outgoing.push({ key: out.key, ...info });
+		const inc = uid("og-in"), outId = uid("og-out"), at = "2035-06-01T10:00:00.000Z";
+		await postMail({ source: "zele", id: inc, subject: "공지 확인", from: "kim@example.com", needsReply: true, at: "2035-06-01T09:00:00.000Z" }, deps);
+		await postMail({ source: "zele", id: outId, subject: "Re: 공지 확인", from: "me@example.com", to: "kim@example.com", direction: "out", at }, deps);
+		const k = mailKey("zele", inc);
+		expect(calls).toContainEqual({ key: k, opts: { at, how: "external" } });
+		expect(outgoing).toContainEqual({ key: mailKey("zele", outId), repliedKeys: [k], closedRefs: [`DR_${k}`] });
+	});
 });

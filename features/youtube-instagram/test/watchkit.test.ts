@@ -149,6 +149,39 @@ test.each([
 	expect(ctx.calls).toHaveLength(0);
 });
 
+test("runWatch transient backoff scales 10s -> 30s -> 60s+, honors retryAfterMs floor, and avoids blocking past timeout", async () => {
+	const sleeps: number[] = [];
+	for (let run = 0; run < 3; run++) {
+		const ctx = fakeCtx(env);
+		await runWatch(ctx, { body: async () => { throw new TransientError("429"); } });
+		sleeps.push(ctx.sleeps[0]!);
+	}
+	expect(sleeps[0]! >= 10_000 && sleeps[0]! <= 12_500).toBe(true);
+	expect(sleeps[1]! >= 30_000 && sleeps[1]! <= 37_500).toBe(true);
+	expect(sleeps[2]! >= 60_000 && sleeps[2]! <= 75_000).toBe(true);
+
+	const env2 = setupEnv();
+	try {
+		const ctxFloor = fakeCtx(env2);
+		let tries = 0;
+		const res = await runWatch(ctxFloor, {
+			body: async () => {
+				tries++;
+				if (tries === 1) throw new TransientError("429", 45_000);
+				return { lines: ["ok"] };
+			},
+		});
+		expect(res).toEqual({ lines: ["ok"], code: 0 });
+		expect(ctxFloor.sleeps[0]).toBe(45_000);
+
+		const ctxTooLong = fakeCtx(env2);
+		await runWatch(ctxTooLong, { body: async () => { throw new TransientError("429", 180_000); } });
+		expect(ctxTooLong.sleeps).toEqual([]);
+	} finally {
+		env2.cleanup();
+	}
+});
+
 test("failure mapping covers auth, setup, network and unexpected errors", () => {
 	expect(failFrom(new AuthError("youtube")).lines[0]).toBe("DOTZ_FAIL youtube-auth");
 	expect(failFrom(new AuthError("instagram")).lines[0]).toBe("DOTZ_FAIL instagram-auth");

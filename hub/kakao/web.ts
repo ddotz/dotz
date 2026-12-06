@@ -16,7 +16,9 @@ import { makeDraft } from "./make-draft.ts";
 import { buildPersonPrompt, personStats, type PersonStats } from "./person.ts";
 import { fetchMedia, mediaTarget, replySource, serveLocalFile } from "./media.ts";
 import { type AxStep, type Focus, sameText } from "./room.ts";
-import { createDraft, type Draft, KAKAO_CODE, listDrafts, newer, readDrafts, type SendMs } from "./send.ts";
+import { claimHolder } from "../draft-claim.ts";
+import { mapLimit } from "../map-limit.ts";
+import { answerChatDrafts, confirmSent, createDraft, type Draft, draftClaimFile, hasManualOwnReply, KAKAO_CODE, listDrafts, newer, type OwnMsg, readDrafts, type SendMs } from "./send.ts";
 import type { KakaoConfig, KakaoPaths, Room, Runner } from "./types.ts";
 import { chatView, clip, owedRooms, pendingRow, watchLists, withSummary } from "./web-shape.ts";
 import { json } from "../routes-util.ts";
@@ -210,14 +212,43 @@ export function createKakaoWeb(deps: WebDeps) {
 		waiting = undefined;
 		deps.broadcast({ kind: "kakao_unreplied" });
 	};
+	const closedAtOf = (d: Draft, msg: OwnMsg): string => {
+		const ms = Math.max(sentAtMs(msg.sentAt), Date.parse(d.created) || 0, now());
+		return new Date(ms).toISOString();
+	};
+	const recentOwn = async (config: KakaoConfig, chatId: string): Promise<OwnMsg[]> =>
+		(await messages(await getDb(config), chatId, 50, config.userId ?? "")).filter(m => m.fromMe).map(m => ({ logId: m.logId, text: readText(m), sentAt: m.sentAt }));
+	const closeExternal = (d: Draft, msg: OwnMsg): string[] => {
+		const closed = answerChatDrafts(paths, d.chatId, { afterLogId: msg.logId, at: closedAtOf(d, msg), code: d.code });
+		if (closed.length) {
+			waiting = undefined;
+			deps.broadcast({ kind: "kakao_unreplied" });
+			deps.broadcast({ kind: "kakao_draft", chatId: d.chatId });
+			for (const ref of closed) deps.broadcast({ kind: "reply", ref });
+		}
+		return closed;
+	};
 	const draftFacts = {
-		drafts: async () => (await listDrafts({ paths, runner: deps.runner })).map(d => ({ code: d.code, chatId: d.chatId, status: d.status, created: d.created })),
+		drafts: async () => (await listDrafts({ paths, runner: deps.runner })).map(d => ({ code: d.code, chatId: d.chatId, status: d.status, created: d.created, basisLogId: d.basisLogId, ...(d.own ? { own: d.own } : {}), ...(d.intent ? { intent: d.intent } : {}) })),
 		idShape: KAKAO_CODE,
 		intact: () => stateIntact(paths.drafts),
-		waiting: async (chatId: string): Promise<boolean | undefined> => {
+		waiting: async (chatId: string, opts?: { fresh?: boolean }): Promise<boolean | undefined> => {
 			const config = readConfig(paths);
 			if (config?.enabled !== true || !(config.watch_chats ?? []).includes(chatId)) return undefined;
-			return (await waitingRooms(config).catch(() => undefined))?.has(chatId);
+			return (await waitingRooms(config, opts?.fresh === true).catch(() => undefined))?.has(chatId);
+		},
+		hasOwnMessageAfter: async (chatId: string, _basisLogId?: string, _created?: string, _own?: boolean, code?: string): Promise<boolean | undefined> => {
+			const config = readConfig(paths);
+			if (config?.enabled !== true || !(config.watch_chats ?? []).includes(chatId)) return undefined;
+			const list = await listDrafts({ paths, runner: deps.runner });
+			const d = code ? list.find(x => x.code === code) : list.findLast(x => x.chatId === chatId && x.status === "pending");
+			if (!d || d.status !== "pending") return false;
+			let own: OwnMsg[];
+			try { own = await recentOwn(config, chatId); } catch { /* DB unreadable leaves the card open */ return undefined; }
+			const hit = hasManualOwnReply(d, own);
+			if (!hit) return false;
+			closeExternal(d, hit);
+			return true;
 		},
 	};
 	// The pending reply drafts of the watched rooms for the one 답장 확인 queue (GET /api/kakao/drafts): the draft, its room's name and the message it
@@ -226,8 +257,9 @@ export function createKakaoWeb(deps: WebDeps) {
 		config?.enabled === true ? readDrafts(paths).filter(d => d.status === "pending" && (config.watch_chats ?? []).includes(d.chatId) && !skip.has(d.code)) : [];
 	const pendingDrafts = async (skip?: ReadonlySet<string>) => {
 		const config = readConfig(paths), list = pendingOf(config, skip);
-		const db = list.length ? await getDb(config!).catch(() => undefined) : undefined;
-		return Promise.all(list.map(d => pendingRow(d, db, config!.userId ?? "", roomsCache?.names.get(d.chatId) ?? d.roomName)));
+		if (!list.length) return [];
+		const db = await getDb(config!).catch(() => undefined);
+		return mapLimit(list, 4, d => pendingRow(d, db, config!.userId ?? "", roomsCache?.names.get(d.chatId) ?? d.roomName));
 	};
 	/** How many reply drafts wait in the watched rooms (the app row's 답장 확인 count): the drafts file only, no database read. */
 	const pendingCount = (skip?: ReadonlySet<string>): number => pendingOf(readConfig(paths), skip).length;
@@ -416,11 +448,15 @@ export function createKakaoWeb(deps: WebDeps) {
 				// The text of a draft of several messages is that draft (an older web's 다시 보내기 posts it here): it goes out part by part from its
 				// first unsent part. A draft whose parts already went out partly and that can no longer be sent is refused: the joined text would
 				// repeat them in the room.
-				const drafts = (await listDrafts({ paths, runner: deps.runner })).filter(d => d.chatId === chatId && draftParts(d.text).length > 1 && sameText(d.text, text));
+				const drafts = (await listDrafts({ paths, runner: deps.runner })).filter(d => d.chatId === chatId && sameText(d.text, text));
+				const live = drafts.findLast(d => d.pressing !== undefined || claimHolder(draftClaimFile(paths, d.code)) === "live");
+				if (live) return json({ error: "이 초안은 지금 보내는 중이에요", code: "already_sending" }, 409);
+				const unconfirmed = drafts.findLast(d => d.unconfirmed === true);
+				if (unconfirmed) return json({ error: "전송 버튼을 이미 눌렀던 글이라 다시 보내지 않았어요. 카카오톡에서 확인해 주세요", code: "needs_resolve" }, 409);
 				const own = drafts.findLast(d => d.status === "pending");
 				// That draft is sent as the owner's 보내기 on its card: through the one reply flow and its approval gate, part by part from its first unsent part.
 				if (own) return (await viaReplies({ ref: own.code, action: "send" }, text)) ?? json({ error: "답장 기능이 아직 준비되지 않았어요" }, 503);
-				const partial = drafts.findLast(d => (d.sentParts ?? 0) > 0);
+				const partial = drafts.findLast(d => draftParts(d.text).length > 1 && (d.sentParts ?? 0) > 0 && d.status !== "sent");
 				if (partial) return json({ error: `이 글은 초안 ${draftParts(partial.text).length}개 메시지 중 ${partial.sentParts}개를 이미 보낸 글이에요. 통째로 다시 보내면 같은 말이 두 번 가서 보내지 않았어요` }, 409);
 				if (!text.trim() || [...text].length > MAX_TEXT) return json({ error: `글은 1자에서 ${MAX_TEXT}자 사이여야 해요` }, 400);
 				// The owner's own words become his own draft (own: true, its basis the room's newest message) and go through the one queue like any draft;
@@ -590,9 +626,46 @@ export function createKakaoWeb(deps: WebDeps) {
 			return makeDraft(draftCtx, config, chatId, undefined, revise, revise.intent);
 		},
 		sendDeps: async () => {
-			const config = readConfig(paths)!;
-			const cache = await allRooms(config, true);
-			return { paths, runner: deps.runner, now, lease: deps.lease, latestIncoming: (id: string) => latestIncoming(config, id), roomNames: async () => cache.all.map(({ chatId, name, kind, members }) => ({ chatId, name, kind, members })) };
+			const config = readConfig(paths);
+			const cache = config ? await allRooms(config, true) : roomsCache;
+			return {
+				paths,
+				runner: deps.runner,
+				now,
+				lease: deps.lease,
+				latestIncoming: async (id: string) => {
+					if (!config) throw new Error("카톡 설정이 없어요");
+					return latestIncoming(config, id);
+				},
+				recentOwn: async (id: string) => {
+					if (!config) throw new Error("카톡 설정이 없어요");
+					return recentOwn(config, id);
+				},
+				roomNames: async () => (cache?.all ?? []).map(({ chatId, name, kind, members }) => ({ chatId, name: (name === "(unknown)" ? cache?.names.get(chatId) : undefined) ?? name, kind, members })),
+			};
+		},
+		proveExternal: async (d: Draft): Promise<"confirmed" | "external" | "unknown"> => {
+			const config = readConfig(paths);
+			if (!config?.enabled) return "unknown";
+			const own = await recentOwn(config, d.chatId);
+			if (d.status === "pending") {
+				const hit = hasManualOwnReply(d, own);
+				return hit ? (closeExternal(d, hit), "external") : "unknown";
+			}
+			if (d.status !== "sent" || !d.unconfirmed) return "unknown";
+			const createdMs = Date.parse(d.created);
+			const after = own.filter(m => (Number.isFinite(createdMs) ? sentAtMs(m.sentAt) > createdMs : !d.own && !!d.basisLogId && !!m.logId && newer(m.logId, d.basisLogId)));
+			const parts = draftParts(d.text), total = Math.max(1, d.sentParts ?? 1), prev = parts.slice(0, total - 1), pressed = parts[total - 1];
+			let confirmed = false, external: OwnMsg | undefined;
+			for (const m of after) {
+				const i = prev.findIndex(p => sameText(p, m.text));
+				if (i >= 0) { prev.splice(i, 1); continue; }
+				if (!confirmed && pressed !== undefined && sameText(pressed, m.text)) { confirmed = true; continue; }
+				external = m;
+			}
+			if (external) { closeExternal(d, external); return "external"; }
+			if (confirmed) return confirmSent(d.code, { paths }).ok ? "confirmed" : "unknown";
+			return "unknown";
 		},
 		noReply: async (chatId: string, on: boolean): Promise<boolean> => {
 			const config = readConfig(paths);
@@ -602,5 +675,5 @@ export function createKakaoWeb(deps: WebDeps) {
 		},
 		...(edits ? { edits } : {}),
 	};
-	return { route, idle, unrepliedCount, draftFacts, pendingDrafts, pendingCount, replyKit };
+	return { route, idle, unrepliedCount, draftFacts, pendingDrafts, pendingCount, replyKit, invalidateWaiting: () => { waiting = undefined; } };
 }

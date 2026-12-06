@@ -174,3 +174,136 @@ test("POST /api/reply/save commits bundled text, subject and recipients atomical
 	expect(ok.status).toBe(200);
 	expect(getDraft("RSAVEAA")).toMatchObject({ body: "새 본문", subject: "새 제목", cc: ["cc@example.com"] });
 });
+
+test("H1: GET /api/reply/check-sent?ref=<ref> runs live prove, returns checked state + query, and settles an unsure send", async () => {
+	addDraft(rec("RCHK01", "rk-chk"));
+	let proved = false;
+	const mailAd = mailAdapter(undefined, () => undefined, undefined, async () => (proved ? "sent" : "unknown"));
+	const sender = createApprovalSender({
+		kind: ref => mailAd.target(ref),
+		fingerprint: async ref => ((v => v && approvalHash(v))(await mailAd.get(ref))),
+		prove: async j => (await mailAd.prove?.(j.ref)) ?? "unknown",
+		run: async () => ({ code: 1, out: 'DOTZ_SEND {"sent":"maybe","code":"unknown"}' }),
+		report: () => undefined,
+		log: () => undefined,
+		undoMs: () => 0,
+		after: () => undefined,
+	});
+	const r = createReplyActions({
+		adapters: [mailAd],
+		sender,
+		recordPick: () => undefined,
+		learning: { learn: async i => ({ ref: i.ref, state: "once", line: "", scope: "channel", scopeLabel: "이 앱", scopes: ["channel"], text: "" }), shown: () => undefined, flip: async () => undefined },
+		cards: { open: () => [], replace: () => undefined, rewrite: () => undefined, repost: async () => undefined, close: () => undefined },
+		toBot: async () => undefined,
+		emit: () => undefined,
+		log: () => undefined,
+	});
+	const hash = approvalHash((await mailAd.get("RCHK01"))!);
+	await r.act({ ref: "RCHK01", action: "send", hash }, { surface: "web", login: "me" });
+	await sender.idle();
+	expect(sender.results().at(-1)?.state).toBe("unsure");
+
+	const missing = (await replyRoute(new Request("http://x/api/reply/check-sent"), new URL("http://x/api/reply/check-sent"), { replies: r, login: "me" }))!;
+	expect(missing.status).toBe(400);
+
+	const first = (await replyRoute(new Request("http://x/api/reply/check-sent?ref=RCHK01"), new URL("http://x/api/reply/check-sent?ref=RCHK01"), { replies: r, login: "me" }))!;
+	expect(first.status).toBe(200);
+	expect(await first.json()).toEqual({ ok: true, state: "unknown", checked: true, query: "in:sent to:kim@example.com" });
+
+	proved = true;
+	const second = (await replyRoute(new Request("http://x/api/reply/check-sent?ref=RCHK01"), new URL("http://x/api/reply/check-sent?ref=RCHK01"), { replies: r, login: "me" }))!;
+	expect(second.status).toBe(200);
+	expect(await second.json()).toMatchObject({ ok: true, state: "sent", how: "proved", at: expect.any(Number), checked: true, query: "in:sent to:kim@example.com" });
+	expect(sender.results().at(-1)?.state).toBe("sent");
+	expect(getDraft("RCHK01")?.status).toBe("sent");
+});
+
+test("GET /api/reply/check-sent?ref=<pendingRef> verifies open pending card externally, closes card/draft as external, emits reply SSE, and shows in sentToday", async () => {
+	addDraft(rec("RCHK02", "rk-chk2"));
+	let proved = false;
+	const closedCards: string[] = [];
+	const emitted: { kind: string; ref: string; item?: { draft?: { state?: string }; send?: { state?: string; how?: string } } }[] = [];
+	const settles: number[] = [];
+	const mailAd = mailAdapter(undefined, () => undefined, undefined, async () => (proved ? { state: "sent", at: Date.now() } : "unknown"));
+	const sender = createApprovalSender({
+		kind: ref => mailAd.target(ref),
+		fingerprint: async ref => ((v => v && approvalHash(v))(await mailAd.get(ref))),
+		prove: async j => (await mailAd.prove?.(j.ref)) ?? "unknown",
+		run: async () => ({ code: 0, out: "" }),
+		report: () => undefined,
+		log: () => undefined,
+		undoMs: () => 0,
+		after: () => undefined,
+	});
+	const r = createReplyActions({
+		adapters: [mailAd],
+		sender,
+		recordPick: () => undefined,
+		learning: { learn: async i => ({ ref: i.ref, state: "once", line: "", scope: "channel", scopeLabel: "이 앱", scopes: ["channel"], text: "" }), shown: () => undefined, flip: async () => undefined },
+		cards: { open: () => [], replace: () => undefined, rewrite: () => undefined, repost: async () => undefined, close: ref => void closedCards.push(ref) },
+		toBot: async () => undefined,
+		emit: e => void emitted.push(e as (typeof emitted)[number]),
+		settle: () => void settles.push(1),
+		log: () => undefined,
+	});
+
+	const miss = (await replyRoute(new Request("http://x/api/reply/check-sent?ref=RCHK02"), new URL("http://x/api/reply/check-sent?ref=RCHK02"), { replies: r, login: "me" }))!;
+	expect(await miss.json()).toEqual({ ok: true, state: "unknown", checked: true, query: "in:sent to:kim@example.com" });
+	expect(getDraft("RCHK02")?.status).toBe("pending");
+
+	proved = true;
+	const hit = (await replyRoute(new Request("http://x/api/reply/check-sent?ref=RCHK02"), new URL("http://x/api/reply/check-sent?ref=RCHK02"), { replies: r, login: "me" }))!;
+	expect(hit.status).toBe(200);
+	expect(await hit.json()).toMatchObject({ ok: true, state: "sent", how: "external", at: expect.any(Number), checked: true, query: "in:sent to:kim@example.com" });
+	expect(getDraft("RCHK02")).toMatchObject({ status: "answered", closedHow: "external" });
+	expect(closedCards).toEqual(["RCHK02"]);
+	expect(settles.length).toBeGreaterThanOrEqual(1);
+	expect(emitted.at(-1)).toMatchObject({ kind: "reply", ref: "RCHK02", item: { draft: { state: "closed" }, send: { state: "sent", how: "external", today: true } } });
+
+	const q = (await replyRoute(new Request("http://x/api/reply/queue"), new URL("http://x/api/reply/queue"), { replies: r, login: "me" }))!;
+	const qBody = await q.json() as { counts: { sentToday: number; waiting: number }; items: { ref: string; send?: { how?: string } }[] };
+	expect(qBody.counts).toMatchObject({ waiting: 0, sentToday: 1 });
+	expect(qBody.items.find(i => i.ref === "RCHK02")?.send?.how).toBe("external");
+});
+
+test("GET /api/reply/check-sent settles a mailLeft comment card when its owed riding mail is proved externally sent", async () => {
+	const mailRec = rec("RMLMAIL1", "compose-rmlmail1", { compose: true, to: "fan@example.com", subject: "안내", created: new Date(Date.now() - 60_000).toISOString() });
+	addDraft(mailRec);
+	const mailAd = mailAdapter(undefined, () => undefined, undefined, async r => (r.id === "RMLMAIL1" ? { state: "sent", at: Date.now() } : "unknown"));
+	const commentView = (pendingMail: boolean): DraftView => ({
+		item: "comment:c1", ref: "DCOWED1", kind: "comment", app: "youtube", label: "유튜브 댓글", conv: "comment:youtube", at: 1000, ...(pendingMail ? { mailLeft: true as const } : {}),
+		can: { send: false, revise: false, edit: false, drop: false, restore: false, ...(pendingMail ? { sends: ["send-mail"] } : {}) },
+		draft: { state: "sent", toLabel: "대상", to: "팬 댓글", text: "답글", ...(pendingMail ? { mail: { ref: "RMLMAIL1", to: "fan@example.com", subject: "안내", text: "메일 본문" } } : {}) },
+		original: { who: "팬", text: "요청" },
+	});
+	const commentAd: ReplyAdapter = {
+		kind: "comment",
+		get: async ref => (ref === "DCOWED1" ? commentView(getDraft("RMLMAIL1")?.status === "pending") : undefined),
+		list: async () => [],
+		target: ref => (ref === "DCOWED1" ? { kind: "comment", lane: "comment:youtube" } : undefined),
+		revise: async () => ({ ok: false, reason: { code: "not_supported", text: "" } }),
+		edit: async () => ({ ok: false, reason: { code: "not_supported", text: "" } }),
+		drop: async () => ({ ok: false, reason: { code: "not_supported", text: "" } }),
+		restore: async () => ({ ok: false, reason: { code: "not_supported", text: "" } }),
+		markSent: async () => ({ ok: true }),
+		prove: async () => "unknown",
+		ask: async () => undefined,
+		question: r => `이 답글 올릴까요? (${r})`,
+	};
+	const sender = createApprovalSender({ kind: ref => (ref === "DCOWED1" ? { kind: "comment", lane: "comment:youtube" } : mailAd.target(ref)), run: async () => ({ code: 1, out: 'DOTZ_SEND {"sent":"no","code":"unknown"}' }), report: () => undefined, log: () => undefined, undoMs: () => 0 });
+	sender.settle({ ref: "DCOWED1", conv: "comment:youtube", action: "send", title: "q (DCOWED1)" }, "failed", "메일 실패");
+	const emitted: { kind: string; ref: string; item?: { mailLeft?: boolean } }[] = [];
+	const r = createReplyActions({
+		adapters: [mailAd, commentAd], sender, recordPick: () => undefined,
+		learning: { learn: async i => ({ ref: i.ref, state: "once", line: "", scope: "channel", scopeLabel: "이 앱", scopes: ["channel"], text: "" }), shown: () => undefined, flip: async () => undefined },
+		cards: { open: () => [], replace: () => undefined, rewrite: () => undefined, repost: async () => undefined, close: () => undefined },
+		toBot: async () => undefined, emit: e => void emitted.push(e as (typeof emitted)[number]), log: () => undefined,
+	});
+	const res = (await replyRoute(new Request("http://x/api/reply/check-sent?ref=DCOWED1"), new URL("http://x/api/reply/check-sent?ref=DCOWED1"), { replies: r, login: "me" }))!;
+	expect(res.status).toBe(200);
+	expect(await res.json()).toMatchObject({ ok: true, state: "sent", how: "external", at: expect.any(Number), checked: true, query: "in:sent to:fan@example.com" });
+	expect(getDraft("RMLMAIL1")).toMatchObject({ status: "answered", closedHow: "external" });
+	expect(sender.results().find(x => x.ref === "DCOWED1")).toBeUndefined();
+	expect(emitted.at(-1)).toMatchObject({ kind: "reply", ref: "DCOWED1" });
+});

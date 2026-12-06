@@ -106,3 +106,57 @@ test("a room the owner already wrote in after the message needs no reply", async
 	engine.store.addComments([{ ...dm, id: commentId(SITE.key, "dm:r9:m2"), native: "dm:r9:m2", text: "answered on the site", mine: true, at: NOW }]);
 	expect(engine.needsReply(dm)).toBe(false);
 });
+
+test("websiteAdapter.recheck closes open website comments and DMs answered externally on the site", async () => {
+	let siteComments = [{ id: "c1", thread: "post-1", author: "A", text: "nice", at: iso(NOW - 9000) }];
+	let dmMessages = [{ room: "r9", id: "m1", author: "Buyer", text: "Is the file updated?", at: iso(NOW - 5000) }];
+	const calls: string[][] = [];
+	const exec: Exec = async argv => {
+		calls.push(argv);
+		const out = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+		if (argv[0] === "read-comments") return out({ comments: siteComments, cursor: "c-1" });
+		if (argv[0] === "read-dm") return out({ messages: dmMessages, cursor: "d-1" });
+		return out({ ok: true });
+	};
+	const engine = engineWith(exec);
+	await engine.collect({ force: true });
+	const dc = await engine.addDraft(commentId(SITE.key, "c1"), "감사합니다");
+	const dd = await engine.addDraft(commentId(SITE.key, "dm:r9:m1"), "네 업데이트했습니다");
+	if (!dc.ok || !dd.ok) throw new Error("draft failed");
+
+	siteComments = [...siteComments, { id: "c1.r", thread: "post-1", parent: "c1", author: "me", text: "웹에서 답글", at: iso(NOW - 1000), mine: true } as never];
+	dmMessages = [...dmMessages, { room: "r9", id: "m2", author: "me", text: "웹에서 쪽지 답장", at: iso(NOW - 1000), mine: true } as never];
+
+	const rec = await engine.reconcile({ recheck: true });
+	expect(rec).toMatchObject({ answered: 2, gone: 0, draftsClosed: 2 });
+	expect(rec.settled?.map(s => s.code).sort()).toEqual([dc.draft.code, dd.draft.code].sort());
+	expect(calls.some(a => a[0] === "read-comments" && !a.includes("--since"))).toBe(true);
+	expect(calls.some(a => a[0] === "read-dm" && a.includes("--room") && a.includes("r9"))).toBe(true);
+	for (const code of [dc.draft.code, dd.draft.code]) expect(engine.store.drafts().find(d => d.code === code)).toMatchObject({ status: "answered", closedReason: "answered-on-platform", closedAt: NOW, closedHow: "external" });
+});
+
+test("website platformStop detects external website/DM reply before posting and settles draft as external", async () => {
+	let dmMessages = [{ room: "r9", id: "m1", author: "Buyer", text: "Is the file updated?", at: iso(NOW - 5000) }];
+	const posted: string[] = [];
+	const exec: Exec = async (argv, stdin) => {
+		const out = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+		if (argv[0] === "read-comments") return out({ comments: [], cursor: "c-1" });
+		if (argv[0] === "read-dm") return out({ messages: dmMessages, cursor: "d-1" });
+		if (argv[0] === "post-dm") {
+			posted.push(stdin ?? "");
+			return out({ ok: true });
+		}
+		return out({ ok: true });
+	};
+	const engine = engineWith(exec);
+	await engine.collect({ force: true });
+	const dd = await engine.addDraft(commentId(SITE.key, "dm:r9:m1"), "네 업데이트했습니다");
+	if (!dd.ok) throw new Error("draft failed");
+
+	dmMessages = [...dmMessages, { room: "r9", id: "m2", author: "me", text: "직접 답장했어요", at: iso(NOW - 100), mine: true } as never];
+	const sent = engine.send(dd.draft.code, { by: "owner" });
+	if (!sent.ok) throw new Error(sent.reason);
+	expect(await sent.done).toMatchObject({ state: "failed", code: "stale", reason: "이미 답했어요" });
+	expect(posted).toEqual([]);
+	expect(engine.store.drafts().find(d => d.code === dd.draft.code)).toMatchObject({ status: "answered", closedReason: "answered-on-platform", closedAt: NOW, closedHow: "external" });
+});

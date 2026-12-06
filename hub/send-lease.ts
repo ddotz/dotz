@@ -12,7 +12,7 @@ const POST_TIMEOUT_MS = 2500;
 
 export const leasePath = (dataDir: string = DATA_DIR) => join(dataDir, "state", "send-leases.json");
 
-export type LeaseReq = { op: "claim" | "release" | "sent"; key: string; holder: string; until?: number; id?: string };
+export type LeaseReq = { op: "claim" | "release" | "sent"; key: string; holder: string; until?: number; ttlMs?: number; id?: string };
 export type LeaseReply = { ok: boolean; holder?: string; reason?: string };
 type Store = { leases: Record<string, { holder: string; until: number }>; sent: Record<string, string[]> };
 
@@ -44,7 +44,13 @@ export function handleLease(req: LeaseReq, now: number, path: string = leasePath
 	if (req.op === "claim") {
 		if (req.id && s.sent[req.key]?.includes(req.id)) return { ok: false, reason: "already_sent" };
 		if (held) return { ok: false, holder: held.holder, reason: "held" };
-		const until = Math.min(typeof req.until === "number" && Number.isFinite(req.until) ? req.until : now + DEFAULT_LEASE_MS, now + MAX_LEASE_MS);
+		const rawUntil =
+			typeof req.ttlMs === "number" && Number.isFinite(req.ttlMs)
+				? now + Math.max(0, req.ttlMs)
+				: typeof req.until === "number" && Number.isFinite(req.until)
+					? req.until
+					: now + DEFAULT_LEASE_MS;
+		const until = Math.min(rawUntil, now + MAX_LEASE_MS);
 		s.leases[req.key] = { holder: req.holder, until };
 		reply = { ok: true, holder: req.holder };
 	} else if (req.op === "release") {
@@ -95,10 +101,10 @@ export async function sendOnce<P, T>(o: SendOnceOpts<P, T>): Promise<SendOnceRes
 		});
 	const local = (req: LeaseReq) => handleLease(req, o.now(), o.path);
 
-	const mine = local(lease("claim", { until: o.now() + o.ttlMs, id }));
+	const mine = local(lease("claim", { ttlMs: o.ttlMs, until: o.now() + o.ttlMs, id }));
 	if (!mine.ok) return mine.reason === "already_sent" ? { ok: false, reason: "already_sent" } : { ok: false, reason: "held", holder: mine.holder };
 
-	const replies = await Promise.all(o.peers.map(async p => ({ p, r: await ask(p, lease("claim", { until: o.now() + o.ttlMs, id })) })));
+	const replies = await Promise.all(o.peers.map(async p => ({ p, r: await ask(p, lease("claim", { ttlMs: o.ttlMs, until: o.now() + o.ttlMs, id })) })));
 	const claimed = replies.filter(x => x.r?.ok).map(x => x.p);
 	const release = async () => {
 		local(lease("release"));

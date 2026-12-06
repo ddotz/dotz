@@ -6,7 +6,7 @@ export const MAX_AUTO_TRIES = 3;
 /** Takes `id` off the queue of source `key` and forgets its tries. */
 export function leaveQueue(store: Store, key: string, id: string): void {
 	const { queue, tries, ...rest } = store.cursors()[key] ?? {};
-	const left = (queue ?? []).filter(x => x !== id);
+	const left = (Array.isArray(queue) ? queue : []).filter(x => x !== id);
 	const { [id]: _gone, ...kept } = tries ?? {};
 	store.setCursor(key, { ...rest, ...(left.length ? { queue: left } : {}), ...(Object.keys(kept).length ? { tries: kept } : {}) });
 }

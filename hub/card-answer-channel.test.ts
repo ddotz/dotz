@@ -18,3 +18,9 @@ test("a card answer to ch:<chat|alert|worklog id> goes to the main, 알림 and �
 		expect(seen.find(e => e.kind === "message")).toMatchObject({ channel, text: "결정 답: 이 답장 보낼까요? → 3) 보내지 않기" });
 	}
 });
+
+test("a card answer to a deleted or unknown ch:<id> throws so reply-actions returns unreachable instead of silently sending to main", async () => {
+	seen.length = 0;
+	await expect(deliverAnswer({ to: "ch:999999999999999999", text: "결정 답: 이 답장 보낼까요? → 1) 보내기", picks: [], notice: "", login: "local" })).rejects.toThrow();
+	expect(seen.find(e => e.kind === "message")).toBeUndefined();
+});

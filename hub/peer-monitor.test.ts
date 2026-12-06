@@ -605,3 +605,69 @@ test("a peer act is the owner's only from a paired computer that says no agent a
 	for (const [headers, body] of [[{ "x-dotz-token": HUB_TOKEN }, { agent: false }], [peer, {}], [peer, { agent: "false" }], [peer, { agent: true }], [peer, { agent: false }]] as const) expect((await post(headers, body)).status).toBe(200);
 	expect(readAs.map(r => r.agent)).toEqual([true, true, true, true, false]);
 });
+
+test("snapshot rev changes with reply queue changes and new peer/act routes forward kakao send-delete, draft intent/known, comments source fields, and mail-compose", async () => {
+	let items = [{ ref: "RA1", body: "a" }];
+	const localMonitor = createPeerMonitor({
+		name: () => "맥미니",
+		local: async r => (new URL(r.url).pathname === "/api/reply/queue" ? Response.json({ items }) : Response.json({})),
+		computers: async () => [],
+	});
+	const rev1 = (await localMonitor.snapshot()).rev;
+	items = [{ ref: "RA1", body: "b" }];
+	const rev2 = (await localMonitor.snapshot()).rev;
+	expect(rev2).not.toBe(rev1);
+
+	const { A, B } = pair();
+	// Extend B's fake handler to record DELETE /send/:id and POST /api/mail/compose alongside existing routes
+	const bExtra: Array<{ method: string; path: string; body?: unknown }> = [];
+	const origB = gateway;
+	expect(origB).toBeDefined();
+	const customLocal = async (r: Request): Promise<Response> => {
+		const url = new URL(r.url);
+		const text = r.method === "GET" || r.method === "DELETE" ? undefined : await r.text();
+		bExtra.push({ method: r.method, path: url.pathname, ...(text ? { body: JSON.parse(text) } : {}) });
+		if (r.method === "PUT" && url.pathname.startsWith("/api/comments/sources/")) return Response.json({ ok: true });
+		if (r.method === "POST" && url.pathname === "/api/mail/compose") return Response.json({ ok: true });
+		if (r.method === "DELETE" && url.pathname.startsWith("/api/kakao/chat/")) return Response.json({ ok: true });
+		return Response.json({});
+	};
+	nodes.clear();
+	const peerBUrl = "https://b2.example.test";
+	const monA = createPeerMonitor({
+		name: () => "노트북",
+		local: async () => Response.json({}),
+		computers: async () => [{ name: "노트북", url: URL_A, self: true }, { name: "맥미니", url: peerBUrl, self: false }],
+		fetch: netFetch,
+		token: () => TOKEN,
+	});
+	const monB = createPeerMonitor({
+		name: () => "맥미니",
+		local: customLocal,
+		computers: async () => [{ name: "맥미니", url: peerBUrl, self: true }, { name: "노트북", url: URL_A, self: false }],
+		fetch: netFetch,
+		token: () => TOKEN,
+	});
+	const wrap = (mon: PeerMonitor, fn: (r: Request) => Promise<Response>, name: string): Gateway => ({
+		name, mon, events: [], uploads: new Map(), notes: [], sends: [], logs: [], down: false, hang: false, statuses: [], seen: [],
+		handle: async r => (checkPeer(r, TOKEN) === "denied" ? new Response("forbidden", { status: 403 }) : ((await mon.route(r, new URL(r.url))) ?? fn(r))),
+	});
+	nodes.set(URL_A, wrap(monA, async () => Response.json({}), "노트북"));
+	nodes.set(peerBUrl, wrap(monB, customLocal, "맥미니"));
+	const gA = nodes.get(URL_A)!;
+	const fwd = (action: string, args: object) =>
+		gA.handle(new Request(`${URL_A}/api/peer/proxy?pc=${encodeURIComponent(peerBUrl)}&p=${encodeURIComponent("/api/peer/act")}`, { method: "POST", body: JSON.stringify({ action, args }) }));
+
+	expect((await fwd("kakao", { op: "send-delete", chatId: "100", sendId: "s-1" })).status).toBe(200);
+	expect((await fwd("kakao", { op: "draft", chatId: "100", intent: "감사 인사", known: true })).status).toBe(200);
+	expect((await fwd("comments", { op: "source", key: "yt", watch: ["*"], autoDraft: true, autoMail: true, mailApp: "mail-a", template: { reply: "hi" } })).status).toBe(200);
+	expect((await fwd("mail-compose", { app: "mail", to: "kim@example.com", subject: "안내", body: "본문", from: "spoofed", agent: true, ignored: 1 })).status).toBe(200);
+	expect(bExtra).toEqual([
+		{ method: "DELETE", path: "/api/kakao/chat/100/send/s-1" },
+		{ method: "POST", path: "/api/kakao/chat/100/draft", body: { intent: "감사 인사", known: true } },
+		{ method: "PUT", path: "/api/comments/sources/yt", body: { watch: ["*"], autoDraft: true, autoMail: true, mailApp: "mail-a", template: { reply: "hi" } } },
+		{ method: "POST", path: "/api/mail/compose", body: { app: "mail", to: "kim@example.com", subject: "안내", body: "본문" } },
+	]);
+	void A;
+	void B;
+});

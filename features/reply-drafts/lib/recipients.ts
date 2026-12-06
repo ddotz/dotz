@@ -1,7 +1,7 @@
 // Who a mail reply draft goes to: 답장 (the sender alone) or 전체 답장 (the sender plus the original mail's 받는 사람 and 참조, minus the
 // owner's own addresses). Pure: the caller hands in the original's headers and the owner's addresses (hub/mail-state.ts ownAddresses,
 // which knows the config aliases and each source's account), so nothing here reads a config or a mail store.
-import { addressesOf, selfKeys, untag, usableReplyTo } from "../../../hub/reply-draft.ts";
+import { addressesOf, gmailKey, selfKeys, untag, usableReplyTo } from "../../../hub/reply-draft.ts";
 
 export type ReplyMode = "reply" | "all";
 export type Recipients = { to: string[]; cc: string[] };
@@ -19,7 +19,7 @@ export function uniqAddresses(list: readonly string[]): string[] {
 		const text = raw.trim();
 		if (!text) continue;
 		const address = addressesOf(text)[0];
-		const k = address ?? key(text);
+		const k = address ? gmailKey(address) : key(text);
 		if (seen.has(k)) continue;
 		seen.add(k);
 		out.push(address ?? text);
@@ -46,7 +46,8 @@ export function replyRecipients(m: { sender: string; replyTo?: string; to?: stri
 	const reply: Recipients = { to: recipientList(usableReplyTo(m.replyTo, m.self) ?? m.sender), cc: [] };
 	const to = uniqAddresses([...reply.to, ...addressesOf(m.to)]);
 	const cc = uniqAddresses(addressesOf(m.cc));
-	const all: Recipients = { to: to.filter(a => !own.has(untag(a))), cc: cc.filter(a => !own.has(untag(a)) && !to.includes(a)) };
+	const toKeys = new Set(to.map(gmailKey));
+	const all: Recipients = { to: to.filter(a => !own.has(untag(a))), cc: cc.filter(a => !own.has(untag(a)) && !toKeys.has(gmailKey(a))) };
 	return { reply, all };
 }
 
@@ -59,10 +60,17 @@ export type ParsedRecipients = { ok: true; list: string[] } | { ok: false; error
 export function parseRecipients(value: unknown, own: readonly string[] = []): ParsedRecipients {
 	const raw = (Array.isArray(value) ? value : []).filter((v): v is string => typeof v === "string");
 	const list: string[] = [];
+	const seen = new Set<string>();
 	for (const entry of raw) {
 		const found = addressesOf(entry);
 		if (!found.length) return { ok: false, error: `'${entry.trim() || "(빈 값)"}'은(는) 메일 주소가 아니에요` };
-		for (const a of found) if (!list.includes(a)) list.push(a);
+		for (const a of found) {
+			const k = gmailKey(a);
+			if (!seen.has(k)) {
+				seen.add(k);
+				list.push(a);
+			}
+		}
 	}
 	const mine = selfKeys(own);
 	const self = list.find(a => mine.has(untag(a)));

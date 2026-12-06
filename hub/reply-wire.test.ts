@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { approvalHash } from "./approval-send.ts";
 import { isSealed, readSealKey } from "./approval-seal.ts";
-import { onBroadcast, onEmit, type HubEvent } from "./events.ts";
+import { broadcast, onBroadcast, onEmit, type HubEvent } from "./events.ts";
 import { draftAttachRoute } from "./draft-attach.ts";
 import { draftRecipientsRoute } from "./draft-recipients.ts";
 import { cfg, paths } from "./config.ts";
@@ -15,10 +15,12 @@ import { answerDecision, listNotices, markCardShown, markDraftPosted, stampDraft
 import { out } from "./outbound.ts";
 import { mailByKey, recordMail } from "./mail.ts";
 import { replyRoute } from "./reply-route.ts";
-import { replies, sender } from "./reply-wire.ts";
+import { commentId } from "./comments/contract.ts";
+import { commentsDir, createStore } from "./comments/store.ts";
+import { notifyAnsweredDraft, notifyClosedMailDrafts, replies, sender } from "./reply-wire.ts";
 import { discordGatewayAnswer, webAnswer } from "./approval-wire.ts";
 import { routeNotices } from "./routes-notices.ts";
-import { addDraft, getDraft, newId, patchDraft, setStatus } from "../features/reply-drafts/lib/store.ts";
+import { addDraft, answerDraftById, answerDrafts, getDraft, newId, patchDraft, setStatus } from "../features/reply-drafts/lib/store.ts";
 import { restoreDraft } from "../features/reply-drafts/lib/flow.ts";
 import { mailHash } from "../features/reply-drafts/lib/view.ts";
 
@@ -254,4 +256,62 @@ test("D8: a staged file swapped for one of the same name with other bytes is ano
 	expect(new Set([first, bigger, sameSize]).size).toBe(3);
 	expect(await hashOf()).toBe(sameSize);
 	rmSync(join(process.env.DOTZ_DIR!, "draft-files", id), { recursive: true, force: true });
+});
+
+test("transitioning a mail draft to answered emits live reply SSE via mail_unreplied and notifyAnsweredDraft", async () => {
+	const id = newId(), key = `wt-live-${id.toLowerCase()}`;
+	mailDraft(id, key);
+	const seen: { ref: string; state?: string; how?: string }[] = [];
+	const got = new Promise<void>(r => onBroadcast(e => {
+		if (e.kind === "reply" && e.ref === id && (e.item as { draft?: { state?: string } } | undefined)?.draft?.state === "closed") {
+			const it = e.item as { draft: { state: string }; send?: { how?: string } };
+			seen.push({ ref: String(e.ref), state: it.draft.state, how: it.send?.how });
+			r();
+		}
+	}));
+	answerDrafts(key, { how: "external" });
+	broadcast({ kind: "mail_unreplied", target: `mail:${key}` });
+	await got;
+	expect(seen).toEqual([{ ref: id, state: "closed", how: "external" }]);
+
+	const id2 = newId();
+	mailDraft(id2, `wt-fup-${id2.toLowerCase()}`);
+	const got2 = new Promise<void>(r => onBroadcast(e => {
+		if (e.kind === "reply" && e.ref === id2 && (e.item as { draft?: { state?: string } } | undefined)?.draft?.state === "closed") r();
+	}));
+	notifyAnsweredDraft(id2);
+	await got2;
+	expect(getDraft(id2)?.status).toBe("answered");
+
+	// Calling notifyClosedMailDrafts again for an unchanged closedAt is deduplicated cleanly
+	let dupCount = 0, listenDup = true;
+	onBroadcast(e => void (listenDup && e.kind === "reply" && e.ref === id && dupCount++));
+	notifyClosedMailDrafts([id]);
+	await Promise.resolve();
+	listenDup = false;
+	expect(dupCount).toBe(0);
+});
+
+test("closing a compose mail riding on a comment draft emits live reply update for the linked comment without closing the comment", async () => {
+	const store = createStore(commentsDir(dirname(paths.inbox)));
+	store.saveConfig({ enabled: true, sources: { youtube: { key: "youtube", kind: "youtube", label: "유튜브 댓글", watch: [], autoDraft: false } } });
+	const mailId = newId(), code = "DRIDEEXT1";
+	addDraft({ id: mailId, kind: "mail", app: "mail", source: "zele", account: "me@example.net", mailId, ref: `compose-${mailId.toLowerCase()}`, compose: true, to: "fan@example.com", subject: "선물 안내", body: "보내드릴게요", status: "pending", created: new Date(Date.now() - 60_000).toISOString(), changes: [], questions: [], item: { kind: "mail", from: "fan@example.com", text: "자료 요청" } as never });
+	const cid = commentId("youtube", "ride-ext-1");
+	store.addComments([{ id: cid, source: "youtube", native: "ride-ext-1", thread: "p1", author: "팬", text: "자료 요청합니다", postTitle: "영상", at: 1_000, mine: false, collector: "t" }]);
+	store.putDraft({ code, commentId: cid, source: "youtube", thread: "p1", text: "메일로 보내드릴게요", status: "pending", created: 2_000, changes: [], clean: true, notes: [], mail: mailId, mailAt: 2_000 });
+
+	let seenCommentItem: { draft?: { state?: string; mail?: unknown } } | undefined;
+	const got = new Promise<void>(r => onBroadcast(e => {
+		if (e.kind === "reply" && e.ref === code && e.item) {
+			seenCommentItem = e.item as typeof seenCommentItem;
+			r();
+		}
+	}));
+	answerDraftById(mailId, { at: new Date(Date.now()).toISOString(), how: "external" });
+	notifyClosedMailDrafts([mailId]);
+	await got;
+	expect(seenCommentItem?.draft?.state).toBe("pending");
+	expect(seenCommentItem?.draft?.mail).toBeUndefined();
+	expect(store.drafts().find(d => d.code === code)?.status).toBe("pending");
 });

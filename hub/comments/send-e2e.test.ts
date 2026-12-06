@@ -164,7 +164,7 @@ describe("comment reply + mail: 1) 보내기 -> reply posted -> mail sent with t
 		expect(w.mailSends()).toEqual([]);
 	});
 
-	test("a failed mail is told with its draft id; the reply stays posted and the mail goes out after its own card is approved", async () => {
+	test("a failed mail stays exclusively owned by the posted comment card: standalone ask is refused and --only mail sends the mail alone", async () => {
 		const w = world({ zeleFails: true });
 		const { d, mailId } = await card(w);
 		await w.pick(d.code);
@@ -175,11 +175,10 @@ describe("comment reply + mail: 1) 보내기 -> reply posted -> mail sent with t
 		expect(getDraft(mailId)!.status).toBe("pending");
 		w.recover();
 		const hub = { post: async () => ({ status: 200 }) };
-		const ask = await runMailCli(["ask", "--draft", mailId], "", { hub });
-		expect(parseDraftApproval(ask.lines[0]!)).toMatchObject({ ref: mailId, attachments: [{ name: "캐논.pdf" }] });
-		appendSealed(w.inbox, { ts: new Date(Date.now() + 5000).toISOString(), kind: "message", source: "web", text: "1) 보내기", picks: [{ q: `이 메일 보낼까요? (${mailId})`, n: 1, label: "보내기", hash: mailHash(getDraft(mailId)!) }] });
-		const run: Runner = async argv => (w.zele.push(argv), { code: 0, stdout: "", stderr: "" });
-		expect((await runMailCli(["send", "--draft", mailId], "", { run, hub })).code).toBe(0);
+		expect((await runMailCli(["ask", "--draft", mailId], "", { hub })).code).toBe(2);
+		const view = (await commentAdapter(w.engine).get(d.code))!;
+		appendSealed(w.inbox, { ts: new Date(Date.now() + 5000).toISOString(), kind: "message", source: "web", text: "5) 메일만 보내기", picks: [{ q: `이 답글을 올리고 메일도 보낼까요? (${d.code})`, n: 5, label: "메일만 보내기", hash: approvalHash(view) }] });
+		expect((await runComments(["send", d.code, "--only", "mail", "--retry"], w.engine, w.inbox)).code).toBe(0);
 		expect(w.posted).toHaveLength(1);
 		expect(w.mailSends()).toHaveLength(2);
 		expect(getDraft(mailId)!.status).toBe("sent");

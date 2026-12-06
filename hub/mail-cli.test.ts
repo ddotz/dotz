@@ -93,3 +93,10 @@ test("the install's narrow rule reads a request typed decomposed (NFD) like the 
 	expect(await names("Orbit 샀어요".normalize("NFD"))).toEqual(["오빗Orbit_내부용.mp3"]);
 	rmSync(songs, { recursive: true, force: true });
 });
+
+test("composeMail populates item.self from configured app account so recipient_self is enforced", async () => {
+	writeFileSync(join(dir, "custom", "apps.json"), JSON.stringify({ mail: { app: "mail", filter: { account: "owner@example.net" } } }));
+	const made = await composeMail({ app: "mail", to: ["kim@example.com"], subject: "안내", body: "안녕하세요.", notify: false });
+	expect(made.ok).toBe(true);
+	if (made.ok) expect(made.rec.item.self).toContain("owner@example.net");
+});

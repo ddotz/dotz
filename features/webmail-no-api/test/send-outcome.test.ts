@@ -42,9 +42,10 @@ test("refusals before the POST are surely not sent", async () => {
 	expect(`${noSend.code} ${noSend.reason?.sent} ${noSend.reason?.code}`).toBe("1 no manual_only");
 });
 
-test("the site's answer decides: 401/403 login, other 4xx rejected, 5xx may have gone out", async () => {
+test("the site's answer decides: 401/403 login, 429 rate_limited, other 4xx rejected, 5xx may have gone out", async () => {
 	expect(await where(async () => new Response("", { status: 401 }))).toBe("4 no login_expired");
 	expect(await where(async () => new Response("", { status: 403 }))).toBe("4 no login_expired");
+	expect(await where(async () => new Response("", { status: 429 }))).toBe("1 no rate_limited");
 	expect(await where(async () => new Response("", { status: 422 }))).toBe("1 no rejected");
 	expect(await where(async () => new Response("", { status: 502 }))).toBe("3 maybe server_error");
 });

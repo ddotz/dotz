@@ -257,7 +257,7 @@ const listed = (mine: readonly NoticeLike[], cap: number): string[] => {
 // The enabled entries with their notices (newest first as given, open decisions always, finished ones at most `cap`) and the unread count, counted by item (owner 2026-10-28: one mail
 // showed 2 because its unread notice and its unread conversation were both counted): each conversation under the entry's `conv` prefixes with
 // unread messages is one (`convUnread`: target -> unread messages, however many), and an unread notice counts only when it lives outside those. `suggests` = the mails' reply states, `now` = the clock.
-export function integrationItems(ctx: IntegrationContext, notices: readonly NoticeLike[], convUnread: Readonly<Record<string, number>> = {}, cap = 100, entries: readonly IntegrationEntry[] = ctx.entries ?? INTEGRATIONS, suggests: readonly SuggestLike[] = [], now = Date.now(), comments: Readonly<Record<string, { drafts: number; unread: number; unreplied?: number }>> = {}, waits: ReplyWaits = { targets: [], apps: {} }): IntegrationItem[] {
+export function integrationItems(ctx: IntegrationContext, notices: readonly NoticeLike[], convUnread: Readonly<Record<string, number>> = {}, cap = 100, entries: readonly IntegrationEntry[] = ctx.entries ?? INTEGRATIONS, suggests: readonly SuggestLike[] = [], now = Date.now(), comments: Readonly<Record<string, { drafts: number; unread: number; unreplied?: number }>> = {}, waits: ReplyWaits = { targets: [], apps: {} }, sentTodayByApp: Readonly<Record<string, number>> = {}): IntegrationItem[] {
 	const today = new Date(now).toDateString();
 	return entries.filter(e => !ctx.off.has(e.key) && (integrationOn(e, ctx) || hasConvs(e, notices, convUnread))).map(e => {
 		const mine = notices.filter(n => !n.dismissed && belongsTo(e, n, ctx.own?.get(e.key)));
@@ -274,7 +274,8 @@ export function integrationItems(ctx: IntegrationContext, notices: readonly Noti
 			const to = n.decision!.to ?? "", k = to.startsWith("mail:") ? to : `#${n.id}`, cur = newestDraft.get(k);
 			if (!cur || atOf(n) > atOf(cur)) newestDraft.set(k, n);
 		}
-		const sentToday = suggests.filter(s => s.state === "sent" && inConv(e, s.target) && s.at && new Date(s.at).toDateString() === today).length;
+		const suggestSentToday = suggests.filter(s => s.state === "sent" && inConv(e, s.target) && s.at && new Date(s.at).toDateString() === today).length;
+		const sentToday = Math.max(suggestSentToday, sentTodayByApp[e.key] ?? 0);
 		const cm = comments[e.key] ?? { drafts: 0, unread: 0 };
 		const unreplied = waits.targets.filter(t => inConv(e, t)).length + (waits.apps[e.key] ?? 0) + (cm.unreplied ?? 0);
 		const needs = { drafts: newestDraft.size + cm.drafts, unread: mine.filter(n => !n.read && !waitsDraft(n) && ownItem(n)).length + fromConvs + cm.unread, sentToday, unreplied };

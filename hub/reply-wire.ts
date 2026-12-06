@@ -10,12 +10,18 @@ import { broadcast, emit, onBroadcast } from "./events.ts";
 import { approvals, cardMoved, newMid, out, showSendOnCard } from "./outbound.ts";
 import { allNotices, draftCardsOf, markDraftSend, onDecision, openDraftCards, redrawDraftCards, repostDraftCard, setCardFingerprint, setStoredDraft, settleOpenDecision, stampDraftCard } from "./notices.ts";
 import { newestDraftCard, setSendOwed, settleSoon } from "./notices-drafts.ts";
-import { commentDraftsOnMail, commentKeptMails, commentMailCarded, commentMarkMails, commentPostedOf, commentProveSends, commentReply, commentSendOutcome, commentSettleSending, commentSettleStale, onCommentAnsweredMail, onCommentMailOwed } from "./comments/gateway.ts";
+import { commentClaimFile, commentDraftsOnMail, commentKeptMails, commentMailCarded, commentMailIdOf, commentMarkMails, commentPostedOf, commentProveSends, commentReply, commentSendOutcome, commentSettleSending, commentSettleStale, onCommentAnsweredMail, onCommentMailOwed } from "./comments/gateway.ts";
+import { zeleMailSearch } from "./comments/mail-match.ts";
 import { kakaoReply } from "./kakao/gateway.ts";
 import { linkedComment } from "./comments/linked.ts";
 import { isCommentPlace } from "./comments/reply-adapter.ts";
-import { claimFile, getDraft, listDrafts, mailAdapter, mailLane, replyLearning, unlessUnreadable } from "./reply-mail.ts";
-import { mailByKey, mailTarget, setMailNoReply } from "./mail.ts";
+import { claimFile, draftViews, type DraftRec, getDraft, listDrafts, mailAdapter, mailLane, proveZeleDetail, proveZeleMail, readWebmailSentPage1, replyLearning, setStatus, unlessUnreadable, webmailSite } from "./reply-mail.ts";
+import { parseThread, zeleAccounts, zeleRead, zeleState } from "./zele.ts";
+import { mailByKey, mailTarget, setMailNoReply, setMailReply } from "./mail.ts";
+import { addressKey, ownAddresses, subjectKey } from "./mail-state.ts";
+import { answerIn, type OpenReconcileDraft } from "./mail-reconcile.ts";
+import { addressesOf } from "./reply-draft.ts";
+import { mailKeyOfRef } from "./draft-handled.ts";
 import { claimHolder } from "./draft-claim.ts";
 import { approvalHash, createApprovalSender, MAY_HAVE_GONE_OUT, refOfQuestion, runCli, type SendAction, type SendJob, type SendLook, type SendResult, type SendTarget } from "./approval-send.ts";
 import { readDrafts } from "./kakao/send.ts";
@@ -24,10 +30,68 @@ import { reasonOf } from "./reply-reasons.ts";
 import { DRAFT_UNDO, draftActionOf, SEND_GATE } from "./draft-approval.ts";
 import { askText, withRecipient } from "./draft-attach.ts";
 import { setAskLearned } from "./askbuttons.ts";
+import { setDraftExternal } from "./notices-drafts.ts";
 import { createReplyActions, sendOf, setReplies } from "./reply-actions.ts";
 import type { ReplyAdapter } from "./reply-types.ts";
 
-const mail = mailAdapter(undefined, mailByKey, setMailNoReply);
+const parseSentTimeMs = (raw: string): number | undefined => {
+	const t = raw.trim();
+	if (!t) return undefined;
+	const ms = /^\d{10}$/.test(t) ? Number(t) * 1000 : /^\d{13}$/.test(t) ? Number(t) : Date.parse(t);
+	return Number.isFinite(ms) ? ms : undefined;
+};
+/** Verifies whether an open or unsure mail draft was already sent externally (zele thread, zele in:sent, or webmail page-1 sentList). */
+export async function proveMailExternal(
+	rec: Pick<DraftRec, "id" | "ref" | "source" | "compose" | "mailId" | "to" | "cc" | "subject" | "created" | "account">,
+	webmailCache?: Map<string, Promise<{ id: string; to?: string; subject: string; time: string }[]>>,
+): Promise<{ state: "sent"; at?: number } | { state: "unknown" }> {
+	const orig = !rec.compose ? mailByKey(rec.ref) : undefined;
+	const to = rec.to?.trim() ? rec.to : orig?.from ?? "";
+	const subject = rec.subject ?? orig?.subject;
+	if (rec.source === "zele") {
+		if (zeleState() !== "on") return { state: "unknown" };
+		if (!rec.compose) {
+			try {
+				const known = await zeleAccounts();
+				const account = rec.account?.trim() || orig?.account?.trim() || (known.length === 1 ? known[0] : undefined);
+				if (account) {
+					const own = ownAddresses(known);
+					const baseAt = orig?.at ?? rec.created;
+					const ansAt = own.size ? answerIn(parseThread(await zeleRead(rec.mailId, account)), own, baseAt) : undefined;
+					if (ansAt !== undefined) return { state: "sent", at: ansAt ? Date.parse(ansAt) : Date.now() };
+				}
+			} catch {
+				// Fall through to `in:sent` search when direct thread read fails.
+			}
+		}
+		return proveZeleDetail({ ...rec, to, subject }, (q, account) => zeleMailSearch(zeleAccounts).search(q, account));
+	}
+	const site = webmailSite(rec.source);
+	if (!site) return { state: "unknown" };
+	const createdMs = Date.parse(rec.created);
+	if (!Number.isFinite(createdMs)) return { state: "unknown" };
+	const cutoff = Math.floor(createdMs / 1000) * 1000;
+	const rcpts = new Set([...addressesOf(to), ...(rec.cc ?? []).flatMap(addressesOf)].map(addressKey).filter(Boolean));
+	const subKey = subjectKey(subject ?? "");
+	const wantSubj = subKey && subKey !== "(제목 없음)" ? subKey : "";
+	const load = () => readWebmailSentPage1(site).catch(e => (log(`webmail ${site} sent check failed: ${(e as Error).message}`), [] as { id: string; to?: string; subject: string; time: string }[]));
+	const items = await (webmailCache ? (webmailCache.get(site) ?? webmailCache.set(site, load()).get(site)!) : load());
+	for (const m of items) {
+		const ts = parseSentTimeMs(m.time);
+		if (ts === undefined || ts < cutoff) continue;
+		const mAddrs = m.to ? addressesOf(m.to).map(addressKey).filter(Boolean) : [];
+		if (m.to?.trim() && !mAddrs.some(a => rcpts.has(a))) continue;
+		if ((wantSubj && subjectKey(m.subject) === wantSubj) || (!rec.compose && !wantSubj && mAddrs.some(a => rcpts.has(a)))) {
+			return { state: "sent", at: ts };
+		}
+	}
+	return { state: "unknown" };
+}
+const proveSentExternal = (rec: DraftRec) => proveMailExternal(rec);
+const mail = mailAdapter(undefined, mailByKey, setMailNoReply, proveSentExternal, (rec, atIso) => {
+	if (!rec.compose && setMailReply(rec.ref, "sent", atIso)) broadcast({ kind: "mail_unreplied", target: mailTarget(rec.ref) });
+	notifyClosedMailDrafts([rec.id]);
+});
 const adapters: ReplyAdapter[] = [mail, commentReply, kakaoReply];
 /** The adapter whose store holds `ref`. */
 const adapterOf = (ref: string): ReplyAdapter | undefined => adapters.find(a => a.target(ref));
@@ -114,7 +178,7 @@ export const reportSend = (r: SendResult): void => {
 	if (r.state === "failed" || r.state === "unsure") void replies.view(r.ref).then(item => item && broadcast({ ts: now(), kind: "reply", ref: r.ref, item }), e => log(`reply ${r.ref}: item after its send not read: ${(e as Error).message}`));
 	if (kakaoReply.target(r.ref)) broadcast({ kind: "kakao_draft", chatId: "" });
 	if (r.state === "sent" || r.state === "failed" || r.state === "unsure") commentMarkMails([r.ref]);
-	if (r.state === "sent" || r.state === "unsure" || (r.state === "failed" && !r.safeToAuto)) cardOwedMail(r);
+	if (r.state === "sent") cardOwedMail(r);
 	// A send that went out but whose command failed its cleanup (hub/approval-send.ts SENT_CLEANUP_TEXT): said once, as a note on the card's conversation.
 	if (r.state === "sent" && r.text) void out(noteTarget(r.conv, r.ref), `[wait] ${r.title.replace(/\s*\([^()]*\)\s*$/, "")} (${r.ref})\n${r.text}`, undefined, { source: "gateway", nk: "send-check" }).catch(e => log(`send cleanup note for ${r.ref} failed: ${e}`));
 	// A KakaoTalk draft goes out in this process (no CLI posts /api/followup for it): the app's 이어서 할 일 is woken here, once per draft.
@@ -173,11 +237,15 @@ export const sender = createApprovalSender({
 	fingerprint: fingerprintOf,
 	run: runCli,
 	runJob: j => (j.kind === "kakao" ? kakaoReply.run?.(j) : undefined),
-	learn: j => adapterOf(j.ref)?.learnSent?.(j.ref, j.action === "send-main" ? "reply" : j.action === "send-mail" ? "mail" : undefined),
-	// Everything after a mail draft went out (hub/after-sent.ts), also when the send ended unsure and was found sent later.
+	learn: j => adapterOf(j.ref)?.learnSent?.(j.ref, j.action === "send-main" || j.action === "send-main-as-is" ? "reply" : j.action === "send-mail" ? "mail" : undefined),
+	// Everything after a mail draft went out (hub/after-sent.ts), also when the send ended unsure and was found sent later, or when it rode on a comment card.
 	sent: j => {
 		const d = getDraft(j.ref);
-		if (d?.kind === "mail") void afterSent(d);
+		if (d?.kind === "mail") return void afterSent(d);
+		if (j.action === "send-main" || j.action === "send-main-as-is") return;
+		const mailId = commentMailIdOf(j.ref);
+		const mailRec = mailId ? getDraft(mailId) : undefined;
+		if (mailRec?.kind === "mail" && mailRec.status === "sent") void afterSent(mailRec);
 	},
 	repair: async (j, code) => (await adapterOf(j.ref)?.repair?.(j.ref, code)) ?? "failed",
 	prove: async j => (await adapterOf(j.ref)?.prove?.(j.ref)) ?? "unknown",
@@ -244,6 +312,12 @@ export const replies = createReplyActions({
 });
 setReplies(replies);
 setAskLearned(replyLearning().shown);
+setDraftExternal((d, ref) => {
+	const key = ref.startsWith("mail:") ? mailKeyOfRef(ref, d.to) : undefined;
+	if (!key) return false;
+	const m = mailByKey(key);
+	return m?.reply === "replied" && !draftViews().some(x => x.ref === key && x.status === "sent");
+});
 // A draft's card just opened: every surface gets the reply as that card shows it (the web swaps its inline placeholder for the real card at once).
 onDecision(n => {
 	const ref = n.decision?.draft?.ref;
@@ -251,7 +325,42 @@ onDecision(n => {
 	if (ref) void replies.view(ref).then(item => item && broadcast({ ts: now(), kind: "reply", ref, item: { ...item, conv: n.decision!.to, notice: n.id } }), e => log(`reply ${ref}: carded item not read: ${(e as Error).message}`));
 });
 const showReplyItem = (ref: string, why: string): void =>
-	void replies.view(ref).then(item => item && broadcast({ ts: now(), kind: "reply", ref, item }), e => log(`reply ${ref}: item after ${why} not read: ${(e as Error).message}`));
+	void replies.view(ref).then(item => broadcast({ ts: now(), kind: "reply", ref, ...(item ? { item } : {}) }), e => log(`reply ${ref}: item after ${why} not read: ${(e as Error).message}`));
+const announcedClosed = new Set<string>();
+function refreshLinkedComment(mailId: string): void {
+	const code = linkedComment(mailId);
+	if (!code) return;
+	showReplyItem(code, "its riding mail closed externally");
+	void commentReply.ask(code).then(async text => {
+		const view = await replies.view(code);
+		if (text && view) redrawDraftCards(code, text, view.draft.hash);
+	}, e => log(`comment ${code}: redraw after riding mail failed: ${(e as Error).message}`));
+	void settleOwedSends();
+}
+/** Emits live `reply` SSE updates and settles open approval notices for mail drafts that transitioned to `answered`. */
+export function notifyClosedMailDrafts(ids: readonly string[]): void {
+	if (!ids.length) return;
+	settleSoon();
+	if (announcedClosed.size > 500) announcedClosed.clear();
+	for (const id of ids) {
+		const d = unlessUnreadable(() => getDraft(id), undefined, line => log(`reply ${id}: draft not read after closing: ${line}`));
+		const mark = `${id}:${d?.closedAt ?? d?.status ?? "answered"}`;
+		if (announcedClosed.has(mark)) continue;
+		announcedClosed.add(mark);
+		showReplyItem(id, "its draft closed as answered");
+		if (d?.compose) refreshLinkedComment(id);
+	}
+}
+/** Marks a draft `answered` (e.g. unanswered follow-up closed by recipient reply) and emits its live `reply` SSE + notice settle. */
+export function notifyAnsweredDraft(id: string): void {
+	setStatus(id, "answered");
+	notifyClosedMailDrafts([id]);
+}
+/** Checks an open compose/webmail draft against external sent history (shared across 60s open-draft reconcile). */
+export const checkOpenDraftExternal = async (d: OpenReconcileDraft): Promise<{ at?: string } | undefined> => {
+	const r = await proveMailExternal(d);
+	return r.state === "sent" ? { ...(r.at !== undefined ? { at: new Date(r.at).toISOString() } : {}) } : undefined;
+};
 onCommentAnsweredMail(key => {
 	broadcast({ kind: "mail_unreplied", target: mailTarget(key) });
 	const drafts = unlessUnreadable(listDrafts, [], line => log(`mail ${key}: reply drafts not read for 댓글로 이미 답했어요: ${line}`));
@@ -259,7 +368,10 @@ onCommentAnsweredMail(key => {
 });
 onBroadcast(e => {
 	if (e.kind !== "mail_unreplied" || typeof e.target !== "string" || !e.target.startsWith("mail:")) return;
-	for (const code of commentDraftsOnMail(e.target.slice("mail:".length))) showReplyItem(code, "its writer's mail changed");
+	const key = e.target.slice("mail:".length);
+	for (const code of commentDraftsOnMail(key)) showReplyItem(code, "its writer's mail changed");
+	const drafts = unlessUnreadable(draftViews, [], line => log(`mail ${key}: drafts not read after mail_unreplied: ${line}`));
+	notifyClosedMailDrafts(drafts.filter(d => d.kind === "mail" && d.ref === key && d.status === "answered").map(d => d.id));
 });
 
 let sendsBooted = false, boots = 0;
@@ -299,7 +411,7 @@ export function settleSends(): void {
 		});
 		return;
 	}
-	if (commentSettleStale(draft => claimHolder(claimFile(draft)) === "live")) proveSends();
+	if (commentSettleStale(draft => claimHolder(commentClaimFile(draft)) === "live")) proveSends();
 	sender.recheck();
 	settleUnsureCards();
 	void settleOwedSends();

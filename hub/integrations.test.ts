@@ -235,6 +235,39 @@ describe("needs: what waits on the owner per app", () => {
 		]);
 		expect(m.needs.sentToday).toBe(1);
 	});
+	test("sentTodayByApp combines with suggests via max without double-counting and supplies comment apps", () => {
+		const ytCtx = integrationContext(install(["webmail-no-api"], { youtube: { channel_id: "c" } }), []);
+		const items = integrationItems(
+			ytCtx,
+			[],
+			{ "mail:a": 0 },
+			100,
+			undefined,
+			[{ target: "mail:a", state: "sent", at: "2026-10-23T09:00:00+09:00" }],
+			now,
+			{},
+			{ targets: [], apps: {} },
+			{ mail: 3, youtube: 2 },
+		);
+		expect(items.find(i => i.key === "mail")!.needs.sentToday).toBe(3);
+		expect(items.find(i => i.key === "youtube")!.needs.sentToday).toBe(2);
+		const higherSuggest = integrationItems(
+			ytCtx,
+			[],
+			{ "mail:a": 0 },
+			100,
+			undefined,
+			[
+				{ target: "mail:a", state: "sent", at: "2026-10-23T09:00:00+09:00" },
+				{ target: "mail:b", state: "sent", at: "2026-10-23T10:00:00+09:00" },
+			],
+			now,
+			{},
+			{ targets: [], apps: {} },
+			{ mail: 1 },
+		);
+		expect(higherSuggest.find(i => i.key === "mail")!.needs.sentToday).toBe(2);
+	});
 });
 
 describe("appKeyOf: which notices are an app's, from data", () => {

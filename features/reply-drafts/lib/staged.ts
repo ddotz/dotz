@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { dataDir } from "./settings.ts";
 import { getDraft, listDrafts, patchDraft } from "./store.ts";
+export { unclaimAfter } from "./store.ts";
 
 export const STAGED_MAX = 10;
 /** The most a mail's attachments weigh together, the one size limit every way a file reaches a draft passes (slot). */
@@ -271,11 +272,19 @@ export function addStagedBytes(ref: string, name: string, bytes: Uint8Array, roo
 
 // Removes file n and closes the gap, so the n-th `> 첨부:` line and GET /api/drafts/<ref>/files/<n> keep meaning the same file.
 export function removeStagedFile(ref: string, index: number, root: string = stagedRoot()): boolean {
+	if (!REF.test(ref)) return false;
 	const dir = dirOf(ref, root);
-	const count = stagedFiles(ref, root).length;
-	if (!Number.isInteger(index) || index < 0 || index >= count) return false;
-	rmSync(join(dir, String(index)), { recursive: true, force: true });
-	for (let n = index + 1; n < count; n++) renameSync(join(dir, String(n)), join(dir, String(n - 1)));
+	if (!existsSync(dir)) return false;
+	const slots = readdirSync(dir)
+		.filter(n => /^\d{1,2}$/.test(n))
+		.sort((a, b) => Number(a) - Number(b));
+	const active = slots.filter(n => readdirSync(join(dir, n)).length > 0);
+	if (!Number.isInteger(index) || index < 0 || index >= active.length) return false;
+	const target = active[index]!;
+	rmSync(join(dir, target), { recursive: true, force: true });
+	for (const s of slots) if (s !== target && !active.includes(s)) rmSync(join(dir, s), { recursive: true, force: true });
+	const rest = active.filter((_, i) => i !== index);
+	for (let i = 0; i < rest.length; i++) if (rest[i] !== String(i)) renameSync(join(dir, rest[i]!), join(dir, String(i)));
 	return true;
 }
 

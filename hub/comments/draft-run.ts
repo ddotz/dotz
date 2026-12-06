@@ -155,7 +155,7 @@ export async function editCommentBundle(
 	if (ctx.posting(d.commentId)) return { ok: false, reason: POSTING_REASON, code: "already_sending", status: 409 };
 	const replyEdit = bundle.edits?.find(e => !e.part || e.part === "reply");
 	const mailEdit = bundle.edits?.find(e => e.part === "mail");
-	const hasMailChange = !!(mailEdit || bundle.recipients || bundle.files);
+	const hasMailChange = !!(mailEdit || bundle.recipients || bundle.files || bundle.account !== undefined);
 	if (hasMailChange && (!d.mail || !ctx.mail?.editBundle)) return { ok: false, reason: "이 초안에는 함께 보낼 메일이 없어요", code: "not_supported", status: 409 };
 	let replyBody: string | undefined;
 	if (replyEdit?.text !== undefined) {
@@ -168,6 +168,7 @@ export async function editCommentBundle(
 		const m = await ctx.mail!.editBundle!(d.mail!, {
 			...(mailEdit?.text !== undefined ? { text: mailEdit.text } : {}),
 			...(mailEdit?.subject !== undefined ? { subject: mailEdit.subject } : {}),
+			...(bundle.account !== undefined ? { account: bundle.account } : {}),
 			...(bundle.recipients ? { recipients: bundle.recipients } : {}),
 			...(bundle.files ? { files: bundle.files } : {}),
 		});
@@ -231,9 +232,9 @@ export async function followMailDecision(
 	return next;
 }
 
-export function mailJson(d: Draft, view: (d: Draft) => MailView | undefined): { mail?: { id: string; to: string; subject?: string; body: string; attachments: { name: string; size?: string }[]; notes?: string[] } } {
+export function mailJson(d: Draft, view: (d: Draft) => MailView | undefined): { mail?: { id: string; to: string; cc?: string[]; subject?: string; body: string; attachments: { name: string; size?: string }[]; notes?: string[] } } {
 	const m = view(d);
-	return m ? { mail: { id: m.id, to: m.to, ...(m.subject ? { subject: m.subject } : {}), body: m.body, attachments: m.attachments.map(f => ({ name: f.name, ...(f.size !== undefined ? { size: fileSizeText(f.size) } : {}) })), ...(m.notes?.length ? { notes: m.notes } : {}) } } : {};
+	return m ? { mail: { id: m.id, to: m.to, ...(m.cc?.length ? { cc: m.cc } : {}), ...(m.subject ? { subject: m.subject } : {}), body: m.body, attachments: m.attachments.map(f => ({ name: f.name, ...(f.size !== undefined ? { size: fileSizeText(f.size) } : {}) })), ...(m.notes?.length ? { notes: m.notes } : {}) } } : {};
 }
 
 export function mailRefusal(mail: MailLink | undefined, mailId: string): GateResult | undefined {
@@ -292,9 +293,9 @@ export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code,
 			return r.text;
 		};
 		const call = (system: string, user: string): Promise<string> => track(deps.model!, system, user);
-		const revising = Boolean(previous && change !== undefined);
-		const past = revising ? [] : mergePast(storedPairs(store, src), deps.pairs?.load(src.key) ?? []);
-		const seeds = !revising && src.pastSeed ? similarPairs(c.text, past, 3, c.thread, deps.now()) : [];
+		const revising = Boolean(previous && change !== undefined), skipPast = revising || fixed !== undefined;
+		const past = skipPast ? [] : mergePast(storedPairs(store, src), deps.pairs?.load(src.key) ?? []);
+		const seeds = !skipPast && src.pastSeed ? similarPairs(c.text, past, 3, c.thread, deps.now()) : [];
 		const matching = src.mailMatch && deps.mailMatch;
 		const wantsMailRecheck = change !== undefined && MAIL_RECHECK.test(change);
 		const reuse = Boolean(previous && (previous.mailThread?.answered === true || !matching || !wantsMailRecheck));
@@ -329,8 +330,8 @@ export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code,
 		const requestLine = requestHow.length ? [`이 요청 종류(${request!.name ?? request!.id})에 정한 것: ${requestHow.join(" ")}`] : [];
 		const item: ReplyItem = { kind: "comment", app: src.key, from: c.author, text: c.text, context: [contextOf(c), ...mailLines, ...requestLine, ...matched].join("\n"), ...(previous && change !== undefined ? { pairedMail: linkedMail ? "has" : "none" } : {}) };
 		const baseStyle = styleOf(src, c.authorId, c.thread);
-		const marked = revising || c.authorId === undefined ? past : past.map(p => (p.fromId === c.authorId ? { ...p, same: true } : p));
-		const style = revising ? baseStyle : withExamples(baseStyle, sameFirst(c.text, marked, deps.now()), [...past].sort((a, b) => b.at - a.at).map(p => p.reply), c.text);
+		const marked = skipPast || c.authorId === undefined ? past : past.map(p => (p.fromId === c.authorId ? { ...p, same: true } : p));
+		const style = skipPast ? baseStyle : withExamples(baseStyle, sameFirst(c.text, marked, deps.now()), [...past].sort((a, b) => b.at - a.at).map(p => p.reply), c.text);
 		const judgeModel = revising ? undefined : deps.judge;
 		const judge = judgeModel ? judgeAsk((system, user) => track(judgeModel, system, user)) : undefined;
 		const r = fixed !== undefined ? fixedReply(fixed, item, style) : revising ? await reviseReply(item, style, { to: `${c.author} 댓글`, body: previous!.text }, change!, call) : await generateReply(item, style, call, judge);

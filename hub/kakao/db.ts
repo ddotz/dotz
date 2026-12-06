@@ -353,14 +353,22 @@ const NAME = (t: string) => `COALESCE(NULLIF(${t}.friendNickName, ''), NULLIF(${
 const personName = (author: string, link: string) =>
 	`COALESCE((SELECT ${NAME("pl")} FROM NTUser pl WHERE pl.userId = ${author} AND pl.linkId = ${link} LIMIT 1), (SELECT ${NAME("pu")} FROM NTUser pu WHERE pu.userId = ${author} AND pu.linkId = 0 LIMIT 1))`;
 
+const linksCache = new WeakMap<KakaoDb, Promise<boolean>>();
 // Whether this database has open chat links (NTChatRoom.linkId, NTOpenLink); an older schema has neither and has no open rooms.
-async function hasLinks(db: KakaoDb): Promise<boolean> {
-	try {
-		await db.query("SELECT linkId FROM NTChatRoom LIMIT 0");
-		return true;
-	} catch {
-		return false;
-	}
+function hasLinks(db: KakaoDb): Promise<boolean> {
+	let hit = linksCache.get(db);
+	if (hit) return hit;
+	hit = (async () => {
+		try {
+			await db.query("SELECT linkId FROM NTChatRoom LIMIT 0");
+			return true;
+		} catch (e) {
+			if (!/no such column/i.test(e instanceof Error ? e.message : String(e))) linksCache.delete(db);
+			return false;
+		}
+	})();
+	linksCache.set(db, hit);
+	return hit;
 }
 
 async function openLinkNames(db: KakaoDb): Promise<Map<string, string>> {

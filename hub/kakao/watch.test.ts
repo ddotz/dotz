@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KakaoDb } from "./db.ts";
 import { addMessage, BASE_LOG, BASE_TIME, makeFixtureDb, OWNER, ROOM } from "./fixture.ts";
-import type { KakaoConfig } from "./types.ts";
+import { kakaoPaths, type KakaoConfig } from "./types.ts";
+import { readDrafts } from "./send.ts";
 import { runWatch } from "./watch.ts";
 
 let dir: string;
@@ -43,8 +44,8 @@ function setup(over: Partial<KakaoConfig> = {}) {
 		},
 		touch: () => writeFileSync(sigFile, `${readFileSync(sigFile, "utf8")}x`),
 		add: (n: number, chat: number, author: number, type = 1, sentAt = BASE_TIME + n * 10) => addMessage(w, { logId: BASE_LOG + BigInt(n), chatId: chat, authorId: author, message: BODY, type, sentAt }),
-		run: (opts: { config?: KakaoConfig | undefined; replyDraftOff?: boolean; draft?: (chatId: string) => Promise<boolean> } = {}) =>
-			runWatch({ db, config: "config" in opts ? opts.config : config, stateDir, now: () => clock, dbFiles: [sigFile], ...(opts.replyDraftOff ? { replyDraftOff: true } : {}), ...(opts.draft ? { draft: opts.draft } : {}) }),
+		run: (opts: { config?: KakaoConfig | undefined; replyDraftOff?: boolean; draft?: (chatId: string) => Promise<boolean>; paths?: ReturnType<typeof kakaoPaths>; onSettled?: (chatId: string, codes: string[]) => void | Promise<void> } = {}) =>
+			runWatch({ db, config: "config" in opts ? opts.config : config, stateDir, now: () => clock, dbFiles: [sigFile], ...(opts.replyDraftOff ? { replyDraftOff: true } : {}), ...(opts.draft ? { draft: opts.draft } : {}), ...(opts.paths ? { paths: opts.paths } : {}), ...(opts.onSettled ? { onSettled: opts.onSettled } : {}) }),
 		state: (name: string) => readFileSync(join(stateDir, name), "utf8"),
 	};
 }
@@ -303,5 +304,35 @@ describe("답장 초안 switch (hub/app-feature-flags.ts)", () => {
 		expect(await t.run({ replyDraftOff: true })).toEqual({ lines: [], code: 0 });
 		expect(t.queries).toBe(before);
 		expect((await t.run()).lines).toHaveLength(1);
+	});
+});
+
+describe("fromMe external closing in watched rooms", () => {
+	test("settles pending drafts on fromMe rows across watched rooms (including non-auto and non-text) without dropping incoming notices", async () => {
+		const paths = kakaoPaths(dir, dir);
+		mkdirSync(join(dir, "kakao"), { recursive: true });
+		const t = setup({ watch_chats: [String(ROOM.direct), String(ROOM.group)], auto_draft_chats: [String(ROOM.direct)] });
+		await t.run();
+		const created = new Date((BASE_TIME + 50) * 1000).toISOString();
+		writeFileSync(paths.drafts, JSON.stringify([
+			{ code: "KDIR1", chatId: String(ROOM.direct), roomName: "Alex", text: "답장", basisLogId: id(8), created, status: "pending" },
+			{ code: "KGRP1", chatId: String(ROOM.group), roomName: "Study", text: "직접 말", basisLogId: id(8), created, own: true, status: "pending" },
+		]));
+
+		t.add(9, ROOM.direct, OWNER, 1);
+		t.add(10, ROOM.group, OWNER, 2); // non-text image/photo in non-auto watched room
+		t.add(11, ROOM.direct, 2001, 1);
+		t.touch();
+		const settled: { chatId: string; codes: string[] }[] = [];
+		const out = await t.run({ paths, onSettled: (chatId, codes) => void settled.push({ chatId, codes }) });
+		expect(out.lines).toEqual([`kakao chat=${ROOM.direct} new=1 from=${id(11)} to=${id(11)} at=${iso(11)}`]);
+		expect(settled.sort((a, b) => a.chatId.localeCompare(b.chatId))).toEqual([
+			{ chatId: String(ROOM.direct), codes: ["KDIR1"] },
+			{ chatId: String(ROOM.group), codes: ["KGRP1"] },
+		]);
+		expect(readDrafts(paths).map(d => [d.code, d.status, d.closedHow])).toEqual([
+			["KDIR1", "answered", "external"],
+			["KGRP1", "answered", "external"],
+		]);
 	});
 });

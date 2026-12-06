@@ -642,6 +642,22 @@ test("commentAdapter.ask and viewOf preserve mail attachments, attachIssues, ask
 	expect(card).not.toContain("> 첨부: 없음");
 });
 
+test("commentAdapter propagates linked mail cc into DraftView.draft.mail and omits empty cc", async () => {
+	const mail: MailLink = {
+		compose: async () => ({ ok: false, reason: "x" }),
+		send: async () => ({ ok: true, text: "" }),
+		drop: () => undefined,
+		revise: async () => ({ ok: false, reason: "x" }),
+		view: id => ({ id, to: "fan@example.com", ...(id === "RCC1" ? { cc: ["lee@example.com", "park@example.com"] } : {}), subject: "자료", body: "보내드려요", attachments: [] }),
+	};
+	const { engine, a } = setup({ mail });
+	const code = await drafted(engine);
+	engine.store.putDraft({ ...engine.store.drafts().find(d => d.code === code)!, mail: "RCC1" });
+	expect((await a.get(code))!.draft.mail?.cc).toEqual(["lee@example.com", "park@example.com"]);
+	engine.store.putDraft({ ...engine.store.drafts().find(d => d.code === code)!, mail: "RCC0" });
+	expect((await a.get(code))!.draft.mail?.cc).toBeUndefined();
+});
+
 test("text-only comment revise with a riding mail skips blind mail cascade and avoids false FILE_CHANGE_MISSED", async () => {
 	const libDir = mkdtempSync(join(tmpdir(), "cm-rev-lib-"));
 	try {
@@ -673,4 +689,41 @@ test("text-only comment revise with a riding mail skips blind mail cascade and a
 	} finally {
 		rmSync(libDir, { recursive: true, force: true });
 	}
+});
+
+test("externally answered drafts today appear in list() and get() with sent.how='external' and state='closed', while older ones stay out of list()", async () => {
+	const today = Date.now();
+	const yesterday = localMidnight() - 3_600_000;
+	const { engine, a } = setup({ now: today });
+	const codeToday = await drafted(engine);
+	engine.store.addComments([
+		{ id: "cm:youtube:c2", source: "youtube", native: "c2", thread: "p1", author: "팬2", text: "질문2", postTitle: "Post one", at: yesterday - 1000, mine: false, collector: "mac" },
+	]);
+	const d2 = await engine.addDraft("cm:youtube:c2", "답글2");
+	if (!d2.ok) throw new Error(d2.reason);
+	engine.store.putDraft({ ...engine.store.drafts().find(x => x.code === codeToday)!, status: "answered", closedReason: "answered-on-platform", closedAt: today, closedHow: "external" });
+	engine.store.putDraft({ ...engine.store.drafts().find(x => x.code === d2.draft.code)!, status: "answered", closedReason: "answered-on-platform", closedAt: yesterday, closedHow: "external" });
+
+	expect((await a.list()).map(v => v.ref)).toEqual([codeToday]);
+	expect(await a.get(codeToday)).toMatchObject({ draft: { state: "closed" }, can: { send: false }, sent: { at: today, how: "external" } });
+	expect(await a.get(d2.draft.code)).toMatchObject({ draft: { state: "closed" }, sent: { at: yesterday, how: "external" } });
+});
+
+test("prove(ref) on a pending comment draft rechecks the platform and settles as 'sent' when answered externally", async () => {
+	let replies: RawComment[] = [];
+	writeFileSync(join(dir, "config.json"), JSON.stringify({ enabled: true, sources: { youtube: source } }));
+	const platform: CommentAdapter = {
+		kind: "youtube",
+		list: async () => ({ comments: [raw], cursor: "1" }),
+		reply: async () => ({ ok: true, ref: "r1" }),
+		recheck: async () => ({ comments: replies, gone: [] }),
+	};
+	const engine = createEngine({ dir, now: () => NOW, collector: "mac", adapters: { youtube: platform }, model: async () => ({ text: reply("곧 답변드릴게요") }) });
+	const a = commentAdapter(engine);
+	const code = await drafted(engine);
+
+	expect(await a.prove!(code)).toBe("unknown");
+	replies = [{ native: "c1.own", parent: "c1", thread: "p1", author: "나", text: "이미 답글 남겼어요", postTitle: "Post one", at: NOW, mine: true }];
+	expect(await a.prove!(code)).toBe("sent");
+	expect(await a.get(code)).toMatchObject({ draft: { state: "closed" }, sent: { at: NOW, how: "external" } });
 });

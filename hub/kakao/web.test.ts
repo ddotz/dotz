@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { sqliteDb } from "./db.ts";
 import { replySource, replySourceLog } from "./media.ts";
 import { MAX_CHAT_CHARS, MAX_PAIRS, MAX_PROMPT_CHARS, type ModelReply } from "./draft.ts";
@@ -14,7 +14,8 @@ import { lessonOfEdit } from "../reply-mail.ts";
 import { flush } from "../runtime/test-clock.ts";
 import { makeDraft } from "./make-draft.ts";
 import { kakaoAdapter } from "./reply-adapter.ts";
-import { createDraft, dropDraft, editDraft, listDrafts, readDrafts, restoreDraft } from "./send.ts";
+import { createDraft, draftClaimFile, dropDraft, editDraft, listDrafts, readDrafts, restoreDraft } from "./send.ts";
+import { claimSend } from "../draft-claim.ts";
 import { type KakaoConfig, kakaoPaths, type Runner } from "./types.ts";
 import { fakeScreen } from "./ui.fixture.ts";
 import { createKakaoWeb, type WebDeps } from "./web.ts";
@@ -1237,6 +1238,114 @@ describe("a sent edit", () => {
 		const user = t.model.calls.at(-1)!.user;
 		for (const said of ["fine, lunch tomorrow?", "see you", "ㅇㅋ 내일 봐"]) expect(user).toContain(said);
 		for (const unsaid of ["hello there", "hi, how are you", "이미 보낸 다른 말"]) expect(user).not.toContain(unsaid);
+		t.close();
+	});
+});
+
+describe("/send dedupe, live/unconfirmed guards, and sendDeps config fallback", () => {
+	test("1-part typed /send matching a pending draft routes through viaReplies without making a duplicate draft", async () => {
+		const acts: Record<string, unknown>[] = [];
+		const replies = { view: async () => ({ draft: { text: "확인했습니다", hash: "h-one" } }), act: async (input: Record<string, unknown>) => (acts.push(input), { status: 200, body: { ok: true } }) };
+		const t = setup({}, undefined, { replies: () => replies as never });
+		const d = await t.draft({ text: "확인했습니다" });
+		const res = await t.call("POST", `/api/kakao/chat/${DIRECT}/send`, { text: "확인했습니다" });
+		expect(res.status).toBe(200);
+		expect(acts).toEqual([{ ref: d.code, action: "send", hash: "h-one" }]);
+		expect(readDrafts(paths).filter(x => x.status === "pending")).toHaveLength(1);
+		t.close();
+	});
+
+	test("/send returns 409 already_sending when pressing or claim live, and 409 needs_resolve when unconfirmed", async () => {
+		const t = setup();
+		const d1 = await t.draft({ text: "보내는 중인 답장" });
+		const release = claimSend(draftClaimFile(paths, d1.code), true)!;
+		try {
+			const r1 = await t.call("POST", `/api/kakao/chat/${DIRECT}/send`, { text: "보내는 중인 답장" });
+			expect(r1).toMatchObject({ status: 409, json: { code: "already_sending" } });
+		} finally {
+			release();
+		}
+
+		const d2 = await t.draft({ text: "확인 필요한 답장" });
+		writeFileSync(paths.drafts, JSON.stringify(readDrafts(paths).map(x => (x.code === d2.code ? { ...x, status: "sent", unconfirmed: true } : x))));
+		const r2 = await t.call("POST", `/api/kakao/chat/${DIRECT}/send`, { text: "확인 필요한 답장" });
+		expect(r2).toMatchObject({ status: 409, json: { code: "needs_resolve" } });
+		t.close();
+	});
+
+	test("sendDeps returns cached roomNames and rejects latestIncoming cleanly when config becomes absent", async () => {
+		const t = setup();
+		await t.call("GET", "/api/kakao/rooms");
+		rmSync(paths.config, { force: true });
+		const deps = await t.web.replyKit.sendDeps();
+		expect((await deps.roomNames()).some(r => r.chatId === DIRECT && r.name === "Alex")).toBe(true);
+		await expect(deps.latestIncoming(DIRECT)).rejects.toThrow("카톡 설정이 없어요");
+		t.close();
+	});
+});
+
+describe("external manual reply detection in web.ts (draftFacts, recentOwn, proveExternal)", () => {
+	test("draftFacts.hasOwnMessageAfter syncs answered/external in drafts.json and refreshes cached waiting()", async () => {
+		const ownSec = Math.floor((NOW + 10_000) / 1000);
+		const t = setup({}, w => addMessage(w, { logId: BASE_LOG + 99n, chatId: ROOM.direct, authorId: 2001, message: "지금 답변 부탁드려요", sentAt: Math.floor((NOW - 10_000) / 1000) }));
+		await t.call("GET", "/api/kakao/rooms"); // populate waiting cache as unreplied
+		expect(await t.web.draftFacts.waiting(DIRECT)).toBe(true);
+
+		const dOwn = await createDraft({ chatId: DIRECT, roomName: "Alex", text: "직접 말", basisLogId: id(3), own: true }, { paths, runner: fakeScreen([]).runner, now: () => NOW });
+		expect(await t.web.draftFacts.hasOwnMessageAfter!(DIRECT, dOwn.basisLogId, dOwn.created, true, dOwn.code)).toBe(false);
+
+		const w = new Database(join(dir, "k.sqlite"));
+		try {
+			addMessage(w, { logId: BASE_LOG + 100n, chatId: ROOM.direct, authorId: OWNER, message: "직접 답했어요", sentAt: ownSec });
+		} finally {
+			w.close();
+		}
+		expect(await t.web.draftFacts.hasOwnMessageAfter!(DIRECT, dOwn.basisLogId, dOwn.created, true, dOwn.code)).toBe(true);
+		expect(await t.web.draftFacts.waiting(DIRECT, { fresh: true })).toBe(false);
+		expect(readDrafts(paths).find(x => x.code === dOwn.code)).toMatchObject({ status: "answered", closedHow: "external" });
+		expect(t.events).toContainEqual({ kind: "kakao_unreplied" });
+		expect(t.events).toContainEqual({ kind: "kakao_draft", chatId: DIRECT });
+		expect(t.events).toContainEqual({ kind: "reply", ref: dOwn.code });
+
+		// Pre-send recentOwn guard via replyKit.sendDeps refuses sending d.own draft when DB has newer fromMe
+		const dOwn2 = await createDraft({ chatId: DIRECT, roomName: "Alex", text: "두 번째 직접 말", basisLogId: id(3), own: true }, { paths, runner: fakeScreen([]).runner, now: () => NOW });
+		const res = await kakaoAdapter(t.web.replyKit).run!({ ref: dOwn2.code, conv: `kakao:${DIRECT}`, action: "send", title: "", by: "owner" });
+		expect(res).toEqual({ sent: "no", code: "stale" });
+		expect(t.calls).toEqual([]);
+		expect(readDrafts(paths).find(x => x.code === dOwn2.code)).toMatchObject({ status: "answered", closedHow: "external" });
+		t.close();
+	});
+
+	test("replyKit.proveExternal settles pending and unconfirmed drafts from Chat.db fromMe rows", async () => {
+		const ownSec = Math.floor((NOW + 10_000) / 1000);
+		const t = setup();
+		const pending = await t.draft({ text: "대기 중" });
+		const unconfManual = await t.draft({ text: "안 눌린 글" });
+		const unconfLanded = await t.draft({ text: "눌려서 나간 글" });
+		writeFileSync(paths.drafts, JSON.stringify(readDrafts(paths).map(x => (
+			x.code === unconfManual.code || x.code === unconfLanded.code ? { ...x, status: "sent", sentParts: 1, unconfirmed: true } : x
+		))));
+
+		expect(await t.web.replyKit.proveExternal!(readDrafts(paths).find(x => x.code === pending.code)!)).toBe("unknown");
+
+		const w = new Database(join(dir, "k.sqlite"));
+		try {
+			addMessage(w, { logId: BASE_LOG + 200n, chatId: ROOM.direct, authorId: OWNER, message: "눌려서 나간 글", sentAt: ownSec });
+		} finally {
+			w.close();
+		}
+		expect(await t.web.replyKit.proveExternal!(readDrafts(paths).find(x => x.code === unconfLanded.code)!)).toBe("confirmed");
+		expect(readDrafts(paths).find(x => x.code === unconfLanded.code)?.unconfirmed).toBeUndefined();
+
+		// A distinct manual message after draft marks both pending and remaining unconfirmed draft external
+		const w2 = new Database(join(dir, "k.sqlite"));
+		try {
+			addMessage(w2, { logId: BASE_LOG + 201n, chatId: ROOM.direct, authorId: OWNER, message: "수기로 직접 보냈어요", sentAt: ownSec + 1 });
+		} finally {
+			w2.close();
+		}
+		expect(await t.web.replyKit.proveExternal!(readDrafts(paths).find(x => x.code === unconfManual.code)!)).toBe("external");
+		expect(readDrafts(paths).find(x => x.code === unconfManual.code)).toMatchObject({ status: "answered", closedHow: "external" });
 		t.close();
 	});
 });

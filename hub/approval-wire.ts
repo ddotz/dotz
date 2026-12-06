@@ -32,7 +32,7 @@ const STALE_OPTIONS = "카드 선택지가 바뀌었어요. 다시 확인하고 
 function replyInputOf(ref: string, label: string, note?: string): ActInput | undefined {
 	const a = draftActionOf(label);
 	if (a === "send" || a === "send-as-is") return { ref, action: "send", ...(a === "send-as-is" ? { asIs: true } : {}) };
-	if (a === "send-main" || a === "send-mail") return { ref, action: "send", part: a === "send-main" ? "reply" : "mail" };
+	if (a === "send-main" || a === "send-main-as-is" || a === "send-mail") return { ref, action: "send", part: a === "send-mail" ? "mail" : "reply", ...(a === "send-main-as-is" ? { asIs: true } : {}) };
 	if (a === "drop" || a === "skip") return { ref, action: a, ...(note?.trim() ? { change: note.trim() } : {}) };
 	if (a === "edit" && note?.trim()) return { ref, action: "revise", change: note.trim() };
 	return undefined;

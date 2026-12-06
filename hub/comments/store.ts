@@ -17,6 +17,12 @@ export type Tokens = { in: number; out: number; estimated?: true };
 // `mail`: the id of the mail draft (features/reply-drafts, hub/mail-cli.ts compose) that goes out right after this reply, approved by the same pick;
 // `mailAt`: when it was attached, so a pick made on a card that did not show the mail does not approve it. Such a draft is never clean (no rule sends it).
 export type Draft = { code: string; commentId: string; source: string; thread: string; text: string; status: DraftStatus; created: number; changes: string[]; clean: boolean; notes: string[]; tokens?: Tokens; mail?: string; mailAt?: number; closedReason?: ClosedReason;
+	/** Epoch ms when the draft closed externally (platform answer); undefined unless closed via external reply. */
+	closedAt?: number;
+	/** Marker when closed via external owner reply on platform (`"external"`). */
+	closedHow?: "external";
+	/** Detached riding mail when sent externally before the comment reply (`d.mail` moved here, never opened as standalone card). */
+	mailExternallySent?: { id: string; at: number; subject?: string };
 	/** The mail draft that was linked to this draft and left on its own (the reply was answered elsewhere, or 메일만 보내기 sent it): the comment keeps showing its state. */
 	mailKept?: string;
 	mailThread?: { id: string; answered?: boolean };
@@ -25,6 +31,7 @@ export type Draft = { code: string; commentId: string; source: string; thread: s
 	replaces?: string;
 	/** The model's text before the owner's first direct edit (set by edit, never overwritten). */
 	editedFrom?: string };
+export const MAIL_EXTERNALLY_SENT_NOTE = "확인: 메일은 외부에서 이미 보냈어요";
 /** `sent`, `code`: a failed mail as its sender told it (surely not sent, or maybe), absent when the sender did not say. */
 export type MailOutcome = { state: "sent" | "failed"; text: string; sent?: "no" | "maybe"; code?: string };
 export type Reply = { id: string; commentId: string; source: string; thread: string; text: string; state: "sending" | "sent" | "failed" | "unsure"; reason?: string; at: number; draft: string; via: "owner" | "rule"; collector: string; ref?: string; mail?: MailOutcome;
@@ -91,13 +98,15 @@ export function createStore(dir: string) {
 		const c = readCached<Partial<CommentsConfig>>(f("config.json"), EMPTY);
 		return { enabled: c.enabled === true, sources: c.sources && typeof c.sources === "object" ? c.sources : {} };
 	};
-	const comments = (): Comment[] => readCached<Comment[]>(f("comments.json"), []);
-	const drafts = (): Draft[] => readCached<Draft[]>(f("drafts.json"), []);
-	const replies = (): Reply[] => readJson<Reply[]>(f("replies.json"), []);
-	const cursors = (): Record<string, Cursor> => readJson<Record<string, Cursor>>(f("cursors.json"), {});
-	const reads = (): Record<string, number> => readJson<Record<string, number>>(f("reads.json"), {});
-	const dismissed = (): Record<string, number> => readJson<Record<string, number>>(f("dismissed.json"), {});
-	const authors = (): Record<string, Author> => readJson<Record<string, Author>>(f("authors.json"), {});
+	const asArray = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+	const asRecord = <T>(v: unknown): Record<string, T> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, T>) : {});
+	const comments = (): Comment[] => asArray<Comment>(readCached<unknown>(f("comments.json"), []));
+	const drafts = (): Draft[] => asArray<Draft>(readCached<unknown>(f("drafts.json"), []));
+	const replies = (): Reply[] => asArray<Reply>(readCached<unknown>(f("replies.json"), []));
+	const cursors = (): Record<string, Cursor> => asRecord<Cursor>(readCached<unknown>(f("cursors.json"), {}));
+	const reads = (): Record<string, number> => asRecord<number>(readCached<unknown>(f("reads.json"), {}));
+	const dismissed = (): Record<string, number> => asRecord<number>(readCached<unknown>(f("dismissed.json"), {}));
+	const authors = (): Record<string, Author> => asRecord<Author>(readCached<unknown>(f("authors.json"), {}));
 	// Only closed items count against `cap` and are trimmed (oldest first): an item still waiting (`open`) is never dropped silently.
 	const upsert = <T extends { [k: string]: any }>(list: T[], item: T, key: keyof T, cap: number, open: (x: T) => boolean): T[] => {
 		const all = [...list.filter(x => x[key] !== item[key]), item];
@@ -205,3 +214,82 @@ export function createStore(dir: string) {
 	};
 }
 export type Store = ReturnType<typeof createStore>;
+
+/** Detaches `d.mail` onto `mailExternallySent` and records the confirmation note after stripping stale missing/pair notes. */
+export function detachExternalMailDraft(d: Draft, mailId: string, at: number, subject: string | undefined, staleNote: (n: string) => boolean): Draft {
+	const { mail: _mail, mailAt: _mailAt, ...rest } = d;
+	const kept = rest.notes.filter(n => !staleNote(n));
+	const notes = kept.includes(MAIL_EXTERNALLY_SENT_NOTE) ? kept : [...kept, MAIL_EXTERNALLY_SENT_NOTE];
+	return { ...rest, clean: false, notes, mailExternallySent: { id: mailId, at, ...(subject ? { subject } : {}) } };
+}
+
+/** Closes one pending draft as answered (`deleted`, `dismissed`, or `answered-on-platform`), keeping/dropping any pending riding mail. */
+export function buildClosedDraft(d: Draft, reason: ClosedReason, opts: { now: number; external: boolean; pendingMail?: string; keptNote: string }): Draft {
+	const { mail, mailAt: _mailAt, ...rest } = d;
+	const dropMail = reason === "deleted" ? opts.pendingMail : undefined;
+	return {
+		...rest,
+		status: "answered",
+		closedReason: reason,
+		...(opts.external ? { closedAt: opts.now, closedHow: "external" as const } : {}),
+		...(mail && !dropMail ? { notes: [...rest.notes, opts.keptNote], mailKept: mail } : {}),
+	};
+}
+
+/** Counts per-comment mail states in a thread using only comments that carry or carried a mail. */
+export function countThreadMails<S extends string>(replies: Reply[], drafts: Draft[], stateOf: (commentId: string) => S | undefined, list: { id: string }[]): { mails?: Record<"drafted" | "sent" | "failed", number> } {
+	const mailed = new Set([...replies.filter(r => r.mail), ...drafts.filter(d => d.mail || d.mailKept || d.mailExternallySent)].map(x => x.commentId));
+	const states = list.flatMap(c => (mailed.has(c.id) ? [stateOf(c.id)] : [])).filter((s): s is S => !!s);
+	if (!states.length) return {};
+	const n = (s: string) => states.filter(x => x === s).length;
+	return { mails: { drafted: n("drafted"), sent: n("sent"), failed: n("failed") } };
+}
+
+/** Detaches pending riding mails matching `mailId` in store and returns the updated drafts. */
+export function detachMailFromPendingDrafts(store: Store, mailId: string, at: number, subject: string | undefined, staleNote: (n: string) => boolean): Draft[] {
+	const updated: Draft[] = [];
+	for (const d of store.drafts()) {
+		if (d.status !== "pending" || d.mail !== mailId) continue;
+		const next = detachExternalMailDraft(d, mailId, at, subject, staleNote);
+		store.putDraft(next);
+		updated.push(next);
+	}
+	return updated;
+}
+
+const MAIL_SENT_CLAIM = /(메일|e-?mail)[^.!?\n]{0,15}(보내\s?드렸|보냈|발송\s?(해\s?드렸|했|하였|됐|되었))|\be-?mailed\b|\bsent\b[^.!?\n]{0,20}\be-?mail\b/i;
+
+/** Removes gone riding mail from a draft and returns the owner-facing refusal payload. */
+export function refuseGoneMail(store: { putDraft: (d: Draft) => void }, d: Draft): { ok: false; reason: string } {
+	const { mail: _gone, mailAt: _at, ...rest } = d;
+	store.putDraft(rest);
+	return { ok: false, reason: "이 답글에 붙어 있던 메일 초안이 더 이상 없어요. 답글도 올리지 않았어요. 답글만 올리려면 다시 승인해 주세요." };
+}
+
+/** Refuses posting a reply that claims a still-pending mail already went out. */
+export function refuseUnsentMailClaim(text: string, mailId: string | undefined): { ok: false; code: string; reason: string } | undefined {
+	return mailId && MAIL_SENT_CLAIM.test(text) ? { ok: false, code: "mail_claim_unsent", reason: `답글에 메일을 보냈다고 썼는데 그 메일(${mailId})은 아직 나가지 않았어요. 답글도 올리지 않았어요. 답글과 메일을 함께 보내려면 한 카드에서 1) 보내기를, 답글만 올리려면 답글을 고쳐 주세요.` } : undefined;
+}
+
+/** Computes per-app counts of pending drafts, unread comments, and unreplied comments. */
+export function computeCommentNeeds(
+	store: Store,
+	opts: { ownerOf: (src: SourceConfig) => string; watches: (src: SourceConfig, thread: string) => boolean; isClosed: (c: Comment, replies: Reply[], dismissed: Record<string, number>) => unknown; isUnread: (c: Comment, reads: Record<string, number>) => boolean; isUnreplied: (c: Comment, replies: Reply[], dismissed: Record<string, number>) => boolean; byId: Map<string, Comment> },
+): Record<string, { drafts: number; unread: number; unreplied: number }> {
+	const cfg = store.config();
+	const out: Record<string, { drafts: number; unread: number; unreplied: number }> = {};
+	if (!cfg.enabled) return out;
+	const reads = store.reads(), replies = store.replies(), dismissed = store.dismissed();
+	for (const src of Object.values(cfg.sources)) out[opts.ownerOf(src)] ??= { drafts: 0, unread: 0, unreplied: 0 };
+	for (const d of store.drafts()) {
+		const s = cfg.sources[d.source];
+		const c = s && d.status === "pending" ? opts.byId.get(d.commentId) : undefined;
+		if (s && c && !opts.isClosed(c, replies, dismissed)) out[opts.ownerOf(s)]!.drafts++;
+	}
+	for (const c of store.comments()) {
+		const s = cfg.sources[c.source];
+		if (s && opts.watches(s, c.thread) && opts.isUnread(c, reads)) out[opts.ownerOf(s)]!.unread++;
+		if (s && opts.watches(s, c.thread) && opts.isUnreplied(c, replies, dismissed)) out[opts.ownerOf(s)]!.unreplied++;
+	}
+	return out;
+}

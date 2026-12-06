@@ -41,6 +41,7 @@ export const DRAFT_DROP = "보내지 않기";
 // Send modes a card may add after the three (`sendModes`): send one part of a reply + mail card, or say in your own words how to send it.
 // The numbers 1-3 never move; these come after, and the free-text one is marked ` …` so the web and Discord ask for the text.
 export const DRAFT_ONLY_MAIN = "답글만 보내기";
+export const DRAFT_ONLY_MAIN_AS_IS = "답글만 이대로 보내기";
 export const DRAFT_ONLY_MAIL = "메일만 보내기";
 export const DRAFT_OWN = "어떻게 보낼지 직접 입력";
 // A mail whose words and files disagree (hub/attach-check.ts) is not sent by 1) 보내기; its card carries the finding on one line and this 4th option,
@@ -61,7 +62,7 @@ export const LINT_REFUSED = "보내기 직전 검사에서 걸려서 보내지 �
 export const ATTACH_AS_IS_HINT = "그래도 보내려면 카드에서 '이대로 보내기'를 고르거나 '이대로 보내'라고 답해 주세요";
 const ATTACH_HELD = ". 첨부가 맞을 때까지는 보내지 않아요";
 const asIsResult = (withMail: boolean) => (withMail ? "첨부가 맞지 않아도 답글과 메일을 이대로 보내요" : "첨부가 맞지 않아도 이 글을 이대로 보내요");
-export type DraftAction = "send" | "edit" | "drop" | "send-main" | "send-mail" | "own" | "send-as-is" | "undo" | "skip";
+export type DraftAction = "send" | "edit" | "drop" | "send-main" | "send-main-as-is" | "send-mail" | "own" | "send-as-is" | "undo" | "skip";
 export type DraftToLabel = "받는이" | "대상" | "대화방";
 export const DRAFT_BODY_MAX = 6000;
 
@@ -120,8 +121,25 @@ export type DraftApproval = { /** The mail behind the draft, read from the lines
 // (edit distance 1-2) from a common mail domain is named as a likely typo with the corrected address, so the owner decides before 보내기.
 // The address is never changed here. Undefined when nothing is off.
 const ADDRESS = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
-export const addressesIn = (text: string): string[] => [...new Set((text.match(ADDRESS) ?? []).map(a => a.toLowerCase()))];
-const MAIL_DOMAINS = ["hanmail.net", "naver.com", "gmail.com", "daum.net", "kakao.com", "nate.com"];
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+export const addressesIn = (text: string): string[] => [...new Set((text.replace(INVISIBLE, "").match(ADDRESS) ?? []).map(a => a.toLowerCase()))];
+
+export function lintReasonCode(raw: string): string {
+	if (/보낼 메일 계정을|어느 계정|account_needed/.test(raw)) return "account_needed";
+	if (/내 주소|user's own address/.test(raw)) return "recipient_self";
+	if (/원래 메일의 보낸 사람|not the sender, reply-to or a cc/.test(raw)) return "recipient_not_on_mail";
+	if (/주소를 찾지 못했어요|no recipient address/.test(raw)) return "recipient_missing";
+	if (/한 명에게만 보낼 수 있어요|one recipient only/.test(raw)) return "webmail_recipients";
+	if (/올바르지 않아요|not valid/.test(raw)) return "recipient_invalid";
+	if (/자리표시|placeholder/.test(raw)) return "placeholder";
+	if (/쓰지 않기로 한 표현|forbidden expression/.test(raw)) return "forbidden_word";
+	if (/표현 규칙|wording rule/.test(raw)) return "wording_rule";
+	if (/본문이 비어|body is empty/.test(raw)) return "empty";
+	if (/최대|limit is/.test(raw)) return "too_long";
+	if (/Re:로 시작|must start with 'Re:'/.test(raw)) return "subject_re";
+	return "tool_before_send";
+}
+const MAIL_DOMAINS = ["hanmail.net", "naver.com", "gmail.com", "daum.net", "kakao.com", "nate.com", "outlook.com", "hotmail.com", "icloud.com", "yahoo.com", "me.com", "live.com", "korea.com"];
 // Levenshtein distance with adjacent swaps counted as one edit, stopping early past 2.
 function distance(a: string, b: string): number {
 	if (Math.abs(a.length - b.length) > 2) return 3;
@@ -613,7 +631,7 @@ export function quotedDraft(text: string): string | undefined {
 	return out?.join("\n").replace(/(?:\n>)+$/, "");
 }
 
-const ACTIONS: Record<string, DraftAction> = { [DRAFT_SEND]: "send", [DRAFT_EDIT]: "edit", [DRAFT_DROP]: "drop", [DRAFT_ONLY_MAIN]: "send-main", [DRAFT_ONLY_MAIL]: "send-mail", [DRAFT_OWN]: "own", [DRAFT_AS_IS]: "send-as-is", [DRAFT_UNDO]: "undo", [DRAFT_HAND_EDIT]: "edit", [DRAFT_SKIP]: "skip" };
+const ACTIONS: Record<string, DraftAction> = { [DRAFT_SEND]: "send", [DRAFT_EDIT]: "edit", [DRAFT_DROP]: "drop", [DRAFT_ONLY_MAIN]: "send-main", [DRAFT_ONLY_MAIN_AS_IS]: "send-main-as-is", [DRAFT_ONLY_MAIL]: "send-mail", [DRAFT_OWN]: "own", [DRAFT_AS_IS]: "send-as-is", [DRAFT_UNDO]: "undo", [DRAFT_HAND_EDIT]: "edit", [DRAFT_SKIP]: "skip" };
 // What a picked label means; anything else (a label outside the three and the send modes) is not a draft answer.
 export function draftActionOf(label: string): DraftAction | undefined {
 	return Object.hasOwn(ACTIONS, label) ? ACTIONS[label] : undefined;
@@ -630,7 +648,8 @@ export const draftNeedsText = (label: string): boolean => {
 export function approvalHash(view: DraftView): string {
 	const d = view.draft;
 	const files = (list?: FileShown[]) => (list ?? []).map(f => `${f.name}\n${f.size ?? ""}\n${f.digest ?? ""}`).sort();
-	const mail = d.mail ? { to: d.mail.to, ...(d.mail.account ? { account: d.mail.account } : {}), subject: d.mail.subject ?? "", text: d.mail.text, attachments: files(d.mail.attachments) } : null;
+	const mailCc = (d.mail as { cc?: string[] } | undefined)?.cc;
+	const mail = d.mail ? { to: d.mail.to, cc: [...(mailCc ?? [])].sort(), ...(d.mail.account ? { account: d.mail.account } : {}), subject: d.mail.subject ?? "", text: d.mail.text, attachments: files(d.mail.attachments) } : null;
 	const body = { to: d.to, cc: [...(d.cc ?? [])].sort(), ...(d.account ? { account: d.account } : {}), subject: d.subject ?? "", text: d.text, parts: d.parts ?? [], attachments: files(d.attachments), mail };
 	return createHash("sha256").update(JSON.stringify(body)).digest("hex").slice(0, 16);
 }
@@ -647,7 +666,7 @@ export const SPENT_REFUSED = "이 보내기로 보낸 시도가 이미 끝났고
  * run of it did not go out. */
 export const SEND_GATE = "send_gate";
 // The picks that let a CLI send: each must name the version it approved (its approvalHash).
-const SENDING = new Set<DraftAction>(["send", "send-main", "send-mail", "send-as-is", "own"]);
+const SENDING = new Set<DraftAction>(["send", "send-main", "send-main-as-is", "send-mail", "send-as-is", "own"]);
 const OWNER_SOURCES = new Set(["web", "discord", "terminal"]);
 const TAIL_BYTES = 2 * 1024 * 1024;
 

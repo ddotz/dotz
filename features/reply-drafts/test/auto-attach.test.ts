@@ -188,3 +188,68 @@ describe("library matching precision, root narrow, kind words and compose reques
 		expect(issues.join(" ")).toContain("음원");
 	});
 });
+
+describe("withhold, narrow, and fail-closed auto-attach enforcement in flow.ts", () => {
+	test("candidatesFor and libraryFor exclude withheld files, obey narrow, and fail closed on invalid rules", async () => {
+		const { candidatesFor, libraryFor } = await import("../lib/flow.ts");
+		const rule = { id: "paid", name: "paid", on: true, when: "샀어요", how: "", files: ["Orbit 오빗/문서/Orbit 내부용 brief.pdf", "Orbit 오빗/문서/Orbit 공개본.pdf", "Orbit 오빗/소리/오빗Orbit_내부용.mp3"] } as unknown as Parameters<typeof candidatesFor>[2];
+		const item = { kind: "mail" as const, from: "fan@example.com", subject: "Orbit 자료 문의", text: "Orbit 샀어요 파일 부탁드려요" };
+		const meta = { source: "zele", ref: "zele-withhold-1", app: "mail", request: "Orbit 샀어요" };
+
+		setRules({ withhold: ["내부용"], narrow: { when: ["샀어요"], only: "\\.(pdf|mp3)$", note: "특수 필터" } });
+		const cand = await candidatesFor(item, meta, rule);
+		expect(cand?.files.map(f => f.rel)).toEqual(["Orbit 오빗/문서/Orbit 공개본.pdf"]);
+
+		const notes: string[] = [];
+		const lib = await libraryFor(item, meta, {}, notes);
+		expect(lib?.map(f => f.rel)).toEqual(["Orbit 오빗/문서/Orbit 공개본.pdf"]);
+
+		setRules({ withhold: ["("] });
+		expect(await candidatesFor(item, meta, rule)).toEqual({ files: [], missing: [] });
+		const errNotes: string[] = [];
+		expect(await libraryFor(item, meta, {}, errNotes)).toEqual([]);
+		expect(errNotes.join(" ")).toContain("auto-attach.json");
+	});
+
+	test("reviseDraft / restageForRevision enforces withhold, narrow, and auto-attach error without leaking withheld files", async () => {
+		const { addDraft, getDraft } = await import("../lib/store.ts");
+		const { reviseDraft } = await import("../lib/flow.ts");
+		const { fakeModel, goodReply, j } = await import("./helpers.ts");
+		addDraft({
+			id: "RWH01",
+			kind: "mail",
+			app: "mail",
+			source: "zele",
+			mailId: "m-wh-1",
+			ref: "zele-wh-1",
+			to: "fan@example.com",
+			subject: "Re: Orbit",
+			body: "안녕하세요.",
+			request: "Orbit 샀어요",
+			status: "pending",
+			created: new Date(Date.now() - 60_000).toISOString(),
+			changes: [],
+			questions: [],
+			item: { kind: "mail", app: "mail", from: "fan@example.com", subject: "Orbit", text: "Orbit 샀어요 자료 보내주세요" },
+		});
+		setRules({ withhold: ["내부용"], narrow: { when: ["샀어요"], only: "\\.pdf$" } });
+		const prompts: string[] = [];
+		const m = fakeModel([j({ ...goodReply, body: "Orbit 공개본 첨부드립니다.", files: ["Orbit 오빗/문서/Orbit 내부용 brief.pdf", "Orbit 오빗/문서/Orbit 공개본.pdf"] })]);
+		const r = await reviseDraft("RWH01", "Orbit 파일 붙여줘", {
+			call: async (sys, usr) => {
+				prompts.push(usr);
+				return m.call(sys, usr);
+			},
+		});
+		expect(r.ok).toBe(true);
+		expect(prompts[0]).not.toContain("Orbit 내부용 brief.pdf");
+		expect(prompts[0]).not.toContain("오빗Orbit_내부용.mp3");
+		expect(stagedFiles(r.id!).map(f => f.name)).toEqual(["Orbit 공개본.pdf"]);
+
+		setRules("{broken");
+		const badCall = fakeModel([j({ ...goodReply, body: "Orbit 파일 보내드립니다." })]);
+		const r2 = await reviseDraft(r.id!, "다른 Orbit 파일 붙여줘", { call: badCall.call });
+		expect(r2.ok).toBe(true);
+		expect(getDraft(r2.id!)?.notes?.join(" ")).toContain("auto-attach.json");
+	});
+});

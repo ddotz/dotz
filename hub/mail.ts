@@ -56,6 +56,7 @@ export type MailDeps = {
 	summarize?: (key: string, hint: { body?: string }) => void;
 	onSummary?: (key: string) => void;
 	/** Where a new mail goes (hub/routes-mailbox.ts placeMail), asked once per new record; `quiet` / `mute` say which notices to hold back. */ placeMail?: (m: { key: string; source: string; id: string; account?: string; from?: string; to?: string; subject: string; summary?: string; body?: string }) => Placed;
+	/** Closes waiting reply drafts of an answered mail key and notifies after recording an outgoing mail. */ answerDrafts?: (key: string, opts?: { at?: string; how?: "external" | "new-mail" }) => unknown; onOutgoing?: (out: { key: string; source: string; id: string; subject: string; from: string; to?: string; cc?: string; at: string; account?: string; summary?: string; body?: string }, info: { repliedKeys: string[]; closedRefs: string[] }) => void;
 	now?: () => string;
 };
 
@@ -592,9 +593,8 @@ export async function postMail(raw: unknown, deps: MailDeps): Promise<MailResult
 	if (deps.newMailOn && !deps.newMailOn(m.source, key)) return { ok: true, key, target, skipped: true };
 	const known = byKey.get(key);
 	if (directionOf({ from: m.from, direction: m.direction, folder: m.folder, labels: m.labels }) === "out") return await recordOutgoing(m, key, target, deps);
-	// An outgoing mail of the thread was recorded first; the answer that comes in now is a new incoming mail and replaces it.
-	// A known incoming thread is a repeat, unless the post names another message than the one recorded: then the thread got a newer
-	// message and it is a new mail again, whatever state it was in (answered, 답장 안 함, 답장 불필요).
+	if (known?.dir === "out" && (!m.messageId || m.messageId === known.msg || (m.at && m.at <= known.at) || Boolean(known.card) || /^(?:compose|sent)-/.test(known.id))) return { ok: true, key, target, ...(known.thread ? { thread: known.thread } : {}), duplicate: true, direction: "out" };
+	// An outgoing thread reply recorded first is replaced when a newer incoming message arrives; a known incoming thread only reopens on a new messageId.
 	const again = known && known.dir !== "out" && !!m.messageId && m.messageId !== known.msg ? known : undefined;
 	if (known && known.dir !== "out" && !again) {
 		await completeKnown(known, m, deps.now?.() ?? new Date().toISOString());
@@ -653,33 +653,31 @@ async function completeKnown(known: MailRecord, m: MailInput, now: string): Prom
 // The owner's own mail: nothing is posted, no thread, no event (so no unread, notice or wake) and no reply draft. A known incoming thread
 // becomes 답장함; an unknown mail is kept as 내가 보냄 for the 보낸 메일 list.
 async function recordOutgoing(m: MailInput, key: string, target: string, deps: MailDeps): Promise<MailResult> {
-	const known = byKey.get(key);
-	const at = deps.now?.() ?? new Date().toISOString();
+	const known = byKey.get(key), at = deps.now?.() ?? new Date().toISOString();
+	const closeKeys = (keys: string[], sentAt: string) => {
+		const repliedKeys: string[] = [], closedRefs: string[] = [];
+		for (const k of keys) { const p = byKey.get(k)?.reply; if (setMailReply(k, "sent", sentAt) && p !== "replied") repliedKeys.push(k); const c = deps.answerDrafts?.(k, { at: sentAt, how: "external" }); if (Array.isArray(c)) closedRefs.push(...c); }
+		return { repliedKeys, closedRefs };
+	};
+	const notify = (sentAt: string, summary: string | undefined, info: { repliedKeys: string[]; closedRefs: string[] }) => deps.onOutgoing?.({ key, source: m.source, id: m.id, subject: m.subject, from: m.from ?? "", to: m.to, cc: m.cc, at: sentAt, account: m.account, summary, body: m.body }, info);
 	// A sent mail first reported without its body (a sent-folder poll that only read the list) takes the body when it is posted again with one.
 	if (known?.dir === "out" && !known.html && (m.html || m.body?.trim())) {
 		const attachments = markInline(saveAttachments(key, m.attachments), m.html);
 		if (!(await saveHtml(key, m.html ?? plainAsHtml(m.body), attachments))) return { ok: true, key, target, duplicate: true, direction: "out" };
 		const preview = known.summary ? "" : mailPreview(m.body);
 		recordMail({ ...known, html: true, ...(preview ? { preview } : {}), ...(attachments.length ? { attachments } : {}) });
+		notify(known.at, known.summary, { repliedKeys: [], closedRefs: [] });
 		return { ok: true, key, target, duplicate: true, direction: "out", html: true };
 	}
 	if (known) {
-		const replied = known.dir !== "out" && known.reply !== "replied";
-		if (replied) setMailReply(key, "sent", at);
-		// `html` = the body is kept: a poster marks the sent mail done on it alone, so a repost answered by an older gateway is tried again.
+		if (known.dir === "out") return { ok: true, key, target, duplicate: true, direction: "out", ...(known.html ? { html: true as const } : {}) };
+		const sentAt = m.at ?? at, answered = answeredBy({ subject: m.subject, to: m.to, cc: m.cc, at: sentAt }).filter(k => k !== key), replied = known.reply !== "replied" || answered.length > 0;
+		notify(sentAt, m.summary, withMailBatch(() => closeKeys([key, ...answered], sentAt)));
 		return { ok: true, key, target, duplicate: true, direction: "out", ...(replied ? { replied: true as const } : {}), ...(known.html ? { html: true as const } : {}) };
 	}
-	const summary = m.summary ?? "";
-	const preview = summary ? "" : mailPreview(m.body);
-	const sentAt = m.at ?? at;
-	// The body the poster sent is kept like an incoming mail's (the sanitized HTML next to the record), so the sent mail can be opened in full.
-	const attachments = markInline(saveAttachments(key, m.attachments), m.html);
-	const html = await saveHtml(key, m.html ?? plainAsHtml(m.body), attachments);
-	const answered = answeredBy({ subject: m.subject, to: m.to, cc: m.cc, at: sentAt });
-	withMailBatch(() => {
-		recordMail({ key, source: m.source, id: m.id, subject: m.subject, from: m.from ?? "", ...(m.to ? { to: m.to } : {}), ...(m.cc ? { cc: m.cc } : {}), ...(m.account ? { account: m.account } : {}), at: sentAt, dir: "out", ...(summary ? { summary } : {}), ...(m.todo ? { todo: m.todo } : {}), ...(m.questions ? { questions: m.questions } : {}), ...(preview ? { preview } : {}), ...(attachments.length ? { attachments } : {}), ...(html ? { html: true as const } : {}) });
-		for (const k of answered) setMailReply(k, "sent", sentAt);
-	});
+	const summary = m.summary ?? "", preview = summary ? "" : mailPreview(m.body), sentAt = m.at ?? at, attachments = markInline(saveAttachments(key, m.attachments), m.html);
+	const html = await saveHtml(key, m.html ?? plainAsHtml(m.body), attachments), answered = answeredBy({ subject: m.subject, to: m.to, cc: m.cc, at: sentAt });
+	notify(sentAt, summary, withMailBatch(() => { recordMail({ key, source: m.source, id: m.id, subject: m.subject, from: m.from ?? "", ...(m.to ? { to: m.to } : {}), ...(m.cc ? { cc: m.cc } : {}), ...(m.account ? { account: m.account } : {}), at: sentAt, dir: "out", ...(summary ? { summary } : {}), ...(m.todo ? { todo: m.todo } : {}), ...(m.questions ? { questions: m.questions } : {}), ...(preview ? { preview } : {}), ...(attachments.length ? { attachments } : {}), ...(html ? { html: true as const } : {}) }); return closeKeys(answered, sentAt); }));
 	return { ok: true, key, target, direction: "out", ...(answered.length ? { replied: true as const } : {}), ...(html ? { html: true as const } : {}) };
 }
 
