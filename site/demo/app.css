@@ -122,8 +122,8 @@ code, pre { font-family: var(--mono); }
 .card, .list, .fs-card, .ccard, .cv-card, .ms-card, .pj-card, .fc-card, .hcb-card, .apps-card, .kk-draft, .kk-lp, .kk-chat, .kk-rooms, .mbox-reply, .tr-n, .rq, .sheet, .bm.rep, .bm.alert, .cv-side { --ff-fill: var(--layer); }
 dialog.dlg { --ff-fill: var(--ff-pop); }
 .fs-body.panel { --ff-fill: var(--card); }
-@media (max-width: 1099px) { #v-chat:not(.cv-listing) { --ff-fill: var(--card); } }
-@media (max-width: 639px) { .fs-card, dialog.dlg.fs-card[open] { --ff-fill: var(--card); } .fs-body.panel { --ff-fill: var(--layer); } } /* a phone sheet is grey with white panels; mobile chat sits on --bg */
+@media (max-width: 1099px) { #v-chat:not(.cv-listing) { --ff-fill: var(--layer); } }
+@media (max-width: 639px) { .fs-card, dialog.dlg.fs-card[open] { --ff-fill: var(--card); } .fs-body.panel { --ff-fill: var(--layer); } } /* a phone sheet is grey with white panels */
 svg.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 button:disabled { opacity: .4; cursor: default; pointer-events: none; }
 kbd { display: inline-block; flex: none; padding: 0 var(--sp-15); border: 1px solid var(--line-2); border-radius: 4px; background: var(--layer); color: var(--fg-3); font: 500 11px/16px var(--font); }
@@ -2353,10 +2353,6 @@ button.nt-x:active { background: var(--active); color: var(--fg); }
 /* Computers / Gateways (33-peers.js): top-left desktop popover & mobile bottom sheet (Stitch v2). */
 .appbar.hasp:not(.back) h1 { cursor: pointer; }
 @media (max-width: 1099px) { .appbar.hasp:not(.back) h1 { flex: 0 1 auto; margin-right: auto; } }
-.appbar:not(.back) h1.pdot { position: relative; padding-right: var(--sp-3); }
-.appbar:not(.back) h1.pdot::after { content: ""; position: absolute; right: 0; bottom: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.appbar.hasp:not(.back) h1::before { content: ""; flex: none; width: 6px; height: 6px; border-right: 1.5px solid var(--fg-3); border-bottom: 1.5px solid var(--fg-3); transform: rotate(45deg); transition: transform var(--m-fast) var(--m-ease); }
-.appbar.hasp.pr-open:not(.back) h1::before { transform: rotate(-135deg); }
 .brand-c { position: relative; display: flex; flex: none; margin-left: calc(var(--sp-1) * -1); color: var(--fg-3); }
 .brand-c[hidden] { display: none; }
 .brand-c .ic { width: 14px; height: 14px; transition: transform var(--m-fast) var(--m-ease); }
@@ -2365,11 +2361,6 @@ button.nt-x:active { background: var(--active); color: var(--fg); }
 .brand-c.p-need::after { background: var(--warn); }
 .ni .nub.pc { background: var(--accent); }
 .ni .nub.pc.p-need { background: var(--warn); }
-.appbar.hasp:not(.back) h1 { position: relative; padding-right: var(--sp-4); }
-.appbar.hasp:not(.back) h1::before { position: absolute; right: 2px; top: 50%; margin-top: calc(var(--sp-15) * -1); }
-.appbar.hasp:not(.back) h1.pdot { min-width: var(--btn-hit); }
-.appbar.hasp:not(.back) h1.pdot::after { right: 0; bottom: auto; top: calc(50% - var(--sp-4)); }
-.appbar:not(.back) h1.p-need::after { background: var(--warn); }
 
 /* Mobile bottom sheet scrim starts below the 48px mobile top bar */
 .ds-bd.pr-bd:not(.anch) { top: calc(48px + env(safe-area-inset-top)); background: var(--scrim); }
@@ -2431,7 +2422,7 @@ button.nt-x:active { background: var(--active); color: var(--fg); }
 .anch .pr-row.pr-manage { min-height: 36px; padding: var(--sp-15) var(--sp-2); border-radius: var(--r-ctl); color: var(--fg-2); }
 .anch .pr-row.pr-manage .pr-t { font-weight: 500; color: var(--fg-2); }
 @media (hover: hover) { .anch .pr-row.pr-manage:hover { background: var(--hover); color: var(--fg); } .anch .pr-row.pr-manage:hover .pr-t { color: var(--fg); } }
-@media (prefers-reduced-motion: reduce) { .pr-row, .brand-c .ic, .appbar.hasp:not(.back) h1::before { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pr-row, .brand-c .ic { transition: none; } }
 
 /* another computer opened inside the installed app (33-peers.js prGo) */
 .pr-frame { position: fixed; inset: 0; z-index: 2000; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background: var(--bg); }
@@ -5228,16 +5219,6 @@ body { display: flow-root; }
 #home-cards .card > .hn:has(> .hc-none) { margin: 0; }
 @media (max-width: 1023px) { #v-home { padding: var(--sp-1) var(--sp-4) var(--sp-6); } }
 
-/* the computer switcher is the sidebar's brand row on a wide screen, so the page title carries no chevron or dot */
-@media (min-width: 1024px) {
-  .appbar:not(.back) h1.pdot::after, .appbar:not(.back) h1.p-need::after { content: none; }
-  .appbar.hasp:not(.back) h1.pdot::after, .appbar.hasp:not(.back) h1.p-need::after { content: none; }
-  .appbar.hasp:not(.back) h1::before { content: none; }
-  .appbar.hasp:not(.back) h1.pdot, .appbar.hasp:not(.back) h1.p-need { padding-right: 0; }
-  .appbar h1.pdot, .appbar h1.p-need { padding-right: 0; }
-  .appbar h1.pdot::after, .appbar h1.p-need::after { content: none; }
-}
-
 /* phone / touch: an app bar control (icon button, usage strip, offline pill) keeps its drawn size and answers a tap over --btn-hit (the back arrow, 4px from the screen edge, grows inward). Neighbouring targets must not share a strip, so icon buttons sit 44px center to center: search and bell (36px each) 8px apart, the 대화 and ⋯ buttons of a mail or kakao title bar (32px each) 12px and 10px apart; the usage strip, wider than 44px, only keeps 2px off the bell so a fractional edge does not hand the bell's last pixel to it */
 @media (pointer: coarse), (max-width: 639px) {
   .appbar .cmdk { margin-right: var(--sp-1); }
@@ -5248,14 +5229,14 @@ body { display: flow-root; }
   .appbar :is(.ib, .ustrip, .conn) { position: relative; }
   .appbar :is(.ib, .ustrip, .conn)::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
   .appbar #back::after { left: 0; transform: translateY(-50%); }
-  .appbar h1.pdot { padding-block: var(--sp-3); margin-block: calc(var(--sp-3) * -1); }   /* the title clips its overflow (ellipsis), so its area is padding with the same margin back */
+  .appbar h1.pdot { min-width: var(--btn-hit); padding-block: var(--sp-3); margin-block: calc(var(--sp-3) * -1); }   /* the title clips its overflow (ellipsis), so its area is padding with the same margin back */
   .appbar.cvconv h1.pdot { padding-block: 0; border-block: var(--sp-3) solid transparent; }   /* a title cut at two lines (-webkit-line-clamp) would show its third line in vertical padding, so the area is a clear border (outside the clip) with the same margin back; its lines stay centred on the bar, which a min-height would not do (-webkit-box-pack is ignored there) */
 }
 
 /* phone / touch: a control in the page body keeps its drawn size and answers a tap over --btn-hit through ::after, like the app bar above (a list row only needs 40). A row that scrolls sideways clips what hangs out above and below it (overflow-x: auto clips y too), so it carries the area as padding and gives the same back as negative margin: nothing moves. Where two areas would share a strip, the line gap or the end of the stack gives way, not the drawn size. */
 @media (pointer: coarse), (max-width: 639px) {
-  :where(.subsum, .mtop-b, .hgreet-more, .hgreet .subline, .board .ch .ib, .ct-file, #c-attach, #send-btn, .cbar .cchip, .mr-f, .nsc-fb, .hm-chip, .pmv-edit, .pmv-more, .dr-rm, .dr-rc-add, .dr-rc-edit .btn, .kk-add-btn, .rq-recv, .rq-og, .rq-pencil, .rq-open, .hrx-n, #mon-tl > .mr .rc-hd .ib) { position: relative; }
-  :where(.subsum, .mtop-b, .hgreet-more, .hgreet .subline, .board .ch .ib, .ct-file, #c-attach, #send-btn, .cbar .cchip, .mr-f, .nsc-fb, .hm-chip, .pmv-edit, .pmv-more, .dr-rm, .dr-rc-add, .dr-rc-edit .btn, .kk-add-btn, .rq-recv, .rq-og, .rq-open, .hrx-n, #mon-tl > .mr .rc-hd .ib)::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
+  :where(.subsum, .mtop-b, .hgreet-more, .hgreet .subline, .board .ch .ib, .ct-hd, .ct-file, .cn-unread-tog, #c-attach, #send-btn, .cbar .cchip, .mr-f, .nsc-fb, .hm-chip, .pmv-edit, .pmv-more, .dr-rm, .dr-rc-add, .dr-rc-edit .btn, .kk-add-btn, .rq-recv, .rq-og, .rq-pencil, .rq-open, .hrx-n, #mon-tl > .mr .rc-hd .ib) { position: relative; }
+  :where(.subsum, .mtop-b, .hgreet-more, .hgreet .subline, .board .ch .ib, .ct-hd, .ct-file, .cn-unread-tog, #c-attach, #send-btn, .cbar .cchip, .mr-f, .nsc-fb, .hm-chip, .pmv-edit, .pmv-more, .dr-rm, .dr-rc-add, .dr-rc-edit .btn, .kk-add-btn, .rq-recv, .rq-og, .rq-open, .hrx-n, #mon-tl > .mr .rc-hd .ib)::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, var(--btn-hit)); height: max(100%, var(--btn-hit)); transform: translate(-50%, -50%); }
   .subsum { z-index: 1; }
   .subsum::after { top: calc(var(--sp-3) * -1); bottom: calc(var(--sp-1) * -1); height: auto; transform: translateX(-50%); }
   .qd-ln .btn.inrow::after { inset: calc(var(--sp-2) * -1 - 1px) calc(var(--sp-05) * -1); }
@@ -5267,11 +5248,13 @@ body { display: flow-root; }
   #kk-rooms .kk-lh { padding-bottom: var(--sp-2); }
   #kk-rooms .kk-views .mr-f::after, .kk-add-btn::after { top: 0; height: var(--btn-hit); transform: translateX(-50%); }
   #kk-rooms .kk-views .mr-f::after { top: calc(var(--sp-05) * -1); }
-  .ct-body { padding-block: var(--sp-4); margin-block: calc(var(--sp-4) * -1); }
+  .ct-hd::after { top: calc(var(--sp-3) * -1); bottom: 0; height: auto; transform: translateX(-50%); }
+  .ct-body { padding: var(--sp-15) 0 calc(var(--sp-4) + var(--sp-05)); margin: calc(var(--sp-15) * -1) 0 calc((var(--sp-4) + var(--sp-05)) * -1); }
   .ct-file { z-index: 1; }
   #mon-tl > .mr .rc-hd .ib { z-index: 1; }
   #mon-tl > .mr .rc-hd .ib::after { top: calc(var(--sp-1) * -1); height: var(--btn-hit); transform: translateX(-50%); }
-  .ct-file::after, .hrx-n::after { height: calc(var(--btn-hit) + var(--sp-2)); }   /* a fraction of a pixel under the rows measured 42 and 43 of 44 */
+  .ct-file::after { top: calc(var(--sp-15) * -1); height: calc(var(--btn-hit) + var(--sp-1)); transform: translateX(-50%); }
+  .hrx-n::after { height: calc(var(--btn-hit) + var(--sp-2)); }   /* a fraction of a pixel under the rows measured 42 and 43 of 44 */
   #c-attach::after { top: calc(var(--sp-2) * -1); height: var(--btn-hit); transform: translateX(-50%); }
   #cbar { padding-block: var(--sp-15) calc(var(--sp-4) + var(--sp-05)); margin-block: calc(var(--sp-15) * -1) calc((var(--sp-4) + var(--sp-05)) * -1); }
   .cbar .cchip::after { top: calc(var(--sp-15) * -1); height: var(--btn-hit); transform: translateX(-50%); }   /* the text box ends 6px above the chips: the area grows down, over the composer's bottom padding */
@@ -5389,15 +5372,20 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
   .ds-bd.anch .ds-sheet.pr-sheet:has(.pr-line) { width: 280px; }
 }
 
-/* Composer & send control (Stitch v2): crisp bordered input box + concentric send button; muted fill when empty */
-.sendrow:not(.ulw) { padding: var(--sp-15) var(--sp-2) var(--sp-15) var(--sp-3) !important; border: 1px solid var(--line) !important; border-radius: var(--r-card) !important; background: var(--bg) !important; }
+.sendrow:not(.ulw) { padding: var(--sp-15) var(--sp-2) var(--sp-15) var(--sp-3) !important; border: 1px solid var(--line) !important; border-radius: var(--r-card) !important; background: var(--layer) !important; }
 .sendrow:not(.ulw):focus-within { border-color: var(--line-2) !important; }
 .sendrow > .ib, .sendrow > .ib.pri { border-radius: var(--r-seg); }
-.sendrow:not(.has-att):has(textarea:placeholder-shown) > .ib.pri:not(.stop) { background: var(--layer); color: var(--fg-3); opacity: .4; pointer-events: none; }
+.sendrow:not(.has-att):has(textarea:placeholder-shown) > .ib.pri:not(.stop) { background: var(--active); color: var(--fg-3); opacity: .75; pointer-events: none; }
 #cbar .cchip { border-radius: var(--r-seg-in); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 
 /* Subagent / background task summary cards inside chat stream */
 .cv-task { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--bg); }
+
+:is(#v-chat, .pane-chat) .bm:not(.rep, .alert, .rc, .pmc) .md :not(pre) > code:not(.path) { background: var(--layer); box-shadow: inset 0 0 0 1px var(--line); }
+:root[data-theme="dark"] :is(#v-chat, .pane-chat) .bm:not(.rep, .alert, .rc, .pmc) .md :not(pre) > code:not(.path) { box-shadow: inset 0 0 0 1px var(--line-2); }
+@container tlcol (max-width: 559.98px) {
+  :is(#v-chat, .pane-chat) .tl-in > .bm:not(.rep, .alert, .rc) { padding: var(--sp-1) 0; }
+}
 
 /* Hide duplicate waiting-queue banner while inline approval card or mobile review sheet is active */
 #v-chat.crv-has #qline { display: none; }
@@ -5405,8 +5393,13 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 #v-chat.in-pane #chat-review-pane, #v-chat.in-pane #chat-review-sheet,
 #v-chat.canvas-open #chat-review-pane, #v-chat.pv-on #chat-review-pane { display: none !important; }
 
-/* Unread counts in chat list render as crisp accent numerals */
-#chat-convo:not(.mon-side) .cv-row .nb { min-width: 0; height: auto; padding: 0; border-radius: 0; background: transparent; color: var(--accent); font: 600 var(--fs-meta)/var(--lh-meta) var(--font); font-variant-numeric: tabular-nums; }
+#chat-convo:not(.mon-side) .cv-m { flex-direction: column; align-items: flex-end; justify-content: center; gap: var(--sp-1); }
+#chat-convo:not(.mon-side) .cv-t { max-width: 100%; }
+#chat-convo:not(.mon-side) .cv-m2 { flex: none; justify-content: flex-end; }
+#chat-convo:not(.mon-side) .cv-m2 > .tag:last-child { margin-right: 0; }
+#chat-convo:not(.mon-side) .cv-row .nb { min-width: 18px; height: 18px; padding: 0 var(--sp-15); border-radius: var(--r-pill); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font: 600 11px/18px var(--font); font-variant-numeric: tabular-nums; }
+:root[data-theme="dark"] #chat-convo:not(.mon-side) .cv-row .nb:not(.warn, .err, .unreplied, .drafted) { background: color-mix(in srgb, var(--unreplied) 18%, transparent); color: var(--unreplied); }
+#chat-convo:not(.mon-side) .cv-row .nb.warn { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
 
 /* Shared review card / sheet typography & controls */
 .crv-top { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
@@ -5449,7 +5442,6 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 .crv-act-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .crv-btn { width: 100%; min-width: 0; height: var(--btn-h); padding: 0 var(--sp-2); }
 
-/* Desktop Chat Workspace (>= 1100px): unified 1px bordered card with spacious room list (320px, 356px >= 1440px) + center stream + optional 340px right approval pane */
 @media (min-width: 1100px) {
   #chat-review-sheet { display: none !important; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: var(--frame-list-w); }
@@ -5460,7 +5452,7 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
     padding: 0;
     column-gap: 0;
     grid-template-columns: var(--cv-w) minmax(0, 1fr);
-    border: 1px solid var(--line);
+    border: 0;
     border-radius: var(--r-card);
     background: var(--card);
     overflow: hidden;
@@ -5489,13 +5481,12 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row { min-height: 44px; padding: var(--sp-2) var(--sp-3); gap: var(--sp-2); border-radius: 0; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-av { width: 30px; height: 30px; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-av .ic { width: 16px; height: 16px; }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-m { gap: var(--sp-15); max-width: 40%; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-m { gap: var(--sp-05); max-width: 40%; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row + .cv-row { margin-top: 0; border-top: 1px solid var(--line); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row.on { background: var(--row-sel); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row.on .cv-n { font-weight: 600; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #cv-head { border-bottom: 1px solid var(--line); padding: var(--sp-3) var(--sp-5); }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > .composer { padding: var(--sp-2) var(--sp-5) var(--sp-4); }
-  #v-chat.mon-ctx::before { border: 1px solid var(--line); }
+  :is(#v-chat, .pane-chat) > .composer { padding: var(--sp-2) var(--sp-4) var(--sp-4); }
   #chat-review-pane {
     position: absolute;
     inset: 0 0 0 auto;
@@ -5529,38 +5520,15 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 /* Mobile Chat, Collapsible Review Sheet & Chat/Project List (< 1100px) */
 @media (max-width: 1099px) {
   #chat-review-pane { display: none !important; }
-  #v-chat:not(.cv-listing) { height: 100%; margin: 0; border-radius: 0; background: var(--bg); }
-  #v-chat:not(.cv-listing) > .pv-seg { padding-inline: var(--sp-2); background: var(--bg); box-shadow: inset 0 -1px 0 var(--line); -webkit-mask-image: none; mask-image: none; }
-  #v-chat:not(.cv-listing):has(> .pv-seg[hidden]):has(> .mon-chat-top[hidden]):has(> .todo[hidden]) > .chatbox { border-top: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) > .todo { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .cv-task { background: var(--card); }
-  #v-chat:not(.cv-listing) .ub { background: var(--row-sel); }
-  #v-chat:not(.cv-listing) .ans-card { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .ans-files .fi-ic, #v-chat:not(.cv-listing) .ans-steps .rc-k { background: var(--layer); }
-  #v-chat:not(.cv-listing) .mfiles:not(.ans-files) .fatt { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .mfiles:not(.ans-files) .fatt .fi-ic { background: var(--layer); }
-  #v-chat:not(.cv-listing) :is(.hcb-card, .sn, .bm.pmc > .ccard, .tl-in > .bm.rep, .tl-in > .bm.alert, .tl-in > .ccard) { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .hcb-chip { background: var(--layer); }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) :is(.md > pre, .md blockquote, .md .tbl, .md .cb) { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .md .tbl { overflow: hidden; }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .more pre { background: var(--card) !important; border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) details > summary { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .md :not(pre) > code:not(.path) { background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-card { background: var(--layer); }
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-files .fi-ic,
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-steps .rc-k { background: var(--card); }
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .mfiles:not(.ans-files) .fatt { background: var(--layer); }
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .mfiles:not(.ans-files) .fatt .fi-ic { background: var(--card); }
-  #v-chat:not(.cv-listing) .bm.pmc > .ccard .md :not(pre) > code:not(.path) { background: var(--layer); box-shadow: none; }
-  #v-chat:not(.cv-listing) #composer > .dcard { background: var(--card); border: 1px solid var(--line); --ff-fill: var(--layer); }
-  #v-chat:not(.cv-listing) .qline { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) > .composer { background: var(--bg); border-top: 0; padding: var(--sp-1) var(--sp-4) var(--sp-3); }
-  #v-chat:not(.cv-listing) > .composer .sendrow:not(.ulw) { background: var(--card) !important; }
+  #v-chat:not(.cv-listing) { height: calc(100% - var(--sp-2)); margin: 0 var(--sp-2) var(--sp-2); padding: 0; border: 0; border-radius: var(--r-sheet); background: var(--card); overflow: hidden; }
+  #v-chat:not(.cv-listing) > .pv-seg { padding-inline: var(--sp-3); background: var(--card); box-shadow: inset 0 -1px 0 var(--line); -webkit-mask-image: none; mask-image: none; }
+  #v-chat:not(.cv-listing) > .todo { margin: var(--sp-2) var(--sp-3) var(--sp-1); }
+  #v-chat:not(.cv-listing) > .composer { background: transparent; border-top: 0; padding: var(--sp-1) var(--sp-3) var(--sp-3); }
   #v-chat.crv-has:not(.cv-listing) > .composer { border-top: 0; padding: 0; }
-  #v-chat.crv-has:not(.cv-listing) > .composer > #send { margin: var(--sp-2) var(--sp-4) var(--sp-3); }
-  #v-chat.crv-has:not(.cv-listing) > .composer > :is(.runstate, .pausenote, .relaynote, #dcard) { margin-inline: var(--sp-4); }
+  #v-chat.crv-has:not(.cv-listing) > .composer > #send { margin: var(--sp-2) var(--sp-3) var(--sp-3); }
+  #v-chat.crv-has:not(.cv-listing) > .composer > :is(.runstate, .pausenote, .relaynote, #dcard) { margin-inline: var(--sp-3); }
 
-  .crv-sheet-wrap { display: flex; flex-direction: column; width: 100%; background: var(--bg); }
+  .crv-sheet-wrap { display: flex; flex-direction: column; width: 100%; background: transparent; }
   .crv-m-toast { display: inline-flex; align-items: center; gap: var(--sp-15); margin: 0 var(--sp-4) var(--sp-2); padding: var(--sp-15) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
   .crv-sheet { display: flex; flex-direction: column; gap: var(--sp-3); max-height: 54dvh; padding: var(--sp-2) var(--sp-4) var(--sp-3); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); border-radius: var(--r-sheet) var(--r-sheet) 0 0; background: var(--card); overflow-y: auto; overscroll-behavior: contain; }
   .crv-grab { flex: none; width: 36px; height: 4px; margin: 0 auto; border-radius: var(--r-pill); background: var(--line-2); }
