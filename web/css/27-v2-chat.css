@@ -27,8 +27,13 @@
 #v-chat.in-pane #chat-review-pane, #v-chat.in-pane #chat-review-sheet,
 #v-chat.canvas-open #chat-review-pane, #v-chat.pv-on #chat-review-pane { display: none !important; }
 
-/* Unread counts in chat list render as crisp accent numerals */
-#chat-convo:not(.mon-side) .cv-row .nb { min-width: 0; height: auto; padding: 0; border-radius: 0; background: transparent; color: var(--accent); font: 600 var(--fs-meta)/var(--lh-meta) var(--font); font-variant-numeric: tabular-nums; }
+#chat-convo:not(.mon-side) .cv-m { flex-direction: column; align-items: flex-end; justify-content: center; gap: var(--sp-1); }
+#chat-convo:not(.mon-side) .cv-t { max-width: 100%; }
+#chat-convo:not(.mon-side) .cv-m2 { flex: none; justify-content: flex-end; }
+#chat-convo:not(.mon-side) .cv-m2 > .tag:last-child { margin-right: 0; }
+#chat-convo:not(.mon-side) .cv-row .nb { min-width: 18px; height: 18px; padding: 0 var(--sp-15); border-radius: var(--r-pill); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font: 600 11px/18px var(--font); font-variant-numeric: tabular-nums; }
+:root[data-theme="dark"] #chat-convo:not(.mon-side) .cv-row .nb:not(.warn, .err, .unreplied, .drafted) { background: color-mix(in srgb, var(--unreplied) 18%, transparent); color: var(--unreplied); }
+#chat-convo:not(.mon-side) .cv-row .nb.warn { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
 
 /* Shared review card / sheet typography & controls */
 .crv-top { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
@@ -110,7 +115,7 @@
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row { min-height: 44px; padding: var(--sp-2) var(--sp-3); gap: var(--sp-2); border-radius: 0; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-av { width: 30px; height: 30px; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-av .ic { width: 16px; height: 16px; }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-m { gap: var(--sp-15); max-width: 40%; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-m { gap: var(--sp-05); max-width: 40%; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row + .cv-row { margin-top: 0; border-top: 1px solid var(--line); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row.on { background: var(--row-sel); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row.on .cv-n { font-weight: 600; }

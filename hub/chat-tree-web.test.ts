@@ -343,3 +343,58 @@ test("S6: a saved pane state or named layout holding a mail or KakaoTalk pane lo
 	expect(await ev<number>(v, `paneCount()`)).toBeLessThan(2);
 	expect(errors).toEqual([]);
 });
+
+test("chat list rows stack time above soft tonal unread pill (light/dark) and merge need+unread into a single warn pill", async () => {
+	notices = [{ id: "n-need", kind: "decision", title: "확인할까요?", ts: at(25), text: "", read: false, decision: { state: "open", to: "ch:7001", options: [{ n: 1, label: "네" }, { n: 2, label: "아니요" }] } }];
+	for (const width of [390, 1280]) {
+		const v = await open(width);
+		await waitFor(v, `NT.items.length > 0 && convNeeds("ch:7001")`);
+		await run(v, `document.documentElement.setAttribute("data-theme", "light"); ts("ch:7001").unread = 1; convSig = ""; convSchedule()`);
+		await waitFor(v, `!!document.querySelector('#chat-convo .cv-row[data-t="ch:7001"] .nb.warn') && !!document.querySelector('#chat-convo .cv-row[data-t="lane:audit"] .nb')`);
+		const probe = await ev<{
+			dir: string; stacked: boolean; pillRadius: number;
+			lightBg: string; lightColor: string; warnBg: string; warnColor: string;
+			needDots: number; warnAria: string;
+		}>(v, `(() => {
+			const norm = document.querySelector('#chat-convo .cv-row[data-t="lane:audit"]');
+			const need = document.querySelector('#chat-convo .cv-row[data-t="ch:7001"]');
+			const m = norm.querySelector(".cv-m"), t = norm.querySelector(".cv-t"), m2 = norm.querySelector(".cv-m2");
+			const nb = norm.querySelector(".nb"), wnb = need.querySelector(".nb.warn");
+			const csM = getComputedStyle(m), csNb = getComputedStyle(nb), csW = getComputedStyle(wnb);
+			const rt = t.getBoundingClientRect(), rm2 = m2.getBoundingClientRect();
+			return {
+				dir: csM.flexDirection,
+				stacked: rm2.top >= rt.bottom - 0.5 && Math.abs(rm2.right - rt.right) <= 1,
+				pillRadius: parseFloat(csNb.borderTopLeftRadius),
+				lightBg: csNb.backgroundColor,
+				lightColor: csNb.color,
+				warnBg: csW.backgroundColor,
+				warnColor: csW.color,
+				needDots: need.querySelectorAll(".cv-m2 .dot").length,
+				warnAria: wnb.getAttribute("aria-label") || "",
+			};
+		})()`);
+		expect(probe.dir).toBe("column");
+		expect(probe.stacked).toBe(true);
+		expect(probe.pillRadius).toBeGreaterThanOrEqual(9);
+		expect(probe.lightBg).not.toBe("rgba(0, 0, 0, 0)");
+		expect(probe.warnBg).not.toBe("rgba(0, 0, 0, 0)");
+		expect(probe.warnColor).not.toBe(probe.lightColor);
+		expect(probe.needDots).toBe(0);
+		expect(probe.warnAria).toContain("답변 필요");
+
+		await run(v, `document.documentElement.setAttribute("data-theme", "dark")`);
+		const dark = await ev<{ bg: string; color: string }>(v, `(() => { const cs = getComputedStyle(document.querySelector('#chat-convo .cv-row[data-t="lane:audit"] .nb')); return { bg: cs.backgroundColor, color: cs.color }; })()`);
+		expect(dark.color).not.toBe(probe.lightColor);
+		expect(dark.bg).not.toBe("rgba(0, 0, 0, 0)");
+		await run(v, `document.documentElement.removeAttribute("data-theme")`);
+
+		await run(v, `document.body.classList.add("hide-unread")`);
+		const hidden = await ev<[string, string]>(v, `[getComputedStyle(document.querySelector('#chat-convo .cv-row[data-t="lane:audit"] .nb')).display, getComputedStyle(document.querySelector('#chat-convo .cv-row[data-t="ch:7001"] .nb.warn')).display]`);
+		expect(hidden).toEqual(["none", "block"]);
+		await run(v, `document.body.classList.remove("hide-unread")`);
+
+		await run(v, `ts("ch:7001").unread = 0; convSig = ""; convSchedule()`);
+		await waitFor(v, `!!document.querySelector('#chat-convo .cv-row[data-t="ch:7001"] .cv-m2 .dot.warn') && !document.querySelector('#chat-convo .cv-row[data-t="ch:7001"] .nb')`);
+	}
+});
