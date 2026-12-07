@@ -294,3 +294,37 @@ for (const w of [390, 1023]) {
 		expect(m.gaps[0]).toBeGreaterThan(0);
 	});
 }
+
+for (const theme of ["light", "dark"] as const) {
+	test(`1280px ${theme}: chat frame keeps the 1px card border without horizontal overflow or inner misalignment`, async () => {
+		const v = await page(1280, theme, `go("chat", MAIN)`, `current === "chat" && !!document.querySelector("#v-chat > #chat-convo .cv-row")`);
+		await shot(v, `chat-frame-1280-${theme}`);
+		const m = await q<{ bw: string; bc: string; line: string; convoInside: boolean; headInside: boolean; scroll: boolean }>(v, `
+			const probe = document.createElement("i"); probe.style.borderColor = "var(--line)"; document.body.append(probe);
+			const line = getComputedStyle(probe).borderTopColor; probe.remove();
+			const c = document.querySelector("#v-chat"), cs = getComputedStyle(c), cr = c.getBoundingClientRect();
+			const side = document.querySelector("#chat-convo").getBoundingClientRect(), hd = document.querySelector("#cv-head").getBoundingClientRect();
+			return { bw: cs.borderTopWidth, bc: cs.borderTopColor, line,
+				convoInside: Math.abs(side.left - (cr.left + 1)) <= 0.5 && Math.abs(side.top - (cr.top + 1)) <= 0.5,
+				headInside: Math.abs(hd.right - (cr.right - 1)) <= 0.5 && Math.abs(hd.top - (cr.top + 1)) <= 0.5,
+				scroll: document.documentElement.scrollWidth <= innerWidth };`);
+		expect(m).toEqual({ bw: "1px", bc: m.line, line: m.line, convoInside: true, headInside: true, scroll: true });
+	});
+	test(`390px ${theme}: mobile chat frame keeps the 1px card border while list mode keeps outer 0px and card 1px`, async () => {
+		const v = await page(390, theme, `go("chat", MAIN)`, `current === "chat" && !document.querySelector("#v-chat").classList.contains("cv-listing")`);
+		await shot(v, `chat-frame-390-${theme}`);
+		const conv = await q<{ bw: string; bc: string; line: string; scroll: boolean }>(v, `
+			const probe = document.createElement("i"); probe.style.borderColor = "var(--line)"; document.body.append(probe);
+			const line = getComputedStyle(probe).borderTopColor; probe.remove();
+			const cs = getComputedStyle(document.querySelector("#v-chat"));
+			return { bw: cs.borderTopWidth, bc: cs.borderTopColor, line, scroll: document.documentElement.scrollWidth <= innerWidth };`);
+		expect(conv).toEqual({ bw: "1px", bc: conv.line, line: conv.line, scroll: true });
+		await v.evaluate(`void go("chat", "list")`);
+		await waitFor(v, `document.querySelector("#v-chat").classList.contains("cv-listing") && !!document.querySelector("#v-chat .cv-card")`);
+		const list = await q<{ outer: string; card: string; scroll: boolean }>(v, `
+			return { outer: getComputedStyle(document.querySelector("#v-chat")).borderTopWidth,
+				card: getComputedStyle(document.querySelector("#v-chat .cv-card")).borderTopWidth,
+				scroll: document.documentElement.scrollWidth <= innerWidth };`);
+		expect(list).toEqual({ outer: "0px", card: "1px", scroll: true });
+	});
+}

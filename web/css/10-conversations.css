@@ -106,7 +106,7 @@
 /* 채팅 목록 (proto listHtml): 대화는 한 장의 카드에, '메일 · 카카오톡'은 제목과 그 아래 카드로. */
 #chat-convo:not(.mon-side) { background: transparent; border-radius: 0; }
 .cv-foot { display: flex; justify-content: center; margin-top: var(--sp-2); }
-.cv-card { overflow: hidden; border-radius: var(--r-card); background: var(--card); }
+.cv-card { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
 .cv-card .ended { margin-top: 0; }
 .cv-sec { margin: var(--sp-6) var(--sp-1) var(--sp-2); color: var(--fg-2); font: 600 14px/20px var(--font); }
 .cv-sec:first-child { margin-top: 0; }
@@ -155,7 +155,7 @@
   #v-monitoring > .chatbox { grid-row: 4; }
   /* 채팅: 시제품의 두 단 (proto .chat2 = 340px 목록 + 대화 카드 하나). 카드는 ::before가 그려 머리·todo·타임라인·컴포저가 한 면 안에 있어요 */
   :is(#v-chat, .pane-chat) { --cv-w: var(--frame-list-w); position: relative; display: grid; max-width: none; column-gap: var(--frame-gap); grid-template-columns: var(--cv-w) minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; }
-  #v-chat::before { content: ""; grid-column: 2; grid-row: 1 / -1; border-radius: var(--r-card); background: var(--card); }
+  #v-chat::before { content: ""; grid-column: 2; grid-row: 1 / -1; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
   #v-chat.mail-open { --cv-w: 256px; }   /* 메일 스레드 패널이 대화 옆에 서면 목록 단을 적당히 조절해 원문·목록 폭을 함께 지켜요 */
   :is(#v-chat, .pane-chat) > * { grid-column: 2; position: relative; z-index: 1; }
   #v-chat > .cv-side { grid-column: 1; grid-row: 1 / -1; display: block; min-height: 0; margin-bottom: var(--sp-4); padding: 0; }

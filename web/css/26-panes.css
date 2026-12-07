@@ -6,12 +6,13 @@
 #split > .pane-side > .cv-side { display: block; height: 100%; }
 #v-chat.cnv-fold > .cv-side { display: none; position: absolute; z-index: 5; top: 0; bottom: calc(var(--sp-4) * -1); left: 0; width: var(--cv-w); padding: 0; border-radius: var(--r-card); background: var(--card); overflow-y: auto; box-shadow: var(--float); }
 #v-chat.cnv-fold.ls-open > .cv-side { display: block; }
+#v-chat.cnv-fold > .cv-side .cv-card { border: 0; }
 #split > .pane-tree { grid-column: 2; display: flex; min-width: 0; min-height: 0; }
 
 .pane, .pane-row, .pane-col { flex: 1 1 0; display: flex; min-width: 0; min-height: 0; }
 .pane-row { flex-direction: row; }
 .pane-col, .pane { flex-direction: column; }
-.pane { position: relative; border-radius: var(--r-card); background: var(--card); overflow: hidden; }
+.pane { position: relative; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); overflow: hidden; }
 .pane > .pane-x { position: absolute; top: var(--sp-4); right: var(--sp-3); z-index: 3; }
 /* the 목록 button of the conversation beside a 캔버스 that folds the list: at its head's left, a full touch target */
 #v-chat.cnv-fold > .pane-ls { position: absolute; top: var(--sp-2); left: var(--sp-2); z-index: 3; width: 44px; height: 44px; border-radius: var(--r-ctl); }

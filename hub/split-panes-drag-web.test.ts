@@ -230,7 +230,7 @@ test("⌥⌘\\ splits, ⌥⌘1 and ⌥⌘W work the panes, and ⌘\\ alone still
 
 test("where two panes would be narrower than 280px the keys split nothing and say why, like the drag; from 576px conversation width both split", async () => {
 	const v = await open(1280);
-	await run(v, `$("#v-chat").style.width = "863px"`);
+	await run(v, `$("#v-chat").style.width = "865px"`);
 	await drag(v, ROW("lane:가나"), ONE, 0.97, 0.5, false);
 	await waitFor(v, `PD && PD.hit`);
 	expect(await ev(v, `[PD.hit.side, $(".pn-ghost .pn-gh").textContent]`)).toEqual(["center", "창이 좁아 여기서 열어요"]);
@@ -240,7 +240,7 @@ test("where two panes would be narrower than 280px the keys split nothing and sa
 	await waitFor(v, `!!document.querySelector(".snack")`);
 	expect(await ev(v, `[paneCount() < 2, !!$("#split"), document.querySelector(".snack").textContent]`)).toEqual([true, false, "창이 좁아 칸을 나눌 수 없어요"]);
 	const w = await open(1280);
-	await run(w, `$("#v-chat").style.width = "864px"`);
+	await run(w, `$("#v-chat").style.width = "866px"`);
 	await drag(w, ROW("lane:가나"), ONE, 0.97, 0.5, false);
 	await waitFor(w, `PD && PD.hit`);
 	expect(await ev(w, `[PD.hit.side, $(".pn-ghost .pn-gh").textContent]`)).toEqual(["right", "오른쪽에 새 칸"]);

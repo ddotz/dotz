@@ -87,7 +87,7 @@ for (const width of [1280, 1920]) {
 		expect(project.content?.x).toBe(project.left!.x + project.left!.w + 20);
 		expect(chat.content?.x).toBe(chat.left!.x + chat.left!.w);
 		expect(project.right).toBe(24);
-		expect(chat.right).toBe(20);
+		expect(chat.right).toBe(21);
 	});
 
 	test(`at ${width}px S4: a project's drill-in page sits in the content box of 프로젝트`, async () => {
