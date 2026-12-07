@@ -19,7 +19,8 @@ import type { AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } fr
 
 const DATA = process.env.DOTZ_DIR!;
 const l: typeof Lanes = await import("./lanes.ts");
-(await import("./lanestate.ts")).resetLaneStateForTest();
+const { lanes, resetLaneStateForTest } = await import("./lanestate.ts");
+resetLaneStateForTest();
 
 class FakeAgent implements AgentProcess {
 	pid = 7600;
@@ -108,6 +109,8 @@ beforeAll(() => {
 	l.setIdleHandler(() => {});
 });
 afterEach(() => {
+	for (const name of [...lanes.keys()]) l.stopLane(name);
+	lanes.clear();
 	alertSpy.mockReset();
 	holdUsage().resolve(0);
 	reports.length = 0;

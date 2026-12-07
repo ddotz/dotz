@@ -71,6 +71,8 @@ describe("schedules say facts, are listed in settings and open to their result",
 		test(`the monitoring rows say the latest run, wait in grey, repeat in words and run now at ${width}px, once the fine ones are unfolded (S8)`, async () => {
 			const v = await boot(width, height);
 			await run(v, `go("monitoring")`);
+			await waitFor(v, `document.querySelector('#mon-side [data-mon-tab="monitors"]')`);
+			await run(v, `document.querySelector('#mon-side [data-mon-tab="monitors"]').click()`);
 			await waitFor(v, `document.querySelector('#mon-side .cv-row.cv-fold')`);
 			await run(v, `document.querySelector('#mon-side .cv-row.cv-fold').click()`);
 			await waitFor(v, `document.querySelector('${row("sample-3 회의 알림")} .cv-p')`);

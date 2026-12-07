@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { createPrompts, type Pending, type PromptDeps } from "./prompts.ts";
 import { prompt } from "./laneprompt.ts";
 import type { Lane } from "./lanestate.ts";
+import { BURST_WAIT_MS, DEFAULTS } from "./config.ts";
 import { bursts, intake } from "./intake.ts";
 import { awaiting, settleRefs } from "./outbound.ts";
 import { GATHER_MAX_MS } from "./promptburst.ts";
@@ -242,29 +243,28 @@ test("each owner message of an answered burst stops waiting in the UI", () => {
 	expect(awaiting.get("ch:settle")).toEqual([{ ref: "other", by: "other" }]);
 });
 
-test("a lone message waits only the short window; 3-second gaps behind an unanswered message are gathered into one flush", async () => {
+test("a lone message waits only the short window; 1-second gaps behind an unanswered message are gathered into one flush", async () => {
 	const T = "t-burst";
 	process.env.DOTZ_NO_ORCHESTRATOR = "1";
 	const msg = (id: string) => ({ ts: new Date().toISOString(), kind: "message", source: "web", channel: T, author: "local", text: id, mid: id });
 	intake(msg("m1"), T, "m1");
-	await advance(1999);
+	await advance(DEFAULTS.coalesce_ms - 1);
 	expect(bursts.has(T)).toBe(true);
 	await advance(1);
-	expect(bursts.has(T)).toBe(false);   // lone message latency: unchanged 2 s
+	expect(bursts.has(T)).toBe(false);
 	expect(awaiting.get(T)?.map(w => w.ref)).toEqual(["m1"]);
 	await advance(1000);
 	for (const id of ["m2", "m3", "m4"]) {
 		intake(msg(id), T, id);
-		await advance(3000);
+		await advance(1000);
 		expect(bursts.has(T)).toBe(true);
 	}
 	expect(bursts.get(T)!.events.map(e => e.text)).toEqual(["m2", "m3", "m4"]);
-	await advance(9000);
+	await advance(BURST_WAIT_MS - 1000);
 	expect(bursts.has(T)).toBe(false);
-	// The answer arrived: the next message opens a new exchange, not a burst, and gets the short window.
 	awaiting.set(T, []);
 	intake(msg("m5"), T, "m5");
-	await advance(2000);
+	await advance(DEFAULTS.coalesce_ms);
 	expect(bursts.has(T)).toBe(false);
 	await advance(GATHER_MAX_MS);
 	delete process.env.DOTZ_NO_ORCHESTRATOR;

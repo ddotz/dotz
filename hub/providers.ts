@@ -116,7 +116,7 @@ async function cached<K extends keyof typeof cache>(key: K, load: () => Promise<
 	const hit = cache[key], stale = Boolean(hit && hit.stamp === stamp);
 	if (stale && Date.now() - hit!.at < (key === "models" ? MODELS_TTL_MS : TTL_MS)) return hit!.value;
 	const pending = loading.get(key);
-	if (pending?.stamp === stamp) return stale ? hit!.value : (pending.run as Promise<V>);
+	if (pending && pending.stamp === stamp) return stale ? hit!.value : (pending.run as Promise<V>);
 	const run = (async (): Promise<V> => {
 		const value = await load();
 		if (value !== undefined && loading.get(key)?.run === run) {

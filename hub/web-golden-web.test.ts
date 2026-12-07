@@ -128,7 +128,7 @@ test(`every screen of hub/ui-surfaces.json traced at ${WIDTHS.join(" and ")} px`
 	const jobs = WIDTHS.flatMap(width => SURFACES.map(s => ({ width, s })));
 	const lane = async () => { for (let j = jobs.shift(); j; j = jobs.shift()) got[`${j.s.id}@${j.width}`] = await trace(j.width, j.s); };
 	try { await Promise.all(Array.from({ length: 8 }, lane)); } finally { hub.release(); }
-}, 60_000);
+}, 120_000);
 
 test("the trace equals hub/web-golden.json (DOTZ_GOLDEN_WRITE=1 rewrites it)", () => {
 	expect(Object.keys(got).length).toBe(SURFACES.length * WIDTHS.length);

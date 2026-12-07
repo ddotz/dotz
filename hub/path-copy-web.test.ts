@@ -143,12 +143,12 @@ for (const [name, width] of [["390", 390], ["1280", 1280]] as const) {
 		expect(got.result.map(b => b.label)).toEqual(["열기", "나중에", "무시"]);
 		// The draft card's row is the small step at every width; on a phone only its ::after grows the touch area to 44px (ui-spec, 418d545).
 		for (const b of got.draft) {
-			expect(b.radius).toBe("10px");
+			expect(b.radius).toBe("8px");
 			expect(b.h).toBe(32);
 			if (width === 390) expect(b.hit).toBe("-8px");   // 32 + 2 x 8: a 44px reach that a fraction of a pixel in the row cannot bring under 44
 		}
 		for (const b of got.result) {
-			expect(b.radius).toBe("10px");
+			expect(b.radius).toBe("8px");
 			expect(b.h).toBe(width === 390 ? 44 : 36);
 		}
 		expect(got.draft[0]!.bg).not.toBe(got.draft[1]!.bg);

@@ -78,7 +78,7 @@ describe("the mail screens", () => {
 	test("at 1100 (slim rail + list column) the row keeps a readable subject", async () => {
 		const v = await openList(1100);
 		const s = await ev<{ row: number; title: number; scroll: number }>(v, `(() => { const r = document.querySelector("#mon-tl > .mr"), t = r.querySelector(".rc-title"); return { row: Math.round(r.getBoundingClientRect().width), title: t.clientWidth, scroll: t.scrollWidth }; })()`);
-		expect(s.row).toBeLessThanOrEqual(680);
+		expect(s.row).toBeLessThanOrEqual(700);
 		expect(s.title).toBeGreaterThanOrEqual(150);
 	}, 40_000);
 

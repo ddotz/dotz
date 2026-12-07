@@ -75,10 +75,12 @@ test("the send approvals of every app are no 답변 필요 rows or groups; one �
 	expect(got.badge).toBe("6");
 });
 
-test("the 답장 대기 row opens the 답장 대기 screen, which lists all six items", async () => {
+test("the 답장 대기 row opens the 답장 대기 screen, which shows the six-item deck and lists all six items in list mode", async () => {
 	for (const [w, h] of [[390, 900], [1280, 900]] as const) {
 		const v = await open(w, h);
 		await v.evaluate(`(document.querySelector('#home-now .hr[data-k="replies"]').click(), 0)`);
-		await waitFor(v, `current === "monitoring" && MON.sel === "replies" && document.querySelectorAll("#mon-tl .rq-c").length === 6`);
+		await waitFor(v, `current === "monitoring" && MON.sel === "replies" && document.querySelectorAll("#mon-tl .rq-c").length === 1 && document.querySelector("#mon-tl .rq-deck-pos")?.textContent?.includes("6")`);
+		await v.evaluate(`(document.querySelector('#mon-tl [data-k="rq-mode"]').click(), 0)`);
+		await waitFor(v, `document.querySelectorAll("#mon-tl .rq-c").length === 6`);
 	}
 }, 30_000);

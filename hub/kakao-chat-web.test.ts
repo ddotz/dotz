@@ -420,7 +420,7 @@ describe("카카오톡 at desktop width (1280x800)", async () => {
 	});
 
 	test("an empty request field has the switched-off send arrow, the same look as the chat composer", async () => {
-		expect(await q(v, `const t = document.querySelector("#kk-text"); t.value = ""; t.dispatchEvent(new Event("input", { bubbles: true })); const b = document.querySelector("#kk-send-btn"), look = () => { const c = getComputedStyle(b); return [c.opacity, c.pointerEvents]; }, e = look(); t.value = "가"; t.dispatchEvent(new Event("input", { bubbles: true })); const f = look(); t.value = ""; return [...e, ...f]`)).toEqual(["0.4", "none", "1", "auto"]);
+		expect(await q(v, `const t = document.querySelector("#kk-text"); t.value = ""; t.dispatchEvent(new Event("input", { bubbles: true })); const b = document.querySelector("#kk-send-btn"), look = () => { const c = getComputedStyle(b); return [c.opacity, c.pointerEvents]; }, e = look(); t.value = "가"; t.dispatchEvent(new Event("input", { bubbles: true })); const f = look(); t.value = ""; return [...e, ...f]`)).toEqual(["0.75", "none", "1", "auto"]);
 	});
 
 	test("a request with no draft waiting makes a new draft ({intent}); 보내기 on its card puts a 보내는 중 bubble on the right; sent clears it once read back; failed shows the reason", async () => {

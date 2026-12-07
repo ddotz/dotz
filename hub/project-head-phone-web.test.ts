@@ -59,7 +59,7 @@ const open = async (v: View): Promise<View> => {
 };
 
 // Measured on origin/main (the fixture above): the card at 1280.
-const WIDE_1280 = {"head":{"x":616,"y":68,"w":636,"h":100},"hmain":{"x":636,"y":88,"w":422,"h":60},"htop":{"x":636,"y":88,"w":422,"h":32},"title":{"x":628,"y":88,"w":290,"h":32},"purpose":{"x":628,"y":124,"w":438,"h":24},"hact":{"x":1074,"y":88,"w":158,"h":40},"chat":{"x":1074,"y":90,"w":110,"h":36},"more":{"x":1192,"y":88,"w":40,"h":40},"tag":{"x":918,"y":94,"w":43,"h":20},"upd":{"x":969,"y":96,"w":89,"h":16},"first":{"x":616,"y":184,"w":636,"h":140}};
+const WIDE_1280 = {"head":{"x":388,"y":64,"w":868,"h":100},"hmain":{"x":408,"y":84,"w":659,"h":60},"htop":{"x":408,"y":84,"w":659,"h":32},"title":{"x":400,"y":84,"w":524,"h":32},"purpose":{"x":400,"y":120,"w":675,"h":24},"hact":{"x":1083,"y":84,"w":153,"h":40},"chat":{"x":1083,"y":86,"w":105,"h":36},"more":{"x":1196,"y":84,"w":40,"h":40},"tag":{"x":924,"y":90,"w":46,"h":20},"upd":{"x":978,"y":92,"w":88.5,"h":16},"first":{"x":388,"y":180,"w":868,"h":140}};
 
 // The WebViews are started in the describe body (collection time, on no test's clock): the first start of a process is the slow one. The two phone
 // tests share one view, each navigates it again (a navigation resets the page); 1280 is its own view because the viewport differs.

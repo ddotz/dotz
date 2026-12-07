@@ -51,7 +51,7 @@ test("프로젝트: a failed list keeps its 다시 시도, and pressing it loads
 
 test("모니터링: a failed list says so as a card with 다시 시도 and never claims there is no news", async () => {
 	await view.evaluate(failing("/api/monitors"));
-	await view.evaluate(`(NM.loaded = false, NM.failed = false, go("monitoring"), loadMonitors(), 0)`);
+	await view.evaluate(`(NM.loaded = false, NM.failed = false, go("monitoring"), monTabSet("monitors"), loadMonitors(), 0)`);
 	await waitFor(`NM.failed && !!document.querySelector('#mon-side [data-k="retry"]')`);
 	expect((await texts("#mon-side .empty, #mon-feed .empty")).join("|")).not.toContain("새 감시 소식이 없어요");
 	await view.evaluate(`(api = __api, document.querySelector('#mon-side [data-k="retry"]').click(), 0)`);

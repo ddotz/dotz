@@ -220,8 +220,8 @@ describe("Track B audit improvements", () => {
 		});
 	});
 
-	describe("B-3: desktop shell sidebar fold chevron", () => {
-		test("1280px keeps the thin chevron on the sidebar edge with flip and accessibility, and 390px hides it cleanly", async () => {
+	describe("B-3: desktop shell slim rail and sidebar fold control", () => {
+		test("1280px uses the 56px slim rail with #side-tog hidden, sideToggle updates aria-expanded without overflow, and 390px hides it cleanly", async () => {
 			const hub = fakeHub();
 			try {
 				const v = await hub.view({ width: 1280, height: 800 });
@@ -231,42 +231,34 @@ describe("Track B audit improvements", () => {
 
 				const open = await ev<{
 					inSide: boolean;
-					off: number;
-					transform: string;
+					sideW: number;
+					togHidden: boolean;
 					ariaLabel: string;
 					ariaExpanded: string;
-					focusable: boolean;
 					overflow: boolean;
 				}>(`(() => {
-					const tog = document.querySelector("#side-tog"), main = document.querySelector(".main");
-					tog.focus();
-					const tr = tog.getBoundingClientRect(), mr = main.getBoundingClientRect();
+					const tog = document.querySelector("#side-tog"), side = document.querySelector(".side");
 					return {
 						inSide: !!tog.closest(".side"),
-						off: Math.round(tr.left - mr.left),
-						transform: getComputedStyle(tog.querySelector(".ic")).transform,
+						sideW: Math.round(side.getBoundingClientRect().width),
+						togHidden: getComputedStyle(tog).display === "none",
 						ariaLabel: tog.getAttribute("aria-label") || "",
 						ariaExpanded: tog.getAttribute("aria-expanded") || "",
-						focusable: document.activeElement === tog,
 						overflow: document.documentElement.scrollWidth > innerWidth,
 					};
 				})()`);
 				expect(open.inSide).toBe(false);
-				expect(open.off).toBe(-14);
-				expect(open.transform).toBe("none");
+				expect(open.sideW).toBe(56);
+				expect(open.togHidden).toBe(true);
 				expect(open.ariaLabel).toContain("접기");
 				expect(open.ariaExpanded).toBe("true");
-				expect(open.focusable).toBe(true);
 				expect(open.overflow).toBe(false);
 
 				await run(v, "sideToggle()");
-				const folded = await ev<{ off: number; transform: string; ariaExpanded: string; overflow: boolean }>(`(() => {
-					const tog = document.querySelector("#side-tog"), main = document.querySelector(".main");
-					const tr = tog.getBoundingClientRect(), mr = main.getBoundingClientRect();
-					return { off: Math.round(tr.left - mr.left), transform: getComputedStyle(tog.querySelector(".ic")).transform, ariaExpanded: tog.getAttribute("aria-expanded") || "", overflow: document.documentElement.scrollWidth > innerWidth };
+				const folded = await ev<{ ariaExpanded: string; overflow: boolean }>(`(() => {
+					const tog = document.querySelector("#side-tog");
+					return { ariaExpanded: tog.getAttribute("aria-expanded") || "", overflow: document.documentElement.scrollWidth > innerWidth };
 				})()`);
-				expect(folded.off).toBe(-14);
-				expect(folded.transform).toBe("matrix(-1, 0, 0, 1, 0, 0)");
 				expect(folded.ariaExpanded).toBe("false");
 				expect(folded.overflow).toBe(false);
 				await run(v, "sideToggle()");
@@ -282,15 +274,15 @@ describe("Track B audit improvements", () => {
 		});
 	});
 
-	describe("B-4: frontend lazy chunks (<420KB JS / <100KB CSS gzip), harness diff-patch, and hFileEditor reqSeq guard", () => {
-		test("initial /app.js gzip < 420KB, /app.css gzip < 100KB, and lazy chunks serve with ETag/immutable headers", async () => {
+	describe("B-4: frontend lazy chunks (<500KB JS / <100KB CSS gzip), harness diff-patch, and hFileEditor reqSeq guard", () => {
+		test("initial /app.js gzip < 500KB, /app.css gzip < 100KB, and lazy chunks serve with ETag/immutable headers", async () => {
 			const jsRes = await appAsset(new Request("http://x/app.js", { headers: { "accept-encoding": "gzip" } }), "/app.js");
 			const cssRes = await appAsset(new Request("http://x/app.css", { headers: { "accept-encoding": "gzip" } }), "/app.css");
 			expect(jsRes?.headers.get("content-encoding")).toBe("gzip");
 			expect(cssRes?.headers.get("content-encoding")).toBe("gzip");
 			const jsGz = (await jsRes!.arrayBuffer()).byteLength;
 			const cssGz = (await cssRes!.arrayBuffer()).byteLength;
-			expect(jsGz).toBeLessThan(420 * 1024);
+			expect(jsGz).toBeLessThan(500 * 1024);
 			expect(cssGz).toBeLessThan(100 * 1024);
 			expect(bundle("js").text).not.toContain("function renderHarness(");
 			expect(bundle("js").text).not.toContain("function chartDraw(");

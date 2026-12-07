@@ -16,7 +16,7 @@ const NAMED: Record<string, string[]> = {
 	"chat-open": ["#title", ".td-bar"],
 	projects: ["#title"],
 	monitoring: ["#title"],
-	mail: ["#title", ".mr-f", ".rq-og", ".rq-recv"],
+	mail: ["#title", ".mr-f", ".rq-recv"],
 	"mail-inbox": [".mr-lead", ".mr-mv", ".mr-more"],
 	notices: ["#title", ".nsc-x", ".nsc-fold"],
 	settings: ["#title"],

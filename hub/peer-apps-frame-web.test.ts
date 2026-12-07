@@ -58,7 +58,7 @@ const local = gateway(false), peer = gateway(true);
 afterAll(() => { local.stop(); peer.stop(); });
 
 type Box = { x: number; r: number; y: number; w: number };
-const box = (v: View, sel: string) => ev<Box | null>(v, `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const b = e.getBoundingClientRect(); return { x: Math.round(b.left), w: Math.round(b.width), r: Math.round(b.right), y: Math.round(b.top) }; })()`);
+const box = (v: View, sel: string) => ev<Box | null>(v, `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const b = e.getBoundingClientRect(), acc = e.closest(".mon-acc-body"); return { x: Math.round(b.left), w: Math.round(b.width), r: Math.round(b.right), y: Math.round(acc ? b.top - acc.getBoundingClientRect().top : b.top) }; })()`);
 const still = (v: View) => waitFor(v, `document.getAnimations().length === 0`);
 
 type Side = "local" | "peer";
@@ -97,7 +97,7 @@ const FLOWS: Record<string, Flow> = {
 		list: `!MON.list && document.querySelector("#mon-tl .bm.mr[data-t]")`,
 		open: `document.querySelector("#mon-tl .bm.mr[data-t] .rc-title").click()`,
 		opened: `current === "chat" && target === ${JSON.stringify(MAIL_T)} && document.querySelector("#chat-convo") && !document.querySelector("#timeline:empty")`,
-		screen: { wide: ["#mx-pane", "#mon-head", "#mon-tl .bm.mr"], narrow: ["#mon-tl .mx-tabs", "#mon-tl", "#mon-tl .bm.mr"] },
+		screen: { wide: ["#mon-side", "#mon-head", "#mon-tl .bm.mr"], narrow: ["#mon-tl .mx-tabs", "#mon-tl", "#mon-tl .bm.mr"] },
 		item: { wide: ["#chat-convo", "#v-chat .chatbox", "#chat-convo .mx-pr"], narrow: ["#v-chat", "#v-chat .chatbox", "#timeline"] },
 	},
 	youtube: {
@@ -105,8 +105,8 @@ const FLOWS: Record<string, Flow> = {
 		list: `!$("#cm").hidden && CM.loaded && document.querySelector("#cm-rooms .kk-row")`,
 		open: `document.querySelector("#cm-rooms .kk-row").click()`,
 		opened: `CM.open && !CM.loading && document.querySelector("#cm-in .kk-m, #cm-in .cm-c")`,
-		screen: { wide: ["#cm-rooms", "#mon-head", "#cm-rooms .kk-row"], narrow: ["#cm-rooms", "#cm-rooms", "#cm-rooms .kk-row"] },
-		item: { wide: ["#cm-rooms", "#cm-chat", "#cm-rooms .kk-row"], narrow: ["#cm-chat", "#cm-chat", "#cm-in .kk-m, #cm-in .cm-c"] },
+		screen: { wide: ["#mon-side", "#mon-head", '#mon-side .mon-acc-body[data-acc-kind="comments"] .mon-acc-item'], narrow: ["#cm-rooms", "#cm-rooms", "#cm-rooms .kk-row"] },
+		item: { wide: ["#mon-side", "#cm-chat", '#mon-side .mon-acc-body[data-acc-kind="comments"] .mon-acc-item'], narrow: ["#cm-chat", "#cm-chat", "#cm-in .kk-m, #cm-in .cm-c"] },
 	},
 };
 

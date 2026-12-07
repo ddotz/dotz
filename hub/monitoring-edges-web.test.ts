@@ -57,7 +57,22 @@ describe.each([[412, 844], [1280, 800]])("모니터링 앱 칸 at %ipx", (width,
 	// The rooms are the app's panel (the left column on a wide window, the one column on a phone): its state and room cards share the panel's width and its
 	// title and + 추가 its edges. On a wide window the head card is the content column's, to the right of the panel (the boxes against 채팅: kakao-comments-two-pane-web).
 	test("카카오톡: 감시 상태와 대화방 카드가 방 목록 칸과 한 폭이고 제목과 + 추가도 같은 끝에 서요, 넓은 창의 머리는 그 오른쪽 칸에", async () => {
-		await open("i:kakao", `document.querySelector("#kk-rooms .kk-own") && document.querySelector("#kk-rooms .kk-watch .kk-row")${headShown ? ` && document.querySelector("#mon-head .mon-hdwrap")` : ""}`);
+		if (headShown) {
+			await open("i:kakao", `document.querySelector('#mon-side .mon-acc-body[data-acc="i:kakao"] .mon-acc-item') && document.querySelector("#mon-head .mon-hdwrap")`);
+			await shot("kakao");
+			const [side] = await edges(view, ["#mon-side"]);
+			const [acc] = await edges(view, ['#mon-side .mon-acc-body[data-acc="i:kakao"]']);
+			const [head] = await edges(view, ["#mon-head .mon-hdwrap"]);
+			const [title] = await edges(view, ['#mon-side .mon-acc-body[data-acc="i:kakao"] .mon-acc-pills .mr-f']);
+			const [add] = await edges(view, ['#mon-side .mon-acc-body[data-acc="i:kakao"] .mon-acc-add-btn']);
+			expect(acc.l).toBeGreaterThanOrEqual(side.l);
+			expect(acc.r).toBeLessThanOrEqual(side.r);
+			expect(title.l).toBeGreaterThanOrEqual(acc.l);
+			expect(add.r).toBeLessThanOrEqual(acc.r);
+			expect(head.l).toBeGreaterThan(side.r);
+			return;
+		}
+		await open("i:kakao", `document.querySelector("#kk-rooms .kk-own") && document.querySelector("#kk-rooms .kk-watch .kk-row")`);
 		await shot("kakao");
 		const cards = await edges(view, ["#kk-rooms", "#kk-rooms .kk-own", "#kk-rooms .kk-watch"]);
 		expect(cards.length).toBe(3);
@@ -67,8 +82,7 @@ describe.each([[412, 844], [1280, 800]])("모니터링 앱 칸 at %ipx", (width,
 		expect(title.l).toBe(one.l);
 		expect(add.r).toBe(one.r);
 		const head = await edges(view, ["#mon-head .mon-hdwrap"]);
-		expect(head.length).toBe(headShown ? 1 : 0);
-		if (headShown) expect(head[0].l).toBeGreaterThan(one.r);
+		expect(head.length).toBe(0);
 	});
 
 	test("카카오톡: 보기 알약이 지켜보는 방을 거르고, 빈 보기는 그렇다고 말해요", async () => {

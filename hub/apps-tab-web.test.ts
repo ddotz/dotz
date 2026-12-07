@@ -56,7 +56,11 @@ describe("the 앱 tab list (S8)", () => {
 		monitors = [watch("서버 응답"), watch("백업 확인", { last_result: "fail", fails: 1 }), watch("디스크 점검")];
 		notices = []; queue = [];
 		const v = await boot(1280, ["x:zeta"]);
-		expect(await keys(v)).toEqual(["replies", "x:zeta", "i:kakao", "i:mail", "i:youtube", "x:docs", "add-app", "#모니터링", "m:백업 확인", "fold:일반 모니터링"]);
+		expect(await keys(v)).toEqual(["replies", "x:zeta", "i:kakao", "i:mail", "i:youtube", "x:docs", "add-app"]);
+		expect(await ev<string[]>(v, `[...document.querySelectorAll("#mon-side .mon-sec")].map(s => s.textContent)`)).toEqual([]);
+		await run(v, `document.querySelector('#mon-side [data-mon-tab="monitors"]').click()`);
+		await waitFor(v, `MONL.tab === "monitors" && document.querySelector("#mon-side .mon-sec")`);
+		expect(await keys(v)).toEqual(["#모니터링", "m:백업 확인", "fold:일반 모니터링"]);
 		expect(await ev<string[]>(v, `[...document.querySelectorAll("#mon-side .mon-sec")].map(s => s.textContent)`)).toEqual(["모니터링"]);
 	});
 
@@ -143,6 +147,7 @@ describe("the 앱 tab list (S8)", () => {
 		monitors = [watch("서버 응답"), watch("디스크 점검")];
 		notices = []; queue = [];
 		const v = await boot(1280);
+		await run(v, `document.querySelector('#mon-side [data-mon-tab="monitors"]').click()`);
 		const fold = `document.querySelector('#mon-side .cv-row.cv-fold')`;
 		await waitFor(v, fold);
 		expect(await ev<[string, string, boolean]>(v, `[${fold}.querySelector(".cv-n").textContent, ${fold}.getAttribute("aria-expanded"), !!document.querySelector('#mon-side [data-k^="m:"]')]`)).toEqual(["모두 정상 · 마지막 확인 5분 전", "false", false]);
@@ -169,7 +174,7 @@ describe("the 앱 tab list (S8)", () => {
 		await run(wide, `go("monitoring", "m:서버 응답")`);
 		await waitFor(wide, `MON.sel === "m:서버 응답" && !MON.list`);
 		await frame(wide);
-		expect(await ev<string[]>(wide, `${side}.map(r => r.dataset.k)`)).toEqual(["replies", "m:백업 확인", "m:서버 응답", "fold:일반 모니터링"]);
+		expect(await ev<string[]>(wide, `${side}.map(r => r.dataset.k)`)).toEqual(["m:백업 확인", "m:서버 응답", "fold:일반 모니터링"]);
 		expect(await ev<string>(wide, `document.querySelector("#mon-side .cv-row.on").dataset.k`)).toBe("m:서버 응답");
 		expect(await ev<string>(wide, `document.querySelector("#mon-side .cv-row.cv-fold .cv-p").textContent`)).toBe("모니터 1개");
 		const phone = await boot(390);
@@ -187,6 +192,8 @@ describe("the 앱 tab list (S8)", () => {
 		peers = miniWith("peer-ok", "peer-ok2");
 		const v = await boot(1280);
 		await waitFor(v, `PQ.loaded && PQ.list.length`);
+		await run(v, `document.querySelector('#mon-side [data-mon-tab="monitors"]').click()`);
+		await waitFor(v, `document.querySelectorAll("#mon-side .cv-row.cv-fold").length === 2`);
 		await frame(v);
 		const folds = `[...document.querySelectorAll("#mon-side .cv-row.cv-fold")]`;
 		expect(await ev<string[]>(v, `${folds}.map(f => f.querySelector(".cv-p").textContent)`)).toEqual(["모니터 1개", "맥미니에서 돌아요 · 모니터 2개"]);
@@ -253,10 +260,13 @@ describe("the 앱 tab list (S8)", () => {
 			monitors = [watch("디스크 점검")];
 			notices = []; queue = [];
 			const v = await boot(width);
-			await waitFor(v, `document.querySelector("#mon-side .mon-sec-go")`);
+			await run(v, `document.querySelector('#mon-side [data-mon-tab="monitors"]').click()`);
+			await waitFor(v, `document.querySelector("#mon-side .mon-sec-go") && document.querySelector("#mon-side .cv-row.cv-fold")`);
+			await run(v, `document.querySelector("#mon-side .cv-row.cv-fold").click()`);
+			await waitFor(v, `document.querySelector('#mon-side .cv-row[data-k="m:디스크 점검"]')`);
 			const edge = (sel: string) => `(() => { const n = document.querySelector(${JSON.stringify(sel)}), s = getComputedStyle(n); return [getComputedStyle(n, "::after").content, n.getBoundingClientRect().right - parseFloat(s.paddingRight)]; })()`;
 			const [hc, he] = await ev<[string, number]>(v, edge("#mon-side .mon-sec-go"));
-			const [rc, re] = await ev<[string, number]>(v, edge('#mon-side .cv-row[data-k="i:mail"]'));
+			const [rc, re] = await ev<[string, number]>(v, edge('#mon-side .cv-row[data-k="m:디스크 점검"]'));
 			expect(rc).not.toBe("none");
 			expect(hc).toBe(rc);
 			expect(Math.abs(he - re)).toBeLessThanOrEqual(1);

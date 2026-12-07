@@ -129,7 +129,7 @@ describe("every overlay opens as the shared full-screen frame", () => {
 		expect(sheet.w).toBe(390);
 		expect(sheet.t).toBeGreaterThan(0);
 		expect(sheet.h).toBeLessThan(844);
-		expect(await phone.evaluate(`getComputedStyle(document.querySelector(".ds-sheet")).borderTopLeftRadius`)).toBe("20px");
+		expect(await phone.evaluate(`getComputedStyle(document.querySelector(".ds-sheet")).borderTopLeftRadius`)).toBe("16px");
 		await phone.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
 		await waitFor(phone, `!document.querySelector(".ds-bd")`);
 	}, 30_000);

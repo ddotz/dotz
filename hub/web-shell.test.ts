@@ -98,7 +98,7 @@ describe("the web terminal is a real terminal, in a headless browser", () => {
 			cols: SH.term.cols, rows: SH.term.rows, title: document.querySelector(".dtitle").textContent })`) as string);
 		expect(m).toMatchObject({ xterm: true, cmd: false, keys: false, words: false, focused: true, wphInXterm: 0, taAc: "off", taSpell: "false" });
 		expect(m.font).toMatch(/mono|Menlo|SF/i);
-		expect(m.color).toBe("rgb(240, 241, 245)");
+		expect(m.color).toBe("rgb(244, 244, 245)");
 		expect(m.styleRules.length).toBeGreaterThan(0);
 		expect(m.styleRules.every((n: number) => n > 0)).toBe(true);
 		expect(m.dlgW).toBeLessThanOrEqual(840);

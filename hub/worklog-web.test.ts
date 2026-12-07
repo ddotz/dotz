@@ -7,7 +7,7 @@ const iso = (day: number, h: number, m = 0) => `2026-11-${String(day).padStart(2
 const post = (ts: string, text: string, extra: object = {}) => ({ ts, kind: "out", source: "gateway", target: "worklog", text, ...extra });
 const sess = (ts: string, key: string, text: string, extra: object = {}) => post(ts, text, { source: "orchestrator", update_key: key, ...extra });
 const LONG = "예약 점검을 마쳤고 바뀐 것은 하나도 없었으며 다음 점검도 같은 시각에 그대로 이어서 돌아가도록 두었어요 그래서 따로 할 일은 없어요";
-const ONE_SENTENCE = "메일함 앱의 로그인 화면과 목록 화면과 상세 화면과 설정 화면을 모두 같은 틀로 다시 맞추는 일을 끝냈고 시험도 모두 통과했어요";
+const ONE_SENTENCE = "메일함 앱의 로그인 화면과 목록 화면과 상세 화면과 설정 화면과 알림 배지 동작과 모바일 반응형 여백까지 모두 같은 틀로 다시 맞추는 일을 끝냈고 관련 통합 시험도 모두 통과했어요";
 
 const EVENTS = [
 	// day 8: 12 posts

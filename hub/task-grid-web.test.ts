@@ -3,7 +3,7 @@ import { afterAll, expect, test } from "bun:test";
 import { appAsset, indexPage } from "./webapp.ts";
 
 const NOW = Date.now(), iso = (ago: number) => new Date(NOW - ago).toISOString();
-const LONG = "결과 파일을 모아서 정리한 뒤에 다음 주 회의 자료까지 함께 만들어 두는 아주 긴 이름의 작업이고 이 제목은 어떤 카드에서든 두 줄을 넘어가요";
+const LONG = "결과 파일을 모아서 정리한 뒤에 다음 주 회의 자료까지 함께 만들어 두고 변경 이력과 검토 의견과 최종 배포 점검표까지 한 번에 묶어서 공유하는 아주 긴 이름의 작업이고 이 제목은 넓은 한 칸 카드에서도 두 줄을 넘어가요";
 let clock = 900_000;
 const row = (id: string, title: string) => { clock -= 1000; return { ts: iso(clock), kind: "out", source: "gateway", target: "web", text: `백그라운드 작업으로 맡겼어요: ${title}`, system: "deferred", worker: id, work: { id, status: "running", at: NOW, created_at: NOW - 900_000 } }; };
 const say = (text: string) => { clock -= 1000; return { ts: iso(clock), kind: "message", source: "web", channel: "web", text, mid: text }; };

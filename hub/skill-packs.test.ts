@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { codingHarnessEnv, codingHarnessFiles, harnessInstructions } from "./done-gate.ts";
 import { agyAgent, HARNESS_PLUGIN, installHarnessPlugin } from "./runtime/agy-home.ts";
@@ -10,7 +10,6 @@ import { claudeAgent, hasSkills, listInstalledPacks, materializeSkillPacks, norm
 
 const roots: string[] = [];
 const VENDOR_CORE = join(import.meta.dir, "..", "vendor", "dotz-core");
-const REAL_PSTACK = join(homedir(), ".dotz", "skill-packs", "pstack");
 
 afterEach(() => {
 	resetSkillPackWarningsForTest();
@@ -411,19 +410,26 @@ describe("materializeSkillPacks", () => {
 	});
 });
 
-describe("real pstack pack materialization across omp, Claude Code, and agy", () => {
-	test("compiles pstack cleanly with 53 skills, rules/routines.md, and agents/{comment-sicko,deep-reviewer}.md", () => {
-		expect(existsSync(REAL_PSTACK)).toBe(true);
+describe("pstack-shaped pack materialization across omp, Claude Code, and agy", () => {
+	test("compiles pack cleanly with skills, rules/routines.md, and agents/{comment-sicko,deep-reviewer}.md", () => {
 		const root = makeRoot("dotz-pstack-");
 		const dataDir = join(root, "data");
 		const fakeHome = join(root, "home");
 		const fakeAgent = join(root, "omp-agent");
+		const packDir = join(root, "pstack-fixture");
+		writeTree(packDir, {
+			"skills/ulw/SKILL.md": "---\nname: ulw\ndescription: Autonomous execution\n---\nBody.\n",
+			"skills/no-comments/SKILL.md": "---\nname: no-comments\ndescription: Comment hygiene\n---\nBody.\n",
+			"skills/tdd/SKILL.md": "---\nname: tdd\ndescription: Test-driven development\n---\nBody.\n",
+			"rules/routines.md": "---\nalwaysApply: true\n---\nRoutines by request: use matching skills.\n",
+			"agents/comment-sicko.md": '---\nname: comment-sicko\ndescription: Comment reviewer\ntools: read, grep, find\nmodel: "@task"\n---\nReview comments.\n',
+			"agents/deep-reviewer.md": '---\nname: deep-reviewer\ndescription: Deep reviewer\nmodel: "@plan"\n---\nReview hard calls.\n',
+		});
 		const savedEnv = { HOME: process.env.HOME, PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR };
 		process.env.HOME = fakeHome;
 		process.env.PI_CODING_AGENT_DIR = fakeAgent;
 
 		try {
-			// Seed user-level conflicting rule/agent in ~/.omp/agent to prove omp-overlay exempts pack rules & agents.
 			writeTree(fakeAgent, {
 				"rules/routines.md": "user routines\n",
 				"rules/owner-only.md": "owner only\n",
@@ -435,17 +441,14 @@ describe("real pstack pack materialization across omp, Claude Code, and agy", ()
 			const res = materializeSkillPacks({
 				coreDir: VENDOR_CORE,
 				dataDir,
-				skillPacks: [REAL_PSTACK],
+				skillPacks: [packDir],
 			});
 
 			expect(res.dir).toBe(join(dataDir, "compiled-packs", res.fingerprint));
 			expect(res.coreDir).toBe(VENDOR_CORE);
 
-			// 53 skills, routines.md, comment-sicko.md, deep-reviewer.md
 			const skillNames = readdirSync(join(res.dir, "skills")).sort();
-			expect(skillNames).toHaveLength(53);
-			expect(skillNames).toContain("ulw");
-			expect(skillNames).toContain("no-comments");
+			expect(skillNames).toEqual(["no-comments", "tdd", "ulw"]);
 			expect(readdirSync(join(res.dir, "rules")).sort()).toContain("routines.md");
 			expect(readdirSync(join(res.dir, "agents")).sort()).toEqual(["comment-sicko.md", "deep-reviewer.md"]);
 
@@ -506,12 +509,11 @@ describe("real pstack pack materialization across omp, Claude Code, and agy", ()
 			expect(instructions).not.toContain("alwaysApply:");
 			expect(instructions).toContain(`\`${join(res.dir, "skills")}/<name>/SKILL.md\``);
 
-			// 3. agy: installHarnessPlugin links 53 skills, converts agents, writes rules/AGENTS.md, hooks point to coreDir.
 			const gem = join(dataDir, "lanes", "pstack-lane", "agy");
 			installHarnessPlugin(res.dir, gem);
 			const plugin = join(gem, "config", "plugins", HARNESS_PLUGIN);
 			expect(lstatSync(join(plugin, "skills")).isSymbolicLink()).toBe(true);
-			expect(readdirSync(join(plugin, "skills"))).toHaveLength(53);
+			expect(readdirSync(join(plugin, "skills")).sort()).toEqual(["no-comments", "tdd", "ulw"]);
 			expect(readdirSync(join(plugin, "agents")).sort()).toEqual(["comment-sicko.md", "deep-reviewer.md"]);
 			for (const file of ["comment-sicko.md", "deep-reviewer.md"]) {
 				const text = readFileSync(join(plugin, "agents", file), "utf8");

@@ -83,7 +83,7 @@ describe("캔버스 at 1680px", () => {
 			return { fold: c.classList.contains("cnv-fold"), btn: !!c.querySelector(":scope > .pane-ls"), side: b("#chat-convo"), comp: b("#composer"), canvas: b("#canvas") };`);
 		expect(r.fold).toBe(false);
 		expect(r.btn).toBe(false);
-		expect(r.side.w).toBe(240);
+		expect(r.side.w).toBe(296);
 		expect(r.comp.l).toBeGreaterThanOrEqual(r.side.r);
 		expect(r.canvas.l).toBeGreaterThanOrEqual(r.comp.r);
 		expect(r.canvas.w).toBeGreaterThanOrEqual(400);
@@ -121,7 +121,7 @@ describe("캔버스 at 1280px", () => {
 		await waitOn(v, `document.querySelector("#v-chat").classList.contains("ls-open")`);
 		const o = await lay();
 		expect(o.sideShown).toBe(true);
-		expect(o.side!.w).toBe(240);
+		expect(o.side!.w).toBe(288);
 		expect(o.btn!.expanded).toBe("true");
 		expect(o.canvas).toEqual(a.canvas);
 		expect(o.comp).toEqual(a.comp);
@@ -134,7 +134,7 @@ describe("캔버스 at 1280px", () => {
 		await waitOn(v, `document.querySelector("#canvas").hidden && !document.querySelector("#v-chat").classList.contains("cnv-fold")`);
 		const z = await lay();
 		expect(z).toMatchObject({ fold: false, open: false, sideShown: true, btn: null });
-		expect(z.side).toMatchObject({ w: 240 });
+		expect(z.side).toMatchObject({ w: 288 });
 	}, 30_000);
 
 	for (const theme of ["light", "dark"] as const) test(`the list opened over the conversation is a layer of its own (${theme})`, async () => {

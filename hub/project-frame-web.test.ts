@@ -76,26 +76,29 @@ for (const width of [1099, 1100, 1280, 1920]) views[width] = await hub.view({ wi
 for (const v of Object.values(views)) await v.navigate("about:blank");
 
 for (const width of [1280, 1920]) {
-	test(`at ${width}px 프로젝트 uses the left column, content column and right edge of 채팅`, async () => {
+	test(`at ${width}px 프로젝트 uses its two-column frame alongside 채팅's unified card`, async () => {
 		const v = await boot(views[width]);
 		const chat = await chatFrame(v);
 		const project = await projectFrame(v);
 		expect(chat.twoCols).toBe(true);
 		expect(project.twoCols).toBe(true);
-		expect(project.left).toEqual(chat.left);
-		expect(project.content).toEqual(chat.content);
-		expect(project.right).toBe(chat.right);
+		expect(project.left?.w).toBe(288);
+		expect(chat.left?.w).toBe(width >= 1440 ? 296 : 288);
+		expect(project.content?.x).toBe(project.left!.x + project.left!.w + 20);
+		expect(chat.content?.x).toBe(chat.left!.x + chat.left!.w);
+		expect(project.right).toBe(24);
+		expect(chat.right).toBe(20);
 	});
 
-	test(`at ${width}px S4: a project's drill-in page sits in the content box of 채팅`, async () => {
+	test(`at ${width}px S4: a project's drill-in page sits in the content box of 프로젝트`, async () => {
 		const v = await boot(views[width]);
-		const chat = await chatFrame(v);
-		await projectFrame(v);
+		const project = await projectFrame(v);
 		await run(v, `document.querySelector('.pm-sec [data-k="sessions"]').click()`);
 		await waitFor(v, `document.querySelector(".fs-card.pdv:not([aria-hidden]) .srows")`);
 		const drill = await frame(v, "#v-projects", ".fs-card.pdv");
-		expect(drill.content).toEqual(chat.content);
-		expect(drill.right).toBe(chat.right);
+		expect(drill.content?.x).toBe(project.content?.x);
+		expect(drill.content?.w).toBe(project.content?.w);
+		expect(drill.right).toBe(project.right);
 	});
 }
 

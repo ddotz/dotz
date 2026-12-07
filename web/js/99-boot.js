@@ -17,7 +17,6 @@
   if (pushOpenTs && h.view === "chat") cvJump(pushOpenTs);   // the first draw lands on the tapped message (chatOpen); 30-notices.js pushOpen finishes by its kind
   // The first paint needs the history and the plan, not the state: ask for all of them at once instead of state first (the state
   // is the biggest answer and nothing the conversation draws waits for it; a lane that is gone is switched away from inside refreshState).
-  const bootAt = Date.now();
   const state = refreshState();
   // #notices needs the state and the notices (asked for in index.html), not the main chat: go() loads a conversation when it is first opened.
   // Landing on 홈 (every computer switch from a conversation does) the hidden conversation waits for the state: its activity is the slowest answer on a busy gateway.
@@ -42,8 +41,7 @@
     lastId = m.lastEventId;
     raLoad();   // the one reply queue (10-reply-actions.js): what waits may have changed while the stream was away
     // The drawn conversation stays as it is: loadTarget redraws it only when the read brought something new.
-    // Skip the duplicate refetch on the initial reset right after boot (<2s); every reconnect (`opened`) always rereads so zero messages are missed.
-    const reread = opened || (ts(target).hLoaded && Date.now() - bootAt >= 2000);
+    const reread = opened || ts(target).hLoaded;
     if (opened) { refreshState(); loadNotices(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); if (typeof kkResync === "function") kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
     if (reread) { loadTarget(target, hasCached(ts(target))); convLoad(); }
     opened = true;

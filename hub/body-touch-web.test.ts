@@ -39,6 +39,13 @@ const BODY_HITS = `(() => {
 		if (b.width <= 0 || b.height <= 0) continue;
 		const cx = b.left + b.width / 2, cy = b.top + b.height / 2;
 		if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight || b.bottom > navTop) continue;
+		let clipped = false;
+		for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) {
+			if (!/(auto|scroll)/.test(getComputedStyle(p).overflowY) || p.scrollHeight <= p.clientHeight + 1) continue;
+			const pb = p.getBoundingClientRect();
+			if (b.top < pb.top - 1 || b.bottom > pb.bottom + 1) { clipped = true; break; }
+		}
+		if (clipped) continue;
 		const hit = (x, y) => { const t = document.elementFromPoint(x, y); return !!t && (t === e || e.contains(t)); };
 		if (!hit(cx, cy)) continue;
 		const reach = (dx, dy) => { let n = 0; while (n < 60 && hit(cx + dx * (n + 1), cy + dy * (n + 1))) n++; return n; };

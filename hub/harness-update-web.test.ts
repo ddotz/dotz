@@ -196,7 +196,7 @@ test("settings: an OmO update marks only 작업 프로그램, a dotz update only
 		await run(v, `go("settings")`);
 		await waitFor(v, `document.querySelector("#settings").textContent.includes("작업 프로그램")`);
 		const tags = (hd: string) => `[...([...document.querySelectorAll("#settings .li")].find(r => r.querySelector(".hd") && r.querySelector(".hd").textContent === "${hd}") || document.createElement("i")).querySelectorAll(".tag")].map(t => t.textContent)`;
-		const s = await q<{ upd: string[]; rt: string[]; title: string; hidden: boolean }>(v, `const b = document.querySelector("#nav-upd"); return { upd: ${tags("업데이트")}, rt: ${tags("작업 프로그램")}, title: b.title, hidden: b.hidden }`);
+		const s = await q<{ upd: string[]; rt: string[]; title: string; hidden: boolean }>(v, `const b = document.querySelector("#nav-upd"); return { upd: ${tags("버전")}, rt: ${tags("작업 프로그램")}, title: b.title, hidden: b.hidden }`);
 		expect(s).toEqual({ upd: c.upd, rt: c.rt, title: c.title, hidden: false });
 		await run(v, `[...document.querySelectorAll("#settings .li")].find(r => r.textContent.includes("작업 프로그램")).scrollIntoView({ block: "center" })`);
 		await waitFor(v, `document.getAnimations().every(a => a.playState !== "running")`);
