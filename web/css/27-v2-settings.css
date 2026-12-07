@@ -27,8 +27,6 @@
 .st2-ctl-t { font-size: var(--fs-row); line-height: var(--lh-row); font-weight: 600; color: var(--fg); }
 .st2-ctl-end { flex: none; display: flex; align-items: center; }
 .st2-ctl-end > .sel { min-width: 180px; max-width: 260px; height: var(--btn-h); border: 1px solid var(--line); background: var(--bg); }
-.st2-eff { flex: none; flex-wrap: nowrap; }
-.st2-eff > button { flex: none; padding: 0 var(--sp-3); }
 
 .st2-quota { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-4); border-bottom: 1px solid var(--line); }
 .st2-qhd { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); min-width: 0; }

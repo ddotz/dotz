@@ -19,23 +19,6 @@ function st2ModelCur() {
   return typeof targetCurModel === "function" ? targetCurModel(om) : { model: om.model || "", thinking: om.thinking || "" };
 }
 
-function st2EffortMap(model, cur) {
-  const lvls = typeof effortLevels === "function" ? effortLevels(model, cur) : [];
-  const pick = (prefs, fb) => prefs.find(x => lvls.includes(x)) || fb || "";
-  const fast = pick(["low", "minimal", "off"], lvls[0]);
-  const mid = pick(["medium", "auto"], lvls[Math.floor(lvls.length / 2)] || lvls[0]);
-  const deep = pick(["high", "xhigh", "max"], lvls[lvls.length - 1]);
-  const c = String(cur || "").toLowerCase();
-  let active = "mid";
-  if (c === "off" || c === "minimal" || c === "low") active = "fast";
-  else if (c === "high" || c === "xhigh" || c === "max") active = "deep";
-  return {
-    supported: lvls.length > 1,
-    active,
-    levels: { fast, mid, deep },
-  };
-}
-
 function st2QuotaData() {
   const q = (typeof SQ !== "undefined" && SQ) || (typeof HQ !== "undefined" && HQ) || null;
   const low = q && typeof tightLimit === "function" ? tightLimit(q) : null;
@@ -83,7 +66,8 @@ function st2ModelPane(goFn) {
   const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : ""].filter(Boolean).join(" · ") : "";
   const ver = typeof UPD !== "undefined" && UPD.info && UPD.info.running ? stUpdShort(UPD.info.running) : "";
   const connected = typeof P !== "undefined" && P ? provConnected() : null;
-  const eff = st2EffortMap(cur.model, cur.thinking);
+  const hasM = typeof M !== "undefined" && !!M;
+  const effItems = hasM && cur.model ? effortItems(cur.model, cur.thinking) : [];
 
   const modelPicker = selectButton({
     label: TX("settings.v2.default_model"),
@@ -99,23 +83,20 @@ function st2ModelPane(goFn) {
     onPick: v => (v && v !== cur.model ? putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)) : undefined),
   });
 
-  const effSeg = el("div", { class: "seg st2-eff", role: "tablist", "aria-label": TX("settings.v2.reasoning") },
-    ...[["fast", TX("settings.v2.eff_fast")], ["mid", TX("settings.v2.eff_mid")], ["deep", TX("settings.v2.eff_deep")]].map(([k, label]) => {
-      const on = eff.active === k;
-      const lvl = eff.levels[k];
-      return el("button", {
-        type: "button",
-        role: "tab",
-        class: on ? "on" : null,
-        "aria-selected": String(on),
-        disabled: !eff.supported || !cur.model || !lvl,
-        onclick: () => {
-          if (!lvl || lvl === cur.thinking) return;
-          putModel("orchestrator", { thinking: lvl }, TX("settings.fb.confirm_restart"), `${modelName(cur.model)} · ${thinkKo(lvl)}`);
-        },
-        text: label,
-      });
-    }));
+  const effPicker = selectButton({
+    label: TX("settings.v2.reasoning"),
+    text: v => (v ? thinkKo(v) : "–"),
+    items: () => {
+      if (typeof M === "undefined" || !M) {
+        if (typeof loadModels === "function") loadModels(true);
+        return [];
+      }
+      return effortItems(cur.model, cur.thinking);
+    },
+    value: cur.thinking,
+    onPick: v => (v && v !== cur.thinking ? putModel("orchestrator", { thinking: v }, TX("settings.fb.confirm_restart"), `${modelName(cur.model)} · ${thinkKo(v)}`) : undefined),
+  });
+  effPicker.disabled = !cur.model || (hasM && effItems.length <= 1);
 
   const askExt = st2Flag(ST2_LS_ASK, true);
   const autoSum = st2Flag(ST2_LS_SUM, true);
@@ -135,10 +116,10 @@ function st2ModelPane(goFn) {
         el("div", { class: "st2-ctl-tx" },
           el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") }),
           el("div", { class: "sup", text: TX("settings.v2.reasoning_sub") })),
-        el("div", { class: "st2-ctl-end" }, effSeg))),
+        el("div", { class: "st2-ctl-end" }, effPicker))),
     st2QuotaBlock(goFn),
     stList(
-      stToggle("send", TX("settings.v2.ask_ext"), TX("settings.v2.ask_ext_sub"), TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
+      stToggle("send", TX("settings.v2.ask_ext"), "", TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
       stToggle("context", TX("settings.v2.auto_sum"), stContextSub() || TX("settings.v2.auto_sum_sub"), TX("settings.v2.auto_sum"), onOff, autoSum ? "on" : "off", v => { st2FlagSet(ST2_LS_SUM, v === "on"); renderSettings(); }),
       st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
@@ -154,14 +135,13 @@ function st2ApprovalPane(goFn) {
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "approval", hidden: ST2.tab !== "approval" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_approval") })),
     stList(
-      stToggle("send", TX("settings.v2.ask_ext"), TX("settings.v2.ask_ext_sub"), TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
+      stToggle("send", TX("settings.v2.ask_ext"), "", TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
       msHubRow(),
       stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
       stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
-      stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
-      stRow(themeIc(), TX("settings.page.display"), [themeIs() === "dark" ? TX("settings.theme.dark") : TX("settings.theme.light"), chatTabMode() === "main" ? TX("settings.row.chat_tab_main") : TX("settings.row.chat_tab_last")].join(" · "), () => goFn("display"))));
+      stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); })));
 }
 
 function st2AlertsPane(goFn) {
@@ -175,16 +155,21 @@ function st2AlertsPane(goFn) {
       stRow("spark", TX("settings.row.intro"), "", () => introOpen())));
 }
 
-function st2SecurityPane(goFn) {
-  const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;
-  const rtTag = hvNew() ? stTag(TX("settings.tag.new_version")) : undefined;
+function st2SecurityPane() {
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "security", hidden: ST2.tab !== "security" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_security") })),
     stList(
       mnRow(),
       webAccessRow(stRow),
       devicesRow(stRow)),
-    ...dskSettings(),
+    ...dskSettings());
+}
+
+function st2SystemPane(goFn) {
+  const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;
+  const rtTag = hvNew() ? stTag(TX("settings.tag.new_version")) : undefined;
+  return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "system", hidden: ST2.tab !== "system" },
+    el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_system") })),
     stList(
       stRow("download", TX("settings.page.update"), stUpdateSub(), () => goFn("update"), updTag),
       stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
@@ -206,6 +191,7 @@ function st2Desktop(goFn) {
     ["approval", TX("settings.v2.cat_approval")],
     ["alerts", TX("settings.v2.cat_alerts")],
     ["security", TX("settings.v2.cat_security")],
+    ["system", TX("settings.v2.cat_system")],
   ];
   const nav = el("aside", { class: "st2-nav list", role: "tablist", "aria-label": TX("settings.v2.nav_aria") },
     ...cats.map(([k, label]) => {
@@ -223,7 +209,8 @@ function st2Desktop(goFn) {
     st2ModelPane(goFn),
     st2ApprovalPane(goFn),
     st2AlertsPane(goFn),
-    st2SecurityPane(goFn));
+    st2SecurityPane(),
+    st2SystemPane(goFn));
   return [el("div", { class: "st2-desk" }, nav, main)];
 }
 
@@ -253,6 +240,7 @@ function st2Mobile(goFn) {
   const cardRules = stList(
     stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
     st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
+    stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
     st2SwitchRow("bellOff", TX("settings.v2.quiet_bundle"), TX("settings.v2.quiet_bundle_sub"), quiet, on => { st2FlagSet(ST2_LS_QUIET, on); renderSettings(); }),
     stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
     msHubRow(),
@@ -260,8 +248,7 @@ function st2Mobile(goFn) {
     devicesRow(stRow),
     mnRow(),
     stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
-    stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
-    stRow(themeIc(), TX("settings.page.display"), [themeIs() === "dark" ? TX("settings.theme.dark") : TX("settings.theme.light"), chatTabMode() === "main" ? TX("settings.row.chat_tab_main") : TX("settings.row.chat_tab_last")].join(" · "), () => goFn("display")));
+    stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")));
 
   const cardSys = stList(
     stRow("download", TX("settings.v2.version"), stUpdateSub(), () => goFn("update"), updTag),
