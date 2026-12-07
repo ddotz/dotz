@@ -2255,7 +2255,7 @@ button.nt-x:active { background: var(--active); color: var(--fg); }
 /* 채팅 목록 (proto listHtml): 대화는 한 장의 카드에, '메일'은 제목과 그 아래 카드로. */
 #chat-convo:not(.mon-side) { background: transparent; border-radius: 0; }
 .cv-foot { display: flex; justify-content: center; margin-top: var(--sp-2); }
-.cv-card { overflow: hidden; border-radius: var(--r-card); background: var(--card); }
+.cv-card { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
 .cv-card .ended { margin-top: 0; }
 .cv-sec { margin: var(--sp-6) var(--sp-1) var(--sp-2); color: var(--fg-2); font: 600 14px/20px var(--font); }
 .cv-sec:first-child { margin-top: 0; }
@@ -2304,7 +2304,7 @@ button.nt-x:active { background: var(--active); color: var(--fg); }
   #v-monitoring > .chatbox { grid-row: 4; }
   /* 채팅: 시제품의 두 단 (proto .chat2 = 340px 목록 + 대화 카드 하나). 카드는 ::before가 그려 머리·todo·타임라인·컴포저가 한 면 안에 있어요 */
   :is(#v-chat, .pane-chat) { --cv-w: var(--frame-list-w); position: relative; display: grid; max-width: none; column-gap: var(--frame-gap); grid-template-columns: var(--cv-w) minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; }
-  #v-chat::before { content: ""; grid-column: 2; grid-row: 1 / -1; border-radius: var(--r-card); background: var(--card); }
+  #v-chat::before { content: ""; grid-column: 2; grid-row: 1 / -1; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
   #v-chat.mail-open { --cv-w: 256px; }   /* 메일 스레드 패널이 대화 옆에 서면 목록 단을 적당히 조절해 원문·목록 폭을 함께 지켜요 */
   :is(#v-chat, .pane-chat) > * { grid-column: 2; position: relative; z-index: 1; }
   #v-chat > .cv-side { grid-column: 1; grid-row: 1 / -1; display: block; min-height: 0; margin-bottom: var(--sp-4); padding: 0; }
@@ -4088,7 +4088,7 @@ textarea.as-in.as-ta { padding-top: var(--sp-15); padding-bottom: var(--sp-15); 
 .apps-p { display: flex; align-items: center; gap: var(--sp-15); margin: var(--sp-05) 0 0; color: var(--fg-3); font: 400 13px/18px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .apps-hd .ib { color: var(--fg-2); }
 
-.apps-frame { flex: 1; width: 100%; min-height: 0; border: 0; border-radius: var(--r-card); background: var(--card); }
+.apps-frame { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
 .apps-card { padding: var(--sp-5); border-radius: var(--r-card); background: var(--card); }
 .apps-note { margin: 0 0 var(--sp-3); color: var(--fg-2); font-size: 14px; line-height: 21px; }
 .apps-card .btn { margin-top: 0; }
@@ -5335,12 +5335,13 @@ body { display: flow-root; }
 #split > .pane-side > .cv-side { display: block; height: 100%; }
 #v-chat.cnv-fold > .cv-side { display: none; position: absolute; z-index: 5; top: 0; bottom: calc(var(--sp-4) * -1); left: 0; width: var(--cv-w); padding: 0; border-radius: var(--r-card); background: var(--card); overflow-y: auto; box-shadow: var(--float); }
 #v-chat.cnv-fold.ls-open > .cv-side { display: block; }
+#v-chat.cnv-fold > .cv-side .cv-card { border: 0; }
 #split > .pane-tree { grid-column: 2; display: flex; min-width: 0; min-height: 0; }
 
 .pane, .pane-row, .pane-col { flex: 1 1 0; display: flex; min-width: 0; min-height: 0; }
 .pane-row { flex-direction: row; }
 .pane-col, .pane { flex-direction: column; }
-.pane { position: relative; border-radius: var(--r-card); background: var(--card); overflow: hidden; }
+.pane { position: relative; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); overflow: hidden; }
 .pane > .pane-x { position: absolute; top: var(--sp-4); right: var(--sp-3); z-index: 3; }
 /* the 목록 button of the conversation beside a 캔버스 that folds the list: at its head's left, a full touch target */
 #v-chat.cnv-fold > .pane-ls { position: absolute; top: var(--sp-2); left: var(--sp-2); z-index: 3; width: 44px; height: 44px; border-radius: var(--r-ctl); }
@@ -5463,12 +5464,12 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
     padding: 0;
     column-gap: 0;
     grid-template-columns: var(--cv-w) minmax(0, 1fr);
-    border: 0;
+    border: 1px solid var(--line);
     border-radius: var(--r-card);
     background: var(--card);
     overflow: clip;
   }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane)::before { content: ""; grid-column: 1; grid-row: 1 / -1; justify-self: end; width: 1px; border-radius: 0; background: var(--line); pointer-events: none; z-index: 2; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane)::before { content: ""; grid-column: 1; grid-row: 1 / -1; justify-self: end; width: 1px; border: 0; border-radius: 0; background: var(--line); pointer-events: none; z-index: 2; }
   #v-chat.crv-has:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane):not(.pv-on) {
     --cv-w: 260px;
     grid-template-columns: var(--cv-w) minmax(0, 1fr) 360px;
@@ -5488,7 +5489,7 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
     will-change: scroll-position;
     contain: layout style;
   }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-card { border-radius: 0; background: transparent; }
+  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-card { border: 0; border-radius: 0; background: transparent; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-card + .cv-card { margin-top: 0; border-top: 1px solid var(--line); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-sec { margin: 0; padding: var(--sp-3) var(--sp-3) var(--sp-15); border-top: 1px solid var(--line); color: var(--fg-3); font: 600 var(--fs-meta)/var(--lh-meta) var(--font); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo > .cv-sec:first-child { border-top: 0; }
@@ -5534,7 +5535,7 @@ body.pn-drag.pn-no, body.pn-drag.pn-no * { cursor: not-allowed !important; }
 /* Mobile Chat, Collapsible Review Sheet & Chat/Project List (< 1100px) */
 @media (max-width: 1099px) {
   #chat-review-pane { display: none !important; }
-  #v-chat:not(.cv-listing) { height: calc(100% - var(--sp-2)); margin: 0 var(--sp-2) var(--sp-2); padding: 0; border: 0; border-radius: var(--r-sheet); background: var(--card); overflow: clip; }
+  #v-chat:not(.cv-listing) { height: calc(100% - var(--sp-2)); margin: 0 var(--sp-2) var(--sp-2); padding: 0; border: 1px solid var(--line); border-radius: var(--r-sheet); background: var(--card); overflow: clip; }
   #v-chat:not(.cv-listing) > .pv-seg { padding-inline: var(--sp-3); background: var(--card); box-shadow: inset 0 -1px 0 var(--line); -webkit-mask-image: none; mask-image: none; }
   #v-chat:not(.cv-listing) > .todo { margin: var(--sp-2) var(--sp-3) var(--sp-1); }
   #v-chat:not(.cv-listing) > .composer { background: transparent; border-top: 0; padding: var(--sp-1) var(--sp-3) var(--sp-3); }
