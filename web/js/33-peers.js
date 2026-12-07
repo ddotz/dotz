@@ -233,7 +233,7 @@ function prSheet() {
     const end = anch
       ? [fl ? el("span", { class: `tag ${PR_FLEET_TONE[fl.state] || "off"}`, text: st }) : null,
           bad ? el("span", { class: "tag off", text: st }) : alert ? el("span", { class: `pr-n${p.need > 0 ? " need" : ""}`, text: String((p.need || 0) + (p.unread || 0)) }) : null,
-          el("span", { class: `pr-dot${up ? " ok" : ""}`, "aria-hidden": "true" })]
+          !fl && !bad ? el("span", { class: `pr-dot${up ? " ok" : ""}`, "aria-hidden": "true" }) : null]
       : [fl ? el("span", { class: `tag ${PR_FLEET_TONE[fl.state] || "off"}`, text: st }) : null,
           bad ? el("span", { class: "tag off", text: st }) : alert ? el("span", { class: `pr-n${p.need > 0 ? " need" : ""}`, text: String((p.need || 0) + (p.unread || 0)) }) : here ? icon("check", "pr-ck") : relayEnd];
     const row = el("button", { type: "button", class: `pr-row tap-btn${here ? " on" : ""}${off ? " off" : ""}`, role: anch ? "menuitemradio" : null, "aria-checked": anch ? String(here) : null, "aria-current": here ? "true" : null, "aria-disabled": off ? "true" : null,
