@@ -86,25 +86,25 @@ const boot = async (width: number, height: number) => {
 };
 
 describe("merged 모니터링", () => {
-	test("a peer row has one status on the right and names its computer in the subtitle, an offline peer says 연결 안 됨, the feed lists the peer's report first", async () => {
+	test("a peer row has one status on the right and omits idle/runs-on boilerplate, an offline peer says 연결 안 됨, the feed lists the peer's report first", async () => {
 		const v = await boot(1280, 800);
 		// [status words on the right, subtitle, bars] of a row
 		const row = async (key: string) => JSON.parse(await text(v, `(r => JSON.stringify([[...r.querySelectorAll(".cv-m .tag")].map(t => t.textContent), (r.querySelector(".cv-p") || {}).textContent || "", r.querySelectorAll(".mon-prog").length]))(${rowOf(key)})`)) as [string[], string, number];
-		expect((await row(`p:${MINI}|i:mail`))[1]).toStartWith("맥미니에서 돌아요");
-		// the other computer's disconnected app says so here too, not "확인할 것 없어요"
+		expect((await row(`p:${MINI}|i:mail`))[1]).toBe("");
+		// the other computer's disconnected app says its outage reason directly, without "에서 돌아요"
 		const kakao = await row(`p:${MINI}|i:kakao`);
 		expect(kakao[0]).toEqual(["연결 끊김"]);
-		expect(kakao[1]).toBe(`맥미니에서 돌아요 · ${PEER_DOWN}`);
+		expect(kakao[1]).toBe(PEER_DOWN);
 		await v.evaluate(`(document.querySelector('#mon-side [data-mon-tab="monitors"]').click(), 0)`);
 		await waitFor(v, `${rowOf(`p:${MINI}|m:peer-backup`)}`);
 		const backup = await row(`p:${MINI}|m:peer-backup`);
 		expect(backup[0]).toEqual([await text(v, `monStatus(PQ.list[0].items.monitors[0]).text`)]);
-		expect(backup[1]).toStartWith("맥미니에서 돌아요 · ");
+		expect(backup[1]).not.toContain("에서 돌아요");
 		expect(backup[2]).toBe(0);   // a list row is a title and one sub line; the bar is in the monitor's own screen
 		expect((await row("m:local-check"))[0]).toHaveLength(1);
 		// a computer that does not answer: 연결 안 됨 is the one status, and a paused watch there still says 꺼짐; neither draws a bar
-		expect(await row("p:http://study.test|m:study-disk")).toEqual([["연결 안 됨"], "서재에서 돌아요 · 서재 연결 안 됨", 0]);
-		expect(await row("p:http://study.test|m:study-sync")).toEqual([["꺼짐"], "서재에서 돌아요 · 서재 연결 안 됨", 0]);
+		expect(await row("p:http://study.test|m:study-disk")).toEqual([["연결 안 됨"], "서재 연결 안 됨", 0]);
+		expect(await row("p:http://study.test|m:study-sync")).toEqual([["꺼짐"], "서재 연결 안 됨", 0]);
 		expect(await text(v, `${rowOf("p:http://store.test|off")}.querySelector(".cv-n").textContent`)).toBe("창고 모니터링");
 		expect((await row("p:http://store.test|off"))[0]).toEqual(["연결 안 됨"]);
 		await v.evaluate(`(go("monitoring", "notice"), 0)`);
@@ -218,6 +218,74 @@ describe("merged 모니터링", () => {
 			return JSON.stringify({ hasMail: MAILS.has("mail:abc"), hasConv: CONV.has("mail:abc"), hasPeer: PQ.of.has("mail:abc") });
 		})()`);
 		expect(JSON.parse(pruned)).toEqual({ hasMail: false, hasConv: false, hasPeer: false });
+	});
+
+	test("multiple mail instances on one peer collapse into one 메일 row with unified accounts, boxes, counts and clean empty subtitle", async () => {
+		const v = await boot(1280, 800);
+		const res = await v.evaluate<string>(`(() => {
+			const p = PQ.list.find(x => x && x.url === ${JSON.stringify(MINI)});
+			const prevIntg = p.items.integrations, prevConv = p.items.conversations;
+			try {
+				p.items.integrations = [
+					{ key: "mail", app: "mail", label: "메일", icon: "mail", kind: "app", conv: ["mail:"], convNot: ["mail:naver-", "mail:google-"], unread: 0, notices: [], needs: { drafts: 0, unread: 0, sentToday: 0, unreplied: 0 }, boxes: [{ id: "base", name: "일반", icon: "mail", base: true }] },
+					{ key: "mail-naver", app: "mail", label: "네이버 메일", icon: "mail", kind: "app", conv: ["mail:naver-"], unread: 2, notices: [], needs: { drafts: 0, unread: 2, sentToday: 0, unreplied: 1 }, boxes: [{ id: "naver-box", name: "네이버 메일", icon: "mail" }, { id: "base", name: "일반", icon: "mail", base: true }] },
+					{ key: "mail-google", app: "mail", label: "구글 메일", icon: "mail", kind: "app", conv: ["mail:google-"], unread: 0, notices: [], needs: { drafts: 1, unread: 0, sentToday: 0, unreplied: 0 }, boxes: [{ id: "base", name: "일반", icon: "mail", base: true }] },
+					${JSON.stringify(KAKAO_APP)},
+				].filter(Boolean);
+				p.items.conversations = [
+					{ target: "mail:main-1", unread: 0, read: null, mail: { subject: "기본 메일", from: "a@example.com", source: "mail", at: ${JSON.stringify(at(20))} }, last: { ts: ${JSON.stringify(at(20))}, text: "기본 메일", from: "bot" } },
+					{ target: "mail:naver-1", unread: 1, read: null, mail: { subject: "네이버 메일 1", from: "n@naver.com", source: "naver", box: "naver-box", at: ${JSON.stringify(at(21))} }, last: { ts: ${JSON.stringify(at(21))}, text: "네이버 메일 1", from: "bot" } },
+					{ target: "mail:google-1", unread: 0, read: null, mail: { subject: "구글 메일 1", from: "g@gmail.com", source: "google", at: ${JSON.stringify(at(22))} }, last: { ts: ${JSON.stringify(at(22))}, text: "구글 메일 1", from: "bot" } },
+				];
+				monDirty(true);
+				renderMonitoring();
+				const peerMailRows = [...document.querySelectorAll("#mon-side .cv-row")].filter(r => (r.dataset.k || "").startsWith(${JSON.stringify(`p:${MINI}|i:mail`)}));
+				const item = monItems().find(i => i.key === ${JSON.stringify(`p:${MINI}|i:mail`)});
+				go("monitoring", ${JSON.stringify(`p:${MINI}|i:mail`)});
+				renderMonitoring();
+				const accBody = document.querySelector(\`#mon-side .mon-acc-body[data-acc="\${${JSON.stringify(`p:${MINI}|i:mail`)}}"]\`);
+				const accBoxes = accBody ? [...accBody.querySelectorAll(".mon-acc-item")].map(b => [b.dataset.box, b.querySelector(".hd").textContent, (b.querySelector(".sup") || {}).textContent || ""]) : [];
+				const tlSubjects = [...document.querySelectorAll("#mon-tl .mr .rc-title")].map(n => n.textContent);
+				const naverOwner = monItemOf("mail:naver-1");
+				const googleOwner = monItemOf("mail:google-1");
+				// Also verify idle peer mail has empty subtitle (no "에서 돌아요" / "확인할 것 없어요")
+				for (const it of p.items.integrations) { it.unread = 0; it.needs = { drafts: 0, unread: 0, sentToday: 0, unreplied: 0 }; }
+				monDirty(true);
+				renderMonitoring();
+				const idleRow = [...document.querySelectorAll("#mon-side .cv-row")].find(r => r.dataset.k === ${JSON.stringify(`p:${MINI}|i:mail`)});
+				const idleSub = idleRow && idleRow.querySelector(".cv-p") ? idleRow.querySelector(".cv-p").textContent : "";
+				return JSON.stringify({
+					rowKeys: peerMailRows.map(r => r.dataset.k),
+					rowNames: peerMailRows.map(r => r.querySelector(".cv-n").textContent),
+					accountCount: item ? item.accounts.length : 0,
+					drafts: item ? item.drafts : -1,
+					unread: item ? item.unread : -1,
+					unreplied: item ? item.unreplied : -1,
+					accBoxes,
+					tlSubjects,
+					naverOwner,
+					googleOwner,
+					idleSub,
+				});
+			} finally {
+				p.items.integrations = prevIntg;
+				p.items.conversations = prevConv;
+				monDirty(true);
+			}
+		})()`);
+		const got = JSON.parse(res);
+		expect(got.rowKeys).toEqual([`p:${MINI}|i:mail`]);
+		expect(got.rowNames).toEqual(["메일"]);
+		expect(got.accountCount).toBe(3);
+		expect(got.drafts).toBe(1);
+		expect(got.unread).toBe(3);
+		expect(got.unreplied).toBe(1);
+		expect(got.accBoxes.map((b: string[]) => b[0])).toEqual(["all", "naver-box", "n:일반"]);
+		expect(got.accBoxes[2]![2]).toBe("계정 3개");
+		expect(got.tlSubjects).toEqual(["구글 메일 1", "네이버 메일 1", "기본 메일"]);
+		expect(got.naverOwner).toBe(`p:${MINI}|i:mail`);
+		expect(got.googleOwner).toBe(`p:${MINI}|i:mail`);
+		expect(got.idleSub).toBe("");
 	});
 });
 

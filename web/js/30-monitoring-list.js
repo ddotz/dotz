@@ -100,7 +100,7 @@ function monRows(items, sel) {
       const list = mons.filter(i => i.group === g), picked = i => !!sel && i.key === sel.key, calm = list.filter(i => monCalm(i, now) && !picked(i));
       return [...list.filter(i => !calm.includes(i)).map(row), ...[...new Set(calm.map(pcOf))].flatMap(pc => {
         const mine = calm.filter(i => pcOf(i) === pc), k = pc ? `fold:${g}|${pc}` : `fold:${g}`, open = MONL.fold.has(k);
-        const where = pc ? TX("misc.pq.runs_on", { name: mine[0].pc.name }) : "";
+        const where = pc ? mine[0].pc.name : "";
         return [{ k, fold: true, expanded: open, name: monFineSum(mine, now), hint: [where, TX("mon.ov.count", { n: mine.length })].filter(Boolean).join(" · "), av: monIcon("check"), sel: false, open: () => monFoldSet(k, !open) }, ...(open ? mine.map(row) : [])];
       })];
     };

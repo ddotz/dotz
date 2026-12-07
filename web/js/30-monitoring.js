@@ -166,11 +166,11 @@ const MON_FEED = TX("mon.feed");
 // An app's row says what waits on the owner, never the latest item's title. `needs` = {drafts, unread, sentToday, unreplied} from GET /api/integrations (hub/integrations.ts):
 // the line says what was sent today; the counts that wait on him (drafts, 미답장, 안 읽음) are the row's own, at its right (31-conversations.js), so the line never says them again (owner 2026-11-10).
 // The badge is the count that waits on him (drafts first, else unread). A row with such a count says when the last item came (`when`, ntTime of the newest), else nothing.
-// "확인할 것 없어요" only for a connected app with every count 0; `down` (the app is disconnected) says 연결 끊김 instead.
+// An idle connected app shows no subtitle; `down` (the app is disconnected) says 연결 끊김 instead.
 function monNeedLine(n, down, when) {
   const parts = [], hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   if (n.sentToday) parts.push(TX("mon.need.sent_today", { n: n.sentToday }));
-  return parts.join(" · ") || (n.drafts || n.unreplied || (!hu && n.unread) ? (when ? TX("mon.last_news", { t: when }) : "") : down ? TX("mon.tag.disconnected") : TX("mon.need.none"));
+  return parts.join(" · ") || (n.drafts || n.unreplied || (!hu && n.unread) ? (when ? TX("mon.last_news", { t: when }) : "") : down ? TX("mon.tag.disconnected") : "");
 }
 // A watch an app owns (it.watches / it.watchesNot of GET /api/integrations, hub/integrations.ts) belongs to that app: no row of its own in 일반 모니터링,
 // its status is in the app's panel and a failing one marks the app's row.

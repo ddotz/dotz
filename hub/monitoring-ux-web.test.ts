@@ -83,7 +83,7 @@ const row = (name: string) => `[data-k="m:${name}"]`;
 
 describe("a monitor row and its conversation", () => {
   test("a monitor row is a title and one sub line as tall as an app row, with each result as a tag; the bar lives in the monitor's own screen", async () => {
-    apps = [{ key: "instagram", label: "인스타그램", icon: "instagram", kind: "app", conv: [], notices: [], unread: 0, needs: { drafts: 0, unread: 0, sentToday: 0 } }];
+    apps = [{ key: "instagram", label: "인스타그램", icon: "instagram", kind: "app", conv: [], notices: [], unread: 0, needs: { drafts: 0, unread: 0, sentToday: 1 } }];
     const v = await boot(1280, 900);
     await waitFor(v, `document.querySelector('#mon-side [data-k^="i:"]') && document.querySelector('#mon-side [data-mon-tab="monitors"] .cn-tab-badge.err')`);
     const appHeights = await q<number[]>(v, `return [...document.querySelectorAll('#mon-side [data-k^="i:"]')].map(r => r.offsetHeight)`);

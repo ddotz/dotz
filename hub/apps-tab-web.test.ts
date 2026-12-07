@@ -196,7 +196,7 @@ describe("the 앱 tab list (S8)", () => {
 		await waitFor(v, `document.querySelectorAll("#mon-side .cv-row.cv-fold").length === 2`);
 		await frame(v);
 		const folds = `[...document.querySelectorAll("#mon-side .cv-row.cv-fold")]`;
-		expect(await ev<string[]>(v, `${folds}.map(f => f.querySelector(".cv-p").textContent)`)).toEqual(["모니터 1개", "맥미니에서 돌아요 · 모니터 2개"]);
+		expect(await ev<string[]>(v, `${folds}.map(f => f.querySelector(".cv-p").textContent)`)).toEqual(["모니터 1개", "맥미니 · 모니터 2개"]);
 		const mons = `[...document.querySelectorAll('#mon-side .cv-row[data-k*="m:"]')].map(r => r.dataset.k)`;
 		expect(await ev<string[]>(v, mons)).toEqual([]);
 		await run(v, `${folds}[1].click()`);

@@ -22,8 +22,9 @@ function monParse(tgt) {
   const t = tgt || "", m = MON_MAIL.exec(t);
   if (!m) return !t || t === "list" ? { list: true, sel: "" } : t.startsWith("c:") ? { list: false, sel: t, c: t.slice(2) } : { list: false, sel: t };
   const isPeer = m[1].startsWith("p:");
-  const sel = isPeer ? m[1] : mxKeyOf(m[1].slice(2)), scr = m[4] === "set" || m[4] === "new" ? m[4] : "";
-  return { list: false, sel, mx: m[2] !== undefined ? { acct: mxDec(m[2]), box: mxDec(m[3]), scr } : !isPeer && sel !== m[1] ? { acct: m[1].slice(2), box: "all", scr } : { scr } };
+  const sel = isPeer ? (typeof mxPeerKeyOf === "function" ? mxPeerKeyOf(m[1]) : m[1]) : mxKeyOf(m[1].slice(2)), scr = m[4] === "set" || m[4] === "new" ? m[4] : "";
+  const peerAcct = () => { const sep = m[1].indexOf("|i:"), url = m[1].slice(2, sep), inst = m[1].slice(sep + 3), p = PQ.list.find(x => x && x.url === url); return p ? pqApp(inst, pqPcOf(p)) : inst; };
+  return { list: false, sel, mx: m[2] !== undefined ? { acct: mxDec(m[2]), box: mxDec(m[3]), scr } : sel !== m[1] ? { acct: isPeer ? peerAcct() : m[1].slice(2), box: "all", scr } : { scr } };
 }
 // The conversation a `monitoring/c:<target>` address opens inside 모니터링 (go()'s conv hook).
 function monConvOf(tgt) { return monParse(tgt).c; }
@@ -44,7 +45,7 @@ function monHashOf(r) {
 }
 // go("monitoring", key) opens that item; without one the list shows (the aim hook: read before current changes).
 function monRoute(tgt) { pqOpen(); monApply(monParse(tgt)); }
-function monHash() { return monHashOf({ list: MON.list, sel: MON.sel, mx: MON.sel === MX.key ? MX : null }); }
+function monHash() { return monHashOf({ list: MON.list, sel: MON.sel, mx: MON.sel === MX.key || (MX.it && MX.it.key === MON.sel) ? MX : null }); }
 
 /* ---------- monitoring: what other files change on the screen ---------- */
 // Every file outside 모니터링 that changes what the screen shows asks for its redraw here: the next paint is not skipped as unchanged (side: the list beside the item is drawn again too).

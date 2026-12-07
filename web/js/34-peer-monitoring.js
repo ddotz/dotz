@@ -233,9 +233,9 @@ function pqMail(c, pc, itemKey) {
 }
 
 // A peer row keeps one status on the right like every row (docs/ui-spec.md 모니터링 줄의 상태): 꺼짐 > 연결 안 됨 (that computer does not answer, so
-// what it last sent is old) > the item's own status. Which computer it runs on, and that it does not answer, is the subtitle's opening phrase.
+// what it last sent is old) > the item's own status. An idle online peer row omits the subtitle; an offline peer says "<name> 연결 안 됨".
 const pqStatus = (p, own, off) => off ? [TX("misc.pq.off"), "off"] : p.online ? own : [TX("settings.prov.not_connected"), "warn"];
-const pqWhere = (p, line) => [TX("misc.pq.runs_on", { name: p.name }), p.online ? line : TX("misc.pq.pc_offline", { name: p.name })].filter(Boolean).join(" · ");
+const pqWhere = (p, line) => (p.online ? line || "" : TX("misc.pq.pc_offline", { name: p.name }));
 
 // Peer rows into monItems(): apps after the local apps, monitors after the local monitors, watch reports into 감시 소식.
 function pqMerge(items) {
@@ -247,6 +247,7 @@ function pqMerge(items) {
     if (!s) { off.push({ key: key("off"), group: MON_GROUP.plain, name: TX("misc.pq.pc_monitoring", { name: p.name }), ic: "activity", notices: [], mails: [], unread: 0, hint: TX("misc.pq.pc_offline_empty", { name: p.name }), badge: [TX("settings.prov.not_connected"), "warn"], at: "", pc, off: true }); continue; }
     const sn = (s.notices || []).map(n => ({ ...n, pc })), shown = new Set(), liveMails = new Set();
     const owned = monOwnedBy(s.integrations || [], s.monitors || []), ownedNames = new Set([...owned.values()].flat());
+    const peerApps = [], peerMails = [];
     for (const it of s.integrations || []) {
       if (it.iconPath && !ICONS[it.icon]) ICONS[it.icon] = it.iconPath;
       const notices = (it.notices || []).map(id => sn.find(n => String(n.id) === String(id))).filter(n => n && monMine(n, it));
@@ -257,9 +258,12 @@ function pqMerge(items) {
       const at = [...notices.map(monNoticeAt), ...mails.map(t => (CONV.get(t) || {}).ts || "")].sort().pop() || "";
       PQ.of.set(`settings:${pqApp(it.key, pc)}`, { pc, key: key(`i:${it.key}`), app: true, label: it.label });   // the app's settings conversation lives on that computer
       const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
-      apps.push({ key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, draftBadge: (needs.drafts | 0) > 0, unread: needs.drafts || (hu ? 0 : needs.unread), unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) });
-      if (it.app === "mail") mxPeerMerge(apps[apps.length - 1], it, pc);
+      const row = { key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, draftBadge: (needs.drafts | 0) > 0, unread: needs.drafts || (hu ? 0 : needs.unread), unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) };
+      peerApps.push(row);
+      if (it.app === "mail") peerMails.push({ row, it });
     }
+    if (peerMails.length) mxPeerMerge(peerApps, peerMails, p, pc);
+    apps.push(...peerApps);
     // Drop peer mails that were deleted on the peer computer so stale entries never linger in MAILS/CONV/PQ.of,
     // while keeping mails in the local 6s undo window (MBOX.gone) bound to their peer until the delayed delete finishes.
     for (const [t, owner] of [...PQ.of]) {

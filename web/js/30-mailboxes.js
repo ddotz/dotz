@@ -20,6 +20,15 @@ const mxGroup = id => id.startsWith("n:");
 const mxMail = () => INTG.items.filter(x => x.app === "mail");
 // The one item's key: `i:mail`, or the first mail instance when `mail` is gone. Any mail instance opens it.
 const mxKeyOf = inst => (mxMail().some(x => x.key === inst) ? `i:${(mxMail().find(x => x.key === "mail") || mxMail()[0]).key}` : `i:${inst}`);
+function mxPeerKeyOf(fullKey) {
+  const sep = fullKey.indexOf("|i:");
+  if (sep < 0 || typeof PQ === "undefined") return fullKey;
+  const url = fullKey.slice(2, sep), inst = fullKey.slice(sep + 3);
+  const p = PQ.list.find(x => x && x.url === url);
+  const ms = ((p && p.items && p.items.integrations) || []).filter(x => x.app === "mail");
+  if (!ms.some(x => x.key === inst)) return fullKey;
+  return `p:${url}|i:${(ms.find(x => x.key === "mail") || ms[0]).key}`;
+}
 // The address `monitoring/i%3Amail/<account>/<box>` is read and written in 30-monitoring-route.js (monParse, monHashOf); mxRouteSet takes what it names (monApply).
 // mxHash and mxRoute are kept for web/custom.js of other installs (nothing in the app calls them; do not delete as dead code).
 // They are the mail part alone: the suffix of the open state, and an address target read into MX (its item key back).
@@ -64,14 +73,43 @@ function mxMerge(items) {
 const mxAcct = t => MX.accts.get(MX.of.get(t)) || MX.pa.get(MX.of.get(t));
 const mxBoxOf = t => { const a = mxAcct(t), m = MAILS.get(t); return a ? a.byId.get(m && m.box) || a.base : null; };
 const mxWhy = pc => TX("mail.peer_why", { name: pc.name });
-// A mail app of another computer is drawn as the same one app: its account and boxes make the same panel, chips and box filter (pqMerge, 34-peer-monitoring.js). Its boxes are read here
-// and changed there, so the buttons that change them stay in place, disabled, with the reason (mxWhy).
-function mxPeerMerge(row, it, pc) {
-  const boxes = Array.isArray(it.boxes) && it.boxes.length ? it.boxes : [{ id: "base", name: TX("mail.box.general"), icon: "mail", base: true }], key = pqApp(it.key, pc);
-  const a = { key, n: 0, label: row.name, account: it.account || "", boxes, byId: new Map(boxes.map(b => [b.id, b])), base: boxes.find(b => b.base) || boxes[0], conn: !!row.conn, hint: row.hint, needs: { drafts: row.drafts | 0, unread: row.unread | 0, unreplied: row.unreplied | 0 }, owned: row.owned || [], mk: [...String(row.name || "")][0] || "1" };
-  MX.pa.set(key, a);
-  for (const t of row.mails) MX.of.set(t, key);
-  row.accounts = [a];
+// Every `app === "mail"` instance of a peer becomes one item, mirroring mxMerge: accounts, mails, notices and counts fold into `mail` (or the first
+// mail instance), and PQ.of bindings follow the unified row key. Its boxes are read here and changed there (mxWhy).
+function mxPeerMerge(apps, pairs, p, pc) {
+  if (!pairs.length) return;
+  const topPair = pairs.find(x => x.row.inst === "mail") || pairs[0], top = topPair.row;
+  const first = s => [...String(s || "")][0] || "";
+  const same = new Set(pairs.map(x => first(x.row.name))).size < pairs.length;
+  const accts = pairs.map(({ row, it }, n) => {
+    const boxes = Array.isArray(it.boxes) && it.boxes.length ? it.boxes : [{ id: "base", name: TX("mail.box.general"), icon: "mail", base: true }];
+    const key = pqApp(it.key, pc);
+    const a = { key, n, label: row.name, account: it.account || "", boxes, byId: new Map(boxes.map(b => [b.id, b])), base: boxes.find(b => b.base) || boxes[0], conn: !!row.conn, hint: row.hint, needs: { drafts: row.drafts | 0, unread: row.unread | 0, unreplied: row.unreplied | 0 }, owned: row.owned || [], mk: same ? first(it.account).toUpperCase() || String(n + 1) : first(row.name) || String(n + 1) };
+    MX.pa.set(key, a);
+    for (const t of row.mails) {
+      MX.of.set(t, key);
+      const pe = PQ.of.get(t);
+      if (pe) pe.key = top.key;
+    }
+    for (const nt of row.notices) MX.nof.set(nt.id, key);
+    const sp = PQ.of.get(`settings:${key}`);
+    if (sp) sp.key = top.key;
+    return a;
+  });
+  const sum = f => pairs.reduce((c, x) => c + (x.row[f] | 0), 0), down = accts.filter(a => a.conn);
+  const sentToday = pairs.reduce((c, x) => c + ((x.it.needs && x.it.needs.sentToday) | 0), 0);
+  Object.assign(top, { accounts: accts, mails: pairs.flatMap(x => x.row.mails), notices: pairs.flatMap(x => x.row.notices), drafts: sum("drafts"), draftBadge: sum("drafts") > 0, unread: sum("unread"), unreplied: sum("unreplied") });
+  if (accts.length > 1) {
+    Object.assign(top, {
+      name: TX("common.mail"),
+      conn: false,
+      owned: pairs.flatMap(x => x.row.owned || []),
+      msig: pairs.map(x => x.row.msig || "").join("|"),
+      at: pairs.map(x => x.row.at).sort().pop() || "",
+      hint: down.length ? down[0].hint : pqWhere(p, monNeedLine({ drafts: top.drafts, unreplied: top.unreplied, unread: top.unread, sentToday }, false)),
+      badge: pqStatus(p, down.length ? [TX("mail.disconnected"), "err"] : pairs.map(x => x.row.badge).find(Boolean) || null, false),
+    });
+  }
+  for (const x of pairs) if (x.row !== top) { const idx = apps.indexOf(x.row); if (idx >= 0) apps.splice(idx, 1); }
 }
 const mxIn = t => { if (MX.box === "all") return true; const b = mxBoxOf(t); return !!b && (mxGroup(MX.box) ? b.name === MX.box.slice(2) : b.id === MX.box); };
 const mxCanMove = t => { const a = mxAcct(t); return !!a && a.boxes.length > 1; };
@@ -225,7 +263,7 @@ const mxNote = it => { const e = it.rows.find(x => x.id === MX.box); return e &&
 const mxDown = it => it.accounts.length < 2 ? [] : it.accounts.filter(a => a.conn && (MX.acct === "all" || MX.acct === a.key)).map(a => {
   const names = a.owned.map(m => m.watch).filter(Boolean);
   return el("div", { class: "mx-exp down", "data-acct": a.key }, el("span", { class: "dot warn" }), el("span", { class: "tx" }, el("b", { text: TX("mail.down.title", { name: a.label }) }), el("span", { text: TX("mail.down.body") })),
-    names.length ? el("button", { class: "btn tonal sm", type: "button", disabled: names.some(n => MON.running.has(n)), text: TX("mail.reconnect"), onclick: ev => monRecheckApp(ev.currentTarget, { key: `i:${a.key}` }, names) }) : null);
+    names.length ? el("button", { class: "btn tonal sm", type: "button", disabled: names.some(n => MON.running.has(n)), text: TX("mail.reconnect"), onclick: ev => monRecheckApp(ev.currentTarget, { key: it.pc ? it.key : `i:${a.key}`, pc: it.pc }, names) }) : null);
 });
 // A list that failed to load says so in the app's one failure shape (emptyNode: a sentence and 다시 시도) and the rows' filters under it give way (20-mailboxes.css .mx-fail).
 const mxFail = it => { const n = it.failed ? emptyNode(TX("mail.load_failed"), () => convLoad()) : null; if (n) n.classList.add("mx-fail"); return n; };
@@ -249,7 +287,7 @@ function mxAcctPop(btn) {
   const n = f => it.accounts.reduce((c, a) => c + a.needs[f], 0);
   const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   showMenu(btn, [{ value: "all", label: TX("mail.acct.all"), sub: [!hu ? TX("mail.unread_n", { n: n("unread") }) : "", TX("mail.needs_reply_n", { n: n("drafts") + n("unreplied") })].filter(Boolean).join(" · ") },
-    ...it.accounts.map(a => ({ value: a.key, label: el("span", { class: "mx-al" }, mxMark(a), a.label), sub: a.conn ? TX("mail.signed_out") : a.account, tone: mxTone(a) })), { value: "+", label: TX("mail.acct.add") }],
+    ...it.accounts.map(a => ({ value: a.key, label: el("span", { class: "mx-al" }, mxMark(a), a.label), sub: a.conn ? TX("mail.signed_out") : a.account, tone: mxTone(a) })), ...(it.pc ? [] : [{ value: "+", label: TX("mail.acct.add") }])],
   { value: MX.acct, sheet: matchMedia("(max-width: 639px)").matches, onPick: v => (v === "+" ? asAddSheet() : mxPick(v)) });
 }
 // The panel of the mail app beside an open mail on a wide window: the chat view that draws the mail takes the panel as its side column (the app frame, 20-monitoring.css .app-two).
