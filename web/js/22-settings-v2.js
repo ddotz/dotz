@@ -186,15 +186,20 @@ function st2PickTab(k) {
 }
 
 function st2Desktop(goFn) {
+  const sysBadge = updRestartPending()
+    ? stTag(TX("settings.tag.restart_needed"))
+    : (updAvailable() || hvNew())
+      ? stTag(TX("settings.tag.new_version"))
+      : null;
   const cats = [
     ["model", TX("settings.v2.cat_model")],
     ["approval", TX("settings.v2.cat_approval")],
     ["alerts", TX("settings.v2.cat_alerts")],
     ["security", TX("settings.v2.cat_security")],
-    ["system", TX("settings.v2.cat_system")],
+    ["system", TX("settings.v2.cat_system"), sysBadge],
   ];
   const nav = el("aside", { class: "st2-nav list", role: "tablist", "aria-label": TX("settings.v2.nav_aria") },
-    ...cats.map(([k, label]) => {
+    ...cats.map(([k, label, badge]) => {
       const on = ST2.tab === k;
       return el("button", {
         type: "button",
@@ -203,7 +208,7 @@ function st2Desktop(goFn) {
         "aria-selected": String(on),
         "data-st2-tab": k,
         onclick: () => st2PickTab(k),
-      }, el("span", { class: "tx" }, el("div", { class: "hd", text: label })));
+      }, el("span", { class: "tx" }, el("div", { class: "hd", text: label })), badge ? el("span", { class: "li-end" }, badge) : null);
     }));
   const main = el("div", { class: "st2-main" },
     st2ModelPane(goFn),
