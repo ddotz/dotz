@@ -332,3 +332,44 @@ describe("older reports", () => {
     expect(await q<number>(v, `return document.querySelector("#mon-timeline").scrollTop`)).toBeGreaterThan(0);
   });
 });
+
+describe("monitor tab tinted pills", () => {
+  test("tab badge and monitor row status tags render as dot-free tinted pills with >= 4.5:1 contrast in light and dark", async () => {
+    const v = await boot(1280, 900);
+    await waitFor(v, `document.querySelector('#mon-side [data-mon-tab="monitors"] .cn-tab-badge')`);
+    await run(v, `document.querySelector('#mon-side [data-mon-tab="monitors"]').click()`);
+    await waitFor(v, `document.querySelector('#mon-side .mon-grp.mon-monitors .cv-m2 > .tag') && document.querySelector('#mon-side .cv-fold')`);
+    await run(v, `document.querySelector('#mon-side .cv-fold').click()`);
+    await waitFor(v, `document.querySelector('${row("절반 감시")} .cv-m2 > .tag')`);
+    for (const theme of ["light", "dark"]) {
+      await run(v, `document.documentElement.setAttribute("data-theme", ${JSON.stringify(theme)})`);
+      const res = await q<{ badgeDot: number; badgeH: number; badgeBg: number; badgeCr: number; tags: { cls: string; dot: boolean; h: number; bg: number; cr: number }[] }>(v, `
+        const cv = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+        const rgba = c => { cv.clearRect(0, 0, 1, 1); cv.fillStyle = "#000"; cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); const d = cv.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+        const over = (a, b) => [0, 1, 2].map(i => a[i] * a[3] + b[i] * (1 - a[3]));
+        const bgOf = n => { const ls = []; for (let e = n; e; e = e.parentElement) { const c = rgba(getComputedStyle(e).backgroundColor); if (c[3] > 0) ls.push(c); if (c[3] >= 1) break; } return ls.reduceRight((b, c) => over(c, b), [255, 255, 255]); };
+        const lum = c => { const [r, g, b] = c.map(x => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const cr = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return Math.round((x + 0.05) / (y + 0.05) * 100) / 100; };
+        const badge = document.querySelector('#mon-side [data-mon-tab="monitors"] .cn-tab-badge');
+        const bs = getComputedStyle(badge);
+        const tags = [...document.querySelectorAll('#mon-side .mon-grp.mon-monitors .cv-m2 > .tag')].map(t => {
+          const s = getComputedStyle(t), bf = getComputedStyle(t, "::before");
+          return { cls: t.className, dot: bf.content !== "none" && bf.content !== "normal", h: Math.round(t.getBoundingClientRect().height), bg: rgba(s.backgroundColor)[3], cr: cr(rgba(s.color), bgOf(t)) };
+        });
+        return { badgeDot: badge.querySelectorAll(".cn-dot").length, badgeH: Math.round(badge.getBoundingClientRect().height), badgeBg: rgba(bs.backgroundColor)[3], badgeCr: cr(rgba(bs.color), bgOf(badge)), tags };
+      `);
+      expect(res.badgeDot).toBe(0);
+      expect(res.badgeH).toBe(18);
+      expect(res.badgeBg).toBeGreaterThan(0);
+      expect(res.badgeCr).toBeGreaterThanOrEqual(4.5);
+      expect(res.tags.length).toBeGreaterThanOrEqual(3);
+      for (const t of res.tags) {
+        expect({ theme, cls: t.cls, dot: t.dot }).toEqual({ theme, cls: t.cls, dot: false });
+        expect(t.h).toBeGreaterThanOrEqual(20);
+        expect(t.h).toBeLessThanOrEqual(22);
+        expect(t.bg).toBeGreaterThan(0);
+        expect({ theme, cls: t.cls, ok: t.cr >= 4.5, cr: t.cr }).toMatchObject({ theme, cls: t.cls, ok: true });
+      }
+    }
+  });
+});

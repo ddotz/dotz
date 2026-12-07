@@ -98,9 +98,7 @@ function cnTabSwitcher(items, tab) {
       onclick: pick("monitors"),
     },
     el("span", { text: TX("mon.tab.monitors") }),
-    alertN ? el("span", { class: `cn-tab-badge ${tone}`, "aria-label": TX("mon.tab.alert_aria", { n: alertN }) },
-      el("span", { class: `cn-dot ${tone}`, "aria-hidden": "true" }),
-      el("span", { text: String(alertN) })) : null));
+    alertN ? el("span", { class: `cn-tab-badge ${tone}`, "aria-label": TX("mon.tab.alert_aria", { n: alertN }), text: String(alertN) }) : null));
 }
 
 function cnSideSig(items) {
@@ -114,7 +112,7 @@ function cnAttentionCard(item) {
   const tagText = [item.tag, item.host].filter(Boolean).join(" · ");
   return el("section", { class: "cn-attn card", "data-cn-attn": item.id },
     el("div", { class: "cn-attn-hd" },
-      el("span", { class: "cn-tag warn" }, el("span", { class: "cn-dot warn", "aria-hidden": "true" }), tagText)),
+      el("span", { class: "cn-tag warn", text: tagText })),
     el("div", { class: "cn-attn-bd" },
       el("h2", { class: "cn-attn-t", text: item.title }),
       el("p", { class: "cn-attn-sub", text: item.sub })),

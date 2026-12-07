@@ -95,9 +95,9 @@ test("S6: the list is the fixed rows, the projects pinned first then newest with
 	await waitFor(v, `JSON.stringify(${ORDER}) === ${JSON.stringify(JSON.stringify(TREE))}`);
 	expect(await ev<string[]>(v, ORDER)).toEqual(TREE);
 	expect(await ev<boolean[]>(v, `["lane:ask", "lane:audit"].map(t => document.querySelector('#chat-convo .cv-row[data-t="' + t + '"]').classList.contains("sub"))`)).toEqual([true, true]);
-	const row = (t: string) => `(r => ({ dot: r.querySelector(".cv-m2 .dot").className, dotSays: r.querySelector(".cv-m2 .dot").getAttribute("aria-label"), unread: (r.querySelector(".nb") || {}).textContent || "" }))(document.querySelector('#chat-convo .cv-row[data-t="${t}"]'))`;
+	const row = (t: string) => `(r => { const d = r.querySelector(".cv-m2 .dot"); return { dot: d ? d.className : null, dotSays: d ? d.getAttribute("aria-label") : null, unread: (r.querySelector(".nb") || {}).textContent || "" }; })(document.querySelector('#chat-convo .cv-row[data-t="${t}"]'))`;
 	expect(await ev(v, row("ch:7002"))).toEqual({ dot: "dot warn", dotSays: "답을 기다려요", unread: "2" });
-	expect(await ev(v, row("ch:7003"))).toEqual({ dot: "dot ", dotSays: "세션 없음", unread: "" });
+	expect(await ev(v, row("ch:7003"))).toEqual({ dot: null, dotSays: null, unread: "" });
 	expect(await ev<string[]>(v, `[...document.querySelectorAll("#chat-convo .cv-row.cv-fold")].map(n => n.dataset.k)`)).toEqual(["fold:ch:7002"]);
 	await shot(v, "list-tree-390.png");
 	const wide = await open(1280);
@@ -214,8 +214,8 @@ test("S6: every live session of a project stays under it, waiting, running, 한�
 		await shot(s, `four-folded-${width}.png`);
 		await run(s, `localStorage.removeItem("dotz-pj-fold")`);
 	}
-	const dot = `(d => [d.className, d.getAttribute("aria-label")])(document.querySelector('#chat-convo .cv-row[data-t="ch:7001"] .cv-m2 .dot'))`;
-	const drop = async (name: string, want: [string, string]) => {
+	const dot = `(d => d ? [d.className, d.getAttribute("aria-label")] : null)(document.querySelector('#chat-convo .cv-row[data-t="ch:7001"] .cv-m2 .dot'))`;
+	const drop = async (name: string, want: [string, string] | null) => {
 		await run(v, `S.lanes = S.lanes.filter(l => l.name !== "${name}"); delete S.runs["lane:${name}"]; renderBars()`);
 		await waitFor(v, `!${shown(`lane:${name}`)}`);
 		expect(await ev(v, dot)).toEqual(want);
@@ -223,8 +223,8 @@ test("S6: every live session of a project stays under it, waiting, running, 한�
 	expect(await ev(v, dot)).toEqual(["dot warn", "답을 기다려요"]);
 	await drop("m-ask", ["dot pri", "진행 중"]);
 	await drop("m-run", ["dot warn", "한도 걸림"]);
-	await drop("m-held", ["dot ", "완료"]);
-	await drop("m-done", ["dot ", "세션 없음"]);
+	await drop("m-held", null);
+	await drop("m-done", null);
 	expect(await ev<boolean>(v, `!!${fold("ch:7001")}`)).toBe(false);
 });
 

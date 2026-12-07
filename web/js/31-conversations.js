@@ -473,8 +473,9 @@ function convRow(r) {
   const when = !monCtx && r.last && r.last.ts ? prjAgo(Date.parse(r.last.ts)) : "";
   const badge = r.badge || (r.t && isRelayT(r.t) ? [TX("misc.pr.relay"), "ok"] : null);
   const needPill = !monCtx && r.need && r.unread > 0 && !r.draftBadge && !r.chips && !r.k && !badge;
+  const pjTone = r.pj ? (r.need ? "warn" : r.pj.tone) : "";
   const dot = needPill ? null
-    : r.pj ? el("span", { class: `dot ${r.need ? "warn" : r.pj.tone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word })
+    : pjTone ? el("span", { class: `dot ${pjTone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word })
     : r.need && !r.chips && !r.k && !badge ? el("span", { class: "dot warn", role: "img", "aria-label": TX("common.needs_reply") })
     : null;
   const nbCls = r.draftBadge ? "nb drafted" : needPill ? "nb warn" : "nb";

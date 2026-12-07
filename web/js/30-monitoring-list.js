@@ -150,7 +150,7 @@ function monSideNodes(rows) {
   for (const r of rows) {
     if (r.header) { out.push(r.open ? monSecBtn(r) : el("div", { class: "mon-sec", role: "presentation", text: r.header })); list = null; continue; }
     if (r.state) { out.push(emptyNode(r.hint, r.state === "failed" ? () => loadMonitors() : null)); list = null; continue; }
-    if (!list || r.split) { list = el("div", { class: "mon-grp" }); out.push(list); }
+    if (!list || r.split) { list = el("div", { class: MONL.tab === "monitors" ? "mon-grp mon-monitors" : "mon-grp" }); out.push(list); }
     const rowNode = convRow(r);
     if (r.acc) {
       rowNode.classList.add("mon-acc-hd");
