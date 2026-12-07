@@ -87,7 +87,6 @@
   "misc.pq.upload_failed_why": "Couldn't upload {name} to {pc}, so nothing was sent ({why})",
   "misc.pq.upload_failed": "Couldn't upload {name} to {pc}, so nothing was sent",
   "misc.pq.off": "Off",
-  "misc.pq.runs_on": "Runs on {name}",
   "misc.pq.pc_offline": "{name} not connected",
   "misc.pq.pc_monitoring": "{name} monitoring",
   "misc.pq.pc_offline_empty": "{name} not connected · nothing received yet",

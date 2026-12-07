@@ -381,15 +381,16 @@ function adoptRepost(e: HubEvent): boolean {
 
 function closeCardsWrittenBackTo(to: string, at: string, keep?: Notice, by?: string): void {
 	const since = ownerWroteAt.get(to);
-	if (since && since <= at) for (const i of items) if (i !== keep && isOpenDecision(i) && hasChoice(i) && !i.decision!.draft && i.decision!.to === to && !laterOn(i.decision) && !i.decision!.card_id && i.by === by && !holds.by.has(i.id) && (i.at ?? i.ts) < since) settleDecision(i, "", at, true);
+	if (since && since <= at) for (const i of items) if (i !== keep && isOpenDecision(i, at) && hasChoice(i) && !i.decision!.draft && i.decision!.to === to && !laterOn(i.decision) && !i.decision!.card_id && i.by === by && !holds.by.has(i.id) && (i.at ?? i.ts) < since) settleDecision(i, "", at, true);
 }
 
 export function putDecision(d: { key: string; title: string; detail: string; to: string; open?: string; options: DecisionOpt[]; group: number; place?: number; replyTo?: string; draft?: DraftApproval; by?: string; ref?: string; assumed?: true; evidence?: string[]; card_id?: string; edit?: Decision["edit"] }, at: string): void {
 	const moreOld = d.group === 1 ? moreMatches(items, d, at, holds.by, undefined, true) : [];
 	const old = items.find(n => n.key === d.key) ?? (d.card_id || Object.values(FILLER_QUESTIONS).includes(d.title) ? undefined : d.draft ? items.findLast(n => n.decision?.to === d.to && !!d.draft!.ref && n.decision.draft?.ref === d.draft!.ref) : (items.findLast(n => n.decision?.to === d.to && !n.decision.draft && !n.decision.card_id && sameQuestion(n.title, d.title)) ?? (moreOld.length === 1 ? moreOld[0] : undefined))), asked = askedAgain(old, d, at);
 	if (old?.decision) {
-		if (isOpenDecision(old) && old.key === d.key && !asked && !old.decision.more_at) return;
-		if (!isOpenDecision(old) && !old.decision.expired && !(d.draft && old.key !== d.key) && Date.parse(at) - Date.parse(old.ignored ?? old.decision.answered_at ?? "") < REASK_MS) return void closeRepeat(old, at);
+		const openNow = isOpenDecision(old, at);
+		if (openNow && old.key === d.key && !asked && !old.decision.more_at) return;
+		if (!openNow && !old.decision.expired && !(d.draft && old.key !== d.key) && Date.parse(at) - Date.parse(old.ignored ?? old.decision.answered_at ?? "") < REASK_MS) return void closeRepeat(old, at);
 	}
 	if (old) old.key = d.key;
 	if (d.options.length && !d.draft) { closeCardsWrittenBackTo(d.to, at, old, d.by); for (const i of moreMatches(items, d, at, holds.by, old)) settleDecision(i, "", at, true); }

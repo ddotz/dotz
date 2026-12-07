@@ -81,7 +81,6 @@
   "misc.pq.upload_failed_why": "{pc}에 {name}을(를) 올리지 못해서 보내지 않았어요 ({why})",
   "misc.pq.upload_failed": "{pc}에 {name}을(를) 올리지 못해서 보내지 않았어요",
   "misc.pq.off": "꺼짐",
-  "misc.pq.runs_on": "{name}에서 돌아요",
   "misc.pq.pc_offline": "{name} 연결 안 됨",
   "misc.pq.pc_monitoring": "{name} 모니터링",
   "misc.pq.pc_offline_empty": "{name} 연결 안 됨 · 아직 받은 목록이 없어요",

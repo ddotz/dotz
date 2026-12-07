@@ -52,7 +52,7 @@ export function keepWatchNewest<T extends Aged>(list: T[], nowMs: number): T[] {
 	}
 	return drop.size ? list.filter(i => !drop.has(i)) : list;
 }
-export const isOpenDecision = (i: Notice) => i.decision?.state === "open" && !hasExpired(i.decision);
+export const isOpenDecision = (i: Notice, at?: string) => i.decision?.state === "open" && !hasExpired(i.decision, at);
 // Every notice the pages get carries its class (hub/notice-class.ts), computed as it goes out: the bell's tabs and badge read it, nothing stored changes.
 // `waits` is derived, never stored: a failure or lost login that is still the owner's to deal with (see Notice.handled).
 export type Waits = "fail" | "login";

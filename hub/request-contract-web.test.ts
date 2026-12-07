@@ -58,7 +58,7 @@ for (const [w, h] of [[390, 844], [1280, 760]] as const) {
 			await boot(w, h);
 			await run(`noticeSheetOpen("long-1")`);
 			await waitFor(`document.querySelector(".ds-opt")`);
-			const shown = await ev<{ more: boolean; open: boolean; summary: string; head: number; keys: string[] }>(`(() => { const d = document.querySelector(".ds-more"), top = document.querySelector(".fs-body > .ds-md"); return { more: !!d, open: !!d && d.open, summary: d ? d.querySelector("summary").textContent : "", head: top ? (top.textContent.match(/문장은/g) || []).length : 0, keys: [...document.querySelectorAll(".ds-opt .dc-key")].map(k => k.textContent) }; })()`);
+			const shown = await ev<{ more: boolean; open: boolean; summary: string; head: number; keys: string[] }>(`(() => { const d = document.querySelector(".fs-body .ds-more"), top = document.querySelector(".fs-body > .ds-md"); return { more: !!d, open: !!d && d.open, summary: d ? d.querySelector("summary").textContent : "", head: top ? (top.textContent.match(/문장은/g) || []).length : 0, keys: [...document.querySelectorAll(".ds-opt .dc-key")].map(k => k.textContent) }; })()`);
 			expect(shown.more).toBe(true);
 			expect(shown.open).toBe(false);
 			expect(shown.summary).toBe("자세히 보기");
@@ -66,7 +66,7 @@ for (const [w, h] of [[390, 844], [1280, 760]] as const) {
 			expect(shown.head).toBeLessThanOrEqual(3);
 			expect(shown.keys).toEqual(["1", "2", "3"]);
 			await shot(w, "sheet-folded");
-			await run(`document.querySelector(".ds-more summary").click()`);
+			await run(`document.querySelector(".fs-body .ds-more summary").click()`);
 			await waitFor(`document.querySelector(".fs-body.ov")`);
 			expect(await ev<string>(`(() => { const t = document.querySelector(".ds-hint"); return t && !t.hidden ? t.textContent : ""; })()`)).toBe("더 있어요 ↓");
 			await shot(w, "sheet-more-below");

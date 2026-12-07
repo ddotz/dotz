@@ -50,7 +50,6 @@
     "other": "{n} auto-replies today"
   },
   "mon.last_news": "Last update {t}",
-  "mon.need.none": "Nothing to check",
   "mon.check_failed": "Check failed",
   "mon.today_at": "Today {t}",
   "mon.feed.none": "No new watch updates",

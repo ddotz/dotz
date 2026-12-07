@@ -274,7 +274,7 @@ test("1280px: the settings first screen is two columns that start at one height 
 		return { nav: { top: Math.round(nb.top), left: Math.round(nb.left), right: Math.round(nb.right), rows: nav.querySelectorAll(".li").length },
 			pane: { top: Math.round(pb.top), left: Math.round(pb.left), right: Math.round(pb.right) },
 			scroll: [vw.scrollHeight, vw.clientHeight, document.documentElement.scrollWidth, innerWidth] };`);
-	expect(m.nav.rows).toBe(4);
+	expect(m.nav.rows).toBe(5);
 	expect(m.nav.top).toBe(m.pane.top);
 	expect(m.pane.left).toBeGreaterThanOrEqual(m.nav.right);
 	expect(m.pane.right).toBeLessThanOrEqual(m.scroll[3]);

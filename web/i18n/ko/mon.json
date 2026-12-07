@@ -47,7 +47,6 @@
   "mon.group.project": "프로젝트 · {name}",
   "mon.need.sent_today": "오늘 자동 답장 {n}건 보냄",
   "mon.last_news": "마지막 소식 {t}",
-  "mon.need.none": "확인할 것 없어요",
   "mon.check_failed": "확인이 실패했어요",
   "mon.today_at": "오늘 {t}",
   "mon.feed.none": "새 감시 소식이 없어요",

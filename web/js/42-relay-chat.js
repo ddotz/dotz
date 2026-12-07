@@ -114,7 +114,7 @@ function relayTail(s) {
 // att: the composer's uploaded files; each comes back from the room as its own line, `<label> <name>` (hub/jandi-peers.ts linesOf), and waits as one until then.
 async function relaySend(text, att = []) {
   const t = target, s = ts(t), files = att.map(a => ({ ...a.file, label: a.no }));
-  ta.value = ""; s.draft = ""; try { localStorage.removeItem(DRAFT_KEY(t)); } catch { /* no storage here: there is no stored draft to clear */ }
+  ta.value = ""; s.draft = ""; clearDraftPending(t); try { localStorage.removeItem(DRAFT_KEY(t)); } catch { /* no storage here: there is no stored draft to clear */ }
   putAtt([]); atkForget(); renderAtt(); atkStore(t, []); autosize(); updateHints();
   const mine = [text, ...files.map(f => `${f.label} ${f.name}`)].filter(Boolean).map(x => ({ text: x, at: Date.now(), n: relayOwned(s.msgs, x) + (s.rpend || []).filter(p => relayNorm(p.text) === relayNorm(x)).length }));
   s.rpend = (s.rpend || []).concat(mine); s.serr = "";
