@@ -605,3 +605,121 @@ test("C1/H8/H9/H10/H11/M6: mail_claim_unsent, peer MON_MAIL, Home/CRV link-mail,
 	expect(await ev(`!!RQ.sheet`)).toBe(true);
 	await run(`if (RQ.sheet) RQ.sheet.close(false); RA.items.delete("DCLM01"); RA.items.delete("DSLW01"); RA.items.delete("DLNK01"); hubRepaint(true)`);
 });
+
+test("Home Hub question and alert cards render markdown (bold, code, lists, links, fold) without raw symbols", async () => {
+	const mdQuestion = {
+		id: "q-md-1",
+		kind: "decision",
+		tone: "ask",
+		title: "반영 결과를 확인해 주세요",
+		text: "반영 결과를 확인해 주세요.\n\n요청하신 **내장 도구** 변경을 `origin/main`에 올렸어요.\n\n- **보안 강화** 항목에서 `agent/` 경로를 정리했어요\n- **안내 문서**의 `check.sh` 절차를 갱신했어요",
+		open: "main",
+		src: "main",
+		ts: new Date(NOW - 500).toISOString(),
+		updated: new Date(NOW - 500).toISOString(),
+		at: new Date(NOW - 500).toISOString(),
+		read: false,
+		decision: {
+			kind: "choice",
+			state: "open",
+			to: "main",
+			group: 1,
+			options: [
+				{ n: 1, label: "`origin/main` 유지", desc: "**현재 반영**을 그대로 둬요", rec: true },
+				{ n: 2, label: "되돌리기", desc: "이전 상태로 돌아가요" },
+			],
+		},
+	};
+	const longQuestion = {
+		id: "q-md-long",
+		kind: "decision",
+		tone: "ask",
+		title: "긴 보고 확인",
+		text: "긴 보고 확인.\n\n첫째 문장 **요약**이에요. 둘째 문장 `check.sh` 통과했어요. 셋째 문장 `agent/` 반영했어요.\n\n" + "- **세부 항목** `origin/main` 브랜치와 설정 화면 정리를 포함해 전체 검증 결과를 길게 이어서 적어요.\n".repeat(4),
+		open: "main",
+		src: "main",
+		ts: new Date(NOW - 600).toISOString(),
+		updated: new Date(NOW - 600).toISOString(),
+		at: new Date(NOW - 600).toISOString(),
+		read: false,
+		decision: {
+			kind: "choice",
+			state: "open",
+			to: "main",
+			group: 1,
+			options: [{ n: 1, label: "확인", desc: "계속 진행해요", rec: true }],
+		},
+	};
+	const mdAlert = {
+		id: "al-md-1",
+		kind: "alert",
+		tone: "warn",
+		title: "점검 알림",
+		text: "점검 알림.\n\n**주의**: `check.sh`에서 항목을 확인했어요.\n\n- `origin/main` 브랜치 점검\n- `agent/` 권한 점검",
+		open: "alert",
+		src: "alert",
+		ts: new Date(NOW - 400).toISOString(),
+		updated: new Date(NOW - 400).toISOString(),
+		at: new Date(NOW - 400).toISOString(),
+		read: false,
+	};
+
+	await run(`(() => {
+		NT.items.push(${JSON.stringify(mdQuestion)}, ${JSON.stringify(longQuestion)}, ${JSON.stringify(mdAlert)});
+		go("home");
+		HUB.filter = "question";
+		HUB.selectedId = "q:n:q-md-1";
+		hubRepaint(true);
+	})()`);
+
+	const qRes = await ev<{ bold: number; code: number; listItems: number; ctxText: string; optCode: number; optBold: number; optText: string; linkHref: string }>(`(() => {
+		const ctx = document.querySelector("#home-hub .hub-q-ctx");
+		const choices = document.querySelector("#home-hub .hub-choices");
+		const linkBox = document.createElement("div");
+		linkBox.append(...hubBodyNodes("참고: [가이드](https://example.com/guide)", null));
+		return {
+			bold: ctx.querySelectorAll(".hub-q-body b, .hub-q-body strong").length,
+			code: ctx.querySelectorAll(".hub-q-body code").length,
+			listItems: ctx.querySelectorAll(".hub-q-body ul li").length,
+			ctxText: ctx.textContent || "",
+			optCode: choices.querySelectorAll(".hub-choice-t code").length,
+			optBold: choices.querySelectorAll(".hub-choice-d b, .hub-choice-d strong").length,
+			optText: choices.textContent || "",
+			linkHref: linkBox.querySelector("a")?.getAttribute("href") || "",
+		};
+	})()`);
+	expect(qRes.bold).toBeGreaterThanOrEqual(3);
+	expect(qRes.code).toBeGreaterThanOrEqual(3);
+	expect(qRes.listItems).toBe(2);
+	expect(qRes.linkHref).toBe("https://example.com/guide");
+	expect(qRes.ctxText).not.toContain("**");
+	expect(qRes.ctxText).not.toContain("`");
+	expect(qRes.optCode).toBe(1);
+	expect(qRes.optBold).toBe(1);
+	expect(qRes.optText).not.toContain("**");
+	expect(qRes.optText).not.toContain("`");
+
+	await run(`HUB.selectedId = "q:n:q-md-long"; hubRepaint(true)`);
+	expect(await ev(`!!document.querySelector("#home-hub .hub-q-ctx details.ds-more")`)).toBe(true);
+	await run(`document.querySelector("#home-hub .hub-q-ctx details.ds-more > summary").click()`);
+	expect(await ev(`document.querySelector("#home-hub .hub-q-ctx details.ds-more").open`)).toBe(true);
+	expect(await ev(`document.querySelector("#home-hub .hub-q-ctx details.ds-more .hub-q-body code")?.textContent || ""`)).toBe("origin/main");
+
+	await run(`HUB.filter = "alert"; HUB.selectedId = "al:al-md-1"; hubRepaint(true)`);
+	const alRes = await ev<{ bold: number; code: number; listItems: number; ctxText: string }>(`(() => {
+		const ctx = document.querySelector("#home-hub .hub-q-ctx");
+		return {
+			bold: ctx.querySelectorAll(".hub-q-body b, .hub-q-body strong").length,
+			code: ctx.querySelectorAll(".hub-q-body code").length,
+			listItems: ctx.querySelectorAll(".hub-q-body ul li").length,
+			ctxText: ctx.textContent || "",
+		};
+	})()`);
+	expect(alRes.bold).toBeGreaterThanOrEqual(1);
+	expect(alRes.code).toBeGreaterThanOrEqual(3);
+	expect(alRes.listItems).toBe(2);
+	expect(alRes.ctxText).not.toContain("**");
+	expect(alRes.ctxText).not.toContain("`");
+
+	await run(`NT.items = NT.items.filter(x => !["q-md-1", "q-md-long", "al-md-1"].includes(x.id)); HUB.moreOpen.clear(); hubRepaint(true)`);
+});

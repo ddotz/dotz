@@ -188,8 +188,23 @@
 .hub-decide ul { margin: 0; padding-left: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-05); font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg); }
 
 /* Question & Alert context + Choice group */
-.hub-q-ctx { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
-.hub-q-body { margin: 0; font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hub-q-ctx { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); min-width: 0; }
+.hub-q-body { margin: 0; font-size: var(--fs-body); line-height: var(--lh-body); color: var(--fg-2); overflow-wrap: anywhere; min-width: 0; }
+.hub-q-body p { margin: 0 0 var(--sp-2); }
+.hub-q-body p:last-child { margin-bottom: 0; }
+.hub-q-body ul,
+.hub-q-body ol { margin: 0 0 var(--sp-2); padding-left: var(--sp-5); }
+.hub-q-body ul:last-child,
+.hub-q-body ol:last-child { margin-bottom: 0; }
+.hub-q-body li + li { margin-top: var(--sp-1); }
+.hub-q-body b,
+.hub-q-body strong { font-weight: 600; color: var(--fg); }
+.hub-q-body :not(pre) > code { padding: var(--sp-05) var(--sp-1); border-radius: 4px; background: var(--layer); color: var(--fg); font-size: .88em; overflow-wrap: anywhere; }
+.hub-q-body code.path { color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.hub-q-body pre { margin: 0 0 var(--sp-2); overflow-x: auto; }
+.hub-q-body pre:last-child { margin-bottom: 0; }
+.hub-q-ctx .ds-more > summary { padding: var(--sp-1) 0; }
+.hub-q-ctx .ds-more > .hub-q-body { margin-top: var(--sp-1); }
 .hub-q-group { display: flex; flex-direction: column; gap: var(--sp-2); }
 .hub-choice {
   display: flex;
@@ -214,6 +229,8 @@
 .hub-choice-t { font-size: var(--fs-row); line-height: var(--lh-row); font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
 .hub-choice.on .hub-choice-t { font-weight: 600; }
 .hub-choice-d { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--fg-3); overflow-wrap: anywhere; }
+.hub-choice-d:has(.dc-dl) { display: flex; flex-direction: column; gap: var(--sp-1); }
+.hub-choice code { padding: var(--sp-05) var(--sp-1); border-radius: 4px; background: color-mix(in srgb, var(--fg) 7%, transparent); font-size: .88em; overflow-wrap: anywhere; }
 .hub-choice-d.on { color: var(--accent); }
 .hub-choice-ic { flex: none; display: inline-flex; align-items: center; color: var(--line-2); }
 .hub-choice-ic .ic { width: 20px; height: 20px; }

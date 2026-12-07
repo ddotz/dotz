@@ -4,7 +4,7 @@ const HUB = {
   pickedOpt: null, pickedFor: "", customText: "", detailText: "", fieldVals: [],
   busyId: "", toastMsg: "", toastTimer: 0,
   swapping: false, swapTimer: 0, origLoaded: new Set(), drfLoaded: new Map(), drfPending: new Map(),
-  deferred: new Map(), removedAtts: new Set(), stage: null,
+  deferred: new Map(), removedAtts: new Set(), moreOpen: new Set(), stage: null,
 };
 
 function hubShowToast(msg) {
@@ -616,6 +616,22 @@ function hubSyncChoices() {
   if (done) done.disabled = !!HUB.busyId || (customOn && !HUB.customText.trim());
 }
 
+function hubBodyNodes(body, notice, foldKey = "") {
+  const raw = String(body || "").trim();
+  if (!raw) return [];
+  const quoted = !!(notice && typeof ntQuotes === "function" && ntQuotes(notice));
+  const render = text => {
+    const cleaned = notice && !quoted && typeof noticeKo === "function" ? noticeKo(text, typeof NK !== "undefined" ? NK : undefined) : text;
+    const coded = !quoted && typeof ntCode === "function" ? ntCode(cleaned) : cleaned;
+    if (typeof answerNode !== "function") return [el("p", { class: "hub-q-body", text })];
+    const md = answerNode(coded, { cls: "md hub-q-body", lead: false }), imgs = typeof pathFiles === "function" ? pathFiles(md, notice && notice.pc) : null;
+    return imgs ? [md, imgs] : [md];
+  };
+  const fold = foldKey && typeof ntFold === "function" ? ntFold(raw) : { head: raw, rest: "" }, out = render(fold.head);
+  if (fold.rest) out.push(el("details", { class: "ds-more", open: HUB.moreOpen.has(foldKey), ontoggle: ev => { if (ev.currentTarget.open) HUB.moreOpen.add(foldKey); else HUB.moreOpen.delete(foldKey); } }, el("summary", { text: TX("conv.nt.more") }), ...render(fold.rest)));
+  return out;
+}
+
 function hubDetailQuestion(entry, idx, total) {
   const busy = HUB.busyId === entry.id;
   if (HUB.pickedFor !== entry.id) {
@@ -629,7 +645,8 @@ function hubDetailQuestion(entry, idx, total) {
     const name = f.name || String(f.path || "").split("/").pop();
     return el("div", { class: "hub-att hub-att-ok" }, icon("clip"), el("span", { class: "hub-att-tx", text: [name, f.size].filter(Boolean).join(" · ") }));
   })) : null;
-  const ctxBlock = entry.body || fileChips ? el("div", { class: "hub-q-ctx" }, entry.body ? el("p", { class: "hub-q-body", text: entry.body }) : null, fileChips) : null;
+  const bodyNodes = hubBodyNodes(entry.body, entry.notice, entry.id);
+  const ctxBlock = bodyNodes.length || fileChips ? el("div", { class: "hub-q-ctx" }, ...bodyNodes, fileChips) : null;
 
   if (entry.subkind === "login" || entry.subkind === "monitor") {
     return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "question", "data-id": entry.id },
@@ -640,15 +657,16 @@ function hubDetailQuestion(entry, idx, total) {
   }
 
   const pickRow = o => {
-    const on = HUB.pickedOpt === o.n, descText = [o.rec ? TX("home.hub.rec") : "", o.desc || ""].filter(Boolean).join(" · ");
-    const needDetail = hubNeedsDetail(o), fields = needDetail ? hubOptFields(o) : [];
+    const on = HUB.pickedOpt === o.n, needDetail = hubNeedsDetail(o), fields = needDetail ? hubOptFields(o) : [];
+    const descText = o.rec && o.desc && /^\s*[-*•]\s+/.test(o.desc) ? `${TX("home.hub.rec")}\n${o.desc}` : [o.rec ? TX("home.hub.rec") : "", o.desc || ""].filter(Boolean).join(" · ");
+    const tx = el("div", { class: "hub-choice-tx" },
+      el("div", typeof choiceInline === "function" ? { class: "hub-choice-t", safeHtml: choiceInline(o.label) } : { class: "hub-choice-t", text: o.label }),
+      descText ? el("div", typeof choiceDescHtml === "function" ? { class: `hub-choice-d${on ? " on" : ""}`, safeHtml: choiceDescHtml(descText) } : { class: `hub-choice-d${on ? " on" : ""}`, text: descText }) : null);
+    const ic = el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio"));
     const choose = () => {
       if (HUB.pickedOpt !== o.n) { HUB.pickedOpt = o.n; HUB.detailText = ""; HUB.fieldVals = []; }
       hubRepaint(true);
-      if (needDetail) {
-        const inp = $("#home-hub .hub-detail-in, #home-hub .hub-field-in");
-        if (inp) inp.focus();
-      }
+      if (needDetail) { const inp = $("#home-hub .hub-detail-in, #home-hub .hub-field-in"); if (inp) inp.focus(); }
     };
     let detailBox = null;
     if (on && needDetail) {
@@ -669,12 +687,8 @@ function hubDetailQuestion(entry, idx, total) {
         detailBox = el("div", { class: "hub-detail-box", onclick: ev => ev.stopPropagation() }, detIn);
       }
     }
-    const top = el("div", { class: "hub-choice-top" },
-      el("div", { class: "hub-choice-tx" }, el("div", { class: "hub-choice-t", text: o.label }), descText ? el("div", { class: `hub-choice-d${on ? " on" : ""}`, text: descText }) : null),
-      el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio")));
     return el("div", { class: `hub-choice${needDetail ? " hub-choice-detail" : ""}${on ? " on" : ""}`, role: "button", tabindex: "0", "data-n": String(o.n), "aria-pressed": String(on), onclick: choose, onkeydown: ev => { if (ev.target === ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); choose(); } } },
-      needDetail ? top : el("div", { class: "hub-choice-tx" }, el("div", { class: "hub-choice-t", text: o.label }), descText ? el("div", { class: `hub-choice-d${on ? " on" : ""}`, text: descText }) : null),
-      needDetail ? detailBox : el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio")));
+      needDetail ? el("div", { class: "hub-choice-top" }, tx, ic) : tx, needDetail ? detailBox : ic);
   };
 
   const customOn = HUB.pickedOpt === "custom", customIn = entry.isAuth ? null : el("input", {
@@ -708,9 +722,10 @@ function hubDetailQuestion(entry, idx, total) {
 
 function hubDetailAlert(entry, idx, total) {
   const tone = entry.tone === "fail" ? "err" : entry.tone === "warn" ? "warn" : "pri";
+  const bodyNodes = hubBodyNodes(entry.body, entry.notice, entry.id);
   return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "alert", "data-id": entry.id },
     hubHeadNode(tone, TX("home.hub.badge_alert", { i: idx, n: total }), entry),
-    entry.body ? el("div", { class: "hub-q-ctx" }, el("p", { class: "hub-q-body", text: entry.body })) : null,
+    bodyNodes.length ? el("div", { class: "hub-q-ctx" }, ...bodyNodes) : null,
     el("div", { class: "hub-foot hub-foot-alert" },
       el("button", { class: "btn tonal tap-btn", type: "button", text: TX("home.hub.mark_read"), onclick: () => { ntRead(entry.notice); hubAdvance(entry.id, TX("home.hub.toast_read")); } }),
       el("button", { class: "btn tap-btn", type: "button", text: TX("decision.open"), onclick: () => noticeOpen(entry.notice) })));
@@ -750,13 +765,7 @@ function hubListNode(q, list, active) {
 }
 
 function hubEmptyDetail() {
-  const node = emptyNode(TX("home.hub.empty"), null, {
-    role: "status",
-    more: [
-      el("div", { class: "sup", text: TX("home.hub.empty_hint") }),
-      el("button", { class: "btn tonal tap-btn", type: "button", text: TX("home.hub.empty_chat"), onclick: () => go("chat") }),
-    ],
-  });
+  const node = emptyNode(TX("home.hub.empty"), null, { role: "status", more: [el("div", { class: "sup", text: TX("home.hub.empty_hint") }), el("button", { class: "btn tonal tap-btn", type: "button", text: TX("home.hub.empty_chat"), onclick: () => go("chat") })] });
   node.classList.add("hub-detail", "card-swap");
   return node;
 }
