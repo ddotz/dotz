@@ -44,15 +44,16 @@ function kkBody(m) {
 }
 // The one line a room row shows under its name (the same rule as the hub's room list).
 const kkHint = m => { const chars = [...kkBody(m).text.replace(/\s+/g, " ").trim()]; return chars.length > 32 ? `${chars.slice(0, 31).join("").trimEnd()}…` : chars.join(""); };
-// A system line (type 0) whose text is KakaoTalk's own feed record ({"feedType":..}) reads as words, never as JSON: a hidden message, people who came
-// in or left; a record of any other kind is not drawn (better nothing than a guess).
+// A system line (type 0) whose text is KakaoTalk's own feed record ({"feedType":..}) reads as words, never as JSON: people who came
+// in or left; hidden internal control records ({"hidden":true}, e.g. feedType 25 message edits, feedType 14 deletes, feedType 21 syncs)
+// and any unknown record are not drawn, matching KakaoTalk itself.
 function kkSysText(text) {
   const s = String(text ?? "").trim();
   if (!kkRecord(s)) return s;
   let v;
   try { v = JSON.parse(s); } catch { return ""; }
   if (!v || typeof v !== "object" || v.feedType === undefined) return "";
-  if (v.hidden) return TX("apps.kk.sys.hidden");
+  if (v.hidden) return "";
   const names = (Array.isArray(v.members) ? v.members : []).map(x => x && (x.nickName || x.nickname)).filter(Boolean).join(", ");
   if (!names) return "";
   const ft = Number(v.feedType);

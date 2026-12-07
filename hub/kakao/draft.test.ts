@@ -404,4 +404,13 @@ describe("attachment hints and manual vs auto prompt", () => {
 		const list = [m(false, "누구 A"), m(true, "하락장이니 비행기 대신에"), m(true, "드론으로 가시죠"), m(false, "누구 B"), m(true, "ㅋㅋㅋㅋㅋ")];
 		expect(ownTurns(list)).toEqual(["하락장이니 비행기 대신에 / 드론으로 가시죠", "ㅋㅋㅋㅋㅋ"]);
 	});
+
+	test("chatLines filters out KakaoTalk internal hidden feed control rows (e.g. message edits/deletes)", () => {
+		const list = [
+			m(false, "원래 글"),
+			m(false, JSON.stringify({ feedType: 25, logId: 123, hidden: true, targetRevision: 1 }), 0),
+			m(false, JSON.stringify({ feedType: 14, logId: 124, hidden: true }), 0),
+		];
+		expect(chatLines(list)).toEqual(["Alex: 원래 글"]);
+	});
 });

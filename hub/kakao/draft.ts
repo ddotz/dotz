@@ -106,21 +106,32 @@ const richText = (m: Msg): string => {
 	return `${base} ${hint}`;
 };
 
+const isHiddenFeed = (m: Pick<Msg, "type" | "text">): boolean => {
+	if (m.type !== 0 || !/^\s*\{/.test(m.text)) return false;
+	try {
+		const v = JSON.parse(m.text) as Record<string, unknown>;
+		return Boolean(v && typeof v === "object" && v.feedType !== undefined && v.hidden);
+	} catch {
+		return false;
+	}
+};
+
 const lineOf = (m: Msg) => `${m.fromMe ? "나" : m.sender || "상대"}: ${clip(richText(m), MAX_LINE_CHARS)}`;
 
 export function chatLines(window: Msg[], compose = false): string[] {
+	const visible = window.filter(m => !isHiddenFeed(m));
 	if (compose) {
 		const out: string[] = [];
 		let used = 0;
-		for (let i = window.length - 1; i >= 0; i--) {
-			const line = lineOf(window[i]!);
+		for (let i = visible.length - 1; i >= 0; i--) {
+			const line = lineOf(visible[i]!);
 			used += [...line].length + 1;
 			if (out.length && used > MAX_CHAT_CHARS) break;
 			out.unshift(line);
 		}
 		return out;
 	}
-	const lines = window.slice(-MAX_LINES).map(lineOf);
+	const lines = visible.slice(-MAX_LINES).map(lineOf);
 	let total = lines.reduce((n, l) => n + [...l].length + 1, 0);
 	while (lines.length > 1 && total > MAX_CHAT_CHARS) total -= [...lines.shift()!].length + 1;
 	return lines;
@@ -150,7 +161,7 @@ export function matchLines(recent: Msg[], intent: string, shown: number): string
 }
 
 // The few lines right before the new messages (the owner's last reply and what led to it), for context only.
-export const contextLines = (recent: Msg[], window: Msg[]): string[] => recent.slice(0, Math.max(0, recent.length - window.length)).slice(-MAX_CONTEXT_LINES).map(lineOf);
+export const contextLines = (recent: Msg[], window: Msg[]): string[] => recent.slice(0, Math.max(0, recent.length - window.length)).filter(m => !isHiddenFeed(m)).slice(-MAX_CONTEXT_LINES).map(lineOf);
 
 // The owner's own latest text lines of the room, oldest first (the fallback when the room has no other side to pair with).
 export const ownSamples = (list: Msg[]): string[] =>
