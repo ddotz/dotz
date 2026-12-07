@@ -550,16 +550,21 @@ function convPaint() {
   mailSentDraw();
   mbReplyPaint();
   if (monCtx && isSettingsT(target)) monSelSet(monItemOf(target) || MON.sel);   // the monitor list may have loaded after this conversation opened
-  const two = mxTwo(), items = monCtx ? monItems() : null, rows = items ? monListRows(items, items.find(i => i.key === MON.sel) || null) : convRows(), sig = JSON.stringify([rows.map(r => [r.t, r.k, r.key, r.name, r.last, r.unread, !!r.draftBadge, r.badge, r.dotOnly, r.header, r.hint, r.sel, r.need, r.more, r.empty, r.pj, r.sub, r.expanded]), target, current, !!monCtx, CV.loaded, CV.failed, two ? [two.esig, MX.box] : 0]);
+  const two = mxTwo(), items = monCtx ? monItems() : null, rows = items ? monListRows(items, items.find(i => i.key === MON.sel) || null) : convRows();
+  const monExtra = monCtx && !two ? [typeof monTab === "function" ? monTab() : "", typeof hideUnreadOn === "function" && hideUnreadOn(), typeof cnSideSig === "function" ? cnSideSig(items) : 0] : 0;
+  const sig = JSON.stringify([rows.map(r => [r.t, r.k, r.key, r.name, r.last, r.unread, !!r.draftBadge, r.badge, r.dotOnly, r.header, r.hint, r.sel, r.need, r.more, r.empty, r.pj, r.sub, r.expanded, r.acc ? [r.acc.expanded, typeof monAccSig === "function" ? monAccSig(r.acc) : 0] : 0]), target, current, !!monCtx, monExtra, CV.loaded, CV.failed, two ? [two.esig, MX.box] : 0]);
   if (sig !== convSig && motionAfter(convSide, convPaint)) return;   // a session leaves 진행 중 right now: the list is drawn once it is gone
   if (sig !== convSig) {
     convSig = sig;
     const keep = !monCtx && !two && CV.loaded && convSide.offsetParent ? cvLeaveKeep() : () => {};
     convSide.setAttribute("aria-label", two ? TX("common.mailbox") : monCtx ? TX("shell.aria.monitoring_list") : TX("conv.list_aria"));
     const top = convSide.scrollTop, pin = top ? cvAnchor() : null;
-    // A conversation opened from 모니터링 keeps 모니터링's own panel (sections, cards, bars: 30-monitoring.js), never the chat list's rows.
+    // A conversation opened from 모니터링 keeps 모니터링's own panel (sections, cards, bars, tabs, channels: 30-monitoring.js + 30-connections-v2.js).
     clear(convSide).append(...(two ? mxPaneNodes(two) : monCtx ? monSideNodes(rows) : [...convCards(rows), cvState()].filter(Boolean)));
-    if (monCtx) monDecorateRows(convSide, items);
+    if (monCtx) {
+      monDecorateRows(convSide, items);
+      if (!two && typeof cnPaint === "function") cnPaint(items, convSide);
+    }
     cvAnchorBack(pin, top);
     keep();
   }

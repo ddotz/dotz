@@ -532,6 +532,7 @@ async function kkEnsureLoaded(pc) {
   if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
 }
 function kkAccOpen(it, chatId) {
+  if (typeof ASC !== "undefined" && ASC.h) ASC.h.close();
   if (current === "monitoring" && !MON.list && MON.sel === it.key && KK.vis) { kkOpen(chatId); return; }
   KK.wantOpen = chatId;
   go("monitoring", it.key);
@@ -1107,19 +1108,20 @@ function kkSetRow(chatId, d) {
 function kkLive(e) {
   if (e.kind === "kakao_draft") rqSoon();   // the 답장 대기 screen (30-replies.js) reads this computer's drafts again
   if (KK.pc) return;   // the stream is this computer's; a peer's room is refreshed by the timer
+  if (e.kind === "kakao_draft" && KK.drafting === e.chatId) {
+    KK.drafting = ""; clearTimeout(KK.draftT);
+    if (KK.vis && e.chatId === KK.open) {
+      kkPaintFoot();
+      if (typeof e.error === "string" && e.error) toast(e.error, true);
+    }
+  }
   if (e.kind === "kakao_read") { if (KK.vis && e.chatId === KK.open) kkReads(); return; }
   if (e.kind === "kakao_rooms" || e.kind === "kakao_unreplied") { if (KK.vis || current === "chat") kkLoadRooms(); kkIntgSoon(); return; }
   kkIntgSoon();
   if (!KK.vis) return;
   const open = e.chatId === KK.open;
   if (e.kind === "kakao") { if (open) kkTail(); else kkRoomLatest(e.chatId); }
-  else if (e.kind === "kakao_draft" && open) {
-    if (KK.drafting === e.chatId) {
-      KK.drafting = ""; clearTimeout(KK.draftT); kkPaintFoot();
-      if (typeof e.error === "string" && e.error) toast(e.error, true);
-    }
-    kkTail();
-  }
+  else if (e.kind === "kakao_draft" && open) kkTail();
 }
 // A peer's room gets no stream events here (the stream is this computer's): while it is open, ask its owner for the room's newest logId every ~2 s
 // (GET .../head: one small read, none while the owner's database files do not change) and fetch rows only when that moved. An owner without /head: tail directly.
@@ -1156,7 +1158,7 @@ function kkMode(item, shown, pc) {
     if (cached && cached.loaded && !KK.loaded) {
       Object.assign(KK, { on: cached.on, error: cached.error, rooms: cached.rooms, loaded: true, failed: cached.failed });
     }
-    KK.vis = true; KK.open = ""; KK.seq++;
+    KK.vis = true; KK.open = ""; KK.drafting = ""; clearTimeout(KK.draftT); KK.seq++;
     const want = KK.wantOpen;
     if (want && KK.loaded && kkRoom(want)) { KK.wantOpen = ""; kkOpen(want); }
     else { kkPaintAll(); kkLoadRooms(); }

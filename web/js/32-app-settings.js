@@ -112,8 +112,9 @@ async function asPatch(app, values) {
   asPaint();
   monDirty();
   if (app.includes("~") || pqPc(`settings:${app}`)) pqSoon(); else if (asOwn(app)) loadMonitors(); else loadIntegrations();   // a peer's app or monitor is read back from that computer
-  // The Kakao room list draws the same watch and draft lists: read it again so its switches and the screen never disagree.
-  if (pqBare(app) === "kakao" && typeof KK !== "undefined" && KK.loaded) kkLoadRooms().catch(() => {});
+  // The Kakao room list draws the watch/draft room flags: only re-fetch when a room-list setting changed, not on reply_model changes.
+  const kkRoomKeys = ["enabled", "watch_chats", "auto_draft_chats", "exclude_chats", "open_chats"];
+  if (pqBare(app) === "kakao" && typeof KK !== "undefined" && KK.loaded && kkRoomKeys.some(k => k in (values || {}))) kkLoadRooms().catch(() => {});
   return r;
 }
 
@@ -520,8 +521,10 @@ function asPaneOpen(onClose) {
   const h = { pane: true, sel: MON.sel, box, ends: [], close() {
     if (closed) return;
     closed = true; h.ends.splice(0).forEach(f => f());
+    const wasApp = ASC.app;
     ovDone(ov); box.remove(); $("#v-monitoring").classList.remove("as-on");
     onClose();
+    if (pqBare(wasApp) === "kakao" && typeof KK !== "undefined" && KK.open && typeof kkPaintFoot === "function") kkPaintFoot();
   } };
   ov = ovOpen(() => h.close());
   clear(pane).append(box);

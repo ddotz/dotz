@@ -12,8 +12,8 @@ export type ReplyCall = (system: string, user: string, opts: { model?: string; t
 
 /** The reply default when the owner set none: Sonnet 5.5 high on the subscription. */
 export const REPLY_DEFAULT = DRAFT_MODEL;
-/** Fast, context-accurate default for KakaoTalk replies on agy when the owner left both kakao and global reply models unset (benchmarked 9-12s vs 19-22s on high/neon). */
-export const KAKAO_AGY_REPLY_DEFAULT = "agy/gemini-4-hydrogen:medium";
+/** Fast, natural default for KakaoTalk replies on agy when the owner left both kakao and global reply models unset (benchmarked 3.5-5.6s vs 16-22s on high/neon). */
+export const KAKAO_AGY_REPLY_DEFAULT = "agy/gemini-4-hydrogen:low";
 
 /** The app instance a draft belongs to: the created instance whose filter claims `conv` (e.g. `kakao:<chat>`, `mail:<source>-<id>`), else the app itself. */
 export function instanceOf(entries: readonly IntegrationEntry[], app: string, conv?: string): string {

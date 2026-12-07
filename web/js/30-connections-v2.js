@@ -148,24 +148,28 @@ function cnUnreadToggle() {
       "data-k": "toggle-unread",
       "aria-pressed": String(hidden),
       "aria-label": TX("mon.unread_toggle_aria"),
-      onclick: () => { if (typeof setHideUnread === "function") setHideUnread(!hidden); cnPaint(); },
+      onclick: () => { if (typeof setHideUnread === "function") setHideUnread(!hidden); cnPaint(); if (typeof monCtx !== "undefined" && monCtx && current === "chat" && typeof convSchedule === "function") convSchedule(); },
     }, icon(hidden ? "bellOff" : "bell"), el("span", { text: hidden ? TX("mon.unread_toggle_hide") : TX("mon.unread_toggle_show") })));
 }
 
-function cnPaint(liveItems) {
+function cnPaint(liveItems, targetSide) {
   CN.scheduled = false;
   CN.seq++;
   if (Array.isArray(liveItems)) CN.items = liveItems;
-  if (typeof current !== "string" || current !== "monitoring") return;
-  const view = $("#v-monitoring"), side = $("#mon-side");
+  const inChatMon = !targetSide && typeof current === "string" && current === "chat" && typeof monCtx !== "undefined" && monCtx && $("#chat-convo")?.classList.contains("mon-side");
+  const isMon = typeof current === "string" && current === "monitoring";
+  const side = targetSide || (inChatMon ? $("#chat-convo") : $("#mon-side"));
+  const view = side === $("#mon-side") ? $("#v-monitoring") : $("#v-chat");
+  if (!targetSide && !isMon && !inChatMon) return;
   if (!view || !side || view.hidden) return;
+  const isChatSide = side !== $("#mon-side");
   const at = document.activeElement;
-  const prevTop = side.querySelector("#cn-top");
+  const prevTop = side.querySelector(".cn-top");
   const focusK = at && prevTop && prevTop.contains(at)
     ? (at.dataset.monTab ? `[data-mon-tab="${at.dataset.monTab}"]` : at.dataset.k ? `[data-k="${at.dataset.k}"]` : "") : "";
   if (typeof MSS !== "undefined" && !MSS.asked && !CN.fetchedMs && typeof loadMessengerIndex === "function") {
     CN.fetchedMs = true;
-    loadMessengerIndex().then(() => { if (current === "monitoring") cnSchedule(CN.items); }, () => { /* loadMessengerIndex records MSS.fail */ });
+    loadMessengerIndex().then(() => { if (current === "monitoring" || (current === "chat" && typeof monCtx !== "undefined" && monCtx)) cnSchedule(CN.items); }, () => { /* loadMessengerIndex records MSS.fail */ });
   }
 
   const mob = cnIsMobile();
@@ -174,14 +178,14 @@ function cnPaint(liveItems) {
   const items = CN.items.length ? CN.items : (typeof monItems === "function" ? monItems() : []);
   const attn = cnAttentionItems(ms, items, tab);
 
-  const top = el("div", { class: "cn-top", id: "cn-top" });
+  const top = el("div", { class: "cn-top", ...(isChatSide ? {} : { id: "cn-top" }) });
   top.append(cnTabSwitcher(items, tab));
   if (attn.length) {
     for (const a of (mob ? attn.slice(0, 1) : attn)) top.append(cnAttentionCard(a));
   }
   if (tab === "channels") top.append(cnUnreadToggle());
 
-  const prev = side.querySelector("#cn-top");
+  const prev = side.querySelector(".cn-top");
   if (prev) prev.replaceWith(top);
   else side.prepend(top);
   if (focusK) {
@@ -189,9 +193,9 @@ function cnPaint(liveItems) {
     if (f) f.focus({ preventScroll: true });
   }
 
-  const prevBot = side.querySelector("#cn-bot");
+  const prevBot = side.querySelector(".cn-bot");
   if (tab === "channels" && ms.length) {
-    const bot = el("div", { class: "cn-bot", id: "cn-bot" },
+    const bot = el("div", { class: "cn-bot", ...(isChatSide ? {} : { id: "cn-bot" }) },
       el("div", { class: "cn-card list", "data-cn-list": "ch" }, ...ms.map(m => cnMsRow(m, mob))));
     if (prevBot) prevBot.replaceWith(bot);
     else side.append(bot);
@@ -199,10 +203,12 @@ function cnPaint(liveItems) {
     prevBot.remove();
   }
 
-  side.classList.remove("cn-only-gw", "cn-only-attn");
-  view.classList.remove("cn-gw-on");
-  const pane = view.querySelector("#cn-gw-pane");
-  if (pane) pane.remove();
+  if (!isChatSide) {
+    side.classList.remove("cn-only-gw", "cn-only-attn");
+    view.classList.remove("cn-gw-on");
+    const pane = view.querySelector("#cn-gw-pane");
+    if (pane) pane.remove();
+  }
 
   const attnKeys = new Set(items.filter(cnItemHasAttn).map(i => i.key));
   for (const r of side.querySelectorAll(".mon-grp > .cv-row")) {
