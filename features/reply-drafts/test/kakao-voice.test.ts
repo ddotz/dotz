@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { messages, ownTextCounts, ownTexts, sqliteDb } from "../../../hub/kakao/db.ts";
 import type { DraftModel, VoiceSource } from "../../../hub/kakao/draft.ts";
 import { addMessage, BASE_LOG, BASE_TIME, makeFixtureDb, OWNER, ROOM } from "../../../hub/kakao/fixture.ts";
-import { cleanLines, enableKakaoApp, ensureKakaoVoice, isJunkLine, parseProfile, STALE_AFTER, voiceExamples, voiceStats } from "../lib/kakao-voice.ts";
+import { cleanLines, enableKakaoApp, ensureKakaoVoice, FORMAT, isJunkLine, parseProfile, STALE_AFTER, voiceExamples, voiceStats } from "../lib/kakao-voice.ts";
 import { loadSettings, loadStyle, paths, roomFile, toneFile } from "../lib/settings.ts";
 import { enable, setupEnv } from "./helpers.ts";
 
@@ -73,6 +73,14 @@ test("voiceStats counts habits of the cleaned own lines; the newest 100 count do
 	const older = Array.from({ length: 100 }, (_, i) => `응 ${word(i + 100)} 그래`);
 	expect(voiceStats([...recentLaugh, ...older]).rates["ㅋㅋ"]).toBe(67);
 	expect(voiceStats([...older, ...recentLaugh]).rates["ㅋㅋ"]).toBe(33);
+
+	// Ellipsis (...) counts as 말줄임표, not 마침표; 1-off recent nouns stay out of replies; consonant laughs stay out of words.
+	const p = voiceStats(["뭐가 진실인지 모르겠네요...", "국회", "ㅋㅋㅋㅋㅋ 이거 좋아요", "ㅋㅋㅋㅋㅋ 이거 진짜요", "ㅋㅋㅋㅋㅋ 이거 맞아요", "그렇군요."]);
+	expect(p.rates["말줄임표"]).toBeGreaterThan(0);
+	expect(p.rates["마침표"]).toBeLessThan(25);
+	expect(p.replies.map(r => r[0])).not.toContain("국회");
+	expect(p.words.map(w => w[0])).not.toContain("ㅋㅋㅋㅋㅋ");
+	expect(p.words.map(w => w[0])).toContain("이거");
 });
 
 test("voiceExamples keeps short lines like ㅇㅇ, dedupes, and drops junk", () => {
@@ -100,11 +108,11 @@ test("first draft: the model reads the room as pairs once and writes the profile
 	const room = readFileSync(roomFileName, "utf8");
 	expect(room).toContain("## 대화 이해");
 	for (const line of PROFILE) expect(room).toContain(`- ${line}`);
-	expect(room).toMatch(/own=15 v=3 model=ok at=2026-10-23T00:00:00/);
+	expect(room).toMatch(new RegExp(`own=15 v=${FORMAT} model=ok at=2026-10-23T00:00:00`));
 	expect(room).toContain("- ㅇㅇ");
 	for (const junk of [...JUNK, "안녕하세요"]) expect(room).not.toContain(junk);
 	const global = readFileSync(toneFile({ app: "kakao" }), "utf8");
-	expect(global).toMatch(/own=19 v=3/);
+	expect(global).toMatch(new RegExp(`own=19 v=${FORMAT}`));
 	expect(global).not.toContain("절대 학습 금지");
 	expect(roomFileName).toBe(join(env.dir, "custom", "reply-drafts", "tone", "kakao", `${roomFile(DIRECT)}.md`));
 	expect(statSync(roomFileName).mode & 0o777).toBe(0o600);
@@ -143,7 +151,7 @@ test("after STALE_AFTER new own lines the model updates the old profile from onl
 	expect(input).not.toContain("안녕하세요. 내일 일정 확인 부탁드립니다.");
 
 	const md = readFileSync(file, "utf8");
-	expect(md).toMatch(new RegExp(`own=${15 + STALE_AFTER} v=3 model=ok at=2026-11-30`));
+	expect(md).toMatch(new RegExp(`own=${15 + STALE_AFTER} v=${FORMAT} model=ok at=2026-11-30`));
 	expect(md).toContain("- 반말로 짧게, 요즘은 ㅎㅎ도 붙임");
 	expect(md).not.toContain(PROFILE[3]!);
 	expect(md).toContain("- 내가 쓴 규칙");
@@ -172,7 +180,7 @@ test("a failing model keeps the counted profile; it is tried again after an hour
 	f.state.reply = async () => ({ text: "no json", inputTokens: 10, outputTokens: 5 });
 	await ensureKakaoVoice(f.src(DIRECT), new Date("2026-12-01T00:00:00Z"));
 	const md = readFileSync(file, "utf8");
-	expect(md).toMatch(new RegExp(`own=${15 + STALE_AFTER} v=3 model=ok`));
+	expect(md).toMatch(new RegExp(`own=${15 + STALE_AFTER} v=${FORMAT} model=ok`));
 	for (const line of PROFILE) expect(md).toContain(`- ${line}`);
 	f.close();
 });
@@ -184,9 +192,9 @@ test("without a model the counted profile is still written, and a profile of the
 	expect(readFileSync(file, "utf8")).toMatch(/model=none/);
 	expect(f.asks).toHaveLength(0);
 
-	writeFileSync(file, readFileSync(file, "utf8").replace(/own=\d+ v=3 model=none/, "own=13"));
+	writeFileSync(file, readFileSync(file, "utf8").replace(new RegExp(`own=\\d+ v=${FORMAT} model=none`), "own=13"));
 	expect((await ensureKakaoVoice(f.src(DIRECT))).mode).toBe("learn");
-	expect(readFileSync(file, "utf8")).toMatch(/v=3 model=ok/);
+	expect(readFileSync(file, "utf8")).toMatch(new RegExp(`v=${FORMAT} model=ok`));
 	f.close();
 });
 
@@ -264,7 +272,7 @@ test("background mode writes counted stats immediately and runs the slow LLM pro
 	expect(first.mode).toBeUndefined();
 	expect(f.asks).toHaveLength(1);
 	const file = toneFile({ app: "kakao", room: DIRECT });
-	expect(readFileSync(file, "utf8")).toMatch(/v=3 model=pending/);
+	expect(readFileSync(file, "utf8")).toMatch(new RegExp(`v=${FORMAT} model=pending`));
 	expect(loadStyle({ app: "kakao", room: DIRECT }).rules.some(r => r.startsWith("이 방 말투는 반말"))).toBe(true);
 
 	// A second draft arriving while the background LLM call is still in-flight does not duplicate the model call.
@@ -275,7 +283,7 @@ test("background mode writes counted stats immediately and runs the slow LLM pro
 	await doneP;
 	expect(doneEvents).toEqual([{ mode: "learn", profile: PROFILE }]);
 	const finalMd = readFileSync(file, "utf8");
-	expect(finalMd).toMatch(/v=3 model=ok/);
+	expect(finalMd).toMatch(new RegExp(`v=${FORMAT} model=ok`));
 	expect(finalMd).toContain("## 대화 이해");
 	f.close();
 });

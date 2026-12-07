@@ -38,6 +38,8 @@ export type WebDeps = {
 	lease?: Lease;
 	// The one cheap model call behind POST /api/kakao/chat/<id>/draft. Without it the route answers 503.
 	draftModel?: DraftModel;
+	// Stronger analytical model used for background room voice/identity learning (falls back to draftModel when omitted).
+	voiceModel?: DraftModel;
 	judgeModel?: DraftModel;
 	// The live reply flow (hub/reply-wire.ts): a typed message becomes the owner's own draft and is sent through it; absent (before the wiring, or a surface built alone in a test) = a typed send is refused 503.
 	replies?: typeof useReplies;
@@ -695,7 +697,7 @@ export function createKakaoWeb(deps: WebDeps) {
 				const db = await getDb(config);
 				const { all } = await allRooms(config);
 				if (!eligible(all, config).some(r => r.chatId === chatId)) return;
-				await deps.learnVoice!(voiceSourceFor(db, config, all, chatId, deps.draftModel));
+				await deps.learnVoice!(voiceSourceFor(db, config, all, chatId, deps.voiceModel ?? deps.draftModel));
 			} catch (e) {
 				deps.log?.(`kakao voice warm ${chatId}: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`);
 			} finally {

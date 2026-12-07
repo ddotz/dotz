@@ -3,7 +3,7 @@
 import { useReplies } from "../reply-actions.ts";
 import { hostname } from "node:os";
 import { enableKakaoApp, ensureKakaoVoice } from "../../features/reply-drafts/lib/kakao-voice.ts";
-import { HEADINGS, loadStyle, profileBullets } from "../../features/reply-drafts/lib/settings.ts";
+import { HEADINGS, loadSettings, loadStyle, profileBullets } from "../../features/reply-drafts/lib/settings.ts";
 import { featureEnabled } from "../app-feature-flags.ts";
 import { cfg, DATA_DIR, log, styleJudgeOn } from "../config.ts";
 import { broadcast, subscriberCount } from "../events.ts";
@@ -14,7 +14,7 @@ import { knownComputers } from "../peers.ts";
 import { claimLease, postLease } from "../send-lease.ts";
 import { getSecret } from "./creds.ts";
 import { type KakaoDb, sqlcipherDb } from "./db.ts";
-import { callReplyModel } from "../reply-model.ts";
+import { callReplyModel, replyDefault } from "../reply-model.ts";
 import { callModel, lookupModel } from "../outlang.ts";
 import { lessonOfEdit, replyLearning } from "../reply-mail.ts";
 import { kakaoAdapter } from "./reply-adapter.ts";
@@ -73,6 +73,11 @@ const draftModel: DraftModel = async (system, user, chatId) => {
 	const r = await callReplyModel("kakao", chatId ? `kakao:${chatId}` : undefined, system, user);
 	return { text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
 };
+// Background room voice/identity analysis uses the full reply-default model (Pro-class, same as mail persona.ts) so writer identity is deep without slowing live drafts.
+const voiceModel: DraftModel = async (system, user) => {
+	const r = await callModel(system, user, { model: replyDefault(loadSettings()), timeoutMs: 90_000 });
+	return { text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
+};
 const judgeModel: DraftModel = async (system, user) => {
 	const r = await callModel(system, user, { model: lookupModel() });
 	return { text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
@@ -122,6 +127,7 @@ const web = createKakaoWeb({
 	collector: machine,
 	lease,
 	draftModel,
+	voiceModel,
 	...(styleJudgeOn() ? { judgeModel } : {}),
 	draftStyle,
 	learnVoice,

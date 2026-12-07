@@ -100,7 +100,7 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 		const hasVoice = Boolean(style && ((style.rules?.length ?? 0) > 0 || (style.standing?.length ?? 0) > 0 || (style.samples?.length ?? 0) > 0 || (style.corrections?.length ?? 0) > 0));
 		if (deps.learnVoice && !(revise && hasVoice)) {
 			try {
-				await deps.learnVoice(voiceSourceFor(db, config, all, chatId, deps.draftModel));
+				await deps.learnVoice(voiceSourceFor(db, config, all, chatId, deps.voiceModel ?? deps.draftModel));
 			} catch (e) {
 				noted("voice learning failed", e);
 			}

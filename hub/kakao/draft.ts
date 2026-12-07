@@ -29,10 +29,10 @@ export const MAX_PROMPT_CHARS = 7200;
 /** The budget of a new message the owner asks for (intent set, a revise included): its longer instructions and the lines matching the request must not cut the voice examples. */
 export const MAX_COMPOSE_PROMPT_CHARS = 10200;
 export const MAX_MATCH_CHARS = 1200;
-const MAX_RULES = 14;
+const MAX_RULES = 18;
 const CORRECTION_CHARS = 300;
 const MAX_FORBIDDEN = 20;
-const MAX_STYLE_CHARS = 160;
+const MAX_STYLE_CHARS = 200;
 const MAX_CHOICE_PROMPT_CHARS = 60;
 const MAX_REVISE_DRAFT_CHARS = 1000;
 const MAX_COMPOSE_REVISE_DRAFT_CHARS = 3000;
