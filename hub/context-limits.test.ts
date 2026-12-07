@@ -81,3 +81,18 @@ test("per-runtime rotate ceiling: agy defaults to 150K while omp/omo stay at 400
 	expect(rotateTokensFor("omp")).toBe(250_000);
 	expect(orchestratorCompactAt("google/gemini-4-neon:high", "agy")).toBe(250_000);
 });
+
+test("contextView reflects agy 150K rotate default when orchestrator.rotate_tokens is unset", () => {
+	const prev = cfg.orchestrator;
+	try {
+		cfg.context = {};
+		cfg.orchestrator = { ...prev, runtime: "agy", rotate_tokens: undefined };
+		orch.activeModel = "google/gemini-4-neon:medium";
+		orch.ctx.tokens = 50_000;
+		orch.ctx.window = 1_000_000;
+		const v = contextView();
+		expect(v.processes[0]).toMatchObject({ compact_at: AGY_ROTATE_TOKENS });
+	} finally {
+		cfg.orchestrator = prev;
+	}
+});

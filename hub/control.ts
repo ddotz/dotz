@@ -1,6 +1,6 @@
 // Owner controls shared by the web API, the web chat box and Discord: model/effort switching, provider and quota
 // views, and the slash/bang command parser that drives them.
-import { cfg, compactAtFor, CONTEXT_LIMITS, CONTEXT_RESERVE, contextLimitsOf, DEFAULTS, lanesCompactAt, setContextLimits, entryId, NAME, entryOf, FALLBACK_MAX, type FallbackEntry, type FallbackTarget, fallbackChain, isPlain, lanesModel, log, orchestratorModel, parseSelector, selectorOf, setFallbackChain, splitThinking, THINKING_LEVELS, TZ, updateModels, workerModel } from "./config.ts";
+import { cfg, compactAtFor, CONTEXT_LIMITS, CONTEXT_RESERVE, contextLimitsOf, DEFAULTS, lanesCompactAt, rotateTokensFor, setContextLimits, entryId, NAME, entryOf, FALLBACK_MAX, type FallbackEntry, type FallbackTarget, fallbackChain, isPlain, lanesModel, log, orchestratorModel, parseSelector, selectorOf, setFallbackChain, splitThinking, THINKING_LEVELS, TZ, updateModels, workerModel } from "./config.ts";
 import { label, readAliases } from "./account-alias.ts";
 import { AccountsError, accountCommand } from "./accounts-api.ts";
 import { entryView, hubChain, keyFileOk, keyProviderOk, warmKeyedCatalogs } from "./fallback.ts";
@@ -134,7 +134,7 @@ function procCtx(model: string, c: Ctx, roleDefault: number) {
 	const window = contextLimitsOf(model).window ?? c.window;
 	return { ...ctxView(c), window, percent: percentOf({ ...c, window }), compact_at: compactAtFor(model, roleDefault) };
 }
-const orchRoleAt = () => cfg.orchestrator?.rotate_tokens ?? DEFAULTS.rotate_tokens;
+const orchRoleAt = () => rotateTokensFor(runtimeFor("orchestrator").id);
 // A conversation session's numbers. Parked it still holds the figure of its last run (memory only: none after a hub restart); it next
 // starts on the model chosen since, so that model's window applies, the last run's only while the model is the same.
 function convCtx(c: Conv) {

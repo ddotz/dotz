@@ -282,13 +282,13 @@ function isUnboundedNonLocalCurl(args: ShellToken[]): boolean {
 	return targets.some(t => !/^file:\/\//i.test(t) && !LOOPBACK_URL.test(t));
 }
 
-function agyCommandHygieneReason(command: string): string | undefined {
+function agyCommandHygieneReason(command: string, allowShellSearch = false): string | undefined {
 	const parsed = parseShellSegments(command);
 	if (!parsed.hasCompoundOrRedir && parsed.segments.length === 1) {
 		const head = commandHead(parsed.segments[0]!);
 		if (head) {
 			if (head.cmd === "sleep" && head.args.length > 0 && head.args.every(a => SLEEP_DURATION.test(a.value))) return SLEEP_DENY;
-			if (!head.args.some(a => VERSION_OR_HELP_FLAGS.has(a.value))) {
+			if (!allowShellSearch && !head.args.some(a => VERSION_OR_HELP_FLAGS.has(a.value))) {
 				if (head.cmd === "rg") {
 					return head.args.some(a => a.value === "--files")
 						? "단독 셸 파일 목록 명령(rg --files) 대신 mcp_dotz_dotz_find 도구를 사용하세요."
@@ -333,7 +333,7 @@ function restartHoldReason(dataDir: string, lane?: string): string | undefined {
 	return lane ? RESTART_HOLD_LANE : RESTART_HOLD_MAIN;
 }
 
-export async function agyDenyReason(call: Call, cwd: string, dataDir: string, lane = process.env.DOTZ_LANE): Promise<string | undefined> {
+export async function agyDenyReason(call: Call, cwd: string, dataDir: string, lane = process.env.DOTZ_LANE, isSubagent = false): Promise<string | undefined> {
 	if (call.name === "invoke_subagent") return restartHoldReason(dataDir, lane);
 	if (call.name === "manage_subagents") {
 		if (lane) return undefined;
@@ -348,7 +348,7 @@ export async function agyDenyReason(call: Call, cwd: string, dataDir: string, la
 		const lock = locked ? codeLockReason("bash", { command, cwd: at }, at, locked) : undefined;
 		if (lock) return lock;
 		await loadPlugins(dataDir);
-		return denyReason(command, dataDir, at) ?? agyCommandHygieneReason(command);
+		return denyReason(command, dataDir, at) ?? agyCommandHygieneReason(command, isSubagent);
 	}
 	if (!locked || !EDIT_TOOLS.includes(call.name ?? "")) return undefined;
 	const raw = PATH_ARGS.map(k => args[k]).find(v => typeof v === "string");
@@ -362,8 +362,9 @@ if (import.meta.main) {
 	};
 	setTimeout(() => deny("dotz could not check this command in time, so it is blocked. Report it if the task needs it."), HOOK_DEADLINE_MS);
 	try {
-		const input = JSON.parse(await Bun.stdin.text()) as { cwd?: string; toolCall?: Call };
-		const reason = await agyDenyReason(input.toolCall ?? {}, input.cwd ?? process.cwd(), process.env.DOTZ_DIR || process.env.DOTZ_AGY_DATA_DIR || join(homedir(), ".dotz"));
+		const input = JSON.parse(await Bun.stdin.text()) as { cwd?: string; toolCall?: Call; conversationId?: string; rootConversationId?: string };
+		const isSubagent = Boolean(input.conversationId && input.rootConversationId && input.conversationId !== input.rootConversationId);
+		const reason = await agyDenyReason(input.toolCall ?? {}, input.cwd ?? process.cwd(), process.env.DOTZ_DIR || process.env.DOTZ_AGY_DATA_DIR || join(homedir(), ".dotz"), process.env.DOTZ_LANE, isSubagent);
 		if (reason) deny(reason);
 		console.log(JSON.stringify({ decision: "allow" }));
 		process.exit(0);

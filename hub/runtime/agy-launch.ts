@@ -28,10 +28,20 @@ tools: []
 ---
 Answer directly in plain text. No tool calls.
 `;
+export const WORKER_AGENT = "dotz-worker";
+export const WORKER_AGENT_MD = `---
+name: dotz-worker
+description: Focused coding, debugging, and verification worker subagent without orchestrator prompt overhead
+subagent: true
+mainAgent: false
+tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
+---
+You are a focused dotz worker subagent. Execute the brief directly, locate exact files and lines with \`rg\`/\`find\` before reading full files, verify edits with real checks/tests, and report concisely with exact paths and evidence.
+`;
 export const AGY_TOOL_HYGIENE =
-	"Antigravity tool efficiency: All dotz MCP tools are prefixed `mcp_dotz_dotz_*`; prefer `mcp_dotz_dotz_search`/`mcp_dotz_dotz_find` over shell search. Pass `toolSummary` ONLY on tools that declare it (e.g. `run_command`), NEVER on `read_file`/`edit_file`/`manage_task`/`invoke_subagent`. One-shot parallel discovery: run needed read-only checks (reads, search, web, 1 compound shell probe) in PARALLEL in Turn 1; batch independent shell probes into ONE `run_command`; read <=800-line files in one `read_file` call and don't re-read unchanged files. Bound slow commands (`curl --max-time`, `osascript`/`sudo`/`aside repl` timeouts), never poll `manage_task Action=\"status\"` in a loop, and kill non-daemon tasks (`manage_task` Action=\"kill\") before finishing.";
+	"Antigravity tool efficiency: All dotz MCP tools are prefixed `mcp_dotz_dotz_*`; prefer `mcp_dotz_dotz_search`/`mcp_dotz_dotz_find` over shell search. Pass `toolSummary` ONLY on tools that declare it (e.g. `run_command`), NEVER on `read_file`/`edit_file`/`manage_task`/`invoke_subagent`. One-shot parallel discovery: run needed read-only checks in PARALLEL in Turn 1; locate target files/lines via search before full reads rather than speculatively full-reading 5+ files; batch independent shell probes into ONE `run_command`; read <=800-line target files in one `read_file` call and don't re-read unchanged files. Bound slow commands (`curl --max-time`, `osascript`/`sudo`/`aside repl` timeouts), never poll `manage_task Action=\"status\"` in a loop, and kill non-daemon tasks (`manage_task` Action=\"kill\") before finishing.";
 export const AGY_ORCHESTRATOR_ASYNC =
-	"Antigravity async delegation: `invoke_subagent` runs background tasks (`send_message` steers, `manage_subagents` kills). Handle chat, lookups, single CLI runs (`onboard.ts`/`mail-cli.ts`), and 1-2 file tasks (<=4 tool steps) directly without `[later]`. Avoid 5+ parallel full-file `read_file` calls: delegate bug investigations, multi-file reads, fixes+tests, research, or 5+ tool-step work to `invoke_subagent` (pass known facts/paths; `Model: \"flash\"` for lookups/checks/1-script tasks; `Workspace: \"share\"`/`\"branch\"` for parallel edits; `dotz_lane` for multi-hour work) and end with `[later]`. Never poll `manage_subagents list`.";
+	"Antigravity async delegation: `invoke_subagent` runs background tasks (`send_message` steers, `manage_subagents` kills). Handle chat, lookups, single CLI runs (`onboard.ts`/`mail-cli.ts`), and 1-2 file tasks (<=4 tool steps) directly without `[later]`. Delegate bug investigations, multi-file reads, fixes+tests, research, or 5+ tool-step work to `invoke_subagent` (`TypeName: \"dotz-worker\"` default, `\"research\"` read-only, `\"self\"` only for `dotz_*` MCP tools; split >200K multi-area work; pass facts/paths; `Model: \"flash\"` for checks/scripts; `Workspace: \"share\"`/`\"branch\"` for parallel edits; `dotz_lane` for multi-hour work) and end with `[later]`. Never poll `manage_subagents list`.";
 
 export function agySystemAppend(role: SpawnOpts["role"], opts?: Pick<SpawnOpts, "env">): string {
 	const light = opts?.env?.DOTZ_CONV === "quick" || Boolean(opts?.env?.DOTZ_CONV_SCOPE) || opts?.env?.DOTZ_LIGHT === "1";
@@ -55,6 +65,7 @@ export function installPlugin(dir = pluginDir()): void {
 	mkdirSync(join(dir, "agents"), { recursive: true });
 	for (const [name, value] of Object.entries(files)) writeTextIfChanged(join(dir, name), `${JSON.stringify(value, null, 2)}\n`);
 	writeTextIfChanged(join(dir, "agents", `${ONESHOT_AGENT}.md`), ONESHOT_AGENT_MD);
+	writeTextIfChanged(join(dir, "agents", `${WORKER_AGENT}.md`), WORKER_AGENT_MD);
 }
 
 /** Minimal plugin holding only the hidden tool-less oneshot agent, written into an isolated temp geminiDir (never owner ~/.gemini). */

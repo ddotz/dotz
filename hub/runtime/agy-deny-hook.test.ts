@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agyDenyReason } from "./agy-deny-hook.ts";
-import { AGY_ORCHESTRATOR_ASYNC, installPlugin } from "./agy-launch.ts";
+import { AGY_ORCHESTRATOR_ASYNC, installPlugin, WORKER_AGENT } from "./agy-launch.ts";
 
 test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step and bug-investigation delegation rule concisely", () => {
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<=4 tool steps");
@@ -12,6 +12,7 @@ test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step and bug-investigation del
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("without `[later]`");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain('Model: "flash"');
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("dotz_lane");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain(`TypeName: "${WORKER_AGENT}"`);
 	expect(AGY_ORCHESTRATOR_ASYNC.length).toBeLessThanOrEqual(710);
 });
 
@@ -149,4 +150,41 @@ test("RULES.md policy denies take precedence over agy tool hygiene hints", async
 	writeFileSync(data + "/RULES.md", "## Blocked commands\n- deny: curl\\s+.*forbidden\\.example | forbidden host\n");
 	const reason = await agyDenyReason({ name: "run_command", args: { CommandLine: "curl https://forbidden.example/api" } }, data, data, "");
 	expect(reason).toContain("forbidden host");
+});
+
+test("installPlugin writes dotz-worker subagent without disabling hooks or listing MCP tools", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-worker-agent-"));
+	installPlugin(dir);
+	const md = readFileSync(join(dir, "agents", `${WORKER_AGENT}.md`), "utf8");
+	expect(md).toContain(`name: ${WORKER_AGENT}`);
+	expect(md).toContain("subagent: true");
+	expect(md).toContain("mainAgent: false");
+	expect(md).not.toContain("inheritCustomizations: false");
+	expect(md).not.toContain("mcp_dotz_");
+});
+
+test("agyDenyReason allows standalone rg/grep/find/ls in subagents while keeping sleep, curl, and policy denies enforced", async () => {
+	const data = mkdtempSync(join(tmpdir(), "agy-subagent-search-"));
+	writeFileSync(data + "/RULES.md", "## Blocked commands\n- deny: rg\\s+.*secret-needle | blocked secret scan\n");
+	for (const cmd of ['rg "pattern" hub/', 'grep -rn "pattern" hub/', 'find hub -name "*.ts"', "ls -la hub/"]) {
+		expect(await agyDenyReason({ name: "run_command", args: { CommandLine: cmd } }, data, data, "", true), cmd).toBeUndefined();
+	}
+	expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "rg secret-needle hub/" } }, data, data, "", true)).toContain("blocked secret scan");
+	expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "sleep 5" } }, data, data, "", true)).toContain("schedule");
+	expect(await agyDenyReason({ name: "run_command", args: { CommandLine: "curl https://example.com" } }, data, data, "", true)).toContain("--max-time");
+
+	const dir = mkdtempSync(join(tmpdir(), "agy-subagent-hook-"));
+	installPlugin(dir);
+	const hooks = JSON.parse(readFileSync(join(dir, "hooks.json"), "utf8"))["dotz-deny"].PreToolUse[0];
+	const runHook = async (payload: Record<string, unknown>) => {
+		const p = Bun.spawn(["/bin/sh", "-c", hooks.hooks[0].command], {
+			stdin: new Response(JSON.stringify({ hookEventName: "PreToolUse", cwd: data, ...payload })),
+			stdout: "pipe",
+			env: { ...process.env, DOTZ_DIR: data, DOTZ_AGY_HOOK: "1" },
+		});
+		return JSON.parse(await new Response(p.stdout).text());
+	};
+	expect(await runHook({ conversationId: "root-1", rootConversationId: "root-1", toolCall: { name: "run_command", args: { CommandLine: 'rg "foo" hub/' } } })).toMatchObject({ decision: "deny" });
+	expect(await runHook({ conversationId: "sub-2", rootConversationId: "root-1", toolCall: { name: "run_command", args: { CommandLine: 'rg "foo" hub/' } } })).toEqual({ decision: "allow" });
+	expect(await runHook({ conversationId: "sub-2", rootConversationId: "root-1", toolCall: { name: "run_command", args: { CommandLine: "sleep 5" } } })).toMatchObject({ decision: "deny" });
 });

@@ -7,7 +7,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { runningSubagents } from "./activity.ts";
-import { cfg, COALESCE_MAX_MS, CONFIG_FILE, DATA_DIR, DEFAULTS, HOST, IDENTITY_FILE, LANES_COMPACT_AT, NAME, orchestratorModel, lanesModel, parseSelector, paths, selectorOf, THINKING_LEVELS, uiOriginView, workerModel } from "./config.ts";
+import { AGY_ROTATE_TOKENS, cfg, COALESCE_MAX_MS, CONFIG_FILE, DATA_DIR, DEFAULTS, HOST, IDENTITY_FILE, LANES_COMPACT_AT, NAME, orchestratorModel, lanesModel, parseSelector, paths, selectorOf, THINKING_LEVELS, uiOriginView, workerModel } from "./config.ts";
 import { kTokens, percentOf } from "./context.ts";
 import * as discord from "./discord.ts";
 import { modeFile, lang, msg } from "./i18n.ts";
@@ -168,6 +168,11 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 const outLang = (o: Tree): Tree => (typeof o.output_language === "string" ? { ...o, output_language: { mode: o.output_language } } : o);
 const modeOf = (d: Disk) => (typeof d.output_language === "string" ? d.output_language : d.output_language?.mode);
 
+function settingDefault(path: string, d: Def): string | number | boolean | undefined {
+	if (path === "orchestrator.rotate_tokens" && runtimeFor("orchestrator").id === "agy") return AGY_ROTATE_TOKENS;
+	return d.default;
+}
+
 function effective(path: string, disk: Disk): unknown {
 	switch (path) {
 		case "orchestrator.model": return runningParts("orchestrator", selectorOf(orchestratorModel())).model;
@@ -178,13 +183,15 @@ function effective(path: string, disk: Disk): unknown {
 		case "lanes.worker_effort": return runningParts("lane", workerModel()).thinking;
 		case "identity.name": return disk.identity?.name ?? NAME;
 	}
-	return getPath(outLang(disk as Tree), path) ?? DEFS.get(path)?.default;
+	const def = DEFS.get(path);
+	return getPath(outLang(disk as Tree), path) ?? (def ? settingDefault(path, def) : undefined);
 }
 
 function settingOf(path: string, disk: Disk, over: Partial<Setting> = {}): Setting {
 	const d = DEFS.get(path)!;
 	const t = msg().harness.settings[path]!;
 	const value = effective(path, disk);
+	const defVal = settingDefault(path, d);
 	const startedValue = getPath(outLang(STARTED), path);
 	const stored = getPath(outLang(disk as Tree), path);
 	return {
@@ -196,7 +203,7 @@ function settingOf(path: string, disk: Disk, over: Partial<Setting> = {}): Setti
 		editable: true,
 		applies: d.applies,
 		source: d.source ?? `config.json:${path}`,
-		...(d.default !== undefined ? { default: d.default } : {}),
+		...(defVal !== undefined ? { default: defVal } : {}),
 		...(t.hint ? { hint: t.hint.replaceAll("{harness}", activeHarness().name) } : {}),
 		...(t.unit ? { unit: t.unit } : {}),
 		...(d.min !== undefined ? { min: d.min } : {}),
