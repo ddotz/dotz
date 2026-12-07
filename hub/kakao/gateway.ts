@@ -37,7 +37,7 @@ const openDb = async (config: KakaoConfig): Promise<KakaoDb> => {
 	return opened.db;
 };
 
-let onOwn = () => {};
+let onOwn: (chatId: string) => void = () => {};
 let onAutoDraft: (chatId: string) => void = () => {};
 const live = createLive({
 	paths,
@@ -62,7 +62,7 @@ const live = createLive({
 		},
 		onTrigger: chatId => onAutoDraft(chatId),
 	},
-	onOwnMessage: () => onOwn(),
+	onOwnMessage: chatId => onOwn(chatId),
 	onSettled: settleSoon,
 	log,
 	statPollMs: 500,
@@ -128,12 +128,18 @@ const web = createKakaoWeb({
 });
 
 export const kakaoRoute = web.route;
-onOwn = web.invalidateWaiting;
+onOwn = chatId => {
+	web.invalidateWaiting();
+	web.warmVoice(chatId);
+};
 onAutoDraft = web.triggerAutoDraft;
 // The KakaoTalk adapter of the one reply flow (hub/reply-wire.ts).
 export const kakaoReply = kakaoAdapter(web.replyKit);
 export const kakaoUnreplied = web.unrepliedCount;
 export const kakaoDraftFacts = web.draftFacts;
 export const kakaoPendingCount = web.pendingCount;
-export const startKakaoLive = () => void live.sync();
+export const startKakaoLive = () => {
+	void live.sync();
+	web.warmWatched();
+};
 export const stopKakaoLive = () => live.stop();

@@ -1365,4 +1365,31 @@ describe("external manual reply detection in web.ts (draftFacts, recentOwn, prov
 		expect(await storedDrafts()).toHaveLength(1);
 		t.close();
 	});
+
+	test("warmVoice and warmWatched pre-warm room voice on watch/open/startup without ever creating a draft, with per-room cooldown", async () => {
+		const learned: string[] = [];
+		const t = setup({ watch_chats: [DIRECT], auto_draft_chats: [] }, incoming(10, 10, () => "주말에 뭐해?"), {
+			learnVoice: async src => void learned.push(src.chatId),
+		});
+
+		// Startup pre-warm learns watched rooms, creates zero drafts.
+		t.web.warmWatched();
+		await t.web.idle();
+		expect(learned).toEqual([DIRECT]);
+		expect(t.model.calls).toHaveLength(0);
+		expect(await storedDrafts()).toHaveLength(0);
+
+		// Opening the same room within cooldown does not re-run learnVoice.
+		await t.call("GET", `/api/kakao/chat/${DIRECT}`);
+		await t.web.idle();
+		expect(learned).toEqual([DIRECT]);
+
+		// Watching a new room pre-warms its voice immediately without drafting.
+		await t.call("PUT", `/api/kakao/rooms/${GROUP}`, { watched: true });
+		await t.web.idle();
+		expect(learned).toEqual([DIRECT, GROUP]);
+		expect(t.model.calls).toHaveLength(0);
+		expect(await storedDrafts()).toHaveLength(0);
+		t.close();
+	});
 });

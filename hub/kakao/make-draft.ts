@@ -9,7 +9,7 @@ import { reasonOf } from "../reply-reasons.ts";
 import { judgeAsk, judgeStyle, styleFailure, styleWarnings, type Violation } from "../style-judge.ts";
 import { writePrivate } from "./creds.ts";
 import { type KakaoDb, messages, ownTextCounts, ownTexts, roomHead } from "./db.ts";
-import { basisOf, buildDraftPrompt, chatLines, contextLines, estimateTokens, matchLines, type ModelReply, ownPairs, ownSamples, parseDraftReply, registerOf, type StyleHint, sinceOwnLast } from "./draft.ts";
+import { basisOf, buildDraftPrompt, chatLines, contextLines, type DraftModel, estimateTokens, matchLines, type ModelReply, ownPairs, ownSamples, parseDraftReply, registerOf, type StyleHint, sinceOwnLast, type VoiceSource } from "./draft.ts";
 import { createDraft, readDrafts } from "./send.ts";
 import type { KakaoConfig, KakaoPaths, Room } from "./types.ts";
 import type { StoredAsk, WebDeps } from "./web.ts";
@@ -43,6 +43,13 @@ export type Made = { ok: true; code?: string; learned?: Learned } | { ok: false;
 /** What a KakaoTalk text fails before it is stored: empty, a blank left to fill, a phrase the room's profile forbids, or over 3000 characters. */
 export function kakaoLint(text: string, style: StyleHint | undefined): string[] {
 	return ownerLint({ body: text }, { kind: "chat", app: "kakao", from: "", text: "" }, style ?? { rules: [], corrections: [], forbidden: [], samples: [] });
+}
+
+export function voiceSourceFor(db: KakaoDb, config: KakaoConfig, all: Room[], chatId: string, ask?: DraftModel): VoiceSource {
+	const me = config.userId ?? "";
+	const excluded = new Set(config.exclude_chats ?? []);
+	const recentRooms = all.filter(r => (r.kind === "direct" || r.kind === "group") && !excluded.has(r.chatId)).sort((a, b) => b.lastAt - a.lastAt).slice(0, VOICE_ROOMS).map(r => r.chatId);
+	return { chatId, ownCounts: ids => ownTextCounts(db, ids, me), ownTexts: (id, limit) => ownTexts(db, id, me, limit), messages: (id, limit) => messages(db, id, limit, me), ...(ask ? { ask } : {}), recentRooms: async () => recentRooms };
 }
 
 // The one model call of a draft request (never per incoming message). Never rejects: every outcome is a kakao_draft event.
@@ -93,10 +100,7 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 		const hasVoice = Boolean(style && ((style.rules?.length ?? 0) > 0 || (style.standing?.length ?? 0) > 0 || (style.samples?.length ?? 0) > 0 || (style.corrections?.length ?? 0) > 0));
 		if (deps.learnVoice && !(revise && hasVoice)) {
 			try {
-				const me = config.userId ?? "";
-				const excluded = new Set(config.exclude_chats ?? []);
-				const recentRooms = all.filter(r => (r.kind === "direct" || r.kind === "group") && !excluded.has(r.chatId)).sort((a, b) => b.lastAt - a.lastAt).slice(0, VOICE_ROOMS).map(r => r.chatId);
-				await deps.learnVoice({ chatId, ownCounts: ids => ownTextCounts(db, ids, me), ownTexts: (id, limit) => ownTexts(db, id, me, limit), messages: (id, limit) => messages(db, id, limit, me), ask: deps.draftModel, recentRooms: async () => recentRooms });
+				await deps.learnVoice(voiceSourceFor(db, config, all, chatId, deps.draftModel));
 			} catch (e) {
 				noted("voice learning failed", e);
 			}

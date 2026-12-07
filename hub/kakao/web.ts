@@ -12,7 +12,7 @@ import type { Lease } from "./contract.ts";
 import { writePrivate } from "./creds.ts";
 import { hasWords, type KakaoDb, lastLines, memberLabels, messageById, ownerNames, peopleNames, readText, roomShown, messages, roomHead, rooms, sentAtMs, unreadCount, watermarks } from "./db.ts";
 import { chatLines, type DraftModel, draftParts, sinceOwnLast, type StyleHint, type VoiceSource } from "./draft.ts";
-import { makeDraft } from "./make-draft.ts";
+import { makeDraft, voiceSourceFor } from "./make-draft.ts";
 import { buildPersonPrompt, personStats, type PersonStats } from "./person.ts";
 import { fetchMedia, mediaTarget, replySource, serveLocalFile } from "./media.ts";
 import { type AxStep, type Focus, sameText } from "./room.ts";
@@ -353,7 +353,10 @@ export function createKakaoWeb(deps: WebDeps) {
 			if (b.watched === false && waiting?.rooms.delete(chatId)) {
 				lastCount = owedIn(waiting.rooms, { ...config!, watch_chats: next });
 				deps.broadcast({ kind: "kakao_unreplied" });
-			} else if (b.watched === true) waiting = undefined;
+			} else if (b.watched === true) {
+				waiting = undefined;
+				warmVoice(chatId, { ...config!, watch_chats: next, auto_draft_chats: nextAuto });
+			}
 			deps.broadcast({ kind: "kakao_rooms" });
 			if (b.watched !== undefined || b.autoDraft !== undefined) deps.onWatchChange?.();
 			return json({ ok: true, watched: next, autoDraft: nextAuto });
@@ -396,6 +399,7 @@ export function createKakaoWeb(deps: WebDeps) {
 					// A reply to a message older than this page: its author's name is read for it (one query for the page).
 					const missing = list.map(replySource).filter((id): id is string => !!id && !names.has(id));
 					if (missing.length) for (const [id, name] of await peopleNames(db, chatId, missing).catch(() => new Map<string, string>())) names.set(id, name);
+					if (isWatched && before === undefined && after === undefined && around === undefined) warmVoice(chatId, config!);
 					return json(chatView({ chatId, name: found.name, room, isWatched, list, names, marks, ownerId: config!.userId ?? "", now, collector, read: readJsonFile<Record<string, string>>(readsFile, {})[chatId] ?? null, since,
 						drafts: isWatched ? await listDrafts({ paths, runner: deps.runner }) : [], ask, sends: sendList() }));
 				} catch {
@@ -675,6 +679,48 @@ export function createKakaoWeb(deps: WebDeps) {
 		},
 		...(edits ? { edits } : {}),
 	};
+	const WARM_COOLDOWN_MS = 60_000;
+	const warming = new Set<string>();
+	const warmedAt = new Map<string, number>();
+	// Pre-warms or refreshes a room's voice profile in the background without ever creating a draft.
+	const warmVoiceRun = (chatId: string, cfgArg?: KakaoConfig): Promise<void> | undefined => {
+		if (!deps.learnVoice) return undefined;
+		const config = cfgArg ?? readConfig(paths);
+		if (!config?.enabled) return undefined;
+		if (warming.has(chatId) || now() - (warmedAt.get(chatId) ?? -Infinity) < WARM_COOLDOWN_MS) return undefined;
+		warming.add(chatId);
+		warmedAt.set(chatId, now());
+		const run = (async () => {
+			try {
+				const db = await getDb(config);
+				const { all } = await allRooms(config);
+				if (!eligible(all, config).some(r => r.chatId === chatId)) return;
+				await deps.learnVoice!(voiceSourceFor(db, config, all, chatId, deps.draftModel));
+			} catch (e) {
+				deps.log?.(`kakao voice warm ${chatId}: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`);
+			} finally {
+				warming.delete(chatId);
+			}
+		})();
+		pending.add(run);
+		void run.finally(() => pending.delete(run));
+		return run;
+	};
+	const warmVoice = (chatId: string, cfgArg?: KakaoConfig): boolean => warmVoiceRun(chatId, cfgArg) !== undefined;
+	const warmWatched = (): void => {
+		const config = readConfig(paths);
+		if (!config?.enabled || !deps.learnVoice) return;
+		const list = (config.watch_chats ?? []).slice(0, 20);
+		if (!list.length) return;
+		const run = (async () => {
+			for (const id of list) {
+				const task = warmVoiceRun(id);
+				if (task) await task;
+			}
+		})();
+		pending.add(run);
+		void run.finally(() => pending.delete(run));
+	};
 	const triggerAutoDraft = (chatId: string): boolean => {
 		const config = readConfig(paths);
 		if (!config?.enabled || !deps.draftModel) return false;
@@ -689,5 +735,5 @@ export function createKakaoWeb(deps: WebDeps) {
 		void run.finally(() => pending.delete(run));
 		return true;
 	};
-	return { route, idle, unrepliedCount, draftFacts, pendingDrafts, pendingCount, replyKit, triggerAutoDraft, invalidateWaiting: () => { waiting = undefined; } };
+	return { route, idle, unrepliedCount, draftFacts, pendingDrafts, pendingCount, replyKit, triggerAutoDraft, warmVoice, warmWatched, invalidateWaiting: () => { waiting = undefined; } };
 }
