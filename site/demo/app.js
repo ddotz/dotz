@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "56a96b1f9e6b";
+const WEB_BUILD = "75fde970869c";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -18816,24 +18816,28 @@ function cnUnreadToggle() {
       "data-k": "toggle-unread",
       "aria-pressed": String(hidden),
       "aria-label": TX("mon.unread_toggle_aria"),
-      onclick: () => { if (typeof setHideUnread === "function") setHideUnread(!hidden); cnPaint(); },
+      onclick: () => { if (typeof setHideUnread === "function") setHideUnread(!hidden); cnPaint(); if (typeof monCtx !== "undefined" && monCtx && current === "chat" && typeof convSchedule === "function") convSchedule(); },
     }, icon(hidden ? "bellOff" : "bell"), el("span", { text: hidden ? TX("mon.unread_toggle_hide") : TX("mon.unread_toggle_show") })));
 }
 
-function cnPaint(liveItems) {
+function cnPaint(liveItems, targetSide) {
   CN.scheduled = false;
   CN.seq++;
   if (Array.isArray(liveItems)) CN.items = liveItems;
-  if (typeof current !== "string" || current !== "monitoring") return;
-  const view = $("#v-monitoring"), side = $("#mon-side");
+  const inChatMon = !targetSide && typeof current === "string" && current === "chat" && typeof monCtx !== "undefined" && monCtx && $("#chat-convo")?.classList.contains("mon-side");
+  const isMon = typeof current === "string" && current === "monitoring";
+  const side = targetSide || (inChatMon ? $("#chat-convo") : $("#mon-side"));
+  const view = side === $("#mon-side") ? $("#v-monitoring") : $("#v-chat");
+  if (!targetSide && !isMon && !inChatMon) return;
   if (!view || !side || view.hidden) return;
+  const isChatSide = side !== $("#mon-side");
   const at = document.activeElement;
-  const prevTop = side.querySelector("#cn-top");
+  const prevTop = side.querySelector(".cn-top");
   const focusK = at && prevTop && prevTop.contains(at)
     ? (at.dataset.monTab ? `[data-mon-tab="${at.dataset.monTab}"]` : at.dataset.k ? `[data-k="${at.dataset.k}"]` : "") : "";
   if (typeof MSS !== "undefined" && !MSS.asked && !CN.fetchedMs && typeof loadMessengerIndex === "function") {
     CN.fetchedMs = true;
-    loadMessengerIndex().then(() => { if (current === "monitoring") cnSchedule(CN.items); }, () => { /* loadMessengerIndex records MSS.fail */ });
+    loadMessengerIndex().then(() => { if (current === "monitoring" || (current === "chat" && typeof monCtx !== "undefined" && monCtx)) cnSchedule(CN.items); }, () => { /* loadMessengerIndex records MSS.fail */ });
   }
 
   const mob = cnIsMobile();
@@ -18842,14 +18846,14 @@ function cnPaint(liveItems) {
   const items = CN.items.length ? CN.items : (typeof monItems === "function" ? monItems() : []);
   const attn = cnAttentionItems(ms, items, tab);
 
-  const top = el("div", { class: "cn-top", id: "cn-top" });
+  const top = el("div", { class: "cn-top", ...(isChatSide ? {} : { id: "cn-top" }) });
   top.append(cnTabSwitcher(items, tab));
   if (attn.length) {
     for (const a of (mob ? attn.slice(0, 1) : attn)) top.append(cnAttentionCard(a));
   }
   if (tab === "channels") top.append(cnUnreadToggle());
 
-  const prev = side.querySelector("#cn-top");
+  const prev = side.querySelector(".cn-top");
   if (prev) prev.replaceWith(top);
   else side.prepend(top);
   if (focusK) {
@@ -18857,9 +18861,9 @@ function cnPaint(liveItems) {
     if (f) f.focus({ preventScroll: true });
   }
 
-  const prevBot = side.querySelector("#cn-bot");
+  const prevBot = side.querySelector(".cn-bot");
   if (tab === "channels" && ms.length) {
-    const bot = el("div", { class: "cn-bot", id: "cn-bot" },
+    const bot = el("div", { class: "cn-bot", ...(isChatSide ? {} : { id: "cn-bot" }) },
       el("div", { class: "cn-card list", "data-cn-list": "ch" }, ...ms.map(m => cnMsRow(m, mob))));
     if (prevBot) prevBot.replaceWith(bot);
     else side.append(bot);
@@ -18867,10 +18871,12 @@ function cnPaint(liveItems) {
     prevBot.remove();
   }
 
-  side.classList.remove("cn-only-gw", "cn-only-attn");
-  view.classList.remove("cn-gw-on");
-  const pane = view.querySelector("#cn-gw-pane");
-  if (pane) pane.remove();
+  if (!isChatSide) {
+    side.classList.remove("cn-only-gw", "cn-only-attn");
+    view.classList.remove("cn-gw-on");
+    const pane = view.querySelector("#cn-gw-pane");
+    if (pane) pane.remove();
+  }
 
   const attnKeys = new Set(items.filter(cnItemHasAttn).map(i => i.key));
   for (const r of side.querySelectorAll(".mon-grp > .cv-row")) {
@@ -19478,6 +19484,7 @@ async function kkEnsureLoaded(pc) {
   if (typeof monDirty === "function" && current === "monitoring") monDirty(true);
 }
 function kkAccOpen(it, chatId) {
+  if (typeof ASC !== "undefined" && ASC.h) ASC.h.close();
   if (current === "monitoring" && !MON.list && MON.sel === it.key && KK.vis) { kkOpen(chatId); return; }
   KK.wantOpen = chatId;
   go("monitoring", it.key);
@@ -20053,19 +20060,20 @@ function kkSetRow(chatId, d) {
 function kkLive(e) {
   if (e.kind === "kakao_draft") rqSoon();   // the 답장 대기 screen (30-replies.js) reads this computer's drafts again
   if (KK.pc) return;   // the stream is this computer's; a peer's room is refreshed by the timer
+  if (e.kind === "kakao_draft" && KK.drafting === e.chatId) {
+    KK.drafting = ""; clearTimeout(KK.draftT);
+    if (KK.vis && e.chatId === KK.open) {
+      kkPaintFoot();
+      if (typeof e.error === "string" && e.error) toast(e.error, true);
+    }
+  }
   if (e.kind === "kakao_read") { if (KK.vis && e.chatId === KK.open) kkReads(); return; }
   if (e.kind === "kakao_rooms" || e.kind === "kakao_unreplied") { if (KK.vis || current === "chat") kkLoadRooms(); kkIntgSoon(); return; }
   kkIntgSoon();
   if (!KK.vis) return;
   const open = e.chatId === KK.open;
   if (e.kind === "kakao") { if (open) kkTail(); else kkRoomLatest(e.chatId); }
-  else if (e.kind === "kakao_draft" && open) {
-    if (KK.drafting === e.chatId) {
-      KK.drafting = ""; clearTimeout(KK.draftT); kkPaintFoot();
-      if (typeof e.error === "string" && e.error) toast(e.error, true);
-    }
-    kkTail();
-  }
+  else if (e.kind === "kakao_draft" && open) kkTail();
 }
 // A peer's room gets no stream events here (the stream is this computer's): while it is open, ask its owner for the room's newest logId every ~2 s
 // (GET .../head: one small read, none while the owner's database files do not change) and fetch rows only when that moved. An owner without /head: tail directly.
@@ -20102,7 +20110,7 @@ function kkMode(item, shown, pc) {
     if (cached && cached.loaded && !KK.loaded) {
       Object.assign(KK, { on: cached.on, error: cached.error, rooms: cached.rooms, loaded: true, failed: cached.failed });
     }
-    KK.vis = true; KK.open = ""; KK.seq++;
+    KK.vis = true; KK.open = ""; KK.drafting = ""; clearTimeout(KK.draftT); KK.seq++;
     const want = KK.wantOpen;
     if (want && KK.loaded && kkRoom(want)) { KK.wantOpen = ""; kkOpen(want); }
     else { kkPaintAll(); kkLoadRooms(); }
@@ -26741,16 +26749,21 @@ function convPaint() {
   mailSentDraw();
   mbReplyPaint();
   if (monCtx && isSettingsT(target)) monSelSet(monItemOf(target) || MON.sel);   // the monitor list may have loaded after this conversation opened
-  const two = mxTwo(), items = monCtx ? monItems() : null, rows = items ? monListRows(items, items.find(i => i.key === MON.sel) || null) : convRows(), sig = JSON.stringify([rows.map(r => [r.t, r.k, r.key, r.name, r.last, r.unread, !!r.draftBadge, r.badge, r.dotOnly, r.header, r.hint, r.sel, r.need, r.more, r.empty, r.pj, r.sub, r.expanded]), target, current, !!monCtx, CV.loaded, CV.failed, two ? [two.esig, MX.box] : 0]);
+  const two = mxTwo(), items = monCtx ? monItems() : null, rows = items ? monListRows(items, items.find(i => i.key === MON.sel) || null) : convRows();
+  const monExtra = monCtx && !two ? [typeof monTab === "function" ? monTab() : "", typeof hideUnreadOn === "function" && hideUnreadOn(), typeof cnSideSig === "function" ? cnSideSig(items) : 0] : 0;
+  const sig = JSON.stringify([rows.map(r => [r.t, r.k, r.key, r.name, r.last, r.unread, !!r.draftBadge, r.badge, r.dotOnly, r.header, r.hint, r.sel, r.need, r.more, r.empty, r.pj, r.sub, r.expanded, r.acc ? [r.acc.expanded, typeof monAccSig === "function" ? monAccSig(r.acc) : 0] : 0]), target, current, !!monCtx, monExtra, CV.loaded, CV.failed, two ? [two.esig, MX.box] : 0]);
   if (sig !== convSig && motionAfter(convSide, convPaint)) return;   // a session leaves 진행 중 right now: the list is drawn once it is gone
   if (sig !== convSig) {
     convSig = sig;
     const keep = !monCtx && !two && CV.loaded && convSide.offsetParent ? cvLeaveKeep() : () => {};
     convSide.setAttribute("aria-label", two ? TX("common.mailbox") : monCtx ? TX("shell.aria.monitoring_list") : TX("conv.list_aria"));
     const top = convSide.scrollTop, pin = top ? cvAnchor() : null;
-    // A conversation opened from 모니터링 keeps 모니터링's own panel (sections, cards, bars: 30-monitoring.js), never the chat list's rows.
+    // A conversation opened from 모니터링 keeps 모니터링's own panel (sections, cards, bars, tabs, channels: 30-monitoring.js + 30-connections-v2.js).
     clear(convSide).append(...(two ? mxPaneNodes(two) : monCtx ? monSideNodes(rows) : [...convCards(rows), cvState()].filter(Boolean)));
-    if (monCtx) monDecorateRows(convSide, items);
+    if (monCtx) {
+      monDecorateRows(convSide, items);
+      if (!two && typeof cnPaint === "function") cnPaint(items, convSide);
+    }
     cvAnchorBack(pin, top);
     keep();
   }
@@ -27358,8 +27371,9 @@ async function asPatch(app, values) {
   asPaint();
   monDirty();
   if (app.includes("~") || pqPc(`settings:${app}`)) pqSoon(); else if (asOwn(app)) loadMonitors(); else loadIntegrations();   // a peer's app or monitor is read back from that computer
-  // The Kakao room list draws the same watch and draft lists: read it again so its switches and the screen never disagree.
-  if (pqBare(app) === "kakao" && typeof KK !== "undefined" && KK.loaded) kkLoadRooms().catch(() => {});
+  // The Kakao room list draws the watch/draft room flags: only re-fetch when a room-list setting changed, not on reply_model changes.
+  const kkRoomKeys = ["enabled", "watch_chats", "auto_draft_chats", "exclude_chats", "open_chats"];
+  if (pqBare(app) === "kakao" && typeof KK !== "undefined" && KK.loaded && kkRoomKeys.some(k => k in (values || {}))) kkLoadRooms().catch(() => {});
   return r;
 }
 
@@ -27766,8 +27780,10 @@ function asPaneOpen(onClose) {
   const h = { pane: true, sel: MON.sel, box, ends: [], close() {
     if (closed) return;
     closed = true; h.ends.splice(0).forEach(f => f());
+    const wasApp = ASC.app;
     ovDone(ov); box.remove(); $("#v-monitoring").classList.remove("as-on");
     onClose();
+    if (pqBare(wasApp) === "kakao" && typeof KK !== "undefined" && KK.open && typeof kkPaintFoot === "function") kkPaintFoot();
   } };
   ov = ovOpen(() => h.close());
   clear(pane).append(box);
