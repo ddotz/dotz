@@ -86,7 +86,6 @@
 .cn-attn-hd .cn-tag.warn { height: 20px; padding: 0 var(--sp-2); border-radius: var(--r-pill); background: color-mix(in srgb, var(--warn) 14%, var(--card)); color: var(--warn-ink); }
 :root[data-theme="dark"] .cn-attn-hd .cn-tag.warn { background: color-mix(in srgb, var(--warn) 16%, var(--card)); color: var(--warn-ink); }
 
-/* Monitor tab status pills: replace dot-prefixed tags with tinted pills scoped to monitor rows only */
 :is(#mon-side, #chat-convo.mon-side) .mon-grp.mon-monitors .cv-m2 > .tag { height: 20px; padding: 0 var(--sp-2); border-radius: var(--r-pill); background: var(--layer); color: var(--fg-2); font-weight: 600; }
 :is(#mon-side, #chat-convo.mon-side) .mon-grp.mon-monitors .cv-m2 > .tag:last-child { margin-right: 0; }
 :is(#mon-side, #chat-convo.mon-side) .mon-grp.mon-monitors .cv-m2 > .tag::before { content: none; }
