@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "df5c3f4b6298";
+const WEB_BUILD = "baf3da1a6e2d";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -462,12 +462,15 @@ function cmThumb(title, thumb) {
 }
 if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
   const chartBoot = new MutationObserver(muts => {
-    for (const m of muts) for (const n of m.addedNodes) {
-      if (n.nodeType !== 1) continue;
-      if (n.matches(".ans-chart[data-chart]") || n.querySelector(".ans-chart[data-chart]")) {
-        chartBoot.disconnect();
-        loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(document.body); }, e => { console.warn(e); chartBoot.observe(document.body, { childList: true, subtree: true }); });
-        return;
+    for (const m of muts) {
+      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.matches(".ans-chart[data-chart]") || n.querySelector(".ans-chart[data-chart]")) {
+          chartBoot.disconnect();
+          loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(document.body); }, e => { console.warn(e); chartBoot.observe(document.body, { childList: true, subtree: true }); });
+          return;
+        }
       }
     }
   });
@@ -2004,18 +2007,24 @@ function phraseText(t) {
 }
 
 const WPH_PRUNE = new Set(["PRE", "CODE", "TEXTAREA", "INPUT", "SELECT", "SCRIPT", "STYLE", "svg", "A"]);
+const WPH_SKIP_EL = n => n.id === "composer" || n.id === "hints" || n.classList.contains("ta-hl") || n.classList.contains("ta-tok");
 function phraseIn(n) {
   if (n.nodeType === 3) { if (n.isConnected) phraseText(n); return; }
-  if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || n.classList.contains("wph") || n.classList.contains("xterm") || n.classList.contains("sh-term")) return;
+  if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || WPH_SKIP_EL(n) || n.classList.contains("wph") || n.classList.contains("xterm") || n.classList.contains("sh-term")) return;
   const w = document.createTreeWalker(n, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode: x => x.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : WPH_PRUNE.has(x.nodeName) || x.classList.contains("wph") || x.classList.contains("mb") || x.classList.contains("mb-txt") || x.classList.contains("xterm") || x.classList.contains("sh-term") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP });
+    { acceptNode: x => x.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : WPH_PRUNE.has(x.nodeName) || WPH_SKIP_EL(x) || x.classList.contains("wph") || x.classList.contains("mb") || x.classList.contains("mb-txt") || x.classList.contains("xterm") || x.classList.contains("sh-term") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP });
   const ts = [];
   for (let t; (t = w.nextNode());) ts.push(t);
   for (const t of ts) phraseText(t);
 }
 
 if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
-  new MutationObserver(muts => { for (const m of muts) for (const n of m.addedNodes) phraseIn(n); }).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(muts => {
+    for (const m of muts) {
+      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+      for (const n of m.addedNodes) phraseIn(n);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
   phraseIn(document.body);
 }
 
@@ -2606,7 +2615,12 @@ function chartsIn(node) {
   for (const f of figs) if (!f.dataset.drawing) chartFill(f);
 }
 if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
-  new MutationObserver(muts => { for (const m of muts) for (const n of m.addedNodes) chartsIn(n); }).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(muts => {
+    for (const m of muts) {
+      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+      for (const n of m.addedNodes) chartsIn(n);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
 }
 
 /* ---------- menu: the single dropdown component ---------- */
@@ -3950,7 +3964,7 @@ const HUB = {
   pickedOpt: null, pickedFor: "", customText: "", detailText: "", fieldVals: [],
   busyId: "", toastMsg: "", toastTimer: 0,
   swapping: false, swapTimer: 0, origLoaded: new Set(), drfLoaded: new Map(), drfPending: new Map(),
-  deferred: new Map(), removedAtts: new Set(), stage: null,
+  deferred: new Map(), removedAtts: new Set(), moreOpen: new Set(), stage: null,
 };
 
 function hubShowToast(msg) {
@@ -4562,6 +4576,22 @@ function hubSyncChoices() {
   if (done) done.disabled = !!HUB.busyId || (customOn && !HUB.customText.trim());
 }
 
+function hubBodyNodes(body, notice, foldKey = "") {
+  const raw = String(body || "").trim();
+  if (!raw) return [];
+  const quoted = !!(notice && typeof ntQuotes === "function" && ntQuotes(notice));
+  const render = text => {
+    const cleaned = notice && !quoted && typeof noticeKo === "function" ? noticeKo(text, typeof NK !== "undefined" ? NK : undefined) : text;
+    const coded = !quoted && typeof ntCode === "function" ? ntCode(cleaned) : cleaned;
+    if (typeof answerNode !== "function") return [el("p", { class: "hub-q-body", text })];
+    const md = answerNode(coded, { cls: "md hub-q-body", lead: false }), imgs = typeof pathFiles === "function" ? pathFiles(md, notice && notice.pc) : null;
+    return imgs ? [md, imgs] : [md];
+  };
+  const fold = foldKey && typeof ntFold === "function" ? ntFold(raw) : { head: raw, rest: "" }, out = render(fold.head);
+  if (fold.rest) out.push(el("details", { class: "ds-more", open: HUB.moreOpen.has(foldKey), ontoggle: ev => { if (ev.currentTarget.open) HUB.moreOpen.add(foldKey); else HUB.moreOpen.delete(foldKey); } }, el("summary", { text: TX("conv.nt.more") }), ...render(fold.rest)));
+  return out;
+}
+
 function hubDetailQuestion(entry, idx, total) {
   const busy = HUB.busyId === entry.id;
   if (HUB.pickedFor !== entry.id) {
@@ -4575,7 +4605,8 @@ function hubDetailQuestion(entry, idx, total) {
     const name = f.name || String(f.path || "").split("/").pop();
     return el("div", { class: "hub-att hub-att-ok" }, icon("clip"), el("span", { class: "hub-att-tx", text: [name, f.size].filter(Boolean).join(" · ") }));
   })) : null;
-  const ctxBlock = entry.body || fileChips ? el("div", { class: "hub-q-ctx" }, entry.body ? el("p", { class: "hub-q-body", text: entry.body }) : null, fileChips) : null;
+  const bodyNodes = hubBodyNodes(entry.body, entry.notice, entry.id);
+  const ctxBlock = bodyNodes.length || fileChips ? el("div", { class: "hub-q-ctx" }, ...bodyNodes, fileChips) : null;
 
   if (entry.subkind === "login" || entry.subkind === "monitor") {
     return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "question", "data-id": entry.id },
@@ -4586,15 +4617,16 @@ function hubDetailQuestion(entry, idx, total) {
   }
 
   const pickRow = o => {
-    const on = HUB.pickedOpt === o.n, descText = [o.rec ? TX("home.hub.rec") : "", o.desc || ""].filter(Boolean).join(" · ");
-    const needDetail = hubNeedsDetail(o), fields = needDetail ? hubOptFields(o) : [];
+    const on = HUB.pickedOpt === o.n, needDetail = hubNeedsDetail(o), fields = needDetail ? hubOptFields(o) : [];
+    const descText = o.rec && o.desc && /^\s*[-*•]\s+/.test(o.desc) ? `${TX("home.hub.rec")}\n${o.desc}` : [o.rec ? TX("home.hub.rec") : "", o.desc || ""].filter(Boolean).join(" · ");
+    const tx = el("div", { class: "hub-choice-tx" },
+      el("div", typeof choiceInline === "function" ? { class: "hub-choice-t", safeHtml: choiceInline(o.label) } : { class: "hub-choice-t", text: o.label }),
+      descText ? el("div", typeof choiceDescHtml === "function" ? { class: `hub-choice-d${on ? " on" : ""}`, safeHtml: choiceDescHtml(descText) } : { class: `hub-choice-d${on ? " on" : ""}`, text: descText }) : null);
+    const ic = el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio"));
     const choose = () => {
       if (HUB.pickedOpt !== o.n) { HUB.pickedOpt = o.n; HUB.detailText = ""; HUB.fieldVals = []; }
       hubRepaint(true);
-      if (needDetail) {
-        const inp = $("#home-hub .hub-detail-in, #home-hub .hub-field-in");
-        if (inp) inp.focus();
-      }
+      if (needDetail) { const inp = $("#home-hub .hub-detail-in, #home-hub .hub-field-in"); if (inp) inp.focus(); }
     };
     let detailBox = null;
     if (on && needDetail) {
@@ -4615,12 +4647,8 @@ function hubDetailQuestion(entry, idx, total) {
         detailBox = el("div", { class: "hub-detail-box", onclick: ev => ev.stopPropagation() }, detIn);
       }
     }
-    const top = el("div", { class: "hub-choice-top" },
-      el("div", { class: "hub-choice-tx" }, el("div", { class: "hub-choice-t", text: o.label }), descText ? el("div", { class: `hub-choice-d${on ? " on" : ""}`, text: descText }) : null),
-      el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio")));
     return el("div", { class: `hub-choice${needDetail ? " hub-choice-detail" : ""}${on ? " on" : ""}`, role: "button", tabindex: "0", "data-n": String(o.n), "aria-pressed": String(on), onclick: choose, onkeydown: ev => { if (ev.target === ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); choose(); } } },
-      needDetail ? top : el("div", { class: "hub-choice-tx" }, el("div", { class: "hub-choice-t", text: o.label }), descText ? el("div", { class: `hub-choice-d${on ? " on" : ""}`, text: descText }) : null),
-      needDetail ? detailBox : el("span", { class: `hub-choice-ic${on ? " on" : ""}` }, icon(on ? "checkCircle" : "radio")));
+      needDetail ? el("div", { class: "hub-choice-top" }, tx, ic) : tx, needDetail ? detailBox : ic);
   };
 
   const customOn = HUB.pickedOpt === "custom", customIn = entry.isAuth ? null : el("input", {
@@ -4654,9 +4682,10 @@ function hubDetailQuestion(entry, idx, total) {
 
 function hubDetailAlert(entry, idx, total) {
   const tone = entry.tone === "fail" ? "err" : entry.tone === "warn" ? "warn" : "pri";
+  const bodyNodes = hubBodyNodes(entry.body, entry.notice, entry.id);
   return el("section", { class: `hub-detail card card-swap${HUB.swapping ? " is-swapping" : ""}`, "data-kind": "alert", "data-id": entry.id },
     hubHeadNode(tone, TX("home.hub.badge_alert", { i: idx, n: total }), entry),
-    entry.body ? el("div", { class: "hub-q-ctx" }, el("p", { class: "hub-q-body", text: entry.body })) : null,
+    bodyNodes.length ? el("div", { class: "hub-q-ctx" }, ...bodyNodes) : null,
     el("div", { class: "hub-foot hub-foot-alert" },
       el("button", { class: "btn tonal tap-btn", type: "button", text: TX("home.hub.mark_read"), onclick: () => { ntRead(entry.notice); hubAdvance(entry.id, TX("home.hub.toast_read")); } }),
       el("button", { class: "btn tap-btn", type: "button", text: TX("decision.open"), onclick: () => noticeOpen(entry.notice) })));
@@ -4696,13 +4725,7 @@ function hubListNode(q, list, active) {
 }
 
 function hubEmptyDetail() {
-  const node = emptyNode(TX("home.hub.empty"), null, {
-    role: "status",
-    more: [
-      el("div", { class: "sup", text: TX("home.hub.empty_hint") }),
-      el("button", { class: "btn tonal tap-btn", type: "button", text: TX("home.hub.empty_chat"), onclick: () => go("chat") }),
-    ],
-  });
+  const node = emptyNode(TX("home.hub.empty"), null, { role: "status", more: [el("div", { class: "sup", text: TX("home.hub.empty_hint") }), el("button", { class: "btn tonal tap-btn", type: "button", text: TX("home.hub.empty_chat"), onclick: () => go("chat") })] });
   node.classList.add("hub-detail", "card-swap");
   return node;
 }
@@ -5888,10 +5911,23 @@ function eventTarget(e) {
 const timeline = $("#timeline"), tl = $("#tl"), term = $("#term");
 let chatStick = true, termStick = true;
 const putChatStick = v => { chatStick = v; }, putTermStick = v => { termStick = v; };
-timeline.addEventListener("scroll", () => { chatStick = timeline.scrollTop + timeline.clientHeight >= timeline.scrollHeight - 40; $("#chat-jump").hidden = chatStick; convReadSoon(); if (timeline.scrollTop < 80) loadOlderMsgs(); });
-timeline.addEventListener("scroll", () => edgeFade(timeline), { passive: true });
-term.addEventListener("scroll", () => edgeFade(term), { passive: true });
-term.addEventListener("scroll", () => { termStick = term.scrollTop + term.clientHeight >= term.scrollHeight - 40; $("#act-jump").hidden = termStick; if (term.scrollTop < 80) loadOlder(); });
+timeline.addEventListener("scroll", () => {
+  const top = timeline.scrollTop, ch = timeline.clientHeight, sh = timeline.scrollHeight;
+  chatStick = top + ch >= sh - 40;
+  const jump = $("#chat-jump");
+  if (jump.hidden !== chatStick) jump.hidden = chatStick;
+  edgeFade(timeline, top, ch, sh);
+  convReadSoon();
+  if (top < 80) loadOlderMsgs();
+}, { passive: true });
+term.addEventListener("scroll", () => {
+  const top = term.scrollTop, ch = term.clientHeight, sh = term.scrollHeight;
+  termStick = top + ch >= sh - 40;
+  const jump = $("#act-jump");
+  if (jump.hidden !== termStick) jump.hidden = termStick;
+  edgeFade(term, top, ch, sh);
+  if (top < 80) loadOlder();
+}, { passive: true });
 $("#chat-jump").prepend(icon("down")); $("#act-jump").prepend(icon("down"));
 $("#chat-jump").onclick = () => scrollChat(true);
 $("#act-jump").onclick = () => scrollTerm(true);
@@ -10184,7 +10220,12 @@ function mailSentDraw() {
   else if (current === "chat" && isMailT(target)) loadChunk("mail-sent").then(() => mailSentPaint(), e => console.warn(e));
 }
 function renderAll(keepScroll) { renderAll0(keepScroll); mailSentDraw(); mbReplyPaint(); paintDecision(); paintTodo(); paintWorkers(); paintRunState(); edgeFade(timeline); edgeFade(term); }
-function edgeFade(t) { const b = t.parentElement; b.classList.toggle("fade-t", t.scrollTop > 4); b.classList.toggle("fade-b", t.scrollTop + t.clientHeight < t.scrollHeight - 4); }
+function edgeFade(t, top = t.scrollTop, ch = t.clientHeight, sh = t.scrollHeight) {
+  const b = t.parentElement;
+  const ft = top > 4, fb = top + ch < sh - 4;
+  if (b.classList.contains("fade-t") !== ft) b.classList.toggle("fade-t", ft);
+  if (b.classList.contains("fade-b") !== fb) b.classList.toggle("fade-b", fb);
+}
 // A long conversation draws its newest stretch only: what a row costs is mostly the layout of every row above it, and the owner reads the bottom or one
 // message. Older rows of the store join when the view reaches the top (loadOlderMsgs) or a jump asks for one (chatShow). "" draws everything.
 const CHAT_WINDOW = 50;
@@ -10300,7 +10341,37 @@ function onActivity(a) {
 
 /* ---------- switching the target ---------- */
 const DRAFT_KEY = t => `dotz-draft:${t}`;
-function saveDraft() { ts(target).draft = ta.value; try { if (ta.value) localStorage.setItem(DRAFT_KEY(target), ta.value); else localStorage.removeItem(DRAFT_KEY(target)); } catch {} }
+let draftTimer = 0, draftDirty = null;
+function flushDraft() {
+  if (draftTimer) { clearTimeout(draftTimer); draftTimer = 0; }
+  if (!draftDirty) return;
+  const { t, v } = draftDirty;
+  draftDirty = null;
+  try { if (v) localStorage.setItem(DRAFT_KEY(t), v); else localStorage.removeItem(DRAFT_KEY(t)); } catch {}
+}
+function clearDraftPending(t) {
+  if (draftDirty && draftDirty.t === t) {
+    if (draftTimer) { clearTimeout(draftTimer); draftTimer = 0; }
+    draftDirty = null;
+  }
+}
+function saveDraft() {
+  const t = target, v = ta.value;
+  ts(t).draft = v;
+  if (draftDirty && draftDirty.t !== t) flushDraft();
+  draftDirty = { t, v };
+  flushDraft();
+}
+function saveDraftSoon() {
+  const t = target, v = ta.value;
+  ts(t).draft = v;
+  if (draftDirty && draftDirty.t !== t) flushDraft();
+  draftDirty = { t, v };
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = setTimeout(flushDraft, 300);
+}
+addEventListener("pagehide", flushDraft);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushDraft(); });
 function setTarget(t, nav) {   // nav: go() follows and stacks the entry itself (an item pressed); without it the conversation changes in place
   if (!validTarget(t) || t === target) return;
   saveDraft();
@@ -10557,8 +10628,8 @@ function slParse(v) {
   return { stage: "arg", cmd, done, q, i: done.length };
 }
 function updateHints() {
-  const box = $("#hints"), v = ta.value, p = slParse(v) || (() => { const m = mnParse(); return m && { stage: "mn", ...m }; })();
-  const off = () => { box.hidden = true; clear(box); SL.items = []; SL.idx = -1; };
+  const box = $("#hints"), v = ta.value, p = slParse(v) || (v.includes("@") ? (() => { const m = mnParse(); return m && { stage: "mn", ...m }; })() : null);
+  const off = () => { if (box.hidden && !SL.items.length && SL.idx === -1) return; box.hidden = true; clear(box); SL.items = []; SL.idx = -1; };
   if (!p || v === SL.hide || document.activeElement !== ta) return off();
   SL.hide = "";
   let head, items = [], chips = null, idx = 0;
@@ -10634,13 +10705,20 @@ ta.setAttribute("aria-controls", "sl-list");
 const sendRow = $("#send");
 // The height never goes below one full line of the box's own computed font plus its vertical padding (CSS min-height says the same; this keeps
 // a JS-set px height from ever sitting under it, e.g. after the text scale changed). "normal" line-height resolves from the font size.
+let taFloorCache = 0, taPrevH = 0, taPrevLen = -1;
+function invalidateTaFloor() { taFloorCache = 0; taPrevH = 0; }
+addEventListener("resize", invalidateTaFloor);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(invalidateTaFloor);
 function taFloor() {
+  if (taFloorCache) return taFloorCache;
   const cs = getComputedStyle(ta);
   const fs = parseFloat(cs.fontSize) || 16;
   const lh = parseFloat(cs.lineHeight) || fs * 1.5;
   const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
   const border = cs.boxSizing === "border-box" ? (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0) : 0;
-  return Math.ceil(Math.max(lh + pad + border, parseFloat(cs.minHeight) || 0));
+  const v = Math.ceil(Math.max(lh + pad + border, parseFloat(cs.minHeight) || 0));
+  if (v > 0) taFloorCache = v;
+  return v;
 }
 // "ulw" written as a word anywhere in the message: the box takes the ultrawork gradient edge (owner 2026-10-28), with no explanation line.
 // autosize runs on every change of the text (typing, a restored draft, a cleared box), so the edge follows it.
@@ -10648,12 +10726,15 @@ const ULW_RE = /(^|[^a-z0-9])ulw(?![a-z0-9])/i;
 // The keyword itself is marked too: a backdrop under the (transparent) textarea repeats the text with the keyword wrapped, same box and
 // font, scrolled with it; only the mark is visible.
 const ULW_ALL = /(^|[^a-z0-9])(ulw)(?![a-z0-9])/gi;
-const ulwHl = el("div", { class: "ta-hl", "aria-hidden": "true" });
+const ulwHl = el("div", { class: "ta-hl", "aria-hidden": "true", hidden: true });
 ta.before(ulwHl);
-ta.addEventListener("scroll", () => { ulwHl.scrollTop = ta.scrollTop; atkLay.scrollTop = ta.scrollTop; });
+ta.addEventListener("scroll", () => {
+  if (!ulwHl.hidden) ulwHl.scrollTop = ta.scrollTop;
+  if (!atkLay.hidden) atkLay.scrollTop = ta.scrollTop;
+}, { passive: true });
 function paintUlw(on) {
-  ulwHl.hidden = !on;
-  if (!on) { clear(ulwHl); return; }
+  if (!on) { if (!ulwHl.hidden) { ulwHl.hidden = true; clear(ulwHl); } return; }
+  ulwHl.hidden = false;
   const cs = getComputedStyle(ta);
   for (const k of ["font", "letterSpacing", "padding", "lineHeight", "textIndent"]) ulwHl.style[k] = cs[k];
   ulwHl.style.height = cs.height;
@@ -10669,19 +10750,44 @@ function paintUlw(on) {
   ulwHl.scrollTop = ta.scrollTop;
 }
 function autosize() {
-  const ulw = ULW_RE.test(ta.value);
-  sendRow.classList.toggle("ulw", ulw);
+  const v = ta.value, len = v.length;
+  const ulw = len >= 3 && ULW_RE.test(v);
+  if (sendRow.classList.contains("ulw") !== ulw) sendRow.classList.toggle("ulw", ulw);
+  const floor = taFloor();
+  if (!len) {
+    if (taPrevH !== floor) { ta.style.height = `${floor}px`; taPrevH = floor; }
+  } else if (taPrevH === floor) {
+    const sh = ta.scrollHeight;
+    if (sh > floor) {
+      const next = Math.min(sh, 140);
+      ta.style.height = `${next}px`;
+      taPrevH = next;
+    }
+  } else if (taPrevH > floor && len > taPrevLen) {
+    if (taPrevH < 140) {
+      const sh = ta.scrollHeight;
+      if (sh > taPrevH) {
+        const next = Math.min(sh, 140);
+        ta.style.height = `${next}px`;
+        taPrevH = next;
+      }
+    }
+  } else {
+    const keep = sendRow.offsetHeight;
+    sendRow.style.height = `${keep}px`;
+    ta.style.height = "auto";
+    const next = Math.max(floor, Math.min(ta.scrollHeight, 140));
+    ta.style.height = `${next}px`;
+    sendRow.style.height = "";
+    taPrevH = next;
+  }
+  taPrevLen = len;
   paintUlw(ulw);
-  const keep = sendRow.offsetHeight;
-  sendRow.style.height = `${keep}px`;
-  ta.style.height = "auto";
-  ta.style.height = `${Math.max(taFloor(), Math.min(ta.scrollHeight, 140))}px`;
-  sendRow.style.height = "";
   atkPaint();
 }
-ta.addEventListener("input", ev => { atkSync(ev); autosize(); saveDraft(); updateHints(); });
+ta.addEventListener("input", ev => { atkSync(ev); autosize(); saveDraftSoon(); updateHints(); });
 ta.addEventListener("focus", () => updateHints());
-ta.addEventListener("blur", () => { const box = $("#hints"); box.hidden = true; });
+ta.addEventListener("blur", () => { const box = $("#hints"); box.hidden = true; flushDraft(); });
 // Registered before the send/stop key handler: while the menu is open, arrows move, Tab/Enter pick, Esc closes it.
 ta.addEventListener("keydown", ev => {
   if ($("#hints").hidden || !SL.items.length || imeKey(ev)) return;
@@ -10707,7 +10813,7 @@ $("#send-btn").addEventListener("pointerdown", ev => ev.preventDefault());
 $("#send").onsubmit = ev => { ev.preventDefault(); if ($("#send-btn").classList.contains("stop") && !ta.value.trim() && !ATT.length && !pkCount()) stopTarget(); else if (slOpen()) slAccept(SL.idx); else sendChat(); if (!ta.disabled) ta.focus({ preventScroll: true }); };
 // With no turn running, the line is a background worker's (renderWorking): 중단 ends that worker (06-subagents.js workCancel).
 $("#working-stop").onclick = ev => (workingBg.length ? workCancel(workingBg[0].id, ev.currentTarget) : stopTarget());
-ta.addEventListener("input", () => { if (!$("#working").hidden) renderWorking(); });
+ta.addEventListener("input", () => { if (workingCanStop) syncStopBtn(); });
 // What the gateway found (hub/ownerstop.ts): nothing running, a turn that is still ending, or ended. A lane's answer has neither field: stopped.
 const stopToast = r => TX(r?.stopped === false ? "chat.send.nothing_to_stop" : r?.ended === false ? "chat.send.stopping" : "chat.send.stopped");
 async function stopTarget() {
@@ -10749,7 +10855,7 @@ async function sendChat(how) {
   const refs = isCommand ? [] : mnRefs(text), sentMentions = MENTIONS;
   const sentAtt = ATT, sentPicks = PICK; putAtt([]); atkForget(); renderAtt(); pkClear(); MENTIONS = [];
   const t = target, lane = isLaneT(t) ? laneOf(t) : "";
-  ta.value = ""; ts(t).draft = ""; try { localStorage.removeItem(DRAFT_KEY(t)); } catch {} autosize(); updateHints(); renderWorking();
+  ta.value = ""; ts(t).draft = ""; clearDraftPending(t); try { localStorage.removeItem(DRAFT_KEY(t)); } catch {} autosize(); updateHints(); renderWorking();
   if (typeof asTplEnd === "function") asTplEnd();
   putChatStick(true); putTermStick(true);
   if (isCommand) {
@@ -10812,7 +10918,15 @@ function updateComposerMeta() {
 }
 // The elapsed time ticks every second on its own; events only arrive when a tool runs, so a time drawn only on events
 // froze (owner 2026-10-20: stuck at 18s until the answer came).
-let workingLabel = "", workingBg = [];
+let workingLabel = "", workingBg = [], workingCanStop = false;
+function syncStopBtn() {
+  const stopMode = workingCanStop && !ta.value.trim() && !ATT.length && !pkCount();
+  const sb = $("#send-btn");
+  if (sb.classList.contains("stop") === stopMode) return;
+  sb.classList.toggle("stop", stopMode);
+  sb.setAttribute("aria-label", stopMode ? TX("common.stop") : TX("common.send"));
+  sb.title = stopMode ? TX("chat.run.stop_title") : "";
+}
 function tickWorking() {
   if ($("#working").hidden) return;
   // The bottom line shows only the state (owner 2026-10-20); elapsed time lives on the work card.
@@ -10845,7 +10959,8 @@ function renderWorking() {
   // Only while the gateway reports this target running: status line, and stop in place of send
   // (with text typed the button sends it into the running turn instead).
   // The send button is the one stop control (owner 2026-10-28): it stops the running turn, or, with no turn running, this conversation's background worker.
-  const line = $("#runline"), stopMode = ((on && st !== "rate-limited") || bg.length > 0) && !ta.value.trim() && !ATT.length && !pkCount();
+  workingCanStop = (on && st !== "rate-limited") || bg.length > 0;
+  const line = $("#runline"), stopMode = workingCanStop && !ta.value.trim() && !ATT.length && !pkCount();
   line.hidden = !show; line.classList.toggle("warn", st === "rate-limited"); line.classList.toggle("only-subs", !has);
   paintSubsBtn($("#runline-subs"), subsSourceOf(target), subs, has); paintSubsBtn($("#runstate-subs"), subsSourceOf(target), subs, true);
   $("#c-model").classList.toggle("run", on && st !== "rate-limited");
@@ -11638,7 +11753,7 @@ function pkPlace() {
   }
 }
 // One frame per scroll or resize, not one per frame: a phone in pick mode keeps its main thread.
-const pkKick = () => { if (!pkRaf) pkRaf = requestAnimationFrame(() => { pkRaf = 0; pkPlace(); }); };
+const pkKick = () => { if (!PICK.length || pkRaf) return; pkRaf = requestAnimationFrame(() => { pkRaf = 0; pkPlace(); }); };
 // A slow pass for lazy images and layout shifts; off while nothing is picked.
 function pkTick() {
   if (!PICK.length) { if (pkTickT) { clearInterval(pkTickT); pkTickT = 0; } return; }
@@ -11764,7 +11879,7 @@ function pkBind(doc, frame) {
   doc.addEventListener("contextmenu", ev => { if (pkPress || Date.now() - pkTouchAt < 800) pkStop(ev); }, true);
   doc.addEventListener("selectstart", ev => { if (pkPress) pkStop(ev); }, true);
   pkKeys(win);
-  doc.addEventListener("scroll", () => { pkKick(); if (pkArmed && pkLast) pkHover(pkLast.n, frame); }, true);
+  doc.addEventListener("scroll", () => { if (PICK.length) pkKick(); if (pkArmed && pkLast) pkHover(pkLast.n, frame); }, { capture: true, passive: true });
   doc.head.append(Object.assign(doc.createElement("style"), { textContent: "html.dz-picking, html.dz-picking * { cursor: crosshair !important; } html { -webkit-touch-callout: none; }" }));
 }
 // The keys reach whichever window has the focus: dotz's own, or the app's frame after a click in it.
@@ -11796,10 +11911,13 @@ document.addEventListener("load", ev => { const t = ev.target; if (t && t.tagNam
 const pkGone = () => { if (!pkBox.hidden && pkLast && !(pkLast.frame && pkLast.frame.getClientRects().length)) pkHover(null); };
 new MutationObserver(muts => {
   pkGone();
-  for (const m of muts) for (const n of m.addedNodes) {
-    if (n.nodeType !== 1) continue;
-    if (n.tagName === "IFRAME") pkFrame(n);
-    else if (n.querySelectorAll) for (const f of n.querySelectorAll("iframe")) pkFrame(f);
+  for (const m of muts) {
+    if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+    for (const n of m.addedNodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.tagName === "IFRAME") pkFrame(n);
+      else if (n.querySelectorAll) for (const f of n.querySelectorAll("iframe")) pkFrame(f);
+    }
   }
 }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class"] });
 
@@ -14613,23 +14731,6 @@ function st2ModelCur() {
   return typeof targetCurModel === "function" ? targetCurModel(om) : { model: om.model || "", thinking: om.thinking || "" };
 }
 
-function st2EffortMap(model, cur) {
-  const lvls = typeof effortLevels === "function" ? effortLevels(model, cur) : [];
-  const pick = (prefs, fb) => prefs.find(x => lvls.includes(x)) || fb || "";
-  const fast = pick(["low", "minimal", "off"], lvls[0]);
-  const mid = pick(["medium", "auto"], lvls[Math.floor(lvls.length / 2)] || lvls[0]);
-  const deep = pick(["high", "xhigh", "max"], lvls[lvls.length - 1]);
-  const c = String(cur || "").toLowerCase();
-  let active = "mid";
-  if (c === "off" || c === "minimal" || c === "low") active = "fast";
-  else if (c === "high" || c === "xhigh" || c === "max") active = "deep";
-  return {
-    supported: lvls.length > 1,
-    active,
-    levels: { fast, mid, deep },
-  };
-}
-
 function st2QuotaData() {
   const q = (typeof SQ !== "undefined" && SQ) || (typeof HQ !== "undefined" && HQ) || null;
   const low = q && typeof tightLimit === "function" ? tightLimit(q) : null;
@@ -14677,7 +14778,8 @@ function st2ModelPane(goFn) {
   const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : ""].filter(Boolean).join(" · ") : "";
   const ver = typeof UPD !== "undefined" && UPD.info && UPD.info.running ? stUpdShort(UPD.info.running) : "";
   const connected = typeof P !== "undefined" && P ? provConnected() : null;
-  const eff = st2EffortMap(cur.model, cur.thinking);
+  const hasM = typeof M !== "undefined" && !!M;
+  const effItems = hasM && cur.model ? effortItems(cur.model, cur.thinking) : [];
 
   const modelPicker = selectButton({
     label: TX("settings.v2.default_model"),
@@ -14693,23 +14795,20 @@ function st2ModelPane(goFn) {
     onPick: v => (v && v !== cur.model ? putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)) : undefined),
   });
 
-  const effSeg = el("div", { class: "seg st2-eff", role: "tablist", "aria-label": TX("settings.v2.reasoning") },
-    ...[["fast", TX("settings.v2.eff_fast")], ["mid", TX("settings.v2.eff_mid")], ["deep", TX("settings.v2.eff_deep")]].map(([k, label]) => {
-      const on = eff.active === k;
-      const lvl = eff.levels[k];
-      return el("button", {
-        type: "button",
-        role: "tab",
-        class: on ? "on" : null,
-        "aria-selected": String(on),
-        disabled: !eff.supported || !cur.model || !lvl,
-        onclick: () => {
-          if (!lvl || lvl === cur.thinking) return;
-          putModel("orchestrator", { thinking: lvl }, TX("settings.fb.confirm_restart"), `${modelName(cur.model)} · ${thinkKo(lvl)}`);
-        },
-        text: label,
-      });
-    }));
+  const effPicker = selectButton({
+    label: TX("settings.v2.reasoning"),
+    text: v => (v ? thinkKo(v) : "–"),
+    items: () => {
+      if (typeof M === "undefined" || !M) {
+        if (typeof loadModels === "function") loadModels(true);
+        return [];
+      }
+      return effortItems(cur.model, cur.thinking);
+    },
+    value: cur.thinking,
+    onPick: v => (v && v !== cur.thinking ? putModel("orchestrator", { thinking: v }, TX("settings.fb.confirm_restart"), `${modelName(cur.model)} · ${thinkKo(v)}`) : undefined),
+  });
+  effPicker.disabled = !cur.model || (hasM && effItems.length <= 1);
 
   const askExt = st2Flag(ST2_LS_ASK, true);
   const autoSum = st2Flag(ST2_LS_SUM, true);
@@ -14729,10 +14828,10 @@ function st2ModelPane(goFn) {
         el("div", { class: "st2-ctl-tx" },
           el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") }),
           el("div", { class: "sup", text: TX("settings.v2.reasoning_sub") })),
-        el("div", { class: "st2-ctl-end" }, effSeg))),
+        el("div", { class: "st2-ctl-end" }, effPicker))),
     st2QuotaBlock(goFn),
     stList(
-      stToggle("send", TX("settings.v2.ask_ext"), TX("settings.v2.ask_ext_sub"), TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
+      stToggle("send", TX("settings.v2.ask_ext"), "", TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
       stToggle("context", TX("settings.v2.auto_sum"), stContextSub() || TX("settings.v2.auto_sum_sub"), TX("settings.v2.auto_sum"), onOff, autoSum ? "on" : "off", v => { st2FlagSet(ST2_LS_SUM, v === "on"); renderSettings(); }),
       st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
@@ -14748,14 +14847,13 @@ function st2ApprovalPane(goFn) {
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "approval", hidden: ST2.tab !== "approval" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_approval") })),
     stList(
-      stToggle("send", TX("settings.v2.ask_ext"), TX("settings.v2.ask_ext_sub"), TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
+      stToggle("send", TX("settings.v2.ask_ext"), "", TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
       msHubRow(),
       stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
       stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
-      stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
-      stRow(themeIc(), TX("settings.page.display"), [themeIs() === "dark" ? TX("settings.theme.dark") : TX("settings.theme.light"), chatTabMode() === "main" ? TX("settings.row.chat_tab_main") : TX("settings.row.chat_tab_last")].join(" · "), () => goFn("display"))));
+      stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); })));
 }
 
 function st2AlertsPane(goFn) {
@@ -14769,16 +14867,21 @@ function st2AlertsPane(goFn) {
       stRow("spark", TX("settings.row.intro"), "", () => introOpen())));
 }
 
-function st2SecurityPane(goFn) {
-  const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;
-  const rtTag = hvNew() ? stTag(TX("settings.tag.new_version")) : undefined;
+function st2SecurityPane() {
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "security", hidden: ST2.tab !== "security" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_security") })),
     stList(
       mnRow(),
       webAccessRow(stRow),
       devicesRow(stRow)),
-    ...dskSettings(),
+    ...dskSettings());
+}
+
+function st2SystemPane(goFn) {
+  const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;
+  const rtTag = hvNew() ? stTag(TX("settings.tag.new_version")) : undefined;
+  return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "system", hidden: ST2.tab !== "system" },
+    el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_system") })),
     stList(
       stRow("download", TX("settings.page.update"), stUpdateSub(), () => goFn("update"), updTag),
       stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
@@ -14795,14 +14898,20 @@ function st2PickTab(k) {
 }
 
 function st2Desktop(goFn) {
+  const sysBadge = updRestartPending()
+    ? stTag(TX("settings.tag.restart_needed"))
+    : (updAvailable() || hvNew())
+      ? stTag(TX("settings.tag.new_version"))
+      : null;
   const cats = [
     ["model", TX("settings.v2.cat_model")],
     ["approval", TX("settings.v2.cat_approval")],
     ["alerts", TX("settings.v2.cat_alerts")],
     ["security", TX("settings.v2.cat_security")],
+    ["system", TX("settings.v2.cat_system"), sysBadge],
   ];
   const nav = el("aside", { class: "st2-nav list", role: "tablist", "aria-label": TX("settings.v2.nav_aria") },
-    ...cats.map(([k, label]) => {
+    ...cats.map(([k, label, badge]) => {
       const on = ST2.tab === k;
       return el("button", {
         type: "button",
@@ -14811,13 +14920,14 @@ function st2Desktop(goFn) {
         "aria-selected": String(on),
         "data-st2-tab": k,
         onclick: () => st2PickTab(k),
-      }, el("span", { class: "tx" }, el("div", { class: "hd", text: label })));
+      }, el("span", { class: "tx" }, el("div", { class: "hd", text: label })), badge ? el("span", { class: "li-end" }, badge) : null);
     }));
   const main = el("div", { class: "st2-main" },
     st2ModelPane(goFn),
     st2ApprovalPane(goFn),
     st2AlertsPane(goFn),
-    st2SecurityPane(goFn));
+    st2SecurityPane(),
+    st2SystemPane(goFn));
   return [el("div", { class: "st2-desk" }, nav, main)];
 }
 
@@ -14847,6 +14957,7 @@ function st2Mobile(goFn) {
   const cardRules = stList(
     stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
     st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
+    stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
     st2SwitchRow("bellOff", TX("settings.v2.quiet_bundle"), TX("settings.v2.quiet_bundle_sub"), quiet, on => { st2FlagSet(ST2_LS_QUIET, on); renderSettings(); }),
     stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
     msHubRow(),
@@ -14854,8 +14965,7 @@ function st2Mobile(goFn) {
     devicesRow(stRow),
     mnRow(),
     stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
-    stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
-    stRow(themeIc(), TX("settings.page.display"), [themeIs() === "dark" ? TX("settings.theme.dark") : TX("settings.theme.light"), chatTabMode() === "main" ? TX("settings.row.chat_tab_main") : TX("settings.row.chat_tab_last")].join(" · "), () => goFn("display")));
+    stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")));
 
   const cardSys = stList(
     stRow("download", TX("settings.v2.version"), stUpdateSub(), () => goFn("update"), updTag),
@@ -21241,6 +21351,15 @@ const mxGroup = id => id.startsWith("n:");
 const mxMail = () => INTG.items.filter(x => x.app === "mail");
 // The one item's key: `i:mail`, or the first mail instance when `mail` is gone. Any mail instance opens it.
 const mxKeyOf = inst => (mxMail().some(x => x.key === inst) ? `i:${(mxMail().find(x => x.key === "mail") || mxMail()[0]).key}` : `i:${inst}`);
+function mxPeerKeyOf(fullKey) {
+  const sep = fullKey.indexOf("|i:");
+  if (sep < 0 || typeof PQ === "undefined") return fullKey;
+  const url = fullKey.slice(2, sep), inst = fullKey.slice(sep + 3);
+  const p = PQ.list.find(x => x && x.url === url);
+  const ms = ((p && p.items && p.items.integrations) || []).filter(x => x.app === "mail");
+  if (!ms.some(x => x.key === inst)) return fullKey;
+  return `p:${url}|i:${(ms.find(x => x.key === "mail") || ms[0]).key}`;
+}
 // The address `monitoring/i%3Amail/<account>/<box>` is read and written in 30-monitoring-route.js (monParse, monHashOf); mxRouteSet takes what it names (monApply).
 // mxHash and mxRoute are kept for web/custom.js of other installs (nothing in the app calls them; do not delete as dead code).
 // They are the mail part alone: the suffix of the open state, and an address target read into MX (its item key back).
@@ -21285,14 +21404,43 @@ function mxMerge(items) {
 const mxAcct = t => MX.accts.get(MX.of.get(t)) || MX.pa.get(MX.of.get(t));
 const mxBoxOf = t => { const a = mxAcct(t), m = MAILS.get(t); return a ? a.byId.get(m && m.box) || a.base : null; };
 const mxWhy = pc => TX("mail.peer_why", { name: pc.name });
-// A mail app of another computer is drawn as the same one app: its account and boxes make the same panel, chips and box filter (pqMerge, 34-peer-monitoring.js). Its boxes are read here
-// and changed there, so the buttons that change them stay in place, disabled, with the reason (mxWhy).
-function mxPeerMerge(row, it, pc) {
-  const boxes = Array.isArray(it.boxes) && it.boxes.length ? it.boxes : [{ id: "base", name: TX("mail.box.general"), icon: "mail", base: true }], key = pqApp(it.key, pc);
-  const a = { key, n: 0, label: row.name, account: it.account || "", boxes, byId: new Map(boxes.map(b => [b.id, b])), base: boxes.find(b => b.base) || boxes[0], conn: !!row.conn, hint: row.hint, needs: { drafts: row.drafts | 0, unread: row.unread | 0, unreplied: row.unreplied | 0 }, owned: row.owned || [], mk: [...String(row.name || "")][0] || "1" };
-  MX.pa.set(key, a);
-  for (const t of row.mails) MX.of.set(t, key);
-  row.accounts = [a];
+// Every `app === "mail"` instance of a peer becomes one item, mirroring mxMerge: accounts, mails, notices and counts fold into `mail` (or the first
+// mail instance), and PQ.of bindings follow the unified row key. Its boxes are read here and changed there (mxWhy).
+function mxPeerMerge(apps, pairs, p, pc) {
+  if (!pairs.length) return;
+  const topPair = pairs.find(x => x.row.inst === "mail") || pairs[0], top = topPair.row;
+  const first = s => [...String(s || "")][0] || "";
+  const same = new Set(pairs.map(x => first(x.row.name))).size < pairs.length;
+  const accts = pairs.map(({ row, it }, n) => {
+    const boxes = Array.isArray(it.boxes) && it.boxes.length ? it.boxes : [{ id: "base", name: TX("mail.box.general"), icon: "mail", base: true }];
+    const key = pqApp(it.key, pc);
+    const a = { key, n, label: row.name, account: it.account || "", boxes, byId: new Map(boxes.map(b => [b.id, b])), base: boxes.find(b => b.base) || boxes[0], conn: !!row.conn, hint: row.hint, needs: { drafts: row.drafts | 0, unread: row.unread | 0, unreplied: row.unreplied | 0 }, owned: row.owned || [], mk: same ? first(it.account).toUpperCase() || String(n + 1) : first(row.name) || String(n + 1) };
+    MX.pa.set(key, a);
+    for (const t of row.mails) {
+      MX.of.set(t, key);
+      const pe = PQ.of.get(t);
+      if (pe) pe.key = top.key;
+    }
+    for (const nt of row.notices) MX.nof.set(nt.id, key);
+    const sp = PQ.of.get(`settings:${key}`);
+    if (sp) sp.key = top.key;
+    return a;
+  });
+  const sum = f => pairs.reduce((c, x) => c + (x.row[f] | 0), 0), down = accts.filter(a => a.conn);
+  const sentToday = pairs.reduce((c, x) => c + ((x.it.needs && x.it.needs.sentToday) | 0), 0);
+  Object.assign(top, { accounts: accts, mails: pairs.flatMap(x => x.row.mails), notices: pairs.flatMap(x => x.row.notices), drafts: sum("drafts"), draftBadge: sum("drafts") > 0, unread: sum("unread"), unreplied: sum("unreplied") });
+  if (accts.length > 1) {
+    Object.assign(top, {
+      name: TX("common.mail"),
+      conn: false,
+      owned: pairs.flatMap(x => x.row.owned || []),
+      msig: pairs.map(x => x.row.msig || "").join("|"),
+      at: pairs.map(x => x.row.at).sort().pop() || "",
+      hint: down.length ? down[0].hint : pqWhere(p, monNeedLine({ drafts: top.drafts, unreplied: top.unreplied, unread: top.unread, sentToday }, false)),
+      badge: pqStatus(p, down.length ? [TX("mail.disconnected"), "err"] : pairs.map(x => x.row.badge).find(Boolean) || null, false),
+    });
+  }
+  for (const x of pairs) if (x.row !== top) { const idx = apps.indexOf(x.row); if (idx >= 0) apps.splice(idx, 1); }
 }
 const mxIn = t => { if (MX.box === "all") return true; const b = mxBoxOf(t); return !!b && (mxGroup(MX.box) ? b.name === MX.box.slice(2) : b.id === MX.box); };
 const mxCanMove = t => { const a = mxAcct(t); return !!a && a.boxes.length > 1; };
@@ -21446,7 +21594,7 @@ const mxNote = it => { const e = it.rows.find(x => x.id === MX.box); return e &&
 const mxDown = it => it.accounts.length < 2 ? [] : it.accounts.filter(a => a.conn && (MX.acct === "all" || MX.acct === a.key)).map(a => {
   const names = a.owned.map(m => m.watch).filter(Boolean);
   return el("div", { class: "mx-exp down", "data-acct": a.key }, el("span", { class: "dot warn" }), el("span", { class: "tx" }, el("b", { text: TX("mail.down.title", { name: a.label }) }), el("span", { text: TX("mail.down.body") })),
-    names.length ? el("button", { class: "btn tonal sm", type: "button", disabled: names.some(n => MON.running.has(n)), text: TX("mail.reconnect"), onclick: ev => monRecheckApp(ev.currentTarget, { key: `i:${a.key}` }, names) }) : null);
+    names.length ? el("button", { class: "btn tonal sm", type: "button", disabled: names.some(n => MON.running.has(n)), text: TX("mail.reconnect"), onclick: ev => monRecheckApp(ev.currentTarget, { key: it.pc ? it.key : `i:${a.key}`, pc: it.pc }, names) }) : null);
 });
 // A list that failed to load says so in the app's one failure shape (emptyNode: a sentence and 다시 시도) and the rows' filters under it give way (20-mailboxes.css .mx-fail).
 const mxFail = it => { const n = it.failed ? emptyNode(TX("mail.load_failed"), () => convLoad()) : null; if (n) n.classList.add("mx-fail"); return n; };
@@ -21470,7 +21618,7 @@ function mxAcctPop(btn) {
   const n = f => it.accounts.reduce((c, a) => c + a.needs[f], 0);
   const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   showMenu(btn, [{ value: "all", label: TX("mail.acct.all"), sub: [!hu ? TX("mail.unread_n", { n: n("unread") }) : "", TX("mail.needs_reply_n", { n: n("drafts") + n("unreplied") })].filter(Boolean).join(" · ") },
-    ...it.accounts.map(a => ({ value: a.key, label: el("span", { class: "mx-al" }, mxMark(a), a.label), sub: a.conn ? TX("mail.signed_out") : a.account, tone: mxTone(a) })), { value: "+", label: TX("mail.acct.add") }],
+    ...it.accounts.map(a => ({ value: a.key, label: el("span", { class: "mx-al" }, mxMark(a), a.label), sub: a.conn ? TX("mail.signed_out") : a.account, tone: mxTone(a) })), ...(it.pc ? [] : [{ value: "+", label: TX("mail.acct.add") }])],
   { value: MX.acct, sheet: matchMedia("(max-width: 639px)").matches, onPick: v => (v === "+" ? asAddSheet() : mxPick(v)) });
 }
 // The panel of the mail app beside an open mail on a wide window: the chat view that draws the mail takes the panel as its side column (the app frame, 20-monitoring.css .app-two).
@@ -22513,7 +22661,7 @@ function monRows(items, sel) {
       const list = mons.filter(i => i.group === g), picked = i => !!sel && i.key === sel.key, calm = list.filter(i => monCalm(i, now) && !picked(i));
       return [...list.filter(i => !calm.includes(i)).map(row), ...[...new Set(calm.map(pcOf))].flatMap(pc => {
         const mine = calm.filter(i => pcOf(i) === pc), k = pc ? `fold:${g}|${pc}` : `fold:${g}`, open = MONL.fold.has(k);
-        const where = pc ? TX("misc.pq.runs_on", { name: mine[0].pc.name }) : "";
+        const where = pc ? mine[0].pc.name : "";
         return [{ k, fold: true, expanded: open, name: monFineSum(mine, now), hint: [where, TX("mon.ov.count", { n: mine.length })].filter(Boolean).join(" · "), av: monIcon("check"), sel: false, open: () => monFoldSet(k, !open) }, ...(open ? mine.map(row) : [])];
       })];
     };
@@ -22906,8 +23054,9 @@ function monParse(tgt) {
   const t = tgt || "", m = MON_MAIL.exec(t);
   if (!m) return !t || t === "list" ? { list: true, sel: "" } : t.startsWith("c:") ? { list: false, sel: t, c: t.slice(2) } : { list: false, sel: t };
   const isPeer = m[1].startsWith("p:");
-  const sel = isPeer ? m[1] : mxKeyOf(m[1].slice(2)), scr = m[4] === "set" || m[4] === "new" ? m[4] : "";
-  return { list: false, sel, mx: m[2] !== undefined ? { acct: mxDec(m[2]), box: mxDec(m[3]), scr } : !isPeer && sel !== m[1] ? { acct: m[1].slice(2), box: "all", scr } : { scr } };
+  const sel = isPeer ? (typeof mxPeerKeyOf === "function" ? mxPeerKeyOf(m[1]) : m[1]) : mxKeyOf(m[1].slice(2)), scr = m[4] === "set" || m[4] === "new" ? m[4] : "";
+  const peerAcct = () => { const sep = m[1].indexOf("|i:"), url = m[1].slice(2, sep), inst = m[1].slice(sep + 3), p = PQ.list.find(x => x && x.url === url); return p ? pqApp(inst, pqPcOf(p)) : inst; };
+  return { list: false, sel, mx: m[2] !== undefined ? { acct: mxDec(m[2]), box: mxDec(m[3]), scr } : sel !== m[1] ? { acct: isPeer ? peerAcct() : m[1].slice(2), box: "all", scr } : { scr } };
 }
 // The conversation a `monitoring/c:<target>` address opens inside 모니터링 (go()'s conv hook).
 function monConvOf(tgt) { return monParse(tgt).c; }
@@ -22928,7 +23077,7 @@ function monHashOf(r) {
 }
 // go("monitoring", key) opens that item; without one the list shows (the aim hook: read before current changes).
 function monRoute(tgt) { pqOpen(); monApply(monParse(tgt)); }
-function monHash() { return monHashOf({ list: MON.list, sel: MON.sel, mx: MON.sel === MX.key ? MX : null }); }
+function monHash() { return monHashOf({ list: MON.list, sel: MON.sel, mx: MON.sel === MX.key || (MX.it && MX.it.key === MON.sel) ? MX : null }); }
 
 /* ---------- monitoring: what other files change on the screen ---------- */
 // Every file outside 모니터링 that changes what the screen shows asks for its redraw here: the next paint is not skipped as unchanged (side: the list beside the item is drawn again too).
@@ -23122,11 +23271,11 @@ const MON_FEED = TX("mon.feed");
 // An app's row says what waits on the owner, never the latest item's title. `needs` = {drafts, unread, sentToday, unreplied} from GET /api/integrations (hub/integrations.ts):
 // the line says what was sent today; the counts that wait on him (drafts, 미답장, 안 읽음) are the row's own, at its right (31-conversations.js), so the line never says them again (owner 2026-11-10).
 // The badge is the count that waits on him (drafts first, else unread). A row with such a count says when the last item came (`when`, ntTime of the newest), else nothing.
-// "확인할 것 없어요" only for a connected app with every count 0; `down` (the app is disconnected) says 연결 끊김 instead.
+// An idle connected app shows no subtitle; `down` (the app is disconnected) says 연결 끊김 instead.
 function monNeedLine(n, down, when) {
   const parts = [], hu = typeof hideUnreadOn === "function" && hideUnreadOn();
   if (n.sentToday) parts.push(TX("mon.need.sent_today", { n: n.sentToday }));
-  return parts.join(" · ") || (n.drafts || n.unreplied || (!hu && n.unread) ? (when ? TX("mon.last_news", { t: when }) : "") : down ? TX("mon.tag.disconnected") : TX("mon.need.none"));
+  return parts.join(" · ") || (n.drafts || n.unreplied || (!hu && n.unread) ? (when ? TX("mon.last_news", { t: when }) : "") : down ? TX("mon.tag.disconnected") : "");
 }
 // A watch an app owns (it.watches / it.watchesNot of GET /api/integrations, hub/integrations.ts) belongs to that app: no row of its own in 일반 모니터링,
 // its status is in the app's panel and a failing one marks the app's row.
@@ -26370,9 +26519,18 @@ function convSeenTs(newest) {
   }
   return "";
 }
-// A layout change can bring a message's bottom on screen without a scroll (content settling after the pin let go, the window growing): one
-// check per frame, after layout.
-function convReadSoon() { if (!convReadF) convReadF = requestAnimationFrame(() => { convReadF = 0; convMaybeRead(); }); }
+// A layout change can bring a message's bottom on screen without a scroll (content settling after the pin let go, the window growing):
+// immediate on the first event, throttled to ~8Hz during continuous scroll, with a trailing check once scroll settles.
+let convReadAt = -120;
+function convReadSoon() {
+  if (convReadF) return;
+  const wait = 120 - (performance.now() - convReadAt);
+  if (wait > 0) {
+    if (!convReadT) convReadT = setTimeout(() => { convReadT = 0; convReadSoon(); }, wait);
+    return;
+  }
+  convReadF = requestAnimationFrame(() => { convReadF = 0; convReadAt = performance.now(); convMaybeRead(); });
+}
 const convReadRO = new ResizeObserver(convReadSoon);
 convReadRO.observe(timeline); convReadRO.observe(tl);
 
@@ -28192,7 +28350,7 @@ function prSheet() {
     const end = anch
       ? [fl ? el("span", { class: `tag ${PR_FLEET_TONE[fl.state] || "off"}`, text: st }) : null,
           bad ? el("span", { class: "tag off", text: st }) : alert ? el("span", { class: `pr-n${p.need > 0 ? " need" : ""}`, text: String((p.need || 0) + (p.unread || 0)) }) : null,
-          el("span", { class: `pr-dot${up ? " ok" : ""}`, "aria-hidden": "true" })]
+          !fl && !bad ? el("span", { class: `pr-dot${up ? " ok" : ""}`, "aria-hidden": "true" }) : null]
       : [fl ? el("span", { class: `tag ${PR_FLEET_TONE[fl.state] || "off"}`, text: st }) : null,
           bad ? el("span", { class: "tag off", text: st }) : alert ? el("span", { class: `pr-n${p.need > 0 ? " need" : ""}`, text: String((p.need || 0) + (p.unread || 0)) }) : here ? icon("check", "pr-ck") : relayEnd];
     const row = el("button", { type: "button", class: `pr-row tap-btn${here ? " on" : ""}${off ? " off" : ""}`, role: anch ? "menuitemradio" : null, "aria-checked": anch ? String(here) : null, "aria-current": here ? "true" : null, "aria-disabled": off ? "true" : null,
@@ -28784,9 +28942,9 @@ function pqMail(c, pc, itemKey) {
 }
 
 // A peer row keeps one status on the right like every row (docs/ui-spec.md 모니터링 줄의 상태): 꺼짐 > 연결 안 됨 (that computer does not answer, so
-// what it last sent is old) > the item's own status. Which computer it runs on, and that it does not answer, is the subtitle's opening phrase.
+// what it last sent is old) > the item's own status. An idle online peer row omits the subtitle; an offline peer says "<name> 연결 안 됨".
 const pqStatus = (p, own, off) => off ? [TX("misc.pq.off"), "off"] : p.online ? own : [TX("settings.prov.not_connected"), "warn"];
-const pqWhere = (p, line) => [TX("misc.pq.runs_on", { name: p.name }), p.online ? line : TX("misc.pq.pc_offline", { name: p.name })].filter(Boolean).join(" · ");
+const pqWhere = (p, line) => (p.online ? line || "" : TX("misc.pq.pc_offline", { name: p.name }));
 
 // Peer rows into monItems(): apps after the local apps, monitors after the local monitors, watch reports into 감시 소식.
 function pqMerge(items) {
@@ -28798,6 +28956,7 @@ function pqMerge(items) {
     if (!s) { off.push({ key: key("off"), group: MON_GROUP.plain, name: TX("misc.pq.pc_monitoring", { name: p.name }), ic: "activity", notices: [], mails: [], unread: 0, hint: TX("misc.pq.pc_offline_empty", { name: p.name }), badge: [TX("settings.prov.not_connected"), "warn"], at: "", pc, off: true }); continue; }
     const sn = (s.notices || []).map(n => ({ ...n, pc })), shown = new Set(), liveMails = new Set();
     const owned = monOwnedBy(s.integrations || [], s.monitors || []), ownedNames = new Set([...owned.values()].flat());
+    const peerApps = [], peerMails = [];
     for (const it of s.integrations || []) {
       if (it.iconPath && !ICONS[it.icon]) ICONS[it.icon] = it.iconPath;
       const notices = (it.notices || []).map(id => sn.find(n => String(n.id) === String(id))).filter(n => n && monMine(n, it));
@@ -28808,9 +28967,12 @@ function pqMerge(items) {
       const at = [...notices.map(monNoticeAt), ...mails.map(t => (CONV.get(t) || {}).ts || "")].sort().pop() || "";
       PQ.of.set(`settings:${pqApp(it.key, pc)}`, { pc, key: key(`i:${it.key}`), app: true, label: it.label });   // the app's settings conversation lives on that computer
       const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
-      apps.push({ key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, draftBadge: (needs.drafts | 0) > 0, unread: needs.drafts || (hu ? 0 : needs.unread), unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) });
-      if (it.app === "mail") mxPeerMerge(apps[apps.length - 1], it, pc);
+      const row = { key: key(`i:${it.key}`), group: MON_GROUP.app, name: it.label, ic: it.icon, notices, mails, kk: it.key === "kakao", app: true, inst: it.key, drafts: needs.drafts | 0, draftBadge: (needs.drafts | 0) > 0, unread: needs.drafts || (hu ? 0 : needs.unread), unreplied: needs.unreplied | 0, conn, hint: pqWhere(p, conn && it.hint ? it.hint : monNeedLine(needs, conn)), at, pc, hostOff: !p.online, owned: owned.get(it.key) || [], badge: pqStatus(p, conn ? [TX("mail.disconnected"), "err"] : monFail(owned.get(it.key) || []), false) };
+      peerApps.push(row);
+      if (it.app === "mail") peerMails.push({ row, it });
     }
+    if (peerMails.length) mxPeerMerge(peerApps, peerMails, p, pc);
+    apps.push(...peerApps);
     // Drop peer mails that were deleted on the peer computer so stale entries never linger in MAILS/CONV/PQ.of,
     // while keeping mails in the local 6s undo window (MBOX.gone) bound to their peer until the delayed delete finishes.
     for (const [t, owner] of [...PQ.of]) {
@@ -30056,7 +30218,7 @@ function relayTail(s) {
 // att: the composer's uploaded files; each comes back from the room as its own line, `<label> <name>` (hub/jandi-peers.ts linesOf), and waits as one until then.
 async function relaySend(text, att = []) {
   const t = target, s = ts(t), files = att.map(a => ({ ...a.file, label: a.no }));
-  ta.value = ""; s.draft = ""; try { localStorage.removeItem(DRAFT_KEY(t)); } catch { /* no storage here: there is no stored draft to clear */ }
+  ta.value = ""; s.draft = ""; clearDraftPending(t); try { localStorage.removeItem(DRAFT_KEY(t)); } catch { /* no storage here: there is no stored draft to clear */ }
   putAtt([]); atkForget(); renderAtt(); atkStore(t, []); autosize(); updateHints();
   const mine = [text, ...files.map(f => `${f.label} ${f.name}`)].filter(Boolean).map(x => ({ text: x, at: Date.now(), n: relayOwned(s.msgs, x) + (s.rpend || []).filter(p => relayNorm(p.text) === relayNorm(x)).length }));
   s.rpend = (s.rpend || []).concat(mine); s.serr = "";
