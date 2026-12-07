@@ -202,6 +202,10 @@ describe("the draft paths call the model they resolved", () => {
 			expect(pickReplyModel({ enabled: true, apps: {} }, "mail")).toBe("agy/gemini-4-neon:medium");
 			expect(pickReplyModel({ enabled: true, apps: {}, model: "agy/gemini-4-neon:high" }, "kakao")).toBe("agy/gemini-4-neon:high");
 			expect(pickReplyModel({ enabled: true, apps: {}, models: { kakao: "agy/gemini-4-hydrogen:medium" } }, "kakao")).toBe("agy/gemini-4-hydrogen:medium");
+			const agyList = [m("gemini-4-neon", "Gemini 4 Neon", true, "agy"), m("gemini-4-hydrogen", "Gemini 4 Hydrogen", true, "agy")];
+			setReplyModelChoices(replyModelChoices(agyList));
+			expect(fieldsOf("kakao").find(f => f.key === "reply_model")?.labels?.[""]).toBe("카톡 기본값 · Gemini 4 Hydrogen · 보통");
+			expect(fieldsOf("mail").find(f => f.key === "reply_model")?.labels?.[""]).toBe("답장 기본값 · Gemini 4 Neon · 보통");
 		} finally {
 			cfg.runtime = was.runtime;
 			cfg.orchestrator = was.orchestrator;

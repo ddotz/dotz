@@ -9,7 +9,7 @@ import { reasonOf } from "../reply-reasons.ts";
 import { judgeAsk, judgeStyle, styleFailure, styleWarnings, type Violation } from "../style-judge.ts";
 import { writePrivate } from "./creds.ts";
 import { type KakaoDb, messages, ownTextCounts, ownTexts, roomHead } from "./db.ts";
-import { basisOf, buildDraftPrompt, chatLines, contextLines, type DraftModel, estimateTokens, matchLines, type ModelReply, ownPairs, ownSamples, parseDraftReply, registerOf, type StyleHint, sinceOwnLast, type VoiceSource } from "./draft.ts";
+import { basisOf, buildDraftPrompt, chatLines, contextLines, type DraftModel, estimateTokens, matchLines, type ModelReply, ownPairs, ownSamples, ownTurns, parseDraftReply, registerOf, type StyleHint, sinceOwnLast, type VoiceSource } from "./draft.ts";
 import { createDraft, readDrafts } from "./send.ts";
 import type { KakaoConfig, KakaoPaths, Room } from "./types.ts";
 import type { StoredAsk, WebDeps } from "./web.ts";
@@ -110,11 +110,13 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 		}
 		const ownLines = await ownLinesP;
 		const context = compose ? [] : contextLines(recent, window);
-		// The pairs come from before the context, so the prompt does not spend its budget on the same lines twice.
-		const pairs = ownPairs(compose ? recent : recent.slice(0, recent.length - window.length - context.length));
 		const group = room.kind === "group" || room.kind === "open";
+		// Direct rooms use (other -> own) pairs from before context; group rooms have interleaved multi-person threads where arbitrary
+		// previous-speaker pairs mislead context, so group rooms show grouped ownTurns (preserving split-bubble rhythm) instead.
+		const pairs = group ? [] : ownPairs(compose ? recent : recent.slice(0, recent.length - window.length - context.length));
+		const samples = group ? ownTurns(recent) : ownSamples(recent);
 		const chat = chatLines(window, compose);
-		const { system, user, leftOut } = buildDraftPrompt({ lines: chat, ...(intent ? { match: (shown: number) => matchLines(recent, intent, shown) } : {}), context, group, summary: readJsonText(summaryFile(chatId)), pairs, samples: ownSamples(recent), register: registerOf(ownLines), style, ...(choice ? { choice } : {}), ...(revise ? { revise: { draft: revise.draft, change: revise.change } } : {}), ...(intent ? { intent } : {}), ...(opts.known ? { known: true } : {}), ...(opts.auto !== undefined ? { auto: opts.auto } : {}) });
+		const { system, user, leftOut } = buildDraftPrompt({ lines: chat, ...(intent ? { match: (shown: number) => matchLines(recent, intent, shown) } : {}), context, group, summary: readJsonText(summaryFile(chatId)), pairs, samples, register: registerOf(ownLines), style, ...(choice ? { choice } : {}), ...(revise ? { revise: { draft: revise.draft, change: revise.change } } : {}), ...(intent ? { intent } : {}), ...(opts.known ? { known: true } : {}), ...(opts.auto !== undefined ? { auto: opts.auto } : {}) });
 		const judgeModel = revise ? undefined : deps.judgeModel;
 		const { standing, corrections } = judgeModel && style ? styleConditions(style, CHANNELS.kakao.correctionsBudget) : { standing: [], corrections: [] };
 		const ask = judgeModel ? judgeAsk(async (s, u) => (await judgeModel(s, u, chatId)).text) : undefined;

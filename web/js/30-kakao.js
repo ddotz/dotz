@@ -748,8 +748,10 @@ function kkPending() {
 }
 function kkSendNode(s) {
   const failed = s.state === "failed", st = failed ? (s.reason ? TX("apps.kk.send.failed_why", { reason: s.reason }) : TX("apps.kk.send.failed")) : s.state === "sent" ? TX("apps.kk.send.sent") : TX("apps.kk.send.sending");
+  const parts = String(s.text || "").split(/\n[ \t]*\n/).map(p => p.trim()).filter(Boolean);
+  const bubs = (parts.length > 1 ? parts : [s.text]).map(p => el("div", { class: "kk-line" }, el("div", { class: "kk-bub", text: p })));
   return el("div", { class: `kk-m me pend ${s.state} first`, "data-send": s.id },
-    el("div", { class: "kk-line" }, el("div", { class: "kk-bub", text: s.text })),
+    ...bubs,
     el("div", { class: "kk-st", role: failed ? "alert" : "status" }, s.state === "sent" ? rqSentNode() : el("span", { class: "kk-state", text: st })));
 }
 function kkTimeline() {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { basisOf, buildDraftPrompt, chatLines, MAX_COMPOSE_PROMPT_CHARS, MAX_LINES, MAX_MATCH_CHARS, MAX_PAIRS, MAX_PROMPT_CHARS, matchLines, MIN_CONTEXT_LINES, ownPairs, parseDraftReply, registerOf } from "./draft.ts";
+import { basisOf, buildDraftPrompt, chatLines, MAX_COMPOSE_PROMPT_CHARS, MAX_LINES, MAX_MATCH_CHARS, MAX_PAIRS, MAX_PROMPT_CHARS, matchLines, MIN_CONTEXT_LINES, ownPairs, ownTurns, parseDraftReply, registerOf } from "./draft.ts";
 import type { Msg } from "./types.ts";
 
 let n = 0;
@@ -398,5 +398,10 @@ describe("attachment hints and manual vs auto prompt", () => {
 		expect(manualPrompt.system).toContain("explicitly clicked to draft a reply");
 		expect(manualPrompt.system).toContain("ALWAYS write a natural");
 		expect(manualPrompt.system).toContain("Split messages like a human");
+	});
+
+	test("ownTurns groups consecutive owner bubbles with ' / ' across incoming separators for group rooms", () => {
+		const list = [m(false, "누구 A"), m(true, "하락장이니 비행기 대신에"), m(true, "드론으로 가시죠"), m(false, "누구 B"), m(true, "ㅋㅋㅋㅋㅋ")];
+		expect(ownTurns(list)).toEqual(["하락장이니 비행기 대신에 / 드론으로 가시죠", "ㅋㅋㅋㅋㅋ"]);
 	});
 });

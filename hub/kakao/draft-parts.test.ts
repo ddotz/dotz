@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildDraftPrompt, contextLines, draftParts, MAX_CONTEXT_LINES, MAX_PARTS, parseDraftReply } from "./draft.ts";
-import { createDraft, draftTextError, forgetWarm, listDrafts, sendDraft } from "./send.ts";
+import { createDraft, draftTextError, forgetWarm, kakaoView, listDrafts, sendDraft } from "./send.ts";
 import { kakaoPaths, type Msg } from "./types.ts";
 import { fakeScreen } from "./ui.fixture.ts";
 
@@ -114,5 +114,15 @@ describe("a Kakao send whose process died holding the claim", () => {
 
 		expect((await sendDraft(d.code, { ...deps, retry: true })).ok).toBe(true);
 		expect(s.sends.map(x => x[2])).toEqual(["내일 7시 괜찮아"]);
+	});
+
+	test("kakaoView exposes parts on multi-part drafts so the reply card draws separate bubbles, and omits parts on 1-part drafts", async () => {
+		const paths = kakaoPaths(dir, dir);
+		const T0 = Date.parse("2026-10-26T00:00:00.000Z");
+		const s = fakeScreen([{ id: "chat_room", title: "스터디방", window: { title: "스터디방" } }]);
+		const multi = await createDraft({ chatId: "100", roomName: "스터디방", text: "ㅋㅋㅋㅋ\n\n다른 분이셨네요", basisLogId: "500" }, { paths, runner: s.runner, now: () => T0 });
+		const single = await createDraft({ chatId: "100", roomName: "스터디방", text: "ㅇㅇ 알겠어", basisLogId: "501" }, { paths, runner: s.runner, now: () => T0 + 1000 });
+		expect(kakaoView(multi, [multi]).draft.parts).toEqual(["ㅋㅋㅋㅋ", "다른 분이셨네요"]);
+		expect(kakaoView(single, [single]).draft.parts).toBeUndefined();
 	});
 });

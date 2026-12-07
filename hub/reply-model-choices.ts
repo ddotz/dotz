@@ -8,7 +8,7 @@ import { splitThinking } from "./config.ts";
 import { modelChoices } from "./control.ts";
 import { availableModels, type ModelInfo } from "./providers.ts";
 import { defaultForRole } from "./role-defaults.ts";
-import { replyDefault } from "./reply-model.ts";
+import { pickReplyModel, replyDefault } from "./reply-model.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { loadSettings, saveSettings } from "../features/reply-drafts/lib/settings.ts";
 
@@ -35,7 +35,10 @@ export const replyModelLabel = (selector: string): string => {
  *  model (if any). The default option names exactly the model a draft then uses (reply-model.ts replyDefault). */
 export function replyModelChoices(models: readonly ModelInfo[], global?: string): ReplyModelChoices {
 	const options = [""];
-	const labels: Record<string, string> = { "": `답장 기본값 · ${replyModelLabel(replyDefault({ model: global }))}` };
+	const globalDef = replyDefault({ model: global });
+	const labels: Record<string, string> = { "": `답장 기본값 · ${replyModelLabel(globalDef)}` };
+	const kakaoDef = pickReplyModel({ enabled: true, apps: {}, ...(global ? { model: global } : {}) }, "kakao");
+	const appDefaultLabels = kakaoDef !== globalDef ? { kakao: `카톡 기본값 · ${replyModelLabel(kakaoDef)}` } : undefined;
 	// Every connected model is offered (owner 2026-10-27: "리스트를 다 보여줘야지"): older generations, every Haiku, mini/flash/lite, and every
 	// effort of a reasoning model, the subscription's first. What the owner picks is used as picked (reply-model.ts pickReplyModel).
 	const all = (list: readonly ModelInfo[]) => {
@@ -60,7 +63,7 @@ export function replyModelChoices(models: readonly ModelInfo[], global?: string)
 				: models[0]?.provider ?? "anthropic";
 	for (const m of all(models.filter(x => x.provider === firstProvider))) add(m, "");
 	for (const m of all(models.filter(x => x.provider !== firstProvider))) add(m, `${providerLabel(m.provider)} · `);
-	return { options, labels };
+	return { options, labels, ...(appDefaultLabels ? { appDefaultLabels } : {}) };
 }
 
 /** Reads the live model list and installs the options the app settings offer; called before a settings read or write. */

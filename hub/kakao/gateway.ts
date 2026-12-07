@@ -3,7 +3,7 @@
 import { useReplies } from "../reply-actions.ts";
 import { hostname } from "node:os";
 import { enableKakaoApp, ensureKakaoVoice } from "../../features/reply-drafts/lib/kakao-voice.ts";
-import { loadStyle } from "../../features/reply-drafts/lib/settings.ts";
+import { HEADINGS, loadStyle, profileBullets } from "../../features/reply-drafts/lib/settings.ts";
 import { featureEnabled } from "../app-feature-flags.ts";
 import { cfg, DATA_DIR, log, styleJudgeOn } from "../config.ts";
 import { broadcast, subscriberCount } from "../events.ts";
@@ -78,9 +78,13 @@ const judgeModel: DraftModel = async (system, user) => {
 	return { text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
 };
 const draftStyle = (chatId: string): StyleHint => {
-	const s = loadStyle({ app: "kakao", room: chatId });
+	const key = { app: "kakao", room: chatId };
+	const s = loadStyle(key);
 	const standing = new Set(s.standing);
-	return { standing: s.standing, rules: s.rules.filter(r => !standing.has(r)), corrections: s.corrections, forbidden: s.forbidden, samples: s.samples };
+	// When this room already has its own learned voice, never dilute it with the global multi-room average (tone/kakao.md).
+	const roomLearned = [...profileBullets(key, HEADINGS.learned), ...profileBullets(key, HEADINGS.profile)];
+	const rules = roomLearned.length ? roomLearned : s.rules.filter(r => !standing.has(r));
+	return { standing: s.standing, rules, corrections: s.corrections, forbidden: s.forbidden, samples: s.samples };
 };
 
 const learnVoice = async (src: VoiceSource) => {

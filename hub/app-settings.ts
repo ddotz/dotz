@@ -79,7 +79,7 @@ const nameField = (app: string): SettingField => ({ key: "label", label: "앱 �
 
 // 답장 모델: the model of the reply drafts of one app or instance (hub/reply-model.ts reads it, then the global 답장 기본값, then Sonnet 5.5 high).
 // The options are the runtime's model list, installed by hub/reply-model-choices.ts before a read or write; "" (기본값) is always valid.
-export type ReplyModelChoices = { options: string[]; labels: Record<string, string> };
+export type ReplyModelChoices = { options: string[]; labels: Record<string, string>; appDefaultLabels?: Record<string, string> };
 let replyChoices: ReplyModelChoices = { options: [""], labels: { "": "기본값" } };
 export const setReplyModelChoices = (c: ReplyModelChoices): void => {
 	replyChoices = c;
@@ -135,7 +135,12 @@ const followupField = (app: string): SettingField => ({ key: "followup", label: 
 const draftDefaultField = (app: string): SettingField => ({ key: "draft_default", label: "기본 규칙", type: "text", help: "이 앱의 모든 초안에 함께 적용돼요", store: DRAFTS, path: `draftDefaults.${app}`, ledger: "instruction", max: 1000, def: "", section: "draft", placeholder: "모든 초안에 공통으로 적용할 말투나 내용. 비워 두면 메일만 보고 써요" });
 const draftRulesField = (app: string): SettingField => ({ key: "draft_rules", label: "자동 초안 규칙", type: "rules", help: "조건에 맞는 메일이 오면 자동 초안이 꺼져 있어도 그 규칙대로 초안을 쓰고 파일을 붙여 둬요. 보내기는 직접 눌러야 나가요", store: DRAFTS, path: `draftRules.${app}`, ledger: "request", def: [], section: "draft" });
 const REPLY_APPS = new Set(["mail", "kakao", "instagram", "youtube", "site"]);
-const replyModelField = (app: string): SettingField => ({ key: "reply_model", label: "답장 모델", type: "enum", help: "", store: DRAFTS, path: `models.${app}`, options: replyChoices.options, labels: replyChoices.labels, def: "", section: "advanced" });
+const replyModelField = (app: string): SettingField => {
+	const base = app.split("-")[0]!;
+	const appLabel = replyChoices.appDefaultLabels?.[app] ?? replyChoices.appDefaultLabels?.[base];
+	const labels = appLabel ? { ...replyChoices.labels, "": appLabel } : replyChoices.labels;
+	return { key: "reply_model", label: "답장 모델", type: "enum", help: "", store: DRAFTS, path: `models.${app}`, options: replyChoices.options, labels, def: "", section: "advanced" };
+};
 
 export const APP_SETTINGS: Record<string, SettingField[]> = {
 	site: [],

@@ -131,6 +131,7 @@ export function kakaoView(d: Draft, drafts: Draft[]): DraftView {
 	const pending = d.status === "pending";
 	const before = d.replaces ? drafts.find(x => x.code === d.replaces) : undefined;
 	const fixed = (d.sentParts ?? 0) > 0;
+	const parts = draftParts(d.text);
 	return {
 		item: `kakao:${d.chatId}`,
 		ref: d.code,
@@ -145,6 +146,7 @@ export function kakaoView(d: Draft, drafts: Draft[]): DraftView {
 			toLabel: "대화방",
 			to: d.roomName,
 			text: d.text,
+			...(parts.length > 1 ? { parts } : {}),
 			...(d.sentParts ? { sentParts: d.sentParts } : {}),
 			...(d.notes?.length ? { notes: d.notes } : {}),
 			...(before ? { replaces: { ref: before.code, text: before.text } } : {}),
