@@ -86,4 +86,62 @@ describe("the mail screens", () => {
 		const v = await openList(1280);
 		expect(await ev<number>(v, `document.querySelectorAll("#mon-tl > .mx-bh").length`)).toBe(0);
 	}, 40_000);
+
+	test("trailing metadata and action buttons align to the right edge regardless of subject or summary length", async () => {
+		const inject = `(() => {
+			cancelAnimationFrame(monRaf); window.renderMonitoring = () => {};
+			const at = new Date().toISOString();
+			const rows = [
+				{ t: "mail:al-short-clip", m: { subject: "mingle cli", from: "Kim <kim@example.com>", source: "acme", at, read: false, archived: false, starred: false, can: ${JSON.stringify(CAN)}, attachments: [{ name: "a.pdf", size: 1024 }] } },
+				{ t: "mail:al-short-plain", m: { subject: "ekcm cli", from: "Lee <lee@example.com>", source: "acme", at, read: true, archived: false, starred: false, can: ${JSON.stringify(CAN)} } },
+				{ t: "mail:al-long-sum", m: { subject: "분기 정산 자료와 계약서 최종본 확인을 부탁드려요", from: "Park <park@example.com>", source: "acme", at, summary: "금요일 오후까지 최종 검토 후 회신 부탁드립니다.", read: true, archived: false, starred: false, can: ${JSON.stringify(CAN)}, attachments: [{ name: "b.pdf", size: 2048 }] } },
+			];
+			const nodes = rows.map(({ t, m }) => { MAILS.set(t, m); CONV.set(t, { ts: at, text: m.subject, from: "bot" }); return monConvNode(t, "메일"); });
+			document.querySelector("#mon-tl").replaceChildren(...nodes);
+			return true;
+		})()`;
+		const measure = `(() => {
+			const rows = [...document.querySelectorAll("#mon-tl > .mr")];
+			return {
+				over: document.documentElement.scrollWidth > innerWidth,
+				rows: rows.map(r => {
+					const rb = r.getBoundingClientRect();
+					const rightOf = s => { const e = r.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return b.width > 0 ? Math.round(b.right) : null; };
+					const leftOf = s => { const e = r.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return b.width > 0 ? Math.round(b.left) : null; };
+					return { rowR: Math.round(rb.right), clipR: rightOf(".mr-clip"), timeL: leftOf(".rc-time"), timeR: rightOf(".rc-time"), draftR: rightOf(".mr-draft"), moreR: rightOf(".mr-more") };
+				}),
+			};
+		})()`;
+		for (const width of [1440, 1280]) {
+			const v = await openList(width);
+			await run(v, inject);
+			const m = await ev<{ over: boolean; rows: { rowR: number; clipR: number | null; timeL: number | null; timeR: number | null; draftR: number | null; moreR: number | null }[] }>(v, measure);
+			expect(m.over).toBe(false);
+			const moreRs = m.rows.map(r => r.moreR!);
+			const timeRs = m.rows.map(r => r.timeR!);
+			expect(Math.max(...moreRs) - Math.min(...moreRs)).toBeLessThanOrEqual(1);
+			expect(Math.max(...timeRs) - Math.min(...timeRs)).toBeLessThanOrEqual(1);
+			// The row's trailing controls sit near the right edge, not floating in the middle
+			expect(m.rows[0].rowR - m.rows[0].moreR!).toBeLessThanOrEqual(20);
+			// Attachment chip stays beside time on the right for both short and long rows
+			expect(Math.abs(m.rows[0].clipR! - m.rows[2].clipR!)).toBeLessThanOrEqual(1);
+			expect(m.rows[0].timeL! - m.rows[0].clipR!).toBeLessThanOrEqual(16);
+		}
+		// Narrow desktop (1100px, summary hidden): unhovered time and focused buttons both stay right-aligned
+		const v1100 = await openList(1100);
+		await run(v1100, inject);
+		const m1100 = await ev<{ over: boolean; rows: { rowR: number; timeR: number | null }[] }>(v1100, measure);
+		expect(m1100.over).toBe(false);
+		expect(Math.max(...m1100.rows.map(r => r.timeR!)) - Math.min(...m1100.rows.map(r => r.timeR!))).toBeLessThanOrEqual(1);
+		expect(m1100.rows[0].rowR - m1100.rows[0].timeR!).toBeLessThanOrEqual(20);
+		await run(v1100, `document.querySelector('#mon-tl > .mr[data-t="mail:al-short-plain"]').focus()`);
+		const focused = await ev<{ rowR: number; moreR: number }>(v1100, `(() => { const r = document.querySelector('#mon-tl > .mr[data-t="mail:al-short-plain"]'); return { rowR: Math.round(r.getBoundingClientRect().right), moreR: Math.round(r.querySelector(".mr-more").getBoundingClientRect().right) }; })()`);
+		expect(focused.rowR - focused.moreR).toBeLessThanOrEqual(20);
+		// Mobile (390px): no overflow and trailing menu stays right-aligned
+		const v390 = await openList(390, 800);
+		await run(v390, inject);
+		const m390 = await ev<{ over: boolean; rows: { rowR: number; moreR: number | null }[] }>(v390, measure);
+		expect(m390.over).toBe(false);
+		expect(Math.max(...m390.rows.map(r => r.moreR!)) - Math.min(...m390.rows.map(r => r.moreR!))).toBeLessThanOrEqual(1);
+	}, 60_000);
 });

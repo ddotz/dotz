@@ -101,6 +101,9 @@ body:has(#v-monitoring.mx-on:not([hidden])) .mx-teach { display: block; }
   #mon-tl > .mr .rc-hd > .ib { position: absolute; opacity: 0; pointer-events: none; }
   #mon-tl > .mr:is(:hover, :focus-within) .rc-hd > .ib { position: static; opacity: 1; pointer-events: auto; }
   #mon-tl > .mr:is(:hover, :focus-within) .rc-hd > .rc-time { display: none; }
+  #mon-tl > .mr:is(:hover, :focus-within):not(:has(.mr-clip)) .rc-hd > .mr-draft { margin-left: auto; }
+  #mon-tl > .mr:is(:hover, :focus-within):not(:has(.mr-clip, .mr-draft)) .rc-hd > .mr-mv { margin-left: auto; }
+  #mon-tl > .mr:is(:hover, :focus-within):not(:has(.mr-clip, .mr-draft, .mr-mv)) .rc-hd > .mr-more { margin-left: auto; }
 }
 /* the list that failed to load: the sentence and its retry stand alone, nothing to filter yet */
 #mon-tl > .mx-fail ~ :is(.mx-tabs, .mr-filter, .mbox-bar, .empty) { display: none; }

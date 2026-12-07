@@ -215,6 +215,8 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
   #mon-tl > .bm.rc.mr { padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-4); column-gap: var(--sp-2); row-gap: var(--sp-1); }
   #mon-tl > .mr > .rc-hd { gap: var(--sp-2); }
   #mon-tl > .mr .rc-hd > .mr-lead { margin-left: calc((var(--sp-2) + var(--sp-05)) * -1); }
+  #mon-tl > .mr .rc-hd > .mr-clip { margin-left: auto; }
+  #mon-tl > .mr .rc-hd > .mr-clip ~ .rc-time { margin-left: 0; }
   #mon-tl > .mr > .rc-title:has(~ .mr-sum) { flex: 0 1 auto; max-width: 66%; }
   #mon-tl > .mr > .mr-sum { flex: 1 1 0; min-width: 0; color: var(--fg-3); }
   #mon-tl > .mr > .mr-sum::before { content: "- "; }
@@ -229,13 +231,18 @@ textarea.mbox-ta { display: block; flex: 1; min-height: 160px; margin: var(--sp-
   #mon-tl > .mr .rc-hd > .mr-lead::after { left: calc(var(--sp-15) * -1); top: calc(var(--sp-15) * -1); width: 48px; height: 48px; }
   #mon-tl > .mr .rc-hd > .rc-src { order: 1; flex: 0 0 144px; }
   #mon-tl > .mr > .rc-title { order: 3; flex: 0 1 auto; max-width: 50%; }
+  #mon-tl > .mr > .rc-title:not(:has(~ .mr-sum)) { max-width: none; }
   #mon-tl > .mr > .mr-reply { order: 4; }
   #mon-tl > .mr > .mr-sum { order: 5; flex: 1 1 0; min-width: 0; color: var(--fg-3); }
   #mon-tl > .mr > .mr-sum::before { content: "- "; }
-  #mon-tl > .mr .rc-hd > .mr-clip { order: 6; }
-  #mon-tl > .mr .rc-hd > .rc-time { order: 7; margin-left: 0; }
+  #mon-tl > .mr .rc-hd > .mr-clip { order: 6; margin-left: auto; }
+  #mon-tl > .mr .rc-hd > .rc-time { order: 7; margin-left: auto; }
+  #mon-tl > .mr .rc-hd > .mr-clip ~ .rc-time { margin-left: 0; }
   #mon-tl > .mr .rc-hd > .mr-draft { order: 8; }
   #mon-tl > .mr .rc-hd > .mr-more { order: 9; }
+  #mon-tl > .mr:not(:has(.mr-clip, .rc-time)) .rc-hd > .mr-draft { margin-left: auto; }
+  #mon-tl > .mr:not(:has(.mr-clip, .rc-time, .mr-draft)) .rc-hd > .mr-mv { margin-left: auto; }
+  #mon-tl > .mr:not(:has(.mr-clip, .rc-time, .mr-draft, .mr-mv)) .rc-hd > .mr-more { margin-left: auto; }
 }
 @media (min-width: 1100px) { #mon-tl > .mr .rc-hd > .rc-src { flex-basis: 168px; } }
 
