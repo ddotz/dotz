@@ -153,16 +153,6 @@ body { display: flow-root; }
 #home-cards .card > .hn:has(> .hc-none) { margin: 0; }
 @media (max-width: 1023px) { #v-home { padding: var(--sp-1) var(--sp-4) var(--sp-6); } }
 
-/* the computer switcher is the sidebar's brand row on a wide screen, so the page title carries no chevron or dot */
-@media (min-width: 1024px) {
-  .appbar:not(.back) h1.pdot::after, .appbar:not(.back) h1.p-need::after { content: none; }
-  .appbar.hasp:not(.back) h1.pdot::after, .appbar.hasp:not(.back) h1.p-need::after { content: none; }
-  .appbar.hasp:not(.back) h1::before { content: none; }
-  .appbar.hasp:not(.back) h1.pdot, .appbar.hasp:not(.back) h1.p-need { padding-right: 0; }
-  .appbar h1.pdot, .appbar h1.p-need { padding-right: 0; }
-  .appbar h1.pdot::after, .appbar h1.p-need::after { content: none; }
-}
-
 /* phone / touch: an app bar control (icon button, usage strip, offline pill) keeps its drawn size and answers a tap over --btn-hit (the back arrow, 4px from the screen edge, grows inward). Neighbouring targets must not share a strip, so icon buttons sit 44px center to center: search and bell (36px each) 8px apart, the 대화 and ⋯ buttons of a mail or kakao title bar (32px each) 12px and 10px apart; the usage strip, wider than 44px, only keeps 2px off the bell so a fractional edge does not hand the bell's last pixel to it */
 @media (pointer: coarse), (max-width: 639px) {
   .appbar .cmdk { margin-right: var(--sp-1); }

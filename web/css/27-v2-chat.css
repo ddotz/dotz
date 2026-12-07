@@ -6,15 +6,22 @@
   .ds-bd.anch .ds-sheet.pr-sheet:has(.pr-line) { width: 280px; }
 }
 
-/* Composer & send control (Stitch v2): crisp bordered input box + concentric send button; muted fill when empty */
-.sendrow:not(.ulw) { padding: var(--sp-15) var(--sp-2) var(--sp-15) var(--sp-3) !important; border: 1px solid var(--line) !important; border-radius: var(--r-card) !important; background: var(--bg) !important; }
+/* Composer & send control (Stitch v2): soft tonal pill inside the chat sheet + concentric send button */
+.sendrow:not(.ulw) { padding: var(--sp-15) var(--sp-2) var(--sp-15) var(--sp-3) !important; border: 1px solid var(--line) !important; border-radius: var(--r-card) !important; background: var(--layer) !important; }
 .sendrow:not(.ulw):focus-within { border-color: var(--line-2) !important; }
 .sendrow > .ib, .sendrow > .ib.pri { border-radius: var(--r-seg); }
-.sendrow:not(.has-att):has(textarea:placeholder-shown) > .ib.pri:not(.stop) { background: var(--layer); color: var(--fg-3); opacity: .4; pointer-events: none; }
+.sendrow:not(.has-att):has(textarea:placeholder-shown) > .ib.pri:not(.stop) { background: var(--active); color: var(--fg-3); opacity: .75; pointer-events: none; }
 #cbar .cchip { border-radius: var(--r-seg-in); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 
 /* Subagent / background task summary cards inside chat stream */
 .cv-task { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--bg); }
+
+/* Inline code pills inside messages on the chat sheet: crisp contrast in both light and dark */
+:is(#v-chat, .pane-chat) .bm:not(.rep, .alert, .rc, .pmc) .md :not(pre) > code:not(.path) { background: var(--layer); box-shadow: inset 0 0 0 1px var(--line); }
+:root[data-theme="dark"] :is(#v-chat, .pane-chat) .bm:not(.rep, .alert, .rc, .pmc) .md :not(pre) > code:not(.path) { box-shadow: inset 0 0 0 1px var(--line-2); }
+@container tlcol (max-width: 559.98px) {
+  :is(#v-chat, .pane-chat) .tl-in > .bm:not(.rep, .alert, .rc) { padding: var(--sp-1) 0; }
+}
 
 /* Hide duplicate waiting-queue banner while inline approval card or mobile review sheet is active */
 #v-chat.crv-has #qline { display: none; }
@@ -66,7 +73,7 @@
 .crv-act-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .crv-btn { width: 100%; min-width: 0; height: var(--btn-h); padding: 0 var(--sp-2); }
 
-/* Desktop Chat Workspace (>= 1100px): unified 1px bordered card with spacious room list (320px, 356px >= 1440px) + center stream + optional 340px right approval pane */
+/* Desktop Chat Workspace (>= 1100px): unified borderless card with room list + center stream + optional 360px right approval pane */
 @media (min-width: 1100px) {
   #chat-review-sheet { display: none !important; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: var(--frame-list-w); }
@@ -77,7 +84,7 @@
     padding: 0;
     column-gap: 0;
     grid-template-columns: var(--cv-w) minmax(0, 1fr);
-    border: 1px solid var(--line);
+    border: 0;
     border-radius: var(--r-card);
     background: var(--card);
     overflow: hidden;
@@ -111,8 +118,7 @@
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row.on { background: var(--row-sel); }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #chat-convo .cv-row.on .cv-n { font-weight: 600; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > #cv-head { border-bottom: 1px solid var(--line); padding: var(--sp-3) var(--sp-5); }
-  #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open):not(.canvas-open):not(.in-pane) > .composer { padding: var(--sp-2) var(--sp-5) var(--sp-4); }
-  #v-chat.mon-ctx::before { border: 1px solid var(--line); }
+  :is(#v-chat, .pane-chat) > .composer { padding: var(--sp-2) var(--sp-4) var(--sp-4); }
   #chat-review-pane {
     position: absolute;
     inset: 0 0 0 auto;
@@ -146,38 +152,15 @@
 /* Mobile Chat, Collapsible Review Sheet & Chat/Project List (< 1100px) */
 @media (max-width: 1099px) {
   #chat-review-pane { display: none !important; }
-  #v-chat:not(.cv-listing) { height: 100%; margin: 0; border-radius: 0; background: var(--bg); }
-  #v-chat:not(.cv-listing) > .pv-seg { padding-inline: var(--sp-2); background: var(--bg); box-shadow: inset 0 -1px 0 var(--line); -webkit-mask-image: none; mask-image: none; }
-  #v-chat:not(.cv-listing):has(> .pv-seg[hidden]):has(> .mon-chat-top[hidden]):has(> .todo[hidden]) > .chatbox { border-top: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) > .todo { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .cv-task { background: var(--card); }
-  #v-chat:not(.cv-listing) .ub { background: var(--row-sel); }
-  #v-chat:not(.cv-listing) .ans-card { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .ans-files .fi-ic, #v-chat:not(.cv-listing) .ans-steps .rc-k { background: var(--layer); }
-  #v-chat:not(.cv-listing) .mfiles:not(.ans-files) .fatt { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .mfiles:not(.ans-files) .fatt .fi-ic { background: var(--layer); }
-  #v-chat:not(.cv-listing) :is(.hcb-card, .sn, .bm.pmc > .ccard, .tl-in > .bm.rep, .tl-in > .bm.alert, .tl-in > .ccard) { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .hcb-chip { background: var(--layer); }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) :is(.md > pre, .md blockquote, .md .tbl, .md .cb) { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .md .tbl { overflow: hidden; }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .more pre { background: var(--card) !important; border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) details > summary { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) .bm:not(.rep, .alert, .rc) .md :not(pre) > code:not(.path) { background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-card { background: var(--layer); }
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-files .fi-ic,
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .ans-steps .rc-k { background: var(--card); }
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .mfiles:not(.ans-files) .fatt { background: var(--layer); }
-  #v-chat:not(.cv-listing) :is(.bm.rep, .bm.alert, .bm.rc, .ccard) .mfiles:not(.ans-files) .fatt .fi-ic { background: var(--card); }
-  #v-chat:not(.cv-listing) .bm.pmc > .ccard .md :not(pre) > code:not(.path) { background: var(--layer); box-shadow: none; }
-  #v-chat:not(.cv-listing) #composer > .dcard { background: var(--card); border: 1px solid var(--line); --ff-fill: var(--layer); }
-  #v-chat:not(.cv-listing) .qline { background: var(--card); border: 1px solid var(--line); }
-  #v-chat:not(.cv-listing) > .composer { background: var(--bg); border-top: 0; padding: var(--sp-1) var(--sp-4) var(--sp-3); }
-  #v-chat:not(.cv-listing) > .composer .sendrow:not(.ulw) { background: var(--card) !important; }
+  #v-chat:not(.cv-listing) { height: calc(100% - var(--sp-2)); margin: 0 var(--sp-2) var(--sp-2); padding: 0; border: 0; border-radius: var(--r-sheet); background: var(--card); overflow: hidden; }
+  #v-chat:not(.cv-listing) > .pv-seg { padding-inline: var(--sp-3); background: var(--card); box-shadow: inset 0 -1px 0 var(--line); -webkit-mask-image: none; mask-image: none; }
+  #v-chat:not(.cv-listing) > .todo { margin: var(--sp-2) var(--sp-3) var(--sp-1); }
+  #v-chat:not(.cv-listing) > .composer { background: transparent; border-top: 0; padding: var(--sp-1) var(--sp-3) var(--sp-3); }
   #v-chat.crv-has:not(.cv-listing) > .composer { border-top: 0; padding: 0; }
-  #v-chat.crv-has:not(.cv-listing) > .composer > #send { margin: var(--sp-2) var(--sp-4) var(--sp-3); }
-  #v-chat.crv-has:not(.cv-listing) > .composer > :is(.runstate, .pausenote, .relaynote, #dcard) { margin-inline: var(--sp-4); }
+  #v-chat.crv-has:not(.cv-listing) > .composer > #send { margin: var(--sp-2) var(--sp-3) var(--sp-3); }
+  #v-chat.crv-has:not(.cv-listing) > .composer > :is(.runstate, .pausenote, .relaynote, #dcard) { margin-inline: var(--sp-3); }
 
-  .crv-sheet-wrap { display: flex; flex-direction: column; width: 100%; background: var(--bg); }
+  .crv-sheet-wrap { display: flex; flex-direction: column; width: 100%; background: transparent; }
   .crv-m-toast { display: inline-flex; align-items: center; gap: var(--sp-15); margin: 0 var(--sp-4) var(--sp-2); padding: var(--sp-15) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--card); color: var(--fg); font: 500 var(--fs-meta)/var(--lh-meta) var(--font); }
   .crv-sheet { display: flex; flex-direction: column; gap: var(--sp-3); max-height: 54dvh; padding: var(--sp-2) var(--sp-4) var(--sp-3); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); border-radius: var(--r-sheet) var(--r-sheet) 0 0; background: var(--card); overflow-y: auto; overscroll-behavior: contain; }
   .crv-grab { flex: none; width: 36px; height: 4px; margin: 0 auto; border-radius: var(--r-pill); background: var(--line-2); }

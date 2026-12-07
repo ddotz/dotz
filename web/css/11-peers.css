@@ -1,10 +1,6 @@
 /* Computers / Gateways (33-peers.js): top-left desktop popover & mobile bottom sheet (Stitch v2). */
 .appbar.hasp:not(.back) h1 { cursor: pointer; }
 @media (max-width: 1099px) { .appbar.hasp:not(.back) h1 { flex: 0 1 auto; margin-right: auto; } }
-.appbar:not(.back) h1.pdot { position: relative; padding-right: var(--sp-3); }
-.appbar:not(.back) h1.pdot::after { content: ""; position: absolute; right: 0; bottom: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.appbar.hasp:not(.back) h1::before { content: ""; flex: none; width: 6px; height: 6px; border-right: 1.5px solid var(--fg-3); border-bottom: 1.5px solid var(--fg-3); transform: rotate(45deg); transition: transform var(--m-fast) var(--m-ease); }
-.appbar.hasp.pr-open:not(.back) h1::before { transform: rotate(-135deg); }
 .brand-c { position: relative; display: flex; flex: none; margin-left: calc(var(--sp-1) * -1); color: var(--fg-3); }
 .brand-c[hidden] { display: none; }
 .brand-c .ic { width: 14px; height: 14px; transition: transform var(--m-fast) var(--m-ease); }
@@ -13,11 +9,6 @@
 .brand-c.p-need::after { background: var(--warn); }
 .ni .nub.pc { background: var(--accent); }
 .ni .nub.pc.p-need { background: var(--warn); }
-.appbar.hasp:not(.back) h1 { position: relative; padding-right: var(--sp-4); }
-.appbar.hasp:not(.back) h1::before { position: absolute; right: 2px; top: 50%; margin-top: calc(var(--sp-15) * -1); }
-.appbar.hasp:not(.back) h1.pdot { min-width: var(--btn-hit); }
-.appbar.hasp:not(.back) h1.pdot::after { right: 0; bottom: auto; top: calc(50% - var(--sp-4)); }
-.appbar:not(.back) h1.p-need::after { background: var(--warn); }
 
 /* Mobile bottom sheet scrim starts below the 48px mobile top bar */
 .ds-bd.pr-bd:not(.anch) { top: calc(48px + env(safe-area-inset-top)); background: var(--scrim); }
@@ -79,7 +70,7 @@
 .anch .pr-row.pr-manage { min-height: 36px; padding: var(--sp-15) var(--sp-2); border-radius: var(--r-ctl); color: var(--fg-2); }
 .anch .pr-row.pr-manage .pr-t { font-weight: 500; color: var(--fg-2); }
 @media (hover: hover) { .anch .pr-row.pr-manage:hover { background: var(--hover); color: var(--fg); } .anch .pr-row.pr-manage:hover .pr-t { color: var(--fg); } }
-@media (prefers-reduced-motion: reduce) { .pr-row, .brand-c .ic, .appbar.hasp:not(.back) h1::before { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pr-row, .brand-c .ic { transition: none; } }
 
 /* another computer opened inside the installed app (33-peers.js prGo) */
 .pr-frame { position: fixed; inset: 0; z-index: 2000; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background: var(--bg); }
