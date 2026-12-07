@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "54a2b9ef525b";
+const WEB_BUILD = "2e286864e746";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -14826,8 +14826,7 @@ function st2ModelPane(goFn) {
         el("div", { class: "st2-ctl-end" }, modelPicker)),
       el("div", { class: "st2-ctl-row" },
         el("div", { class: "st2-ctl-tx" },
-          el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") }),
-          el("div", { class: "sup", text: TX("settings.v2.reasoning_sub") })),
+          el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") })),
         el("div", { class: "st2-ctl-end" }, effPicker))),
     st2QuotaBlock(goFn),
     stList(
@@ -18765,9 +18764,7 @@ function cnTabSwitcher(items, tab) {
       onclick: pick("monitors"),
     },
     el("span", { text: TX("mon.tab.monitors") }),
-    alertN ? el("span", { class: `cn-tab-badge ${tone}`, "aria-label": TX("mon.tab.alert_aria", { n: alertN }) },
-      el("span", { class: `cn-dot ${tone}`, "aria-hidden": "true" }),
-      el("span", { text: String(alertN) })) : null));
+    alertN ? el("span", { class: `cn-tab-badge ${tone}`, "aria-label": TX("mon.tab.alert_aria", { n: alertN }), text: String(alertN) }) : null));
 }
 
 function cnSideSig(items) {
@@ -18781,7 +18778,7 @@ function cnAttentionCard(item) {
   const tagText = [item.tag, item.host].filter(Boolean).join(" · ");
   return el("section", { class: "cn-attn card", "data-cn-attn": item.id },
     el("div", { class: "cn-attn-hd" },
-      el("span", { class: "cn-tag warn" }, el("span", { class: "cn-dot warn", "aria-hidden": "true" }), tagText)),
+      el("span", { class: "cn-tag warn", text: tagText })),
     el("div", { class: "cn-attn-bd" },
       el("h2", { class: "cn-attn-t", text: item.title }),
       el("p", { class: "cn-attn-sub", text: item.sub })),
@@ -22711,7 +22708,7 @@ function monSideNodes(rows) {
   for (const r of rows) {
     if (r.header) { out.push(r.open ? monSecBtn(r) : el("div", { class: "mon-sec", role: "presentation", text: r.header })); list = null; continue; }
     if (r.state) { out.push(emptyNode(r.hint, r.state === "failed" ? () => loadMonitors() : null)); list = null; continue; }
-    if (!list || r.split) { list = el("div", { class: "mon-grp" }); out.push(list); }
+    if (!list || r.split) { list = el("div", { class: MONL.tab === "monitors" ? "mon-grp mon-monitors" : "mon-grp" }); out.push(list); }
     const rowNode = convRow(r);
     if (r.acc) {
       rowNode.classList.add("mon-acc-hd");
@@ -22724,6 +22721,9 @@ function monSideNodes(rows) {
         "aria-label": TX(r.acc.expanded ? "mon.acc.collapse" : "mon.acc.expand", { name: r.name }),
         onclick: ev => { ev.stopPropagation(); r.acc.onChev(); },
       }, icon("chev", "chev")));
+    } else if (!r.fold && MONL.tab === "channels") {
+      rowNode.classList.add("mon-row-go");
+      rowNode.append(el("span", { class: "mon-row-chev", "aria-hidden": "true" }, icon("chev", "chev")));
     }
     list.append(rowNode);
     if (r.acc && r.acc.expanded) {
@@ -26660,8 +26660,9 @@ function convRow(r) {
   const when = !monCtx && r.last && r.last.ts ? prjAgo(Date.parse(r.last.ts)) : "";
   const badge = r.badge || (r.t && isRelayT(r.t) ? [TX("misc.pr.relay"), "ok"] : null);
   const needPill = !monCtx && r.need && r.unread > 0 && !r.draftBadge && !r.chips && !r.k && !badge;
+  const pjTone = r.pj ? (r.need ? "warn" : r.pj.tone) : "";
   const dot = needPill ? null
-    : r.pj ? el("span", { class: `dot ${r.need ? "warn" : r.pj.tone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word })
+    : pjTone ? el("span", { class: `dot ${pjTone}`, role: "img", "aria-label": r.need ? TX("common.needs_reply") : r.pj.word })
     : r.need && !r.chips && !r.k && !badge ? el("span", { class: "dot warn", role: "img", "aria-label": TX("common.needs_reply") })
     : null;
   const nbCls = r.draftBadge ? "nb drafted" : needPill ? "nb warn" : "nb";
@@ -29872,7 +29873,7 @@ function runStatus(t, status, ask) {
   if (runBusy(t)) return [TX("home.sys.running"), "pri"];
   if (status === "rate-limited" || (r && r.kind === "limited")) return [statusKo("rate-limited"), "warn"];
   if (r && r.kind === "error" && !r.cancelled) return [TX("misc.run.error"), "err"];
-  if (r && r.kind === "done") return [TX("project.word.ended"), ""];
+  if (r && r.kind === "done") return [TX("home.sys.done"), "ok"];
   return [statusKo(status), statusTone(status)];
 }
 const targetState = t => { const i = targetInfo(t); return i.alive ? runStatus(t, i.status, i.ask) : [TX("common.status.ended"), ""]; };
