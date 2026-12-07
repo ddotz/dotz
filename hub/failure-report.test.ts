@@ -250,6 +250,9 @@ describe("hub.log false-positive filtering", () => {
 			`${t1} the result of call_1 goes to its request (no id) in ch:1\n`,
 			`${t2} an answer had no prompt; sent to no message in ch:1 (120 chars): [done] scheduled report\n`,
 			`${t2} worker call_2 answered its request in ch:1 (120 chars): [done] scheduled report 2\n`,
+			`${t2} the result of call_3 goes to its request m2 in web\n`,
+			`${t2} an answer had no prompt; sent to m2 in web (80 chars): [done] async worker reply\n`,
+			`${t2} worker call_4 answered its request m3 in web (80 chars): [done] async worker reply 2\n`,
 			`${t3} an answer had no prompt; sent to no message in ch:1 (46 chars): 준비됐어요\n`,
 			`${t3} an answer had no prompt; sent to m1 in web (40 chars): linked reply\n`,
 		);
@@ -344,9 +347,16 @@ describe("shadow Claude sessions, merged wake labels and agy worker completion",
 			{ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(3), model: "gemini-4-neon-high", input_tokens: 500, cache_read_tokens: 4500, output_tokens: 100, tool_calls: [{ name: "read_file", args: { Path: "/tmp/a" } }] },
 			{ type: "GENERIC", status: "DONE", created_at: iso(3), content: "file text" },
 		]);
+		mkAgy("33333333-0000-0000-0000-000000000004", [
+			sys,
+			{ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(3), model: "gemini-4-neon-high", input_tokens: 1000, cache_read_tokens: 8000, output_tokens: 200, content: "finished and reported" },
+			{ type: "SYSTEM_MESSAGE", status: "DONE", created_at: iso(2), content: "Stop hook blocked termination" },
+			{ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(2), model: "gemini-4-neon-high", input_tokens: 200, cache_read_tokens: 800, output_tokens: 50, tool_calls: [{ name: "run_command", args: { CommandLine: "bun test" } }] },
+			{ type: "GENERIC", status: "CANCELED", created_at: iso(2), content: "Step was canceled" },
+		]);
 		const r = run(home);
-		expect(cls(r.workers, "끝냄")).toMatchObject({ count: 1, tokens: 10300 });
-		expect(cls(r.workers, "도구 도중 끊김")).toMatchObject({ count: 2, tokens: 10200 + 5100 });
+		expect(cls(r.workers, "끝냄")).toMatchObject({ count: 2, tokens: 10300 + 9200 });
+		expect(cls(r.workers, "도구 도중 끊김")).toMatchObject({ count: 3, tokens: 10200 + 5100 + 1050 });
 		expect(r.errorTurns).toEqual([]);
 	});
 

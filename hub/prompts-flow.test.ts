@@ -136,6 +136,23 @@ test("a worker answer matched to an id-less schedule request does not log sent t
 	q.onAnswer("stray unsolicited reply");
 	await Promise.resolve();
 	expect(logs.some(l => l.includes("an answer had no prompt; sent to no message"))).toBe(true);
+
+	const linkedLogs: string[] = [];
+	const linked = mk({ log: m => void linkedLogs.push(m) });
+	linked.start("async request", { target: "web", replyTo: "m-async" });
+	linked.s.work = [row("W~a.1", "running", "web", "m-async")];
+	linked.q.workersSpawned([{ id: "W~a.1" }]);
+	linked.q.onAnswer("[later]");
+	linked.s.working = false; linked.q.settleTurn();
+
+	linked.s.work = [row("W~a.1", "done", "web", "m-async")];
+	linked.s.working = true;
+	linked.q.workersDone(["W~a.1"]);
+	linked.q.onAnswer("[done] async work finished");
+	await Promise.resolve();
+	expect(linked.s.posts).toEqual([{ target: "web", text: "[done] async work finished", replyTo: "m-async" }]);
+	expect(linkedLogs.some(l => l.includes("an answer had no prompt; sent to"))).toBe(false);
+	expect(linkedLogs.some(l => l.includes("worker W~a.1 answered its request m-async in web"))).toBe(true);
 });
 
 test("multi-request turn: explicit reply_to for the running request is sent in order when steered messages exist and never re-posted on [later]", async () => {

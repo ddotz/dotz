@@ -227,9 +227,9 @@ function scanFile(src: Src, since: number, acc: Acc) {
 	endGroup();
 	if (!src.child) return;
 	if (!turns) acc.emptyWorkers++;
-	else if (!cap && stopped && lastStop === "error") {
+	else if (!cap && stopped && lastStop !== "stop" && !lastTurnReported) {
 		bump(acc.workers, FRESH_WORKER, stopTokens);
-		if (fileTokens > stopTokens) bump(acc.workers, ERR_CUT, fileTokens - stopTokens);
+		if (fileTokens > stopTokens) bump(acc.workers, lastStop === "error" ? ERR_CUT : TOOL_CUT, fileTokens - stopTokens);
 	} else bump(acc.workers, cap ? CAP : lastStop === "stop" || lastTurnReported ? FRESH_WORKER : lastStop === "error" ? ERR_CUT : TOOL_CUT, fileTokens);
 }
 
@@ -267,8 +267,8 @@ function workerFiles(home: string, since: number): Src[] {
 	return out;
 }
 
-const MATCHED_IDLESS_RESULT = /the result of \S+ goes to its request \(no id\) in (\S+)/;
-const ORPHAN_NOMSG = /an answer had no prompt; sent to no message in (\S+)/;
+const MATCHED_RESULT = /the result of \S+ goes to its request (\(no id\)|\S+) in (\S+)/;
+const ORPHAN_ANSWER = /an answer had no prompt; sent to (no message|\S+) in (\S+)/;
 
 function hubLogRows(file: string, since: number): Row[] {
 	const t: Tally = new Map(HUB_COUNTERS.map(c => [c.name, entry()]));
@@ -279,7 +279,7 @@ function hubLogRows(file: string, since: number): Row[] {
 		return rows(t, 0); // no hub.log yet: every counter is 0
 	}
 	const restartRows: { at: number; text: string }[] = [];
-	let matchedNoId: { at: number; target: string } | undefined;
+	let matchedResult: { at: number; replyTo: string; target: string } | undefined;
 	for (const line of lines) {
 		const sp = line.indexOf(" ");
 		if (sp < 0) continue;
@@ -288,14 +288,14 @@ function hubLogRows(file: string, since: number): Row[] {
 		const text = line.slice(sp + 1);
 		if (RESTART_ROW.test(text)) restartRows.push({ at, text });
 		if (!(at >= since)) continue;
-		const matched = MATCHED_IDLESS_RESULT.exec(line);
+		const matched = MATCHED_RESULT.exec(line);
 		if (matched) {
-			matchedNoId = { at, target: matched[1]! };
+			matchedResult = { at, replyTo: matched[1] === "(no id)" ? "no message" : matched[1]!, target: matched[2]! };
 			continue;
 		}
-		const orphan = ORPHAN_NOMSG.exec(line);
-		if (orphan && matchedNoId && matchedNoId.target === orphan[1] && at - matchedNoId.at <= 2000) {
-			matchedNoId = undefined;
+		const orphan = ORPHAN_ANSWER.exec(line);
+		if (orphan && matchedResult && matchedResult.replyTo === orphan[1] && matchedResult.target === orphan[2] && at - matchedResult.at <= 2000) {
+			matchedResult = undefined;
 			continue;
 		}
 		for (const c of HUB_COUNTERS) if (c.re?.test(line)) bump(t, c.name, 0, { count: c.sum ? Number(line.match(c.sum)?.[1] ?? 1) : 1 });

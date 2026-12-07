@@ -526,7 +526,7 @@ export function createPrompts(deps: PromptDeps) {
 		const to: OwnerMessage = result ? { target: ask?.target ?? result.target, replyTo: resultReply, at: result.at, prompt: ask ?? (resultReply ? deferred.find(d => d.target === result.target && d.replyTo === resultReply && dispatchOf(d) === result.handedId) : undefined) } : !fromWorker && resultTo ? { target: resultTo.target, at: Date.now() } : (orphanTarget(fromWorker) ?? home());
 		if (to.prompt?.cancelled || result?.cancelled) return void deps.log(`an answer for a request the owner cancelled was dropped (${t.length} chars)`);
 		if (recentSent.some(s => sameConv(s.target, to.target) && Date.now() - s.at <= ORPHAN_MAX_AGE_MS && (s.text.includes(t) || (head(t).length >= NEAR_MIN && head(s.text) === head(t))))) return;
-		deps.log(result && !to.replyTo ? `worker ${result.id} answered its request in ${to.target} (${t.length} chars): ${t.slice(0, 80)}` : `an answer had no prompt; sent to ${to.replyTo ?? "no message"} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}`);
+		deps.log(result ? `worker ${result.id} answered its request${to.replyTo ? ` ${to.replyTo}` : ""} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}` : `an answer had no prompt; sent to ${to.replyTo ?? "no message"} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}`);
 		recentSent.push({ target: to.target, text: t, at: Date.now() });
 		// The message this answers is settled wherever it is still listed (the owner's list, a deferred wait, a steered note), so its
 		// working / waiting state ends with the answer and a restart does not replay it.
