@@ -332,9 +332,18 @@ function convSeenTs(newest) {
   }
   return "";
 }
-// A layout change can bring a message's bottom on screen without a scroll (content settling after the pin let go, the window growing): one
-// check per frame, after layout.
-function convReadSoon() { if (!convReadF) convReadF = requestAnimationFrame(() => { convReadF = 0; convMaybeRead(); }); }
+// A layout change can bring a message's bottom on screen without a scroll (content settling after the pin let go, the window growing):
+// immediate on the first event, throttled to ~8Hz during continuous scroll, with a trailing check once scroll settles.
+let convReadAt = 0;
+function convReadSoon() {
+  if (convReadF) return;
+  const wait = 120 - (Date.now() - convReadAt);
+  if (wait > 0) {
+    if (!convReadT) convReadT = setTimeout(() => { convReadT = 0; convReadSoon(); }, wait);
+    return;
+  }
+  convReadF = requestAnimationFrame(() => { convReadF = 0; convReadAt = Date.now(); convMaybeRead(); });
+}
 const convReadRO = new ResizeObserver(convReadSoon);
 convReadRO.observe(timeline); convReadRO.observe(tl);
 

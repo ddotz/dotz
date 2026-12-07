@@ -21,7 +21,8 @@
    맨 아래에서는 마지막 줄이 그대로 보이고, 맨 아래로 버튼과 입력창은 .timeline 밖이라 흐려지지 않아요. 03-base의 덮개 페이드는 여기서 꺼요.
    메일을 열면 .mtop이 맨 위에 붙어 있어서 위쪽은 흐리지 않아요. */
 :is(#v-chat, .pane-chat) .chatbox::before, :is(#v-chat, .pane-chat) .chatbox::after { content: none; transition: none; }
-:is(#v-chat, .pane-chat) .timeline { --edge-t: 0px; --edge-b: 0px; padding-top: var(--sp-3); padding-bottom: var(--sp-4); -webkit-mask-image: linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent); mask-image: linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent); }
+:is(#v-chat, .pane-chat) .timeline { --edge-t: 0px; --edge-b: 0px; padding-top: var(--sp-3); padding-bottom: var(--sp-4); will-change: scroll-position; }
+:is(#v-chat, .pane-chat) .chatbox:is(.fade-t:not(:has(.mtop)), .fade-b) > .timeline { -webkit-mask-image: linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent); mask-image: linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent); }
 :is(#v-chat, .pane-chat) .chatbox.fade-t:not(:has(.mtop)) > .timeline { --edge-t: var(--sp-5); }
 :is(#v-chat, .pane-chat) .chatbox.fade-b > .timeline { --edge-b: var(--sp-5); }
 

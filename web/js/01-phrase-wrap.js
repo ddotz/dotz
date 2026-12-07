@@ -104,17 +104,23 @@ function phraseText(t) {
 }
 
 const WPH_PRUNE = new Set(["PRE", "CODE", "TEXTAREA", "INPUT", "SELECT", "SCRIPT", "STYLE", "svg", "A"]);
+const WPH_SKIP_EL = n => n.id === "composer" || n.id === "hints" || n.classList.contains("ta-hl") || n.classList.contains("ta-tok");
 function phraseIn(n) {
   if (n.nodeType === 3) { if (n.isConnected) phraseText(n); return; }
-  if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || n.classList.contains("wph") || n.classList.contains("xterm") || n.classList.contains("sh-term")) return;
+  if (n.nodeType !== 1 || !n.isConnected || WPH_PRUNE.has(n.nodeName) || WPH_SKIP_EL(n) || n.classList.contains("wph") || n.classList.contains("xterm") || n.classList.contains("sh-term")) return;
   const w = document.createTreeWalker(n, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    { acceptNode: x => x.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : WPH_PRUNE.has(x.nodeName) || x.classList.contains("wph") || x.classList.contains("mb") || x.classList.contains("mb-txt") || x.classList.contains("xterm") || x.classList.contains("sh-term") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP });
+    { acceptNode: x => x.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : WPH_PRUNE.has(x.nodeName) || WPH_SKIP_EL(x) || x.classList.contains("wph") || x.classList.contains("mb") || x.classList.contains("mb-txt") || x.classList.contains("xterm") || x.classList.contains("sh-term") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP });
   const ts = [];
   for (let t; (t = w.nextNode());) ts.push(t);
   for (const t of ts) phraseText(t);
 }
 
 if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
-  new MutationObserver(muts => { for (const m of muts) for (const n of m.addedNodes) phraseIn(n); }).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(muts => {
+    for (const m of muts) {
+      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+      for (const n of m.addedNodes) phraseIn(n);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
   phraseIn(document.body);
 }

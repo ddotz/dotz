@@ -121,7 +121,7 @@ function pkPlace() {
   }
 }
 // One frame per scroll or resize, not one per frame: a phone in pick mode keeps its main thread.
-const pkKick = () => { if (!pkRaf) pkRaf = requestAnimationFrame(() => { pkRaf = 0; pkPlace(); }); };
+const pkKick = () => { if (!PICK.length || pkRaf) return; pkRaf = requestAnimationFrame(() => { pkRaf = 0; pkPlace(); }); };
 // A slow pass for lazy images and layout shifts; off while nothing is picked.
 function pkTick() {
   if (!PICK.length) { if (pkTickT) { clearInterval(pkTickT); pkTickT = 0; } return; }
@@ -247,7 +247,7 @@ function pkBind(doc, frame) {
   doc.addEventListener("contextmenu", ev => { if (pkPress || Date.now() - pkTouchAt < 800) pkStop(ev); }, true);
   doc.addEventListener("selectstart", ev => { if (pkPress) pkStop(ev); }, true);
   pkKeys(win);
-  doc.addEventListener("scroll", () => { pkKick(); if (pkArmed && pkLast) pkHover(pkLast.n, frame); }, true);
+  doc.addEventListener("scroll", () => { if (PICK.length) pkKick(); if (pkArmed && pkLast) pkHover(pkLast.n, frame); }, { capture: true, passive: true });
   doc.head.append(Object.assign(doc.createElement("style"), { textContent: "html.dz-picking, html.dz-picking * { cursor: crosshair !important; } html { -webkit-touch-callout: none; }" }));
 }
 // The keys reach whichever window has the focus: dotz's own, or the app's frame after a click in it.
@@ -279,9 +279,12 @@ document.addEventListener("load", ev => { const t = ev.target; if (t && t.tagNam
 const pkGone = () => { if (!pkBox.hidden && pkLast && !(pkLast.frame && pkLast.frame.getClientRects().length)) pkHover(null); };
 new MutationObserver(muts => {
   pkGone();
-  for (const m of muts) for (const n of m.addedNodes) {
-    if (n.nodeType !== 1) continue;
-    if (n.tagName === "IFRAME") pkFrame(n);
-    else if (n.querySelectorAll) for (const f of n.querySelectorAll("iframe")) pkFrame(f);
+  for (const m of muts) {
+    if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+    for (const n of m.addedNodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.tagName === "IFRAME") pkFrame(n);
+      else if (n.querySelectorAll) for (const f of n.querySelectorAll("iframe")) pkFrame(f);
+    }
   }
 }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class"] });

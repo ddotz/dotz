@@ -437,12 +437,15 @@ function cmThumb(title, thumb) {
 }
 if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
   const chartBoot = new MutationObserver(muts => {
-    for (const m of muts) for (const n of m.addedNodes) {
-      if (n.nodeType !== 1) continue;
-      if (n.matches(".ans-chart[data-chart]") || n.querySelector(".ans-chart[data-chart]")) {
-        chartBoot.disconnect();
-        loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(document.body); }, e => { console.warn(e); chartBoot.observe(document.body, { childList: true, subtree: true }); });
-        return;
+    for (const m of muts) {
+      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.matches(".ans-chart[data-chart]") || n.querySelector(".ans-chart[data-chart]")) {
+          chartBoot.disconnect();
+          loadChunk("chart").then(() => { if (typeof chartsIn === "function") chartsIn(document.body); }, e => { console.warn(e); chartBoot.observe(document.body, { childList: true, subtree: true }); });
+          return;
+        }
       }
     }
   });

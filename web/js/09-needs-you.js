@@ -394,10 +394,23 @@ function eventTarget(e) {
 const timeline = $("#timeline"), tl = $("#tl"), term = $("#term");
 let chatStick = true, termStick = true;
 const putChatStick = v => { chatStick = v; }, putTermStick = v => { termStick = v; };
-timeline.addEventListener("scroll", () => { chatStick = timeline.scrollTop + timeline.clientHeight >= timeline.scrollHeight - 40; $("#chat-jump").hidden = chatStick; convReadSoon(); if (timeline.scrollTop < 80) loadOlderMsgs(); });
-timeline.addEventListener("scroll", () => edgeFade(timeline), { passive: true });
-term.addEventListener("scroll", () => edgeFade(term), { passive: true });
-term.addEventListener("scroll", () => { termStick = term.scrollTop + term.clientHeight >= term.scrollHeight - 40; $("#act-jump").hidden = termStick; if (term.scrollTop < 80) loadOlder(); });
+timeline.addEventListener("scroll", () => {
+  const top = timeline.scrollTop, ch = timeline.clientHeight, sh = timeline.scrollHeight;
+  chatStick = top + ch >= sh - 40;
+  const jump = $("#chat-jump");
+  if (jump.hidden !== chatStick) jump.hidden = chatStick;
+  edgeFade(timeline, top, ch, sh);
+  convReadSoon();
+  if (top < 80) loadOlderMsgs();
+}, { passive: true });
+term.addEventListener("scroll", () => {
+  const top = term.scrollTop, ch = term.clientHeight, sh = term.scrollHeight;
+  termStick = top + ch >= sh - 40;
+  const jump = $("#act-jump");
+  if (jump.hidden !== termStick) jump.hidden = termStick;
+  edgeFade(term, top, ch, sh);
+  if (top < 80) loadOlder();
+}, { passive: true });
 $("#chat-jump").prepend(icon("down")); $("#act-jump").prepend(icon("down"));
 $("#chat-jump").onclick = () => scrollChat(true);
 $("#act-jump").onclick = () => scrollTerm(true);

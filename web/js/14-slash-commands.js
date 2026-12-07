@@ -67,8 +67,8 @@ function slParse(v) {
   return { stage: "arg", cmd, done, q, i: done.length };
 }
 function updateHints() {
-  const box = $("#hints"), v = ta.value, p = slParse(v) || (() => { const m = mnParse(); return m && { stage: "mn", ...m }; })();
-  const off = () => { box.hidden = true; clear(box); SL.items = []; SL.idx = -1; };
+  const box = $("#hints"), v = ta.value, p = slParse(v) || (v.includes("@") ? (() => { const m = mnParse(); return m && { stage: "mn", ...m }; })() : null);
+  const off = () => { if (box.hidden && !SL.items.length && SL.idx === -1) return; box.hidden = true; clear(box); SL.items = []; SL.idx = -1; };
   if (!p || v === SL.hide || document.activeElement !== ta) return off();
   SL.hide = "";
   let head, items = [], chips = null, idx = 0;
@@ -144,13 +144,20 @@ ta.setAttribute("aria-controls", "sl-list");
 const sendRow = $("#send");
 // The height never goes below one full line of the box's own computed font plus its vertical padding (CSS min-height says the same; this keeps
 // a JS-set px height from ever sitting under it, e.g. after the text scale changed). "normal" line-height resolves from the font size.
+let taFloorCache = 0, taPrevH = 0, taPrevLen = -1;
+function invalidateTaFloor() { taFloorCache = 0; taPrevH = 0; }
+addEventListener("resize", invalidateTaFloor);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(invalidateTaFloor);
 function taFloor() {
+  if (taFloorCache) return taFloorCache;
   const cs = getComputedStyle(ta);
   const fs = parseFloat(cs.fontSize) || 16;
   const lh = parseFloat(cs.lineHeight) || fs * 1.5;
   const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
   const border = cs.boxSizing === "border-box" ? (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0) : 0;
-  return Math.ceil(Math.max(lh + pad + border, parseFloat(cs.minHeight) || 0));
+  const v = Math.ceil(Math.max(lh + pad + border, parseFloat(cs.minHeight) || 0));
+  if (v > 0) taFloorCache = v;
+  return v;
 }
 // "ulw" written as a word anywhere in the message: the box takes the ultrawork gradient edge (owner 2026-10-28), with no explanation line.
 // autosize runs on every change of the text (typing, a restored draft, a cleared box), so the edge follows it.
@@ -158,12 +165,15 @@ const ULW_RE = /(^|[^a-z0-9])ulw(?![a-z0-9])/i;
 // The keyword itself is marked too: a backdrop under the (transparent) textarea repeats the text with the keyword wrapped, same box and
 // font, scrolled with it; only the mark is visible.
 const ULW_ALL = /(^|[^a-z0-9])(ulw)(?![a-z0-9])/gi;
-const ulwHl = el("div", { class: "ta-hl", "aria-hidden": "true" });
+const ulwHl = el("div", { class: "ta-hl", "aria-hidden": "true", hidden: true });
 ta.before(ulwHl);
-ta.addEventListener("scroll", () => { ulwHl.scrollTop = ta.scrollTop; atkLay.scrollTop = ta.scrollTop; });
+ta.addEventListener("scroll", () => {
+  if (!ulwHl.hidden) ulwHl.scrollTop = ta.scrollTop;
+  if (!atkLay.hidden) atkLay.scrollTop = ta.scrollTop;
+}, { passive: true });
 function paintUlw(on) {
-  ulwHl.hidden = !on;
-  if (!on) { clear(ulwHl); return; }
+  if (!on) { if (!ulwHl.hidden) { ulwHl.hidden = true; clear(ulwHl); } return; }
+  ulwHl.hidden = false;
   const cs = getComputedStyle(ta);
   for (const k of ["font", "letterSpacing", "padding", "lineHeight", "textIndent"]) ulwHl.style[k] = cs[k];
   ulwHl.style.height = cs.height;
@@ -179,19 +189,44 @@ function paintUlw(on) {
   ulwHl.scrollTop = ta.scrollTop;
 }
 function autosize() {
-  const ulw = ULW_RE.test(ta.value);
-  sendRow.classList.toggle("ulw", ulw);
+  const v = ta.value, len = v.length;
+  const ulw = len >= 3 && ULW_RE.test(v);
+  if (sendRow.classList.contains("ulw") !== ulw) sendRow.classList.toggle("ulw", ulw);
+  const floor = taFloor();
+  if (!len) {
+    if (taPrevH !== floor) { ta.style.height = `${floor}px`; taPrevH = floor; }
+  } else if (taPrevH === floor) {
+    const sh = ta.scrollHeight;
+    if (sh > floor) {
+      const next = Math.min(sh, 140);
+      ta.style.height = `${next}px`;
+      taPrevH = next;
+    }
+  } else if (taPrevH > floor && len > taPrevLen) {
+    if (taPrevH < 140) {
+      const sh = ta.scrollHeight;
+      if (sh > taPrevH) {
+        const next = Math.min(sh, 140);
+        ta.style.height = `${next}px`;
+        taPrevH = next;
+      }
+    }
+  } else {
+    const keep = sendRow.offsetHeight;
+    sendRow.style.height = `${keep}px`;
+    ta.style.height = "auto";
+    const next = Math.max(floor, Math.min(ta.scrollHeight, 140));
+    ta.style.height = `${next}px`;
+    sendRow.style.height = "";
+    taPrevH = next;
+  }
+  taPrevLen = len;
   paintUlw(ulw);
-  const keep = sendRow.offsetHeight;
-  sendRow.style.height = `${keep}px`;
-  ta.style.height = "auto";
-  ta.style.height = `${Math.max(taFloor(), Math.min(ta.scrollHeight, 140))}px`;
-  sendRow.style.height = "";
   atkPaint();
 }
-ta.addEventListener("input", ev => { atkSync(ev); autosize(); saveDraft(); updateHints(); });
+ta.addEventListener("input", ev => { atkSync(ev); autosize(); saveDraftSoon(); updateHints(); });
 ta.addEventListener("focus", () => updateHints());
-ta.addEventListener("blur", () => { const box = $("#hints"); box.hidden = true; });
+ta.addEventListener("blur", () => { const box = $("#hints"); box.hidden = true; flushDraft(); });
 // Registered before the send/stop key handler: while the menu is open, arrows move, Tab/Enter pick, Esc closes it.
 ta.addEventListener("keydown", ev => {
   if ($("#hints").hidden || !SL.items.length || imeKey(ev)) return;
@@ -217,7 +252,7 @@ $("#send-btn").addEventListener("pointerdown", ev => ev.preventDefault());
 $("#send").onsubmit = ev => { ev.preventDefault(); if ($("#send-btn").classList.contains("stop") && !ta.value.trim() && !ATT.length && !pkCount()) stopTarget(); else if (slOpen()) slAccept(SL.idx); else sendChat(); if (!ta.disabled) ta.focus({ preventScroll: true }); };
 // With no turn running, the line is a background worker's (renderWorking): 중단 ends that worker (06-subagents.js workCancel).
 $("#working-stop").onclick = ev => (workingBg.length ? workCancel(workingBg[0].id, ev.currentTarget) : stopTarget());
-ta.addEventListener("input", () => { if (!$("#working").hidden) renderWorking(); });
+ta.addEventListener("input", () => { if (workingCanStop) syncStopBtn(); });
 // What the gateway found (hub/ownerstop.ts): nothing running, a turn that is still ending, or ended. A lane's answer has neither field: stopped.
 const stopToast = r => TX(r?.stopped === false ? "chat.send.nothing_to_stop" : r?.ended === false ? "chat.send.stopping" : "chat.send.stopped");
 async function stopTarget() {
@@ -259,7 +294,7 @@ async function sendChat(how) {
   const refs = isCommand ? [] : mnRefs(text), sentMentions = MENTIONS;
   const sentAtt = ATT, sentPicks = PICK; putAtt([]); atkForget(); renderAtt(); pkClear(); MENTIONS = [];
   const t = target, lane = isLaneT(t) ? laneOf(t) : "";
-  ta.value = ""; ts(t).draft = ""; try { localStorage.removeItem(DRAFT_KEY(t)); } catch {} autosize(); updateHints(); renderWorking();
+  ta.value = ""; ts(t).draft = ""; clearDraftPending(t); try { localStorage.removeItem(DRAFT_KEY(t)); } catch {} autosize(); updateHints(); renderWorking();
   if (typeof asTplEnd === "function") asTplEnd();
   putChatStick(true); putTermStick(true);
   if (isCommand) {
@@ -322,7 +357,15 @@ function updateComposerMeta() {
 }
 // The elapsed time ticks every second on its own; events only arrive when a tool runs, so a time drawn only on events
 // froze (owner 2026-10-20: stuck at 18s until the answer came).
-let workingLabel = "", workingBg = [];
+let workingLabel = "", workingBg = [], workingCanStop = false;
+function syncStopBtn() {
+  const stopMode = workingCanStop && !ta.value.trim() && !ATT.length && !pkCount();
+  const sb = $("#send-btn");
+  if (sb.classList.contains("stop") === stopMode) return;
+  sb.classList.toggle("stop", stopMode);
+  sb.setAttribute("aria-label", stopMode ? TX("common.stop") : TX("common.send"));
+  sb.title = stopMode ? TX("chat.run.stop_title") : "";
+}
 function tickWorking() {
   if ($("#working").hidden) return;
   // The bottom line shows only the state (owner 2026-10-20); elapsed time lives on the work card.
@@ -355,7 +398,8 @@ function renderWorking() {
   // Only while the gateway reports this target running: status line, and stop in place of send
   // (with text typed the button sends it into the running turn instead).
   // The send button is the one stop control (owner 2026-10-28): it stops the running turn, or, with no turn running, this conversation's background worker.
-  const line = $("#runline"), stopMode = ((on && st !== "rate-limited") || bg.length > 0) && !ta.value.trim() && !ATT.length && !pkCount();
+  workingCanStop = (on && st !== "rate-limited") || bg.length > 0;
+  const line = $("#runline"), stopMode = workingCanStop && !ta.value.trim() && !ATT.length && !pkCount();
   line.hidden = !show; line.classList.toggle("warn", st === "rate-limited"); line.classList.toggle("only-subs", !has);
   paintSubsBtn($("#runline-subs"), subsSourceOf(target), subs, has); paintSubsBtn($("#runstate-subs"), subsSourceOf(target), subs, true);
   $("#c-model").classList.toggle("run", on && st !== "rate-limited");

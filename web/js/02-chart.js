@@ -31,5 +31,10 @@ function chartsIn(node) {
   for (const f of figs) if (!f.dataset.drawing) chartFill(f);
 }
 if (typeof document !== "undefined" && document.body && typeof MutationObserver !== "undefined") {
-  new MutationObserver(muts => { for (const m of muts) for (const n of m.addedNodes) chartsIn(n); }).observe(document.body, { childList: true, subtree: true });
+  new MutationObserver(muts => {
+    for (const m of muts) {
+      if (m.target && m.target.nodeType === 1 && m.target.closest("#composer, #hints")) continue;
+      for (const n of m.addedNodes) chartsIn(n);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
 }

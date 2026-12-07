@@ -149,7 +149,12 @@ function mailSentDraw() {
   else if (current === "chat" && isMailT(target)) loadChunk("mail-sent").then(() => mailSentPaint(), e => console.warn(e));
 }
 function renderAll(keepScroll) { renderAll0(keepScroll); mailSentDraw(); mbReplyPaint(); paintDecision(); paintTodo(); paintWorkers(); paintRunState(); edgeFade(timeline); edgeFade(term); }
-function edgeFade(t) { const b = t.parentElement; b.classList.toggle("fade-t", t.scrollTop > 4); b.classList.toggle("fade-b", t.scrollTop + t.clientHeight < t.scrollHeight - 4); }
+function edgeFade(t, top = t.scrollTop, ch = t.clientHeight, sh = t.scrollHeight) {
+  const b = t.parentElement;
+  const ft = top > 4, fb = top + ch < sh - 4;
+  if (b.classList.contains("fade-t") !== ft) b.classList.toggle("fade-t", ft);
+  if (b.classList.contains("fade-b") !== fb) b.classList.toggle("fade-b", fb);
+}
 // A long conversation draws its newest stretch only: what a row costs is mostly the layout of every row above it, and the owner reads the bottom or one
 // message. Older rows of the store join when the view reaches the top (loadOlderMsgs) or a jump asks for one (chatShow). "" draws everything.
 const CHAT_WINDOW = 50;
@@ -265,7 +270,37 @@ function onActivity(a) {
 
 /* ---------- switching the target ---------- */
 const DRAFT_KEY = t => `dotz-draft:${t}`;
-function saveDraft() { ts(target).draft = ta.value; try { if (ta.value) localStorage.setItem(DRAFT_KEY(target), ta.value); else localStorage.removeItem(DRAFT_KEY(target)); } catch {} }
+let draftTimer = 0, draftDirty = null;
+function flushDraft() {
+  if (draftTimer) { clearTimeout(draftTimer); draftTimer = 0; }
+  if (!draftDirty) return;
+  const { t, v } = draftDirty;
+  draftDirty = null;
+  try { if (v) localStorage.setItem(DRAFT_KEY(t), v); else localStorage.removeItem(DRAFT_KEY(t)); } catch {}
+}
+function clearDraftPending(t) {
+  if (draftDirty && draftDirty.t === t) {
+    if (draftTimer) { clearTimeout(draftTimer); draftTimer = 0; }
+    draftDirty = null;
+  }
+}
+function saveDraft() {
+  const t = target, v = ta.value;
+  ts(t).draft = v;
+  if (draftDirty && draftDirty.t !== t) flushDraft();
+  draftDirty = { t, v };
+  flushDraft();
+}
+function saveDraftSoon() {
+  const t = target, v = ta.value;
+  ts(t).draft = v;
+  if (draftDirty && draftDirty.t !== t) flushDraft();
+  draftDirty = { t, v };
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = setTimeout(flushDraft, 300);
+}
+addEventListener("pagehide", flushDraft);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushDraft(); });
 function setTarget(t, nav) {   // nav: go() follows and stacks the entry itself (an item pressed); without it the conversation changes in place
   if (!validTarget(t) || t === target) return;
   saveDraft();
