@@ -6,7 +6,6 @@
   .ds-bd.anch .ds-sheet.pr-sheet:has(.pr-line) { width: 280px; }
 }
 
-/* Composer & send control (Stitch v2): soft tonal pill inside the chat sheet + concentric send button */
 .sendrow:not(.ulw) { padding: var(--sp-15) var(--sp-2) var(--sp-15) var(--sp-3) !important; border: 1px solid var(--line) !important; border-radius: var(--r-card) !important; background: var(--layer) !important; }
 .sendrow:not(.ulw):focus-within { border-color: var(--line-2) !important; }
 .sendrow > .ib, .sendrow > .ib.pri { border-radius: var(--r-seg); }
@@ -16,7 +15,6 @@
 /* Subagent / background task summary cards inside chat stream */
 .cv-task { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--bg); }
 
-/* Inline code pills inside messages on the chat sheet: crisp contrast in both light and dark */
 :is(#v-chat, .pane-chat) .bm:not(.rep, .alert, .rc, .pmc) .md :not(pre) > code:not(.path) { background: var(--layer); box-shadow: inset 0 0 0 1px var(--line); }
 :root[data-theme="dark"] :is(#v-chat, .pane-chat) .bm:not(.rep, .alert, .rc, .pmc) .md :not(pre) > code:not(.path) { box-shadow: inset 0 0 0 1px var(--line-2); }
 @container tlcol (max-width: 559.98px) {
@@ -73,7 +71,6 @@
 .crv-act-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); }
 .crv-btn { width: 100%; min-width: 0; height: var(--btn-h); padding: 0 var(--sp-2); }
 
-/* Desktop Chat Workspace (>= 1100px): unified borderless card with room list + center stream + optional 360px right approval pane */
 @media (min-width: 1100px) {
   #chat-review-sheet { display: none !important; }
   #v-chat:not(.mon-ctx):not(.app-two):not(.mail-open), #split { --cv-w: var(--frame-list-w); }
