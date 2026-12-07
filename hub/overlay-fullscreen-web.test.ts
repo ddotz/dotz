@@ -125,6 +125,10 @@ describe("every overlay opens as the shared full-screen frame", () => {
 		await waitFor(phone, `document.querySelector(".ds-bd .ds-sheet .pr-row")`);
 		await settled(phone);
 		expect(await phone.evaluate(`!document.querySelector(".fs-bd, .fs-card")`)).toBe(true);
+		const bd = (await box(phone, ".ds-bd.pr-bd"))!;
+		const nav = (await box(phone, "#nav"))!;
+		expect(bd.t).toBe(0);
+		expect(bd.b).toBe(nav.t);
 		const sheet = (await box(phone, ".ds-sheet"))!;
 		expect(sheet.w).toBe(390);
 		expect(sheet.t).toBeGreaterThan(0);

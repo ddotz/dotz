@@ -10,8 +10,7 @@
 .ni .nub.pc { background: var(--accent); }
 .ni .nub.pc.p-need { background: var(--warn); }
 
-/* Mobile bottom sheet scrim starts below the 48px mobile top bar */
-.ds-bd.pr-bd:not(.anch) { top: calc(48px + env(safe-area-inset-top)); background: var(--scrim); }
+.ds-bd.pr-bd:not(.anch) { background: var(--scrim); }
 .ds-sheet.pr-sheet { box-shadow: none; animation: none; background: var(--card); border-top: 1px solid var(--line); border-radius: var(--r-sheet) var(--r-sheet) 0 0; padding: var(--sp-2) var(--sp-4) max(var(--sp-4), env(safe-area-inset-bottom)); gap: var(--sp-3); }
 @media (min-width: 700px) { .ds-bd.pr-bd:not(.anch) .ds-sheet.pr-sheet { max-width: 420px; border: 1px solid var(--line); border-radius: var(--r-sheet); padding-bottom: var(--sp-4); } }
 .pr-grab { flex: none; width: 36px; height: 4px; margin: 0 auto; border-radius: var(--r-pill); background: var(--line-2); }
