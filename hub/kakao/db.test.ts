@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	baseType,
 	bplistInts,
 	containerPath,
 	containerPreferencesPath,
@@ -14,7 +15,9 @@ import {
 	hashedDeviceUUID,
 	inlineParams,
 	hasWords,
+	isDeletedType,
 	isDraftCandidate,
+	lastLines,
 	maxLogId,
 	messages,
 	newInChats,
@@ -36,6 +39,7 @@ import {
 	watermarkSignatures,
 } from "./db.ts";
 import { addMessage, BASE_LOG, BASE_TIME, bplistOfInts, makeFixtureDb, OWNER, ROOM } from "./fixture.ts";
+import { bodyText, mediaOf, mediaTarget, replySource, replySourceLog } from "./media.ts";
 import type { RunOpts, Runner, RunResult } from "./types.ts";
 
 let dir: string;
@@ -492,5 +496,43 @@ describe("read counters (watermarks)", () => {
 		await rooms(oldSchemaDb as never);
 		await rooms(oldSchemaDb as never);
 		expect(schemaMissSqls.filter(s => s.includes("SELECT linkId FROM NTChatRoom"))).toHaveLength(1);
+	});
+
+	test("deleted messages (type | 0x4000) unmask baseType, keep text/media/reply, and lastLines skips hidden control rows", async () => {
+		expect(isDeletedType(16385)).toBe(true);
+		expect(isDeletedType(16386)).toBe(true);
+		expect(isDeletedType(1)).toBe(false);
+		expect(isDeletedType(32769)).toBe(false);
+		expect(baseType(16385)).toBe(1);
+		expect(baseType(16386)).toBe(2);
+		expect(baseType(16410)).toBe(26);
+		expect(baseType(16411)).toBe(27);
+		expect(baseType(32769)).toBe(32769);
+
+		expect(readText({ type: 16385, text: "원래 보낸 글" })).toBe("원래 보낸 글");
+		expect(readText({ type: 16385, text: "" })).toBe("(삭제된 메시지)");
+		expect(readText({ type: 16386, text: "사진" })).toBe("(사진·파일)");
+		expect(readText({ type: 16404, text: "ㅋㅋ" })).toBe("(이모티콘) ㅋㅋ");
+		expect(hasWords({ type: 16385, text: "원래 보낸 글" })).toBe(false);
+
+		const delPhoto = { logId: "1", chatId: "10", authorId: "2", sender: "A", text: "사진", type: 16386, sentAt: 1000, fromMe: false, attachment: JSON.stringify({ url: "https://talk.kakaocdn.net/a.jpg", thumbnailUrl: "https://talk.kakaocdn.net/t.jpg", w: 600, h: 400 }) };
+		expect(bodyText(delPhoto)).toBe("");
+		expect(mediaOf(delPhoto, 2000)).toEqual({ kind: "photo", w: 600, h: 400, count: 1, expired: false });
+		expect(mediaTarget(delPhoto, 0, "thumb", 2000)).toEqual({ ok: true, url: "https://talk.kakaocdn.net/t.jpg" });
+
+		const delReply = { logId: "2", chatId: "10", authorId: "2", sender: "A", text: "답장 원문", type: 16410, sentAt: 1000, fromMe: false, attachment: JSON.stringify({ src_logId: 999, src_userId: 3, src_message: "이전 말" }) };
+		expect(bodyText(delReply)).toBe("답장 원문");
+		expect(replySource(delReply)).toBe("3");
+		expect(replySourceLog(delReply)).toBe("999");
+		expect(mediaOf(delReply, 2000, new Map([["3", "민수"]]))).toEqual({ kind: "reply", quote: "이전 말", quoteSender: "민수", srcLogId: "999" });
+
+		const path = join(dir, "deleted-last.sqlite");
+		const w = makeFixtureDb(path);
+		addMessage(w, { logId: BASE_LOG + 200n, chatId: ROOM.direct, authorId: 2001, message: "삭제됐지만 남아있는 글", type: 16385, sentAt: BASE_TIME + 9000 });
+		addMessage(w, { logId: BASE_LOG + 201n, chatId: ROOM.direct, authorId: 2001, message: JSON.stringify({ feedType: 14, logId: 123, hidden: true }), type: 0, sentAt: BASE_TIME + 9001 });
+		w.close();
+		const db = sqliteDb(path);
+		expect((await lastLines(db, [String(ROOM.direct)])).get(String(ROOM.direct))).toBe("삭제됐지만 남아있는 글");
+		db.close();
 	});
 });

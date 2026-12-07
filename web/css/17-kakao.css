@@ -138,6 +138,8 @@
 .kk-meta { flex: none; display: flex; flex-direction: column; align-items: flex-start; padding-bottom: 1px; /* nudge: time stamp sits on the bubble's last text line */ }
 .kk-m.me .kk-meta { align-items: flex-end; }
 .kk-rd { color: var(--kk-rd); font: 700 11px/14px var(--font); white-space: nowrap; }
+.kk-del { color: var(--kk-time); font: 500 10px/13px var(--font); white-space: nowrap; }
+.kk-m.del .kk-bub { outline: 1px dashed color-mix(in srgb, var(--kk-time) 45%, transparent); outline-offset: -1px; }
 .kk-time { flex: none; color: var(--kk-time); font: 400 11px/14px var(--font); white-space: nowrap; }
 .kk-m.pend.sending .kk-bub { opacity: .7; }
 .kk-st { display: flex; align-items: center; gap: var(--sp-1); margin-top: var(--sp-05); color: var(--kk-time); font: 400 11px/16px var(--font); }

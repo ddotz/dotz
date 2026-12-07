@@ -535,6 +535,25 @@ describe("카카오톡 at desktop width (1280x800)", async () => {
 		const s = await q<{ hidden: boolean; join: string; unknown: boolean; json: boolean }>(v, `return { hidden: !!document.querySelector('[data-log="4040"]'), join: document.querySelector('[data-log="4041"]')?.textContent ?? "", unknown: !!document.querySelector('[data-log="4042"]'), json: document.querySelector("#kk-tl").textContent.includes('{"feedType') }`);
 		expect(s).toEqual({ hidden: false, join: "마바님이 들어왔어요", unknown: false, json: false });
 	});
+	test("deleted KakaoTalk messages stay visible with a subtle 삭제됨 label; a live feedType 14 marks an existing bubble deleted without hiding it", async () => {
+		msgs.push({ ...mk("4050", "가나", "삭제된 원래 내용", at(22, 4, 0), 16385), deleted: true });
+		msgs.push({ ...mk("4051", "가나", "", at(22, 4, 1), 16385), deleted: true });
+		msgs.push(mk("4052", "가나", "방금 지울 메시지", at(22, 4, 2), 1));
+		emit({ kind: "kakao", chatId: "100", logId: "4052" });
+		await waitFor(v, `document.querySelector('[data-log="4052"]')`);
+		msgs.push(mk("4053", "가나", JSON.stringify({ feedType: 14, logId: 4052, hidden: true }), at(22, 4, 3), 0));
+		emit({ kind: "kakao", chatId: "100", logId: "4053" });
+		await waitFor(v, `document.querySelector('[data-log="4052"].del')`);
+		const d = await q<{ body50: string; tag50: string; body51: string; body52: string; tag52: string; feed53: boolean }>(v, `return {
+			body50: document.querySelector('[data-log="4050"] .kk-bub')?.textContent ?? "",
+			tag50: document.querySelector('[data-log="4050"] .kk-del')?.textContent ?? "",
+			body51: document.querySelector('[data-log="4051"] .kk-bub')?.textContent ?? "",
+			body52: document.querySelector('[data-log="4052"] .kk-bub')?.textContent ?? "",
+			tag52: document.querySelector('[data-log="4052"] .kk-del')?.textContent ?? "",
+			feed53: !!document.querySelector('[data-log="4053"]'),
+		}`);
+		expect(d).toEqual({ body50: "삭제된 원래 내용", tag50: "삭제됨", body51: "삭제된 메시지예요", body52: "방금 지울 메시지", tag52: "삭제됨", feed53: false });
+	});
 });
 
 describe("카카오톡 on a phone (390x844)", async () => {

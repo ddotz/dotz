@@ -4,7 +4,7 @@
 // stored in the database, https only, host *.kakaocdn.net only, no cookies or auth headers, no redirects off that host, 25 MB, 20 s.
 import { existsSync, statSync } from "node:fs";
 import { basename } from "node:path";
-import { EMOTICON_TYPES, looksLikeRecord, TEXT_TYPE } from "./db.ts";
+import { baseType, EMOTICON_TYPES, looksLikeRecord, TEXT_TYPE } from "./db.ts";
 import type { Msg } from "./types.ts";
 
 export type Media =
@@ -27,12 +27,13 @@ const PHOTO = 2, VIDEO = 3, VOICE = [4, 5], FILE = 18, ALBUM = 27, EMOTICON = EM
 // Types whose message column is an attachment record, not text for people.
 const NO_TEXT = new Set([PHOTO, VIDEO, ...VOICE, FILE, ALBUM, ...EMOTICON, LOCATION]);
 // The body of a message: type 1, a reply's own text, a feed line (0) and unknown types show their text; media types never do.
-export const showsText = (type: number) => !NO_TEXT.has(type);
+export const showsText = (type: number) => !NO_TEXT.has(baseType(type));
 
 // What the web may show as a message body ("" = the web draws its type's label instead).
 export function bodyText(m: Pick<Msg, "type" | "text">): string {
-	if (!showsText(m.type)) return "";
-	if (m.type === TEXT_TYPE || m.type === REPLY || m.type === 0) return m.text;
+	const t = baseType(m.type);
+	if (!showsText(t)) return "";
+	if (t === TEXT_TYPE || t === REPLY || t === 0) return m.text;
 	return looksLikeRecord(m.text) ? "" : m.text;
 }
 
@@ -72,7 +73,7 @@ const localFile = (path?: string) => {
 
 // `names` maps an author id to a display name (the senders of the same page of messages) for a reply's quoted sender.
 export function mediaOf(m: Msg, now: number, names: Map<string, string> = new Map()): Media | undefined {
-	const a = parse(m.attachment), expired = expiredAt(a, now), type = m.type;
+	const a = parse(m.attachment), expired = expiredAt(a, now), type = baseType(m.type);
 	if (type === PHOTO) return { kind: "photo", ...dims(a.thumbnailWidth ?? a.w, a.thumbnailHeight ?? a.h), count: 1, expired };
 	if (type === ALBUM) {
 		const count = Math.max(list(a.imageUrls).length, list(a.thumbnailUrls).length);
@@ -106,7 +107,7 @@ export function mediaOf(m: Msg, now: number, names: Map<string, string> = new Ma
 
 // The author of the message a reply answers (type 26 src_userId), for the name above the quote.
 export const replySource = (m: Pick<Msg, "type" | "attachment">): string | undefined => {
-	if (m.type !== REPLY) return undefined;
+	if (baseType(m.type) !== REPLY) return undefined;
 	const id = parseIds(m.attachment).src_userId;
 	return id === undefined || id === null || id === "" ? undefined : String(id);
 };
@@ -120,7 +121,7 @@ const srcLogOf = (v: unknown): string | undefined => {
 // The logId of the message a reply answers (type 26 src_logId), so the web can scroll to it. The attachment JSON puts it at the top level
 // or inside a src/reply/origin/parent container (kakarot's reader.rs accepts the same shapes).
 export const replySourceLog = (m: Pick<Msg, "type" | "attachment">): string | undefined => {
-	if (m.type !== REPLY) return undefined;
+	if (baseType(m.type) !== REPLY) return undefined;
 	const a = parseIds(m.attachment);
 	for (const key of ["reply", "src", "origin", "parent"]) {
 		const inner = a[key];
@@ -142,15 +143,15 @@ const emoticonPath = (a: Att): string | undefined => {
 export type Target = { ok: true; url: string } | { ok: false; status: 404 | 410; error: string };
 // Which stored URL a media request means. `i` is the album index; `v` thumb | full.
 export function mediaTarget(m: Msg, i: number, v: "thumb" | "full", now: number): Target {
-	const a = parse(m.attachment), pick = (...c: unknown[]) => c.map(text).find(Boolean);
+	const a = parse(m.attachment), pick = (...c: unknown[]) => c.map(text).find(Boolean), type = baseType(m.type);
 	let url: string | undefined;
-	if (m.type === PHOTO) url = v === "thumb" ? pick(a.thumbnailUrl, a.url) : pick(a.url, a.thumbnailUrl);
-	else if (m.type === ALBUM) {
+	if (type === PHOTO) url = v === "thumb" ? pick(a.thumbnailUrl, a.url) : pick(a.url, a.thumbnailUrl);
+	else if (type === ALBUM) {
 		const full = list(a.imageUrls), thumbs = list(a.thumbnailUrls);
 		url = v === "thumb" ? pick(thumbs[i], full[i]) : pick(full[i], thumbs[i]);
-	} else if (m.type === VIDEO) url = v === "thumb" ? pick(a.thumbnailUrl, a.tUrl) : pick(a.url, a.urlh);
-	else if (VOICE.includes(m.type)) url = pick(a.url);
-	else if (EMOTICON.includes(m.type)) {
+	} else if (type === VIDEO) url = v === "thumb" ? pick(a.thumbnailUrl, a.tUrl) : pick(a.url, a.urlh);
+	else if (VOICE.includes(type)) url = pick(a.url);
+	else if (EMOTICON.includes(type)) {
 		const p = emoticonPath(a);
 		url = p ? `${EMOTICON_CDN}${p}` : undefined;
 	}
@@ -239,7 +240,7 @@ export const attachmentHeader = (name: string) =>
 // The file route: the file the owner downloaded in KakaoTalk, only when it still exists on this computer.
 export function serveLocalFile(m: Msg): Response {
 	const a = parse(m.attachment);
-	if (m.type !== FILE || !localFile(m.localFilePath)) return fail(404, NO_LOCAL);
+	if (baseType(m.type) !== FILE || !localFile(m.localFilePath)) return fail(404, NO_LOCAL);
 	const name = text(a.name) || basename(m.localFilePath!);
 	return new Response(Bun.file(m.localFilePath!), { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": attachmentHeader(name), "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
 }

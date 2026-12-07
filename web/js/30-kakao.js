@@ -30,17 +30,24 @@ const kkGt = (a, b) => kkBig(a) > kkBig(b);
 // What a message that is not plain text says (KakaoTalk's type codes). A reply (26) carries its own text.
 const KK_TYPE = { 2: TX("apps.kk.type.photo"), 27: TX("apps.kk.type.photo"), 3: TX("apps.kk.type.video"), 4: TX("apps.kk.type.voice"), 5: TX("apps.kk.type.voice"), 12: TX("apps.kk.type.sticker"), 20: TX("apps.kk.type.sticker"), 25: TX("apps.kk.type.sticker"), 18: TX("apps.kk.type.file"), 16: TX("apps.kk.type.location") };
 const KK_OTHER = TX("apps.kk.type.other");
+// KakaoTalk marks deleted messages with bit 14 (16384) on NTChatMessage.type while keeping the original body/attachment in the DB.
+const KK_DEL_FLAG = 16384;
+const kkDeleted = m => Boolean(m && (m.deleted || ((Number(m.type) & KK_DEL_FLAG) !== 0 && Number(m.type) < 32768)));
+const kkBaseType = t => { const n = Number(t); return (n & KK_DEL_FLAG) !== 0 && n < 32768 ? n & ~KK_DEL_FLAG : n; };
+const kkHiddenSys = m => kkSys(m) && !kkSysText(m.text);
 // A JSON record in the message column (an attachment of a type this build does not draw) is not words: never show it.
-const kkRecord = s => {
-  if (!/^\s*[\[{]/.test(String(s))) return false;
-  try { const v = JSON.parse(String(s)); return !!v && typeof v === "object"; } catch { return false; }
+const kkParseRec = s => {
+  if (!/^\s*[\[{]/.test(String(s))) return null;
+  try { const v = JSON.parse(String(s).replace(/("logId"\s*:\s*)(-?\d+)/, '$1"$2"')); return v && typeof v === "object" ? v : null; } catch { return null; }
 };
+const kkRecord = s => !!kkParseRec(s);
 // The text of a message (the server sends it for text, replies, feed lines and unknown types); else the placeholder of its type.
 function kkBody(m) {
-  const type = Number(m.type), text = String(m.text ?? "");
+  const type = kkBaseType(m.type), text = String(m.text ?? ""), del = kkDeleted(m);
   const words = type === 0 ? kkSysText(text) : type === 1 || type === 26 || !kkRecord(text) ? text : "";
   if (words) return { text: words, ph: false };
-  return { text: KK_TYPE[type] || KK_OTHER, ph: true };
+  if (KK_TYPE[type]) return { text: KK_TYPE[type], ph: true };
+  return { text: del ? TX("apps.kk.deleted_msg") : KK_OTHER, ph: true };
 }
 // The one line a room row shows under its name (the same rule as the hub's room list).
 const kkHint = m => { const chars = [...kkBody(m).text.replace(/\s+/g, " ").trim()]; return chars.length > 32 ? `${chars.slice(0, 31).join("").trimEnd()}…` : chars.join(""); };
@@ -48,12 +55,9 @@ const kkHint = m => { const chars = [...kkBody(m).text.replace(/\s+/g, " ").trim
 // in or left; hidden internal control records ({"hidden":true}, e.g. feedType 25 message edits, feedType 14 deletes, feedType 21 syncs)
 // and any unknown record are not drawn, matching KakaoTalk itself.
 function kkSysText(text) {
-  const s = String(text ?? "").trim();
-  if (!kkRecord(s)) return s;
-  let v;
-  try { v = JSON.parse(s); } catch { return ""; }
-  if (!v || typeof v !== "object" || v.feedType === undefined) return "";
-  if (v.hidden) return "";
+  const s = String(text ?? "").trim(), v = kkParseRec(s);
+  if (!v) return s;
+  if (v.feedType === undefined || v.hidden) return "";
   const names = (Array.isArray(v.members) ? v.members : []).map(x => x && (x.nickName || x.nickname)).filter(Boolean).join(", ");
   if (!names) return "";
   const ft = Number(v.feedType);
@@ -725,15 +729,15 @@ function kkNoReply(r) {
 const kkMarkNode = () => el("div", { class: "kk-new", role: "separator", "aria-label": TX("apps.kk.unread_from") }, el("span", { text: TX("apps.kk.read_upto") }));
 function kkMsgNode(m, first, last) {
   if (kkSys(m)) { const line = kkSysText(m.text); return line ? el("div", { class: "kk-sys", role: "note", "data-log": m.logId, text: line }) : null; }
-  const group = m.group ?? !!(KK.room && KK.room.group), { text, ph } = kkBody(m);
+  const group = m.group ?? !!(KK.room && KK.room.group), { text, ph } = kkBody(m), del = kkDeleted(m);
   // Plain words with an address: the address is a link and each one gets a preview card under the bubble.
   const urls = !m.media && !ph ? kkUrls(text) : [];
   const bub = (m.media && kkMediaNode(m, m.media)) || el("div", { class: `kk-bub${ph ? " ph" : ""}${urls.length ? " kk-lb" : ""}` }, urls.length ? kkLinkText(text) : text);
   const previews = urls.length ? el("div", { class: "kk-lps" }, ...urls.map(kkLpCard)) : null;
-  // On the time side of the bubble: KakaoTalk's yellow number (members who have not read it yet) above the time; nothing when 0.
-  const n = m.unread | 0, meta = n > 0 || last ? el("span", { class: "kk-meta" }, n > 0 ? el("span", { class: "kk-rd", "aria-label": TX("apps.kk.unread_people", { n }), text: String(n) }) : null, last ? el("span", { class: "kk-time", text: kkTime(m.sentAt) }) : null) : null;
-  if (m.fromMe) return el("div", { class: `kk-m me${first ? " first" : ""}`, "data-log": m.logId }, el("div", { class: "kk-line" }, meta, bub), previews);
-  return el("div", { class: `kk-m in${first ? " first" : ""}`, "data-log": m.logId, "data-author": m.authorId || null },
+  // On the time side of the bubble: deleted tag (when deleted in KakaoTalk), KakaoTalk's yellow unread number, and the time.
+  const n = m.unread | 0, meta = del || n > 0 || last ? el("span", { class: "kk-meta" }, del ? el("span", { class: "kk-del", text: TX("apps.kk.deleted") }) : null, n > 0 ? el("span", { class: "kk-rd", "aria-label": TX("apps.kk.unread_people", { n }), text: String(n) }) : null, last ? el("span", { class: "kk-time", text: kkTime(m.sentAt) }) : null) : null;
+  if (m.fromMe) return el("div", { class: `kk-m me${first ? " first" : ""}${del ? " del" : ""}`, "data-log": m.logId }, el("div", { class: "kk-line" }, meta, bub), previews);
+  return el("div", { class: `kk-m in${first ? " first" : ""}${del ? " del" : ""}`, "data-log": m.logId, "data-author": m.authorId || null },
     group ? (first ? kkAvatar(m.sender) : el("span", { class: "kk-av sp", "aria-hidden": "true" })) : null,
     el("div", { class: "kk-mb" }, first ? el("div", { class: "kk-name", text: m.sender || TX("apps.kk.unknown") }) : null, el("div", { class: "kk-line" }, bub, meta), previews));
 }
@@ -761,12 +765,19 @@ function kkTimeline() {
   if (KK.more) out.push(el("div", { class: "kk-top", id: "kk-top" }, el("button", { class: "btn text kk-more", type: "button", text: TX("apps.kk.older"), onclick: () => kkOlder() })));
   let prev = null;
   msgs.forEach((m, i) => {
-    const newDay = !prev || kkDay(prev.sentAt) !== kkDay(m.sentAt), mark = !!KK.div && m.logId === KK.div, next = msgs[i + 1], gapBefore = !!prev && KK.gaps.has(prev.logId);
+    const next = msgs[i + 1];
+    if (kkHiddenSys(m)) {
+      if (next && KK.gaps.has(m.logId)) out.push(kkGapNode(m.logId));
+      return;
+    }
+    let nextVis = null;
+    for (let j = i + 1; j < msgs.length; j++) if (!kkHiddenSys(msgs[j])) { nextVis = msgs[j]; break; }
+    const newDay = !prev || kkDay(prev.sentAt) !== kkDay(m.sentAt), mark = !!KK.div && m.logId === KK.div, gapBefore = !!prev && KK.gaps.has(prev.logId);
     if (newDay) out.push(kkDateNode(m.sentAt));
     if (mark) out.push(kkMarkNode());
     // Name and avatar once per run of one sender (like KakaoTalk); the time once per same-minute run.
     const cont = !!prev && !newDay && !mark && !gapBefore && !kkSys(prev) && kkWho(prev) === kkWho(m);
-    const nextCont = !!next && !KK.gaps.has(m.logId) && kkDay(next.sentAt) === kkDay(m.sentAt) && !(KK.div && next.logId === KK.div) && kkSame(m, next);
+    const nextCont = !!nextVis && !KK.gaps.has(m.logId) && kkDay(nextVis.sentAt) === kkDay(m.sentAt) && !(KK.div && nextVis.logId === KK.div) && kkSame(m, nextVis);
     const node = kkMsgNode(m, !cont, !nextCont);
     // A row with nothing visible in it (an empty body, a record this build does not draw) leaves no blank space.
     if (node && (node.textContent.trim() || node.querySelector("img, audio, video, button, a"))) out.push(node);
@@ -909,15 +920,23 @@ function kkApply(d) {
   }
   if (Array.isArray(d.sends)) KK.sends = d.sends;
   if (d.room) KK.room = d.room;
-  if (fresh.length) KK.msgs = [...KK.msgs, ...fresh].sort((a, b) => (kkGt(a.logId, b.logId) ? 1 : kkGt(b.logId, a.logId) ? -1 : 0));
-  const stick = KK.stick || fresh.some(m => m.fromMe);
-  if (fresh.some(m => !m.fromMe) && !stick) { KK.pill = true; kkPill.hidden = false; }
+  if (fresh.length) {
+    // A live delete feed (feedType 14) marks the target message already on screen as deleted while keeping its content visible.
+    for (const m of fresh) {
+      const v = kkSys(m) ? kkParseRec(m.text) : null;
+      if (v && Number(v.feedType) === 14 && v.logId) { const hit = KK.msgs.find(x => x.logId === String(v.logId)); if (hit) hit.deleted = true; }
+    }
+    KK.msgs = [...KK.msgs, ...fresh].sort((a, b) => (kkGt(a.logId, b.logId) ? 1 : kkGt(b.logId, a.logId) ? -1 : 0));
+  }
+  const visFresh = fresh.filter(m => !kkHiddenSys(m));
+  const stick = KK.stick || visFresh.some(m => m.fromMe);
+  if (visFresh.some(m => !m.fromMe) && !stick) { KK.pill = true; kkPill.hidden = false; }
   if (stick) KK.pin = "bottom";
   // The open room's own row follows the same rows just appended (one source of truth per room).
-  const row = kkRoom(KK.open), last = KK.msgs[KK.msgs.length - 1];
-  if (fresh.length && row && last) {
+  const row = kkRoom(KK.open), last = [...KK.msgs].reverse().find(m => !kkHiddenSys(m));
+  if (visFresh.length && row && last) {
     row.hint = kkHint(last); row.lastAt = last.sentAt;
-    row.unread = stick ? 0 : (row.unread | 0) + fresh.filter(m => !m.fromMe).length;
+    row.unread = stick ? 0 : (row.unread | 0) + visFresh.filter(m => !m.fromMe).length;
     kkPaintRooms();
   }
   kkPaintTl(stick);

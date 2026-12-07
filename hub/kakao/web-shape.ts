@@ -4,7 +4,7 @@ import { kakaoUnreplied } from "../unreplied.ts";
 import { mapLimit } from "../map-limit.ts";
 import { owedMessage } from "./address.ts";
 import { messageId } from "./contract.ts";
-import { type KakaoDb, messageById, messages, ownerNames, readText, roomKinds, sentAtMs, unreadCount, watermarks } from "./db.ts";
+import { isDeletedType, type KakaoDb, messageById, messages, ownerNames, readText, roomKinds, sentAtMs, unreadCount, watermarks } from "./db.ts";
 import { draftParts } from "./draft.ts";
 import { bodyText, mediaOf } from "./media.ts";
 import type { Draft } from "./send.ts";
@@ -53,7 +53,8 @@ export function chatView(a: { chatId: string; name: string; room: Room; isWatche
 		// The body of a photo or file message is an attachment record, not text: it goes out as a safe `media` object (no URL, no local path).
 		messages: list.map(m => {
 			const media = mediaOf(m, now(), names);
-			return { id: messageId(m), collector, logId: m.logId, authorId: m.authorId, sender: m.sender, text: bodyText(m), type: m.type, sentAt: sentAtMs(m.sentAt), fromMe: m.fromMe, unread: unreadCount(marks, m.logId, m.authorId, ownerId), ...(media ? { media } : {}) };
+			const deleted = isDeletedType(m.type);
+			return { id: messageId(m), collector, logId: m.logId, authorId: m.authorId, sender: m.sender, text: bodyText(m), type: m.type, sentAt: sentAtMs(m.sentAt), fromMe: m.fromMe, unread: unreadCount(marks, m.logId, m.authorId, ownerId), ...(deleted ? { deleted: true } : {}), ...(media ? { media } : {}) };
 		}),
 		read,
 		kakaoUnread: room.unread,

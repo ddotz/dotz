@@ -3,7 +3,7 @@
 import { banHit, banLabel, parseBan, WORDING_RULES, wordingRule } from "../ban.ts";
 import { cleanChoices, cleanQuestion } from "../choices.ts";
 import { buildFrame, CHANNELS, clip, type FrameBlock, fitCorrections, type LessonScope, scopeOf } from "../reply-draft.ts";
-import { hasWords, isEmoticon, readText, REPLY_TYPE, TEXT_TYPE } from "./db.ts";
+import { baseType, hasWords, isDeletedType, isEmoticon, readText, REPLY_TYPE, TEXT_TYPE } from "./db.ts";
 import type { Msg } from "./types.ts";
 
 export const MAX_LINES = 30;
@@ -80,16 +80,17 @@ const attachmentHint = (m: Pick<Msg, "type" | "text" | "attachment">): string | 
 		const a = JSON.parse(m.attachment) as Record<string, unknown>;
 		if (!a || typeof a !== "object") return undefined;
 		const str = (v: unknown) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
-		if (m.type === REPLY_TYPE) {
+		const t = baseType(m.type);
+		if (t === REPLY_TYPE) {
 			const quote = str(a.src_message);
 			return quote ? `[답장: "${clip(quote, 60)}"]` : undefined;
 		}
-		if (isEmoticon(m.type)) {
+		if (isEmoticon(t)) {
 			const alt = str(a.alt).replace(/^\(이모티콘\)\s*/, "").trim();
 			return alt ? `(이모티콘: ${clip(alt, 40)})` : undefined;
 		}
 		const title = str(a.title) || str(a.t) || str(a.name) || str((a.C as Record<string, unknown> | undefined)?.THL);
-		if (title) return m.type === 18 ? `(파일: ${clip(title, 60)})` : `(링크·카드: ${clip(title, 60)})`;
+		if (title) return t === 18 ? `(파일: ${clip(title, 60)})` : `(링크·카드: ${clip(title, 60)})`;
 		const url = str(a.url) || str(a.u);
 		if (url && /^https?:\/\//i.test(url)) return `(링크: ${clip(url, 60)})`;
 	} catch {}
@@ -97,13 +98,19 @@ const attachmentHint = (m: Pick<Msg, "type" | "text" | "attachment">): string | 
 };
 
 const richText = (m: Msg): string => {
+	const t = baseType(m.type);
 	const base = readText(m);
 	const hint = attachmentHint(m);
-	if (!hint) return base;
-	if (m.type === REPLY_TYPE) return `${hint} ${base}`;
-	if (isEmoticon(m.type)) return m.text.trim() ? `${hint} ${m.text.trim()}` : hint;
-	if (base === "(지원하지 않는 메시지)" || base === "(사진·파일)") return hint;
-	return `${base} ${hint}`;
+	const body = !hint
+		? base
+		: t === REPLY_TYPE
+			? `${hint} ${base}`
+			: isEmoticon(t)
+				? (m.text.trim() ? `${hint} ${m.text.trim()}` : hint)
+				: base === "(지원하지 않는 메시지)" || base === "(사진·파일)"
+					? hint
+					: `${base} ${hint}`;
+	return isDeletedType(m.type) && body !== "(삭제된 메시지)" ? `(삭제됨) ${body}` : body;
 };
 
 const isHiddenFeed = (m: Pick<Msg, "type" | "text">): boolean => {

@@ -305,6 +305,11 @@ const kindOf = (type: number, linkId: number): Room["kind"] => (linkId > 0 ? "op
 
 // Text messages are type 1 (kakaocli Models/Message.swift).
 export const TEXT_TYPE = 1;
+// KakaoTalk marks a deleted message by setting bit 14 (0x4000 = 16384) on NTChatMessage.type while keeping the original
+// message/attachment row in the local database (e.g. 16385 = deleted text, 16386 = deleted photo, 16410 = deleted reply, 16411 = deleted album).
+export const DELETED_FLAG = 0x4000;
+export const isDeletedType = (type: number): boolean => (type & DELETED_FLAG) !== 0 && type < 0x8000;
+export const baseType = (type: number): number => (isDeletedType(type) ? type & ~DELETED_FLAG : type);
 
 // Emoticon (sticker) messages: types 12, 20 and 25 in the local database. The sticker is in the attachment JSON; the text the sender wrote
 // with it, if any, is in the message column (empty when the sticker went out alone).
@@ -327,16 +332,21 @@ export const looksLikeRecord = (text: string): boolean => {
 
 const PICTURE_TYPES = new Set([2, 27, 3, ...EMOTICON_TYPES, 4, 5, 18, 16]);
 // What a reader (draft prompt, cli read, a room list line) sees for a message: its text, "(이모티콘) <text>" for an emoticon with text,
-// else a placeholder; an unknown type whose body is a record says so instead of printing the record.
+// else a placeholder; deleted rows (type | 0x4000) keep showing their original text/media kind, or "(삭제된 메시지)" if the body is empty.
 export const readText = (m: { type: number; text: string }): string => {
-	if (m.type === TEXT_TYPE || (m.type === REPLY_TYPE && m.text.trim())) return m.text;
-	if (isEmoticon(m.type)) {
+	const t0 = baseType(m.type);
+	if (t0 === TEXT_TYPE || (t0 === REPLY_TYPE && m.text.trim())) {
+		if (m.text.trim()) return m.text;
+		return isDeletedType(m.type) ? "(삭제된 메시지)" : m.text;
+	}
+	if (isEmoticon(t0)) {
 		const t = m.text.trim();
 		return t ? `(이모티콘) ${t}` : "(이모티콘)";
 	}
-	if (PICTURE_TYPES.has(m.type)) return "(사진·파일)";
+	if (PICTURE_TYPES.has(t0)) return "(사진·파일)";
 	const t = m.text.trim();
-	return t && !looksLikeRecord(t) ? t : "(지원하지 않는 메시지)";
+	if (t && !looksLikeRecord(t)) return t;
+	return isDeletedType(m.type) ? "(삭제된 메시지)" : "(지원하지 않는 메시지)";
 };
 
 // Other tooling stores sentAt in seconds (kakaocli kakaoDate); a millisecond value is accepted too.
@@ -444,7 +454,7 @@ export async function lastLines(db: KakaoDb, chatIds: string[]): Promise<Map<str
 	if (!chatIds.length) return new Map();
 	const rows = await db.query(
 		`SELECT CAST(m.chatId AS TEXT) AS chatId, m.message AS text, m.type AS type FROM NTChatMessage m
-		WHERE m.logId IN (SELECT MAX(logId) FROM NTChatMessage WHERE chatId IN (${chatIds.map(() => "?").join(",")}) GROUP BY chatId)`,
+		WHERE m.logId IN (SELECT MAX(logId) FROM NTChatMessage WHERE chatId IN (${chatIds.map(() => "?").join(",")}) AND NOT (type = 0 AND message LIKE '%"hidden":true%') GROUP BY chatId)`,
 		chatIds,
 	);
 	return new Map(rows.map(r => [str(r.chatId), readText({ type: num(r.type), text: str(r.text) }).replace(/\s+/g, " ").trim()]));

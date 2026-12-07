@@ -405,12 +405,13 @@ describe("attachment hints and manual vs auto prompt", () => {
 		expect(ownTurns(list)).toEqual(["하락장이니 비행기 대신에 / 드론으로 가시죠", "ㅋㅋㅋㅋㅋ"]);
 	});
 
-	test("chatLines filters out KakaoTalk internal hidden feed control rows (e.g. message edits/deletes)", () => {
+	test("chatLines filters out KakaoTalk internal hidden feed control rows and keeps deleted message text tagged", () => {
 		const list = [
 			m(false, "원래 글"),
+			m(false, "지운 글", 16385),
 			m(false, JSON.stringify({ feedType: 25, logId: 123, hidden: true, targetRevision: 1 }), 0),
 			m(false, JSON.stringify({ feedType: 14, logId: 124, hidden: true }), 0),
 		];
-		expect(chatLines(list)).toEqual(["Alex: 원래 글"]);
+		expect(chatLines(list)).toEqual(["Alex: 원래 글", "Alex: (삭제됨) 지운 글"]);
 	});
 });
