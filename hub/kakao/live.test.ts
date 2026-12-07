@@ -332,4 +332,46 @@ describe("live watcher", () => {
 		const drafts = JSON.parse(await Bun.file(t.paths.drafts).text()) as Array<{ code: string; status: string; closedHow?: string }>;
 		expect(drafts[0]).toMatchObject({ code: "KEXT1", status: "answered", closedHow: "external" });
 	});
+
+	test("autoDraft keeps statTick active with subscribers=0, debounces incoming messages, fires onTrigger after settleMs, and cancels on owner reply", async () => {
+		const triggered: string[] = [];
+		const nowMs = (BASE_TIME + 200) * 1000;
+		const t = setup({ watch_chats: [DIRECT], auto_draft_chats: [DIRECT] }, true, {
+			now: () => nowMs,
+			autoDraft: { rooms: () => [DIRECT], settleMs: () => 8000, onTrigger: chatId => void triggered.push(chatId) },
+		});
+		await t.live.sync();
+		t.sub.n = 0;
+
+		// Incoming message arrives with 0 subscribers -> statTick still runs and arms settle timer (8000ms).
+		t.add(9, ROOM.direct, 2001);
+		t.st.sig = "msg-1";
+		await t.fireStat();
+		expect(t.st.calls).toBe(1);
+		expect([...t.timers.values()].map(x => x.ms)).toEqual([8000]);
+		expect(triggered).toEqual([]);
+
+		// Burst follow-up resets the settle timer instead of double-firing.
+		t.add(10, ROOM.direct, 2001);
+		t.st.sig = "msg-2";
+		await t.fireStat();
+		expect([...t.timers.values()].map(x => x.ms)).toEqual([8000]);
+
+		// Settle timer expires -> triggers auto-draft once.
+		await t.fire();
+		expect(triggered).toEqual([DIRECT]);
+
+		// Another incoming message arms settle timer, then owner replies before settle expires -> timer cancelled.
+		t.add(11, ROOM.direct, 2001);
+		t.st.sig = "msg-3";
+		await t.fireStat();
+		expect(t.timers.size).toBe(1);
+		t.add(12, ROOM.direct, OWNER);
+		t.st.sig = "own-reply";
+		await t.fireStat();
+		expect(t.timers.size).toBe(0);
+		await t.fire();
+		expect(triggered).toEqual([DIRECT]);
+		t.live.stop();
+	});
 });

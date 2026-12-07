@@ -5,8 +5,9 @@ import { dirname, join } from "node:path";
 import { replyCall } from "../features/reply-drafts/lib/flow.ts";
 import { loadSettings, setApp } from "../features/reply-drafts/lib/settings.ts";
 import { fieldsOf, readSettings, setReplyModelChoices, SettingsError, writeSettings } from "./app-settings.ts";
-import { callReplyModel, DRAFT_TIMEOUT_MS, instanceOf, pickReplyModel, REPLY_DEFAULT, replyModel, type ReplyCall } from "./reply-model.ts";
+import { callReplyModel, DRAFT_TIMEOUT_MS, instanceOf, KAKAO_AGY_REPLY_DEFAULT, pickReplyModel, REPLY_DEFAULT, replyModel, type ReplyCall } from "./reply-model.ts";
 import { replyDefaultView, replyModelChoices, replyModelLabel, setReplyDefault } from "./reply-model-choices.ts";
+import { cfg } from "./config.ts";
 import { appEntries } from "./integrations.ts";
 import { modelArgv } from "./outlang.ts";
 
@@ -190,6 +191,21 @@ describe("the draft paths call the model they resolved", () => {
 		writeSettings(dir, "mail", { reply_model: `${SONNET}:medium` });
 		await callReplyModel("mail", "mail:acme-67010497", "s", "u", call, { dataDir: dir });
 		expect(seen.map(s => s.model)).toEqual([`${SONNET}:medium`]);
+	});
+	test("on agy runtime, kakao defaults to the fast hydrogen-high reply model while mail keeps neon-medium and explicit picks win", () => {
+		const was = { runtime: cfg.runtime, orchestrator: cfg.orchestrator };
+		try {
+			cfg.runtime = "agy";
+			cfg.orchestrator = undefined;
+			expect(pickReplyModel({ enabled: true, apps: {} }, "kakao")).toBe(KAKAO_AGY_REPLY_DEFAULT);
+			expect(pickReplyModel({ enabled: true, apps: {} }, "kakao:123")).toBe(KAKAO_AGY_REPLY_DEFAULT);
+			expect(pickReplyModel({ enabled: true, apps: {} }, "mail")).toBe("agy/gemini-4-neon:medium");
+			expect(pickReplyModel({ enabled: true, apps: {}, model: "agy/gemini-4-neon:high" }, "kakao")).toBe("agy/gemini-4-neon:high");
+			expect(pickReplyModel({ enabled: true, apps: {}, models: { kakao: "agy/gemini-4-hydrogen:medium" } }, "kakao")).toBe("agy/gemini-4-hydrogen:medium");
+		} finally {
+			cfg.runtime = was.runtime;
+			cfg.orchestrator = was.orchestrator;
+		}
 	});
 });
 

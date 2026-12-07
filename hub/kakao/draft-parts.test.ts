@@ -14,7 +14,7 @@ describe("the draft call", () => {
 	test("the output contract has a parts list, and the context reaches back further than the last four lines", () => {
 		const { system } = buildDraftPrompt({ lines: ["가나: 내일 몇 시?", "가나: 장소는 어디로 해?"] });
 		expect(system).toContain('"parts"');
-		const recent: Msg[] = Array.from({ length: 20 }, (_, i) => ({ logId: String(i + 1), chatId: "1", authorId: i % 2 ? "me" : "u", sender: i % 2 ? "나" : "가나", text: `line ${i}`, type: 1, sentAt: i, fromMe: i % 2 === 1 }));
+		const recent: Msg[] = Array.from({ length: MAX_CONTEXT_LINES + 8 }, (_, i) => ({ logId: String(i + 1), chatId: "1", authorId: i % 2 ? "me" : "u", sender: i % 2 ? "나" : "가나", text: `line ${i}`, type: 1, sentAt: i, fromMe: i % 2 === 1 }));
 		expect(contextLines(recent, recent.slice(-2)).length).toBe(MAX_CONTEXT_LINES);
 	});
 

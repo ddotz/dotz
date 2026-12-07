@@ -325,7 +325,7 @@ describe("autoDraft", () => {
 		expect(on).toEqual({ status: 200, json: { ok: true, watched: [DIRECT], autoDraft: [DIRECT] } });
 		expect(t.config$().auto_draft_chats).toEqual([DIRECT]);
 		expect(t.events).toEqual([{ kind: "kakao_rooms" }]);
-		expect(t.state.changes).toBe(0);
+		expect(t.state.changes).toBe(1);
 		const rows = (await t.call("GET", "/api/kakao/rooms")).json.rooms;
 		expect(rows.filter((r: any) => r.autoDraft).map((r: any) => r.chatId)).toEqual([DIRECT]);
 
@@ -1063,7 +1063,7 @@ describe("link previews", () => {
 });
 
 describe("owner voice in the draft prompt", () => {
-	const PAIRS = 22;
+	const PAIRS = 26;
 	const at = (n: number) => ({ logId: BASE_LOG + BigInt(n), chatId: ROOM.direct, sentAt: BASE_TIME + n * 10 });
 	// The other side writes formally, the owner writes casually; the last line is the other side's open question.
 	const formalRoom = (w: Database) => {
@@ -1083,10 +1083,10 @@ describe("owner voice in the draft prompt", () => {
 		expect(/Register in THIS room: (반말|존댓말|혼용)/.exec(user)![1]).toBe("반말");
 		const pairs = section(user);
 		expect(pairs.match(/(^|\n)나: /g)!.length).toBe(MAX_PAIRS);
-		// The newest turns are the earlier lines of the prompt; the pairs are the turns before them.
+		// The newest turns are the earlier lines of the prompt (MAX_CONTEXT_LINES=20 = 10 pairs); the pairs are the turns before them.
 		expect(pairs).toContain("상대: 15번 건은 확인해 주시겠습니까?\n나: 15번 ㅇㅇ 확인함ㅋㅋ");
 		expect(pairs).not.toContain("16번 건");
-		expect(user).toContain("Alex: 21번 건은 확인해 주시겠습니까?\n나: 21번 ㅇㅇ 확인함ㅋㅋ");
+		expect(user).toContain("Alex: 25번 건은 확인해 주시겠습니까?\n나: 25번 ㅇㅇ 확인함ㅋㅋ");
 		expect(pairs).not.toContain("상대: 0번 건");
 		expect(user).toContain("중앙값 9자");
 		expect(chatBlock(user)).toBe("Alex: 내일 점심 가능하신가요?");
@@ -1346,6 +1346,23 @@ describe("external manual reply detection in web.ts (draftFacts, recentOwn, prov
 		}
 		expect(await t.web.replyKit.proveExternal!(readDrafts(paths).find(x => x.code === unconfManual.code)!)).toBe("external");
 		expect(readDrafts(paths).find(x => x.code === unconfManual.code)).toMatchObject({ status: "answered", closedHow: "external" });
+		t.close();
+	});
+
+	test("triggerAutoDraft drafts in-process for auto_draft_chats and deduplicates on the same basisLogId", async () => {
+		const t = setup({ watch_chats: [DIRECT], auto_draft_chats: [DIRECT] }, incoming(10, 10, () => "오늘 저녁 시간 돼?"));
+		expect(t.web.triggerAutoDraft(GROUP)).toBe(false);
+		expect(t.web.triggerAutoDraft(DIRECT)).toBe(true);
+		await t.web.idle();
+		expect(t.model.calls).toHaveLength(1);
+		expect(t.model.calls[0]!.system).not.toContain("explicitly clicked to draft a reply");
+		expect(await storedDrafts()).toHaveLength(1);
+
+		// A second auto-draft trigger for the exact same basisLogId does not make a duplicate model call.
+		expect(t.web.triggerAutoDraft(DIRECT)).toBe(true);
+		await t.web.idle();
+		expect(t.model.calls).toHaveLength(1);
+		expect(await storedDrafts()).toHaveLength(1);
 		t.close();
 	});
 });

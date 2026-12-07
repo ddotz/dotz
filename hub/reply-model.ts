@@ -6,11 +6,14 @@ import { appOn, dataDir as installDir, loadSettings, monitored, type Settings } 
 import { appEntries, inConv, type IntegrationEntry } from "./integrations.ts";
 import { DRAFT_MODEL } from "./kakao/draft.ts";
 import { effectiveRoleModel } from "./role-defaults.ts";
+import { runtimeIdOf } from "./runtime/runtime-id.ts";
 
 export type ReplyCall = (system: string, user: string, opts: { model?: string; timeoutMs?: number }) => Promise<{ text: string; inputTokens: number; outputTokens: number }>;
 
 /** The reply default when the owner set none: Sonnet 5.5 high on the subscription. */
 export const REPLY_DEFAULT = DRAFT_MODEL;
+/** Fast, witty default for KakaoTalk replies on agy when the owner left both kakao and global reply models unset (benchmarked 6-8s vs 22s on neon:medium). */
+export const KAKAO_AGY_REPLY_DEFAULT = "agy/gemini-4-hydrogen:high";
 
 /** The app instance a draft belongs to: the created instance whose filter claims `conv` (e.g. `kakao:<chat>`, `mail:<source>-<id>`), else the app itself. */
 export function instanceOf(entries: readonly IntegrationEntry[], app: string, conv?: string): string {
@@ -25,7 +28,9 @@ export const replyDefault = (s: Pick<Settings, "model">): string => effectiveRol
 /** Pure choice: the instance setting as the owner picked it (any listed model, owner 2026-10-27), else the reply default. */
 export const pickReplyModel = (s: Settings, instance: string): string => {
 	const own = s.models?.[instance];
-	return real(own) ? effectiveRoleModel(own, "reply", "orchestrator") : replyDefault(s);
+	if (real(own)) return effectiveRoleModel(own, "reply", "orchestrator");
+	if (!real(s.model) && (instance === "kakao" || instance.startsWith("kakao:")) && runtimeIdOf("orchestrator") === "agy") return KAKAO_AGY_REPLY_DEFAULT;
+	return replyDefault(s);
 };
 
 /** Whether the app drafts on its own, as the drafting decides it (the 자동 초안 switch of the settings screen shows this, not only what is stored). */

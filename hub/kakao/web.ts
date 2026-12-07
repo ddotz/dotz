@@ -355,7 +355,7 @@ export function createKakaoWeb(deps: WebDeps) {
 				deps.broadcast({ kind: "kakao_unreplied" });
 			} else if (b.watched === true) waiting = undefined;
 			deps.broadcast({ kind: "kakao_rooms" });
-			if (b.watched !== undefined) deps.onWatchChange?.();
+			if (b.watched !== undefined || b.autoDraft !== undefined) deps.onWatchChange?.();
 			return json({ ok: true, watched: next, autoDraft: nextAuto });
 		}
 
@@ -508,9 +508,9 @@ export function createKakaoWeb(deps: WebDeps) {
 					if (!intent) return json({ error: "어떤 메시지를 만들지 적어 주세요" }, 400);
 				}
 				drafting.add(chatId);
-				// A 자동 초안 room (watch.ts asks with { auto: true }): its new draft is announced as a reply item, so the card shows where KakaoTalk cards go.
+				// A 자동 초안 room (watch.ts / live.ts asks with { auto: true }): its new draft is announced as a reply item, so the card shows where KakaoTalk cards go.
 				const auto = draftBody.auto === true;
-				const run = makeDraft(draftCtx, config!, chatId, choice, undefined, intent, known ? { known: true } : {})
+				const run = makeDraft(draftCtx, config!, chatId, choice, undefined, intent, { ...(known ? { known: true } : {}), auto })
 					.then(m => (auto && m.ok && m.code && deps.broadcast({ kind: "reply", ref: m.code }), m))
 					.finally(() => drafting.delete(chatId));
 				pending.add(run);
@@ -675,5 +675,19 @@ export function createKakaoWeb(deps: WebDeps) {
 		},
 		...(edits ? { edits } : {}),
 	};
-	return { route, idle, unrepliedCount, draftFacts, pendingDrafts, pendingCount, replyKit, invalidateWaiting: () => { waiting = undefined; } };
+	const triggerAutoDraft = (chatId: string): boolean => {
+		const config = readConfig(paths);
+		if (!config?.enabled || !deps.draftModel) return false;
+		if (!featureEnabled(paths.dataDir, "kakao", "reply_draft")) return false;
+		if (!(config.watch_chats ?? []).includes(chatId) || !(config.auto_draft_chats ?? []).includes(chatId)) return false;
+		if (drafting.has(chatId)) return false;
+		drafting.add(chatId);
+		const run = makeDraft(draftCtx, config, chatId, undefined, undefined, undefined, { auto: true })
+			.then(m => (m.ok && m.code && deps.broadcast({ kind: "reply", ref: m.code }), m))
+			.finally(() => drafting.delete(chatId));
+		pending.add(run);
+		void run.finally(() => pending.delete(run));
+		return true;
+	};
+	return { route, idle, unrepliedCount, draftFacts, pendingDrafts, pendingCount, replyKit, triggerAutoDraft, invalidateWaiting: () => { waiting = undefined; } };
 }

@@ -10,7 +10,7 @@ import { judgeAsk, judgeStyle, styleFailure, styleWarnings, type Violation } fro
 import { writePrivate } from "./creds.ts";
 import { type KakaoDb, messages, ownTextCounts, ownTexts, roomHead } from "./db.ts";
 import { basisOf, buildDraftPrompt, chatLines, contextLines, estimateTokens, matchLines, type ModelReply, ownPairs, ownSamples, parseDraftReply, registerOf, type StyleHint, sinceOwnLast } from "./draft.ts";
-import { createDraft } from "./send.ts";
+import { createDraft, readDrafts } from "./send.ts";
 import type { KakaoConfig, KakaoPaths, Room } from "./types.ts";
 import type { StoredAsk, WebDeps } from "./web.ts";
 
@@ -48,7 +48,7 @@ export function kakaoLint(text: string, style: StyleHint | undefined): string[] 
 // The one model call of a draft request (never per incoming message). Never rejects: every outcome is a kakao_draft event.
 // With `choice` (the owner's pick of the room's open question) the call writes the reply for that pick instead of deciding again.
 // With `revise` (a pending draft and the owner's change request) the call rewrites that draft; createDraft marks the old one stale only when the new one is stored.
-export async function makeDraft(ctx: MakeDraftCtx, config: KakaoConfig, chatId: string, choice?: string, revise?: { code: string; draft: string; change: string }, intent?: string, opts: { known?: true } = {}): Promise<Made> {
+export async function makeDraft(ctx: MakeDraftCtx, config: KakaoConfig, chatId: string, choice?: string, revise?: { code: string; draft: string; change: string }, intent?: string, opts: { known?: true; auto?: boolean } = {}): Promise<Made> {
 const { deps, paths, now, getDb, allRooms, eligible, setAsk, storedAsks } = ctx;
 const noted = (what: string, e: unknown) => deps.log?.(`kakao draft ${chatId}: ${what} (${(e instanceof Error ? e.message : String(e)).slice(0, 200)})`);
 const summaryFile = (id: string) => join(paths.dataDir, "kakao", "summaries", `${id}.md`);
@@ -73,6 +73,11 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 		// A message of his own has no message to answer: its basis is the room's newest row (nothing older makes it stale).
 		const basis = compose ? head || "0" : basisOf(window, self);
 		if (!basis) return done(NO_REPLY);
+		// Skip duplicate background auto-draft when a pending draft for the exact same basis already exists.
+		if (opts.auto && !choice && !revise && !compose) {
+			const existing = readDrafts(paths).find(d => d.chatId === chatId && d.status === "pending" && d.basisLogId === basis);
+			if (existing) return done(undefined, { code: existing.code });
+		}
 		// The register from his own last lines of the room, started alongside any voice learning so both share db wait.
 		const ownLinesP = ownTexts(db, chatId, config.userId ?? "", REGISTER_LINES);
 		let style: StyleHint | undefined;
@@ -105,7 +110,7 @@ const done = (error?: string, made?: { code: string; learned?: Learned }): Made 
 		const pairs = ownPairs(compose ? recent : recent.slice(0, recent.length - window.length - context.length));
 		const group = room.kind === "group" || room.kind === "open";
 		const chat = chatLines(window, compose);
-		const { system, user, leftOut } = buildDraftPrompt({ lines: chat, ...(intent ? { match: (shown: number) => matchLines(recent, intent, shown) } : {}), context, group, summary: readJsonText(summaryFile(chatId)), pairs, samples: ownSamples(recent), register: registerOf(ownLines), style, ...(choice ? { choice } : {}), ...(revise ? { revise: { draft: revise.draft, change: revise.change } } : {}), ...(intent ? { intent } : {}), ...(opts.known ? { known: true } : {}) });
+		const { system, user, leftOut } = buildDraftPrompt({ lines: chat, ...(intent ? { match: (shown: number) => matchLines(recent, intent, shown) } : {}), context, group, summary: readJsonText(summaryFile(chatId)), pairs, samples: ownSamples(recent), register: registerOf(ownLines), style, ...(choice ? { choice } : {}), ...(revise ? { revise: { draft: revise.draft, change: revise.change } } : {}), ...(intent ? { intent } : {}), ...(opts.known ? { known: true } : {}), ...(opts.auto !== undefined ? { auto: opts.auto } : {}) });
 		const judgeModel = revise ? undefined : deps.judgeModel;
 		const { standing, corrections } = judgeModel && style ? styleConditions(style, CHANNELS.kakao.correctionsBudget) : { standing: [], corrections: [] };
 		const ask = judgeModel ? judgeAsk(async (s, u) => (await judgeModel(s, u, chatId)).text) : undefined;

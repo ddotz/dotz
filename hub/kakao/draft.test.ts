@@ -302,7 +302,7 @@ describe("the owner's standing words in the prompt", () => {
 
 	test("when the budget forces a cut, the oldest corrections go before the owner's rules do", () => {
 		const corrections = Array.from({ length: 6 }, (_, i) => dated(i + 1, "나".repeat(280)));
-		const rules = Array.from({ length: 14 }, (_, i) => `rule-${i} ${"다".repeat(50)}`);
+		const rules = Array.from({ length: 14 }, (_, i) => `rule-${i} ${"다".repeat(130)}`);
 		const pairs = Array.from({ length: 6 }, (_, i) => ({ other: [`q${i}`], own: [`a${i} ${"라".repeat(150)}`] }));
 		const { system, user } = buildDraftPrompt({ lines: ["Alex: 내일 가능하신가요?"], pairs, style: { rules, corrections, forbidden: [], samples: [] } });
 		expect(system.length + user.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
@@ -372,5 +372,31 @@ describe("the owner's standing words in the prompt", () => {
 		expect(system).toContain('"forbid"');
 		expect(system).toContain(`"scope":"recipient" only when the owner says the change is about the person this reply goes to`);
 		expect(system).not.toContain('"everywhere":true');
+	});
+});
+
+describe("attachment hints and manual vs auto prompt", () => {
+	test("chatLines includes reply-to quote, emoticon alt, and link/file titles when attachment metadata exists", () => {
+		const list: Msg[] = [
+			{ ...m(false, "7시 어때", 26), attachment: JSON.stringify({ src_message: "내일 몇시에 볼까?" }) },
+			{ ...m(false, "", 12), attachment: JSON.stringify({ alt: "(이모티콘) 엄지척" }) },
+			{ ...m(false, "", 71), attachment: JSON.stringify({ title: "강남 맛집 추천 리스트" }) },
+			{ ...m(false, "", 18), attachment: JSON.stringify({ name: "견적서_최종.pdf" }) },
+		];
+		expect(chatLines(list)).toEqual([
+			`Alex: [답장: "내일 몇시에 볼까?"] 7시 어때`,
+			"Alex: (이모티콘: 엄지척)",
+			"Alex: (링크·카드: 강남 맛집 추천 리스트)",
+			"Alex: (파일: 견적서_최종.pdf)",
+		]);
+	});
+
+	test("auto: false uses the manual prompt preferring draft over lazy skip, while auto: true keeps the standard auto prompt", () => {
+		const autoPrompt = buildDraftPrompt({ lines: ["Alex: 오 이거 재밌네"], auto: true });
+		const manualPrompt = buildDraftPrompt({ lines: ["Alex: 오 이거 재밌네"], auto: false });
+		expect(autoPrompt.system).not.toContain("explicitly clicked to draft a reply");
+		expect(manualPrompt.system).toContain("explicitly clicked to draft a reply");
+		expect(manualPrompt.system).toContain("ALWAYS write a natural");
+		expect(manualPrompt.system).toContain("Split messages like a human");
 	});
 });

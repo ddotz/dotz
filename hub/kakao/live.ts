@@ -5,11 +5,17 @@
 // With no web page connected the query is skipped and the last seen logId stays where it was, so the next query catches up.
 import { mkdirSync, readFileSync, statSync, watch } from "node:fs";
 import { basename, dirname } from "node:path";
-import { type KakaoDb, maxLogId, ownUserId, watermarkSignatures } from "./db.ts";
+import { callsOwner } from "./address.ts";
+import { bodiesOf, isDraftCandidate, isEmoticon, type KakaoDb, maxLogId, ownerNames, ownUserId, REPLY_TYPE, roomKinds, sentAtMs, TEXT_TYPE, watermarkSignatures } from "./db.ts";
 import { answerChatDrafts } from "./send.ts";
 import type { KakaoConfig, KakaoPaths } from "./types.ts";
 
 export type Watcher = { close(): void };
+export type LiveAutoDraft = {
+	rooms: () => string[];
+	settleMs?: () => number;
+	onTrigger: (chatId: string) => void;
+};
 export type LiveDeps = {
 	paths: KakaoPaths;
 	readConfig: () => KakaoConfig | undefined;
@@ -17,6 +23,7 @@ export type LiveDeps = {
 	subscribers: () => number;
 	broadcast: (event: Record<string, unknown>) => void;
 	hasPendingDrafts?: () => boolean;
+	autoDraft?: LiveAutoDraft;
 	onOwnMessage?: (chatId: string) => void;
 	onSettled?: () => void;
 	now?: () => number;
@@ -31,15 +38,17 @@ export type LiveDeps = {
 };
 
 const STAT_IDLE_MS = 5000;
+const AUTO_DRAFT_DEFAULT_SETTLE_MS = 8_000;
+const AUTO_DRAFT_MAX_AGE_MS = 30 * 60_000;
 
-type PollRow = { logId: string; chatId: string; authorId: string; sentAt: number };
+type PollRow = { logId: string; chatId: string; authorId: string; type: number; hasText: boolean; sentAt: number };
 async function newChatRows(db: KakaoDb, lastLogId: string, chatIds: string[], limit: number): Promise<PollRow[]> {
 	if (!chatIds.length) return [];
 	const rows = await db.query(
-		`SELECT CAST(logId AS TEXT) AS logId, CAST(chatId AS TEXT) AS chatId, CAST(authorId AS TEXT) AS authorId, sentAt FROM NTChatMessage WHERE logId > ? AND chatId IN (${chatIds.map(() => "?").join(",")}) ORDER BY logId ASC LIMIT ?`,
+		`SELECT CAST(logId AS TEXT) AS logId, CAST(chatId AS TEXT) AS chatId, CAST(authorId AS TEXT) AS authorId, type, COALESCE(LENGTH(TRIM(message)), 0) > 0 AS hasText, sentAt FROM NTChatMessage WHERE logId > ? AND chatId IN (${chatIds.map(() => "?").join(",")}) ORDER BY logId ASC LIMIT ?`,
 		[lastLogId, ...chatIds, Math.max(1, Math.trunc(limit))],
 	);
-	return rows.map(r => ({ logId: String(r.logId ?? ""), chatId: String(r.chatId ?? ""), authorId: String(r.authorId ?? ""), sentAt: Number(r.sentAt ?? 0) }));
+	return rows.map(r => ({ logId: String(r.logId ?? ""), chatId: String(r.chatId ?? ""), authorId: String(r.authorId ?? ""), type: Number(r.type ?? 0), hasText: Boolean(Number(r.hasText ?? 0)), sentAt: Number(r.sentAt ?? 0) }));
 }
 
 const fileSig = (files: string[]) =>
@@ -82,6 +91,29 @@ export function createLive(deps: LiveDeps) {
 	let draftSigs = new Map<string, string>();
 	// Per watched room, the raw read positions of its members (NTChatRoom.watermarkValues); a change = someone read more.
 	let markSigs: Map<string, string> | undefined;
+	const autoTimers = new Map<string, unknown>();
+
+	const clearAutoTimer = (chatId: string) => {
+		const h = autoTimers.get(chatId);
+		if (h !== undefined) {
+			timers.clear(h);
+			autoTimers.delete(chatId);
+		}
+	};
+	const clearAllAutoTimers = () => {
+		for (const h of autoTimers.values()) timers.clear(h);
+		autoTimers.clear();
+	};
+	const scheduleAutoDraft = (chatId: string) => {
+		if (!deps.autoDraft) return;
+		clearAutoTimer(chatId);
+		const delay = Math.max(0, deps.autoDraft.settleMs?.() ?? AUTO_DRAFT_DEFAULT_SETTLE_MS);
+		const h = timers.set(() => {
+			autoTimers.delete(chatId);
+			deps.autoDraft?.onTrigger(chatId);
+		}, delay);
+		autoTimers.set(chatId, h);
+	};
 
 	const draftSignatures = (): Map<string, string> => {
 		const sigs = new Map<string, string[]>();
@@ -100,11 +132,12 @@ export function createLive(deps: LiveDeps) {
 		dbTimer = draftTimer = undefined;
 		if (statTimer !== undefined) statTimers.clear(statTimer);
 		statTimer = undefined;
+		clearAllAutoTimers();
 		dbSig = undefined;
 	};
 
-	// One stat look: with a page connected or pending drafts waiting and the files changed since the last look, query now.
-	const active = () => deps.subscribers() > 0 || Boolean(deps.hasPendingDrafts?.());
+	// One stat look: with a page connected, pending drafts, or auto-draft rooms active and the files changed since the last look, query now.
+	const active = () => deps.subscribers() > 0 || Boolean(deps.hasPendingDrafts?.()) || (deps.autoDraft?.rooms().length ?? 0) > 0;
 	const statTick = () => {
 		statTimer = undefined;
 		if (!config?.dbPath || !deps.statPollMs) return;
@@ -161,6 +194,7 @@ export function createLive(deps: LiveDeps) {
 				for (const r of rows) if (r.authorId === me) ownByChat.set(r.chatId, { logId: r.logId, sentAt: r.sentAt });
 				const nowMs = deps.now?.() ?? Date.now();
 				for (const [chatId, own] of ownByChat) {
+					clearAutoTimer(chatId);
 					deps.onOwnMessage?.(chatId);
 					deps.broadcast({ kind: "kakao_unreplied" });
 					const msgMs = own.sentAt > 1e11 ? own.sentAt : own.sentAt * 1000 + 999;
@@ -171,6 +205,31 @@ export function createLive(deps: LiveDeps) {
 						deps.broadcast({ kind: "kakao_draft", chatId });
 						for (const ref of closed) deps.broadcast({ kind: "reply", ref });
 						deps.onSettled?.();
+					}
+				}
+				const autoRooms = new Set(deps.autoDraft?.rooms() ?? []);
+				if (autoRooms.size > 0) {
+					let incoming = rows.filter(
+						r => r.authorId !== me && !ownByChat.has(r.chatId) && autoRooms.has(r.chatId) && (r.type === TEXT_TYPE || ((isEmoticon(r.type) || r.type === REPLY_TYPE) && r.hasText)) && nowMs - sentAtMs(r.sentAt) <= AUTO_DRAFT_MAX_AGE_MS,
+					);
+					if (incoming.length > 0 && config) {
+						const kinds = await roomKinds(db);
+						incoming = incoming.filter(r => {
+							const kind = kinds.get(r.chatId);
+							return kind !== undefined && isDraftCandidate({ chatId: r.chatId, kind }, config!);
+						});
+						const open = incoming.filter(r => kinds.get(r.chatId) === "open");
+						if (open.length > 0) {
+							const bodies = new Map((await bodiesOf(db, open.map(r => r.logId))).map(b => [b.logId, b]));
+							const openChats = [...new Set(open.map(r => r.chatId))];
+							const names = new Map<string, string[]>(await Promise.all(openChats.map(async id => [id, await ownerNames(db, id, me)] as const)));
+							const calling = new Set(open.filter(r => {
+								const b = bodies.get(r.logId);
+								return !!b && callsOwner(b, { id: me, names: names.get(r.chatId) ?? [] });
+							}).map(r => r.logId));
+							incoming = incoming.filter(r => kinds.get(r.chatId) !== "open" || calling.has(r.logId));
+						}
+						for (const chatId of new Set(incoming.map(r => r.chatId))) scheduleAutoDraft(chatId);
 					}
 				}
 			}

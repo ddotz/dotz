@@ -4,6 +4,7 @@ import { useReplies } from "../reply-actions.ts";
 import { hostname } from "node:os";
 import { enableKakaoApp, ensureKakaoVoice } from "../../features/reply-drafts/lib/kakao-voice.ts";
 import { loadStyle } from "../../features/reply-drafts/lib/settings.ts";
+import { featureEnabled } from "../app-feature-flags.ts";
 import { cfg, DATA_DIR, log, styleJudgeOn } from "../config.ts";
 import { broadcast, subscriberCount } from "../events.ts";
 import { resolveName } from "../machine-name.ts";
@@ -37,6 +38,7 @@ const openDb = async (config: KakaoConfig): Promise<KakaoDb> => {
 };
 
 let onOwn = () => {};
+let onAutoDraft: (chatId: string) => void = () => {};
 const live = createLive({
 	paths,
 	readConfig: () => readConfig(paths),
@@ -46,6 +48,19 @@ const live = createLive({
 	hasPendingDrafts: () => {
 		const c = readConfig(paths);
 		return c?.enabled === true && readDrafts(paths).some(d => d.status === "pending" && (c.watch_chats ?? []).includes(d.chatId));
+	},
+	autoDraft: {
+		rooms: () => {
+			const c = readConfig(paths);
+			if (!c?.enabled || !featureEnabled(DATA_DIR, "kakao", "reply_draft")) return [];
+			const watched = new Set(c.watch_chats ?? []);
+			return (c.auto_draft_chats ?? []).filter(id => watched.has(id));
+		},
+		settleMs: () => {
+			const sec = readConfig(paths)?.settle_seconds;
+			return Math.min(Math.max(3, sec ?? 8), 15) * 1000;
+		},
+		onTrigger: chatId => onAutoDraft(chatId),
 	},
 	onOwnMessage: () => onOwn(),
 	onSettled: settleSoon,
@@ -70,7 +85,13 @@ const draftStyle = (chatId: string): StyleHint => {
 
 const learnVoice = async (src: VoiceSource) => {
 	enableKakaoApp();
-	const r = await ensureKakaoVoice(src);
+	const r = await ensureKakaoVoice(src, new Date(), {
+		background: true,
+		onBackgroundDone: bg => {
+			if (bg.mode) log(`kakao voice ${bg.mode} (bg) room=${src.chatId} model tokens in=${bg.tokens?.in ?? 0} out=${bg.tokens?.out ?? 0} profile=${bg.profile.length > 0}`);
+		},
+		onBackgroundError: e => log(`kakao voice (bg) room=${src.chatId} failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`),
+	});
 	if (r.mode) log(`kakao voice ${r.mode} room=${src.chatId} model tokens in=${r.tokens?.in ?? 0} out=${r.tokens?.out ?? 0} profile=${r.profile.length > 0}`);
 };
 
@@ -108,6 +129,7 @@ const web = createKakaoWeb({
 
 export const kakaoRoute = web.route;
 onOwn = web.invalidateWaiting;
+onAutoDraft = web.triggerAutoDraft;
 // The KakaoTalk adapter of the one reply flow (hub/reply-wire.ts).
 export const kakaoReply = kakaoAdapter(web.replyKit);
 export const kakaoUnreplied = web.unrepliedCount;

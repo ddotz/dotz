@@ -121,7 +121,7 @@ test("first draft: the model reads the room as pairs once and writes the profile
 	f.close();
 });
 
-test("after the 200th new own line the model updates the old profile from only the new lines", async () => {
+test("after STALE_AFTER new own lines the model updates the old profile from only the new lines", async () => {
 	const f = fixture();
 	await ensureKakaoVoice(f.src(DIRECT), new Date("2026-10-23T00:00:00Z"));
 	const file = toneFile({ app: "kakao", room: DIRECT });
@@ -143,7 +143,7 @@ test("after the 200th new own line the model updates the old profile from only t
 	expect(input).not.toContain("안녕하세요. 내일 일정 확인 부탁드립니다.");
 
 	const md = readFileSync(file, "utf8");
-	expect(md).toMatch(/own=215 v=3 model=ok at=2026-11-30/);
+	expect(md).toMatch(new RegExp(`own=${15 + STALE_AFTER} v=3 model=ok at=2026-11-30`));
 	expect(md).toContain("- 반말로 짧게, 요즘은 ㅎㅎ도 붙임");
 	expect(md).not.toContain(PROFILE[3]!);
 	expect(md).toContain("- 내가 쓴 규칙");
@@ -172,7 +172,7 @@ test("a failing model keeps the counted profile; it is tried again after an hour
 	f.state.reply = async () => ({ text: "no json", inputTokens: 10, outputTokens: 5 });
 	await ensureKakaoVoice(f.src(DIRECT), new Date("2026-12-01T00:00:00Z"));
 	const md = readFileSync(file, "utf8");
-	expect(md).toMatch(/own=215 v=3 model=ok/);
+	expect(md).toMatch(new RegExp(`own=${15 + STALE_AFTER} v=3 model=ok`));
 	for (const line of PROFILE) expect(md).toContain(`- ${line}`);
 	f.close();
 });
@@ -206,4 +206,76 @@ test("enableKakaoApp adds kakao (auto off) to a decided config and leaves mail a
 	expect(enableKakaoApp()).toBe(true);
 	expect(loadSettings().apps).toEqual({ mail: { auto: true }, kakao: { auto: false } });
 	expect(enableKakaoApp()).toBe(false);
+});
+
+test("register drift triggers an immediate refresh before STALE_AFTER when recent own lines shift from 반말 to 존댓말", async () => {
+	const f = fixture();
+	await ensureKakaoVoice(f.src(DIRECT), new Date("2026-10-23T00:00:00Z"));
+	expect(f.asks).toHaveLength(1);
+
+	// Fewer than STALE_AFTER new lines, distinct formal sentences: recent register drifts from 반말 to 혼용/존댓말.
+	const formal = [
+		"네 알겠습니다", "확인해 보겠습니다", "감사합니다!", "내일 뵙겠습니다", "말씀 감사해요",
+		"조금 뒤에 연락드릴게요", "알려주셔서 감사해요", "네 그렇게 진행하겠습니다", "자료 잘 받았습니다", "오후에 말씀드리겠습니다",
+		"검토 후 회신드릴게요", "감사합니다 수고하세요",
+	];
+	for (const line of formal) {
+		f.say(ROOM.direct, 2001, "확인 부탁드립니다.");
+		f.say(ROOM.direct, OWNER, line);
+	}
+	f.state.reply = async () => ({ text: JSON.stringify({ profile: ["상대는 비즈니스 지인", "최근에는 존댓말로 바뀜", "짧고 공손하게 답함"] }), inputTokens: 120, outputTokens: 20 });
+	const r = await ensureKakaoVoice(f.src(DIRECT), new Date("2026-10-24T00:00:00Z"));
+	expect(r).toMatchObject({ room: true, mode: "refresh" });
+	expect(f.asks).toHaveLength(2);
+	expect(readFileSync(toneFile({ app: "kakao", room: DIRECT }), "utf8")).toContain("최근에는 존댓말로 바뀜");
+	f.close();
+});
+
+test("split-bubble habit is measured from pairs and recorded in the room voice rules", async () => {
+	const f = fixture();
+	for (let i = 0; i < 8; i++) {
+		f.say(ROOM.group, 2002, `질문 ${i}`);
+		f.say(ROOM.group, OWNER, "아 그거요");
+		f.say(ROOM.group, OWNER, "내일 확인해볼게요");
+		f.say(ROOM.group, OWNER, "감사합니다");
+	}
+	await ensureKakaoVoice(f.src(GROUP), new Date("2026-10-23T00:00:00Z"));
+	const md = readFileSync(toneFile({ app: "kakao", room: GROUP }), "utf8");
+	expect(md).toMatch(/답장 분할 습관: .*나눠 보냄/);
+	f.close();
+});
+
+test("background mode writes counted stats immediately and runs the slow LLM profile update asynchronously without duplicating in-flight calls", async () => {
+	const f = fixture();
+	let resolveModel!: (v: { text: string; inputTokens: number; outputTokens: number }) => void;
+	f.state.reply = () => new Promise(res => { resolveModel = res; });
+	let resolveDone!: () => void;
+	const doneP = new Promise<void>(res => { resolveDone = res; });
+	const doneEvents: Array<{ mode?: string; profile: string[] }> = [];
+
+	const first = await ensureKakaoVoice(f.src(DIRECT), new Date("2026-10-23T00:00:00Z"), {
+		background: true,
+		onBackgroundDone: r => {
+			doneEvents.push({ mode: r.mode, profile: r.profile });
+			resolveDone();
+		},
+	});
+	expect(first.room).toBe(true);
+	expect(first.mode).toBeUndefined();
+	expect(f.asks).toHaveLength(1);
+	const file = toneFile({ app: "kakao", room: DIRECT });
+	expect(readFileSync(file, "utf8")).toMatch(/v=3 model=pending/);
+	expect(loadStyle({ app: "kakao", room: DIRECT }).rules.some(r => r.startsWith("이 방 말투는 반말"))).toBe(true);
+
+	// A second draft arriving while the background LLM call is still in-flight does not duplicate the model call.
+	await ensureKakaoVoice(f.src(DIRECT), new Date("2026-10-23T00:00:05Z"), { background: true });
+	expect(f.asks).toHaveLength(1);
+
+	resolveModel({ text: JSON.stringify({ profile: PROFILE }), inputTokens: 400, outputTokens: 50 });
+	await doneP;
+	expect(doneEvents).toEqual([{ mode: "learn", profile: PROFILE }]);
+	const finalMd = readFileSync(file, "utf8");
+	expect(finalMd).toMatch(/v=3 model=ok/);
+	expect(finalMd).toContain("## 대화 이해");
+	f.close();
 });
