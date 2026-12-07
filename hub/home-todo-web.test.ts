@@ -70,7 +70,7 @@ test("a session is in one group at every step, and a finished one never reads as
 
 	await paint({ lanes: [lane({ status: "idle" })], runs: { "lane:s1": { kind: "done", since: stamp() } } });
 	expect((await seen("세션 일")).groups).toEqual(["ended-work"]);
-	expect(await word()).toBe("끝남|");
+	expect(await word()).toBe("완료|ok");
 });
 
 test("work stopped by the owner, a stall or a limit waits with its reason; deferred work is 할일 until its session starts", async () => {

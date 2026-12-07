@@ -34,7 +34,7 @@ function runStatus(t, status, ask) {
   if (runBusy(t)) return [TX("home.sys.running"), "pri"];
   if (status === "rate-limited" || (r && r.kind === "limited")) return [statusKo("rate-limited"), "warn"];
   if (r && r.kind === "error" && !r.cancelled) return [TX("misc.run.error"), "err"];
-  if (r && r.kind === "done") return [TX("project.word.ended"), ""];
+  if (r && r.kind === "done") return [TX("home.sys.done"), "ok"];
   return [statusKo(status), statusTone(status)];
 }
 const targetState = t => { const i = targetInfo(t); return i.alive ? runStatus(t, i.status, i.ask) : [TX("common.status.ended"), ""]; };

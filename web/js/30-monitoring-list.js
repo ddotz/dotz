@@ -163,6 +163,9 @@ function monSideNodes(rows) {
         "aria-label": TX(r.acc.expanded ? "mon.acc.collapse" : "mon.acc.expand", { name: r.name }),
         onclick: ev => { ev.stopPropagation(); r.acc.onChev(); },
       }, icon("chev", "chev")));
+    } else if (!r.fold && MONL.tab === "channels") {
+      rowNode.classList.add("mon-row-go");
+      rowNode.append(el("span", { class: "mon-row-chev", "aria-hidden": "true" }, icon("chev", "chev")));
     }
     list.append(rowNode);
     if (r.acc && r.acc.expanded) {

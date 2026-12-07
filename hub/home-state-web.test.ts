@@ -52,7 +52,7 @@ test("one verdict gives a session's dot and word, each tone with its own word", 
 	expect(await tone("q")).toBe("답을 기다려요|warn");
 	expect(await tone("l")).toBe("한도 걸림|warn");
 	expect(await tone("e")).toBe("오류|err");
-	expect(await tone("r")).toBe("끝남|");
+	expect(await tone("r")).toBe("완료|ok");
 	expect(await view.evaluate(`sessionStatus({ name: "x", status: "exited", live: false }).join("|")`)).toBe("끝남|");
 });
 

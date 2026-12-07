@@ -114,8 +114,7 @@ function st2ModelPane(goFn) {
         el("div", { class: "st2-ctl-end" }, modelPicker)),
       el("div", { class: "st2-ctl-row" },
         el("div", { class: "st2-ctl-tx" },
-          el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") }),
-          el("div", { class: "sup", text: TX("settings.v2.reasoning_sub") })),
+          el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") })),
         el("div", { class: "st2-ctl-end" }, effPicker))),
     st2QuotaBlock(goFn),
     stList(

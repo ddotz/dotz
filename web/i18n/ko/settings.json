@@ -434,7 +434,6 @@
   "settings.v2.default_model": "기본 모델",
   "settings.v2.default_model_sub": "기본 응답·초안",
   "settings.v2.reasoning": "추론 수준",
-  "settings.v2.reasoning_sub": "정밀도 · 한도 균형",
   "settings.v2.quota_week": "이번 주 한도",
   "settings.v2.quota_detail": "사용량 보기",
   "settings.v2.quota_none": "한도 정보를 불러오는 중이에요",

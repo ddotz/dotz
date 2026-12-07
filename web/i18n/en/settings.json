@@ -484,7 +484,6 @@
   "settings.v2.default_model": "Default model",
   "settings.v2.default_model_sub": "Default replies & drafts",
   "settings.v2.reasoning": "Reasoning level",
-  "settings.v2.reasoning_sub": "Accuracy & quota balance",
   "settings.v2.quota_week": "Weekly limit",
   "settings.v2.quota_detail": "View usage",
   "settings.v2.quota_none": "Loading usage limits",
