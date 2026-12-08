@@ -125,6 +125,15 @@ test("a blocked-command entry is the guard itself and is never proposed for remo
 	expect(keys(run(2)).filter(k => k.startsWith("prompt:enforced:"))).toEqual([]);
 });
 
+test("an expensive-model rule that also grants an exception is not proposed for removal", () => {
+	setRules([
+		"- advisor로는 Fable을 묻지 않고 써도 돼요. 그 밖의 용도는 요청할 때만 써요",
+		"- Use Fable without asking for advisor; only ask the owner for other roles.",
+	].join("\n") + "\n");
+	run(0);
+	expect(keys(run(1)).filter(k => k.startsWith("prompt:enforced:"))).toEqual([]);
+});
+
 test("a feature body line is named by its feature.md and its line in that file", () => {
 	setRules("- keep replies short\n");
 	mkdirSync(join(dir, "features", "gw"), { recursive: true });

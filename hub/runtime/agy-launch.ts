@@ -60,7 +60,7 @@ export function installPlugin(dir = pluginDir()): void {
 	if (refused) throw new Error(refused);
 	const files: Record<string, unknown> = {
 		"plugin.json": { name: "dotz", version: "1.0.0", description: "dotz: the owner's blocked commands and locked code folder in the agy sessions dotz starts.", author: "dotz" },
-		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", "invoke_subagent", "manage_subagents", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; [ -n "$DOTZ_DIR" ] || [ -z "$DOTZ_AGY_DATA_DIR" ] || export DOTZ_DIR="$DOTZ_AGY_DATA_DIR"; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
+		"hooks.json": { "dotz-deny": { PreToolUse: [{ matcher: ["run_command", "invoke_subagent", "manage_subagents", "manage_task", ...EDIT_TOOLS].join("|"), hooks: [{ type: "command", command: `[ "$DOTZ_AGY_HOOK" = 1 ] || { echo '{"decision":"allow"}'; exit 0; }; [ -n "$DOTZ_DIR" ] || [ -z "$DOTZ_AGY_DATA_DIR" ] || export DOTZ_DIR="$DOTZ_AGY_DATA_DIR"; exec "${process.execPath}" "${DENY_HOOK}"`, timeout: 10 }] }] } },
 	};
 	mkdirSync(join(dir, "agents"), { recursive: true });
 	for (const [name, value] of Object.entries(files)) writeTextIfChanged(join(dir, name), `${JSON.stringify(value, null, 2)}\n`);

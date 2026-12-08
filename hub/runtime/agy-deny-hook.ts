@@ -4,7 +4,7 @@
 // session through before this file runs). agy hands the reason back to the model as
 // the failed tool call ("tool call denied by pre-tool hook: <reason>") and blocks the call itself when the hook exits non-zero
 // or times out, so an error here blocks too. `decision` is required: an answer without one (`{}`) is a deny with no reason.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { codeLockReason } from "../codeguard.ts";
@@ -19,6 +19,10 @@ const RESTART_HELD_FILE = "restart-held";
 const RESTART_HOLD_LANE = "게이트웨이 재시작 대기 중: 새 task 워커는 띄우지 않아요. 지금 도는 워커가 끝나면 재시작돼요. 지금 상태와 남은 일을 짧게 보고하고(report.md에 남아요) 멈추세요. 재시작 뒤 이어서 하라는 메시지가 와요.";
 const RESTART_HOLD_MAIN = "게이트웨이 재시작 대기 중: 새 task 워커와 세션은 띄우지 않아요. 지금 도는 워커가 끝나면 재시작돼요. 남은 일을 state.json open_tasks에 적고 멈추세요. 재시작 뒤 이어서 해요.";
 const SUBAGENT_POLL_DENY = "서브에이전트가 끝나면 시스템이 자동으로 깨워 줍니다. list로 폴링하지 말고 [later]로 대기하거나 다른 작업을 이어가세요.";
+const TASK_POLL_DENY = "백그라운드 작업이 끝나면 시스템이 자동으로 깨워 줍니다. manage_task status로 반복 폴링하지 말고 턴을 끝내 대기하거나 NotificationTimeoutSeconds를 사용하세요.";
+const TASK_POLL_WINDOW_MS = 60_000;
+const TASK_POLL_TTL_MS = 5 * 60_000;
+const TASK_POLL_FILE = "agy-task-poll.json";
 const subagentModelDeny = (raw: string) =>
 	`invoke_subagent의 Model에 "${raw}"(flash_lite/flash/pro 등 추상 티어)를 지정할 수 없어요. 현재 세션 모델을 그대로 쓰려면 Model을 생략하거나 "inherit"로 호출하세요. 오너가 특정 모델(예: neon high)을 지정한 작업이면 dotz_lane launch에 정확한 model과 owner_message를 지정해 실행하세요.`;
 const SLEEP_DENY = "단독 sleep으로 대기하지 마세요. 백그라운드 작업·서브에이전트는 끝나면 시스템이 자동으로 깨워 주며, 정해진 시간 대기가 필요하면 schedule 도구를 사용하세요.";
@@ -343,13 +347,40 @@ function subagentModelDenyReason(args?: Record<string, unknown>): string | undef
 	return subagentModelDeny(value);
 }
 
-export async function agyDenyReason(call: Call, cwd: string, dataDir: string, lane = process.env.DOTZ_LANE, isSubagent = false): Promise<string | undefined> {
+function taskPollDenyReason(args: Record<string, unknown>, dataDir: string, now = Date.now()): string | undefined {
+	const action = String(args.Action ?? args.action ?? "").trim().toLowerCase();
+	if (action !== "status") return undefined;
+	const taskId = String(args.TaskId ?? args.taskId ?? "").trim() || "_";
+	const file = join(dataDir, "state", TASK_POLL_FILE);
+	let seen: Record<string, number> = {};
+	try {
+		const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+		if (raw && typeof raw === "object") {
+			for (const [k, v] of Object.entries(raw)) {
+				if (typeof v === "number" && now - v < TASK_POLL_TTL_MS) seen[k] = v;
+			}
+		}
+	} catch {}
+	const prev = seen[taskId];
+	if (typeof prev === "number" && now - prev < TASK_POLL_WINDOW_MS) return TASK_POLL_DENY;
+	seen[taskId] = now;
+	try {
+		mkdirSync(dirname(file), { recursive: true });
+		const tmp = `${file}.${process.pid}.tmp`;
+		writeFileSync(tmp, JSON.stringify(seen));
+		renameSync(tmp, file);
+	} catch {}
+	return undefined;
+}
+
+export async function agyDenyReason(call: Call, cwd: string, dataDir: string, lane = process.env.DOTZ_LANE, isSubagent = false, now = Date.now()): Promise<string | undefined> {
 	if (call.name === "invoke_subagent") return restartHoldReason(dataDir, lane) ?? subagentModelDenyReason(call.args);
 	if (call.name === "manage_subagents") {
 		if (lane) return undefined;
 		const action = String(call.args?.Action ?? call.args?.action ?? "").trim().toLowerCase();
 		return action === "list" ? SUBAGENT_POLL_DENY : undefined;
 	}
+	if (call.name === "manage_task") return taskPollDenyReason(call.args ?? {}, dataDir, now);
 	const args = call.args ?? {};
 	const locked = lockedCodeDir(dataDir);
 	if (call.name === "run_command") {

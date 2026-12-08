@@ -12,7 +12,7 @@ export const ENFORCED_RULES: EnforcedRule[] = [
 	// "Do not stop because a usage limit is low": a brief or follow-up with such a stop line is refused unless it quotes the owner.
 	{ id: "limit-stop", match: /(한도|사용량|할당량|quota|usage|limit)[^\n]{0,60}(멈추|중단|그만|\bstop|\bpause|\bhalt)|(멈추|중단|\bstop|\bpause|\bhalt)[^\n]{0,60}(한도|사용량|할당량|quota|usage limit|rate limit)/i, guard: "extension/guard-limit.ts:6" },
 	// Expensive models and max effort only when the owner asked.
-	{ id: "expensive-model", match: /(fable|xhigh|\bmax\b[^\n]{0,15}effort)[^\n]{0,80}(only|ask|요청|때만|물어)/i, guard: "extension/guard.ts:16" },
+	{ id: "expensive-model", match: /^(?![^\n]*(?:묻지\s*않고|without\s+asking|except\b|제외하고|빼고))[^\n]*(fable|xhigh|\bmax\b[^\n]{0,15}effort)[^\n]{0,80}(only|ask|요청|때만|물어)/i, guard: "extension/guard.ts:16" },
 	// Never restart the gateway from a shell.
 	{ id: "gateway-restart", match: /launchctl\s+(kickstart|stop|kill|bootout|unload|remove)/i, guard: "hub/systemdeny.ts:12" },
 	// A brief without a done-condition is refused.

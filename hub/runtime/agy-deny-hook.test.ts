@@ -212,3 +212,19 @@ test("agyDenyReason allows standalone rg/grep/find/ls in subagents while keeping
 	expect(await runHook({ conversationId: "sub-2", rootConversationId: "root-1", toolCall: { name: "run_command", args: { CommandLine: 'rg "foo" hub/' } } })).toEqual({ decision: "allow" });
 	expect(await runHook({ conversationId: "sub-2", rootConversationId: "root-1", toolCall: { name: "run_command", args: { CommandLine: "sleep 5" } } })).toMatchObject({ decision: "deny" });
 });
+
+test("installPlugin registers manage_task and agyDenyReason blocks repeated manage_task status polling within 60s", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "agy-hooks-task-"));
+	installPlugin(dir);
+	const hooks = JSON.parse(readFileSync(join(dir, "hooks.json"), "utf8"))["dotz-deny"].PreToolUse[0];
+	expect(hooks.matcher.split("|")).toContain("manage_task");
+
+	const data = mkdtempSync(join(tmpdir(), "agy-task-poll-"));
+	const t0 = 1_700_000_000_000;
+	expect(await agyDenyReason({ name: "manage_task", args: { Action: "status", TaskId: "t-1" } }, data, data, "", true, t0)).toBeUndefined();
+	expect(await agyDenyReason({ name: "manage_task", args: { Action: "status", TaskId: "t-1" } }, data, data, "", true, t0 + 15_000)).toContain("manage_task status");
+	expect(await agyDenyReason({ name: "manage_task", args: { Action: "status", TaskId: "t-2" } }, data, data, "", true, t0 + 20_000)).toBeUndefined();
+	expect(await agyDenyReason({ name: "manage_task", args: { Action: "kill", TaskId: "t-1" } }, data, data, "", true, t0 + 25_000)).toBeUndefined();
+	expect(await agyDenyReason({ name: "manage_task", args: { Action: "list" } }, data, data, "", true, t0 + 25_000)).toBeUndefined();
+	expect(await agyDenyReason({ name: "manage_task", args: { Action: "status", TaskId: "t-1" } }, data, data, "", true, t0 + 61_000)).toBeUndefined();
+});
