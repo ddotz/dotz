@@ -1,11 +1,11 @@
 // HTTP routes of the work channels, watches, schedules and lanes (the last part of the route chain). Split out of main.ts.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR, lanesModel, log, NAME, now, orchestratorModel, parseSelector, paths, selectorOf, workerModel } from "./config.ts";
+import { DATA_DIR, lanesModel, log, NAME, now, orchestratorModel, parseSelector, paths, selectorOf, splitThinking, workerModel } from "./config.ts";
 import { escalations, pickCandidate, wireEscalations, type Configured } from "./escalate.ts";
 import { deliverToSession } from "./lanewire.ts";
-import { ownerOnlyModel } from "./model-guard.ts";
-import { sessionModel } from "./control.ts";
+import { convOfTarget, ownerGate, ownerOnlyModel } from "./model-guard.ts";
+import { resolveModel, sessionModel } from "./control.ts";
 import { deferForLimit, limitWaitStarted } from "./limitwait.ts";
 import * as discord from "./discord.ts";
 import { emit } from "./events.ts";
@@ -265,10 +265,37 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				if (b.mode !== undefined && !mode) return json({ error: BAD_MODE }, 400);
 				const relay = parseRelayMode(b.relay);
 				if (b.relay !== undefined && !relay) return json({ error: BAD_RELAY }, 400);
+				const conv = typeof b.session === "string" && b.session ? b.session : MAIN;
+				let laneModelSelector = typeof b.model === "string" && b.model.trim() ? b.model.trim() : undefined;
+				let ownerAskedModel = false;
+				if (laneModelSelector) {
+					const split = splitThinking(laneModelSelector);
+					const hyphen = !split.thinking ? /^(.+)-(low|medium|high|xhigh|max)$/i.exec(split.model) : undefined;
+					const baseModel = hyphen ? hyphen[1]! : split.model;
+					const baseThinking = split.thinking || hyphen?.[2]?.toLowerCase() || undefined;
+					if (!baseModel.includes("/")) {
+						const all = await availableModels();
+						const allowed = RUNTIME_PROVIDERS[runtimeFor("lane").id];
+						const scoped = allowed ? all.filter(m => allowed.includes(m.provider)) : all;
+						const pool = scoped.length ? scoped : all;
+						if (pool.length) {
+							try {
+								const picked = resolveModel(baseModel, pool);
+								laneModelSelector = baseThinking ? `${picked}:${baseThinking}` : picked;
+							} catch {}
+						}
+					}
+					if (b.owner_message !== undefined) {
+						const verifiedSplit = splitThinking(laneModelSelector);
+						const modelGate = ownerGate(agent, { conv: convOfTarget(conv), model: verifiedSplit.model, thinking: verifiedSplit.thinking || baseThinking }, b.owner_message);
+						if ("denied" in modelGate) return json({ error: modelGate.denied, owner_message_required: true }, 403);
+						ownerAskedModel = true;
+					}
+				}
 				const asked = Boolean(b.owner_asked_for_fable) || !agent;
-				const dear = [b.model, b.worker_model].filter(m => m && isExpensive(String(m)));
+				const dear = [ownerAskedModel ? undefined : laneModelSelector, b.worker_model].filter(m => m && isExpensive(String(m)));
 				if (dear.length && !asked) return json({ error: `Fable and max/xhigh-effort models (${dear.join(", ")}) run only when the owner explicitly asks for them. Use the defaults, or relaunch with owner_asked_for_fable=true after they ask.` }, 409);
-				const unjustified = laneJustification(b.why, b.hours, Boolean(b.owner_asked_for_lane));
+				const unjustified = laneJustification(b.why, b.hours, Boolean(b.owner_asked_for_lane) || ownerAskedModel);
 				if (unjustified) {
 					log(`lane ${String(b.name)} refused: ${unjustified}`);
 					return json({ error: unjustified }, 409);
@@ -285,7 +312,6 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				}
 				// A session for another computer (docs/fleet.md): its own rules above ran here; the other computer runs its own again.
 				const fleetLaunch = activeFleetLaunch();
-				const conv = typeof b.session === "string" && b.session ? b.session : MAIN;
 				const toPlace = () => ({ cwd: String(b.cwd ?? ""), title: String(b.title).trim(), brief: String(b.brief ?? ""), why: String(b.why).trim(), ...(b.hours !== undefined ? { hours: Number(b.hours) } : {}), ...(b.est !== undefined ? { est: Number(b.est) } : {}), ...(b.owner_asked_for_lane ? { owner_asked_for_lane: true } : {}), conv });
 				if (typeof b.computer === "string" && b.computer.trim() && !fleetLaunch?.isSelf(b.computer)) {
 					if (!fleetLaunch) return json({ error: msg().fleetUnsent }, 409);
@@ -314,7 +340,7 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				const asking = b.escalation || peer || !turns ? undefined : turns.current();
 				const origin = { home, asking: asking?.from ? primaryTarget(conv) : asking?.target, askingMessage: asking?.from ? undefined : asking?.replyTo, isWork: (id: string) => Boolean(discord.channels.work[id]), threadParent: (id: string) => discord.channels.threads[id]?.parent };
 				const place = lanePlace({ ...origin, discordForWeb: postSettings().web_lanes });
-				const lane = launch(String(b.name), String(b.cwd), String(b.brief ?? ""), b.model, b.worker_model ? String(b.worker_model) : undefined, asked, String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode);
+				const lane = launch(String(b.name), String(b.cwd), String(b.brief ?? ""), laneModelSelector, b.worker_model ? String(b.worker_model) : undefined, asked || (ownerAskedModel && Boolean(laneModelSelector && isExpensive(laneModelSelector))), String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode);
 				if (relay) {
 					lane.relay = relay;
 					persist(lane);

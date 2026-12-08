@@ -102,7 +102,8 @@ test("AGY_ORCHESTRATOR_ASYNC is appended only for orchestrator sessions and neve
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("without `[later]`");
 	expect(AGY_ORCHESTRATOR_ASYNC).not.toContain("2+ independent requests");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("multi-file");
-	expect(AGY_ORCHESTRATOR_ASYNC).toContain('Model: "flash"');
+	expect(AGY_ORCHESTRATOR_ASYNC).not.toContain('Model: "flash"');
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("never `flash_lite`/`flash`/`pro`");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("dotz_lane");
 
 	const laneDir = mkdtempSync(join(tmpdir(), "agy-lane-"));

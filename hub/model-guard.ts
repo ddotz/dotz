@@ -29,10 +29,16 @@ export function convOfTarget(target: string | undefined): string | undefined {
 	return ["main", "orchestrator", "lanes", "workers"].includes(target) ? undefined : `lane:${target}`;
 }
 
-// Family of a model id or the owner's short name for it: "anthropic/claude-opus-5-5:high" and "opus" are both "opus".
+// Family of a model id or the owner's short name for it: "anthropic/claude-opus-5-5:high" -> "opus", "agy/gemini-4-neon:high" -> "neon".
+const GEMINI_VARIANTS = new Set(["neon", "carbon", "hydrogen", "argon"]);
 const familyOf = (input: string): string | undefined => {
 	const id = splitThinking(input.trim().toLowerCase()).model.split("/").pop() ?? "";
-	return id.split(/[^a-z]+/).find(w => w.length > 1 && w !== "claude");
+	const words = id.split(/[^a-z]+/).filter(w => w.length > 1);
+	if (words[0] === "gemini") {
+		const variant = words.find(w => GEMINI_VARIANTS.has(w));
+		if (variant) return variant;
+	}
+	return words.find(w => w !== "claude");
 };
 const ALIASES: Record<string, string[]> = {
 	opus: ["오퍼스", "오푸스"],
@@ -42,6 +48,10 @@ const ALIASES: Record<string, string[]> = {
 	mythos: ["미토스"],
 	gpt: ["지피티"],
 	gemini: ["제미나이", "제미니"],
+	neon: ["네온"],
+	carbon: ["카본"],
+	hydrogen: ["하이드로젠"],
+	argon: ["아르곤"],
 };
 const namesFamily = (text: string, family: string): boolean => text.includes(family) || (ALIASES[family] ?? []).some(a => text.includes(a));
 const KOREAN_LEVEL_WORDS: Record<string, RegExp> = {

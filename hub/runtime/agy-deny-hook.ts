@@ -19,6 +19,8 @@ const RESTART_HELD_FILE = "restart-held";
 const RESTART_HOLD_LANE = "게이트웨이 재시작 대기 중: 새 task 워커는 띄우지 않아요. 지금 도는 워커가 끝나면 재시작돼요. 지금 상태와 남은 일을 짧게 보고하고(report.md에 남아요) 멈추세요. 재시작 뒤 이어서 하라는 메시지가 와요.";
 const RESTART_HOLD_MAIN = "게이트웨이 재시작 대기 중: 새 task 워커와 세션은 띄우지 않아요. 지금 도는 워커가 끝나면 재시작돼요. 남은 일을 state.json open_tasks에 적고 멈추세요. 재시작 뒤 이어서 해요.";
 const SUBAGENT_POLL_DENY = "서브에이전트가 끝나면 시스템이 자동으로 깨워 줍니다. list로 폴링하지 말고 [later]로 대기하거나 다른 작업을 이어가세요.";
+const subagentModelDeny = (raw: string) =>
+	`invoke_subagent의 Model에 "${raw}"(flash_lite/flash/pro 등 추상 티어)를 지정할 수 없어요. 현재 세션 모델을 그대로 쓰려면 Model을 생략하거나 "inherit"로 호출하세요. 오너가 특정 모델(예: neon high)을 지정한 작업이면 dotz_lane launch에 정확한 model과 owner_message를 지정해 실행하세요.`;
 const SLEEP_DENY = "단독 sleep으로 대기하지 마세요. 백그라운드 작업·서브에이전트는 끝나면 시스템이 자동으로 깨워 주며, 정해진 시간 대기가 필요하면 schedule 도구를 사용하세요.";
 const CURL_TIMEOUT_DENY = "비-로컬 curl 호출에는 --max-time <초> (또는 -m <초>) 타임아웃을 지정하세요. (예: curl --max-time 15 ...)";
 const SLEEP_DURATION = /^(?:\d+(?:\.\d+)?|\.\d+|infinity)[smhd]?$/i;
@@ -333,8 +335,16 @@ function restartHoldReason(dataDir: string, lane?: string): string | undefined {
 	return lane ? RESTART_HOLD_LANE : RESTART_HOLD_MAIN;
 }
 
+function subagentModelDenyReason(args?: Record<string, unknown>): string | undefined {
+	const raw = args?.Model ?? args?.model;
+	if (raw === undefined || raw === null) return undefined;
+	const value = String(raw).trim();
+	if (!value || value.toLowerCase() === "inherit") return undefined;
+	return subagentModelDeny(value);
+}
+
 export async function agyDenyReason(call: Call, cwd: string, dataDir: string, lane = process.env.DOTZ_LANE, isSubagent = false): Promise<string | undefined> {
-	if (call.name === "invoke_subagent") return restartHoldReason(dataDir, lane);
+	if (call.name === "invoke_subagent") return restartHoldReason(dataDir, lane) ?? subagentModelDenyReason(call.args);
 	if (call.name === "manage_subagents") {
 		if (lane) return undefined;
 		const action = String(call.args?.Action ?? call.args?.action ?? "").trim().toLowerCase();

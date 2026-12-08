@@ -5,15 +5,18 @@ import { join } from "node:path";
 import { agyDenyReason } from "./agy-deny-hook.ts";
 import { AGY_ORCHESTRATOR_ASYNC, installPlugin, WORKER_AGENT } from "./agy-launch.ts";
 
-test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step and bug-investigation delegation rule concisely", () => {
+test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step, subagent model, and research-split delegation rules concisely", () => {
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<=4 tool steps");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("5+ tool-step");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("bug investigations");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("without `[later]`");
-	expect(AGY_ORCHESTRATOR_ASYNC).toContain('Model: "flash"');
+	expect(AGY_ORCHESTRATOR_ASYNC).not.toContain('Model: "flash"');
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("never `flash_lite`/`flash`/`pro`");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("owner_message");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<250K");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("dotz_lane");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain(`TypeName: "${WORKER_AGENT}"`);
-	expect(AGY_ORCHESTRATOR_ASYNC.length).toBeLessThanOrEqual(710);
+	expect(AGY_ORCHESTRATOR_ASYNC.length).toBeLessThanOrEqual(860);
 });
 
 test("installPlugin registers manage_subagents in PreToolUse matcher and excludes read_file", async () => {
@@ -161,6 +164,27 @@ test("installPlugin writes dotz-worker subagent without disabling hooks or listi
 	expect(md).toContain("mainAgent: false");
 	expect(md).not.toContain("inheritCustomizations: false");
 	expect(md).not.toContain("mcp_dotz_");
+	expect(md).toContain("~250K");
+});
+
+test("agyDenyReason blocks flash_lite, flash, pro, and arbitrary non-inherit Model on invoke_subagent while allowing inherit or omitted", async () => {
+	const data = mkdtempSync(join(tmpdir(), "agy-sub-model-"));
+	for (const model of ["flash_lite", "flash", "pro", "PRO", "Flash", "gemini-4-neon-high"]) {
+		const r1 = await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "Worker", Prompt: "x", Model: model } }, data, data, "");
+		expect(r1, model).toContain("flash_lite/flash/pro");
+		expect(r1, model).toContain("dotz_lane");
+		const r2 = await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "Worker", Prompt: "x", model } }, data, data, "demo");
+		expect(r2, `lane ${model}`).toContain("inherit");
+	}
+	for (const args of [
+		{ TypeName: "dotz-worker", Role: "Worker", Prompt: "x" },
+		{ TypeName: "dotz-worker", Role: "Worker", Prompt: "x", Model: "inherit" },
+		{ TypeName: "dotz-worker", Role: "Worker", Prompt: "x", Model: "INHERIT" },
+		{ TypeName: "dotz-worker", Role: "Worker", Prompt: "x", Model: "" },
+		{ TypeName: "image-generator", Role: "Image", Prompt: "draw" },
+	]) {
+		expect(await agyDenyReason({ name: "invoke_subagent", args }, data, data, ""), JSON.stringify(args)).toBeUndefined();
+	}
 });
 
 test("agyDenyReason allows standalone rg/grep/find/ls in subagents while keeping sleep, curl, and policy denies enforced", async () => {

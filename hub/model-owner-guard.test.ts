@@ -222,3 +222,39 @@ describe("I6: every model change is logged and recorded with who made it", () =>
 		expect(readFileSync(paths.log, "utf8")).toContain("model change: orchestrator a/one:high -> b/two:high by fallback");
 	});
 });
+
+describe("Gemini variant families and owner-specified model lane launches", () => {
+	test("ownerGate matches Gemini variant names (neon/carbon/hydrogen) in English and Korean and rejects mismatched variants", async () => {
+		const mid = say("업데이트 이슈 제대로 확인해. neon high로 처리한다");
+		const ok = await asAgent("PUT", "/api/models", { target: "orchestrator", model: "agy/gemini-4-neon", thinking: "high", owner_message: mid });
+		expect(ok.status).toBe(200);
+		const wrong = await asAgent("PUT", "/api/models", { target: "orchestrator", model: "agy/gemini-4-carbon", thinking: "high", owner_message: mid });
+		expect(wrong.status).toBe(403);
+		const koMid = say("네온 하이로 바꿔줘");
+		const koOk = await asAgent("PUT", "/api/models", { target: "orchestrator", model: "agy/gemini-4-neon", thinking: "high", owner_message: koMid });
+		expect(koOk.status).toBe(200);
+	});
+
+	test("POST /api/lanes accepts <1h launches when model + owner_message match the owner's ask, and refuses mismatched owner_message", async () => {
+		const mid = say("업데이트 이슈 제대로 확인해. neon high로 처리한다");
+		const base = {
+			name: "di-model-check",
+			title: "업데이트 확인",
+			cwd: "/nonexistent/dotz-model-test",
+			why: "오너가 neon high 모델을 지정해 독립 세션으로 실행해요",
+			hours: 0.5,
+			brief: "이슈 확인\nDone when: command `true`",
+		};
+		const wrongModel = await asAgent("POST", "/api/lanes", { ...base, model: "agy/gemini-4-carbon:high", owner_message: mid });
+		expect(wrongModel.status).toBe(403);
+		const wrongLevel = await asAgent("POST", "/api/lanes", { ...base, model: "agy/gemini-4-neon:xhigh", owner_message: mid });
+		expect(wrongLevel.status).toBe(403);
+		const withoutOwnerMsg = await asAgent("POST", "/api/lanes", { ...base, model: "agy/gemini-4-neon:high" });
+		expect(withoutOwnerMsg.status).toBe(409);
+		expect(String(((await withoutOwnerMsg.json()) as { error?: string }).error)).toContain("0.5h job does not get a lane");
+		// Valid owner_message passes both ownerGate and laneJustification (<1h waived), advancing past them to the cwd check (400).
+		const ok = await asAgent("POST", "/api/lanes", { ...base, model: "agy/gemini-4-neon:high", owner_message: mid });
+		expect(ok.status).toBe(400);
+		expect(String(((await ok.json()) as { error?: string }).error)).toContain("cwd must be an existing absolute path");
+	});
+});

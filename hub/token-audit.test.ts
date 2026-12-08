@@ -1,7 +1,7 @@
 // Nightly token audit on OmO session files: context shrink, projection re-pin and fallback attribution (hub/token-audit.ts).
 import { expect, test } from "bun:test";
 import fc from "fast-check";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
@@ -427,4 +427,35 @@ test("agy TCP port :443 connection resets are not misparsed as HTTP status 443 w
 	].join("\n")}\n`);
 	const s = analyze({ file, label: "오케스트레이터 agy-net [agy]", child: false, runtime: "agy" }, T0 - 1);
 	expect(s.errCodes).toEqual({ other: 2, "503": 1, "429": 1 });
+});
+
+test("unpriced agy expensive-effort findings carry tokens so material() alerts on >=1M token runs and agy busts note implicit cache misses", () => {
+	const cfgFile = join(DATA_DIR, "config.json");
+	const prevCfg = existsSync(cfgFile) ? readFileSync(cfgFile, "utf8") : undefined;
+	try {
+		writeFileSync(cfgFile, JSON.stringify({ ...(prevCfg ? JSON.parse(prevCfg) : {}), guard: { ask_before_expensive: true, expensive_models: ["fable", ":xhigh"] } }));
+		const file = join(DATA_DIR, "audit-agy-xhigh.jsonl");
+		const rows = [
+			{ source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: at(0), content: "[Message] sender=01a1a03d-89dd-74a5-a67c-02759cfe1bde task" },
+			{ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(0), model: "gemini-4-hydrogen-tiered-xhigh", input_tokens: 200_000, cache_read_tokens: 0, output_tokens: 500 },
+			{ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(1), model: "gemini-4-hydrogen-tiered-xhigh", input_tokens: 210_000, cache_read_tokens: 0, output_tokens: 500 },
+			...Array.from({ length: 4 }, (_, i) => ({
+				source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(2 + i), model: "gemini-4-hydrogen-tiered-xhigh", input_tokens: 5_000, cache_read_tokens: 210_000, output_tokens: 500,
+			})),
+		];
+		writeFileSync(file, `${rows.map(r => JSON.stringify(r)).join("\n")}\n`);
+		const s = analyze({ file, label: "워커 xhigh [agy]", child: true, runtime: "agy" }, T0 - 1);
+		const findings = findingsOf([s]);
+		const dear = findings.find(x => x.kind === "비싼 모델");
+		expect(dear).toBeDefined();
+		expect(dear?.flag).toBe(true);
+		expect(dear?.tokens).toBeGreaterThan(1_000_000);
+		expect(dear?.amount).toContain("tok");
+		expect(material(dear!)).toBe(true);
+		const bust = findings.find(x => x.kind === "캐시 깨짐");
+		expect(bust?.evidence).toContain("agy 암묵적 캐시 일시 미스");
+	} finally {
+		if (prevCfg === undefined) rmSync(cfgFile, { force: true });
+		else writeFileSync(cfgFile, prevCfg);
+	}
 });

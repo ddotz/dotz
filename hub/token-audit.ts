@@ -85,8 +85,8 @@ type Stats = {
 	wakes: Record<string, { n: number; tokens: number; cost: number }>; warmings: number; watchWakes: Record<string, { n: number; cost: number }>;
 	errTurns: number; maxErrStreak: number; errCodes: Record<string, number>; compactErr: number;
 	maxBigStreak: number; bigTokens: number; bigCost: number;
-	fbTurns: number; fbModels: Set<string>; fbIntended: Set<string>; intended?: string; fbSegs: number[][]; shrinks: number;
-	fable: number; fableCost: number; effortTurns: number; effortCost: number; expensiveCost: number; efforts: Set<string>;
+	fbTurns: number; fbTokens: number; fbModels: Set<string>; fbIntended: Set<string>; intended?: string; fbSegs: number[][]; shrinks: number;
+	fable: number; fableCost: number; fableTokens: number; effortTurns: number; effortCost: number; effortTokens: number; expensiveCost: number; expensiveTokens: number; efforts: Set<string>;
 	dearModels: Set<string>; dearLevels: Set<string>; dearFirst: number; dearLast: number; modelCost: Record<string, number>; modelTokens: Record<string, number>;
 	maxToolStreak: number; maxToolDesc: string; loopTokens: number; loopCost: number; readRate: number;
 };
@@ -121,8 +121,8 @@ const BUST_HINTS = BUST_FIX.map(([re]) => re);
 export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisions: Decisions = new Map()): Stats {
 	const s: Stats = {
 		src, intended: src.requested, fbSegs: [], shrinks: 0, turns: 0, tokens: 0, cost: 0, cw: 0, cr: 0, out: 0, maxCtx: 0, compactions: 0, busts: [], rebuilds: [], explained: {}, bigNew: 0, wakes: {}, warmings: 0, watchWakes: {},
-		errTurns: 0, maxErrStreak: 0, errCodes: {}, compactErr: 0, maxBigStreak: 0, bigTokens: 0, bigCost: 0, fbTurns: 0, fbModels: new Set(), fbIntended: new Set(),
-		fable: 0, fableCost: 0, effortTurns: 0, effortCost: 0, expensiveCost: 0, efforts: new Set(), dearModels: new Set(), dearLevels: new Set(), dearFirst: 0, dearLast: 0, modelCost: {}, modelTokens: {}, maxToolStreak: 0, maxToolDesc: "", loopTokens: 0, loopCost: 0, readRate: 0,
+		errTurns: 0, maxErrStreak: 0, errCodes: {}, compactErr: 0, maxBigStreak: 0, bigTokens: 0, bigCost: 0, fbTurns: 0, fbTokens: 0, fbModels: new Set(), fbIntended: new Set(),
+		fable: 0, fableCost: 0, fableTokens: 0, effortTurns: 0, effortCost: 0, effortTokens: 0, expensiveCost: 0, expensiveTokens: 0, efforts: new Set(), dearModels: new Set(), dearLevels: new Set(), dearFirst: 0, dearLast: 0, modelCost: {}, modelTokens: {}, maxToolStreak: 0, maxToolDesc: "", loopTokens: 0, loopCost: 0, readRate: 0,
 	};
 	const sessionDecisions = decisions.get(sessionIdOf(src.file) ?? "") ?? [];
 	const decisionIn = (from: number, to: number) => sessionDecisions.findLast(d => d.ts > from && d.ts <= to);
@@ -223,16 +223,19 @@ export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisi
 			if (dear(model)) {
 				s.fable++;
 				s.fableCost += cost;
+				s.fableTokens += tokens;
 				s.dearModels.add(bare);
 			}
 			if (level && dear(`:${level}`)) {
 				s.effortTurns++;
 				s.effortCost += cost;
+				s.effortTokens += tokens;
 				s.efforts.add(`${bare}:${level}`);
 				s.dearLevels.add(level);
 			}
 			if (dear(model) || (level && dear(`:${level}`))) {
 				s.expensiveCost += cost;
+				s.expensiveTokens += tokens;
 				s.dearFirst ||= ts;
 				s.dearLast = ts;
 			}
@@ -270,6 +273,7 @@ export function analyze(src: Src, since: number, exhaust: Exhaust[] = [], decisi
 			addBigContext(s, run, ctx, BIG_CTX, tokens, cost);
 			if (s.intended && !sameModel(model, s.intended)) {
 				s.fbTurns++;
+				s.fbTokens += tokens;
 				s.fbModels.add(model);
 				s.fbIntended.add(s.intended);
 				if (!fbOpen) s.fbSegs.push([]);
@@ -315,10 +319,11 @@ export function findingsOf(results: Stats[], exhaust: Exhaust[] = [], asked: (s:
 			for (const e of s.busts.filter(b => !b.cause).flatMap(b => b.events)) count[e] = (count[e] ?? 0) + 1;
 			const top = Object.entries(count).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([e]) => e);
 			const known = Object.keys(CAUSE).map(c => [c, s.busts.filter(b => b.cause === c).length] as const).filter(([, n]) => n);
+			const noInjectHint = s.src.runtime === "agy" ? "주입 이벤트 없음(agy 암묵적 캐시 일시 미스 또는 프롬프트/도구 변경, 미증명)" : "모델에 가는 주입 이벤트 없음: 도구 목록/시스템 프롬프트 변경 의심(미증명)";
 			F.push({
 				flag: s.busts.length >= 3 || uncached > 1e6, kind: "캐시 깨짐", who, tip: "직전 주입 이벤트 확인",
 				what: `캐시 깨짐 ${s.busts.length}회 (압축/모델 변경/TTL 공백 아님)`, amount: `미캐시 재입력 ${M(uncached)} tok, ${usd(cost)}`, save, cost, tokens: uncached,
-				evidence: s.busts.slice(0, 6).map(b => `${kst(b.ts)} 새로 ${K(b.uncached)}/읽기 ${K(b.cr)} (직전 ${K(b.prevCtx)}) <- ${b.cause ? `${b.cause === "idle" ? "" : "원인: "}${CAUSE[b.cause][0]}` : b.events.join(", ") || "모델에 가는 주입 이벤트 없음: 도구 목록/시스템 프롬프트 변경 의심(미증명)"}`).join("; "),
+				evidence: s.busts.slice(0, 6).map(b => `${kst(b.ts)} 새로 ${K(b.uncached)}/읽기 ${K(b.cr)} (직전 ${K(b.prevCtx)}) <- ${b.cause ? `${b.cause === "idle" ? "" : "원인: "}${CAUSE[b.cause][0]}` : b.events.join(", ") || noInjectHint}`).join("; "),
 				fix: [
 					...known.map(([c, n]) => `${CAUSE[c][0]} x${n} -> ${CAUSE[c][1]}`),
 					...new Set(top.flatMap(e => BUST_FIX.find(([re]) => re.test(e))?.[1] ?? [])),
@@ -359,9 +364,10 @@ export function findingsOf(results: Stats[], exhaust: Exhaust[] = [], asked: (s:
 		if (fable || effortTurns) {
 			const parts = [fable ? `비싼 모델 응답 ${s.fable}회 (${usd(s.fableCost)})` : "", effortTurns ? `비싼 생각 수준 ${s.effortTurns}턴 (${usd(s.effortCost)}; ${[...s.efforts].join(", ")})` : ""].filter(Boolean);
 			const cost = fable && effortTurns ? s.expensiveCost : fable ? s.fableCost : s.effortCost;
+			const tokens = fable && effortTurns ? s.expensiveTokens : fable ? s.fableTokens : s.effortTokens;
 			F.push({
 				flag: fable > 0 || effortTurns >= EFFORT_FLAG_TURNS, kind: "비싼 모델", who, tip: "오너가 요청한 것인지 확인",
-				what: parts.join(" + "), amount: usd(cost), save: 0, cost,
+				what: parts.join(" + "), amount: cost === 0 && tokens > 0 ? `${M(tokens)} tok, ${usd(cost)}` : usd(cost), save: 0, cost, tokens,
 				evidence: "규칙: 설정(guard.expensive_models)에 적은 모델·생각 수준은 오너가 요청할 때만 (오너가 요청한 세션이면 무시)",
 				fix: "제안: 이 세션/워커의 모델 경로(역할·폴백 체인·레인 모델 선택)에서 비싼 모델이 기본으로 새어 들어오는지 확인",
 			});
@@ -370,7 +376,7 @@ export function findingsOf(results: Stats[], exhaust: Exhaust[] = [], asked: (s:
 			// A fallback while the intended model is rate-limited is the chain working; staying on it >60 min after is the leak.
 			const after = Math.max(0, ...s.fbSegs.map(seg => fallbackAfterCapacity(seg, exhaust)));
 			F.push({
-				flag: s.fbTurns >= 20 && after > 60, kind: "폴백 모델", who, tip: "원래 모델 복귀 확인", what: `의도한 ${[...s.fbIntended].join(", ")}이 아닌 ${[...s.fbModels].join(", ")}로 ${s.fbTurns}턴`, amount: `${s.fbTurns}턴`, save: 0,
+				flag: s.fbTurns >= 20 && after > 60, kind: "폴백 모델", who, tip: "원래 모델 복귀 확인", what: `의도한 ${[...s.fbIntended].join(", ")}이 아닌 ${[...s.fbModels].join(", ")}로 ${s.fbTurns}턴`, amount: `${s.fbTurns}턴`, save: 0, tokens: s.fbTokens,
 				evidence: after > 0 ? `한도(429)가 풀린 뒤에도 폴백 ${Math.round(after)}분` : "모두 한도(429 retry-after) 안의 폴백: 체인이 정상 작동 중",
 				fix: after > 60 ? "제안: 한도가 풀린 뒤에도 폴백에 머무는지 확인 - 의도한 모델 복원" : undefined,
 			});
