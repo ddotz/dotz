@@ -391,7 +391,7 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 			} catch (e) {
 				log(`reply draft: rules for mail ${m.key} not matched: ${(e as Error).message}`);
 				noteLimit(e, m);
-				if (!requested && !auto) return "failed";
+				if (!requested && (!auto || m.needs === false)) return "failed";
 			}
 		}
 		const rule = hit.rule;
@@ -414,7 +414,7 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 				return "off";
 			}
 		}
-		if (!requested && !auto && !rule) {
+		if (!requested && (!auto || m.needs === false) && !rule) {
 			markDrafted(looked);
 			return "skipped";
 		}

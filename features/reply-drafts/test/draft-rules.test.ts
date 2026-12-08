@@ -235,6 +235,17 @@ describe("an offer drafted by a rule", () => {
 		const r = fakeModel(["1", j(reply)]);
 		expect(await offerMailDraft({ ...askMail, key: "r-9", needs: false }, { send: sink().send, call: r.call })).toBe("offered");
 	});
+	test("with 자동 초안 on and a rule on, a needs: false mail that matches no rule skips without drafting, while a matching one is offered", async () => {
+		enable(env, { apps: { mail: { auto: true } }, draftRules: { mail: [{ id: "r1", ...RULE, on: true }] } });
+		const noHit = fakeModel(["0", j(reply)]);
+		const out = sink();
+		expect(await offerMailDraft({ ...askMail, key: "r-10", needs: false }, { send: out.send, call: noHit.call })).toBe("skipped");
+		expect(noHit.calls).toHaveLength(1);
+		expect(out.sent).toEqual([]);
+		const hit = fakeModel(["1", j(reply)]);
+		expect(await offerMailDraft({ ...askMail, key: "r-11", needs: false }, { send: out.send, call: hit.call })).toBe("offered");
+		expect(hit.calls).toHaveLength(2);
+	});
 	test("a rule file that is not there is named on the card", async () => {
 		rulesOff([{ ...RULE, files: ["없는 파일.pdf"] }]);
 		const out = sink();
