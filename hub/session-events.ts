@@ -185,6 +185,8 @@ function readPiEvents(file: string, onEvent: (ev: SessionEvent) => void, include
 function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includeToolResults: boolean): void {
 	let first = true;
 	let lastModel = "";
+	let turnIdx = 0;
+	let pendingCalls: { id: string; name?: string }[] = [];
 	eachLine(file, line => {
 		if (line.length < 20) return;
 		const o = parseRec(line);
@@ -238,8 +240,9 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 			return;
 		}
 		if (type === "GENERIC") {
+			const call = pendingCalls.shift();
 			if (includeToolResults && (o.status === "ERROR" || o.status === "INVALID" || o.error)) {
-				onEvent({ kind: "tool_result", ts, isError: true, text: asStr(o.error) ?? content });
+				onEvent({ kind: "tool_result", ts, toolCallId: call?.id, toolName: call?.name, isError: true, text: asStr(o.error) ?? content });
 			}
 			return;
 		}
@@ -255,10 +258,12 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 		const input = asNum(o.input_tokens);
 		const cr = asNum(o.cache_read_tokens);
 		const out = asNum(o.output_tokens);
-		const calls = asArr(o.tool_calls).map(c => {
+		const seq = ++turnIdx;
+		const calls = asArr(o.tool_calls).map((c, idx) => {
 			const r = asRec(c);
-			return { name: asStr(r.name), arguments: r.args };
+			return { id: asStr(r.id) ?? `agy:${seq}:${idx}`, name: asStr(r.name), arguments: r.args };
 		});
+		pendingCalls = calls.map(c => ({ id: c.id, name: c.name }));
 		const st = (asStr(o.status) ?? "").toUpperCase();
 		const stopReason = st === "ERROR" || st === "FAILED" ? "error" : st === "CANCELED" || st === "CANCELLED" ? "aborted" : calls.length ? "toolUse" : "stop";
 		onEvent({

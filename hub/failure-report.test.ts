@@ -378,4 +378,37 @@ describe("shadow Claude sessions, merged wake labels and agy worker completion",
 		expect(classifyToolError("<tool_use_error>Blocked: sleep 45")).toBe("정책 차단");
 		expect(classifyToolError("PreToolUse:AskUserQuestion hook error: blocked")).toBe("정책 차단");
 	});
+
+	test("agy parallel GENERIC tool errors attribute to each matching tool call instead of the last call in the turn", () => {
+		const home = join(root, "agy-parallel-tool-attr");
+		write(
+			join(home, ".gemini", "antigravity-cli", "brain", "66666666-0000-0000-0000-000000000006", ".system_generated", "logs", "transcript.jsonl"),
+			`${JSON.stringify({ type: "USER_INPUT", status: "DONE", created_at: iso(8), content: "<USER_REQUEST>\nfix\n</USER_REQUEST>" })}\n`,
+			`${JSON.stringify({
+				type: "PLANNER_RESPONSE",
+				status: "DONE",
+				created_at: iso(7),
+				model: "gemini-4-neon-medium",
+				input_tokens: 1000,
+				cache_read_tokens: 3000,
+				output_tokens: 0,
+				tool_calls: [
+					{ name: "run_command", args: { CommandLine: "ls" } },
+					{ name: "read_file", args: { Path: "/tmp/a", StartLine: 515, EndLine: 100 } },
+					{ name: "edit_file", args: { Path: "/tmp/a", Target: "x", Replacement: "y" } },
+					{ name: "run_command", args: { CommandLine: "pwd" } },
+				],
+			})}\n`,
+			`${JSON.stringify({ type: "GENERIC", status: "DONE", created_at: iso(7), content: "ok" })}\n`,
+			`${JSON.stringify({ type: "GENERIC", status: "ERROR", created_at: iso(7), error: "invalid line range: StartLine 515 is greater than EndLine 100" })}\n`,
+			`${JSON.stringify({ type: "GENERIC", status: "ERROR", created_at: iso(7), error: "target content not found in the file; the Target must exactly match existing file text" })}\n`,
+			`${JSON.stringify({ type: "GENERIC", status: "DONE", created_at: iso(7), content: "/tmp" })}\n`,
+		);
+		const r = run(home);
+		const inputErr = cls(r.toolErrors, "입력 오류");
+		expect(inputErr).toMatchObject({ count: 2, tokens: 2000 });
+		expect(inputErr?.top).toContain("read_file 1");
+		expect(inputErr?.top).toContain("edit_file 1");
+		expect(inputErr?.top).not.toContain("run_command");
+	});
 });
