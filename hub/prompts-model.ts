@@ -103,7 +103,7 @@ export type PromptDeps = {
 	/** Owner messages from before this process started (the inbox tail), for an answer that has no prompt. */
 	recent?: () => OwnerMessage[];
 	/** Did the orchestrator answer in `target` after `at`? Settles stored prompts that carry no message id (written before web messages had one). */
-	answeredSince?: (target: string, at: number) => boolean;
+	answeredSince?: (target: string, at: number, replyTo?: string) => boolean;
 	/** These messages of `target` were answered by an answer that names another one of the burst. */
 	settled?: (target: string, ids: string[]) => void;
 	/** A turn ended and was settled (`text`: its prompt, none for a run no prompt of ours started); not one a provider error stopped before it answered (that request stays open). */
@@ -196,12 +196,12 @@ export function resolveSendReplyTo(
 		resultFor: (target: string) => string | undefined;
 	},
 ): ReplyResolution {
-	const openIn = [
-		...(s.current && !s.current.done && !s.current.cancelled && !s.current.from && s.current.target && sameConv(s.current.target, target) ? [s.current] : []),
-		...s.prompts.filter(p => !p.done && !p.cancelled && !p.from && p.target && sameConv(p.target, target)),
-		...s.openDeferred.filter(d => !d.from && d.target && sameConv(d.target, target)),
-	];
 	if (replyTo) {
+		const openIn = [
+			...(s.current && !s.current.done && !s.current.cancelled && !s.current.from && s.current.target && sameConv(s.current.target, target) ? [s.current] : []),
+			...s.prompts.filter(p => !p.done && !p.cancelled && !p.from && p.target && sameConv(p.target, target)),
+			...s.openDeferred.filter(d => !d.from && d.target && sameConv(d.target, target)),
+		];
 		for (const w of s.woke) {
 			if (w.in || Date.now() - w.at > ORPHAN_MAX_AGE_MS) continue;
 			const l = s.links.get(w.id);
@@ -211,20 +211,6 @@ export function resolveSendReplyTo(
 		}
 		const rebound = openIn.findLast(p => p.quoted?.includes(replyTo) && p.replyTo && !s.isAnswered(p.replyTo))?.replyTo;
 		if (rebound && rebound !== replyTo) return { replyTo: rebound, correctedFrom: replyTo, reason: "quoted" };
-		const isOpen =
-			!s.isAnswered(replyTo) &&
-			(openIn.some(p => matchesPrompt(p, replyTo)) ||
-				s.woke.some(w => {
-					if (w.in || Date.now() - w.at > ORPHAN_MAX_AGE_MS) return false;
-					const l = s.links.get(w.id);
-					if (!l || l.delivered || l.cancelled || !sameConv(l.target, target)) return false;
-					if (l.handedId && s.deferred.some(d => d.from && dispatchOf(d) === l.handedId)) return false;
-					return l.replyTo === replyTo || l.also?.includes(replyTo) === true;
-				}));
-		if (!s.current && !isOpen) {
-			const woken = s.resultFor(target);
-			if (woken) return { replyTo: woken, correctedFrom: replyTo, reason: "worker" };
-		}
 		return { replyTo };
 	}
 	if (!s.current) {

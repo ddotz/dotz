@@ -722,7 +722,7 @@ export function createPrompts(deps: PromptDeps) {
 		const fresh = unanswered.filter(p => {
 			if (!p.text || Date.now() - (p.at ?? 0) >= REPLAY_MAX_AGE_MS) return false;
 			if (deps.regenerated?.(p.text)) { deps.log(`not replaying a gateway nudge for ${p.target ?? "-"}: the silent-wait check sends it again if still due`); return false; }
-			const done = isAnswered(settledKey(p)) || (p.run ? deps.runSettled?.(p.run) === true : Boolean(p.target && p.at && !waits(p) && !p.from && !p.handback && !p.handedId && deps.answeredSince?.(p.target, p.at)));
+			const done = isAnswered(settledKey(p)) || (p.run ? deps.runSettled?.(p.run) === true : Boolean(p.target && p.at && !waits(p) && !p.from && !p.handback && !p.handedId && deps.answeredSince?.(p.target, p.at, p.replyTo)));
 			if (done) deps.log(`not replaying ${p.target ?? "-"} ${p.replyTo ?? "(no id)"} after the restart: already answered`);
 			return !done;
 		});

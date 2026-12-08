@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { cfg, HUB_TOKEN, paths } from "./config.ts";
-import { emit, type HubEvent } from "./events.ts";
+import { answeredSince, emit, type HubEvent } from "./events.ts";
 import { msg } from "./i18n.ts";
 import { bursts, flush, sendWeb } from "./intake.ts";
 import { main } from "./orchestrator.ts";
@@ -125,34 +125,32 @@ test("case 1: woken dotz_send omitting reply_to auto-attributes to woken worker 
 	expect(u.q.deferredOpen()).toEqual([]);
 });
 
-test("case 2: woken dotz_send with already-answered or stale reply_to corrects to open woken worker link; refuses when no woken link remains", async () => {
+test("case 2: woken dotz_send never hijacks explicit reply_to onto another open worker; already-answered reply_to is refused and omitted reply_to still resolves to woken worker", async () => {
 	const before = outboxRows().length;
 	queue.markAnswered("ra-old-answered");
 	deferOnMain("open worker request", "ra-c2-open", "w-c2-open");
 
 	queue.workersDone(["w-c2-open"]);
-	const corrected = await dotzSend({ target: "web", text: "Completed the open worker request.", reply_to: "ra-old-answered" });
-	expect(corrected).toMatchObject({ delivered: true });
-	await settle();
+	const refused = await dotzSend({ target: "web", text: "Late extra remark for the old message.", reply_to: "ra-old-answered" });
+	expect(refused.delivered).toBe(false);
+	expect(String(refused.reason)).toContain("already answered");
+	expect(queue.isAnswered("ra-c2-open")).toBe(false);
+	expect(queue.deferredOpen().some(d => d.replyTo === "ra-c2-open")).toBe(true);
 
-	const rows = outboxRows().slice(before).filter(e => e.kind === "out" && e.source === "orchestrator");
-	expect(rows.map(r => r.reply_to)).toEqual(["ra-c2-open"]);
+	const explicit = await dotzSend({ target: "web", text: "Direct answer to an untracked explicit message.", reply_to: "ra-c2-explicit" });
+	expect(explicit).toMatchObject({ delivered: true });
+	await settle();
+	expect(outboxRows().slice(before).filter(e => e.kind === "out" && e.source === "orchestrator").map(r => r.reply_to)).toEqual(["ra-c2-explicit"]);
+	expect(queue.isAnswered("ra-c2-open")).toBe(false);
+	expect(queue.deferredOpen().some(d => d.replyTo === "ra-c2-open")).toBe(true);
+
+	const beforeOmitted = outboxRows().length;
+	const woken = await dotzSend({ target: "web", text: "Completed the open worker request." });
+	expect(woken).toMatchObject({ delivered: true });
+	await settle();
+	expect(outboxRows().slice(beforeOmitted).filter(e => e.kind === "out" && e.source === "orchestrator").map(r => r.reply_to)).toEqual(["ra-c2-open"]);
 	expect(queue.isAnswered("ra-c2-open")).toBe(true);
 	expect(queue.deferredOpen().some(d => d.replyTo === "ra-c2-open")).toBe(false);
-
-	const second = await dotzSend({ target: "web", text: "Late extra remark for the old message.", reply_to: "ra-old-answered" });
-	expect(second.delivered).toBe(false);
-	expect(String(second.reason)).toContain("already answered");
-
-	const before2 = outboxRows().length;
-	deferOnMain("second worker request", "ra-c2-open2", "w-c2-open2");
-	queue.workersDone(["w-c2-open2"]);
-	const correctedBotTs = await dotzSend({ target: "web", text: "Completed the second worker request.", reply_to: "2026-12-03T23:48:02.925Z" });
-	expect(correctedBotTs).toMatchObject({ delivered: true });
-	await settle();
-	const rows2 = outboxRows().slice(before2).filter(e => e.kind === "out" && e.source === "orchestrator");
-	expect(rows2.map(r => r.reply_to)).toEqual(["ra-c2-open2"]);
-	expect(queue.deferredOpen().some(d => d.replyTo === "ra-c2-open2")).toBe(false);
 });
 
 test("case 2b: woken onOrphanAnswer for an already-answered side-job worker does not re-attach to the old message", async () => {
@@ -263,4 +261,36 @@ test("case 2c: lateRequest never re-attaches a reply_to-less dotz_send to an alr
 	await settle();
 	const rows = outboxRows().slice(before).filter(e => e.kind === "out" && e.source === "orchestrator");
 	expect(rows.map(r => r.reply_to)).toEqual([null]);
+});
+
+test("case 5: answeredSince and restart replay ignore out events with a different explicit reply_to while still honoring matching or reply_to-less answers", () => {
+	const conv = `web:ra-c5-${Date.now()}`;
+	const t0 = Date.now() - 10_000;
+	const t1 = t0 + 1000;
+	const t2 = t0 + 2000;
+	emit("outbox", { ts: new Date(t2).toISOString(), kind: "out", source: "orchestrator", target: conv, text: "Answer to earlier message", reply_to: "ra-c5-early" });
+
+	expect(answeredSince(conv, t1, "ra-c5-newer")).toBe(false);
+	expect(answeredSince(conv, t1)).toBe(false);
+	expect(answeredSince(conv, t0, "ra-c5-early")).toBe(true);
+
+	const first = mkUnit({ answeredSince });
+	expect(
+		first.q.replay(
+			[
+				{ text: "earlier request", at: t0, target: conv, replyTo: "ra-c5-early" },
+				{ text: "newer unanswered request", at: t1, target: conv, replyTo: "ra-c5-newer" },
+			],
+			t => t,
+		),
+	).toBe(1);
+	expect(first.s.delivered).toEqual(["newer unanswered request"]);
+
+	emit("outbox", { ts: new Date(t2 + 1000).toISOString(), kind: "out", source: "orchestrator", target: conv, text: "Combined answer without reply_to", reply_to: null });
+	expect(answeredSince(conv, t1, "ra-c5-newer")).toBe(true);
+	expect(answeredSince(conv, t1)).toBe(true);
+
+	const second = mkUnit({ answeredSince });
+	expect(second.q.replay([{ text: "newer unanswered request", at: t1, target: conv, replyTo: "ra-c5-newer" }], t => t)).toBe(0);
+	expect(second.s.delivered).toEqual([]);
 });

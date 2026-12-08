@@ -401,9 +401,9 @@ export function ownerAnsweredSince(conv: string, id: string, ts: string): boolea
 	return ids.size > 0 && (recent.some(answered) || tailEvents(paths.outbox).some(answered));
 }
 
-// Did the orchestrator answer in `target` after `at` (ms)? A stored prompt without a message id counts as answered then.
-export function answeredSince(target: string, at: number): boolean {
-	return tailEvents(paths.outbox).some(e => e.kind === "out" && e.source === "orchestrator" && e.target === target && !e.update_key && !e.direct_lane && Date.parse(String(e.ts)) > at);
+// Did the orchestrator answer in `target` after `at` (ms)? An out event with a different explicit `reply_to` does not settle another prompt.
+export function answeredSince(target: string, at: number, replyTo?: string): boolean {
+	return tailEvents(paths.outbox).some(e => e.kind === "out" && e.source === "orchestrator" && e.target === target && !e.update_key && !e.direct_lane && (!e.reply_to || (replyTo !== undefined && e.reply_to === replyTo)) && Date.parse(String(e.ts)) > at);
 }
 
 // The owner's messages in the inbox log tail (oldest first), for an answer that has no prompt after a restart (prompts.ts).
