@@ -639,6 +639,28 @@ describe("answered drafts", () => {
 		expect(getDraft("RSTALE01")!.status).toBe("pending");
 	});
 
+	test("sendDraft allows a manual reply draft on a mail already replied before it, and refuses if replied after it", async () => {
+		const before = "2026-01-01T00:00:00.000Z";
+		const created = "2026-01-02T00:00:00.000Z";
+		const later = "2026-01-03T00:00:00.000Z";
+		stored([{ key: "naver-replied-2", source: "naver", reply: "replied", sentAt: before }]);
+		addDraft(rec({ id: "RMAN0001", source: "naver", ref: "naver-replied-2", manual: true, created }));
+		emitApproval("RMAN0001");
+		let sentCalled = false;
+		const ok = await sendDraft("RMAN0001", { send: async () => (sentCalled = true, { ok: true, message: "sent", sent: "yes" }) });
+		expect(ok).toMatchObject({ ok: true });
+		expect(sentCalled).toBe(true);
+		expect(getDraft("RMAN0001")!.status).toBe("sent");
+
+		stored([{ key: "naver-replied-3", source: "naver", reply: "replied", sentAt: later }]);
+		addDraft(rec({ id: "RMAN0002", source: "naver", ref: "naver-replied-3", manual: true, created }));
+		emitApproval("RMAN0002");
+		let laterSent = false;
+		const refused = await sendDraft("RMAN0002", { send: async () => (laterSent = true, { ok: true, message: "sent", sent: "yes" }) });
+		expect(refused).toMatchObject({ ok: false, sent: "no", code: "stale" });
+		expect(laterSent).toBe(false);
+	});
+
 	test("L2: realMailLink.compose forwards postLink into draft origin.link", async () => {
 		enable(env, {});
 		const r = await realMailLink({}).compose({ app: "mail", to: "kim@example.com", subject: "자료", body: "자료 보내드립니다.", commentId: "cm:youtube:c1", postLink: "https://www.youtube.com/watch?v=abc123" });

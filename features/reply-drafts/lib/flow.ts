@@ -18,7 +18,7 @@ import { basename, relative, sep } from "node:path";
 import { boxById, boxFolders } from "./box.ts";
 import { checkDraft, checkText, readCheck } from "./check-draft.ts";
 import { configConflicts, outgoingMail, ruleFilePath } from "./rules.ts";
-import { canAttach, checkExternalDuplicate, mailReplyState, readMailBody, readWebmailSentPage1, sendsThroughZele, sendWith, settleAccount, threadMoved, type WebmailSentReader, webmailSite, zeleAccountOf, type Sent, type SendOutcome } from "./senders.ts";
+import { canAttach, checkExternalDuplicate, mailRepliedAlready, readMailBody, readWebmailSentPage1, sendsThroughZele, sendWith, settleAccount, threadMoved, type WebmailSentReader, webmailSite, zeleAccountOf, type Sent, type SendOutcome } from "./senders.ts";
 import { carryStagedFiles, cloudPlaceholder, removeStagedFile, requestDownload, retryWanted, stagedFiles, stagedName, stageFiles, stageWanted, stageWantedSync, type StageOpts, type Want } from "./staged.ts";
 import { dataDir, INSTALL, loadPairs, loadSettings, ownReplies, paths, recipientFile, recordForbidden, recordPattern, type ToneKey } from "./settings.ts";
 import { draftRules, pairSource, type DraftRules } from "./draft-rules.ts";
@@ -561,6 +561,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	if (old.wantFiles?.length) rec.wantFiles = old.wantFiles;
 	if (old.libraryMiss) rec.libraryMiss = true;
 	if (old.compose) rec.compose = true;
+	if (old.manual) rec.manual = true;
 	if (old.request !== undefined) rec.request = old.request;
 	if (old.accounts) rec.accounts = old.accounts;
 	if (old.origin) rec.origin = old.origin;
@@ -688,7 +689,7 @@ export async function sendDraft(id: string, deps: FlowDeps, opts: { withReply?: 
 	if (issues.length) return { ok: false, text: `${ATTACH_REFUSED} ${issues.join(" · ")}. ${ATTACH_AS_IS_HINT}`, sent: "no", ...(issues.length === 1 && pendingFiles.length ? { code: "file_pending" } : { code: "attach_mismatch", vars: { issues: issues.join(" · ") } }) };
 	const found = readCheck(d, owned).refuse;
 	if (found.length) return { ok: false, text: `${LINT_REFUSED} ${found.map(ownerWarning).join(" · ")}`, sent: "no", ...lintCode(found[0]!) };
-	if (!d.compose && d.kind === "mail" && mailReplyState(d.ref) === "replied") return { ok: false, text: "이미 이 메일에 답했어요. 이 초안은 보내지 않았어요", sent: "no", code: "stale" };
+	if (!d.compose && d.kind === "mail" && mailRepliedAlready(d.ref, d.manual ? d.created : undefined)) return { ok: false, text: "이미 이 메일에 답했어요. 이 초안은 보내지 않았어요", sent: "no", code: "stale" };
 	const extDup = await checkExternalDuplicate(d, { run: deps.run, skipChannel: !deps.send || (!deps.run && !deps.webmailSent), webmailSent: deps.webmailSent });
 	if (extDup) {
 		answerDraftById(d.id, { at: extDup.at, how: "external" });

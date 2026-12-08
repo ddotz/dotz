@@ -185,7 +185,7 @@ tagStoredApps();
 const cardFilesChanged = () => void syncCardFiles();
 setAppLabelResolver(key => appEntries(DATA_DIR).find(e => e.key === key)?.label ?? key);
 // One answer for the notices and the approval queue: is the item behind this send-approval ref (in this conversation) already handled?
-const refHandled = (ref: string, conv: string) => draftHandled(ref, { mail: { drafts: draftHeads, record: mailByKey, idShape: DRAFT_ID, intact: draftStoreIntact }, comment: commentDraftFacts, kakao: kakaoDraftFacts }, conv);
+const refHandled = (ref: string, conv: string) => draftHandled(ref, { mail: { drafts: draftViews, record: mailByKey, idShape: DRAFT_ID, intact: draftStoreIntact }, comment: commentDraftFacts, kakao: kakaoDraftFacts }, conv);
 setDraftHandled((d, _n, ref) => refHandled(ref, d.to)); setRefHandled(refHandled);
 setManualReplyHook({ held: id => useReplies()?.held(id), revising: id => useReplies()?.revising(id) ?? false, forget: id => useReplies()?.forget?.(id), notify: ref => useReplies()?.notify?.(ref) });
 // Mails that wait are checked against their real thread (zele or a plugin's mailThread, read-only): an answer sent from Gmail or another script makes the mail 답장함 and closes its cards

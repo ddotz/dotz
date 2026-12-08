@@ -194,6 +194,7 @@ export function manualDraft(i: ManualIn): Manual {
 		mailId: mail ? mail.id : `compose-${id}`,
 		ref: mail ? mail.key : `compose-${id.toLowerCase()}`,
 		...(mail ? {} : { compose: true }),
+		manual: true as const,
 		...(mail?.account ? { account: mail.account } : {}),
 		...(ownerRecipients ? { ownerRecipients: true as const } : {}),
 		...(ownerCc ? { ownerCc: true as const } : {}),
@@ -251,6 +252,7 @@ export function replyDraft(key: string, d: { body: string; to?: string; cc?: str
 	replyHook?.forget?.(pending.id);
 	patchDraft(pending.id, {
 		body,
+		manual: true as const,
 		...(d.to !== undefined ? { to: nextTo } : {}),
 		...(d.cc !== undefined ? { cc: validRcpts.cc } : {}),
 		...(d.subject !== undefined ? { subject, ...(subjectEdited ? { subjectEdited: true as const } : {}) } : {}),

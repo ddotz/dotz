@@ -325,3 +325,33 @@ test("a pending new-mail draft (ref compose-<id>) has no mail record and is not 
 	for (const status of ["sent", "dropped", "stale"]) expect(mailDraftHandled("c1", compose(status))).toBe(true);
 	expect(mailDraftHandled("d1", { drafts: () => [mail("d1", "m1")], record: () => undefined })).toBe(true);
 });
+
+test("a manual pending reply draft on an already-ended mail stays open until handled after creation", () => {
+	const created = "2026-10-02T00:00:00.000Z";
+	const before = "2026-10-01T00:00:00.000Z";
+	const later = "2026-10-03T00:00:00.000Z";
+	const manual = (id = "d1", status = "pending", at = created) => ({ id, ref: "m1", status, created: at, manual: true as const });
+	const rec = (r?: { reply?: string; noReply?: boolean; suggest?: { state?: string; at?: string }; reply_at?: string; sentAt?: string }) => ({ drafts: () => [manual()], record: () => r });
+
+	// Already ended before the manual draft was created -> stays open.
+	expect(mailDraftHandled("d1", rec({ reply: "fyi", reply_at: before }))).toBe(false);
+	expect(mailDraftHandled("d1", rec({ reply: "fyi" }))).toBe(false);
+	expect(mailDraftHandled("d1", rec({ reply: "skipped", reply_at: before }))).toBe(false);
+	expect(mailDraftHandled("d1", rec({ reply: "replied", sentAt: before }))).toBe(false);
+	expect(mailDraftHandled("d1", rec({ reply: "replied" }))).toBe(false);
+	expect(mailDraftHandled("d1", rec({ noReply: true }))).toBe(false);
+	expect(mailDraftHandled("d1", rec({ suggest: { state: "sent", at: before } }))).toBe(false);
+
+	// Handled AFTER the manual draft was created -> closed.
+	expect(mailDraftHandled("d1", rec({ reply: "fyi", reply_at: later }))).toBe(true);
+	expect(mailDraftHandled("d1", rec({ reply: "skipped", reply_at: later }))).toBe(true);
+	expect(mailDraftHandled("d1", rec({ reply: "replied", sentAt: later }))).toBe(true);
+	expect(mailDraftHandled("d1", rec({ suggest: { state: "sent", at: later } }))).toBe(true);
+	expect(mailDraftHandled("d1", rec(undefined))).toBe(true);
+	for (const status of ["sent", "dropped", "stale", "held", "answered"]) {
+		expect(mailDraftHandled("d1", { drafts: () => [manual("d1", status)], record: () => ({ reply: "fyi" }) })).toBe(true);
+	}
+	const replaced = { drafts: () => [manual("d1", "pending", created), manual("d2", "pending", later)], record: () => ({ reply: "fyi" }) };
+	expect(mailDraftHandled("d1", replaced)).toBe(true);
+	expect(mailDraftHandled("d2", replaced)).toBe(false);
+});

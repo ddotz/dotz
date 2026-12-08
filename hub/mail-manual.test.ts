@@ -1,9 +1,10 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { listDrafts, paths } from "../features/reply-drafts/lib/store.ts";
+import { answerDrafts, draftViews, getDraft, listDrafts, paths } from "../features/reply-drafts/lib/store.ts";
 import { setupEnv } from "../features/reply-drafts/test/helpers.ts";
-import { recordMail } from "./mail.ts";
+import { mailDraftHandled } from "./draft-handled.ts";
+import { mailByKey, recordMail, setMailFyi, setMailReply } from "./mail.ts";
 import { manualDraft, replyDraft, setManualReplyHook } from "./mail-manual.ts";
 import { resetOwnAddresses, setOwnAddresses } from "./mail-state.ts";
 
@@ -92,5 +93,38 @@ describe("manualDraft & replyDraft validation, self/cc arrays, attach capability
 			expect(forgotten).toEqual([first.rec.id]);
 			expect(hooked).toEqual([first.rec.id]);
 		}
+	});
+
+	test("replyDraft on an already fyi or replied mail creates a manual draft that stays unhandled until closed later", () => {
+		recordMail({ key: "corp-fyi", source: "webmail:corp", id: "101", subject: "안내", from: "Kim <kim@example.com>", to: "me@example.net", at: "2026-01-01T00:00:00.000Z" });
+		setMailFyi("corp-fyi", true);
+		expect(mailByKey("corp-fyi")?.reply).toBe("fyi");
+
+		const fyiDraft = replyDraft("corp-fyi", { body: "추가로 회신드립니다." });
+		expect(fyiDraft.ok).toBe(true);
+		if (!fyiDraft.ok) return;
+		expect(fyiDraft.rec.manual).toBe(true);
+		expect(mailDraftHandled(fyiDraft.rec.id, { drafts: draftViews, record: mailByKey })).toBe(false);
+
+		recordMail({ key: "corp-rep", source: "webmail:corp", id: "102", subject: "문의", from: "Kim <kim@example.com>", to: "me@example.net", at: "2026-01-01T00:00:00.000Z" });
+		setMailReply("corp-rep", "sent", "2026-01-01T01:00:00.000Z");
+		expect(mailByKey("corp-rep")?.reply).toBe("replied");
+
+		const repDraft = replyDraft("corp-rep", { body: "보충 답변드립니다." });
+		expect(repDraft.ok).toBe(true);
+		if (!repDraft.ok) return;
+		expect(repDraft.rec.manual).toBe(true);
+		expect(mailDraftHandled(repDraft.rec.id, { drafts: draftViews, record: mailByKey })).toBe(false);
+
+		// A stale sentAt (before the manual draft) or empty at does not close the manual draft.
+		expect(answerDrafts("corp-rep", { at: "2026-01-01T01:00:00.000Z", how: "external" })).toEqual([]);
+		expect(answerDrafts("corp-rep", { at: "", how: "external" })).toEqual([]);
+		expect(getDraft(repDraft.rec.id)?.status).toBe("pending");
+
+		// An external reply AFTER the manual draft was created closes it.
+		const future = new Date(Date.parse(repDraft.rec.created) + 60_000).toISOString();
+		expect(answerDrafts("corp-rep", { at: future, how: "external" })).toEqual([repDraft.rec.id]);
+		expect(getDraft(repDraft.rec.id)?.status).toBe("answered");
+		expect(mailDraftHandled(repDraft.rec.id, { drafts: draftViews, record: mailByKey })).toBe(true);
 	});
 });

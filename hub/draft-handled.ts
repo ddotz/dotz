@@ -10,11 +10,11 @@
  */
 export type StoreFacts = { idShape: RegExp; intact: () => boolean };
 /** A reply draft of the mail app (features/reply-drafts): `ref` is the mail key the draft answers. */
-export type MailDraftLike = { id: string; ref: string; status: string; created: string };
+export type MailDraftLike = { id: string; ref: string; status: string; created: string; manual?: true };
 export type MailFacts = StoreFacts & {
 	drafts: () => readonly MailDraftLike[];
 	/** The stored mail: reply skipped / fyi (or the older noReply flag) = no reply wanted, suggest.state = the reply state ("sent" = a reply went out, also when sent from his own client). Missing = deleted at the source. */
-	record: (key: string) => { reply?: string; noReply?: boolean; suggest?: { state?: string } } | undefined;
+	record: (key: string) => { reply?: string; noReply?: boolean; suggest?: { state?: string; at?: string }; reply_at?: string; sentAt?: string } | undefined;
 };
 export function mailDraftHandled(code: string, f: Omit<MailFacts, keyof StoreFacts>): boolean | undefined {
 	const all = f.drafts();
@@ -25,9 +25,19 @@ export function mailDraftHandled(code: string, f: Omit<MailFacts, keyof StoreFac
 	if (all.some(x => x.id !== d.id && x.ref === d.ref && x.status === "pending" && x.created > d.created)) return true;
 	if (d.ref.startsWith("compose-")) return false;
 	const m = f.record(d.ref);
-	return !m || mailEnded(m);
+	if (!m) return true;
+	return d.manual ? mailEndedAfter(m, d.created) : mailEnded(m);
 }
 const mailEnded = (m: NonNullable<ReturnType<MailFacts["record"]>>) => m.reply === "replied" || m.reply === "skipped" || m.reply === "fyi" || m.noReply === true || m.suggest?.state === "sent";
+const after = (ts: string | undefined, base: string): boolean => {
+	if (!ts) return false;
+	const a = Date.parse(ts), b = Date.parse(base);
+	return !Number.isNaN(a) && !Number.isNaN(b) ? a > b : ts > base;
+};
+const mailEndedAfter = (m: NonNullable<ReturnType<MailFacts["record"]>>, created: string): boolean =>
+	((m.reply === "skipped" || m.reply === "fyi") && after(m.reply_at, created)) ||
+	(m.reply === "replied" && after(m.sentAt, created)) ||
+	(m.suggest?.state === "sent" && after(m.suggest.at, created));
 
 /** The mail key behind a bot-written `mail:<mailId>` card, read from the conversation it was posted in (`mail:<key>`, key = `<instance>-<mailId>`); undefined when the conversation is not that mail's. */
 export function mailKeyOfRef(ref: string, conv: string | undefined): string | undefined {

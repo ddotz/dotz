@@ -100,7 +100,7 @@ export async function reconcileMails(deps: ReconcileDeps, opts: { limit: number;
 	const all = deps.mails().filter(r => r.dir !== "out" && (!opts.onlyKeys || opts.onlyKeys.has(r.key)));
 	const closedIds: string[] = [];
 	// A mail already 답장함 whose reply draft still waits (it was answered some other way): the draft is closed, no thread to read.
-	for (const r of all) if (r.reply === "replied" && drafts.has(r.key)) closedIds.push(...deps.answerDrafts(r.key, { ...(r.sentAt ? { at: r.sentAt } : {}), how: "external" }));
+	for (const r of all) if (r.reply === "replied" && drafts.has(r.key)) closedIds.push(...deps.answerDrafts(r.key, { at: r.sentAt ?? "", how: "external" }));
 	const waiting = all
 		.filter(r => r.reply !== "replied" && waits(r, drafts))
 		.sort((a, b) => (lastLooked.get(a.key) ?? 0) - (lastLooked.get(b.key) ?? 0) || a.at.localeCompare(b.at));

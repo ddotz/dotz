@@ -48,7 +48,7 @@ export const replyArgv = (mailId: string, to: string, body: string, files: strin
 // The zele account a mail belongs to: the one the draft recorded, else the one the stored mail came to (mail-conversations.json, read as plain
 // data so the CLI process needs no gateway), else the account of the app instance (custom/apps.json filter.account). A new mail takes the account
 // of the mail it follows. Never guessed: settleAccount goes on from here with what zele itself can tell.
-type StoredMail = { key?: string; source?: string; account?: string; to?: string; cc?: string; subject?: string; at?: string; dir?: string; id?: string; card?: unknown; reply?: string };
+type StoredMail = { key?: string; source?: string; account?: string; to?: string; cc?: string; subject?: string; at?: string; dir?: string; id?: string; card?: unknown; reply?: string; sentAt?: string };
 // undefined: the file is there but unreadable, so it can say nothing either way.
 function storedMails(): StoredMail[] | undefined {
 	try {
@@ -63,7 +63,14 @@ function storedMails(): StoredMail[] | undefined {
 }
 const storedMail = (ref: string): StoredMail | undefined => storedMails()?.find(r => r.key === ref);
 export const mailAccountOf = (ref: string): string | undefined => storedMail(ref)?.account || undefined;
-export const mailReplyState = (ref: string): string | undefined => storedMail(ref)?.reply;
+export const mailRepliedAlready = (ref: string, manualAfter?: string): boolean => {
+	const m = storedMail(ref);
+	if (m?.reply !== "replied") return false;
+	if (!manualAfter) return true;
+	if (!m.sentAt) return false;
+	const a = Date.parse(m.sentAt), b = Date.parse(manualAfter);
+	return !Number.isNaN(a) && !Number.isNaN(b) ? a > b : m.sentAt > manualAfter;
+};
 // A draft's `app` is its tone profile (`mail`), so a category mail (source orders = instance mail-orders) finds its instance by the source. `zele` is the
 // whole mailbox, not a category: an instance with that source says nothing about which account one mail came to.
 export function appAccountOf(app: string, source?: string): string | undefined {

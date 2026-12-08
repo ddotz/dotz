@@ -120,7 +120,8 @@ export async function applyMailStates(source: string, items: readonly MailSource
 	for (const it of items) {
 		if (!it.replied) continue;
 		const key = keyOfSource(source, it.id);
-		if (key && mailByKey(key)?.reply === "replied" && answerDrafts(key).length) closedDrafts = true;
+		const rec = key ? mailByKey(key) : undefined;
+		if (rec?.reply === "replied" && answerDrafts(key!, { at: rec.sentAt ?? "", how: "external" }).length) closedDrafts = true;
 	}
 	if (closedDrafts) settleSoon();
 	// Then what changed in the mailbox since its last report: unread / starred / archived / trashed (hub/mail-sync.ts applyMailboxFlags).

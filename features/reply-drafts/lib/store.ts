@@ -39,6 +39,7 @@ export type DraftRec = {
 	wantFiles?: { name: string; path: string }[]; // files chosen for the draft that are not on it yet (an iCloud file still downloading): the send gate waits for them
 	leftOut?: number; // how many of the owner's corrections the draft prompt's budget cut (hub/reply-draft.ts budgetedLines): the card says so
 	compose?: boolean; // a new mail the bot wrote (hub/mail-cli.ts compose), not an answer to a received one: `mailId` is not a mail, `ref` is its own key
+	manual?: true; // written at the owner's request (hub/mail-manual.ts: mail-cli.ts reply, web reply box, hand-written approval card), not auto-drafted
 	request?: string; // a compose draft that rides on a comment reply: the comment's words it answers (`item.text` is its own body); a revise reads them as the received text
 	origin?: { kind: string; id: string; text: string; link?: string }; // the approved action it follows up (hub/followup.ts): the card says so
 	to: string; // the 받는 사람, one address or a comma list (features/reply-drafts/lib/recipients.ts recipientText)
@@ -249,7 +250,7 @@ export function addRevision(rec: DraftRec, id: string): RevisionConflict | undef
 	});
 }
 
-export function patchDraft(id: string, patch: Partial<Pick<DraftRec, "to" | "cc" | "mode" | "ownerRecipients" | "ownerCc" | "item" | "questions" | "body" | "wantFiles" | "editedFrom" | "subject" | "subjectEdited" | "account" | "check">>): void {
+export function patchDraft(id: string, patch: Partial<Pick<DraftRec, "to" | "cc" | "mode" | "ownerRecipients" | "ownerCc" | "item" | "questions" | "body" | "wantFiles" | "editedFrom" | "subject" | "subjectEdited" | "account" | "check" | "manual">>): void {
 	locked(() => {
 		const f = read();
 		write({ ...f, drafts: f.drafts.map(d => (d.id === id ? { ...d, ...patch } : d)) });
@@ -282,11 +283,17 @@ export function restoreDraftsOf(refs: ReadonlySet<string>): string[] {
 	});
 }
 
+const answeredAfter = (at: string | undefined, created: string): boolean => {
+	const t = at?.trim();
+	if (!t) return false;
+	const a = Date.parse(t), b = Date.parse(created);
+	return !Number.isNaN(a) && !Number.isNaN(b) ? a > b : t > created;
+};
 // The mail was answered outside dotz: its waiting drafts (pending or held) are closed as answered. Returns their ids.
 export function answerDrafts(ref: string, opts?: { at?: string; how?: "external" | "new-mail" }): string[] {
 	return locked(() => {
 		const f = read();
-		const hit = f.drafts.filter(d => waiting(d, ref));
+		const hit = f.drafts.filter(d => waiting(d, ref) && (!d.manual || opts?.at === undefined || answeredAfter(opts.at, d.created)));
 		if (hit.length) {
 			const at = opts?.at?.trim() ? opts.at : new Date(Date.now()).toISOString();
 			const how = opts?.how ?? "external";
