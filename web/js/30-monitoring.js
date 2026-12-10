@@ -861,7 +861,10 @@ function renderMonitoring() {
   const kakao = kkItem(sel);
   const cm = !kakao && sel && typeof cmAppOf === "function" ? cmAppOf(sel.key) : "";
   if (typeof kkMode === "function") kkMode(kakao, kakao && !MON.list, kakao ? sel.pc : null);
-  else if (kakao) loadChunk("kakao").then(() => { MON.kkHead = ""; renderMonitoring(); }, e => toast(e.message, true));
+  else {
+    $("#v-monitoring").classList.remove("kk-on");
+    if (kakao) loadChunk("kakao").then(() => { MON.kkHead = ""; renderMonitoring(); }, e => toast(e.message, true));
+  }
   if (typeof cmMode === "function") cmMode(cm, !!cm && !MON.list, cm ? sel.pc : null);
   const web = appsMonPaint(sel);
   mailLand(sel); mxPaint(sel);
