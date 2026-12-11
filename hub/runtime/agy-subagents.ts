@@ -1,7 +1,8 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { isNote } from "../i18n.ts";
-import { EDIT_TOOLS } from "./agy-deny-hook.ts";
 import { touchedPath, withTouchedFiles } from "./handover-files.ts";
+
+export const EDIT_TOOLS = ["write_to_file", "replace_file_content", "multi_replace_file_content", "edit_file", "write_file", "create_file", "edit_notebook"];
 
 type Json = Record<string, unknown>;
 type ToolCall = { name?: unknown; args?: Record<string, unknown> };

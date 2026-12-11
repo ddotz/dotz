@@ -10,9 +10,10 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { codeLockReason } from "../codeguard.ts";
 import { loadPlugins } from "../plugins.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
+import { EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxWarnLimit } from "./agy-subagents.ts";
 import { denyReason, HOOK_DEADLINE_MS } from "./claude-deny-hook.ts";
 
-export const EDIT_TOOLS = ["write_to_file", "replace_file_content", "multi_replace_file_content", "edit_file", "write_file", "create_file", "edit_notebook"];
+export { EDIT_TOOLS };
 const PATH_ARGS = ["TargetFile", "AbsolutePath", "FilePath", "Path"];
 const RESTART_PENDING_FILE = "restart-pending.json";
 const RESTART_HELD_FILE = "restart-held";
@@ -23,6 +24,11 @@ const TASK_POLL_DENY = "백그라운드 작업이 끝나면 시스템이 자동�
 const TASK_POLL_WINDOW_MS = 60_000;
 const TASK_POLL_TTL_MS = 5 * 60_000;
 const TASK_POLL_FILE = "agy-task-poll.json";
+const SUBAGENT_CTX_WARN_TTL_MS = 2 * 60 * 60_000;
+const SUBAGENT_CTX_WARN_FILE = "agy-subagent-ctx-warn.json";
+const SUBAGENT_CTX_TAIL_BYTES = 32_768;
+const subagentCtxWarnDeny = (curK: number, capK: number) =>
+	`서브에이전트 컨텍스트가 ${curK}K로 상한(${capK}K)을 넘었어요. 새 탐색을 멈추고 지금까지의 수정·검증을 마무리하거나 현재 상태와 남은 일을 부모에게 보고한 뒤 새 워커로 넘기세요. (마무리·검증 호출은 다음 호출부터 계속할 수 있어요)`;
 const subagentModelDeny = (raw: string) =>
 	`invoke_subagent의 Model에 "${raw}"(flash_lite/flash/pro 등 추상 티어)를 지정할 수 없어요. 현재 세션 모델을 그대로 쓰려면 Model을 생략하거나 "inherit"로 호출하세요. 오너가 특정 모델(예: neon high)을 지정한 작업이면 dotz_lane launch에 정확한 model과 owner_message를 지정해 실행하세요.`;
 const SLEEP_DENY = "단독 sleep으로 대기하지 마세요. 백그라운드 작업·서브에이전트는 끝나면 시스템이 자동으로 깨워 주며, 정해진 시간 대기가 필요하면 schedule 도구를 사용하세요.";
@@ -373,7 +379,60 @@ function taskPollDenyReason(args: Record<string, unknown>, dataDir: string, now 
 	return undefined;
 }
 
-export async function agyDenyReason(call: Call, cwd: string, dataDir: string, lane = process.env.DOTZ_LANE, isSubagent = false, now = Date.now()): Promise<string | undefined> {
+function subagentTranscriptPath(conversationId: string, dataDir: string, lane?: string, geminiDir?: string): string {
+	const rel = join("antigravity-cli", "brain", conversationId, ".system_generated", "logs", "transcript.jsonl");
+	if (geminiDir) return join(geminiDir, rel);
+	if (lane) {
+		const laneTx = join(dataDir, "lanes", lane, "agy", rel);
+		if (existsSync(laneTx)) return laneTx;
+	}
+	return join(process.env.AGY_GEMINI_DIR || join(homedir(), ".gemini"), rel);
+}
+
+function subagentCtxWarnReason(
+	conversationId: string | undefined,
+	dataDir: string,
+	lane?: string,
+	geminiDir?: string,
+	now = Date.now(),
+	ctxWarnLimit = subagentCtxWarnLimit(),
+): string | undefined {
+	if (!conversationId) return undefined;
+	const stateFile = join(dataDir, "state", SUBAGENT_CTX_WARN_FILE);
+	let seen: Record<string, number> = {};
+	try {
+		const raw = JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, unknown>;
+		if (raw && typeof raw === "object") {
+			for (const [k, v] of Object.entries(raw)) {
+				if (typeof v === "number" && now - v < SUBAGENT_CTX_WARN_TTL_MS) seen[k] = v;
+			}
+		}
+	} catch {}
+	if (typeof seen[conversationId] === "number") return undefined;
+	const transcript = subagentTranscriptPath(conversationId, dataDir, lane, geminiDir);
+	const tail = readTailLines(transcript, SUBAGENT_CTX_TAIL_BYTES);
+	if (!tail?.lines.length) return undefined;
+	const ctxTokens = latestSubagentContextTokens(tail.lines);
+	if (ctxTokens === undefined || ctxTokens < ctxWarnLimit) return undefined;
+	seen[conversationId] = now;
+	try {
+		mkdirSync(dirname(stateFile), { recursive: true });
+		const tmp = `${stateFile}.${process.pid}.tmp`;
+		writeFileSync(tmp, JSON.stringify(seen));
+		renameSync(tmp, stateFile);
+	} catch {}
+	return subagentCtxWarnDeny(Math.round(ctxTokens / 1000), Math.round(ctxWarnLimit / 1000));
+}
+
+export async function agyDenyReason(
+	call: Call,
+	cwd: string,
+	dataDir: string,
+	lane = process.env.DOTZ_LANE,
+	isSubagent = false,
+	now = Date.now(),
+	subagentCtx?: { conversationId?: string; geminiDir?: string; limit?: number },
+): Promise<string | undefined> {
 	if (call.name === "invoke_subagent") return restartHoldReason(dataDir, lane) ?? subagentModelDenyReason(call.args);
 	if (call.name === "manage_subagents") {
 		if (lane) return undefined;
@@ -383,17 +442,25 @@ export async function agyDenyReason(call: Call, cwd: string, dataDir: string, la
 	if (call.name === "manage_task") return taskPollDenyReason(call.args ?? {}, dataDir, now);
 	const args = call.args ?? {};
 	const locked = lockedCodeDir(dataDir);
+	const checkSubagentCtx = () =>
+		isSubagent && subagentCtx?.conversationId
+			? subagentCtxWarnReason(subagentCtx.conversationId, dataDir, lane, subagentCtx.geminiDir, now, subagentCtx.limit)
+			: undefined;
 	if (call.name === "run_command") {
 		const command = String(args.CommandLine ?? "");
 		const at = typeof args.Cwd === "string" ? resolve(cwd, args.Cwd) : cwd;
 		const lock = locked ? codeLockReason("bash", { command, cwd: at }, at, locked) : undefined;
 		if (lock) return lock;
 		await loadPlugins(dataDir);
-		return denyReason(command, dataDir, at) ?? agyCommandHygieneReason(command, isSubagent);
+		return denyReason(command, dataDir, at) ?? agyCommandHygieneReason(command, isSubagent) ?? checkSubagentCtx();
 	}
-	if (!locked || !EDIT_TOOLS.includes(call.name ?? "")) return undefined;
-	const raw = PATH_ARGS.map(k => args[k]).find(v => typeof v === "string");
-	return typeof raw === "string" ? codeLockReason("write", { path: isAbsolute(raw) ? raw : resolve(cwd, raw) }, cwd, locked) : undefined;
+	if (!EDIT_TOOLS.includes(call.name ?? "")) return undefined;
+	if (locked) {
+		const raw = PATH_ARGS.map(k => args[k]).find(v => typeof v === "string");
+		const lock = typeof raw === "string" ? codeLockReason("write", { path: isAbsolute(raw) ? raw : resolve(cwd, raw) }, cwd, locked) : undefined;
+		if (lock) return lock;
+	}
+	return checkSubagentCtx();
 }
 
 if (import.meta.main) {
@@ -405,7 +472,15 @@ if (import.meta.main) {
 	try {
 		const input = JSON.parse(await Bun.stdin.text()) as { cwd?: string; toolCall?: Call; conversationId?: string; rootConversationId?: string };
 		const isSubagent = Boolean(input.conversationId && input.rootConversationId && input.conversationId !== input.rootConversationId);
-		const reason = await agyDenyReason(input.toolCall ?? {}, input.cwd ?? process.cwd(), process.env.DOTZ_DIR || process.env.DOTZ_AGY_DATA_DIR || join(homedir(), ".dotz"), process.env.DOTZ_LANE, isSubagent);
+		const reason = await agyDenyReason(
+			input.toolCall ?? {},
+			input.cwd ?? process.cwd(),
+			process.env.DOTZ_DIR || process.env.DOTZ_AGY_DATA_DIR || join(homedir(), ".dotz"),
+			process.env.DOTZ_LANE,
+			isSubagent,
+			Date.now(),
+			isSubagent ? { conversationId: input.conversationId } : undefined,
+		);
 		if (reason) deny(reason);
 		console.log(JSON.stringify({ decision: "allow" }));
 		process.exit(0);

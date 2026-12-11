@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agyDenyReason } from "./agy-deny-hook.ts";
@@ -165,6 +165,8 @@ test("installPlugin writes dotz-worker subagent without disabling hooks or listi
 	expect(md).not.toContain("inheritCustomizations: false");
 	expect(md).not.toContain("mcp_dotz_");
 	expect(md).toContain("~250K");
+	expect(md).toContain("done-gate");
+	expect(md).toContain("ONE concise final report");
 });
 
 test("agyDenyReason blocks flash_lite, flash, pro, and arbitrary non-inherit Model on invoke_subagent while allowing inherit or omitted", async () => {
@@ -227,4 +229,43 @@ test("installPlugin registers manage_task and agyDenyReason blocks repeated mana
 	expect(await agyDenyReason({ name: "manage_task", args: { Action: "kill", TaskId: "t-1" } }, data, data, "", true, t0 + 25_000)).toBeUndefined();
 	expect(await agyDenyReason({ name: "manage_task", args: { Action: "list" } }, data, data, "", true, t0 + 25_000)).toBeUndefined();
 	expect(await agyDenyReason({ name: "manage_task", args: { Action: "status", TaskId: "t-1" } }, data, data, "", true, t0 + 61_000)).toBeUndefined();
+});
+
+test("agyDenyReason warns a subagent once when context exceeds the soft cap and allows wrap-up calls afterwards", async () => {
+	const data = mkdtempSync(join(tmpdir(), "agy-sub-ctx-data-"));
+	const geminiDir = mkdtempSync(join(tmpdir(), "agy-sub-ctx-gemini-"));
+	const writeTx = (convId: string, lines: Record<string, unknown>[]) => {
+		const dir = join(geminiDir, "antigravity-cli", "brain", convId, ".system_generated", "logs");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "transcript.jsonl"), `${lines.map(l => JSON.stringify(l)).join("\n")}\n`);
+	};
+
+	const t0 = 1_700_000_000_000;
+	writeTx("sub-under", [{ type: "PLANNER_RESPONSE", input_tokens: 10_000, cache_read_tokens: 200_000 }]);
+	expect(
+		await agyDenyReason({ name: "run_command", args: { CommandLine: "echo ok" } }, data, data, "", true, t0, { conversationId: "sub-under", geminiDir, limit: 260_000 }),
+	).toBeUndefined();
+
+	writeTx("sub-over", [{ type: "PLANNER_RESPONSE", input_tokens: 15_000, cache_read_tokens: 260_000 }]);
+	const first = await agyDenyReason({ name: "run_command", args: { CommandLine: "echo ok" } }, data, data, "", true, t0, { conversationId: "sub-over", geminiDir, limit: 260_000 });
+	expect(first).toContain("275K");
+	expect(first).toContain("260K");
+	expect(
+		await agyDenyReason({ name: "run_command", args: { CommandLine: "echo ok" } }, data, data, "", true, t0 + 1000, { conversationId: "sub-over", geminiDir, limit: 260_000 }),
+	).toBeUndefined();
+	expect(
+		await agyDenyReason({ name: "edit_file", args: { Path: join(data, "a.ts") } }, data, data, "", true, t0 + 2000, { conversationId: "sub-over", geminiDir, limit: 260_000 }),
+	).toBeUndefined();
+
+	writeTx("sub-compacted", [
+		{ type: "PLANNER_RESPONSE", input_tokens: 20_000, cache_read_tokens: 260_000 },
+		{ type: "CHECKPOINT", input_tokens: 5_000, cache_read_tokens: 10_000 },
+	]);
+	expect(
+		await agyDenyReason({ name: "edit_file", args: { Path: join(data, "b.ts") } }, data, data, "", true, t0, { conversationId: "sub-compacted", geminiDir, limit: 260_000 }),
+	).toBeUndefined();
+
+	expect(
+		await agyDenyReason({ name: "run_command", args: { CommandLine: "echo ok" } }, data, data, "", false, t0, { conversationId: "sub-over", geminiDir, limit: 260_000 }),
+	).toBeUndefined();
 });
