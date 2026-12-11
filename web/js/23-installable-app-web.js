@@ -66,14 +66,23 @@ async function pushHere(addr, quiet) {
   if (!quiet) { ovCloseAll(); prFrameClose(false); }
   if (addr.dec) return noticeOpenId(addr.dec, quiet, addr.hash, addr.at, addr.nid);
   if (addr.at) return pushOpen(addr.hash, addr.at, addr.nid);
-  if (location.hash !== addr.hash) { const p = parseHash(addr.hash); go(p.view, p.t); }
+  const p = parseHash(addr.hash);
+  if (location.hash !== addr.hash || convListing() || (p.view && current !== p.view)) go(p.view, p.t);
   return "";
+}
+async function pushTapClaim() {
+  try {
+    const c = await caches.open("dotz-share"), hit = await c.match("/push/tap"), tap = hit && await hit.json();
+    if (tap && !tap.used) await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
+  } catch (e) { console.warn("push tap claim", e); }
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", ev => {
   const d = ev.data || {}, href = typeof d.follow === "string" ? d.follow : d.open;
   if (d.probe === "display-mode" && ev.ports[0]) { ev.ports[0].postMessage({ standalone: isStandalone() }); return; }
+  if (d.type === "push-tap-pending") { pushTapCheck(); return; }
   if (typeof href !== "string") return;
   pushTapGot(ev);
+  pushTapClaim();
   pushLand(pushAddr(href, d), { tap: d.tap });
 });
 // A new shell version: sw.js refreshShell posts {type:"shell-updated"} when its background fetch brought a changed page, script or styles.
@@ -150,12 +159,15 @@ if (pushQ.has("m") && !PUSH_FOLLOW) { pushQ.delete("m"); pushQ.delete("i"); cons
 // The tap that started the app wins over the address it started at (web/sw.js openAt: a phone may bring back an older one), and that address is then spent.
 // Runs on load and on coming back: a window that never opened leaves its tap to the page it brought forward.
 const PUSH_TAP_MS = 60000;
+let pushBootChecked = false;
 async function pushTapCheck() {
+  const first = !pushBootChecked;
+  pushBootChecked = true;
   try {
     const c = await caches.open("dotz-share"), hit = await c.match("/push/tap"), tap = hit && await hit.json();
     if (!tap || tap.used || Date.now() - tap.at > PUSH_TAP_MS) return;
     const spent = pushSpent().filter(h => h !== tap.href);
-    if (tap.href === PUSH_HREF && !PUSH_REPLAY) {
+    if (first && tap.href === PUSH_HREF && !PUSH_REPLAY) {
       await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
       localStorage.setItem(PUSH_SPENT, JSON.stringify([...spent, tap.href].slice(-PUSH_SPENT_MAX)));
       return;

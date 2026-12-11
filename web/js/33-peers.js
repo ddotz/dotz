@@ -35,10 +35,11 @@ async function prLoad() {
 const PR_FRESH_MS = 8000;
 const PR_WAIT = [];
 const prFresh = () => (PR.fresh ? Promise.resolve() : new Promise(res => { PR_WAIT.push(res); setTimeout(res, PR_FRESH_MS); }));
+const prSameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return a === b; } };
 async function prHandOver(addr, pressed = false) {
   await prFresh();
   history.replaceState(history.state, "", location.pathname + location.hash);
-  const p = prOthers().find(x => x.url === addr.pc);
+  const p = prOthers().find(x => prSameOrigin(x.url, addr.pc));
   if (!p) { toast(TX("misc.pr.not_found"), true); return { reason: "unknown-computer" }; }
   if (!p.online && !selfDown) { toast(TX("misc.pr.cant_reach", { name: p.name }), true); return { reason: "refused" }; }
   const q = new URLSearchParams(p.public ? {} : { did: DEVICE_ID });

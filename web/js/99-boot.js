@@ -12,9 +12,11 @@
   await snapHomeSeed();
   let h = PUSH_FOLLOW ? { view: "home", t: "" } : parseHash();
   if (pushOpenTs && h.view === "chat" && h.t === "alert") h = { view: "notices", t: "" };   // #chat/alert is the 알림 screen: drawn first, then pushOpen lands on the item
+  if ((pushOpenTs || PUSH_ADDR.dec) && h.view === "chat" && isLaneT(h.t)) ntKeepSet(h.t);
   go(h.view || "home", h.t);
   if (PUSH_FOLLOW) pushLand(PUSH_ADDR, { cold: true });
-  if (pushOpenTs && h.view === "chat") cvJump(pushOpenTs);   // the first draw lands on the tapped message (chatOpen); 30-notices.js pushOpen finishes by its kind
+  const bootJump = pushOpenTs || (PUSH_ADDR.dec && PUSH_ADDR.at) || "";
+  if (bootJump && h.view === "chat") cvJump(bootJump);   // the first draw lands on the tapped message (chatOpen); 30-notices.js pushOpen finishes by its kind
   // The first paint needs the history and the plan, not the state: ask for all of them at once instead of state first (the state
   // is the biggest answer and nothing the conversation draws waits for it; a lane that is gone is switched away from inside refreshState).
   const state = refreshState();
@@ -100,7 +102,7 @@
   // Leaving for the other computer (33-peers.js) and coming back with the back button restores this page frozen from the bfcache: its stream is
   // dead and nothing booted again. pagehide closes the stream on purpose; pageshow(persisted) opens a new one (its first frame is a "reset", which refetches everything).
   addEventListener("pagehide", () => { if (es) es.close(); });
-  addEventListener("pageshow", ev => { if (ev.persisted) { homeTop(); openStream(); resync(); prLoad(); loadStrip(); loadUpdate(); } });
+  addEventListener("pageshow", ev => { if (ev.persisted) { pushTapCheck(); homeTop(); openStream(); resync(); prLoad(); loadStrip(); loadUpdate(); } });
   // A hidden page (a background tab, a phone in a pocket) skips the state and model polls; wake() catches up on return. Each /api/models
   // poll could start a model-list process on the gateway, so a forgotten tab cost the computer one every minute for nothing.
   const missed = { state: false, models: false };

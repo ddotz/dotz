@@ -69,6 +69,7 @@ function ntFlash(node) {
 }
 let ntJumpSeq = 0;
 let ntKeep = "";   // the session a tapped notice opened: it may end while its report is on screen, and the view then stays (refreshState)
+function ntKeepSet(t) { ntKeep = isLaneT(t) ? t : ""; }
 // `quiet`: a sheet is opening over the conversation and says what the notice is about itself, so a message that is gone needs no toast.
 // `via`: the conversation the gateway said holds the message (the second try, never a third).
 const ntWhere = n => n.msg || n.src || n.open || "main";   // the conversation a notice leads to

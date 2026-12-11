@@ -92,7 +92,8 @@ async function targetRead(t, s) {
 // A tapped push or notice names a message the stream may not have delivered (it stalls while the phone sleeps): fetch the
 // history when that message is not in (loadTarget's read starts after this call, so it holds whatever the hub had by then).
 async function ensureMsg(t, at) {
-  if (at && !ts(t).msgs.some(e => e.ts >= at)) await loadTarget(t);
+  const s = ts(t);
+  if (at && !s.msgs.some(e => e.ts === at) && (!s.msgs.length || at >= s.msgs[0].ts)) await loadTarget(t);
 }
 // The page is back after being away: whatever the stream missed is fetched now, before anyone taps a notification for it.
 function resync() {

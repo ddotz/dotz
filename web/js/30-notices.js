@@ -144,9 +144,9 @@ async function pushOpen(hash, at, nid) {
   if (!at || p.view !== "chat") { go(p.view, p.t); return ""; }
   const find = () => (NT.loaded && ntById(nid)) || ntMsgFor(t, at);
   if (!find()) await loadNotices();   // a cold start, or a page that slept through it: the notice decides where this lands (a monitor's row, a failure's sheet)
-  const n = find();
+  const n = find(), nAt = n ? { ...n, at } : null;
   if (!n && t === "alert") { go("notices"); return "no-notice"; }   // no notice behind it: the 알림 screen, not the record conversation
-  return noticeOpen(n && noticeKindAction(n) === "message" ? { ...n, at } : n || { kind: "message", tone: "", src: t, open: t, at });
+  return noticeOpen(nAt && ["message", "session", "worklog", "schedule", "app"].includes(noticeKindAction(nAt)) ? nAt : n || { kind: "message", tone: "", src: t, open: t, at });
 }
 
 /* ---- one handler for every notice entry point ---- */

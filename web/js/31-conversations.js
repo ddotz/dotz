@@ -227,8 +227,7 @@ function chatOpen() {
 // A jump target (notice, toast, push, 답변 필요, ?m=) sits with its top just under the app bar, wherever the divider is, and stays there while
 // images and code blocks settle (the pin re-places it before paint) until the owner touches the timeline.
 function chatJump(node) {
-  const a = timeline.getBoundingClientRect(), bar = $("#appbar").getBoundingClientRect();
-  CV.pinTs = node.dataset.ts; CV.pinOff = Math.max(0, bar.bottom - a.top) + 20;
+  CV.pinTs = node.dataset.ts; CV.pinOff = null;
   chatPin("at");
 }
 // Every write to CV from another screen file goes through these (hub/web-structure-owners.json: CV is this file's).
@@ -255,7 +254,11 @@ function chatPlace() {
     want = timeline.scrollTop + CV.divNode.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 12;
   } else if (CV.pin === "at") {   // a message found again by its ts (the timeline is redrawn, so no node is held), at its old distance from the top
     const n = [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === CV.pinTs);
-    if (n) want = timeline.scrollTop + n.getBoundingClientRect().top - timeline.getBoundingClientRect().top - CV.pinOff;   // gone from the history: the bottom
+    if (n) {
+      const a = timeline.getBoundingClientRect();
+      const off = CV.pinOff == null ? Math.max(0, $("#appbar").getBoundingClientRect().bottom - a.top) + 20 : CV.pinOff;
+      want = timeline.scrollTop + n.getBoundingClientRect().top - a.top - off;   // gone from the history: the bottom
+    }
   }
   if (Math.abs(timeline.scrollTop - want) > 1) timeline.scrollTop = want;
   putChatStick(timeline.scrollTop + timeline.clientHeight >= timeline.scrollHeight - 40);

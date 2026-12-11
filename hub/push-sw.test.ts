@@ -75,3 +75,34 @@ test("a decision button whose answer was taken confirms it and shows no failure"
 	expect(w.opened).toEqual([]);
 	expect(w.shown.map(s => s.title)).toEqual(["답변을 보냈어요"]);
 });
+
+test("when a focused window does not ack push-open, SW caches /push/tap, posts push-tap-pending, and opens the target URL", async () => {
+	const on: Record<string, (ev: unknown) => void> = {}, opened: string[] = [], cached: string[] = [], messages: unknown[] = [];
+	const win = {
+		url: "https://dotz.test/#chat/main",
+		focused: false,
+		visibilityState: "hidden",
+		focus: async () => win,
+		postMessage: (msg: unknown) => void messages.push(msg),
+	};
+	const self = {
+		addEventListener: (k: string, f: (ev: unknown) => void) => void (on[k] = f),
+		clients: { matchAll: async () => [win], openWindow: async (u: string) => void opened.push(u) },
+		registration: { showNotification: async () => {}, getNotifications: async () => [], pushManager: { getSubscription: async () => null } },
+	};
+	const caches = { open: async () => ({ put: async (k: string) => void cached.push(k) }) };
+	const fetchStub = async () => ({ ok: true, status: 200 });
+	const instant = (fn: () => void) => void fn();
+	const source = swScript(readFileSync(join(import.meta.dir, "..", "web", "sw.js"), "utf8"));
+	new Function("self", "location", "caches", "fetch", "setTimeout", source)(self, new URL("https://dotz.test"), caches, fetchStub, instant);
+	const wait: Promise<unknown>[] = [];
+	on["notificationclick"]!({
+		notification: { close: () => {}, tag: "msg:work", data: { url: "/#chat/work", ts: "2026-04-01T00:00:00Z", nid: "n9" } },
+		action: "",
+		waitUntil: (p: Promise<unknown>) => void wait.push(p),
+	});
+	await Promise.all(wait);
+	expect(cached).toEqual(["/push/tap"]);
+	expect(messages.some(m => (m as { type?: string })?.type === "push-tap-pending")).toBe(true);
+	expect(opened).toEqual(["https://dotz.test/?m=2026-04-01T00%3A00%3A00Z&i=n9#chat/work"]);
+});

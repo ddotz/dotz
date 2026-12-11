@@ -16,8 +16,9 @@ const SHARE = "dotz-share";
 // (a stale ?n= came back on the owner's Samsung Internet app, and every push landed on one old decision, 2026-11-05). The page reads it on load (23-installable-app-web.js pushTapCheck).
 const TAP = "/push/tap";
 // `how`: the tap's tag and why no open window took it, which the page reports to the gateway with where it landed (hub/push.ts POST /api/push/tap).
-async function openAt(href, how) {
+async function openAt(href, how, wakeWin) {
   try { await (await caches.open(SHARE)).put(TAP, new Response(JSON.stringify({ href, at: Date.now(), path: "new-window", ...how }))); } catch (e) { console.warn("push tap", e); }
+  if (wakeWin) { try { wakeWin.postMessage({ type: "push-tap-pending" }); } catch (e) { console.warn("push tap pending", e); } }
   await self.clients.openWindow(href);
 }
 // The app itself: a top-level window at the root. Other windows of this origin (a user app under /apps/<id>/, a screen share) have no receiver for a tap.
@@ -241,12 +242,12 @@ self.addEventListener("notificationclick", ev => {
         why = "no-ack";
       } else why = "focus-refused";
     }
-    if (data.pc) { await openAt(url, { tag, why }); return; }
+    if (data.pc) { await openAt(url, { tag, why }, why === "no-ack" ? win : null); return; }
     const cold = new URL(url);   // the conversation draws first; the page then lands on the message (a decision also opens its sheet over it)
     if (at) cold.searchParams.set("m", at);
     if (nid) cold.searchParams.set("i", nid);
     if (id) cold.searchParams.set("n", id);
-    await openAt(cold.href, { tag, why });
+    await openAt(cold.href, { tag, why }, why === "no-ack" ? win : null);
   };
   // An option button of a decision: the answer is posted from here, the app stays closed. If it could not be delivered the detail opens.
   if (id && /^opt:\d+$/.test(ev.action || "")) {
