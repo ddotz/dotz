@@ -91,13 +91,18 @@ export async function sendOnce<P, T>(o: SendOnceOpts<P, T>): Promise<SendOnceRes
 	const lease = (op: LeaseReq["op"], extra: Partial<LeaseReq> = {}): LeaseReq => ({ op, key, holder: self, ...extra });
 	const ask = (p: P, req: LeaseReq): Promise<LeaseReply | undefined> =>
 		new Promise(resolve => {
-			const timer = setTimeout(() => resolve(undefined), o.timeoutMs ?? POST_TIMEOUT_MS);
-			const done = (r: LeaseReply | undefined) => { clearTimeout(timer); resolve(r); };
-			try {
-				o.post(p, "/api/peer/lease", req).then(done, () => done(undefined));
-			} catch {
-				done(undefined);
-			}
+			const limit = o.timeoutMs ?? POST_TIMEOUT_MS;
+			let settled = false;
+			const done = (r: LeaseReply | undefined) => { if (!settled) { settled = true; clearTimeout(timer); resolve(r); } };
+			const timer = setTimeout(() => done(undefined), limit);
+			const attempt = (tries: number) => {
+				try {
+					o.post(p, "/api/peer/lease", req).then(done, () => (tries > 0 && !settled ? attempt(tries - 1) : done(undefined)));
+				} catch {
+					if (tries > 0 && !settled) attempt(tries - 1); else done(undefined);
+				}
+			};
+			attempt(1);
 		});
 	const local = (req: LeaseReq) => handleLease(req, o.now(), o.path);
 

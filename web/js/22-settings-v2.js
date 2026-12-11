@@ -1,15 +1,7 @@
 /* ---------- Settings v2 (Stitch v2 #settings: desktop 2-col category nav + detail card, mobile 3 stacked cards) ---------- */
 const ST2 = { tab: "model" };
-const ST2_LS_ASK = "dotz-ask-external";
-const ST2_LS_SUM = "dotz-auto-summary";
-const ST2_LS_QUIET = "dotz-quiet-bundle";
 
 const st2IsMobile = () => matchMedia("(max-width: 1023px)").matches;
-const st2Flag = (key, def) => {
-  const v = lsJson(key, null);
-  return typeof v === "boolean" ? v : v === 1 ? true : v === 0 ? false : def;
-};
-const st2FlagSet = (key, on) => lsSet(key, on ? "1" : "0");
 
 function st2ModelCur() {
   const om = typeof M !== "undefined" && M && M.orchestrator;
@@ -98,10 +90,6 @@ function st2ModelPane(goFn) {
   });
   effPicker.disabled = !cur.model || (hasM && effItems.length <= 1);
 
-  const askExt = st2Flag(ST2_LS_ASK, true);
-  const autoSum = st2Flag(ST2_LS_SUM, true);
-  const onOff = [["on", TX("settings.fb.sw_on")], ["off", TX("settings.fb.sw_off")]];
-
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "model", hidden: ST2.tab !== "model" },
     el("div", { class: "st2-hd" },
       el("h2", { class: "st2-title", text: TX("settings.v2.cat_model") }),
@@ -118,10 +106,6 @@ function st2ModelPane(goFn) {
         el("div", { class: "st2-ctl-end" }, effPicker))),
     st2QuotaBlock(goFn),
     stList(
-      stToggle("send", TX("settings.v2.ask_ext"), "", TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
-      stToggle("context", TX("settings.v2.auto_sum"), stContextSub() || TX("settings.v2.auto_sum_sub"), TX("settings.v2.auto_sum"), onOff, autoSum ? "on" : "off", v => { st2FlagSet(ST2_LS_SUM, v === "on"); renderSettings(); }),
-      st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
-      stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => goFn("accounts")),
       stRow("model", TX("settings.v2.all_models"), omSummary, () => openModels("orchestrator")),
       stRow("usage", TX("settings.row.usage"), stUsageSub(), () => goFn("usage")),
@@ -129,14 +113,10 @@ function st2ModelPane(goFn) {
 }
 
 function st2ApprovalPane(goFn) {
-  const askExt = st2Flag(ST2_LS_ASK, true);
-  const onOff = [["on", TX("settings.fb.sw_on")], ["off", TX("settings.fb.sw_off")]];
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "approval", hidden: ST2.tab !== "approval" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_approval") })),
     stList(
-      stToggle("send", TX("settings.v2.ask_ext"), "", TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
       msHubRow(),
-      stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
       stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
@@ -144,11 +124,9 @@ function st2ApprovalPane(goFn) {
 }
 
 function st2AlertsPane(goFn) {
-  const quiet = st2Flag(ST2_LS_QUIET, false);
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "alerts", hidden: ST2.tab !== "alerts" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_alerts") })),
     stList(
-      st2SwitchRow("bellOff", TX("settings.v2.quiet_bundle"), TX("settings.v2.quiet_bundle_sub"), quiet, on => { st2FlagSet(ST2_LS_QUIET, on); renderSettings(); }),
       stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
       stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
       stRow("spark", TX("settings.row.intro"), "", () => introOpen())));
@@ -223,7 +201,6 @@ function st2Mobile(goFn) {
   const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : ""].filter(Boolean).join(" · ") : "";
   const connected = typeof P !== "undefined" && P ? provConnected() : null;
   const q = st2QuotaData();
-  const quiet = st2Flag(ST2_LS_QUIET, false);
   const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;
   const rtTag = hvNew() ? stTag(TX("settings.tag.new_version")) : undefined;
 
@@ -245,7 +222,6 @@ function st2Mobile(goFn) {
     stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
     st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
     stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
-    st2SwitchRow("bellOff", TX("settings.v2.quiet_bundle"), TX("settings.v2.quiet_bundle_sub"), quiet, on => { st2FlagSet(ST2_LS_QUIET, on); renderSettings(); }),
     stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
     msHubRow(),
     webAccessRow(stRow),

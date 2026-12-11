@@ -8,7 +8,7 @@
 // not count: they get at most this bounded nudge.
 import type { OpenRequest } from "./prompts.ts";
 
-export const QUIET_MS = 2 * 60_000;
+export const QUIET_MS = 60_000;
 export const RETRY_MS = 15 * 60_000;
 export const MAX_WAKES = 2;
 

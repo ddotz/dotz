@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { harnessDir, isHostCopy } from "../harness/agent-home.ts";
@@ -21,6 +21,7 @@ const ROTATE_BYTES = 50e6;
 const VERSION_FILE = join(harnessDir(), "last-omp-version");
 const ORPHAN_MIN_AGE_MIN = 10;
 const GUARD_WINDOW_MS = 7 * 24 * 3600_000;
+const GUARD_MAX_FILE_BYTES = 8 * 1024 * 1024;
 const GUARD_MARKER = "[orchestrator-guard]";
 const RESULT_TOOLS = new Set(["task", "wait"]);
 const GUARD_TASK_RESULT = /<task-result\b[^>]*\bid="([^"]+)"[^>]*\bstatus="([^"]+)"[^>]*>/g;
@@ -154,14 +155,31 @@ function run(cmd: string, args: string[], options: { cwd?: string; timeout?: num
 	});
 }
 
-function readTail(file: string, bytes: number): LogEntry[] {
-	let text = "";
+function readTailText(file: string, maxBytes: number): string {
+	let fd: number | undefined;
 	try {
-		const buf = readFileSync(file);
-		text = buf.subarray(Math.max(0, buf.length - bytes)).toString("utf8");
+		fd = openSync(file, "r");
+		const size = fstatSync(fd).size;
+		if (size <= 0) return "";
+		const len = Math.min(size, maxBytes);
+		const buf = Buffer.allocUnsafe(len);
+		const read = readSync(fd, buf, 0, len, size - len);
+		const text = buf.subarray(0, read).toString("utf8");
+		if (size > len) {
+			const nl = text.indexOf("\n");
+			return nl >= 0 ? text.slice(nl + 1) : "";
+		}
+		return text;
 	} catch {
-		return [];
+		return "";
+	} finally {
+		if (fd !== undefined) closeSync(fd);
 	}
+}
+
+function readTail(file: string, bytes: number): LogEntry[] {
+	const text = readTailText(file, bytes);
+	if (!text) return [];
 	const out: LogEntry[] = [];
 	for (const line of text.split("\n")) {
 		if (!line.startsWith("{")) continue;
@@ -220,7 +238,7 @@ export function guardHealth(sessionDir: string, t: (text: NoticeText) => string 
 		files = [];
 	}
 	for (const file of files) {
-		for (const line of readFileSync(file, "utf8").split("\n")) {
+		for (const line of readTailText(file, GUARD_MAX_FILE_BYTES).split("\n")) {
 			if (!line.includes('"name":"task"') && !line.includes("task-result")) continue;
 			let entry: LogEntry;
 			try {

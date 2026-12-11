@@ -531,16 +531,12 @@ export function registerGuardHooks(pi: HostApi): void {
 		return (await repeatGuard(event, ctx)) ?? verdict;
 	});
 
+	const checkedMessages = new WeakSet<object>();
+
 	pi.on("context", (event, ctx) => {
 		if (ctx?.agent?.kind !== "main" || !Array.isArray(event?.messages)) return;
 		const current = projectState(ctx);
 		let settled = false;
-		for (const message of event.messages) {
-			const content = fieldsOf(message).content;
-			const text = typeof content === "string" ? content : textBlocks(content).join("\n");
-			if (text.includes("<task-result") && settleFromText(current, text, sessionIdOf(ctx))) settled = true;
-		}
-		if (settled) saveState(current, sessionIdOf(ctx));
 		let trimmed = 0;
 		const trim = (text: string) => {
 			const next = trimWaitOutput(text);
@@ -548,17 +544,44 @@ export function registerGuardHooks(pi: HostApi): void {
 			return next;
 		};
 		const messages = event.messages.map((message: unknown) => {
+			if (message && typeof message === "object" && checkedMessages.has(message)) return message;
 			const fields = fieldsOf(message);
-			if (typeof fields.content === "string") return { ...fields, content: trim(fields.content) };
-			if (!Array.isArray(fields.content)) return message;
-			return {
-				...fields,
-				content: fields.content.map((entry: unknown) => {
-					const part = fieldsOf(entry);
-					return part.type === "text" && typeof part.text === "string" ? { ...part, text: trim(part.text) } : entry;
-				}),
-			};
+			const content = fields.content;
+			if (typeof content === "string") {
+				if (content.includes("<task-result") && settleFromText(current, content, sessionIdOf(ctx))) settled = true;
+				const nextText = trim(content);
+				if (nextText === content) {
+					if (message && typeof message === "object") checkedMessages.add(message);
+					return message;
+				}
+				const nextMsg = { ...fields, content: nextText };
+				checkedMessages.add(nextMsg);
+				return nextMsg;
+			}
+			if (!Array.isArray(content)) {
+				if (message && typeof message === "object") checkedMessages.add(message);
+				return message;
+			}
+			const joined = textBlocks(content).join("\n");
+			if (joined.includes("<task-result") && settleFromText(current, joined, sessionIdOf(ctx))) settled = true;
+			let partChanged = false;
+			const nextContent = content.map((entry: unknown) => {
+				const part = fieldsOf(entry);
+				if (part.type !== "text" || typeof part.text !== "string") return entry;
+				const nextText = trim(part.text);
+				if (nextText === part.text) return entry;
+				partChanged = true;
+				return { ...part, text: nextText };
+			});
+			if (!partChanged) {
+				if (message && typeof message === "object") checkedMessages.add(message);
+				return message;
+			}
+			const nextMsg = { ...fields, content: nextContent };
+			checkedMessages.add(nextMsg);
+			return nextMsg;
 		});
+		if (settled) saveState(current, sessionIdOf(ctx));
 		if (trimmed) debug({ phase: "context-trim", trimmed });
 		return trimmed ? { messages } : undefined;
 	});

@@ -35,7 +35,7 @@
 // The one approval gate (owner rule 2026-11-16: what goes out is exactly the version he saw when he pressed 보내기): every job carries the
 // `approvalHash` of the draft as his act read it, and immediately before any run (the first, code's own retry, his 다시 보내기, a force) the draft
 // is read again; a different version ends `failed` with `changed`, nothing sent and no retry by code, and his pick is taken back (`revoke`), so no
-// CLI run can send on it either. Code's own repair (a "Re:" subject) that changes the version ends the same way: he approves the repaired one.
+// CLI run can send on it either. Only the deterministic `subject_re` repair (prepending 'Re:') recomputes the hash and auto-retries; any other repair that changes the version ends `changed`.
 import { join } from "node:path";
 import { approvalHash, draftActionOf } from "./draft-approval.ts";
 import { isReasonCode, partialReason, policyOf, reasonOf, SLOW_RETRY } from "./reply-reasons.ts";
@@ -129,7 +129,7 @@ const timerAfter = (ms: number, fn: () => void): void => void (setTimeout(fn, ms
 export const MAY_HAVE_GONE_OUT = "게이트웨이가 멈추면서 보내던 중이었어요. 이미 나갔을 수 있으니 보낸 것을 확인한 뒤, 안 나갔을 때만 다시 보내기를 눌러 주세요";
 
 // Killing a send in the middle is worse than waiting (it may have gone out already): this only catches a sender that hangs for good.
-export const SEND_CLI_MS = 15 * 60_000;
+export const SEND_CLI_MS = 5 * 60_000;
 
 const KEEP = 200;
 

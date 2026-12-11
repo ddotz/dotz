@@ -87,20 +87,23 @@ function readOnArrival(deps: OfferDeps): void {
 const DAY = 24 * 60 * 60 * 1000;
 const EMPTY_LOG = "mail~empty-logged";
 
-async function learnMailIdentity(analyze: ModelCall, sentTexts: NonNullable<OfferDeps["sentTexts"]>, log: (line: string) => void): Promise<void> {
-	if (new Date().getTime() - Date.parse(readLearned()[EMPTY_LOG] ?? "") < DAY) return;
-	const read: string[] = [];
-	let found = 0;
-	const source = async (): Promise<string[]> => {
-		const texts = await sentTexts((name, count) => void read.push(`${name} ${count}`));
-		found = texts.length;
-		return texts;
-	};
-	let failed = false;
-	const result = await learnFirst({ app: "mail" }, source, "메일 (보낸 메일함)", analyze, undefined, MAIL_TONE_VERSION).catch(e => (failed = true, log(`reply draft: mail identity not learned: ${(e as Error).message}`), undefined));
-	if (result !== "empty" && !failed) return;
-	markLearned([EMPTY_LOG], new Date());
-	if (!failed) log(`reply draft: mail identity not learned: ${found ? `${found} sent texts read, the analysis gave no identity` : "no sent text found"} (sources read: ${read.join(", ") || "none"})`);
+let learningIdentity: Promise<void> | undefined;
+function learnMailIdentity(analyze: ModelCall, sentTexts: NonNullable<OfferDeps["sentTexts"]>, log: (line: string) => void): Promise<void> {
+	if (new Date().getTime() - Date.parse(readLearned()[EMPTY_LOG] ?? "") < DAY) return Promise.resolve();
+	return (learningIdentity ??= (async () => {
+		const read: string[] = [];
+		let found = 0;
+		const source = async (): Promise<string[]> => {
+			const texts = await sentTexts((name, count) => void read.push(`${name} ${count}`));
+			found = texts.length;
+			return texts;
+		};
+		let failed = false;
+		const result = await learnFirst({ app: "mail" }, source, "메일 (보낸 메일함)", analyze, undefined, MAIL_TONE_VERSION).catch(e => (failed = true, log(`reply draft: mail identity not learned: ${(e as Error).message}`), undefined));
+		if (result !== "empty" && !failed) return;
+		markLearned([EMPTY_LOG], new Date());
+		if (!failed) log(`reply draft: mail identity not learned: ${found ? `${found} sent texts read, the analysis gave no identity` : "no sent text found"} (sources read: ${read.join(", ") || "none"})`);
+	})().finally(() => void (learningIdentity = undefined)));
 }
 
 // A draft keeps the pairs current too, and the mailboxes' voices are learned from what they kept; only an account with mailboxes loads that code.
@@ -147,11 +150,12 @@ type OfferResult = "offered" | "skipped" | "off" | "failed";
 type Reads = { body: Promise<string | undefined>; history: Promise<string[]>; replyTo: Promise<RawReplyTo | undefined> };
 type Job = { m: OfferMail; deps: OfferDeps; queued: number; instance: string; requested: boolean; thread: string; reads?: Reads; counted?: boolean; done: ((r: OfferResult) => void)[] };
 
-// Offers run one at a time (a burst of new mail never starts many model calls at once), but not in arrival order: each mail app instance is a lane and
-// the lanes take turns, so one app's backlog never holds another app's mail, and an owner's request goes before every automatic offer.
+// Automatic offers run one at a time (fair across lanes via FairQueue, coalescing per thread) so a burst of new mail never floods the
+// model API; owner-requested drafts (`urgent`) run in their own slot (serialized per thread) so clicking 초안 작성 never waits behind a slow auto offer.
 const urgent = new FairQueue<Job>(), waiting = new FairQueue<Job>();
 const waitingByThread = new Map<string, Job>();
-let busy = false;
+const activeThreads = new Set<string>();
+let urgentBusy = false, waitingBusy = false;
 // The body and history reads (a mail CLI child each) start only for the first few automatic offers in line, while the one before them is in its model
 // call: at most this many offers have reads started and not yet begun, whatever the burst size. An owner's request reads at once (one per click).
 const READ_AHEAD = 2;
@@ -273,20 +277,30 @@ function startReads(j: Job): Reads {
 	}
 }
 
+function runJob(j: Job, isUrgent: boolean): void {
+	if (isUrgent) urgentBusy = true;
+	else waitingBusy = true;
+	activeThreads.add(j.thread);
+	if (waitingByThread.get(j.thread) === j) waitingByThread.delete(j.thread);
+	if (j.counted) readingAhead--;
+	offerOne(j.m, j.deps, startReads(j), j.queued, j.instance, j.requested).catch(() => "failed" as const).then(r => {
+		if (isUrgent) urgentBusy = false;
+		else waitingBusy = false;
+		activeThreads.delete(j.thread);
+		if (!j.requested) settleQueued(j, r);
+		for (const done of j.done) done(r);
+		pump();
+	});
+}
+
 function pump(): void {
-	if (!busy) {
-		const j = urgent.shift() ?? waiting.shift();
-		if (j) {
-			busy = true;
-			if (waitingByThread.get(j.thread) === j) waitingByThread.delete(j.thread);
-			if (j.counted) readingAhead--;
-			offerOne(j.m, j.deps, startReads(j), j.queued, j.instance, j.requested).catch(() => "failed" as const).then(r => {
-				busy = false;
-				if (!j.requested) settleQueued(j, r);
-				for (const done of j.done) done(r);
-				pump();
-			});
-		}
+	if (!urgentBusy) {
+		const head = urgent.first(1)[0];
+		if (head && !activeThreads.has(head.thread)) runJob(urgent.shift()!, true);
+	}
+	if (!waitingBusy) {
+		const head = waiting.first(1)[0];
+		if (head && !activeThreads.has(head.thread)) runJob(waiting.shift()!, false);
 	}
 	for (const j of waiting.first(READ_AHEAD)) {
 		if (readingAhead >= READ_AHEAD) break;

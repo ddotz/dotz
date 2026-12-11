@@ -98,18 +98,25 @@ function violationOf(v: unknown, rules: readonly string[], contentFrom: number, 
 	return { rule, text: flat(rules[rule - 1]!), quote: q, why, ...(content ? { content: true as const } : {}) };
 }
 
-/** Which conditions the draft breaks, in ONE model call: only a wording violation (not `about` "content", unless its rule is one of the content bans) whose `rule` is listed and whose `quote` (2+ code points, or one that is no letter, digit or space such as an emoji; whitespace runs as one space, NFC) is in the draft counts, at most 5. A thrown, late or malformed answer judges nothing ([]) and logs one line. */
-export async function judgeStyle(input: JudgeInput, ask: JudgeAsk): Promise<Violation[]> {
+export const STYLE_UNCHECKED_NOTE = "말투 자동 확인을 건너뛰었어요 — 보내기 전에 직접 확인해 주세요";
+
+/** Which conditions the draft breaks, in ONE model call: only a wording violation (not `about` "content", unless its rule is one of the content bans) whose `rule` is listed and whose `quote` (2+ code points, or one that is no letter, digit or space such as an emoji; whitespace runs as one space, NFC) is in the draft counts, at most 5. A thrown, late or malformed answer judges nothing ([]) and logs one line (calling `onUnchecked` when provided). */
+export async function judgeStyle(input: JudgeInput, ask: JudgeAsk, onUnchecked?: (reason: "timeout" | "error" | "parse") => void): Promise<Violation[]> {
 	const worded = [...input.standing, ...input.corrections, ...(input.recipient ?? [])];
 	const rules = [...worded, ...(input.contentBans ?? [])];
 	if (!rules.length) return [];
+	let timedOut = false;
 	const late = Promise.withResolvers<never>();
-	const timer = setTimeout(() => late.reject(new Error(`timed out after ${JUDGE_TIMEOUT_MS / 1000}s`)), JUDGE_TIMEOUT_MS);
+	const timer = setTimeout(() => {
+		timedOut = true;
+		late.reject(new Error(`timed out after ${JUDGE_TIMEOUT_MS / 1000}s`));
+	}, JUDGE_TIMEOUT_MS);
 	let text: string;
 	try {
 		text = await Promise.race([ask(judgePrompt(input)), late.promise]);
 	} catch (e) {
 		console.error(`reply draft: style not judged: ${(e as Error).message}`);
+		onUnchecked?.(timedOut ? "timeout" : "error");
 		return [];
 	} finally {
 		clearTimeout(timer);
@@ -117,6 +124,7 @@ export async function judgeStyle(input: JudgeInput, ask: JudgeAsk): Promise<Viol
 	const found = violationsOf(text);
 	if (!found) {
 		console.error(`reply draft: style judge answer not usable: ${flat(text).slice(0, 120)}`);
+		onUnchecked?.("parse");
 		return [];
 	}
 	const draft = flat(input.draft);

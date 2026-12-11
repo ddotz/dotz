@@ -9,6 +9,7 @@ const PAYLOAD_DIR = "dotz-core";
 const SETUP_VERSION = join("harness", ".setup-version");
 const DEPS_STAMP = join("harness", ".deps-stamp");
 const PAYLOAD_STAMP = ".payload-stamp";
+const PAYLOAD_META = ".payload-meta";
 const DEPS_FILES = [join("harness", "package.json"), join("harness", "bun.lock")];
 const INSTALL_TIMEOUT_MS = 120_000;
 const TAIL_CHARS = 400;
@@ -142,6 +143,16 @@ function depsHash(root: string): string {
 	return h.digest("hex");
 }
 
+// Fast stat-only fingerprint (path, size, mtimeNs, inode, mode) to skip full file reads on warm boots when nothing in vendor/dotz-core changed.
+function payloadMeta(root: string): string {
+	const h = createHash("sha256");
+	for (const f of listFiles(root)) {
+		const st = statSync(join(root, f), { bigint: true });
+		h.update(`${f}\0${st.size}\0${st.mtimeNs}\0${st.ino}\0${Number(st.mode) & 0o777}\n`);
+	}
+	return h.digest("hex");
+}
+
 // The sync script also generates dotz-side files, so a re-sync at the same upstream commit changes the payload without changing SHIPPED_FROM.
 function payloadHash(root: string): string {
 	const h = createHash("sha256");
@@ -171,14 +182,25 @@ export async function installCodingHarness(o: CodingInstall): Promise<string[]> 
 	const { dest } = o;
 	const harness = join(dest, "harness");
 	const label = wanted.slice(0, 12);
+	const baseOk = !existsSync(join(dest, INSTALLING)) && [SHIPPED_FROM, SETUP_VERSION].every(f => readText(join(dest, f)) === wanted);
+	let meta: string;
+	try {
+		meta = payloadMeta(o.vendored);
+	} catch (e) {
+		return [`coding harness: ${o.vendored} cannot be read (${e instanceof Error ? e.message : String(e)}); nothing installed`];
+	}
+	if (baseOk && readText(join(dest, PAYLOAD_META)) === meta && !depsStale(dest)) return [];
 	let hash: string;
 	try {
 		hash = payloadHash(o.vendored);
 	} catch (e) {
 		return [`coding harness: ${o.vendored} cannot be read (${e instanceof Error ? e.message : String(e)}); nothing installed`];
 	}
-	const files = existsSync(join(dest, INSTALLING)) || [SHIPPED_FROM, SETUP_VERSION].some(f => readText(join(dest, f)) !== wanted) || readText(join(dest, PAYLOAD_STAMP)) !== hash;
-	if (!files && !depsStale(dest)) return [];
+	const files = !baseOk || readText(join(dest, PAYLOAD_STAMP)) !== hash;
+	if (!files && !depsStale(dest)) {
+		try { writeFileAtomic(join(dest, PAYLOAD_META), meta, 0o644); } catch {}
+		return [];
+	}
 	const unusable = `${dest} stays unusable until an install succeeds (the next gateway start tries again)`;
 	const lines: string[] = [];
 	try {
@@ -186,6 +208,7 @@ export async function installCodingHarness(o: CodingInstall): Promise<string[]> 
 		if (files) {
 			lines.push(`coding harness: installed ${label} (${copyPayload(o.vendored, dest, wanted)} files) in ${dest}`);
 			writeFileAtomic(join(dest, PAYLOAD_STAMP), hash, 0o644);
+			writeFileAtomic(join(dest, PAYLOAD_META), meta, 0o644);
 		}
 		if (depsStale(dest)) {
 			const ran = await runBounded(o.runInstall ?? bunInstall, harness, o.installTimeoutMs ?? INSTALL_TIMEOUT_MS);

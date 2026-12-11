@@ -4,7 +4,7 @@
 // A recipient, length or placeholder finding refuses the send. A ban the text still holds after the one rewrite, and a judge note, are warnings: the owner sends the draft
 // only by 이대로 보내기 (hub/draft-approval.ts), and no auto-send takes it.
 import { lintReply, ownerLint, styleConditions } from "../../../hub/reply-draft.ts";
-import { type JudgeAsk, judgeStyle, styleWarnings } from "../../../hub/style-judge.ts";
+import { type JudgeAsk, judgeStyle, STYLE_UNCHECKED_NOTE, styleWarnings } from "../../../hub/style-judge.ts";
 import { draftRules } from "./draft-rules.ts";
 import { type DraftCheck, type DraftRec, getDraft, patchDraft } from "./store.ts";
 
@@ -32,5 +32,7 @@ async function judgeNotes(rec: DraftRec, judge: JudgeAsk | undefined): Promise<s
 	if (!judge) return [];
 	const { standing, corrections, recipient, contentBans } = styleConditions(draftRules(rec, rec.item).checkStyle());
 	if (!standing.length && !corrections.length && !recipient && !contentBans) return [];
-	return styleWarnings(await judgeStyle({ standing, corrections, ...(recipient ? { recipient } : {}), ...(contentBans ? { contentBans } : {}), received: rec.request ?? rec.item.text, draft: rec.body }, judge));
+	let unchecked = false;
+	const notes = styleWarnings(await judgeStyle({ standing, corrections, ...(recipient ? { recipient } : {}), ...(contentBans ? { contentBans } : {}), received: rec.request ?? rec.item.text, draft: rec.body }, judge, () => { unchecked = true; }));
+	return unchecked ? [...notes, STYLE_UNCHECKED_NOTE] : notes;
 }

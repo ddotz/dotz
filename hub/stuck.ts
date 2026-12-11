@@ -364,7 +364,7 @@ const WAIT_TOOL = /^(?:wait|task|invoke_subagent|schedule)$/;
 const ASYNC_WAIT_TOOL = /^(?:invoke_subagent|schedule)$/;
 const WAIT_CELL = /\btool\.(?:wait|task|invoke_subagent|schedule)\b/;
 /** The longest own `timeout` of a tool call that still counts as a wait (a cell polling a build quietly with timeout 1900 s is not stuck). */
-const OWN_TIMEOUT_MAX_S = 3600;
+const OWN_TIMEOUT_MAX_S = 2400;
 
 /** When the call's own `timeout` / `DurationSeconds` argument (seconds) runs out, from its start; undefined without one. */
 export function ownDeadline(args: string | undefined, start: number): number | undefined {

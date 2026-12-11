@@ -556,10 +556,12 @@ function hubDetailApproval(entry, idx, total) {
     ta.value = HUB.draftText;
     rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues, ...noteNodes, linkMailNode, linkedMailNode);
     foot = el("div", { class: "hub-foot hub-foot-edit" },
-      el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { hubResetEdit(); hubRepaint(true); } }),
+      el("div", { class: "hub-foot-quiet" },
+        el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { hubResetEdit(); hubRepaint(true); } }),
+        item.can && item.can.revise ? el("button", { class: "btn text tap-btn hub-btn-revise", type: "button", "data-k": "revise", disabled: busy, text: TX("reply.fix.note"), onclick: () => { hubResetEdit(); hubOpenFix(item); } }) : null),
       el("div", { class: "hub-foot-main" }, saveBtn, sendEditBtn));
   } else {
-    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: d.text || "" }), attNode, issues, ...noteNodes, linkMailNode, typeof raCheckExternalNode === "function" ? raCheckExternalNode(item, "btn text tap-btn") : null, linkedMailNode);
+    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: d.text || "" }), attNode, issues, ...noteNodes, linkMailNode, typeof raCheckExternalNode === "function" ? raCheckExternalNode(item, "btn text tap-btn") : null, typeof rqLearnedNode === "function" ? rqLearnedNode(item) : null, linkedMailNode);
     if (isBad) {
       foot = hubSendFoot(entry, item, busy);
     } else if (isSlow) {

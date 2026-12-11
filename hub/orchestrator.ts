@@ -11,6 +11,7 @@ import { emitEventActivity, endSubagents, statusActivity } from "./activity.ts";
 import { pendingAsksBlock } from "./asks.ts";
 import { workersOf } from "./lanegates.ts";
 import { AGY_IDLE_ROTATE_TOKENS, cfg, chainAfter, compactAtFor, DATA_DIR, DOTZ_ROOT, fallbackChain, HUB_TOKEN, log, now, orchestratorModel, parseSelector, rotateTokensFor, selectorOf, TZ, tzLabel, writeAtomic } from "./config.ts";
+import { readState } from "./statefile.ts";
 import { isNote, msg } from "./i18n.ts";
 import { markSteers, steerContract, steerToken } from "./steer-mark.ts";
 import { compactInstructions } from "./compact-instructions.ts";
@@ -263,7 +264,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		onWorkersSteered = steered;
 	}
 
-	const saved = (): Saved => (existsSync(opts.stateFile) ? JSON.parse(readFileSync(opts.stateFile, "utf8")) : {});
+	const saved = (): Saved => { const r = readState(opts.stateFile, line => log(`${who} ${line}`)); return r.state === "ok" && r.value && typeof r.value === "object" && !Array.isArray(r.value) ? (r.value as Saved) : {}; };
 	let currentModel = "";
 	const save = (s: Saved) => writeAtomic(opts.stateFile, `${JSON.stringify({ ...saved(), ...s }, null, 2)}\n`);
 	// Compaction needs an idle process: a runtime may abort a running turn to compact, so a busy orchestrator queues it until turn_end.

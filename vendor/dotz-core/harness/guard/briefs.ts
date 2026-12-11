@@ -21,14 +21,31 @@ export const BUDGET_LINE = `${BUDGET_MARKER} Final answer: at most 800 character
 /** The footer appended to every worker brief: the answer and context budget line. */
 export const BRIEF_FOOTER = BUDGET_LINE;
 
+const GIT_CACHE_TTL_MS = 15_000;
+const GIT_CACHE_MAX = 64;
+const gitRepoCache = new Map<string, { value: boolean; at: number }>();
+const checkoutRootsCache = new Map<string, { value: string[]; at: number }>();
+
+function cacheSet<V>(map: Map<string, { value: V; at: number }>, key: string, value: V, now: number): V {
+	map.delete(key);
+	map.set(key, { value, at: now });
+	if (map.size > GIT_CACHE_MAX) map.delete(map.keys().next().value as string);
+	return value;
+}
+
 /** Whether `cwd` is inside a git work tree. Isolation needs one; outside it an isolated worker cannot start, so writing workers run in place there. */
 export function inGitRepo(cwd: string): boolean {
+	const now = Date.now();
+	const hit = gitRepoCache.get(cwd);
+	if (hit && now - hit.at < GIT_CACHE_TTL_MS) return hit.value;
+	let inside = false;
 	try {
 		execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd, stdio: "ignore", timeout: 5_000 });
-		return true;
+		inside = true;
 	} catch {
-		return false;
+		inside = false;
 	}
+	return cacheSet(gitRepoCache, cwd, inside, now);
 }
 
 /** The text of a brief file a task names by absolute path; undefined when it is missing, unreadable or over 64 KB. */
@@ -54,6 +71,10 @@ function withBriefFiles(text: string, read: (path: string) => string | undefined
  * brief's /tmp/x passed through unchanged. Both spellings count.
  */
 export function checkoutRoots(cwd: string): string[] {
+	const now = Date.now();
+	const hit = checkoutRootsCache.get(cwd);
+	if (hit && now - hit.at < GIT_CACHE_TTL_MS) return hit.value;
+	let out: string[];
 	try {
 		const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", timeout: 5_000 }).trim();
 		const top = git("rev-parse", "--show-toplevel");
@@ -62,10 +83,11 @@ export function checkoutRoots(cwd: string): string[] {
 		const logicalTop = prefix && cwd.endsWith(`/${prefix}`) ? cwd.slice(0, -prefix.length - 1) : prefix ? "" : cwd.replace(/\/$/, "");
 		const roots = [top, main, logicalTop, whereis(cwd)?.folder ?? ""].filter(Boolean);
 		for (const root of [...roots]) if (/^\/private\/(tmp|var|etc)\//.test(root)) roots.push(root.slice("/private".length));
-		return [...new Set(roots)].sort((a, b) => b.length - a.length);
+		out = [...new Set(roots)].sort((a, b) => b.length - a.length);
 	} catch {
-		return [];
+		out = [];
 	}
+	return cacheSet(checkoutRootsCache, cwd, out, now);
 }
 
 /** `text` with every `<root>/` prefix removed and every bare `<root>` turned into `.`, so a path names the worker's own copy. */

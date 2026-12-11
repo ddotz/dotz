@@ -290,10 +290,11 @@ export function createPrompts(deps: PromptDeps) {
 		}
 		// Notes steered into a running turn are not new requests: the turn keeps answering the prompt it started with.
 		if (deps.isNote(text)) return void burst.see(text), false;
-		// The harness's own mid-turn injections (OmO: `<system-reminder>` when a detached cell finishes, `<omo-senpi-task>`)
-		// are not prompts either; clearing `current` on them dropped the turn's final answer (owner 2026-10-20: "작업 끝나도
-		// 보고 안하는거", the 17:18 web turn).
-		if (text.trimStart().startsWith("<")) return false;
+		// The harness's own mid-turn injections (OmO: `<system-reminder>` when a detached cell finishes, `<omo-senpi-task>`,
+		// `<dotz-worker-report>`) are not prompts either; clearing `current` on them dropped the turn's final answer (owner
+		// 2026-10-20: "작업 끝나도 보고 안하는거", the 17:18 web turn). Only match known harness/runtime XML tags so a real
+		// user message starting with `<` (e.g. `<공지>`, `<html>`) still pairs normally.
+		if (/^<(?:system-reminder|omo-[a-z0-9-]+|dotz-[a-z0-9-]+|task-[a-z0-9-]+|local-command-[a-z0-9-]+|command-[a-z0-9-]+|context-[a-z0-9-]+)\b/i.test(text.trimStart())) return false;
 		for (const q of prompts.filter(q => q.cancelled && Date.now() - q.at > CANCEL_NOTE_MS)) prompts.splice(prompts.indexOf(q), 1);
 		const i = prompts.findIndex(p => !p.steered && !p.gathered && text.includes(p.key));
 		const started = prompts[i];
