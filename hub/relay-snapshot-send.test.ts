@@ -86,9 +86,14 @@ describe("buildSnapshot", () => {
 		expect(normalizeSnapshot({ ...snap, projects: [{ key: "k", name: "n", state: "바빠요" }] })!.projects[0]).toEqual({ key: "k", name: "n" });
 	});
 
-	test("a live session is listed before an ended one", () => {
+	test("a live session is listed before an ended one and carries its chat tag while ended ones do not", () => {
 		const snap = buildSnapshot(sources({ sessions: [{ name: "old", status: "done", live: false }, { name: "now", status: "running", live: true }] }), 1);
 		expect(snap.sessions.map(s => s.name)).toEqual(["now", "old"]);
+		expect(snap.sessions[0]!.chat).toBe(chatTag("lane:now"));
+		expect(snap.sessions[1]!.chat).toBeUndefined();
+		const text = encodeSnapshot("[b]", snap)!;
+		expect(decodeSnapshot(text.slice("[b] ".length))!.sessions[0]!.chat).toBe(chatTag("lane:now"));
+		expect(normalizeSnapshot({ ...snap, sessions: [{ name: "now", status: "running", live: true, chat: "lane:now" }] })!.sessions[0]!.chat).toBeUndefined();
 	});
 
 	test("60 projects and 60 monitors still encode within the limit, marked cut", () => {

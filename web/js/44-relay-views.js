@@ -16,7 +16,7 @@ async function rvLoad(t, quiet) {
     try {
       const r = await api(`${relayApi(t)}/status`);
       c.snap = r && r.snapshot ? r.snapshot : null; c.rcv = (r && r.received_at) || 0; c.err = "";
-      for (const p of c.snap ? c.snap.projects : []) if (p.chat) relayProjT(t, p);   // its projects' chats are named before one of them is drawn
+      for (const p of c.snap ? [...c.snap.projects, ...c.snap.sessions.map(rvSessChat)] : []) if (p.chat) relayProjT(t, p);   // its projects' and sessions' chats are named before one of them is drawn
     } catch (e) { c.err = e.message; }
     c.loaded = true; c.at = Date.now();
   })().finally(() => { c.flight = null; });
@@ -54,6 +54,7 @@ function rvPaint(name) {
 // The chat list (31-conversations.js convRows: the side list beside a chat, the 채팅 list on a phone) while that computer is chosen: its own chat first, then
 // its live sessions (each opening its read-only 홈) and its projects from its snapshot, each opening that project's chat (a conversation row, so it splits
 // like any other). Never this computer's conversations, not even before the snapshot is in.
+function rvSessChat(x) { return { chat: x.chat, name: x.title || x.name }; }
 function rvConvRows(t) {
   const c = RV.by[t] || (RV.by[t] = { snap: null, rcv: 0, at: 0, loaded: false, err: "", flight: null });
   if (!c.flight && Date.now() - c.at > RV_FRESH_MS) rvLoad(t, true);
@@ -63,7 +64,7 @@ function rvConvRows(t) {
   if (!s) return [...rows, { split: true }, { empty: !c.loaded ? TX("relay.loading") : c.err ? TX("relay.failed") : TX("relay.conv_none", { name: who }) }];
   const av = ic => el("span", { class: "cv-av", "aria-hidden": "true" }, icon(ic));
   const live = s.sessions.filter(x => x.live);
-  if (live.length) rows.push({ header: TX("home.sys.running"), sec: true }, ...live.map(x => ({ k: `rv:s:${x.name}`, name: x.title || x.name, hint: x.waiting ? "" : x.status, last: x.at ? { ts: x.at } : null, av: av("lanes"), chips: x.waiting ? [[x.status, "warn"]] : undefined, open: show("home") })));
+  if (live.length) rows.push({ header: TX("home.sys.running"), sec: true }, ...live.map(x => ({ k: `rv:s:${x.name}`, ...(x.chat ? { t: relayProjT(t, rvSessChat(x)) } : {}), name: x.title || x.name, hint: x.waiting ? "" : x.status, last: x.at ? { ts: x.at } : null, av: av("lanes"), chips: x.waiting ? [[x.status, "warn"]] : undefined, open: x.chat ? () => relayOpenProject(t, rvSessChat(x)) : show("home") })));
   if (s.projects.length) rows.push({ header: TX("common.projects"), sec: true }, ...s.projects.map(p => ({ k: `rv:p:${p.key}`, ...(p.chat ? { t: relayProjT(t, p) } : {}), name: p.name, hint: p.note || "", av: av("projects"), chips: p.live > 0 ? [[TX("relay.live", { n: p.live }), "pri"]] : undefined, open: () => relayOpenProject(t, p) })));
   if (!live.length && !s.projects.length) rows.push({ split: true }, { empty: TX("relay.no_sessions") });
   return rows;

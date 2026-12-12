@@ -62,6 +62,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 			live: live(s),
 			...(s.waiting ? { waiting: true } : {}),
 			...(text(s.lastReportAt) ?? text(s.startedAt) ? { at: text(s.lastReportAt) ?? text(s.startedAt) } : {}),
+			...(live(s) && text(s.name) ? { chat: chatTag(`lane:${s.name}`) } : {}),
 		})),
 		monitors: src.monitors.map(m => ({
 			name: plain(m.name) ?? "",

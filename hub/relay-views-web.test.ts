@@ -12,6 +12,9 @@ const OWN_MON = "내 모니터";
 const CHAT = "a1b2c3d4";
 const PROJ_T = `relay:jandi:work@${CHAT}`;
 const PROJ_API = `${RELAY}%40${CHAT}`;
+const SESS = "b2c3d4e5";
+const SESS_T = `relay:jandi:work@${SESS}`;
+const SESS_API = `${RELAY}%40${SESS}`;
 const TX_PIN = "고정하기";
 
 const snapshot = () => ({
@@ -45,6 +48,7 @@ const hub = fakeHub({
 		if (p === `${PROJ_API}/project` && req.method === "POST") { asks.push(await req.json()); askedAt = Date.now(); return json({ sent: true }); }
 		if (p === `${PROJ_API}/project`) return json({ detail, ...(detail ? { received_at: Date.now() - 1000 } : {}), ...(askedAt ? { asked_at: askedAt } : {}), supported: !!(snap && (snap as { detail?: boolean }).detail) });
 		if (p === `${PROJ_API}/messages`) return json([{ id: 1, at: Date.now() - 60_000, me: false, text: "회사 사이트 배포 준비했어요" }]);
+		if (p === `${SESS_API}/messages`) return json([{ id: 2, at: Date.now() - 60_000, me: false, text: "[done] 빌드가 끝났어요" }]);
 		if (p.endsWith("/send") && req.method === "POST") { sent.push({ path: p, text: ((await req.json()) as { text: string }).text }); return json({ ok: true }); }
 		if (p === "/api/peers") return json([{ ...SELF, url: hub.origin }, WORK]);
 		if (p === `${RELAY}/status`) { statusHits++; return json(snap ? { snapshot: snap, received_at: Date.now() - 60_000 } : { snapshot: null }); }
@@ -351,6 +355,29 @@ describe("a relayed computer chosen, the chat list", () => {
 		await waitFor(`chatList && document.querySelector('#chat-convo .cv-row[data-t="relay:jandi:work"]')`);
 		await run(`document.querySelector('#chat-convo .cv-row[data-t="relay:jandi:work"]').click()`);
 		await waitFor(`!chatList && current === "chat" && target === "relay:jandi:work"`);
+	});
+
+	test("a live session in 진행 중 opens that session's chat, and what is written there goes to that session; one without a chat tag opens its 홈", async () => {
+		const live = { name: "build-1", title: "빌드 세션", status: "일하는 중", live: true };
+		snap = { ...snapshot(), sessions: [{ ...live, chat: SESS }] };
+		await relayOpen();
+		await run(`go("chat", "list")`);
+		const row = `document.querySelector('#chat-convo .cv-row[data-k="rv:s:build-1"]')`;
+		await waitFor(`chatList && RV.by["relay:jandi:work"]?.loaded && !!${row}`);
+		expect(await ev(`${row}.dataset.t`)).toBe(SESS_T);
+		await run(`${row}.click()`);
+		await waitFor(`!chatList && current === "chat" && target === ${JSON.stringify(SESS_T)} && RELAY.cur === "relay:jandi:work" && tl.textContent.includes("빌드가 끝났어요")`);
+		expect(await ev(`targetName(target)`)).toBe("빌드 세션");
+		await run(`window.__sent = false; relaySend("테스트도 돌려 줘").then(() => { window.__sent = true; })`);
+		await waitFor(`window.__sent`);
+		expect(sent).toEqual([{ path: `${SESS_API}/send`, text: "테스트도 돌려 줘" }]);
+
+		snap = { ...snapshot(), sessions: [live] };
+		await relayOpen();
+		await run(`go("chat", "list")`);
+		await waitFor(`chatList && RV.by["relay:jandi:work"]?.loaded && !!${row}`);
+		await run(`${row}.click()`);
+		await waitFor(`current === "home" && document.querySelector("#v-home > .rv")`);
 	});
 
 	test("at 1280px its project's row splits beside its chat, the way any conversation row does", async () => {

@@ -176,6 +176,8 @@ describe("the conversation with one peer", () => {
 		const peer = cfg.peers![0]!;
 		expect(linesOf(recs, ME, peer, "a1b2c3d4").map(l => [l.id, l.me, l.text])).toEqual([[1, true, "보고서 정리해 줘"], [2, false, "[done] 정리했어요"]]);
 		expect(linesOf(recs, ME, peer).map(l => l.id)).toEqual([3]);
+		expect(linesOf(recs, ME, peer, undefined, new Set(["ffffffff"])).map(l => [l.id, l.text])).toEqual([[3, "안녕"], [4, "다른 프로젝트"]]);
+		expect(linesOf(recs, ME, peer, "ffffffff").map(l => l.id)).toEqual([4]);
 		expect(linesOf(recs, ME, peer, null).map(l => l.id)).toEqual([1, 2, 3, 4]);
 	});
 

@@ -12,7 +12,7 @@ import { createPeerChats, messageBody, peerReplyPush } from "./jandi-peers.ts";
 import { checkStatusRoomOf, createSelfChat, MAX_FILES, normalizeSelfChat, type SelfChat, type SelfChatConfig, selfChatReady } from "./jandi-selfchat.ts";
 import { createSessionMark } from "./jandi-session.ts";
 import { isProjectText, parseProjectAsk, type ProjectAsk } from "./relay-project.ts";
-import { splitChatTag, withChatTag } from "./relay-snapshot.ts";
+import { chatTag, splitChatTag, withChatTag } from "./relay-snapshot.ts";
 import { createSnapshotSender, snapshotFileStore } from "./relay-snapshot-send.ts";
 import { type Adapter, type AdapterStatus, type DeliverResult, type DesiredRoom, type MessengerCtx, type OutMsg, type Settings, type SettingsField, type SettingsPut, SettingsError, type TestResult } from "./messenger.ts";
 import type { MessageSpec } from "./message-spec.ts";
@@ -294,7 +294,7 @@ async function viaSession(selfChat: SelfChat | undefined, cfg: JandiConfig, msg:
 	if (!selfChat || !selfChatReady(sc) || !wanted || mainHasWebhook) return { delivered: false, reason: "no room" };
 	// A project's conversation (its channel or session, or a thread of its channel) answers behind its tag, so the computer that reads the room shows it in
 	// that project's chat. Only while the snapshot that names the tags is shared: a tag the reader cannot map would hide the reply.
-	const tag = sc.share_status && /^(ch|th|lane):/.test(msg.target) ? await replyTagOf(msg.target) : undefined;
+	const tag = sc.share_status && /^(ch|th|lane):/.test(msg.target) ? (msg.kind === "lane" && msg.target.startsWith("lane:") ? chatTag(msg.target) : await replyTagOf(msg.target)) : undefined;
 	const prefix = `${sc.reply_prefix || `[${NAME}]`} ${withChatTag(tag, "")}`;
 	const parts = splitText(text, MAX_PART - prefix.length);
 	const hint = !!msg.options?.length && !text.split("\n").some(l => D_CLOSE.test(l));

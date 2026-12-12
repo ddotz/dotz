@@ -41,11 +41,11 @@ const fileNames = (r: Rec): string[] =>
 
 /** The room's messages of one peer's conversation, oldest first: the owner's `<keyword> …` and any `<reply_prefix> …` reply. `chat`: the conversation
  *  of one of its projects (the lines behind `#<chat>`, hub/relay-snapshot.ts chatTag), undefined for its main one (the untagged lines), null for every line. */
-export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat: string | undefined | null = undefined): Line[] {
+export function linesOf(records: Rec[], member: number, peer: SelfChatPeer, chat: string | undefined | null = undefined, sessions: ReadonlySet<string> = new Set()): Line[] {
 	const out: Line[] = [];
 	const ours = (text: string): string | undefined => {
 		const s = splitChatTag(text);
-		return chat === null || s.tag === chat ? s.text : undefined;
+		return chat === null || s.tag === chat || (chat === undefined && (!s.tag || sessions.has(s.tag))) ? s.text : undefined;
 	};
 	for (const r of [...records].sort((a, b) => a.id - b.id)) {
 		const body = bodyOf(r);
@@ -241,7 +241,9 @@ export function createPeerChats(deps: PeerChatDeps) {
 		async lines(key: string): Promise<Line[]> {
 			const { c, peer, chat } = await lookup(key);
 			try {
-				return linesOf(await records(c), c.member_id, peer, chat);
+				const recs = await records(c);
+				const sessions = chat ? undefined : new Set(statusOf(peer, c.peers!, recs)?.snapshot.sessions.flatMap(s => (s.chat ? [s.chat] : [])));
+				return linesOf(recs, c.member_id, peer, chat, sessions);
 			} catch (e) {
 				return fail(peer, e);
 			}

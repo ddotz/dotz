@@ -15,7 +15,8 @@ export const PROJECT_STATES = ["ask", "run", "idle", "none", "paused"] as const;
 export type ProjectState = (typeof PROJECT_STATES)[number];
 /** `chat`: the project's conversation tag (chatTag), present when the sender reads a line addressed to that project (CHAT_TAG). `state`: its row's word. */
 export type SnapProject = { key: string; name: string; note?: string; live?: number; chat?: string; state?: ProjectState };
-export type SnapSession = { name: string; title?: string; status: string; live: boolean; waiting?: boolean; at?: string };
+/** `chat`: the session's conversation tag (chatTag of `lane:<name>`), present for a live session the sender reads a line addressed to. */
+export type SnapSession = { name: string; title?: string; status: string; live: boolean; waiting?: boolean; at?: string; chat?: string };
 export type SnapMonitor = { name: string; kind: "watch" | "schedule"; result?: "ok" | "changed" | "fail"; paused?: boolean; conn?: "connected" | "disconnected"; last?: string; next?: string; summary?: string };
 export type SnapNotice = { at: string; tone: string; title: string };
 export type Snapshot = {
@@ -87,7 +88,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 			.filter(p => p.key && p.name)
 			.slice(0, LIMITS.projects),
 		sessions: arr(o.sessions)
-			.map(s => ({ name: str(s.name, 60) ?? "", ...opt("title", str(s.title, 80)), status: str(s.status, 30) ?? "", live: s.live === true, ...opt("waiting", s.waiting === true ? true : undefined), ...opt("at", str(s.at, 40)) }))
+			.map(s => ({ name: str(s.name, 60) ?? "", ...opt("title", str(s.title, 80)), status: str(s.status, 30) ?? "", live: s.live === true, ...opt("waiting", s.waiting === true ? true : undefined), ...opt("at", str(s.at, 40)), ...opt("chat", isChatTag(s.chat) ? s.chat : undefined) }))
 			.filter(s => s.name)
 			.slice(0, LIMITS.sessions),
 		monitors: arr(o.monitors)
