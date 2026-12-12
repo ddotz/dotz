@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { composeMail } from "../../../hub/mail-cli.ts";
 import { buildPrompt, generateReply, type ReplyItem, type ReplyStyle } from "../../../hub/reply-draft.ts";
 import { advance } from "../../../hub/runtime/test-clock.ts";
 import { candidatesFor, CANDIDATE_MAX, draftAttachIssues, FILE_CHANGE_MISSED, FILE_CHANGE_NO_FOLDER, FILE_CHANGE_UNDECIDED, reviseDraft } from "../lib/flow.ts";
+import * as library from "../lib/library.ts";
 import { matchLibrary } from "../lib/library.ts";
 import { offerMailDraft } from "../lib/offer.ts";
 import { paths } from "../lib/settings.ts";
@@ -299,6 +300,94 @@ describe("(e) 고치기 about the files", () => {
 			expect(names(step.id!)).toEqual(["캐논_1.pdf"]);
 		} finally {
 			rmSync(tie, { recursive: true, force: true });
+		}
+	});
+	test("body-only verbatim and line-break revisions mentioning file nouns attach nothing, skip library scan, and emit no fileChangeMissed", async () => {
+		const extraLib = mkdtempSync(join(tmpdir(), "rd-body-only-"));
+		const autoAttachPath = join(env.dir, "custom", "reply-drafts", "auto-attach.json");
+		writeFileSync(join(extraLib, "문서A_공용_2부_도면.pdf"), "unrelated");
+		mkdirSync(join(env.dir, "custom", "reply-drafts"), { recursive: true });
+		writeFileSync(autoAttachPath, JSON.stringify({ fileWords: ["도면"] }));
+		const scan = spyOn(library, "listLibraries");
+		try {
+			enable(env, { attachFolders: { mail: extraLib } });
+			const rec: DraftRec = {
+				id: "RBODY01",
+				kind: "mail",
+				app: "mail",
+				source: "zele",
+				mailId: "TB1",
+				ref: "zele-tb1",
+				to: "kim@example.com",
+				subject: "Re: 자료 문의",
+				body: "죄송하지만 어렵습니다.",
+				status: "pending",
+				created: new Date().toISOString(),
+				changes: [],
+				questions: [],
+				item: { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "자료 문의", text: "문서A 2부 도면 부탁드립니다." },
+			};
+			addDraft(rec);
+			const verbatimBody = "안녕하세요. 원본이 다른 분의 도면여서 그 도면을 제가 임의로 수정하는 것은 어렵습니다. 2부로 바꾸는 작업은 진행하기 어렵습니다.";
+			const m1 = fakeModel([j(answer({ subject: "Re: 자료 문의", body: verbatimBody }))]);
+			const s1 = await reviseDraft(rec.id, `본문을 아래 글 그대로 통째로 바꿔(한 글자도 바꾸지 말 것):\n${verbatimBody}`, { call: m1.call });
+			expect(s1.ok).toBe(true);
+			expect(names(s1.id!)).toEqual([]);
+			expect(draftAttachIssues(getDraft(s1.id!)!)).toEqual([]);
+			expect(scan).toHaveBeenCalledTimes(0);
+			expect(m1.calls[0]!.user).not.toContain("문서A_공용_2부_도면.pdf");
+
+			const spacedBody = "안녕하세요.\n\n원본이 다른 분의 도면여서 수정은 어렵습니다. 관련 파일은 보내드리지 않습니다.";
+			const m2 = fakeModel([j(answer({ subject: "Re: 자료 문의", body: spacedBody }))]);
+			const s2 = await reviseDraft(s1.id!, `글자는 그대로 두고 줄바꿈만 아래처럼 맞춰(문단 사이 빈 줄):\n${spacedBody}`, { call: m2.call });
+			expect(s2.ok).toBe(true);
+			expect(names(s2.id!)).toEqual([]);
+			expect(draftAttachIssues(getDraft(s2.id!)!)).toEqual([]);
+			expect(scan).toHaveBeenCalledTimes(0);
+		} finally {
+			scan.mockRestore();
+			rmSync(autoAttachPath, { force: true });
+			rmSync(extraLib, { recursive: true, force: true });
+		}
+	});
+	test("single-line refusal revision mentioning file nouns does not bypass model decision via matchLibrary or libraryFor", async () => {
+		const extraLib = mkdtempSync(join(tmpdir(), "rd-refusal-only-"));
+		const autoAttachPath = join(env.dir, "custom", "reply-drafts", "auto-attach.json");
+		writeFileSync(join(extraLib, "문서A_공용_2부_도면.pdf"), "unrelated");
+		mkdirSync(join(env.dir, "custom", "reply-drafts"), { recursive: true });
+		writeFileSync(autoAttachPath, JSON.stringify({ fileWords: ["도면"] }));
+		try {
+			enable(env, { attachFolders: { mail: extraLib } });
+			const rec: DraftRec = {
+				id: "RREFUSAL1",
+				kind: "mail",
+				app: "mail",
+				source: "zele",
+				mailId: "TB2",
+				ref: "zele-tb2",
+				to: "kim@example.com",
+				subject: "Re: 자료 문의",
+				body: "확인했습니다.",
+				status: "pending",
+				created: new Date().toISOString(),
+				changes: [],
+				questions: [],
+				item: { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "자료 문의", text: "문서A 공용 2부 도면 부탁드립니다." },
+			};
+			addDraft(rec);
+			const m1 = fakeModel([j(answer({ subject: "Re: 자료 문의", body: "죄송하지만 문서A 2부 도면은 수정이 어렵습니다." }))]);
+			const s1 = await reviseDraft(rec.id, "문서A 공용 2부 도면은 수정이 어렵다고 정중히 거절해줘", { call: m1.call });
+			expect(s1.ok).toBe(true);
+			expect(names(s1.id!)).toEqual([]);
+
+			const m2 = fakeModel([j(answer({ subject: "Re: 자료 문의", body: "죄송하지만 문서A 2부 도면은 보내드리기 어렵습니다.", fileAction: "keep" }))]);
+			const s2 = await reviseDraft(s1.id!, "문서A 도면은 보내드리기 어렵다고 문구를 조금 더 부드럽게", { call: m2.call });
+			expect(s2.ok).toBe(true);
+			expect(names(s2.id!)).toEqual([]);
+			expect(draftAttachIssues(getDraft(s2.id!)!)).toEqual([]);
+		} finally {
+			rmSync(autoAttachPath, { force: true });
+			rmSync(extraLib, { recursive: true, force: true });
 		}
 	});
 });

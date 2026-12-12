@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { banHit, parseBan } from "./ban.ts";
-import { ADAPT, addressesOf, automatedSender, buildPrompt, CHANNELS, examplesUse, FAMILIAR_AT, generateReply, learnedOf, lintReply, NO_RECIPIENT, parseResult, precheck, promptCorrections, reviseReply, styleConditions, usableReplyTo, type ModelCall, type ReplyItem, type ReplyStyle } from "./reply-draft.ts";
+import { ADAPT, addressesOf, asksFileOff, automatedSender, buildPrompt, changeDirective, CHANNELS, examplesUse, FAMILIAR_AT, generateReply, learnedOf, lintReply, NO_RECIPIENT, parseResult, precheck, promptCorrections, reviseReply, styleConditions, usableReplyTo, type ModelCall, type ReplyItem, type ReplyStyle } from "./reply-draft.ts";
 import { replyExclusion } from "./mail-state.ts";
 
 const item: ReplyItem = { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "회의 일정 문의", text: "다음 주 회의 일정을 알려 주실 수 있을까요?" };
@@ -492,6 +492,24 @@ test("reviseReply supports explicit attach/detach/fileAction:keep and avoids FIL
 	const r3 = await reviseReply(withFiles, style, { to: "kim@example.com", subject: "Re: 회의 일정 문의", body: "이전" }, "존댓말로 바꿔줘", wordingNoField.call);
 	expect(wordingNoField.calls).toHaveLength(1);
 	expect(r3.action === "draft" && r3.files).toBeUndefined();
+
+	const verbatim = fake([j({ ...good, body: "원본 파일은 수정이 어렵습니다." })]);
+	const r4 = await reviseReply(withFiles, style, { to: "kim@example.com", subject: "Re: 회의 일정 문의", body: "이전" }, "본문을 아래 글 그대로 통째로 바꿔:\n원본 파일은 수정이 어렵습니다.", verbatim.call);
+	expect(verbatim.calls).toHaveLength(1);
+	expect(r4.action === "draft" && r4.files).toBeUndefined();
+});
+
+test("changeDirective and asksFileOff separate body-only edits from real file removals or swaps", () => {
+	expect(changeDirective("본문을 아래 글 그대로 통째로 바꿔(한 글자도 바꾸지 말 것):\n원본 파일은 수정이 어렵습니다.")).toBe("본문을 아래 글 그대로 통째로 바꿔(한 글자도 바꾸지 말 것)");
+	expect(changeDirective("글자는 그대로 두고 줄바꿈만 아래처럼 맞춰:\n안녕하세요.\n\n관련 파일 안내입니다.")).toBe("글자는 그대로 두고 줄바꿈만 아래처럼 맞춰");
+	expect(changeDirective("본문에서 14:00을 15:00으로 바꿔줘")).toBe("본문에서 14:00을 15:00으로 바꿔줘");
+	expect(asksFileOff("본문을 아래 글 그대로 통째로 바꿔:\n원본 파일은 수정이 어렵습니다.")).toBe(false);
+	expect(asksFileOff("글자는 그대로 두고 줄바꿈만 아래처럼 맞춰:\n파일은 보내드리지 않습니다.")).toBe(false);
+	expect(asksFileOff("존댓말로 바꿔줘")).toBe(false);
+	expect(asksFileOff("이 문장 빼줘")).toBe(false);
+	expect(asksFileOff("여름노래로 바꿔줘")).toBe(true);
+	expect(asksFileOff("음원 파일은 빼 줘")).toBe(true);
+	expect(asksFileOff("본문은 그대로 두고 음원 파일만 빼줘")).toBe(true);
 });
 
 test("parseResult reads comment mailAction and mailChange fields", () => {

@@ -6,6 +6,7 @@
 
 import type { LessonScope } from "./reply-types.ts";
 import { type AttachIssueKind, attachIssues, subjectOutrunsBody } from "./attach-check.ts";
+import { withFileWords } from "./auto-attach.ts";
 import { banFinding, banHit, banKey, banLabel, contentBan, literalBan, parseBan, WORDING_RULES, wordingRule } from "./ban.ts";
 import { cleanChoices, cleanQuestion } from "./choices.ts";
 import { type JudgeAsk, judgeStyle, styleFailure, styleWarnings, type Violation } from "./style-judge.ts";
@@ -550,18 +551,40 @@ function unfoundedRecipient(r: Recipient | undefined, item: ReplyItem): boolean 
 // A change that takes a file off the reply or swaps one ("음원은 빼 줘", "상관없는 파일", "다른 파일로 바꿔"). With candidates, a draft that names no files would leave every
 // file on: it is asked once for its "files".
 const FILE_OFF = /빼|제외|없애|지워|말고|상관\s*없|관계\s*없|바꿔|바꾸|교체|\b(?:remove|drop|without|instead|swap|replace)\b/i;
-const FILE_TOPIC = /파일|첨부|음원|자료|사진|문서|가사|영상|pdf|mp3|wav|attach|file/i;
-/** The owner's change takes a file off the reply or swaps one. */
-export const asksFileOff = (change: string): boolean => FILE_OFF.test(change);
-export const isAdditiveFileChange = (change: string): boolean =>
-	!asksFileOff(change) && !/(?:말고|대신|바꿔|교체|빼|제외|지워|삭제|하나만|만\s*(?:보내|붙)|다시\s*골라|\bonly\b)/i.test(change);
+const BODY_HEADER = /(?:본문|글자|줄바꿈|개행|문단|문구|표현|내용|텍스트|말투|어투|서식|아래\s*(?:글|내용|텍스트|처럼|대로)|그대로|통째로|복붙|\b(?:body|text|wording|line\s*breaks?|paragraphs?|format(?:ting)?|verbatim)\b)/i;
+const BODY_TARGET = /(?:본문|글자|줄바꿈|개행|문단|문구|문장|표현|말투|어투|존댓말|반말|서식|오타|맞춤법|\b(?:body|wording|tone|phrasing|line\s*breaks?|paragraphs?|format(?:ting)?|typo)\b)/i;
+const fileTopic = withFileWords(({ document, audio }) => new RegExp(`파일|첨부|음원|자료|사진|문서|가사|영상|pdf|mp3|wav|attach|file${document}${audio}`, "i"));
+export function changeDirective(change: string): string {
+	const trimmed = change.trim();
+	const nl = trimmed.indexOf("\n");
+	const firstLine = nl >= 0 ? trimmed.slice(0, nl) : trimmed;
+	const colon = firstLine.search(/[:：](?!\d|\/\/)/);
+	if (colon > 0) {
+		const head = firstLine.slice(0, colon).trim();
+		if (BODY_HEADER.test(head)) return head;
+	}
+	if (nl > 0 && BODY_HEADER.test(firstLine)) return firstLine.trim();
+	return trimmed;
+}
+export const asksFileOff = (change: string): boolean => {
+	const dir = changeDirective(change);
+	if (!FILE_OFF.test(dir)) return false;
+	if (BODY_TARGET.test(dir) && !fileTopic().test(dir)) return false;
+	return true;
+};
+export const isAdditiveFileChange = (change: string): boolean => {
+	const dir = changeDirective(change);
+	return !asksFileOff(change) && !/(?:말고|대신|바꿔|교체|빼|제외|지워|삭제|하나만|만\s*(?:보내|붙)|다시\s*골라|\bonly\b)/i.test(dir);
+};
 export const asksRecipientChange = (change: string): boolean =>
 	addressesOf(change).length > 0 || /받는\s*(?:이|사람)|수신자|참조|\b(?:to|cc|recipient)\b/i.test(change);
-const changeTouchesFiles = (change: string, item: ReplyItem): boolean =>
-	FILE_TOPIC.test(change) || [...(item.files ?? []), ...(item.candidates ?? [])].some(name => {
+const changeTouchesFiles = (change: string, item: ReplyItem): boolean => {
+	const dir = changeDirective(change);
+	return fileTopic().test(dir) || [...(item.files ?? []), ...(item.candidates ?? [])].some(name => {
 		const stem = name.replace(/\.[^.]+$/, "").toLowerCase();
-		return stem.length >= 2 && change.toLowerCase().includes(stem);
+		return stem.length >= 2 && dir.toLowerCase().includes(stem);
 	});
+};
 const FILES_UNNAMED = 'the change takes a file off or swaps one: add "files":[...] (or "attach"/"detach") with exactly the files from the list that stay on the reply';
 const unfoundedSend = (body: string, item: ReplyItem, base: PromptExtras): boolean => SENT_CLAIM.test(body) && !item.files?.length && !item.candidates?.length && !item.instruction?.trim() && !item.configured?.trim() && !item.choice && !base.change;
 
