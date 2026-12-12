@@ -1171,8 +1171,9 @@ function kkMode(item, shown, pc) {
     KK.seq++; clearInterval(KK.timer); clearInterval(KK.peerT);
   }
   KK.pc = item ? pc || null : null;
-  $("#v-monitoring").classList.toggle("kk-on", item);
-  kkPane.hidden = !item;
+  $("#v-monitoring").classList.toggle("kk-on", !!shown);
+  kkPane.hidden = !shown;
+  if (!shown) kkPane.classList.remove("chat-open");
   if (shown && !KK.vis) {
     const cached = KK.cache.get(kkCacheKey(KK.pc));
     if (cached && cached.loaded && !KK.loaded) {

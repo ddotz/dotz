@@ -134,7 +134,7 @@
   #v-monitoring.kk-on > .kk:not([hidden]) { display: contents; }
   #v-monitoring.kk-on > .kk > .kk-chat { grid-column: 2; grid-row: 4; margin-bottom: var(--sp-4); }
   #v-monitoring.kk-on > .kk.chat-open > .kk-chat { grid-row: 1 / -1; }
-  #v-monitoring.kk-on:has(> .kk.chat-open) > #mon-head { display: none; }
+  #v-monitoring.kk-on:has(> .kk:not([hidden]).chat-open) > #mon-head { display: none; }
   #v-monitoring.kk-on:not(.as-on) > .kk:not(.chat-open) > .kk-chat { display: flex; align-self: start; background: none; }
   #v-monitoring.kk-on > .kk:not(.chat-open) > .kk-chat > :not(.kk-box) { display: none; }
   #v-monitoring.kk-on > .kk:not(.chat-open) .kk-box { flex: none; min-height: 0; background: none; }

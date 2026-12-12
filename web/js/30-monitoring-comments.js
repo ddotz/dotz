@@ -656,9 +656,9 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 // renderMonitoring (30-monitoring.js): `app` = the selected app entry has comment replies on; `shown` = its pane is on screen (not behind the phone's list).
 function cmMode(app, shown, pc) {
   const swap = (CM.pc ? CM.pc.url : "") !== (pc ? pc.url : "");
-  if (app) $("#v-monitoring").classList.add("kk-on");
-  cmPane.hidden = !app;
-  if (!app) cmPane.classList.remove("chat-open");
+  if (shown) $("#v-monitoring").classList.add("kk-on");
+  cmPane.hidden = !shown;
+  if (!shown) cmPane.classList.remove("chat-open");
   if (swap) {   // another computer's comments: start from an empty pane (this computer's sources stay for its app rows)
     Object.assign(CM, { vis: false, sources: [], apps: new Set(), threads: [], loaded: false, open: null, view: null, headSig: "", roomsSig: "", chatSig: "", error: "" }); CM.seq++; CM.rseq++; clearInterval(CM.timer); cmFindReset();
   }

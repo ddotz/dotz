@@ -50,6 +50,18 @@ const hub = fakeHub({
 					],
 				},
 				{
+					key: "kakao",
+					app: "kakao",
+					label: "카카오톡",
+					icon: "kakao",
+					kind: "app",
+					conv: [],
+					notices: [],
+					state: "connected",
+					unread: 1,
+					needs: { drafts: 0, unread: 1, sentToday: 0, unreplied: 1 },
+				},
+				{
 					key: "youtube",
 					app: "youtube",
 					label: "유튜브",
@@ -80,7 +92,20 @@ const hub = fakeHub({
 			sends: [],
 		});
 		if (p === "/api/comments/thread/youtube/v1/read") return json({ ok: true });
-		if (p === "/api/integrations/youtube/settings" || p === "/api/integrations/mail/settings") return json({ fields: [] });
+		if (p === "/api/kakao/rooms") return json({
+			on: true,
+			rooms: [{ chatId: "100", name: "홍길동", kind: "direct", watched: true, autoDraft: false, unread: 1, lastAt: NOW - 30_000, lastText: "안녕하세요" }],
+		});
+		if (p === "/api/kakao/chat/100") return json({
+			room: { chatId: "100", name: "홍길동", kind: "direct", group: false, watched: true },
+			messages: [{ logId: "1", authorId: "u1", sender: "홍길동", text: "안녕하세요", type: 1, sentAt: NOW - 30_000, fromMe: false, unread: 0 }],
+			read: "1",
+			kakaoUnread: 0,
+			drafts: [],
+			sends: [],
+		});
+		if (p === "/api/kakao/chat/100/read") return json({ ok: true });
+		if (p === "/api/integrations/youtube/settings" || p === "/api/integrations/mail/settings" || p === "/api/integrations/kakao/settings") return json({ fields: [] });
 		return undefined;
 	},
 });
@@ -177,5 +202,74 @@ describe("leaving a comment app without kakao loaded", () => {
 		expect(state.tlDisplay).not.toBe("none");
 		expect(state.tlW).toBeGreaterThan(0);
 		expect(state.mrCount).toBe(1);
+	}, 20_000);
+
+	test("desktop: switching from an open KakaoTalk room to a comment app clears #kk.chat-open so #mon-head stays visible", async () => {
+		const v = await boot(1280, 860);
+		await run(v, `document.querySelector('#mon-side [data-k="i:kakao"]').click()`);
+		await waitFor(v, `typeof KK !== "undefined" && KK.vis && document.querySelector('#mon-side .mon-acc-body[data-acc="i:kakao"] .mon-acc-item')`);
+		await run(v, `document.querySelector('#mon-side .mon-acc-body[data-acc="i:kakao"] .mon-acc-item').click()`);
+		await waitFor(v, `KK.open === "100" && document.querySelector("#kk").classList.contains("chat-open")`);
+
+		await run(v, `document.querySelector('#mon-side [data-k="i:youtube"]').click()`);
+		await waitFor(v, `MON.sel === "i:youtube" && CM.vis && !CM.open`);
+
+		const state = await ev<{
+			kkHidden: boolean;
+			kkChatOpen: boolean;
+			cmChatOpen: boolean;
+			headDisplay: string;
+			headW: number;
+		}>(v, `(() => {
+			const kk = document.querySelector("#kk");
+			const cm = document.querySelector("#cm");
+			const head = document.querySelector("#mon-head");
+			return {
+				kkHidden: kk.hidden,
+				kkChatOpen: kk.classList.contains("chat-open"),
+				cmChatOpen: cm.classList.contains("chat-open"),
+				headDisplay: getComputedStyle(head).display,
+				headW: Math.round(head.getBoundingClientRect().width),
+			};
+		})()`);
+
+		expect(state.kkHidden).toBe(true);
+		expect(state.kkChatOpen).toBe(false);
+		expect(state.cmChatOpen).toBe(false);
+		expect(state.headDisplay).not.toBe("none");
+		expect(state.headW).toBeGreaterThan(0);
+	}, 20_000);
+
+	test("desktop: returning from an open comment thread to 모니터링 home (MON.list) clears kk-on, hides #cm, and clears chat-open", async () => {
+		const v = await boot(1280, 860);
+		await run(v, `document.querySelector('#mon-side [data-k="i:youtube"]').click()`);
+		await waitFor(v, `CM.vis && document.querySelector('#mon-side .mon-acc-body[data-acc="i:youtube"] .mon-acc-item')`);
+		await run(v, `document.querySelector('#mon-side .mon-acc-body[data-acc="i:youtube"] .mon-acc-item').click()`);
+		await waitFor(v, `CM.open && document.querySelector("#cm").classList.contains("chat-open")`);
+
+		await run(v, `location.hash = "#monitoring"`);
+		await waitFor(v, `MON.list && document.querySelector("#v-monitoring").classList.contains("mon-home")`);
+
+		const state = await ev<{
+			hasKkOn: boolean;
+			cmHidden: boolean;
+			cmChatOpen: boolean;
+			tlDisplay: string;
+		}>(v, `(() => {
+			const vmon = document.querySelector("#v-monitoring");
+			const cm = document.querySelector("#cm");
+			const tl = document.querySelector("#mon-timeline");
+			return {
+				hasKkOn: vmon.classList.contains("kk-on"),
+				cmHidden: cm.hidden,
+				cmChatOpen: cm.classList.contains("chat-open"),
+				tlDisplay: getComputedStyle(tl).display,
+			};
+		})()`);
+
+		expect(state.hasKkOn).toBe(false);
+		expect(state.cmHidden).toBe(true);
+		expect(state.cmChatOpen).toBe(false);
+		expect(state.tlDisplay).not.toBe("none");
 	}, 20_000);
 });
