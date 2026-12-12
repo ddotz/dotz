@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "75fde970869c";
+const WEB_BUILD = "e1a2d62bbb60";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -4516,10 +4516,12 @@ function hubDetailApproval(entry, idx, total) {
     ta.value = HUB.draftText;
     rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("label", { class: "hub-col-lbl", for: "hub-draft-editor", text: TX("home.hub.edit_label") }), ta, attNode, issues, ...noteNodes, linkMailNode, linkedMailNode);
     foot = el("div", { class: "hub-foot hub-foot-edit" },
-      el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { hubResetEdit(); hubRepaint(true); } }),
+      el("div", { class: "hub-foot-quiet" },
+        el("button", { class: "btn text tap-btn hub-btn-cancel", type: "button", disabled: busy, text: TX("common.cancel"), onclick: () => { hubResetEdit(); hubRepaint(true); } }),
+        item.can && item.can.revise ? el("button", { class: "btn text tap-btn hub-btn-revise", type: "button", "data-k": "revise", disabled: busy, text: TX("reply.fix.note"), onclick: () => { hubResetEdit(); hubOpenFix(item); } }) : null),
       el("div", { class: "hub-foot-main" }, saveBtn, sendEditBtn));
   } else {
-    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: d.text || "" }), attNode, issues, ...noteNodes, linkMailNode, typeof raCheckExternalNode === "function" ? raCheckExternalNode(item, "btn text tap-btn") : null, linkedMailNode);
+    rightCol = el("div", { class: "hub-col-right" }, sendBanner, decideNode, rcptNode, rcptWarn, el("span", { class: "hub-col-lbl", text: TX("home.hub.draft_label") }), el("div", { class: "hub-draft-body", text: d.text || "" }), attNode, issues, ...noteNodes, linkMailNode, typeof raCheckExternalNode === "function" ? raCheckExternalNode(item, "btn text tap-btn") : null, typeof rqLearnedNode === "function" ? rqLearnedNode(item) : null, linkedMailNode);
     if (isBad) {
       foot = hubSendFoot(entry, item, busy);
     } else if (isSlow) {
@@ -10165,7 +10167,8 @@ async function targetRead(t, s) {
 // A tapped push or notice names a message the stream may not have delivered (it stalls while the phone sleeps): fetch the
 // history when that message is not in (loadTarget's read starts after this call, so it holds whatever the hub had by then).
 async function ensureMsg(t, at) {
-  if (at && !ts(t).msgs.some(e => e.ts >= at)) await loadTarget(t);
+  const s = ts(t);
+  if (at && !s.msgs.some(e => e.ts === at) && (!s.msgs.length || at >= s.msgs[0].ts)) await loadTarget(t);
 }
 // The page is back after being away: whatever the stream missed is fetched now, before anyone taps a notification for it.
 function resync() {
@@ -14714,16 +14717,8 @@ function displayPage() {
 
 /* ---------- Settings v2 (Stitch v2 #settings: desktop 2-col category nav + detail card, mobile 3 stacked cards) ---------- */
 const ST2 = { tab: "model" };
-const ST2_LS_ASK = "dotz-ask-external";
-const ST2_LS_SUM = "dotz-auto-summary";
-const ST2_LS_QUIET = "dotz-quiet-bundle";
 
 const st2IsMobile = () => matchMedia("(max-width: 1023px)").matches;
-const st2Flag = (key, def) => {
-  const v = lsJson(key, null);
-  return typeof v === "boolean" ? v : v === 1 ? true : v === 0 ? false : def;
-};
-const st2FlagSet = (key, on) => lsSet(key, on ? "1" : "0");
 
 function st2ModelCur() {
   const om = typeof M !== "undefined" && M && M.orchestrator;
@@ -14812,10 +14807,6 @@ function st2ModelPane(goFn) {
   });
   effPicker.disabled = !cur.model || (hasM && effItems.length <= 1);
 
-  const askExt = st2Flag(ST2_LS_ASK, true);
-  const autoSum = st2Flag(ST2_LS_SUM, true);
-  const onOff = [["on", TX("settings.fb.sw_on")], ["off", TX("settings.fb.sw_off")]];
-
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "model", hidden: ST2.tab !== "model" },
     el("div", { class: "st2-hd" },
       el("h2", { class: "st2-title", text: TX("settings.v2.cat_model") }),
@@ -14832,10 +14823,6 @@ function st2ModelPane(goFn) {
         el("div", { class: "st2-ctl-end" }, effPicker))),
     st2QuotaBlock(goFn),
     stList(
-      stToggle("send", TX("settings.v2.ask_ext"), "", TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
-      stToggle("context", TX("settings.v2.auto_sum"), stContextSub() || TX("settings.v2.auto_sum_sub"), TX("settings.v2.auto_sum"), onOff, autoSum ? "on" : "off", v => { st2FlagSet(ST2_LS_SUM, v === "on"); renderSettings(); }),
-      st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
-      stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => goFn("accounts")),
       stRow("model", TX("settings.v2.all_models"), omSummary, () => openModels("orchestrator")),
       stRow("usage", TX("settings.row.usage"), stUsageSub(), () => goFn("usage")),
@@ -14843,14 +14830,10 @@ function st2ModelPane(goFn) {
 }
 
 function st2ApprovalPane(goFn) {
-  const askExt = st2Flag(ST2_LS_ASK, true);
-  const onOff = [["on", TX("settings.fb.sw_on")], ["off", TX("settings.fb.sw_off")]];
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "approval", hidden: ST2.tab !== "approval" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_approval") })),
     stList(
-      stToggle("send", TX("settings.v2.ask_ext"), "", TX("settings.v2.ask_ext"), onOff, askExt ? "on" : "off", v => { st2FlagSet(ST2_LS_ASK, v === "on"); renderSettings(); }),
       msHubRow(),
-      stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
       stRow("pencil", TX("settings.page.custom"), TX("project.custom_sub"), () => goFn("custom")),
       stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
       st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
@@ -14858,11 +14841,9 @@ function st2ApprovalPane(goFn) {
 }
 
 function st2AlertsPane(goFn) {
-  const quiet = st2Flag(ST2_LS_QUIET, false);
   return el("section", { class: "st2-pane card card-swap", "data-st2-pane": "alerts", hidden: ST2.tab !== "alerts" },
     el("div", { class: "st2-hd" }, el("h2", { class: "st2-title", text: TX("settings.v2.cat_alerts") })),
     stList(
-      st2SwitchRow("bellOff", TX("settings.v2.quiet_bundle"), TX("settings.v2.quiet_bundle_sub"), quiet, on => { st2FlagSet(ST2_LS_QUIET, on); renderSettings(); }),
       stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
       stRow("list", TX("settings.page.schedules"), TX("settings.row.schedules"), () => goFn("schedules")),
       stRow("spark", TX("settings.row.intro"), "", () => introOpen())));
@@ -14937,7 +14918,6 @@ function st2Mobile(goFn) {
   const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : ""].filter(Boolean).join(" · ") : "";
   const connected = typeof P !== "undefined" && P ? provConnected() : null;
   const q = st2QuotaData();
-  const quiet = st2Flag(ST2_LS_QUIET, false);
   const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;
   const rtTag = hvNew() ? stTag(TX("settings.tag.new_version")) : undefined;
 
@@ -14959,7 +14939,6 @@ function st2Mobile(goFn) {
     stToggle(themeIc(), TX("settings.display.mode"), TX("settings.v2.theme_sub"), TX("settings.display.mode"), [["light", TX("settings.theme.light")], ["dark", TX("settings.theme.dark")]], themeIs(), v => { if (v !== themeIs()) toggleTheme(); renderSettings(); }),
     st2SwitchRow("bell", TX("settings.display.hide_unread"), TX("settings.display.hide_unread_sub"), typeof hideUnreadOn === "function" && hideUnreadOn(), on => { if (typeof setHideUnread === "function") setHideUnread(on); renderSettings(); }),
     stToggle("chat", TX("settings.display.chat_tab"), chatTabMode() === "main" ? TX("settings.display.chat_main") : TX("settings.display.chat_last"), TX("settings.display.chat_tab"), [["main", TX("settings.display.opt_main")], ["last", TX("settings.display.opt_last")]], chatTabMode(), v => { chatTabModeSet(v); renderSettings(); }),
-    st2SwitchRow("bellOff", TX("settings.v2.quiet_bundle"), TX("settings.v2.quiet_bundle_sub"), quiet, on => { st2FlagSet(ST2_LS_QUIET, on); renderSettings(); }),
     stRow("bell", TX("settings.page.notifications"), stPushSub(), () => goFn("notifications")),
     msHubRow(),
     webAccessRow(stRow),
@@ -15332,14 +15311,23 @@ async function pushHere(addr, quiet) {
   if (!quiet) { ovCloseAll(); prFrameClose(false); }
   if (addr.dec) return noticeOpenId(addr.dec, quiet, addr.hash, addr.at, addr.nid);
   if (addr.at) return pushOpen(addr.hash, addr.at, addr.nid);
-  if (location.hash !== addr.hash) { const p = parseHash(addr.hash); go(p.view, p.t); }
+  const p = parseHash(addr.hash);
+  if (location.hash !== addr.hash || convListing() || (p.view && current !== p.view)) go(p.view, p.t);
   return "";
+}
+async function pushTapClaim() {
+  try {
+    const c = await caches.open("dotz-share"), hit = await c.match("/push/tap"), tap = hit && await hit.json();
+    if (tap && !tap.used) await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
+  } catch (e) { console.warn("push tap claim", e); }
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", ev => {
   const d = ev.data || {}, href = typeof d.follow === "string" ? d.follow : d.open;
   if (d.probe === "display-mode" && ev.ports[0]) { ev.ports[0].postMessage({ standalone: isStandalone() }); return; }
+  if (d.type === "push-tap-pending") { pushTapCheck(); return; }
   if (typeof href !== "string") return;
   pushTapGot(ev);
+  pushTapClaim();
   pushLand(pushAddr(href, d), { tap: d.tap });
 });
 // A new shell version: sw.js refreshShell posts {type:"shell-updated"} when its background fetch brought a changed page, script or styles.
@@ -15416,12 +15404,15 @@ if (pushQ.has("m") && !PUSH_FOLLOW) { pushQ.delete("m"); pushQ.delete("i"); cons
 // The tap that started the app wins over the address it started at (web/sw.js openAt: a phone may bring back an older one), and that address is then spent.
 // Runs on load and on coming back: a window that never opened leaves its tap to the page it brought forward.
 const PUSH_TAP_MS = 60000;
+let pushBootChecked = false;
 async function pushTapCheck() {
+  const first = !pushBootChecked;
+  pushBootChecked = true;
   try {
     const c = await caches.open("dotz-share"), hit = await c.match("/push/tap"), tap = hit && await hit.json();
     if (!tap || tap.used || Date.now() - tap.at > PUSH_TAP_MS) return;
     const spent = pushSpent().filter(h => h !== tap.href);
-    if (tap.href === PUSH_HREF && !PUSH_REPLAY) {
+    if (first && tap.href === PUSH_HREF && !PUSH_REPLAY) {
       await c.put("/push/tap", new Response(JSON.stringify({ ...tap, used: true })));
       localStorage.setItem(PUSH_SPENT, JSON.stringify([...spent, tap.href].slice(-PUSH_SPENT_MAX)));
       return;
@@ -18982,29 +18973,34 @@ const kkGt = (a, b) => kkBig(a) > kkBig(b);
 // What a message that is not plain text says (Messenger's type codes). A reply (26) carries its own text.
 const KK_TYPE = { 2: TX("apps.kk.type.photo"), 27: TX("apps.kk.type.photo"), 3: TX("apps.kk.type.video"), 4: TX("apps.kk.type.voice"), 5: TX("apps.kk.type.voice"), 12: TX("apps.kk.type.sticker"), 20: TX("apps.kk.type.sticker"), 25: TX("apps.kk.type.sticker"), 18: TX("apps.kk.type.file"), 16: TX("apps.kk.type.location") };
 const KK_OTHER = TX("apps.kk.type.other");
+// Messenger marks deleted messages with bit 14 (16384) on NTChatMessage.type while keeping the original body/attachment in the DB.
+const KK_DEL_FLAG = 16384;
+const kkDeleted = m => Boolean(m && (m.deleted || ((Number(m.type) & KK_DEL_FLAG) !== 0 && Number(m.type) < 32768)));
+const kkBaseType = t => { const n = Number(t); return (n & KK_DEL_FLAG) !== 0 && n < 32768 ? n & ~KK_DEL_FLAG : n; };
+const kkHiddenSys = m => kkSys(m) && !kkSysText(m.text);
 // A JSON record in the message column (an attachment of a type this build does not draw) is not words: never show it.
-const kkRecord = s => {
-  if (!/^\s*[\[{]/.test(String(s))) return false;
-  try { const v = JSON.parse(String(s)); return !!v && typeof v === "object"; } catch { return false; }
+const kkParseRec = s => {
+  if (!/^\s*[\[{]/.test(String(s))) return null;
+  try { const v = JSON.parse(String(s).replace(/("logId"\s*:\s*)(-?\d+)/, '$1"$2"')); return v && typeof v === "object" ? v : null; } catch { return null; }
 };
+const kkRecord = s => !!kkParseRec(s);
 // The text of a message (the server sends it for text, replies, feed lines and unknown types); else the placeholder of its type.
 function kkBody(m) {
-  const type = Number(m.type), text = String(m.text ?? "");
+  const type = kkBaseType(m.type), text = String(m.text ?? ""), del = kkDeleted(m);
   const words = type === 0 ? kkSysText(text) : type === 1 || type === 26 || !kkRecord(text) ? text : "";
   if (words) return { text: words, ph: false };
-  return { text: KK_TYPE[type] || KK_OTHER, ph: true };
+  if (KK_TYPE[type]) return { text: KK_TYPE[type], ph: true };
+  return { text: del ? TX("apps.kk.deleted_msg") : KK_OTHER, ph: true };
 }
 // The one line a room row shows under its name (the same rule as the hub's room list).
 const kkHint = m => { const chars = [...kkBody(m).text.replace(/\s+/g, " ").trim()]; return chars.length > 32 ? `${chars.slice(0, 31).join("").trimEnd()}…` : chars.join(""); };
-// A system line (type 0) whose text is Messenger's own feed record ({"feedType":..}) reads as words, never as JSON: a hidden message, people who came
-// in or left; a record of any other kind is not drawn (better nothing than a guess).
+// A system line (type 0) whose text is Messenger's own feed record ({"feedType":..}) reads as words, never as JSON: people who came
+// in or left; hidden internal control records ({"hidden":true}, e.g. feedType 25 message edits, feedType 14 deletes, feedType 21 syncs)
+// and any unknown record are not drawn, matching Messenger itself.
 function kkSysText(text) {
-  const s = String(text ?? "").trim();
-  if (!kkRecord(s)) return s;
-  let v;
-  try { v = JSON.parse(s); } catch { return ""; }
-  if (!v || typeof v !== "object" || v.feedType === undefined) return "";
-  if (v.hidden) return TX("apps.kk.sys.hidden");
+  const s = String(text ?? "").trim(), v = kkParseRec(s);
+  if (!v) return s;
+  if (v.feedType === undefined || v.hidden) return "";
   const names = (Array.isArray(v.members) ? v.members : []).map(x => x && (x.nickName || x.nickname)).filter(Boolean).join(", ");
   if (!names) return "";
   const ft = Number(v.feedType);
@@ -19676,15 +19672,15 @@ function kkNoReply(r) {
 const kkMarkNode = () => el("div", { class: "kk-new", role: "separator", "aria-label": TX("apps.kk.unread_from") }, el("span", { text: TX("apps.kk.read_upto") }));
 function kkMsgNode(m, first, last) {
   if (kkSys(m)) { const line = kkSysText(m.text); return line ? el("div", { class: "kk-sys", role: "note", "data-log": m.logId, text: line }) : null; }
-  const group = m.group ?? !!(KK.room && KK.room.group), { text, ph } = kkBody(m);
+  const group = m.group ?? !!(KK.room && KK.room.group), { text, ph } = kkBody(m), del = kkDeleted(m);
   // Plain words with an address: the address is a link and each one gets a preview card under the bubble.
   const urls = !m.media && !ph ? kkUrls(text) : [];
   const bub = (m.media && kkMediaNode(m, m.media)) || el("div", { class: `kk-bub${ph ? " ph" : ""}${urls.length ? " kk-lb" : ""}` }, urls.length ? kkLinkText(text) : text);
   const previews = urls.length ? el("div", { class: "kk-lps" }, ...urls.map(kkLpCard)) : null;
-  // On the time side of the bubble: Messenger's yellow number (members who have not read it yet) above the time; nothing when 0.
-  const n = m.unread | 0, meta = n > 0 || last ? el("span", { class: "kk-meta" }, n > 0 ? el("span", { class: "kk-rd", "aria-label": TX("apps.kk.unread_people", { n }), text: String(n) }) : null, last ? el("span", { class: "kk-time", text: kkTime(m.sentAt) }) : null) : null;
-  if (m.fromMe) return el("div", { class: `kk-m me${first ? " first" : ""}`, "data-log": m.logId }, el("div", { class: "kk-line" }, meta, bub), previews);
-  return el("div", { class: `kk-m in${first ? " first" : ""}`, "data-log": m.logId, "data-author": m.authorId || null },
+  // On the time side of the bubble: deleted tag (when deleted in Messenger), Messenger's yellow unread number, and the time.
+  const n = m.unread | 0, meta = del || n > 0 || last ? el("span", { class: "kk-meta" }, del ? el("span", { class: "kk-del", text: TX("apps.kk.deleted") }) : null, n > 0 ? el("span", { class: "kk-rd", "aria-label": TX("apps.kk.unread_people", { n }), text: String(n) }) : null, last ? el("span", { class: "kk-time", text: kkTime(m.sentAt) }) : null) : null;
+  if (m.fromMe) return el("div", { class: `kk-m me${first ? " first" : ""}${del ? " del" : ""}`, "data-log": m.logId }, el("div", { class: "kk-line" }, meta, bub), previews);
+  return el("div", { class: `kk-m in${first ? " first" : ""}${del ? " del" : ""}`, "data-log": m.logId, "data-author": m.authorId || null },
     group ? (first ? kkAvatar(m.sender) : el("span", { class: "kk-av sp", "aria-hidden": "true" })) : null,
     el("div", { class: "kk-mb" }, first ? el("div", { class: "kk-name", text: m.sender || TX("apps.kk.unknown") }) : null, el("div", { class: "kk-line" }, bub, meta), previews));
 }
@@ -19712,12 +19708,19 @@ function kkTimeline() {
   if (KK.more) out.push(el("div", { class: "kk-top", id: "kk-top" }, el("button", { class: "btn text kk-more", type: "button", text: TX("apps.kk.older"), onclick: () => kkOlder() })));
   let prev = null;
   msgs.forEach((m, i) => {
-    const newDay = !prev || kkDay(prev.sentAt) !== kkDay(m.sentAt), mark = !!KK.div && m.logId === KK.div, next = msgs[i + 1], gapBefore = !!prev && KK.gaps.has(prev.logId);
+    const next = msgs[i + 1];
+    if (kkHiddenSys(m)) {
+      if (next && KK.gaps.has(m.logId)) out.push(kkGapNode(m.logId));
+      return;
+    }
+    let nextVis = null;
+    for (let j = i + 1; j < msgs.length; j++) if (!kkHiddenSys(msgs[j])) { nextVis = msgs[j]; break; }
+    const newDay = !prev || kkDay(prev.sentAt) !== kkDay(m.sentAt), mark = !!KK.div && m.logId === KK.div, gapBefore = !!prev && KK.gaps.has(prev.logId);
     if (newDay) out.push(kkDateNode(m.sentAt));
     if (mark) out.push(kkMarkNode());
     // Name and avatar once per run of one sender (like Messenger); the time once per same-minute run.
     const cont = !!prev && !newDay && !mark && !gapBefore && !kkSys(prev) && kkWho(prev) === kkWho(m);
-    const nextCont = !!next && !KK.gaps.has(m.logId) && kkDay(next.sentAt) === kkDay(m.sentAt) && !(KK.div && next.logId === KK.div) && kkSame(m, next);
+    const nextCont = !!nextVis && !KK.gaps.has(m.logId) && kkDay(nextVis.sentAt) === kkDay(m.sentAt) && !(KK.div && nextVis.logId === KK.div) && kkSame(m, nextVis);
     const node = kkMsgNode(m, !cont, !nextCont);
     // A row with nothing visible in it (an empty body, a record this build does not draw) leaves no blank space.
     if (node && (node.textContent.trim() || node.querySelector("img, audio, video, button, a"))) out.push(node);
@@ -19860,15 +19863,23 @@ function kkApply(d) {
   }
   if (Array.isArray(d.sends)) KK.sends = d.sends;
   if (d.room) KK.room = d.room;
-  if (fresh.length) KK.msgs = [...KK.msgs, ...fresh].sort((a, b) => (kkGt(a.logId, b.logId) ? 1 : kkGt(b.logId, a.logId) ? -1 : 0));
-  const stick = KK.stick || fresh.some(m => m.fromMe);
-  if (fresh.some(m => !m.fromMe) && !stick) { KK.pill = true; kkPill.hidden = false; }
+  if (fresh.length) {
+    // A live delete feed (feedType 14) marks the target message already on screen as deleted while keeping its content visible.
+    for (const m of fresh) {
+      const v = kkSys(m) ? kkParseRec(m.text) : null;
+      if (v && Number(v.feedType) === 14 && v.logId) { const hit = KK.msgs.find(x => x.logId === String(v.logId)); if (hit) hit.deleted = true; }
+    }
+    KK.msgs = [...KK.msgs, ...fresh].sort((a, b) => (kkGt(a.logId, b.logId) ? 1 : kkGt(b.logId, a.logId) ? -1 : 0));
+  }
+  const visFresh = fresh.filter(m => !kkHiddenSys(m));
+  const stick = KK.stick || visFresh.some(m => m.fromMe);
+  if (visFresh.some(m => !m.fromMe) && !stick) { KK.pill = true; kkPill.hidden = false; }
   if (stick) KK.pin = "bottom";
   // The open room's own row follows the same rows just appended (one source of truth per room).
-  const row = kkRoom(KK.open), last = KK.msgs[KK.msgs.length - 1];
-  if (fresh.length && row && last) {
+  const row = kkRoom(KK.open), last = [...KK.msgs].reverse().find(m => !kkHiddenSys(m));
+  if (visFresh.length && row && last) {
     row.hint = kkHint(last); row.lastAt = last.sentAt;
-    row.unread = stick ? 0 : (row.unread | 0) + fresh.filter(m => !m.fromMe).length;
+    row.unread = stick ? 0 : (row.unread | 0) + visFresh.filter(m => !m.fromMe).length;
     kkPaintRooms();
   }
   kkPaintTl(stick);
@@ -20103,8 +20114,9 @@ function kkMode(item, shown, pc) {
     KK.seq++; clearInterval(KK.timer); clearInterval(KK.peerT);
   }
   KK.pc = item ? pc || null : null;
-  $("#v-monitoring").classList.toggle("kk-on", item);
-  kkPane.hidden = !item;
+  $("#v-monitoring").classList.toggle("kk-on", !!shown);
+  kkPane.hidden = !shown;
+  if (!shown) kkPane.classList.remove("chat-open");
   if (shown && !KK.vis) {
     const cached = KK.cache.get(kkCacheKey(KK.pc));
     if (cached && cached.loaded && !KK.loaded) {
@@ -22540,8 +22552,9 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 // renderMonitoring (30-monitoring.js): `app` = the selected app entry has comment replies on; `shown` = its pane is on screen (not behind the phone's list).
 function cmMode(app, shown, pc) {
   const swap = (CM.pc ? CM.pc.url : "") !== (pc ? pc.url : "");
-  if (app) $("#v-monitoring").classList.add("kk-on");
-  cmPane.hidden = !app;
+  if (shown) $("#v-monitoring").classList.add("kk-on");
+  cmPane.hidden = !shown;
+  if (!shown) cmPane.classList.remove("chat-open");
   if (swap) {   // another computer's comments: start from an empty pane (this computer's sources stay for its app rows)
     Object.assign(CM, { vis: false, sources: [], apps: new Set(), threads: [], loaded: false, open: null, view: null, headSig: "", roomsSig: "", chatSig: "", error: "" }); CM.seq++; CM.rseq++; clearInterval(CM.timer); cmFindReset();
   }
@@ -23978,7 +23991,10 @@ function renderMonitoring() {
   const kakao = kkItem(sel);
   const cm = !kakao && sel && typeof cmAppOf === "function" ? cmAppOf(sel.key) : "";
   if (typeof kkMode === "function") kkMode(kakao, kakao && !MON.list, kakao ? sel.pc : null);
-  else if (kakao) loadChunk("kakao").then(() => { MON.kkHead = ""; renderMonitoring(); }, e => toast(e.message, true));
+  else {
+    $("#v-monitoring").classList.remove("kk-on");
+    if (kakao) loadChunk("kakao").then(() => { MON.kkHead = ""; renderMonitoring(); }, e => toast(e.message, true));
+  }
   if (typeof cmMode === "function") cmMode(cm, !!cm && !MON.list, cm ? sel.pc : null);
   const web = appsMonPaint(sel);
   mailLand(sel); mxPaint(sel);
@@ -24163,6 +24179,7 @@ function ntFlash(node) {
 }
 let ntJumpSeq = 0;
 let ntKeep = "";   // the session a tapped notice opened: it may end while its report is on screen, and the view then stays (refreshState)
+function ntKeepSet(t) { ntKeep = isLaneT(t) ? t : ""; }
 // `quiet`: a sheet is opening over the conversation and says what the notice is about itself, so a message that is gone needs no toast.
 // `via`: the conversation the gateway said holds the message (the second try, never a third).
 const ntWhere = n => n.msg || n.src || n.open || "main";   // the conversation a notice leads to
@@ -24352,9 +24369,9 @@ async function pushOpen(hash, at, nid) {
   if (!at || p.view !== "chat") { go(p.view, p.t); return ""; }
   const find = () => (NT.loaded && ntById(nid)) || ntMsgFor(t, at);
   if (!find()) await loadNotices();   // a cold start, or a page that slept through it: the notice decides where this lands (a monitor's row, a failure's sheet)
-  const n = find();
+  const n = find(), nAt = n ? { ...n, at } : null;
   if (!n && t === "alert") { go("notices"); return "no-notice"; }   // no notice behind it: the 알림 screen, not the record conversation
-  return noticeOpen(n && noticeKindAction(n) === "message" ? { ...n, at } : n || { kind: "message", tone: "", src: t, open: t, at });
+  return noticeOpen(nAt && ["message", "session", "worklog", "schedule", "app"].includes(noticeKindAction(nAt)) ? nAt : n || { kind: "message", tone: "", src: t, open: t, at });
 }
 
 /* ---- one handler for every notice entry point ---- */
@@ -26426,8 +26443,7 @@ function chatOpen() {
 // A jump target (notice, toast, push, 답변 필요, ?m=) sits with its top just under the app bar, wherever the divider is, and stays there while
 // images and code blocks settle (the pin re-places it before paint) until the owner touches the timeline.
 function chatJump(node) {
-  const a = timeline.getBoundingClientRect(), bar = $("#appbar").getBoundingClientRect();
-  CV.pinTs = node.dataset.ts; CV.pinOff = Math.max(0, bar.bottom - a.top) + 20;
+  CV.pinTs = node.dataset.ts; CV.pinOff = null;
   chatPin("at");
 }
 // Every write to CV from another screen file goes through these (hub/web-structure-owners.json: CV is this file's).
@@ -26454,7 +26470,11 @@ function chatPlace() {
     want = timeline.scrollTop + CV.divNode.getBoundingClientRect().top - timeline.getBoundingClientRect().top - 12;
   } else if (CV.pin === "at") {   // a message found again by its ts (the timeline is redrawn, so no node is held), at its old distance from the top
     const n = [...tl.querySelectorAll("[data-ts]")].find(m => m.dataset.ts === CV.pinTs);
-    if (n) want = timeline.scrollTop + n.getBoundingClientRect().top - timeline.getBoundingClientRect().top - CV.pinOff;   // gone from the history: the bottom
+    if (n) {
+      const a = timeline.getBoundingClientRect();
+      const off = CV.pinOff == null ? Math.max(0, $("#appbar").getBoundingClientRect().bottom - a.top) + 20 : CV.pinOff;
+      want = timeline.scrollTop + n.getBoundingClientRect().top - a.top - off;   // gone from the history: the bottom
+    }
   }
   if (Math.abs(timeline.scrollTop - want) > 1) timeline.scrollTop = want;
   putChatStick(timeline.scrollTop + timeline.clientHeight >= timeline.scrollHeight - 40);
@@ -28173,10 +28193,11 @@ async function prLoad() {
 const PR_FRESH_MS = 8000;
 const PR_WAIT = [];
 const prFresh = () => (PR.fresh ? Promise.resolve() : new Promise(res => { PR_WAIT.push(res); setTimeout(res, PR_FRESH_MS); }));
+const prSameOrigin = (a, b) => { try { return new URL(a).origin === new URL(b).origin; } catch { return a === b; } };
 async function prHandOver(addr, pressed = false) {
   await prFresh();
   history.replaceState(history.state, "", location.pathname + location.hash);
-  const p = prOthers().find(x => x.url === addr.pc);
+  const p = prOthers().find(x => prSameOrigin(x.url, addr.pc));
   if (!p) { toast(TX("misc.pr.not_found"), true); return { reason: "unknown-computer" }; }
   if (!p.online && !selfDown) { toast(TX("misc.pr.cant_reach", { name: p.name }), true); return { reason: "refused" }; }
   const q = new URLSearchParams(p.public ? {} : { did: DEVICE_ID });
@@ -31339,9 +31360,11 @@ function rvMonitors(s) {
   await snapHomeSeed();
   let h = PUSH_FOLLOW ? { view: "home", t: "" } : parseHash();
   if (pushOpenTs && h.view === "chat" && h.t === "alert") h = { view: "notices", t: "" };   // #chat/alert is the 알림 screen: drawn first, then pushOpen lands on the item
+  if ((pushOpenTs || PUSH_ADDR.dec) && h.view === "chat" && isLaneT(h.t)) ntKeepSet(h.t);
   go(h.view || "home", h.t);
   if (PUSH_FOLLOW) pushLand(PUSH_ADDR, { cold: true });
-  if (pushOpenTs && h.view === "chat") cvJump(pushOpenTs);   // the first draw lands on the tapped message (chatOpen); 30-notices.js pushOpen finishes by its kind
+  const bootJump = pushOpenTs || (PUSH_ADDR.dec && PUSH_ADDR.at) || "";
+  if (bootJump && h.view === "chat") cvJump(bootJump);   // the first draw lands on the tapped message (chatOpen); 30-notices.js pushOpen finishes by its kind
   // The first paint needs the history and the plan, not the state: ask for all of them at once instead of state first (the state
   // is the biggest answer and nothing the conversation draws waits for it; a lane that is gone is switched away from inside refreshState).
   const state = refreshState();
@@ -31427,7 +31450,7 @@ function rvMonitors(s) {
   // Leaving for the other computer (33-peers.js) and coming back with the back button restores this page frozen from the bfcache: its stream is
   // dead and nothing booted again. pagehide closes the stream on purpose; pageshow(persisted) opens a new one (its first frame is a "reset", which refetches everything).
   addEventListener("pagehide", () => { if (es) es.close(); });
-  addEventListener("pageshow", ev => { if (ev.persisted) { homeTop(); openStream(); resync(); prLoad(); loadStrip(); loadUpdate(); } });
+  addEventListener("pageshow", ev => { if (ev.persisted) { pushTapCheck(); homeTop(); openStream(); resync(); prLoad(); loadStrip(); loadUpdate(); } });
   // A hidden page (a background tab, a phone in a pocket) skips the state and model polls; wake() catches up on return. Each /api/models
   // poll could start a model-list process on the gateway, so a forgotten tab cost the computer one every minute for nothing.
   const missed = { state: false, models: false };
