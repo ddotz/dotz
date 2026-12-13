@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "79145dccc228";
+const WEB_BUILD = "08940cc4bf08";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -11293,17 +11293,29 @@ async function chipMenu(anchor, build) {
     return;
   }
   build(hit);
-  const sig = T => JSON.stringify([T.model, T.thinking, T.runs_as, T.own, T.inherited, T.models.map(m => m.selector)]);
+  const sig = T => JSON.stringify([T.model, T.thinking, T.runs_as, T.own, T.inherited, T.models.map(m => m.selector), (T.worker_models || []).map(m => m.selector)]);
   fetchTV(k).then(T => { if (openMenu && openMenu.anchor === anchor && targetParam() === k && sig(T) !== sig(hit)) { closeMenu(false); build(T); } }).catch(() => {});
 }
 async function targetChange(title, change, label, t = targetParam()) {
   const body = { target: t, ...change };
   let r;
-  try { r = await api("/api/target", "PUT", body); }
-  catch (e) {
-    if (!(e.data && e.data.requires_force)) throw e;
-    if (!await ask(title, TX("chat.ctx.recache", { tokens: num(e.data.context_tokens), label }), TX("chat.ctx.apply"))) return;
-    r = await api("/api/target", "PUT", { ...body, force: true });
+  try {
+    try { r = await api("/api/target", "PUT", body); }
+    catch (e) {
+      const d = e.data || e.body;
+      if (d && d.verify_required && d.runtime && typeof mrOpenFlow === "function") {
+        if ((!M || !Array.isArray(M.runtimes) || !M.runtimes.some(x => x.id === d.runtime)) && typeof loadModels === "function") await loadModels(true);
+        toast(e.message || TX("settings.mr.rt_warn_verify", { rt: typeof mrRuntimeLabel === "function" ? mrRuntimeLabel(d.runtime) : d.runtime }), true);
+        mrOpenFlow(d.runtime);
+        return;
+      }
+      if (!(d && d.requires_force)) throw e;
+      if (!await ask(title, TX("chat.ctx.recache", { tokens: num(d.context_tokens), label }), TX("chat.ctx.apply"))) return;
+      r = await api("/api/target", "PUT", { ...body, force: true });
+    }
+  } catch (e) {
+    toast(e.message || TX("settings.save_failed"), true);
+    return;
   }
   toast(change.compact ? (r.compaction === "queued" ? TX("chat.ctx.compact_later") : TX("chat.ctx.compact_started")) : (applyKo[r.applied] || TX("chat.ctx.applied")));
   TV.delete(body.target);
@@ -11322,7 +11334,7 @@ $("#c-model").onclick = ev => busy(null, () => {
 $("#c-worker").onclick = ev => busy(null, () => {
   const anchor = ev.currentTarget, lane = S && S.lanes.find(x => x.name === laneOf(target));
   const [base, level] = String((lane && lane.worker_model) || "").split(":");
-  return chipMenu(anchor, T => showMenu(anchor, modelPickItems(T.models, base), { value: base, onPick: v => busy(null, () => targetChange(targetName(target), { worker_model: level ? `${v}:${level}` : v }, base ? TX("chat.chip.sub_change", { from: modelName(base), to: modelName(v) }) : TX("chat.chip.sub", { model: modelName(v) }))) }));
+  return chipMenu(anchor, T => showMenu(anchor, modelPickItems(T.worker_models || T.models, base), { value: base, onPick: v => busy(null, () => targetChange(targetName(target), { worker_model: level ? `${v}:${level}` : v }, base ? TX("chat.chip.sub_change", { from: modelName(base), to: modelName(v) }) : TX("chat.chip.sub", { model: modelName(v) }))) }));
 });
 // Effort only: the levels this target's model accepts (04-state.js effortItems), the model is never touched.
 $("#c-effort").onclick = ev => busy(null, () => {
@@ -14385,20 +14397,28 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
   const modelChanged = p.model != null && p.model !== baseCur.model;
   const rtChanged = hasMultiRuntime() && p.runtime != null && p.runtime !== baseRt;
   const dirty = modelChanged || (p.thinking != null && p.thinking !== baseCur.thinking) || rtChanged;
+  const prunePending = () => {
+    const pe = pending[key];
+    if (!pe) return;
+    const m = pe.model ?? baseCur.model, th = pe.thinking ?? baseCur.thinking, r = hasMultiRuntime() ? (pe.runtime ?? baseRt) : "";
+    if (m === baseCur.model && th === baseCur.thinking && (!hasMultiRuntime() || r === baseRt)) delete pending[key];
+  };
   const modelField = selectField(TX("common.model"), modelName(model), () => modelItems(key, baseCur.model, hasMultiRuntime() ? "" : providerFilter), model, v => {
     const pe = pending[key] ||= {}, hit = avail.find(x => x.selector === v);
     pe.model = v;
     // Another model shows (and sends) its own sweet spot, the one the hub applies when no effort is sent; the current model keeps its effort.
     const effort = v === baseCur.model ? baseCur.thinking : hit && hit.effort;
     if (effort) pe.thinking = effort;
+    else if (v === baseCur.model) delete pe.thinking;
     if (hasMultiRuntime()) pe.runtime = v === baseCur.model && baseRt ? baseRt : mrResolveRuntime(v, baseRt);
+    prunePending();
     renderModels();
   });
   // Effort is a dropdown next to the model, not a row of eight buttons (owner 2026-10-20: "드랍다운으로 모델이랑 추론정도 각각"), and it
   // lists what this model accepts, so picking another model rebuilds it with that model's levels.
   // A model with no level to choose (only 'off') gets no effort cell at all, not an empty "–" one.
   const effItems = effortItems(model, thinking);
-  const effField = effItems.length > 1 ? selectField(TX("common.reasoning"), thinking ? thinkKo(thinking) : "–", effItems, thinking, v => { (pending[key] ||= {}).thinking = v; renderModels(); }) : null;
+  const effField = effItems.length > 1 ? selectField(TX("common.reasoning"), thinking ? thinkKo(thinking) : "–", effItems, thinking, v => { (pending[key] ||= {}).thinking = v; prunePending(); renderModels(); }) : null;
   let rtField = null, rtWarn = null;
   if (hasMultiRuntime()) {
     const compat = mrCompatibleRuntimes(model);
@@ -14410,7 +14430,7 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
     });
     if (rt && !rtItems.some(x => x.value === rt)) rtItems.unshift({ value: rt, label: mrRuntimeLabel(rt) });
     if (rtItems.length) {
-      rtField = selectField(TX("settings.mr.runtime_label"), rt ? mrRuntimeLabel(rt) : "–", rtItems, rt, v => { (pending[key] ||= {}).runtime = v; renderModels(); });
+      rtField = selectField(TX("settings.mr.runtime_label"), rt ? mrRuntimeLabel(rt) : "–", rtItems, rt, v => { (pending[key] ||= {}).runtime = v; prunePending(); renderModels(); });
     }
     const rtObj = rt ? mrRuntimeById(rt) : null;
     if (rtObj && !mrRtReady(rtObj)) {
@@ -15427,7 +15447,7 @@ function st2MediaView() {
   if (MM.data) return MM.data;
   return {
     config: { provider: "google-flow", flowImageModel: "nano-banana-3", flowVideoModel: "veo-3.1-fast", gptImageModel: "gpt-image-1" },
-    providers: [{ id: "google-flow", name: "Google Flow 스튜디오", available: true }],
+    providers: [{ id: "google-flow", name: TX("settings.v2.flow_studio"), available: true }],
     flowImageModels: [
       { id: "nano-banana-3", name: "Nano Banana 3" },
       { id: "nano-banana-2", name: "Nano Banana 2" },
@@ -15567,20 +15587,6 @@ function st2QuotaBlock(goFn) {
       el("button", { type: "button", class: "btn text sm st2-qgo", text: TX("settings.v2.quota_detail"), onclick: () => goFn("usage") })));
 }
 
-function st2AnnotateItems(list, curRt) {
-  if (!curRt || typeof mrResolveRuntime !== "function" || typeof mrRuntimeLabel !== "function") return list;
-  const tagOne = it => {
-    if (!it) return it;
-    if (Array.isArray(it.fold)) return { ...it, fold: it.fold.map(tagOne) };
-    if (!it.value) return it;
-    const targetRt = mrResolveRuntime(it.value, curRt);
-    if (!targetRt || targetRt === curRt) return it;
-    const rtLbl = mrRuntimeLabel(targetRt);
-    return rtLbl ? { ...it, label: `${it.label} · ${rtLbl}` } : it;
-  };
-  return list.map(tagOne);
-}
-
 function st2ModelPane(goFn) {
   const cur = st2ModelCur();
   const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
@@ -15603,17 +15609,10 @@ function st2ModelPane(goFn) {
         if (typeof loadModels === "function") loadModels(true);
         return [];
       }
-      const items = modelItems("orchestrator", cur.model, "", curRt);
-      return curRt ? st2AnnotateItems(items, curRt) : items;
+      return modelItems("orchestrator", cur.model, "", curRt);
     },
     value: cur.model,
-    onPick: v => {
-      if (!v || v === cur.model) return;
-      const targetRt = curRt && typeof mrResolveRuntime === "function" ? mrResolveRuntime(v, curRt) : "";
-      const change = targetRt && targetRt !== curRt ? { model: v, runtime: targetRt } : { model: v };
-      const lbl = targetRt && targetRt !== curRt && typeof mrRuntimeLabel === "function" ? `${modelName(v)} · ${mrRuntimeLabel(targetRt)}` : modelName(v);
-      return putModel("orchestrator", change, TX("settings.fb.confirm_restart"), lbl);
-    },
+    onPick: v => (v && v !== cur.model ? putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)) : undefined),
   });
 
   const effPicker = selectButton({
@@ -18414,7 +18413,7 @@ function rtBadge(it) {
 function rtReportView(r, report, refusal) {
   const core = report.items.filter(i => i.core && i.result !== "ok" && i.result !== "adapted" && i.result !== "disabled");
   const changed = report.items.filter(i => i.result !== "ok").length;
-  const stale = Boolean(refusal && /버전|version|재검사|re-?check/i.test(String(refusal)));
+  const stale = Boolean(refusal && ((report.version && r.version && report.version !== r.version) || /version|re-?check/i.test(String(refusal))));
   const sum = !r.hasAdapter ? TX("connect.rt.no_adapter")
     : report.verdict === "blocked" ? TX("connect.rt.blocked", { list: core.map(i => i.label).join(", ") })
     : stale ? TX("connect.rt.stale", { from: report.version || "?", to: r.version || "?" })
@@ -18490,8 +18489,24 @@ function rtFlow(r) {
       : { label: TX("connect.rt.login_open"), kind: "tonal", onclick: () => openShell({ command: r.login.command }) }, { label: TX("connect.rt.login_recheck"), kind: "text", onclick: async () => { await pullLogin(); toast(needLogin() ? TX("connect.rt.login_still") : TX("connect.rt.login_done")); } });
     else if (!running) acts.push({ label: report ? TX("connect.rt.recheck") : TX("connect.rt.run_check"), kind: report ? "text" : "tonal", onclick: () => check() });
     acts.push({ label: TX("connect.rt.switch"), kind: "pri", disabled: running || !usable() || !roles.size, onclick: (c, btn) => usRun(btn, err, async () => {
-      try { const res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles] }); toast(res.applies); if (typeof loadModels === "function") loadModels(true, true); c(); }
-      catch (e) { await pull(); throw e; } }) });
+      try {
+        let res;
+        try { res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles] }); }
+        catch (e) {
+          const info = e && (e.data || e.body);
+          if (!(info && info.requires_force)) throw e;
+          const tok = typeof num === "function" ? num(info.context_tokens) : String(info.context_tokens || 0);
+          if (!await ask(TX("connect.rt.switch_to", { name: r.label }), TX("settings.mr.cache_rewrite_hint", { tokens: tok }), TX("connect.rt.switch"))) {
+            if (btn) { btn.disabled = false; if (btn.dataset) delete btn.dataset.usBusy; }
+            return;
+          }
+          res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles], force: true });
+        }
+        toast(res.applies);
+        if (typeof loadModels === "function") loadModels(true, true);
+        c();
+      } catch (e) { await pull(); throw e; }
+    }) });
     d.setActions(acts);
   }
   pull().then(() => { if (st && st.running) { checking = true; rtLive = pull; timer = setInterval(tick, 1000); paint(); } });

@@ -3182,7 +3182,6 @@ dialog.fs-card::backdrop { background: var(--scrim); }
 }
 #models .mt-cache-warn .dot { width: 6px; height: 6px; }
 @media (max-width: 639px) {
-  #models .mt-use-rest { flex-wrap: wrap; }
   #models .mr-m-row { flex-direction: column; align-items: stretch; gap: var(--sp-2); }
   #models .mr-m-ctrl { justify-content: space-between; }
   #models .mr-seg { flex: 0 1 auto; overflow-x: auto; max-width: 100%; }
