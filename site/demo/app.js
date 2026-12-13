@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "ae2e01f40eef";
+const WEB_BUILD = "79145dccc228";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -2664,37 +2664,143 @@ function menuGuard(anchor) {
 }
 // items: [{value, label, sub?, off?}] or [{header}]; `off` stays listed, greyed, and does nothing when chosen. onPick(value) runs after the menu closes.
 // sheet: a bottom sheet across the screen above the anchor (the phone tab bar), instead of a dropdown at the anchor.
-function showMenu(anchor, items, { value, onPick, sheet, end }) {
+function showMenu(anchor, items, { value, onPick, sheet, end, search }) {
   if (openMenu && openMenu.anchor === anchor) { closeMenu(); return; }
   closeMenu(false, true);
   for (const n of document.querySelectorAll(".menu[data-leaving]")) n.remove();   // a menu still fading out never sits beside the new one
-  const node = el("div", { class: sheet ? "menu msheet" : "menu", role: "listbox", tabindex: "-1" });
-  const opts = [];
-  // An item with `fold` (a list of items) is a "더 보기" row that expands in place.
-  const mk = it => {
-    if (it.header != null) return [el("div", { class: "mh", role: "presentation", text: it.header }), null];
-    if (it.sep) return [el("div", { class: "msep", role: "separator" }), null];
-    if (it.fold) {
-      const b = el("button", { type: "button", class: "mi more", tabindex: "-1", onclick: ev => {
-        ev.stopPropagation();
-        let at = opts.indexOf(b); const first = at; opts.splice(at, 1);
-        for (const x of it.fold) { const [n, o] = mk(x); node.insertBefore(n, b); if (o) opts.splice(at++, 0, o); }
-        b.remove(); place(); focusAt(first);
-      } }, el("span", { class: "ck" }), el("span", { class: "ml", text: it.label }), icon("drop"));
-      b._label = String(it.label).toLowerCase();
-      return [b, b];
+  const countSelectable = list => {
+    let n = 0;
+    for (const it of list || []) {
+      if (it.header != null || it.sep) continue;
+      if (it.fold) n += countSelectable(it.fold);
+      else n++;
     }
-    const on = it.value === value;
-    const b = el("button", { type: "button", role: "option", class: `mi${on ? " sel-on" : ""}${it.off ? " off" : ""}${it.indent ? " ind" : ""}${it.danger ? " danger" : ""}`, "aria-selected": on ? "true" : "false", tabindex: "-1", "aria-disabled": it.off ? "true" : null, onclick: () => { if (it.off) return; closeMenu(); onPick(it.value); } },
-      on ? icon("check", "ck") : el("span", { class: "ck" }),
-      it.tone != null ? el("span", { class: `dot ${it.tone}` }) : null,
-      el("span", { class: "ml" }, it.label, it.sub ? el("small", { text: it.sub }) : null),
-      it.flag ? el("span", { class: "sb warn", text: it.flag }) : null,
-      it.badge ? el("span", { class: "nb", text: String(it.badge) }) : null);
-    b._label = String(it.label).toLowerCase();
-    return [b, b];
+    return n;
   };
-  for (const it of items) { const [n, o] = mk(it); node.append(n); if (o) opts.push(o); }
+  const searchable = search === true || (search !== false && countSelectable(items) >= 8);
+  const node = el("div", {
+    class: `${sheet ? "menu msheet" : "menu"}${searchable ? " has-search" : ""}`,
+    role: searchable ? null : "listbox",
+    tabindex: "-1",
+  });
+  let searchWrap = null, searchIn = null;
+  const listEl = searchable ? el("div", { class: "mlist", role: "listbox" }) : node;
+  if (searchable) {
+    const searchLabel = typeof TX === "function" ? TX("settings.menu.search") : "Search...";
+    searchIn = el("input", {
+      type: "search",
+      class: "msearch-in",
+      placeholder: searchLabel,
+      "aria-label": searchLabel,
+      autocomplete: "off",
+      autocapitalize: "off",
+      spellcheck: "false",
+    });
+    searchWrap = el("div", { class: "msearch" }, searchIn);
+    node.append(searchWrap, listEl);
+  }
+  const emptyRow = searchable ? el("div", { class: "mempty", role: "status", text: typeof TX === "function" ? TX("settings.menu.no_results") : "No matches" }) : null;
+  const opts = [];
+  const entries = [];
+  const paintList = raw => {
+    const q = searchable ? String(raw || "").trim().toLowerCase() : "";
+    const nodes = [];
+    opts.length = 0;
+    if (!q) {
+      for (const e of entries) {
+        if (e.kind === "fold") {
+          if ((!e.parent || e.parent.expanded) && !e.group.expanded) {
+            nodes.push(e.node);
+            opts.push(e.node);
+          }
+        } else if (!e.group || e.group.expanded) {
+          nodes.push(e.node);
+          if (e.kind === "opt") opts.push(e.node);
+        }
+      }
+    } else {
+      let pendingHeader = null;
+      let pendingSep = null;
+      let hasShown = false;
+      for (const e of entries) {
+        if (e.kind === "fold") continue;
+        if (e.kind === "header") { pendingHeader = e.node; continue; }
+        if (e.kind === "sep") {
+          if (hasShown) pendingSep = e.node;
+          pendingHeader = null;
+          continue;
+        }
+        if (e.kind === "opt" && e.search.includes(q)) {
+          if (pendingSep) { nodes.push(pendingSep); pendingSep = null; }
+          if (pendingHeader) { nodes.push(pendingHeader); pendingHeader = null; }
+          nodes.push(e.node);
+          opts.push(e.node);
+          hasShown = true;
+        }
+      }
+      if (!hasShown && emptyRow) nodes.push(emptyRow);
+    }
+    listEl.replaceChildren(...nodes);
+  };
+  const buildEntries = (list, group, initHeader) => {
+    let hdr = initHeader;
+    for (const it of list || []) {
+      if (it.header != null) {
+        hdr = String(it.header);
+        const n = el("div", { class: "mh", role: "presentation", text: it.header });
+        const e = { kind: "header", node: n, group };
+        entries.push(e);
+        if (group) group.entries.push(e);
+      } else if (it.sep) {
+        hdr = "";
+        const n = el("div", { class: "msep", role: "separator" });
+        const e = { kind: "sep", node: n, group };
+        entries.push(e);
+        if (group) group.entries.push(e);
+      } else if (it.fold) {
+        const grp = { expanded: false, entries: [] };
+        const b = el("button", { type: "button", class: "mi more", tabindex: "-1", onclick: ev => {
+          ev.stopPropagation();
+          grp.expanded = true;
+          const first = grp.entries.find(x => x.kind === "opt");
+          paintList("");
+          place();
+          if (first) focusAt(opts.indexOf(first.node));
+        } }, el("span", { class: "ck" }), el("span", { class: "ml", text: it.label }), icon("drop"));
+        b._label = String(it.label).toLowerCase();
+        const fe = { kind: "fold", node: b, group: grp, parent: group };
+        entries.push(fe);
+        if (group) group.entries.push(fe);
+        buildEntries(it.fold, grp, hdr);
+      } else {
+        const on = it.value === value;
+        const b = el("button", { type: "button", role: "option", class: `mi${on ? " sel-on" : ""}${it.off ? " off" : ""}${it.indent ? " ind" : ""}${it.danger ? " danger" : ""}`, "aria-selected": on ? "true" : "false", tabindex: "-1", "aria-disabled": it.off ? "true" : null, onclick: () => { if (it.off) return; closeMenu(); onPick(it.value); } },
+          on ? icon("check", "ck") : el("span", { class: "ck" }),
+          it.tone != null ? el("span", { class: `dot ${it.tone}` }) : null,
+          el("span", { class: "ml" }, it.label, it.sub ? el("small", { text: it.sub }) : null),
+          it.flag ? el("span", { class: "sb warn", text: it.flag }) : null,
+          it.badge ? el("span", { class: "nb", text: String(it.badge) }) : null);
+        b._label = String(it.label).toLowerCase();
+        const e = {
+          kind: "opt",
+          node: b,
+          off: Boolean(it.off),
+          group,
+          search: [it.label, it.sub, it.value, hdr].filter(Boolean).join(" ").toLowerCase(),
+        };
+        entries.push(e);
+        if (group) group.entries.push(e);
+      }
+    }
+  };
+  buildEntries(items, null, "");
+  paintList("");
+  if (searchIn) {
+    searchIn.addEventListener("input", () => {
+      paintList(searchIn.value);
+      listEl.scrollTop = 0;
+    });
+  }
   const host = anchor.closest("dialog") || document.body;
   host.append(node);
   const place = () => {
@@ -2703,14 +2809,15 @@ function showMenu(anchor, items, { value, onPick, sheet, end }) {
       node.style.left = "8px"; node.style.width = `${vw - 16}px`;
       // an anchor with no box (the tab bar hides while typing) puts the sheet at the screen's bottom edge
       const top = r.height ? r.top : vh, above = top - 16, below = vh - r.bottom - 16;
+      const contentH = listEl === node ? node.scrollHeight : (searchWrap ? searchWrap.offsetHeight : 0) + listEl.scrollHeight;
       // an anchor high on the screen (the app bar) leaves no room above for its menu: the sheet opens below it instead
-      const under = !!r.height && above < Math.min(node.scrollHeight, vh * 0.6) && below > above;
+      const under = !!r.height && above < Math.min(contentH, vh * 0.6) && below > above;
       node.style.top = under ? `${r.bottom + 8}px` : "auto";
       node.style.bottom = under ? "auto" : `${vh - top + 8}px`;
       node.style.maxHeight = `${Math.max(160, Math.min(vh * 0.6, under ? below : above))}px`;
       return;
     }
-    node.style.minWidth = `${Math.max(112, r.width)}px`;
+    node.style.minWidth = `${Math.max(112, r.width, lockedW)}px`;
     node.style.maxWidth = `${vw - 16}px`;
     // inside a window the list stays inside its box (a long account list near the box's foot opens upwards or scrolls), never over the page behind it
     // (a box too small to hold a usable list on either side lets it use the screen, as outside a window)
@@ -2726,25 +2833,60 @@ function showMenu(anchor, items, { value, onPick, sheet, end }) {
     node.style.left = `${left}px`;
     node.style.top = `${Math.max(8, up ? r.top - h - 4 : r.bottom + 4)}px`;
   };
+  let lockedW = 0;
   place();
+  if (searchable && !sheet) {
+    lockedW = Math.min(innerWidth - 16, node.offsetWidth);
+    node.style.minWidth = `${lockedW}px`;
+  }
   // a window still sliding in moves the anchor under the list: place it again once the window's own motion ends
   const again = () => { if (openMenu && openMenu.node === node) place(); };
   if (host !== document.body) for (const a of host.getAnimations()) a.finished.then(again, again);
   anchor.setAttribute("aria-expanded", "true");
   const focusAt = i => { const o = opts[Math.max(0, Math.min(opts.length - 1, i))]; if (o) { o.focus(); o.scrollIntoView({ block: "nearest" }); } };
   const start = opts.findIndex(o => o.getAttribute("aria-selected") === "true");
-  focusAt(start < 0 ? 0 : start);
-  const sel = opts[start]; if (sel) node.scrollTop = Math.max(0, sel.offsetTop - node.clientHeight / 2);
+  const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  const sel = opts[start];
+  if (searchIn && !coarse) {
+    if (sel) listEl.scrollTop = Math.max(0, sel.offsetTop - listEl.clientHeight / 2);
+    searchIn.focus({ preventScroll: true });
+  } else {
+    focusAt(start < 0 ? 0 : start);
+    if (sel) listEl.scrollTop = Math.max(0, sel.offsetTop - listEl.clientHeight / 2);
+  }
   let typed = "", typedTimer;
   const keydown = ev => {
+    const inSearch = Boolean(searchIn && ev.target === searchIn);
     const cur = opts.indexOf(document.activeElement);
-    if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); closeMenu(); }
-    else if (ev.key === "ArrowDown") { ev.preventDefault(); focusAt(cur + 1); }
-    else if (ev.key === "ArrowUp") { ev.preventDefault(); focusAt(cur < 0 ? 0 : cur - 1); }
-    else if (ev.key === "Home") { ev.preventDefault(); focusAt(0); }
-    else if (ev.key === "End") { ev.preventDefault(); focusAt(opts.length - 1); }
-    else if (ev.key === "Tab") closeMenu(false);
-    else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    if (ev.key === "Escape") {
+      ev.preventDefault(); ev.stopPropagation();
+      if (inSearch && searchIn.value) {
+        searchIn.value = "";
+        paintList("");
+        listEl.scrollTop = 0;
+      } else closeMenu();
+    } else if (ev.key === "Enter" && inSearch) {
+      if (ev.isComposing) return;
+      if (searchIn.value.trim()) {
+        const first = opts.find(o => !o.classList.contains("off") && !o.classList.contains("more"));
+        if (first) { ev.preventDefault(); ev.stopPropagation(); first.click(); }
+      }
+    } else if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      focusAt(inSearch ? 0 : cur + 1);
+    } else if (ev.key === "ArrowUp") {
+      if (inSearch) return;
+      ev.preventDefault();
+      if (cur === 0 && searchIn) searchIn.focus();
+      else focusAt(cur < 0 ? 0 : cur - 1);
+    } else if (ev.key === "Home") {
+      if (inSearch) return;
+      ev.preventDefault(); focusAt(0);
+    } else if (ev.key === "End") {
+      if (inSearch) return;
+      ev.preventDefault(); focusAt(opts.length - 1);
+    } else if (ev.key === "Tab") closeMenu(false);
+    else if (!inSearch && ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       clearTimeout(typedTimer); typed += ev.key.toLowerCase(); typedTimer = setTimeout(() => { typed = ""; }, 700);
       const i = opts.findIndex(o => o._label.startsWith(typed));
       if (i >= 0) focusAt(i);
@@ -2752,9 +2894,17 @@ function showMenu(anchor, items, { value, onPick, sheet, end }) {
   };
   const outside = ev => { if (!node.contains(ev.target) && !anchor.contains(ev.target)) closeMenu(false); };
   // only a scroll that moves the anchor closes it: a late scroll event from before the menu opened, or a list scrolling elsewhere, leaves it open
-  const at0 = anchor.getBoundingClientRect();
-  const onScroll = ev => { if (node.contains(ev.target)) return; const r = anchor.getBoundingClientRect(); if (Math.abs(r.top - at0.top) > 2 || Math.abs(r.left - at0.left) > 2) closeMenu(false); };
-  const onResize = () => closeMenu(false);
+  let at0 = anchor.getBoundingClientRect();
+  const onScroll = ev => {
+    if (node.contains(ev.target)) return;
+    if (searchIn && document.activeElement === searchIn) { at0 = anchor.getBoundingClientRect(); place(); return; }
+    const r = anchor.getBoundingClientRect();
+    if (Math.abs(r.top - at0.top) > 2 || Math.abs(r.left - at0.left) > 2) closeMenu(false);
+  };
+  const onResize = () => {
+    if (searchIn && document.activeElement === searchIn) { at0 = anchor.getBoundingClientRect(); place(); return; }
+    closeMenu(false);
+  };
   const L = [[document, { type: "keydown", fn: keydown }, true], [document, { type: "pointerdown", fn: outside }, true], [window, { type: "scroll", fn: onScroll }, true], [window, { type: "resize", fn: onResize }, false]];
   for (const [t, f, o] of L) t.addEventListener(f.type, f.fn, o);
   openMenu = { node, anchor, listeners: L };
@@ -2762,7 +2912,7 @@ function showMenu(anchor, items, { value, onPick, sheet, end }) {
 }
 // The one select control: a .sel button on the shared menu. b.value holds the choice, as on a native <select>, and the button shows the chosen item's label.
 // text (a string, or a function of the value) replaces that label when items is a function or the value is not in the list; frame dresses the shown text.
-function selectButton({ label, items, value, onPick, text, frame = t => t }) {
+function selectButton({ label, items, value, onPick, text, frame = t => t, search }) {
   const val = el("span", { class: "val" });
   const b = el("button", { type: "button", class: "sel", "aria-haspopup": "listbox", "aria-expanded": "false" }, val, icon("drop"));
   const list = () => typeof items === "function" ? items() : items;
@@ -2771,12 +2921,12 @@ function selectButton({ label, items, value, onPick, text, frame = t => t }) {
     const t = typeof text === "function" ? text(v) : text ?? (list().find(o => o.value === v) || {}).label ?? String(v ?? "");
     val.textContent = frame(t); b.setAttribute("aria-label", `${label}: ${t}`);
   };
-  b.addEventListener("click", () => showMenu(b, list(), { value, onPick: v => { const was = value; paint(v); if (onPick) Promise.resolve(onPick(v)).then(ok => { if (ok === false) paint(was); }, () => paint(was)); } }));
+  b.addEventListener("click", () => showMenu(b, list(), { value, search, onPick: v => { const was = value; paint(v); if (onPick) Promise.resolve(onPick(v)).then(ok => { if (ok === false) paint(was); }, () => paint(was)); } }));
   paint(value);
   return b;
 }
-function selectField(label, text, items, value, onPick) {
-  return el("div", { class: "tf" }, el("span", { class: "lb", text: label }), selectButton({ label, text, items, value, onPick }));
+function selectField(label, text, items, value, onPick, opts) {
+  return el("div", { class: "tf" }, el("span", { class: "lb", text: label }), selectButton({ label, text, items, value, onPick, ...(opts || {}) }));
 }
 function textField(label, input) {
   return el("div", { class: "tf" }, el("label", { text: label, for: input.id }), input);
@@ -13943,7 +14093,7 @@ function mrOpenFlow(rtId) {
   const r = mrRuntimeById(rtId) || (typeof RT !== "undefined" && RT && (RT.runtimes || []).find(x => x.id === rtId));
   if (r && typeof rtFlow === "function") rtFlow({ ...r, login: r.login ? { ...r.login } : r.login });
 }
-const mrRtReady = r => Boolean(r && r.installed && r.hasAdapter && (typeof r.switchable === "boolean" ? r.switchable : r.usable));
+const mrRtReady = r => Boolean(r && r.installed && r.hasAdapter && !(r.state && r.state.running) && !(r.login && r.login.broken) && !(r.login && r.login.checked && !r.login.ready) && (typeof r.switchable === "boolean" ? r.switchable : r.usable));
 function mrRtStatus(r) {
   if (!r || !r.installed) return { label: TX("settings.mr.rt_not_installed"), tone: "muted", cta: "" };
   if (r.state && r.state.running) return { label: TX("settings.mr.rt_checking"), tone: "pri", cta: TX("settings.mr.rt_manage_cta") };
@@ -13963,9 +14113,10 @@ function mrCompatibleRuntimes(modelSel) {
     const sel = String(modelSel || "");
     const installed = M.runtimes.filter(r => r.installed && r.hasAdapter).map(r => r.id);
     if (/^agy\//.test(sel)) ids = installed.filter(id => id === "agy");
-    else if (/^google\//.test(sel)) ids = installed.filter(id => id === "agy" || id === "omo" || id === "omp");
-    else if (/^anthropic(?:-apikey)?\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp" || id === "claude");
-    else if (/^openai/.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
+    else if (/^google\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
+    else if (/^anthropic(?:-(?:apikey|subscription))?\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp" || id === "claude");
+    else if (/^openai(?:-codex|-apikey|-subscription)?\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
+    else if (/^[^/]+\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
     else ids = installed;
   }
   return ids.map(id => mrRuntimeById(id)).filter(Boolean);

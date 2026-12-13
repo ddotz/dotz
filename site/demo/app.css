@@ -522,6 +522,17 @@ button.cchip.mr-draft .ic { width: 14px; height: 14px; stroke-width: 2; }
 .menu.msheet { border-radius: var(--r-sheet); padding: var(--sp-2); box-shadow: var(--shadow-sheet); }
 .menu.msheet .mh { top: calc(-1 * var(--sp-2)); }
 .menu.msheet .mi { min-height: var(--menu-h-sheet); }
+.menu.has-search { overflow: hidden; padding: 0; }
+.menu.has-search .msearch { flex: none; padding: var(--sp-15) var(--sp-15) var(--sp-1); background: var(--pop); border-bottom: 1px solid var(--line); }
+.menu.msheet.has-search .msearch { padding: var(--sp-2) var(--sp-2) var(--sp-15); }
+.menu .msearch-in { display: block; width: 100%; height: var(--ctl-h); padding: 0 var(--sp-2); border: 0; border-radius: var(--r-ctl); background: var(--layer); color: var(--fg); font-size: var(--fs-meta); line-height: var(--lh-meta); outline: 0; }
+.menu .msearch-in::placeholder { color: var(--fg-3); }
+.menu .msearch-in:focus { box-shadow: var(--ff-ring); }
+.menu.has-search .mlist { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; padding: var(--sp-1) var(--sp-15) var(--sp-15); }
+.menu.msheet.has-search .mlist { padding: var(--sp-1) var(--sp-2) var(--sp-2); }
+.menu.has-search .mh { top: calc(-1 * var(--sp-1)); }
+.menu .mempty { padding: var(--sp-4) var(--sp-2); color: var(--fg-3); font-size: var(--fs-meta); line-height: var(--lh-meta); text-align: center; }
+@media (pointer: coarse) { .menu .msearch-in { height: var(--btn-hit); } }
 .mi { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--menu-h); padding: var(--menu-py) var(--menu-px); border: 0; border-radius: var(--r-ctl); background: transparent; text-align: left; font-size: 13px; line-height: 20px; }
 .mi:focus-visible { background: var(--hover); outline: 0; } @media (hover: hover) { .mi:hover { background: var(--hover); outline: 0; } }
 .mi.danger, .mi.danger .ml { color: var(--err); }
