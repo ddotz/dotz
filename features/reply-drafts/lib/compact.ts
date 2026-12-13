@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { budgetedLines, CORRECTIONS_BUDGET } from "../../../hub/reply-draft.ts";
+import { budgetedLines, CORRECTION_MAX, CORRECTIONS_BUDGET } from "../../../hub/reply-draft.ts";
 import { journalAdd, profileOf } from "./curate.ts";
 import type { FlowDeps } from "./flow.ts";
 import { replaceRecords, scopeOfKey } from "./ledger.ts";
@@ -145,9 +145,11 @@ export function compactedLines(corrections: string[], c: Compaction): { line: st
 }
 
 /** Folds the `## 고친 점` lines of exactly the profile of `key` into at most 8 conditions in ONE model call (`deps.learnCall`, 60 s at most), only when it holds more than 12 lines (with `force`, at least 2). An answer `checkCompaction` refuses, a thrown or late call, or a line added while the model was asked changes nothing and logs one line (a refused or failed call also goes on record in compactFailures until one works); otherwise every original line that goes is journalled (`merged` with the line it went into, or `dropped`) and stays in the file, marked under `## 합쳐진 고친 점` with the line it went into or why it was dropped, as the section is rewritten in one locked edit. The line counts before and after; undefined when nothing was compacted. */
+const hasClipped = (lines: readonly string[]): boolean => lines.some(l => l.length > CORRECTION_MAX && [...l].length > CORRECTION_MAX);
+
 export async function compactCorrections(key: ToneKey | "install", deps: Pick<FlowDeps, "learnCall" | "now">, opts: { force?: boolean } = {}): Promise<{ before: number; after: number } | undefined> {
 	const all = profileBullets(key, HEADINGS.corrections);
-	if (!(all.length > COMPACT_OVER || (opts.force && all.length >= 2))) return undefined;
+	if (!(all.length > COMPACT_OVER || hasClipped(all) || (opts.force && all.length >= 2))) return undefined;
 	const listed = all.slice(0, COMPACT_AT_ONCE);
 	const learnCall = deps.learnCall;
 	if (!learnCall) return undefined;
@@ -203,13 +205,14 @@ export async function compactForPrompt(key: ToneKey, deps: Pick<FlowDeps, "learn
 		const f = readFailures()[profileOf(k)];
 		return !!f && now - Date.parse(f.at) < COMPACT_RETRY_MS;
 	};
-	const cut = () => budgetedLines(loadStyle(key), budget).left;
-	for (const k of levels) if (count(k) > COMPACT_OVER && !waits(k)) await compactCorrections(k, deps);
+	const fit = () => budgetedLines(loadStyle(key), budget);
+	for (const k of levels) if ((count(k) > COMPACT_OVER || hasClipped(profileBullets(k, HEADINGS.corrections))) && !waits(k)) await compactCorrections(k, deps);
 	for (const k of [...levels].sort((a, b) => count(b) - count(a))) {
-		if (!cut()) break;
-		if (count(k) >= 2 && !waits(k)) await compactCorrections(k, deps, { force: true });
+		const { left, clipped } = fit();
+		if (!left && !clipped) break;
+		if ((count(k) >= 2 || hasClipped(profileBullets(k, HEADINGS.corrections))) && !waits(k)) await compactCorrections(k, deps, { force: true });
 	}
-	const left = cut();
+	const left = fit().left;
 	if (left) console.error(`reply draft: ${left} older corrections of ${profileOf(key)} left out of the draft prompt: over its ${budget}-character budget`);
 	return left;
 }

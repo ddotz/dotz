@@ -256,34 +256,59 @@ export function buildFrame(channel: ChannelSettings, f: { system: string; blocks
 	while (f.trim && f.system.length + user.length > f.trim.limit && f.trim.drop()) user = render();
 	return { system: f.system, user };
 }
-const CORRECTION_MAX = 300;
+export const CORRECTION_MAX = 300;
+const CLIP_MIN = 220;
+const SENTENCE_END = /[.!?。]$/;
+const CLAUSE_END = /[,;:/·)\]」』]$/;
+const SPACE = /\s/;
 const DATED = /^\s*(\d{4}-\d{2}-\d{2})/;
 const DATE_LEAD = /^\s*\d{4}-\d{2}-\d{2}\s*:?/;
 
-/** The corrections a prompt shows: newest first by each line's leading date (undated = oldest; of one date the later line is newer), duplicates once, each cut to 300 code points, as many as fit in `budget` code points; `left` = how many distinct lines did not fit. */
-export function fitCorrections(corrections: string[], budget: number): { lines: string[]; left: number } {
+function clipCorrection(line: string): { text: string; clipped: boolean } {
+	if (line.length <= CORRECTION_MAX) return { text: line, clipped: false };
+	const points = [...line];
+	if (points.length <= CORRECTION_MAX) return { text: line, clipped: false };
+	const head = points.slice(0, CORRECTION_MAX);
+	let sentenceAt = -1, clauseAt = -1, spaceAt = -1;
+	for (let i = head.length - 1; i >= CLIP_MIN; i--) {
+		const ch = head[i]!;
+		if (sentenceAt < 0 && SENTENCE_END.test(ch)) sentenceAt = i + 1;
+		else if (clauseAt < 0 && CLAUSE_END.test(ch)) clauseAt = i + 1;
+		else if (spaceAt < 0 && SPACE.test(ch)) spaceAt = i;
+	}
+	const end = sentenceAt >= 0 ? sentenceAt : clauseAt >= 0 ? clauseAt : spaceAt >= 0 ? spaceAt : CORRECTION_MAX;
+	return { text: head.slice(0, end).join("").trimEnd(), clipped: true };
+}
+
+export function fitCorrections(corrections: string[], budget: number): { lines: string[]; left: number; clipped: number } {
 	const newestFirst = corrections
 		.map((line, at) => ({ line, at, date: DATED.exec(line)?.[1] ?? "" }))
 		.sort((a, b) => (a.date === b.date ? b.at - a.at : a.date < b.date ? 1 : -1));
-	const distinct = [...new Set(newestFirst.map(({ line }) => [...line].slice(0, CORRECTION_MAX).join("")))];
+	const seen = new Set<string>();
+	const distinct: { text: string; clipped: boolean }[] = [];
+	for (const { line } of newestFirst) {
+		const item = clipCorrection(line);
+		if (seen.has(item.text)) continue;
+		seen.add(item.text);
+		distinct.push(item);
+	}
 	let total = 0, fit = 0;
-	for (const cut of distinct) {
-		const points = [...cut].length;
+	for (const item of distinct) {
+		const points = [...item.text].length;
 		if (total + points > budget) break;
 		total += points;
 		fit++;
 	}
-	return { lines: distinct.slice(0, fit), left: distinct.length - fit };
+	return { lines: distinct.slice(0, fit).map(d => d.text), left: distinct.length - fit, clipped: distinct.filter(d => d.clipped).length };
 }
 export const promptCorrections = (corrections: string[], budget: number): string[] => fitCorrections(corrections, budget).lines;
 
-/** The corrections a prompt carries within `budget` (the recipient's own first, then the rest), and `left`: how many the budget cut. The one place that counts them: the prompt, the style judge, a draft's card note and the compaction before a draft all read it. */
-export function budgetedLines(style: Pick<ReplyStyle, "recipient" | "corrections">, budget: number): { corrections: string[]; recipient: string[]; left: number } {
+export function budgetedLines(style: Pick<ReplyStyle, "recipient" | "corrections">, budget: number): { corrections: string[]; recipient: string[]; left: number; clipped: number } {
 	const own = style.recipient ?? [];
 	const all = new Set(style.corrections), mine = new Set(own);
 	const theirs = fitCorrections(own.filter(l => all.has(l)), budget);
 	const rest = fitCorrections(style.corrections.filter(c => !mine.has(c)), budget - theirs.lines.reduce((n, c) => n + [...c].length, 0));
-	return { corrections: rest.lines, recipient: [...own.filter(l => !all.has(l)), ...theirs.lines], left: theirs.left + rest.left };
+	return { corrections: rest.lines, recipient: [...own.filter(l => !all.has(l)), ...theirs.lines], left: theirs.left + rest.left, clipped: theirs.clipped + rest.clipped };
 }
 
 /** The note a draft's card carries when the prompt's budget cut `n` corrections (`ReplyResult.leftOut`). */
@@ -553,18 +578,37 @@ function unfoundedRecipient(r: Recipient | undefined, item: ReplyItem): boolean 
 const FILE_OFF = /빼|제외|없애|지워|말고|상관\s*없|관계\s*없|바꿔|바꾸|교체|\b(?:remove|drop|without|instead|swap|replace)\b/i;
 const BODY_HEADER = /(?:본문|글자|줄바꿈|개행|문단|문구|표현|내용|텍스트|말투|어투|서식|아래\s*(?:글|내용|텍스트|처럼|대로)|그대로|통째로|복붙|\b(?:body|text|wording|line\s*breaks?|paragraphs?|format(?:ting)?|verbatim)\b)/i;
 const BODY_TARGET = /(?:본문|글자|줄바꿈|개행|문단|문구|문장|표현|말투|어투|존댓말|반말|서식|오타|맞춤법|\b(?:body|wording|tone|phrasing|line\s*breaks?|paragraphs?|format(?:ting)?|typo)\b)/i;
+const VERBATIM_BODY_HEAD = /(?:(?:본문|글자|내용|텍스트)\s*(?:을|은|를|는)?\s*(?:아래\s*(?:글|내용|텍스트)?\s*)?(?:그대로|통째로)|글자(?:는|를)?\s*그대로\s*두고\s*(?:줄바꿈|개행|문단)|(?:줄바꿈|개행|문단)만\s*아래(?:처럼|대로)|아래\s*(?:글|내용|텍스트)\s*(?:그대로|처럼\s*통째로)|통째로\s*(?:바꿔|교체|덮어)|\b(?:replace\s+(?:the\s+)?(?:whole\s+)?body|body\s+verbatim|verbatim\s+body)\b)/i;
 const fileTopic = withFileWords(({ document, audio }) => new RegExp(`파일|첨부|음원|자료|사진|문서|가사|영상|pdf|mp3|wav|attach|file${document}${audio}`, "i"));
-export function changeDirective(change: string): string {
+function splitBodyChange(change: string): { head: string; tail: string } | undefined {
 	const trimmed = change.trim();
 	const nl = trimmed.indexOf("\n");
 	const firstLine = nl >= 0 ? trimmed.slice(0, nl) : trimmed;
 	const colon = firstLine.search(/[:：](?!\d|\/\/)/);
 	if (colon > 0) {
 		const head = firstLine.slice(0, colon).trim();
-		if (BODY_HEADER.test(head)) return head;
+		const tail = trimmed.slice(colon + 1).trim();
+		if (head && tail && BODY_HEADER.test(head)) return { head, tail };
 	}
-	if (nl > 0 && BODY_HEADER.test(firstLine)) return firstLine.trim();
-	return trimmed;
+	if (nl > 0 && BODY_HEADER.test(firstLine)) {
+		const head = firstLine.trim();
+		const tail = trimmed.slice(nl + 1).trim();
+		if (tail) return { head, tail };
+	}
+	return undefined;
+}
+export function changeDirective(change: string): string {
+	return splitBodyChange(change)?.head ?? change.trim();
+}
+export function isVerbatimBodyRewrite(change: string): boolean {
+	const parts = splitBodyChange(change);
+	if (!parts) return false;
+	const { head, tail } = parts;
+	if (VERBATIM_BODY_HEAD.test(head)) return true;
+	const nonEmptyLines = tail.split("\n").map(l => l.trim()).filter(Boolean);
+	if (nonEmptyLines.length >= 2 && tail.length >= 40) return true;
+	const sentences = tail.split(/[.!?。\n]+|:\)|😊|🙏/).map(s => s.trim()).filter(Boolean);
+	return tail.length >= 80 && sentences.length >= 2;
 }
 export const asksFileOff = (change: string): boolean => {
 	const dir = changeDirective(change);
@@ -712,6 +756,8 @@ const BANS_MAX = 5;
 
 /** What a revision proposes to learn, with the wordings it bans: the model's `forbid` entries that are literal bans (`literalBan`) occurring in `change` (whitespace, case and Unicode composition aside), at most 5, stored as `literalBan` gives them. */
 export function learnedOf(r: { once?: boolean; forbid?: string[]; scope?: LessonScope }, change: string): Learned {
+	const line = change.replace(/\s+/g, " ").trim();
+	if (isVerbatimBodyRewrite(change)) return { line, once: true, forbid: [], scope: r.scope ?? "channel" };
 	const forbid: string[] = [];
 	for (const entry of r.forbid ?? []) {
 		const ban = literalBan(entry);
@@ -719,7 +765,7 @@ export function learnedOf(r: { once?: boolean; forbid?: string[]; scope?: Lesson
 		forbid.push(ban.text);
 		if (forbid.length === BANS_MAX) break;
 	}
-	return { line: change.replace(/\s+/g, " ").trim(), once: r.once === true, forbid, scope: r.scope ?? "channel" };
+	return { line, once: r.once === true, forbid, scope: r.scope ?? "channel" };
 }
 
 // The same, applying the user's requested change to a previous draft.

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { banHit, parseBan } from "./ban.ts";
-import { ADAPT, addressesOf, asksFileOff, automatedSender, buildPrompt, changeDirective, CHANNELS, examplesUse, FAMILIAR_AT, generateReply, learnedOf, lintReply, NO_RECIPIENT, parseResult, precheck, promptCorrections, reviseReply, styleConditions, usableReplyTo, type ModelCall, type ReplyItem, type ReplyStyle } from "./reply-draft.ts";
+import { ADAPT, addressesOf, asksFileOff, automatedSender, budgetedLines, buildPrompt, changeDirective, CHANNELS, examplesUse, FAMILIAR_AT, fitCorrections, generateReply, learnedOf, lintReply, NO_RECIPIENT, parseResult, precheck, promptCorrections, reviseReply, styleConditions, usableReplyTo, type ModelCall, type ReplyItem, type ReplyStyle } from "./reply-draft.ts";
 import { replyExclusion } from "./mail-state.ts";
 
 const item: ReplyItem = { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "회의 일정 문의", text: "다음 주 회의 일정을 알려 주실 수 있을까요?" };
@@ -662,4 +662,55 @@ test("run passes CHANNELS[item.kind].correctionsBudget to styleConditions when j
 	} finally {
 		CHANNELS.mail.correctionsBudget = oldBudget;
 	}
+});
+
+test("learnedOf forces once and clears forbid on one-off verbatim body or line-break-only rewrites, while keeping genuine short rules", () => {
+	const lineBreakRewrite = "글자는 그대로 두고 줄바꿈만 아래처럼 맞춰(문단 사이 빈 줄):\n안녕하세요:)\n\n안내 문구 A입니다.\n\n문단 B도 함께 확인해 주세요.\n\n항상 감사합니다!";
+	expect(learnedOf({ once: false, forbid: ["안내 문구 A"], scope: "channel" }, lineBreakRewrite)).toEqual({
+		line: lineBreakRewrite.replace(/\s+/g, " ").trim(),
+		once: true,
+		forbid: [],
+		scope: "channel",
+	});
+	const fullBodyRewrite = "본문을 아래 글 그대로 통째로 바꿔: 안녕하세요. 안내 문구 A입니다. 문단 B도 함께 확인해 주세요. 감사합니다.";
+	expect(learnedOf({ once: false, scope: "channel" }, fullBodyRewrite)).toEqual({
+		line: fullBodyRewrite,
+		once: true,
+		forbid: [],
+		scope: "channel",
+	});
+	expect(learnedOf({ once: false, scope: "channel" }, "문단마다 빈 줄을 넣어")).toEqual({
+		line: "문단마다 빈 줄을 넣어",
+		once: false,
+		forbid: [],
+		scope: "channel",
+	});
+	expect(learnedOf({ once: false, scope: "channel" }, "본문 끝에 이렇게 적어줘: 문의 사항이 있으시면 언제든 회신 부탁드립니다.")).toEqual({
+		line: "본문 끝에 이렇게 적어줘: 문의 사항이 있으시면 언제든 회신 부탁드립니다.",
+		once: false,
+		forbid: [],
+		scope: "channel",
+	});
+});
+
+test("fitCorrections and budgetedLines surface clipped count and cut oversized corrections at a clean boundary near 300 chars", () => {
+	const shortLine = "2030-01-01: 문단마다 빈 줄을 넣어";
+	const cleanFit = fitCorrections([shortLine], 4000);
+	expect(cleanFit).toEqual({ lines: [shortLine], left: 0, clipped: 0 });
+
+	const partA = `2030-01-02: ${"안내 문구 A를 정확히 적어 주세요. ".repeat(12)}`;
+	const partB = "문단 B는 별도 줄에 적고 마지막 문장은 생략하지 마세요. 추가 설명이 길게 이어집니다.";
+	const oversized = `${partA}${partB}`;
+	expect([...oversized].length).toBeGreaterThan(300);
+
+	const fit = fitCorrections([oversized, shortLine], 4000);
+	expect(fit.left).toBe(0);
+	expect(fit.clipped).toBe(1);
+	expect([...fit.lines[0]!].length).toBeLessThanOrEqual(300);
+	expect(oversized.startsWith(fit.lines[0]!)).toBe(true);
+	expect(fit.lines[0]!.endsWith(".")).toBe(true);
+
+	const budgeted = budgetedLines({ corrections: [oversized, shortLine] }, 4000);
+	expect(budgeted.left).toBe(0);
+	expect(budgeted.clipped).toBe(1);
 });

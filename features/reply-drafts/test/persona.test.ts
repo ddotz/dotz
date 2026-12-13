@@ -126,3 +126,48 @@ test("a comment source's first sweep keeps the reply templates the user wrote, o
 	expect(readFileSync(toneFile(tuned), "utf8")).toBe(before);
 	expect(model.calls).toHaveLength(1);
 });
+
+test("maybeRefine rejects template overwrites that newly truncate sentences with ellipsis and keeps existing templates", async () => {
+	const existingTemplates = [
+		"자료 요청 => {이름}님 안녕하세요. | 안내 문구 A는 무료로 공유해 드리고 있습니다. | 문단 B도 함께 확인해 주세요.",
+		"보류 안내 => 죄송해요... 지금은 어렵습니다.",
+	];
+	writeIdentity({ app: "mail" }, MAIL_ID, existingTemplates);
+	const truncated = fakeModel([
+		j({
+			identity: [...MAIL_ID, "문단 사이에 빈 줄을 둔다"],
+			templates: [
+				{ when: "자료 요청", lines: ["{이름}님 안녕하세요.", "안내 문구 A는 ... 무료로 공유해 드리고 있습니다..."] },
+				{ when: "보류 안내", lines: ["죄송해요... 지금은 어렵습니다."] },
+			],
+		}),
+	]);
+	for (let i = 0; i < REFINE_EVERY; i++) recordCorrection({ app: "mail" }, `교정 ${i}`, new Date("2030-01-01"));
+	expect(await maybeRefine({ app: "mail" }, truncated.call)).toBe(true);
+	expect(truncated.calls[0]!.system).toMatch(/\.\.\.|…/);
+	expect(identityOf({ app: "mail" }).at(-1)).toBe("문단 사이에 빈 줄을 둔다");
+	expect(templatesOf({ app: "mail" })).toEqual(existingTemplates);
+
+	const unicodeEllipsis = fakeModel([
+		j({
+			identity: [...MAIL_ID, "문단 사이에 빈 줄을 둔다"],
+			templates: [{ when: "자료 요청", lines: ["안내 문구 A는 무료로 공유해 드리고 있습니다…"] }],
+		}),
+	]);
+	for (let i = 0; i < REFINE_EVERY; i++) recordCorrection({ app: "mail" }, `유니코드 ${i}`, new Date("2030-01-02"));
+	expect(await maybeRefine({ app: "mail" }, unicodeEllipsis.call)).toBe(true);
+	expect(templatesOf({ app: "mail" })).toEqual(existingTemplates);
+
+	const cleanUpdate = fakeModel([
+		j({
+			identity: [...MAIL_ID, "문단 사이에 빈 줄을 둔다"],
+			templates: [
+				{ when: "자료 요청", lines: ["{이름}님 안녕하세요.", "안내 문구 A는 무료로 공유해 드리고 있습니다.", "문단 B도 함께 확인해 주세요."] },
+				{ when: "보류 안내", lines: ["죄송해요... 지금은 어렵습니다."] },
+			],
+		}),
+	]);
+	for (let i = 0; i < REFINE_EVERY; i++) recordCorrection({ app: "mail" }, `정상 ${i}`, new Date("2030-01-03"));
+	expect(await maybeRefine({ app: "mail" }, cleanUpdate.call)).toBe(true);
+	expect(templatesOf({ app: "mail" })).toEqual(existingTemplates);
+});

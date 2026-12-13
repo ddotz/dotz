@@ -493,3 +493,19 @@ test("property: for any answer the code applies, the original lines equal (as a 
 	log.mockRestore();
 	expect(applied).toBeGreaterThan(30);
 });
+
+test("an oversized correction over 300 chars triggers compactCorrections and compactForPrompt even when line count and total budget fit", async () => {
+	const oversized = `2030-01-01: ${"안내 문구 A는 빠짐없이 적어 주세요. ".repeat(18)}`;
+	expect([...oversized].length).toBeGreaterThan(300);
+	write([oversized]);
+	const m1 = model(() => answer([{ text: "안내 문구 A는 빠짐없이 적는다", sources: ["C1"] }], []));
+	expect(await compactCorrections(ROOM, { learnCall: m1.learnCall, now: day("2030-02-01") })).toEqual({ before: 1, after: 1 });
+	expect(m1.asked).toHaveLength(1);
+	expect(profileBullets(ROOM, HEADINGS.corrections)).toEqual(["2030-01-01: 안내 문구 A는 빠짐없이 적는다"]);
+
+	write([oversized]);
+	const m2 = model(() => answer([{ text: "안내 문구 A는 빠짐없이 적는다", sources: ["C1"] }], []));
+	expect(await compactForPrompt(ROOM, { learnCall: m2.learnCall, now: day("2030-02-01") })).toBe(0);
+	expect(m2.asked).toHaveLength(1);
+	expect(profileBullets(ROOM, HEADINGS.corrections)).toEqual(["2030-01-01: 안내 문구 A는 빠짐없이 적는다"]);
+});

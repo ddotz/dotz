@@ -9,7 +9,7 @@ import { mapLimit } from "../../../hub/map-limit.ts";
 import type { ModelCall } from "../../../hub/reply-draft.ts";
 import { pastPass } from "../../../hub/routes-mailbox.ts";
 import { defaultCall } from "./flow.ts";
-import { analyzeTone, backupTone, corpusFile, corpusOf } from "./persona.ts";
+import { analyzeTone, backupTone, corpusFile, corpusOf, safeTemplates } from "./persona.ts";
 import { dataDir, HEADINGS, hasSamples, identityOf, isTuned, loadPairs, loadSettings, markLearned, normText, paths, readLearned, templatesOf, type Pair, type ToneKey, writeAtomic, writeSections } from "./settings.ts";
 import { listDrafts } from "./store.ts";
 import { isBotDraft, pickExamples, realRunner, refreshPairs, SWEEP_LIMIT } from "./tone.ts";
@@ -91,7 +91,8 @@ export async function learnBox(instance: string, box: Box, call: ModelCall, now 
 			const had = !!readVoices()[id];
 			backupTone(key, now);
 			const sections: [string, string[]][] = [[HEADINGS.identity, a.identity]];
-			if (had || !templatesOf(key).length) sections.push([HEADINGS.templates, a.templates]);
+			const currentTemplates = templatesOf(key);
+			if (had || !currentTemplates.length) sections.push([HEADINGS.templates, safeTemplates(currentTemplates, a.templates)]);
 			if (examples.length && (had || !hasSamples(key))) sections.push([HEADINGS.samples, examples]);
 			writeSections(key, sections);
 			writeAtomic(corpusFile(key), `${corpusOf(texts)}\n`);

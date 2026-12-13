@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { askWith, banHit, proposePattern, quotesWording } from "../../../hub/ban.ts";
 import { withLock } from "../../../hub/file-lock.ts";
+import { changeDirective, isVerbatimBodyRewrite } from "../../../hub/reply-draft.ts";
 import { PATTERN_NOTE } from "../../../hub/reply-reasons.ts";
 import type { LearnFlip, LearnInput, Learnt, LessonKey, LessonScope } from "../../../hub/reply-types.ts";
 import { fixBoxSetting } from "./box.ts";
@@ -188,11 +189,14 @@ export async function learn(input: LearnInput, deps: FlowDeps & { deferRefine?: 
 	const now = (deps.now ?? (() => new Date()))();
 	const flow: FlowDeps = { ...deps, now: () => now };
 	const words = oneLine(input.words);
-	const proposal = input.proposal ?? (input.source === "drop" && words ? await proposalOf(words, input.keys.channel, flow) : undefined);
-	const forbid = proposal?.forbid ?? [];
+	const raw = input.evidence?.change ?? words;
+	const verbatim = input.source !== "chat" && (isVerbatimBodyRewrite(raw) || isVerbatimBodyRewrite(words));
+	const directive = changeDirective(raw);
+	const proposal = verbatim ? { once: true, scope: input.proposal?.scope } : (input.proposal ?? (input.source === "drop" && words ? await proposalOf(words, input.keys.channel, flow) : undefined));
+	const forbid = verbatim ? [] : (proposal?.forbid ?? []);
 	const scope = scopeIn(proposal?.scope, input.keys);
 	const rec: Rec = { ref: input.ref, at: now.toISOString(), source: input.source, line: words, ...(proposal?.kind ? { asked: proposal.kind } : {}), state: "once", scope, keys: input.keys, forbid: [], replaced: [], notes: [] };
-	const lasting = words !== "" && (input.source === "chat" || REMEMBER_WORDS.test(words) || forbid.length > 0 || proposal?.once !== true);
+	const lasting = !verbatim && words !== "" && (input.source === "chat" || REMEMBER_WORDS.test(directive) || forbid.length > 0 || proposal?.once !== true);
 	if (lasting && scope === "request" && input.keys.request) {
 		rec.state = "remembered";
 		rec.stored = putRequest(words, input.keys.request, rec.ref, now);

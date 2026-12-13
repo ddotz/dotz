@@ -367,3 +367,54 @@ test("a lesson the ledger could not store is not told as remembered, and 앞으�
 	const kept = await flipLearnt("RF1", { keep: true });
 	expect([kept?.state, kept?.text, readLedger().map(r => r.text)]).toEqual(["remembered", expect.stringMatching(/^기억했어요: "앞으로 끝인사는 한 줄로"/), [expect.stringContaining("앞으로 끝인사는 한 줄로")]]);
 });
+
+test("one-off verbatim body replacement or line-break-only rewrite is always filtered as once and never saved to rules.json", async () => {
+	let modelCalls = 0;
+	const learnCall = () => async () => (modelCalls++, "{}");
+	const lineBreakRewrite = "글자는 그대로 두고 줄바꿈만 아래처럼 맞춰(문단 사이 빈 줄):\n선생님 안녕하세요:)\n\n안내 문구 A입니다.\n\n문단 B도 함께 확인해 주세요.\n\n앞으로도 항상 잘 부탁드립니다!";
+	const r1 = await learn(
+		{
+			source: "revise",
+			ref: "VB1",
+			keys: { channel: { app: "mail" } },
+			words: lineBreakRewrite.replace(/\s+/g, " ").trim(),
+			proposal: { once: false, scope: "channel", forbid: [] },
+			evidence: { draft: "이전 초안", change: lineBreakRewrite },
+		},
+		{ now: () => NOW, learnCall },
+	);
+	expect(r1.state).toBe("once");
+	expect(r1.text).toBe("이번만 반영했어요");
+	expect(modelCalls).toBe(0);
+	expect(readLedger()).toEqual([]);
+
+	const fullBodyRewrite = "본문을 아래 글 그대로 통째로 바꿔: 안녕하세요. 안내 문구 A입니다. 문단 B도 함께 확인해 주세요. 항상 감사합니다.";
+	const r2 = await learn(
+		{
+			source: "revise",
+			ref: "VB2",
+			keys: { channel: { app: "mail" } },
+			words: fullBodyRewrite,
+			proposal: { once: false, scope: "channel", forbid: [] },
+			evidence: { draft: "이전 초안", change: fullBodyRewrite },
+		},
+		{ now: () => NOW, learnCall },
+	);
+	expect(r2.state).toBe("once");
+	expect(modelCalls).toBe(0);
+	expect(readLedger()).toEqual([]);
+
+	const shortRule = await learn(
+		{
+			source: "revise",
+			ref: "VB3",
+			keys: { channel: { app: "mail" } },
+			words: "문단마다 빈 줄을 넣어",
+			proposal: { once: false, scope: "channel", forbid: [] },
+			evidence: { draft: "이전 초안", change: "문단마다 빈 줄을 넣어" },
+		},
+		{ now: () => NOW },
+	);
+	expect(shortRule.state).toBe("remembered");
+	expect(readLedger().map(r => r.text)).toEqual([expect.stringContaining("문단마다 빈 줄을 넣어")]);
+});
