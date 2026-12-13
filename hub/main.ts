@@ -758,7 +758,7 @@ const sessionResume = createSessionResume({
 		),
 });
 startLaneResumeSweep({ budget: name => { const l = lanes.get(name); return budgetProblem(name, estimateOf(undefined, ""), false, l?.model, l ? runtimeForLane(l).id : undefined); }, restarting: () => restartGate.waiting(), sessions: sessionResume.tick });
-const restartGateway = (o: { auto?: boolean; by?: RestartBy } = {}): string => restartGate.request(o);
+function restartGateway(o: { auto?: boolean; by?: RestartBy } = {}): string { return restartGate.request(o); }
 // The owner chose '지금 재시작' in settings → 업데이트: running turns are cut (unanswered prompts replay on the next start).
 // The short delay lets the HTTP answer reach the page first.
 function restartGatewayNow(): string {
