@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "2555c12167e3";
+const WEB_BUILD = "d4c324e994b8";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -10584,7 +10584,6 @@ const CMDS = [
   { c: "/lanes", d: TX("chat.cmd.lanes") },
   { c: "/model", d: TX("chat.cmd.model"), args: [{ n: TX("chat.arg.target"), opts: slModelTargets, opt: true }, { n: TX("common.model"), opts: slModels, opt: true }, { n: TX("chat.arg.level"), opts: () => SL_LEVELS.map(v => [v]), opt: true }] },
   { c: "/effort", d: TX("chat.cmd.effort"), args: [{ n: TX("chat.arg.target"), opts: slModelTargets }, { n: TX("chat.arg.level"), opts: () => SL_LEVELS.map(v => [v]) }] },
-  { c: "/fable-ok", d: TX("chat.cmd.fable_ok") },
   { c: "/restart", d: TX("chat.cmd.restart"), args: [{ n: TX("chat.arg.target"), opts: () => [["orchestrator", botName], ["gateway", TX("chat.sl.gateway_all")], ...slLanes()] }] },
   { c: "/stop", d: TX("chat.cmd.stop"), args: [{ n: TX("common.session"), opts: slLanes }] },
   { c: "/resume", d: TX("chat.cmd.resume"), args: [{ n: TX("common.session"), opts: slLanes }, { n: TX("chat.arg.text"), free: true, opt: true }] },
@@ -14926,8 +14925,143 @@ function stBindDropImport(viewId, labelText, onPayloads) {
 
 /* ---------- Settings v2 (Stitch v2 #settings: desktop 2-col category nav + detail card, mobile 3 stacked cards) ---------- */
 const ST2 = { tab: "model" };
+const MM = { data: null, loading: false, saving: false, provKey: "" };
 
 const st2IsMobile = () => matchMedia("(max-width: 1023px)").matches;
+
+function st2ProvKey() {
+  if (typeof P === "undefined" || !P || !Array.isArray(P.providers)) return "";
+  return P.providers.map(p => `${p.id}:${p.auth}`).join(",");
+}
+
+async function st2LoadMedia(force) {
+  const pk = st2ProvKey();
+  if (MM.loading) return;
+  if (!force && MM.data && MM.provKey === pk) return;
+  MM.loading = true;
+  MM.provKey = pk;
+  try {
+    const r = await api("/api/media-models");
+    if (r && r.ok) MM.data = r;
+  } catch { /* keep previous or default fallback */ }
+  finally { MM.loading = false; }
+  if (typeof current === "string" && current === "settings" && typeof renderSettings === "function") renderSettings();
+}
+
+async function st2SaveMedia(patch) {
+  if (MM.saving) return false;
+  MM.saving = true;
+  try {
+    const r = await api("/api/media-models", "PUT", patch);
+    if (r && r.ok) {
+      MM.data = r;
+      if (typeof toast === "function") toast(TX("settings.saved"));
+      if (typeof current === "string" && current === "settings" && typeof renderSettings === "function") renderSettings();
+      return true;
+    }
+    if (typeof toast === "function") toast((r && r.error) || TX("settings.save_failed"));
+    return false;
+  } catch (err) {
+    if (typeof toast === "function") toast((err && err.message) || TX("settings.save_failed"));
+    return false;
+  } finally {
+    MM.saving = false;
+  }
+}
+
+function st2MediaView() {
+  if (MM.data) return MM.data;
+  return {
+    config: { provider: "google-flow", flowImageModel: "nano-banana-3", flowVideoModel: "veo-3.1-fast", gptImageModel: "gpt-image-1" },
+    providers: [{ id: "google-flow", name: "Google Flow 스튜디오", available: true }],
+    flowImageModels: [
+      { id: "nano-banana-3", name: "Nano Banana 3" },
+      { id: "nano-banana-2", name: "Nano Banana 2" },
+      { id: "imagen-4", name: "Imagen 4" },
+    ],
+    flowVideoModels: [
+      { id: "veo-3.1-fast", name: "Veo 3.1 Fast" },
+      { id: "veo-3.1-quality", name: "Veo 3.1 Quality" },
+      { id: "omni-1.2-flash", name: "Omni 1.2 Flash" },
+    ],
+    gptImageModels: [
+      { id: "gpt-image-1", name: "GPT Image 1" },
+      { id: "gpt-image-1-mini", name: "GPT Image 1 Mini" },
+    ],
+    gptConnected: false,
+  };
+}
+
+function st2MediaBlock(cls) {
+  void st2LoadMedia(false);
+  const mv = st2MediaView();
+  const cfg = mv.config;
+  const provOpts = mv.providers.filter(p => p.available || p.id === cfg.provider).map(p => ({ value: p.id, label: p.name }));
+  const curProv = mv.providers.find(p => p.id === cfg.provider);
+
+  const provPicker = selectButton({
+    label: TX("settings.v2.media_model"),
+    text: curProv ? curProv.name : cfg.provider,
+    items: () => provOpts,
+    value: cfg.provider,
+    onPick: v => (v && v !== cfg.provider ? st2SaveMedia({ provider: v }) : undefined),
+  });
+  provPicker.setAttribute("data-media-picker", "provider");
+
+  let subBlk = null;
+  if (cfg.provider === "google-flow") {
+    const imgOpts = (mv.flowImageModels || []).map(m => ({ value: m.id, label: m.name }));
+    const vidOpts = (mv.flowVideoModels || []).map(m => ({ value: m.id, label: m.name }));
+    const curImg = imgOpts.find(m => m.value === cfg.flowImageModel);
+    const curVid = vidOpts.find(m => m.value === cfg.flowVideoModel);
+    const imgPicker = selectButton({
+      label: TX("settings.v2.flow_image_model"),
+      text: curImg ? curImg.label : cfg.flowImageModel,
+      items: () => imgOpts,
+      value: cfg.flowImageModel,
+      onPick: v => (v && v !== cfg.flowImageModel ? st2SaveMedia({ flowImageModel: v }) : undefined),
+    });
+    imgPicker.setAttribute("data-media-picker", "flow-image");
+    const vidPicker = selectButton({
+      label: TX("settings.v2.flow_video_model"),
+      text: curVid ? curVid.label : cfg.flowVideoModel,
+      items: () => vidOpts,
+      value: cfg.flowVideoModel,
+      onPick: v => (v && v !== cfg.flowVideoModel ? st2SaveMedia({ flowVideoModel: v }) : undefined),
+    });
+    vidPicker.setAttribute("data-media-picker", "flow-video");
+    subBlk = el("div", { class: "st2-sub-blk", "data-media-sub": "google-flow" },
+      el("div", { class: "st2-ctl-row" },
+        el("div", { class: "st2-ctl-tx" }, el("div", { class: "st2-sub-t", text: TX("settings.v2.flow_image_model") })),
+        el("div", { class: "st2-ctl-end" }, imgPicker)),
+      el("div", { class: "st2-ctl-row" },
+        el("div", { class: "st2-ctl-tx" }, el("div", { class: "st2-sub-t", text: TX("settings.v2.flow_video_model") })),
+        el("div", { class: "st2-ctl-end" }, vidPicker)));
+  } else if (cfg.provider === "gpt-image") {
+    const gptOpts = (mv.gptImageModels || []).map(m => ({ value: m.id, label: m.name }));
+    const curGpt = gptOpts.find(m => m.value === cfg.gptImageModel);
+    const gptPicker = selectButton({
+      label: TX("settings.v2.gpt_image_model"),
+      text: curGpt ? curGpt.label : cfg.gptImageModel,
+      items: () => gptOpts,
+      value: cfg.gptImageModel,
+      onPick: v => (v && v !== cfg.gptImageModel ? st2SaveMedia({ gptImageModel: v }) : undefined),
+    });
+    gptPicker.setAttribute("data-media-picker", "gpt-image");
+    subBlk = el("div", { class: "st2-sub-blk", "data-media-sub": "gpt-image" },
+      el("div", { class: "st2-ctl-row" },
+        el("div", { class: "st2-ctl-tx" }, el("div", { class: "st2-sub-t", text: TX("settings.v2.gpt_image_model") })),
+        el("div", { class: "st2-ctl-end" }, gptPicker)));
+  }
+
+  return el("div", { class: cls || "st2-blk", "data-media-blk": "1" },
+    el("div", { class: "st2-ctl-row" },
+      el("div", { class: "st2-ctl-tx" },
+        el("div", { class: "st2-ctl-t", text: TX("settings.v2.media_model") }),
+        el("div", { class: "sup", text: TX("settings.v2.media_model_sub") })),
+      el("div", { class: "st2-ctl-end" }, provPicker)),
+    subBlk);
+}
 
 function st2ModelCur() {
   const om = typeof M !== "undefined" && M && M.orchestrator;
@@ -15030,6 +15164,7 @@ function st2ModelPane(goFn) {
         el("div", { class: "st2-ctl-tx" },
           el("div", { class: "st2-ctl-t", text: TX("settings.v2.reasoning") })),
         el("div", { class: "st2-ctl-end" }, effPicker))),
+    st2MediaBlock("st2-blk"),
     st2QuotaBlock(goFn),
     stList(
       stRow("key", TX("common.accounts"), [stAccountSub(), connected != null ? TX("settings.prov.connected_n", { n: connected }) : ""].filter(Boolean).join(" · "), () => goFn("accounts")),
@@ -15165,7 +15300,9 @@ function st2Mobile(goFn) {
     stRow("spark", TX("settings.row.intro"), "", () => introOpen()),
     stRow("harness", TX("common.system"), "", () => goFn("harness")));
 
-  return [el("div", { class: "st2-mob" }, cardModel, cardRules, ...dskSettings(), cardSys)];
+  const cardMedia = el("div", { class: "card st2-mob-blk" }, st2MediaBlock("st2-blk st2-blk-plain"));
+
+  return [el("div", { class: "st2-mob" }, cardModel, cardMedia, cardRules, ...dskSettings(), cardSys)];
 }
 
 function st2OpenTab(k) {
