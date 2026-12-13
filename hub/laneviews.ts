@@ -3,7 +3,7 @@ import { keyedSelector } from "./fallback.ts";
 import { laneLive, laneMode, laneWorkerModel, lanes } from "./lanestate.ts";
 import { ctxView } from "./context.ts";
 import { workersOf, workerHeaderLabel, kstClock, formatHeader } from "./lanevis.ts";
-import { adapters } from "./runtime/index.ts";
+import { adapters, runtimeForLane, runtimeForWorker } from "./runtime/index.ts";
 import { homeChannel } from "./workchannels.ts";
 
 export function liveLanes(): { live: string[]; ended: string[] } {
@@ -11,18 +11,20 @@ export function liveLanes(): { live: string[]; ended: string[] } {
 	return { live: all.filter(laneLive).map(l => l.name), ended: all.filter(l => !laneLive(l)).map(l => l.name) };
 }
 
-function laneRunModel(l: { runtime?: string; model: string; activeModel?: string }): string {
+function laneRunModel(l: { runtime?: string; targetRuntime?: string; model: string; activeModel?: string }): string {
 	const raw = l.activeModel || l.model;
-	return (l.runtime && adapters[l.runtime]?.runsOn?.(raw)) || raw;
+	const rt = l.runtime ?? runtimeForLane(l).id;
+	return (rt && adapters[rt]?.runsOn?.(raw)) || raw;
 }
 
-function laneRunWorkerModel(l: { runtime?: string; model: string; activeModel?: string; workerModel?: string; proc?: unknown; activeWorkerModel?: string }): string {
+function laneRunWorkerModel(l: { runtime?: string; targetRuntime?: string; workerRuntime?: string; model: string; activeModel?: string; workerModel?: string; proc?: unknown; activeWorkerModel?: string }): string {
 	const raw = (l.proc && l.activeWorkerModel) || laneWorkerModel(l);
-	if (l.runtime === "agy" && !/^(agy|google)\//.test(raw)) return laneRunModel(l);
-	return (l.runtime && adapters[l.runtime]?.runsOn?.(raw)) || raw;
+	const rt = l.workerRuntime ?? l.runtime ?? runtimeForWorker(l).id;
+	if (rt === "agy" && !/^(agy|google)\//.test(raw)) return laneRunModel(l);
+	return (rt && adapters[rt]?.runsOn?.(raw)) || raw;
 }
 
-export const laneModels = () => [...lanes.values()].map(l => ({ name: l.name, ...parseSelector(l.model), status: l.status, live: laneLive(l), running: Boolean(l.proc), worker_model: laneRunWorkerModel(l), worker_model_override: l.workerModel, ...(l.proc ? { active_model: l.activeModel, active_worker_model: l.activeWorkerModel } : {}) }));
+export const laneModels = () => [...lanes.values()].map(l => ({ name: l.name, ...parseSelector(l.model), runtime: runtimeForLane(l).id, worker_runtime: runtimeForWorker(l).id, status: l.status, live: laneLive(l), running: Boolean(l.proc), worker_model: laneRunWorkerModel(l), worker_model_override: l.workerModel, ...(l.proc ? { active_model: l.activeModel, active_worker_model: l.activeWorkerModel } : {}) }));
 
 export function laneSummary(): Array<Record<string, unknown>> {
 	return [...lanes.values()].map(l => {
@@ -35,9 +37,11 @@ export function laneSummary(): Array<Record<string, unknown>> {
 			cwd: l.cwd,
 			...(l.worktree ? { repo: l.worktree.repo } : {}),
 			model: runModel,
+			runtime: runtimeForLane(l).id,
 			mode: laneMode(l),
 			key_fallback: keyedSelector(l.activeModel),
 			worker_model: laneRunWorkerModel(l),
+			worker_runtime: runtimeForWorker(l).id,
 			status: l.status,
 			...(l.waiting ? { waiting: l.waiting } : {}),
 			live,

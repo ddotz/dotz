@@ -1,5 +1,5 @@
 import { type Lane, persist, setStatus, dir, laneMode, laneWorkerModel, ownerNotes, hooks, pendingFile } from "./lanestate.ts";
-import { adapters, HARNESS_NAMES, runningModel, runtimeFor } from "./runtime/index.ts";
+import { adapters, HARNESS_NAMES, runningModelFor, runtimeFor, runtimeForLane, runtimeSupportsModel } from "./runtime/index.ts";
 import { headTail } from "./runtime/handover-files.ts";
 import type { RuntimeAdapter } from "./runtime/types.ts";
 import { SUMMARY_MAX_CHARS } from "./compact-instructions.ts";
@@ -33,9 +33,9 @@ export const RECOVERY_WINDOW_MS = 60 * 60_000;
 export const COMPACT_TIMEOUT_MS = 5 * 60_000;
 export const LANE_HANDOVER_MAX_CHARS = 10_000;
 
-export function laneHandoverBlock(laneName: string, previous: string | undefined, sourceRuntime?: string): string {
+export function laneHandoverBlock(laneName: string, previous: string | undefined, sourceRuntime?: string, targetRuntime?: string | RuntimeAdapter): string {
 	if (!previous) return "";
-	const targetRt = runtimeFor("lane");
+	const targetRt = (typeof targetRuntime === "object" ? targetRuntime : targetRuntime ? adapters[targetRuntime] : undefined) ?? runtimeFor("lane");
 	const srcRt: RuntimeAdapter = (sourceRuntime && sourceRuntime !== targetRt.id ? adapters[sourceRuntime] : undefined) ?? targetRt;
 	const readable = existsSync(previous) || !previous.includes("/");
 	const rawSummary = readable
@@ -91,7 +91,7 @@ export function armCompactDeadline(lane: Lane): void {
 		if (lane.proc !== proc || lane.ctx.compaction.state !== "compacting") return;
 		log(`lane ${lane.name} compaction timed out after ${Math.round(COMPACT_TIMEOUT_MS / 60_000)}m; abandoning compaction`);
 		abandonCompact(lane.ctx, "compaction timed out");
-		if ((runtimeFor("lane").caps.contextLimit === "rotate" || lane.runtime === "agy") && !lane.restarting && !lane.revive && laneLive(lane) === 0) {
+		if ((runtimeForLane(lane).caps.contextLimit === "rotate" || lane.runtime === "agy") && !lane.restarting && !lane.revive && laneLive(lane) === 0) {
 			void rotateLaneSession(lane, "compaction timed out").catch(e => log(`lane ${lane.name} rotation after compaction timeout failed: ${(e as Error).message}`));
 		} else if (lane.sessionFile) {
 			recover(lane, COMPACTION_FAILED, false);
@@ -130,7 +130,7 @@ async function rotateNow(lane: Lane, why: string, continueAfter: boolean): Promi
 		report(lane, `[fail] 세션을 새 대화로 교체하지 못했어요: ${err}. 원인(작업 폴더, 하네스, 모델)을 고쳐 다시 띄우세요.`, true);
 		throw new Error(`lane ${lane.name} could not start: ${err}`);
 	}
-	const prior = laneHandoverBlock(lane.name, previous, prevRuntime);
+	const prior = laneHandoverBlock(lane.name, previous, prevRuntime, runtimeForLane(lane));
 	const brief = join(dir(lane.name), "brief.md");
 	const lastReport = join(dir(lane.name), "report.md");
 	// The fresh session has neither the launch prompt nor a compaction hook to carry the lane's identity and rules: the footer goes in with it.
@@ -189,9 +189,9 @@ export class LaneRuntimeMismatch extends Error {
 		super(msg().laneRuntimeRefused(lane, harnessName(from), harnessName(to)));
 	}
 }
-export function runtimeMismatch(lane: Pick<Lane, "name" | "runtime" | "sessionFile">): LaneRuntimeMismatch | undefined {
+export function runtimeMismatch(lane: Pick<Lane, "name" | "runtime" | "targetRuntime" | "sessionFile">): LaneRuntimeMismatch | undefined {
 	const from = sessionRuntime(lane);
-	const to = runtimeFor("lane").id;
+	const to = runtimeForLane(lane).id;
 	return from && from !== to ? new LaneRuntimeMismatch(lane.name, from, to) : undefined;
 }
 
@@ -225,15 +225,15 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 		}
 	}
 	const prevRuntime = sessionRuntime(lane);
-	lane.runtime = runtimeFor("lane").id;
-	const entries = chainAfter(lane.model, fallbackChain("lanes"));
+	const rt = runtimeForLane(lane);
+	const entries = chainAfter(lane.model, fallbackChain("lanes")).filter(e => runtimeSupportsModel(rt.id, e.model));
 	// The hub switches the chain itself on OmO, and on omp when an entry is conditional (fallback.ts hubChain); otherwise the
 	// runtime gets the models as its own plain fallback list.
-	const driven = hubChain(runtimeFor("lane").id, entries);
+	const driven = hubChain(rt.id, entries);
 	lane.chain = driven ? new Chain(lane.model, driven, parseSelector(lane.model).thinking) : undefined;
 	lane.capped = undefined;
 	let spawnModel = lane.model;
-	const env: Record<string, string> = { DOTZ_LANE: lane.name, ...(ownerAsked(lane) ? { DOTZ_OWNER_ASKED_FABLE: "1" } : {}), ...(runtimeFor("lane").caps.ownerHooks && !(laneMode(lane) === "coding" && lanesHarnessGate()) ? { DONE_GATE_DISABLED: "1" } : {}) };
+	const env: Record<string, string> = { DOTZ_LANE: lane.name, ...(ownerAsked(lane) ? { DOTZ_OWNER_ASKED_FABLE: "1" } : {}), ...(rt.caps.ownerHooks && !(laneMode(lane) === "coding" && lanesHarnessGate()) ? { DONE_GATE_DISABLED: "1" } : {}) };
 	if (lane.chain) {
 		const until = lane.chain.exhaustedUntil();
 		if (until !== undefined) {
@@ -250,14 +250,14 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	const keyedWorkers = keyedWorker(env);
 	const workerModel = keyedWorkers ?? laneWorkerModel(lane);
 	lane.workerSlots = laneLimits(lane).workers;
-	const loads = runtimeFor("lane").caps.doneGate;
+	const loads = rt.caps.doneGate;
 	const effectivePacks = loads && laneMode(lane) === "coding" ? resolveLaneSkillPacks(lane, loadProjects(), discord.channels, lanesSkillPacks(), HOME) : undefined;
 	const offered = loads && laneMode(lane) === "coding" ? harnessGate(loads, lane.worktree?.path, effectivePacks) : undefined;
-	const blocked = offered && runtimeFor("lane").harnessBlocked?.();
+	const blocked = offered && rt.harnessBlocked?.();
 	if (blocked) log(`lane ${lane.name} starts without the coding harness, as before it: ${blocked}`);
 	const gate = blocked ? undefined : offered;
 	const desiredFingerprint = gate ? gate.fingerprint : undefined;
-	const rotatesOnHarnessChange = Boolean(loads && (loads !== "extensions" || runtimeFor("lane").caps.resumeKeepsSystem));
+	const rotatesOnHarnessChange = Boolean(loads && (loads !== "extensions" || rt.caps.resumeKeepsSystem));
 	const legacySession = Boolean(lane.harnessSession && !lane.harnessFingerprint);
 	const packsActive = Boolean(gate && gate.dir !== gate.coreDir);
 	const harnessChanged = gate
@@ -268,14 +268,14 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	let handover: string | undefined;
 	if (resume && rotatesOnHarnessChange && harnessChanged) {
 		const previous = lane.sessionFile;
-		const prior = laneHandoverBlock(lane.name, previous, prevRuntime);
+		const prior = laneHandoverBlock(lane.name, previous, prevRuntime, rt);
 		const lead = msg().laneHarnessHandover(Boolean(gate), lane.cwd, join(dir(lane.name), "brief.md"), join(dir(lane.name), "report.md"));
 		handover = withWorktree(lane, `${lead}${prior ? `\n\n${prior}` : ""}`) + footer(lane);
 		resume = false;
 		log(`lane ${lane.name}: the coding harness changed (${lane.harnessFingerprint ?? (lane.harnessSession ? "legacy" : "off")} -> ${desiredFingerprint ?? "off"}), so it continues in a fresh conversation with a handover (previous ${previous ?? "none"})`);
 	}
 	lane.fresh = undefined;
-	let proc: ReturnType<ReturnType<typeof runtimeFor>["start"]>;
+	let proc: ReturnType<RuntimeAdapter["start"]>;
 	try {
 	// posix_spawn with a missing cwd reports ENOENT for the binary (`omo`), which hides the real cause.
 	if (!existsSync(lane.cwd)) throw new Error(`working directory does not exist: ${lane.cwd}`);
@@ -283,7 +283,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	env.DOTZ_LANE_CONTRACT = writeContract(lane);
 	env.DOTZ_ROOT = DOTZ_ROOT;
 	const steer = steerToken(HUB_TOKEN, `lane:${lane.name}`);
-	proc = markSteers(runtimeFor("lane").start({
+	proc = markSteers(rt.start({
 		role: "lane",
 		systemNote: steerContract(steer),
 		cwd: lane.cwd,
@@ -296,12 +296,13 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 		// The omp-side orchestrator-guard blocks Fable / max-effort worker spawns unless the owner asked for them.
 		env,
 		// Rewritten at every spawn so changed lanes.* settings apply the next time the lane starts or resumes.
-		lane: { name: lane.name, dir: dir(lane.name), workerModel, workerFallback: keyedWorkers ? [] : chainAfter(laneWorkerModel(lane), fallbackChain("workers")).filter(e => !e.key_file).map(e => e.model), compactAt: compactAtFor(spawnModel, lanesCompactAt()), keepRecent: lanesKeepRecent(), workerSlots: lane.workerSlots },
+		lane: { name: lane.name, dir: dir(lane.name), workerModel, workerFallback: keyedWorkers ? [] : chainAfter(laneWorkerModel(lane), fallbackChain("workers")).filter(e => !e.key_file && runtimeSupportsModel(rt.id, e.model)).map(e => e.model), compactAt: compactAtFor(spawnModel, lanesCompactAt()), keepRecent: lanesKeepRecent(), workerSlots: lane.workerSlots },
 	}), steer);
 	} catch (e) {
 		startFailed(lane, (e as Error).message, resume);
 		return false;
 	}
+	lane.runtime = rt.id;
 	// A fresh session, or one resumed right after a switch to coding mode, in a worktree without a gate file waits for the harness's bootstrap there before its first prompt (hub/done-gate.ts).
 	lane.bootstrapping = undefined;
 	lane.onBootstrapFlush = undefined;
@@ -355,7 +356,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	lane.revive = undefined;
 	lane.lastFrameAt = Date.now();
 	setStatus(lane, "starting");
-	statusActivity(`lane:${lane.name}`, `lane process ${resume ? "resumed" : "started"} (${runningModel("lane", spawnModel)})`);
+	statusActivity(`lane:${lane.name}`, `lane process ${resume ? "resumed" : "started"} (${runningModelFor(rt.id, spawnModel)})`);
 	void readEvents(lane, proc);
 	void proc.exited.then(code => {
 		if (lane.proc !== proc) return;
@@ -423,7 +424,7 @@ export function resumeLane(lane: Lane, text: string): void {
 		return;
 	}
 	prompt(lane, withHeld(lane, text));
-	log(`lane ${lane.name} resumed ${lane.sessionFile} (${runningModel("lane", lane.activeModel || lane.model)})`);
+	log(`lane ${lane.name} resumed ${lane.sessionFile} (${runningModelFor(runtimeForLane(lane).id, lane.activeModel || lane.model)})`);
 }
 
 // The reason laneevents.ts recovers a failed compaction with: its revive text names the compaction, not a process that stopped responding.

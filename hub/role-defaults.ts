@@ -150,7 +150,7 @@ export function effectiveRoleModel(configured: string | undefined, role: Default
 	return roleDefault(role, { runtime, models, preferredProvider: preferredSubscriptionProvider(runtime, runtimeRole, models) });
 }
 
-export type ModelChoice = ModelInfo & { family?: string; version?: string; older: boolean };
+export type ModelChoice = ModelInfo & { family?: string; version?: string; older: boolean; promoted?: boolean };
 const DATED = /-(\d{8})$/;
 const cap = (w: string): string => w.charAt(0).toUpperCase() + w.slice(1);
 const ver = (major: string, minor?: string): string => (minor && minor !== "0" ? `${major}.${minor}` : major);
@@ -165,8 +165,9 @@ function modelIdentity(selector: string): { family: string; version: string; kee
 	return undefined;
 }
 const FAMILY_ORDER = ["Fable", "Opus", "Sonnet", "Haiku", "Carbon", "Neon", "Hydrogen", "Pro", "Flash", "Flash-Lite"];
-export function modelChoices(list: ModelInfo[], keep?: string): ModelChoice[] {
-	const rank = (m: ModelInfo): number => (m.selector === keep ? Infinity : DATED.test(m.selector) ? Number(m.selector.match(DATED)![1]) : 1e9);
+export function modelChoices(list: ModelInfo[], keep?: string | Iterable<string>): ModelChoice[] {
+	const kept = new Set<string>(typeof keep === "string" ? (keep ? [keep] : []) : keep ? [...keep].filter(Boolean) : []);
+	const rank = (m: ModelInfo): number => (kept.has(m.selector) ? Infinity : DATED.test(m.selector) ? Number(m.selector.match(DATED)![1]) : 1e9);
 	const best = new Map<string, ModelChoice>();
 	for (const m of list) {
 		const idn = modelIdentity(m.selector);
@@ -192,7 +193,13 @@ export function modelChoices(list: ModelInfo[], keep?: string): ModelChoice[] {
 		if (!c.family) continue;
 		const n = seen.get(c.family) ?? 0;
 		seen.set(c.family, n + 1);
-		c.older = n >= 2;
+		const isOld = n >= 2;
+		if (isOld && kept.has(c.selector)) {
+			c.older = false;
+			c.promoted = true;
+		} else {
+			c.older = isOld;
+		}
 	}
 	return out;
 }

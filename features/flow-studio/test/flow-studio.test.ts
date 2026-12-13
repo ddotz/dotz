@@ -3,6 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	finalizeGeneratedAssets,
+	isAsideConnectionError,
+	runAsideRepl,
+	type FinalizedGeneratedAsset,
+	type ReplGeneratedAsset,
+	type RunAsideReplDeps,
+} from "../lib/cli-support.ts";
+import {
 	assessBrief,
 	compileImagePrompt,
 	compileObjectEditPrompt,
@@ -1599,5 +1607,345 @@ describe("download menu export policy", () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("Aside connection recovery, Enter fallback, multi-count batch, and standalone postprocess", () => {
+	const cliPath = join(import.meta.dir, "..", "bin", "flow.ts");
+
+	test("isAsideConnectionError detects Aside connection refusal patterns and ignores unrelated text", () => {
+		expect(isAsideConnectionError("Error: Could not connect to Aside at http://127.0.0.1:21420")).toBe(true);
+		expect(isAsideConnectionError("connect ECONNREFUSED 127.0.0.1:21420")).toBe(true);
+		expect(isAsideConnectionError("dial tcp 127.0.0.1:21420: connection refused")).toBe(true);
+		expect(isAsideConnectionError("aside: command not found")).toBe(false);
+		expect(isAsideConnectionError("FLOW_RESULT_JSON:{\"ok\":true}")).toBe(false);
+	});
+
+	test("runAsideRepl auto-launches Aside and retries once on 127.0.0.1:21420 refusal on macOS, but never retries aside_missing", () => {
+		let spawnCalls = 0;
+		let launchCalls = 0;
+		let portChecks = 0;
+		const sleeps: number[] = [];
+		const deps: RunAsideReplDeps = {
+			platform: "darwin",
+			spawnRepl: () => {
+				spawnCalls++;
+				if (spawnCalls === 1) {
+					return {
+						exitCode: 1,
+						stdout: "",
+						stderr: "Could not connect to Aside at http://127.0.0.1:21420",
+					};
+				}
+				return {
+					exitCode: 0,
+					stdout: 'FLOW_RESULT_JSON:{"ok":true,"projectId":"p-rec","assetId":"a-rec"}',
+					stderr: "",
+				};
+			},
+			launchAside: () => {
+				launchCalls++;
+			},
+			checkAsidePort: () => {
+				portChecks++;
+				return portChecks >= 2;
+			},
+			sleepMs: (ms) => {
+				sleeps.push(ms);
+			},
+			maxWaitAttempts: 5,
+			pollIntervalMs: 100,
+		};
+
+		const recovered = runAsideRepl("test-recover", "console.log(1);", 30_000, undefined, deps);
+		expect(recovered.exitCode).toBe(0);
+		expect(recovered.result.ok).toBe(true);
+		expect(recovered.result.projectId).toBe("p-rec");
+		expect(spawnCalls).toBe(2);
+		expect(launchCalls).toBe(1);
+		expect(portChecks).toBe(2);
+		expect(sleeps).toEqual([100]);
+
+		let failSpawnCalls = 0;
+		let failLaunchCalls = 0;
+		const stillDown = runAsideRepl("test-still-down", "console.log(1);", 30_000, undefined, {
+			platform: "darwin",
+			spawnRepl: () => {
+				failSpawnCalls++;
+				return { exitCode: 1, stdout: "", stderr: "ECONNREFUSED 127.0.0.1:21420" };
+			},
+			launchAside: () => {
+				failLaunchCalls++;
+			},
+			checkAsidePort: () => false,
+			sleepMs: () => {},
+			maxWaitAttempts: 2,
+			pollIntervalMs: 50,
+		});
+		expect(stillDown.exitCode).toBe(1);
+		expect(stillDown.result.ok).toBe(false);
+		expect(stillDown.result.reason).toBe("repl_error");
+		expect(failSpawnCalls).toBe(2);
+		expect(failLaunchCalls).toBe(1);
+
+		let missingSpawns = 0;
+		let missingLaunches = 0;
+		const missing = runAsideRepl("test-missing", "console.log(1);", 30_000, undefined, {
+			platform: "darwin",
+			spawnRepl: () => {
+				missingSpawns++;
+				return { exitCode: 127, stdout: "", stderr: "aside: command not found (127.0.0.1:21420)" };
+			},
+			launchAside: () => {
+				missingLaunches++;
+			},
+			checkAsidePort: () => true,
+			sleepMs: () => {},
+		});
+		expect(missing.exitCode).toBe(2);
+		expect(missing.result.reason).toBe("aside_missing");
+		expect(missingSpawns).toBe(1);
+		expect(missingLaunches).toBe(0);
+	});
+
+	test("buildGenerateScript includes Enter/Meta+Enter fallback and multi-count batch download as valid async JS", () => {
+		const multiScript = buildGenerateScript({
+			kind: "image",
+			prompt: "Studio product photography of ceramic mug",
+			aspect: "16:9",
+			resolution: "2K",
+			count: 2,
+			outputPath: "/tmp/batch/out.png",
+		});
+		expect(() => new Function(`return (async () => {\n${multiScript}\n});`)).not.toThrow();
+		expect(multiScript).toContain('keyboard.press("Enter")');
+		expect(multiScript).toContain('keyboard.press("Meta+Enter")');
+		expect(multiScript).toContain("genBtn.click({ force: true })");
+		expect(multiScript).toContain("indexedOutputPath");
+		expect(multiScript).toContain("foundByAsset");
+		expect(multiScript).toContain("assets: items");
+		expect(multiScript).toContain('"count":2');
+
+		const singleScript = buildGenerateScript({
+			kind: "image",
+			prompt: "Minimalist vase",
+			aspect: "1:1",
+			count: 1,
+			outputPath: "/tmp/single/out.png",
+		});
+		expect(() => new Function(`return (async () => {\n${singleScript}\n});`)).not.toThrow();
+		expect(singleScript).toContain('"count":1');
+	});
+
+	test("finalizeGeneratedAssets moves, records v1/v2, and auto-postprocesses every item in multi-count result.assets", () => {
+		const dataDir = makeTempDir();
+		const autoP = createLocalPlugin(dataDir, {
+			id: "batch-clean",
+			name: "Batch Clean",
+			summary: "Appends clean tag",
+			kinds: ["image"],
+			trigger: "auto",
+		});
+		writeFileSync(
+			join(autoP.installDir, autoP.entry),
+			`import { readFileSync, writeFileSync } from "node:fs";
+const p = JSON.parse(await new Response(Bun.stdin).text());
+writeFileSync(p.outputPath, readFileSync(p.sourcePath, "utf8") + ":cleaned", "utf8");
+console.log(JSON.stringify({ ok: true, outputPath: p.outputPath, meta: { plugin: "batch-clean" } }));
+`,
+		);
+
+		const inboxDir = join(flowRoot(dataDir), "inbox");
+		mkdirSync(inboxDir, { recursive: true });
+		const dl1 = join(inboxDir, "raw-1.png");
+		const dl2 = join(inboxDir, "raw-2.png");
+		writeFileSync(dl1, "IMG_ONE", "utf8");
+		writeFileSync(dl2, "IMG_TWO", "utf8");
+
+		const assets: ReplGeneratedAsset[] = [
+			{
+				assetId: "asset-1",
+				editUrl: "https://flow.google.com/project/proj-batch/edit/asset-1",
+				outputPath: dl1,
+				downloadedPath: dl1,
+				objects: [{ name: "Cup", bbox: [100, 100, 300, 300] }],
+			},
+			{
+				assetId: "asset-2",
+				editUrl: "https://flow.google.com/project/proj-batch/edit/asset-2",
+				outputPath: dl2,
+				downloadedPath: dl2,
+				objects: [{ name: "Plate", bbox: [400, 400, 700, 700] }],
+			},
+		];
+
+		const outcomes: FinalizedGeneratedAsset[] = finalizeGeneratedAssets({
+			dataDir,
+			result: {
+				ok: true,
+				projectId: "proj-batch",
+				projectUrl: "https://flow.google.com/project/proj-batch",
+				assetId: "asset-1",
+				editUrl: assets[0]!.editUrl,
+				outputPath: dl1,
+				downloadedPath: dl1,
+				objects: assets[0]!.objects,
+				assets,
+			},
+			kind: "image",
+			stagingPath: dl1,
+			title: "Batch test",
+			prompt: "prompt",
+			koSummary: "배치 테스트",
+			aspect: "16:9",
+			resolution: "2K",
+		});
+
+		expect(outcomes).toHaveLength(2);
+		expect(outcomes[0]!.asset.version).toBe(1);
+		expect(outcomes[1]!.asset.version).toBe(2);
+		expect(readFileSync(outcomes[0]!.asset.localPath, "utf8")).toBe("IMG_ONE");
+		expect(readFileSync(outcomes[1]!.asset.localPath, "utf8")).toBe("IMG_TWO");
+		expect(readFileSync(outcomes[0]!.deliveredPath, "utf8")).toBe("IMG_ONE:cleaned");
+		expect(readFileSync(outcomes[1]!.deliveredPath, "utf8")).toBe("IMG_TWO:cleaned");
+		const stored = getProject(dataDir, "proj-batch");
+		expect(stored?.assets).toHaveLength(2);
+		expect(stored?.assets[0]?.delivered?.[0]?.pluginId).toBe("batch-clean");
+		expect(stored?.assets[1]?.delivered?.[0]?.pluginId).toBe("batch-clean");
+	});
+
+	test("flow.ts postprocess --file runs explicit plugin and auto chain without mutating source file", () => {
+		const dataDir = makeTempDir();
+		const workDir = makeTempDir();
+		const srcFile = join(workDir, "thumb-composite.png");
+		writeFileSync(srcFile, "COMPOSITE_ORIGINAL", "utf8");
+
+		const p1 = createLocalPlugin(dataDir, {
+			id: "auto-step-a",
+			name: "Auto Step A",
+			summary: "First auto step",
+			kinds: ["image"],
+			trigger: "auto",
+		});
+		writeFileSync(
+			join(p1.installDir, p1.entry),
+			`import { readFileSync, writeFileSync } from "node:fs";
+const p = JSON.parse(await new Response(Bun.stdin).text());
+writeFileSync(p.outputPath, readFileSync(p.sourcePath, "utf8") + ":A", "utf8");
+console.log(JSON.stringify({ ok: true, outputPath: p.outputPath, meta: { step: "A" } }));
+`,
+		);
+
+		const p2 = createLocalPlugin(dataDir, {
+			id: "auto-step-b",
+			name: "Auto Step B",
+			summary: "Second auto step",
+			kinds: ["image"],
+			trigger: "auto",
+		});
+		writeFileSync(
+			join(p2.installDir, p2.entry),
+			`import { readFileSync, writeFileSync } from "node:fs";
+const p = JSON.parse(await new Response(Bun.stdin).text());
+writeFileSync(p.outputPath, readFileSync(p.sourcePath, "utf8") + ":B", "utf8");
+console.log(JSON.stringify({ ok: true, outputPath: p.outputPath, meta: { step: "B" } }));
+`,
+		);
+
+		const manualP = createLocalPlugin(dataDir, {
+			id: "manual-only",
+			name: "Manual Only",
+			summary: "Manual standalone plugin",
+			kinds: ["image"],
+			trigger: "manual",
+		});
+		writeFileSync(
+			join(manualP.installDir, manualP.entry),
+			`import { readFileSync, writeFileSync } from "node:fs";
+const p = JSON.parse(await new Response(Bun.stdin).text());
+writeFileSync(p.outputPath, readFileSync(p.sourcePath, "utf8") + ":M", "utf8");
+console.log(JSON.stringify({ ok: true, outputPath: p.outputPath, meta: { step: "M" } }));
+`,
+		);
+
+		const autoProc = Bun.spawnSync(
+			["bun", cliPath, "postprocess", "--file", srcFile, "--data-dir", dataDir, "--json"],
+			{ stdout: "pipe", stderr: "pipe", timeout: 15_000, env: { ...process.env, DOTZ_DIR: dataDir } },
+		);
+		expect(autoProc.exitCode).toBe(0);
+		const autoOut = JSON.parse(Buffer.from(autoProc.stdout).toString("utf8")) as {
+			ok: boolean;
+			sourcePath: string;
+			deliveredPath: string;
+			applied: boolean;
+			runs: PostprocessPluginResult[];
+		};
+		expect(autoOut.ok).toBe(true);
+		expect(autoOut.applied).toBe(true);
+		expect(autoOut.sourcePath).toBe(srcFile);
+		expect(autoOut.deliveredPath.startsWith(join(dataDir, "flow", "postprocessed"))).toBe(true);
+		expect(autoOut.runs).toHaveLength(2);
+		expect(readFileSync(autoOut.deliveredPath, "utf8")).toBe("COMPOSITE_ORIGINAL:A:B");
+		expect(readFileSync(srcFile, "utf8")).toBe("COMPOSITE_ORIGINAL");
+
+		const customOutPath = join(workDir, "explicit-out.png");
+		const explicitProc = Bun.spawnSync(
+			[
+				"bun",
+				cliPath,
+				"postprocess",
+				"--file",
+				srcFile,
+				"--plugin",
+				"manual-only",
+				"--output",
+				customOutPath,
+				"--data-dir",
+				dataDir,
+				"--json",
+			],
+			{ stdout: "pipe", stderr: "pipe", timeout: 15_000, env: { ...process.env, DOTZ_DIR: dataDir } },
+		);
+		expect(explicitProc.exitCode).toBe(0);
+		const explicitOut = JSON.parse(Buffer.from(explicitProc.stdout).toString("utf8")) as {
+			ok: boolean;
+			sourcePath: string;
+			deliveredPath: string;
+			applied: boolean;
+			runs: PostprocessPluginResult[];
+		};
+		expect(explicitOut.ok).toBe(true);
+		expect(explicitOut.applied).toBe(true);
+		expect(explicitOut.deliveredPath).toBe(customOutPath);
+		expect(explicitOut.runs).toHaveLength(1);
+		expect(readFileSync(customOutPath, "utf8")).toBe("COMPOSITE_ORIGINAL:M");
+		expect(readFileSync(srcFile, "utf8")).toBe("COMPOSITE_ORIGINAL");
+
+		const textProc = Bun.spawnSync(
+			["bun", cliPath, "postprocess", "--file", srcFile, "--plugin", "manual-only", "--data-dir", dataDir],
+			{ stdout: "pipe", stderr: "pipe", timeout: 15_000, env: { ...process.env, DOTZ_DIR: dataDir } },
+		);
+		expect(textProc.exitCode).toBe(0);
+		expect(Buffer.from(textProc.stdout).toString("utf8").trim()).toMatch(/^\[file\] .+\/flow\/postprocessed\/manual-only-/);
+
+		const overwriteRefused = Bun.spawnSync(
+			[
+				"bun",
+				cliPath,
+				"postprocess",
+				"--file",
+				srcFile,
+				"--plugin",
+				"manual-only",
+				"--output",
+				srcFile,
+				"--data-dir",
+				dataDir,
+				"--json",
+			],
+			{ stdout: "pipe", stderr: "pipe", timeout: 15_000, env: { ...process.env, DOTZ_DIR: dataDir } },
+		);
+		expect(overwriteRefused.exitCode).toBe(1);
+		expect(readFileSync(srcFile, "utf8")).toBe("COMPOSITE_ORIGINAL");
 	});
 });

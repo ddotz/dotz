@@ -64,10 +64,15 @@ type CompactSync = { hashes: PromptHashes; system: PromptHashes; contract: strin
 
 const promptHash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
+export const multiRuntimeNote = (light = false): string =>
+	light
+		? ""
+		: "\n\nMulti-runtime execution: Use native subagents for same-runtime work; use `dotz_worker` only for a different model or runtime (async by default: returns id immediately and delivers results when done; `mode=\"readonly\"` for reviews/questions; `action=\"abort\"` cancels; `wait=true` only for short <=120s checks), and `dotz_lane` (with `model` and optional `runtime`) for multi-step sessions. Omit `runtime` when only a model is named so its bound runtime resolves automatically.";
+
 const promptTarget = (o: { runtime: Pick<RuntimeAdapter, "caps" | "systemAppend">; contract: string; imageNote: string; light?: boolean; env?: Record<string, string> }) => {
 	const keepsSystem = Boolean(o.runtime.caps.resumeKeepsSystem);
 	const appendOpts = o.light || o.env ? { env: { ...(o.light ? { DOTZ_LIGHT: "1" } : {}), ...o.env } } : undefined;
-	const runtimeText = keepsSystem ? [o.imageNote.trim(), o.runtime.systemAppend?.("orchestrator", appendOpts)?.trim()].filter(Boolean).join("\n\n") : "";
+	const runtimeText = keepsSystem ? [o.imageNote.trim(), multiRuntimeNote(Boolean(o.light)).trim(), o.runtime.systemAppend?.("orchestrator", appendOpts)?.trim()].filter(Boolean).join("\n\n") : "";
 	const hashes: PromptHashes = { ...(o.contract ? { contract: promptHash(o.contract) } : {}), ...(runtimeText ? { runtime: promptHash(runtimeText) } : {}) };
 	return { keepsSystem, runtimeText, hashes };
 };

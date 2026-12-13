@@ -188,9 +188,29 @@ function st2QuotaBlock(goFn) {
       el("button", { type: "button", class: "btn text sm st2-qgo", text: TX("settings.v2.quota_detail"), onclick: () => goFn("usage") })));
 }
 
+function st2AnnotateItems(list, curRt) {
+  if (!curRt || typeof mrResolveRuntime !== "function" || typeof mrRuntimeLabel !== "function") return list;
+  const tagOne = it => {
+    if (!it) return it;
+    if (Array.isArray(it.fold)) return { ...it, fold: it.fold.map(tagOne) };
+    if (!it.value) return it;
+    const targetRt = mrResolveRuntime(it.value, curRt);
+    if (!targetRt || targetRt === curRt) return it;
+    const rtLbl = mrRuntimeLabel(targetRt);
+    return rtLbl ? { ...it, label: `${it.label} · ${rtLbl}` } : it;
+  };
+  return list.map(tagOne);
+}
+
 function st2ModelPane(goFn) {
   const cur = st2ModelCur();
-  const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : ""].filter(Boolean).join(" · ") : "";
+  const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
+  const curRt = multi && typeof M !== "undefined" && M && M.orchestrator && M.orchestrator.runtime ? M.orchestrator.runtime : "";
+  const curRtLabel = curRt && typeof mrRuntimeLabel === "function" ? mrRuntimeLabel(curRt) : "";
+  const curRtObj = curRt && typeof mrRuntimeById === "function" ? mrRuntimeById(curRt) : null;
+  const curRtSt = curRtObj && typeof mrRtStatus === "function" ? mrRtStatus(curRtObj) : null;
+  const curRtTone = curRtSt && typeof mrTagTone === "function" ? mrTagTone(curRtSt.tone) : "";
+  const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : "", curRtLabel].filter(Boolean).join(" · ") : "";
   const ver = typeof UPD !== "undefined" && UPD.info && UPD.info.running ? stUpdShort(UPD.info.running) : "";
   const connected = typeof P !== "undefined" && P ? provConnected() : null;
   const hasM = typeof M !== "undefined" && !!M;
@@ -204,10 +224,17 @@ function st2ModelPane(goFn) {
         if (typeof loadModels === "function") loadModels(true);
         return [];
       }
-      return modelItems("orchestrator", cur.model);
+      const items = modelItems("orchestrator", cur.model);
+      return curRt ? st2AnnotateItems(items, curRt) : items;
     },
     value: cur.model,
-    onPick: v => (v && v !== cur.model ? putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)) : undefined),
+    onPick: v => {
+      if (!v || v === cur.model) return;
+      const targetRt = curRt && typeof mrResolveRuntime === "function" ? mrResolveRuntime(v, curRt) : "";
+      const change = targetRt && targetRt !== curRt ? { model: v, runtime: targetRt } : { model: v };
+      const lbl = targetRt && targetRt !== curRt && typeof mrRuntimeLabel === "function" ? `${modelName(v)} · ${mrRuntimeLabel(targetRt)}` : modelName(v);
+      return putModel("orchestrator", change, TX("settings.fb.confirm_restart"), lbl);
+    },
   });
 
   const effPicker = selectButton({
@@ -232,7 +259,9 @@ function st2ModelPane(goFn) {
     el("div", { class: "st2-blk" },
       el("div", { class: "st2-ctl-row" },
         el("div", { class: "st2-ctl-tx" },
-          el("div", { class: "st2-ctl-t", text: TX("settings.v2.default_model") }),
+          el("div", { class: "st2-ctl-t" },
+            el("span", { text: TX("settings.v2.default_model") }),
+            curRtLabel ? el("span", { class: `tag st2-rt-tag${curRtTone ? ` ${curRtTone}` : ""}`, "data-st2-rt": curRt, title: curRtSt ? `${curRtLabel} · ${curRtSt.label}` : curRtLabel, text: curRtLabel }) : null),
           el("div", { class: "sup", text: TX("settings.v2.default_model_sub") })),
         el("div", { class: "st2-ctl-end" }, modelPicker)),
       el("div", { class: "st2-ctl-row" },
@@ -335,7 +364,10 @@ function st2Desktop(goFn) {
 
 function st2Mobile(goFn) {
   const cur = st2ModelCur();
-  const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : ""].filter(Boolean).join(" · ") : "";
+  const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
+  const curRt = multi && typeof M !== "undefined" && M && M.orchestrator && M.orchestrator.runtime ? M.orchestrator.runtime : "";
+  const curRtLabel = curRt && typeof mrRuntimeLabel === "function" ? mrRuntimeLabel(curRt) : "";
+  const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : "", curRtLabel].filter(Boolean).join(" · ") : "";
   const connected = typeof P !== "undefined" && P ? provConnected() : null;
   const q = st2QuotaData();
   const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;

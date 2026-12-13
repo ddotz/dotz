@@ -16,7 +16,7 @@ import { checkSoon as checkAccountSoon } from "./account-rules.ts";
 import { clearAsk, withHeld, report } from "./lanereport.ts";
 import { baseLanguage } from "./language.ts";
 import { hubChain, Chain, Reverter } from "./fallback.ts";
-import { runtimeFor } from "./runtime/index.ts";
+import { runtimeForLane, runtimeSupportsModel } from "./runtime/index.ts";
 import { statusActivity, runningSubagents, quietSubagents } from "./activity.ts";
 import { laneLive, restartWhenFree, runningNames } from "./lanehold.ts";
 import { quietOmoWork, runningOmoWorkers, STALL_IDLE_MS } from "./bgwork.ts";
@@ -83,7 +83,7 @@ export function startLaneQueue(): void {
 	trackTimer("machine sampler", startMachineSampler());
 }
 
-export function launch(name: string, cwd: string, brief: string, model?: string, worker?: string, fableOk?: boolean, title?: string, from?: string, peer?: Lane["peer"], mode?: LaneMode): Lane {
+export function launch(name: string, cwd: string, brief: string, model?: string, worker?: string, fableOk?: boolean, title?: string, from?: string, peer?: Lane["peer"], mode?: LaneMode, targetRuntime?: string, workerRuntime?: string): Lane {
 	if (!NAME_RE.test(name)) throw new Error("lane name must match [a-z0-9][a-z0-9-]{0,31}");
 	if (!cwd.startsWith("/") || !existsSync(cwd)) throw new Error(`cwd must be an existing absolute path: ${cwd}`);
 	const prior = lanes.get(name);
@@ -95,7 +95,7 @@ export function launch(name: string, cwd: string, brief: string, model?: string,
 	mkdirSync(dir(name), { recursive: true });
 	const place = laneWorktree(name, cwd);
 	if (!existsSync(place.cwd)) throw new Error(`lane ${name}: working directory does not exist: ${place.cwd}`);
-	const lane: Lane = { name, ...(title ? { title } : {}), cwd: place.cwd, worktree: place.worktree, mode: laneMode({ mode, worktree: place.worktree }), model: selector, workerModel: worker || undefined, fableOk: fableOk || undefined, status: "starting", startedAt: now(), lastText: "", reports: 0, ctx: newCtx(), orchAsked: true, ...(from ? { from } : {}), ...(peer ? { peer } : {}), ...(why ? { waiting: why } : {}) };
+	const lane: Lane = { name, ...(title ? { title } : {}), cwd: place.cwd, worktree: place.worktree, mode: laneMode({ mode, worktree: place.worktree }), model: selector, workerModel: worker || undefined, ...(targetRuntime ? { targetRuntime } : {}), ...(workerRuntime ? { workerRuntime } : {}), fableOk: fableOk || undefined, status: "starting", startedAt: now(), lastText: "", reports: 0, ctx: newCtx(), orchAsked: true, ...(from ? { from } : {}), ...(peer ? { peer } : {}), ...(why ? { waiting: why } : {}) };
 	lanes.set(name, lane);
 	try {
 		persist(lane);
@@ -129,8 +129,8 @@ export function sendToLane(name: string, text: string, ref?: string, gateway = f
 	if (!lane) throw new Error(`lane ${name} does not exist`);
 	if (!lane.proc && lane.sessionFile) {
 		const wrong = runtimeMismatch(lane);
-		if (wrong && HANDOVER_RE.test(ownerWords(text))) {
-			handoverLane(name);
+		if (wrong && (HANDOVER_RE.test(ownerWords(text)) || (lane.targetRuntime && lane.targetRuntime === wrong.to))) {
+			handoverLane(name, HANDOVER_RE.test(ownerWords(text)) ? undefined : text);
 			return "resumed";
 		}
 		if (wrong) {
@@ -173,7 +173,7 @@ export function sendToLane(name: string, text: string, ref?: string, gateway = f
 	const how: LaneDelivery = !lane.proc || closing ? "resumed" : lane.status === "working" || lane.startingOn === lane.proc ? "steered" : lane.status === "rate-limited" ? "held" : "received";
 	// The owner's "ultrathink": the prompt carries a line whatever its delivery, so a held one or the one that resumes a stopped lane keeps it
 	// (hub/deepmark.ts). A steered message starts no new turn, so there the line reads as a hint.
-	if (deep && !gateway) text = markDeep(text, { name: `lane ${lane.name}`, runtime: runtimeFor("lane").id, model: parseSelector(lane.model).model, onFallback: Boolean(lane.chained) || (lane.chain?.active ?? 0) > 0 }, log);
+	if (deep && !gateway) text = markDeep(text, { name: `lane ${lane.name}`, runtime: runtimeForLane(lane).id, model: parseSelector(lane.model).model, onFallback: Boolean(lane.chained) || (lane.chain?.active ?? 0) > 0 }, log);
 	if (closing) whenClosed(lane, closing, () => deliverLate(lane, closing, text, ref, gateway));
 	else deliver(lane, text, ref, gateway);
 	return how;
@@ -338,7 +338,15 @@ export async function restartLane(name: string, note = msg().laneOwnerRestarted,
 async function restartNow(lane: Lane, note: string): Promise<void> {
 	if (!lane.proc) return resumeByName(lane.name);
 	if (!lane.sessionFile || !existsSync(lane.sessionFile)) throw new Error(`lane ${lane.name} has no session yet; try again in a few seconds`);
-	// The process runs on the runtime it started on; a runtime switched in config since then cannot take its session over.
+	if (lane.targetRuntime && lane.runtime && lane.targetRuntime !== lane.runtime) {
+		const old = lane.proc;
+		lane.quiet = true;
+		stopProcess(lane);
+		await old.exited;
+		if (endedMeanwhile(lane, old)) return;
+		handoverLane(lane.name);
+		return;
+	}
 	const wrong = runtimeMismatch(lane);
 	if (wrong) throw wrong;
 	// A worker or shell under an idle lane dies with the process (the memory guard asks for this too), so it is brought back with word of them.
@@ -358,11 +366,29 @@ async function restartNow(lane: Lane, note: string): Promise<void> {
 // Persists a new model selector on the lane record. A running idle lane switches in place on its session (set_model /
 // set_thinking_level, no restart); a working one, or one on a fallback entry or a runtime-owned fallback list, restarts
 // and resumes its session.
-export async function setLaneModel(name: string, selector: string): Promise<"live" | "restarted" | "next-start"> {
+export async function setLaneModel(name: string, selector: string, targetRuntime?: string): Promise<"live" | "restarted" | "next-start"> {
 	const lane = known(name);
 	lane.model = selector;
+	if (targetRuntime !== undefined) lane.targetRuntime = targetRuntime || undefined;
 	persist(lane);
 	if (!lane.proc) return "next-start";
+	const desiredRuntime = runtimeForLane(lane).id;
+	if (lane.runtime && lane.runtime !== desiredRuntime) {
+		if ((lane.runtime === "omp" || lane.runtime === "agy") && laneLive(lane) > 0) {
+			lane.accountStale = true;
+			return "next-start";
+		}
+		await exclusive(lane, async () => {
+			const old = lane.proc;
+			if (!old) return;
+			lane.quiet = true;
+			stopProcess(lane);
+			await old.exited;
+			if (endedMeanwhile(lane, old)) return;
+			handoverLane(name);
+		});
+		return "restarted";
+	}
 	if (switchLaneInPlace(lane)) return "live";
 	if ((lane.runtime === "omp" || lane.runtime === "agy") && laneLive(lane) > 0) {
 		lane.accountStale = true;
@@ -374,7 +400,7 @@ export async function setLaneModel(name: string, selector: string): Promise<"liv
 
 export async function setLaneMode(name: string, mode: LaneMode): Promise<"unchanged" | "next-start" | "restarting"> {
 	const lane = known(name);
-	const runtime = runtimeFor("lane");
+	const runtime = runtimeForLane(lane);
 	if (!runtime.caps.doneGate) throw new Error(`lane ${name} runs on ${harnessName(runtime.id)}, which cannot load the coding harness: a mode only decides whether it loads, and only omp, Claude Code and agy can load it`);
 	const was = lane.mode;
 	if (laneMode(lane) === mode) return "unchanged";
@@ -421,7 +447,9 @@ export function setLaneWorkerModel(name: string, selector: string | undefined, b
 }
 function switchLaneInPlace(lane: Lane): boolean {
 	if (!lane.proc?.setModel || lane.chained || lane.status !== "idle" || (lane.chain && lane.chain.active !== 0)) return false;
-	const driven = hubChain(runtimeFor("lane").id, chainAfter(lane.model, fallbackChain("lanes")));
+	if (lane.runtime && lane.runtime !== runtimeForLane(lane).id) return false;
+	const rtId = runtimeForLane(lane).id;
+	const driven = hubChain(rtId, chainAfter(lane.model, fallbackChain("lanes")).filter(e => runtimeSupportsModel(rtId, e.model)));
 	const next = driven ? new Chain(lane.model, driven, parseSelector(lane.model).thinking) : undefined;
 	if (next && next.initial() !== 0) return false;
 	lane.proc.setModel(lane.model);
@@ -471,7 +499,9 @@ export function handoverLane(name: string, text?: string): void {
 	const previous = lane.sessionFile;
 	const fromId = sessionRuntime(lane);
 	const from = harnessName(fromId ?? "?");
-	const to = harnessName(runtimeFor("lane").id);
+	const toRt = runtimeForLane(lane);
+	const toId = toRt.id;
+	const to = harnessName(toId);
 	const owner = text?.trim() || lane.pendingHandover;
 	lane.pendingHandover = undefined;
 	lane.ctx = newCtx();
@@ -479,7 +509,7 @@ export function handoverLane(name: string, text?: string): void {
 	lane.sessionFile = undefined;
 	const brief = join(dir(name), "brief.md");
 	const lastReport = join(dir(name), "report.md");
-	const block = laneHandoverBlock(name, previous, fromId);
+	const block = laneHandoverBlock(name, previous, fromId, toRt);
 	const prior = block ? `\n\n${block}` : "";
 	const lead = owner ? msg().laneRuntimeHandover(from, to, lane.cwd, brief, lastReport) : msg().laneRotated(`${from} -> ${to}`, lane.cwd, brief, lastReport);
 	if (!spawn(lane, false) || !lane.proc) {
@@ -624,7 +654,7 @@ export function applyChainChange(): void {
 		if (lane.status === "rate-limited") {
 			if (!lane.pausing) void restartPaused(lane).catch(e => log(`lane ${lane.name} restart for the new fallback chain failed: ${(e as Error).message}`));
 		} else if (lane.runtime === "omo" && (!lane.chain || lane.chain.active === 0)) {
-			const driven = hubChain("omo", chainAfter(lane.model, fallbackChain("lanes")));
+			const driven = hubChain("omo", chainAfter(lane.model, fallbackChain("lanes")).filter(e => runtimeSupportsModel("omo", e.model)));
 			lane.chain = driven ? new Chain(lane.model, driven, parseSelector(lane.model).thinking) : undefined;
 			lane.capped = undefined;
 		} else lane.accountStale = true;
@@ -671,6 +701,18 @@ export function restartStaleLanes(): void {
 	for (const lane of lanes.values()) {
 		if (!lane.accountStale || !lane.proc || lane.status !== "idle" || laneBusy(lane) || lane.revive) continue;
 		lane.accountStale = false;
+		if (lane.targetRuntime && lane.runtime && lane.targetRuntime !== lane.runtime) {
+			void exclusive(lane, async () => {
+				const old = lane.proc;
+				if (!old) return;
+				lane.quiet = true;
+				stopProcess(lane);
+				await old.exited;
+				if (endedMeanwhile(lane, old)) return;
+				handoverLane(lane.name);
+			}).catch(e => log(`lane ${lane.name} runtime handover failed: ${(e as Error).message}`));
+			continue;
+		}
 		void restartLane(lane.name).catch(e => log(`lane ${lane.name} account restart failed: ${(e as Error).message}`));
 	}
 }

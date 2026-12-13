@@ -1,0 +1,466 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { sseResponse } from "./events.ts";
+import { modelsInUse } from "./models-in-use.ts";
+import { replyModelChoices } from "./reply-model-choices.ts";
+import { REPLY_DEFAULT } from "./reply-model.ts";
+import { appAsset, indexPage } from "./webapp.ts";
+
+const OPUS = "anthropic/claude-opus-5-5";
+const SONNET = "anthropic/claude-sonnet-5-5";
+const GPT = "openai-codex/gpt-5.4";
+const GEMINI = "agy/gemini-4-neon";
+const LEGACY_SONNET = "anthropic/claude-sonnet-4-0";
+const LEGACY_HAIKU = "anthropic/claude-haiku-4-0";
+const NO_EFFORT = "agy/gemini-4-flash";
+
+const AVAILABLE = [
+	{ provider: "agy", selector: GEMINI, name: "Gemini 4 Neon", reasoning: true, family: "Gemini", thinking: ["low", "medium", "high"], effort: "high", older: false, runtimes: ["agy"] },
+	{ provider: "agy", selector: NO_EFFORT, name: "Gemini 4 Flash", reasoning: false, family: "Gemini", thinking: ["off"], effort: "off", older: false, runtimes: ["agy"] },
+	{ provider: "anthropic", selector: OPUS, name: "Claude Opus 5.5", reasoning: true, family: "Claude", thinking: ["off", "low", "medium", "high"], effort: "high", older: false, runtimes: ["omo", "omp", "claude"] },
+	{ provider: "anthropic", selector: SONNET, name: "Claude Sonnet 5.5", reasoning: true, family: "Claude", thinking: ["off", "low", "medium", "high"], effort: "medium", older: false, runtimes: ["omo", "omp", "claude"] },
+	{ provider: "openai-codex", selector: GPT, name: "GPT-5.4", reasoning: true, family: "GPT", thinking: ["low", "medium", "high"], effort: "medium", older: false, runtimes: ["omo", "omp"] },
+	{ provider: "anthropic", selector: LEGACY_SONNET, name: "Claude Sonnet 4.0", reasoning: true, family: "Claude", thinking: ["off", "low", "medium", "high"], effort: "medium", older: true, runtimes: ["omo", "omp", "claude"] },
+	{ provider: "anthropic", selector: LEGACY_HAIKU, name: "Claude Haiku 4.0", reasoning: true, family: "Claude", thinking: ["off", "low", "medium", "high"], effort: "low", older: true, runtimes: ["omo", "omp"] },
+];
+
+const RUNTIMES = [
+	{ id: "omo", label: "OmO", version: "1.4.2", installed: true, hasAdapter: true, usable: true, roles: ["lanes"], login: { checked: true, ready: true, broken: false, accounts: ["owner@example.com", "team@example.com"] } },
+	{ id: "omp", label: "omp", version: "0.9.8", installed: true, hasAdapter: true, usable: true, roles: [], login: { checked: true, ready: true, broken: false, accounts: ["dev@example.com"] } },
+	{ id: "claude", label: "Claude Code", version: "2.1.0", installed: true, hasAdapter: true, usable: false, roles: [], login: { checked: true, ready: false, broken: false, accounts: [], command: "claude login" } },
+	{ id: "agy", label: "Antigravity", version: "3.0.1", installed: true, hasAdapter: true, usable: true, roles: ["orchestrator"], login: { checked: true, ready: true, broken: false, accounts: ["agy-user@example.com"] } },
+];
+
+const replyChoices = replyModelChoices(AVAILABLE);
+let modelRuntimes: Record<string, string> = {
+	[OPUS]: "omp",
+	[SONNET]: "omo",
+	[GPT]: "omo",
+	[LEGACY_SONNET]: "omo",
+	[LEGACY_HAIKU]: "omo",
+};
+let pinnedModels: string[] = [];
+let refreshHits = 0;
+let contextHits = 0;
+let contextTokens = 45200;
+
+function makeModels() {
+	const pinnedSet = new Set(pinnedModels);
+	const pickable = AVAILABLE.map(a => ({ ...a, promoted: pinnedSet.has(a.selector) }));
+	return {
+		orchestrator: { model: OPUS, thinking: "high", runtime: "agy", runs_as: `${GEMINI}:high` },
+		lanes_default: { model: OPUS, thinking: "high", runtime: "omo" },
+		workers: { model: SONNET, thinking: "medium", runtime: "omp" },
+		lanes: [{ name: "pay", title: "결제", model: SONNET, thinking: "medium", runtime: "omo", status: "idle", live: true, running: true }],
+		thinking_levels: ["off", "low", "medium", "high"],
+		available: AVAILABLE,
+		pickable,
+		runtimes: RUNTIMES,
+		model_runtimes: { ...modelRuntimes },
+		pinned_models: [...pinnedModels],
+		in_use_models: [GEMINI, OPUS, SONNET],
+		notes: {},
+		fallbacks: {
+			max: 6,
+			orchestrator: { chain: [{ model: `${GEMINI}:medium`, enabled: true, id: "g1" }], hub_driven: true, active: [], harness: { id: "agy", name: "Antigravity" }, providers: ["agy", "google"], conditions: true },
+			lanes: { chain: [], hub_driven: true, active: [], harness: { id: "omo", name: "OmO" }, conditions: true },
+			workers: { chain: [], hub_driven: false, active: [], harness: { id: "omp", name: "omp" }, conditions: true },
+		},
+		conversations: {},
+		in_use: modelsInUse({
+			orchestrator: { configured: `${GEMINI}:high`, active: `${GEMINI}:high` },
+			lanesDefault: `${OPUS}:high`,
+			lookups: `${SONNET}:medium`,
+			workers: `${SONNET}:medium`,
+			lanes: [{ name: "pay", title: "결제", configured: `${SONNET}:medium`, active: `${SONNET}:medium`, worker: `${SONNET}:medium` }],
+			replyDefault: REPLY_DEFAULT,
+			replies: [{ key: "mail", label: "메일", model: `${OPUS}:low` }],
+			outlang: SONNET,
+		}),
+		replies: { value: "", model: REPLY_DEFAULT, default: REPLY_DEFAULT, default_label: "기본값 · Sonnet 5.5 · 높음", options: replyChoices.options, labels: replyChoices.labels },
+	};
+}
+
+const STATE = {
+	name: "dotz",
+	orchestrator: { status: "idle", activeModel: `${GEMINI}:high` },
+	lanes: [{ name: "pay", title: "결제", model: `${SONNET}:medium`, worker_model: `${SONNET}:medium`, status: "idle", live: true, reports: [], context: {} }],
+	terminals: {},
+	channels: { work: [] },
+	discord: {},
+	notices_unread: 0,
+};
+
+const json = (v: unknown, status = 200) => Response.json(v, { status });
+
+const server = Bun.serve({
+	port: 0,
+	hostname: "127.0.0.1",
+	idleTimeout: 0,
+	async fetch(req) {
+		const url = new URL(req.url), p = url.pathname;
+		if (p === "/") return indexPage(req);
+		const asset = appAsset(req, p);
+		if (asset) return asset;
+		if (p === "/api/events") return sseResponse(req.headers.get("last-event-id") ?? url.searchParams.get("last"));
+		if (p === "/api/state") return json(STATE);
+		if (p === "/api/context") {
+			contextHits++;
+			return json({
+				processes: [
+					{ name: "orchestrator", kind: "orchestrator", running: true, tokens: contextTokens, window: 200000, model: `${GEMINI}:high` },
+					{ name: "pay", kind: "lane", running: true, tokens: 12000, window: 200000, model: `${SONNET}:medium` },
+				],
+				conversations: [],
+			});
+		}
+		if (p === "/api/models/binding" && req.method === "PUT") {
+			const body = (await req.json()) as { model: string; runtime?: string; pinned?: boolean };
+			if (body.runtime) modelRuntimes = { ...modelRuntimes, [body.model]: body.runtime };
+			if (typeof body.pinned === "boolean") {
+				const set = new Set(pinnedModels);
+				if (body.pinned) set.add(body.model);
+				else set.delete(body.model);
+				pinnedModels = [...set];
+			}
+			return json({ ok: true, model: body.model, runtime: modelRuntimes[body.model] ?? null, pinned: pinnedModels.includes(body.model), model_runtimes: { ...modelRuntimes }, pinned_models: [...pinnedModels] });
+		}
+		if (p === "/api/models" && req.method === "PUT") return json({ applied: "live" });
+		if (p === "/api/models") {
+			if (url.searchParams.get("refresh") === "1") refreshHits++;
+			return json(makeModels());
+		}
+		if (p === "/api/runtimes") return json({ runtimes: RUNTIMES, current: { orchestrator: "agy", lanes: "omo" }, pending: { orchestrator: "agy", lanes: "omo" }, restart_needed: false });
+		if (p === "/api/runtimes/omp") {
+			return json({
+				report: { at: Date.now(), version: "2.1.0", verdict: "ok", items: [{ id: "turn", label: "스트림", core: true, result: "ok" }] },
+				state: null,
+				switchable: true,
+				refusal: null,
+				version: "2.1.3",
+				login: { checked: true, ready: true, broken: false, accounts: ["dev@example.com"] },
+			});
+		}
+		if (p === "/api/peers") return json([]);
+		return p.startsWith("/api/") ? json({}) : new Response("not found", { status: 404 });
+	},
+});
+
+type View = InstanceType<typeof Bun.WebView>;
+const views: View[] = [];
+afterAll(() => { for (const v of views) v.close(); server.stop(true); });
+
+const waitFor = (v: View, expr: string, ms = 10_000) =>
+	v.evaluate(`new Promise((res, rej) => { const t = setTimeout(() => rej(new Error("timeout: " + ${JSON.stringify(expr)})), ${ms}); const tick = () => { let ok = false; try { ok = !!(${expr}); } catch {} if (ok) { clearTimeout(t); res(true); } else requestAnimationFrame(tick); }; tick(); })`);
+const q = async <T = unknown>(v: View, code: string): Promise<T> => JSON.parse((await v.evaluate(`JSON.stringify((() => { ${code} })())`)) as string) as T;
+const run = (v: View, code: string) => v.evaluate(`(() => { ${code} })(), 0`);
+const painted = (v: View) => v.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))).then(() => 0)`);
+
+async function openModelsView(width: number, height: number, theme: "light" | "dark" = "light"): Promise<View> {
+	const v = new Bun.WebView({ width, height });
+	views.push(v);
+	await v.navigate(`http://127.0.0.1:${server.port}/`);
+	await waitFor(v, `S && M && M.runtimes && M.runtimes.length > 0`);
+	await run(v, `document.documentElement.dataset.theme = ${JSON.stringify(theme)}; modelsOpen = ""; mrBindOpen = false; mrOtherOpen = false; mrOtherQuery = ""; bindingProviderFilter = ""; go("models")`);
+	await waitFor(v, `document.querySelector('#models [data-mr-tier="runtimes"]') && document.querySelector('#models .mt-use-row') && document.querySelector('#models [data-mr-tier="bindings"]')`);
+	await painted(v);
+	return v;
+}
+
+describe("multi-runtime #models UI", () => {
+	test("renders 3 tiers in owner-confirmed order with Tier 3 collapsed by default and multi-runtime models only when expanded", async () => {
+		const v = await openModelsView(1280, 900, "light");
+		const layout = await q<{
+			tiers: string[];
+			rtIds: string[];
+			legacyPills: number;
+			nativeTags: number;
+			bindExpanded: string | null;
+			bindCardCollapsed: boolean;
+			bindCount: string;
+		}>(v, `
+			const col = document.querySelector("#models > .col.mt");
+			const tiers = [...col.children].map(el => el.dataset.mrTier || (el.classList.contains("mt-card") ? "targets:" + el.getAttribute("aria-label") : el.className));
+			const toggle = document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-toggle');
+			return {
+				tiers,
+				rtIds: [...document.querySelectorAll("#models [data-mr-rt]")].map(n => n.dataset.mrRt),
+				legacyPills: document.querySelectorAll("#models .mr-st-pill, #models .mr-rt-pill, #models .mr-badge").length,
+				nativeTags: document.querySelectorAll('#models [data-mr-tier="runtimes"] .tag').length,
+				bindExpanded: toggle ? toggle.getAttribute("aria-expanded") : null,
+				bindCardCollapsed: !document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-card'),
+				bindCount: document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-count')?.textContent?.trim() || "",
+			};
+		`);
+		const rtIdx = layout.tiers.indexOf("runtimes");
+		const firstTargetIdx = layout.tiers.findIndex(t => t.startsWith("targets:"));
+		const lastTargetIdx = layout.tiers.findLastIndex(t => t.startsWith("targets:"));
+		const bindIdx = layout.tiers.indexOf("bindings");
+		expect(rtIdx).toBe(0);
+		expect(firstTargetIdx).toBeGreaterThan(rtIdx);
+		expect(bindIdx).toBeGreaterThan(lastTargetIdx);
+		expect(layout.rtIds.sort()).toEqual(["agy", "claude", "omo", "omp"]);
+		expect(layout.legacyPills).toBe(0);
+		expect(layout.nativeTags).toBe(4);
+		expect(layout.bindExpanded).toBe("false");
+		expect(layout.bindCardCollapsed).toBe(true);
+		expect(layout.bindCount).toBe("5");
+
+		await run(v, `document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-toggle').click()`);
+		await waitFor(v, `document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-card')`);
+		const expanded = await q<{ bindExpanded: string | null; mainModels: string[] }>(v, `
+			return {
+				bindExpanded: document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-toggle').getAttribute("aria-expanded"),
+				mainModels: [...document.querySelectorAll('#models [data-mr-tier="bindings"] .mr-bind-card > .mr-m-row')].map(n => n.dataset.mrModel),
+			};
+		`);
+		expect(expanded.bindExpanded).toBe("true");
+		expect(expanded.mainModels).toContain(OPUS);
+		expect(expanded.mainModels).toContain(SONNET);
+		expect(expanded.mainModels).toContain(GPT);
+		expect(expanded.mainModels).not.toContain(GEMINI);
+		expect(expanded.mainModels).not.toContain(NO_EFFORT);
+
+		const beforeRefresh = refreshHits;
+		await run(v, `document.querySelector('#models [data-mr-tier="runtimes"] .ib').click()`);
+		await waitFor(v, `document.querySelector('#models [data-mr-tier="runtimes"] .ib').disabled === false`);
+		expect(refreshHits).toBeGreaterThan(beforeRefresh);
+	});
+
+	test("agy main target dropdown includes Anthropic/OpenAI models while fallback picker stays scoped and Tier 3 provider filter only lists multi-runtime providers", async () => {
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-toggle').click()`);
+		await waitFor(v, `document.querySelector('#models [data-mr-tier="bindings"] .mt-filter .sel')`);
+		await run(v, `document.querySelector('#models [data-mr-tier="bindings"] .mt-filter .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		const filterLabels = await q<string[]>(v, `return [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent)`);
+		expect(filterLabels.some(t => /agy|Antigravity/i.test(t))).toBe(false);
+		await run(v, `closeMenu(false); bindingProviderFilter = "openai-codex"; renderModels()`);
+		const filteredBindings = await q<string[]>(v, `return [...document.querySelectorAll('#models [data-mr-tier="bindings"] .mr-m-row')].map(n => n.dataset.mrModel)`);
+		expect(filteredBindings).toEqual([GPT]);
+
+		await run(v, `document.querySelector('[data-use="main"]').click()`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel')`);
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		const mainItems = await q<string[]>(v, `return [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent)`);
+		expect(mainItems.some(t => t.includes("Claude Opus 5.5"))).toBe(true);
+		expect(mainItems.some(t => t.includes("GPT-5.4"))).toBe(true);
+		expect(mainItems.some(t => t.includes("Gemini 4 Neon"))).toBe(true);
+
+		const fbItems = await q<string[]>(v, `return modelItems("fb:orchestrator", "").filter(x => x.value).map(x => x.value)`);
+		expect(fbItems).toContain(GEMINI);
+		expect(fbItems).not.toContain(OPUS);
+		expect(fbItems).not.toContain(GPT);
+
+		await run(v, `[...document.querySelectorAll(".menu .mi")].find(n => n.querySelector(".ml").textContent.includes("Claude Opus 5.5")).click()`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mt-rt .sel')`);
+		const resolvedRt = await q<string>(v, `return document.querySelector('[data-target="orchestrator"] .mt-rt .sel').textContent`);
+		expect(resolvedRt).toContain("omp");
+	});
+
+	test("pre-apply cache rewrite warning appears directly above .mt-apply when tokens >= 30000 and model or runtime changes", async () => {
+		contextTokens = 45200;
+		const v = await openModelsView(1280, 900, "light");
+		const beforeCtx = contextHits;
+		await run(v, `C = null; modelsEnter()`);
+		await waitFor(v, `C && Array.isArray(C.processes)`);
+		expect(contextHits).toBeGreaterThan(beforeCtx);
+
+		await run(v, `document.querySelector('[data-use="main"]').click()`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mt-eff .sel')`);
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-eff .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu .mi")].find(n => n.querySelector(".ml").textContent === "보통").click()`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mt-apply')`);
+		const thinkingOnlyWarn = await q<boolean>(v, `return Boolean(document.querySelector('[data-target="orchestrator"] .mt-cache-warn'))`);
+		expect(thinkingOnlyWarn).toBe(false);
+
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu .mi")].find(n => n.querySelector(".ml").textContent.includes("Claude Opus 5.5")).click()`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mt-cache-warn')`);
+		const warnInfo = await q<{ text: string; aboveApply: boolean }>(v, `
+			const w = document.querySelector('[data-target="orchestrator"] .mt-cache-warn');
+			const apply = document.querySelector('[data-target="orchestrator"] .mt-apply');
+			return { text: w.textContent, aboveApply: w.nextElementSibling === apply };
+		`);
+		expect(warnInfo.text).toContain("45,200");
+		expect(warnInfo.aboveApply).toBe(true);
+
+		await run(v, `delete pending.orchestrator; renderModels(); document.querySelector('[data-use="lane:pay"]').click()`);
+		await waitFor(v, `document.querySelector('[data-target="lane:pay"] .mt-rt .sel')`);
+		await run(v, `document.querySelector('[data-target="lane:pay"] .mt-rt .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu .mi")].find(n => n.querySelector(".ml").textContent.includes("omp")).click()`);
+		await waitFor(v, `document.querySelector('[data-target="lane:pay"] .mt-apply')`);
+		const lowTokWarn = await q<boolean>(v, `return Boolean(document.querySelector('[data-target="lane:pay"] .mt-cache-warn'))`);
+		expect(lowTokWarn).toBe(false);
+	});
+
+	test("preserves .mr-search focus, caret selection, and scroll position across binding and pin toggles inside 기타 모델", async () => {
+		pinnedModels = [];
+		modelRuntimes[LEGACY_SONNET] = "omo";
+		const v = await openModelsView(1280, 620, "light");
+		await run(v, `document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-toggle').click()`);
+		await waitFor(v, `document.querySelector("#models .mr-other-toggle")`);
+		await run(v, `document.querySelector("#models .mr-other-toggle").click()`);
+		await waitFor(v, `document.querySelector("#models .mr-search")`);
+		await run(v, `
+			const sc = document.querySelector("#models").closest(".views");
+			sc.scrollTop = sc.scrollHeight;
+			const s = document.querySelector("#models .mr-search");
+			s.value = "4.0";
+			s.dispatchEvent(new Event("input", { bubbles: true }));
+			s.focus();
+			s.setSelectionRange(1, 3);
+		`);
+		const before = await q<{ scroll: number; rows: number }>(v, `
+			const sc = document.querySelector("#models").closest(".views");
+			return { scroll: sc.scrollTop, rows: document.querySelectorAll("#models .mr-other-list .mr-m-row").length };
+		`);
+		expect(before.rows).toBe(2);
+
+		await run(v, `
+			const row = document.querySelector('#models .mr-other-list [data-mr-model="${LEGACY_SONNET}"]');
+			const btn = [...row.querySelectorAll(".mr-seg-btn")].find(b => b.textContent.includes("omp"));
+			btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+			btn.click();
+		`);
+		await waitFor(v, `M.model_runtimes["${LEGACY_SONNET}"] === "omp" && document.querySelector('#models .mr-other-list [data-mr-model="${LEGACY_SONNET}"] .mr-seg-btn.active')?.textContent.includes("omp")`);
+		const afterBind = await q<{ focused: boolean; start: number; end: number; scroll: number }>(v, `
+			const s = document.querySelector("#models .mr-search");
+			const sc = document.querySelector("#models").closest(".views");
+			return { focused: document.activeElement === s, start: s.selectionStart, end: s.selectionEnd, scroll: sc.scrollTop };
+		`);
+		expect(afterBind.focused).toBe(true);
+		expect(afterBind.start).toBe(1);
+		expect(afterBind.end).toBe(3);
+		expect(Math.abs(afterBind.scroll - before.scroll)).toBeLessThanOrEqual(4);
+
+		await run(v, `
+			const row = document.querySelector('#models .mr-other-list [data-mr-model="${LEGACY_SONNET}"]');
+			const pin = row.querySelector(".mr-pin");
+			pin.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+			pin.click();
+		`);
+		await waitFor(v, `M.pinned_models.includes("${LEGACY_SONNET}") && document.querySelectorAll("#models .mr-other-list .mr-m-row").length === 1`);
+		const afterPin = await q<{ focused: boolean; val: string; start: number; end: number; inMain: boolean }>(v, `
+			const s = document.querySelector("#models .mr-search");
+			return {
+				focused: document.activeElement === s,
+				val: s.value,
+				start: s.selectionStart,
+				end: s.selectionEnd,
+				inMain: Boolean(document.querySelector('#models .mr-bind-card > [data-mr-model="${LEGACY_SONNET}"]')),
+			};
+		`);
+		expect(afterPin).toEqual({ focused: true, val: "4.0", start: 1, end: 3, inMain: true });
+	});
+
+	for (const [width, height, theme] of [
+		[1280, 900, "light"],
+		[1280, 900, "dark"],
+		[390, 844, "light"],
+		[390, 844, "dark"],
+	] as const) {
+		test(`zero horizontal overflow and clean layout at ${width}px (${theme})`, async () => {
+			const v = await openModelsView(width, height, theme);
+			await run(v, `
+				document.querySelector('[data-use="main"]').click();
+				document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-toggle').click();
+			`);
+			await waitFor(v, `document.querySelector('[data-target="orchestrator"]') && document.querySelector("#models .mr-other-toggle")`);
+			await run(v, `document.querySelector("#models .mr-other-toggle").click()`);
+			await waitFor(v, `document.querySelector("#models .mr-search")`);
+			await painted(v);
+
+			const metrics = await q<{ docOver: boolean; viewOver: boolean; mobileTargets: string[] }>(v, `
+				const views = document.querySelector(".views");
+				const mobileTargets = [];
+				if (innerWidth < 640) {
+					for (const sel of ["#models .mr-bind-toggle", "#models .mr-seg-btn", "#models .mr-pin", "#models .mr-other-toggle"]) {
+						const el = document.querySelector(sel);
+						if (el) {
+							const r = el.getBoundingClientRect();
+							if (r.height < 44) mobileTargets.push(sel + ":" + Math.round(r.height));
+						}
+					}
+				}
+				return {
+					docOver: document.documentElement.scrollWidth > innerWidth,
+					viewOver: views.scrollWidth > views.clientWidth,
+					mobileTargets,
+				};
+			`);
+			expect(metrics).toEqual({ docOver: false, viewOver: false, mobileTargets: [] });
+
+			await run(v, `
+				pending.orchestrator = { model: "${NO_EFFORT}", thinking: "off", runtime: "agy" };
+				renderModels();
+			`);
+			await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mt-pick.has-rt') && !document.querySelector('[data-target="orchestrator"] .mt-eff')`);
+			await painted(v);
+			const noEffOver = await q<boolean>(v, `
+				const views = document.querySelector(".views");
+				return document.documentElement.scrollWidth > innerWidth || views.scrollWidth > views.clientWidth;
+			`);
+			expect(noEffOver).toBe(false);
+		});
+	}
+
+	test("renders zero .mr-* elements when M.runtimes is missing or empty", async () => {
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `M = { ...M, runtimes: [] }; renderModels()`);
+		const count = await q<number>(v, `return document.querySelectorAll("#models [class*='mr-']").length`);
+		expect(count).toBe(0);
+	});
+
+	test("#settings shows current runtime badge next to 기본 모델, includes runtime in 전체 모델·폴백 summary, and annotates cross-runtime picker items", async () => {
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `go("settings")`);
+		await waitFor(v, `document.querySelector('#settings [data-st2-pane="model"] .st2-rt-tag')`);
+		const st2 = await q<{ tagText: string; tagRt: string | null; allModelsSub: string }>(v, `
+			const tag = document.querySelector('#settings [data-st2-pane="model"] .st2-rt-tag');
+			const allRow = [...document.querySelectorAll('#settings [data-st2-pane="model"] .li')].find(r => r.querySelector(".hd")?.textContent?.includes("전체 모델"));
+			return {
+				tagText: tag.textContent.trim(),
+				tagRt: tag.dataset.st2Rt || null,
+				allModelsSub: allRow?.querySelector(".sup")?.textContent || "",
+			};
+		`);
+		expect(st2.tagText).toBe("Antigravity");
+		expect(st2.tagRt).toBe("agy");
+		expect(st2.allModelsSub).toContain("Antigravity");
+		expect(st2.allModelsSub).toContain("Gemini 4 Neon");
+
+		await run(v, `document.querySelector('#settings [data-st2-pane="model"] .st2-blk .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		const pickerLabels = await q<string[]>(v, `return [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent)`);
+		expect(pickerLabels.some(t => t.includes("Claude Opus 5.5") && t.includes("omp"))).toBe(true);
+		expect(pickerLabels.some(t => t.includes("GPT-5.4") && t.includes("OmO"))).toBe(true);
+		const geminiLabel = pickerLabels.find(t => t.includes("Gemini 4 Neon")) || "";
+		expect(geminiLabel).not.toContain("Antigravity");
+	});
+
+	test("rtFlow trusts backend switchable SSOT on minor/patch version drift and #runtime links to #models", async () => {
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `rtFlow({ id: "omp", label: "omp", version: "2.1.3", installed: true, hasAdapter: true, switchable: true, refusal: null, login: { checked: true, ready: true, broken: false, accounts: ["dev@example.com"] } })`);
+		await waitFor(v, `document.querySelector("dialog[open] .rt-rep")`);
+		const flow = await q<{ repText: string; switchDisabled: boolean }>(v, `
+			const dlg = document.querySelector("dialog[open]");
+			const btn = [...dlg.querySelectorAll(".dact button")].find(b => b.textContent.trim() === TX("connect.rt.switch"));
+			return {
+				repText: dlg.querySelector(".rt-rep").textContent,
+				switchDisabled: btn ? btn.disabled : true,
+			};
+		`);
+		expect(flow.switchDisabled).toBe(false);
+		expect(flow.repText).toContain(await q<string>(v, `return TX("connect.rt.all_ok")`));
+		expect(flow.repText).not.toContain("버전이 바뀌었어요");
+
+		await run(v, `document.querySelector("dialog[open] .dact button").click(); loadRuntimes(true)`);
+		await waitFor(v, `RT && RT.runtimes && RT.runtimes.length > 0`);
+		const rtHasBridge = await q<boolean>(v, `return rtSection().some(n => n.querySelector && n.querySelector('[data-open-models="1"]'))`);
+		expect(rtHasBridge).toBe(true);
+	});
+});

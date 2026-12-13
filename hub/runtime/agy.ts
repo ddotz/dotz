@@ -457,8 +457,8 @@ class AgyProcess implements AgentProcess {
 	private openSession(init: Json): void {
 		const caps = init.agentCapabilities ?? {};
 		this.promptImages = Boolean(caps.promptCapabilities?.image);
-		const append = [this.o.systemNote, agySystemAppend(this.o.role, this.o)].filter(Boolean).join("\n\n");
-		const common = { cwd: this.o.cwd, mcpServers: mcpServers(this.o) };
+		const append = this.o.crossWorker ? (this.o.systemNote ?? "") : [this.o.systemNote, agySystemAppend(this.o.role, this.o)].filter(Boolean).join("\n\n");
+		const common = { cwd: this.o.cwd, mcpServers: this.o.crossWorker ? [] : mcpServers(this.o) };
 		this.newSessionParams = { ...common, ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}) };
 		const resume = this.o.resume && sessionIdOf(this.o.resume);
 		if (resume && caps.sessionCapabilities?.resume) this.request("session/resume", { ...common, sessionId: resume });
@@ -469,7 +469,7 @@ class AgyProcess implements AgentProcess {
 	}
 
 	private openFreshSession(): void {
-		this.request("session/new", this.newSessionParams ?? { cwd: this.o.cwd, mcpServers: mcpServers(this.o) });
+		this.request("session/new", this.newSessionParams ?? { cwd: this.o.cwd, mcpServers: this.o.crossWorker ? [] : mcpServers(this.o) });
 	}
 
 	private sessionOpened(r: Json): void {
@@ -719,7 +719,7 @@ const base: RuntimeAdapter = {
 	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "rotate", ownerHooks: true, modeInSystem: true, resumeKeepsSystem: true, doneGate: "agy-plugin", imageGen: { model: AGY_IMAGE_MODEL } },
 	systemAppend: agySystemAppend,
 	start(o) {
-		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
+		if (o.role === "lane" && !o.lane && !o.crossWorker) throw new Error("a lane needs its lane options");
 		const { cmd, env, geminiDir } = agyLaunch(o);
 		return new AgyProcess(spawnAgent(cmd, { cwd: o.cwd, env }), o, geminiDir);
 	},

@@ -42,6 +42,7 @@ import { resolveAllowed, UPLOAD_MAX_BYTES } from "./files.ts";
 import { setDiskNotify } from "./diskguard.ts";
 import { budgetProblem, installEscalations } from "./routes-lanes.ts";
 import { approvesBudget, estimateOf, laneBusy, laneWorkers, lanes, restoreLanes, sendToLane, setIdleHandler as setLaneIdleHandler, shutdownLanes, startLaneQueue } from "./lanes.ts";
+import { formatCrossWorkerNotice, runningCrossWorkers, setCrossWorkerNotifier, shutdownCrossWorkers } from "./cross-worker.ts";
 import { refreshMachine } from "./limits.ts";
 import { setUsageSource, tick as accountTick } from "./account-rules.ts";
 import { onSwitch as onAccountSwitch } from "./account-sticky.ts";
@@ -233,6 +234,10 @@ setInterval(() => void withMailBatch(() => openDraftReconciler.tick()).then(reco
 void startupSettled.then(() => reconcileMails(MAIL_RECONCILE_AT_START)).catch(e => log(`mail reconcile failed: ${(e as Error).message}`));
 installLaneHandlers();
 installEscalations();
+setCrossWorkerNotifier(run => {
+	const text = formatCrossWorkerNotice(run), conv = run.source && run.source !== "orchestrator" && run.source !== "main" ? convs.get(run.source) : undefined;
+	if (run.source.startsWith("lane:")) sendToLane(run.source.slice(5), text, undefined, true); else conv ? conv.queue.deliver(text) : deliver(text);
+});
 
 // Result files ([file] lines, discord.ts) go out only when GET /api/file would serve them (inside the roots, or named in a [file] line of a sent message); a file too big to attach goes
 // out as that route's download link on the tailnet address (config web.public_url, else tailscale's name + HTTPS port).
@@ -687,6 +692,7 @@ function shutdown(): Promise<never> {
 			run: () => {
 				for (const target of [...bursts.keys()]) flush(target);
 				stopLaneResumeSweep();
+				shutdownCrossWorkers();
 				shutdownLanes();
 				stopOrchestrator();
 			},
@@ -719,6 +725,7 @@ function busyNow(): string[] {
 		...orchestrator,
 		...sessions,
 		replies.size() ? "reply" : "", ...stopWorkBusy(), ...activeEphemeralKeys(),
+		...runningCrossWorkers().map(w => `cross-worker ${w.id}`),
 		...[...lanes.values()].flatMap(l => laneBusyLines(l.name, laneBusy(l), laneWorkers(l))),
 	].filter(Boolean);
 }

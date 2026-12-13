@@ -299,7 +299,12 @@ const keyProviderOf = (o: SpawnOpts) => (o.env.DOTZ_KEY_PROVIDER && o.env.DOTZ_K
 // the orchestrator use them (the retain nudge names the memory tool).
 const EXCLUDED_TOOLS = ["create_goal", "get_goal", "update_goal", "show_html_page"];
 const ORCHESTRATOR_EXCLUDED = ["lsp_diagnostics", "lsp_find_references", "lsp_goto_definition", "lsp_prepare_rename", "lsp_rename", "lsp_symbols", "workpool", "bash_resize"];
-const excludedTools = (role: SpawnOpts["role"]) => [...EXCLUDED_TOOLS, ...(role === "orchestrator" ? ORCHESTRATOR_EXCLUDED : [])].join(",");
+const READONLY_EXCLUDED = ["edit", "write", "lsp_rename"];
+const excludedTools = (o: Pick<SpawnOpts, "role" | "crossWorker" | "crossWorkerMode">) => [
+	...EXCLUDED_TOOLS,
+	...(o.role === "orchestrator" ? ORCHESTRATOR_EXCLUDED : []),
+	...(o.crossWorker && o.crossWorkerMode === "readonly" ? READONLY_EXCLUDED : []),
+].join(",");
 
 // --no-model-fallback: OmO's own chain would follow the owner's global settings; the hub drives every chain of an OmO
 // process itself (hub/fallback.ts hubChain), restarting it on the same session with the next model.
@@ -315,7 +320,7 @@ export function orchestratorWorkerModel(o: SpawnOpts): string {
 export function omoArgs(o: SpawnOpts): string[] {
 	const key = keyProviderOf(o);
 	const model = key ? `${key.baseModel}:${parseSelector(o.model).thinking}` : o.model;
-	return [OMO, "--mode", "rpc", "--model", omoSelector(model), "--extension", EXTENSION, "--no-model-fallback", MEMORY_OFF, NO_ASK, ...(o.role === "orchestrator" ? [APPROVE] : []), "--exclude-tools", excludedTools(o.role), ...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []), ...(o.resume ? ["--session", o.resume] : [])];
+	return [OMO, "--mode", "rpc", "--model", omoSelector(model), "--extension", EXTENSION, "--no-model-fallback", MEMORY_OFF, NO_ASK, ...(o.role === "orchestrator" ? [APPROVE] : []), "--exclude-tools", excludedTools(o), ...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []), ...(o.resume ? ["--session", o.resume] : [])];
 }
 
 export const omo: RuntimeAdapter = {
@@ -333,7 +338,7 @@ export const omo: RuntimeAdapter = {
 		if (o.role === "orchestrator" && !o.lane) try { syncKeepRecent(o.cwd); } catch (e) { log(`omo keep_recent not written: ${(e as Error).message}`); }
 		const launcher = senpiLauncher();
 		// stickyEnv() is the account at spawn; a running process follows later switches by itself (the dotz extension re-pins it at each turn).
-		const proc = spawnAgent(omoArgs(o), { cwd: o.cwd, env: withoutApiKeys({ PI_CACHE_RETENTION: "long", ...(process.env.SENPI_BIN || !launcher ? {} : { SENPI_BIN: launcher }), ...process.env, ...stickyEnv(), ...o.env, ...TELEMETRY_OFF_ENV, ...ULTRATHINK_OFF_ENV, ...PROMPT_SURFACE_ENV, ...(profile ? { OMO_PROFILE: profile } : {}), DOTZ_RUNTIME: "omo" }) });
+		const proc = spawnAgent(omoArgs(o), { cwd: o.cwd, env: withoutApiKeys({ PI_CACHE_RETENTION: "long", ...(process.env.SENPI_BIN || !launcher ? {} : { SENPI_BIN: launcher }), ...process.env, ...stickyEnv(), ...o.env, ...(o.crossWorker ? { PI_CACHE_RETENTION: "short" } : {}), ...TELEMETRY_OFF_ENV, ...ULTRATHINK_OFF_ENV, ...PROMPT_SURFACE_ENV, ...(profile ? { OMO_PROFILE: profile } : {}), DOTZ_RUNTIME: "omo" }) });
 		recordStarted(proc.pid);
 		void proc.exited.then(() => closeHostsOf(proc.pid));
 		const agent = new OmoProcess(proc, o.role === "orchestrator" ? "o" : "h", translateFrame);

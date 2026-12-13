@@ -1,11 +1,12 @@
 // HTTP routes of the work channels, watches, schedules and lanes (the last part of the route chain). Split out of main.ts.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR, lanesModel, log, NAME, now, orchestratorModel, parseSelector, paths, selectorOf, splitThinking, workerModel } from "./config.ts";
+import { DATA_DIR, lanesModel, log, NAME, now, orchestratorModel, paths, selectorOf, splitThinking, workerModel } from "./config.ts";
 import { escalations, pickCandidate, wireEscalations, type Configured } from "./escalate.ts";
 import { deliverToSession } from "./lanewire.ts";
 import { convOfTarget, ownerGate, ownerOnlyModel } from "./model-guard.ts";
-import { resolveModel, sessionModel } from "./control.ts";
+import { ensureRuntimeReady, resolveModel, sessionModel, VerifyRequired } from "./control.ts";
+import { abortCrossWorker, CrossWorkerBusyError, CrossWorkerConflictError, getCrossWorker, listCrossWorkers, runCrossWorker, startCrossWorker } from "./cross-worker.ts";
 import { deferForLimit, limitWaitStarted } from "./limitwait.ts";
 import * as discord from "./discord.ts";
 import { emit } from "./events.ts";
@@ -33,20 +34,22 @@ import { json, body } from "./routes-util.ts";
 import { activeFleetLaunch } from "./fleet-launch.ts";
 import { launchWait, waitingLanes } from "./lanelimits.ts";
 import { msg } from "./i18n.ts";
-import { runningModel, runtimeFor, RUNTIME_PROVIDERS } from "./runtime/index.ts";
+import { resolveModelRuntime, runningModel, runningModelFor, runtimeFor, RUNTIME_PROVIDERS, runtimeSupportsModel } from "./runtime/index.ts";
+import { parseRuntimeId } from "./runtime/runtime-id.ts";
 import { effectiveRoleModel } from "./role-defaults.ts";
 import { isAnthropicProvider, parseModelTarget } from "./usage-primary.ts";
 
 // Lanes are the expensive work, and the omp budget gate only sees task-tool workers, so lane launches check the quota here.
 // Every decision (go / blocked / forced / unknown) leaves exactly one hub.log line.
 // A refusal carries the 5h window's reset time when the usage report has it (the deferred work's resume_at).
-export async function budgetProblem(name: string, est: number, force: boolean, model?: string): Promise<{ text: string; resetAt?: number } | undefined> {
+export async function budgetProblem(name: string, est: number, force: boolean, model?: string, runtimeId?: string): Promise<{ text: string; resetAt?: number } | undefined> {
 	if (force) {
 		log(budgetLine(name, est, undefined, undefined, "forced"));
 		return undefined;
 	}
-	const laneModel = runningModel("lane", model || selectorOf(lanesModel()));
-	if (runtimeFor("lane").id === "agy" || !isAnthropicProvider(parseModelTarget(laneModel).provider)) {
+	const rtId = runtimeId ?? runtimeFor("lane").id;
+	const laneModel = runningModelFor(rtId, model || selectorOf(lanesModel()));
+	if (rtId === "agy" || !isAnthropicProvider(parseModelTarget(laneModel).provider)) {
 		log(budgetLine(name, est, undefined, undefined, "not anthropic"));
 		return undefined;
 	}
@@ -126,6 +129,240 @@ const readLastReport = (name: string): string => {
 		return "";
 	}
 };
+
+async function launchLaneRoute(req: Request, agent: boolean): Promise<Response> {
+	const b = await body(req);
+	if (b.session === QUICK) return json({ error: "the quick chat does not launch sessions; hand it to main with dotz_conv send main" }, 403);
+	const mode = parseLaneMode(b.mode);
+	if (b.mode !== undefined && !mode) return json({ error: BAD_MODE }, 400);
+	const relay = parseRelayMode(b.relay);
+	if (b.relay !== undefined && !relay) return json({ error: BAD_RELAY }, 400);
+	const conv = typeof b.session === "string" && b.session ? b.session : MAIN;
+	const rawRuntime = typeof b.runtime === "string" && b.runtime.trim() ? b.runtime.trim() : undefined;
+	const explicitLaneRuntime = rawRuntime ? parseRuntimeId(rawRuntime) : undefined;
+	if (rawRuntime && !explicitLaneRuntime) return json({ error: `unknown runtime "${rawRuntime}"` }, 400);
+	const rawWorkerRuntime = typeof b.worker_runtime === "string" && b.worker_runtime.trim() ? b.worker_runtime.trim() : undefined;
+	const explicitWorkerRuntime = rawWorkerRuntime ? parseRuntimeId(rawWorkerRuntime) : undefined;
+	if (rawWorkerRuntime && !explicitWorkerRuntime) return json({ error: `unknown worker_runtime "${rawWorkerRuntime}"` }, 400);
+	let laneModelSelector = typeof b.model === "string" && b.model.trim() ? b.model.trim() : undefined;
+	let ownerAskedModel = false;
+	if (laneModelSelector) {
+		const split = splitThinking(laneModelSelector);
+		const hyphen = !split.thinking ? /^(.+)-(low|medium|high|xhigh|max)$/i.exec(split.model) : undefined;
+		const baseModel = hyphen ? hyphen[1]! : split.model;
+		const baseThinking = split.thinking || hyphen?.[2]?.toLowerCase() || undefined;
+		if (!baseModel.includes("/")) {
+			const all = await availableModels();
+			const scoped = explicitLaneRuntime ? all.filter(m => runtimeSupportsModel(explicitLaneRuntime, m.selector)) : all;
+			const pool = scoped.length ? scoped : all;
+			if (pool.length) {
+				try {
+					const picked = resolveModel(baseModel, pool);
+					laneModelSelector = baseThinking ? `${picked}:${baseThinking}` : picked;
+				} catch (e) {
+					log(`lane model lookup skipped: ${(e as Error).message}`);
+				}
+			}
+		}
+		if (b.owner_message !== undefined) {
+			const verifiedSplit = splitThinking(laneModelSelector);
+			const modelGate = ownerGate(agent, { conv: convOfTarget(conv), model: verifiedSplit.model, thinking: verifiedSplit.thinking || baseThinking, runtime: explicitLaneRuntime }, b.owner_message);
+			if ("denied" in modelGate) return json({ error: modelGate.denied, owner_message_required: true }, 403);
+			ownerAskedModel = true;
+		}
+	}
+	const targetSelector = laneModelSelector || selectorOf(lanesModel());
+	const effectiveLaneRuntime = resolveModelRuntime(targetSelector, { explicit: explicitLaneRuntime, explicitModel: Boolean(laneModelSelector), role: "lane" });
+	if (!runtimeSupportsModel(effectiveLaneRuntime, targetSelector)) {
+		return json({ error: `runtime "${effectiveLaneRuntime}" does not support model "${targetSelector}"` }, 400);
+	}
+	const asked = Boolean(b.owner_asked_for_fable) || !agent;
+	const dear = [ownerAskedModel ? undefined : laneModelSelector, b.worker_model].filter(m => m && isExpensive(String(m)));
+	if (dear.length && !asked) return json({ error: `Fable and max/xhigh-effort models (${dear.join(", ")}) run only when the owner explicitly asks for them. Use the defaults, or relaunch with owner_asked_for_fable=true after they ask.` }, 409);
+	const unjustified = laneJustification(b.why, b.hours, Boolean(b.owner_asked_for_lane) || ownerAskedModel);
+	if (unjustified) {
+		log(`lane ${String(b.name)} refused: ${unjustified}`);
+		return json({ error: unjustified }, 409);
+	}
+	const unchecked = doneProblem(String(b.brief ?? ""), Boolean(b.owner_asked_for_lane));
+	if (unchecked) {
+		log(`lane ${String(b.name)} refused: ${unchecked}`);
+		return json({ error: unchecked }, 409);
+	}
+	const unnamed = titleProblem(b.title, { key: String(b.name), cwd: String(b.cwd ?? "") });
+	if (unnamed) {
+		log(`lane ${String(b.name)} refused: ${unnamed}`);
+		return json({ error: unnamed }, 409);
+	}
+	const fleetLaunch = activeFleetLaunch();
+	const toPlace = () => ({ cwd: String(b.cwd ?? ""), title: String(b.title).trim(), brief: String(b.brief ?? ""), why: String(b.why).trim(), ...(b.hours !== undefined ? { hours: Number(b.hours) } : {}), ...(b.est !== undefined ? { est: Number(b.est) } : {}), ...(b.owner_asked_for_lane ? { owner_asked_for_lane: true } : {}), conv });
+	if (typeof b.computer === "string" && b.computer.trim() && !fleetLaunch?.isSelf(b.computer)) {
+		if (!fleetLaunch) return json({ error: msg().fleetUnsent }, 409);
+		const placed = await fleetLaunch.placeLaunch(toPlace(), { computer: b.computer });
+		return placed.ok ? json({ ok: true, placed: placed.computer, lane: placed.lane }) : json({ error: placed.error }, 409);
+	}
+	const cwdStr = String(b.cwd ?? "");
+	if (!cwdStr.startsWith("/") || !existsSync(cwdStr)) return json({ error: `cwd must be an existing absolute path: ${cwdStr}` }, 400);
+	if (explicitLaneRuntime || effectiveLaneRuntime !== runtimeFor("lane").id) {
+		try {
+			await ensureRuntimeReady(effectiveLaneRuntime, Boolean(explicitLaneRuntime));
+		} catch (e) {
+			if (e instanceof VerifyRequired) return json({ error: e.message, verify_required: true, login_required: e.loginRequired, runtime: e.runtime, ...(e.command ? { command: e.command } : {}) }, 409);
+			throw e;
+		}
+	}
+	const est = estimateOf(b.est, String(b.brief ?? ""));
+	const tight = await budgetProblem(String(b.name), est, Boolean(b.force), laneModelSelector, effectiveLaneRuntime);
+	if (tight) {
+		const resumeAt = new Date(tight.resetAt && tight.resetAt > Date.now() ? tight.resetAt : Date.now() + BUDGET_WINDOW_HOURS * 3600_000).toISOString();
+		deferForLimit(STATE_FILE(), String(b.name), String(b.title ?? "").trim(), resumeAt, progress, log);
+		return json({ error: `budget gate: ${tight.text}. Ask the owner (now / after reset / smaller); relaunch with force=true only after they say now, or with a smaller est.`, resume_at: resumeAt }, 409);
+	}
+	const placedAuto = b.peer ? undefined : await fleetLaunch?.placeAuto(toPlace(), launchWait(cwdStr) ?? waitingLanes()[0]?.waiting);
+	if (placedAuto?.ok) return json({ ok: true, placed: placedAuto.computer, lane: placedAuto.lane });
+	const peer = b.peer && typeof b.peer.name === "string" && typeof b.peer.conv === "string" ? { name: b.peer.name, conv: b.peer.conv } : undefined;
+	const home = b.home ? String(b.home) : undefined;
+	if (home && discord.status.enabled) discord.homeChannel(home);
+	const turns = typeof b.session === "string" && b.session && b.session !== MAIN ? convs.get(b.session)?.queue : queue;
+	const asking = b.escalation || peer || !turns ? undefined : turns.current();
+	const origin = { home, asking: asking?.from ? primaryTarget(conv) : asking?.target, askingMessage: asking?.from ? undefined : asking?.replyTo, isWork: (id: string) => Boolean(discord.channels.work[id]), threadParent: (id: string) => discord.channels.threads[id]?.parent };
+	const place = lanePlace({ ...origin, discordForWeb: postSettings().web_lanes });
+	const targetRtForLaunch = explicitLaneRuntime || effectiveLaneRuntime !== runtimeFor("lane").id ? effectiveLaneRuntime : undefined;
+	const lane = launch(String(b.name), cwdStr, String(b.brief ?? ""), laneModelSelector, b.worker_model ? String(b.worker_model) : undefined, asked || (ownerAskedModel && Boolean(laneModelSelector && isExpensive(laneModelSelector))), String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode, targetRtForLaunch, explicitWorkerRuntime);
+	if (relay) {
+		lane.relay = relay;
+		persist(lane);
+	}
+	if (place.kind === "web") {
+		lane.web = true;
+		persist(lane);
+	}
+	const goal = /^(?:목표|Goal)[^:：]*[:：]\s*(.+)$/im.exec(String(b.brief ?? ""))?.[1]?.slice(0, 300);
+	const starter = goal ? `[run] ${b.title ? String(b.title) : lane.name}: ${goal}` : undefined;
+	const channel = await discord.laneChannel(lane.name, b.title ? String(b.title) : undefined, place, starter, goal).catch(e => {
+		log(`lane channel failed: ${e}`);
+		return undefined;
+	});
+	const parent = discord.channels.homes[lane.name] ?? startedIn(origin);
+	if (parent) {
+		lane.home = parent;
+		const homeName = discord.channels.work[parent];
+		if (homeName) lane.homeName = homeName;
+		persist(lane);
+	}
+	if (asking) laneRow(asking, lane.name, primaryTarget(conv));
+	if (channel && turns && asking?.target && !asking.from && !asking.handback && !asking.bookkeeping && answerMovesToLane(place, asking.target)) turns.retarget(asking.target, `lane:${lane.name}`);
+	log(`lane ${lane.name} why (${b.owner_asked_for_lane ? "owner asked" : `${Number(b.hours)}h`}): ${String(b.why).trim().slice(0, 300)}`);
+	limitWaitStarted(STATE_FILE(), lane.name, lane.title ?? "", progress, log);
+	emit("outbox", { ts: now(), kind: "lane_start", source: "hub", lane: lane.name, ...(lane.title ? { title: lane.title } : {}), text: `lane ${lane.name} started in ${lane.cwd}` });
+	return json({ ok: true, lane: lane.name, channel, ...(lane.waiting ? { waiting: lane.waiting } : {}) });
+}
+
+async function routeCrossWorkers(req: Request, url: URL, parts: string[], agent: boolean): Promise<Response | undefined> {
+	try {
+		if (req.method === "GET" && parts.length === 2) {
+			return json({ workers: listCrossWorkers(url.searchParams.get("source") ?? undefined) });
+		}
+		if (req.method === "GET" && parts[2] && parts.length === 3) {
+			const worker = getCrossWorker(parts[2]);
+			return worker ? json({ worker }) : json({ error: `no cross-worker ${parts[2]}` }, 404);
+		}
+		if (req.method === "POST" && parts[2] === "run" && parts.length === 3) {
+			const b = await body(req);
+			const prompt = String(b.prompt ?? "").trim();
+			if (!prompt) return json({ error: "prompt is required" }, 400);
+			const rawRuntime = typeof b.runtime === "string" && b.runtime.trim() ? b.runtime.trim() : undefined;
+			const explicitRuntime = rawRuntime ? parseRuntimeId(rawRuntime) : undefined;
+			if (rawRuntime && !explicitRuntime) return json({ error: `unknown runtime "${rawRuntime}"` }, 400);
+			const rawModel = typeof b.model === "string" && b.model.trim() ? b.model.trim() : undefined;
+			if (!rawModel && !rawRuntime) {
+				return json({ error: "specify at least one of model or runtime; use native subagents for same-runtime work" }, 400);
+			}
+			let modelSelector = rawModel;
+			const thinking = typeof b.thinking === "string" && b.thinking.trim() ? b.thinking.trim() : undefined;
+			if (modelSelector && !modelSelector.includes("/")) {
+				const split = splitThinking(modelSelector);
+				const all = await availableModels();
+				const scoped = explicitRuntime ? all.filter(m => runtimeSupportsModel(explicitRuntime, m.selector)) : all;
+				const pool = scoped.length ? scoped : all;
+				if (pool.length) {
+					const picked = resolveModel(split.model, pool);
+					modelSelector = split.thinking ? `${picked}:${split.thinking}` : picked;
+				}
+			}
+			const effectiveSelector = modelSelector ? (thinking ? selectorOf({ model: splitThinking(modelSelector).model, thinking }) : modelSelector) : workerModel();
+			const resolvedRt = resolveModelRuntime(effectiveSelector, { explicit: explicitRuntime, explicitModel: Boolean(rawModel), role: "worker" });
+			if (!runtimeSupportsModel(resolvedRt, effectiveSelector)) {
+				return json({ error: `runtime "${resolvedRt}" does not support model "${effectiveSelector}"` }, 400);
+			}
+			const effSplit = splitThinking(effectiveSelector);
+			const callerRuntime = typeof b.caller_runtime === "string" ? parseRuntimeId(b.caller_runtime) : undefined;
+			const rawCallerModel = typeof b.caller_model === "string" && b.caller_model.trim() ? b.caller_model.trim() : undefined;
+			if (callerRuntime && callerRuntime === resolvedRt) {
+				const runningBase = splitThinking(runningModelFor(resolvedRt, effectiveSelector)).model;
+				const callerBase = rawCallerModel ? splitThinking(rawCallerModel).model : undefined;
+				const sameModel =
+					!rawModel ||
+					(callerBase !== undefined &&
+						(callerBase === effSplit.model ||
+							callerBase === runningBase ||
+							callerBase === effSplit.model.split("/").pop() ||
+							callerBase === runningBase.split("/").pop()));
+				if (sameModel) return json({ error: "same runtime and model as caller; use native subagents instead of dotz_worker" }, 400);
+			}
+			const source = typeof b.source === "string" && b.source.trim() ? b.source.trim() : undefined;
+			let ownerApproved = !agent;
+			if (agent && (rawModel || thinking || explicitRuntime)) {
+				const gate = ownerGate(agent, { conv: convOfTarget(source), model: rawModel ? effSplit.model : undefined, thinking: thinking || (rawModel ? effSplit.thinking : undefined), runtime: explicitRuntime }, b.owner_message);
+				if ("denied" in gate) return json({ error: gate.denied, owner_message_required: true }, 403);
+				ownerApproved = true;
+			}
+			const ownerOnly = isExpensive(effectiveSelector) || Boolean(ownerOnlyModel(effectiveSelector));
+			if (ownerOnly && !ownerApproved && !b.owner_asked_for_fable) {
+				return json({ error: `Fable and expensive/max-effort models (${effectiveSelector}) run only when the owner explicitly asks for them.` }, 409);
+			}
+			const label = typeof b.label === "string" && b.label.trim() ? b.label.trim() : undefined;
+			const tight = await budgetProblem(label ?? "cross-worker", estimateOf(b.est, prompt), Boolean(b.force), effectiveSelector, resolvedRt);
+			if (tight) {
+				const resumeAt = new Date(tight.resetAt && tight.resetAt > Date.now() ? tight.resetAt : Date.now() + BUDGET_WINDOW_HOURS * 3600_000).toISOString();
+				return json({ error: `budget gate: ${tight.text}`, resume_at: resumeAt }, 409);
+			}
+			try {
+				await ensureRuntimeReady(resolvedRt, Boolean(explicitRuntime));
+			} catch (e) {
+				if (e instanceof VerifyRequired) return json({ error: e.message, verify_required: true, login_required: e.loginRequired, runtime: e.runtime, ...(e.command ? { command: e.command } : {}) }, 409);
+				throw e;
+			}
+			const cwOpts = {
+				prompt,
+				model: modelSelector,
+				thinking,
+				runtime: resolvedRt,
+				cwd: typeof b.cwd === "string" && b.cwd.trim() ? b.cwd.trim() : undefined,
+				label,
+				source,
+				mode: (b.mode === "readonly" ? "readonly" : "edit") as "readonly" | "edit",
+				sessionKey: typeof b.session_key === "string" && b.session_key.trim() ? b.session_key.trim() : undefined,
+				maxTurns: typeof b.max_turns === "number" ? b.max_turns : undefined,
+				maxTokens: typeof b.max_tokens === "number" ? b.max_tokens : undefined,
+			};
+			if (b.wait === true) {
+				const timeoutMs = Math.min(typeof b.timeout_ms === "number" ? b.timeout_ms : 120_000, 120_000);
+				const worker = await runCrossWorker({ ...cwOpts, timeoutMs, signal: req.signal });
+				return json({ ok: true, worker });
+			}
+			const started = startCrossWorker({ ...cwOpts, timeoutMs: typeof b.timeout_ms === "number" ? b.timeout_ms : undefined });
+			return json({ ok: true, async: true, worker: started.run }, 202);
+		}
+		if (req.method === "POST" && parts[2] && parts[3] === "abort" && parts.length === 4) {
+			return json({ ok: abortCrossWorker(parts[2]) });
+		}
+	} catch (error) {
+		if (error instanceof CrossWorkerConflictError) return json({ error: error.message }, 409);
+		if (error instanceof CrossWorkerBusyError) return json({ error: error.message }, 429);
+		return json({ error: (error as Error).message }, 400);
+	}
+}
 
 export async function routeLanes(req: Request, url: URL, parts: string[], agent = false): Promise<Response | undefined> {
 	if (parts[0] === "api" && parts[1] === "channels") {
@@ -258,124 +495,7 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				const [r] = deleteLanes([parts[2]]);
 				return r!.ok ? json(r) : json({ error: r!.error }, 409);
 			}
-			if (req.method === "POST" && parts.length === 2) {
-				const b = await body(req);
-				if (b.session === QUICK) return json({ error: "the quick chat does not launch sessions; hand it to main with dotz_conv send main" }, 403);
-				const mode = parseLaneMode(b.mode);
-				if (b.mode !== undefined && !mode) return json({ error: BAD_MODE }, 400);
-				const relay = parseRelayMode(b.relay);
-				if (b.relay !== undefined && !relay) return json({ error: BAD_RELAY }, 400);
-				const conv = typeof b.session === "string" && b.session ? b.session : MAIN;
-				let laneModelSelector = typeof b.model === "string" && b.model.trim() ? b.model.trim() : undefined;
-				let ownerAskedModel = false;
-				if (laneModelSelector) {
-					const split = splitThinking(laneModelSelector);
-					const hyphen = !split.thinking ? /^(.+)-(low|medium|high|xhigh|max)$/i.exec(split.model) : undefined;
-					const baseModel = hyphen ? hyphen[1]! : split.model;
-					const baseThinking = split.thinking || hyphen?.[2]?.toLowerCase() || undefined;
-					if (!baseModel.includes("/")) {
-						const all = await availableModels();
-						const allowed = RUNTIME_PROVIDERS[runtimeFor("lane").id];
-						const scoped = allowed ? all.filter(m => allowed.includes(m.provider)) : all;
-						const pool = scoped.length ? scoped : all;
-						if (pool.length) {
-							try {
-								const picked = resolveModel(baseModel, pool);
-								laneModelSelector = baseThinking ? `${picked}:${baseThinking}` : picked;
-							} catch {}
-						}
-					}
-					if (b.owner_message !== undefined) {
-						const verifiedSplit = splitThinking(laneModelSelector);
-						const modelGate = ownerGate(agent, { conv: convOfTarget(conv), model: verifiedSplit.model, thinking: verifiedSplit.thinking || baseThinking }, b.owner_message);
-						if ("denied" in modelGate) return json({ error: modelGate.denied, owner_message_required: true }, 403);
-						ownerAskedModel = true;
-					}
-				}
-				const asked = Boolean(b.owner_asked_for_fable) || !agent;
-				const dear = [ownerAskedModel ? undefined : laneModelSelector, b.worker_model].filter(m => m && isExpensive(String(m)));
-				if (dear.length && !asked) return json({ error: `Fable and max/xhigh-effort models (${dear.join(", ")}) run only when the owner explicitly asks for them. Use the defaults, or relaunch with owner_asked_for_fable=true after they ask.` }, 409);
-				const unjustified = laneJustification(b.why, b.hours, Boolean(b.owner_asked_for_lane) || ownerAskedModel);
-				if (unjustified) {
-					log(`lane ${String(b.name)} refused: ${unjustified}`);
-					return json({ error: unjustified }, 409);
-				}
-				const unchecked = doneProblem(String(b.brief ?? ""), Boolean(b.owner_asked_for_lane));
-				if (unchecked) {
-					log(`lane ${String(b.name)} refused: ${unchecked}`);
-					return json({ error: unchecked }, 409);
-				}
-				const unnamed = titleProblem(b.title, { key: String(b.name), cwd: String(b.cwd ?? "") });
-				if (unnamed) {
-					log(`lane ${String(b.name)} refused: ${unnamed}`);
-					return json({ error: unnamed }, 409);
-				}
-				// A session for another computer (docs/fleet.md): its own rules above ran here; the other computer runs its own again.
-				const fleetLaunch = activeFleetLaunch();
-				const toPlace = () => ({ cwd: String(b.cwd ?? ""), title: String(b.title).trim(), brief: String(b.brief ?? ""), why: String(b.why).trim(), ...(b.hours !== undefined ? { hours: Number(b.hours) } : {}), ...(b.est !== undefined ? { est: Number(b.est) } : {}), ...(b.owner_asked_for_lane ? { owner_asked_for_lane: true } : {}), conv });
-				if (typeof b.computer === "string" && b.computer.trim() && !fleetLaunch?.isSelf(b.computer)) {
-					if (!fleetLaunch) return json({ error: msg().fleetUnsent }, 409);
-					const placed = await fleetLaunch.placeLaunch(toPlace(), { computer: b.computer });
-					return placed.ok ? json({ ok: true, placed: placed.computer, lane: placed.lane }) : json({ error: placed.error }, 409);
-				}
-				const est = estimateOf(b.est, String(b.brief ?? ""));
-				const tight = await budgetProblem(String(b.name), est, Boolean(b.force));
-				if (tight) {
-					// Unknown reset: the window is at most BUDGET_WINDOW_HOURS long, so that is the latest it can be.
-					const resumeAt = new Date(tight.resetAt && tight.resetAt > Date.now() ? tight.resetAt : Date.now() + BUDGET_WINDOW_HOURS * 3600_000).toISOString();
-					deferForLimit(STATE_FILE(), String(b.name), String(b.title ?? "").trim(), resumeAt, progress, log);
-					return json({ error: `budget gate: ${tight.text}. Ask the owner (now / after reset / smaller); relaunch with force=true only after they say now, or with a smaller est.`, resume_at: resumeAt }, 409);
-				}
-				// Full here and the owner switched placement on: another paired computer with room takes it; none fits -> it waits here as before.
-				const placedAuto = b.peer ? undefined : await fleetLaunch?.placeAuto(toPlace(), launchWait(String(b.cwd)) ?? waitingLanes()[0]?.waiting);
-				if (placedAuto?.ok) return json({ ok: true, placed: placedAuto.computer, lane: placedAuto.lane });
-				const peer = b.peer && typeof b.peer.name === "string" && typeof b.peer.conv === "string" ? { name: b.peer.name, conv: b.peer.conv } : undefined;
-				const home = b.home ? String(b.home) : undefined;
-				if (home && discord.status.enabled) discord.homeChannel(home);
-				// An approved stronger-model step (hub/escalate.ts) is launched from the owner's card answer, not from the turn running now.
-				// A launch from another computer (peer) belongs to no turn of this gateway, so it never takes over the turn running here.
-				// The running turn is the launching session's own (a conversation session's queue, else main's), never another session's.
-				// A session key the registry does not hold has no turn here: main's turn is never taken for it.
-				const turns = typeof b.session === "string" && b.session && b.session !== MAIN ? convs.get(b.session)?.queue : queue;
-				const asking = b.escalation || peer || !turns ? undefined : turns.current();
-				const origin = { home, asking: asking?.from ? primaryTarget(conv) : asking?.target, askingMessage: asking?.from ? undefined : asking?.replyTo, isWork: (id: string) => Boolean(discord.channels.work[id]), threadParent: (id: string) => discord.channels.threads[id]?.parent };
-				const place = lanePlace({ ...origin, discordForWeb: postSettings().web_lanes });
-				const lane = launch(String(b.name), String(b.cwd), String(b.brief ?? ""), laneModelSelector, b.worker_model ? String(b.worker_model) : undefined, asked || (ownerAskedModel && Boolean(laneModelSelector && isExpensive(laneModelSelector))), String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode);
-				if (relay) {
-					lane.relay = relay;
-					persist(lane);
-				}
-				// Started from the web: it lives in the web (its session conversation, notices and push), with no Discord channel.
-				if (place.kind === "web") {
-					lane.web = true;
-					persist(lane);
-				}
-				// The goal line of the brief ("목표...: ...") is the thread's starter message in the home channel.
-				const goal = /^(?:목표|Goal)[^:：]*[:：]\s*(.+)$/im.exec(String(b.brief ?? ""))?.[1]?.slice(0, 300);
-				const starter = goal ? `[run] ${b.title ? String(b.title) : lane.name}: ${goal}` : undefined;
-				const channel = await discord.laneChannel(lane.name, b.title ? String(b.title) : undefined, place, starter, goal).catch(e => {
-					log(`lane channel failed: ${e}`);
-					return undefined;
-				});
-				// The parent project outlives the channel map: releaseLane drops homes[lane] on stop/end, the lane record keeps it.
-				// It is where the lane was started, so a web-only lane or a failed Discord thread keeps it too.
-				const parent = discord.channels.homes[lane.name] ?? startedIn(origin);
-				if (parent) {
-					lane.home = parent;
-					const homeName = discord.channels.work[parent];
-					if (homeName) lane.homeName = homeName;
-					persist(lane);
-				}
-				if (asking) laneRow(asking, lane.name, primaryTarget(conv));
-				// Work the owner started from a work channel or a thread is answered in the lane's thread, where its reports will come.
-				// Work another session handed over (`from`) keeps its target, so its workers and answer go back to that session
-				// (2026-11-11: a conversation session's handed fixes were answered in the new lane's conversation).
-				if (channel && turns && asking?.target && !asking.from && !asking.handback && !asking.bookkeeping && answerMovesToLane(place, asking.target)) turns.retarget(asking.target, `lane:${lane.name}`);
-				log(`lane ${lane.name} why (${b.owner_asked_for_lane ? "owner asked" : `${Number(b.hours)}h`}): ${String(b.why).trim().slice(0, 300)}`);
-				limitWaitStarted(STATE_FILE(), lane.name, lane.title ?? "", progress, log);
-				emit("outbox", { ts: now(), kind: "lane_start", source: "hub", lane: lane.name, ...(lane.title ? { title: lane.title } : {}), text: `lane ${lane.name} started in ${lane.cwd}` });
-				return json({ ok: true, lane: lane.name, channel, ...(lane.waiting ? { waiting: lane.waiting } : {}) });
-			}
+			if (req.method === "POST" && parts.length === 2) return launchLaneRoute(req, agent);
 			if (req.method === "POST" && parts[3] === "send") {
 				const b = await body(req);
 				sendToLane(parts[2], String(b.text ?? ""));
@@ -425,4 +545,5 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 			return json({ error: (error as Error).message }, 400);
 		}
 	}
+	if (parts[0] === "api" && parts[1] === "cross-workers") return routeCrossWorkers(req, url, parts, agent);
 }

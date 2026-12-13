@@ -60,9 +60,10 @@ export type Config = {
 export type ContextLimits = { window?: number; compact_at?: number };
 // One target's model, thinking level and ordered fallback chain: the orchestrator, the lanes (default of every lane) and the
 // lanes' task workers. Missing values take the defaults below.
-type TargetModels = { model?: string; thinking?: string; fallback?: Array<string | FallbackEntry> };
+type TargetModels = { model?: string; thinking?: string; runtime?: string; fallback?: Array<string | FallbackEntry> };
 // `lookups`: the model lookup work (the `quick` category, explore, librarian) runs on; missing or empty = the built-in default (read by hub/lanegates.ts lookupModel through extension/guard-config.ts lookupModelFrom).
-type ModelsConfig = Partial<Record<FallbackTarget, TargetModels>> & { lookups?: { model?: string; thinking?: string } };
+// `model_runtimes`: default runtime bound per model id (without thinking suffix); `pinned_models`: extra models pinned to the main list.
+type ModelsConfig = Partial<Record<FallbackTarget, TargetModels>> & { lookups?: { model?: string; thinking?: string }; model_runtimes?: Record<string, string>; pinned_models?: string[] };
 
 export const CONFIG_FILE = join(DATA_DIR, "config.json");
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"] as const;
@@ -129,6 +130,41 @@ export function workerModel(): string {
 	const w = targetOf("workers"), d = splitThinking(DEFAULT_WORKER_MODEL);
 	const model = w.model ?? d.model, thinking = w.thinking ?? (w.model ? (splitThinking(w.model).thinking ? undefined : sweetSpot(w.model).effort) : d.thinking);
 	return thinking ? `${model}:${thinking}` : model;
+}
+export const workerRuntime = (): string | undefined => targetOf("workers").runtime || undefined;
+export const modelRuntimes = (): Record<string, string> => ({ ...(cfg.models?.model_runtimes ?? {}) });
+export const modelRuntimeOf = (selector: string): string | undefined => {
+	const id = parseSelector(selector).model;
+	return cfg.models?.model_runtimes?.[id] || undefined;
+};
+export function setModelRuntime(model: string, runtime: string | null): Record<string, string> {
+	const id = parseSelector(model).model;
+	const apply = (c: Config) => {
+		const next = { ...(c.models?.model_runtimes ?? {}) };
+		if (runtime) next[id] = runtime;
+		else delete next[id];
+		c.models = { ...c.models, model_runtimes: next };
+	};
+	const disk = readObjectForUpdate<Record<string, any>>(CONFIG_FILE);
+	apply(disk as Config);
+	writeAtomic(CONFIG_FILE, `${JSON.stringify(disk, null, 2)}\n`);
+	apply(cfg);
+	return modelRuntimes();
+}
+export const pinnedModels = (): string[] => (Array.isArray(cfg.models?.pinned_models) ? [...new Set(cfg.models.pinned_models.filter((s): s is string => typeof s === "string" && Boolean(s.trim())))] : []);
+export function setPinnedModel(model: string, pinned: boolean): string[] {
+	const id = parseSelector(model).model;
+	const apply = (c: Config) => {
+		const set = new Set(Array.isArray(c.models?.pinned_models) ? c.models.pinned_models.filter((s): s is string => typeof s === "string") : []);
+		if (pinned) set.add(id);
+		else set.delete(id);
+		c.models = { ...c.models, pinned_models: [...set] };
+	};
+	const disk = readObjectForUpdate<Record<string, any>>(CONFIG_FILE);
+	apply(disk as Config);
+	writeAtomic(CONFIG_FILE, `${JSON.stringify(disk, null, 2)}\n`);
+	apply(cfg);
+	return pinnedModels();
 }
 // Model fallback chains: entries tried in order after the primary fails at request time. One chain per layer: the
 // orchestrator, the lanes (every lane's own model) and the lanes' task workers. They apply the next time a process starts.
@@ -217,7 +253,11 @@ export const LANES_COMPACT_AT = 400_000;
 // rotate idle keepalive sessions at >= 80K (0 LLM tokens via disk handover) so the next turn avoids a cold uncached bust.
 export const AGY_ROTATE_TOKENS = 150_000;
 export const AGY_IDLE_ROTATE_TOKENS = 80_000;
-export const rotateTokensFor = (runtimeId: string): number => cfg.orchestrator?.rotate_tokens ?? (runtimeId === "agy" ? AGY_ROTATE_TOKENS : DEFAULTS.rotate_tokens);
+export const rotateTokensFor = (runtimeId: string): number => {
+	const configured = cfg.orchestrator?.rotate_tokens;
+	if (runtimeId === "agy") return configured !== undefined && configured !== DEFAULTS.rotate_tokens ? configured : AGY_ROTATE_TOKENS;
+	return configured ?? DEFAULTS.rotate_tokens;
+};
 // Defaults of the config.json keys the 구성 view shows and edits: the module that reads each key and the view (hub/harness.ts)
 // take them from here, so the screen never shows a value the gateway does not use (owner 2026-10-21: per-install values).
 // coalesce_ms 400 ms (was 2 s): catches rapid multi-paste splits while cutting 1.6 s of dead-air off single messages;
@@ -383,16 +423,23 @@ export function writeAtomic(file: string, text: string, mode?: number): void {
 	writeFileSync(tmp, text, mode === undefined ? undefined : { mode });
 	renameSync(tmp, file);
 }
-/** Selects the agent runtime for the given roles (`orchestrator.runtime` / `lanes.runtime`) in config.json only, keeping every other key; the running gateway keeps its processes' runtime until it restarts. */
 export function setRuntime(roles: ("orchestrator" | "lanes")[], runtime: string): void {
 	const disk = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
-	for (const role of roles) disk[role] = { ...disk[role], runtime };
+	for (const role of roles) {
+		disk[role] = { ...disk[role], runtime };
+		if (disk.models?.[role] && "runtime" in disk.models[role]) delete disk.models[role].runtime;
+		if (role === "orchestrator") cfg.orchestrator = { ...cfg.orchestrator, runtime };
+		else cfg.lanes = { ...cfg.lanes, runtime };
+		if (cfg.models?.[role] && "runtime" in cfg.models[role]!) delete cfg.models[role]!.runtime;
+	}
 	writeAtomic(CONFIG_FILE, `${JSON.stringify(disk, null, 2)}\n`);
 }
-/** The runtime config.json names per role now (what the next gateway start runs); undefined = no choice written, the default applies. */
 export function pendingRuntimes(): { orchestrator?: string; lanes?: string } {
 	const disk = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
-	return { orchestrator: disk.orchestrator?.runtime ?? disk.runtime, lanes: disk.lanes?.runtime ?? disk.runtime };
+	return {
+		orchestrator: disk.orchestrator?.runtime ?? disk.models?.orchestrator?.runtime ?? disk.runtime,
+		lanes: disk.lanes?.runtime ?? disk.models?.lanes?.runtime ?? disk.runtime,
+	};
 }
 // Sets this computer's name (web.machine_name; "" clears it back to the hostname-derived default), keeping every other key of config.json.
 export function setMachineName(name: string): void {

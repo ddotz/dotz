@@ -163,4 +163,27 @@ describe.each([[390, 844], [1280, 900]] as const)("at %ipx", (width, height) => 
 		expect(posts).toBe(1);
 		expect(mode).toBe("download");
 	}, 30_000);
+
+	test("completed update never re-opens 'new version' banner from stale lastCheck and suppresses redundant shell chip", async () => {
+		const v = await boot(width, height, "done");
+		await waitFor(v, `${barText} === "업데이트를 마쳤어요 · 지금 버전 ${"b".repeat(7)}"`);
+		const res = await q<{ availSameHead: boolean; availOlderCheck: boolean; hasChip: boolean; barAfterDone: boolean }>(v, `
+			const curSha = UPD.info.disk.commit.sha;
+			UPD.info.lastCheck = { at: UPD.info.flow.at, version: UPD.info.disk, ok: true, upstream: "origin/main", remoteHead: curSha, incoming: [], incomingTotal: 1, ahead: [], dropped: [], dirty: [], blocked: [] };
+			const availSameHead = updAvailable();
+			UPD.info.lastCheck = { at: new Date(Date.parse(UPD.info.flow.at) - 1000).toISOString(), version: UPD.info.disk, ok: true, upstream: "origin/main", remoteHead: "d".repeat(40), incoming: [], incomingTotal: 1, ahead: [], dropped: [], dirty: [], blocked: [] };
+			const availOlderCheck = updAvailable();
+			shellUpdated();
+			const hasChip = Boolean(document.querySelector(".shell-chip"));
+			let reloaded = false;
+			reloadPage = () => { reloaded = true; };
+			if (window.heldDone[0]) window.heldDone[0]();
+			const barAfterDone = Boolean($("#upd-bar") && $("#upd-bar").classList.contains("new"));
+			return { availSameHead, availOlderCheck, hasChip, barAfterDone };
+		`);
+		expect(res.availSameHead).toBe(false);
+		expect(res.availOlderCheck).toBe(false);
+		expect(res.hasChip).toBe(false);
+		expect(res.barAfterDone).toBe(false);
+	}, 30_000);
 });

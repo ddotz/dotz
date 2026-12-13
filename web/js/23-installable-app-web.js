@@ -108,6 +108,16 @@ let shellPending = false;
 function shellUpdated() {
   if (shellIdle()) return shellApply();
   shellPending = true;
+  const updFlow = typeof UPD !== "undefined" && UPD && UPD.info && UPD.info.flow;
+  const updJustRan = (typeof UB !== "undefined" && (UB.tapped || UB.doneTimer)) || (updFlow && (updFlow.phase === "done" || (typeof UB_ACTIVE !== "undefined" && UB_ACTIVE.includes(updFlow.phase))));
+  if (updJustRan && shellSafe()) {
+    const chip = document.querySelector(".shell-chip");
+    if (chip) chip.remove();
+    if (!updFlow || updFlow.phase === "done") {
+      if (typeof UB === "undefined" || !UB.doneTimer) shellApply();
+    }
+    return;
+  }
   if (!document.querySelector(".shell-chip")) document.body.append(el("button", { class: "shell-chip", type: "button", text: TX("settings.app.shell_chip"), onclick: shellApply }));
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", ev => { if (ev.data && ev.data.type === "shell-updated") shellUpdated(); });

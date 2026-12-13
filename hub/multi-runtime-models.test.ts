@@ -1,0 +1,322 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	AGY_ROTATE_TOKENS,
+	CONFIG_FILE,
+	DEFAULTS,
+	HUB_TOKEN,
+	cfg,
+	modelRuntimeOf,
+	modelRuntimes,
+	pinnedModels,
+	rotateTokensFor,
+	setModelRuntime,
+	setPinnedModel,
+	updateModels,
+} from "./config.ts";
+import { VerifyRequired, modelCommandChange, runCommand, setModelBinding } from "./control.ts";
+import { CROSS_WORKER_SYSTEM_NOTE, runCrossWorker } from "./cross-worker.ts";
+import { emit } from "./events.ts";
+import type { MailDeps } from "./mail.ts";
+import type { ModelInfo } from "./providers.ts";
+import { modelChoices } from "./role-defaults.ts";
+import { makeRoute } from "./routes.ts";
+import { routeLanes } from "./routes-lanes.ts";
+import {
+	adapters,
+	resolveModelRuntime,
+	runtimeForLane,
+	runtimeForWorker,
+	runtimeSupportsModel,
+} from "./runtime/index.ts";
+import { parseRuntimeId, resolveRuntimeId } from "./runtime/runtime-id.ts";
+import type { AgentEvent, AgentProcess, RuntimeAdapter, SpawnOpts } from "./runtime/types.ts";
+import { CHECKLIST, type Detected, type VerifyReport, refusalFor } from "./runtime/verify.ts";
+
+const savedModels = structuredClone(cfg.models);
+const savedOrch = structuredClone(cfg.orchestrator);
+const savedLanes = structuredClone(cfg.lanes);
+const savedRuntime = cfg.runtime;
+const route = makeRoute({ busyNow: () => [], restartGateway: () => "", restartGatewayNow: () => "", mailDeps: () => ({}) as MailDeps });
+
+const asAgent = (method: string, path: string, body?: unknown) =>
+	route(new Request(`http://hub.test${path}`, { method, headers: { "x-dotz-token": HUB_TOKEN, "content-type": "application/json" }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }));
+
+const asOwner = async (method: string, path: string, body?: unknown) => {
+	const url = new URL(`http://hub.test${path}`);
+	const req = new Request(url, { method, headers: { "content-type": "application/json" }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+	return (await routeLanes(req, url, url.pathname.split("/").filter(Boolean), false))!;
+};
+
+let msgSeq = 0;
+const say = (text: string): string => {
+	const mid = `mr-mid-${++msgSeq}`;
+	emit("inbox", { ts: new Date(Date.now()).toISOString(), kind: "message", source: "web", mid, text });
+	return mid;
+};
+
+afterEach(() => {
+	cfg.models = structuredClone(savedModels);
+	cfg.orchestrator = structuredClone(savedOrch);
+	cfg.lanes = structuredClone(savedLanes);
+	cfg.runtime = savedRuntime;
+});
+
+describe("parseRuntimeId vs resolveRuntimeId", () => {
+	test("parseRuntimeId accepts only registered runtimes and rejects model names or typos", () => {
+		expect(parseRuntimeId("omo")).toBe("omo");
+		expect(parseRuntimeId(" omp ")).toBe("omp");
+		expect(parseRuntimeId("claude")).toBe("claude");
+		expect(parseRuntimeId("agy")).toBe("agy");
+		expect(parseRuntimeId("anthropic/claude-opus-5-5")).toBeUndefined();
+		expect(parseRuntimeId("opus")).toBeUndefined();
+		expect(parseRuntimeId("bogus")).toBeUndefined();
+		expect(parseRuntimeId("")).toBeUndefined();
+		expect(parseRuntimeId(undefined)).toBeUndefined();
+		expect(resolveRuntimeId("bogus")).toBe("omo");
+	});
+});
+
+describe("per-model runtime bindings & pinned models", () => {
+	test("setModelRuntime persists binding to cfg and config.json and clears on null", () => {
+		const updated = setModelRuntime("anthropic/claude-opus-5-5:high", "omp");
+		expect(updated["anthropic/claude-opus-5-5"]).toBe("omp");
+		expect(modelRuntimeOf("anthropic/claude-opus-5-5:medium")).toBe("omp");
+		expect(modelRuntimes()["anthropic/claude-opus-5-5"]).toBe("omp");
+
+		const disk = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
+		expect(disk.models?.model_runtimes?.["anthropic/claude-opus-5-5"]).toBe("omp");
+
+		const cleared = setModelRuntime("anthropic/claude-opus-5-5", null);
+		expect(cleared["anthropic/claude-opus-5-5"]).toBeUndefined();
+		expect(modelRuntimeOf("anthropic/claude-opus-5-5")).toBeUndefined();
+	});
+
+	test("setPinnedModel adds and removes pinned models without duplicates", () => {
+		expect(setPinnedModel("anthropic/claude-opus-4-5:high", true)).toContain("anthropic/claude-opus-4-5");
+		const again = setPinnedModel("anthropic/claude-opus-4-5:high", true);
+		expect(again.filter(m => m === "anthropic/claude-opus-4-5")).toHaveLength(1);
+		expect(pinnedModels()).toContain("anthropic/claude-opus-4-5");
+
+		const removed = setPinnedModel("anthropic/claude-opus-4-5", false);
+		expect(removed).not.toContain("anthropic/claude-opus-4-5");
+	});
+});
+
+describe("resolveModelRuntime precedence & compatibility", () => {
+	test("explicitModel=true uses model_runtimes before lane/role; explicitModel=false prefers default lane/role runtime", () => {
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "omo" };
+		cfg.lanes = { ...cfg.lanes, runtime: "omo" };
+		setModelRuntime("anthropic/claude-opus-5-5", "omp");
+
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5:high", { explicit: "claude", explicitModel: true, laneRuntime: "omo", role: "lane" })).toBe("claude");
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5:high", { explicitModel: true, laneRuntime: "omo", role: "lane" })).toBe("omp");
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5:high", { explicitModel: false, laneRuntime: "omo", role: "lane" })).toBe("omo");
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5:high", { laneRuntime: "claude", role: "lane" })).toBe("claude");
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5:high", { role: "orchestrator" })).toBe("omo");
+
+		setModelRuntime("anthropic/claude-opus-5-5", null);
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5:high", { explicitModel: true, laneRuntime: "claude", role: "lane" })).toBe("claude");
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5:high", { explicitModel: true, role: "orchestrator" })).toBe("omo");
+		expect(resolveModelRuntime("agy/gemini-3-pro", { laneRuntime: "omo", role: "orchestrator" })).toBe("agy");
+	});
+
+	test("runtimeSupportsModel enforces runtime provider constraints", () => {
+		expect(runtimeSupportsModel("agy", "agy/gemini-3-pro")).toBe(true);
+		expect(runtimeSupportsModel("agy", "google/gemini-2.5-pro")).toBe(true);
+		expect(runtimeSupportsModel("agy", "anthropic/claude-opus-5-5")).toBe(false);
+		expect(runtimeSupportsModel("claude", "anthropic/claude-opus-5-5")).toBe(true);
+		expect(runtimeSupportsModel("claude", "openai/gpt-5.4")).toBe(false);
+		expect(runtimeSupportsModel("omo", "agy/gemini-3-pro")).toBe(false);
+		expect(runtimeSupportsModel("omo", "anthropic/claude-opus-5-5")).toBe(true);
+		expect(runtimeSupportsModel("omp", "openai/gpt-5.4")).toBe(true);
+	});
+});
+
+describe("/model 2/3/4-arg slash command parsing", () => {
+	test("modelCommandChange distinguishes model, thinking, and runtime arguments cleanly", () => {
+		expect(modelCommandChange("/model orchestrator anthropic/claude-opus-5-5")).toEqual({ target: "orchestrator", model: "anthropic/claude-opus-5-5" });
+		expect(modelCommandChange("/model orchestrator high")).toEqual({ target: "orchestrator", thinking: "high" });
+		expect(modelCommandChange("/model orchestrator agy")).toEqual({ target: "orchestrator", runtime: "agy" });
+		expect(modelCommandChange("/model orchestrator anthropic/claude-opus-5-5 omp")).toEqual({ target: "orchestrator", model: "anthropic/claude-opus-5-5", runtime: "omp" });
+		expect(modelCommandChange("/model orchestrator anthropic/claude-opus-5-5 high omp")).toEqual({ target: "orchestrator", model: "anthropic/claude-opus-5-5", thinking: "high", runtime: "omp" });
+	});
+
+	test("/model orchestrator <model> updates the model instead of switching runtime to omo", async () => {
+		updateModels("orchestrator", { model: "anthropic/claude-sonnet-5-5", thinking: "medium" });
+		const card = await runCommand("/model orchestrator anthropic/claude-opus-5-5");
+		expect(card.tone).toBe("ok");
+		const disk = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
+		expect(disk.models.orchestrator.model).toBe("anthropic/claude-opus-5-5");
+	});
+});
+
+describe("verify refusalFor skips re-verification on version updates", () => {
+	test("already verified passing report is not re-blocked after CLI version bump", () => {
+		const detected: Detected = { id: "agy", label: "Antigravity", installed: true, version: "1.6.1", hasAdapter: true, usable: true };
+		const passingReport: VerifyReport = {
+			runtime: "agy",
+			at: new Date().toISOString(),
+			version: "1.5.22",
+			items: CHECKLIST.map(c => ({ id: c.id, label: c.label, core: c.core, result: "ok", note: "ok" })),
+			verdict: "ok",
+		};
+		expect(refusalFor("agy", detected, passingReport, { checked: true, ready: true, accounts: 1 })).toBeUndefined();
+		expect(refusalFor("agy", detected, undefined, { checked: true, ready: true, accounts: 1 })).toBe("작동 검사를 먼저 해야 해요");
+		expect(refusalFor("agy", detected, passingReport, { checked: true, ready: false, accounts: 0 })).toContain("로그인");
+		expect(refusalFor("agy", { ...detected, installed: false }, passingReport)).toBe("설치되어 있지 않아요");
+	});
+});
+
+describe("modelChoices auto-promotion for in-use & pinned older models", () => {
+	test("promotes older models present in keep iterable while folding other older models", () => {
+		const catalog: ModelInfo[] = [
+			{ selector: "anthropic/claude-opus-5-5", name: "Opus 5.5", provider: "anthropic", reasoning: true },
+			{ selector: "anthropic/claude-opus-5-0", name: "Opus 5.0", provider: "anthropic", reasoning: true },
+			{ selector: "anthropic/claude-opus-4-6", name: "Opus 4.6", provider: "anthropic", reasoning: true },
+			{ selector: "anthropic/claude-opus-4-1", name: "Opus 4.1", provider: "anthropic", reasoning: true },
+		];
+		const choices = modelChoices(catalog, new Set(["anthropic/claude-opus-4-1"]));
+		const byId = new Map(choices.map(c => [c.selector, c]));
+
+		expect(byId.get("anthropic/claude-opus-5-5")?.older).toBe(false);
+		expect(byId.get("anthropic/claude-opus-5-0")?.older).toBe(false);
+		expect(byId.get("anthropic/claude-opus-4-6")?.older).toBe(true);
+		expect(byId.get("anthropic/claude-opus-4-6")?.promoted).toBeFalsy();
+		expect(byId.get("anthropic/claude-opus-4-1")?.older).toBe(false);
+		expect(byId.get("anthropic/claude-opus-4-1")?.promoted).toBe(true);
+	});
+});
+
+describe("concurrent multi-runtime lanes & workers", () => {
+	test("runtimeForLane and runtimeForWorker resolve independently per lane without clobbering globals", () => {
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+		cfg.lanes = { ...cfg.lanes, runtime: "omo" };
+		cfg.models = { ...cfg.models, workers: { model: "anthropic/claude-opus-5-5", thinking: "high", runtime: "omp" } };
+
+		expect(runtimeForLane({ targetRuntime: "claude", runtime: "omo" }).id).toBe("claude");
+		expect(runtimeForLane({ targetRuntime: "agy" }).id).toBe("agy");
+		expect(runtimeForLane({}).id).toBe("omo");
+
+		expect(runtimeForWorker({ workerRuntime: "claude", targetRuntime: "agy" }).id).toBe("claude");
+		expect(runtimeForWorker({ targetRuntime: "agy" }).id).toBe("omp");
+		expect(runtimeForWorker().id).toBe("omp");
+	});
+
+	test("rotateTokensFor applies AGY_ROTATE_TOKENS for unset or legacy 400K while keeping custom values", () => {
+		cfg.orchestrator = { ...cfg.orchestrator, rotate_tokens: undefined };
+		expect(rotateTokensFor("agy")).toBe(AGY_ROTATE_TOKENS);
+		cfg.orchestrator = { ...cfg.orchestrator, rotate_tokens: DEFAULTS.rotate_tokens };
+		expect(rotateTokensFor("agy")).toBe(AGY_ROTATE_TOKENS);
+		expect(rotateTokensFor("omo")).toBe(DEFAULTS.rotate_tokens);
+		cfg.orchestrator = { ...cfg.orchestrator, rotate_tokens: 250_000 };
+		expect(rotateTokensFor("agy")).toBe(250_000);
+	});
+});
+
+describe("cross-worker deterministic prefix, session_key reuse, & /api/cross-workers guards", () => {
+	test("runCrossWorker uses deterministic static prefix, short cache, and reuses session_key when matching", async () => {
+		const origOmo = adapters.omo!;
+		const calls: SpawnOpts[] = [];
+		let seq = 0;
+		const stubOmo: RuntimeAdapter = {
+			...origOmo,
+			start(o: SpawnOpts): AgentProcess {
+				calls.push(o);
+				const sessionRef = o.resume ?? `/tmp/cw-session-${++seq}.jsonl`;
+				const events: AgentEvent[] = [
+					{ type: "session", ref: sessionRef },
+					{ type: "assistant", text: `reply-${seq}`, stop: "stop" },
+					{ type: "turn_end" },
+				];
+				return {
+					pid: 1234,
+					exited: Promise.resolve(0),
+					events: (async function* () {
+						for (const ev of events) yield ev;
+					})(),
+					send() {},
+					abort() {},
+					compact() {},
+					refreshUsage() {},
+					refreshSession() {},
+					watchSubagents() {},
+					kill() {},
+				};
+			},
+		};
+		adapters.omo = stubOmo;
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-test-"));
+		try {
+			const r1 = await runCrossWorker({ prompt: "step 1", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, sessionKey: "batch-a" });
+			const r2 = await runCrossWorker({ prompt: "step 2", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, sessionKey: "batch-a" });
+			const r3 = await runCrossWorker({ prompt: "step 3", model: "anthropic/claude-opus-5-5:high", runtime: "omo", cwd: workDir, sessionKey: "batch-a" });
+			expect(r1.status).toBe("done");
+			expect(r2.status).toBe("done");
+			expect(r3.status).toBe("done");
+			expect(calls[0]!.systemNote).toBe(CROSS_WORKER_SYSTEM_NOTE);
+			expect(calls[1]!.systemNote).toBe(CROSS_WORKER_SYSTEM_NOTE);
+			expect(calls[0]!.crossWorker).toBe(true);
+			expect(calls[0]!.env.PI_CACHE_RETENTION).toBe("short");
+			expect(calls[0]!.resume).toBeUndefined();
+			expect(calls[1]!.resume).toBe("/tmp/cw-session-1.jsonl");
+			expect(calls[2]!.resume).toBeUndefined();
+		} finally {
+			adapters.omo = origOmo;
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("/api/cross-workers validates runtime, model compatibility, ownerGate, and expensive guards", async () => {
+		const listRes = await asOwner("GET", "/api/cross-workers");
+		expect(listRes.status).toBe(200);
+		expect(Array.isArray(((await listRes.json()) as { workers?: unknown[] }).workers)).toBe(true);
+
+		const badRt = await asOwner("POST", "/api/cross-workers/run", { prompt: "hi", runtime: "not-a-runtime" });
+		expect(badRt.status).toBe(400);
+
+		const incompat = await asOwner("POST", "/api/cross-workers/run", { prompt: "hi", model: "openai/gpt-5.4", runtime: "claude" });
+		expect(incompat.status).toBe(400);
+
+		const agentDenied = await asAgent("POST", "/api/cross-workers/run", { prompt: "hi", model: "anthropic/claude-opus-5-5:high" });
+		expect(agentDenied.status).toBe(403);
+
+		const expensiveDenied = await asAgent("POST", "/api/cross-workers/run", { prompt: "hi", model: "anthropic/claude-fable-5-2:high" });
+		expect(expensiveDenied.status).toBe(403);
+
+		const badOwnerMid = say("소넷 써줘");
+		const wrongAgentModel = await asAgent("POST", "/api/cross-workers/run", { prompt: "hi", model: "anthropic/claude-opus-5-5:high", owner_message: badOwnerMid });
+		expect(wrongAgentModel.status).toBe(403);
+	});
+});
+
+describe("setModelBinding, VerifyRequired, & owner-only runtime routes", () => {
+	test("setModelBinding saves runtime and pinned flags, rejects unknown runtime, and strips thinking suffix", async () => {
+		const res = await setModelBinding("anthropic/claude-sonnet-5-5:high", { runtime: "omo", pinned: true });
+		expect(res.model).toBe("anthropic/claude-sonnet-5-5");
+		expect(res.runtime).toBe("omo");
+		expect(res.pinned).toBe(true);
+		expect(res.model_runtimes["anthropic/claude-sonnet-5-5"]).toBe("omo");
+		expect(res.pinned_models).toContain("anthropic/claude-sonnet-5-5");
+
+		await expect(setModelBinding("anthropic/claude-sonnet-5-5", { runtime: "bogus" })).rejects.toThrow("unknown runtime");
+		await setModelBinding("anthropic/claude-sonnet-5-5", { runtime: null, pinned: false });
+	});
+
+	test("agent requests are forbidden on PUT /api/models/binding and POST /api/runtimes/:id/use", async () => {
+		const bindRes = await asAgent("PUT", "/api/models/binding", { model: "anthropic/claude-sonnet-5-5", runtime: "omo" });
+		expect(bindRes.status).toBe(403);
+		const useRes = await asAgent("POST", "/api/runtimes/omo/use", { roles: ["orchestrator"] });
+		expect(useRes.status).toBe(403);
+	});
+
+	test("VerifyRequired exposes structured fields for 409 API responses", () => {
+		const err = new VerifyRequired("Antigravity sign-in needed", "agy", true, "agy login");
+		expect(err).toBeInstanceOf(Error);
+		expect(err.runtime).toBe("agy");
+		expect(err.loginRequired).toBe(true);
+		expect(err.command).toBe("agy login");
+	});
+});

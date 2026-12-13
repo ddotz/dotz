@@ -1,19 +1,30 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import type { FlowRegion, MediaKind } from "./meta-prompt.ts";
 import type {
 	CreateLocalPluginSpec,
 	FlowPluginCategory,
 	FlowPluginTrigger,
 } from "./plugin-manifest.ts";
+import { getPlugin, listPlugins, runAutoPostprocessPlugins, runPostprocessPlugin, type PostprocessPluginResult } from "./plugins.ts";
 import type { PolicyRetryAttempt } from "./retry.ts";
-import { getProject, listProjects, type FlowAsset, type FlowDetectedObject, type FlowProject } from "./store.ts";
+import { flowRoot, getProject, listProjects, nextAssetPath, recordAsset, type FlowAsset, type FlowDetectedObject, type FlowProject } from "./store.ts";
 
 type ParsedArgs = {
 	command: string;
 	positionals: string[];
 	flags: Record<string, string | boolean>;
+};
+
+export type ReplGeneratedAsset = {
+	assetId: string;
+	editUrl: string;
+	outputPath: string;
+	downloadedPath?: string;
+	suggestedFilename?: string;
+	objects?: FlowDetectedObject[];
 };
 
 export type ReplResult = {
@@ -29,6 +40,7 @@ export type ReplResult = {
 	downloadedPath?: string;
 	suggestedFilename?: string;
 	objects?: FlowDetectedObject[];
+	assets?: ReplGeneratedAsset[];
 	transformApplied?: boolean;
 	alreadySignedIn?: boolean;
 	signedIn?: boolean;
@@ -160,49 +172,139 @@ function parseReplMarker(stdout: string): ReplResult | null {
 	return null;
 }
 
-export function runAsideRepl(
-	title: string,
-	script: string,
+export type RunAsideReplDeps = {
+	platform?: string;
+	spawnRepl?: (
+		args: string[],
+		timeoutMs: number,
+		env: NodeJS.ProcessEnv,
+	) => { exitCode: number | null; stdout: string; stderr: string };
+	launchAside?: () => void;
+	checkAsidePort?: () => boolean;
+	sleepMs?: (ms: number) => void;
+	maxWaitAttempts?: number;
+	pollIntervalMs?: number;
+};
+
+export function isAsideConnectionError(text: string): boolean {
+	return /Could not connect to Aside|ECONNREFUSED|127\.0\.0\.1:21420|connection refused/i.test(text);
+}
+
+function waitSync(ms: number): void {
+	if (ms <= 0) return;
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function defaultSpawnRepl(
+	args: string[],
 	timeoutMs: number,
-	secretOpts?: { args: string[]; env: Record<string, string> },
-): { result: ReplResult; exitCode: number } {
-	const args = ["aside", "repl", "--agent", "other", "--title", title, ...(secretOpts?.args ?? []), "--", script];
+	env: NodeJS.ProcessEnv,
+): { exitCode: number | null; stdout: string; stderr: string } {
 	const proc = Bun.spawnSync(args, {
 		stdout: "pipe",
 		stderr: "pipe",
-		timeout: Math.max(timeoutMs + 25_000, 130_000),
-		env: secretOpts ? { ...process.env, ...secretOpts.env } : process.env,
+		timeout: timeoutMs,
+		env,
 	});
-	const stdout = proc.stdout ? Buffer.from(proc.stdout).toString("utf8") : "";
-	const stderr = proc.stderr ? Buffer.from(proc.stderr).toString("utf8") : "";
+	return {
+		exitCode: proc.exitCode,
+		stdout: proc.stdout ? Buffer.from(proc.stdout).toString("utf8") : "",
+		stderr: proc.stderr ? Buffer.from(proc.stderr).toString("utf8") : "",
+	};
+}
 
-	if (proc.exitCode === 127 || /ENOENT|not found/i.test(stderr)) {
+function defaultLaunchAside(): void {
+	Bun.spawnSync(["open", "-g", "-j", "-a", "Aside"], {
+		stdout: "ignore",
+		stderr: "ignore",
+		timeout: 5_000,
+	});
+}
+
+function defaultCheckAsidePort(): boolean {
+	const probe = Bun.spawnSync(["nc", "-z", "-w", "1", "127.0.0.1", "21420"], {
+		stdout: "ignore",
+		stderr: "ignore",
+		timeout: 1_500,
+	});
+	return probe.exitCode === 0;
+}
+
+function interpretReplProc(proc: { exitCode: number | null; stdout: string; stderr: string }): {
+	kind: "aside_missing" | "done" | "error";
+	out: { result: ReplResult; exitCode: number };
+} {
+	if (proc.exitCode === 127 || /ENOENT|not found/i.test(proc.stderr)) {
 		return {
-			exitCode: 2,
-			result: { ok: false, reason: "aside_missing", message: "aside CLI not found in PATH" },
+			kind: "aside_missing",
+			out: {
+				exitCode: 2,
+				result: { ok: false, reason: "aside_missing", message: "aside CLI not found in PATH" },
+			},
 		};
 	}
 
-	const parsed = parseReplMarker(stdout);
+	const parsed = parseReplMarker(proc.stdout);
 	if (parsed) {
-		if (parsed.ok) return { exitCode: 0, result: parsed };
-		if (parsed.reason === "policy_blocked") return { exitCode: 4, result: parsed };
+		if (parsed.ok) return { kind: "done", out: { exitCode: 0, result: parsed } };
+		if (parsed.reason === "policy_blocked") return { kind: "done", out: { exitCode: 4, result: parsed } };
 		const isAuthBlock =
 			parsed.reason === "login_required" ||
 			parsed.reason === "captcha_required" ||
 			parsed.reason === "mfa_required" ||
 			parsed.reason === "invalid_credentials";
-		return { exitCode: isAuthBlock ? 3 : 1, result: parsed };
+		return { kind: "done", out: { exitCode: isAuthBlock ? 3 : 1, result: parsed } };
 	}
 
 	return {
-		exitCode: proc.exitCode || 1,
-		result: {
-			ok: false,
-			reason: "repl_error",
-			message: (stderr || stdout || `aside repl failed with exit ${proc.exitCode}`).trim().slice(0, 600),
+		kind: "error",
+		out: {
+			exitCode: proc.exitCode || 1,
+			result: {
+				ok: false,
+				reason: "repl_error",
+				message: (proc.stderr || proc.stdout || `aside repl failed with exit ${proc.exitCode}`).trim().slice(0, 600),
+			},
 		},
 	};
+}
+
+export function runAsideRepl(
+	title: string,
+	script: string,
+	timeoutMs: number,
+	secretOpts?: { args: string[]; env: Record<string, string> },
+	deps?: RunAsideReplDeps,
+): { result: ReplResult; exitCode: number } {
+	const args = ["aside", "repl", "--agent", "other", "--title", title, ...(secretOpts?.args ?? []), "--", script];
+	const procTimeout = Math.max(timeoutMs + 25_000, 130_000);
+	const env = secretOpts ? { ...process.env, ...secretOpts.env } : process.env;
+	const spawnRepl = deps?.spawnRepl ?? defaultSpawnRepl;
+	const platform = deps?.platform ?? process.platform;
+
+	let proc = spawnRepl(args, procTimeout, env);
+	let interpreted = interpretReplProc(proc);
+
+	if (
+		interpreted.kind === "error" &&
+		platform === "darwin" &&
+		isAsideConnectionError(`${proc.stderr}\n${proc.stdout}`)
+	) {
+		const launchAside = deps?.launchAside ?? defaultLaunchAside;
+		const checkAsidePort = deps?.checkAsidePort ?? defaultCheckAsidePort;
+		const sleepMs = deps?.sleepMs ?? waitSync;
+		const maxAttempts = deps?.maxWaitAttempts ?? 12;
+		const intervalMs = deps?.pollIntervalMs ?? 400;
+		launchAside();
+		for (let i = 0; i < maxAttempts; i++) {
+			if (checkAsidePort()) break;
+			sleepMs(intervalMs);
+		}
+		proc = spawnRepl(args, procTimeout, env);
+		interpreted = interpretReplProc(proc);
+	}
+
+	return interpreted.out;
 }
 
 export function failBlockedOrError(res: ReplResult, exitCode: number, asJson: boolean): never {
@@ -319,7 +421,10 @@ export function resolveProjectAndAsset(
 	return { project, asset };
 }
 
-export function detectDownloadExt(result: ReplResult, fallbackKind: MediaKind): string {
+export function detectDownloadExt(
+	result: Pick<ReplResult, "downloadedPath" | "suggestedFilename">,
+	fallbackKind: MediaKind,
+): string {
 	const raw = extname(result.downloadedPath || result.suggestedFilename || "").replace(/^\./, "").toLowerCase();
 	if (/^(png|jpe?g|webp|mp4|webm|mov|m4v)$/.test(raw)) return raw === "jpeg" ? "jpg" : raw;
 	return fallbackKind === "video" ? "mp4" : "png";
@@ -380,4 +485,186 @@ export function moveToFinalPath(sourcePath: string, finalPath: string): string {
 		}
 	}
 	return finalPath;
+}
+
+function inferStandaloneKind(filePath: string, explicitKind: string | undefined): MediaKind {
+	if (explicitKind) return parseKind(explicitKind);
+	const ext = extname(filePath).toLowerCase();
+	return /^\.(mp4|webm|mov|m4v|mkv|avi)$/.test(ext) ? "video" : "image";
+}
+
+export function runStandalonePostprocess(opts: {
+	dataDir: string;
+	filePath: string;
+	pluginId?: string;
+	kind?: string;
+	outputPath?: string;
+}):
+	| { ok: true; sourcePath: string; deliveredPath: string; applied: boolean; runs: PostprocessPluginResult[] }
+	| { ok: false; error: string; sourcePath?: string; deliveredPath?: string; applied?: boolean; runs?: PostprocessPluginResult[] } {
+	const resolvedSource = resolve(opts.filePath);
+	if (!existsSync(resolvedSource) || !statSync(resolvedSource).isFile()) {
+		return { ok: false, error: `Source file not found: ${resolvedSource}` };
+	}
+	const canonicalSource = realpathSync(resolvedSource);
+	const explicitOutput = opts.outputPath ? resolve(opts.outputPath) : undefined;
+	if (explicitOutput) {
+		let sameTarget = explicitOutput === resolvedSource;
+		if (!sameTarget && existsSync(explicitOutput)) {
+			try {
+				sameTarget = realpathSync(explicitOutput) === canonicalSource;
+			} catch (err) {
+				void err;
+			}
+		}
+		if (sameTarget) {
+			return { ok: false, error: `Output path must not overwrite source file: ${explicitOutput}` };
+		}
+	}
+
+	const kind = inferStandaloneKind(resolvedSource, opts.kind);
+	const targets = opts.pluginId
+		? (() => {
+			const plugin = getPlugin(opts.dataDir, opts.pluginId);
+			return plugin ? [plugin] : null;
+		})()
+		: listPlugins(opts.dataDir).filter(
+			p => p.enabled && (p.trigger === "auto" || p.autoDeliver === true) && p.kinds.includes(kind),
+		);
+
+	if (targets === null) {
+		return { ok: false, error: `플러그인을 찾을 수 없습니다: ${opts.pluginId}` };
+	}
+	if (targets.length === 0) {
+		return {
+			ok: true,
+			sourcePath: resolvedSource,
+			deliveredPath: resolvedSource,
+			applied: false,
+			runs: [],
+		};
+	}
+
+	const st = statSync(canonicalSource);
+	const postprocessedDir = join(flowRoot(opts.dataDir), "postprocessed");
+	const safeBase = basename(resolvedSource).replace(/[^a-zA-Z0-9._-]+/g, "_") || "asset";
+	let currentSource = resolvedSource;
+	const runs: PostprocessPluginResult[] = [];
+	for (let i = 0; i < targets.length; i++) {
+		const plugin = targets[i]!;
+		const shortHash = createHash("sha256")
+			.update(`${canonicalSource}:${st.mtimeMs}:${st.size}:${plugin.id}:${i}`)
+			.digest("hex")
+			.slice(0, 8);
+		const isLast = i === targets.length - 1;
+		const outputPath =
+			isLast && explicitOutput
+				? explicitOutput
+				: join(postprocessedDir, `${plugin.id}-${shortHash}-${safeBase}`);
+		const res = runPostprocessPlugin({
+			dataDir: opts.dataDir,
+			pluginId: plugin.id,
+			sourcePath: currentSource,
+			outputPath,
+			kind,
+			projectId: "standalone",
+			assetId: shortHash,
+			version: 1,
+			allowDisabled: Boolean(opts.pluginId),
+		});
+		runs.push(res);
+		if (res.ok) {
+			currentSource = res.localPath;
+		}
+	}
+	const failed = runs.filter((r): r is { ok: false; pluginId: string; error: string } => !r.ok);
+	const applied = runs.some(r => r.ok);
+	if (failed.length > 0) {
+		return {
+			ok: false,
+			error: failed.map(f => `${f.pluginId}: ${f.error}`).join("; "),
+			sourcePath: resolvedSource,
+			deliveredPath: currentSource,
+			applied,
+			runs,
+		};
+	}
+	return {
+		ok: true,
+		sourcePath: resolvedSource,
+		deliveredPath: currentSource,
+		applied,
+		runs,
+	};
+}
+
+export type FinalizedGeneratedAsset = {
+	asset: FlowAsset;
+	deliveredPath: string;
+	postprocess?: PostprocessPluginResult[];
+};
+
+export function finalizeGeneratedAssets(opts: {
+	dataDir: string;
+	result: ReplResult;
+	kind: MediaKind;
+	stagingPath: string;
+	title: string;
+	prompt: string;
+	koSummary: string;
+	aspect: string;
+	resolution: string;
+}): FinalizedGeneratedAsset[] {
+	const projectId = opts.result.projectId!;
+	const projectUrl = opts.result.projectUrl ?? `https://flow.google.com/project/${projectId}`;
+	const prevProject = getProject(opts.dataDir, projectId);
+	const baseVersion = (prevProject?.assets.reduce((m, a) => Math.max(m, a.version), 0) ?? 0) + 1;
+	const rawItems: ReplGeneratedAsset[] =
+		Array.isArray(opts.result.assets) && opts.result.assets.length > 0
+			? opts.result.assets
+			: [
+				{
+					assetId: opts.result.assetId!,
+					editUrl: opts.result.editUrl!,
+					outputPath: opts.result.outputPath ?? opts.stagingPath,
+					downloadedPath: opts.result.downloadedPath,
+					suggestedFilename: opts.result.suggestedFilename,
+					objects: opts.result.objects,
+				},
+			];
+	const outcomes: FinalizedGeneratedAsset[] = [];
+	for (let i = 0; i < rawItems.length; i++) {
+		const item = rawItems[i]!;
+		const version = baseVersion + i;
+		const realExt = detectDownloadExt(item, opts.kind);
+		const sourceFile =
+			item.downloadedPath && existsSync(item.downloadedPath)
+				? item.downloadedPath
+				: item.outputPath || opts.stagingPath;
+		const localPath = moveToFinalPath(sourceFile, nextAssetPath(opts.dataDir, projectId, opts.kind, version, realExt));
+		const detectedObjects = Array.isArray(item.objects) && item.objects.length > 0 ? item.objects : undefined;
+		const recorded = recordAsset(
+			opts.dataDir,
+			{ projectId, projectUrl, title: opts.title },
+			{
+				assetId: item.assetId,
+				kind: opts.kind,
+				version,
+				prompt: opts.prompt,
+				koSummary: opts.koSummary,
+				editUrl: item.editUrl,
+				localPath,
+				aspect: opts.aspect,
+				resolution: opts.resolution,
+				...(detectedObjects ? { objects: detectedObjects } : {}),
+			},
+		);
+		const post = runAutoPostprocessPlugins(opts.dataDir, projectId, recorded);
+		outcomes.push({
+			asset: post.asset,
+			deliveredPath: post.deliveredPath,
+			...(post.results.length ? { postprocess: post.results } : {}),
+		});
+	}
+	return outcomes;
 }

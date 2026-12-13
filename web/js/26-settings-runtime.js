@@ -8,6 +8,15 @@ async function loadRuntimes(refresh) {
   try { RT = await api(`/api/runtimes${refresh ? "?refresh=1" : ""}`); } catch { return; }
   if (current === "settings" || current === "runtime") renderSettings();
 }
+function rtModelsLink() {
+  return el("div", { class: "list" },
+    el("button", { class: "li tap", type: "button", "data-open-models": "1", onclick: () => { if (typeof openModels === "function") openModels(); } },
+      el("span", { class: "lead" }, icon("model")),
+      el("span", { class: "tx" },
+        el("div", { class: "hd", text: TX("settings.mr.open_models_from_rt") }),
+        el("div", { class: "sup", text: TX("settings.mr.open_models_from_rt_sub") })),
+      el("span", { class: "li-end" }, icon("chev", "chev"))));
+}
 function rtSection() {
   if (!RT) return [];
   // Only the chosen harness is listed (two rows when the assistant and the sessions run on different ones); tapping a row opens the
@@ -24,7 +33,7 @@ function rtSection() {
   });
   const pending = RT.restart_needed ? [el("div", { class: "list" }, el("div", { class: "li", "data-pending": "1" }, el("span", { class: "tx" }, el("div", { class: "hd", text: TX("connect.rt.pending", { list: rtPendingList() }) })),
     liEnd(el("button", { type: "button", class: "btn inrow", onclick: ev => rtRestart(ev.currentTarget), text: TX("connect.restart") }))))] : [];
-  return [el("div", { class: "sec", text: TX("settings.page.runtime") }), el("div", { class: "list" }, ...rows), ...pending, el("div", { class: "note", text: TX("settings.upd.rt_note") })];
+  return [el("div", { class: "sec", text: TX("settings.page.runtime") }), el("div", { class: "list" }, ...rows), ...pending, rtModelsLink(), el("div", { class: "note", text: TX("settings.upd.rt_note") })];
 }
 const rtPendingList = () => Object.keys(RT_ROLE).filter(k => RT.pending[k] !== RT.current[k]).map(k => `${RT_ROLE[k]} → ${(RT.runtimes.find(x => x.id === RT.pending[k]) || { label: RT.pending[k] }).label}`).join(" · ");
 const rtRestart = btn => busy(btn, async () => { await api("/api/update/restart", "POST", {}); toast(TX("connect.restart_later")); });
@@ -32,13 +41,13 @@ function rtBadge(it) {
   const [label, tone] = RT_RESULT[it.result] || [it.result, ""];
   return el("span", { class: `tag ${it.core && it.result !== "ok" && tone === "warn" ? "err" : tone}`, text: label });
 }
-function rtReportView(r, report) {
+function rtReportView(r, report, refusal) {
   const core = report.items.filter(i => i.core && i.result !== "ok" && i.result !== "adapted" && i.result !== "disabled");
   const changed = report.items.filter(i => i.result !== "ok").length;
-  const stale = r.id !== "omo" && !!(r.version && report.version !== r.version);   // OmO switches without a check (usable() in rtFlow), so an old check asks nothing of it
+  const stale = Boolean(refusal && /버전|version|재검사|re-?check/i.test(String(refusal)));
   const sum = !r.hasAdapter ? TX("connect.rt.no_adapter")
     : report.verdict === "blocked" ? TX("connect.rt.blocked", { list: core.map(i => i.label).join(", ") })
-    : stale ? TX("connect.rt.stale", { from: report.version || "?", to: r.version })
+    : stale ? TX("connect.rt.stale", { from: report.version || "?", to: r.version || "?" })
     : report.verdict === "adjusted" ? TX("connect.rt.adjusted", { n: changed }) : TX("connect.rt.all_ok");
   const meta = `${new Date(report.at).toLocaleString(TX_LOCALE, { dateStyle: "short", timeStyle: "short" })}${report.version ? ` · v${report.version}` : ""}`;
   return el("div", { class: "rt-rep", style: "display:flex;flex-direction:column;gap:var(--sp-2)" },
@@ -50,15 +59,29 @@ function rtReportView(r, report) {
 function rtFlow(r) {
   const roles = new Set(["orchestrator", "lanes"]);
   let report = null, st = null, timer = 0, checking = false;
+  let switchable = typeof r.switchable === "boolean" ? r.switchable : undefined;
+  let refusal = r.refusal ?? null;
   const box = el("div", { style: "display:flex;flex-direction:column;gap:var(--sp-3)" });
   const err = usErr();
-  const d = dialog({ classic: true, title: TX("connect.rt.switch_to", { name: r.label }), body: [box, err], wide: true, onclose: () => { clearInterval(timer); rtLive = null; loadRuntimes(true); } });
+  const d = dialog({ classic: true, title: TX("connect.rt.switch_to", { name: r.label }), body: [box, err], wide: true, onclose: () => { clearInterval(timer); rtLive = null; loadRuntimes(true); if (typeof loadModels === "function") loadModels(true, true); } });
   const broken = () => !!(r.login && r.login.broken);   // the runtime cannot load its settings: no sign-in can be read until they are fixed
   const needLogin = () => !!(r.login && r.login.checked && !r.login.ready && !r.login.broken);
   const webLogin = RT_WEB_LOGIN[r.id];
-  const usable = () => r.hasAdapter && !needLogin() && !broken() && (r.id === "omo" && r.installed !== false || (report && report.verdict !== "blocked" && !(r.version && report.version !== r.version)));
+  const isRunning = () => Boolean(checking || (st && st.running));
+  const usable = () => {
+    if (typeof switchable === "boolean") return switchable && !isRunning() && !needLogin() && !broken();
+    return Boolean(r.hasAdapter && !needLogin() && !broken() && ((r.id === "omo" && r.installed !== false) || (report && report.verdict !== "blocked")));
+  };
   async function pull() {
-    try { const x = await api(`/api/runtimes/${r.id}`); report = x.report; st = x.state; } catch { return; }
+    try {
+      const x = await api(`/api/runtimes/${r.id}`);
+      report = x.report;
+      st = x.state;
+      if (typeof x.switchable === "boolean") switchable = x.switchable;
+      if ("refusal" in x) refusal = x.refusal ?? null;
+      if (x.version != null) r.version = x.version;
+      if (x.login) r.login = x.login;
+    } catch { return; }
     if (checking && !(st && st.running)) { checking = false; clearInterval(timer); rtLive = null; }
     paint();
   }
@@ -77,15 +100,16 @@ function rtFlow(r) {
   }
   async function pullLogin() {
     try { r.login = await api(`/api/runtimes/${r.id}/login`); } catch { return; }   // the whole state, command included: a merge would keep a broken flag the new read no longer has
-    paint();
+    if (!needLogin() && !broken()) await pull();
+    else paint();
   }
   function paint() {
     clear(box);
-    const running = checking || (st && st.running);
+    const running = isRunning();
     if (broken()) box.append(el("p", { text: TX("connect.rt.broken", { name: r.label }) }));
     if (needLogin()) box.append(el("p", { text: webLogin ? TX("connect.rt.login_needed_web") : TX("connect.rt.login_needed") }));
     if (running) box.append(el("div", {}, el("p", { text: [TX("connect.rt.checking"), st && st.current].filter(Boolean).join(" · ") }), el("div", { class: "bar" }, el("i", { style: `width:${st && st.total ? Math.round((st.done / st.total) * 100) : 4}%` })), el("div", { class: "note", text: st && st.total ? TX("connect.rt.progress", { done: st.done, total: st.total }) : TX("connect.rt.starting") })));
-    else if (report && !needLogin() && !broken()) box.append(rtReportView(r, report));   // the sign-in comes first: the check needs it too
+    else if (report && !needLogin() && !broken()) box.append(rtReportView(r, report, refusal));   // the sign-in comes first: the check needs it too
     else if (r.id === "omo" && r.hasAdapter) box.append(el("p", { text: TX("connect.rt.omo_note") }));
     else box.append(el("p", { text: r.hasAdapter ? TX("connect.rt.check_note", r.limits || {}) : TX("connect.rt.no_adapter_check") }));
     if (r.hasAdapter) box.append(roleBar());
@@ -96,7 +120,7 @@ function rtFlow(r) {
       : { label: TX("connect.rt.login_open"), kind: "tonal", onclick: () => openShell({ command: r.login.command }) }, { label: TX("connect.rt.login_recheck"), kind: "text", onclick: async () => { await pullLogin(); toast(needLogin() ? TX("connect.rt.login_still") : TX("connect.rt.login_done")); } });
     else if (!running) acts.push({ label: report ? TX("connect.rt.recheck") : TX("connect.rt.run_check"), kind: report ? "text" : "tonal", onclick: () => check() });
     acts.push({ label: TX("connect.rt.switch"), kind: "pri", disabled: running || !usable() || !roles.size, onclick: (c, btn) => usRun(btn, err, async () => {
-      try { const res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles] }); toast(res.applies); c(); }
+      try { const res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles] }); toast(res.applies); if (typeof loadModels === "function") loadModels(true, true); c(); }
       catch (e) { await pull(); throw e; } }) });
     d.setActions(acts);
   }

@@ -93,10 +93,11 @@ export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, st
 		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry"], env: agyChildEnv(o) };
 	}
 	const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
+	const withHarness = Boolean(o.codingHarness && !o.crossWorker);
 	installPlugin(join(geminiDir, "config", "plugins", "dotz"));
-	if (o.codingHarness) installHarnessPlugin(o.codingHarness, geminiDir);
-	reconcilePlugins(geminiDir, o.codingHarness ? new Set(["dotz", HARNESS_PLUGIN]) : new Set(["dotz"]), dataDir);
-	const env = agyChildEnv(o, o.codingHarness ? { ...gateRulesEnv(), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {});
+	if (withHarness) installHarnessPlugin(o.codingHarness!, geminiDir);
+	reconcilePlugins(geminiDir, withHarness ? new Set(["dotz", HARNESS_PLUGIN]) : new Set(["dotz"]), dataDir);
+	const env = agyChildEnv(o, withHarness ? { ...gateRulesEnv(), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {});
 	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry", "--gemini-dir", geminiDir], env, geminiDir };
 }
 

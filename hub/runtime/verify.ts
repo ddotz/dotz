@@ -235,8 +235,8 @@ async function loginFor(d: Detected | undefined, fresh = false): Promise<LoginSt
 	return state;
 }
 
-export async function loginView(id: RuntimeId) {
-	return { id, ...(await loginFor((await detectAll()).find(d => d.id === id), true)), command: loginCommand(id) };
+export async function loginView(id: RuntimeId, fresh = true) {
+	return { id, ...(await loginFor((await detectAll()).find(d => d.id === id), fresh)), command: loginCommand(id) };
 }
 
 export function refusalFor(id: string, detected: Detected | undefined, report: VerifyReport | undefined, login?: LoginState): string | undefined {
@@ -250,7 +250,6 @@ export function refusalFor(id: string, detected: Detected | undefined, report: V
 	// The stored verdict is not trusted: it is recomputed, and a report missing a core item counts as blocked.
 	const missingCore = CHECKLIST.some(c => c.core && !report.items.some(i => i.id === c.id));
 	if (missingCore || verdictOf(report.items) === "blocked") return "작동 검사에서 막혔어요. 핵심 항목이 통과해야 해요";
-	if (detected.version && report.version !== detected.version) return `검사한 뒤 버전이 바뀌었어요 (${report.version ?? "알 수 없음"} → ${detected.version}). 다시 검사해 주세요`;
 	return undefined;
 }
 

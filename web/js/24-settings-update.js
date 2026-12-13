@@ -30,6 +30,10 @@ function updAvailable() {
   if (!i || i.error) return false;
   const { pending, c } = updState(i);
   if (!c || !c.ok || pending) return false;
+  const disk = i.disk || i.running;
+  if (c.remoteHead && disk && disk.commit && disk.commit.sha && c.remoteHead === disk.commit.sha) return false;
+  if (c.available && disk && disk.release && !updRelNewer(disk.release, c.available)) return false;
+  if (i.flow && i.flow.phase === "done" && c.at && i.flow.at && Date.parse(c.at) <= Date.parse(i.flow.at)) return false;
   if (c.rewrite) return true;
   return c.available ? updRelNewer(c.version && c.version.release, c.available) : c.incomingTotal > 0;
 }
@@ -97,7 +101,11 @@ function paintUpdBar() {
     ...(UB_ACTIVE.includes(s.phase) || s.phase === "done" ? [] : [el("button", { type: "button", class: "x", "aria-label": TX("common.close"), text: "×", onclick: () => ubSee(s.id) })]));
   ubFit();
   // A finished update says 완료 for a moment and then goes by itself (owner 2026-11-03: no × to press); before that the bar stays as it is.
-  if (s.phase === "done" && !UB.doneTimer) UB.doneTimer = setTimeout(() => { UB.doneTimer = 0; ubSee(s.id); }, UB_DONE_MS);
+  if (s.phase === "done" && !UB.doneTimer) UB.doneTimer = setTimeout(() => {
+    UB.doneTimer = 0;
+    ubSee(s.id);
+    if (typeof shellPending !== "undefined" && shellPending && typeof shellSafe === "function" && shellSafe() && typeof shellApply === "function") shellApply();
+  }, UB_DONE_MS);
 }
 // The tap: the hub downloads, tests and restarts when idle; the page follows it until the restarted gateway answers.
 async function updNow() {
@@ -265,8 +273,9 @@ function hvSection() {
   if (pending) list.push(hvJobLine(pending));
   else for (const h of hs) if (h.job && h.job.status !== "current") list.push(hvJobLine(h.job));
   const notes = [hvNote(TX("settings.upd.rt_note"))];
+  const modelsLink = typeof rtModelsLink === "function" ? [rtModelsLink()] : [];
   return [el("div", { class: "sec sec-act" }, el("span", { text: TX("settings.upd.rt_versions") }), hvNew() ? el("span", { class: "tag warn upd-new", text: TX("settings.tag.new_version") }) : null,
-    el("button", { class: "btn tonal sm", type: "button", disabled: HV.press || !!(HV.info && HV.info.checking), onclick: ev => hvCheck(ev.currentTarget) }, HV.press ? TX("settings.upd.checking") : TX("settings.upd.check"))), el("div", { class: "list" }, ...list), ...notes];
+    el("button", { class: "btn tonal sm", type: "button", disabled: HV.press || !!(HV.info && HV.info.checking), onclick: ev => hvCheck(ev.currentTarget) }, HV.press ? TX("settings.upd.checking") : TX("settings.upd.check"))), el("div", { class: "list" }, ...list), ...modelsLink, ...notes];
 }
 function updateSection() {
   const i = UPD.info;

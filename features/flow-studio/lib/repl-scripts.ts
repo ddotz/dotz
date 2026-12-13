@@ -19,44 +19,8 @@ function wrapRepl(body: string): string {
 	return `await (async () => {\n${body.trim()}\n})();`;
 }
 
-export function buildGenerateScript(opts: {
-	kind: MediaKind;
-	prompt: string;
-	projectUrl?: string;
-	aspect: string;
-	resolution?: string;
-	model?: string;
-	thinking?: string;
-	count: number;
-	videoMode?: "frames" | "ingredients";
-	exportResolution?: string;
-	allowPaidExport?: boolean;
-	outputPath: string;
-	timeoutMs?: number;
-}): string {
-	const timeoutMs = capReplTimeout(opts.timeoutMs, opts.kind === "video" ? 105_000 : 90_000);
-	const count = Math.max(1, Math.min(4, Math.round(opts.count || 1)));
-	const cfg = JSON.stringify({
-		kind: opts.kind,
-		prompt: opts.prompt,
-		projectUrl: opts.projectUrl ?? "",
-		aspect: opts.aspect,
-		resolution: opts.resolution ?? "",
-		model: opts.model ?? "",
-		thinking: opts.thinking ?? "",
-		count,
-		videoMode: opts.videoMode ?? "frames",
-		exportResolution: opts.exportResolution ?? "",
-		allowPaidExport: Boolean(opts.allowPaidExport),
-		outputPath: opts.outputPath,
-		timeoutMs,
-	});
-
-	return wrapRepl(`
-const CFG = ${cfg};
-${sharedHelpersSource()}
-
-const configureSettings = async (p) => {
+function configureSettingsHelperSource(): string {
+	return `const configureSettings = async (p) => {
   await dismissFlowOverlays(p);
   const trigger = p.getByRole("button", { name: /설정 트리거|Settings/i }).first();
   if (!(await clickIfVisible(trigger, 4000))) return;
@@ -68,9 +32,9 @@ const configureSettings = async (p) => {
       "nano-banana-3": /Nano Banana 3/i,
       "nano-banana-2": /Nano Banana 2/i,
       "imagen-4": /Imagen 4/i,
-      "veo-3.1-fast": /Veo 3\.1\s*[-–]?\s*Fast/i,
-      "veo-3.1-quality": /Veo 3\.1\s*[-–]?\s*Quality/i,
-      "omni-1.2-flash": /Omni 1\.2/i,
+      "veo-3.1-fast": /Veo 3\\.1\\s*[-–]?\\s*Fast/i,
+      "veo-3.1-quality": /Veo 3\\.1\\s*[-–]?\\s*Quality/i,
+      "omni-1.2-flash": /Omni 1\\.2/i,
     };
     const re = labels[modelId] || new RegExp(modelId.replace(/[-/\\\\^$*+?.()|[\\]{}]/g, "\\\\$&"), "i");
     const modelBtn = p.getByRole("button", { name: /모델|Model|Nano Banana|Imagen|Veo|Omni/i }).first();
@@ -128,7 +92,47 @@ const configureSettings = async (p) => {
   await clickIfVisible(p.getByRole("radio", { name: "x" + CFG.count, exact: true }), 2000);
   await p.keyboard.press("Escape").catch(() => false);
   await sleep(250);
-};
+};`;
+}
+
+export function buildGenerateScript(opts: {
+	kind: MediaKind;
+	prompt: string;
+	projectUrl?: string;
+	aspect: string;
+	resolution?: string;
+	model?: string;
+	thinking?: string;
+	count: number;
+	videoMode?: "frames" | "ingredients";
+	exportResolution?: string;
+	allowPaidExport?: boolean;
+	outputPath: string;
+	timeoutMs?: number;
+}): string {
+	const timeoutMs = capReplTimeout(opts.timeoutMs, opts.kind === "video" ? 105_000 : 90_000);
+	const count = Math.max(1, Math.min(4, Math.round(opts.count || 1)));
+	const cfg = JSON.stringify({
+		kind: opts.kind,
+		prompt: opts.prompt,
+		projectUrl: opts.projectUrl ?? "",
+		aspect: opts.aspect,
+		resolution: opts.resolution ?? "",
+		model: opts.model ?? "",
+		thinking: opts.thinking ?? "",
+		count,
+		videoMode: opts.videoMode ?? "frames",
+		exportResolution: opts.exportResolution ?? "",
+		allowPaidExport: Boolean(opts.allowPaidExport),
+		outputPath: opts.outputPath,
+		timeoutMs,
+	});
+
+	return wrapRepl(`
+const CFG = ${cfg};
+${sharedHelpersSource()}
+
+${configureSettingsHelperSource()}
 
 let tab;
 try {
@@ -172,14 +176,51 @@ try {
   await dismissFlowOverlays(tab);
   await genBtn.click();
   await sleep(1200);
-  const stillUnsent = await promptBox.evaluate((el) => (el.innerText || el.textContent || "").trim()).catch(() => "");
-  if (stillUnsent && !(await genBtn.isDisabled().catch(() => true))) {
+  const isPromptStillUnsent = async () => {
+    const txt = await promptBox.evaluate((el) => ("value" in el ? String(el.value || "") : (el.innerText || el.textContent || "")).trim()).catch(() => "");
+    if (!txt) return false;
+    return !(await genBtn.isDisabled().catch(() => true));
+  };
+  if (await isPromptStillUnsent()) {
     await dismissFlowOverlays(tab);
     await genBtn.click({ force: true }).catch(() => false);
+    await sleep(800);
+  }
+  if (await isPromptStillUnsent()) {
+    await promptBox.click().catch(() => false);
+    await promptBox.evaluate((el) => { if (typeof el.focus === "function") el.focus(); }).catch(() => false);
+    await tab.keyboard.press("Enter").catch(() => false);
+    await sleep(800);
+  }
+  if (await isPromptStillUnsent()) {
+    await promptBox.click().catch(() => false);
+    await promptBox.evaluate((el) => { if (typeof el.focus === "function") el.focus(); }).catch(() => false);
+    await tab.keyboard.press("Meta+Enter").catch(() => false);
+    await sleep(800);
   }
 
+  const beforeAssetIds = new Set(Array.from(beforeHrefs).map((h) => extractFlowIds(h).assetId).filter(Boolean));
+  const foundByAsset = new Map();
+  const clickedTileLabels = new Set();
+  const addFoundUrl = (rawUrl) => {
+    if (!rawUrl) return false;
+    const abs = rawUrl.startsWith("http") ? rawUrl : new URL(rawUrl, "https://flow.google.com").toString();
+    const ids = extractFlowIds(abs);
+    if (!ids.assetId || beforeAssetIds.has(ids.assetId) || foundByAsset.has(ids.assetId)) return false;
+    foundByAsset.set(ids.assetId, abs);
+    return true;
+  };
+  const findNextReadyTile = (curTiles) => {
+    if (CFG.count <= 1) return findReadyNewTile(curTiles, beforeTiles, beforeTileLabels);
+    const byLabel = curTiles.find((t) => !t.hasBusy && t.label && !beforeTileLabels.has(t.label) && !clickedTileLabels.has(t.label));
+    if (byLabel) return byLabel;
+    const fallback = findReadyNewTile(curTiles, beforeTiles, beforeTileLabels);
+    if (fallback && (!fallback.label || !clickedTileLabels.has(fallback.label))) return fallback;
+    return null;
+  };
+
   const deadline = Date.now() + CFG.timeoutMs;
-  let newHref = "";
+  let firstFoundAt = 0;
   while (Date.now() < deadline) {
     await sleep(2500);
     gate = await detectFlowGate(tab);
@@ -193,54 +234,92 @@ try {
       return;
     }
     if (/\\/edit\\/[^/?#]+/.test(tab.url())) {
-      newHref = tab.url();
-      break;
-    }
-    const hrefs = await collectEditHrefs(tab);
-    const fresh = hrefs.find((h) => !beforeHrefs.has(h));
-    if (fresh) {
-      newHref = fresh;
-      break;
-    }
-    const curTiles = await collectTileSignatures(tab);
-    const readyTile = findReadyNewTile(curTiles, beforeTiles, beforeTileLabels);
-    if (readyTile) {
-      const clickedUrl = await clickTileForEdit(tab, readyTile, "");
-      if (clickedUrl) {
-        newHref = clickedUrl;
-        break;
+      addFoundUrl(tab.url());
+      if (foundByAsset.size >= CFG.count) break;
+      if (CFG.count > 1) {
+        if (!firstFoundAt && foundByAsset.size > 0) firstFoundAt = Date.now();
+        await tab.goto(projectUrl, { waitUntil: "domcontentloaded" });
+        await sleep(1200);
       }
     }
+    const hrefs = await collectEditHrefs(tab);
+    for (const h of hrefs) {
+      if (!beforeHrefs.has(h)) addFoundUrl(h);
+    }
+    if (foundByAsset.size >= CFG.count) break;
+
+    const curTiles = await collectTileSignatures(tab);
+    const readyTile = findNextReadyTile(curTiles);
+    if (readyTile) {
+      if (readyTile.label) clickedTileLabels.add(readyTile.label);
+      const clickedUrl = await clickTileForEdit(tab, readyTile, "");
+      if (clickedUrl) addFoundUrl(clickedUrl);
+      if (foundByAsset.size >= CFG.count) break;
+      if (CFG.count > 1 && /\\/edit\\/[^/?#]+/.test(tab.url())) {
+        if (!firstFoundAt && foundByAsset.size > 0) firstFoundAt = Date.now();
+        await tab.goto(projectUrl, { waitUntil: "domcontentloaded" });
+        await sleep(1200);
+      }
+    }
+    if (foundByAsset.size > 0 && !firstFoundAt) firstFoundAt = Date.now();
+    if (CFG.count > 1 && firstFoundAt > 0 && Date.now() - firstFoundAt >= 20000) break;
   }
 
-  if (!newHref) {
+  const targetUrls = Array.from(foundByAsset.values()).slice(0, CFG.count);
+  if (targetUrls.length === 0) {
     emitResult({ ok: false, reason: "timeout", url: tab.url(), message: "Timed out waiting for generated asset" });
     return;
   }
 
-  if (!/\\/edit\\/[^/?#]+/.test(tab.url())) {
-    const targetUrl = newHref.startsWith("http") ? newHref : new URL(newHref, "https://flow.google.com").toString();
-    await tab.goto(targetUrl, { waitUntil: "domcontentloaded" });
-    await sleep(1500);
+  const indexedOutputPath = (basePath, idx) => {
+    if (idx === 0) return basePath;
+    const dot = basePath.lastIndexOf(".");
+    const slash = basePath.lastIndexOf("/");
+    return dot > slash && dot > 0
+      ? basePath.slice(0, dot) + "-" + (idx + 1) + basePath.slice(dot)
+      : basePath + "-" + (idx + 1);
+  };
+
+  const items = [];
+  for (let idx = 0; idx < targetUrls.length; idx++) {
+    const targetUrl = targetUrls[idx];
+    if (tab.url() !== targetUrl) {
+      await tab.goto(targetUrl, { waitUntil: "domcontentloaded" });
+      await sleep(1500);
+    }
+    const itemOutPath = indexedOutputPath(CFG.outputPath, idx);
+    const dlInfo = await downloadFromEdit(tab, itemOutPath, 75000, {
+      exportResolution: CFG.exportResolution,
+      allowPaidExport: CFG.allowPaidExport,
+    });
+    const objects = CFG.kind === "image" ? await collectDetectedObjects(tab, CFG.aspect).catch(() => []) : [];
+    const editUrl = tab.url();
+    const ids = extractFlowIds(editUrl);
+    items.push({
+      assetId: ids.assetId,
+      editUrl,
+      outputPath: itemOutPath,
+      downloadedPath: dlInfo.downloadedPath,
+      suggestedFilename: dlInfo.suggestedFilename,
+      objects,
+    });
   }
 
-  const dlInfo = await downloadFromEdit(tab, CFG.outputPath, 75000, {
-    exportResolution: CFG.exportResolution,
-    allowPaidExport: CFG.allowPaidExport,
-  });
-  const objects = CFG.kind === "image" ? await collectDetectedObjects(tab, CFG.aspect).catch(() => []) : [];
-  const editUrl = tab.url();
-  const ids = extractFlowIds(editUrl);
+  const first = items[0];
+  const firstIds = extractFlowIds(first.editUrl);
+  const finalProjectId = firstIds.projectId || extractFlowIds(projectUrl).projectId;
+  const finalProjectUrl = finalProjectId ? "https://flow.google.com/project/" + finalProjectId : projectUrl;
   emitResult({
     ok: true,
-    projectId: ids.projectId || extractFlowIds(projectUrl).projectId,
-    assetId: ids.assetId,
-    projectUrl: ids.projectId ? "https://flow.google.com/project/" + ids.projectId : projectUrl,
-    editUrl,
-    outputPath: CFG.outputPath,
-    downloadedPath: dlInfo.downloadedPath,
-    suggestedFilename: dlInfo.suggestedFilename,
-    objects,
+    projectId: finalProjectId,
+    assetId: first.assetId,
+    projectUrl: finalProjectUrl,
+    editUrl: first.editUrl,
+    outputPath: first.outputPath,
+    downloadedPath: first.downloadedPath,
+    suggestedFilename: first.suggestedFilename,
+    objects: first.objects,
+    ...(CFG.count > 1 || items.length > 1 ? { assets: items } : {}),
   });
 ${replCatchFinallySource()}
 `);

@@ -5,6 +5,7 @@ import {
 	boolFlag,
 	detectDownloadExt,
 	failBlockedOrError,
+	finalizeGeneratedAssets,
 	moveToFinalPath,
 	parseArgv,
 	parseBboxFlag,
@@ -15,6 +16,7 @@ import {
 	resolveDataDir,
 	resolveProjectAndAsset,
 	runAsideRepl,
+	runStandalonePostprocess,
 	strFlag,
 	type ReplResult,
 } from "../lib/cli-support.ts";
@@ -290,36 +292,21 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 		failBlockedOrError(payload, isPolicyBlocked ? 4 : exitCode || 1, asJson);
 	}
 
-	const prevProject = getProject(dataDir, result.projectId);
-	const nextVersion = (prevProject?.assets.reduce((m, a) => Math.max(m, a.version), 0) ?? 0) + 1;
-	const realExt = detectDownloadExt(result, kind);
-	const sourceFile = result.downloadedPath && existsSync(result.downloadedPath) ? result.downloadedPath : stagingPath;
-	const localPath = moveToFinalPath(sourceFile, nextAssetPath(dataDir, result.projectId, kind, nextVersion, realExt));
-	const detectedObjects = Array.isArray(result.objects) && result.objects.length > 0 ? result.objects : undefined;
-	const asset = recordAsset(
+	const outcomes = finalizeGeneratedAssets({
 		dataDir,
-		{
-			projectId: result.projectId,
-			projectUrl: result.projectUrl ?? `https://flow.google.com/project/${result.projectId}`,
-			title: strFlag(flags, "title") ?? text.slice(0, 48),
-		},
-		{
-			assetId: result.assetId,
-			kind,
-			version: nextVersion,
-			prompt: retryOut.finalPrompt,
-			koSummary,
-			editUrl: result.editUrl,
-			localPath,
-			aspect,
-			resolution,
-			...(detectedObjects ? { objects: detectedObjects } : {}),
-		},
-	);
-
-	const post = runAutoPostprocessPlugins(dataDir, result.projectId, asset);
-	console.log(`[file] ${post.deliveredPath}`);
-	console.log(JSON.stringify({ ok: true, projectId: result.projectId, projectUrl: result.projectUrl, deliveredPath: post.deliveredPath, ...(post.results.length ? { postprocess: post.results } : {}), asset: post.asset }, null, 2));
+		result,
+		kind,
+		stagingPath,
+		title: strFlag(flags, "title") ?? text.slice(0, 48),
+		prompt: retryOut.finalPrompt,
+		koSummary,
+		aspect,
+		resolution,
+	});
+	for (const item of outcomes) console.log(`[file] ${item.deliveredPath}`);
+	const primary = outcomes[0]!;
+	const projectUrlFinal = result.projectUrl ?? `https://flow.google.com/project/${result.projectId}`;
+	console.log(JSON.stringify({ ok: true, projectId: result.projectId, projectUrl: projectUrlFinal, deliveredPath: primary.deliveredPath, ...(primary.postprocess ? { postprocess: primary.postprocess } : {}), asset: primary.asset, ...(outcomes.length > 1 ? { assets: outcomes } : {}) }, null, 2));
 }
 
 function handleEdit(flags: Record<string, string | boolean>, dataDir: string): void {
@@ -565,6 +552,17 @@ function handlePlugin(positionals: string[], flags: Record<string, string | bool
 
 function handlePostprocess(flags: Record<string, string | boolean>, dataDir: string): void {
 	const asJson = boolFlag(flags, "json");
+	const fileFlag = strFlag(flags, "file");
+	if (fileFlag) {
+		const out = runStandalonePostprocess({ dataDir, filePath: fileFlag, pluginId: strFlag(flags, "plugin"), kind: strFlag(flags, "kind"), outputPath: strFlag(flags, "output") });
+		if (!out.ok) {
+			if (asJson) console.log(JSON.stringify(out, null, 2));
+			else console.error(out.error);
+			process.exit(1);
+		}
+		console.log(asJson ? JSON.stringify(out, null, 2) : `[file] ${out.deliveredPath}`);
+		return;
+	}
 	const { project, asset } = resolveProjectAndAsset(
 		dataDir,
 		strFlag(flags, "project"),
@@ -644,19 +642,7 @@ function handleInspect(flags: Record<string, string | boolean>, dataDir: string)
 	}
 	const objects = Array.isArray(result.objects) ? result.objects : [];
 	updateAssetObjects(dataDir, project.projectId, { version: asset.version, assetId: asset.assetId }, objects);
-	console.log(
-		JSON.stringify(
-			{
-				ok: true,
-				projectId: project.projectId,
-				assetId: asset.assetId,
-				version: asset.version,
-				objects,
-			},
-			null,
-			2,
-		),
-	);
+	console.log(JSON.stringify({ ok: true, projectId: project.projectId, assetId: asset.assetId, version: asset.version, objects }, null, 2));
 }
 
 function handleAnimate(flags: Record<string, string | boolean>, dataDir: string): void {
@@ -737,7 +723,7 @@ function printUsage(): void {
 			"  inspect    Collect Flow auto-detected object bboxes for an existing image asset",
 			"  animate      Animate an existing Flow image into a video",
 			"  plugin       Manage local post-processing plugins (create | install | list | enable | disable | config | remove)",
-			"  postprocess  Run installed post-processing plugin(s) on a Flow asset",
+			"  postprocess  Run installed post-processing plugin(s) on a Flow asset or standalone --file <path>",
 			"  login        Sign into Google Flow via aside repl --secret (--stdin-json or --secret-name)",
 			"  projects     List tracked Flow projects and latest assets",
 			"  prefs        Get or set default creative preferences (prefs get | prefs set ...)",

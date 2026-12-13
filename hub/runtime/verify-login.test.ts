@@ -64,7 +64,7 @@ test("a check is refused with login_required before any paid session starts", as
 	expect(verifyState("omp")).toBe(before);
 });
 
-test("the switch is refused while signed out even with a passing report, then writes the config file and asks for the idle gateway restart", async () => {
+test("the switch is refused while signed out even with a passing report, then writes the config file and applies live without a gateway restart", async () => {
 	let restarts = 0;
 	setGatewayRestart(() => (restarts++, "queued"));
 	await verifyRuntime("omp", { adapter: stub, probes: allOk, version: "1.0.0" });
@@ -77,9 +77,10 @@ test("the switch is refused while signed out even with a passing report, then wr
 	signIn();
 	const done = await call("POST", "/api/runtimes/omp/use", { roles: ["orchestrator", "lanes"] });
 	expect(done.status).toBe(200);
-	expect(restarts).toBe(1);
+	expect(restarts).toBe(0);
 	expect(JSON.parse(readFileSync(CONFIG_FILE, "utf8")).orchestrator.runtime).toBe("omp");
-	expect(cfg.orchestrator?.runtime).toBeUndefined();
+	expect(cfg.orchestrator?.runtime).toBe("omp");
+	expect(cfg.lanes?.runtime).toBe("omp");
 });
 
 test("the default runtime stays switchable signed out: OmO is accepted as it was before the login gate", async () => {
@@ -92,18 +93,18 @@ test("the default runtime stays switchable signed out: OmO is accepted as it was
 	expect(view.runtimes.find(r => r.id === "omp")!.refusal).toBe(LOGIN_REFUSAL);
 });
 
-test("the view separates what runs now from what the next start applies", async () => {
+test("the view reflects live runtime switches immediately without requiring a gateway restart", async () => {
 	setRuntime(["orchestrator", "lanes"], "omo");
 	const ready = async () => ({ checked: true, ready: true, accounts: 1 });
 	await verifyRuntime("omp", { adapter: stub, probes: allOk, version: "1.0.0" });
 	const detected = [{ id: "omp", label: "omp", installed: true, version: "1.0.0", hasAdapter: true, usable: true }] as Detected[];
 	await useRuntime("omp", ["orchestrator"], detected, await ready());
 	const view = await runtimesView(true, ready);
-	expect(view.current).toEqual({ orchestrator: "omo", lanes: "omo" });
+	expect(view.current).toEqual({ orchestrator: "omp", lanes: "omo" });
 	expect(view.pending).toEqual({ orchestrator: "omp", lanes: "omo" });
-	expect(view.restart_needed).toBe(true);
-	expect(view.runtimes.find(r => r.id === "omp")).toMatchObject({ roles: [], pending_roles: ["orchestrator"] });
-	expect(view.runtimes.find(r => r.id === "omo")).toMatchObject({ roles: ["orchestrator", "lanes"], pending_roles: ["lanes"] });
+	expect(view.restart_needed).toBe(false);
+	expect(view.runtimes.find(r => r.id === "omp")).toMatchObject({ roles: ["orchestrator"], pending_roles: ["orchestrator"] });
+	expect(view.runtimes.find(r => r.id === "omo")).toMatchObject({ roles: ["lanes"], pending_roles: ["lanes"] });
 	setRuntime(["orchestrator"], "omo");
 	expect((await runtimesView(true, ready)).restart_needed).toBe(false);
 });

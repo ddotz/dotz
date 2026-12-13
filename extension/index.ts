@@ -50,6 +50,7 @@ import { secretIn } from "./peer-secrets.ts";
 import { recallTool } from "./recall-tool.ts";
 import { scheduleAddRefusal } from "./schedule-tool.ts";
 import { type Host, ompHosts, refuseInSubagents } from "./omp-host.ts";
+import { installCrossWorkerSession, workerTool } from "./worker-tool.ts";
 
 // The claude.ai connectors (Gmail/Calendar/Drive/Docs) arrive after turn 1, adding 48 tools mid-conversation and busting the prompt cache; keep off unless owner overrides.
 const keepClaudeAiConnectorsOff = (): void => void (process.env.ENABLE_CLAUDEAI_MCP_SERVERS ??= "false");
@@ -445,14 +446,14 @@ function orchestratorTools(pi: any, withCompact = true): void {
 	pi.registerTool({
 		name: "dotz_lane",
 		label: "Dotz session",
-		description: "Headless sessions (multi-hour multi-step, or an owner-specified model via model+owner_message; <1h otherwise do yourself/subagents). launch {why, hours (>=1, or owner_asked_for_lane=true, or model+owner_message), name [a-z0-9-], title (2-4 plain words in owner's language; no keys/paths/codenames), cwd (abs), brief (<=8000 chars, paths only; 'Done when: <check>; ...' using command `<sh>` [stdout~\"re\"] | file <p> | url <https://...> [status=200] [body~\"re\"] | merged <o/r>#<N>; plain text only if owner_asked_for_lane), model?, owner_message? (inbox mid/message_id naming the model), worker_model? (Fable/max/xhigh only if owner_asked_for_fable), home? (ch:<id>), est? (% 5h, def 15), force? (after budget OK), computer? (dotz_peer, pushed branch), mode? (coding|assistant; def coding in git), relay? (direct|orchestrator)}; list; send {name, text} (resumes stopped); handover {name, text?}; stop {name}; mode {name, mode}; verify {name, text, force?} (Done-when on [done]; refused if unmerged).",
-		parameters: z.object({ action: z.enum(["launch", "list", "send", "handover", "stop", "verify", "mode"]), why: z.string().optional(), hours: z.number().optional(), owner_asked_for_lane: z.boolean().optional(), name: z.string().optional(), title: z.string().optional(), kind: z.string().optional(), home: z.string().optional(), cwd: z.string().optional(), brief: z.string().optional(), text: z.string().optional(), model: z.string().optional(), owner_message: z.string().optional(), worker_model: z.string().optional(), est: z.number().min(0).max(100).optional(), force: z.boolean().optional(), owner_asked_for_fable: z.boolean().optional(), computer: z.string().optional(), mode: z.enum(["coding", "assistant"]).optional(), relay: z.enum(["direct", "orchestrator"]).optional() }),
+		description: "Headless sessions (multi-hour multi-step, or an owner-specified model via model+owner_message; <1h otherwise do yourself/subagents). launch {why, hours (>=1, or owner_asked_for_lane=true, or model+owner_message), name [a-z0-9-], title (2-4 plain words in owner's language; no keys/paths/codenames), cwd (abs), brief (<=8000 chars, paths only; 'Done when: <check>; ...' using command `<sh>` [stdout~\"re\"] | file <p> | url <https://...> [status=200] [body~\"re\"] | merged <o/r>#<N>; plain text only if owner_asked_for_lane), model? (e.g. anthropic/claude-opus-4-6:high), runtime? (optional explicit runtime: omo|omp|claude|agy; omit to auto-resolve the model's bound default runtime), owner_message? (inbox mid/message_id naming the model), worker_model? (Fable/max/xhigh only if owner_asked_for_fable), worker_runtime? (omo|omp|claude|agy), home? (ch:<id>), est? (% 5h, def 15), force? (after budget OK), computer? (dotz_peer, pushed branch), mode? (coding|assistant; def coding in git), relay? (direct|orchestrator)}; list; send {name, text} (resumes stopped); handover {name, text?}; stop {name}; mode {name, mode}; verify {name, text, force?} (Done-when on [done]; refused if unmerged).",
+		parameters: z.object({ action: z.enum(["launch", "list", "send", "handover", "stop", "verify", "mode"]), why: z.string().optional(), hours: z.number().optional(), owner_asked_for_lane: z.boolean().optional(), name: z.string().optional(), title: z.string().optional(), kind: z.string().optional(), home: z.string().optional(), cwd: z.string().optional(), brief: z.string().optional(), text: z.string().optional(), model: z.string().optional(), runtime: z.enum(["omo", "omp", "claude", "agy"]).optional(), owner_message: z.string().optional(), worker_model: z.string().optional(), worker_runtime: z.enum(["omo", "omp", "claude", "agy"]).optional(), est: z.number().min(0).max(100).optional(), force: z.boolean().optional(), owner_asked_for_fable: z.boolean().optional(), computer: z.string().optional(), mode: z.enum(["coding", "assistant"]).optional(), relay: z.enum(["direct", "orchestrator"]).optional() }),
 		async execute(_id: string, p: any) {
 			const held = laneHeld(p.action) ?? restartHeld(p.action, DATA);
 			if (held) return { content: [{ type: "text", text: held }] };
 			if (p.action === "launch" && !String(p.title ?? "").trim()) return { content: [{ type: "text", text: "title required: use 2-4 plain words of the work in the owner's language (e.g. 디스코드 설정)" }] };
 			const out =
-				p.action === "launch" ? await call("/api/lanes", { method: "POST", body: JSON.stringify({ why: p.why, hours: p.hours, owner_asked_for_lane: p.owner_asked_for_lane, session: process.env.DOTZ_CONV ?? "main", name: p.name, title: p.title, kind: p.kind, home: p.home, cwd: p.cwd, brief: p.brief, model: p.model, owner_message: p.owner_message, worker_model: p.worker_model, est: p.est, force: p.force, owner_asked_for_fable: p.owner_asked_for_fable, computer: p.computer, mode: p.mode, relay: p.relay }) })
+				p.action === "launch" ? await call("/api/lanes", { method: "POST", body: JSON.stringify({ why: p.why, hours: p.hours, owner_asked_for_lane: p.owner_asked_for_lane, session: process.env.DOTZ_CONV ?? "main", name: p.name, title: p.title, kind: p.kind, home: p.home, cwd: p.cwd, brief: p.brief, model: p.model, runtime: p.runtime, owner_message: p.owner_message, worker_model: p.worker_model, worker_runtime: p.worker_runtime, est: p.est, force: p.force, owner_asked_for_fable: p.owner_asked_for_fable, computer: p.computer, mode: p.mode, relay: p.relay }) })
 				: p.action === "list" ? await call("/api/lanes")
 				: p.action === "send" ? await call(`/api/lanes/${p.name}/send`, { method: "POST", body: JSON.stringify({ text: p.text, session: process.env.DOTZ_CONV ?? "main" }) })
 				: p.action === "handover" ? await call(`/api/lanes/${p.name}/handover`, { method: "POST", body: JSON.stringify({ text: p.text }) })
@@ -462,6 +463,7 @@ function orchestratorTools(pi: any, withCompact = true): void {
 			return { content: [{ type: "text", text: JSON.stringify(out).slice(0, 4000) }] };
 		},
 	});
+	workerTool(pi, call);
 	pi.registerTool({
 		name: "dotz_watch",
 		label: "Dotz watch",
@@ -531,6 +533,7 @@ function laneSession(pi: any, withCompact = true): void {
 	authTool(pi, process.env.DOTZ_LANE);
 	escalateTool(pi);
 	mainTool(pi);
+	workerTool(pi, call);
 	recallTool(pi, DATA);
 	shortCache(pi);
 	if (withCompact) registerCompact(pi, true);
@@ -744,6 +747,10 @@ function ompSession(pi: Host): void {
 export default function dotz(host: any) {
 	const pi = compatHost(host);
 	followAccount(pi);
+	if (process.env.DOTZ_CROSS_WORKER) {
+		installCrossWorkerSession(pi, { enforceRules, workerGuard, installOutputCap, installTaskCap, installCompactKept, shortCache, keepClaudeAiConnectorsOff, keyProvider });
+		return;
+	}
 	if (process.env.DOTZ_RUNTIME === "omp" && (process.env.DOTZ_LANE || process.env.DOTZ_ORCHESTRATOR === "1")) return ompSession(pi);
 	// An OmO task worker of a lane or of the orchestrator (a child process with its parent's environment, hub/runtime/omo.ts
 	// WORKER_TASK; OmO sets OMO_SENPI_TASK_DEPTH): the owner's rules, the output caps and the 5-minute cache, none of the

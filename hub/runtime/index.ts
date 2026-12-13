@@ -3,54 +3,124 @@
 // leaves the gateway without an agent; omp runs only when config.json names it.
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { log, parseSelector, splitThinking } from "../config.ts";
+import { log, modelRuntimeOf, parseSelector, splitThinking, workerRuntime } from "../config.ts";
 import { ompAgentDir } from "../omp-dirs.ts";
 import { agy } from "./agy.ts";
 import { claude } from "./claude.ts";
 import { omo } from "./omo.ts";
 import { omp } from "./omp.ts";
-import { configuredRuntime, DEFAULT_RUNTIME, setRuntimeIdResolver } from "./runtime-id.ts";
+import { configuredRuntime, DEFAULT_RUNTIME, RUNTIME_IDS, setRuntimeIdResolver, workerRuntimeId } from "./runtime-id.ts";
 import type { Role, RuntimeAdapter } from "./types.ts";
 
 export const adapters: Record<string, RuntimeAdapter> = { omo, omp, claude, agy };
 setRuntimeIdResolver(name => (Object.hasOwn(adapters, name) ? adapters[name]!.id : undefined));
 const warned = new Set<string>();
 
+export function runtimeById(id: string | undefined): RuntimeAdapter {
+	const name = id?.trim() || DEFAULT_RUNTIME;
+	if (Object.hasOwn(adapters, name)) return adapters[name]!;
+	if (!warned.has(`id:${name}`)) {
+		warned.add(`id:${name}`);
+		log(`unknown runtime "${name}"; using ${DEFAULT_RUNTIME}`);
+	}
+	return adapters[DEFAULT_RUNTIME]!;
+}
+
 export function runtimeFor(role: Role): RuntimeAdapter {
 	const id = configuredRuntime(role);
-	if (Object.hasOwn(adapters, id)) return adapters[id];
+	if (Object.hasOwn(adapters, id)) return adapters[id]!;
 	if (!warned.has(`${role}:${id}`)) {
 		warned.add(`${role}:${id}`);
 		log(`unknown runtime "${id}" for the ${role}; using ${DEFAULT_RUNTIME}`);
 	}
-	return adapters[DEFAULT_RUNTIME];
+	return adapters[DEFAULT_RUNTIME]!;
 }
+
+export function runtimeForLane(lane?: { targetRuntime?: string }): RuntimeAdapter {
+	const id = lane?.targetRuntime;
+	return id && Object.hasOwn(adapters, id) ? adapters[id]! : runtimeFor("lane");
+}
+
+export function runtimeForWorker(lane?: { workerRuntime?: string; targetRuntime?: string }): RuntimeAdapter {
+	const id = lane?.workerRuntime ?? workerRuntime();
+	if (id && Object.hasOwn(adapters, id)) return adapters[id]!;
+	return lane ? runtimeForLane(lane) : runtimeById(workerRuntimeId());
+}
+
+/** The model a specific runtime runs for a hub selector (RuntimeAdapter.runsOn). */
+export const runningModelFor = (runtimeId: string, selector: string): string => (selector && runtimeById(runtimeId).runsOn?.(selector)) || selector;
 
 /** The model a role's process runs for a hub selector (RuntimeAdapter.runsOn): what is shown and logged, never what is stored or chosen. */
 export const runningModel = (role: Role, selector: string): string => (selector && runtimeFor(role).runsOn?.(selector)) || selector;
 export const RUNTIME_PROVIDERS: Record<string, string[]> = { claude: ["anthropic"], agy: ["agy", "google"] };
 
-/** Running model + thinking split for a role/selector, decomposing agy's `<id>-<effort>` suffix when present. */
-export function runningParts(role: Role, sel: string): { model: string; thinking: string } {
-	const runs = runningModel(role, sel);
+/** Whether a runtime adapter can execute the given model selector. */
+export function runtimeSupportsModel(runtimeId: string, selector: string): boolean {
+	const id = runtimeById(runtimeId).id;
+	const model = parseSelector(selector).model.trim();
+	if (!model) return true;
+	const provider = model.includes("/") ? model.split("/")[0]!.toLowerCase() : "";
+	const normProvider = provider === "anthropic-subscription" || provider === "anthropic-apikey" ? "anthropic" : provider;
+	if (id === "agy") return provider ? (normProvider === "agy" || normProvider === "google") : /^(gemini|neon|agy|antigravity)/i.test(model);
+	if (id === "claude") return provider ? normProvider === "anthropic" : /^(claude|opus|sonnet|haiku)/i.test(model);
+	if (normProvider === "agy") return false;
+	return true;
+}
+
+/**
+ * Unified 5-level runtime resolver for a model selector:
+ * 1. explicit runtime (from chat / UI override)
+ * 2. per-model default binding (`models.model_runtimes[model]`)
+ * 3. lane's target runtime (when operating on a lane)
+ * 4. role's configured default runtime
+ * 5. first compatible runtime in `availableRuntimes` or `RUNTIME_IDS`
+ */
+export function resolveModelRuntime(
+	selector: string,
+	opts: { explicit?: string; explicitModel?: boolean; laneRuntime?: string; role?: Role | "worker"; availableRuntimes?: readonly string[] } = {},
+): string {
+	if (opts.explicit && Object.hasOwn(adapters, opts.explicit)) return opts.explicit;
+	const ok = (id: string | undefined): id is string => Boolean(id && Object.hasOwn(adapters, id) && runtimeSupportsModel(id, selector));
+	const bound = modelRuntimeOf(selector);
+	const lane = opts.laneRuntime;
+	const roleId = opts.role === "worker" ? workerRuntimeId() : opts.role ? runtimeFor(opts.role).id : undefined;
+	const order = opts.explicitModel ? [bound, lane, roleId] : [lane, roleId, bound];
+	for (const candidate of order) if (ok(candidate)) return candidate;
+	const pool = opts.availableRuntimes?.length ? opts.availableRuntimes : RUNTIME_IDS;
+	const match = pool.find(id => ok(id));
+	return match ?? runtimeFor("orchestrator").id;
+}
+
+/** Running model + thinking split for a specific runtime/selector, decomposing agy's `<id>-<effort>` suffix when present. */
+export function runningPartsFor(runtimeId: string, sel: string): { model: string; thinking: string } {
+	const runs = runningModelFor(runtimeId, sel);
 	const split = splitThinking(runs);
 	if (split.thinking) return { model: split.model, thinking: split.thinking };
 	const m = /^(.+)-(low|medium|high|xhigh|max)$/.exec(split.model);
 	return m && /^(?:agy|google)\//.test(m[1]!) ? { model: m[1]!, thinking: m[2]! } : parseSelector(runs);
 }
 
+/** Running model + thinking split for a role/selector, decomposing agy's `<id>-<effort>` suffix when present. */
+export function runningParts(role: Role, sel: string): { model: string; thinking: string } {
+	return runningPartsFor(runtimeFor(role).id, sel);
+}
+
+export function runsAsFor(runtimeId: string, configured: string, active?: string): { runs_as?: string; active_model?: string } {
+	const runs = runningModelFor(runtimeId, configured);
+	return { ...(runs !== configured ? { runs_as: runs } : {}), ...(active === undefined ? {} : { active_model: runningModelFor(runtimeId, active) }) };
+}
+
 /** A model view's fields for a target: `runs_as`, its configured selector as the runtime runs it when that differs (agy), and
  * `active_model`, its running process's model shown the same way (left out when `active` is undefined: a lane with no process). */
 export function runsAs(role: Role, configured: string, active?: string): { runs_as?: string; active_model?: string } {
-	const runs = runningModel(role, configured);
-	return { ...(runs !== configured ? { runs_as: runs } : {}), ...(active === undefined ? {} : { active_model: runningModel(role, active) }) };
+	return runsAsFor(runtimeFor(role).id, configured, active);
 }
 
 // The harness that actually runs dotz's agents (orchestrator and lanes; usually one), by display name, and the folder each
 // one auto-loads extensions from (dotz's own extension rides on every OmO and omp process through --extension).
 export const HARNESS_NAMES: Record<string, string> = { omo: "OmO", omp: "omp", claude: "Claude Code", agy: "Antigravity" };
 export function activeHarness(): { ids: string[]; name: string } {
-	const ids = [...new Set([runtimeFor("orchestrator").id, runtimeFor("lane").id])];
+	const ids = [...new Set([runtimeFor("orchestrator").id, runtimeFor("lane").id, workerRuntimeId()])];
 	return { ids, name: ids.map(i => HARNESS_NAMES[i] ?? i).join(" · ") };
 }
 const home = () => process.env.HOME ?? homedir();

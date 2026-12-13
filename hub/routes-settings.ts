@@ -1,21 +1,23 @@
 // HTTP routes of models, runtimes, accounts, providers, activity and commands (the middle part of the route chain). Split out of main.ts.
-import { ContextLimitError, DATA_DIR, log } from "./config.ts";
-import { commandGate, compactTarget, ControlError, contextView, setContextModel, ForceRequired, modelsView, providersView, requestGatewayRestart, runCommand, setFallback, setModel } from "./control.ts";
+import { ContextLimitError, DATA_DIR, lanesModel, log, orchestratorModel, parseSelector, selectorOf, updateModels } from "./config.ts";
+import { commandGate, compactTarget, ControlError, contextView, setContextModel, ForceRequired, modelsView, providersView, requestGatewayRestart, runCommand, setFallback, setModel, setModelBinding, VerifyRequired } from "./control.ts";
+import { defaultForRole } from "./role-defaults.ts";
+import { runtimeSupportsModel } from "./runtime/index.ts";
 import { subagentDetail, subagentLists, transcriptPage } from "./activity.ts";
 import { activityItems } from "./events.ts";
 import { msg } from "./i18n.ts";
 import { lanes } from "./lanes.ts";
 import { checkNow as checkAccountNow } from "./account-rules.ts";
 import { accountsRoute } from "./accounts-api.ts";
-import { cancelByOwner, orch, restart as restartOrchestrator, resumeNow } from "./orchestrator.ts";
+import { applyModelChange, cancelByOwner, orch, restart as restartOrchestrator, resumeNow } from "./orchestrator.ts";
 import { convs } from "./convsessions.ts";
 import { stopAnswer } from "./ownerstop.ts";
 import { anthropicUsage, cancelLogin, completeLogin, forgetAccountUsage, LoginBusy, loginStatus, logoutProvider, quota, refreshQuota, saveProviderKey, startLogin } from "./providers.ts";
 import { featureCatalog } from "./features.ts";
 import { mailboxRoute } from "./routes-mailbox.ts";
 import { harnessGraph, readHarnessFile } from "./harness.ts";
-import { accountHarnesses, lastReport, LOGIN_REFUSAL, loginView, RUNTIME_IDS, runtimesView, startVerify, UseRefused, useRuntime, verifyState, type UseRole } from "./runtime/verify.ts";
-import { runtimeIdOf } from "./runtime/runtime-id.ts";
+import { accountHarnesses, detectAll, lastReport, LOGIN_REFUSAL, loginView, refusalFor, RUNTIME_IDS, runtimesView, startVerify, UseRefused, useRuntime, verifyState, type UseRole } from "./runtime/verify.ts";
+import { parseRuntimeId, runtimeIdOf } from "./runtime/runtime-id.ts";
 import { useOmpReset } from "./omp-reset.ts";
 import { json, body, terminals, BodyError } from "./routes-util.ts";
 import { useClaudeReset } from "./claude-reset.ts";
@@ -34,66 +36,37 @@ import { applyFix } from "./usage-fix.ts";
 import { routeSkillPacks } from "./skill-packs-api.ts";
 import { routeProjectStructure } from "./project-structure.ts";
 
-export async function routeSettings(req: Request, url: URL, parts: string[]): Promise<Response | undefined> {
-	if (url.pathname.startsWith("/api/mailbox/")) return mailboxRoute(req, url);
-	const onboarding = await onboardingRoute(req, url);
-	if (onboarding) return onboarding;
-	// Whether the app tour was seen (docs/web-onboarding.md): the marker's intro, "seen" for an install that has no marker.
-	if (url.pathname === "/api/intro") {
-		if (req.method === "GET") return json({ intro: introOf(DATA_DIR) });
-		if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+async function routeModelsAndRuntimes(req: Request, url: URL, parts: string[], fail: (error: unknown) => Response): Promise<Response | undefined> {
+	if (req.method === "GET" && url.pathname === "/api/models") return json(await modelsView(url.searchParams.get("refresh") === "1"));
+	if (req.method === "PUT" && url.pathname === "/api/models/binding") {
+		if (isAgentRequest(req)) return json({ error: "only the owner can change model bindings" }, 403);
 		const b = await body(req);
-		if (b.intro !== "seen" && b.intro !== "pending") return json({ error: "intro must be seen or pending" }, 400);
-		setIntro(DATA_DIR, b.intro);
-		return json({ intro: introOf(DATA_DIR) });
-	}
-	const fail = (error: unknown) =>
-		error instanceof ForceRequired
-			? json({ error: error.message, requires_force: true, context_tokens: error.contextTokens }, error.status)
-			: error instanceof LoginBusy
-			? json({ error: error.message, pending: error.pending }, error.status)
-			: json({ error: (error as Error).message }, error instanceof ControlError ? error.status : 400);
-	if (req.method === "GET" && parts[0] === "api" && parts[1] === "harness") {
 		try {
-			if (parts.length === 2) return json(await harnessGraph({ terminals: terminals.size }));
-			if (parts[2] === "file" && parts.length > 3) return json(readHarnessFile(decodeURIComponent(parts.slice(3).join("/"))));
+			return json(await setModelBinding(String(b.model ?? ""), {
+				...(b.runtime !== undefined ? { runtime: b.runtime === null ? null : String(b.runtime) } : {}),
+				...(typeof b.pinned === "boolean" ? { pinned: b.pinned } : {}),
+			}));
 		} catch (error) {
 			return fail(error);
 		}
 	}
-	if (req.method === "GET" && parts[0] === "api" && parts[1] === "features" && parts.length === 2) {
-		try {
-			return json(await featureCatalog());
-		} catch (error) {
-			return fail(error);
-		}
-	}
-	const messengers = await messengersRoute(req, url, parts);
-	if (messengers) return messengers;
-	const sp = await routeSkillPacks(req, url);
-	if (sp) return sp;
-	const ps = routeProjectStructure(req, url);
-	if (ps) return ps;
-	if (req.method === "GET" && url.pathname === "/api/models") return json(await modelsView());
 	if (req.method === "PUT" && url.pathname === "/api/models") {
 		const b = await body(req);
-		// One body for the whole target: model and/or thinking, and/or its ordered fallback chain (`fallback`).
 		try {
 			const target = String(b.target ?? "");
-			// 답장 기본값 (hub/reply-model-choices.ts): the global reply-drafts model, not a process.
 			if (target === "replies") return json(await (await import("./reply-model-choices.ts")).setReplyDefault(String(b.model ?? "")));
-			const gate = b.model || b.thinking ? ownerGate(isAgentRequest(req), { conv: convOfTarget(target), model: b.model ? String(b.model) : undefined, thinking: b.thinking ? String(b.thinking) : undefined }, b.owner_message) : undefined;
+			const hasModelChange = Boolean(b.model || b.thinking || b.runtime);
+			const gate = hasModelChange ? ownerGate(isAgentRequest(req), { conv: convOfTarget(target), model: b.model ? String(b.model) : undefined, thinking: b.thinking ? String(b.thinking) : undefined, runtime: b.runtime ? String(b.runtime) : undefined }, b.owner_message) : undefined;
 			if (gate && "denied" in gate) return json({ error: gate.denied, owner_message_required: true }, 403);
-			const changed = b.model || b.thinking ? await setModel(target, b.model ? String(b.model) : undefined, b.thinking ? String(b.thinking) : undefined, b.force === true, gate && "by" in gate ? gate.by : undefined) : undefined;
+			const changed = hasModelChange ? await setModel(target, b.model ? String(b.model) : undefined, b.thinking ? String(b.thinking) : undefined, b.force === true, gate && "by" in gate ? gate.by : undefined, b.runtime ? String(b.runtime) : undefined) : undefined;
 			if (target === "orchestrator" && changed) void refreshQuota().catch(e => log(`usage refresh failed: ${(e as Error).message}`));
 			const fb = Array.isArray(b.fallback) ? await setFallback(target, b.fallback) : undefined;
-			if (!changed && !fb) return fail(new ControlError("model, thinking or fallback required"));
+			if (!changed && !fb) return fail(new ControlError("model, thinking, runtime or fallback required"));
 			return json({ ...(changed ?? { ok: true, target, applied: fb!.applied, note: fb!.note }), ...(fb ? { fallback: fb.chain } : {}) });
 		} catch (error) {
 			return fail(error);
 		}
 	}
-	// Older clients: the chain alone (same as PUT /api/models {target, fallback}).
 	if (req.method === "PUT" && url.pathname === "/api/fallbacks") {
 		const b = await body(req);
 		try {
@@ -106,25 +79,40 @@ export async function routeSettings(req: Request, url: URL, parts: string[]): Pr
 		if (req.method === "GET" && parts.length === 2) return json(await runtimesView(url.searchParams.get("refresh") === "1"));
 		const id = parts[2];
 		if (!RUNTIME_IDS.includes(id as never)) return json({ error: `알 수 없는 작업 프로그램이에요: ${id}` }, 404);
-		if (req.method === "GET" && parts.length === 3) return json({ id, report: lastReport(id) ?? null, state: verifyState(id) ?? null });
+		if (req.method === "GET" && parts.length === 3) {
+			const detected = (await detectAll()).find(d => d.id === id);
+			const login = await loginView(id as never, false);
+			const report = lastReport(id);
+			const refusal = refusalFor(id, detected, report, login);
+			return json({ id, version: detected?.version ?? null, login, report: report ?? null, state: verifyState(id) ?? null, switchable: !refusal, refusal: refusal ?? null });
+		}
 		if (req.method === "GET" && parts[3] === "login" && parts.length === 4) return json(await loginView(id as never));
 		if (req.method === "POST" && parts[3] === "verify" && parts.length === 4) {
 			const b = await body(req);
-			// Each check starts ~14 paid OmO sessions: only on an explicit {real: true} (the web check button sends it).
 			if (b.real !== true) return json({ error: "a runtime check starts real paid sessions: send {\"real\": true} to run it", report: lastReport(id) ?? null }, 400);
 			const login = await loginView(id as never);
 			if (login.checked && !login.ready) return json({ error: LOGIN_REFUSAL, login_required: true, command: login.command, runtime: id }, 409);
 			return json({ ok: true, state: startVerify(id as never, { real: true, ...(b.model ? { model: String(b.model) } : {}) }) }, 202);
 		}
 		if (req.method === "POST" && parts[3] === "use" && parts.length === 4) {
+			if (isAgentRequest(req)) return json({ error: "only the owner can switch runtimes" }, 403);
+			if (!parseRuntimeId(id)) return json({ error: `알 수 없는 작업 프로그램이에요: ${id}` }, 400);
 			const b = await body(req);
 			const roles = (Array.isArray(b.roles) ? b.roles : ["orchestrator", "lanes"]).map(String) as UseRole[];
 			try {
 				const done = await useRuntime(id, roles);
 				log(`runtime ${id} selected for ${done.join(", ")}`);
-				// A switch takes effect only in new processes: the gateway restarts as soon as nothing is busy, so the owner's pick applies without a second step.
-				requestGatewayRestart();
-				return json({ ok: true, runtime: id, roles: done, applies: "하던 일이 끝나는 대로 게이트웨이를 다시 시작해서 바로 적용해요. 이 화면은 자동으로 다시 연결돼요." });
+				if (done.includes("orchestrator") && !runtimeSupportsModel(id, selectorOf(orchestratorModel()))) {
+					updateModels("orchestrator", parseSelector(defaultForRole("primary", "orchestrator")));
+				}
+				if (done.includes("lanes") && !runtimeSupportsModel(id, selectorOf(lanesModel()))) {
+					updateModels("lanes", parseSelector(defaultForRole("primary", "lane")));
+				}
+				if (done.includes("orchestrator")) {
+					applyModelChange();
+					convs.followMain();
+				}
+				return json({ ok: true, runtime: id, roles: done, applies: "게이트웨이 재시작 없이 바로 적용했어요. 실행 중인 세션은 현재 턴이 끝나면 새 작업 프로그램으로 이어가요." });
 			} catch (error) {
 				if (error instanceof UseRefused) return json({ error: error.message, runtime: id }, 409);
 				throw error;
@@ -151,6 +139,52 @@ export async function routeSettings(req: Request, url: URL, parts: string[]): Pr
 			return fail(error);
 		}
 	}
+}
+
+export async function routeSettings(req: Request, url: URL, parts: string[]): Promise<Response | undefined> {
+	if (url.pathname.startsWith("/api/mailbox/")) return mailboxRoute(req, url);
+	const onboarding = await onboardingRoute(req, url);
+	if (onboarding) return onboarding;
+	// Whether the app tour was seen (docs/web-onboarding.md): the marker's intro, "seen" for an install that has no marker.
+	if (url.pathname === "/api/intro") {
+		if (req.method === "GET") return json({ intro: introOf(DATA_DIR) });
+		if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+		const b = await body(req);
+		if (b.intro !== "seen" && b.intro !== "pending") return json({ error: "intro must be seen or pending" }, 400);
+		setIntro(DATA_DIR, b.intro);
+		return json({ intro: introOf(DATA_DIR) });
+	}
+	const fail = (error: unknown) =>
+		error instanceof VerifyRequired
+			? json({ error: error.message, verify_required: true, login_required: error.loginRequired, runtime: error.runtime, ...(error.command ? { command: error.command } : {}) }, error.status)
+			: error instanceof ForceRequired
+			? json({ error: error.message, requires_force: true, context_tokens: error.contextTokens }, error.status)
+			: error instanceof LoginBusy
+			? json({ error: error.message, pending: error.pending }, error.status)
+			: json({ error: (error as Error).message }, error instanceof ControlError ? error.status : 400);
+	if (req.method === "GET" && parts[0] === "api" && parts[1] === "harness") {
+		try {
+			if (parts.length === 2) return json(await harnessGraph({ terminals: terminals.size }));
+			if (parts[2] === "file" && parts.length > 3) return json(readHarnessFile(decodeURIComponent(parts.slice(3).join("/"))));
+		} catch (error) {
+			return fail(error);
+		}
+	}
+	if (req.method === "GET" && parts[0] === "api" && parts[1] === "features" && parts.length === 2) {
+		try {
+			return json(await featureCatalog());
+		} catch (error) {
+			return fail(error);
+		}
+	}
+	const messengers = await messengersRoute(req, url, parts);
+	if (messengers) return messengers;
+	const sp = await routeSkillPacks(req, url);
+	if (sp) return sp;
+	const ps = routeProjectStructure(req, url);
+	if (ps) return ps;
+	const mr = await routeModelsAndRuntimes(req, url, parts, fail);
+	if (mr) return mr;
 	// The dotz extension asks at the start of every turn which account to pin in its own process (extension/index.ts followAccount).
 	const accountsResponse = await accountsRoute(req, url);
 	if (accountsResponse) return accountsResponse;

@@ -17,7 +17,7 @@ const GRANTS_FILE = join(STATE_DIR, "expensive-grants.json");
 
 export type Pick = { model: string; thinking: string; by: string; at: string; evidence?: string };
 export type Grant = { until: string; by: string; evidence?: string };
-export type Ask = { conv?: string; model?: string; thinking?: string; expensive?: boolean };
+export type Ask = { conv?: string; model?: string; thinking?: string; runtime?: string; expensive?: boolean };
 export type Gate = { by: string } | { denied: string };
 
 export const isAgentRequest = (req: Request): boolean => tokenOk(req) && !req.headers.has(PEER_HEADER);
@@ -63,6 +63,13 @@ const KOREAN_LEVEL_WORDS: Record<string, RegExp> = {
 	xhigh: /(?:매우|아주) ?높|엑스하이/,
 	max: /최고|최대|맥스/,
 };
+const RUNTIME_ALIASES: Record<string, string[]> = {
+	omo: ["omo", "오모", "oh-my-openagent"],
+	omp: ["omp", "오엠피"],
+	claude: ["claude", "클로드", "claude code"],
+	agy: ["agy", "antigravity", "안티그래비티", "에이지와이"],
+};
+const namesRuntime = (text: string, rt: string): boolean => (RUNTIME_ALIASES[rt] ?? [rt]).some(a => text.includes(a));
 const namesLevel = (text: string, level: string): boolean => new RegExp(`(?:^|[^a-z])${level}(?:[^a-z]|$)`).test(text) || Boolean(KOREAN_LEVEL_WORDS[level]?.test(text));
 
 // The family every install treats as expensive, whatever its guard config lists.
@@ -96,6 +103,7 @@ function missing(text: string, ask: Ask): string[] {
 		else if (!namesFamily(t, family)) out.push(`the message does not name the model (${family})`);
 	}
 	if (ask.thinking && !namesLevel(t, ask.thinking.toLowerCase())) out.push(`the message does not name the thinking level (${ask.thinking})`);
+	if (ask.runtime && !namesRuntime(t, ask.runtime.toLowerCase())) out.push(`the message does not name the runtime (${ask.runtime})`);
 	if (ask.expensive && !expensiveFamilies().some(f => namesFamily(t, f)) && !expensiveLevels().some(l => namesLevel(t, l))) out.push("the message does not name an expensive model");
 	return out;
 }

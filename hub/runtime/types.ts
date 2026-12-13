@@ -131,6 +131,9 @@ export interface SpawnOpts {
 	hubSwitches?: boolean;
 	// Lane-only: where the runtime may keep per-run files, and the lane's worker/compaction settings.
 	lane?: { name: string; dir: string; workerModel: string; workerFallback?: string[]; compactAt: number; keepRecent: number; workerSlots?: number };
+	crossWorker?: boolean;
+	crossWorkerMode?: "readonly" | "edit";
+	maxTurns?: number;
 	/** The coding harness payload folder this process loads (`CodingHarness` in hub/done-gate.ts), any role. The hub hands it to a coding-mode lane and to nothing else. */
 	codingHarness?: string;
 	/** Persistent `<coreDir>` (`<DATA_DIR>/dotz-core`) for `HARNESS_AGENT_HOME` when `codingHarness` is an ephemeral compiled pack dir. */

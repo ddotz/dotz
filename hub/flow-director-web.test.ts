@@ -13,8 +13,11 @@ const PROJ_ID = "proj-demo";
 const PROJ_DIR = join(TMP, "flow", "projects", PROJ_ID);
 const PROJ_OBJ_ID = "proj-objects";
 const PROJ_OBJ_DIR = join(TMP, "flow", "projects", PROJ_OBJ_ID);
+const PROJ_DELIVERED_ID = "proj-delivered";
+const PROJ_DELIVERED_DIR = join(TMP, "flow", "projects", PROJ_DELIVERED_ID);
 mkdirSync(PROJ_DIR, { recursive: true });
 mkdirSync(PROJ_OBJ_DIR, { recursive: true });
+mkdirSync(PROJ_DELIVERED_DIR, { recursive: true });
 mkdirSync(join(TMP, "uploads"), { recursive: true });
 
 function makePng(w: number, h: number, rgb: [number, number, number]): Buffer {
@@ -60,6 +63,9 @@ const V1_IMG = join(PROJ_DIR, "v1-image.png");
 const V2_IMG = join(PROJ_DIR, "v2-image.png");
 const V3_VID = join(PROJ_DIR, "v3-video.mp4");
 const OBJ_IMG = join(PROJ_OBJ_DIR, "scene-objects.png");
+const DELIV_ORIG_IMG = join(PROJ_DELIVERED_DIR, "v1-image.png");
+const DELIV_ALT_IMG = join(PROJ_DELIVERED_DIR, "tone-lut-v1-image.png");
+const DELIV_CLEAN_IMG = join(PROJ_DELIVERED_DIR, "flow-watermark-cleaner-v1-image.png");
 const PLAIN_IMG = join(TMP, "uploads", "normal.png");
 const OUTSIDE = join(TMP, "outside.txt");
 const ESCAPE_LINK = join(PROJ_DIR, "escape.png");
@@ -68,6 +74,9 @@ writeFileSync(V1_IMG, PNG_V1);
 writeFileSync(V2_IMG, PNG_V2);
 writeFileSync(V3_VID, Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex"));
 writeFileSync(OBJ_IMG, PNG_V1);
+writeFileSync(DELIV_ORIG_IMG, PNG_V1);
+writeFileSync(DELIV_ALT_IMG, PNG_V2);
+writeFileSync(DELIV_CLEAN_IMG, PNG_V2);
 writeFileSync(PLAIN_IMG, PNG_V1);
 writeFileSync(OUTSIDE, "secret");
 symlinkSync(OUTSIDE, ESCAPE_LINK);
@@ -137,6 +146,34 @@ const OBJ_META = {
 };
 writeFileSync(join(PROJ_OBJ_DIR, "meta.json"), JSON.stringify(OBJ_META, null, 2));
 
+const DELIV_META = {
+	projectId: PROJ_DELIVERED_ID,
+	projectUrl: `https://flow.google.com/project/${PROJ_DELIVERED_ID}`,
+	title: "Flow Delivered Project",
+	createdAt: "2026-12-13T03:00:00Z",
+	updatedAt: "2026-12-13T03:05:00Z",
+	assets: [
+		{
+			assetId: "asset-deliv-v1",
+			kind: "image",
+			version: 1,
+			prompt: "studio product shot",
+			editUrl: `https://flow.google.com/project/${PROJ_DELIVERED_ID}/asset/asset-deliv-v1`,
+			localPath: DELIV_ORIG_IMG,
+			objects: [
+				{ name: "Ceramic mug", bbox: [150, 350, 420, 740] },
+				{ name: "Notebook", bbox: [520, 420, 860, 780] },
+			],
+			delivered: [
+				{ pluginId: "tone-lut", localPath: DELIV_ALT_IMG, createdAt: "2026-12-13T03:01:00Z" },
+				{ pluginId: "flow-watermark-cleaner", localPath: DELIV_CLEAN_IMG, createdAt: "2026-12-13T03:02:00Z" },
+			],
+			createdAt: "2026-12-13T03:00:00Z",
+		},
+	],
+};
+writeFileSync(join(PROJ_DELIVERED_DIR, "meta.json"), JSON.stringify(DELIV_META, null, 2));
+
 let sentBodies: Array<{ text?: string; elements?: Array<{ n: number; tag: string; sel: string; text: string; html: string; view: string; title: string }> }> = [];
 let onSent: () => void = () => {};
 beforeEach(() => { sentBodies = []; onSent = () => {}; });
@@ -160,7 +197,7 @@ const server = Bun.serve({
 		if (p === "/") return indexPage(req);
 		const asset = appAsset(req, p);
 		if (asset) return asset;
-		if (p === "/api/file") return fileRoute(req, url, [PROJ_DIR, PROJ_OBJ_DIR, join(TMP, "uploads")], new Set([V1_IMG, V2_IMG, V3_VID, OBJ_IMG, PLAIN_IMG]));
+		if (p === "/api/file") return fileRoute(req, url, [PROJ_DIR, PROJ_OBJ_DIR, PROJ_DELIVERED_DIR, join(TMP, "uploads")], new Set([V1_IMG, V2_IMG, V3_VID, OBJ_IMG, DELIV_ORIG_IMG, DELIV_ALT_IMG, DELIV_CLEAN_IMG, PLAIN_IMG]));
 		if (p === "/api/flow/asset") return flowAssetRoute(url, TMP);
 		if (p.startsWith("/api/flow/plugins")) { const r = await flowPluginsRoute(req, url, TMP); if (r) return r; }
 		if (p === "/api/message" && req.method === "POST") {
@@ -222,6 +259,33 @@ describe("flowAssetRoute", () => {
 			{ name: "Wooden table", bbox: [100, 380, 920, 880] },
 		]);
 		expect(body.versions[0].objects).toEqual(body.asset.objects);
+	});
+
+	test("recognizes delivered postprocessed Flow asset path and exposes objects and originalPath", async () => {
+		const res = flowAssetRoute(new URL(`http://x/api/flow/asset?path=${encodeURIComponent(DELIV_CLEAN_IMG)}`), TMP);
+		expect(res.status).toBe(200);
+		const body = await res.json();
+		expect(body.ok).toBe(true);
+		expect(body.flow).toBe(true);
+		expect(body.projectId).toBe(PROJ_DELIVERED_ID);
+		expect(body.asset.assetId).toBe("asset-deliv-v1");
+		expect(body.asset.localPath).toBe(DELIV_CLEAN_IMG);
+		expect(body.asset.originalPath).toBe(DELIV_ORIG_IMG);
+		expect(body.asset.objects).toEqual([
+			{ name: "Ceramic mug", bbox: [150, 350, 420, 740] },
+			{ name: "Notebook", bbox: [520, 420, 860, 780] },
+		]);
+		expect(body.versions[0].localPath).toBe(DELIV_CLEAN_IMG);
+		expect(body.versions[0].originalPath).toBe(DELIV_ORIG_IMG);
+		expect(body.versions[0].objects).toEqual(body.asset.objects);
+
+		const altRes = flowAssetRoute(new URL(`http://x/api/flow/asset?path=${encodeURIComponent(DELIV_ALT_IMG)}`), TMP);
+		expect(altRes.status).toBe(200);
+		const altBody = await altRes.json();
+		expect(altBody.flow).toBe(true);
+		expect(altBody.asset.localPath).toBe(DELIV_ALT_IMG);
+		expect(altBody.asset.originalPath).toBe(DELIV_ORIG_IMG);
+		expect(altBody.versions[0].localPath).toBe(DELIV_ALT_IMG);
 	});
 
 	test("rejects traversal and symlink escape outside flow/projects", async () => {
@@ -597,6 +661,34 @@ describe("Media Director WebView", () => {
 		`);
 		expect(mobState.overflow).toBe(false);
 		expect(mobState.doneVisible).toBe(true);
+	}, 30_000);
+
+	test("object mode activates and renders object outlines on a postprocessed delivered Flow image", async () => {
+		const v = new Bun.WebView({ width: 1280, height: 860 });
+		views.push(v);
+		await v.navigate(`http://127.0.0.1:${server.port}/#chat`);
+		await waitOn(v, `typeof flowDirectorOpen === "function"`);
+
+		await v.evaluate(`(flowDirectorOpen(${JSON.stringify(DELIV_CLEAN_IMG)}, "flow-watermark-cleaner-v1-image.png"), 0)`);
+		await waitOn(v, `!document.querySelector("#canvas").hidden && document.querySelectorAll("#canvas .fd-obj").length === 2 && !!document.querySelector('#canvas .fd-mode[data-mode="object"].on') && !!document.querySelector('#canvas .fd-ver[data-asset="asset-deliv-v1"].on')`);
+
+		const state = await get<{ modes: string[]; activeMode: string; objs: string[]; activeVer: string; imgSrc: string }>(v, `
+			const onBtn = document.querySelector("#canvas .fd-mode.on");
+			const verOn = document.querySelector("#canvas .fd-ver.on");
+			const img = document.querySelector("#canvas .fd-img");
+			return {
+				modes: [...document.querySelectorAll("#canvas .fd-mode")].map(b => b.textContent),
+				activeMode: onBtn ? onBtn.dataset.mode : "",
+				objs: [...document.querySelectorAll("#canvas .fd-obj")].map(r => r.dataset.obj),
+				activeVer: verOn ? verOn.dataset.asset : "",
+				imgSrc: img ? (img.getAttribute("src") || "") : "",
+			};
+		`);
+		expect(state.modes).toEqual(["객체", "박스", "올가미"]);
+		expect(state.activeMode).toBe("object");
+		expect(state.objs).toEqual(["Notebook", "Ceramic mug"]);
+		expect(state.activeVer).toBe("asset-deliv-v1");
+		expect(state.imgSrc).toContain("flow-watermark-cleaner-v1-image.png");
 	}, 30_000);
 });
 

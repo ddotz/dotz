@@ -25,11 +25,9 @@ import { useField } from "./usage-share.ts";
 import { type AccountReport, AccountUsage, type ClaudeResets, type QuotaLimit, cliTokensSettled, ompAccounts, ompStanding, scopeOf, subscriptionAccount, subscriptionAccounts } from "./usage-account.ts";
 import { rolesOn, runtimeIdOf } from "./runtime/runtime-id.ts";
 import { listWithSubscriptionModels } from "./runtime/omo-settings.ts";
-export class ControlError extends Error {
-	constructor(message: string, readonly status = 400) {
-		super(message);
-	}
-}
+import { agyBin } from "./runtime/detect.ts";
+import { classifyProviderError, ControlError, OWNER_RETRY_MS, poolRetryAt, type ProviderErrorKind, resumeDelay, TRANSIENT_RETRIES, transientBackoff } from "./provider-errors.ts";
+export { classifyProviderError, ControlError, OWNER_RETRY_MS, poolRetryAt, type ProviderErrorKind, resumeDelay, TRANSIENT_RETRIES, transientBackoff };
 
 export const mask = (key: string): string => (key.length < 12 ? `…${key.slice(-2)}` : `${key.startsWith("sk-") ? "sk-" : key.slice(0, 2)}…${key.slice(-4)}`);
 
@@ -94,7 +92,8 @@ const mtimeOf = (path: string | null | undefined): number => {
 		return 0;
 	}
 };
-const modelsStamp = (): string => [authFile(), join(dirname(authFile()), "models.json"), Bun.which(OMO), Bun.which(OMP)].map(mtimeOf).join(":");
+const claudeBin = (): string => process.env.DOTZ_CLAUDE ?? (process.env.DOTZ_TEST_DIR ? "" : "claude");
+const modelsStamp = (): string => [authFile(), join(dirname(authFile()), "models.json"), Bun.which(OMO), Bun.which(OMP), claudeBin() ? Bun.which(claudeBin()) : null, Bun.which(agyBin())].map(mtimeOf).join(":");
 // The credential store moves between reads (a login, a key import, a pin) and a test or a second agent dir swaps the file: the
 // cache holds only the store it read, so a path or mtime change reads again instead of serving another store's accounts.
 const authStamp = (): string => `${authFile()}:${mtimeOf(authFile())}`;
@@ -187,7 +186,7 @@ export function omoModels(table: string, auth: Record<string, unknown> | undefin
 	});
 }
 
-export type ModelInfo = { selector: string; name: string; provider: string; reasoning: boolean; thinking?: string[] };
+export type ModelInfo = { selector: string; name: string; provider: string; reasoning: boolean; thinking?: string[]; runtimes?: string[] };
 const ompModels = async (): Promise<ModelInfo[] | undefined> => {
 	const j = await ompJson<{ models?: OmpModel[] }>(["models", "--json"]);
 	return Array.isArray(j?.models)
@@ -197,18 +196,42 @@ const ompModels = async (): Promise<ModelInfo[] | undefined> => {
 			})
 		: undefined;
 };
+const CLAUDE_MODELS: ModelInfo[] = [
+	{ selector: "anthropic/claude-opus-5-5", name: "Opus 5.5", provider: "anthropic", reasoning: true },
+	{ selector: "anthropic/claude-sonnet-5-5", name: "Sonnet 5.5", provider: "anthropic", reasoning: true },
+	{ selector: "anthropic/claude-haiku-4-5", name: "Haiku 4.5", provider: "anthropic", reasoning: true },
+];
 let listFailureLogged = false;
 export const availableModels = async (): Promise<ModelInfo[]> =>
 	(await cached("models", async () => {
-		const [omo, omp, agy] = await Promise.all([usesOmo() ? listWithSubscriptionModels(dirname(authFile()), omoAuth(), () => cliText(OMO, ["--list-models"])).then(t => (t === undefined ? undefined : omoModels(t, omoAuth(), process.env))) : [], usesOmp() ? ompModels() : [], rolesOn("agy") ? agyModels() : []]);
+		const hasOmo = usesOmo() || Boolean(Bun.which(OMO));
+		const hasOmp = usesOmp() || Boolean(Bun.which(OMP));
+		const hasClaude = rolesOn("claude") || Boolean(claudeBin() && Bun.which(claudeBin()));
+		const hasAgy = rolesOn("agy") || Boolean(Bun.which(agyBin()));
+		const [omo, omp, agy] = await Promise.all([
+			hasOmo ? listWithSubscriptionModels(dirname(authFile()), omoAuth(), () => cliText(OMO, ["--list-models"])).then(t => (t === undefined ? undefined : omoModels(t, omoAuth(), process.env))) : [],
+			hasOmp ? ompModels() : [],
+			hasAgy ? agyModels(undefined, true) : [],
+		]);
 		const failed = [usesOmo() && omo === undefined ? "omo" : "", usesOmp() && omp === undefined ? "omp" : "", rolesOn("agy") && agy === undefined ? "agy" : ""].filter(Boolean);
 		if (failed.length && !listFailureLogged) log(`dotz: the model list could not be read from ${failed.join(" and ")}`);
 		listFailureLogged = failed.length > 0;
-		if (omo === undefined && omp === undefined && agy === undefined) return undefined;
+		if (omo === undefined && omp === undefined && agy === undefined && !hasClaude) return undefined;
 		const merged = new Map<string, ModelInfo>();
-		for (const m of [...(agy ?? []), ...(omo ?? []), ...(omp ?? [])]) {
-			const kept = merged.get(m.selector) ?? m;
-			merged.set(m.selector, kept.thinking || !m.thinking ? kept : { ...kept, thinking: m.thinking });
+		const add = (rt: string, list: ModelInfo[] | undefined) => {
+			for (const m of list ?? []) {
+				const prev = merged.get(m.selector);
+				const runtimes = [...new Set([...(prev?.runtimes ?? []), rt])];
+				const base = prev ? (prev.thinking || !m.thinking ? prev : { ...prev, thinking: m.thinking }) : m;
+				merged.set(m.selector, { ...base, runtimes });
+			}
+		};
+		add("agy", agy);
+		add("omo", omo);
+		add("omp", omp);
+		if (hasClaude) {
+			for (const [sel, m] of merged) if (m.provider === "anthropic") merged.set(sel, { ...m, runtimes: [...new Set([...(m.runtimes ?? []), "claude"])] });
+			for (const m of CLAUDE_MODELS) if (!merged.has(m.selector)) merged.set(m.selector, { ...m, runtimes: ["claude"] });
 		}
 		return [...merged.values()];
 	})) ?? [];
@@ -763,28 +786,6 @@ export const resetQuotaForTest = (): void => {
 	quotaListeners.length = 0;
 };
 
-// How long a 429 pause lasts. The provider's usage report names the window that ran out and when it resets, so the
-// pause ends right after that reset (a spent week waits for the week, not a blind 6h retry). Without a spent window in
-// the report, the error's retry-after is used, else 10 minutes. One minute of margin so the first retry lands after it.
-const RESUME_MARGIN_MS = 60_000;
-const RESUME_MAX_MS = 8 * 24 * 3600_000;
-// OmO's account pool, when every account is blocked, names the time the first one frees: "Soonest automatic retry: 2026-10-19T16:40:00.000Z."
-export function poolRetryAt(err: string): number | undefined {
-	const t = Date.parse(err.match(/(?:automatic retry:|blocked \(rate limit\) until)\s*(\d{4}-\d\d-\d\dT[\d:.]+Z)/i)?.[1] ?? "");
-	return Number.isFinite(t) ? t : undefined;
-}
-export function resumeDelay(err: string, limits: QuotaLimit[], at: number): { ms: number; reset: boolean } {
-	const pool = poolRetryAt(err);
-	if (pool !== undefined && pool > at) return { ms: Math.min(pool - at, RESUME_MAX_MS) + RESUME_MARGIN_MS, reset: true };
-	const inMs = resetsInMs(err);
-	if (inMs !== undefined) return { ms: Math.min(inMs, RESUME_MAX_MS) + RESUME_MARGIN_MS, reset: true };
-	const resets = limits
-		.filter(l => (l.remaining !== null && l.remaining <= 0) || (l.used !== null && l.limit !== null && l.used >= l.limit) || /exhaust|exceed|blocked/i.test(l.status))
-		.flatMap(l => (l.resets_at !== null && l.resets_at > at ? [l.resets_at] : []));
-	const hint = Number(err.match(/retry-after-ms:\s*(\d+)/)?.[1] ?? Number.NaN);
-	const base = resets.length ? Math.max(...resets) - at : Number.isFinite(hint) ? hint : 10 * 60_000;
-	return { ms: Math.min(base, RESUME_MAX_MS) + RESUME_MARGIN_MS, reset: resets.length > 0 };
-}
 export async function rateLimitDelay(err: string, model: string, role: "orchestrator" | "lane" = "orchestrator"): Promise<{ ms: number; reset: boolean }> {
 	if ((poolRetryAt(err) ?? 0) > Date.now() || resetsInMs(err) !== undefined) return resumeDelay(err, [], Date.now());
 	if (runtimeIdOf(role) === "agy" || model.startsWith("agy/")) return resumeDelay(err, await agyRateLimits(model), Date.now());
@@ -794,31 +795,3 @@ export async function rateLimitDelay(err: string, model: string, role: "orchestr
 	const limits = buildQuota(reports, []).providers.find(p => p.provider === provider)?.limits ?? [];
 	return resumeDelay(err, limits, Date.now());
 }
-
-// What a failed model turn means: "rate" = a usage limit (pause until the
-// window resets, rateLimitDelay); "owner" = credit/billing exhausted or auth rejected (only the owner can fix it, so the
-// pause is a slow probe and the owner is told once); "transient" = overloaded/5xx/network (retry with backoff). Owner is
-// checked first because some billing errors arrive as a 429 (insufficient_quota). Patterns are checked against the
-// error rows of real OmO and omp sessions (~/.omo/agent/sessions): a failed OAuth refresh, a disabled provider and a model
-// the account cannot use are owner problems; stream breaks (WebSocket/SSE, OmO's "Invalid ... event order") are transient.
-export type ProviderErrorKind = "rate" | "owner" | "transient";
-const OWNER_ERR_RE = /credit balance|provider is (?:not configured|disabled)|insufficient[_ ]?(?:quota|funds|credits?)|out of credits|requires more credits|billing|payment required|\b402\b|exceeded your current quota|\b401\b|\b403\b|unauthorized|forbidden|authentication[_ ](?:error|failed)|invalid[_ ]?api[_ ]?key|invalid x-api-key|no api key|oauth token|oauth refresh failed|token (?:has )?(?:expired|been revoked)|not logged in|\/login|not a valid model id|model is not supported when using/i;
-const RATE_ERR_RE = /429|rate_limit|usage limit|session limit|(?:individual\s+)?quota\s+reached/i;
-// OmO's account pool when every subscription account is out (the 5h/weekly limit as OmO reports it). Checked before the
-// owner patterns: the message also names "/login" as a way to add another account.
-// also a pinned account on its limit: "Claude account 'x' for anthropic-subscription is blocked (rate limit) until <time>, and account fallback is off"
-const POOL_BLOCKED_RE = /accounts? for [\w-]+ (?:are|is) currently blocked \(rate limit|account '[^']+' for [\w-]+ is blocked \(rate limit\)|no credential slots available/i;
-const TRANSIENT_ERR_RE = /overloaded|\b5(?:00|02|03|04|29)\b|server error|internal error|bad gateway|service unavailable|gateway time-?out|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|network|socket hang up|other side closed|connection (?:error|reset|closed|lost|ended)|websocket (?:error|closed)|error injected into sse stream|timed? ?out|terminated|invalid (?:native tool call|assistant content) event order/i;
-export function classifyProviderError(err: string): ProviderErrorKind | undefined {
-	if (POOL_BLOCKED_RE.test(err)) return "rate";
-	if (OWNER_ERR_RE.test(err)) return "owner";
-	if (RATE_ERR_RE.test(err)) return "rate";
-	if (TRANSIENT_ERR_RE.test(err)) return "transient";
-	return undefined;
-}
-
-// Transient errors are retried TRANSIENT_RETRIES times at 5s, 15s, 45s, 135s (DOTZ_RETRY_BASE_MS scales it); an owner
-// problem is probed every 30 minutes (DOTZ_OWNER_RETRY_MS) until a turn succeeds.
-export const TRANSIENT_RETRIES = 4;
-export const transientBackoff = (attempt: number): number => Number(process.env.DOTZ_RETRY_BASE_MS ?? 5000) * 3 ** attempt;
-export const OWNER_RETRY_MS = Number(process.env.DOTZ_OWNER_RETRY_MS ?? 30 * 60_000);

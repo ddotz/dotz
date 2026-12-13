@@ -23,7 +23,7 @@ import { setActiveModelReader } from "./usage-primary.ts";
 import { pinnedLimitNotice } from "./accounts-api.ts";
 import { authStamp, blockText, limitAccount, limitKind, markTold, noteBlock, noteRecovered, ownerRetryMs, providerOf, recoveryText, watchAuth } from "./limit-alert.ts";
 import { markDeep } from "./deepmark.ts";
-import { runningModel, runtimeFor } from "./runtime/index.ts";
+import { adapters, runningModel, runtimeFor, runtimeSupportsModel } from "./runtime/index.ts";
 import { createOmpFeed, createWorkerHold, hasYieldedPrompts, staleRotatePrior } from "./worker-hold.ts";
 import { writeOrchestratorProfile } from "./runtime/omo.ts";
 import { atTime, Chain, ERROR_STREAK_STOP, ErrorStreak, failsOver, failureReason, hubChain, keyedSelector, type Move, quotaResetAt, Reverter, revertWhy, runtimeChained } from "./fallback.ts";
@@ -34,7 +34,7 @@ import { createCompaction } from "./orch-compaction.ts";
 import { createErrorEpisode } from "./orch-episode.ts";
 import { LATER_LINE, stripLater } from "./tone.ts";
 import { checkSoon as checkAccountSoon } from "./account-rules.ts";
-import { createPromptSync, handover, lastAnswerAt, modeContract, newOrchState, type PromptSync, recallText, startedIndex } from "./orchestrator-parts.ts";
+import { createPromptSync, handover, lastAnswerAt, modeContract, multiRuntimeNote, newOrchState, type PromptSync, recallText, startedIndex } from "./orchestrator-parts.ts";
 import { noteModelChange } from "./model-guard.ts";
 import { mediaPromptNote } from "./media-models.ts";
 import { orchStuck, takeSnapshot } from "./stuck.ts";
@@ -691,7 +691,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		const { sessionFile: prior, runtime: priorRuntime, activeModel: priorActive, model: priorModel, promptSync: priorPromptSync } = saved();
 		const model = selectorOf(chosen());
 		const runtime = runtimeFor("orchestrator");
-		const entries = chainAfter(model, fallbackChain("orchestrator"));
+		const entries = chainAfter(model, fallbackChain("orchestrator")).filter(e => runtimeSupportsModel(runtime.id, e.model));
 		// The hub switches the chain itself on OmO, and on omp when an entry is conditional (fallback.ts hubChain); otherwise the
 		// runtime gets the models as its own plain fallback list.
 		const driven = hubChain(runtime.id, entries);
@@ -749,7 +749,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		const contract = modeContract(Boolean(opts.light));
 		const imageNote = `\n\n${mediaPromptNote(runtime.caps.imageGen?.model)}`;
 		promptSync.plan({ runtime, contract, imageNote, resume: Boolean(resume), prior: priorPromptSync, light: Boolean(opts.light), env });
-		proc = markSteers(runtime.start({ role: "orchestrator", cwd: DATA_DIR, model: spawnModel, ...(opts.model?.() ? { workers: spawnWorkers } : {}), fallback: chain ? [] : entries.filter(e => !e.key_file).map(e => e.model), hubSwitches: Boolean(chain), resume: resume ? prior : undefined, env, systemNote: steerContract(steer) + (runtime.caps.modeInSystem ? `\n\n${contract}` : "") + imageNote }), steer);
+		proc = markSteers(runtime.start({ role: "orchestrator", cwd: DATA_DIR, model: spawnModel, ...(opts.model?.() ? { workers: spawnWorkers } : {}), fallback: chain ? [] : entries.filter(e => !e.key_file).map(e => e.model), hubSwitches: Boolean(chain), resume: resume ? prior : undefined, env, systemNote: steerContract(steer) + (runtime.caps.modeInSystem ? `\n\n${contract}` : "") + imageNote + multiRuntimeNote(Boolean(opts.light)) }), steer);
 		orch.status = "starting";
 		orch.stoppedBy = "";
 		orch.stoppedAt = "";
@@ -808,7 +808,7 @@ export function createOrchestrator(opts: OrchOpts) {
 			// and a queued steer is not dropped when it arrives before the turn has begun.
 			const recall = recallText(opts.scope?.() ?? "", openRequestsBlock(ledgerIn(dirname(opts.stateFile)), TZ, Date.now(), opts.skipOpen?.()), Boolean(opts.light), Boolean(runtime.caps.modeInSystem)) + switchNote;
 			const seed = rotate ? "" : (opts.seed?.(joinNext) ?? "");
-			const lead = rotate ? handover(runtime, prior!) : seed;
+			const lead = rotate ? handover(priorRuntime && priorRuntime !== runtime.id ? (adapters[priorRuntime] ?? runtime) : runtime, prior!) : seed;
 			const later = lead + (asks ? `${rotate || seed ? "\n\n" : ""}${asks}` : "");
 			const openCount = rotate ? loadLedger(ledgerIn(dirname(opts.stateFile))).length : 0;
 			if (defer && !(rotate && openCount > 0)) pendingBootstrap = [recall, later].filter(Boolean).join("\n\n");
@@ -936,9 +936,10 @@ export function createOrchestrator(opts: OrchOpts) {
 	}
 	function switchInPlace(): boolean {
 		if (!proc?.setModel || !adapter || chained || orch.status !== "idle" || (chain && chain.active !== 0)) return false;
+		if (adapter.id !== runtimeFor("orchestrator").id) return false;
 		const model = selectorOf(chosen());
 		if (adapter.id === "omp" && parseSelector(workersFor(model)).model !== parseSelector(spawnWorkers).model) return false;
-		const driven = hubChain(adapter.id, chainAfter(model, fallbackChain("orchestrator")));
+		const driven = hubChain(adapter.id, chainAfter(model, fallbackChain("orchestrator")).filter(e => runtimeSupportsModel(adapter!.id, e.model)));
 		const next = driven ? new Chain(model, driven, chosen().thinking) : undefined;
 		if (next && next.initial() !== 0) return false;
 		proc.setModel(model);
@@ -966,7 +967,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		const paused = orch.status === "rate-limited";
 		if (!proc && !paused) return "next-start";
 		const model = currentModel || selectorOf(chosen());
-		const driven = adapter ? hubChain(adapter.id, chainAfter(model, fallbackChain("orchestrator"))) : undefined;
+		const driven = adapter ? hubChain(adapter.id, chainAfter(model, fallbackChain("orchestrator")).filter(e => runtimeSupportsModel(adapter!.id, e.model))) : undefined;
 		const fresh = () => (driven ? new Chain(model, driven, chosen().thinking) : undefined);
 		if (paused) {
 			const until = Date.parse(orch.rateLimitedUntil ?? "");

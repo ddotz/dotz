@@ -7,6 +7,8 @@ CLI 진입점:
 bun {repo}/features/flow-studio/bin/flow.ts <command> [options]
 ```
 
+> **필수 규칙 (`flow.ts` 우회 금지)**: `flow.ts` 실행이 실패했을 때 임의 `aside repl` 스크립트로 Flow 웹(`flow.google.com`)을 직접 조작하지 마세요. Aside 실행·로그인 등 원인을 복구한 뒤 반드시 `flow.ts`로 실행하세요(임의 우회 시 프로젝트 등록(`~/.dotz/flow/projects/`), 객체 감지 저장, 자동 후처리 플러그인이 모두 누락됩니다). `flow.ts`는 Aside 연결 끊김 시 macOS에서 자동으로 Aside를 백그라운드 기동하고 1회 재시도하며, `--count 2` 이상 다중 시안도 한 세션에서 일괄 다운로드·등록·후처리합니다.
+
 ## 1. 메타 프롬프팅 워크플로 (생성)
 
 1. **요청 점검 (`brief`)**
@@ -179,9 +181,18 @@ bun {repo}/features/flow-studio/bin/flow.ts postprocess \
   --project <projectId> \
   --plugin warm-film-lut \
   --json
+
+# 단발 파일 후처리 (Python 합성 썸네일 등 프로젝트 외부 파일 — 원본 파일은 수정하지 않음)
+bun {repo}/features/flow-studio/bin/flow.ts postprocess \
+  --file /abs/path/to/image.png \
+  [--plugin <id>] \
+  [--kind image|video] \
+  [--output /abs/path/to/out.png] \
+  --json
 ```
 
-- 출력 파일은 프로젝트 폴더에 `<pluginId>-<원본이름>`으로 저장되며, `meta.json`의 `delivered` 배열에 기록되고 `[file] /abs/path`로 출력돼요.
+- 출력 파일은 프로젝트 모드에서는 프로젝트 폴더에 `<pluginId>-<원본이름>`으로 저장되어 `meta.json`의 `delivered` 배열에 기록되고 `[file] /abs/path`로 출력돼요.
+- `--file` 단발 모드에서는 `--plugin <id>` 지정 시 해당 플러그인을, 생략 시 파일 종류(`image`/`video`)에 맞는 활성 `trigger: "auto"` 플러그인을 순차 적용해 `~/.dotz/flow/postprocessed/`(또는 `--output`)에 새 파일로 저장하며 원본 파일은 절대 수정하지 않아요.
 - 설치·활성화된 플러그인이 없으면 오류 없이 안내 메시지를 출력하고 정상 종료해요.
 
 ### 4-3. 표준 플러그인 메타 규격 (`plugin.json` `schemaVersion: 1`) 및 입출력 프로토콜

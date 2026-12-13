@@ -533,7 +533,7 @@ function harnessArgs(payload: string, dir: string): string[] {
 	return ["--setting-sources", "project,local", "--strict-mcp-config", "--plugin-dir", h.plugin, "--append-system-prompt-file", writeHarnessInstructions(h.dir, dir)];
 }
 
-function args(o: SpawnOpts, settings: string, autocompact: number | undefined, harness: string[]): string[] {
+function args(o: SpawnOpts, settings: string, autocompact: number | undefined, harness: string[], isolateCw = false): string[] {
 	const { thinking } = parseSelector(o.model);
 	const effort = EFFORT[thinking];
 	const fallback = (o.fallback ?? []).flatMap(selector => {
@@ -553,13 +553,16 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined, h
 		"--replay-user-messages",
 		"--permission-mode", "bypassPermissions",
 		"--settings", settings,
-		"--mcp-config", JSON.stringify({ mcpServers: { dotz: dotzMcp(o) } }),
+		...(o.crossWorker ? ["--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: {} })] : ["--mcp-config", JSON.stringify({ mcpServers: { dotz: dotzMcp(o) } })]),
 		"--model", claudeModel(o.model),
 		...(effort ? ["--effort", effort] : []),
 		...(fallback.length ? ["--fallback-model", fallback.join(",")] : []),
 		...(autocompact ? ["--autocompact", String(autocompact)] : []),
 		...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []),
 		...harness,
+		...(o.crossWorker && isolateCw && !o.codingHarness ? ["--setting-sources", "project,local"] : []),
+		...(o.crossWorker && o.maxTurns ? ["--max-turns", String(o.maxTurns)] : []),
+		...(o.crossWorker && o.crossWorkerMode === "readonly" ? ["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit"] : []),
 		// Only a Claude session resumes; a reference from another runtime (an omp session file) starts fresh.
 		...(resume ? ["--resume", resume] : []),
 	];
@@ -567,21 +570,23 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined, h
 
 const base: RuntimeAdapter = {
 	id: "claude",
-	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: true, contextLimit: "compact", restCompact: true, ownerHooks: true, doneGate: "plugin" },
+	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", restCompact: true, ownerHooks: true, doneGate: "plugin" },
 	start(o) {
-		if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
+		if (o.role === "lane" && !o.lane && !o.crossWorker) throw new Error("a lane needs its lane options");
 		const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
-		const settings = o.lane ? writeSettings(o.lane.dir, "claude-settings.json", dataDir, Boolean(o.codingHarness)) : writeSettings(join(dataDir, "runtime"), "claude-orchestrator-settings.json", dataDir, Boolean(o.codingHarness));
+		const settings = o.lane ? writeSettings(o.lane.dir, "claude-settings.json", dataDir, Boolean(o.codingHarness)) : writeSettings(join(dataDir, "runtime"), o.crossWorker ? "claude-cross-worker-settings.json" : "claude-orchestrator-settings.json", dataDir, Boolean(o.codingHarness));
 		// lane.workerModel has no counterpart: the model itself picks the model of each Agent-tool call (an env override and
 		// a --agents definition were both ignored by claude 2.1.296), so workers are not pinned to the lane's worker model.
 		// The CLI compacts itself at a token count (100k..1M); keepRecent has no counterpart.
 		const autocompact = o.lane ? Math.min(1_000_000, Math.max(100_000, o.lane.compactAt)) : undefined;
 		const harness = o.codingHarness ? harnessArgs(o.codingHarness, o.lane?.dir ?? join(dataDir, "runtime")) : [];
 		// The owner's auto-memory (~/.claude/projects/<repo>/memory/) is user state: a harness lane neither reads nor writes it.
+		const isolateCw = Boolean(o.crossWorker && !userAuthSettings());
+		const cwEnv = isolateCw ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
 		const harnessEnv = o.codingHarness ? { ...codingHarnessEnv(o.codingHarness, o.codingHarnessHome), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH), CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {};
-		const proc = spawnAgent([CLAUDE, ...args(o, settings, autocompact, harness)], {
+		const proc = spawnAgent([CLAUDE, ...args(o, settings, autocompact, harness, isolateCw)], {
 			cwd: o.cwd,
-			env: { ...withoutPayloadEnv(process.env), ...o.env, ...harnessEnv, DOTZ_RUNTIME: "claude" },
+			env: { ...withoutPayloadEnv(process.env), ...o.env, ...harnessEnv, ...cwEnv, DOTZ_RUNTIME: "claude" },
 		});
 		return new ClaudeProcess(proc, autocompact);
 	},

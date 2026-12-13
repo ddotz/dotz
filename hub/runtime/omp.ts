@@ -458,11 +458,12 @@ export function recentExchanges(sessionFile: string): string | undefined {
  * Unless the repo has a system prompt file of its own, an empty `--system-prompt` keeps the owner's SYSTEM.md from replacing omp's prompt.
  */
 export function ompArgv(o: SpawnOpts): string[] {
-	if (o.role === "lane" && !o.lane) throw new Error("a lane needs its lane options");
+	if (o.role === "lane" && !o.lane && !o.crossWorker) throw new Error("a lane needs its lane options");
 	const coding = o.codingHarness ? codingHarnessFiles(o.codingHarness) : undefined;
 	if (o.codingHarness && !coding) throw new Error(`the coding harness ${o.codingHarness} is not an absolute folder holding extensions/done-gate.ts and harness/gate/bootstrap.ts`);
 	const loaded = coding ? [...coding.extensions.flatMap(file => ["--extension", file]), "--extension", coding.dir] : [];
-	return [OMP, "--mode", "rpc", "--model", startModelOf(o), "--no-extensions", "--extension", EXTENSION, ...loaded, `--config=${writeOverlay(o, coding)}`, ...(ownSystemPrompt(o.cwd) ? [] : ["--system-prompt", ""]), ...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []), ...(o.resume ? ["--resume", o.resume] : [])];
+	const overlayOpts = o.crossWorker && !o.lane ? { ...o, env: { ...o.env, DOTZ_CONV: "cross-worker" } } : o;
+	return [OMP, "--mode", "rpc", "--model", startModelOf(o), "--no-extensions", "--extension", EXTENSION, ...loaded, `--config=${writeOverlay(overlayOpts, coding)}`, ...(ownSystemPrompt(o.cwd) ? [] : ["--system-prompt", ""]), ...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []), ...(o.resume ? ["--resume", o.resume] : [])];
 }
 
 // why(vendor): omp@19.4.1 takes a project's SYSTEM.md or SYSTEM_TEMPLATE.md (in .omp, .agent or .agents) before the owner's, and an empty --system-prompt suppresses both and keeps omp's own prompt (docs/system-prompt-customization.md "Inputs and precedence"); it looks from the cwd up to the git root, and further up outside a repo
@@ -489,9 +490,10 @@ export const omp: RuntimeAdapter = {
 	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "rpc", sessionTranscript: true, promptCacheKeepalive: true, contextLimit: "compact", restCompact: true, extension: true, modeInSystem: true, doneGate: "extensions" },
 	start(o) {
 		const key = keyProviderOf(o);
+		const overlayOpts = o.crossWorker && !o.lane ? { ...o, env: { ...o.env, DOTZ_CONV: "cross-worker" } } : o;
 		const proc = spawnAgent(ompArgv(o), {
 			cwd: o.cwd,
-			env: ompEnv({ PI_CACHE_RETENTION: "long", ...withoutPayloadEnv(process.env), ...o.env, ...(o.codingHarness ? codingHarnessEnv(o.codingHarness, o.codingHarnessHome) : {}), DOTZ_RUNTIME: "omp", DOTZ_WORKER_ROUTES_FILE: routesFileOf(o) }),
+			env: ompEnv({ PI_CACHE_RETENTION: "long", ...withoutPayloadEnv(process.env), ...o.env, ...(o.crossWorker ? { PI_CACHE_RETENTION: "short" } : {}), ...(o.codingHarness ? codingHarnessEnv(o.codingHarness, o.codingHarnessHome) : {}), DOTZ_RUNTIME: "omp", DOTZ_WORKER_ROUTES_FILE: routesFileOf(overlayOpts) }),
 		});
 		const agent = new OmpRuntimeProcess(proc, o.role === "orchestrator" ? "o" : "h");
 		if (key) agent.setModel(`${key.id}/${key.models[0].id}`);

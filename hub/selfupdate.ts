@@ -569,7 +569,7 @@ export const diskCommit = (): Promise<string | undefined> => version({ dir: REPO
 // apply with the check it made saved as the last one (what the settings page and the update bar read).
 export async function applyAndSave(o: Options = { dir: REPO_DIR }): Promise<Job> {
 	const j = await apply(o);
-	if (j.check) saveState({ ...readState(), lastCheck: j.check });
+	if (j.status === "updated" || j.check) saveState({ ...readState(), lastCheck: j.status === "updated" ? undefined : j.check });
 	return j;
 }
 
@@ -584,7 +584,7 @@ const readState = (): State => {
 const saveState = (s: State) => writeAtomic(STATE_FILE, `${JSON.stringify(s)}\n`);
 
 // The stored check only counts while the disk is still the version it was made on: after an update it describes the old install.
-const sameInstall = (a: Version, b: Version) => ("commit" in a && "commit" in b ? a.commit.sha === b.commit.sha : a.kind === b.kind && ("release" in a ? a.release : "") === ("release" in b ? b.release : ""));
+const sameInstall = (a: Version, b: Version) => ("commit" in a && "commit" in b && a.commit.sha && b.commit.sha ? a.commit.sha === b.commit.sha : a.kind === b.kind && ("release" in a ? a.release : "") === ("release" in b ? b.release : ""));
 
 // The version this process runs (captured at start), so a pulled-but-not-restarted update shows as such.
 let running: Version | undefined;

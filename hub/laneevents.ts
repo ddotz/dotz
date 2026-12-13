@@ -12,7 +12,7 @@ import { prompt } from "./laneprompt.ts";
 import { msg } from "./i18n.ts";
 import { revertWhy } from "./fallback.ts";
 import { noteModelChange } from "./model-guard.ts";
-import { runtimeFor } from "./runtime/index.ts";
+import { runtimeForLane } from "./runtime/index.ts";
 
 // A lane started with a fallback chain: after a failed request the runtime may move to the next model by itself and redo
 // the turn, so the failure is acted on (pause, retry, error report) only when no such switch follows within a short grace.
@@ -184,7 +184,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					lane.proc?.refreshUsage();
 					// OmO lanes do not read lanes.compact_at (only the omp overlay does), so the hub compacts an idle lane at it, or at
 					// the running model's own point (config context.models, the 컨텍스트 screen), re-read here at every turn end.
-					const rotateOnly = runtimeFor("lane").caps.contextLimit === "rotate" || lane.runtime === "agy";
+					const rotateOnly = runtimeForLane(lane).caps.contextLimit === "rotate" || lane.runtime === "agy";
 					const at = compactAtFor(lane.activeModel || lane.model, lanesCompactAt());
 					if (rotateOnly) {
 						if (compactDue(lane.ctx, at) && portOf(lane).idle() && lane.startingOn !== lane.proc && !lane.restarting && !lane.revive) {
@@ -219,7 +219,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 				if (ev.state === "error" && wasAborting && ev.requested) {
 					break;
 				}
-				const rotateOnly = runtimeFor("lane").caps.contextLimit === "rotate" || lane.runtime === "agy";
+				const rotateOnly = runtimeForLane(lane).caps.contextLimit === "rotate" || lane.runtime === "agy";
 				if (ev.state === "error" && rotateOnly) {
 					compactFailed.delete(lane.name);
 					if (lane.proc && !lane.restarting && !lane.revive && laneWorkersLive(lane) === 0) {
@@ -249,7 +249,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					if (first) lane.ctx.compaction = first.before;
 					const shouldContinue = wasWorking || Boolean(first?.working);
 					const at = compactAtFor(lane.activeModel || lane.model, lanesCompactAt());
-					const canRotate = runtimeFor("lane").caps.sessionTranscript && lane.ctx.tokens >= at && Boolean(lane.proc) && !lane.restarting && !lane.revive && laneWorkersLive(lane) === 0;
+					const canRotate = runtimeForLane(lane).caps.sessionTranscript && lane.ctx.tokens >= at && Boolean(lane.proc) && !lane.restarting && !lane.revive && laneWorkersLive(lane) === 0;
 					if (canRotate) {
 						log(`lane ${lane.name} compaction failed twice at ${lane.ctx.tokens} tokens (limit ${at}); rotating to a fresh session with handover`);
 						void rotateLaneSession(lane, COMPACTION_FAILED, shouldContinue).catch(e => log(`lane ${lane.name} rotation after repeated compaction failure failed: ${(e as Error).message}`));
@@ -262,7 +262,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					lane.retainNext = true;
 					// On disk: a restart or a respawn loses the extension's queued re-read, and the next gateway prompt then carries the footer.
 					lane.contractDue = true;
-					lane.contractQueued = Boolean(runtimeFor("lane").caps.extension);
+					lane.contractQueued = Boolean(runtimeForLane(lane).caps.extension);
 					persist(lane);
 					if (lane.status === "idle" && lane.held?.length) {
 						const during = lane.held.splice(0);
@@ -276,7 +276,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 			}
 			case "fallback": {
 				log(`lane ${lane.name} model fallback${ev.worker ? " (task worker)" : ""}: ${ev.from} -> ${ev.to}${ev.reason ? ` (${ev.reason.replace(/\s+/g, " ").slice(0, 200)})` : ""}`);
-				let line = msg().modelFallback(ev.from, ev.to, ev.reason ? (/refusal/i.test(ev.reason) ? "refusal" : runtimeFor("lane").classifyError(ev.reason)) : undefined, ev.worker);
+				let line = msg().modelFallback(ev.from, ev.to, ev.reason ? (/refusal/i.test(ev.reason) ? "refusal" : runtimeForLane(lane).classifyError(ev.reason)) : undefined, ev.worker);
 				if (!ev.worker) noteModelChange(`lane:${lane.name}`, ev.from, ev.to, "fallback");
 				if (ev.worker) lane.activeWorkerModel = ev.to;
 				else {
@@ -285,7 +285,7 @@ export async function readEvents(lane: Lane, proc: AgentProcess): Promise<void> 
 					lane.activeModel = ev.to;
 					// Undone later only when the hub is not driving a chain itself and the runtime can switch models.
 					if (!lane.chain) {
-						if (proc.setModel) lane.reverter?.note(lane.startedModel ?? lane.model, revertWhy(ev.reason ?? "", runtimeFor("lane").classifyError(ev.reason ?? "")), ev.from, ev.reason ?? "");
+						if (proc.setModel) lane.reverter?.note(lane.startedModel ?? lane.model, revertWhy(ev.reason ?? "", runtimeForLane(lane).classifyError(ev.reason ?? "")), ev.from, ev.reason ?? "");
 						else line += ` ${msg().modelNoRevert}`;
 					}
 				}

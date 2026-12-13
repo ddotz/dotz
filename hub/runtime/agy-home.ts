@@ -147,14 +147,16 @@ function realOr(path: string): string {
 /** `dir` is a gemini folder dotz makes (`<data>/lanes/<name>/agy` or `<data>/runtime/agy`, real paths): only such a folder is dotz's own to write plugins into or delete them from. */
 export function dotzOwned(dir: string, dataDir: string): boolean {
 	const rel = relative(realOr(dataDir), realOr(dir)).split(sep);
-	return (rel.length === 3 && rel[0] === "lanes" && rel[1] !== ".." && rel[2] === "agy") || (rel.length === 2 && rel[0] === "runtime" && rel[1] === "agy");
+	return (rel.length === 3 && rel[0] === "lanes" && rel[1] !== ".." && rel[2] === "agy") || (rel.length === 2 && rel[0] === "runtime" && (rel[1] === "agy" || rel[1] === "agy-cw"));
 }
 
 /** The gemini folder a process runs on: the one its resumed conversation was born in when that is dotz's own (dotzOwned), else a folder of the lane's own for a fresh coding harness conversation, else undefined (agy's default, ~/.gemini, or whatever folder the owner's agy uses: left exactly as before). */
-export function geminiDirOf(o: Pick<SpawnOpts, "resume" | "codingHarness" | "lane" | "env">): string | undefined {
+export function geminiDirOf(o: Pick<SpawnOpts, "resume" | "codingHarness" | "lane" | "env" | "crossWorker">): string | undefined {
 	const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
 	const born = o.resume ? BORN_IN.exec(o.resume)?.[1] : undefined;
 	if (born) return dotzOwned(born, dataDir) ? born : undefined;
-	if (o.resume || !o.codingHarness) return undefined;
+	if (o.resume) return undefined;
+	if (o.crossWorker) return fileLoginBlocked() ? undefined : join(dataDir, "runtime", "agy-cw");
+	if (!o.codingHarness) return undefined;
 	return join(o.lane?.dir ?? join(dataDir, "runtime"), "agy");
 }

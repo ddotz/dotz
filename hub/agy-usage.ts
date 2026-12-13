@@ -85,8 +85,8 @@ export function parseAgyModels(out: string): AgyModelInfo[] {
 		});
 }
 
-export async function agyModels(run: (argv: string[], limitMs: number) => Promise<{ code: number; stdout: string }> = runLimited): Promise<AgyModelInfo[] | undefined> {
-	if (!rolesOn("agy")) return [];
+export async function agyModels(run: (argv: string[], limitMs: number) => Promise<{ code: number; stdout: string }> = runLimited, force = false): Promise<AgyModelInfo[] | undefined> {
+	if (!force && !rolesOn("agy")) return [];
 	const r = await run([agyBin(), "models"], RUN_MS);
 	if (r.code !== 0) return undefined;
 	const list = parseAgyModels(r.stdout);
