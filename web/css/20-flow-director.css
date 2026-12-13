@@ -370,42 +370,59 @@
 }
 .fd-obj {
   fill: transparent;
-  stroke: rgb(255 255 255 / .6);
-  stroke-width: 1.5;
-  stroke-dasharray: 4 3;
+  stroke: transparent;
+  stroke-width: 2;
+  stroke-dasharray: none;
   vector-effect: non-scaling-stroke;
-  filter: drop-shadow(0 0 2px rgb(0 0 0 / .65));
+  filter: none;
+  pointer-events: auto;
   cursor: pointer;
   transition: opacity var(--m-fast) cubic-bezier(0.22, 1, 0.36, 1);
 }
-.fd-svg.has-sel .fd-obj:not(.is-sel) {
-  opacity: .2;
+.fd-svg.has-sel .fd-obj.is-picked {
+  opacity: .72;
+}
+.fd-obj.is-hover {
+  fill: rgb(255 255 255 / .1);
+  stroke: rgb(255 255 255 / .9);
+  stroke-width: 2;
+  stroke-dasharray: none;
+  filter: drop-shadow(0 0 3px rgb(0 0 0 / .5));
 }
 .fd-obj.is-picked {
-  fill: color-mix(in srgb, var(--accent) 16%, transparent);
+  fill: color-mix(in srgb, var(--accent) 8%, transparent);
   stroke: var(--accent);
   stroke-width: 2;
   stroke-dasharray: none;
+  filter: drop-shadow(0 1px 4px rgb(0 0 0 / .32));
 }
 .fd-obj.danger {
-  fill: color-mix(in srgb, var(--err) 18%, transparent);
+  fill: color-mix(in srgb, var(--err) 14%, transparent);
   stroke: var(--err);
   stroke-width: 2;
   stroke-dasharray: 6 3;
+  filter: drop-shadow(0 1px 4px rgb(0 0 0 / .32));
 }
 @media (hover: hover) {
   .fd-obj:hover {
-    fill: rgb(255 255 255 / .15);
-    stroke: #fff;
+    fill: rgb(255 255 255 / .1);
+    stroke: rgb(255 255 255 / .9);
     stroke-width: 2;
     stroke-dasharray: none;
+    filter: drop-shadow(0 0 3px rgb(0 0 0 / .5));
+  }
+  .fd-obj.is-picked:hover {
+    fill: color-mix(in srgb, var(--accent) 14%, transparent);
+    stroke: var(--accent);
+    opacity: 1;
   }
   .fd-svg.has-sel .fd-obj:not(.is-sel):hover {
-    opacity: .85;
+    opacity: 1;
   }
   .fd-obj.danger:hover {
-    fill: color-mix(in srgb, var(--err) 24%, transparent);
+    fill: color-mix(in srgb, var(--err) 22%, transparent);
     stroke: var(--err);
+    opacity: 1;
   }
 }
 .fd-src-ghost {
@@ -483,6 +500,7 @@
   font-size: var(--fs-tag);
   font-weight: 700;
   line-height: 1;
+  transform: translate(var(--sp-1), var(--sp-1));
 }
 .fd-badge.danger {
   background: var(--err);
@@ -492,20 +510,23 @@
   --fd-tx: var(--sp-1);
   --fd-ty: var(--sp-1);
   position: absolute;
-  padding: var(--sp-05) var(--sp-15);
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 var(--sp-15);
   border-radius: var(--r-pill);
   background: rgb(0 0 0 / .72);
   color: #fff;
   font-size: var(--fs-tag);
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1;
   white-space: nowrap;
   opacity: 0;
   transform: translate(var(--fd-tx), var(--fd-ty));
   transition: opacity var(--m-fast) var(--m-ease);
 }
 .fd-obj-tag.has-badge {
-  --fd-tx: calc(20px + var(--sp-15));
+  --fd-tx: calc(20px + var(--sp-2));
 }
 .fd-obj-tag.flip-x {
   --fd-tx: calc(-100% - var(--sp-1));
@@ -634,6 +655,10 @@
   }
 }
 @media (pointer: coarse) {
+  .fd-svg:not(.has-sel):not(.has-pick) .fd-obj:not(.is-picked):not(.danger) {
+    stroke: rgb(255 255 255 / .28);
+    stroke-width: 1;
+  }
   .fd-mode,
   .fd-btn,
   .fd-ver,

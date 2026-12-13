@@ -23,7 +23,7 @@ import { startPeerStreams } from "./peer-stream.ts";
 import { notify as pushNotify, setWatchPushOff, startPush } from "./push.ts";
 import { msg, textsToReport } from "./i18n.ts";
 import { startWebI18n } from "./web-i18n-boot.ts";
-import { broadcast, emit, emitDelivery, noteLive, onEmit, recentEvents, sentFiles, subscriberCount } from "./events.ts";
+import { broadcast, emit, emitDelivery, noteLive, onEmit, ownerMessage, recentEvents, sentFiles, subscriberCount } from "./events.ts";
 import { WORK_SWEEP_MS } from "./workrows.ts";
 import { startAgentTrees } from "./agent-tree.ts";
 import { startEffortLearning } from "./effort-wire.ts";
@@ -33,7 +33,7 @@ import { startLaneIdleStop } from "./laneidle.ts";
 import { startLaneResumeSweep, stopLaneResumeSweep } from "./laneresume.ts";
 import { wakeAfterAccountSwitch } from "./limit-lift.ts";
 import { createSessionResume } from "./sessionresume.ts";
-import { MAIN } from "./session-key.ts";
+import { MAIN, primaryTarget } from "./session-key.ts";
 import { startMemoryGuard } from "./memguard.ts";
 import { setTrashChannels } from "./lanetrash.ts";
 import { laneSpot, rememberSpot } from "./lanestate.ts";
@@ -56,7 +56,6 @@ import { queuedTargets } from "./queue.ts";
 import { createRestartGate, gatewayCodeChanged, markRestartPending, promptHeadChanged, RESTART_NOTICE_MS, type RestartBy, restartCapText, takeRestartHeld } from "./restart.ts";
 import { modeContract } from "./orchestrator-parts.ts";
 import { createWaitCheck, wakeReply } from "./waitcheck.ts";
-import { ownerMessage } from "./events.ts";
 import { availableModels, forgetAccountUsage, onQuota, QUOTA_REFRESH_MS, refreshQuota, usageSnapshot } from "./providers.ts";
 import { sealPlainSecrets } from "./secretbox.ts";
 import { allNotices, backfillNotices, draftCardCounts, dropChannelNotices, flushNotices, refreshStoredDrafts, setAppLabelResolver, setDraftHandled, settleHandledDrafts, setConvNameResolver, setLaneTitleResolver, setAppBlocker, setAppResolver, setOrchestratorAvailable, setWatchLabelResolver, setWatchSummarizer, sweepQuestions, tagStoredApps, updateAvailable, updateResolved } from "./notices.ts";
@@ -110,7 +109,6 @@ import { sends, send, queue, deliver, deliverNow, lastOwner, receiptNote, laneFa
 import { reconcileMailCards } from "./mail-card-reconcile.ts";
 import { laneBusyLines, sessionBusyLines } from "./busy-lines.ts";
 import { convs } from "./convsessions.ts";
-import { primaryTarget } from "./session-key.ts";
 import { prewarmAgyPool, timeoutMs as outlangTimeoutMs } from "./outlang.ts";
 import { inboxText, bursts, intake, flush, answerCommand, QUEUE_SWEEP_MS, flushQueue, sendWeb, ownerWantsUltrathink } from "./intake.ts";
 import { laneRelay, installLaneHandlers } from "./lanewire.ts";
@@ -235,8 +233,9 @@ void startupSettled.then(() => reconcileMails(MAIL_RECONCILE_AT_START)).catch(e 
 installLaneHandlers();
 installEscalations();
 setCrossWorkerNotifier(run => {
-	const text = formatCrossWorkerNotice(run), conv = run.source && run.source !== "orchestrator" && run.source !== "main" ? convs.get(run.source) : undefined;
-	if (run.source.startsWith("lane:")) sendToLane(run.source.slice(5), text, undefined, true); else conv ? conv.queue.deliver(text) : deliver(text);
+	const text = formatCrossWorkerNotice(run), src = run.source, fallback = (why: string, e: unknown) => { log(`cross-worker ${run.id} ${why} deliver failed (${(e as Error).message}); delivering to main`); deliver(text); };
+	if (src.startsWith("lane:")) { const name = src.slice(5), lane = lanes.get(name); if (!lane || lane.ownerStopped) return void deliver(`[lane:${name} stopped]\n${text}`); try { sendToLane(name, text, undefined, true); } catch (e) { fallback(`lane:${name}`, e); } return; }
+	if (src && src !== "orchestrator" && src !== "main") { const key = src.startsWith("conv:") ? src.slice(5) : src; try { convs.deliverTo(key, text, { target: primaryTarget(key) }); } catch (e) { fallback(key, e); } } else deliver(text);
 });
 
 // Result files ([file] lines, discord.ts) go out only when GET /api/file would serve them (inside the roots, or named in a [file] line of a sent message); a file too big to attach goes

@@ -41,12 +41,18 @@ export function workerTool(pi: any, call: HubCall): void {
 			label: z.string().optional(),
 			session_key: z.string().optional(),
 			owner_message: z.string().optional(),
-			max_turns: z.number().min(1).max(60).optional(),
+			max_turns: z.number().min(1).max(80).optional(),
 			max_tokens: z.number().min(10000).max(1000000).optional(),
 			timeout_seconds: z.number().min(10).max(1800).optional(),
 		}),
-		async execute(_id: string, p: any, signal?: AbortSignal) {
+		async execute(_id: string, p: any, signal?: AbortSignal, _onUpdate?: unknown, ctx?: any) {
 			const source = process.env.DOTZ_LANE ? `lane:${process.env.DOTZ_LANE}` : (process.env.DOTZ_CONV ?? "orchestrator");
+			const callerModel =
+				ctx?.model && typeof ctx.model === "object" && ctx.model.id
+					? (ctx.model.provider ? `${ctx.model.provider}/${ctx.model.id}` : String(ctx.model.id))
+					: typeof ctx?.model === "string"
+						? ctx.model
+						: process.env.DOTZ_MODEL;
 			if (p.action === "list") {
 				const out = await call(`/api/cross-workers?source=${encodeURIComponent(source)}`, { signal });
 				return { content: [{ type: "text", text: JSON.stringify(out).slice(0, 4000) }] };
@@ -66,6 +72,7 @@ export function workerTool(pi: any, call: HubCall): void {
 					model: p.model,
 					runtime: p.runtime,
 					caller_runtime: process.env.DOTZ_RUNTIME,
+					...(callerModel ? { caller_model: callerModel } : {}),
 					mode: p.mode,
 					wait,
 					cwd: p.cwd ?? process.cwd(),

@@ -23,7 +23,7 @@
 //    `--append-system-prompt-file`. A login or proxy that lives in the user settings would be lost, so such an owner's coding lanes start
 //    without the harness (userAuthSettings, harnessBlocked).
 import type { Subprocess } from "bun";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
@@ -425,7 +425,7 @@ function writeSettings(dir: string, name: string, dataDir: string, harness = fal
 	// Any exit other than 0 (allow) becomes 2 (block): a hook that crashes or fails to load must not let the command through.
 	const command = `DOTZ_DIR=${shq(dataDir)} ${shq(process.execPath)} ${shq(DENY_HOOK)} || exit 2`;
 	const settings = { disableAllHooks: false, ...(harness ? { enabledPlugins: { [`${HARNESS_PLUGIN}@inline`]: true } } : {}), hooks: { PreToolUse: [{ matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit", hooks: [{ type: "command", command, timeout: 10 }] }] } };
-	writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+	writeAtomic(file, `${JSON.stringify(settings, null, 2)}\n`);
 	return file;
 }
 

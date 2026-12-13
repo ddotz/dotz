@@ -67,12 +67,12 @@ export function liveModelsInUse(): InUseRow[] {
 		lanesDefault: effectiveRoleModel(runningModel("lane", selectorOf(lanesModel())), "primary", "lane"),
 		lanesRuntime: lanesRt,
 		lookups: effectiveRoleModel(lookupModel(), "lookup", "orchestrator"),
-		workers: effectiveRoleModel(runningModelFor(workersRt, workerModel()), "worker", "lane"),
+		workers: effectiveRoleModel(runningModelFor(workersRt, workerModel()), "worker", "lane", workersRt),
 		workersRuntime: workersRt,
 		lanes: running.map(l => {
 			const lRt = runtimeForLane(l).id;
 			const wRt = runtimeForWorker(l).id;
-			return { name: l.name, title: l.title, configured: runningModelFor(lRt, l.model), active: l.activeModel && runningModelFor(lRt, l.activeModel), runtime: lRt, worker: effectiveRoleModel(runningModelFor(wRt, laneWorkerModel(l)), "worker", "lane"), activeWorker: l.activeWorkerModel && runningModelFor(wRt, l.activeWorkerModel), workerRuntime: wRt };
+			return { name: l.name, title: l.title, configured: runningModelFor(lRt, l.model), active: l.activeModel && runningModelFor(lRt, l.activeModel), runtime: lRt, worker: effectiveRoleModel(runningModelFor(wRt, laneWorkerModel(l)), "worker", "lane", wRt), activeWorker: l.activeWorkerModel && runningModelFor(wRt, l.activeWorkerModel), workerRuntime: wRt };
 		}),
 		replyDefault: replyDefault(s),
 		replies,

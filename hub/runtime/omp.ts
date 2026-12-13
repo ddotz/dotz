@@ -457,12 +457,14 @@ export function recentExchanges(sessionFile: string): string | undefined {
  * which is what makes omp read its rules and agents (hub/done-gate.ts); a payload that is not usable throws.
  * Unless the repo has a system prompt file of its own, an empty `--system-prompt` keeps the owner's SYSTEM.md from replacing omp's prompt.
  */
+const cwOverlayOpts = (o: SpawnOpts): SpawnOpts => (o.crossWorker && !o.lane ? { ...o, env: { ...o.env, DOTZ_CONV: `cross-worker-${o.env.DOTZ_CROSS_WORKER || "default"}` } } : o);
+
 export function ompArgv(o: SpawnOpts): string[] {
 	if (o.role === "lane" && !o.lane && !o.crossWorker) throw new Error("a lane needs its lane options");
 	const coding = o.codingHarness ? codingHarnessFiles(o.codingHarness) : undefined;
 	if (o.codingHarness && !coding) throw new Error(`the coding harness ${o.codingHarness} is not an absolute folder holding extensions/done-gate.ts and harness/gate/bootstrap.ts`);
 	const loaded = coding ? [...coding.extensions.flatMap(file => ["--extension", file]), "--extension", coding.dir] : [];
-	const overlayOpts = o.crossWorker && !o.lane ? { ...o, env: { ...o.env, DOTZ_CONV: "cross-worker" } } : o;
+	const overlayOpts = cwOverlayOpts(o);
 	return [OMP, "--mode", "rpc", "--model", startModelOf(o), "--no-extensions", "--extension", EXTENSION, ...loaded, `--config=${writeOverlay(overlayOpts, coding)}`, ...(ownSystemPrompt(o.cwd) ? [] : ["--system-prompt", ""]), ...(o.systemNote ? ["--append-system-prompt", o.systemNote] : []), ...(o.resume ? ["--resume", o.resume] : [])];
 }
 
@@ -490,7 +492,7 @@ export const omp: RuntimeAdapter = {
 	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "rpc", sessionTranscript: true, promptCacheKeepalive: true, contextLimit: "compact", restCompact: true, extension: true, modeInSystem: true, doneGate: "extensions" },
 	start(o) {
 		const key = keyProviderOf(o);
-		const overlayOpts = o.crossWorker && !o.lane ? { ...o, env: { ...o.env, DOTZ_CONV: "cross-worker" } } : o;
+		const overlayOpts = cwOverlayOpts(o);
 		const proc = spawnAgent(ompArgv(o), {
 			cwd: o.cwd,
 			env: ompEnv({ PI_CACHE_RETENTION: "long", ...withoutPayloadEnv(process.env), ...o.env, ...(o.crossWorker ? { PI_CACHE_RETENTION: "short" } : {}), ...(o.codingHarness ? codingHarnessEnv(o.codingHarness, o.codingHarnessHome) : {}), DOTZ_RUNTIME: "omp", DOTZ_WORKER_ROUTES_FILE: routesFileOf(overlayOpts) }),

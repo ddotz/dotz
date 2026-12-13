@@ -33,6 +33,7 @@ const subagentModelDeny = (raw: string) =>
 	`invoke_subagent의 Model에 "${raw}"(flash_lite/flash/pro 등 추상 티어)를 지정할 수 없어요. 현재 세션 모델을 그대로 쓰려면 Model을 생략하거나 "inherit"로 호출하세요. 오너가 특정 모델(예: neon high)을 지정한 작업이면 dotz_lane launch에 정확한 model과 owner_message를 지정해 실행하세요.`;
 const SLEEP_DENY = "단독 sleep으로 대기하지 마세요. 백그라운드 작업·서브에이전트는 끝나면 시스템이 자동으로 깨워 주며, 정해진 시간 대기가 필요하면 schedule 도구를 사용하세요.";
 const CURL_TIMEOUT_DENY = "비-로컬 curl 호출에는 --max-time <초> (또는 -m <초>) 타임아웃을 지정하세요. (예: curl --max-time 15 ...)";
+const CROSS_WORKER_READONLY_DENY = "읽기 전용 크로스 워커(readonly)에서는 파일을 수정하거나 생성할 수 없어요.";
 const SLEEP_DURATION = /^(?:\d+(?:\.\d+)?|\.\d+|infinity)[smhd]?$/i;
 const LOOPBACK_URL = /^(?:(?:https?|ftp):\/\/)?(?:localhost|127\.0\.0\.1|\[::1\]|::1)(?::(?:\d+|\$\{?[A-Za-z_]\w*\}?))?(?:[/?#]|$)/i;
 const CURL_SHORT_WITH_ARG = new Set(["A", "b", "c", "d", "D", "e", "E", "F", "H", "K", "m", "o", "r", "T", "u", "w", "x", "X", "z"]);
@@ -446,15 +447,17 @@ export async function agyDenyReason(
 		isSubagent && subagentCtx?.conversationId
 			? subagentCtxWarnReason(subagentCtx.conversationId, dataDir, lane, subagentCtx.geminiDir, now, subagentCtx.limit)
 			: undefined;
+	const isCrossWorker = Boolean(process.env.DOTZ_CROSS_WORKER?.trim());
 	if (call.name === "run_command") {
 		const command = String(args.CommandLine ?? "");
 		const at = typeof args.Cwd === "string" ? resolve(cwd, args.Cwd) : cwd;
 		const lock = locked ? codeLockReason("bash", { command, cwd: at }, at, locked) : undefined;
 		if (lock) return lock;
 		await loadPlugins(dataDir);
-		return denyReason(command, dataDir, at) ?? agyCommandHygieneReason(command, isSubagent) ?? checkSubagentCtx();
+		return denyReason(command, dataDir, at) ?? agyCommandHygieneReason(command, isSubagent || isCrossWorker) ?? checkSubagentCtx();
 	}
 	if (!EDIT_TOOLS.includes(call.name ?? "")) return undefined;
+	if (process.env.DOTZ_CROSS_WORKER_MODE === "readonly") return CROSS_WORKER_READONLY_DENY;
 	if (locked) {
 		const raw = PATH_ARGS.map(k => args[k]).find(v => typeof v === "string");
 		const lock = typeof raw === "string" ? codeLockReason("write", { path: isAbsolute(raw) ? raw : resolve(cwd, raw) }, cwd, locked) : undefined;

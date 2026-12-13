@@ -41,7 +41,7 @@ function modelPickItems(avail, val) {
   if (older.length) items.push({ fold: [{ header: TX("settings.model.older") }, ...older.map(a => row(a))], label: TX("settings.model.older_n", { n: older.length }) });
   return items;
 }
-function modelItems(key, curModel, filter = providerFilter) {
+function modelItems(key, curModel, filter = providerFilter, rtScope = "") {
   const val = (pending[key] || {}).model ?? curModel;
   // Pickers list M.pickable (every connected model, one per version); a target on a model outside it still shows it under "현재".
   const avail = M.pickable || M.available || [];
@@ -49,7 +49,9 @@ function modelItems(key, curModel, filter = providerFilter) {
   const isFb = key.startsWith("fb:") || key.startsWith("fbe:");
   const allowed = (!hasMultiRuntime() || isFb) && !filter && M.fallbacks && M.fallbacks[fbKey] && M.fallbacks[fbKey].providers;
   const scoped = allowed && avail.some(a => allowed.includes(a.provider)) ? avail.filter(a => allowed.includes(a.provider)) : avail;
-  const shown = scoped.filter(a => !filter || a.provider === filter);
+  const byProv = scoped.filter(a => !filter || a.provider === filter);
+  const byRt = rtScope && hasMultiRuntime() ? byProv.filter(a => mrCompatibleRuntimes(a.selector).some(r => r.id === rtScope)) : [];
+  const shown = byRt.length ? byRt : byProv;
   const items = [];
   if (val && !shown.some(a => a.selector === val)) items.push({ header: TX("settings.model.current") }, { value: val, label: modelName(val) });
   items.push(...modelPickItems(shown, val));
@@ -63,19 +65,31 @@ function mrOpenFlow(rtId) {
   const r = mrRuntimeById(rtId) || (typeof RT !== "undefined" && RT && (RT.runtimes || []).find(x => x.id === rtId));
   if (r && typeof rtFlow === "function") rtFlow({ ...r, login: r.login ? { ...r.login } : r.login });
 }
+const mrRtReady = r => Boolean(r && r.installed && r.hasAdapter && (typeof r.switchable === "boolean" ? r.switchable : r.usable));
 function mrRtStatus(r) {
   if (!r || !r.installed) return { label: TX("settings.mr.rt_not_installed"), tone: "muted", cta: "" };
   if (r.state && r.state.running) return { label: TX("settings.mr.rt_checking"), tone: "pri", cta: TX("settings.mr.rt_manage_cta") };
   if (r.login && r.login.broken) return { label: TX("settings.mr.rt_broken"), tone: "err", cta: TX("settings.mr.rt_setup_cta") };
   if (r.login && r.login.checked && !r.login.ready) return { label: TX("settings.mr.rt_login_needed"), tone: "warn", cta: TX("settings.mr.rt_login_cta") };
-  if (r.usable) return { label: TX("settings.mr.rt_ready"), tone: "ok", cta: TX("settings.mr.rt_manage_cta") };
+  if (mrRtReady(r)) return { label: TX("settings.mr.rt_ready"), tone: "ok", cta: TX("settings.mr.rt_manage_cta") };
   return { label: TX("settings.mr.rt_verify_needed"), tone: "warn", cta: TX("settings.mr.rt_verify_cta") };
 }
 function mrCompatibleRuntimes(modelSel) {
   if (!hasMultiRuntime()) return [];
   const avail = [...(M.pickable || []), ...(M.available || [])];
   const hit = avail.find(a => a.selector === modelSel);
-  const ids = hit && Array.isArray(hit.runtimes) && hit.runtimes.length ? hit.runtimes : M.runtimes.filter(r => r.installed && r.hasAdapter).map(r => r.id);
+  let ids;
+  if (hit && Array.isArray(hit.runtimes) && hit.runtimes.length) {
+    ids = hit.runtimes;
+  } else {
+    const sel = String(modelSel || "");
+    const installed = M.runtimes.filter(r => r.installed && r.hasAdapter).map(r => r.id);
+    if (/^agy\//.test(sel)) ids = installed.filter(id => id === "agy");
+    else if (/^google\//.test(sel)) ids = installed.filter(id => id === "agy" || id === "omo" || id === "omp");
+    else if (/^anthropic(?:-apikey)?\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp" || id === "claude");
+    else if (/^openai/.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
+    else ids = installed;
+  }
   return ids.map(id => mrRuntimeById(id)).filter(Boolean);
 }
 function mrResolveRuntime(modelSel, fallbackRt) {
@@ -83,7 +97,7 @@ function mrResolveRuntime(modelSel, fallbackRt) {
   if (bound) return bound;
   const compat = mrCompatibleRuntimes(modelSel);
   if (fallbackRt && compat.some(r => r.id === fallbackRt)) return fallbackRt;
-  const ready = compat.find(r => r.usable);
+  const ready = compat.find(mrRtReady);
   return (ready && ready.id) || (compat[0] && compat[0].id) || fallbackRt || "";
 }
 // PUT /api/models for one target (the 모델 view and the 홈 card menus share it); confirms first when `confirmText` is set and again when the cache would be rewritten.
@@ -155,7 +169,7 @@ const mrKeepSearchOnMouseDown = ev => { if (document.activeElement && document.a
 function rtStatusStrip() {
   if (!hasMultiRuntime()) return null;
   const avail = M.available || [];
-  const order = r => r.usable ? 0 : r.installed ? 1 : 2;
+  const order = r => mrRtReady(r) ? 0 : r.installed ? 1 : 2;
   const rts = [...M.runtimes].filter(r => r.hasAdapter || r.installed).sort((a, b) => order(a) - order(b));
   const cards = rts.map(r => {
     const st = mrRtStatus(r);
@@ -224,7 +238,7 @@ function mrBindRow(a, showPin) {
   const isInUse = inUseSet.has(a.selector);
   const isPinned = pinnedSet.has(a.selector);
   const compat = mrCompatibleRuntimes(a.selector);
-  const boundRt = (M.model_runtimes && M.model_runtimes[a.selector]) || (compat.find(r => r.usable) || compat[0] || {}).id || "";
+  const boundRt = (M.model_runtimes && M.model_runtimes[a.selector]) || (compat.find(mrRtReady) || compat[0] || {}).id || "";
   const boundObj = boundRt ? mrRuntimeById(boundRt) : null;
   const boundSt = boundObj ? mrRtStatus(boundObj) : null;
   const label = a.name || modelName(a.selector);
@@ -246,7 +260,7 @@ function mrBindRow(a, showPin) {
         }, el("span", { class: `mr-seg-dot ${dotTone}` }), r.label);
       }));
   }
-  const setupBtn = boundObj && !boundObj.usable && boundSt && boundSt.cta ? el("button", {
+  const setupBtn = boundObj && !mrRtReady(boundObj) && boundSt && boundSt.cta ? el("button", {
     class: "tag warn mr-m-warn", type: "button",
     title: `${boundObj.label} · ${boundSt.label}`,
     onclick: () => mrOpenFlow(boundObj.id),
@@ -370,7 +384,7 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
       rtField = selectField(TX("settings.mr.runtime_label"), rt ? mrRuntimeLabel(rt) : "–", rtItems, rt, v => { (pending[key] ||= {}).runtime = v; renderModels(); });
     }
     const rtObj = rt ? mrRuntimeById(rt) : null;
-    if (rtObj && !rtObj.usable) {
+    if (rtObj && !mrRtReady(rtObj)) {
       const warnKey = rtObj.login && rtObj.login.broken ? "settings.mr.rt_warn_broken" : (rtObj.login && rtObj.login.checked && !rtObj.login.ready) ? "settings.mr.rt_warn_login" : "settings.mr.rt_warn_verify";
       rtWarn = el("div", { class: "mr-rt-warn" },
         el("span", { class: "mr-rt-warn-tx" }, el("span", { class: "dot warn" }), el("span", { text: TX(warnKey, { rt: rtObj.label }) })),

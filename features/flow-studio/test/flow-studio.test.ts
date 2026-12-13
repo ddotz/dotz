@@ -38,6 +38,7 @@ import {
 	buildGenerateScript,
 	buildInspectObjectsScript,
 	buildLoginScript,
+	deriveFlowProjectTitle,
 	mapNormPointToBox,
 } from "../lib/repl-scripts.ts";
 import { runWithPolicyRetry, type PolicyRetryAttempt } from "../lib/retry.ts";
@@ -1947,5 +1948,25 @@ console.log(JSON.stringify({ ok: true, outputPath: p.outputPath, meta: { step: "
 		);
 		expect(overwriteRefused.exitCode).toBe(1);
 		expect(readFileSync(srcFile, "utf8")).toBe("COMPOSITE_ORIGINAL");
+	});
+
+	test("deriveFlowProjectTitle generates concise descriptive titles and buildGenerateScript wires project rename", () => {
+		expect(deriveFlowProjectTitle({ explicit: "  시바견 아침 4컷 만화  ", text: "ignored", kind: "image" })).toBe("시바견 아침 4컷 만화");
+		expect(deriveFlowProjectTitle({ text: "성수동 카페 라떼 아트 이미지 만들어줘!", kind: "image" })).toBe("성수동 카페 라떼 아트");
+		expect(deriveFlowProjectTitle({ prompt: "Create an image of cozy autumn coffee shop", kind: "image" })).toBe("cozy autumn coffee shop");
+		expect(deriveFlowProjectTitle({ kind: "video" })).toBe("Flow 영상 프로젝트");
+
+		const script = buildGenerateScript({
+			kind: "image",
+			prompt: "cute shiba comic",
+			projectTitle: "시바견 아침 4컷 만화",
+			aspect: "1:1",
+			count: 1,
+			outputPath: "/tmp/out.png",
+		});
+		expect(script).toContain("시바견 아침 4컷 만화");
+		expect(script).toContain("renameProjectTitle");
+		const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => unknown;
+		expect(() => new AsyncFunction(script)).not.toThrow();
 	});
 });

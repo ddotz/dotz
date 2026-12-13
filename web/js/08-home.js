@@ -46,7 +46,8 @@ function homeMenu(anchor, id, inChat) {
     const cur = M && (id === MAIN ? M.orchestrator : (M.lanes || []).find(l => `lane:${l.name}` === id));
     if (cur) {
       const curM = targetCurModel(cur);
-      add(TX("home.menu.change_model"), () => showMenu(anchor, modelItems(key, curM.model, ""), { value: curM.model, onPick: v => busy(null, () => putModel(key, { model: v }, restartNote, `${modelName(v)} · ${thinkKo(curM.thinking)}`)) }));
+      const curRt = typeof hasMultiRuntime === "function" && hasMultiRuntime() && cur.runtime ? cur.runtime : "";
+      add(TX("home.menu.change_model"), () => showMenu(anchor, modelItems(key, curM.model, "", curRt), { value: curM.model, onPick: v => busy(null, () => putModel(key, { model: v }, restartNote, `${modelName(v)} · ${thinkKo(curM.thinking)}`)) }));
       add(TX("home.menu.reasoning"), () => showMenu(anchor, effortItems(curM.model, curM.thinking), { value: curM.thinking, onPick: v => busy(null, () => putModel(key, curM.model !== cur.model ? { model: curM.model, thinking: v } : { thinking: v }, restartNote, `${modelName(curM.model)} · ${thinkKo(v)}`)) }));
       add(TX("home.menu.model_settings"), () => openModels(key));
     }

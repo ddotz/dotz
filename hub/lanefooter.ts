@@ -11,16 +11,17 @@ import { identityText } from "./recall-contract.ts";
 import { boundaryEntries, sessionRules } from "./recall-parts.ts";
 import { dir, type Lane, laneWorkerModel } from "./lanestate.ts";
 import { laneLimits } from "./lanelimits.ts";
-import { HARNESS_NAMES, runningModel, runtimeFor } from "./runtime/index.ts";
+import { HARNESS_NAMES, runningModelFor, runtimeForLane, runtimeForWorker } from "./runtime/index.ts";
 import { worktreeNote } from "./lanetree.ts";
 
 export function footer(lane: Lane): string {
 	const features = featurePrompt(DATA_DIR, "lanes", log);
 	const rules = existsSync(paths.rules) ? sessionRules(readFileSync(paths.rules, "utf8")).slice(0, 12000) : "";
 	const boundaries = existsSync(paths.boundaries) ? boundaryEntries(readFileSync(paths.boundaries, "utf8")) : "";
-	const rt = runtimeFor("lane").id;
+	const rt = runtimeForLane(lane).id;
+	const wRt = runtimeForWorker(lane).id;
 	const rawWorker = laneWorkerModel(lane);
-	const workerModel = rt === "agy" && !/^(agy|google)\//.test(rawWorker) ? runningModel("lane", lane.model) : runningModel("lane", rawWorker);
+	const workerModel = rt === "agy" && wRt === "agy" && !/^(agy|google)\//.test(rawWorker) ? runningModelFor(rt, lane.model) : runningModelFor(wRt, rawWorker);
 	return withReplyLine(msg().footer({ lane: lane.name, language: languageName(lang()), mode: modeFile(), workerModel, slots: lane.workerSlots ?? laneLimits(lane).workers, worktree: worktreeNote(lane.worktree), identity: identityText(DATA_DIR).trim(), rules, harness: HARNESS_NAMES[rt], agy: rt === "agy" })) + (boundaries ? `\n\n${boundaries}` : "") + (features ? `\n\n${features}` : "");
 }
 

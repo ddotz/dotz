@@ -224,7 +224,7 @@ function st2ModelPane(goFn) {
         if (typeof loadModels === "function") loadModels(true);
         return [];
       }
-      const items = modelItems("orchestrator", cur.model);
+      const items = modelItems("orchestrator", cur.model, "", curRt);
       return curRt ? st2AnnotateItems(items, curRt) : items;
     },
     value: cur.model,

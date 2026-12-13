@@ -15,9 +15,12 @@ const PROJ_OBJ_ID = "proj-objects";
 const PROJ_OBJ_DIR = join(TMP, "flow", "projects", PROJ_OBJ_ID);
 const PROJ_DELIVERED_ID = "proj-delivered";
 const PROJ_DELIVERED_DIR = join(TMP, "flow", "projects", PROJ_DELIVERED_ID);
+const PROJ_DUP_ID = "proj-dup-objects";
+const PROJ_DUP_DIR = join(TMP, "flow", "projects", PROJ_DUP_ID);
 mkdirSync(PROJ_DIR, { recursive: true });
 mkdirSync(PROJ_OBJ_DIR, { recursive: true });
 mkdirSync(PROJ_DELIVERED_DIR, { recursive: true });
+mkdirSync(PROJ_DUP_DIR, { recursive: true });
 mkdirSync(join(TMP, "uploads"), { recursive: true });
 
 function makePng(w: number, h: number, rgb: [number, number, number]): Buffer {
@@ -66,6 +69,7 @@ const OBJ_IMG = join(PROJ_OBJ_DIR, "scene-objects.png");
 const DELIV_ORIG_IMG = join(PROJ_DELIVERED_DIR, "v1-image.png");
 const DELIV_ALT_IMG = join(PROJ_DELIVERED_DIR, "tone-lut-v1-image.png");
 const DELIV_CLEAN_IMG = join(PROJ_DELIVERED_DIR, "flow-watermark-cleaner-v1-image.png");
+const DUP_IMG = join(PROJ_DUP_DIR, "comic-4panel.png");
 const PLAIN_IMG = join(TMP, "uploads", "normal.png");
 const OUTSIDE = join(TMP, "outside.txt");
 const ESCAPE_LINK = join(PROJ_DIR, "escape.png");
@@ -77,6 +81,7 @@ writeFileSync(OBJ_IMG, PNG_V1);
 writeFileSync(DELIV_ORIG_IMG, PNG_V1);
 writeFileSync(DELIV_ALT_IMG, PNG_V2);
 writeFileSync(DELIV_CLEAN_IMG, PNG_V2);
+writeFileSync(DUP_IMG, PNG_V1);
 writeFileSync(PLAIN_IMG, PNG_V1);
 writeFileSync(OUTSIDE, "secret");
 symlinkSync(OUTSIDE, ESCAPE_LINK);
@@ -174,6 +179,33 @@ const DELIV_META = {
 };
 writeFileSync(join(PROJ_DELIVERED_DIR, "meta.json"), JSON.stringify(DELIV_META, null, 2));
 
+const DUP_META = {
+	projectId: PROJ_DUP_ID,
+	projectUrl: `https://flow.google.com/project/${PROJ_DUP_ID}`,
+	title: "Flow Duplicate Objects Comic",
+	createdAt: "2026-12-13T04:00:00Z",
+	updatedAt: "2026-12-13T04:00:00Z",
+	assets: [
+		{
+			assetId: "asset-dup-v1",
+			kind: "image",
+			version: 1,
+			prompt: "4-panel dog comic",
+			editUrl: `https://flow.google.com/project/${PROJ_DUP_ID}/asset/asset-dup-v1`,
+			localPath: DUP_IMG,
+			objects: [
+				{ name: "Panel", bbox: [20, 520, 480, 960] },
+				{ name: "Panel", bbox: [520, 20, 980, 480] },
+				{ name: "Dog", bbox: [80, 80, 380, 420] },
+				{ name: "Dog", bbox: [580, 560, 880, 900] },
+				{ name: "Ear", bbox: [120, 100, 190, 180] },
+			],
+			createdAt: "2026-12-13T04:00:00Z",
+		},
+	],
+};
+writeFileSync(join(PROJ_DUP_DIR, "meta.json"), JSON.stringify(DUP_META, null, 2));
+
 let sentBodies: Array<{ text?: string; elements?: Array<{ n: number; tag: string; sel: string; text: string; html: string; view: string; title: string }> }> = [];
 let onSent: () => void = () => {};
 beforeEach(() => { sentBodies = []; onSent = () => {}; });
@@ -197,7 +229,7 @@ const server = Bun.serve({
 		if (p === "/") return indexPage(req);
 		const asset = appAsset(req, p);
 		if (asset) return asset;
-		if (p === "/api/file") return fileRoute(req, url, [PROJ_DIR, PROJ_OBJ_DIR, PROJ_DELIVERED_DIR, join(TMP, "uploads")], new Set([V1_IMG, V2_IMG, V3_VID, OBJ_IMG, DELIV_ORIG_IMG, DELIV_ALT_IMG, DELIV_CLEAN_IMG, PLAIN_IMG]));
+		if (p === "/api/file") return fileRoute(req, url, [PROJ_DIR, PROJ_OBJ_DIR, PROJ_DELIVERED_DIR, PROJ_DUP_DIR, join(TMP, "uploads")], new Set([V1_IMG, V2_IMG, V3_VID, OBJ_IMG, DELIV_ORIG_IMG, DELIV_ALT_IMG, DELIV_CLEAN_IMG, DUP_IMG, PLAIN_IMG]));
 		if (p === "/api/flow/asset") return flowAssetRoute(url, TMP);
 		if (p.startsWith("/api/flow/plugins")) { const r = await flowPluginsRoute(req, url, TMP); if (r) return r; }
 		if (p === "/api/message" && req.method === "POST") {
@@ -689,6 +721,168 @@ describe("Media Director WebView", () => {
 		expect(state.objs).toEqual(["Notebook", "Ceramic mug"]);
 		expect(state.activeVer).toBe("asset-deliv-v1");
 		expect(state.imgSrc).toContain("flow-watermark-cleaner-v1-image.png");
+	}, 30_000);
+
+	test("duplicate object names: isolated selection, clean frost/cutout counts, picked layering, multi-select, and click-again toggle-deselect", async () => {
+		const v = new Bun.WebView({ width: 1280, height: 860 });
+		views.push(v);
+		await v.navigate(`http://127.0.0.1:${server.port}/#chat`);
+		await waitOn(v, `typeof flowDirectorOpen === "function"`);
+
+		await v.evaluate(`(flowDirectorOpen(${JSON.stringify(DUP_IMG)}, "comic-4panel.png"), 0)`);
+		await waitOn(v, `!document.querySelector("#canvas").hidden && document.querySelectorAll("#canvas .fd-obj").length === 5 && !!document.querySelector('#canvas .fd-mode[data-mode="object"].on') && document.querySelector("#canvas .fd-svg").getBoundingClientRect().width > 50`);
+
+		const dog1Id = "2:80,80,380,420";
+		const dog2Id = "3:580,560,880,900";
+		const panel2Id = "1:520,20,980,480";
+
+		const initIds = await get<string[]>(v, `return [...document.querySelectorAll("#canvas .fd-obj")].map(n => n.dataset.objId);`);
+		expect(new Set(initIds).size).toBe(5);
+		expect(initIds).toContain(dog1Id);
+		expect(initIds).toContain(dog2Id);
+		expect(initIds).toContain(panel2Id);
+
+		await v.evaluate(`(() => {
+			const tap = (sel, pid) => {
+				const n = document.querySelector(sel);
+				const r = n.getBoundingClientRect();
+				const ev = { pointerId: pid, pointerType: "mouse", button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true };
+				n.dispatchEvent(new PointerEvent("pointerdown", ev));
+				n.dispatchEvent(new PointerEvent("pointerup", ev));
+			};
+			tap('#canvas .fd-obj[data-obj-id=${JSON.stringify(dog1Id)}]', 31);
+			return 1;
+		})()`);
+		await waitOn(v, `pkItems().length === 1 && !!document.querySelector("#canvas .fd-xform-box")`);
+
+		const chipMetaAbsent = await get<boolean>(v, `const c = document.querySelector("#atray .pk-chip"); return !!c && !c.querySelector(".fi-m");`);
+		expect(chipMetaAbsent).toBe(true);
+
+		await v.evaluate(`(() => {
+			const svg = document.querySelector("#canvas .fd-svg");
+			const r = svg.getBoundingClientRect();
+			const ev = { pointerId: 32, pointerType: "mouse", button: 0, clientX: r.left + 2, clientY: r.top + 2, bubbles: true, cancelable: true };
+			svg.dispatchEvent(new PointerEvent("pointerdown", ev));
+			svg.dispatchEvent(new PointerEvent("pointerup", ev));
+			return 1;
+		})()`);
+		await waitOn(v, `!document.querySelector("#canvas .fd-xform-box") && document.querySelectorAll("#canvas .fd-obj.is-picked").length === 1`);
+
+		const unmovedState = await get<{ pickedIds: string[]; frostCount: number; cutoutCount: number; pickedAfterUnpicked: boolean }>(v, `
+			const objs = [...document.querySelectorAll("#canvas .fd-obj")];
+			const firstPickedIdx = objs.findIndex(n => n.classList.contains("is-picked"));
+			const lastUnpickedIdx = objs.map(n => n.classList.contains("is-picked")).lastIndexOf(false);
+			return {
+				pickedIds: objs.filter(n => n.classList.contains("is-picked")).map(n => n.dataset.objId),
+				frostCount: document.querySelectorAll("#canvas .fd-src-frost").length,
+				cutoutCount: document.querySelectorAll("#canvas .fd-cutout").length,
+				pickedAfterUnpicked: firstPickedIdx > lastUnpickedIdx,
+			};
+		`);
+		expect(unmovedState.pickedIds).toEqual([dog1Id]);
+		expect(unmovedState.frostCount).toBe(0);
+		expect(unmovedState.cutoutCount).toBe(0);
+		expect(unmovedState.pickedAfterUnpicked).toBe(true);
+
+		await v.evaluate(`(() => {
+			const n = document.querySelector('#canvas .fd-obj[data-obj-id=${JSON.stringify(dog1Id)}]');
+			const r = n.getBoundingClientRect();
+			const ev = { pointerId: 33, pointerType: "mouse", button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true };
+			n.dispatchEvent(new PointerEvent("pointerdown", ev));
+			n.dispatchEvent(new PointerEvent("pointerup", ev));
+			const svg = document.querySelector("#canvas .fd-svg");
+			const box = document.querySelector("#canvas .fd-xform-box");
+			const sr = svg.getBoundingClientRect();
+			const pt = (fx, fy) => ({ pointerId: 34, pointerType: "mouse", button: 0, clientX: sr.left + sr.width * fx, clientY: sr.top + sr.height * fy, bubbles: true, cancelable: true });
+			box.dispatchEvent(new PointerEvent("pointerdown", pt(0.23, 0.25)));
+			box.dispatchEvent(new PointerEvent("pointermove", pt(0.30, 0.20)));
+			box.dispatchEvent(new PointerEvent("pointerup", pt(0.30, 0.20)));
+			const empty = { pointerId: 35, pointerType: "mouse", button: 0, clientX: sr.left + 2, clientY: sr.top + 2, bubbles: true, cancelable: true };
+			svg.dispatchEvent(new PointerEvent("pointerdown", empty));
+			svg.dispatchEvent(new PointerEvent("pointerup", empty));
+			return 1;
+		})()`);
+		await waitOn(v, `!document.querySelector("#canvas .fd-xform-box") && document.querySelectorAll("#canvas .fd-src-frost").length === 1`);
+
+		const movedState = await get<{ pickedIds: string[]; frostIds: string[]; cutoutCount: number; pickedAfterUnpicked: boolean }>(v, `
+			const objs = [...document.querySelectorAll("#canvas .fd-obj")];
+			const firstPickedIdx = objs.findIndex(n => n.classList.contains("is-picked"));
+			const lastUnpickedIdx = objs.map(n => n.classList.contains("is-picked")).lastIndexOf(false);
+			return {
+				pickedIds: objs.filter(n => n.classList.contains("is-picked")).map(n => n.dataset.objId),
+				frostIds: [...document.querySelectorAll("#canvas .fd-src-frost")].map(n => n.dataset.objId || ""),
+				cutoutCount: document.querySelectorAll("#canvas .fd-cutout").length,
+				pickedAfterUnpicked: firstPickedIdx > lastUnpickedIdx,
+			};
+		`);
+		expect(movedState.pickedIds).toEqual([dog1Id]);
+		expect(movedState.frostIds).toEqual([dog1Id]);
+		expect(movedState.cutoutCount).toBe(1);
+		expect(movedState.pickedAfterUnpicked).toBe(true);
+
+		await v.evaluate(`(() => {
+			const tap = (sel, pid) => {
+				const n = document.querySelector(sel);
+				const r = n.getBoundingClientRect();
+				const ev = { pointerId: pid, pointerType: "mouse", button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true };
+				n.dispatchEvent(new PointerEvent("pointerdown", ev));
+				n.dispatchEvent(new PointerEvent("pointerup", ev));
+			};
+			tap('#canvas .fd-obj[data-obj-id=${JSON.stringify(dog2Id)}]', 36);
+			tap('#canvas .fd-obj[data-obj-id=${JSON.stringify(panel2Id)}]', 37);
+			return 1;
+		})()`);
+		await waitOn(v, `pkItems().length === 3`);
+
+		const multi = await get<Array<{ objectId: string; objectName: string; srcBbox: number[] }>>(v, `
+			return pkItems().map(p => {
+				const m = JSON.parse(p.html);
+				return { objectId: m.objectId, objectName: m.objectName, srcBbox: m.srcBbox };
+			});
+		`);
+		expect(multi).toEqual([
+			{ objectId: dog1Id, objectName: "Dog", srcBbox: [80, 80, 380, 420] },
+			{ objectId: dog2Id, objectName: "Dog", srcBbox: [580, 560, 880, 900] },
+			{ objectId: panel2Id, objectName: "Panel", srcBbox: [520, 20, 980, 480] },
+		]);
+
+		await v.evaluate(`(() => {
+			const n = document.querySelector('#canvas .fd-obj[data-obj-id=${JSON.stringify(dog1Id)}]');
+			const r = n.getBoundingClientRect();
+			const ev = { pointerId: 38, pointerType: "mouse", button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true };
+			n.dispatchEvent(new PointerEvent("pointerdown", ev));
+			n.dispatchEvent(new PointerEvent("pointerup", ev));
+			const box = document.querySelector("#canvas .fd-xform-box");
+			const br = box.getBoundingClientRect();
+			const ev2 = { pointerId: 39, pointerType: "mouse", button: 0, clientX: br.left + br.width / 2, clientY: br.top + br.height / 2, bubbles: true, cancelable: true };
+			box.dispatchEvent(new PointerEvent("pointerdown", ev2));
+			box.dispatchEvent(new PointerEvent("pointerup", ev2));
+			box.dispatchEvent(new MouseEvent("click", ev2));
+			return 1;
+		})()`);
+		await waitOn(v, `pkItems().length === 2 && !document.querySelector("#canvas .fd-xform-box")`);
+
+		const afterToggle = await get<string[]>(v, `return pkItems().map(p => JSON.parse(p.html).objectId);`);
+		expect(afterToggle).toEqual([dog2Id, panel2Id]);
+
+		await v.evaluate(`(() => {
+			const n = document.querySelector('#canvas .fd-obj[data-obj-id=${JSON.stringify(dog2Id)}]');
+			const r = n.getBoundingClientRect();
+			const ev = { pointerId: 40, pointerType: "mouse", button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true };
+			n.dispatchEvent(new PointerEvent("pointerdown", ev));
+			n.dispatchEvent(new PointerEvent("pointerup", ev));
+			document.querySelector("#canvas .fd-obj-del").click();
+			const box = document.querySelector("#canvas .fd-xform-box.danger");
+			const br = box.getBoundingClientRect();
+			const ev2 = { pointerId: 41, pointerType: "mouse", button: 0, clientX: br.left + br.width / 2, clientY: br.top + br.height / 2, bubbles: true, cancelable: true };
+			box.dispatchEvent(new PointerEvent("pointerdown", ev2));
+			box.dispatchEvent(new PointerEvent("pointerup", ev2));
+			return 1;
+		})()`);
+		await waitOn(v, `pkItems().length === 1 && !document.querySelector("#canvas .fd-xform-box")`);
+
+		const afterDelToggle = await get<string[]>(v, `return pkItems().map(p => JSON.parse(p.html).objectId);`);
+		expect(afterDelToggle).toEqual([panel2Id]);
 	}, 30_000);
 });
 

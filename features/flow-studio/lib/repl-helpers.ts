@@ -714,3 +714,60 @@ export function pickDownloadMenuItem(
 	candidates.sort((a, b) => downloadResolutionRank(b.text) - downloadResolutionRank(a.text));
 	return candidates[0]!.idx;
 }
+
+export function deriveFlowProjectTitle(opts: { explicit?: string; text?: string; prompt?: string; kind?: string }): string {
+	const clean = (raw?: string) => (raw ?? "").replace(/\s+/g, " ").trim();
+	const explicit = clean(opts.explicit);
+	if (explicit) return explicit.slice(0, 48);
+	const raw = clean(opts.text) || clean(opts.prompt);
+	if (!raw) return opts.kind === "video" ? "Flow 영상 프로젝트" : "Flow 이미지 프로젝트";
+	const stripped = raw
+		.replace(/^(?:please\s+)?(?:generate|create|make|draw)\s+(?:an?\s+)?(?:image|picture|photo|video|illustration)\s+(?:of\s+)?/i, "")
+		.replace(/\s*(?:이미지|사진|그림|일러스트|영상|비디오)?\s*(?:로\s*)?(?:만들어\s*줘|만들어줘|그려\s*줘|그려줘|생성해\s*줘|생성해줘|뽑아\s*줘|뽑아줘|부탁해|해\s*줘|해줘)[.!?~]*$/i, "")
+		.replace(/[.!?~]+$/, "")
+		.trim();
+	const base = stripped || raw;
+	if (base.length <= 36) return base;
+	const cut = base.slice(0, 36);
+	const sp = cut.lastIndexOf(" ");
+	return (sp >= 16 ? cut.slice(0, sp) : cut).trim();
+}
+
+export function renameProjectTitleHelperSource(): string {
+	return `const renameProjectTitle = async (p, title) => {
+  const clean = String(title || "").trim();
+  if (!clean) return false;
+  try {
+    const target = await p.evaluate(() => {
+      const tsRe = /(\\d{1,2}월\\s*\\d{1,2}일|\\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\\s+\\d{1,2}\\b|\\d{1,2}:\\d{2}|제목\\s*없는|Untitled)/i;
+      const labelRe = /(프로젝트\\s*(이름|제목)|Project\\s*(name|title)|이름\\s*변경|Rename)/i;
+      const nodes = [...document.querySelectorAll('header input, header textarea, header [contenteditable="true"], header button, header [role="button"], input[aria-label], button[aria-label], [contenteditable="true"]')];
+      for (const el of nodes) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 20 || r.height < 14 || r.top > 110 || r.left > window.innerWidth * 0.65) continue;
+        const aria = el.getAttribute("aria-label") || el.getAttribute("placeholder") || "";
+        const val = "value" in el ? String(el.value || "") : (el.innerText || el.textContent || "");
+        if (labelRe.test(aria) || tsRe.test(val.trim())) {
+          el.setAttribute("data-dotz-title-target", "1");
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }
+      }
+      return null;
+    });
+    if (!target) return false;
+    await p.locator('[data-dotz-title-target="1"]').first().click({ timeout: 2500 });
+    await sleep(250);
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await p.keyboard.press(mod + "+A");
+    await p.keyboard.press("Backspace");
+    await p.keyboard.insertText(clean);
+    await sleep(150);
+    await p.keyboard.press("Enter");
+    await sleep(300);
+    return true;
+  } catch (err) {
+    void err;
+    return false;
+  }
+};`;
+}

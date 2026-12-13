@@ -68,17 +68,18 @@ test("verifyRuntime: no adapter -> every item fails and the verdict is blocked",
 	expect(r.verdict).toBe("blocked");
 });
 
-test("use: refused without a report, with a blocked report, and for a stale version", async () => {
+test("use: refused without a report or with a blocked report, and allows minor version updates once verified", async () => {
 	expect(await useRuntime("claude", ["orchestrator"], detected("claude")).catch(e => e)).toBeInstanceOf(UseRefused);
 	await verifyRuntime("claude", { adapter: stub, probes: {}, version: "1.0.0" });
 	expect(lastReport("claude")?.verdict).toBe("blocked");
 	await expect(useRuntime("claude", ["orchestrator"], detected("claude"))).rejects.toThrow("막혔어요");
-	await verifyRuntime("claude", { adapter: stub, probes: allOk, version: "1.0.0" });
-	await expect(useRuntime("claude", ["orchestrator"], detected("claude", "1.1.0"))).rejects.toThrow("버전");
 	expect(cfg.orchestrator?.runtime).toBeUndefined();
+	await verifyRuntime("claude", { adapter: stub, probes: allOk, version: "1.0.0" });
+	expect(await useRuntime("claude", ["orchestrator"], detected("claude", "1.1.0"))).toEqual(["orchestrator"]);
+	expect(cfg.orchestrator?.runtime).toBe("claude");
 });
 
-test("use: an ok report writes the runtime keys and keeps the rest of config.json", async () => {
+test("use: an ok report writes the runtime keys live and keeps the rest of config.json", async () => {
 	await verifyRuntime("claude", { adapter: stub, probes: allOk, version: "1.0.0" });
 	const before = await Bun.file(join(DATA_DIR, "config.json")).json();
 	expect(await useRuntime("claude", ["orchestrator", "lanes"], detected("claude"))).toEqual(["orchestrator", "lanes"]);
@@ -87,9 +88,9 @@ test("use: an ok report writes the runtime keys and keeps the rest of config.jso
 	expect(disk.lanes.runtime).toBe("claude");
 	expect(disk.models).toEqual(before.models);
 	expect(disk.discord).toEqual(before.discord);
-	expect(cfg.orchestrator?.runtime).toBeUndefined();
-	expect(cfg.lanes?.runtime).toBeUndefined();
-	expect(currentRuntimes()).toEqual({ orchestrator: "omo", lanes: "omo" });
+	expect(cfg.orchestrator?.runtime).toBe("claude");
+	expect(cfg.lanes?.runtime).toBe("claude");
+	expect(currentRuntimes()).toEqual({ orchestrator: "claude", lanes: "claude" });
 	await verifyRuntime("omp", { adapter: stub, probes: allOk, version: "1.0.0" });
 	await useRuntime("omp", ["orchestrator", "lanes"], detected("omp"));
 	expect((await Bun.file(join(DATA_DIR, "config.json")).json()).orchestrator.runtime).toBe("omp");

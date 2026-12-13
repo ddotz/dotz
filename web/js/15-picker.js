@@ -130,11 +130,12 @@ function pkTick() {
 }
 
 function pkChip(p) {
-  return el("div", { class: "fatt pk-chip", title: `${p.tag} · ${p.text || p.sel}` },
+  const meta = p.fd ? "" : [p.view, p.title].filter(Boolean).join(" · ");
+  return el("div", { class: "fatt pk-chip", title: p.fd ? (p.text || p.tag) : `${p.tag} · ${p.text || p.sel}` },
     el("span", { class: "pk-n", text: String(p.n) }),
     el("span", { class: "fi-t" },
       el("span", { class: "fi-n", text: p.text || p.tag }),
-      el("span", { class: "fi-m", text: [p.view, p.title].filter(Boolean).join(" · ") })),
+      meta ? el("span", { class: "fi-m", text: meta }) : null),
     el("button", { class: "ax", type: "button", "aria-label": TX("chat.picker.drop", { n: p.n }), onclick: () => pkDrop(p.id) }, icon("close")));
 }
 function renderPicks() {

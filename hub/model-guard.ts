@@ -9,6 +9,7 @@ import { DATA_DIR, log, parseSelector, paths, splitThinking, writeAtomic } from 
 import { tokenOk } from "./entry-check.ts";
 import { eventTarget, ownerWrote, tailEvents } from "./events.ts";
 import { PEER_HEADER } from "./peer-auth.ts";
+import { MAIN } from "./session-key.ts";
 
 const DAY_MS = 24 * 3_600_000;
 const STATE_DIR = join(DATA_DIR, "state");
@@ -25,8 +26,10 @@ export const isAgentRequest = (req: Request): boolean => tokenOk(req) && !req.he
 // The conversation a change is confined to: a project or a session names its own, any other target (main, lanes, workers) has none.
 export function convOfTarget(target: string | undefined): string | undefined {
 	if (!target) return undefined;
-	if (/^(?:ch:\d+|lane:.+)$/.test(target)) return target;
-	return ["main", "orchestrator", "lanes", "workers"].includes(target) ? undefined : `lane:${target}`;
+	if (["main", "orchestrator", "lanes", "workers"].includes(target)) return MAIN;
+	if (/^(?:ch:\d+|lane:.+|th:.+|settings:.+|mail:.+|proj:.+|alert|worklog|quick)$/.test(target)) return target;
+	if (/^web:(alert|worklog|quick)$/.test(target)) return target.slice(4);
+	return `lane:${target}`;
 }
 
 // Family of a model id or the owner's short name for it: "anthropic/claude-opus-5-5:high" -> "opus", "agy/gemini-4-neon:high" -> "neon".

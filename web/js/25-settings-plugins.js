@@ -100,8 +100,15 @@ function plgSummaryText(p) {
   return typeof p.description === "string" ? p.description.trim() : "";
 }
 
+function plgVersionText(p) {
+  const v = typeof p.version === "string" ? p.version.trim() : "";
+  if (!v) return "";
+  return /^v/i.test(v) ? v : `v${v}`;
+}
+
 function plgCardRow(p) {
   const title = p.name || p.id;
+  const ver = plgVersionText(p);
   const where = plgUsedInText(p);
   const summary = plgSummaryText(p);
   const expLabel = TX("settings.plugins.export");
@@ -110,6 +117,7 @@ function plgCardRow(p) {
   const info = el("div", { class: "plg-info" },
     el("div", { class: "plg-head" },
       el("span", { class: "plg-name", text: title }),
+      ver ? el("span", { class: "tag plg-ver", text: ver }) : null,
       el("span", { class: "plg-where", text: where })),
     summary ? el("p", { class: "plg-desc", text: summary }) : null);
 

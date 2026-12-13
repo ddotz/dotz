@@ -1,7 +1,8 @@
 import type { FlowObjectAction, FlowRegion, FlowTransform, MediaKind } from "./meta-prompt.ts";
-import { capReplTimeout, replCatchFinallySource, sharedHelpersSource } from "./repl-helpers.ts";
+import { capReplTimeout, deriveFlowProjectTitle, renameProjectTitleHelperSource, replCatchFinallySource, sharedHelpersSource } from "./repl-helpers.ts";
 
 export { buildLoginScript } from "./repl-login.ts";
+export { deriveFlowProjectTitle };
 
 export function mapNormPointToBox(
 	pt: [number, number],
@@ -99,6 +100,7 @@ export function buildGenerateScript(opts: {
 	kind: MediaKind;
 	prompt: string;
 	projectUrl?: string;
+	projectTitle?: string;
 	aspect: string;
 	resolution?: string;
 	model?: string;
@@ -116,6 +118,7 @@ export function buildGenerateScript(opts: {
 		kind: opts.kind,
 		prompt: opts.prompt,
 		projectUrl: opts.projectUrl ?? "",
+		projectTitle: (opts.projectTitle ?? "").trim().slice(0, 48),
 		aspect: opts.aspect,
 		resolution: opts.resolution ?? "",
 		model: opts.model ?? "",
@@ -146,11 +149,13 @@ try {
     return;
   }
 
+  let createdNewProject = false;
   if (!/\\/project\\/[^/?#]+/.test(tab.url())) {
     const newBtn = tab.getByRole("button", { name: /새 프로젝트|New project/i }).first();
     await newBtn.waitFor({ state: "visible", timeout: 15000 });
     await newBtn.click();
     await tab.waitForURL(/\\/project\\/[^/?#]+/, { timeout: 20000 });
+    createdNewProject = true;
     await sleep(1200);
     await dismissFlowOverlays(tab);
     gate = await detectFlowGate(tab);
@@ -158,6 +163,11 @@ try {
       emitResult({ ok: false, reason: gate.reason, url: gate.url });
       return;
     }
+  }
+
+${renameProjectTitleHelperSource()}
+  if (createdNewProject && CFG.projectTitle) {
+    await renameProjectTitle(tab, CFG.projectTitle);
   }
 
   const projectUrl = tab.url().split("/edit/")[0];

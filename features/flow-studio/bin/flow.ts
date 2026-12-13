@@ -42,6 +42,7 @@ import {
 	buildGenerateScript,
 	buildInspectObjectsScript,
 	buildLoginScript,
+	deriveFlowProjectTitle,
 } from "../lib/repl-scripts.ts";
 import {
 	configurePlugin,
@@ -260,6 +261,7 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 	const replTimeoutMs = Math.min(Math.max(timeoutMs - 15_000, 15_000), 105_000);
 
 	const model = strFlag(flags, "model") ?? configuredFlowModel(dataDir, kind);
+	const projectTitle = deriveFlowProjectTitle({ explicit: strFlag(flags, "title"), text, prompt: finalPrompt, kind });
 	const retryOut = runWithPolicyRetry({
 		initialPrompt: finalPrompt,
 		kind,
@@ -269,6 +271,7 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 				kind,
 				prompt: attemptPrompt,
 				projectUrl,
+				projectTitle,
 				aspect,
 				resolution,
 				model,
@@ -297,7 +300,7 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 		result,
 		kind,
 		stagingPath,
-		title: strFlag(flags, "title") ?? text.slice(0, 48),
+		title: projectTitle,
 		prompt: retryOut.finalPrompt,
 		koSummary,
 		aspect,

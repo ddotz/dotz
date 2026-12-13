@@ -9,7 +9,7 @@ import { agy } from "./agy.ts";
 import { claude } from "./claude.ts";
 import { omo } from "./omo.ts";
 import { omp } from "./omp.ts";
-import { configuredRuntime, DEFAULT_RUNTIME, RUNTIME_IDS, setRuntimeIdResolver, workerRuntimeId } from "./runtime-id.ts";
+import { configuredRuntime, DEFAULT_RUNTIME, RUNTIME_IDS, runtimeIdOf, setRuntimeIdResolver, workerRuntimeId } from "./runtime-id.ts";
 import type { Role, RuntimeAdapter } from "./types.ts";
 
 export const adapters: Record<string, RuntimeAdapter> = { omo, omp, claude, agy };
@@ -80,15 +80,17 @@ export function resolveModelRuntime(
 	opts: { explicit?: string; explicitModel?: boolean; laneRuntime?: string; role?: Role | "worker"; availableRuntimes?: readonly string[] } = {},
 ): string {
 	if (opts.explicit && Object.hasOwn(adapters, opts.explicit)) return opts.explicit;
+	const preferred =
+		(opts.laneRuntime && Object.hasOwn(adapters, opts.laneRuntime) ? opts.laneRuntime : undefined) ??
+		(opts.role === "worker" ? workerRuntimeId() : runtimeIdOf(opts.role ?? "orchestrator"));
+	if (!opts.explicitModel) return preferred;
+	const avail = opts.availableRuntimes;
 	const ok = (id: string | undefined): id is string => Boolean(id && Object.hasOwn(adapters, id) && runtimeSupportsModel(id, selector));
 	const bound = modelRuntimeOf(selector);
-	const lane = opts.laneRuntime;
-	const roleId = opts.role === "worker" ? workerRuntimeId() : opts.role ? runtimeFor(opts.role).id : undefined;
-	const order = opts.explicitModel ? [bound, lane, roleId] : [lane, roleId, bound];
-	for (const candidate of order) if (ok(candidate)) return candidate;
-	const pool = opts.availableRuntimes?.length ? opts.availableRuntimes : RUNTIME_IDS;
-	const match = pool.find(id => ok(id));
-	return match ?? runtimeFor("orchestrator").id;
+	if (ok(bound) && (!avail || avail.includes(bound))) return bound;
+	if (ok(preferred)) return preferred;
+	const pool = avail?.length ? avail : RUNTIME_IDS;
+	return pool.find(id => ok(id)) ?? preferred;
 }
 
 /** Running model + thinking split for a specific runtime/selector, decomposing agy's `<id>-<effort>` suffix when present. */

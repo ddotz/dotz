@@ -17,6 +17,7 @@ import {
 	startCrossWorker,
 	type CrossWorkerRun,
 } from "./cross-worker.ts";
+import { convOfTarget } from "./model-guard.ts";
 import { routeLanes } from "./routes-lanes.ts";
 import { routeSettings } from "./routes-settings.ts";
 import { agyLaunch } from "./runtime/agy-launch.ts";
@@ -24,6 +25,7 @@ import { dotzOwned, geminiDirOf, OAUTH_TOKEN_FILE } from "./runtime/agy-home.ts"
 import { claude } from "./runtime/claude.ts";
 import { adapters } from "./runtime/index.ts";
 import { omoArgs } from "./runtime/omo.ts";
+import { ompArgv } from "./runtime/omp.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter, SpawnOpts } from "./runtime/types.ts";
 import { detectAll, lastReport, loginView, refusalFor } from "./runtime/verify.ts";
 
@@ -32,6 +34,7 @@ const savedOrch = structuredClone(cfg.orchestrator);
 const savedLanes = structuredClone(cfg.lanes);
 const savedRuntime = cfg.runtime;
 const origOmo = adapters.omo!;
+const origAgy = adapters.agy!;
 const patchableBun = Bun as unknown as { spawn: unknown };
 
 const callCw = async (method: string, path: string, body?: unknown) => {
@@ -95,6 +98,7 @@ function makeControlledAdapter(onStart?: (o: SpawnOpts, push: (ev: AgentEvent) =
 
 afterEach(async () => {
 	adapters.omo = origOmo;
+	adapters.agy = origAgy;
 	await detectAll(true);
 	setCrossWorkerNotifier(undefined);
 	cfg.models = structuredClone(savedModels);
@@ -210,14 +214,15 @@ describe("async cross-worker, concurrency lock, caps, and output overflow", () =
 		}
 	});
 
-	test("maxTurns and maxTokens caps abort runaway workers", async () => {
+	test("maxTurns catches pure tool_call loops, maxTokens checks usage peak without aborting spend, and aborted preserves partial output", async () => {
 		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-caps-"));
 		try {
 			adapters.omo = makeControlledAdapter((_o, push) => {
 				queueMicrotask(() => {
-					push({ type: "assistant", text: "step 1", stop: "other" });
-					push({ type: "assistant", text: "step 2", stop: "other" });
-					push({ type: "assistant", text: "step 3", stop: "stop" });
+					push({ type: "assistant", text: "partial progress", stop: "other" });
+					push({ type: "activity", row: { type: "tool_call", tool: "read_file", text: "read 1" } });
+					push({ type: "activity", row: { type: "tool_call", tool: "read_file", text: "read 2" } });
+					push({ type: "activity", row: { type: "tool_call", tool: "read_file", text: "read 3" } });
 				});
 			});
 			const turnCapped = await runCrossWorker({
@@ -230,9 +235,49 @@ describe("async cross-worker, concurrency lock, caps, and output overflow", () =
 			expect(turnCapped.status).toBe("aborted");
 			expect(turnCapped.error).toContain("max turns (2)");
 			expect(turnCapped.turns).toBe(3);
+			expect(turnCapped.output).toBe("partial progress");
 
 			adapters.omo = makeControlledAdapter((_o, push) => {
 				queueMicrotask(() => {
+					push({ type: "activity", row: { type: "tool_call", tool: "run_command", text: "cmd 1" } });
+					push({ type: "activity", row: { type: "tool_call", tool: "run_command", text: "cmd 2" } });
+					push({ type: "activity", row: { type: "tool_call", tool: "run_command", text: "cmd 3" } });
+				});
+			});
+			const agyLoopCapped = await runCrossWorker({
+				prompt: "pure tool loop without assistant frames",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omo",
+				cwd: workDir,
+				maxTurns: 2,
+			});
+			expect(agyLoopCapped.status).toBe("aborted");
+			expect(agyLoopCapped.error).toContain("max turns (2)");
+			expect(agyLoopCapped.turns).toBe(3);
+
+			adapters.omo = makeControlledAdapter((_o, push, close) => {
+				queueMicrotask(() => {
+					push({ type: "usage", tokens: 8_000 });
+					push({ type: "spend", tokens: 50_000 });
+					push({ type: "assistant", text: "completed claude reply", stop: "stop" });
+					push({ type: "turn_end" });
+					close();
+				});
+			});
+			const spendAllowed = await runCrossWorker({
+				prompt: "cached multi-step",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omo",
+				cwd: workDir,
+				maxTokens: 10_000,
+			});
+			expect(spendAllowed.status).toBe("done");
+			expect(spendAllowed.output).toBe("completed claude reply");
+			expect(spendAllowed.tokens).toBe(50_000);
+
+			adapters.omo = makeControlledAdapter((_o, push) => {
+				queueMicrotask(() => {
+					push({ type: "assistant", text: "before peak abort", stop: "other" });
 					push({ type: "usage", tokens: 12_000 });
 					push({ type: "assistant", text: "done", stop: "stop" });
 				});
@@ -247,6 +292,44 @@ describe("async cross-worker, concurrency lock, caps, and output overflow", () =
 			expect(tokenCapped.status).toBe("aborted");
 			expect(tokenCapped.error).toContain("max tokens (10000)");
 			expect(tokenCapped.tokens).toBe(12_000);
+			expect(tokenCapped.output).toBe("before peak abort");
+		} finally {
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("failed resumed cross-worker evicts broken sessionKey so next run starts fresh", async () => {
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-evict-"));
+		const resumes: Array<string | undefined> = [];
+		let attempt = 0;
+		adapters.omo = makeControlledAdapter((o, push, close) => {
+			resumes.push(o.resume);
+			const n = ++attempt;
+			queueMicrotask(() => {
+				if (n === 1) {
+					push({ type: "session", ref: "/tmp/cw-evict-1.jsonl" });
+					push({ type: "assistant", text: "first ok", stop: "stop" });
+					push({ type: "turn_end" });
+					close();
+				} else if (n === 2) {
+					push({ type: "assistant", text: "", stop: "error", error: { text: "expired session", kind: "unknown", compaction: false } });
+					close();
+				} else {
+					push({ type: "session", ref: "/tmp/cw-evict-3.jsonl" });
+					push({ type: "assistant", text: "fresh ok", stop: "stop" });
+					push({ type: "turn_end" });
+					close();
+				}
+			});
+		});
+		try {
+			const r1 = await runCrossWorker({ prompt: "one", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, sessionKey: "evict-key" });
+			expect(r1.status).toBe("done");
+			const r2 = await runCrossWorker({ prompt: "two", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, sessionKey: "evict-key" });
+			expect(r2.status).toBe("failed");
+			const r3 = await runCrossWorker({ prompt: "three", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, sessionKey: "evict-key" });
+			expect(r3.status).toBe("done");
+			expect(resumes).toEqual([undefined, "/tmp/cw-evict-1.jsonl", undefined]);
 		} finally {
 			rmSync(workDir, { recursive: true, force: true });
 		}
@@ -366,6 +449,80 @@ describe("routeCrossWorkers async default, wait cap, abort, GET :id, and guards"
 			rmSync(workDir, { recursive: true, force: true });
 		}
 	});
+
+	test("runtime=agy without model resolves to agy/gemini-4-neon:medium and same-runtime guard falls back to sessionModel", async () => {
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-agy-rt-"));
+		const spawned: SpawnOpts[] = [];
+		adapters.agy = {
+			...origAgy,
+			...makeControlledAdapter((o, push, close) => {
+				spawned.push(o);
+				queueMicrotask(() => {
+					push({ type: "assistant", text: "agy ok", stop: "stop" });
+					push({ type: "turn_end" });
+					close();
+				});
+			}),
+			id: "agy",
+			runsOn: origAgy.runsOn,
+		};
+		await detectAll(true);
+		try {
+			const agyRes = await callCw("POST", "/api/cross-workers/run", {
+				prompt: "check on agy",
+				runtime: "agy",
+				caller_runtime: "omo",
+				cwd: workDir,
+				wait: true,
+				force: true,
+			});
+			expect(agyRes.status).toBe(200);
+			const agyBody = (await agyRes.json()) as { ok: boolean; worker: CrossWorkerRun };
+			expect(agyBody.worker.status).toBe("done");
+			expect(agyBody.worker.runtime).toBe("agy");
+			expect(spawned[0]!.model).toBe("agy/gemini-4-neon:medium");
+
+			cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+			cfg.models.orchestrator = { model: "agy/gemini-4-neon", thinking: "high" };
+			const blockedSame = await callCw("POST", "/api/cross-workers/run", {
+				prompt: "same agy model",
+				model: "agy/gemini-4-neon",
+				runtime: "agy",
+				caller_runtime: "agy",
+				source: "orchestrator",
+				cwd: workDir,
+				force: true,
+			});
+			expect(blockedSame.status).toBe(400);
+			expect(((await blockedSame.json()) as { error: string }).error).toContain("same runtime and model as caller");
+
+			const allowedDiff = await callCw("POST", "/api/cross-workers/run", {
+				prompt: "different agy model",
+				model: "agy/gemini-4-pro",
+				runtime: "agy",
+				caller_runtime: "agy",
+				source: "orchestrator",
+				cwd: workDir,
+				wait: true,
+				force: true,
+			});
+			expect(allowedDiff.status).toBe(200);
+			expect(((await allowedDiff.json()) as { worker: CrossWorkerRun }).worker.status).toBe("done");
+		} finally {
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("convOfTarget preserves conversation keys instead of rewriting them to lane:*", () => {
+		expect(convOfTarget("main")).toBe("main");
+		expect(convOfTarget("orchestrator")).toBe("main");
+		expect(convOfTarget("lanes")).toBe("main");
+		expect(convOfTarget("workers")).toBe("main");
+		for (const key of ["ch:123", "lane:alpha", "th:99", "alert", "worklog", "settings:foo", "quick", "mail:acme-1", "proj:demo"]) {
+			expect(convOfTarget(key)).toBe(key);
+		}
+		expect(convOfTarget("alpha")).toBe("lane:alpha");
+	});
 });
 
 describe("runtime adapter isolation and caps", () => {
@@ -443,8 +600,9 @@ describe("runtime adapter isolation and caps", () => {
 			const stalePlugin = join(cwDir, "config", "plugins", "stale-plugin");
 			mkdirSync(stalePlugin, { recursive: true });
 			writeFileSync(join(stalePlugin, "plugin.json"), "{}");
-			const launched = agyLaunch({ role: "lane", crossWorker: true, cwd: dataDir, model: "google/gemini-4-neon:high", env: { DOTZ_DIR: dataDir } });
+			const launched = agyLaunch({ role: "lane", crossWorker: true, crossWorkerMode: "readonly", cwd: dataDir, model: "google/gemini-4-neon:high", env: { DOTZ_DIR: dataDir } });
 			expect(launched.geminiDir).toBe(cwDir);
+			expect(launched.env.DOTZ_CROSS_WORKER_MODE).toBe("readonly");
 			expect(readdirSync(join(cwDir, "config", "plugins"))).toEqual(["dotz"]);
 
 			const tokenFile = join(fakeGem, OAUTH_TOKEN_FILE);
@@ -470,6 +628,16 @@ describe("runtime adapter isolation and caps", () => {
 		const editExcluded = editArgs[editArgs.indexOf("--exclude-tools") + 1]!.split(",");
 		expect(editExcluded).not.toContain("edit");
 		expect(editExcluded).not.toContain("write");
+	});
+
+	test("omp gives each crossWorker a unique overlay config path per DOTZ_CROSS_WORKER id", () => {
+		const a = ompArgv({ role: "lane", crossWorker: true, cwd: "/tmp", model: "anthropic/claude-sonnet-5-5:high", env: { DOTZ_CROSS_WORKER: "cw_one" } });
+		const b = ompArgv({ role: "lane", crossWorker: true, cwd: "/tmp", model: "anthropic/claude-sonnet-5-5:high", env: { DOTZ_CROSS_WORKER: "cw_two" } });
+		const cfgA = a.find(x => x.startsWith("--config="))!;
+		const cfgB = b.find(x => x.startsWith("--config="))!;
+		expect(cfgA).toContain("cross-worker-cw_one");
+		expect(cfgB).toContain("cross-worker-cw_two");
+		expect(cfgA).not.toBe(cfgB);
 	});
 });
 

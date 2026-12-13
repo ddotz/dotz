@@ -7,7 +7,7 @@ import { report, withHeld, scheduleReport } from "./lanereport.ts";
 import { prompt } from "./laneprompt.ts";
 import { msg } from "./i18n.ts";
 import { type AgentError } from "./runtime/types.ts";
-import { runningModel } from "./runtime/index.ts";
+import { runningModelFor, runtimeForLane } from "./runtime/index.ts";
 import { failsOver, failureReason, type Move, Chain, atTime, quotaResetAt } from "./fallback.ts";
 import { rmSync } from "node:fs";
 import { runningSubagents } from "./activity.ts";
@@ -25,7 +25,8 @@ async function pauseForRateLimit(lane: Lane, err: string, kind: ProviderErrorKin
 	lane.limitPause = !owner;   // set at once: a lift that comes while the hold is entered (laneops liftLanePauses) clears it, and nothing is armed after
 	const agent = `lane:${lane.name}`;
 	const lk = limitKind(err, kind);
-	const effective = runningModel("lane", lane.model);
+	const rt = runtimeForLane(lane);
+	const effective = runningModelFor(rt.id, lane.model);
 	const account = limitAccount(err, effective);
 	const provider = providerOf(effective);
 	log(`lane ${lane.name} blocked (${lk}, ${account}): ${err.replace(/\s+/g, " ").slice(0, 300)}`);
@@ -75,7 +76,7 @@ export function laneRanOn(lane: Lane): void {
 }
 // A turn that works again ends the lane's blocked episode: the owner hears it once.
 export function laneRecovered(lane: Lane): void {
-	const back = noteRecovered(`lane:${lane.name}`, providerOf(lane.model));
+	const back = noteRecovered(`lane:${lane.name}`, providerOf(runningModelFor(runtimeForLane(lane).id, lane.model)));
 	if (back) report(lane, recoveryText(back.since), "pause");
 }
 

@@ -103,7 +103,7 @@ function pickFromProvider(role: DefaultRole, list: readonly RoleModelLike[]): st
 export function roleDefault(role: DefaultRole, input: RoleDefaultsInput): string {
 	if (input.runtime === "agy") return pickAgy(role, input.models);
 	if (input.runtime === "claude") return ANTHROPIC_DEFAULTS[role];
-	const list = input.models ?? [];
+	const list = (input.models ?? []).filter(m => m.provider !== "agy");
 	const pref = input.preferredProvider;
 	if (pref) {
 		if (pref === "anthropic" && (!list.length || list.some(m => baseProvider(m.selector) === "anthropic"))) return ANTHROPIC_DEFAULTS[role];
@@ -121,6 +121,7 @@ export function fitsRuntime(selector: string, runtime: string, models?: readonly
 	const p = baseProvider(trimmed);
 	if (runtime === "agy") return !trimmed.includes("/") || p === "agy" || p === "google";
 	if (runtime === "claude") return p === "anthropic";
+	if (p === "agy") return false;
 	if (!models?.length) return true;
 	const providers = new Set(models.map(m => baseProvider(m.selector)));
 	return providers.has(p);
@@ -133,14 +134,14 @@ function preferredSubscriptionProvider(runtime: string, runtimeRole: "orchestrat
 	return p || undefined;
 }
 
-export function defaultForRole(role: DefaultRole, runtimeRole: "orchestrator" | "lane" = role === "worker" ? "lane" : "orchestrator"): string {
-	const runtime = runtimeIdOf(runtimeRole);
+export function defaultForRole(role: DefaultRole, runtimeRole: "orchestrator" | "lane" = role === "worker" ? "lane" : "orchestrator", rtOverride?: string): string {
+	const runtime = rtOverride ?? runtimeIdOf(runtimeRole);
 	const models = modelsReader?.();
 	return roleDefault(role, { runtime, models, preferredProvider: preferredSubscriptionProvider(runtime, runtimeRole, models) });
 }
 
-export function effectiveRoleModel(configured: string | undefined, role: DefaultRole, runtimeRole: "orchestrator" | "lane" = role === "worker" ? "lane" : "orchestrator"): string {
-	const runtime = runtimeIdOf(runtimeRole);
+export function effectiveRoleModel(configured: string | undefined, role: DefaultRole, runtimeRole: "orchestrator" | "lane" = role === "worker" ? "lane" : "orchestrator", rtOverride?: string): string {
+	const runtime = rtOverride ?? runtimeIdOf(runtimeRole);
 	const models = modelsReader?.();
 	if (configured && fitsRuntime(configured, runtime, models)) return configured;
 	if (!configured && role === "lookup" && cfg.models?.lookups?.model) {

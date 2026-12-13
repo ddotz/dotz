@@ -1,5 +1,27 @@
 const FLOW_DIR_SVG_NS = "http://www.w3.org/2000/svg";
 
+function flowDirObjKey(obj, idx) {
+  if (obj && obj.id != null && String(obj.id).trim()) return String(obj.id).trim();
+  return `${idx}:${Array.isArray(obj && obj.bbox) ? obj.bbox.join(",") : (obj && obj.name) || ""}`;
+}
+
+function flowDirNormalizeObjects(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const o = raw[i];
+    if (o && Array.isArray(o.bbox) && o.bbox.length === 4) out.push({ ...o, objId: o.objId || flowDirObjKey(o, i) });
+  }
+  return out;
+}
+
+function flowDirPickMatchesObj(fd, objId, fallbackName) {
+  if (!fd || (!objId && !fallbackName)) return false;
+  if (fd.objectId) return !!objId && fd.objectId === objId;
+  const name = fallbackName || objId;
+  return !!fd.objectName && fd.objectName === name;
+}
+
 function flowDirSvg(tag, attrs) {
   const n = document.createElementNS(FLOW_DIR_SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
@@ -36,7 +58,7 @@ function flowDirHandlePos(cx, cy, hw, hh) {
   ];
 }
 
-function flowDirBuildCutout(srcBbox, dstBbox, mediaSrc, dragging) {
+function flowDirBuildCutout(srcBbox, dstBbox, mediaSrc, dragging, isSel) {
   const sw = Math.max(1, srcBbox[2] - srcBbox[0]);
   const sh = Math.max(1, srcBbox[3] - srcBbox[1]);
   const img = el("img", { class: "fd-cutout-img", draggable: "false", alt: "", src: mediaSrc });
@@ -44,7 +66,9 @@ function flowDirBuildCutout(srcBbox, dstBbox, mediaSrc, dragging) {
   img.style.height = `${(100000 / sh).toFixed(3)}%`;
   img.style.left = `${((-srcBbox[0] / sw) * 100).toFixed(3)}%`;
   img.style.top = `${((-srcBbox[1] / sh) * 100).toFixed(3)}%`;
-  const wrap = el("div", { class: `fd-cutout${dragging ? " is-dragging" : ""}`, "data-sel-cutout": "1" }, img);
+  const attrs = { class: `fd-cutout${dragging ? " is-dragging" : ""}` };
+  if (isSel) attrs["data-sel-cutout"] = "1";
+  const wrap = el("div", attrs, img);
   flowDirPlaceBox(wrap, dstBbox);
   return wrap;
 }
@@ -134,6 +158,7 @@ function flowDirObjPickSpec(selObj, ctx) {
     path: ctx.path,
     ...(ctx.flowMeta ? ctx.flowMeta : {}),
     mode,
+    ...(selObj.id ? { objectId: selObj.id } : {}),
     objectName: selObj.name,
     srcBbox: st.src,
     dstBbox: dstOut,
@@ -150,6 +175,7 @@ function flowDirObjPickSpec(selObj, ctx) {
       path: ctx.path,
       view: ctx.view,
       mode,
+      objectId: selObj.id || "",
       objectName: selObj.name,
       bbox: dstOut,
       srcBbox: st.src,
@@ -196,7 +222,7 @@ function flowDirPatchObjDrag(svg, badges, fx, ctx) {
     let cutout = fx.querySelector(".fd-cutout[data-sel-cutout]");
     if (hasGhost) {
       if (!cutout) {
-        cutout = flowDirBuildCutout(selObj.srcBbox, box, ctx.mediaSrc, true);
+        cutout = flowDirBuildCutout(selObj.srcBbox, box, ctx.mediaSrc, true, true);
         fx.append(cutout);
       } else {
         cutout.classList.add("is-dragging");
@@ -217,8 +243,10 @@ function flowDirPatchObjDrag(svg, badges, fx, ctx) {
     h.setAttribute("width", String(hw));
     h.setAttribute("height", String(hh));
   }
-  const tag = badges.querySelector(".fd-obj-tag.is-sel");
-  if (tag) flowDirPlaceTag(tag, box);
+  const selTags = badges.querySelectorAll(".fd-obj-tag.is-sel");
+  for (const tag of selTags) {
+    if (!selObj.id || tag.dataset.objId === selObj.id) flowDirPlaceTag(tag, box);
+  }
   if (ctx.pickId) {
     const badge = badges.querySelector(`.fd-badge[data-pick="${ctx.pickId}"]`);
     if (badge) flowDirPlaceBadge(badge, box);
@@ -229,38 +257,56 @@ function flowDirRenderObjLayer(svg, badges, fx, ctx) {
   const objs = ctx.objects;
   if (!objs.length) return;
   const selObj = ctx.selectedObj;
-  const effBox = obj => {
-    const p = ctx.findPick(obj.name);
-    return p && p.fd.dstBbox ? p.fd.dstBbox : obj.bbox;
-  };
   const areaOf = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
-  const sorted = [...objs].sort((a, b) => areaOf(effBox(b)) - areaOf(effBox(a)));
-  for (const obj of sorted) {
-    if (selObj && selObj.name === obj.name) continue;
-    const pick = ctx.findPick(obj.name);
-    const isDel = !!(pick && pick.fd.mode === "delete");
-    const box = pick && pick.fd.dstBbox ? pick.fd.dstBbox : obj.bbox;
-    if (pick && !isDel && flowDirBboxDiffers(obj.bbox, box)) {
-      const s = obj.bbox;
-      svg.append(flowDirSvg("rect", { class: "fd-src-ghost", x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] }));
-      if (fx && ctx.mediaSrc) {
-        const frost = el("div", { class: "fd-src-frost" });
-        flowDirPlaceBox(frost, s);
-        fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, false));
-      }
-    }
-    if (fx && !isDel) {
-      const glow = el("div", { class: "fd-obj-glow", "data-obj": obj.name });
+  const unpicked = [];
+  const picked = [];
+  for (let i = 0; i < objs.length; i++) {
+    const obj = objs[i];
+    const objId = obj.objId || flowDirObjKey(obj, i);
+    if (selObj && (selObj.id ? selObj.id === objId : selObj.name === obj.name)) continue;
+    const pick = ctx.findPick(objId, obj.name);
+    const box = pick && pick.fd && pick.fd.dstBbox ? pick.fd.dstBbox : obj.bbox;
+    const entry = { obj, objId, pick, box };
+    if (pick) picked.push(entry);
+    else unpicked.push(entry);
+  }
+  unpicked.sort((a, b) => areaOf(b.box) - areaOf(a.box));
+  picked.sort((a, b) => areaOf(b.box) - areaOf(a.box));
+  for (const { obj, objId, box } of unpicked) {
+    if (fx) {
+      const glow = el("div", { class: "fd-obj-glow", "data-obj": obj.name, "data-obj-id": objId });
       flowDirPlaceBox(glow, box);
       fx.append(glow);
     }
-    const cls = `fd-obj${pick ? " is-picked" : ""}${isDel ? " danger" : ""}`;
-    svg.append(flowDirSvg("rect", { class: cls, "data-obj": obj.name, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1] }));
-    const tag = el("span", { class: `fd-obj-tag${pick ? " is-picked has-badge" : ""}${isDel ? " danger" : ""}`, "data-obj": obj.name, text: obj.name });
+    svg.append(flowDirSvg("rect", { class: "fd-obj", "data-obj": obj.name, "data-obj-id": objId, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1] }));
+    const tag = el("span", { class: "fd-obj-tag", "data-obj": obj.name, "data-obj-id": objId, text: obj.name });
+    flowDirPlaceTag(tag, box);
+    badges.append(tag);
+  }
+  for (const { obj, objId, pick, box } of picked) {
+    const isDel = !!(pick.fd && pick.fd.mode === "delete");
+    if (!isDel && flowDirBboxDiffers(obj.bbox, box)) {
+      const s = obj.bbox;
+      svg.append(flowDirSvg("rect", { class: "fd-src-ghost", "data-obj-id": objId, x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] }));
+      if (fx && ctx.mediaSrc) {
+        const frost = el("div", { class: "fd-src-frost", "data-obj-id": objId });
+        flowDirPlaceBox(frost, s);
+        fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, false, false));
+      }
+    }
+    if (fx && !isDel) {
+      const glow = el("div", { class: "fd-obj-glow", "data-obj": obj.name, "data-obj-id": objId });
+      flowDirPlaceBox(glow, box);
+      fx.append(glow);
+    }
+    const cls = `fd-obj is-picked${isDel ? " danger" : ""}`;
+    svg.append(flowDirSvg("rect", { class: cls, "data-obj": obj.name, "data-obj-id": objId, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1] }));
+    const tag = el("span", { class: `fd-obj-tag is-picked has-badge${isDel ? " danger" : ""}`, "data-obj": obj.name, "data-obj-id": objId, text: obj.name });
     flowDirPlaceTag(tag, box);
     badges.append(tag);
   }
   if (!selObj) return;
+  const selId = selObj.id || "";
   const box = selObj.deleted ? selObj.srcBbox : selObj.dstBbox;
   if (!selObj.deleted && flowDirBboxDiffers(selObj.srcBbox, selObj.dstBbox)) {
     const s = selObj.srcBbox;
@@ -268,7 +314,7 @@ function flowDirRenderObjLayer(svg, badges, fx, ctx) {
     if (fx && ctx.mediaSrc) {
       const frost = el("div", { class: "fd-src-frost", "data-sel-frost": "1" });
       flowDirPlaceBox(frost, s);
-      fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, ctx.dragging));
+      fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, ctx.dragging, true));
     }
   }
   const entering = ctx.entering ? " is-entering" : "";
@@ -276,6 +322,7 @@ function flowDirRenderObjLayer(svg, badges, fx, ctx) {
     class: `fd-xform-box${selObj.deleted ? " danger" : ""}${entering}`,
     "data-drag": "move",
     "data-obj": selObj.name,
+    "data-obj-id": selId,
     x: box[0],
     y: box[1],
     width: box[2] - box[0],
@@ -290,8 +337,8 @@ function flowDirRenderObjLayer(svg, badges, fx, ctx) {
       svg.append(flowDirSvg("rect", { class: `fd-handle${entering}`, "data-handle": hk, x: hx, y: hy, width: hw, height: hh, rx }));
     }
   }
-  const hasPick = !!ctx.findPick(selObj.name);
-  const tag = el("span", { class: `fd-obj-tag is-sel${hasPick ? " has-badge" : ""}${selObj.deleted ? " danger" : ""}`, "data-obj": selObj.name, text: selObj.name });
+  const hasPick = !!ctx.findPick(selId, selObj.name);
+  const tag = el("span", { class: `fd-obj-tag is-sel${hasPick ? " has-badge" : ""}${selObj.deleted ? " danger" : ""}`, "data-obj": selObj.name, "data-obj-id": selId, text: selObj.name });
   flowDirPlaceTag(tag, box);
   badges.append(tag);
 }

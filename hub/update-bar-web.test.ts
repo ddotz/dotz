@@ -186,4 +186,29 @@ describe.each([[390, 844], [1280, 900]] as const)("at %ipx", (width, height) => 
 		expect(res.hasChip).toBe(false);
 		expect(res.barAfterDone).toBe(false);
 	}, 30_000);
+
+	test("stale done flow does not force-reload or suppress .shell-chip on future shell-updated, while fresh done still suppresses it", async () => {
+		const v = await boot(width, height, "done");
+		await waitFor(v, `${barText} === "업데이트를 마쳤어요 · 지금 버전 ${"b".repeat(7)}"`);
+		const res = await q<{ staleReloaded: boolean; staleHasChip: boolean; freshReloaded: boolean; freshHasChip: boolean }>(v, `
+			UB.tapped = false;
+			UB.doneTimer = 0;
+			let reloads = 0;
+			reloadPage = () => { reloads++; };
+			UPD.info.flow = { id: "old", phase: "done", text: "업데이트를 마쳤어요", at: new Date(Date.now() - 3600_000).toISOString() };
+			shellUpdated();
+			const staleReloaded = reloads > 0;
+			const staleHasChip = Boolean(document.querySelector(".shell-chip"));
+			reloads = 0;
+			UPD.info.flow = { id: "fresh", phase: "done", text: "업데이트를 마쳤어요", at: new Date(Date.now() - 10_000).toISOString() };
+			shellUpdated();
+			const freshReloaded = reloads > 0;
+			const freshHasChip = Boolean(document.querySelector(".shell-chip"));
+			return { staleReloaded, staleHasChip, freshReloaded, freshHasChip };
+		`);
+		expect(res.staleReloaded).toBe(false);
+		expect(res.staleHasChip).toBe(true);
+		expect(res.freshReloaded).toBe(true);
+		expect(res.freshHasChip).toBe(false);
+	}, 30_000);
 });

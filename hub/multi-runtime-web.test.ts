@@ -24,10 +24,10 @@ const AVAILABLE = [
 ];
 
 const RUNTIMES = [
-	{ id: "omo", label: "OmO", version: "1.4.2", installed: true, hasAdapter: true, usable: true, roles: ["lanes"], login: { checked: true, ready: true, broken: false, accounts: ["owner@example.com", "team@example.com"] } },
-	{ id: "omp", label: "omp", version: "0.9.8", installed: true, hasAdapter: true, usable: true, roles: [], login: { checked: true, ready: true, broken: false, accounts: ["dev@example.com"] } },
-	{ id: "claude", label: "Claude Code", version: "2.1.0", installed: true, hasAdapter: true, usable: false, roles: [], login: { checked: true, ready: false, broken: false, accounts: [], command: "claude login" } },
-	{ id: "agy", label: "Antigravity", version: "3.0.1", installed: true, hasAdapter: true, usable: true, roles: ["orchestrator"], login: { checked: true, ready: true, broken: false, accounts: ["agy-user@example.com"] } },
+	{ id: "omo", label: "OmO", version: "1.4.2", installed: true, hasAdapter: true, usable: true, switchable: true, refusal: null, roles: ["lanes"], login: { checked: true, ready: true, broken: false, accounts: ["owner@example.com", "team@example.com"] } },
+	{ id: "omp", label: "omp", version: "0.9.8", installed: true, hasAdapter: true, usable: true, switchable: true, refusal: null, roles: [], login: { checked: true, ready: true, broken: false, accounts: ["dev@example.com"] } },
+	{ id: "claude", label: "Claude Code", version: "2.1.0", installed: true, hasAdapter: true, usable: true, switchable: false, refusal: "로그인이 안 돼 있어요. 먼저 로그인해 주세요", roles: [], login: { checked: true, ready: false, broken: false, accounts: [], command: "claude login" } },
+	{ id: "agy", label: "Antigravity", version: "3.0.1", installed: true, hasAdapter: true, usable: true, switchable: true, refusal: null, roles: ["orchestrator"], login: { checked: true, ready: true, broken: false, accounts: ["agy-user@example.com"] } },
 ];
 
 const replyChoices = replyModelChoices(AVAILABLE);
@@ -382,7 +382,7 @@ describe("multi-runtime #models UI", () => {
 						const el = document.querySelector(sel);
 						if (el) {
 							const r = el.getBoundingClientRect();
-							if (r.height < 44) mobileTargets.push(sel + ":" + Math.round(r.height));
+							if (Math.round(r.height) < 44) mobileTargets.push(sel + ":" + Math.round(r.height));
 						}
 					}
 				}
@@ -415,7 +415,76 @@ describe("multi-runtime #models UI", () => {
 		expect(count).toBe(0);
 	});
 
-	test("#settings shows current runtime badge next to 기본 모델, includes runtime in 전체 모델·폴백 summary, and annotates cross-runtime picker items", async () => {
+	test("#models treats switchable:false as not ready even when usable:true for logged-out and unverified runtimes, and scopes unknown-model fallback by provider", async () => {
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `
+			M = {
+				...M,
+				runtimes: M.runtimes.map(r => r.id === "omp" ? { ...r, usable: true, switchable: false, refusal: "작동 검사를 먼저 해야 해요" } : r),
+			};
+			mrBindOpen = true;
+			renderModels();
+		`);
+		await waitFor(v, `document.querySelector('#models [data-mr-tier="bindings"] .mr-bind-card')`);
+		const strip = await q<{
+			claudeTag: string;
+			claudeTone: boolean;
+			claudeCtaTonal: boolean;
+			ompTag: string;
+			ompTone: boolean;
+			ompCtaTonal: boolean;
+			opusBindWarn: string;
+			fallbackAnthropic: string[];
+			fallbackOpenai: string[];
+			fallbackAgy: string[];
+		}>(v, `
+			const card = id => document.querySelector('#models [data-mr-rt="' + id + '"]');
+			const c = card("claude"), o = card("omp");
+			const opusRow = document.querySelector('#models [data-mr-tier="bindings"] [data-mr-model="${OPUS}"]');
+			return {
+				claudeTag: c.querySelector(".tag").textContent.trim(),
+				claudeTone: c.querySelector(".tag").classList.contains("warn"),
+				claudeCtaTonal: Boolean(c.querySelector(".mr-rt-act.tonal")),
+				ompTag: o.querySelector(".tag").textContent.trim(),
+				ompTone: o.querySelector(".tag").classList.contains("warn"),
+				ompCtaTonal: Boolean(o.querySelector(".mr-rt-act.tonal")),
+				opusBindWarn: opusRow?.querySelector(".mr-m-warn")?.textContent?.trim() || "",
+				fallbackAnthropic: mrCompatibleRuntimes("anthropic/claude-future-9").map(r => r.id),
+				fallbackOpenai: mrCompatibleRuntimes("openai/o9-pro").map(r => r.id),
+				fallbackAgy: mrCompatibleRuntimes("agy/gemini-9").map(r => r.id),
+			};
+		`);
+		expect(strip.claudeTag).not.toBe("준비됨");
+		expect(strip.claudeTone).toBe(true);
+		expect(strip.claudeCtaTonal).toBe(true);
+		expect(strip.ompTag).not.toBe("준비됨");
+		expect(strip.ompTone).toBe(true);
+		expect(strip.ompCtaTonal).toBe(true);
+		expect(strip.opusBindWarn).toContain("지금 설정하기");
+		expect(strip.fallbackAnthropic).not.toContain("agy");
+		expect(strip.fallbackAnthropic).toEqual(["omo", "omp", "claude"]);
+		expect(strip.fallbackOpenai).toEqual(["omo", "omp"]);
+		expect(strip.fallbackAgy).toEqual(["agy"]);
+
+		await run(v, `
+			modelsOpen = "orchestrator";
+			pending.orchestrator = { model: "${OPUS}", thinking: "high", runtime: "omp" };
+			renderModels();
+		`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mr-rt-warn')`);
+		const ompWarnText = await q<string>(v, `return document.querySelector('[data-target="orchestrator"] .mr-rt-warn').textContent`);
+		expect(ompWarnText).toContain("지금 설정하기");
+
+		await run(v, `
+			pending.orchestrator = { model: "${OPUS}", thinking: "high", runtime: "claude" };
+			renderModels();
+		`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mr-rt-warn')`);
+		const claudeWarnText = await q<string>(v, `return document.querySelector('[data-target="orchestrator"] .mr-rt-warn').textContent`);
+		expect(claudeWarnText).toContain("지금 설정하기");
+	});
+
+	test("#settings and Home quick menu protect agy by scoping choices to agy-compatible models while keeping runtime badge and summary", async () => {
 		const v = await openModelsView(1280, 900, "light");
 		await run(v, `go("settings")`);
 		await waitFor(v, `document.querySelector('#settings [data-st2-pane="model"] .st2-rt-tag')`);
@@ -436,10 +505,27 @@ describe("multi-runtime #models UI", () => {
 		await run(v, `document.querySelector('#settings [data-st2-pane="model"] .st2-blk .sel').click()`);
 		await waitFor(v, `document.querySelector(".menu .mi")`);
 		const pickerLabels = await q<string[]>(v, `return [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent)`);
-		expect(pickerLabels.some(t => t.includes("Claude Opus 5.5") && t.includes("omp"))).toBe(true);
-		expect(pickerLabels.some(t => t.includes("GPT-5.4") && t.includes("OmO"))).toBe(true);
+		expect(pickerLabels.some(t => t.includes("Gemini 4 Neon"))).toBe(true);
+		expect(pickerLabels.some(t => t.includes("Gemini 4 Flash"))).toBe(true);
+		expect(pickerLabels.some(t => t.includes("Claude Opus 5.5"))).toBe(false);
+		expect(pickerLabels.some(t => t.includes("GPT-5.4"))).toBe(false);
 		const geminiLabel = pickerLabels.find(t => t.includes("Gemini 4 Neon")) || "";
 		expect(geminiLabel).not.toContain("Antigravity");
+
+		await run(v, `
+			closeMenu(false, true);
+			const btn = document.createElement("button");
+			document.body.append(btn);
+			homeMenu(btn, MAIN);
+		`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu .mi")].find(n => n.querySelector(".ml")?.textContent === TX("home.menu.change_model")).click()`);
+		await waitFor(v, `document.querySelector(".menu .mi")`);
+		const homeLabels = await q<string[]>(v, `return [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent)`);
+		expect(homeLabels.some(t => t.includes("Gemini 4 Neon"))).toBe(true);
+		expect(homeLabels.some(t => t.includes("Gemini 4 Flash"))).toBe(true);
+		expect(homeLabels.some(t => t.includes("Claude Opus 5.5"))).toBe(false);
+		expect(homeLabels.some(t => t.includes("GPT-5.4"))).toBe(false);
 	});
 
 	test("rtFlow trusts backend switchable SSOT on minor/patch version drift and #runtime links to #models", async () => {

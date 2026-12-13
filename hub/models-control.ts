@@ -15,8 +15,8 @@ import { isProjectTarget } from "./projectchat.ts";
 import { availableModels, ControlError, listProviders, type ModelInfo } from "./providers.ts";
 import { defaultForRole, effectiveRoleModel, modelChoices } from "./role-defaults.ts";
 import { HARNESS_NAMES, resolveModelRuntime, runningModel, runningParts, runningPartsFor, runsAs, runsAsFor, runtimeFor, runtimeForLane, RUNTIME_PROVIDERS, runtimeSupportsModel } from "./runtime/index.ts";
-import { DEFAULT_RUNTIME, parseRuntimeId, workerRuntimeId } from "./runtime/runtime-id.ts";
-import { detectAll, lastReport, loginView, refusalFor, runtimesView } from "./runtime/verify.ts";
+import { DEFAULT_RUNTIME, parseRuntimeId, rolesOn, workerRuntimeId } from "./runtime/runtime-id.ts";
+import { detectAll, lastReport, LOGIN_REFUSAL, loginView, refusalFor, runtimesView } from "./runtime/verify.ts";
 import { MAIN, QUICK } from "./session-key.ts";
 import { applyChainChange as applyLaneChain } from "./lanes.ts";
 
@@ -27,7 +27,7 @@ export const COMPACT_NOTE =
 const FALLBACK_NOTE =
 	"어시스턴트와 세션의 대체 모델 순서는 저장하면 바로 적용돼요: 기본 모델로 실행 중이면 그대로 바뀌고, 대체 모델로 실행 중이거나 한도로 멈춰 있으면 같은 세션으로 다시 시작해요(작업 중이면 끝난 뒤). 서브에이전트의 대체 모델은 다음 시작부터예요. 첫 번째 모델이 요청 단계에서 실패하면(사용량 한도, 장애) 순서대로 다음 모델로 넘어가요.";
 const workersNote = () =>
-	`Model of the task workers each lane delegates implementation, tests, renders and grind work to (models.workers, default ${defaultForRole("worker", "lane")}). Running lanes follow a change too: their next task workers start on it.`;
+	`Model of the task workers each lane delegates implementation, tests, renders and grind work to (models.workers, default ${defaultForRole("worker", "lane", workerRuntimeId())}). Running lanes follow a change too: their next task workers start on it.`;
 
 const providerOf = (model: string) => model.split("/")[0];
 
@@ -39,8 +39,8 @@ function providersInUse(): Set<string> {
 	return new Set([
 		runningParts("orchestrator", selectorOf(orchestratorModel())).model,
 		runningParts("lane", selectorOf(lanesModel())).model,
-		parseSelector(effectiveRoleModel(workerModel(), "worker", "lane")).model,
-		...laneModels().map(l => runningParts("lane", l.active_model || l.model).model),
+		parseSelector(effectiveRoleModel(workerModel(), "worker", "lane", workerRuntimeId())).model,
+		...laneModels().map(l => runningPartsFor(l.runtime, l.active_model || l.model).model),
 		...fb("orchestrator", "orchestrator"),
 		...fb("lanes", "lane"),
 		...fb("workers", "lane"),
@@ -118,10 +118,17 @@ export class ForceRequired extends ControlError {
 	}
 }
 
-export async function ensureRuntimeReady(runtimeId: string, explicit = false): Promise<void> {
-	if (!explicit && runtimeId === DEFAULT_RUNTIME) return;
+export async function ensureRuntimeReady(runtimeId: string, _explicit = false): Promise<void> {
 	const detected = (await detectAll(false)).find(d => d.id === runtimeId);
 	const login = detected?.installed && detected.hasAdapter ? await loginView(runtimeId as never, false) : undefined;
+	if (!detected?.installed || !detected.hasAdapter) {
+		throw new VerifyRequired(refusalFor(runtimeId, detected, lastReport(runtimeId), login) ?? "설치되어 있지 않아요", runtimeId, false);
+	}
+	const active = rolesOn(runtimeId);
+	if (login?.checked && !login.ready && (runtimeId !== DEFAULT_RUNTIME || !active)) {
+		throw new VerifyRequired(LOGIN_REFUSAL, runtimeId, true, login.command);
+	}
+	if (active) return;
 	const reason = refusalFor(runtimeId, detected, lastReport(runtimeId), login);
 	if (reason) throw new VerifyRequired(reason, runtimeId, Boolean(login?.checked && !login.ready), login?.command);
 }
@@ -155,7 +162,7 @@ export async function modelsView(refresh = false) {
 	const workersM = parseSelector(workerModel());
 	const orchRt = runtimeFor("orchestrator").id;
 	const lanesRt = runtimeFor("lane").id;
-	const workersRt = resolveModelRuntime(workerModel(), { explicit: workerRuntime(), role: "worker" });
+	const workersRt = resolveModelRuntime(workerModel(), { explicit: workerRuntime(), explicitModel: false, role: "worker" });
 	const laneList = laneModels();
 	const inUse = liveModelsInUse();
 	const pinned = pinnedModels();
@@ -211,6 +218,30 @@ function resolveRuntimeInput(rawModel: string | undefined, rawThinking: string |
 		}
 	}
 	return { model: model ? resolveModel(model, available) : undefined, thinking };
+}
+
+function resolveScopedModel(
+	model: string | undefined,
+	thinking: string | undefined,
+	allAvailable: ModelInfo[],
+	targetRtId: string,
+	allowFallback: boolean,
+): { model?: string; thinking?: string } {
+	if (!model || !allAvailable.length) return resolveRuntimeInput(model, thinking, allAvailable);
+	const owned = allAvailable.filter(m => m.runtimes?.includes(targetRtId));
+	const compat = allAvailable.filter(m => runtimeSupportsModel(targetRtId, m.selector));
+	const pools: ModelInfo[][] = [];
+	if (owned.length) pools.push(owned);
+	if (compat.length && compat.length !== owned.length) pools.push(compat);
+	if (allowFallback || !pools.length) pools.push(allAvailable);
+	for (let i = 0; i < pools.length; i++) {
+		try {
+			return resolveRuntimeInput(model, thinking, pools[i]!);
+		} catch (e) {
+			if (i === pools.length - 1 || !(e instanceof ControlError) || !e.message.startsWith("unknown model ")) throw e;
+		}
+	}
+	return resolveRuntimeInput(model, thinking, allAvailable);
 }
 
 export async function setLaneWorker(target: string, input: string, byLane: boolean, by: string) {
@@ -279,21 +310,30 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 	else throw new ControlError(`target must be "orchestrator", "lanes", "workers" or "lane:<name>" of an existing lane (got "${target}")`);
 	const role = roleOfTarget(target);
 	const curLane = target.startsWith("lane:") ? lanes.get(target.slice(5)) : undefined;
-	const curRtId = curLane ? runtimeForLane(curLane).id : target === "workers" ? resolveModelRuntime(workerModel(), { explicit: workerRuntime(), role: "worker" }) : runtimeFor(role).id;
+	const curRtId = curLane ? runtimeForLane(curLane).id : target === "workers" ? resolveModelRuntime(workerModel(), { explicit: workerRuntime(), explicitModel: false, role: "worker" }) : runtimeFor(role).id;
 	const isConv = Boolean(projectOf(target));
 	if (isConv && explicitRuntime && explicitRuntime !== curRtId) {
 		throw new ControlError("per-conversation runtime override is not supported; switch orchestrator runtime instead");
 	}
 	const allAvailable = await availableModels();
-	const scopedAvailable = explicitRuntime ? allAvailable.filter(m => runtimeSupportsModel(explicitRuntime, m.selector)) : allAvailable;
-	const available = scopedAvailable.length ? scopedAvailable : allAvailable;
-	const resolved = resolveRuntimeInput(model, thinking, available);
+	const resolved = resolveScopedModel(model, thinking, allAvailable, explicitRuntime ?? curRtId, !explicitRuntime && !isConv);
 	const curRunning = runningPartsFor(curRtId, selectorOf(current));
 	const from = curRunning.model ? curRunning : current;
-	const picked = resolved.model ?? from.model;
+	let picked = resolved.model ?? from.model;
+	let availableRuntimes: string[] | undefined;
+	if (!isConv && !explicitRuntime && resolved.model) {
+		const detectedList = await detectAll(false);
+		const avail = detectedList
+			.filter(d => d.installed && d.hasAdapter && (rolesOn(d.id) || d.id === DEFAULT_RUNTIME || !refusalFor(d.id, d, lastReport(d.id))))
+			.map(d => d.id);
+		if (avail.length) availableRuntimes = avail;
+	}
 	const nextRtId = isConv
 		? curRtId
-		: explicitRuntime ?? (resolved.model ? resolveModelRuntime(picked, { laneRuntime: curLane ? curRtId : undefined, role: target === "workers" ? "worker" : role, explicitModel: true }) : curRtId);
+		: explicitRuntime ?? (resolved.model ? resolveModelRuntime(picked, { laneRuntime: curLane ? curRtId : undefined, role: target === "workers" ? "worker" : role, explicitModel: true, availableRuntimes }) : curRtId);
+	if (!model && explicitRuntime && !runtimeSupportsModel(nextRtId, picked)) {
+		picked = splitThinking(defaultForRole(target === "workers" ? "worker" : "primary", role, nextRtId)).model;
+	}
 	if (!runtimeSupportsModel(nextRtId, picked)) throw new ControlError(`${HARNESS_NAMES[nextRtId] ?? nextRtId} does not support model "${picked}"`);
 	const runtimeChanged = nextRtId !== curRtId;
 	if (runtimeChanged && (allAvailable.length > 0 || explicitRuntime)) await ensureRuntimeReady(nextRtId, Boolean(explicitRuntime));

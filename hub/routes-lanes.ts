@@ -6,7 +6,7 @@ import { escalations, pickCandidate, wireEscalations, type Configured } from "./
 import { deliverToSession } from "./lanewire.ts";
 import { convOfTarget, ownerGate, ownerOnlyModel } from "./model-guard.ts";
 import { ensureRuntimeReady, resolveModel, sessionModel, VerifyRequired } from "./control.ts";
-import { abortCrossWorker, CrossWorkerBusyError, CrossWorkerConflictError, getCrossWorker, listCrossWorkers, runCrossWorker, startCrossWorker } from "./cross-worker.ts";
+import { abortCrossWorker, CrossWorkerBusyError, CrossWorkerConflictError, defaultCrossWorkerModel, getCrossWorker, listCrossWorkers, runCrossWorker, startCrossWorker, stripHyphenEffort } from "./cross-worker.ts";
 import { deferForLimit, limitWaitStarted } from "./limitwait.ts";
 import * as discord from "./discord.ts";
 import { emit } from "./events.ts";
@@ -281,36 +281,50 @@ async function routeCrossWorkers(req: Request, url: URL, parts: string[], agent:
 			let modelSelector = rawModel;
 			const thinking = typeof b.thinking === "string" && b.thinking.trim() ? b.thinking.trim() : undefined;
 			if (modelSelector && !modelSelector.includes("/")) {
-				const split = splitThinking(modelSelector);
+				const stripped = stripHyphenEffort(modelSelector);
 				const all = await availableModels();
 				const scoped = explicitRuntime ? all.filter(m => runtimeSupportsModel(explicitRuntime, m.selector)) : all;
 				const pool = scoped.length ? scoped : all;
 				if (pool.length) {
-					const picked = resolveModel(split.model, pool);
-					modelSelector = split.thinking ? `${picked}:${split.thinking}` : picked;
+					const picked = resolveModel(stripped.model, pool);
+					modelSelector = stripped.thinking ? `${picked}:${stripped.thinking}` : picked;
+				} else if (stripped.thinking) {
+					modelSelector = `${stripped.model}:${stripped.thinking}`;
 				}
 			}
-			const effectiveSelector = modelSelector ? (thinking ? selectorOf({ model: splitThinking(modelSelector).model, thinking }) : modelSelector) : workerModel();
+			const baseSelector = modelSelector || defaultCrossWorkerModel(explicitRuntime);
+			const effectiveSelector = thinking ? selectorOf({ model: splitThinking(baseSelector).model, thinking }) : baseSelector;
 			const resolvedRt = resolveModelRuntime(effectiveSelector, { explicit: explicitRuntime, explicitModel: Boolean(rawModel), role: "worker" });
 			if (!runtimeSupportsModel(resolvedRt, effectiveSelector)) {
 				return json({ error: `runtime "${resolvedRt}" does not support model "${effectiveSelector}"` }, 400);
 			}
 			const effSplit = splitThinking(effectiveSelector);
+			const source = typeof b.source === "string" && b.source.trim() ? b.source.trim() : undefined;
 			const callerRuntime = typeof b.caller_runtime === "string" ? parseRuntimeId(b.caller_runtime) : undefined;
-			const rawCallerModel = typeof b.caller_model === "string" && b.caller_model.trim() ? b.caller_model.trim() : undefined;
+			const rawCallerModel =
+				typeof b.caller_model === "string" && b.caller_model.trim()
+					? b.caller_model.trim()
+					: source
+						? sessionModel(source === "orchestrator" ? MAIN : source)
+						: undefined;
 			if (callerRuntime && callerRuntime === resolvedRt) {
-				const runningBase = splitThinking(runningModelFor(resolvedRt, effectiveSelector)).model;
-				const callerBase = rawCallerModel ? splitThinking(rawCallerModel).model : undefined;
+				const baseOf = (s: string): string => {
+					const m = splitThinking(s).model;
+					return resolvedRt === "agy" ? m.replace(/-(?:low|medium|high|xhigh|max)$/i, "") : m;
+				};
+				const effBase = baseOf(effectiveSelector);
+				const runningBase = baseOf(runningModelFor(resolvedRt, effectiveSelector));
+				const callerBase = rawCallerModel ? baseOf(rawCallerModel) : undefined;
+				const callerShort = callerBase?.split("/").pop();
 				const sameModel =
 					!rawModel ||
 					(callerBase !== undefined &&
-						(callerBase === effSplit.model ||
+						(callerBase === effBase ||
 							callerBase === runningBase ||
-							callerBase === effSplit.model.split("/").pop() ||
-							callerBase === runningBase.split("/").pop()));
+							callerShort === effBase.split("/").pop() ||
+							callerShort === runningBase.split("/").pop()));
 				if (sameModel) return json({ error: "same runtime and model as caller; use native subagents instead of dotz_worker" }, 400);
 			}
-			const source = typeof b.source === "string" && b.source.trim() ? b.source.trim() : undefined;
 			let ownerApproved = !agent;
 			if (agent && (rawModel || thinking || explicitRuntime)) {
 				const gate = ownerGate(agent, { conv: convOfTarget(source), model: rawModel ? effSplit.model : undefined, thinking: thinking || (rawModel ? effSplit.thinking : undefined), runtime: explicitRuntime }, b.owner_message);

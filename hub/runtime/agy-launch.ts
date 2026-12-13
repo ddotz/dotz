@@ -80,6 +80,7 @@ export function installOneshotAgent(geminiDir: string): void {
 function agyChildEnv(o: SpawnOpts, extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
 	const dataDir = o.env.DOTZ_DIR ?? process.env.DOTZ_DIR;
 	const env: Record<string, string | undefined> = { ...withoutPayloadEnv(process.env), ...o.env, ...extra, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
+	if (o.crossWorker && o.crossWorkerMode) env.DOTZ_CROSS_WORKER_MODE = o.crossWorkerMode;
 	delete env.DOTZ_DIR;
 	if (dataDir) env.DOTZ_AGY_DATA_DIR = dataDir;
 	else delete env.DOTZ_AGY_DATA_DIR;

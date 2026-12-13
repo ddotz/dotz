@@ -151,6 +151,7 @@ for (const width of [1280, 390]) {
 
 			const card = await ev<{
 				name: string;
+				ver: string;
 				where: string;
 				desc: string;
 				hasMeta: boolean;
@@ -170,6 +171,7 @@ for (const width of [1280, 390]) {
 				const topExp = document.querySelector("#plugins .plg-export-all");
 				return {
 					name: row.querySelector(".plg-name").textContent.trim(),
+					ver: row.querySelector(".plg-ver") ? row.querySelector(".plg-ver").textContent.trim() : "",
 					where: row.querySelector(".plg-where").textContent.trim(),
 					desc: row.querySelector(".plg-desc").textContent.trim(),
 					hasMeta: !!row.querySelector(".plg-meta"),
@@ -186,6 +188,7 @@ for (const width of [1280, 390]) {
 			})()`);
 
 			expect(card.name).toBe("필름 톤 LUT");
+			expect(card.ver).toBe("v1.4.0");
 			expect(card.where).toBe("Flow 스튜디오 · 이미지 후처리");
 			expect(card.desc).toBe("따뜻한 35mm 필름 색감을 입혀요");
 			expect(card.hasMeta).toBe(false);

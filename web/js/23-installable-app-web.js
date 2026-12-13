@@ -89,7 +89,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("mess
 // The page reloads onto it only while it is hidden and nothing would be lost (empty composer, no attachment, sheet, dialog, or viewer open): a reload
 // under a visible page closes the phone keyboard, even with an empty box. Otherwise a chip offers it, and the reload comes when the page is next hidden. The route is the hash and survives the reload; the scroll place is kept in sessionStorage and put back (chatOpen, shellRestoreViews).
 // One automatic reload per minute at most, so a shell that keeps changing cannot loop.
-const SHELL_KEY = "dotz-shell-reload", SHELL_LOOP_MS = 60000, SHELL_AWAY_MS = 3 * 60000;
+const SHELL_KEY = "dotz-shell-reload", SHELL_LOOP_MS = 60000, SHELL_AWAY_MS = 3 * 60000, SHELL_UPD_FRESH_MS = 120000;
 const shellMem = () => { try { return JSON.parse(sessionStorage.getItem(SHELL_KEY) || "null") || {}; } catch { return {}; } };
 let SHELL_RESTORE = (() => { const m = shellMem(); if (!m.at || m.used || Date.now() - m.at > 30000) return null; try { sessionStorage.setItem(SHELL_KEY, JSON.stringify({ ...m, used: true })); } catch {} return m; })();
 const shellRestoreDone = () => { SHELL_RESTORE = null; };
@@ -109,7 +109,11 @@ function shellUpdated() {
   if (shellIdle()) return shellApply();
   shellPending = true;
   const updFlow = typeof UPD !== "undefined" && UPD && UPD.info && UPD.info.flow;
-  const updJustRan = (typeof UB !== "undefined" && (UB.tapped || UB.doneTimer)) || (updFlow && (updFlow.phase === "done" || (typeof UB_ACTIVE !== "undefined" && UB_ACTIVE.includes(updFlow.phase))));
+  const updRawTs = updFlow ? (updFlow.finishedAt ?? updFlow.updatedAt ?? updFlow.at) : null;
+  const updTs = typeof updRawTs === "number" ? updRawTs : typeof updRawTs === "string" && updRawTs ? Date.parse(updRawTs) : NaN;
+  const updDoneFresh = Boolean(updFlow && updFlow.phase === "done" && Number.isFinite(updTs) && Date.now() - updTs < SHELL_UPD_FRESH_MS);
+  const updActive = Boolean(updFlow && typeof UB_ACTIVE !== "undefined" && UB_ACTIVE.includes(updFlow.phase));
+  const updJustRan = (typeof UB !== "undefined" && (UB.tapped || UB.doneTimer)) || updDoneFresh || updActive;
   if (updJustRan && shellSafe()) {
     const chip = document.querySelector(".shell-chip");
     if (chip) chip.remove();

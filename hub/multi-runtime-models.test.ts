@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
 	AGY_ROTATE_TOKENS,
 	CONFIG_FILE,
+	DATA_DIR,
 	DEFAULTS,
 	HUB_TOKEN,
 	cfg,
@@ -16,14 +17,15 @@ import {
 	setPinnedModel,
 	updateModels,
 } from "./config.ts";
-import { VerifyRequired, modelCommandChange, runCommand, setModelBinding } from "./control.ts";
+import { VerifyRequired, ensureRuntimeReady, modelCommandChange, runCommand, setModelBinding } from "./control.ts";
 import { CROSS_WORKER_SYSTEM_NOTE, runCrossWorker } from "./cross-worker.ts";
 import { emit } from "./events.ts";
 import type { MailDeps } from "./mail.ts";
 import type { ModelInfo } from "./providers.ts";
-import { modelChoices } from "./role-defaults.ts";
+import { defaultForRole, effectiveRoleModel, modelChoices } from "./role-defaults.ts";
 import { makeRoute } from "./routes.ts";
 import { routeLanes } from "./routes-lanes.ts";
+import { agyDenyReason } from "./runtime/agy-deny-hook.ts";
 import {
 	adapters,
 	resolveModelRuntime,
@@ -33,7 +35,7 @@ import {
 } from "./runtime/index.ts";
 import { parseRuntimeId, resolveRuntimeId } from "./runtime/runtime-id.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter, SpawnOpts } from "./runtime/types.ts";
-import { CHECKLIST, type Detected, type VerifyReport, refusalFor } from "./runtime/verify.ts";
+import { CHECKLIST, type Detected, type VerifyReport, detectAll, refusalFor } from "./runtime/verify.ts";
 
 const savedModels = structuredClone(cfg.models);
 const savedOrch = structuredClone(cfg.orchestrator);
@@ -120,7 +122,24 @@ describe("resolveModelRuntime precedence & compatibility", () => {
 		setModelRuntime("anthropic/claude-opus-5-5", null);
 		expect(resolveModelRuntime("anthropic/claude-opus-5-5:high", { explicitModel: true, laneRuntime: "claude", role: "lane" })).toBe("claude");
 		expect(resolveModelRuntime("anthropic/claude-opus-5-5:high", { explicitModel: true, role: "orchestrator" })).toBe("omo");
-		expect(resolveModelRuntime("agy/gemini-3-pro", { laneRuntime: "omo", role: "orchestrator" })).toBe("agy");
+		expect(resolveModelRuntime("agy/gemini-3-pro", { explicitModel: true, laneRuntime: "omo", role: "orchestrator" })).toBe("agy");
+	});
+
+	test("default runtime is never implicitly abandoned when explicitModel is false or availableRuntimes excludes omo", () => {
+		cfg.runtime = "agy";
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+		cfg.lanes = { ...cfg.lanes, runtime: "agy" };
+		cfg.models = { ...cfg.models, workers: { model: "anthropic/claude-sonnet-5-5", thinking: "high" } };
+
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5:medium", { explicitModel: false, role: "lane" })).toBe("agy");
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5:medium", { explicitModel: false, role: "orchestrator" })).toBe("agy");
+		expect(resolveModelRuntime("anthropic/claude-sonnet-5-5:high", { explicitModel: false, role: "worker" })).toBe("agy");
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5", { explicitModel: true, role: "lane", availableRuntimes: ["agy"] })).toBe("agy");
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5", { explicitModel: true, role: "orchestrator", availableRuntimes: ["agy"] })).toBe("agy");
+
+		setModelRuntime("anthropic/claude-opus-5-5", "omo");
+		expect(resolveModelRuntime("anthropic/claude-opus-5-5", { explicitModel: true, role: "lane", availableRuntimes: ["agy"] })).toBe("agy");
+		setModelRuntime("anthropic/claude-opus-5-5", null);
 	});
 
 	test("runtimeSupportsModel enforces runtime provider constraints", () => {
@@ -318,5 +337,63 @@ describe("setModelBinding, VerifyRequired, & owner-only runtime routes", () => {
 		expect(err.runtime).toBe("agy");
 		expect(err.loginRequired).toBe(true);
 		expect(err.command).toBe("agy login");
+	});
+});
+
+describe("agy protection regressions: ensureRuntimeReady, role-defaults rtOverride, & agy-deny-hook cross-worker", () => {
+	test("ensureRuntimeReady allows already-active installed agy without verify report and rejects uninstalled omo", async () => {
+		const origAgyDetect = adapters.agy!.detect;
+		const origOmoDetect = adapters.omo!.detect;
+		rmSync(join(DATA_DIR, "runtime-checks"), { recursive: true, force: true });
+		try {
+			cfg.runtime = "agy";
+			cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+			cfg.lanes = { ...cfg.lanes, runtime: "agy" };
+			adapters.agy!.detect = async () => ({ installed: true, version: "1.6.1" });
+			adapters.omo!.detect = async () => ({ installed: false });
+			await detectAll(true);
+
+			await expect(ensureRuntimeReady("agy")).resolves.toBeUndefined();
+			await expect(ensureRuntimeReady("omo")).rejects.toBeInstanceOf(VerifyRequired);
+			await expect(ensureRuntimeReady("omo", true)).rejects.toThrow("설치되어 있지 않아요");
+		} finally {
+			adapters.agy!.detect = origAgyDetect;
+			adapters.omo!.detect = origOmoDetect;
+			await detectAll(true);
+		}
+	});
+
+	test("defaultForRole and effectiveRoleModel respect rtOverride for cross-runtime defaults", () => {
+		cfg.runtime = "agy";
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+		cfg.lanes = { ...cfg.lanes, runtime: "agy" };
+		expect(defaultForRole("primary", "orchestrator")).toBe("agy/gemini-4-neon:medium");
+		expect(defaultForRole("primary", "orchestrator", "omo")).toBe("anthropic/claude-opus-5-5:medium");
+		expect(effectiveRoleModel("anthropic/claude-sonnet-5-5:high", "worker", "lane", "omo")).toBe("anthropic/claude-sonnet-5-5:high");
+		expect(effectiveRoleModel("anthropic/claude-sonnet-5-5:high", "worker", "lane", "agy")).toBe("agy/gemini-4-neon:medium");
+	});
+
+	test("agyDenyReason allows rg/find/ls in cross-worker and blocks edit_file/write_file in readonly mode", async () => {
+		const data = mkdtempSync(join(tmpdir(), "agy-cw-hook-"));
+		const prevCw = process.env.DOTZ_CROSS_WORKER;
+		const prevMode = process.env.DOTZ_CROSS_WORKER_MODE;
+		try {
+			process.env.DOTZ_CROSS_WORKER = "cw-test-1";
+			delete process.env.DOTZ_CROSS_WORKER_MODE;
+			for (const cmd of ['rg "needle" hub/', 'find hub -name "*.ts"', "ls -la hub/"]) {
+				expect(await agyDenyReason({ name: "run_command", args: { CommandLine: cmd } }, data, data, "", false), cmd).toBeUndefined();
+			}
+			expect(await agyDenyReason({ name: "edit_file", args: { Path: join(data, "a.ts") } }, data, data, "", false)).toBeUndefined();
+
+			process.env.DOTZ_CROSS_WORKER_MODE = "readonly";
+			expect(await agyDenyReason({ name: "edit_file", args: { Path: join(data, "a.ts") } }, data, data, "", false)).toContain("readonly");
+			expect(await agyDenyReason({ name: "write_file", args: { Path: join(data, "b.ts") } }, data, data, "", false)).toContain("readonly");
+		} finally {
+			if (prevCw === undefined) delete process.env.DOTZ_CROSS_WORKER;
+			else process.env.DOTZ_CROSS_WORKER = prevCw;
+			if (prevMode === undefined) delete process.env.DOTZ_CROSS_WORKER_MODE;
+			else process.env.DOTZ_CROSS_WORKER_MODE = prevMode;
+			rmSync(data, { recursive: true, force: true });
+		}
 	});
 });
