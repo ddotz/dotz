@@ -112,6 +112,24 @@ test("serveFile sets type, disposition and answers byte ranges", async () => {
 	expect(serveFile(p, new Request("http://x", { headers: { range: "bytes=50-" } })).status).toBe(416);
 });
 
+test("serveFile serves mp4 inline with video/mp4, supports Range 206, and honours download=1", async () => {
+	const mp4 = join(ROOT, "sub", "clip.mp4");
+	writeFileSync(mp4, Buffer.from("0123456789abcdef"));
+	const url = new URL(`http://x/api/file?path=${encodeURIComponent(mp4)}`);
+	const full = await fileRoute(new Request(url), url, allowedRoots([ROOT]), new Set());
+	expect(full.status).toBe(200);
+	expect(full.headers.get("content-type")).toStartWith("video/mp4");
+	expect(full.headers.get("content-disposition")).toStartWith("inline;");
+	expect(full.headers.get("accept-ranges")).toBe("bytes");
+	const ranged = await fileRoute(new Request(url, { headers: { range: "bytes=4-9" } }), url, allowedRoots([ROOT]), new Set());
+	expect(ranged.status).toBe(206);
+	expect(ranged.headers.get("content-range")).toBe("bytes 4-9/16");
+	expect(await ranged.text()).toBe("456789");
+	const dlUrl = new URL(`http://x/api/file?path=${encodeURIComponent(mp4)}&download=1`);
+	const dl = await fileRoute(new Request(dlUrl), dlUrl, allowedRoots([ROOT]), new Set());
+	expect(dl.headers.get("content-disposition")).toStartWith("attachment;");
+});
+
 test("an HTML page runs its own script only in an opaque, offline sandbox; other files stay script-free", () => {
 	writeFileSync(join(ROOT, "flow.html"), "<div id=app></div><script>app.textContent='built'</script>");
 	const csp = canvasRoute(new Request("http://x"), new URL(`http://x/api/canvas?path=${encodeURIComponent(join(ROOT, "flow.html"))}`), allowedRoots([ROOT]), new Set()).headers.get("content-security-policy") ?? "";

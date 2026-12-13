@@ -177,7 +177,7 @@ const listedDataDirs = () => [UPLOADS, FILES, join(DATA_DIR, "lanes"), join(DATA
 // Elsewhere in the data dir a listed file may leave when it is a result-type file (an image, a document, a page, media) in a sub folder that
 // holds no account, session or state data (owner 2026-11-01: a lane's shots in logs/notify-update-shots/ showed "열 수 없는 파일이에요").
 // Config, records (.json/.jsonl) and the top-level files stay shut.
-const ARTIFACT = /\.(png|jpe?g|gif|webp|avif|heic|svg|pdf|md|markdown|txt|html?|csv|tsv|xlsx?|docx?|pptx?|hwpx?|numbers|pages|mp4|mov|webm|mp3|m4a|wav|zip)$/i;
+const ARTIFACT = /\.(png|jpe?g|gif|webp|avif|heic|svg|pdf|md|markdown|txt|html?|csv|tsv|xlsx?|docx?|pptx?|hwpx?|numbers|pages|mp4|mov|webm|m4v|mp3|m4a|wav|zip)$/i;
 const PRIVATE_DATA = new Set(["accounts", "approvals", "conv-sessions", "identity", "kakao", "memory", "secrets", "state"]);
 // One owner-specific private folder, kept as a salted hash so this public source does not spell its name.
 const PRIVATE_DATA_HASHED = new Set(["4ee39e07918d2e07f58713b49e621b673f675a59e86dd4ba56ad48579cb7fc44"]);
@@ -254,7 +254,7 @@ export function snapshotResults(files: string[]): void {
 }
 
 // Shown in the browser (images, pdf, text); every other type is offered as a download.
-const INLINE = /\.(png|jpe?g|gif|webp|avif|heic|svg|pdf|md|markdown|txt|log|json|jsonl|ya?ml|toml|csv|tsv|ts|tsx|js|jsx|mjs|py|rs|go|sh|css|html?|xml|diff|patch)$/i;
+const INLINE = /\.(png|jpe?g|gif|webp|avif|heic|svg|mp4|webm|mov|m4v|pdf|md|markdown|txt|log|json|jsonl|ya?ml|toml|csv|tsv|ts|tsx|js|jsx|mjs|py|rs|go|sh|css|html?|xml|diff|patch)$/i;
 const TEXTISH = /\.(md|txt|log|json|jsonl|ya?ml|toml|csv|tsv|ts|tsx|js|jsx|mjs|py|rs|go|sh|css|html?|xml|svg|diff|patch)$/i;
 
 // GET /api/file?path=...&download=1 (or dl=1). Inline for preview unless asked to download; Range for media and big files. The CSP sandbox keeps an

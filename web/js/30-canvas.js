@@ -44,6 +44,14 @@ function canvasHead() {
   const old = $(".apps-hd", canvasPane), head = canvasHeader();
   if (old) old.replaceWith(head); else canvasPane.prepend(head);
 }
+function canvasMount() {
+  CVS.path = ""; CVS.name = ""; CVS.scripted = false;
+  canvasPane.hidden = false;
+  $("#v-chat").classList.add("canvas-open");
+  convSchedule();
+  clear(canvasPane);
+  return canvasPane;
+}
 function canvasOpen(path, name) {
   if (typeof current === "string" && current !== "chat") go("chat");
   const same = CVS.path === path && !canvasPane.hidden;
@@ -52,6 +60,7 @@ function canvasOpen(path, name) {
   $("#v-chat").classList.add("canvas-open");
   convSchedule();
   if (same) return;
+  if (typeof flowDirectorReset === "function") flowDirectorReset();
   clear(canvasPane);
   canvasHead();
   const frame = el("iframe", { class: "apps-frame cvs-frame", title: CVS.name, referrerpolicy: "same-origin" });
@@ -69,6 +78,7 @@ function canvasOpen(path, name) {
   }).catch(e => { if (CVS.path === path && frame.isConnected) frame.replaceWith(el("div", { class: "apps-card" }, el("p", { class: "apps-note", text: e instanceof TypeError ? TX("apps.canvas.offline") : e.message }))); });
 }
 function canvasClose() {
+  if (typeof flowDirectorReset === "function") flowDirectorReset();
   CVS.path = ""; CVS.name = "";
   canvasPane.hidden = true;
   $("#v-chat").classList.remove("canvas-open");
@@ -87,6 +97,7 @@ function canvasPick(d) {
 }
 // The page draws the numbered badges, so every change sends it the remote ids in order (15-picker.js renderPicks calls this).
 function pkRemoteSync() {
+  if (typeof flowDirectorSyncPicks === "function") flowDirectorSyncPicks();
   const f = $(".cvs-frame", canvasPane);
   if (!CVS.scripted || !f || !f.contentWindow) return;
   f.contentWindow.postMessage({ source: "dotz-pick", kind: "sync", ids: PICK.filter(p => p.remote).map(p => p.id) }, "*");

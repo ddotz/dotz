@@ -3,6 +3,7 @@
 let ATT = [];   // [{id, name, type, size, url (local preview), file (server record once uploaded)}]
 const putAtt = v => { ATT = v; };
 const IMG_RE = /\.(png|jpe?g|gif|webp|avif|heic)$/i;
+const VID_RE = /\.(mp4|webm|mov|m4v)$/i;
 // pc: the file is an upload of that other computer (a file sent to its conversation), read there through the peer proxy (hub/routes.ts /api/peer/file).
 const fileUrl = (p, dl, pc) => pc ? pqProxy(pc, `/api/peer/file?path=${enc(p)}${dl ? "&download=1" : ""}`) : `/api/file?path=${enc(p)}${dl ? "&download=1" : ""}`;
 // The small picture of a file in the timeline; the lightbox alone loads the original. A peer's file comes through the proxy as it is.
@@ -257,20 +258,38 @@ const imgNo = n => el("span", { class: "tag img-no", text: typeof n === "number"
 // What a press on a file's chip opens, one rule for every chip of a made or attached file: the reader for a text file, the canvas for this computer's HTML page, else the file in a tab.
 const fileOpen = (f, name = f.name) => VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) } : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) } : { href: fileUrl(f.path, false, f.pc) };
 function fileItem(f, n = 0, sibs = null) {
-  const img = IMG_RE.test(f.name || f.path);
-  const main = img
-    ? el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, sibs) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }))
-    : fileChip(f.name, fileMeta(f.name, f.size), { row: f.row, ...fileOpen(f) });
-  const item = el("div", { class: "fitem" }, el("div", { class: "fbox" }, main, el("a", { class: "fdl", href: fileUrl(f.path, true, f.pc), download: f.name, title: TX("chat.att.download_name", { name: f.name }), "aria-label": TX("chat.att.download_name", { name: f.name }) }, icon("download"))), n ? imgNo(n) : null, img && f.label ? null : pathCopy(f.path));   // an image with its token is named by the chip; the viewer keeps the path
+  const name = f.name || f.path;
+  const img = IMG_RE.test(name), vid = !img && VID_RE.test(name);
+  const editBtn = (img || vid)
+    ? el("button", { class: "fedit", type: "button", "aria-label": TX("chat.att.edit_media"), title: TX("chat.att.edit_media"), text: TX("chat.att.edit"), onclick: ev => { ev.stopPropagation(); if (typeof flowDirectorOpen === "function") flowDirectorOpen(f.path, f.name, f.pc); } })
+    : null;
+  const dlLink = el("a", { class: "fdl", href: fileUrl(f.path, true, f.pc), download: f.name, title: TX("chat.att.download_name", { name: f.name }), "aria-label": TX("chat.att.download_name", { name: f.name }) }, icon("download"));
+  let fbox;
+  let main;
+  if (img) {
+    main = el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, sibs) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }));
+    fbox = el("div", { class: "fbox" }, main, dlLink, editBtn);
+  } else if (vid) {
+    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, preload: "metadata", muted: true, src: fileUrl(f.path, false, f.pc) });
+    vEl.addEventListener("loadedmetadata", () => {
+      try { if (vEl.currentTime === 0 && vEl.duration > 0.1) vEl.currentTime = 0.05; } catch { return; }
+    }, { once: true });
+    main = el("div", { class: "vwrap" }, vEl);
+    const expBtn = el("button", { class: "vexp", type: "button", "aria-label": TX("chat.att.expand_video"), title: TX("chat.att.expand_video"), onclick: ev => { ev.stopPropagation(); lightbox(f.path, f.name, f.pc, sibs); } }, icon("open"));
+    fbox = el("div", { class: "fbox has-vid" }, main, el("div", { class: "vacts" }, editBtn, expBtn, dlLink));
+  } else {
+    main = fileChip(f.name, fileMeta(f.name, f.size), { row: f.row, ...fileOpen(f) });
+    fbox = el("div", { class: "fbox" }, main, dlLink);
+  }
+  const item = el("div", { class: "fitem" }, fbox, n ? imgNo(n) : null, img && f.label ? null : pathCopy(f.path));
   if (!f.check) return item;
   const off = why => { if (item.isConnected || item.parentNode) item.replaceWith(offChip(f, why)); };
-  // A broken thumbnail waits for the HEAD answer, so the chip says why (원본이 지워졌어요) rather than a generic refusal.
   const head = fetch(fileUrl(f.path, false, f.pc), { method: "HEAD" });
   if (img) main.querySelector("img").onerror = () => head.then(r => off(r.ok ? TX("chat.att.cant_open") : refusedNote(r)), () => off(TX("chat.att.cant_check")));
   head.then(r => {
     if (!r.ok) return off(refusedNote(r));
-    const n = Number(r.headers.get("content-length") || 0), m = !img && main.querySelector(".fi-m");
-    if (m && n) m.textContent = fileMeta(f.name, n);
+    const len = Number(r.headers.get("content-length") || 0), m = !img && !vid && main.querySelector(".fi-m");
+    if (m && len) m.textContent = fileMeta(f.name, len);
   }, () => off(TX("chat.att.cant_check")));
   return item;
 }
@@ -303,9 +322,10 @@ function pathCopy(p, cls = "fpath") {
 // `numbered` (the owner's own message): a file carries its token's name; an older message with two or more images gets "이미지 N" in send order.
 function filesNode(files, numbered = false) {
   if (!files || !files.length) return null;
-  const isImg = f => IMG_RE.test(f.name || f.path), imgs = files.filter(isImg), count = numbered ? imgs.length : 0;
+  const isImg = f => IMG_RE.test(f.name || f.path), isMedia = f => isImg(f) || VID_RE.test(f.name || f.path);
+  const imgs = files.filter(isImg), media = files.filter(isMedia), count = numbered ? imgs.length : 0;
   let n = 0;
-  return el("div", { class: "mfiles" }, ...files.map(f => fileItem(f, f.label || (count > 1 && isImg(f) ? ++n : 0), imgs.length > 1 ? imgs : null)));
+  return el("div", { class: "mfiles" }, ...files.map(f => fileItem(f, f.label || (count > 1 && isImg(f) ? ++n : 0), media.length > 1 ? media : null)));
 }
 // `[file] /abs/path` lines (outside a ``` block) leave the text and show as file chips, as they become attachments on
 // Discord (hub/discord.ts fileLines).
@@ -352,18 +372,29 @@ function lightbox(path, name, pc, list) {
 // only while it shows. Esc is the dialog's own, the back gesture is dialogHist's.
 function lightboxAt(items, start) {
   const many = items.length > 1, title = el("span", { class: "lb-n" }), tab = el("a", { target: "_blank", rel: "noopener" }, TX("chat.att.new_tab")), dl = el("a", {}, TX("chat.att.download")), where = el("div");
-  const img = el("img", { draggable: "false" }), pts = new Map(), navs = [];
+  const img = el("img", { draggable: "false" }), vid = el("video", { class: "lb-vid", controls: true, playsinline: true, autoplay: true, hidden: true }), pts = new Map(), navs = [];
   let i = 0, blob = "", z = 1, x = 0, y = 0, pinch = null, drag = null, tapAt = 0;
-  const box = el("div", { class: "lb-img", tabindex: "-1", autofocus: true, onclick: ev => { if (ev.target === ev.currentTarget) d.close(); } }, img);
+  const box = el("div", { class: "lb-img", tabindex: "-1", autofocus: true, onclick: ev => { if (ev.target === ev.currentTarget) d.close(); } }, img, vid);
+  const stopVid = () => { vid.pause(); vid.removeAttribute("src"); vid.load(); };
+  const editBtn = el("button", { class: "lb-edit", type: "button", text: TX("chat.att.edit"), onclick: () => { const cur = items[i]; d.close(); if (cur && cur.path && typeof flowDirectorOpen === "function") flowDirectorOpen(cur.path, cur.name, cur.pc); } });
   const zoom = (nz, nx = 0, ny = 0) => { z = nz; x = z > 1 ? nx : 0; y = z > 1 ? ny : 0; img.style.transform = z > 1 ? `translate(${x}px, ${y}px) scale(${z})` : ""; box.classList.toggle("zoomed", z > 1); };
   const show = n => {
     i = (n + items.length) % items.length;
-    const f = items[i];
+    const f = items[i], isVid = VID_RE.test(f.name || f.path || "");
+    stopVid();
     if (blob) URL.revokeObjectURL(blob);
     blob = f.raw ? URL.createObjectURL(f.raw) : "";
-    img.src = blob || fileUrl(f.path, false, f.pc); img.alt = f.name;
+    const src = blob || fileUrl(f.path, false, f.pc);
+    if (isVid) {
+      img.hidden = true; img.removeAttribute("src");
+      vid.hidden = false; vid.src = src;
+    } else {
+      vid.hidden = true;
+      img.hidden = false; img.src = src; img.alt = f.name;
+    }
+    editBtn.hidden = !f.path;
     title.textContent = many ? `${f.name} · ${i + 1}/${items.length}` : f.name;
-    tab.href = img.src; dl.href = blob || fileUrl(f.path, true, f.pc); dl.download = f.name;
+    tab.href = src; dl.href = blob || fileUrl(f.path, true, f.pc); dl.download = f.name;
     where.replaceChildren(...(f.path ? [pathCopy(f.path, "lb-p")] : []));
     zoom(1);
   };
@@ -396,30 +427,28 @@ function lightboxAt(items, start) {
   img.addEventListener("dblclick", () => zoom(z > 1 ? 1 : 2.5));
   const d = el("dialog", { class: "lbox", "aria-label": items[start].name },
     el("div", { class: "lb-in" },
-      el("div", { class: "lb-bar" }, title, tab, dl, el("button", { class: "x", type: "button", "aria-label": TX("common.close"), onclick: () => d.close() }, icon("close"))),
+      el("div", { class: "lb-bar" }, title, editBtn, tab, dl, el("button", { class: "x", type: "button", "aria-label": TX("common.close"), onclick: () => d.close() }, icon("close"))),
       where, box));
   d.addEventListener("keydown", ev => { if (many && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) { ev.preventDefault(); show(i + (ev.key === "ArrowLeft" ? -1 : 1)); } });
-  d.addEventListener("close", () => { if (blob) URL.revokeObjectURL(blob); img.removeAttribute("src"); d.remove(); });
+  d.addEventListener("close", () => { stopVid(); if (blob) URL.revokeObjectURL(blob); img.removeAttribute("src"); d.remove(); });
   show(start);
   document.body.append(d); d.showModal(); dialogHist(d);
 }
-// A path an agent writes in a reply (`code.path`) opens as a preview when the gateway allows it; images show inline.
-// pc: the conversation belongs to the other computer, so the path is a file there (read through the peer proxy).
 async function openPath(p, pc) {
   const r = await fetch(fileUrl(p, false, pc), { method: "HEAD" }).catch(() => null);
   if (!r || !r.ok) { toast(r ? refusedNote(r) : TX("chat.att.cant_check"), true); return; }
   const name = p.split("/").pop();
-  if (IMG_RE.test(p)) lightbox(p, name, pc); else if (VIEW_RE.test(name)) viewer(p, name, pc); else window.open(fileUrl(p, false, pc), "_blank", "noopener");
+  if (IMG_RE.test(p) || VID_RE.test(p)) lightbox(p, name, pc); else if (VIEW_RE.test(name)) viewer(p, name, pc); else window.open(fileUrl(p, false, pc), "_blank", "noopener");
 }
 function pathFiles(md, pc) {
-  const imgs = [];
+  const media = [];
   for (const c of md.querySelectorAll("code.path")) {
     const fromLink = Boolean(c.dataset.path), p = (c.dataset.path || c.textContent).replace(/:\d+(-\d+)?$/, "");
     if (!/^(~\/|\/)[^\r\n]+\.[A-Za-z0-9]{1,6}$/.test(p) || (!fromLink && /\s/.test(p))) continue;
     c.classList.add("fp"); c.title = fromLink ? `${c.title || p} · ${TX("chat.att.preview")}` : TX("chat.att.preview"); c.onclick = () => openPath(p, pc);
-    if (IMG_RE.test(p) && imgs.length < 4 && !imgs.some(f => f.path === p)) imgs.push({ path: p, name: p.split("/").pop(), pc });
+    if ((IMG_RE.test(p) || VID_RE.test(p)) && media.length < 4 && !media.some(f => f.path === p)) media.push({ path: p, name: p.split("/").pop(), pc });
   }
-  const n = imgs.length ? filesNode(imgs) : null;
+  const n = media.length ? filesNode(media) : null;
   if (n) for (const img of n.querySelectorAll("img")) img.onerror = () => img.closest(".fitem").remove();
   return n;
 }

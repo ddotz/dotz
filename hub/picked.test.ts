@@ -5,10 +5,10 @@ import { ownerElements, pickedLines } from "./picked.ts";
 const lines = (s: string) => s.split("\n");
 
 test("ownerElements keeps a well-formed item and clamps every field", () => {
-	const [e] = ownerElements([{ n: 3, tag: "t".repeat(100), sel: "s".repeat(500), text: "a\n\nb\tc", html: "<b>".repeat(400), view: "v".repeat(300), title: "x".repeat(200) }]);
+	const [e] = ownerElements([{ n: 3, tag: "t".repeat(100), sel: "s".repeat(700), text: "a\n\nb\tc", html: "<b>".repeat(400), view: "v".repeat(300), title: "x".repeat(200) }]);
 	expect(e.n).toBe(3);
 	expect(e.tag.length).toBe(40);
-	expect(e.sel.length).toBe(300);
+	expect(e.sel.length).toBe(600);
 	expect(e.text).toBe("a b c");
 	expect(e.html.length).toBe(600);
 	expect(e.view.length).toBe(200);
@@ -55,4 +55,12 @@ test("a burst keeps each part's own picked elements", () => {
 	});
 	expect(text).toContain("[picked 1] v1 | div #one");
 	expect(lines(text).indexOf("하나")).toBeLessThan(lines(text).findIndex(x => x.startsWith("[picked 1]")));
+});
+
+test("ownerElements preserves a 16-point Flow polygon region pick without truncation", () => {
+	const poly = `polygon=${Array.from({ length: 16 }, (_, i) => `${100 + i * 50},${200 + i * 35}`).join(";")} frame=3.2s`;
+	const els = ownerElements([{ n: 1, tag: "region", sel: poly, text: "영역 1 (3.2s)", html: '{"mode":"lasso"}', view: "flow:proj-1/asset-2", title: "v2-video.mp4" }]);
+	expect(els).toHaveLength(1);
+	expect(els[0]!.sel).toBe(poly);
+	expect(pickedLines(els)).toBe(`[picked 1] flow:proj-1/asset-2 (v2-video.mp4) | region ${poly} | "영역 1 (3.2s)" | html: {"mode":"lasso"}`);
 });

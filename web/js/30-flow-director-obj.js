@@ -1,0 +1,297 @@
+const FLOW_DIR_SVG_NS = "http://www.w3.org/2000/svg";
+
+function flowDirSvg(tag, attrs) {
+  const n = document.createElementNS(FLOW_DIR_SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+  return n;
+}
+
+function flowDirPlaceBox(node, box) {
+  node.style.left = `${(box[0] / 10).toFixed(2)}%`;
+  node.style.top = `${(box[1] / 10).toFixed(2)}%`;
+  node.style.width = `${(Math.max(0, box[2] - box[0]) / 10).toFixed(2)}%`;
+  node.style.height = `${(Math.max(0, box[3] - box[1]) / 10).toFixed(2)}%`;
+}
+
+function flowDirPlaceBadge(node, box) {
+  const bx = box ? box[0] : 0;
+  const by = box ? box[1] : 0;
+  node.style.left = `${Math.max(0.6, Math.min(93, bx / 10)).toFixed(2)}%`;
+  node.style.top = `${Math.max(0.6, Math.min(93, by / 10)).toFixed(2)}%`;
+}
+
+function flowDirPlaceTag(tag, box) {
+  const bx = box ? box[0] : 0;
+  const by = box ? box[1] : 0;
+  tag.style.left = `${Math.max(0.6, Math.min(99, bx / 10)).toFixed(2)}%`;
+  tag.style.top = `${Math.max(0.6, Math.min(99, by / 10)).toFixed(2)}%`;
+  tag.classList.toggle("flip-x", bx > 650);
+  tag.classList.toggle("flip-y", by > 880);
+}
+
+function flowDirHandlePos(cx, cy, hw, hh) {
+  return [
+    Math.round(Math.max(0, Math.min(1000 - hw, cx - hw / 2))),
+    Math.round(Math.max(0, Math.min(1000 - hh, cy - hh / 2))),
+  ];
+}
+
+function flowDirBuildCutout(srcBbox, dstBbox, mediaSrc, dragging) {
+  const sw = Math.max(1, srcBbox[2] - srcBbox[0]);
+  const sh = Math.max(1, srcBbox[3] - srcBbox[1]);
+  const img = el("img", { class: "fd-cutout-img", draggable: "false", alt: "", src: mediaSrc });
+  img.style.width = `${(100000 / sw).toFixed(3)}%`;
+  img.style.height = `${(100000 / sh).toFixed(3)}%`;
+  img.style.left = `${((-srcBbox[0] / sw) * 100).toFixed(3)}%`;
+  img.style.top = `${((-srcBbox[1] / sh) * 100).toFixed(3)}%`;
+  const wrap = el("div", { class: `fd-cutout${dragging ? " is-dragging" : ""}`, "data-sel-cutout": "1" }, img);
+  flowDirPlaceBox(wrap, dstBbox);
+  return wrap;
+}
+
+function flowDirBboxDiffers(a, b) {
+  if (!a || !b) return false;
+  return Math.abs(a[0] - b[0]) >= 1 || Math.abs(a[1] - b[1]) >= 1 || Math.abs(a[2] - b[2]) >= 1 || Math.abs(a[3] - b[3]) >= 1;
+}
+
+function flowDirTransformStats(srcBbox, dstBbox) {
+  const src = srcBbox.map(v => Math.round(v));
+  const dst = dstBbox.map(v => Math.round(v));
+  const srcW = Math.max(1, src[2] - src[0]);
+  const srcH = Math.max(1, src[3] - src[1]);
+  const dstW = Math.max(1, dst[2] - dst[0]);
+  const dstH = Math.max(1, dst[3] - dst[1]);
+  const scale = Number(((dstW / srcW + dstH / srcH) / 2).toFixed(2));
+  const dx = Math.round((dst[0] + dst[2]) / 2 - (src[0] + src[2]) / 2);
+  const dy = Math.round((dst[1] + dst[3]) / 2 - (src[1] + src[3]) / 2);
+  const changed = Math.abs(dx) >= 4 || Math.abs(dy) >= 4 || Math.abs(scale - 1) >= 0.03;
+  return { src, dst, scale, dx, dy, changed };
+}
+
+function flowDirHandleSize(svg) {
+  const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  const targetPx = coarse ? 24 : 16;
+  const minUnit = coarse ? 24 : 14;
+  const fallback = coarse ? 36 : 28;
+  const sr = svg.getBoundingClientRect();
+  const hw = sr.width > 40 ? Math.round((targetPx / sr.width) * 1000) : fallback;
+  const hh = sr.height > 40 ? Math.round((targetPx / sr.height) * 1000) : fallback;
+  return [Math.max(minUnit, hw), Math.max(minUnit, hh)];
+}
+
+function flowDirMoveBbox(startDst, startPt, pt) {
+  const w = startDst[2] - startDst[0], h = startDst[3] - startDst[1];
+  const x1 = Math.round(Math.max(0, Math.min(1000 - w, startDst[0] + (pt[0] - startPt[0]))));
+  const y1 = Math.round(Math.max(0, Math.min(1000 - h, startDst[1] + (pt[1] - startPt[1]))));
+  return [x1, y1, x1 + w, y1 + h];
+}
+
+function flowDirResizeBbox(srcBbox, startDst, handle, pt) {
+  let ax = startDst[0], ay = startDst[1], dxSign = 1, dySign = 1;
+  if (handle === "nw") { ax = startDst[2]; ay = startDst[3]; dxSign = -1; dySign = -1; }
+  else if (handle === "ne") { ax = startDst[0]; ay = startDst[3]; dxSign = 1; dySign = -1; }
+  else if (handle === "sw") { ax = startDst[2]; ay = startDst[1]; dxSign = -1; dySign = 1; }
+  const ar = Math.max(0.05, (srcBbox[2] - srcBbox[0]) / Math.max(1, srcBbox[3] - srcBbox[1]));
+  const maxW = dxSign > 0 ? 1000 - ax : ax;
+  const maxH = dySign > 0 ? 1000 - ay : ay;
+  const maxFitW = Math.min(maxW, maxH * ar);
+  const minW = Math.min(maxFitW, ar >= 1 ? 30 * ar : 30);
+  const rawW = (pt[0] - ax) * dxSign;
+  const rawH = (pt[1] - ay) * dySign;
+  const t = (rawW * ar + rawH) / (ar * ar + 1);
+  const w = Math.max(minW, Math.min(maxFitW, t * ar));
+  const h = w / ar;
+  const x1 = Math.round(dxSign > 0 ? ax : ax - w);
+  const x2 = Math.round(dxSign > 0 ? ax + w : ax);
+  const y1 = Math.round(dySign > 0 ? ay : ay - h);
+  const y2 = Math.round(dySign > 0 ? ay + h : ay);
+  return [Math.max(0, x1), Math.max(0, y1), Math.min(1000, x2), Math.min(1000, y2)];
+}
+
+function flowDirObjPickSpec(selObj, ctx) {
+  const st = flowDirTransformStats(selObj.srcBbox, selObj.dstBbox);
+  let mode = "object", tag = "object";
+  let sel = `object=${selObj.name} bbox=${st.src.join(",")}`;
+  let text = TX("chat.fd.region_object", { name: selObj.name });
+  let dstOut = st.src, scaleOut = 1, dxOut = 0, dyOut = 0;
+  if (selObj.deleted) {
+    mode = "delete";
+    sel = `object=${selObj.name} action=delete bbox=${st.src.join(",")}`;
+    text = TX("chat.fd.region_delete", { name: selObj.name });
+  } else if (st.changed) {
+    mode = "transform";
+    tag = "transform";
+    sel = `object=${selObj.name} src=${st.src.join(",")} dst=${st.dst.join(",")} scale=${st.scale}`;
+    text = Math.abs(st.scale - 1) >= 0.03
+      ? TX("chat.fd.region_transform", { name: selObj.name, scale: st.scale })
+      : TX("chat.fd.region_move", { name: selObj.name });
+    dstOut = st.dst;
+    scaleOut = st.scale;
+    dxOut = st.dx;
+    dyOut = st.dy;
+  }
+  const payload = {
+    path: ctx.path,
+    ...(ctx.flowMeta ? ctx.flowMeta : {}),
+    mode,
+    objectName: selObj.name,
+    srcBbox: st.src,
+    dstBbox: dstOut,
+    scale: scaleOut,
+    dx: dxOut,
+    dy: dyOut,
+  };
+  return {
+    tag,
+    sel,
+    text,
+    html: JSON.stringify(payload).slice(0, 600),
+    fd: {
+      path: ctx.path,
+      view: ctx.view,
+      mode,
+      objectName: selObj.name,
+      bbox: dstOut,
+      srcBbox: st.src,
+      dstBbox: dstOut,
+      scale: scaleOut,
+      dx: dxOut,
+      dy: dyOut,
+      polygon: null,
+      frameSec: ctx.frameSec,
+    },
+  };
+}
+
+function flowDirPatchObjDrag(svg, badges, fx, ctx) {
+  const selObj = ctx.selectedObj;
+  if (!selObj) return;
+  const box = selObj.dstBbox;
+  const xform = svg.querySelector(".fd-xform-box");
+  if (xform) {
+    xform.classList.remove("danger");
+    xform.setAttribute("x", String(box[0]));
+    xform.setAttribute("y", String(box[1]));
+    xform.setAttribute("width", String(box[2] - box[0]));
+    xform.setAttribute("height", String(box[3] - box[1]));
+  }
+  const hasGhost = flowDirBboxDiffers(selObj.srcBbox, box);
+  let ghost = svg.querySelector(".fd-src-ghost[data-sel-ghost]");
+  if (hasGhost && !ghost && xform) {
+    const s = selObj.srcBbox;
+    ghost = flowDirSvg("rect", { class: "fd-src-ghost", "data-sel-ghost": "1", x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] });
+    svg.insertBefore(ghost, xform);
+  } else if (!hasGhost && ghost) {
+    ghost.remove();
+  }
+  if (fx && ctx.mediaSrc) {
+    let frost = fx.querySelector(".fd-src-frost[data-sel-frost]");
+    if (hasGhost && !frost) {
+      frost = el("div", { class: "fd-src-frost", "data-sel-frost": "1" });
+      flowDirPlaceBox(frost, selObj.srcBbox);
+      fx.append(frost);
+    } else if (!hasGhost && frost) {
+      frost.remove();
+    }
+    let cutout = fx.querySelector(".fd-cutout[data-sel-cutout]");
+    if (hasGhost) {
+      if (!cutout) {
+        cutout = flowDirBuildCutout(selObj.srcBbox, box, ctx.mediaSrc, true);
+        fx.append(cutout);
+      } else {
+        cutout.classList.add("is-dragging");
+        flowDirPlaceBox(cutout, box);
+      }
+    } else if (cutout) {
+      cutout.remove();
+    }
+  }
+  const [hw, hh] = flowDirHandleSize(svg);
+  const corners = { nw: [box[0], box[1]], ne: [box[2], box[1]], sw: [box[0], box[3]], se: [box[2], box[3]] };
+  for (const h of svg.querySelectorAll(".fd-handle")) {
+    const pt = corners[h.dataset.handle];
+    if (!pt) continue;
+    const [hx, hy] = flowDirHandlePos(pt[0], pt[1], hw, hh);
+    h.setAttribute("x", String(hx));
+    h.setAttribute("y", String(hy));
+    h.setAttribute("width", String(hw));
+    h.setAttribute("height", String(hh));
+  }
+  const tag = badges.querySelector(".fd-obj-tag.is-sel");
+  if (tag) flowDirPlaceTag(tag, box);
+  if (ctx.pickId) {
+    const badge = badges.querySelector(`.fd-badge[data-pick="${ctx.pickId}"]`);
+    if (badge) flowDirPlaceBadge(badge, box);
+  }
+}
+
+function flowDirRenderObjLayer(svg, badges, fx, ctx) {
+  const objs = ctx.objects;
+  if (!objs.length) return;
+  const selObj = ctx.selectedObj;
+  const effBox = obj => {
+    const p = ctx.findPick(obj.name);
+    return p && p.fd.dstBbox ? p.fd.dstBbox : obj.bbox;
+  };
+  const areaOf = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  const sorted = [...objs].sort((a, b) => areaOf(effBox(b)) - areaOf(effBox(a)));
+  for (const obj of sorted) {
+    if (selObj && selObj.name === obj.name) continue;
+    const pick = ctx.findPick(obj.name);
+    const isDel = !!(pick && pick.fd.mode === "delete");
+    const box = pick && pick.fd.dstBbox ? pick.fd.dstBbox : obj.bbox;
+    if (pick && !isDel && flowDirBboxDiffers(obj.bbox, box)) {
+      const s = obj.bbox;
+      svg.append(flowDirSvg("rect", { class: "fd-src-ghost", x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] }));
+      if (fx && ctx.mediaSrc) {
+        const frost = el("div", { class: "fd-src-frost" });
+        flowDirPlaceBox(frost, s);
+        fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, false));
+      }
+    }
+    if (fx && !isDel) {
+      const glow = el("div", { class: "fd-obj-glow", "data-obj": obj.name });
+      flowDirPlaceBox(glow, box);
+      fx.append(glow);
+    }
+    const cls = `fd-obj${pick ? " is-picked" : ""}${isDel ? " danger" : ""}`;
+    svg.append(flowDirSvg("rect", { class: cls, "data-obj": obj.name, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1] }));
+    const tag = el("span", { class: `fd-obj-tag${pick ? " is-picked has-badge" : ""}${isDel ? " danger" : ""}`, "data-obj": obj.name, text: obj.name });
+    flowDirPlaceTag(tag, box);
+    badges.append(tag);
+  }
+  if (!selObj) return;
+  const box = selObj.deleted ? selObj.srcBbox : selObj.dstBbox;
+  if (!selObj.deleted && flowDirBboxDiffers(selObj.srcBbox, selObj.dstBbox)) {
+    const s = selObj.srcBbox;
+    svg.append(flowDirSvg("rect", { class: "fd-src-ghost", "data-sel-ghost": "1", x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] }));
+    if (fx && ctx.mediaSrc) {
+      const frost = el("div", { class: "fd-src-frost", "data-sel-frost": "1" });
+      flowDirPlaceBox(frost, s);
+      fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, ctx.dragging));
+    }
+  }
+  const entering = ctx.entering ? " is-entering" : "";
+  svg.append(flowDirSvg("rect", {
+    class: `fd-xform-box${selObj.deleted ? " danger" : ""}${entering}`,
+    "data-drag": "move",
+    "data-obj": selObj.name,
+    x: box[0],
+    y: box[1],
+    width: box[2] - box[0],
+    height: box[3] - box[1],
+  }));
+  if (!selObj.deleted) {
+    const [hw, hh] = flowDirHandleSize(svg);
+    const rx = Math.round(Math.min(hw, hh) * 0.28);
+    const corners = [["nw", box[0], box[1]], ["ne", box[2], box[1]], ["sw", box[0], box[3]], ["se", box[2], box[3]]];
+    for (const [hk, cx, cy] of corners) {
+      const [hx, hy] = flowDirHandlePos(cx, cy, hw, hh);
+      svg.append(flowDirSvg("rect", { class: `fd-handle${entering}`, "data-handle": hk, x: hx, y: hy, width: hw, height: hh, rx }));
+    }
+  }
+  const hasPick = !!ctx.findPick(selObj.name);
+  const tag = el("span", { class: `fd-obj-tag is-sel${hasPick ? " has-badge" : ""}${selObj.deleted ? " danger" : ""}`, "data-obj": selObj.name, text: selObj.name });
+  flowDirPlaceTag(tag, box);
+  badges.append(tag);
+}

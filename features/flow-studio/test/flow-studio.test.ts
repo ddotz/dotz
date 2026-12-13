@@ -1,0 +1,1192 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	assessBrief,
+	compileImagePrompt,
+	compileObjectEditPrompt,
+	compileTransformPrompt,
+	compileVideoPrompt,
+	loadPrefs,
+	savePrefs,
+	softenPromptForRetry,
+	type AspectRatio,
+	type AudioMode,
+	type BriefAssessment,
+	type CameraMove,
+	type CompiledPrompt,
+	type FlowObjectAction,
+	type FlowPrefs,
+	type FlowRegion,
+	type FlowTransform,
+	type ImageStyle,
+	type MediaKind,
+} from "../lib/meta-prompt.ts";
+import { computeImageRectInCanvas } from "../lib/repl-helpers.ts";
+import {
+	buildAnimateScript,
+	buildEditScript,
+	buildGenerateScript,
+	buildInspectObjectsScript,
+	buildLoginScript,
+	mapNormPointToBox,
+} from "../lib/repl-scripts.ts";
+import { runWithPolicyRetry, type PolicyRetryAttempt } from "../lib/retry.ts";
+import {
+	configurePlugin,
+	getPlugin,
+	installPluginArchive,
+	listPlugins,
+	pluginsRegistryPath,
+	pluginsRoot,
+	removePlugin,
+	runPostprocessPlugin,
+	setPluginEnabled,
+	type FlowPluginManifest,
+	type InstalledFlowPlugin,
+	type PostprocessPluginInput,
+	type PostprocessPluginResult,
+} from "../lib/plugins.ts";
+import {
+	deliveredAssetPath,
+	flowRoot,
+	getProject,
+	listProjects,
+	nextAssetPath,
+	projectDir,
+	recordAsset,
+	recordDeliveredVariant,
+	updateAssetObjects,
+	type FlowAsset,
+	type FlowDeliveredVariant,
+	type FlowDetectedObject,
+	type FlowProject,
+} from "../lib/store.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-flow-studio-"));
+	tempDirs.push(dir);
+	return dir;
+}
+
+afterEach(() => {
+	while (tempDirs.length > 0) {
+		const dir = tempDirs.pop();
+		if (dir && existsSync(dir)) {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+});
+
+describe("assessBrief", () => {
+	test("flags vague Korean image request and emits valid dotz decision card with <= 3 axes", () => {
+		const res: BriefAssessment = assessBrief({ kind: "image", text: "카페 이미지 만들어줘" });
+		expect(res.needsClarification).toBe(true);
+		expect(res.missingAxes.length).toBeGreaterThanOrEqual(2);
+		expect(res.missingAxes.length).toBeLessThanOrEqual(3);
+		expect(res.cardMarkdown).toContain("결정:");
+		expect(res.cardMarkdown).toContain("**1)");
+		expect(res.cardMarkdown).toContain("**2)");
+		const cardCount = res.cardMarkdown.split("\n\n").filter(b => b.startsWith("결정:")).length;
+		expect(cardCount).toBe(res.missingAxes.length);
+	});
+
+	test("flags vague Korean video request with aspect, camera, audio choices", () => {
+		const res = assessBrief({ kind: "video", text: "비 오는 거리 영상 만들어줘" });
+		expect(res.needsClarification).toBe(true);
+		expect(res.missingAxes).toEqual(["aspect", "camera", "audio"]);
+		expect(res.cardMarkdown).toContain("결정: 영상 비율");
+		expect(res.cardMarkdown).toContain("결정: 카메라 움직임");
+		expect(res.cardMarkdown).toContain("결정: 오디오 구성");
+	});
+
+	test("skips clarification when request specifies creative dimensions", () => {
+		const img = assessBrief({
+			kind: "image",
+			text: "16:9 가로 따뜻한 노을빛 성수동 카페 실사 사진",
+		});
+		expect(img.needsClarification).toBe(false);
+		expect(img.inferred.aspect).toBe("16:9");
+		expect(img.inferred.style).toBe("photoreal");
+		expect(img.cardMarkdown).toBe("");
+
+		const vid = assessBrief({
+			kind: "video",
+			text: "9:16 세로 쇼츠, 핸드헬드 카메라로 비 오는 서울 골목 걷기, 빗소리 환경음",
+		});
+		expect(vid.needsClarification).toBe(false);
+		expect(vid.inferred.aspect).toBe("9:16");
+		expect(vid.inferred.camera).toBe("handheld");
+		expect(vid.inferred.audio).toBe("ambient_sfx");
+	});
+
+	test("skips clarification when prompt is detailed (>= 90 chars)", () => {
+		const longText =
+			"아침 햇살이 창문으로 스며드는 우드 테이블 위에 김이 모락모락 나는 세라믹 머그컵과 펼쳐진 노트북, 크루아상이 놓여 있는 장면을 자연스럽게 구성해줘. 배경은 부드럽게 흐려지고 책장이 살짝 보이게 해줘.";
+		const res = assessBrief({ kind: "image", text: longText });
+		expect(res.needsClarification).toBe(false);
+		expect(res.cardMarkdown).toBe("");
+	});
+
+	test("respects saved FlowPrefs to suppress redundant questions", () => {
+		const prefs: FlowPrefs = {
+			defaultImageAspect: "1:1",
+			defaultStyle: "editorial",
+			defaultResolution: "2K",
+		};
+		const res = assessBrief({ kind: "image", text: "향수 병 하나 만들어줘", prefs });
+		expect(res.needsClarification).toBe(false);
+		expect(res.inferred.aspect).toBe("1:1");
+		expect(res.inferred.style).toBe("editorial");
+		expect(res.inferred.resolution).toBe("2K");
+	});
+});
+
+describe("prompt compilers", () => {
+	test("compileImagePrompt outputs structured Nano Banana 3 prompt and Korean summary", () => {
+		const aspect: AspectRatio = "3:4";
+		const style: ImageStyle = "editorial";
+		const out: CompiledPrompt = compileImagePrompt({
+			subject: "성수동 브런치 테이블 위 라떼 아트",
+			aspect,
+			style,
+			lighting: "Warm afternoon window light",
+			resolution: "2K",
+			avoid: ["logos"],
+		});
+		expect(out.aspect).toBe("3:4");
+		expect(out.resolution).toBe("2K");
+		expect(out.style).toBe("editorial");
+		expect(out.prompt).toContain("Subject: 성수동 브런치 테이블 위 라떼 아트.");
+		expect(out.prompt).toContain("3:4");
+		expect(out.prompt).toContain("Warm afternoon window light");
+		expect(out.prompt).toContain("garbled or misspelled text");
+		expect(out.prompt).toContain("logos");
+		expect(out.koSummary).toContain("3:4");
+		expect(out.koSummary).toContain("에디토리얼");
+	});
+
+	test("compileVideoPrompt builds 3-beat motion timeline, camera, and audio cues", () => {
+		const camera: CameraMove = "tracking";
+		const audio: AudioMode = "dialogue";
+		const out = compileVideoPrompt({
+			subject: "네온 비 오는 골목을 걷는 주인공",
+			aspect: "9:16",
+			camera,
+			audio,
+			durationSec: 8,
+			dialogue: "오늘 밤은 여기서 시작해요.",
+		});
+		expect(out.aspect).toBe("9:16");
+		expect(out.durationSec).toBe(8);
+		expect(out.prompt).toContain("0-3s:");
+		expect(out.prompt).toContain("3-6s:");
+		expect(out.prompt).toContain("6-8s:");
+		expect(out.prompt).toContain("tracking shot");
+		expect(out.prompt).toContain("오늘 밤은 여기서 시작해요.");
+		expect(out.koSummary).toContain("트래킹 샷");
+		expect(out.koSummary).toContain("대사");
+	});
+
+	test("compileObjectEditPrompt preserves untouched elements and encodes regions", () => {
+		const regions: FlowRegion[] = [
+			{ label: "머그컵", bbox: [320, 410, 540, 710] },
+			{ label: "받침", polygon: [[300, 700], [560, 700], [540, 760]] },
+		];
+		const edited = compileObjectEditPrompt({
+			instruction: "머그컵만 투명 유리잔으로 변경",
+			regions,
+			originalPrompt: "Subject: Cafe table with ceramic mug.",
+			preserveRest: true,
+		});
+		expect(edited.prompt).toContain("Modify ONLY the selected region(s)");
+		expect(edited.prompt).toContain("머그컵");
+		expect(edited.prompt).toContain("[320, 410, 540, 710]");
+		expect(edited.prompt).toContain("(300,700)->(560,700)->(540,760)");
+		expect(edited.prompt).toContain("Preservation Lock");
+		expect(edited.prompt).toContain("Source Context Reference");
+		expect(edited.koSummary).toContain("머그컵");
+		expect(edited.koSummary).toContain("나머지 조명·구도·배경 유지");
+	});
+
+	test("softenPromptForRetry progressively softens sensitive phrasing across attempts 1 and 2", () => {
+		const raw = "Subject: A celebrity holding a bloody sword in a brutal Nike battlefield scene.";
+		const first = softenPromptForRetry(raw, 1, "image", "safety policy violation");
+		const second = softenPromptForRetry(raw, 2, "image", "safety policy violation");
+
+		expect(first.length).toBeGreaterThan(0);
+		expect(second.length).toBeGreaterThan(0);
+		expect(first).not.toBe(raw);
+		expect(second).not.toBe(raw);
+		expect(second).not.toBe(first);
+
+		expect(first).not.toMatch(/\b(bloody|sword|brutal|celebrity|nike|battlefield)\b/i);
+		expect(first).toContain("Safe editorial and artistic visual depiction, PG-rated, fictional original characters and generic unbranded objects.");
+
+		expect(second).not.toMatch(/\b(bloody|sword|brutal|celebrity|nike|battlefield)\b/i);
+		expect(second).toContain("Calm, family-friendly");
+		expect(second).toContain("Strictly PG-rated");
+
+		const benign = "Warm sunlight on a ceramic teacup";
+		expect(softenPromptForRetry(benign, 1, "video")).not.toBe(benign);
+		expect(softenPromptForRetry(benign, 2, "video")).toContain("video depicting");
+	});
+
+	test("compileTransformPrompt compiles move_resize, move_resize + instruction, and delete prompts", () => {
+		const transform: FlowTransform = {
+			objectName: "Teapot",
+			srcBbox: [400, 400, 600, 600],
+			dstBbox: [200, 350, 450, 600],
+			scale: 1.25,
+			dx: -175,
+			dy: -25,
+		};
+		const moveOnly = compileTransformPrompt({
+			transform,
+			action: "move_resize",
+			originalPrompt: "Subject: Cozy tea table with ceramic teapot.",
+		});
+		expect(moveOnly.prompt).toContain("Teapot");
+		expect(moveOnly.prompt).toContain("[400, 400, 600, 600]");
+		expect(moveOnly.prompt).toContain("[200, 350, 450, 600]");
+		expect(moveOnly.prompt).toContain("scale 1.25x");
+		expect(moveOnly.prompt).toContain("dx=-175, dy=-25");
+		expect(moveOnly.prompt).toContain("Preservation Lock");
+		expect(moveOnly.koSummary).toBe("객체 이동·크기 조절: Teapot (배율 1.25x)");
+
+		const moveWithInstruction = compileTransformPrompt({
+			transform,
+			action: "move_resize",
+			instruction: "무광 청자 질감으로 변경",
+		});
+		expect(moveWithInstruction.prompt).toContain("Additional Change: 무광 청자 질감으로 변경.");
+		expect(moveWithInstruction.koSummary).toContain("객체 이동·크기 조절: Teapot (배율 1.25x)");
+		expect(moveWithInstruction.koSummary).toContain("무광 청자 질감으로 변경");
+
+		const delAction: FlowObjectAction = "delete";
+		const deleted = compileTransformPrompt({
+			action: delAction,
+			objectName: "Teapot",
+			transform: { objectName: "Teapot", srcBbox: [400, 400, 600, 600], dstBbox: [400, 400, 600, 600] },
+		});
+		expect(deleted.prompt).toContain("Remove ONLY the target object: Teapot");
+		expect(deleted.prompt).toContain("Background Inpainting");
+		expect(deleted.prompt).toContain("Preservation Lock");
+		expect(deleted.koSummary).toBe("객체 삭제: Teapot");
+	});
+});
+
+describe("runWithPolicyRetry", () => {
+	test("retries once with softened prompt and succeeds on attempt 2 after policy_blocked", () => {
+		const seenPrompts: string[] = [];
+		const out = runWithPolicyRetry({
+			initialPrompt: "Subject: Dramatic sword duel in neon rain.",
+			kind: "image",
+			runAttempt: (prompt, idx) => {
+				seenPrompts.push(prompt);
+				if (idx === 0) {
+					return {
+						exitCode: 4,
+						result: { ok: false, reason: "policy_blocked", message: "Violates safety policy" },
+					};
+				}
+				return {
+					exitCode: 0,
+					result: { ok: true, message: "generated" },
+				};
+			},
+		});
+
+		expect(out.result.ok).toBe(true);
+		expect(out.exitCode).toBe(0);
+		expect(out.attempts).toHaveLength(2);
+		expect(seenPrompts).toHaveLength(2);
+		expect(seenPrompts[1]).not.toBe(seenPrompts[0]);
+		expect(out.finalPrompt).toBe(seenPrompts[1]);
+	});
+
+	test("exhausts after 2 retries (3 total attempts) on persistent policy_blocked", () => {
+		const out = runWithPolicyRetry({
+			initialPrompt: "Subject: Graphic violent explosion in downtown.",
+			kind: "video",
+			runAttempt: () => ({
+				exitCode: 4,
+				result: { ok: false, reason: "policy_blocked", message: "안전 필터에 의해 차단되었습니다." },
+			}),
+		});
+
+		const attempts: PolicyRetryAttempt[] = out.attempts;
+		expect(out.result.ok).toBe(false);
+		expect(out.result.reason).toBe("policy_blocked");
+		expect(attempts).toHaveLength(3);
+		expect(new Set(attempts.map(a => a.prompt)).size).toBe(3);
+		expect(attempts.map(a => a.attempt)).toEqual([1, 2, 3]);
+	});
+
+	test("does not retry on login_required, captcha_required, or timeout", () => {
+		for (const reason of ["login_required", "captcha_required", "timeout"] as const) {
+			let calls = 0;
+			const out = runWithPolicyRetry({
+				initialPrompt: "Subject: Calm harbor sunrise.",
+				kind: "image",
+				runAttempt: () => {
+					calls++;
+					return { exitCode: reason === "timeout" ? 1 : 3, result: { ok: false, reason } };
+				},
+			});
+			expect(calls).toBe(1);
+			expect(out.attempts).toHaveLength(1);
+			expect(out.result.reason).toBe(reason);
+		}
+	});
+});
+
+describe("preferences and project/asset store", () => {
+	test("loadPrefs and savePrefs persist atomically", () => {
+		const dir = makeTempDir();
+		expect(loadPrefs(dir)).toEqual({});
+		const saved = savePrefs(dir, { defaultImageAspect: "9:16", defaultStyle: "3d", defaultResolution: "1K" });
+		expect(saved.defaultImageAspect).toBe("9:16");
+		expect(loadPrefs(dir)).toEqual(saved);
+		const merged = savePrefs(dir, { defaultAudio: "music" });
+		expect(merged).toEqual({
+			defaultImageAspect: "9:16",
+			defaultStyle: "3d",
+			defaultResolution: "1K",
+			defaultAudio: "music",
+		});
+	});
+
+	test("store auto-versions assets, preserves parent lineage, and lists projects", () => {
+		const dir = makeTempDir();
+		const kind: MediaKind = "image";
+		expect(flowRoot(dir)).toBe(join(dir, "flow"));
+		expect(projectDir(dir, "proj-1")).toBe(join(dir, "flow", "projects", "proj-1"));
+
+		const p1Path = nextAssetPath(dir, "proj-1", kind, 1);
+		expect(p1Path).toBe(join(dir, "flow", "projects", "proj-1", "v1-image.png"));
+
+		const v1: FlowAsset = recordAsset(
+			dir,
+			{ projectId: "proj-1", projectUrl: "https://flow.google.com/project/proj-1", title: "Cafe shoot" },
+			{
+				assetId: "asset-a",
+				kind: "image",
+				prompt: "prompt v1",
+				editUrl: "https://flow.google.com/project/proj-1/edit/asset-a",
+				localPath: p1Path,
+				createdAt: "2026-12-13T08:00:00.000Z",
+			},
+		);
+		expect(v1.version).toBe(1);
+
+		const p2Path = nextAssetPath(dir, "proj-1", "video", 2);
+		expect(p2Path).toBe(join(dir, "flow", "projects", "proj-1", "v2-video.mp4"));
+
+		const v2 = recordAsset(
+			dir,
+			{ projectId: "proj-1", projectUrl: "https://flow.google.com/project/proj-1" },
+			{
+				assetId: "asset-b",
+				kind: "video",
+				parentAssetId: "asset-a",
+				prompt: "animate v2",
+				editUrl: "https://flow.google.com/project/proj-1/edit/asset-b",
+				localPath: p2Path,
+				createdAt: "2026-12-13T08:05:00.000Z",
+			},
+		);
+		expect(v2.version).toBe(2);
+		expect(v2.parentAssetId).toBe("asset-a");
+
+		recordAsset(
+			dir,
+			{ projectId: "proj-2", projectUrl: "https://flow.google.com/project/proj-2", title: "Older" },
+			{
+				assetId: "asset-z",
+				kind: "image",
+				prompt: "old",
+				editUrl: "https://flow.google.com/project/proj-2/edit/asset-z",
+				localPath: nextAssetPath(dir, "proj-2", "image", 1),
+				createdAt: "2026-12-13T07:00:00.000Z",
+			},
+		);
+
+		const fetched: FlowProject | null = getProject(dir, "proj-1");
+		expect(fetched?.assets).toHaveLength(2);
+		expect(fetched?.title).toBe("Cafe shoot");
+
+		const all = listProjects(dir);
+		expect(all.map(p => p.projectId)).toEqual(["proj-1", "proj-2"]);
+	});
+
+	test("recordAsset and updateAssetObjects persist detected objects atomically", () => {
+		const dir = makeTempDir();
+		const initialObjects: FlowDetectedObject[] = [
+			{ name: "Teapot", bbox: [380, 420, 560, 680] },
+			{ name: "Window", bbox: [600, 40, 960, 520] },
+		];
+		const v1 = recordAsset(
+			dir,
+			{ projectId: "proj-obj", projectUrl: "https://flow.google.com/project/proj-obj", title: "Tea Room" },
+			{
+				assetId: "asset-1",
+				kind: "image",
+				prompt: "tea table",
+				editUrl: "https://flow.google.com/project/proj-obj/edit/asset-1",
+				localPath: nextAssetPath(dir, "proj-obj", "image", 1),
+				aspect: "16:9",
+				objects: initialObjects,
+			},
+		);
+		expect(v1.objects).toEqual(initialObjects);
+
+		const refreshedObjects: FlowDetectedObject[] = [
+			{ name: "Teapot", bbox: [220, 400, 445, 725] },
+			{ name: "Stack of books", bbox: [620, 510, 810, 740] },
+		];
+		const updated = updateAssetObjects(dir, "proj-obj", { version: 1 }, refreshedObjects);
+		expect(updated?.objects).toEqual(refreshedObjects);
+		expect(getProject(dir, "proj-obj")?.assets[0]?.objects).toEqual(refreshedObjects);
+
+		const byAsset = updateAssetObjects(dir, "proj-obj", { assetId: "asset-1" }, initialObjects);
+		expect(byAsset?.objects).toEqual(initialObjects);
+		expect(updateAssetObjects(dir, "missing-proj", { version: 1 }, initialObjects)).toBeNull();
+		expect(updateAssetObjects(dir, "proj-obj", { version: 99 }, initialObjects)).toBeNull();
+	});
+});
+
+describe("repl-scripts", () => {
+	test("computeImageRectInCanvas computes letterbox, pillarbox, square, and fallback rects", () => {
+		expect(computeImageRectInCanvas({ x: 100, y: 40, width: 931.2, height: 626 }, "16:9")).toEqual({
+			x: 100,
+			y: 91.1,
+			width: 931.2,
+			height: 523.8,
+		});
+		expect(computeImageRectInCanvas({ x: 0, y: 0, width: 931.2, height: 626 }, "9:16")).toEqual({
+			x: 289.54,
+			y: 0,
+			width: 352.13,
+			height: 626,
+		});
+		expect(computeImageRectInCanvas({ x: 10, y: 20, width: 800, height: 600 }, "1:1")).toEqual({
+			x: 110,
+			y: 20,
+			width: 600,
+			height: 600,
+		});
+		expect(computeImageRectInCanvas({ x: 10, y: 20, width: 800, height: 600 })).toEqual({
+			x: 10,
+			y: 20,
+			width: 800,
+			height: 600,
+		});
+		expect(computeImageRectInCanvas({ x: 10, y: 20, width: 800, height: 600 }, "invalid")).toEqual({
+			x: 10,
+			y: 20,
+			width: 800,
+			height: 600,
+		});
+	});
+	test("mapNormPointToBox maps and clamps normalized 0..1000 points into canvas pixels", () => {
+		const box = { x: 100, y: 50, width: 931, height: 626 };
+		expect(mapNormPointToBox([0, 0], box)).toEqual({ x: 100, y: 50 });
+		expect(mapNormPointToBox([1000, 1000], box)).toEqual({ x: 1031, y: 676 });
+		expect(mapNormPointToBox([500, 250], box)).toEqual({ x: 565.5, y: 206.5 });
+		expect(mapNormPointToBox([-40, 1500], box)).toEqual({ x: 100, y: 676 });
+	});
+
+	test("buildGenerateScript includes verified Flow selectors, auth/captcha bailout, and closeTab cleanup", () => {
+		const script = buildGenerateScript({
+			kind: "image",
+			prompt: "Warm sunlit cafe table",
+			aspect: "16:9",
+			resolution: "2K",
+			thinking: "high",
+			count: 2,
+			outputPath: "/tmp/out.png",
+		});
+		expect(script).toContain("https://flow.google.com/");
+		expect(script).toContain("새 프로젝트|New project");
+		expect(script).toContain("설정 트리거|Settings");
+		expect(script).toContain("무엇을 만들고 싶으신가요|What would you like to create");
+		expect(script).toContain("생성 시작|Generate|Create");
+		expect(script).toContain("미디어 다운로드|Download");
+		expect(script).toContain("login_required");
+		expect(script).toContain("captcha_required");
+		expect(script).toContain("detectPolicyRefusal");
+		expect(script).toContain("collectTileSignatures");
+		expect(script).toContain("policy_blocked");
+		expect(script).toContain("FLOW_RESULT_JSON:");
+		expect(script).toContain("finally");
+		expect(script).toContain("await closeTab(tab)");
+
+		const capped = buildGenerateScript({
+			kind: "video",
+			prompt: "Ocean waves",
+			aspect: "16:9",
+			count: 1,
+			outputPath: "/tmp/out.mp4",
+			timeoutMs: 240_000,
+		});
+		const cfgMatch = /const CFG = (\{[^\n]+\});/.exec(capped);
+		expect(cfgMatch).not.toBeNull();
+		const cfg = JSON.parse(cfgMatch![1]!) as { timeoutMs: number };
+		expect(cfg.timeoutMs).toBeLessThanOrEqual(105_000);
+	});
+
+	test("buildEditScript handles image canvas edit, history N-th edit detection, policy check, and timeout cap", () => {
+		const imgScript = buildEditScript({
+			editUrl: "https://flow.google.com/project/p1/edit/a1",
+			kind: "image",
+			prompt: "Change mug to glass",
+			region: { label: "mug", bbox: [300, 400, 500, 700] },
+			outputPath: "/tmp/edit.png",
+			timeoutMs: 200_000,
+		});
+		expect(imgScript).toContain("hasText: /수정|Edit/i");
+		expect(imgScript).toContain("hasNotText: /완료|Done/i");
+		expect(imgScript).toContain("fillFlowTextbox");
+		expect(imgScript).toContain("{ force: true }");
+		expect(imgScript).toContain("^선택$|^Select$");
+		expect(imgScript).toContain("어떤 내용을 변경하려 하시나요|What would you like to change");
+		expect(imgScript).toContain("detectPolicyRefusal");
+		expect(imgScript).toContain("collectTileSignatures");
+		expect(imgScript).toContain("collectHistoryCount");
+		expect(imgScript).toContain("기록");
+		expect(imgScript).toContain("History");
+		expect(imgScript).toContain("policy_blocked");
+		expect(imgScript).toContain("await closeTab(tab)");
+		const cfgMatch = /const CFG = (\{[^\n]+\});/.exec(imgScript);
+		expect(cfgMatch).not.toBeNull();
+		expect((JSON.parse(cfgMatch![1]!) as { timeoutMs: number }).timeoutMs).toBeLessThanOrEqual(105_000);
+
+		const vidScript = buildEditScript({
+			editUrl: "https://flow.google.com/project/p1/edit/v1",
+			kind: "video",
+			prompt: "Make the rain heavier",
+			outputPath: "/tmp/edit.mp4",
+		});
+		expect(vidScript).toContain("이 동영상을 어떻게 수정할지 설명하세요|Describe how to edit this video");
+		expect(vidScript).toContain("captcha_required");
+	});
+
+	test("buildAnimateScript checks tiles, policy refusal, timeout cap, and closes tab", () => {
+		const script = buildAnimateScript({
+			editUrl: "https://flow.google.com/project/p1/edit/a1",
+			prompt: "Slow zoom into coffee steam",
+			outputPath: "/tmp/anim.mp4",
+			timeoutMs: 240_000,
+		});
+		expect(script).toContain("hasText: /애니메이션|Animate/i");
+		expect(script).toContain("fillFlowTextbox");
+		expect(script).toContain("{ force: true }");
+		expect(script).toContain("미디어 다운로드|Download");
+		expect(script).toContain("detectPolicyRefusal");
+		expect(script).toContain("collectTileSignatures");
+		expect(script).toContain("policy_blocked");
+		expect(script).toContain("login_required");
+		expect(script).toContain("await closeTab(tab)");
+		const cfgMatch = /const CFG = (\{[^\n]+\});/.exec(script);
+		expect(cfgMatch).not.toBeNull();
+		expect((JSON.parse(cfgMatch![1]!) as { timeoutMs: number }).timeoutMs).toBeLessThanOrEqual(105_000);
+	});
+
+	test("buildLoginScript uses opaque secret() handles with no plaintext credentials and handles CAPTCHA/MFA safely", () => {
+		const script = buildLoginScript({
+			emailSecretName: "email",
+			passwordSecretName: "pw",
+			timeoutMs: 180_000,
+		});
+		expect(script).toContain("secret(CFG.emailSecretName)");
+		expect(script).toContain("secret(CFG.passwordSecretName)");
+		expect(script).toContain("alreadySignedIn");
+		expect(script).toContain("captcha_required");
+		expect(script).toContain("mfa_required");
+		expect(script).toContain("invalid_credentials");
+		expect(script).toContain("keepTabOpen = true");
+		expect(script).toContain("if (tab && !keepTabOpen)");
+		expect(script).not.toContain("@gmail.com");
+		expect(script).not.toMatch(/solve.*captcha|bypass.*captcha/i);
+		const cfgMatch = /const CFG = (\{[^\n]+\});/.exec(script);
+		expect(cfgMatch).not.toBeNull();
+		expect((JSON.parse(cfgMatch![1]!) as { timeoutMs: number }).timeoutMs).toBeLessThanOrEqual(105_000);
+	});
+
+	test("buildEditScript supports native move_resize transform and delete action, and buildInspectObjectsScript collects objects", () => {
+		const moveScript = buildEditScript({
+			editUrl: "https://flow.google.com/project/p1/edit/a1",
+			kind: "image",
+			prompt: "Move teapot",
+			aspect: "16:9",
+			transform: {
+				objectName: "Teapot",
+				srcBbox: [400, 400, 600, 600],
+				dstBbox: [200, 350, 450, 600],
+				scale: 1.25,
+				dx: -175,
+				dy: -25,
+			},
+			objectAction: "move_resize",
+			hasUserInstruction: false,
+			outputPath: "/tmp/moved.png",
+		});
+		expect(moveScript).toContain("replayObjectTransform");
+		expect(moveScript).toContain("collectDetectedObjects");
+		expect(moveScript).toContain("nwse-resize");
+		expect(moveScript).toContain('aria-label*="이동"');
+		expect(moveScript).toContain('button:not([aria-label="수정 완료"])');
+		expect(moveScript).toContain("transformApplied");
+
+		const delScript = buildEditScript({
+			editUrl: "https://flow.google.com/project/p1/edit/a1",
+			kind: "image",
+			prompt: "Delete teapot",
+			aspect: "16:9",
+			transform: {
+				objectName: "Teapot",
+				srcBbox: [400, 400, 600, 600],
+				dstBbox: [400, 400, 600, 600],
+			},
+			objectAction: "delete",
+			hasUserInstruction: false,
+			outputPath: "/tmp/deleted.png",
+		});
+		expect(delScript).toContain('button[aria-label="삭제"], button[aria-label="Delete" i]');
+		expect(delScript).toContain('"objectAction":"delete"');
+
+		const inspectScript = buildInspectObjectsScript({
+			editUrl: "https://flow.google.com/project/p1/edit/a1",
+			aspect: "16:9",
+			timeoutMs: 90_000,
+		});
+		expect(inspectScript).toContain("detectFlowGate");
+		expect(inspectScript).toContain("collectDetectedObjects");
+		expect(inspectScript).toContain("emitResult({ ok: true, objects, url: tab.url() })");
+		expect(inspectScript).toContain("await closeTab(tab)");
+	});
+
+	test("all generated REPL scripts parse cleanly as valid async JavaScript", () => {
+		const scripts = [
+			buildGenerateScript({
+				kind: "image",
+				prompt: "Tea table",
+				aspect: "16:9",
+				count: 1,
+				outputPath: "/tmp/g.png",
+			}),
+			buildEditScript({
+				editUrl: "https://flow.google.com/project/p1/edit/a1",
+				kind: "image",
+				prompt: "Change teapot color",
+				region: { label: "Teapot", bbox: [300, 400, 500, 600] },
+				aspect: "16:9",
+				outputPath: "/tmp/e1.png",
+			}),
+			buildEditScript({
+				editUrl: "https://flow.google.com/project/p1/edit/a1",
+				kind: "image",
+				prompt: "Move teapot",
+				aspect: "16:9",
+				transform: { objectName: "Teapot", srcBbox: [400, 400, 600, 600], dstBbox: [200, 350, 450, 600] },
+				objectAction: "move_resize",
+				hasUserInstruction: true,
+				outputPath: "/tmp/e2.png",
+			}),
+			buildEditScript({
+				editUrl: "https://flow.google.com/project/p1/edit/a1",
+				kind: "image",
+				prompt: "Delete teapot",
+				aspect: "16:9",
+				transform: { objectName: "Teapot", srcBbox: [400, 400, 600, 600], dstBbox: [400, 400, 600, 600] },
+				objectAction: "delete",
+				outputPath: "/tmp/e3.png",
+			}),
+			buildEditScript({
+				editUrl: "https://flow.google.com/project/p1/edit/v1",
+				kind: "video",
+				prompt: "Add rain",
+				outputPath: "/tmp/e4.mp4",
+			}),
+			buildAnimateScript({
+				editUrl: "https://flow.google.com/project/p1/edit/a1",
+				prompt: "Slow zoom",
+				outputPath: "/tmp/a.mp4",
+			}),
+			buildLoginScript({ emailSecretName: "email", passwordSecretName: "pw" }),
+			buildInspectObjectsScript({ editUrl: "https://flow.google.com/project/p1/edit/a1", aspect: "16:9" }),
+		];
+		for (const script of scripts) {
+			expect(() => new Function(`return (async () => {\n${script}\n});`)).not.toThrow();
+		}
+	});
+});
+
+describe("CLI smoke tests", () => {
+	const cliPath = join(import.meta.dir, "..", "bin", "flow.ts");
+
+	test("brief --kind image --json returns clarification card for vague input", () => {
+		const dir = makeTempDir();
+		const proc = Bun.spawnSync(
+			["bun", cliPath, "brief", "--kind", "image", "--text", "카페 이미지 만들어줘", "--data-dir", dir, "--json"],
+			{
+				stdout: "pipe",
+				stderr: "pipe",
+				timeout: 15_000,
+				env: { ...process.env, DOTZ_DIR: dir },
+			},
+		);
+		expect(proc.exitCode).toBe(0);
+		const parsed = JSON.parse(Buffer.from(proc.stdout).toString("utf8")) as {
+			assessment: BriefAssessment;
+			compiled: CompiledPrompt;
+		};
+		expect(parsed.assessment.needsClarification).toBe(true);
+		expect(parsed.assessment.cardMarkdown).toContain("결정:");
+		expect(parsed.compiled.prompt).toContain("카페 이미지 만들어줘");
+	});
+
+	test("projects and prefs CLI round-trip against isolated temp data dir", () => {
+		const dir = makeTempDir();
+		const setProc = Bun.spawnSync(
+			["bun", cliPath, "prefs", "set", "--aspect", "9:16", "--style", "minimal", "--data-dir", dir],
+			{
+				stdout: "pipe",
+				stderr: "pipe",
+				timeout: 15_000,
+				env: { ...process.env, DOTZ_DIR: dir },
+			},
+		);
+		expect(setProc.exitCode).toBe(0);
+		const prefsOut = JSON.parse(Buffer.from(setProc.stdout).toString("utf8")) as FlowPrefs;
+		expect(prefsOut.defaultImageAspect).toBe("9:16");
+		expect(prefsOut.defaultStyle).toBe("minimal");
+
+		const projProc = Bun.spawnSync(["bun", cliPath, "projects", "--data-dir", dir, "--json"], {
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+			env: { ...process.env, DOTZ_DIR: dir },
+		});
+		expect(projProc.exitCode).toBe(0);
+		const projOut = JSON.parse(Buffer.from(projProc.stdout).toString("utf8")) as { projects: FlowProject[] };
+		expect(projOut.projects).toEqual([]);
+	});
+
+	test("help lists login and inspect commands and login --stdin-json validates missing credentials without echoing input", () => {
+		const helpProc = Bun.spawnSync(["bun", cliPath, "--help"], {
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+		});
+		expect(helpProc.exitCode).toBe(0);
+		const helpText = Buffer.from(helpProc.stdout).toString("utf8");
+		expect(helpText).toContain("login");
+		expect(helpText).toContain("inspect");
+		expect(helpText).toContain("--move");
+		expect(helpText).toContain("--delete-object");
+		expect(helpText).toContain("plugin");
+		expect(helpText).toContain("postprocess");
+		expect(helpText.toLowerCase()).not.toContain("finalize");
+		expect(helpText.toLowerCase()).not.toContain("logo");
+
+		const sentinel = "SUPER_SECRET_PASSWORD_999";
+		const loginProc = Bun.spawnSync(["bun", cliPath, "login", "--stdin-json"], {
+			stdin: Buffer.from(JSON.stringify({ password: sentinel })),
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+		});
+		expect(loginProc.exitCode).toBe(1);
+		const combined = Buffer.from(loginProc.stdout).toString("utf8") + Buffer.from(loginProc.stderr).toString("utf8");
+		expect(combined).not.toContain(sentinel);
+	});
+});
+
+function crc32(buf: Uint8Array): number {
+	let crc = 0xffffffff;
+	for (let i = 0; i < buf.length; i++) {
+		crc ^= buf[i]!;
+		for (let j = 0; j < 8; j++) {
+			crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+		}
+	}
+	return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildStoredZip(entries: Array<{ name: string; content: string }>): Uint8Array {
+	const localParts: Buffer[] = [];
+	const centralParts: Buffer[] = [];
+	let offset = 0;
+
+	for (const entry of entries) {
+		const nameBuf = Buffer.from(entry.name, "utf8");
+		const dataBuf = Buffer.from(entry.content, "utf8");
+		const sum = crc32(dataBuf);
+
+		const localHeader = Buffer.alloc(30);
+		localHeader.writeUInt32LE(0x04034b50, 0);
+		localHeader.writeUInt16LE(20, 4);
+		localHeader.writeUInt16LE(0, 6);
+		localHeader.writeUInt16LE(0, 8);
+		localHeader.writeUInt16LE(0, 10);
+		localHeader.writeUInt16LE(0, 12);
+		localHeader.writeUInt32LE(sum, 14);
+		localHeader.writeUInt32LE(dataBuf.length, 18);
+		localHeader.writeUInt32LE(dataBuf.length, 22);
+		localHeader.writeUInt16LE(nameBuf.length, 26);
+		localHeader.writeUInt16LE(0, 28);
+		localParts.push(localHeader, nameBuf, dataBuf);
+
+		const centralHeader = Buffer.alloc(46);
+		centralHeader.writeUInt32LE(0x02014b50, 0);
+		centralHeader.writeUInt16LE(20, 4);
+		centralHeader.writeUInt16LE(20, 6);
+		centralHeader.writeUInt16LE(0, 8);
+		centralHeader.writeUInt16LE(0, 10);
+		centralHeader.writeUInt16LE(0, 12);
+		centralHeader.writeUInt16LE(0, 14);
+		centralHeader.writeUInt32LE(sum, 16);
+		centralHeader.writeUInt32LE(dataBuf.length, 20);
+		centralHeader.writeUInt32LE(dataBuf.length, 24);
+		centralHeader.writeUInt16LE(nameBuf.length, 28);
+		centralHeader.writeUInt16LE(0, 30);
+		centralHeader.writeUInt16LE(0, 32);
+		centralHeader.writeUInt16LE(0, 34);
+		centralHeader.writeUInt16LE(0, 36);
+		centralHeader.writeUInt32LE(0, 38);
+		centralHeader.writeUInt32LE(offset, 42);
+		centralParts.push(centralHeader, nameBuf);
+
+		offset += localHeader.length + nameBuf.length + dataBuf.length;
+	}
+
+	const centralBuf = Buffer.concat(centralParts);
+	const eocd = Buffer.alloc(22);
+	eocd.writeUInt32LE(0x06054b50, 0);
+	eocd.writeUInt16LE(0, 4);
+	eocd.writeUInt16LE(0, 6);
+	eocd.writeUInt16LE(entries.length, 8);
+	eocd.writeUInt16LE(entries.length, 10);
+	eocd.writeUInt32LE(centralBuf.length, 12);
+	eocd.writeUInt32LE(offset, 16);
+	eocd.writeUInt16LE(0, 20);
+
+	return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+function createZipPluginArchive(
+	workDir: string,
+	archiveName: string,
+	manifest: FlowPluginManifest,
+	entrySource: string,
+	wrapperDir?: string,
+): string {
+	const srcRoot = join(workDir, "src");
+	const pluginDir = wrapperDir ? join(srcRoot, wrapperDir) : srcRoot;
+	mkdirSync(pluginDir, { recursive: true });
+	writeFileSync(join(pluginDir, "plugin.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+	writeFileSync(join(pluginDir, manifest.entry), entrySource, "utf8");
+	const zipPath = join(workDir, archiveName);
+	const proc = Bun.spawnSync(["zip", "-q", "-r", zipPath, "."], {
+		cwd: srcRoot,
+		stdout: "pipe",
+		stderr: "pipe",
+		timeout: 15_000,
+	});
+	expect(proc.exitCode).toBe(0);
+	return zipPath;
+}
+
+describe("postprocess plugins", () => {
+	const cliPath = join(import.meta.dir, "..", "bin", "flow.ts");
+
+	test("deliveredAssetPath prefixes pluginId inside projectDir and recordDeliveredVariant updates per plugin", () => {
+		const dir = makeTempDir();
+		const src = join(dir, "flow", "projects", "p1", "v3-image.jpg");
+		expect(deliveredAssetPath(dir, "p1", "color-grade", src)).toBe(
+			join(dir, "flow", "projects", "p1", "color-grade-v3-image.jpg"),
+		);
+
+		const project = { projectId: "p1", projectUrl: "u", title: "t" };
+		recordAsset(dir, project, {
+			assetId: "a1",
+			kind: "image",
+			version: 1,
+			prompt: "p",
+			editUrl: "e",
+			localPath: "/x/v1-image.jpg",
+		});
+		recordAsset(dir, project, {
+			assetId: "a1",
+			kind: "video",
+			version: 2,
+			prompt: "p",
+			editUrl: "e",
+			localPath: "/x/v2-video.mp4",
+		});
+
+		const v1: FlowDeliveredVariant = {
+			pluginId: "color-grade",
+			localPath: "/x/color-grade-v2-video.mp4",
+			meta: { lut: "warm" },
+			createdAt: "2026-12-13T00:00:00.000Z",
+		};
+		const updated = recordDeliveredVariant(dir, "p1", { version: 2 }, v1);
+		expect(updated?.version).toBe(2);
+		expect(updated?.delivered).toHaveLength(1);
+		expect(updated?.delivered?.[0]?.localPath).toBe("/x/color-grade-v2-video.mp4");
+
+		const v1Replaced: FlowDeliveredVariant = {
+			pluginId: "color-grade",
+			localPath: "/x/color-grade-v2-video-new.mp4",
+			meta: { lut: "cool" },
+			createdAt: "2026-12-13T01:00:00.000Z",
+		};
+		recordDeliveredVariant(dir, "p1", { version: 2 }, v1Replaced);
+
+		const stored = getProject(dir, "p1");
+		expect(stored?.assets[0]?.delivered).toBeUndefined();
+		expect(stored?.assets[1]?.delivered).toHaveLength(1);
+		expect(stored?.assets[1]?.delivered?.[0]?.meta).toEqual({ lut: "cool" });
+	});
+
+	test("installs valid .zip plugin archive and supports lifecycle operations", () => {
+		const dataDir = makeTempDir();
+		const workDir = makeTempDir();
+		const manifest: FlowPluginManifest = {
+			id: "warm-lut",
+			name: "Warm Film LUT",
+			version: "1.0.0",
+			description: "Adds warm color metadata",
+			kinds: ["image", "video"],
+			entry: "run.ts",
+			runtime: "bun",
+			config: { strength: 0.7 },
+		};
+		const zipPath = createZipPluginArchive(
+			workDir,
+			"warm-lut.zip",
+			manifest,
+			"console.log(JSON.stringify({ ok: true }));\n",
+			"warm-lut-pkg",
+		);
+
+		const installed: InstalledFlowPlugin = installPluginArchive(dataDir, zipPath);
+		expect(installed.id).toBe("warm-lut");
+		expect(installed.enabled).toBe(true);
+		expect(installed.installDir).toBe(join(pluginsRoot(dataDir), "warm-lut"));
+		expect(existsSync(pluginsRegistryPath(dataDir))).toBe(true);
+		expect(listPlugins(dataDir)).toHaveLength(1);
+		expect(getPlugin(dataDir, "warm-lut")?.version).toBe("1.0.0");
+
+		const configured = configurePlugin(dataDir, "warm-lut", { strength: 0.9, preset: "sunset" });
+		expect(configured.config).toEqual({ strength: 0.9, preset: "sunset" });
+
+		const disabled = setPluginEnabled(dataDir, "warm-lut", false);
+		expect(disabled.enabled).toBe(false);
+
+		const upgradedZip = createZipPluginArchive(
+			makeTempDir(),
+			"warm-lut-v2.zip",
+			{ ...manifest, version: "1.1.0", config: { strength: 0.5, extra: true } },
+			"console.log(JSON.stringify({ ok: true }));\n",
+		);
+		const reinstalled = installPluginArchive(dataDir, upgradedZip);
+		expect(reinstalled.version).toBe("1.1.0");
+		expect(reinstalled.enabled).toBe(false);
+		expect(reinstalled.config).toEqual({ strength: 0.9, preset: "sunset", extra: true });
+
+		expect(removePlugin(dataDir, "warm-lut")).toBe(true);
+		expect(removePlugin(dataDir, "warm-lut")).toBe(false);
+		expect(listPlugins(dataDir)).toEqual([]);
+		expect(existsSync(join(pluginsRoot(dataDir), "warm-lut"))).toBe(false);
+	});
+
+	test("rejects zip-slip traversal archive cleanly without writing outside plugins directory", () => {
+		const dataDir = makeTempDir();
+		const workDir = makeTempDir();
+		const maliciousZip = join(workDir, "evil.zip");
+		const zipBytes = buildStoredZip([
+			{ name: "../evil.txt", content: "pwned" },
+			{
+				name: "plugin.json",
+				content: JSON.stringify({
+					id: "evil",
+					name: "Evil",
+					version: "1.0.0",
+					kinds: ["image"],
+					entry: "run.ts",
+				}),
+			},
+			{ name: "run.ts", content: "console.log('{}');" },
+		]);
+		writeFileSync(maliciousZip, zipBytes);
+
+		expect(() => installPluginArchive(dataDir, maliciousZip)).toThrow(/Unsafe archive entry/i);
+		expect(existsSync(join(flowRoot(dataDir), "evil.txt"))).toBe(false);
+		expect(existsSync(join(dataDir, "evil.txt"))).toBe(false);
+		expect(listPlugins(dataDir)).toEqual([]);
+		if (existsSync(pluginsRoot(dataDir))) {
+			expect(readdirSync(pluginsRoot(dataDir))).toEqual([]);
+		}
+	});
+
+	test("runs postprocess plugin via API and CLI end-to-end and records delivered variant", () => {
+		const dataDir = makeTempDir();
+		const workDir = makeTempDir();
+		const script = [
+			'import { readFileSync, writeFileSync } from "node:fs";',
+			'const req = JSON.parse(readFileSync(0, "utf8"));',
+			'const src = readFileSync(req.sourcePath, "utf8");',
+			'const tag = String(req.config?.tag ?? "graded");',
+			'writeFileSync(req.outputPath, `${src}:${tag}`, "utf8");',
+			'console.log(JSON.stringify({ ok: true, outputPath: req.outputPath, meta: { tag, kind: req.kind } }));',
+			"",
+		].join("\n");
+		const zipPath = createZipPluginArchive(
+			workDir,
+			"tagger.zip",
+			{
+				id: "tagger",
+				name: "Asset Tagger",
+				version: "1.0.0",
+				kinds: ["image"],
+				entry: "run.ts",
+				runtime: "bun",
+				config: { tag: "v1" },
+			},
+			script,
+		);
+
+		const projId = "proj-pp";
+		const srcPath = nextAssetPath(dataDir, projId, "image", 1, "png");
+		mkdirSync(projectDir(dataDir, projId), { recursive: true });
+		writeFileSync(srcPath, "IMG_DATA", "utf8");
+		recordAsset(
+			dataDir,
+			{ projectId: projId, projectUrl: "https://flow.google.com/project/proj-pp", title: "Postprocess Test" },
+			{
+				assetId: "asset-pp-1",
+				kind: "image",
+				version: 1,
+				prompt: "test prompt",
+				editUrl: "https://flow.google.com/project/proj-pp/edit/asset-pp-1",
+				localPath: srcPath,
+				aspect: "16:9",
+				resolution: "2K",
+			},
+		);
+
+		const emptyProc = Bun.spawnSync(["bun", cliPath, "postprocess", "--data-dir", dataDir, "--project", projId], {
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+		});
+		expect(emptyProc.exitCode).toBe(0);
+		expect(Buffer.from(emptyProc.stdout).toString("utf8")).toContain("활성 후처리 플러그인이 없습니다");
+
+		const installProc = Bun.spawnSync(["bun", cliPath, "plugin", "install", zipPath, "--data-dir", dataDir, "--json"], {
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+		});
+		expect(installProc.exitCode).toBe(0);
+		const installOut = JSON.parse(Buffer.from(installProc.stdout).toString("utf8")) as {
+			ok: boolean;
+			plugin: InstalledFlowPlugin;
+		};
+		expect(installOut.ok).toBe(true);
+		expect(installOut.plugin.id).toBe("tagger");
+
+		const cfgProc = Bun.spawnSync(
+			["bun", cliPath, "plugin", "config", "tagger", "--set", '{"tag":"cinema"}', "--data-dir", dataDir, "--json"],
+			{ stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+		);
+		expect(cfgProc.exitCode).toBe(0);
+
+		const ppProc = Bun.spawnSync(
+			["bun", cliPath, "postprocess", "--data-dir", dataDir, "--project", projId, "--json"],
+			{ stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+		);
+		expect(ppProc.exitCode).toBe(0);
+		const ppStdout = Buffer.from(ppProc.stdout).toString("utf8");
+		const expectedOut = deliveredAssetPath(dataDir, projId, "tagger", srcPath);
+		expect(ppStdout).toContain(`[file] ${expectedOut}`);
+		expect(existsSync(expectedOut)).toBe(true);
+		expect(readFileSync(expectedOut, "utf8")).toBe("IMG_DATA:cinema");
+
+		const stored = getProject(dataDir, projId);
+		expect(stored?.assets[0]?.delivered).toHaveLength(1);
+		expect(stored?.assets[0]?.delivered?.[0]?.pluginId).toBe("tagger");
+		expect(stored?.assets[0]?.delivered?.[0]?.localPath).toBe(expectedOut);
+		expect(stored?.assets[0]?.delivered?.[0]?.meta).toEqual({ tag: "cinema", kind: "image" });
+
+		const directInput: PostprocessPluginInput = {
+			dataDir,
+			pluginId: "tagger",
+			sourcePath: srcPath,
+			outputPath: expectedOut,
+			kind: "image",
+			projectId: projId,
+			assetId: "asset-pp-1",
+			version: 1,
+			configOverride: { tag: "direct" },
+		};
+		const directRes: PostprocessPluginResult = runPostprocessPlugin(directInput);
+		expect(directRes.ok).toBe(true);
+		if (directRes.ok) {
+			expect(readFileSync(directRes.localPath, "utf8")).toBe("IMG_DATA:direct");
+		}
+	});
+
+	test("rejects plugin outputPath escaping expected project directory", () => {
+		const dataDir = makeTempDir();
+		const workDir = makeTempDir();
+		const outsideFile = join(workDir, "escaped.png");
+		writeFileSync(outsideFile, "OUTSIDE", "utf8");
+		const escapeScript = [
+			'import { readFileSync } from "node:fs";',
+			'const req = JSON.parse(readFileSync(0, "utf8"));',
+			`console.log(JSON.stringify({ ok: true, outputPath: ${JSON.stringify(outsideFile)} }));`,
+			"",
+		].join("\n");
+		const zipPath = createZipPluginArchive(
+			workDir,
+			"escaper.zip",
+			{
+				id: "escaper",
+				name: "Escaper",
+				version: "1.0.0",
+				kinds: ["image"],
+				entry: "run.ts",
+			},
+			escapeScript,
+		);
+		installPluginArchive(dataDir, zipPath);
+
+		const projId = "proj-esc";
+		const srcPath = nextAssetPath(dataDir, projId, "image", 1, "png");
+		mkdirSync(projectDir(dataDir, projId), { recursive: true });
+		writeFileSync(srcPath, "IMG", "utf8");
+
+		const res = runPostprocessPlugin({
+			dataDir,
+			pluginId: "escaper",
+			sourcePath: srcPath,
+			outputPath: deliveredAssetPath(dataDir, projId, "escaper", srcPath),
+			kind: "image",
+			projectId: projId,
+			assetId: "a1",
+			version: 1,
+		});
+		expect(res.ok).toBe(false);
+		if (!res.ok) {
+			expect(res.error).toContain("escapes target directory");
+		}
+	});
+});

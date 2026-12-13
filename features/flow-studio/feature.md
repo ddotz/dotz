@@ -1,0 +1,17 @@
+---
+name: Flow 스튜디오
+what: Google Flow(Nano Banana 3 · Omni/Veo)로 이미지·영상을 생성하고 객체 단위로 수정·디렉팅해요
+trigger: 항상(프롬프트)
+stage: orchestrator
+enabled: true
+applies_to: all
+---
+오너가 이미지 생성·객체 단위 수정·영상 생성·영상 편집·이미지 애니메이션을 요청하면 `{repo}/features/flow-studio/SKILL.md`를 읽고 `bun {repo}/features/flow-studio/bin/flow.ts`를 사용해 디렉팅해요.
+
+- **메타 프롬프팅 필수**: 바로 생성하지 말고 먼저 `brief`로 요청의 명확도를 점검해요. 핵심 축(비율·스타일·카메라·오디오)이 비어 있을 때만 최대 1~3개 `결정:` 카드로 한 번만 묻고, 이미 충분히 구체적이거나 선호 설정이 있으면 묻지 않고 바로 실행해요.
+- **정책 차단 자동 완화 재시도**: Google Flow 안전·정책 필터가 생성을 차단(`policy_blocked`)하면 CLI가 표현을 완화해 자동으로 최대 2회 재시도(총 3회 시도)해요. 3회 모두 차단되어 종료 코드 `4`가 나오면 더 우회하지 말고 오너에게 정책상 생성할 수 없다고 명확히 안내해요.
+- **비로그인 시 `dotz_auth` 로그인 절차**: `login_required`(종료 코드 `3`)가 나오면 `dotz_auth`(`kind: "secret"`, `site: "google-flow"`, `fields: ["username", "password"]`)로 계정 정보를 요청한 뒤 `bun hub/secrets-cli.ts get <secret-file> | bun {repo}/features/flow-studio/bin/flow.ts login --stdin-json --json`으로 자격 증명을 출력·로그 없이 주입해요. `mfa_required`나 `captcha_required`가 나오면 Aside에 열어 둔 탭에서 오너가 직접 인증을 마치도록 안내한 뒤 원래 명령을 재시도해요.
+- **네이티브 객체 감지·이동·크기 조절·삭제**: 이미지 생성·편집 시 Flow가 자동 감지한 객체(`objects`)의 정규화 좌표(`0..1000`)를 저장하고, 기존 에셋은 `inspect`로 수집해요. `edit --object <이름> --move <x1,y1,x2,y2>`(또는 `--delete-object`)로 Flow 네이티브 핸들을 직접 재생해 이동·크기 조절·삭제를 실행해요.
+- **결과 보고 형식**: 생성·수정·애니메이션이 끝나면 2~3줄 한국어 디렉팅 요약과 함께 `[file] /abs/path`, Flow `projectId` / `assetId` / 버전(이미지인 경우 감지된 `objects` 목록 포함)을 함께 알려줘서 후속 객체 수정이 바로 이어지게 해요.
+- **로컬 후처리 플러그인 (`plugin`, `postprocess`)**: 오너가 로컬 `.zip` 또는 `.tar.gz` 후처리 플러그인(예: LUT 색보정, 소셜 비율 크롭, 포맷 변환, 커스텀 후처리)을 전달하면 `plugin install <archive>`로 `~/.dotz/flow/plugins/`에 안전하게 설치하고 `plugin list | enable | disable | config | remove`로 관리해요. 생성·수정된 에셋에 `postprocess`를 실행하면 플러그인 결과물을 프로젝트 폴더에 `<pluginId>-<원본이름>`으로 저장하고 `meta.json`의 `delivered` 목록에 기록해요.
+- **안전 경계**: CAPTCHA 우회, 계정 비밀번호 출력·기록은 절대 시도하지 않아요.

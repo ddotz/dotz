@@ -3,7 +3,7 @@
 export type Picked = { n: number; tag: string; sel: string; text: string; html: string; view: string; title: string };
 
 const MAX_ITEMS = 20;
-const LIMITS = { tag: 40, sel: 300, text: 200, html: 600, view: 200, title: 120 } as const;
+const LIMITS = { tag: 40, sel: 600, text: 200, html: 600, view: 200, title: 120 } as const;
 
 const flat = (v: unknown, max: number): string =>
 	(typeof v === "string" || typeof v === "number" ? String(v) : "").replace(/\s+/g, " ").trim().slice(0, max);

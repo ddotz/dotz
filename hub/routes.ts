@@ -97,6 +97,8 @@ import { defaultOnboardDeps, onboardingService, setOnboardDeps } from "./onboard
 import { saveWebAccessInput } from "./web-access-input.ts";
 import { createSetupGate } from "../firstrun/setup-gate.ts";
 import { chartRoute } from "./chart.ts";
+import { flowAssetRoute } from "./flow-asset.ts";
+import { flowPluginsRoute } from "./flow-plugins.ts";
 
 const BOOT_ID = Date.now().toString(36);
 setAppName(NAME); setAppLang(lang());
@@ -660,6 +662,8 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/api/canvas") {
 			return canvasRoute(req, url, fileRoots(), sentFiles());
 		}
+		if (req.method === "GET" && url.pathname === "/api/flow/asset") return flowAssetRoute(url);
+		if (url.pathname.startsWith("/api/flow/plugins")) { const r = await flowPluginsRoute(req, url); if (r) return r; }
 		// A file of a conversation of this computer, opened from the other one: an upload the owner attached (the chip in the sent bubble),
 		// or a result file the bot posted or wrote ([file] lines, paths), under the same rules as this computer's own /api/file.
 		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/api/peer/file") {
