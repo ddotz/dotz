@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "d4c324e994b8";
+const WEB_BUILD = "836d35611648";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -13876,13 +13876,13 @@ function pmStructOpen() {
 
 /* ---------- models ---------- */
 const pending = {};
-let providerFilter = "";
+let providerFilter = "", bindingProviderFilter = "";
 const applyKo = { live: TX("settings.apply.done"), restarted: TX("settings.apply.restarted"), "next-start": TX("settings.apply.next_start"), "next-turn": TX("settings.apply.next_turn") };
 // A load that failed stays said until one succeeds: a later redraw (the providers arriving) must not turn it back into 불러오는 중.
 let modelsFail = false;
 const modelsFailNode = () => emptyNode(TX("settings.models.load_failed"), () => loadModels());
-async function loadModels(quiet) {
-  try { M = await api("/api/models"); modelsFail = false; }
+async function loadModels(quiet, refresh) {
+  try { M = await api(`/api/models${refresh ? "?refresh=1" : ""}`); modelsFail = false; }
   catch (e) { modelsFail = true; if (!quiet && current === "models") clear($("#models")).append(modelsFailNode()); return; }
   if (typeof SQ !== "undefined" && SQ) paintStrip();
   if (current === "models") renderModels();
@@ -13922,13 +13922,45 @@ function modelItems(key, curModel, filter = providerFilter) {
   // Pickers list M.pickable (every connected model, one per version); a target on a model outside it still shows it under "현재".
   const avail = M.pickable || M.available || [];
   const fbKey = key.startsWith("lane:") ? "lanes" : key.replace(/^fbe?:/, "");
-  const allowed = !filter && M.fallbacks && M.fallbacks[fbKey] && M.fallbacks[fbKey].providers;
+  const isFb = key.startsWith("fb:") || key.startsWith("fbe:");
+  const allowed = (!hasMultiRuntime() || isFb) && !filter && M.fallbacks && M.fallbacks[fbKey] && M.fallbacks[fbKey].providers;
   const scoped = allowed && avail.some(a => allowed.includes(a.provider)) ? avail.filter(a => allowed.includes(a.provider)) : avail;
   const shown = scoped.filter(a => !filter || a.provider === filter);
   const items = [];
   if (val && !shown.some(a => a.selector === val)) items.push({ header: TX("settings.model.current") }, { value: val, label: modelName(val) });
   items.push(...modelPickItems(shown, val));
   return items;
+}
+// Multi-runtime helpers (gated on M.runtimes so legacy stubs/tests render identically).
+const hasMultiRuntime = () => Boolean(M && Array.isArray(M.runtimes) && M.runtimes.length > 0);
+const mrRuntimeById = id => ((M && M.runtimes) || []).find(r => r.id === id) || null;
+const mrRuntimeLabel = id => { const r = mrRuntimeById(id); return r ? r.label : (id || ""); };
+function mrOpenFlow(rtId) {
+  const r = mrRuntimeById(rtId) || (typeof RT !== "undefined" && RT && (RT.runtimes || []).find(x => x.id === rtId));
+  if (r && typeof rtFlow === "function") rtFlow({ ...r, login: r.login ? { ...r.login } : r.login });
+}
+function mrRtStatus(r) {
+  if (!r || !r.installed) return { label: TX("settings.mr.rt_not_installed"), tone: "muted", cta: "" };
+  if (r.state && r.state.running) return { label: TX("settings.mr.rt_checking"), tone: "pri", cta: TX("settings.mr.rt_manage_cta") };
+  if (r.login && r.login.broken) return { label: TX("settings.mr.rt_broken"), tone: "err", cta: TX("settings.mr.rt_setup_cta") };
+  if (r.login && r.login.checked && !r.login.ready) return { label: TX("settings.mr.rt_login_needed"), tone: "warn", cta: TX("settings.mr.rt_login_cta") };
+  if (r.usable) return { label: TX("settings.mr.rt_ready"), tone: "ok", cta: TX("settings.mr.rt_manage_cta") };
+  return { label: TX("settings.mr.rt_verify_needed"), tone: "warn", cta: TX("settings.mr.rt_verify_cta") };
+}
+function mrCompatibleRuntimes(modelSel) {
+  if (!hasMultiRuntime()) return [];
+  const avail = [...(M.pickable || []), ...(M.available || [])];
+  const hit = avail.find(a => a.selector === modelSel);
+  const ids = hit && Array.isArray(hit.runtimes) && hit.runtimes.length ? hit.runtimes : M.runtimes.filter(r => r.installed && r.hasAdapter).map(r => r.id);
+  return ids.map(id => mrRuntimeById(id)).filter(Boolean);
+}
+function mrResolveRuntime(modelSel, fallbackRt) {
+  const bound = M && M.model_runtimes && M.model_runtimes[modelSel];
+  if (bound) return bound;
+  const compat = mrCompatibleRuntimes(modelSel);
+  if (fallbackRt && compat.some(r => r.id === fallbackRt)) return fallbackRt;
+  const ready = compat.find(r => r.usable);
+  return (ready && ready.id) || (compat[0] && compat[0].id) || fallbackRt || "";
 }
 // PUT /api/models for one target (the 모델 view and the 홈 card menus share it); confirms first when `confirmText` is set and again when the cache would be rewritten.
 async function putModel(key, change, confirmText, label) {
@@ -13938,6 +13970,11 @@ async function putModel(key, change, confirmText, label) {
   try {
     try { r = await api("/api/models", "PUT", body); }
     catch (e) {
+      if (e.data && e.data.verify_required && e.data.runtime) {
+        toast(e.message || TX("settings.mr.rt_warn_verify", { rt: mrRuntimeLabel(e.data.runtime) }), true);
+        mrOpenFlow(e.data.runtime);
+        return false;
+      }
       if (!(e.data && e.data.requires_force)) throw e;
       if (!await ask(TX("settings.model.apply_ask"), TX("settings.model.cache_rewrite", { n: e.data.context_tokens, tokens: num(e.data.context_tokens), label }), TX("settings.apply"))) return false;
       r = await api("/api/models", "PUT", { ...body, force: true });
@@ -13979,18 +14016,215 @@ function usDirty(d, inputs, also = () => false) {
 // (orchestrator, lane default, workers). The composer chips, the home card menu, 구성 and 설정 all open this screen on a row.
 let modelsFocus = "", modelsOpen = "", modelsRefocus = "";
 const openModels = key => { modelsFocus = key || ""; if (key) modelsOpen = key; if (current === "models") renderModels(); else go("models"); };
+let mrBindOpen = false, mrOtherOpen = false, mrOtherQuery = "";
+function mrUsageChips(rtId) {
+  const chips = [];
+  if (M.orchestrator && M.orchestrator.runtime === rtId) chips.push(TX("settings.mr.rt_use_main"));
+  if (M.lanes_default && M.lanes_default.runtime === rtId) chips.push(TX("settings.mr.rt_use_lanes"));
+  if (M.workers && M.workers.runtime === rtId) chips.push(TX("settings.mr.rt_use_workers"));
+  const laneCount = (M.lanes || []).filter(l => laneAlive(l) && l.runtime === rtId).length;
+  if (laneCount > 0) chips.push(TX("settings.mr.rt_use_lane_n", { n: laneCount }));
+  return chips;
+}
+const mrTagTone = tone => tone === "muted" ? "off" : (tone || "");
+const mrKeepSearchOnMouseDown = ev => { if (document.activeElement && document.activeElement.classList.contains("mr-search")) ev.preventDefault(); };
+function rtStatusStrip() {
+  if (!hasMultiRuntime()) return null;
+  const avail = M.available || [];
+  const order = r => r.usable ? 0 : r.installed ? 1 : 2;
+  const rts = [...M.runtimes].filter(r => r.hasAdapter || r.installed).sort((a, b) => order(a) - order(b));
+  const cards = rts.map(r => {
+    const st = mrRtStatus(r);
+    const compatCount = new Set(avail.filter(a => Array.isArray(a.runtimes) && a.runtimes.includes(r.id)).map(a => a.selector)).size;
+    const accs = (r.login && Array.isArray(r.login.accounts) ? r.login.accounts : []).filter(Boolean);
+    const accText = accs.length > 1 ? `${accs[0]} +${accs.length - 1}` : (accs[0] || "");
+    const chips = mrUsageChips(r.id);
+    const iconName = (typeof RT_ICON !== "undefined" && RT_ICON[r.id]) || "harness";
+    return el("div", { class: `mr-rt-card${r.installed ? "" : " is-muted"}`, "data-mr-rt": r.id },
+      el("div", { class: "mr-rt-top" },
+        el("div", { class: "mr-rt-id" },
+          el("span", { class: "mr-rt-ico" }, icon(iconName)),
+          el("div", { class: "mr-rt-name-wrap" },
+            el("span", { class: "mr-rt-name", text: r.label }),
+            r.version ? el("span", { class: "mr-rt-ver", title: `v${r.version}`, text: `v${r.version}` }) : null)),
+        el("span", { class: `tag ${mrTagTone(st.tone)}`, text: st.label })),
+      el("div", { class: "mr-rt-meta" },
+        accText ? el("span", { class: "mr-rt-acc", title: accs.join(", "), text: accText }) : null,
+        compatCount > 0 ? el("span", { text: TX("settings.mr.rt_models_n", { n: compatCount }) }) : null),
+      el("div", { class: "mr-rt-foot" },
+        el("div", { class: "mr-chips" }, ...chips.map(c => el("span", { class: "mr-chip", text: c }))),
+        st.cta ? el("button", { class: `btn inrow mr-rt-act${st.tone === "warn" || st.tone === "err" ? " tonal" : " text"}`, type: "button", onclick: () => mrOpenFlow(r.id), text: st.cta }) : null));
+  });
+  const refreshBtn = el("button", { class: "ib", type: "button", title: TX("settings.mr.rt_refresh"), "aria-label": TX("settings.mr.rt_refresh"), onclick: ev => busy(ev.currentTarget, async () => { await loadModels(true, true); if (typeof loadRuntimes === "function") await loadRuntimes(true); renderModels(); }) }, icon("refresh"));
+  return el("section", { class: "mr-sec", "data-mr-tier": "runtimes", "aria-label": TX("settings.mr.rt_title") },
+    el("div", { class: "mr-sec-head" }, el("span", { class: "t", text: TX("settings.mr.rt_title") }), refreshBtn),
+    el("div", { class: "mr-rt-grid" }, ...cards));
+}
+async function saveModelBinding(modelSel, body, label, rowEl) {
+  const box = $("#models");
+  const scroller = box ? box.closest(".views") : null;
+  const prevScroll = scroller ? scroller.scrollTop : 0;
+  const activeEl = document.activeElement;
+  const keepSearch = activeEl && box && box.contains(activeEl) && activeEl.classList.contains("mr-search")
+    ? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
+    : null;
+  try {
+    const res = await api("/api/models/binding", "PUT", { model: modelSel, ...body });
+    if (res.model_runtimes) M.model_runtimes = res.model_runtimes;
+    if (res.pinned_models) M.pinned_models = res.pinned_models;
+    if (body.runtime !== undefined) toast(TX("settings.mr.bind_saved", { model: label || modelName(modelSel), rt: mrRuntimeLabel(body.runtime) }));
+    else if (body.pinned !== undefined) toast(TX(body.pinned ? "settings.mr.bind_pinned_toast" : "settings.mr.bind_unpinned_toast", { model: label || modelName(modelSel) }));
+    if (body.runtime !== undefined && body.pinned === undefined && rowEl && rowEl.isConnected && !modelsOpen) {
+      const hit = [...(M.pickable || []), ...(M.available || [])].find(x => x.selector === modelSel);
+      if (hit) {
+        rowEl.replaceWith(mrBindRow(hit, Boolean(rowEl.closest(".mr-other-list"))));
+        return;
+      }
+    }
+    await loadModels(true);
+    if (keepSearch && current === "models") {
+      const s = box && box.querySelector(".mr-search");
+      if (s) {
+        s.focus({ preventScroll: true });
+        if (typeof keepSearch.start === "number" && typeof keepSearch.end === "number") s.setSelectionRange(keepSearch.start, keepSearch.end);
+      }
+    }
+    if (scroller && current === "models") scroller.scrollTop = prevScroll;
+  } catch (e) {
+    toast(e.message || TX("settings.save_failed"), true);
+  }
+}
+function mrBindRow(a, showPin) {
+  const inUseSet = new Set(M.in_use_models || []);
+  const pinnedSet = new Set(M.pinned_models || []);
+  const isInUse = inUseSet.has(a.selector);
+  const isPinned = pinnedSet.has(a.selector);
+  const compat = mrCompatibleRuntimes(a.selector);
+  const boundRt = (M.model_runtimes && M.model_runtimes[a.selector]) || (compat.find(r => r.usable) || compat[0] || {}).id || "";
+  const boundObj = boundRt ? mrRuntimeById(boundRt) : null;
+  const boundSt = boundObj ? mrRtStatus(boundObj) : null;
+  const label = a.name || modelName(a.selector);
+  const sub = [modelSource(a.provider) || providerName(a.provider), a.family && a.family !== providerName(a.provider) ? a.family : ""].filter(Boolean).join(" · ");
+  let rtCtrl = null;
+  if (compat.length === 1) {
+    const r = compat[0], st = mrRtStatus(r);
+    rtCtrl = el("span", { class: `tag mr-rt-static ${mrTagTone(st.tone)}`, title: `${r.label} · ${st.label}`, text: r.label });
+  } else if (compat.length > 1) {
+    rtCtrl = el("div", { class: "mr-seg", role: "group", "aria-label": TX("settings.mr.runtime_label") },
+      ...compat.map(r => {
+        const st = mrRtStatus(r), active = r.id === boundRt;
+        const dotTone = st.tone === "ok" ? "ok" : st.tone === "err" ? "err" : "warn";
+        return el("button", {
+          class: `mr-seg-btn${active ? " active" : ""}`, type: "button", "aria-pressed": String(active),
+          title: `${r.label} · ${st.label}`,
+          onmousedown: mrKeepSearchOnMouseDown,
+          onclick: ev => { if (active) return; const rowEl = ev.currentTarget.closest(".mr-m-row"); busy(ev.currentTarget, () => saveModelBinding(a.selector, { runtime: r.id }, label, rowEl)); }
+        }, el("span", { class: `mr-seg-dot ${dotTone}` }), r.label);
+      }));
+  }
+  const setupBtn = boundObj && !boundObj.usable && boundSt && boundSt.cta ? el("button", {
+    class: "tag warn mr-m-warn", type: "button",
+    title: `${boundObj.label} · ${boundSt.label}`,
+    onclick: () => mrOpenFlow(boundObj.id),
+    text: `${boundSt.label} · ${TX("settings.mr.rt_setup_now")}`
+  }) : null;
+  const pinBtn = (showPin || isPinned || a.promoted) ? el("button", {
+    class: `mr-pin${isPinned ? " on" : ""}`, type: "button",
+    title: TX(isPinned ? "settings.mr.bind_pin_remove" : "settings.mr.bind_pin_add"),
+    "aria-label": TX(isPinned ? "settings.mr.bind_pin_remove" : "settings.mr.bind_pin_add"),
+    "aria-pressed": String(isPinned),
+    onmousedown: mrKeepSearchOnMouseDown,
+    onclick: ev => { const rowEl = ev.currentTarget.closest(".mr-m-row"); busy(ev.currentTarget, () => saveModelBinding(a.selector, { pinned: !isPinned }, label, rowEl)); },
+    text: isPinned ? "★" : "☆"
+  }) : null;
+  return el("div", { class: "mr-m-row", "data-mr-model": a.selector },
+    el("div", { class: "mr-m-info" },
+      el("div", { class: "mr-m-title" },
+        el("span", { class: "mr-m-name", title: label, text: label }),
+        isInUse ? el("span", { class: "tag pri mr-use-tag", text: TX("settings.mr.bind_in_use") }) : null,
+        isPinned ? el("span", { class: "tag mr-pin-tag", text: TX("settings.mr.bind_pinned") }) : null,
+        setupBtn),
+      sub ? el("span", { class: "mr-m-sub", text: sub }) : null),
+    el("div", { class: "mr-m-ctrl" }, rtCtrl, pinBtn));
+}
+function modelBindingsCard() {
+  if (!hasMultiRuntime()) return null;
+  const raw = M.pickable || M.available || [];
+  const allSeen = new Set(), allMulti = [];
+  for (const a of raw) {
+    if (allSeen.has(a.selector)) continue;
+    if (mrCompatibleRuntimes(a.selector).length <= 1) continue;
+    allSeen.add(a.selector);
+    allMulti.push(a);
+  }
+  if (!allMulti.length) return null;
+  const multiProvs = [...new Set(allMulti.map(a => a.provider))].sort((a, b) => providerName(a).localeCompare(providerName(b)));
+  if (bindingProviderFilter && !multiProvs.includes(bindingProviderFilter)) bindingProviderFilter = "";
+  const toggle = el("button", {
+    class: "mr-bind-toggle",
+    type: "button",
+    "aria-expanded": String(mrBindOpen),
+    onclick: () => { mrBindOpen = !mrBindOpen; renderModels(); },
+  },
+    el("span", { class: "mr-bind-tx" },
+      el("span", { class: "mr-bind-hd" },
+        el("span", { class: "mr-bind-title", text: TX("settings.mr.bind_title") }),
+        el("span", { class: "mr-bind-count", text: String(allMulti.length) })),
+      !mrBindOpen ? el("span", { class: "mr-bind-hint", text: TX("settings.mr.bind_collapsed_sub") }) : null),
+    icon("drop"));
+  if (!mrBindOpen) {
+    return el("section", { class: "mr-sec", "data-mr-tier": "bindings", "aria-label": TX("settings.mr.bind_title") }, toggle);
+  }
+  const models = bindingProviderFilter ? allMulti.filter(a => a.provider === bindingProviderFilter) : allMulti;
+  const inUseSet = new Set(M.in_use_models || []), pinnedSet = new Set(M.pinned_models || []);
+  const mainList = [], otherList = [];
+  for (const a of models) {
+    if (!a.older || a.promoted || inUseSet.has(a.selector) || pinnedSet.has(a.selector)) mainList.push(a);
+    else otherList.push(a);
+  }
+  const bindRank = a => (inUseSet.has(a.selector) ? 0 : pinnedSet.has(a.selector) ? 1 : 2);
+  mainList.sort((a, b) => bindRank(a) - bindRank(b));
+  let otherWrap = null;
+  if (otherList.length) {
+    const listBox = el("div", { class: "mr-other-list" });
+    const paintOther = q => {
+      const needle = (q || "").trim().toLowerCase();
+      const hits = needle ? otherList.filter(a => `${a.name || ""} ${a.selector} ${a.family || ""} ${a.provider || ""}`.toLowerCase().includes(needle)) : otherList;
+      clear(listBox).append(...(hits.length ? hits.map(a => mrBindRow(a, true)) : [el("div", { class: "mr-other-empty", text: TX("settings.mr.bind_empty") })]));
+    };
+    const search = el("input", { class: "fi mr-search", type: "search", placeholder: TX("settings.mr.bind_search"), value: mrOtherQuery, oninput: ev => { mrOtherQuery = ev.currentTarget.value; paintOther(mrOtherQuery); } });
+    if (mrOtherOpen) paintOther(mrOtherQuery);
+    otherWrap = el("div", { class: "mr-other-wrap" },
+      el("button", { class: "mr-other-toggle", type: "button", "aria-expanded": String(mrOtherOpen), onclick: () => { mrOtherOpen = !mrOtherOpen; renderModels(); } },
+        el("span", { text: TX("settings.mr.bind_other_n", { n: otherList.length }) }), icon("drop")),
+      mrOtherOpen ? el("div", { class: "mr-other-body" }, el("div", { class: "mr-search-wrap" }, search), listBox) : null);
+  }
+  const filterNode = multiProvs.length > 1
+    ? selectField(TX("settings.provider"), bindingProviderFilter ? providerName(bindingProviderFilter) : TX("settings.provider.all"), [{ value: "", label: TX("settings.all") }, ...multiProvs.map(p => ({ value: p, label: providerName(p) }))], bindingProviderFilter, v => { bindingProviderFilter = v; renderModels(); })
+    : null;
+  return el("section", { class: "mr-sec", "data-mr-tier": "bindings", "aria-label": TX("settings.mr.bind_title") },
+    toggle,
+    el("div", { class: "mr-bind-bar" },
+      el("p", { class: "mr-sec-sub", text: TX("settings.mr.bind_sub") }),
+      filterNode ? el("div", { class: "mt-filter" }, filterNode) : null),
+    el("div", { class: "mr-bind-card" }, ...(mainList.length ? mainList.map(a => mrBindRow(a, false)) : [el("div", { class: "mr-other-empty", text: TX("settings.mr.bind_empty") })]), otherWrap));
+}
 function targetEdit(key, title, cur, confirmText, extra = {}) {
   const avail = [...(M.pickable || []), ...(M.available || [])];
   const baseCur = targetCurModel(cur);
+  const baseRt = hasMultiRuntime() ? ((cur && cur.runtime) || "") : "";
   const p = pending[key] || {};
-  const model = p.model ?? baseCur.model, thinking = p.thinking ?? baseCur.thinking;
-  const dirty = (p.model != null && p.model !== baseCur.model) || (p.thinking != null && p.thinking !== baseCur.thinking);
-  const modelField = selectField(TX("common.model"), modelName(model), () => modelItems(key, baseCur.model), model, v => {
+  const model = p.model ?? baseCur.model, thinking = p.thinking ?? baseCur.thinking, rt = hasMultiRuntime() ? (p.runtime ?? baseRt) : "";
+  const modelChanged = p.model != null && p.model !== baseCur.model;
+  const rtChanged = hasMultiRuntime() && p.runtime != null && p.runtime !== baseRt;
+  const dirty = modelChanged || (p.thinking != null && p.thinking !== baseCur.thinking) || rtChanged;
+  const modelField = selectField(TX("common.model"), modelName(model), () => modelItems(key, baseCur.model, hasMultiRuntime() ? "" : providerFilter), model, v => {
     const pe = pending[key] ||= {}, hit = avail.find(x => x.selector === v);
     pe.model = v;
     // Another model shows (and sends) its own sweet spot, the one the hub applies when no effort is sent; the current model keeps its effort.
     const effort = v === baseCur.model ? baseCur.thinking : hit && hit.effort;
     if (effort) pe.thinking = effort;
+    if (hasMultiRuntime()) pe.runtime = v === baseCur.model && baseRt ? baseRt : mrResolveRuntime(v, baseRt);
     renderModels();
   });
   // Effort is a dropdown next to the model, not a row of eight buttons (owner 2026-10-20: "드랍다운으로 모델이랑 추론정도 각각"), and it
@@ -13998,7 +14232,32 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
   // A model with no level to choose (only 'off') gets no effort cell at all, not an empty "–" one.
   const effItems = effortItems(model, thinking);
   const effField = effItems.length > 1 ? selectField(TX("common.reasoning"), thinking ? thinkKo(thinking) : "–", effItems, thinking, v => { (pending[key] ||= {}).thinking = v; renderModels(); }) : null;
+  let rtField = null, rtWarn = null;
+  if (hasMultiRuntime()) {
+    const compat = mrCompatibleRuntimes(model);
+    const boundRt = M.model_runtimes && M.model_runtimes[model];
+    const rtItems = compat.map(r => {
+      const st = mrRtStatus(r);
+      const baseLbl = r.id === boundRt ? TX("settings.mr.runtime_auto", { rt: r.label }) : r.label;
+      return { value: r.id, label: st.tone === "ok" ? baseLbl : `${baseLbl} · ${st.label}` };
+    });
+    if (rt && !rtItems.some(x => x.value === rt)) rtItems.unshift({ value: rt, label: mrRuntimeLabel(rt) });
+    if (rtItems.length) {
+      rtField = selectField(TX("settings.mr.runtime_label"), rt ? mrRuntimeLabel(rt) : "–", rtItems, rt, v => { (pending[key] ||= {}).runtime = v; renderModels(); });
+    }
+    const rtObj = rt ? mrRuntimeById(rt) : null;
+    if (rtObj && !rtObj.usable) {
+      const warnKey = rtObj.login && rtObj.login.broken ? "settings.mr.rt_warn_broken" : (rtObj.login && rtObj.login.checked && !rtObj.login.ready) ? "settings.mr.rt_warn_login" : "settings.mr.rt_warn_verify";
+      rtWarn = el("div", { class: "mr-rt-warn" },
+        el("span", { class: "mr-rt-warn-tx" }, el("span", { class: "dot warn" }), el("span", { text: TX(warnKey, { rt: rtObj.label }) })),
+        el("button", { class: "btn inrow tonal", type: "button", onclick: () => mrOpenFlow(rtObj.id), text: TX("settings.mr.rt_setup_now") }));
+    }
+  }
   const info = (M.available || []).find(a => a.selector === model);
+  const proc = (modelChanged || rtChanged) && typeof ctxSession === "function" && (key === "orchestrator" || key.startsWith("lane:")) ? ctxSession(key === "orchestrator" ? MAIN : key) : null;
+  const cacheWarn = dirty && proc && proc.running && Number(proc.tokens) >= 30000
+    ? el("div", { class: "mt-note mt-cache-warn", role: "status" }, el("span", { class: "dot warn" }), el("span", { text: TX("settings.mr.cache_rewrite_hint", { tokens: num(proc.tokens) }) }))
+    : null;
   const apply = el("button", { class: "btn", type: "button", disabled: !dirty, onclick: ev => busy(ev.currentTarget, async () => {
     const change = {};
     if (p.model != null && p.model !== baseCur.model) change.model = p.model;
@@ -14006,28 +14265,52 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
       change.thinking = p.thinking;
       if (change.model == null && cur && baseCur.model !== cur.model) change.model = model;
     }
-    await putModel(key, change, confirmText, `${modelName(model)} · ${thinkKo(thinking)}`);
+    if (hasMultiRuntime() && p.runtime != null && p.runtime !== baseRt) change.runtime = p.runtime;
+    const lbl = [modelName(model), thinkKo(thinking), hasMultiRuntime() && rt ? mrRuntimeLabel(rt) : ""].filter(Boolean).join(" · ");
+    await putModel(key, change, confirmText, lbl);
   }) }, TX("settings.apply"));
-  const pick = el("div", { class: "mt-pick" }, el("div", { class: "mt-model" }, modelField), effField ? el("div", { class: "mt-eff" }, effField) : null);
+  const pick = el("div", { class: `mt-pick${rtField ? " has-rt" : ""}` }, el("div", { class: "mt-model" }, modelField), effField ? el("div", { class: "mt-eff" }, effField) : null, rtField ? el("div", { class: "mt-rt" }, rtField) : null);
   const notes = [
+    rtWarn,
     info && !info.reasoning && thinking && thinking !== "off" ? el("div", { class: "sup mt-note", text: TX("settings.models.no_effort") }) : null,
+    cacheWarn,
     dirty ? el("div", { class: "btns mt-apply" }, el("button", { class: "btn text", type: "button", onclick: () => { delete pending[key]; renderModels(); } }, TX("common.undo")), apply) : null,
   ].filter(Boolean);
   return el("div", { class: "mt-list mt-edit", role: "group", "data-target": key, "aria-label": title }, ...(extra.chain ? [extra.chain(pick, notes)] : [pick, ...notes]));
 }
-function modelsEnter() { renderModels(); loadModels(); fbKeysLoad(); loadProviderData().then(() => current === "models" && renderModels(), () => {}); if (!ACC) loadAccounts().then(() => current === "models" && renderModels()); }
+function modelsEnter() { renderModels(); loadModels(); fbKeysLoad(); if (typeof C === "undefined" || !C) loadContext(true).then(() => current === "models" && renderModels(), () => {}); loadProviderData().then(() => current === "models" && renderModels(), () => {}); if (!ACC) loadAccounts().then(() => current === "models" && renderModels()); }
 screenHooks("models", { enter: modelsEnter });
 function renderModels() {
   const box = $("#models");
   if (fbDragging) return;
   closeMenu(false);
   if (!M) { clear(box).append(modelsFail ? modelsFailNode() : emptyNode(TX("common.loading"))); return; }
+  const scroller = box.closest(".views");
+  const prevScroll = scroller ? scroller.scrollTop : 0;
+  const activeEl = document.activeElement;
+  const keepSearch = activeEl && box.contains(activeEl) && activeEl.classList.contains("mr-search")
+    ? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
+    : null;
   const provs = [...new Set((M.available || []).map(a => a.provider))].sort((a, b) => providerName(a).localeCompare(providerName(b)));
-  const filter = selectField(TX("settings.provider"), providerFilter ? providerName(providerFilter) : TX("settings.provider.all"), [{ value: "", label: TX("settings.all") }, ...provs.map(p => ({ value: p, label: providerName(p) }))], providerFilter, v => { providerFilter = v; renderModels(); });
+  const multi = hasMultiRuntime();
+  const filter = multi
+    ? null
+    : selectField(TX("settings.provider"), providerFilter ? providerName(providerFilter) : TX("settings.provider.all"), [{ value: "", label: TX("settings.all") }, ...provs.map(p => ({ value: p, label: providerName(p) }))], providerFilter, v => { providerFilter = v; renderModels(); });
   clear(box).append(
     el("div", { class: "col mt" },
-      el("div", { class: "mt-top" }, el("p", { class: "mt-intro", text: TX("settings.models.intro") }), el("div", { class: "mt-filter" }, filter)),
-      ...modelGroups(), fbKeysCard()));
+      multi ? null : el("div", { class: "mt-top" }, el("p", { class: "mt-intro", text: TX("settings.models.intro") }), el("div", { class: "mt-filter" }, filter)),
+      multi ? rtStatusStrip() : null,
+      ...modelGroups(),
+      multi ? modelBindingsCard() : null,
+      fbKeysCard()));
+  if (keepSearch) {
+    const s = box.querySelector(".mr-search");
+    if (s) {
+      s.focus({ preventScroll: true });
+      if (typeof keepSearch.start === "number" && typeof keepSearch.end === "number") s.setSelectionRange(keepSearch.start, keepSearch.end);
+    }
+  }
+  if (scroller && !modelsFocus) scroller.scrollTop = prevScroll;
   if (modelsRefocus) {
     const r = box.querySelector(`[data-use="${CSS.escape(modelsRefocus)}"]`);
     modelsRefocus = "";
@@ -14107,9 +14390,13 @@ function mtRow(r, primary) {
   if (act) Object.assign(attrs, { role: "button", tabindex: "0", onclick: act, onkeydown: ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); act(); } } });
   if (target) attrs["aria-expanded"] = String(isOpen);
   const end = ch.none ? el("span", { class: "mt-use-end sup", title: ch.none, text: TX("settings.models.fixed") }) : el("span", { class: "mt-use-end" }, target ? icon("drop") : ch.app ? icon("chev") : null);
+  const rowRtId = hasMultiRuntime() ? (r.runtime || (target === "orchestrator" && M.orchestrator && M.orchestrator.runtime) || (target === "lanes" && M.lanes_default && M.lanes_default.runtime) || (target === "workers" && M.workers && M.workers.runtime) || (lm && lm.runtime) || "") : "";
+  const rowRt = rowRtId ? mrRuntimeById(rowRtId) : null;
+  const rowRtSt = rowRt ? mrRtStatus(rowRt) : null;
+  const rtTag = rowRtId ? el("span", { class: `tag mr-rt-tag${rowRtSt ? ` ${mrTagTone(rowRtSt.tone)}` : ""}`, title: rowRt ? `${rowRt.label} · ${rowRtSt.label}` : rowRtId, text: mrRuntimeLabel(rowRtId) }) : null;
   const row = el("div", attrs,
     el("div", { class: "mt-use-tx" }, el("span", { class: "nm", title: r.label }, run ? el("span", { class: `dot ${run[1]}` }) : null, r.label), sub ? el("span", { class: "sup", text: sub }) : null),
-    el("div", { class: "mt-use-rest" }, el("span", { class: "mt-use-m", title: model, text: model }), chain.length ? el("span", { class: "sup mt-use-fb", text: TX("settings.models.fallbacks_n", { n: chain.length }) }) : null, why ? fbTag(why, r.configured) : null),
+    el("div", { class: "mt-use-rest" }, el("span", { class: "mt-use-m", title: model, text: model }), rtTag, chain.length ? el("span", { class: "sup mt-use-fb", text: TX("settings.models.fallbacks_n", { n: chain.length }) }) : null, why ? fbTag(why, r.configured) : null),
     end);
   const editor = isOpen ? mtEditor(target, r.label) : null;
   return editor ? [row, editor] : [row];
@@ -15113,9 +15400,29 @@ function st2QuotaBlock(goFn) {
       el("button", { type: "button", class: "btn text sm st2-qgo", text: TX("settings.v2.quota_detail"), onclick: () => goFn("usage") })));
 }
 
+function st2AnnotateItems(list, curRt) {
+  if (!curRt || typeof mrResolveRuntime !== "function" || typeof mrRuntimeLabel !== "function") return list;
+  const tagOne = it => {
+    if (!it) return it;
+    if (Array.isArray(it.fold)) return { ...it, fold: it.fold.map(tagOne) };
+    if (!it.value) return it;
+    const targetRt = mrResolveRuntime(it.value, curRt);
+    if (!targetRt || targetRt === curRt) return it;
+    const rtLbl = mrRuntimeLabel(targetRt);
+    return rtLbl ? { ...it, label: `${it.label} · ${rtLbl}` } : it;
+  };
+  return list.map(tagOne);
+}
+
 function st2ModelPane(goFn) {
   const cur = st2ModelCur();
-  const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : ""].filter(Boolean).join(" · ") : "";
+  const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
+  const curRt = multi && typeof M !== "undefined" && M && M.orchestrator && M.orchestrator.runtime ? M.orchestrator.runtime : "";
+  const curRtLabel = curRt && typeof mrRuntimeLabel === "function" ? mrRuntimeLabel(curRt) : "";
+  const curRtObj = curRt && typeof mrRuntimeById === "function" ? mrRuntimeById(curRt) : null;
+  const curRtSt = curRtObj && typeof mrRtStatus === "function" ? mrRtStatus(curRtObj) : null;
+  const curRtTone = curRtSt && typeof mrTagTone === "function" ? mrTagTone(curRtSt.tone) : "";
+  const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : "", curRtLabel].filter(Boolean).join(" · ") : "";
   const ver = typeof UPD !== "undefined" && UPD.info && UPD.info.running ? stUpdShort(UPD.info.running) : "";
   const connected = typeof P !== "undefined" && P ? provConnected() : null;
   const hasM = typeof M !== "undefined" && !!M;
@@ -15129,10 +15436,17 @@ function st2ModelPane(goFn) {
         if (typeof loadModels === "function") loadModels(true);
         return [];
       }
-      return modelItems("orchestrator", cur.model);
+      const items = modelItems("orchestrator", cur.model);
+      return curRt ? st2AnnotateItems(items, curRt) : items;
     },
     value: cur.model,
-    onPick: v => (v && v !== cur.model ? putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)) : undefined),
+    onPick: v => {
+      if (!v || v === cur.model) return;
+      const targetRt = curRt && typeof mrResolveRuntime === "function" ? mrResolveRuntime(v, curRt) : "";
+      const change = targetRt && targetRt !== curRt ? { model: v, runtime: targetRt } : { model: v };
+      const lbl = targetRt && targetRt !== curRt && typeof mrRuntimeLabel === "function" ? `${modelName(v)} · ${mrRuntimeLabel(targetRt)}` : modelName(v);
+      return putModel("orchestrator", change, TX("settings.fb.confirm_restart"), lbl);
+    },
   });
 
   const effPicker = selectButton({
@@ -15157,7 +15471,9 @@ function st2ModelPane(goFn) {
     el("div", { class: "st2-blk" },
       el("div", { class: "st2-ctl-row" },
         el("div", { class: "st2-ctl-tx" },
-          el("div", { class: "st2-ctl-t", text: TX("settings.v2.default_model") }),
+          el("div", { class: "st2-ctl-t" },
+            el("span", { text: TX("settings.v2.default_model") }),
+            curRtLabel ? el("span", { class: `tag st2-rt-tag${curRtTone ? ` ${curRtTone}` : ""}`, "data-st2-rt": curRt, title: curRtSt ? `${curRtLabel} · ${curRtSt.label}` : curRtLabel, text: curRtLabel }) : null),
           el("div", { class: "sup", text: TX("settings.v2.default_model_sub") })),
         el("div", { class: "st2-ctl-end" }, modelPicker)),
       el("div", { class: "st2-ctl-row" },
@@ -15260,7 +15576,10 @@ function st2Desktop(goFn) {
 
 function st2Mobile(goFn) {
   const cur = st2ModelCur();
-  const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : ""].filter(Boolean).join(" · ") : "";
+  const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
+  const curRt = multi && typeof M !== "undefined" && M && M.orchestrator && M.orchestrator.runtime ? M.orchestrator.runtime : "";
+  const curRtLabel = curRt && typeof mrRuntimeLabel === "function" ? mrRuntimeLabel(curRt) : "";
+  const omSummary = cur.model ? [modelName(cur.model), cur.thinking ? thinkKo(cur.thinking) : "", curRtLabel].filter(Boolean).join(" · ") : "";
   const connected = typeof P !== "undefined" && P ? provConnected() : null;
   const q = st2QuotaData();
   const updTag = updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined;
@@ -15701,6 +16020,16 @@ let shellPending = false;
 function shellUpdated() {
   if (shellIdle()) return shellApply();
   shellPending = true;
+  const updFlow = typeof UPD !== "undefined" && UPD && UPD.info && UPD.info.flow;
+  const updJustRan = (typeof UB !== "undefined" && (UB.tapped || UB.doneTimer)) || (updFlow && (updFlow.phase === "done" || (typeof UB_ACTIVE !== "undefined" && UB_ACTIVE.includes(updFlow.phase))));
+  if (updJustRan && shellSafe()) {
+    const chip = document.querySelector(".shell-chip");
+    if (chip) chip.remove();
+    if (!updFlow || updFlow.phase === "done") {
+      if (typeof UB === "undefined" || !UB.doneTimer) shellApply();
+    }
+    return;
+  }
   if (!document.querySelector(".shell-chip")) document.body.append(el("button", { class: "shell-chip", type: "button", text: TX("settings.app.shell_chip"), onclick: shellApply }));
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", ev => { if (ev.data && ev.data.type === "shell-updated") shellUpdated(); });
@@ -15980,6 +16309,10 @@ function updAvailable() {
   if (!i || i.error) return false;
   const { pending, c } = updState(i);
   if (!c || !c.ok || pending) return false;
+  const disk = i.disk || i.running;
+  if (c.remoteHead && disk && disk.commit && disk.commit.sha && c.remoteHead === disk.commit.sha) return false;
+  if (c.available && disk && disk.release && !updRelNewer(disk.release, c.available)) return false;
+  if (i.flow && i.flow.phase === "done" && c.at && i.flow.at && Date.parse(c.at) <= Date.parse(i.flow.at)) return false;
   if (c.rewrite) return true;
   return c.available ? updRelNewer(c.version && c.version.release, c.available) : c.incomingTotal > 0;
 }
@@ -16047,7 +16380,11 @@ function paintUpdBar() {
     ...(UB_ACTIVE.includes(s.phase) || s.phase === "done" ? [] : [el("button", { type: "button", class: "x", "aria-label": TX("common.close"), text: "×", onclick: () => ubSee(s.id) })]));
   ubFit();
   // A finished update says 완료 for a moment and then goes by itself (owner 2026-11-03: no × to press); before that the bar stays as it is.
-  if (s.phase === "done" && !UB.doneTimer) UB.doneTimer = setTimeout(() => { UB.doneTimer = 0; ubSee(s.id); }, UB_DONE_MS);
+  if (s.phase === "done" && !UB.doneTimer) UB.doneTimer = setTimeout(() => {
+    UB.doneTimer = 0;
+    ubSee(s.id);
+    if (typeof shellPending !== "undefined" && shellPending && typeof shellSafe === "function" && shellSafe() && typeof shellApply === "function") shellApply();
+  }, UB_DONE_MS);
 }
 // The tap: the hub downloads, tests and restarts when idle; the page follows it until the restarted gateway answers.
 async function updNow() {
@@ -16215,8 +16552,9 @@ function hvSection() {
   if (pending) list.push(hvJobLine(pending));
   else for (const h of hs) if (h.job && h.job.status !== "current") list.push(hvJobLine(h.job));
   const notes = [hvNote(TX("settings.upd.rt_note"))];
+  const modelsLink = typeof rtModelsLink === "function" ? [rtModelsLink()] : [];
   return [el("div", { class: "sec sec-act" }, el("span", { text: TX("settings.upd.rt_versions") }), hvNew() ? el("span", { class: "tag warn upd-new", text: TX("settings.tag.new_version") }) : null,
-    el("button", { class: "btn tonal sm", type: "button", disabled: HV.press || !!(HV.info && HV.info.checking), onclick: ev => hvCheck(ev.currentTarget) }, HV.press ? TX("settings.upd.checking") : TX("settings.upd.check"))), el("div", { class: "list" }, ...list), ...notes];
+    el("button", { class: "btn tonal sm", type: "button", disabled: HV.press || !!(HV.info && HV.info.checking), onclick: ev => hvCheck(ev.currentTarget) }, HV.press ? TX("settings.upd.checking") : TX("settings.upd.check"))), el("div", { class: "list" }, ...list), ...modelsLink, ...notes];
 }
 function updateSection() {
   const i = UPD.info;
@@ -17861,6 +18199,15 @@ async function loadRuntimes(refresh) {
   try { RT = await api(`/api/runtimes${refresh ? "?refresh=1" : ""}`); } catch { return; }
   if (current === "settings" || current === "runtime") renderSettings();
 }
+function rtModelsLink() {
+  return el("div", { class: "list" },
+    el("button", { class: "li tap", type: "button", "data-open-models": "1", onclick: () => { if (typeof openModels === "function") openModels(); } },
+      el("span", { class: "lead" }, icon("model")),
+      el("span", { class: "tx" },
+        el("div", { class: "hd", text: TX("settings.mr.open_models_from_rt") }),
+        el("div", { class: "sup", text: TX("settings.mr.open_models_from_rt_sub") })),
+      el("span", { class: "li-end" }, icon("chev", "chev"))));
+}
 function rtSection() {
   if (!RT) return [];
   // Only the chosen harness is listed (two rows when the assistant and the sessions run on different ones); tapping a row opens the
@@ -17877,7 +18224,7 @@ function rtSection() {
   });
   const pending = RT.restart_needed ? [el("div", { class: "list" }, el("div", { class: "li", "data-pending": "1" }, el("span", { class: "tx" }, el("div", { class: "hd", text: TX("connect.rt.pending", { list: rtPendingList() }) })),
     liEnd(el("button", { type: "button", class: "btn inrow", onclick: ev => rtRestart(ev.currentTarget), text: TX("connect.restart") }))))] : [];
-  return [el("div", { class: "sec", text: TX("settings.page.runtime") }), el("div", { class: "list" }, ...rows), ...pending, el("div", { class: "note", text: TX("settings.upd.rt_note") })];
+  return [el("div", { class: "sec", text: TX("settings.page.runtime") }), el("div", { class: "list" }, ...rows), ...pending, rtModelsLink(), el("div", { class: "note", text: TX("settings.upd.rt_note") })];
 }
 const rtPendingList = () => Object.keys(RT_ROLE).filter(k => RT.pending[k] !== RT.current[k]).map(k => `${RT_ROLE[k]} → ${(RT.runtimes.find(x => x.id === RT.pending[k]) || { label: RT.pending[k] }).label}`).join(" · ");
 const rtRestart = btn => busy(btn, async () => { await api("/api/update/restart", "POST", {}); toast(TX("connect.restart_later")); });
@@ -17885,13 +18232,13 @@ function rtBadge(it) {
   const [label, tone] = RT_RESULT[it.result] || [it.result, ""];
   return el("span", { class: `tag ${it.core && it.result !== "ok" && tone === "warn" ? "err" : tone}`, text: label });
 }
-function rtReportView(r, report) {
+function rtReportView(r, report, refusal) {
   const core = report.items.filter(i => i.core && i.result !== "ok" && i.result !== "adapted" && i.result !== "disabled");
   const changed = report.items.filter(i => i.result !== "ok").length;
-  const stale = r.id !== "omo" && !!(r.version && report.version !== r.version);   // OmO switches without a check (usable() in rtFlow), so an old check asks nothing of it
+  const stale = Boolean(refusal && /버전|version|재검사|re-?check/i.test(String(refusal)));
   const sum = !r.hasAdapter ? TX("connect.rt.no_adapter")
     : report.verdict === "blocked" ? TX("connect.rt.blocked", { list: core.map(i => i.label).join(", ") })
-    : stale ? TX("connect.rt.stale", { from: report.version || "?", to: r.version })
+    : stale ? TX("connect.rt.stale", { from: report.version || "?", to: r.version || "?" })
     : report.verdict === "adjusted" ? TX("connect.rt.adjusted", { n: changed }) : TX("connect.rt.all_ok");
   const meta = `${new Date(report.at).toLocaleString(TX_LOCALE, { dateStyle: "short", timeStyle: "short" })}${report.version ? ` · v${report.version}` : ""}`;
   return el("div", { class: "rt-rep", style: "display:flex;flex-direction:column;gap:var(--sp-2)" },
@@ -17903,15 +18250,29 @@ function rtReportView(r, report) {
 function rtFlow(r) {
   const roles = new Set(["orchestrator", "lanes"]);
   let report = null, st = null, timer = 0, checking = false;
+  let switchable = typeof r.switchable === "boolean" ? r.switchable : undefined;
+  let refusal = r.refusal ?? null;
   const box = el("div", { style: "display:flex;flex-direction:column;gap:var(--sp-3)" });
   const err = usErr();
-  const d = dialog({ classic: true, title: TX("connect.rt.switch_to", { name: r.label }), body: [box, err], wide: true, onclose: () => { clearInterval(timer); rtLive = null; loadRuntimes(true); } });
+  const d = dialog({ classic: true, title: TX("connect.rt.switch_to", { name: r.label }), body: [box, err], wide: true, onclose: () => { clearInterval(timer); rtLive = null; loadRuntimes(true); if (typeof loadModels === "function") loadModels(true, true); } });
   const broken = () => !!(r.login && r.login.broken);   // the runtime cannot load its settings: no sign-in can be read until they are fixed
   const needLogin = () => !!(r.login && r.login.checked && !r.login.ready && !r.login.broken);
   const webLogin = RT_WEB_LOGIN[r.id];
-  const usable = () => r.hasAdapter && !needLogin() && !broken() && (r.id === "omo" && r.installed !== false || (report && report.verdict !== "blocked" && !(r.version && report.version !== r.version)));
+  const isRunning = () => Boolean(checking || (st && st.running));
+  const usable = () => {
+    if (typeof switchable === "boolean") return switchable && !isRunning() && !needLogin() && !broken();
+    return Boolean(r.hasAdapter && !needLogin() && !broken() && ((r.id === "omo" && r.installed !== false) || (report && report.verdict !== "blocked")));
+  };
   async function pull() {
-    try { const x = await api(`/api/runtimes/${r.id}`); report = x.report; st = x.state; } catch { return; }
+    try {
+      const x = await api(`/api/runtimes/${r.id}`);
+      report = x.report;
+      st = x.state;
+      if (typeof x.switchable === "boolean") switchable = x.switchable;
+      if ("refusal" in x) refusal = x.refusal ?? null;
+      if (x.version != null) r.version = x.version;
+      if (x.login) r.login = x.login;
+    } catch { return; }
     if (checking && !(st && st.running)) { checking = false; clearInterval(timer); rtLive = null; }
     paint();
   }
@@ -17930,15 +18291,16 @@ function rtFlow(r) {
   }
   async function pullLogin() {
     try { r.login = await api(`/api/runtimes/${r.id}/login`); } catch { return; }   // the whole state, command included: a merge would keep a broken flag the new read no longer has
-    paint();
+    if (!needLogin() && !broken()) await pull();
+    else paint();
   }
   function paint() {
     clear(box);
-    const running = checking || (st && st.running);
+    const running = isRunning();
     if (broken()) box.append(el("p", { text: TX("connect.rt.broken", { name: r.label }) }));
     if (needLogin()) box.append(el("p", { text: webLogin ? TX("connect.rt.login_needed_web") : TX("connect.rt.login_needed") }));
     if (running) box.append(el("div", {}, el("p", { text: [TX("connect.rt.checking"), st && st.current].filter(Boolean).join(" · ") }), el("div", { class: "bar" }, el("i", { style: `width:${st && st.total ? Math.round((st.done / st.total) * 100) : 4}%` })), el("div", { class: "note", text: st && st.total ? TX("connect.rt.progress", { done: st.done, total: st.total }) : TX("connect.rt.starting") })));
-    else if (report && !needLogin() && !broken()) box.append(rtReportView(r, report));   // the sign-in comes first: the check needs it too
+    else if (report && !needLogin() && !broken()) box.append(rtReportView(r, report, refusal));   // the sign-in comes first: the check needs it too
     else if (r.id === "omo" && r.hasAdapter) box.append(el("p", { text: TX("connect.rt.omo_note") }));
     else box.append(el("p", { text: r.hasAdapter ? TX("connect.rt.check_note", r.limits || {}) : TX("connect.rt.no_adapter_check") }));
     if (r.hasAdapter) box.append(roleBar());
@@ -17949,7 +18311,7 @@ function rtFlow(r) {
       : { label: TX("connect.rt.login_open"), kind: "tonal", onclick: () => openShell({ command: r.login.command }) }, { label: TX("connect.rt.login_recheck"), kind: "text", onclick: async () => { await pullLogin(); toast(needLogin() ? TX("connect.rt.login_still") : TX("connect.rt.login_done")); } });
     else if (!running) acts.push({ label: report ? TX("connect.rt.recheck") : TX("connect.rt.run_check"), kind: report ? "text" : "tonal", onclick: () => check() });
     acts.push({ label: TX("connect.rt.switch"), kind: "pri", disabled: running || !usable() || !roles.size, onclick: (c, btn) => usRun(btn, err, async () => {
-      try { const res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles] }); toast(res.applies); c(); }
+      try { const res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles] }); toast(res.applies); if (typeof loadModels === "function") loadModels(true, true); c(); }
       catch (e) { await pull(); throw e; } }) });
     d.setActions(acts);
   }
@@ -33080,7 +33442,7 @@ function rvMonitors(s) {
     raLoad();   // the one reply queue (10-reply-actions.js): what waits may have changed while the stream was away
     // The drawn conversation stays as it is: loadTarget redraws it only when the read brought something new.
     const reread = opened || ts(target).hLoaded;
-    if (opened) { refreshState(); loadNotices(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); if (typeof kkResync === "function") kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
+    if (opened) { refreshState(); loadNotices(); loadUpdate(); tsStale(); loadSubs(); loadQueue(); laneTailsStale(); if (typeof kkResync === "function") kkResync(); if (RT && RT.restart_needed) loadRuntimes(); }   // a harness switch applies on this restart: its "switching" row turns into "in use"
     if (reread) { loadTarget(target, hasCached(ts(target))); convLoad(); }
     opened = true;
   });
@@ -33156,7 +33518,7 @@ function rvMonitors(s) {
   const wake = () => {
     pushTapCheck();
     const away = hiddenAt ? Date.now() - hiddenAt : 0; hiddenAt = 0; if (es.readyState === 2) openStream(); setTimeout(() => { parkedAt = 0; }, 10_000);
-    if (away > 5000) resync(); else if (missed.state) refreshState();
+    if (away > 5000) { resync(); loadUpdate(); } else if (missed.state) refreshState();
     if (missed.models) loadModels(true);
     missed.state = missed.models = false;
   };
