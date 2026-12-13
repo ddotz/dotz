@@ -159,15 +159,11 @@ describe("a card marker answering a message (P1-1)", () => {
 });
 
 describe("a slash command in a hub-token message (P1-2)", () => {
-	test("/fable-ok from the agent grants nothing; the owner's own does", async () => {
-		const refused = gatewayLine();
+	test("/fable-ok is removed and grants nothing from either agent or owner", async () => {
 		await agent("POST", "/api/message", { text: "/fable-ok" });
-		expect((await refused).text).toContain(reasonOf("owner_only").text);
 		expect(activeGrant("main")).toBeUndefined();
-		const granted = gatewayLine();
 		await owner({ text: "/fable-ok" });
-		await granted;
-		expect(activeGrant("main")?.by).toBe("owner");
+		expect(activeGrant("main")).toBeUndefined();
 	});
 
 	test("/model inherit from the agent in a project chat needs the owner's message, as any model change does", () => {

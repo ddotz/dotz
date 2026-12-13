@@ -1545,4 +1545,59 @@ describe("download menu export policy", () => {
 		expect(pickDownloadMenuItem(paidUpscaleImageMenu)).toBe(0);
 		expect(pickDownloadMenuItem(paidUpscaleImageMenu, { exportResolution: "2K" })).toBe(1);
 	});
+
+	test("generate script dismisses cookie banners, focuses ProseMirror directly, avoids slow delay, and passes model", () => {
+		const script = buildGenerateScript({
+			kind: "image",
+			prompt: "A red-brown Shiba Inu eating a chocolate cookie",
+			aspect: "1:1",
+			resolution: "2K",
+			model: "imagen-4",
+			count: 1,
+			outputPath: "/tmp/shiba.png",
+		});
+		expect(script).toContain("dismissFlowOverlays");
+		expect(script).toContain("동의함|나중에");
+		expect(script).toContain("el.focus()");
+		expect(script).toContain('execCommand("insertText"');
+		expect(script).toContain("delay: 0");
+		expect(script).not.toContain("delay: 8");
+		expect(script).toContain('"model":"imagen-4"');
+		expect(script).toContain("await pickModel(CFG.model)");
+	});
+
+	test("listPlugins recovers registry entries missing installDir by falling back to pluginsRoot/id", () => {
+		const dir = mkdtempSync(join(tmpdir(), "flow-plg-missing-dir-"));
+		try {
+			const flowDir = join(dir, "flow");
+			const plgDir = join(flowDir, "plugins", "legacy-clean");
+			mkdirSync(plgDir, { recursive: true });
+			writeFileSync(join(plgDir, "run.ts"), "console.log('{}');\n");
+			writeFileSync(
+				join(flowDir, "plugins.json"),
+				JSON.stringify({
+					plugins: [
+						{
+							schemaVersion: 1,
+							id: "legacy-clean",
+							name: "Legacy Clean",
+							version: "1.0.0",
+							category: "postprocess",
+							usedIn: ["flow-studio"],
+							kinds: ["image"],
+							trigger: "auto",
+							entry: "run.ts",
+							enabled: true,
+						},
+					],
+				}),
+			);
+			const list = listPlugins(dir);
+			expect(list).toHaveLength(1);
+			expect(list[0]!.id).toBe("legacy-clean");
+			expect(list[0]!.installDir).toBe(plgDir);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

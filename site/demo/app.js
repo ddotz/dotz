@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "a4b48d0ef8e1";
+const WEB_BUILD = "2555c12167e3";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -14747,6 +14747,183 @@ function displayPage() {
     stSec(TX("settings.sec.diagnostics")), stList(...kbdRows())];
 }
 
+async function stFileToBase64(file) {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)));
+  }
+  return btoa(chunks.join(""));
+}
+
+function stIsArchiveName(name) {
+  return /\.(zip|tar\.gz|tgz)$/i.test(String(name || "").trim());
+}
+
+function stSkipDropPath(path) {
+  const parts = String(path || "").split("/").filter(Boolean);
+  return !parts.length || parts.includes("__MACOSX") || parts[parts.length - 1] === ".DS_Store";
+}
+
+function stEntryFile(entry) {
+  return new Promise((resolve, reject) => entry.file(resolve, reject));
+}
+
+function stReadAllEntries(dirEntry) {
+  const reader = dirEntry.createReader();
+  const all = [];
+  return new Promise((resolve, reject) => {
+    const step = () => {
+      reader.readEntries(batch => {
+        if (!batch || !batch.length) { resolve(all); return; }
+        for (const item of batch) all.push(item);
+        step();
+      }, reject);
+    };
+    step();
+  });
+}
+
+async function stWalkEntry(entry, prefix, out) {
+  if (!entry) return;
+  const name = entry.name || "";
+  if (name === ".DS_Store" || name === "__MACOSX") return;
+  const rel = prefix ? `${prefix}/${name}` : name;
+  if (entry.isFile) {
+    const file = await stEntryFile(entry);
+    out.push({ path: rel, dataBase64: await stFileToBase64(file) });
+    return;
+  }
+  if (entry.isDirectory) {
+    const children = await stReadAllEntries(entry);
+    for (const child of children) await stWalkEntry(child, rel, out);
+  }
+}
+
+async function stReadDropItems(dt) {
+  if (!dt) return [];
+  const items = [];
+  if (dt.items && dt.items.length) {
+    for (const item of [...dt.items]) {
+      if (item.kind !== "file") continue;
+      const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null;
+      const file = typeof item.getAsFile === "function" ? item.getAsFile() : null;
+      if (entry || file) items.push({ entry, file });
+    }
+  }
+  const rawFiles = dt.files ? [...dt.files] : [];
+  const payloads = [];
+  const looseFiles = [];
+
+  const hasDirEntry = items.some(it => it.entry && it.entry.isDirectory);
+  const hasRel = !hasDirEntry && rawFiles.some(f => typeof f.webkitRelativePath === "string" && f.webkitRelativePath.includes("/"));
+  if (items.length && !hasRel) {
+    for (const { entry, file } of items) {
+      if (entry && entry.isDirectory) {
+        const dirFiles = [];
+        const children = await stReadAllEntries(entry);
+        for (const child of children) await stWalkEntry(child, "", dirFiles);
+        if (dirFiles.length) payloads.push({ folderName: entry.name || "imported", files: dirFiles });
+      } else {
+        const resolved = file || (entry && entry.isFile ? await stEntryFile(entry) : null);
+        if (!resolved) continue;
+        if (stIsArchiveName(resolved.name)) {
+          payloads.push({ name: resolved.name, dataBase64: await stFileToBase64(resolved) });
+        } else if (!stSkipDropPath(resolved.name)) {
+          looseFiles.push({ path: resolved.name, dataBase64: await stFileToBase64(resolved) });
+        }
+      }
+    }
+    if (looseFiles.length) payloads.push({ folderName: "imported", files: looseFiles });
+    return payloads;
+  }
+
+  if (hasRel) {
+    const reserved = new Set(["skills", "rules", "agents"]);
+    const relPaths = rawFiles
+      .map(f => String(f.webkitRelativePath || f.name || "").replace(/^\/+/, ""))
+      .filter(p => !stSkipDropPath(p));
+    const tops = new Set(relPaths.map(p => p.split("/")[0]));
+    const firstTop = tops.size === 1 ? [...tops][0] : "";
+    const unwrap = Boolean(firstTop && !reserved.has(firstTop) && relPaths.every(p => p.includes("/")));
+    const folderFiles = [];
+    for (const file of rawFiles) {
+      const rawRel = String(file.webkitRelativePath || file.name || "").replace(/^\/+/, "");
+      if (stSkipDropPath(rawRel)) continue;
+      const path = unwrap ? rawRel.slice(firstTop.length + 1) : rawRel;
+      if (stSkipDropPath(path)) continue;
+      folderFiles.push({ path, dataBase64: await stFileToBase64(file) });
+    }
+    if (folderFiles.length) payloads.push({ folderName: unwrap ? firstTop : "imported", files: folderFiles });
+    return payloads;
+  }
+
+  for (const file of rawFiles) {
+    if (stIsArchiveName(file.name)) {
+      payloads.push({ name: file.name, dataBase64: await stFileToBase64(file) });
+    } else if (!stSkipDropPath(file.name)) {
+      looseFiles.push({ path: file.name, dataBase64: await stFileToBase64(file) });
+    }
+  }
+  if (looseFiles.length) payloads.push({ folderName: "imported", files: looseFiles });
+  return payloads;
+}
+
+function stBindDropImport(viewId, labelText, onPayloads) {
+  const sec = document.getElementById(viewId);
+  if (!sec || sec.dataset.dropBound === "1") return;
+  sec.dataset.dropBound = "1";
+  sec.append(el("div", { class: "st-drop-veil", "aria-hidden": "true" },
+    el("div", { class: "st-drop-card" },
+      icon("upload"),
+      el("span", { class: "st-drop-label", text: labelText }))));
+  let depth = 0;
+  const hasFiles = ev => {
+    const dt = ev && ev.dataTransfer;
+    if (!dt) return false;
+    const types = dt.types ? [...dt.types] : [];
+    return types.includes("Files") || (dt.files && dt.files.length > 0);
+  };
+  const setOver = on => {
+    if (on) sec.dataset.dropOver = "1";
+    else delete sec.dataset.dropOver;
+  };
+  sec.addEventListener("dragenter", ev => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    depth += 1;
+    setOver(true);
+  });
+  sec.addEventListener("dragover", ev => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+    setOver(true);
+  });
+  sec.addEventListener("dragleave", () => {
+    if (!depth) return;
+    depth = Math.max(0, depth - 1);
+    if (!depth) setOver(false);
+  });
+  sec.addEventListener("drop", async ev => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    depth = 0;
+    setOver(false);
+    try {
+      const payloads = await stReadDropItems(ev.dataTransfer);
+      if (!payloads.length) {
+        toast(TX("settings.drop.unsupported"), true);
+        return;
+      }
+      await onPayloads(payloads);
+    } catch (e) {
+      toast((e && e.message) || String(e), true);
+    }
+  });
+}
+
 /* ---------- Settings v2 (Stitch v2 #settings: desktop 2-col category nav + detail card, mobile 3 stacked cards) ---------- */
 const ST2 = { tab: "model" };
 
@@ -16947,20 +17124,11 @@ function msAdvanced(attr, open, body, label = TX("connect.manual")) {
 const PLG = { list: null, fail: "", loading: false, busy: false };
 
 function pluginsEnter() {
+  stBindDropImport("v-plugins", TX("settings.plugins.drop_hint"), plgImportPayloads);
   renderPlugins();
   loadPlugins();
 }
 screenHooks("plugins", { enter: pluginsEnter });
-
-async function plgFileToBase64(file) {
-  const buf = await file.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  const chunks = [];
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)));
-  }
-  return btoa(chunks.join(""));
-}
 
 async function loadPlugins() {
   PLG.loading = true;
@@ -16976,22 +17144,34 @@ async function loadPlugins() {
   if (current === "plugins") renderPlugins();
 }
 
-async function plgImport(file, input) {
+async function plgImportPayloads(payloads) {
+  if (!Array.isArray(payloads) || !payloads.length) return;
   PLG.busy = true;
   renderPlugins();
   try {
-    const dataBase64 = await plgFileToBase64(file);
-    const res = await api("/api/flow/plugins/import", "POST", { name: file.name, dataBase64 });
-    if (res && Array.isArray(res.plugins)) PLG.list = res.plugins;
-    PLG.fail = "";
-    const label = (res && res.plugin && res.plugin.name) || file.name;
-    toast(TX("settings.plugins.imported", { name: label }));
+    for (const payload of payloads) {
+      const res = await api("/api/flow/plugins/import", "POST", payload);
+      if (res && Array.isArray(res.plugins)) PLG.list = res.plugins;
+      PLG.fail = "";
+      const label = (res && res.plugin && res.plugin.name) || payload.name || payload.folderName || "";
+      toast(TX("settings.plugins.imported", { name: label }));
+    }
+  } catch (e) {
+    toast((e && e.message) || String(e), true);
+  } finally {
+    PLG.busy = false;
+    renderPlugins();
+  }
+}
+
+async function plgImport(file, input) {
+  try {
+    const dataBase64 = await stFileToBase64(file);
+    await plgImportPayloads([{ name: file.name, dataBase64 }]);
   } catch (e) {
     toast((e && e.message) || String(e), true);
   } finally {
     if (input) input.value = "";
-    PLG.busy = false;
-    renderPlugins();
   }
 }
 
@@ -17141,7 +17321,7 @@ function renderPlugins() {
 
 // 설정 → 스킬 팩: manages installed skill packs and per-skill activation (hub/skill-packs-api.ts: GET/PUT /api/skill-packs,
 // DELETE /api/skill-packs/:name). Lazy-loaded via APP_CHUNKS.skills; supports deep-link #skills/<packName>.
-const SKP = { data: null, fail: "", loading: false, open: "" };
+const SKP = { data: null, fail: "", loading: false, busy: false, open: "" };
 
 function skpRoute(tgt) { SKP.open = tgt ? String(tgt) : ""; }
 function skpHash() { return SKP.open ? `skills/${enc(SKP.open)}` : ""; }
@@ -17154,6 +17334,7 @@ function skpBack() {
 }
 function skillsEnter(tgt) {
   SKP.open = tgt ? String(tgt) : "";
+  stBindDropImport("v-skills", TX("settings.skills.drop_hint"), skpImportPayloads);
   renderSkills();
   loadSkills();
 }
@@ -17215,6 +17396,41 @@ async function loadSkills() {
     SKP.loading = false;
   }
   if (current === "skills") renderSkills();
+}
+
+async function skpImportPayloads(payloads) {
+  if (!Array.isArray(payloads) || !payloads.length) return;
+  SKP.busy = true;
+  renderSkills();
+  try {
+    for (const payload of payloads) {
+      const res = await api("/api/skill-packs/import", "POST", payload);
+      if (res && Array.isArray(res.packs)) SKP.data = res;
+      SKP.fail = "";
+      const label = (res && res.pack) || payload.folderName || payload.name || "";
+      toast(TX("settings.skills.imported", { name: label }));
+    }
+    if (SKP.open) {
+      SKP.open = "";
+      routeReplace("skills");
+    }
+  } catch (e) {
+    toast((e && e.message) || String(e), true);
+  } finally {
+    SKP.busy = false;
+    renderSkills();
+  }
+}
+
+async function skpImportFile(file, input) {
+  try {
+    const dataBase64 = await stFileToBase64(file);
+    await skpImportPayloads([{ name: file.name, dataBase64 }]);
+  } catch (e) {
+    toast((e && e.message) || String(e), true);
+  } finally {
+    if (input) input.value = "";
+  }
 }
 
 async function skpSave(nextActive, btn) {
@@ -17357,9 +17573,31 @@ function renderSkills() {
     SKP.open = "";
     routeReplace("skills");
   }
+  const impLabel = TX("settings.skills.import");
+  const fileInput = el("input", {
+    class: "skp-file",
+    type: "file",
+    accept: ".zip,.tar.gz,.tgz",
+    hidden: true,
+    onchange: ev => {
+      const f = ev.target && ev.target.files ? ev.target.files[0] : null;
+      if (f) skpImportFile(f, fileInput);
+    },
+  });
+  const importBtn = el("button", {
+    type: "button",
+    class: "ib skp-import",
+    "aria-label": impLabel,
+    title: impLabel,
+    disabled: SKP.busy ? true : null,
+    onclick: () => fileInput.click(),
+  }, icon("upload"));
+  const installedSec = el("div", { class: "sec skp-sec" },
+    el("span", { text: TX("settings.skills.installed") }),
+    el("div", { class: "skp-tools" }, importBtn, fileInput));
   clear(box).append(
     skpCoreRow(SKP.data.dotzCore),
-    stSec(TX("settings.skills.installed")),
+    installedSec,
     packs.length ? stList(...packs.map(skpPackRow)) : emptyNode(TX("settings.skills.empty")));
 }
 

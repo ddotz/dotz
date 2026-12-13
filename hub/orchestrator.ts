@@ -36,6 +36,7 @@ import { LATER_LINE, stripLater } from "./tone.ts";
 import { checkSoon as checkAccountSoon } from "./account-rules.ts";
 import { createPromptSync, handover, lastAnswerAt, modeContract, newOrchState, type PromptSync, recallText, startedIndex } from "./orchestrator-parts.ts";
 import { noteModelChange } from "./model-guard.ts";
+import { mediaPromptNote } from "./media-models.ts";
 import { orchStuck, takeSnapshot } from "./stuck.ts";
 import { createOwnerCancel, stopFound, type StopFound } from "./ownerstop.ts";
 
@@ -746,7 +747,7 @@ export function createOrchestrator(opts: OrchOpts) {
 		chained = !chain && runtimeChained(runtime.id, entries);
 		const steer = steerToken(HUB_TOKEN, `orchestrator:${opts.key}`);
 		const contract = modeContract(Boolean(opts.light));
-		const imageNote = runtime.caps.imageGen ? `\n\n${msg().imageGenNote(runtime.caps.imageGen.model)}` : "";
+		const imageNote = `\n\n${mediaPromptNote(runtime.caps.imageGen?.model)}`;
 		promptSync.plan({ runtime, contract, imageNote, resume: Boolean(resume), prior: priorPromptSync, light: Boolean(opts.light), env });
 		proc = markSteers(runtime.start({ role: "orchestrator", cwd: DATA_DIR, model: spawnModel, ...(opts.model?.() ? { workers: spawnWorkers } : {}), fallback: chain ? [] : entries.filter(e => !e.key_file).map(e => e.model), hubSwitches: Boolean(chain), resume: resume ? prior : undefined, env, systemNote: steerContract(steer) + (runtime.caps.modeInSystem ? `\n\n${contract}` : "") + imageNote }), steer);
 		orch.status = "starting";

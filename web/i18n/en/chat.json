@@ -87,7 +87,6 @@
   "chat.cmd.lanes": "Status and model per session",
   "chat.cmd.model": "Show models, or change a target's model",
   "chat.cmd.effort": "Change reasoning level",
-  "chat.cmd.fable_ok": "Allow Fable (costly) here for a while",
   "chat.cmd.restart": "Restart an agent · the gateway restarts fully",
   "chat.cmd.stop": "Stop a session (you can resume it later)",
   "chat.cmd.resume": "Resume a session, or message a running one",

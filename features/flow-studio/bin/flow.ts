@@ -58,6 +58,7 @@ import {
 	deliveredAssetPath,
 	flowRoot,
 	getProject,
+	loadJsonFile,
 	listProjects,
 	nextAssetPath,
 	recordAsset,
@@ -190,6 +191,13 @@ function handlePrefs(positionals: string[], flags: Record<string, string | boole
 	console.log(JSON.stringify(loadPrefs(dataDir), null, 2));
 }
 
+function configuredFlowModel(dataDir: string, kind: MediaKind): string | undefined {
+	const raw = loadJsonFile<Record<string, unknown>>(join(dataDir, "media-models.json"));
+	if (!raw) return undefined;
+	const key = kind === "video" ? "flowVideoModel" : "flowImageModel";
+	return typeof raw[key] === "string" && raw[key].trim() ? raw[key].trim() : undefined;
+}
+
 function handleGenerate(flags: Record<string, string | boolean>, dataDir: string): void {
 	const kind = parseKind(strFlag(flags, "kind"));
 	const text = strFlag(flags, "prompt") ?? strFlag(flags, "text") ?? "";
@@ -249,6 +257,7 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 	const projectUrl = existing?.projectUrl ?? (projectIdFlag ? `https://flow.google.com/project/${projectIdFlag}` : undefined);
 	const replTimeoutMs = Math.min(Math.max(timeoutMs - 15_000, 15_000), 105_000);
 
+	const model = strFlag(flags, "model") ?? configuredFlowModel(dataDir, kind);
 	const retryOut = runWithPolicyRetry({
 		initialPrompt: finalPrompt,
 		kind,
@@ -260,6 +269,7 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 				projectUrl,
 				aspect,
 				resolution,
+				model,
 				thinking: strFlag(flags, "thinking"),
 				count,
 				videoMode,

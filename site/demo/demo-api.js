@@ -774,6 +774,31 @@
       { name: F.LANE.landing, kind: "lane", running: true, percent: 83, tokens: 166000 },
     ] },
     "/api/models": models,
+    "/api/media-models": {
+      ok: true,
+      config: { provider: "google-flow", flowImageModel: "nano-banana-3", flowVideoModel: "veo-3.1-fast", gptImageModel: "gpt-image-1" },
+      providers: [
+        { id: "google-flow", name: "Google Flow 스튜디오", available: true },
+        { id: "gpt-image", name: "GPT 이미지 (OpenAI)", available: true },
+        { id: "builtin", name: "내장 이미지 모델 (Nano Banana 2)", available: true },
+      ],
+      flowImageModels: [
+        { id: "nano-banana-3", name: "Nano Banana 3" },
+        { id: "nano-banana-2", name: "Nano Banana 2" },
+        { id: "imagen-4", name: "Imagen 4" },
+      ],
+      flowVideoModels: [
+        { id: "veo-3.1-fast", name: "Veo 3.1 Fast" },
+        { id: "veo-3.1-quality", name: "Veo 3.1 Quality" },
+        { id: "omni-1.2-flash", name: "Omni 1.2 Flash" },
+      ],
+      gptImageModels: [
+        { id: "gpt-image-1", name: "GPT Image 1" },
+        { id: "gpt-image-1-mini", name: "GPT Image 1 Mini" },
+      ],
+      gptConnected: true,
+      builtinModel: "Nano Banana 2",
+    },
     "/api/providers": { providers: [
       { id: "anthropic", name: L("Claude 구독", "Claude subscription"), auth: "oauth", account: L("개인 계정", "Personal account"), accounts: 2, in_use: true, can_add_account: true, can_logout: true },
       { id: "chatgpt-subscription", name: L("ChatGPT 구독", "ChatGPT subscription"), auth: "oauth", account: L("회사용 GPT", "Work GPT"), can_login: true, can_logout: true },
@@ -1017,6 +1042,13 @@
     if (p === "/api/update/check") { upd.lastCheck = { at: new Date().toISOString(), version: updVersion, ok: true, upstream: "origin/main", remoteHead: updVersion.commit.sha, summary: L("업데이트 없음", "No updates"), incoming: [], incomingTotal: 0, ahead: [], dropped: [], dirty: [], blocked: [] }; return json(upd.lastCheck); }
     if (p === "/api/update/settings") { for (const k of ["auto_check", "auto_apply"]) if (typeof body[k] === "boolean") upd.settings[k] = body[k]; return json({ ok: true, settings: upd.settings }); }
     if (p === "/api/harness/update/check") { const h = lists["/api/harness/update"]; for (const x of h.harnesses) x.checkedAt = new Date().toISOString(); return json({ ...h, busy: [], checking: false }); }
+    if (p === "/api/media-models") {
+      const m = lists["/api/media-models"];
+      for (const k of ["provider", "flowImageModel", "flowVideoModel", "gptImageModel"]) {
+        if (typeof body[k] === "string") m.config[k] = body[k];
+      }
+      return json(m);
+    }
     if (p === "/api/push/classes") { Object.assign(lists[p].classes, body.classes); return json({ classes: lists[p].classes }); }
     if (p === "/api/command") return json({ output: L("데모에서는 명령을 실행하지 않아요.", "The demo doesn't run commands.") });
     if (p === "/api/read") { const c = conv(body.target); if (c) c.unread = 0; return json({}); }

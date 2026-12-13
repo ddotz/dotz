@@ -153,10 +153,10 @@ test("hooks: a brief without a done-condition is blocked, one with it passes and
 	expect(passed.input.tasks[0].task).toContain(budgetLine(noGate));
 });
 
-test("hooks: the owner rule registers /fable-ok and swaps an expensive task model for the worker model; DOTZ_OWNER_ASKED_FABLE lifts it", async () => {
+test("hooks: the owner rule does not register /fable-ok and swaps an expensive task model for the worker model; DOTZ_OWNER_ASKED_FABLE lifts it", async () => {
 	const { pi, handlers, commands } = fakePi(join(dir, "agent-empty"));
 	installGuard(pi, { ...noGate, ask_before_expensive: true, expensive_models: ["fable"] });
-	expect(commands).toContain("fable-ok");
+	expect(commands).not.toContain("fable-ok");
 	expect(handlers.before_subagent_spawn?.length).toBe(1);
 	const ctx = { agent: { kind: "main" }, cwd: dir, sessionManager: { getSessionId: () => "s2" } };
 	const input = { model: "anthropic/fable", tasks: [{ agent: "task", task: "x\nAcceptance: y" }] };

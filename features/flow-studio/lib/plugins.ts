@@ -85,7 +85,11 @@ function readPluginRegistry(dataDir: string): InstalledFlowPlugin[] {
 		if (!isPlainConfigObject(raw) || !Array.isArray(raw.plugins)) return [];
 		const list: InstalledFlowPlugin[] = [];
 		for (const item of raw.plugins) {
-			const normalized = normalizeRegistryEntry(item);
+			const candidate =
+				isPlainConfigObject(item) && typeof item.id === "string" && typeof item.installDir !== "string"
+					? { ...item, installDir: join(pluginsRoot(dataDir), item.id) }
+					: item;
+			const normalized = normalizeRegistryEntry(candidate);
 			if (normalized) list.push(normalized);
 		}
 		return list;

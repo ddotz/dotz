@@ -158,24 +158,14 @@ export function dotzCallBlock(tool: string, input: unknown, cwd?: string): strin
 /** The reason a task subagent's call breaks a rule only dotz has, or undefined: the quick chat's reach, a stop line tied to a usage limit, workers started from an eval cell without a done-condition. */
 export const subagentCallBlock = (tool: string, input: unknown): string | undefined => quickChatBlock(tool, input) ?? limitStopProblem(tool, input) ?? evalSpawnProblem(tool, input);
 
-/** Registers what the full guard and a coding lane's dotz rules share: the `/fable-ok` command and the `before_subagent_spawn` refusals (a writing worker started from an eval cell, a worker on an expensive model without the owner's ask). Returns the owner's expensive-model gate for the hooks that read it. */
+/** Registers what the full guard and a coding lane's dotz rules share: the `before_subagent_spawn` refusals (a writing worker started from an eval cell, a worker on an expensive model without the owner's ask). Returns the owner's expensive-model gate for the hooks that read it. */
 export function installDotzGate(pi: RuleHost, config: GuardConfig) {
-	let okUntil = 0;
 	let flagged = false;
-	// Owner rule, off by default: models in `expensive_models` run only after the owner asked. A dotz lane launched with owner_asked_for_fable gets DOTZ_OWNER_ASKED_FABLE=1; otherwise the user runs /fable-ok.
+	// Owner rule, off by default: models in `expensive_models` run only after the owner asked. A dotz lane launched with owner_asked_for_fable gets DOTZ_OWNER_ASKED_FABLE=1; otherwise a gateway grant applies.
 	const gated = config.ask_before_expensive && config.expensive_models.length > 0;
 	// The gateway's grants (<DOTZ_DIR>/state/expensive-grants.json) count while `until` lies ahead; the key is this process's conversation.
-	const ok = () => !gated || process.env.DOTZ_OWNER_ASKED_FABLE === "1" || Date.now() < okUntil || grantedHere();
-	const reason = (what: string, found: string) => `orchestrator-guard: ${what} uses an expensive model (${found}). Models listed in guard.expensive_models run only when the owner explicitly asked for it. Use the default worker model. If the owner asked for it, get a grant on that message (POST /api/expensive-grant {conversation, owner_message: <mid>}) or have them type /fable-ok (${config.override_minutes} min).`;
-	if (gated) {
-		pi.registerCommand("fable-ok", {
-			description: `Allow expensive-model workers (guard.expensive_models) for ${config.override_minutes} minutes (guard expensive-model gate).`,
-			handler: async (_args, ctx) => {
-				okUntil = Date.now() + config.override_minutes * 60_000;
-				ctx.ui.notify(`orchestrator-guard: expensive-model workers allowed for ${config.override_minutes} minutes.`, "info");
-			},
-		});
-	}
+	const ok = () => !gated || process.env.DOTZ_OWNER_ASKED_FABLE === "1" || grantedHere();
+	const reason = (what: string, found: string) => `orchestrator-guard: ${what} uses an expensive model (${found}). Models listed in guard.expensive_models run only when the owner explicitly asked for it. Use the default worker model. If the owner asked for it, get a grant on that message (POST /api/expensive-grant {conversation, owner_message: <mid>}).`;
 	pi.on("before_subagent_spawn", event => {
 		const difficulty = takeDifficulty(event);
 		const evalBlock = evalSpawnBlock(event);
@@ -193,7 +183,7 @@ export function installDotzGate(pi: RuleHost, config: GuardConfig) {
 		if (!found || ownerPickedHere(event?.payload?.model, effort, config)) return;
 		flagged = true;
 		debug({ phase: "session-expensive", found });
-		ctx.ui?.notify?.(`orchestrator-guard: this session runs on an expensive model (${found}). Fable and max/xhigh effort are for explicit owner requests only. Do not change the model yourself: ask the owner whether it should stay (/fable-ok silences this).`, "warning");
+		ctx.ui?.notify?.(`orchestrator-guard: this session runs on an expensive model (${found}). Fable and max/xhigh effort are for explicit owner requests only. Do not change the model yourself: ask the owner whether it should stay.`, "warning");
 	};
 	return { gated, ok, reason, flag };
 }

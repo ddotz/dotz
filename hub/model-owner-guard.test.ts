@@ -153,16 +153,10 @@ describe("I1: a model change by an agent names an owner message", () => {
 });
 
 describe("I3: expensive-model grants held by the gateway", () => {
-	test("/fable-ok typed by the owner grants the conversation it was typed in, and the file keeps it", async () => {
+	test("/fable-ok is removed and rejected as an unknown command", async () => {
 		const r = await asOwner("POST", "/api/command", { text: "/fable-ok", from: "ch:7" });
-		expect(r.status).toBe(200);
-		const file = readJson(GRANTS) as Record<string, { until: string; by: string }>;
-		expect(Object.keys(file)).toEqual(["ch:7"]);
-		expect(file["ch:7"].by).toBe("owner");
-		expect(Date.parse(file["ch:7"].until)).toBeGreaterThan(Date.now());
-		expect(activeGrant("ch:7")?.by).toBe("owner");
-		expect(activeGrant("ch:8")).toBeUndefined();
-		expect(activeGrant("main")).toBeUndefined();
+		expect(r.status).toBe(400);
+		expect(activeGrant("ch:7")).toBeUndefined();
 	});
 
 	test("an expired grant reads as none and is dropped on the next write", async () => {
@@ -190,9 +184,9 @@ describe("I3: expensive-model grants held by the gateway", () => {
 		expect(activeGrant("main")?.by).toBe(`owner-message:${mid}`);
 	});
 
-	test("/fable-ok through the command route by the token is refused without an owner message", async () => {
+	test("/fable-ok through the command route by the token grants nothing", async () => {
 		const r = await asAgent("POST", "/api/command", { text: "/fable-ok", from: "ch:7" });
-		expect(r.status).toBe(403);
+		expect(r.status).toBe(400);
 		expect(activeGrant("ch:7")).toBeUndefined();
 	});
 });

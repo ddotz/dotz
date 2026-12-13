@@ -99,6 +99,7 @@ import { createSetupGate } from "../firstrun/setup-gate.ts";
 import { chartRoute } from "./chart.ts";
 import { flowAssetRoute } from "./flow-asset.ts";
 import { flowPluginsRoute } from "./flow-plugins.ts";
+import { mediaModelsRoute } from "./media-models.ts";
 
 const BOOT_ID = Date.now().toString(36);
 setAppName(NAME); setAppLang(lang());
@@ -664,6 +665,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		}
 		if (req.method === "GET" && url.pathname === "/api/flow/asset") return flowAssetRoute(url);
 		if (url.pathname.startsWith("/api/flow/plugins")) { const r = await flowPluginsRoute(req, url); if (r) return r; }
+		if (url.pathname === "/api/media-models") { const r = await mediaModelsRoute(req, url); if (r) return r; }
 		// A file of a conversation of this computer, opened from the other one: an upload the owner attached (the chip in the sent bubble),
 		// or a result file the bot posted or wrote ([file] lines, paths), under the same rules as this computer's own /api/file.
 		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/api/peer/file") {
@@ -684,18 +686,8 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 				return fail(error);
 			}
 		}
-		const sendResponse = await routeSend(req, url, parts, { peer });
-		if (sendResponse) return sendResponse;
-		const commentsResponse = await commentsRoute(req, url, parts);
-		if (commentsResponse) return commentsResponse;
-		const igDmResponse = await igDmRoute(req, url, parts);
-		if (igDmResponse) return igDmResponse;
-		const kakaoResponse = agentKakaoOwnerOnly(req, url, peer) ?? (await kakaoRoute(req, url, parts));
-		if (kakaoResponse) return kakaoResponse;
-		const settingsResponse = await routeSettings(req, url, parts);
-		if (settingsResponse) return settingsResponse;
-		const laneResponse = await routeLanes(req, url, parts, agentCall(req, peer));
-		if (laneResponse) return laneResponse;
+		const subResponse = (await routeSend(req, url, parts, { peer })) ?? (await commentsRoute(req, url, parts)) ?? (await igDmRoute(req, url, parts)) ?? agentKakaoOwnerOnly(req, url, peer) ?? (await kakaoRoute(req, url, parts)) ?? (await routeSettings(req, url, parts)) ?? (await routeLanes(req, url, parts, agentCall(req, peer)));
+		if (subResponse) return subResponse;
 		return new Response("not found", { status: 404 });
 	};
 	// A body that is not JSON is refused here, whichever route read it (hub/routes-util.ts body).

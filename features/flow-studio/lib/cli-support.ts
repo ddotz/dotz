@@ -170,7 +170,7 @@ export function runAsideRepl(
 	const proc = Bun.spawnSync(args, {
 		stdout: "pipe",
 		stderr: "pipe",
-		timeout: timeoutMs,
+		timeout: Math.max(timeoutMs + 25_000, 130_000),
 		env: secretOpts ? { ...process.env, ...secretOpts.env } : process.env,
 	});
 	const stdout = proc.stdout ? Buffer.from(proc.stdout).toString("utf8") : "";

@@ -25,6 +25,7 @@ export function buildGenerateScript(opts: {
 	projectUrl?: string;
 	aspect: string;
 	resolution?: string;
+	model?: string;
 	thinking?: string;
 	count: number;
 	videoMode?: "frames" | "ingredients";
@@ -41,6 +42,7 @@ export function buildGenerateScript(opts: {
 		projectUrl: opts.projectUrl ?? "",
 		aspect: opts.aspect,
 		resolution: opts.resolution ?? "",
+		model: opts.model ?? "",
 		thinking: opts.thinking ?? "",
 		count,
 		videoMode: opts.videoMode ?? "frames",
@@ -55,9 +57,34 @@ const CFG = ${cfg};
 ${sharedHelpersSource()}
 
 const configureSettings = async (p) => {
+  await dismissFlowOverlays(p);
   const trigger = p.getByRole("button", { name: /설정 트리거|Settings/i }).first();
   if (!(await clickIfVisible(trigger, 4000))) return;
   await sleep(400);
+
+  const pickModel = async (modelId) => {
+    if (!modelId) return;
+    const labels = {
+      "nano-banana-3": /Nano Banana 3/i,
+      "nano-banana-2": /Nano Banana 2/i,
+      "imagen-4": /Imagen 4/i,
+      "veo-3.1-fast": /Veo 3\.1\s*[-–]?\s*Fast/i,
+      "veo-3.1-quality": /Veo 3\.1\s*[-–]?\s*Quality/i,
+      "omni-1.2-flash": /Omni 1\.2/i,
+    };
+    const re = labels[modelId] || new RegExp(modelId.replace(/[-/\\\\^$*+?.()|[\\]{}]/g, "\\\\$&"), "i");
+    const modelBtn = p.getByRole("button", { name: /모델|Model|Nano Banana|Imagen|Veo|Omni/i }).first();
+    if (await clickIfVisible(modelBtn, 1200)) {
+      await sleep(200);
+      const picked =
+        (await clickIfVisible(p.getByRole("menuitemradio", { name: re }), 1200)) ||
+        (await clickIfVisible(p.getByRole("option", { name: re }), 1200)) ||
+        (await clickIfVisible(p.getByRole("menuitem", { name: re }), 1200)) ||
+        (await clickIfVisible(p.getByText(re).first(), 1200));
+      if (!picked) await p.keyboard.press("Escape").catch(() => false);
+      await sleep(200);
+    }
+  };
 
   if (CFG.kind === "video") {
     await clickIfVisible(p.getByRole("radio", { name: /동영상|Video/i }), 2500);
@@ -97,6 +124,7 @@ const configureSettings = async (p) => {
     }
   }
 
+  await pickModel(CFG.model);
   await clickIfVisible(p.getByRole("radio", { name: "x" + CFG.count, exact: true }), 2000);
   await p.keyboard.press("Escape").catch(() => false);
   await sleep(250);
@@ -106,6 +134,7 @@ let tab;
 try {
   tab = await openTab(CFG.projectUrl || "https://flow.google.com/");
   await sleep(1800);
+  await dismissFlowOverlays(tab);
 
   let gate = await detectFlowGate(tab);
   if (gate.blocked) {
@@ -119,6 +148,7 @@ try {
     await newBtn.click();
     await tab.waitForURL(/\\/project\\/[^/?#]+/, { timeout: 20000 });
     await sleep(1200);
+    await dismissFlowOverlays(tab);
     gate = await detectFlowGate(tab);
     if (gate.blocked) {
       emitResult({ ok: false, reason: gate.reason, url: gate.url });
@@ -139,7 +169,14 @@ try {
 
   const genBtn = tab.getByRole("button", { name: /생성 시작|Generate|Create/i }).first();
   await genBtn.waitFor({ state: "visible", timeout: 10000 });
+  await dismissFlowOverlays(tab);
   await genBtn.click();
+  await sleep(1200);
+  const stillUnsent = await promptBox.evaluate((el) => (el.innerText || el.textContent || "").trim()).catch(() => "");
+  if (stillUnsent && !(await genBtn.isDisabled().catch(() => true))) {
+    await dismissFlowOverlays(tab);
+    await genBtn.click({ force: true }).catch(() => false);
+  }
 
   const deadline = Date.now() + CFG.timeoutMs;
   let newHref = "";
@@ -326,6 +363,7 @@ let tab;
 try {
   tab = await openTab(CFG.editUrl);
   await sleep(1800);
+  await dismissFlowOverlays(tab);
 
   let gate = await detectFlowGate(tab);
   if (gate.blocked) {
@@ -531,6 +569,7 @@ let tab;
 try {
   tab = await openTab(CFG.editUrl);
   await sleep(1800);
+  await dismissFlowOverlays(tab);
 
   let gate = await detectFlowGate(tab);
   if (gate.blocked) {
@@ -648,6 +687,7 @@ let tab;
 try {
   tab = await openTab(CFG.editUrl);
   await sleep(1800);
+  await dismissFlowOverlays(tab);
 
   const gate = await detectFlowGate(tab);
   if (gate.blocked) {

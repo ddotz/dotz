@@ -14,6 +14,7 @@ bun {repo}/features/flow-studio/bin/flow.ts <command> [options]
    bun {repo}/features/flow-studio/bin/flow.ts brief --kind image --text "카페 사진 만들어줘" --json
    ```
    - `assessment.needsClarification === true`면 `assessment.cardMarkdown`을 `[ask]` 결정 카드로 한 번만 제시해요(최대 3개 축, 반복 질문 금지).
+   - **스타일·방향 리스트 추천 요청 시 대기 필수**: 오너가 "스타일 리스트 줘봐", "어떤 느낌으로 할지 몇 개 추천해줘"처럼 선택지·추천 목록을 요청한 경우, 목록과 결정 카드(`결정:`)만 제시하고 오너의 선택을 기다려요. 임의로 하나를 골라 바로 `generate`를 실행하면 안 돼요.
    - `assessment.needsClarification === false`면 질문 없이 바로 2단계로 진행해요.
    - 오너가 평소 선호를 말하면 `prefs set`으로 저장해 다음부터 묻지 않게 해요:
      ```bash

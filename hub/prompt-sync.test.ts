@@ -6,6 +6,7 @@ import { cfg, HUB_TOKEN, orchestratorModel, selectorOf } from "./config.ts";
 import { REST_QUIET_MS } from "./context.ts";
 import { ownerView } from "./gateway-added.ts";
 import { msg } from "./i18n.ts";
+import { mediaPromptNote } from "./media-models.ts";
 import { modeContract, planPromptSync, type PromptSync } from "./orchestrator-parts.ts";
 import type * as Orchestrator from "./orchestrator.ts";
 import { agy, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE } from "./runtime/agy.ts";
@@ -228,7 +229,7 @@ test("agy legacy and stale-hash resumed sessions (main, project conv, quick) syn
 
 	const wm = workspace("agy-main-stale");
 	const fullContract = modeContract(false);
-	const freshBaseline = planPromptSync({ runtime: agy, contract: fullContract, imageNote: msg().imageGenNote(AGY_IMAGE_MODEL), resume: false }).baseline!;
+	const freshBaseline = planPromptSync({ runtime: agy, contract: fullContract, imageNote: mediaPromptNote(AGY_IMAGE_MODEL), resume: false }).baseline!;
 	writeFileSync(wm.stateFile, JSON.stringify({ sessionFile: wm.sessionFile, runtime: "agy", promptSync: { contract: freshBaseline.contract, runtime: "outdated-hash" } }));
 	const main = mod.createOrchestrator({ key: "main", stateFile: wm.stateFile, source: "orchestrator", keepalive: false, asks: false });
 	instances.push(main);
@@ -323,7 +324,7 @@ test("agy manual /compact re-arms missing delta on stale sessions (live and afte
 
 	const wp = workspace("agy-partial-compact");
 	const fullContract = modeContract(false);
-	const freshBaseline = planPromptSync({ runtime: agy, contract: fullContract, imageNote: msg().imageGenNote(AGY_IMAGE_MODEL), resume: false }).baseline!;
+	const freshBaseline = planPromptSync({ runtime: agy, contract: fullContract, imageNote: mediaPromptNote(AGY_IMAGE_MODEL), resume: false }).baseline!;
 	writeFileSync(wp.stateFile, JSON.stringify({
 		key: "ch:partial-c",
 		sessionFile: wp.sessionFile,
@@ -406,7 +407,7 @@ test("agy stale resumed session auto-rotates to upgrade systemPrompt once idle a
 	const upgradedFile = join(ws.dir, "upgraded.jsonl");
 	writeFileSync(upgradedFile, "{}\n");
 	const fullContract = modeContract(false);
-	const freshBaseline = planPromptSync({ runtime: agy, contract: fullContract, imageNote: msg().imageGenNote(AGY_IMAGE_MODEL), resume: false }).baseline!;
+	const freshBaseline = planPromptSync({ runtime: agy, contract: fullContract, imageNote: mediaPromptNote(AGY_IMAGE_MODEL), resume: false }).baseline!;
 	writeFileSync(ws.stateFile, JSON.stringify({ key: "ch:stale-up", sessionFile: ws.sessionFile, runtime: "agy", model: curModel, activeModel: curModel, promptSync: { contract: freshBaseline.contract, runtime: freshBaseline.runtime } }));
 	const stale = mod.createOrchestrator({ key: "ch:stale-up", stateFile: ws.stateFile, source: "conv:ch:stale-up", keepalive: false, asks: false, env: { DOTZ_CONV: "ch:stale-up" }, restBlocked: () => false });
 	const answers: string[] = [];

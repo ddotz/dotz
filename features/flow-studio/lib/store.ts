@@ -51,7 +51,7 @@ export function writeAtomic(filePath: string, content: string): void {
 	renameSync(tmp, filePath);
 }
 
-function loadJsonFile<T>(filePath: string): T | null {
+export function loadJsonFile<T>(filePath: string): T | null {
 	if (!existsSync(filePath)) return null;
 	try {
 		return JSON.parse(readFileSync(filePath, "utf8")) as T;

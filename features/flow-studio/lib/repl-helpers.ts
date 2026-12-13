@@ -358,26 +358,52 @@ const downloadFromEdit = async (p, outPath, waitReadyMs = 75000, exportOpts = {}
   return { downloadedPath, suggestedFilename, selectedExportLabel };
 };
 
+const dismissFlowOverlays = async (p) => {
+  const consentBtn = p.getByRole("button", { name: /^(동의함|나중에|모두 동의|Accept all|Accept|Later|Got it|I agree)$/i }).first();
+  if (await consentBtn.isVisible({ timeout: 600 }).catch(() => false)) {
+    await consentBtn.click({ timeout: 2000 }).catch(() => false);
+    await sleep(350);
+  }
+};
+
 const fillFlowTextbox = async (p, locator, rawText) => {
   const clean = String(rawText || "").replace(/\\s*\\n+\\s*/g, " ").trim();
+  await dismissFlowOverlays(p);
   await locator.waitFor({ state: "visible", timeout: 15000 });
-  await locator.click();
+  await locator.click().catch(() => false);
+  await locator.evaluate((el) => {
+    if (typeof el.focus === "function") el.focus();
+  }).catch(() => false);
   await sleep(150);
   await p.keyboard.press("Meta+A").catch(() => false);
   await p.keyboard.press("Control+A").catch(() => false);
   await p.keyboard.press("Backspace").catch(() => false);
   await sleep(100);
+  const readVal = () =>
+    locator
+      .evaluate((el) => ("value" in el ? String(el.value || "") : (el.innerText || el.textContent || "")))
+      .catch(() => "");
   try {
     await p.keyboard.insertText(clean);
   } catch (e) {
     void e;
-    await locator.pressSequentially(clean, { delay: 5 });
   }
   await sleep(200);
-  const currentVal = await locator.evaluate((el) => ("value" in el ? String(el.value || "") : (el.innerText || el.textContent || ""))).catch(() => "");
-  if (!currentVal.trim()) {
-    await locator.click();
-    await locator.pressSequentially(clean, { delay: 8 });
+  if (!(await readVal()).trim()) {
+    await locator.evaluate((el, txt) => {
+      if (typeof el.focus === "function") el.focus();
+      try {
+        document.execCommand("selectAll", false);
+        document.execCommand("insertText", false, txt);
+      } catch (err) {
+        void err;
+      }
+    }, clean).catch(() => false);
+    await sleep(200);
+  }
+  if (!(await readVal()).trim()) {
+    await locator.click().catch(() => false);
+    await locator.pressSequentially(clean, { delay: 0 });
     await sleep(200);
   }
 };

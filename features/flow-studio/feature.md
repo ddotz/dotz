@@ -6,9 +6,9 @@ stage: orchestrator
 enabled: true
 applies_to: all
 ---
-오너가 이미지 생성·객체 단위 수정·영상 생성·영상 편집·이미지 애니메이션을 요청하면 `{repo}/features/flow-studio/SKILL.md`를 읽고 `bun {repo}/features/flow-studio/bin/flow.ts`를 사용해 디렉팅해요.
+오너가 이미지 생성·객체 단위 수정·영상 생성·영상 편집·이미지 애니메이션을 요청하면 **하네스 내장 `image-generator`보다 항상 우선해** `{repo}/features/flow-studio/SKILL.md`를 읽고 `bun {repo}/features/flow-studio/bin/flow.ts`를 사용해 디렉팅해요(Flow 스튜디오를 쓸 수 없거나 오너가 내장 이미지 모델을 명시한 경우에만 보조 수단으로 전환).
 
-- **메타 프롬프팅 필수**: 바로 생성하지 말고 먼저 `brief`로 요청의 명확도를 점검해요. 핵심 축(비율·스타일·카메라·오디오)이 비어 있을 때만 최대 1~3개 `결정:` 카드로 한 번만 묻고, 이미 충분히 구체적이거나 선호 설정이 있으면 묻지 않고 바로 실행해요.
+- **메타 프롬프팅 및 추천 요청 대기 필수**: 바로 생성하지 말고 먼저 `brief`로 요청의 명확도를 점검해요. 핵심 축(비율·스타일·카메라·오디오)이 비어 있거나, **오너가 "어떤 스타일로 할지 리스트 줘봐", "몇 개 추천해줘"처럼 후보·추천을 요구한 경우에는 절대 임의로 하나를 골라 먼저 생성하지 말고** 후보를 `결정:` 선택지 카드로 제시한 뒤 오너가 고를 때까지 기다려요. 이미 충분히 구체적이거나 선호 설정이 있으면 묻지 않고 바로 실행해요.
 - **정책 차단 자동 완화 재시도**: Google Flow 안전·정책 필터가 생성을 차단(`policy_blocked`)하면 CLI가 표현을 완화해 자동으로 최대 2회 재시도(총 3회 시도)해요. 3회 모두 차단되어 종료 코드 `4`가 나오면 더 우회하지 말고 오너에게 정책상 생성할 수 없다고 명확히 안내해요.
 - **비로그인 시 `dotz_auth` 로그인 절차**: `login_required`(종료 코드 `3`)가 나오면 `dotz_auth`(`kind: "secret"`, `site: "google-flow"`, `fields: ["username", "password"]`)로 계정 정보를 요청한 뒤 `bun hub/secrets-cli.ts get <secret-file> | bun {repo}/features/flow-studio/bin/flow.ts login --stdin-json --json`으로 자격 증명을 출력·로그 없이 주입해요. `mfa_required`나 `captcha_required`가 나오면 Aside에 열어 둔 탭에서 오너가 직접 인증을 마치도록 안내한 뒤 원래 명령을 재시도해요.
 - **네이티브 객체 감지·이동·크기 조절·삭제**: 이미지 생성·편집 시 Flow가 자동 감지한 객체(`objects`)의 정규화 좌표(`0..1000`)를 저장하고, 기존 에셋은 `inspect`로 수집해요. `edit --object <이름> --move <x1,y1,x2,y2>`(또는 `--delete-object`)로 Flow 네이티브 핸들을 직접 재생해 이동·크기 조절·삭제를 실행해요.

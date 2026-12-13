@@ -16,7 +16,6 @@ const CMDS = [
   { c: "/lanes", d: TX("chat.cmd.lanes") },
   { c: "/model", d: TX("chat.cmd.model"), args: [{ n: TX("chat.arg.target"), opts: slModelTargets, opt: true }, { n: TX("common.model"), opts: slModels, opt: true }, { n: TX("chat.arg.level"), opts: () => SL_LEVELS.map(v => [v]), opt: true }] },
   { c: "/effort", d: TX("chat.cmd.effort"), args: [{ n: TX("chat.arg.target"), opts: slModelTargets }, { n: TX("chat.arg.level"), opts: () => SL_LEVELS.map(v => [v]) }] },
-  { c: "/fable-ok", d: TX("chat.cmd.fable_ok") },
   { c: "/restart", d: TX("chat.cmd.restart"), args: [{ n: TX("chat.arg.target"), opts: () => [["orchestrator", botName], ["gateway", TX("chat.sl.gateway_all")], ...slLanes()] }] },
   { c: "/stop", d: TX("chat.cmd.stop"), args: [{ n: TX("common.session"), opts: slLanes }] },
   { c: "/resume", d: TX("chat.cmd.resume"), args: [{ n: TX("common.session"), opts: slLanes }, { n: TX("chat.arg.text"), free: true, opt: true }] },

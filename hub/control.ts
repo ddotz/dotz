@@ -18,7 +18,7 @@ import { convs, type Conv } from "./convsessions.ts";
 import { isProjectTarget } from "./projectchat.ts";
 import { isMailTarget } from "./conv-model.ts";
 import { MAIN, QUICK } from "./session-key.ts";
-import { convOfTarget, type Gate, grantExpensive, isAgentRequest, noteModelChange, ownerGate } from "./model-guard.ts";
+import { convOfTarget, type Gate, isAgentRequest, noteModelChange, ownerGate } from "./model-guard.ts";
 import { abortLane, applyChainChange as applyLaneChain, compactLane, laneLive, laneModels, lanes, restartLane, resumeByName, setLaneModel, setLaneWorkerModel, stopLane } from "./lanes.ts";
 import { cancelByOwner, applyChainChange as applyOrchestratorChain, applyModelChange, compact as compactOrchestrator, orch, orchestratorPid, restart as restartOrchestrator } from "./orchestrator.ts";
 import { keepsCacheOnEffort } from "./mid-effort.ts";
@@ -434,7 +434,7 @@ export async function setFallback(target: string, chain: unknown[]) {
 	return { ok: true, target, chain: clean.map(entryView), applied, note: FALLBACK_NOTE };
 }
 
-export const COMMANDS = ["help", "status", "context", "compact", "lanes", "model", "effort", "restart", "stop", "resume", "abort", "providers", "login", "logout", "quota", "account", "fable-ok"];
+export const COMMANDS = ["help", "status", "context", "compact", "lanes", "model", "effort", "restart", "stop", "resume", "abort", "providers", "login", "logout", "quota", "account"];
 
 // "/name args" or "!name args" with a known command name; anything else is not a command but an ordinary message, on every path
 // (web/js/14-slash-commands.js isSlashCommand is this test for the page, which also has commands of its own).
@@ -593,16 +593,6 @@ async function projectCommand(key: string, kind: "model" | "effort", first?: str
 	const level = (THINKING_LEVELS as readonly string[]).includes(first);
 	return changedCard(await setModel(key, level ? undefined : first, level ? first : second, force, by));
 }
-// The conversation /fable-ok typed in `from` allows: main, a project chat (ch:<id>) or a session (lane:<name>).
-function grantKeyOf(from: string): string {
-	if (isProjectTarget(from)) return from;
-	const name = from.replace(/^lane:/, "");
-	if (lanes.has(name)) return `lane:${name}`;
-	const key = convOf(from);
-	if (!key) return "main";
-	throw new ControlError("/fable-ok works in the main chat, a project chat or a session");
-}
-
 // What a /model or /effort command would change (same reading as execute), or undefined when it only shows: the guard asks an agent for an owner message by it.
 export function modelCommandChange(text: string, from?: string): { target: string; model?: string; thinking?: string } | undefined {
 	const cmd = parseCommand(text);
@@ -620,12 +610,11 @@ export function modelCommandChange(text: string, from?: string): { target: strin
 }
 const namesTarget = (a: string) => a === "orchestrator" || a === "lanes" || a === "workers" || lanes.has(a.replace(/^lane:/, ""));
 
-/** Who a slash command runs as, or why it is refused: a model change or /fable-ok from an agent needs the owner's message (hub/model-guard.ts ownerGate);
+/** Who a slash command runs as, or why it is refused: a model change from an agent needs the owner's message (hub/model-guard.ts ownerGate);
  * any other command runs as its caller, `agent` or the owner. `/api/command` and a chat message both ask here. */
 export function commandGate(line: string, from: string | undefined, agent: boolean, ownerMessage: unknown): Gate {
 	const change = modelCommandChange(line, from);
 	if (change) return ownerGate(agent, { conv: convOfTarget(change.target), model: change.model, thinking: change.thinking }, ownerMessage);
-	if (parseCommand(line)?.name === "fable-ok") return ownerGate(agent, { conv: from && /^(?:ch:\d+|lane:.+)$/.test(from) ? from : undefined, expensive: true }, ownerMessage);
 	return { by: agent ? "agent" : "owner" };
 }
 
@@ -704,11 +693,6 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 		case "effort": {
 			if (first && second) return changedCard(await setModel(normalizeTarget(first), undefined, second, force, by));
 			return targetCard(first ?? "orchestrator", "effort");
-		}
-		case "fable-ok": {
-			const conv = from ? grantKeyOf(from) : "main";
-			const g = grantExpensive(conv, by);
-			return card(t.fableOkTitle(conv), [{ label: t.fableOkUntil, value: clock(Date.parse(g.until)) }], { tone: "ok" });
 		}
 		case "restart":
 			if (first === "gateway") {

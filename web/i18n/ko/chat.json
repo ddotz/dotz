@@ -84,7 +84,6 @@
   "chat.cmd.lanes": "세션마다 상태와 모델",
   "chat.cmd.model": "모델 보기, 또는 대상의 모델 바꾸기",
   "chat.cmd.effort": "추론 강도 바꾸기",
-  "chat.cmd.fable_ok": "이 대화에서 비싼 모델(페이블)을 한동안 허용",
   "chat.cmd.restart": "에이전트 재시작 · 게이트웨이는 전체 재시작",
   "chat.cmd.stop": "세션 멈추기 (나중에 다시 시작할 수 있어요)",
   "chat.cmd.resume": "멈춘 세션 이어가기, 실행 중이면 메시지 보내기",
