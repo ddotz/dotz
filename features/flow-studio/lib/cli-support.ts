@@ -2,6 +2,11 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSy
 import { homedir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import type { FlowRegion, MediaKind } from "./meta-prompt.ts";
+import type {
+	CreateLocalPluginSpec,
+	FlowPluginCategory,
+	FlowPluginTrigger,
+} from "./plugin-manifest.ts";
 import type { PolicyRetryAttempt } from "./retry.ts";
 import { getProject, listProjects, type FlowAsset, type FlowDetectedObject, type FlowProject } from "./store.ts";
 
@@ -31,7 +36,7 @@ export type ReplResult = {
 	attempts?: PolicyRetryAttempt[];
 };
 
-const BOOLEAN_FLAGS = new Set(["json", "raw", "stdin-json", "delete-object", "help", "h"]);
+const BOOLEAN_FLAGS = new Set(["json", "raw", "stdin-json", "delete-object", "overwrite", "help", "h"]);
 
 export function parseArgv(argv: string[]): ParsedArgs {
 	const command = argv[0] && !argv[0].startsWith("-") ? argv[0] : "";
@@ -318,6 +323,46 @@ export function detectDownloadExt(result: ReplResult, fallbackKind: MediaKind): 
 	const raw = extname(result.downloadedPath || result.suggestedFilename || "").replace(/^\./, "").toLowerCase();
 	if (/^(png|jpe?g|webp|mp4|webm|mov|m4v)$/.test(raw)) return raw === "jpeg" ? "jpg" : raw;
 	return fallbackKind === "video" ? "mp4" : "png";
+}
+
+export function parsePluginCreateFlags(flags: Record<string, string | boolean>): CreateLocalPluginSpec {
+	const id = strFlag(flags, "id") ?? "";
+	const name = strFlag(flags, "name") ?? "";
+	if (!id || !name) {
+		throw new Error("plugin create requires --id <id> and --name <title>");
+	}
+	const splitCsv = (raw: string | undefined): string[] | undefined => {
+		if (!raw) return undefined;
+		const items = raw.split(",").map(s => s.trim()).filter(Boolean);
+		return items.length > 0 ? items : undefined;
+	};
+	const rawKinds = splitCsv(strFlag(flags, "kinds"));
+	const rawConfig = strFlag(flags, "config");
+	let config: Record<string, unknown> | undefined;
+	if (rawConfig) {
+		const parsed = JSON.parse(rawConfig) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			throw new Error("plugin create --config must be a JSON object");
+		}
+		config = parsed as Record<string, unknown>;
+	}
+	return {
+		id,
+		name,
+		...(strFlag(flags, "summary") ? { summary: strFlag(flags, "summary") } : {}),
+		...(strFlag(flags, "description") ? { description: strFlag(flags, "description") } : {}),
+		...(splitCsv(strFlag(flags, "used-in")) ? { usedIn: splitCsv(strFlag(flags, "used-in")) } : {}),
+		...(rawKinds ? { kinds: rawKinds as ("image" | "video")[] } : {}),
+		...(strFlag(flags, "category") ? { category: strFlag(flags, "category") as FlowPluginCategory } : {}),
+		...(strFlag(flags, "trigger") ? { trigger: strFlag(flags, "trigger") as FlowPluginTrigger } : {}),
+		...(splitCsv(strFlag(flags, "tags")) ? { tags: splitCsv(strFlag(flags, "tags")) } : {}),
+		...(strFlag(flags, "author") ? { author: strFlag(flags, "author") } : {}),
+		...(strFlag(flags, "entry") ? { entry: strFlag(flags, "entry") } : {}),
+		...(strFlag(flags, "runtime") ? { runtime: strFlag(flags, "runtime") as "bun" | "sh" | "exec" } : {}),
+		...(strFlag(flags, "version") ? { version: strFlag(flags, "version") } : {}),
+		...(config ? { config } : {}),
+		...(boolFlag(flags, "overwrite") ? { overwrite: true } : {}),
+	};
 }
 
 export function moveToFinalPath(sourcePath: string, finalPath: string): string {

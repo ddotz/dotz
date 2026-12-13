@@ -151,6 +151,7 @@ function st2SystemPane(goFn) {
       stRow("download", TX("settings.page.update"), stUpdateSub(), () => goFn("update"), updTag),
       stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
       stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
+      stRow("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
       stRow("harness", TX("common.system"), "", () => goFn("harness"))));
 }
 
@@ -234,6 +235,7 @@ function st2Mobile(goFn) {
     stRow("download", TX("settings.v2.version"), stUpdateSub(), () => goFn("update"), updTag),
     stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
     stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
+    stRow("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
     stRow("spark", TX("settings.row.intro"), "", () => introOpen()),
     stRow("harness", TX("common.system"), "", () => goFn("harness")));
 

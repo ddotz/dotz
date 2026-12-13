@@ -27,6 +27,7 @@ const SCREENS = {
   devices: { tab: "settings", sub: true, title: TX("base.title.devices"), ic: "key", html: true, chunk: "devices" },
   webaccess: { tab: "settings", sub: true, title: TX("base.title.webaccess"), ic: "open", html: true, chunk: "webaccess" },
   skills: { tab: "settings", sub: true, title: TX("settings.page.skills"), ic: "spark", html: true, chunk: "skills", keyed: true },
+  plugins: { tab: "settings", sub: true, title: TX("settings.page.plugins"), ic: "apps", html: true, chunk: "plugins" },
   project: { tab: "projects", title: TX("common.project"), ic: "projects", html: true, palette: false, keyed: true },
   projects: { tab: "projects", title: TX("common.projects"), ic: "projects", html: true, relay: true },
   monitoring: { tab: "monitoring", nav: 3, title: TX("common.connections"), ic: "apps", html: true, relay: true },

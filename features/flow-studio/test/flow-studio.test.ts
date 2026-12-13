@@ -35,15 +35,20 @@ import {
 import { runWithPolicyRetry, type PolicyRetryAttempt } from "../lib/retry.ts";
 import {
 	configurePlugin,
+	createLocalPlugin,
 	getPlugin,
 	installPluginArchive,
 	listPlugins,
+	PLUGIN_SCHEMA_VERSION,
 	pluginsRegistryPath,
 	pluginsRoot,
 	removePlugin,
 	runPostprocessPlugin,
 	setPluginEnabled,
+	type CreateLocalPluginSpec,
+	type FlowPluginCategory,
 	type FlowPluginManifest,
+	type FlowPluginTrigger,
 	type InstalledFlowPlugin,
 	type PostprocessPluginInput,
 	type PostprocessPluginResult,
@@ -882,7 +887,7 @@ function buildStoredZip(entries: Array<{ name: string; content: string }>): Uint
 function createZipPluginArchive(
 	workDir: string,
 	archiveName: string,
-	manifest: FlowPluginManifest,
+	manifest: Record<string, unknown> & { entry: string },
 	entrySource: string,
 	wrapperDir?: string,
 ): string {
@@ -958,16 +963,21 @@ describe("postprocess plugins", () => {
 	test("installs valid .zip plugin archive and supports lifecycle operations", () => {
 		const dataDir = makeTempDir();
 		const workDir = makeTempDir();
-		const manifest: FlowPluginManifest = {
+		const manifest = {
+			schemaVersion: PLUGIN_SCHEMA_VERSION,
 			id: "warm-lut",
 			name: "Warm Film LUT",
 			version: "1.0.0",
+			category: "postprocess" as FlowPluginCategory,
+			usedIn: ["Flow 스튜디오"],
 			description: "Adds warm color metadata",
-			kinds: ["image", "video"],
+			kinds: ["image", "video"] as ("image" | "video")[],
+			trigger: "manual" as FlowPluginTrigger,
 			entry: "run.ts",
-			runtime: "bun",
+			runtime: "bun" as const,
+			autoDeliver: false,
 			config: { strength: 0.7 },
-		};
+		} satisfies FlowPluginManifest;
 		const zipPath = createZipPluginArchive(
 			workDir,
 			"warm-lut.zip",
@@ -1188,5 +1198,269 @@ describe("postprocess plugins", () => {
 		if (!res.ok) {
 			expect(res.error).toContain("escapes target directory");
 		}
+	});
+
+	test("createLocalPlugin writes schemaVersion 1 plugin.json and runnable starter script", () => {
+		const dataDir = makeTempDir();
+		const spec: CreateLocalPluginSpec = {
+			id: "social-crop",
+			name: "소셜 비율 크롭",
+			summary: "에셋을 소셜 미디어 비율에 맞게 정리해요",
+			description: "생성된 에셋을 복사하고 메타데이터를 기록하는 스타터 플러그인입니다.",
+			usedIn: ["Flow 스튜디오", "소셜 배포"],
+			kinds: ["image"],
+			category: "export",
+			trigger: "auto",
+			tags: ["crop", "social"],
+		};
+		const created = createLocalPlugin(dataDir, spec);
+		expect(created.schemaVersion).toBe(PLUGIN_SCHEMA_VERSION);
+		expect(created.id).toBe("social-crop");
+		expect(created.category).toBe("export");
+		expect(created.trigger).toBe("auto");
+		expect(created.autoDeliver).toBe(true);
+		expect(created.author).toBe("dotz");
+		expect(created.usedIn).toEqual(["Flow 스튜디오", "소셜 배포"]);
+		expect(created.tags).toEqual(["crop", "social"]);
+		expect(created.enabled).toBe(true);
+
+		const onDisk = JSON.parse(readFileSync(join(created.installDir, "plugin.json"), "utf8")) as FlowPluginManifest;
+		expect(onDisk.schemaVersion).toBe(1);
+		expect(onDisk.summary).toBe(spec.summary);
+		expect(onDisk.usedIn).toEqual(["Flow 스튜디오", "소셜 배포"]);
+
+		expect(() => createLocalPlugin(dataDir, spec)).toThrow(/already exists/i);
+		const overwritten = createLocalPlugin(dataDir, { ...spec, version: "1.2.0", overwrite: true });
+		expect(overwritten.version).toBe("1.2.0");
+
+		const projId = "proj-starter";
+		const srcPath = nextAssetPath(dataDir, projId, "image", 1, "png");
+		mkdirSync(projectDir(dataDir, projId), { recursive: true });
+		writeFileSync(srcPath, "STARTER_IMG", "utf8");
+		const outPath = deliveredAssetPath(dataDir, projId, "social-crop", srcPath);
+
+		const runRes = runPostprocessPlugin({
+			dataDir,
+			pluginId: "social-crop",
+			sourcePath: srcPath,
+			outputPath: outPath,
+			kind: "image",
+			projectId: projId,
+			assetId: "a-starter",
+			version: 1,
+		});
+		expect(runRes.ok).toBe(true);
+		if (runRes.ok) {
+			expect(readFileSync(runRes.localPath, "utf8")).toBe("STARTER_IMG");
+			expect(runRes.meta).toEqual({ pluginId: "social-crop", schemaVersion: 1 });
+		}
+	});
+
+	test("plugin create CLI scaffolds and registers standardized schemaVersion 1 plugin", () => {
+		const dataDir = makeTempDir();
+		const proc = Bun.spawnSync(
+			[
+				"bun",
+				cliPath,
+				"plugin",
+				"create",
+				"--data-dir",
+				dataDir,
+				"--id",
+				"warm-preset",
+				"--name",
+				"웜 필름 프리셋",
+				"--summary",
+				"따뜻한 색감 프리셋 적용",
+				"--description",
+				"이미지와 영상에 필름 톤 프리셋을 적용합니다.",
+				"--used-in",
+				"Flow 스튜디오,영상 제작",
+				"--kinds",
+				"image,video",
+				"--category",
+				"postprocess",
+				"--trigger",
+				"manual",
+				"--tags",
+				"lut,warm",
+				"--author",
+				"dotz",
+				"--entry",
+				"run.ts",
+				"--runtime",
+				"bun",
+				"--json",
+			],
+			{ stdout: "pipe", stderr: "pipe", timeout: 15_000 },
+		);
+		expect(proc.exitCode).toBe(0);
+		const out = JSON.parse(Buffer.from(proc.stdout).toString("utf8")) as {
+			ok: boolean;
+			plugin: InstalledFlowPlugin;
+		};
+		expect(out.ok).toBe(true);
+		expect(out.plugin.schemaVersion).toBe(1);
+		expect(out.plugin.id).toBe("warm-preset");
+		expect(out.plugin.usedIn).toEqual(["Flow 스튜디오", "영상 제작"]);
+		expect(out.plugin.category).toBe("postprocess");
+		expect(out.plugin.trigger).toBe("manual");
+		expect(out.plugin.autoDeliver).toBe(false);
+		expect(out.plugin.tags).toEqual(["lut", "warm"]);
+		expect(getPlugin(dataDir, "warm-preset")?.summary).toBe("따뜻한 색감 프리셋 적용");
+	});
+
+	test("normalizes legacy plugin.json to schemaVersion 1 with plugin.original.json backup without breaking execution", () => {
+		const dataDir = makeTempDir();
+		const workDir = makeTempDir();
+		const originalScript = [
+			'import { readFileSync, writeFileSync } from "node:fs";',
+			'const req = JSON.parse(readFileSync(0, "utf8"));',
+			'writeFileSync(req.outputPath, `${readFileSync(req.sourcePath, "utf8")}:legacy`, "utf8");',
+			'console.log(JSON.stringify({ ok: true, outputPath: req.outputPath, meta: { legacy: true } }));',
+			"",
+		].join("\n");
+		const legacyManifest = {
+			id: "legacy-grade",
+			name: "Legacy Grade",
+			version: "0.9.0",
+			description: "First line summary\nSecond line details",
+			kinds: ["image"],
+			entry: "run.ts",
+		};
+		const zipPath = createZipPluginArchive(workDir, "legacy-grade.zip", legacyManifest, originalScript);
+
+		const installed = installPluginArchive(dataDir, zipPath);
+		expect(installed.schemaVersion).toBe(1);
+		expect(installed.category).toBe("postprocess");
+		expect(installed.usedIn).toEqual(["Flow 스튜디오"]);
+		expect(installed.trigger).toBe("manual");
+		expect(installed.autoDeliver).toBe(false);
+		expect(installed.summary).toBe("First line summary");
+		expect(installed.author).toBe("external");
+		expect(installed.convertedFrom).toBe("legacy-plugin-json");
+
+		const backupPath = join(installed.installDir, "plugin.original.json");
+		expect(existsSync(backupPath)).toBe(true);
+		const backupJson = JSON.parse(readFileSync(backupPath, "utf8")) as Record<string, unknown>;
+		expect(backupJson.schemaVersion).toBeUndefined();
+		expect(backupJson.id).toBe("legacy-grade");
+
+		const convertedJson = JSON.parse(
+			readFileSync(join(installed.installDir, "plugin.json"), "utf8"),
+		) as FlowPluginManifest;
+		expect(convertedJson.schemaVersion).toBe(1);
+		expect(convertedJson.convertedFrom).toBe("legacy-plugin-json");
+		expect(readFileSync(join(installed.installDir, "run.ts"), "utf8")).toBe(originalScript);
+
+		const projId = "proj-legacy";
+		const srcPath = nextAssetPath(dataDir, projId, "image", 1, "png");
+		mkdirSync(projectDir(dataDir, projId), { recursive: true });
+		writeFileSync(srcPath, "RAW", "utf8");
+		const res = runPostprocessPlugin({
+			dataDir,
+			pluginId: "legacy-grade",
+			sourcePath: srcPath,
+			outputPath: deliveredAssetPath(dataDir, projId, "legacy-grade", srcPath),
+			kind: "image",
+			projectId: projId,
+			assetId: "a-leg",
+			version: 1,
+		});
+		expect(res.ok).toBe(true);
+		if (res.ok) {
+			expect(readFileSync(res.localPath, "utf8")).toBe("RAW:legacy");
+		}
+
+		const futureZip = createZipPluginArchive(
+			makeTempDir(),
+			"future.zip",
+			{ ...legacyManifest, id: "future-plug", schemaVersion: 99 },
+			originalScript,
+		);
+		expect(() => installPluginArchive(dataDir, futureZip)).toThrow(/Unsupported plugin\.json schemaVersion/i);
+	});
+
+	test("converts external archive with package.json + README.md + index.ts non-destructively and executes cleanly", () => {
+		const dataDir = makeTempDir();
+		const workDir = makeTempDir();
+		const srcRoot = join(workDir, "pkg-src", "cool-filter-repo");
+		mkdirSync(srcRoot, { recursive: true });
+
+		const indexScript = [
+			'import { readFileSync, writeFileSync } from "node:fs";',
+			'const req = JSON.parse(readFileSync(0, "utf8"));',
+			'writeFileSync(req.outputPath, `${readFileSync(req.sourcePath, "utf8")}:pkg-ext`, "utf8");',
+			'console.log(JSON.stringify({ ok: true, outputPath: req.outputPath, meta: { ext: "pkg" } }));',
+			"",
+		].join("\n");
+		writeFileSync(
+			join(srcRoot, "package.json"),
+			`${JSON.stringify(
+				{
+					name: "@acme/Cool_Filter",
+					version: "2.1.0",
+					description: "Applies external cool cinema tone to assets",
+					main: "index.ts",
+					author: { name: "Acme Labs" },
+					keywords: ["filter", "cinema"],
+				},
+				null,
+				2,
+			)}\n`,
+			"utf8",
+		);
+		writeFileSync(join(srcRoot, "README.md"), "# Cool Filter\n\nExternal cool tone filter for Flow.\n", "utf8");
+		writeFileSync(join(srcRoot, "index.ts"), indexScript, "utf8");
+
+		const zipPath = join(workDir, "cool-filter.zip");
+		const zipProc = Bun.spawnSync(["zip", "-q", "-r", zipPath, "."], {
+			cwd: join(workDir, "pkg-src"),
+			stdout: "pipe",
+			stderr: "pipe",
+			timeout: 15_000,
+		});
+		expect(zipProc.exitCode).toBe(0);
+
+		const installed = installPluginArchive(dataDir, zipPath);
+		expect(installed.schemaVersion).toBe(1);
+		expect(installed.id).toBe("cool_filter");
+		expect(installed.name).toBe("@acme/Cool_Filter");
+		expect(installed.version).toBe("2.1.0");
+		expect(installed.entry).toBe("index.ts");
+		expect(installed.runtime).toBe("bun");
+		expect(installed.kinds).toEqual(["image", "video"]);
+		expect(installed.category).toBe("postprocess");
+		expect(installed.usedIn).toEqual(["Flow 스튜디오"]);
+		expect(installed.trigger).toBe("manual");
+		expect(installed.author).toBe("Acme Labs");
+		expect(installed.tags).toEqual(["filter", "cinema"]);
+		expect(installed.convertedFrom).toBe("package-json");
+		expect(readFileSync(join(installed.installDir, "index.ts"), "utf8")).toBe(indexScript);
+		expect(existsSync(join(installed.installDir, "plugin.json"))).toBe(true);
+
+		const projId = "proj-ext";
+		const srcPath = nextAssetPath(dataDir, projId, "image", 1, "png");
+		mkdirSync(projectDir(dataDir, projId), { recursive: true });
+		writeFileSync(srcPath, "IMG", "utf8");
+		const res = runPostprocessPlugin({
+			dataDir,
+			pluginId: installed.id,
+			sourcePath: srcPath,
+			outputPath: deliveredAssetPath(dataDir, projId, installed.id, srcPath),
+			kind: "image",
+			projectId: projId,
+			assetId: "a-ext",
+			version: 1,
+		});
+		expect(res.ok).toBe(true);
+		if (res.ok) {
+			expect(readFileSync(res.localPath, "utf8")).toBe("IMG:pkg-ext");
+			expect(res.meta).toEqual({ ext: "pkg" });
+		}
+
+		const noEntryZip = join(workDir, "no-entry.zip");
+		writeFileSync(noEntryZip, buildStoredZip([{ name: "notes.txt", content: "just text" }]));
+		expect(() => installPluginArchive(dataDir, noEntryZip)).toThrow(/No valid runnable entrypoint/i);
 	});
 });

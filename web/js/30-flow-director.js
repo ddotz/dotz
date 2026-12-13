@@ -531,7 +531,6 @@ function flowDirHeader() {
     el("div", { class: "apps-hb" },
       el("h2", { class: "apps-n", text: title }),
       el("p", { class: "apps-p", title: FLOW_DIR.path, text: sub })),
-    flowDirPluginsToggleButton(),
     editUrl ? el("a", { class: "btn text sm fd-flow-link", href: editUrl, target: "_blank", rel: "noopener" }, icon("open"), el("span", { text: TX("chat.fd.open_flow") })) : null,
     FLOW_DIR.narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("chat.fd.close"), title: TX("common.close"), onclick: canvasClose }, icon("close")));
   const old = $(".fd-hd", FLOW_DIR.refs.pane);
@@ -720,7 +719,6 @@ function flowDirectorReset() {
   FLOW_DIR.upserting = false;
   FLOW_DIR.mediaSrc = "";
   FLOW_DIR.refs = null;
-  if (typeof flowDirPluginsReset === "function") flowDirPluginsReset();
 }
 
 function flowDirectorOpen(path, name, pc) {
@@ -759,8 +757,7 @@ function flowDirectorOpen(path, name, pc) {
   const hintEl = el("span", { class: "fd-st-tx" });
   const doneBtn = el("button", { class: "fd-btn fd-done-btn", type: "button", hidden: true, text: TX("chat.fd.done_back"), onclick: canvasClose });
   const status = el("div", { class: "fd-status" }, pill, hintEl, doneBtn);
-  const plugPane = flowDirPluginsMount(flowDirHeader);
-  const body = el("div", { class: "fd-body" }, toolbar, plugPane, stage, verWrap, status);
+  const body = el("div", { class: "fd-body" }, toolbar, stage, verWrap, status);
   FLOW_DIR.refs = { pane, stage, seg, objBtn, boxBtn, lassoBtn, modeBtns: [boxBtn, lassoBtn], vbar, grabBtn, obar, objResetBtn, objDelBtn, undoBtn, clearBtn, cmpBtn, doneBtn, mediaBox, fx: null, svg: null, badges: null, video: null, verWrap, verList, pill, hintEl };
   pane.append(body);
   flowDirHeader();

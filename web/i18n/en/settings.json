@@ -497,5 +497,20 @@
   "settings.v2.ver_label": "dotz {version}",
   "settings.v2.version": "Version",
   "settings.display.hide_unread": "Hide unread status",
-  "settings.display.hide_unread_sub": "When on, hides unread dots and badges and keeps needs-reply and drafts"
+  "settings.display.hide_unread_sub": "When on, hides unread dots and badges and keeps needs-reply and drafts",
+  "settings.page.plugins": "Plugins",
+  "settings.row.plugins": "Import, export, and manage local plugins",
+  "settings.plugins.import": "Import",
+  "settings.plugins.export": "Export",
+  "settings.plugins.export_all": "Export all",
+  "settings.plugins.installed": "Installed plugins",
+  "settings.plugins.empty": "No plugins installed",
+  "settings.plugins.load_failed": "Couldn't load plugins",
+  "settings.plugins.on_aria": "Turn on {name} plugin",
+  "settings.plugins.off_aria": "Turn off {name} plugin",
+  "settings.plugins.used_flow": "Flow Studio",
+  "settings.plugins.imported": "Imported plugin {name}",
+  "settings.plugins.del_title": "Delete {name}",
+  "settings.plugins.del_body": "Removes this plugin's files and settings. This can't be undone.",
+  "settings.plugins.deleted": "Deleted {name}"
 }

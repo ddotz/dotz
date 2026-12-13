@@ -288,17 +288,5 @@
   "chat.fd.versions": "Versions",
   "chat.fd.comparing": "Comparing v1",
   "chat.fd.sub_flow": "Flow project",
-  "chat.fd.sub_media": "Media edit",
-  "chat.fd.plugins": "Plugins",
-  "chat.fd.plugins_title": "Local post-process plugins",
-  "chat.fd.plugin_import": "Import",
-  "chat.fd.plugin_export": "Export",
-  "chat.fd.plugin_empty": "No local plugins installed. Import a .zip or .tar.gz archive.",
-  "chat.fd.plugin_imported": "Imported plugin {name}",
-  "chat.fd.plugin_removed": "Removed plugin",
-  "chat.fd.plugin_on": "On",
-  "chat.fd.plugin_off": "Off",
-  "chat.fd.plugin_delete": "Delete",
-  "chat.fd.plugin_kind_image": "Image",
-  "chat.fd.plugin_kind_video": "Video"
+  "chat.fd.sub_media": "Media edit"
 }

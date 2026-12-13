@@ -117,27 +117,48 @@ bun {repo}/features/flow-studio/bin/flow.ts animate \
 
 오너가 직접 제공한 로컬 `.zip` 또는 `.tar.gz`/`.tgz` 후처리 플러그인(예: LUT 색보정, 소셜 미디어 비율 크롭, 포맷 변환, 커스텀 후처리 스크립트)을 `~/.dotz/flow/plugins/`에 안전하게 설치하고, 생성·수정·애니메이션된 Flow 에셋에 실행할 수 있어요.
 
-### 4-1. 플러그인 설치 및 관리 (`plugin`)
+### 4-1. 플러그인 생성·설치 및 관리 (`plugin`)
 
-오너가 로컬 아카이브 파일을 넘겨주며 설치를 요청하면 `plugin install`로 압축 경로·심볼릭 링크·매니페스트 검증 후 설치해요.
+- **dotz가 오너를 위해 커스텀 로컬 플러그인을 직접 만들 때**는 반드시 `flow.ts plugin create`로 스캐폴딩하거나(또는 `schemaVersion: 1` 전체 메타데이터 `name`, `summary`, `description`, `usedIn`, `category`, `kinds`, `trigger`를 빠짐없이 작성해) **설정 → 시스템 → 플러그인** 화면에 균일하게 표시되도록 해야 해요.
+- **오너가 외부 `.zip` / `.tar.gz` / `.tgz` 플러그인 아카이브를 전달해 설치를 요청할 때**는 `plugin install`을 실행해요.
+  - 압축 경로 이탈·심볼릭 링크 탈출 검증을 먼저 수행해요.
+  - **비파괴 자동 변환**: 원본 실행 스크립트·코드·에셋·설정 값은 단 1바이트도 수정하지 않아요.
+    - 레거시/부분 `plugin.json`이면 원본을 `plugin.original.json`으로 보존한 뒤 누락된 메타 필드를 채운 `schemaVersion: 1` `plugin.json`을 저장해요(`convertedFrom: "legacy-plugin-json"`).
+    - `plugin.json`이 없는 외부 아카이브(`package.json`, `manifest.json`, `README.md`, 또는 `run.ts`/`index.ts`/`run.sh` 등 실행 진입점 포함)도 메타와 진입점을 자동 감지해 `schemaVersion: 1` `plugin.json`을 생성해요(`convertedFrom: "package-json" | "archive-auto"`).
 
 ```bash
-# 로컬 .zip / .tar.gz / .tgz 플러그인 설치
+# 새 로컬 플러그인 스캐폴딩 (권장: 표준 schemaVersion 1 plugin.json + 스타터 run.ts 생성)
+bun {repo}/features/flow-studio/bin/flow.ts plugin create \
+  --id warm-film-lut \
+  --name "웜 필름 색보정" \
+  --summary "이미지와 영상에 따뜻한 필름 색감을 적용해요" \
+  --description "생성된 Flow 에셋에 따뜻한 색감 LUT 프리셋을 적용해 출력본을 저장합니다." \
+  --used-in "Flow 스튜디오,이미지 후처리" \
+  --kinds image,video \
+  --category postprocess \
+  --trigger manual \
+  --tags lut,color,film \
+  --author dotz \
+  --entry run.ts \
+  --runtime bun \
+  --json
+
+# 로컬 .zip / .tar.gz / .tgz 플러그인 설치 (레거시·외부 아카이브 비파괴 자동 변환 포함)
 bun {repo}/features/flow-studio/bin/flow.ts plugin install /path/to/color-grade.zip --json
 
 # 설치된 플러그인 목록 조회
 bun {repo}/features/flow-studio/bin/flow.ts plugin list --json
 
 # 활성화 / 비활성화
-bun {repo}/features/flow-studio/bin/flow.ts plugin enable color-grade --json
-bun {repo}/features/flow-studio/bin/flow.ts plugin disable color-grade --json
+bun {repo}/features/flow-studio/bin/flow.ts plugin enable warm-film-lut --json
+bun {repo}/features/flow-studio/bin/flow.ts plugin disable warm-film-lut --json
 
 # 플러그인 설정 조회 / 병합 갱신
-bun {repo}/features/flow-studio/bin/flow.ts plugin config color-grade --json
-bun {repo}/features/flow-studio/bin/flow.ts plugin config color-grade --set '{"lut":"warm-film","strength":0.8}' --json
+bun {repo}/features/flow-studio/bin/flow.ts plugin config warm-film-lut --json
+bun {repo}/features/flow-studio/bin/flow.ts plugin config warm-film-lut --set '{"lut":"warm-film","strength":0.8}' --json
 
 # 플러그인 삭제
-bun {repo}/features/flow-studio/bin/flow.ts plugin remove color-grade --json
+bun {repo}/features/flow-studio/bin/flow.ts plugin remove warm-film-lut --json
 ```
 
 ### 4-2. 에셋 후처리 실행 (`postprocess`)
@@ -153,34 +174,56 @@ bun {repo}/features/flow-studio/bin/flow.ts postprocess \
 # 특정 플러그인만 지정 실행
 bun {repo}/features/flow-studio/bin/flow.ts postprocess \
   --project <projectId> \
-  --plugin color-grade \
+  --plugin warm-film-lut \
   --json
 ```
 
 - 출력 파일은 프로젝트 폴더에 `<pluginId>-<원본이름>`으로 저장되며, `meta.json`의 `delivered` 배열에 기록되고 `[file] /abs/path`로 출력돼요.
 - 설치·활성화된 플러그인이 없으면 오류 없이 안내 메시지를 출력하고 정상 종료해요.
 
-### 4-3. 플러그인 매니페스트(`plugin.json`) 및 입출력 프로토콜
+### 4-3. 표준 플러그인 메타 규격 (`plugin.json` `schemaVersion: 1`) 및 입출력 프로토콜
 
-아카이브 루트 또는 단일 최상위 디렉터리 안에 `plugin.json`이 있어야 해요.
+아카이브 루트 또는 단일 최상위 디렉터리 안에 `plugin.json`이 저장되며, **설정 → 시스템 → 플러그인**에서 아래 표준 필드를 표시해요.
+
+| 필드 | 필수 | 형식 / 제약 | 기본값 / 설명 |
+| --- | --- | --- | --- |
+| `schemaVersion` | 권장 | 정수 (`1`) | 기본 `1` (`> 1`은 미지원 오류로 거부) |
+| `id` | 필수 | `/^[a-z0-9][a-z0-9_-]{0,47}$/` | 플러그인 고유 식별자 및 설치 폴더명 |
+| `name` | 필수 | 비어 있지 않은 문자열 | UI에 표시되는 플러그인 이름 |
+| `version` | 필수 | 비어 있지 않은 문자열 | 버전 문자열 (스캐폴딩 기본 `"1.0.0"`) |
+| `category` | 권장 | `"postprocess" \| "prompt" \| "export" \| "utility"` | 기본 `"postprocess"` |
+| `summary` | 선택 | 문자열 (`<= 120`자) | 목록 카드 한 줄 요약 |
+| `description` | 선택 | 문자열 (`<= 600`자) | 상세 동작 설명 |
+| `usedIn` | 권장 | 문자열 또는 문자열 배열 (최대 6개) | 기본 `["Flow 스튜디오"]` — 사용처 배지 |
+| `kinds` | 필수 | `("image" \| "video")[]` (1개 이상) | 지원하는 에셋 종류 |
+| `trigger` | 권장 | `"manual" \| "auto"` | 기본 `"manual"` (`autoDeliver`와 자동 동기화) |
+| `entry` | 필수 | 플러그인 디렉터리 내부 상대 경로 | 실행 진입 파일 (경로 이탈·심볼릭 링크 차단) |
+| `runtime` | 선택 | `"bun" \| "sh" \| "exec"` | 기본 `"bun"` (`.sh`는 `"sh"`) |
+| `author` | 선택 | 문자열 (`<= 60`자) | 스캐폴딩 기본 `"dotz"`, 외부 변환 기본 `"external"` |
+| `tags` | 선택 | 문자열 배열 (최대 8개) | 검색·분류용 태그 |
+| `config` | 선택 | JSON 객체 | 플러그인 기본 설정값 |
 
 ```json
 {
-  "id": "color-grade",
-  "name": "Warm Film LUT",
+  "schemaVersion": 1,
+  "id": "warm-film-lut",
+  "name": "웜 필름 색보정",
   "version": "1.0.0",
-  "description": "Applies a warm cinematic color grade",
+  "category": "postprocess",
+  "summary": "이미지와 영상에 따뜻한 필름 색감을 적용해요",
+  "description": "생성된 Flow 에셋에 따뜻한 색감 LUT 프리셋을 적용해 출력본을 저장합니다.",
+  "usedIn": ["Flow 스튜디오", "이미지 후처리"],
   "kinds": ["image", "video"],
+  "trigger": "manual",
   "entry": "run.ts",
   "runtime": "bun",
   "autoDeliver": false,
+  "author": "dotz",
+  "tags": ["lut", "color", "film"],
   "config": { "strength": 0.8 }
 }
 ```
 
-- `id`: `/^[a-z0-9][a-z0-9_-]{0,47}$/`
-- `kinds`: `"image"`, `"video"` 중 하나 이상
-- `entry`: 플러그인 디렉터리 내부의 상대 경로 (`runtime`은 `"bun"` | `"sh"` | `"exec"`, 기본 `"bun"`)
 - **stdin (JSON)**: `{ pluginId, sourcePath, outputPath, kind, projectId, assetId, version, aspect?, resolution?, config }`
 - **stdout (마지막 JSON 줄)**: `{ "ok": true, "outputPath": "<대상 디렉터리 내 출력 경로>", "meta": { ... } }` 또는 실패 시 `{ "ok": false, "error": "사유" }`
 

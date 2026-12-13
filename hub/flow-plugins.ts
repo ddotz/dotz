@@ -1,15 +1,4 @@
-import {
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { DATA_DIR, writeAtomic } from "./config.ts";
@@ -17,16 +6,27 @@ import { json } from "./routes-util.ts";
 
 type FlowPluginKind = "image" | "video";
 type FlowPluginRuntime = "bun" | "sh" | "exec";
+type FlowPluginCategory = "postprocess" | "prompt" | "export" | "utility";
+type FlowPluginTrigger = "manual" | "auto";
+type FlowPluginConvertedFrom = "legacy-plugin-json" | "package-json" | "archive-auto";
 
 type FlowPluginManifest = {
+	schemaVersion: number;
 	id: string;
 	name: string;
 	version: string;
+	category: FlowPluginCategory;
+	summary?: string;
 	description?: string;
+	usedIn?: string[];
 	kinds: FlowPluginKind[];
+	trigger: FlowPluginTrigger;
 	entry: string;
 	runtime?: FlowPluginRuntime;
 	autoDeliver?: boolean;
+	author?: string;
+	tags?: string[];
+	convertedFrom?: FlowPluginConvertedFrom;
 	config?: Record<string, unknown>;
 };
 
@@ -40,50 +40,78 @@ const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const MAX_ARCHIVE_BYTES = 20 * 1024 * 1024;
 const MAX_JSON_BODY_BYTES = 28 * 1024 * 1024;
 const SPAWN_TIMEOUT_MS = 30_000;
+const DEFAULT_USED_IN = ["Flow 스튜디오"];
 const VALID_KINDS = new Set<FlowPluginKind>(["image", "video"]);
 const VALID_RUNTIMES = new Set<FlowPluginRuntime>(["bun", "sh", "exec"]);
+const VALID_CATEGORIES = new Set<FlowPluginCategory>(["postprocess", "prompt", "export", "utility"]);
+const VALID_TRIGGERS = new Set<FlowPluginTrigger>(["manual", "auto"]);
+const VALID_CONVERTED = new Set<FlowPluginConvertedFrom>(["legacy-plugin-json", "package-json", "archive-auto"]);
+const ENTRY_CANDIDATES = ["run.ts", "index.ts", "main.ts", "run.js", "index.js", "main.js", "run.sh", "index.sh", "main.sh"];
 const IGNORED_TOP = new Set(["__MACOSX", ".DS_Store"]);
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-	return !!v && typeof v === "object" && !Array.isArray(v);
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isWithinRoot = (target: string, root: string): boolean => target === root || target.startsWith(root + sep);
+const pluginsRootDir = (dataDir: string): string => join(dataDir, "flow", "plugins");
+const registryFilePath = (dataDir: string): string => join(dataDir, "flow", "plugins.json");
+const cleanupPath = (target: string): void => { try { rmSync(target, { recursive: true, force: true }); } catch { return; } };
+const resolveCanonical = (p: string): string | null => { try { return realpathSync(p); } catch { return null; } };
+
+function firstSentence(text: string | undefined, maxLen: number): string | undefined {
+	if (!text) return undefined;
+	const clean = text.replace(/\s+/g, " ").trim();
+	if (!clean) return undefined;
+	const m = /^(.+?[.!?。])(?:\s|$)/.exec(clean);
+	const picked = (m ? m[1]! : clean).trim();
+	return picked.length > maxLen ? `${picked.slice(0, maxLen - 1).trimEnd()}…` : picked;
 }
 
-function cleanupPath(target: string): void {
-	try {
-		rmSync(target, { recursive: true, force: true });
-	} catch {
-		return;
+function normalizeStringList(raw: unknown, label: string, maxItems: number, maxLen: number, allowSingle = false): { ok: true; value?: string[] } | { ok: false; error: string } {
+	if (raw === undefined) return { ok: true };
+	const items = allowSingle && typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : null;
+	if (!items) return { ok: false, error: `invalid plugin ${label}` };
+	const out: string[] = [];
+	for (const item of items) {
+		if (typeof item !== "string") return { ok: false, error: `invalid plugin ${label} item` };
+		const trimmed = item.trim();
+		if (!trimmed) continue;
+		if (trimmed.length > maxLen) return { ok: false, error: `plugin ${label} item too long` };
+		if (!out.includes(trimmed)) out.push(trimmed);
+		if (out.length > maxItems) return { ok: false, error: `too many plugin ${label} items` };
 	}
+	return { ok: true, ...(out.length > 0 ? { value: out } : {}) };
 }
 
-function resolveCanonical(p: string): string | null {
-	try {
-		return realpathSync(p);
-	} catch {
-		return null;
-	}
+function parseOptionalText(raw: unknown, label: string, maxLen: number): { ok: true; value?: string } | { ok: false; error: string } {
+	if (raw === undefined) return { ok: true };
+	if (typeof raw !== "string") return { ok: false, error: `invalid plugin ${label}` };
+	const trimmed = raw.trim();
+	if (trimmed.length > maxLen) return { ok: false, error: `plugin ${label} too long` };
+	return { ok: true, ...(trimmed ? { value: trimmed } : {}) };
 }
 
-function isWithinRoot(target: string, root: string): boolean {
-	return target === root || target.startsWith(root + sep);
-}
-
-function pluginsRootDir(dataDir: string): string {
-	return join(dataDir, "flow", "plugins");
-}
-
-function registryFilePath(dataDir: string): string {
-	return join(dataDir, "flow", "plugins.json");
+function parseOptionalEnum<T extends string>(raw: unknown, valid: Set<T>, label: string): { ok: true; value?: T } | { ok: false; error: string } {
+	if (raw === undefined) return { ok: true };
+	if (typeof raw !== "string" || !valid.has(raw as T)) return { ok: false, error: `invalid plugin ${label}` };
+	return { ok: true, value: raw as T };
 }
 
 function parseManifestObject(raw: unknown): { ok: true; manifest: FlowPluginManifest } | { ok: false; error: string } {
 	if (!isPlainObject(raw)) return { ok: false, error: "plugin.json must be a JSON object" };
+	let schemaVersion = 1;
+	if (raw.schemaVersion !== undefined) {
+		if (typeof raw.schemaVersion !== "number" || !Number.isInteger(raw.schemaVersion) || raw.schemaVersion < 1) {
+			return { ok: false, error: "invalid plugin schemaVersion" };
+		}
+		schemaVersion = raw.schemaVersion;
+	}
 	const id = typeof raw.id === "string" ? raw.id.trim() : "";
 	if (!PLUGIN_ID_RE.test(id)) return { ok: false, error: "invalid plugin id" };
 	const name = typeof raw.name === "string" ? raw.name.trim() : "";
 	if (!name || name.length > 120) return { ok: false, error: "invalid plugin name" };
 	const version = typeof raw.version === "string" ? raw.version.trim() : "";
 	if (!version || version.length > 40) return { ok: false, error: "invalid plugin version" };
+	const categoryRes = parseOptionalEnum(raw.category, VALID_CATEGORIES, "category");
+	if (!categoryRes.ok) return categoryRes;
 	if (!Array.isArray(raw.kinds) || raw.kinds.length === 0) return { ok: false, error: "plugin kinds required" };
 	const kinds: FlowPluginKind[] = [];
 	for (const k of raw.kinds) {
@@ -94,39 +122,43 @@ function parseManifestObject(raw: unknown): { ok: true; manifest: FlowPluginMani
 	if (!entry || entry.includes("\0") || entry.startsWith("/") || entry.startsWith("~") || entry.startsWith("\\") || entry.split(/[\\/]/).includes("..")) {
 		return { ok: false, error: "invalid plugin entry path" };
 	}
-	let runtime: FlowPluginRuntime | undefined;
-	if (raw.runtime !== undefined) {
-		if (typeof raw.runtime !== "string" || !VALID_RUNTIMES.has(raw.runtime as FlowPluginRuntime)) {
-			return { ok: false, error: "invalid plugin runtime" };
-		}
-		runtime = raw.runtime as FlowPluginRuntime;
-	}
-	let description: string | undefined;
-	if (raw.description !== undefined) {
-		if (typeof raw.description !== "string") return { ok: false, error: "invalid plugin description" };
-		const trimmed = raw.description.trim();
-		if (trimmed.length > 400) return { ok: false, error: "plugin description too long" };
-		if (trimmed) description = trimmed;
-	}
-	let autoDeliver: boolean | undefined;
-	if (raw.autoDeliver !== undefined) {
-		if (typeof raw.autoDeliver !== "boolean") return { ok: false, error: "invalid autoDeliver flag" };
-		autoDeliver = raw.autoDeliver;
-	}
-	let config: Record<string, unknown> | undefined;
-	if (raw.config !== undefined) {
-		if (!isPlainObject(raw.config)) return { ok: false, error: "invalid plugin config" };
-		config = raw.config;
-	}
+	const runtimeRes = parseOptionalEnum(raw.runtime, VALID_RUNTIMES, "runtime");
+	if (!runtimeRes.ok) return runtimeRes;
+	const summaryRes = parseOptionalText(raw.summary, "summary", 120);
+	if (!summaryRes.ok) return summaryRes;
+	const descRes = parseOptionalText(raw.description, "description", 600);
+	if (!descRes.ok) return descRes;
+	const usedInRes = normalizeStringList(raw.usedIn, "usedIn", 6, 60, true);
+	if (!usedInRes.ok) return usedInRes;
+	if (raw.autoDeliver !== undefined && typeof raw.autoDeliver !== "boolean") return { ok: false, error: "invalid autoDeliver flag" };
+	const autoDeliver = raw.autoDeliver as boolean | undefined;
+	const triggerRes = parseOptionalEnum(raw.trigger, VALID_TRIGGERS, "trigger");
+	if (!triggerRes.ok) return triggerRes;
+	const authorRes = parseOptionalText(raw.author, "author", 60);
+	if (!authorRes.ok) return authorRes;
+	const tagsRes = normalizeStringList(raw.tags, "tags", 8, 32, false);
+	if (!tagsRes.ok) return tagsRes;
+	const convRes = parseOptionalEnum(raw.convertedFrom, VALID_CONVERTED, "convertedFrom");
+	if (!convRes.ok) return convRes;
+	if (raw.config !== undefined && !isPlainObject(raw.config)) return { ok: false, error: "invalid plugin config" };
+	const config = raw.config as Record<string, unknown> | undefined;
 	const manifest: FlowPluginManifest = {
+		schemaVersion,
 		id,
 		name,
 		version,
+		category: categoryRes.value ?? "postprocess",
+		...(summaryRes.value !== undefined ? { summary: summaryRes.value } : {}),
+		...(descRes.value !== undefined ? { description: descRes.value } : {}),
+		...(usedInRes.value !== undefined ? { usedIn: usedInRes.value } : {}),
 		kinds,
+		trigger: triggerRes.value ?? (autoDeliver === true ? "auto" : "manual"),
 		entry,
-		...(description !== undefined ? { description } : {}),
-		...(runtime !== undefined ? { runtime } : {}),
+		...(runtimeRes.value !== undefined ? { runtime: runtimeRes.value } : {}),
 		...(autoDeliver !== undefined ? { autoDeliver } : {}),
+		...(authorRes.value !== undefined ? { author: authorRes.value } : {}),
+		...(tagsRes.value !== undefined ? { tags: tagsRes.value } : {}),
+		...(convRes.value !== undefined ? { convertedFrom: convRes.value } : {}),
 		...(config !== undefined ? { config } : {}),
 	};
 	return { ok: true, manifest };
@@ -205,27 +237,187 @@ function locateExtractedPluginRoot(stageDir: string): string | null {
 	if (existsSync(rootManifest)) {
 		try {
 			if (lstatSync(rootManifest).isFile()) return stageDir;
-		} catch {
+		} catch (err) {
+			void err;
 			return null;
 		}
 	}
 	let kids: string[];
 	try {
 		kids = readdirSync(stageDir).filter(name => !IGNORED_TOP.has(name));
-	} catch {
+	} catch (err) {
+		void err;
 		return null;
 	}
-	if (kids.length !== 1) return null;
-	const sub = join(stageDir, kids[0]!);
+	if (kids.length === 0) return null;
+	if (kids.length === 1) {
+		const sub = join(stageDir, kids[0]!);
+		try {
+			const st = lstatSync(sub);
+			if (st.isDirectory() && !st.isSymbolicLink()) return sub;
+		} catch (err) {
+			void err;
+			return null;
+		}
+	}
+	return stageDir;
+}
+
+function readOptionalJson(dir: string, fileName: string): Record<string, unknown> | null {
+	const full = join(dir, fileName);
+	if (!existsSync(full)) return null;
 	try {
-		const st = lstatSync(sub);
-		if (!st.isDirectory() || st.isSymbolicLink()) return null;
-		const subManifest = join(sub, "plugin.json");
-		if (!existsSync(subManifest) || !lstatSync(subManifest).isFile()) return null;
-		return sub;
+		if (!lstatSync(full).isFile()) return null;
+		const parsed = JSON.parse(readFileSync(full, "utf8")) as unknown;
+		return isPlainObject(parsed) ? parsed : null;
+	} catch (err) {
+		void err;
+		return null;
+	}
+}
+
+function readReadmeSummary(dir: string): string | undefined {
+	for (const name of ["README.md", "readme.md", "README.txt"]) {
+		const full = join(dir, name);
+		if (!existsSync(full)) continue;
+		try {
+			if (!lstatSync(full).isFile()) continue;
+			const lines = readFileSync(full, "utf8").split(/\r?\n/);
+			for (const line of lines) {
+				const trimmed = line.trim();
+				if (!trimmed || /^[#!<>=*-]{1,}/.test(trimmed)) continue;
+				const plain = trimmed.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[`*_]/g, "").trim();
+				if (plain) return plain.slice(0, 600);
+			}
+		} catch (err) {
+			void err;
+			continue;
+		}
+	}
+	return undefined;
+}
+
+function sanitizePluginId(raw: string): string {
+	const stripped = raw.replace(/^@[^/]+\//, "").replace(/\.(tar\.gz|tgz|zip)$/i, "");
+	const cleaned = stripped.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/-+/g, "-").replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "").slice(0, 48);
+	return PLUGIN_ID_RE.test(cleaned) ? cleaned : "external-plugin";
+}
+
+const inferRuntime = (entry: string): FlowPluginRuntime => {
+	const lower = entry.toLowerCase();
+	return lower.endsWith(".sh") ? "sh" : /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(lower) ? "bun" : "exec";
+};
+
+function verifyEntryFile(canonicalSource: string, entry: string): string | null {
+	if (!isSafeArchiveEntry(entry)) return null;
+	const normalized = entry.replace(/^\.\//, "");
+	const entryPath = join(canonicalSource, normalized);
+	const canonicalEntry = resolveCanonical(entryPath);
+	if (!canonicalEntry || !isWithinRoot(canonicalEntry, canonicalSource)) return null;
+	try {
+		return lstatSync(entryPath).isFile() && statSync(canonicalEntry).isFile() ? normalized : null;
 	} catch {
 		return null;
 	}
+}
+
+function inferExternalManifest(canonicalSource: string, archiveName: string): { ok: true; manifest: FlowPluginManifest } | { ok: false; error: string } {
+	const meta = readOptionalJson(canonicalSource, "manifest.json");
+	const pkg = readOptionalJson(canonicalSource, "package.json");
+	const candidates: string[] = [];
+	const pushCand = (v: unknown) => { if (typeof v === "string" && v.trim() && !candidates.includes(v.trim())) candidates.push(v.trim()); };
+	if (meta) { pushCand(meta.entry); pushCand(meta.main); }
+	if (pkg) {
+		pushCand(pkg.main);
+		pushCand(pkg.module);
+		if (typeof pkg.bin === "string") pushCand(pkg.bin);
+		else if (isPlainObject(pkg.bin)) for (const v of Object.values(pkg.bin)) pushCand(v);
+	}
+	for (const c of ENTRY_CANDIDATES) pushCand(c);
+	const entry = candidates.map(c => verifyEntryFile(canonicalSource, c)).find(Boolean) ?? null;
+	if (!entry) return { ok: false, error: "no valid plugin entry file found in archive" };
+
+	const str = (obj: Record<string, unknown> | null, key: string): string => (obj && typeof obj[key] === "string" ? obj[key] : "");
+	const stem = archiveName.replace(/\.(tar\.gz|tgz|zip)$/i, "").trim();
+	const id = sanitizePluginId(str(meta, "id") || str(pkg, "name") || stem);
+	const nameRaw = str(meta, "name") || str(pkg, "displayName") || str(pkg, "name") || stem || id;
+	const versionRaw = str(meta, "version") || str(pkg, "version") || "1.0.0";
+	const descRaw = str(meta, "description") || str(pkg, "description") || readReadmeSummary(canonicalSource) || "";
+	const description = descRaw.trim().slice(0, 600) || undefined;
+	const summaryRaw = str(meta, "summary").trim();
+	const summary = summaryRaw ? summaryRaw.slice(0, 120) : firstSentence(description, 120);
+	const pkgAuthor = str(pkg, "author") || (pkg && isPlainObject(pkg.author) && typeof pkg.author.name === "string" ? pkg.author.name : "");
+	const authorRaw = str(meta, "author") || pkgAuthor || "external";
+	const rawTags = Array.isArray(meta?.tags) ? meta.tags : Array.isArray(pkg?.keywords) ? pkg.keywords : [];
+	const tags = [...new Set(rawTags.filter((t): t is string => typeof t === "string" && t.trim().length > 0).map(t => t.trim().slice(0, 32)))].slice(0, 8);
+	return parseManifestObject({
+		schemaVersion: 1,
+		id,
+		name: nameRaw.trim().slice(0, 120) || id,
+		version: versionRaw.trim().slice(0, 40) || "1.0.0",
+		category: VALID_CATEGORIES.has(str(meta, "category") as FlowPluginCategory) ? str(meta, "category") : "postprocess",
+		...(summary ? { summary } : {}),
+		...(description ? { description } : {}),
+		usedIn: meta && meta.usedIn !== undefined ? meta.usedIn : DEFAULT_USED_IN,
+		kinds: Array.isArray(meta?.kinds) && meta.kinds.length > 0 ? meta.kinds : ["image", "video"],
+		trigger: VALID_TRIGGERS.has(str(meta, "trigger") as FlowPluginTrigger) ? str(meta, "trigger") : "manual",
+		entry,
+		runtime: VALID_RUNTIMES.has(str(meta, "runtime") as FlowPluginRuntime) ? str(meta, "runtime") : inferRuntime(entry),
+		author: authorRaw.trim().slice(0, 60) || "external",
+		...(tags.length > 0 ? { tags } : {}),
+		convertedFrom: pkg ? "package-json" : "archive-auto",
+		...(meta && isPlainObject(meta.config) ? { config: meta.config } : {}),
+	});
+}
+
+function normalizeInstalledManifest(canonicalSource: string, archiveName: string): { ok: true; manifest: FlowPluginManifest } | { ok: false; error: string } {
+	const manifestPath = join(canonicalSource, "plugin.json");
+	if (existsSync(manifestPath)) {
+		try {
+			if (!lstatSync(manifestPath).isFile()) return { ok: false, error: "plugin.json must be a regular file" };
+		} catch (err) {
+			void err;
+			return { ok: false, error: "failed to read plugin.json" };
+		}
+		const rawText = readFileSync(manifestPath, "utf8");
+		let manifestJson: unknown;
+		try {
+			manifestJson = JSON.parse(rawText);
+		} catch (err) {
+			void err;
+			return { ok: false, error: "plugin.json is not valid JSON" };
+		}
+		const validated = parseManifestObject(manifestJson);
+		if (!validated.ok) return validated;
+		const verifiedEntry = verifyEntryFile(canonicalSource, validated.manifest.entry);
+		if (!verifiedEntry) return { ok: false, error: "plugin entry file not found or invalid" };
+		const rawRec = manifestJson as Record<string, unknown>;
+		const isLegacy = rawRec.schemaVersion === undefined
+			|| rawRec.category === undefined
+			|| rawRec.summary === undefined
+			|| rawRec.usedIn === undefined
+			|| rawRec.trigger === undefined;
+		if (!isLegacy) return { ok: true, manifest: { ...validated.manifest, entry: verifiedEntry } };
+		const normalized: FlowPluginManifest = {
+			...validated.manifest,
+			schemaVersion: 1,
+			category: validated.manifest.category,
+			...(validated.manifest.summary ?? firstSentence(validated.manifest.description, 120) ? { summary: validated.manifest.summary ?? firstSentence(validated.manifest.description, 120) } : {}),
+			usedIn: validated.manifest.usedIn && validated.manifest.usedIn.length > 0 ? validated.manifest.usedIn : DEFAULT_USED_IN,
+			trigger: validated.manifest.trigger,
+			entry: verifiedEntry,
+			author: validated.manifest.author ?? "external",
+			convertedFrom: validated.manifest.convertedFrom ?? "legacy-plugin-json",
+		};
+		const backupPath = join(canonicalSource, "plugin.original.json");
+		if (!existsSync(backupPath)) writeAtomic(backupPath, rawText);
+		writeAtomic(manifestPath, `${JSON.stringify(normalized, null, 2)}\n`);
+		return { ok: true, manifest: normalized };
+	}
+	const inferred = inferExternalManifest(canonicalSource, archiveName);
+	if (!inferred.ok) return inferred;
+	writeAtomic(manifestPath, `${JSON.stringify(inferred.manifest, null, 2)}\n`);
+	return inferred;
 }
 
 async function readLimitedBytes(req: Request, maxBytes: number): Promise<Uint8Array | null> {
@@ -336,34 +528,15 @@ async function handleImport(req: Request, dataDir: string): Promise<Response> {
 		}
 
 		const sourceDir = locateExtractedPluginRoot(tmpStageDir);
-		if (!sourceDir) return json({ ok: false, error: "plugin.json not found at archive root or single folder" }, 400);
+		if (!sourceDir) return json({ ok: false, error: "archive root directory is empty or invalid" }, 400);
 		const canonicalSource = resolveCanonical(sourceDir);
 		if (!canonicalSource) return json({ ok: false, error: "failed to resolve extracted plugin directory" }, 400);
 		const symErr = verifyTreeNoEscape(canonicalSource, canonicalSource);
 		if (symErr) return json({ ok: false, error: symErr }, 400);
 
-		let manifestJson: unknown;
-		try {
-			manifestJson = JSON.parse(readFileSync(join(canonicalSource, "plugin.json"), "utf8"));
-		} catch {
-			return json({ ok: false, error: "plugin.json is not valid JSON" }, 400);
-		}
-		const validated = parseManifestObject(manifestJson);
-		if (!validated.ok) return json({ ok: false, error: validated.error }, 400);
-		const manifest = validated.manifest;
-
-		const entryPath = join(canonicalSource, manifest.entry);
-		const canonicalEntry = resolveCanonical(entryPath);
-		if (!canonicalEntry || !isWithinRoot(canonicalEntry, canonicalSource)) {
-			return json({ ok: false, error: "plugin entry escapes plugin directory" }, 400);
-		}
-		try {
-			if (!lstatSync(entryPath).isFile() || !statSync(canonicalEntry).isFile()) {
-				return json({ ok: false, error: "plugin entry must be a regular file" }, 400);
-			}
-		} catch {
-			return json({ ok: false, error: "plugin entry file not found" }, 400);
-		}
+		const normalized = normalizeInstalledManifest(canonicalSource, payload.name);
+		if (!normalized.ok) return json({ ok: false, error: normalized.error }, 400);
+		const manifest = normalized.manifest;
 
 		const destDir = join(pluginsDir, manifest.id);
 		const hadExistingDir = existsSync(destDir);

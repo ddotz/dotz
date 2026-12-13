@@ -273,17 +273,5 @@
   "chat.fd.versions": "버전",
   "chat.fd.comparing": "원본 v1 비교 중",
   "chat.fd.sub_flow": "Flow 프로젝트",
-  "chat.fd.sub_media": "미디어 편집",
-  "chat.fd.plugins": "플러그인",
-  "chat.fd.plugins_title": "로컬 후처리 플러그인",
-  "chat.fd.plugin_import": "가져오기",
-  "chat.fd.plugin_export": "내보내기",
-  "chat.fd.plugin_empty": "설치된 로컬 플러그인이 없어요. .zip 또는 .tar.gz 압축 파일로 가져올 수 있어요.",
-  "chat.fd.plugin_imported": "{name} 플러그인을 가져왔어요",
-  "chat.fd.plugin_removed": "플러그인을 삭제했어요",
-  "chat.fd.plugin_on": "사용 중",
-  "chat.fd.plugin_off": "꺼짐",
-  "chat.fd.plugin_delete": "삭제",
-  "chat.fd.plugin_kind_image": "이미지",
-  "chat.fd.plugin_kind_video": "영상"
+  "chat.fd.sub_media": "미디어 편집"
 }

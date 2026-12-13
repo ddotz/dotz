@@ -26,6 +26,7 @@ export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: r
 	discord: { js: ["25-settings-discord.js"], css: [] },
 	webaccess: { js: ["25-settings-web-access.js"], css: [] },
 	skills: { js: ["25-settings-skills.js"], css: [] },
+	plugins: { js: ["25-settings-plugins.js"], css: [] },
 	"project-structure": { js: ["19-project-structure.js"], css: [] },
 	"new-project": { js: ["31-new-project.js"], css: [] },
 };

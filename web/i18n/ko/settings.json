@@ -447,5 +447,20 @@
   "settings.v2.ver_label": "dotz {version}",
   "settings.v2.version": "버전",
   "settings.display.hide_unread": "미읽음 숨김",
-  "settings.display.hide_unread_sub": "켜면 안 읽음 점·배지를 숨기고 답장 필요와 초안만 보여요"
+  "settings.display.hide_unread_sub": "켜면 안 읽음 점·배지를 숨기고 답장 필요와 초안만 보여요",
+  "settings.page.plugins": "플러그인",
+  "settings.row.plugins": "로컬 플러그인 가져오기·내보내기·관리",
+  "settings.plugins.import": "가져오기",
+  "settings.plugins.export": "내보내기",
+  "settings.plugins.export_all": "전체 내보내기",
+  "settings.plugins.installed": "설치된 플러그인",
+  "settings.plugins.empty": "설치된 플러그인이 없어요",
+  "settings.plugins.load_failed": "플러그인 목록을 불러오지 못했어요",
+  "settings.plugins.on_aria": "{name} 플러그인 켜기",
+  "settings.plugins.off_aria": "{name} 플러그인 끄기",
+  "settings.plugins.used_flow": "Flow 스튜디오",
+  "settings.plugins.imported": "{name} 플러그인을 가져왔어요",
+  "settings.plugins.del_title": "{name} 플러그인 삭제",
+  "settings.plugins.del_body": "설치된 플러그인 파일과 설정을 모두 지워요. 되돌릴 수 없어요.",
+  "settings.plugins.deleted": "{name} 플러그인을 삭제했어요"
 }

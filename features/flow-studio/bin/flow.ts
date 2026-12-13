@@ -9,6 +9,7 @@ import {
 	parseArgv,
 	parseBboxFlag,
 	parseKind,
+	parsePluginCreateFlags,
 	parseRegionFlags,
 	readLoginCredentials,
 	resolveDataDir,
@@ -42,6 +43,7 @@ import {
 } from "../lib/repl-scripts.ts";
 import {
 	configurePlugin,
+	createLocalPlugin,
 	getPlugin,
 	installPluginArchive,
 	listPlugins,
@@ -506,6 +508,12 @@ function handlePlugin(positionals: string[], flags: Record<string, string | bool
 			}
 			return;
 		}
+		if (sub === "create") {
+			const plugin = createLocalPlugin(dataDir, parsePluginCreateFlags(flags));
+			if (asJson) console.log(JSON.stringify({ ok: true, plugin }, null, 2));
+			else console.log(`플러그인 생성 완료: ${plugin.id} (${plugin.name} v${plugin.version}) -> ${plugin.installDir}`);
+			return;
+		}
 		if (sub === "install") {
 			const archivePath = positionals[1] ?? strFlag(flags, "archive");
 			if (!archivePath) failPluginCli("plugin install requires <archive-path>", asJson);
@@ -544,7 +552,7 @@ function handlePlugin(positionals: string[], flags: Record<string, string | bool
 			else console.log(`플러그인을 삭제했습니다: ${id}`);
 			return;
 		}
-		failPluginCli(`Unknown plugin subcommand: ${sub} (expected install | list | enable | disable | config | remove)`, asJson);
+		failPluginCli(`Unknown plugin subcommand: ${sub} (expected create | install | list | enable | disable | config | remove)`, asJson);
 	} catch (err) {
 		failPluginCli(err instanceof Error ? err.message : String(err), asJson);
 	}
@@ -720,7 +728,7 @@ function printUsage(): void {
 			"  edit       Edit an existing Flow image (prompt, region/polygon, or native --object/--move/--delete-object) or video",
 			"  inspect    Collect Flow auto-detected object bboxes for an existing image asset",
 			"  animate      Animate an existing Flow image into a video",
-			"  plugin       Manage local post-processing plugins (install | list | enable | disable | config | remove)",
+			"  plugin       Manage local post-processing plugins (create | install | list | enable | disable | config | remove)",
 			"  postprocess  Run installed post-processing plugin(s) on a Flow asset",
 			"  login        Sign into Google Flow via aside repl --secret (--stdin-json or --secret-name)",
 			"  projects     List tracked Flow projects and latest assets",
