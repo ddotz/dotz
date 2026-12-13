@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "836d35611648";
+const WEB_BUILD = "ae2e01f40eef";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -4809,7 +4809,8 @@ function homeMenu(anchor, id, inChat) {
     const cur = M && (id === MAIN ? M.orchestrator : (M.lanes || []).find(l => `lane:${l.name}` === id));
     if (cur) {
       const curM = targetCurModel(cur);
-      add(TX("home.menu.change_model"), () => showMenu(anchor, modelItems(key, curM.model, ""), { value: curM.model, onPick: v => busy(null, () => putModel(key, { model: v }, restartNote, `${modelName(v)} · ${thinkKo(curM.thinking)}`)) }));
+      const curRt = typeof hasMultiRuntime === "function" && hasMultiRuntime() && cur.runtime ? cur.runtime : "";
+      add(TX("home.menu.change_model"), () => showMenu(anchor, modelItems(key, curM.model, "", curRt), { value: curM.model, onPick: v => busy(null, () => putModel(key, { model: v }, restartNote, `${modelName(v)} · ${thinkKo(curM.thinking)}`)) }));
       add(TX("home.menu.reasoning"), () => showMenu(anchor, effortItems(curM.model, curM.thinking), { value: curM.thinking, onPick: v => busy(null, () => putModel(key, curM.model !== cur.model ? { model: curM.model, thinking: v } : { thinking: v }, restartNote, `${modelName(curM.model)} · ${thinkKo(v)}`)) }));
       add(TX("home.menu.model_settings"), () => openModels(key));
     }
@@ -11797,11 +11798,12 @@ function pkTick() {
 }
 
 function pkChip(p) {
-  return el("div", { class: "fatt pk-chip", title: `${p.tag} · ${p.text || p.sel}` },
+  const meta = p.fd ? "" : [p.view, p.title].filter(Boolean).join(" · ");
+  return el("div", { class: "fatt pk-chip", title: p.fd ? (p.text || p.tag) : `${p.tag} · ${p.text || p.sel}` },
     el("span", { class: "pk-n", text: String(p.n) }),
     el("span", { class: "fi-t" },
       el("span", { class: "fi-n", text: p.text || p.tag }),
-      el("span", { class: "fi-m", text: [p.view, p.title].filter(Boolean).join(" · ") })),
+      meta ? el("span", { class: "fi-m", text: meta }) : null),
     el("button", { class: "ax", type: "button", "aria-label": TX("chat.picker.drop", { n: p.n }), onclick: () => pkDrop(p.id) }, icon("close")));
 }
 function renderPicks() {
@@ -13917,7 +13919,7 @@ function modelPickItems(avail, val) {
   if (older.length) items.push({ fold: [{ header: TX("settings.model.older") }, ...older.map(a => row(a))], label: TX("settings.model.older_n", { n: older.length }) });
   return items;
 }
-function modelItems(key, curModel, filter = providerFilter) {
+function modelItems(key, curModel, filter = providerFilter, rtScope = "") {
   const val = (pending[key] || {}).model ?? curModel;
   // Pickers list M.pickable (every connected model, one per version); a target on a model outside it still shows it under "현재".
   const avail = M.pickable || M.available || [];
@@ -13925,7 +13927,9 @@ function modelItems(key, curModel, filter = providerFilter) {
   const isFb = key.startsWith("fb:") || key.startsWith("fbe:");
   const allowed = (!hasMultiRuntime() || isFb) && !filter && M.fallbacks && M.fallbacks[fbKey] && M.fallbacks[fbKey].providers;
   const scoped = allowed && avail.some(a => allowed.includes(a.provider)) ? avail.filter(a => allowed.includes(a.provider)) : avail;
-  const shown = scoped.filter(a => !filter || a.provider === filter);
+  const byProv = scoped.filter(a => !filter || a.provider === filter);
+  const byRt = rtScope && hasMultiRuntime() ? byProv.filter(a => mrCompatibleRuntimes(a.selector).some(r => r.id === rtScope)) : [];
+  const shown = byRt.length ? byRt : byProv;
   const items = [];
   if (val && !shown.some(a => a.selector === val)) items.push({ header: TX("settings.model.current") }, { value: val, label: modelName(val) });
   items.push(...modelPickItems(shown, val));
@@ -13939,19 +13943,31 @@ function mrOpenFlow(rtId) {
   const r = mrRuntimeById(rtId) || (typeof RT !== "undefined" && RT && (RT.runtimes || []).find(x => x.id === rtId));
   if (r && typeof rtFlow === "function") rtFlow({ ...r, login: r.login ? { ...r.login } : r.login });
 }
+const mrRtReady = r => Boolean(r && r.installed && r.hasAdapter && (typeof r.switchable === "boolean" ? r.switchable : r.usable));
 function mrRtStatus(r) {
   if (!r || !r.installed) return { label: TX("settings.mr.rt_not_installed"), tone: "muted", cta: "" };
   if (r.state && r.state.running) return { label: TX("settings.mr.rt_checking"), tone: "pri", cta: TX("settings.mr.rt_manage_cta") };
   if (r.login && r.login.broken) return { label: TX("settings.mr.rt_broken"), tone: "err", cta: TX("settings.mr.rt_setup_cta") };
   if (r.login && r.login.checked && !r.login.ready) return { label: TX("settings.mr.rt_login_needed"), tone: "warn", cta: TX("settings.mr.rt_login_cta") };
-  if (r.usable) return { label: TX("settings.mr.rt_ready"), tone: "ok", cta: TX("settings.mr.rt_manage_cta") };
+  if (mrRtReady(r)) return { label: TX("settings.mr.rt_ready"), tone: "ok", cta: TX("settings.mr.rt_manage_cta") };
   return { label: TX("settings.mr.rt_verify_needed"), tone: "warn", cta: TX("settings.mr.rt_verify_cta") };
 }
 function mrCompatibleRuntimes(modelSel) {
   if (!hasMultiRuntime()) return [];
   const avail = [...(M.pickable || []), ...(M.available || [])];
   const hit = avail.find(a => a.selector === modelSel);
-  const ids = hit && Array.isArray(hit.runtimes) && hit.runtimes.length ? hit.runtimes : M.runtimes.filter(r => r.installed && r.hasAdapter).map(r => r.id);
+  let ids;
+  if (hit && Array.isArray(hit.runtimes) && hit.runtimes.length) {
+    ids = hit.runtimes;
+  } else {
+    const sel = String(modelSel || "");
+    const installed = M.runtimes.filter(r => r.installed && r.hasAdapter).map(r => r.id);
+    if (/^agy\//.test(sel)) ids = installed.filter(id => id === "agy");
+    else if (/^google\//.test(sel)) ids = installed.filter(id => id === "agy" || id === "omo" || id === "omp");
+    else if (/^anthropic(?:-apikey)?\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp" || id === "claude");
+    else if (/^openai/.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
+    else ids = installed;
+  }
   return ids.map(id => mrRuntimeById(id)).filter(Boolean);
 }
 function mrResolveRuntime(modelSel, fallbackRt) {
@@ -13959,7 +13975,7 @@ function mrResolveRuntime(modelSel, fallbackRt) {
   if (bound) return bound;
   const compat = mrCompatibleRuntimes(modelSel);
   if (fallbackRt && compat.some(r => r.id === fallbackRt)) return fallbackRt;
-  const ready = compat.find(r => r.usable);
+  const ready = compat.find(mrRtReady);
   return (ready && ready.id) || (compat[0] && compat[0].id) || fallbackRt || "";
 }
 // PUT /api/models for one target (the 모델 view and the 홈 card menus share it); confirms first when `confirmText` is set and again when the cache would be rewritten.
@@ -14031,7 +14047,7 @@ const mrKeepSearchOnMouseDown = ev => { if (document.activeElement && document.a
 function rtStatusStrip() {
   if (!hasMultiRuntime()) return null;
   const avail = M.available || [];
-  const order = r => r.usable ? 0 : r.installed ? 1 : 2;
+  const order = r => mrRtReady(r) ? 0 : r.installed ? 1 : 2;
   const rts = [...M.runtimes].filter(r => r.hasAdapter || r.installed).sort((a, b) => order(a) - order(b));
   const cards = rts.map(r => {
     const st = mrRtStatus(r);
@@ -14100,7 +14116,7 @@ function mrBindRow(a, showPin) {
   const isInUse = inUseSet.has(a.selector);
   const isPinned = pinnedSet.has(a.selector);
   const compat = mrCompatibleRuntimes(a.selector);
-  const boundRt = (M.model_runtimes && M.model_runtimes[a.selector]) || (compat.find(r => r.usable) || compat[0] || {}).id || "";
+  const boundRt = (M.model_runtimes && M.model_runtimes[a.selector]) || (compat.find(mrRtReady) || compat[0] || {}).id || "";
   const boundObj = boundRt ? mrRuntimeById(boundRt) : null;
   const boundSt = boundObj ? mrRtStatus(boundObj) : null;
   const label = a.name || modelName(a.selector);
@@ -14122,7 +14138,7 @@ function mrBindRow(a, showPin) {
         }, el("span", { class: `mr-seg-dot ${dotTone}` }), r.label);
       }));
   }
-  const setupBtn = boundObj && !boundObj.usable && boundSt && boundSt.cta ? el("button", {
+  const setupBtn = boundObj && !mrRtReady(boundObj) && boundSt && boundSt.cta ? el("button", {
     class: "tag warn mr-m-warn", type: "button",
     title: `${boundObj.label} · ${boundSt.label}`,
     onclick: () => mrOpenFlow(boundObj.id),
@@ -14246,7 +14262,7 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
       rtField = selectField(TX("settings.mr.runtime_label"), rt ? mrRuntimeLabel(rt) : "–", rtItems, rt, v => { (pending[key] ||= {}).runtime = v; renderModels(); });
     }
     const rtObj = rt ? mrRuntimeById(rt) : null;
-    if (rtObj && !rtObj.usable) {
+    if (rtObj && !mrRtReady(rtObj)) {
       const warnKey = rtObj.login && rtObj.login.broken ? "settings.mr.rt_warn_broken" : (rtObj.login && rtObj.login.checked && !rtObj.login.ready) ? "settings.mr.rt_warn_login" : "settings.mr.rt_warn_verify";
       rtWarn = el("div", { class: "mr-rt-warn" },
         el("span", { class: "mr-rt-warn-tx" }, el("span", { class: "dot warn" }), el("span", { text: TX(warnKey, { rt: rtObj.label }) })),
@@ -15436,7 +15452,7 @@ function st2ModelPane(goFn) {
         if (typeof loadModels === "function") loadModels(true);
         return [];
       }
-      const items = modelItems("orchestrator", cur.model);
+      const items = modelItems("orchestrator", cur.model, "", curRt);
       return curRt ? st2AnnotateItems(items, curRt) : items;
     },
     value: cur.model,
@@ -16001,7 +16017,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("mess
 // The page reloads onto it only while it is hidden and nothing would be lost (empty composer, no attachment, sheet, dialog, or viewer open): a reload
 // under a visible page closes the phone keyboard, even with an empty box. Otherwise a chip offers it, and the reload comes when the page is next hidden. The route is the hash and survives the reload; the scroll place is kept in sessionStorage and put back (chatOpen, shellRestoreViews).
 // One automatic reload per minute at most, so a shell that keeps changing cannot loop.
-const SHELL_KEY = "dotz-shell-reload", SHELL_LOOP_MS = 60000, SHELL_AWAY_MS = 3 * 60000;
+const SHELL_KEY = "dotz-shell-reload", SHELL_LOOP_MS = 60000, SHELL_AWAY_MS = 3 * 60000, SHELL_UPD_FRESH_MS = 120000;
 const shellMem = () => { try { return JSON.parse(sessionStorage.getItem(SHELL_KEY) || "null") || {}; } catch { return {}; } };
 let SHELL_RESTORE = (() => { const m = shellMem(); if (!m.at || m.used || Date.now() - m.at > 30000) return null; try { sessionStorage.setItem(SHELL_KEY, JSON.stringify({ ...m, used: true })); } catch {} return m; })();
 const shellRestoreDone = () => { SHELL_RESTORE = null; };
@@ -16021,7 +16037,11 @@ function shellUpdated() {
   if (shellIdle()) return shellApply();
   shellPending = true;
   const updFlow = typeof UPD !== "undefined" && UPD && UPD.info && UPD.info.flow;
-  const updJustRan = (typeof UB !== "undefined" && (UB.tapped || UB.doneTimer)) || (updFlow && (updFlow.phase === "done" || (typeof UB_ACTIVE !== "undefined" && UB_ACTIVE.includes(updFlow.phase))));
+  const updRawTs = updFlow ? (updFlow.finishedAt ?? updFlow.updatedAt ?? updFlow.at) : null;
+  const updTs = typeof updRawTs === "number" ? updRawTs : typeof updRawTs === "string" && updRawTs ? Date.parse(updRawTs) : NaN;
+  const updDoneFresh = Boolean(updFlow && updFlow.phase === "done" && Number.isFinite(updTs) && Date.now() - updTs < SHELL_UPD_FRESH_MS);
+  const updActive = Boolean(updFlow && typeof UB_ACTIVE !== "undefined" && UB_ACTIVE.includes(updFlow.phase));
+  const updJustRan = (typeof UB !== "undefined" && (UB.tapped || UB.doneTimer)) || updDoneFresh || updActive;
   if (updJustRan && shellSafe()) {
     const chip = document.querySelector(".shell-chip");
     if (chip) chip.remove();
@@ -17698,8 +17718,15 @@ function plgSummaryText(p) {
   return typeof p.description === "string" ? p.description.trim() : "";
 }
 
+function plgVersionText(p) {
+  const v = typeof p.version === "string" ? p.version.trim() : "";
+  if (!v) return "";
+  return /^v/i.test(v) ? v : `v${v}`;
+}
+
 function plgCardRow(p) {
   const title = p.name || p.id;
+  const ver = plgVersionText(p);
   const where = plgUsedInText(p);
   const summary = plgSummaryText(p);
   const expLabel = TX("settings.plugins.export");
@@ -17708,6 +17735,7 @@ function plgCardRow(p) {
   const info = el("div", { class: "plg-info" },
     el("div", { class: "plg-head" },
       el("span", { class: "plg-name", text: title }),
+      ver ? el("span", { class: "tag plg-ver", text: ver }) : null,
       el("span", { class: "plg-where", text: where })),
     summary ? el("p", { class: "plg-desc", text: summary }) : null);
 
@@ -19869,6 +19897,28 @@ matchMedia("(max-width: 1099px)").addEventListener("change", () => {
 
 const FLOW_DIR_SVG_NS = "http://www.w3.org/2000/svg";
 
+function flowDirObjKey(obj, idx) {
+  if (obj && obj.id != null && String(obj.id).trim()) return String(obj.id).trim();
+  return `${idx}:${Array.isArray(obj && obj.bbox) ? obj.bbox.join(",") : (obj && obj.name) || ""}`;
+}
+
+function flowDirNormalizeObjects(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const o = raw[i];
+    if (o && Array.isArray(o.bbox) && o.bbox.length === 4) out.push({ ...o, objId: o.objId || flowDirObjKey(o, i) });
+  }
+  return out;
+}
+
+function flowDirPickMatchesObj(fd, objId, fallbackName) {
+  if (!fd || (!objId && !fallbackName)) return false;
+  if (fd.objectId) return !!objId && fd.objectId === objId;
+  const name = fallbackName || objId;
+  return !!fd.objectName && fd.objectName === name;
+}
+
 function flowDirSvg(tag, attrs) {
   const n = document.createElementNS(FLOW_DIR_SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
@@ -19905,7 +19955,7 @@ function flowDirHandlePos(cx, cy, hw, hh) {
   ];
 }
 
-function flowDirBuildCutout(srcBbox, dstBbox, mediaSrc, dragging) {
+function flowDirBuildCutout(srcBbox, dstBbox, mediaSrc, dragging, isSel) {
   const sw = Math.max(1, srcBbox[2] - srcBbox[0]);
   const sh = Math.max(1, srcBbox[3] - srcBbox[1]);
   const img = el("img", { class: "fd-cutout-img", draggable: "false", alt: "", src: mediaSrc });
@@ -19913,7 +19963,9 @@ function flowDirBuildCutout(srcBbox, dstBbox, mediaSrc, dragging) {
   img.style.height = `${(100000 / sh).toFixed(3)}%`;
   img.style.left = `${((-srcBbox[0] / sw) * 100).toFixed(3)}%`;
   img.style.top = `${((-srcBbox[1] / sh) * 100).toFixed(3)}%`;
-  const wrap = el("div", { class: `fd-cutout${dragging ? " is-dragging" : ""}`, "data-sel-cutout": "1" }, img);
+  const attrs = { class: `fd-cutout${dragging ? " is-dragging" : ""}` };
+  if (isSel) attrs["data-sel-cutout"] = "1";
+  const wrap = el("div", attrs, img);
   flowDirPlaceBox(wrap, dstBbox);
   return wrap;
 }
@@ -20003,6 +20055,7 @@ function flowDirObjPickSpec(selObj, ctx) {
     path: ctx.path,
     ...(ctx.flowMeta ? ctx.flowMeta : {}),
     mode,
+    ...(selObj.id ? { objectId: selObj.id } : {}),
     objectName: selObj.name,
     srcBbox: st.src,
     dstBbox: dstOut,
@@ -20019,6 +20072,7 @@ function flowDirObjPickSpec(selObj, ctx) {
       path: ctx.path,
       view: ctx.view,
       mode,
+      objectId: selObj.id || "",
       objectName: selObj.name,
       bbox: dstOut,
       srcBbox: st.src,
@@ -20065,7 +20119,7 @@ function flowDirPatchObjDrag(svg, badges, fx, ctx) {
     let cutout = fx.querySelector(".fd-cutout[data-sel-cutout]");
     if (hasGhost) {
       if (!cutout) {
-        cutout = flowDirBuildCutout(selObj.srcBbox, box, ctx.mediaSrc, true);
+        cutout = flowDirBuildCutout(selObj.srcBbox, box, ctx.mediaSrc, true, true);
         fx.append(cutout);
       } else {
         cutout.classList.add("is-dragging");
@@ -20086,8 +20140,10 @@ function flowDirPatchObjDrag(svg, badges, fx, ctx) {
     h.setAttribute("width", String(hw));
     h.setAttribute("height", String(hh));
   }
-  const tag = badges.querySelector(".fd-obj-tag.is-sel");
-  if (tag) flowDirPlaceTag(tag, box);
+  const selTags = badges.querySelectorAll(".fd-obj-tag.is-sel");
+  for (const tag of selTags) {
+    if (!selObj.id || tag.dataset.objId === selObj.id) flowDirPlaceTag(tag, box);
+  }
   if (ctx.pickId) {
     const badge = badges.querySelector(`.fd-badge[data-pick="${ctx.pickId}"]`);
     if (badge) flowDirPlaceBadge(badge, box);
@@ -20098,38 +20154,56 @@ function flowDirRenderObjLayer(svg, badges, fx, ctx) {
   const objs = ctx.objects;
   if (!objs.length) return;
   const selObj = ctx.selectedObj;
-  const effBox = obj => {
-    const p = ctx.findPick(obj.name);
-    return p && p.fd.dstBbox ? p.fd.dstBbox : obj.bbox;
-  };
   const areaOf = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
-  const sorted = [...objs].sort((a, b) => areaOf(effBox(b)) - areaOf(effBox(a)));
-  for (const obj of sorted) {
-    if (selObj && selObj.name === obj.name) continue;
-    const pick = ctx.findPick(obj.name);
-    const isDel = !!(pick && pick.fd.mode === "delete");
-    const box = pick && pick.fd.dstBbox ? pick.fd.dstBbox : obj.bbox;
-    if (pick && !isDel && flowDirBboxDiffers(obj.bbox, box)) {
-      const s = obj.bbox;
-      svg.append(flowDirSvg("rect", { class: "fd-src-ghost", x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] }));
-      if (fx && ctx.mediaSrc) {
-        const frost = el("div", { class: "fd-src-frost" });
-        flowDirPlaceBox(frost, s);
-        fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, false));
-      }
-    }
-    if (fx && !isDel) {
-      const glow = el("div", { class: "fd-obj-glow", "data-obj": obj.name });
+  const unpicked = [];
+  const picked = [];
+  for (let i = 0; i < objs.length; i++) {
+    const obj = objs[i];
+    const objId = obj.objId || flowDirObjKey(obj, i);
+    if (selObj && (selObj.id ? selObj.id === objId : selObj.name === obj.name)) continue;
+    const pick = ctx.findPick(objId, obj.name);
+    const box = pick && pick.fd && pick.fd.dstBbox ? pick.fd.dstBbox : obj.bbox;
+    const entry = { obj, objId, pick, box };
+    if (pick) picked.push(entry);
+    else unpicked.push(entry);
+  }
+  unpicked.sort((a, b) => areaOf(b.box) - areaOf(a.box));
+  picked.sort((a, b) => areaOf(b.box) - areaOf(a.box));
+  for (const { obj, objId, box } of unpicked) {
+    if (fx) {
+      const glow = el("div", { class: "fd-obj-glow", "data-obj": obj.name, "data-obj-id": objId });
       flowDirPlaceBox(glow, box);
       fx.append(glow);
     }
-    const cls = `fd-obj${pick ? " is-picked" : ""}${isDel ? " danger" : ""}`;
-    svg.append(flowDirSvg("rect", { class: cls, "data-obj": obj.name, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1] }));
-    const tag = el("span", { class: `fd-obj-tag${pick ? " is-picked has-badge" : ""}${isDel ? " danger" : ""}`, "data-obj": obj.name, text: obj.name });
+    svg.append(flowDirSvg("rect", { class: "fd-obj", "data-obj": obj.name, "data-obj-id": objId, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1] }));
+    const tag = el("span", { class: "fd-obj-tag", "data-obj": obj.name, "data-obj-id": objId, text: obj.name });
+    flowDirPlaceTag(tag, box);
+    badges.append(tag);
+  }
+  for (const { obj, objId, pick, box } of picked) {
+    const isDel = !!(pick.fd && pick.fd.mode === "delete");
+    if (!isDel && flowDirBboxDiffers(obj.bbox, box)) {
+      const s = obj.bbox;
+      svg.append(flowDirSvg("rect", { class: "fd-src-ghost", "data-obj-id": objId, x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] }));
+      if (fx && ctx.mediaSrc) {
+        const frost = el("div", { class: "fd-src-frost", "data-obj-id": objId });
+        flowDirPlaceBox(frost, s);
+        fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, false, false));
+      }
+    }
+    if (fx && !isDel) {
+      const glow = el("div", { class: "fd-obj-glow", "data-obj": obj.name, "data-obj-id": objId });
+      flowDirPlaceBox(glow, box);
+      fx.append(glow);
+    }
+    const cls = `fd-obj is-picked${isDel ? " danger" : ""}`;
+    svg.append(flowDirSvg("rect", { class: cls, "data-obj": obj.name, "data-obj-id": objId, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1] }));
+    const tag = el("span", { class: `fd-obj-tag is-picked has-badge${isDel ? " danger" : ""}`, "data-obj": obj.name, "data-obj-id": objId, text: obj.name });
     flowDirPlaceTag(tag, box);
     badges.append(tag);
   }
   if (!selObj) return;
+  const selId = selObj.id || "";
   const box = selObj.deleted ? selObj.srcBbox : selObj.dstBbox;
   if (!selObj.deleted && flowDirBboxDiffers(selObj.srcBbox, selObj.dstBbox)) {
     const s = selObj.srcBbox;
@@ -20137,7 +20211,7 @@ function flowDirRenderObjLayer(svg, badges, fx, ctx) {
     if (fx && ctx.mediaSrc) {
       const frost = el("div", { class: "fd-src-frost", "data-sel-frost": "1" });
       flowDirPlaceBox(frost, s);
-      fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, ctx.dragging));
+      fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, ctx.dragging, true));
     }
   }
   const entering = ctx.entering ? " is-entering" : "";
@@ -20145,6 +20219,7 @@ function flowDirRenderObjLayer(svg, badges, fx, ctx) {
     class: `fd-xform-box${selObj.deleted ? " danger" : ""}${entering}`,
     "data-drag": "move",
     "data-obj": selObj.name,
+    "data-obj-id": selId,
     x: box[0],
     y: box[1],
     width: box[2] - box[0],
@@ -20159,8 +20234,8 @@ function flowDirRenderObjLayer(svg, badges, fx, ctx) {
       svg.append(flowDirSvg("rect", { class: `fd-handle${entering}`, "data-handle": hk, x: hx, y: hy, width: hw, height: hh, rx }));
     }
   }
-  const hasPick = !!ctx.findPick(selObj.name);
-  const tag = el("span", { class: `fd-obj-tag is-sel${hasPick ? " has-badge" : ""}${selObj.deleted ? " danger" : ""}`, "data-obj": selObj.name, text: selObj.name });
+  const hasPick = !!ctx.findPick(selId, selObj.name);
+  const tag = el("span", { class: `fd-obj-tag is-sel${hasPick ? " has-badge" : ""}${selObj.deleted ? " danger" : ""}`, "data-obj": selObj.name, "data-obj-id": selId, text: selObj.name });
   flowDirPlaceTag(tag, box);
   badges.append(tag);
 }
@@ -20208,11 +20283,11 @@ function flowDirActivePicks() {
 }
 
 function flowDirAssetObjects() {
-  return FLOW_DIR.asset && Array.isArray(FLOW_DIR.asset.objects) ? FLOW_DIR.asset.objects : [];
+  return flowDirNormalizeObjects(FLOW_DIR.asset && FLOW_DIR.asset.objects);
 }
 
-function flowDirFindObjPick(name) {
-  return PICK.find(p => p && p.fd && p.fd.path === FLOW_DIR.path && p.fd.objectName === name) || null;
+function flowDirFindObjPick(objId, fallbackName) {
+  return PICK.find(p => p && p.fd && p.fd.path === FLOW_DIR.path && flowDirPickMatchesObj(p.fd, objId, fallbackName)) || null;
 }
 
 function flowDirStopVideo() {
@@ -20300,7 +20375,7 @@ function flowDirCommit(shape) {
 
 function flowDirUpsertObjPick(selObj) {
   if (!selObj) return;
-  const existing = flowDirFindObjPick(selObj.name);
+  const existing = flowDirFindObjPick(selObj.id, selObj.name);
   if (!existing && PICK.length >= 10) { toast(TX("chat.picker.limit"), true); return; }
   const view = flowDirView();
   const flowMeta = FLOW_DIR.meta && FLOW_DIR.meta.flow && FLOW_DIR.asset
@@ -20338,25 +20413,28 @@ function flowDirUpsertObjPick(selObj) {
   }
 }
 
-function flowDirSelectObject(name) {
-  const obj = flowDirAssetObjects().find(o => o && o.name === name);
+function flowDirSelectObject(objId, fallbackName) {
+  if (!objId && !fallbackName) return;
+  const objs = flowDirAssetObjects();
+  const obj = objId ? objs.find(o => o.objId === objId) : objs.find(o => o.name === fallbackName);
   if (!obj) return;
-  const existing = flowDirFindObjPick(name);
+  const existing = flowDirFindObjPick(obj.objId, obj.name);
   if (!existing && PICK.length >= 10) { toast(TX("chat.picker.limit"), true); return; }
-  const prevName = FLOW_DIR.selectedObj ? FLOW_DIR.selectedObj.name : "";
+  const prevId = FLOW_DIR.selectedObj ? FLOW_DIR.selectedObj.id : "";
   const dstBbox = existing && existing.fd && Array.isArray(existing.fd.dstBbox) ? [...existing.fd.dstBbox] : [...obj.bbox];
   FLOW_DIR.selectedObj = {
+    id: obj.objId,
     name: obj.name,
     srcBbox: [...obj.bbox],
     dstBbox,
     deleted: !!(existing && existing.fd && existing.fd.mode === "delete"),
   };
-  FLOW_DIR.enteringObj = prevName !== obj.name;
+  FLOW_DIR.enteringObj = prevId !== obj.objId;
   flowDirUpsertObjPick(FLOW_DIR.selectedObj);
 }
 
 function flowDirApplyDrag(pt) {
-  if (!FLOW_DIR.drag || !FLOW_DIR.selectedObj || !FLOW_DIR.refs) return;
+  if (!FLOW_DIR.drag || FLOW_DIR.drag.kind === "toggle" || !FLOW_DIR.selectedObj || !FLOW_DIR.refs) return;
   const d = FLOW_DIR.drag;
   if (Math.abs(pt[0] - d.startPt[0]) >= 2 || Math.abs(pt[1] - d.startPt[1]) >= 2) d.moved = true;
   if (!d.moved) return;
@@ -20364,7 +20442,7 @@ function flowDirApplyDrag(pt) {
   FLOW_DIR.selectedObj.dstBbox = d.kind === "resize"
     ? flowDirResizeBbox(FLOW_DIR.selectedObj.srcBbox, d.startDst, d.handle, pt)
     : flowDirMoveBbox(d.startDst, d.startPt, pt);
-  const pick = flowDirFindObjPick(FLOW_DIR.selectedObj.name);
+  const pick = flowDirFindObjPick(FLOW_DIR.selectedObj.id, FLOW_DIR.selectedObj.name);
   flowDirPatchObjDrag(FLOW_DIR.refs.svg, FLOW_DIR.refs.badges, FLOW_DIR.refs.fx, {
     selectedObj: FLOW_DIR.selectedObj,
     mediaSrc: FLOW_DIR.mediaSrc,
@@ -20372,12 +20450,12 @@ function flowDirApplyDrag(pt) {
   });
 }
 
-function flowDirToggleHover(name, on) {
-  if (!name || !FLOW_DIR.refs) return;
-  for (const layer of [FLOW_DIR.refs.badges, FLOW_DIR.refs.fx]) {
+function flowDirToggleHover(objId, on) {
+  if (!objId || !FLOW_DIR.refs) return;
+  for (const layer of [FLOW_DIR.refs.svg, FLOW_DIR.refs.badges, FLOW_DIR.refs.fx]) {
     if (!layer) continue;
-    for (const node of layer.querySelectorAll("[data-obj]")) {
-      if (node.dataset.obj === name) node.classList.toggle("is-hover", on);
+    for (const node of layer.querySelectorAll("[data-obj-id]")) {
+      if (node.dataset.objId === objId) node.classList.toggle("is-hover", on);
     }
   }
 }
@@ -20388,47 +20466,33 @@ function flowDirTryCapture(svg, id) {
   }
 }
 
-function flowDirTryRelease(svg, id) {
-  if (typeof svg.releasePointerCapture === "function") {
-    try { svg.releasePointerCapture(id); } catch { return; }
-  }
-}
-
 function flowDirStartObjectPointer(ev, svg, pt, trackWindow) {
   const ds = ev.target && ev.target.dataset ? ev.target.dataset : null;
+  const beginDrag = (kind, handle, startPt, wasAlreadySelected) => {
+    flowDirTryCapture(svg, ev.pointerId);
+    FLOW_DIR.drag = { id: ev.pointerId, kind, handle, startPt, startDst: [...FLOW_DIR.selectedObj.dstBbox], moved: false, wasAlreadySelected };
+    trackWindow();
+  };
   if (ds && ds.handle && FLOW_DIR.selectedObj) {
     ev.preventDefault();
-    flowDirTryCapture(svg, ev.pointerId);
-    FLOW_DIR.drag = { id: ev.pointerId, kind: "resize", handle: ds.handle, startPt: pt, startDst: [...FLOW_DIR.selectedObj.dstBbox], moved: false };
-    trackWindow();
+    beginDrag("resize", ds.handle, pt, false);
     return;
   }
-  if (ds && ds.drag === "move" && FLOW_DIR.selectedObj && !FLOW_DIR.selectedObj.deleted) {
+  if (ds && ds.drag === "move" && FLOW_DIR.selectedObj) {
     ev.preventDefault();
-    flowDirTryCapture(svg, ev.pointerId);
-    FLOW_DIR.drag = { id: ev.pointerId, kind: "move", handle: "", startPt: pt, startDst: [...FLOW_DIR.selectedObj.dstBbox], moved: false };
-    trackWindow();
+    beginDrag(FLOW_DIR.selectedObj.deleted ? "toggle" : "move", "", pt, true);
     return;
   }
-  if (ds && ds.obj) {
+  if (ds && (ds.objId || ds.obj)) {
     ev.preventDefault();
-    if (FLOW_DIR.selectedObj && FLOW_DIR.selectedObj.name === ds.obj) {
-      if (!FLOW_DIR.selectedObj.deleted) {
-        flowDirTryCapture(svg, ev.pointerId);
-        FLOW_DIR.drag = { id: ev.pointerId, kind: "move", handle: "", startPt: pt, startDst: [...FLOW_DIR.selectedObj.dstBbox], moved: false };
-        trackWindow();
-      }
+    const objId = ds.objId || "", objName = ds.obj || "";
+    const isSel = () => !!(FLOW_DIR.selectedObj && (objId ? FLOW_DIR.selectedObj.id === objId : FLOW_DIR.selectedObj.name === objName));
+    if (isSel()) {
+      beginDrag(FLOW_DIR.selectedObj.deleted ? "toggle" : "move", "", pt, true);
       return;
     }
-    flowDirTryCapture(svg, ev.pointerId);
-    flowDirSelectObject(ds.obj);
-    if (FLOW_DIR.selectedObj && FLOW_DIR.selectedObj.name === ds.obj && !FLOW_DIR.selectedObj.deleted) {
-      const freshPt = flowDirPoint(ev, svg) || pt;
-      FLOW_DIR.drag = { id: ev.pointerId, kind: "move", handle: "", startPt: freshPt, startDst: [...FLOW_DIR.selectedObj.dstBbox], moved: false };
-      trackWindow();
-    } else {
-      flowDirTryRelease(svg, ev.pointerId);
-    }
+    flowDirSelectObject(objId, objName);
+    if (isSel() && !FLOW_DIR.selectedObj.deleted) beginDrag("move", "", flowDirPoint(ev, svg) || pt, false);
     return;
   }
   FLOW_DIR.selectedObj = null;
@@ -20437,6 +20501,7 @@ function flowDirStartObjectPointer(ev, svg, pt, trackWindow) {
 
 function flowDirBindSvg(svg) {
   let lastEv = null;
+  let skipClickId = "";
   const onMove = ev => {
     if (ev === lastEv) return;
     lastEv = ev;
@@ -20462,11 +20527,23 @@ function flowDirBindSvg(svg) {
     if (ev === lastEv) return;
     lastEv = ev;
     if (FLOW_DIR.drag && FLOW_DIR.drag.id === ev.pointerId) {
+      const d = FLOW_DIR.drag;
       const pt = flowDirPoint(ev, svg);
-      if (pt) flowDirApplyDrag(pt);
-      const moved = FLOW_DIR.drag.moved;
+      if (pt && d.kind !== "toggle") flowDirApplyDrag(pt);
+      const moved = d.moved;
+      const wasAlreadySelected = !!d.wasAlreadySelected;
       FLOW_DIR.drag = null;
       flowDirUntrack();
+      if (!moved && wasAlreadySelected && FLOW_DIR.selectedObj) {
+        const prev = FLOW_DIR.selectedObj;
+        skipClickId = prev.id || prev.name;
+        setTimeout(() => { skipClickId = ""; }, 0);
+        FLOW_DIR.selectedObj = null;
+        const pick = flowDirFindObjPick(prev.id, prev.name);
+        if (pick) pkDrop(pick.id);
+        else flowDirectorSyncPicks();
+        return;
+      }
       if (moved && FLOW_DIR.selectedObj) flowDirUpsertObjPick(FLOW_DIR.selectedObj);
       return;
     }
@@ -20517,6 +20594,7 @@ function flowDirBindSvg(svg) {
     };
   };
   svg.addEventListener("pointerdown", ev => {
+    skipClickId = "";
     if (ev.button !== 0 && ev.pointerType === "mouse") return;
     if (FLOW_DIR.comparing) return;
     const pt = flowDirPoint(ev, svg);
@@ -20540,17 +20618,23 @@ function flowDirBindSvg(svg) {
   });
   svg.addEventListener("click", ev => {
     if (FLOW_DIR.mode !== "object" || FLOW_DIR.comparing) return;
-    const name = ev.target && ev.target.dataset ? ev.target.dataset.obj : "";
-    if (name && (!FLOW_DIR.selectedObj || FLOW_DIR.selectedObj.name !== name)) flowDirSelectObject(name);
+    const ds = ev.target && ev.target.dataset ? ev.target.dataset : null;
+    if (!ds || (!ds.objId && !ds.obj)) { skipClickId = ""; return; }
+    const objId = ds.objId || "";
+    const objName = ds.obj || "";
+    const key = objId || objName;
+    if (skipClickId && skipClickId === key) { skipClickId = ""; return; }
+    const sameSel = !!(FLOW_DIR.selectedObj && (objId ? FLOW_DIR.selectedObj.id === objId : FLOW_DIR.selectedObj.name === objName));
+    if (!sameSel) flowDirSelectObject(objId, objName);
   });
   svg.addEventListener("pointerover", ev => {
-    if (FLOW_DIR.mode !== "object") return;
-    const name = ev.target && ev.target.dataset ? ev.target.dataset.obj : "";
-    if (name) flowDirToggleHover(name, true);
+    if (FLOW_DIR.mode !== "object" || ev.pointerType === "touch") return;
+    const objId = ev.target && ev.target.dataset ? ev.target.dataset.objId : "";
+    if (objId) flowDirToggleHover(objId, true);
   });
   svg.addEventListener("pointerout", ev => {
-    const name = ev.target && ev.target.dataset ? ev.target.dataset.obj : "";
-    if (name) flowDirToggleHover(name, false);
+    const objId = ev.target && ev.target.dataset ? ev.target.dataset.objId : "";
+    if (objId) flowDirToggleHover(objId, false);
   });
 }
 
@@ -20600,7 +20684,7 @@ function flowDirStatus() {
 
 function flowDirectorSyncPicks() {
   if (!FLOW_DIR.open || !FLOW_DIR.refs) return;
-  if (!FLOW_DIR.upserting && FLOW_DIR.selectedObj && !flowDirFindObjPick(FLOW_DIR.selectedObj.name)) {
+  if (!FLOW_DIR.upserting && FLOW_DIR.selectedObj && !flowDirFindObjPick(FLOW_DIR.selectedObj.id, FLOW_DIR.selectedObj.name)) {
     FLOW_DIR.selectedObj = null;
   }
   const { svg, badges, fx } = FLOW_DIR.refs;
@@ -20608,7 +20692,7 @@ function flowDirectorSyncPicks() {
     clear(svg);
     clear(badges);
     if (fx) clear(fx);
-    svg.classList.remove("has-sel");
+    svg.classList.remove("has-sel", "has-pick");
     FLOW_DIR.refs.obar.hidden = true;
     flowDirStatus();
     return;
@@ -20618,12 +20702,13 @@ function flowDirectorSyncPicks() {
   clear(badges);
   if (fx) clear(fx);
   const inObjMode = FLOW_DIR.mode === "object";
-  svg.classList.toggle("has-sel", !!(inObjMode && FLOW_DIR.selectedObj));
   const list = flowDirActivePicks();
+  svg.classList.toggle("has-sel", !!(inObjMode && FLOW_DIR.selectedObj));
+  svg.classList.toggle("has-pick", !!(inObjMode && list.some(p => p.fd && (p.fd.objectId || p.fd.objectName))));
   for (const p of list) {
     const fd = p.fd;
     const isDel = fd.mode === "delete";
-    if (!inObjMode || !fd.objectName) {
+    if (!inObjMode || (!fd.objectId && !fd.objectName)) {
       if (fd.mode === "lasso" && Array.isArray(fd.polygon) && fd.polygon.length >= 3) {
         svg.append(flowDirSvg("polygon", { class: "fd-shape fd-done", "data-pick": p.id, points: fd.polygon.map(pt => `${pt[0]},${pt[1]}`).join(" ") }));
       } else if (Array.isArray(fd.bbox) && fd.bbox.length === 4) {
@@ -20631,7 +20716,8 @@ function flowDirectorSyncPicks() {
         svg.append(flowDirSvg("rect", { class: `fd-shape fd-done${isDel ? " danger" : ""}`, "data-pick": p.id, x: x1, y: y1, width: x2 - x1, height: y2 - y1 }));
       }
     }
-    const useBox = inObjMode && FLOW_DIR.selectedObj && FLOW_DIR.selectedObj.name === fd.objectName && !FLOW_DIR.selectedObj.deleted
+    const isSelPick = !!(inObjMode && FLOW_DIR.selectedObj && flowDirPickMatchesObj(fd, FLOW_DIR.selectedObj.id, FLOW_DIR.selectedObj.name));
+    const useBox = isSelPick && !FLOW_DIR.selectedObj.deleted
       ? FLOW_DIR.selectedObj.dstBbox
       : fd.bbox;
     const badge = el("span", { class: `fd-badge${isDel ? " danger" : ""}`, "data-pick": p.id, text: String(p.n) });
@@ -20676,7 +20762,7 @@ function flowDirSyncObjectMode(preferObject) {
     if (!objBtn.isConnected) seg.prepend(objBtn);
     FLOW_DIR.refs.modeBtns = [objBtn, boxBtn, lassoBtn];
     const picks = flowDirActivePicks();
-    const wantObj = preferObject && (picks.length === 0 || picks.some(p => p.fd && p.fd.objectName));
+    const wantObj = preferObject && (picks.length === 0 || picks.some(p => p.fd && (p.fd.objectId || p.fd.objectName)));
     flowDirSetMode(wantObj ? "object" : FLOW_DIR.mode);
     return;
   }
