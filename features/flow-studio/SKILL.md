@@ -21,6 +21,8 @@ bun {repo}/features/flow-studio/bin/flow.ts <command> [options]
      ```
 
 2. **생성 실행 (`generate`)**
+   - **내보내기 화질 정책**: 기본 내보내기는 **토큰·크레딧 소모가 없는 최대 화질**(예: 무료 1080p / 무료 4K·8K / 원본)을 자동 선택하며, `크레딧`·`credits` 표시가 붙은 유료 업스케일은 **오너가 명시적으로 요청한 경우에만** `--export-resolution 4K` 또는 `--allow-paid-export`로 선택해요.
+   - **자동 후처리**: `trigger: "auto"`로 활성화된 로컬 플러그인이 있으면 `generate` / `edit` / `animate` 완료 직후 자동으로 실행되어 `[file]`로 후처리본이 전달돼요(원본 파일은 항상 보존).
    ```bash
    bun {repo}/features/flow-studio/bin/flow.ts generate \
      --kind image \

@@ -28,6 +28,8 @@ export function buildGenerateScript(opts: {
 	thinking?: string;
 	count: number;
 	videoMode?: "frames" | "ingredients";
+	exportResolution?: string;
+	allowPaidExport?: boolean;
 	outputPath: string;
 	timeoutMs?: number;
 }): string {
@@ -42,6 +44,8 @@ export function buildGenerateScript(opts: {
 		thinking: opts.thinking ?? "",
 		count,
 		videoMode: opts.videoMode ?? "frames",
+		exportResolution: opts.exportResolution ?? "",
+		allowPaidExport: Boolean(opts.allowPaidExport),
 		outputPath: opts.outputPath,
 		timeoutMs,
 	});
@@ -183,7 +187,10 @@ try {
     await sleep(1500);
   }
 
-  const dlInfo = await downloadFromEdit(tab, CFG.outputPath);
+  const dlInfo = await downloadFromEdit(tab, CFG.outputPath, 75000, {
+    exportResolution: CFG.exportResolution,
+    allowPaidExport: CFG.allowPaidExport,
+  });
   const objects = CFG.kind === "image" ? await collectDetectedObjects(tab, CFG.aspect).catch(() => []) : [];
   const editUrl = tab.url();
   const ids = extractFlowIds(editUrl);
@@ -211,6 +218,8 @@ export function buildEditScript(opts: {
 	transform?: FlowTransform;
 	objectAction?: FlowObjectAction;
 	hasUserInstruction?: boolean;
+	exportResolution?: string;
+	allowPaidExport?: boolean;
 	outputPath: string;
 	timeoutMs?: number;
 }): string {
@@ -224,6 +233,8 @@ export function buildEditScript(opts: {
 		transform: opts.transform ?? null,
 		objectAction: opts.objectAction ?? "edit",
 		hasUserInstruction: Boolean(opts.hasUserInstruction),
+		exportResolution: opts.exportResolution ?? "",
+		allowPaidExport: Boolean(opts.allowPaidExport),
 		outputPath: opts.outputPath,
 		timeoutMs,
 	});
@@ -471,7 +482,10 @@ try {
     return;
   }
 
-  const dlInfo = await downloadFromEdit(tab, CFG.outputPath);
+  const dlInfo = await downloadFromEdit(tab, CFG.outputPath, 75000, {
+    exportResolution: CFG.exportResolution,
+    allowPaidExport: CFG.allowPaidExport,
+  });
   const objects = CFG.kind === "image" ? await collectDetectedObjects(tab, CFG.aspect).catch(() => []) : [];
   const finalUrl = tab.url();
   const ids = extractFlowIds(finalUrl);
@@ -494,6 +508,8 @@ ${replCatchFinallySource()}
 export function buildAnimateScript(opts: {
 	editUrl: string;
 	prompt?: string;
+	exportResolution?: string;
+	allowPaidExport?: boolean;
 	outputPath: string;
 	timeoutMs?: number;
 }): string {
@@ -501,6 +517,8 @@ export function buildAnimateScript(opts: {
 	const cfg = JSON.stringify({
 		editUrl: opts.editUrl,
 		prompt: opts.prompt ?? "",
+		exportResolution: opts.exportResolution ?? "",
+		allowPaidExport: Boolean(opts.allowPaidExport),
 		outputPath: opts.outputPath,
 		timeoutMs,
 	});
@@ -590,7 +608,10 @@ try {
     await sleep(1500);
   }
 
-  const dlInfo = await downloadFromEdit(tab, CFG.outputPath);
+  const dlInfo = await downloadFromEdit(tab, CFG.outputPath, 75000, {
+    exportResolution: CFG.exportResolution,
+    allowPaidExport: CFG.allowPaidExport,
+  });
   const finalUrl = tab.url();
   const ids = extractFlowIds(finalUrl);
   emitResult({

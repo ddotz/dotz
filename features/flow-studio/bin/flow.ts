@@ -48,6 +48,7 @@ import {
 	installPluginArchive,
 	listPlugins,
 	removePlugin,
+	runAutoPostprocessPlugins,
 	runPostprocessPlugin,
 	setPluginEnabled,
 	type PostprocessPluginResult,
@@ -262,6 +263,8 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 				thinking: strFlag(flags, "thinking"),
 				count,
 				videoMode,
+				exportResolution: strFlag(flags, "export-resolution"),
+				allowPaidExport: boolFlag(flags, "allow-paid-export"),
 				outputPath: stagingPath,
 				timeoutMs: replTimeoutMs,
 			});
@@ -304,8 +307,9 @@ function handleGenerate(flags: Record<string, string | boolean>, dataDir: string
 		},
 	);
 
-	console.log(`[file] ${localPath}`);
-	console.log(JSON.stringify({ ok: true, projectId: result.projectId, projectUrl: result.projectUrl, asset }, null, 2));
+	const post = runAutoPostprocessPlugins(dataDir, result.projectId, asset);
+	console.log(`[file] ${post.deliveredPath}`);
+	console.log(JSON.stringify({ ok: true, projectId: result.projectId, projectUrl: result.projectUrl, deliveredPath: post.deliveredPath, ...(post.results.length ? { postprocess: post.results } : {}), asset: post.asset }, null, 2));
 }
 
 function handleEdit(flags: Record<string, string | boolean>, dataDir: string): void {
@@ -434,6 +438,8 @@ function handleEdit(flags: Record<string, string | boolean>, dataDir: string): v
 				transform,
 				objectAction,
 				hasUserInstruction: Boolean(instruction),
+				exportResolution: strFlag(flags, "export-resolution"),
+				allowPaidExport: boolFlag(flags, "allow-paid-export"),
 				outputPath,
 				timeoutMs: replTimeoutMs,
 			});
@@ -473,20 +479,9 @@ function handleEdit(flags: Record<string, string | boolean>, dataDir: string): v
 		},
 	);
 
-	console.log(`[file] ${localPath}`);
-	console.log(
-		JSON.stringify(
-			{
-				ok: true,
-				projectId: project.projectId,
-				parentAssetId: parent.assetId,
-				...(result.transformApplied !== undefined ? { transformApplied: result.transformApplied } : {}),
-				asset: recorded,
-			},
-			null,
-			2,
-		),
-	);
+	const post = runAutoPostprocessPlugins(dataDir, project.projectId, recorded);
+	console.log(`[file] ${post.deliveredPath}`);
+	console.log(JSON.stringify({ ok: true, projectId: project.projectId, parentAssetId: parent.assetId, deliveredPath: post.deliveredPath, ...(post.results.length ? { postprocess: post.results } : {}), ...(result.transformApplied !== undefined ? { transformApplied: result.transformApplied } : {}), asset: post.asset }, null, 2));
 }
 
 function failPluginCli(message: string, asJson: boolean): never {
@@ -677,6 +672,8 @@ function handleAnimate(flags: Record<string, string | boolean>, dataDir: string)
 			const script = buildAnimateScript({
 				editUrl: parent.editUrl,
 				prompt: attemptIndex === 0 && !text ? undefined : attemptPrompt,
+				exportResolution: strFlag(flags, "export-resolution"),
+				allowPaidExport: boolFlag(flags, "allow-paid-export"),
 				outputPath,
 				timeoutMs: replTimeoutMs,
 			});
@@ -713,8 +710,9 @@ function handleAnimate(flags: Record<string, string | boolean>, dataDir: string)
 		},
 	);
 
-	console.log(`[file] ${localPath}`);
-	console.log(JSON.stringify({ ok: true, projectId: project.projectId, parentAssetId: parent.assetId, asset: recorded }, null, 2));
+	const post = runAutoPostprocessPlugins(dataDir, project.projectId, recorded);
+	console.log(`[file] ${post.deliveredPath}`);
+	console.log(JSON.stringify({ ok: true, projectId: project.projectId, parentAssetId: parent.assetId, deliveredPath: post.deliveredPath, ...(post.results.length ? { postprocess: post.results } : {}), asset: post.asset }, null, 2));
 }
 
 function printUsage(): void {

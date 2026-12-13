@@ -89,7 +89,7 @@ for (const width of [1280, 390]) {
 				const btn = [...scope.querySelectorAll("button.li")].find(b => b.querySelector(".hd")?.textContent.trim() === "플러그인");
 				btn.click();
 			})()`);
-			await waitFor(v, `current === "plugins" && !!document.querySelector("#plugins .plg-import") && !!document.querySelector("#plugins .card.empty")`);
+			await waitFor(v, `current === "plugins" && Array.isArray(PLG.list) && !!document.querySelector("#plugins .plg-import") && !!document.querySelector("#plugins .card.empty")`);
 
 			const emptyState = await ev<{
 				importAria: string;

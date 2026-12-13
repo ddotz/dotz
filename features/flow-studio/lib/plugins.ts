@@ -28,7 +28,14 @@ import {
 	type FlowPluginTrigger,
 	type InstalledFlowPlugin,
 } from "./plugin-manifest.ts";
-import { flowRoot, writeAtomic } from "./store.ts";
+import {
+	deliveredAssetPath,
+	flowRoot,
+	recordDeliveredVariant,
+	writeAtomic,
+	type FlowAsset,
+	type FlowDeliveredVariant,
+} from "./store.ts";
 
 export {
 	PLUGIN_SCHEMA_VERSION,
@@ -477,4 +484,57 @@ export function runPostprocessPlugin(input: PostprocessPluginInput): Postprocess
 		localPath: normalizedOut,
 		...(parsed.meta ? { meta: parsed.meta } : {}),
 	};
+}
+
+export type AutoPostprocessOutcome = {
+	deliveredPath: string;
+	asset: FlowAsset;
+	results: PostprocessPluginResult[];
+};
+
+export function runAutoPostprocessPlugins(
+	dataDir: string,
+	projectId: string,
+	asset: FlowAsset,
+): AutoPostprocessOutcome {
+	const autoPlugins = listPlugins(dataDir).filter(
+		p => p.enabled && (p.trigger === "auto" || p.autoDeliver === true) && p.kinds.includes(asset.kind),
+	);
+	if (autoPlugins.length === 0) {
+		return { deliveredPath: asset.localPath, asset, results: [] };
+	}
+	let currentSource = asset.localPath;
+	let currentAsset = asset;
+	const results: PostprocessPluginResult[] = [];
+	for (const plugin of autoPlugins) {
+		const outputPath = deliveredAssetPath(dataDir, projectId, plugin.id, asset.localPath);
+		const res = runPostprocessPlugin({
+			dataDir,
+			pluginId: plugin.id,
+			sourcePath: currentSource,
+			outputPath,
+			kind: asset.kind,
+			projectId,
+			assetId: asset.assetId,
+			version: asset.version,
+			aspect: asset.aspect,
+			resolution: asset.resolution,
+		});
+		results.push(res);
+		if (!res.ok) continue;
+		currentSource = res.localPath;
+		const variant: FlowDeliveredVariant = {
+			pluginId: plugin.id,
+			localPath: res.localPath,
+			...(res.meta ? { meta: res.meta } : {}),
+			createdAt: new Date().toISOString(),
+		};
+		currentAsset = recordDeliveredVariant(
+			dataDir,
+			projectId,
+			{ version: asset.version, assetId: asset.assetId },
+			variant,
+		);
+	}
+	return { deliveredPath: currentSource, asset: currentAsset, results };
 }

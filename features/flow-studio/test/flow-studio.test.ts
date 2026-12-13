@@ -23,7 +23,7 @@ import {
 	type ImageStyle,
 	type MediaKind,
 } from "../lib/meta-prompt.ts";
-import { computeImageRectInCanvas } from "../lib/repl-helpers.ts";
+import { computeImageRectInCanvas, isPaidDownloadOption, pickDownloadMenuItem } from "../lib/repl-helpers.ts";
 import {
 	buildAnimateScript,
 	buildEditScript,
@@ -43,6 +43,7 @@ import {
 	pluginsRegistryPath,
 	pluginsRoot,
 	removePlugin,
+	runAutoPostprocessPlugins,
 	runPostprocessPlugin,
 	setPluginEnabled,
 	type CreateLocalPluginSpec,
@@ -1462,5 +1463,86 @@ describe("postprocess plugins", () => {
 		const noEntryZip = join(workDir, "no-entry.zip");
 		writeFileSync(noEntryZip, buildStoredZip([{ name: "notes.txt", content: "just text" }]));
 		expect(() => installPluginArchive(dataDir, noEntryZip)).toThrow(/No valid runnable entrypoint/i);
+	});
+
+	test("runAutoPostprocessPlugins chains enabled trigger=auto plugins and skips manual/disabled plugins", () => {
+		const dataDir = makeTempDir();
+		const autoP = createLocalPlugin(dataDir, {
+			id: "auto-clean",
+			name: "Auto Clean",
+			summary: "Runs automatically",
+			kinds: ["image"],
+			trigger: "auto",
+		});
+		createLocalPlugin(dataDir, {
+			id: "manual-only",
+			name: "Manual Only",
+			summary: "Manual plugin",
+			kinds: ["image"],
+			trigger: "manual",
+		});
+		writeFileSync(
+			join(autoP.installDir, autoP.entry),
+			`import { readFileSync, writeFileSync } from "node:fs";
+const p = JSON.parse(await new Response(Bun.stdin).text());
+writeFileSync(p.outputPath, readFileSync(p.sourcePath, "utf8") + ":auto", "utf8");
+console.log(JSON.stringify({ ok: true, outputPath: p.outputPath, meta: { autoRan: true } }));
+`,
+		);
+		const projId = "proj-auto";
+		const srcPath = nextAssetPath(dataDir, projId, "image", 1, "png");
+		mkdirSync(projectDir(dataDir, projId), { recursive: true });
+		writeFileSync(srcPath, "RAW", "utf8");
+		const asset = recordAsset(
+			dataDir,
+			{ projectId: projId, projectUrl: `https://flow.google.com/project/${projId}`, title: "Auto test" },
+			{ assetId: "a1", kind: "image", version: 1, prompt: "p", editUrl: `https://flow.google.com/project/${projId}/edit/a1`, localPath: srcPath },
+		);
+
+		const out = runAutoPostprocessPlugins(dataDir, projId, asset);
+		expect(out.results.length).toBe(1);
+		expect(out.results[0]?.ok).toBe(true);
+		expect(out.deliveredPath).not.toBe(srcPath);
+		expect(readFileSync(srcPath, "utf8")).toBe("RAW");
+		expect(readFileSync(out.deliveredPath, "utf8")).toBe("RAW:auto");
+		expect(out.asset.delivered?.length).toBe(1);
+		expect(out.asset.delivered?.[0]?.pluginId).toBe("auto-clean");
+	});
+});
+
+describe("download menu export policy", () => {
+	test("picks highest free resolution by default and never selects credit-consuming options unless requested", () => {
+		const videoMenu = [
+			{ text: "270p 애니메이션 GIF" },
+			{ text: "720p 원본 크기" },
+			{ text: "1080p 업스케일링됨" },
+			{ text: "4K 업스케일 · 50크레딧" },
+		];
+		expect(isPaidDownloadOption("1080p 업스케일링됨")).toBe(false);
+		expect(isPaidDownloadOption("4K 업스케일 · 50크레딧")).toBe(true);
+		expect(isPaidDownloadOption("4K Upscale · 50 credits")).toBe(true);
+		expect(isPaidDownloadOption("2K · 0크레딧")).toBe(false);
+
+		// Default: picks 1080p (highest free), skips 4K 50크레딧
+		expect(pickDownloadMenuItem(videoMenu)).toBe(2);
+		// Explicit 4K request: selects 4K 50크레딧
+		expect(pickDownloadMenuItem(videoMenu, { exportResolution: "4K" })).toBe(3);
+		// Explicit allowPaidExport: selects highest overall (4K)
+		expect(pickDownloadMenuItem(videoMenu, { allowPaidExport: true })).toBe(3);
+
+		const imageMenu = [
+			{ text: "2K 원본 크기(2K)" },
+			{ text: "4K 업스케일링됨" },
+			{ text: "8K 업스케일링됨" },
+		];
+		expect(pickDownloadMenuItem(imageMenu)).toBe(2);
+
+		const paidUpscaleImageMenu = [
+			{ text: "1K 원본 크기" },
+			{ text: "2K 업스케일 · 10크레딧" },
+			{ text: "4K 업스케일 · 25크레딧" },
+		];
+		expect(pickDownloadMenuItem(paidUpscaleImageMenu)).toBe(0);
+		expect(pickDownloadMenuItem(paidUpscaleImageMenu, { exportResolution: "2K" })).toBe(1);
 	});
 });

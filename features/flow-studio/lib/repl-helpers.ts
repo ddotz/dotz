@@ -240,7 +240,49 @@ const clickIfVisible = async (locator, timeoutMs = 2500, force = false) => {
   }
 };
 
-const downloadFromEdit = async (p, outPath, waitReadyMs = 75000) => {
+const isPaidDownloadOption = (text) => {
+  const s = String(text || "");
+  if (/\\b0\\s*(?:크레딧|credit|credits|토큰|token)/i.test(s) || /무료|free/i.test(s)) return false;
+  return /크레딧|credit|credits|토큰|token|coins|유료|\\b\\d+\\s*(?:cr|pt)\\b/i.test(s);
+};
+
+const downloadResolutionRank = (text) => {
+  const s = String(text || "");
+  if (/\\b8K\\b|4320p/i.test(s)) return 8000;
+  if (/\\b4K\\b|2160p/i.test(s)) return 4000;
+  if (/\\b2K\\b|1440p/i.test(s)) return 2000;
+  if (/1080p/i.test(s)) return 1080;
+  if (/\\b1K\\b/i.test(s)) return 1000;
+  if (/720p/i.test(s)) return 720;
+  if (/480p/i.test(s)) return 480;
+  if (/360p/i.test(s)) return 360;
+  if (/원본|Original/i.test(s)) return 500;
+  if (/GIF|270p/i.test(s)) return 100;
+  return 200;
+};
+
+const pickMenuIndex = (items, exportOpts) => {
+  const enabled = items.map((it, idx) => ({ ...it, idx })).filter((it) => !it.disabled);
+  if (enabled.length === 0) return 0;
+  const reqRes = exportOpts && exportOpts.exportResolution ? String(exportOpts.exportResolution).trim() : "";
+  const allowPaid = Boolean(exportOpts && exportOpts.allowPaidExport);
+  if (reqRes) {
+    const re = new RegExp("\\\\b" + reqRes.replace(/[.*+?^$()|[\\]\\\\]/g, "\\\\$&") + "\\\\b", "i");
+    const matched = enabled.filter((it) => re.test(it.text));
+    if (matched.length > 0) {
+      const freeMatch = matched.find((it) => !isPaidDownloadOption(it.text));
+      if (freeMatch) return freeMatch.idx;
+      return matched[0].idx;
+    }
+  }
+  const pool = allowPaid ? enabled : enabled.filter((it) => !isPaidDownloadOption(it.text));
+  const nonGif = pool.filter((it) => !/\\bGIF\\b|애니메이션\\s*GIF/i.test(it.text));
+  const candidates = nonGif.length > 0 ? nonGif : (pool.length > 0 ? pool : enabled);
+  candidates.sort((a, b) => downloadResolutionRank(b.text) - downloadResolutionRank(a.text));
+  return candidates[0].idx;
+};
+
+const downloadFromEdit = async (p, outPath, waitReadyMs = 75000, exportOpts = {}) => {
   await ensureParentDir(outPath);
   const dlBtn = p.getByRole("button", { name: /미디어 다운로드|Download/i }).first();
   await dlBtn.waitFor({ state: "visible", timeout: 30000 });
@@ -256,32 +298,38 @@ const downloadFromEdit = async (p, outPath, waitReadyMs = 75000) => {
     }
     await sleep(1500);
   }
+  const clickSelectedMenuItem = async () => {
+    const menuItems = p.locator('[role="menuitem"]');
+    const items = await menuItems.evaluateAll((els) => els.map((el) => ({
+      text: (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim(),
+      disabled: el.getAttribute("aria-disabled") === "true" || el.hasAttribute("disabled"),
+    })));
+    const idx = pickMenuIndex(items, exportOpts);
+    const chosen = items[idx] ? items[idx].text : "";
+    const dlWaitMs = /업스케일|upscale|4K|8K|1080p/i.test(chosen) ? 95000 : 45000;
+    const [dl] = await Promise.all([
+      p.waitForEvent("download", { timeout: dlWaitMs }),
+      menuItems.nth(idx).click(),
+    ]);
+    return { dl, chosen };
+  };
   const hasPopup = await dlBtn.getAttribute("aria-haspopup").catch(() => "");
   let download;
+  let selectedExportLabel = "";
   if (hasPopup === "menu" || hasPopup === "listbox" || hasPopup === "true") {
     await dlBtn.click();
-    const firstMenuItem = p.locator('[role="menuitem"]').first();
-    await firstMenuItem.waitFor({ state: "visible", timeout: 5000 });
-    const preferred = p.getByRole("menuitem", { name: /원본|Original|MP4|720p|1080p|1K|360p|PNG/i }).first();
-    const targetItem = (await preferred.isVisible().catch(() => false)) ? preferred : firstMenuItem;
-    const [dl] = await Promise.all([
-      p.waitForEvent("download", { timeout: 45000 }),
-      targetItem.click(),
-    ]);
-    download = dl;
+    await p.locator('[role="menuitem"]').first().waitFor({ state: "visible", timeout: 5000 });
+    const res = await clickSelectedMenuItem();
+    download = res.dl;
+    selectedExportLabel = res.chosen;
   } else {
     const dlPromise = p.waitForEvent("download", { timeout: 45000 }).catch(() => null);
     await dlBtn.click();
-    const firstMenuItem = p.locator('[role="menuitem"]').first();
-    const menuAppeared = await firstMenuItem.waitFor({ state: "visible", timeout: 2000 }).then(() => true).catch(() => false);
+    const menuAppeared = await p.locator('[role="menuitem"]').first().waitFor({ state: "visible", timeout: 2000 }).then(() => true).catch(() => false);
     if (menuAppeared) {
-      const preferred = p.getByRole("menuitem", { name: /원본|Original|MP4|720p|1080p|1K|360p|PNG/i }).first();
-      const targetItem = (await preferred.isVisible().catch(() => false)) ? preferred : firstMenuItem;
-      const [dl] = await Promise.all([
-        p.waitForEvent("download", { timeout: 45000 }),
-        targetItem.click(),
-      ]);
-      download = dl;
+      const res = await clickSelectedMenuItem();
+      download = res.dl;
+      selectedExportLabel = res.chosen;
     } else {
       download = await dlPromise;
     }
@@ -307,7 +355,7 @@ const downloadFromEdit = async (p, outPath, waitReadyMs = 75000) => {
       await sleep(250);
     }
   }
-  return { downloadedPath, suggestedFilename };
+  return { downloadedPath, suggestedFilename, selectedExportLabel };
 };
 
 const fillFlowTextbox = async (p, locator, rawText) => {
@@ -595,4 +643,48 @@ const replayObjectTransform = async (p, transform, aspectStr) => {
 
 export function sharedHelpersSource(): string {
 	return `${coreHelpersSource()}\n\n${objectHelpersSource()}`;
+}
+
+export type FlowDownloadMenuItem = { text: string; disabled?: boolean };
+
+export function isPaidDownloadOption(text: string): boolean {
+	if (/\b0\s*(?:크레딧|credit|credits|토큰|token)/i.test(text) || /무료|free/i.test(text)) return false;
+	return /크레딧|credit|credits|토큰|token|coins|유료|\b\d+\s*(?:cr|pt)\b/i.test(text);
+}
+
+export function downloadResolutionRank(text: string): number {
+	if (/\b8K\b|4320p/i.test(text)) return 8000;
+	if (/\b4K\b|2160p/i.test(text)) return 4000;
+	if (/\b2K\b|1440p/i.test(text)) return 2000;
+	if (/1080p/i.test(text)) return 1080;
+	if (/\b1K\b/i.test(text)) return 1000;
+	if (/720p/i.test(text)) return 720;
+	if (/480p/i.test(text)) return 480;
+	if (/360p/i.test(text)) return 360;
+	if (/원본|Original/i.test(text)) return 500;
+	if (/GIF|270p/i.test(text)) return 100;
+	return 200;
+}
+
+export function pickDownloadMenuItem(
+	items: FlowDownloadMenuItem[],
+	opts?: { exportResolution?: string; allowPaidExport?: boolean },
+): number {
+	const enabled = items.map((it, idx) => ({ ...it, idx })).filter(it => !it.disabled);
+	if (enabled.length === 0) return 0;
+	const reqRes = opts?.exportResolution?.trim() ?? "";
+	const allowPaid = Boolean(opts?.allowPaidExport);
+	if (reqRes) {
+		const re = new RegExp(`\\b${reqRes.replace(/[.*+?^$()|[\]\\]/g, "\\$&")}\\b`, "i");
+		const matched = enabled.filter(it => re.test(it.text));
+		if (matched.length > 0) {
+			const freeMatch = matched.find(it => !isPaidDownloadOption(it.text));
+			return freeMatch ? freeMatch.idx : matched[0]!.idx;
+		}
+	}
+	const pool = allowPaid ? enabled : enabled.filter(it => !isPaidDownloadOption(it.text));
+	const nonGif = pool.filter(it => !/\bGIF\b|애니메이션\s*GIF/i.test(it.text));
+	const candidates = nonGif.length > 0 ? nonGif : pool.length > 0 ? pool : enabled;
+	candidates.sort((a, b) => downloadResolutionRank(b.text) - downloadResolutionRank(a.text));
+	return candidates[0]!.idx;
 }
