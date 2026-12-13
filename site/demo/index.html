@@ -7,7 +7,7 @@
 <meta name="description" content="{{demo.description}}">
 <title>{{demo.title}}</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/demo/app.css?v=973477515822">
+<link rel="stylesheet" href="/demo/app.css?v=2d06e675fe14">
 <style>
 :root { --demobar-h: 44px; }
 .demo-bar { position: fixed; inset: 0 0 auto 0; z-index: 3000; display: flex; align-items: center; gap: 10px; height: var(--demobar-h); padding: 0 12px 0 16px; border-bottom: 1px solid var(--line); background: var(--card); color: var(--fg); font-family: var(--font); }
@@ -43,9 +43,9 @@ addEventListener("error", e => __demoLog.errors.push(`${e.message} @ ${String(e.
 addEventListener("unhandledrejection", e => __demoLog.errors.push(String(e.reason && e.reason.message || e.reason)));
 { const e = console.error; console.error = (...a) => { __demoLog.errors.push(a.map(String).join(" ")); e(...a); }; const w = console.warn; console.warn = (...a) => { __demoLog.warnings.push(a.map(String).join(" ")); w(...a); }; }
 </script>
-<script src="/demo/demo-lang.js?v=973477515822"></script>
-<script src="/demo/fixtures.js?v=973477515822"></script>
-<script src="/demo/demo-api.js?v=973477515822"></script>
+<script src="/demo/demo-lang.js?v=2d06e675fe14"></script>
+<script src="/demo/fixtures.js?v=2d06e675fe14"></script>
+<script src="/demo/demo-api.js?v=2d06e675fe14"></script>
 </head>
 <body>
 <header class="demo-bar">
@@ -150,6 +150,7 @@ addEventListener("unhandledrejection", e => __demoLog.errors.push(String(e.reaso
       <section class="view" id="v-devices" hidden><div id="devices"></div></section>
       <section class="view" id="v-webaccess" hidden><div id="webaccess"></div></section>
       <section class="view" id="v-skills" hidden><div id="skills"></div></section>
+      <section class="view" id="v-plugins" hidden><div id="plugins"></div></section>
     </div>
   </div>
 </div>
@@ -170,7 +171,7 @@ addEventListener("unhandledrejection", e => __demoLog.errors.push(String(e.reaso
   </div>
   <div class="sh-body" id="hs-body"></div>
 </aside>
-<script src="/demo/i18n.js?v=973477515822"></script>
-<script src="/demo/app.js?v=973477515822"></script>
+<script src="/demo/i18n.js?v=2d06e675fe14"></script>
+<script src="/demo/app.js?v=2d06e675fe14"></script>
 </body>
 </html>

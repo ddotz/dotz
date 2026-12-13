@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "801fc53df7e0";
+const WEB_BUILD = "a4b48d0ef8e1";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -333,6 +333,7 @@ const ICONS = {
   image: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM21 16l-5-5-8 8",
   file: "M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5",
   download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+  upload: "M12 15V4M7 9l5-5 5 5M5 20h14",
   // three small rings: with the 1.75 stroke each dot is about 3.5 units wide, so the ⋯ reads at a glance (a bare h.01 dot was 1.75 wide and faint)
   more: "M4.15 12a0.85 0.85 0 1 0 1.7 0a0.85 0.85 0 1 0 -1.7 0M11.15 12a0.85 0.85 0 1 0 1.7 0a0.85 0.85 0 1 0 -1.7 0M18.15 12a0.85 0.85 0 1 0 1.7 0a0.85 0.85 0 1 0 -1.7 0",
   term: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7 10l3 2-3 2M12 15h4",
@@ -2812,6 +2813,7 @@ const SCREENS = {
   devices: { tab: "settings", sub: true, title: TX("base.title.devices"), ic: "key", html: true, chunk: "devices" },
   webaccess: { tab: "settings", sub: true, title: TX("base.title.webaccess"), ic: "open", html: true, chunk: "webaccess" },
   skills: { tab: "settings", sub: true, title: TX("settings.page.skills"), ic: "spark", html: true, chunk: "skills", keyed: true },
+  plugins: { tab: "settings", sub: true, title: TX("settings.page.plugins"), ic: "apps", html: true, chunk: "plugins" },
   project: { tab: "projects", title: TX("common.project"), ic: "projects", html: true, palette: false, keyed: true },
   projects: { tab: "projects", title: TX("common.projects"), ic: "projects", html: true, relay: true },
   monitoring: { tab: "monitoring", nav: 3, title: TX("common.connections"), ic: "apps", html: true, relay: true },
@@ -11208,6 +11210,7 @@ $("#send").after($("#cbar"));
 let ATT = [];   // [{id, name, type, size, url (local preview), file (server record once uploaded)}]
 const putAtt = v => { ATT = v; };
 const IMG_RE = /\.(png|jpe?g|gif|webp|avif|heic)$/i;
+const VID_RE = /\.(mp4|webm|mov|m4v)$/i;
 // pc: the file is an upload of that other computer (a file sent to its conversation), read there through the peer proxy (hub/routes.ts /api/peer/file).
 const fileUrl = (p, dl, pc) => pc ? pqProxy(pc, `/api/peer/file?path=${enc(p)}${dl ? "&download=1" : ""}`) : `/api/file?path=${enc(p)}${dl ? "&download=1" : ""}`;
 // The small picture of a file in the timeline; the lightbox alone loads the original. A peer's file comes through the proxy as it is.
@@ -11462,20 +11465,38 @@ const imgNo = n => el("span", { class: "tag img-no", text: typeof n === "number"
 // What a press on a file's chip opens, one rule for every chip of a made or attached file: the reader for a text file, the canvas for this computer's HTML page, else the file in a tab.
 const fileOpen = (f, name = f.name) => VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) } : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) } : { href: fileUrl(f.path, false, f.pc) };
 function fileItem(f, n = 0, sibs = null) {
-  const img = IMG_RE.test(f.name || f.path);
-  const main = img
-    ? el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, sibs) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }))
-    : fileChip(f.name, fileMeta(f.name, f.size), { row: f.row, ...fileOpen(f) });
-  const item = el("div", { class: "fitem" }, el("div", { class: "fbox" }, main, el("a", { class: "fdl", href: fileUrl(f.path, true, f.pc), download: f.name, title: TX("chat.att.download_name", { name: f.name }), "aria-label": TX("chat.att.download_name", { name: f.name }) }, icon("download"))), n ? imgNo(n) : null, img && f.label ? null : pathCopy(f.path));   // an image with its token is named by the chip; the viewer keeps the path
+  const name = f.name || f.path;
+  const img = IMG_RE.test(name), vid = !img && VID_RE.test(name);
+  const editBtn = (img || vid)
+    ? el("button", { class: "fedit", type: "button", "aria-label": TX("chat.att.edit_media"), title: TX("chat.att.edit_media"), text: TX("chat.att.edit"), onclick: ev => { ev.stopPropagation(); if (typeof flowDirectorOpen === "function") flowDirectorOpen(f.path, f.name, f.pc); } })
+    : null;
+  const dlLink = el("a", { class: "fdl", href: fileUrl(f.path, true, f.pc), download: f.name, title: TX("chat.att.download_name", { name: f.name }), "aria-label": TX("chat.att.download_name", { name: f.name }) }, icon("download"));
+  let fbox;
+  let main;
+  if (img) {
+    main = el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, sibs) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }));
+    fbox = el("div", { class: "fbox" }, main, dlLink, editBtn);
+  } else if (vid) {
+    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, preload: "metadata", muted: true, src: fileUrl(f.path, false, f.pc) });
+    vEl.addEventListener("loadedmetadata", () => {
+      try { if (vEl.currentTime === 0 && vEl.duration > 0.1) vEl.currentTime = 0.05; } catch { return; }
+    }, { once: true });
+    main = el("div", { class: "vwrap" }, vEl);
+    const expBtn = el("button", { class: "vexp", type: "button", "aria-label": TX("chat.att.expand_video"), title: TX("chat.att.expand_video"), onclick: ev => { ev.stopPropagation(); lightbox(f.path, f.name, f.pc, sibs); } }, icon("open"));
+    fbox = el("div", { class: "fbox has-vid" }, main, el("div", { class: "vacts" }, editBtn, expBtn, dlLink));
+  } else {
+    main = fileChip(f.name, fileMeta(f.name, f.size), { row: f.row, ...fileOpen(f) });
+    fbox = el("div", { class: "fbox" }, main, dlLink);
+  }
+  const item = el("div", { class: "fitem" }, fbox, n ? imgNo(n) : null, img && f.label ? null : pathCopy(f.path));
   if (!f.check) return item;
   const off = why => { if (item.isConnected || item.parentNode) item.replaceWith(offChip(f, why)); };
-  // A broken thumbnail waits for the HEAD answer, so the chip says why (원본이 지워졌어요) rather than a generic refusal.
   const head = fetch(fileUrl(f.path, false, f.pc), { method: "HEAD" });
   if (img) main.querySelector("img").onerror = () => head.then(r => off(r.ok ? TX("chat.att.cant_open") : refusedNote(r)), () => off(TX("chat.att.cant_check")));
   head.then(r => {
     if (!r.ok) return off(refusedNote(r));
-    const n = Number(r.headers.get("content-length") || 0), m = !img && main.querySelector(".fi-m");
-    if (m && n) m.textContent = fileMeta(f.name, n);
+    const len = Number(r.headers.get("content-length") || 0), m = !img && !vid && main.querySelector(".fi-m");
+    if (m && len) m.textContent = fileMeta(f.name, len);
   }, () => off(TX("chat.att.cant_check")));
   return item;
 }
@@ -11508,9 +11529,10 @@ function pathCopy(p, cls = "fpath") {
 // `numbered` (the owner's own message): a file carries its token's name; an older message with two or more images gets "이미지 N" in send order.
 function filesNode(files, numbered = false) {
   if (!files || !files.length) return null;
-  const isImg = f => IMG_RE.test(f.name || f.path), imgs = files.filter(isImg), count = numbered ? imgs.length : 0;
+  const isImg = f => IMG_RE.test(f.name || f.path), isMedia = f => isImg(f) || VID_RE.test(f.name || f.path);
+  const imgs = files.filter(isImg), media = files.filter(isMedia), count = numbered ? imgs.length : 0;
   let n = 0;
-  return el("div", { class: "mfiles" }, ...files.map(f => fileItem(f, f.label || (count > 1 && isImg(f) ? ++n : 0), imgs.length > 1 ? imgs : null)));
+  return el("div", { class: "mfiles" }, ...files.map(f => fileItem(f, f.label || (count > 1 && isImg(f) ? ++n : 0), media.length > 1 ? media : null)));
 }
 // `[file] /abs/path` lines (outside a ``` block) leave the text and show as file chips, as they become attachments on
 // Discord (hub/discord.ts fileLines).
@@ -11557,18 +11579,29 @@ function lightbox(path, name, pc, list) {
 // only while it shows. Esc is the dialog's own, the back gesture is dialogHist's.
 function lightboxAt(items, start) {
   const many = items.length > 1, title = el("span", { class: "lb-n" }), tab = el("a", { target: "_blank", rel: "noopener" }, TX("chat.att.new_tab")), dl = el("a", {}, TX("chat.att.download")), where = el("div");
-  const img = el("img", { draggable: "false" }), pts = new Map(), navs = [];
+  const img = el("img", { draggable: "false" }), vid = el("video", { class: "lb-vid", controls: true, playsinline: true, autoplay: true, hidden: true }), pts = new Map(), navs = [];
   let i = 0, blob = "", z = 1, x = 0, y = 0, pinch = null, drag = null, tapAt = 0;
-  const box = el("div", { class: "lb-img", tabindex: "-1", autofocus: true, onclick: ev => { if (ev.target === ev.currentTarget) d.close(); } }, img);
+  const box = el("div", { class: "lb-img", tabindex: "-1", autofocus: true, onclick: ev => { if (ev.target === ev.currentTarget) d.close(); } }, img, vid);
+  const stopVid = () => { vid.pause(); vid.removeAttribute("src"); vid.load(); };
+  const editBtn = el("button", { class: "lb-edit", type: "button", text: TX("chat.att.edit"), onclick: () => { const cur = items[i]; d.close(); if (cur && cur.path && typeof flowDirectorOpen === "function") flowDirectorOpen(cur.path, cur.name, cur.pc); } });
   const zoom = (nz, nx = 0, ny = 0) => { z = nz; x = z > 1 ? nx : 0; y = z > 1 ? ny : 0; img.style.transform = z > 1 ? `translate(${x}px, ${y}px) scale(${z})` : ""; box.classList.toggle("zoomed", z > 1); };
   const show = n => {
     i = (n + items.length) % items.length;
-    const f = items[i];
+    const f = items[i], isVid = VID_RE.test(f.name || f.path || "");
+    stopVid();
     if (blob) URL.revokeObjectURL(blob);
     blob = f.raw ? URL.createObjectURL(f.raw) : "";
-    img.src = blob || fileUrl(f.path, false, f.pc); img.alt = f.name;
+    const src = blob || fileUrl(f.path, false, f.pc);
+    if (isVid) {
+      img.hidden = true; img.removeAttribute("src");
+      vid.hidden = false; vid.src = src;
+    } else {
+      vid.hidden = true;
+      img.hidden = false; img.src = src; img.alt = f.name;
+    }
+    editBtn.hidden = !f.path;
     title.textContent = many ? `${f.name} · ${i + 1}/${items.length}` : f.name;
-    tab.href = img.src; dl.href = blob || fileUrl(f.path, true, f.pc); dl.download = f.name;
+    tab.href = src; dl.href = blob || fileUrl(f.path, true, f.pc); dl.download = f.name;
     where.replaceChildren(...(f.path ? [pathCopy(f.path, "lb-p")] : []));
     zoom(1);
   };
@@ -11601,30 +11634,28 @@ function lightboxAt(items, start) {
   img.addEventListener("dblclick", () => zoom(z > 1 ? 1 : 2.5));
   const d = el("dialog", { class: "lbox", "aria-label": items[start].name },
     el("div", { class: "lb-in" },
-      el("div", { class: "lb-bar" }, title, tab, dl, el("button", { class: "x", type: "button", "aria-label": TX("common.close"), onclick: () => d.close() }, icon("close"))),
+      el("div", { class: "lb-bar" }, title, editBtn, tab, dl, el("button", { class: "x", type: "button", "aria-label": TX("common.close"), onclick: () => d.close() }, icon("close"))),
       where, box));
   d.addEventListener("keydown", ev => { if (many && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) { ev.preventDefault(); show(i + (ev.key === "ArrowLeft" ? -1 : 1)); } });
-  d.addEventListener("close", () => { if (blob) URL.revokeObjectURL(blob); img.removeAttribute("src"); d.remove(); });
+  d.addEventListener("close", () => { stopVid(); if (blob) URL.revokeObjectURL(blob); img.removeAttribute("src"); d.remove(); });
   show(start);
   document.body.append(d); d.showModal(); dialogHist(d);
 }
-// A path an agent writes in a reply (`code.path`) opens as a preview when the gateway allows it; images show inline.
-// pc: the conversation belongs to the other computer, so the path is a file there (read through the peer proxy).
 async function openPath(p, pc) {
   const r = await fetch(fileUrl(p, false, pc), { method: "HEAD" }).catch(() => null);
   if (!r || !r.ok) { toast(r ? refusedNote(r) : TX("chat.att.cant_check"), true); return; }
   const name = p.split("/").pop();
-  if (IMG_RE.test(p)) lightbox(p, name, pc); else if (VIEW_RE.test(name)) viewer(p, name, pc); else window.open(fileUrl(p, false, pc), "_blank", "noopener");
+  if (IMG_RE.test(p) || VID_RE.test(p)) lightbox(p, name, pc); else if (VIEW_RE.test(name)) viewer(p, name, pc); else window.open(fileUrl(p, false, pc), "_blank", "noopener");
 }
 function pathFiles(md, pc) {
-  const imgs = [];
+  const media = [];
   for (const c of md.querySelectorAll("code.path")) {
     const fromLink = Boolean(c.dataset.path), p = (c.dataset.path || c.textContent).replace(/:\d+(-\d+)?$/, "");
     if (!/^(~\/|\/)[^\r\n]+\.[A-Za-z0-9]{1,6}$/.test(p) || (!fromLink && /\s/.test(p))) continue;
     c.classList.add("fp"); c.title = fromLink ? `${c.title || p} · ${TX("chat.att.preview")}` : TX("chat.att.preview"); c.onclick = () => openPath(p, pc);
-    if (IMG_RE.test(p) && imgs.length < 4 && !imgs.some(f => f.path === p)) imgs.push({ path: p, name: p.split("/").pop(), pc });
+    if ((IMG_RE.test(p) || VID_RE.test(p)) && media.length < 4 && !media.some(f => f.path === p)) media.push({ path: p, name: p.split("/").pop(), pc });
   }
-  const n = imgs.length ? filesNode(imgs) : null;
+  const n = media.length ? filesNode(media) : null;
   if (n) for (const img of n.querySelectorAll("img")) img.onerror = () => img.closest(".fitem").remove();
   return n;
 }
@@ -14700,6 +14731,7 @@ function settingsList(go) {
       stRow("download", TX("settings.page.update"), stUpdateSub(), () => go("update"), updRestartPending() ? stTag(TX("settings.tag.restart_needed")) : updAvailable() ? stTag(TX("settings.tag.new_version")) : undefined),
       stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => go("runtime"), hvNew() ? stTag(TX("settings.tag.new_version")) : undefined),
       stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => go("skills")),
+      stRow("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => go("plugins")),
       stRow("harness", TX("common.system"), "", () => go("harness"))),
   ];
   return nodes;
@@ -14868,6 +14900,7 @@ function st2SystemPane(goFn) {
       stRow("download", TX("settings.page.update"), stUpdateSub(), () => goFn("update"), updTag),
       stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
       stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
+      stRow("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
       stRow("harness", TX("common.system"), "", () => goFn("harness"))));
 }
 
@@ -14951,6 +14984,7 @@ function st2Mobile(goFn) {
     stRow("download", TX("settings.v2.version"), stUpdateSub(), () => goFn("update"), updTag),
     stRow("term", TX("settings.page.runtime"), stRuntimeSub(), () => goFn("runtime"), rtTag),
     stRow("spark", TX("settings.page.skills"), TX("settings.row.skills"), () => goFn("skills")),
+    stRow("apps", TX("settings.page.plugins"), TX("settings.row.plugins"), () => goFn("plugins")),
     stRow("spark", TX("settings.row.intro"), "", () => introOpen()),
     stRow("harness", TX("common.system"), "", () => goFn("harness")));
 
@@ -16910,6 +16944,201 @@ function msAdvanced(attr, open, body, label = TX("connect.manual")) {
   return d;
 }
 
+const PLG = { list: null, fail: "", loading: false, busy: false };
+
+function pluginsEnter() {
+  renderPlugins();
+  loadPlugins();
+}
+screenHooks("plugins", { enter: pluginsEnter });
+
+async function plgFileToBase64(file) {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)));
+  }
+  return btoa(chunks.join(""));
+}
+
+async function loadPlugins() {
+  PLG.loading = true;
+  try {
+    const res = await api("/api/flow/plugins");
+    PLG.list = res && Array.isArray(res.plugins) ? res.plugins : [];
+    PLG.fail = "";
+  } catch (e) {
+    PLG.fail = (e && e.message) || TX("settings.plugins.load_failed");
+  } finally {
+    PLG.loading = false;
+  }
+  if (current === "plugins") renderPlugins();
+}
+
+async function plgImport(file, input) {
+  PLG.busy = true;
+  renderPlugins();
+  try {
+    const dataBase64 = await plgFileToBase64(file);
+    const res = await api("/api/flow/plugins/import", "POST", { name: file.name, dataBase64 });
+    if (res && Array.isArray(res.plugins)) PLG.list = res.plugins;
+    PLG.fail = "";
+    const label = (res && res.plugin && res.plugin.name) || file.name;
+    toast(TX("settings.plugins.imported", { name: label }));
+  } catch (e) {
+    toast((e && e.message) || String(e), true);
+  } finally {
+    if (input) input.value = "";
+    PLG.busy = false;
+    renderPlugins();
+  }
+}
+
+async function plgToggle(plugin, btn) {
+  if (btn) btn.disabled = true;
+  PLG.busy = true;
+  try {
+    const res = await api(`/api/flow/plugins/${enc(plugin.id)}`, "PATCH", { enabled: !plugin.enabled });
+    if (res && Array.isArray(res.plugins)) PLG.list = res.plugins;
+  } catch (e) {
+    toast((e && e.message) || String(e), true);
+  } finally {
+    PLG.busy = false;
+    renderPlugins();
+  }
+}
+
+async function plgDelete(plugin, btn) {
+  const name = plugin.name || plugin.id;
+  if (!(await ask(TX("settings.plugins.del_title", { name }), TX("settings.plugins.del_body", { name }), TX("common.delete"), true))) return;
+  if (btn) btn.disabled = true;
+  PLG.busy = true;
+  try {
+    const res = await api(`/api/flow/plugins/${enc(plugin.id)}`, "DELETE");
+    const target = $("#plugins").querySelector(`[data-plugin="${CSS.escape(plugin.id)}"]`);
+    toast(TX("settings.plugins.deleted", { name }));
+    if (target) await motionGone(target);
+    PLG.list = res && Array.isArray(res.plugins) ? res.plugins : (PLG.list || []).filter(x => x.id !== plugin.id);
+  } catch (e) {
+    toast((e && e.message) || String(e), true);
+  } finally {
+    PLG.busy = false;
+    renderPlugins();
+  }
+}
+
+function plgUsedInText(p) {
+  if (Array.isArray(p.usedIn)) {
+    const clean = p.usedIn.filter(v => typeof v === "string" && v.trim()).map(v => v.trim());
+    if (clean.length) return clean.join(" · ");
+  }
+  if (typeof p.usedIn === "string" && p.usedIn.trim()) return p.usedIn.trim();
+  return TX("settings.plugins.used_flow");
+}
+
+function plgSummaryText(p) {
+  const summary = typeof p.summary === "string" ? p.summary.trim() : "";
+  if (summary) return summary;
+  return typeof p.description === "string" ? p.description.trim() : "";
+}
+
+function plgCardRow(p) {
+  const title = p.name || p.id;
+  const where = plgUsedInText(p);
+  const summary = plgSummaryText(p);
+  const expLabel = TX("settings.plugins.export");
+  const delLabel = TX("common.delete");
+
+  const info = el("div", { class: "plg-info" },
+    el("div", { class: "plg-head" },
+      el("span", { class: "plg-name", text: title }),
+      el("span", { class: "plg-where", text: where })),
+    summary ? el("p", { class: "plg-desc", text: summary }) : null);
+
+  const acts = el("div", { class: "plg-acts" },
+    el("button", {
+      type: "button",
+      class: "hs-sw",
+      role: "switch",
+      "aria-checked": String(!!p.enabled),
+      "aria-label": TX(p.enabled ? "settings.plugins.off_aria" : "settings.plugins.on_aria", { name: title }),
+      "data-plg-sw": p.id,
+      disabled: PLG.busy ? true : null,
+      onclick: ev => plgToggle(p, ev.currentTarget),
+    }),
+    el("a", {
+      class: "ib plg-exp",
+      href: `/api/flow/plugins/${enc(p.id)}/export`,
+      download: "",
+      "aria-label": expLabel,
+      title: expLabel,
+    }, icon("download")),
+    el("button", {
+      type: "button",
+      class: "ib plg-del",
+      "data-plg-del": p.id,
+      "aria-label": delLabel,
+      title: delLabel,
+      disabled: PLG.busy ? true : null,
+      onclick: ev => plgDelete(p, ev.currentTarget),
+    }, icon("trash")));
+
+  return el("div", { class: "li plg-row", "data-plugin": p.id }, info, acts);
+}
+
+function renderPlugins() {
+  const box = $("#plugins");
+  if (!box) return;
+  const plugins = Array.isArray(PLG.list) ? PLG.list : [];
+  const impLabel = TX("settings.plugins.import");
+  const expAllLabel = TX("settings.plugins.export_all");
+  const fileInput = el("input", {
+    class: "plg-file",
+    type: "file",
+    accept: ".zip,.tar.gz,.tgz",
+    hidden: true,
+    onchange: ev => {
+      const f = ev.target && ev.target.files ? ev.target.files[0] : null;
+      if (f) plgImport(f, fileInput);
+    },
+  });
+  const importBtn = el("button", {
+    type: "button",
+    class: "ib plg-import",
+    "aria-label": impLabel,
+    title: impLabel,
+    disabled: PLG.busy ? true : null,
+    onclick: () => fileInput.click(),
+  }, icon("upload"));
+  const exportAll = plugins.length > 0
+    ? el("a", {
+      class: "ib plg-export-all",
+      href: "/api/flow/plugins/export",
+      download: "",
+      "aria-label": expAllLabel,
+      title: expAllLabel,
+    }, icon("download"))
+    : el("button", {
+      type: "button",
+      class: "ib plg-export-all",
+      "aria-label": expAllLabel,
+      title: expAllLabel,
+      disabled: true,
+    }, icon("download"));
+  const header = el("div", { class: "sec plg-sec" },
+    el("span", { text: TX("settings.plugins.installed") }),
+    el("div", { class: "plg-tools" }, importBtn, exportAll, fileInput));
+
+  if (PLG.list === null) {
+    clear(box).append(header, PLG.fail ? emptyNode(PLG.fail, loadPlugins) : emptyNode(TX("common.loading")));
+    return;
+  }
+  clear(box).append(
+    header,
+    plugins.length ? stList(...plugins.map(plgCardRow)) : emptyNode(TX("settings.plugins.empty")));
+}
+
 // 설정 → 스킬 팩: manages installed skill packs and per-skill activation (hub/skill-packs-api.ts: GET/PUT /api/skill-packs,
 // DELETE /api/skill-packs/:name). Lazy-loaded via APP_CHUNKS.skills; supports deep-link #skills/<packName>.
 const SKP = { data: null, fail: "", loading: false, open: "" };
@@ -18602,6 +18831,14 @@ function canvasHead() {
   const old = $(".apps-hd", canvasPane), head = canvasHeader();
   if (old) old.replaceWith(head); else canvasPane.prepend(head);
 }
+function canvasMount() {
+  CVS.path = ""; CVS.name = ""; CVS.scripted = false;
+  canvasPane.hidden = false;
+  $("#v-chat").classList.add("canvas-open");
+  convSchedule();
+  clear(canvasPane);
+  return canvasPane;
+}
 function canvasOpen(path, name) {
   if (typeof current === "string" && current !== "chat") go("chat");
   const same = CVS.path === path && !canvasPane.hidden;
@@ -18610,6 +18847,7 @@ function canvasOpen(path, name) {
   $("#v-chat").classList.add("canvas-open");
   convSchedule();
   if (same) return;
+  if (typeof flowDirectorReset === "function") flowDirectorReset();
   clear(canvasPane);
   canvasHead();
   const frame = el("iframe", { class: "apps-frame cvs-frame", title: CVS.name, referrerpolicy: "same-origin" });
@@ -18627,6 +18865,7 @@ function canvasOpen(path, name) {
   }).catch(e => { if (CVS.path === path && frame.isConnected) frame.replaceWith(el("div", { class: "apps-card" }, el("p", { class: "apps-note", text: e instanceof TypeError ? TX("apps.canvas.offline") : e.message }))); });
 }
 function canvasClose() {
+  if (typeof flowDirectorReset === "function") flowDirectorReset();
   CVS.path = ""; CVS.name = "";
   canvasPane.hidden = true;
   $("#v-chat").classList.remove("canvas-open");
@@ -18645,6 +18884,7 @@ function canvasPick(d) {
 }
 // The page draws the numbered badges, so every change sends it the remote ids in order (15-picker.js renderPicks calls this).
 function pkRemoteSync() {
+  if (typeof flowDirectorSyncPicks === "function") flowDirectorSyncPicks();
   const f = $(".cvs-frame", canvasPane);
   if (!CVS.scripted || !f || !f.contentWindow) return;
   f.contentWindow.postMessage({ source: "dotz-pick", kind: "sync", ids: PICK.filter(p => p.remote).map(p => p.id) }, "*");
@@ -18888,6 +19128,1078 @@ function cnSchedule(items) {
 
 matchMedia("(max-width: 1099px)").addEventListener("change", () => {
   if (typeof current === "string" && current === "monitoring") cnSchedule(CN.items);
+});
+
+const FLOW_DIR_SVG_NS = "http://www.w3.org/2000/svg";
+
+function flowDirSvg(tag, attrs) {
+  const n = document.createElementNS(FLOW_DIR_SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
+  return n;
+}
+
+function flowDirPlaceBox(node, box) {
+  node.style.left = `${(box[0] / 10).toFixed(2)}%`;
+  node.style.top = `${(box[1] / 10).toFixed(2)}%`;
+  node.style.width = `${(Math.max(0, box[2] - box[0]) / 10).toFixed(2)}%`;
+  node.style.height = `${(Math.max(0, box[3] - box[1]) / 10).toFixed(2)}%`;
+}
+
+function flowDirPlaceBadge(node, box) {
+  const bx = box ? box[0] : 0;
+  const by = box ? box[1] : 0;
+  node.style.left = `${Math.max(0.6, Math.min(93, bx / 10)).toFixed(2)}%`;
+  node.style.top = `${Math.max(0.6, Math.min(93, by / 10)).toFixed(2)}%`;
+}
+
+function flowDirPlaceTag(tag, box) {
+  const bx = box ? box[0] : 0;
+  const by = box ? box[1] : 0;
+  tag.style.left = `${Math.max(0.6, Math.min(99, bx / 10)).toFixed(2)}%`;
+  tag.style.top = `${Math.max(0.6, Math.min(99, by / 10)).toFixed(2)}%`;
+  tag.classList.toggle("flip-x", bx > 650);
+  tag.classList.toggle("flip-y", by > 880);
+}
+
+function flowDirHandlePos(cx, cy, hw, hh) {
+  return [
+    Math.round(Math.max(0, Math.min(1000 - hw, cx - hw / 2))),
+    Math.round(Math.max(0, Math.min(1000 - hh, cy - hh / 2))),
+  ];
+}
+
+function flowDirBuildCutout(srcBbox, dstBbox, mediaSrc, dragging) {
+  const sw = Math.max(1, srcBbox[2] - srcBbox[0]);
+  const sh = Math.max(1, srcBbox[3] - srcBbox[1]);
+  const img = el("img", { class: "fd-cutout-img", draggable: "false", alt: "", src: mediaSrc });
+  img.style.width = `${(100000 / sw).toFixed(3)}%`;
+  img.style.height = `${(100000 / sh).toFixed(3)}%`;
+  img.style.left = `${((-srcBbox[0] / sw) * 100).toFixed(3)}%`;
+  img.style.top = `${((-srcBbox[1] / sh) * 100).toFixed(3)}%`;
+  const wrap = el("div", { class: `fd-cutout${dragging ? " is-dragging" : ""}`, "data-sel-cutout": "1" }, img);
+  flowDirPlaceBox(wrap, dstBbox);
+  return wrap;
+}
+
+function flowDirBboxDiffers(a, b) {
+  if (!a || !b) return false;
+  return Math.abs(a[0] - b[0]) >= 1 || Math.abs(a[1] - b[1]) >= 1 || Math.abs(a[2] - b[2]) >= 1 || Math.abs(a[3] - b[3]) >= 1;
+}
+
+function flowDirTransformStats(srcBbox, dstBbox) {
+  const src = srcBbox.map(v => Math.round(v));
+  const dst = dstBbox.map(v => Math.round(v));
+  const srcW = Math.max(1, src[2] - src[0]);
+  const srcH = Math.max(1, src[3] - src[1]);
+  const dstW = Math.max(1, dst[2] - dst[0]);
+  const dstH = Math.max(1, dst[3] - dst[1]);
+  const scale = Number(((dstW / srcW + dstH / srcH) / 2).toFixed(2));
+  const dx = Math.round((dst[0] + dst[2]) / 2 - (src[0] + src[2]) / 2);
+  const dy = Math.round((dst[1] + dst[3]) / 2 - (src[1] + src[3]) / 2);
+  const changed = Math.abs(dx) >= 4 || Math.abs(dy) >= 4 || Math.abs(scale - 1) >= 0.03;
+  return { src, dst, scale, dx, dy, changed };
+}
+
+function flowDirHandleSize(svg) {
+  const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+  const targetPx = coarse ? 24 : 16;
+  const minUnit = coarse ? 24 : 14;
+  const fallback = coarse ? 36 : 28;
+  const sr = svg.getBoundingClientRect();
+  const hw = sr.width > 40 ? Math.round((targetPx / sr.width) * 1000) : fallback;
+  const hh = sr.height > 40 ? Math.round((targetPx / sr.height) * 1000) : fallback;
+  return [Math.max(minUnit, hw), Math.max(minUnit, hh)];
+}
+
+function flowDirMoveBbox(startDst, startPt, pt) {
+  const w = startDst[2] - startDst[0], h = startDst[3] - startDst[1];
+  const x1 = Math.round(Math.max(0, Math.min(1000 - w, startDst[0] + (pt[0] - startPt[0]))));
+  const y1 = Math.round(Math.max(0, Math.min(1000 - h, startDst[1] + (pt[1] - startPt[1]))));
+  return [x1, y1, x1 + w, y1 + h];
+}
+
+function flowDirResizeBbox(srcBbox, startDst, handle, pt) {
+  let ax = startDst[0], ay = startDst[1], dxSign = 1, dySign = 1;
+  if (handle === "nw") { ax = startDst[2]; ay = startDst[3]; dxSign = -1; dySign = -1; }
+  else if (handle === "ne") { ax = startDst[0]; ay = startDst[3]; dxSign = 1; dySign = -1; }
+  else if (handle === "sw") { ax = startDst[2]; ay = startDst[1]; dxSign = -1; dySign = 1; }
+  const ar = Math.max(0.05, (srcBbox[2] - srcBbox[0]) / Math.max(1, srcBbox[3] - srcBbox[1]));
+  const maxW = dxSign > 0 ? 1000 - ax : ax;
+  const maxH = dySign > 0 ? 1000 - ay : ay;
+  const maxFitW = Math.min(maxW, maxH * ar);
+  const minW = Math.min(maxFitW, ar >= 1 ? 30 * ar : 30);
+  const rawW = (pt[0] - ax) * dxSign;
+  const rawH = (pt[1] - ay) * dySign;
+  const t = (rawW * ar + rawH) / (ar * ar + 1);
+  const w = Math.max(minW, Math.min(maxFitW, t * ar));
+  const h = w / ar;
+  const x1 = Math.round(dxSign > 0 ? ax : ax - w);
+  const x2 = Math.round(dxSign > 0 ? ax + w : ax);
+  const y1 = Math.round(dySign > 0 ? ay : ay - h);
+  const y2 = Math.round(dySign > 0 ? ay + h : ay);
+  return [Math.max(0, x1), Math.max(0, y1), Math.min(1000, x2), Math.min(1000, y2)];
+}
+
+function flowDirObjPickSpec(selObj, ctx) {
+  const st = flowDirTransformStats(selObj.srcBbox, selObj.dstBbox);
+  let mode = "object", tag = "object";
+  let sel = `object=${selObj.name} bbox=${st.src.join(",")}`;
+  let text = TX("chat.fd.region_object", { name: selObj.name });
+  let dstOut = st.src, scaleOut = 1, dxOut = 0, dyOut = 0;
+  if (selObj.deleted) {
+    mode = "delete";
+    sel = `object=${selObj.name} action=delete bbox=${st.src.join(",")}`;
+    text = TX("chat.fd.region_delete", { name: selObj.name });
+  } else if (st.changed) {
+    mode = "transform";
+    tag = "transform";
+    sel = `object=${selObj.name} src=${st.src.join(",")} dst=${st.dst.join(",")} scale=${st.scale}`;
+    text = Math.abs(st.scale - 1) >= 0.03
+      ? TX("chat.fd.region_transform", { name: selObj.name, scale: st.scale })
+      : TX("chat.fd.region_move", { name: selObj.name });
+    dstOut = st.dst;
+    scaleOut = st.scale;
+    dxOut = st.dx;
+    dyOut = st.dy;
+  }
+  const payload = {
+    path: ctx.path,
+    ...(ctx.flowMeta ? ctx.flowMeta : {}),
+    mode,
+    objectName: selObj.name,
+    srcBbox: st.src,
+    dstBbox: dstOut,
+    scale: scaleOut,
+    dx: dxOut,
+    dy: dyOut,
+  };
+  return {
+    tag,
+    sel,
+    text,
+    html: JSON.stringify(payload).slice(0, 600),
+    fd: {
+      path: ctx.path,
+      view: ctx.view,
+      mode,
+      objectName: selObj.name,
+      bbox: dstOut,
+      srcBbox: st.src,
+      dstBbox: dstOut,
+      scale: scaleOut,
+      dx: dxOut,
+      dy: dyOut,
+      polygon: null,
+      frameSec: ctx.frameSec,
+    },
+  };
+}
+
+function flowDirPatchObjDrag(svg, badges, fx, ctx) {
+  const selObj = ctx.selectedObj;
+  if (!selObj) return;
+  const box = selObj.dstBbox;
+  const xform = svg.querySelector(".fd-xform-box");
+  if (xform) {
+    xform.classList.remove("danger");
+    xform.setAttribute("x", String(box[0]));
+    xform.setAttribute("y", String(box[1]));
+    xform.setAttribute("width", String(box[2] - box[0]));
+    xform.setAttribute("height", String(box[3] - box[1]));
+  }
+  const hasGhost = flowDirBboxDiffers(selObj.srcBbox, box);
+  let ghost = svg.querySelector(".fd-src-ghost[data-sel-ghost]");
+  if (hasGhost && !ghost && xform) {
+    const s = selObj.srcBbox;
+    ghost = flowDirSvg("rect", { class: "fd-src-ghost", "data-sel-ghost": "1", x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] });
+    svg.insertBefore(ghost, xform);
+  } else if (!hasGhost && ghost) {
+    ghost.remove();
+  }
+  if (fx && ctx.mediaSrc) {
+    let frost = fx.querySelector(".fd-src-frost[data-sel-frost]");
+    if (hasGhost && !frost) {
+      frost = el("div", { class: "fd-src-frost", "data-sel-frost": "1" });
+      flowDirPlaceBox(frost, selObj.srcBbox);
+      fx.append(frost);
+    } else if (!hasGhost && frost) {
+      frost.remove();
+    }
+    let cutout = fx.querySelector(".fd-cutout[data-sel-cutout]");
+    if (hasGhost) {
+      if (!cutout) {
+        cutout = flowDirBuildCutout(selObj.srcBbox, box, ctx.mediaSrc, true);
+        fx.append(cutout);
+      } else {
+        cutout.classList.add("is-dragging");
+        flowDirPlaceBox(cutout, box);
+      }
+    } else if (cutout) {
+      cutout.remove();
+    }
+  }
+  const [hw, hh] = flowDirHandleSize(svg);
+  const corners = { nw: [box[0], box[1]], ne: [box[2], box[1]], sw: [box[0], box[3]], se: [box[2], box[3]] };
+  for (const h of svg.querySelectorAll(".fd-handle")) {
+    const pt = corners[h.dataset.handle];
+    if (!pt) continue;
+    const [hx, hy] = flowDirHandlePos(pt[0], pt[1], hw, hh);
+    h.setAttribute("x", String(hx));
+    h.setAttribute("y", String(hy));
+    h.setAttribute("width", String(hw));
+    h.setAttribute("height", String(hh));
+  }
+  const tag = badges.querySelector(".fd-obj-tag.is-sel");
+  if (tag) flowDirPlaceTag(tag, box);
+  if (ctx.pickId) {
+    const badge = badges.querySelector(`.fd-badge[data-pick="${ctx.pickId}"]`);
+    if (badge) flowDirPlaceBadge(badge, box);
+  }
+}
+
+function flowDirRenderObjLayer(svg, badges, fx, ctx) {
+  const objs = ctx.objects;
+  if (!objs.length) return;
+  const selObj = ctx.selectedObj;
+  const effBox = obj => {
+    const p = ctx.findPick(obj.name);
+    return p && p.fd.dstBbox ? p.fd.dstBbox : obj.bbox;
+  };
+  const areaOf = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+  const sorted = [...objs].sort((a, b) => areaOf(effBox(b)) - areaOf(effBox(a)));
+  for (const obj of sorted) {
+    if (selObj && selObj.name === obj.name) continue;
+    const pick = ctx.findPick(obj.name);
+    const isDel = !!(pick && pick.fd.mode === "delete");
+    const box = pick && pick.fd.dstBbox ? pick.fd.dstBbox : obj.bbox;
+    if (pick && !isDel && flowDirBboxDiffers(obj.bbox, box)) {
+      const s = obj.bbox;
+      svg.append(flowDirSvg("rect", { class: "fd-src-ghost", x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] }));
+      if (fx && ctx.mediaSrc) {
+        const frost = el("div", { class: "fd-src-frost" });
+        flowDirPlaceBox(frost, s);
+        fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, false));
+      }
+    }
+    if (fx && !isDel) {
+      const glow = el("div", { class: "fd-obj-glow", "data-obj": obj.name });
+      flowDirPlaceBox(glow, box);
+      fx.append(glow);
+    }
+    const cls = `fd-obj${pick ? " is-picked" : ""}${isDel ? " danger" : ""}`;
+    svg.append(flowDirSvg("rect", { class: cls, "data-obj": obj.name, x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1] }));
+    const tag = el("span", { class: `fd-obj-tag${pick ? " is-picked has-badge" : ""}${isDel ? " danger" : ""}`, "data-obj": obj.name, text: obj.name });
+    flowDirPlaceTag(tag, box);
+    badges.append(tag);
+  }
+  if (!selObj) return;
+  const box = selObj.deleted ? selObj.srcBbox : selObj.dstBbox;
+  if (!selObj.deleted && flowDirBboxDiffers(selObj.srcBbox, selObj.dstBbox)) {
+    const s = selObj.srcBbox;
+    svg.append(flowDirSvg("rect", { class: "fd-src-ghost", "data-sel-ghost": "1", x: s[0], y: s[1], width: s[2] - s[0], height: s[3] - s[1] }));
+    if (fx && ctx.mediaSrc) {
+      const frost = el("div", { class: "fd-src-frost", "data-sel-frost": "1" });
+      flowDirPlaceBox(frost, s);
+      fx.append(frost, flowDirBuildCutout(s, box, ctx.mediaSrc, ctx.dragging));
+    }
+  }
+  const entering = ctx.entering ? " is-entering" : "";
+  svg.append(flowDirSvg("rect", {
+    class: `fd-xform-box${selObj.deleted ? " danger" : ""}${entering}`,
+    "data-drag": "move",
+    "data-obj": selObj.name,
+    x: box[0],
+    y: box[1],
+    width: box[2] - box[0],
+    height: box[3] - box[1],
+  }));
+  if (!selObj.deleted) {
+    const [hw, hh] = flowDirHandleSize(svg);
+    const rx = Math.round(Math.min(hw, hh) * 0.28);
+    const corners = [["nw", box[0], box[1]], ["ne", box[2], box[1]], ["sw", box[0], box[3]], ["se", box[2], box[3]]];
+    for (const [hk, cx, cy] of corners) {
+      const [hx, hy] = flowDirHandlePos(cx, cy, hw, hh);
+      svg.append(flowDirSvg("rect", { class: `fd-handle${entering}`, "data-handle": hk, x: hx, y: hy, width: hw, height: hh, rx }));
+    }
+  }
+  const hasPick = !!ctx.findPick(selObj.name);
+  const tag = el("span", { class: `fd-obj-tag is-sel${hasPick ? " has-badge" : ""}${selObj.deleted ? " danger" : ""}`, "data-obj": selObj.name, text: selObj.name });
+  flowDirPlaceTag(tag, box);
+  badges.append(tag);
+}
+
+const FLOW_DIR = {
+  open: false,
+  path: "",
+  name: "",
+  pc: "",
+  isVideo: false,
+  mode: "box",
+  meta: null,
+  asset: null,
+  versions: [],
+  comparing: false,
+  frameSec: null,
+  narrow: null,
+  draw: null,
+  drag: null,
+  selectedObj: null,
+  enteringObj: false,
+  upserting: false,
+  untrack: null,
+  mediaSrc: "",
+  refs: null,
+};
+
+function flowDirUntrack() {
+  if (typeof FLOW_DIR.untrack === "function") {
+    const fn = FLOW_DIR.untrack;
+    FLOW_DIR.untrack = null;
+    fn();
+  }
+}
+
+function flowDirView() {
+  if (FLOW_DIR.meta && FLOW_DIR.meta.flow && FLOW_DIR.asset && FLOW_DIR.asset.assetId) {
+    return `flow:${FLOW_DIR.meta.projectId}/${FLOW_DIR.asset.assetId}`;
+  }
+  return `media:${FLOW_DIR.name}`;
+}
+
+function flowDirActivePicks() {
+  return PICK.filter(p => p && p.fd && p.fd.path === FLOW_DIR.path);
+}
+
+function flowDirAssetObjects() {
+  return FLOW_DIR.asset && Array.isArray(FLOW_DIR.asset.objects) ? FLOW_DIR.asset.objects : [];
+}
+
+function flowDirFindObjPick(name) {
+  return PICK.find(p => p && p.fd && p.fd.path === FLOW_DIR.path && p.fd.objectName === name) || null;
+}
+
+function flowDirStopVideo() {
+  const vid = FLOW_DIR.refs && FLOW_DIR.refs.video;
+  if (!vid) return;
+  try { vid.pause(); } catch { return; }
+  vid.removeAttribute("src");
+  try { vid.load(); } catch { return; }
+}
+
+function flowDirSimplify(pts) {
+  if (pts.length <= 3) return pts;
+  const filtered = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = filtered[filtered.length - 1], cur = pts[i];
+    if (Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) >= 18) filtered.push(cur);
+  }
+  if (filtered.length <= 16) return filtered;
+  const out = [];
+  const step = (filtered.length - 1) / 15;
+  for (let i = 0; i < 16; i++) out.push(filtered[Math.min(filtered.length - 1, Math.round(i * step))]);
+  return out;
+}
+
+function flowDirPoint(ev, svg) {
+  const r = svg.getBoundingClientRect();
+  if (!r.width || !r.height) return null;
+  const x = Math.round(Math.max(0, Math.min(1000, ((ev.clientX - r.left) / r.width) * 1000)));
+  const y = Math.round(Math.max(0, Math.min(1000, ((ev.clientY - r.top) / r.height) * 1000)));
+  return [x, y];
+}
+
+function flowDirPreview() {
+  if (!FLOW_DIR.refs || !FLOW_DIR.refs.svg) return;
+  const old = FLOW_DIR.refs.svg.querySelector(".fd-preview");
+  if (old) old.remove();
+  if (!FLOW_DIR.draw) return;
+  if (FLOW_DIR.draw.mode === "box") {
+    const [sx, sy] = FLOW_DIR.draw.start, [cx, cy] = FLOW_DIR.draw.cur;
+    const x = Math.min(sx, cx), y = Math.min(sy, cy), w = Math.abs(cx - sx), h = Math.abs(cy - sy);
+    FLOW_DIR.refs.svg.append(flowDirSvg("rect", { class: "fd-shape fd-preview", x, y, width: w, height: h }));
+  } else if (FLOW_DIR.draw.pts.length >= 2) {
+    const points = FLOW_DIR.draw.pts.map(p => `${p[0]},${p[1]}`).join(" ");
+    FLOW_DIR.refs.svg.append(flowDirSvg("polyline", { class: "fd-shape fd-preview", points }));
+  }
+}
+
+function flowDirCommit(shape) {
+  if (PICK.length >= 10) { toast(TX("chat.picker.limit"), true); return; }
+  const view = flowDirView();
+  const n = PICK.length + 1;
+  const baseSel = shape.mode === "box"
+    ? `bbox=${shape.bbox.join(",")}`
+    : `polygon=${shape.polygon.map(p => `${p[0]},${p[1]}`).join(";")}`;
+  const sel = FLOW_DIR.frameSec != null ? `${baseSel} frame=${FLOW_DIR.frameSec}s` : baseSel;
+  const text = FLOW_DIR.frameSec != null
+    ? TX("chat.fd.region_frame", { n, sec: FLOW_DIR.frameSec })
+    : shape.mode === "box"
+      ? TX("chat.fd.region_box", { n })
+      : TX("chat.fd.region_lasso", { n });
+  const payload = {
+    path: FLOW_DIR.path,
+    ...(FLOW_DIR.meta && FLOW_DIR.meta.flow && FLOW_DIR.asset ? { projectId: FLOW_DIR.meta.projectId, assetId: FLOW_DIR.asset.assetId, version: FLOW_DIR.asset.version } : {}),
+    mode: shape.mode,
+    bbox: shape.bbox,
+    ...(shape.polygon ? { polygon: shape.polygon } : {}),
+    ...(FLOW_DIR.frameSec != null ? { frameSec: FLOW_DIR.frameSec } : {}),
+  };
+  pkAdd({
+    id: `fd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    n,
+    tag: "region",
+    sel,
+    text,
+    html: JSON.stringify(payload).slice(0, 600),
+    view,
+    title: FLOW_DIR.name,
+    node: null,
+    doc: null,
+    frame: null,
+    remote: true,
+    fd: { path: FLOW_DIR.path, view, mode: shape.mode, bbox: shape.bbox, polygon: shape.polygon || null, frameSec: FLOW_DIR.frameSec },
+  });
+}
+
+function flowDirUpsertObjPick(selObj) {
+  if (!selObj) return;
+  const existing = flowDirFindObjPick(selObj.name);
+  if (!existing && PICK.length >= 10) { toast(TX("chat.picker.limit"), true); return; }
+  const view = flowDirView();
+  const flowMeta = FLOW_DIR.meta && FLOW_DIR.meta.flow && FLOW_DIR.asset
+    ? { projectId: FLOW_DIR.meta.projectId, assetId: FLOW_DIR.asset.assetId, version: FLOW_DIR.asset.version }
+    : null;
+  const spec = flowDirObjPickSpec(selObj, { path: FLOW_DIR.path, view, frameSec: FLOW_DIR.frameSec, flowMeta });
+  FLOW_DIR.upserting = true;
+  try {
+    if (existing) {
+      existing.tag = spec.tag;
+      existing.sel = spec.sel;
+      existing.text = spec.text;
+      existing.html = spec.html;
+      existing.fd = spec.fd;
+      renderPicks();
+    } else {
+      pkAdd({
+        id: `fd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        n: PICK.length + 1,
+        tag: spec.tag,
+        sel: spec.sel,
+        text: spec.text,
+        html: spec.html,
+        view,
+        title: FLOW_DIR.name,
+        node: null,
+        doc: null,
+        frame: null,
+        remote: true,
+        fd: spec.fd,
+      });
+    }
+  } finally {
+    FLOW_DIR.upserting = false;
+  }
+}
+
+function flowDirSelectObject(name) {
+  const obj = flowDirAssetObjects().find(o => o && o.name === name);
+  if (!obj) return;
+  const existing = flowDirFindObjPick(name);
+  if (!existing && PICK.length >= 10) { toast(TX("chat.picker.limit"), true); return; }
+  const prevName = FLOW_DIR.selectedObj ? FLOW_DIR.selectedObj.name : "";
+  const dstBbox = existing && existing.fd && Array.isArray(existing.fd.dstBbox) ? [...existing.fd.dstBbox] : [...obj.bbox];
+  FLOW_DIR.selectedObj = {
+    name: obj.name,
+    srcBbox: [...obj.bbox],
+    dstBbox,
+    deleted: !!(existing && existing.fd && existing.fd.mode === "delete"),
+  };
+  FLOW_DIR.enteringObj = prevName !== obj.name;
+  flowDirUpsertObjPick(FLOW_DIR.selectedObj);
+}
+
+function flowDirApplyDrag(pt) {
+  if (!FLOW_DIR.drag || !FLOW_DIR.selectedObj || !FLOW_DIR.refs) return;
+  const d = FLOW_DIR.drag;
+  if (Math.abs(pt[0] - d.startPt[0]) >= 2 || Math.abs(pt[1] - d.startPt[1]) >= 2) d.moved = true;
+  if (!d.moved) return;
+  FLOW_DIR.selectedObj.deleted = false;
+  FLOW_DIR.selectedObj.dstBbox = d.kind === "resize"
+    ? flowDirResizeBbox(FLOW_DIR.selectedObj.srcBbox, d.startDst, d.handle, pt)
+    : flowDirMoveBbox(d.startDst, d.startPt, pt);
+  const pick = flowDirFindObjPick(FLOW_DIR.selectedObj.name);
+  flowDirPatchObjDrag(FLOW_DIR.refs.svg, FLOW_DIR.refs.badges, FLOW_DIR.refs.fx, {
+    selectedObj: FLOW_DIR.selectedObj,
+    mediaSrc: FLOW_DIR.mediaSrc,
+    pickId: pick ? pick.id : "",
+  });
+}
+
+function flowDirToggleHover(name, on) {
+  if (!name || !FLOW_DIR.refs) return;
+  for (const layer of [FLOW_DIR.refs.badges, FLOW_DIR.refs.fx]) {
+    if (!layer) continue;
+    for (const node of layer.querySelectorAll("[data-obj]")) {
+      if (node.dataset.obj === name) node.classList.toggle("is-hover", on);
+    }
+  }
+}
+
+function flowDirTryCapture(svg, id) {
+  if (typeof svg.setPointerCapture === "function") {
+    try { svg.setPointerCapture(id); } catch { return; }
+  }
+}
+
+function flowDirTryRelease(svg, id) {
+  if (typeof svg.releasePointerCapture === "function") {
+    try { svg.releasePointerCapture(id); } catch { return; }
+  }
+}
+
+function flowDirStartObjectPointer(ev, svg, pt, trackWindow) {
+  const ds = ev.target && ev.target.dataset ? ev.target.dataset : null;
+  if (ds && ds.handle && FLOW_DIR.selectedObj) {
+    ev.preventDefault();
+    flowDirTryCapture(svg, ev.pointerId);
+    FLOW_DIR.drag = { id: ev.pointerId, kind: "resize", handle: ds.handle, startPt: pt, startDst: [...FLOW_DIR.selectedObj.dstBbox], moved: false };
+    trackWindow();
+    return;
+  }
+  if (ds && ds.drag === "move" && FLOW_DIR.selectedObj && !FLOW_DIR.selectedObj.deleted) {
+    ev.preventDefault();
+    flowDirTryCapture(svg, ev.pointerId);
+    FLOW_DIR.drag = { id: ev.pointerId, kind: "move", handle: "", startPt: pt, startDst: [...FLOW_DIR.selectedObj.dstBbox], moved: false };
+    trackWindow();
+    return;
+  }
+  if (ds && ds.obj) {
+    ev.preventDefault();
+    if (FLOW_DIR.selectedObj && FLOW_DIR.selectedObj.name === ds.obj) {
+      if (!FLOW_DIR.selectedObj.deleted) {
+        flowDirTryCapture(svg, ev.pointerId);
+        FLOW_DIR.drag = { id: ev.pointerId, kind: "move", handle: "", startPt: pt, startDst: [...FLOW_DIR.selectedObj.dstBbox], moved: false };
+        trackWindow();
+      }
+      return;
+    }
+    flowDirTryCapture(svg, ev.pointerId);
+    flowDirSelectObject(ds.obj);
+    if (FLOW_DIR.selectedObj && FLOW_DIR.selectedObj.name === ds.obj && !FLOW_DIR.selectedObj.deleted) {
+      const freshPt = flowDirPoint(ev, svg) || pt;
+      FLOW_DIR.drag = { id: ev.pointerId, kind: "move", handle: "", startPt: freshPt, startDst: [...FLOW_DIR.selectedObj.dstBbox], moved: false };
+      trackWindow();
+    } else {
+      flowDirTryRelease(svg, ev.pointerId);
+    }
+    return;
+  }
+  FLOW_DIR.selectedObj = null;
+  flowDirectorSyncPicks();
+}
+
+function flowDirBindSvg(svg) {
+  let lastEv = null;
+  const onMove = ev => {
+    if (ev === lastEv) return;
+    lastEv = ev;
+    if (FLOW_DIR.drag && FLOW_DIR.drag.id === ev.pointerId) {
+      const pt = flowDirPoint(ev, svg);
+      if (!pt) return;
+      ev.preventDefault();
+      flowDirApplyDrag(pt);
+      return;
+    }
+    if (!FLOW_DIR.draw || FLOW_DIR.draw.id !== ev.pointerId) return;
+    const pt = flowDirPoint(ev, svg);
+    if (!pt) return;
+    ev.preventDefault();
+    if (FLOW_DIR.draw.mode === "box") FLOW_DIR.draw.cur = pt;
+    else {
+      const last = FLOW_DIR.draw.pts[FLOW_DIR.draw.pts.length - 1];
+      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 10) FLOW_DIR.draw.pts.push(pt);
+    }
+    flowDirPreview();
+  };
+  const finish = ev => {
+    if (ev === lastEv) return;
+    lastEv = ev;
+    if (FLOW_DIR.drag && FLOW_DIR.drag.id === ev.pointerId) {
+      const pt = flowDirPoint(ev, svg);
+      if (pt) flowDirApplyDrag(pt);
+      const moved = FLOW_DIR.drag.moved;
+      FLOW_DIR.drag = null;
+      flowDirUntrack();
+      if (moved && FLOW_DIR.selectedObj) flowDirUpsertObjPick(FLOW_DIR.selectedObj);
+      return;
+    }
+    if (!FLOW_DIR.draw || FLOW_DIR.draw.id !== ev.pointerId) return;
+    const d = FLOW_DIR.draw;
+    FLOW_DIR.draw = null;
+    flowDirUntrack();
+    const pt = flowDirPoint(ev, svg);
+    if (pt) { if (d.mode === "box") d.cur = pt; else d.pts.push(pt); }
+    flowDirPreview();
+    if (d.mode === "box") {
+      const x1 = Math.min(d.start[0], d.cur[0]), y1 = Math.min(d.start[1], d.cur[1]);
+      const x2 = Math.max(d.start[0], d.cur[0]), y2 = Math.max(d.start[1], d.cur[1]);
+      if (x2 - x1 < 12 && y2 - y1 < 12) return;
+      flowDirCommit({ mode: "box", bbox: [x1, y1, x2, y2] });
+    } else {
+      const poly = flowDirSimplify(d.pts);
+      if (poly.length < 3) return;
+      const xs = poly.map(p => p[0]), ys = poly.map(p => p[1]);
+      const x1 = Math.min(...xs), y1 = Math.min(...ys), x2 = Math.max(...xs), y2 = Math.max(...ys);
+      if (x2 - x1 < 12 && y2 - y1 < 12) return;
+      flowDirCommit({ mode: "lasso", bbox: [x1, y1, x2, y2], polygon: poly });
+    }
+  };
+  const onCancel = ev => {
+    if (ev && ev === lastEv) return;
+    if (ev) lastEv = ev;
+    flowDirUntrack();
+    if (FLOW_DIR.drag && FLOW_DIR.selectedObj) {
+      FLOW_DIR.selectedObj.dstBbox = [...FLOW_DIR.drag.startDst];
+      FLOW_DIR.drag = null;
+      flowDirectorSyncPicks();
+      return;
+    }
+    FLOW_DIR.drag = null;
+    FLOW_DIR.draw = null;
+    flowDirPreview();
+  };
+  const trackWindow = () => {
+    flowDirUntrack();
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", onCancel);
+    FLOW_DIR.untrack = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", onCancel);
+    };
+  };
+  svg.addEventListener("pointerdown", ev => {
+    if (ev.button !== 0 && ev.pointerType === "mouse") return;
+    if (FLOW_DIR.comparing) return;
+    const pt = flowDirPoint(ev, svg);
+    if (!pt) return;
+    if (FLOW_DIR.mode === "object") { flowDirStartObjectPointer(ev, svg, pt, trackWindow); return; }
+    ev.preventDefault();
+    flowDirTryCapture(svg, ev.pointerId);
+    FLOW_DIR.draw = FLOW_DIR.mode === "box"
+      ? { id: ev.pointerId, mode: "box", start: pt, cur: pt }
+      : { id: ev.pointerId, mode: "lasso", pts: [pt] };
+    trackWindow();
+    flowDirPreview();
+  });
+  svg.addEventListener("pointermove", onMove);
+  svg.addEventListener("pointerup", finish);
+  svg.addEventListener("pointercancel", onCancel);
+  svg.addEventListener("lostpointercapture", ev => {
+    if ((FLOW_DIR.drag && FLOW_DIR.drag.id === ev.pointerId) || (FLOW_DIR.draw && FLOW_DIR.draw.id === ev.pointerId)) {
+      onCancel(ev);
+    }
+  });
+  svg.addEventListener("click", ev => {
+    if (FLOW_DIR.mode !== "object" || FLOW_DIR.comparing) return;
+    const name = ev.target && ev.target.dataset ? ev.target.dataset.obj : "";
+    if (name && (!FLOW_DIR.selectedObj || FLOW_DIR.selectedObj.name !== name)) flowDirSelectObject(name);
+  });
+  svg.addEventListener("pointerover", ev => {
+    if (FLOW_DIR.mode !== "object") return;
+    const name = ev.target && ev.target.dataset ? ev.target.dataset.obj : "";
+    if (name) flowDirToggleHover(name, true);
+  });
+  svg.addEventListener("pointerout", ev => {
+    const name = ev.target && ev.target.dataset ? ev.target.dataset.obj : "";
+    if (name) flowDirToggleHover(name, false);
+  });
+}
+
+function flowDirStatus() {
+  if (!FLOW_DIR.refs) return;
+  const list = flowDirActivePicks();
+  const selObj = FLOW_DIR.mode === "object" && !FLOW_DIR.comparing ? FLOW_DIR.selectedObj : null;
+  FLOW_DIR.refs.undoBtn.disabled = list.length === 0;
+  FLOW_DIR.refs.clearBtn.disabled = list.length === 0;
+  const grabbed = FLOW_DIR.frameSec != null && !FLOW_DIR.comparing;
+  if (FLOW_DIR.refs.grabBtn) {
+    FLOW_DIR.refs.grabBtn.classList.toggle("on", grabbed);
+    FLOW_DIR.refs.grabBtn.setAttribute("aria-pressed", grabbed ? "true" : "false");
+  }
+  FLOW_DIR.refs.obar.hidden = !selObj;
+  if (selObj) {
+    const moved = flowDirBboxDiffers(selObj.srcBbox, selObj.dstBbox);
+    FLOW_DIR.refs.objResetBtn.disabled = !moved && !selObj.deleted;
+    FLOW_DIR.refs.objDelBtn.classList.toggle("on", !!selObj.deleted);
+    FLOW_DIR.refs.objDelBtn.setAttribute("aria-pressed", selObj.deleted ? "true" : "false");
+  }
+  FLOW_DIR.refs.doneBtn.hidden = !(narrowChat() && list.length > 0);
+  if (FLOW_DIR.comparing) {
+    FLOW_DIR.refs.pill.hidden = false;
+    FLOW_DIR.refs.pill.textContent = TX("chat.fd.comparing");
+  } else if (FLOW_DIR.frameSec != null) {
+    FLOW_DIR.refs.pill.hidden = false;
+    FLOW_DIR.refs.pill.textContent = TX("chat.fd.frame_at", { sec: FLOW_DIR.frameSec });
+  } else {
+    FLOW_DIR.refs.pill.hidden = true;
+    FLOW_DIR.refs.pill.textContent = "";
+  }
+  if (FLOW_DIR.mode === "object" && !FLOW_DIR.comparing) {
+    FLOW_DIR.refs.hintEl.textContent = selObj
+      ? TX("chat.fd.hint_object_selected", { name: selObj.name })
+      : list.length > 0
+        ? TX("chat.fd.hint_count", { n: list.length })
+        : TX("chat.fd.hint_object");
+  } else {
+    FLOW_DIR.refs.hintEl.textContent = list.length > 0
+      ? TX("chat.fd.hint_count", { n: list.length })
+      : FLOW_DIR.isVideo
+        ? TX("chat.fd.hint_video")
+        : TX("chat.fd.hint_empty");
+  }
+}
+
+function flowDirectorSyncPicks() {
+  if (!FLOW_DIR.open || !FLOW_DIR.refs) return;
+  if (!FLOW_DIR.upserting && FLOW_DIR.selectedObj && !flowDirFindObjPick(FLOW_DIR.selectedObj.name)) {
+    FLOW_DIR.selectedObj = null;
+  }
+  const { svg, badges, fx } = FLOW_DIR.refs;
+  if (FLOW_DIR.comparing) {
+    clear(svg);
+    clear(badges);
+    if (fx) clear(fx);
+    svg.classList.remove("has-sel");
+    FLOW_DIR.refs.obar.hidden = true;
+    flowDirStatus();
+    return;
+  }
+  const preview = svg.querySelector(".fd-preview");
+  clear(svg);
+  clear(badges);
+  if (fx) clear(fx);
+  const inObjMode = FLOW_DIR.mode === "object";
+  svg.classList.toggle("has-sel", !!(inObjMode && FLOW_DIR.selectedObj));
+  const list = flowDirActivePicks();
+  for (const p of list) {
+    const fd = p.fd;
+    const isDel = fd.mode === "delete";
+    if (!inObjMode || !fd.objectName) {
+      if (fd.mode === "lasso" && Array.isArray(fd.polygon) && fd.polygon.length >= 3) {
+        svg.append(flowDirSvg("polygon", { class: "fd-shape fd-done", "data-pick": p.id, points: fd.polygon.map(pt => `${pt[0]},${pt[1]}`).join(" ") }));
+      } else if (Array.isArray(fd.bbox) && fd.bbox.length === 4) {
+        const [x1, y1, x2, y2] = fd.bbox;
+        svg.append(flowDirSvg("rect", { class: `fd-shape fd-done${isDel ? " danger" : ""}`, "data-pick": p.id, x: x1, y: y1, width: x2 - x1, height: y2 - y1 }));
+      }
+    }
+    const useBox = inObjMode && FLOW_DIR.selectedObj && FLOW_DIR.selectedObj.name === fd.objectName && !FLOW_DIR.selectedObj.deleted
+      ? FLOW_DIR.selectedObj.dstBbox
+      : fd.bbox;
+    const badge = el("span", { class: `fd-badge${isDel ? " danger" : ""}`, "data-pick": p.id, text: String(p.n) });
+    flowDirPlaceBadge(badge, useBox);
+    badges.append(badge);
+  }
+  if (inObjMode) {
+    flowDirRenderObjLayer(svg, badges, fx, {
+      objects: flowDirAssetObjects(),
+      selectedObj: FLOW_DIR.selectedObj,
+      entering: !!FLOW_DIR.enteringObj,
+      mediaSrc: FLOW_DIR.mediaSrc,
+      dragging: !!FLOW_DIR.drag,
+      findPick: flowDirFindObjPick,
+    });
+    FLOW_DIR.enteringObj = false;
+  }
+  if (preview) svg.append(preview);
+  flowDirStatus();
+}
+
+function flowDirSetMode(nextMode) {
+  flowDirUntrack();
+  FLOW_DIR.mode = nextMode;
+  FLOW_DIR.draw = null;
+  FLOW_DIR.drag = null;
+  if (!FLOW_DIR.refs) return;
+  for (const btn of FLOW_DIR.refs.modeBtns) {
+    const on = btn.dataset.mode === nextMode;
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  if (FLOW_DIR.refs.mediaBox) FLOW_DIR.refs.mediaBox.classList.toggle("obj-mode", nextMode === "object");
+  flowDirectorSyncPicks();
+}
+
+function flowDirSyncObjectMode(preferObject) {
+  if (!FLOW_DIR.refs) return;
+  const { seg, objBtn, boxBtn, lassoBtn } = FLOW_DIR.refs;
+  const hasObjects = flowDirAssetObjects().length > 0 && !FLOW_DIR.isVideo;
+  if (hasObjects) {
+    if (!objBtn.isConnected) seg.prepend(objBtn);
+    FLOW_DIR.refs.modeBtns = [objBtn, boxBtn, lassoBtn];
+    const picks = flowDirActivePicks();
+    const wantObj = preferObject && (picks.length === 0 || picks.some(p => p.fd && p.fd.objectName));
+    flowDirSetMode(wantObj ? "object" : FLOW_DIR.mode);
+    return;
+  }
+  if (objBtn.isConnected) objBtn.remove();
+  FLOW_DIR.refs.modeBtns = [boxBtn, lassoBtn];
+  FLOW_DIR.selectedObj = null;
+  flowDirSetMode(FLOW_DIR.mode === "object" ? "box" : FLOW_DIR.mode);
+}
+
+function flowDirHeader() {
+  if (!FLOW_DIR.refs || !FLOW_DIR.refs.pane) return;
+  FLOW_DIR.narrow = narrowChat();
+  const editUrl = FLOW_DIR.meta && FLOW_DIR.meta.flow && ((FLOW_DIR.asset && FLOW_DIR.asset.editUrl) || FLOW_DIR.meta.projectUrl) || "";
+  const title = (FLOW_DIR.meta && FLOW_DIR.meta.flow && FLOW_DIR.meta.title) || FLOW_DIR.name || TX("chat.fd.title");
+  const sub = FLOW_DIR.meta && FLOW_DIR.meta.flow ? TX("chat.fd.sub_flow") : TX("chat.fd.sub_media");
+  const head = el("header", { class: "apps-hd fd-hd" },
+    FLOW_DIR.narrow ? el("button", { class: "ib", type: "button", "aria-label": TX("chat.fd.close"), title: TX("common.close"), onclick: canvasClose }, icon("back")) : null,
+    el("span", { class: "cv-av app-av", "aria-hidden": "true" }, icon("image")),
+    el("div", { class: "apps-hb" },
+      el("h2", { class: "apps-n", text: title }),
+      el("p", { class: "apps-p", title: FLOW_DIR.path, text: sub })),
+    editUrl ? el("a", { class: "btn text sm fd-flow-link", href: editUrl, target: "_blank", rel: "noopener" }, icon("open"), el("span", { text: TX("chat.fd.open_flow") })) : null,
+    FLOW_DIR.narrow ? null : el("button", { class: "ib", type: "button", "aria-label": TX("chat.fd.close"), title: TX("common.close"), onclick: canvasClose }, icon("close")));
+  const old = $(".fd-hd", FLOW_DIR.refs.pane);
+  if (old) old.replaceWith(head);
+  else FLOW_DIR.refs.pane.prepend(head);
+}
+
+function flowDirRenderMedia() {
+  if (!FLOW_DIR.refs) return;
+  flowDirUntrack();
+  flowDirStopVideo();
+  const { mediaBox, stage } = FLOW_DIR.refs;
+  clear(mediaBox);
+  const showPath = FLOW_DIR.comparing && FLOW_DIR.versions.length > 0 ? FLOW_DIR.versions[0].localPath : FLOW_DIR.path;
+  const showVideo = FLOW_DIR.comparing && FLOW_DIR.versions.length > 0
+    ? (FLOW_DIR.versions[0].kind === "video" || VID_RE.test(FLOW_DIR.versions[0].localPath))
+    : FLOW_DIR.isVideo;
+  const src = fileUrl(showPath, false, FLOW_DIR.pc);
+  FLOW_DIR.mediaSrc = showVideo ? "" : src;
+  let mediaEl;
+  if (showVideo) {
+    stage.classList.remove("loading");
+    mediaEl = el("video", { class: "fd-vid", controls: true, playsinline: true, preload: "metadata", src });
+    mediaEl.addEventListener("loadedmetadata", () => {
+      try { if (mediaEl.currentTime === 0 && mediaEl.duration > 0.1) mediaEl.currentTime = 0.05; } catch { return; }
+    }, { once: true });
+    FLOW_DIR.refs.video = mediaEl;
+    mediaBox.classList.toggle("drawing", !FLOW_DIR.comparing && FLOW_DIR.frameSec != null);
+  } else {
+    stage.classList.add("loading");
+    mediaEl = el("img", { class: "fd-img", draggable: "false", src, alt: FLOW_DIR.name });
+    const onReady = () => {
+      stage.classList.remove("loading");
+      mediaEl.classList.add("fd-reveal");
+      if (FLOW_DIR.open) flowDirectorSyncPicks();
+    };
+    mediaEl.addEventListener("load", onReady, { once: true });
+    mediaEl.addEventListener("error", () => stage.classList.remove("loading"), { once: true });
+    FLOW_DIR.refs.video = null;
+    mediaBox.classList.toggle("drawing", !FLOW_DIR.comparing);
+  }
+  mediaBox.classList.toggle("obj-mode", FLOW_DIR.mode === "object");
+  const fx = el("div", { class: "fd-fx", "aria-hidden": "true" });
+  const svg = flowDirSvg("svg", { class: "fd-svg", viewBox: "0 0 1000 1000", preserveAspectRatio: "none" });
+  flowDirBindSvg(svg);
+  const badges = el("div", { class: "fd-badges", "aria-hidden": "true" });
+  FLOW_DIR.refs.fx = fx;
+  FLOW_DIR.refs.svg = svg;
+  FLOW_DIR.refs.badges = badges;
+  mediaBox.append(mediaEl, fx, svg, badges);
+  if (!showVideo && mediaEl.complete && mediaEl.naturalWidth > 0) {
+    stage.classList.remove("loading");
+    mediaEl.classList.add("fd-reveal");
+  }
+  FLOW_DIR.refs.vbar.hidden = !showVideo || FLOW_DIR.comparing;
+  flowDirectorSyncPicks();
+}
+
+function flowDirRenderVersions() {
+  if (!FLOW_DIR.refs) return;
+  const { verWrap, verList, cmpBtn } = FLOW_DIR.refs;
+  const vers = FLOW_DIR.versions;
+  verWrap.hidden = vers.length === 0;
+  cmpBtn.hidden = vers.length <= 1;
+  cmpBtn.textContent = FLOW_DIR.comparing ? TX("chat.fd.compare_back") : TX("chat.fd.compare");
+  cmpBtn.classList.toggle("on", FLOW_DIR.comparing);
+  cmpBtn.setAttribute("aria-pressed", FLOW_DIR.comparing ? "true" : "false");
+  clear(verList);
+  for (const v of vers) {
+    const active = !!(FLOW_DIR.asset && FLOW_DIR.asset.version === v.version && FLOW_DIR.asset.localPath === v.localPath);
+    verList.append(el("button", {
+      class: `fd-ver${active ? " on" : ""}`,
+      type: "button",
+      "data-asset": v.assetId,
+      "data-version": String(v.version),
+      "aria-pressed": active ? "true" : "false",
+      text: `v${v.version}`,
+      onclick: () => flowDirSelectVersion(v),
+    }));
+  }
+}
+
+function flowDirSelectVersion(v) {
+  if (!v || !v.localPath) return;
+  flowDirUntrack();
+  FLOW_DIR.asset = v;
+  FLOW_DIR.path = v.localPath;
+  FLOW_DIR.name = v.localPath.split("/").pop() || FLOW_DIR.name;
+  FLOW_DIR.isVideo = v.kind === "video" || VID_RE.test(v.localPath);
+  FLOW_DIR.comparing = false;
+  FLOW_DIR.frameSec = null;
+  FLOW_DIR.selectedObj = null;
+  FLOW_DIR.enteringObj = false;
+  FLOW_DIR.drag = null;
+  flowDirHeader();
+  flowDirRenderVersions();
+  flowDirRenderMedia();
+  flowDirSyncObjectMode(true);
+}
+
+function flowDirObjReset() {
+  if (!FLOW_DIR.selectedObj) return;
+  FLOW_DIR.selectedObj.dstBbox = [...FLOW_DIR.selectedObj.srcBbox];
+  FLOW_DIR.selectedObj.deleted = false;
+  flowDirUpsertObjPick(FLOW_DIR.selectedObj);
+}
+
+function flowDirObjDelete() {
+  if (!FLOW_DIR.selectedObj) return;
+  FLOW_DIR.selectedObj.dstBbox = [...FLOW_DIR.selectedObj.srcBbox];
+  FLOW_DIR.selectedObj.deleted = true;
+  flowDirUpsertObjPick(FLOW_DIR.selectedObj);
+}
+
+function flowDirGrabFrame() {
+  const vid = FLOW_DIR.refs && FLOW_DIR.refs.video;
+  if (!vid) return;
+  try { vid.pause(); } catch { FLOW_DIR.frameSec = 0; }
+  FLOW_DIR.frameSec = Number((vid.currentTime || 0).toFixed(1));
+  if (FLOW_DIR.refs.mediaBox) FLOW_DIR.refs.mediaBox.classList.add("drawing");
+  flowDirStatus();
+}
+
+function flowDirPlayVideo() {
+  const vid = FLOW_DIR.refs && FLOW_DIR.refs.video;
+  if (!vid) return;
+  FLOW_DIR.frameSec = null;
+  if (FLOW_DIR.refs.mediaBox) FLOW_DIR.refs.mediaBox.classList.remove("drawing");
+  const p = vid.play();
+  if (p && typeof p.catch === "function") p.catch(() => false);
+  flowDirStatus();
+}
+
+function flowDirUndo() {
+  const list = flowDirActivePicks();
+  if (!list.length) return;
+  pkDrop(list[list.length - 1].id);
+}
+
+function flowDirClear() {
+  const ids = flowDirActivePicks().map(p => p.id);
+  for (const id of ids) pkDrop(id);
+}
+
+function flowDirCompare() {
+  if (FLOW_DIR.versions.length <= 1) return;
+  FLOW_DIR.comparing = !FLOW_DIR.comparing;
+  flowDirRenderVersions();
+  flowDirRenderMedia();
+}
+
+async function flowDirLoadMeta(path) {
+  try {
+    const res = await api(`/api/flow/asset?path=${enc(path)}`);
+    if (!FLOW_DIR.open || FLOW_DIR.path !== path) return;
+    if (res && res.ok && res.flow) {
+      FLOW_DIR.meta = res;
+      FLOW_DIR.asset = res.asset || null;
+      FLOW_DIR.versions = Array.isArray(res.versions) ? [...res.versions].sort((a, b) => (a.version || 0) - (b.version || 0)) : [];
+      flowDirHeader();
+      flowDirRenderVersions();
+      flowDirSyncObjectMode(true);
+    }
+  } catch {
+    return;
+  }
+}
+
+function flowDirectorReset() {
+  flowDirUntrack();
+  flowDirStopVideo();
+  FLOW_DIR.open = false;
+  FLOW_DIR.path = "";
+  FLOW_DIR.name = "";
+  FLOW_DIR.pc = "";
+  FLOW_DIR.isVideo = false;
+  FLOW_DIR.meta = null;
+  FLOW_DIR.asset = null;
+  FLOW_DIR.versions = [];
+  FLOW_DIR.comparing = false;
+  FLOW_DIR.frameSec = null;
+  FLOW_DIR.draw = null;
+  FLOW_DIR.drag = null;
+  FLOW_DIR.selectedObj = null;
+  FLOW_DIR.enteringObj = false;
+  FLOW_DIR.upserting = false;
+  FLOW_DIR.mediaSrc = "";
+  FLOW_DIR.refs = null;
+}
+
+function flowDirectorOpen(path, name, pc) {
+  if (!path) return;
+  if (typeof current === "string" && current !== "chat") go("chat");
+  flowDirectorReset();
+  FLOW_DIR.open = true;
+  FLOW_DIR.path = path;
+  FLOW_DIR.name = name || path.split("/").pop() || TX("chat.fd.title");
+  FLOW_DIR.pc = pc || "";
+  FLOW_DIR.isVideo = VID_RE.test(FLOW_DIR.name || FLOW_DIR.path);
+  FLOW_DIR.mode = "box";
+  const pane = canvasMount();
+  const objBtn = el("button", { class: "fd-mode", type: "button", "data-mode": "object", "aria-pressed": "false", text: TX("chat.fd.object"), onclick: () => flowDirSetMode("object") });
+  const boxBtn = el("button", { class: "fd-mode on", type: "button", "data-mode": "box", "aria-pressed": "true", text: TX("chat.fd.box"), onclick: () => flowDirSetMode("box") });
+  const lassoBtn = el("button", { class: "fd-mode", type: "button", "data-mode": "lasso", "aria-pressed": "false", text: TX("chat.fd.lasso"), onclick: () => flowDirSetMode("lasso") });
+  const seg = el("div", { class: "fd-seg", role: "group" }, boxBtn, lassoBtn);
+  const grabBtn = el("button", { class: "fd-btn fd-grab", type: "button", "aria-pressed": "false", text: TX("chat.fd.grab_frame"), onclick: flowDirGrabFrame });
+  const playBtn = el("button", { class: "fd-btn fd-play", type: "button", text: TX("chat.fd.play"), onclick: flowDirPlayVideo });
+  const vbar = el("div", { class: "fd-vbar", hidden: !FLOW_DIR.isVideo }, grabBtn, playBtn);
+  const objResetBtn = el("button", { class: "fd-btn fd-obj-reset", type: "button", disabled: true, text: TX("chat.fd.obj_reset"), onclick: flowDirObjReset });
+  const objDelBtn = el("button", { class: "fd-btn fd-obj-del danger", type: "button", "aria-pressed": "false", text: TX("chat.fd.obj_delete"), onclick: flowDirObjDelete });
+  const obar = el("div", { class: "fd-obar", hidden: true }, objResetBtn, objDelBtn);
+  const undoBtn = el("button", { class: "fd-btn fd-undo", type: "button", disabled: true, text: TX("chat.fd.undo"), onclick: flowDirUndo });
+  const clearBtn = el("button", { class: "fd-btn fd-clear", type: "button", disabled: true, text: TX("chat.fd.clear"), onclick: flowDirClear });
+  const cmpBtn = el("button", { class: "fd-btn fd-cmp", type: "button", hidden: true, "aria-pressed": "false", text: TX("chat.fd.compare"), onclick: flowDirCompare });
+  const toolbar = el("div", { class: "fd-bar" },
+    seg,
+    vbar,
+    el("div", { class: "fd-acts" }, undoBtn, clearBtn, cmpBtn));
+  const mediaBox = el("div", { class: "fd-media" });
+  const stage = el("div", { class: "fd-stage" }, mediaBox, obar);
+  const verList = el("div", { class: "fd-vers-list" });
+  const verWrap = el("div", { class: "fd-vers", hidden: true }, el("span", { class: "fd-vers-lab", text: TX("chat.fd.versions") }), verList);
+  const pill = el("span", { class: "fd-pill", hidden: true });
+  const hintEl = el("span", { class: "fd-st-tx" });
+  const doneBtn = el("button", { class: "fd-btn fd-done-btn", type: "button", hidden: true, text: TX("chat.fd.done_back"), onclick: canvasClose });
+  const status = el("div", { class: "fd-status" }, pill, hintEl, doneBtn);
+  const body = el("div", { class: "fd-body" }, toolbar, stage, verWrap, status);
+  FLOW_DIR.refs = { pane, stage, seg, objBtn, boxBtn, lassoBtn, modeBtns: [boxBtn, lassoBtn], vbar, grabBtn, obar, objResetBtn, objDelBtn, undoBtn, clearBtn, cmpBtn, doneBtn, mediaBox, fx: null, svg: null, badges: null, video: null, verWrap, verList, pill, hintEl };
+  pane.append(body);
+  flowDirHeader();
+  flowDirRenderMedia();
+  if (!FLOW_DIR.pc) flowDirLoadMeta(path);
+}
+
+addEventListener("resize", () => {
+  if (FLOW_DIR.open && FLOW_DIR.narrow !== narrowChat()) {
+    flowDirHeader();
+    flowDirStatus();
+  }
 });
 
 /* ---------- 모니터링 sources: one per integration that contacts the owner first (메일, 메신저, 인스타그램, 유튜브 ...) ---------- */
