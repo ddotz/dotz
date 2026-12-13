@@ -233,6 +233,9 @@ describe("Gemini variant families and owner-specified model lane launches", () =
 		const koMid = say("네온 하이로 바꿔줘");
 		const koOk = await asAgent("PUT", "/api/models", { target: "orchestrator", model: "agy/gemini-4-neon", thinking: "high", owner_message: koMid });
 		expect(koOk.status).toBe(200);
+		const koHydrogenMid = say("수소로 바꿔줘");
+		const koHydrogenOk = await asAgent("PUT", "/api/models", { target: "orchestrator", model: "agy/gemini-4-hydrogen", owner_message: koHydrogenMid });
+		expect(koHydrogenOk.status).toBe(200);
 	});
 
 	test("POST /api/lanes accepts <1h launches when model + owner_message match the owner's ask, and refuses mismatched owner_message", async () => {

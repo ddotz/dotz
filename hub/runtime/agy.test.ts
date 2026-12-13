@@ -206,6 +206,30 @@ test("recentExchanges preserves subagent SYSTEM_MESSAGE reports so rotation neve
 	expect(recentExchanges(ref, file)).toContain("SUBAGENT(sub-123): voxl build complete; waiting on screen permission");
 });
 
+test("recentExchanges preserves head and tail of long IN, YOU and SUBAGENT turns", () => {
+	const ref = "ee303ec3-402e-4185-86a9-98d61b526a33";
+	const file = join(mkdtempSync(join(tmpdir(), "agy-headtail-")), "transcript.jsonl");
+	const longIn = `IN_HEAD ${"u".repeat(1200)} IN_TAIL`;
+	const longYou = `YOU_HEAD ${"a".repeat(1200)} YOU_TAIL`;
+	const longSub = `SUB_HEAD ${"s".repeat(2000)} SUB_TAIL`;
+	const steps = [
+		{ source: "USER_EXPLICIT", type: "USER_INPUT", content: `<USER_REQUEST>\n${longIn}\n</USER_REQUEST>` },
+		{ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T05:52:42Z sender=sub-9 priority=HIGH content=${longSub}\n</SYSTEM_MESSAGE>` },
+		{ source: "MODEL", type: "PLANNER_RESPONSE", content: longYou },
+	];
+	writeFileSync(file, `${steps.map(s => JSON.stringify(s)).join("\n")}\n`);
+	const [inTurn, subTurn, youTurn] = recentExchanges(ref, file)!.split("\n\n");
+	expect(inTurn!.startsWith("IN: IN_HEAD")).toBe(true);
+	expect(inTurn!.endsWith("IN_TAIL")).toBe(true);
+	expect(inTurn!.slice("IN: ".length).length).toBeLessThanOrEqual(700);
+	expect(subTurn!.startsWith("SUBAGENT(sub-9): SUB_HEAD")).toBe(true);
+	expect(subTurn!.endsWith("SUB_TAIL")).toBe(true);
+	expect(subTurn!.slice("SUBAGENT(sub-9): ".length).length).toBeLessThanOrEqual(1200);
+	expect(youTurn!.startsWith("YOU: YOU_HEAD")).toBe(true);
+	expect(youTurn!.endsWith("YOU_TAIL")).toBe(true);
+	expect(youTurn!.slice("YOU: ".length).length).toBeLessThanOrEqual(700);
+});
+
 test("the dotz agy plugin: hooks.json points run_command and file edits at the deny hook, which refuses only in dotz's own agy", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "agy-plugin-"));
 	installPlugin(dir);

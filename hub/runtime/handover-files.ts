@@ -22,3 +22,31 @@ export function withTouchedFiles(tail: string, paths: string[]): string {
 	if (!lines.length) return tail;
 	return `${tail ? `${tail}\n\n` : ""}Files touched:\n${lines.join("\n")}`;
 }
+
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+function safePrefix(s: string, n: number): string {
+	if (n <= 0) return "";
+	if (n >= s.length) return s;
+	if (isHighSurrogate(s.charCodeAt(n - 1)) && isLowSurrogate(s.charCodeAt(n))) n--;
+	return s.slice(0, n);
+}
+
+function safeSuffix(s: string, n: number): string {
+	if (n <= 0) return "";
+	if (n >= s.length) return s;
+	let start = s.length - n;
+	if (isLowSurrogate(s.charCodeAt(start)) && isHighSurrogate(s.charCodeAt(start - 1))) start++;
+	return s.slice(start);
+}
+
+export function headTail(text: string, max: number, headRatio = 0.3, sep = " ... "): string {
+	if (text.length <= max) return text;
+	if (max <= sep.length) return safePrefix(text, max);
+	const ratio = Math.min(1, Math.max(0, headRatio));
+	const avail = max - sep.length;
+	const headLen = Math.floor(avail * ratio);
+	const tailLen = avail - headLen;
+	return `${safePrefix(text, headLen).trimEnd()}${sep}${safeSuffix(text, tailLen).trimStart()}`;
+}

@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { isNote } from "../i18n.ts";
-import { touchedPath, withTouchedFiles } from "./handover-files.ts";
+import { headTail, touchedPath, withTouchedFiles } from "./handover-files.ts";
 
 export const EDIT_TOOLS = ["write_to_file", "replace_file_content", "multi_replace_file_content", "edit_file", "write_file", "create_file", "edit_notebook"];
 
@@ -535,7 +535,7 @@ export function readRecentExchanges(file: string): string | undefined {
 		if (step.type === "SYSTEM_MESSAGE") {
 			const m = /\[Message\][^\n]*\bsender=([^\s\n]+)[^\n]*\bcontent=([\s\S]*?)(?:\n<\/SYSTEM_MESSAGE>|$)/.exec(String(step.content ?? ""));
 			const body = m?.[2]?.trim();
-			if (body) turns.push(`SUBAGENT(${m![1]}): ${body.length > 1200 ? `${body.slice(0, 1200)}...` : body}`);
+			if (body) turns.push(`SUBAGENT(${m![1]}): ${headTail(body, 1200)}`);
 			continue;
 		}
 		const user = step.type === "USER_INPUT" && step.source === "USER_EXPLICIT";
@@ -543,7 +543,7 @@ export function readRecentExchanges(file: string): string | undefined {
 		const content = String(step.content ?? "");
 		const t = (user ? (content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/)?.[1] ?? "") : content).trim();
 		if (!t || t === "/compact" || isNote(t, "youAre") || t.includes("\n[dotz lane ")) continue;
-		turns.push(`${user ? "IN" : "YOU"}: ${t.length > 700 ? `${t.slice(0, 700)}...` : t}`);
+		turns.push(`${user ? "IN" : "YOU"}: ${headTail(t, 700)}`);
 	}
 	const tail: string[] = [];
 	for (let i = turns.length - 1, size = 0; i >= 0 && size + turns[i]!.length < 9000; size += turns[i]!.length, i--) tail.unshift(turns[i]!);

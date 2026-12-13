@@ -74,13 +74,19 @@ test("store formats top 5 recent (<=1h) items up to 1500 chars, compacts older/>
 	expect(store.peek()[0]!.text).toBe("[fail] second");
 
 	// Long body clipping at DIRECT_BODY_MAX
-	const longBody = "A".repeat(DIRECT_BODY_MAX + 250);
+	const longBody = `HEAD${"A".repeat(DIRECT_BODY_MAX + 250)}TAIL`;
 	store.record({ lane: "long", title: "Long", tone: "done", text: longBody, file: "/r/long.md", at: now - 500 });
 	const formattedLong = store.formatForPrompt(now);
 	expect(formattedLong).toContain("<direct-lane-reports>");
 	expect(formattedLong).toContain("(Already shown directly to the owner in main chat — do not repeat verbatim; use as context if the owner refers to them.)");
-	expect(formattedLong).toContain(`${"A".repeat(DIRECT_BODY_MAX)}… (full: /r/long.md)`);
-	expect(formattedLong).not.toContain("A".repeat(DIRECT_BODY_MAX + 1));
+	const longHeader = "- lane long (Long) status=done (full: /r/long.md)\n";
+	expect(formattedLong).toContain(longHeader);
+	const bodyStart = formattedLong.indexOf(longHeader) + longHeader.length;
+	const longClipped = formattedLong.slice(bodyStart, formattedLong.indexOf("\n\n- lane alpha", bodyStart));
+	expect(longClipped.length).toBeLessThanOrEqual(DIRECT_BODY_MAX);
+	expect(longClipped).toContain("HEAD");
+	expect(longClipped).toContain("TAIL");
+	expect(longClipped).toContain("clipped; full: /r/long.md");
 
 	// Build 12 items: 6 recent (<=1h) + 6 older (>1h) -> 5 full + 5 compact = 10 total
 	store.clear();

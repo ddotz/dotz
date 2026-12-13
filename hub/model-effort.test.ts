@@ -2,7 +2,7 @@ import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { CONFIG_FILE, cfg, DEFAULT_MODEL, DEFAULT_WORKER_MODEL, lanesModel, orchestratorModel, parseSelector, splitThinking, workerModel } from "./config.ts";
 import { targetView, setModel } from "./control.ts";
-import { clampEffort, sweetSpot, useLearned } from "./model-effort.ts";
+import { clampEffort, isId, sweetSpot, useLearned } from "./model-effort.ts";
 import "./outbound.ts";
 
 const savedConfig = readFileSync(CONFIG_FILE, "utf8");
@@ -154,4 +154,26 @@ test("picking a model for a config target stores no effort unless the owner gave
 	expect(cfg.models?.lanes?.thinking).toBe("medium");
 	await setModel("lanes", undefined, "low");
 	expect(cfg.models?.lanes).toEqual({ model: FABLE, thinking: "low" });
+});
+
+test("isId distinguishes flash-lite from flash while matching dated and preview suffixes", () => {
+	expect(isId("gemini-2.5-flash-lite", "gemini-2.5-flash")).toBe(false);
+	expect(isId("gemini-2.5-flash-20261001", "gemini-2.5-flash")).toBe(true);
+	expect(isId("gemini-2.5-flash-preview-05-20", "gemini-2.5-flash")).toBe(true);
+});
+
+test("sweetSpot keeps gemini flash and flash-lite learned and provisional families separate", () => {
+	const learned = new Map<string, { effort: "low" | "high"; status: "benchmark" }>([
+		["gemini-2.5-flash", { effort: "high", status: "benchmark" }],
+	]);
+	useLearned(() => learned);
+	try {
+		expect(sweetSpot("google/gemini-2.5-flash")).toEqual({ effort: "high", source: "benchmark" });
+		expect(sweetSpot("google/gemini-2.5-flash-lite")).toEqual({ effort: "medium", source: "default" });
+		learned.set("gemini-2.5-flash-lite", { effort: "low", status: "benchmark" });
+		expect(sweetSpot("google/gemini-3-flash-lite")).toEqual({ effort: "low", source: "provisional" });
+		expect(sweetSpot("google/gemini-3-flash")).toEqual({ effort: "high", source: "provisional" });
+	} finally {
+		useLearned(() => undefined);
+	}
 });

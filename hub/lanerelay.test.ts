@@ -14,9 +14,13 @@ test("results, questions and failures go with status and report file (capped at 
 	const { r, sent } = relay();
 	const long = `[ask] which option?\n${"x".repeat(5000)}\n1. A 2. B (recommend A)`;
 	expect(r.report("web", long, "/d/lanes/web/report.md")).toBe("relayed");
-	expect(sent[0]).toContain("status=ask (full: /d/lanes/web/report.md)");
-	expect(sent[0]).toContain(`${long.slice(0, RELAY_BODY_MAX)}… (clipped; read full report at /d/lanes/web/report.md)`);
-	expect(sent[0]).not.toContain("1. A 2. B (recommend A)");
+	const header = "- lane web status=ask (full: /d/lanes/web/report.md)\n";
+	expect(sent[0]).toContain(header);
+	const clippedBody = sent[0]!.slice(sent[0]!.indexOf(header) + header.length);
+	expect(clippedBody.length).toBeLessThanOrEqual(RELAY_BODY_MAX);
+	expect(clippedBody).toContain("[ask] which option?");
+	expect(clippedBody).toContain("1. A 2. B (recommend A)");
+	expect(clippedBody).toContain("clipped; read full report at /d/lanes/web/report.md");
 	expect(r.report("web", "[run] workers started, 2 of 5 done", "/f")).toBe("disk");
 	expect(r.report("web", "[done] merged abc123", "/f")).toBe("relayed");
 	expect(r.report("web", "[done]  merged   abc123", "/f")).toBe("duplicate");

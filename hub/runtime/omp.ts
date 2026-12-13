@@ -14,7 +14,7 @@ import { classifyProviderError } from "../providers.ts";
 import { stripSteerMark } from "../steer-mark.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { detectBinary } from "./detect.ts";
-import { touchedPath, withTouchedFiles } from "./handover-files.ts";
+import { headTail, touchedPath, withTouchedFiles } from "./handover-files.ts";
 import { lastCompactionSummary, summaryStale } from "./omo-summary.ts";
 import { homeDir, keyProviderOf, routesFileOf, startModelOf, writeOverlay } from "./omp-overlay.ts";
 import { RunKeys } from "./omp-runs.ts";
@@ -439,7 +439,7 @@ export function recentExchanges(sessionFile: string): string | undefined {
 				}
 			const t = realTurn(m);
 			if (t === undefined) continue;
-			turns.push(`${m.role === "user" ? "IN" : "YOU"}: ${t.length > 700 ? `${t.slice(0, 700)}...` : t}`);
+			turns.push(`${m.role === "user" ? "IN" : "YOU"}: ${headTail(t, 700)}`);
 		}
 	} catch {
 		return undefined;

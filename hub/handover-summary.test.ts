@@ -1,10 +1,15 @@
 // The handover into a fresh session: the previous session's last compaction summary comes first, the recent exchanges fill what is left, the whole is cut at its budget.
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cfg } from "./config.ts";
 import { SUMMARY_MAX_CHARS } from "./compact-instructions.ts";
+import { msg } from "./i18n.ts";
+import { LANE_HANDOVER_MAX_CHARS, laneHandoverBlock } from "./lanerun.ts";
+import { dir as laneDir } from "./lanestate.ts";
 import { HANDOVER_MAX_CHARS, handover } from "./orchestrator-parts.ts";
+import { adapters } from "./runtime/index.ts";
 import { omo } from "./runtime/omo.ts";
 import { lastCompactionSummary, summaryStale } from "./runtime/omo-summary.ts";
 import type { RuntimeAdapter } from "./runtime/types.ts";
@@ -67,4 +72,68 @@ test("the summary is stale when a real exchange follows the latest compaction en
 	expect(check("")[0]).toBe(false);
 	expect(summaryStale(join(dir, "missing.jsonl"))).toBe(false);
 	rmSync(dir, { recursive: true, force: true });
+});
+
+test("laneHandoverBlock returns empty when previous is missing, includes summary + capped report.md + trimmed exchanges within 10K with one retainNudge", () => {
+	expect(laneHandoverBlock("missing-lane", undefined)).toBe("");
+
+	const laneName = "handover-block-budget";
+	const ldir = laneDir(laneName);
+	mkdirSync(ldir, { recursive: true });
+	const reportText = `REPORT_HEAD ${"r".repeat(3000)} REPORT_TAIL`;
+	writeFileSync(join(ldir, "report.md"), reportText);
+
+	const tmp = mkdtempSync(join(tmpdir(), "lane-ho-"));
+	const prev = join(tmp, "prev.jsonl");
+	writeFileSync(prev, "{}\n");
+
+	const savedLanes = cfg.lanes;
+	const longSummary = `SUM_HEAD ${"s".repeat(6000)} SUM_TAIL`;
+	adapters.fakeLaneHo = runtime(turns(120), longSummary);
+	cfg.lanes = { ...cfg.lanes, runtime: "fakeLaneHo" };
+	try {
+		const out = laneHandoverBlock(laneName, prev);
+		expect(out.length).toBeLessThanOrEqual(LANE_HANDOVER_MAX_CHARS);
+		expect(out).toContain(`[handover] The previous conversation (${prev}) was rotated.`);
+		expect(out).toContain("SUM_HEAD");
+		expect(out).toContain("SUM_TAIL");
+		expect(out).toContain("REPORT_HEAD");
+		expect(out).toContain("REPORT_TAIL");
+		const repStart = out.indexOf("REPORT_HEAD");
+		const repEnd = out.indexOf("REPORT_TAIL") + "REPORT_TAIL".length;
+		expect(repEnd - repStart).toBeLessThanOrEqual(1_500);
+		expect(out).toContain("turn 119");
+		expect(out).not.toContain("turn 000");
+		expect(out.split(msg().retainNudge).length - 1).toBe(1);
+	} finally {
+		delete adapters.fakeLaneHo;
+		cfg.lanes = savedLanes;
+		rmSync(ldir, { recursive: true, force: true });
+		rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test("laneHandoverBlock reads cross-runtime omp session via source adapter when target runtime is agy", () => {
+	const laneName = "handover-cross-rt";
+	const tmp = mkdtempSync(join(tmpdir(), "lane-cross-"));
+	const prev = join(tmp, "omp-session.jsonl");
+	const line = (o: unknown) => `${JSON.stringify(o)}\n`;
+	writeFileSync(
+		prev,
+		line({ type: "compaction", summary: "OMP_COMPACT_SUMMARY" }) +
+			line({ type: "message", message: { role: "user", content: "cross runtime question" } }) +
+			line({ type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "cross runtime answer" }] } }),
+	);
+	const savedLanes = cfg.lanes;
+	cfg.lanes = { ...cfg.lanes, runtime: "agy" };
+	try {
+		const out = laneHandoverBlock(laneName, prev, "omp");
+		expect(out).toContain("OMP_COMPACT_SUMMARY");
+		expect(out).toContain("IN: cross runtime question");
+		expect(out).toContain("YOU: cross runtime answer");
+		expect(out.split(msg().retainNudge).length - 1).toBe(1);
+	} finally {
+		cfg.lanes = savedLanes;
+		rmSync(tmp, { recursive: true, force: true });
+	}
 });

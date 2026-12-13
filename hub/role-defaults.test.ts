@@ -3,7 +3,8 @@ import { parseAgyModels } from "./agy-usage.ts";
 import { cfg } from "./config.ts";
 import { callModel, modelDeps, oneShotStore, outlangModel } from "./outlang.ts";
 import { replyDefault } from "./reply-model.ts";
-import { agyCliModel, defaultForRole, effectiveRoleModel, fitsRuntime, modelChoices, modelHeaviness, roleDefault, setModelsReader } from "./role-defaults.ts";
+import { agyCliModel, defaultForRole, effectiveRoleModel, fitsRuntime, modelChoices, modelHeaviness, modelName, roleDefault, setModelsReader } from "./role-defaults.ts";
+import { agyModel } from "./runtime/agy-launch.ts";
 import { useWeights } from "./model-effort.ts";
 
 const was = { runtime: cfg.runtime, orchestrator: cfg.orchestrator, lanes: cfg.lanes, models: cfg.models };
@@ -149,4 +150,47 @@ test("lookup follows the user's active subscription provider and respects explic
 	// Explicit models.lookups override wins when compatible
 	cfg.models = { orchestrator: { model: "anthropic/claude-opus-5-5" }, lookups: { model: "openai-codex/gpt-5.5-mini", thinking: "low" } };
 	expect(effectiveRoleModel(undefined, "lookup", "orchestrator")).toBe("openai-codex/gpt-5.5-mini:low");
+});
+
+test("agyModel and agyCliModel are unified across selectors and edge cases", () => {
+	const cases: [string, string][] = [
+		["google/gemini-4-neon:high", "gemini-4-neon-high"],
+		["agy/claude-sonnet-5-5-medium", "claude-sonnet-5-5-medium"],
+		["gemini-4-carbon-low:high", "gemini-4-carbon-low"],
+		["anthropic/claude-opus-5-5:medium", "gemini-4-neon-medium"],
+		["anthropic/claude-sonnet-5-5:high", "gemini-4-neon-high"],
+		["anthropic/claude-sonnet-5-5", "gemini-4-neon-medium"],
+		["anthropic/claude-opus-5-5:off", "gemini-4-neon-medium"],
+		["openai-codex/gpt-5:low", "gemini-4-neon-low"],
+		["agy/gemini-4-hydrogen:low", "gemini-4-hydrogen-low"],
+		["agy/gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-neon"],
+		["AGY/gemini-4-neon:high", "gemini-4-neon-high"],
+		["", "gemini-4-neon-medium"],
+		["   ", "gemini-4-neon-medium"],
+	];
+	for (const [selector, expected] of cases) {
+		expect(agyCliModel(selector)).toBe(expected);
+		expect(agyModel(selector)).toBe(agyCliModel(selector));
+	}
+});
+
+test("Flash-Lite stays distinct from Flash in modelName, modelChoices, and worker defaults", () => {
+	const googleModels = [
+		{ selector: "google/gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite", provider: "google", reasoning: true, thinking: ["low", "medium", "high"] },
+		{ selector: "google/gemini-2.5-flash", name: "Gemini 2.5 Flash", provider: "google", reasoning: true, thinking: ["low", "medium", "high"] },
+		{ selector: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro", provider: "google", reasoning: true, thinking: ["low", "medium", "high"] },
+	];
+	expect(modelName("google/gemini-2.5-flash-lite")).toBe("Flash-Lite 2.5");
+	expect(modelName("google/gemini-2.5-flash")).toBe("Flash 2.5");
+	expect(modelName("google/gemini-2.5-pro")).toBe("Pro 2.5");
+
+	const choices = modelChoices(googleModels);
+	expect(choices.map(c => [c.selector, c.family])).toEqual([
+		["google/gemini-2.5-pro", "Pro"],
+		["google/gemini-2.5-flash", "Flash"],
+		["google/gemini-2.5-flash-lite", "Flash-Lite"],
+	]);
+
+	expect(roleDefault("worker", { runtime: "omp", models: googleModels })).toBe("google/gemini-2.5-flash:medium");
+	expect(roleDefault("worker", { runtime: "omp", models: [googleModels[0]!, googleModels[2]!] })).toBe("google/gemini-2.5-pro:medium");
 });

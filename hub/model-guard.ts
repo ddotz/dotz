@@ -50,7 +50,7 @@ const ALIASES: Record<string, string[]> = {
 	gemini: ["제미나이", "제미니"],
 	neon: ["네온"],
 	carbon: ["카본"],
-	hydrogen: ["하이드로젠"],
+	hydrogen: ["하이드로젠", "수소"],
 	argon: ["아르곤"],
 };
 const namesFamily = (text: string, family: string): boolean => text.includes(family) || (ALIASES[family] ?? []).some(a => text.includes(a));

@@ -1,5 +1,8 @@
 import { type Lane, persist, setStatus, dir, laneMode, laneWorkerModel, ownerNotes, hooks, pendingFile } from "./lanestate.ts";
-import { HARNESS_NAMES, runningModel, runtimeFor } from "./runtime/index.ts";
+import { adapters, HARNESS_NAMES, runningModel, runtimeFor } from "./runtime/index.ts";
+import { headTail } from "./runtime/handover-files.ts";
+import type { RuntimeAdapter } from "./runtime/types.ts";
+import { SUMMARY_MAX_CHARS } from "./compact-instructions.ts";
 import { msg } from "./i18n.ts";
 import { DOTZ_ROOT, HOME, HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent, lanesSkillPacks } from "./config.ts";
 import * as discord from "./discord.ts";
@@ -20,7 +23,7 @@ import { prompt } from "./laneprompt.ts";
 import { footer, writeContract } from "./lanefooter.ts";
 import { gateBootstrap, harnessGate } from "./done-gate.ts";
 import { endedFor, exclusive, stopProcess } from "./laneclose.ts";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { laneLimits } from "./lanelimits.ts";
 import { unfinishedWork } from "./laneunfinished.ts";
@@ -28,6 +31,51 @@ import { unfinishedWork } from "./laneunfinished.ts";
 export const RECOVERY_MAX = 3;
 export const RECOVERY_WINDOW_MS = 60 * 60_000;
 export const COMPACT_TIMEOUT_MS = 5 * 60_000;
+export const LANE_HANDOVER_MAX_CHARS = 10_000;
+
+export function laneHandoverBlock(laneName: string, previous: string | undefined, sourceRuntime?: string): string {
+	if (!previous) return "";
+	const targetRt = runtimeFor("lane");
+	const srcRt: RuntimeAdapter = (sourceRuntime && sourceRuntime !== targetRt.id ? adapters[sourceRuntime] : undefined) ?? targetRt;
+	const readable = existsSync(previous) || !previous.includes("/");
+	const rawSummary = readable
+		? (srcRt.lastCompactionSummary?.(previous) || (srcRt !== targetRt ? targetRt.lastCompactionSummary?.(previous) : undefined))?.trim()
+		: undefined;
+	const summary = rawSummary ? headTail(rawSummary, Math.min(SUMMARY_MAX_CHARS, 4_000), 0.5) : undefined;
+	const reportFile = join(dir(laneName), "report.md");
+	let rawReport: string | undefined;
+	if (existsSync(reportFile)) {
+		try {
+			rawReport = readFileSync(reportFile, "utf8").trim() || undefined;
+		} catch {
+			rawReport = undefined;
+		}
+	}
+	const lastReport = rawReport ? headTail(rawReport, 1_500, 0.45) : undefined;
+	const rawTail = readable
+		? (srcRt.recentExchanges(previous) || (srcRt !== targetRt ? targetRt.recentExchanges(previous) : undefined)) || undefined
+		: undefined;
+	const overhead = msg().laneHandover(previous, "x", summary, lastReport).length - 1;
+	const room = Math.max(0, LANE_HANDOVER_MAX_CHARS - overhead);
+	let tail: string | undefined;
+	if (rawTail && room > 0) {
+		if (rawTail.length <= room) {
+			tail = rawTail;
+		} else {
+			const sliced = rawTail.slice(rawTail.length - room);
+			const boundary = sliced.indexOf("\n\n");
+			let trimmed: string;
+			if (boundary >= 0) {
+				trimmed = sliced.slice(boundary + 2);
+			} else {
+				const c0 = sliced.charCodeAt(0);
+				trimmed = c0 >= 0xdc00 && c0 <= 0xdfff ? sliced.slice(1) : sliced;
+			}
+			tail = trimmed.trimStart() || undefined;
+		}
+	}
+	return msg().laneHandover(previous, tail, summary, lastReport);
+}
 
 export function clearCompactDeadline(lane: Lane): void {
 	clearTimeout(lane.compactTimer);
@@ -57,6 +105,7 @@ export async function rotateLaneSession(lane: Lane, why: string, continueAfter =
 
 async function rotateNow(lane: Lane, why: string, continueAfter: boolean): Promise<void> {
 	const previous = lane.sessionFile;
+	const prevRuntime = sessionRuntime(lane);
 	const old = lane.proc;
 	if (!old) return;
 	if (lane.timer && lane.unreported && lane.lastText) {
@@ -81,11 +130,11 @@ async function rotateNow(lane: Lane, why: string, continueAfter: boolean): Promi
 		report(lane, `[fail] 세션을 새 대화로 교체하지 못했어요: ${err}. 원인(작업 폴더, 하네스, 모델)을 고쳐 다시 띄우세요.`, true);
 		throw new Error(`lane ${lane.name} could not start: ${err}`);
 	}
-	const tail = previous && existsSync(previous) ? runtimeFor("lane").recentExchanges(previous) : undefined;
+	const prior = laneHandoverBlock(lane.name, previous, prevRuntime);
 	const brief = join(dir(lane.name), "brief.md");
 	const lastReport = join(dir(lane.name), "report.md");
 	// The fresh session has neither the launch prompt nor a compaction hook to carry the lane's identity and rules: the footer goes in with it.
-	const body = `${msg().laneRotated(why, lane.cwd, brief, lastReport)}${previous ? `\n\n${msg().laneHandover(previous, tail)}` : ""}${footer(lane)}`;
+	const body = `${msg().laneRotated(why, lane.cwd, brief, lastReport)}${prior ? `\n\n${prior}` : ""}${footer(lane)}`;
 	const held = lane.held?.splice(0);
 	if (held?.length) {
 		lane.held = undefined;
@@ -175,6 +224,7 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 			return false;
 		}
 	}
+	const prevRuntime = sessionRuntime(lane);
 	lane.runtime = runtimeFor("lane").id;
 	const entries = chainAfter(lane.model, fallbackChain("lanes"));
 	// The hub switches the chain itself on OmO, and on omp when an entry is conditional (fallback.ts hubChain); otherwise the
@@ -218,9 +268,9 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	let handover: string | undefined;
 	if (resume && rotatesOnHarnessChange && harnessChanged) {
 		const previous = lane.sessionFile;
-		const tail = previous && existsSync(previous) ? runtimeFor("lane").recentExchanges(previous) : undefined;
+		const prior = laneHandoverBlock(lane.name, previous, prevRuntime);
 		const lead = msg().laneHarnessHandover(Boolean(gate), lane.cwd, join(dir(lane.name), "brief.md"), join(dir(lane.name), "report.md"));
-		handover = withWorktree(lane, `${lead}${previous ? `\n\n${msg().laneHandover(previous, tail)}` : ""}`) + footer(lane);
+		handover = withWorktree(lane, `${lead}${prior ? `\n\n${prior}` : ""}`) + footer(lane);
 		resume = false;
 		log(`lane ${lane.name}: the coding harness changed (${lane.harnessFingerprint ?? (lane.harnessSession ? "legacy" : "off")} -> ${desiredFingerprint ?? "off"}), so it continues in a fresh conversation with a handover (previous ${previous ?? "none"})`);
 	}

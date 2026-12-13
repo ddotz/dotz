@@ -14,6 +14,7 @@
 // - a report arriving while the orchestrator is in a turn is steered into that turn at once (2026-10-20: held reports
 //   reached it after p90 368 s); only when the turn cannot take it are reports batched into one prompt for idle.
 import { forLines, orchestratorOnlyAsk, waitsOnMain } from "./forline.ts";
+import { headTail } from "./runtime/handover-files.ts";
 import { MAIN } from "./session-key.ts";
 import { parkedTone, parseTone, type Tone } from "./tone.ts";
 
@@ -28,7 +29,7 @@ export const ASK_ITEM = /^- lane \S+ status=ask\b/m;
 export const RELAY_BODY_MAX = 2_000;
 function relayItem(r: Relay): string {
 	const raw = r.text.trim();
-	const body = raw.length > RELAY_BODY_MAX ? `${raw.slice(0, RELAY_BODY_MAX)}… (clipped; read full report at ${r.file})` : raw;
+	const body = raw.length > RELAY_BODY_MAX ? headTail(raw, RELAY_BODY_MAX, 0.65, `\n… (clipped; read full report at ${r.file}) …\n`) : raw;
 	return `- lane ${r.lane} status=${r.tone ?? "report"} (full: ${r.file})\n${body}`;
 }
 

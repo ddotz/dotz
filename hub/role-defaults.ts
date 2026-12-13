@@ -1,4 +1,4 @@
-import { cfg, parseSelector } from "./config.ts";
+import { cfg, parseSelector, splitThinking } from "./config.ts";
 import { shippedWeight } from "./effort-points.ts";
 import { learnedWeight, sweetSpot } from "./model-effort.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
@@ -29,7 +29,7 @@ const AGY_DEFAULTS: Record<DefaultRole, string> = {
 const PROVIDER_ORDER = ["openai-codex", "chatgpt-subscription", "openai", "google", "agy"];
 const FAST_RE = /(?:mini|flash|nano|lite|haiku|hydrogen|small)/i;
 const PRIMARY_RE = /(?:opus|pro|codex|gpt-5|carbon|neon|max|ultra|sonnet)/i;
-const WORK_RE = /(?:sonnet|codex|gpt-5|neon|flash|pro|carbon)/i;
+const WORK_RE = /(?:sonnet|codex|gpt-5|neon|flash(?!-lite)|pro|carbon)/i;
 
 const PRICE_CLASS_WEIGHT = { low: 0.5, medium: 2, high: 5 } as const;
 
@@ -160,11 +160,11 @@ function modelIdentity(selector: string): { family: string; version: string; kee
 	if (m) return { family: cap(m[3]!), version: ver(m[1]!, m[2]) };
 	m = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/);
 	if (m) return { family: cap(m[1]!), version: ver(m[2]!, m[3]) };
-	m = id.match(/^gemini-(\d+(?:\.\d+)?)-([a-z]+)$/);
-	if (m) return { family: cap(m[2]!), version: m[1]!, keepName: true };
+	m = id.match(/^gemini-(\d+(?:\.\d+)?)-([a-z]+(?:-lite)?)$/);
+	if (m) return { family: m[2]!.split("-").map(cap).join("-"), version: m[1]!, keepName: true };
 	return undefined;
 }
-const FAMILY_ORDER = ["Fable", "Opus", "Sonnet", "Haiku", "Carbon", "Neon", "Hydrogen"];
+const FAMILY_ORDER = ["Fable", "Opus", "Sonnet", "Haiku", "Carbon", "Neon", "Hydrogen", "Pro", "Flash", "Flash-Lite"];
 export function modelChoices(list: ModelInfo[], keep?: string): ModelChoice[] {
 	const rank = (m: ModelInfo): number => (m.selector === keep ? Infinity : DATED.test(m.selector) ? Number(m.selector.match(DATED)![1]) : 1e9);
 	const best = new Map<string, ModelChoice>();
@@ -202,10 +202,16 @@ export const modelName = (selector: string): string => {
 	return id ? `${id.family} ${id.version}` : (m.split("/").pop() ?? m);
 };
 
+const AGY_DEFAULT_CLI_MODEL = "gemini-4-neon-medium";
+const AGY_THINKING_RE = /^(low|medium|high|xhigh|max)$/;
 export function agyCliModel(selector: string): string {
-	const [raw, thinking = ""] = selector.trim().split(":");
-	const id = (raw ?? "").replace(/^(?:agy|google)\//i, "");
-	const validThinking = /^(low|medium|high|xhigh|max)$/.test(thinking);
-	if (!id || id.includes("/")) return validThinking ? `gemini-4-neon-${thinking}` : "gemini-4-neon-medium";
+	const { model, thinking = "" } = splitThinking(selector.trim());
+	const validThinking = AGY_THINKING_RE.test(thinking);
+	const slash = model.indexOf("/");
+	if (!model || (slash >= 0 && !/^(?:agy|google)$/i.test(model.slice(0, slash)))) {
+		return validThinking ? `gemini-4-neon-${thinking}` : AGY_DEFAULT_CLI_MODEL;
+	}
+	const id = slash >= 0 ? model.slice(slash + 1) : model;
+	if (!id || id.includes("/")) return validThinking ? `gemini-4-neon-${thinking}` : AGY_DEFAULT_CLI_MODEL;
 	return validThinking && !/-(low|medium|high|xhigh|max)$/.test(id) ? `${id}-${thinking}` : id;
 }

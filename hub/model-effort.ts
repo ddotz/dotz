@@ -42,7 +42,7 @@ function familyOf(id: string): { family: string; version: number[] } | undefined
 	if (m) return { family: `gpt-${m[2]}`, version: numbers(m[1]) };
 	m = /^([a-z]+)-v(\d+(?:\.\d+)?)-([a-z]+)/.exec(id);
 	if (m) return { family: `${m[1]}-${m[3]}`, version: numbers(m[2]) };
-	m = /^gemini-(\d+(?:\.\d+)?)-([a-z]+)/.exec(id);
+	m = /^gemini-(\d+(?:\.\d+)?)-([a-z]+(?:-lite(?=-|$))?)/.exec(id);
 	if (m) return { family: `gemini-${m[2]}`, version: numbers(m[1]) };
 	return undefined;
 }
@@ -69,7 +69,8 @@ export const useWeights = (read: () => ReadonlyMap<string, ModelWeight> | undefi
 	weightsNow = read;
 };
 /** Whether a bare id is this table id or a dated or suffixed version of it (`claude-opus-5-5-20261001` is `claude-opus-5-5`). */
-export const isId = (bare: string, id: string): boolean => bare === id || bare.startsWith(`${id}-`);
+const ID_SUFFIX_RE = /^(?:(?:preview|exp)(?:-[\d-]+)?|\d{4,8}|\d{4}-\d{2}-\d{2}|latest|off|minimal|low|medium|high|xhigh|max)(?:-(?:off|minimal|low|medium|high|xhigh|max))?$/;
+export const isId = (bare: string, id: string): boolean => bare === id || (bare.startsWith(`${id}-`) && ID_SUFFIX_RE.test(bare.slice(id.length + 1)));
 export const learnedWeight = (id: string): ModelWeight | undefined => {
 	const bare = bareId(id);
 	const map = weightsNow();

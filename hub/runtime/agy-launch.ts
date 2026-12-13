@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR, parseSelector, writeAtomic } from "../config.ts";
+import { DATA_DIR, writeAtomic } from "../config.ts";
 import { gateRulesEnv, withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
 import { liveAgyPluginRefusal } from "../live-guard.ts";
+import { agyCliModel as agyModel } from "../role-defaults.ts";
 import { EDIT_TOOLS } from "./agy-deny-hook.ts";
 import { geminiDirOf, HARNESS_PLUGIN, installHarnessPlugin, ownerGeminiDir, reconcilePlugins } from "./agy-home.ts";
 import { agyBin } from "./detect.ts";
@@ -36,7 +37,7 @@ subagent: true
 mainAgent: false
 tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]
 ---
-You are a focused dotz worker subagent. Execute the brief directly, locate exact files and lines with \`rg\`/\`find\` before reading full files, pass absolute \`Path\` to \`read_file\`/\`edit_file\`/\`write_file\` and inclusive \`EndLine >= StartLine\` (not a line count) to \`read_file\`, keep context under ~250K (stop and report findings before ballooning on broad web/curl loops), do not add new inline code comments, lint/type suppressions, or skipped tests (done-gate blocks termination on them), verify edits with real checks/tests, and send only ONE concise final report with exact paths and evidence after all edits and verification pass.
+You are a focused dotz worker subagent. Execute the brief directly, locate exact files and lines with \`rg\`/\`find\` before reading full files, pass absolute \`Path\` to \`read_file\`/\`edit_file\`/\`write_file\` and inclusive \`EndLine >= StartLine\` (not a line count) to \`read_file\`, keep context under ~250K (stop and report findings before ballooning on broad web/curl loops), do not add new inline code comments, lint/type suppressions, or skipped tests (done-gate blocks termination on them), verify edits with targeted checks/tests (prefer \`--bail\` and failure tail over dumping verbose logs), and send only ONE concise final report with exact paths and evidence after all edits and verification pass.
 `;
 export const AGY_TOOL_HYGIENE =
 	"Antigravity tool efficiency: All dotz MCP tools are prefixed `mcp_dotz_dotz_*`; prefer `mcp_dotz_dotz_search`/`mcp_dotz_dotz_find` over shell search. Pass `toolSummary` ONLY on tools that declare it (e.g. `run_command`), NEVER on `read_file`/`edit_file`/`manage_task`/`invoke_subagent`. Pass absolute `Path` to `read_file`/`edit_file`/`write_file`, and inclusive `EndLine >= StartLine` (not a line count) to `read_file`. One-shot parallel discovery: run needed read-only checks in PARALLEL in Turn 1; locate target files/lines via search before full reads rather than speculatively full-reading 5+ files; batch independent shell probes into ONE `run_command`; read <=800-line target files in one `read_file` call and don't re-read unchanged files. Bound slow commands (`curl --max-time`, `osascript`/`sudo`/`aside repl` timeouts), never poll `manage_task Action=\"status\"` in a loop, and kill non-daemon tasks (`manage_task` Action=\"kill\") before finishing.";
@@ -99,19 +100,7 @@ export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, st
 	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry", "--gemini-dir", geminiDir], env, geminiDir };
 }
 
-/** dotz selector -> agy model id: the provider prefix (`google/`, `agy/`) goes and a thinking level becomes the id's own effort
- * suffix (`gemini-4-neon:high` -> `gemini-4-neon-high`), the way agy names its models. A selector of another provider (the
- * OmO model in config.json) preserves its explicit thinking level on `gemini-4-neon-<thinking>`, else runs on AGY_DEFAULT_MODEL. */
-const AGY_THINKING_RE = /^(low|medium|high|xhigh|max)$/;
-export function agyModel(selector: string): string {
-	const { model, thinking } = parseSelector(selector);
-	const slash = model.indexOf("/");
-	if (slash >= 0 && !/^(google|agy)$/.test(model.slice(0, slash))) {
-		return thinking && AGY_THINKING_RE.test(thinking) ? `gemini-4-neon-${thinking}` : AGY_DEFAULT_MODEL;
-	}
-	const id = model.slice(slash + 1);
-	return thinking && AGY_THINKING_RE.test(thinking) && !/-(low|medium|high|xhigh|max)$/.test(id) ? `${id}-${thinking}` : id;
-}
+export { agyModel };
 
 export function mcpServers(o: SpawnOpts): Json[] {
 	const { command, args, env } = dotzMcp(o);

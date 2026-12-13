@@ -37,7 +37,7 @@ import { type Probes, makeProbes } from "./claude-probes.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./agent-proc.ts";
 import { detectBinary } from "./detect.ts";
 import { dotzMcp } from "./dotz-mcp.ts";
-import { touchedPath, withTouchedFiles } from "./handover-files.ts";
+import { headTail, touchedPath, withTouchedFiles } from "./handover-files.ts";
 import type { ActivityRow, AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts, SubagentUpdate } from "./types.ts";
 
 const CLAUDE = process.env.DOTZ_CLAUDE ?? "claude";
@@ -509,7 +509,7 @@ export function recentExchanges(ref: string): string | undefined {
 			if (m.role === "assistant" && m.stop_reason !== "end_turn" && m.stop_reason !== "max_tokens") continue;
 			const t = stripSteerMark(textOfBlocks(m.content)).trim();
 			if (!t || INTERNAL_USER.test(t) || t.startsWith("This session is being continued") || t.startsWith("[keepalive]") || t === "ok" || isNote(t, "youAre") || t.includes("\n[dotz lane ")) continue;
-			turns.push(`${m.role === "user" ? "IN" : "YOU"}: ${t.length > 700 ? `${t.slice(0, 700)}...` : t}`);
+			turns.push(`${m.role === "user" ? "IN" : "YOU"}: ${headTail(t, 700)}`);
 		}
 	} catch {
 		return undefined;

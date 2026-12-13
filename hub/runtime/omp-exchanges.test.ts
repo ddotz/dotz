@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { headTail } from "./handover-files.ts";
 import { recentExchanges } from "./omp.ts";
 
 const user = (text: string) => JSON.stringify({ message: { role: "user", content: text } });
@@ -39,4 +40,62 @@ test("recentExchanges adds no block for shell-only sessions and never reads comm
 	const secret = "ghp_SECRETTOKEN";
 	const file = session([user("deploy"), call("bash", { command: `curl -H 'Authorization: ${secret}' https://x.test`, path: "/not/a/file" }), call("eval", { language: "js", code: `await fetch("https://x.test", { headers: { a: "${secret}" } })` }), assistant("done")]);
 	expect(recentExchanges(file)).toBe("IN: deploy\n\nYOU: done");
+});
+
+function hasLoneSurrogate(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c >= 0xd800 && c <= 0xdbff) {
+			const next = s.charCodeAt(i + 1);
+			if (next >= 0xdc00 && next <= 0xdfff) i++;
+			else return true;
+		} else if (c >= 0xdc00 && c <= 0xdfff) {
+			return true;
+		}
+	}
+	return false;
+}
+
+test("headTail preserves short text, keeps head and tail within max, handles degenerate max, and never splits UTF-16 surrogate pairs", () => {
+	expect(headTail("short", 20)).toBe("short");
+	expect(headTail("exact", 5)).toBe("exact");
+
+	const long = `OPENING ${"x".repeat(200)} CLOSING`;
+	const clipped = headTail(long, 60);
+	expect(clipped.length).toBeLessThanOrEqual(60);
+	expect(clipped).toContain("OPENING");
+	expect(clipped).toContain("CLOSING");
+	expect(clipped).toContain(" ... ");
+
+	expect(headTail("abcdefghij", 3, 0.3, " ... ")).toBe("abc");
+	expect(headTail("abcdefghij", 5, 0.3, " ... ")).toBe("abcde");
+	expect(headTail("abcdefghij", 0, 0.3, " ... ")).toBe("");
+
+	const emojiPrefix = `ab😀${"x".repeat(40)}😀cd`;
+	const cutAtHead = headTail(emojiPrefix, 15, 0.3, " ... ");
+	expect(cutAtHead.length).toBeLessThanOrEqual(15);
+	expect(hasLoneSurrogate(cutAtHead)).toBe(false);
+
+	const emojiBoth = `aa😀${"m".repeat(30)}😀bb`;
+	const cutBoth = headTail(emojiBoth, 11, 0.5, " ... ");
+	expect(cutBoth.length).toBeLessThanOrEqual(11);
+	expect(hasLoneSurrogate(cutBoth)).toBe(false);
+
+	const degenerateEmoji = "😀abcdef";
+	const cutDegenerate = headTail(degenerateEmoji, 1, 0.3, " ... ");
+	expect(cutDegenerate).toBe("");
+	expect(hasLoneSurrogate(cutDegenerate)).toBe(false);
+});
+
+test("recentExchanges preserves both head and tail of long user and assistant turns within 700 chars", () => {
+	const longUser = `USER_HEAD ${"u".repeat(1200)} USER_TAIL`;
+	const longAssistant = `ASST_HEAD ${"a".repeat(1200)} ASST_TAIL`;
+	const out = recentExchanges(session([user(longUser), assistant(longAssistant)]))!;
+	const [inTurn, youTurn] = out.split("\n\n");
+	expect(inTurn!.startsWith("IN: USER_HEAD")).toBe(true);
+	expect(inTurn!.endsWith("USER_TAIL")).toBe(true);
+	expect(inTurn!.slice("IN: ".length).length).toBeLessThanOrEqual(700);
+	expect(youTurn!.startsWith("YOU: ASST_HEAD")).toBe(true);
+	expect(youTurn!.endsWith("ASST_TAIL")).toBe(true);
+	expect(youTurn!.slice("YOU: ".length).length).toBeLessThanOrEqual(700);
 });

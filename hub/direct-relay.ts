@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, writeAtomic } from "./config.ts";
 import { forLines, orchestratorOnlyAsk } from "./forline.ts";
+import { headTail } from "./runtime/handover-files.ts";
 import { MAIN } from "./session-key.ts";
 import { parseTone } from "./tone.ts";
 
@@ -58,9 +59,8 @@ function labelOf(item: Pick<DirectReport, "lane" | "title">): string {
 
 function formatFull(item: DirectReport): string {
 	const trimmed = item.text.trim();
-	const clipped = trimmed.length > DIRECT_BODY_MAX;
-	const body = clipped ? `${trimmed.slice(0, DIRECT_BODY_MAX)}… (full: ${item.file})` : trimmed;
-	const head = `- lane ${labelOf(item)} status=${item.tone}${clipped ? "" : ` (full: ${item.file})`}`;
+	const body = trimmed.length > DIRECT_BODY_MAX ? headTail(trimmed, DIRECT_BODY_MAX, 0.65, `\n… (clipped; full: ${item.file}) …\n`) : trimmed;
+	const head = `- lane ${labelOf(item)} status=${item.tone} (full: ${item.file})`;
 	return body ? `${head}\n${body}` : head;
 }
 

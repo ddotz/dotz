@@ -9,7 +9,7 @@ import { laneWorktree, dropWorktree, withWorktree, unlanded } from "./lanetree.t
 import { checkBrief } from "./lanegates.ts";
 import { newCtx, type Compaction, requestCompact } from "./context.ts";
 import { join } from "node:path";
-import { spawn, runtimeMismatch, resumeLane, harnessName, sessionRuntime, armCompactDeadline, rotateLaneSession } from "./lanerun.ts";
+import { spawn, runtimeMismatch, resumeLane, harnessName, sessionRuntime, armCompactDeadline, rotateLaneSession, laneHandoverBlock } from "./lanerun.ts";
 import { isCommand, prompt } from "./laneprompt.ts";
 import { footer } from "./lanefooter.ts";
 import { checkSoon as checkAccountSoon } from "./account-rules.ts";
@@ -469,17 +469,18 @@ export function handoverLane(name: string, text?: string): void {
 	if (lane.proc) throw new Error(`lane ${name} is running; it needs no handover`);
 	lane.ownerStopped = undefined;
 	const previous = lane.sessionFile;
-	const from = harnessName(sessionRuntime(lane) ?? "?");
+	const fromId = sessionRuntime(lane);
+	const from = harnessName(fromId ?? "?");
 	const to = harnessName(runtimeFor("lane").id);
 	const owner = text?.trim() || lane.pendingHandover;
 	lane.pendingHandover = undefined;
 	lane.ctx = newCtx();
 	lane.retainNext = lane.contractDue = undefined;
 	lane.sessionFile = undefined;
-	const tail = previous && existsSync(previous) ? runtimeFor("lane").recentExchanges(previous) : undefined;
 	const brief = join(dir(name), "brief.md");
 	const lastReport = join(dir(name), "report.md");
-	const prior = previous ? `\n\n${msg().laneHandover(previous, tail)}` : "";
+	const block = laneHandoverBlock(name, previous, fromId);
+	const prior = block ? `\n\n${block}` : "";
 	const lead = owner ? msg().laneRuntimeHandover(from, to, lane.cwd, brief, lastReport) : msg().laneRotated(`${from} -> ${to}`, lane.cwd, brief, lastReport);
 	if (!spawn(lane, false) || !lane.proc) {
 		const err = lane.startError ?? "unknown";
