@@ -31,11 +31,7 @@ import { connectText, type ConnectView } from "./connect-view.ts";
 import { staysInTerminal } from "./terminal-input.ts";
 import { installCompactKept } from "./compact-kept.ts";
 import { defaultDataDir, dryRun, hubPid, liveDataDir, liveWrite, throwawayReason } from "../hub/live-guard.ts";
-import { codeLockReason, externalAction, installGuard, installSubagentGuard, sharedWriteBlock } from "./guard.ts";
-import { channelCommand } from "./guard-channels.ts";
-import { dataDir, loadGuardConfig } from "./guard-config.ts";
-import { pipedStatusBlock } from "./guard-pipe.ts";
-import { expandShellVars } from "./guard-shell.ts";
+import { codeLockReason, installGuard, installSubagentGuard } from "./guard.ts";
 import { replySendDeny } from "./guard-send.ts";
 import { installHarnessTools } from "./harness-tools.ts";
 import { installOutputCap } from "./output-cap.ts";
@@ -50,7 +46,7 @@ import { secretIn } from "./peer-secrets.ts";
 import { recallTool } from "./recall-tool.ts";
 import { scheduleAddRefusal } from "./schedule-tool.ts";
 import { type Host, ompHosts, refuseInSubagents } from "./omp-host.ts";
-import { installCrossWorkerSession, workerTool } from "./worker-tool.ts";
+import { followAccount, installCrossWorkerSession, shellText, workerGuard, workerTool } from "./worker-tool.ts";
 
 // The claude.ai connectors (Gmail/Calendar/Drive/Docs) arrive after turn 1, adding 48 tools mid-conversation and busting the prompt cache; keep off unless owner overrides.
 const keepClaudeAiConnectorsOff = (): void => void (process.env.ENABLE_CLAUDEAI_MCP_SERVERS ??= "false");
@@ -69,15 +65,7 @@ const OFF = new RegExp(`^\\s*((${escape(NAME)}|dotz)\\s*모드\\s*(꺼|끄기|�
 
 // The owner's blocked-command rules live in guard-config.ts, so the hub's model guard reads the same rules (hub/model-guard.ts ownerOnlyModel).
 export { blockedBy } from "./guard-config.ts";
-
-// The text a deny line is matched against: omp's `bash` command, or the code of OmO's `eval` cell (OmO has no bash
-// tool; shell commands run inside eval as Bun.$ / subprocess / tool.bash, so the whole cell is checked).
-export function shellText(event: any): string | undefined {
-	const tool = String(event?.toolName ?? "");
-	if (tool === "bash") return String(event?.input?.command ?? "");
-	if (tool === "eval") return String(event?.input?.code ?? "");
-	return channelCommand(tool, event?.input);
-}
+export { shellText };
 
 // A test, probe or hand-started copy (hub/live-guard.ts): read once per call, since hub.pid changes with the gateway.
 const throwaway = () => throwawayReason({ hubPid: hubPid(DATA) });
@@ -126,26 +114,6 @@ function enforceRules(pi: any): void {
 	pi.on("tool_call", (event: any) => (ready ? check(event) : loading.then(() => check(event))));
 	pi.on("input", () => void refusals.reset());
 	pi.on("agent_end", () => void refusals.reset());
-}
-
-// The owner-protecting part of the worker guard (guard.ts) for an OmO task worker, which never loads installGuard: guard.ts gates its
-// external-command block on omp's `bash` tool and a "sub" agent, and an OmO worker is the main agent of its own process and runs its
-// shell inside `eval`. enforceRules already covers systemdeny, public posts and pushes (privacy, identity) and the code lock; this adds
-// the external-impact commands (push, PR, publish, deploy, ssh: the lane or orchestrator runs them), the piped push/test status, and the
-// shared-file write of a lane's or conversation's worker. Brief, budget and model gates stay with the session that spawns workers.
-function workerGuard(pi: any): void {
-	const config = loadGuardConfig();
-	if (!config.enabled) return;
-	pi.on("tool_call", (event: any, ctx: any) => {
-		const tool = String(event?.toolName ?? "");
-		const command = shellText(event);
-		const kind = command === undefined ? undefined : externalAction(expandShellVars(command), config.external_commands);
-		if (kind) return { block: true, reason: `orchestrator-guard: workers do not run external-impact commands (${kind}). Finish the rest of the task, and list the exact command under "External actions needed" in your final answer; the orchestrator decides whether to run it.` };
-		const piped = command === undefined ? undefined : pipedStatusBlock(command);
-		if (piped) return { block: true, reason: piped };
-		const shared = sharedWriteBlock(tool, event?.input, dataDir(), process.env.DOTZ_CONV, process.env.DOTZ_LANE, ctx?.cwd ?? process.cwd());
-		if (shared) return { block: true, reason: shared };
-	});
 }
 
 let hubCache: { dir: string; url: string; token: string } | undefined;
@@ -680,46 +648,6 @@ export function sessionTools(host: any): void {
 	else if (process.env.DOTZ_ORCHESTRATOR === "1") orchestratorTools(pi);
 }
 
-const PIN_ENV = "SENPI_CLAUDE_SDK_OAUTH_PINNED_ACCOUNT";
-const FALLBACK_ENV = "SENPI_CLAUDE_SDK_OAUTH_ACCOUNT_FALLBACK";
-
-// The account to run the next turn on: the hub's decision (owner's rules and script, hub/account-rules.ts), waiting at most the
-// script's timeout + 1 s; <DATA>/account.json, the account the hub last settled on, when the hub does not answer.
-async function accountNow(): Promise<{ account?: string; hard: boolean }> {
-	const script = (() => {
-		try {
-			return JSON.parse(readFileSync(join(DATA, "accounts", "rules.json"), "utf8")).script;
-		} catch {
-			return undefined;
-		}
-	})();
-	const wait = (script ? (typeof script.timeout_ms === "number" && script.timeout_ms > 0 ? script.timeout_ms : 5000) : 0) + 1000;
-	try {
-		const r = await call("/api/accounts/check", { method: "POST", body: "{}", signal: AbortSignal.timeout(wait) });
-		if (typeof r?.account === "string" && r.account) return { account: r.account, hard: r.hard === true };
-	} catch {}
-	try {
-		const s = JSON.parse(readFileSync(join(DATA, "account.json"), "utf8"));
-		return { ...(typeof s.account === "string" && s.account ? { account: s.account } : {}), hard: s.hard === true };
-	} catch {
-		return { hard: false };
-	}
-}
-
-// Every OmO process dotz started (orchestrator, lanes and their task workers, which inherit DOTZ_RUNTIME) re-pins its Claude
-// account at the start of each turn, so a switch reaches it without a restart: OmO's anthropic-subscription stream re-reads
-// the variable on every request. turn_start is awaited before the request is built, in the worker's own session too.
-function followAccount(pi: any): void {
-	if (process.env.DOTZ_RUNTIME !== "omo") return;
-	pi.on("turn_start", async () => {
-		const { account, hard } = await accountNow();
-		if (account) process.env[PIN_ENV] = account;
-		// 고정 mode: OmO may not move a request to another account while the pinned one is blocked
-		if (hard) process.env[FALLBACK_ENV] = "0";
-		else if (process.env[FALLBACK_ENV] === "0") delete process.env[FALLBACK_ENV];
-	});
-}
-
 function ompSession(pi: Host): void {
 	const lane = process.env.DOTZ_LANE;
 	const { main, workers, gateway } = ompHosts(pi, { topLevel: true });
@@ -746,7 +674,7 @@ function ompSession(pi: Host): void {
 
 export default function dotz(host: any) {
 	const pi = compatHost(host);
-	followAccount(pi);
+	followAccount(pi, DATA, call);
 	if (process.env.DOTZ_CROSS_WORKER) {
 		installCrossWorkerSession(pi, { enforceRules, workerGuard, installOutputCap, installTaskCap, installCompactKept, shortCache, keepClaudeAiConnectorsOff, keyProvider });
 		return;

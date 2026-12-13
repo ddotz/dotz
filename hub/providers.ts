@@ -72,11 +72,7 @@ const OMP_AUTH_MS = 30_000;
 
 async function ompJson<T>(args: string[], timeoutMs = 30_000): Promise<T | undefined> {
 	const text = await cliText(OMP, args, timeoutMs);
-	try {
-		return text === undefined ? undefined : (JSON.parse(text) as T);
-	} catch {
-		return undefined;
-	}
+	try { return text === undefined ? undefined : (JSON.parse(text) as T); } catch { return undefined; }
 }
 
 type Cached<T> = { at: number; value: T; stamp?: string };
@@ -85,13 +81,7 @@ const TTL_MS = 20_000;
 // for each minute (and 구성 every 15 s). It only changes with a login (auth.json, or invalidate() after a web login), a model added to the
 // agent's models.json (by hand, or the Mythos models dotz adds: omo-settings.ts) or a runtime update (the binary), so it is kept until one of those changes, re-read at most every MODELS_TTL_MS as a backstop.
 const MODELS_TTL_MS = 10 * 60_000;
-const mtimeOf = (path: string | null | undefined): number => {
-	try {
-		return path ? statSync(path).mtimeMs : 0;
-	} catch {
-		return 0;
-	}
-};
+const mtimeOf = (path: string | null | undefined): number => { try { return path ? statSync(path).mtimeMs : 0; } catch { return 0; } };
 const claudeBin = (): string => process.env.DOTZ_CLAUDE ?? (process.env.DOTZ_TEST_DIR ? "" : "claude");
 const modelsStamp = (): string => [authFile(), join(dirname(authFile()), "models.json"), Bun.which(OMO), Bun.which(OMP), claudeBin() ? Bun.which(claudeBin()) : null, Bun.which(agyBin())].map(mtimeOf).join(":");
 // The credential store moves between reads (a login, a key import, a pin) and a test or a second agent dir swaps the file: the
@@ -137,12 +127,7 @@ async function cliText(bin: string, args: string[], timeoutMs = 30_000): Promise
 }
 
 function omoAuth(): Record<string, unknown> | undefined {
-	try {
-		const j = JSON.parse(readFileSync(authFile(), "utf8"));
-		return j && typeof j === "object" ? j : undefined;
-	} catch {
-		return undefined;
-	}
+	try { const j = JSON.parse(readFileSync(authFile(), "utf8")); return j && typeof j === "object" ? j : undefined; } catch { return undefined; }
 }
 
 // OmO's `anthropic-subscription` is the Claude login, which dotz (like omp) calls `anthropic`; OmO's own `anthropic` is the
@@ -255,23 +240,27 @@ export const authInfos = async (): Promise<StoredAuth[]> =>
 	})) ?? [];
 
 // A failed read shows the last good reports, marked stale (hub/usage-last.ts), and logs why once per failure streak.
-const usageReports = async (): Promise<OmpUsageReport[]> => (usesOmp() ? (await cached("usage", () => readReports(() => readUsageJson<OmpUsageReport>(OMP)))) ?? [] : []);
+const usageReports = async (allowOmp = false): Promise<OmpUsageReport[]> =>
+	usesOmp() || allowOmp ? (await cached("usage", () => readReports(() => readUsageJson<OmpUsageReport>(OMP)))) ?? [] : [];
 
 const accountUsage = new AccountUsage();
 // An account switch: the account it lands on is read again at once (main.ts calls this from the switch listener).
 export const forgetAccountUsage = (name: string): void => accountUsage.forget(name);
-export async function anthropicUsage(role: "orchestrator" | "lane" = "orchestrator", force = false): Promise<AccountReport | undefined> {
-	const id = runtimeIdOf(role);
+export async function anthropicUsage(role: "orchestrator" | "lane" = "orchestrator", forceOrRuntime: boolean | string = false, forceArg?: boolean): Promise<AccountReport | undefined> {
+	const runtimeOverride = typeof forceOrRuntime === "string" ? forceOrRuntime : undefined;
+	const force = typeof forceOrRuntime === "boolean" ? forceOrRuntime : Boolean(forceArg);
+	const id = runtimeOverride ?? runtimeIdOf(role);
+	if (id === "agy") return undefined;
 	const acct = id === "omo" || id === "claude" ? subscriptionAccount(undefined, undefined, stickyAccount(), hardPinned()) : undefined;
 	if (acct) return accountUsage.report(acct, force);
 	if (force) invalidate();
-	return ompStanding(ompAccounts(await usageReports()));
+	return ompStanding(ompAccounts(await usageReports(id === "omp")));
 }
 
 // The percent left in each OmO subscription account's 5-hour and 7-day windows, from the cached oauth/usage reads (not a model
 // call; each account is asked at most every 2 minutes). The owner's account rules (hub/account-rules.ts) read it.
 export async function usageSnapshot(): Promise<Record<string, { five_hour_left?: number; seven_day_left?: number }>> {
-	if (runtimeIdOf("orchestrator") !== "omo" && runtimeIdOf("lane") !== "omo") return {};
+	if (!rolesOn("omo")) return {};
 	const out: Record<string, { five_hour_left?: number; seven_day_left?: number }> = {};
 	await Promise.all(
 		subscriptionAccounts().map(async acct => {
@@ -747,11 +736,11 @@ async function readQuota() {
 	const orchId = runtimeIdOf("orchestrator"), claudeOn = usesOmo() || usesOmp() || rolesOn("claude");
 	if (claudeOn) { subscriptionAccounts(); await cliTokensSettled(); }
 	const rows = (await listProviders(new Set())).providers, read = await usageReports();
-	const anthropic = !claudeOn ? [] : orchId === "omo" || orchId === "claude" ? [await anthropicUsage()].filter(r => r !== undefined) : ompAccounts(read);
+	const anthropic = !claudeOn ? [] : orchId === "omo" || orchId === "claude" || (usesOmo() && !usesOmp()) ? [await anthropicUsage("orchestrator", orchId === "claude" ? "claude" : "omo")].filter(r => r !== undefined) : ompAccounts(read);
 	const reports = [...anthropic, ...read.filter(r => r.provider !== "anthropic")], bs = budgetSettings();
 	const wantBudget = claudeOn || rows.some(r => r.id === "anthropic" && r.auth !== "none") || bs.monthly_usd !== null || bs.admin_key.present;
 	const [budget, codex, agy] = await Promise.all([wantBudget ? apiBudget().catch(() => undefined) : undefined, usesOmo() || usesOmp() || rolesOn("codex") ? codexUsage() : undefined, agyUsage()]);
-	return { fetched_at: Date.now(), ...withPrimaryQuota(withAgy(withCodex(buildQuota(reports, rows.filter(r => r.auth !== "none").map(r => r.id), Date.now(), Object.fromEntries(rows.map(r => [r.id, r.name]))), codex), agy), activeModelForQuota()), ...(budget ? { budget } : {}), ...useField(), ...(orchId === "omo" ? { account: labeledAccountView() } : {}) };
+	return { fetched_at: Date.now(), ...withPrimaryQuota(withAgy(withCodex(buildQuota(reports, rows.filter(r => r.auth !== "none").map(r => r.id), Date.now(), Object.fromEntries(rows.map(r => [r.id, r.name]))), codex), agy), activeModelForQuota()), ...(budget ? { budget } : {}), ...useField(), ...(orchId === "omo" || rolesOn("omo") ? { account: labeledAccountView() } : {}) };
 }
 
 // GET /api/quota answers from the last read, never waiting on a CLI, the keychain or the usage endpoint (only the very first
@@ -786,12 +775,13 @@ export const resetQuotaForTest = (): void => {
 	quotaListeners.length = 0;
 };
 
-export async function rateLimitDelay(err: string, model: string, role: "orchestrator" | "lane" = "orchestrator"): Promise<{ ms: number; reset: boolean }> {
+export async function rateLimitDelay(err: string, model: string, role: "orchestrator" | "lane" = "orchestrator", runtimeOverride?: string): Promise<{ ms: number; reset: boolean }> {
+	const id = runtimeOverride ?? runtimeIdOf(role);
 	if ((poolRetryAt(err) ?? 0) > Date.now() || resetsInMs(err) !== undefined) return resumeDelay(err, [], Date.now());
-	if (runtimeIdOf(role) === "agy" || model.startsWith("agy/")) return resumeDelay(err, await agyRateLimits(model), Date.now());
+	if (id === "agy" || model.startsWith("agy/")) return resumeDelay(err, await agyRateLimits(model), Date.now());
 	const provider = model.split("/")[0];
 	invalidate();
-	const reports = provider === "anthropic" ? [await anthropicUsage(role, true).catch(() => undefined)].filter(r => r !== undefined) : await usageReports().catch(() => []);
+	const reports = provider === "anthropic" ? [await anthropicUsage(role, id, true).catch(() => undefined)].filter(r => r !== undefined) : await usageReports(id === "omp").catch(() => []);
 	const limits = buildQuota(reports, []).providers.find(p => p.provider === provider)?.limits ?? [];
 	return resumeDelay(err, limits, Date.now());
 }

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installCrossWorkerSession, workerTool } from "../extension/worker-tool.ts";
 import { jsonZod } from "../extension/schema.ts";
+import { findSubagent, subagentDetail } from "./activity.ts";
 import { cfg, DATA_DIR } from "./config.ts";
 import {
 	CROSS_WORKER_READONLY_NOTE,
@@ -14,6 +15,7 @@ import {
 	getCrossWorker,
 	runCrossWorker,
 	setCrossWorkerNotifier,
+	shutdownCrossWorkers,
 	startCrossWorker,
 	type CrossWorkerRun,
 } from "./cross-worker.ts";
@@ -23,6 +25,7 @@ import { routeSettings } from "./routes-settings.ts";
 import { agyLaunch } from "./runtime/agy-launch.ts";
 import { dotzOwned, geminiDirOf, OAUTH_TOKEN_FILE } from "./runtime/agy-home.ts";
 import { claude } from "./runtime/claude.ts";
+import { BLOCK_EXIT_CODE, readonlyDenyReason } from "./runtime/claude-deny-hook.ts";
 import { adapters } from "./runtime/index.ts";
 import { omoArgs } from "./runtime/omo.ts";
 import { ompArgv } from "./runtime/omp.ts";
@@ -465,9 +468,11 @@ describe("routeCrossWorkers async default, wait cap, abort, GET :id, and guards"
 					close();
 				});
 			}),
+			detect: async () => ({ installed: true, version: "1.6.1" }),
 			id: "agy",
 			runsOn: origAgy.runsOn,
 		};
+		cfg.lanes = { ...cfg.lanes, runtime: "agy" };
 		await detectAll(true);
 		try {
 			const agyRes = await callCw("POST", "/api/cross-workers/run", {
@@ -632,7 +637,7 @@ describe("runtime adapter isolation and caps", () => {
 		expect(editExcluded).not.toContain("write");
 	});
 
-	test("omp gives each crossWorker a unique overlay config path per DOTZ_CROSS_WORKER id", () => {
+	test("omp gives each crossWorker a unique overlay config path per DOTZ_CROSS_WORKER id and disables task spawning", () => {
 		const a = ompArgv({ role: "lane", crossWorker: true, cwd: "/tmp", model: "anthropic/claude-sonnet-5-5:high", env: { DOTZ_CROSS_WORKER: "cw_one" } });
 		const b = ompArgv({ role: "lane", crossWorker: true, cwd: "/tmp", model: "anthropic/claude-sonnet-5-5:high", env: { DOTZ_CROSS_WORKER: "cw_two" } });
 		const cfgA = a.find(x => x.startsWith("--config="))!;
@@ -640,6 +645,109 @@ describe("runtime adapter isolation and caps", () => {
 		expect(cfgA).toContain("cross-worker-cw_one");
 		expect(cfgB).toContain("cross-worker-cw_two");
 		expect(cfgA).not.toBe(cfgB);
+		const parsed = Bun.YAML.parse(readFileSync(cfgA.slice("--config=".length), "utf8")) as { task?: { maxRecursionDepth?: number; disabledAgents?: string[] } };
+		expect(parsed.task?.maxRecursionDepth).toBe(0);
+		expect(parsed.task?.disabledAgents).toContain("task");
+		expect(parsed.task?.disabledAgents).toContain("scout");
+		rmSync(join(DATA_DIR, "conv-sessions", "cross-worker-cw_one"), { recursive: true, force: true });
+		rmSync(join(DATA_DIR, "conv-sessions", "cross-worker-cw_two"), { recursive: true, force: true });
+	});
+
+	test("claude-deny-hook blocks Edit/Write/MultiEdit/NotebookEdit in readonly mode", () => {
+		for (const tool of ["Edit", "Write", "MultiEdit", "NotebookEdit"]) {
+			expect(readonlyDenyReason(tool, "readonly")).toContain("readonly");
+			expect(readonlyDenyReason(tool, "edit")).toBeUndefined();
+		}
+		expect(readonlyDenyReason("Read", "readonly")).toBeUndefined();
+		const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "runtime", "claude-deny-hook.ts")], {
+			stdin: Buffer.from(JSON.stringify({ tool_name: "Edit", tool_input: { file_path: "/tmp/x.ts" } })),
+			env: { ...process.env, DOTZ_CROSS_WORKER_MODE: "readonly" },
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		expect(r.exitCode).toBe(BLOCK_EXIT_CODE);
+		expect(r.stderr.toString()).toContain("readonly");
+	});
+
+	test("shutdownCrossWorkers cleans up omp cross-worker overlays synchronously", async () => {
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-omp-shut-"));
+		let overlayDir = "";
+		adapters.omp = {
+			...origOmp,
+			detect: async () => ({ installed: true, version: "19.4.1" }),
+			start(o: SpawnOpts): AgentProcess {
+				ompArgv(o);
+				overlayDir = join(DATA_DIR, "conv-sessions", `cross-worker-${o.env.DOTZ_CROSS_WORKER}`);
+				const exited = Promise.withResolvers<number>();
+				return {
+					pid: 7778,
+					exited: exited.promise,
+					events: (async function* () {
+						await exited.promise;
+					})(),
+					send() {},
+					abort() {},
+					compact() {},
+					refreshUsage() {},
+					refreshSession() {},
+					watchSubagents() {},
+					kill() {
+						exited.resolve(0);
+					},
+				};
+			},
+		};
+		try {
+			const started = startCrossWorker({ prompt: "long task", model: "anthropic/claude-sonnet-5-5:high", runtime: "omp", cwd: workDir, notifyOnDone: false });
+			expect(existsSync(overlayDir)).toBe(true);
+			shutdownCrossWorkers();
+			expect(getCrossWorker(started.run.id)?.status).toBe("aborted");
+			expect(existsSync(overlayDir)).toBe(false);
+			await started.done;
+		} finally {
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("driveCrossWorker emits live subagent transcript, tool, and intent updates", async () => {
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-subagent-live-"));
+		const transcriptPath = join(workDir, "cw-live-transcript.jsonl");
+		writeFileSync(
+			transcriptPath,
+			`${JSON.stringify({ type: "message", timestamp: new Date().toISOString(), message: { role: "assistant", content: [{ type: "text", text: "transcript marker" }] } })}\n`,
+		);
+		const release = Promise.withResolvers<void>();
+		let liveSnap: ReturnType<typeof findSubagent>;
+		adapters.omo = makeControlledAdapter((_o, push, close) => {
+			void (async () => {
+				push({ type: "session", ref: transcriptPath });
+				push({ type: "activity", row: { type: "tool_call", tool: "read", intent: "Inspecting hub/main.ts", text: "read: hub/main.ts" } });
+				await release.promise;
+				push({ type: "assistant", text: "done", stop: "stop" });
+				push({ type: "turn_end" });
+				close();
+			})();
+		});
+		try {
+			const started = startCrossWorker({ prompt: "inspect live", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false });
+			for (let i = 0; i < 40; i++) {
+				liveSnap = findSubagent(started.run.id);
+				if (liveSnap?.tool === "read" && liveSnap?.intent === "Inspecting hub/main.ts") break;
+				await new Promise<void>(r => queueMicrotask(r));
+			}
+			expect(liveSnap?.tool).toBe("read");
+			expect(liveSnap?.intent).toBe("Inspecting hub/main.ts");
+			const liveDetail = await subagentDetail("orchestrator", started.run.id);
+			expect(liveDetail?.items.some(i => i.text.includes("transcript marker"))).toBe(true);
+			release.resolve();
+			const finalRun = await started.done;
+			expect(finalRun.status).toBe("done");
+			const finalDetail = await subagentDetail("orchestrator", started.run.id);
+			expect(finalDetail?.items.some(i => i.text.includes("transcript marker"))).toBe(true);
+		} finally {
+			release.resolve();
+			rmSync(workDir, { recursive: true, force: true });
+		}
 	});
 });
 

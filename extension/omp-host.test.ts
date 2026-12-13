@@ -181,7 +181,7 @@ test("omp orchestrator: the dotz_ gateway tools are top-level tools, not xd:// d
 
 test("omp lane: the lane's dotz_ tools are top-level tools too; dotz_recall stays a device", () => {
 	const r = host({ ...omp, TEST_PROBE: "", DOTZ_LANE: "alpha" });
-	expect(topLevel(r.main)).toEqual(["dotz_main", "dotz_verify"]);
+	expect(topLevel(r.main)).toEqual(["dotz_main", "dotz_verify", "dotz_worker"]);
 	expect(r.main.modes.dotz_recall).toBeNull();
 });
 

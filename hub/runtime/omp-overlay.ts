@@ -18,6 +18,7 @@ type Workers = { task: string; lookup?: string; chains: Chains; limit?: number }
 
 const WORKER_MAX_DEPTH = 2;
 const LOOKUP_AGENTS = ["scout", "sonic"];
+const CROSS_WORKER_DISABLED_AGENTS = ["task", "scout", "sonic", "explore", "reviewer", "security-reviewer", "quick_task", "plan"];
 const TASK_SOFT_REQUEST_BUDGET = 200;
 const TASK_MAX_RUNTIME_MS = 0;
 const PINS = ["startup:\n  checkUpdate: false\n", "magicKeywords:\n  enabled: false\n", "github:\n  enabled: false\n", "async:\n  enabled: true\n  widgets: false\n", "secrets:\n  enabled: true\n"].join("");
@@ -132,12 +133,13 @@ function processChainKey(o: SpawnOpts, w: Workers): string {
 	return worker.model === own.model && worker.thinking !== own.thinking ? selectorOf(own) : own.model;
 }
 
-function workersYaml(w: Workers, cwd: string, coding?: CodingHarness): string {
+function workersYaml(w: Workers, cwd: string, coding?: CodingHarness, crossWorker = false): string {
 	const agents = [["task", "@task"], ...LOOKUP_AGENTS.map(agent => [agent, w.lookup ? "@lookup" : "@task"])];
 	const overrides = agents.map(([agent, role]) => `    ${agent}: ${JSON.stringify(role)}\n`).join("");
 	const roles = `  task: ${JSON.stringify(w.task)}\n${w.lookup ? `  lookup: ${JSON.stringify(w.lookup)}\n` : ""}`;
-	const disabled = [...userAgents(cwd, coding), ...repoList(cwd, "task.disabledAgents")];
-	return `modelRoles:\n${roles}task:\n  agentModelOverrides:\n${overrides}  maxRecursionDepth: ${WORKER_MAX_DEPTH}\n  agentIdleTtlMs: ${workerIdleMin() * 60_000}\n  maxEffort: ${maxEffortOf(w)}\n${w.limit ? `  maxConcurrency: ${w.limit}\n` : ""}${TASK_PINS}  disabledAgents:${yamlList(disabled, "    ")}`;
+	const disabled = [...(crossWorker ? CROSS_WORKER_DISABLED_AGENTS : []), ...userAgents(cwd, coding), ...repoList(cwd, "task.disabledAgents")];
+	const depth = crossWorker ? 0 : WORKER_MAX_DEPTH;
+	return `modelRoles:\n${roles}task:\n  agentModelOverrides:\n${overrides}  maxRecursionDepth: ${depth}\n  agentIdleTtlMs: ${workerIdleMin() * 60_000}\n  maxEffort: ${maxEffortOf(w)}\n${w.limit ? `  maxConcurrency: ${w.limit}\n` : ""}${TASK_PINS}  disabledAgents:${yamlList(disabled, "    ")}`;
 }
 
 function compactionYaml(o: SpawnOpts): string {
@@ -199,8 +201,9 @@ export function writeOverlay(o: SpawnOpts, coding?: CodingHarness): string {
 	const { file, who } = sessionOf(o);
 	const workers: Workers = o.lane ? { task: o.lane.workerModel, chains: [["task", o.lane.workerFallback ?? []]], limit: o.lane.workerSlots ?? lanesMaxWorkers() } : orchestratorWorkers(o);
 	const chains: Chains = [[processChainKey(o, workers), nativeChain(o)], ...workers.chains];
+	const crossWorker = Boolean(o.crossWorker || o.env.DOTZ_CROSS_WORKER);
 	mkdirSync(dirname(file), { recursive: true });
-	writeAtomic(file, `# Written by the dotz gateway each time ${who} starts; passed to omp as --config.\n${isolationYaml(o.cwd, coding)}${PINS}${workersYaml(workers, o.cwd, coding)}${compactionYaml(o)}${retryYaml(chains)}`);
+	writeAtomic(file, `# Written by the dotz gateway each time ${who} starts; passed to omp as --config.\n${isolationYaml(o.cwd, coding)}${PINS}${workersYaml(workers, o.cwd, coding, crossWorker)}${compactionYaml(o)}${retryYaml(chains)}`);
 	const routes = routesFileOf(o);
 	const routesText = (): string => `${JSON.stringify(workerRoutesOf(workers.task), null, 2)}\n`;
 	const written = routesText();

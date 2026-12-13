@@ -1,10 +1,17 @@
 import { oneShotStore } from "./outlang.ts";
-import { runtimeIdOf } from "./runtime/runtime-id.ts";
+import { rolesOn, runtimeIdOf, workerRuntimeId } from "./runtime/runtime-id.ts";
 
 export type CredentialStore = "omo" | "omp";
 const STORES: CredentialStore[] = ["omo", "omp"];
 const isStore = (id: string | undefined): id is CredentialStore => STORES.some(s => s === id);
-const readers = (): (string | undefined)[] => [runtimeIdOf("orchestrator"), runtimeIdOf("lane"), oneShotStore()];
+const readers = (): (string | undefined)[] => [
+	runtimeIdOf("orchestrator"),
+	runtimeIdOf("lane"),
+	workerRuntimeId(),
+	oneShotStore(),
+	...(rolesOn("omo") ? ["omo"] : []),
+	...(rolesOn("omp") ? ["omp"] : []),
+];
 
 export const credentialStores = (): CredentialStore[] => STORES.filter(s => readers().includes(s));
 export const hasCredentialStore = (): boolean => credentialStores().length > 0;

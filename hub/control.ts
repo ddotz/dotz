@@ -1,8 +1,8 @@
 import { compactAtFor, CONTEXT_LIMITS, CONTEXT_RESERVE, contextLimitsOf, lanesCompactAt, lanesModel, log, NAME, orchestratorModel, parseSelector, rotateTokensFor, selectorOf, setContextLimits, THINKING_LEVELS, TZ, workerModel } from "./config.ts";
 import { label, readAliases } from "./account-alias.ts";
 import { AccountsError, accountCommand } from "./accounts-api.ts";
-import { HARNESS_NAMES, runningModel, runningParts, runsAs, runtimeFor } from "./runtime/index.ts";
-import { parseRuntimeId } from "./runtime/runtime-id.ts";
+import { HARNESS_NAMES, runningModel, runningModelFor, runningParts, runningPartsFor, runsAs, runsAsFor, runtimeFor, runtimeForLane, runtimeForWorker } from "./runtime/index.ts";
+import { parseRuntimeId, workerRuntimeId } from "./runtime/runtime-id.ts";
 import { homedir } from "node:os";
 import { type Compaction, type Ctx, ctxView, describeCompaction, kTokens, percentOf } from "./context.ts";
 import { msg } from "./i18n.ts";
@@ -10,7 +10,7 @@ import { RESTART_NOTICE_MS } from "./restart.ts";
 import type { AccountSwitch } from "./account-sticky.ts";
 import type { AccountReport } from "./usage-account.ts";
 import * as discord from "./discord.ts";
-import { keepHome } from "./lanestate.ts";
+import { keepHome, laneWorkerModel } from "./lanestate.ts";
 import { convs, type Conv } from "./convsessions.ts";
 import { isProjectTarget } from "./projectchat.ts";
 import { convOfTarget, type Gate, isAgentRequest, ownerGate } from "./model-guard.ts";
@@ -48,20 +48,21 @@ export function contextView() {
 	const processes = [
 		{ name: "orchestrator", kind: "orchestrator", status: orch.status, running: orch.status !== "stopped", model: orchModel, ...procCtx(orchId, orch.ctx, orchDefault) },
 		...[...lanes.values()].map(l => {
-			const lm = runningModel("lane", l.activeModel || l.model);
-			return { name: l.name, kind: "lane", status: l.status, live: laneLive(l), running: Boolean(l.proc), model: lm, ...procCtx(runningParts("lane", lm).model, l.ctx, lanesCompactAt()) };
+			const rtId = runtimeForLane(l).id;
+			const lm = runningModelFor(rtId, l.activeModel || l.model);
+			return { name: l.name, kind: "lane", status: l.status, live: laneLive(l), running: Boolean(l.proc), model: lm, ...procCtx(runningPartsFor(rtId, lm).model, l.ctx, lanesCompactAt()) };
 		}),
 	];
 	const users = new Map<string, { names: string[]; roleDefault: number }>();
-	const use = (role: "orchestrator" | "lane", selector: string, name: string, roleDefault: number) => {
-		const id = runningParts(role, selector).model;
+	const use = (rtId: string, selector: string, name: string, roleDefault: number) => {
+		const id = runningPartsFor(rtId, selector).model;
 		const u = users.get(id) ?? { names: [], roleDefault };
 		if (!u.names.includes(name)) u.names.push(name);
 		users.set(id, u);
 	};
-	use("orchestrator", orchModel, "orchestrator", orchDefault);
-	for (const l of lanes.values()) use("lane", l.activeModel || l.model, l.name, lanesCompactAt());
-	use("lane", selectorOf(lanesModel()), "lanes", lanesCompactAt());
+	use(runtimeFor("orchestrator").id, orchModel, "orchestrator", orchDefault);
+	for (const l of lanes.values()) use(runtimeForLane(l).id, l.activeModel || l.model, l.name, lanesCompactAt());
+	use(runtimeFor("lane").id, selectorOf(lanesModel()), "lanes", lanesCompactAt());
 	const models = [...users].map(([model, u]) => {
 		const l = contextLimitsOf(model);
 		return {
@@ -83,9 +84,10 @@ export function setContextModel(model: string, values: { window?: number | null;
 
 const targetKey = (target: string): string => (target === "main" || target === "orchestrator" ? "orchestrator" : (projectOf(target) ?? (isProjectTarget(target) ? "orchestrator" : `lane:${target.replace(/^lane:/, "")}`)));
 
-const choicesFor = async (model: string, role: "orchestrator" | "lane") => {
-	const list = await runtimeModels(role);
-	const keep = runningParts(role, model).model;
+const choicesFor = async (model: string, role: "orchestrator" | "lane", rtIdOverride?: string) => {
+	const rtId = rtIdOverride ?? runtimeFor(role).id;
+	const list = await runtimeModels(role, rtIdOverride);
+	const keep = runningPartsFor(rtId, model).model;
 	const models = modelChoices(list, keep);
 	return models.some(m => m.selector === keep) ? models : [...models, ...list.filter(m => m.selector === keep).map(m => ({ ...m, older: false }))];
 };
@@ -101,18 +103,21 @@ export async function targetView(target: string) {
 	const lane = key === "orchestrator" ? undefined : lanes.get(key.slice(5));
 	if (key !== "orchestrator" && !lane) throw new ControlError(`no lane ${key.slice(5)}`, 404);
 	const role = lane ? "lane" : "orchestrator";
+	const rtId = lane ? runtimeForLane(lane).id : runtimeFor("orchestrator").id;
 	const cur = lane ? parseSelector(lane.model) : orchestratorModel();
 	const proc = contextView().processes.find(p => p.name === (lane ? lane.name : "orchestrator"))!;
+	const wRtId = lane ? runtimeForWorker(lane).id : undefined;
 	return {
 		target: lane ? `lane:${lane.name}` : "main",
 		key,
 		model: cur.model,
 		thinking: cur.thinking,
-		...runsAs(role, selectorOf(cur), (lane ? lane.activeModel : orch.activeModel) ?? ""),
+		...runsAsFor(rtId, selectorOf(cur), (lane ? lane.activeModel : orch.activeModel) ?? ""),
 		running: proc.running,
 		busy: lane ? lane.status === "working" || lane.status === "starting" : orch.status === "working",
 		context: { tokens: proc.tokens, window: proc.window, percent: proc.percent, compaction: proc.compaction },
-		models: await choicesFor(selectorOf(cur), role),
+		models: await choicesFor(selectorOf(cur), role, lane ? rtId : undefined),
+		...(lane ? { worker_models: await choicesFor(laneWorkerModel(lane), "lane", wRtId) } : {}),
 		thinking_levels: [...THINKING_LEVELS],
 		note: lane ? "" : ORCHESTRATOR_NOTE,
 	};
@@ -255,9 +260,18 @@ export function compactTarget(arg: string): { target: string; compaction: Compac
 	return { target, compaction, message: `${orchestrator ? "orchestrator" : `lane ${target}`} ${compactWhat(compaction)}. ${COMPACT_NOTE}` };
 }
 
-async function modelActions(arg: string, current: string, role: "orchestrator" | "lane"): Promise<CommandCard["actions"]> {
+function runtimeIdOfTarget(target: string): string {
+	if (target === "workers") return workerRuntimeId();
+	if (target.startsWith("lane:")) {
+		const lane = lanes.get(target.slice(5));
+		if (lane) return runtimeForLane(lane).id;
+	}
+	return runtimeFor(roleOfTarget(target)).id;
+}
+
+async function modelActions(arg: string, current: string, role: "orchestrator" | "lane", rtIdOverride?: string): Promise<CommandCard["actions"]> {
 	try {
-		return modelChoices(await runtimeModels(role), current).filter(m => !m.older && m.selector !== current).slice(0, CARD_CHOICES_MAX).map(m => ({ label: m.name, send: `/model ${arg} ${m.selector}` }));
+		return modelChoices(await runtimeModels(role, rtIdOverride), current).filter(m => !m.older && m.selector !== current).slice(0, CARD_CHOICES_MAX).map(m => ({ label: m.name, send: `/model ${arg} ${m.selector}` }));
 	} catch (e) {
 		log(`model choices unavailable: ${e}`);
 		return [];
@@ -265,8 +279,8 @@ async function modelActions(arg: string, current: string, role: "orchestrator" |
 }
 
 async function targetCard(arg: string, kind: "model" | "effort"): Promise<CommandCard> {
-	const t = T(), target = normalizeTarget(arg), role = roleOfTarget(target), cur = runningParts(role, selectorOf(currentOf(target)));
-	const actions = kind === "model" ? await modelActions(arg, cur.model, role) : THINKING_LEVELS.filter(l => l !== cur.thinking).map(l => ({ label: l, send: `/effort ${arg} ${l}` }));
+	const t = T(), target = normalizeTarget(arg), role = roleOfTarget(target), rtId = runtimeIdOfTarget(target), cur = runningPartsFor(rtId, selectorOf(currentOf(target)));
+	const actions = kind === "model" ? await modelActions(arg, cur.model, role, rtId) : THINKING_LEVELS.filter(l => l !== cur.thinking).map(l => ({ label: l, send: `/effort ${arg} ${l}` }));
 	if (ownModelOf(target)) actions?.unshift({ label: t.inheritMain, send: `/${kind} ${arg} inherit` });
 	return card((kind === "model" ? t.modelTitle : t.effortTitle)(whoIs(target)), [{ label: t.model, value: modelName(cur.model) }, { label: t.effort, value: cur.thinking }], { actions });
 }
@@ -366,7 +380,7 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 					{ label: t.model, value: ((r: { model: string; thinking: string }) => [modelName(r.model), r.thinking].filter(Boolean).join(" · "))(runningParts("orchestrator", selectorOf(o))) },
 					{ label: t.sessions, value: t.sessionsValue(all.length, word("working"), all.filter(l => l.status === "working").length) },
 					...view.slice(1).filter(p => p.running).map(p => ({ label: laneLabel(p.name), value: `${word(p.status)} · ${ctxValue(p)}` })),
-					{ label: t.subagents, value: ((w: { model: string; thinking: string }) => `${modelName(w.model)} · ${w.thinking}`)(runningParts("lane", workerModel())) },
+					{ label: t.subagents, value: ((w: { model: string; thinking: string }) => `${modelName(w.model)} · ${w.thinking}`)(runningPartsFor(workerRuntimeId(), workerModel())) },
 					{ label: "Discord", value: discordState },
 				],
 				{ tone: toneOf(orch.status) },
@@ -386,7 +400,7 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 		}
 		case "lanes": {
 			const all = [...lanes.values()];
-			return card(t.sessionsTitle, all.map(l => ({ label: laneLabel(l.name), value: `${word(l.status)} · ${modelName(runningParts("lane", l.model).model)}` })), { note: all.length ? undefined : t.noSessions });
+			return card(t.sessionsTitle, all.map(l => ({ label: laneLabel(l.name), value: `${word(l.status)} · ${modelName(runningPartsFor(runtimeForLane(l).id, l.model).model)}` })), { note: all.length ? undefined : t.noSessions });
 		}
 		case "model": {
 			if (first && second) {
@@ -396,7 +410,7 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 			}
 			if (first) return targetCard(first, "model");
 			const targets = ["orchestrator", "lanes", "workers", ...lanes.keys()].map(normalizeTarget);
-			return card(t.modelsTitle, targets.map(tg => { const c = runningParts(roleOfTarget(tg), selectorOf(currentOf(tg))); return { label: whoIs(tg), value: `${c.model} · ${c.thinking}` }; }), { actions: await modelActions("orchestrator", runningParts("orchestrator", selectorOf(orchestratorModel())).model, "orchestrator"), note: t.modelsNote });
+			return card(t.modelsTitle, targets.map(tg => { const c = runningPartsFor(runtimeIdOfTarget(tg), selectorOf(currentOf(tg))); return { label: whoIs(tg), value: `${c.model} · ${c.thinking}` }; }), { actions: await modelActions("orchestrator", runningParts("orchestrator", selectorOf(orchestratorModel())).model, "orchestrator"), note: t.modelsNote });
 		}
 		case "effort": {
 			if (first && second) return changedCard(await setModel(normalizeTarget(first), undefined, second, force, by));

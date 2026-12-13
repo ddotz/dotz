@@ -42,6 +42,10 @@ let pinnedModels: string[] = [];
 let refreshHits = 0;
 let contextHits = 0;
 let contextTokens = 45200;
+let rtUseRequireForce = false;
+let rtUseCalls: { roles?: string[]; force?: boolean }[] = [];
+let targetPutVerifyRuntime: string | null = null;
+let targetPutCalls: Record<string, unknown>[] = [];
 
 function makeModels() {
 	const pinnedSet = new Set(pinnedModels);
@@ -130,6 +134,14 @@ const server = Bun.serve({
 			return json(makeModels());
 		}
 		if (p === "/api/runtimes") return json({ runtimes: RUNTIMES, current: { orchestrator: "agy", lanes: "omo" }, pending: { orchestrator: "agy", lanes: "omo" }, restart_needed: false });
+		if (p === "/api/runtimes/omp/use" && req.method === "POST") {
+			const body = (await req.json()) as { roles?: string[]; force?: boolean };
+			rtUseCalls.push(body);
+			if (rtUseRequireForce && !body.force) {
+				return json({ error: "cache rewrite", requires_force: true, context_tokens: 52300 }, 409);
+			}
+			return json({ ok: true, runtime: "omp", roles: body.roles ?? ["orchestrator", "lanes"], applies: "바로 적용했어요" });
+		}
 		if (p === "/api/runtimes/omp") {
 			return json({
 				report: { at: Date.now(), version: "2.1.0", verdict: "ok", items: [{ id: "turn", label: "스트림", core: true, result: "ok" }] },
@@ -139,6 +151,62 @@ const server = Bun.serve({
 				version: "2.1.3",
 				login: { checked: true, ready: true, broken: false, accounts: ["dev@example.com"] },
 			});
+		}
+		if (p === "/api/runtimes/claude") {
+			return json({
+				report: null,
+				state: null,
+				switchable: false,
+				refusal: "로그인이 안 돼 있어요. 먼저 로그인해 주세요",
+				version: "2.1.0",
+				login: { checked: true, ready: false, broken: false, accounts: [], command: "claude login" },
+			});
+		}
+		if (p === "/api/target" && req.method === "GET") {
+			const t = url.searchParams.get("target") ?? "main";
+			if (t === "lane:pay") {
+				return json({
+					target: "lane:pay",
+					key: "lane:pay",
+					model: GEMINI,
+					thinking: "high",
+					runs_as: `${GEMINI}:high`,
+					running: true,
+					busy: false,
+					context: { tokens: 12000, window: 200000, percent: 6 },
+					models: AVAILABLE.filter(a => a.provider === "agy"),
+					worker_models: AVAILABLE.filter(a => a.runtimes.includes("omo") && !a.older),
+					thinking_levels: ["off", "low", "medium", "high"],
+					note: "",
+				});
+			}
+			return json({
+				target: t,
+				key: "orchestrator",
+				model: GEMINI,
+				thinking: "high",
+				runs_as: `${GEMINI}:high`,
+				running: true,
+				busy: false,
+				context: { tokens: contextTokens, window: 200000, percent: 22 },
+				models: AVAILABLE.filter(a => a.provider === "agy"),
+				thinking_levels: ["off", "low", "medium", "high"],
+				note: "",
+			});
+		}
+		if (p === "/api/target" && req.method === "PUT") {
+			const body = (await req.json()) as Record<string, unknown>;
+			targetPutCalls.push(body);
+			if (targetPutVerifyRuntime) {
+				return json({
+					error: "로그인이 안 돼 있어요. 먼저 로그인해 주세요",
+					verify_required: true,
+					login_required: true,
+					runtime: targetPutVerifyRuntime,
+					command: "claude login",
+				}, 409);
+			}
+			return json({ ok: true, applied: "live" });
 		}
 		if (p === "/api/peers") return json([]);
 		return p.startsWith("/api/") ? json({}) : new Response("not found", { status: 404 });
@@ -704,5 +772,113 @@ describe("multi-runtime #models UI", () => {
 		expect(check.openrouter).toEqual(["omo", "omp"]);
 		expect(check.xai).toEqual(["omo", "omp"]);
 		expect(check.google).toEqual(["omo", "omp"]);
+	});
+
+	test("reverting pending model, runtime, or effort back to current deletes pending[key]", async () => {
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `document.querySelector('[data-use="main"]').click()`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel')`);
+
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu:not([data-leaving]) .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu:not([data-leaving]) .mi")].find(n => n.querySelector(".ml").textContent.includes("Claude Opus 5.5")).click()`);
+		await waitFor(v, `Boolean(pending.orchestrator) && Boolean(document.querySelector('[data-target="orchestrator"] .mt-apply'))`);
+
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu:not([data-leaving]) .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu:not([data-leaving]) .mi")].find(n => n.querySelector(".ml").textContent.includes("Gemini 4 Neon")).click()`);
+		await waitFor(v, `!pending.orchestrator && !document.querySelector('[data-target="orchestrator"] .mt-apply')`);
+		expect(await q<boolean>(v, `return "orchestrator" in pending`)).toBe(false);
+
+		await run(v, `document.querySelector('[data-use="lane:pay"]').click()`);
+		await waitFor(v, `document.querySelector('[data-target="lane:pay"] .mt-rt .sel')`);
+
+		await run(v, `document.querySelector('[data-target="lane:pay"] .mt-rt .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu:not([data-leaving]) .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu:not([data-leaving]) .mi")].find(n => n.querySelector(".ml").textContent.includes("omp")).click()`);
+		await waitFor(v, `Boolean(pending["lane:pay"]) && Boolean(document.querySelector('[data-target="lane:pay"] .mt-apply'))`);
+
+		await run(v, `document.querySelector('[data-target="lane:pay"] .mt-rt .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu:not([data-leaving]) .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu:not([data-leaving]) .mi")].find(n => n.querySelector(".ml").textContent.includes("OmO")).click()`);
+		await waitFor(v, `!pending["lane:pay"] && !document.querySelector('[data-target="lane:pay"] .mt-apply')`);
+		expect(await q<boolean>(v, `return "lane:pay" in pending`)).toBe(false);
+
+		await run(v, `document.querySelector('[data-target="lane:pay"] .mt-eff .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu:not([data-leaving]) .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu:not([data-leaving]) .mi")].find(n => n.querySelector(".ml").textContent === "높음").click()`);
+		await waitFor(v, `Boolean(pending["lane:pay"]) && Boolean(document.querySelector('[data-target="lane:pay"] .mt-apply'))`);
+
+		await run(v, `document.querySelector('[data-target="lane:pay"] .mt-eff .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu:not([data-leaving]) .mi")`);
+		await run(v, `[...document.querySelectorAll(".menu:not([data-leaving]) .mi")].find(n => n.querySelector(".ml").textContent === "보통").click()`);
+		await waitFor(v, `!pending["lane:pay"] && !document.querySelector('[data-target="lane:pay"] .mt-apply')`);
+		expect(await q<boolean>(v, `return "lane:pay" in pending`)).toBe(false);
+	});
+
+	test("rtFlow handles 409 requires_force by confirming and retrying POST /api/runtimes/:id/use with force:true", async () => {
+		rtUseRequireForce = true;
+		rtUseCalls = [];
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `rtFlow({ id: "omp", label: "omp", version: "2.1.3", installed: true, hasAdapter: true, switchable: true, refusal: null, login: { checked: true, ready: true, broken: false, accounts: ["dev@example.com"] } })`);
+		await waitFor(v, `document.querySelector("dialog[open] .rt-rep")`);
+
+		await run(v, `[...document.querySelector("dialog[open] > .dact:not([hidden])").querySelectorAll("button")].find(b => b.textContent.trim() === TX("connect.rt.switch")).click()`);
+		await waitFor(v, `document.querySelector("dialog[open] > .dbody:not([hidden])")?.textContent.includes("52,300")`);
+		const confirmText = await q<string>(v, `return document.querySelector("dialog[open] > .dbody:not([hidden])").textContent`);
+		expect(confirmText).toContain("52,300");
+
+		await run(v, `[...document.querySelector("dialog[open] > .dact:not([hidden])").querySelectorAll("button")].find(b => b.textContent.trim() === TX("common.cancel")).click()`);
+		await waitFor(v, `document.querySelector("dialog[open] .rt-rep") && !document.querySelector("dialog[open] .rt-rep").closest("[hidden]")`);
+		expect(rtUseCalls).toEqual([{ roles: ["orchestrator", "lanes"] }]);
+		const switchEnabledAfterCancel = await q<boolean>(v, `
+			const btn = [...document.querySelector("dialog[open] > .dact:not([hidden])").querySelectorAll("button")].find(b => b.textContent.trim() === TX("connect.rt.switch"));
+			return Boolean(btn && !btn.disabled);
+		`);
+		expect(switchEnabledAfterCancel).toBe(true);
+
+		await run(v, `[...document.querySelector("dialog[open] > .dact:not([hidden])").querySelectorAll("button")].find(b => b.textContent.trim() === TX("connect.rt.switch")).click()`);
+		await waitFor(v, `document.querySelector("dialog[open] > .dbody:not([hidden])")?.textContent.includes("52,300")`);
+		await run(v, `[...document.querySelector("dialog[open] > .dact:not([hidden])").querySelectorAll("button")].find(b => b.textContent.trim() === TX("connect.rt.switch")).click()`);
+		await waitFor(v, `!document.querySelector("dialog[open]")`);
+		expect(rtUseCalls).toEqual([
+			{ roles: ["orchestrator", "lanes"] },
+			{ roles: ["orchestrator", "lanes"] },
+			{ roles: ["orchestrator", "lanes"], force: true },
+		]);
+		rtUseRequireForce = false;
+	});
+
+	test("#c-worker lists T.worker_models instead of T.models for cross-runtime lanes and targetChange opens mrOpenFlow on 409 verify_required", async () => {
+		targetPutVerifyRuntime = null;
+		targetPutCalls = [];
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `TV.clear(); setTarget("lane:pay"); go("chat")`);
+		await waitFor(v, `current === "chat" && document.querySelector("#c-worker") && !document.querySelector("#c-worker").hidden`);
+
+		await run(v, `document.querySelector("#c-worker").click()`);
+		await waitFor(v, `document.querySelector(".menu:not([data-leaving]) .mi")`);
+		const workerLabels = await q<string[]>(v, `return [...document.querySelectorAll(".menu:not([data-leaving]) .mi .ml")].map(n => n.textContent)`);
+		expect(workerLabels.some(t => t.includes("Claude Opus 5.5"))).toBe(true);
+		expect(workerLabels.some(t => t.includes("Claude Sonnet 5.5"))).toBe(true);
+		expect(workerLabels.some(t => t.includes("GPT-5.4"))).toBe(true);
+		expect(workerLabels.some(t => t.includes("Gemini 4 Neon"))).toBe(false);
+		expect(workerLabels.some(t => t.includes("Gemini 4 Flash"))).toBe(false);
+
+		targetPutVerifyRuntime = "claude";
+		await run(v, `closeMenu(false, true); M = null; targetChange("결제", { model: "${OPUS}" }, "Claude Opus 5.5", "lane:pay")`);
+		await waitFor(v, `document.querySelector("dialog[open]") && document.querySelector("dialog[open]").textContent.includes("Claude Code")`);
+		const flow = await q<{ dlgText: string; hasBadToast: boolean }>(v, `
+			const dlg = document.querySelector("dialog[open]");
+			return {
+				dlgText: dlg ? dlg.textContent : "",
+				hasBadToast: Boolean(document.querySelector(".snack.bad")),
+			};
+		`);
+		expect(flow.dlgText).toContain("Claude Code");
+		expect(flow.dlgText).toContain("로그인 확인");
+		expect(flow.hasBadToast).toBe(true);
+		expect(targetPutCalls).toEqual([{ target: "lane:pay", model: OPUS }]);
+		targetPutVerifyRuntime = null;
 	});
 });

@@ -31,7 +31,7 @@ async function pauseForRateLimit(lane: Lane, err: string, kind: ProviderErrorKin
 	const provider = providerOf(effective);
 	log(`lane ${lane.name} blocked (${lk}, ${account}): ${err.replace(/\s+/g, " ").slice(0, 300)}`);
 	let note = owner ? noteBlock(agent, account, lk, Date.now(), false, provider) : undefined;
-	const { ms: wait, reset } = owner ? { ms: ownerRetryMs(note!.failures), reset: false } : await rateLimitDelay(err, effective, "lane");
+	const { ms: wait, reset } = owner ? { ms: ownerRetryMs(note!.failures), reset: false } : await rateLimitDelay(err, effective, "lane", rt.id);
 	lane.pausing = false;
 	const lifted = (): boolean => lane.status !== "rate-limited" || (!owner && !lane.limitPause);
 	if (lifted()) return;
@@ -124,7 +124,7 @@ async function failOver(lane: Lane, e: AgentError): Promise<boolean> {
 	const active = lane.chain;
 	if (!active) return false;
 	const reason = failureReason({ kind: e.kind, text: e.text });
-	const until = reason === "quota" ? await quotaResetAt(e.text, active.selector(active.active), "lane") : undefined;
+	const until = reason === "quota" ? await quotaResetAt(e.text, active.selector(active.active), "lane", runtimeForLane(lane).id) : undefined;
 	// The restart resumes the session, so it must be known; a first request that failed at once may not have reported it yet.
 	for (let i = 0; i < 20 && !lane.sessionFile && lane.proc; i++) {
 		if (i === 0) lane.proc.refreshSession();

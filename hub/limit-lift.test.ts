@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Chain, clock, resetFallbackState } from "./fallback.ts";
 import { msg } from "./i18n.ts";
+import { liftLanePauses, wakePausedLanes } from "./laneops.ts";
+import { lanes, type Lane } from "./lanestate.ts";
 import { limitAlertsFile, noteBlock } from "./limit-alert.ts";
 import { liftEnv, resetLiftMemory, checkUsageLimit, liftUsageLimit, scopeBlocksModels, wakeAfterAccountSwitch } from "./limit-lift.ts";
 import { armLimitWatch, limitWatchArmed, LIMIT_WATCH_MS } from "./limit-watch.ts";
@@ -268,4 +270,108 @@ test("a conversation session that fails to restart does not stop the others from
 	Object.assign(liftEnv, { switchWake: { sessions: () => [failing, next.o], lanes: () => 0 } });
 	expect(wakeAfterAccountSwitch()).toEqual({ sessions: 1, lanes: 0 });
 	expect(next.pins).toHaveLength(1);
+});
+
+test("checkUsageLimit groups paused lanes by actual runtime and checks each runtime group independently", async () => {
+	paused = false;
+	const seen: { role: string; models: string[]; rt?: string }[] = [];
+	let liftedCount = 0;
+	const makeLane = (name: string, targetRuntime: string, model: string): Lane =>
+		({ name, cwd: dir, model, status: "rate-limited", limitPause: true, targetRuntime, proc: {} }) as unknown as Lane;
+	lanes.set("agy-lane", makeLane("agy-lane", "agy", "agy/gemini-4-neon:medium"));
+	lanes.set("omo-lane", makeLane("omo-lane", "omo", "anthropic/claude-sonnet-5-5:high"));
+	Object.assign(liftEnv, {
+		usage: async (role: string, models: string[] = [], rt?: string) => {
+			seen.push({ role, models, rt });
+			if (rt === "omo") return { account: "acct-a", omo: true, usable: true, spentScopes: [] };
+			return { account: "agy", omo: false, usable: false, spentScopes: [] };
+		},
+		lanes: {
+			paused: () => 2,
+			models: () => ["agy/gemini-4-neon:medium", "anthropic/claude-sonnet-5-5:high"],
+			lift: () => ++liftedCount,
+		},
+	});
+	try {
+		expect(await checkUsageLimit()).toBe(true);
+		expect(seen).toEqual([
+			{ role: "lane", models: ["agy/gemini-4-neon:medium"], rt: "agy" },
+			{ role: "lane", models: ["anthropic/claude-sonnet-5-5:high"], rt: "omo" },
+		]);
+		expect(liftedCount).toBe(1);
+		expect(calls).toContain("omo unblock acct-a");
+	} finally {
+		lanes.delete("agy-lane");
+		lanes.delete("omo-lane");
+	}
+});
+
+test("liftLanePauses and liftUsageLimit scope by runtime so agy and omo lifts do not cross-wake, and wakePausedLanes skips agy lanes", async () => {
+	const killed: string[] = [];
+	const makePausedLane = (name: string, targetRuntime: string, model: string): Lane => {
+		const proc = {
+			pid: 1234,
+			exited: new Promise<number>(() => {}),
+			kill: () => void killed.push(name),
+		};
+		return { name, cwd: dir, model, status: "rate-limited", limitPause: true, targetRuntime, runtime: targetRuntime, proc } as unknown as Lane;
+	};
+	lanes.set("scoped-agy", makePausedLane("scoped-agy", "agy", "agy/gemini-4-neon:medium"));
+	lanes.set("scoped-omo", makePausedLane("scoped-omo", "omo", "anthropic/claude-sonnet-5-5:high"));
+	const deadAgy = { name: "dead-agy", cwd: dir, model: "agy/gemini-4-neon:medium", status: "rate-limited", limitPause: true, targetRuntime: "agy" } as unknown as Lane;
+	const deadOmo = { name: "dead-omo", cwd: dir, model: "anthropic/claude-sonnet-5-5:high", status: "rate-limited", limitPause: true, targetRuntime: "omo" } as unknown as Lane;
+	lanes.set("dead-agy", deadAgy);
+	lanes.set("dead-omo", deadOmo);
+	const resumedDead: string[] = [];
+	const liftedScopes: (string | undefined)[] = [];
+	Object.assign(liftEnv, {
+		lanes: {
+			paused: () => 2,
+			models: () => [],
+			lift: (rtScope?: string) => {
+				liftedScopes.push(rtScope);
+				return liftLanePauses(rtScope);
+			},
+		},
+		left: {
+			sessions: () => [],
+			lanes: () => ["dead-agy", "dead-omo"],
+			resumeLane: (name: string) => void resumedDead.push(name),
+		},
+	});
+	try {
+		await liftUsageLimit(undefined, "agy usage report", true, false, "agy");
+		expect(liftedScopes).toEqual(["agy"]);
+		expect(calls).not.toContain("session lifted");
+		expect(lanes.get("scoped-agy")!.limitPause).toBe(false);
+		expect(lanes.get("scoped-omo")!.limitPause).toBe(true);
+		expect(resumedDead).toEqual(["dead-agy"]);
+		expect(killed).toEqual(["scoped-agy"]);
+
+		lanes.set("scoped-agy", makePausedLane("scoped-agy", "agy", "agy/gemini-4-neon:medium"));
+		lanes.set("scoped-omo", makePausedLane("scoped-omo", "omo", "anthropic/claude-sonnet-5-5:high"));
+		resumedDead.length = 0;
+		killed.length = 0;
+		calls = [];
+		await liftUsageLimit("acct-a", "omo usage report", true, false, "omo");
+		expect(liftedScopes).toEqual(["agy", "omo"]);
+		expect(calls).toContain("session lifted");
+		expect(lanes.get("scoped-omo")!.limitPause).toBe(false);
+		expect(lanes.get("scoped-agy")!.limitPause).toBe(true);
+		expect(resumedDead).toEqual(["dead-omo"]);
+		expect(killed).toEqual(["scoped-omo"]);
+
+		lanes.set("scoped-agy", makePausedLane("scoped-agy", "agy", "agy/gemini-4-neon:medium"));
+		lanes.set("scoped-omo", makePausedLane("scoped-omo", "omo", "anthropic/claude-sonnet-5-5:high"));
+		killed.length = 0;
+		expect(wakePausedLanes()).toBe(1);
+		expect(lanes.get("scoped-omo")!.limitPause).toBe(false);
+		expect(lanes.get("scoped-agy")!.limitPause).toBe(true);
+		expect(killed).toEqual(["scoped-omo"]);
+	} finally {
+		lanes.delete("scoped-agy");
+		lanes.delete("scoped-omo");
+		lanes.delete("dead-agy");
+		lanes.delete("dead-omo");
+	}
 });

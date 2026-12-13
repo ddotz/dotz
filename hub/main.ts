@@ -40,14 +40,15 @@ import { laneSpot, rememberSpot } from "./lanestate.ts";
 import { migratePostSettings, postSettings, setWebLane } from "./discord-post.ts";
 import { resolveAllowed, UPLOAD_MAX_BYTES } from "./files.ts";
 import { setDiskNotify } from "./diskguard.ts";
-import { budgetProblem, installEscalations } from "./routes-lanes.ts";
+import { budgetProblem, installCrossWorkerNotifier, installEscalations } from "./routes-lanes.ts";
 import { approvesBudget, estimateOf, laneBusy, laneWorkers, lanes, restoreLanes, sendToLane, setIdleHandler as setLaneIdleHandler, shutdownLanes, startLaneQueue } from "./lanes.ts";
-import { formatCrossWorkerNotice, runningCrossWorkers, setCrossWorkerNotifier, shutdownCrossWorkers } from "./cross-worker.ts";
+import { runningCrossWorkers, shutdownCrossWorkers } from "./cross-worker.ts";
 import { refreshMachine } from "./limits.ts";
 import { setUsageSource, tick as accountTick } from "./account-rules.ts";
 import { onSwitch as onAccountSwitch } from "./account-sticky.ts";
 import { announceUsedChanges } from "./accounts-api.ts";
-import { activeHarness, runtimeFor } from "./runtime/index.ts";
+import { activeHarness, runtimeFor, runtimeForLane } from "./runtime/index.ts";
+import { rolesOn } from "./runtime/runtime-id.ts";
 import { applyAccountChange as holdOrchestratorKeepalive, applyAccountPin, createOrchestrator, liveWorkers, main as mainOrch, orch, orchBusy, steer as steerOrchestrator, setErrorHandler, setIdleHandler as setOrchIdleHandler, setRestartedHandler, start as startOrchestrator, stop as stopOrchestrator } from "./orchestrator.ts";
 import { restGuard } from "./context.ts";
 import { errorAsk, startResumeWatch, watchSession } from "./orch-error.ts";
@@ -232,12 +233,7 @@ setInterval(() => void withMailBatch(() => openDraftReconciler.tick()).then(reco
 void startupSettled.then(() => reconcileMails(MAIL_RECONCILE_AT_START)).catch(e => log(`mail reconcile failed: ${(e as Error).message}`));
 installLaneHandlers();
 installEscalations();
-setCrossWorkerNotifier(run => {
-	const text = formatCrossWorkerNotice(run), src = run.source, fallback = (why: string, e: unknown) => { log(`cross-worker ${run.id} ${why} deliver failed (${(e as Error).message}); delivering to main`); deliver(text); };
-	if (src.startsWith("lane:")) { const name = src.slice(5), lane = lanes.get(name); if (!lane || lane.ownerStopped) return void deliver(`[lane:${name} stopped]\n${text}`); try { sendToLane(name, text, undefined, true); } catch (e) { fallback(`lane:${name}`, e); } return; }
-	const convKey = src && src !== "orchestrator" && src !== "main" ? convs.keyOf(src.startsWith("conv:") ? src.slice(5) : src) : MAIN;
-	if (convKey !== MAIN && convs.get(convKey)) { try { convs.deliverTo(convKey, text, { target: primaryTarget(convKey) }); } catch (e) { fallback(convKey, e); } } else deliver(text);
-});
+installCrossWorkerNotifier();
 
 // Result files ([file] lines, discord.ts) go out only when GET /api/file would serve them (inside the roots, or named in a [file] line of a sent message); a file too big to attach goes
 // out as that route's download link on the tailnet address (config web.public_url, else tailscale's name + HTTPS port).
@@ -264,10 +260,7 @@ migratePostSettings(discord.status.enabled);
 setWebLane(name => laneSpot(name)?.web === true);
 setTrashChannels({ take: discord.takeLaneChannel, put: discord.putLaneChannel, remove: discord.deleteChannel });
 discord.setLaneReleaseHandler((id, deleted) => void dropChannelNotices(`ch:${id}`, !deleted));
-discord.setChannelGoneHandler(id => {
-	dropChannelNotices(`ch:${id}`);
-	if (clearChannel(id)) log(`work channel ${id} is gone; its logins and monitors were released`);
-});
+discord.setChannelGoneHandler(id => { dropChannelNotices(`ch:${id}`); if (clearChannel(id)) log(`work channel ${id} is gone; its logins and monitors were released`); });
 
 await loadPlugins(DATA_DIR, log);
 const onOwner = (m: discord.Incoming) => {
@@ -350,10 +343,7 @@ void syncAllRooms().then(() => startAll(
 	}, m => void pushNotify(m), alert),
 )).catch(e => log(`messengers failed to start: ${e}`));
 
-await discord.ensureChannels().catch(e => {
-	discord.status.error = String(e);
-	log(`ensureChannels failed: ${e}`);
-});
+await discord.ensureChannels().catch(e => { discord.status.error = String(e); log(`ensureChannels failed: ${e}`); });
 void discord.syncProfile().catch(e => log(`syncProfile failed: ${e}`));
 
 // Each mail is a conversation (hub/mail.ts): zele here and outside posters through POST /api/mail (hub/routes.ts) share these.
@@ -388,8 +378,7 @@ const mailDeps = (): MailDeps => ({
 
 function classifyStoredMails(): void {
 	const refs = unlessUnreadable(() => sentReplyRefs(listDrafts()), undefined, line => log(`mail: stored mails not classified: ${line}`));
-	const n = refs ? migrateStoredMails(refs) : 0;
-	if (n) log(`mail: ${n} stored mails classified`);
+	const n = refs ? migrateStoredMails(refs) : 0; if (n) log(`mail: ${n} stored mails classified`);
 }
 classifyStoredMails();
 setAnswerJudge(gatewayAnswerJudge((target, text) => void out(target, text, undefined, { source: "gateway", nk: "gateway-note" }).catch(e => log(`answered-mail note to ${target} failed: ${e}`)), (id, at, subject) => { notifyExternalRidingMail(id, at, subject); notifyClosedMailDrafts([id]); }));
@@ -434,11 +423,7 @@ if (!restarted) {
 	deliver(msg().firstStart(target), { target });
 }
 
-setOrchIdleHandler(() => {
-	queue.redeliverSteered();
-	laneRelay.flush();
-	flushQueue("main");
-});
+setOrchIdleHandler(() => { queue.redeliverSteered(); laneRelay.flush(); flushQueue("main"); });
 // The main conversation is at rest only with nothing queued, open or deferred for it (hub/context.ts restDue).
 restGuard.blocked = () => queuedTargets().length > 0 || queue.queued().length > 0 || queue.deferredOpen().length > 0;
 setLaneIdleHandler(name => flushQueue(`lane:${name}`));
@@ -498,11 +483,7 @@ sends.resume();
 const startupCards = startupSettled.then(async closed => {
 	const replaced = await reconcileMailCards().catch(e => (log(`mail card reconcile failed: ${(e as Error).message}`), 0));
 	if (replaced) log(`approval cards: ${replaced} bot mail card(s) replaced by their waiting draft`);
-	try {
-		await approvals.releaseAll();
-	} catch (e) {
-		log(`approval queue release failed: ${(e as Error).message}`);
-	}
+	await approvals.releaseAll().catch(e => log(`approval queue release failed: ${(e as Error).message}`));
 	return { closed, replaced };
 });
 // The first machine reading lands before any restored lane asks for room (later ones refresh in the background).
@@ -543,11 +524,12 @@ if (process.env.DOTZ_NO_ORCHESTRATOR !== "1") {
 onAccountSwitch(s => {
 	forgetAccountUsage(s.to);
 	void refreshQuota().catch(e => log(`usage refresh failed: ${(e as Error).message}`));
-	if (runtimeFor("orchestrator").id === "omo") {
+	const orchOmo = runtimeFor("orchestrator").id === "omo";
+	if (orchOmo) {
 		holdOrchestratorKeepalive();
 		log(`account switch ${s.from ?? "-"} -> ${s.to}: orchestrator ${applyAccountPin()}`);
-		wakeAfterAccountSwitch();
 	}
+	if (orchOmo || rolesOn("omo") || [...lanes.values()].some(l => runtimeForLane(l).id === "omo")) wakeAfterAccountSwitch();
 });
 // The account requests really use changed (a limit, the OmO pin, a rule): one alert saying from which to which and why; the
 // owner's own pick in the web stays quiet.
@@ -655,10 +637,7 @@ startWatches((w, reason, output, prev, info, down) => {
 	void (issue ? out(...watchIssuePost(w, label, reason, info, output)) : out(w.to, watchLine(label, reason, output, { prev, down }).slice(0, 1900), undefined, { source: "gateway", nk: watchNoticeKind(output), news: true, ...watchRoute(w) })).catch(e => log(`watch ${w.name} send failed: ${e}`));
 });
 // A watch whose check script broke (hub/watch.ts): the fix turn goes quietly to the watch's conversation (or main), and a fix that held is one worklog line.
-setHealHandler((w, turn) => {
-	const target = wakeTarget(w);
-	deliver(turn, target ? { target } : undefined);
-});
+setHealHandler((w, turn) => { const target = wakeTarget(w); deliver(turn, target ? { target } : undefined); });
 setHealedHandler((w, note) => void out(discord.status.enabled ? "worklog" : "web", `스스로 고쳤어요: ${watchLabel(w.name)}${note ? `: ${note}` : ""}`, undefined, { source: "gateway", wk: "system" }).catch(e => log(`watch ${w.name} heal notice failed: ${e}`)));
 setInterval(() => lapseStandings(s => void out(`ch:${s.channel}`, `이 채널의 자동 처리 기한이 끝났어요: ${s.standing}\n모니터링은 계속 돌아요. 앞으로 깨어나면 먼저 여쭤볼게요.`, undefined, { source: "gateway", nk: "watch", news: true }).catch(e => log(`standing notice failed: ${e}`))), 60_000);
 syncFeatureWatches();
@@ -676,11 +655,7 @@ startPlugins({
 writeAtomic(paths.pid, String(process.pid));
 log(`hub listening on 127.0.0.1:${server.port} as ${NAME} (discord ${discord.status.enabled ? "on" : discord.dryRunReason ? `off, dry run: ${discord.dryRunReason}; DOTZ_ALLOW_LIVE=1 connects` : "off"})`);
 setTimeout(() => { prewarmAgyPool(); void availableModels().catch(e => log(`model pre-warm failed: ${(e as Error).message}`)); }, 2_000).unref?.();
-for (const sig of ["SIGTERM", "SIGINT"] as const)
-	process.on(sig, () => {
-		log(`hub ${sig}`);
-		void shutdown();
-	});
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { log(`hub ${sig}`); void shutdown(); });
 
 // Fixed order, one overall 10 s deadline (see shutdown.ts), longer by one output-language timeout while a reply is still in its
 // rewrite. Messages still coalescing go into the ledger before exit, so the next start replays them; the orchestrator's session file is saved as it runs, stop() only keeps it from respawning.
@@ -770,10 +745,7 @@ const restartGate = createRestartGate({
 	codeChanged: gatewayCodeChanged([import.meta.dir, join(import.meta.dir, "..", "features")]),
 	contextTokens: () => orch.ctx.tokens,
 	headFile: join(DATA_DIR, "restart-head"),
-	exit: () => {
-		updateNow()?.restarting();
-		void shutdown();
-	},
+	exit: () => { updateNow()?.restarting(); void shutdown(); },
 });
 // After the gate exists: the first pass runs now, and a resume waits out a restart in progress.
 const sessionResume = createSessionResume({
@@ -785,10 +757,8 @@ const sessionResume = createSessionResume({
 			(target, text) => void out(target, text, undefined, { source: "gateway", nk: "gateway-note" }).catch(e => log(`session resume notice to ${target} failed: ${e}`)),
 		),
 });
-startLaneResumeSweep({ budget: name => budgetProblem(name, estimateOf(undefined, ""), false), restarting: () => restartGate.waiting(), sessions: sessionResume.tick });
-function restartGateway(o: { auto?: boolean; by?: RestartBy } = {}): string {
-	return restartGate.request(o);
-}
+startLaneResumeSweep({ budget: name => { const l = lanes.get(name); return budgetProblem(name, estimateOf(undefined, ""), false, l?.model, l ? runtimeForLane(l).id : undefined); }, restarting: () => restartGate.waiting(), sessions: sessionResume.tick });
+const restartGateway = (o: { auto?: boolean; by?: RestartBy } = {}): string => restartGate.request(o);
 // The owner chose '지금 재시작' in settings → 업데이트: running turns are cut (unanswered prompts replay on the next start).
 // The short delay lets the HTTP answer reach the page first.
 function restartGatewayNow(): string {

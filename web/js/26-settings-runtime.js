@@ -44,7 +44,7 @@ function rtBadge(it) {
 function rtReportView(r, report, refusal) {
   const core = report.items.filter(i => i.core && i.result !== "ok" && i.result !== "adapted" && i.result !== "disabled");
   const changed = report.items.filter(i => i.result !== "ok").length;
-  const stale = Boolean(refusal && /버전|version|재검사|re-?check/i.test(String(refusal)));
+  const stale = Boolean(refusal && ((report.version && r.version && report.version !== r.version) || /version|re-?check/i.test(String(refusal))));
   const sum = !r.hasAdapter ? TX("connect.rt.no_adapter")
     : report.verdict === "blocked" ? TX("connect.rt.blocked", { list: core.map(i => i.label).join(", ") })
     : stale ? TX("connect.rt.stale", { from: report.version || "?", to: r.version || "?" })
@@ -120,8 +120,24 @@ function rtFlow(r) {
       : { label: TX("connect.rt.login_open"), kind: "tonal", onclick: () => openShell({ command: r.login.command }) }, { label: TX("connect.rt.login_recheck"), kind: "text", onclick: async () => { await pullLogin(); toast(needLogin() ? TX("connect.rt.login_still") : TX("connect.rt.login_done")); } });
     else if (!running) acts.push({ label: report ? TX("connect.rt.recheck") : TX("connect.rt.run_check"), kind: report ? "text" : "tonal", onclick: () => check() });
     acts.push({ label: TX("connect.rt.switch"), kind: "pri", disabled: running || !usable() || !roles.size, onclick: (c, btn) => usRun(btn, err, async () => {
-      try { const res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles] }); toast(res.applies); if (typeof loadModels === "function") loadModels(true, true); c(); }
-      catch (e) { await pull(); throw e; } }) });
+      try {
+        let res;
+        try { res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles] }); }
+        catch (e) {
+          const info = e && (e.data || e.body);
+          if (!(info && info.requires_force)) throw e;
+          const tok = typeof num === "function" ? num(info.context_tokens) : String(info.context_tokens || 0);
+          if (!await ask(TX("connect.rt.switch_to", { name: r.label }), TX("settings.mr.cache_rewrite_hint", { tokens: tok }), TX("connect.rt.switch"))) {
+            if (btn) { btn.disabled = false; if (btn.dataset) delete btn.dataset.usBusy; }
+            return;
+          }
+          res = await api(`/api/runtimes/${r.id}/use`, "POST", { roles: [...roles], force: true });
+        }
+        toast(res.applies);
+        if (typeof loadModels === "function") loadModels(true, true);
+        c();
+      } catch (e) { await pull(); throw e; }
+    }) });
     d.setActions(acts);
   }
   pull().then(() => { if (st && st.running) { checking = true; rtLive = pull; timer = setInterval(tick, 1000); paint(); } });

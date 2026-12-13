@@ -20,6 +20,14 @@ import { loadPlugins, pluginDeny } from "../plugins.ts";
 export const BLOCK_EXIT_CODE = 2;
 // Claude Code is told to wait 10 s (claude.ts writeSettings); the hook gives up and blocks before that.
 export const HOOK_DEADLINE_MS = 8000;
+export const CLAUDE_READONLY_BLOCKED_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+export function readonlyDenyReason(toolName: string | undefined, mode = process.env.DOTZ_CROSS_WORKER_MODE): string | undefined {
+	if (mode === "readonly" && toolName && CLAUDE_READONLY_BLOCKED_TOOLS.has(toolName)) {
+		return `Blocked by dotz: cross-worker is running in readonly mode (${toolName} is disabled).`;
+	}
+	return undefined;
+}
 
 export function denyReason(command: string, dataDir: string, cwd = process.cwd()): string | undefined {
 	const system = systemDeny(command);
@@ -53,13 +61,16 @@ if (import.meta.main) {
 	let reason: string | undefined;
 	try {
 		const input = JSON.parse(await Bun.stdin.text()) as { tool_name?: string; cwd?: string; tool_input?: Record<string, unknown> };
-		const command = input.tool_name === "Bash" ? String(input.tool_input?.command ?? "") : "";
-		const dataDir = process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
-		const locked = lockedCodeDir(dataDir);
-		reason = locked && input.tool_name ? codeLockReason(input.tool_name, input.tool_input, input.cwd ?? process.cwd(), locked) : undefined;
-		if (command && !reason) {
-			await loadPlugins(dataDir);
-			reason = denyReason(command, dataDir, input.cwd);
+		reason = readonlyDenyReason(input.tool_name);
+		if (!reason) {
+			const command = input.tool_name === "Bash" ? String(input.tool_input?.command ?? "") : "";
+			const dataDir = process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
+			const locked = lockedCodeDir(dataDir);
+			reason = locked && input.tool_name ? codeLockReason(input.tool_name, input.tool_input, input.cwd ?? process.cwd(), locked) : undefined;
+			if (command && !reason) {
+				await loadPlugins(dataDir);
+				reason = denyReason(command, dataDir, input.cwd);
+			}
 		}
 	} catch (e) {
 		reason = `dotz could not check this command (${e instanceof Error ? e.message : e}), so it is blocked. Report it if the task needs it.`;

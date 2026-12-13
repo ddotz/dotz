@@ -574,17 +574,29 @@ async function chipMenu(anchor, build) {
     return;
   }
   build(hit);
-  const sig = T => JSON.stringify([T.model, T.thinking, T.runs_as, T.own, T.inherited, T.models.map(m => m.selector)]);
+  const sig = T => JSON.stringify([T.model, T.thinking, T.runs_as, T.own, T.inherited, T.models.map(m => m.selector), (T.worker_models || []).map(m => m.selector)]);
   fetchTV(k).then(T => { if (openMenu && openMenu.anchor === anchor && targetParam() === k && sig(T) !== sig(hit)) { closeMenu(false); build(T); } }).catch(() => {});
 }
 async function targetChange(title, change, label, t = targetParam()) {
   const body = { target: t, ...change };
   let r;
-  try { r = await api("/api/target", "PUT", body); }
-  catch (e) {
-    if (!(e.data && e.data.requires_force)) throw e;
-    if (!await ask(title, TX("chat.ctx.recache", { tokens: num(e.data.context_tokens), label }), TX("chat.ctx.apply"))) return;
-    r = await api("/api/target", "PUT", { ...body, force: true });
+  try {
+    try { r = await api("/api/target", "PUT", body); }
+    catch (e) {
+      const d = e.data || e.body;
+      if (d && d.verify_required && d.runtime && typeof mrOpenFlow === "function") {
+        if ((!M || !Array.isArray(M.runtimes) || !M.runtimes.some(x => x.id === d.runtime)) && typeof loadModels === "function") await loadModels(true);
+        toast(e.message || TX("settings.mr.rt_warn_verify", { rt: typeof mrRuntimeLabel === "function" ? mrRuntimeLabel(d.runtime) : d.runtime }), true);
+        mrOpenFlow(d.runtime);
+        return;
+      }
+      if (!(d && d.requires_force)) throw e;
+      if (!await ask(title, TX("chat.ctx.recache", { tokens: num(d.context_tokens), label }), TX("chat.ctx.apply"))) return;
+      r = await api("/api/target", "PUT", { ...body, force: true });
+    }
+  } catch (e) {
+    toast(e.message || TX("settings.save_failed"), true);
+    return;
   }
   toast(change.compact ? (r.compaction === "queued" ? TX("chat.ctx.compact_later") : TX("chat.ctx.compact_started")) : (applyKo[r.applied] || TX("chat.ctx.applied")));
   TV.delete(body.target);
@@ -603,7 +615,7 @@ $("#c-model").onclick = ev => busy(null, () => {
 $("#c-worker").onclick = ev => busy(null, () => {
   const anchor = ev.currentTarget, lane = S && S.lanes.find(x => x.name === laneOf(target));
   const [base, level] = String((lane && lane.worker_model) || "").split(":");
-  return chipMenu(anchor, T => showMenu(anchor, modelPickItems(T.models, base), { value: base, onPick: v => busy(null, () => targetChange(targetName(target), { worker_model: level ? `${v}:${level}` : v }, base ? TX("chat.chip.sub_change", { from: modelName(base), to: modelName(v) }) : TX("chat.chip.sub", { model: modelName(v) }))) }));
+  return chipMenu(anchor, T => showMenu(anchor, modelPickItems(T.worker_models || T.models, base), { value: base, onPick: v => busy(null, () => targetChange(targetName(target), { worker_model: level ? `${v}:${level}` : v }, base ? TX("chat.chip.sub_change", { from: modelName(base), to: modelName(v) }) : TX("chat.chip.sub", { model: modelName(v) }))) }));
 });
 // Effort only: the levels this target's model accepts (04-state.js effortItems), the model is never touched.
 $("#c-effort").onclick = ev => busy(null, () => {

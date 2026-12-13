@@ -25,7 +25,7 @@ import { LIMIT_WATCH_MS, setLimitWatch } from "./limit-watch.ts";
 import { limitsUsable, main } from "./orchestrator.ts";
 import { agyUsage } from "./agy-usage.ts";
 import { anthropicUsage, forgetAccountUsage, refreshQuota } from "./providers.ts";
-import { runningModel } from "./runtime/index.ts";
+import { runningModelFor, runtimeForLane } from "./runtime/index.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
 import { omoUnblockAccount } from "./runtime/omo-login.ts";
 import { isAnthropicProvider, parseModelTarget, primaryLimitsFor } from "./usage-primary.ts";
@@ -37,20 +37,21 @@ export type Rest = { orch: { status: string; pauseKind: string; resuming: boolea
 export type Resumed = { sessions: number; lanes: number };
 // Swapped by the tests; nothing else reads it.
 export const liftEnv = {
-	usage: async (role: Role, models: string[] = []): Promise<{ account: string; omo: boolean; usable: boolean; spentScopes: string[] } | undefined> => {
-		if (runtimeIdOf(role) === "agy") {
+	usage: async (role: Role, models: string[] = [], runtimeOverride?: string): Promise<{ account: string; omo: boolean; usable: boolean; spentScopes: string[] } | undefined> => {
+		const rtId = runtimeOverride ?? runtimeIdOf(role);
+		if (rtId === "agy") {
 			const r = await agyUsage(Date.now(), undefined, true)?.catch(e => {
 				log(`agy usage check failed: ${(e as Error).message}`);
 				return undefined;
 			});
 			if (r?.kind !== "read" || !r.usage.limits.length) return undefined;
-			const targets = models.length ? models.map(m => parseModelTarget(runningModel(role, m)).model) : [""];
+			const targets = models.length ? models.map(m => parseModelTarget(runningModelFor("agy", m)).model) : [""];
 			const active = targets.flatMap(m => primaryLimitsFor("agy", r.usage.limits, m));
 			const usable = active.length > 0 && active.every(l => (l.remaining ?? 0) >= 1);
 			return { account: "agy", omo: false, usable, spentScopes: [] };
 		}
-		if (models.length && !models.some(m => isAnthropicProvider(parseModelTarget(runningModel(role, m)).provider))) return undefined;
-		const r = await anthropicUsage(role, true).catch(() => {
+		if (models.length && !models.some(m => isAnthropicProvider(parseModelTarget(runningModelFor(rtId, m)).provider))) return undefined;
+		const r = await anthropicUsage(role, rtId, true).catch(() => {
 			// an unreadable report lifts nothing: undefined means "no word"
 			return undefined;
 		});
@@ -80,8 +81,8 @@ export const liftEnv = {
 		void refreshQuota().catch(e => log(`usage refresh failed: ${(e as Error).message}`));
 	},
 	switchWake: {
-		sessions: (): { orch: { status: string }; applyAccountPin: () => unknown }[] => convs.conversations().map(c => c.o),
-		lanes: wakePausedLanes,
+		sessions: (): { orch: { status: string }; applyAccountPin: () => unknown }[] => (runtimeIdOf("orchestrator") === "omo" ? convs.conversations().map(c => c.o) : []),
+		lanes: () => wakePausedLanes("omo"),
 	},
 };
 
@@ -109,19 +110,25 @@ const pausedOnLimit = (o: Rest): boolean => o.orch.status === "rate-limited" && 
 export const stuckAfterLift = (o: Rest, wasPaused: boolean): boolean =>
 	pausedOnLimit(o) || (wasPaused && o.orch.status === "idle" && !o.orch.resuming && !o.orch.error && o.orch.ctx.compaction.state !== "compacting" && o.heldCount() > 0);
 
+const matchesScope = (rtId: string, rtScope?: string): boolean => !rtScope || (rtScope === "agy" ? rtId === "agy" : rtId !== "agy");
+
 // The same path as the owner's 재개: POST /api/orchestrator/resume (resumeNow) and POST /api/lanes/:name/resume (resumeByName).
-function resumeLeft(was: Rest[]): Resumed {
+function resumeLeft(was: Rest[], rtScope?: string, liftOrch = true): Resumed {
 	const out = { sessions: 0, lanes: 0 };
-	for (const o of liftEnv.left.sessions()) {
-		if (!stuckAfterLift(o, was.includes(o))) continue;
-		try {
-			o.resumeNow("usage limit lifted");
-			out.sessions++;
-		} catch (e) {
-			log(`session still held after the usage limit lifted, resume failed: ${(e as Error).message}`);
+	if (liftOrch) {
+		for (const o of liftEnv.left.sessions()) {
+			if (!stuckAfterLift(o, was.includes(o))) continue;
+			try {
+				o.resumeNow("usage limit lifted");
+				out.sessions++;
+			} catch (e) {
+				log(`session still held after the usage limit lifted, resume failed: ${(e as Error).message}`);
+			}
 		}
 	}
 	for (const name of liftEnv.left.lanes()) {
+		const lane = lanes.get(name);
+		if (rtScope && lane && !matchesScope(runtimeForLane(lane).id, rtScope)) continue;
 		try {
 			liftEnv.left.resumeLane(name);
 			out.lanes++;
@@ -135,20 +142,21 @@ function resumeLeft(was: Rest[]): Resumed {
 // `resume` false: the caller restarts the session itself (the owner's 재개), so only the recorded limits are forgotten.
 // `spentReset`: the lift is the owner's 리셋권 spent here, which the notice says.
 // Returns what went on (counted by the lift and found left behind after it).
-export async function liftUsageLimit(account: string | undefined, why: string, resume = true, spentReset = false): Promise<Resumed> {
-	const was = resume ? liftEnv.left.sessions().filter(pausedOnLimit) : [];
-	const chain = liftQuotaBlocks();
+export async function liftUsageLimit(account: string | undefined, why: string, resume = true, spentReset = false, rtScope?: string): Promise<Resumed> {
+	const liftOrch = matchesScope(runtimeIdOf("orchestrator"), rtScope);
+	const was = resume && liftOrch ? liftEnv.left.sessions().filter(pausedOnLimit) : [];
+	const chain = rtScope === "agy" ? 0 : liftQuotaBlocks();
 	const omo = account ? await liftEnv.unblock(account).catch(() => "failed") : "-";
-	const sessions = resume ? liftEnv.sessions().filter(s => s.liftLimit()).length : 0;
-	const lanes = resume ? liftEnv.lanes.lift() : 0;
-	const left = resume ? resumeLeft(was) : { sessions: 0, lanes: 0 };
+	const sessions = resume && liftOrch ? liftEnv.sessions().filter(s => s.liftLimit()).length : 0;
+	const liftedLanes = resume ? liftEnv.lanes.lift(rtScope) : 0;
+	const left = resume ? resumeLeft(was, rtScope, liftOrch) : { sessions: 0, lanes: 0 };
 	liftEnv.refresh(account);
-	const saved = clearSavedPauses();
+	const saved = liftOrch ? clearSavedPauses() : 0;
 	// Ending the episode and telling happen in one synchronous step, so the reset path and the usage-report path never both tell it.
 	const told = endLimitEpisodes();
 	if (told) liftEnv.tell(told, spentReset ? msg().limitLiftedReset : msg().limitLifted);
-	log(`usage limit lifted (${why}): chain blocks ${chain}, omo ${omo}, orchestrator sessions ${sessions}, lanes ${lanes}, found left behind: sessions ${left.sessions}, lanes ${left.lanes}, saved pauses cleared ${saved}, owner ${told ? `told (${told})` : "not told"}`);
-	return { sessions: sessions + left.sessions, lanes: lanes + left.lanes };
+	log(`usage limit lifted (${why}): chain blocks ${chain}, omo ${omo}, orchestrator sessions ${sessions}, lanes ${liftedLanes}, found left behind: sessions ${left.sessions}, lanes ${left.lanes}, saved pauses cleared ${saved}, owner ${told ? `told (${told})` : "not told"}`);
+	return { sessions: sessions + left.sessions, lanes: liftedLanes + left.lanes };
 }
 
 /**
@@ -173,7 +181,7 @@ export function wakeAfterAccountSwitch(): Resumed {
 
 // Per role: when a lift went out and whether a later tick has seen the session paused again (the try failed). One lift per episode.
 const TRY_WINDOW_MS = 2 * 60_000;
-const tried = new Map<Role, { at: number; retried: boolean }>();
+const tried = new Map<string, { at: number; retried: boolean }>();
 export const resetLiftMemory = (): void => tried.clear();
 
 // A model-scoped weekly window (7 Day (<model>)) used up keeps the session on that model paused although the unscoped windows are fine:
@@ -188,21 +196,56 @@ export const scopeBlocksModels = (spent: string[], models: string[]): boolean =>
 		return !models.length || !words.length || models.some(m => !m || words.some(w => m.toLowerCase().includes(w)));
 	});
 
-async function checkRole(role: Role, paused: boolean, resume: boolean, models: string[]): Promise<boolean> {
-	const t = tried.get(role);
+function pruneTried(prefix: string, active: Set<string>): void {
+	for (const [key, t] of tried) {
+		if (key !== prefix && !key.startsWith(`${prefix}:`)) continue;
+		if (active.has(key)) continue;
+		if (t.retried || Date.now() - t.at > TRY_WINDOW_MS) tried.delete(key);
+	}
+}
+
+async function checkRole(role: Role, paused: boolean, resume: boolean, models: string[], runtimeOverride?: string): Promise<boolean> {
+	const key = runtimeOverride ? `${role}:${runtimeOverride}` : role;
+	const t = tried.get(key);
 	if (!paused) {
-		if (t && (t.retried || Date.now() - t.at > TRY_WINDOW_MS)) tried.delete(role);
+		if (t && (t.retried || Date.now() - t.at > TRY_WINDOW_MS)) tried.delete(key);
 		return false;
 	}
 	if (t) {
 		t.retried = true;
 		return false;
 	}
-	const u = await liftEnv.usage(role, models);
+	const u = await (runtimeOverride ? liftEnv.usage(role, models, runtimeOverride) : liftEnv.usage(role, models));
 	if (!u?.usable || scopeBlocksModels(u.spentScopes, models)) return false;
-	tried.set(role, { at: Date.now(), retried: false });
-	await liftUsageLimit(u.omo ? u.account : undefined, `${role} usage report`, resume);
+	tried.set(key, { at: Date.now(), retried: false });
+	await liftUsageLimit(u.omo ? u.account : undefined, `${role} usage report`, resume, false, runtimeOverride ?? runtimeIdOf(role));
 	return true;
+}
+
+async function checkLanes(resume: boolean): Promise<boolean> {
+	if (!resume) return false;
+	if (liftEnv.lanes.paused() <= 0) {
+		pruneTried("lane", new Set());
+		return false;
+	}
+	const pausedLanes = [...lanes.values()].filter(l => l.status === "rate-limited" && l.limitPause);
+	if (!pausedLanes.length) {
+		pruneTried("lane", new Set(["lane"]));
+		return checkRole("lane", true, resume, liftEnv.lanes.models());
+	}
+	const groups = new Map<string, string[]>();
+	for (const l of pausedLanes) {
+		const rtId = runtimeForLane(l).id;
+		const list = groups.get(rtId) ?? [];
+		list.push(l.activeModel || l.model);
+		groups.set(rtId, list);
+	}
+	pruneTried("lane", new Set([...groups.keys()].map(rtId => `lane:${rtId}`)));
+	let lifted = false;
+	for (const [rtId, models] of groups) {
+		if (await checkRole("lane", true, resume, models, rtId)) lifted = true;
+	}
+	return lifted;
 }
 
 // Asks the usage read for the roles that are paused on a usage limit and lifts where the limit is over. True: something was lifted.
@@ -210,8 +253,7 @@ export async function checkUsageLimit(resume = true): Promise<boolean> {
 	const pausedSessions = liftEnv.sessions().filter(s => s.limitPaused());
 	const orch = pausedSessions.length > 0;
 	const a = await checkRole("orchestrator", orch, resume, pausedSessions.map(s => s.limitModel()));
-	const lanes = resume && liftEnv.lanes.paused() > 0;
-	const b = resume ? await checkRole("lane", lanes, resume, liftEnv.lanes.models()) : false;
+	const b = await checkLanes(resume);
 	return a || b;
 }
 

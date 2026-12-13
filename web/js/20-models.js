@@ -357,20 +357,28 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
   const modelChanged = p.model != null && p.model !== baseCur.model;
   const rtChanged = hasMultiRuntime() && p.runtime != null && p.runtime !== baseRt;
   const dirty = modelChanged || (p.thinking != null && p.thinking !== baseCur.thinking) || rtChanged;
+  const prunePending = () => {
+    const pe = pending[key];
+    if (!pe) return;
+    const m = pe.model ?? baseCur.model, th = pe.thinking ?? baseCur.thinking, r = hasMultiRuntime() ? (pe.runtime ?? baseRt) : "";
+    if (m === baseCur.model && th === baseCur.thinking && (!hasMultiRuntime() || r === baseRt)) delete pending[key];
+  };
   const modelField = selectField(TX("common.model"), modelName(model), () => modelItems(key, baseCur.model, hasMultiRuntime() ? "" : providerFilter), model, v => {
     const pe = pending[key] ||= {}, hit = avail.find(x => x.selector === v);
     pe.model = v;
     // Another model shows (and sends) its own sweet spot, the one the hub applies when no effort is sent; the current model keeps its effort.
     const effort = v === baseCur.model ? baseCur.thinking : hit && hit.effort;
     if (effort) pe.thinking = effort;
+    else if (v === baseCur.model) delete pe.thinking;
     if (hasMultiRuntime()) pe.runtime = v === baseCur.model && baseRt ? baseRt : mrResolveRuntime(v, baseRt);
+    prunePending();
     renderModels();
   });
   // Effort is a dropdown next to the model, not a row of eight buttons (owner 2026-10-20: "드랍다운으로 모델이랑 추론정도 각각"), and it
   // lists what this model accepts, so picking another model rebuilds it with that model's levels.
   // A model with no level to choose (only 'off') gets no effort cell at all, not an empty "–" one.
   const effItems = effortItems(model, thinking);
-  const effField = effItems.length > 1 ? selectField(TX("common.reasoning"), thinking ? thinkKo(thinking) : "–", effItems, thinking, v => { (pending[key] ||= {}).thinking = v; renderModels(); }) : null;
+  const effField = effItems.length > 1 ? selectField(TX("common.reasoning"), thinking ? thinkKo(thinking) : "–", effItems, thinking, v => { (pending[key] ||= {}).thinking = v; prunePending(); renderModels(); }) : null;
   let rtField = null, rtWarn = null;
   if (hasMultiRuntime()) {
     const compat = mrCompatibleRuntimes(model);
@@ -382,7 +390,7 @@ function targetEdit(key, title, cur, confirmText, extra = {}) {
     });
     if (rt && !rtItems.some(x => x.value === rt)) rtItems.unshift({ value: rt, label: mrRuntimeLabel(rt) });
     if (rtItems.length) {
-      rtField = selectField(TX("settings.mr.runtime_label"), rt ? mrRuntimeLabel(rt) : "–", rtItems, rt, v => { (pending[key] ||= {}).runtime = v; renderModels(); });
+      rtField = selectField(TX("settings.mr.runtime_label"), rt ? mrRuntimeLabel(rt) : "–", rtItems, rt, v => { (pending[key] ||= {}).runtime = v; prunePending(); renderModels(); });
     }
     const rtObj = rt ? mrRuntimeById(rt) : null;
     if (rtObj && !mrRtReady(rtObj)) {

@@ -15,6 +15,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { dirname, join } from "node:path";
 import { scrub, subagentsOf, type SubagentFile } from "./activity.ts";
 import { cancelOmp, ompRecs, type OmpRec, type StoppedWork } from "./bgwork-omp.ts";
+import { abortCrossWorker, getCrossWorker } from "./cross-worker.ts";
 import { ompDeadWork, ompFailedWork, type OmpWorker } from "./omp-deadwork.ts";
 import { type ResultFile, type ResultLink, resultFiles, resultLinks } from "./result-refs.ts";
 import { failureText } from "./runstate.ts";
@@ -311,6 +312,16 @@ const fromOmp = (w: OmpWorker, status: BgWork["status"]): BgWork => {
 	return { id: w.id, description: scrub(w.description).replace(/\s+/g, " ").trim().slice(0, 120), status, started_at: w.started_at, ended_at: w.ended_at, ...(error ? { error } : {}), reason: failureText(error), source: OMP_SOURCE };
 };
 const ompRecOf = (deps: BgWorkDeps, id: string): OmpRec | undefined => ompRecs(deps.ompWorkers?.().filter(s => s.id === id) ?? [], deps.source)[0];
+
+function cancelCrossWorker(id: string, ownerStopped?: (w: StoppedWork) => void, onCancelled?: () => void): CancelResult | undefined {
+	const cw = getCrossWorker(id);
+	if (!cw) return id.startsWith("cw_") ? { ok: false, status: 404, error: "작업을 찾지 못했어요" } : undefined;
+	if (cw.status !== "running") return { ok: false, status: 409, error: "이미 끝난 작업이에요" };
+	if (!abortCrossWorker(id)) return { ok: false, status: 409, error: "이미 끝난 작업이에요" };
+	onCancelled?.();
+	ownerStopped?.({ id: cw.id, name: cw.label, description: cw.label });
+	return { ok: true };
+}
 
 export function createBgWork(deps: BgWorkDeps) {
 	const now = deps.now ?? Date.now;
@@ -638,20 +649,24 @@ export function createBgWork(deps: BgWorkDeps) {
 		return [...omo, ...ompDeadWork(file, live, { now: now(), maxAgeMs: DEAD_WORK_MS }).map(w => fromOmp(w, "failed"))];
 	}
 
+	const markStopped = (id: string, note = "") => {
+		cancelled.set(id, now());
+		scans.clear();
+		deps.log?.(`background work ${id} stopped by the owner${note}`);
+	};
+
 	/**
 	 * 중단: ends a running worker's process (SIGTERM, then SIGKILL when it is still there after a grace period) and lists it as
 	 * stopped from then on. A worker with no process id cannot be ended from here, and that is said instead of claimed done.
 	 */
 	async function cancel(id: string, file = deps.sessionFile()): Promise<CancelResult> {
+		const cw = cancelCrossWorker(id, deps.ownerStopped, () => markStopped(id));
+		if (cw) return cw;
 		scans.clear();
 		const omp = ompRecOf(deps, id);
 		if (omp) {
 			const stopped = await cancelOmp(omp, deps.cancelOmpWorker, deps.ownerStopped);
-			if (stopped.ok) {
-				cancelled.set(id, now());
-				scans.clear();
-				deps.log?.(`background work ${id} stopped by the owner`);
-			}
+			if (stopped.ok) markStopped(id);
 			return stopped;
 		}
 		const rec = file ? records(file).find(r => r.task_id === id) : undefined;
@@ -676,9 +691,7 @@ export function createBgWork(deps: BgWorkDeps) {
 		} catch (e) {
 			if ((e as NodeJS.ErrnoException).code !== "ESRCH") return { ok: false, status: 500, error: `작업을 멈추지 못했어요: ${(e as Error).message}` };
 		}
-		cancelled.set(id, now());
-		scans.clear();
-		deps.log?.(`background work ${id} stopped by the owner (pid ${pid})`);
+		markStopped(id, ` (pid ${pid})`);
 		return { ok: true };
 	}
 
@@ -703,6 +716,8 @@ export const quietOmpWork = (sessionFile: string | undefined): BgWork[] =>
 	sessionFile ? ompFailedWork(sessionFile, { now: Date.now(), maxAgeMs: DEAD_WORK_MS, quietMs: STALL_ERROR_MS }).map(w => fromOmp(w, "stalled")) : [];
 /** 중단 for a worker of a lane: OmO's from the lane's task store, else omp's, which only the lane's own process can cancel. */
 export async function cancelLaneWorker(id: string, lane: { name: string; runtime?: string; sessionFile?: string; proc?: { cancelWorker?(id: string): Promise<{ cancelled: boolean }> } }, ownerStopped?: (w: StoppedWork) => void): Promise<CancelResult> {
+	const cw = cancelCrossWorker(id, ownerStopped);
+	if (cw) return cw;
 	const stopped = await anySession.cancel(id, lane.sessionFile);
 	if (stopped.ok || stopped.status !== 404 || (lane.runtime !== "omp" && lane.runtime !== "agy")) return stopped;
 	const omp = ompRecs(subagentsOf(`lane:${lane.name}`).filter(s => s.id === id))[0];

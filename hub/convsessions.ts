@@ -16,6 +16,7 @@ import { createCapacity } from "./convcapacity.ts";
 import { convKindModel } from "./conv-model.ts";
 import { workersOf } from "./lanegates.ts";
 import { omoSelector } from "./runtime/omo.ts";
+import { runtimeFor, runtimeSupportsModel } from "./runtime/index.ts";
 import { createWorkerPins } from "./convsessions-pin.ts";
 import type { createPrompts, Pending, Reply } from "./prompts.ts";
 import { createConvEnd } from "./convsessions-end.ts";
@@ -101,6 +102,19 @@ export const scopeText = (m: ConvMeta): string =>
 	m.key === QUICK
 		? quickScope(NAME)
 		: `You are ${NAME}'s session for the conversation ${m.name || m.primary} (${m.primary}). Answer directly in your reply here — do not call dotz_send to worklog or main for normal replies; the main session oversees every conversation, and only use dotz_conv send main when handing work elsewhere.`;
+
+function syncOnMainChange(c: Conv, runtimeChanged: boolean, rtId: string | undefined, effective: (c: Conv) => string | undefined, saveMeta: (c: Conv) => void, syncPin: (c: Conv) => void, told: Map<string, string | undefined>, movedOnOmp: (key: string) => boolean): void {
+	const eff = effective(c);
+	if (!eff || (rtId && !runtimeSupportsModel(rtId, eff))) {
+		if (rtId && c.meta.ownModel && !runtimeSupportsModel(rtId, c.meta.ownModel)) {
+			delete c.meta.ownModel;
+			saveMeta(c);
+			syncPin(c);
+		}
+		if (rtId) told.set(c.key, effective(c));
+		c.o.applyModelChange();
+	} else if (runtimeChanged || movedOnOmp(c.key)) c.o.applyModelChange();
+}
 
 // Under the memory cap a session resting this long is parked at once (a session between two quick messages keeps running).
 export const PRESSURE_IDLE_MS = 60_000;
@@ -234,15 +248,10 @@ export function createConvSessions(d: ConvDeps) {
 		told.set(key, effective(c));
 		return c.o.applyModelChange();
 	}
-	/** Main's model changed: sessions that inherit follow it, the others only re-pin their workers on it. */
-	function followMain(): void {
-		for (const c of convs.values()) {
-			if (!effective(c)) {
-				c.o.applyModelChange();
-				continue;
-			}
-			if (pins.movedOnOmp(c.key)) c.o.applyModelChange();
-		}
+	/** Main's model or runtime changed: inheriting sessions follow it, and on a runtime switch incompatible own-model sessions reset and follow too. */
+	function followMain(runtimeChanged = false): void {
+		const rtId = runtimeChanged ? runtimeFor("orchestrator").id : undefined;
+		for (const c of convs.values()) syncOnMainChange(c, runtimeChanged, rtId, effective, saveMeta, syncPin, told, key => pins.movedOnOmp(key));
 	}
 	/** A kind's default model changed (`mail`): its sessions with no pick of their own follow it now, after their turn, or at their next start. */
 	function followKind(kind: string): void {

@@ -17,15 +17,19 @@ import {
 	setPinnedModel,
 	updateModels,
 } from "./config.ts";
-import { VerifyRequired, ensureRuntimeReady, modelCommandChange, runCommand, sessionModel, setModelBinding } from "./control.ts";
+import { VerifyRequired, contextView, ensureRuntimeReady, modelCommandChange, modelsView, runCommand, sessionModel, setModelBinding, targetView } from "./control.ts";
+import { setLaneWorker } from "./models-control.ts";
+import { usesOmo, usesOmp } from "./credential-stores.ts";
 import { CROSS_WORKER_SYSTEM_NOTE, runCrossWorker } from "./cross-worker.ts";
 import { emit } from "./events.ts";
 import { lanes, stopLane } from "./lanes.ts";
 import type { MailDeps } from "./mail.ts";
-import type { ModelInfo } from "./providers.ts";
+import { orch, start as startOrchestrator, stop as stopOrchestrator } from "./orchestrator.ts";
+import { anthropicUsage, rateLimitDelay, type ModelInfo } from "./providers.ts";
 import { defaultForRole, effectiveRoleModel, modelChoices } from "./role-defaults.ts";
 import { makeRoute } from "./routes.ts";
 import { routeLanes } from "./routes-lanes.ts";
+import { routeSettings } from "./routes-settings.ts";
 import { agyDenyReason } from "./runtime/agy-deny-hook.ts";
 import {
 	adapters,
@@ -514,6 +518,207 @@ describe("post-hotfix regressions: agy lane launch, model_runtimes verify guard,
 			expect(sessionModel("conv:main")).toBe(sessionModel("main"));
 		} finally {
 			lanes.delete(laneName);
+		}
+	});
+});
+
+describe("multi-runtime review fixes (1-1 through 1-5)", () => {
+	test("1-1: per-lane runtimeForLane is used in contextView, targetView, /lanes, /model, and fallbacksView", async () => {
+		const laneName = "xrt-omo-lane";
+		cfg.runtime = "agy";
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+		cfg.lanes = { ...cfg.lanes, runtime: "agy" };
+		lanes.set(laneName, {
+			name: laneName,
+			cwd: tmpdir(),
+			mode: "coding",
+			model: "anthropic/claude-opus-5-5:high",
+			activeModel: "anthropic/claude-opus-5-5:high",
+			targetRuntime: "omo",
+			runtime: "omo",
+			status: "working",
+			proc: { pid: 1 },
+			startedAt: new Date().toISOString(),
+			lastText: "",
+			reports: 0,
+			ctx: { tokens: 1000, window: 200_000, compaction: {} },
+		} as never);
+		try {
+			const ctx = contextView();
+			const proc = ctx.processes.find(p => p.name === laneName)!;
+			expect(proc.model).toBe("anthropic/claude-opus-5-5:high");
+
+			const tv = await targetView(`lane:${laneName}`);
+			expect(tv.model).toBe("anthropic/claude-opus-5-5");
+			expect(tv.runs_as).toBeUndefined();
+			expect(tv.active_model).toBe("anthropic/claude-opus-5-5:high");
+
+			const lanesCard = await runCommand("/lanes");
+			expect(lanesCard.facts.find(f => f.label === laneName)?.value).not.toContain("gemini");
+
+			const modelCard = await runCommand("/model");
+			expect(modelCard.facts.find(f => f.label === laneName)?.value).toContain("anthropic/claude-opus-5-5");
+
+			const mv = await modelsView();
+			expect(mv.fallbacks.lanes.active).toContain("anthropic/claude-opus-5-5");
+		} finally {
+			lanes.delete(laneName);
+		}
+	});
+
+	test("1-2: setLaneWorker resolves models against runtimeForWorker(lane) when global lanes is agy", async () => {
+		const laneName = "xrt-worker-lane";
+		cfg.runtime = "agy";
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+		cfg.lanes = { ...cfg.lanes, runtime: "agy" };
+		lanes.set(laneName, {
+			name: laneName,
+			cwd: tmpdir(),
+			mode: "coding",
+			model: "anthropic/claude-opus-5-5:high",
+			targetRuntime: "omo",
+			workerRuntime: "omo",
+			runtime: "omo",
+			status: "idle",
+			startedAt: new Date().toISOString(),
+			lastText: "",
+			reports: 0,
+			ctx: { tokens: 0, window: 0, compaction: {} },
+		} as never);
+		try {
+			const res = await setLaneWorker(`lane:${laneName}`, "anthropic/claude-sonnet-5-5:high", false, "owner");
+			expect(res.ok).toBe(true);
+			expect(res.worker_model).toBe("anthropic/claude-sonnet-5-5:high");
+		} finally {
+			lanes.delete(laneName);
+		}
+	});
+
+	test("1-3: credential-stores tracks workerRuntimeId and model_runtimes without waking on pure agy, and anthropicUsage honors runtimeOverride", async () => {
+		cfg.runtime = "agy";
+		cfg.orchestrator = {};
+		cfg.lanes = {};
+		cfg.models = { ...cfg.models, workers: undefined, model_runtimes: undefined };
+		expect(usesOmo()).toBe(false);
+		expect(usesOmp()).toBe(false);
+
+		cfg.models = { ...cfg.models, workers: { model: "anthropic/claude-sonnet-5-5", thinking: "high", runtime: "omo" } };
+		expect(usesOmo()).toBe(true);
+
+		cfg.models = { ...cfg.models, workers: undefined, model_runtimes: { "anthropic/claude-opus-5-5": "omp" } };
+		expect(usesOmo()).toBe(false);
+		expect(usesOmp()).toBe(true);
+
+		expect(await anthropicUsage("lane", "agy")).toBeUndefined();
+
+		cfg.runtime = "agy";
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+		cfg.lanes = { ...cfg.lanes, runtime: "agy" };
+		const delay = await rateLimitDelay("rate limit exceeded", "anthropic/claude-opus-5-5", "lane", "omo");
+		expect(delay.ms).toBeGreaterThan(0);
+	});
+
+	test("1-4: POST /api/lanes validates worker_model compatibility, worker_runtime readiness, and agent ownerGate", async () => {
+		const origOmpDetect = adapters.omp!.detect;
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-lane-worker-val-"));
+		rmSync(join(DATA_DIR, "runtime-checks"), { recursive: true, force: true });
+		try {
+			cfg.runtime = "omo";
+			cfg.orchestrator = { ...cfg.orchestrator, runtime: "omo" };
+			cfg.lanes = { ...cfg.lanes, runtime: "omo" };
+			adapters.omp!.detect = async () => ({ installed: false });
+			await detectAll(true);
+
+			const incompat = await asOwner("POST", "/api/lanes", {
+				name: "bad-worker-compat",
+				title: "Incompatible worker model",
+				cwd: workDir,
+				worker_model: "openai/gpt-5.4",
+				worker_runtime: "claude",
+				brief: "Check compat.\nDone when: rejected",
+				why: "regression test",
+				owner_asked_for_lane: true,
+				force: true,
+			});
+			expect(incompat.status).toBe(400);
+
+			const unready = await asOwner("POST", "/api/lanes", {
+				name: "unready-worker-rt",
+				title: "Unready worker runtime",
+				cwd: workDir,
+				worker_runtime: "omp",
+				brief: "Check readiness.\nDone when: rejected",
+				why: "regression test",
+				owner_asked_for_lane: true,
+				force: true,
+			});
+			expect(unready.status).toBe(409);
+			expect(((await unready.json()) as { verify_required?: boolean }).verify_required).toBe(true);
+
+			const agentDenied = await asAgent("POST", "/api/lanes", {
+				name: "agent-worker-model",
+				title: "Agent worker override",
+				cwd: workDir,
+				worker_model: "anthropic/claude-opus-5-5:high",
+				brief: "Check gate.\nDone when: rejected",
+				why: "regression test",
+				owner_asked_for_lane: true,
+				force: true,
+			});
+			expect(agentDenied.status).toBe(403);
+			expect(((await agentDenied.json()) as { owner_message_required?: boolean }).owner_message_required).toBe(true);
+		} finally {
+			adapters.omp!.detect = origOmpDetect;
+			await detectAll(true);
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("1-5: POST /api/runtimes/:id/use returns 409 ForceRequired when running orchestrator context >= 30K tokens", async () => {
+		const origOmo = adapters.omo!;
+		const savedTokens = orch.ctx.tokens;
+		adapters.omo = {
+			...origOmo,
+			start(): AgentProcess {
+				const exited = Promise.withResolvers<number>();
+				return {
+					pid: 5555,
+					exited: exited.promise,
+					events: (async function* () {
+						await exited.promise;
+					})(),
+					send() {},
+					abort() {},
+					compact() {},
+					refreshUsage() {},
+					refreshSession() {},
+					watchSubagents() {},
+					kill() {
+						exited.resolve(0);
+					},
+				};
+			},
+		};
+		try {
+			cfg.runtime = "omo";
+			cfg.orchestrator = { ...cfg.orchestrator, runtime: "omo" };
+			startOrchestrator();
+			orch.ctx.tokens = 45_000;
+
+			const url = new URL("http://hub.test/api/runtimes/agy/use");
+			const res = (await routeSettings(
+				new Request(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ roles: ["orchestrator"] }) }),
+				url,
+				["api", "runtimes", "agy", "use"],
+			))!;
+			expect(res.status).toBe(409);
+			const body = (await res.json()) as { requires_force?: boolean; context_tokens?: number };
+			expect(body.requires_force).toBe(true);
+			expect(body.context_tokens).toBe(45_000);
+		} finally {
+			orch.ctx.tokens = savedTokens;
+			stopOrchestrator();
+			adapters.omo = origOmo;
 		}
 	});
 });

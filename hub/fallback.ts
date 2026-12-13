@@ -502,8 +502,8 @@ export function atTime(until: number, keep: (t: Timer) => void, fn: () => void):
 }
 
 // When a usage limit ends, if a usage report window or the error's retry-after says (else undefined: the chain backs off, see fail()).
-export async function quotaResetAt(text: string, model: string, role: "orchestrator" | "lane"): Promise<number | undefined> {
-	const d = await rateLimitDelay(text, model, role);
+export async function quotaResetAt(text: string, model: string, role: "orchestrator" | "lane", runtimeOverride?: string): Promise<number | undefined> {
+	const d = await rateLimitDelay(text, model, role, runtimeOverride);
 	return d.reset || /retry-after-ms:\s*\d+/.test(text) ? Date.now() + d.ms : undefined;
 }
 
@@ -521,13 +521,13 @@ export class Reverter {
 	private plan?: { to: string; due: number };
 	// A fallback happened while the process ran `original` (its configured selector). A second hop of the same walk keeps
 	// the first one's original.
-	note(original: string, why: RevertWhy, from: string, reason: string): void {
+	note(original: string, why: RevertWhy, from: string, reason: string, role: "orchestrator" | "lane" = "orchestrator", runtimeOverride?: string): void {
 		const plan = (this.plan ??= { to: original, due: 0 });
 		if (why !== "quota") return;
 		plan.due = Math.max(plan.due, clock.now() + QUOTA_REVERT_MS);
 		// A usage report or the error's retry-after names the reset; the default above holds until it is known.
 		const mine = plan;
-		void rateLimitDelay(reason, from).then(d => {
+		void rateLimitDelay(reason, from, role, runtimeOverride).then(d => {
 			if (this.plan === mine && (d.reset || /retry-after-ms:\s*\d+/.test(reason))) mine.due = clock.now() + d.ms;
 		}).catch(() => {});
 	}

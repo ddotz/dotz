@@ -439,6 +439,7 @@
   "settings.v2.reasoning": "추론 수준",
   "settings.v2.media_model": "이미지·영상 모델",
   "settings.v2.media_model_sub": "이미지·영상 생성 기본 도구",
+  "settings.v2.flow_studio": "Google Flow 스튜디오",
   "settings.v2.flow_image_model": "Flow 이미지 모델",
   "settings.v2.flow_video_model": "Flow 영상 모델",
   "settings.v2.gpt_image_model": "GPT 이미지 모델",

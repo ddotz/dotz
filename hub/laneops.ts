@@ -17,6 +17,7 @@ import { clearAsk, withHeld, report } from "./lanereport.ts";
 import { baseLanguage } from "./language.ts";
 import { hubChain, Chain, Reverter } from "./fallback.ts";
 import { runtimeForLane, runtimeSupportsModel } from "./runtime/index.ts";
+import { codingHarnessDir, ensureCodingHarness } from "./dotz-core-install.ts";
 import { statusActivity, runningSubagents, quietSubagents } from "./activity.ts";
 import { laneLive, restartWhenFree, runningNames } from "./lanehold.ts";
 import { quietOmoWork, runningOmoWorkers, STALL_IDLE_MS } from "./bgwork.ts";
@@ -372,11 +373,15 @@ export async function setLaneModel(name: string, selector: string, targetRuntime
 	if (targetRuntime !== undefined) lane.targetRuntime = targetRuntime || undefined;
 	persist(lane);
 	if (!lane.proc) return "next-start";
-	const desiredRuntime = runtimeForLane(lane).id;
+	const desiredRt = runtimeForLane(lane);
+	const desiredRuntime = desiredRt.id;
 	if (lane.runtime && lane.runtime !== desiredRuntime) {
 		if ((lane.runtime === "omp" || lane.runtime === "agy") && laneLive(lane) > 0) {
 			lane.accountStale = true;
 			return "next-start";
+		}
+		if (laneMode(lane) === "coding" && desiredRt.caps.doneGate && !codingHarnessDir(DATA_DIR)) {
+			for (const line of await ensureCodingHarness(DATA_DIR).catch(e => [`coding harness install failed: ${(e as Error).message}`])) log(line);
 		}
 		await exclusive(lane, async () => {
 			const old = lane.proc;
@@ -408,6 +413,9 @@ export async function setLaneMode(name: string, mode: LaneMode): Promise<"unchan
 	lane.bootstrapDue = mode === "coding" ? true : undefined;
 	persist(lane);
 	if (!lane.proc) return "next-start";
+	if (mode === "coding" && runtime.caps.doneGate && !codingHarnessDir(DATA_DIR)) {
+		for (const line of await ensureCodingHarness(DATA_DIR).catch(e => [`coding harness install failed: ${(e as Error).message}`])) log(line);
+	}
 	try {
 		await restartLane(name);
 	} catch (e) {
@@ -664,8 +672,8 @@ export function applyChainChange(): void {
 // The lanes waiting out the subscription's usage limit, whose pause the usage check (hub/limit-lift.ts) may end early.
 export const limitPausedLanes = (): Lane[] => [...lanes.values()].filter(l => l.proc && l.status === "rate-limited" && l.limitPause);
 export const limitPausedModels = (): string[] => limitPausedLanes().map(l => l.activeModel || l.model);
-export function liftLanePauses(): number {
-	const paused = limitPausedLanes();
+export function liftLanePauses(rtScope?: string): number {
+	const paused = limitPausedLanes().filter(l => !rtScope || (rtScope === "agy" ? runtimeForLane(l).id === "agy" : runtimeForLane(l).id !== "agy"));
 	for (const lane of paused) {
 		log(`lane ${lane.name} usage limit is over; resuming now`);
 		void restartPaused(lane).catch(e => log(`lane ${lane.name} restart after the limit lifted failed: ${(e as Error).message}`));
@@ -673,8 +681,12 @@ export function liftLanePauses(): number {
 	return paused.length;
 }
 /** An account switch hands every lane paused on a limit or a billing/auth error a new account to try, so it goes on now instead of at its timer. Lanes still entering the hold, idle ones, working ones and ones whose fallback steps are all used up (a new account does not reopen those) are left alone. Returns how many went on. */
-export function wakePausedLanes(): number {
-	const paused = [...lanes.values()].filter(l => l.proc && l.status === "rate-limited" && !l.pausing && (l.limitPause || l.pauseKind === "owner"));
+export function wakePausedLanes(rtScope?: string): number {
+	const paused = [...lanes.values()].filter(l => {
+		if (!l.proc || l.status !== "rate-limited" || l.pausing || (!l.limitPause && l.pauseKind !== "owner")) return false;
+		const rtId = runtimeForLane(l).id;
+		return rtScope ? rtId === rtScope : rtId !== "agy" && rtId !== "claude";
+	});
 	for (const lane of paused) {
 		log(`lane ${lane.name} account switched; resuming the paused lane now`);
 		void restartPaused(lane).catch(e => log(`lane ${lane.name} restart after the account switch failed: ${(e as Error).message}`));

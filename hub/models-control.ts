@@ -14,7 +14,7 @@ import { applyChainChange as applyOrchestratorChain, applyModelChange, orch, orc
 import { isProjectTarget } from "./projectchat.ts";
 import { availableModels, ControlError, listProviders, type ModelInfo } from "./providers.ts";
 import { defaultForRole, effectiveRoleModel, modelChoices } from "./role-defaults.ts";
-import { HARNESS_NAMES, resolveModelRuntime, runningModel, runningModelFor, runningParts, runningPartsFor, runsAs, runsAsFor, runtimeFor, runtimeForLane, RUNTIME_PROVIDERS, runtimeSupportsModel } from "./runtime/index.ts";
+import { HARNESS_NAMES, resolveModelRuntime, runningModel, runningModelFor, runningParts, runningPartsFor, runsAs, runsAsFor, runtimeFor, runtimeForLane, runtimeForWorker, RUNTIME_PROVIDERS, runtimeSupportsModel, splitHyphenThinking } from "./runtime/index.ts";
 import { DEFAULT_RUNTIME, parseRuntimeId, runtimeIdOf, workerRuntimeId } from "./runtime/runtime-id.ts";
 import { detectAll, lastReport, LOGIN_REFUSAL, loginView, refusalFor, runtimesView } from "./runtime/verify.ts";
 import { MAIN, QUICK } from "./session-key.ts";
@@ -76,7 +76,7 @@ function fallbacksView() {
 	return {
 		max: FALLBACK_MAX,
 		orchestrator: { chain: fallbackChain("orchestrator").map(entryView), hub_driven: Boolean(hubChain(orchRt, fallbackChain("orchestrator"))), active: orch.status === "stopped" ? [] : ids([runningModel("orchestrator", orch.activeModel)]), primary_down: primaryDown(runningParts("orchestrator", selectorOf(orchestratorModel())).model), ...harness(orchRt) },
-		lanes: { chain: fallbackChain("lanes").map(entryView), hub_driven: Boolean(hubChain(lanesRt, fallbackChain("lanes"))), active: ids(running.map(l => (l.active_model ? runningModel("lane", l.active_model) : undefined))), primary_down: primaryDown(runningParts("lane", selectorOf(lanesModel())).model), ...harness(lanesRt) },
+		lanes: { chain: fallbackChain("lanes").map(entryView), hub_driven: Boolean(hubChain(lanesRt, fallbackChain("lanes"))), active: ids(running.map(l => (l.active_model ? runningModelFor(l.runtime, l.active_model) : undefined))), primary_down: primaryDown(runningParts("lane", selectorOf(lanesModel())).model), ...harness(lanesRt) },
 		workers: { chain: fallbackChain("workers").map(entryView), hub_driven: false, active: ids(running.map(l => l.active_worker_model)), ...harness(workersRt) },
 	};
 }
@@ -217,10 +217,10 @@ function resolveRuntimeInput(rawModel: string | undefined, rawThinking: string |
 	let model = rawModel;
 	let thinking = rawThinking;
 	if (model && !available.some(m => m.selector.toLowerCase() === model!.toLowerCase())) {
-		const m = /^(.+)-(low|medium|high|xhigh|max)$/i.exec(model);
-		if (m && available.some(a => a.selector.toLowerCase() === m[1]!.toLowerCase() || a.selector.toLowerCase() === `agy/${m[1]!.toLowerCase()}`)) {
-			model = m[1];
-			thinking ??= m[2]!.toLowerCase();
+		const h = splitHyphenThinking(model);
+		if (h.thinking && available.some(a => a.selector.toLowerCase() === h.model.toLowerCase() || a.selector.toLowerCase() === `agy/${h.model.toLowerCase()}`)) {
+			model = h.model;
+			thinking ??= h.thinking;
 		}
 	}
 	return { model: model ? resolveModel(model, available) : undefined, thinking };
@@ -255,7 +255,7 @@ export async function setLaneWorker(target: string, input: string, byLane: boole
 	const lane = lanes.get(name);
 	if (!lane) throw new ControlError(`worker_model needs target "workers" or "lane:<name>" of an existing lane (got "${target}")`);
 	const split = splitThinking(input);
-	const resolved = resolveRuntimeInput(split.model, split.thinking || undefined, await runtimeModels("lane"));
+	const resolved = resolveRuntimeInput(split.model, split.thinking || undefined, await runtimeModels("lane", runtimeForWorker(lane).id));
 	const thinking = resolved.thinking || parseSelector(laneWorkerModel(lane)).thinking;
 	if (!(THINKING_LEVELS as readonly string[]).includes(thinking)) throw new ControlError(`thinking must be one of ${THINKING_LEVELS.join(", ")}`);
 	const selector = selectorOf({ model: resolved.model!, thinking });
@@ -329,9 +329,16 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 	let availableRuntimes: string[] | undefined;
 	if (!isConv && !explicitRuntime && resolved.model) {
 		const detectedList = await detectAll(false);
-		const avail = detectedList
-			.filter(d => d.installed && d.hasAdapter && (isActiveRoleRuntime(d.id) || d.id === DEFAULT_RUNTIME || !refusalFor(d.id, d, lastReport(d.id))))
-			.map(d => d.id);
+		const readyChecks = await Promise.all(
+			detectedList.map(async d => {
+				if (!d.installed || !d.hasAdapter) return undefined;
+				const login = await loginView(d.id as never, false).catch(() => undefined);
+				const active = isActiveRoleRuntime(d.id);
+				if (login?.checked && !login.ready && (d.id !== DEFAULT_RUNTIME || !active)) return undefined;
+				return active || d.id === DEFAULT_RUNTIME || !refusalFor(d.id, d, lastReport(d.id), login) ? d.id : undefined;
+			}),
+		);
+		const avail = readyChecks.filter((id): id is string => Boolean(id));
 		if (avail.length) availableRuntimes = avail;
 	}
 	const nextRtId = isConv
@@ -366,7 +373,7 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 		if (explicitRuntime || runtimeChanged) setRuntime(["orchestrator"], nextRtId);
 		updateModels("orchestrator", stored);
 		const applied = applyModelChange();
-		convs.followMain();
+		convs.followMain(runtimeChanged);
 		const rtNote = runtimeChanged ? ` (${HARNESS_NAMES[nextRtId] ?? nextRtId})` : "";
 		return done(applied, applied === "live" ? `Orchestrator switched to ${selectorOf(next)}${rtNote} on its session. ${ORCHESTRATOR_NOTE}` : applied === "restarted" ? `Orchestrator restarting on ${selectorOf(next)}${rtNote}. ${ORCHESTRATOR_NOTE}` : `Saved. The orchestrator switches to ${selectorOf(next)}${rtNote} when its current turn ends (or on its next start). ${ORCHESTRATOR_NOTE}`);
 	}

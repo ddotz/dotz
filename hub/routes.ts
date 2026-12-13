@@ -17,7 +17,7 @@ import { lang, msg } from "./i18n.ts";
 import { limitWaits } from "./limitwait.ts";
 import { buildWaitlist } from "./waitlist.ts";
 import { keyedSelector } from "./fallback.ts";
-import { changeTarget, ControlError, resolveModel, targetView, ForceRequired } from "./control.ts";
+import { changeTarget, ControlError, resolveModel, targetView, ForceRequired, VerifyRequired } from "./control.ts";
 import { isAgentRequest } from "./model-guard.ts";
 import * as discord from "./discord.ts";
 import { authRoute, pendingAuth } from "./auth.ts";
@@ -675,7 +675,10 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			return req.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
 		}
 		if (url.pathname === "/api/target") {
-			const fail = (error: unknown) => json({ error: (error as Error).message, ...(error instanceof ForceRequired ? { requires_force: true, context_tokens: error.contextTokens } : {}) }, error instanceof ControlError ? error.status : 400);
+			const fail = (error: unknown) =>
+				error instanceof VerifyRequired
+					? json({ error: error.message, verify_required: true, login_required: error.loginRequired, runtime: error.runtime, ...(error.command ? { command: error.command } : {}) }, error.status)
+					: json({ error: (error as Error).message, ...(error instanceof ForceRequired ? { requires_force: true, context_tokens: error.contextTokens } : {}) }, error instanceof ControlError ? error.status : 400);
 			try {
 				if (req.method === "GET") return json(await targetView(url.searchParams.get("target") ?? "main"));
 				if (req.method === "PUT") {

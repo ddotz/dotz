@@ -48,7 +48,7 @@ function st2MediaView() {
   if (MM.data) return MM.data;
   return {
     config: { provider: "google-flow", flowImageModel: "nano-banana-3", flowVideoModel: "veo-3.1-fast", gptImageModel: "gpt-image-1" },
-    providers: [{ id: "google-flow", name: "Google Flow 스튜디오", available: true }],
+    providers: [{ id: "google-flow", name: TX("settings.v2.flow_studio"), available: true }],
     flowImageModels: [
       { id: "nano-banana-3", name: "Nano Banana 3" },
       { id: "nano-banana-2", name: "Nano Banana 2" },
@@ -188,20 +188,6 @@ function st2QuotaBlock(goFn) {
       el("button", { type: "button", class: "btn text sm st2-qgo", text: TX("settings.v2.quota_detail"), onclick: () => goFn("usage") })));
 }
 
-function st2AnnotateItems(list, curRt) {
-  if (!curRt || typeof mrResolveRuntime !== "function" || typeof mrRuntimeLabel !== "function") return list;
-  const tagOne = it => {
-    if (!it) return it;
-    if (Array.isArray(it.fold)) return { ...it, fold: it.fold.map(tagOne) };
-    if (!it.value) return it;
-    const targetRt = mrResolveRuntime(it.value, curRt);
-    if (!targetRt || targetRt === curRt) return it;
-    const rtLbl = mrRuntimeLabel(targetRt);
-    return rtLbl ? { ...it, label: `${it.label} · ${rtLbl}` } : it;
-  };
-  return list.map(tagOne);
-}
-
 function st2ModelPane(goFn) {
   const cur = st2ModelCur();
   const multi = typeof hasMultiRuntime === "function" && hasMultiRuntime();
@@ -224,17 +210,10 @@ function st2ModelPane(goFn) {
         if (typeof loadModels === "function") loadModels(true);
         return [];
       }
-      const items = modelItems("orchestrator", cur.model, "", curRt);
-      return curRt ? st2AnnotateItems(items, curRt) : items;
+      return modelItems("orchestrator", cur.model, "", curRt);
     },
     value: cur.model,
-    onPick: v => {
-      if (!v || v === cur.model) return;
-      const targetRt = curRt && typeof mrResolveRuntime === "function" ? mrResolveRuntime(v, curRt) : "";
-      const change = targetRt && targetRt !== curRt ? { model: v, runtime: targetRt } : { model: v };
-      const lbl = targetRt && targetRt !== curRt && typeof mrRuntimeLabel === "function" ? `${modelName(v)} · ${mrRuntimeLabel(targetRt)}` : modelName(v);
-      return putModel("orchestrator", change, TX("settings.fb.confirm_restart"), lbl);
-    },
+    onPick: v => (v && v !== cur.model ? putModel("orchestrator", { model: v }, TX("settings.fb.confirm_restart"), modelName(v)) : undefined),
   });
 
   const effPicker = selectButton({

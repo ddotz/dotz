@@ -11,15 +11,15 @@ export function liveLanes(): { live: string[]; ended: string[] } {
 	return { live: all.filter(laneLive).map(l => l.name), ended: all.filter(l => !laneLive(l)).map(l => l.name) };
 }
 
-function laneRunModel(l: { runtime?: string; targetRuntime?: string; model: string; activeModel?: string }): string {
+function laneRunModel(l: { runtime?: string; targetRuntime?: string; model: string; activeModel?: string; proc?: unknown }): string {
 	const raw = l.activeModel || l.model;
-	const rt = l.runtime ?? runtimeForLane(l).id;
+	const rt = l.proc ? (l.runtime ?? runtimeForLane(l).id) : runtimeForLane(l).id;
 	return (rt && adapters[rt]?.runsOn?.(raw)) || raw;
 }
 
 function laneRunWorkerModel(l: { runtime?: string; targetRuntime?: string; workerRuntime?: string; model: string; activeModel?: string; workerModel?: string; proc?: unknown; activeWorkerModel?: string }): string {
 	const raw = (l.proc && l.activeWorkerModel) || laneWorkerModel(l);
-	const rt = l.workerRuntime ?? l.runtime ?? runtimeForWorker(l).id;
+	const rt = runtimeForWorker(l).id;
 	if (rt === "agy" && !/^(agy|google)\//.test(raw)) return laneRunModel(l);
 	return (rt && adapters[rt]?.runsOn?.(raw)) || raw;
 }

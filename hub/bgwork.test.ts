@@ -2,7 +2,12 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createBgWork, FINISHED_KEEP_MS, HANDOVER_AFTER_MS, STALL_ERROR_MS, type OpenDeferred, retryText, runningOmoWork, workConversation, workModel } from "./bgwork.ts";
+import { subagentsOf } from "./activity.ts";
+import { cancelLaneWorker, createBgWork, FINISHED_KEEP_MS, HANDOVER_AFTER_MS, STALL_ERROR_MS, type OpenDeferred, retryText, runningOmoWork, workConversation, workModel } from "./bgwork.ts";
+import type { StoppedWork } from "./bgwork-omp.ts";
+import { getCrossWorker, shutdownCrossWorkers, startCrossWorker } from "./cross-worker.ts";
+import { adapters } from "./runtime/index.ts";
+import type { AgentEvent, AgentProcess, RuntimeAdapter } from "./runtime/types.ts";
 import { advance } from "./runtime/test-clock.ts";
 
 const ROOT = "01a159d6-b330-71dd-b28a-301dd01d6031";
@@ -446,4 +451,75 @@ test("a worker that failed before running any tool hands its open request back a
 	t += HANDOVER_AFTER_MS * 2;
 	expect(work.list().find(w => w.id === "st_answered")).toMatchObject({ status: "failed", handled: true });
 	expect(handed).toEqual(["st_start"]);
+});
+
+test("cancel and cancelLaneWorker stop running cw_ cross-workers and reject missing or finished ones", async () => {
+	const origOmo = adapters.omo!;
+	let killed = 0;
+	const fakeAdapter: RuntimeAdapter = {
+		...origOmo,
+		start(): AgentProcess {
+			const exited = Promise.withResolvers<number>();
+			let wake: (() => void) | undefined;
+			let closed = false;
+			return {
+				pid: 9876,
+				exited: exited.promise,
+				events: (async function* (): AsyncGenerator<AgentEvent> {
+					while (!closed) {
+						const w = Promise.withResolvers<void>();
+						wake = w.resolve;
+						await w.promise;
+						wake = undefined;
+					}
+				})(),
+				send() {},
+				abort() {},
+				compact() {},
+				refreshUsage() {},
+				refreshSession() {},
+				watchSubagents() {},
+				kill() {
+					if (!closed) killed++;
+					closed = true;
+					exited.resolve(143);
+					wake?.();
+				},
+			};
+		},
+	};
+	adapters.omo = fakeAdapter;
+	try {
+		const laneStopped: StoppedWork[] = [];
+		const orchStopped: StoppedWork[] = [];
+		const work = createBgWork({
+			sessionFile: () => session,
+			deferred: () => [],
+			now: () => T0 + 60_000,
+			ompWorkers: () => subagentsOf("orchestrator"),
+			ownerStopped: w => void orchStopped.push(w),
+		});
+		expect(await work.cancel("cw_missing")).toEqual({ ok: false, status: 404, error: "작업을 찾지 못했어요" });
+		expect(await cancelLaneWorker("cw_missing", { name: "demo", runtime: "omo" })).toEqual({ ok: false, status: 404, error: "작업을 찾지 못했어요" });
+
+		const { run: run1, done: done1 } = startCrossWorker({ prompt: "check", label: "lane check", runtime: "omo", model: "anthropic/claude-sonnet-5-5:high", cwd: dir, source: "lane:demo" });
+		expect(await cancelLaneWorker(run1.id, { name: "demo", runtime: "omo" }, w => void laneStopped.push(w))).toEqual({ ok: true });
+		await done1;
+		expect(getCrossWorker(run1.id)?.status).toBe("aborted");
+		expect(laneStopped).toEqual([{ id: run1.id, name: "lane check", description: "lane check" }]);
+		expect(await cancelLaneWorker(run1.id, { name: "demo", runtime: "omo" })).toEqual({ ok: false, status: 409, error: "이미 끝난 작업이에요" });
+
+		const { run: run2, done: done2 } = startCrossWorker({ prompt: "check 2", label: "main check", runtime: "omo", model: "anthropic/claude-sonnet-5-5:high", cwd: dir, source: "main" });
+		expect(await work.cancel(run2.id)).toEqual({ ok: true });
+		await done2;
+		expect(getCrossWorker(run2.id)?.status).toBe("aborted");
+		expect(orchStopped).toEqual([{ id: run2.id, name: "main check", description: "main check" }]);
+		const listed = work.list().find(w => w.id === run2.id);
+		expect(listed).toMatchObject({ id: run2.id, status: "failed", cancelled: true, reason: "직접 중단했어요" });
+		expect(await work.cancel(run2.id)).toEqual({ ok: false, status: 409, error: "이미 끝난 작업이에요" });
+		expect(killed).toBe(2);
+	} finally {
+		shutdownCrossWorkers();
+		adapters.omo = origOmo;
+	}
 });

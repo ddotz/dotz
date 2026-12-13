@@ -489,6 +489,7 @@
   "settings.v2.reasoning": "Reasoning level",
   "settings.v2.media_model": "Image & video model",
   "settings.v2.media_model_sub": "Default tool for image & video generation",
+  "settings.v2.flow_studio": "Google Flow Studio",
   "settings.v2.flow_image_model": "Flow image model",
   "settings.v2.flow_video_model": "Flow video model",
   "settings.v2.gpt_image_model": "GPT image model",

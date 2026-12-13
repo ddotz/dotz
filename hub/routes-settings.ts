@@ -9,7 +9,7 @@ import { msg } from "./i18n.ts";
 import { lanes } from "./lanes.ts";
 import { checkNow as checkAccountNow } from "./account-rules.ts";
 import { accountsRoute } from "./accounts-api.ts";
-import { applyModelChange, cancelByOwner, orch, restart as restartOrchestrator, resumeNow } from "./orchestrator.ts";
+import { applyModelChange, cancelByOwner, orch, orchestratorPid, restart as restartOrchestrator, resumeNow } from "./orchestrator.ts";
 import { convs } from "./convsessions.ts";
 import { stopAnswer } from "./ownerstop.ts";
 import { anthropicUsage, cancelLogin, completeLogin, forgetAccountUsage, LoginBusy, loginStatus, logoutProvider, quota, refreshQuota, saveProviderKey, startLogin } from "./providers.ts";
@@ -18,6 +18,7 @@ import { mailboxRoute } from "./routes-mailbox.ts";
 import { harnessGraph, readHarnessFile } from "./harness.ts";
 import { accountHarnesses, detectAll, lastReport, LOGIN_REFUSAL, loginView, refusalFor, RUNTIME_IDS, runtimesView, startVerify, UseRefused, useRuntime, verifyState, type UseRole } from "./runtime/verify.ts";
 import { parseRuntimeId, runtimeIdOf } from "./runtime/runtime-id.ts";
+import { usesOmo, usesOmp } from "./credential-stores.ts";
 import { useOmpReset } from "./omp-reset.ts";
 import { json, body, terminals, BodyError } from "./routes-util.ts";
 import { useClaudeReset } from "./claude-reset.ts";
@@ -99,18 +100,22 @@ async function routeModelsAndRuntimes(req: Request, url: URL, parts: string[], f
 			if (!parseRuntimeId(id)) return json({ error: `알 수 없는 작업 프로그램이에요: ${id}` }, 400);
 			const b = await body(req);
 			const roles = (Array.isArray(b.roles) ? b.roles : ["orchestrator", "lanes"]).map(String) as UseRole[];
+			const prevOrchRt = runtimeIdOf("orchestrator");
+			if (roles.includes("orchestrator") && prevOrchRt !== id && orchestratorPid() !== undefined && orch.ctx.tokens >= 30_000 && b.force !== true) {
+				return fail(new ForceRequired(`The orchestrator is running with a context of ${orch.ctx.tokens.toLocaleString()} tokens. Switching its runtime starts its prompt cache over, so the next turn re-writes that whole context into the cache (about 2x the input price). Nothing was changed. To confirm, repeat the request with "force": true.`, orch.ctx.tokens));
+			}
 			try {
 				const done = await useRuntime(id, roles);
 				log(`runtime ${id} selected for ${done.join(", ")}`);
 				if (done.includes("orchestrator") && !runtimeSupportsModel(id, selectorOf(orchestratorModel()))) {
-					updateModels("orchestrator", parseSelector(defaultForRole("primary", "orchestrator")));
+					updateModels("orchestrator", parseSelector(defaultForRole("primary", "orchestrator", id)));
 				}
 				if (done.includes("lanes") && !runtimeSupportsModel(id, selectorOf(lanesModel()))) {
-					updateModels("lanes", parseSelector(defaultForRole("primary", "lane")));
+					updateModels("lanes", parseSelector(defaultForRole("primary", "lane", id)));
 				}
 				if (done.includes("orchestrator")) {
 					applyModelChange();
-					convs.followMain();
+					convs.followMain(prevOrchRt !== id);
 				}
 				return json({ ok: true, runtime: id, roles: done, applies: "게이트웨이 재시작 없이 바로 적용했어요. 실행 중인 세션은 현재 턴이 끝나면 새 작업 프로그램으로 이어가요." });
 			} catch (error) {
@@ -242,7 +247,7 @@ export async function routeSettings(req: Request, url: URL, parts: string[]): Pr
 	if (req.method === "POST" && url.pathname === "/api/quota/reset-credit") {
 		const b = await body(req);
 		const claude = b?.provider === "anthropic";
-		const viaOmp = claude && runtimeIdOf("orchestrator") !== "omo";
+		const viaOmp = claude && !usesOmo() && usesOmp();
 		const r = await (viaOmp ? useOmpReset(b, account => liftAfterReset(account)) : claude ? useClaudeReset(b, undefined, account => liftAfterReset(account)) : useResetCredit(b));
 		if (claude && typeof b.account === "string") forgetAccountUsage(b.account);
 		const reread = viaOmp && r.status === 200 ? anthropicUsage("orchestrator", true).then(() => undefined) : Promise.resolve();

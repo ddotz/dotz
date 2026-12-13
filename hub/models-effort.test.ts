@@ -180,7 +180,7 @@ describe("effort levels follow the model", () => {
 		await pick("Sonnet 5.5");
 		expect(await state()).toMatchObject({ model: SONNET, thinking: sweetSpot(SONNET).effort, shown: "높음" });
 		await pick("Opus 5.5");
-		expect(await state()).toMatchObject({ model: OPUS, thinking: "low", shown: "낮음" });
+		expect(await state()).toEqual({ model: undefined, thinking: undefined, shown: "낮음" });
 		orchestratorThinking = "high";
 	}, 30_000);
 	test("the composer and home effort menus use the same per-model list", async () => {

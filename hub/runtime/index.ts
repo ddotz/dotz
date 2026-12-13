@@ -93,13 +93,22 @@ export function resolveModelRuntime(
 	return pool.find(id => ok(id)) ?? preferred;
 }
 
+const HYPHEN_THINKING = /^(.+)-(low|medium|high|xhigh|max)$/i;
+
+export function splitHyphenThinking(raw: string): { model: string; thinking: string } {
+	const split = splitThinking(raw);
+	if (split.thinking) return { model: split.model, thinking: split.thinking };
+	const m = HYPHEN_THINKING.exec(split.model);
+	return m ? { model: m[1]!, thinking: m[2]!.toLowerCase() } : { model: split.model, thinking: "" };
+}
+
 /** Running model + thinking split for a specific runtime/selector, decomposing agy's `<id>-<effort>` suffix when present. */
 export function runningPartsFor(runtimeId: string, sel: string): { model: string; thinking: string } {
 	const runs = runningModelFor(runtimeId, sel);
 	const split = splitThinking(runs);
 	if (split.thinking) return { model: split.model, thinking: split.thinking };
-	const m = /^(.+)-(low|medium|high|xhigh|max)$/.exec(split.model);
-	return m && /^(?:agy|google)\//.test(m[1]!) ? { model: m[1]!, thinking: m[2]! } : parseSelector(runs);
+	const h = splitHyphenThinking(runs);
+	return h.thinking && /^(?:agy|google)\//.test(h.model) ? h : parseSelector(runs);
 }
 
 /** Running model + thinking split for a role/selector, decomposing agy's `<id>-<effort>` suffix when present. */

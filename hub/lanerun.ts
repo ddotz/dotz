@@ -4,7 +4,7 @@ import { headTail } from "./runtime/handover-files.ts";
 import type { RuntimeAdapter } from "./runtime/types.ts";
 import { SUMMARY_MAX_CHARS } from "./compact-instructions.ts";
 import { msg } from "./i18n.ts";
-import { DOTZ_ROOT, HOME, HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent, lanesSkillPacks } from "./config.ts";
+import { DATA_DIR, DOTZ_ROOT, HOME, HUB_TOKEN, log, chainAfter, compactAtFor, fallbackChain, parseSelector, lanesCompactAt, lanesHarnessGate, lanesKeepRecent, lanesSkillPacks } from "./config.ts";
 import * as discord from "./discord.ts";
 import { loadProjects } from "./projects.ts";
 import { resolveLaneSkillPacks } from "./skill-packs.ts";
@@ -22,6 +22,7 @@ import { withWorktree } from "./lanetree.ts";
 import { prompt } from "./laneprompt.ts";
 import { footer, writeContract } from "./lanefooter.ts";
 import { gateBootstrap, harnessGate } from "./done-gate.ts";
+import { codingHarnessDir, ensureCodingHarness } from "./dotz-core-install.ts";
 import { endedFor, exclusive, stopProcess } from "./laneclose.ts";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -215,6 +216,19 @@ function startFailed(lane: Lane, why: string, resume: boolean): void {
 export const ownerAsked = (lane: Pick<Lane, "fableOk" | "model" | "workerModel" | "workerByLane">): boolean =>
 	Boolean(lane.fableOk) || isExpensive(lane.model) || (!lane.workerByLane && isExpensive(laneWorkerModel(lane)));
 
+let harnessPreparing: Promise<void> | undefined;
+function prepareCodingHarnessLazy(): void {
+	if (harnessPreparing) return;
+	harnessPreparing = ensureCodingHarness(DATA_DIR)
+		.then(lines => {
+			for (const line of lines) log(line);
+		})
+		.catch(e => log(`coding harness lazy install failed: ${(e as Error).message}`))
+		.finally(() => {
+			harnessPreparing = undefined;
+		});
+}
+
 export function spawn(lane: Lane, resume: boolean): boolean {
 	if (resume) {
 		const wrong = runtimeMismatch(lane);
@@ -251,8 +265,12 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 	const workerModel = keyedWorkers ?? laneWorkerModel(lane);
 	lane.workerSlots = laneLimits(lane).workers;
 	const loads = rt.caps.doneGate;
-	const effectivePacks = loads && laneMode(lane) === "coding" ? resolveLaneSkillPacks(lane, loadProjects(), discord.channels, lanesSkillPacks(), HOME) : undefined;
-	const offered = loads && laneMode(lane) === "coding" ? harnessGate(loads, lane.worktree?.path, effectivePacks) : undefined;
+	const coding = laneMode(lane) === "coding";
+	const effectivePacks = loads && coding ? resolveLaneSkillPacks(lane, loadProjects(), discord.channels, lanesSkillPacks(), HOME) : undefined;
+	const offered = loads && coding ? harnessGate(loads, lane.worktree?.path, effectivePacks) : undefined;
+	if (loads && coding && !offered && lanesHarnessGate() && !runtimeFor("lane").caps.doneGate && !codingHarnessDir(DATA_DIR)) {
+		prepareCodingHarnessLazy();
+	}
 	const blocked = offered && rt.harnessBlocked?.();
 	if (blocked) log(`lane ${lane.name} starts without the coding harness, as before it: ${blocked}`);
 	const gate = blocked ? undefined : offered;

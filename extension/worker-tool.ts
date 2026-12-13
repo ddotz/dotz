@@ -1,4 +1,68 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { externalAction, sharedWriteBlock } from "./guard.ts";
+import { channelCommand } from "./guard-channels.ts";
+import { dataDir, loadGuardConfig } from "./guard-config.ts";
+import { pipedStatusBlock } from "./guard-pipe.ts";
+import { expandShellVars } from "./guard-shell.ts";
+
 export type HubCall = (path: string, init?: RequestInit & { timeoutMs?: number }) => Promise<any>;
+
+export function shellText(event: any): string | undefined {
+	const tool = String(event?.toolName ?? "");
+	if (tool === "bash") return String(event?.input?.command ?? "");
+	if (tool === "eval") return String(event?.input?.code ?? "");
+	return channelCommand(tool, event?.input);
+}
+
+export function workerGuard(pi: any): void {
+	const config = loadGuardConfig();
+	if (!config.enabled) return;
+	pi.on("tool_call", (event: any, ctx: any) => {
+		const tool = String(event?.toolName ?? "");
+		const command = shellText(event);
+		const kind = command === undefined ? undefined : externalAction(expandShellVars(command), config.external_commands);
+		if (kind) return { block: true, reason: `orchestrator-guard: workers do not run external-impact commands (${kind}). Finish the rest of the task, and list the exact command under "External actions needed" in your final answer; the orchestrator decides whether to run it.` };
+		const piped = command === undefined ? undefined : pipedStatusBlock(command);
+		if (piped) return { block: true, reason: piped };
+		const shared = sharedWriteBlock(tool, event?.input, dataDir(), process.env.DOTZ_CONV, process.env.DOTZ_LANE, ctx?.cwd ?? process.cwd());
+		if (shared) return { block: true, reason: shared };
+	});
+}
+
+const PIN_ENV = "SENPI_CLAUDE_SDK_OAUTH_PINNED_ACCOUNT";
+const FALLBACK_ENV = "SENPI_CLAUDE_SDK_OAUTH_ACCOUNT_FALLBACK";
+
+async function accountNow(data: string, call: HubCall): Promise<{ account?: string; hard: boolean }> {
+	const script = (() => {
+		try {
+			return JSON.parse(readFileSync(join(data, "accounts", "rules.json"), "utf8")).script;
+		} catch {
+			return undefined;
+		}
+	})();
+	const wait = (script ? (typeof script.timeout_ms === "number" && script.timeout_ms > 0 ? script.timeout_ms : 5000) : 0) + 1000;
+	try {
+		const r = await call("/api/accounts/check", { method: "POST", body: "{}", signal: AbortSignal.timeout(wait) });
+		if (typeof r?.account === "string" && r.account) return { account: r.account, hard: r.hard === true };
+	} catch {}
+	try {
+		const s = JSON.parse(readFileSync(join(data, "account.json"), "utf8"));
+		return { ...(typeof s.account === "string" && s.account ? { account: s.account } : {}), hard: s.hard === true };
+	} catch {
+		return { hard: false };
+	}
+}
+
+export function followAccount(pi: any, data: string, call: HubCall): void {
+	if (process.env.DOTZ_RUNTIME !== "omo") return;
+	pi.on("turn_start", async () => {
+		const { account, hard } = await accountNow(data, call);
+		if (account) process.env[PIN_ENV] = account;
+		if (hard) process.env[FALLBACK_ENV] = "0";
+		else if (process.env[FALLBACK_ENV] === "0") delete process.env[FALLBACK_ENV];
+	});
+}
 
 export type CrossWorkerHooks = {
 	enforceRules: (pi: any) => void;

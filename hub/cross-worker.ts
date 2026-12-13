@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { DATA_DIR, DOTZ_ROOT, log, parseSelector, selectorOf, splitThinking, workerModel, writeAtomic } from "./config.ts";
+import { DATA_DIR, DOTZ_ROOT, log, parseSelector, selectorOf, workerModel, writeAtomic } from "./config.ts";
 import { emitEventActivity, statusActivity } from "./activity.ts";
-import { resolveModelRuntime, runningModelFor, runtimeById, runtimeSupportsModel } from "./runtime/index.ts";
+import { resolveModelRuntime, runningModelFor, runtimeById, runtimeSupportsModel, splitHyphenThinking } from "./runtime/index.ts";
 import { parseRuntimeId } from "./runtime/runtime-id.ts";
 import type { AgentProcess, RuntimeId } from "./runtime/types.ts";
 
@@ -76,13 +76,6 @@ export function defaultCrossWorkerModel(explicitRuntime?: RuntimeId): string {
 	const wm = workerModel();
 	if (!explicitRuntime || runtimeSupportsModel(explicitRuntime, wm)) return wm;
 	return "anthropic/claude-sonnet-5-5:high";
-}
-
-export function stripHyphenEffort(raw: string): { model: string; thinking?: string } {
-	const split = splitThinking(raw);
-	if (split.thinking || split.model.includes("/")) return { model: split.model, ...(split.thinking ? { thinking: split.thinking } : {}) };
-	const hyphen = /^(.+)-(low|medium|high|xhigh|max)$/i.exec(split.model);
-	return hyphen ? { model: hyphen[1]!, thinking: hyphen[2]!.toLowerCase() } : { model: split.model };
 }
 
 export function setCrossWorkerNotifier(fn: ((run: CrossWorkerRun) => void) | undefined): void {
@@ -205,6 +198,7 @@ export function shutdownCrossWorkers(): void {
 			run.status = "aborted";
 			run.endedAt = Date.now();
 			run.proc.kill(true);
+			cleanupOmpOverlay(run.runtime as RuntimeId, run.id);
 		}
 	}
 }
@@ -244,6 +238,13 @@ type DriveCtx = {
 
 async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 	const { run, proc, text, runtimeId, selector, cwd, sessionKey, resume, timeoutMs, maxTurns, maxTokens, notifyOnDone, signal } = ctx;
+	const actSource = activitySource(run.source);
+	const thinking = parseSelector(selector).thinking;
+	const emitSubagent = (status: CrossWorkerStatus, extra: { transcript?: string; tool?: string; intent?: string } = {}) =>
+		emitEventActivity(actSource, {
+			type: "subagent",
+			update: { id: run.id, agent: runtimeId, description: run.label, status, model: run.model, thinking, name: run.label, ...extra },
+		});
 	let finalText = "";
 	let lastError = "";
 	let settled = false;
@@ -277,8 +278,14 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 			for await (const ev of proc.events) {
 				if (ev.type === "session" && ev.ref) {
 					capturedSession = ev.ref;
+					emitSubagent("running", { transcript: capturedSession });
 				} else if (ev.type === "activity" && ev.row.type === "tool_call") {
 					turns++;
+					emitSubagent("running", {
+						...(capturedSession ? { transcript: capturedSession } : {}),
+						...(ev.row.tool ? { tool: ev.row.tool } : {}),
+						...(ev.row.intent ? { intent: ev.row.intent } : {}),
+					});
 					if (turns > maxTurns) {
 						lastError = `exceeded max turns (${maxTurns})`;
 						run.status = "aborted";
@@ -338,10 +345,7 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 		if (finalText && !run.output) run.output = capOutput(finalText);
 		if (resume && sessionKey && run.status !== "done") sessions.delete(sessionKey);
 		if (run.output && run.output.length > DEFAULT_INLINE_CHARS) formatCrossWorkerResult(run);
-		emitEventActivity(activitySource(run.source), {
-			type: "subagent",
-			update: { id: run.id, agent: runtimeId, description: run.label, status: run.status, model: run.model, thinking: parseSelector(selector).thinking, name: run.label },
-		});
+		emitSubagent(run.status, capturedSession ? { transcript: capturedSession } : {});
 		log(`cross-worker ${run.id} ${run.status} (${runtimeId}, ${run.model})`);
 	}
 
@@ -365,8 +369,8 @@ export function startCrossWorker(opts: CrossWorkerOpts): { run: CrossWorkerRun; 
 	const explicitRuntime = rawRuntime ? parseRuntimeId(rawRuntime) : undefined;
 	if (rawRuntime && !explicitRuntime) throw new Error(`unknown runtime "${rawRuntime}"`);
 	const rawModel = opts.model?.trim() || undefined;
-	const stripped = rawModel ? stripHyphenEffort(rawModel) : undefined;
-	const normalizedRaw = stripped ? (stripped.thinking ? `${stripped.model}:${stripped.thinking}` : stripped.model) : undefined;
+	const stripped = rawModel && !rawModel.includes("/") ? splitHyphenThinking(rawModel) : undefined;
+	const normalizedRaw = stripped ? (stripped.thinking ? `${stripped.model}:${stripped.thinking}` : stripped.model) : rawModel;
 	const baseSelector = normalizedRaw || defaultCrossWorkerModel(explicitRuntime);
 	const parsed = parseSelector(baseSelector);
 	const selector = opts.thinking?.trim() ? selectorOf({ model: parsed.model, thinking: opts.thinking.trim() }) : baseSelector;
