@@ -215,6 +215,84 @@ for (const width of [1280, 390]) {
 			expect(await ev<boolean>(v, `!!document.querySelector("#plugins .plg-export-all").disabled`)).toBe(true);
 			expect(await ev<boolean>(v, `document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`)).toBe(false);
 		}, 25_000);
+
+		test("supports drag-and-drop import on #v-plugins for both .zip archive and external folder payload with zero overflow", async () => {
+			const v = await open(width);
+			await run(v, `go("plugins")`);
+			await waitFor(v, `current === "plugins" && Array.isArray(PLG.list) && !!document.querySelector("#v-plugins > .st-drop-veil")`);
+
+			const dropZipB64 = buildZip({
+				"plugin.json": JSON.stringify({
+					schemaVersion: 1,
+					id: "drop-grain",
+					name: "드롭 필름 그레인",
+					version: "1.0.0",
+					category: "postprocess",
+					summary: "은은한 필름 그레인을 더해요",
+					usedIn: ["Flow 스튜디오"],
+					kinds: ["image"],
+					trigger: "manual",
+					entry: "index.ts",
+					runtime: "bun",
+				}),
+				"index.ts": "console.log('grain');\n",
+			}).toString("base64");
+
+			const dragOver = await ev<string>(v, `(() => {
+				const sec = document.getElementById("v-plugins");
+				const dt = new DataTransfer();
+				dt.items.add(new File(["x"], "drop-grain.zip", { type: "application/zip" }));
+				sec.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt }));
+				return sec.dataset.dropOver || "";
+			})()`);
+			expect(dragOver).toBe("1");
+
+			await run(v, `(() => {
+				const bin = atob(${JSON.stringify(dropZipB64)});
+				const bytes = new Uint8Array(bin.length);
+				for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+				const dt = new DataTransfer();
+				dt.items.add(new File([bytes], "drop-grain.zip", { type: "application/zip" }));
+				document.getElementById("v-plugins").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+			})()`);
+			await waitFor(v, `!!document.querySelector('#plugins .plg-row[data-plugin="drop-grain"]')`);
+			expect(await ev<string>(v, `document.getElementById("v-plugins").dataset.dropOver || ""`)).toBe("");
+
+			const pkgJson = JSON.stringify({
+				name: "@ext/folder-denoise",
+				version: "1.2.0",
+				main: "index.ts",
+				description: "Removes high-ISO noise from frames cleanly.",
+			});
+			const entryCode = 'console.log("denoise");\n';
+			await run(v, `(() => {
+				const fPkg = new File([${JSON.stringify(pkgJson)}], "package.json", { type: "application/json" });
+				const fIdx = new File([${JSON.stringify(entryCode)}], "index.ts", { type: "text/plain" });
+				Object.defineProperty(fPkg, "webkitRelativePath", { value: "folder-denoise/package.json", configurable: true });
+				Object.defineProperty(fIdx, "webkitRelativePath", { value: "folder-denoise/index.ts", configurable: true });
+				const ev = new Event("drop", { bubbles: true, cancelable: true });
+				Object.defineProperty(ev, "dataTransfer", { value: { types: ["Files"], files: [fPkg, fIdx], items: [] } });
+				document.getElementById("v-plugins").dispatchEvent(ev);
+			})()`);
+			await waitFor(v, `!!document.querySelector('#plugins .plg-row[data-plugin="folder-denoise"]')`);
+
+			const folderInfo = await ev<{ name: string; desc: string; schema: number; convertedFrom: string; overflow: boolean }>(v, `(() => {
+				const row = document.querySelector('#plugins .plg-row[data-plugin="folder-denoise"]');
+				const item = (PLG.list || []).find(p => p.id === "folder-denoise") || {};
+				return {
+					name: row.querySelector(".plg-name").textContent.trim(),
+					desc: row.querySelector(".plg-desc").textContent.trim(),
+					schema: item.schemaVersion || 0,
+					convertedFrom: item.convertedFrom || "",
+					overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+				};
+			})()`);
+			expect(folderInfo.name).toBe("@ext/folder-denoise");
+			expect(folderInfo.desc).toBe("Removes high-ISO noise from frames cleanly.");
+			expect(folderInfo.schema).toBe(1);
+			expect(folderInfo.convertedFrom).toBe("package-json");
+			expect(folderInfo.overflow).toBe(false);
+		}, 25_000);
 	});
 }
 

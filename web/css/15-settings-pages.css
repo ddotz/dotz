@@ -83,6 +83,14 @@
 #skills .skp-head + .sec { margin-top: var(--sp-6); }
 #skills .skp-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
 #skills .skp-name { font: 700 var(--fs-big)/var(--lh-big) var(--font); color: var(--fg); overflow-wrap: anywhere; }
+#skills .skp-sec { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+#skills .skp-tools { display: inline-flex; align-items: center; gap: var(--sp-1); margin-left: auto; }
+#skills .skp-tools .ib:disabled { opacity: .36; cursor: default; pointer-events: none; }
+:is(#v-plugins, #v-skills) { position: relative; min-height: 100%; }
+.st-drop-veil { position: absolute; inset: var(--sp-3); z-index: 20; display: grid; place-items: center; border-radius: var(--r-sheet); border: 2px dashed var(--accent); background: color-mix(in srgb, var(--card) 86%, transparent); backdrop-filter: blur(6px); opacity: 0; pointer-events: none; transition: opacity var(--m-fast) var(--m-ease); }
+:is(#v-plugins, #v-skills)[data-drop-over="1"] > .st-drop-veil { opacity: 1; }
+.st-drop-card { display: inline-flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-5); border-radius: var(--r-card); background: var(--card); border: 1px solid var(--line); box-shadow: var(--float); color: var(--fg); font: 600 var(--fs-row)/var(--lh-row) var(--font); }
+.st-drop-card .ic { color: var(--accent); flex: none; }
 .skp-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 13px/20px var(--mono); color: var(--fg); }
 #plugins .plg-sec { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
 #plugins .plg-tools { display: inline-flex; align-items: center; gap: var(--sp-1); margin-left: auto; }

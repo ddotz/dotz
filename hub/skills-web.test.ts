@@ -1,7 +1,29 @@
 // 설정 > 스킬 팩 (web/js/25-settings-skills.js) + simplified 기능 보기 (29-harness-features.js) + slim project cards (28-harness-project.js)
 // Headless Bun.WebView tests at 390px and 1280px.
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { parseImportBody, slugifyImportName, stageImportPayload } from "./import-stage.ts";
 import { ev, fakeHub, json, run, waitFor, type View } from "./test-web.ts";
+
+function buildSkillZip(files: Record<string, string>): Buffer {
+	const stage = realpathSync(mkdtempSync(join(tmpdir(), "skp-web-zip-")));
+	const outZip = join(tmpdir(), `skp-web-out-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.zip`);
+	try {
+		for (const [rel, content] of Object.entries(files)) {
+			const full = join(stage, rel);
+			mkdirSync(dirname(full), { recursive: true });
+			writeFileSync(full, content);
+		}
+		const proc = Bun.spawnSync(["zip", "-r", "-q", outZip, "."], { cwd: stage, stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+		if (proc.exitCode !== 0) throw new Error(`zip failed: ${proc.stderr.toString("utf8")}`);
+		return readFileSync(outZip);
+	} finally {
+		rmSync(stage, { recursive: true, force: true });
+		rmSync(outZip, { force: true });
+	}
+}
 
 type SkillSpec = string | { pack: string; only?: string[]; disabled?: string[] };
 type PackSeed = {
@@ -18,6 +40,7 @@ let activeSpecs: SkillSpec[] = [];
 let installedPacks: PackSeed[] = [];
 let putLog: Array<{ active: SkillSpec[] }> = [];
 let deleteLog: string[] = [];
+let importLog: Array<{ kind: string; pack: string }> = [];
 
 const specName = (s: SkillSpec) => (typeof s === "string" ? s.trim() : s.pack.trim());
 function buildView() {
@@ -143,6 +166,33 @@ const hub = fakeHub({
 				return json(buildView());
 			}
 		}
+		if (p === "/api/skill-packs/import" && req.method === "POST") {
+			const parsed = await parseImportBody(req);
+			if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+			const stageRoot = realpathSync(mkdtempSync(join(tmpdir(), "skp-web-stage-")));
+			try {
+				const staged = stageImportPayload(parsed, stageRoot);
+				if (!staged.ok) return json({ error: staged.error }, staged.status);
+				try {
+					const packName = slugifyImportName(staged.displayName || "imported-pack", "imported-pack", 64);
+					importLog.push({ kind: parsed.kind, pack: packName });
+					const nextPack: PackSeed = {
+						name: packName,
+						dir: `~/.dotz/skill-packs/${packName}`,
+						skills: [{ name: `${packName}-s1`, description: `Imported from ${parsed.kind}` }],
+						rules: [],
+						agents: [],
+					};
+					installedPacks = [...installedPacks.filter(x => x.name !== packName), nextPack];
+					if (!activeSpecs.some(s => specName(s) === packName)) activeSpecs = [...activeSpecs, packName];
+					return json({ ok: true, pack: packName, ...buildView() });
+				} finally {
+					staged.cleanup();
+				}
+			} finally {
+				rmSync(stageRoot, { recursive: true, force: true });
+			}
+		}
 		const del = /^\/api\/skill-packs\/([^/]+)$/.exec(p);
 		if (del && req.method === "DELETE") {
 			const name = decodeURIComponent(del[1]!);
@@ -163,6 +213,7 @@ afterEach(() => {
 	installedPacks = [];
 	putLog = [];
 	deleteLog = [];
+	importLog = [];
 });
 afterAll(() => hub.stop());
 
@@ -305,6 +356,67 @@ for (const width of [390, 1280]) {
 			await run(v, `[...document.querySelectorAll("#v-harness .fc-card")].find(c => c.textContent.includes("pstack:s1")).click()`);
 			await waitFor(v, `current === "skills" && !!document.querySelector('#skills [data-skp-detail="pstack"]')`);
 			expect(await ev<string>(v, `location.hash`)).toBe("#skills/pstack");
+		}, 25_000);
+
+		test("shows clean import icon button and supports drag-and-drop import for archive and folder with overlay and zero overflow", async () => {
+			installedPacks = [];
+			activeSpecs = [];
+			const v = await open(width);
+			await run(v, `go("skills")`);
+			await waitFor(v, `current === "skills" && !!document.querySelector("#skills .skp-import")`);
+
+			const btnInfo = await ev<{ aria: string; hasIcon: boolean; hasVeil: boolean; overflow: boolean }>(v, `(() => {
+				const btn = document.querySelector("#skills .skp-import");
+				return {
+					aria: btn ? (btn.getAttribute("aria-label") || "") : "",
+					hasIcon: !!(btn && btn.querySelector("svg.ic")),
+					hasVeil: !!document.querySelector("#v-skills > .st-drop-veil"),
+					overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+				};
+			})()`);
+			expect(btnInfo.aria).toBe("가져오기");
+			expect(btnInfo.hasIcon).toBe(true);
+			expect(btnInfo.hasVeil).toBe(true);
+			expect(btnInfo.overflow).toBe(false);
+
+			const zipB64 = buildSkillZip({
+				"skills/alpha/SKILL.md": "---\nname: alpha\ndescription: Alpha skill\n---\n",
+			}).toString("base64");
+
+			const overState = await ev<{ active: string; veilOpacity: string }>(v, `(() => {
+				const sec = document.getElementById("v-skills");
+				const dt = new DataTransfer();
+				dt.items.add(new File(["x"], "zip-pack.zip", { type: "application/zip" }));
+				sec.dispatchEvent(new DragEvent("dragenter", { bubbles: true, cancelable: true, dataTransfer: dt }));
+				return {
+					active: sec.dataset.dropOver || "",
+					veilOpacity: getComputedStyle(sec.querySelector(".st-drop-veil")).opacity,
+				};
+			})()`);
+			expect(overState.active).toBe("1");
+
+			await run(v, `(() => {
+				const bin = atob(${JSON.stringify(zipB64)});
+				const bytes = new Uint8Array(bin.length);
+				for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+				const dt = new DataTransfer();
+				dt.items.add(new File([bytes], "zip-pack.zip", { type: "application/zip" }));
+				document.getElementById("v-skills").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+			})()`);
+			await waitFor(v, `!!document.querySelector('#skills [data-pack="zip-pack"]')`);
+			expect(await ev<string>(v, `document.getElementById("v-skills").dataset.dropOver || ""`)).toBe("");
+			expect(importLog).toContainEqual({ kind: "archive", pack: "zip-pack" });
+
+			await run(v, `(() => {
+				const f = new File(["---\\nname: solo-helper\\ndescription: Dropped folder skill\\n---\\n"], "SKILL.md", { type: "text/markdown" });
+				Object.defineProperty(f, "webkitRelativePath", { value: "folder-pack/SKILL.md", configurable: true });
+				const ev = new Event("drop", { bubbles: true, cancelable: true });
+				Object.defineProperty(ev, "dataTransfer", { value: { types: ["Files"], files: [f], items: [] } });
+				document.getElementById("v-skills").dispatchEvent(ev);
+			})()`);
+			await waitFor(v, `!!document.querySelector('#skills [data-pack="folder-pack"]')`);
+			expect(importLog).toContainEqual({ kind: "folder", pack: "folder-pack" });
+			expect(await ev<boolean>(v, `document.documentElement.scrollWidth > document.documentElement.clientWidth + 1`)).toBe(false);
 		}, 25_000);
 	});
 }

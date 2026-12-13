@@ -425,6 +425,9 @@
   "settings.skills.deleted": "{name} 스킬 팩을 삭제했어요",
   "settings.skills.list_sec": "포함된 스킬 · {n}",
   "settings.skills.no_skills": "이 스킬 팩에 등록된 스킬이 없어요",
+  "settings.skills.import": "가져오기",
+  "settings.skills.drop_hint": "여기에 놓아 스킬 팩 가져오기",
+  "settings.skills.imported": "{name} 스킬 팩을 가져왔어요",
   "settings.v2.nav_aria": "설정 분류",
   "settings.v2.cat_model": "모델·사용량",
   "settings.v2.cat_approval": "일반·규칙",
@@ -462,5 +465,7 @@
   "settings.plugins.imported": "{name} 플러그인을 가져왔어요",
   "settings.plugins.del_title": "{name} 플러그인 삭제",
   "settings.plugins.del_body": "설치된 플러그인 파일과 설정을 모두 지워요. 되돌릴 수 없어요.",
-  "settings.plugins.deleted": "{name} 플러그인을 삭제했어요"
+  "settings.plugins.deleted": "{name} 플러그인을 삭제했어요",
+  "settings.plugins.drop_hint": "여기에 놓아 플러그인 가져오기",
+  "settings.drop.unsupported": "압축 파일(.zip·.tar.gz)이나 폴더를 넣어 주세요"
 }

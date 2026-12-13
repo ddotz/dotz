@@ -1,7 +1,8 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { DATA_DIR, writeAtomic } from "./config.ts";
+import { cleanupPath, isSafeRelativeEntryPath, isWithinRoot, parseImportBody, resolveCanonical, slugifyImportName, stageImportPayload } from "./import-stage.ts";
 import { json } from "./routes-util.ts";
 
 type FlowPluginKind = "image" | "video";
@@ -37,8 +38,6 @@ type InstalledFlowPlugin = FlowPluginManifest & {
 };
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-const MAX_ARCHIVE_BYTES = 20 * 1024 * 1024;
-const MAX_JSON_BODY_BYTES = 28 * 1024 * 1024;
 const SPAWN_TIMEOUT_MS = 30_000;
 const DEFAULT_USED_IN = ["Flow 스튜디오"];
 const VALID_KINDS = new Set<FlowPluginKind>(["image", "video"]);
@@ -47,14 +46,10 @@ const VALID_CATEGORIES = new Set<FlowPluginCategory>(["postprocess", "prompt", "
 const VALID_TRIGGERS = new Set<FlowPluginTrigger>(["manual", "auto"]);
 const VALID_CONVERTED = new Set<FlowPluginConvertedFrom>(["legacy-plugin-json", "package-json", "archive-auto"]);
 const ENTRY_CANDIDATES = ["run.ts", "index.ts", "main.ts", "run.js", "index.js", "main.js", "run.sh", "index.sh", "main.sh"];
-const IGNORED_TOP = new Set(["__MACOSX", ".DS_Store"]);
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-const isWithinRoot = (target: string, root: string): boolean => target === root || target.startsWith(root + sep);
 const pluginsRootDir = (dataDir: string): string => join(dataDir, "flow", "plugins");
 const registryFilePath = (dataDir: string): string => join(dataDir, "flow", "plugins.json");
-const cleanupPath = (target: string): void => { try { rmSync(target, { recursive: true, force: true }); } catch { return; } };
-const resolveCanonical = (p: string): string | null => { try { return realpathSync(p); } catch { return null; } };
 
 function firstSentence(text: string | undefined, maxLen: number): string | undefined {
 	if (!text) return undefined;
@@ -194,75 +189,6 @@ function writeRegistry(dataDir: string, plugins: InstalledFlowPlugin[]): void {
 	writeAtomic(file, `${JSON.stringify({ plugins }, null, 2)}\n`);
 }
 
-function isSafeArchiveEntry(entry: string): boolean {
-	if (!entry || entry.includes("\0")) return false;
-	if (entry.startsWith("/") || entry.startsWith("~") || entry.startsWith("\\")) return false;
-	if (/^[a-zA-Z]:/.test(entry)) return false;
-	if (entry.split(/[\\/]/).includes("..")) return false;
-	return true;
-}
-
-function verifyTreeNoEscape(dir: string, canonicalRoot: string): string | null {
-	let entries: string[];
-	try {
-		entries = readdirSync(dir);
-	} catch {
-		return "failed to inspect extracted plugin directory";
-	}
-	for (const name of entries) {
-		const full = join(dir, name);
-		let lst;
-		try {
-			lst = lstatSync(full);
-		} catch {
-			return "failed to stat extracted entry";
-		}
-		if (lst.isSymbolicLink()) {
-			const resolved = resolveCanonical(full);
-			if (!resolved || !isWithinRoot(resolved, canonicalRoot)) {
-				return "symlink escapes plugin directory";
-			}
-			continue;
-		}
-		if (lst.isDirectory()) {
-			const err = verifyTreeNoEscape(full, canonicalRoot);
-			if (err) return err;
-		}
-	}
-	return null;
-}
-
-function locateExtractedPluginRoot(stageDir: string): string | null {
-	const rootManifest = join(stageDir, "plugin.json");
-	if (existsSync(rootManifest)) {
-		try {
-			if (lstatSync(rootManifest).isFile()) return stageDir;
-		} catch (err) {
-			void err;
-			return null;
-		}
-	}
-	let kids: string[];
-	try {
-		kids = readdirSync(stageDir).filter(name => !IGNORED_TOP.has(name));
-	} catch (err) {
-		void err;
-		return null;
-	}
-	if (kids.length === 0) return null;
-	if (kids.length === 1) {
-		const sub = join(stageDir, kids[0]!);
-		try {
-			const st = lstatSync(sub);
-			if (st.isDirectory() && !st.isSymbolicLink()) return sub;
-		} catch (err) {
-			void err;
-			return null;
-		}
-	}
-	return stageDir;
-}
-
 function readOptionalJson(dir: string, fileName: string): Record<string, unknown> | null {
 	const full = join(dir, fileName);
 	if (!existsSync(full)) return null;
@@ -298,9 +224,8 @@ function readReadmeSummary(dir: string): string | undefined {
 }
 
 function sanitizePluginId(raw: string): string {
-	const stripped = raw.replace(/^@[^/]+\//, "").replace(/\.(tar\.gz|tgz|zip)$/i, "");
-	const cleaned = stripped.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/-+/g, "-").replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "").slice(0, 48);
-	return PLUGIN_ID_RE.test(cleaned) ? cleaned : "external-plugin";
+	const slug = slugifyImportName(raw, "external-plugin", 48);
+	return PLUGIN_ID_RE.test(slug) ? slug : "external-plugin";
 }
 
 const inferRuntime = (entry: string): FlowPluginRuntime => {
@@ -309,7 +234,7 @@ const inferRuntime = (entry: string): FlowPluginRuntime => {
 };
 
 function verifyEntryFile(canonicalSource: string, entry: string): string | null {
-	if (!isSafeArchiveEntry(entry)) return null;
+	if (!isSafeRelativeEntryPath(entry)) return null;
 	const normalized = entry.replace(/^\.\//, "");
 	const entryPath = join(canonicalSource, normalized);
 	const canonicalEntry = resolveCanonical(entryPath);
@@ -420,121 +345,17 @@ function normalizeInstalledManifest(canonicalSource: string, archiveName: string
 	return inferred;
 }
 
-async function readLimitedBytes(req: Request, maxBytes: number): Promise<Uint8Array | null> {
-	const cl = req.headers.get("content-length");
-	if (cl && Number(cl) > maxBytes) return null;
-	if (!req.body) return new Uint8Array(0);
-	const reader = req.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	while (true) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		if (!value) continue;
-		total += value.byteLength;
-		if (total > maxBytes) {
-			reader.cancel().catch(() => false);
-			return null;
-		}
-		chunks.push(value);
-	}
-	const out = new Uint8Array(total);
-	let offset = 0;
-	for (const c of chunks) {
-		out.set(c, offset);
-		offset += c.byteLength;
-	}
-	return out;
-}
-
-async function parseImportPayload(req: Request): Promise<{ ok: true; name: string; bytes: Uint8Array } | { ok: false; status: number; error: string }> {
-	const ct = (req.headers.get("content-type") ?? "").toLowerCase();
-	if (ct.includes("multipart/form-data")) {
-		const cl = req.headers.get("content-length");
-		if (cl && Number(cl) > MAX_JSON_BODY_BYTES) return { ok: false, status: 413, error: "archive exceeds 20MB limit" };
-		let form: FormData;
-		try {
-			form = await req.formData();
-		} catch {
-			return { ok: false, status: 400, error: "invalid multipart form data" };
-		}
-		const entry = form.get("file");
-		if (!(entry instanceof Blob)) return { ok: false, status: 400, error: "file field required" };
-		const fileName = entry instanceof File ? entry.name : "plugin.zip";
-		if (entry.size <= 0 || entry.size > MAX_ARCHIVE_BYTES) {
-			return { ok: false, status: entry.size > MAX_ARCHIVE_BYTES ? 413 : 400, error: "archive size must be between 1 byte and 20MB" };
-		}
-		const bytes = new Uint8Array(await entry.arrayBuffer());
-		return { ok: true, name: fileName, bytes };
-	}
-	const raw = await readLimitedBytes(req, MAX_JSON_BODY_BYTES);
-	if (!raw) return { ok: false, status: 413, error: "request body exceeds limit" };
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(new TextDecoder().decode(raw));
-	} catch {
-		return { ok: false, status: 400, error: "invalid JSON body" };
-	}
-	if (!isPlainObject(parsed)) return { ok: false, status: 400, error: "JSON object required" };
-	const name = typeof parsed.name === "string" ? parsed.name.trim() : "";
-	const rawB64 = typeof parsed.dataBase64 === "string" ? parsed.dataBase64.trim() : "";
-	if (!name || !rawB64) return { ok: false, status: 400, error: "name and dataBase64 are required" };
-	const cleanB64 = rawB64.includes(",") ? rawB64.slice(rawB64.indexOf(",") + 1) : rawB64;
-	const buf = Buffer.from(cleanB64, "base64");
-	if (buf.byteLength <= 0 || buf.byteLength > MAX_ARCHIVE_BYTES) {
-		return { ok: false, status: buf.byteLength > MAX_ARCHIVE_BYTES ? 413 : 400, error: "archive size must be between 1 byte and 20MB" };
-	}
-	return { ok: true, name, bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
-}
-
-function archiveFormat(name: string): "zip" | "tar" | null {
-	const lower = name.trim().toLowerCase();
-	if (lower.endsWith(".zip")) return "zip";
-	if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) return "tar";
-	return null;
-}
-
 async function handleImport(req: Request, dataDir: string): Promise<Response> {
-	const payload = await parseImportPayload(req);
+	const payload = await parseImportBody(req);
 	if (!payload.ok) return json({ ok: false, error: payload.error }, payload.status);
-	const fmt = archiveFormat(payload.name);
-	if (!fmt) return json({ ok: false, error: "only .zip, .tar.gz, or .tgz archives are supported" }, 400);
 
 	const pluginsDir = pluginsRootDir(dataDir);
-	mkdirSync(pluginsDir, { recursive: true });
-	const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-	const tmpArchive = join(pluginsDir, `.tmp-import-${stamp}.${fmt === "zip" ? "zip" : "tar.gz"}`);
-	const tmpStageDir = join(pluginsDir, `.staging-${stamp}`);
-	const tmpBackupDir = join(pluginsDir, `.backup-${stamp}`);
+	const staged = stageImportPayload(payload, pluginsDir);
+	if (!staged.ok) return json({ ok: false, error: staged.error }, staged.status);
 
+	const tmpBackupDir = join(pluginsDir, `.backup-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
 	try {
-		writeFileSync(tmpArchive, payload.bytes);
-		const listCmd = fmt === "zip" ? ["unzip", "-Z1", tmpArchive] : ["tar", "-tzf", tmpArchive];
-		const listProc = Bun.spawnSync(listCmd, { stdout: "pipe", stderr: "pipe", timeout: SPAWN_TIMEOUT_MS });
-		if (listProc.exitCode !== 0) {
-			return json({ ok: false, error: "failed to read archive entries" }, 400);
-		}
-		const entries = listProc.stdout.toString("utf8").split(/\r?\n/).filter(Boolean);
-		if (entries.length === 0) return json({ ok: false, error: "archive is empty" }, 400);
-		for (const entry of entries) {
-			if (!isSafeArchiveEntry(entry)) return json({ ok: false, error: "unsafe archive entry path rejected" }, 400);
-		}
-
-		mkdirSync(tmpStageDir, { recursive: true });
-		const extractCmd = fmt === "zip" ? ["unzip", "-q", tmpArchive, "-d", tmpStageDir] : ["tar", "-xzf", tmpArchive, "-C", tmpStageDir];
-		const extractProc = Bun.spawnSync(extractCmd, { stdout: "pipe", stderr: "pipe", timeout: SPAWN_TIMEOUT_MS });
-		if (extractProc.exitCode !== 0) {
-			return json({ ok: false, error: "failed to extract archive" }, 400);
-		}
-
-		const sourceDir = locateExtractedPluginRoot(tmpStageDir);
-		if (!sourceDir) return json({ ok: false, error: "archive root directory is empty or invalid" }, 400);
-		const canonicalSource = resolveCanonical(sourceDir);
-		if (!canonicalSource) return json({ ok: false, error: "failed to resolve extracted plugin directory" }, 400);
-		const symErr = verifyTreeNoEscape(canonicalSource, canonicalSource);
-		if (symErr) return json({ ok: false, error: symErr }, 400);
-
-		const normalized = normalizeInstalledManifest(canonicalSource, payload.name);
+		const normalized = normalizeInstalledManifest(staged.canonicalSource, staged.displayName);
 		if (!normalized.ok) return json({ ok: false, error: normalized.error }, 400);
 		const manifest = normalized.manifest;
 
@@ -542,7 +363,7 @@ async function handleImport(req: Request, dataDir: string): Promise<Response> {
 		const hadExistingDir = existsSync(destDir);
 		if (hadExistingDir) renameSync(destDir, tmpBackupDir);
 		try {
-			renameSync(sourceDir, destDir);
+			renameSync(staged.sourceDir, destDir);
 		} catch (err) {
 			if (hadExistingDir && existsSync(tmpBackupDir) && !existsSync(destDir)) {
 				renameSync(tmpBackupDir, destDir);
@@ -564,8 +385,7 @@ async function handleImport(req: Request, dataDir: string): Promise<Response> {
 		writeRegistry(dataDir, next);
 		return json({ ok: true, plugin: installed, plugins: next });
 	} finally {
-		cleanupPath(tmpArchive);
-		cleanupPath(tmpStageDir);
+		staged.cleanup();
 		cleanupPath(tmpBackupDir);
 	}
 }

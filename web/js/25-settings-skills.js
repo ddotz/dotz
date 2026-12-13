@@ -1,6 +1,6 @@
 // 설정 → 스킬 팩: manages installed skill packs and per-skill activation (hub/skill-packs-api.ts: GET/PUT /api/skill-packs,
 // DELETE /api/skill-packs/:name). Lazy-loaded via APP_CHUNKS.skills; supports deep-link #skills/<packName>.
-const SKP = { data: null, fail: "", loading: false, open: "" };
+const SKP = { data: null, fail: "", loading: false, busy: false, open: "" };
 
 function skpRoute(tgt) { SKP.open = tgt ? String(tgt) : ""; }
 function skpHash() { return SKP.open ? `skills/${enc(SKP.open)}` : ""; }
@@ -13,6 +13,7 @@ function skpBack() {
 }
 function skillsEnter(tgt) {
   SKP.open = tgt ? String(tgt) : "";
+  stBindDropImport("v-skills", TX("settings.skills.drop_hint"), skpImportPayloads);
   renderSkills();
   loadSkills();
 }
@@ -74,6 +75,41 @@ async function loadSkills() {
     SKP.loading = false;
   }
   if (current === "skills") renderSkills();
+}
+
+async function skpImportPayloads(payloads) {
+  if (!Array.isArray(payloads) || !payloads.length) return;
+  SKP.busy = true;
+  renderSkills();
+  try {
+    for (const payload of payloads) {
+      const res = await api("/api/skill-packs/import", "POST", payload);
+      if (res && Array.isArray(res.packs)) SKP.data = res;
+      SKP.fail = "";
+      const label = (res && res.pack) || payload.folderName || payload.name || "";
+      toast(TX("settings.skills.imported", { name: label }));
+    }
+    if (SKP.open) {
+      SKP.open = "";
+      routeReplace("skills");
+    }
+  } catch (e) {
+    toast((e && e.message) || String(e), true);
+  } finally {
+    SKP.busy = false;
+    renderSkills();
+  }
+}
+
+async function skpImportFile(file, input) {
+  try {
+    const dataBase64 = await stFileToBase64(file);
+    await skpImportPayloads([{ name: file.name, dataBase64 }]);
+  } catch (e) {
+    toast((e && e.message) || String(e), true);
+  } finally {
+    if (input) input.value = "";
+  }
 }
 
 async function skpSave(nextActive, btn) {
@@ -216,8 +252,30 @@ function renderSkills() {
     SKP.open = "";
     routeReplace("skills");
   }
+  const impLabel = TX("settings.skills.import");
+  const fileInput = el("input", {
+    class: "skp-file",
+    type: "file",
+    accept: ".zip,.tar.gz,.tgz",
+    hidden: true,
+    onchange: ev => {
+      const f = ev.target && ev.target.files ? ev.target.files[0] : null;
+      if (f) skpImportFile(f, fileInput);
+    },
+  });
+  const importBtn = el("button", {
+    type: "button",
+    class: "ib skp-import",
+    "aria-label": impLabel,
+    title: impLabel,
+    disabled: SKP.busy ? true : null,
+    onclick: () => fileInput.click(),
+  }, icon("upload"));
+  const installedSec = el("div", { class: "sec skp-sec" },
+    el("span", { text: TX("settings.skills.installed") }),
+    el("div", { class: "skp-tools" }, importBtn, fileInput));
   clear(box).append(
     skpCoreRow(SKP.data.dotzCore),
-    stSec(TX("settings.skills.installed")),
+    installedSec,
     packs.length ? stList(...packs.map(skpPackRow)) : emptyNode(TX("settings.skills.empty")));
 }

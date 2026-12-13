@@ -1,20 +1,11 @@
 const PLG = { list: null, fail: "", loading: false, busy: false };
 
 function pluginsEnter() {
+  stBindDropImport("v-plugins", TX("settings.plugins.drop_hint"), plgImportPayloads);
   renderPlugins();
   loadPlugins();
 }
 screenHooks("plugins", { enter: pluginsEnter });
-
-async function plgFileToBase64(file) {
-  const buf = await file.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  const chunks = [];
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)));
-  }
-  return btoa(chunks.join(""));
-}
 
 async function loadPlugins() {
   PLG.loading = true;
@@ -30,22 +21,34 @@ async function loadPlugins() {
   if (current === "plugins") renderPlugins();
 }
 
-async function plgImport(file, input) {
+async function plgImportPayloads(payloads) {
+  if (!Array.isArray(payloads) || !payloads.length) return;
   PLG.busy = true;
   renderPlugins();
   try {
-    const dataBase64 = await plgFileToBase64(file);
-    const res = await api("/api/flow/plugins/import", "POST", { name: file.name, dataBase64 });
-    if (res && Array.isArray(res.plugins)) PLG.list = res.plugins;
-    PLG.fail = "";
-    const label = (res && res.plugin && res.plugin.name) || file.name;
-    toast(TX("settings.plugins.imported", { name: label }));
+    for (const payload of payloads) {
+      const res = await api("/api/flow/plugins/import", "POST", payload);
+      if (res && Array.isArray(res.plugins)) PLG.list = res.plugins;
+      PLG.fail = "";
+      const label = (res && res.plugin && res.plugin.name) || payload.name || payload.folderName || "";
+      toast(TX("settings.plugins.imported", { name: label }));
+    }
+  } catch (e) {
+    toast((e && e.message) || String(e), true);
+  } finally {
+    PLG.busy = false;
+    renderPlugins();
+  }
+}
+
+async function plgImport(file, input) {
+  try {
+    const dataBase64 = await stFileToBase64(file);
+    await plgImportPayloads([{ name: file.name, dataBase64 }]);
   } catch (e) {
     toast((e && e.message) || String(e), true);
   } finally {
     if (input) input.value = "";
-    PLG.busy = false;
-    renderPlugins();
   }
 }
 

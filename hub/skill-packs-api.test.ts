@@ -1,11 +1,82 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cfg, CONFIG_FILE, DATA_DIR, HUB_TOKEN, setLanesSkillPacks } from "./config.ts";
 import { featureCatalog } from "./features.ts";
 import { loadProjects, saveProject } from "./projects.ts";
 import { routeSkillPacks } from "./skill-packs-api.ts";
+
+function buildZip(files: Record<string, string>): Buffer {
+	const stage = realpathSync(mkdtempSync(join(tmpdir(), "skp-zip-src-")));
+	const outZip = join(tmpdir(), `skp-zip-out-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.zip`);
+	try {
+		for (const [rel, content] of Object.entries(files)) {
+			const full = join(stage, rel);
+			mkdirSync(dirname(full), { recursive: true });
+			writeFileSync(full, content);
+		}
+		const proc = Bun.spawnSync(["zip", "-r", "-q", outZip, "."], { cwd: stage, stdout: "pipe", stderr: "pipe", timeout: 15_000 });
+		if (proc.exitCode !== 0) throw new Error(`zip failed: ${proc.stderr.toString("utf8")}`);
+		return readFileSync(outZip);
+	} finally {
+		rmSync(stage, { recursive: true, force: true });
+		rmSync(outZip, { force: true });
+	}
+}
+
+function makeRawZip(entries: Array<{ name: string; content: string }>): Buffer {
+	const crcTable = new Uint32Array(256);
+	for (let n = 0; n < 256; n++) {
+		let c = n;
+		for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+		crcTable[n] = c >>> 0;
+	}
+	const crc32 = (buf: Buffer): number => {
+		let c = 0xffffffff;
+		for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+		return (c ^ 0xffffffff) >>> 0;
+	};
+	const locals: Buffer[] = [];
+	const centrals: Buffer[] = [];
+	let offset = 0;
+	for (const e of entries) {
+		const nameBuf = Buffer.from(e.name, "utf8");
+		const dataBuf = Buffer.from(e.content, "utf8");
+		const crc = crc32(dataBuf);
+		const local = Buffer.alloc(30 + nameBuf.length + dataBuf.length);
+		local.writeUInt32LE(0x04034b50, 0);
+		local.writeUInt16LE(20, 4);
+		local.writeUInt32LE(crc, 14);
+		local.writeUInt32LE(dataBuf.length, 18);
+		local.writeUInt32LE(dataBuf.length, 22);
+		local.writeUInt16LE(nameBuf.length, 26);
+		nameBuf.copy(local, 30);
+		dataBuf.copy(local, 30 + nameBuf.length);
+		locals.push(local);
+
+		const cd = Buffer.alloc(46 + nameBuf.length);
+		cd.writeUInt32LE(0x02014b50, 0);
+		cd.writeUInt16LE(20, 4);
+		cd.writeUInt16LE(20, 6);
+		cd.writeUInt32LE(crc, 16);
+		cd.writeUInt32LE(dataBuf.length, 20);
+		cd.writeUInt32LE(dataBuf.length, 24);
+		cd.writeUInt16LE(nameBuf.length, 28);
+		cd.writeUInt32LE(offset, 42);
+		nameBuf.copy(cd, 46);
+		centrals.push(cd);
+		offset += local.length;
+	}
+	const cdBuf = Buffer.concat(centrals);
+	const eocd = Buffer.alloc(22);
+	eocd.writeUInt32LE(0x06054b50, 0);
+	eocd.writeUInt16LE(entries.length, 8);
+	eocd.writeUInt16LE(entries.length, 10);
+	eocd.writeUInt32LE(cdBuf.length, 12);
+	eocd.writeUInt32LE(offset, 16);
+	return Buffer.concat([...locals, cdBuf, eocd]);
+}
 
 const PACKS_ROOT = join(DATA_DIR, "skill-packs");
 const CORE_DIR = join(DATA_DIR, "dotz-core");
@@ -176,5 +247,113 @@ describe("/api/skill-packs", () => {
 			pack: "custom-pack",
 		});
 		expect(cat.features.some(f => f.name === "muted-skill-z")).toBe(false);
+	});
+
+	test("POST /api/skill-packs/import installs a .zip full skill pack, auto-enables it, and preserves active spec on update", async () => {
+		const zip = buildZip({
+			"my-pack/source.json": JSON.stringify({ name: "studio-kit", repo: "owner/studio-kit" }),
+			"my-pack/skills/palette/SKILL.md": "---\nname: palette\ndescription: Color palette helper\n---\n# Palette\n",
+			"my-pack/skills/motion/SKILL.md": "---\nname: motion\ndescription: Motion helper\n---\n# Motion\n",
+			"my-pack/rules/style.md": "# Style rule\n",
+		});
+
+		const res = await call("/api/skill-packs/import", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ name: "my-pack.zip", dataBase64: zip.toString("base64") }),
+		});
+		expect(res.status).toBe(200);
+		expect(res.json.ok).toBe(true);
+		expect(res.json.pack).toBe("studio-kit");
+		expect(res.json.active).toEqual(["studio-kit"]);
+		expect(res.json.packs).toHaveLength(1);
+		expect(res.json.packs[0]).toMatchObject({
+			name: "studio-kit",
+			enabled: true,
+			activeSkills: ["motion", "palette"],
+			rules: ["style.md"],
+		});
+
+		setLanesSkillPacks([{ pack: "studio-kit", only: ["palette"] }]);
+		const updateRes = await call("/api/skill-packs/import", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ name: "my-pack.zip", dataBase64: zip.toString("base64") }),
+		});
+		expect(updateRes.status).toBe(200);
+		expect(updateRes.json.active).toEqual([{ pack: "studio-kit", only: ["palette"] }]);
+		expect(updateRes.json.packs[0].activeSkills).toEqual(["palette"]);
+	});
+
+	test("POST /api/skill-packs/import auto-wraps a single root SKILL.md folder payload into skills/<name>/SKILL.md", async () => {
+		const skillMd = "---\nname: quick-audit\ndescription: Audits code quickly\n---\n# Quick Audit\n";
+		const res = await call("/api/skill-packs/import", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				folderName: "Quick Audit Folder",
+				files: [
+					{ path: ".DS_Store", dataBase64: Buffer.from("junk").toString("base64") },
+					{ path: "__MACOSX/SKILL.md", dataBase64: Buffer.from("junk").toString("base64") },
+					{ path: "SKILL.md", dataBase64: Buffer.from(skillMd).toString("base64") },
+					{ path: "scripts/check.sh", dataBase64: Buffer.from("#!/bin/sh\nexit 0\n").toString("base64") },
+				],
+			}),
+		});
+		expect(res.status).toBe(200);
+		expect(res.json.ok).toBe(true);
+		expect(res.json.pack).toBe("quick-audit");
+		expect(res.json.active).toEqual(["quick-audit"]);
+		expect(existsSync(join(PACKS_ROOT, "quick-audit", "skills", "quick-audit", "SKILL.md"))).toBe(true);
+		expect(existsSync(join(PACKS_ROOT, "quick-audit", "skills", "quick-audit", "scripts", "check.sh"))).toBe(true);
+		expect(res.json.packs[0]).toMatchObject({
+			name: "quick-audit",
+			enabled: true,
+			skills: [{ name: "quick-audit", description: "Audits code quickly", enabled: true }],
+		});
+	});
+
+	test("POST /api/skill-packs/import rejects zip-slip/traversal, agent token, and invalid pack layout", async () => {
+		const validSkill = Buffer.from("---\nname: ok-skill\ndescription: ok\n---\n").toString("base64");
+
+		const agentRes = await call("/api/skill-packs/import", {
+			method: "POST",
+			headers: { "Content-Type": "application/json", "x-dotz-token": HUB_TOKEN },
+			body: JSON.stringify({ folderName: "ok-skill", files: [{ path: "SKILL.md", dataBase64: validSkill }] }),
+		});
+		expect(agentRes.status).toBe(403);
+
+		const badZip = makeRawZip([
+			{ name: "../escaped.md", content: "bad" },
+			{ name: "SKILL.md", content: "---\nname: evil\n---\n" },
+		]);
+		const slipZipRes = await call("/api/skill-packs/import", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ name: "evil.zip", dataBase64: badZip.toString("base64") }),
+		});
+		expect(slipZipRes.status).toBe(400);
+		expect(existsSync(join(DATA_DIR, "escaped.md"))).toBe(false);
+
+		const slipFolderRes = await call("/api/skill-packs/import", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				folderName: "evil-folder",
+				files: [{ path: "../escaped.md", dataBase64: validSkill }],
+			}),
+		});
+		expect(slipFolderRes.status).toBe(400);
+
+		const invalidRes = await call("/api/skill-packs/import", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				folderName: "random-notes",
+				files: [{ path: "README.md", dataBase64: Buffer.from("just a readme").toString("base64") }],
+			}),
+		});
+		expect(invalidRes.status).toBe(400);
+		expect(invalidRes.json.error).toContain("유효한 스킬 팩이 아닙니다");
 	});
 });

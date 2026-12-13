@@ -475,6 +475,9 @@
   "settings.skills.deleted": "Deleted {name}",
   "settings.skills.list_sec": "Included skills · {n}",
   "settings.skills.no_skills": "No skills in this pack",
+  "settings.skills.import": "Import",
+  "settings.skills.drop_hint": "Drop archive or folder to import skill pack",
+  "settings.skills.imported": "Imported skill pack {name}",
   "settings.v2.nav_aria": "Settings categories",
   "settings.v2.cat_model": "Models & usage",
   "settings.v2.cat_approval": "General & rules",
@@ -512,5 +515,7 @@
   "settings.plugins.imported": "Imported plugin {name}",
   "settings.plugins.del_title": "Delete {name}",
   "settings.plugins.del_body": "Removes this plugin's files and settings. This can't be undone.",
-  "settings.plugins.deleted": "Deleted {name}"
+  "settings.plugins.deleted": "Deleted {name}",
+  "settings.plugins.drop_hint": "Drop archive or folder to import plugin",
+  "settings.drop.unsupported": "Drop a .zip, .tar.gz archive, or a folder"
 }
