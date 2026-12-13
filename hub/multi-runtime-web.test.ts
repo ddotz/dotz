@@ -549,4 +549,160 @@ describe("multi-runtime #models UI", () => {
 		const rtHasBridge = await q<boolean>(v, `return rtSection().some(n => n.querySelector && n.querySelector('[data-open-models="1"]'))`);
 		expect(rtHasBridge).toBe(true);
 	});
+
+	test("searchable dropdown appears for >= 8 options (including folded items), filters folded items, supports Enter/Escape, and omits search on small menus", async () => {
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `
+			const extra = { provider: "openai-codex", selector: "openai-codex/gpt-5.4-mini", name: "GPT-5.4 Mini", reasoning: true, family: "GPT", thinking: ["low", "medium", "high"], effort: "medium", older: false, runtimes: ["omo", "omp"] };
+			M = { ...M, available: [...M.available, extra], pickable: [...M.pickable, extra] };
+			modelsOpen = "orchestrator";
+			renderModels();
+		`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel')`);
+
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-model .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu.has-search .msearch-in")`);
+		const opened = await q<{ focused: boolean; hasFold: boolean; hasHaikuBefore: boolean }>(v, `
+			const inp = document.querySelector(".menu .msearch-in");
+			const labels = [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent);
+			return {
+				focused: document.activeElement === inp,
+				hasFold: Boolean(document.querySelector(".menu .mi.more")),
+				hasHaikuBefore: labels.some(t => t.includes("Claude Haiku 4.0")),
+			};
+		`);
+		expect(opened).toEqual({ focused: true, hasFold: true, hasHaikuBefore: false });
+
+		await run(v, `
+			const inp = document.querySelector(".menu .msearch-in");
+			inp.value = "haiku";
+			inp.dispatchEvent(new Event("input", { bubbles: true }));
+		`);
+		const matched = await q<{ labels: string[]; headers: string[]; hasFold: boolean; hasEmpty: boolean }>(v, `
+			return {
+				labels: [...document.querySelectorAll(".menu .mi .ml")].map(n => n.textContent),
+				headers: [...document.querySelectorAll(".menu .mh")].map(n => n.textContent),
+				hasFold: Boolean(document.querySelector(".menu .mi.more")),
+				hasEmpty: Boolean(document.querySelector(".menu .mempty")),
+			};
+		`);
+		expect(matched.labels).toEqual(["Claude Haiku 4.0"]);
+		expect(matched.headers).toEqual(["이전 모델"]);
+		expect(matched.hasFold).toBe(false);
+		expect(matched.hasEmpty).toBe(false);
+
+		await run(v, `
+			const inp = document.querySelector(".menu .msearch-in");
+			inp.value = "zzzzz";
+			inp.dispatchEvent(new Event("input", { bubbles: true }));
+		`);
+		const emptyState = await q<{ opts: number; emptyText: string }>(v, `
+			return {
+				opts: document.querySelectorAll(".menu .mi").length,
+				emptyText: document.querySelector(".menu .mempty")?.textContent?.trim() || "",
+			};
+		`);
+		expect(emptyState.opts).toBe(0);
+		expect(emptyState.emptyText).toBe("검색 결과가 없어요");
+
+		await run(v, `
+			const inp = document.querySelector(".menu .msearch-in");
+			inp.focus();
+			inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+		`);
+		const afterEsc = await q<{ stillOpen: boolean; val: string; hasFold: boolean }>(v, `
+			const inp = document.querySelector(".menu .msearch-in");
+			return {
+				stillOpen: Boolean(document.querySelector(".menu.has-search")),
+				val: inp ? inp.value : "closed",
+				hasFold: Boolean(document.querySelector(".menu .mi.more")),
+			};
+		`);
+		expect(afterEsc).toEqual({ stillOpen: true, val: "", hasFold: true });
+
+		await run(v, `
+			const inp = document.querySelector(".menu .msearch-in");
+			inp.value = "haiku";
+			inp.dispatchEvent(new Event("input", { bubbles: true }));
+			inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+		`);
+		await waitFor(v, `!document.querySelector(".menu:not([data-leaving])") && pending.orchestrator && pending.orchestrator.model === "${LEGACY_HAIKU}"`);
+		expect(await q<string>(v, `return pending.orchestrator.model`)).toBe(LEGACY_HAIKU);
+
+		await run(v, `document.querySelector('[data-target="orchestrator"] .mt-eff .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu:not([data-leaving]) .mi")`);
+		expect(await q<boolean>(v, `return Boolean(document.querySelector(".menu:not([data-leaving]) .msearch-in"))`)).toBe(false);
+
+		await run(v, `closeMenu(false, true); document.querySelector('[data-target="orchestrator"] .mt-rt .sel').click()`);
+		await waitFor(v, `document.querySelector(".menu:not([data-leaving]) .mi")`);
+		expect(await q<boolean>(v, `return Boolean(document.querySelector(".menu:not([data-leaving]) .msearch-in"))`)).toBe(false);
+		await run(v, `closeMenu(false, true)`);
+	});
+
+	test("logged-out/broken/running omo is treated as not ready by mrRtReady and mrCompatibleRuntimes scopes subscription/unknown providers", async () => {
+		const v = await openModelsView(1280, 900, "light");
+		await run(v, `
+			M = {
+				...M,
+				model_runtimes: {},
+				runtimes: M.runtimes.map(r => {
+					if (r.id === "omo") return { ...r, usable: true, switchable: true, login: { checked: true, ready: false, broken: false, accounts: [] } };
+					if (r.id === "omp") return { ...r, usable: true, switchable: false, login: { checked: true, ready: true, broken: false, accounts: [] } };
+					if (r.id === "claude") return { ...r, usable: true, switchable: true, refusal: null, login: { checked: true, ready: true, broken: false, accounts: ["c@example.com"] } };
+					return r;
+				}),
+			};
+			modelsOpen = "orchestrator";
+			pending.orchestrator = { model: "${OPUS}", thinking: "high", runtime: "omo" };
+			renderModels();
+		`);
+		await waitFor(v, `document.querySelector('[data-target="orchestrator"] .mr-rt-warn')`);
+		const check = await q<{
+			omoReady: boolean;
+			claudeReady: boolean;
+			brokenReady: boolean;
+			runningReady: boolean;
+			resolvedRt: string;
+			omoWarnText: string;
+			omoTag: string;
+			omoCtaTonal: boolean;
+			subAnthropic: string[];
+			openrouter: string[];
+			xai: string[];
+			google: string[];
+		}>(v, `
+			const omo = mrRuntimeById("omo"), claude = mrRuntimeById("claude");
+			const card = document.querySelector('#models [data-mr-rt="omo"]');
+			return {
+				omoReady: mrRtReady(omo),
+				claudeReady: mrRtReady(claude),
+				brokenReady: mrRtReady({ ...claude, login: { checked: true, ready: true, broken: true } }),
+				runningReady: mrRtReady({ ...claude, state: { running: true } }),
+				resolvedRt: mrResolveRuntime("${OPUS}", ""),
+				omoWarnText: document.querySelector('[data-target="orchestrator"] .mr-rt-warn').textContent,
+				omoTag: card.querySelector(".tag").textContent.trim(),
+				omoCtaTonal: Boolean(card.querySelector(".mr-rt-act.tonal")),
+				subAnthropic: mrCompatibleRuntimes("anthropic-subscription/claude-opus-5-5").map(r => r.id),
+				openrouter: mrCompatibleRuntimes("openrouter/foo").map(r => r.id),
+				xai: mrCompatibleRuntimes("xai/grok-4").map(r => r.id),
+				google: mrCompatibleRuntimes("google/gemini-2.5-pro").map(r => r.id),
+			};
+		`);
+		expect(check.omoReady).toBe(false);
+		expect(check.claudeReady).toBe(true);
+		expect(check.brokenReady).toBe(false);
+		expect(check.runningReady).toBe(false);
+		expect(check.resolvedRt).toBe("claude");
+		expect(check.omoWarnText).toContain("지금 설정하기");
+		expect(check.omoTag).not.toBe("준비됨");
+		expect(check.omoCtaTonal).toBe(true);
+		expect(check.subAnthropic).toContain("claude");
+		expect(check.subAnthropic).not.toContain("agy");
+		expect(check.subAnthropic).toEqual(["omo", "omp", "claude"]);
+		expect(check.openrouter).not.toContain("agy");
+		expect(check.openrouter).not.toContain("claude");
+		expect(check.openrouter).toEqual(["omo", "omp"]);
+		expect(check.xai).toEqual(["omo", "omp"]);
+		expect(check.google).toEqual(["omo", "omp"]);
+	});
 });

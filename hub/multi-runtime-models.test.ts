@@ -17,9 +17,10 @@ import {
 	setPinnedModel,
 	updateModels,
 } from "./config.ts";
-import { VerifyRequired, ensureRuntimeReady, modelCommandChange, runCommand, setModelBinding } from "./control.ts";
+import { VerifyRequired, ensureRuntimeReady, modelCommandChange, runCommand, sessionModel, setModelBinding } from "./control.ts";
 import { CROSS_WORKER_SYSTEM_NOTE, runCrossWorker } from "./cross-worker.ts";
 import { emit } from "./events.ts";
+import { lanes, stopLane } from "./lanes.ts";
 import type { MailDeps } from "./mail.ts";
 import type { ModelInfo } from "./providers.ts";
 import { defaultForRole, effectiveRoleModel, modelChoices } from "./role-defaults.ts";
@@ -394,6 +395,125 @@ describe("agy protection regressions: ensureRuntimeReady, role-defaults rtOverri
 			if (prevMode === undefined) delete process.env.DOTZ_CROSS_WORKER_MODE;
 			else process.env.DOTZ_CROSS_WORKER_MODE = prevMode;
 			rmSync(data, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("post-hotfix regressions: agy lane launch, model_runtimes verify guard, & cross-runtime sessionModel", () => {
+	test("POST /api/lanes on agy install with unset models.lanes.model does not 400 and launches on agy", async () => {
+		const origAgy = adapters.agy!;
+		const spawns: SpawnOpts[] = [];
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-agy-lane-"));
+		const laneName = "agy-legacy-default";
+		adapters.agy = {
+			...origAgy,
+			detect: async () => ({ installed: true, version: "1.6.1" }),
+			start(opts: SpawnOpts): AgentProcess {
+				spawns.push(opts);
+				const exited = Promise.withResolvers<number>();
+				return {
+					pid: 4321,
+					exited: exited.promise,
+					events: (async function* () {})(),
+					send() {},
+					abort() {},
+					compact() {},
+					refreshUsage() {},
+					refreshSession() {},
+					watchSubagents() {},
+					kill() {
+						exited.resolve(0);
+					},
+				};
+			},
+		};
+		try {
+			cfg.runtime = "agy";
+			cfg.orchestrator = { ...cfg.orchestrator, runtime: "agy" };
+			cfg.lanes = { ...cfg.lanes, runtime: "agy" };
+			cfg.models = { ...cfg.models, lanes: undefined };
+
+			const res = await asOwner("POST", "/api/lanes", {
+				name: laneName,
+				title: "Agy legacy lane launch",
+				cwd: workDir,
+				brief: "Verify legacy lane launch.\nDone when: smoke check passes",
+				why: "regression test",
+				owner_asked_for_lane: true,
+				force: true,
+			});
+			expect(res.status).toBe(200);
+			const body = (await res.json()) as { ok?: boolean; lane?: string };
+			expect(body.ok).toBe(true);
+			expect(body.lane).toBe(laneName);
+			expect(spawns).toHaveLength(1);
+			expect(lanes.get(laneName)?.runtime).toBe("agy");
+
+			const badRes = await asOwner("POST", "/api/lanes", {
+				name: "agy-bad-explicit",
+				title: "Explicit incompatible model",
+				cwd: workDir,
+				model: "anthropic/claude-opus-5-5:medium",
+				runtime: "agy",
+				brief: "Should reject.\nDone when: rejected",
+				why: "regression test",
+				owner_asked_for_lane: true,
+				force: true,
+			});
+			expect(badRes.status).toBe(400);
+		} finally {
+			if (lanes.has(laneName)) {
+				stopLane(laneName);
+				lanes.delete(laneName);
+			}
+			adapters.agy = origAgy;
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("setModelBinding to an unverified runtime does not bypass ensureRuntimeReady", async () => {
+		const origOmpDetect = adapters.omp!.detect;
+		rmSync(join(DATA_DIR, "runtime-checks"), { recursive: true, force: true });
+		try {
+			cfg.runtime = "omo";
+			cfg.orchestrator = { ...cfg.orchestrator, runtime: "omo" };
+			cfg.lanes = { ...cfg.lanes, runtime: "omo" };
+			cfg.models = { ...cfg.models, workers: { model: "anthropic/claude-sonnet-5-5", thinking: "high", runtime: "omo" } };
+			adapters.omp!.detect = async () => ({ installed: true, version: "19.4.1" });
+			await detectAll(true);
+
+			await setModelBinding("anthropic/claude-sonnet-5-5", { runtime: "omp" });
+			await expect(ensureRuntimeReady("omp")).rejects.toBeInstanceOf(VerifyRequired);
+		} finally {
+			await setModelBinding("anthropic/claude-sonnet-5-5", { runtime: null });
+			adapters.omp!.detect = origOmpDetect;
+			await detectAll(true);
+		}
+	});
+
+	test("sessionModel resolves cross-runtime lanes via runtimeForLane and handles conv prefix", () => {
+		const laneName = "xrt-session-model";
+		cfg.runtime = "omo";
+		cfg.orchestrator = { ...cfg.orchestrator, runtime: "omo" };
+		cfg.lanes = { ...cfg.lanes, runtime: "omo" };
+		lanes.set(laneName, {
+			name: laneName,
+			cwd: tmpdir(),
+			mode: "coding",
+			model: "anthropic/claude-opus-5-5:medium",
+			targetRuntime: "agy",
+			runtime: "agy",
+			status: "running",
+			startedAt: new Date().toISOString(),
+			lastText: "",
+			reports: 0,
+			ctx: { tokens: 0, limit: 0 },
+		} as never);
+		try {
+			expect(sessionModel(`lane:${laneName}`)).toBe("agy/gemini-4-neon-medium");
+			expect(sessionModel("conv:main")).toBe(sessionModel("main"));
+		} finally {
+			lanes.delete(laneName);
 		}
 	});
 });

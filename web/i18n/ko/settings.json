@@ -511,5 +511,7 @@
   "settings.mr.cache_rewrite_hint": "캐시 재작성 · 현재 컨텍스트 {tokens} 토큰을 다음 턴에 다시 캐시해요",
   "settings.mr.open_models_from_rt": "전체 모델·런타임 관리에서 보기",
   "settings.mr.open_models_from_rt_sub": "런타임별 상태, 기본 모델, 모델별 실행 프로그램을 한곳에서 관리해요",
-  "settings.mr.bind_collapsed_sub": "여러 프로그램에서 돌릴 수 있는 모델의 기본 실행 프로그램을 지정해요"
+  "settings.mr.bind_collapsed_sub": "여러 프로그램에서 돌릴 수 있는 모델의 기본 실행 프로그램을 지정해요",
+  "settings.menu.search": "검색...",
+  "settings.menu.no_results": "검색 결과가 없어요"
 }

@@ -36,7 +36,7 @@ import { launchWait, waitingLanes } from "./lanelimits.ts";
 import { msg } from "./i18n.ts";
 import { resolveModelRuntime, runningModel, runningModelFor, runtimeFor, RUNTIME_PROVIDERS, runtimeSupportsModel } from "./runtime/index.ts";
 import { parseRuntimeId } from "./runtime/runtime-id.ts";
-import { effectiveRoleModel } from "./role-defaults.ts";
+import { defaultForRole, effectiveRoleModel } from "./role-defaults.ts";
 import { isAnthropicProvider, parseModelTarget } from "./usage-primary.ts";
 
 // Lanes are the expensive work, and the omp budget gate only sees task-tool workers, so lane launches check the quota here.
@@ -171,11 +171,15 @@ async function launchLaneRoute(req: Request, agent: boolean): Promise<Response> 
 			ownerAskedModel = true;
 		}
 	}
-	const targetSelector = laneModelSelector || selectorOf(lanesModel());
+	let targetSelector = laneModelSelector || selectorOf(lanesModel());
 	const effectiveLaneRuntime = resolveModelRuntime(targetSelector, { explicit: explicitLaneRuntime, explicitModel: Boolean(laneModelSelector), role: "lane" });
 	if (!runtimeSupportsModel(effectiveLaneRuntime, targetSelector)) {
-		return json({ error: `runtime "${effectiveLaneRuntime}" does not support model "${targetSelector}"` }, 400);
+		if (laneModelSelector) {
+			return json({ error: `runtime "${effectiveLaneRuntime}" does not support model "${targetSelector}"` }, 400);
+		}
+		targetSelector = defaultForRole("primary", "lane", effectiveLaneRuntime);
 	}
+	const launchModel = laneModelSelector ?? (explicitLaneRuntime && !runtimeSupportsModel(effectiveLaneRuntime, selectorOf(lanesModel())) ? targetSelector : undefined);
 	const asked = Boolean(b.owner_asked_for_fable) || !agent;
 	const dear = [ownerAskedModel ? undefined : laneModelSelector, b.worker_model].filter(m => m && isExpensive(String(m)));
 	if (dear.length && !asked) return json({ error: `Fable and max/xhigh-effort models (${dear.join(", ")}) run only when the owner explicitly asks for them. Use the defaults, or relaunch with owner_asked_for_fable=true after they ask.` }, 409);
@@ -212,7 +216,7 @@ async function launchLaneRoute(req: Request, agent: boolean): Promise<Response> 
 		}
 	}
 	const est = estimateOf(b.est, String(b.brief ?? ""));
-	const tight = await budgetProblem(String(b.name), est, Boolean(b.force), laneModelSelector, effectiveLaneRuntime);
+	const tight = await budgetProblem(String(b.name), est, Boolean(b.force), launchModel, effectiveLaneRuntime);
 	if (tight) {
 		const resumeAt = new Date(tight.resetAt && tight.resetAt > Date.now() ? tight.resetAt : Date.now() + BUDGET_WINDOW_HOURS * 3600_000).toISOString();
 		deferForLimit(STATE_FILE(), String(b.name), String(b.title ?? "").trim(), resumeAt, progress, log);
@@ -228,7 +232,7 @@ async function launchLaneRoute(req: Request, agent: boolean): Promise<Response> 
 	const origin = { home, asking: asking?.from ? primaryTarget(conv) : asking?.target, askingMessage: asking?.from ? undefined : asking?.replyTo, isWork: (id: string) => Boolean(discord.channels.work[id]), threadParent: (id: string) => discord.channels.threads[id]?.parent };
 	const place = lanePlace({ ...origin, discordForWeb: postSettings().web_lanes });
 	const targetRtForLaunch = explicitLaneRuntime || effectiveLaneRuntime !== runtimeFor("lane").id ? effectiveLaneRuntime : undefined;
-	const lane = launch(String(b.name), cwdStr, String(b.brief ?? ""), laneModelSelector, b.worker_model ? String(b.worker_model) : undefined, asked || (ownerAskedModel && Boolean(laneModelSelector && isExpensive(laneModelSelector))), String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode, targetRtForLaunch, explicitWorkerRuntime);
+	const lane = launch(String(b.name), cwdStr, String(b.brief ?? ""), launchModel, b.worker_model ? String(b.worker_model) : undefined, asked || (ownerAskedModel && Boolean(laneModelSelector && isExpensive(laneModelSelector))), String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode, targetRtForLaunch, explicitWorkerRuntime);
 	if (relay) {
 		lane.relay = relay;
 		persist(lane);

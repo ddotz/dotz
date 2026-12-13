@@ -65,7 +65,7 @@ function mrOpenFlow(rtId) {
   const r = mrRuntimeById(rtId) || (typeof RT !== "undefined" && RT && (RT.runtimes || []).find(x => x.id === rtId));
   if (r && typeof rtFlow === "function") rtFlow({ ...r, login: r.login ? { ...r.login } : r.login });
 }
-const mrRtReady = r => Boolean(r && r.installed && r.hasAdapter && (typeof r.switchable === "boolean" ? r.switchable : r.usable));
+const mrRtReady = r => Boolean(r && r.installed && r.hasAdapter && !(r.state && r.state.running) && !(r.login && r.login.broken) && !(r.login && r.login.checked && !r.login.ready) && (typeof r.switchable === "boolean" ? r.switchable : r.usable));
 function mrRtStatus(r) {
   if (!r || !r.installed) return { label: TX("settings.mr.rt_not_installed"), tone: "muted", cta: "" };
   if (r.state && r.state.running) return { label: TX("settings.mr.rt_checking"), tone: "pri", cta: TX("settings.mr.rt_manage_cta") };
@@ -85,9 +85,10 @@ function mrCompatibleRuntimes(modelSel) {
     const sel = String(modelSel || "");
     const installed = M.runtimes.filter(r => r.installed && r.hasAdapter).map(r => r.id);
     if (/^agy\//.test(sel)) ids = installed.filter(id => id === "agy");
-    else if (/^google\//.test(sel)) ids = installed.filter(id => id === "agy" || id === "omo" || id === "omp");
-    else if (/^anthropic(?:-apikey)?\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp" || id === "claude");
-    else if (/^openai/.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
+    else if (/^google\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
+    else if (/^anthropic(?:-(?:apikey|subscription))?\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp" || id === "claude");
+    else if (/^openai(?:-codex|-apikey|-subscription)?\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
+    else if (/^[^/]+\//.test(sel)) ids = installed.filter(id => id === "omo" || id === "omp");
     else ids = installed;
   }
   return ids.map(id => mrRuntimeById(id)).filter(Boolean);

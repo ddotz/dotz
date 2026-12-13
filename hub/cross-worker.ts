@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { DATA_DIR, DOTZ_ROOT, log, parseSelector, selectorOf, splitThinking, workerModel, writeAtomic } from "./config.ts";
 import { emitEventActivity, statusActivity } from "./activity.ts";
@@ -158,6 +158,13 @@ function saveSession(key: string, sessionRef: string, runtime: string, model: st
 	}
 }
 
+function cleanupOmpOverlay(runtimeId: RuntimeId, id: string): void {
+	if (runtimeId !== "omp") return;
+	try {
+		rmSync(join(DATA_DIR, "conv-sessions", `cross-worker-${id}`), { recursive: true, force: true });
+	} catch {}
+}
+
 function validateCwd(cwd: string): void {
 	if (!isAbsolute(cwd)) throw new Error(`working directory must be an absolute path: ${cwd}`);
 	let isDir = false;
@@ -310,6 +317,7 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 		signal?.removeEventListener("abort", onAbort);
 		if (sessionKey) inFlightSessions.delete(sessionKey);
 		proc.kill();
+		cleanupOmpOverlay(runtimeId, run.id);
 		run.proc = undefined;
 		run.endedAt = Date.now();
 		const totalTokens = Math.max(spendTokens, peakUsageTokens);
@@ -394,7 +402,7 @@ export function startCrossWorker(opts: CrossWorkerOpts): { run: CrossWorkerRun; 
 	runs.set(id, run);
 	trimHistory();
 
-	const env: Record<string, string> = { DOTZ_ROOT, DOTZ_CROSS_WORKER: id, PI_CACHE_RETENTION: "short" };
+	const env: Record<string, string> = { DOTZ_ROOT, DOTZ_CROSS_WORKER: id, DOTZ_CROSS_WORKER_MODE: mode, PI_CACHE_RETENTION: "short" };
 	let proc: AgentProcess;
 	try {
 		proc = adapter.start({
@@ -419,6 +427,7 @@ export function startCrossWorker(opts: CrossWorkerOpts): { run: CrossWorkerRun; 
 	} catch (err) {
 		if (sessionKey) inFlightSessions.delete(sessionKey);
 		run.proc?.kill(true);
+		cleanupOmpOverlay(runtimeId, id);
 		run.proc = undefined;
 		run.status = "failed";
 		run.endedAt = Date.now();

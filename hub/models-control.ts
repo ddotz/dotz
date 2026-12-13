@@ -14,8 +14,8 @@ import { applyChainChange as applyOrchestratorChain, applyModelChange, orch, orc
 import { isProjectTarget } from "./projectchat.ts";
 import { availableModels, ControlError, listProviders, type ModelInfo } from "./providers.ts";
 import { defaultForRole, effectiveRoleModel, modelChoices } from "./role-defaults.ts";
-import { HARNESS_NAMES, resolveModelRuntime, runningModel, runningParts, runningPartsFor, runsAs, runsAsFor, runtimeFor, runtimeForLane, RUNTIME_PROVIDERS, runtimeSupportsModel } from "./runtime/index.ts";
-import { DEFAULT_RUNTIME, parseRuntimeId, rolesOn, workerRuntimeId } from "./runtime/runtime-id.ts";
+import { HARNESS_NAMES, resolveModelRuntime, runningModel, runningModelFor, runningParts, runningPartsFor, runsAs, runsAsFor, runtimeFor, runtimeForLane, RUNTIME_PROVIDERS, runtimeSupportsModel } from "./runtime/index.ts";
+import { DEFAULT_RUNTIME, parseRuntimeId, runtimeIdOf, workerRuntimeId } from "./runtime/runtime-id.ts";
 import { detectAll, lastReport, LOGIN_REFUSAL, loginView, refusalFor, runtimesView } from "./runtime/verify.ts";
 import { MAIN, QUICK } from "./session-key.ts";
 import { applyChainChange as applyLaneChain } from "./lanes.ts";
@@ -92,10 +92,14 @@ export const convModel = (key: string) => {
 	const picked = ownModelOf(key) ?? convs.kindModel(key);
 	return picked ? parseSelector(picked) : orchestratorModel();
 };
-export const sessionModel = (key: string): string =>
-	key.startsWith("lane:")
-		? runningModel("lane", lanes.get(key.slice(5))?.model ?? selectorOf(lanesModel()))
-		: runningModel("orchestrator", selectorOf(key === MAIN ? orchestratorModel() : convModel(key)));
+export const sessionModel = (key: string): string => {
+	const clean = key.startsWith("conv:") ? key.slice(5) : key;
+	if (clean.startsWith("lane:")) {
+		const lane = lanes.get(clean.slice(5));
+		return lane ? runningModelFor(runtimeForLane(lane).id, lane.model) : runningModel("lane", selectorOf(lanesModel()));
+	}
+	return runningModel("orchestrator", selectorOf(clean === MAIN ? orchestratorModel() : convModel(clean)));
+};
 
 const projectModels = (): Record<string, { own: string; active: string; kind?: string; runs_as?: string }> => {
 	const out = Object.fromEntries(convs.conversations().filter(c => modelConv(c.key) && (c.meta.ownModel || convs.kindModel(c.key) || convs.live(c))).map(c => [c.key, { own: c.meta.ownModel ?? "", active: convs.live(c) ? runningModel("orchestrator", c.o.orch.activeModel) : "", ...(convs.kindModel(c.key) ? { kind: convs.kindModel(c.key) } : {}), ...runsAs("orchestrator", selectorOf(convModel(c.key))) }]));
@@ -118,13 +122,15 @@ export class ForceRequired extends ControlError {
 	}
 }
 
+const isActiveRoleRuntime = (id: string): boolean => runtimeIdOf("orchestrator") === id || runtimeIdOf("lane") === id || workerRuntimeId() === id;
+
 export async function ensureRuntimeReady(runtimeId: string, _explicit = false): Promise<void> {
 	const detected = (await detectAll(false)).find(d => d.id === runtimeId);
 	const login = detected?.installed && detected.hasAdapter ? await loginView(runtimeId as never, false) : undefined;
 	if (!detected?.installed || !detected.hasAdapter) {
 		throw new VerifyRequired(refusalFor(runtimeId, detected, lastReport(runtimeId), login) ?? "설치되어 있지 않아요", runtimeId, false);
 	}
-	const active = rolesOn(runtimeId);
+	const active = isActiveRoleRuntime(runtimeId);
 	if (login?.checked && !login.ready && (runtimeId !== DEFAULT_RUNTIME || !active)) {
 		throw new VerifyRequired(LOGIN_REFUSAL, runtimeId, true, login.command);
 	}
@@ -324,7 +330,7 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 	if (!isConv && !explicitRuntime && resolved.model) {
 		const detectedList = await detectAll(false);
 		const avail = detectedList
-			.filter(d => d.installed && d.hasAdapter && (rolesOn(d.id) || d.id === DEFAULT_RUNTIME || !refusalFor(d.id, d, lastReport(d.id))))
+			.filter(d => d.installed && d.hasAdapter && (isActiveRoleRuntime(d.id) || d.id === DEFAULT_RUNTIME || !refusalFor(d.id, d, lastReport(d.id))))
 			.map(d => d.id);
 		if (avail.length) availableRuntimes = avail;
 	}

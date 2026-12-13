@@ -235,7 +235,8 @@ installEscalations();
 setCrossWorkerNotifier(run => {
 	const text = formatCrossWorkerNotice(run), src = run.source, fallback = (why: string, e: unknown) => { log(`cross-worker ${run.id} ${why} deliver failed (${(e as Error).message}); delivering to main`); deliver(text); };
 	if (src.startsWith("lane:")) { const name = src.slice(5), lane = lanes.get(name); if (!lane || lane.ownerStopped) return void deliver(`[lane:${name} stopped]\n${text}`); try { sendToLane(name, text, undefined, true); } catch (e) { fallback(`lane:${name}`, e); } return; }
-	if (src && src !== "orchestrator" && src !== "main") { const key = src.startsWith("conv:") ? src.slice(5) : src; try { convs.deliverTo(key, text, { target: primaryTarget(key) }); } catch (e) { fallback(key, e); } } else deliver(text);
+	const convKey = src && src !== "orchestrator" && src !== "main" ? convs.keyOf(src.startsWith("conv:") ? src.slice(5) : src) : MAIN;
+	if (convKey !== MAIN && convs.get(convKey)) { try { convs.deliverTo(convKey, text, { target: primaryTarget(convKey) }); } catch (e) { fallback(convKey, e); } } else deliver(text);
 });
 
 // Result files ([file] lines, discord.ts) go out only when GET /api/file would serve them (inside the roots, or named in a [file] line of a sent message); a file too big to attach goes

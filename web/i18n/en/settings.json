@@ -561,5 +561,7 @@
   "settings.mr.cache_rewrite_hint": "Cache rewrite · {tokens} context tokens will be re-cached next turn",
   "settings.mr.open_models_from_rt": "Open models & runtimes",
   "settings.mr.open_models_from_rt_sub": "Manage runtime status, default models, and per-model runtimes in one place",
-  "settings.mr.bind_collapsed_sub": "Choose which runtime runs models supported by multiple runtimes"
+  "settings.mr.bind_collapsed_sub": "Choose which runtime runs models supported by multiple runtimes",
+  "settings.menu.search": "Search...",
+  "settings.menu.no_results": "No matches"
 }

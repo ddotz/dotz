@@ -11,6 +11,8 @@ export type CrossWorkerHooks = {
 	keyProvider: (pi: any, worker?: boolean) => void;
 };
 
+const READONLY_BLOCKED_TOOLS = new Set(["edit", "write", "edit_file", "write_file", "patch", "apply_patch", "ast_edit", "multi_edit", "multiedit", "notebook_edit", "notebookedit", "lsp_rename"]);
+
 export function installCrossWorkerSession(pi: any, hooks: CrossWorkerHooks): void {
 	hooks.keepClaudeAiConnectorsOff();
 	hooks.keyProvider(pi, true);
@@ -20,6 +22,13 @@ export function installCrossWorkerSession(pi: any, hooks: CrossWorkerHooks): voi
 	hooks.installOutputCap(pi);
 	hooks.installCompactKept(pi);
 	hooks.shortCache(pi, "main");
+	if (process.env.DOTZ_CROSS_WORKER_MODE === "readonly") {
+		pi.on("tool_call", (event: any) => {
+			if (READONLY_BLOCKED_TOOLS.has(String(event?.toolName ?? "").toLowerCase())) {
+				return { block: true, reason: "Blocked by dotz: cross-worker is running in readonly mode." };
+			}
+		});
+	}
 }
 
 export function workerTool(pi: any, call: HubCall): void {

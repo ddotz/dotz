@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workerTool } from "../extension/worker-tool.ts";
+import { installCrossWorkerSession, workerTool } from "../extension/worker-tool.ts";
 import { jsonZod } from "../extension/schema.ts";
 import { cfg, DATA_DIR } from "./config.ts";
 import {
@@ -34,6 +34,7 @@ const savedOrch = structuredClone(cfg.orchestrator);
 const savedLanes = structuredClone(cfg.lanes);
 const savedRuntime = cfg.runtime;
 const origOmo = adapters.omo!;
+const origOmp = adapters.omp!;
 const origAgy = adapters.agy!;
 const patchableBun = Bun as unknown as { spawn: unknown };
 
@@ -98,6 +99,7 @@ function makeControlledAdapter(onStart?: (o: SpawnOpts, push: (ev: AgentEvent) =
 
 afterEach(async () => {
 	adapters.omo = origOmo;
+	adapters.omp = origOmp;
 	adapters.agy = origAgy;
 	await detectAll(true);
 	setCrossWorkerNotifier(undefined);
@@ -687,5 +689,89 @@ describe("GET /api/runtimes/:id SSOT and extension dotz_worker tool", () => {
 		const aborted = await registered.execute("4", { action: "abort", id: "cw_bg" });
 		expect(aborted.content[0].text).toContain("aborted cross-worker cw_bg");
 		expect(calls.at(-1)?.path).toBe("/api/cross-workers/cw_bg/abort");
+	});
+
+	test("omp cross-worker passes DOTZ_CROSS_WORKER_MODE and cleans up conv-sessions/cross-worker-<id> on completion", async () => {
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-omp-clean-"));
+		const calls: SpawnOpts[] = [];
+		let createdOverlayDir = "";
+		adapters.omp = {
+			...origOmp,
+			detect: async () => ({ installed: true, version: "19.4.1" }),
+			start(o: SpawnOpts): AgentProcess {
+				calls.push(o);
+				ompArgv(o);
+				createdOverlayDir = join(DATA_DIR, "conv-sessions", `cross-worker-${o.env.DOTZ_CROSS_WORKER}`);
+				expect(existsSync(createdOverlayDir)).toBe(true);
+				const exited = Promise.withResolvers<number>();
+				return {
+					pid: 7777,
+					exited: exited.promise,
+					events: (async function* () {
+						yield { type: "assistant", text: "omp done", stop: "stop" } as AgentEvent;
+						yield { type: "turn_end" } as AgentEvent;
+					})(),
+					send() {},
+					abort() {},
+					compact() {},
+					refreshUsage() {},
+					refreshSession() {},
+					watchSubagents() {},
+					kill() {
+						exited.resolve(0);
+					},
+				};
+			},
+		};
+		try {
+			const res = await runCrossWorker({
+				prompt: "inspect",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omp",
+				mode: "readonly",
+				cwd: workDir,
+			});
+			expect(res.status).toBe("done");
+			expect(calls[0]!.env.DOTZ_CROSS_WORKER_MODE).toBe("readonly");
+			expect(createdOverlayDir).toContain(`cross-worker-${res.id}`);
+			expect(existsSync(createdOverlayDir)).toBe(false);
+		} finally {
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("installCrossWorkerSession blocks edit and write tools when DOTZ_CROSS_WORKER_MODE=readonly", () => {
+		const prevMode = process.env.DOTZ_CROSS_WORKER_MODE;
+		const noop = () => {};
+		const hooks = {
+			enforceRules: noop,
+			workerGuard: noop,
+			installOutputCap: noop,
+			installTaskCap: noop,
+			installCompactKept: noop,
+			shortCache: noop,
+			keepClaudeAiConnectorsOff: noop,
+			keyProvider: noop,
+		};
+		try {
+			process.env.DOTZ_CROSS_WORKER_MODE = "readonly";
+			const roHandlers: Array<(ev: any) => any> = [];
+			installCrossWorkerSession({ on: (ev: string, fn: (e: any) => any) => ev === "tool_call" && roHandlers.push(fn) }, hooks);
+			expect(roHandlers).toHaveLength(1);
+			for (const toolName of ["edit", "write", "edit_file", "write_file", "patch", "multi_edit", "notebook_edit", "lsp_rename"]) {
+				const out = roHandlers[0]!({ toolName });
+				expect(out?.block).toBe(true);
+				expect(out?.reason).toContain("readonly");
+			}
+			expect(roHandlers[0]!({ toolName: "read" })).toBeUndefined();
+
+			process.env.DOTZ_CROSS_WORKER_MODE = "edit";
+			const editHandlers: Array<(ev: any) => any> = [];
+			installCrossWorkerSession({ on: (ev: string, fn: (e: any) => any) => ev === "tool_call" && editHandlers.push(fn) }, hooks);
+			expect(editHandlers).toHaveLength(0);
+		} finally {
+			if (prevMode === undefined) delete process.env.DOTZ_CROSS_WORKER_MODE;
+			else process.env.DOTZ_CROSS_WORKER_MODE = prevMode;
+		}
 	});
 });
