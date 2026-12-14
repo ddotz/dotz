@@ -66,7 +66,7 @@ import { activeEphemeralKeys, startReflection } from "./reflect.ts";
 import { recipeBlock } from "./recipes.ts";
 import { stalledBlocked } from "./projectinfo.ts";
 import { syncFeatureWatches } from "./features.ts";
-import { startSchedules, stopSchedules } from "./schedule.ts";
+import { dropChannelSchedules, startSchedules, stopSchedules } from "./schedule.ts";
 import { fireSchedule, namingDeps, startRunWatch } from "./schedule-fire.ts";
 import { syncRoutineSchedules } from "./custom.ts";
 import { harnessLabel, startHarnessUpdate, updateHooks } from "./update.ts";
@@ -266,7 +266,7 @@ migratePostSettings(discord.status.enabled);
 setWebLane(name => laneSpot(name)?.web === true);
 setTrashChannels({ take: discord.takeLaneChannel, put: discord.putLaneChannel, remove: discord.deleteChannel });
 discord.setLaneReleaseHandler((id, deleted) => void dropChannelNotices(`ch:${id}`, !deleted));
-discord.setChannelGoneHandler(id => { dropChannelNotices(`ch:${id}`); if (clearChannel(id)) log(`work channel ${id} is gone; its logins and monitors were released`); });
+discord.setChannelGoneHandler(id => { dropChannelNotices(`ch:${id}`); dropChannelSchedules(`ch:${id}`); if (clearChannel(id)) log(`work channel ${id} is gone; its logins and monitors were released`); });
 
 await loadPlugins(DATA_DIR, log);
 const onOwner = (m: discord.Incoming) => {

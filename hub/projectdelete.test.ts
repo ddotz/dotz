@@ -1,11 +1,13 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR, now } from "./config.ts";
+import { DATA_DIR, now, paths } from "./config.ts";
 import { emit } from "./events.ts";
 import { countChannelNotices } from "./notices.ts";
 import { deleteProject, type DeleteDeps, planDelete, ProjectDeleteError } from "./projectdelete.ts";
 import { loadProjects, removeProject, saveProject } from "./projects.ts";
+import { advance } from "./runtime/test-clock.ts";
+import { addSchedule, listSchedules, removeSchedule, startSchedules, stopSchedules } from "./schedule.ts";
 import { allWatches, removeWatch } from "./watch.ts";
 import { clearChannel, getSetup, setupChannel } from "./workchannels.ts";
 
@@ -44,6 +46,7 @@ beforeEach(() => {
 function dropSeeded() {
 	clearChannel("7001");
 	for (const w of allWatches().filter(w => /^(?:ch-7001-|login-example-test)/.test(w.name))) removeWatch(w.id);
+	for (const s of listSchedules()) removeSchedule(s.id);
 }
 
 afterAll(() => {
@@ -125,4 +128,28 @@ test("deleting a project ends its channel's conversation session, and a refused 
 	running = {};
 	await deleteProject("ch:7001", {}, deps);
 	expect(ended).toEqual(["ch:7001"]);
+});
+
+test("deleting a project removes schedules bound to its channel, cancels their timers, and keeps other channels and global schedules", async () => {
+	seed();
+	const fired: string[] = [];
+	startSchedules(s => fired.push(s.id));
+	try {
+		const a = addSchedule({ text: "채널 단발", in_minutes: 10, conv: "ch:7001" });
+		const b = addSchedule({ text: "채널 반복", in_minutes: 10, every_minutes: 60, conv: "ch:7001" });
+		const other = addSchedule({ text: "다른 채널", in_minutes: 10, conv: "ch:7002" });
+		const global = addSchedule({ text: "전역 예약", in_minutes: 10 });
+		expect(planDelete("ch:7001", deps).schedules).toBe(2);
+		const r = await deleteProject("ch:7001", {}, deps);
+		expect(r.removed).toMatchObject({ notices: 1, schedules: 2 });
+		expect(listSchedules().map(s => s.id).sort()).toEqual([other.id, global.id].sort());
+		const storedIds = (JSON.parse(readFileSync(paths.schedules, "utf8")) as { id: string }[]).map(s => s.id).sort();
+		expect(storedIds).toEqual([other.id, global.id].sort());
+		expect(storedIds).not.toContain(a.id);
+		expect(storedIds).not.toContain(b.id);
+		await advance(20 * 60_000);
+		expect(fired.sort()).toEqual([other.id, global.id].sort());
+	} finally {
+		stopSchedules();
+	}
 });

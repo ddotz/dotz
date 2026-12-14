@@ -233,6 +233,32 @@ export function removeSchedule(id: string): boolean {
 	return true;
 }
 
+export function countChannelSchedules(conv: string): number {
+	let n = 0;
+	for (const s of items) if (s.conv === conv) n++;
+	return n;
+}
+
+export function dropChannelSchedules(conv: string): number {
+	let removed = 0;
+	let write = 0;
+	for (let i = 0; i < items.length; i++) {
+		const s = items[i]!;
+		if (s.conv === conv) {
+			clearTimeout(timers.get(s.id));
+			timers.delete(s.id);
+			lateQueue.delete(s.id);
+			removed++;
+		} else {
+			items[write++] = s;
+		}
+	}
+	if (!removed) return 0;
+	items.length = write;
+	save();
+	return removed;
+}
+
 export const listSchedules = () => [...items];
 /** The fires of the last RUN_KEEP_MS, oldest first (a one-shot's record outlives its entry). */
 export const listScheduleRuns = (): ScheduleRun[] => {

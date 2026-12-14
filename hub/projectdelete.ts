@@ -12,6 +12,7 @@ import { convs } from "./convsessions.ts";
 import { countChannelNotices, dropChannelNotices } from "./notices.ts";
 import { loadProjectInfo, removeProjectInfo } from "./projectinfo.ts";
 import { loadProjects, removeProject } from "./projects.ts";
+import { countChannelSchedules, dropChannelSchedules } from "./schedule.ts";
 import { allWatches } from "./watch.ts";
 import { clearChannel, getSetup, homeChannel, watchLabel } from "./workchannels.ts";
 
@@ -55,6 +56,7 @@ export type DeletePlan = {
 	logins: { name: string; shared: boolean }[];
 	standing?: string;
 	notices: number;
+	schedules: number;
 	messages: number;
 	running: string[];
 	archive: string;
@@ -83,13 +85,14 @@ export function planDelete(key: string, deps: DeleteDeps = defaultDeps): DeleteP
 		key: `ch:${id}`, channel: `ch:${id}`, name, monitors, logins,
 		...(setup?.standing ? { standing: setup.standing } : {}),
 		notices: countChannelNotices(`ch:${id}`),
+		schedules: countChannelSchedules(`ch:${id}`),
 		messages: historyEvents(`ch:${id}`, 100_000).length,
 		running: deps.running(id),
 		archive: archivePath(id, name),
 	};
 }
 
-export type DeleteResult = { ok: true; channel: string; name: string; removed: { notices: number }; kept: { monitors: number; logins: number }; archive: string | null; discord: { ok: boolean; error?: string } };
+export type DeleteResult = { ok: true; channel: string; name: string; removed: { notices: number; schedules: number }; kept: { monitors: number; logins: number }; archive: string | null; discord: { ok: boolean; error?: string } };
 
 // Refuses a built-in channel and a channel with a running session (naming it); then removes everything. A Discord failure does not stop it:
 // the project is gone here, and the result says the channel is still there.
@@ -107,11 +110,12 @@ export async function deleteProject(key: string, opts: { archive?: boolean } = {
 	await deps.endSession?.(plan.channel);
 	clearChannel(id);
 	const notices = dropChannelNotices(plan.channel);
+	const schedules = dropChannelSchedules(plan.channel);
 	removeProject(plan.channel);
 	removeProjectInfo(plan.channel);
 	let result: DeleteResult["discord"] = { ok: true };
 	await deps.removeChannel(id).catch(e => {
 		result = { ok: false, error: (e as Error).message };
 	});
-	return { ok: true, channel: plan.channel, name: plan.name, removed: { notices }, kept: { monitors: plan.monitors.length, logins: plan.logins.length }, archive, discord: result };
+	return { ok: true, channel: plan.channel, name: plan.name, removed: { notices, schedules }, kept: { monitors: plan.monitors.length, logins: plan.logins.length }, archive, discord: result };
 }
