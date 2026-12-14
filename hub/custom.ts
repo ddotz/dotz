@@ -123,6 +123,9 @@ export function projectsView(input: { lanes: Array<Record<string, unknown>>; cha
 		const record = input.records?.[p.recordKey] ?? input.records?.[p.key];
 		if (!record) continue;
 		p.record = record;
+		// The record's last save counts as activity, as the web list's prjLastAt reads it: a project made with no session yet (dotz_channel create)
+		// sorts by when it was made instead of last, where the status snapshot's 20 rows (hub/relay-snapshot.ts) and peers' 30 cut it off.
+		p.newest = Math.max(p.newest, Date.parse(record.updated) || 0);
 		if (record.hidden === true && !p.channel) {
 			if (p.pinned) { p.pinned = false; const idx = pinned.indexOf(p); if (idx >= 0) pinned.splice(idx, 1); }
 			hidden.add(p.key);
