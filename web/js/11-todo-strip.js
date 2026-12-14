@@ -330,11 +330,16 @@ function sysTaskLine(e, title, hm, id) {
     el("span", { class: "ct-nm" }, el("span", { class: "ct-lb" }, el("span", { class: "ct-kind", text: hm ? `${kind} · ` : kind }), hm ? el("span", { text: hm }) : null), el("span", { class: "cv-sys-tx ct-t", text: title })), st);
   return el("div", { class: "cv-sys cv-task", role: "group" }, hd);
 }
+const sysTaskTitle = (e, text) => {
+  const id = typeof e.worker === "string" ? e.worker : "";
+  const task = id && (laneOfRow(id) || e.system === "subagent" ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
+  return task ? task[1].trim() : "";
+};
 function sysLine(e, text, hm) {
-  const id = typeof e.worker === "string" ? e.worker : "", task = id && (laneOfRow(id) || e.system === "subagent" ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
+  const id = typeof e.worker === "string" ? e.worker : "", title = sysTaskTitle(e, text);
   if (e.work) workRowNote(e.work, e.work.at);
   else if (id && Date.now() - Date.parse(e.ts) < SYS_FRESH_MS) workRowNote({ id, status: "running" }, Date.parse(e.ts));
-  if (task) return sysTaskLine(e, task[1].trim(), hm, id);
+  if (title) return sysTaskLine(e, title, hm, id);
   const st = el("span", { class: "cv-sys-st", hidden: true }, el("span", { class: "dot" }), el("span"));
   const kids = [icon("lanes"), el("span", { class: "cv-sys-tx", text }), st, hm ? el("span", { class: "cv-sys-mt", text: hm }) : null];
   if (!id) return el("div", { class: "cv-sys", role: "note" }, ...kids);
@@ -526,11 +531,14 @@ function chatPush(en, bulk) {
     if (handedCard && CS.seg) { csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from || "", key: promptKey(String(e.text ?? "").trim()), hid: String(e.handed_id ?? "") }); return; }
     if (handedCard && e.handed_id && e.from) csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from, key: "", hid: String(e.handed_id) });
     if (wake && CS.seg) { csWakeQueue(wake); return; }
-    if (CS.group) workDone(CS.group);
-    csGroupDrop();
+    const sysTask = e.kind === "out" && !!e.system && !!sysTaskTitle(e, String(e.text ?? "").trim());
+    if (!sysTask) {
+      if (CS.group) workDone(CS.group);
+      csGroupDrop();
+    }
     if (wake || OWNER.has(e.kind) || handedCard) wakeQuiet();
     if (e.kind === "message" || e.kind === "lane_message" || handedCard) csAsk(promptKey(String(e.text ?? "")) || "*");
-    if (isSettingsT(target) && eventTarget(e) === target) { if (e.kind === "message") turnStart(target, Date.parse(e.ts) || Date.now()); else if (e.kind === "out" && !e.update_key) turnEnd(target); }
+    if (isSettingsT(target) && eventTarget(e) === target) { if (e.kind === "message") turnStart(target, Date.parse(e.ts) || Date.now()); else if (e.kind === "out" && !e.update_key && !e.system) turnEnd(target); }
     const pkey = e.kind === "out" && e.update_key ? `${e.target ?? ""}|${e.update_key}` : "";
     const et = eventTarget(e) || "", laneT = isLaneT(et) ? et : "";
     // One progress note per target+key (newest text at the newest position; a session keeps only its newest note);
@@ -550,7 +558,7 @@ function chatPush(en, bulk) {
     if (n) {
       const day = dayDiv(e.ts);   // only above a drawn row: a conversation of rows that draw nothing keeps its empty state
       if (g) { csGroupStart(g); csWakeRow(n, day); }
-      else if (!OWNER.has(e.kind) && !handedCard && !pkey && !e.live) answerWake(n, e);
+      else if (!OWNER.has(e.kind) && !handedCard && !pkey && !e.live && !sysTask) answerWake(n, e);
       if (!pkey) csParked(parked ? n : null);
       n.dataset.ts = e.ts;   // the notice jump finds its source message by this (30-notices.js ntFind)
       if (!n.classList.contains("wl-row")) rpMark(n, e);
@@ -595,7 +603,9 @@ function workDone(g) {
 function markLive() {
   const g = CS.group;
   if (!g) return;
-  const live = isWorking(target) && tlTail() === g.node;
+  let tail = tlTail();
+  while (tail && tail.classList.contains("cv-tasks")) tail = tail.previousElementSibling;
+  const live = isWorking(target) && tail === g.node;
   if (g.live === live) return;
   if (live) csGroupLive(); else workDone(g);
 }

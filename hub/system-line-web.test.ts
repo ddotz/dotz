@@ -90,3 +90,99 @@ test("a subagent spawn card renders in the task grid, updates live to done, and 
 	await v.evaluate(`(document.querySelector("#tl .cv-tasks:last-child .cv-task .ct-hd").click(), 0)`);
 	await waitFor(v, `SUBD && SUBD.id === "tc-sub1" && SUBD.source === "conv:ch:99"`);
 }, 20_000);
+
+test("invoke_subagent stays merged in one work group before its subagent cards across live stream and re-render", async () => {
+	const v = new Bun.WebView({ width: 760, height: 800 });
+	views.push(v);
+	await v.navigate(`http://127.0.0.1:${server.port}/?sys=4#chat`);
+	await waitFor(v, `S && document.querySelector("#tl .cv-sys")`);
+	const now = Date.now();
+	const t0 = new Date(now - 4000).toISOString();
+	const t1 = new Date(now - 3000).toISOString();
+	const t2 = new Date(now - 2000).toISOString();
+	const t3 = new Date(now - 1000).toISOString();
+	const t4 = new Date(now).toISOString();
+	const call1 = { ts: t1, kind: "activity", source: "orchestrator", type: "tool_call", tool: "invoke_subagent", call_id: "tc-audit", text: "Run invoke_subagent", intent: "Run invoke_subagent" };
+	const card1 = { ts: t1, kind: "out", source: "gateway", target: "web", text: "서브에이전트를 시작했어요: Dotz Tech Debt Auditor", system: "subagent", worker: "tc-audit", subSource: "orchestrator" };
+	const res1 = { ts: t2, kind: "activity", source: "orchestrator", type: "tool_result", tool: "invoke_subagent", call_id: "tc-audit", text: '{"conversationId":"sub-1"}' };
+	const call2 = { ts: t2, kind: "activity", source: "orchestrator", type: "tool_call", tool: "invoke_subagent", call_id: "tc-test", text: "Run invoke_subagent", intent: "Run invoke_subagent" };
+	const card2 = { ts: t2, kind: "out", source: "gateway", target: "web", text: "서브에이전트를 시작했어요: Test Verifier", system: "subagent", worker: "tc-test", subSource: "orchestrator" };
+	const res2 = { ts: t3, kind: "activity", source: "orchestrator", type: "tool_result", tool: "invoke_subagent", call_id: "tc-test", text: '{"conversationId":"sub-2"}' };
+	const think = { ts: t0, kind: "activity", source: "orchestrator", type: "thinking", text: "생각을 정리하는 중" };
+	const reply = { ts: t4, kind: "out", source: "orchestrator", target: "web", text: "서브에이전트 두 개를 시작했어요." };
+
+	const inspect = `(() => {
+		const kids = [...document.querySelectorAll("#tl > :not(#tl-top):not(.a-div)")];
+		const tail = kids.slice(-3);
+		const works = [...document.querySelectorAll("#tl > details.work")];
+		const taskGrids = [...document.querySelectorAll("#tl > .cv-tasks")];
+		for (const w of works) if (!w.open) w.querySelector("summary").click();
+		const rows = works.map(w => [...w.querySelectorAll(".lr")].map(r => ({
+			label: r.querySelector(".lr-l")?.textContent,
+			ok: !!r.querySelector(".dot.ok"),
+			pri: !!r.querySelector(".dot.pri"),
+		})));
+		return {
+			workCount: works.length,
+			tailClasses: tail.map(n => n.tagName === "DETAILS" ? "work" : n.classList.contains("cv-tasks") ? "cv-tasks" : n.classList.contains("bm") ? "bm" : n.className),
+			cardCount: taskGrids.at(-1)?.querySelectorAll(".cv-task").length ?? 0,
+			rows,
+		};
+	})()`;
+
+	await v.evaluate(`(
+		S.orchestrator.status = "working",
+		ingestAct(${JSON.stringify(think)}),
+		ingestAct(${JSON.stringify(call1)}),
+		document.querySelector("#tl > details.work:last-of-type > summary").click(),
+		ingestMsg(${JSON.stringify(card1)}),
+		ingestAct(${JSON.stringify(res1)}),
+		0
+	)`);
+	const midLive = await v.evaluate(`(() => {
+		const w = [...document.querySelectorAll("#tl > details.work")].at(-1);
+		const tasks = [...document.querySelectorAll("#tl > .cv-tasks")].at(-1);
+		return {
+			live: w.classList.contains("live"),
+			workBeforeCards: !!(w.compareDocumentPosition(tasks) & Node.DOCUMENT_POSITION_FOLLOWING),
+			workCount: document.querySelectorAll("#tl > details.work").length,
+		};
+	})()`);
+	expect(midLive).toEqual({ live: true, workBeforeCards: true, workCount: 1 });
+
+	await v.evaluate(`(
+		ingestAct(${JSON.stringify(call2)}),
+		ingestMsg(${JSON.stringify(card2)}),
+		ingestAct(${JSON.stringify(res2)}),
+		S.orchestrator.status = "idle",
+		ingestMsg(${JSON.stringify(reply)}),
+		0
+	)`);
+	const expected = {
+		workCount: 1,
+		tailClasses: ["work", "cv-tasks", "bm"],
+		cardCount: 2,
+		rows: [[
+			{ label: "Run invoke_subagent", ok: true, pri: false },
+			{ label: "Run invoke_subagent", ok: true, pri: false },
+		]],
+	};
+	expect(await v.evaluate(inspect)).toEqual(expected);
+
+	await v.resize(390, 800);
+	await v.evaluate(`(renderAll(true), 0)`);
+	expect(await v.evaluate(inspect)).toEqual(expected);
+
+	await v.evaluate(`(() => {
+		const s = ts("main");
+		s.acts = [${JSON.stringify(call1)}, ${JSON.stringify(res1)}];
+		s.msgs = [${JSON.stringify(HISTORY[0])}, ${JSON.stringify(card1)}, ${JSON.stringify(reply)}];
+		renderAll(true);
+	})()`);
+	expect(await v.evaluate(inspect)).toEqual({
+		workCount: 1,
+		tailClasses: ["work", "cv-tasks", "bm"],
+		cardCount: 1,
+		rows: [[{ label: "Run invoke_subagent", ok: true, pri: false }]],
+	});
+}, 20_000);

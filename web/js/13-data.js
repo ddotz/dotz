@@ -235,7 +235,7 @@ function renderAll0(keepScroll) {
   let i = from ? A.findIndex(a => a.ts >= from) : 0, j = from ? M.findIndex(m => m.ts >= from) : 0;
   if (i < 0) i = A.length;
   while (i < A.length || j < M.length) {
-    if (j < M.length && (i >= A.length || M[j].ts <= A[i].ts)) {
+    if (j < M.length && (i >= A.length || (M[j].kind === "out" && M[j].system ? M[j].ts < A[i].ts : M[j].ts <= A[i].ts))) {
       const m = M[j++];
       chatPush({ m }, true);
       if (s.gaps.has(m.ts) && M[j]?.ts !== m.ts) { tl.append(chatGapNode(m.ts)); csGroupDrop(); csBreak(); }
