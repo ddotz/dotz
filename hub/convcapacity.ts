@@ -4,8 +4,9 @@
 // (capacityFrom) is what the tests pin. `conversations.max_live` in config still fixes the number when the owner sets it.
 import { cpus, freemem, loadavg, platform, totalmem } from "node:os";
 import { readFileSync } from "node:fs";
-import { processTable } from "./agent-tree.ts";
+import { processTable, treeRss } from "./agent-tree.ts";
 import { overloaded, reserveGb, sampleMachine } from "./limits.ts";
+export { treeRss } from "./agent-tree.ts";
 
 export type Sample = { availBytes: number; totalBytes: number; cpus: number; load1: number; live: number; perSessionBytes: number };
 export type Capacity = { max: number; reason: string };
@@ -45,31 +46,6 @@ export function availableBytes(vmStat?: string, meminfo?: string): number {
 		if (Number.isFinite(kb)) return kb * 1024;
 	}
 	return freemem();
-}
-
-/** RSS (bytes) of each pid together with its whole process tree, from the shared `pid ppid rss ...` listing (hub/agent-tree.ts). */
-export function treeRss(ps: string, roots: readonly number[]): number[] {
-	const kids = new Map<number, number[]>();
-	const rss = new Map<number, number>();
-	for (const line of ps.split("\n")) {
-		const [pid, ppid, kb] = line.trim().split(/\s+/).map(Number);
-		if (!pid || !Number.isFinite(kb)) continue;
-		rss.set(pid, kb! * 1024);
-		kids.set(ppid!, [...(kids.get(ppid!) ?? []), pid]);
-	}
-	return roots.map(root => {
-		let sum = 0;
-		const todo = [root];
-		const seen = new Set<number>();
-		while (todo.length) {
-			const p = todo.pop()!;
-			if (seen.has(p)) continue;
-			seen.add(p);
-			sum += rss.get(p) ?? 0;
-			todo.push(...(kids.get(p) ?? []));
-		}
-		return sum;
-	});
 }
 
 const run = async (cmd: string[]): Promise<string> => {

@@ -106,6 +106,30 @@ export function descendantsOf<T extends { pid: number; ppid: number }>(rows: rea
 	return out;
 }
 
+export function treeRss(ps: string, roots: readonly number[]): number[] {
+	const kids = new Map<number, number[]>();
+	const rss = new Map<number, number>();
+	for (const line of ps.split("\n")) {
+		const [pid, ppid, kb] = line.trim().split(/\s+/).map(Number);
+		if (!pid || !Number.isFinite(kb)) continue;
+		rss.set(pid, kb! * 1024);
+		kids.set(ppid!, [...(kids.get(ppid!) ?? []), pid]);
+	}
+	return roots.map(root => {
+		let sum = 0;
+		const todo = [root];
+		const seen = new Set<number>();
+		while (todo.length) {
+			const p = todo.pop()!;
+			if (seen.has(p)) continue;
+			seen.add(p);
+			sum += rss.get(p) ?? 0;
+			todo.push(...(kids.get(p) ?? []));
+		}
+		return sum;
+	});
+}
+
 /**
  * The recorded processes that are provably still the same ones: same pid and start time, a parent that is pid 1 or another such
  * process (the agent died and they were handed to init), never the gateway, pid 1 or a live agent; plus what they started since.

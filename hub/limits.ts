@@ -68,14 +68,29 @@ export function agentLimits(m: Machine, running: Running, caps: Caps = {}): Limi
 
 // macOS `vm_stat`: free + inactive + speculative pages are memory the system gives back on demand (os.freemem() counts only
 // the free ones, 8.6 of 48 GB while 25 GB were reclaimable, measured 2026-10-21).
-export function vmStatAvailableBytes(text: string): number | undefined {
+export function swapUsedBytes(text: string): number | undefined {
+	const m = /\bused\s*=\s*([\d.]+)\s*([KMGTP])?/i.exec(text);
+	if (!m) return undefined;
+	const val = Number(m[1]);
+	if (!Number.isFinite(val)) return undefined;
+	const unit = (m[2] ?? "").toUpperCase();
+	const mult = unit === "K" ? 1024 : unit === "M" ? 1024 ** 2 : unit === "G" ? 1024 ** 3 : unit === "T" ? 1024 ** 4 : unit === "P" ? 1024 ** 5 : 1;
+	return Math.round(val * mult);
+}
+
+export function vmStatAvailableBytes(text: string, swapText?: string): number | undefined {
 	const page = /page size of (\d+) bytes/.exec(text)?.[1];
 	const pages = (name: string) => Number(new RegExp(`Pages ${name}:\\s+(\\d+)`).exec(text)?.[1]);
 	const free = pages("free");
 	const inactive = pages("inactive");
 	const speculative = pages("speculative");
 	if (!page || [free, inactive, speculative].some(n => !Number.isFinite(n))) return undefined;
-	return (free + inactive + speculative) * Number(page);
+	const pageBytes = Number(page);
+	const compressor = pages("occupied by compressor");
+	const compPages = Number.isFinite(compressor) ? compressor : 0;
+	const swapBytes = swapText ? (swapUsedBytes(swapText) ?? 0) : 0;
+	const reclaimableBytes = Math.max(0, (inactive + speculative - compPages) * pageBytes - swapBytes);
+	return free * pageBytes + reclaimableBytes;
 }
 
 // macOS `memory_pressure`: "System-wide memory free percentage: 87%".
@@ -97,11 +112,11 @@ const run: Run = async cmd => {
 
 async function availableBytes(total: number, exec: Run): Promise<number> {
 	if (process.platform === "darwin") {
-		const [vm, pressure] = await Promise.all([exec(["vm_stat"]), exec(["memory_pressure"])]);
-		const reclaimable = vmStatAvailableBytes(vm);
+		const [vm, pressure, swap] = await Promise.all([exec(["vm_stat"]), exec(["memory_pressure"]), exec(["sysctl", "vm.swapusage"])]);
+		const reclaimable = vmStatAvailableBytes(vm, swap);
 		const fraction = memoryPressureFreeFraction(pressure);
-		// The smaller of the two readings: a wrong high number would admit work the machine cannot hold.
-		const readings = [reclaimable, fraction === undefined ? undefined : fraction * total].filter((n): n is number => n !== undefined);
+		const swapBytes = swapUsedBytes(swap) ?? 0;
+		const readings = [reclaimable, fraction === undefined ? undefined : Math.max(0, fraction * total - swapBytes)].filter((n): n is number => n !== undefined);
 		if (readings.length) return Math.min(...readings);
 	} else if (process.platform === "linux") {
 		try {

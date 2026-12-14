@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { agentLimits, limitsNow, memoryPressureFreeFraction, overloaded, readMachine, refreshMachine, reserveGb, sampleMachine, setMachineProbe, vmStatAvailableBytes, waitText } from "./limits.ts";
+import { agentLimits, limitsNow, memoryPressureFreeFraction, overloaded, readMachine, refreshMachine, reserveGb, sampleMachine, setMachineProbe, swapUsedBytes, vmStatAvailableBytes, waitText } from "./limits.ts";
 
 const mac = { totalGb: 48, availableGb: 24.8, cpus: 12 };
 const none = { lanes: 0, workers: 0 };
@@ -118,4 +118,25 @@ test.if(process.platform === "darwin")("a refresh keeps the smaller of the vm_st
 	} finally {
 		setMachineProbe(() => ({ totalGb: 64, availableGb: 56, cpus: 16 }));
 	}
+});
+
+test("vmStatAvailableBytes discounts reclaimable pages by compressor occupancy and swap usage while keeping free pages as floor", () => {
+	const vm = [
+		"Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+		"Pages free: 100000.",
+		"Pages inactive: 200000.",
+		"Pages speculative: 40000.",
+		"Pages occupied by compressor: 200000.",
+	].join("\n");
+	expect(vmStatAvailableBytes(vm)).toBe((100000 + 40000) * 16384);
+	const heavy = [
+		"Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+		"Pages free: 100000.",
+		"Pages inactive: 200000.",
+		"Pages speculative: 40000.",
+		"Pages occupied by compressor: 260000.",
+	].join("\n");
+	expect(vmStatAvailableBytes(heavy)).toBe(100000 * 16384);
+	expect(swapUsedBytes("vm.swapusage: total = 2048.00M  used = 886.50M  free = 1161.50M  (encrypted)")).toBe(Math.round(886.5 * 1024 ** 2));
+	expect(vmStatAvailableBytes(vm, "vm.swapusage: total = 2048.00M  used = 512.00M  free = 1536.00M")).toBe(100000 * 16384 + Math.max(0, 40000 * 16384 - 512 * 1024 ** 2));
 });

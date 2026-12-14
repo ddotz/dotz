@@ -9,16 +9,19 @@ import { cfg, DATA_DIR } from "./config.ts";
 import {
 	CROSS_WORKER_READONLY_NOTE,
 	CROSS_WORKER_SYSTEM_NOTE,
+	CrossWorkerBusyError,
 	CrossWorkerConflictError,
 	formatCrossWorkerNotice,
 	formatCrossWorkerResult,
 	getCrossWorker,
+	maxConcurrentCrossWorkers,
 	runCrossWorker,
 	setCrossWorkerNotifier,
 	shutdownCrossWorkers,
 	startCrossWorker,
 	type CrossWorkerRun,
 } from "./cross-worker.ts";
+import { setMachineProbe } from "./limits.ts";
 import { convOfTarget } from "./model-guard.ts";
 import { routeLanes } from "./routes-lanes.ts";
 import { routeSettings } from "./routes-settings.ts";
@@ -880,6 +883,41 @@ describe("GET /api/runtimes/:id SSOT and extension dotz_worker tool", () => {
 		} finally {
 			if (prevMode === undefined) delete process.env.DOTZ_CROSS_WORKER_MODE;
 			else process.env.DOTZ_CROSS_WORKER_MODE = prevMode;
+		}
+	});
+
+	test("startCrossWorker dynamically shrinks concurrency cap under memory pressure via limitsNow().spare", async () => {
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-limits-"));
+		const releases: Array<() => void> = [];
+		adapters.omo = makeControlledAdapter((_o, push, close) => {
+			const gate = Promise.withResolvers<void>();
+			releases.push(gate.resolve);
+			void gate.promise.then(() => {
+				push({ type: "assistant", text: "ok", stop: "stop" });
+				push({ type: "turn_end" });
+				close();
+			});
+		});
+		setMachineProbe(() => ({ totalGb: 16, availableGb: 3.5, cpus: 10 }));
+		try {
+			expect(maxConcurrentCrossWorkers()).toBe(1);
+			const first = startCrossWorker({ prompt: "one", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir });
+			expect(() => startCrossWorker({ prompt: "two", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir })).toThrow(CrossWorkerBusyError);
+			releases.splice(0).forEach(r => r());
+			await first.done;
+
+			setMachineProbe(() => ({ totalGb: 16, availableGb: 4.5, cpus: 10 }));
+			expect(maxConcurrentCrossWorkers()).toBe(2);
+			const a = startCrossWorker({ prompt: "a", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir });
+			const b = startCrossWorker({ prompt: "b", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir });
+			expect(() => startCrossWorker({ prompt: "c", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir })).toThrow(CrossWorkerBusyError);
+			releases.splice(0).forEach(r => r());
+			await Promise.all([a.done, b.done]);
+		} finally {
+			releases.splice(0).forEach(r => r());
+			shutdownCrossWorkers();
+			setMachineProbe(() => ({ totalGb: 64, availableGb: 56, cpus: 16 }));
+			rmSync(workDir, { recursive: true, force: true });
 		}
 	});
 });

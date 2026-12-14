@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { DATA_DIR, DOTZ_ROOT, log, parseSelector, selectorOf, workerModel, writeAtomic } from "./config.ts";
 import { emitEventActivity, statusActivity } from "./activity.ts";
+import { limitsNow, REFRESH_MS } from "./limits.ts";
 import { resolveModelRuntime, runningModelFor, runtimeById, runtimeSupportsModel, splitHyphenThinking } from "./runtime/index.ts";
 import { parseRuntimeId } from "./runtime/runtime-id.ts";
 import type { AgentProcess, RuntimeId } from "./runtime/types.ts";
@@ -19,6 +20,7 @@ export type CrossWorkerRun = {
 	runtime: string;
 	mode: CrossWorkerMode;
 	status: CrossWorkerStatus;
+	pid?: number;
 	startedAt: number;
 	endedAt?: number;
 	output?: string;
@@ -83,8 +85,8 @@ export function setCrossWorkerNotifier(fn: ((run: CrossWorkerRun) => void) | und
 }
 
 function snapshot(run: ActiveRun): CrossWorkerRun {
-	const { proc: _p, ...rest } = run;
-	return { ...rest };
+	const { proc, ...rest } = run;
+	return { ...rest, ...(run.status === "running" && proc ? { pid: proc.pid } : {}) };
 }
 
 function trimHistory(): void {
@@ -183,11 +185,21 @@ export function runningCrossWorkers(): CrossWorkerRun[] {
 	return [...runs.values()].filter(r => r.status === "running").map(snapshot);
 }
 
-export function abortCrossWorker(id: string): boolean {
+export function maxConcurrentCrossWorkers(): number {
+	const now = Date.now();
+	const active = [...runs.values()].filter(r => r.status === "running");
+	const running = active.length;
+	const ramping = active.filter(r => now - r.startedAt < REFRESH_MS).length;
+	const { spare } = limitsNow({ lanes: 0, workers: running, ramping });
+	return Math.max(1, Math.min(MAX_CONCURRENT, running + spare));
+}
+
+export function abortCrossWorker(id: string, reason?: string): boolean {
 	const run = runs.get(id);
 	if (!run || run.status !== "running" || !run.proc) return false;
 	run.status = "aborted";
 	run.endedAt = Date.now();
+	if (reason) run.error = reason;
 	run.proc.kill(true);
 	return true;
 }
@@ -378,7 +390,8 @@ export function startCrossWorker(opts: CrossWorkerOpts): { run: CrossWorkerRun; 
 	if (!runtimeSupportsModel(runtimeId, selector)) {
 		throw new Error(`runtime "${runtimeId}" does not support model "${parsed.model}"`);
 	}
-	if (runningCrossWorkers().length >= MAX_CONCURRENT) throw new CrossWorkerBusyError(MAX_CONCURRENT);
+	const maxConcurrent = maxConcurrentCrossWorkers();
+	if (runningCrossWorkers().length >= maxConcurrent) throw new CrossWorkerBusyError(maxConcurrent);
 	const sessionKey = opts.sessionKey?.trim() || undefined;
 	if (sessionKey && inFlightSessions.has(sessionKey)) throw new CrossWorkerConflictError(sessionKey);
 	const mode: CrossWorkerMode = opts.mode === "readonly" ? "readonly" : "edit";

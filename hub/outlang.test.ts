@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { cfg, DATA_DIR, IDENTITY_FILE, OMP } from "./config.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
 import { isTextEvent, LIMIT_ERROR, OMO_FLAGS, ompFlags, ompOverlay, runnerDeps } from "./model-runner.ts";
-import { callModel, languageMismatch, lookupModel, modelArgv, modelDeps, needsRewrite, stopAgyWarmPool, tone } from "./outlang.ts";
+import { AGY_WARM_IDLE_MS, AGY_WARM_MAX, callModel, languageMismatch, lookupModel, modelArgv, modelDeps, needsRewrite, stopAgyWarmPool, tone } from "./outlang.ts";
 import { ONESHOT_AGENT } from "./runtime/agy-launch.ts";
 import { OMO } from "./runtime/omo-hosts.ts";
 import { clock, flush } from "./runtime/test-clock.ts";
@@ -269,5 +269,73 @@ test("tone() caches IDENTITY.md by mtime/size and updates when the file changes"
 	} finally {
 		if (prev === undefined) rmSync(IDENTITY_FILE, { force: true });
 		else writeFileSync(IDENTITY_FILE, prev);
+	}
+});
+
+test("agy warm pool caps at 2 workers with 3-minute idle TTL and cleans up child process group on stop", async () => {
+	expect(AGY_WARM_MAX).toBe(2);
+	expect(AGY_WARM_IDLE_MS).toBe(180_000);
+	Reflect.set(cfg, "runtime", "agy");
+	const dir = mkdtempSync(join(tmpdir(), "dotz-fake-agy-pg-"));
+	const script = join(dir, "fake-agy-pg.ts");
+	const childPidFile = join(dir, "child.pid");
+	writeFileSync(
+		script,
+		`#!${process.execPath}
+import { writeFileSync } from "node:fs";
+const child = Bun.spawn(["sleep", "60"], { stdout: "ignore", stderr: "ignore" });
+writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid));
+const dec = new TextDecoder();
+let buf = "";
+for await (const chunk of Bun.stdin.stream()) {
+	buf += dec.decode(chunk, { stream: true });
+	for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
+		const line = buf.slice(0, i).trim();
+		buf = buf.slice(i + 1);
+		if (!line) continue;
+		const m = JSON.parse(line);
+		if (m.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }) + "\\n");
+		else if (m.method === "session/new") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { sessionId: "s-1", models: { currentModelId: "default-model" } } }) + "\\n");
+		else if (m.method === "session/set_model") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }) + "\\n");
+		else if (m.method === "session/prompt") {
+			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "ok" } } } }) + "\\n");
+			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } }) + "\\n");
+		}
+	}
+}
+`,
+	);
+	chmodSync(script, 0o755);
+	const prevAgy = process.env.DOTZ_AGY;
+	process.env.DOTZ_AGY = script;
+	stopAgyWarmPool();
+	try {
+		const r = await callModel("sys", "ping", { timeoutMs: 5000 });
+		expect(r.text).toBe("ok");
+		const childPid = Number(readFileSync(childPidFile, "utf8").trim());
+		expect(childPid).toBeGreaterThan(0);
+		stopAgyWarmPool();
+		const deadline = performance.now() + 2000;
+		let gone = false;
+		while (performance.now() < deadline) {
+			try {
+				process.kill(childPid, 0);
+			} catch {
+				gone = true;
+				break;
+			}
+			await Bun.sleep(0);
+		}
+		if (!gone) {
+			try {
+				process.kill(childPid, "SIGKILL");
+			} catch {}
+		}
+		expect(gone).toBe(true);
+	} finally {
+		stopAgyWarmPool();
+		if (prevAgy === undefined) delete process.env.DOTZ_AGY;
+		else process.env.DOTZ_AGY = prevAgy;
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

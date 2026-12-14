@@ -5,8 +5,9 @@
 // told why and continues). More than MAX_RESTARTS restarts of the same agent within WINDOW_MS stop the guard for it
 // and alert the owner instead, so a lane that keeps re-running the same scan does not loop.
 import { statusActivity } from "./activity.ts";
-import { parseRows, processTable } from "./agent-tree.ts";
+import { processTable, treeRss } from "./agent-tree.ts";
 import { lanesMaxRssGb, log } from "./config.ts";
+import { abortCrossWorker, runningCrossWorkers } from "./cross-worker.ts";
 import { msg } from "./i18n.ts";
 import { lanes, restartLane } from "./lanes.ts";
 import { laneLive, runningNames } from "./lanehold.ts";
@@ -29,11 +30,14 @@ function guardVerdict(rssKb: number, limitKb: number, restarts: number[], gaveUp
 }
 
 // RSS in KB of each pid that is still alive, from the shared process listing (hub/agent-tree.ts).
-async function rssOf(pids: number[]): Promise<Map<number, number>> {
+export async function rssOf(pids: number[], table?: string): Promise<Map<number, number>> {
 	const out = new Map<number, number>();
 	if (!pids.length) return out;
-	const want = new Set(pids);
-	for (const r of parseRows(await processTable())) if (want.has(r.pid)) out.set(r.pid, r.rss);
+	const totals = treeRss(table ?? (await processTable()), pids);
+	for (let i = 0; i < pids.length; i++) {
+		const bytes = totals[i]!;
+		if (bytes > 0) out.set(pids[i]!, Math.round(bytes / 1024));
+	}
 	return out;
 }
 
@@ -45,7 +49,7 @@ const heldWorkers = (o: Pick<Orchestrator, "liveWorkers" | "ompWorkers">): strin
 	return names.length ? names : ["async worker"];
 };
 
-function agents(): Agent[] {
+export function guardedAgents(): Agent[] {
 	const list: Agent[] = [];
 	const op = orchestratorPid();
 	if (op && orch.status !== "rate-limited") list.push({ key: "orchestrator", pid: op, busy: orch.status === "working", restart: note => main.restartSafe(`memory guard: ${note}`), held: () => heldWorkers(main) });
@@ -56,6 +60,10 @@ function agents(): Agent[] {
 	for (const lane of lanes.values()) {
 		if (!lane.proc || lane.status === "rate-limited") continue;
 		list.push({ key: `lane:${lane.name}`, pid: lane.proc.pid, busy: lane.status === "working" || lane.status === "starting", restart: note => restartLane(lane.name, note), held: () => ((lane.runtime === "omp" || lane.runtime === "agy") && lane.proc && laneLive(lane) > 0 ? runningNames(lane) : []) });
+	}
+	for (const cw of runningCrossWorkers()) {
+		if (!cw.pid) continue;
+		list.push({ key: `cw:${cw.id}`, pid: cw.pid, busy: true, restart: note => void abortCrossWorker(cw.id, `memory guard: ${note}`) });
 	}
 	return list;
 }
@@ -87,7 +95,7 @@ async function check(notify: (key: string, text: string) => void): Promise<void>
 	if (running) return;
 	running = true;
 	try {
-		const list = agents();
+		const list = guardedAgents();
 		const rss = await rssOf(list.map(a => a.pid));
 		const limitKb = lanesMaxRssGb() * 1024 * 1024;
 		for (const a of list) {

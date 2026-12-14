@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ompEnv, withoutApiKeys } from "./apikey-policy.ts";
 import { cfg, DATA_DIR, DEFAULTS, IDENTITY_FILE, log, OMP, splitThinking } from "./config.ts";
+import { killAgent, spawnAgent, writeQuietly } from "./runtime/agent-proc.ts";
 import { fileLoginBlocked } from "./runtime/agy-home.ts";
 import { installOneshotAgent, installPlugin, ONESHOT_AGENT } from "./runtime/agy-launch.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
@@ -235,8 +236,8 @@ function oneshotCwd(): string {
 	return dir;
 }
 
-const AGY_WARM_MAX = 5;
-const AGY_WARM_IDLE_MS = 900_000;
+export const AGY_WARM_MAX = 2;
+export const AGY_WARM_IDLE_MS = 180_000;
 const AGY_STAGE_TIMEOUT_MS = 30_000;
 
 type AgyRpcMsg = {
@@ -248,7 +249,7 @@ type AgyRpcMsg = {
 };
 
 type AgyWarmWorker = {
-	proc: ReturnType<typeof Bun.spawn>;
+	proc: ReturnType<typeof spawnAgent>;
 	dir: string;
 	isolated: boolean;
 	initialized: boolean;
@@ -296,7 +297,7 @@ function killAgyWorker(w: AgyWarmWorker): void {
 	w.readyModelId = undefined;
 	const idx = agyWarmPool.indexOf(w);
 	if (idx >= 0) agyWarmPool.splice(idx, 1);
-	w.proc.kill();
+	killAgent(w.proc);
 	if (w.isolated) rmSync(w.dir, { recursive: true, force: true });
 	w.onClose?.();
 	notifyAgyWaiter();
@@ -322,7 +323,7 @@ function spawnAgyWorker(): AgyWarmWorker {
 	const argv = isolated
 		? [agyBin(), "acp", "--gemini-dir", dir, "--include-default-customizations=false", "--disable-telemetry", "--agent", ONESHOT_AGENT]
 		: [agyBin(), "acp", "--include-default-customizations=false", "--disable-telemetry", "--agent", ONESHOT_AGENT];
-	const proc = Bun.spawn(argv, { cwd: dir, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+	const proc = spawnAgent(argv, { cwd: dir, env });
 	const w: AgyWarmWorker = {
 		proc,
 		dir,
@@ -332,7 +333,7 @@ function spawnAgyWorker(): AgyWarmWorker {
 		closed: false,
 		seq: 0,
 		send: obj => {
-			if (!w.closed) proc.stdin.write(`${JSON.stringify(obj)}\n`);
+			if (!w.closed) writeQuietly(proc.stdin, `${JSON.stringify(obj)}\n`);
 		},
 	};
 	agyWarmPool.push(w);
