@@ -194,7 +194,7 @@ export async function takeSuiteSlot(env: Record<string, string | undefined>): Pr
 	const [heldRun, heldLimit] = (env.TEST_SLOT_HELD ?? "").split(":");
 	if (heldRun === String(run)) return armDeadline(env, dir, run, worker, Number(heldLimit)); // a --isolate worker loads the preload again for every file
 	if (kind === "free") return;
-	const entry = log && kind === "full" ? failOpen(undefined, () => checkRepeatRun(env, log, run, worker)) : undefined; // a WebView file is no full run
+	const entry = log && kind === "full" && !env.DOTZ_TEST_TIER_CONTINUE ? failOpen(undefined, () => checkRepeatRun(env, log, run, worker)) : undefined; // a WebView file is no full run
 	let ticker: ReturnType<typeof setInterval> | undefined;
 	const slot = await acquireHeavySlot({
 		dir,

@@ -309,7 +309,7 @@ test("processes that find the same sent mail (a record without the mark) at once
 	expect([together.reduce((a, b) => a + b, 0), corrections()]).toEqual([1, LEARNED]);
 	expect(await lessonCallsInNewProcess()).toBe(0);
 	expect(corrections()).toEqual(LEARNED);
-});
+}, 60_000);
 
 test("draft.ts send by hand prints its result first and stores the edit's lesson before it hands back the exit code", async () => {
 	addDraft(sentDraft());

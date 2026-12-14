@@ -23,7 +23,7 @@ const WIDTHS = [390, 1280];
 const NOW = Date.UTC(2026, 10, 9, 3);
 const src = (rel: string) => readFileSync(join(ROOT, rel), "utf8");
 
-const CLOCK = `(() => { const N = ${NOW}, D = Date; window.Date = class extends D { constructor(...a) { super(...(a.length ? a : [N])); } static now() { return N; } }; })();`;
+const CLOCK = `(() => { try { localStorage.clear(); sessionStorage.clear(); } catch {} const N = ${NOW}, D = Date; window.Date = class extends D { constructor(...a) { super(...(a.length ? a : [N])); } static now() { return N; } }; })();`;
 // Outermost wrapper of fetch and EventSource (installed after the demo transport): records "METHOD path?query" per run, and counts the
 // requests whose body is not read yet, so settle() can tell when the page has stopped asking.
 const CAPTURE = `(() => {
@@ -84,29 +84,27 @@ const SURFACES = (JSON.parse(src("hub/ui-surfaces.json")) as Surface[]).filter(s
 const SETTLE_ONLY = new Set<string>(["sub-replies"]);
 const BOOT = `typeof S !== "undefined" && S && typeof target === "string" && CV.loaded && NT.loaded`;
 
+const FORGET = `(async () => { try { localStorage.clear(); sessionStorage.clear(); for (const d of await indexedDB.databases()) { if (!d.name) continue; await new Promise(res => { const o = indexedDB.open(d.name); o.onsuccess = () => { const db = o.result; const names = [...db.objectStoreNames]; if (!names.length) { db.close(); return res(0); } const tx = db.transaction(names, "readwrite"); for (const n of names) tx.objectStore(n).clear(); tx.oncomplete = tx.onerror = () => { db.close(); res(0); }; }; o.onerror = () => res(0); }); } for (const k of await caches.keys()) await caches.delete(k); } catch {} })().then(() => 0)`;
 const settle = (v: View) => v.evaluate(`__golden.settle()`);
-async function trace(width: number, s: Surface): Promise<Trace> {
-	// A view of its own (a console handler keeps it out of the pool), so history.length starts from a fresh session every time.
-	const v = await hub.view({ width, height: width < 600 ? 844 : 800, console: () => {} }, `/?golden=${s.id}-${width}#home`);
-	try {
-		await waitFor(v, BOOT);
-		await v.evaluate(`(dispatchEvent(new Event("pointerup")), 0)`);
+async function trace(v: View, width: number, s: Surface): Promise<Trace> {
+	await v.navigate(`${hub.origin}/?golden=${s.id}-${width}#home`);
+	await waitFor(v, BOOT);
+	await v.evaluate(`(dispatchEvent(new Event("pointerup")), 0)`);
+	await settle(v);
+	await ev(v, `__golden.take()`);
+	const len0 = await ev<number>(v, `history.length`);
+	await v.evaluate(`void (${s.open})`);
+	if (!SETTLE_ONLY.has(s.id)) await waitFor(v, s.ready);
+	await settle(v);
+	const t = await ev<Omit<Trace, "back">>(v, `({ requests: __golden.take(), ...__golden.where(), historyDelta: history.length - ${len0}, nav: __golden.nav(), views: __golden.views() })`);
+	let back: Where | null = null;
+	if (t.c && t.c.length > 1) {
+		await v.evaluate(`new Promise((res, rej) => { const t = __rt(() => rej(new Error("no popstate")), 8000); addEventListener("popstate", () => { clearTimeout(t); res(0); }, { once: true }); history.back(); })`);
 		await settle(v);
-		await ev(v, `__golden.take()`);
-		const len0 = await ev<number>(v, `history.length`);
-		await v.evaluate(`void (${s.open})`);
-		if (!SETTLE_ONLY.has(s.id)) await waitFor(v, s.ready);
-		await settle(v);
-		const t = await ev<Omit<Trace, "back">>(v, `({ requests: __golden.take(), ...__golden.where(), historyDelta: history.length - ${len0}, nav: __golden.nav(), views: __golden.views() })`);
-		let back: Where | null = null;
-		// Back is pressed only where the app has an entry below this one: from the bottom entry the browser would leave the page.
-		if (t.c && t.c.length > 1) {
-			await v.evaluate(`new Promise((res, rej) => { const t = __rt(() => rej(new Error("no popstate")), 8000); addEventListener("popstate", () => { clearTimeout(t); res(0); }, { once: true }); history.back(); })`);
-			await settle(v);
-			back = await ev<Where>(v, `__golden.where()`);
-		}
-		return { requests: t.requests, hash: t.hash, historyDelta: t.historyDelta, c: t.c, w: t.w, nav: t.nav, views: t.views, back };
-	} finally { v.close(); }
+		back = await ev<Where>(v, `__golden.where()`);
+	}
+	await v.evaluate(FORGET).catch(() => undefined);
+	return { requests: t.requests, hash: t.hash, historyDelta: t.historyDelta, c: t.c, w: t.w, nav: t.nav, views: t.views, back };
 }
 
 // Every field of every screen that differs, named by screen key and field.
@@ -122,12 +120,17 @@ function goldenDiff(want: Golden, got: Golden): { screen: string; field: string;
 	return out;
 }
 
-// Each trace has a page of its own and mostly waits on page timers, so eight run side by side.
 const got: Golden = {};
 test(`every screen of hub/ui-surfaces.json traced at ${WIDTHS.join(" and ")} px`, async () => {
-	const jobs = WIDTHS.flatMap(width => SURFACES.map(s => ({ width, s })));
-	const lane = async () => { for (let j = jobs.shift(); j; j = jobs.shift()) got[`${j.s.id}@${j.width}`] = await trace(j.width, j.s); };
-	try { await Promise.all(Array.from({ length: 8 }, lane)); } finally { hub.release(); }
+	const runWidth = (width: number) => {
+		const jobs = [...SURFACES];
+		const lane = async () => {
+			const v = await hub.view({ width, height: width < 600 ? 844 : 800 });
+			for (let s = jobs.shift(); s; s = jobs.shift()) got[`${s.id}@${width}`] = await trace(v, width, s);
+		};
+		return Promise.all(Array.from({ length: 4 }, lane));
+	};
+	try { await Promise.all(WIDTHS.map(runWidth)); } finally { hub.release(); }
 }, 120_000);
 
 test("the trace equals hub/web-golden.json (DOTZ_GOLDEN_WRITE=1 rewrites it)", () => {

@@ -49,7 +49,7 @@ beforeEach(() => {
 	git(work, "remote", "add", "origin", publicRemote);
 	git(work, "remote", "add", "fork", fork);
 	// the hook also runs the repo's limits on the pushed tree; this stand-in passes them
-	writeFileSync(join(work, "hub", "engineering-rules.test.ts"), `import { test } from "bun:test";\ntest("limits", () => {});\n`);
+	writeFileSync(join(work, "hub", "check.ts"), "process.exit(0);\n");
 	git(work, "add", ".");
 	git(work, "commit", "-q", "-m", "base");
 	git(work, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "main"); // the history already public, personal address and all

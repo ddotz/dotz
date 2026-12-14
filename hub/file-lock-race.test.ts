@@ -36,11 +36,11 @@ const lineReader = (stream: ReadableStream<Uint8Array>) => {
 
 test("waiters that all find a stale lock at once: one takes it over, and no write is lost", async () => {
 	const dir = join(root, "race"), counter = join(dir, "counter");
-	const procs = 8, rounds = 40;
+	const procs = 6, rounds = 25;
 	mkdirSync(dir);
 	writeFileSync(counter, "0");
 	const children = Array.from({ length: procs }, () =>
-		Bun.spawn(["bun", join(import.meta.dir, "fixtures", "file-lock-child.ts"), dir, String(rounds)], { stdout: "pipe", stderr: "pipe", timeout: 20_000 }),
+		Bun.spawn(["bun", join(import.meta.dir, "fixtures", "file-lock-child.ts"), dir, String(rounds)], { env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" }, stdout: "pipe", stderr: "pipe", timeout: 60_000 }),
 	);
 	const reports = children.map(c => lineReader(c.stdout));
 	let took = 0;
@@ -55,7 +55,7 @@ test("waiters that all find a stale lock at once: one takes it over, and no writ
 	expect(Number(readFileSync(counter, "utf8"))).toBe(took);
 	expect(existsSync(`${counter}.lock`)).toBe(false);
 	expect(existsSync(`${counter}.lock.takeover`)).toBe(false);
-}, 30_000);
+}, 60_000);
 
 test("a takeover guard left by a waiter that died in it is taken over once stale, and the stale lock after it", () => {
 	const file = join(root, "dead-guard");

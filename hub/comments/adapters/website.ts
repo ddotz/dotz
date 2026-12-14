@@ -28,7 +28,7 @@ export type WebsiteDeps = { exec: Exec; fetch: typeof fetch; secretsDir: string;
 // A site script may start its own helpers (a browser repl, a login keeper) that inherit its pipes: on timeout the whole process group is
 // killed, and the pipes are read for at most a moment after the script exited, so a helper left behind cannot hold the watch open.
 export const bunExec = async (argv: string[], stdin?: string, timeoutMs = 60_000): Promise<{ code: number; stdout: string; stderr: string }> => {
-	const p = Bun.spawn(argv, { stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe", detached: true, timeout: timeoutMs, killSignal: "SIGKILL" });
+	const p = Bun.spawn(argv, { env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" }, stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin), stdout: "pipe", stderr: "pipe", detached: true, timeout: timeoutMs, killSignal: "SIGKILL" });
 	const kill = () => {
 		try {
 			process.kill(-p.pid, "SIGKILL");

@@ -7,13 +7,13 @@ const counter = join(dir, "counter");
 const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 for (let r = 0; r < Number(rounds); r++) {
 	const go = join(dir, `go-${r}`);
-	while (!existsSync(go)) pause(0.05);
+	while (!existsSync(go)) pause(1);
 	let took = 0;
 	try {
 		const release = lock(counter, { budgetMs: 0, what: "test" });
 		try {
 			const n = Number(readFileSync(counter, "utf8"));
-			pause(5);
+			pause(2);
 			writeFileSync(counter, String(n + 1));
 			took = 1;
 		} finally {

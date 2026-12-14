@@ -11,7 +11,10 @@
   "scripts": {
     "gateway": "bun hub/main.ts",
     "setup": "bun setup.ts",
-    "test": "bun test --parallel=4",
+    "test": "bun scripts/test-tier.ts all",
+    "test:unit": "bun scripts/test-tier.ts unit",
+    "test:web": "bun scripts/test-tier.ts web",
+    "test:e2e": "bun scripts/test-tier.ts e2e",
     "test:affected": "bun scripts/affected-tests.ts",
     "check": "bun hub/check.ts",
     "lint": "bun hub/check.ts",

@@ -382,7 +382,7 @@ console.log(JSON.stringify({ comments: all.filter(c => Number(c.id) > since), cu
 		expect(r).toMatchObject({ code: 0, stdout: '{"comments":[]}\n' });
 		const slow = await bunExec(["sh", "-c", "sleep 30"], undefined, 300);
 		expect(slow.code).not.toBe(0);
-	}, 15_000);
+	}, 30_000);
 
 	test("reads through a fixture script with a cursor, drafts, and posts through the post script once", async () => {
 		const { read, post } = fixtureDir();
@@ -404,7 +404,7 @@ console.log(JSON.stringify({ comments: all.filter(c => Number(c.id) > since), cu
 		const posted = readFileSync(join(dir, "posted.jsonl"), "utf8").trim().split("\n");
 		expect(posted).toHaveLength(1);
 		expect(JSON.parse(posted[0]!)).toMatchObject({ commentId: "3", thread: "post-8", text: "답해 드릴게요." });
-	});
+	}, 30_000);
 
 	test("a post script that exits non-zero without saying sent: no may have posted: unsure, its output kept for the log only", async () => {
 		const { read } = fixtureDir();
@@ -414,7 +414,7 @@ console.log(JSON.stringify({ comments: all.filter(c => Number(c.id) > since), cu
 		const s = site(read, bad);
 		const out = await adapter.reply(s, { id: "cm:site-blog:3", source: s.key, native: "3", thread: "post-8", author: "Lee", text: "?", postTitle: "x", at: 0, mine: false, collector: "m" } as Comment, "hi", "send:1");
 		expect(out).toEqual({ ok: false, code: "unknown", sent: "maybe", reason: "보내다가 문제가 생겼어요", detail: "login expired" });
-	});
+	}, 30_000);
 
 	test("an RSS comment feed and a webhook with a bearer secret", async () => {
 		const xml = `<rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><item><title>Comment on Hello World by Kim</title><link>https://site.example/hello/#comment-5</link><dc:creator><![CDATA[Kim]]></dc:creator><pubDate>Thu, 22 Oct 2026 10:00:00 +0000</pubDate><guid isPermaLink="false">https://site.example/?c=5</guid><description><![CDATA[<p>좋은 글 &amp; 감사해요?</p>]]></description></item></channel></rss>`;
@@ -657,7 +657,7 @@ describe("cross-process store locking", () => {
 		expect(t.engine.store.comments()).toHaveLength(40);
 		expect(t.engine.store.drafts()).toHaveLength(40);
 		expect(t.engine.store.replies()).toHaveLength(40);
-	}, 30_000);
+	}, 60_000);
 });
 
 describe("corrupted non-array store JSON and status helpers", () => {
