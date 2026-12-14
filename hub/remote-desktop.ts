@@ -545,7 +545,7 @@ export function defaultDeps(): DeskDeps {
 			return p;
 		},
 		clock: { now: () => Date.now(), after: (ms, fn) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); } },
-		rebuild: async () => (await Bun.spawn([process.execPath, join(import.meta.dir, "..", "features", "remote-desktop", "bin", "onboard.ts"), "--rebuild"], { stdout: "ignore", stderr: "ignore" }).exited) === 0,
+		rebuild: async () => (await Bun.spawn([process.execPath, join(import.meta.dir, "..", "features", "remote-desktop", "bin", "onboard.ts"), "--rebuild"], { stdout: "ignore", stderr: "ignore", timeout: 300_000 }).exited) === 0,
 		tailscale: memo(60_000, tailscaleStatus),
 		computers: knownComputers,
 		peerOpen: async (gateway, deskUrl) => {
@@ -560,7 +560,7 @@ export function defaultDeps(): DeskDeps {
 			const r = await peerFetch(new URL("/api/peer/desk", gateway), { headers: h, signal: AbortSignal.timeout(3_000) });
 			return r.ok ? ((await r.json()) as PeerDesk) : { available: false, old: true };
 		},
-		run: async argv => await Bun.spawn(argv, { stdout: "ignore", stderr: "ignore" }).exited,
+		run: async argv => await Bun.spawn(argv, { stdout: "ignore", stderr: "ignore", timeout: 30_000 }).exited,
 		host: realHost,
 	};
 }

@@ -8,7 +8,7 @@ import { cfg, DATA_DIR } from "./config.ts";
 import type { AutoHooks } from "./selfupdate.ts";
 
 export const git = (cwd: string, ...args: string[]) => {
-	const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+	const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", ...args], { cwd, stdout: "pipe", stderr: "pipe", timeout: 30_000 });
 	if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
 	return r.stdout.toString().trim();
 };

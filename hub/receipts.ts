@@ -32,7 +32,7 @@ const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest("he
 
 // undefined = the git call failed: the checkout state is unknown.
 function git(cwd: string, args: string[], input?: string): string | undefined {
-	const r = spawnSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+	const r = spawnSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: 60_000 });
 	return r.status === 0 ? r.stdout : undefined;
 }
 
@@ -115,7 +115,7 @@ type RunResult = { exitCode: number; stdout: string; stderr: string; cut?: Cut; 
 function run(command: string, cwd: string, whole: boolean, signal?: AbortSignal): Promise<RunResult> {
 	const { promise, resolve: done } = Promise.withResolvers<RunResult>();
 	// Own process group, so a hung check is killed with everything it started.
-	const child = spawn("bash", ["-lc", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+	const child = spawn("bash", ["-lc", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true, timeout: RUN_TIMEOUT_MS + 5_000 });
 	let timedOut = false;
 	const timer = setTimeout(() => {
 		timedOut = true;

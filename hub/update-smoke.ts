@@ -127,7 +127,7 @@ export async function smoke(root: string, o: { startMs?: number; runtime?: strin
 		OMO_USER_CONFIG: join(tmp, "omo-home", "omo.json"),
 	});
 	const logFile = join(tmp, "gateway.out");
-	const proc = Bun.spawn([process.execPath, "hub/main.ts"], { cwd: root, env, stdin: "ignore", stdout: Bun.file(logFile), stderr: Bun.file(logFile) });
+	const proc = Bun.spawn([process.execPath, "hub/main.ts"], { cwd: root, env, stdin: "ignore", stdout: Bun.file(logFile), stderr: Bun.file(logFile), timeout: (o.startMs ?? 40_000) + (o.ompMs ?? OMP_SMOKE_MS) + 60_000 });
 	let exited = false;
 	void proc.exited.then(() => (exited = true));
 	const base = `http://127.0.0.1:${port}`;

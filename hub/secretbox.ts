@@ -88,7 +88,7 @@ function fileKey({ keyFile: file, keyring }: KeyEnv, create: boolean): Buffer {
 
 function keychainKey(create: boolean): Buffer {
 	const read = () => {
-		const r = Bun.spawnSync(["security", "find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"]);
+		const r = Bun.spawnSync(["security", "find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"], { timeout: 10_000 });
 		const hex = r.exitCode === 0 ? r.stdout.toString().trim() : "";
 		return /^[0-9a-f]{64}$/.test(hex) ? Buffer.from(hex, "hex") : undefined;
 	};
@@ -98,7 +98,7 @@ function keychainKey(create: boolean): Buffer {
 		return have;
 	}
 	const hex = randomBytes(32).toString("hex");
-	Bun.spawnSync(["security", "-i"], { stdin: Buffer.from(`add-generic-password -U -s ${SERVICE} -a ${ACCOUNT} -w ${hex}\n`) });
+	Bun.spawnSync(["security", "-i"], { stdin: Buffer.from(`add-generic-password -U -s ${SERVICE} -a ${ACCOUNT} -w ${hex}\n`), timeout: 10_000 });
 	const made = read();
 	if (!made || made.toString("hex") !== hex) throw new Error("could not store the secrets key in the Keychain");
 	return made;

@@ -28,7 +28,7 @@ async function run(args: string[]): Promise<{ code: number; out: string }> {
 	const env = { ...process.env };
 	delete env.DOTZ_TEST_DIR;
 	env.DOTZ_TEST_MAX_MS = String(GATE_MS); // the run stops itself no sooner than this gate's own limit
-	const p = Bun.spawn([process.execPath, "test", ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+	const p = Bun.spawn([process.execPath, "test", ...args], { cwd: root, env, stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: WAIT_MS + GATE_MS + KILL_GRACE_MS });
 	const slotDir = join(env.DOTZ_DIR ?? join(homedir(), ".dotz"), "heavy-suite"); // where the run's own preload takes the slot
 	const limit = guardRun({ exited: p.exited, held: () => holderInfo(slotDir)?.pid === p.pid, kill: () => p.kill("SIGKILL"), runMs: GATE_MS + KILL_GRACE_MS, waitMs: WAIT_MS });
 	const stop = () => p.kill("SIGKILL"); // this process ends first (its own test limit, an error): the run it started goes with it

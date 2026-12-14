@@ -223,7 +223,7 @@ function startHeal(w: Watch, output: string, code: number, cls: FailClass, tried
 // grandchild holding the output pipe, so the read waited for it (measured: `sleep 3 &` held a 0.5 s kill for 3 s).
 // What the check leaves running after it exits is killed too, and the read gets a short grace after the exit.
 export async function exec(argv: string[], cwd?: string, timeoutMs = RUN_TIMEOUT_MS, env?: Record<string, string>, maxOutput = 1500, onKill?: (kill: () => void) => void): Promise<{ code: number; output: string; timedOut: boolean }> {
-	const proc = Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe", detached: true, ...(env ? { env: { ...process.env, ...env } } : {}) });
+	const proc = Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe", detached: true, timeout: timeoutMs + 5_000, ...(env ? { env: { ...process.env, ...env } } : {}) });
 	const killGroup = () => {
 		try {
 			process.kill(-proc.pid, "SIGKILL");
@@ -271,7 +271,7 @@ function approved(w: Watch): boolean {
 // The check, and the sign-in the gateway does itself when it finds the login lost (hub/autologin.ts). Tests swap them (setSessionIo).
 type Check = (s: NonNullable<Watch["session"]>, where: string[]) => Promise<{ state: "ok" | "lost" | "error"; output: string }>;
 const asideCheck: Check = async (s, where) => {
-	const check = `const dz = await fetch(${JSON.stringify(s.url)}, { redirect: 'manual' }); const dzBody = dz.status === 200 ? await dz.text() : ''; const dzOk = dz.status === 200 && ${s.expect ? `new RegExp(${JSON.stringify(s.expect)}, 'i').test(dzBody)` : "true"}; console.log(dzOk ? 'DOTZ_SESSION_OK' : 'DOTZ_SESSION_LOST', dz.status, dz.headers.get('location') ?? '');`;
+	const check = `const dz = await fetch(${JSON.stringify(s.url)}, { redirect: 'manual', ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(15000) } : {}) }); const dzBody = dz.status === 200 ? await dz.text() : ''; const dzOk = dz.status === 200 && ${s.expect ? `new RegExp(${JSON.stringify(s.expect)}, 'i').test(dzBody)` : "true"}; console.log(dzOk ? 'DOTZ_SESSION_OK' : 'DOTZ_SESSION_LOST', dz.status, dz.headers.get('location') ?? '');`;
 	const r = await exec(["aside", "repl", ...where, check]);
 	return { state: r.output.includes("DOTZ_SESSION_OK") ? "ok" : r.output.includes("DOTZ_SESSION_LOST") ? "lost" : "error", output: r.output };
 };

@@ -136,7 +136,7 @@ export function summarizeChanges(oneline: readonly string[], previous: Release |
 }
 
 export async function gitOutput(args: readonly string[], cwd: string): Promise<{ code: number; out: string }> {
-	const proc = Bun.spawn(["git", "--no-pager", ...args], { cwd, env: process.env, stdout: "pipe", stderr: "pipe" });
+	const proc = Bun.spawn(["git", "--no-pager", ...args], { cwd, env: process.env, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
 	const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 	const code = await proc.exited;
 	return { code, out: `${out}${err}`.trim() };

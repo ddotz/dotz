@@ -75,7 +75,8 @@ export type Ctx = {
 };
 
 export const liveCtx = (cookieHeader: Ctx["cookieHeader"]): Ctx => ({
-	fetch: (...a: Parameters<typeof fetch>) => fetch(...a),
+	fetch: ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+		fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(30_000) })) as typeof fetch,
 	cookieHeader,
 	now: () => Date.now(),
 	sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

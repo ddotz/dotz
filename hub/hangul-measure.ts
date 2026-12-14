@@ -180,7 +180,7 @@ if (import.meta.main) {
 
 	const target = /^(https?|file):/.test(input!) ? input! : existsSync(input!) ? Bun.pathToFileURL(realpathSync(input!)).href : fail(`no such file: ${input}`);
 	if (/^http/.test(target)) {
-		const res = await fetch(target).catch(e => fail(`cannot open ${target}: ${e}`));
+		const res = await fetch(target, { signal: AbortSignal.timeout(15_000) }).catch(e => fail(`cannot open ${target}: ${e}`));
 		if (!res.ok) fail(`cannot open ${target}: HTTP ${res.status}`);
 	}
 

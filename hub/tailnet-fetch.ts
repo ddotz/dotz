@@ -25,9 +25,9 @@ async function tailnetIp(host: string): Promise<string | undefined> {
 export const PEER_FETCH_MS = 30_000;
 
 export async function peerFetch(url: string | URL, init: RequestInit = {}, resolve: (host: string) => Promise<string | undefined> = tailnetIp, limitMs = PEER_FETCH_MS): Promise<Response> {
-	init = init.signal ? init : { ...init, signal: AbortSignal.timeout(limitMs) };
+	const signal = init.signal ?? AbortSignal.timeout(limitMs);
 	try {
-		return await fetch(url, init);
+		return await fetch(url, { ...init, signal });
 	} catch (error) {
 		const u = new URL(url);
 		const host = u.hostname.replace(/\.$/, "");
@@ -38,6 +38,6 @@ export async function peerFetch(url: string | URL, init: RequestInit = {}, resol
 		via.hostname = ip;
 		const headers = new Headers(init.headers);
 		headers.set("host", u.host);
-		return fetch(via, { ...init, headers, tls: { serverName: host } } as RequestInit);
+		return fetch(via, { ...init, headers, signal, tls: { serverName: host } } as RequestInit);
 	}
 }

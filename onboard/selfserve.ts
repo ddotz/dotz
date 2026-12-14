@@ -201,8 +201,9 @@ export function refuseRealUi(argv: string[]): void {
 export const realHost: Host = {
 	exec: async (argv, opts = {}) => {
 		refuseRealUi(argv);
-		const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-		const kill = setTimeout(() => proc.kill("SIGKILL"), opts.timeoutMs ?? 60_000);
+		const timeout = opts.timeoutMs ?? 60_000;
+		const proc = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout, killSignal: "SIGKILL" });
+		const kill = setTimeout(() => proc.kill("SIGKILL"), timeout);
 		const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 		const code = await proc.exited;
 		clearTimeout(kill);

@@ -48,7 +48,7 @@ const replayLoaded = async () => {
 		if (W.seen.has(e.name) || W.out.length >= MAX_CALLS) continue;
 		W.seen.add(e.name);
 		try {
-			const r = await fetch(e.name, { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json, text/plain, */*' } });
+			const r = await fetch(e.name, { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json, text/plain, */*' }, signal: AbortSignal.timeout(15_000) });
 			keep({ url: e.name, method: 'GET', status: r.status, contentType: r.headers.get('content-type') || '', responseBody: await r.text() });
 		} catch (err) {}
 	}
@@ -163,7 +163,7 @@ try {
 export const recordSentViaAside = (url: string): Promise<CapturedRequest[]> => replCaps(recordSentCode(url));
 
 async function replCaps(code: string): Promise<CapturedRequest[]> {
-	const proc = Bun.spawn(["aside", "repl", beforeKill(code, 90_000)], { stdout: "pipe", stderr: "pipe" });
+	const proc = Bun.spawn(["aside", "repl", beforeKill(code, 90_000)], { stdout: "pipe", stderr: "pipe", timeout: 90_000, killSignal: "SIGKILL" });
 	const timer = setTimeout(() => proc.kill(9), 90_000);
 	const out = await new Response(proc.stdout).text().catch(() => "");
 	await proc.exited;

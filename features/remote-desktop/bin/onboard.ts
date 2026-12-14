@@ -135,7 +135,7 @@ function liveIo(): Io {
 		dataDir,
 		repo: join(import.meta.dir, "..", "..", ".."),
 		exec: async argv => {
-			const proc = Bun.spawn(argv, { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+			const proc = Bun.spawn(argv, { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 300_000 });
 			const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 			return { code: await proc.exited, stdout, stderr };
 		},

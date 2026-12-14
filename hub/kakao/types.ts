@@ -19,13 +19,16 @@ export type Runner = (argv: string[], opts?: RunOpts) => Promise<RunResult>;
 
 export const defaultRunner: Runner = async (argv, opts = {}) => {
 	refuseRealUi(argv);
+	const timeout = opts.timeoutMs ?? 60_000;
 	const proc = Bun.spawn(argv, {
 		stdin: opts.stdin === undefined ? "ignore" : new Blob([opts.stdin]),
 		stdout: "pipe",
 		stderr: "pipe",
+		timeout,
+		killSignal: "SIGKILL",
 		...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
 	});
-	const kill = setTimeout(() => proc.kill("SIGKILL"), opts.timeoutMs ?? 60_000);
+	const kill = setTimeout(() => proc.kill("SIGKILL"), timeout);
 	const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 	const code = await proc.exited;
 	clearTimeout(kill);

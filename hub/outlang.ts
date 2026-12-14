@@ -141,7 +141,7 @@ function systemPrompt(language: string): string {
 // shows whether it waited for the runtime or for the model.
 export type Rewrite = { text: string; inputTokens: number; outputTokens: number; ms: number; firstTokenMs?: number };
 
-const defaultSpawn = (argv: string[], options: Parameters<typeof Bun.spawn>[1]) => Bun.spawn(argv, options);
+const defaultSpawn = (argv: string[], options: Parameters<typeof Bun.spawn>[1]) => Bun.spawn(argv, { timeout: 120_000, ...options });
 // Tests swap `spawn` for a fake `omo` (as with omoRpcCommand); the hub takes Bun.spawn.
 export const modelDeps = { spawn: defaultSpawn };
 

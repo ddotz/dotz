@@ -34,7 +34,7 @@ export async function tailscaleState(): Promise<TailscaleState> {
 
 /** Runs one command and says whether it succeeded. The terminal wizard inherits stdio; the web onboarding passes a runner that never reads a terminal (firstrun/exec.ts). */
 export type Run = (cmd: string[]) => Promise<boolean>;
-const inherit: Run = async cmd => (await Bun.spawn(cmd, { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited) === 0;
+const inherit: Run = async cmd => (await Bun.spawn(cmd, { stdin: "inherit", stdout: "inherit", stderr: "inherit", timeout: 300_000 }).exited) === 0;
 
 // macOS: Homebrew cask (tailscale-app), else the download page. Linux: the official install script.
 export async function installTailscale(run: Run = inherit): Promise<boolean> {

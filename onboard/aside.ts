@@ -27,7 +27,7 @@ export async function asideState(): Promise<AsideState> {
 	return { app, cli, signedIn, account };
 }
 
-const run: Run = async cmd => (await Bun.spawn(cmd, { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited) === 0;
+const run: Run = async cmd => (await Bun.spawn(cmd, { stdin: "inherit", stdout: "inherit", stderr: "inherit", timeout: 300_000 }).exited) === 0;
 
 export async function installApp(runner: Run = run): Promise<boolean> {
 	if (Bun.which("brew")) return runner(["brew", "install", "--cask", "aside"]);

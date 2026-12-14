@@ -67,7 +67,7 @@ async function poll(id) {
 		await new Promise(r => setTimeout(r, 1000));
 		let state = "pending";
 		try {
-			const r = await fetch("/local-login/status?id=" + encodeURIComponent(id), { cache: "no-store" });
+			const r = await fetch("/local-login/status?id=" + encodeURIComponent(id), { cache: "no-store", signal: AbortSignal.timeout(10_000) });
 			state = r.ok ? (await r.json()).state : "unavailable";
 		} catch { continue; }
 		if (state === "pending") continue;
@@ -79,7 +79,7 @@ button.addEventListener("click", async () => {
 	button.disabled = true;
 	msg.textContent = "";
 	let r;
-	try { r = await fetch("/local-login/request", { method: "POST", cache: "no-store" }); } catch { return show("unavailable"); }
+	try { r = await fetch("/local-login/request", { method: "POST", cache: "no-store", signal: AbortSignal.timeout(15_000) }); } catch { return show("unavailable"); }
 	const body = await r.json().catch(() => ({}));
 	if (!r.ok || !body.id) return show(r.status === 429 ? body.error : "unavailable");
 	waitFor(body.id, body.number);

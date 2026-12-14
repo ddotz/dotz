@@ -135,7 +135,7 @@ export const brctlArgv = (src: string): string[] => {
 export const requestDownload: Download = src => {
 	if (process.platform !== "darwin") return;
 	try {
-		Bun.spawn(brctlArgv(src), { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+		Bun.spawn(brctlArgv(src), { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 30_000 });
 	} catch {
 		// no brctl: the owner downloads the file in Finder
 	}

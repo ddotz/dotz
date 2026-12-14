@@ -98,7 +98,7 @@ export async function replInTab(url: string | null, body: string, o: ReplOpts = 
 		// limit does not end a hung run. So the run ends itself before the kill below, and its finally closes the tab.
 		const ms = o.timeoutMs ?? 118_000;
 		const code = `let dzTab = null; try { const dzOut = await Promise.race([(async () => {
-${sec ? `const secret = await (await fetch(${JSON.stringify(sec.url)})).text();` : ""}
+${sec ? `const secret = await (await fetch(${JSON.stringify(sec.url)}, typeof AbortSignal !== "undefined" && AbortSignal.timeout ? { signal: AbortSignal.timeout(10_000) } : undefined)).text();` : ""}
 ${url ? `dzTab = await openTab(${JSON.stringify(url)}); const pg = dzTab;` : ""}
 ${body}
 })(), new Promise((_, no) => setTimeout(() => no(new Error("timed out")), ${Math.floor(ms * 0.9)}))]); console.log("RESULT " + JSON.stringify({ data: dzOut ?? null })); } catch (e) { console.log("RESULT " + JSON.stringify({ error: String((e && e.message) || e).slice(0, 300) })); } finally { if (dzTab) await closeTab(dzTab).catch(() => {}); }`;

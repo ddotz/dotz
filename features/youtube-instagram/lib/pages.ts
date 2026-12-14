@@ -45,7 +45,7 @@ const dzPost = async (pats, postUrl) => {
   const found = {};
   for (const [k, p] of Object.entries(pats)) { const m = new RegExp(p).exec(text); if (m) found[k] = m[1] ?? m[0]; }
   if (Object.keys(found).length !== Object.keys(pats).length) return false;
-  const res = await fetch(postUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(found) });
+  const res = await fetch(postUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(found), ...(typeof AbortSignal !== "undefined" && AbortSignal.timeout ? { signal: AbortSignal.timeout(15_000) } : {}) });
   return res.ok;
 };
 const OTP_INPUT = 'input[autocomplete="one-time-code"], input[name="idvPin"], input[name="Pin"], input[name="approvals_code"], input[name="verificationCode"], input[name="confirmationCode"]';
@@ -262,7 +262,7 @@ export const CODE_HOSTS: Record<OtpService, string[]> = { google: ["accounts.goo
 // Types the code (fetched once from a localhost URL, never in this text) into the code prompt a previous run left open,
 // submits it and closes that tab.
 export const codeBody = (url: string, hosts: string[]): string => `
-const secret = await (await fetch(${JSON.stringify(url)})).text();
+const secret = await (await fetch(${JSON.stringify(url)}, typeof AbortSignal !== "undefined" && AbortSignal.timeout ? { signal: AbortSignal.timeout(15_000) } : undefined)).text();
 const sel = 'input[autocomplete="one-time-code"], input[name="idvPin"], input[name="Pin"], input[name="approvals_code"], input[name="verificationCode"], input[name="confirmationCode"], input[inputmode="numeric"], input[type="tel"]';
 const hosts = ${JSON.stringify(hosts)};
 for (const t of await listBrowserTabs()) {

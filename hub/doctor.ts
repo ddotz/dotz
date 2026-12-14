@@ -415,7 +415,7 @@ const conf = cfg as { doctor_at?: string; doctor_mode?: string; token_audit_at?:
 // The night pass reads a week of session logs (the failure report, the token audit): several hundred MB at its peak on a busy install, so it runs in
 // its own process and the gateway's heap never holds it. The child writes doctor.json; the gateway only reads it in the morning.
 async function nightChild(log: Deps["log"]): Promise<void> {
-	const child = Bun.spawn([process.execPath, join(import.meta.dir, "doctor.ts"), "--night"], { stdout: "ignore", stderr: "pipe", env: process.env });
+	const child = Bun.spawn([process.execPath, join(import.meta.dir, "doctor.ts"), "--night"], { stdout: "ignore", stderr: "pipe", env: process.env, timeout: 300_000 });
 	const [code, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
 	for (const line of err.trim().split("\n").filter(Boolean).slice(-5)) log(line);
 	if (code !== 0) throw new Error(`night pass exited ${code}`);

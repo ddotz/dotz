@@ -461,7 +461,7 @@ export async function startLogin(provider: string, pending?: "resume" | "restart
 	}
 	// `omp login` writes omp's store, which OmO never reads: on OmO the login goes through OmO's own RPC.
 	if (via === "omo") return startOmoLogin(provider);
-	const proc = Bun.spawn([OMP, "login", provider], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, BROWSER: "true" } });
+	const proc = Bun.spawn([OMP, "login", provider], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, BROWSER: "true" }, timeout: LOGIN_TTL_MS + 5_000 });
 	const l: Login = { via: "omp", id: crypto.randomUUID(), provider, proc, out: "", lastOutAt: Date.now(), exited: false, status: "waiting", cancelled: false, timer: setTimeout(() => killLogin(l, "시간이 지나 로그인이 취소됐어요"), LOGIN_TTL_MS) };
 	l.timer.unref();
 	login = l;

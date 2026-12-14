@@ -29,7 +29,7 @@ export const saveState = (f: string, s: WatchState) => writeJson(f, s, 0o600);
 // is reported to the owner.
 async function recoverViaAside(origin: string): Promise<boolean> {
 	const code = `const t = await openTab(${JSON.stringify(origin)}); await new Promise(r => setTimeout(r, 2500)); await closeTab(t); console.log('WEBMAIL_RECOVER_DONE');`;
-	const proc = Bun.spawn(["aside", "repl", beforeKill(code, 30_000)], { stdout: "pipe", stderr: "pipe" });
+	const proc = Bun.spawn(["aside", "repl", beforeKill(code, 30_000)], { stdout: "pipe", stderr: "pipe", timeout: 30_000, killSignal: "SIGKILL" });
 	const timer = setTimeout(() => proc.kill(9), 30_000);
 	const out = await new Response(proc.stdout).text().catch(() => "");
 	await proc.exited;
@@ -43,7 +43,7 @@ async function recoverViaAside(origin: string): Promise<boolean> {
 async function signInApproved(url: string): Promise<boolean> {
 	console.log("DOTZ_APPROVAL_USED");
 	const repl = async (code: string, ms: number) => {
-		const proc = Bun.spawn(["aside", "repl", beforeKill(code, ms)], { stdout: "pipe", stderr: "pipe" });
+		const proc = Bun.spawn(["aside", "repl", beforeKill(code, ms)], { stdout: "pipe", stderr: "pipe", timeout: ms, killSignal: "SIGKILL" });
 		const timer = setTimeout(() => proc.kill(9), ms);
 		const out = await new Response(proc.stdout).text().catch(() => "");
 		await proc.exited;

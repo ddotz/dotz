@@ -112,7 +112,7 @@ async function installRuntime(d: Required<Pick<ProvisionDeps, "bun" | "run">> & 
 	pruneNative(d.runtime, d.os, d.arch);
 }
 
-export async function downloadModel(dir: string, files: readonly ModelFile[], fetchFn: NonNullable<ProvisionDeps["fetch"]> = (url, init) => fetch(url, init)): Promise<void> {
+export async function downloadModel(dir: string, files: readonly ModelFile[], fetchFn: NonNullable<ProvisionDeps["fetch"]> = (url, init) => fetch(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })): Promise<void> {
 	privateDir(dir);
 	for (const f of files) {
 		const dest = join(dir, f.name);

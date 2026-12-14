@@ -14,7 +14,7 @@ const CLOSE = "const dzClose = async tab => { try { await closeTab(tab); } catch
 
 /** The repl code that posts `body` (a JS expression) to the one-shot inbox. The repl has no AbortSignal, so the time limit is a race. */
 export const inboxPost = (inbox: string, body: string): string =>
-	`await Promise.race([fetch(${JSON.stringify(inbox)}, { method: 'POST', body: JSON.stringify(${body}) }), new Promise((_, no) => setTimeout(() => no(new Error('inbox post timed out')), 10000))]);`;
+	`await Promise.race([fetch(${JSON.stringify(inbox)}, { method: 'POST', body: JSON.stringify(${body}), ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(10000) } : {}) }), new Promise((_, no) => setTimeout(() => no(new Error('inbox post timed out')), 10000))]);`;
 
 /** The repl code that opens (or reuses) the tab of `key`, runs `read` in it and posts a found object to `inbox`; it prints only a verdict. `read` has no // comments. */
 export function loginCaptureScript(o: { key: string; url: string; read: string; inbox: string }): string {

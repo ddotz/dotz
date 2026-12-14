@@ -118,7 +118,7 @@ async function runProbe(mode: string, outFile: string, keys: string[]): Promise<
 	};
 
 	// System Events must be running for the Automation check (-600 otherwise); start it in the background, no window.
-	Bun.spawnSync(["open", "-g", "-j", "-b", SYSTEM_EVENTS]);
+	Bun.spawnSync(["open", "-g", "-j", "-b", SYSTEM_EVENTS], { timeout: 10_000 });
 	for (let i = 0; i < 25 && automation(SYSTEM_EVENTS, false) === -600; i++) await Bun.sleep(200);
 
 	if (mode === "request") {

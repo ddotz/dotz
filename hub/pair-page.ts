@@ -100,7 +100,7 @@ export const PAIR_JS = `"use strict";
   const toBytes = s => { const b = atob(s.replace(/-/g, "+").replace(/_/g, "/")); const o = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) o[i] = b.charCodeAt(i); return o; };
   const toText = buf => { let s = ""; for (const x of new Uint8Array(buf)) s += String.fromCharCode(x); return btoa(s).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, ""); };
   const post = async (path, body) => {
-    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}), credentials: "same-origin" });
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}), credentials: "same-origin", signal: AbortSignal.timeout(15_000) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || "요청에 실패했습니다 (" + r.status + ")");
     return data;

@@ -13,7 +13,7 @@ import { loadOnboard, render, runOnboard, type Io, type LoginResult } from "../l
 import { readRecording, recordSentViaAside, recordViaAside } from "./capture.ts";
 
 async function run(argv: string[], ms: number): Promise<string> {
-	const proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe" });
+	const proc = Bun.spawn(argv, { stdout: "pipe", stderr: "pipe", timeout: ms, killSignal: "SIGKILL" });
 	const timer = setTimeout(() => proc.kill(9), ms);
 	const out = await new Response(proc.stdout).text().catch(() => "");
 	await proc.exited;

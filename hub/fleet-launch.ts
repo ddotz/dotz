@@ -46,7 +46,7 @@ export type Git = (cwd: string, args: string[]) => Promise<{ code: number; out: 
 const GIT_MS = 60_000;
 export const runGit: Git = async (cwd, args) => {
 	try {
-		const p = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+		const p = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe", stdin: "ignore", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: GIT_MS });
 		const timer = setTimeout(() => p.kill(), GIT_MS);
 		const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
 		const code = await p.exited;

@@ -62,7 +62,7 @@ export async function runLimited(argv: readonly string[], limitMs: number, opts:
 	let proc: Bun.Subprocess<"pipe" | "ignore", "pipe", "pipe">;
 	try {
 		// why(vendor): bun@1.4.4 with no `env` looks the command up on the PATH the process started with and hands the child that first environment (hub/run-limited.test.ts).
-		proc = Bun.spawn([...argv], { cwd: opts.cwd, env: opts.env ?? process.env, stdin, stdout: "pipe", stderr: "pipe", detached: true });
+		proc = Bun.spawn([...argv], { cwd: opts.cwd, env: opts.env ?? process.env, stdin, stdout: "pipe", stderr: "pipe", detached: true, timeout: limitMs + 5_000 });
 	} catch (error) {
 		cancel();
 		return { code: 127, stdout: "", stderr: (error as Error).message, timedOut: false };

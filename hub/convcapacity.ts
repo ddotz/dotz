@@ -50,7 +50,7 @@ export function availableBytes(vmStat?: string, meminfo?: string): number {
 
 const run = async (cmd: string[]): Promise<string> => {
 	try {
-		const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
+		const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", timeout: 10_000 });
 		const out = await new Response(p.stdout).text();
 		await p.exited;
 		return out;
