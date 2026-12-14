@@ -10,6 +10,7 @@ import type { createBgWork } from "./bgwork.ts";
 import { quietOmoWork, runningOmoWorkers } from "./bgwork.ts";
 import { convIdleStopMin, convKinds, convMaxLive, convQuickChatOn, convSessionsOn, DATA_DIR, log as hubLog, NAME, orchestratorModel, selectorOf, writeAtomic } from "./config.ts";
 import { historyEvents, type HubEvent } from "./events.ts";
+import { readJson } from "./json-update.ts";
 import { mailByThread } from "./mail.ts";
 import { createOrchestrator, orchBusy, type OrchOpts, type Orchestrator } from "./orchestrator.ts";
 import { createCapacity } from "./convcapacity.ts";
@@ -59,20 +60,14 @@ const SEED_EVENTS = 20;
 const SEED_CHARS = 6000;
 const SWEEP_MS = 60_000;
 
-const readJson = (file: string): Record<string, unknown> => {
-	try {
-		return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-	} catch {
-		return {};
-	}
-};
+const readMeta = (file: string): Record<string, unknown> => readJson<Record<string, unknown>>(file) ?? {};
 const metaFile = (c: Conv) => join(c.dir!, "state.json");
 
 // The quick chat's context is bounded by its park: the stored session file is dropped, so its next start is a new session seeded with
 // the last events (seedText) and not a resume of everything it said before.
 function forgetSession(c: Conv): void {
 	c.o.orch.sessionFile = "";
-	const { sessionFile: _gone, promptSync: _syncGone, ...rest } = readJson(metaFile(c));
+	const { sessionFile: _gone, promptSync: _syncGone, ...rest } = readMeta(metaFile(c));
 	writeAtomic(metaFile(c), `${JSON.stringify(rest, null, 2)}\n`);
 }
 
@@ -126,7 +121,7 @@ export function createConvSessions(d: ConvDeps) {
 	const rules = () => ({ on: d.on(), kinds: d.kinds(), mailOf: d.mailOf, quick: d.quick?.() ?? false });
 	const keyOf = (target: string | undefined): string => sessionKeyOf(target, rules());
 	const live = (c: Conv): boolean => c.o.orchestratorPid() !== undefined;
-	const saveMeta = (c: Conv) => writeAtomic(metaFile(c), `${JSON.stringify({ ...readJson(metaFile(c)), ...c.meta, parked: c.meta.parked }, null, 2)}\n`);
+	const saveMeta = (c: Conv) => writeAtomic(metaFile(c), `${JSON.stringify({ ...readMeta(metaFile(c)), ...c.meta, parked: c.meta.parked }, null, 2)}\n`);
 	const kindModel = (key: string): string | undefined => d.kindModel?.(key) || undefined;
 	/** What this conversation runs on apart from main: its own pick, else its kind's default. */
 	const effective = (c: Conv): string | undefined => c.meta.ownModel ?? kindModel(c.key);
@@ -189,7 +184,7 @@ export function createConvSessions(d: ConvDeps) {
 		return now() - c.o.lastTurnEndAt() >= idleMs;
 	}
 	// A parked session's process never reported its file this run: state.json holds it.
-	const fileOf = (c: Conv): string | undefined => c.o.orch.sessionFile || (c.dir ? (readJson(metaFile(c)).sessionFile as string | undefined) : undefined);
+	const fileOf = (c: Conv): string | undefined => c.o.orch.sessionFile || (c.dir ? (readMeta(metaFile(c)).sessionFile as string | undefined) : undefined);
 	/** The resume sweep may look at it: nothing runs, is held or is paused, the owner did not stop it, and main is up. A parked session counts. */
 	function resting(c: Conv): boolean {
 		const o = c.o.orch;
@@ -314,7 +309,7 @@ export function createConvSessions(d: ConvDeps) {
 		const out: { conv?: Conv; key: string; pending: Pending[] }[] = [];
 		for (const name of readdirSync(root)) {
 			const dir = join(root, name);
-			const stored = readJson(join(dir, "state.json")) as Partial<ConvMeta>;
+			const stored = readMeta(join(dir, "state.json")) as Partial<ConvMeta>;
 			const pendingFile = join(dir, "pending.json");
 			let pending: Pending[] = [];
 			try {

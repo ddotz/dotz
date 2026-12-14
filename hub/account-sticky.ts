@@ -22,6 +22,7 @@ import { readAliases } from "./account-alias.ts";
 import { authFile } from "./apikey-policy.ts";
 import { ownPin } from "./omo-pin.ts";
 import { accountHistoryDays, DATA_DIR, log, writeAtomic } from "./config.ts";
+import { readJson } from "./json-update.ts";
 import { blockOf, usedAccount } from "./usage-account.ts";
 
 export const PIN_ENV = "SENPI_CLAUDE_SDK_OAUTH_PINNED_ACCOUNT";
@@ -94,14 +95,6 @@ export function clearSwitches(now = Date.now()): number {
 	if (n) writeSwitches([]);
 	return n;
 }
-
-const readJson = (file: string): any => {
-	try {
-		return JSON.parse(readFileSync(file, "utf8"));
-	} catch {
-		return undefined;
-	}
-};
 
 // OmO's account pool of one provider (dotz id; `anthropic` is the Claude subscription), names and states only (tokens are never
 // read into it). A Claude account counts once it holds a login (access, or Claude Code's own store); another provider's every named slot.

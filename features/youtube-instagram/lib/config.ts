@@ -3,7 +3,9 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { readJsonStrict as readJson } from "../../../hub/json-update.ts";
 import { refuseRealUi } from "../../../onboard/selfserve.ts";
+export { readJson };
 
 export const dataDir = () => process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
 export const snsDir = () => join(dataDir(), "custom", "sns");
@@ -108,11 +110,6 @@ export function validateConfig(c: any): string | undefined {
 	if (c.quota.bulk_budget !== undefined && !(Number(c.quota.bulk_budget) >= 0 && Number(c.quota.bulk_budget) <= Number(c.quota.daily_budget))) return "일괄 적용 예산은 하루 예산 이하여야 해요";
 	if (c.channel !== undefined && !/^ch:\d+$/.test(String(c.channel))) return "채널은 ch:<숫자>예요";
 	return undefined;
-}
-
-export function readJson<T>(file: string): T | undefined {
-	if (!existsSync(file)) return undefined;
-	return JSON.parse(readFileSync(file, "utf8")) as T;
 }
 
 // Atomic write; `secret` files get 0600 and a 0700 parent.

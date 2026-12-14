@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR, log, writeAtomic } from "./config.ts";
+import { parseJson as json } from "./json-update.ts";
 import { type Adapter, type AdapterStatus, type DeliverResult, type DesiredRoom, type MessengerCtx, type OutMsg, type Settings, SettingsError, type SettingsPut, type TestResult } from "./messenger.ts";
 import { channelName, sameRoom } from "./messenger-rooms.ts";
 import { toneText } from "./tone.ts";
@@ -165,13 +166,6 @@ export const available = (): boolean => {
 };
 
 const tsNum = (s: string) => Number(s);
-const json = (s: string): any => {
-	try {
-		return JSON.parse(s);
-	} catch {
-		return undefined;
-	}
-};
 const list = (v: any, key: string): any[] => (Array.isArray(v) ? v : Array.isArray(v?.[key]) ? v[key] : []);
 
 // Forwarded/shared Slack messages arrive as attachments: their text is content, never an order.

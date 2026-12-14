@@ -76,7 +76,7 @@ function parse(text: string): { meta: Record<string, string>; deny: { pattern: s
 	return { meta, deny, body: text.slice(m[0].length).trim(), badDeny };
 }
 
-function readJson(file: string, what: string): Record<string, any> | undefined {
+function readManifestJson(file: string, what: string): Record<string, any> | undefined {
 	if (!existsSync(file)) return undefined;
 	let v: unknown;
 	try {
@@ -111,8 +111,8 @@ function loadOne(dir: string, id: string, origin: FeatureDir["origin"]): Feature
 	let watch: Record<string, any> | undefined;
 	let schedule: Record<string, any> | undefined;
 	try {
-		watch = readJson(join(dir, id, "watch.json"), "watch.json");
-		schedule = readJson(join(dir, id, "schedule.json"), "schedule.json");
+		watch = readManifestJson(join(dir, id, "watch.json"), "watch.json");
+		schedule = readManifestJson(join(dir, id, "schedule.json"), "schedule.json");
 	} catch (e) {
 		return (e as Error).message;
 	}

@@ -1,9 +1,10 @@
 // Shared contract of the "webmail without API" feature (DESIGN.md): where a site's files live, the owner's per-site config,
 // and the injected context every script runs with. Pure fs; never imports hub/config.ts (that loads the gateway config at
 // import time). Nothing here is site-specific: each install's own data lives under DATA_DIR/custom/webmail/<site>/.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { readJsonStrict as readJson } from "../../../hub/json-update.ts";
 import { SITE_ID, type SiteSpec } from "./spec.ts";
 
 export const dataDir = () => process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
@@ -45,11 +46,6 @@ export function validateConfig(c: any): string | undefined {
 	if (!Number.isInteger(c.refresh_hours) || c.refresh_hours < 1 || c.refresh_hours > 168) return "refresh_hours는 1에서 168 사이 정수여야 해요";
 	if (typeof c.keepalive !== "boolean") return "keepalive는 true 또는 false여야 해요";
 	return undefined;
-}
-
-function readJson<T>(file: string): T | undefined {
-	if (!existsSync(file)) return undefined;
-	return JSON.parse(readFileSync(file, "utf8")) as T;
 }
 
 // Atomic write (temp + rename) so a concurrent reader always sees a whole file, and 0600 for anything that may carry

@@ -240,7 +240,6 @@ export function readHarnessFile(name: string) {
 }
 
 // ---- the graph ---------------------------------------------------------------------------------------------------
-const sleep = <T,>(ms: number, v: T) => new Promise<T>(res => setTimeout(() => res(v), ms));
 function ago(ms: number): string {
 	const a = msg().harness.ago;
 	const m = Math.round(ms / 60_000);
@@ -275,7 +274,7 @@ function markOrigin(nodes: HarnessNode[], ownGuard: boolean): void {
 
 export async function harnessGraph(opts: { terminals?: number; light?: boolean } = {}) {
 	const disk = readDisk();
-	const models = opts.light ? ([] as ModelInfo[]) : await Promise.race([availableModels().catch((): ModelInfo[] => []), sleep(2500, [] as ModelInfo[])]);
+	const models = opts.light ? ([] as ModelInfo[]) : await Promise.race([availableModels().catch((): ModelInfo[] => []), Bun.sleep(2500).then((): ModelInfo[] => [])]);
 	// the same names as the 모델 screen (Opus 5.5), not the raw id an OmO model list without names would leave (claude-opus-5-5)
 	const mName = (sel: string) => {
 		// OmO's model list names a model by its id, so the readable name (Opus 5.5) comes first whenever the id is a known one

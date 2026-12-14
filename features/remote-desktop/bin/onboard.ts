@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { parseJson as json } from "../../../hub/json-update.ts";
 import { liveGateway, type Gateway } from "../../webmail-no-api/lib/gateway.ts";
 
 export const PIN = "eba3b7ced9f60e885bb7b3a96a12e3ccb347fdcd";
@@ -31,14 +32,6 @@ type Saved = { done: Step[] };
 
 const rootOf = (io: Io) => join(io.dataDir, "remote-desktop");
 const binOf = (io: Io) => join(rootOf(io), "bin", "voxl");
-const json = (s: string | undefined): any => {
-	try {
-		return s ? JSON.parse(s) : undefined;
-	} catch {
-		return undefined;
-	}
-};
-
 export async function runOnboard(io: Io, flags: Flags): Promise<Result> {
 	const stateFile = join(rootOf(io), "onboard.json");
 	const saved: Saved = { done: [], ...json(io.read(stateFile)) };

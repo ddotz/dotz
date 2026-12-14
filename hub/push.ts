@@ -26,7 +26,7 @@ import { type Found, knownComputers } from "./peers.ts";
 import { isLater, parkedTone, parseTone, previewSource, statedTone, stripMarkers } from "./tone.ts";
 import { webText } from "./web-i18n.ts";
 import { generateVapidKeys, sendPush, type Subscription, type VapidKeys } from "./webpush.ts";
-import { json } from "./routes-util.ts";
+import { json, sameUrlOrigin as sameOrigin } from "./routes-util.ts";
 
 // A notification's kind is its notice class (hub/notice-class.ts); whether it goes out is the owner's switch for that class (config.json notify.push)
 // and, for news, the app's own switch (custom/apps.json <app>.push). `prefs` on a subscription are the per-device toggles of before; kept, not read.
@@ -378,13 +378,6 @@ async function deliver(sub: Stored, m: PushMessage): Promise<number> {
 const RELAY_MS = 2500;
 let relayPeers: () => Promise<Array<Pick<Found, "name" | "url" | "self">>> = knownComputers;
 export const setRelayPeers = (fn: typeof relayPeers): void => void (relayPeers = fn);
-const sameOrigin = (a: string, b: string) => {
-	try {
-		return new URL(a).origin === new URL(b).origin;
-	} catch {
-		return false;
-	}
-};
 const DID = /^[\w-]{8,64}$/;
 const device = (s: Stored) => s.did ?? `e:${s.endpoint}`;
 // One browser/app subscription is one endpoint, whichever computers hold it. Its short hash travels between gateways (the endpoint itself never does), so a

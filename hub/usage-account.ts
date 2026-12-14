@@ -13,6 +13,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { authFile } from "./apikey-policy.ts";
+import { readJson } from "./json-update.ts";
 import { type UsageLast, usageLast } from "./usage-last.ts";
 
 const FRESH_MS = 2 * 60_000;
@@ -36,14 +37,6 @@ export type ClaudeResetKind = { kind: string; left: number; expires_at: number |
 export type ClaudeResets = { held: number; usable: boolean; expires_at: number | null; kinds: ClaudeResetKind[]; grant?: { id: string; kind: string } };
 
 type Json = Record<string, any>;
-const readJson = (file: string): Json | undefined => {
-	try {
-		return JSON.parse(readFileSync(file, "utf8"));
-	} catch {
-		return undefined;
-	}
-};
-
 // OmO 2026.10.31+ logins (store "claude-cli") keep no token in auth.json: the Claude CLI holds it for the account's own dir
 // <agent dir>/anthropic-subscription-claude/<dirId>, in the macOS keychain item "Claude Code-credentials-<first 8 hex of
 // sha256(dir)>" or, elsewhere, <dir>/.credentials.json. Read only, like the rest of this file; cached a minute per dir

@@ -29,6 +29,7 @@ import { basename, join } from "node:path";
 import { ownIntent, summary } from "../activity.ts";
 import { DATA_DIR, log, parseSelector, writeAtomic } from "../config.ts";
 import { codingHarnessEnv, codingHarnessFiles, harnessInstructions, withBunOnPath, withoutPayloadEnv } from "../done-gate.ts";
+import { shq } from "../shq.ts";
 import { HARNESS_PLUGIN } from "./agy-home.ts";
 import { isNote } from "../i18n.ts";
 import { classifyProviderError } from "../providers.ts";
@@ -411,8 +412,6 @@ class ClaudeProcess implements AgentProcess {
 		killAgent(this.proc, force);
 	}
 }
-
-const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 // Per-run settings for --settings (merged over the user's own, which stay untouched): a PreToolUse hook on Bash (and file edits) that
 // applies the dotz/RULES.md deny lines and the install's code lock, and `disableAllHooks: false` so a project's .claude/settings cannot switch that

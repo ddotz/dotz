@@ -8,16 +8,15 @@
 // depends on hub/ only, extension/ is the agents' side). A checkout whose VERSION and hub/ did not change still follows its web commits.
 // Not covered: a non-git folder whose VERSION stays, hub modules that load lazily, vendor/ and icons (read from disk at request).
 // Dev escape: DOTZ_WEB_LIVE=1 serves the working tree (hub/runtime/test-setup.ts sets it so tests see the files they edit).
-import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { gitBuffer as git } from "./git.ts";
 
 export type WebSnapshot = { tree: string; files: Map<string, string> };
 
 const WANTED = /^(js\/[^/]+\.js|css\/[^/]+\.css|index\.html|sw\.js|manifest\.webmanifest|i18n\/[^/]+\/[^/]+\.json)$/;
 const CHECK_EVERY_MS = 1000;
 const RETRY_NO_GIT_MS = 30_000;
-const git = (cwd: string, args: string[], input?: Buffer): Buffer => execFileSync("git", args, { cwd, input, maxBuffer: 64 << 20, timeout: 30_000 /* a local git read or write: seconds */, stdio: ["pipe", "pipe", "ignore"] });
 const mtime = (p: string): number => { try { return statSync(p).mtimeMs; } catch { return 0; } };
 
 type State = { gitDir?: string; headKey: string; published?: WebSnapshot; pinned: WebSnapshot; hub: string; moved?: boolean; boot: string; version: string; vstamp: string; pending?: { snap: WebSnapshot; since: number }; checkedAt: number };

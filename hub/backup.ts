@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { machineHost } from "./hostname.ts";
 import { join } from "node:path";
 import { log, TZ, writeAtomic } from "./config.ts";
+import { gitAsync as git } from "./git.ts";
 
 const SECRET = new RegExp(
 	[
@@ -49,12 +50,6 @@ function jsonSecret(text: string): boolean {
 export const hasSecret = (text: string): boolean => SECRET.test(text) || SECRET_ASSIGN.test(text) || jsonSecret(text);
 
 type Run = { code: number; out: string };
-async function git(dir: string, args: string[], timeout = 60_000): Promise<Run> {
-	const p = Bun.spawn(["git", "-C", dir, ...args], { stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout });
-	const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-	return { code, out: out + err };
-}
-
 const lines = (s: string) => s.split("\n").filter(Boolean);
 const scrub = (s: string) => s.replace(/\/\/[^@/\s]+@/g, "//***@");
 

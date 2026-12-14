@@ -2,6 +2,8 @@ import { type Lane, persist, type Worktree, dir } from "./lanestate.ts";
 import { msg } from "./i18n.ts";
 import { join, relative } from "node:path";
 import { existsSync, realpathSync, rmSync } from "node:fs";
+import { git } from "./git.ts";
+export { git };
 
 // Gives a lane whose worktree went with its merge a fresh one; the text gets the new path in front.
 export function withWorktree(lane: Lane, text: string): string {
@@ -17,11 +19,6 @@ export function withWorktree(lane: Lane, text: string): string {
 export function worktreeNote(w: Worktree | undefined): string {
 	return w ? msg().worktree(w) : msg().noGit;
 }
-
-export const git = (cwd: string, ...args: string[]) => {
-	const r = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe", timeout: 60_000 /* a local worktree add, remove or read: seconds */ });
-	return { ok: r.exitCode === 0, out: r.stdout.toString().trim(), err: r.stderr.toString().trim() };
-};
 
 // For a cwd inside a git repo with commits: the lane's worktree (created, or reused when the lane is relaunched) on
 // branch lane/<name> from the current HEAD, and the matching cwd inside it. Anything else runs in place, including a cwd

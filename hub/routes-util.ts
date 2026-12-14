@@ -7,13 +7,20 @@ const hangUps = new WeakMap<AbortSignal, () => void>();
 export const onHangUp = (signal: AbortSignal, end: () => void): void => void hangUps.set(signal, end);
 export const hangUp = (signal: AbortSignal | undefined): void => signal && hangUps.get(signal)?.();
 
-export const json = (data: unknown, status = 200) => Response.json(data, { status });
+export const json = (data: unknown, status = 200, headers?: HeadersInit) => Response.json(data, headers ? { status, headers } : { status });
 // A browser request from another site (Origin host differs from Host); no Origin header means a non-browser client.
 export const sameOrigin = (req: Request): boolean => {
 	const origin = req.headers.get("origin");
 	if (!origin) return true;
 	try {
 		return new URL(origin).host === req.headers.get("host");
+	} catch {
+		return false;
+	}
+};
+export const sameUrlOrigin = (a: string, b: string): boolean => {
+	try {
+		return new URL(a).origin === new URL(b).origin;
 	} catch {
 		return false;
 	}

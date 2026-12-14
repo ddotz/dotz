@@ -37,7 +37,7 @@ const MAX_BODY = 200_000;
 // Runs inside the page. Kept as plain JS text: aside repl evaluates it in the tab.
 const PAGE_SIDE = String.raw`
 const MAX_CALLS = ${MAX_CALLS}, MAX_BODY = ${MAX_BODY};
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const looksJson = (ct, t) => /json/i.test(ct) || /^\s*(\)\]\}',?\s*)?[\[{]/.test(t);
 window.__wm = window.__wm || { out: [], seen: new Set() };
 const W = window.__wm;
@@ -96,9 +96,9 @@ const clickText = (needle) => {
 `;
 
 const recordCode = (url: string, deep: boolean) => `const pg = await openTab(${JSON.stringify(url)});
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
 try {
-	await sleep(${deep ? 7000 : 4000});
+	await waitMs(${deep ? 7000 : 4000});
 	const first = JSON.parse(await pg.evaluate(async (deep) => { ${PAGE_SIDE}
 		hook();
 		await replayLoaded();
@@ -106,13 +106,13 @@ try {
 			for (const el of document.querySelectorAll('*')) if (el.scrollHeight > el.clientHeight + 50) el.scrollTop = el.scrollHeight;
 			const inbox = [...document.querySelectorAll('a, span, li, div')].find((e) => e.children.length <= 2 && /^(받은\\s?(편지|메일)함|inbox)$/i.test((e.textContent || '').trim()));
 			if (inbox) inbox.click();
-			await sleep(3000);
+			await waitMs(3000);
 			await replayLoaded();
 		}
 		return JSON.stringify({ out: W.out, subject: firstSubject() });
 	}, ${deep}));
 	if (first.subject) await pg.evaluate((needle) => { ${PAGE_SIDE} clickText(needle); return 1; }, first.subject.slice(0, 40)).catch(() => 0);
-	await sleep(${deep ? 6000 : 4000});
+	await waitMs(${deep ? 6000 : 4000});
 	const later = JSON.parse(await pg.evaluate(async () => { ${PAGE_SIDE}
 		await replayLoaded();
 		return JSON.stringify(window.__wm.out);
@@ -134,9 +134,9 @@ export const SENT_LINK = /보낸\s*(편지|메일)함|보낸\s*메일|\bsent\b/i
 // Same tab mechanics as recordCode: the calls the page made before the click are marked seen, the link whose text matches SENT_LINK is clicked, and only
 // the calls the sent folder made are returned. No such link, or any failure, gives no calls.
 const recordSentCode = (url: string) => `const pg = await openTab(${JSON.stringify(url)});
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
 try {
-	await sleep(4000);
+	await waitMs(4000);
 	const clicked = await pg.evaluate(async () => { ${PAGE_SIDE}
 		hook();
 		for (const e of performance.getEntriesByType('resource')) W.seen.add(e.name);
@@ -149,7 +149,7 @@ try {
 		return true;
 	}).catch(() => false);
 	if (clicked) {
-		await sleep(5000);
+		await waitMs(5000);
 		const caps = JSON.parse(await pg.evaluate(async () => { ${PAGE_SIDE}
 			await replayLoaded();
 			return JSON.stringify(window.__wm.out);

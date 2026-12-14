@@ -6,7 +6,6 @@ import { dirname } from "node:path";
 
 const LOCK_STALE_MS = 30_000;
 const LOCK_BUDGET_MS = 1_000;
-const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const errno = (e: unknown) => (e as NodeJS.ErrnoException).code;
 
 function ageOf(path: string): number | undefined {
@@ -72,7 +71,7 @@ export function lock(file: string, { budgetMs = LOCK_BUDGET_MS, what = "OmO의 �
 		if (age === undefined || (age > LOCK_STALE_MS && removeStaleUnderGuard(dir))) continue;
 		const waited = Date.now() - started;
 		if (waited >= budgetMs) throw new Error(`${what} 파일이 ${waited}ms 동안 잠겨 있어요 (${dir})`);
-		sleep(Math.min(100 * 2 ** attempt, 1000, budgetMs - waited));
+		Bun.sleepSync(Math.min(100 * 2 ** attempt, 1000, budgetMs - waited));
 	}
 }
 

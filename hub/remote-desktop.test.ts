@@ -8,6 +8,7 @@ import { checkPeer, PEER_GET, PEER_POST } from "./peer-auth.ts";
 import { binOf, createDesk, defaultDeps, deskPage, JXA, readSettings, viewerOf, voxlQuery, type DeskDeps, type PeerDesk, type Settings } from "./remote-desktop.ts";
 import { Bridge, HOLD } from "./remote-desktop-ws.ts";
 import { flush } from "./runtime/test-clock.ts";
+import { waitFor, withTimeout } from "./test-helpers.ts";
 
 // A stand-in for voxl: a Bun server speaking the parts the gateway uses. It reports what happens to the test over a TCP side channel
 // ("<pid> <event>" lines), so a test waits for an event instead of a sleep.
@@ -332,7 +333,7 @@ describe("lifecycle", () => {
 				}
 				throw new Error("child gateway ended before READY");
 			})();
-			const voxl = await Promise.race([ready, Bun.sleep(20_000).then(() => Promise.reject(new Error("child gateway never got ready")))]);
+			const voxl = await withTimeout(ready, 20_000, "child gateway never got ready");
 			await next(new RegExp(`^${voxl} ready$`));
 			gateway.kill("SIGKILL");
 			await next(new RegExp(`^${voxl} TERM$`));
@@ -738,7 +739,7 @@ describe("websocket bridge", () => {
 			expect(m.d.summary()?.viewers[0]?.who).toBe("기기");
 			ws.send("hello");
 			ws.send(new Uint8Array([1, 2, 3]));
-			await Promise.race([new Promise<void>(ok => (ws.onmessage = e => (got.push(e.data), got.length === 2 && ok()))), Bun.sleep(10_000).then(() => Promise.reject(new Error("no echo")))]);
+			await waitFor("echo", () => got.length >= 2, 10_000);
 			expect(got[0]).toBe("hello");
 			expect([...new Uint8Array(got[1] as ArrayBuffer)]).toEqual([1, 2, 3]);
 			ws.close();

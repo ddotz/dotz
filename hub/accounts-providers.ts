@@ -14,6 +14,7 @@ import { accountsDir } from "./account-alias.ts";
 import { authFile } from "./apikey-policy.ts";
 import { log, writeAtomic } from "./config.ts";
 import { lock } from "./file-lock.ts";
+import { readJsonObject as readJson } from "./json-update.ts";
 
 const SUBSCRIPTION = "anthropic-subscription";
 // OmO's `anthropic-subscription` is the Claude login, which dotz (like omp) calls `anthropic`; its own `anthropic` entry is the
@@ -31,15 +32,6 @@ export const providerLabel = (id: string, catalog: { id: string; name: string }[
 	NAMES[id] ?? catalog.find(p => p.id === id)?.name ?? id;
 
 type Json = Record<string, any>;
-const readJson = (file: string): Json | undefined => {
-	try {
-		const j = JSON.parse(readFileSync(file, "utf8"));
-		return j && typeof j === "object" ? j : undefined;
-	} catch {
-		return undefined;
-	}
-};
-
 export type GenericWindow = { id: string; label: string; left: number; resets_at: number | null };
 // pinned: the owner's own pin (고정); picked: the pin a dotz rule set (applyProviderPick).
 export type GenericAccount = { name: string; label: string; order: number; current: boolean; pinned: boolean; picked: boolean; blocked: string | null; blocked_until: string | null; blocked_tag: string | null; windows: GenericWindow[] };

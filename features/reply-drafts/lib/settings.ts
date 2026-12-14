@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { withLock } from "../../../hub/file-lock.ts";
+import { readJson } from "../../../hub/json-update.ts";
 import { appEntries } from "../../../hub/integrations.ts";
 import { banBullet, parseBan, type ShapeBan } from "../../../hub/ban.ts";
 import type { ReplyStyle } from "../../../hub/reply-draft.ts";
@@ -104,14 +105,6 @@ export function saveSettings(patch: Partial<Settings>): Settings {
 		return { ...base, decided: true };
 	});
 }
-
-const readJson = (file: string): any => {
-	try {
-		return JSON.parse(readFileSync(file, "utf8"));
-	} catch {
-		return undefined;
-	}
-};
 
 // Whether the user set up monitoring of this source on this install: mail = zele turned on in config.json or a webmail-no-api site
 // onboarded; youtube / instagram = that platform connected in the SNS feature. That request is the user's opt-in for suggestions.

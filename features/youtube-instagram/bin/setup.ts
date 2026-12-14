@@ -5,6 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { shqBare as shq } from "../../../hub/shq.ts";
 import { type Config, type Ctx, dataDir, defaultConfig, HHMM, type InstagramSecret, paths, readJson, realCtx, secretsDir, snsDir, validateConfig, writeJson, type YoutubeOauth } from "../lib/config.ts";
 import { clearPublishMissing } from "../lib/ig-publish.ts";
 import { me } from "../lib/instagram.ts";
@@ -25,7 +26,6 @@ const DEFAULT_PORT = 7420;
 
 class Fail extends Error {}
 
-const shq = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 const home = (p: string) => (p.startsWith(`${homedir()}/`) ? `~${p.slice(homedir().length)}` : p);
 const b64url = (b: Buffer) => b.toString("base64url");
 const onOff = (v: string, flag: string): boolean => {

@@ -2,11 +2,12 @@
 // command to the working directory, HEAD, the uncommitted state and the env vars that matter, so any edit or commit is
 // a new key. Only node builtins: extension/index.ts imports this and must not load hub/config.ts. CLI:
 //   bun hub/receipts.ts --cwd <dir> [--env A,B] -- <command>
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { gitText as git } from "./git.ts";
 import { acquireHeavySlot } from "./heavyslot.ts";
 
 const TAIL_BYTES = 4096;
@@ -29,12 +30,6 @@ type ReceiptResult = Receipt & { reused: boolean; slotNote?: string };
 type ReceiptRequest = { command: string; cwd: string; env?: string[]; dir?: string; signal?: AbortSignal; whole?: boolean };
 
 const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
-
-// undefined = the git call failed: the checkout state is unknown.
-function git(cwd: string, args: string[], input?: string): string | undefined {
-	const r = spawnSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: 60_000 });
-	return r.status === 0 ? r.stdout : undefined;
-}
 
 // Untracked files show up in `git status` by name only, so their content is hashed too: editing one must change the key.
 // Outside git, or when any git call fails, the content is unknown and nothing is reused (cacheable false).

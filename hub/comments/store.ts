@@ -51,7 +51,7 @@ const EMPTY: CommentsConfig = { enabled: false, sources: {} };
 
 export const commentsDir = (dataDir: string): string => join(dataDir, "custom", "comments");
 
-function readJson<T>(file: string, fallback: T): T {
+function readStateOr<T>(file: string, fallback: T): T {
 	const read = readState(file, log);
 	return read.state === "ok" ? (read.value as T) : fallback;
 }
@@ -66,7 +66,7 @@ function readCached<T>(file: string, fallback: T): T {
 		keptFiles.delete(file);
 		const code = (e as NodeJS.ErrnoException).code;
 		if (code === "ENOENT" || code === "ENOTDIR") return fallback;
-		return readJson(file, fallback);
+		return readStateOr(file, fallback);
 	}
 	const id = `${st.ino}|${st.mtimeMs}|${st.size}`;
 	const kept = keptFiles.get(file);

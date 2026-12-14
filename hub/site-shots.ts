@@ -6,13 +6,13 @@
 import { mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { sseResponse } from "./events.ts";
+import { json } from "./routes-util.ts";
 import { appAsset, indexPage } from "./webapp.ts";
 
 const OUT = join(import.meta.dir, "..", "site", "img");
 mkdirSync(OUT, { recursive: true });
 
 type View = InstanceType<typeof Bun.WebView>;
-const json = (v: unknown) => Response.json(v);
 const now = Date.now();
 const ago = (min: number) => new Date(now - min * 60_000).toISOString();
 

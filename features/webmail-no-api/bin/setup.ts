@@ -3,13 +3,13 @@
 // Everything is written under the data dir's custom layer and features dir, never into the repo.
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { writeAtomic } from "../../../firstrun/atomic.ts";
+import { shq } from "../../../hub/shq.ts";
 import { join } from "node:path";
 import { dataDir, defaultConfig, loadSpec, paths, REPO_FEATURE, siteDir, validateConfig, writeJson, type SiteConfig } from "../lib/config.ts";
 import { endpointUrl, type SiteSpec } from "../lib/spec.ts";
 
 export type ApplyOpts = { site: string; channel?: string; label?: string; poll_minutes?: number; refresh_hours?: number; keepalive?: boolean };
 
-const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 export const cardFile = (site: string) => join(dataDir(), "custom", "cards", `webmail-${site}.json`);
 const pinsFile = () => join(dataDir(), "custom", "pins.json");
 const FEATURE_ID = "webmail-no-api";

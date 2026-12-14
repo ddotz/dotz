@@ -7,7 +7,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { effectiveTexts, setEffective, setLines, textsAt } from "./rule-ledger.ts";
-import { readObjectForUpdate, UnreadableFileError } from "./json-update.ts";
+import { readJsonObject, readObjectForUpdate, UnreadableFileError } from "./json-update.ts";
 import { appEntries, INTEGRATIONS, readAppsFile } from "./integrations.ts";
 import type { UnansweredSettings } from "./mail-unanswered.ts";
 import { autoDraftOn, instanceOf } from "./reply-model.ts";
@@ -174,14 +174,6 @@ export const fieldsOf = (app: string): SettingField[] => {
 	return Object.hasOwn(APP_SETTINGS, base) && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(app) ? [deviceSwitch(app), nameField(app), notifyField(app), pushField(app), ...APP_SETTINGS[base]!, ...(base === "mail" ? [unansweredField(app)] : []), ...(base === "mail" && discordConnected() ? [discordField(app)] : []), ...(NEWS_APPS.has(base) && discordConnected() ? [appDiscordField(app)] : []), ...(REPLY_APPS.has(base) ? [replyModelField(app), followupField(app)] : []), ...(base === "mail" ? [convModelField(app), deleteOriginalField(app), attachFolderField(app), draftDefaultField(app), draftRulesField(app)] : [])] : [];
 };
 
-const readJson = (file: string): Record<string, any> => {
-	try {
-		const v = JSON.parse(readFileSync(file, "utf8"));
-		return v && typeof v === "object" && !Array.isArray(v) ? v : {};
-	} catch {
-		return {};
-	}
-};
 /** A store file for a write: a missing one starts empty, one that does not parse is a 500 SettingsError and stays as it is. */
 export function readStoreForUpdate<T extends object = Record<string, unknown>>(file: string): T {
 	try {
@@ -290,7 +282,7 @@ const writeLedger = (f: SettingField, app: string, dir: string, v: SettingValue,
 export function readSettings(dataDir: string, app: string): SettingView[] {
 	const cache = new Map<string, Record<string, any>>();
 	return fieldsOf(app).map(f => {
-		if (!cache.has(f.store)) cache.set(f.store, readJson(join(dataDir, f.store)));
+		if (!cache.has(f.store)) cache.set(f.store, readJsonObject(join(dataDir, f.store)) ?? {});
 		const raw = getPath(cache.get(f.store)!, f.path);
 		let value: SettingValue;
 		try {

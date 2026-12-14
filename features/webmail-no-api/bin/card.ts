@@ -1,15 +1,8 @@
 // Home card data command (kv view). Offline- and pre-setup-safe: it reads only this site's local files (the watch's
 // status.json and the onboarding state), never the network, so it never fails the card.
-import { existsSync, readFileSync } from "node:fs";
+import { readJson } from "../../../hub/json-update.ts";
 import { loadConfig, paths } from "../lib/config.ts";
 
-const readJson = (f: string): any => {
-	try {
-		return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : undefined;
-	} catch {
-		return undefined;
-	}
-};
 const kst = (iso: string) => new Date(iso).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export function card(site: string): Record<string, string> {

@@ -3,6 +3,8 @@
 // install writes its own spec into the custom layer (DATA_DIR/custom/webmail/<site>/spec.json). The adapter (lib/adapter.ts)
 // speaks a site only through this spec, so the shipped code never knows any specific mail site.
 
+import { sameUrlOrigin } from "../../../hub/routes-util.ts";
+
 export type FieldMap = {
 	// JSON paths, relative to one list item, of the fields the adapter needs. `id` is required (it is the baseline key the
 	// watch de-duplicates on); the rest are best-effort and shown to the owner.
@@ -179,11 +181,11 @@ const isRegex = (r: unknown) => {
 const isPath = (p: unknown) => typeof p === "string" && !!p;
 const isForm = (f: unknown) => f === undefined || (!!f && typeof f === "object" && Object.values(f).every((v) => typeof v === "string"));
 // An upload path that names a full URL must stay on the site's origin: the session cookie and the files go nowhere else.
-const sameOrigin = (p: string, origin: string) => !/^https?:\/\//i.test(p) || new URL(p.replace(/\{\w+\}/g, "x")).origin === origin;
+const sameOriginPath = (p: string, origin: string) => !/^https?:\/\//i.test(p) || sameUrlOrigin(p.replace(/\{\w+\}/g, "x"), origin);
 
 function uploadProblem(u: any, origin: string): string | undefined {
 	if (!u || typeof u !== "object" || !isPath(u.path) || !isPath(u.idPath)) return "send.upload에는 path와 idPath가 필요해요";
-	if (!sameOrigin(u.path, origin) || (u.large?.path && !sameOrigin(u.large.path, origin))) return "send.upload 주소는 origin과 같은 사이트여야 해요";
+	if (!sameOriginPath(u.path, origin) || (u.large?.path && !sameOriginPath(u.large.path, origin))) return "send.upload 주소는 origin과 같은 사이트여야 해요";
 	if (u.field !== undefined && !isPath(u.field)) return "send.upload.field가 비어 있어요";
 	if (!isForm(u.form)) return "send.upload.form 값은 문자열이어야 해요";
 	if (u.chunkBytes !== undefined && !(Number.isInteger(u.chunkBytes) && u.chunkBytes >= 1024)) return "send.upload.chunkBytes는 1024 이상의 정수여야 해요";

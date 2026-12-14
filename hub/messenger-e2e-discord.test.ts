@@ -233,7 +233,7 @@ beforeAll(async () => {
 afterAll(async () => {
 	if (gateway && !exited) {
 		gateway.kill("SIGTERM");
-		const stopped = await Promise.race([gateway.exited.then(() => true), Bun.sleep(5000).then(() => false)]);
+		const stopped = await waitFor("gateway exit", () => (exited ? true : undefined), 5000).catch(() => false);
 		if (!stopped) {
 			gateway.kill("SIGKILL");
 			await gateway.exited;

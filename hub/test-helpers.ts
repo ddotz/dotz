@@ -71,3 +71,15 @@ export async function waitFor<T>(what: string, probe: () => T | Promise<T>, ms =
 	} while (Date.now() < end);
 	throw new Error(`timed out after ${ms} ms waiting for ${what}; last state: ${JSON.stringify(last)?.slice(0, 400)}`);
 }
+
+export function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		promise,
+		new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error(message)), ms);
+		}),
+	]).finally(() => {
+		if (timer !== undefined) clearTimeout(timer);
+	});
+}

@@ -22,6 +22,7 @@ import { ompEnv, withoutApiKeys } from "./apikey-policy.ts";
 import { blockOf, subscriptionAccount } from "./usage-account.ts";
 import { usageLast } from "./usage-last.ts";
 import { cfg, DATA_DIR, log, OMP, TZ, writeAtomic } from "./config.ts";
+import { readJson } from "./json-update.ts";
 import { killAgent, spawnAgent, writeQuietly } from "./runtime/agent-proc.ts";
 import { OMO, recordStarted } from "./runtime/omo-hosts.ts";
 
@@ -55,14 +56,6 @@ export const runnerDeps = {
 // Provider readiness: is the subscription the selected model runs on usable now, and which account is it on?
 
 type Json = Record<string, any>;
-const readJson = (file: string): Json | undefined => {
-	try {
-		return JSON.parse(readFileSync(file, "utf8"));
-	} catch {
-		return undefined;
-	}
-};
-
 const agentDir = () => process.env.OMO_CODING_AGENT_DIR ?? process.env.PI_AGENT_DIR ?? join(homedir(), ".omo", "agent");
 const authPath = () => join(agentDir(), "auth.json");
 

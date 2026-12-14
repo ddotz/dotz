@@ -5,8 +5,8 @@
 	"swallowedErrors": { "extension": 11, "features": 27, "hub": 189, "onboard": 4, "setup.ts": 1, "web": 69 },
 	"nonAtomicWrites": { "extension": 0, "features": 0, "hub": 2, "onboard": 0, "setup.ts": 0 },
 	"unboundedCalls": { "extension": 1, "features": 1, "hub": 11, "onboard": 1, "setup.ts": 0 },
-	"testTiming": { "fixedSleeps": 3, "budgetFiles": 0 },
+	"testTiming": { "fixedSleeps": 0, "budgetFiles": 0 },
 	"moduleMap": { "hub": 150 },
-	"helperCopies": { "readJson": 13, "json": 5, "sameOrigin": 3, "git": 6, "shq": 5, "sleep": 3 },
+	"helperCopies": { "readJson": 1, "json": 1, "sameOrigin": 1, "git": 3, "shq": 1, "sleep": 0 },
 	"pastedBlocks": { "blocks": 0 }
 }

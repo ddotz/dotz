@@ -12,6 +12,7 @@ import type { SiteConfig, SourceConfig, SourceKind } from "../../../hub/comments
 import type { Engine } from "../../../hub/comments/engine.ts";
 import { realEngine } from "../../../hub/comments/real.ts";
 import { createHub } from "../../../hub/kakao/hub.ts";
+import { shq } from "../../../hub/shq.ts";
 import { loadConfig } from "../../youtube-instagram/lib/config.ts";
 import { IMPORT_HINT, legacyGate } from "../../youtube-instagram/lib/legacy.ts";
 import { cleanExample } from "../../youtube-instagram/lib/reply-adapter.ts";
@@ -27,8 +28,6 @@ const WATCH = "comments";
 const HISTORY_MS = 240_000;
 const OLD_WATCH: Record<string, string> = { youtube: "sns-yt-comments", instagram: "sns-ig-comments" };
 const WORD: Record<string, string> = { youtube: "유튜브", instagram: "인스타", site: "웹사이트" };
-const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-
 export const realGateway = (dir: string): Gateway => {
 	const hub = createHub(dir);
 	return {

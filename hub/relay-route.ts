@@ -1,6 +1,7 @@
 import { FileError, ownerFiles, type Upload } from "./files.ts";
 import { adapters, get, RelayError, type RelayRow } from "./messenger.ts";
 import { type ProjectAsk, toProjectAsk } from "./relay-project.ts";
+import { json as baseJson } from "./routes-util.ts";
 
 // The web app's chat with a computer that has no address of its own and is reached through a messenger (the adapter's `relay`, hub/messenger.ts):
 //   GET  /api/relay/<adapter>/<key>/messages -> [{ id, at, me, text }]
@@ -16,7 +17,7 @@ const MAX_BODY = 64 * 1024;
 const API_RE = /^\/api\/relay\/([a-z0-9-]+)\/([^/]+)\/(messages|send|status|project)$/;
 const OLD_PAGE_RE = /^\/jandi-peer\/([^/]+)\/?$/;
 
-const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "Cache-Control": "no-store" } });
+const noStore = (v: unknown, status = 200) => baseJson(v, status, { "Cache-Control": "no-store" });
 const decode = (s: string): string | undefined => {
 	try {
 		return decodeURIComponent(s);
@@ -35,23 +36,23 @@ export async function relayRows(): Promise<RelayRow[]> {
 export async function relayRoute(req: Request, url: URL): Promise<Response | undefined> {
 	const old = OLD_PAGE_RE.exec(url.pathname);
 	if (old) {
-		if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "method not allowed" }, 405);
+		if (req.method !== "GET" && req.method !== "HEAD") return noStore({ error: "method not allowed" }, 405);
 		const key = decode(old[1]!);
-		if (!key) return json({ error: "not found" }, 404);
+		if (!key) return noStore({ error: "not found" }, 404);
 		return new Response(null, { status: 302, headers: { Location: `/#chat/relay:jandi:${encodeURIComponent(key)}`, "Cache-Control": "no-store" } });
 	}
 	const m = API_RE.exec(url.pathname);
 	if (!m) return undefined;
 	const relay = get(m[1]!)?.relay;
 	const key = decode(m[2]!);
-	if (!relay || !key) return json({ error: "not found" }, 404);
+	if (!relay || !key) return noStore({ error: "not found" }, 404);
 	const isSend = m[3] === "send";
-	if ((m[3] === "status" && !relay.status) || (m[3] === "project" && (!relay.project || !relay.ask))) return json({ error: "not found" }, 404);
+	if ((m[3] === "status" && !relay.status) || (m[3] === "project" && (!relay.project || !relay.ask))) return noStore({ error: "not found" }, 404);
 	const isAsk = m[3] === "project" && req.method === "POST";
-	if (req.method !== (isSend || isAsk ? "POST" : "GET")) return json({ error: "method not allowed" }, 405);
+	if (req.method !== (isSend || isAsk ? "POST" : "GET")) return noStore({ error: "method not allowed" }, 405);
 	try {
-		if (m[3] === "status") return json(await relay.status!(key));
-		if (m[3] === "project" && !isAsk) return json(await relay.project!(key));
+		if (m[3] === "status") return noStore(await relay.status!(key));
+		if (m[3] === "project" && !isAsk) return noStore(await relay.project!(key));
 		if (isAsk) {
 			const raw = (req.headers.get("content-type") ?? "").includes("application/json") ? await req.text() : "";
 			let ask: ProjectAsk | undefined;
@@ -60,12 +61,12 @@ export async function relayRoute(req: Request, url: URL): Promise<Response | und
 			} catch {
 				ask = undefined;
 			}
-			return ask ? json(await relay.ask!(key, ask)) : json({ error: "이름이나 설명만 바꿀 수 있어요" }, 400);
+			return ask ? noStore(await relay.ask!(key, ask)) : noStore({ error: "이름이나 설명만 바꿀 수 있어요" }, 400);
 		}
-		if (!isSend) return json(await relay.lines(key));
-		if (!(req.headers.get("content-type") ?? "").includes("application/json")) return json({ error: "JSON으로 보내 주세요" }, 415);
+		if (!isSend) return noStore(await relay.lines(key));
+		if (!(req.headers.get("content-type") ?? "").includes("application/json")) return noStore({ error: "JSON으로 보내 주세요" }, 415);
 		const raw = await req.text();
-		if (raw.length > MAX_BODY) return json({ error: "너무 길어요" }, 413);
+		if (raw.length > MAX_BODY) return noStore({ error: "너무 길어요" }, 413);
 		let text = "";
 		let files: Upload[] = [];
 		try {
@@ -73,13 +74,13 @@ export async function relayRoute(req: Request, url: URL): Promise<Response | und
 			if (typeof b?.text === "string") text = b.text.trim();
 			files = ownerFiles(b?.files);
 		} catch (e) {
-			if (e instanceof FileError) return json({ error: e.message }, 400);
+			if (e instanceof FileError) return noStore({ error: e.message }, 400);
 		}
-		if ((!text && !files.length) || text.length > MAX_TEXT) return json({ error: `1~${MAX_TEXT}자로 적어 주세요` }, 400);
+		if ((!text && !files.length) || text.length > MAX_TEXT) return noStore({ error: `1~${MAX_TEXT}자로 적어 주세요` }, 400);
 		await relay.send(key, text, files);
-		return json({ ok: true });
+		return noStore({ ok: true });
 	} catch (e) {
-		if (e instanceof RelayError) return json({ error: e.message }, e.status);
-		return json({ error: "연결하지 못했어요" }, 502);
+		if (e instanceof RelayError) return noStore({ error: e.message }, e.status);
+		return noStore({ error: "연결하지 못했어요" }, 502);
 	}
 }

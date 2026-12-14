@@ -6,6 +6,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { grantPermission, type PermKey } from "../../onboard/selfserve.ts";
+import { readJson } from "../json-update.ts";
+import { shq } from "../shq.ts";
+export { readJson, shq };
 import { KAKAO_BUNDLE, type HubFull, type KakaoConfig, type KakaoPaths, kakaoPaths, type LoginStatus, type Runner } from "./types.ts";
 
 export const PROGRESS_KEY = "kakao-setup";
@@ -107,22 +110,12 @@ class Stop extends Error {
 	}
 }
 
-export const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-
 export function atomicWrite(file: string, text: string, mode = 0o644): void {
 	mkdirSync(dirname(file), { recursive: true });
 	const tmp = `${file}.${process.pid}.tmp`;
 	writeFileSync(tmp, text, { mode });
 	chmodSync(tmp, mode);
 	renameSync(tmp, file);
-}
-
-export function readJson<T>(file: string): T | undefined {
-	try {
-		return JSON.parse(readFileSync(file, "utf8")) as T;
-	} catch {
-		return undefined;
-	}
 }
 
 export const readState = (paths: KakaoPaths) => readJson<OnboardState>(paths.onboard);
