@@ -29,6 +29,8 @@ export type SelfChatDeps = {
 	maxFileBytes?: number;
 	/** How long the files of one message may take together; what is not in by then becomes an [attachment] line. */
 	filesTimeoutMs?: number;
+	/** How long one file host may take to answer (default 20 s) before that file counts as not saved. */
+	answerTimeoutMs?: number;
 	/** The peers as configured now (the web app's JANDI settings change them while this polls). */
 	peers?: () => readonly SelfChatPeer[] | undefined;
 	/** A new reply of a peer (a post by anyone but the owner that starts with its reply prefix), the prefix taken off; never for a peer with `notify: false` nor for a status snapshot line (hub/relay-snapshot.ts). */
@@ -48,6 +50,8 @@ const MAX_PEERS = 8;
 export const MAX_FILES = 10;
 const MAX_REDIRECTS = 3;
 const FILES_TIMEOUT_MS = 120_000;
+/** How long one file host may take to answer; a host that never answers (files.jandi.com is unreachable from some networks) must not use up the whole budget. */
+const ANSWER_TIMEOUT_MS = 20_000;
 
 const int = (v: unknown) => (Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : 0);
 
@@ -125,7 +129,7 @@ export function peerReplyOf(body: string, peers: readonly SelfChatPeer[] | undef
 export const bareKeyword = (body: string, keyword: string): boolean => new RegExp(`^\\s*/?${escapeRe(keyword)}(?:아|야)?[,.:!~]*\\s*$`, "i").test(body);
 
 // A file in the JANDI room: either a text record's `attachments[]` entry ({ contentType: "file", content }) or a record of contentType "file" itself.
-type JandiFile = { name?: unknown; filename?: unknown; title?: unknown; type?: unknown; size?: unknown; fileUrl?: unknown };
+type JandiFile = { name?: unknown; filename?: unknown; title?: unknown; type?: unknown; size?: unknown; fileUrl?: unknown; extraInfo?: { thumbnailUrl?: unknown } };
 export type Message_ = { contentType?: unknown; content?: { body?: unknown } & JandiFile; attachments?: unknown };
 type Record_ = { id: number; fromEntity: number; message?: Message_ };
 
@@ -248,9 +252,10 @@ export function createSelfChat(cfg: SelfChatConfig, deps: SelfChatDeps) {
 
 	const get = async (path: string, version: number): Promise<any> => (await request(path, version)).json();
 
-	// The owner's session goes only to JANDI itself (the API's origin or a jandi.com host), never to a host a redirect points at.
+	// The owner's session goes only to JANDI itself (the API's origin, a jandi.com host or its file host jandi-box.com), never to a host a redirect points at.
 	const apiOrigin = new URL(api).origin;
-	const trusted = (u: URL) => u.origin === apiOrigin || (u.protocol === "https:" && (u.hostname === "jandi.com" || u.hostname.endsWith(".jandi.com")));
+	const jandiHost = (h: string) => ["jandi.com", "jandi-box.com"].some(d => h === d || h.endsWith(`.${d}`));
+	const trusted = (u: URL) => u.origin === apiOrigin || (u.protocol === "https:" && jandiHost(u.hostname));
 
 	/** Streams one file to `path`, at most `max` bytes, so its size costs no memory and a failure leaves no partial file; returns its size, throws with a short reason. */
 	async function download(url: URL, path: string, max: number, signal: AbortSignal): Promise<number> {
@@ -258,7 +263,18 @@ export function createSelfChat(cfg: SelfChatConfig, deps: SelfChatDeps) {
 		for (let hops = 0; hops <= MAX_REDIRECTS; ) {
 			// Also on every redirect: fetch would read a file: or s3: address too.
 			if (url.protocol !== "https:" && url.origin !== apiOrigin) throw new SelfChatError("not https");
-			const res = await f(url, { headers: trusted(url) ? { Authorization: `bearer ${await token()}` } : {}, redirect: "manual", signal });
+			const headers = trusted(url) ? { Authorization: `bearer ${await token()}` } : {};
+			const answer = new AbortController();
+			const timer = setTimeout(() => answer.abort(), deps.answerTimeoutMs ?? ANSWER_TIMEOUT_MS);
+			let res: Response;
+			try {
+				res = await f(url, { headers, redirect: "manual", signal: AbortSignal.any([signal, answer.signal]) });
+			} catch (e) {
+				if (answer.signal.aborted && !signal.aborted) throw new SelfChatError(`${url.host} did not answer`);
+				throw e;
+			} finally {
+				clearTimeout(timer);
+			}
 			const to = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
 			if (to) {
 				void res.body?.cancel();
@@ -301,7 +317,19 @@ export function createSelfChat(cfg: SelfChatConfig, deps: SelfChatDeps) {
 		throw new SelfChatError("too many redirects");
 	}
 
-	/** Saves a message's files into its own folder; a file that cannot be saved becomes an [attachment] line with its JANDI URL. */
+	/** The smaller preview JANDI keeps of an image (on its file host jandi-box.com), for when the original cannot be had; undefined when there is none or it fails too. */
+	async function savePreview(file: JandiFile, folder: string, name: string, max: number, signal: AbortSignal): Promise<Upload | undefined> {
+		const thumb = typeof file.extraInfo?.thumbnailUrl === "string" ? URL.parse(file.extraInfo.thumbnailUrl) : null;
+		if (!thumb || !trusted(thumb)) return undefined;
+		const path = join(folder, name);
+		try {
+			return uploadRecord(path, name, name, "", await download(thumb, path, max, signal));
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** Saves a message's files into its own folder; a file that cannot be saved becomes an [attachment] line with its JANDI URL (and, for an image, its preview is saved when that can be had). */
 	async function saveFiles(id: number, list: JandiFile[]): Promise<{ files: Upload[]; lines: string[] }> {
 		const max = deps.maxFileBytes ?? UPLOAD_MAX_BYTES;
 		const folder = join(deps.dataDir, "uploads", seoulDay(), `jandi-${id}`);
@@ -322,7 +350,10 @@ export function createSelfChat(cfg: SelfChatConfig, deps: SelfChatDeps) {
 				files.push(uploadRecord(path, name, raw, type, await download(new URL(url), path, max, signal)));
 			} catch (e) {
 				// Never the URL in the log: it can carry a file token.
-				deps.log(`jandi self-chat: file ${name} of message ${id} not saved (${e instanceof SelfChatError ? e.message : String((e as Error)?.name ?? "error")})`);
+				const why = e instanceof SelfChatError ? e.message : String((e as Error)?.name ?? "error");
+				const preview = await savePreview(file, folder, `preview-${name}`, max, signal);
+				if (preview) files.push(preview);
+				deps.log(`jandi self-chat: file ${name} of message ${id} not saved (${why})${preview ? "; its preview was saved instead" : ""}`);
 				lines.push(attachmentLine({ name, ...(type ? { type } : {}) }, plainUrl(url)));
 			}
 		}
