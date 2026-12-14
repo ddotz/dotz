@@ -34,6 +34,7 @@ const FRESH_WORKER = "끝냄", CAP = "토큰 상한", ERR_CUT = "오류로 끊�
 const TOOL_ERR: [string, RegExp][] = [
 	["얇은 브리프", /worker brief|done-condition|Acceptance:|Done when|brief rejected/i],
 	["런타임 끊김", /token cap|INTERRUPTED|Operation aborted|\babort|cancel|interrupted/i],
+	["컨텍스트 상한", /서브에이전트 컨텍스트가 \d+K로 (?:강제 )?상한\(/],
 	["정책 차단", /Blocked by dotz|orchestrator-guard|budget gate|denied|not allowed|refused|forbidden|EACCES|EPERM|answers only|looks like a codename|isolated in the worktree|<tool_use_error>Blocked:|PreToolUse:\S+ hook error/i],
 	["기한 초과", /timed? ?out|deadline|ETIMEDOUT/i],
 	["입력 오류", /^Tool \S+ not found|oldText|exact text|did not match|must (?:exactly )?match|target content not found|not unique|no match|multiple matches|overlap|Validation failed|SyntaxError|TypeError|ReferenceError|is not a function|is not defined|EISDIR|identical content|conflicting shapes|must be |required|invalid|malformed|JSON Parse/i],

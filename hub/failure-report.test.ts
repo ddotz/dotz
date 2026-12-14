@@ -75,6 +75,8 @@ describe("classifiers", () => {
 		expect(classifyToolError("Worker brief rejected by the guard: no observable done-condition")).toBe("얇은 브리프");
 		expect(classifyToolError("INTERRUPTED: the consuming run ended")).toBe("런타임 끊김");
 		expect(classifyToolError("Blocked by dotz (custom plugin acme)")).toBe("정책 차단");
+		expect(classifyToolError("tool call denied by pre-tool hook: 서브에이전트 컨텍스트가 268K로 상한(260K)을 넘었어요.")).toBe("컨텍스트 상한");
+		expect(classifyToolError("tool call denied by pre-tool hook: 서브에이전트 컨텍스트가 305K로 강제 상한(300K)에 도달했어요.")).toBe("컨텍스트 상한");
 		expect(classifyToolError("Command timed out after 30s")).toBe("기한 초과");
 		expect(classifyToolError("Validation failed for tool eval")).toBe("입력 오류");
 		expect(classifyToolError("target content not found in the file; the Target must exactly match existing file text, including whitespace")).toBe("입력 오류");

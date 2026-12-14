@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { codeLockReason } from "../codeguard.ts";
 import { loadPlugins } from "../plugins.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
-import { EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxWarnLimit } from "./agy-subagents.ts";
+import { EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagents.ts";
 import { denyReason, HOOK_DEADLINE_MS } from "./claude-deny-hook.ts";
 
 export { EDIT_TOOLS };
@@ -29,6 +29,8 @@ const SUBAGENT_CTX_WARN_FILE = "agy-subagent-ctx-warn.json";
 const SUBAGENT_CTX_TAIL_BYTES = 32_768;
 const subagentCtxWarnDeny = (curK: number, capK: number) =>
 	`서브에이전트 컨텍스트가 ${curK}K로 상한(${capK}K)을 넘었어요. 새 탐색을 멈추고 지금까지의 수정·검증을 마무리하거나 현재 상태와 남은 일을 부모에게 보고한 뒤 새 워커로 넘기세요. (마무리·검증 호출은 다음 호출부터 계속할 수 있어요)`;
+const subagentCtxHardDeny = (curK: number, capK: number) =>
+	`서브에이전트 컨텍스트가 ${curK}K로 강제 상한(${capK}K)에 도달했어요. 추가 실행·수정은 차단됩니다. 지금 상태·변경 파일·남은 일을 부모에게 보고하고 종료하세요.`;
 const subagentModelDeny = (raw: string) =>
 	`invoke_subagent의 Model에 "${raw}"(flash_lite/flash/pro 등 추상 티어)를 지정할 수 없어요. 현재 세션 모델을 그대로 쓰려면 Model을 생략하거나 "inherit"로 호출하세요. 오너가 특정 모델(예: neon high)을 지정한 작업이면 dotz_lane launch에 정확한 model과 owner_message를 지정해 실행하세요.`;
 const SLEEP_DENY = "단독 sleep으로 대기하지 마세요. 백그라운드 작업·서브에이전트는 끝나면 시스템이 자동으로 깨워 주며, 정해진 시간 대기가 필요하면 schedule 도구를 사용하세요.";
@@ -397,8 +399,15 @@ function subagentCtxWarnReason(
 	geminiDir?: string,
 	now = Date.now(),
 	ctxWarnLimit = subagentCtxWarnLimit(),
+	ctxHardLimit = Math.max(ctxWarnLimit, subagentCtxHardLimit()),
 ): string | undefined {
 	if (!conversationId) return undefined;
+	const transcript = subagentTranscriptPath(conversationId, dataDir, lane, geminiDir);
+	const tail = readTailLines(transcript, SUBAGENT_CTX_TAIL_BYTES);
+	if (!tail?.lines.length) return undefined;
+	const ctxTokens = latestSubagentContextTokens(tail.lines);
+	if (ctxTokens === undefined || ctxTokens < ctxWarnLimit) return undefined;
+	if (ctxTokens >= ctxHardLimit) return subagentCtxHardDeny(Math.round(ctxTokens / 1000), Math.round(ctxHardLimit / 1000));
 	const stateFile = join(dataDir, "state", SUBAGENT_CTX_WARN_FILE);
 	let seen: Record<string, number> = {};
 	try {
@@ -410,11 +419,6 @@ function subagentCtxWarnReason(
 		}
 	} catch {}
 	if (typeof seen[conversationId] === "number") return undefined;
-	const transcript = subagentTranscriptPath(conversationId, dataDir, lane, geminiDir);
-	const tail = readTailLines(transcript, SUBAGENT_CTX_TAIL_BYTES);
-	if (!tail?.lines.length) return undefined;
-	const ctxTokens = latestSubagentContextTokens(tail.lines);
-	if (ctxTokens === undefined || ctxTokens < ctxWarnLimit) return undefined;
 	seen[conversationId] = now;
 	try {
 		mkdirSync(dirname(stateFile), { recursive: true });
@@ -432,7 +436,7 @@ export async function agyDenyReason(
 	lane = process.env.DOTZ_LANE,
 	isSubagent = false,
 	now = Date.now(),
-	subagentCtx?: { conversationId?: string; geminiDir?: string; limit?: number },
+	subagentCtx?: { conversationId?: string; geminiDir?: string; limit?: number; hardLimit?: number },
 ): Promise<string | undefined> {
 	if (call.name === "invoke_subagent") return restartHoldReason(dataDir, lane) ?? subagentModelDenyReason(call.args);
 	if (call.name === "manage_subagents") {
@@ -445,7 +449,7 @@ export async function agyDenyReason(
 	const locked = lockedCodeDir(dataDir);
 	const checkSubagentCtx = () =>
 		isSubagent && subagentCtx?.conversationId
-			? subagentCtxWarnReason(subagentCtx.conversationId, dataDir, lane, subagentCtx.geminiDir, now, subagentCtx.limit)
+			? subagentCtxWarnReason(subagentCtx.conversationId, dataDir, lane, subagentCtx.geminiDir, now, subagentCtx.limit, subagentCtx.hardLimit)
 			: undefined;
 	const isCrossWorker = Boolean(process.env.DOTZ_CROSS_WORKER?.trim());
 	if (call.name === "run_command") {

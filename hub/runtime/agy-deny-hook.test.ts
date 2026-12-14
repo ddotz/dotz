@@ -257,6 +257,26 @@ test("agyDenyReason warns a subagent once when context exceeds the soft cap and 
 		await agyDenyReason({ name: "edit_file", args: { Path: join(data, "a.ts") } }, data, data, "", true, t0 + 2000, { conversationId: "sub-over", geminiDir, limit: 260_000 }),
 	).toBeUndefined();
 
+	writeTx("sub-over", [
+		{ type: "PLANNER_RESPONSE", input_tokens: 15_000, cache_read_tokens: 260_000 },
+		{ type: "PLANNER_RESPONSE", input_tokens: 15_000, cache_read_tokens: 290_000 },
+	]);
+	const hardCmd = await agyDenyReason({ name: "run_command", args: { CommandLine: "echo ok" } }, data, data, "", true, t0 + 3000, {
+		conversationId: "sub-over",
+		geminiDir,
+		limit: 260_000,
+		hardLimit: 300_000,
+	});
+	expect(hardCmd).toContain("305K");
+	expect(hardCmd).toContain("강제 상한(300K)");
+	const hardEdit = await agyDenyReason({ name: "edit_file", args: { Path: join(data, "a.ts") } }, data, data, "", true, t0 + 4000, {
+		conversationId: "sub-over",
+		geminiDir,
+		limit: 260_000,
+		hardLimit: 300_000,
+	});
+	expect(hardEdit).toContain("강제 상한(300K)");
+
 	writeTx("sub-compacted", [
 		{ type: "PLANNER_RESPONSE", input_tokens: 20_000, cache_read_tokens: 260_000 },
 		{ type: "CHECKPOINT", input_tokens: 5_000, cache_read_tokens: 10_000 },
