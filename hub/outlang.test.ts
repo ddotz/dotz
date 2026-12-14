@@ -329,7 +329,9 @@ for await (const chunk of Bun.stdin.stream()) {
 		if (!gone) {
 			try {
 				process.kill(childPid, "SIGKILL");
-			} catch {}
+			} catch (e) {
+				if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
+			}
 		}
 		expect(gone).toBe(true);
 	} finally {
