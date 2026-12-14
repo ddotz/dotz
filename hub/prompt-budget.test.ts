@@ -35,7 +35,7 @@ test("prompt files stay within their byte caps", () => {
 
 // The dotz_* tool descriptions ride along on every request of the main session (19071 characters on 2026-11-13, about as much as
 // MODE itself). Measured 16240 after the diet, cap = measured + 10%, rounded up to 10: a new line has to replace an old one.
-const MAIN_DOTZ_TOOL_DESCRIPTION_MAX_CHARS = 17870;
+const MAIN_DOTZ_TOOL_DESCRIPTION_MAX_CHARS = 5860;
 
 // The orchestrator's tool list, registered the way OmO loads the extension (no zod: JSON Schema parameters), in a child process
 // so the env switch and the throwaway data dir stay out of this test process.

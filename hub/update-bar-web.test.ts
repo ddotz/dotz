@@ -6,6 +6,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sseResponse } from "./events.ts";
+import { waitFor } from "./test-web.ts";
 import { appAsset, indexPage } from "./webapp.ts";
 
 const SHOTS = process.env.UPDATE_SHOTS ?? join(tmpdir(), "dotz-update-bar");
@@ -53,8 +54,6 @@ const server = Bun.serve({
 type View = InstanceType<typeof Bun.WebView>;
 const views: View[] = [];
 afterAll(() => { for (const v of views) v.close(); server.stop(true); });
-const waitFor = (v: View, expr: string, ms = 10_000) =>
-	v.evaluate(`new Promise((res, rej) => { const t = setTimeout(() => rej(new Error("timeout: " + ${JSON.stringify(expr)})), ${ms}); const tick = () => { let ok = false; try { ok = !!(${expr}); } catch {} if (ok) { clearTimeout(t); res(true); } else requestAnimationFrame(tick); }; tick(); })`);
 const q = async <T = unknown>(v: View, code: string): Promise<T> => JSON.parse((await v.evaluate(`JSON.stringify((() => { ${code} })())`)) as string) as T;
 const run = (v: View, code: string) => v.evaluate(`(() => { ${code} })(), 0`);
 // Polls the hub exactly when the test says so: the page's 2 s re-poll and its done timer (UB_DONE_MS) are recorded, never started.

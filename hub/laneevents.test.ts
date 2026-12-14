@@ -8,45 +8,12 @@ import { omp } from "./runtime/omp.ts";
 import { advance, flush } from "./runtime/test-clock.ts";
 import { portOf } from "./lanestate.ts";
 import { COMPACT_TIMEOUT_MS } from "./lanerun.ts";
-import type { AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./runtime/types.ts";
+import { FakeAgent } from "./test-helpers.ts";
+import type { AgentEvent, RuntimeAdapter, SpawnOpts } from "./runtime/types.ts";
 
 const DATA = process.env.DOTZ_DIR!;
 const l: typeof Lanes = await import("./lanes.ts");
 (await import("./lanestate.ts")).resetLaneStateForTest();
-
-class FakeAgent implements AgentProcess {
-	static next = 8100;
-	pid = FakeAgent.next++;
-	sent: { text: string; mode: SendMode }[] = [];
-	compacts = 0;
-	awaiting = false;
-	private queue: AgentEvent[] = [];
-	private wake = Promise.withResolvers<void>();
-	private exit = Promise.withResolvers<number>();
-	readonly exited = this.exit.promise;
-	readonly events = this.stream();
-	constructor(readonly opts: SpawnOpts) {}
-	private async *stream(): AsyncGenerator<AgentEvent> {
-		for (;;) {
-			while (this.queue.length) yield this.queue.shift()!;
-			await this.wake.promise;
-			this.wake = Promise.withResolvers<void>();
-		}
-	}
-	async push(...events: AgentEvent[]): Promise<void> {
-		this.queue.push(...events);
-		this.wake.resolve();
-		await flush();
-	}
-	awaitingAsync = () => this.awaiting;
-	send = (text: string, mode: SendMode) => void this.sent.push({ text, mode });
-	abort = () => {};
-	compact = () => void this.compacts++;
-	refreshUsage = () => {};
-	refreshSession = () => {};
-	watchSubagents = () => {};
-	kill = () => this.exit.resolve(0);
-}
 
 const spawns: FakeAgent[] = [];
 const agyAdapter: RuntimeAdapter = {

@@ -3,6 +3,7 @@
 // worker when tapped, and is never unread.
 import { afterAll, expect, test } from "bun:test";
 import { sseResponse } from "./events.ts";
+import { waitFor } from "./test-web.ts";
 import { appAsset, indexPage } from "./webapp.ts";
 
 const at = (min: number) => new Date(Date.UTC(2026, 10, 1, 6, min)).toISOString();
@@ -37,8 +38,6 @@ const server = Bun.serve({
 type View = InstanceType<typeof Bun.WebView>;
 const views: View[] = [];
 afterAll(() => { for (const v of views) v.close(); server.stop(true); });
-const waitFor = (v: View, expr: string, ms = 10_000) =>
-	v.evaluate(`new Promise((res, rej) => { const t = setTimeout(() => rej(new Error("timeout: " + ${JSON.stringify(expr)})), ${ms}); const tick = () => { let ok = false; try { ok = !!(${expr}); } catch {} if (ok) { clearTimeout(t); res(true); } else requestAnimationFrame(tick); }; tick(); })`);
 
 test("a system event is a compact line with its worker's live state, opens the worker, and is not unread", async () => {
 	const v = new Bun.WebView({ width: 390, height: 800 });

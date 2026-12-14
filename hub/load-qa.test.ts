@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { alive, client, ownerClient, prepare, probe, records, start, stop, waitFor, type Gateway } from "./test/load-qa/harness.ts";
+import { alive, client, killGroup, ownerClient, prepare, probe, records, start, stop, waitFor, type Gateway } from "./test/load-qa/harness.ts";
 import { ACCOUNTS } from "./test/load-qa/names.ts";
 import { SANDBOX_EXEC } from "./test/load-qa/sandbox.ts";
 
@@ -53,7 +53,13 @@ const answering = async (): Promise<boolean> => {
 };
 
 describe.skipIf(!existsSync(SANDBOX_EXEC))("load-qa", () => {
+	const cleanupGateway = () => {
+		if (g?.pid) killGroup(g.pid, "SIGKILL");
+	};
 	beforeAll(async () => {
+		process.on("exit", cleanupGateway);
+		process.on("SIGINT", cleanupGateway);
+		process.on("SIGTERM", cleanupGateway);
 		g = await prepare({ out: OUT, scale: "small" });
 		await start(g);
 		api = client(g);
@@ -66,14 +72,21 @@ describe.skipIf(!existsSync(SANDBOX_EXEC))("load-qa", () => {
 		for (const f of ["fail-mail", "hang-mail", "hang-comment", `hang-mail-${A}`, `hang-mail-${B}`]) flag(f, false);
 		if (await answering()) return;
 		if (alive(g.pid)) {
-			process.kill(g.pid, "SIGKILL");
+			killGroup(g.pid, "SIGKILL");
 			await waitFor("the half-started gateway to die", () => !alive(g.pid));
 		}
 		await start(g);
 	});
 	afterAll(async () => {
-		await stop(OUT);
-		rmSync(OUT, { recursive: true, force: true });
+		try {
+			await stop(OUT);
+		} finally {
+			cleanupGateway();
+			process.off("exit", cleanupGateway);
+			process.off("SIGINT", cleanupGateway);
+			process.off("SIGTERM", cleanupGateway);
+			rmSync(OUT, { recursive: true, force: true });
+		}
 	});
 
 	test("1 no way out: the probe passes and every send is a recording", async () => {
@@ -144,7 +157,7 @@ describe.skipIf(!existsSync(SANDBOX_EXEC))("load-qa", () => {
 		await approve(first);
 		await approve(second);
 		await waitFor("the first send to start", () => sends(first) === 1);
-		process.kill(g.pid, "SIGKILL");
+		killGroup(g.pid, "SIGKILL");
 		await waitFor("the gateway to die", () => !alive(g.pid));
 		await start(g);
 		flag("hang-mail", false);
@@ -172,7 +185,7 @@ describe.skipIf(!existsSync(SANDBOX_EXEC))("load-qa", () => {
 		flag("hang-comment", true);
 		await approve(card);
 		await waitFor("the POST to start", () => posts() === before + 1);
-		process.kill(g.pid, "SIGKILL");
+		killGroup(g.pid, "SIGKILL");
 		await waitFor("the gateway to die", () => !alive(g.pid));
 		await Bun.$`pkill -9 -f ${`comments.ts send ${card.ref}`}`.quiet();
 		await start(g);

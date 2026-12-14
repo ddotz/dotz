@@ -5,6 +5,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { sseResponse } from "./events.ts";
+import { waitFor } from "./test-web.ts";
 import { appAsset, indexPage } from "./webapp.ts";
 
 // MENTION_SHOTS names a folder for desktop and phone screenshots of the open menu.
@@ -50,8 +51,6 @@ type View = InstanceType<typeof Bun.WebView>;
 const views: View[] = [];
 afterAll(() => { for (const v of views) v.close(); server.stop(true); });
 let load = 0;
-const waitFor = (v: View, expr: string, ms = 10_000) =>
-	v.evaluate(`new Promise((res, rej) => { const t = setTimeout(() => rej(new Error("timeout: " + ${JSON.stringify(expr)})), ${ms}); const tick = () => { let ok = false; try { ok = !!(${expr}); } catch {} if (ok) { clearTimeout(t); res(true); } else requestAnimationFrame(tick); }; tick(); })`);
 const q = async <T>(v: View, body: string): Promise<T> => JSON.parse(String(await v.evaluate(`JSON.stringify((() => { ${body} })())`))) as T;
 const boot = async (width: number, height: number) => {
 	const v = new Bun.WebView({ width, height });

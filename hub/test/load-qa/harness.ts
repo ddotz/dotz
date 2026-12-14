@@ -3,6 +3,7 @@
 // stop() ends it. waitFor() is the one place that polls: tests wait on a condition with a deadline instead of sleeping.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { waitFor as pollFor } from "../../test-helpers.ts";
 import { writeInstall } from "./install.ts";
 import { ACCOUNTS } from "./names.ts";
 import { launch, REPO, SHIM_DIR, sandboxArgv, type Launch } from "./sandbox.ts";
@@ -39,16 +40,18 @@ export function freePort(): number {
 	return p;
 }
 
-/** Polls `probe` until it returns a truthy value; throws with `what` and the last value when `ms` run out. */
-export async function waitFor<T>(what: string, probe: () => T | Promise<T>, ms = 30_000): Promise<NonNullable<T>> {
-	const end = Date.now() + ms;
-	let last: T | undefined;
-	do {
-		last = await probe();
-		if (last) return last as NonNullable<T>;
-		await Bun.sleep(100);
-	} while (Date.now() < end);
-	throw new Error(`timed out after ${ms} ms waiting for ${what}; last state: ${JSON.stringify(last)?.slice(0, 400)}`);
+export const waitFor = <T>(what: string, probe: () => T | Promise<T>, ms = 30_000): Promise<NonNullable<T>> => pollFor(what, probe, ms, 100);
+
+export function killGroup(pid: number, signal: NodeJS.Signals = "SIGKILL"): void {
+	if (!pid) return;
+	for (const target of [-pid, pid]) {
+		try {
+			process.kill(target, signal);
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException).code;
+			if (code !== "ESRCH" && code !== "EPERM") throw e;
+		}
+	}
 }
 
 /** SIGTERM the gateway of a run, SIGKILL after 15 s, then anything left that still runs from the run directory (fake CLIs). */
@@ -57,15 +60,19 @@ export async function stop(dir: string): Promise<string> {
 	const notes: string[] = [];
 	if (existsSync(file)) {
 		const pid = Number(readFileSync(file, "utf8").trim());
-		if (pid && alive(pid)) {
-			process.kill(pid, "SIGTERM");
-			for (let i = 0; i < 150 && alive(pid); i++) await Bun.sleep(100);
-			if (alive(pid)) (process.kill(pid, "SIGKILL"), notes.push("SIGKILL"));
+		if (pid) {
+			if (alive(pid)) {
+				killGroup(pid, "SIGTERM");
+				for (let i = 0; i < 150 && alive(pid); i++) await Bun.sleep(100);
+				if (alive(pid)) (killGroup(pid, "SIGKILL"), notes.push("SIGKILL"));
+			}
+			killGroup(pid, "SIGKILL");
 		}
-		rmSync(file);
+		rmSync(file, { force: true });
 		notes.push(`stopped ${pid}`);
 	}
-	await Bun.$`pkill -f ${`${dir}/`}`.quiet().nothrow();
+	await Bun.$`pkill -TERM -f ${`${dir}/`}`.quiet().nothrow();
+	await Bun.$`pkill -KILL -f ${`${dir}/`}`.quiet().nothrow();
 	const left = (await Bun.$`pgrep -f ${`${dir}/`}`.quiet().nothrow().text()).trim();
 	if (left) notes.push(`left over: ${left.split("\n").join(" ")}`);
 	return notes.join("; ") || "nothing to stop";

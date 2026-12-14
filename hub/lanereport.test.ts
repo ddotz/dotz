@@ -8,25 +8,12 @@ import { omp } from "./runtime/omp.ts";
 import { flush } from "./runtime/test-clock.ts";
 import { dir } from "./lanestate.ts";
 import { REPORT_DEBOUNCE_MS, scheduleReport } from "./lanereport.ts";
-import type { AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./runtime/types.ts";
+import { FakeAgent } from "./test-helpers.ts";
+import type { RuntimeAdapter, SpawnOpts } from "./runtime/types.ts";
 
 const DATA = process.env.DOTZ_DIR!;
 const l: typeof Lanes = await import("./lanes.ts");
 (await import("./lanestate.ts")).resetLaneStateForTest();
-
-class FakeAgent implements AgentProcess {
-	pid = 8400;
-	private exit = Promise.withResolvers<number>();
-	readonly exited = this.exit.promise;
-	readonly events = (async function* (): AsyncGenerator<AgentEvent> {})();
-	send(_text: string, _mode: SendMode): void {}
-	abort = () => {};
-	compact = () => {};
-	refreshUsage = () => {};
-	refreshSession = () => {};
-	watchSubagents = () => {};
-	kill = () => this.exit.resolve(0);
-}
 
 const fake: RuntimeAdapter = {
 	id: "omp",

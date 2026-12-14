@@ -7,41 +7,14 @@ import { adapters } from "./runtime/index.ts";
 import { omp } from "./runtime/omp.ts";
 import { flush } from "./runtime/test-clock.ts";
 import { dir } from "./lanestate.ts";
-import type { AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts } from "./runtime/types.ts";
+import { FakeAgent } from "./test-helpers.ts";
+import type { RuntimeAdapter, SpawnOpts } from "./runtime/types.ts";
 
 const DATA = process.env.DOTZ_DIR!;
 const l: typeof Lanes = await import("./lanes.ts");
 (await import("./lanestate.ts")).resetLaneStateForTest();
 
 let failNextSpawn: string | undefined;
-
-class FakeAgent implements AgentProcess {
-	pid = 8500;
-	private queue: AgentEvent[] = [];
-	private wake = Promise.withResolvers<void>();
-	private exit = Promise.withResolvers<number>();
-	readonly exited = this.exit.promise;
-	readonly events = this.stream();
-	private async *stream(): AsyncGenerator<AgentEvent> {
-		for (;;) {
-			while (this.queue.length) yield this.queue.shift()!;
-			await this.wake.promise;
-			this.wake = Promise.withResolvers<void>();
-		}
-	}
-	async push(...events: AgentEvent[]): Promise<void> {
-		this.queue.push(...events);
-		this.wake.resolve();
-		await flush();
-	}
-	send(_text: string, _mode: SendMode): void {}
-	abort = () => {};
-	compact = () => {};
-	refreshUsage = () => {};
-	refreshSession = () => {};
-	watchSubagents = () => {};
-	kill = () => this.exit.resolve(0);
-}
 
 const spawns: FakeAgent[] = [];
 const fake: RuntimeAdapter = {

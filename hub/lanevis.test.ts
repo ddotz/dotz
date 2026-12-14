@@ -9,40 +9,14 @@ import { formatHeader, HEADER_MAX, kstClock, type RunningLane } from "./lanevis.
 import { adapters } from "./runtime/index.ts";
 import { omp } from "./runtime/omp.ts";
 import { advance, flush } from "./runtime/test-clock.ts";
-import type { AgentEvent, AgentProcess, RuntimeAdapter, SubagentUpdate } from "./runtime/types.ts";
+import { FakeAgent } from "./test-helpers.ts";
+import type { AgentEvent, RuntimeAdapter, SubagentUpdate } from "./runtime/types.ts";
 import type * as Lanes from "./lanes.ts";
 
 const DATA = process.env.DOTZ_DIR!;
 // The lane state is one shared module (lanestate.ts): reset it so the scenario test driving it in this process does not leak in.
 const l: typeof Lanes = await import("./lanes.ts");
 (await import("./lanestate.ts")).resetLaneStateForTest();
-
-class FakeAgent implements AgentProcess {
-	pid = 7300;
-	private queue: AgentEvent[] = [];
-	private wake = Promise.withResolvers<void>();
-	private exit = Promise.withResolvers<number>();
-	readonly exited = this.exit.promise;
-	readonly events = this.stream();
-	private async *stream(): AsyncGenerator<AgentEvent> {
-		while (true) {
-			while (this.queue.length) yield this.queue.shift()!;
-			await this.wake.promise;
-			this.wake = Promise.withResolvers<void>();
-		}
-	}
-	async push(...events: AgentEvent[]): Promise<void> {
-		this.queue.push(...events);
-		this.wake.resolve();
-	}
-	send = () => {};
-	abort = () => {};
-	compact = () => {};
-	refreshUsage = () => {};
-	refreshSession = () => {};
-	watchSubagents = () => {};
-	kill = () => this.exit.resolve(0);
-}
 
 const agents: FakeAgent[] = [];
 const fake: RuntimeAdapter = {

@@ -7,59 +7,20 @@ import { adapters } from "./runtime/index.ts";
 import { omp } from "./runtime/omp.ts";
 import { advance, flush } from "./runtime/test-clock.ts";
 import { WORKER_HOLD_MS } from "./worker-hold.ts";
-import type { AgentEvent, AgentProcess, RuntimeAdapter, SendMode, SpawnOpts, SubagentUpdate } from "./runtime/types.ts";
+import { FakeAgent } from "./test-helpers.ts";
+import type { AgentEvent, RuntimeAdapter, SpawnOpts, SubagentUpdate } from "./runtime/types.ts";
 
 const WORKER_HOLD_STEP_MS = 5_000;
 const DATA = process.env.DOTZ_DIR!;
 const l: typeof Lanes = await import("./lanes.ts");
 (await import("./lanestate.ts")).resetLaneStateForTest();
 
-class FakeAgent implements AgentProcess {
-	static next = 7400;
-	pid = FakeAgent.next++;
-	sent: { text: string; mode: SendMode }[] = [];
-	aborts: (boolean | undefined)[] = [];
-	kills: (boolean | undefined)[] = [];
-	compacts = 0;
-	awaiting = false;
-	private queue: AgentEvent[] = [];
-	private wake = Promise.withResolvers<void>();
-	private exit = Promise.withResolvers<number>();
-	readonly exited = this.exit.promise;
-	readonly events = this.stream();
-	constructor(readonly opts: SpawnOpts) {}
-	private async *stream(): AsyncGenerator<AgentEvent> {
-		for (;;) {
-			while (this.queue.length) yield this.queue.shift()!;
-			await this.wake.promise;
-			this.wake = Promise.withResolvers<void>();
-		}
-	}
-	async push(...events: AgentEvent[]): Promise<void> {
-		this.queue.push(...events);
-		this.wake.resolve();
-		await flush();
-	}
-	end = async (code = 0): Promise<void> => {
-		this.exit.resolve(code);
-		await flush();
-	};
-	awaitingAsync = () => this.awaiting;
-	send = (text: string, mode: SendMode) => void this.sent.push({ text, mode });
-	abort = (clearQueue?: boolean) => void this.aborts.push(clearQueue);
-	compact = () => void this.compacts++;
-	refreshUsage = () => {};
-	refreshSession = () => {};
-	watchSubagents = () => {};
-	kill = (force?: boolean) => void this.kills.push(force);
-}
-
 const spawns: FakeAgent[] = [];
 const fake: RuntimeAdapter = {
 	id: "omp",
 	caps: { steer: "native", subagents: "live", contextNumbers: "none", compact: "none", sessionTranscript: true, promptCacheKeepalive: false },
 	start(opts) {
-		const agent = new FakeAgent(opts);
+		const agent = new FakeAgent(opts, { resolveOnKill: false });
 		spawns.push(agent);
 		return agent;
 	},

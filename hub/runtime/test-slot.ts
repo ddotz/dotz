@@ -13,8 +13,8 @@
 // the one last pre-merge run (DOTZ_TEST_FINAL=1). Only a lane (DOTZ_LANE) is limited, so the gates (self-update, release, CI) never are, and
 // a limit that breaks runs the tests.
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { acquireHeavySlot, holderInfo, MAX_HOLD_MS, pidAlive } from "../heavyslot.ts";
 
@@ -180,25 +180,47 @@ function failOpen<T>(fallback: T, step: () => T): T {
 export async function takeSuiteSlot(env: Record<string, string | undefined>): Promise<void> {
 	const worker = env.BUN_TEST_WORKER_ID !== undefined;
 	const run = worker ? process.ppid : process.pid;
-	// Decided once per run: a --isolate worker loads the preload again for every file. The run's pid is part of the value, so a
-	// `bun test` that a test starts (which inherits the variable) decides for itself.
 	const decided = env.TEST_SLOT_DECISION?.split(":");
 	const dotzDir = env.DOTZ_DIR ?? join(homedir(), ".dotz");
+	const dir = join(dotzDir, "heavy-suite");
+	const slotKey = createHash("sha256").update(`${dotzDir}\0${env.DOTZ_LANE ?? ""}\0${env.DOTZ_TEST_FINAL ?? ""}\0${env.DOTZ_TEST_TIER_CONTINUE ?? ""}`).digest("hex").slice(0, 12);
+	const cacheFile = join(tmpdir(), "dotz-test-runs", `${run}-slot-${slotKey}.json`);
+	if (decided?.[0] !== String(run) && existsSync(cacheFile)) {
+		const cached = failOpen<{ kind?: string; heldLimit?: number } | undefined>(undefined, () => JSON.parse(readFileSync(cacheFile, "utf8")));
+		if (cached?.kind === "free") {
+			env.TEST_SLOT_DECISION = `${run}:free`;
+			return;
+		}
+		if (cached?.kind === "held" && typeof cached.heldLimit === "number") {
+			env.TEST_SLOT_DECISION = `${run}:free`;
+			env.TEST_SLOT_HELD = `${run}:${cached.heldLimit}`;
+			return armDeadline(env, dir, run, worker, cached.heldLimit);
+		}
+	}
+	const saveCache = (value: { kind: "free" } | { kind: "held"; heldLimit: number }) =>
+		failOpen(undefined, () => {
+			mkdirSync(dirname(cacheFile), { recursive: true });
+			writeFileSync(cacheFile, JSON.stringify(value));
+		});
 	const log = env.DOTZ_LANE ? runLogPath(dotzDir, process.cwd()) : undefined;
+	let cmd: string[] | undefined;
+	const getCmd = () => (cmd ??= commandLine(run));
 	if (decided?.[0] !== String(run)) {
-		env.TEST_SLOT_DECISION = `${run}:${runKind(commandLine(run))}`;
+		env.TEST_SLOT_DECISION = `${run}:${runKind(getCmd())}`;
 		if (log) failOpen(undefined, () => noteFailures(log));
 	}
 	const kind = env.TEST_SLOT_DECISION!.split(":")[1];
-	const dir = join(dotzDir, "heavy-suite");
 	const [heldRun, heldLimit] = (env.TEST_SLOT_HELD ?? "").split(":");
-	if (heldRun === String(run)) return armDeadline(env, dir, run, worker, Number(heldLimit)); // a --isolate worker loads the preload again for every file
-	if (kind === "free") return;
-	const entry = log && kind === "full" && !env.DOTZ_TEST_TIER_CONTINUE ? failOpen(undefined, () => checkRepeatRun(env, log, run, worker)) : undefined; // a WebView file is no full run
+	if (heldRun === String(run)) return armDeadline(env, dir, run, worker, Number(heldLimit));
+	if (kind === "free") {
+		saveCache({ kind: "free" });
+		return;
+	}
+	const entry = log && kind === "full" && !env.DOTZ_TEST_TIER_CONTINUE ? failOpen(undefined, () => checkRepeatRun(env, log, run, worker)) : undefined;
 	let ticker: ReturnType<typeof setInterval> | undefined;
 	const slot = await acquireHeavySlot({
 		dir,
-		label: `${process.cwd()}: ${commandLine(run).join(" ")}`.slice(0, 120),
+		label: `${process.cwd()}: ${getCmd().join(" ")}`.slice(0, 120),
 		slots: 1,
 		timeoutMs: FOREVER_MS,
 		pid: run,
@@ -208,10 +230,10 @@ export async function takeSuiteSlot(env: Record<string, string | undefined>): Pr
 			ticker = setInterval(() => console.error(waitLine(dir, heldBy)), NOTE_MS);
 		},
 	}).finally(() => clearInterval(ticker));
-	// A --isolate worker comes back here for every file: it asks once.
 	env.TEST_SLOT_DECISION = `${run}:free`;
 	const limit = limitOf(env);
 	env.TEST_SLOT_HELD = `${run}:${limit}`;
+	saveCache({ kind: "held", heldLimit: limit });
 	armDeadline(env, dir, run, worker, limit);
 	if (log && entry) failOpen(undefined, () => append(log, [entry]));
 	if (slot.note) console.error(`[dotz] ${slot.note}`);

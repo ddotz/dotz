@@ -8,49 +8,17 @@ import { createOrchestrator } from "./orchestrator.ts";
 import { adapters } from "./runtime/index.ts";
 import { omp } from "./runtime/omp.ts";
 import { advance, flush } from "./runtime/test-clock.ts";
-import type { AgentEvent, AgentProcess, RuntimeAdapter, SpawnOpts, SubagentUpdate } from "./runtime/types.ts";
+import { FakeAgent } from "./test-helpers.ts";
+import type { AgentEvent, RuntimeAdapter, SpawnOpts, SubagentUpdate } from "./runtime/types.ts";
 
 const DATA = process.env.DOTZ_DIR!;
-
-class FakeAgent implements AgentProcess {
-	static next = 9300;
-	pid = FakeAgent.next++;
-	awaiting = false;
-	private queue: AgentEvent[] = [];
-	private wake = Promise.withResolvers<void>();
-	private done = Promise.withResolvers<number>();
-	readonly exited = this.done.promise;
-	end = (code = 0) => this.done.resolve(code);
-	readonly events = this.stream();
-	constructor(readonly opts: SpawnOpts) {}
-	private async *stream(): AsyncGenerator<AgentEvent> {
-		for (;;) {
-			while (this.queue.length) yield this.queue.shift()!;
-			await this.wake.promise;
-			this.wake = Promise.withResolvers<void>();
-		}
-	}
-	async push(...events: AgentEvent[]): Promise<void> {
-		this.queue.push(...events);
-		this.wake.resolve();
-		await flush();
-	}
-	awaitingAsync: (() => boolean) | undefined = () => this.awaiting;
-	send = () => {};
-	abort = () => {};
-	compact = () => {};
-	refreshUsage = () => {};
-	refreshSession = () => {};
-	watchSubagents = () => {};
-	kill = () => {};
-}
 
 const started: FakeAgent[] = [];
 const fake: RuntimeAdapter = {
 	id: "omp",
 	caps: { steer: "native", subagents: "live", contextNumbers: "none", compact: "none", sessionTranscript: false, promptCacheKeepalive: false },
 	start(opts) {
-		const agent = new FakeAgent(opts);
+		const agent = new FakeAgent(opts, { resolveOnKill: false });
 		started.push(agent);
 		return agent;
 	},

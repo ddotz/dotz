@@ -10,23 +10,11 @@ import { setDiskReader } from "./diskguard.ts";
 import { adapters } from "./runtime/index.ts";
 import { omp } from "./runtime/omp.ts";
 import { advance } from "./runtime/test-clock.ts";
-import type { AgentEvent, AgentProcess, RuntimeAdapter, SpawnOpts } from "./runtime/types.ts";
+import { FakeAgent } from "./test-helpers.ts";
+import type { RuntimeAdapter, SpawnOpts } from "./runtime/types.ts";
 
 const DATA = process.env.DOTZ_DIR!;
 
-class FakeAgent implements AgentProcess {
-	pid = 7500;
-	private exit = Promise.withResolvers<number>();
-	readonly exited = this.exit.promise;
-	readonly events = (async function* (): AsyncGenerator<AgentEvent> {})();
-	send = () => {};
-	abort = () => {};
-	compact = () => {};
-	refreshUsage = () => {};
-	refreshSession = () => {};
-	watchSubagents = () => {};
-	kill = () => this.exit.resolve(0);
-}
 const spawns: SpawnOpts[] = [];
 const fake: RuntimeAdapter = {
 	id: "omo",

@@ -12,24 +12,29 @@ import { REAL_NETWORK } from "../reset-guard.ts";
 import { installClock } from "./test-clock.ts";
 import { takeSuiteSlot } from "./test-slot.ts";
 
-// A fresh worktree has no node_modules (or an older one after a dependency was added or bumped): the files that import the missing
-// package then fail as if they were flaky. Stop the run at once with what to do instead. The pre-push hook's limits run in an exported
-// tree with no node_modules and needs none (DOTZ_TEST_NO_DEPS).
-if (!process.env.DOTZ_TEST_NO_DEPS) {
-	const root = join(import.meta.dir, "..", "..");
-	const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
-	const stale = Object.entries({ ...pkg.dependencies, ...pkg.devDependencies }).filter(([name, want]) => {
-		const at = join(root, "node_modules", name, "package.json");
-		if (!existsSync(at)) return true;
-		return /^\d+\.\d+\.\d+$/.test(want) && (JSON.parse(readFileSync(at, "utf8")) as { version?: string }).version !== want;
-	}).map(([name, want]) => `${name}@${want}`);
-	if (stale.length) {
-		console.error(`dotz tests: node_modules does not match package.json (${stale.join(", ")}). Run \`bun install --frozen-lockfile\` in ${root} first.`);
-		process.exit(1);
+if (!process.env.TMPDIR && process.platform === "darwin") process.env.TMPDIR = execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim();
+const runId = process.env.BUN_TEST_WORKER_ID !== undefined ? process.ppid : process.pid;
+const runs = join(tmpdir(), "dotz-test-runs");
+const initSentinel = join(runs, `${runId}-init`);
+if (process.env.TEST_PRELOAD_INIT !== String(runId) && !existsSync(initSentinel)) {
+	if (!process.env.DOTZ_TEST_NO_DEPS) {
+		const root = join(import.meta.dir, "..", "..");
+		const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+		const stale = Object.entries({ ...pkg.dependencies, ...pkg.devDependencies }).filter(([name, want]) => {
+			const at = join(root, "node_modules", name, "package.json");
+			if (!existsSync(at)) return true;
+			return /^\d+\.\d+\.\d+$/.test(want) && (JSON.parse(readFileSync(at, "utf8")) as { version?: string }).version !== want;
+		}).map(([name, want]) => `${name}@${want}`);
+		if (stale.length) {
+			console.error(`dotz tests: node_modules does not match package.json (${stale.join(", ")}). Run \`bun install --frozen-lockfile\` in ${root} first.`);
+			process.exit(1);
+		}
 	}
+	installGitHooks(join(import.meta.dir, "..", ".."));
+	mkdirSync(runs, { recursive: true });
+	writeFileSync(initSentinel, "");
+	process.env.TEST_PRELOAD_INIT = String(runId);
 }
-
-installGitHooks(join(import.meta.dir, "..", "..")); // the push gate reaches a developer clone here (hub/git-hooks.ts)
 
 // A whole-suite run waits here for the machine-wide heavy slot, before anything below starts (and before DOTZ_* is cleared).
 await takeSuiteSlot(process.env);
@@ -42,9 +47,6 @@ process.env.NO_COLOR = "1";
 // OmO marks the child of a task worker with OMO_SENPI_TASK_DEPTH (extension/index.ts takes the worker path on it): a suite run by an agent
 // inside an OmO task must still load the full extension. A test that needs the worker path sets it itself.
 delete process.env.OMO_SENPI_TASK_DEPTH;
-// A stripped environment (env -i) has no TMPDIR, so tmpdir() falls back to /tmp, which the code treats as a scratch
-// folder; on macOS use the per-user temp dir a login shell would have.
-if (!process.env.TMPDIR && process.platform === "darwin") process.env.TMPDIR = execFileSync("/usr/bin/getconf", ["DARWIN_USER_TEMP_DIR"], { encoding: "utf8" }).trim();
 // dotz_auth values are encrypted with a throwaway key here, never the machine's Keychain one (hub/secretbox.ts).
 process.env.SECRETBOX_TEST_KEY = require("node:crypto").randomBytes(32).toString("hex");
 process.env.DOTZ_WEB_LIVE = "1";   // tests read the working-tree web files; hub/web-committed.test.ts turns this off
@@ -56,7 +58,7 @@ if (!process.env.DOTZ_TEST_DIR) {
 	// globalThis), and a shell per file that polled for the end was 805 shells each forking `sleep` every second in a full run; the machine
 	// went down with it. Each process lists its folders in a file instead, and the first file of a later process removes the folders of
 	// processes that are gone: one short `rm` per list, started by a shell that exits at once, nothing left running.
-	const runs = join(tmpdir(), "dotz-test-runs"), mine = join(runs, `${process.pid}-${Math.round(performance.timeOrigin)}`);
+	const mine = join(runs, `${process.pid}-${Math.round(performance.timeOrigin)}`);
 	if (!existsSync(mine)) {
 		mkdirSync(runs, { recursive: true });
 		const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };

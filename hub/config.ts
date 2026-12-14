@@ -110,7 +110,7 @@ export function readJsonOrQuarantine<T>(file: string, fallback: () => T, opts: {
 }
 const defaultConfig = (): Config => ({ discord: { token_file: "", owner_id: "", guild: "" }, web: { port: 7420, tailscale_https_port: 0, allow_logins: [] }, lanes: {} });
 function loadConfig(): Config {
-	return readJsonOrQuarantine(CONFIG_FILE, defaultConfig);
+	return readJsonOrQuarantine(CONFIG_FILE, defaultConfig, { keepGood: !process.env.DOTZ_TEST_DIR });
 }
 export const cfg: Config = loadConfig();
 // Model + thinking level a section of config.json selects; omp takes them as one `--model <model>:<thinking>` selector.
