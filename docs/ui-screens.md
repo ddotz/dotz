@@ -21,9 +21,9 @@ flowchart LR
     o_chat_menu["menu (7)"]
     o_chat_overlay["overlay (1)"]
     o_chat_rawdialog["rawdialog (1)"]
-    o_chat_reveal["reveal (3)"]
+    o_chat_reveal["reveal (4)"]
     o_chat_select["select (2)"]
-    o_chat_toast["toast (63)"]
+    o_chat_toast["toast (68)"]
   end
   subgraph a_comments["comments"]
     c_comments(["comments code"])
@@ -50,6 +50,7 @@ flowchart LR
     s_monitoring["monitoring: 모니터링"]
     s_notices["notices: 알림"]
     s_notifications["notifications: 앱과 알림 설정"]
+    s_plugins["plugins: 플러그인"]
     s_project["project: 프로젝트 상세"]
     s_projects["projects: 프로젝트 목록"]
     s_runtime["runtime: 실행 하네스"]
@@ -147,13 +148,13 @@ flowchart LR
   end
   subgraph a_settings["settings"]
     c_settings(["settings code"])
-    o_settings_ask["ask (9)"]
+    o_settings_ask["ask (11)"]
     o_settings_dialog["dialog (17)"]
     o_settings_float["float (2)"]
     o_settings_fsOpen["fsOpen (1)"]
     o_settings_menu["menu (3)"]
-    o_settings_select["select (10)"]
-    o_settings_toast["toast (63)"]
+    o_settings_select["select (16)"]
+    o_settings_toast["toast (81)"]
   end
   subgraph a_shell["shell"]
     c_shell(["shell code"])
@@ -167,7 +168,7 @@ flowchart LR
   c_boot -->|"go (1)"| s_home
   c_boot -->|"go (1)"| s_usage
   c_chat -->|"go (5)"| s_any
-  c_chat -->|"go (6)"| s_chat
+  c_chat -->|"go (7)"| s_chat
   c_chat -->|"go (1)"| s_context
   c_chat -->|"go (1)"| s_home
   c_chat -->|"go (4)"| s_monitoring
@@ -228,6 +229,7 @@ flowchart LR
   c_settings -->|"go (1)"| s_messengers
   c_settings -->|"go (1)"| s_models
   c_settings -->|"go (2)"| s_notifications
+  c_settings -->|"go (1)"| s_plugins
   c_settings -->|"go (1)"| s_runtime
   c_settings -->|"go (1)"| s_schedules
   c_settings -->|"go (1)"| s_skills

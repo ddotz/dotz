@@ -8,6 +8,8 @@ import type * as Lanes from "./lanes.ts";
 import type * as Orchestrator from "./orchestrator.ts";
 import { cfg, HUB_TOKEN, IDENTITY_FILE, NAME, paths } from "./config.ts";
 import { isNote, modeFile } from "./i18n.ts";
+import { mediaPromptNote } from "./media-models.ts";
+import { multiRuntimeNote } from "./orchestrator-parts.ts";
 import { claude } from "./runtime/claude.ts";
 import { adapters } from "./runtime/index.ts";
 import { omo } from "./runtime/omo.ts";
@@ -258,12 +260,15 @@ describe("identity and MODE: system note or first prompt", () => {
 		}
 	});
 
-	test("a runtime without the flag keeps the old layout: the system note is the steer contract alone and the first prompt holds identity and MODE", async () => {
+	test("a runtime without the flag keeps identity and MODE out of the system note and in the first prompt", async () => {
+		const expectedNote = `${steerContract(token)}\n\n${mediaPromptNote()}${multiRuntimeNote(false)}`;
 		const agent = await spawn("fake");
-		expect(agent.opts.systemNote).toBe(steerContract(token));
+		expect(agent.opts.systemNote).toBe(expectedNote);
+		expect(agent.opts.systemNote).not.toContain(identity);
+		expect(agent.opts.systemNote).not.toContain(mode());
 		expect(agent.opts.env.DOTZ_MODE_IN_SYSTEM).toBeUndefined();
 		expect(agent.sent[0]!.text.startsWith(`[dotz gateway] You are ${NAME}, the dotz orchestrator hosted headless by the gateway.\n\nIdentity (who you are and how you talk):\n${identity}\n\nContract:\n\n${mode()}\n\nOwner rules (`)).toBe(true);
-		expect((await spawn("fake", session)).opts.systemNote).toBe(steerContract(token));
+		expect((await spawn("fake", session)).opts.systemNote).toBe(expectedNote);
 	});
 
 	test("only omp keeps its contract in the system prompt", () => {

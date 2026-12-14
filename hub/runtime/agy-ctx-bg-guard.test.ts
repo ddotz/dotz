@@ -304,7 +304,7 @@ test("stalled bg task after completed final answer unblocks finalGuard without l
 
 	const run = startScripted(
 		{ resume: tx, role: "lane", lane: { name: "l", dir: dirname(tx), workerModel: "m", compactAt: 300_000, keepRecent: 30_000 } },
-		{ FAKE_TX: tx, FAKE_SID: sid, DOTZ_AGY_FINAL_IDLE_MS: "50", DOTZ_AGY_FINAL_CANCEL_MS: "500", DOTZ_AGY_BG_TASK_STALL_MS: "100" },
+		{ FAKE_TX: tx, FAKE_SID: sid, DOTZ_AGY_FINAL_IDLE_MS: "50", DOTZ_AGY_FINAL_CANCEL_MS: "5000", DOTZ_AGY_BG_TASK_STALL_MS: "100" },
 	);
 	run.proc.send("bg-final-hung", "prompt");
 	await run.until(e => e.type === "usage");

@@ -52,7 +52,6 @@
   "apps.kk.type.other": "(지원하지 않는 메시지)",
   "apps.kk.deleted": "삭제됨",
   "apps.kk.deleted_msg": "삭제된 메시지예요",
-  "apps.kk.sys.hidden": "가려진 메시지예요",
   "apps.kk.sys.joined": "{names}님이 들어왔어요",
   "apps.kk.sys.left": "{names}님이 나갔어요",
   "apps.kk.sys.removed": "{names}님을 내보냈어요",

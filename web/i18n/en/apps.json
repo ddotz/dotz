@@ -55,7 +55,6 @@
   "apps.kk.type.other": "(Unsupported message)",
   "apps.kk.deleted": "Deleted",
   "apps.kk.deleted_msg": "Deleted message",
-  "apps.kk.sys.hidden": "Hidden message",
   "apps.kk.sys.joined": "{names} joined",
   "apps.kk.sys.left": "{names} left",
   "apps.kk.sys.removed": "{names} was removed",
