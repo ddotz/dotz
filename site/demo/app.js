@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "08940cc4bf08";
+const WEB_BUILD = "5ade0135e9c7";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -9447,11 +9447,16 @@ function sysTaskLine(e, title, hm, id) {
     el("span", { class: "ct-nm" }, el("span", { class: "ct-lb" }, el("span", { class: "ct-kind", text: hm ? `${kind} · ` : kind }), hm ? el("span", { text: hm }) : null), el("span", { class: "cv-sys-tx ct-t", text: title })), st);
   return el("div", { class: "cv-sys cv-task", role: "group" }, hd);
 }
+const sysTaskTitle = (e, text) => {
+  const id = typeof e.worker === "string" ? e.worker : "";
+  const task = id && (laneOfRow(id) || e.system === "subagent" ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
+  return task ? task[1].trim() : "";
+};
 function sysLine(e, text, hm) {
-  const id = typeof e.worker === "string" ? e.worker : "", task = id && (laneOfRow(id) || e.system === "subagent" ? SYS_TITLE.exec(text) : SYS_TASK.exec(text));
+  const id = typeof e.worker === "string" ? e.worker : "", title = sysTaskTitle(e, text);
   if (e.work) workRowNote(e.work, e.work.at);
   else if (id && Date.now() - Date.parse(e.ts) < SYS_FRESH_MS) workRowNote({ id, status: "running" }, Date.parse(e.ts));
-  if (task) return sysTaskLine(e, task[1].trim(), hm, id);
+  if (title) return sysTaskLine(e, title, hm, id);
   const st = el("span", { class: "cv-sys-st", hidden: true }, el("span", { class: "dot" }), el("span"));
   const kids = [icon("lanes"), el("span", { class: "cv-sys-tx", text }), st, hm ? el("span", { class: "cv-sys-mt", text: hm }) : null];
   if (!id) return el("div", { class: "cv-sys", role: "note" }, ...kids);
@@ -9643,11 +9648,14 @@ function chatPush(en, bulk) {
     if (handedCard && CS.seg) { csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from || "", key: promptKey(String(e.text ?? "").trim()), hid: String(e.handed_id ?? "") }); return; }
     if (handedCard && e.handed_id && e.from) csWakeQueue({ lead: "", raw: "", ts: e.ts, from: e.from, key: "", hid: String(e.handed_id) });
     if (wake && CS.seg) { csWakeQueue(wake); return; }
-    if (CS.group) workDone(CS.group);
-    csGroupDrop();
+    const sysTask = e.kind === "out" && !!e.system && !!sysTaskTitle(e, String(e.text ?? "").trim());
+    if (!sysTask) {
+      if (CS.group) workDone(CS.group);
+      csGroupDrop();
+    }
     if (wake || OWNER.has(e.kind) || handedCard) wakeQuiet();
     if (e.kind === "message" || e.kind === "lane_message" || handedCard) csAsk(promptKey(String(e.text ?? "")) || "*");
-    if (isSettingsT(target) && eventTarget(e) === target) { if (e.kind === "message") turnStart(target, Date.parse(e.ts) || Date.now()); else if (e.kind === "out" && !e.update_key) turnEnd(target); }
+    if (isSettingsT(target) && eventTarget(e) === target) { if (e.kind === "message") turnStart(target, Date.parse(e.ts) || Date.now()); else if (e.kind === "out" && !e.update_key && !e.system) turnEnd(target); }
     const pkey = e.kind === "out" && e.update_key ? `${e.target ?? ""}|${e.update_key}` : "";
     const et = eventTarget(e) || "", laneT = isLaneT(et) ? et : "";
     // One progress note per target+key (newest text at the newest position; a session keeps only its newest note);
@@ -9667,7 +9675,7 @@ function chatPush(en, bulk) {
     if (n) {
       const day = dayDiv(e.ts);   // only above a drawn row: a conversation of rows that draw nothing keeps its empty state
       if (g) { csGroupStart(g); csWakeRow(n, day); }
-      else if (!OWNER.has(e.kind) && !handedCard && !pkey && !e.live) answerWake(n, e);
+      else if (!OWNER.has(e.kind) && !handedCard && !pkey && !e.live && !sysTask) answerWake(n, e);
       if (!pkey) csParked(parked ? n : null);
       n.dataset.ts = e.ts;   // the notice jump finds its source message by this (30-notices.js ntFind)
       if (!n.classList.contains("wl-row")) rpMark(n, e);
@@ -9712,7 +9720,9 @@ function workDone(g) {
 function markLive() {
   const g = CS.group;
   if (!g) return;
-  const live = isWorking(target) && tlTail() === g.node;
+  let tail = tlTail();
+  while (tail && tail.classList.contains("cv-tasks")) tail = tail.previousElementSibling;
+  const live = isWorking(target) && tail === g.node;
   if (g.live === live) return;
   if (live) csGroupLive(); else workDone(g);
 }
@@ -10463,7 +10473,7 @@ function renderAll0(keepScroll) {
   let i = from ? A.findIndex(a => a.ts >= from) : 0, j = from ? M.findIndex(m => m.ts >= from) : 0;
   if (i < 0) i = A.length;
   while (i < A.length || j < M.length) {
-    if (j < M.length && (i >= A.length || M[j].ts <= A[i].ts)) {
+    if (j < M.length && (i >= A.length || (M[j].kind === "out" && M[j].system ? M[j].ts < A[i].ts : M[j].ts <= A[i].ts))) {
       const m = M[j++];
       chatPush({ m }, true);
       if (s.gaps.has(m.ts) && M[j]?.ts !== m.ts) { tl.append(chatGapNode(m.ts)); csGroupDrop(); csBreak(); }
@@ -21232,60 +21242,19 @@ function intgWatch() {
 }
 loadIntegrations();
 
-// The pills of the watched rooms, the same format as the mail, project and 댓글 ones: which rooms the list shows. [key, label, keep, the empty list's line].
-const KK_VIEWS = [["all", TX("apps.kk.view.all"), () => true, ""], ["unread", TX("common.unread"), r => r.unread, TX("apps.kk.view.no_unread")], ["unreplied", TX("apps.unreplied"), r => r.unreplied, TX("apps.kk.view.no_unreplied")]];
-const kkViewOf = () => KK_VIEWS.find(v => v[0] === KK.view) || KK_VIEWS[0];
-function kkViewBar(watched) {
-  return segKeep(el("div", { class: "mr-filter kk-views", role: "tablist", "aria-label": TX("apps.kk.view_aria") }, ...KK_VIEWS.map(([k, label, ok]) => {
-    const on = k === kkViewOf()[0];
-    return el("button", { class: `cchip mr-f${on ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(on), "data-view": k, onclick: () => kkViewSet(k) }, label, cntSpan(`kk-view:${k}`, "mr-fn", watched.filter(ok).length));
-  })));
-}
-
-/* ---------- 모니터링 > 앱 > 메신저: choose the rooms to watch, and a Messenger-style chat per chosen room ---------- */
-// API: docs/kakao-rooms-api.md. The item (30-monitoring.js, key "i:kakao") shows this pane instead of the notice timeline: renderMonitoring calls
-// kkMode(). Wide screens put the room column beside the chat; below 1100px they are two screens (KK.open picks which; the app bar's back
-// arrow, kkBack(), leaves the chat). Live updates arrive on the event stream as kakao / kakao_draft / kakao_rooms / kakao_read (99-boot.js -> kkLive).
-// Each message carries `unread` (Messenger's yellow number: members who have not read it yet); kakao_read -> /reads refreshes the numbers without bodies.
-// Nothing is ever sent without a click: a typed message, a draft's 보내기 or an edited draft's 보내기 is the owner's own action.
-// Message text only ever goes through el({text}) / textContent, never innerHTML.
-// The kakao item the pane shows: this computer's, or the peer's while KK.pc names it.
-const kkItemNow = () => monItems().find(i => kkItem(i) && (KK.pc ? !!i.pc && i.pc.url === KK.pc.url : !i.pc)) || null;
-const KK_PAGE = 50;
-const KK = {
-  vis: false, on: true, error: "", rooms: [], loaded: false, failed: false, dsig: [], droom: "", adding: null,   // adding: the 지켜볼 대화방 dialog while it is open
-  open: "", seq: 0, loading: false, roomErr: "", room: null, msgs: [], gaps: new Set(), more: false, read: null, div: "", drafts: [], sends: [], ask: null, hidden: new Set(),
-  stick: true, pill: false, pin: "", placed: false, readSent: "", sending: false, drafting: "", draftT: 0, tailing: false, again: false,
-  view: "all", typed: new Map(), headSig: "", rseq: 0, timer: 0, intgT: 0, pc: null, reading: false, readAgain: false, q: "",
-  peerT: 0, peerBusy: false, peerHead: "", lp: new Map(), olderBusy: false, olderAgain: false,
-  wantOpen: "", loadingRooms: false, cache: new Map(),
-};
-const kkViewSet = k => { KK.view = k; kkPaintRooms(); };   // the room-list pill picked: the only write to KK.view from outside this file
-const kkWantOpen = chatId => { KK.wantOpen = chatId || ""; };
-const kkCacheKey = pc => (pc ? pc.url : "");
-function kkCacheSet(pc, patch) {
-  const key = kkCacheKey(pc), prev = KK.cache.get(key) || { rooms: [], loaded: false, failed: false, on: true, error: "", loading: false };
-  KK.cache.set(key, { ...prev, ...patch });
-}
-
-/* ---- small helpers ---- */
 const kkBig = s => { try { return BigInt(s); } catch { return 0n; } };
 const kkGt = (a, b) => kkBig(a) > kkBig(b);
-// What a message that is not plain text says (Messenger's type codes). A reply (26) carries its own text.
 const KK_TYPE = { 2: TX("apps.kk.type.photo"), 27: TX("apps.kk.type.photo"), 3: TX("apps.kk.type.video"), 4: TX("apps.kk.type.voice"), 5: TX("apps.kk.type.voice"), 12: TX("apps.kk.type.sticker"), 20: TX("apps.kk.type.sticker"), 25: TX("apps.kk.type.sticker"), 18: TX("apps.kk.type.file"), 16: TX("apps.kk.type.location") };
 const KK_OTHER = TX("apps.kk.type.other");
-// Messenger marks deleted messages with bit 14 (16384) on NTChatMessage.type while keeping the original body/attachment in the DB.
 const KK_DEL_FLAG = 16384;
 const kkDeleted = m => Boolean(m && (m.deleted || ((Number(m.type) & KK_DEL_FLAG) !== 0 && Number(m.type) < 32768)));
 const kkBaseType = t => { const n = Number(t); return (n & KK_DEL_FLAG) !== 0 && n < 32768 ? n & ~KK_DEL_FLAG : n; };
 const kkHiddenSys = m => kkSys(m) && !kkSysText(m.text);
-// A JSON record in the message column (an attachment of a type this build does not draw) is not words: never show it.
 const kkParseRec = s => {
   if (!/^\s*[\[{]/.test(String(s))) return null;
   try { const v = JSON.parse(String(s).replace(/("logId"\s*:\s*)(-?\d+)/, '$1"$2"')); return v && typeof v === "object" ? v : null; } catch { return null; }
 };
 const kkRecord = s => !!kkParseRec(s);
-// The text of a message (the server sends it for text, replies, feed lines and unknown types); else the placeholder of its type.
 function kkBody(m) {
   const type = kkBaseType(m.type), text = String(m.text ?? ""), del = kkDeleted(m);
   const words = type === 0 ? kkSysText(text) : type === 1 || type === 26 || !kkRecord(text) ? text : "";
@@ -21293,11 +21262,7 @@ function kkBody(m) {
   if (KK_TYPE[type]) return { text: KK_TYPE[type], ph: true };
   return { text: del ? TX("apps.kk.deleted_msg") : KK_OTHER, ph: true };
 }
-// The one line a room row shows under its name (the same rule as the hub's room list).
 const kkHint = m => { const chars = [...kkBody(m).text.replace(/\s+/g, " ").trim()]; return chars.length > 32 ? `${chars.slice(0, 31).join("").trimEnd()}…` : chars.join(""); };
-// A system line (type 0) whose text is Messenger's own feed record ({"feedType":..}) reads as words, never as JSON: people who came
-// in or left; hidden internal control records ({"hidden":true}, e.g. feedType 25 message edits, feedType 14 deletes, feedType 21 syncs)
-// and any unknown record are not drawn, matching Messenger itself.
 function kkSysText(text) {
   const s = String(text ?? "").trim(), v = kkParseRec(s);
   if (!v) return s;
@@ -21308,12 +21273,9 @@ function kkSysText(text) {
   return ft === 1 || ft === 4 ? TX("apps.kk.sys.joined", { names }) : ft === 2 ? TX("apps.kk.sys.left", { names }) : ft === 6 ? TX("apps.kk.sys.removed", { names }) : "";
 }
 
-/* ---- links in a message: the address itself is a link, and a lazy preview card under the bubble (GET /api/link-preview) ---- */
 const KK_URL = /\bhttps?:\/\/[^\s<>"'`]+/gu;
 const kkTrimUrl = u => u.replace(/[.,!?;:)\]]+$/u, "");
-// Up to three addresses of a message text, without duplicates and trailing punctuation.
 const kkUrls = text => [...new Set((String(text).match(KK_URL) || []).map(kkTrimUrl).filter(Boolean))].slice(0, 3);
-// The text with each address as an anchor; everything else stays text (never innerHTML).
 function kkLinkText(text) {
   const out = document.createDocumentFragment();
   let at = 0;
@@ -21328,41 +21290,8 @@ function kkLinkText(text) {
   return out;
 }
 const kkLpCard = url => el("a", { class: "kk-lp", href: url, target: "_blank", rel: "noopener noreferrer", "data-url": url }, el("span", { class: "kk-lp-ph", text: TX("apps.kk.link_preview") }));
-// One request per address for the whole pane (the hub caches 24 h as well); a failed preview disappears, the plain link stays.
-// The map holds the pending request too, so cards of the same address share one answer.
-async function kkLpLoad(card) {
-  const url = card.dataset.url;
-  let p = KK.lp.get(url);
-  if (p === undefined) {
-    p = api(`/api/link-preview?url=${enc(url)}`).catch(() => ({ ok: false }));
-    KK.lp.set(url, p);
-  }
-  p = await p;
-  KK.lp.set(url, p);
-  if (!card.isConnected) return;
-  if (!p || !p.ok) { card.remove(); return; }
-  clear(card);
-  if (p.image) card.append(el("img", { src: p.image, alt: "", loading: "lazy", decoding: "async", draggable: "false" }));
-  card.append(el("span", { class: "kk-lp-b" },
-    p.site ? el("span", { class: "kk-lp-s", text: p.site }) : null,
-    p.title ? el("span", { class: "kk-lp-t", text: p.title }) : null,
-    p.description ? el("span", { class: "kk-lp-d", text: p.description }) : null));
-}
-let kkLpIO = null;
-let kkTopIO = null;
-// The top of the room loads the older page by itself (one at a time), the button stays as the fallback.
-function kkTopWatch() {
-  kkTopIO?.disconnect();
-  const top = $("#kk-top", kkIn);
-  if (top && kkTopIO) kkTopIO.observe(top);
-}
-function kkLpWatch() {
-  for (const c of kkIn.querySelectorAll(".kk-lp[data-url]")) if (kkLpIO) kkLpIO.observe(c); else kkLpLoad(c);
-}
 
-/* ---- photos, videos, voice, files, replies, locations: built from m.media (the server sends no URL; bytes come from /api/kakao/media/...) ---- */
 const KK_GONE = TX("apps.kk.gone");
-// A peer's room (KK.pc) is read through /api/peer/proxy like every other Kakao GET (34-peer-monitoring.js pqLink).
 const kkMediaUrl = (m, i, v) => pqLink(`/api/kakao/media/${enc(KK.open)}/${enc(m.logId)}?i=${i | 0}&v=${v}`);
 const kkFileUrl = m => pqLink(`/api/kakao/media/${enc(KK.open)}/${enc(m.logId)}/file`);
 const kkNum = v => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
@@ -21376,7 +21305,6 @@ function kkDur(sec) {
   return sec ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}` : "";
 }
 const kkGoneCard = () => el("div", { class: "kk-bub card gone", role: "status", text: KK_GONE });
-// A lazy image from the media route; when it cannot be fetched (expired, gone) its box says so.
 function kkImg(m, i, v, alt, box) {
   return el("img", { src: kkMediaUrl(m, i, v), alt, loading: "lazy", decoding: "async", draggable: "false", onerror: ev => {
     ev.currentTarget.remove();
@@ -21432,8 +21360,6 @@ function kkFileNode(m, md) {
     el("span", { class: "kk-fb" }, el("span", { class: "kk-fn", title: md.name, text: md.name }), sub ? el("span", { class: "kk-sub", text: sub }) : null),
     md.local ? el("a", { class: "btn tonal inrow kk-open", href: kkFileUrl(m), target: "_blank", rel: "noopener", download: md.name, text: TX("apps.kk.open") }) : el("span", { class: "kk-sub kk-nopc", text: TX("apps.kk.not_on_pc") }));
 }
-// Like Messenger: "<author of the original>에게 답장" over the quoted original, then the reply's own text. The quote is a button that jumps to
-// the original (kkJump), when the attachment names its logId.
 function kkReplyNode(m, md) {
   const { text } = kkBody(m);
   return el("div", { class: "kk-bub reply" },
@@ -21441,9 +21367,332 @@ function kkReplyNode(m, md) {
       el("span", { class: "kk-qn" }, el("span", { text: md.quoteSender ? TX("apps.kk.reply_to", { name: md.quoteSender }) : TX("apps.kk.reply") }), md.srcLogId ? el("span", { class: "kk-qgo", text: TX("apps.kk.see_original") }) : null), el("span", { class: "kk-qt", text: md.quote })),
     el("div", { class: "kk-rt", text }));
 }
-// The original message of a quote: scroll it into view and flash it briefly. When the page does not hold it, the server sends the page
-// around that logId (?around=); a logId the room does not have says so with a toast.
-// The original stays marked a few seconds with an "원래 메시지" label over it, and a pill takes the owner back to the reply he came from.
+const kkGapNode = after => el("div", { class: "kk-gap", role: "separator", "aria-label": TX("apps.kk.gap_aria") },
+  el("button", { class: "btn text", type: "button", "data-k": "gap", text: TX("apps.kk.gap"), onclick: () => kkFillGap(after) }));
+const kkEmoChip = md => el("div", { class: "kk-bub ph kk-emo-chip", text: md.alt || TX("apps.kk.sticker") });
+function kkEmoticonNode(m, md) {
+  const sticker = md.image
+    ? el("div", { class: "kk-sticker" }, el("img", { src: kkMediaUrl(m, 0, "full"), alt: md.alt || TX("apps.kk.sticker"), loading: "lazy", decoding: "async", draggable: "false", onerror: ev => ev.currentTarget.parentNode.replaceWith(kkEmoChip(md)) }))
+    : kkEmoChip(md);
+  const words = String(md.text ?? "").trim();
+  return words ? el("div", { class: "kk-emo" }, sticker, el("div", { class: "kk-bub kk-emo-t", text: words })) : sticker;
+}
+function kkLocationNode(md) {
+  const href = `https://map.kakao.com/link/map/${enc(md.label)},${Number(md.lat)},${Number(md.lng)}`;
+  return el("a", { class: "kk-bub card loc", href, target: "_blank", rel: "noopener" }, el("span", { class: "kk-fn", text: TX("apps.kk.loc", { label: md.label }) }), el("span", { class: "kk-sub", text: TX("apps.kk.map") }));
+}
+function kkMediaNode(m, md) {
+  switch (md.kind) {
+    case "photo": return kkPhotoNode(m, md);
+    case "video": return kkVideoNode(m, md);
+    case "voice": return kkVoiceNode(m, md);
+    case "file": return kkFileNode(m, md);
+    case "emoticon": return kkEmoticonNode(m, md);
+    case "reply": return kkReplyNode(m, md);
+    case "location": return kkLocationNode(md);
+    default: return null;
+  }
+}
+function kkViewer(m, md, start) {
+  const count = md.kind === "photo" ? Math.max(1, md.count | 0) : 1;
+  let i = Math.min(Math.max(start | 0, 0), count - 1);
+  const title = el("span", { class: "lb-n" }), body = el("div", { class: "lb-img kk-vw", tabindex: "-1", autofocus: true, onclick: ev => { if (ev.target === ev.currentTarget) d.close(); } });
+  const prev = el("button", { class: "x", type: "button", "data-k": "prev", "aria-label": TX("apps.kk.prev"), onclick: () => go(i - 1) }, icon("back"));
+  const next = el("button", { class: "x", type: "button", "data-k": "next", "aria-label": TX("apps.kk.next"), onclick: () => go(i + 1) }, icon("chev"));
+  const d = el("dialog", { class: "lbox kk-vwd", "aria-label": md.kind === "video" ? TX("apps.kk.view_video") : TX("apps.kk.view_photo") },
+    el("div", { class: "lb-in" }, el("div", { class: "lb-bar" }, title, prev, next, el("button", { class: "x", type: "button", "data-k": "close", "aria-label": TX("common.close"), onclick: () => d.close() }, icon("close"))), body));
+  const gone = ev => ev.currentTarget.replaceWith(el("p", { class: "tv-st", role: "status", text: KK_GONE }));
+  const paint = () => {
+    title.textContent = md.kind === "video" ? TX("apps.kk.video") : count > 1 ? TX("apps.kk.photo_of", { i: i + 1, count }) : TX("apps.kk.photo");
+    prev.hidden = i <= 0; next.hidden = i >= count - 1;
+    const src = kkMediaUrl(m, i, "full");
+    clear(body).append(md.kind === "video" ? el("video", { src, controls: true, autoplay: true, playsinline: true, onerror: gone }) : el("img", { src, alt: title.textContent, onerror: gone }));
+  };
+  const go = n => { if (n >= 0 && n < count) { i = n; paint(); } };
+  d.addEventListener("keydown", ev => { if (ev.key === "ArrowLeft") go(i - 1); else if (ev.key === "ArrowRight") go(i + 1); });
+  d.addEventListener("close", () => d.remove());
+  paint();
+  document.body.append(d); d.showModal(); dialogHist(d);
+  return d;
+}
+
+const kkMin = ms => (ms === undefined || ms === null ? "" : ms < 60000 ? TX("apps.kk.sec", { n: Math.max(1, Math.round(ms / 1000)) }) : ms < 3600000 ? TX("apps.kk.min", { n: Math.round(ms / 60000) }) : TX("apps.kk.hour", { n: (ms / 3600000).toFixed(1) }));
+function kkBars(values, labels, title) {
+  const max = Math.max(1, ...values);
+  return el("div", { class: "kk-hist" }, ...values.map((v, i) => el("span", { class: "kk-hb", title: title(labels ? labels[i] : i, v), style: `height:${Math.max(2, Math.round((v / max) * 100))}%` })));
+}
+function kkPerson(uid) {
+  uid = String(uid || "");
+  const id = KK.open;
+  if (!uid || !id || document.querySelector("dialog.kk-pd[data-uid]:not([data-leaving])")) return;
+  const who = KK.msgs.find(m => !m.fromMe && String(m.authorId) === uid);
+  const name = who ? who.sender || TX("apps.kk.other") : TX("apps.kk.other");
+  const body = el("div", null, el("div", { class: "kk-note", role: "status", text: TX("common.loading") }));
+  const d = dialog({ title: TX("apps.kk.person"), body: [el("div", { class: "kk-pwho" }, kkAvatar(name), el("span", { class: "cv-n", text: name })), body] }).node;
+  d.classList.add("kk-pd"); d.dataset.uid = uid; d.setAttribute("aria-label", TX("apps.kk.person_aria", { name }));
+  d.querySelector(".fs-x").dataset.k = "close";
+  api(`/api/kakao/person/${enc(uid)}?room=${enc(id)}`).then(r => { if (d.isConnected) kkPersonPaint(d, body, r); }, e => { if (d.isConnected) clear(body).append(el("div", { class: "kk-note", role: "status", text: e.message })); });
+}
+function kkPersonPaint(d, body, r) {
+  const s = (r && r.stats) || {}, row = (k, v) => el("div", { class: "kk-prow" }, el("span", { class: "kk-pk", text: k }), el("span", { class: "kk-pv", text: v }));
+  const span = [s.firstAt ? kstStamp(s.firstAt) : "", s.lastAt ? kstStamp(s.lastAt) : ""].filter(Boolean).join(" ~ ");
+  const reply = [s.replyToOwnerMs !== undefined ? TX("apps.kk.reply_to_me", { t: kkMin(s.replyToOwnerMs) }) : "", s.ownerReplyMs !== undefined ? TX("apps.kk.me_to_other", { t: kkMin(s.ownerReplyMs) }) : ""].filter(Boolean).join(" · ") || TX("apps.kk.not_yet");
+  const unanswered = Array.isArray(s.recentUnanswered) ? s.recentUnanswered : [];
+  const sum = el("div", { class: "kk-sum" });
+  const paintSum = a => clear(sum).append(...[
+    a && a.text ? el("div", { class: "kk-dh", text: TX("apps.kk.summary") }) : null,
+    a && a.text ? el("div", { class: "kk-dt", text: a.text }) : null,
+    a && a.at ? el("div", { class: "kk-sub", text: TX("apps.kk.summary_at", { at: kstStamp(a.at) }) }) : null,
+    el("button", { class: "btn tonal", type: "button", "data-k": "analyze", text: a ? TX("apps.kk.reanalyze") : TX("apps.kk.analyze"), onclick: ev => kkAnalyze(d, ev.currentTarget, paintSum) }),
+  ].filter(Boolean));
+  paintSum(r && r.analysis);
+  const some = a => Array.isArray(a) && a.some(v => v > 0), wd = [TX("apps.kk.wd.sun"), TX("apps.kk.wd.mon"), TX("apps.kk.wd.tue"), TX("apps.kk.wd.wed"), TX("apps.kk.wd.thu"), TX("apps.kk.wd.fri"), TX("apps.kk.wd.sat")];
+  const rows = [
+    (s.roomMessages | 0) || (s.watchedMessages | 0) ? row(TX("apps.kk.stat.messages"), TX("apps.kk.stat.messages_v", { room: s.roomMessages | 0, watched: s.watchedMessages | 0, n: s.watchedRooms | 0 })) : null,
+    span ? row(TX("apps.kk.stat.span"), span) : null,
+    s.replyToOwnerMs !== undefined || s.ownerReplyMs !== undefined ? row(TX("apps.kk.stat.reply", { n: s.windowDays || 30 }), reply) : null,
+    s.mentions | 0 ? row(TX("apps.kk.stat.mentions"), TX("apps.kk.stat.mentions_v", { pct: Math.round((s.mentionShare || 0) * 100), n: s.mentions | 0 })) : null,
+  ].filter(Boolean);
+  clear(body).append(...[
+    rows.length ? el("div", { class: "kk-psec" }, ...rows) : null,
+    some(s.hours) ? el("div", { class: "kk-psec" }, el("div", { class: "kk-dh", text: TX("apps.kk.active_hours") }), kkBars(s.hours, Array.from({ length: 24 }, (_, i) => String(i)), (h, v) => TX("apps.kk.hist_hour", { h, v })),
+      el("div", { class: "kk-hax" }, ...[0, 6, 12, 18, 24].map(h => el("span", { text: TX("apps.kk.hour_mark", { h }) })))) : null,
+    some(s.weekdays) ? el("div", { class: "kk-psec" }, el("div", { class: "kk-dh", text: TX("apps.kk.weekday") }), kkBars(s.weekdays, wd, (d, v) => TX("apps.kk.hist_day", { d, v })),
+      el("div", { class: "kk-hax kk-hax7" }, ...wd.map(t => el("span", { text: t })))) : null,
+    el("div", { class: "kk-psec" }, el("div", { class: "kk-dh", text: TX("apps.kk.waiting") }),
+      ...(unanswered.length ? unanswered.map(m => el("div", { class: "kk-pun" }, el("span", { class: "kk-sub", text: kstStamp(m.at) }), el("span", { class: "kk-put", text: m.text }))) : [el("div", { class: "kk-sub", text: TX("apps.kk.none") })])),
+    sum].filter(Boolean));
+}
+async function kkAnalyze(d, btn, paint) {
+  const id = KK.open, uid = d.getAttribute("data-uid");
+  if (!id || !uid) return;
+  btn.disabled = true; btn.textContent = TX("apps.kk.analyzing");
+  try {
+    const r = await api(`/api/kakao/person/${enc(uid)}/analyze`, "POST", { room: id });
+    if (!d.isConnected) return;
+    if (r && r.error) throw new Error(r.error);
+    paint(r.analysis);
+  } catch (e) {
+    if (d.isConnected) { btn.disabled = false; btn.textContent = TX("apps.kk.analyze"); }
+    toast(e.message, true);
+  }
+}
+
+const kkKindLine = r => (r.kind === "group" || r.kind === "multi" ? TX("apps.kk.kind.group") : r.kind === "direct" || r.kind === "dm" ? TX("apps.kk.kind.direct") : r.kind === "open" ? TX("apps.kk.kind.open") : "");
+const kkTag = r => (r.kind === "group" || r.kind === "multi" ? TX("apps.kk.tag.group") : r.kind === "open" ? TX("apps.kk.kind.open") : "");
+const kkSubLine = r => r.hint || (kkTag(r) ? "" : kkKindLine(r));
+const kkRoom = id => KK.rooms.find(r => r.chatId === id) || null;
+
+function kkAccSig(it) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
+  const isCur = KK.vis && kkCacheKey(KK.pc) === kkCacheKey(it.pc) && isSel;
+  const entry = isCur ? KK : (KK.cache.get(kkCacheKey(it.pc)) || { rooms: [], loaded: false, failed: false, on: true, error: "" });
+  return [hu, isSel, isCur, entry.loaded, entry.failed, entry.on, entry.error, KK.view, isCur ? KK.open : "", entry.rooms.map(r => [r.chatId, r.name, r.watched, r.unread, r.unreplied, r.hint, r.lastAt])];
+}
+function kkAccNodes(it) {
+  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
+  const isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
+  const isCur = KK.vis && kkCacheKey(KK.pc) === kkCacheKey(it.pc) && isSel;
+  const entry = isCur ? KK : (KK.cache.get(kkCacheKey(it.pc)) || { rooms: [], loaded: false, failed: false, on: true, error: "", loading: false });
+  if (!isCur && !entry.loaded && !entry.loading) kkEnsureLoaded(it.pc);
+  const watched = entry.rooms.filter(r => r.watched).sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+  const note = !entry.loaded ? TX("common.loading") : !entry.on ? TX("apps.kk.off") : entry.error, ready = entry.loaded && !note;
+  const accViews = [["all", TX("apps.kk.view.all"), () => true], ["unreplied", TX("apps.unreplied"), r => r.unreplied]];
+  const curV = KK.view === "unreplied" ? "unreplied" : "all";
+  const pred = curV === "unreplied" ? (r => r.unreplied) : () => true;
+  const shown = watched.filter(pred);
+  const bar = el("div", { class: "mon-acc-bar" },
+    ready && watched.length ? el("div", { class: "mon-acc-pills", role: "tablist", "aria-label": TX("apps.kk.view_aria") }, ...accViews.map(([k, label, ok]) => {
+      const n = k === "all" ? watched.length : watched.filter(ok).length;
+      return el("button", { class: `cchip mr-f${k === curV ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === curV), "data-view": k, onclick: () => kkViewSet(k) }, label, n ? el("span", { class: "mr-fn", text: String(n) }) : null);
+    })) : null,
+    isCur && ready && entry.rooms.length ? el("button", { class: "btn tonal sm mon-acc-add-btn", type: "button", "data-k": "kk-add", onclick: () => kkAddOpen() }, icon("add"), el("span", { text: TX("apps.kk.add") })) : null);
+  const out = [];
+  if (bar.childNodes.length) out.push(bar);
+  if (note) {
+    out.push(el("div", { class: "mon-acc-note", role: "status", text: note }));
+    if (entry.failed) out.push(appRetry(() => (isCur ? kkLoadRooms() : (kkCacheDel(it.pc), kkEnsureLoaded(it.pc)))));
+    return out;
+  }
+  if (!shown.length) {
+    out.push(el("div", { class: "mon-acc-note", role: "status", text: watched.length ? TX("apps.kk.view.no_unreplied") : entry.rooms.length ? TX("apps.kk.add_prompt") : TX("apps.kk.no_rooms") }));
+    return out;
+  }
+  const lim = typeof MON_ACC_LIMIT === "number" ? MON_ACC_LIMIT : 8;
+  const all = typeof monAccShownAll === "function" && monAccShownAll(it.key);
+  const vis = all ? shown : shown.slice(0, lim);
+  const list = el("div", { class: "mon-acc-list" }, ...vis.map(r => {
+    const on = isSel && KK.open === r.chatId, sub = kkSubLine(r);
+    const unread = hu ? 0 : (r.unread | 0);
+    const owed = r.unreplied && curV !== "unreplied";
+    return el("button", { class: `mon-acc-item${unread ? " unread" : ""}${on ? " on" : ""}`, type: "button", "data-chat": r.chatId, "aria-current": on ? "true" : null, onclick: () => kkAccOpen(it, r.chatId) },
+      kkAvatar(r.name),
+      el("span", { class: "mon-acc-b" },
+        el("span", { class: "mon-acc-t", title: r.name, text: r.name }),
+        sub ? el("span", { class: "mon-acc-sub", text: sub }) : null),
+      owed || unread ? el("span", { class: "mon-acc-end" },
+        owed ? unrepPill() : null,
+        unread ? el("span", { class: "nb", "aria-label": TX("apps.kk.unread_aria", { n: unread }), text: unread > 99 ? "99+" : String(unread) }) : null) : null);
+  }));
+  out.push(list);
+  if (!all && shown.length > lim) {
+    out.push(el("button", { class: "btn text sm mon-acc-more", type: "button", "data-acc-more": it.key, text: TX("mon.acc.more", { n: shown.length - lim }), onclick: () => { if (typeof monAccShowAll === "function") monAccShowAll(it.key); } }));
+  }
+  return out;
+}
+
+const kkLine1 = (r, name) => el("span", { class: "kk-l1" }, name, kkTag(r) ? el("span", { class: "kk-grp", text: kkTag(r) }) : null);
+const kkPickRow = r => el("button", { class: `pl-row kk-pr${r.watched ? " on" : ""}`, type: "button", role: "checkbox", "aria-checked": r.watched ? "true" : "false", "data-chat": r.chatId, onclick: () => kkSetRoom(r, { watched: !r.watched }) },
+  kkAvatar(r.name),
+  el("span", { class: "cv-b" }, kkLine1(r, el("span", { class: "cv-n", title: r.name, text: r.name })), kkSubLine(r) ? el("span", { class: "cv-p", text: kkSubLine(r) }) : null),
+  r.watched ? icon("check", "kk-ck") : null);
+function kkPickRows() {
+  const list = KK.rooms.filter(r => kkMatch(r.name, KK.q));
+  return list.length ? list.map(kkPickRow) : [emptyNode(TX("apps.kk.no_match"), null, { id: "kk-nomatch", role: "status" })];
+}
+function kkRow(r) {
+  const on = KK.open === r.chatId, sub = kkSubLine(r), time = r.lastAt ? el("span", { class: "kk-t", text: kkListTime(r.lastAt) }) : null;
+  const owed = r.unreplied && kkViewOf()[0] !== "unreplied";
+  return el("button", { class: `cv-row pv kk-row${r.unread ? " unread" : ""}${on ? " on" : ""}`, type: "button", "data-chat": r.chatId, "aria-current": on ? "true" : null, onclick: () => kkOpen(r.chatId) },
+      kkAvatar(r.name),
+      el("span", { class: "cv-b" }, kkLine1(r, el("span", { class: "cv-n", title: r.name, text: r.name })), sub ? el("span", { class: "cv-p", text: sub }) : null),
+      time || r.unread || owed ? el("span", { class: "cv-m" }, time, r.unread || owed ? el("span", { class: "kk-rmeta" },
+        owed ? unrepPill() : null,
+        r.unread ? el("span", { class: "nb", "aria-label": TX("apps.kk.unread_aria", { n: r.unread }), text: r.unread > 99 ? "99+" : String(r.unread) }) : null) : null) : null);
+}
+
+const kkMarkNode = () => el("div", { class: "kk-new", role: "separator", "aria-label": TX("apps.kk.unread_from") }, el("span", { text: TX("apps.kk.read_upto") }));
+function kkMsgNode(m, first, last) {
+  if (kkSys(m)) { const line = kkSysText(m.text); return line ? el("div", { class: "kk-sys", role: "note", "data-log": m.logId, text: line }) : null; }
+  const group = m.group ?? !!(KK.room && KK.room.group), { text, ph } = kkBody(m), del = kkDeleted(m);
+  const urls = !m.media && !ph ? kkUrls(text) : [];
+  const bub = (m.media && kkMediaNode(m, m.media)) || el("div", { class: `kk-bub${ph ? " ph" : ""}${urls.length ? " kk-lb" : ""}` }, urls.length ? kkLinkText(text) : text);
+  const previews = urls.length ? el("div", { class: "kk-lps" }, ...urls.map(kkLpCard)) : null;
+  const n = m.unread | 0, meta = del || n > 0 || last ? el("span", { class: "kk-meta" }, del ? el("span", { class: "kk-del", text: TX("apps.kk.deleted") }) : null, n > 0 ? el("span", { class: "kk-rd", "aria-label": TX("apps.kk.unread_people", { n }), text: String(n) }) : null, last ? el("span", { class: "kk-time", text: kkTime(m.sentAt) }) : null) : null;
+  if (m.fromMe) return el("div", { class: `kk-m me${first ? " first" : ""}${del ? " del" : ""}`, "data-log": m.logId }, el("div", { class: "kk-line" }, meta, bub), previews);
+  return el("div", { class: `kk-m in${first ? " first" : ""}${del ? " del" : ""}`, "data-log": m.logId, "data-author": m.authorId || null },
+    group ? (first ? kkAvatar(m.sender) : el("span", { class: "kk-av sp", "aria-hidden": "true" })) : null,
+    el("div", { class: "kk-mb" }, first ? el("div", { class: "kk-name", text: m.sender || TX("apps.kk.unknown") }) : null, el("div", { class: "kk-line" }, bub, meta), previews));
+}
+function kkPending() {
+  return KK.sends.filter(s => {
+    if (KK.hidden.has(s.id)) return false;
+    if (s.state === "failed") return true;
+    const last = String(s.text).split(/\n[ \t]*\n/).map(p => p.trim()).filter(Boolean).pop();
+    if (KK.msgs.some(m => m.fromMe && (m.text === s.text || m.text === last) && m.sentAt >= s.at - 60000)) return false;
+    return s.state !== "sent" || Date.now() - s.at < 120000;
+  });
+}
+function kkSendNode(s) {
+  const failed = s.state === "failed", st = failed ? (s.reason ? TX("apps.kk.send.failed_why", { reason: s.reason }) : TX("apps.kk.send.failed")) : s.state === "sent" ? TX("apps.kk.send.sent") : TX("apps.kk.send.sending");
+  const parts = String(s.text || "").split(/\n[ \t]*\n/).map(p => p.trim()).filter(Boolean);
+  const bubs = (parts.length > 1 ? parts : [s.text]).map(p => el("div", { class: "kk-line" }, el("div", { class: "kk-bub", text: p })));
+  return el("div", { class: `kk-m me pend ${s.state} first`, "data-send": s.id },
+    ...bubs,
+    el("div", { class: "kk-st", role: failed ? "alert" : "status" }, s.state === "sent" ? rqSentNode() : el("span", { class: "kk-state", text: st })));
+}
+function kkTimeline() {
+  const out = [], msgs = KK.msgs;
+  if (KK.more) out.push(el("div", { class: "kk-top", id: "kk-top" }, el("button", { class: "btn text kk-more", type: "button", text: TX("apps.kk.older"), onclick: () => kkOlder() })));
+  let prev = null;
+  msgs.forEach((m, i) => {
+    const next = msgs[i + 1];
+    if (kkHiddenSys(m)) {
+      if (next && KK.gaps.has(m.logId)) out.push(kkGapNode(m.logId));
+      return;
+    }
+    let nextVis = null;
+    for (let j = i + 1; j < msgs.length; j++) if (!kkHiddenSys(msgs[j])) { nextVis = msgs[j]; break; }
+    const newDay = !prev || kkDay(prev.sentAt) !== kkDay(m.sentAt), mark = !!KK.div && m.logId === KK.div, gapBefore = !!prev && KK.gaps.has(prev.logId);
+    if (newDay) out.push(kkDateNode(m.sentAt));
+    if (mark) out.push(kkMarkNode());
+    const cont = !!prev && !newDay && !mark && !gapBefore && !kkSys(prev) && kkWho(prev) === kkWho(m);
+    const nextCont = !!nextVis && !KK.gaps.has(m.logId) && kkDay(nextVis.sentAt) === kkDay(m.sentAt) && !(KK.div && nextVis.logId === KK.div) && kkSame(m, nextVis);
+    const node = kkMsgNode(m, !cont, !nextCont);
+    if (node && (node.textContent.trim() || node.querySelector("img, audio, video, button, a"))) out.push(node);
+    if (next && KK.gaps.has(m.logId)) out.push(kkGapNode(m.logId));
+    prev = m;
+  });
+  out.push(...kkPending().map(kkSendNode));
+  if (!out.length) out.push(el("div", { class: "kk-note", text: TX("apps.kk.no_msgs") }));
+  return out;
+}
+function kkMarker(msgs, read, unread) {
+  if (read != null) { const m = msgs.find(x => !x.fromMe && kkGt(x.logId, read)); return m ? m.logId : ""; }
+  if (unread > 0) { const tail = msgs.filter(x => !x.fromMe).slice(-unread); return tail.length ? tail[0].logId : ""; }
+  return "";
+}
+
+// The pills of the watched rooms, the same format as the mail, project and 댓글 ones: which rooms the list shows. [key, label, keep, the empty list's line].
+const KK_VIEWS = [["all", TX("apps.kk.view.all"), () => true, ""], ["unread", TX("common.unread"), r => r.unread, TX("apps.kk.view.no_unread")], ["unreplied", TX("apps.unreplied"), r => r.unreplied, TX("apps.kk.view.no_unreplied")]];
+const kkViewOf = () => KK_VIEWS.find(v => v[0] === KK.view) || KK_VIEWS[0];
+function kkViewBar(watched) {
+  return segKeep(el("div", { class: "mr-filter kk-views", role: "tablist", "aria-label": TX("apps.kk.view_aria") }, ...KK_VIEWS.map(([k, label, ok]) => {
+    const on = k === kkViewOf()[0];
+    return el("button", { class: `cchip mr-f${on ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(on), "data-view": k, onclick: () => kkViewSet(k) }, label, cntSpan(`kk-view:${k}`, "mr-fn", watched.filter(ok).length));
+  })));
+}
+
+/* ---------- 모니터링 > 앱 > 메신저: choose the rooms to watch, and a Messenger-style chat per chosen room ---------- */
+// API: docs/kakao-rooms-api.md. The item (30-monitoring.js, key "i:kakao") shows this pane instead of the notice timeline: renderMonitoring calls
+// kkMode(). Wide screens put the room column beside the chat; below 1100px they are two screens (KK.open picks which; the app bar's back
+// arrow, kkBack(), leaves the chat). Live updates arrive on the event stream as kakao / kakao_draft / kakao_rooms / kakao_read (99-boot.js -> kkLive).
+// Each message carries `unread` (Messenger's yellow number: members who have not read it yet); kakao_read -> /reads refreshes the numbers without bodies.
+// Nothing is ever sent without a click: a typed message, a draft's 보내기 or an edited draft's 보내기 is the owner's own action.
+// Message text only ever goes through el({text}) / textContent, never innerHTML.
+// The kakao item the pane shows: this computer's, or the peer's while KK.pc names it.
+const kkItemNow = () => monItems().find(i => kkItem(i) && (KK.pc ? !!i.pc && i.pc.url === KK.pc.url : !i.pc)) || null;
+const KK_PAGE = 50;
+const KK = {
+  vis: false, on: true, error: "", rooms: [], loaded: false, failed: false, dsig: [], droom: "", adding: null,   // adding: the 지켜볼 대화방 dialog while it is open
+  open: "", seq: 0, loading: false, roomErr: "", room: null, msgs: [], gaps: new Set(), more: false, read: null, div: "", drafts: [], sends: [], ask: null, hidden: new Set(),
+  stick: true, pill: false, pin: "", placed: false, readSent: "", sending: false, drafting: "", draftT: 0, tailing: false, again: false,
+  view: "all", typed: new Map(), headSig: "", rseq: 0, timer: 0, intgT: 0, pc: null, reading: false, readAgain: false, q: "",
+  peerT: 0, peerBusy: false, peerHead: "", lp: new Map(), olderBusy: false, olderAgain: false,
+  wantOpen: "", loadingRooms: false, cache: new Map(),
+};
+const kkViewSet = k => { KK.view = k; kkPaintRooms(); };   // the room-list pill picked: the only write to KK.view from outside this file
+const kkWantOpen = chatId => { KK.wantOpen = chatId || ""; };
+const kkCacheKey = pc => (pc ? pc.url : "");
+function kkCacheSet(pc, patch) {
+  const key = kkCacheKey(pc), prev = KK.cache.get(key) || { rooms: [], loaded: false, failed: false, on: true, error: "", loading: false };
+  KK.cache.set(key, { ...prev, ...patch });
+}
+const kkCacheDel = pc => KK.cache.delete(kkCacheKey(pc));
+
+// One request per address for the whole pane (the hub caches 24 h as well); a failed preview disappears, the plain link stays.
+// The map holds the pending request too, so cards of the same address share one answer.
+async function kkLpLoad(card) {
+  const url = card.dataset.url;
+  let p = KK.lp.get(url);
+  if (p === undefined) {
+    p = api(`/api/link-preview?url=${enc(url)}`).catch(() => ({ ok: false }));
+    KK.lp.set(url, p);
+  }
+  p = await p;
+  KK.lp.set(url, p);
+  if (!card.isConnected) return;
+  if (!p || !p.ok) { card.remove(); return; }
+  clear(card);
+  if (p.image) card.append(el("img", { src: p.image, alt: "", loading: "lazy", decoding: "async", draggable: "false" }));
+  card.append(el("span", { class: "kk-lp-b" },
+    p.site ? el("span", { class: "kk-lp-s", text: p.site }) : null,
+    p.title ? el("span", { class: "kk-lp-t", text: p.title }) : null,
+    p.description ? el("span", { class: "kk-lp-d", text: p.description }) : null));
+}
+let kkLpIO = null;
+let kkTopIO = null;
+// The top of the room loads the older page by itself (one at a time), the button stays as the fallback.
+function kkTopWatch() {
+  kkTopIO?.disconnect();
+  const top = $("#kk-top", kkIn);
+  if (top && kkTopIO) kkTopIO.observe(top);
+}
+function kkLpWatch() {
+  for (const c of kkIn.querySelectorAll(".kk-lp[data-url]")) if (kkLpIO) kkLpIO.observe(c); else kkLpLoad(c);
+}
+
 const kkFlash = (node, label = TX("apps.kk.original")) => {
   node.classList.remove("kk-hl");
   void node.offsetWidth;
@@ -21529,129 +21778,6 @@ async function kkFillGap(after) {
   } catch (e) { toast(e.message, true); }
   finally { KK.gapBusy = false; }
 }
-const kkGapNode = after => el("div", { class: "kk-gap", role: "separator", "aria-label": TX("apps.kk.gap_aria") },
-  el("button", { class: "btn text", type: "button", "data-k": "gap", text: TX("apps.kk.gap"), onclick: () => kkFillGap(after) }));
-// A sticker: its image from the media route when the server has one (md.image), else (or when it cannot be fetched) one chip with its name.
-// The text written with it sits in a bubble under it.
-const kkEmoChip = md => el("div", { class: "kk-bub ph kk-emo-chip", text: md.alt || TX("apps.kk.sticker") });
-function kkEmoticonNode(m, md) {
-  const sticker = md.image
-    ? el("div", { class: "kk-sticker" }, el("img", { src: kkMediaUrl(m, 0, "full"), alt: md.alt || TX("apps.kk.sticker"), loading: "lazy", decoding: "async", draggable: "false", onerror: ev => ev.currentTarget.parentNode.replaceWith(kkEmoChip(md)) }))
-    : kkEmoChip(md);
-  const words = String(md.text ?? "").trim();
-  return words ? el("div", { class: "kk-emo" }, sticker, el("div", { class: "kk-bub kk-emo-t", text: words })) : sticker;
-}
-function kkLocationNode(md) {
-  const href = `https://map.kakao.com/link/map/${enc(md.label)},${Number(md.lat)},${Number(md.lng)}`;
-  return el("a", { class: "kk-bub card loc", href, target: "_blank", rel: "noopener" }, el("span", { class: "kk-fn", text: TX("apps.kk.loc", { label: md.label }) }), el("span", { class: "kk-sub", text: TX("apps.kk.map") }));
-}
-function kkMediaNode(m, md) {
-  switch (md.kind) {
-    case "photo": return kkPhotoNode(m, md);
-    case "video": return kkVideoNode(m, md);
-    case "voice": return kkVoiceNode(m, md);
-    case "file": return kkFileNode(m, md);
-    case "emoticon": return kkEmoticonNode(m, md);
-    case "reply": return kkReplyNode(m, md);
-    case "location": return kkLocationNode(md);
-    default: return null;
-  }
-}
-// The full-screen viewer (the lightbox dialog of 15-attachments.js): a photo (an album pages with the arrows) or a video with controls.
-function kkViewer(m, md, start) {
-  const count = md.kind === "photo" ? Math.max(1, md.count | 0) : 1;
-  let i = Math.min(Math.max(start | 0, 0), count - 1);
-  const title = el("span", { class: "lb-n" }), body = el("div", { class: "lb-img kk-vw", tabindex: "-1", autofocus: true, onclick: ev => { if (ev.target === ev.currentTarget) d.close(); } });
-  const prev = el("button", { class: "x", type: "button", "data-k": "prev", "aria-label": TX("apps.kk.prev"), onclick: () => go(i - 1) }, icon("back"));
-  const next = el("button", { class: "x", type: "button", "data-k": "next", "aria-label": TX("apps.kk.next"), onclick: () => go(i + 1) }, icon("chev"));
-  const d = el("dialog", { class: "lbox kk-vwd", "aria-label": md.kind === "video" ? TX("apps.kk.view_video") : TX("apps.kk.view_photo") },
-    el("div", { class: "lb-in" }, el("div", { class: "lb-bar" }, title, prev, next, el("button", { class: "x", type: "button", "data-k": "close", "aria-label": TX("common.close"), onclick: () => d.close() }, icon("close"))), body));
-  const gone = ev => ev.currentTarget.replaceWith(el("p", { class: "tv-st", role: "status", text: KK_GONE }));
-  const paint = () => {
-    title.textContent = md.kind === "video" ? TX("apps.kk.video") : count > 1 ? TX("apps.kk.photo_of", { i: i + 1, count }) : TX("apps.kk.photo");
-    prev.hidden = i <= 0; next.hidden = i >= count - 1;
-    const src = kkMediaUrl(m, i, "full");
-    clear(body).append(md.kind === "video" ? el("video", { src, controls: true, autoplay: true, playsinline: true, onerror: gone }) : el("img", { src, alt: title.textContent, onerror: gone }));
-  };
-  const go = n => { if (n >= 0 && n < count) { i = n; paint(); } };
-  d.addEventListener("keydown", ev => { if (ev.key === "ArrowLeft") go(i - 1); else if (ev.key === "ArrowRight") go(i + 1); });
-  d.addEventListener("close", () => d.remove());
-  paint();
-  document.body.append(d); d.showModal(); dialogHist(d);
-  return d;
-}
-
-/* ---- 사용자별 분석: a sender's avatar or name opens the panel (GET/POST /api/kakao/person/...) ---- */
-const kkMin = ms => (ms === undefined || ms === null ? "" : ms < 60000 ? TX("apps.kk.sec", { n: Math.max(1, Math.round(ms / 1000)) }) : ms < 3600000 ? TX("apps.kk.min", { n: Math.round(ms / 60000) }) : TX("apps.kk.hour", { n: (ms / 3600000).toFixed(1) }));
-function kkBars(values, labels, title) {
-  const max = Math.max(1, ...values);
-  return el("div", { class: "kk-hist" }, ...values.map((v, i) => el("span", { class: "kk-hb", title: title(labels ? labels[i] : i, v), style: `height:${Math.max(2, Math.round((v / max) * 100))}%` })));
-}
-function kkPerson(uid) {
-  uid = String(uid || "");
-  const id = KK.open;
-  if (!uid || !id || document.querySelector("dialog.kk-pd[data-uid]:not([data-leaving])")) return;
-  const who = KK.msgs.find(m => !m.fromMe && String(m.authorId) === uid);
-  const name = who ? who.sender || TX("apps.kk.other") : TX("apps.kk.other");
-  const body = el("div", null, el("div", { class: "kk-note", role: "status", text: TX("common.loading") }));
-  const d = dialog({ title: TX("apps.kk.person"), body: [el("div", { class: "kk-pwho" }, kkAvatar(name), el("span", { class: "cv-n", text: name })), body] }).node;
-  d.classList.add("kk-pd"); d.dataset.uid = uid; d.setAttribute("aria-label", TX("apps.kk.person_aria", { name }));
-  d.querySelector(".fs-x").dataset.k = "close";
-  api(`/api/kakao/person/${enc(uid)}?room=${enc(id)}`).then(r => { if (d.isConnected) kkPersonPaint(d, body, r); }, e => { if (d.isConnected) clear(body).append(el("div", { class: "kk-note", role: "status", text: e.message })); });
-}
-function kkPersonPaint(d, body, r) {
-  const s = (r && r.stats) || {}, row = (k, v) => el("div", { class: "kk-prow" }, el("span", { class: "kk-pk", text: k }), el("span", { class: "kk-pv", text: v }));
-  const span = [s.firstAt ? kstStamp(s.firstAt) : "", s.lastAt ? kstStamp(s.lastAt) : ""].filter(Boolean).join(" ~ ");
-  const reply = [s.replyToOwnerMs !== undefined ? TX("apps.kk.reply_to_me", { t: kkMin(s.replyToOwnerMs) }) : "", s.ownerReplyMs !== undefined ? TX("apps.kk.me_to_other", { t: kkMin(s.ownerReplyMs) }) : ""].filter(Boolean).join(" · ") || TX("apps.kk.not_yet");
-  const unanswered = Array.isArray(s.recentUnanswered) ? s.recentUnanswered : [];
-  const sum = el("div", { class: "kk-sum" });
-  const paintSum = a => clear(sum).append(...[
-    a && a.text ? el("div", { class: "kk-dh", text: TX("apps.kk.summary") }) : null,
-    a && a.text ? el("div", { class: "kk-dt", text: a.text }) : null,
-    a && a.at ? el("div", { class: "kk-sub", text: TX("apps.kk.summary_at", { at: kstStamp(a.at) }) }) : null,
-    el("button", { class: "btn tonal", type: "button", "data-k": "analyze", text: a ? TX("apps.kk.reanalyze") : TX("apps.kk.analyze"), onclick: ev => kkAnalyze(d, ev.currentTarget, paintSum) }),
-  ].filter(Boolean));
-  paintSum(r && r.analysis);
-  // A section whose numbers are all 0 is not drawn: no empty charts, no "0개 · 0개 (0곳)".
-  const some = a => Array.isArray(a) && a.some(v => v > 0), wd = [TX("apps.kk.wd.sun"), TX("apps.kk.wd.mon"), TX("apps.kk.wd.tue"), TX("apps.kk.wd.wed"), TX("apps.kk.wd.thu"), TX("apps.kk.wd.fri"), TX("apps.kk.wd.sat")];
-  const rows = [
-    (s.roomMessages | 0) || (s.watchedMessages | 0) ? row(TX("apps.kk.stat.messages"), TX("apps.kk.stat.messages_v", { room: s.roomMessages | 0, watched: s.watchedMessages | 0, n: s.watchedRooms | 0 })) : null,
-    span ? row(TX("apps.kk.stat.span"), span) : null,
-    s.replyToOwnerMs !== undefined || s.ownerReplyMs !== undefined ? row(TX("apps.kk.stat.reply", { n: s.windowDays || 30 }), reply) : null,
-    s.mentions | 0 ? row(TX("apps.kk.stat.mentions"), TX("apps.kk.stat.mentions_v", { pct: Math.round((s.mentionShare || 0) * 100), n: s.mentions | 0 })) : null,
-  ].filter(Boolean);
-  clear(body).append(...[
-    rows.length ? el("div", { class: "kk-psec" }, ...rows) : null,
-    some(s.hours) ? el("div", { class: "kk-psec" }, el("div", { class: "kk-dh", text: TX("apps.kk.active_hours") }), kkBars(s.hours, Array.from({ length: 24 }, (_, i) => String(i)), (h, v) => TX("apps.kk.hist_hour", { h, v })),
-      el("div", { class: "kk-hax" }, ...[0, 6, 12, 18, 24].map(h => el("span", { text: TX("apps.kk.hour_mark", { h }) })))) : null,
-    some(s.weekdays) ? el("div", { class: "kk-psec" }, el("div", { class: "kk-dh", text: TX("apps.kk.weekday") }), kkBars(s.weekdays, wd, (d, v) => TX("apps.kk.hist_day", { d, v })),
-      el("div", { class: "kk-hax kk-hax7" }, ...wd.map(t => el("span", { text: t })))) : null,
-    el("div", { class: "kk-psec" }, el("div", { class: "kk-dh", text: TX("apps.kk.waiting") }),
-      ...(unanswered.length ? unanswered.map(m => el("div", { class: "kk-pun" }, el("span", { class: "kk-sub", text: kstStamp(m.at) }), el("span", { class: "kk-put", text: m.text }))) : [el("div", { class: "kk-sub", text: TX("apps.kk.none") })])),
-    sum].filter(Boolean));
-}
-async function kkAnalyze(d, btn, paint) {
-  const id = KK.open, uid = d.getAttribute("data-uid");
-  if (!id || !uid) return;
-  btn.disabled = true; btn.textContent = TX("apps.kk.analyzing");
-  try {
-    const r = await api(`/api/kakao/person/${enc(uid)}/analyze`, "POST", { room: id });
-    if (!d.isConnected) return;
-    if (r && r.error) throw new Error(r.error);
-    paint(r.analysis);
-  } catch (e) {
-    if (d.isConnected) { btn.disabled = false; btn.textContent = TX("apps.kk.analyze"); }
-    toast(e.message, true);
-  }
-}
-
-const kkKindLine = r => (r.kind === "group" || r.kind === "multi" ? TX("apps.kk.kind.group") : r.kind === "direct" || r.kind === "dm" ? TX("apps.kk.kind.direct") : r.kind === "open" ? TX("apps.kk.kind.open") : "");
-// Under a room's name: the hub's hint (the newest message, else the member count); a room without one says its kind.
-// The group mark sits after the name (the prototype's "단체"); a room without a last line says what kind it is.
-const kkTag = r => (r.kind === "group" || r.kind === "multi" ? TX("apps.kk.tag.group") : r.kind === "open" ? TX("apps.kk.kind.open") : "");
-const kkSubLine = r => r.hint || (kkTag(r) ? "" : kkKindLine(r));
-const kkRoom = id => KK.rooms.find(r => r.chatId === id) || null;
-// Room search: a case-insensitive substring of the name; a query made only of consonants (ㄱㄴㄷ…) also matches the name's initial consonants.
 const KK_CHO = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
 const kkCho = s => [...s].map(c => { const n = c.codePointAt(0) - 0xac00; return n >= 0 && n < 11172 ? KK_CHO[Math.floor(n / 588)] : c; }).join("");
 function kkMatch(name, q) {
@@ -21786,64 +21912,6 @@ function kkAccOpen(it, chatId) {
   KK.wantOpen = chatId;
   go("monitoring", it.key);
 }
-function kkAccSig(it) {
-  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
-  const isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
-  const isCur = KK.vis && kkCacheKey(KK.pc) === kkCacheKey(it.pc) && isSel;
-  const entry = isCur ? KK : (KK.cache.get(kkCacheKey(it.pc)) || { rooms: [], loaded: false, failed: false, on: true, error: "" });
-  return [hu, isSel, isCur, entry.loaded, entry.failed, entry.on, entry.error, KK.view, isCur ? KK.open : "", entry.rooms.map(r => [r.chatId, r.name, r.watched, r.unread, r.unreplied, r.hint, r.lastAt])];
-}
-function kkAccNodes(it) {
-  const hu = typeof hideUnreadOn === "function" && hideUnreadOn();
-  const isSel = current === "monitoring" && !MON.list && MON.sel === it.key;
-  const isCur = KK.vis && kkCacheKey(KK.pc) === kkCacheKey(it.pc) && isSel;
-  const entry = isCur ? KK : (KK.cache.get(kkCacheKey(it.pc)) || { rooms: [], loaded: false, failed: false, on: true, error: "", loading: false });
-  if (!isCur && !entry.loaded && !entry.loading) kkEnsureLoaded(it.pc);
-  const watched = entry.rooms.filter(r => r.watched).sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
-  const note = !entry.loaded ? TX("common.loading") : !entry.on ? TX("apps.kk.off") : entry.error, ready = entry.loaded && !note;
-  const accViews = [["all", TX("apps.kk.view.all"), () => true], ["unreplied", TX("apps.unreplied"), r => r.unreplied]];
-  const curV = KK.view === "unreplied" ? "unreplied" : "all";
-  const pred = curV === "unreplied" ? (r => r.unreplied) : () => true;
-  const shown = watched.filter(pred);
-  const bar = el("div", { class: "mon-acc-bar" },
-    ready && watched.length ? el("div", { class: "mon-acc-pills", role: "tablist", "aria-label": TX("apps.kk.view_aria") }, ...accViews.map(([k, label, ok]) => {
-      const n = k === "all" ? watched.length : watched.filter(ok).length;
-      return el("button", { class: `cchip mr-f${k === curV ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === curV), "data-view": k, onclick: () => kkViewSet(k) }, label, n ? el("span", { class: "mr-fn", text: String(n) }) : null);
-    })) : null,
-    isCur && ready && entry.rooms.length ? el("button", { class: "btn tonal sm mon-acc-add-btn", type: "button", "data-k": "kk-add", onclick: () => kkAddOpen() }, icon("add"), el("span", { text: TX("apps.kk.add") })) : null);
-  const out = [];
-  if (bar.childNodes.length) out.push(bar);
-  if (note) {
-    out.push(el("div", { class: "mon-acc-note", role: "status", text: note }));
-    if (entry.failed) out.push(appRetry(() => (isCur ? kkLoadRooms() : (KK.cache.delete(kkCacheKey(it.pc)), kkEnsureLoaded(it.pc)))));
-    return out;
-  }
-  if (!shown.length) {
-    out.push(el("div", { class: "mon-acc-note", role: "status", text: watched.length ? TX("apps.kk.view.no_unreplied") : entry.rooms.length ? TX("apps.kk.add_prompt") : TX("apps.kk.no_rooms") }));
-    return out;
-  }
-  const lim = typeof MON_ACC_LIMIT === "number" ? MON_ACC_LIMIT : 8;
-  const all = typeof monAccShownAll === "function" && monAccShownAll(it.key);
-  const vis = all ? shown : shown.slice(0, lim);
-  const list = el("div", { class: "mon-acc-list" }, ...vis.map(r => {
-    const on = isSel && KK.open === r.chatId, sub = kkSubLine(r);
-    const unread = hu ? 0 : (r.unread | 0);
-    const owed = r.unreplied && curV !== "unreplied";
-    return el("button", { class: `mon-acc-item${unread ? " unread" : ""}${on ? " on" : ""}`, type: "button", "data-chat": r.chatId, "aria-current": on ? "true" : null, onclick: () => kkAccOpen(it, r.chatId) },
-      kkAvatar(r.name),
-      el("span", { class: "mon-acc-b" },
-        el("span", { class: "mon-acc-t", title: r.name, text: r.name }),
-        sub ? el("span", { class: "mon-acc-sub", text: sub }) : null),
-      owed || unread ? el("span", { class: "mon-acc-end" },
-        owed ? unrepPill() : null,
-        unread ? el("span", { class: "nb", "aria-label": TX("apps.kk.unread_aria", { n: unread }), text: unread > 99 ? "99+" : String(unread) }) : null) : null);
-  }));
-  out.push(list);
-  if (!all && shown.length > lim) {
-    out.push(el("button", { class: "btn text sm mon-acc-more", type: "button", "data-acc-more": it.key, text: TX("mon.acc.more", { n: shown.length - lim }), onclick: () => { if (typeof monAccShowAll === "function") monAccShowAll(it.key); } }));
-  }
-  return out;
-}
 async function kkSetRoom(r, patch) {
   const was = { watched: r.watched, autoDraft: r.autoDraft };
   Object.assign(r, patch);
@@ -21867,33 +21935,12 @@ async function kkSetRoom(r, patch) {
 const kkSearch = el("input", { id: "kk-q", type: "search", placeholder: TX("apps.kk.search"), "aria-label": TX("apps.kk.search"), autocomplete: "off", enterkeyhint: "search" });
 // Typing refilters only the list: the input itself stays in place (it keeps focus and the IME composition).
 kkSearch.addEventListener("input", () => { KK.q = kkSearch.value; const pl = $("#kk-pl"); if (pl) clear(pl).append(...kkPickRows()); });
-const kkLine1 = (r, name) => el("span", { class: "kk-l1" }, name, kkTag(r) ? el("span", { class: "kk-grp", text: kkTag(r) }) : null);
-// The 지켜볼 대화방 list: every room, and a tap on the row adds it to the watched ones or takes it off again. A watched row is the list's selected row with a check; never a switch (the one switch is the room's 자동 초안 card).
-const kkPickRow = r => el("button", { class: `pl-row kk-pr${r.watched ? " on" : ""}`, type: "button", role: "checkbox", "aria-checked": r.watched ? "true" : "false", "data-chat": r.chatId, onclick: () => kkSetRoom(r, { watched: !r.watched }) },
-  kkAvatar(r.name),
-  el("span", { class: "cv-b" }, kkLine1(r, el("span", { class: "cv-n", title: r.name, text: r.name })), kkSubLine(r) ? el("span", { class: "cv-p", text: kkSubLine(r) }) : null),
-  r.watched ? icon("check", "kk-ck") : null);
-function kkPickRows() {
-  const list = KK.rooms.filter(r => kkMatch(r.name, KK.q));
-  return list.length ? list.map(kkPickRow) : [emptyNode(TX("apps.kk.no_match"), null, { id: "kk-nomatch", role: "status" })];
-}
 function kkAddOpen() {
   if (KK.adding) return;
   KK.q = ""; kkSearch.value = "";
   const d = KK.adding = dialog({ title: TX("apps.kk.add_title"), onclose: () => { KK.adding = null; },
     body: [el("label", { class: "pl-search kk-search" }, icon("search"), kkSearch), el("div", { class: "pl-list kk-pl", id: "kk-pl" }, ...kkPickRows())] }).node;
   d.id = "kk-add"; d.classList.add("kk-pd", "kk-add"); d.setAttribute("aria-label", TX("apps.kk.add_title"));
-}
-function kkRow(r) {
-  const on = KK.open === r.chatId, sub = kkSubLine(r), time = r.lastAt ? el("span", { class: "kk-t", text: kkListTime(r.lastAt) }) : null;
-  const owed = r.unreplied && kkViewOf()[0] !== "unreplied";   // inside the 미답장 filter every row is one, so the word is not repeated; the unread number stays
-  return el("button", { class: `cv-row pv kk-row${r.unread ? " unread" : ""}${on ? " on" : ""}`, type: "button", "data-chat": r.chatId, "aria-current": on ? "true" : null, onclick: () => kkOpen(r.chatId) },
-      kkAvatar(r.name),
-      el("span", { class: "cv-b" }, kkLine1(r, el("span", { class: "cv-n", title: r.name, text: r.name })), sub ? el("span", { class: "cv-p", text: sub }) : null),
-      // The row end like every list: the time on top, 미답장 and the unread count under it.
-      time || r.unread || owed ? el("span", { class: "cv-m" }, time, r.unread || owed ? el("span", { class: "kk-rmeta" },
-        owed ? unrepPill() : null,
-        r.unread ? el("span", { class: "nb", "aria-label": TX("apps.kk.unread_aria", { n: r.unread }), text: r.unread > 99 ? "99+" : String(r.unread) }) : null) : null) : null);
 }
 function kkPaintRooms() {
   const top = kkRooms.scrollTop, watched = KK.rooms.filter(r => r.watched).sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
@@ -21970,68 +22017,6 @@ function kkNoReply(r) {
     });
   } });
 }
-const kkMarkNode = () => el("div", { class: "kk-new", role: "separator", "aria-label": TX("apps.kk.unread_from") }, el("span", { text: TX("apps.kk.read_upto") }));
-function kkMsgNode(m, first, last) {
-  if (kkSys(m)) { const line = kkSysText(m.text); return line ? el("div", { class: "kk-sys", role: "note", "data-log": m.logId, text: line }) : null; }
-  const group = m.group ?? !!(KK.room && KK.room.group), { text, ph } = kkBody(m), del = kkDeleted(m);
-  // Plain words with an address: the address is a link and each one gets a preview card under the bubble.
-  const urls = !m.media && !ph ? kkUrls(text) : [];
-  const bub = (m.media && kkMediaNode(m, m.media)) || el("div", { class: `kk-bub${ph ? " ph" : ""}${urls.length ? " kk-lb" : ""}` }, urls.length ? kkLinkText(text) : text);
-  const previews = urls.length ? el("div", { class: "kk-lps" }, ...urls.map(kkLpCard)) : null;
-  // On the time side of the bubble: deleted tag (when deleted in Messenger), Messenger's yellow unread number, and the time.
-  const n = m.unread | 0, meta = del || n > 0 || last ? el("span", { class: "kk-meta" }, del ? el("span", { class: "kk-del", text: TX("apps.kk.deleted") }) : null, n > 0 ? el("span", { class: "kk-rd", "aria-label": TX("apps.kk.unread_people", { n }), text: String(n) }) : null, last ? el("span", { class: "kk-time", text: kkTime(m.sentAt) }) : null) : null;
-  if (m.fromMe) return el("div", { class: `kk-m me${first ? " first" : ""}${del ? " del" : ""}`, "data-log": m.logId }, el("div", { class: "kk-line" }, meta, bub), previews);
-  return el("div", { class: `kk-m in${first ? " first" : ""}${del ? " del" : ""}`, "data-log": m.logId, "data-author": m.authorId || null },
-    group ? (first ? kkAvatar(m.sender) : el("span", { class: "kk-av sp", "aria-hidden": "true" })) : null,
-    el("div", { class: "kk-mb" }, first ? el("div", { class: "kk-name", text: m.sender || TX("apps.kk.unknown") }) : null, el("div", { class: "kk-line" }, bub, meta), previews));
-}
-// Sends of this room that are not (yet) a message of the room: sending, failed, or just sent and not read back from the database yet.
-function kkPending() {
-  return KK.sends.filter(s => {
-    if (KK.hidden.has(s.id)) return false;
-    if (s.state === "failed") return true;
-    // A draft of several messages is in the room once its last message is.
-    const last = String(s.text).split(/\n[ \t]*\n/).map(p => p.trim()).filter(Boolean).pop();
-    if (KK.msgs.some(m => m.fromMe && (m.text === s.text || m.text === last) && m.sentAt >= s.at - 60000)) return false;
-    return s.state !== "sent" || Date.now() - s.at < 120000;
-  });
-}
-function kkSendNode(s) {
-  const failed = s.state === "failed", st = failed ? (s.reason ? TX("apps.kk.send.failed_why", { reason: s.reason }) : TX("apps.kk.send.failed")) : s.state === "sent" ? TX("apps.kk.send.sent") : TX("apps.kk.send.sending");
-  const parts = String(s.text || "").split(/\n[ \t]*\n/).map(p => p.trim()).filter(Boolean);
-  const bubs = (parts.length > 1 ? parts : [s.text]).map(p => el("div", { class: "kk-line" }, el("div", { class: "kk-bub", text: p })));
-  return el("div", { class: `kk-m me pend ${s.state} first`, "data-send": s.id },
-    ...bubs,
-    el("div", { class: "kk-st", role: failed ? "alert" : "status" }, s.state === "sent" ? rqSentNode() : el("span", { class: "kk-state", text: st })));
-}
-function kkTimeline() {
-  const out = [], msgs = KK.msgs;
-  if (KK.more) out.push(el("div", { class: "kk-top", id: "kk-top" }, el("button", { class: "btn text kk-more", type: "button", text: TX("apps.kk.older"), onclick: () => kkOlder() })));
-  let prev = null;
-  msgs.forEach((m, i) => {
-    const next = msgs[i + 1];
-    if (kkHiddenSys(m)) {
-      if (next && KK.gaps.has(m.logId)) out.push(kkGapNode(m.logId));
-      return;
-    }
-    let nextVis = null;
-    for (let j = i + 1; j < msgs.length; j++) if (!kkHiddenSys(msgs[j])) { nextVis = msgs[j]; break; }
-    const newDay = !prev || kkDay(prev.sentAt) !== kkDay(m.sentAt), mark = !!KK.div && m.logId === KK.div, gapBefore = !!prev && KK.gaps.has(prev.logId);
-    if (newDay) out.push(kkDateNode(m.sentAt));
-    if (mark) out.push(kkMarkNode());
-    // Name and avatar once per run of one sender (like Messenger); the time once per same-minute run.
-    const cont = !!prev && !newDay && !mark && !gapBefore && !kkSys(prev) && kkWho(prev) === kkWho(m);
-    const nextCont = !!nextVis && !KK.gaps.has(m.logId) && kkDay(nextVis.sentAt) === kkDay(m.sentAt) && !(KK.div && nextVis.logId === KK.div) && kkSame(m, nextVis);
-    const node = kkMsgNode(m, !cont, !nextCont);
-    // A row with nothing visible in it (an empty body, a record this build does not draw) leaves no blank space.
-    if (node && (node.textContent.trim() || node.querySelector("img, audio, video, button, a"))) out.push(node);
-    if (next && KK.gaps.has(m.logId)) out.push(kkGapNode(m.logId));
-    prev = m;
-  });
-  out.push(...kkPending().map(kkSendNode));
-  if (!out.length) out.push(el("div", { class: "kk-note", text: TX("apps.kk.no_msgs") }));
-  return out;
-}
 function kkPaintTl(stick) {
   const keep = kkTl.scrollTop;
   kkLpIO?.disconnect();
@@ -22042,13 +22027,6 @@ function kkPaintTl(stick) {
   kkLpWatch();
   kkSyncStick();
 }
-// Where the unread line goes (it is drawn, the view still opens at the newest message): before the first message after the web's read position; never opened: Messenger's own unread count says how many of the newest are unread.
-function kkMarker(msgs, read, unread) {
-  if (read != null) { const m = msgs.find(x => !x.fromMe && kkGt(x.logId, read)); return m ? m.logId : ""; }
-  if (unread > 0) { const tail = msgs.filter(x => !x.fromMe).slice(-unread); return tail.length ? tail[0].logId : ""; }
-  return "";
-}
-// A room opens at its newest message, like Messenger.
 function kkPlace() {
   if (!kkTl.clientHeight) return;
   kkTl.scrollTop = kkTl.scrollHeight;
@@ -24882,6 +24860,206 @@ function cmMode(app, shown, pc) {
 }
 cmLoadSources();
 
+function monRowNode(n, names) {
+  if (ntIsDec(n) || n.item) return monNoticeNode(n, names);
+  const key = `n:${n.id}`, src = ntPlain(names[0] || n.title) || TX("common.alerts"), more = monHasMore(n, names);
+  if (n.id === MON.want) monOpenKey(key);
+  if (more && MON.open.has(key)) {
+    const full = monNoticeNode(n, names);
+    if (!full) return null;
+    full.classList.add("fr-open");
+    full.append(el("div", { class: "btns cc-act" }, el("button", { class: "btn text", type: "button", "aria-label": TX("mon.row.fold_aria", { src }), onclick: () => monToggle(key), text: TX("mon.fold") })));
+    return full;
+  }
+  const need = monNeed(n);
+  return el("div", { class: `bm alert rc fr${n.read ? "" : " un"}${more ? "" : " fr-all"}`, "data-nid": n.id, role: more ? "button" : null, tabindex: more ? "0" : null, "aria-expanded": more ? "false" : null, "aria-label": more ? TX("mon.row.unfold_aria", { src }) : null, onclick: more ? () => monToggle(key) : null, onkeydown: more ? ev => monKey(ev, () => monToggle(key)) : null },
+    el("div", { class: "rc-hd" }, el("span", { class: "rc-src", text: src }), n.pc ? el("span", { class: "tag", text: n.pc.name }) : null, need ? monTag("ask") : monTag(n.tone), el("span", { class: "rc-time", text: monWhen(n) })),
+    monSumNode(n, names, src),
+    need ? el("div", { class: "btns cc-act" }, el("button", { class: "btn tonal", type: "button", onclick: ev => { ev.stopPropagation(); noticeOpen(n); }, text: TX("mon.reply_go") })) : null);
+}
+const MON_LR_DOT = { fail: "err", changed: "pri", warn: "warn", ask: "warn", ok: "ok" };
+const monAgo = at => { const ms = Date.now() - Date.parse(at); return ms < 86_400_000 ? monRel(ms, true) : monTime(at); };
+const MON_ROWS = new WeakMap();
+function monLogLine({ tone, main, sub, at, unread, nid, onclick, label }) {
+  const l2 = el("span", { class: "mon-l2", title: typeof sub === "string" ? sub : null, text: sub || "" });
+  const row = el("div", { class: `mon-lr${unread ? " un" : ""}`, "data-nid": nid || null, role: onclick ? "button" : null, tabindex: onclick ? "0" : null, "aria-label": label || null, onclick: onclick || null, onkeydown: onclick ? ev => monKey(ev, onclick) : null },
+    el("span", { class: `dot${MON_LR_DOT[tone] ? ` ${MON_LR_DOT[tone]}` : ""}`, "aria-hidden": "true" }),
+    el("span", { class: "mon-lb" }, el("span", { class: "mon-l1" }, main), l2),
+    el("span", { class: "mon-lt", text: at ? monAgo(at) : "" }));
+  MON_ROWS.set(row, l2);
+  return row;
+}
+function monLogRow(n, names) {
+  const key = `n:${n.id}`;
+  if (n.id === MON.want) monOpenKey(key);
+  const more = monHasMore(n, names);
+  if (ntIsDec(n) || n.item || monNeed(n) || (more && MON.open.has(key))) return monRowNode(n, names);
+  const lines = monLines(n, names);
+  const chg = nwChangeNode(nwChangeLine(n.text)), plain = lines.filter(l => !l.includes("→")).map(l => l.replace(/^\[[^\]]*\]\s*/, ""));
+  const main = chg || plain[0] || ntPlain(n.title) || TX("common.alerts"), sub = chg ? plain[0] || "" : plain[1] || "";
+  const src = ntPlain(names[0] || n.title) || TX("common.alerts");
+  return monLogLine({ tone: chg ? "changed" : n.tone, main, sub, at: n.updated || n.ts, unread: !n.read, nid: n.id, onclick: more ? () => monToggle(key) : null, label: more ? TX("mon.row.unfold_aria", { src }) : null });
+}
+function monRunRow(it) {
+  const m = it.mon;
+  if (!m.last_run) return null;
+  const same = m.kind === "watch" && m.last_result === "ok" && monStatus(m).key === "ok";
+  const facts = [m.fails ? TX("mon.fails", { n: m.fails }) : "", monLastOk(m), monLastOut(m), m.every || ""].filter(Boolean);
+  return monLogLine({ tone: m.last_result || "ok", main: same ? TX("mon.run.checked") : monRunLine(m), sub: facts.join(" · "), at: m.last_run });
+}
+function monRunChips(it) {
+  const m = it.mon, chips = m.kind === "watch" && m.watch ? asChipTexts(m) : [];
+  return chips.length ? el("div", { class: "btns cc-act mon-chips" }, ...chips.map(c => el("button", { class: "as-tpl", type: "button", "data-chip": c, onclick: () => asAsk(`w:${m.watch}`, c) }, c))) : null;
+}
+function monGroupNode(g, names) {
+  if (g.length === 1) return [monRowNode(g[0], names)];
+  const n0 = g[0], need = monNeed(n0), key = `g:${need ? `need|${monSummary(n0, names)}|` : ""}${monSrcKey(n0)}`, want = g.findIndex(n => n.id === MON.want);
+  if (want >= 0) { monOpenKey(key); monPageTo(key, want); }
+  const open = MON.open.has(key), unread = g.filter(n => !n.read).length, src = ntPlain(names[0] || n0.title) || TX("common.alerts");
+  const head = el("div", { class: `bm alert rc fr grp${unread ? " un" : ""}${open ? " open" : ""}`, "data-nid": open ? null : n0.id, "data-group": key, role: "button", tabindex: "0", "aria-expanded": String(open), "aria-label": TX(open ? "mon.grp.fold_aria" : "mon.grp.unfold_aria", { src, n: g.length }), onclick: () => monToggle(key), onkeydown: ev => monKey(ev, () => monToggle(key)) },
+    el("div", { class: "rc-hd" }, el("span", { class: "rc-src", text: src }), n0.pc ? el("span", { class: "tag", text: n0.pc.name }) : null, need ? monTag("ask") : monTag(n0.tone), el("span", { class: "tag fr-n", text: need ? TX("mon.grp.same_q", { n: g.length }) : TX("mon.grp.n", { n: g.length }) }), unread ? el("span", { class: "nb", "aria-label": TX("mon.state.unread", { n: unread }), text: unread > 99 ? "99+" : String(unread) }) : null, el("span", { class: "rc-time", text: monWhen(n0) }), el("span", { class: "fr-chev", "aria-hidden": "true" }, icon("drop"))),
+    open ? null : monSumNode(n0, names, src),
+    need && !open ? el("div", { class: "btns cc-act" }, el("button", { class: "btn tonal", type: "button", onclick: ev => { ev.stopPropagation(); noticeOpen(n0); }, text: TX("mon.reply_go") })) : null);
+  if (!open) return [head];
+  const page = MON.more.get(key) || MON_PAGE;
+  return [head, el("div", { class: "fr-list" }, ...g.slice(0, page).map(n => monRowNode(n, names)).filter(Boolean), g.length > page ? monMoreBtn(key, g.length - page) : null)];
+}
+function monFeedNodes(it, names) {
+  const ok = monFilterOf()[2], list = it.notices.filter(ok).sort((a, b) => ntAt(b) - ntAt(a));
+  const asked = new Map(), by = new Map();
+  for (const n of list) if (monNeed(n)) { const k = `${monSrcKey(n)}|${monSummary(n, names)}`; asked.set(k, [...(asked.get(k) || []), n]); }
+  for (const n of list) if (!monNeed(n)) { const k = n.item ? `item|${n.id}` : monSrcKey(n); by.set(k, [...(by.get(k) || []), n]); }
+  const groups = [...by.values()], bad = groups.filter(g => g.some(n => monFailed(n) && !n.read));
+  const secs = [[TX("mon.filter.need"), [...asked.values()]], [TX("mon.tag.fail"), bad], [TX("mon.sec.news"), groups.filter(g => !bad.includes(g))]].filter(s => s[1].length);
+  monPageTo("feed", secs.flatMap(s => s[1]).findIndex(g => g.some(n => n.id === MON.want)));
+  const page = MON.more.get("feed") || MON_PAGE, out = [];
+  let shown = 0, left = 0;
+  for (const [label, gs] of secs) {
+    if (shown >= page) { left += gs.length; continue; }
+    if (secs.length > 1) out.push(el("div", { class: "mon-sh", role: "heading", "aria-level": "3", text: label }));
+    let day = "";
+    for (const g of gs) {
+      if (shown >= page) { left++; continue; }
+      shown++;
+      const d = label === TX("mon.filter.need") ? "" : dayLabel(ntAt(g[0]));
+      if (d && d !== day) { day = d; out.push(el("div", { class: "mon-day", text: d })); }
+      const nodes = monGroupNode(g, names), time = d && nodes[0] && nodes[0].querySelector(":scope > .rc-hd > .rc-time");
+      if (time) time.textContent = kstHM(g[0].updated || g[0].ts);
+      out.push(...nodes);
+    }
+  }
+  if (left) out.push(monMoreBtn("feed", left));
+  return out.filter(Boolean);
+}
+function monChronoNodes(it, names) {
+  const ok = monFilterOf()[2], withMails = monMailList(it), mf = withMails ? mailFilterOf() : null, held = mf && mf[0] === "pending";
+  const newestDraft = mailDraftLive(it.notices);
+  const rowMail = n => { const t = n.src || n.open; return !!mf && !(n.decision && n.decision.draft) && !!t && isMailT(t) && (MAILS.has(t) ? it.mails.includes(t) : !n.item); };
+  const notices = it.notices.filter(n => ok(n) && !rowMail(n) && (!mf || (mailDraftHeld(n) === held && !mailDraftDone(n))) && !mailDraftGone(n, newestDraft));
+  const runs = [];
+  for (const n of notices.sort((a, b) => ntAt(a) - ntAt(b))) {
+    const last = runs[runs.length - 1], k = monNeed(n) || ntIsDec(n) ? "" : monFoldKey(n, names);
+    if (k && last && last.k === k) { last.all.push(n); last.n = n; } else runs.push({ k, n, all: [n] });
+  }
+  const wanted = runs.findIndex(r => r.all.some(n => n.id === MON.want));
+  if (wanted >= 0) monPageTo(it.key, runs.length - 1 - wanted);
+  const page = MON.more.get(it.key) || MON_PAGE, cut = Math.max(0, runs.length - page);
+  const rep = r => {
+    const draw = it.mon ? monLogRow : monNoticeNode;
+    if (r.all.length < MON_FOLD_MIN) return r.all.map(n => ({ at: ntAt(n), node: () => draw(n, names) }));
+    return [{ at: ntAt(r.n), node: () => {
+      const x = draw(r.n, names);
+      if (!x) return null;
+      x.dataset.nids = r.all.map(n => n.id).join(",");
+      const rep = TX("mon.rep", { n: r.all.length, t: monWhen(r.all[0]) });
+      if (MON_ROWS.has(x)) MON_ROWS.get(x).textContent = rep;
+      else x.querySelector(".rc-hd").after(el("div", { class: "mon-rep", text: rep }));
+      return x;
+    } }];
+  };
+  const mailMatch = t => MAILS.has(t) && mf[2](MAILS.get(t), t) && (!MON.mailQ || mailMatchQ(MAILS.get(t), MON.mailQ));
+  const msgs = [...(it.mon && !held ? [{ at: Date.parse(it.mon.last_run) || 0, node: () => monRunRow(it) }] : []), ...runs.slice(cut).flatMap(rep), ...(held ? [] : mf ? it.mails.filter(mailMatch) : it.mails).map(t => ({ at: Date.parse((CONV.get(t) || {}).ts) || Date.parse((MAILS.get(t) || {}).at) || 0, mail: true, node: () => withMails ? mbRow(t, it.name) : monConvNode(t, it.name) }))];
+  const newestTop = monMailList(it) || !!it.mon;
+  msgs.sort((a, b) => newestTop ? b.at - a.at : a.at - b.at);
+  const hidden = withMails ? new Set(msgs.filter(x => x.mail).slice(mbDrawn(`${it.key}${it.mxk || ""}|${MON.mailFilter}`))) : null;
+  let nodes = msgs.filter(x => !hidden || !hidden.has(x)).map(x => x.node()).filter(Boolean);
+  if (it.mon) {
+    const out = [];
+    let box = null;
+    for (const x of nodes) {
+      if (MON_ROWS.has(x)) { if (!box) out.push(box = el("div", { class: "mon-log" })); box.append(x); } else { box = null; out.push(x); }
+    }
+    const chips = monRunChips(it);
+    nodes = chips ? [...out, chips] : out;
+  }
+  if (cut && newestTop) nodes.push(...(it.mon ? [monOlderSentinel(it.key, cut, "end")] : []), monMoreBtn(it.key, cut, TX("mon.older_n", { n: cut })));
+  else if (cut) nodes.unshift(monOlderSentinel(it.key, cut), monMoreBtn(it.key, cut, TX("mon.older_n", { n: cut })));
+  if (hidden && (hidden.size || CVP.more)) nodes.push(...mbMoreNodes(hidden.size));
+  if (withMails) mbRowsPrune();
+  if (withMails) {
+    if (MX.scr) {
+      if (typeof mxScreen === "function") return mxScreen();
+      loadChunk("mailboxes-set").then(() => monRedraw(), e => toast(e.message, true));
+      return [];
+    }
+    return [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(mailMatch))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];
+  }
+  return nodes;
+}
+const MON_COMPACT = 6;
+const monFeedCards = (it, names) => it.notices.filter(monFilterOf()[2]).sort((a, b) => ntAt(b) - ntAt(a)).map(n => {
+  const x = monNoticeNode(n, names), src = x && n.pc && x.querySelector(".rc-src");
+  if (src) src.after(el("span", { class: "tag", text: n.pc.name }));
+  return x;
+}).filter(Boolean);
+function monTopNodes(it) {
+  if (!narrowChat()) return [];
+  const out = [], banner = monBannerOf(it);
+  if (it.mon) out.push(el("div", { class: "cv-p mon-desc" }, monDesc(it.mon), ...(pqLabel(it) ? [" ", pqLabel(it)] : [])), monProgNode(it.mon, { tag: !banner }));
+  if (banner) out.push(banner);
+  const acts = [...(monRunnable(it) && !banner ? [monRunBtn(it.mon)] : []), asChatOn(monSettingsApp(it)) ? null : monConvBtn(it)].filter(Boolean);
+  if (acts.length) out.push(el("div", { class: "mon-actions" }, ...acts));
+  return out.length ? [el("div", { class: "mon-topcard" }, ...out)] : [];
+}
+function monConvBtn(it) {
+  const app = monSettingsApp(it);
+  if (!app || monMailList(it) || kkItem(it)) return null;
+  return el("button", { class: "btn tonal sm mon-continue", type: "button", "data-k": "continue", title: TX("mon.conv.title"), text: TX("mon.conv.btn"), onclick: () => go("monitoring", `c:${asConv(app)}`) });
+}
+const monOvLine = m => { const t = m.connection === "disconnected" ? monConnLine(m) : monClean(m.last_summary || ""); return t ? el("span", { class: "mon-ov-s", text: t }) : null; };
+function monOverview(it) {
+  if (it.key !== "notice") return null;
+  const now = Date.now(), list = monItems().filter(i => i.mon);
+  const rank = i => { const m = i.mon; return m.connection === "disconnected" ? 0 : m.last_result === "fail" ? 1 : m.paused ? 4 : (Date.parse(m.next_run) || Infinity) < now ? 2 : m.last_run ? 3 : 2; };
+  const sorted = list.slice().sort((a, b) => rank(a) - rank(b) || (Date.parse(a.mon.next_run) || Infinity) - (Date.parse(b.mon.next_run) || Infinity));
+  const fine = i => monCalm(i, now);
+  const loud = sorted.filter(i => !fine(i)), calm = sorted.filter(fine), open = !!MON.ovOpen;
+  const row = i => {
+    const m = i.mon, peerBar = i.pc && !m.paused && !(Date.parse(m.next_run) > 0);
+    return el("button", { class: "mon-ov-row", type: "button", "data-ov": i.key, onclick: () => go("monitoring", i.key) },
+      el("span", { class: "mon-ov-hd" }, el("span", { class: "mon-ov-n", text: monTitle(m) }), i.pc ? el("span", { class: "tag", text: i.pc.name }) : null),
+      peerBar ? el("span", { class: "mon-ov-peer", text: TX("mon.ov.peer") }) : monProgNode(m, { compact: true }),
+      monOvLine(m));
+  };
+  let head = null;
+  if (calm.length) {
+    const sum = monFineSum(calm, now), ht = loud.length ? TX("mon.ov.rest", { n: calm.length }) : TX("mon.ov.count", { n: calm.length });
+    head = el("button", { class: "mon-ov-h", type: "button", "aria-expanded": String(open), "aria-label": `${ht} · ${sum} · ${open ? TX("mon.fold") : TX("mon.unfold")}`, onclick: () => monToggleOv(open) },
+      el("span", { class: "mon-ov-ht", text: ht }), el("span", { class: "mon-ov-sum", text: sum }), icon("chev", "chev"));
+  }
+  return sorted.length ? el("div", { class: "mon-ov" }, ...loud.map(row), head, ...(head && open ? calm.map(row) : [])) : emptyNode(TX("mon.ov.empty"), null, { compact: true });
+}
+function monTimeline(it) {
+  if (it.off) return [emptyNode(TX("mon.state.off"))];
+  const names = it.mon ? monNames(it.mon) : [];
+  const bar = monBarWanted(it) ? [monBar(it)] : [], nodes = !monFeed(it) ? monChronoNodes(it, names) : it.notices.length > MON_COMPACT ? monFeedNodes(it, names) : monFeedCards(it, names);
+  const ov = monOverview(it), head = [...monTopNodes(it), ...bar, ...(ov ? [ov] : [])];
+  const sec = it.mon ? [el("div", { class: "mon-sec", role: "heading", "aria-level": "3", text: it.mon.kind === "schedule" ? TX("mon.log.sched") : TX("mon.log.watch") })] : [];
+  if (nodes.length) return [...head, ...sec, ...nodes];
+  if (head.length) return [...head, emptyNode(it.notices.length || (it.mails || []).length || it.mon ? TX("mon.empty.view") : TX("mon.empty.none"))];
+  return [emptyNode(!NT.loaded && !NM.loaded ? TX("common.loading") : it.mon ? monRunLine(it.mon) : TX("mon.empty.none"))];
+}
+
 const MONL = { fold: new Set(), tab: "channels", expanded: new Set(), showAll: new Set() };
 const MON_ACC_LIMIT = 8;
 const APP_PINS = "dotz-app-pins";
@@ -25869,6 +26047,9 @@ const monFoldKey = (n, names) => `${n.tone}|${monSummary(n, names)}`;
 // One source of the feed: the watch's name on one computer (a peer's report of the same name is its own row).
 const monSrcKey = n => `${n.pc ? n.pc.name : ""}|${ntPlain(n.title)}`;
 function monToggle(key) { if (MON.open.has(key)) MON.open.delete(key); else MON.open.add(key); MON.sig = ""; monSchedule(); }
+const monOpenKey = key => { MON.open.add(key); };
+const monRedraw = () => { MON.sig = ""; renderMonitoring(); };
+const monToggleOv = open => { MON.ovOpen = !open; MON.sig = ""; monSchedule(); };
 const monMoreBtn = (key, left, text) => el("button", { class: "btn text mon-more", type: "button", "data-more": key, onclick: () => { MON.more.set(key, (MON.more.get(key) || MON_PAGE) + MON_PAGE); MON.grew = key !== "feed" && !key.startsWith("g:"); MON.sig = ""; monSchedule(); }, text: text || TX("mon.more_n", { n: left }) });
 // The top of an older page watches for the owner reaching it (monObserveOlder at the bottom): the reports above load themselves, and the button stays
 // for a keyboard or a browser without the observer.
@@ -25902,243 +26083,6 @@ const monReadAll = (btn, list) => busy(btn, async () => {
   }
   toast(TX("mon.read_done", { n: list.length }));
 });
-// One report as a row: source, state, time and a two-line summary; a tap unfolds the whole card in place (sections, the original, 답하러 가기).
-// A report that waits on the owner carries 답하러 가기 on the row itself. A decision is always the whole card: it is answered in place.
-function monRowNode(n, names) {
-  if (ntIsDec(n) || n.item) return monNoticeNode(n, names);   // a report about an app item shows the item (a mail row) as the app draws it
-  const key = `n:${n.id}`, src = ntPlain(names[0] || n.title) || TX("common.alerts"), more = monHasMore(n, names);
-  if (n.id === MON.want) MON.open.add(key);
-  if (more && MON.open.has(key)) {
-    const full = monNoticeNode(n, names);
-    if (!full) return null;
-    full.classList.add("fr-open");
-    full.append(el("div", { class: "btns cc-act" }, el("button", { class: "btn text", type: "button", "aria-label": TX("mon.row.fold_aria", { src }), onclick: () => monToggle(key), text: TX("mon.fold") })));
-    return full;
-  }
-  const need = monNeed(n);
-  return el("div", { class: `bm alert rc fr${n.read ? "" : " un"}${more ? "" : " fr-all"}`, "data-nid": n.id, role: more ? "button" : null, tabindex: more ? "0" : null, "aria-expanded": more ? "false" : null, "aria-label": more ? TX("mon.row.unfold_aria", { src }) : null, onclick: more ? () => monToggle(key) : null, onkeydown: more ? ev => monKey(ev, () => monToggle(key)) : null },
-    el("div", { class: "rc-hd" }, el("span", { class: "rc-src", text: src }), n.pc ? el("span", { class: "tag", text: n.pc.name }) : null, need ? monTag("ask") : monTag(n.tone), el("span", { class: "rc-time", text: monWhen(n) })),
-    monSumNode(n, names, src),
-    need ? el("div", { class: "btns cc-act" }, el("button", { class: "btn tonal", type: "button", onclick: ev => { ev.stopPropagation(); noticeOpen(n); }, text: TX("mon.reply_go") })) : null);
-}
-// A monitor's 확인 기록 is the prototype's detail list (#watch/price): ONE card of compact rows - a dot for the result, the report's first line (a price
-// change as the old value struck, then the new one), a small second line, the time at the right. A tap unfolds the whole report in place (monRowNode's card).
-// What waits on the owner, a decision or a report with an item stays a full card: it is answered or opened there.
-const MON_LR_DOT = { fail: "err", changed: "pri", warn: "warn", ask: "warn", ok: "ok" };
-const monAgo = at => { const ms = Date.now() - Date.parse(at); return ms < 86_400_000 ? monRel(ms, true) : monTime(at); };
-const MON_ROWS = new WeakMap();   // a compact log row -> its small second line (a folded run rewrites it)
-function monLogLine({ tone, main, sub, at, unread, nid, onclick, label }) {
-  const l2 = el("span", { class: "mon-l2", title: typeof sub === "string" ? sub : null, text: sub || "" });
-  const row = el("div", { class: `mon-lr${unread ? " un" : ""}`, "data-nid": nid || null, role: onclick ? "button" : null, tabindex: onclick ? "0" : null, "aria-label": label || null, onclick: onclick || null, onkeydown: onclick ? ev => monKey(ev, onclick) : null },
-    el("span", { class: `dot${MON_LR_DOT[tone] ? ` ${MON_LR_DOT[tone]}` : ""}`, "aria-hidden": "true" }),
-    el("span", { class: "mon-lb" }, el("span", { class: "mon-l1" }, main), l2),
-    el("span", { class: "mon-lt", text: at ? monAgo(at) : "" }));
-  MON_ROWS.set(row, l2);
-  return row;
-}
-function monLogRow(n, names) {
-  const key = `n:${n.id}`;
-  if (n.id === MON.want) MON.open.add(key);
-  const more = monHasMore(n, names);
-  if (ntIsDec(n) || n.item || monNeed(n) || (more && MON.open.has(key))) return monRowNode(n, names);
-  const lines = monLines(n, names);
-  const chg = nwChangeNode(nwChangeLine(n.text)), plain = lines.filter(l => !l.includes("→")).map(l => l.replace(/^\[[^\]]*\]\s*/, ""));
-  const main = chg || plain[0] || ntPlain(n.title) || TX("common.alerts"), sub = chg ? plain[0] || "" : plain[1] || "";
-  const src = ntPlain(names[0] || n.title) || TX("common.alerts");
-  return monLogLine({ tone: chg ? "changed" : n.tone, main, sub, at: n.updated || n.ts, unread: !n.read, nid: n.id, onclick: more ? () => monToggle(key) : null, label: more ? TX("mon.row.unfold_aria", { src }) : null });
-}
-// The monitor's own latest run as the newest row: how it last ended and when it checks next (hub/monitors.ts watchFacts).
-function monRunRow(it) {
-  const m = it.mon;
-  if (!m.last_run) return null;
-  // The head's bar already says the state (정상) and the wait to the next check (다음 12분 후): the record keeps the result, the facts and the time.
-  const same = m.kind === "watch" && m.last_result === "ok" && monStatus(m).key === "ok";
-  const facts = [m.fails ? TX("mon.fails", { n: m.fails }) : "", monLastOk(m), monLastOut(m), m.every || ""].filter(Boolean);
-  return monLogLine({ tone: m.last_result || "ok", main: same ? TX("mon.run.checked") : monRunLine(m), sub: facts.join(" · "), at: m.last_run });
-}
-// The question chips of a watch (asChipTexts): one row of small buttons under its log.
-function monRunChips(it) {
-  const m = it.mon, chips = m.kind === "watch" && m.watch ? asChipTexts(m) : [];
-  return chips.length ? el("div", { class: "btns cc-act mon-chips" }, ...chips.map(c => el("button", { class: "as-tpl", type: "button", "data-chip": c, onclick: () => asAsk(`w:${m.watch}`, c) }, c))) : null;
-}
-// One source folded into one row: its newest line, how many reports and how many unread; a tap lists them, newest first, a page at a time.
-// Folded, the row stands for its newest report (seeing it reads that one); the rest are read as they come into view or by 읽음 처리.
-function monGroupNode(g, names) {
-  if (g.length === 1) return [monRowNode(g[0], names)];
-  const n0 = g[0], need = monNeed(n0), key = `g:${need ? `need|${monSummary(n0, names)}|` : ""}${monSrcKey(n0)}`, want = g.findIndex(n => n.id === MON.want);
-  if (want >= 0) { MON.open.add(key); monPageTo(key, want); }
-  const open = MON.open.has(key), unread = g.filter(n => !n.read).length, src = ntPlain(names[0] || n0.title) || TX("common.alerts");
-  const head = el("div", { class: `bm alert rc fr grp${unread ? " un" : ""}${open ? " open" : ""}`, "data-nid": open ? null : n0.id, "data-group": key, role: "button", tabindex: "0", "aria-expanded": String(open), "aria-label": TX(open ? "mon.grp.fold_aria" : "mon.grp.unfold_aria", { src, n: g.length }), onclick: () => monToggle(key), onkeydown: ev => monKey(ev, () => monToggle(key)) },
-    el("div", { class: "rc-hd" }, el("span", { class: "rc-src", text: src }), n0.pc ? el("span", { class: "tag", text: n0.pc.name }) : null, need ? monTag("ask") : monTag(n0.tone), el("span", { class: "tag fr-n", text: need ? TX("mon.grp.same_q", { n: g.length }) : TX("mon.grp.n", { n: g.length }) }), unread ? el("span", { class: "nb", "aria-label": TX("mon.state.unread", { n: unread }), text: unread > 99 ? "99+" : String(unread) }) : null, el("span", { class: "rc-time", text: monWhen(n0) }), el("span", { class: "fr-chev", "aria-hidden": "true" }, icon("drop"))),
-    open ? null : monSumNode(n0, names, src),
-    // the same question asked again: answered once from its newest one, the earlier ones listed when unfolded
-    need && !open ? el("div", { class: "btns cc-act" }, el("button", { class: "btn tonal", type: "button", onclick: ev => { ev.stopPropagation(); noticeOpen(n0); }, text: TX("mon.reply_go") })) : null);
-  if (!open) return [head];
-  const page = MON.more.get(key) || MON_PAGE;
-  return [head, el("div", { class: "fr-list" }, ...g.slice(0, page).map(n => monRowNode(n, names)).filter(Boolean), g.length > page ? monMoreBtn(key, g.length - page) : null)];
-}
-// 감시 소식, newest first: what waits on the owner (each its own row), then the sources with an unread failure, then the rest, one row per source.
-function monFeedNodes(it, names) {
-  const ok = monFilterOf()[2], list = it.notices.filter(ok).sort((a, b) => ntAt(b) - ntAt(a));
-  const asked = new Map(), by = new Map();
-  for (const n of list) if (monNeed(n)) { const k = `${monSrcKey(n)}|${monSummary(n, names)}`; asked.set(k, [...(asked.get(k) || []), n]); }
-  for (const n of list) if (!monNeed(n)) { const k = n.item ? `item|${n.id}` : monSrcKey(n); by.set(k, [...(by.get(k) || []), n]); }
-  const groups = [...by.values()], bad = groups.filter(g => g.some(n => monFailed(n) && !n.read));
-  const secs = [[TX("mon.filter.need"), [...asked.values()]], [TX("mon.tag.fail"), bad], [TX("mon.sec.news"), groups.filter(g => !bad.includes(g))]].filter(s => s[1].length);
-  monPageTo("feed", secs.flatMap(s => s[1]).findIndex(g => g.some(n => n.id === MON.want)));
-  const page = MON.more.get("feed") || MON_PAGE, out = [];
-  let shown = 0, left = 0;
-  for (const [label, gs] of secs) {
-    if (shown >= page) { left += gs.length; continue; }
-    if (secs.length > 1) out.push(el("div", { class: "mon-sh", role: "heading", "aria-level": "3", text: label }));
-    let day = "";
-    for (const g of gs) {
-      if (shown >= page) { left++; continue; }
-      shown++;
-      // the plain sources under a day line (오늘 / 10월 25일 (토)), by their newest report; what waits stays one block on top
-      const d = label === TX("mon.filter.need") ? "" : dayLabel(ntAt(g[0]));
-      if (d && d !== day) { day = d; out.push(el("div", { class: "mon-day", text: d })); }
-      const nodes = monGroupNode(g, names), time = d && nodes[0] && nodes[0].querySelector(":scope > .rc-hd > .rc-time");
-      if (time) time.textContent = kstHM(g[0].updated || g[0].ts);   // the day line above says the date: the row says the time only
-      out.push(...nodes);
-    }
-  }
-  if (left) out.push(monMoreBtn("feed", left));
-  return out.filter(Boolean);
-}
-// A monitor or an app, oldest to newest: the newest MON_PAGE reports (이전 소식 보기 brings the older ones above), a run of the same result folded into its
-// last report, the mails, and the monitor's latest run last.
-function monChronoNodes(it, names) {
-  const ok = monFilterOf()[2], withMails = monMailList(it), mf = withMails ? mailFilterOf() : null, held = mf && mf[0] === "pending";
-  // a mail list keeps the reply drafts awaiting the owner under 확인 대기 alone; every other view drops them. A draft answered 보내지 않기, and one a
-  // newer draft of the same mail replaced, is gone from every view.
-  const newestDraft = mailDraftLive(it.notices);
-  // A message about one mail (the bot's note in its conversation, src/open = that mail) is read inside that mail, not as a card of its own between
-  // the mail rows: every row of a mail list is a mail. Reply drafts keep their own place (확인 대기). A message about a mail this page does not hold
-  // (a deleted one: mail-deleted.json takes it off /api/conversations, but its message stays in notices.json) is no card either: it would sit between
-  // the rows as a mail without ☐, ☆ or ⋯ that nothing can select or delete. A report carrying its item's card (n.item) still draws that item.
-  const rowMail = n => { const t = n.src || n.open; return !!mf && !(n.decision && n.decision.draft) && !!t && isMailT(t) && (MAILS.has(t) ? it.mails.includes(t) : !n.item); };
-  const notices = it.notices.filter(n => ok(n) && !rowMail(n) && (!mf || (mailDraftHeld(n) === held && !mailDraftDone(n))) && !mailDraftGone(n, newestDraft));
-  const runs = [];
-  for (const n of notices.sort((a, b) => ntAt(a) - ntAt(b))) {
-    const last = runs[runs.length - 1], k = monNeed(n) || ntIsDec(n) ? "" : monFoldKey(n, names);
-    if (k && last && last.k === k) { last.all.push(n); last.n = n; } else runs.push({ k, n, all: [n] });
-  }
-  const wanted = runs.findIndex(r => r.all.some(n => n.id === MON.want));
-  if (wanted >= 0) monPageTo(it.key, runs.length - 1 - wanted);
-  const page = MON.more.get(it.key) || MON_PAGE, cut = Math.max(0, runs.length - page);
-  const rep = r => {
-    const draw = it.mon ? monLogRow : monNoticeNode;
-    if (r.all.length < MON_FOLD_MIN) return r.all.map(n => ({ at: ntAt(n), node: () => draw(n, names) }));
-    return [{ at: ntAt(r.n), node: () => {
-      const x = draw(r.n, names);
-      if (!x) return null;
-      x.dataset.nids = r.all.map(n => n.id).join(",");
-      const rep = TX("mon.rep", { n: r.all.length, t: monWhen(r.all[0]) });
-      if (MON_ROWS.has(x)) MON_ROWS.get(x).textContent = rep;
-      else x.querySelector(".rc-hd").after(el("div", { class: "mon-rep", text: rep }));
-      return x;
-    } }];
-  };
-  const mailMatch = t => MAILS.has(t) && mf[2](MAILS.get(t), t) && (!MON.mailQ || mailMatchQ(MAILS.get(t), MON.mailQ));
-  const msgs = [...(it.mon && !held ? [{ at: Date.parse(it.mon.last_run) || 0, node: () => monRunRow(it) }] : []), ...runs.slice(cut).flatMap(rep), ...(held ? [] : mf ? it.mails.filter(mailMatch) : it.mails).map(t => ({ at: Date.parse((CONV.get(t) || {}).ts) || Date.parse((MAILS.get(t) || {}).at) || 0, mail: true, node: () => withMails ? mbRow(t, it.name) : monConvNode(t, it.name) }))];
-  // A mail app reads like a mailbox, newest on top (owner 2026-10-27); a monitor stays a chat, oldest to newest. Equal times keep their order.
-  // A monitor's log reads like the prototype's list, newest on top; its latest run leads on a tie.
-  const newestTop = monMailList(it) || !!it.mon;
-  msgs.sort((a, b) => newestTop ? b.at - a.at : a.at - b.at);
-  // A mail list draws the newest mbDrawn mails; the rest comes a page at a time (mbMoreNodes). Select-all and the count read MBOX.vis, not these rows.
-  const hidden = withMails ? new Set(msgs.filter(x => x.mail).slice(mbDrawn(`${it.key}${it.mxk || ""}|${MON.mailFilter}`))) : null;
-  let nodes = msgs.filter(x => !hidden || !hidden.has(x)).map(x => x.node()).filter(Boolean);
-  if (it.mon) {   // the compact rows of one stretch share one card; an opened report or a decision card ends the stretch
-    const out = [];
-    let box = null;
-    for (const x of nodes) {
-      if (MON_ROWS.has(x)) { if (!box) out.push(box = el("div", { class: "mon-log" })); box.append(x); } else { box = null; out.push(x); }
-    }
-    const chips = monRunChips(it);
-    nodes = chips ? [...out, chips] : out;
-  }
-  if (cut && newestTop) nodes.push(...(it.mon ? [monOlderSentinel(it.key, cut, "end")] : []), monMoreBtn(it.key, cut, TX("mon.older_n", { n: cut })));
-  else if (cut) nodes.unshift(monOlderSentinel(it.key, cut), monMoreBtn(it.key, cut, TX("mon.older_n", { n: cut })));
-  if (hidden && (hidden.size || CVP.more)) nodes.push(...mbMoreNodes(hidden.size));
-  if (withMails) mbRowsPrune();
-  if (withMails) {
-    if (MX.scr) {
-      if (typeof mxScreen === "function") return mxScreen();
-      loadChunk("mailboxes-set").then(() => { MON.sig = ""; renderMonitoring(); }, e => toast(e.message, true));
-      return [];
-    }
-    return [...mxTop(it), ...mailFilterBar(it.mails, it.notices.filter(ok)), ...[mbList(held ? [] : it.mails.filter(mailMatch))].filter(Boolean), ...(nodes.length ? nodes : [emptyNode(mailEmptyText())]), ...(held ? [] : [el("div", { class: "mbox-fab-gap", "aria-hidden": "true" }), mbFab()])];   // the gap keeps the last card, its 첨부 줄 included, clear of 메일 쓰기; the waiting drafts view has no round button over a card corner
-  }
-  return nodes;
-}
-// A short feed (a handful of reports) reads best as the whole cards, newest first, with the machine of a peer's report; past MON_COMPACT
-// reports it becomes the sections and folded rows of monFeedNodes.
-const MON_COMPACT = 6;
-const monFeedCards = (it, names) => it.notices.filter(monFilterOf()[2]).sort((a, b) => ntAt(b) - ntAt(a)).map(n => {
-  const x = monNoticeNode(n, names), src = x && n.pc && x.querySelector(".rc-src");
-  if (src) src.after(el("span", { class: "tag", text: n.pc.name }));
-  return x;
-}).filter(Boolean);
-// A phone has no room for the wide head, so the same progress, connection banner and 지금 확인 open the conversation instead.
-function monTopNodes(it) {
-  if (!narrowChat()) return [];
-  const out = [], banner = monBannerOf(it);
-  if (it.mon) out.push(el("div", { class: "cv-p mon-desc" }, monDesc(it.mon), ...(pqLabel(it) ? [" ", pqLabel(it)] : [])), monProgNode(it.mon, { tag: !banner }));   // the machine's name sits here, not in the one-line title
-  if (banner) out.push(banner);
-  const acts = [...(monRunnable(it) && !banner ? [monRunBtn(it.mon)] : []), asChatOn(monSettingsApp(it)) ? null : monConvBtn(it)].filter(Boolean);   // the app bar's 대화 icon is the one control for it on a phone
-  if (acts.length) out.push(el("div", { class: "mon-actions" }, ...acts));
-  // The prototype's detail card opens the conversation on a phone too: the wait, a down banner and the actions in one card (never loose).
-  return out.length ? [el("div", { class: "mon-topcard" }, ...out)] : [];
-}
-// 대화로 이어가기 (owner 2026-11-03): the item's own settings conversation (the same go() as the 대화 icon). A mail or Messenger item is
-// already a conversation, so it has no button of its own here.
-function monConvBtn(it) {
-  const app = monSettingsApp(it);
-  if (!app || monMailList(it) || kkItem(it)) return null;
-  return el("button", { class: "btn tonal sm mon-continue", type: "button", "data-k": "continue", title: TX("mon.conv.title"), text: TX("mon.conv.btn"), onclick: () => go("monitoring", `c:${asConv(app)}`) });
-}
-// 감시 소식 opens with every plain monitor at a glance: how far its wait has come, how it last ended, and the last line it said. Down and failed
-// rows come first, so what needs the owner is at the top; a tap opens that monitor.
-// Every plain monitor of the list, this computer's and the others' (monItems already drops an app's own watches and merges the peers): a peer row
-// keeps its machine chip, and one whose hub sent no next run says '다른 컴퓨터' instead of drawing a bar from made-up times.
-// The line under a row's bar: why it is down, else the last report; the tag and the bar already say the result, so no report means no line.
-const monOvLine = m => { const t = m.connection === "disconnected" ? monConnLine(m) : monClean(m.last_summary || ""); return t ? el("span", { class: "mon-ov-s", text: t }) : null; };
-function monOverview(it) {
-  if (it.key !== "notice") return null;
-  const now = Date.now(), list = monItems().filter(i => i.mon);
-  const rank = i => { const m = i.mon; return m.connection === "disconnected" ? 0 : m.last_result === "fail" ? 1 : m.paused ? 4 : (Date.parse(m.next_run) || Infinity) < now ? 2 : m.last_run ? 3 : 2; };
-  const sorted = list.slice().sort((a, b) => rank(a) - rank(b) || (Date.parse(a.mon.next_run) || Infinity) - (Date.parse(b.mon.next_run) || Infinity));
-  // A monitor that is fine (정상, 꺼짐) folds under ONE summary row: how many, all normal, the latest check. One that is down, failed, late, changed or not run yet
-  // always stands in its own row above it, so a card of fine monitors is one row (the same fold row as the project list's computer heads, 18-lanes.js pcHead).
-  const fine = i => monCalm(i, now);
-  const loud = sorted.filter(i => !fine(i)), calm = sorted.filter(fine), open = !!MON.ovOpen;
-  const row = i => {
-    const m = i.mon, peerBar = i.pc && !m.paused && !(Date.parse(m.next_run) > 0);   // a paused peer monitor draws the grey 꺼짐 bar like a local one
-    return el("button", { class: "mon-ov-row", type: "button", "data-ov": i.key, onclick: () => go("monitoring", i.key) },
-      el("span", { class: "mon-ov-hd" }, el("span", { class: "mon-ov-n", text: monTitle(m) }), i.pc ? el("span", { class: "tag", text: i.pc.name }) : null),
-      peerBar ? el("span", { class: "mon-ov-peer", text: TX("mon.ov.peer") }) : monProgNode(m, { compact: true }),
-      monOvLine(m));
-  };
-  let head = null;
-  if (calm.length) {
-    const sum = monFineSum(calm, now), ht = loud.length ? TX("mon.ov.rest", { n: calm.length }) : TX("mon.ov.count", { n: calm.length });
-    head = el("button", { class: "mon-ov-h", type: "button", "aria-expanded": String(open), "aria-label": `${ht} · ${sum} · ${open ? TX("mon.fold") : TX("mon.unfold")}`, onclick: () => { MON.ovOpen = !open; MON.sig = ""; monSchedule(); } },
-      el("span", { class: "mon-ov-ht", text: ht }), el("span", { class: "mon-ov-sum", text: sum }), icon("chev", "chev"));
-  }
-  return sorted.length ? el("div", { class: "mon-ov" }, ...loud.map(row), head, ...(head && open ? calm.map(row) : [])) : emptyNode(TX("mon.ov.empty"), null, { compact: true });
-}
-function monTimeline(it) {
-  if (it.off) return [emptyNode(TX("mon.state.off"))];
-  const names = it.mon ? monNames(it.mon) : [];
-  const bar = monBarWanted(it) ? [monBar(it)] : [], nodes = !monFeed(it) ? monChronoNodes(it, names) : it.notices.length > MON_COMPACT ? monFeedNodes(it, names) : monFeedCards(it, names);
-  const ov = monOverview(it), head = [...monTopNodes(it), ...bar, ...(ov ? [ov] : [])];
-  // A monitor's reports read as its 확인 기록, under a section label like the prototype's detail (its 지금 확인 stays in the head's actions).
-  const sec = it.mon ? [el("div", { class: "mon-sec", role: "heading", "aria-level": "3", text: it.mon.kind === "schedule" ? TX("mon.log.sched") : TX("mon.log.watch") })] : [];
-  if (nodes.length) return [...head, ...sec, ...nodes];
-  if (head.length) return [...head, emptyNode(it.notices.length || (it.mails || []).length || it.mon ? TX("mon.empty.view") : TX("mon.empty.none"))];   // an app with nothing at all says so, never a bare head
-  return [emptyNode(!NT.loaded && !NM.loaded ? TX("common.loading") : it.mon ? monRunLine(it.mon) : TX("mon.empty.none"))];
-}
 // The settings an item has: a local app's, a watch's (local or a peer's, forwarded by pqAct), a local schedule's (s:<id>, the screen only, no
 // conversation: 32-app-settings.js asEntry); none for a peer's app or schedule or an unreachable computer.
 // The title of a settings conversation: the monitor's or the app's own name (a peer's monitor too), not "설정".
@@ -33213,7 +33157,7 @@ function paneTeardown() {
   paneRelease();
   PNV.el.remove(); PNV.el = PNV.side = PNV.tree = null; PNV.sig = "";
   paneMirrorsClear();
-  if (chat) paneLand(at, stick);
+  if (chat) { if (CV.pin) chatPlace(); else paneLand(at, stick); }
 }
 function paneDraw() {
   const chat = current === "chat", at = chat ? chatAnchor() : null, stick = chatStick;
@@ -33224,7 +33168,7 @@ function paneDraw() {
   PNV.side.replaceChildren(convSide);
   PNV.tree.replaceChildren(paneNode(PN.root, sec));
   paneMirrorsPlace();
-  if (chat) paneLand(at, stick);
+  if (chat) { if (CV.pin) chatPlace(); else paneLand(at, stick); }
 }
 
 function paneNode(n, sec) {
