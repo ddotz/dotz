@@ -73,55 +73,67 @@ const gaveUp = new Set<string>();
 let running = false;
 
 /** What the guard logs and tells the owner for a restart it asked for: a lane whose omp subagents are running holds the restart until they are done. */
-export function restartWording(held: string[] | undefined, gbUsed: string, limit: string, busy: boolean, orchestrator: boolean): { log: string; status: string; notify: string } {
+export function restartWording(held: string[] | undefined, gbUsed: string, limit: string, busy: boolean): { log: string; status: string } {
 	if (held && held.length > 0) {
 		const who = held.join(", ");
 		return {
 			log: `restart held until its omp subagents are done or the worker hold ends (${who})`,
 			status: `memory guard: ${gbUsed} GB > ${limit} GB, restart held for running subagents`,
-			notify: `메모리를 ${gbUsed}GB 써서(한도 ${limit}GB) 재시작이 필요하지만 하위 작업(${who})이 돌고 있어 미뤘어요. 끝나면 다시 시작하고, 오래 걸리면 기다리는 한도가 지난 뒤 다시 시작해요.`,
 		};
 	}
 	return {
 		log: `restarting it on the same session${busy ? " (a turn was running)" : ""}`,
 		status: `memory guard: ${gbUsed} GB > ${limit} GB, restarted`,
-		notify: `메모리를 ${gbUsed}GB 써서(한도 ${limit}GB) 프로세스를 같은 세션으로 다시 시작했어요.${busy ? (orchestrator ? " 처리 중이던 요청은 끊겼을 수 있어요." : " 하던 작업은 이어서 해요.") : ""}`,
 	};
 }
 
 const gb = (kb: number) => (kb / 1024 / 1024).toFixed(1);
 
-async function check(notify: (key: string, text: string) => void): Promise<void> {
+export type CheckDeps = {
+	agents?: () => Agent[];
+	rss?: (pids: number[]) => Promise<Map<number, number>>;
+	limitGb?: () => number;
+	now?: () => number;
+};
+
+export function resetMemoryGuardState(): void {
+	restarts.clear();
+	gaveUp.clear();
+	running = false;
+}
+
+export async function checkMemoryGuard(deps: CheckDeps = {}): Promise<void> {
 	if (running) return;
 	running = true;
 	try {
-		const list = guardedAgents();
-		const rss = await rssOf(list.map(a => a.pid));
-		const limitKb = lanesMaxRssGb() * 1024 * 1024;
+		const list = (deps.agents ?? guardedAgents)();
+		const rss = await (deps.rss ?? (pids => rssOf(pids)))(list.map(a => a.pid));
+		const limitGb = (deps.limitGb ?? lanesMaxRssGb)();
+		const limitKb = limitGb * 1024 * 1024;
+		const now = deps.now ?? Date.now;
 		for (const a of list) {
 			const kb = rss.get(a.pid);
 			if (kb === undefined) continue;
-			const times = (restarts.get(a.key) ?? []).filter(t => Date.now() - t < WINDOW_MS);
-			const verdict = guardVerdict(kb, limitKb, times, gaveUp.has(a.key), Date.now());
+			const ts = now();
+			const times = (restarts.get(a.key) ?? []).filter(t => ts - t < WINDOW_MS);
+			const verdict = guardVerdict(kb, limitKb, times, gaveUp.has(a.key), ts);
 			if (verdict === "ok") {
 				gaveUp.delete(a.key);
 				continue;
 			}
 			if (verdict === "gave-up") continue;
-			const what = `${a.key} uses ${gb(kb)} GB (limit ${lanesMaxRssGb()} GB)`;
+			const what = `${a.key} uses ${gb(kb)} GB (limit ${limitGb} GB)`;
 			if (verdict === "give-up") {
 				gaveUp.add(a.key);
 				log(`memory guard: ${what}; restarted ${MAX_RESTARTS} times within an hour, leaving it running`);
-				notify(a.key, `메모리를 ${gb(kb)}GB 쓰고 있어요(한도 ${lanesMaxRssGb()}GB). 한 시간 안에 이미 ${MAX_RESTARTS}번 재시작해서 더는 자동으로 재시작하지 않아요. 확인이 필요해요.`);
 				continue;
 			}
-			times.push(Date.now());
+			times.push(ts);
 			restarts.set(a.key, times);
-			const say = restartWording(a.held?.(), gb(kb), String(lanesMaxRssGb()), a.busy, a.key === "orchestrator");
+			const say = restartWording(a.held?.(), gb(kb), String(limitGb), a.busy);
 			log(`memory guard: ${what}; ${say.log}`);
 			statusActivity(a.key, say.status);
-			notify(a.key, say.notify);
-			await Promise.resolve(a.restart(msg().laneMemory(gb(kb), String(lanesMaxRssGb())))).catch(e => log(`memory guard: restarting ${a.key} failed: ${e}`));
+			await Promise.resolve(a.restart(msg().laneMemory(gb(kb), String(limitGb)))).catch(e => log(`memory guard: restarting ${a.key} failed: ${e}`));
 		}
 	} catch (e) {
 		log(`memory guard check failed: ${e}`);
@@ -130,9 +142,9 @@ async function check(notify: (key: string, text: string) => void): Promise<void>
 	}
 }
 
-export function startMemoryGuard(notify: (key: string, text: string) => void): void {
+export function startMemoryGuard(): void {
 	if (lanesMaxRssGb() <= 0) return;
-	const timer = setInterval(() => void check(notify), CHECK_MS);
+	const timer = setInterval(() => void checkMemoryGuard(), CHECK_MS);
 	timer.unref();
 	trackTimer("memory guard", timer);
 }

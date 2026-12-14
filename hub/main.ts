@@ -545,12 +545,7 @@ startWorktreeCleanup();
 startDataCleanup();
 startEffortLearning({ enabled: () => cfg.orchestrator?.effort_learn !== false, say: (model, effort, evidence) => void out(discord.status.enabled ? "worklog" : "web", msg().effortLearned(model, effort, evidence), undefined, { source: "gateway", wk: "system" }).catch(e => log(`effort notice failed: ${e}`)) });
 startRecallIndexing({ busy: busyNow });
-startMemoryGuard((key, text) => {
-	if (key === "orchestrator") return alert(text);
-	// A conversation session's notice goes into its own conversation.
-	if (key.startsWith("conv:")) return void out(convs.get(key.slice(5))?.primary ?? "alert", text, undefined, { source: "gateway", nk: "alert" }).catch(e => log(`memory guard notice to ${key} failed: ${e}`));
-	void send(key, text).catch(e => log(`memory guard notice to ${key} failed: ${e}`));
-});
+startMemoryGuard();
 startLaneIdleStop();
 convs.startIdleSweep();
 setDiskNotify(alert);

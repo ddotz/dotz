@@ -3,25 +3,52 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shutdownCrossWorkers, startCrossWorker } from "./cross-worker.ts";
-import { guardedAgents, restartWording, rssOf } from "./memguard.ts";
+import { checkMemoryGuard, guardedAgents, MAX_RESTARTS, resetMemoryGuardState, restartWording, rssOf, startMemoryGuard } from "./memguard.ts";
+import { onEmit, type HubEvent } from "./events.ts";
 import { adapters } from "./runtime/index.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter } from "./runtime/types.ts";
 
 test("a restart held for running omp subagents says so and does not claim a restart", () => {
-	const w = restartWording(["build", "review"], "9.0", "8", true, false);
+	const w = restartWording(["build", "review"], "9.0", "8", true);
 	expect(w.log).toContain("held");
 	expect(w.log).toContain("build, review");
 	expect(w.status).toContain("held");
 	expect(w.status).not.toContain("restarted");
-	expect(w.notify).toContain("미뤘어요");
-	expect(w.notify).not.toContain("다시 시작했어요");
+	expect("notify" in w).toBe(false);
 });
 
-test("a restart that goes ahead says restarted", () => {
+test("a restart that goes ahead says restarted without owner alert copy", () => {
 	for (const held of [undefined, []]) {
-		const w = restartWording(held, "9.0", "8", true, false);
+		const w = restartWording(held, "9.0", "8", true);
 		expect(w.status).toContain("restarted");
-		expect(w.notify).toContain("다시 시작했어요");
+		expect("notify" in w).toBe(false);
+	}
+});
+
+test("checkMemoryGuard restarts over-limit agents and caps restarts without emitting owner alerts", async () => {
+	resetMemoryGuardState();
+	const emitted: HubEvent[] = [];
+	const listener = (e: HubEvent) => emitted.push(e);
+	onEmit(listener);
+	const restarts: string[] = [];
+	const agent = { key: "orchestrator", pid: 999999, busy: true, restart: (note: string) => { restarts.push(note); } };
+	const overKb = 9 * 1024 * 1024;
+	let nowMs = 1_700_000_000_000;
+	try {
+		for (let i = 0; i < MAX_RESTARTS + 2; i++) {
+			await checkMemoryGuard({
+				agents: () => [agent],
+				rss: async () => new Map([[agent.pid, overKb]]),
+				limitGb: () => 8,
+				now: () => (nowMs += 60_000),
+			});
+		}
+		expect(restarts).toHaveLength(MAX_RESTARTS);
+		expect(restarts[0]).toContain("9.0");
+		expect(emitted.filter(e => e.kind === "out" || e.nk === "alert")).toHaveLength(0);
+		expect(startMemoryGuard.length).toBe(0);
+	} finally {
+		resetMemoryGuardState();
 	}
 });
 

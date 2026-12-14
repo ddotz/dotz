@@ -613,7 +613,7 @@ export const ko: Catalog = {
 			},
 			memguard: {
 				label: "메모리 가드", summary: gb => `프로세스당 ${gb}GB 넘으면 재시작`,
-				desc: (every, max, window) => `${every}마다 어시스턴트·세션 프로세스의 메모리를 보고 한도를 넘으면 같은 대화 기록으로 다시 시작해요(엉뚱한 grep 하나가 수십 GB를 먹는 일을 막아요). ${window}에 ${max}번을 넘기면 알림만 보내고 멈춰요.`,
+				desc: (every, max, window) => `${every}마다 어시스턴트·세션 프로세스의 메모리를 보고 한도를 넘으면 같은 대화 기록으로 다시 시작해요(엉뚱한 grep 하나가 수십 GB를 먹는 일을 막아요). ${window}에 ${max}번을 넘기면 자동 재시작을 멈추고 로그에만 남겨요.`,
 			},
 			guard: {
 				label: (h: string) => `작업 가드 (${h})`, summary: "브리핑·패치·예산·외부 명령 점검", missing: "불러오지 않아요",

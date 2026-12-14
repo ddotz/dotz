@@ -630,7 +630,7 @@ Do this, briefly:
 			},
 			memguard: {
 				label: "Memory guard", summary: (gb: number) => `Restarts above ${gb} GB per process`,
-				desc: (every: string, max: number, window: string) => `Every ${every} it checks the memory of the orchestrator and session processes and restarts them on the same conversation when over the limit (it stops a stray grep from eating tens of GB). If that happens more than ${max} times in ${window} it only sends an alert and stops.`,
+				desc: (every: string, max: number, window: string) => `Every ${every} it checks the memory of the orchestrator and session processes and restarts them on the same conversation when over the limit (it stops a stray grep from eating tens of GB). If that happens more than ${max} times in ${window} it stops auto-restarting and only logs it.`,
 			},
 			guard: {
 				label: (h: string) => `Work guard (${h})`, summary: "Checks briefs, patches, budget and external commands", missing: "Not loaded",
