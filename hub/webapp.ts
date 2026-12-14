@@ -19,7 +19,7 @@ export const APP_CHUNKS: Readonly<Record<string, { js: readonly string[]; css: r
 	harness: { js: ["27-harness.js", "28-harness-project.js", "29-harness-features.js"], css: [] },
 	chart: { js: ["02-chart.js"], css: [] },
 	relay: { js: ["44-relay-views.js"], css: ["11-relay-views.css"] },
-	kakao: { js: ["30-kakao.js", "30-kakao-views.js"], css: [] },
+	kakao: { js: ["30-kakao-render.js", "30-kakao.js", "30-kakao-views.js"], css: [] },
 	"mailboxes-set": { js: ["30-mailboxes-set.js"], css: [] },
 	"mail-sent": { js: ["30-mail-sent.js"], css: [] },
 	devices: { js: ["25-settings-devices.js"], css: [] },
