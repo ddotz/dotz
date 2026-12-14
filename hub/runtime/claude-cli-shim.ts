@@ -10,7 +10,8 @@
 // /visit: (https:\/\/\S+)\r?\n/ never matches: no URL and no paste prompt reach the web, and the sign-in waits on nothing (MacBook,
 // 2026-11-25). The wrapper puts the URL back on the "visit:" line.
 // Upstream: senpi's SUCCESS_LINE should accept the prompt prefix and MANUAL_URL_LINE a line break (anthropic-subscription/claude-cli-auth.js).
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { writeAtomic } from "../../firstrun/atomic.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -103,7 +104,7 @@ export function claudeShimEnv(env: Record<string, string | undefined>, agentDir:
 	try {
 		if (!existsSync(shimDir)) mkdirSync(shimDir, { recursive: true, mode: 0o700 });
 		const exe = join(shimDir, "claude");
-		writeFileSync(exe, `#!/bin/sh\nDOTZ_CLAUDE_REAL=${sq(real)} exec ${sq(process.execPath)} ${sq(import.meta.path)} "$@"\n`);
+		writeAtomic(exe, `#!/bin/sh\nDOTZ_CLAUDE_REAL=${sq(real)} exec ${sq(process.execPath)} ${sq(import.meta.path)} "$@"\n`, 0o700);
 		chmodSync(exe, 0o700);
 		return { CLAUDE_CODE_EXECUTABLE: exe };
 	} catch {

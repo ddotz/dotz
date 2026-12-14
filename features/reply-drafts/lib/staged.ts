@@ -1,6 +1,7 @@
 // The files a mail draft sends along, as hub/draft-files.ts staged them: <data dir>/draft-files/<draft id>/<n>/<name>, n = 0.. without gaps.
 // Pure fs (no hub/config.ts import, the CLI send path reads it too); the data dir is read from DOTZ_DIR on every call like settings.ts.
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { writeAtomic } from "../../../firstrun/atomic.ts";
 import { basename, dirname, extname, join, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { dataDir } from "./settings.ts";
@@ -266,7 +267,7 @@ export function resumeWantedFiles(opts: StageOpts = {}): void {
 // Bytes that came over the wire (a file added to a peer's draft).
 export function addStagedBytes(ref: string, name: string, bytes: Uint8Array, root: string = stagedRoot()): StagedFile {
 	const to = slot(ref, name, bytes.length, root);
-	writeFileSync(to, bytes);
+	writeAtomic(to, bytes);
 	return { name: basename(to), size: bytes.length, path: to };
 }
 

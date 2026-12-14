@@ -2,7 +2,8 @@
 // `reject <id>`, `publish <id>` (approved/scheduled only; same path as due.ts), `status`, `tone-sample [--limit 30]`,
 // `restore <videoId>` and `mark-done <id> <platform> [ref]` (records a target the orchestrator finished through the
 // browser). Prints plain status lines; nothing public happens from a job that was not approved.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeAtomic } from "../../../firstrun/atomic.ts";
 import { dirname } from "node:path";
 import { type Ctx, loadConfig, paths, SetupError } from "../lib/config.ts";
 import { PUBLISH_BLOCKED_CARD, publishState } from "../lib/ig-publish.ts";
@@ -60,7 +61,7 @@ async function toneSample(ctx: Ctx, args: string[]): Promise<RunResult> {
 	const examples = [...new Set(texts.map(cleanExample).filter(Boolean))].slice(0, limit);
 	if (!examples.length) return ok("tone-sample 0");
 	mkdirSync(dirname(paths.tone()), { recursive: true });
-	writeFileSync(paths.tone(), mergeExamples(existsSync(paths.tone()) ? readFileSync(paths.tone(), "utf8") : "", examples));
+	writeAtomic(paths.tone(), mergeExamples(existsSync(paths.tone()) ? readFileSync(paths.tone(), "utf8") : "", examples));
 	return ok(`tone-sample ${examples.length}`);
 }
 

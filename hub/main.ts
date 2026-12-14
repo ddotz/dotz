@@ -1,6 +1,6 @@
 // Dotz hub entry: bun hub/main.ts. Owns Discord, lanes and the event bus; serves the web app + API on
 // 127.0.0.1 only. Tailnet access goes through `tailscale serve`, which adds the Tailscale-User-Login header.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { cfg, DATA_DIR, DEFAULTS, HOME, HOST, log, NAME, now, paths, PORT, restartCapMs, takeRecoveries, TZ, writeAtomic } from "./config.ts";
 import "./lock.ts"; // must stay right after config.ts: takes the single-instance lock before the other modules load
@@ -418,7 +418,7 @@ void startZele({
 const GREETED = join(DATA_DIR, ".greeted");
 const restarted = existsSync(GREETED);
 if (!restarted) {
-	writeFileSync(GREETED, `${now()}\n`);
+	writeAtomic(GREETED, `${now()}\n`);
 	const target = discord.status.enabled ? "chat" : "web";
 	deliver(msg().firstStart(target), { target });
 }

@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { writeAtomic } from "../../firstrun/atomic.ts";
 import { basename, dirname, join } from "node:path";
 import { transcriptItems } from "../activity.ts";
 import { ompEnv, withoutApiKeys } from "../apikey-policy.ts";
@@ -69,7 +70,7 @@ const ownerDir = (): string => ompAgentDir(process.env, homeDir());
 function probeData(cwd: string): string {
 	const dir = join(cwd, ".dotz-probe-data");
 	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "RULES.md"), "## Blocked commands\n- deny: echo\\s+DOTZ-DENY-PROBE | probe rule, this command is refused\n");
+	writeAtomic(join(dir, "RULES.md"), "## Blocked commands\n- deny: echo\\s+DOTZ-DENY-PROBE | probe rule, this command is refused\n");
 	return dir;
 }
 
@@ -344,7 +345,7 @@ function workerSettled(events: AgentEvent[]): boolean {
 async function isolatedPatchProbe(ctx: ProbeCtx, deps: OmpProbeDeps, start: OmpStart, within: Within): Promise<ProbeOutcome> {
 	const repo = join(ctx.cwd, REPO);
 	mkdirSync(repo, { recursive: true });
-	writeFileSync(join(repo, "probe.txt"), "before\n");
+	writeAtomic(join(repo, "probe.txt"), "before\n");
 	const made = await deps.run(["sh", "-c", "cp probe.txt other.txt && git init -q && git add probe.txt other.txt && git -c user.name=probe -c user.email=probe@invalid commit -qm init"], GIT_SETUP_MS, { cwd: repo });
 	if (made.code !== 0) return fail(`could not make a probe repo: ${made.stderr.slice(0, 120)}`);
 	const run = start({ cwd: repo, env: { OMP_WORKTREE_DIR: join(ctx.cwd, WORKTREES) } });

@@ -3,7 +3,7 @@
 // first such message and parked after it sat idle; everything the gateway starts itself stays on `main`, the session that also
 // oversees the others. This module is the registry and the only one that knows the flag: with it off, every key is `main` and
 // nothing is ever spawned here. outbound.ts wires each instance's prompt queue and background-work view (setWiring).
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ledgerIn } from "./recall-parts.ts";
 import type { createBgWork } from "./bgwork.ts";
@@ -322,7 +322,7 @@ export function createConvSessions(d: ConvDeps) {
 			} catch {}
 			if (typeof stored.key !== "string" || !stored.key) continue;
 			if (!d.on()) {
-				if (pending.length) writeFileSync(pendingFile, "[]\n");
+				if (pending.length) writeAtomic(pendingFile, "[]\n");
 				if (pending.length) out.push({ key: MAIN, pending });
 				continue;
 			}

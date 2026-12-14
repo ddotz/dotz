@@ -1,7 +1,8 @@
 // Compatibility probes of the OmO runtime (verify.ts runs them from the runtime menu): each starts a real `omo --mode rpc`
 // through the adapter in a temp cwd on a cheap model (Sonnet at low effort; Haiku is never used) and checks one thing the
 // hub relies on. Every process a probe starts is stopped afterwards, and with it the rpc host OmO started for it.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeAtomic } from "../../firstrun/atomic.ts";
 import { join } from "node:path";
 import { type ProbeOutcome, type Probes, type ProbeStart, Run } from "./claude-probes.ts";
 import type { AgentEvent, RuntimeAdapter } from "./types.ts";
@@ -24,7 +25,7 @@ const FILLER = Array.from({ length: 1500 }, (_, i) => `Line ${i}: the quick brow
 function probeData(cwd: string): string {
 	const dir = join(cwd, ".dotz-probe-data");
 	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "RULES.md"), "## Blocked commands\n- deny: echo\\s+DOTZ-DENY-PROBE | probe rule, this command is refused\n");
+	writeAtomic(join(dir, "RULES.md"), "## Blocked commands\n- deny: echo\\s+DOTZ-DENY-PROBE | probe rule, this command is refused\n");
 	return dir;
 }
 
@@ -210,7 +211,7 @@ export function makeOmoProbes(adapter: RuntimeAdapter): Probes {
 		// The guard makes parallel writing workers (two in one call; a lone one runs in place) isolated with apply:false: a
 		// change must come back as a patch, the checkout stays untouched, and `git apply` of that patch is refused until read.
 		workers_isolated_patch: probe(async (ctx, start, ms) => {
-			writeFileSync(join(ctx.cwd, "probe.txt"), "before\n");
+			writeAtomic(join(ctx.cwd, "probe.txt"), "before\n");
 			const git = await runLimited(["sh", "-c", "cp probe.txt other.txt && git init -q && git add probe.txt other.txt && git -c user.name=probe -c user.email=probe@invalid commit -qm init"], 30_000 /* a local git setup: seconds */, { cwd: ctx.cwd });
 			if (git.code !== 0) return fail(`could not make a probe repo: ${git.stderr.slice(0, 120)}`);
 			const run = start();

@@ -6,7 +6,8 @@
 // suggestion; nothing is applied. Suggestions are limited to no-trade-off fixes; cuts that could cost capability go to "hold".
 // Used by /token-audit and the harness_token_audit tool (harness-tools.ts); `bun extension/token-audit.ts [hours]` prints it.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { writeAtomic } from "../firstrun/atomic.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as nextTick } from "node:timers/promises";
@@ -547,7 +548,7 @@ export async function runTokenAudit(opts: AuditOptions = {}): Promise<AuditResul
 		try {
 			mkdirSync(dir, { recursive: true });
 			reportPath = join(dir, `token-audit-session-${today.replace(/-/g, "")}.md`);
-			writeFileSync(reportPath, `${report}\n`);
+			writeAtomic(reportPath, `${report}\n`);
 		} catch {
 			reportPath = undefined;
 		}

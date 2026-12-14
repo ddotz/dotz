@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renam
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { allowWhile, grantPermission, type Host, openPane, type PermKey, realHost, realUiBlocked } from "./selfserve.ts";
+import { writeAtomic } from "../firstrun/atomic.ts";
 
 const HOME = homedir();
 const PROBE_LABEL = "dev.dotz.permprobe";
@@ -153,7 +154,7 @@ async function launch(bun: string, mode: "check" | "request", keys: string[], ti
 	const plistFile = join(dir, `${PROBE_LABEL}.plist`);
 	const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 	const argv = [bun, import.meta.path, "--probe", mode, outFile, ...(keys.length ? [keys.join(",")] : [])];
-	writeFileSync(
+	writeAtomic(
 		plistFile,
 		`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

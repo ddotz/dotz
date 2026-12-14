@@ -546,7 +546,7 @@ export function approveWatch(idOrName: string): Watch {
 	if (!w.approval_minutes && !w.state.paused) throw new Error(`watch ${w.name} has no approval gate (add it with approval_minutes)`);
 	if (w.approval_minutes) {
 		mkdirSync(join(DATA_DIR, "approvals"), { recursive: true });
-		writeFileSync(approvalFile(w), String(Date.now()));
+		writeAtomic(approvalFile(w), String(Date.now()));
 	}
 	if (w.state.paused && w.state.fails) w.state.failSince = Date.now(); // a stopped failure starts its day over, so one more failed run does not stop it again
 	w.state.paused = w.state.approvalAskedAt = w.state.nextAt = w.state.skipAlerts = undefined;

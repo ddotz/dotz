@@ -1,5 +1,5 @@
 // Versioned delivery (docs/releases.md): tag v<YYMMDD.N> scheduled or v<YYMMDD.N.M> forced on main plus VERSION, KST day.
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -394,7 +394,7 @@ export async function publishVersion(opts: PublishOptions): Promise<number> {
 	}
 
 	const demo = await rebuildDemo(root, opts.buildDemo, print);
-	writeFileSync(join(root, "VERSION"), `${version.text}\n`);
+	writeAtomic(join(root, "VERSION"), `${version.text}\n`);
 	print(`VERSION: ${version.text}`);
 
 	const added = await gitOutput(["add", "VERSION"], root);

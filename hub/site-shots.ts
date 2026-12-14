@@ -3,7 +3,7 @@
 //   bun hub/site-shots.ts
 // Writes site/img/web-desktop.png (light, 1440x900), site/img/web-dark.png (1440x900), site/img/web-phone.png (390x844 @2x) and
 // site/img/og.png (1200x630). The page is the shipped index.html + app.js + app.css served by hub/webapp.ts; only /api/* is invented.
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { sseResponse } from "./events.ts";
 import { appAsset, indexPage } from "./webapp.ts";
@@ -141,7 +141,14 @@ const open = async (opts: { width: number; height: number; scale?: number; dark?
 
 const save = async (v: View, name: string) => {
 	const path = join(OUT, name);
-	await Bun.write(path, await v.screenshot());
+	const tmp = `${path}.${process.pid}.tmp`;
+	try {
+		await Bun.write(tmp, await v.screenshot());
+		renameSync(tmp, path);
+	} catch (e) {
+		rmSync(tmp, { force: true });
+		throw e;
+	}
 	const kb = Math.round(statSync(path).size / 1024);
 	console.log(`${name}: ${kb} KB`);
 };

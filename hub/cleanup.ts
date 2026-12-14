@@ -7,7 +7,7 @@
 //   work can live in /tmp, so an existing one is kept). A real project's sessions are never looked at.
 // - removeSessionsFor: the session folders of one throwaway cwd, for a probe that is done with it.
 // - closeDeadLaneTasks: state.json open tasks waiting on an ended lane are moved to a history file with the reason.
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -37,7 +37,7 @@ export function rotateFile(file: string, maxBytes: number, keepBytes: number, no
 	mkdirSync(dir, { recursive: true });
 	let archive = join(dir, `${basename(file)}.${stamp(now)}.gz`);
 	for (let n = 1; existsSync(archive); n++) archive = join(dir, `${basename(file)}.${stamp(now)}-${n}.gz`);
-	writeFileSync(archive, gzipSync(buf.subarray(0, cut)));
+	writeAtomic(archive, gzipSync(buf.subarray(0, cut)));
 	writeAtomic(file, buf.subarray(cut).toString("utf8"));
 	return { before: buf.length, after: buf.length - cut, archive };
 }

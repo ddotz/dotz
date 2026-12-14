@@ -6,7 +6,8 @@
 // the Settings entries are for bun. Interactive runs and `permissions` turn what they can on themselves (prompts, panes, switches);
 // only a step macOS keeps for a person is printed, once. --answers runs only print the state. Standalone, safe to rerun:
 //   bun setup.ts permissions [--check]     (--check only prints the state, never raises a dialog; exit 3 = an owner step is left)
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { writeAtomic } from "./firstrun/atomic.ts";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -401,7 +402,7 @@ async function installService(load: boolean): Promise<string> {
 	const otherInstallsServiceKept = !load && existsSync(PLIST) && !ours;
 	const plistOut = otherInstallsServiceKept ? join(DIR, MAC ? `${LABEL}.plist` : UNIT) : PLIST;
 	mkdirSync(dirname(plistOut), { recursive: true });
-	writeFileSync(plistOut, plist);
+	writeAtomic(plistOut, plist);
 	const note = load ? "" : plistOut !== PLIST ? " (existing service kept; re-run with --load to install this one)" : ours ? " (PATH refreshed; the running gateway reads it at its next load: --refresh-service)" : " (not loaded; re-run with --load)";
 	out.tight(`${kind}: ${plistOut}${note}`);
 	if (load) {
@@ -542,7 +543,7 @@ if (flag("--first-run")) {
 	const port = await freePort(Number(opt("--port") ?? 7420));
 	mkdirSync(DIR, { recursive: true });
 	chmodSync(DIR, 0o700);
-	writeFileSync(join(DIR, "config.json"), `${JSON.stringify({ web: { port, access: "local" } }, null, 2)}\n`);
+	writeAtomic(join(DIR, "config.json"), `${JSON.stringify({ web: { port, access: "local" } }, null, 2)}\n`);
 	const token = issueToken(DIR);
 	if (runtimeOpt) saveDraft(DIR, "start", { runtime: runtimeOpt });
 	if (flag("--load")) await installService(true);

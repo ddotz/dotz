@@ -12,7 +12,8 @@
 
 import { execFile } from "node:child_process";
 import type { Dirent } from "node:fs";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { writeAtomic } from "../firstrun/atomic.ts";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { agentDir, dataDir, installedOriginal, loadGuardConfig, logOnce, stateDir, statePath } from "./guard-config.ts";
@@ -289,7 +290,7 @@ export function installHarnessTools(pi: any): void {
 		}
 		if (!version || version === previous) return;
 		mkdirSync(dirname(versionFile()), { recursive: true });
-		writeFileSync(versionFile(), `${version}\n`);
+		writeAtomic(versionFile(), `${version}\n`);
 		if (!previous) return;
 		const file: string | undefined = ctx.sessionManager?.getSessionFile?.();
 		const health = file ? guardHealth(dirname(file)) : { problems: [], info: "guard: no session history to check" };

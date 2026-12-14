@@ -5,7 +5,8 @@
 // Steps: connection check (exit 3 with the command the bot runs next to connect; only secrets and 2FA reach the owner) -> source config -> personal
 // feature switch -> tone from his past replies -> the `comments` watch (and the old per-platform comment watch paused) -> first read.
 // A site also becomes its own app instance (POST /api/apps {app:"site", id:"site-<name>", filter:{source:<name>}}): its own row, comment view and settings.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { writeAtomic } from "../../../firstrun/atomic.ts";
 import { dirname, join } from "node:path";
 import type { SiteConfig, SourceConfig, SourceKind } from "../../../hub/comments/contract.ts";
 import type { Engine } from "../../../hub/comments/engine.ts";
@@ -72,7 +73,7 @@ function siteOf(args: string[]): SiteConfig | { missing: string[] } {
 function writeSwitch(): void {
 	const file = join(dataDir(), "features", "comments", "feature.md");
 	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, readFileSync(join(FEATURE, "feature.md"), "utf8").replace(/^enabled:\s*false\s*$/m, "enabled: true"));
+	writeAtomic(file, readFileSync(join(FEATURE, "feature.md"), "utf8").replace(/^enabled:\s*false\s*$/m, "enabled: true"));
 }
 
 const connected = (kind: "youtube" | "instagram"): boolean => {

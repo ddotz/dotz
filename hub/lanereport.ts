@@ -1,5 +1,5 @@
 import { type Lane, pendingFile, ownerNotes, persist, dir, hooks, setStatus } from "./lanestate.ts";
-import { rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { rmSync, existsSync, readFileSync } from "node:fs";
 import { now, writeAtomic, log } from "./config.ts";
 import { parseTone, stripHandoff } from "./tone.ts";
 import { pendingAskFile } from "./asks.ts";
@@ -151,7 +151,7 @@ export function report(lane: Lane, written: string, notice: boolean | "pause" = 
 		writeAtomic(pendingAskFile(lane.name), `${text}\n`);
 	} else if (!notice) clearAsk(lane);
 	persist(lane);
-	writeFileSync(join(dir(lane.name), "report.md"), `${text}\n`);
+	writeAtomic(join(dir(lane.name), "report.md"), `${text}\n`);
 	// A [done] is checked against the task metadata before it is relayed; what contradicts it goes along with it. So is a
 	// report without a leading marker that says [done] further down (an OmO lane can open with its handoff block, "Ask: ...").
 	if (notice || !claimsDone || restated) return hooks.report(lane, text, answering, notice === "pause");

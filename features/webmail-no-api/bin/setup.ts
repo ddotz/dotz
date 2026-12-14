@@ -1,7 +1,8 @@
 // Setup pieces for one webmail site, used by onboard.ts (and runnable alone): the per-install config, a home card, a sidebar
 // project, this install's switch that turns the shipped feature on, and the two watch specs (new mail; session keeping).
 // Everything is written under the data dir's custom layer and features dir, never into the repo.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeAtomic } from "../../../firstrun/atomic.ts";
 import { join } from "node:path";
 import { dataDir, defaultConfig, loadSpec, paths, REPO_FEATURE, siteDir, validateConfig, writeJson, type SiteConfig } from "../lib/config.ts";
 import { endpointUrl, type SiteSpec } from "../lib/spec.ts";
@@ -69,7 +70,7 @@ export function enableFeature(): string {
 	const on = shipped.replace(/^enabled:\s*false\s*$/m, "enabled: true");
 	const file = personalFeatureFile();
 	mkdirSync(join(file, ".."), { recursive: true });
-	writeFileSync(file, on);
+	writeAtomic(file, on);
 	return file;
 }
 

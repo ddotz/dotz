@@ -25,7 +25,8 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeAtomic } from "../firstrun/atomic.ts";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { broadSearchProblem, expandShellVars, shellText } from "./guard-shell.ts";
@@ -220,7 +221,7 @@ function saveState(state: ProjectState): void {
 		for (const [id, at] of Object.entries(state.settled)) if (at < now - SETTLED_MAX_AGE_MS) delete state.settled[id];
 	}
 	mkdirSync(stateDir(host), { recursive: true });
-	writeFileSync(statePath(state.cwd, state.lane), `${JSON.stringify(state, null, 2)}\n`);
+	writeAtomic(statePath(state.cwd, state.lane), `${JSON.stringify(state, null, 2)}\n`);
 }
 
 export function stateSummary(state: ProjectState, previousSession: boolean, projects = OMO_PROJECTS): string | undefined {

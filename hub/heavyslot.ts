@@ -84,27 +84,27 @@ export async function acquireHeavySlot(o: SlotOptions): Promise<HeavySlot> {
 	const maxHoldMs = o.maxHoldMs ?? MAX_HOLD_MS;
 	mkdirSync(o.dir, { recursive: true });
 	const owner = `${o.pid ?? process.pid} ${Date.now()} ${randomUUID()} ${o.label.replace(/\s+/g, " ").slice(0, 120)}`;
-	const me = join(o.dir, `.${randomUUID()}.tmp`);
-	writeFileSync(me, owner);
+	const tmp = join(o.dir, `.${randomUUID()}.tmp`);
+	writeFileSync(tmp, owner);
 	for (const name of readdirSync(o.dir)) {
 		const file = join(o.dir, name);
-		const line = name.startsWith("slot.") || (name.endsWith(".tmp") && file !== me) ? read(file) : undefined;
+		const line = name.startsWith("slot.") || (name.endsWith(".tmp") && file !== tmp) ? read(file) : undefined;
 		if (line === undefined) continue;
 		const pid = Number(line.split(" ")[0]);
 		if (!Number.isInteger(pid) || pid <= 0 || pidAlive(pid)) continue;
-		if (name.startsWith("slot.")) reap(o.dir, file, line, me);
+		if (name.startsWith("slot.")) reap(o.dir, file, line, tmp);
 		else rmSync(file, { force: true });
 	}
 	let heldBy = "";
 	const attempt = (): string | undefined => {
 		for (let n = 1; n <= slots; n++) {
 			const slot = join(o.dir, `slot.${n}`);
-			if (link(me, slot)) return slot;
+			if (link(tmp, slot)) return slot;
 			const holder = read(slot);
 			if (o.family?.some(pid => holder?.startsWith(`${pid} `))) return slot; // held by this run or by what started it: waiting would wait for itself
-			if (holder !== undefined && stale(holder, maxHoldMs)) reap(o.dir, slot, holder, me);
+			if (holder !== undefined && stale(holder, maxHoldMs)) reap(o.dir, slot, holder, tmp);
 			else if (holder) heldBy ||= holder.split(" ").slice(3).join(" ");
-			if (link(me, slot)) return slot;
+			if (link(tmp, slot)) return slot;
 		}
 		return undefined;
 	};
@@ -146,7 +146,7 @@ export async function acquireHeavySlot(o: SlotOptions): Promise<HeavySlot> {
 			clearTimeout(limit);
 		}
 	} finally {
-		unlinkSync(me);
+		unlinkSync(tmp);
 	}
 	const waitedMs = Date.now() - started;
 	const who = heldBy ? ` (held by ${heldBy.slice(0, 80)})` : "";

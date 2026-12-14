@@ -6,6 +6,7 @@
 // Instances (hub/integrations.ts appEntries): createApp adds another instance of an app (POST /api/apps); deleteApp removes an OFF instance for good
 // (DELETE /api/apps/<id>) with the same removal as 제거, and a deleted default instance stays as {off, deleted} so nothing brings it back by itself.
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { writeAtomic } from "../firstrun/atomic.ts";
 import { dirname, join } from "node:path";
 import { type WatchLike, watchOwner } from "./app-features.ts";
 import { readStoreForUpdate, SettingsError, writeSettings } from "./app-settings.ts";
@@ -76,7 +77,7 @@ function disableFeature(dataDir: string, id: string): void {
 	const next = /^enabled:.*$/m.test(text) ? text.replace(/^enabled:.*$/m, "enabled: false") : text.replace(/^---\r?\n/, "---\nenabled: false\n");
 	const dest = join(dataDir, "features", id, "feature.md");
 	mkdirSync(dirname(dest), { recursive: true });
-	writeFileSync(dest, next);
+	writeAtomic(dest, next);
 }
 
 function deleteData(dataDir: string, spec: string): void {

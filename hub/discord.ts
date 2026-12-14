@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { cfg, DATA_DIR, expand, log, NAME, paths, writeAtomic } from "./config.ts";
 import { askComponentsFor } from "./askbuttons.ts";
@@ -324,7 +324,7 @@ export async function syncProfile(): Promise<void> {
 	await rest("PATCH", "/users/@me", { avatar: data });
 	await rest("PATCH", "/applications/@me", { icon: data }).catch(e => log(`app icon not changed: ${e}`));
 	mkdirSync(dirname(AVATAR_MARK), { recursive: true });
-	writeFileSync(AVATAR_MARK, `${sha}\n`);
+	writeAtomic(AVATAR_MARK, `${sha}\n`);
 	log(`discord avatar set from ${avatar}`);
 }
 

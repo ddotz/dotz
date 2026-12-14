@@ -13,7 +13,8 @@
 // Exit code: 0 clean, 1 problems, 2 could not run. Headless Bun.WebView with its default backend, the harness of hub/test-web.ts.
 //
 // The full screens run is a bun test (hub/layout-measure.test.ts) because it takes about 7 s.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeAtomic } from "../firstrun/atomic.ts";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { appAsset, indexPage } from "./webapp.ts";
@@ -689,11 +690,11 @@ if (import.meta.main) {
 	if (values["write-baseline"]) {
 		const keep = baseline.filter(k => { const [, s, w] = k.split("|"); return !(names.includes(s!) && widths.includes(Number(w))) || unreached.some(u => u.screen === s && u.width === Number(w)); });
 		mkdirSync(dirname(BASELINE_FILE), { recursive: true });
-		writeFileSync(BASELINE_FILE, `${JSON.stringify({ note: "accepted layout-measure items (check|screen|width|el); the list only shrinks", keys: [...new Set([...keep, ...badKeys])].sort() }, null, 1)}\n`);
+		writeAtomic(BASELINE_FILE, `${JSON.stringify({ note: "accepted layout-measure items (check|screen|width|el); the list only shrinks", keys: [...new Set([...keep, ...badKeys])].sort() }, null, 1)}\n`);
 		console.error(`baseline written: ${BASELINE_FILE} (${badKeys.length} keys from this run)`);
 	}
 	const report = { elapsedMs: ms, widths, screens: names, unreached, stray, thresholds: THRESH, perScreenMs: perScreen, checks: summary, items: items.filter(i => i.bad), baseline: { added: cmp.added, stale: cmp.stale } };
-	if (values.out) { mkdirSync(dirname(values.out), { recursive: true }); writeFileSync(values.out, `${JSON.stringify(report, null, 1)}\n`); }
+	if (values.out) { mkdirSync(dirname(values.out), { recursive: true }); writeAtomic(values.out, `${JSON.stringify(report, null, 1)}\n`); }
 	if (values.json) console.log(JSON.stringify(report, null, 1));
 	else {
 		for (const c of CHECKS) {

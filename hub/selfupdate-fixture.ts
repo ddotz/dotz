@@ -1,10 +1,10 @@
 // Shared fixture of the selfupdate tests: real temp git repos (a bare origin, the checkout the updater works on, a second clone that pushes
 // newer commits; no network). The three repos are built once per test process and copied for each test, so a test pays a copy instead of
 // four git calls.
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cfg, DATA_DIR } from "./config.ts";
+import { cfg, DATA_DIR, writeAtomic } from "./config.ts";
 import type { AutoHooks } from "./selfupdate.ts";
 
 export const git = (cwd: string, ...args: string[]) => {
@@ -13,7 +13,7 @@ export const git = (cwd: string, ...args: string[]) => {
 	return r.stdout.toString().trim();
 };
 export const commit = (dir: string, file: string, text: string, msg: string) => {
-	writeFileSync(join(dir, file), text);
+	writeAtomic(join(dir, file), text);
 	git(dir, "add", file);
 	git(dir, "commit", "-q", "-m", msg);
 };
@@ -89,8 +89,8 @@ export function makeRepos(): Repos {
 		},
 		release: (file, text, msg) => {
 			const version = nextVersion();
-			writeFileSync(join(pusher, file), text);
-			writeFileSync(join(pusher, "VERSION"), `${version}\n`);
+			writeAtomic(join(pusher, file), text);
+			writeAtomic(join(pusher, "VERSION"), `${version}\n`);
 			git(pusher, "add", file, "VERSION");
 			git(pusher, "commit", "-q", "-m", msg);
 			git(pusher, "tag", `v${version}`);

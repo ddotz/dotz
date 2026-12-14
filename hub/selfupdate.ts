@@ -18,7 +18,7 @@
 // runs bun install and the tests there, then swaps the dirs (the old one stays as <dir>.prev, one copy) and leaves the restart to
 // the same gate. A failed step removes the staging dir and keeps the old code. GitHub auth order: GITHUB_TOKEN/GH_TOKEN,
 // <data dir>/secrets/github-token (0600, saved by install.sh), `gh api` when gh is signed in, then none (public repos).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { installGitHooks } from "./git-hooks.ts";
@@ -262,7 +262,7 @@ function markPending(o: Options, p: Pick<Pending, "kind" | "dir" | "from" | "to"
 		if (!watch) return record(logDir, "update: pending marker written, no watchdog (not the running gateway's own code)");
 		if (!WATCHDOG_SRC) return record(logDir, "update: no watchdog source in the running version; no automatic rollback");
 		const copy = join(data, "update-watchdog.ts");
-		writeFileSync(copy, WATCHDOG_SRC);
+		writeAtomic(copy, WATCHDOG_SRC);
 		(watch.spawn ?? spawnDetached)([process.execPath, copy, file]);
 		step("확인", "재시작한 게이트웨이가 3분 안에 정상으로 뜨지 않으면 이전 버전으로 자동으로 되돌려요");
 	} catch (e) {

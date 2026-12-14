@@ -2,7 +2,7 @@
 // owner turned on 디스코드에도 올리기 for the mail's app instance (MailDeps.threadOn), one thread in the mail channel. A web message in that conversation reaches the orchestrator the way a message in
 // the mail's Discord thread does (hub/intake.ts sendWeb `mail`). Posters come in through POST /api/mail (docs/custom-plugins.md).
 // Discord and the event bus are injected (MailDeps), so this module has no hub imports beyond config.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, sep } from "node:path";
 import { cfg, DATA_DIR, log, readJsonOrQuarantine, writeAtomic } from "./config.ts";
 import { FileError, replyFilesOf, safeName, serveFile, type ReplyFile } from "./files.ts";
@@ -401,7 +401,7 @@ function saveAttachments(key: string, inputs: AttachmentInput[] | undefined, sta
 			const size = bytes ? bytes.length : statSync(src!).size;
 			if (!size || size > FILE_MAX_BYTES) throw new Error(`size ${size} not accepted`);
 			mkdirSync(join(MAIL_FILES, key, String(n)), { recursive: true });
-			if (bytes) writeFileSync(dest, bytes);
+			if (bytes) writeAtomic(dest, bytes);
 			else copyFileSync(src!, dest);
 			out.push({ name, type: a.type || Bun.file(dest).type || "application/octet-stream", size, file, ...(a.cid ? { cid: a.cid } : {}) });
 		} catch (error) {
@@ -475,7 +475,7 @@ async function saveHtml(key: string, html: string | undefined, attachments: Mail
 		const clean = await sanitizeMailHtml(html, cids);
 		if (!clean) return false;
 		mkdirSync(join(MAIL_FILES, key), { recursive: true });
-		writeFileSync(BODY_FILE(key), clean);
+		writeAtomic(BODY_FILE(key), clean);
 		return true;
 	} catch (error) {
 		log(`mail ${key}: html body not stored: ${(error as Error).message}`);

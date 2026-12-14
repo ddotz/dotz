@@ -4,12 +4,12 @@
 // same id replaces the shipped one; same switch as webmail-no-api). Every source starts off; `on --app youtube` leaves mail and instagram
 // as they were. youtube and instagram need the SNS connection first (exit 3 with the next step when it is missing), and each learns its
 // own tone from the user's own past replies on that platform. Prints one Korean summary line the orchestrator relays to whoever asked.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadConfig, realCtx } from "../../youtube-instagram/lib/config.ts";
 import { cleanExample, ownReplyTexts, snsConnected } from "../../youtube-instagram/lib/reply-adapter.ts";
 import type { Platform } from "../../youtube-instagram/lib/watchkit.ts";
-import { appOn, dataDir, learnedCheck, listProfiles, loadSettings, paths, REPO_FEATURE, saveSettings, setApp, validApp, type ToneKey } from "../lib/settings.ts";
+import { appOn, dataDir, learnedCheck, listProfiles, loadSettings, paths, REPO_FEATURE, saveSettings, setApp, validApp, writeAtomic, type ToneKey } from "../lib/settings.ts";
 import { boxesOf, hasBoxes } from "../../../hub/mailbox.ts";
 import type { ModelCall } from "../../../hub/reply-draft.ts";
 import { defaultCall } from "../lib/flow.ts";
@@ -39,7 +39,7 @@ function installConfig(): Record<string, any> | undefined {
 function writeSwitch(): void {
 	const shipped = readFileSync(join(REPO_FEATURE, "feature.md"), "utf8");
 	mkdirSync(dirname(paths.personalFeature()), { recursive: true });
-	writeFileSync(paths.personalFeature(), shipped.replace(/^enabled:\s*false\s*$/m, "enabled: true"));
+	writeAtomic(paths.personalFeature(), shipped.replace(/^enabled:\s*false\s*$/m, "enabled: true"));
 }
 
 // Examples from the user's sent texts, then (with a model call) the identity analysed from the same whole batch (persona.ts).

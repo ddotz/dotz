@@ -6,7 +6,7 @@
 // Config: `token_audit_at` ("HH:MM" local time, default "04:30", "off" disables). The reflection digest reads the result.
 // usage: bun hub/token-audit.ts --dry [--hours N]    (--dry prints the alert instead of sending it; history is not recorded)
 // Last stdout line: RESULT {...}
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cfg, DATA_DIR, DEFAULTS, HOME, paths, writeAtomic } from "./config.ts";
 import { msg } from "./i18n.ts";
@@ -667,7 +667,7 @@ export function runAudit(opts: { hours?: number; dry?: boolean; readOnly?: boole
 	].join("\n");
 	if (!opts.readOnly) {
 		mkdirSync(LOG_DIR, { recursive: true });
-		writeFileSync(reportPath, `${report}\n`);
+		writeAtomic(reportPath, `${report}\n`);
 	}
 	const summary = `토큰 점검: 세션 ${results.length}개, ${M(total)} tok ${usd(totalCost)}, 경고 ${flags.length}건 / 참고 ${findings.length - flags.length}건, 보고서 ${tilde(reportPath)}${ownerUse.sessions ? ` · ${msg().doctor.ownerExpensive(ownerUse.sessions, usd(ownerUse.cost))}` : ""}`;
 	return { ownerUse, told: flags.filter(material), flags: flags.length, notes: findings.length - flags.length, sessions: results.length, tokens: total, cost: Number(totalCost.toFixed(2)), top, ...(usual ? { usual } : {}), report: reportPath, summary };

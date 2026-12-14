@@ -4,7 +4,8 @@
 // a temp data dir (and DOTZ_DRY_RUN=1) keeps Discord off (hub/live-guard.ts), DOTZ_NO_ORCHESTRATOR=1 starts no agent, the config turns
 // off tailscale, zele, peer discovery and the scheduled checks, and HOME points at the temp dir. No WebView, no test suite: the whole
 // suite is the developer's gate before pushing (hub/update-gate-run.ts, docs/development.md).
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { writeAtomic } from "../firstrun/atomic.ts";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,9 +99,9 @@ export async function smoke(root: string, o: { startMs?: number; runtime?: strin
 	mkdirSync(join(data, "secrets"), { recursive: true });
 	// The smoke calls over the loopback, where only the hub token gets in (hub/entry-check.ts); this one exists only in the temp dir.
 	const token = randomBytes(24).toString("hex");
-	writeFileSync(join(tmp, "data", "secrets", "hub-token"), token, { mode: 0o600 });
+	writeAtomic(join(tmp, "data", "secrets", "hub-token"), token, 0o600);
 	const port = freePort();
-	writeFileSync(
+	writeAtomic(
 		join(data, "config.json"),
 		JSON.stringify({
 			identity: { name: "smoke", language: "ko", timezone: "Asia/Seoul" },

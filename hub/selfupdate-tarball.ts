@@ -2,9 +2,9 @@
 // digest) and the download -> extract -> bun install -> tests -> dir swap apply. The helpers only these two use live here too: the GitHub
 // credential order, the API/download client and readUrl. Module state (job, settings, the stamp and pending-marker writers) stays in
 // selfupdate.ts and reaches this file through the Kit argument, so there is no import cycle and no second copy of that state.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR } from "./config.ts";
+import { DATA_DIR, writeAtomic } from "./config.ts";
 import { type FetchJson, type SigMode, signed, verifyGithubTag, wantOf } from "./release-verify.ts";
 import { compareReleases, failedTestNames, failureBlocks, gateIn, parseRelease, type Release, testFailure, testSummary } from "./selfupdate-parse.ts";
 import type { CheckError, CheckResult, Exec, Http, Job, Options, Tarball } from "./selfupdate.ts";
@@ -99,7 +99,14 @@ function github(o: Options, repo: string, k: Kit) {
 				const url = c.how === "token" ? `https://api.github.com/repos/${repo}/tarball/${sha}` : `https://codeload.github.com/${repo}/tar.gz/${sha}`;
 				const res = await http(url, { headers: headers(c, "application/vnd.github+json") });
 				if (!res.ok) return { ok: false, status: res.status, detail: lastLine(await res.text().catch(() => "")) };
-				await Bun.write(dest, res);
+				const tmp = `${dest}.${process.pid}.tmp`;
+				try {
+					await Bun.write(tmp, res);
+					renameSync(tmp, dest);
+				} catch (e) {
+					rmSync(tmp, { force: true });
+					throw e;
+				}
 				return { ok: true, value: true };
 			}),
 	};
@@ -200,7 +207,7 @@ export async function applyTarball(o: Options, c: CheckResult, v: Tarball, j: Jo
 		try {
 			const bytes = await readUrl(o, oldStamp.tarball ?? "");
 			to = sha256(bytes);
-			writeFileSync(tgz, bytes);
+			writeAtomic(tgz, bytes);
 		} catch (e) {
 			return fail(`내려받지 못했어요: ${lastLine(String(e))}`);
 		}
@@ -214,7 +221,7 @@ export async function applyTarball(o: Options, c: CheckResult, v: Tarball, j: Jo
 	const top = tops.length === 1 && statSync(join(stage, "x", tops[0])).isDirectory() ? join(stage, "x", tops[0]) : join(stage, "x");
 	if (!existsSync(join(top, "setup.ts")) || !existsSync(join(top, "hub", "main.ts"))) return fail("받은 파일이 dotz가 아니에요 (setup.ts, hub/main.ts가 없어요)");
 	renameSync(top, fresh);
-	writeFileSync(join(fresh, ".dotz-install"), stampText({ ...oldStamp, ...(c.available ? { version: c.available } : {}), sha: to, auth, installed: new Date().toISOString().replace(/\.\d+Z$/, "Z") }));
+	writeAtomic(join(fresh, ".dotz-install"), stampText({ ...oldStamp, ...(c.available ? { version: c.available } : {}), sha: to, auth, installed: new Date().toISOString().replace(/\.\d+Z$/, "Z") }));
 
 	step("의존성", "새 폴더에서 bun install을 실행해요");
 	const i = await exec(["bun", "install"], fresh, 10 * 60_000);

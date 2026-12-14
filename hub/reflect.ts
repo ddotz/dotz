@@ -1,6 +1,6 @@
 // Nightly self-review. The gateway pre-digests the last 24h (owner corrections, failures, alerts, token use) so the
 // model reviews a few hundred tokens of facts instead of reading logs, and skips the turn entirely on a quiet day.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch } from "node:fs";
 import { join } from "node:path";
 import { pushBackup, unstageSecrets } from "./backup.ts";
 import { fitSubject } from "./card-text.ts";
@@ -278,7 +278,7 @@ export async function snapshot(): Promise<string | undefined> {
 	const git = (...a: string[]) => runLimited(["git", "-C", DATA_DIR, ...a], 60_000 /* a local snapshot: seconds */);
 	const ignore = ["*", ...SNAPSHOT.flatMap(f => [`!${f}`, `!${f}/**`]), "!.gitignore", ""].join("\n");
 	const ignoreFile = join(DATA_DIR, ".gitignore");
-	if (!existsSync(ignoreFile) || readFileSync(ignoreFile, "utf8") !== ignore) writeFileSync(ignoreFile, ignore);
+	if (!existsSync(ignoreFile) || readFileSync(ignoreFile, "utf8") !== ignore) writeAtomic(ignoreFile, ignore);
 	if (!existsSync(join(DATA_DIR, ".git"))) await git("init", "-q");
 	await git("add", "-A");
 	// Off-machine copy is opt-in (`backup.remote` in config.json). Files that look like secrets stay out of the commit then.

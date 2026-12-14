@@ -1,7 +1,8 @@
 // Local work on a git install, for selfupdate.ts: which local commits are already upstream, a trial rebase of the rest in a temporary
 // worktree (the live checkout is never touched), and the safe copy (branch dotz-local/<YYYYMMDD-HHMM> + patch files in the logs dir)
 // that is made before anything of the owner's is moved aside.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { writeAtomic } from "../firstrun/atomic.ts";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Commit, Exec } from "./selfupdate.ts";
@@ -128,7 +129,7 @@ export async function saveLocal(exec: Exec, dir: string, logDir: string, commits
 		if (!existsSync(patch)) {
 			let mbox = "";
 			for (const c of commits) mbox += (await exec(["sh", "-c", 'git format-patch -1 --stdout "$1"', "sh", c.sha], dir, 30_000)).out.replace(/\s*$/, "\n");
-			writeFileSync(patch, mbox);
+			writeAtomic(patch, mbox);
 		}
 		saved.patch = patch;
 	}
@@ -156,8 +157,8 @@ export async function saveLocal(exec: Exec, dir: string, logDir: string, commits
 				copyFileSync(join(dir, f), join(saved.filesDir, "files", f));
 			}
 			mkdirSync(saved.filesDir, { recursive: true });
-			writeFileSync(join(saved.filesDir, "SIG"), sig);
-			writeFileSync(saved.dirtyPatch, readFileSync(tmpPatch));
+			writeAtomic(join(saved.filesDir, "SIG"), sig);
+			writeAtomic(saved.dirtyPatch, readFileSync(tmpPatch));
 			rmSync(tmpPatch, { force: true });
 		}
 	}
@@ -183,7 +184,7 @@ export async function writeSavedSummary(exec: Exec, dir: string, dataDir: string
 	const folder = join(dataDir, "self-update");
 	mkdirSync(folder, { recursive: true });
 	const file = join(folder, `local-${saved.tag}.md`);
-	writeFileSync(file, text);
+	writeAtomic(file, text);
 	const turn = `[dotz 업데이트] 이 설치에서 dotz 코드가 직접 고쳐져 있어서, 업데이트 전에 로컬 커밋을 보관하고 새 버전으로 바꿨어요. 요약은 ${file}에 있어요.\n${text}\n개인 설정에 해당하는 것은 ~/.dotz/custom, features, RULES.md에 다시 만들어 주세요. 개인 몰인지 분명하지 않은 것은 오너에게 물어보세요. 모두에게 필요한 수정은 짧은 보고(작업내역)로 남기세요. dotz 코드는 고치지 마세요.`;
 	return { file, text, turn };
 }

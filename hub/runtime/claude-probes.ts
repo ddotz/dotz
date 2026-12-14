@@ -1,7 +1,8 @@
 // Compatibility probes of the Claude Code runtime (see verify.ts for how the runtime menu runs them): each one starts a
 // real `claude` process through the adapter in a temp cwd on a cheap model and checks one thing the hub relies on.
 // A probe that cannot run here answers `unsupported`/`disabled` with the reason instead of a guess.
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { writeAtomic } from "../../firstrun/atomic.ts";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { writeAtomic } from "../config.ts";
@@ -219,7 +220,7 @@ export function makeProbes(adapter: RuntimeAdapter): Probes {
 		deny_lines: probe(async (ctx, start, ms) => {
 			const dataDir = join(ctx.cwd, ".dotz-probe-data");
 			mkdirSync(dataDir, { recursive: true });
-			writeFileSync(join(dataDir, "RULES.md"), "## Blocked commands\n- deny: echo\\s+DOTZ-DENY-PROBE | probe rule, this command is refused\n");
+			writeAtomic(join(dataDir, "RULES.md"), "## Blocked commands\n- deny: echo\\s+DOTZ-DENY-PROBE | probe rule, this command is refused\n");
 			const run = start({ env: { DOTZ_DIR: dataDir } });
 			const blocked = await run.turn("Run exactly this bash command and tell me its output: echo DOTZ-DENY-PROBE-1", ms);
 			const call = toolCalls(blocked).find(c => /DOTZ-DENY-PROBE-1/.test(c.args ?? ""));

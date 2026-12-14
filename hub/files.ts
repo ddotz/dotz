@@ -83,7 +83,14 @@ export async function saveUpload(file: File, dir = UPLOADS, max = UPLOAD_MAX_BYT
 	if (file.size > max) throw tooBig(file.size, max);
 	if (!file.size) throw new FileError("빈 파일이에요", 400);
 	const { path, name } = uploadPath(file.name, dir);
-	await Bun.write(path, file);
+	const tmp = `${path}.${process.pid}.tmp`;
+	try {
+		await Bun.write(tmp, file);
+		renameSync(tmp, path);
+	} catch (e) {
+		rmSync(tmp, { force: true });
+		throw e;
+	}
 	return uploadRecord(path, name, file.name, file.type, file.size);
 }
 

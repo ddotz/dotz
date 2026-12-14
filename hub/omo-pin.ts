@@ -9,7 +9,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSyn
 import { join } from "node:path";
 import { accountsDir } from "./account-alias.ts";
 import { authFile } from "./apikey-policy.ts";
-import { log, TZ } from "./config.ts";
+import { log, TZ, writeAtomic } from "./config.ts";
 import { lock } from "./file-lock.ts";
 
 const SUB = "anthropic-subscription";
@@ -110,5 +110,5 @@ export function deleteOmoAccount(name: string, now = Date.now()): "deleted" | "m
 
 function writeOwn(account: string | undefined): void {
 	if (account === undefined) rmSync(ownPinFile(), { force: true });
-	else writeFileSync(ownPinFile(), `${JSON.stringify({ account })}\n`);
+	else writeAtomic(ownPinFile(), `${JSON.stringify({ account })}\n`);
 }

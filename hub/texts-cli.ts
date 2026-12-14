@@ -1,6 +1,6 @@
 // Text overrides of this install (hub/texts.ts): `list`, `show <key>` (shipped text + hash), `set <key> <text> | --file <path>`, `remove <key>`.
-import { readFileSync, writeFileSync } from "node:fs";
-import { DATA_DIR } from "./config.ts";
+import { readFileSync } from "node:fs";
+import { DATA_DIR, writeAtomic } from "./config.ts";
 import { CATALOGS, lang, LOCKED_TEXTS } from "./i18n.ts";
 import { baseLanguage } from "./language.ts";
 import { defaultHash, defaultTemplate, readTexts, setText, textProblems, textsPath } from "./texts.ts";
@@ -24,7 +24,7 @@ if (cmd === "list") {
 } else if (cmd === "remove") {
 	const all = readTexts(DATA_DIR);
 	delete all[need()];
-	writeFileSync(textsPath(DATA_DIR), `${JSON.stringify(Object.fromEntries(Object.entries(all).map(([k, e]) => [k, e.default ? e : e.text])), null, 1)}\n`);
+	writeAtomic(textsPath(DATA_DIR), `${JSON.stringify(Object.fromEntries(Object.entries(all).map(([k, e]) => [k, e.default ? e : e.text])), null, 1)}\n`);
 	console.log(`${key} 문구를 지웠어요`);
 } else {
 	console.error("usage: texts-cli.ts list | show <key> | set <key> <text>|--file <path> | remove <key>");

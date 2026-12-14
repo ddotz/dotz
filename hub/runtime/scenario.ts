@@ -2,7 +2,8 @@
 // "omp" whose stdout the scenario feeds frame by frame and whose stdin it records. The trace (spawn args, every frame the
 // hub wrote, status after each step, every callback) is compared against scenario.golden.json, which was captured from the
 // pre-adapter code (commit 5d9f817), so the refactor is checked for identical behavior down to the frames on the wire.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { writeAtomic } from "../../firstrun/atomic.ts";
 import { join } from "node:path";
 import { scenarioDataRefusal } from "../live-guard.ts";
 import { advance, flush } from "./test-clock.ts";
@@ -114,7 +115,7 @@ const digits = (s: string) => s.replace(/\([월화수목금토일]\)|오전|오�
 
 function sessionFile(name: string, lines: unknown[]): string {
 	const file = join(DATA, `${name}.jsonl`);
-	writeFileSync(file, `${lines.map(l => JSON.stringify(l)).join("\n")}\n`);
+	writeAtomic(file, `${lines.map(l => JSON.stringify(l)).join("\n")}\n`);
 	return file;
 }
 const history = (n: number) => [
