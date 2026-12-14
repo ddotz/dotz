@@ -6,7 +6,7 @@ import type { EditBundle, EditFiles, EditRecipients, Lesson, Part, RequestKind }
 import { absorbComments, mergeIgTwins } from "./absorb.ts";
 import { failAuto, leaveQueue } from "./auto-queue.ts";
 import { nextAutoWave, prefetchLinkedMail, type PrefetchedMail } from "./auto-prefetch.ts";
-import { createDraftRun, dropRidingMail, earlierMailTo, editCommentBundle, type EditLessons, followMailDecision, learnSentParts, MAIL_SAME_ADDRESS_NOTE, mailJson, mailRefusal, POSTING_REASON, resolveLinkMailFiles, reviseRidingMail, tokenStats } from "./draft-run.ts";
+import { createDraftRun, dropRidingMail, earlierMailTo, editCommentBundle, type EditLessons, followMailDecision, learnSentParts, MAIL_SAME_ADDRESS_NOTE, mailJson, mailRefusal, POSTING_REASON, resolveLinkMailFiles, reviseRidingMail, syncMailNotes, tokenStats } from "./draft-run.ts";
 import { createSendRecovery } from "./recover.ts";
 import { patchSource, type SourcePatch } from "./source-patch.ts";
 import { postTitleOf, templateText, templateWarnings } from "./template.ts";
@@ -54,10 +54,10 @@ export type MailLink = {
 	lint?: (id: string, opts?: { asIs?: true }) => string[];
 	drop: (id: string) => void;
 	markSent?: (id: string) => void;
-	revise: (id: string, change: string, userChange?: string) => Promise<{ ok: true; id: string; lesson?: Lesson } | { ok: false; reason: string }>;
+	revise: (id: string, change: string, userChange?: string) => Promise<{ ok: true; id: string; lesson?: Lesson; prevNotes?: string[]; notes?: string[] } | { ok: false; reason: string }>;
 	/** The owner's own text for the mail, saved as written (직접 수정); refused with the lint's lines. Missing = the mail cannot be edited here. */
-	edit?: (id: string, text: string, subject?: string) => { ok: true } | { ok: false; reason: string; code?: string; lint?: string[] };
-	editBundle?: (id: string, bundle: { text?: string; subject?: string; account?: string; recipients?: EditRecipients; files?: EditFiles }) => Promise<{ ok: true } | { ok: false; reason: string; code?: string; lint?: string[]; status?: number }>;
+	edit?: (id: string, text: string, subject?: string) => { ok: true; prevNotes?: string[]; notes?: string[] } | { ok: false; reason: string; code?: string; lint?: string[] };
+	editBundle?: (id: string, bundle: { text?: string; subject?: string; account?: string; recipients?: EditRecipients; files?: EditFiles }) => Promise<{ ok: true; prevNotes?: string[]; notes?: string[] } | { ok: false; reason: string; code?: string; lint?: string[]; status?: number }>;
 	retarget?: (id: string, to: string) => void;
 	view: (id: string) => MailView | undefined;
 };
@@ -676,7 +676,14 @@ export function createEngine(deps: EngineDeps) {
 		if (posting(d.commentId)) return { ok: false, reason: POSTING_REASON, code: "already_sending" };
 		if (part === "mail") {
 			const r = d.mail && deps.mail?.edit ? deps.mail.edit(d.mail, text, subject) : { ok: false as const, reason: "이 초안에는 함께 보낼 메일이 없어요", code: "not_supported" };
-			if (r.ok) paired(d.code);
+			if (r.ok) {
+				const nextNotes = syncMailNotes(d.notes, r.prevNotes, r.notes);
+				if (nextNotes.length !== d.notes.length || nextNotes.some((n, i) => n !== d.notes[i])) {
+					store.putDraft({ ...d, notes: nextNotes });
+					emit({ kind: "comment_draft", source: d.source, thread: d.thread });
+				}
+				paired(d.code);
+			}
 			return r;
 		}
 		const body = text.replace(/\r\n?/g, "\n").trim();

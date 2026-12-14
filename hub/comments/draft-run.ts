@@ -95,6 +95,16 @@ export function changedLine(replyChanged: boolean, before: MailView | undefined,
 
 // The mail is revised on whichever pending draft of the comment carries it when the revise ends: a reply revised meanwhile moved it to its new draft.
 // `ask`: what the mail's revise is told when it is not the owner's `change` itself.
+export function syncMailNotes(current: readonly string[], prevNotes?: readonly string[], nextNotes?: readonly string[]): string[] {
+	if (!prevNotes?.length && !nextNotes?.length) return [...current];
+	const nextSet = nextNotes?.length ? new Set(nextNotes) : undefined;
+	const drop = prevNotes?.length ? new Set(prevNotes.filter(n => !nextSet?.has(n))) : undefined;
+	const kept = drop?.size ? current.filter(n => !drop.has(n)) : [...current];
+	if (!nextNotes?.length) return kept;
+	for (const n of nextNotes) if (!kept.includes(n)) kept.push(n);
+	return kept;
+}
+
 export async function reviseMail({ store, mail, now, posting, emit, draft, mailId, change, ask }: { store: Store; mail: MailLink; now: () => number; posting: (commentId: string) => boolean; emit: (e: Record<string, unknown>) => void; draft: Draft; mailId: string; change: string; ask?: string }): Promise<{ ok: true; draft: Draft; lesson?: Lesson } | { ok: false; reason: string }> {
 	const m = await mail.revise(mailId, ask ?? change, ask ? change : undefined).catch((e): { ok: false; reason: string } => ({ ok: false, reason: e instanceof Error && e.message ? clip(e.message, 160) : "고친 메일을 만들지 못했어요" }));
 	if (!m.ok) return { ok: false, reason: m.reason };
@@ -105,7 +115,8 @@ export async function reviseMail({ store, mail, now, posting, emit, draft, mailI
 		const same = store.drafts().find(x => x.code === draft.code && x.status === "pending");
 		return { ok: false, reason: busy ? POSTING_REASON : !same ? "이 초안은 이미 처리됐어요" : MAIL_MOVED_REASON };
 	}
-	const next: Draft = { ...cur, mail: m.id, mailAt: now(), changes: [...cur.changes, `메일: ${change}`] };
+	const notes = syncMailNotes(cur.notes, m.prevNotes, m.notes);
+	const next: Draft = { ...cur, mail: m.id, mailAt: now(), changes: [...cur.changes, `메일: ${change}`], notes };
 	store.putDraft(next);
 	emit({ kind: "comment_draft", source: draft.source, thread: draft.thread });
 	return { ok: true, draft: next, ...(m.lesson ? { lesson: m.lesson } : {}) };
@@ -164,6 +175,7 @@ export async function editCommentBundle(
 		const found = ownerLint({ to: "", body: replyBody }, { kind: "comment", app: src.key, from: c?.author ?? "", text: "" }, ctx.styleOf(src, c?.authorId, c?.thread));
 		if (found.length) return { ok: false, reason: `${LINT_REFUSED} ${found.join(" · ")}`, code: found[0]!.startsWith("it uses the forbidden") ? "forbidden_word" : found[0]!.startsWith("it breaks the owner's wording rule") ? "wording_rule" : found[0]!.startsWith("the body is empty") ? "empty" : found[0]!.startsWith("the body is") ? "too_long" : "placeholder", lint: found, status: 422 };
 	}
+	let mailNotes: { prev?: string[]; next?: string[] } | undefined;
 	if (hasMailChange) {
 		const m = await ctx.mail!.editBundle!(d.mail!, {
 			...(mailEdit?.text !== undefined ? { text: mailEdit.text } : {}),
@@ -173,9 +185,16 @@ export async function editCommentBundle(
 			...(bundle.files ? { files: bundle.files } : {}),
 		});
 		if (!m.ok) return m;
+		if (m.prevNotes?.length || m.notes?.length) mailNotes = { prev: m.prevNotes, next: m.notes };
 	}
-	if (replyBody !== undefined) {
-		ctx.store.putDraft({ ...d, text: replyBody, clean: false, ...(d.editedFrom === undefined ? { editedFrom: d.text } : {}) });
+	const nextNotes = mailNotes ? syncMailNotes(d.notes, mailNotes.prev, mailNotes.next) : d.notes;
+	const notesChanged = nextNotes.length !== d.notes.length || nextNotes.some((n, i) => n !== d.notes[i]);
+	if (replyBody !== undefined || notesChanged) {
+		ctx.store.putDraft({
+			...d,
+			...(replyBody !== undefined ? { text: replyBody, clean: false, ...(d.editedFrom === undefined ? { editedFrom: d.text } : {}) } : {}),
+			...(notesChanged ? { notes: nextNotes } : {}),
+		});
 		ctx.emit({ kind: "comment_draft", source: d.source, thread: d.thread });
 	}
 	ctx.paired(d.code);

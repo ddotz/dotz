@@ -1,8 +1,8 @@
 // The real MailLink of the comment engine (engine.ts): the mail that rides on a comment reply is a compose draft of hub/mail-cli.ts, sent and
 // revised through the same reply-drafts flow, so its lint, files and sender are the ones of every other mail. It is not listed in the web mail
 // app on its own (the card of the comment reply is the one place to approve it).
-import { accountHold, draftAttachIssues, draftRefusals, draftRules, dropDraft, editDraft, notYetStaged, withRecipient, outgoingMail, realRunner, reviseDraft, saveDraftBundle, sendAccountOf, sendDraft, stageWantedSync, type FlowDeps } from "../../features/reply-drafts/lib/flow.ts";
-import { getDraft, listDrafts, patchDraft, setStatus } from "../../features/reply-drafts/lib/store.ts";
+import { accountHold, draftAttachIssues, draftRefusals, draftRules, dropDraft, editDraft, notYetStaged, withRecipient, outgoingMail, ownerWarning, realRunner, reviseDraft, saveDraftBundle, sendAccountOf, sendDraft, stageWantedSync, type FlowDeps } from "../../features/reply-drafts/lib/flow.ts";
+import { getDraft, listDrafts, patchDraft, setStatus, type DraftRec } from "../../features/reply-drafts/lib/store.ts";
 import { messageFiles } from "../files.ts";
 import { mailByKey } from "../mail.ts";
 import { ownAddresses } from "../mail-state.ts";
@@ -20,6 +20,7 @@ import { mailRecordOf, mailViewOf } from "./linked.ts";
 export type MailComposed = { ok: true; id: string; notes: string[]; libraryMiss?: boolean } | { ok: false; reason: string };
 export type RealMailLink = Omit<MailLink, "compose" | "view"> & { compose: (spec: MailSpec) => Promise<MailComposed>; view: (id: string) => MailView | undefined };
 const LIBRARY_MISS_NOTE = "확인: 첨부 파일 폴더에서 맞는 파일을 찾지 못했어요";
+const mailCheckNotes = (rec: DraftRec | undefined): string[] => (rec?.check?.warn ?? []).map(n => `확인: ${ownerWarning(n)}`);
 const INSTRUCTION = "This message is a request for material. The requested material goes by this mail: write the mail that sends it (the files ride on it), not a reply that asks anything back. What is asked for is the work of the post (the context): never ask which song or file is meant.";
 
 /** The mail text in the owner's voice, by the reply model of the mail app (`call`), judged against the owner's style and content bans like every draft (its remaining notes go to `seen`, and so to the compose check); undefined = no profile yet or the model skipped. A failed model call throws. It is set up as a mail draft of that app is (rules.ts outgoingMail): the box its recipient falls in gives its tone (draftRules, with the recipient's own conditions as the mail's lint reads them), and the configured instruction is the 기본 규칙, that box's lines and the matching rule's 어떻게; the fixed material-mail instruction is the owner's word for it. A `fixed` text (the source's template) is set up the same way and comes back as it is, the model never asked to write it. */
@@ -98,21 +99,29 @@ export function realMailLink(deps: FlowDeps = { run: realRunner }): RealMailLink
 			updateDraftRecipients(id, { to, cc: rec.cc ?? [] });
 		},
 		edit: (id, text, subject) => {
+			const prevNotes = mailCheckNotes(getDraft(id));
 			const r = editDraft(id, text, subject);
-			return r.ok ? { ok: true } : { ok: false, reason: r.text, ...(r.code ? { code: r.code } : {}), ...(r.lint ? { lint: r.lint } : {}) };
+			if (!r.ok) return { ok: false, reason: r.text, ...(r.code ? { code: r.code } : {}), ...(r.lint ? { lint: r.lint } : {}) };
+			const notes = mailCheckNotes(getDraft(id));
+			return { ok: true, ...(prevNotes.length ? { prevNotes } : {}), ...(notes.length ? { notes } : {}) };
 		},
 		editBundle: async (id, bundle) => {
+			const prevNotes = mailCheckNotes(getDraft(id));
 			const r = await saveDraftBundle(id, bundle, {
 				ownAddresses: () => [...ownAddresses()],
 				origMail: key => mailByKey(key),
 				resolveUpload: u => { const up = messageFiles([u])[0]; return up ? { path: up.path, name: up.original ?? up.name } : undefined; },
 			});
-			return r.ok ? { ok: true } : { ok: false, reason: r.text, ...(r.code ? { code: r.code } : {}), ...(r.lint ? { lint: r.lint } : {}), ...(r.status ? { status: r.status } : {}) };
+			if (!r.ok) return { ok: false, reason: r.text, ...(r.code ? { code: r.code } : {}), ...(r.lint ? { lint: r.lint } : {}), ...(r.status ? { status: r.status } : {}) };
+			const notes = mailCheckNotes(getDraft(id));
+			return { ok: true, ...(prevNotes.length ? { prevNotes } : {}), ...(notes.length ? { notes } : {}) };
 		},
 		async revise(id, change, userChange) {
+			const prevNotes = mailCheckNotes(getDraft(id));
 			const r = await reviseDraft(id, userChange ?? change, deps, { learn: false, ...(userChange ? { ask: change } : {}) });
 			if (!r.ok || !r.id) return { ok: false, reason: r.text };
-			return { ok: true, id: r.id, ...(r.lesson ? { lesson: r.lesson } : {}) };
+			const notes = mailCheckNotes(getDraft(r.id));
+			return { ok: true, id: r.id, ...(r.lesson ? { lesson: r.lesson } : {}), ...(prevNotes.length ? { prevNotes } : {}), ...(notes.length ? { notes } : {}) };
 		},
 		view: id => {
 			const v = mailViewOf(id), rec = v && getDraft(id), issues = rec ? draftAttachIssues(rec) : [];
