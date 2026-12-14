@@ -48,16 +48,20 @@ const scrub = (s: string) => noEmoji(s).replace(/[┃|]/g, " ").replace(/\s+/g, 
 const cleanName = (s: string) => scrub(s).slice(0, 90) || "work";
 const threadName = (title: string, fallback?: string): string => threadTitle(title, fallback);
 
-function isForeignChannel(c: any, me: { id: string; role?: string }): boolean {
+type DiscordOverwrite = { id: string; deny: string; allow: string };
+type DiscordRole = { id: string; name?: string; tags?: { bot_id?: string } };
+type DiscordChannel = { id: string; name?: string; type?: number; parent_id?: string | null; topic?: string | null; permission_overwrites?: DiscordOverwrite[] };
+
+function isForeignChannel(c: DiscordChannel | undefined, me: { id: string; role?: string }): boolean {
 	const topic = String(c?.topic ?? "");
 	if (topic.startsWith(TOPIC_TAG) && topic.slice(TOPIC_TAG.length).split(/\s/)[0] !== me.id) return true;
-	return !!me.role && (c?.permission_overwrites ?? []).some((o: any) => o.id === me.role && (BigInt(o.deny) & (1n << 10n)) !== 0n);
+	return !!me.role && (c?.permission_overwrites ?? []).some(o => o.id === me.role && (BigInt(o.deny) & (1n << 10n)) !== 0n);
 }
 
-async function keepChannelsPrivate(deps: Pick<DiscordChannelsDeps, "guild" | "channels" | "rest">, all: any[], adopted: Set<string>): Promise<void> {
+async function keepChannelsPrivate(deps: Pick<DiscordChannelsDeps, "guild" | "channels" | "rest">, all: DiscordChannel[], adopted: Set<string>): Promise<void> {
 	const VIEW = 1n << 10n;
 	const me = (await deps.rest("GET", "/users/@me")) as { id: string };
-	const others = ((await deps.rest("GET", `/guilds/${deps.guild}/roles`)) as any[]).filter(r => r.tags?.bot_id && r.tags.bot_id !== me.id);
+	const others = ((await deps.rest("GET", `/guilds/${deps.guild}/roles`)) as DiscordRole[]).filter(r => r.tags?.bot_id && r.tags.bot_id !== me.id);
 	if (!others.length) return;
 	const cats = [deps.channels.category, deps.channels.workCategory].filter(Boolean) as string[];
 	const byId = new Map(all.map(c => [String(c.id), c]));
@@ -68,7 +72,7 @@ async function keepChannelsPrivate(deps: Pick<DiscordChannelsDeps, "guild" | "ch
 	let changed = 0;
 	for (const id of targets) {
 		for (const role of others) {
-			const ow = (byId.get(id)?.permission_overwrites ?? []).find((o: any) => o.id === role.id);
+			const ow = (byId.get(id)?.permission_overwrites ?? []).find(o => o.id === role.id);
 			if (ow && (BigInt(ow.deny) & VIEW) === VIEW) continue;
 			await deps.rest("PUT", `/channels/${id}/permissions/${role.id}`, { type: 0, deny: String((ow ? BigInt(ow.deny) : 0n) | VIEW), allow: String(ow ? BigInt(ow.allow) & ~VIEW : 0n) });
 			changed++;
@@ -79,7 +83,7 @@ async function keepChannelsPrivate(deps: Pick<DiscordChannelsDeps, "guild" | "ch
 
 async function syncBotProfile(deps: Pick<DiscordChannelsDeps, "status" | "rest">): Promise<void> {
 	if (!deps.status.enabled) return;
-	const me = await deps.rest("GET", "/users/@me");
+	const me = (await deps.rest("GET", "/users/@me")) as { username?: string };
 	if (me.username !== NAME) {
 		await deps.rest("PATCH", "/users/@me", { username: NAME }).then(
 			() => log(`discord username set to ${NAME}`),
@@ -106,7 +110,7 @@ export type DiscordChannelsDeps = {
 	localIds: Set<string>;
 	status: { enabled: boolean };
 	save: () => void;
-	rest: (method: string, path: string, body?: unknown, files?: Attach[]) => Promise<any>;
+	rest: (method: string, path: string, body?: unknown, files?: Attach[]) => Promise<unknown>;
 	post: (id: string, body: Body, reopen?: boolean, files?: Attach[]) => Promise<string>;
 	resolve: (target: string) => string | undefined;
 	threadParent: (parentId: string) => string | undefined;
@@ -126,7 +130,7 @@ export function createDiscordChannels(deps: DiscordChannelsDeps) {
 			return undefined;
 		});
 		const body = { name, auto_archive_duration: 10080 };
-		const t = mid ? await rest("POST", `/channels/${parentId}/messages/${mid}/threads`, body) : await rest("POST", `/channels/${parentId}/threads`, { ...body, type: 11 });
+		const t = (mid ? await rest("POST", `/channels/${parentId}/messages/${mid}/threads`, body) : await rest("POST", `/channels/${parentId}/threads`, { ...body, type: 11 })) as { id: string; name: string };
 		return { id: String(t.id), name: String(t.name) };
 	}
 
@@ -160,8 +164,8 @@ export function createDiscordChannels(deps: DiscordChannelsDeps) {
 	let selfMemo: Promise<{ id: string; role?: string }> | undefined;
 	const selfInfo = () => (selfMemo ??= (async () => {
 		const id = String(((await rest("GET", "/users/@me")) as { id: string }).id);
-		const roles = (await rest("GET", `/guilds/${guild}/roles`).catch(() => [])) as any[];
-		return { id, role: roles.find(r => r.tags?.bot_id === id)?.id as string | undefined };
+		const roles = (await rest("GET", `/guilds/${guild}/roles`).catch(() => [])) as DiscordRole[];
+		return { id, role: roles.find(r => r.tags?.bot_id === id)?.id };
 	})().catch(e => {
 		selfMemo = undefined;
 		throw e;
@@ -171,7 +175,7 @@ export function createDiscordChannels(deps: DiscordChannelsDeps) {
 
 	async function ensureChannels(): Promise<void> {
 		if (!status.enabled) return;
-		const all = (await rest("GET", `/guilds/${guild}/channels`)) as any[];
+		const all = (await rest("GET", `/guilds/${guild}/channels`)) as DiscordChannel[];
 		const existing = new Map(all.map(c => [String(c.id), String(c.name)]));
 		const parentOf = new Map(all.map(c => [String(c.id), c.parent_id ? String(c.parent_id) : ""]));
 		const adopted = new Set(channels.adopted ?? []);
@@ -182,14 +186,14 @@ export function createDiscordChannels(deps: DiscordChannelsDeps) {
 			if (parent && parentOf.get(id) !== parent) patch.parent_id = parent;
 			if (Object.keys(patch).length) await rest("PATCH", `/channels/${id}`, patch);
 		};
-		if (!channels.category || !existing.has(channels.category)) channels.category = (await rest("POST", `/guilds/${guild}/channels`, { name: categoryName(), type: 4 })).id;
+		if (!channels.category || !existing.has(channels.category)) channels.category = ((await rest("POST", `/guilds/${guild}/channels`, { name: categoryName(), type: 4 })) as { id: string }).id;
 		else await place(channels.category, categoryName(), undefined, false);
 		if (workCategoryName() === categoryName()) channels.workCategory = channels.category;
-		else if (!channels.workCategory || channels.workCategory === channels.category || !existing.has(channels.workCategory)) channels.workCategory = (await rest("POST", `/guilds/${guild}/channels`, { name: workCategoryName(), type: 4 })).id;
+		else if (!channels.workCategory || channels.workCategory === channels.category || !existing.has(channels.workCategory)) channels.workCategory = ((await rest("POST", `/guilds/${guild}/channels`, { name: workCategoryName(), type: 4 })) as { id: string }).id;
 		else await place(channels.workCategory, workCategoryName(), undefined, false);
 		const fixed = fixedNames();
 		for (const [key, name] of Object.entries(fixed) as [keyof typeof fixed, string][]) {
-			if (!channels[key] || !existing.has(channels[key]!)) channels[key] = (await rest("POST", `/guilds/${guild}/channels`, { name, type: 0, parent_id: channels.category })).id;
+			if (!channels[key] || !existing.has(channels[key]!)) channels[key] = ((await rest("POST", `/guilds/${guild}/channels`, { name, type: 0, parent_id: channels.category })) as { id: string }).id;
 			else await place(channels[key]!, name, channels.category);
 		}
 		for (const [lane, id] of Object.entries(channels.lanes)) {
@@ -232,8 +236,8 @@ export function createDiscordChannels(deps: DiscordChannelsDeps) {
 		if (channels.work[id]) return { work: channels.work[id] };
 		if (channels.threads[id]) return { thread: channels.threads[id].name };
 		if (notWork.has(id) || !channels.category) return undefined;
-		const c = await rest("GET", `/channels/${id}`).catch(() => undefined);
-		if (c && (c.type === 11 || c.type === 12)) {
+		const c = (await rest("GET", `/channels/${id}`).catch(() => undefined)) as DiscordChannel | undefined;
+		if (c && (c.type === 11 || c.type === 12) && c.parent_id) {
 			const parentKnown = threadParent(c.parent_id) || ("work" in ((await classify(c.parent_id)) ?? {}) ? c.parent_id : undefined);
 			if (parentKnown) {
 				channels.threads[id] = { parent: c.parent_id, name: String(c.name) };
@@ -241,9 +245,10 @@ export function createDiscordChannels(deps: DiscordChannelsDeps) {
 				return { thread: String(c.name) };
 			}
 		}
-		const me = c && c.type === 0 && isWorkParent(c.parent_id) ? await selfInfo().catch(() => undefined) : undefined;
-		if (c && c.type === 0 && isWorkParent(c.parent_id) && !me) return undefined;
-		if (!c || c.type !== 0 || !isWorkParent(c.parent_id) || (me && isForeignChannel(c, me)) || [channels.chat, channels.worklog, channels.alert, channels.brief, ...Object.values(channels.lanes)].includes(id)) {
+		const parentId = c?.parent_id ?? undefined;
+		const me = c && c.type === 0 && isWorkParent(parentId) ? await selfInfo().catch(() => undefined) : undefined;
+		if (c && c.type === 0 && isWorkParent(parentId) && !me) return undefined;
+		if (!c || c.type !== 0 || !isWorkParent(parentId) || (me && isForeignChannel(c, me)) || [channels.chat, channels.worklog, channels.alert, channels.brief, ...Object.values(channels.lanes)].includes(id)) {
 			notWork.add(id);
 			return undefined;
 		}
@@ -269,7 +274,7 @@ export function createDiscordChannels(deps: DiscordChannelsDeps) {
 		}
 		if (!channels.workCategory) throw new Error("discord not configured");
 		const me = await selfInfo().catch(() => undefined);
-		const c = await rest("POST", `/guilds/${guild}/channels`, { name: cleanName(name), type: 0, parent_id: channels.workCategory, ...(me ? { topic: `${TOPIC_TAG}${me.id}` } : {}) });
+		const c = (await rest("POST", `/guilds/${guild}/channels`, { name: cleanName(name), type: 0, parent_id: channels.workCategory, ...(me ? { topic: `${TOPIC_TAG}${me.id}` } : {}) })) as { id: string; name: string };
 		channels.work[c.id] = String(c.name);
 		save();
 		onWork();
@@ -291,7 +296,7 @@ export function createDiscordChannels(deps: DiscordChannelsDeps) {
 				channels.lanes[lane] = t.id;
 				channels.homes[lane] = place.parent;
 				await setLight(t.id, place.parent, "working");
-			} else channels.lanes[lane] = (await rest("POST", `/guilds/${guild}/channels`, { name: cleanName(title?.trim() || lane), type: 0, parent_id: channels.workCategory ?? channels.category })).id;
+			} else channels.lanes[lane] = ((await rest("POST", `/guilds/${guild}/channels`, { name: cleanName(title?.trim() || lane), type: 0, parent_id: channels.workCategory ?? channels.category })) as { id: string }).id;
 			save();
 			getLaneRecords().remember(lane, channels.lanes[lane], channels.homes[lane]);
 		}

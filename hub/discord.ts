@@ -338,7 +338,7 @@ const gateway = createDiscordGateway({
 	fixedConversation,
 	starterThreads,
 	classify: channelOps.classify,
-	onInteraction: d => onInteraction(d),
+	onInteraction: d => onInteraction(d as Interaction),
 	onGone: id => onGone(id),
 	onWork: () => onWork(),
 });

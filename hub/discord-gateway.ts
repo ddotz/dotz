@@ -26,6 +26,21 @@ const CATCHUP_MS = 12 * 3600_000;
 const EDIT_WINDOW_MS = 15 * 60_000;
 const snowflakeMs = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
 
+type DiscordAttachment = { filename: string; url: string; content_type?: string };
+type DiscordAuthor = { id?: string; bot?: boolean; global_name?: string; username?: string };
+type DiscordMessage = {
+	id: string;
+	channel_id: string;
+	ack_channel_id?: string;
+	guild_id?: string;
+	author?: DiscordAuthor;
+	content?: string;
+	edited_timestamp?: string | null;
+	attachments?: DiscordAttachment[];
+	message_reference?: { message_id?: string };
+	referenced_message?: { id?: string; author?: DiscordAuthor; content?: string };
+};
+
 export type DiscordGatewayDeps = {
 	token: string;
 	guild: string;
@@ -34,12 +49,12 @@ export type DiscordGatewayDeps = {
 	localIds: Set<string>;
 	status: { enabled: boolean; connected: boolean; user: string; error: string };
 	save: () => void;
-	rest: (method: string, path: string, body?: unknown) => Promise<any>;
+	rest: (method: string, path: string, body?: unknown) => Promise<unknown>;
 	isWorkParent: (parent?: string) => boolean;
 	fixedConversation: (id: string) => "chat" | "worklog" | "alert" | "brief" | undefined;
 	starterThreads: () => Record<string, string>;
 	classify: (id: string) => Promise<{ work: string } | { thread: string } | undefined>;
-	onInteraction: (d: any) => void;
+	onInteraction: (d: unknown) => void;
 	onGone: (id: string) => void;
 	onWork: () => void;
 };
@@ -94,7 +109,7 @@ export function createDiscordGateway(deps: DiscordGatewayDeps) {
 
 	function connect(onMessage: (m: Incoming) => void): void {
 		if (!status.enabled) return;
-		const deliverIncoming = (m: any, channel: Incoming["channel"], edited?: string, sink = onMessage) => {
+		const deliverIncoming = (m: DiscordMessage, channel: Incoming["channel"], edited?: string, sink = onMessage) => {
 			if (!intakeOpen) return;
 			if (edited === undefined) {
 				if (handled.has(m.id)) return;
@@ -113,9 +128,9 @@ export function createDiscordGateway(deps: DiscordGatewayDeps) {
 				channelId: m.channel_id,
 				ackChannelId: m.ack_channel_id ?? m.channel_id,
 				channel,
-				author: m.author.global_name ?? m.author.username,
+				author: m.author?.global_name ?? m.author?.username ?? "?",
 				content: edited ?? String(m.content ?? ""),
-				attachments: (m.attachments ?? []).map((a: any) => ({ name: a.filename, url: a.url, type: a.content_type })),
+				attachments: (m.attachments ?? []).map(a => ({ name: a.filename, url: a.url, type: a.content_type })),
 				...(ref ? { replyTo: { ...(refId ? { id: String(refId) } : {}), author: ref.author?.bot ? NAME : (ref.author?.global_name ?? ref.author?.username ?? "?"), content: String(ref.content ?? "").slice(0, 300) } } : {}),
 			});
 		};
@@ -197,16 +212,16 @@ export function createDiscordGateway(deps: DiscordGatewayDeps) {
 			if (!lastSeen) return;
 			const floor = Date.now() - CATCHUP_MS;
 			const ids = [channels.chat, channels.dm, channels.worklog, channels.alert, channels.brief, ...Object.values(channels.lanes), ...Object.keys(channels.work).filter(id => !localIds.has(id)), ...Object.keys(channels.threads)].filter((x): x is string => !!x);
-			const missed: any[] = [];
+			const missed: DiscordMessage[] = [];
 			for (const id of new Set(ids)) {
 				const list = await rest("GET", `/channels/${id}/messages?after=${lastSeen}&limit=50`).catch(() => []);
-				if (Array.isArray(list)) missed.push(...list.filter(m => !m.author?.bot && String(m.author?.id) === owner && snowflakeMs(m.id) >= floor && !handled.has(m.id)));
+				if (Array.isArray(list)) missed.push(...(list as DiscordMessage[]).filter(m => !m.author?.bot && String(m.author?.id) === owner && snowflakeMs(m.id) >= floor && !handled.has(m.id)));
 			}
 			missed.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 			if (missed.length) log(`discord: catching up ${missed.length} owner message(s) sent while offline`);
 			for (const m of missed) handle({ ...m, guild_id: m.guild_id ?? (m.channel_id === channels.dm ? undefined : guild) });
 		};
-		const handle = (m: any, edited?: string) => {
+		const handle = (m: DiscordMessage, edited?: string) => {
 			if (!intakeOpen) return;
 			if (m.author?.bot || String(m.author?.id) !== owner) return;
 			const into = threadForReply(m.message_reference?.message_id, m.channel_id, starterThreads());
