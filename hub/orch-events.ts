@@ -1,0 +1,219 @@
+import { emitEventActivity } from "./activity.ts";
+import { log } from "./config.ts";
+import { flushCompact, noteEvent } from "./context.ts";
+import { ERROR_STREAK_STOP, revertWhy } from "./fallback.ts";
+import { msg } from "./i18n.ts";
+import { noteRecovered, providerOf, recoveryText } from "./limit-alert.ts";
+import { noteModelChange } from "./model-guard.ts";
+import { orchestratorTurnStarted } from "./notices.ts";
+import type { createCompaction } from "./orch-compaction.ts";
+import type { OrchRecovery } from "./orch-recovery.ts";
+import { FALLBACK_GRACE_MS, keepaliveErrorDropped, type OrchOpts, type OrchState, PROBE_TEXT, type Saved } from "./orch-state.ts";
+import { type createPromptSync, startedIndex } from "./orchestrator-parts.ts";
+import { stalePauseEnded } from "./pause-ended.ts";
+import { runningModel } from "./runtime/index.ts";
+import type { AgentProcess } from "./runtime/types.ts";
+import type { orchStuck } from "./stuck.ts";
+import { LATER_LINE, stripLater } from "./tone.ts";
+
+export type OrchEventsDeps = {
+	opts: OrchOpts;
+	who: string;
+	s: OrchState;
+	saved: () => Saved;
+	save: (patch: Saved) => void;
+	compactAt: () => number;
+	compaction: ReturnType<typeof createCompaction>;
+	stuck: ReturnType<typeof orchStuck>;
+	promptSync: ReturnType<typeof createPromptSync>;
+	recovery: OrchRecovery;
+	settleRevert: (idle: boolean) => void;
+	switchInPlace: () => boolean;
+	releaseHeld: () => void;
+	armWatchdog: () => void;
+	restartWhenFree: (why: string) => boolean;
+	markError: (text: string) => void;
+	clearError: () => void;
+};
+
+export function createOrchEvents(deps: OrchEventsDeps): (p: AgentProcess) => Promise<void> {
+	const { opts, who, s, saved, save, compactAt, compaction, stuck, promptSync, recovery, settleRevert, switchInPlace, releaseHeld, armWatchdog, restartWhenFree, markError, clearError } = deps;
+	const { orch } = s;
+	const compacting = compaction.active;
+
+	return async function readEvents(p: AgentProcess): Promise<void> {
+		for await (const ev of p.events) {
+			stuck.event(ev);
+			emitEventActivity(opts.source, ev);
+			noteEvent(orch.ctx, ev, compaction.port);
+			if (ev.type === "usage") compaction.onUsage(ev.tokens);
+			switch (ev.type) {
+				case "turn_start":
+					orch.resuming = false;
+					s.turnFailed = false;
+					promptSync.onTurnStart(s.inKeepalive);
+					if (opts.key === "main") orchestratorTurnStarted();
+					if (s.spawnedAt) {
+						log(`${who} first turn started ${Date.now() - s.spawnedAt.at} ms after its ${s.spawnedAt.how} spawn`);
+						s.spawnedAt = undefined;
+					}
+					clearTimeout(s.errorHold);
+					if (orch.status !== "rate-limited") orch.status = "working";
+					stuck.begin();
+					s.unstarted.length = 0;
+					clearTimeout(s.watchdog);
+					recovery.clearTransientTimer();
+					break;
+				case "turn_end":
+					if (s.bootstrapPrefix) s.bootstrapPrefix = s.bootstrapLater = "";
+					s.inBootstrap = false;
+					orch.status = orch.status === "rate-limited" ? "rate-limited" : "idle";
+					orch.resuming = false;
+					if (stuck.ended()) {
+						s.replayAfterStart = true;
+						break;
+					}
+					promptSync.onTurnEnd(!s.turnFailed && orch.status !== "rate-limited", s.inKeepalive);
+					settleRevert(true);
+					if (orch.status === "idle" && recovery.settleChain()) break;
+					s.lastTurnEnd = Date.now();
+					if (s.inKeepalive) s.inKeepalive = false;
+					else if (orch.status === "idle") s.keepalives = 0;
+					if (orch.status === "idle" && recovery.getPauseAlerted()) {
+						recovery.setPauseAlerted(false);
+						releaseHeld();
+					} else if (orch.status === "idle") {
+						if (s.rotateWhenIdle || (++s.turnsSinceStart > 1 && orch.ctx.tokens > compactAt() && !compacting())) compaction.limit(s.rotateWhenIdle);
+						else if (s.pendingRestart) {
+							const why = s.pendingRestart;
+							s.pendingRestart = "";
+							restartWhenFree(`${why}, after the turn`);
+						} else if (s.pendingModel) {
+							s.pendingModel = false;
+							if (!switchInPlace()) restartWhenFree("model or effort change");
+						} else {
+							s.proc?.refreshUsage();
+							flushCompact(orch.ctx, compaction.port);
+						}
+					}
+					if (orch.status === "idle") {
+						s.onTurnEnd(s.turnFailed);
+						setTimeout(() => orch.status === "idle" && s.onIdle(), 0);
+					}
+					break;
+				case "workers_spawned":
+					s.onWorkersSpawned(ev.workers);
+					break;
+				case "workers_done":
+					s.inBootstrap = false;
+					s.onWorkersDone(ev.ids);
+					if (orch.status === "idle" && orch.ctx.compaction.state === "queued") setTimeout(() => orch.status === "idle" && flushCompact(orch.ctx, compaction.port), 0);
+					break;
+				case "workers_steered":
+					s.onWorkersSteered(ev.ids);
+					break;
+				case "user": {
+					const owed = startedIndex(s.unstarted, ev.text);
+					if (owed >= 0) s.unstarted.splice(owed, 1);
+					const t = ev.text.trimStart();
+					if (s.bootstrapPrefix && t.startsWith(s.bootstrapPrefix)) {
+						s.inBootstrap = true;
+						s.bootstrapPrefix = "";
+						if (s.bootstrapLater && t.includes(s.bootstrapLater)) s.bootstrapLater = "";
+					} else if ((s.bootstrapLater && t.startsWith(s.bootstrapLater)) || t.startsWith(PROBE_TEXT)) {
+						s.inBootstrap = true;
+						s.bootstrapPrefix = s.bootstrapLater = "";
+					} else {
+						s.inBootstrap = false;
+						s.bootstrapPrefix = s.bootstrapLater = "";
+					}
+					if (!s.inBootstrap && !recovery.isResumeNote(ev.text) && s.onPrompt(ev.text) === true) s.proc?.abort();
+					break;
+				}
+				case "assistant":
+					if (ev.text && !s.inBootstrap) {
+						orch.lastText = stripLater(ev.text) || LATER_LINE;
+						s.onText(ev.text);
+					}
+					if (ev.text && (ev.stop === "stop" || ev.stop === "length")) {
+						if (s.inBootstrap) log(`${who} dropped bootstrap reply (${ev.text.length} chars): ${ev.text.slice(0, 80)}`);
+						else s.onAnswer(ev.text);
+					}
+					if (ev.stop !== "error" && ev.text && recovery.getReturning() && s.chain && p === s.proc) {
+						const returning = recovery.getReturning()!;
+						const line = msg().fallbackMove(s.chain.label(returning.from), s.chain.label(returning.to), "revert");
+						recovery.clearReturning();
+						log(`${who} ${line}`);
+						s.onNotice(line);
+					}
+					if (ev.stop !== "error" && ev.text && s.chain && !s.chain.list[s.chain.active].key_file && saved().apiSince) {
+						save({ apiSince: undefined });
+						s.onAlert(msg().apiEnd(s.chain.label(s.chain.active)));
+					}
+					if (ev.stop === "error" && !s.inKeepalive) s.turnFailed = true;
+					if (ev.stop !== "error") {
+						if (recovery.hasResumeTimer() || orch.status === "rate-limited") {
+							recovery.clearResume();
+							stalePauseEnded({ who, orch, lp: recovery.lp, save });
+						}
+						recovery.resetErrorState();
+						clearError();
+						const back = noteRecovered("orchestrator", providerOf(runningModel("orchestrator", recovery.limitModel())));
+						if (back) s.onAlert(recoveryText(back.since));
+					} else if (s.inKeepalive && keepaliveErrorDropped(ev.error.kind)) {
+						log(`keepalive failed (${ev.error.text.replace(/\s+/g, " ").slice(0, 120)}); not retried, the next message is the next try`);
+					} else if (ev.error.kind !== "rate" && ev.error.kind !== "owner" && recovery.errorStreak.fail() !== "go") {
+						if (recovery.errorStreak.stopped && !recovery.getStreakAlerted()) {
+							recovery.setStreakAlerted(true);
+							log(`${who} ${ERROR_STREAK_STOP} failed turns in a row; automatic retries stop until a turn succeeds`);
+							markError(ev.error.text);
+						}
+					} else if (s.chained) {
+						const failed = ev.error;
+						clearTimeout(s.errorHold);
+						s.errorHold = setTimeout(() => recovery.handleError(failed), FALLBACK_GRACE_MS);
+					} else recovery.handleError(ev.error);
+					break;
+				case "session":
+					orch.sessionFile = ev.ref;
+					save({ sessionFile: orch.sessionFile, model: s.currentModel, runtime: s.adapter?.id, activeModel: orch.activeModel, ...promptSync.sessionFields() });
+					if (orch.status === "starting") {
+						orch.status = "idle";
+						flushCompact(orch.ctx, compaction.port);
+					}
+					break;
+				case "spend": {
+					const reached = s.chain?.spend(ev.tokens, ev.usd);
+					if (reached?.capped) s.capped = reached;
+					break;
+				}
+				case "compaction":
+					compaction.onEnd(ev);
+					if (s.pendingModel && !compacting() && !s.rotating && orch.status === "idle") {
+						s.pendingModel = false;
+						if (!switchInPlace()) restartWhenFree("model or effort change");
+					}
+					if (!compacting() && !s.rotating && !s.restarting && orch.status === "idle" && s.held.length) {
+						log(`${who} compaction over; delivering ${s.held.length} prompt(s) that arrived during it`);
+						releaseHeld();
+						armWatchdog();
+					}
+					break;
+				case "fallback": {
+					log(`${who} model fallback${ev.worker ? " (task worker)" : ""}: ${ev.from} -> ${ev.to}${ev.reason ? ` (${ev.reason.replace(/\s+/g, " ").slice(0, 200)})` : ""}`);
+					const line = msg().modelFallback(ev.from, ev.to, ev.reason ? (/refusal/i.test(ev.reason) ? "refusal" : s.adapter?.classifyError(ev.reason)) : undefined, ev.worker);
+					if (!ev.worker) {
+						clearTimeout(s.errorHold);
+						orch.activeModel = noteModelChange(opts.key === "main" ? "orchestrator" : opts.key, ev.from, ev.to, "fallback");
+					}
+					if (ev.worker || s.chain) s.onNotice(line);
+					else {
+						if (p.setModel) s.reverter.note(s.startedModel, revertWhy(ev.reason ?? "", s.adapter?.classifyError(ev.reason ?? "")), ev.from, ev.reason ?? "");
+						s.onAlert(`${line}${p.setModel ? "" : ` ${msg().modelNoRevert}`}`);
+					}
+					break;
+				}
+			}
+		}
+	};
+}
