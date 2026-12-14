@@ -639,8 +639,16 @@ export function createPrompts(deps: PromptDeps) {
 			// One receipt per worker (owner 2026-10-30: the same "유튜브 답글 게시" note came 4x in 2 minutes): a later deferral in the
 			// conversation while that worker still runs is silent.
 			const rk = receiptKey(cardTo, w?.id);
-			if (receipted.has(rk) || (heard && receiptedWorker(heard, cardTo))) deps.log(`the answer to ${cardTo} is deferred again to ${w ? `worker ${w.id}` : "a background worker"}; receipt already sent`);
-			else {
+			if (receipted.has(rk) || (heard && receiptedWorker(heard, cardTo))) {
+				const steeredNew = Boolean(heard && !p.from && (p.owner || Boolean(p.replyTo) || steered.length > 0));
+				if (steeredNew && !t) {
+					const forwarded = took ? `진행 중인 작업에 전달했어요: ${took}` : "진행 중인 작업에 전달했어요";
+					deps.log(`the answer to ${cardTo} is forwarded to running worker ${heard!.id}`);
+					deps.announce?.(cardTo, forwarded, heard!.id, true);
+				} else {
+					deps.log(`the answer to ${cardTo} is deferred again to ${w ? `worker ${w.id}` : "a background worker"}; receipt already sent`);
+				}
+			} else {
 				receipted.add(rk);
 				if (receipted.size > MAX_ANSWERED) receipted.delete(receipted.values().next().value!);
 				deps.log(`the answer to ${cardTo} is deferred to a background worker`);

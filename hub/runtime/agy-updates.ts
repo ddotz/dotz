@@ -1,4 +1,5 @@
 import { classifyProviderError } from "../providers.ts";
+import { isSilent, laterParts, stripLater } from "../tone.ts";
 import type { BgTaskMeta } from "./agy-bg-tasks.ts";
 import { clipResult, textOf, toolResultText, toolRow } from "./agy-prompt.ts";
 import { subagentToolConvId, type TrackedSubagent } from "./agy-subagents.ts";
@@ -21,6 +22,11 @@ export function isQuotaBanner(text: string): boolean {
 	return /^[\x20-\x7e⚠\ufe0f]+$/.test(lines[0]!) && AGY_QUOTA_LINE1_MULTI_RE.test(lines[0]!) && AGY_QUOTA_LINE2_RE.test(lines[1]!);
 }
 
+const isSubstantive = (text: string): boolean => {
+	const cleaned = stripLater(text);
+	return Boolean(cleaned) && !isSilent(cleaned) && !isQuotaBanner(text);
+};
+
 export class AgyUpdates {
 	busy = false;
 	compacting = false;
@@ -30,6 +36,7 @@ export class AgyUpdates {
 	sessionId: string | undefined;
 	private text: string | undefined;
 	private textSealed = false;
+	private supersededText: string | undefined;
 	private thought = "";
 	private readonly tools = new Map<string, string>();
 	private readonly toolArgs = new Map<string, Json>();
@@ -67,6 +74,7 @@ export class AgyUpdates {
 			this.silent = true;
 			this.text = undefined;
 			this.textSealed = false;
+			this.supersededText = undefined;
 			this.thought = "";
 			this.asyncWaitTools = 0;
 		}
@@ -75,6 +83,7 @@ export class AgyUpdates {
 	endSilentTurn(): void {
 		this.busy = this.silent = this.textSealed = this.aborting = false;
 		this.text = undefined;
+		this.supersededText = undefined;
 		this.thought = "";
 		this.tools.clear();
 		this.toolArgs.clear();
@@ -87,6 +96,7 @@ export class AgyUpdates {
 			this.silent = false;
 			this.text = undefined;
 			this.textSealed = false;
+			this.supersededText = undefined;
 			this.asyncWaitTools = 0;
 			if (!this.compacting) out.push({ type: "activity", row: { type: "turn_start", text: "turn started" } }, refused ? { type: "turn_start", refused: true } : { type: "turn_start" });
 		}
@@ -98,11 +108,12 @@ export class AgyUpdates {
 		this.thought = "";
 	}
 
-	private takeText(out: AgentEvent[]): string {
+	private takeText(out: AgentEvent[], keepSuperseded = false): string {
 		const text = (this.text ?? "").trim();
 		this.text = undefined;
 		this.textSealed = false;
 		if (!this.silent && text) out.push({ type: "activity", row: { type: "text", text } });
+		if (keepSuperseded && !this.silent && isSubstantive(text)) this.supersededText = text;
 		return text;
 	}
 
@@ -142,14 +153,14 @@ export class AgyUpdates {
 			case "agent_message_chunk": {
 				const piece = textOf(u.content);
 				if (!piece) break;
-				if (this.textSealed) this.takeText(out);
+				if (this.textSealed) this.takeText(out, true);
 				this.text = (this.text ?? "") + piece;
 				break;
 			}
 			case "agent_thought_chunk": {
 				const piece = textOf(u.content);
 				if (!piece || (!this.thought && !piece.trim())) break;
-				if (this.text !== undefined) this.takeText(out);
+				if (this.text !== undefined) this.takeText(out, true);
 				this.thought += piece;
 				break;
 			}
@@ -324,6 +335,8 @@ export class AgyUpdates {
 			return out;
 		}
 		const text = (this.text ?? "").trim();
+		const superseded = this.supersededText;
+		this.supersededText = undefined;
 		const bannerError = !answer.error && !aborted && isQuotaBanner(text) ? text : undefined;
 		const error = answer.error ?? bannerError;
 		if (error && !aborted) {
@@ -332,7 +345,14 @@ export class AgyUpdates {
 			out.push({ type: "assistant", text: "", stop: "error", error: { text: error, kind: classifyProviderError(error), compaction: false } });
 		} else {
 			if (aborted) out.push({ type: "activity", row: { type: "status", text: "aborted" } });
-			this.flushText(out, aborted ? "aborted" : (STOP[answer.stopReason ?? ""] ?? "other"));
+			const stop = aborted ? "aborted" : (STOP[answer.stopReason ?? ""] ?? "other");
+			if (!aborted && superseded && !isSubstantive(text)) {
+				const tail = this.takeText(out);
+				const merged = tail && laterParts(tail).later ? `${superseded}\n\n${tail}` : superseded;
+				if (!this.silent) out.push({ type: "assistant", text: merged, stop });
+			} else {
+				this.flushText(out, stop);
+			}
 		}
 		out.push({ type: "activity", row: { type: "turn_end", text: "turn finished" } }, { type: "turn_end" });
 		return out;

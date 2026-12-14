@@ -178,6 +178,22 @@ async function prompt(m: Msg): Promise<void> {
 		}
 		return;
 	}
+	if (text === "bg-wake-race") {
+		update({ sessionUpdate: "tool_call", toolCallId: "cmd-bg-1", name: "run_command", rawInput: { CommandLine: "sleep 30" } });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "cmd-bg-1", status: "completed", rawOutput: "Tool is running as a background task with task id: bg/task-99" });
+		appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "배포와 검증 완료했어요." });
+		chunk("agent_message_chunk", "배포와 검증 완료했어요.");
+		update({ sessionUpdate: "usage_update", used: 1800, size: 1048576 });
+		setTimeout(() => {
+			appendTranscript({ source: "SYSTEM", type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] sender=bg/task-99 content=done" });
+			chunk("agent_thought_chunk", "후속 백그라운드 작업 대기");
+			appendTranscript({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "[later]" });
+			chunk("agent_message_chunk", "[later]");
+			update({ sessionUpdate: "usage_update", used: 2000, size: 1048576 });
+			send({ id: m.id, result: { stopReason: "end_turn" } });
+		}, 20);
+		return;
+	}
 	if (text === "final-hang-subagent") {
 		update({ sessionUpdate: "tool_call", toolCallId: "sub-h1", name: "invoke_subagent", rawInput: { TypeName: "research", Role: "대기 조사" } });
 		update({ sessionUpdate: "tool_call_update", toolCallId: "sub-h1", status: "completed", rawOutput: JSON.stringify({ conversationId: "33333333-3333-3333-3333-333333333333" }) });

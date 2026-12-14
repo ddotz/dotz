@@ -93,7 +93,7 @@ class AgyProcess implements AgentProcess {
 	});
 	private readonly asyncYield = createAsyncYield({
 		transcriptFile: () => (this.session ? transcriptOf(this.session, this.geminiDir) : undefined),
-		canYield: () => this.canPreWakeYield() && this.hasRunningSubagents(),
+		canYield: () => this.canPreWakeYield() && !this.updates.hasBgTasks() && this.hasRunningSubagents(),
 		syncSubagents: () => this.pollSubagents(),
 		onYield: () => this.yieldTurn(),
 	});
@@ -389,7 +389,6 @@ class AgyProcess implements AgentProcess {
 			!this.updates.aborting &&
 			!this.updates.hasOpenTools() &&
 			!this.updates.hasAsyncWaitTool() &&
-			!this.updates.hasBgTasks() &&
 			this.updates.hasPendingText()
 		);
 	}
@@ -640,7 +639,7 @@ class AgyProcess implements AgentProcess {
 		log(`agy stalled background task(s) ${ids} (no output for ${mins}m)`);
 		this.push({ type: "activity", row: { type: "status", text: `멈춘 백그라운드 작업 감지 (${ids}, ${mins}분 무출력)` } });
 		if (this.hasRunningSubagents()) {
-			if (this.canPreWakeYield()) this.asyncYield.noteActivity(true);
+			if (this.canPreWakeYield() && !this.updates.hasBgTasks()) this.asyncYield.noteActivity(true);
 		} else if (this.updates.busy && !this.updates.silent && !this.updates.hasOpenTools() && !this.updates.hasBgTasks()) {
 			if (this.updates.hasPendingText()) {
 				this.finalGuard.noteActivity(true);

@@ -411,3 +411,13 @@ test("resumed agy session seeds prior completed subagents so new invoke_subagent
 	expect(end2).toBeGreaterThan(end1);
 	expect(run.proc.awaitingAsync?.()).toBe(false);
 });
+
+test("pre-wake yield still flushes a completed report before a wake thought even while a background shell task is tracked", async () => {
+	const t = mkTranscript("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbb10");
+	const run = start({ role: "orchestrator", resume: t }, { FAKE_AGY_TRANSCRIPT: t, DOTZ_AGY_YIELD_MS: "25" });
+	run.proc.send("bg-wake-race", "prompt");
+	const end1 = await run.until(e => e.type === "turn_end");
+	const end2 = await run.until(e => e.type === "turn_end", end1 + 1);
+	expect(run.events.slice(0, end1).filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "배포와 검증 완료했어요.", stop: "stop" }]);
+	expect(run.events.slice(end1 + 1, end2).filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "[later]", stop: "stop" }]);
+});

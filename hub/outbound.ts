@@ -150,7 +150,7 @@ function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => 
 			else convs.deliverTo(from, `${msg().handbackLead} ${text}`, { target: to, replyTo, handback: true, handedId });
 		},
 		// The deferral acknowledgement is the gateway speaking, not the answer: it must leave the deferred prompt open.
-		announce: (target, text, worker) => void (worker && subAnnouncer.has(target, worker) ? undefined : systemNote(target, text, "deferred", worker).catch(e => log(`deferral note to ${target} failed: ${e}`))),
+		announce: (target, text, worker, force) => void (!force && worker && subAnnouncer.has(target, worker) ? undefined : systemNote(target, text, "deferred", worker).catch(e => log(`deferral note to ${target} failed: ${e}`))),
 		interim: (target, text) => {
 			ledger.interim(target);
 			return out(target, text, undefined, { auto: true, session: key, keepsOpen: true }).then(r => r.delivered, e => (log(`note to ${target} failed: ${e}`), false));

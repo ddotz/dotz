@@ -2032,3 +2032,24 @@ test("a steered request seen before [later] with no prior answer is deferred ont
 	await Promise.all(t.state.settling);
 	expect(t.q.openRequests()).toEqual([]);
 });
+
+test("forwarding a new owner message to an already-receipted worker via send_message still announces a receipt", () => {
+	const announced: { target: string; text: string; worker?: string; force?: boolean }[] = [];
+	const t = setup([], [], {
+		announce: (target, text, worker, force) => announced.push({ target, text, worker, force }),
+	});
+	t.startTurn("첫 요청", { target: "web", replyTo: "m1", owner: true });
+	t.q.workersSpawned([{ id: "st_1", description: "버그 수정" }]);
+	t.q.onAnswer("[later]");
+	t.state.working = false;
+	t.q.settleTurn();
+	expect(announced).toHaveLength(1);
+
+	t.startTurn("추가 지시", { target: "web", replyTo: "m2", owner: true });
+	t.q.workersSteered(["st_1"]);
+	t.q.onAnswer("[later]");
+	t.state.working = false;
+	t.q.settleTurn();
+	expect(announced).toHaveLength(2);
+	expect(announced[1]).toEqual({ target: "web", text: "진행 중인 작업에 전달했어요: 버그 수정", worker: "st_1", force: true });
+});

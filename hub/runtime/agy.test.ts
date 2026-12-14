@@ -687,6 +687,26 @@ test("AgyUpdates drops Stop-hook superseded drafts instead of concatenating them
 	run.proc.send("stop-retry", "prompt");
 	const end = await run.until(turnEnds);
 	expect(run.events.slice(0, end).filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "수정된 최종 답변", stop: "stop" }]);
+
+	const u6 = new AgyUpdates();
+	const evs6: AgentEvent[] = [];
+	u6.startTurn(evs6, "q");
+	evs6.push(...u6.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "배포와 검증 완료했어요." } }));
+	evs6.push(...u6.update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 }));
+	evs6.push(...u6.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "남은 백그라운드 작업 대기" } }));
+	evs6.push(...u6.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "[later]" } }));
+	evs6.push(...u6.update({ sessionUpdate: "usage_update", used: 1100, size: 1048576 }));
+	evs6.push(...u6.endTurn({ stopReason: "end_turn" }));
+	expect(evs6.filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "배포와 검증 완료했어요.\n\n[later]", stop: "stop" }]);
+
+	const u7 = new AgyUpdates();
+	const evs7: AgentEvent[] = [];
+	u7.startTurn(evs7, "q");
+	evs7.push(...u7.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "배포와 검증 완료했어요." } }));
+	evs7.push(...u7.update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 }));
+	evs7.push(...u7.update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "끝" } }));
+	evs7.push(...u7.endTurn({ stopReason: "end_turn" }));
+	expect(evs7.filter(e => e.type === "assistant")).toEqual([{ type: "assistant", text: "배포와 검증 완료했어요.", stop: "stop" }]);
 });
 
 test("scanParentTranscript marks pre-stop subagents aborted, ignores shell stdout echoes, and AgyUpdates never revives settled subagents on late tool_call_update", () => {

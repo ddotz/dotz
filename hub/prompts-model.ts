@@ -62,7 +62,7 @@ export type PromptDeps = {
 	/** Posts a turn's final answer to the channel that asked; `run` / `sk`: the one schedule run it answers, `handed_id`: the handed text it answers, carried on the out event. */
 	post: (target: string, text: string, replyTo?: string, opts?: { hushed?: true; run?: string; sk?: string; handed_id?: string }) => Promise<{ delivered: boolean }>;
 	/** A gateway note in a conversation that answers nothing (the deferral acknowledgement must not settle the open prompt). */
-	announce?: (target: string, text: string, worker?: string) => void;
+	announce?: (target: string, text: string, worker?: string, force?: boolean) => void;
 	interim?: (target: string, text: string) => void | Promise<boolean>;   // what a [later] turn wrote around the word: a message that answers nothing
 	noAnswerNote?: () => string;   // what the owner is told when a turn ended without writing any text
 	/** The background worker now running for a conversation (the oldest one), when it is already listed. */
