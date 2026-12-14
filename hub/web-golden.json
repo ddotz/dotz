@@ -5181,6 +5181,100 @@
 			]
 		}
 	},
+	"screen-plugins@1280": {
+		"requests": [
+			"GET /api/flow/plugins"
+		],
+		"hash": "#plugins",
+		"historyDelta": 1,
+		"c": [
+			"home",
+			"plugins"
+		],
+		"w": [
+			"home",
+			"plugins"
+		],
+		"nav": [
+			"home",
+			"chat",
+			"monitoring",
+			"settings"
+		],
+		"views": [
+			"section#v-plugins.view",
+			" div#plugins",
+			"  div.sec.plg-sec",
+			"   span",
+			"   div.plg-tools",
+			"    button.ib.plg-import",
+			"     svg.ic",
+			"    button.ib.plg-export-all",
+			"     svg.ic",
+			"    input.plg-file",
+			"  div.card.empty",
+			" div.st-drop-veil",
+			"  div.st-drop-card",
+			"   svg.ic",
+			"   span.st-drop-label"
+		],
+		"back": {
+			"hash": "#home",
+			"c": [
+				"home"
+			],
+			"w": [
+				"home"
+			]
+		}
+	},
+	"screen-plugins@390": {
+		"requests": [
+			"GET /api/flow/plugins"
+		],
+		"hash": "#plugins",
+		"historyDelta": 1,
+		"c": [
+			"home",
+			"plugins"
+		],
+		"w": [
+			"home",
+			"plugins"
+		],
+		"nav": [
+			"home",
+			"chat",
+			"monitoring",
+			"settings"
+		],
+		"views": [
+			"section#v-plugins.view",
+			" div#plugins",
+			"  div.sec.plg-sec",
+			"   span",
+			"   div.plg-tools",
+			"    button.ib.plg-import",
+			"     svg.ic",
+			"    button.ib.plg-export-all",
+			"     svg.ic",
+			"    input.plg-file",
+			"  div.card.empty",
+			" div.st-drop-veil",
+			"  div.st-drop-card",
+			"   svg.ic",
+			"   span.st-drop-label"
+		],
+		"back": {
+			"hash": "#home",
+			"c": [
+				"home"
+			],
+			"w": [
+				"home"
+			]
+		}
+	},
 	"screen-project@1280": {
 		"requests": [
 			"GET /api/custom",

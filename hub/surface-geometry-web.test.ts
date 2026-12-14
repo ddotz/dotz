@@ -284,7 +284,7 @@ for (const w of [390, 1023]) {
 	test(`${w}px: the settings first screen stays one column with evenly spaced stacked cards`, async () => {
 		const v = await page(w, "light", `go("settings")`, SETTINGS_READY);
 		const m = await q<{ lefts: number[]; widths: number[]; gaps: number[] }>(v, `
-			const cards = [...document.querySelectorAll("#settings .st2-mob > .list")].map(e => e.getBoundingClientRect());
+			const cards = [...document.querySelectorAll("#settings .st2-mob > :is(.list, .card)")].map(e => e.getBoundingClientRect());
 			const gaps = cards.slice(1).map((b, i) => Math.round(b.top - cards[i].bottom));
 			return { lefts: cards.map(c => Math.round(c.left)), widths: cards.map(c => Math.round(c.width)), gaps };`);
 		expect(m.lefts.length).toBeGreaterThanOrEqual(3);

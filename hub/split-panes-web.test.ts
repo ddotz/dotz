@@ -274,11 +274,11 @@ test("a pane's send button looks the same active or not (stop look included) and
 test("the active pane has no accent outline, border or shadow; the others' title is --fg-3; switching starts no animation", async () => {
 	const v = await frameOpen();
 	const look = `(() => {
-		const pane = $("#split .pane.on"), cs = getComputedStyle(pane), after = getComputedStyle(pane, "::after"), probe = document.body.appendChild(document.createElement("i")), c = v => (probe.style.color = v, getComputedStyle(probe).color);
-		const out = { shadow: cs.boxShadow, outline: cs.outlineStyle, border: [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth], after: [after.content, after.boxShadow],
+		const pane = $("#split .pane.on"), off = $("#split .pane:not(.on)"), cs = getComputedStyle(pane), ocs = getComputedStyle(off), after = getComputedStyle(pane, "::after"), probe = document.body.appendChild(document.createElement("i")), c = v => (probe.style.color = v, getComputedStyle(probe).color);
+		const out = { shadow: cs.boxShadow, outline: cs.outlineStyle, border: [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth], sameBorder: cs.borderTopColor === ocs.borderTopColor && cs.borderTopColor === c("var(--line)"), after: [after.content, after.boxShadow],
 			quiet: getComputedStyle($("#split .pane:not(.on) .cv-hd-t")).color === c("var(--fg-3)"), strong: getComputedStyle($("#split .pane.on .cv-hd-t")).color === c("var(--fg)") };
 		probe.remove(); return out; })()`;
-	expect(await ev(v, look)).toEqual({ shadow: "none", outline: "none", border: ["0px", "0px", "0px", "0px"], after: ["none", "none"], quiet: true, strong: true });
+	expect(await ev(v, look)).toEqual({ shadow: "none", outline: "none", border: ["1px", "1px", "1px", "1px"], sameBorder: true, after: ["none", "none"], quiet: true, strong: true });
 	await run(v, `paneFocus(paneList().find(p => p.t === "main").id)`);
 	// right after the switch, before any frame: no transition or animation that ends is running in the panes
 	expect(await ev(v, `document.getAnimations().filter(a => a.effect && a.effect.getTiming().iterations !== Infinity && a.effect.target && a.effect.target.closest("#split")).map(a => a.transitionProperty || a.animationName)`)).toEqual([]);

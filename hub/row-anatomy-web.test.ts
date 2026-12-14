@@ -90,7 +90,7 @@ const SURFACES: Surface[] = [
 		rows: "#pl-list .pl-row", end: ".li-end > .tag", markers: ".pl-nb" },
 	{ name: "monitoring list", go: `go("monitoring")`, ready: `document.querySelector("#mon-side")`,
 		mount: `clear(document.querySelector("#mon-side")).append(...monSideNodes(${MON_ROWS}))`,
-		rows: "#mon-side .cv-row", end: ".cv-m2 > .tag", markers: ".nb, .tag, .dot" },
+		rows: "#mon-side .cv-row", end: ".cv-m2 > .tag", markers: ".nb, .tag, .dot", trail: ".mon-row-chev" },
 	{ name: "mail list", go: `go("monitoring")`, ready: `document.querySelector("#mon-side")`,
 		mount: MAIL_ROWS, rows: "#ra-mail > .mr", end: ".rc-time", markers: ".tag, .mr-clip", trail: ".ib, .mr-more, .mr-draft" },
 	{ name: "session rows", go: `go("monitoring")`, ready: `document.querySelector("#mon-side")`,

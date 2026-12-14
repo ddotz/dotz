@@ -125,8 +125,10 @@ test(`every screen of hub/ui-surfaces.json traced at ${WIDTHS.join(" and ")} px`
 	const runWidth = (width: number) => {
 		const jobs = [...SURFACES];
 		const lane = async () => {
-			const v = await hub.view({ width, height: width < 600 ? 844 : 800 });
-			for (let s = jobs.shift(); s; s = jobs.shift()) got[`${s.id}@${width}`] = await trace(v, width, s);
+			const v = await hub.view({ width, height: width < 600 ? 844 : 800, console: () => {} });
+			try {
+				for (let s = jobs.shift(); s; s = jobs.shift()) got[`${s.id}@${width}`] = await trace(v, width, s);
+			} finally { v.close(); }
 		};
 		return Promise.all(Array.from({ length: 4 }, lane));
 	};

@@ -6,6 +6,7 @@
 
 .st2-desk { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--sp-5); align-items: start; }
 .st2-mob { display: flex; flex-direction: column; gap: var(--sp-3); }
+#settings .st2-mob > .list { margin-top: 0; }
 .st2-mob > .sec { margin: var(--sp-2) var(--sp-1) 0; }
 
 .st2-nav { min-width: 0; }

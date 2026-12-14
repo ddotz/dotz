@@ -118,7 +118,7 @@ function paneTeardown() {
   paneRelease();
   PNV.el.remove(); PNV.el = PNV.side = PNV.tree = null; PNV.sig = "";
   paneMirrorsClear();
-  if (chat) paneLand(at, stick);
+  if (chat) { if (CV.pin) chatPlace(); else paneLand(at, stick); }
 }
 function paneDraw() {
   const chat = current === "chat", at = chat ? chatAnchor() : null, stick = chatStick;
@@ -129,7 +129,7 @@ function paneDraw() {
   PNV.side.replaceChildren(convSide);
   PNV.tree.replaceChildren(paneNode(PN.root, sec));
   paneMirrorsPlace();
-  if (chat) paneLand(at, stick);
+  if (chat) { if (CV.pin) chatPlace(); else paneLand(at, stick); }
 }
 
 function paneNode(n, sec) {
