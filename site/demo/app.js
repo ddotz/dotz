@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "5ade0135e9c7";
+const WEB_BUILD = "f2989cd80790";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -4917,17 +4917,29 @@ const putHQ = v => { HQ = v; };
 let HOME_READY = false;   // the first loadHomeData has landed: until then rows arriving in pieces are the first paint, and move nothing
 async function loadHomeData() {
   clearTimeout(homeTimer);
-  // the other computers' snapshot, read ahead for 모니터링 and a peer's item opened by link; 홈 draws none of it, so its first paint does not wait for a slow peer
+  homeTimer = 0;
+  if (document.hidden) return;
   if (typeof pqLoad === "function") pqLoad().catch(() => {});
-  stripAsked();   // this read feeds the usage strip too (noteQuota): loadStrip does not ask again for it
+  stripAsked();
   await Promise.all([
     api("/api/quota").then(q => { HQ = q; noteQuota(q); }, () => { HQ = { error: true }; stripRetry(); }),
     loadProviderData().catch(() => {}),
     loadMonitors(),
   ]);
   HOME_READY = true;
-  if (current === "home") { renderHome(); homeTimer = setTimeout(loadHomeData, 60000); }
+  if (current === "home") {
+    renderHome();
+    if (!document.hidden) homeTimer = setTimeout(loadHomeData, 60000);
+  }
 }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(homeTimer);
+    homeTimer = 0;
+  } else if (current === "home") {
+    loadHomeData();
+  }
+});
 function tapCard(to, ...kids) {
   const open = () => typeof to === "function" ? to() : go(to);
   const c = el("div", { class: "card tap", role: "link", tabindex: "0", onclick: open, onkeydown: ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === c) { ev.preventDefault(); open(); } } }, ...kids);
@@ -6036,7 +6048,48 @@ const stripRetry = () => { stripAt = 0; };   // that read failed: the next loadS
 
 // Per-target data, shared by both views: conversation events (msgs) and what the agent did (acts).
 const TS = {};
-const ts = t => TS[t] || (TS[t] = { t, msgs: [], mk: new Set(), acts: [], ak: new Set(), hLoaded: false, aLoaded: false, unread: 0, draft: "", ahist: false, amore: false, older: false, cap: 600, gaps: new Set() });
+const TS_INACTIVE_MAX = 25;
+let tsTick = 0, tsLastActive = "";
+function tsEvict() {
+  const heavy = [];
+  for (const k of Object.keys(TS)) {
+    if (k === target) continue;
+    const s = TS[k];
+    if (s.msgs.length || s.acts.length || s.hLoaded || s.aLoaded) heavy.push(s);
+  }
+  if (heavy.length <= TS_INACTIVE_MAX) return;
+  heavy.sort((a, b) => a.used - b.used);
+  const drop = heavy.length - TS_INACTIVE_MAX;
+  for (let i = 0; i < drop; i++) {
+    const s = heavy[i];
+    if (!s.unread && !s.draft && !s.att && !s.pick) {
+      delete TS[s.t];
+    } else {
+      s.msgs.length = 0;
+      s.mk.clear();
+      s.acts.length = 0;
+      s.ak.clear();
+      s.gaps.clear();
+      s.hLoaded = s.aLoaded = s.ahist = s.amore = s.older = false;
+    }
+  }
+}
+const ts = t => {
+  let s = TS[t];
+  if (!s) {
+    s = TS[t] = { t, msgs: [], mk: new Set(), acts: [], ak: new Set(), hLoaded: false, aLoaded: false, unread: 0, draft: "", ahist: false, amore: false, older: false, cap: 600, gaps: new Set(), used: ++tsTick };
+    if (Object.keys(TS).length > TS_INACTIVE_MAX + 1) tsEvict();
+    return s;
+  }
+  if (t === target) {
+    s.used = ++tsTick;
+    if (tsLastActive !== target) {
+      tsLastActive = target;
+      tsEvict();
+    }
+  }
+  return s;
+};
 // Every conversation's history and activity are read again when next opened, except keep (the one being reread now).
 const tsStale = keep => { for (const k of Object.keys(TS)) if (k !== keep) TS[k].hLoaded = TS[k].aLoaded = false; };
 const byTs = (a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0;
@@ -10502,7 +10555,7 @@ function chatReuse(s) {
   return true;
 }
 function onActivity(a) {
-  if (a.source === "orchestrator" || a.type === "turn_start" || a.type === "turn_end" || a.type === "status") scheduleState();
+  if (a.type === "turn_start" || a.type === "turn_end" || a.type === "status" || a.type === "error" || (a.source === "orchestrator" && S && S.orchestrator && S.orchestrator.status !== "working")) scheduleState();
   ingestAct(a); todoActivity(a);
   if (a.type === "turn_end" && isLaneT(targetOfSource(a.source))) noteDone(targetOfSource(a.source), a.ts, true);
 }
@@ -27284,8 +27337,9 @@ async function rqLoad() {
   RQ.loaded = true;
   monSchedule(); homeSoon(); rqSheetPaint(); paintDecision();
   clearTimeout(RQ.mid);
-  const at = new Date(); RQ.mid = setTimeout(rqLoad, new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1).getTime() - at.getTime() + 1000);
+  const at = new Date(); RQ.mid = setTimeout(() => { RQ.mid = 0; if (!document.hidden) rqLoad(); }, new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1).getTime() - at.getTime() + 1000);
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && RQ.loaded && !RQ.mid) rqLoad(); });
 const rqSoon = () => { clearTimeout(RQ.t); RQ.t = setTimeout(rqLoad, 400); };
 
 const rqPcKey = pc => (pc ? pc.url : "");
@@ -28824,7 +28878,7 @@ function viewReport(unload) {
 }
 document.addEventListener("visibilitychange", () => viewReport());
 addEventListener("pagehide", () => viewReport(true));
-setInterval(viewReport, 2000);
+setInterval(() => { if (!document.hidden) viewReport(); }, 2000);
 
 /* ---- the list ---- */
 function convRows() {
