@@ -49,6 +49,61 @@ describe("classifyTests and planTier", () => {
 		]);
 	});
 
+	test("promotes pure static *-web tests and string/comment mentions to unit while keeping real WebView tests in web", () => {
+		const r = repo({
+			"hub/static-web.test.ts": `import { test } from "bun:test";\nimport { readFileSync } from "node:fs";\nexport const ok = readFileSync("a", "utf8");`,
+			"hub/inbox-only.test.ts": `import { test } from "bun:test";\nimport { inbox } from "./test-web.ts";\nexport const q = inbox();`,
+			"hub/string-mention.test.ts": `import { test } from "bun:test";\n// new Bun.WebView()\nexport const s = "const v = new Bun.WebView(); import { fakeHub } from './test-web.ts';";\nexport const t = \`new Bun.WebView()\`;`,
+			"hub/direct-wv.test.ts": `import { test } from "bun:test";\nexport const open = () => new Bun.WebView({ width: 390, height: 844 });`,
+			"hub/fakehub-web.test.ts": `import { fakeHub } from "./test-web.ts";\nexport const h = fakeHub();`,
+			"hub/layout-web.test.ts": `import { openPage } from "./layout-measure.ts";\nexport const p = openPage;`,
+			"hub/hangul-web.test.ts": `import { measure } from "./hangul-measure.ts";\nexport const m = measure;`,
+			"hub/shots-web.test.ts": `import { snap } from "./site-shots.ts";\nexport const s = snap;`,
+		});
+		const c = classifyTests(r);
+		expect(c.unit).toEqual(["hub/inbox-only.test.ts", "hub/static-web.test.ts", "hub/string-mention.test.ts"]);
+		expect(c.web).toEqual([
+			"hub/direct-wv.test.ts",
+			"hub/fakehub-web.test.ts",
+			"hub/hangul-web.test.ts",
+			"hub/layout-web.test.ts",
+			"hub/shots-web.test.ts",
+		]);
+		expect(c.slowOther).toEqual([]);
+	});
+
+	test("repo classification keeps real WebView tests in web and pure static tests in unit", () => {
+		const repoRoot = join(import.meta.dir, "..");
+		const c = classifyTests(repoRoot);
+		const unit = new Set(c.unit);
+		const web = new Set(c.web);
+		for (const promoted of [
+			"hub/decision-attach-web.test.ts",
+			"hub/message-spec-web.test.ts",
+			"hub/monitoring-split-web.test.ts",
+			"hub/nav-tabs-web.test.ts",
+			"hub/peers-public-web.test.ts",
+			"hub/peers-web.test.ts",
+			"hub/shortcuts-web.test.ts",
+			"hub/usage-countdown-web.test.ts",
+			"hub/web-structure-web.test.ts",
+			"scripts/test-tier.test.ts",
+		]) {
+			expect(unit.has(promoted)).toBe(true);
+			expect(web.has(promoted)).toBe(false);
+		}
+		for (const realWeb of [
+			"hub/row-anatomy-web.test.ts",
+			"hub/tap-targets-web.test.ts",
+			"hub/appbar-touch-web.test.ts",
+			"hub/accounts-harness-web.test.ts",
+			"site/demo-lang.test.ts",
+		]) {
+			expect(web.has(realWeb)).toBe(true);
+			expect(unit.has(realWeb)).toBe(false);
+		}
+	});
+
 	test("mergeJunit combines testsuite elements from multiple runs", () => {
 		const a = `<?xml version="1.0"?><testsuites><testsuite name="a" file="a.test.ts" failures="0"></testsuite></testsuites>`;
 		const b = `<?xml version="1.0"?><testsuites><testsuite name="b" file="b.test.ts" failures="1"></testsuite></testsuites>`;

@@ -5,11 +5,17 @@ import { join } from "node:path";
 const ROOT = join(import.meta.dir, "..");
 const TEST = /\.test\.(?:ts|tsx|js|mjs)$/;
 const SLOW_LIST = "scripts/slow-tests.txt";
-const SLOW_NAME = /-web\.test\.|golden|e2e|load-qa/;
+const SLOW_NAME = /golden|e2e|load-qa/;
 const E2E_NAME = /(?:^|\/)(?:install-e2e|load-qa|web-golden-web|test-slot|.*-e2e.*|seed)\.test\./;
-const WEB_NAME = /-web\.test\./;
-const WEB_CODE = /\bBun\.WebView\b|\bfakeHub\s*\(|from\s+["'][^"']*test-web\.ts["']/;
+const WEB_HELPER = /(?:^|\/)(?:layout-measure|hangul-measure|site-shots|split-shots)\.ts$/;
+const TEST_WEB = /(?:^|\/)test-web\.ts$/;
+const TEST_WEB_VIEW = /\b(?:fakeHub|closeViewPool|waitForViewPool)\b/;
 const REPORT = ".dotz-last-test.xml";
+const TRANSPILERS = {
+	ts: new Bun.Transpiler({ loader: "ts" }),
+	tsx: new Bun.Transpiler({ loader: "tsx" }),
+	js: new Bun.Transpiler({ loader: "js" }),
+};
 
 export type Tier = "unit" | "web" | "e2e" | "all";
 export type Tiers = { unit: string[]; web: string[]; e2e: string[]; slowOther: string[] };
@@ -25,9 +31,66 @@ const readSlow = (root: string): Set<string> => {
 	return new Set(existsSync(p) ? readFileSync(p, "utf8").split("\n").map(l => l.trim()).filter(Boolean) : []);
 };
 
+const transpilerFor = (file: string): Bun.Transpiler => (file.endsWith(".tsx") ? TRANSPILERS.tsx : file.endsWith(".ts") ? TRANSPILERS.ts : TRANSPILERS.js);
+
+const skipQuoted = (code: string, start: number, quote: string): number => {
+	let i = start + 1;
+	while (i < code.length) {
+		const c = code[i];
+		if (c === "\\") { i += 2; continue; }
+		if (c === quote || c === "\n") return i + 1;
+		i++;
+	}
+	return i;
+};
+
+const stripLiterals = (code: string): string => {
+	const out: string[] = [];
+	const skipTemplate = (start: number): number => {
+		let i = start + 1;
+		while (i < code.length) {
+			const c = code[i];
+			if (c === "\\") { i += 2; continue; }
+			if (c === "`") return i + 1;
+			if (c === "$" && code[i + 1] === "{") {
+				i += 2;
+				let depth = 1;
+				while (i < code.length && depth > 0) {
+					const ch = code[i]!;
+					if (ch === "\"" || ch === "'") i = skipQuoted(code, i, ch);
+					else if (ch === "`") i = skipTemplate(i);
+					else {
+						if (ch === "{") depth++;
+						else if (ch === "}") depth--;
+						out.push(ch);
+						i++;
+					}
+				}
+				continue;
+			}
+			i++;
+		}
+		return i;
+	};
+	let i = 0;
+	while (i < code.length) {
+		const c = code[i]!;
+		if (c === "\"" || c === "'") { i = skipQuoted(code, i, c); out.push(" "); continue; }
+		if (c === "`") { i = skipTemplate(i); out.push(" "); continue; }
+		out.push(c);
+		i++;
+	}
+	return out.join("");
+};
+
 const isWebTest = (root: string, file: string): boolean => {
-	if (file === "hub/update-gate-files.test.ts" || file === "hub/slash-message.test.ts") return false;
-	return WEB_NAME.test(file) || WEB_CODE.test(readFileSync(join(root, file), "utf8"));
+	const src = readFileSync(join(root, file), "utf8");
+	const tr = transpilerFor(file);
+	const imports = tr.scanImports(src);
+	if (imports.some(imp => WEB_HELPER.test(imp.path))) return true;
+	if (imports.some(imp => TEST_WEB.test(imp.path)) && TEST_WEB_VIEW.test(src)) return true;
+	if (!src.includes("WebView")) return false;
+	return /\bBun\.WebView\b/.test(stripLiterals(tr.transformSync(src)));
 };
 
 export function classifyTests(root: string): Tiers {

@@ -70,7 +70,6 @@ hub/custom-home-web.test.ts
 hub/custom-web.test.ts
 hub/decision-any-marker-web.test.ts
 hub/decision-archive-web.test.ts
-hub/decision-attach-web.test.ts
 hub/decision-choice-layout-web.test.ts
 hub/decision-delivery-web.test.ts
 hub/decision-detail-web.test.ts
@@ -176,7 +175,6 @@ hub/media-models-web.test.ts
 hub/mention-web.test.ts
 hub/menu-async-blur-web.test.ts
 hub/menu-leave-web.test.ts
-hub/message-spec-web.test.ts
 hub/messenger-e2e-discord.test.ts
 hub/messengers-web.test.ts
 hub/mobile-input-web.test.ts
@@ -196,11 +194,9 @@ hub/monitoring-feed-web.test.ts
 hub/monitoring-home-frame-web.test.ts
 hub/monitoring-needs-web.test.ts
 hub/monitoring-route-web.test.ts
-hub/monitoring-split-web.test.ts
 hub/monitoring-ux-web.test.ts
 hub/monitors-live-web.test.ts
 hub/multi-runtime-web.test.ts
-hub/nav-tabs-web.test.ts
 hub/needs-home-web.test.ts
 hub/no-tags-web.test.ts
 hub/notice-cards-web.test.ts
@@ -235,8 +231,6 @@ hub/peer-msg-web.test.ts
 hub/peer-notice-web.test.ts
 hub/peer-parity-web.test.ts
 hub/peer-toast-web.test.ts
-hub/peers-public-web.test.ts
-hub/peers-web.test.ts
 hub/picker-web.test.ts
 hub/project-chat-header-web.test.ts
 hub/project-ctx-chip-web.test.ts
@@ -311,7 +305,6 @@ hub/session-project-web.test.ts
 hub/settings-header-web.test.ts
 hub/settings-load-web.test.ts
 hub/settings-plugins-web.test.ts
-hub/shortcuts-web.test.ts
 hub/side-drawer-web.test.ts
 hub/sidebar-brand-web.test.ts
 hub/site-instances-web.test.ts
@@ -340,7 +333,6 @@ hub/unreplied-web.test.ts
 hub/update-bar-web.test.ts
 hub/upload-progress-web.test.ts
 hub/upstream-commits.test.ts
-hub/usage-countdown-web.test.ts
 hub/usage-primary-web.test.ts
 hub/viewport-parity-web.test.ts
 hub/volume-web.test.ts
@@ -353,7 +345,6 @@ hub/web-golden-web.test.ts
 hub/web-palette.test.ts
 hub/web-shell.test.ts
 hub/web-speed.test.ts
-hub/web-structure-web.test.ts
 hub/work-result-jump-web.test.ts
 hub/work-row-web.test.ts
 hub/worklog-claim-web.test.ts
