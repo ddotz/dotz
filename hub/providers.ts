@@ -15,7 +15,7 @@ import { hardPinned, stickyAccount } from "./account-sticky.ts";
 import { labeledAccountView } from "./accounts-api.ts";
 import { apiBudget, budgetSettings } from "./api-budget.ts";
 import { runLimited } from "./run-limited.ts";
-import { agyModels, agyRateLimits, agyUsage, resetsInMs, withAgy } from "./agy-usage.ts";
+import { agyModels, agyUsage, withAgy } from "./agy-usage.ts";
 import { codexUsage, withCodex } from "./codex-usage.ts";
 import { setModelsReader } from "./role-defaults.ts";
 import { activeModelForQuota, withPrimaryQuota } from "./usage-primary.ts";
@@ -27,7 +27,8 @@ import { rolesOn, runtimeIdOf } from "./runtime/runtime-id.ts";
 import { listWithSubscriptionModels } from "./runtime/omo-settings.ts";
 import { agyBin } from "./runtime/detect.ts";
 import { classifyProviderError, ControlError, OWNER_RETRY_MS, poolRetryAt, type ProviderErrorKind, resumeDelay, TRANSIENT_RETRIES, transientBackoff } from "./provider-errors.ts";
-export { classifyProviderError, ControlError, OWNER_RETRY_MS, poolRetryAt, type ProviderErrorKind, resumeDelay, TRANSIENT_RETRIES, transientBackoff };
+import { rateLimitDelay, setRateLimitQuotaReader } from "./rate-limit-delay.ts";
+export { classifyProviderError, ControlError, OWNER_RETRY_MS, poolRetryAt, type ProviderErrorKind, rateLimitDelay, resumeDelay, TRANSIENT_RETRIES, transientBackoff };
 
 export const mask = (key: string): string => (key.length < 12 ? `…${key.slice(-2)}` : `${key.startsWith("sk-") ? "sk-" : key.slice(0, 2)}…${key.slice(-4)}`);
 
@@ -775,13 +776,8 @@ export const resetQuotaForTest = (): void => {
 	quotaListeners.length = 0;
 };
 
-export async function rateLimitDelay(err: string, model: string, role: "orchestrator" | "lane" = "orchestrator", runtimeOverride?: string): Promise<{ ms: number; reset: boolean }> {
-	const id = runtimeOverride ?? runtimeIdOf(role);
-	if ((poolRetryAt(err) ?? 0) > Date.now() || resetsInMs(err) !== undefined) return resumeDelay(err, [], Date.now());
-	if (id === "agy" || model.startsWith("agy/")) return resumeDelay(err, await agyRateLimits(model), Date.now());
-	const provider = model.split("/")[0];
+setRateLimitQuotaReader(async (provider, role, id) => {
 	invalidate();
 	const reports = provider === "anthropic" ? [await anthropicUsage(role, id, true).catch(() => undefined)].filter(r => r !== undefined) : await usageReports(id === "omp").catch(() => []);
-	const limits = buildQuota(reports, []).providers.find(p => p.provider === provider)?.limits ?? [];
-	return resumeDelay(err, limits, Date.now());
-}
+	return buildQuota(reports, []).providers.find(p => p.provider === provider)?.limits ?? [];
+});

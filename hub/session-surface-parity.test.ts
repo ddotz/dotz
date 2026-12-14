@@ -274,7 +274,7 @@ describe("session and runtime surface parity matrix", () => {
 					expect(saved.promptSync?.contract).toBeTruthy();
 					expect(saved.promptSync?.runtime).toBeTruthy();
 					expect(saved.promptSync?.system).toEqual({ contract: saved.promptSync?.contract, runtime: saved.promptSync?.runtime });
-				} else if (rt.base.id === "omp") {
+				} else if (rt.base.caps.modeInSystem && !rt.base.caps.resumeKeepsSystem) {
 					expect(saved.promptSync).toBeUndefined();
 				} else {
 					expect(saved.promptSync?.contract).toBeTruthy();
@@ -284,7 +284,7 @@ describe("session and runtime surface parity matrix", () => {
 				const stalePrior: Record<string, unknown> =
 					rt.base.id === "agy"
 						? {}
-						: rt.base.id === "omp"
+						: rt.base.caps.modeInSystem && !rt.base.caps.resumeKeepsSystem
 							? {}
 							: { promptSync: { contract: "stale-contract-hash" } };
 				const resumed = createHarness({ surface, lifecycle: "resumed", runtimeKey: rt.key, runtimeId: rt.base.id, priorState: stalePrior });
@@ -298,7 +298,7 @@ describe("session and runtime surface parity matrix", () => {
 					expect(firstResumedPrompt).toContain(AGY_TOOL_HYGIENE);
 					expect(firstResumedPrompt).toContain(imageNote);
 					expect(firstResumedPrompt).toContain(fullContract);
-				} else if (rt.base.id === "omp") {
+				} else if (rt.base.caps.modeInSystem && !rt.base.caps.resumeKeepsSystem) {
 					expect(firstResumedPrompt).toBe(`[dotz inbox] ${surface.target} resumed-1`);
 				} else {
 					expect(firstResumedPrompt).toContain(fullContract);

@@ -13,8 +13,9 @@ async function rqLoad() {
   RQ.loaded = true;
   monSchedule(); homeSoon(); rqSheetPaint(); paintDecision();
   clearTimeout(RQ.mid);
-  const at = new Date(); RQ.mid = setTimeout(rqLoad, new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1).getTime() - at.getTime() + 1000);
+  const at = new Date(); RQ.mid = setTimeout(() => { RQ.mid = 0; if (!document.hidden) rqLoad(); }, new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1).getTime() - at.getTime() + 1000);
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && RQ.loaded && !RQ.mid) rqLoad(); });
 const rqSoon = () => { clearTimeout(RQ.t); RQ.t = setTimeout(rqLoad, 400); };
 
 const rqPcKey = pc => (pc ? pc.url : "");

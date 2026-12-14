@@ -203,7 +203,7 @@ export function nonAtomicWrites(prod: readonly Src[]): Counts {
 // Rule 8: external calls with no timeout or abort, per top dir except web. A bare spawn( counts only with process options (stdout, cwd, env ...), since
 // several modules have their own spawn(lane) helper.
 const FETCH = /(?<![\w$.])fetch\(/;
-const PROCESS = /(?<![\w$])(?:Bun\.)?(?:spawn|spawnSync|execSync|execFileSync)\(/;
+const PROCESS = /(?<![\w$.])(?:Bun\.)?(?:spawn|spawnSync|execSync|execFileSync)\(/;
 export function unboundedCalls(prod: readonly Src[]): Counts {
 	const out: Counts = {};
 	for (const { path, text } of prod) {
@@ -212,7 +212,7 @@ export function unboundedCalls(prod: readonly Src[]): Counts {
 			for (const m of hits(text, re)) {
 				if (/\bfunction\s+$/.test(text.slice(0, m.index))) continue;
 				const { end, code } = scan(text, m.index + m[0].length, ")");
-				if (/^\s*\{/.test(text.slice(end + 1)) || bounded.test(code)) continue;
+				if (/^\s*(?:\{|:\s*)/.test(text.slice(end + 1)) || bounded.test(code)) continue;
 				if (m[0] === "spawn(" && !/\b(?:stdout|stdin|stdio|cwd|env)\b/.test(code)) continue;
 				bump(out, topDir(path));
 			}

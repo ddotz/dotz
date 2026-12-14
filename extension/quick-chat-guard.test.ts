@@ -34,30 +34,43 @@ test("a quick chat process keeps the tools it needs for chat and small jobs", ()
 	}
 });
 
-test("orchestratorTools omits only the 8 unexempted tools in quick/mail convs while keeping dotz_channel, dotz_connect, and light/reflect intact, plus verbatim tool tokens", () => {
-	const OMITTED = ["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_auth", "dotz_peer", "dotz_verify", "dotz_escalate"];
-	const KEPT = ["dotz_channel", "dotz_connect", "dotz_send", "dotz_conv", "dotz_ledger", "dotz_recall"];
+test("orchestratorTools omits unexempted tools including dotz_channel and dotz_connect in quick/mail convs, marks rare tools search-exposed, and installs shortCache for quick/mail/ephemeral", () => {
+	const OMITTED = ["dotz_lane", "dotz_merge", "dotz_watch", "dotz_schedule", "dotz_auth", "dotz_peer", "dotz_verify", "dotz_escalate", "dotz_channel", "dotz_connect"];
+	const KEPT = ["dotz_send", "dotz_conv", "dotz_ledger", "dotz_recall"];
+	const RARE = ["dotz_auth", "dotz_ledger", "dotz_merge", "dotz_connect", "dotz_escalate"];
+	const EAGER = ["dotz_lane", "dotz_worker", "dotz_send", "dotz_channel", "dotz_watch", "dotz_schedule", "dotz_conv", "dotz_peer", "dotz_verify"];
 	const collect = (env: Record<string, string | undefined>) => {
-		const saved = { DOTZ_ORCHESTRATOR: process.env.DOTZ_ORCHESTRATOR, DOTZ_LANE: process.env.DOTZ_LANE, DOTZ_CONV: process.env.DOTZ_CONV, DOTZ_LIGHT: process.env.DOTZ_LIGHT };
-		const tools: { name: string; description: string }[] = [];
+		const saved = { DOTZ_ORCHESTRATOR: process.env.DOTZ_ORCHESTRATOR, DOTZ_LANE: process.env.DOTZ_LANE, DOTZ_CONV: process.env.DOTZ_CONV, DOTZ_LIGHT: process.env.DOTZ_LIGHT, DOTZ_SHORT_CACHE: process.env.DOTZ_SHORT_CACHE, DOTZ_EPHEMERAL: process.env.DOTZ_EPHEMERAL };
+		const tools: { name: string; description: string; exposure?: string }[] = [];
+		const events: string[] = [];
 		try {
 			Object.assign(process.env, env);
 			for (const k of Object.keys(saved)) if (env[k] === undefined) delete process.env[k];
-			sessionTools({ zod: jsonZod, on: () => {}, registerTool: (t: { name: string; description: string }) => void tools.push(t), sendMessage: () => {} });
+			sessionTools({ zod: jsonZod, on: (name: string) => void events.push(name), registerTool: (t: { name: string; description: string; exposure?: string }) => void tools.push(t), sendMessage: () => {} });
 		} finally {
 			for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
 		}
-		return tools;
+		return { tools, events };
 	};
 	for (const conv of ["quick", "mail:acme-1"]) {
-		const names = collect({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: conv, DOTZ_LIGHT: "1" }).map(t => t.name);
+		const { tools, events } = collect({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: conv, DOTZ_LIGHT: "1" });
+		const names = tools.map(t => t.name);
 		expect(names.sort()).toEqual([...KEPT].sort());
 		for (const o of OMITTED) expect(names).not.toContain(o);
+		expect(events).toContain("before_provider_request");
 	}
-	const reflectNames = collect({ DOTZ_ORCHESTRATOR: "1", DOTZ_LIGHT: "1" }).map(t => t.name);
+	expect(collect({ DOTZ_ORCHESTRATOR: "1", DOTZ_CONV: "ephemeral:1" }).events).toContain("before_provider_request");
+	expect(collect({ DOTZ_ORCHESTRATOR: "1", DOTZ_SHORT_CACHE: "1" }).events).toContain("before_provider_request");
+	expect(collect({ DOTZ_ORCHESTRATOR: "1" }).events).not.toContain("before_provider_request");
+
+	const reflectNames = collect({ DOTZ_ORCHESTRATOR: "1", DOTZ_LIGHT: "1" }).tools.map(t => t.name);
 	expect(reflectNames).toEqual(expect.arrayContaining([...KEPT, ...OMITTED]));
 
-	const byName = Object.fromEntries(collect({ DOTZ_ORCHESTRATOR: "1" }).map(t => [t.name, t.description]));
+	const mainTools = collect({ DOTZ_ORCHESTRATOR: "1" }).tools;
+	const byName = Object.fromEntries(mainTools.map(t => [t.name, t.description]));
+	const exposureByName = Object.fromEntries(mainTools.map(t => [t.name, t.exposure]));
+	for (const name of RARE) expect(exposureByName[name]).toBe("search");
+	for (const name of EAGER) expect(exposureByName[name]).toBeUndefined();
 	for (const tok of ["Done when:", "command", "file", "url", "merged", "worker_model", "hours", "title"]) expect(byName.dotz_lane).toContain(tok);
 	for (const tok of ["DOTZ_FAIL", "DOTZ_ITEM", "$DOTZ_WATCH_STATE_DIR", "DOTZ_APPROVED=1"]) expect(byName.dotz_watch).toContain(tok);
 	for (const tok of ["from_mail", "mail_minutes", "NEVER ask/accept in chat"]) expect(byName.dotz_auth).toContain(tok);

@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 export type BannedHit = { word: string; use?: string };
 // `at: "start"`: the word counts only where the text opens (after a status tag such as [done]), e.g. an address the owner does not want as the first word.
-type Entry = BannedHit & { re: RegExp };
+type Entry = BannedHit & { re: RegExp; replaceRe: RegExp; start: boolean };
 
 const defaultDir = (): string => process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
 export const wordsFile = (dataDir: string = defaultDir()): string => join(dataDir, "custom", "words.json");
@@ -15,7 +15,9 @@ export const wordsFile = (dataDir: string = defaultDir()): string => join(dataDi
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // A space in the word matches any run of whitespace, including none.
 const STATUS = "^\\s*(?:\\[[^\\]\n]{1,12}\\]\\s*)?";
-const compile = (word: string, start: boolean): RegExp => new RegExp((start ? STATUS : "") + word.split(/\s+/).map(escape).join("\\s*"), "iu");
+const patternOf = (word: string): string => word.split(/\s+/).map(escape).join("\\s*");
+const compile = (word: string, start: boolean): RegExp => new RegExp((start ? STATUS : "") + patternOf(word), "iu");
+const compileReplace = (word: string, start: boolean): RegExp => (start ? new RegExp(`(${STATUS})${patternOf(word)}`, "iu") : new RegExp(patternOf(word), "giu"));
 
 const cache = new Map<string, { mtimeMs: number; entries: Entry[] }>();
 
@@ -40,7 +42,8 @@ function load(dataDir: string): Entry[] {
 			for (const w of words) {
 				const word = typeof w?.word === "string" ? w.word.trim() : "";
 				if (!word) continue;
-				entries.push({ word, ...(typeof w.use === "string" && w.use.trim() ? { use: w.use.trim() } : {}), re: compile(word, w.at === "start") });
+				const start = w.at === "start";
+				entries.push({ word, ...(typeof w.use === "string" && w.use.trim() ? { use: w.use.trim() } : {}), re: compile(word, start), replaceRe: compileReplace(word, start), start });
 			}
 		}
 	} catch {
@@ -64,6 +67,31 @@ export function bannedHits(text: string, dataDir?: string): BannedHit[] {
 }
 
 // One English line for the model.
+export function autoReplaceBanned(text: string, dataDir?: string): { text: string; replaced: BannedHit[]; remaining: BannedHit[] } {
+	const dir = dataDir ?? defaultDir();
+	const entries = load(dir);
+	const matched: Entry[] = [];
+	const seen = new Set<string>();
+	for (const e of entries) {
+		if (seen.has(e.word) || !e.re.test(text)) continue;
+		seen.add(e.word);
+		matched.push(e);
+	}
+	if (!matched.length) return { text, replaced: [], remaining: [] };
+	if (matched.some(e => !e.use)) {
+		return { text, replaced: [], remaining: matched.map(e => ({ word: e.word, ...(e.use ? { use: e.use } : {}) })) };
+	}
+	let next = text;
+	const replaced: BannedHit[] = [];
+	for (const e of matched) {
+		next = e.start
+			? next.replace(e.replaceRe, (_m, lead: string) => `${lead}${e.use!}`)
+			: next.replace(e.replaceRe, () => e.use!);
+		replaced.push({ word: e.word, use: e.use! });
+	}
+	return { text: next, replaced, remaining: bannedHits(next, dir) };
+}
+
 export function bannedNote(hits: BannedHit[], dataDir?: string): string {
 	const list = hits.map(h => (h.use ? `"${h.word}" -> use "${h.use}"` : `"${h.word}" -> reword it`)).join("; ");
 	return `Blocked by the owner's word list (${wordsFile(dataDir)}): ${list}. Rewrite those words and send again.`;

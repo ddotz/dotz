@@ -67,11 +67,29 @@ export function createOrchestrator(opts: OrchOpts) {
 		return went;
 	}
 	const stuck = orchStuck({ key: opts.key, pid: orchestratorPid, sessionFile: () => orch.sessionFile, working: () => orch.status === "working", busy: () => workerCount() > 0, asyncWait: () => s.adapter?.id === "agy", abort: () => ((s.turnFailed = true), s.proc?.abort()), restart: why => restart(why, true), alert: text => s.onAlert(text) });
+	let savedCache: { mtimeMs: number; size: number; value: Saved } | undefined;
 	const saved = (): Saved => {
+		if (!existsSync(opts.stateFile)) {
+			savedCache = undefined;
+			return {};
+		}
+		const st = statSync(opts.stateFile);
+		if (savedCache && savedCache.mtimeMs === st.mtimeMs && savedCache.size === st.size) return { ...savedCache.value };
 		const r = readState(opts.stateFile, line => log(`${who} ${line}`));
-		return r.state === "ok" && r.value && typeof r.value === "object" && !Array.isArray(r.value) ? (r.value as Saved) : {};
+		const val = r.state === "ok" && r.value && typeof r.value === "object" && !Array.isArray(r.value) ? (r.value as Saved) : {};
+		savedCache = r.state === "ok" ? { mtimeMs: st.mtimeMs, size: st.size, value: val } : undefined;
+		return { ...val };
 	};
-	const save = (patch: Saved) => writeAtomic(opts.stateFile, `${JSON.stringify({ ...saved(), ...patch }, null, 2)}\n`);
+	const save = (patch: Saved) => {
+		const next = { ...saved(), ...patch };
+		writeAtomic(opts.stateFile, `${JSON.stringify(next, null, 2)}\n`);
+		if (existsSync(opts.stateFile)) {
+			const st = statSync(opts.stateFile);
+			savedCache = { mtimeMs: st.mtimeMs, size: st.size, value: next };
+		} else {
+			savedCache = undefined;
+		}
+	};
 	const promptSync = createPromptSync(ps => save({ promptSync: ps }));
 	const episode = createErrorEpisode({ who, agent: "orchestrator", orch, ask: e => s.onError(e), notice: text => s.onNotice(text) });
 	const { markError, clearError } = episode;

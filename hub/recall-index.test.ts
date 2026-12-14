@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { buildNote } from "./day-note.ts";
 import { ingest, openRecall, pendingDocs, putVec, tokenize } from "./recall-index.ts";
+import { sessionDirs } from "./recall-cli.ts";
 import { openDoc, search } from "./recall-search.ts";
 
 let root = "", dataDir = "", db: Database;
@@ -235,5 +236,47 @@ describe("day notes", () => {
 		syncNotes();
 		expect(count()).toBe(1);
 		expect(find("giraffe")).toHaveLength(0);
+	});
+});
+
+describe("structured memory and runtime roots", () => {
+	test("indexes owner.md, ledger.json and custom/recipes/*/recipe.md with mtime tracking and deletion cleanup", () => {
+		mkdirSync(join(dataDir, "memory"), { recursive: true });
+		mkdirSync(join(dataDir, "custom", "recipes", "cf-pages"), { recursive: true });
+		const ownerFile = join(dataDir, "memory", "owner.md");
+		const ledgerFile = join(dataDir, "ledger.json");
+		const recipeFile = join(dataDir, "custom", "recipes", "cf-pages", "recipe.md");
+
+		writeFileSync(ownerFile, "# Owner\n\n## Core\n- Always use bun instead of npm for cobalt workspace\n");
+		writeFileSync(ledgerFile, JSON.stringify([{ id: "l1", what: "renew mercury domain cert", due: "2026-12-20", next: "check registrar", state: "open", source: { kind: "mail", project: "ch:42" }, created: "2026-12-10T00:00:00Z" }]));
+		writeFileSync(recipeFile, "---\nname: Deploy Cloudflare Pages\nwhen: publishing static site to cloudflare\n---\nRun wrangler deploy with oxygen preset.\n");
+
+		const r1 = ingest(db, { roots: [], dataDir });
+		expect(r1.docs).toBe(3);
+		expect(find("cobalt")[0]?.kind).toBe("memory");
+		expect(find("mercury")[0]?.kind).toBe("ledger");
+		expect(find("oxygen")[0]?.kind).toBe("recipe");
+		expect(openDoc(db, find("oxygen")[0]!.id)?.answer).toContain("wrangler deploy");
+
+		const r2 = ingest(db, { roots: [], dataDir });
+		expect(r2.docs).toBe(0);
+
+		rmSync(recipeFile);
+		ingest(db, { roots: [], dataDir });
+		expect(find("oxygen")).toHaveLength(0);
+	});
+
+	test("sessionDirs adds claude and agy session roots when present on disk", () => {
+		const fakeHome = join(dataDir, "fake-home");
+		const claudeDir = join(fakeHome, ".claude", "projects");
+		const agyDir = join(fakeHome, ".gemini", "antigravity-cli", "brain");
+		expect(sessionDirs({}, fakeHome)).not.toContain(claudeDir);
+		expect(sessionDirs({}, fakeHome)).not.toContain(agyDir);
+
+		mkdirSync(claudeDir, { recursive: true });
+		mkdirSync(agyDir, { recursive: true });
+		const dirs = sessionDirs({}, fakeHome);
+		expect(dirs).toContain(claudeDir);
+		expect(dirs).toContain(agyDir);
 	});
 });

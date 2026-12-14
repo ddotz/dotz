@@ -12,6 +12,7 @@ import { chainAfter, fallbackChain, lanesMaxWorkers, log, orchestratorModel, par
 import { keyedWorker } from "../fallback.ts";
 import { DEFAULT_LOOKUP_MODEL, lookupModel, workersOf } from "../lanegates.ts";
 import { classifyProviderError } from "../providers.ts";
+import { workerRoutesOf } from "../worker-routes.ts";
 import { spawnAgent } from "./agent-proc.ts";
 import { detectBinary } from "./detect.ts";
 import { closeHostsOf, OMO, recordStarted, TELEMETRY_OFF_ENV, ULTRATHINK_OFF_ENV } from "./omo-hosts.ts";
@@ -212,9 +213,41 @@ function writeProfile(name: string, profile: Record<string, unknown>, file: stri
 	return name;
 }
 
+const LIGHT_CATEGORIES = new Set(["quick", "unspecified-low"]);
+const HARD_CATEGORIES = new Set(["deep-high", "ultrabrain", "architect"]);
+
+const isShortCache = (o: SpawnOpts): boolean => {
+	const conv = o.env.DOTZ_CONV ?? o.env.DOTZ_CONV_KEY;
+	return Boolean(
+		o.crossWorker ||
+			o.role === "lane" ||
+			o.lane ||
+			o.env.DOTZ_SHORT_CACHE === "1" ||
+			o.env.DOTZ_EPHEMERAL === "1" ||
+			conv === "quick" ||
+			conv?.startsWith("mail:") ||
+			conv?.startsWith("ephemeral:"),
+	);
+};
+
 export function writeWorkerProfile(lane: { workerModel: string; workerFallback?: string[]; workerSlots?: number }, file = omoConfigFile()): string | undefined {
-	const models = [lane.workerModel, ...(lane.workerFallback ?? [])].map(categoryModel);
-	return writeProfile(workerProfileName(lane.workerModel), { task: workerTask(lane.workerSlots ?? lanesMaxWorkers()), memory: { enabled: false }, categories: Object.fromEntries(WORKER_CATEGORIES.map(c => [c, { models, prompt_append: WORKER_RULE }])) }, file);
+	const base = [lane.workerModel, ...(lane.workerFallback ?? [])].map(categoryModel);
+	const dedup = (list: ReturnType<typeof categoryModel>[]) =>
+		list.filter((m, i, all) => all.findIndex(x => x.model === m.model && x.reasoning === m.reasoning) === i);
+	let routes: ReturnType<typeof workerRoutesOf> | undefined;
+	if (!/-apikey\//.test(lane.workerModel)) {
+		try {
+			routes = workerRoutesOf(lane.workerModel);
+		} catch (e) {
+			log(`omo: workerRoutesOf(${lane.workerModel}) failed (${(e as Error).message}); using configured worker model`);
+		}
+	}
+	const modelsFor = (category: string) => {
+		if (!routes) return base;
+		const tier = LIGHT_CATEGORIES.has(category) ? routes.light.selector : HARD_CATEGORIES.has(category) ? routes.hard.selector : routes.standard.selector;
+		return dedup([categoryModel(tier), ...base]);
+	};
+	return writeProfile(workerProfileName(lane.workerModel), { task: workerTask(lane.workerSlots ?? lanesMaxWorkers()), memory: { enabled: false }, categories: Object.fromEntries(WORKER_CATEGORIES.map(c => [c, { models: modelsFor(c), prompt_append: WORKER_RULE }])) }, file);
 }
 
 // The orchestrator's own task workers had the same gap: OmO's shared rpc host, no dotz, no output caps. Its profile
@@ -329,7 +362,7 @@ export const omo: RuntimeAdapter = {
 	// OmO writes the 1h prompt cache when started with PI_CACHE_RETENTION=long (start below; measured 2026-10-20: a full cache
 	// read after a 6.7-minute gap), so the idle keepalive pays off as on omp. OmO's usage records never show it: senpi's
 	// claude-sdk-oauth stream drops the cacheWrite1h field, so nothing here reads that field.
-	caps: { steer: "native", subagents: "transcript-only", contextNumbers: "exact", compact: "rpc", sessionTranscript: true, promptCacheKeepalive: true, contextLimit: "compact", abortCompact: true, extension: true },
+	caps: { steer: "native", subagents: "transcript-only", contextNumbers: "exact", compact: "rpc", sessionTranscript: true, promptCacheKeepalive: true, contextLimit: "compact", abortCompact: true, extension: true, modeInSystem: true },
 	start(o) {
 		const onKey = keyedWorker(o.env);
 		const key = keyProviderOf(o);
@@ -337,8 +370,8 @@ export const omo: RuntimeAdapter = {
 		telemetryOff();
 		if (o.role === "orchestrator" && !o.lane) try { syncKeepRecent(o.cwd); } catch (e) { log(`omo keep_recent not written: ${(e as Error).message}`); }
 		const launcher = senpiLauncher();
-		// stickyEnv() is the account at spawn; a running process follows later switches by itself (the dotz extension re-pins it at each turn).
-		const proc = spawnAgent(omoArgs(o), { cwd: o.cwd, env: withoutApiKeys({ PI_CACHE_RETENTION: "long", ...(process.env.SENPI_BIN || !launcher ? {} : { SENPI_BIN: launcher }), ...process.env, ...stickyEnv(), ...o.env, ...(o.crossWorker ? { PI_CACHE_RETENTION: "short" } : {}), ...TELEMETRY_OFF_ENV, ...ULTRATHINK_OFF_ENV, ...PROMPT_SURFACE_ENV, ...(profile ? { OMO_PROFILE: profile } : {}), DOTZ_RUNTIME: "omo" }) });
+		const short = isShortCache(o);
+		const proc = spawnAgent(omoArgs(o), { cwd: o.cwd, env: withoutApiKeys({ ...(short ? {} : { PI_CACHE_RETENTION: "long" }), ...(process.env.SENPI_BIN || !launcher ? {} : { SENPI_BIN: launcher }), ...process.env, ...stickyEnv(), ...o.env, ...(short ? { PI_CACHE_RETENTION: "short" } : {}), ...TELEMETRY_OFF_ENV, ...ULTRATHINK_OFF_ENV, ...PROMPT_SURFACE_ENV, ...(profile ? { OMO_PROFILE: profile } : {}), DOTZ_RUNTIME: "omo" }) });
 		recordStarted(proc.pid);
 		void proc.exited.then(() => closeHostsOf(proc.pid));
 		const agent = new OmoProcess(proc, o.role === "orchestrator" ? "o" : "h", translateFrame);

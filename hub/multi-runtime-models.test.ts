@@ -280,8 +280,8 @@ describe("cross-worker deterministic prefix, session_key reuse, & /api/cross-wor
 			expect(r1.status).toBe("done");
 			expect(r2.status).toBe("done");
 			expect(r3.status).toBe("done");
-			expect(calls[0]!.systemNote).toBe(CROSS_WORKER_SYSTEM_NOTE);
-			expect(calls[1]!.systemNote).toBe(CROSS_WORKER_SYSTEM_NOTE);
+			expect(calls[0]!.systemNote).toStartWith(CROSS_WORKER_SYSTEM_NOTE);
+			expect(calls[1]!.systemNote).toBe(calls[0]!.systemNote);
 			expect(calls[0]!.crossWorker).toBe(true);
 			expect(calls[0]!.env.PI_CACHE_RETENTION).toBe("short");
 			expect(calls[0]!.resume).toBeUndefined();

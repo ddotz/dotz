@@ -49,3 +49,19 @@ test("the extension registers a context handler that declares it does not mutate
 	expect(r.messages[2].content).toEqual([{ type: "text", text: "a" }]);
 	expect(seen[0].fn({ type: "context", messages: [] })).toBeUndefined();
 });
+
+test("keep/drop predicate is invariant across subsequent post-compaction user turns so turn 2 never busts cache", () => {
+	const midTurn1 = [summary(1000), user(800), assistant(810, [think, call]), result(820)];
+	expect(dropKeptThinking(midTurn1)).toBeUndefined();
+	const midTurn2 = [...midTurn1, assistant(1050, [think, { type: "text", text: "finished" }]), user(1100)];
+	expect(dropKeptThinking(midTurn2)).toBeUndefined();
+
+	const mixed1 = [summary(1000), user(700), assistant(710, [think, { type: "text", text: "earlier" }]), user(800), assistant(810, [think, call]), result(820)];
+	const out1 = dropKeptThinking(mixed1)!;
+	expect(out1[2].content).toEqual([{ type: "text", text: "earlier" }]);
+	expect(out1[4].content).toEqual([think, call]);
+	const mixed2 = [...mixed1, assistant(1050, [think, { type: "text", text: "done" }]), user(1100)];
+	const out2 = dropKeptThinking(mixed2)!;
+	expect(out2.slice(0, mixed1.length)).toEqual(out1);
+	expect(out2[6]).toBe(mixed2[6]);
+});

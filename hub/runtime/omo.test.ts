@@ -7,27 +7,41 @@ import { cfg } from "../config.ts";
 import { jsonZod, params } from "../../extension/schema.ts";
 import { eventsFromFrame } from "./omp.ts";
 import { hostsOf, listHosts } from "./omo-hosts.ts";
-import { LOOKUP_MODEL, ORCHESTRATOR_WORKERS, omoArgs, omoConfigFile, omoSelector, orchestratorWorkerModel, parseJsonc, translateFrame, WORKER_CATEGORIES, WORKER_RULE, WORKER_TASK, writeOrchestratorProfile, writeWorkerProfile } from "./omo.ts";
+import { workerRoutesOf } from "../worker-routes.ts";
+import { LOOKUP_MODEL, omo, ORCHESTRATOR_WORKERS, omoArgs, omoConfigFile, omoSelector, orchestratorWorkerModel, parseJsonc, translateFrame, WORKER_CATEGORIES, WORKER_RULE, WORKER_TASK, writeOrchestratorProfile, writeWorkerProfile } from "./omo.ts";
 
-test("a lane's worker model becomes a dotz profile of omo.json: every category on it, then its fallbacks; other keys stay", () => {
+test("a lane's worker model becomes a dotz profile of omo.json with difficulty-based category routing and fallbacks; other keys stay", () => {
 	const file = join(mkdtempSync(join(tmpdir(), "omo-home-")), "omo.json");
 	writeFileSync(file, JSON.stringify({ categories: { quick: { model: "x/y" } }, profiles: { mine: { categories: {} } } }));
-	const name = writeWorkerProfile({ workerModel: "anthropic/claude-sonnet-5-5:high", workerFallback: ["anthropic/claude-opus-5-5:medium"], workerSlots: 2 }, file);
+	const anchor = "anthropic/claude-sonnet-5-5:high";
+	const routes = workerRoutesOf(anchor);
+	const expectedOf = (selector: string) => {
+		const mapped = omoSelector(selector);
+		const i = mapped.lastIndexOf(":");
+		return { model: mapped.slice(0, i), reasoning: mapped.slice(i + 1) };
+	};
+	const name = writeWorkerProfile({ workerModel: anchor, workerFallback: ["anthropic/claude-opus-5-5:medium"], workerSlots: 2 }, file);
 	expect(name).toBe("dotz-workers-anthropic-claude-sonnet-5-5-high");
 	const doc = JSON.parse(readFileSync(file, "utf8"));
 	expect(doc.categories).toEqual({ quick: { model: "x/y" } });
 	expect(doc.profiles.mine).toEqual({ categories: {} });
 	expect(Object.keys(doc.profiles[name!].categories)).toEqual(WORKER_CATEGORIES);
-	expect(doc.profiles[name!].categories.quick.models).toEqual([
+	expect(doc.profiles[name!].categories.quick.models[0]).toEqual(expectedOf(routes.light.selector));
+	expect(doc.profiles[name!].categories["unspecified-low"].models[0]).toEqual(expectedOf(routes.light.selector));
+	expect(doc.profiles[name!].categories["unspecified-high"].models).toEqual([
 		{ model: "anthropic-subscription/claude-sonnet-5-5", reasoning: "high" },
 		{ model: "anthropic-subscription/claude-opus-5-5", reasoning: "medium" },
 	]);
-	// Workers run as child processes of the lane: they inherit its environment and extensions (dotz output caps and rules).
+	expect(doc.profiles[name!].categories.writing.models[0]).toEqual(expectedOf(routes.standard.selector));
+	expect(doc.profiles[name!].categories["deep-high"].models[0]).toEqual(expectedOf(routes.hard.selector));
+	expect(doc.profiles[name!].categories.ultrabrain.models[0]).toEqual(expectedOf(routes.hard.selector));
+	expect(doc.profiles[name!].categories.architect.models[0]).toEqual(expectedOf(routes.hard.selector));
+	expect(doc.profiles[name!].categories.quick.models).toContainEqual({ model: "anthropic-subscription/claude-sonnet-5-5", reasoning: "high" });
 	expect(doc.profiles[name!].task).toEqual({ max_depth: 2, process_runner: "child-process", default_execution_mode: "process", resident_idle_timeout_ms: 300_000, default_concurrency: 2, global_concurrency: 2 });
 	for (const c of WORKER_CATEGORIES) expect(doc.profiles[name!].categories[c].prompt_append).toBe(WORKER_RULE);
 	expect(WORKER_RULE).toContain("[fail]");
-	// OmO memory is off for the workers too (the lane runs with --omo-senpi-memory-disabled, which workers do not inherit).
 	expect(doc.profiles[name!].memory).toEqual({ enabled: false });
+	expect(omo.caps.modeInSystem).toBe(true);
 });
 
 test("lanes.max_workers and lanes.worker_idle_min set the lane profile's worker cap and release time; the orchestrator's workers are not capped", () => {

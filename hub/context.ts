@@ -8,13 +8,11 @@ import type { AgentEvent } from "./runtime/types.ts";
 type CompactState = "queued" | "compacting" | "done" | "error";
 export type Compaction = { state?: CompactState; at?: string; tokensBefore?: number; error?: string };
 // `ahead`: the running compaction was started at rest, ahead of the compaction point; `aborting`: its abort was asked for.
-export type Ctx = { tokens: number; window: number; compaction: Compaction; retried?: boolean; ahead?: { who: string; reason: string; tokens: number; t0: number }; aborting?: boolean; last?: { at: number; left?: number } };
+export type Ctx = { tokens: number; window: number; compaction: Compaction; retried?: boolean; ahead?: { who: string; reason: string; tokens: number; t0: number; ownerWaitingAt?: number }; aborting?: boolean; last?: { at: number; left?: number } };
 
 export const newCtx = (): Ctx => ({ tokens: 0, window: 0, compaction: {} });
 
-// How a process is driven: whether it can take a compaction now, how to start one, how to re-read its numbers.
-// `waitOnly`: the runtime cannot abort a compaction but may start one at rest (caps.restCompact); an owner message waits for it to end.
-export type CompactPort = { idle: () => boolean; compact: () => void; refreshUsage: () => void; abort?: () => void; waitOnly?: boolean };
+export type CompactPort = { idle: () => boolean; compact: () => void; refreshUsage: () => void; abort?: () => void; waitOnly?: boolean; onOwnerWait?: () => void };
 
 // A conversation at rest (no turn, nothing queued, deferred or held, no worker, quiet for REST_QUIET_MS) past this share of its compaction
 // point is compacted ahead of time, while the 1h prompt cache of its last turn is still warm (keepalive pings start at 50 min).
@@ -131,7 +129,13 @@ export function requestAhead(c: Ctx, port: CompactPort, who: string, reason: str
 // An owner message arrived: a compaction started ahead of time is aborted (the message is delivered once it reports back). False when
 // the running compaction is the normal one, its abort was already asked for, or the runtime cannot abort (the message is held until the end).
 export function abortAhead(c: Ctx, port: CompactPort): boolean {
-	if (c.compaction.state !== "compacting" || !c.ahead || c.aborting || !port.abort || port.waitOnly) return false;
+	if (c.compaction.state !== "compacting" || !c.ahead || c.aborting) return false;
+	if (port.waitOnly) {
+		c.ahead.ownerWaitingAt ??= Date.now();
+		port.onOwnerWait?.();
+		return false;
+	}
+	if (!port.abort) return false;
 	c.aborting = true;
 	port.abort();
 	return true;

@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
+import { createAskFollowup, isCardRelevant } from "./ask-followup.ts";
 import { emit } from "./events.ts";
 import { flush, sendWeb } from "./intake.ts";
 import { allNotices, resetNoticesForTest } from "./notices.ts";
@@ -45,4 +46,52 @@ test("a turn that closes the question with a <resolves> line gets no follow-up",
 	await ownerTurn("반영했어요.\n<resolves>무엇을 dotz에 가져올까요</resolves>");
 	expect(open()).toHaveLength(0);
 	expect(followUps()).toHaveLength(0);
+});
+
+test("an unrelated new topic message does not trigger a wasteful follow-up turn", async () => {
+	await sendWeb({ channel: "web", text: "내일 오후 3시에 서울역 미팅 일정 등록하고 관련 메일 찾아줘", mode: "default", login: "local" });
+	flush("web");
+	const p = queue.queued().at(-1)!;
+	queue.onPrompt(p.text);
+	queue.onAnswer("일정 등록하고 메일을 확인했어요.");
+	queue.settleTurn();
+	expect(followUps()).toHaveLength(0);
+	expect(open()).toHaveLength(1);
+});
+
+test("relevance gate recognizes numbers, option labels, subject keywords and skips unrelated questions", () => {
+	const card = { title: TITLE };
+	const labels = ["1) 셋 다 가져오기", "2) 분리와 창 순서만", "3) 그대로 두기"];
+	expect(isCardRelevant("2번으로 진행해줘", card, labels)).toBe(true);
+	expect(isCardRelevant("분리와 창 순서로 해보자, 나머지는 나중에 볼게", card, labels)).toBe(true);
+	expect(isCardRelevant("dotz에 가져오는 건 이번 주 안으로 끝내자", card, labels)).toBe(true);
+	expect(isCardRelevant("오늘 날씨 어때?", card, labels)).toBe(false);
+	expect(isCardRelevant("이번 주 법인카드 영수증 정리해서 엑셀로 만들어줘", card, labels)).toBe(false);
+});
+
+test("per-(cardId, msgId) dedup prevents firing duplicate follow-up turns for the same message", () => {
+	let waiting = ["m-1"];
+	const fired: string[][] = [];
+	const af = createAskFollowup({
+		untouched: listed => [...listed],
+		waiting: () => waiting,
+		followUp: (_k, _t, titles) => {
+			fired.push(titles);
+			return `followup:${titles.join(",")}`;
+		},
+		judging: () => {},
+		keptOpen: () => {},
+		log: () => {},
+	});
+	const listed = [{ id: "card-1", title: TITLE, updated: "2026-12-14T00:00:00Z" }];
+	af.asked("web", { key: "main", refs: ["m-1"], listed, said: { ts: "t1", text: "2번으로 해줘" } });
+	waiting = [];
+	af.turnEnded("main");
+	expect(fired).toHaveLength(1);
+
+	waiting = ["m-1"];
+	af.asked("web", { key: "main", refs: ["m-1"], listed, said: { ts: "t1", text: "2번으로 해줘" } });
+	waiting = [];
+	af.turnEnded("main");
+	expect(fired).toHaveLength(1);
 });

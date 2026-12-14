@@ -4,6 +4,7 @@
 // came back, until a message reached it). The mark is on disk, so a parked lane keeps it through a restart; a turn that gets an
 // answer clears it. The resume is the laneTransient turn on the same session, which carries what the lane already sent.
 import { quietOmoWork, quietOmpWork } from "./bgwork.ts";
+import { boundedSet } from "./bounded.ts";
 import { msg } from "./i18n.ts";
 import { resumeLane } from "./lanerun.ts";
 import { prompt } from "./laneprompt.ts";
@@ -14,7 +15,7 @@ import type { Interrupted } from "./orch-error.ts";
 import { classifyProviderError } from "./providers.ts";
 
 // Workers already counted: a lane that was resumed and left its worker alone is not marked again by the same worker.
-const counted = new Set<string>();
+const counted = boundedSet<string>(1000);
 
 function markStalled(lane: Lane): void {
 	for (const w of [...quietOmoWork(lane.sessionFile), ...quietOmpWork(lane.sessionFile)]) {
@@ -49,6 +50,7 @@ export function interruptedLanes(): Interrupted[] {
 		}
 		out.push({
 			key: `lane ${lane.name}`,
+			provider: lane.activeModel || lane.model,
 			due: () => due(lane),
 			resume: () => resume(lane),
 			rearm: () => {

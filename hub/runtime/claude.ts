@@ -569,7 +569,7 @@ function args(o: SpawnOpts, settings: string, autocompact: number | undefined, h
 
 const base: RuntimeAdapter = {
 	id: "claude",
-	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", restCompact: true, ownerHooks: true, doneGate: "plugin" },
+	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "compact", restCompact: true, ownerHooks: true, modeInSystem: true, doneGate: "plugin" },
 	start(o) {
 		if (o.role === "lane" && !o.lane && !o.crossWorker) throw new Error("a lane needs its lane options");
 		const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;

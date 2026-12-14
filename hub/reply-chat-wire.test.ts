@@ -225,7 +225,7 @@ test("a marker-only answer marks the waiting owner message answered", async () =
 	awaiting.set(target, [{ ref: "m-b4" }]);
 	expect(await out(target, "[revise RE00002] 짧게")).toEqual({ delivered: true });
 	expect((await answered).state).toBe("answered");
-	expect(awaiting.get(target)).toEqual([]);
+	expect(awaiting.get(target) ?? []).toEqual([]);
 });
 
 // B3 (server.md S4): a marker no open card takes runs nothing and its line is not stored or shown.

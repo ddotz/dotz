@@ -8,13 +8,17 @@
 // - removeSessionsFor: the session folders of one throwaway cwd, for a probe that is done with it.
 // - closeDeadLaneTasks: state.json open tasks waiting on an ended lane are moved to a history file with the reason.
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gzip, gzipSync } from "node:zlib";
 import { writeAtomic } from "./config.ts";
 import { isLimitWait, withoutLimitWait } from "./limitwait.ts";
 import { TEMP_PATH } from "./live-guard.ts";
 import { ompSessionsDir } from "./omp-dirs.ts";
+
+const gzipAsync = promisify(gzip);
 
 const DAY = 86_400_000;
 const MKDTEMP_CWD = /^\/(private\/)?var\/folders\//;
@@ -42,6 +46,20 @@ export function rotateFile(file: string, maxBytes: number, keepBytes: number, no
 	return { before: buf.length, after: buf.length - cut, archive };
 }
 
+export async function rotateFileAsync(file: string, maxBytes: number, keepBytes: number, now = Date.now()): Promise<{ before: number; after: number; archive: string } | undefined> {
+	if (!existsSync(file) || statSync(file).size <= maxBytes) return undefined;
+	const buf = await readFile(file);
+	const nl = buf.indexOf(10, Math.max(0, buf.length - keepBytes) - 1);
+	const cut = nl < 0 ? buf.length : nl + 1;
+	const dir = join(dirname(file), "archive");
+	await mkdir(dir, { recursive: true });
+	let archive = join(dir, `${basename(file)}.${stamp(now)}.gz`);
+	for (let n = 1; existsSync(archive); n++) archive = join(dir, `${basename(file)}.${stamp(now)}-${n}.gz`);
+	writeAtomic(archive, await gzipAsync(buf.subarray(0, cut)));
+	writeAtomic(file, buf.subarray(cut).toString("utf8"));
+	return { before: buf.length, after: buf.length - cut, archive };
+}
+
 export function pruneArchives(dir: string, prefix: string, keepDays: number, now = Date.now()): string[] {
 	if (!existsSync(dir)) return [];
 	const gone: string[] = [];
@@ -54,7 +72,18 @@ export function pruneArchives(dir: string, prefix: string, keepDays: number, now
 	return gone;
 }
 
-// Upload folders are named by their KST day (files.ts).
+export async function pruneArchivesAsync(dir: string, prefix: string, keepDays: number, now = Date.now()): Promise<string[]> {
+	if (!existsSync(dir)) return [];
+	const gone: string[] = [];
+	for (const name of readdirSync(dir)) {
+		if (!name.startsWith(`${prefix}.`) || !name.endsWith(".gz")) continue;
+		if (now - statSync(join(dir, name)).mtimeMs < keepDays * DAY) continue;
+		await rm(join(dir, name), { force: true });
+		gone.push(name);
+	}
+	return gone;
+}
+
 export function pruneUploads(dir: string, keepDays: number, now = Date.now()): string[] {
 	if (!existsSync(dir)) return [];
 	const gone: string[] = [];
@@ -62,6 +91,18 @@ export function pruneUploads(dir: string, keepDays: number, now = Date.now()): s
 		if (!/^\d{4}-\d{2}-\d{2}$/.test(name)) continue;
 		if (Date.parse(`${name}T00:00:00+09:00`) + DAY > now - keepDays * DAY) continue;
 		rmSync(join(dir, name), { recursive: true, force: true });
+		gone.push(name);
+	}
+	return gone;
+}
+
+export async function pruneUploadsAsync(dir: string, keepDays: number, now = Date.now()): Promise<string[]> {
+	if (!existsSync(dir)) return [];
+	const gone: string[] = [];
+	for (const name of readdirSync(dir).sort()) {
+		if (!/^\d{4}-\d{2}-\d{2}$/.test(name)) continue;
+		if (Date.parse(`${name}T00:00:00+09:00`) + DAY > now - keepDays * DAY) continue;
+		await rm(join(dir, name), { recursive: true, force: true });
 		gone.push(name);
 	}
 	return gone;
@@ -97,9 +138,30 @@ function newestMtime(dir: string): number {
 	return t;
 }
 
-function sizeKb(path: string): number {
-	const r = Bun.spawnSync(["du", "-sk", path], { stdout: "pipe", stderr: "ignore", timeout: 60_000 /* du of one folder: seconds, a minute for a huge one */ });
-	return Number(r.stdout.toString().split("\t")[0]) || 0;
+function dirBytesSync(path: string): number {
+	let total = 0;
+	try {
+		const st = statSync(path);
+		if (!st.isDirectory()) return st.size;
+		for (const entry of readdirSync(path, { withFileTypes: true })) {
+			const child = join(path, entry.name);
+			total += entry.isDirectory() ? dirBytesSync(child) : statSync(child).size;
+		}
+	} catch {
+		return total;
+	}
+	return total;
+}
+
+async function sizeKbAsync(path: string): Promise<number> {
+	try {
+		const proc = Bun.spawn(["du", "-sk", path], { stdout: "pipe", stderr: "ignore", timeout: 60_000, killSignal: "SIGKILL" });
+		const out = await new Response(proc.stdout).text();
+		await proc.exited;
+		return Number(out.split("\t")[0]) || 0;
+	} catch {
+		return Math.ceil(dirBytesSync(path) / 1024);
+	}
 }
 
 export function pruneTempSessions(sessionsDir: string, minIdleMs: number, now = Date.now()): { removed: string[]; kb: number } {
@@ -112,8 +174,26 @@ export function pruneTempSessions(sessionsDir: string, minIdleMs: number, now = 
 		const cwd = sessionCwd(dir);
 		if (!cwd || !TEMP_PATH.test(cwd) || (!MKDTEMP_CWD.test(cwd) && existsSync(cwd))) continue;
 		if (now - newestMtime(dir) < (MKDTEMP_CWD.test(cwd) ? Math.min(minIdleMs, MKDTEMP_IDLE_MS) : minIdleMs)) continue;
-		const size = sizeKb(dir);
+		const size = Math.ceil(dirBytesSync(dir) / 1024);
 		rmSync(dir, { recursive: true, force: true });
+		removed.push(name);
+		kb += size;
+	}
+	return { removed, kb };
+}
+
+export async function pruneTempSessionsAsync(sessionsDir: string, minIdleMs: number, now = Date.now()): Promise<{ removed: string[]; kb: number }> {
+	const removed: string[] = [];
+	let kb = 0;
+	if (!existsSync(sessionsDir)) return { removed, kb };
+	for (const name of readdirSync(sessionsDir).sort()) {
+		const dir = join(sessionsDir, name);
+		if (!statSync(dir).isDirectory()) continue;
+		const cwd = sessionCwd(dir);
+		if (!cwd || !TEMP_PATH.test(cwd) || (!MKDTEMP_CWD.test(cwd) && existsSync(cwd))) continue;
+		if (now - newestMtime(dir) < (MKDTEMP_CWD.test(cwd) ? Math.min(minIdleMs, MKDTEMP_IDLE_MS) : minIdleMs)) continue;
+		const size = await sizeKbAsync(dir);
+		await rm(dir, { recursive: true, force: true });
 		removed.push(name);
 		kb += size;
 	}

@@ -11,6 +11,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { writeAtomicExclusive } from "./atomic.ts";
 
 const SERVICE = "dotz.secrets";
 const ACCOUNT = "key";
@@ -74,13 +75,7 @@ function fileKey({ keyFile: file, keyring }: KeyEnv, create: boolean): Buffer {
 	chmodSync(dirname(file), 0o700);
 	const hex = randomBytes(32).toString("hex");
 	const inKeyring = !!keyring && keyring.store(hex) && keyring.lookup() === hex;
-	try {
-		// wx: two processes making the key at once keep the first file; both then read it back, so neither seals with a lost key.
-		writeFileSync(file, `${inKeyring ? MARK : hex}\n`, { mode: 0o600, flag: "wx" });
-		chmodSync(file, 0o600);
-	} catch (e) {
-		if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-	}
+	if (writeAtomicExclusive(file, `${inKeyring ? MARK : hex}\n`, 0o600)) chmodSync(file, 0o600);
 	const made = read();
 	if (!made) throw new Error(`could not store the secrets key in ${file}`);
 	return made;

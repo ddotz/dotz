@@ -2,8 +2,9 @@ import { log, now } from "./config.ts";
 import { type CompactPort, type Ctx, flushCompact, requestCompact } from "./context.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter } from "./runtime/types.ts";
 
-export const COMPACT_DEADLINE_MS = 25 * 60_000;
+export const COMPACT_DEADLINE_MS = 5 * 60_000;
 export const COMPACT_ABORT_GRACE_MS = 60_000;
+export const WAIT_ONLY_OWNER_DEADLINE_MS = 45_000;
 
 export type CompactionHost = {
 	who: string;
@@ -28,26 +29,46 @@ export function createCompaction(h: CompactionHost) {
 	let stage: Stage = "running";
 	let startedAt = 0;
 	let askedAt = 0;
+	let waitOnlyTimer: ReturnType<typeof setTimeout> | undefined;
+	const clearWaitTimer = (): void => {
+		clearTimeout(waitOnlyTimer);
+		waitOnlyTimer = undefined;
+	};
 	const ctx = (): Ctx => h.orch.ctx;
 	const active = (): boolean => ctx().compaction.state === "queued" || ctx().compaction.state === "compacting";
+	const recycleWaitOnly = (): void => {
+		clearWaitTimer();
+		if (!h.proc() || ctx().compaction.state !== "compacting" || !ctx().ahead || stage === "gaveUp") return;
+		stage = "gaveUp";
+		const secs = Math.round(WAIT_ONLY_OWNER_DEADLINE_MS / 1000);
+		log(`${h.who} ahead-of-time compaction blocked owner prompt for ${secs}s; recycling process to resume`);
+		h.restart(`ahead-of-time compaction did not finish within ${secs}s after owner prompt`);
+	};
 	const port: CompactPort = {
 		idle: () => h.orch.status === "idle" && !(h.liveWorkers?.() ?? 0),
 		compact: () => {
+			clearWaitTimer();
 			stage = "running";
 			startedAt = Date.now();
 			h.proc()?.compact(h.instructions());
 		},
 		refreshUsage: () => h.proc()?.refreshUsage(),
 		abort: () => h.proc()?.abortCompaction?.(),
-		// A runtime that cannot abort but may compact at rest: abortAhead leaves the owner's prompt held until the compaction ends.
 		get waitOnly() { return Boolean(h.adapter()?.caps.restCompact); },
+		onOwnerWait: () => {
+			if (!port.waitOnly || waitOnlyTimer || ctx().compaction.state !== "compacting" || !ctx().ahead) return;
+			waitOnlyTimer = setTimeout(recycleWaitOnly, WAIT_ONLY_OWNER_DEADLINE_MS);
+		},
 	};
 	const mustCompact = (): boolean => h.adapter()?.caps.contextLimit === "compact" && ctx().tokens > h.compactAt();
 
 	return {
 		port,
 		active,
-		reset: (): void => void (retried = false),
+		reset: (): void => {
+			retried = false;
+			clearWaitTimer();
+		},
 		limit(rotateInstead: boolean): void {
 			if (!rotateInstead && h.adapter()?.caps.contextLimit === "compact") {
 				log(`${h.who} context ${ctx().tokens} tokens > ${h.compactAt()}; compacting in place`);
@@ -61,6 +82,7 @@ export function createCompaction(h: CompactionHost) {
 			if (tokens * 2 > h.compactAt()) h.rotateWhenFree();
 		},
 		onEnd(ev: Extract<AgentEvent, { type: "compaction" }>): void {
+			clearWaitTimer();
 			if (ev.state === "done") {
 				retried = false;
 				checkCompacted = true;
@@ -78,6 +100,9 @@ export function createCompaction(h: CompactionHost) {
 		tick(): void {
 			const p = h.proc();
 			if (!p || ctx().compaction.state !== "compacting" || stage === "gaveUp") return;
+			if (port.waitOnly && ctx().ahead?.ownerWaitingAt && Date.now() - ctx().ahead!.ownerWaitingAt! >= WAIT_ONLY_OWNER_DEADLINE_MS) {
+				return recycleWaitOnly();
+			}
 			const ran = Date.now() - startedAt;
 			if (ran < COMPACT_DEADLINE_MS) return;
 			const minutes = Math.round(ran / 60_000);

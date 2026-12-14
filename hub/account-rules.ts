@@ -28,11 +28,14 @@
 // another rule or a limit moves it.
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { accountsDir, aliasesFile, aliasesOf, aliasOf, readAliases, resolveAccount } from "./account-alias.ts";
-import { type AccountSwitch, currentAccount, decide, MAX_LOG_LINES, type Pool, readPool, stickyAccount } from "./account-sticky.ts";
+import { type AccountSwitch, decide, dropNoops, FALLBACK_ENV, MAX_LOG_LINES, PIN_ENV, type Pool, readPool, readSwitches, switchesFile, type UsedChange } from "./account-pool.ts";
 import { applyProviderPick, ownProviderPins, providerUsage } from "./accounts-providers.ts";
-import { log, TZ, writeAtomic } from "./config.ts";
+import { authFile } from "./apikey-policy.ts";
+import { DATA_DIR, log, TZ, writeAtomic } from "./config.ts";
+import { readJson } from "./json-update.ts";
+import { ownPin } from "./omo-pin.ts";
 import { usedAccount } from "./usage-account.ts";
 
 export const ANTHROPIC = "anthropic";
@@ -484,7 +487,7 @@ let loggedKey: string | undefined;
 export const getUsage = (): Usage => usage;
 export const getScriptOpinion = (): ScriptOpinion | undefined => opinion;
 // What makes a cached evaluation stale besides auth.json and the pool state: the rules file, aliases, usage, the script's opinion.
-export function stateStamp(): string {
+function stateStamp(): string {
 	const st = (f: string) => {
 		try {
 			const s = statSync(f);
@@ -531,7 +534,7 @@ const dropRepeats = (rows: Row[]): Row[] => rows.filter((r, i) => i === 0 || row
 // Called by account-sticky.ts on every evaluation: remembers it, and logs a decisions.jsonl line only when the decision
 // (account + source) or the script's error kind changed since the last line, which after a restart is the last line on disk.
 // The file keeps its last MAX_LOG_LINES lines.
-export function record(d: Decision): void {
+function record(d: Decision): void {
 	last = { ...(d.account ? { account: d.account } : {}), source: d.source, ...(d.rule ? { rule: d.rule } : {}), reason: d.reason, at: d.at, ...(d.hard ? { hard: true as const } : {}) };
 	const err = opinion?.error ?? "";
 	const row: Row = { ...last, ...(err ? { script_error: err } : {}) };
@@ -649,7 +652,101 @@ export function checkSoon(): void {
 	void checkNow().catch(e => log(`account check failed: ${(e as Error).message}`));
 }
 
-export function resetRulesForTest(): void {
+type Saved = { account?: string; since?: string; reason?: string; used?: string; hard?: boolean };
+const stateFile = () => join(DATA_DIR, "account.json");
+let saved: Saved | undefined;
+let checkedStamp = "";
+const listeners: ((s: AccountSwitch) => void)[] = [];
+const usedListeners: ((c: UsedChange) => void)[] = [];
+let quiet = 0;
+
+export function onSwitch(fn: (s: AccountSwitch) => void): void {
+	listeners.push(fn);
+}
+
+export function onUsedChange(fn: (c: UsedChange) => void): void {
+	usedListeners.push(fn);
+}
+
+export async function quietly<T>(fn: () => Promise<T>): Promise<T> {
+	quiet++;
+	try {
+		return await fn();
+	} finally {
+		stickyAccount();
+		quiet--;
+	}
+}
+
+const stamp = (...files: string[]) =>
+	files
+		.map(f => {
+			try {
+				const s = statSync(f);
+				return `${s.mtimeMs}:${s.size}`;
+			} catch {
+				return "-";
+			}
+		})
+		.join("|");
+
+export function currentAccount(): string | undefined {
+	saved ??= readJson(stateFile()) ?? {};
+	return saved?.account;
+}
+
+export function hardPinned(now = Date.now()): boolean {
+	stickyAccount(now);
+	return Boolean(saved?.hard);
+}
+
+export function stickyAccount(now = Date.now()): string | undefined {
+	if (!saved) readSwitches(now);
+	saved ??= readJson(stateFile()) ?? {};
+	const file = authFile();
+	const key = `${file}|${stamp(file, join(dirname(file), "credential-pool-state.json"))}|${stateStamp()}|${Math.floor(now / 60_000)}`;
+	if (key === checkedStamp) return saved?.account;
+	checkedStamp = key;
+	const pool = readPool(file, now);
+	const { change, ...decision } = evaluate({ now, pool: pool && pool.pinned && pool.pinned === ownPin() ? { ...pool, pinned: undefined } : pool, current: saved?.account, usage: getUsage(), rules: readRules(), script: getScriptOpinion(), aliases: readAliases() });
+	const account = decision.account;
+	if (pool) record(decision);
+	const hard = Boolean(decision.hard);
+	const used = pool ? (hard ? account : usedAccount(account, pool.names, n => Boolean(pool.blocked[n]), n => pool.lastSuccess[n] ?? 0)) : undefined;
+	if (pool && used && (saved?.used !== used || Boolean(saved?.hard) !== hard)) {
+		const from = saved?.used;
+		saved = { ...saved, used, hard };
+		if (!hard) delete saved.hard;
+		writeAtomic(stateFile(), `${JSON.stringify(saved, null, 2)}\n`);
+		if (from && from !== used && !quiet) {
+			const b = pool.blocked[from];
+			const c: UsedChange = { at: new Date(now).toISOString(), from, to: used, cause: !pool.names.includes(from) ? "gone" : b ? (blockedKind(b.reason) === "auth_error" ? "auth_error" : "limit") : change?.to === used ? "switch" : "restored", ...(b?.until ? { until: b.until } : {}), ...(change?.to === used ? { switchKind: change.kind, ...(change.rule ? { rule: change.rule } : {}) } : {}) };
+			log(`account used: ${from} -> ${used} (${c.cause})`);
+			for (const fn of usedListeners) fn(c);
+		}
+	}
+	if (!change || change.to === saved?.account) return account;
+	const s: AccountSwitch = { at: new Date(now).toISOString(), ...change };
+	saved = { account, since: s.at, reason: s.reason, ...(saved?.used ? { used: saved.used } : {}), ...(hard ? { hard } : {}) };
+	writeAtomic(stateFile(), `${JSON.stringify(saved, null, 2)}\n`);
+	writeAtomic(switchesFile(), `${dropNoops([...readSwitches(now), s]).slice(-MAX_LOG_LINES).map(x => JSON.stringify(x)).join("\n")}\n`);
+	log(`account ${s.kind}: ${s.from ? `${s.from} -> ` : ""}${s.to} (${s.reason})`);
+	if (s.kind !== "start") for (const fn of listeners) fn(s);
+	return account;
+}
+
+export function stickyEnv(now = Date.now()): Record<string, string> {
+	const a = stickyAccount(now);
+	return a ? { [PIN_ENV]: a, ...(saved?.hard ? { [FALLBACK_ENV]: "0" } : {}) } : {};
+}
+
+export function accountView(limit = MAX_LOG_LINES, now = Date.now()): { account?: string; since?: string; reason?: string; switches: AccountSwitch[] } {
+	const account = stickyAccount(now);
+	const switches = readSwitches(now).slice(-limit).reverse();
+	return { ...(account ? { account } : {}), ...(saved?.since ? { since: saved.since } : {}), ...(saved?.reason ? { reason: saved.reason } : {}), switches };
+}
+
+function resetRulesForTest(): void {
 	usage = {};
 	opinion = undefined;
 	version = 0;
@@ -660,4 +757,13 @@ export function resetRulesForTest(): void {
 	last = undefined;
 	loggedKey = undefined;
 	brokenNote = "";
+}
+
+export function resetStickyForTest(): void {
+	saved = undefined;
+	checkedStamp = "";
+	listeners.length = 0;
+	usedListeners.length = 0;
+	quiet = 0;
+	resetRulesForTest();
 }

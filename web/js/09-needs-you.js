@@ -364,7 +364,48 @@ const stripRetry = () => { stripAt = 0; };   // that read failed: the next loadS
 
 // Per-target data, shared by both views: conversation events (msgs) and what the agent did (acts).
 const TS = {};
-const ts = t => TS[t] || (TS[t] = { t, msgs: [], mk: new Set(), acts: [], ak: new Set(), hLoaded: false, aLoaded: false, unread: 0, draft: "", ahist: false, amore: false, older: false, cap: 600, gaps: new Set() });
+const TS_INACTIVE_MAX = 25;
+let tsTick = 0, tsLastActive = "";
+function tsEvict() {
+  const heavy = [];
+  for (const k of Object.keys(TS)) {
+    if (k === target) continue;
+    const s = TS[k];
+    if (s.msgs.length || s.acts.length || s.hLoaded || s.aLoaded) heavy.push(s);
+  }
+  if (heavy.length <= TS_INACTIVE_MAX) return;
+  heavy.sort((a, b) => a.used - b.used);
+  const drop = heavy.length - TS_INACTIVE_MAX;
+  for (let i = 0; i < drop; i++) {
+    const s = heavy[i];
+    if (!s.unread && !s.draft && !s.att && !s.pick) {
+      delete TS[s.t];
+    } else {
+      s.msgs.length = 0;
+      s.mk.clear();
+      s.acts.length = 0;
+      s.ak.clear();
+      s.gaps.clear();
+      s.hLoaded = s.aLoaded = s.ahist = s.amore = s.older = false;
+    }
+  }
+}
+const ts = t => {
+  let s = TS[t];
+  if (!s) {
+    s = TS[t] = { t, msgs: [], mk: new Set(), acts: [], ak: new Set(), hLoaded: false, aLoaded: false, unread: 0, draft: "", ahist: false, amore: false, older: false, cap: 600, gaps: new Set(), used: ++tsTick };
+    if (Object.keys(TS).length > TS_INACTIVE_MAX + 1) tsEvict();
+    return s;
+  }
+  if (t === target) {
+    s.used = ++tsTick;
+    if (tsLastActive !== target) {
+      tsLastActive = target;
+      tsEvict();
+    }
+  }
+  return s;
+};
 // Every conversation's history and activity are read again when next opened, except keep (the one being reread now).
 const tsStale = keep => { for (const k of Object.keys(TS)) if (k !== keep) TS[k].hLoaded = TS[k].aLoaded = false; };
 const byTs = (a, b) => a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0;

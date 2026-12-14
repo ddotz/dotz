@@ -1,5 +1,6 @@
 import { resetsInMs } from "./agy-usage.ts";
 import type { QuotaLimit } from "./usage-account.ts";
+import { parseModelTarget, primaryLimitsFor } from "./usage-primary.ts";
 
 export class ControlError extends Error {
 	constructor(message: string, readonly status = 400) {
@@ -15,12 +16,16 @@ export function poolRetryAt(err: string): number | undefined {
 	return Number.isFinite(t) ? t : undefined;
 }
 
-export function resumeDelay(err: string, limits: QuotaLimit[], at: number): { ms: number; reset: boolean } {
+export function resumeDelay(err: string, limits: QuotaLimit[], at: number, model?: string): { ms: number; reset: boolean } {
 	const pool = poolRetryAt(err);
 	if (pool !== undefined && pool > at) return { ms: Math.min(pool - at, RESUME_MAX_MS) + RESUME_MARGIN_MS, reset: true };
 	const inMs = resetsInMs(err);
 	if (inMs !== undefined) return { ms: Math.min(inMs, RESUME_MAX_MS) + RESUME_MARGIN_MS, reset: true };
-	const resets = limits
+	const scoped = model !== undefined ? (() => {
+		const parsed = parseModelTarget(model);
+		return primaryLimitsFor(parsed.provider, limits, parsed.model);
+	})() : limits;
+	const resets = scoped
 		.filter(l => (l.remaining !== null && l.remaining <= 0) || (l.used !== null && l.limit !== null && l.used >= l.limit) || /exhaust|exceed|blocked/i.test(l.status))
 		.flatMap(l => (l.resets_at !== null && l.resets_at > at ? [l.resets_at] : []));
 	const hint = Number(err.match(/retry-after-ms:\s*(\d+)/)?.[1] ?? Number.NaN);

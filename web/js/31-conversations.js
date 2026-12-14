@@ -363,7 +363,7 @@ function viewReport(unload) {
 }
 document.addEventListener("visibilitychange", () => viewReport());
 addEventListener("pagehide", () => viewReport(true));
-setInterval(viewReport, 2000);
+setInterval(() => { if (!document.hidden) viewReport(); }, 2000);
 
 /* ---- the list ---- */
 function convRows() {

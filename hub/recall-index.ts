@@ -226,7 +226,7 @@ export function forget(db: Database, pathOrSession: string): number {
 	return rows.length;
 }
 
-export interface IngestOpts { readonly roots: readonly string[]; readonly budgetMs?: number; readonly convKeys?: ReadonlyMap<string, string>; readonly secrets?: readonly string[]; /** The day notes folder (hub/day-note.ts): each section of a note is one doc. */ readonly notesDir?: string }
+export interface IngestOpts { readonly roots: readonly string[]; readonly budgetMs?: number; readonly convKeys?: ReadonlyMap<string, string>; readonly secrets?: readonly string[]; /** The day notes folder (hub/day-note.ts): each section of a note is one doc. */ readonly notesDir?: string; readonly dataDir?: string }
 export interface IngestResult { files: number; docs: number; removed: number; complete: boolean }
 interface FileRow { size: number; mtime: number; head: string; tail: string; off: number; line: number; cwd: string; session: string; title: string; skip: number; complete: number; after_brief: number }
 interface Stat { path: string; size: number; mtime: number }
@@ -237,11 +237,17 @@ function sessionFiles(roots: readonly string[]): Stat[] {
 		if (!existsSync(root)) continue;
 		for (const d of readdirSync(root, { withFileTypes: true })) {
 			if (!d.isDirectory()) continue;
-			for (const f of readdirSync(join(root, d.name))) {
+			const dir = join(root, d.name);
+			for (const f of readdirSync(dir)) {
 				if (!f.endsWith(".jsonl")) continue;
-				const path = join(root, d.name, f);
+				const path = join(dir, f);
 				const st = statSync(path);
 				out.push({ path, size: st.size, mtime: st.mtimeMs });
+			}
+			const agyTranscript = join(dir, ".system_generated", "logs", "transcript.jsonl");
+			if (existsSync(agyTranscript)) {
+				const st = statSync(agyTranscript);
+				out.push({ path: agyTranscript, size: st.size, mtime: st.mtimeMs });
 			}
 		}
 	}
@@ -339,6 +345,152 @@ function ingestNotes(db: Database, dir: string, secrets: readonly string[]): num
 	return docs;
 }
 
+interface StructuredEntry { id: string; entry: string; line: number; tsMs: number; room: string; project: string; title: string; kind: string; owner: string; answer: string }
+
+function parseOwnerDocs(raw: string, tsMs: number): StructuredEntry[] {
+	const text = raw.replace(/\r\n?/g, "\n").trim();
+	if (!text) return [];
+	const sections: { heading: string; lines: string[]; line: number }[] = [];
+	const rawLines = text.split("\n");
+	let cur = { heading: "owner.md", lines: [] as string[], line: 1 };
+	for (let i = 0; i < rawLines.length; i++) {
+		const l = rawLines[i] ?? "";
+		if (/^##\s+/.test(l)) {
+			if (cur.lines.length) sections.push(cur);
+			cur = { heading: l.replace(/^##\s+/, "").trim(), lines: [], line: i + 1 };
+		} else if (l.trim() && !/^#\s+/.test(l)) {
+			cur.lines.push(l.trim());
+		}
+	}
+	if (cur.lines.length) sections.push(cur);
+	return sections.map((s, idx) => ({
+		id: sha(`mem:owner:${idx}:${s.heading}`),
+		entry: `owner#${idx}`,
+		line: s.line,
+		tsMs,
+		room: "memory",
+		project: "owner",
+		title: `owner ${s.heading}`,
+		kind: "memory",
+		owner: s.heading.slice(0, OWNER_CAP),
+		answer: s.lines.join("\n").slice(0, ANSWER_CAP),
+	}));
+}
+
+function parseLedgerDocs(raw: string, tsMs: number): StructuredEntry[] {
+	let items: unknown;
+	try {
+		items = JSON.parse(raw);
+	} catch (e) {
+		if (e instanceof SyntaxError) return [];
+		throw e;
+	}
+	if (!Array.isArray(items)) return [];
+	const out: StructuredEntry[] = [];
+	for (let i = 0; i < items.length; i++) {
+		const it = items[i] as Record<string, unknown> | null;
+		if (!it || typeof it.what !== "string" || !it.what.trim()) continue;
+		const id = typeof it.id === "string" && it.id ? it.id : String(i);
+		const due = typeof it.due === "string" ? it.due : "";
+		const next = typeof it.next === "string" ? it.next : "";
+		const state = typeof it.state === "string" ? it.state : "open";
+		const src = (it.source && typeof it.source === "object" ? it.source : {}) as Record<string, unknown>;
+		const project = typeof src.project === "string" && src.project ? src.project : "ledger";
+		const created = typeof it.created === "string" ? Date.parse(it.created) : Number.NaN;
+		out.push({
+			id: sha(`mem:ledger:${id}`),
+			entry: `ledger#${id}`,
+			line: i + 1,
+			tsMs: Number.isFinite(created) ? created : tsMs,
+			room: "memory",
+			project,
+			title: "ledger",
+			kind: "ledger",
+			owner: `${it.what}${due ? ` (due ${due})` : ""}`.slice(0, OWNER_CAP),
+			answer: [state, due ? `due:${due}` : "", next].filter(Boolean).join(" | ").slice(0, ANSWER_CAP),
+		});
+	}
+	return out;
+}
+
+function parseRecipeDocs(slug: string, raw: string, tsMs: number): StructuredEntry[] {
+	const text = raw.replace(/\r\n?/g, "\n").trim();
+	if (!text) return [];
+	const fm = /^---\n([\s\S]*?)\n---\n?/.exec(text);
+	const head = fm?.[1] ?? "";
+	const body = (fm ? text.slice(fm[0].length) : text).trim();
+	const name = /^name:\s*(.+)$/m.exec(head)?.[1]?.trim() || slug;
+	const when = /^when:\s*(.+)$/m.exec(head)?.[1]?.trim() || "";
+	return [{
+		id: sha(`mem:recipe:${slug}`),
+		entry: `recipe#${slug}`,
+		line: 1,
+		tsMs,
+		room: "custom",
+		project: "recipe",
+		title: name,
+		kind: "recipe",
+		owner: [name, when].filter(Boolean).join(" — ").slice(0, OWNER_CAP),
+		answer: body.slice(0, ANSWER_CAP),
+	}];
+}
+
+function writeStructuredFile(db: Database, path: string, stamp: string, entries: readonly StructuredEntry[], secrets: readonly string[]): number {
+	let docs = 0;
+	db.exec("BEGIN");
+	try {
+		for (const r of db.query<{ n: number }, [string]>("SELECT n FROM docs WHERE file = ?").all(path)) deleteDoc(db, r.n);
+		for (const e of entries) {
+			const owner = maskSecrets(e.owner, secrets).text;
+			const answer = maskSecrets(e.answer, secrets).text;
+			const title = maskSecrets(e.title, secrets).text;
+			const n = Number(db.query("INSERT INTO docs(id, file, line, off, entry, ts, ts_ms, room, project, cwd, session, title, kind, owner, answer, text_hash) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?)")
+				.run(e.id, path, e.line, e.entry, new Date(e.tsMs).toISOString(), e.tsMs, e.room, e.project, title, e.kind, owner, answer, sha(`${owner}\0${answer}`)).lastInsertRowid);
+			putFts(db, n, { owner, answer, title, project: e.project, room: e.room, kind: e.kind });
+			docs++;
+		}
+		db.query("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)").run(`mem:${path}`, stamp);
+		db.exec("COMMIT");
+	} catch (e) {
+		db.exec("ROLLBACK");
+		throw e;
+	}
+	return docs;
+}
+
+function ingestStructuredMemory(db: Database, dataDir: string, secrets: readonly string[]): number {
+	const seen = new Set<string>();
+	let docs = 0;
+	const targets: { path: string; parse: (raw: string, tsMs: number) => StructuredEntry[] }[] = [
+		{ path: join(dataDir, "memory", "owner.md"), parse: parseOwnerDocs },
+		{ path: join(dataDir, "ledger.json"), parse: parseLedgerDocs },
+	];
+	const recipesRoot = join(dataDir, "custom", "recipes");
+	if (existsSync(recipesRoot)) {
+		for (const d of readdirSync(recipesRoot, { withFileTypes: true })) {
+			if (!d.isDirectory()) continue;
+			const p = join(recipesRoot, d.name, "recipe.md");
+			if (existsSync(p)) targets.push({ path: p, parse: (raw, tsMs) => parseRecipeDocs(d.name, raw, tsMs) });
+		}
+	}
+	for (const t of targets) {
+		if (!existsSync(t.path)) continue;
+		seen.add(t.path);
+		const st = statSync(t.path);
+		const stamp = `${st.size}:${st.mtimeMs}:${MASK_VERSION}`;
+		if (db.query<{ v: string }, [string]>("SELECT v FROM meta WHERE k = ?").get(`mem:${t.path}`)?.v === stamp) continue;
+		const entries = t.parse(readFileSync(t.path, "utf8"), Math.floor(st.mtimeMs));
+		docs += writeStructuredFile(db, t.path, stamp, entries, secrets);
+	}
+	for (const r of db.query<{ k: string }, []>("SELECT k FROM meta WHERE k LIKE 'mem:%'").all()) {
+		const path = r.k.slice(4);
+		if (seen.has(path)) continue;
+		for (const d of db.query<{ n: number }, [string]>("SELECT n FROM docs WHERE file = ?").all(path)) deleteDoc(db, d.n);
+		db.query("DELETE FROM meta WHERE k = ?").run(r.k);
+	}
+	return docs;
+}
+
 export function ingest(db: Database, opts: IngestOpts): IngestResult {
 	const deadline = Date.now() + (opts.budgetMs ?? Number.POSITIVE_INFINITY);
 	const result: IngestResult = { files: 0, docs: 0, removed: 0, complete: true };
@@ -363,6 +515,7 @@ export function ingest(db: Database, opts: IngestOpts): IngestResult {
 		if (Date.now() > deadline && !db.query("SELECT 1 FROM files WHERE path = ? AND complete = 1").get(st.path)) result.complete = false;
 	}
 	if (opts.notesDir) result.docs += ingestNotes(db, opts.notesDir, secrets);
+	if (opts.dataDir) result.docs += ingestStructuredMemory(db, opts.dataDir, secrets);
 	return result;
 }
 

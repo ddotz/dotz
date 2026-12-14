@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { dropSection, renderState, STATE_CAP } from "./recall-parts.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CORRECTIONS_CAP, dropSection, EXTRA_MEMORY_CAP, renderExtraMemory, renderRecentCorrections, renderState, renderUrgentLedger, STATE_CAP, URGENT_LEDGER_CAP } from "./recall-parts.ts";
 
 const PATH = "/data/state.json";
 
@@ -48,4 +51,54 @@ test("dropSection: removes from the heading to the next ## heading, keeps everyt
 	expect(dropSection(mode, "## Mail and calendar")).toBe(["## Intro", "hello", "", "## Next", "keep"].join("\n"));
 	expect(dropSection("## Intro\n## Mail and calendar (zele)\nlast", "## Mail and calendar")).toBe("## Intro");
 	expect(dropSection("## Intro\nno such section", "## Mail and calendar")).toBe("## Intro\nno such section");
+});
+
+test("renderExtraMemory truncates a 1.6KB file cleanly to remaining budget instead of dropping it", () => {
+	const dir = mkdtempSync(join(tmpdir(), "extra-mem-"));
+	try {
+		const mem = join(dir, "memory");
+		mkdirSync(mem, { recursive: true });
+		const body = `# Design Guide\n${"important-note ".repeat(110)}`;
+		expect(Buffer.byteLength(body)).toBeGreaterThan(EXTRA_MEMORY_CAP);
+		expect(Buffer.byteLength(body)).toBeLessThan(2048);
+		writeFileSync(join(mem, "design.md"), body);
+		const out = renderExtraMemory(mem);
+		expect(out).toContain("[memory/design.md]");
+		expect(out).toContain("important-note");
+		expect(out).toContain("[... read memory/design.md]");
+		expect(out.length).toBeLessThanOrEqual(EXTRA_MEMORY_CAP);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("renderUrgentLedger and renderRecentCorrections format bounded urgent items and deduplicated today corrections", () => {
+	const dir = mkdtempSync(join(tmpdir(), "parts-ctx-"));
+	const now = Date.parse("2026-12-14T15:00:00+09:00");
+	try {
+		writeFileSync(join(dir, "ledger.json"), JSON.stringify([
+			{ id: "1", what: "세금계산서 발행", due: "2026-12-13", state: "open", source: { kind: "mail" }, created: "2026-12-01T00:00:00Z" },
+			{ id: "2", what: "디자인 시안 확정", due: "2026-12-16", next: "피드백 반영", state: "open", source: { kind: "conversation" }, created: "2026-12-02T00:00:00Z" },
+			{ id: "3", what: "먼 미래 일정", due: "2026-12-30", state: "open", source: { kind: "conversation" }, created: "2026-12-03T00:00:00Z" },
+		]));
+		const ledgerOut = renderUrgentLedger(dir, now, URGENT_LEDGER_CAP, { tz: "Asia/Seoul" });
+		expect(ledgerOut).toContain("OVERDUE 2026-12-13");
+		expect(ledgerOut).toContain("디자인 시안 확정");
+		expect(ledgerOut).not.toContain("먼 미래 일정");
+		expect(ledgerOut.length).toBeLessThanOrEqual(URGENT_LEDGER_CAP);
+
+		writeFileSync(join(dir, "corrections.jsonl"), [
+			JSON.stringify({ ts: "2026-12-13T23:00:00+09:00", topic: "copy", conv: "main", text: "어제 실수" }),
+			JSON.stringify({ ts: "2026-12-14T10:00:00+09:00", topic: "ui", conv: "main", text: "중복 실수" }),
+			JSON.stringify({ ts: "2026-12-14T11:00:00+09:00", topic: "ui", conv: "main", text: "중복 실수" }),
+			JSON.stringify({ ts: "2026-12-14T12:00:00+09:00", topic: "copy", conv: "main", text: "문구 간결하게" }),
+		].join("\n") + "\n");
+		const corrOut = renderRecentCorrections(dir, now, CORRECTIONS_CAP, { tz: "Asia/Seoul" });
+		expect(corrOut).not.toContain("어제 실수");
+		expect(corrOut).toContain("문구 간결하게");
+		expect(corrOut.split("중복 실수")).toHaveLength(2);
+		expect(corrOut.length).toBeLessThanOrEqual(CORRECTIONS_CAP);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

@@ -452,10 +452,12 @@ test("g) the fourth stuck turn in an hour is alerted once and not restarted a fo
 	await quiet(STUCK_MS);
 	expect(agent.aborts).toBe(0);
 	expect(s.alerts).toHaveLength(1);
-	await quiet(STUCK_MS * 3);
+	await quiet(STUCK_MS);
 	expect(s.alerts).toHaveLength(1);
 	expect(started.length).toBe(spawns);
 	expect(agent.kills).toEqual([]);
+	await quiet(STUCK_MS * 2);
+	expect(started.length).toBeGreaterThan(spawns);
 	s.o.stop();
 	await quiet(1000);
 });
@@ -658,4 +660,40 @@ test("f) orchStuck with asyncWait exempts busy idle-of-tools turns (agy subagent
 	working = false;
 	busy = false;
 	os.reset();
+});
+
+test("g) waiting() and inOwnTimeout() inspect any open tool call and capped expires after rolling 1h window", async () => {
+	let aborts = 0;
+	let cappedCount = 0;
+	const w = stuck.createStuckWatch({
+		key: "multi-tool-cap",
+		pid: () => undefined,
+		sessionFile: () => undefined,
+		exempt: () => false,
+		abort: () => aborts++,
+		restart: () => {},
+		stuck: () => {},
+		capped: () => cappedCount++,
+		every: 60_000,
+	});
+	w.begin();
+	w.progress("activity", { type: "activity", row: { type: "tool_call", tool: "wait", call_id: "w-1", text: "wait" } });
+	w.progress("activity", { type: "activity", row: { type: "tool_call", tool: "bash", call_id: "b-1", text: "bash", args: JSON.stringify({ timeout: 300 }) } });
+	w.progress("activity", { type: "activity", row: { type: "tool_call", tool: "read_file", call_id: "r-1", text: "read" } });
+	expect(w.waiting()).toBe(true);
+	expect(w.inOwnTimeout()).toBe(true);
+	w.end();
+
+	for (let i = 0; i < stuck.STUCK_CAP; i++) {
+		w.begin();
+		await quiet(STUCK_MS);
+		w.end();
+	}
+	expect(aborts).toBe(stuck.STUCK_CAP);
+	w.begin();
+	await quiet(STUCK_MS);
+	expect(cappedCount).toBe(1);
+	await quiet(stuck.STUCK_WINDOW_MS + 60_000);
+	expect(aborts).toBeGreaterThan(stuck.STUCK_CAP);
+	w.reset();
 });

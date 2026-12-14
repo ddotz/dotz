@@ -26,9 +26,24 @@ const SLACK = 6 * 3600_000;
 const RRF_K = 20;
 const KEYWORD_WEIGHT = 1;
 const VECTOR_WEIGHT = 2;
-const PROJECT_BOOST = 1.5;
+export const PROJECT_BOOST = 1.5;
+export const RECENCY_HALF_LIFE_DAYS = 14;
+const RECENCY_WEIGHT = 0.35;
 const COMMON_SHARE = 0.4;
 const BM25 = "bm25(fts, 5.0, 1.0, 2.0)";
+const STRUCTURED_KINDS = new Set(["note", "memory", "ledger", "recipe"]);
+
+export function recencyBoost(tsMs: number, nowMs = Date.now()): number {
+	if (!Number.isFinite(tsMs) || tsMs <= 0) return 1;
+	const ageDays = Math.max(0, (nowMs - tsMs) / DAY);
+	return 1 + RECENCY_WEIGHT * Math.pow(0.5, ageDays / RECENCY_HALF_LIFE_DAYS);
+}
+
+export function projectMatches(hit: { project?: string | null; room?: string | null; title?: string | null }, want?: string): boolean {
+	const needle = want?.trim().toLowerCase();
+	if (!needle) return false;
+	return `${hit.project ?? ""} ${hit.room ?? ""} ${hit.title ?? ""}`.toLowerCase().includes(needle);
+}
 
 const kst = (ms: number): string => new Date(ms + 9 * 3600_000).toISOString().slice(0, 16).replace("T", " ");
 
@@ -106,10 +121,11 @@ export function search(db: Database, q: SearchQuery, opts: SearchOpts): Hit[] {
 	const byN = db.query<DocRow, [number]>("SELECT id, n, ts_ms, room, project, title, kind, file, line, owner, answer FROM docs WHERE n = ?");
 	const want = q.project?.toLowerCase();
 	const needles = [...new Set(phrases.flatMap(p => tokenize(p)))].filter(w => w.length >= 2);
+	const nowMs = Date.now();
 	return [...score.entries()].flatMap(([n, s]) => {
 		const d = byN.get(n);
 		if (!d) return [];
-		const boosted = want && `${d.project} ${d.room} ${d.title}`.toLowerCase().includes(want) ? s * PROJECT_BOOST : s;
+		const boosted = s * (projectMatches(d, want) ? PROJECT_BOOST : 1) * recencyBoost(d.ts_ms, nowMs);
 		return [{ d, s: boosted }];
 	}).sort((a, b) => b.s - a.s).slice(0, limit).map(({ d }) => ({
 		id: d.id, ts: kst(d.ts_ms), room: d.room, project: d.project, kind: d.kind, file: d.file, line: d.line,
@@ -125,7 +141,7 @@ export function openDoc(db: Database, id: string, secrets: readonly string[] = [
 		db.query<{ id: string }, [string, number]>(`SELECT id FROM docs WHERE file = ? AND line ${cmp} ? ORDER BY line ${order} LIMIT 1`).get(d.file, d.line)?.id ?? "";
 	const head = { id: d.id, ts: kst(d.ts_ms), room: d.room, project: d.project, kind: d.kind, file: d.file, line: d.line, prev: near("<", "DESC"), next: near(">", "ASC") };
 	let raw: { owner: string; answer: string } | undefined;
-	if (d.kind !== "note" && existsSync(d.file)) {
+	if (!STRUCTURED_KINDS.has(d.kind) && existsSync(d.file)) {
 		const ctx: RecallCtx = { file: d.file, cwd: d.cwd, session: d.session, title: d.title, convKey: d.project, afterBrief: d.kind !== "brief", ownerCap: OPEN_CAP, answerCap: OPEN_CAP };
 		for (const p of extractPairs(readLines(d.file, d.off, d.line, { end: d.off, line: d.line }), ctx)) {
 			if (p.id === d.id) raw = { owner: maskSecrets(p.owner, secrets).text, answer: maskSecrets(p.answer, secrets).text };

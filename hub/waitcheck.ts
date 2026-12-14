@@ -8,8 +8,8 @@
 // not count: they get at most this bounded nudge.
 import type { OpenRequest } from "./prompts.ts";
 
-export const QUIET_MS = 60_000;
-export const RETRY_MS = 15 * 60_000;
+export const QUIET_MS = 30_000;
+export const RETRY_MS = 3 * 60_000;
 export const MAX_WAKES = 2;
 
 /** What a wake is delivered under: the first open request's target and message, and its hand-over labels, so a request another session handed over is still handed back to that session (2026-11-11 23:00: handed fixes were posted in a lane's conversation). */

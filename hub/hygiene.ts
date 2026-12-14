@@ -3,11 +3,12 @@
 // context of lanes.nightly_compact_at tokens or more (default 300K, the same as the daytime lanes.compact_at) is compacted.
 // Working, rate-limited and stopped lanes are left alone.
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, sep } from "node:path";
 import { statusActivity } from "./activity.ts";
 import { descendantsOf, endProcesses, parseRows, processTable } from "./agent-tree.ts";
-import { closeDeadLaneTasks, pruneArchives, pruneTempSessions, pruneUploads, rotateFile, sessionDirs } from "./cleanup.ts";
+import { closeDeadLaneTasks, pruneArchives, pruneArchivesAsync, pruneTempSessions, pruneTempSessionsAsync, pruneUploads, pruneUploadsAsync, rotateFile, rotateFileAsync, sessionDirs } from "./cleanup.ts";
 import { DATA_DIR, lanesNightlyAt, lanesNightlyCompactAt, lanesRotateMb, log, OMP, paths, sessionsKeepDays, writeAtomic } from "./config.ts";
 import { describeCtx } from "./context.ts";
 import { UPLOADS } from "./files.ts";
@@ -169,22 +170,24 @@ function underRoot(path: string, root: string): boolean {
 	}
 }
 
-function sizeKb(path: string): number {
-	const r = Bun.spawnSync(["du", "-sk", path], { stdout: "pipe", stderr: "ignore", timeout: 60_000 /* du of one folder: seconds, a minute for a huge one */ });
-	return Number(r.stdout.toString().split("\t")[0]) || 0;
+async function sizeKb(path: string): Promise<number> {
+	const proc = Bun.spawn(["du", "-sk", path], { stdout: "pipe", stderr: "ignore", timeout: 60_000, killSignal: "SIGKILL" });
+	const out = await new Response(proc.stdout).text();
+	await proc.exited;
+	return Number(out.split("\t")[0]) || 0;
 }
 
-// Deletes orphaned, stale worktrees; returns how many went and how much space they held.
 async function cleanWorktrees(entries?: WorktreeEntry[], root = WORKTREE_ROOT): Promise<{ removed: number; kb: number }> {
 	let removed = 0;
 	let kb = 0;
 	for (const entry of entries ?? (await listWorktrees())) {
 		if (!entry.orphanReason || !existsSync(entry.path) || !underRoot(entry.path, root)) continue;
 		if (Date.now() - statSync(entry.path).mtimeMs < WORKTREE_MIN_AGE_MS) continue;
-		const size = sizeKb(entry.path);
-		Bun.spawnSync(["chmod", "-R", "u+w", entry.path], { stdout: "ignore", stderr: "ignore", timeout: 60_000 /* one worktree: seconds */ });
+		const size = await sizeKb(entry.path);
+		const chmodProc = Bun.spawn(["chmod", "-R", "u+w", entry.path], { stdout: "ignore", stderr: "ignore", timeout: 60_000, killSignal: "SIGKILL" });
+		await chmodProc.exited;
 		try {
-			rmSync(entry.path, { recursive: true, force: true });
+			await rm(entry.path, { recursive: true, force: true });
 			removed++;
 			kb += size;
 		} catch (e) {
@@ -241,11 +244,12 @@ function etimeMinutes(etime: string): number {
 	return Number(days) * 1440 + p[0]! * 60 + p[1]!;
 }
 
-function psRows(): PsRow[] {
-	const r = Bun.spawnSync(["ps", "-U", String(process.getuid?.() ?? ""), "-o", "pid=,ppid=,etime=,command="], { stdout: "pipe", stderr: "ignore", timeout: 10_000 /* one process table read */ });
-	if (r.exitCode !== 0) throw new Error(`ps exited ${r.exitCode}`);
+async function psRows(): Promise<PsRow[]> {
+	const proc = Bun.spawn(["ps", "-U", String(process.getuid?.() ?? ""), "-o", "pid=,ppid=,etime=,command="], { stdout: "pipe", stderr: "ignore", timeout: 10_000, killSignal: "SIGKILL" });
+	const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+	if (code !== 0) throw new Error(`ps exited ${code}`);
 	const rows: PsRow[] = [];
-	for (const line of r.stdout.toString().split("\n")) {
+	for (const line of out.split("\n")) {
 		const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
 		if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), minutes: etimeMinutes(m[3]!), command: m[4]! });
 	}
@@ -255,11 +259,9 @@ function psRows(): PsRow[] {
 const isOmpRpcHost = (command: string): boolean =>
 	/(^|\s)--mode[ =]rpc(\s|$)/.test(command) && command.split(/\s+/).slice(0, 3).some(t => t === OMP || basename(t) === basename(OMP));
 
-// Kills provable orphaned omp rpc hosts; `only` narrows the candidates to command lines it matches and `minAgeMin` is the
-// least age, both for smoke tests.
 async function reapOrphanHosts(only?: RegExp, minAgeMin = ORPHAN_MIN_AGE_MIN): Promise<number[]> {
 	if (sharedCleanupOff()) return [];
-	const rows = psRows();
+	const rows = await psRows();
 	const parentOf = new Map(rows.map(r => [r.pid, r.ppid]));
 	const tracked = new Set<number>([process.pid, orchestratorPid() ?? 0, ...convs.conversations().map(c => c.o.orchestratorPid() ?? 0), ...[...lanes.values()].map(l => l.proc?.pid ?? 0)]);
 	const inOwnTree = (pid: number): boolean => {
@@ -392,11 +394,80 @@ export function runDataCleanup(now = Date.now()): string[] {
 	return actions;
 }
 
+async function pruneDraftFilesAsync(root: string, drafts: readonly DraftFacts[], keepDays = DRAFT_FILES_KEEP_DAYS, now = Date.now()): Promise<string[]> {
+	if (!existsSync(root)) return [];
+	const byId = new Map(drafts.map(d => [d.id, d]));
+	const gone: string[] = [];
+	for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+		if (!entry.isDirectory() || !DRAFT_ID.test(entry.name)) continue;
+		const dir = join(root, entry.name);
+		const draft = byId.get(entry.name);
+		if (draft?.status === "pending" || draft?.status === "held") continue;
+		const touched = statSync(dir).mtimeMs;
+		const stamp = draft?.closedAt ?? (draft?.status === "sent" ? draft.sentAt : undefined);
+		const at = stamp ? Date.parse(stamp) : Number.NaN;
+		const closedAt = Number.isNaN(at) ? touched : at;
+		if (draft ? now - closedAt <= keepDays * 86_400_000 : now - touched < DRAFT_FILES_NEW_MS) continue;
+		await rm(dir, { recursive: true, force: true });
+		gone.push(entry.name);
+	}
+	return gone;
+}
+
+export async function runDataCleanupAsync(now = Date.now()): Promise<string[]> {
+	const actions: string[] = [];
+	const step = async (what: string, fn: () => Promise<string | undefined> | string | undefined) => {
+		try {
+			const r = await fn();
+			if (r) actions.push(r);
+		} catch (e) {
+			actions.push(`${what} failed: ${e instanceof Error ? e.message : e}`);
+		}
+	};
+	const mb = (n: number) => `${(n / 1e6).toFixed(2)} MB`;
+	for (const [file, max, keep] of [[paths.log, LOG_MAX_BYTES, LOG_KEEP_BYTES], [paths.inbox, EVENTS_MAX_BYTES, EVENTS_KEEP_BYTES], [paths.outbox, EVENTS_MAX_BYTES, EVENTS_KEEP_BYTES], [paths.corrections, CORRECTIONS_MAX_BYTES, CORRECTIONS_KEEP_BYTES]] as const)
+		await step(`rotate ${basename(file)}`, async () => {
+			const r = await rotateFileAsync(file, max, keep, now);
+			return r && `rotated ${basename(file)} ${mb(r.before)} -> ${mb(r.after)} (head in ${basename(r.archive)})`;
+		});
+	await step("hub.log archives", async () => {
+		const gone = await pruneArchivesAsync(join(DATA_DIR, "archive"), basename(paths.log), HUB_LOG_ARCHIVE_DAYS, now);
+		return gone.length ? `removed ${gone.length} hub.log archive(s) older than ${HUB_LOG_ARCHIVE_DAYS} days` : undefined;
+	});
+	await step("corrections archives", async () => {
+		const gone = await pruneArchivesAsync(join(DATA_DIR, "archive"), basename(paths.corrections), HUB_LOG_ARCHIVE_DAYS, now);
+		return gone.length ? `removed ${gone.length} corrections archive(s) older than ${HUB_LOG_ARCHIVE_DAYS} days` : undefined;
+	});
+	await step("uploads", async () => {
+		const gone = await pruneUploadsAsync(UPLOADS, UPLOAD_KEEP_DAYS, now);
+		return gone.length ? `removed upload folder(s) older than ${UPLOAD_KEEP_DAYS} days: ${gone.join(", ")}` : undefined;
+	});
+	for (const dir of sharedCleanupOff() ? [] : sessionDirs())
+		await step(`temp sessions in ${dir}`, async () => {
+			const r = await pruneTempSessionsAsync(dir, TEMP_SESSION_IDLE_MS, now);
+			return r.removed.length ? `removed ${r.removed.length} session folder(s) of deleted temp folders in ${dir} (${(r.kb / 1024).toFixed(1)} MB)` : undefined;
+		});
+	await step("draft files", async () => {
+		if (!draftStoreIntact()) return undefined;
+		const drafts = unlessUnreadable(() => listDrafts(), undefined, line => log(`data cleanup: draft files kept: ${line}`));
+		const gone = drafts?.length ? await pruneDraftFilesAsync(DRAFT_FILES, drafts, DRAFT_FILES_KEEP_DAYS, now) : undefined;
+		return gone?.length ? `removed ${gone.length} draft file folder(s) of drafts closed over ${DRAFT_FILES_KEEP_DAYS} days ago or not in the store: ${gone.join(", ")}` : undefined;
+	});
+	await step("open tasks", () => {
+		const closed = closeDeadLaneTasks(join(DATA_DIR, "state.json"), join(DATA_DIR, "tasks-closed.jsonl"), name => laneEndedReason(name, now), now);
+		return closed.length ? `closed ${closed.length} open task(s) of ended lanes: ${closed.map(t => `${t.id} (${t.lane})`).join(", ")}` : undefined;
+	});
+	await step("lane trash", () => purgeTrash(now));
+	for (const a of actions) log(`data cleanup: ${a}`);
+	if (actions.length) statusActivity("hub", `data cleanup: ${actions.join("; ")}`);
+	return actions;
+}
+
 export function startDataCleanup(): void {
 	const run = () => {
-		void runDataCleanup();
-		void sweepSnapshots(); // async single scan of files/, never blocks a send
-		void sweepTempRepeating(); // async, time-budgeted, re-runs soon while entries are left: stale temp folders
+		void runDataCleanupAsync().catch(e => log(`data cleanup failed: ${e}`));
+		void sweepSnapshots();
+		void sweepTempRepeating();
 	};
 	trackTimer("data cleanup", setTimeout(() => {
 		run();

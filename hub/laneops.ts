@@ -9,7 +9,7 @@ import { laneWorktree, dropWorktree, withWorktree, unlanded } from "./lanetree.t
 import { checkBrief } from "./lanegates.ts";
 import { newCtx, type Compaction, requestCompact } from "./context.ts";
 import { join } from "node:path";
-import { spawn, runtimeMismatch, resumeLane, harnessName, sessionRuntime, armCompactDeadline, rotateLaneSession, laneHandoverBlock } from "./lanerun.ts";
+import { spawn, runtimeMismatch, resumeLane, harnessName, sessionRuntime, armCompactDeadline, rotateLaneSession, laneHandoverBlock, setOnLaneFreed } from "./lanerun.ts";
 import { isCommand, prompt } from "./laneprompt.ts";
 import { footer } from "./lanefooter.ts";
 import { checkSoon as checkAccountSoon } from "./account-rules.ts";
@@ -75,6 +75,7 @@ export function startQueuedLanes(): string[] {
 	return started;
 }
 export function startLaneQueue(): void {
+	setOnLaneFreed(() => void startQueuedLanes());
 	const timer = setInterval(() => {
 		diskGuardTick([DATA_DIR, ...[...lanes.values()].map(l => l.cwd)]);
 		startQueuedLanes();
@@ -266,11 +267,13 @@ export function stopLane(name: string): void {
 	if (lane.waiting || !proc) {
 		lane.waiting = undefined;
 		setStatus(lane, "exited");
+		startQueuedLanes();
 	}
 	stopProcess(lane, "stop");
 	void (proc?.exited ?? Promise.resolve()).then(() => {
 		const note = dropWorktree(lane);
 		if (note) log(`lane ${name}: ${note}`);
+		startQueuedLanes();
 	});
 }
 
@@ -634,8 +637,10 @@ export function parkLane(lane: Lane): boolean {
 	lane.parked = true;
 	lane.resumeDue = unfinishedWork(lane) ? { state: "due" } : undefined;
 	persist(lane);
-	markPark(lane.proc.pid); // a routine stop: what the lane left running for the owner stays (hub/agent-tree.ts)
+	const proc = lane.proc;
+	markPark(proc.pid);
 	stopProcess(lane);
+	void proc.exited.then(() => void startQueuedLanes());
 	return true;
 }
 

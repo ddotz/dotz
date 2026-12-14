@@ -113,3 +113,19 @@ test("recallContract light mode applies quickMode, omits setups/state and off-fe
 		expect(slim.text).toContain("boundary-marker-6e2f");
 	}
 });
+
+test("recallContract includes yesterday day note, urgent ledger items and today corrections", () => {
+	const { data, pkg } = install("continuity", "ko");
+	const now = Date.parse("2026-12-14T14:00:00+09:00");
+	writeFileSync(join(data, "config.json"), JSON.stringify({ identity: { language: "ko", timezone: "Asia/Seoul" }, day_note: { enabled: true } }));
+	mkdirSync(join(data, "memory", "days"), { recursive: true });
+	const yesterdayFile = join(data, "memory", "days", "2026-12-13.md");
+	writeFileSync(yesterdayFile, "---\nday: 2026-12-13\n---\n## 한 일\n- 완료\n");
+	writeFileSync(join(data, "ledger.json"), JSON.stringify([{ id: "u1", what: "법인카드 정산", due: "2026-12-15", state: "open", source: { kind: "conversation" }, created: "2026-12-10T00:00:00Z" }]));
+	writeFileSync(join(data, "corrections.jsonl"), `${JSON.stringify({ ts: "2026-12-14T11:00:00+09:00", topic: "copy", conv: "main", text: "영어 단어 빼고 써줘" })}\n`);
+
+	const read = recallContract(data, pkg, { now });
+	expect(read.text).toContain(yesterdayFile);
+	expect(read.text).toContain("법인카드 정산");
+	expect(read.text).toContain("영어 단어 빼고 써줘");
+});

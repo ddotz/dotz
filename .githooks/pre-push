@@ -42,9 +42,15 @@ while read -r _ sha ref remotesha; do
 	git archive "$sha" | tar -x -C "$tmp/tree" || exit 1
 	# A pushed commit from before hub/check.ts keeps the limits in the test file.
 	if [ -f "$tmp/tree/hub/check.ts" ]; then limits="bun hub/check.ts --rules"; else limits="DOTZ_TEST_NO_DEPS=1 bun test hub/engineering-rules.test.ts"; fi
-	if ! (cd "$tmp/tree" && eval "$limits") >"$tmp/out" 2>&1; then
+	(cd "$tmp/tree" && eval "$limits") >"$tmp/out" 2>&1
+	status=$?
+	if [ "$status" -ne 0 ]; then
 		grep -E '^(FAIL|  )|^\+ +"|\(fail\)' "$tmp/out" >&2 || tail -n 30 "$tmp/out" >&2
-		echo "pre-push: refused, $ref at $sha is over a limit. Shrink the code; never raise a ceiling (docs/engineering-standards.md)." >&2
+		if grep -qE '^FAIL |\(fail\)' "$tmp/out"; then
+			echo "pre-push: refused, $ref at $sha is over a limit. Shrink the code; never raise a ceiling (docs/engineering-standards.md)." >&2
+		else
+			echo "pre-push: refused, limits check ($limits) exited $status (crash, timeout, or signal) on $ref at $sha without a limit failure." >&2
+		fi
 		exit 1
 	fi
 	if [ -f "$tmp/tree/hub/check.ts" ] && ! (cd "$tmp/tree" && bun hub/check.ts --completeness) >"$tmp/out" 2>&1; then

@@ -13,7 +13,8 @@ mkdirSync(join(DATA_DIR, "secrets"), { recursive: true });
 // The models.dev boundary: OmO lists no model in tests, so a key entry's limits come from this catalog.
 let devFetches = 0;
 modelsDev.file = join(mkdtempSync(join(tmpdir(), "dotz-models-dev-")), "models-dev.json");
-modelsDev.fetch = () => {
+modelList.readAsync = async () => "{}";
+modelsDev.fetchAsync = async () => {
 	devFetches++;
 	return JSON.stringify({ anthropic: { models: { "claude-opus-5-5": { name: "Claude Opus 5.5", reasoning: true, modalities: { input: ["text", "image", "pdf"] }, limit: { context: 1_000_000, output: 128_000 }, cost: { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 } } } } });
 };
@@ -113,13 +114,17 @@ test("atTime re-arms past setTimeout's 24.8-day limit instead of firing at once"
 	expect(fired).toBe(false);
 });
 
-test("hubChain: OmO gets every chain driven by the hub (bare entries revert), omp only conditional ones, others none", () => {
+test("hubChain: OmO, agy and claude get every chain driven by the hub (bare entries revert), omp only conditional ones", () => {
 	expect(hubChain("omo", [])).toBeUndefined();
 	expect(hubChain("omo", [{ model: "openai/x" }, { model: "openai/y", when: "quota" }])).toEqual([{ model: "openai/x", revert: true }, { model: "openai/y", when: "quota" }]);
+	expect(hubChain("agy", [])).toBeUndefined();
+	expect(hubChain("agy", [{ model: "agy/gemini-4-pro" }, { model: "agy/gemini-4-neon", when: "quota" }])).toEqual([{ model: "agy/gemini-4-pro", revert: true }, { model: "agy/gemini-4-neon", when: "quota" }]);
+	expect(hubChain("claude", [])).toBeUndefined();
+	expect(hubChain("claude", [{ model: "anthropic/claude-sonnet-5-5" }, { model: "anthropic/claude-haiku-4-5", when: "quota" }])).toEqual([{ model: "anthropic/claude-sonnet-5-5", revert: true }, { model: "anthropic/claude-haiku-4-5", when: "quota" }]);
 	expect(hubChain("omp", [{ model: "openai/x" }])).toBeUndefined();
 	expect(hubChain("omp", [{ model: "openai/x", when: "quota" }])).toEqual([{ model: "openai/x", when: "quota" }]);
-	expect(hubChain("claude", [{ model: "openai/x", when: "quota" }])).toBeUndefined();
 	expect(runtimeChained("agy", [{ model: "openai/x" }])).toBe(false);
+	expect(runtimeChained("claude", [{ model: "anthropic/claude-sonnet-5-5" }])).toBe(false);
 	expect(runtimeChained("omp", [{ model: "openai/x" }])).toBe(true);
 	expect(runtimeChained("omp", [{ model: "openai/x", when: "quota" }])).toBe(false);
 	expect(runtimeChained("omo", [{ model: "openai/x" }])).toBe(false);
@@ -142,8 +147,10 @@ test("a switched-off entry is registered but skipped: by the chain, by chainAfte
 	expect(entryOf({ model: "anthropic/k", key_file: "anthropic-api-key", workers: true })).toEqual({ model: "anthropic/k", key_file: "anthropic-api-key", workers: true });
 });
 
-test("workers on a keyed entry: workers get the key provider and worker model, never the key; workers off or absent: none", () => {
+test("workers on a keyed entry: workers get the key provider and worker model, never the key; workers off or absent: none", async () => {
 	resetFallbackState();
+	resetModelCatalogs();
+	await warmModelCatalogs();
 	writeFileSync(join(DATA_DIR, "secrets", "anthropic-api-key"), "sk-ant-test-key");
 	const agentDir = mkdtempSync(join(tmpdir(), "dotz-nopin-"));
 	const was = process.env.OMO_CODING_AGENT_DIR;
@@ -287,20 +294,11 @@ test("a missing or intact usage file is read without a quarantine or an alert", 
 	}
 });
 
-test("after the background warm-up, the first API-key process start does not spawn anything blocking", async () => {
+test("model catalogs load asynchronously without blocking synchronous keyEnv callers", async () => {
 	resetFallbackState();
 	writeFileSync(join(DATA_DIR, "secrets", "anthropic-api-key"), "sk-ant-test-key");
-	const saved = { read: modelList.read, readAsync: modelList.readAsync, fetch: modelsDev.fetch, fetchAsync: modelsDev.fetchAsync, file: modelsDev.file };
-	let blocking = 0;
+	const saved = { readAsync: modelList.readAsync, fetchAsync: modelsDev.fetchAsync, file: modelsDev.file };
 	let background = 0;
-	modelList.read = () => {
-		blocking++;
-		return "{}";
-	};
-	modelsDev.fetch = () => {
-		blocking++;
-		return undefined;
-	};
 	modelList.readAsync = async () => {
 		background++;
 		return JSON.stringify({ models: [{ selector: "anthropic/claude-opus-5-5", name: "Warm Opus", contextWindow: 777_000, maxTokens: 64_000, reasoning: true, input: ["text"] }] });
@@ -315,15 +313,17 @@ test("after the background warm-up, the first API-key process start does not spa
 		await warmModelCatalogs();
 		expect(background).toBe(2);
 		const env = new Chain("anthropic/claude-opus-5-5:medium", [{ model: "anthropic/claude-opus-5-5", key_file: "anthropic-api-key" }], "medium").env(1);
-		expect(blocking).toBe(0);
 		expect(JSON.parse(env.DOTZ_KEY_PROVIDER).models[0]).toMatchObject({ name: "Warm Opus (API key)", contextWindow: 777_000, maxTokens: 64_000 });
 		resetModelCatalogs();
 		rmSync(modelsDev.file, { force: true });
-		new Chain("anthropic/claude-opus-5-5:medium", [{ model: "anthropic/claude-opus-5-5", key_file: "anthropic-api-key" }], "medium").env(1);
-		expect(blocking).toBe(2);
+		const cold = new Chain("anthropic/claude-opus-5-5:medium", [{ model: "anthropic/claude-opus-5-5", key_file: "anthropic-api-key" }], "medium").env(1);
+		expect(JSON.parse(cold.DOTZ_KEY_PROVIDER).models[0]).toMatchObject({ contextWindow: 200_000, maxTokens: 32_000 });
+		await warmModelCatalogs();
+		const after = new Chain("anthropic/claude-opus-5-5:medium", [{ model: "anthropic/claude-opus-5-5", key_file: "anthropic-api-key" }], "medium").env(1);
+		expect(JSON.parse(after.DOTZ_KEY_PROVIDER).models[0]).toMatchObject({ name: "Warm Opus (API key)", contextWindow: 777_000, maxTokens: 64_000 });
 	} finally {
-		Object.assign(modelList, { read: saved.read, readAsync: saved.readAsync });
-		Object.assign(modelsDev, { fetch: saved.fetch, fetchAsync: saved.fetchAsync, file: saved.file });
+		Object.assign(modelList, { readAsync: saved.readAsync });
+		Object.assign(modelsDev, { fetchAsync: saved.fetchAsync, file: saved.file });
 		resetModelCatalogs();
 		rmSync(join(DATA_DIR, "secrets", "anthropic-api-key"), { force: true });
 	}

@@ -2,13 +2,14 @@
 // receipts and a lane's last report. Split from custom.ts, which keeps the view that shapes them.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { boundedMap } from "./bounded.ts";
 import { DATA_DIR } from "./config.ts";
 import { exec } from "./watch.ts";
 
 export type GitState = { branch: string; base: string; dirty: number; commits: Array<{ hash: string; at: string; subject: string }>; unmerged: Array<{ branch: string; at: string; ahead: number }> };
 export type ReceiptIn = { command: string; cwd: string; exitCode: number; ranAt: number };
 
-const gitCache = new Map<string, { at: number; v?: GitState }>();
+const gitCache = boundedMap<string, { at: number; v?: GitState }>(64, { lru: true });
 export async function gitState(dir: string): Promise<GitState | undefined> {
 	const hit = gitCache.get(dir);
 	if (hit && Date.now() - hit.at < 15_000) return hit.v;
@@ -36,7 +37,19 @@ export async function gitState(dir: string): Promise<GitState | undefined> {
 export function readReceipts(): ReceiptIn[] {
 	const dir = join(DATA_DIR, "receipts");
 	try {
-		return readdirSync(dir).filter(f => f.endsWith(".json")).map(f => join(dir, f)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs).slice(0, 200).flatMap(f => {
+		const stamped = readdirSync(dir)
+			.filter(f => f.endsWith(".json"))
+			.flatMap(f => {
+				const p = join(dir, f);
+				try {
+					return [{ path: p, mtime: statSync(p).mtimeMs }];
+				} catch {
+					return [];
+				}
+			})
+			.sort((a, b) => b.mtime - a.mtime)
+			.slice(0, 200);
+		return stamped.flatMap(({ path: f }) => {
 			try {
 				const r = JSON.parse(readFileSync(f, "utf8"));
 				return typeof r.command === "string" && typeof r.cwd === "string" ? [{ command: r.command, cwd: r.cwd, exitCode: Number(r.exitCode), ranAt: Number(r.ranAt) || 0 }] : [];

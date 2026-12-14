@@ -652,3 +652,57 @@ test("hooks: a stop line tied to a usage limit is refused on every path that car
 		expect([empty, (await call("dotz_lane", { action: "send", name: "a", text: `${en}\n${empty}` }))?.block]).toEqual([empty, true]);
 	}
 });
+
+test("state: corrupt worker state JSON is quarantined instead of silently overwritten", async () => {
+	const agentDir = join(dir, "agent-corrupt");
+	const cwd = join(dir, "corrupt-cwd");
+	const { pi, handlers } = fakePi(agentDir);
+	const { stateDir, statePath } = await import("./guard-config.ts");
+	const stateFolder = stateDir(pi);
+	mkdirSync(stateFolder, { recursive: true });
+	const file = statePath(stateFolder, cwd, stateOwner());
+	writeFileSync(file, "{corrupt json");
+	const sent: any[] = [];
+	(pi as any).sendMessage = (m: any) => void sent.push(m);
+	installGuard(pi, noGate);
+	await handlers.session_start[0]({}, { agent: { kind: "main" }, cwd, sessionManager: { getSessionId: () => "c1" } });
+	const { readdirSync } = await import("node:fs");
+	const files = readdirSync(stateFolder);
+	const quarantined = files.find(f => f.includes(".corrupt-"));
+	expect(quarantined).toBeDefined();
+	expect(readFileSync(join(stateFolder, quarantined!), "utf8")).toBe("{corrupt json");
+});
+
+test("hooks: resumed session_start skips redundant callRules when history already contains orchestrator-state", async () => {
+	const { pi, handlers } = fakePi(join(dir, "agent-resume"));
+	const sent: any[] = [];
+	(pi as any).sendMessage = (m: any) => void sent.push(m);
+	installGuard(pi, noGate);
+	const cwd = join(dir, "resume-cwd");
+	await handlers.session_start[0]({}, {
+		agent: { kind: "main" },
+		cwd,
+		sessionManager: {
+			getSessionId: () => "resumed-1",
+			getBranch: () => [{ type: "message", customType: "orchestrator-state", content: "rules" }],
+		},
+	});
+	expect(sent).toEqual([]);
+
+	const sessionFile = join(dir, "resumed-session.jsonl");
+	writeFileSync(sessionFile, `${JSON.stringify({ type: "message", message: { role: "custom", customType: "orchestrator-state", content: "rules" } })}\n`);
+	await handlers.session_start[0]({}, {
+		agent: { kind: "main" },
+		cwd,
+		sessionManager: { getSessionId: () => "resumed-2", getSessionFile: () => sessionFile },
+	});
+	expect(sent).toEqual([]);
+
+	await handlers.session_compact[0]({}, {
+		agent: { kind: "main" },
+		cwd,
+		sessionManager: { getSessionId: () => "resumed-2", getSessionFile: () => sessionFile },
+	});
+	expect(sent).toHaveLength(1);
+	expect(sent[0].content).toContain("Done when:");
+});

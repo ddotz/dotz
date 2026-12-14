@@ -138,7 +138,7 @@ test("omp calls share one warm rpc process; each call starts on a fresh session"
 	expect(argv).not.toContain("-p");
 	expect(argv[argv.indexOf("--model") + 1]).toBe(SONNET);
 	expect(argv[argv.indexOf("--system-prompt") + 1]).toBe("sys");
-	expect([pin, cache]).toEqual([null, "long"]);
+	expect([pin, cache]).toEqual([null, "short"]);
 	await aliveIs(1);
 });
 

@@ -11,49 +11,14 @@
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readSettings, readStoreForUpdate, SettingsError, writeSettings, type SettingSection } from "./app-settings.ts";
-import { APP_FEATURES, declOf, type FeatureDecl, featureOn } from "./app-feature-flags.ts";
-import { APPS_FILE, appBase, appEntries, belongsTo, type IntegrationEntry, named } from "./integrations.ts";
+import { declOf, type FeatureDecl, featureOn } from "./app-feature-flags.ts";
+import { APPS_FILE, appEntries, belongsTo } from "./integrations.ts";
 import { watchFacts } from "./monitors.ts";
-import type { Watch, WatchOwner } from "./watch.ts";
+import type { Watch } from "./watch.ts";
+import { type WatchLike, watchOwner } from "./watch-owner.ts";
 import { watchConnection } from "./watch-status.ts";
 
-/** What ownership needs of a watch: its name and the words a derivation reads, the owner it names, and the site a login keeper keeps. */
-export type WatchLike = { name: string; label?: string; command?: string; script?: string; owner?: WatchOwner; session?: { url: string }; approval_minutes?: number };
-const hostOf = (url: string): string => {
-	try {
-		return new URL(url).hostname.replace(/^www\./, "");
-	} catch {
-		return "";
-	}
-};
-const siteOf = (e: IntegrationEntry, w: WatchLike): boolean => {
-	const host = w.session ? hostOf(w.session.url) : "";
-	return !!host && (APP_FEATURES[appBase(e.key)]?.sites ?? []).some(s => host === s || host.endsWith(`.${s}`));
-};
-
-// A watch that names no app but serves one by what it does (the words of its name, label, command and script): the app, default instance only. A mail plugin's
-// library check created ad hoc, a comments sync - found on any install without an edit of custom/apps.json. First match wins.
-const DERIVED: [string, RegExp][] = [
-	["site", /comments?|댓글|features\/comments/i],
-	["kakao", /kakao|카카오/i],
-	// `library` only as a word of its own: a check that reads macOS's ~/Library (Messages, Mail caches) is not a library check.
-	["mail", /webmail|reply-drafts|(?<![\/\\\w])library|icloud|첨부\s*(?:파일\s*)?폴더|mail|메일/i],
-	["instagram", /instagram|인스타|sns-ig/i],
-	["youtube", /youtube|유튜브|sns-yt/i],
-];
-
-/** The instance (entry key) a watch belongs to, or undefined: the owner it names (when that instance is live), by name (registry, instance filter), a login keeper by its site, then by what it does (default instance only). */
-export function watchOwner(entries: readonly IntegrationEntry[], w: WatchLike): string | undefined {
-	const live = entries.filter(e => !e.gone), claimed = w.owner?.app;
-	if (claimed && live.some(e => e.key === claimed)) return claimed;
-	const byName = live.find(e => named(e.watches ?? [], w.name) && !named(e.not?.watches ?? [], w.name));
-	if (byName) return byName.key;
-	const bySite = live.find(e => !e.created && siteOf(e, w) && !named(e.not?.watches ?? [], w.name));
-	if (bySite || w.owner?.project || w.owner?.internal) return bySite?.key;
-	const words = [w.name, w.label, w.command, w.script].filter(Boolean).join(" ");
-	const app = DERIVED.find(([, re]) => re.test(words))?.[0];
-	return app ? live.find(e => !e.created && appBase(e.key) === app && !named(e.not?.watches ?? [], w.name))?.key : undefined;
-}
+export { type WatchLike, watchOwner };
 /** Instance key -> the names of the watches it owns (every watch, whatever the app's switch says). */
 export function ownedWatches(dataDir: string, watches: readonly WatchLike[]): Map<string, string[]> {
 	const entries = appEntries(dataDir), out = new Map<string, string[]>();

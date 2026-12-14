@@ -5,7 +5,7 @@
 import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Hit } from "./recall-search.ts";
+import { PROJECT_BOOST, projectMatches, recencyBoost, type Hit } from "./recall-search.ts";
 import { downloadModel, ORT_ENTRY, privateDir, recallDir, RETRY_AFTER_MS, runtimeDir, TOKENIZER_ENTRY, type FailureMarker, type ModelFile, type ProvisionDeps } from "./recall-embed.ts";
 
 export const RERANK_NAME = "mmarco-mMiniLMv2-L12-H384-v1@1427fd6:qint8";
@@ -100,15 +100,49 @@ export async function loadReranker(dataDir: string): Promise<Loaded> {
 
 /** The text the reranker reads for a doc: the start of the owner's words and the start of the answer. */
 export function rerankDocs(db: Database, ids: readonly string[]): string[] {
-	const q = db.query<{ owner: string; answer: string }, [string]>("SELECT owner, answer FROM docs WHERE id = ?");
+	const q = db.query<{ project: string | null; room: string | null; ts_ms: number | null; owner: string; answer: string }, [string]>("SELECT project, room, ts_ms, owner, answer FROM docs WHERE id = ?");
 	return ids.map(id => {
 		const d = q.get(id);
-		return d ? `${d.owner.slice(0, DOC_OWNER_CHARS)}\n${d.answer.slice(0, DOC_ANSWER_CHARS)}` : "";
+		if (!d) return "";
+		const date = d.ts_ms && d.ts_ms > 0 ? new Date(d.ts_ms + 9 * 3600_000).toISOString().slice(0, 10) : "";
+		const head = [d.project, d.room, date].filter(Boolean).join("/");
+		const body = `${d.owner.slice(0, DOC_OWNER_CHARS)}\n${d.answer.slice(0, DOC_ANSWER_CHARS)}`;
+		return head ? `[${head}]\n${body}` : body;
 	});
 }
 
-/** The top RERANK_POOL hits in the reranker's order, the rest as they were; the fused order plus a reason when the reranker is missing or fails. */
-export async function rerankHits(db: Database, query: string, hits: readonly Hit[], dataDir: string, load: typeof loadReranker = loadReranker): Promise<{ hits: Hit[]; reason?: string }> {
+function blendRerankScores(
+	db: Database,
+	head: readonly Hit[],
+	rawScores: readonly number[],
+	opts: { project?: string; now?: number },
+): number[] {
+	const finite = rawScores.filter(Number.isFinite);
+	const min = finite.length ? Math.min(...finite) : 0;
+	const max = finite.length ? Math.max(...finite) : 0;
+	const span = max - min;
+	const nowMs = opts.now ?? Date.now();
+	const metaQ = db.query<{ project: string | null; room: string | null; title: string | null; ts_ms: number | null }, [string]>("SELECT project, room, title, ts_ms FROM docs WHERE id = ?");
+	return head.map((h, i) => {
+		const s = rawScores[i];
+		if (s === undefined || !Number.isFinite(s)) return Number.NEGATIVE_INFINITY;
+		const norm = span > 0 ? (s - min) / span : 0.5;
+		const base = 0.1 + 0.9 * norm;
+		const m = metaQ.get(h.id);
+		const projMult = projectMatches(m ?? h, opts.project) ? PROJECT_BOOST : 1;
+		const recMult = recencyBoost(m?.ts_ms ?? 0, nowMs);
+		return base * projMult * recMult;
+	});
+}
+
+export async function rerankHits(
+	db: Database,
+	query: string,
+	hits: readonly Hit[],
+	dataDir: string,
+	load: typeof loadReranker = loadReranker,
+	opts: { project?: string; now?: number } = {},
+): Promise<{ hits: Hit[]; reason?: string }> {
 	if (hits.length < 2) return { hits: [...hits] };
 	const { reranker, reason } = await load(dataDir);
 	if (!reranker) return { hits: [...hits], reason };
@@ -116,7 +150,8 @@ export async function rerankHits(db: Database, query: string, hits: readonly Hit
 		const head = hits.slice(0, RERANK_POOL);
 		const ids = head.map(h => h.id);
 		const byId = new Map(head.map(h => [h.id, h]));
-		const order = orderByScore(ids, await reranker.score(query, rerankDocs(db, ids)));
+		const rawScores = await reranker.score(query, rerankDocs(db, ids));
+		const order = orderByScore(ids, blendRerankScores(db, head, rawScores, opts));
 		return { hits: [...order.map(id => byId.get(id) as Hit), ...hits.slice(RERANK_POOL)] };
 	} catch (e) {
 		return { hits: [...hits], reason: `reranking failed: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}` };

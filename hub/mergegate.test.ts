@@ -150,3 +150,14 @@ test("PR: the scope belongs to the repository and number GitHub reports, however
 	await recordReview({ cwd: repo, pr: "7", verdict: "BLOCK", scope: "universal" }, { dir, gh });
 	expect(reviewedUniversal("acme/app", "7", { dir })).toBe(false);
 });
+
+test("PR: malformed gh pr checks output fails explicitly instead of pretending no checks exist", async () => {
+	const head = "a".repeat(40);
+	const gh: Run = async args => {
+		if (args[1] === "view") return { code: 0, stdout: `${head}\thttps://github.com/acme/app/pull/7\n`, stderr: "" };
+		if (args[1] === "checks") return { code: 1, stdout: "[not-json", stderr: "" };
+		return { code: 0, stdout: "", stderr: "" };
+	};
+	await recordReview({ cwd: repo, pr: "7", verdict: "CLEAR", scope: "universal" }, { dir, gh });
+	await expect(mergeGate({ cwd: repo, pr: "7" }, { dir, gh })).rejects.toThrow("could not parse CI checks");
+});

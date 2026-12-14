@@ -162,7 +162,7 @@ test("F2-01 a compaction that ends in time is left alone", async () => {
 	await s.turn();
 	const a = s.agent();
 	await a.push(...longTurn(410_000));
-	await advance(10 * 60_000);
+	await advance(COMPACT_DEADLINE_MS - 2 * 60_000);
 	await a.push({ type: "compaction", state: "done", tokensBefore: 410_000 }, { type: "usage", tokens: 20_000 });
 	await advance(COMPACT_DEADLINE_MS * 2);
 	expect(a.killed).toBe(0);

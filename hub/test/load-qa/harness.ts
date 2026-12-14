@@ -1,7 +1,7 @@
 // Boot, restart and stop of the sandboxed load-qa gateway, shared by run.ts (the big measured run) and hub/load-qa.test.ts (the regression test).
 // prepare() lays out a run directory (seed, fake mail, copy of the working tree, install), start() spawns the gateway and waits for the API,
 // stop() ends it. waitFor() is the one place that polls: tests wait on a condition with a deadline instead of sleeping.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { waitFor as pollFor } from "../../test-helpers.ts";
 import { writeInstall } from "./install.ts";
@@ -54,8 +54,44 @@ export function killGroup(pid: number, signal: NodeJS.Signals = "SIGKILL"): void
 	}
 }
 
+const trackedGateways = new Map<string, number>();
+let cleanupWired = false;
+function wireExitCleanup(): void {
+	if (cleanupWired) return;
+	cleanupWired = true;
+	const cleanup = () => {
+		for (const pid of trackedGateways.values()) killGroup(pid, "SIGKILL");
+		trackedGateways.clear();
+	};
+	process.on("exit", cleanup);
+	for (const sig of ["SIGINT", "SIGTERM"] as const) {
+		process.on(sig, () => {
+			cleanup();
+			process.exit(128 + (sig === "SIGINT" ? 2 : 15));
+		});
+	}
+}
+
+export async function sweepOrphans(root = "/tmp/load-qa", skip?: string): Promise<string[]> {
+	const swept: string[] = [];
+	if (!existsSync(root)) return swept;
+	for (const entry of readdirSync(root, { withFileTypes: true })) {
+		const m = /^test-(\d+)$/.exec(entry.name);
+		if (!m || !entry.isDirectory()) continue;
+		const dir = join(root, entry.name);
+		if (dir === skip) continue;
+		const ownerPid = Number(m[1]);
+		if (ownerPid && alive(ownerPid)) continue;
+		await stop(dir);
+		rmSync(dir, { recursive: true, force: true });
+		swept.push(dir);
+	}
+	return swept;
+}
+
 /** SIGTERM the gateway of a run, SIGKILL after 15 s, then anything left that still runs from the run directory (fake CLIs). */
 export async function stop(dir: string): Promise<string> {
+	trackedGateways.delete(dir);
 	const file = join(dir, "gateway.pid");
 	const notes: string[] = [];
 	if (existsSync(file)) {
@@ -86,6 +122,7 @@ async function run(cmd: string[], out: string, logName: string, cwd = REPO): Pro
 /** A clean run directory with a seeded data dir, the fake mail, a copy of the working tree and the install; no process is started. */
 export async function prepare(o: { out: string; scale: "small" | "large"; port?: number; latency?: number }): Promise<Gateway> {
 	const { out, scale } = o;
+	await sweepOrphans("/tmp/load-qa", out);
 	await stop(out);
 	rmSync(out, { recursive: true, force: true });
 	mkdirSync(out, { recursive: true });
@@ -124,6 +161,10 @@ export async function start(g: Gateway): Promise<void> {
 	const gw = Bun.spawn(l.argv, { cwd: l.cwd, env: l.env, stdin: "ignore", detached: true, stdout: Bun.file(l.logFile), stderr: Bun.file(l.logFile) });
 	gw.unref();
 	g.pid = gw.pid;
+	if (/\/test-\d+$/.test(g.out)) {
+		trackedGateways.set(g.out, gw.pid);
+		wireExitCleanup();
+	}
 	writeFileSync(join(g.out, "gateway.pid"), `${gw.pid}\n`);
 	writeFileSync(join(g.out, "run.json"), `${JSON.stringify({ pid: gw.pid, port: g.port, url: l.url, scale: g.scale, out: g.out, dataDir: l.dataDir }, null, 2)}\n`);
 	const tokenFile = join(l.dataDir, "secrets", "hub-token");

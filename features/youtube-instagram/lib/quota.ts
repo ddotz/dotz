@@ -5,7 +5,7 @@
 import { closeSync, mkdirSync, openSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { type Config, type Ctx, loadConfig, paths, readJson, writeJson } from "./config.ts";
-import { TransientError, zonedDay, zonedParts, zonedToDate } from "./watchkit.ts";
+import { TransientError, zonedDay, zonedParts, zonedToDate } from "./time.ts";
 
 // Google's quota cost table (developers.google.com/youtube/v3/determine_quota_cost) is the source of these numbers;
 // videos.insert is the one that has been revised, so it stays a single constant.

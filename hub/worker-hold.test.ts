@@ -106,7 +106,20 @@ test("staleRotatePrior rotates stale large parked session files and keeps small 
 	expect(staleRotatePrior(mk("idle-med.jsonl", STALE_OLD_BYTES + 10, STALE_PARKED_MS + 1_000), undefined, now)).toBe(false);
 	expect(staleRotatePrior(mk("old-med.jsonl", STALE_OLD_BYTES + 10, STALE_OLD_MS + 1_000), undefined, now)).toBe(true);
 	expect(staleRotatePrior(mk("old-small.jsonl", STALE_OLD_BYTES, STALE_OLD_MS + 1_000), undefined, now)).toBe(false);
-	// Explicit lastAnswerAt overrides file mtime
 	const recentFile = mk("touched-recently.jsonl", STALE_PARKED_BYTES + 10, 1_000);
 	expect(staleRotatePrior(recentFile, now - STALE_PARKED_MS - 1_000, now)).toBe(true);
+});
+
+test("createWorkerHold coalesces incoming requests keeping highest-priority / latest action", async () => {
+	let live = 1;
+	const ran: string[] = [];
+	const proc = {};
+	const hold = createWorkerHold({ process: () => proc, live: () => live, log: () => {} });
+	hold.run("pause timer ended", () => ran.push("restart"));
+	hold.run("model chain moved to openai/gpt-5", () => ran.push("failover"));
+	hold.run("pause timer ended", () => ran.push("low-prio-ignored"));
+	expect(ran).toEqual([]);
+	live = 0;
+	await advance(5_000);
+	expect(ran).toEqual(["failover"]);
 });

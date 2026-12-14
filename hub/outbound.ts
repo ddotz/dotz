@@ -2,13 +2,15 @@
 // Split out of main.ts; it owns the one instance of that state and the other hub modules import it.
 import { applyCardMarkers, cardMarkers, draftHead, unpostedCard } from "./reply-chat.ts";
 import { openRefsOf, useReplies } from "./reply-actions.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createLedger } from "./open-ledger.ts";
 import { ledgerIn } from "./recall-parts.ts";
-import { DATA_DIR, log, NAME, now, paths, TZ, writeAtomic } from "./config.ts";
+import { DATA_DIR, log, NAME, now, paths, readJsonOrQuarantine, TZ, writeAtomic } from "./config.ts";
+import { directRelay } from "./direct-relay.ts";
+import { autoReplaceBanned } from "./word-ban.ts";
 import * as discord from "./discord.ts";
 import * as livestatus from "./livestatus.ts";
 import { updateNow } from "./update-now.ts";
@@ -70,10 +72,8 @@ import { postprocessMediaLines } from "./media-postprocess.ts";
 // Prompt queue: see prompts.ts. Unanswered prompts are kept on disk, so a restart mid-turn replays them on boot.
 const PENDING = join(DATA_DIR, "pending.json");
 // Read before anything in this process delivers (and rewrites the file); replayed once the orchestrator starts.
-let unanswered: Pending[] = [];
-try {
-	if (existsSync(PENDING)) unanswered = JSON.parse(readFileSync(PENDING, "utf8"));
-} catch {}
+const cleanBanned = (s: string): string => { const f = autoReplaceBanned(s); return f.replaced.length && !f.remaining.length ? f.text : s; };
+let unanswered: Pending[] = readJsonOrQuarantine<Pending[]>(PENDING, () => [], { keepGood: false });
 // Messages the owner must get go through the send ledger: kept on disk until Discord accepts them, retried through
 // network outages, sent again after a restart; an answer marks its message answered only once it was delivered.
 const UNSENT = join(DATA_DIR, "unsent.json");
@@ -115,12 +115,7 @@ const workerWords = (o: Orchestrator): WorkerWords => (runtimeFor("orchestrator"
 function makeQueue(key: string, o: Orchestrator, pendingFile: string, bg: () => ReturnType<typeof createBgWork> | undefined) {
 	// Which request each worker serves, beside pending.json: read here once, written only when a link changes.
 	const linksFile = pendingFile.replace(/\.json$/, "-links.json");
-	let links: WorkLink[] = [];
-	try {
-		if (existsSync(linksFile)) links = JSON.parse(readFileSync(linksFile, "utf8"));
-	} catch (e) {
-		log(`worker links in ${linksFile} not read: ${e}`);
-	}
+	const links: WorkLink[] = readJsonOrQuarantine<WorkLink[]>(linksFile, () => [], { keepGood: false });
 	// The owner's open requests, rewritten whenever the queue saves (hub/open-ledger.ts): what a compaction summary no longer has to carry.
 	const ledger = createLedger(ledgerIn(dirname(pendingFile)), { isAnswered: id => q.isAnswered(id), write: writeAtomic, log });
 	const q: ReturnType<typeof createPrompts> = createPrompts({
@@ -230,6 +225,7 @@ export const askFollowup = createAskFollowup({
 		const ids = new Set(listed.map(q => q.id));
 		keepOpen(n => ids.has(n.id) && n.decision!.judging!.at === at);
 	},
+	optionLabels: id => allNotices().find(n => n.id === id)?.decision?.options.map(o => o.label) ?? [],
 	log,
 });
 const WEB_CONVS = ["alert", "worklog", "quick"];
@@ -367,7 +363,7 @@ function markShown(target: string, done: Waiting[]): void {
 export function settleRefs(target: string, ids: string[]): void {
 	const done = ids.flatMap(id => {
 		const r = settleWaiting(awaiting.get(target) ?? [], id, false);
-		awaiting.set(target, r.keep);
+		r.keep.length ? awaiting.set(target, r.keep) : awaiting.delete(target);
 		return r.done;
 	});
 	if (done.length) markShown(target, done);
@@ -377,7 +373,8 @@ function settleAnswer(j: OutJob): void {
 	if ((j.extra.source === undefined || j.extra.source === "orchestrator") && !j.extra.update_key && !j.extra.queued && !j.extra.keepsOpen) {
 		if (!j.extra.keepProgress) void livestatus.stop(j.target);
 		const { done, keep } = settleWaiting(awaiting.get(j.target) ?? [], j.replyTo, isLocal(j.target) && !(j.extra.cross === "dotz_send" && Boolean(j.replyTo)), (convs.forTarget(j.target)?.queue ?? queue).waitingIds(j.target));
-		awaiting.set(j.target, keep);
+		keep.length ? awaiting.set(j.target, keep) : awaiting.delete(j.target);
+		if (convs.keyOf(j.target) === MAIN) directRelay.ackDelivered();
 		// One truth: a message shown as answered is answered for the prompt queue too (deferred wait, pending.json, restart replay).
 		// An answer that names the last message of a burst (`by`) leaves the burst's other prompts open otherwise.
 		markShown(j.target, done);
@@ -586,6 +583,7 @@ export async function out(target: string, text: string, replyTo?: string, extra:
 	try {
 		sent = await inOrder(target, async () => {
 			let t = await postprocessMediaLines(withDoneLive(await localize(job.text, target, typeof extra.source === "string" ? extra.source : "orchestrator")));
+			if (extra.source === undefined || extra.source === "orchestrator") t = cleanBanned(t);
 			if (asksPersonalInChat(t)) {
 				log(`personal-data ask in chat to ${target}: the form (dotz_auth) is the only way to ask`);
 				steerOrchestrator(msg().personalAskNote);
@@ -674,7 +672,7 @@ export function rateLimitNotice(target: string, replyTo?: string): void {
 	const until = new Date(orch.rateLimitedUntil);
 	const at = Number.isNaN(until.getTime()) ? "한도가 풀리면" : `${until.toLocaleString("ko-KR", { timeZone: TZ, month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" })}쯤`;
 	const text = orch.pauseKind === "owner" ? "지금 모델 제공자 결제/인증 문제로 멈춰 있어요. 해결되면 받은 메시지부터 이어서 처리할게요." : `지금 사용량 한도로 멈춰 있어요. ${at} 이어서 처리할게요.`;
-	void out(target, text, replyTo, { source: "gateway", nk: "usage-stop" }).catch(() => undefined);
+	void out(target, text, replyTo, { source: "gateway", nk: "usage-stop" }).catch(e => log(`rate-limit notice to ${target} failed: ${e}`));
 }
 
 export async function progress(target: string, key: string, text: string, replyTo?: string, session?: string, cross?: string, ephemeral = false): Promise<{ delivered: boolean; reason?: string; edited?: boolean }> {
@@ -728,9 +726,10 @@ export const replayOpen = () => queue.reopen(replayWrap);
 export function cancelOwnerTurn(c: Conv = mainConv): string | undefined {
 	const target = c.queue.cancel();
 	if (!target) return undefined;
+	if (c.key === MAIN) directRelay.requeueDelivered();
 	for (const w of c.bg.list().filter(w => w.status === "running" && w.target === target))
 		void c.bg.cancel(w.id).then(r => (r.ok ? log(`worker ${w.id} cancelled with its request`) : log(`worker ${w.id} not cancelled: ${r.error}`)));
-	void out(target, "중단했어요.", undefined, { source: "gateway", nk: "gateway-note" }).catch(() => undefined);
+	void out(target, "중단했어요.", undefined, { source: "gateway", nk: "gateway-note" }).catch(e => log(`cancel notice to ${target} failed: ${e}`));
 	return target;
 }
 
@@ -753,8 +752,7 @@ function wireAnswers(c: Conv): void {
 			// Read here too: an answer already sent with dotz_send drops this final text, and `[later]` must arrive bare.
 			noteProjectInfo(c.queue.current()?.target ?? c.primary, answer);
 			settleResolves(answer, c.key, c.queue.current()?.replyTo);
-			const text = stripProjectInfo(answer) || stripResolves(answer);
-			c.queue.onAnswer(text);
+			c.queue.onAnswer(cleanBanned(stripProjectInfo(answer) || stripResolves(answer)));
 		},
 		c.queue.onText,
 		failed => c.queue.settleTurn(failed),

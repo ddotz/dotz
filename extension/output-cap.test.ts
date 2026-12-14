@@ -144,4 +144,11 @@ test("the hook is installed for lane processes only and returns the capped conte
 	const orch: Record<string, (e: any) => any> = {};
 	installOutputCap({ on: (name: string, fn: (e: any) => any) => (orch[name] = fn) }, { DOTZ_ORCHESTRATOR: "1" });
 	expect(orch.context).toBeUndefined();
+
+	const cw: Record<string, (e: any) => any> = {};
+	installOutputCap({ on: (name: string, fn: (e: any) => any) => (cw[name] = fn) }, { DOTZ_CROSS_WORKER: "cw-1" });
+	expect(cw.tool_result).toBeDefined();
+	expect(cw.context).toBeDefined();
+	const cappedCw = cw.tool_result!({ toolName: "bash", input: { command: "cat big" }, content: text(lines(600)) });
+	expect((cappedCw.content[0].text as string).length).toBeLessThan(CAP_CHARS + 400);
 });

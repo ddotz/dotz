@@ -271,9 +271,9 @@ describe("identity and MODE: system note or first prompt", () => {
 		expect((await spawn("fake", session)).opts.systemNote).toBe(expectedNote);
 	});
 
-	test("only omp keeps its contract in the system prompt", () => {
+	test("omp, omo, and claude keep their contract in the system prompt", () => {
 		expect(omp.caps.modeInSystem).toBe(true);
-		expect(omo.caps.modeInSystem).toBeUndefined();
-		expect(claude.caps.modeInSystem).toBeUndefined();
+		expect(omo.caps.modeInSystem).toBe(true);
+		expect(claude.caps.modeInSystem).toBe(true);
 	});
 });

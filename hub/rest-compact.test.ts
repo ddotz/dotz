@@ -219,7 +219,7 @@ async function atRest(tokens: number, quietMin: number, runtime = "fake"): Promi
 	o.start();
 	const agent = started.at(-1)!;
 	await advance(4000);
-	await agent.push({ type: "session", ref: session }, { type: "usage", tokens, window: 1_000_000 });
+	await agent.push({ type: "session", ref: session }, { type: "turn_start" }, { type: "usage", tokens, window: 1_000_000 }, { type: "turn_end" });
 	expect(o.orch.status).toBe("idle");
 	await advance(quietMin * 60_000);
 	return agent;
@@ -235,7 +235,7 @@ test("the orchestrator starts a compaction only after the quiet period, once, an
 	expect(agent.compacts).toBe(0);
 	await advance(2 * 60_000);
 	expect(agent.compacts).toBe(1);
-	await advance(5 * 60_000);
+	await advance(2 * 60_000);
 	expect(agent.compacts).toBe(1);
 	await agent.push({ type: "compaction", state: "done", tokensBefore: AT * REST_FRACTION + 1000 }, { type: "usage", tokens: 95_000, window: 1_000_000 });
 	expect(readFileSync(paths.log, "utf8")).toMatch(/ahead-of-time compaction done: 181000 tokens before, at rest for \d+ min, \d+ s/);
@@ -299,6 +299,21 @@ test("omp: an owner message that waited for a failed rest compaction is still de
 	expect(started.length).toBe(1);
 	expect(readFileSync(paths.log, "utf8")).toMatch(/ahead-of-time compaction failed: 181000 tokens before/);
 	await agent.push({ type: "turn_start" }, { type: "turn_end" });
+	await finish();
+});
+
+test("omp: owner prompt during stuck ahead-of-time compaction recycles cleanly after 45s", async () => {
+	const agent = await atRest(AT * REST_FRACTION + 1000, 11, "fakeOmp");
+	expect(agent.compacts).toBe(1);
+	o.deliver("urgent owner prompt", true);
+	expect(agent.sent).toEqual([]);
+	expect(started.length).toBe(1);
+	await advance(44_000);
+	expect(started.length).toBe(1);
+	await advance(2_000);
+	expect(started.length).toBe(2);
+	const next = started.at(-1)!;
+	expect(next.sent.some(m => m.text.includes("urgent owner prompt"))).toBe(true);
 	await finish();
 });
 

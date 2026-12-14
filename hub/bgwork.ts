@@ -11,15 +11,33 @@
 //
 // A worker's report is its last substantive message, not always OmO's final_response: OmO's todo-owed reminder fires after the report
 // when the worker's todo list is still open, the worker closes the list, and that one line becomes the final_response (reportOf).
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { scrub, subagentsOf, type SubagentFile } from "./activity.ts";
 import { cancelOmp, ompRecs, type OmpRec, type StoppedWork } from "./bgwork-omp.ts";
+import {
+	findRecordById,
+	folderOf,
+	invalidateBgWorkScans,
+	MARK_LINE,
+	type Rec,
+	type RecModel,
+	readLogTail,
+	recordsForSession,
+	resetBgWorkCacheForTest,
+	sessionProjects,
+	stallOfStore,
+	startFailed,
+	TRAILING_MAX_CHARS,
+	trailingReport,
+} from "./bgwork-records.ts";
+import { boundedMap, boundedSet } from "./bounded.ts";
 import { abortCrossWorker, getCrossWorker } from "./cross-worker.ts";
 import { ompDeadWork, ompFailedWork, type OmpWorker } from "./omp-deadwork.ts";
 import { type ResultFile, type ResultLink, resultFiles, resultLinks } from "./result-refs.ts";
 import { failureText } from "./runstate.ts";
 import { previewSource } from "./tone.ts";
+
+export { resetBgWorkCacheForTest, sessionProjects, trailingReport };
 
 export type BgWork = {
 	id: string;
@@ -85,8 +103,6 @@ export function retryText(w: { description: string; reason?: string; cancelled?:
 	return [`${why} 백그라운드 작업 "${w.description}"을 다시 맡아 주세요.`, asked ? `처음 요청:\n${asked}` : ""].filter(Boolean).join("\n\n");
 }
 
-type RecModel = { provider?: string; model_id?: string; display?: string; variant?: string; reasoning_effort?: string; reasoning?: string };
-// "claude-opus-5-5" -> "Opus 5.5", "gpt-5.5" -> "Gpt 5.5"; a record's display name ("Claude Opus 5.5") wins over the id.
 const modelName = (m: RecModel): string => {
 	const shown = m.display && !m.display.includes("/") ? m.display : (m.model_id ?? m.display ?? "").split("/").at(-1)!;
 	const words = shown.replace(/^claude[- ]/i, "").replace(/(\d+)-(\d+)/g, "$1.$2").split(/[-\s]+/).filter(Boolean);
@@ -104,117 +120,25 @@ export function workModel(r: { effective_model?: RecModel; resolved_model?: RecM
 /** An owner message whose turn ended with `[later]` and is still waiting for its answer. */
 export type OpenDeferred = { target: string; replyTo?: string; at: number };
 
-type Rec = {
-	task_id?: string;
-	status?: string;
-	root_session_id?: string;
-	created_at?: string;
-	started_at?: string;
-	updated_at?: string;
-	terminal_at?: string;
-	description?: string;
-	task_summary?: string;
-	category?: string;
-	pid?: number;
-	/** The process an in-process worker runs inside (a lane's or a session's own): OmO writes it as a string. */
-	host_pid?: string | number;
-	recovery_deadline_at?: string;
-	spawn_spec?: { cwd?: string; prompt?: string; isolation?: unknown };
-	error_message?: string;
-	terminal_reason?: string;
-	error?: string;
-	/** The worker's last message (its report): OmO says "completed" for a worker that ended on its token cap and reported [fail]. */
-	final_response?: string;
-	model?: string;
-	requested_model?: RecModel;
-	resolved_model?: RecModel;
-	effective_model?: RecModel;
-	omp?: true;
-	source?: string;
-	ctx_tokens?: number;
-	ctx_warn?: boolean;
-};
-
 const CODE_ROOT = join(import.meta.dir, "..");
 
-// Finished work stays listed this long.
 export const FINISHED_KEEP_MS = 3600_000;
-// A worker spawned this much before the message it serves was delivered (clock rounding) still belongs to it.
 const SPAWN_SLACK_MS = 5_000;
 const conversationOf = (d: OpenDeferred | undefined) => d && { target: d.target };
-// A running record with no pid and no update for this long is a leftover, not a worker (seen: records from 2026-10-19 still "running").
 const NO_PID_STALE_MS = 3 * 3600_000;
-// A record still "running" whose process is gone counts as killed work this long; older ones are leftovers nobody closed.
 export const DEAD_WORK_MS = 48 * 3600_000;
-/** BgWork.source of a worker read from an omp session file. */
 export const OMP_SOURCE = "omp-session";
 const QUEUED = new Set(["queued", "pending"]);
 const RUNNING = new Set(["running", ...QUEUED]);
-// A running worker with no transcript or task-log activity for this long is stalled (DOTZ_WORKER_STALL_MIN, default 15).
 export const STALL_IDLE_MS = Number(process.env.DOTZ_WORKER_STALL_MIN ?? 15) * 60_000;
-// A worker whose task log ends on an error is stalled once no retry or fallback followed it for this long (OmO retries in seconds).
 export const STALL_ERROR_MS = 2 * 60_000;
-// OmO's task-log events that end a worker's run while its record stays "running" (st_01a19af7, 2026-11-02: a usage limit, then
-// 1.5 h idle and still running, holding the gateway restart and "지금 진행 중").
-const ERROR_EVENTS = new Set(["child_error", "retry_fallback_exhausted"]);
-// Only the end of a task log is read.
-const LOG_TAIL_BYTES = 8 * 1024;
 const DONE = new Set(["completed", "done", "succeeded"]);
-// A last message this short may be housekeeping after the report; a report it replaces is at least this long and three times longer.
-const TRAILING_MAX_CHARS = 200;
-const REPORT_RATIO = 3;
-const REPORT_LOG_TAIL_BYTES = 64 * 1024;
-const HOUSEKEEPING_TOOLS = new Set(["todo", "todo_write"]);
 
 const stamp = (s?: string) => (s ? Date.parse(s) || 0 : 0);
-// A report whose status line is [fail] (after an optional "Ask: ..." handoff block, as custom.ts reportHead reads it): that line, unmarked.
-const MARK_LINE = /^\s*(?:[-*]\s*)?\**\s*\[(done|run|ask|fail|later|완료)\]\**\s*/i;
 function failLine(text: string | undefined): string | undefined {
 	const line = previewSource(String(text ?? "")).split("\n").find(l => MARK_LINE.test(l));
 	const m = line ? MARK_LINE.exec(line) : null;
 	return m && m[1]!.toLowerCase() === "fail" ? line!.slice(m[0].length).replace(/\*\*/g, "").trim() || "실패" : undefined;
-}
-// The folder a worker works for: orchestrator briefs open with "Repo: <absolute path>"; an isolated copy's own cwd says nothing.
-function folderOf(r: Rec): string | undefined {
-	const s = r.spawn_spec;
-	const repo = /^\s*Repo:\s*(\/[^\s;,()]+)/m.exec((s?.prompt ?? "").slice(0, 600))?.[1];
-	return repo ?? (s?.cwd && !s.isolation ? s.cwd : undefined);
-}
-/** Did a failed worker fail at start: its small task log (in OmO store `store`) says so, or shows no tool ever ran (chain_not_held, an auth error)? */
-function startFailed(store: string | undefined, id: string): boolean {
-	if (!store) return false;
-	const file = join(store, "logs", `${id}.jsonl`);
-	try {
-		if (statSync(file).size > LOG_TAIL_BYTES) return false;
-		const text = readFileSync(file, "utf8");
-		return text.includes('"task_start_failed"') || !text.includes('"tool_execution"');
-	} catch {
-		return false;
-	}
-}
-/** The report a finished worker's task log holds when its last message only closed its todo list: nothing but todo calls ran after it. */
-export function trailingReport(lastMessage: string, logTail: string): string | undefined {
-	const last = lastMessage.trim();
-	if (!last || last.length >= TRAILING_MAX_CHARS || previewSource(last).split("\n").some(l => MARK_LINE.test(l))) return undefined;
-	let seenLast = false;
-	for (const line of logTail.split("\n").reverse()) {
-		let e: { type?: string; payload?: { tool?: string; text?: string } };
-		try {
-			e = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		if (e.type === "tool_execution" && !HOUSEKEEPING_TOOLS.has(e.payload?.tool ?? "")) return undefined;
-		if (e.type !== "assistant_message") continue;
-		const text = (e.payload?.text ?? "").trim();
-		if (!seenLast) {
-			seenLast = true;
-			if (text !== last) return undefined;
-			continue;
-		}
-		return text.length >= TRAILING_MAX_CHARS && text.length >= REPORT_RATIO * last.length ? text : undefined;
-	}
-	return undefined;
 }
 const pidAlive = (pid: number) => {
 	try {
@@ -261,52 +185,9 @@ type BgWorkDeps = {
 	source?: string;
 	ownerStopped?: (w: StoppedWork) => void;
 };
-// A failure no turn took up this long after it ended is handed over (OmO's own notice wakes the session within seconds).
-export const HANDOVER_AFTER_MS = 3 * 60_000;
-// 중단 waits this long for a worker to end on SIGTERM before it is killed outright.
+export const HANDOVER_AFTER_MS = 45_000;
 const STOP_GRACE_MS = 3_000;
 
-const SCAN_TTL_MS = 1_500;
-type Scan = Map<string, { file: string; store: string }[]>;
-type ScanEntry = { at: number; scan: Scan };
-// One scan of a projects folder, grouped by root session, memoized for SCAN_TTL_MS so /api/state bursts and lane loops share it
-// instead of hammering the filesystem on every request; invalidated immediately on state mutations. It holds file names: records()
-// reads each again (a stat and the cache), so a record rewritten within the TTL is still seen as it is now.
-function scanOf(scans: Map<string, ScanEntry>, projects: string, recordAt: (file: string) => Rec | undefined, at: number): Scan {
-	const hit = scans.get(projects);
-	if (hit && at >= hit.at && at - hit.at < SCAN_TTL_MS) return hit.scan;
-	const scan: Scan = new Map();
-	for (const project of readdirSync(projects)) {
-		const store = join(projects, project, "senpi-task");
-		const tasks = join(store, "tasks");
-		if (!existsSync(tasks)) continue;
-		for (const name of readdirSync(tasks).filter(n => n.endsWith(".json"))) {
-			const file = join(tasks, name), rec = recordAt(file);
-			if (!rec?.root_session_id || !rec.task_id) continue;
-			const list = scan.get(rec.root_session_id);
-			if (list) list.push({ file, store });
-			else scan.set(rec.root_session_id, [{ file, store }]);
-		}
-	}
-	scans.set(projects, { at, scan });
-	return scan;
-}
-
-function readLogTail(store: string | undefined, id: string): string {
-	if (!store) return "";
-	const file = join(store, "logs", `${id}.jsonl`);
-	try {
-		const size = statSync(file).size, len = Math.min(size, REPORT_LOG_TAIL_BYTES), buf = Buffer.alloc(len), fd = openSync(file, "r");
-		try {
-			readSync(fd, buf, 0, len, size - len);
-		} finally {
-			closeSync(fd);
-		}
-		return buf.toString("utf8");
-	} catch {
-		return "";
-	}
-}
 const fromOmp = (w: OmpWorker, status: BgWork["status"]): BgWork => {
 	const error = w.error ? scrub(w.error).replace(/\s+/g, " ").trim().slice(0, 200) : "";
 	return { id: w.id, description: scrub(w.description).replace(/\s+/g, " ").trim().slice(0, 120), status, started_at: w.started_at, ended_at: w.ended_at, ...(error ? { error } : {}), reason: failureText(error), source: OMP_SOURCE };
@@ -326,144 +207,30 @@ function cancelCrossWorker(id: string, ownerStopped?: (w: StoppedWork) => void, 
 export function createBgWork(deps: BgWorkDeps) {
 	const now = deps.now ?? Date.now;
 	const alive = deps.alive ?? pidAlive;
-	// A record is parsed again only when its file changed; the store keeps every task ever run.
-	const cache = new Map<string, { stamp: string; rec?: Rec }>();
-	// The conversation a worker was waiting for, kept after it ends (the open message is gone then).
-	const served = new Map<string, { target: string; reply_to?: string }>();
-	// The message each finished worker's result went out in, once it is certain (list() asks again until then).
-	const results = new Map<string, { result_at: string; result_conv: string }>();
-	// The substantive report of each finished worker read from its task log (a finished worker's log no longer changes).
-	const reports = new Map<string, string>();
-	// Failures already written to the log (list() runs on every /api/state read).
-	const told = new Set<string>();
-	// Failures already handed to the session (once each; a restart re-reads turnEndedAt, which the handed turn moved past them); the resume
-	// sweep's wake counts too (hub/sessionresume.ts).
-	const handed = new Set<string>();
-	// Workers the owner stopped (중단), with when: OmO's record still says running for a while after its process ended.
-	const cancelled = new Map<string, number>();
-	// The OmO store (<project>/senpi-task) each record was read from: its task log and transcripts live there.
-	const storeOf = new Map<string, string>();
-	// The last event of each task log, read again only when the log changed.
-	const lastEvent = new Map<string, { stamp: string; type?: string; message?: string }>();
-	// Stalled workers already logged, and already woken for (by a wake or a resume note).
-	const stallTold = new Set<string>();
-	const woken = new Set<string>();
+	const served = boundedMap<string, { target: string; reply_to?: string }>(500, { lru: true });
+	const results = boundedMap<string, { result_at: string; result_conv: string }>(500, { lru: true });
+	const reports = boundedMap<string, string>(200, { lru: true });
+	const told = boundedSet<string>(500);
+	const handed = boundedSet<string>(500);
+	const cancelled = boundedMap<string, number>(500, { lru: true });
+	const storeOf = boundedMap<string, string>(500, { lru: true });
+	const stallTold = boundedSet<string>(500);
+	const woken = boundedSet<string>(500);
 	const stallMs = deps.stallMs ?? STALL_IDLE_MS;
 	const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
 
-	const scans = new Map<string, ScanEntry>();
-	const invalidate = () => { scans.clear(); };
-	function records(sessionFile: string): Rec[] {
-		const root = /_([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl$/.exec(sessionFile)?.[1];
-		const projects = sessionProjects(sessionFile);
-		if (!root || !existsSync(projects)) return [];
-		const out: Rec[] = [];
-		for (const { file, store } of scanOf(scans, projects, recordAt, now()).get(root) ?? []) {
-			const rec = recordAt(file);
-			if (rec?.root_session_id !== root || !rec.task_id) continue;
-			out.push(rec);
-			storeOf.set(rec.task_id, store);
-		}
-		return out;
-	}
-	function recordAt(file: string): Rec | undefined {
-		let changed: string;
-		try {
-			const s = statSync(file);
-			changed = `${s.mtimeMs}:${s.size}`;
-		} catch {
-			return undefined;
-		}
-		let hit = cache.get(file);
-		if (!hit || hit.stamp !== changed) {
-			let rec: Rec | undefined;
-			try {
-				rec = JSON.parse(readFileSync(file, "utf8")) as Rec;
-			} catch {
-				rec = undefined;
-			}
-			cache.set(file, (hit = { stamp: changed, rec }));
-		}
-		return hit.rec;
-	}
+	const invalidate = () => { invalidateBgWorkScans(); };
+	const records = (sessionFile: string): Rec[] => recordsForSession(sessionFile, now(), storeOf);
 	const recordsOf = (file: string | undefined): Rec[] => [...(file ? records(file) : []), ...ompRecs(deps.ompWorkers?.() ?? [], deps.source)];
-	/** One job by id, whichever session ran it (hub/workrows.ts): only its own record is read. Undefined when no store holds it. */
 	function byId(id: string, projects: string[]): { work: BgWork; raw: string; created: number } | undefined {
 		const omp = ompRecOf(deps, id);
 		if (omp) return { work: toWork(omp), raw: omp.status, created: stamp(omp.created_at) };
-		const known = storeOf.get(id);
-		const stores = known ? [known] : projects.flatMap(p => readdirSync(p).map(n => join(p, n, "senpi-task")));
-		for (const store of stores) {
-			const rec = recordAt(join(store, "tasks", `${id}.json`));
-			if (rec?.task_id !== id) continue;
-			storeOf.set(id, store);
-			return { work: toWork(rec), raw: (rec.status ?? "").toLowerCase(), created: stamp(rec.created_at) || stamp(rec.started_at) };
-		}
-		storeOf.delete(id);
-		return undefined;
+		const rec = findRecordById(id, projects, storeOf);
+		return rec ? { work: toWork(rec), raw: (rec.status ?? "").toLowerCase(), created: stamp(rec.created_at) || stamp(rec.started_at) } : undefined;
 	}
 
-	// Why a worker OmO still lists as running no longer works, and since when; undefined while it works or nothing shows either
-	// way (no task log, no transcript). Reads the task log's tail and the newest transcript's time only, never a whole file.
-	function stallOf(id: string): { reason: string; error?: string; since: number } | undefined {
-		const store = storeOf.get(id);
-		if (!store) return undefined;
-		const mtime = (file: string) => {
-			try {
-				return statSync(file).mtimeMs;
-			} catch {
-				return 0;
-			}
-		};
-		const log = join(store, "logs", `${id}.jsonl`);
-		const logAt = mtime(log);
-		const dir = join(store, "children", id, "sessions", id);
-		let seen = logAt;
-		try {
-			for (const n of readdirSync(dir)) if (n.endsWith(".jsonl")) seen = Math.max(seen, mtime(join(dir, n)));
-		} catch {}
-		if (!seen) return undefined;
-		const t = now();
-		const last = logAt ? lastLogEvent(log) : undefined;
-		if (last?.type && ERROR_EVENTS.has(last.type) && t - logAt >= STALL_ERROR_MS) {
-			const error = scrub(last.message || last.type).replace(/\s+/g, " ").trim().slice(0, 200);
-			return { reason: failureText(error), error, since: logAt };
-		}
-		if (t - seen >= stallMs) return { reason: `${Math.round((t - seen) / 60_000)}분째 활동이 없어요`, since: seen };
-		return undefined;
-	}
-	function lastLogEvent(file: string): { type?: string; message?: string } | undefined {
-		let size: number, changed: string;
-		try {
-			const s = statSync(file);
-			size = s.size;
-			changed = `${s.mtimeMs}:${s.size}`;
-		} catch {
-			return undefined;
-		}
-		const hit = lastEvent.get(file);
-		if (hit?.stamp === changed) return hit;
-		const len = Math.min(size, LOG_TAIL_BYTES);
-		const buf = Buffer.alloc(len);
-		const fd = openSync(file, "r");
-		try {
-			readSync(fd, buf, 0, len, size - len);
-		} finally {
-			closeSync(fd);
-		}
-		let found: { stamp: string; type?: string; message?: string } = { stamp: changed };
-		for (const line of buf.toString("utf8").split("\n").reverse()) {
-			try {
-				const e = JSON.parse(line) as { type?: string; payload?: { message?: unknown } };
-				found = { stamp: changed, type: e.type, ...(typeof e.payload?.message === "string" ? { message: e.payload.message } : {}) };
-				break;
-			} catch {}
-		}
-		lastEvent.set(file, found);
-		return found;
-	}
+	const stallOf = (id: string) => stallOfStore(storeOf.get(id), id, now(), stallMs, STALL_ERROR_MS);
 
-	// A finished worker's report: its last message, or the real report when that message only closed its todo list.
 	function reportText(r: Rec): string | undefined {
 		const last = r.final_response;
 		if (!last || !r.task_id || !storeOf.has(r.task_id) || last.trim().length >= TRAILING_MAX_CHARS) return last;
@@ -568,7 +335,7 @@ export function createBgWork(deps: BgWorkDeps) {
 			}
 			if (!deps.handover || handed.has(w.id) || (!early && t - (w.ended_at ?? 0) < HANDOVER_AFTER_MS) || deps.busy?.()) continue;
 			handed.add(w.id);
-			scans.clear();
+			invalidate();
 			deps.log?.(`background work ${w.id} failed and no turn took it up: handed to the session to fix and finish`);
 			deps.handover(w);
 		}
@@ -589,7 +356,7 @@ export function createBgWork(deps: BgWorkDeps) {
 			}
 			if (!deps.stalled || woken.has(w.id) || deps.busy?.() || deps.paused?.()) continue;
 			woken.add(w.id);
-			scans.clear();
+			invalidate();
 			deps.stalled(w);
 		}
 	}
@@ -651,7 +418,7 @@ export function createBgWork(deps: BgWorkDeps) {
 
 	const markStopped = (id: string, note = "") => {
 		cancelled.set(id, now());
-		scans.clear();
+		invalidate();
 		deps.log?.(`background work ${id} stopped by the owner${note}`);
 	};
 
@@ -662,7 +429,7 @@ export function createBgWork(deps: BgWorkDeps) {
 	async function cancel(id: string, file = deps.sessionFile()): Promise<CancelResult> {
 		const cw = cancelCrossWorker(id, deps.ownerStopped, () => markStopped(id));
 		if (cw) return cw;
-		scans.clear();
+		invalidate();
 		const omp = ompRecOf(deps, id);
 		if (omp) {
 			const stopped = await cancelOmp(omp, deps.cancelOmpWorker, deps.ownerStopped);
@@ -702,8 +469,6 @@ const anySession = createBgWork({ sessionFile: () => undefined, deferred: () => 
 /** Running OmO workers under one session file (a lane's, say); 0 for no session. */
 /** One job by id in the given `projects` folders of OmO's agent dir (a task-store lookup that no session owns). */
 export const omoWorkById = (id: string, projects: string[]) => anySession.byId(id, projects);
-/** The `projects` folder of the agent dir a session file lives in. */
-export const sessionProjects = (sessionFile: string) => join(dirname(dirname(dirname(sessionFile))), "projects");
 export const runningOmoWorkers = (sessionFile: string | undefined): number => anySession.running(sessionFile);
 /** The running OmO workers under one session file (a lane's), as records with description, start and model; none for no session. */
 export const runningOmoWork = (sessionFile: string | undefined): BgWork[] => (sessionFile ? anySession.runningWork(sessionFile) : []);

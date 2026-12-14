@@ -105,10 +105,10 @@ export function collectInput(o: { files: readonly string[]; start: number; end: 
 		}
 	}
 	pairs.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
-	// The newest exchanges fill the budget: the compaction summary holds the older part of the day.
+	const activePairs = summary ? pairs.filter(p => Date.parse(p.ts) >= summary.at) : pairs;
 	const kept: Pair[] = [];
 	let used = 0;
-	for (const p of pairs.toReversed()) {
+	for (const p of activePairs.toReversed()) {
 		used += block(p).length + 2;
 		if (used > PAIRS_MAX_CHARS) break;
 		kept.unshift(p);
@@ -396,9 +396,11 @@ export function mainSessionFiles(since: number, roots: readonly string[] = sessi
 
 const conf = () => (cfg as { day_note?: { enabled?: boolean; at?: string; model?: string } }).day_note ?? {};
 
+export const dayNoteEnabled = (): boolean => conf().enabled !== false;
+
 const realDeps = (): RunDeps => ({
 	now: () => Date.now(),
-	on: () => conf().enabled === true,
+	on: () => dayNoteEnabled(),
 	pinned: () => conf().model ?? "",
 	fallback: () => (runtimeIdOf("orchestrator") === "agy" ? defaultForRole("summary", "orchestrator") : workerModel()),
 	dir: daysDir(),

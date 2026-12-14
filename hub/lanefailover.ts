@@ -103,7 +103,8 @@ function retryTransient(lane: Lane, err: string): boolean {
 
 // A failed request: a usage limit or a billing/auth problem pauses the lane, a temporary provider error is retried with backoff, anything else is reported as a lane error.
 export function handleError(lane: Lane, e: AgentError): void {
-	if (lane.chain && failsOver(e.kind) && !(e.kind === "transient" && (lane.transientTries ?? 0) < TRANSIENT_RETRIES)) void failOver(lane, e).then(moved => !moved && legacyError(lane, e));
+	const retryLimit = lane.chain && lane.chain.next(lane.chain.active, "error") !== undefined ? 1 : TRANSIENT_RETRIES;
+	if (lane.chain && failsOver(e.kind) && !(e.kind === "transient" && (lane.transientTries ?? 0) < retryLimit)) void failOver(lane, e).then(moved => !moved && legacyError(lane, e));
 	else legacyError(lane, e);
 }
 function legacyError(lane: Lane, e: AgentError): void {
@@ -140,6 +141,7 @@ async function failOver(lane: Lane, e: AgentError): Promise<boolean> {
 function switchTo(lane: Lane, move: Move, again: boolean): boolean {
 	if (!lane.chain || !lane.proc || lane.revive) return false;
 	lane.failing = false;
+	lane.transientTries = 0;
 	const line = msg().fallbackMove(lane.chain.label(move.from), lane.chain.label(move.to), move.why);
 	log(`lane ${lane.name} ${line}`);
 	hooks.notice(lane, line);

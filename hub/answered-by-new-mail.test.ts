@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { addDraft, getDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { setupEnv } from "../features/reply-drafts/test/helpers.ts";
 import { afterSent } from "./after-sent.ts";
-import { ANSWERED_NOTE, answeredNumbers, answersPrompt, closeAnsweredByNewMail, gatewayAnswerJudge, setAnswerJudge } from "./answered-by-new-mail.ts";
+import { ANSWERED_NOTE, answeredNumbers, answersPrompt, closeAnsweredByNewMail, gatewayAnswerJudge, MAX_WAITING_CANDIDATES, setAnswerJudge, triggerOutgoingCheck } from "./answered-by-new-mail.ts";
 import { onBroadcast } from "./events.ts";
 import { cfg } from "./config.ts";
 import { mailByKey, mailTarget, postMail, type MailDeps } from "./mail.ts";
@@ -167,4 +167,42 @@ test("closeAnsweredByNewMail fast-closes matching compose drafts with zero LLM c
 	} finally {
 		listening = false;
 	}
+});
+
+test("closeAnsweredByNewMail fast-closes waiting mails matching baseSubject with zero LLM calls and caps remaining waiting candidates to MAX_WAITING_CANDIDATES most recent", async () => {
+	const who = `${uid("fastwait")}@example.com`;
+	const matched = await waiting(`Kim <${who}>`, "자료E 요청", "자료E 주세요");
+	judge("0");
+	const fastResult = await closeAnsweredByNewMail(sentNow(who, "Re: 자료E 요청"));
+	expect(fastResult).toEqual([matched]);
+	expect(mailByKey(matched)!.reply).toBe("replied");
+	expect(asked).toHaveLength(0);
+
+	const manyWho = `${uid("many")}@example.com`;
+	const baseMs = new Date().getTime() - 20 * 60_000;
+	for (let i = 1; i <= 10; i++) {
+		const at = new Date(baseMs + i * 60_000).toISOString();
+		await postMail({ source: "fx", id: uid(`m${i}`), subject: `다른 주제 ${i}`, from: `Many <${manyWho}>`, to: "me@example.com", body: `내용 ${i}`, needsReply: true, at }, { ...deps, now: () => at });
+	}
+	judge("0");
+	await closeAnsweredByNewMail(sentNow(manyWho, "별도 안내"));
+	expect(asked).toHaveLength(1);
+	expect(asked[0]).toContain("Subject: 다른 주제 10");
+	expect(asked[0]).toContain(`Subject: 다른 주제 ${11 - MAX_WAITING_CANDIDATES}`);
+	expect(asked[0]).not.toContain("Subject: 다른 주제 1\n");
+	expect(asked[0]).not.toContain("Subject: 다른 주제 2\n");
+
+	const triggerWho = `${uid("trig")}@example.com`;
+	const trigKey = await waiting(`Trig <${triggerWho}>`, "일정 확인", "언제 되나요?");
+	let sentRefsCalls = 0;
+	const done = Promise.withResolvers<void>();
+	setAnswerJudge({
+		call: async (_s, u) => (asked.push(u), "1"),
+		sentRefs: () => (sentRefsCalls++, new Set()),
+		tell: () => done.resolve(),
+	});
+	triggerOutgoingCheck({ key: "fx:out1", source: "fx", id: "out1", subject: "Re: 일정 확인", to: triggerWho, at: new Date().toISOString(), body: "내일 됩니다" }, async () => undefined);
+	await done.promise;
+	expect(sentRefsCalls).toBe(1);
+	expect(mailByKey(trigKey)!.reply).toBe("replied");
 });

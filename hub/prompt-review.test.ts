@@ -54,13 +54,37 @@ describe("runPromptReview", () => {
 		expect(r.findings).toEqual([]);
 	});
 
-	test("weekly due: exactly one call, and the state records it", async () => {
+	test("weekly due: exactly one call, and the state records it with lastReviewHash", async () => {
 		reviewedAt(NOW - 7 * DAY);
 		const { call, prompts } = answer("[]");
 		const r = await runPromptReview(ctx(call));
 		expect(prompts).toHaveLength(1);
 		expect(r.skipped).toBeUndefined();
-		expect(readReviewState(dir)).toEqual({ lastReviewAt: NOW, lastTokens: { input: 1234, output: 567 } });
+		const state = readReviewState(dir);
+		expect(state).toMatchObject({ lastReviewAt: NOW, lastTokens: { input: 1234, output: 567 } });
+		expect(state?.lastReviewHash).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("unchanged contract hash skips the model call unless forced, and runs again when contract changes", async () => {
+		const first = answer("[]");
+		await runPromptReview(ctx(first.call));
+		expect(first.prompts).toHaveLength(1);
+
+		const same = answer("[]");
+		const rSame = await runPromptReview(ctx(same.call, { now: NOW + 8 * DAY }));
+		expect(rSame.skipped).toBe("unchanged");
+		expect(same.prompts).toHaveLength(0);
+
+		const forced = answer("[]");
+		const rForced = await runPromptReview(ctx(forced.call, { now: NOW + 8 * DAY, force: true }));
+		expect(rForced.skipped).toBeUndefined();
+		expect(forced.prompts).toHaveLength(1);
+
+		writeFileSync(join(dir, "RULES.md"), `${LINE_A}\n${LINE_B}\nAlways verify output.\n`);
+		const changed = answer("[]");
+		const rChanged = await runPromptReview(ctx(changed.call, { now: NOW + 16 * DAY }));
+		expect(rChanged.skipped).toBeUndefined();
+		expect(changed.prompts).toHaveLength(1);
 	});
 
 	test("first ever run calls the model", async () => {

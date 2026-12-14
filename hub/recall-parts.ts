@@ -1,6 +1,6 @@
 // Pieces of the orchestrator's recall prompt (the first message of a session, and the re-read after a compaction: the
 // runtime drops every entry before a compaction's first kept one, the first message included).
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export const STATE_CAP = 2500;
@@ -100,8 +100,8 @@ export function renderState(raw: string, path: string, max = STATE_CAP, now = Da
 	return `${kept}\n${markerFor(kept.split("\n").filter(l => l.startsWith("- ")).length)}`;
 }
 
-const CORE_HEADING = /^##\s*(?:핵심\s*불변\s*규칙|핵심\s*규칙|core(?:\s+invariants?)?)\b/i;
-const RECENT_HEADING = /^##\s*(?:최근\s*동향|최근\s*맥락|recent(?:\s+updates?)?)\b/i;
+const CORE_HEADING = /^##\s*(?:핵심\s*불변\s*규칙|핵심\s*규칙|core(?:\s+invariants?)?)(?=$|\s|[:(])/i;
+const RECENT_HEADING = /^##\s*(?:최근\s*동향|최근\s*맥락|recent(?:\s+updates?)?)(?=$|\s|[:(])/i;
 
 export function splitOwnerTiers(text: string): { structured: boolean; core: string[]; recent: string[]; total: number } {
 	const lines = text.replace(/\r\n?/g, "\n").split("\n").filter(line => line.trim());
@@ -227,8 +227,13 @@ export function renderExtraMemory(memoryDir: string, opts: { maxChars?: number; 
 	const sections: string[] = [indexLines.join("\n")];
 	for (const e of entries) {
 		if (!e.content) continue;
-		const block = `[memory/${e.name}]\n${e.content}`;
-		if (used + block.length + 2 > maxChars) continue;
+		const head = `[memory/${e.name}]\n`;
+		const remaining = maxChars - used - 2;
+		const marker = `\n[... read memory/${e.name}]`;
+		if (remaining <= head.length + marker.length + 12) break;
+		const bodyRoom = remaining - head.length;
+		const body = e.content.length <= bodyRoom ? e.content : `${e.content.slice(0, Math.max(0, bodyRoom - marker.length)).trimEnd()}${marker}`;
+		const block = `${head}${body}`;
 		sections.push(block);
 		used += block.length + 2;
 	}
@@ -278,3 +283,130 @@ export function renderSetups(raw: string, max = 3000): string {
 
 /** The ledger block of a session's recall prompt: "" when the file holds nothing open. `skip`: ids left out (the ones the session still owes a turn). */
 export const openRequestsBlock = (file: string, tz: string, now = Date.now(), skip?: Set<string>): string => renderOpenRequests(loadLedger(file).filter(e => !skip?.has(e.id)), file, tz, now);
+
+export const URGENT_LEDGER_CAP = 400;
+export const CORRECTIONS_CAP = 400;
+const CORRECTIONS_TAIL_BYTES = 32_768;
+
+function ymdOf(ms: number, plusDays = 0, tz?: string): string {
+	const t = ms + plusDays * 86_400_000;
+	if (tz) return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(t);
+	const d = new Date(t);
+	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function clipLine(text: string, max: number): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	return flat.length > max ? `${flat.slice(0, Math.max(1, max - 1))}…` : flat;
+}
+
+export function renderUrgentLedger(dataDir: string, now = Date.now(), max = URGENT_LEDGER_CAP, opts: { project?: string; tz?: string } = {}): string {
+	const file = join(dataDir, "ledger.json");
+	if (!dataDir || !existsSync(file)) return "";
+	let raw: unknown;
+	try {
+		raw = JSON.parse(readFileSync(file, "utf8"));
+	} catch (e) {
+		if (e instanceof SyntaxError || isFsNoise(e)) return "";
+		throw e;
+	}
+	if (!Array.isArray(raw)) return "";
+	const today = ymdOf(now, 0, opts.tz);
+	const cutoff = ymdOf(now, 3, opts.tz);
+	const want = opts.project?.trim().toLowerCase();
+	type RawItem = { what?: unknown; due?: unknown; next?: unknown; state?: unknown; source?: { project?: unknown } };
+	const urgent = (raw as RawItem[])
+		.filter(x => x && x.state === "open" && typeof x.what === "string" && x.what.trim() && typeof x.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x.due) && x.due <= cutoff)
+		.sort((a, b) => {
+			if (want) {
+				const am = String(a.source?.project ?? "").toLowerCase() === want ? 0 : 1;
+				const bm = String(b.source?.project ?? "").toLowerCase() === want ? 0 : 1;
+				if (am !== bm) return am - bm;
+			}
+			return String(a.due).localeCompare(String(b.due));
+		});
+	if (!urgent.length) return "";
+	const header = "Urgent ledger (overdue / due <=3d):";
+	const lines: string[] = [header];
+	let used = header.length;
+	for (const it of urgent) {
+		const due = String(it.due);
+		const tag = due < today ? `OVERDUE ${due}` : due;
+		const next = typeof it.next === "string" && it.next.trim() ? ` (${clipLine(it.next, 48)})` : "";
+		const line = `- [${tag}] ${clipLine(String(it.what), 80)}${next}`;
+		if (used + line.length + 1 > max) break;
+		lines.push(line);
+		used += line.length + 1;
+	}
+	return lines.length > 1 ? lines.join("\n") : "";
+}
+
+function readTail(file: string, maxBytes: number): string {
+	const st = statSync(file);
+	if (!st.isFile() || st.size === 0) return "";
+	const start = Math.max(0, st.size - maxBytes);
+	const buf = Buffer.alloc(st.size - start);
+	const fd = openSync(file, "r");
+	try {
+		readSync(fd, buf, 0, buf.length, start);
+	} finally {
+		closeSync(fd);
+	}
+	const text = buf.toString("utf8");
+	return start > 0 ? text.slice(text.indexOf("\n") + 1) : text;
+}
+
+export function renderRecentCorrections(dataDir: string, now = Date.now(), max = CORRECTIONS_CAP, opts: { convKey?: string; tz?: string; limit?: number } = {}): string {
+	const file = join(dataDir, "corrections.jsonl");
+	if (!dataDir || !existsSync(file)) return "";
+	let tail = "";
+	try {
+		tail = readTail(file, CORRECTIONS_TAIL_BYTES);
+	} catch (e) {
+		if (isFsNoise(e)) return "";
+		throw e;
+	}
+	if (!tail.trim()) return "";
+	const today = ymdOf(now, 0, opts.tz);
+	const limit = opts.limit ?? 3;
+	type Entry = { ts: string; topic: string; conv: string; text: string };
+	const parsed: Entry[] = [];
+	for (const rawLine of tail.split("\n")) {
+		const line = rawLine.trim();
+		if (!line) continue;
+		try {
+			const o = JSON.parse(line) as Partial<Entry>;
+			if (typeof o.ts !== "string" || typeof o.text !== "string" || !o.text.trim()) continue;
+			const ms = Date.parse(o.ts);
+			if (!Number.isFinite(ms) || ymdOf(ms, 0, opts.tz) !== today) continue;
+			parsed.push({ ts: o.ts, topic: typeof o.topic === "string" ? o.topic : "other", conv: typeof o.conv === "string" ? o.conv : "", text: o.text });
+		} catch (e) {
+			if (e instanceof SyntaxError) continue;
+			throw e;
+		}
+	}
+	if (!parsed.length) return "";
+	const ordered = opts.convKey
+		? [...parsed.filter(e => e.conv !== opts.convKey), ...parsed.filter(e => e.conv === opts.convKey)]
+		: parsed;
+	const seen = new Set<string>();
+	const picked: Entry[] = [];
+	for (const e of ordered.toReversed()) {
+		const norm = e.text.replace(/\s+/g, " ").trim().toLowerCase();
+		if (seen.has(norm)) continue;
+		seen.add(norm);
+		picked.push(e);
+		if (picked.length >= limit) break;
+	}
+	picked.reverse();
+	const header = "Today's corrections (do not repeat):";
+	const lines: string[] = [header];
+	let used = header.length;
+	for (const e of picked) {
+		const line = `- [${e.topic}] ${clipLine(e.text, 100)}`;
+		if (used + line.length + 1 > max) break;
+		lines.push(line);
+		used += line.length + 1;
+	}
+	return lines.length > 1 ? lines.join("\n") : "";
+}

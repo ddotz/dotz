@@ -15,10 +15,17 @@ import { openDoc, search, type Hit } from "./recall-search.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const DATA_DIR = process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
-const sessionDirs = (): string[] => [
-	join(process.env.OMO_CODING_AGENT_DIR ?? process.env.PI_AGENT_DIR ?? join(homedir(), ".omo", "agent"), "sessions"),
-	ompSessionsDir(),
-];
+export const sessionDirs = (env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string[] => {
+	const dirs = [
+		join(env.OMO_CODING_AGENT_DIR ?? env.PI_AGENT_DIR ?? join(home, ".omo", "agent"), "sessions"),
+		ompSessionsDir(env, home),
+	];
+	const claude = join(env.CLAUDE_CONFIG_DIR ?? join(home, ".claude"), "projects");
+	if (existsSync(claude)) dirs.push(claude);
+	const agy = join(env.AGY_GEMINI_DIR ?? join(home, ".gemini"), "antigravity-cli", "brain");
+	if (existsSync(agy)) dirs.push(agy);
+	return dirs;
+};
 const fail = (msg: string): never => {
 	console.error(`recall: ${msg}`);
 	process.exit(1);
@@ -96,7 +103,7 @@ function dump(db: Database, out: string): number {
 async function refresh(budgetMs: number): Promise<number> {
 	const t0 = Date.now();
 	const db = openRecall(DATA_DIR);
-	const r = ingest(db, { roots: sessionDirs(), budgetMs, convKeys: convKeys(), secrets: secretFileValues(DATA_DIR), notesDir: daysDir() });
+	const r = ingest(db, { roots: sessionDirs(), budgetMs, convKeys: convKeys(), secrets: secretFileValues(DATA_DIR), notesDir: daysDir(), dataDir: DATA_DIR });
 	const lines = [`indexed ${r.docs} docs from ${r.files} files, removed ${r.removed} gone files${r.complete ? "" : " (budget reached)"}`];
 	let code = 0;
 	if (!modelReady(DATA_DIR)) {
@@ -146,7 +153,7 @@ async function main(argv: readonly string[]): Promise<void> {
 	if (cmd === "index") {
 		const budget = one("budget-ms");
 		const db = openRecall(DATA_DIR);
-		const r = ingest(db, { roots: sessionDirs(), budgetMs: budget ? Number(budget) : undefined, convKeys: convKeys(), secrets: secretFileValues(DATA_DIR), notesDir: daysDir() });
+		const r = ingest(db, { roots: sessionDirs(), budgetMs: budget ? Number(budget) : undefined, convKeys: convKeys(), secrets: secretFileValues(DATA_DIR), notesDir: daysDir(), dataDir: DATA_DIR });
 		console.log(`indexed ${r.docs} docs from ${r.files} files, removed ${r.removed} gone files${r.complete ? "" : " (budget reached, run again to continue)"}`);
 		return;
 	}
@@ -162,7 +169,7 @@ async function main(argv: readonly string[]): Promise<void> {
 		if (reason) console.error(`recall: keyword only: ${reason}`);
 		const rerank = !forced && !flags.has("no-rerank");
 		const found = search(db, { ...q, limit: rerank ? Math.max(limit, RERANK_POOL) : limit }, vecs ? { mode: "hybrid", queryVecs: vecs, model: MODEL_NAME } : { mode: "keyword" });
-		const ranked = rerank ? await rerankHits(db, query, found, DATA_DIR) : { hits: found };
+		const ranked = rerank ? await rerankHits(db, query, found, DATA_DIR, undefined, { project: q.project }) : { hits: found };
 		if (ranked.reason) console.error(`recall: not reranked: ${ranked.reason}`);
 		const hits = ranked.hits.slice(0, limit);
 		console.log(flags.has("json") ? JSON.stringify(hits) : formatHits(hits, vecs || forced ? "" : "(keyword only)\n"));

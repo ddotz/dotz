@@ -54,7 +54,8 @@ export function createOrchRecovery(deps: OrchRecoveryDeps) {
 	}
 
 	function handleError(e: AgentError): void {
-		if (s.chain && failsOver(e.kind) && !(e.kind === "transient" && transientTries < TRANSIENT_RETRIES)) {
+		const retryLimit = s.chain && s.chain.next(s.chain.active, "error") !== undefined ? 1 : TRANSIENT_RETRIES;
+		if (s.chain && failsOver(e.kind) && !(e.kind === "transient" && transientTries < retryLimit)) {
 			void failOver(e).then(moved => !moved && legacyError(e));
 		} else {
 			legacyError(e);
@@ -94,6 +95,7 @@ export function createOrchRecovery(deps: OrchRecoveryDeps) {
 			save({ apiSince: now() });
 			s.onAlert(msg().apiStart(s.chain.label(move.to)));
 		}
+		transientTries = 0;
 		s.freshSwitch = { again };
 		s.continueAfterSwitch = again;
 		restartSafe(`model chain moved to ${s.chain.label(move.to)}`);

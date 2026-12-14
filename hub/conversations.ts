@@ -1,3 +1,4 @@
+import { boundedMap } from "./bounded.ts";
 import { eventTarget, onEmit, tailEvents, type HubEvent } from "./events.ts";
 import { paths } from "./config.ts";
 import { briefMail, mailByKey } from "./mail.ts";
@@ -70,22 +71,35 @@ function lastOfTail(e: HubEvent): ConversationLast | undefined {
 	return tailLast.get(e) ?? undefined;
 }
 
-const known = new Map<string, ConversationLast | null>([["main", null], ["alert", null], ["worklog", null]]);
+const known = boundedMap<string, { last: ConversationLast | null }>(2_000);
+known.set("main", { last: null });
+known.set("alert", { last: null });
+known.set("worklog", { last: null });
+const setKnown = (target: string, last: ConversationLast | null): void => {
+	const cur = known.get(target);
+	if (cur) cur.last = last;
+	else known.set(target, { last });
+};
 let loaded = false;
 let sorted: { target: string; last: ConversationLast | null }[] | undefined;
 
-// The newest messages that can be unread, per target: event key -> ts. The load from the log tail and the live event of the
-// same message meet here, so the key keeps it counted once.
 const UNREAD_KEEP = 500;
-const incoming = new Map<string, Map<string, string>>();
-type Pending = { key: string; ts: string; e?: HubEvent };
-const pending = new Map<string, { ops: Pending[]; limit: number }>();
-// The gateway's own wake for a check (hub/main.ts wakeOnce) is an instruction to the assistant: the chat draws no card for it, so it is no message (web/js/11-todo-strip.js gatewayWake).
+const incoming = boundedMap<string, Map<string, string>>(2_000, { lru: true });
+type Pending = { key: string; ts: string; raw?: string; card?: string; hasFiles?: boolean; shown?: boolean };
+const pending = boundedMap<string, { ops: Pending[]; limit: number }>(2_000, { lru: true });
 const gatewayWake = (e: HubEvent) => e.kind === "schedule" && e.source === "gateway";
 const cleanRestart = (e: HubEvent) => e.kind === "out" && e.source === "gateway" && /^게이트웨이(?: 재시작했어요|를 다시 시작했어요)/.test(String(e.text ?? "")) && /끊긴 작업은 없어요/.test(String(e.text ?? ""));
 const countable = (e: HubEvent, from: ConversationLast["from"]) => from !== "owner" && !cleanRestart(e) && !e.system;
 const incomingKey = (e: HubEvent) => (e.kind === "out" && typeof e.update_key === "string" && e.update_key ? `key|${e.update_key}` : `${e.ts}|${e.kind}|${String(e.text ?? "").slice(0, 60)}`);
-const counts = (op: Pending) => !op.e || lastOfTail(op.e) !== undefined;
+function counts(op: Pending): boolean {
+	if (op.shown !== undefined) return op.shown;
+	if (op.raw === undefined && op.card === undefined && !op.hasFiles) return true;
+	const ok = Boolean(op.hasFiles || (op.raw ? previewOf(op.raw) : "") || (op.card ? previewOf(op.card) : ""));
+	op.shown = ok;
+	delete op.raw;
+	delete op.card;
+	return ok;
+}
 
 function keep(bucket: Map<string, string>, key: string, ts: string): void {
 	bucket.set(key, ts);
@@ -161,9 +175,9 @@ function note(e: HubEvent): void {
 	// A mail posted without a summary gets the one its conversation says (once; the list then needs no conversation).
 	if (target.startsWith("mail:") && !OWNER_KINDS.has(e.kind)) briefMail(target.slice(5), String(e.text ?? ""));
 	countIncoming(target, e, last);
-	const prev = known.get(target);
+	const prev = known.get(target)?.last;
 	if (prev && prev.ts > last.ts) return;
-	known.set(target, last);
+	setKnown(target, last);
 	sorted = undefined;
 }
 
@@ -194,12 +208,12 @@ function load(): void {
 		if (!last) continue;
 		const newest = last.ts;
 		if (events.slice(0, i).some(e => e.ts > newest)) last = events.reduce<ConversationLast | undefined>((cur, e) => { const l = lastOfTail(e); return l && !(cur && cur.ts > l.ts) ? l : cur; }, undefined)!;
-		const prev = known.get(target);
+		const prev = known.get(target)?.last;
 		if (prev && prev.ts > last.ts) continue;
-		if (known.has(target)) known.set(target, last);
+		if (known.has(target)) setKnown(target, last);
 		else added.push({ target, last, at: firstAt.get(events.find(e => lastOfTail(e))!)! });
 	}
-	for (const a of added.sort((x, y) => x.at - y.at)) known.set(a.target, a.last);
+	for (const a of added.sort((x, y) => x.at - y.at)) setKnown(a.target, a.last);
 	sorted = undefined;
 }
 
@@ -212,19 +226,31 @@ function briefFromTail(key: string, events: readonly HubEvent[]): void {
 }
 
 function deferIncoming(target: string, events: readonly HubEvent[]): void {
-	const ops: Pending[] = [...(incoming.get(target) ?? [])].map(([key, ts]) => ({ key, ts }));
-	for (const e of events) if (countable(e, fromOf(e))) ops.push({ key: incomingKey(e), ts: e.ts, e });
+	const ops: Pending[] = [...(incoming.get(target) ?? [])].map(([key, ts]) => ({ key, ts, shown: true }));
+	for (const e of events) {
+		if (!countable(e, fromOf(e))) continue;
+		const cached = tailLast.get(e);
+		if (cached === null) continue;
+		if (cached !== undefined) {
+			ops.push({ key: incomingKey(e), ts: e.ts, shown: true });
+			continue;
+		}
+		const raw = typeof e.text === "string" && e.text ? e.text.slice(0, 1024) : undefined;
+		const cardTitle = e.card && typeof e.card === "object" && typeof (e.card as { title?: unknown }).title === "string" ? String((e.card as { title?: unknown }).title).slice(0, 256) : undefined;
+		const hasFiles = Array.isArray(e.files) && e.files.length > 0;
+		if (!raw && !cardTitle && !hasFiles) continue;
+		ops.push({ key: incomingKey(e), ts: e.ts, ...(raw ? { raw } : {}), ...(cardTitle ? { card: cardTitle } : {}), ...(hasFiles ? { hasFiles: true } : {}) });
+	}
 	if (!ops.length) return;
 	incoming.delete(target);
 	pending.set(target, { ops, limit: ops.length + UNREAD_KEEP });
 }
 
-// `live`: the targets that exist right now (live sessions, project channels); they are listed even before their first message.
 export function conversationList(live: readonly string[] = []): Conversation[] {
 	load();
-	for (const t of live) if (!known.has(t)) known.set(t, null);
+	for (const t of live) if (!known.has(t)) setKnown(t, null);
 	if (!sorted || sorted.length !== known.size) {
-		sorted = [...known].map(([target, last]) => ({ target, last })).sort((a, b) => (b.last?.ts ?? "").localeCompare(a.last?.ts ?? ""));
+		sorted = [...known].map(([target, entry]) => ({ target, last: entry.last })).sort((a, b) => (b.last?.ts ?? "").localeCompare(a.last?.ts ?? ""));
 	}
 	return sorted.map(c => ({ ...c, read: readOf(c.target), unread: unreadOf(c.target) }));
 }

@@ -8,7 +8,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { cfg, DATA_DIR, entryId, entryOn, type FallbackEntry, fallbackChain, isPlain, log, OMP, parseSelector, readJsonOrQuarantine, writeAtomic } from "./config.ts";
 import { API_KEY_OFF, apiKeyBan } from "./apikey-policy.ts";
-import { rateLimitDelay } from "./providers.ts";
+import { rateLimitDelay } from "./rate-limit-delay.ts";
 
 // A chain the hub switches itself: any entry omp cannot walk.
 const hubOwned = (entries: FallbackEntry[]) => entries.some(e => !isPlain(e));
@@ -132,9 +132,8 @@ export const keyProviderOk = (e: FallbackEntry) => Boolean(e.key_file) && Boolea
 
 type ModelDef = { id?: string; name?: string; provider?: string; reasoning?: boolean; input?: string[]; contextWindow?: number; maxTokens?: number; cost?: Record<string, number> };
 let defs: Map<string, ModelDef> | undefined;
-/** The `omp models --json` process: `read` blocks the caller, `readAsync` is the background warm-up's. Tests replace both. */
+let warmDefsRun: Promise<void> | undefined;
 export const modelList = {
-	read: (): string => Bun.spawnSync([OMP, "models", "--json"], { stdout: "pipe", stderr: "ignore", timeout: 15_000 }).stdout.toString(),
 	readAsync: async (): Promise<string> => {
 		const p = Bun.spawn([OMP, "models", "--json"], { stdout: "pipe", stderr: "ignore", timeout: 15_000 });
 		const text = await new Response(p.stdout).text();
@@ -143,53 +142,44 @@ export const modelList = {
 	},
 };
 const parseModelList = (text: string) => new Map(((JSON.parse(text).models ?? []) as Array<ModelDef & { selector: string }>).map(m => [m.selector, m]));
-// The catalog row of a model (omp lists it with its prices), read once with a blocking call: spawning a process is synchronous.
-// Bounded to 15 s; a failed read is remembered (the entry then runs with default limits) so it is not retried at every spawn.
 function modelDef(selector: string): ModelDef | undefined {
-	if (!defs) {
-		try {
-			defs = parseModelList(modelList.read());
-		} catch {
-			defs = new Map();
-		}
-	}
-	if (!defs.has(selector)) defs.set(selector, modelsDevDef(selector));
-	return defs.get(selector);
+	if (!defs) void warmDefs();
+	const found = defs?.get(selector);
+	if (found) return found;
+	return modelsDevDef(selector);
 }
 
-// A model OmO does not list is looked up on models.dev (owner 2026-10-29: a window guessed at 131072 for a 1M model made
-// compaction fire far too early), never guessed. The catalog is cached in <data dir>/models-dev.json for a day; the fetch is
-// blocking like the omp read above and bounded to 5 s. `modelsDev` is the cache file and the network boundary (tests replace both).
 export const modelsDev = {
 	file: join(DATA_DIR, "models-dev.json"),
-	fetch: (): string | undefined => {
-		const r = Bun.spawnSync(["curl", "-sf", "--max-time", "5", "https://models.dev/api.json"], { stdout: "pipe", stderr: "ignore", timeout: 10_000 /* curl stops itself at 5 s */ });
-		return r.success ? r.stdout.toString() : undefined;
-	},
 	fetchAsync: async (): Promise<string | undefined> => {
-		const p = Bun.spawn(["curl", "-sf", "--max-time", "5", "https://models.dev/api.json"], { stdout: "pipe", stderr: "ignore", timeout: 10_000 });
-		const text = await new Response(p.stdout).text();
-		return (await p.exited) === 0 ? text : undefined;
+		try {
+			const res = await fetch("https://models.dev/api.json", { signal: AbortSignal.timeout(5_000) });
+			return res.ok ? await res.text() : undefined;
+		} catch (e) {
+			log(`models.dev fetch failed: ${e}`);
+			return undefined;
+		}
 	},
 };
 const devCacheFresh = () => existsSync(modelsDev.file) && Date.now() - statSync(modelsDev.file).mtimeMs < 86_400_000;
 type DevModel = { name?: string; reasoning?: boolean; modalities?: { input?: string[] }; limit?: { context?: number; output?: number }; cost?: { input?: number; output?: number; cache_read?: number; cache_write?: number } };
 type DevCatalog = Record<string, { models?: Record<string, DevModel> }>;
 let devCatalog: DevCatalog | undefined;
+let warmDevRun: Promise<void> | undefined;
 function modelsDevDef(selector: string): ModelDef | undefined {
 	if (!devCatalog) {
-		devCatalog = {};
-		try {
-			const fresh = devCacheFresh();
-			const text = fresh ? readFileSync(modelsDev.file, "utf8") : modelsDev.fetch();
-			if (text) {
-				devCatalog = JSON.parse(text);
-				if (!fresh) writeAtomic(modelsDev.file, text);
+		if (existsSync(modelsDev.file)) {
+			try {
+				devCatalog = JSON.parse(readFileSync(modelsDev.file, "utf8")) as DevCatalog;
+			} catch (e) {
+				log(`models.dev catalog not read: ${e}`);
 			}
-		} catch (e) {
-			log(`models.dev catalog not read: ${e}`);
+			if (!devCacheFresh()) void warmDevCatalog(true);
+		} else {
+			void warmDevCatalog();
 		}
 	}
+	if (!devCatalog) return undefined;
 	const [provider, ...rest] = selector.split("/");
 	const m = devCatalog[provider]?.models?.[rest.join("/")];
 	if (!m?.limit?.context) return undefined;
@@ -207,46 +197,55 @@ function modelsDevDef(selector: string): ModelDef | undefined {
 let warming: Promise<void> | undefined;
 async function warmDefs(): Promise<void> {
 	if (defs) return;
-	try {
-		const read = parseModelList(await modelList.readAsync());
-		defs ??= read;
-	} catch (e) {
-		log(`omp model list not warmed: ${e}`);
-	}
+	warmDefsRun ??= (async () => {
+		try {
+			const read = parseModelList(await modelList.readAsync());
+			defs ??= read;
+		} catch (e) {
+			log(`omp model list not warmed: ${e}`);
+		} finally {
+			warmDefsRun = undefined;
+		}
+	})();
+	return warmDefsRun;
 }
-async function warmDevCatalog(): Promise<void> {
-	if (devCatalog) return;
-	try {
-		const fresh = devCacheFresh();
-		const text = fresh ? readFileSync(modelsDev.file, "utf8") : await modelsDev.fetchAsync();
-		if (!text) return;
-		const read = JSON.parse(text) as DevCatalog;
-		if (!fresh) writeAtomic(modelsDev.file, text);
-		devCatalog ??= read;
-	} catch (e) {
-		log(`models.dev catalog not warmed: ${e}`);
-	}
+async function warmDevCatalog(forceRefresh = false): Promise<void> {
+	if (devCatalog && !forceRefresh) return;
+	warmDevRun ??= (async () => {
+		try {
+			const fresh = !forceRefresh && devCacheFresh();
+			const text = fresh ? readFileSync(modelsDev.file, "utf8") : await modelsDev.fetchAsync();
+			if (!text) return;
+			const read = JSON.parse(text) as DevCatalog;
+			if (!fresh) writeAtomic(modelsDev.file, text);
+			devCatalog = read;
+		} catch (e) {
+			log(`models.dev catalog not warmed: ${e}`);
+		} finally {
+			warmDevRun = undefined;
+		}
+	})();
+	return warmDevRun;
 }
-/** Fills both model catalogs in the background, so the first keyEnv call does not block on a spawn; a failed read stays unset and the blocking path tries again. */
 export function warmModelCatalogs(): Promise<void> {
 	warming ??= Promise.all([warmDefs(), warmDevCatalog()]).then(() => {
 		warming = undefined;
 	});
 	return warming;
 }
-/** Warms the catalogs when `entries` (a chain being started or saved) hold an API-key entry, the only reader of them. */
 export function warmKeyedCatalogs(entries: FallbackEntry[]): void {
 	if (entries.some(e => e.key_file)) void warmModelCatalogs();
 }
-/** Boot: reads the usage file now, so a damaged one is raised with the other recovered files, and warms the catalogs for the saved chains. */
 export function bootFallback(): void {
 	load();
 	for (const target of ["orchestrator", "lanes", "workers"] as const) warmKeyedCatalogs(fallbackChain(target));
 }
-/** Tests: forget both catalogs so the next keyEnv reads them again. */
 export function resetModelCatalogs(): void {
 	defs = undefined;
 	devCatalog = undefined;
+	warmDefsRun = undefined;
+	warmDevRun = undefined;
+	warming = undefined;
 }
 
 // An entry with a key runs as its own provider ("<provider>-apikey"), because omp prefers a stored login over an API key for
@@ -488,7 +487,7 @@ export const failureReason = (e: { kind?: string; text: string }): "quota" | "er
 // usage frames give the spend and the dotz extension registers key providers there too), and a bare entry goes back to the
 // primary once that is usable again, as omp's cooldown-expiry revert does. Claude Code gets a plain --fallback-model list.
 export function hubChain(runtimeId: string, entries: FallbackEntry[]): FallbackEntry[] | undefined {
-	if (runtimeId === "omo") return entries.length ? entries.map(e => (isPlain(e) ? { ...e, revert: true } : e)) : undefined;
+	if (runtimeId === "omo" || runtimeId === "agy" || runtimeId === "claude") return entries.length ? entries.map(e => (isPlain(e) ? { ...e, revert: true } : e)) : undefined;
 	return runtimeId === "omp" && hubOwned(entries) ? entries : undefined;
 }
 export const runtimeChained = (runtimeId: string, entries: FallbackEntry[]): boolean => runtimeId !== "agy" && !hubChain(runtimeId, entries) && entries.length > 0;

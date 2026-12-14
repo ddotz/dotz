@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DATA_DIR, log, now, writeAtomic } from "./config.ts";
+import { maskSecrets } from "./public-scrub.ts";
 import { PROJECT_INFO_BLOCK } from "./tone.ts";
 
 type Item = { text: string; at: string };
@@ -12,9 +13,19 @@ export type ProjectInfo = { summary?: string; decided: Item[]; next: string[]; b
 
 export const MAX = { line: 200, summary: 240, decided: 30, next: 8, blocked: 8, results: 20, files: 12, prefs: 12 };
 // What a turn hands the next one, in characters: this goes into every message of the project.
-const CONTEXT_MAX = { state: 300, prefs: 400 };
-// The page is read by the owner: a line that carries a path, a link or a file name is not an owner's sentence (a file goes in a `file:` line).
+const CONTEXT_MAX = { state: 600, prefs: 800 };
 const TECH = /https?:\/\/|(?:^|[\s("'])~?\/[\w.-]+\/|\b[\w-]+\/[\w.-]+\.\w{1,5}\b|\b[\w-]+\.(?:md|ts|js|json|toml|ya?ml|sh|py|html|css)\b|`/i;
+const HOME_PATH = /(?<=^|[\s("'])(?:~|\/(?:Users|home)\/[^/\s"'`]+)\/[^\s"'`)]*/g;
+const EXTRA_TOKEN = /\b(?:Bearer\s+[A-Za-z0-9._-]{12,}|(?:token|secret|apikey|api_key|password)\s*[:=]\s*[^\s,;]+)/gi;
+
+function scrubDecisionLine(value: string): string {
+	const home = homedir();
+	let s = home && home !== "/" ? value.split(home).join("~") : value;
+	s = s.replace(HOME_PATH, "<path>");
+	s = s.replace(EXTRA_TOKEN, "[REDACTED]");
+	s = maskSecrets(s).text;
+	return s.replace(/\s+/g, " ").trim();
+}
 const file = () => join(DATA_DIR, "project-info.json");
 
 export function loadProjectInfo(): Record<string, ProjectInfo> {
@@ -57,8 +68,9 @@ export function mergeProjectInfo(cur: ProjectInfo | undefined, body: string, at:
 			info.files = [...info.files.filter(f => f.path !== full), { label: label.slice(0, MAX.line), path: full, at }].slice(-MAX.files);
 			continue;
 		}
-		if (TECH.test(value)) { log(`project info: ${field} line skipped: ${value.slice(0, 80)}`); continue; }
-		const text = value.slice(0, field === "summary" ? MAX.summary : MAX.line);
+		const cleaned = field === "decided" || field === "pref" || field === "drop" ? scrubDecisionLine(value) : value;
+		if (field !== "decided" && field !== "pref" && field !== "drop" && TECH.test(value)) { log(`project info: ${field} line skipped: ${value.slice(0, 80)}`); continue; }
+		const text = cleaned.slice(0, field === "summary" ? MAX.summary : MAX.line);
 		if (field === "next" || field === "blocked") {
 			if (!replaced.has(field)) { info[field] = []; replaced.add(field); }
 			if (text) info[field] = [...info[field], text].slice(0, MAX[field]);

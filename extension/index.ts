@@ -153,6 +153,7 @@ function authTool(pi: any, lane?: string): void {
 	pi.registerTool({
 		name: "dotz_auth",
 		label: "Dotz auth",
+		exposure: "search",
 		description: `Web-app prompt for owner logins/secrets/PII (password/OTP/card/address/phone/ID/DOB). NEVER ask/accept in chat; values stay out of prompts/logs/chat. Trigger 2FA once, no retry. kind=secret {fields?: username|password|code (def username,password)}->0600 JSON; kind=form {form:[{type (${FIELD_TYPES.join("|")}), label?, optional?, mask?}], remember?}->JSON path+keys (remember: secrets/<site>; else secrets/once, delete after use); kind=otp {from_mail?, mail_account?, mail_minutes? 1-60}->mail then owner, one-time take cmd; kind=approve->push/FIDO. site=[a-z0-9._-], purpose=1 line, ${where} timeout_minutes 1-30 (def 10).`,
 		parameters: z.object({
 			site: z.string(),
@@ -269,6 +270,7 @@ function connectTool(pi: any): void {
 	pi.registerTool({
 		name: "dotz_connect",
 		label: "Dotz connect",
+		exposure: "search",
 		description: "Connect owner messenger (discord|jandi|slack|telegram). start {messenger, target}; continue {choice?}; status; cancel. Returns state, step, choices; never tokens.",
 		parameters: z.object({ messenger: z.enum(["discord", "jandi", "slack", "telegram"]), action: z.enum(["start", "continue", "status", "cancel"]), target: z.string(), choice: z.string().optional() }),
 		async execute(_id: string, p: { messenger: string; action: string; target: string; choice?: string }) {
@@ -286,6 +288,7 @@ function mergeTool(pi: any): void {
 	pi.registerTool({
 		name: "dotz_merge",
 		label: "Dotz merge",
+		exposure: "search",
 		description: "Land reviewed work. review {cwd, verdict CLEAR|BLOCK, pr?, sha?, scope? (with pr: universal|personal; personal refused->custom)}; merge {cwd, pr?, into?}: pr->gh squash-merge (CLEAR+CI); else ff into `into` (CLEAR).",
 		parameters: z.object({ action: z.enum(["review", "merge"]), cwd: z.string(), verdict: z.enum(["CLEAR", "BLOCK"]).optional(), pr: z.string().optional(), sha: z.string().optional(), scope: z.enum(["universal", "personal"]).optional(), into: z.string().optional() }),
 		async execute(_id: string, p: { action: "review" | "merge"; cwd: string; verdict?: "CLEAR" | "BLOCK"; pr?: string; sha?: string; scope?: Scope; into?: string }) {
@@ -311,10 +314,27 @@ const registerCompact = (pi: any, lane: boolean): void => {
 	});
 };
 
+const isSlimConv = (): boolean => {
+	const conv = process.env.DOTZ_CONV;
+	return !process.env.DOTZ_LANE && (conv === "quick" || Boolean(conv?.startsWith("mail:")));
+};
+
+const isShortCacheEnv = (): boolean => {
+	const conv = process.env.DOTZ_CONV ?? process.env.DOTZ_CONV_KEY;
+	return (
+		process.env.DOTZ_SHORT_CACHE === "1" ||
+		process.env.DOTZ_EPHEMERAL === "1" ||
+		conv === "quick" ||
+		Boolean(conv?.startsWith("mail:")) ||
+		Boolean(conv?.startsWith("ephemeral:"))
+	);
+};
+
 function orchestratorTools(pi: any, withCompact = true): void {
-	const z = pi.zod, conv = process.env.DOTZ_CONV, slimConv = !process.env.DOTZ_LANE && (conv === "quick" || Boolean(conv?.startsWith("mail:")));
-	if (!slimConv) { verifyTool(pi); mergeTool(pi); authTool(pi); escalateTool(pi); }
-	connectTool(pi); recallTool(pi, DATA); if (withCompact) registerCompact(pi, false);
+	const z = pi.zod, slimConv = isSlimConv();
+	if (!slimConv) { verifyTool(pi); mergeTool(pi); authTool(pi); escalateTool(pi); connectTool(pi); }
+	recallTool(pi, DATA); if (withCompact) registerCompact(pi, false);
+	if (isShortCacheEnv()) shortCache(pi);
 	pi.registerTool({
 		name: "dotz_send",
 		label: "Dotz send",
@@ -345,25 +365,9 @@ function orchestratorTools(pi: any, withCompact = true): void {
 		},
 	});
 	pi.registerTool({
-		name: "dotz_channel",
-		label: "Dotz work channel",
-		description: "Discord work channels. setup {channel ch:<id>, purpose, logins?, monitors?, standing?, basis?, scope?, hours?} (replaces): logins [{session_url, expect?, login_url?, secret?, host?, profile?}] 0-LLM keepalive; monitors [{command, every_minutes, on: change|match|fail, pattern?, label?}]; standing needs verbatim `basis`+`scope` (once|task<=24h|hours<=720; never covers mail or personal data). list; clear {channel}; create {name}; thread {channel chat|ch:<id>, name, text}->th:<id>; thread_status {channel th:<id>, status: working|waiting|done}; delete {channel, archive? def true} (owner only).",
-		parameters: z.object({ action: z.enum(["setup", "list", "clear", "create", "delete", "thread", "thread_status"]), archive: z.boolean().optional(), status: z.enum(["working", "waiting", "done"]).optional(), channel: z.string().optional(), name: z.string().optional(), kind: z.string().optional(), text: z.string().optional(), purpose: z.string().optional(), standing: z.string().optional(), basis: z.string().optional(), scope: z.enum(["once", "task", "hours"]).optional(), hours: z.number().optional(), logins: z.array(z.object({ session_url: z.string(), expect: z.string().optional(), login_url: z.string().optional(), secret: z.string().optional(), host: z.string().optional(), profile: z.string().optional() })).optional(), monitors: z.array(z.object({ command: z.string(), every_minutes: z.number().optional(), on: z.enum(["change", "match", "fail"]).optional(), pattern: z.string().optional(), label: z.string().optional() })).optional() }),
-		async execute(_id: string, p: any) {
-			const out =
-				p.action === "setup" ? await call("/api/channels/setup", { method: "POST", body: JSON.stringify(p) })
-				: p.action === "create" ? await call("/api/channels/create", { method: "POST", body: JSON.stringify({ name: p.name }) })
-				: p.action === "thread" ? await call("/api/channels/thread", { method: "POST", body: JSON.stringify({ channel: p.channel, name: p.name, kind: p.kind, text: p.text }) })
-				: p.action === "thread_status" ? await call("/api/channels/thread_status", { method: "POST", body: JSON.stringify({ thread: p.channel, status: p.status }) })
-				: p.action === "delete" ? await call(`/api/projects/${encodeURIComponent(`ch:${String(p.channel ?? "").replace(/^ch:/, "")}`)}`, { method: "DELETE", body: JSON.stringify({ archive: p.archive }) })
-				: p.action === "list" ? await call("/api/channels")
-				: await call(`/api/channels/${String(p.channel ?? "").replace(/^ch:/, "")}`, { method: "DELETE" });
-			return { content: [{ type: "text", text: JSON.stringify(out).slice(0, 4000) }] };
-		},
-	});
-	pi.registerTool({
 		name: "dotz_ledger",
 		label: "Dotz ledger",
+		exposure: "search",
 		description: "Owner's due-date task list (0-LLM reminders). add {what (<=300 chars), due? YYYY-MM-DD, next?, mail?}; list {range? week, state? all}; done {id}; cancel {id}; edit {id, what?, due? (\"\" clears), next? (\"\" clears)}.",
 		parameters: z.object({ action: z.enum(["add", "list", "done", "cancel", "edit"]), what: z.string().optional(), due: z.string().optional(), next: z.string().optional(), mail: z.string().optional(), project: z.string().optional(), id: z.string().optional(), range: z.enum(["week", "all"]).optional(), state: z.enum(["open", "all"]).optional() }),
 		async execute(_id: string, p: any) {
@@ -381,6 +385,23 @@ function orchestratorTools(pi: any, withCompact = true): void {
 		},
 	});
 	if (slimConv) return;
+	pi.registerTool({
+		name: "dotz_channel",
+		label: "Dotz work channel",
+		description: "Discord work channels. setup {channel ch:<id>, purpose, logins?, monitors?, standing?, basis?, scope?, hours?} (replaces): logins [{session_url, expect?, login_url?, secret?, host?, profile?}] 0-LLM keepalive; monitors [{command, every_minutes, on: change|match|fail, pattern?, label?}]; standing needs verbatim `basis`+`scope` (once|task<=24h|hours<=720; never covers mail or personal data). list; clear {channel}; create {name}; thread {channel chat|ch:<id>, name, text}->th:<id>; thread_status {channel th:<id>, status: working|waiting|done}; delete {channel, archive? def true} (owner only).",
+		parameters: z.object({ action: z.enum(["setup", "list", "clear", "create", "delete", "thread", "thread_status"]), archive: z.boolean().optional(), status: z.enum(["working", "waiting", "done"]).optional(), channel: z.string().optional(), name: z.string().optional(), kind: z.string().optional(), text: z.string().optional(), purpose: z.string().optional(), standing: z.string().optional(), basis: z.string().optional(), scope: z.enum(["once", "task", "hours"]).optional(), hours: z.number().optional(), logins: z.array(z.object({ session_url: z.string(), expect: z.string().optional(), login_url: z.string().optional(), secret: z.string().optional(), host: z.string().optional(), profile: z.string().optional() })).optional(), monitors: z.array(z.object({ command: z.string(), every_minutes: z.number().optional(), on: z.enum(["change", "match", "fail"]).optional(), pattern: z.string().optional(), label: z.string().optional() })).optional() }),
+		async execute(_id: string, p: any) {
+			const out =
+				p.action === "setup" ? await call("/api/channels/setup", { method: "POST", body: JSON.stringify(p) })
+				: p.action === "create" ? await call("/api/channels/create", { method: "POST", body: JSON.stringify({ name: p.name }) })
+				: p.action === "thread" ? await call("/api/channels/thread", { method: "POST", body: JSON.stringify({ channel: p.channel, name: p.name, kind: p.kind, text: p.text }) })
+				: p.action === "thread_status" ? await call("/api/channels/thread_status", { method: "POST", body: JSON.stringify({ thread: p.channel, status: p.status }) })
+				: p.action === "delete" ? await call(`/api/projects/${encodeURIComponent(`ch:${String(p.channel ?? "").replace(/^ch:/, "")}`)}`, { method: "DELETE", body: JSON.stringify({ archive: p.archive }) })
+				: p.action === "list" ? await call("/api/channels")
+				: await call(`/api/channels/${String(p.channel ?? "").replace(/^ch:/, "")}`, { method: "DELETE" });
+			return { content: [{ type: "text", text: JSON.stringify(out).slice(0, 4000) }] };
+		},
+	});
 	pi.registerTool({
 		name: "dotz_peer",
 		label: "Dotz peer",
@@ -470,6 +491,7 @@ function escalateTool(pi: any): void {
 	pi.registerTool({
 		name: "dotz_escalate",
 		label: "Dotz stronger model",
+		exposure: "search",
 		description: "Propose ONE hard step on a stronger model {step, reason, est (%5h)}. Posts owner decision card (1/session).",
 		parameters: z.object({ step: z.string(), reason: z.string(), est: z.number() }),
 		async execute(_id: string, p: any) {
@@ -657,7 +679,7 @@ function ompSession(pi: Host): void {
 	installTaskCap(workers);
 	registerCompact(main, Boolean(lane));
 	const running = installGuard(main);
-	installHarnessTools(main);
+	if (!isSlimConv()) installHarnessTools(main);
 	installOwnerValues(main);
 	if (!lane) main.on("session_start", () => pi.setSessionName?.("Dotz mode"));
 	holdOnRestart(pi, DATA, lane, running);
@@ -702,7 +724,7 @@ export default function dotz(host: any) {
 	const running = installGuard(pi);
 	const terminal = process.env.DOTZ_LANE || process.env.DOTZ_ORCHESTRATOR === "1" ? undefined : ompHosts(pi);
 	if (terminal) refuseInSubagents(pi, terminal.gateway);
-	installHarnessTools(terminal?.main ?? pi);
+	if (!isSlimConv()) installHarnessTools(terminal?.main ?? pi);
 	installOwnerValues(pi);
 	if (process.env.DOTZ_LANE) {
 		keepClaudeAiConnectorsOff();

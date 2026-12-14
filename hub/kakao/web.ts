@@ -148,7 +148,18 @@ export function createKakaoWeb(deps: WebDeps) {
 
 	const getDb = async (config: KakaoConfig) => {
 		if (!config.dbPath) throw new Error("no database path");
-		if (dbCache?.path !== config.dbPath) dbCache = { path: config.dbPath, db: await deps.openDb(config) };
+		if (dbCache?.path !== config.dbPath) {
+			const prev = dbCache?.db as (KakaoDb & { close?: () => void }) | undefined;
+			const next = await deps.openDb(config);
+			if (prev && typeof prev.close === "function") {
+				try {
+					prev.close();
+				} catch (e) {
+					deps.log?.(`kakao db close failed: ${e}`);
+				}
+			}
+			dbCache = { path: config.dbPath, db: next };
+		}
 		return dbCache.db;
 	};
 

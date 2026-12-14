@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { DATA_DIR, NAME, paths } from "./config.ts";
 import { sealLine } from "./approval-seal.ts";
 import { fileLinePaths, snapshotSent } from "./files.ts";
@@ -48,9 +48,47 @@ const recent: HubEvent[] = [];
 type Sub = { signal?: AbortSignal; live?: string; seen: number };
 const subscribers = new Map<ReadableStreamDefaultController<string>, Sub>();
 
+const BOOT_TAIL_CHUNK = 256 * 1024;
+const BOOT_TAIL_MAX_CHUNK = 4 * 1024 * 1024;
+
+function readTailLines(file: string, count: number): string[] {
+	const fd = openSync(file, "r");
+	try {
+		const size = fstatSync(fd).size;
+		if (size <= 0 || count <= 0) return [];
+		let end = size;
+		let chunk = BOOT_TAIL_CHUNK;
+		let carry = Buffer.alloc(0);
+		const collected: string[] = [];
+		while (end > 0 && collected.length < count) {
+			const start = Math.max(0, end - chunk);
+			const buf = Buffer.allocUnsafe(end - start);
+			const got = readSync(fd, buf, 0, buf.length, start);
+			const data = carry.length ? Buffer.concat([buf.subarray(0, got), carry]) : buf.subarray(0, got);
+			const cut = start === 0 ? -1 : data.indexOf(0x0a);
+			carry = cut < 0 ? Buffer.alloc(0) : Buffer.from(data.subarray(0, cut));
+			const parts = data.subarray(cut + 1).toString("utf8").split("\n");
+			for (let i = parts.length - 1; i >= 0 && collected.length < count; i--) {
+				const line = parts[i]!;
+				if (line) collected.push(line);
+			}
+			end = start;
+			chunk = Math.min(chunk * 2, BOOT_TAIL_MAX_CHUNK);
+		}
+		if (carry.length && collected.length < count) {
+			const line = carry.toString("utf8");
+			if (line) collected.push(line);
+		}
+		collected.reverse();
+		return collected;
+	} finally {
+		closeSync(fd);
+	}
+}
+
 for (const file of [paths.inbox, paths.outbox]) {
 	if (!existsSync(file)) continue;
-	for (const line of readFileSync(file, "utf8").split("\n").slice(-150)) {
+	for (const line of readTailLines(file, 150)) {
 		try {
 			recent.push(JSON.parse(line));
 		} catch {
@@ -137,7 +175,11 @@ const activity = new Map<string, Activity[]>();
 // replayed: the client is told to reload ("reset").
 const BOOT = Date.now().toString(36);
 const REPLAY_MAX = 2000;
-const frames: { seq: number; frame: string }[] = [];
+const REPLAY_MAX_BYTES = 6 * 1024 * 1024;
+type ReplayFrame = { seq: number; frame: string; bytes: number };
+let frames: ReplayFrame[] = [];
+let frameHead = 0;
+let frameBytes = 0;
 let seq = 0;
 
 export function replayAfter(lastId: string | null | undefined): string[] | null {
@@ -146,13 +188,17 @@ export function replayAfter(lastId: string | null | undefined): string[] | null 
 	const n = Number(m[2]);
 	if (n > seq) return null;
 	if (n === seq) return [];
-	if (!frames.length || frames[0].seq > n + 1) return null;
-	return frames.filter(f => f.seq > n).map(f => f.frame);
+	if (frameHead >= frames.length || frames[frameHead]!.seq > n + 1) return null;
+	const start = frameHead + (n + 1 - frames[frameHead]!.seq);
+	const out: string[] = [];
+	for (let i = Math.max(frameHead, start); i < frames.length; i++) {
+		if (frames[i]!.seq > n) out.push(frames[i]!.frame);
+	}
+	return out;
 }
 
 export const lastEventId = (): string => `${BOOT}-${seq}`;
 
-// Listeners of the page-only frames (a notice answered, a conversation read): the push layer takes back notifications they settle (hub/push.ts).
 const broadcastTaps: ((event: Record<string, unknown>) => void)[] = [];
 export const onBroadcast = (fn: (event: Record<string, unknown>) => void): void => void broadcastTaps.push(fn);
 export function broadcast(event: unknown): void {
@@ -165,8 +211,17 @@ export function broadcast(event: unknown): void {
 	}
 	seq++;
 	const frame = `id: ${BOOT}-${seq}\ndata: ${JSON.stringify(event)}\n\n`;
-	frames.push({ seq, frame });
-	if (frames.length > REPLAY_MAX) frames.shift();
+	const bytes = Buffer.byteLength(frame, "utf8");
+	frames.push({ seq, frame, bytes });
+	frameBytes += bytes;
+	while (frames.length - frameHead > REPLAY_MAX || (frames.length - frameHead > 1 && frameBytes > REPLAY_MAX_BYTES)) {
+		frameBytes -= frames[frameHead]!.bytes;
+		frameHead++;
+	}
+	if (frameHead >= 512 && frameHead * 2 >= frames.length) {
+		frames = frames.slice(frameHead);
+		frameHead = 0;
+	}
 	for (const sub of subscribers.keys()) push(sub, frame);
 }
 

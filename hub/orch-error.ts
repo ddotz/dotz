@@ -7,8 +7,9 @@ import { cardAnswer, cardsEn, cardsKo, fitSubject } from "./card-text.ts";
 import { cardBlock } from "./choices.ts";
 import { DATA_DIR, TZ, writeAtomic } from "./config.ts";
 import { msg } from "./i18n.ts";
+import { parseModelTarget } from "./usage-primary.ts";
 
-export type OrchError = { since: string; kind: "timeout" | "dns" | "network" | "overload" | "crash" | "other"; text: string; raw: string; waiting?: boolean; probed?: boolean };
+export type OrchError = { since: string; kind: "timeout" | "dns" | "network" | "overload" | "crash" | "other"; text: string; raw: string; waiting?: boolean; probed?: boolean; probeAttempts?: number; probeNextAt?: number };
 
 // The last raw error as one plain Korean line (a provider's error strings mean nothing to the owner).
 export function plainError(raw: string): Pick<OrchError, "kind" | "text"> {
@@ -51,8 +52,19 @@ export function errorAnswer(text: string): "restart" | "wait" | undefined {
 	return n === 1 ? "restart" : n === 2 ? "wait" : undefined;
 }
 
-// One cheap reachability check of the model host: no tokens, any HTTP answer means DNS, TCP and TLS work again.
-export async function modelReachable(url = process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com"): Promise<boolean> {
+export function providerEndpoint(providerOrModel?: string): string {
+	const raw = providerOrModel?.trim();
+	if (raw && /^https?:\/\//i.test(raw)) return raw;
+	const parsed = raw ? parseModelTarget(raw) : { provider: "", model: "" };
+	const p = (parsed.provider || raw || "").toLowerCase().replace(/-apikey$/, "");
+	if (p === "openai" || p === "codex" || p === "openai-codex") return process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
+	if (p === "google" || p === "google-gemini-cli" || p === "gemini" || p === "agy") return process.env.GOOGLE_BASE_URL || "https://generativelanguage.googleapis.com";
+	if (p === "openrouter") return process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1";
+	return process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com";
+}
+
+export async function modelReachable(providerOrUrl?: string): Promise<boolean> {
+	const url = providerEndpoint(providerOrUrl);
 	try {
 		await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(5000) });
 		return true;
@@ -62,22 +74,31 @@ export async function modelReachable(url = process.env.ANTHROPIC_BASE_URL || "ht
 }
 
 export const PROBE_EVERY_MS = 30_000;
-// Resumes once per outage (error.probed) as soon as the model host answers; the restart replays the owner's open
-// requests, or, with none open, one tiny probe turn runs (orchestrator.ts start()). A resume that fails while the host answers
-// stays spent (an overload must not loop); the host seen down again makes the next answer a new outage. `ready` false (a turn runs,
-// the owner stopped it) waits. Returns the timer.
-export function startErrorWatch(deps: { error: () => OrchError | undefined; reachable?: () => Promise<boolean>; resume: () => void; log: (s: string) => void; ready?: () => boolean; every?: number }): ReturnType<typeof setInterval> {
+export const PROBE_BACKOFF_MS = [2 * 60_000, 5 * 60_000, 15 * 60_000] as const;
+
+export function startErrorWatch(deps: { error: () => OrchError | undefined; provider?: () => string | undefined; reachable?: (provider?: string) => Promise<boolean>; resume: () => void; log: (s: string) => void; ready?: () => boolean; every?: number }): ReturnType<typeof setInterval> {
 	let busy = false;
 	return setInterval(async () => {
 		const e = deps.error();
 		if (!e || busy) return;
 		busy = true;
 		try {
-			const up = await (deps.reachable ?? modelReachable)();
+			const target = deps.provider?.();
+			const up = await (deps.reachable ? deps.reachable(target) : modelReachable(target));
 			if (deps.error() !== e) return;
-			if (!up) e.probed = false;
-			if (!up || e.probed || deps.ready?.() === false) return;
+			const now = Date.now();
+			if (!up) {
+				e.probed = false;
+				e.probeNextAt = undefined;
+				return;
+			}
+			if (e.probed && e.probeNextAt !== undefined && now >= e.probeNextAt) e.probed = false;
+			if (e.probed || deps.ready?.() === false) return;
+			const attempts = e.probeAttempts ?? 0;
+			const backoff = PROBE_BACKOFF_MS[Math.min(attempts, PROBE_BACKOFF_MS.length - 1)]!;
 			e.probed = true;
+			e.probeAttempts = attempts + 1;
+			e.probeNextAt = now + backoff;
 			deps.log("orchestrator error: the model host answers again; one automatic resume");
 			deps.resume();
 		} finally {
@@ -86,11 +107,11 @@ export function startErrorWatch(deps: { error: () => OrchError | undefined; reac
 	}, deps.every ?? PROBE_EVERY_MS);
 }
 
-// One conversation session under the watch; `wake` brings a parked session back into its live set first.
-export type WatchedSession = { key: string; o: { orch: { error?: OrchError }; canResume: () => boolean; resumeAfterError: () => void } };
-export const watchSession = (c: WatchedSession, wake: (key: string) => void, log: (s: string) => void, reachable?: () => Promise<boolean>, every?: number): ReturnType<typeof setInterval> =>
+export type WatchedSession = { key: string; o: { orch: { error?: OrchError; activeModel?: string }; canResume: () => boolean; resumeAfterError: () => void } };
+export const watchSession = (c: WatchedSession, wake: (key: string) => void, log: (s: string) => void, reachable?: (provider?: string) => Promise<boolean>, every?: number): ReturnType<typeof setInterval> =>
 	startErrorWatch({
 		error: () => c.o.orch.error,
+		provider: () => c.o.orch.activeModel,
 		ready: c.o.canResume,
 		resume: () => {
 			wake(c.key);
@@ -101,18 +122,22 @@ export const watchSession = (c: WatchedSession, wake: (key: string) => void, log
 		every,
 	});
 
-// The same check for work that stopped without an orchestrator error episode: the 2026-11-06 outage ended inside the orchestrator's
-// retries, so no episode ever began, and a lane's stop must not depend on one. No probe runs with nothing interrupted, and none costs
-// a model turn. Each entry gets one resume per outage, by the rule above.
-export type Interrupted = { key: string; due: () => boolean; resume: () => void; rearm: () => void };
-export function startResumeWatch(deps: { interrupted: () => Interrupted[]; reachable?: () => Promise<boolean>; log: (s: string) => void; every?: number }): ReturnType<typeof setInterval> {
+export type Interrupted = { key: string; provider?: string; due: () => boolean; resume: () => void; rearm: () => void };
+export function startResumeWatch(deps: { interrupted: () => Interrupted[]; reachable?: (provider?: string) => Promise<boolean>; log: (s: string) => void; every?: number }): ReturnType<typeof setInterval> {
 	let busy = false;
 	return setInterval(async () => {
-		if (busy || !deps.interrupted().length) return;
+		const list = deps.interrupted();
+		if (busy || !list.length) return;
 		busy = true;
 		try {
-			const up = await (deps.reachable ?? modelReachable)();
-			for (const i of deps.interrupted()) {
+			const probed = new Map<string, boolean>();
+			for (const i of list) {
+				const endpoint = deps.reachable ? (i.provider ?? "") : providerEndpoint(i.provider);
+				let up = probed.get(endpoint);
+				if (up === undefined) {
+					up = await (deps.reachable ? deps.reachable(i.provider) : modelReachable(i.provider));
+					probed.set(endpoint, up);
+				}
 				if (!up) i.rearm();
 				else if (i.due()) {
 					deps.log(`${i.key}: the model host answers again; one automatic resume`);

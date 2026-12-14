@@ -3,7 +3,7 @@
 // The order: the owner the watch names, the app it serves (hub/app-features.ts watchOwner: name, site, what it does), its project (a channel it
 // is set up for, a project folder it works in), internal housekeeping by name, else plain. A login keeper with no app and no project stays plain.
 import type { IntegrationEntry } from "./integrations.ts";
-import { watchOwner } from "./app-features.ts";
+import { watchOwner } from "./watch-owner.ts";
 import type { WatchOwner } from "./watch.ts";
 
 export type WatchScope =

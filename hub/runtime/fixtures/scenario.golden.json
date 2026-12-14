@@ -43,6 +43,13 @@
    }
   ],
   [
+   "stdin",
+   0,
+   {
+    "type": "get_state"
+   }
+  ],
+  [
    "snap",
    "started",
    "starting",
@@ -647,6 +654,13 @@
    }
   ],
   [
+   "stdin",
+   1,
+   {
+    "type": "get_state"
+   }
+  ],
+  [
    "snap",
    "exited",
    "starting",
@@ -661,13 +675,6 @@
     null
    ],
    "until"
-  ],
-  [
-   "stdin",
-   1,
-   {
-    "type": "get_state"
-   }
   ],
   [
    "snap",
@@ -865,6 +872,13 @@
    {
     "type": "set_subagent_subscription",
     "level": "progress"
+   }
+  ],
+  [
+   "stdin",
+   2,
+   {
+    "type": "get_state"
    }
   ],
   [
@@ -1297,6 +1311,13 @@
    {
     "type": "set_subagent_subscription",
     "level": "progress"
+   }
+  ],
+  [
+   "stdin",
+   0,
+   {
+    "type": "get_state"
    }
   ],
   [
@@ -1841,6 +1862,13 @@
    "stdin",
    1,
    {
+    "type": "get_state"
+   }
+  ],
+  [
+   "stdin",
+   1,
+   {
     "type": "prompt",
     "message": "#8lkcz8kgjzjk [dotz gateway] Your context compaction failed, so the gatewa…"
    }
@@ -1862,13 +1890,6 @@
    null,
    5,
    "rate"
-  ],
-  [
-   "stdin",
-   1,
-   {
-    "type": "get_state"
-   }
   ],
   [
    "snap",
@@ -1964,15 +1985,15 @@
    "stdin",
    2,
    {
-    "type": "prompt",
-    "message": "#1lzpbz9rajuf2 앞 턴이 도구 호출 없이 #분 멈춰서 끊었어요.\n\n[dotz gateway] Your process was…"
+    "type": "get_state"
    }
   ],
   [
    "stdin",
    2,
    {
-    "type": "get_state"
+    "type": "prompt",
+    "message": "#1lzpbz9rajuf2 앞 턴이 도구 호출 없이 #분 멈춰서 끊었어요.\n\n[dotz gateway] Your process was…"
    }
   ],
   [
@@ -2039,6 +2060,13 @@
    }
   ],
   [
+   "stdin",
+   3,
+   {
+    "type": "get_state"
+   }
+  ],
+  [
    "snap",
    "restarted idle",
    "idle",
@@ -2055,13 +2083,6 @@
    null,
    6,
    "rate"
-  ],
-  [
-   "stdin",
-   3,
-   {
-    "type": "get_state"
-   }
   ],
   [
    "kill",
@@ -2106,6 +2127,13 @@
    {
     "type": "set_subagent_subscription",
     "level": "progress"
+   }
+  ],
+  [
+   "stdin",
+   4,
+   {
+    "type": "get_state"
    }
   ],
   [
@@ -2257,15 +2285,15 @@
    "stdin",
    5,
    {
-    "type": "prompt",
-    "message": "#8lkcz8kgjzjk [dotz gateway] Your context compaction failed, so the gatewa…"
+    "type": "get_state"
    }
   ],
   [
    "stdin",
    5,
    {
-    "type": "get_state"
+    "type": "prompt",
+    "message": "#8lkcz8kgjzjk [dotz gateway] Your context compaction failed, so the gatewa…"
    }
   ],
   [

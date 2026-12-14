@@ -14,16 +14,15 @@ import { loadGuardConfig } from "./guard-config.ts";
 
 export const WARN_AT = 0.75;
 // Progress thresholds, picked with the 7-day replay of worker logs (see the report).
-export interface Thresholds { commits: number; files: number; done: number; repeatShare: number; idle: number }
-export const THRESHOLDS: Thresholds = { commits: 1, files: 3, done: 2, repeatShare: 0.5, idle: 40 };
-// Checkpoints of a grown cap are never closer than this share of the base cap to the previous verdict.
+export interface Thresholds { commits: number; files: number; done: number; repeatShare: number; idle: number; researchReads?: number; researchRepeatShare?: number }
+export const THRESHOLDS: Thresholds = { commits: 1, files: 3, done: 2, repeatShare: 0.5, idle: 40, researchReads: 6, researchRepeatShare: 0.25 };
 const MIN_GAP = 0.1;
 export const MIN_STEP = 1_000_000;
 export const EST_ANCHOR_PERCENT = 15;
 export const EST_FLOOR = 4_000_000;
 const M = (n: number) => `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
 
-export interface Signals { commits: number; files: number; done: number; calls: number; repeats: number; idle: number }
+export interface Signals { commits: number; files: number; done: number; calls: number; repeats: number; idle: number; uniqueFilesRead?: number }
 export interface Verdict { progress: boolean; signal: string }
 export type CapEvent =
 	| { kind: "warn"; spent: number; cap: number; signal: string; ceiling: boolean }
@@ -33,19 +32,25 @@ export type CapEvent =
 const share = (s: Signals) => (s.calls > 0 ? s.repeats / s.calls : 0);
 
 export function judge(s: Signals, t: Thresholds = THRESHOLDS): Verdict {
-	const signal = `${s.commits} commits, ${s.files} files, ${s.done} todo done, ${Math.round(share(s) * 100)}% repeated calls, ${s.idle} calls since the last write`;
+	const reads = s.uniqueFilesRead ?? 0;
+	const readPart = reads > 0 ? `, ${reads} files read` : "";
+	const signal = `${s.commits} commits, ${s.files} files, ${s.done} todo done, ${Math.round(share(s) * 100)}% repeated calls, ${s.idle} calls since the last write${readPart}`;
 	const moved = s.commits >= t.commits || s.files >= t.files || s.done >= t.done;
-	return { progress: moved && share(s) <= t.repeatShare && s.idle < t.idle, signal };
+	const researched = reads >= (t.researchReads ?? 6) && share(s) < (t.researchRepeatShare ?? 0.25) && s.idle < t.idle;
+	return { progress: (moved && share(s) <= t.repeatShare && s.idle < t.idle) || researched, signal };
 }
 
 const WRITE_HINT = /\bgit\s+(?:commit|add|apply|mv|rm)\b|\bsed\s+-i|>>?\s*[\w./~"'$-]|\btee\b|Bun\.write|writeFile|apply_patch|\bmkdir\b|\bmv\b|\bcp\b/;
 const COMMIT_HINT = /\bgit\s+(?:-C\s+\S+\s+)?commit\b/;
+const MUTATING_TOOLS = new Set(["edit", "write", "apply_patch", "patch", "ast_edit", "multi_edit", "edit_file", "write_file"]);
+const READ_TOOLS = new Set(["read", "read_file"]);
 const commandOf = (input: any): string => (typeof input?.command === "string" ? input.command : typeof input?.code === "string" ? input.code : "");
+const pathOf = (input: any): string => (typeof input?.path === "string" ? input.path : typeof input?.file_path === "string" ? input.file_path : typeof input?.Path === "string" ? input.Path : "");
 
-// What one worker did since the last checkpoint, from its own tool calls (the git probe adds commits and changed paths at the checkpoint).
 export class ProgressWindow {
 	private seen = new Set<string>();
 	private edited = new Set<string>();
+	private filesRead = new Set<string>();
 	private commitHints = 0;
 	private calls = 0;
 	private repeats = 0;
@@ -54,14 +59,24 @@ export class ProgressWindow {
 
 	note(name: string, input: any): void {
 		const command = commandOf(input);
-		const path = typeof input?.path === "string" ? input.path : "";
-		const key = `${name}\0${name === "read" ? path : command || JSON.stringify(input ?? {}).slice(0, 300)}`;
+		const path = pathOf(input);
+		const key = `${name}\0${READ_TOOLS.has(name) ? path : command || JSON.stringify(input ?? {}).slice(0, 300)}`;
 		this.calls++;
 		if (this.seen.has(key)) this.repeats++;
 		this.seen.add(key);
+		if (READ_TOOLS.has(name) && path !== "") this.filesRead.add(path);
 		const commit = COMMIT_HINT.test(command);
-		const wrote = (name === "edit" || name === "write") && path !== "";
-		if (wrote) this.edited.add(path);
+		const isMutating = MUTATING_TOOLS.has(name);
+		const wrote = isMutating && (path !== "" || name === "apply_patch" || name === "patch");
+		if (wrote) {
+			if (path !== "") this.edited.add(path);
+			else {
+				const raw = typeof input?.patch === "string" ? input.patch : typeof input?.input === "string" ? input.input : "";
+				const found = [...raw.matchAll(/^(?:\*\*\* (?:Update|Add|Delete) File: |\+\+\+ b\/)(.+)$/gm)].map(m => m[1]!.trim()).filter(Boolean);
+				if (found.length) for (const f of found) this.edited.add(f);
+				else this.edited.add(`${name}#${this.calls}`);
+			}
+		}
 		const finished = name === "todo" && input?.op === "done";
 		if (finished) this.done++;
 		if (commit) this.commitHints++;
@@ -71,12 +86,13 @@ export class ProgressWindow {
 
 	snapshot(git?: GitDelta): Signals {
 		const files = new Set([...this.edited, ...(git?.changed ?? [])]);
-		return { commits: git ? git.commits : this.commitHints, files: files.size, done: this.done, calls: this.calls, repeats: this.repeats, idle: this.idle };
+		return { commits: git ? git.commits : this.commitHints, files: files.size, done: this.done, calls: this.calls, repeats: this.repeats, idle: this.idle, uniqueFilesRead: this.filesRead.size };
 	}
 
 	reset(): void {
 		this.seen.clear();
 		this.edited.clear();
+		this.filesRead.clear();
 		this.commitHints = this.calls = this.repeats = this.done = this.idle = 0;
 	}
 }

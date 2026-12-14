@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { subagentsOf } from "./activity.ts";
-import { cancelLaneWorker, createBgWork, FINISHED_KEEP_MS, HANDOVER_AFTER_MS, STALL_ERROR_MS, type OpenDeferred, retryText, runningOmoWork, workConversation, workModel } from "./bgwork.ts";
+import { cancelLaneWorker, createBgWork, FINISHED_KEEP_MS, HANDOVER_AFTER_MS, resetBgWorkCacheForTest, STALL_ERROR_MS, type OpenDeferred, retryText, runningOmoWork, workConversation, workModel } from "./bgwork.ts";
+import { projectRec } from "./bgwork-records.ts";
 import type { StoppedWork } from "./bgwork-omp.ts";
 import { getCrossWorker, shutdownCrossWorkers, startCrossWorker } from "./cross-worker.ts";
 import { adapters } from "./runtime/index.ts";
@@ -522,4 +523,25 @@ test("cancel and cancelLaneWorker stop running cw_ cross-workers and reject miss
 		shutdownCrossWorkers();
 		adapters.omo = origOmo;
 	}
+});
+
+test("projectRec strips large prompt/response blobs and resetBgWorkCacheForTest clears shared caches", () => {
+	expect(HANDOVER_AFTER_MS).toBe(45_000);
+	const file = join(dir, "big.md");
+	writeFileSync(file, "ok\n");
+	const hugePrompt = `Repo: /h/Code/myproj (main)\n${"p".repeat(100_000)}`;
+	const hugeResp = `[done] summary\n${"x".repeat(40_000)}\n[file] ${file}\n${"y".repeat(40_000)}`;
+	const proj = projectRec({ task_id: "st_big", status: "completed", root_session_id: ROOT, spawn_spec: { cwd: "/tmp/wt", isolation: { mode: "wt" }, prompt: hugePrompt }, final_response: hugeResp, extra_blob: "z".repeat(100_000) });
+	expect(proj?.spawn_spec?.prompt).toBeUndefined();
+	expect(proj?.spawn_spec?.repo).toBe("/h/Code/myproj");
+	expect((proj?.final_response ?? "").length).toBeLessThan(35_000);
+	expect(proj?.final_response).toContain(`[file] ${file}`);
+	expect((proj as Record<string, unknown>)?.extra_blob).toBeUndefined();
+	record("st_cache", { pid: 4242 });
+	const work = make(() => T0 + 60_000);
+	expect(work.list().map(w => w.id)).toEqual(["st_cache"]);
+	record("st_cache2", { pid: 4243 });
+	expect(work.list().map(w => w.id)).toEqual(["st_cache"]);
+	resetBgWorkCacheForTest();
+	expect(work.list().map(w => w.id).sort()).toEqual(["st_cache", "st_cache2"]);
 });

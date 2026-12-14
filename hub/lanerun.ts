@@ -34,6 +34,11 @@ export const RECOVERY_WINDOW_MS = 60 * 60_000;
 export const COMPACT_TIMEOUT_MS = 5 * 60_000;
 export const LANE_HANDOVER_MAX_CHARS = 10_000;
 
+let onLaneFreed: (() => void) | undefined;
+export function setOnLaneFreed(fn: (() => void) | undefined): void {
+	onLaneFreed = fn;
+}
+
 export function laneHandoverBlock(laneName: string, previous: string | undefined, sourceRuntime?: string, targetRuntime?: string | RuntimeAdapter): string {
 	if (!previous) return "";
 	const targetRt = (typeof targetRuntime === "object" ? targetRuntime : targetRuntime ? adapters[targetRuntime] : undefined) ?? runtimeFor("lane");
@@ -419,9 +424,14 @@ export function spawn(lane: Lane, resume: boolean): boolean {
 		const explicitStop = Boolean(lane.ownerStopped || lane.parked || endedFor(lane, proc) === "stop" || endedFor(lane, proc) === "shutdown");
 		if (code !== 0 && code !== 143) report(lane, `[lane exited] 프로세스가 종료됐어요 (code ${code}). 마지막 상태: ${lane.lastText.slice(0, 300) || "없음"}`, true);
 		else if (!lane.sessionFile && !explicitStop) report(lane, `[lane exited] 세션이 시작되기 전에 프로세스가 종료됐어요 (code ${code}). 마지막 상태: ${lane.lastText.slice(0, 300) || "없음"}`, true);
+		onLaneFreed?.();
 	});
 	proc.watchSubagents();
-	setTimeout(() => lane.proc?.refreshSession(), 3000);
+	const priorSession = lane.sessionFile;
+	proc.refreshSession();
+	setTimeout(() => {
+		if (lane.proc === proc && (!lane.sessionFile || (!resume && lane.sessionFile === priorSession))) proc.refreshSession();
+	}, 3000);
 	return true;
 }
 

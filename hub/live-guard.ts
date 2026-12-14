@@ -158,7 +158,7 @@ export function scenarioDataRefusal(dataDir: string | undefined): string | undef
 
 const SHELL_ANY_ARG = /^(rm|rmdir|mkdir|touch|truncate|chmod|chown|unlink|mv|tee|dd)$/;
 const SHELL_LAST_ARG = /^(cp|rsync|ln|install|scp)$/;
-const JS_WRITE = /\b(Bun\.write|write|writeFile(?:Sync)?|appendFile(?:Sync)?|mkdir(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|unlink(?:Sync)?|truncate(?:Sync)?|rename(?:Sync)?|cp(?:Sync)?|copyFile(?:Sync)?|symlink(?:Sync)?)\s*\(([^)]*)/g;
+const JS_WRITE = /\b(Bun\.write|write|(?:writeFileSync|writeFile)|appendFile(?:Sync)?|mkdir(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|unlink(?:Sync)?|truncate(?:Sync)?|rename(?:Sync)?|cp(?:Sync)?|copyFile(?:Sync)?|symlink(?:Sync)?)\s*\(([^)]*)/g;
 const unquote = (t: string): string => t.replace(/^["'`({]+|["'`)};,]+$/g, "");
 
 // The paths a shell or eval text writes: redirect and tee targets, any path of rm/mkdir/touch/mv/sed -i, the destination

@@ -13,7 +13,7 @@ export const PROBE_TEXT = "[dotz gateway] 연결 확인입니다. 아무 작업�
 export const keepaliveErrorDropped = (kind: ProviderErrorKind): boolean => kind !== "rate" && kind !== "owner";
 export const KEEPALIVE_FROM_MS = Number(process.env.DOTZ_KEEPALIVE_FROM_MS ?? 50 * 60_000);
 export const KEEPALIVE_TO_MS = Number(process.env.DOTZ_KEEPALIVE_TO_MS ?? 58 * 60_000);
-export const KEEPALIVE_MAX = 12;
+export const KEEPALIVE_MAX = 4;
 
 export type Saved = {
 	sessionFile?: string;

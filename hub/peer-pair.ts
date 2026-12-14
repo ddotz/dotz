@@ -10,7 +10,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR } from "./config.ts";
+import { DATA_DIR, log } from "./config.ts";
 
 export const pairDir = (dataDir: string = DATA_DIR) => join(dataDir, "secrets", "peer-pairs");
 export const PAIR_PATH = "/api/peer/pair";
@@ -89,7 +89,9 @@ export function bindPeer(host: string, url: string, name?: string, dir: string =
 		all[key] = { url: origin, at: now, ...(nextName ? { name: nextName } : {}), ...(prev?.public ? { public: prev.public } : {}) };
 		const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_BOUND);
 		save(join(dir, "bound.json"), JSON.stringify(Object.fromEntries(keep)));
-	} catch {}
+	} catch (e) {
+		log(`peer-pair: bindPeer(${key}) failed: ${(e as Error).message}`);
+	}
 }
 
 // Remembers `url` as the public address of the bound computer `host`, so its row keeps that address while the computer is off.
@@ -104,7 +106,9 @@ export function bindPublic(host: string, url: string, dir: string = pairDir(), n
 		if (!prev || prev.public === origin) return;
 		all[key] = { ...prev, public: origin, at: now };
 		save(join(dir, "bound.json"), JSON.stringify(all));
-	} catch {}
+	} catch (e) {
+		log(`peer-pair: bindPublic(${key}) failed: ${(e as Error).message}`);
+	}
 }
 
 // Forgets `host`: its bound record and the two tokens kept for its current dotz URL (the one it was issued, the one it sent).

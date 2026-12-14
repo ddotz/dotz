@@ -99,4 +99,33 @@ describe("idle indexing gate", () => {
 		expect(state.logs[0]).toContain("could not lower priority");
 		expect(state.spawned.length).toBe(1);
 	});
+
+	test("fast FTS-only refresh runs while sessions are busy without waiting an hour and defers full refresh to idle", async () => {
+		const { state, deps, finish } = rig(["orchestrator turn"]);
+		const fastArgv = ["bun", "recall-cli.ts", "index", "--budget-ms", "4000"];
+		const idle = createRecallIdle({ ...deps, fastArgv, fastEveryMs: 5 * MIN }, state.now);
+		state.now += 2 * MIN;
+		expect(idle.tick()).toBe("busy");
+		state.now += 3 * MIN;
+		expect(idle.tick()).toBe("fast");
+		expect(state.spawned.at(-1)?.argv).toEqual(fastArgv);
+		await finish(0);
+
+		state.now += 56 * MIN;
+		expect(idle.tick()).toBe("started");
+		expect(state.spawned.at(-1)?.argv).toEqual(deps.argv);
+	});
+
+	test("triggerFastIndex runs lightweight FTS index on demand and respects running and cooldown guards", async () => {
+		const { state, idle, finish } = rig(["orchestrator turn"]);
+		expect(idle.triggerFastIndex()).toBe("cooldown");
+		state.now += 20_000;
+		expect(idle.triggerFastIndex()).toBe("fast");
+		expect(state.spawned.at(-1)?.argv).toEqual(["bun", "recall-cli.ts", "index", "--budget-ms", "4000"]);
+		expect(idle.triggerFastIndex()).toBe("running");
+		await finish(0);
+		expect(idle.triggerFastIndex()).toBe("cooldown");
+		state.now += 20_000;
+		expect(idle.triggerFastIndex()).toBe("fast");
+	});
 });

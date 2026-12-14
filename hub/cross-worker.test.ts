@@ -30,6 +30,7 @@ import { dotzOwned, geminiDirOf, OAUTH_TOKEN_FILE } from "./runtime/agy-home.ts"
 import { claude } from "./runtime/claude.ts";
 import { BLOCK_EXIT_CODE, readonlyDenyReason } from "./runtime/claude-deny-hook.ts";
 import { adapters } from "./runtime/index.ts";
+import { advance, flush } from "./runtime/test-clock.ts";
 import { omoArgs } from "./runtime/omo.ts";
 import { ompArgv } from "./runtime/omp.ts";
 import type { AgentEvent, AgentProcess, RuntimeAdapter, SpawnOpts } from "./runtime/types.ts";
@@ -145,7 +146,7 @@ describe("async cross-worker, concurrency lock, caps, and output overflow", () =
 			expect(started.run.mode).toBe("readonly");
 			expect(getCrossWorker(started.run.id)?.status).toBe("running");
 			expect(calls[0]!.crossWorkerMode).toBe("readonly");
-			expect(calls[0]!.systemNote).toBe(CROSS_WORKER_READONLY_NOTE);
+			expect(calls[0]!.systemNote).toContain(CROSS_WORKER_READONLY_NOTE);
 
 			release.resolve();
 			const finished = await started.done;
@@ -222,15 +223,38 @@ describe("async cross-worker, concurrency lock, caps, and output overflow", () =
 		}
 	});
 
-	test("maxTurns catches pure tool_call loops, maxTokens checks usage peak without aborting spend, and aborted preserves partial output", async () => {
+	test("maxTurns counts LLM turns not parallel tool_calls, maxToolCalls catches pure tool loops, maxTokens checks usage peak, and aborted preserves partial output", async () => {
 		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-caps-"));
 		try {
-			adapters.omo = makeControlledAdapter((_o, push) => {
+			adapters.omo = makeControlledAdapter((_o, push, close) => {
 				queueMicrotask(() => {
-					push({ type: "assistant", text: "partial progress", stop: "other" });
+					push({ type: "assistant", text: "parallel reads", stop: "other" });
 					push({ type: "activity", row: { type: "tool_call", tool: "read_file", text: "read 1" } });
 					push({ type: "activity", row: { type: "tool_call", tool: "read_file", text: "read 2" } });
 					push({ type: "activity", row: { type: "tool_call", tool: "read_file", text: "read 3" } });
+					push({ type: "activity", row: { type: "tool_call", tool: "read_file", text: "read 4" } });
+					push({ type: "assistant", text: "done after parallel reads", stop: "stop" });
+					push({ type: "turn_end" });
+					close();
+				});
+			});
+			const parallelOk = await runCrossWorker({
+				prompt: "parallel reads",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omo",
+				cwd: workDir,
+				maxTurns: 2,
+			});
+			expect(parallelOk.status).toBe("done");
+			expect(parallelOk.turns).toBe(2);
+			expect(parallelOk.toolCalls).toBe(4);
+			expect(parallelOk.output).toBe("done after parallel reads");
+
+			adapters.omo = makeControlledAdapter((_o, push) => {
+				queueMicrotask(() => {
+					push({ type: "assistant", text: "turn 1", stop: "other" });
+					push({ type: "assistant", text: "partial progress", stop: "other" });
+					push({ type: "assistant", text: "turn 3 exceeds", stop: "other" });
 				});
 			});
 			const turnCapped = await runCrossWorker({
@@ -243,7 +267,7 @@ describe("async cross-worker, concurrency lock, caps, and output overflow", () =
 			expect(turnCapped.status).toBe("aborted");
 			expect(turnCapped.error).toContain("max turns (2)");
 			expect(turnCapped.turns).toBe(3);
-			expect(turnCapped.output).toBe("partial progress");
+			expect(turnCapped.output).toBe("turn 3 exceeds");
 
 			adapters.omo = makeControlledAdapter((_o, push) => {
 				queueMicrotask(() => {
@@ -252,16 +276,17 @@ describe("async cross-worker, concurrency lock, caps, and output overflow", () =
 					push({ type: "activity", row: { type: "tool_call", tool: "run_command", text: "cmd 3" } });
 				});
 			});
-			const agyLoopCapped = await runCrossWorker({
+			const toolLoopCapped = await runCrossWorker({
 				prompt: "pure tool loop without assistant frames",
 				model: "anthropic/claude-sonnet-5-5:high",
 				runtime: "omo",
 				cwd: workDir,
 				maxTurns: 2,
+				maxToolCalls: 2,
 			});
-			expect(agyLoopCapped.status).toBe("aborted");
-			expect(agyLoopCapped.error).toContain("max turns (2)");
-			expect(agyLoopCapped.turns).toBe(3);
+			expect(toolLoopCapped.status).toBe("aborted");
+			expect(toolLoopCapped.error).toContain("max tool calls (2)");
+			expect(toolLoopCapped.toolCalls).toBe(3);
 
 			adapters.omo = makeControlledAdapter((_o, push, close) => {
 				queueMicrotask(() => {
@@ -518,6 +543,130 @@ describe("routeCrossWorkers async default, wait cap, abort, GET :id, and guards"
 			});
 			expect(allowedDiff.status).toBe(200);
 			expect(((await allowedDiff.json()) as { worker: CrossWorkerRun }).worker.status).toBe("done");
+		} finally {
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("agent caller can autonomously dispatch standard/peer models without 403, while expensive or upward escalation still requires ownerGate", async () => {
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-agent-gate-"));
+		adapters.omo = makeControlledAdapter((_o, push, close) => {
+			queueMicrotask(() => {
+				push({ type: "assistant", text: "autonomous ok", stop: "stop" });
+				push({ type: "turn_end" });
+				close();
+			});
+		});
+		await detectAll(true);
+		const callAsAgent = (body: Record<string, unknown>) =>
+			routeLanes(new Request("http://127.0.0.1/api/cross-workers/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), new URL("http://127.0.0.1/api/cross-workers/run"), ["api", "cross-workers", "run"], true);
+		try {
+			const autoRes = await callAsAgent({
+				prompt: "standard lookup",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omo",
+				caller_runtime: "agy",
+				caller_model: "anthropic/claude-opus-5-5:high",
+				cwd: workDir,
+				wait: true,
+				force: true,
+			});
+			expect(autoRes!.status).toBe(200);
+			const escalateRes = await callAsAgent({
+				prompt: "escalate to opus",
+				model: "anthropic/claude-opus-5-5:high",
+				runtime: "omo",
+				caller_runtime: "agy",
+				caller_model: "anthropic/claude-haiku-4-5:low",
+				cwd: workDir,
+				wait: true,
+				force: true,
+			});
+			expect(escalateRes!.status).toBe(403);
+		} finally {
+			rmSync(workDir, { recursive: true, force: true });
+		}
+	});
+
+	test("cross-worker queues in FIFO order when busy, retries transient error once, and aborts hung worker via idle watchdog", async () => {
+		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-queue-retry-"));
+		const order: string[] = [];
+		const releases: Array<() => void> = [];
+		adapters.omo = makeControlledAdapter((o, push, close) => {
+			const tag = o.model;
+			const d = Promise.withResolvers<void>();
+			releases.push(() => {
+				push({ type: "assistant", text: `done:${tag}`, stop: "stop" });
+				push({ type: "turn_end" });
+				close();
+			});
+			void d.promise;
+		});
+		try {
+			const limit = maxConcurrentCrossWorkers();
+			const active = Array.from({ length: limit }, (_, i) =>
+				startCrossWorker({ prompt: `slot ${i}`, model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false }),
+			);
+			const q1 = startCrossWorker({ prompt: "queued 1", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false });
+			const q2 = startCrossWorker({ prompt: "queued 2", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false });
+			expect(releases.length).toBe(limit);
+			void q1.done.then(() => order.push("q1"));
+			void q2.done.then(() => order.push("q2"));
+			let released = 0;
+			while (released < limit + 2) {
+				while (releases.length > 0) {
+					releases.shift()!();
+					released++;
+				}
+				for (let i = 0; i < 8; i++) await Promise.resolve();
+			}
+			const [r1, r2] = await Promise.all([q1.done, q2.done, ...active.map(a => a.done)]);
+			expect(r1.status).toBe("done");
+			expect(r2.status).toBe("done");
+			expect(order).toEqual(["q1", "q2"]);
+
+			let attempts = 0;
+			adapters.omo = makeControlledAdapter((o, push, close) => {
+				if (!o.crossWorker) return;
+				attempts++;
+				queueMicrotask(() => {
+					if (attempts === 1) {
+						push({ type: "assistant", text: "", stop: "error", error: { text: "503 Service Unavailable", kind: "transient" } });
+						push({ type: "turn_end" });
+						close();
+					} else {
+						push({ type: "assistant", text: "recovered on retry", stop: "stop" });
+						push({ type: "turn_end" });
+						close();
+					}
+				});
+			});
+			const retryPromise = runCrossWorker({
+				prompt: "transient retry",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omo",
+				cwd: workDir,
+			});
+			await flush();
+			await advance(2_000);
+			await flush();
+			const retried = await retryPromise;
+			expect(retried.status).toBe("done");
+			expect(retried.output).toBe("recovered on retry");
+			expect(attempts).toBe(2);
+
+			adapters.omo = makeControlledAdapter(() => {});
+			const hungPromise = runCrossWorker({
+				prompt: "hang forever",
+				model: "anthropic/claude-sonnet-5-5:high",
+				runtime: "omo",
+				cwd: workDir,
+				idleTimeoutMs: 60,
+			});
+			await advance(120);
+			const hung = await hungPromise;
+			expect(hung.status).toBe("aborted");
+			expect(hung.error).toContain("stuck/idle watchdog");
 		} finally {
 			rmSync(workDir, { recursive: true, force: true });
 		}
@@ -886,7 +1035,7 @@ describe("GET /api/runtimes/:id SSOT and extension dotz_worker tool", () => {
 		}
 	});
 
-	test("startCrossWorker dynamically shrinks concurrency cap under memory pressure via limitsNow().spare", async () => {
+	test("startCrossWorker dynamically shrinks concurrency cap under memory pressure and queues overflow up to FIFO bound", async () => {
 		const workDir = mkdtempSync(join(tmpdir(), "dotz-cw-limits-"));
 		const releases: Array<() => void> = [];
 		adapters.omo = makeControlledAdapter((_o, push, close) => {
@@ -901,18 +1050,29 @@ describe("GET /api/runtimes/:id SSOT and extension dotz_worker tool", () => {
 		setMachineProbe(() => ({ totalGb: 16, availableGb: 3.5, cpus: 10 }));
 		try {
 			expect(maxConcurrentCrossWorkers()).toBe(1);
-			const first = startCrossWorker({ prompt: "one", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir });
-			expect(() => startCrossWorker({ prompt: "two", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir })).toThrow(CrossWorkerBusyError);
-			releases.splice(0).forEach(r => r());
-			await first.done;
+			const first = startCrossWorker({ prompt: "one", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false });
+			const queued = Array.from({ length: 16 }, (_, i) => startCrossWorker({ prompt: `q-${i}`, model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false }));
+			expect(releases.length).toBe(1);
+			expect(() => startCrossWorker({ prompt: "overflow", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false })).toThrow(CrossWorkerBusyError);
+			shutdownCrossWorkers();
+			await Promise.all([first.done, ...queued.map(q => q.done)]);
+			releases.length = 0;
 
 			setMachineProbe(() => ({ totalGb: 16, availableGb: 4.5, cpus: 10 }));
 			expect(maxConcurrentCrossWorkers()).toBe(2);
-			const a = startCrossWorker({ prompt: "a", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir });
-			const b = startCrossWorker({ prompt: "b", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir });
-			expect(() => startCrossWorker({ prompt: "c", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir })).toThrow(CrossWorkerBusyError);
-			releases.splice(0).forEach(r => r());
-			await Promise.all([a.done, b.done]);
+			const a = startCrossWorker({ prompt: "a", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false });
+			const b = startCrossWorker({ prompt: "b", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false });
+			const c = startCrossWorker({ prompt: "c", model: "anthropic/claude-sonnet-5-5:high", runtime: "omo", cwd: workDir, notifyOnDone: false });
+			expect(releases.length).toBe(2);
+			let released = 0;
+			while (released < 3) {
+				while (releases.length > 0) {
+					releases.shift()!();
+					released++;
+				}
+				for (let i = 0; i < 8; i++) await Promise.resolve();
+			}
+			await Promise.all([a.done, b.done, c.done]);
 		} finally {
 			releases.splice(0).forEach(r => r());
 			shutdownCrossWorkers();

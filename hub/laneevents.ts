@@ -1,4 +1,5 @@
 import { type Lane, portOf, pendingFile, setStatus, ownerNotes, persist, hooks } from "./lanestate.ts";
+import { boundedMap } from "./bounded.ts";
 import { type AgentProcess } from "./runtime/types.ts";
 import { emitEventActivity } from "./activity.ts";
 import { noteEvent, compactDue, requestCompact, flushCompact, requeueRefused, abandonCompact, type Ctx } from "./context.ts";
@@ -57,7 +58,7 @@ function retryRefused(lane: Lane, text: string): void {
 // Lanes whose last compaction failed (any failure requeueRefused does not take), with whether a turn ran at that failure. The first failure
 // since the lane's last finished compaction is queued again for the next idle point; only a second one in a row restarts the lane (recover),
 // as a single failure often clears on its own (provider timeout, a session that changed under the summary).
-const compactFailed = new Map<string, { working: boolean; before: Ctx["compaction"] }>();
+const compactFailed = boundedMap<string, { working: boolean; before: Ctx["compaction"] }>(200);
 
 function refusedAnswered(lane: Lane): void {
 	if (!lane.refused) return;

@@ -1,6 +1,7 @@
 import { stripSteerMark } from "./steer-mark.ts";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { writeAtomic } from "./atomic.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { testDataRefusal } from "./live-guard.ts";
@@ -416,13 +417,7 @@ export function splitThinking(input: string): { model: string; thinking?: string
 	const i = input.lastIndexOf(":");
 	return i > 0 && (THINKING_LEVELS as readonly string[]).includes(input.slice(i + 1)) ? { model: input.slice(0, i), thinking: input.slice(i + 1) } : { model: input };
 }
-// Overwrites a state file all-or-nothing: the text goes to a sibling temp file, then rename() swaps it in (same directory,
-// so the rename is atomic). A crash or a second writer never leaves a half-written file behind.
-export function writeAtomic(file: string, text: string | Uint8Array, mode?: number): void {
-	const tmp = `${file}.${process.pid}.tmp`;
-	writeFileSync(tmp, text, mode === undefined ? undefined : { mode });
-	renameSync(tmp, file);
-}
+export { writeAtomic };
 export function setRuntime(roles: ("orchestrator" | "lanes")[], runtime: string): void {
 	const disk = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
 	for (const role of roles) {
@@ -541,9 +536,9 @@ Lines older than 90 days are dropped; a pattern seen twice moves to owner.md or 
 mkdirSync(join(DATA_DIR, "secrets"), { recursive: true });
 mkdirSync(paths.memory, { recursive: true });
 mkdirSync(paths.lanes, { recursive: true });
-for (const [file, text] of Object.entries(TEMPLATES)) if (!existsSync(file)) writeFileSync(file, text);
+for (const [file, text] of Object.entries(TEMPLATES)) if (!existsSync(file)) writeAtomic(file, text);
 if (!existsSync(paths.hubToken)) {
-	writeFileSync(paths.hubToken, randomBytes(24).toString("hex"));
+	writeAtomic(paths.hubToken, randomBytes(24).toString("hex"), 0o600);
 	chmodSync(paths.hubToken, 0o600);
 }
 export const HUB_TOKEN = readFileSync(paths.hubToken, "utf8").trim();

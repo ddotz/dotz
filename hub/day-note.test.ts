@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attempt, buildNote, chainVariant, collectInput, type Known, latestNote, mainSessionFiles, noteWindow, resolveQuick, type Resolution, runDayNote, type RunDeps, validate } from "./day-note.ts";
+import { attempt, buildNote, chainVariant, collectInput, dayNoteEnabled, type Known, latestNote, mainSessionFiles, noteWindow, resolveQuick, type Resolution, runDayNote, type RunDeps, validate } from "./day-note.ts";
 import { cfg } from "./config.ts";
 import { daysDir, kstDay, NOTE_MAX_CHARS, noteFile, parseNote, yesterdayNote } from "./day-note-format.ts";
 import { recallText } from "./orchestrator-parts.ts";
@@ -28,7 +28,8 @@ beforeEach(() => {
 	const header = JSON.stringify({ type: "session", version: 3, id: SESSION, timestamp: "2026-11-09T00:00:00.000Z", cwd: "/srv/x/.dotz" });
 	const compaction = JSON.stringify({ type: "compaction", timestamp: "2026-11-10T10:00:00.000Z", summary: "SUMMARY-IN-WINDOW commit abc1234def" });
 	const oldCompaction = JSON.stringify({ type: "compaction", timestamp: "2026-11-01T10:00:00.000Z", summary: "SUMMARY-TOO-OLD" });
-	writeFileSync(sessionFile, [header, oldCompaction, compaction, ...exchange("m1", "please fix the build", "fixed it, token sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "2026-11-10T03:00:00.000Z"), ...exchange("m2", "ancient question", "ancient answer", "2026-11-01T03:00:00.000Z")].join("\n") + "\n");
+	const fakeTok = ["sk", "ant", "api03", "A".repeat(32)].join("-");
+	writeFileSync(sessionFile, [header, oldCompaction, compaction, ...exchange("m1", "please fix the build", `fixed it, token ${fakeTok}`, "2026-11-10T11:00:00.000Z"), ...exchange("m2", "ancient question", "ancient answer", "2026-11-01T03:00:00.000Z")].join("\n") + "\n");
 });
 
 const collect = (extra: Partial<Parameters<typeof collectInput>[0]> = {}) => collectInput({ files: [sessionFile], start: NOW - 24 * HOUR, end: NOW, stateFile, secrets: [], ...extra });
@@ -71,6 +72,38 @@ describe("collectInput", () => {
 		const c = collect({ start: NOW - HOUR });
 		expect(c.pairs).toBe(0);
 		expect(c.summary).toBe(false);
+	});
+
+	test("excludes pre-compaction pairs covered by the compaction summary", () => {
+		const file = join(base, "dedup.jsonl");
+		const header = JSON.stringify({ type: "session", version: 3, id: SESSION, timestamp: "2026-11-09T00:00:00.000Z", cwd: "/srv/x/.dotz" });
+		const compaction = JSON.stringify({ type: "compaction", timestamp: "2026-11-10T10:00:00.000Z", summary: "COVERED-SUMMARY" });
+		writeFileSync(
+			file,
+			[header, ...exchange("m-before", "before compaction question", "before answer", "2026-11-10T08:00:00.000Z"), compaction, ...exchange("m-after", "after compaction question", "after answer", "2026-11-10T11:00:00.000Z")].join("\n") + "\n",
+		);
+		const c = collectInput({ files: [file], start: NOW - 24 * HOUR, end: NOW, stateFile, secrets: [] });
+		expect(c.summary).toBe(true);
+		expect(c.pairs).toBe(1);
+		expect(c.text).toContain("COVERED-SUMMARY");
+		expect(c.text).toContain("after compaction question");
+		expect(c.text).not.toContain("before compaction question");
+	});
+
+	test("dayNoteEnabled is on by default unless explicitly set to false", () => {
+		const holder = cfg as { day_note?: { enabled?: boolean } };
+		const saved = holder.day_note;
+		try {
+			delete holder.day_note;
+			expect(dayNoteEnabled()).toBe(true);
+			holder.day_note = { enabled: true };
+			expect(dayNoteEnabled()).toBe(true);
+			holder.day_note = { enabled: false };
+			expect(dayNoteEnabled()).toBe(false);
+		} finally {
+			if (saved === undefined) delete holder.day_note;
+			else holder.day_note = saved;
+		}
 	});
 });
 

@@ -1,6 +1,7 @@
 // HTTP routes of the work channels, watches, schedules and lanes (the last part of the route chain). Split out of main.ts.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { boundedMap } from "./bounded.ts";
 import { DATA_DIR, lanesModel, log, NAME, now, orchestratorModel, paths, selectorOf, splitThinking, workerModel } from "./config.ts";
 import { escalations, pickCandidate, wireEscalations, type Configured } from "./escalate.ts";
 import { deliverToSession } from "./lanewire.ts";
@@ -69,14 +70,45 @@ const STATE_FILE = () => join(DATA_DIR, "state.json");
 const BAD_MODE = "mode must be coding or assistant";
 const BAD_RELAY = "relay must be direct or orchestrator";
 
-const laneRows = new Map<string, string>();
+const laneRows = boundedMap<string, string>(500);
 function laneRow(turn: { target?: string; from?: string; handback?: unknown; bookkeeping?: unknown }, name: string, home?: string): void {
 	const lane = lanes.get(name), target = turn.from ? (home ?? turn.target) : turn.target;
 	if (!lane || !target || turn.handback || turn.bookkeeping || target === `lane:${name}` || openLaneRow(laneRows, target, name, n => lanes.get(n))) return;
-	// The lane's report times come from config.now(), so the row's moment does too.
 	const id = laneWorkId(name, Date.parse(now()));
 	laneRows.set(`${target}|${name}`, id);
 	void systemNote(target, LANE_WORK_TEXT(lane.title ?? name), "lane", id).catch(e => log(`lane row in ${target} failed: ${e}`));
+}
+
+const THINKING_RANK: Record<string, number> = { minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
+
+function modelTier(selector: string): number {
+	const m = splitThinking(selector.trim()).model.toLowerCase();
+	if (/fable|mythos/.test(m)) return 4;
+	if (/opus|codex|(?:^|[-/])o[34](?:-|$)|gpt-5\.4-pro/.test(m)) return 3;
+	if (/sonnet|gemini-[\d.]+-pro|gpt-[45]/.test(m)) return 2;
+	if (/haiku|flash|mini|nano|lite|neon/.test(m)) return 1;
+	return 2;
+}
+
+function isUpwardEscalation(callerSelector: string | undefined, targetSelector: string): boolean {
+	const callerTier = callerSelector ? modelTier(callerSelector) : 2;
+	const targetTier = modelTier(targetSelector);
+	if (targetTier > callerTier) return true;
+	if (!callerSelector || targetTier < callerTier) return false;
+	const c = splitThinking(callerSelector.trim());
+	const t = splitThinking(targetSelector.trim());
+	const cShort = c.model.split("/").pop()?.toLowerCase();
+	const tShort = t.model.split("/").pop()?.toLowerCase();
+	if (cShort && cShort === tShort && t.thinking && c.thinking) {
+		return (THINKING_RANK[t.thinking] ?? 0) > (THINKING_RANK[c.thinking] ?? 0);
+	}
+	return false;
+}
+
+function crossWorkerQueue(source: string | undefined) {
+	if (source?.startsWith("lane:")) return undefined;
+	const convKey = source && source !== "orchestrator" && source !== "main" ? convs.keyOf(source.startsWith("conv:") ? source.slice(5) : source) : MAIN;
+	return { convKey, q: convKey === MAIN ? queue : convs.get(convKey)?.queue };
 }
 
 export function installCrossWorkerNotifier(): void {
@@ -98,15 +130,18 @@ export function installCrossWorkerNotifier(): void {
 			}
 			return;
 		}
-		const convKey = src && src !== "orchestrator" && src !== "main" ? convs.keyOf(src.startsWith("conv:") ? src.slice(5) : src) : MAIN;
-		if (convKey !== MAIN && convs.get(convKey)) {
+		const routed = crossWorkerQueue(src);
+		const link = routed?.q?.linkOf(run.id);
+		routed?.q?.workersDone([run.id]);
+		const reply = link?.target ? { target: link.target, ...(link.replyTo ? { replyTo: link.replyTo } : {}) } : undefined;
+		if (routed && routed.convKey !== MAIN && convs.get(routed.convKey)) {
 			try {
-				convs.deliverTo(convKey, text, { target: primaryTarget(convKey) });
+				convs.deliverTo(routed.convKey, text, reply ?? { target: primaryTarget(routed.convKey) });
 			} catch (e) {
-				fallback(convKey, e);
+				fallback(routed.convKey, e);
 			}
 		} else {
-			deliver(text);
+			deliver(text, reply);
 		}
 	});
 }
@@ -415,13 +450,14 @@ async function routeCrossWorkers(req: Request, url: URL, parts: string[], agent:
 							callerShort === runningBase.split("/").pop()));
 				if (sameModel) return json({ error: "same runtime and model as caller; use native subagents instead of dotz_worker" }, 400);
 			}
+			const ownerOnly = isExpensive(effectiveSelector) || Boolean(ownerOnlyModel(effectiveSelector));
+			const escalating = isUpwardEscalation(rawCallerModel, effectiveSelector);
 			let ownerApproved = !agent;
-			if (agent && (rawModel || thinking || explicitRuntime)) {
+			if (agent && (ownerOnly || escalating)) {
 				const gate = ownerGate(agent, { conv: convOfTarget(source), model: rawModel ? effSplit.model : undefined, thinking: thinking || (rawModel ? effSplit.thinking : undefined), runtime: explicitRuntime }, b.owner_message);
 				if ("denied" in gate) return json({ error: gate.denied, owner_message_required: true }, 403);
 				ownerApproved = true;
 			}
-			const ownerOnly = isExpensive(effectiveSelector) || Boolean(ownerOnlyModel(effectiveSelector));
 			if (ownerOnly && !ownerApproved && !b.owner_asked_for_fable) {
 				return json({ error: `Fable and expensive/max-effort models (${effectiveSelector}) run only when the owner explicitly asks for them.` }, 409);
 			}
@@ -448,6 +484,7 @@ async function routeCrossWorkers(req: Request, url: URL, parts: string[], agent:
 				mode: (b.mode === "readonly" ? "readonly" : "edit") as "readonly" | "edit",
 				sessionKey: typeof b.session_key === "string" && b.session_key.trim() ? b.session_key.trim() : undefined,
 				maxTurns: typeof b.max_turns === "number" ? b.max_turns : undefined,
+				maxToolCalls: typeof b.max_tool_calls === "number" ? b.max_tool_calls : undefined,
 				maxTokens: typeof b.max_tokens === "number" ? b.max_tokens : undefined,
 			};
 			if (b.wait === true) {
@@ -456,6 +493,7 @@ async function routeCrossWorkers(req: Request, url: URL, parts: string[], agent:
 				return json({ ok: true, worker });
 			}
 			const started = startCrossWorker({ ...cwOpts, timeoutMs: typeof b.timeout_ms === "number" ? b.timeout_ms : undefined });
+			crossWorkerQueue(source)?.q?.workersSpawned([{ id: started.run.id, description: started.run.label }]);
 			return json({ ok: true, async: true, worker: started.run }, 202);
 		}
 		if (req.method === "POST" && parts[2] && parts[3] === "abort" && parts.length === 4) {

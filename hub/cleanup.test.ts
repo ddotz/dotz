@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { closeDeadLaneTasks, LIMIT_WAIT_STALE_MS, waitsForOwner, pruneArchives, pruneTempSessions, pruneUploads, removeSessionsFor, rotateFile, sessionFolders } from "./cleanup.ts";
+import { closeDeadLaneTasks, LIMIT_WAIT_STALE_MS, waitsForOwner, pruneArchives, pruneArchivesAsync, pruneTempSessions, pruneTempSessionsAsync, pruneUploads, pruneUploadsAsync, removeSessionsFor, rotateFile, rotateFileAsync, sessionFolders } from "./cleanup.ts";
 import { ompAgentDir, ompSessionsDir } from "./omp-dirs.ts";
 
 const NOW = Date.parse("2026-10-20T09:00:00Z");
@@ -190,4 +190,27 @@ test("a task waiting for the limit reset stays while resume_at is recent; long p
 	expect(closed.map(t => t.id)).toEqual(["stale-gone"]);
 	expect(JSON.parse(readFileSync(history, "utf8").trim())).toMatchObject({ id: "stale-gone", what: "옛 일" });
 	expect(JSON.parse(readFileSync(state, "utf8")).open_tasks).toEqual([tasks[0], { id: "stale-plain", what: "레인 없는 일" }]);
+});
+
+test("async rotation and pruning helpers match sync behavior without blocking", async () => {
+	const dir = tmp();
+	const file = join(dir, "outbox.jsonl");
+	const lines = Array.from({ length: 100 }, (_, i) => JSON.stringify({ i, pad: "x".repeat(80) }));
+	writeFileSync(file, `${lines.join("\n")}\n`);
+	const r = (await rotateFileAsync(file, 5000, 2000, NOW))!;
+	expect(r.before).toBeGreaterThan(5000);
+	const live = readFileSync(file, "utf8");
+	const archived = gunzipSync(readFileSync(r.archive)).toString("utf8");
+	expect(archived + live).toBe(`${lines.join("\n")}\n`);
+	age(r.archive, 100 * DAY);
+	expect(await pruneArchivesAsync(join(dir, "archive"), "outbox.jsonl", 90, NOW)).toEqual([r.archive.split("/").at(-1)!]);
+	const uploads = join(dir, "uploads");
+	mkdirSync(join(uploads, "2026-08-01"), { recursive: true });
+	expect(await pruneUploadsAsync(uploads, 30, NOW)).toEqual(["2026-08-01"]);
+	const sessions = join(dir, "sessions");
+	mkdirSync(join(sessions, "gone"), { recursive: true });
+	writeFileSync(join(sessions, "gone", "s.jsonl"), `${JSON.stringify({ type: "session", cwd: "/tmp/dotz-async-gone" })}\n`);
+	age(join(sessions, "gone", "s.jsonl"), 2 * DAY);
+	age(join(sessions, "gone"), 2 * DAY);
+	expect((await pruneTempSessionsAsync(sessions, DAY, NOW)).removed).toEqual(["gone"]);
 });

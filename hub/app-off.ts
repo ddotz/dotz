@@ -5,55 +5,106 @@
 // it deletes the app's watches and disables its feature folders here, and deletes its stored data only when asked.
 // Instances (hub/integrations.ts appEntries): createApp adds another instance of an app (POST /api/apps); deleteApp removes an OFF instance for good
 // (DELETE /api/apps/<id>) with the same removal as 제거, and a deleted default instance stays as {off, deleted} so nothing brings it back by itself.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { writeAtomic } from "../firstrun/atomic.ts";
 import { dirname, join } from "node:path";
 import { type WatchLike, watchOwner } from "./app-features.ts";
 import { readStoreForUpdate, SettingsError, writeSettings } from "./app-settings.ts";
-import { loadFeatureDirs } from "./featuredirs.ts";
+import { boundedMap } from "./bounded.ts";
+import { invalidateFeatureDirs, loadFeatureDirs } from "./featuredirs.ts";
 import { type AppFilter, type AppRaw, APPS_FILE, appEntries, appLabel, type IntegrationEntry, inConv, INTEGRATIONS, owns, readAppOff, readAppsFile, srcKey, whereOf } from "./integrations.ts";
+import { setUnreadBatch } from "./notices-store.ts";
 
-const entryOf = (dataDir: string, app: string): IntegrationEntry | undefined => appEntries(dataDir).find(e => e.key === app);
+type AppsMemo = { sig: string; raw: Record<string, AppRaw>; off: Set<string>; entries: IntegrationEntry[] };
+const appsCache = boundedMap<string, AppsMemo>(64, { lru: true });
 
-/** True when the watch belongs to an app this install switched off: the runner skips it. */
+function readApps(dataDir: string): AppsMemo {
+	const file = join(dataDir, APPS_FILE);
+	let sig = "missing";
+	try {
+		const st = statSync(file);
+		sig = `${st.mtimeMs}:${st.size}`;
+	} catch {
+		sig = "missing";
+	}
+	const hit = appsCache.get(file);
+	if (hit?.sig === sig) return hit;
+	const next: AppsMemo = { sig, raw: readAppsFile(dataDir), off: readAppOff(dataDir), entries: appEntries(dataDir) };
+	appsCache.set(file, next);
+	return next;
+}
+
+type AppSnapshot = { byDir: Map<string, AppsMemo>; watchMuted: Map<string, boolean> };
+let activeSnapshot: AppSnapshot | undefined;
+
+function withAppOffSnapshot<T>(fn: () => T): T {
+	if (activeSnapshot) return fn();
+	activeSnapshot = { byDir: new Map(), watchMuted: new Map() };
+	try {
+		return fn();
+	} finally {
+		activeSnapshot = undefined;
+	}
+}
+setUnreadBatch(withAppOffSnapshot);
+
+function snapshotFor(dataDir: string): AppsMemo {
+	if (!activeSnapshot) return readApps(dataDir);
+	let hit = activeSnapshot.byDir.get(dataDir);
+	if (!hit) {
+		hit = readApps(dataDir);
+		activeSnapshot.byDir.set(dataDir, hit);
+	}
+	return hit;
+}
+
+const entryOf = (dataDir: string, app: string): IntegrationEntry | undefined => readApps(dataDir).entries.find(e => e.key === app);
+
 export const watchOff = (dataDir: string, watch: string, session?: { url: string }, rest?: Omit<WatchLike, "name" | "session">): boolean => {
-	const off = readAppOff(dataDir);
+	const { off, entries } = snapshotFor(dataDir);
 	if (!off.size) return false;
-	const owner = watchOwner(appEntries(dataDir), { ...rest, name: watch, session });
+	const owner = watchOwner(entries, { ...rest, name: watch, session });
 	return owner !== undefined && off.has(owner);
 };
 
 type Blockable = { app?: string; src?: string; open?: string; decision?: { to?: string } };
-/** True when a notice belongs to an off app (its stamped app, or it lives in the app's conversation prefix): no new one is kept, none is listed or counted. */
 export function blockedByOff(dataDir: string, n: Blockable): boolean {
-	const off = readAppOff(dataDir);
+	const { off, entries } = snapshotFor(dataDir);
 	if (!off.size) return false;
 	if (n.app && off.has(n.app)) return true;
 	const where = whereOf(n);
-	return appEntries(dataDir).some(e => off.has(e.key) && where.some(w => inConv(e, w)));
+	return entries.some(e => off.has(e.key) && where.some(w => inConv(e, w)));
 }
 
-/** True when a monitoring notice (kind watch: a new mail, a message, a monitor's report) belongs to an app instance or a general monitor whose
- *  새 소식 알림 switch is off (custom/apps.json {"<app>":{"notify":false}}, a watch's `notify: false`): it is not kept in the bell, so no phone
- *  notification either. The item itself stays in the app (its mail list, its room). */
 export function newsMuted(dataDir: string, n: Blockable & { kind?: string; watch?: string }, watchMuted: (name: string) => boolean = () => false): boolean {
 	if (n.kind !== "watch") return false;
-	if (n.watch && watchMuted(n.watch)) return true;
-	const apps = readAppsFile(dataDir);
+	if (n.watch) {
+		if (activeSnapshot) {
+			const wk = `${dataDir}\0${n.watch}`;
+			let muted = activeSnapshot.watchMuted.get(wk);
+			if (muted === undefined) {
+				muted = watchMuted(n.watch);
+				activeSnapshot.watchMuted.set(wk, muted);
+			}
+			if (muted) return true;
+		} else if (watchMuted(n.watch)) {
+			return true;
+		}
+	}
+	const { raw: apps, entries } = snapshotFor(dataDir);
 	if (n.app) return apps[n.app]?.notify === false;
 	const where = whereOf(n);
-	return appEntries(dataDir).some(e => apps[e.key]?.notify === false && where.some(w => inConv(e, w)));
+	return entries.some(e => apps[e.key]?.notify === false && where.some(w => inConv(e, w)));
 }
 
 export type RemovalPlan = { app: string; label: string; watches: string[]; features: string[]; data: string[] };
 const dataPath = (dataDir: string, spec: string) => join(dataDir, spec.split("#")[0]!);
-/** What 제거 will do on this install, in words the owner reads before the confirm. */
 export function removalPlan(dataDir: string, app: string, watchNames: readonly string[]): RemovalPlan | undefined {
-	const e = entryOf(dataDir, app);
+	const { off, entries } = readApps(dataDir);
+	const e = entries.find(x => x.key === app);
 	if (!e || e.gone) return undefined;
-	const on = new Set(e.on.features ?? []), off = readAppOff(dataDir);
-	// The feature folder is shared by the app's instances: it is disabled only with the last one that is still on (an added instance never owns it).
-	const shared = e.created || appEntries(dataDir).some(x => x.app === e.app && x.key !== e.key && !x.gone && !off.has(x.key));
+	const on = new Set(e.on.features ?? []);
+	const shared = e.created || entries.some(x => x.app === e.app && x.key !== e.key && !x.gone && !off.has(x.key));
 	return {
 		app, label: e.label,
 		watches: watchNames.filter(w => owns(e, w)),
@@ -78,6 +129,7 @@ function disableFeature(dataDir: string, id: string): void {
 	const dest = join(dataDir, "features", id, "feature.md");
 	mkdirSync(dirname(dest), { recursive: true });
 	writeAtomic(dest, next);
+	invalidateFeatureDirs();
 }
 
 function deleteData(dataDir: string, spec: string): void {
@@ -98,6 +150,7 @@ export function removeApp(dataDir: string, app: string, opts: { deleteStored?: b
 	const plan = removalPlan(dataDir, app, deps.watchNames());
 	if (!plan) throw new Error(`${app}: 알 수 없는 앱이에요`);
 	writeSettings(dataDir, app, { use_here: false });
+	appsCache.delete(join(dataDir, APPS_FILE));
 	for (const w of plan.watches) deps.removeWatch(w);
 	for (const id of plan.features) disableFeature(dataDir, id);
 	if (opts.deleteStored) for (const s of entryOf(dataDir, app)!.data ?? []) deleteData(dataDir, s);
@@ -105,7 +158,10 @@ export function removeApp(dataDir: string, app: string, opts: { deleteStored?: b
 }
 
 const appsDoc = (dataDir: string): Record<string, AppRaw | undefined> => readStoreForUpdate<Record<string, AppRaw | undefined>>(join(dataDir, APPS_FILE));
-const writeApps = (dataDir: string, doc: Record<string, AppRaw | undefined>) => writeJson(join(dataDir, APPS_FILE), Object.fromEntries(Object.entries(doc).filter(([, v]) => v !== undefined)));
+const writeApps = (dataDir: string, doc: Record<string, AppRaw | undefined>) => {
+	writeJson(join(dataDir, APPS_FILE), Object.fromEntries(Object.entries(doc).filter(([, v]) => v !== undefined)));
+	appsCache.delete(join(dataDir, APPS_FILE));
+};
 
 /** Delete an instance for good: only one that is off. The removal of 제거 runs first (watches, features, data when asked), then its entry goes. */
 export function deleteApp(dataDir: string, id: string, opts: { deleteStored?: boolean }, deps: { watchNames(): string[]; removeWatch(name: string): void }): RemovalPlan {

@@ -7,7 +7,8 @@ import type { DraftApproval } from "./draft-approval.ts";
 import { askDefaults } from "./ask-options.ts";
 import { FILLER_QUESTIONS } from "./choices.ts";
 import { alertMatter, quietAlert } from "./alert-gate.ts";
-import { eventTarget, isPeerMessage, type HubEvent } from "./events.ts";
+import { boundedMap } from "./bounded.ts";
+import { eventTarget, isPeerMessage, tailEvents, type HubEvent } from "./events.ts";
 import { classOfNotice, noticeClass } from "./notice-class.ts";
 import { kindOf, NOTICE_KINDS, type NoticeKindName } from "./notice-kinds.ts";
 import { isSilent, parkedTone } from "./tone.ts";
@@ -41,10 +42,23 @@ export const { save, flush: flushNotices } = coalescedWrite(() => writeAtomic(pa
 // The 알림 screen does not list quiet records (web/js/31-notices-screen.js nscListed), so the count must not hold what the owner cannot read there.
 // A conversation's unread answer (conv) is listed and counted: it is the bell's way to say an answer finished while he was elsewhere.
 const unlisted = (i: Notice) => classOfNotice(i).cls === "log";
-export const unreadCount = () => {
-	const at = now();
-	return items.reduce((n, i) => n + (i.read || i.dismissed || appBlocked(i) || unlisted(i) || (i.decision?.state === "open" && (hasExpired(i.decision, at) || i.decision.hold?.state === "held")) ? 0 : 1), 0);
-};
+let unreadBatch: <T>(fn: () => T) => T = fn => fn();
+export const setUnreadBatch = (fn: <T>(run: () => T) => T): void => void (unreadBatch = fn);
+export const unreadCount = () =>
+	unreadBatch(() => {
+		const at = now();
+		const blocked = new Map<string, boolean>();
+		return items.reduce((n, i) => {
+			if (i.read || i.dismissed || unlisted(i) || (i.decision?.state === "open" && (hasExpired(i.decision, at) || i.decision.hold?.state === "held"))) return n;
+			const key = i.app ? `${i.kind}|a:${i.app}|${i.watch ?? ""}` : `${i.kind}|${i.watch ?? ""}|${i.src ?? ""}|${i.open ?? ""}|${i.decision?.to ?? ""}`;
+			let skip = blocked.get(key);
+			if (skip === undefined) {
+				skip = appBlocked(i);
+				blocked.set(key, skip);
+			}
+			return n + (skip ? 0 : 1);
+		}, 0);
+	});
 
 // The clock of a backfill (its `nowMs`): what is old is judged at the time the replay is for, not by the wall clock.
 let replayClock: number | undefined;
@@ -90,7 +104,7 @@ function closeWaiting(pick: (n: Notice) => boolean, at: string): Notice[] {
 }
 
 export const ANSWER_REPUSH_MS = 5 * 60_000;
-const answerPushed = new Map<string, number>();
+const answerPushed = boundedMap<string, number>(500, { lru: true });
 export function upsert(i: Input): Notice {
 	const at = i.at ?? now();
 	const old = i.key ? items.find(n => n.key === i.key) : i.fold ? foldTarget(i, at) : undefined;
@@ -537,16 +551,8 @@ function rerenderPending(): number {
 	const wanted = new Set(pending.map(i => i.decision?.reply_to ?? i.at!));
 	const events: HubEvent[] = [];
 	for (const file of [paths.outbox, paths.inbox]) {
-		if (!existsSync(file)) continue;
-		for (const line of readFileSync(file, "utf8").split("\n")) {
-			const ts = /"ts":"([^"]+)"/.exec(line)?.[1];
-			if (!ts || !wanted.has(ts)) continue;
-			try {
-				const e = JSON.parse(line) as HubEvent;
-				if (e.ts === ts && (e.kind === "out" || e.kind === "lane_report")) events.push(e);
-			} catch {
-				continue;
-			}
+		for (const e of tailEvents(file)) {
+			if (typeof e.ts === "string" && wanted.has(e.ts) && (e.kind === "out" || e.kind === "lane_report")) events.push(e);
 		}
 	}
 	const kept = items;
@@ -609,19 +615,11 @@ function upgradeMessages(nowMs = Date.now()): number {
 	if (!cands.length) return 0;
 	const wanted = new Set(cands.map(i => i.at!));
 	const outs: HubEvent[] = [], ins: HubEvent[] = [];
-	for (const file of [paths.outbox, paths.inbox]) {
-		if (!existsSync(file)) continue;
-		for (const line of readFileSync(file, "utf8").split("\n")) {
-			const ts = /"ts":"([^"]+)"/.exec(line)?.[1];
-			if (!ts || Date.parse(ts) <= nowMs - DAY) continue;
-			try {
-				const e = JSON.parse(line) as HubEvent;
-				if (file === paths.inbox) ins.push(e);
-				else if (wanted.has(e.ts) && e.kind === "out") outs.push(e);
-			} catch {
-				continue;
-			}
-		}
+	for (const e of tailEvents(paths.outbox)) {
+		if (typeof e.ts === "string" && Date.parse(e.ts) > nowMs - DAY && wanted.has(e.ts) && e.kind === "out") outs.push(e);
+	}
+	for (const e of tailEvents(paths.inbox)) {
+		if (typeof e.ts === "string" && Date.parse(e.ts) > nowMs - DAY) ins.push(e);
 	}
 	let n = 0;
 	for (const e of outs) {

@@ -4,6 +4,7 @@ import { DATA_DIR, log, NAME, writeAtomic } from "./config.ts";
 import type { Channels } from "./discord-channels.ts";
 import { reconnector } from "./discord-net.ts";
 import type { Pick } from "./intake.ts";
+import { mapLimit } from "./map-limit.ts";
 import { threadForReply } from "./threads.ts";
 
 export type Incoming = {
@@ -23,6 +24,8 @@ export type Claim = { raw: (m: Incoming) => void } | { thread: string; parent: s
 const INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15);
 const SEEN_FILE = join(DATA_DIR, "discord-seen.json");
 const CATCHUP_MS = 12 * 3600_000;
+const CATCHUP_THREADS_MAX = 50;
+const CATCHUP_CONCURRENCY = 6;
 const EDIT_WINDOW_MS = 15 * 60_000;
 const snowflakeMs = (id: string) => Number((BigInt(id) >> 22n) + 1420070400000n);
 
@@ -148,6 +151,7 @@ export function createDiscordGateway(deps: DiscordGatewayDeps) {
 				const p = JSON.parse(String(ev.data));
 				if (p.s) seq = p.s;
 				if (p.op === 10) {
+					clearInterval(heartbeat);
 					heartbeat = setInterval(() => {
 						if (!acked) return ws.close(4000, "heartbeat ack missing");
 						acked = false;
@@ -211,12 +215,22 @@ export function createDiscordGateway(deps: DiscordGatewayDeps) {
 		const catchUp = async () => {
 			if (!lastSeen) return;
 			const floor = Date.now() - CATCHUP_MS;
-			const ids = [channels.chat, channels.dm, channels.worklog, channels.alert, channels.brief, ...Object.values(channels.lanes), ...Object.keys(channels.work).filter(id => !localIds.has(id)), ...Object.keys(channels.threads)].filter((x): x is string => !!x);
+			const recentThreads = Object.keys(channels.threads)
+				.sort((a, b) => {
+					try {
+						const ba = BigInt(a), bb = BigInt(b);
+						return bb > ba ? 1 : bb < ba ? -1 : 0;
+					} catch {
+						return b.localeCompare(a);
+					}
+				})
+				.slice(0, CATCHUP_THREADS_MAX);
+			const ids = [...new Set([channels.chat, channels.dm, channels.worklog, channels.alert, channels.brief, ...Object.values(channels.lanes), ...Object.keys(channels.work).filter(id => !localIds.has(id)), ...recentThreads].filter((x): x is string => !!x))];
 			const missed: DiscordMessage[] = [];
-			for (const id of new Set(ids)) {
+			await mapLimit(ids, CATCHUP_CONCURRENCY, async id => {
 				const list = await rest("GET", `/channels/${id}/messages?after=${lastSeen}&limit=50`).catch(() => []);
 				if (Array.isArray(list)) missed.push(...(list as DiscordMessage[]).filter(m => !m.author?.bot && String(m.author?.id) === owner && snowflakeMs(m.id) >= floor && !handled.has(m.id)));
-			}
+			});
 			missed.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
 			if (missed.length) log(`discord: catching up ${missed.length} owner message(s) sent while offline`);
 			for (const m of missed) handle({ ...m, guild_id: m.guild_id ?? (m.channel_id === channels.dm ? undefined : guild) });

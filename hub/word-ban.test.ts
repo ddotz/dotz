@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bannedHits, bannedNote, wordsFile } from "./word-ban.ts";
+import { autoReplaceBanned, bannedHits, bannedNote, wordsFile } from "./word-ban.ts";
 
 const dirs: string[] = [];
 const fresh = (): string => {
@@ -74,4 +74,19 @@ test("a start-only word counts where the text opens, after a status tag, and now
 	expect(bannedHits("Boss, it is done", dir).map(h => h.word)).toEqual(["Boss,"]);
 	expect(bannedHits("[done] Boss, it is done", dir).map(h => h.word)).toEqual(["Boss,"]);
 	expect(bannedHits("It is done, Boss, as asked", dir)).toEqual([]);
+});
+
+test("autoReplaceBanned fixes deterministic word bans in 0ms and falls back when any hit lacks a replacement", () => {
+	const dir = fresh();
+	put(dir, { words: [{ word: "빨간 시험", use: "red test" }, { word: "Boss,", use: "주인님,", at: "start" }, { word: "plain" }] });
+
+	const clean = autoReplaceBanned("[done] Boss, 방금 빨간  시험과 빨간시험을 고쳤어요", dir);
+	expect(clean.remaining).toEqual([]);
+	expect(clean.replaced.map(r => r.word)).toEqual(["빨간 시험", "Boss,"]);
+	expect(clean.text).toBe("[done] 주인님, 방금 red test과 red test을 고쳤어요");
+
+	const mixed = autoReplaceBanned("빨간 시험 and plain", dir);
+	expect(mixed.replaced).toEqual([]);
+	expect(mixed.remaining.map(r => r.word)).toEqual(["빨간 시험", "plain"]);
+	expect(mixed.text).toBe("빨간 시험 and plain");
 });

@@ -1,12 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { NAME, paths } from "./config.ts";
 import {
 	canDirectRelay,
 	createDirectRelayStore,
 	DIRECT_BODY_MAX,
 	DIRECT_COMPACT_LINE_MAX,
+	DIRECT_DELIVERED_TTL_MS,
 	DIRECT_FULL_WINDOW_MS,
 	DIRECT_STORE_MAX,
 	directRelay,
@@ -118,10 +119,19 @@ test("store formats top 5 recent (<=1h) items up to 1500 chars, compacts older/>
 	expect(out).not.toContain("old-5");
 	expect(out).not.toContain("old-6");
 
-	// consumeForPrompt clears store so reports are injected ONCE
 	expect(store.consumeForPrompt(now)).toBe(out);
-	expect(store.peek()).toEqual([]);
+	expect(store.peek(now).every(x => x.deliveredAt === now)).toBe(true);
 	expect(store.consumeForPrompt(now)).toBe("");
+	expect(store.requeueDelivered()).toBe(12);
+	expect(store.consumeForPrompt(now)).toBe(out);
+	expect(store.ackDelivered(now)).toBe(12);
+	expect(store.peek(now)).toEqual([]);
+	expect(store.consumeForPrompt(now)).toBe("");
+
+	store.record({ lane: "ttl-lane", title: "TTL", tone: "done", text: "ttl body", file: "/r/ttl.md", at: now });
+	expect(store.consumeForPrompt(now)).toContain("ttl body");
+	expect(store.peek(now + DIRECT_DELIVERED_TTL_MS - 1)).toHaveLength(1);
+	expect(store.peek(now + DIRECT_DELIVERED_TTL_MS)).toEqual([]);
 
 	// Store size cap
 	for (let i = 0; i < DIRECT_STORE_MAX + 5; i++) {
@@ -156,9 +166,10 @@ test("inboxText injects <direct-lane-reports> into MAIN owner messages once and 
 	expect(mainPrompt).toContain("lane ui-fix (UI Fix) status=done");
 	expect(mainPrompt).toContain("버튼 정렬을 고쳤어요.");
 
-	// Consumed once: subsequent MAIN owner message does not repeat it
 	const secondMain = inboxText({ kind: "message", source: "web", channel: "web", author: "owner", mid: "m2", text: "고마워" });
 	expect(secondMain).not.toContain("<direct-lane-reports>");
+	expect(directRelay.peek().every(x => typeof x.deliveredAt === "number")).toBe(true);
+	directRelay.ackDelivered();
 	expect(directRelay.peek()).toEqual([]);
 });
 
@@ -173,14 +184,25 @@ test("lane.relay persists to lane.json and POST /api/lanes rejects invalid relay
 	expect(await res?.json()).toEqual({ error: "relay must be direct or orchestrator" });
 });
 
-test("createDirectRelayStore persists pending reports to disk across restarts and clears on consume", () => {
+test("createDirectRelayStore persists staged reports across restarts until ackDelivered and quarantines corrupt files", () => {
 	const file = join(paths.lanes, "direct-relay-persist.json");
+	const now = Date.now();
 	const a = createDirectRelayStore(file);
 	a.clear();
-	a.record({ lane: "restart-ok", title: "재시작 유지", tone: "done", text: "재시작 후에도 문맥이 남아요.", file: "/r/restart-ok.md", at: 1_700_000_000_000 });
+	a.record({ lane: "restart-ok", title: "재시작 유지", tone: "done", text: "재시작 후에도 문맥이 남아요.", file: "/r/restart-ok.md", at: now - 5_000 });
 	const b = createDirectRelayStore(file);
-	expect(b.peek().map(x => x.lane)).toEqual(["restart-ok"]);
-	expect(b.consumeForPrompt(1_700_000_005_000)).toContain("재시작 후에도 문맥이 남아요.");
+	expect(b.peek(now).map(x => x.lane)).toEqual(["restart-ok"]);
+	expect(b.consumeForPrompt(now)).toContain("재시작 후에도 문맥이 남아요.");
 	const c = createDirectRelayStore(file);
-	expect(c.peek()).toEqual([]);
+	expect(c.peek(now).map(x => x.lane)).toEqual(["restart-ok"]);
+	expect(c.consumeForPrompt(now)).toContain("재시작 후에도 문맥이 남아요.");
+	expect(c.ackDelivered(now)).toBe(1);
+	const d = createDirectRelayStore(file);
+	expect(d.peek(now)).toEqual([]);
+
+	const corruptFile = join(paths.lanes, "direct-relay-corrupt.json");
+	writeFileSync(corruptFile, "{bad json");
+	const q = createDirectRelayStore(corruptFile);
+	expect(q.peek(now)).toEqual([]);
+	expect(readdirSync(dirname(corruptFile)).some(n => n.startsWith("direct-relay-corrupt.json.corrupt-"))).toBe(true);
 });

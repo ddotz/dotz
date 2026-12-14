@@ -133,7 +133,7 @@ export function capNotices(messages: Msg[]): Msg[] | undefined {
 
 export function installOutputCap(pi: { on: (name: string, fn: (event: any) => any, options?: { mutatesMessages?: boolean }) => void }, env: Record<string, string | undefined> = process.env, worker = isSubagent(undefined, env)): void {
 	// The orchestrator itself (DOTZ_ORCHESTRATOR without OMO_SENPI_TASK_DEPTH) stays uncapped.
-	if (!env.DOTZ_LANE && !(env.DOTZ_ORCHESTRATOR === "1" && worker)) return;
+	if (!env.DOTZ_LANE && !env.DOTZ_CROSS_WORKER && !(env.DOTZ_ORCHESTRATOR === "1" && worker)) return;
 	pi.on("tool_result", (event: any) => {
 		const content = capToolResult(String(event?.toolName ?? ""), event?.input, event?.content);
 		return content ? { content } : undefined;

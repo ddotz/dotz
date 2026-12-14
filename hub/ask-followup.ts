@@ -1,3 +1,4 @@
+import { boundedSet } from "./bounded.ts";
 import type { ListedChoice } from "./notices.ts";
 import type { OwnerSaid } from "./notices-types.ts";
 
@@ -9,17 +10,51 @@ type Deps = {
 	followUp: (key: string, target: string, titles: string[]) => string;
 	judging: (listed: readonly ListedChoice[], said: OwnerSaid) => void;
 	keptOpen: (listed: readonly ListedChoice[], at: string) => void;
+	optionLabels?: (cardId: string) => readonly string[];
 	log: (message: string) => void;
 };
 
-/**
- * The owner's message that went in with its conversation's open choice questions (hub/intake.ts openQuestionLines), once its turn ended with every
- * one of them untouched, gets one follow-up turn asking whether it answered them; only that turn's <resolves> lines close anything. The cards show
- * the message as being judged until then; what the turn (or its follow-up) left open is marked kept open.
- */
+const CHOICE_SIGNAL = /^\s*[1-9]\s*[.)]?\s*$|(?:^|[\s(])[1-9]\s*(?:번|\)|으로|로|할게|하자|해줘|해요|선택|가자|고르|쪽)|(?:첫\s*번째|두\s*번째|세\s*번째|네\s*번째|전부|둘\s*다|셋\s*다|그대로|취소|보류|스킵|넘어가|안\s*할|안\s*함|하지\s*마|이대로|반영하자|적용하자|진행하자|진행해|보내줘|보내기|고치기|말고|만\s*(?:반영|적용|가져|해|하자|쓰|넣))/i;
+const NEW_TOPIC_LEAD = /^(?:오늘|내일|어제|지금|방금|혹시|그나저나|그런데|그리고|뭐|어디|언제|누가|왜|어떻게|알려줘|찾아줘|확인해줘|검색해줘|보여줘|날씨|점심|저녁)\b/;
+const CARD_STOPWORDS = new Set([
+	"무엇", "무엇을", "할까요", "어떻게", "어느", "어떤", "이거", "그거", "저거", "이것", "그것", "방식",
+	"그쪽", "이쪽", "저쪽", "지금", "오늘", "내일", "정도", "하나", "있을", "없을", "하는", "되는",
+	"what", "which", "should", "would", "could", "this", "that", "with", "from", "option", "choice",
+]);
+const WORD_RE = /[\uAC00-\uD7A3]{2,}|[a-z0-9]{2,}/gi;
+
+function cardTokens(text: string): Set<string> {
+	const out = new Set<string>();
+	for (const m of text.toLowerCase().matchAll(WORD_RE)) {
+		const w = m[0];
+		if (CARD_STOPWORDS.has(w)) continue;
+		out.add(w);
+		if (/^[\uAC00-\uD7A3]{3,}$/.test(w)) {
+			const stem = w.replace(/(?:을|를|이|가|은|는|에|에서|으로|로|와|과|만|도|의|까지|부터)$/, "");
+			if (stem.length >= 2 && !CARD_STOPWORDS.has(stem)) out.add(stem);
+		}
+	}
+	return out;
+}
+
+export function isCardRelevant(text: string, card: Pick<ListedChoice, "title">, optionLabels: readonly string[] = []): boolean {
+	const trimmed = text.trim();
+	if (!trimmed) return false;
+	if (CHOICE_SIGNAL.test(trimmed)) return true;
+	if (trimmed.length <= 24 && !/[?？]\s*$/.test(trimmed) && !NEW_TOPIC_LEAD.test(trimmed)) return true;
+	const msgTokens = cardTokens(trimmed);
+	if (!msgTokens.size) return false;
+	const targetTokens = cardTokens([card.title, ...optionLabels].join(" "));
+	for (const t of msgTokens) if (targetTokens.has(t)) return true;
+	return false;
+}
+
 export function createAskFollowup(deps: Deps) {
 	const pending = new Map<string, Asked>();
 	const following = new Map<string, Following>();
+	const seenPairs = boundedSet<string>(500);
+	const msgIdOf = (a: Asked): string => a.refs[0] ?? a.said?.ts ?? "";
+	const pairKey = (cardId: string, msgId: string): string => `${cardId}\0${msgId}`;
 	const settle = (a: Asked): void => {
 		if (a.said) deps.keptOpen(deps.untouched(a.listed), a.said.ts);
 	};
@@ -27,8 +62,14 @@ export function createAskFollowup(deps: Deps) {
 		asked(target: string, a: Asked): void {
 			const waiting = deps.waiting(a.key, target);
 			if (!a.listed.length || !a.refs.some(r => waiting.includes(r))) return;
-			pending.set(target, a);
-			if (a.said) deps.judging(a.listed, a.said);
+			const msgId = msgIdOf(a);
+			const relevant = a.said
+				? a.listed.filter(q => !(msgId && seenPairs.has(pairKey(q.id, msgId))) && isCardRelevant(a.said!.text, q, deps.optionLabels?.(q.id)))
+				: a.listed.filter(q => !(msgId && seenPairs.has(pairKey(q.id, msgId))));
+			if (!relevant.length) return;
+			const filtered: Asked = { ...a, listed: relevant };
+			pending.set(target, filtered);
+			if (filtered.said) deps.judging(filtered.listed, filtered.said);
 		},
 		forget(target: string): void {
 			const a = pending.get(target) ?? following.get(target);
@@ -52,8 +93,15 @@ export function createAskFollowup(deps: Deps) {
 					settle(a);
 					continue;
 				}
-				deps.log(`turn of ${key} closed none of the ${open.length} open question(s) its message in ${target} went in with; asking once`);
-				following.set(target, { ...a, prompt: deps.followUp(key, target, open.map(q => q.title)) });
+				const msgId = msgIdOf(a);
+				const fresh = msgId ? open.filter(q => !seenPairs.has(pairKey(q.id, msgId))) : open;
+				if (!fresh.length) {
+					settle(a);
+					continue;
+				}
+				if (msgId) for (const q of fresh) seenPairs.add(pairKey(q.id, msgId));
+				deps.log(`turn of ${key} closed none of the ${fresh.length} open question(s) its message in ${target} went in with; asking once`);
+				following.set(target, { ...a, listed: fresh, prompt: deps.followUp(key, target, fresh.map(q => q.title)) });
 			}
 		},
 	};

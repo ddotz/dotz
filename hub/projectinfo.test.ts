@@ -25,9 +25,19 @@ test("summary and next lists replace, decisions add once, and drop takes one bac
 	expect(mergeProjectInfo(i, "drop: 가", "t3").decided.map(d => d.text)).toEqual(["나"]);
 });
 
-test("a line with a path or file name stays off the page; a file line keeps its path behind a plain name", () => {
-	const i = mergeProjectInfo(undefined, "decided: README.md에 적어요\nresult: ~/.dotz/projects/a/b.txt 만들었어요\nnext: `bun test` 돌리기\nfile: 설계 메모 | /tmp/a/README.md\nfile: README.md | /tmp/b", "t");
-	expect(i.decided).toEqual([]);
+test("a line with a path or file name stays off non-decision fields; decided and pref keep technical wording while scrubbing home paths and secrets", () => {
+	const fakeHome = ["", "Users", "alice"].join("/");
+	const i = mergeProjectInfo(
+		undefined,
+		`decided: \`hub/config.ts\`와 settings.json은 strict 모드로 유지하고 ${fakeHome}/secret/key.txt 토큰 token=supersecret123456은 가려요\npref: \`bun test\`로 *.ts 검증하기\nresult: ~/.dotz/projects/a/b.txt 만들었어요\nnext: \`bun test\` 돌리기\nfile: 설계 메모 | /tmp/a/README.md\nfile: README.md | /tmp/b`,
+		"t",
+	);
+	expect(i.decided).toHaveLength(1);
+	expect(i.decided[0]!.text).toContain("`hub/config.ts`");
+	expect(i.decided[0]!.text).toContain("settings.json");
+	expect(i.decided[0]!.text).not.toContain(fakeHome);
+	expect(i.decided[0]!.text).not.toContain("supersecret123456");
+	expect(i.prefs.map(p => p.text)).toEqual(["`bun test`로 *.ts 검증하기"]);
 	expect(i.results).toEqual([]);
 	expect(i.next).toEqual([]);
 	expect(i.files.map(f => [f.label, f.path])).toEqual([["설계 메모", "/tmp/a/README.md"]]);
@@ -64,11 +74,13 @@ test("a key file of a project opens from its page, and only a listed one", async
 	expect(await head(other)).toBe(403);
 });
 
-test("what every message carries stays small however much the project keeps", () => {
+test("what every message carries stays bounded with raised CONTEXT_MAX however much the project keeps", () => {
 	const long = "가".repeat(190);
 	const lines = Array.from({ length: 12 }, (_, n) => `pref: ${n}${long}`);
 	recordProjectInfo("ch:104", block(`summary: ${long}`, ...lines, "next: 다음", "blocked: 막힘"));
-	expect(projectInfoContext("ch:104").length).toBeLessThan(900);
+	const ctx = projectInfoContext("ch:104");
+	expect(ctx.length).toBeGreaterThan(900);
+	expect(ctx.length).toBeLessThan(1700);
 });
 
 test("a blocked line is said on day 3 and every 7th day, not in between, and a project with nothing blocked says nothing", () => {

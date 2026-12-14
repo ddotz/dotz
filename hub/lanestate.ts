@@ -132,6 +132,7 @@ export type Lane = Record_ & {
 	/** The process a prompt went to whose turn has not started yet: the owner's next message joins that turn. */
 	startingOn?: unknown;
 	refusedTimer?: Timer;
+	homeChecked?: boolean;
 };
 
 export const lanes = new Map<string, Lane>();
@@ -224,13 +225,13 @@ export function rememberSpot(name: string, channel: string | undefined, home?: s
 	persist(l);
 }
 export function persist(lane: Lane): void {
-	// The parent project set on disk (an older gateway or a manual backfill) is never dropped by a record that lacks it.
-	if (!lane.home) {
+	if (!lane.home && !lane.homeChecked) {
+		lane.homeChecked = true;
 		try {
 			const disk = JSON.parse(readFileSync(join(dir(lane.name), "lane.json"), "utf8")) as { home?: string; homeName?: string };
 			if (disk.home) Object.assign(lane, { home: disk.home }, disk.homeName ? { homeName: disk.homeName } : {});
 		} catch {
-			// no record yet
+			lane.homeChecked = true;
 		}
 	}
 	const { name, title, cwd, model, workerModel, workerByLane, fableOk, status, startedAt, endedAt, sessionFile, runtime, targetRuntime, workerRuntime, mode, harnessSession, harnessFingerprint, handoverNext, reports, lastReportAt, failedAt, parked, held, refused, contractDue, bareAsk, ownerStopped, died, interrupted, worktree, claim, pendingAsk, restartWakes, waiting, waitingMain, home, homeName, channel, web, from, relay, peer } = lane;

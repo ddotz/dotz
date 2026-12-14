@@ -27,7 +27,14 @@ export function staleRotatePrior(file: string, lastAt?: number, now = Date.now()
 /** Whether an agy-like process still holds yielded prompts awaiting an async subagent wake turn. */
 export const hasYieldedPrompts = (proc: unknown): boolean => Boolean((proc as { hasYieldedPrompts?: () => boolean } | undefined)?.hasYieldedPrompts?.());
 
-type Hold = { act: () => void; since: number; process: unknown; quietSince?: number };
+type Hold = { why: string; act: () => void; priority: number; since: number; process: unknown; quietSince?: number };
+
+function holdPriority(why: string, explicit?: number): number {
+	if (explicit !== undefined) return explicit;
+	if (/model chain|failover|account|pin/i.test(why)) return 3;
+	if (/rotate|fresh session/i.test(why)) return 2;
+	return 1;
+}
 
 /**
  * Holds a restart or a rotation of one session's process while its background workers run: omp/agy kill them with the process.
@@ -85,16 +92,28 @@ export function createWorkerHold(deps: {
 		h.act();
 	}
 
-	function run(why: string, act: () => void): void {
-		if (hold) return;
+	function run(why: string, act: () => void, priority?: number): void {
+		const prio = holdPriority(why, priority);
+		if (hold) {
+			if (deps.process() === hold.process) {
+				if (prio >= hold.priority) {
+					deps.log(`${why}: coalesced onto pending hold (replacing "${hold.why}")`);
+					hold.why = why;
+					hold.act = act;
+					hold.priority = prio;
+				}
+				return;
+			}
+			cancel();
+		}
 		const live = deps.live();
 		if (live === 0 && isReady()) return act();
 		if (live > 0) {
 			deps.log(`${why}: waiting for ${live} background worker(s), at most ${Math.round(bound / 60_000)} min`);
-			hold = { act, since: Date.now(), process: deps.process() };
+			hold = { why, act, priority: prio, since: Date.now(), process: deps.process() };
 		} else {
 			deps.log(`${why}: waiting for async wake, at most ${Math.round(bound / 60_000)} min`);
-			hold = { act, since: Date.now(), process: deps.process(), quietSince: Date.now() };
+			hold = { why, act, priority: prio, since: Date.now(), process: deps.process(), quietSince: Date.now() };
 		}
 		timer = setTimeout(check, WORKER_HOLD_STEP_MS);
 	}

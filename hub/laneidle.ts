@@ -19,6 +19,7 @@
 // stream timeouts, its worker lost. A lane stopped with its plan open is the resume sweep's (laneresume.ts).
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { boundedMap } from "./bounded.ts";
 import { lanesIdleStopMin, log } from "./config.ts";
 import { waitsOnMain } from "./forline.ts";
 import { msg } from "./i18n.ts";
@@ -91,7 +92,7 @@ export function remindMainWaits(now = Date.now()): string[] {
 // in turns under 10 min each, between idle waits, and kept 0/7 with no reminder because every new turn reset the clock.
 export const TODO_STALE_MIN = 10;
 // The time of the list each lane was told about.
-const todoTold = new Map<string, string>();
+const todoTold = boundedMap<string, string>(500, { lru: true });
 export function remindStaleTodos(now = Date.now()): string[] {
 	const told: string[] = [];
 	for (const lane of lanes.values()) {
@@ -114,7 +115,7 @@ export function remindStaleTodos(now = Date.now()): string[] {
 // least TODO_SYNC_TURN_MIN that left an open list untouched gets one silent turn that only fixes the list (the report stays the one
 // before; one per list, so the sync turn itself never asks for another). The owner asked for this hook at the turn end (web a1a81d54).
 export const TODO_SYNC_TURN_MIN = 2;
-const todoSynced = new Map<string, string>();
+const todoSynced = boundedMap<string, string>(500, { lru: true });
 export function syncTodoAtTurnEnd(lane: Lane, now = Date.now()): boolean {
 	if (lane.status !== "idle" || !lane.proc || !lane.sessionFile || !lane.workingSince || now - lane.workingSince < TODO_SYNC_TURN_MIN * MIN) return false;
 	const todo = readTodo(lane.sessionFile), at = Date.parse(todo.at ?? "");

@@ -131,17 +131,38 @@ const mt = (p: string) => {
 		return 0;
 	}
 };
+const fsig = (p: string) => {
+	try {
+		const s = statSync(p);
+		return `${s.mtimeMs}:${s.size}`;
+	} catch {
+		return "0";
+	}
+};
 
-// Every folder under the shipped root and <dataDir>/features. A personal folder with the id of a shipped one is a switch on it: its
-// `enabled` and `applies_to` (and its own watch.json / schedule.json, if any) apply, while the name, text, deny lines and setup stay the
-// shipped ones, so an update that improves the feature reaches an install that turned it on (onboarding and app-off write such copies;
-// a whole copy used to freeze the text at the day it was made). `custom: true` in the personal frontmatter keeps the personal text as it is.
-// Malformed ones are listed in `skipped` (reported once per change through `warn`).
+const LOAD_TTL_MS = 5_000;
+type LoadedCache = { dataDir: string; at: number; rootSig: string; personalKeys: string[]; personalSig: string; loaded: Loaded };
+let loadedCache: LoadedCache | undefined;
+
+export function invalidateFeatureDirs(): void {
+	loadedCache = undefined;
+}
+
+const personalSigOf = (keys: readonly string[]) =>
+	keys.map(key => `${fsig(join(key, "feature.md"))}:${fsig(join(key, "watch.json"))}:${fsig(join(key, "schedule.json"))}`).join("|");
+
 const switched = (shipped: FeatureDir, mine: FeatureDir): FeatureDir =>
 	mine.custom ? mine : { ...shipped, enabled: mine.enabled, appliesTo: mine.appliesTo, origin: "personal", switchFile: mine.file, ...(mine.watch ? { watch: mine.watch } : {}), ...(mine.schedule ? { schedule: mine.schedule } : {}) };
 export function loadFeatureDirs(dataDir: string, warn?: (msg: string) => void): Loaded {
+	const personalRoot = featuresRoot(dataDir);
+	const rootSig = `${mt(SHIPPED_ROOT)}:${mt(personalRoot)}`;
+	const now = Date.now();
+	if (!warn && loadedCache && loadedCache.dataDir === dataDir && now - loadedCache.at < LOAD_TTL_MS && loadedCache.rootSig === rootSig && personalSigOf(loadedCache.personalKeys) === loadedCache.personalSig) {
+		return loadedCache.loaded;
+	}
 	const byId = new Map<string, FeatureDir>(), skipped = new Map<string, { id: string; reason: string }>();
-	for (const [root, origin] of [[SHIPPED_ROOT, "shipped"], [featuresRoot(dataDir), "personal"]] as const) {
+	const personalKeys: string[] = [];
+	for (const [root, origin] of [[SHIPPED_ROOT, "shipped"], [personalRoot, "personal"]] as const) {
 		let names: string[] = [];
 		try {
 			names = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith(".")).map(e => e.name).sort();
@@ -150,7 +171,8 @@ export function loadFeatureDirs(dataDir: string, warn?: (msg: string) => void): 
 		}
 		for (const id of names) {
 			const key = join(root, id);
-			const sig = ["feature.md", "watch.json", "schedule.json"].map(f => mt(join(key, f))).join(":");
+			if (origin === "personal") personalKeys.push(key);
+			const sig = ["feature.md", "watch.json", "schedule.json"].map(f => fsig(join(key, f))).join(":");
 			let e = cache.get(key);
 			if (!e || e.sig !== sig) {
 				let r: FeatureDir | string;
@@ -167,7 +189,9 @@ export function loadFeatureDirs(dataDir: string, warn?: (msg: string) => void): 
 			else skipped.set(id, { id, reason: `${origin === "shipped" ? "배포용" : "개인용"}: ${e.reason!}` });
 		}
 	}
-	return { features: [...byId.values()].sort((a, b) => a.id.localeCompare(b.id)), skipped: [...skipped.values()] };
+	const loaded: Loaded = { features: [...byId.values()].sort((a, b) => a.id.localeCompare(b.id)), skipped: [...skipped.values()] };
+	loadedCache = { dataDir, at: now, rootSig, personalKeys, personalSig: personalSigOf(personalKeys), loaded };
+	return loaded;
 }
 
 // Saved recipes (hub/recipes.ts) cost one line each in the prompt, newest first and bounded; the steps stay in the file, read when the work matches.

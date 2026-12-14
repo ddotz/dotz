@@ -40,6 +40,8 @@ export type OrchSpawnDeps = {
 	markError: (text: string) => void;
 };
 
+const CRASH_BACKOFF_MS = [1_000, 3_000, 10_000] as const;
+
 export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 	const { opts, who, carriesAsks, tickMs, s, chosen, workersFor, saved, promptSync, stuck, nightly, recovery, readEvents, tick, armWatchdog, releaseHeld, markError } = deps;
 	const { orch } = s;
@@ -143,7 +145,8 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 			orch.restarts = orch.restarts.filter(t => Date.now() - t < RESTART_WINDOW_MS);
 			if (orch.restarts.length >= MAX_RESTARTS) return markError(`the assistant process exited repeatedly (${MAX_RESTARTS} times in 10 minutes)`);
 			orch.restarts.push(Date.now());
-			setTimeout(() => s.stopping || start(), 10_000);
+			const delay = CRASH_BACKOFF_MS[Math.min(orch.restarts.length - 1, CRASH_BACKOFF_MS.length - 1)]!;
+			setTimeout(() => s.stopping || start(), delay);
 		});
 		s.inBootstrap = false;
 		s.bootstrapPrefix = s.bootstrapLater = "";
@@ -190,7 +193,12 @@ export function createOrchSpawn(deps: OrchSpawnDeps): () => void {
 			if (!replayed && !s.held.length) s.proc.send(PROBE_TEXT, "followUp");
 		}
 		if (orch.status !== "rate-limited") releaseHeld();
-		setTimeout(() => s.proc?.refreshSession(), 4000);
+		const priorRef = orch.sessionFile;
+		const spawned = s.proc;
+		spawned.refreshSession();
+		setTimeout(() => {
+			if (s.proc === spawned && (!orch.sessionFile || (!resume && orch.sessionFile === priorRef))) spawned.refreshSession();
+		}, 4000);
 		const runs = runningModel("orchestrator", model);
 		log(`${who} ${resume ? `resumed ${prior}` : rotate ? "rotated to a fresh session" : "started"} (${runs})`);
 		statusActivity(opts.source, `orchestrator ${resume ? "resumed its session" : rotate ? "started a fresh session with a handover" : "started"} (${runs})`);

@@ -21,7 +21,7 @@ export class Refusal extends Error {}
 
 const runner = (bin: string): Run => (args, cwd) =>
 	new Promise(done => execFile(bin, args, { cwd, maxBuffer: 16 * 1024 * 1024 }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) || (e ? String(e) : "") })));
-const git = runner("git");
+const runGit = runner("git");
 const short = (sha: string) => sha.slice(0, 12);
 const AGAIN = "review the current head again (dotz_merge action=review)";
 
@@ -41,9 +41,9 @@ async function target(cwd: string, pr: string | undefined, gh: Run): Promise<Tar
 		if (!id) throw new Refusal(`gh pr view ${pr} gave no PR address`);
 		return { key: prKey(id[1]!, id[2]!), label: `PR ${pr}`, head, pr };
 	}
-	const branch = await must(git, ["symbolic-ref", "--short", "HEAD"], cwd, "reading the branch (detached HEAD?)");
-	const common = resolve(cwd, await must(git, ["rev-parse", "--git-common-dir"], cwd, "git rev-parse"));
-	const head = await must(git, ["rev-parse", "HEAD"], cwd, "git rev-parse HEAD");
+	const branch = await must(runGit, ["symbolic-ref", "--short", "HEAD"], cwd, "reading the branch (detached HEAD?)");
+	const common = resolve(cwd, await must(runGit, ["rev-parse", "--git-common-dir"], cwd, "git rev-parse"));
+	const head = await must(runGit, ["rev-parse", "HEAD"], cwd, "git rev-parse HEAD");
 	return { key: `branch ${realpathSync(common)}:${branch}`, label: `branch ${branch}`, head, repo: dirname(realpathSync(common)), branch };
 }
 
@@ -106,11 +106,17 @@ export async function mergeGate(p: { cwd: string; pr?: string; into?: string; dr
 	if (r.verdict !== "CLEAR") throw new Refusal(`the review of ${t.label} at ${short(r.sha)} is ${r.verdict}; fix it and ${AGAIN}`);
 	if (t.pr) {
 		// gh exits non-zero for failing (1) or pending (8) checks but still prints the JSON; only the list decides.
-		const out = (await gh(["pr", "checks", t.pr, "--json", "name,bucket"], p.cwd)).stdout.trim();
+		const res = await gh(["pr", "checks", t.pr, "--json", "name,bucket"], p.cwd);
+		const out = res.stdout.trim();
 		let checks: Check[] = [];
-		try {
-			checks = out.startsWith("[") ? JSON.parse(out) : [];
-		} catch {}
+		if (out) {
+			if (!out.startsWith("[")) throw new Refusal(`could not read CI checks for ${t.label}: ${(res.stderr || out).trim().slice(0, 200)}`);
+			try {
+				checks = JSON.parse(out);
+			} catch (e) {
+				throw new Refusal(`could not parse CI checks for ${t.label}: ${(e as Error).message}`);
+			}
+		}
 		if (checks.length === 0) throw new Refusal(`no CI checks reported for ${t.label} (an empty list is never green); wait for CI, then ${AGAIN}`);
 		const bad = checks.filter(c => c.bucket !== "pass" && c.bucket !== "skipping");
 		if (bad.length) throw new Refusal(`CI not green for ${t.label}: ${bad.map(c => `${c.name}=${c.bucket}`).join(", ")}; fix or wait, then ${AGAIN}`);
@@ -121,13 +127,13 @@ export async function mergeGate(p: { cwd: string; pr?: string; into?: string; dr
 		return `MERGED ${t.label} head=${short(t.head)}`;
 	}
 	const repo = t.repo!;
-	const current = (await git(["symbolic-ref", "--short", "HEAD"], repo)).stdout.trim();
+	const current = (await runGit(["symbolic-ref", "--short", "HEAD"], repo)).stdout.trim();
 	const into = p.into ?? laneBase(t, d) ?? current;
 	if (!into || into === t.branch) throw new Refusal(`no base branch to merge ${t.label} into; pass into`);
 	if (p.dryRun) return `MERGE_OK ${t.label} -> ${into} head=${short(t.head)} (dry run)`;
 	// The reviewed sha itself is merged, never the branch name, so a commit landing meanwhile cannot ride along.
 	// A checked-out base moves with merge --ff-only; any other base with a fetch that refuses non-fast-forward updates.
 	const args = into === current ? ["merge", "--ff-only", "-q", t.head] : ["fetch", "-q", ".", `${t.head}:refs/heads/${into}`];
-	await must(git, args, repo, `fast-forward ${into}`);
+	await must(runGit, args, repo, `fast-forward ${into}`);
 	return `MERGED ${t.label} -> ${into} head=${short(t.head)}`;
 }

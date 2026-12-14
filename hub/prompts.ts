@@ -36,6 +36,7 @@
 // one request back), and its request is asked again once. a run no
 // worker woke closes no request, and an answer no label explains is posted at home with no reply link.
 
+import { boundedSet } from "./bounded.ts";
 import { createBurst, sameConv } from "./promptburst.ts";
 import { isSilent, isWaitFiller, laterParts, parseTone, stripLater } from "./tone.ts";
 import { ASK_ITEM } from "./lanerelay.ts";
@@ -97,7 +98,7 @@ export function createPrompts(deps: PromptDeps) {
 	const receipted = new Set<string>();
 	const receiptKey = (target: string, id = "") => `${target}\u0000${id}`;
 	// Workers whose result was read in another conversation's turn and whose request was asked again (once per worker).
-	const askedBack = new Set<string>();
+	const askedBack = boundedSet<string>(500);
 	// Worker id -> the request it was spawned for (bgwork.ts reads it too), and the workers whose results the session was just woken with, oldest first.
 	const links = new Map((deps.links ?? []).map(l => [l.id, l]));
 	const woke: Woke[] = [];
@@ -126,7 +127,9 @@ export function createPrompts(deps: PromptDeps) {
 
 	const pending = (p: Prompt): Pending => ({ text: p.text, at: p.at, target: p.target, replyTo: p.replyTo, ...(p.refs?.length ? { refs: p.refs } : {}), ...(p.quoted?.length ? { quoted: p.quoted } : {}), ...(p.deferred ? { deferred: p.deferred } : {}), ...labels(p) });
 	const save = () => {
-		const open = [...openDeferred().filter(p => p !== current), ...(current && !current.done ? [current] : []), ...prompts.filter(p => !p.cancelled)].filter(p => !isAnswered(settledKey(p))).map(pending);
+		const live = openDeferred();
+		if (live.length !== deferred.length) deferred.splice(0, deferred.length, ...live);
+		const open = [...live.filter(p => p !== current), ...(current && !current.done ? [current] : []), ...prompts.filter(p => !p.cancelled)].filter(p => !isAnswered(settledKey(p))).map(pending);
 		deps.persist(open);
 	};
 	const isAnswered = (replyTo?: string) => replyTo !== undefined && (answered.has(replyTo) || deps.pending?.(replyTo) === true);
@@ -528,7 +531,7 @@ export function createPrompts(deps: PromptDeps) {
 		if (to.prompt?.cancelled || result?.cancelled) return void deps.log(`an answer for a request the owner cancelled was dropped (${t.length} chars)`);
 		if (recentSent.some(s => sameConv(s.target, to.target) && Date.now() - s.at <= ORPHAN_MAX_AGE_MS && (s.text.includes(t) || (head(t).length >= NEAR_MIN && head(s.text) === head(t))))) return;
 		deps.log(result ? `worker ${result.id} answered its request${to.replyTo ? ` ${to.replyTo}` : ""} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}` : `an answer had no prompt; sent to ${to.replyTo ?? "no message"} in ${to.target} (${t.length} chars): ${t.slice(0, 80)}`);
-		recentSent.push({ target: to.target, text: t, at: Date.now() });
+		remember(recentSent, to.target, t);
 		// The message this answers is settled wherever it is still listed (the owner's list, a deferred wait, a steered note), so its
 		// working / waiting state ends with the answer and a restart does not replay it.
 		if (to.prompt) to.prompt.done = true;

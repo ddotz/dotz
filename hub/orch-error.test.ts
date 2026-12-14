@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseChoices } from "./choices.ts";
 import type * as Orchestrator from "./orchestrator.ts";
 import { cfg, paths } from "./config.ts";
-import { ERROR_ASK_HOLD_MS, ERROR_ASK_REPEAT_HOLD_MS, errorAnswer, errorAsk, errorAskFile, noteErrorAsked, type OrchError, plainError, startErrorWatch, startResumeWatch, watchSession } from "./orch-error.ts";
+import { ERROR_ASK_HOLD_MS, ERROR_ASK_REPEAT_HOLD_MS, errorAnswer, errorAsk, errorAskFile, noteErrorAsked, type OrchError, plainError, PROBE_BACKOFF_MS, providerEndpoint, startErrorWatch, startResumeWatch, watchSession } from "./orch-error.ts";
 import { adapters } from "./runtime/index.ts";
 import { omp } from "./runtime/omp.ts";
 import { advance, flush } from "./runtime/test-clock.ts";
@@ -307,6 +307,40 @@ test("the resume watch probes nothing with nothing interrupted, resumes one entr
 	await tick();
 	clearInterval(t);
 	expect(resumes).toEqual(["x", "x"]);
+});
+
+test("providerEndpoint resolves the active provider host and startErrorWatch re-arms on exponential backoff", async () => {
+	expect(providerEndpoint("anthropic/claude-opus-4-6")).toContain("anthropic.com");
+	expect(providerEndpoint("openai/gpt-5")).toContain("openai.com");
+	expect(providerEndpoint("google/gemini-3-pro")).toContain("googleapis.com");
+	expect(providerEndpoint("agy/gemini-4-neon")).toContain("googleapis.com");
+	expect(providerEndpoint("openrouter/anthropic/claude-sonnet-4-6")).toContain("openrouter.ai");
+
+	const e: OrchError = { since: new Date().toISOString(), ...plainError("overload"), raw: "503" };
+	let resumed = 0;
+	const seen: (string | undefined)[] = [];
+	const t = startErrorWatch({
+		error: () => e,
+		provider: () => "openai/gpt-5",
+		reachable: async p => (seen.push(p), true),
+		resume: () => resumed++,
+		log: () => {},
+		every: 60_000,
+	});
+	await advance(60_000);
+	await flush();
+	expect(resumed).toBe(1);
+	expect(seen[0]).toBe("openai/gpt-5");
+	await advance(60_000);
+	await flush();
+	expect(resumed).toBe(1);
+	await advance(PROBE_BACKOFF_MS[0]);
+	await flush();
+	expect(resumed).toBe(2);
+	await advance(PROBE_BACKOFF_MS[1]);
+	await flush();
+	expect(resumed).toBe(3);
+	clearInterval(t);
 });
 
 test("the banner shows with the reason, since when and the restart button, and clears when the error is gone", async () => {

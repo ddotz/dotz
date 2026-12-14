@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { cfg, DATA_DIR, IDENTITY_FILE, log, NAME, paths } from "./config.ts";
+import { cfg, DATA_DIR, IDENTITY_FILE, log, NAME, paths, TZ } from "./config.ts";
 import { SUMMARY_MAX_CHARS } from "./compact-instructions.ts";
 import { newCtx } from "./context.ts";
 import { yesterdayNote } from "./day-note-format.ts";
@@ -12,7 +12,7 @@ import { modeFile, msg, withReplyLine } from "./i18n.ts";
 import type { OrchError } from "./orch-error.ts";
 import { LESSONS_MAX_BYTES } from "./prompt-budget.ts";
 import { quickMode, quickScope } from "./quick-chat.ts";
-import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderState, sessionRules } from "./recall-parts.ts";
+import { boundaryEntries, dropSection, newestLines, renderExtraMemory, renderRecentCorrections, renderState, renderUrgentLedger, sessionRules } from "./recall-parts.ts";
 import type { RuntimeAdapter } from "./runtime/types.ts";
 import { setupsSummary } from "./workchannels.ts";
 
@@ -171,7 +171,13 @@ export function recallText(scope: string, ledger = "", light = false, modeInSyst
 	const features = featurePrompt(DATA_DIR, "orchestrator", log, undefined, { off: !light, recipes: !slimRecipes });
 	const rulesBody = sessionRules(whole(paths.rules));
 	const rules = (rulesBody.length > 12000 ? `${rulesBody.slice(0, 12000)}\n[... cut at 12000 characters; read ${paths.rules} for the rest]` : rulesBody) + (features ? `\n\n${features}` : "");
-	const memory = [newestLines(whole(paths.owner), paths.owner), boundaryEntries(whole(paths.boundaries)), renderExtraMemory(join(DATA_DIR, "memory"))].filter(Boolean).join("\n\n");
+	const memory = [
+		newestLines(whole(paths.owner), paths.owner),
+		boundaryEntries(whole(paths.boundaries)),
+		renderExtraMemory(join(DATA_DIR, "memory")),
+		renderUrgentLedger(DATA_DIR, undefined, 360, { tz: TZ }),
+		renderRecentCorrections(DATA_DIR, undefined, 360, { convKey: resolvedConv, tz: TZ }),
+	].filter(Boolean).join("\n\n");
 	const text = withReplyLine(msg().recall({ contract: modeInSystem ? undefined : modeContract(light), rules, lessons: file(paths.lessons, LESSONS_MAX_BYTES), memory, ...(light ? {} : { setups: setupsSummary(), state }) }) + (ledger ? `\n\n${ledger}` : "") + (scope ? `\n\n${scope}` : ""));
 	const note = yesterdayNote();
 	return note ? `${text}\n${msg().dayNote.line(note)}` : text;

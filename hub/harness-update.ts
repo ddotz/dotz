@@ -16,6 +16,7 @@
 // keeps the old version and says so; the cached check still shows what was known before (offline-safe).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { boundedMap } from "./bounded.ts";
 import { DATA_DIR, log, OMP, writeAtomic } from "./config.ts";
 import { activeHarness, HARNESS_NAMES } from "./runtime/index.ts";
 import { BUN_GLOBAL_OMO, OMO } from "./runtime/omo-hosts.ts";
@@ -255,7 +256,7 @@ export async function ensureChecked(t: Tools, force = false): Promise<HarnessSta
 	return checking;
 }
 
-const jobs = new Map<string, Job>();
+const jobs = boundedMap<string, Job>(32, { lru: true });
 export const jobOf = (id: string) => jobs.get(id);
 
 let jobSeq = 0;

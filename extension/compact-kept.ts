@@ -19,15 +19,34 @@ const isSummary = (m: Msg) =>
 	m?.role === "compactionSummary" ||
 	(m?.role === "user" && Array.isArray(m.content) && (m.content as Block[])[0]?.type === "text" && String((m.content as Block[])[0].text).startsWith(SUMMARY_PREFIX));
 
-// The messages with the kept finished turns' thinking left out, or undefined when nothing changes.
+const isFinishedAssistant = (m: Msg): boolean =>
+	m?.role === "assistant" && !(Array.isArray(m.content) && (m.content as Block[]).some(b => b?.type === "toolCall" || b?.type === "tool_use"));
+
 export function dropKeptThinking(messages: Msg[]): Msg[] | undefined {
 	const at = messages.findLastIndex(isSummary);
 	const cutoff = at >= 0 ? messages[at].timestamp : undefined;
 	if (typeof cutoff !== "number") return undefined;
-	const lastUser = messages.findLastIndex(isUserTurn);
+	let lastKept = -1;
+	for (let i = messages.length - 1; i > at; i--) {
+		const ts = messages[i]?.timestamp;
+		if (typeof ts === "number" && ts < cutoff) {
+			lastKept = i;
+			break;
+		}
+	}
+	if (lastKept < 0) return undefined;
+	let keepFrom = lastKept + 1;
+	if (!isFinishedAssistant(messages[lastKept]!)) {
+		for (let i = lastKept; i > at; i--) {
+			if (isUserTurn(messages[i]!)) {
+				keepFrom = i;
+				break;
+			}
+		}
+	}
 	let changed = false;
 	const out = messages.map((m, i) => {
-		if (i <= at || i >= lastUser || m?.role !== "assistant" || typeof m.timestamp !== "number" || m.timestamp >= cutoff || !Array.isArray(m.content)) return m;
+		if (i <= at || i >= keepFrom || m?.role !== "assistant" || typeof m.timestamp !== "number" || m.timestamp >= cutoff || !Array.isArray(m.content)) return m;
 		const blocks = m.content as Block[];
 		const kept = blocks.filter(b => !THINKING.has(String(b?.type)));
 		if (kept.length === blocks.length || kept.length === 0) return m;

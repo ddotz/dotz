@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { alive, killGroup, stop, waitFor } from "./harness.ts";
+import { alive, killGroup, stop, sweepOrphans, waitFor } from "./harness.ts";
 
 const dirs: string[] = [];
 const pids: number[] = [];
@@ -40,4 +40,26 @@ test("stop terminates the detached process group including spawned children", as
 	await waitFor("parent and child to exit", () => !alive(parent.pid) && !alive(childPid), 5_000);
 	expect(alive(parent.pid)).toBe(false);
 	expect(alive(childPid)).toBe(false);
+});
+
+test("sweepOrphans removes dead test-<pid> dirs and keeps live and non-test dirs", async () => {
+	const root = mkdtempSync(join(tmpdir(), "dotz-load-qa-sweep-"));
+	dirs.push(root);
+	const deadDir = join(root, "test-99999999");
+	const liveDir = join(root, `test-${process.pid}`);
+	const runDir = join(root, "run-small");
+	mkdirSync(deadDir);
+	mkdirSync(liveDir);
+	mkdirSync(runDir);
+	const orphan = Bun.spawn(["sleep", "60"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
+	orphan.unref();
+	pids.push(orphan.pid);
+	writeFileSync(join(deadDir, "gateway.pid"), `${orphan.pid}\n`);
+
+	const swept = await sweepOrphans(root);
+	expect(swept).toEqual([deadDir]);
+	expect(existsSync(deadDir)).toBe(false);
+	expect(alive(orphan.pid)).toBe(false);
+	expect(existsSync(liveDir)).toBe(true);
+	expect(existsSync(runDir)).toBe(true);
 });

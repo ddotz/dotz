@@ -1,7 +1,7 @@
 // The todo strip of the web chat (docs/layers.md §4): the phased list of the LAST `todo` tool result in a target's OmO
 // session file. Session files grow to tens of MB, so the file is read from its end in growing chunks and only the lines
 // not seen yet are decoded; a file without a todo result is read once, never twice.
-import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 
 type TodoTask = { content: string; status: string };
 type TodoPhase = { name: string; tasks: TodoTask[] };
@@ -96,19 +96,24 @@ const todoCache = new Map<string, { stamp: string; size: number; todo: Todo }>()
 const TODO_CACHE_MAX = 512;
 
 export function readTodo(file: string | undefined): Todo {
-	if (!file || !existsSync(file)) return { phases: [] };
+	if (!file) return { phases: [] };
+	let size: number;
+	let stamp: string;
+	try {
+		const st = statSync(file, { bigint: true });
+		size = Number(st.size);
+		stamp = `${st.size}:${st.mtimeNs}`;
+	} catch {
+		return { phases: [] };
+	}
+	const hit = todoCache.get(file);
+	if (hit?.stamp === stamp) return hit.todo;
 	const fd = openSync(file, "r");
 	try {
-		const st = fstatSync(fd);
-		const tail = Buffer.alloc(Math.min(64, st.size));
-		readSync(fd, tail, 0, tail.length, st.size - tail.length);
-		const stamp = `${st.size}:${st.mtimeMs}:${tail.toString("hex")}`;
-		const hit = todoCache.get(file);
-		if (hit?.stamp === stamp) return hit.todo;
-		const todo = hit && st.size > hit.size ? (scanTodoRange(fd, Math.max(0, hit.size - 1), st.size) ?? hit.todo) : scanTodo(fd, st.size);
+		const todo = hit && size > hit.size ? (scanTodoRange(fd, Math.max(0, hit.size - 1), size) ?? hit.todo) : scanTodo(fd, size);
 		todoCache.delete(file);
 		if (todoCache.size >= TODO_CACHE_MAX) todoCache.delete(todoCache.keys().next().value!);
-		todoCache.set(file, { stamp, size: st.size, todo });
+		todoCache.set(file, { stamp, size, todo });
 		return todo;
 	} finally {
 		closeSync(fd);
@@ -166,16 +171,21 @@ const DIES_WITH_PROCESS = new Set(["terminal-background-sessions", "senpi-codemo
 type Lifecycle = { desc?: string; dying: number; cut: boolean; turnCut: boolean; interrupted: boolean; asked: boolean };
 const waitCache = new Map<string, { stamp: string; size: number; life: Lifecycle }>();
 function lifecycle(file: string | undefined): Lifecycle | undefined {
-	if (!file || !existsSync(file)) return undefined;
-	const st = statSync(file), size = st.size;
-	const fd = openSync(file, "r");
-	let text = "", stamp = "";
-	const hit = waitCache.get(file);
+	if (!file) return undefined;
+	let size: number;
+	let stamp: string;
 	try {
-		const end = Buffer.alloc(Math.min(64, size));
-		readSync(fd, end, 0, end.length, size - end.length);
-		stamp = `${size}:${st.mtimeMs}:${end.toString("hex")}`;
-		if (hit && hit.stamp === stamp) return hit.life;
+		const st = statSync(file, { bigint: true });
+		size = Number(st.size);
+		stamp = `${st.size}:${st.mtimeNs}`;
+	} catch {
+		return undefined;
+	}
+	const hit = waitCache.get(file);
+	if (hit?.stamp === stamp) return hit.life;
+	const fd = openSync(file, "r");
+	let text = "";
+	try {
 		const start = hit && size > hit.size ? Math.max(0, hit.size - 1) : Math.max(0, size - TAIL);
 		const buf = Buffer.alloc(size - start);
 		readSync(fd, buf, 0, buf.length, start);

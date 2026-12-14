@@ -1,6 +1,8 @@
 import { askFault, type AskFault, bareAsk, normalizeAsk, unreadQuestions } from "./ask-normalize.ts";
 import { attachNote } from "./attach-lines.ts";
 import { msg } from "./i18n.ts";
+import { asksLimitStopInChat } from "./limit-ask.ts";
+import { asksPersonalInChat } from "./personal-ask.ts";
 import { parseTone } from "./tone.ts";
 import { bannedHits, bannedNote } from "./word-ban.ts";
 
@@ -62,6 +64,8 @@ export function answerReview(canTake: () => boolean): (text: string, target?: st
 		if (!askOnly) {
 			const hits = bannedHits(text);
 			if (hits.length) return `[dotz gateway] ${bannedNote(hits)} That answer was held back and not delivered: send the whole answer again with only those words changed.`;
+			if (asksPersonalInChat(text)) return `${msg().personalAskNote} That answer was held back and not delivered: ask through dotz_auth instead of chat.`;
+			if (asksLimitStopInChat(text)) return `${msg().limitStopAskNote} That answer was held back and not delivered: remove the limit-stop question and send the answer again.`;
 			const missingAttach = attachNote(text);
 			if (missingAttach) return missingAttach;
 		}

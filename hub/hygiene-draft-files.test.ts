@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
 import { DRAFT_FILES } from "./draft-files.ts";
 import { clock } from "./runtime/test-clock.ts";
-import { pruneDraftFiles, runDataCleanup } from "./hygiene.ts";
+import { pruneDraftFiles, runDataCleanup, runDataCleanupAsync } from "./hygiene.ts";
 
 const DAY = 86_400_000;
 const STORE_DIR = join(DATA_DIR, "custom", "reply-drafts");
@@ -103,5 +103,13 @@ describe("runDataCleanup: the draft files step", () => {
 		const dir = folder("RAAAAAA", 10);
 		runDataCleanup(clock.now);
 		expect(existsSync(dir)).toBe(true);
+	});
+
+	test("runDataCleanupAsync cleans closed draft folders asynchronously", async () => {
+		writeStore([{ id: "RAAAAAA", status: "sent" }, { id: "RBBBBBB", status: "pending" }]);
+		const dirs = ["RAAAAAA", "RBBBBBB"].map(id => folder(id, 10));
+		const actions = await runDataCleanupAsync(clock.now);
+		expect(dirs.map(existsSync)).toEqual([false, true]);
+		expect(actions.some(a => a.includes("draft file folder"))).toBe(true);
 	});
 });

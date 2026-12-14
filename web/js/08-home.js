@@ -4,17 +4,29 @@ const putHQ = v => { HQ = v; };
 let HOME_READY = false;   // the first loadHomeData has landed: until then rows arriving in pieces are the first paint, and move nothing
 async function loadHomeData() {
   clearTimeout(homeTimer);
-  // the other computers' snapshot, read ahead for 모니터링 and a peer's item opened by link; 홈 draws none of it, so its first paint does not wait for a slow peer
+  homeTimer = 0;
+  if (document.hidden) return;
   if (typeof pqLoad === "function") pqLoad().catch(() => {});
-  stripAsked();   // this read feeds the usage strip too (noteQuota): loadStrip does not ask again for it
+  stripAsked();
   await Promise.all([
     api("/api/quota").then(q => { HQ = q; noteQuota(q); }, () => { HQ = { error: true }; stripRetry(); }),
     loadProviderData().catch(() => {}),
     loadMonitors(),
   ]);
   HOME_READY = true;
-  if (current === "home") { renderHome(); homeTimer = setTimeout(loadHomeData, 60000); }
+  if (current === "home") {
+    renderHome();
+    if (!document.hidden) homeTimer = setTimeout(loadHomeData, 60000);
+  }
 }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(homeTimer);
+    homeTimer = 0;
+  } else if (current === "home") {
+    loadHomeData();
+  }
+});
 function tapCard(to, ...kids) {
   const open = () => typeof to === "function" ? to() : go(to);
   const c = el("div", { class: "card tap", role: "link", tabindex: "0", onclick: open, onkeydown: ev => { if ((ev.key === "Enter" || ev.key === " ") && ev.target === c) { ev.preventDefault(); open(); } } }, ...kids);

@@ -1,9 +1,8 @@
 // Zero-token direct relay for main-owned lanes: verified/clean [done], [fail] and owner-facing [ask]
 // reports go straight to main chat / 답변 필요 without waking the orchestrator, and a bounded context
 // snapshot rides along on the owner's next main message once (hub/intake.ts).
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DATA_DIR, writeAtomic } from "./config.ts";
+import { DATA_DIR, log, readJsonOrQuarantine, writeAtomic } from "./config.ts";
 import { forLines, orchestratorOnlyAsk } from "./forline.ts";
 import { headTail } from "./runtime/handover-files.ts";
 import { MAIN } from "./session-key.ts";
@@ -18,9 +17,11 @@ export type DirectReport = {
 	text: string;
 	file: string;
 	at: number;
+	deliveredAt?: number;
 };
 
 export const DIRECT_FULL_WINDOW_MS = 60 * 60_000;
+export const DIRECT_DELIVERED_TTL_MS = 30 * 60_000;
 export const DIRECT_FULL_MAX = 5;
 export const DIRECT_BODY_MAX = 1_500;
 export const DIRECT_COMPACT_MAX = 5;
@@ -75,21 +76,40 @@ const LEAD = "(Already shown directly to the owner in main chat — do not repea
 export function createDirectRelayStore(file?: string) {
 	const items: DirectReport[] = [];
 	const load = () => {
-		if (!file || !existsSync(file)) return;
-		try {
-			const parsed = JSON.parse(readFileSync(file, "utf8"));
-			if (Array.isArray(parsed)) items.push(...parsed.filter((x): x is DirectReport => !!x && typeof x.lane === "string" && typeof x.text === "string" && typeof x.at === "number").slice(0, DIRECT_STORE_MAX));
-		} catch {}
+		if (!file) return;
+		const parsed = readJsonOrQuarantine<unknown>(file, () => [], { keepGood: false });
+		if (!Array.isArray(parsed)) return;
+		const now = Date.now();
+		for (const x of parsed.slice(0, DIRECT_STORE_MAX)) {
+			if (!x || typeof x !== "object" || typeof (x as DirectReport).lane !== "string" || typeof (x as DirectReport).text !== "string" || typeof (x as DirectReport).at !== "number") continue;
+			const d = x as DirectReport;
+			if (typeof d.deliveredAt === "number" && now - d.deliveredAt >= DIRECT_DELIVERED_TTL_MS) continue;
+			items.push({ lane: d.lane, title: typeof d.title === "string" ? d.title : "", tone: d.tone, text: d.text, file: typeof d.file === "string" ? d.file : "", at: d.at });
+		}
 	};
 	const save = () => {
 		if (!file) return;
 		try {
 			writeAtomic(file, `${JSON.stringify(items)}\n`);
-		} catch {}
+		} catch (e) {
+			log(`direct-relay save failed: ${(e as Error).message}`);
+		}
 	};
 	load();
 
-	function record(item: Omit<DirectReport, "at"> & { at?: number }): void {
+	function pruneExpired(now: number): boolean {
+		let removed = false;
+		for (let i = items.length - 1; i >= 0; i--) {
+			const d = items[i]!.deliveredAt;
+			if (d !== undefined && now - d >= DIRECT_DELIVERED_TTL_MS) {
+				items.splice(i, 1);
+				removed = true;
+			}
+		}
+		return removed;
+	}
+
+	function record(item: Omit<DirectReport, "at" | "deliveredAt"> & { at?: number }): void {
 		const idx = items.findIndex(x => x.lane === item.lane);
 		if (idx >= 0) items.splice(idx, 1);
 		const entry: DirectReport = { ...item, at: item.at ?? Date.now() };
@@ -100,11 +120,12 @@ export function createDirectRelayStore(file?: string) {
 	}
 
 	function formatForPrompt(now = Date.now()): string {
-		if (!items.length) return "";
+		const pending = items.filter(x => x.deliveredAt === undefined);
+		if (!pending.length) return "";
 		const lines: string[] = [];
 		let full = 0;
 		let compact = 0;
-		for (const item of items) {
+		for (const item of pending) {
 			const recent = now - item.at <= DIRECT_FULL_WINDOW_MS;
 			if (recent && full < DIRECT_FULL_MAX) {
 				lines.push(formatFull(item));
@@ -120,19 +141,56 @@ export function createDirectRelayStore(file?: string) {
 	}
 
 	function consumeForPrompt(now = Date.now()): string {
+		const pruned = pruneExpired(now);
 		const out = formatForPrompt(now);
-		items.length = 0;
-		save();
+		let staged = false;
+		if (out) {
+			for (const item of items) {
+				if (item.deliveredAt === undefined) {
+					item.deliveredAt = now;
+					staged = true;
+				}
+			}
+		}
+		if (pruned || staged) save();
 		return out;
 	}
 
-	const peek = (): DirectReport[] => items.map(x => ({ ...x }));
+	function ackDelivered(now = Date.now()): number {
+		let removed = 0;
+		for (let i = items.length - 1; i >= 0; i--) {
+			const d = items[i]!.deliveredAt;
+			if (d !== undefined && d <= now) {
+				items.splice(i, 1);
+				removed++;
+			}
+		}
+		if (removed) save();
+		return removed;
+	}
+
+	function requeueDelivered(): number {
+		let restored = 0;
+		for (const item of items) {
+			if (item.deliveredAt !== undefined) {
+				delete item.deliveredAt;
+				restored++;
+			}
+		}
+		if (restored) save();
+		return restored;
+	}
+
+	const peek = (now = Date.now()): DirectReport[] => {
+		if (pruneExpired(now)) save();
+		return items.map(x => ({ ...x }));
+	};
 	const clear = (): void => {
 		items.length = 0;
 		save();
 	};
 
-	return { record, formatForPrompt, consumeForPrompt, peek, clear };
+	return { record, formatForPrompt, consumeForPrompt, ackDelivered, requeueDelivered, peek, clear };
 }
 
 export const directRelay = createDirectRelayStore(join(DATA_DIR, "direct-relay.json"));

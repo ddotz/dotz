@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { writeAtomic } from "./config.ts";
+import { writeAtomic } from "./atomic.ts";
 import { gitText, identityOk, isDotzClone, noreplyMail } from "./commit-identity.ts";
 import { installTerms, postDir, scrub, shellPath } from "./public-scrub.ts";
 import { addedByFile, addedLabels } from "./upstream-commits.ts";

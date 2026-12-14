@@ -486,6 +486,20 @@ function ownSystemPrompt(cwd: string): boolean {
 }
 
 
+const isShortCache = (o: SpawnOpts): boolean => {
+	const conv = o.env.DOTZ_CONV ?? o.env.DOTZ_CONV_KEY;
+	return Boolean(
+		o.crossWorker ||
+			o.role === "lane" ||
+			o.lane ||
+			o.env.DOTZ_SHORT_CACHE === "1" ||
+			o.env.DOTZ_EPHEMERAL === "1" ||
+			conv === "quick" ||
+			conv?.startsWith("mail:") ||
+			conv?.startsWith("ephemeral:"),
+	);
+};
+
 export const omp: RuntimeAdapter = {
 	id: "omp",
 	// why(protocol): omp@18.22.0 runs RPC commands on a serialized queue, so an abort sent during compact is read after the compaction ends and there is no abortCompact (docs/rpc.md "Ordinary commands run on a serialized queue"; frames: hub/runtime/fixtures/omp-compact-queue.jsonl)
@@ -493,9 +507,10 @@ export const omp: RuntimeAdapter = {
 	start(o) {
 		const key = keyProviderOf(o);
 		const overlayOpts = cwOverlayOpts(o);
+		const short = isShortCache(o);
 		const proc = spawnAgent(ompArgv(o), {
 			cwd: o.cwd,
-			env: ompEnv({ PI_CACHE_RETENTION: "long", ...withoutPayloadEnv(process.env), ...o.env, ...(o.crossWorker ? { PI_CACHE_RETENTION: "short" } : {}), ...(o.codingHarness ? codingHarnessEnv(o.codingHarness, o.codingHarnessHome) : {}), DOTZ_RUNTIME: "omp", DOTZ_WORKER_ROUTES_FILE: routesFileOf(overlayOpts) }),
+			env: ompEnv({ ...(short ? {} : { PI_CACHE_RETENTION: "long" }), ...withoutPayloadEnv(process.env), ...o.env, ...(short ? { PI_CACHE_RETENTION: "short" } : {}), ...(o.codingHarness ? codingHarnessEnv(o.codingHarness, o.codingHarnessHome) : {}), DOTZ_RUNTIME: "omp", DOTZ_WORKER_ROUTES_FILE: routesFileOf(overlayOpts) }),
 		});
 		const agent = new OmpRuntimeProcess(proc, o.role === "orchestrator" ? "o" : "h");
 		if (key) agent.setModel(`${key.id}/${key.models[0].id}`);

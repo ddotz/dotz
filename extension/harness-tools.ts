@@ -313,6 +313,7 @@ export function installHarnessTools(pi: any): void {
 	pi.registerTool({
 		name: "harness_token_audit",
 		label: "Token audit",
+		exposure: "search",
 		description: "Token-leak audit over this machine's omp sessions (report only, no LLM calls): unexplained cache busts, idle wakes, error streaks, oversized context, expensive-model/fallback use, repeated calls, big workers, spikes. Use when the user asks to check token usage, leaks or costs.",
 		parameters: z.object({ hours: z.number().optional() }),
 		async execute(_id: string, params: any) {
@@ -324,6 +325,7 @@ export function installHarnessTools(pi: any): void {
 	pi.registerTool({
 		name: "harness_doctor",
 		label: "Harness doctor",
+		exposure: "search",
 		description: "Health check of this omp session and harness: context, session file size, model vs default role, last rate limit, quota, open workers and unapplied patches, worker-guard health, orphaned omp RPC processes. Use when the user asks to check or inspect the setup. fix=true also kills the orphaned processes.",
 		parameters: z.object({ fix: z.boolean().optional() }),
 		async execute(_id: string, params: any, _signal: unknown, _onUpdate: unknown, ctx: any) {

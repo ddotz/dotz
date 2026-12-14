@@ -69,7 +69,7 @@ describe("detectors can fail", () => {
 	test("8 unbounded calls count, bounded ones and web do not", () => {
 		const bad = [`fetch(u);`, `fetch(u, { headers: "signal" });`, `Bun.spawn(["a"]);`, `execSync("x", { cwd });`];
 		for (const call of bad) expect(unboundedCalls(src(call))).toEqual({ hub: 1 });
-		const ok = [`fetch(u, { signal });`, "fetch(`${a}`, { signal: s });", `Bun.spawn(["a"], { timeout: 1 });`, `execFileSync("x", [], { killSignal: 9 });`, `spawn(lane, true);`, `fetch(req) {}`];
+		const ok = [`fetch(u, { signal });`, "fetch(`${a}`, { signal: s });", `Bun.spawn(["a"], { timeout: 1 });`, `execFileSync("x", [], { killSignal: 9 });`, `spawn(lane, true);`, `fetch(req) {}`, `this.d.spawn(argv, { env });`, `runnerDeps.spawn(argv, { cwd });`, `interface D { spawn(argv: string[], env: Record<string, string>): Child; }`];
 		for (const call of ok) expect(unboundedCalls(src(call))).toEqual({});
 		expect(unboundedCalls(src(`fetch(u);`, "web/js/a.js"))).toEqual({});
 	});

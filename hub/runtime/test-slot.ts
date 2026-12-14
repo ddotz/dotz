@@ -39,7 +39,9 @@ const WEB_NAME = /-web\.test\.[cm]?[jt]sx?$/;
 const WEB_USE = /Bun\.WebView|\bfakeHub\(/;
 const usesWebView = (file: string): boolean => WEB_NAME.test(file) || (existsSync(file) && WEB_USE.test(readFileSync(file, "utf8")));
 
-// The file arguments of a `bun test` command line (["bun", "test", ...args]), or undefined for any other command and for a --test-worker.
+const PATTERN_FLAGS = new Set(["-t", "--test-name-pattern"]);
+const TEST_FILE = /\.[cm]?[jt]sx?$/;
+
 function namedFiles(words: string[]): string[] | undefined {
 	const args = words.slice(1);
 	if (args[0] !== "test" || args.includes("--test-worker")) return undefined;
@@ -48,7 +50,11 @@ function namedFiles(words: string[]): string[] | undefined {
 		const a = args[i]!;
 		if (a === "--") continue;
 		if (a.startsWith("-")) {
+			const isPattern = PATTERN_FLAGS.has(a) || a.startsWith("--test-name-pattern=") || a.startsWith("-t=");
 			if (VALUE_FLAGS.has(a)) i++;
+			if (isPattern) {
+				while (i + 1 < args.length && !args[i + 1]!.startsWith("-") && !TEST_FILE.test(args[i + 1]!)) i++;
+			}
 			continue;
 		}
 		named.push(a);
@@ -56,10 +62,9 @@ function namedFiles(words: string[]): string[] | undefined {
 	return named;
 }
 
-// True when the command line starts a run of many files: no file argument at all, a directory or name filter, or many files.
 export function isFullSuite(words: string[]): boolean {
 	const named = namedFiles(words);
-	return !!named && (named.length === 0 || named.length > FEW_FILES || named.some(n => !/\.[cm]?[jt]sx?$/.test(n)));
+	return !!named && (named.length === 0 || named.length > FEW_FILES || named.some(n => !TEST_FILE.test(n)));
 }
 
 // "full" (the whole suite), "web" (a few files, one a WebView test: the WebView tests starve each other) or "free".
@@ -90,7 +95,18 @@ function waitLine(dir: string, heldBy: string): string {
 	return `[dotz] this test run has not started: a heavy test run holds the slot (${(info?.label ?? heldBy).slice(0, 80)}${held}); waiting for it`;
 }
 
-const commandLine = (pid: number): string[] => Bun.spawnSync(["/bin/ps", "-o", "command=", "-p", String(pid)], { timeout: 10_000 }).stdout.toString().trim().split(/\s+/);
+function commandLine(pid: number): string[] {
+	const proc = `/proc/${pid}/cmdline`;
+	if (existsSync(proc)) {
+		try {
+			const parts = readFileSync(proc, "utf8").split("\0").filter(Boolean);
+			if (parts.length) return parts;
+		} catch {
+			return Bun.spawnSync(["/bin/ps", "-o", "command=", "-p", String(pid)], { timeout: 10_000 }).stdout.toString().trim().split(/\s+/);
+		}
+	}
+	return Bun.spawnSync(["/bin/ps", "-o", "command=", "-p", String(pid)], { timeout: 10_000 }).stdout.toString().trim().split(/\s+/);
+}
 
 // The pid and everything above it, read from one process table.
 function ancestors(pid: number): number[] {

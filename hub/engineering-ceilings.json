@@ -1,12 +1,12 @@
 {
 	"fileLines": {},
-	"functionLines": { "hub/bgwork.ts createBgWork": 375, "hub/comments/engine.ts createEngine": 625, "hub/devices.ts createDevices": 325, "hub/kakao/web.ts createKakaoWeb": 650, "hub/peer-monitor.ts createPeerMonitor": 400, "hub/prompts.ts createPrompts": 725, "hub/routes.ts makeRoute": 325, "web/js/07-board.js makeBoard": 375 },
+	"functionLines": { "hub/comments/engine.ts createEngine": 625, "hub/kakao/web.ts createKakaoWeb": 650, "hub/prompts.ts createPrompts": 725, "web/js/07-board.js makeBoard": 375 },
 	"boundaries": { "hub->features": 50, "hub->onboard": 6, "hub->extension": 2, "extension->hub": 13, "onboard->hub": 1, "features->onboard": 2, "feature->feature": 12 },
-	"swallowedErrors": { "extension": 11, "features": 27, "hub": 189, "onboard": 4, "setup.ts": 1, "web": 69 },
-	"nonAtomicWrites": { "extension": 0, "features": 0, "hub": 2, "onboard": 0, "setup.ts": 0 },
-	"unboundedCalls": { "extension": 1, "features": 1, "hub": 11, "onboard": 1, "setup.ts": 0 },
+	"swallowedErrors": { "extension": 10, "features": 27, "hub": 176, "onboard": 4, "setup.ts": 1, "web": 69 },
+	"nonAtomicWrites": { "extension": 0, "features": 0, "hub": 0, "onboard": 0, "setup.ts": 0 },
+	"unboundedCalls": { "extension": 1, "features": 1, "hub": 8, "onboard": 1, "setup.ts": 0 },
 	"testTiming": { "fixedSleeps": 0, "budgetFiles": 0 },
 	"moduleMap": { "hub": 149 },
-	"helperCopies": { "readJson": 1, "json": 1, "sameOrigin": 1, "git": 3, "shq": 1, "sleep": 0 },
+	"helperCopies": { "readJson": 1, "json": 1, "sameOrigin": 1, "git": 2, "shq": 1, "sleep": 0 },
 	"pastedBlocks": { "blocks": 0 }
 }

@@ -452,8 +452,11 @@ export function createStuckWatch(o: StuckWatchOpts) {
 				if (s.abortedAt !== undefined) s.abortedAt = now;
 				return;
 			}
-			// Capped and told: the turn is left alone until it ends normally, also after the hourly window slides past the old recoveries.
-			if (s.capped) return;
+			if (s.capped) {
+				s.recoveries = s.recoveries.filter(at => now - at < STUCK_WINDOW_MS);
+				if (s.recoveries.length >= STUCK_CAP) return;
+				s.capped = false;
+			}
 			const grown = sessionProgressBytes(o.sessionFile());
 			if (grown !== undefined) {
 				if (size !== undefined && grown > size) progress("session file");
@@ -500,17 +503,19 @@ export function createStuckWatch(o: StuckWatchOpts) {
 			s.sampledAt = Date.now(); // after a slow sampler, so its own time is not taken for a sleep
 		}
 	}
-	/** The open call waits for workers. */
 	function waiting(): boolean {
-		const call = [...open.values()].at(-1);
-		return call !== undefined && (WAIT_TOOL.test(call.tool ?? "") || WAIT_CELL.test(call.shape));
+		for (const call of open.values()) {
+			if (WAIT_TOOL.test(call.tool ?? "") || WAIT_CELL.test(call.shape)) return true;
+		}
+		return false;
 	}
-	/** The open call is still inside the timeout it set itself (a quiet poll or an async `schedule` timer), workers or not. */
 	function inOwnTimeout(): boolean {
 		const now = Date.now();
 		if (asyncUntil !== undefined && now < asyncUntil) return true;
-		const until = [...open.values()].at(-1)?.until;
-		return until !== undefined && now < until;
+		for (const call of open.values()) {
+			if (call.until !== undefined && now < call.until) return true;
+		}
+		return false;
 	}
 	const hasOpenTool = (): boolean => open.size > 0;
 	/** What the last abort found: the open tool call's shape and the minutes of silence; kept until the next turn starts. */

@@ -248,3 +248,17 @@ test("the clean answer of a woken run is posted as it is, with no note", async (
 	expect(await t.posted()).toEqual([["web", "clean result", "m1"]]);
 	expect(t.notes()).toEqual([]);
 });
+
+test("answerReview holds personal-data and low-limit stop asks before delivery", async () => {
+	const t = setup();
+	t.startTurn("checkout");
+	t.q.onAnswer("배송받을 집 주소랑 전화번호 알려주세요");
+	expect(await t.posted()).toEqual([]);
+	expect(t.state.delivered.at(-1)?.text).toContain("dotz_auth");
+
+	const t2 = setup();
+	t2.startTurn("work");
+	t2.q.onAnswer("The weekly limit is at 12%. Should I keep going or stop here?");
+	expect(await t2.posted()).toEqual([]);
+	expect(t2.state.delivered.at(-1)?.text).toContain("held back");
+});

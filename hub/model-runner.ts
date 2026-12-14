@@ -268,7 +268,7 @@ class WarmRunner {
 		const omp = runtime === "omp";
 		this.proc = runnerDeps.spawn(omp ? ompWarmArgv(system, model, thinking) : warmArgv(system, model, thinking), {
 			cwd: DATA_DIR,
-			env: (omp ? ompEnv : withoutApiKeys)({ ...process.env, PI_CACHE_RETENTION: "long", ...(account && !omp ? { [PIN_ENV]: account } : {}) }),
+			env: (omp ? ompEnv : withoutApiKeys)({ ...process.env, PI_CACHE_RETENTION: "short", ...(account && !omp ? { [PIN_ENV]: account } : {}) }),
 		});
 		if (!omp) recordStarted(this.proc.pid);
 		this.exited = this.proc.exited;

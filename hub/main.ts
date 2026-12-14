@@ -51,7 +51,7 @@ import { activeHarness, runtimeFor, runtimeForLane } from "./runtime/index.ts";
 import { rolesOn } from "./runtime/runtime-id.ts";
 import { applyAccountChange as holdOrchestratorKeepalive, applyAccountPin, createOrchestrator, liveWorkers, main as mainOrch, orch, orchBusy, steer as steerOrchestrator, setErrorHandler, setIdleHandler as setOrchIdleHandler, setRestartedHandler, start as startOrchestrator, stop as stopOrchestrator } from "./orchestrator.ts";
 import { restGuard } from "./context.ts";
-import { errorAsk, startResumeWatch, watchSession } from "./orch-error.ts";
+import { errorAsk, modelReachable, startResumeWatch, watchSession } from "./orch-error.ts";
 import { interruptedLanes } from "./lanereconnect.ts";
 import { queuedTargets } from "./queue.ts";
 import { createRestartGate, gatewayCodeChanged, markRestartPending, promptHeadChanged, RESTART_NOTICE_MS, type RestartBy, restartCapText, takeRestartHeld } from "./restart.ts";
@@ -78,7 +78,7 @@ import { pendingBackups } from "./carryover.ts";
 import { clearChannel, endStanding, getSetup, lapseStandings, nameWatches, setupChannel, wakeOnly, watchLabel, watchNoticeKind, watchWakeEvent } from "./workchannels.ts";
 import { watchIssueLine, watchLine } from "./watchtext.ts";
 import { createWatchSummarizer } from "./watchsummary.ts";
-import { clearTrackedTimers, runShutdown, stopWorkBusy } from "./shutdown.ts";
+import { clearTrackedTimers, runShutdown, stopWorkBusy, trackTimer } from "./shutdown.ts";
 import { addWatch, allWatches, approveWatch, isWatchIssue, setHealedHandler, setHealHandler, setWatchGate, startWatches, stopWatches, type Watch, wakeTarget } from "./watch.ts";
 import { watchIssuePost } from "./watch-ask.ts";
 import { watchOwner } from "./app-features.ts";
@@ -153,11 +153,17 @@ clearLeftWebProgress();
 // as an ask); after any restart its open prompts replay; once the model host answers again, one automatic resume.
 setErrorHandler(e => alert(errorAsk(NAME, e)));
 setRestartedHandler(replayOpen);
-convs.everyInstance(c => watchSession(c, convs.ensure, log));
-startResumeWatch({ interrupted: interruptedLanes, log });
+convs.everyInstance(c => trackTimer(`error watch ${c.key}`, watchSession(c, convs.ensure, log, () => modelReachable(c.o.orch.activeModel))));
+trackTimer("resume watch", startResumeWatch({ interrupted: interruptedLanes, reachable: provider => modelReachable(provider), log }));
 setLaneTitleResolver(name => lanes.get(name)?.title);
 setWatchLabelResolver(watchLabel);
-setAppResolver(n => (n.kind === "watch" && n.watch ? watchOwner(appEntries(DATA_DIR), allWatches().find(w => w.name === n.watch) ?? { name: n.watch }) : undefined) ?? appKeyOf(n, integrationContext(DATA_DIR, cfg.zele?.enabled !== false && Bun.which("zele") ? ["zele"] : [])));
+let zeleWhichCache: { at: number; found: boolean } | undefined;
+const hasZeleBin = (): boolean => {
+	const t = Date.now();
+	if (!zeleWhichCache || t - zeleWhichCache.at >= 60_000) zeleWhichCache = { at: t, found: Boolean(Bun.which("zele")) };
+	return zeleWhichCache.found;
+};
+setAppResolver(n => (n.kind === "watch" && n.watch ? watchOwner(appEntries(DATA_DIR), allWatches().find(w => w.name === n.watch) ?? { name: n.watch }) : undefined) ?? appKeyOf(n, integrationContext(DATA_DIR, cfg.zele?.enabled !== false && hasZeleBin() ? ["zele"] : [])));
 setWatchGate(name => {
 	const w = allWatches().find(x => x.name === name);
 	return watchOff(DATA_DIR, name, w?.session, w);
@@ -228,7 +234,7 @@ const settleSweep = () => {
 const startupSettled = settleSweep();
 const HANDLED_SWEEP_MS = 30_000;
 const watchUnanswered = () => void unansweredWatch.tick()?.catch(e => log(`mail unanswered failed: ${(e as Error).message}`));
-setInterval(() => void withMailBatch(() => openDraftReconciler.tick()).then(reconcileLog).catch(e => log(`open draft reconcile failed: ${(e as Error).message}`)).then(() => withMailBatch(() => mailReconciler.tick())).then(reconcileLog).catch(e => log(`mail reconcile failed: ${(e as Error).message}`)).then(watchUnanswered).then(settleSweep).then(() => approvals.releaseAll()).catch(e => log(`approval queue sweep failed: ${(e as Error).message}`)), HANDLED_SWEEP_MS);
+trackTimer("mail and approval sweep", setInterval(() => void withMailBatch(() => openDraftReconciler.tick()).then(reconcileLog).catch(e => log(`open draft reconcile failed: ${(e as Error).message}`)).then(() => withMailBatch(() => mailReconciler.tick())).then(reconcileLog).catch(e => log(`mail reconcile failed: ${(e as Error).message}`)).then(watchUnanswered).then(settleSweep).then(() => approvals.releaseAll()).catch(e => log(`approval queue sweep failed: ${(e as Error).message}`)), HANDLED_SWEEP_MS));
 // Start: once, after the sweep above settled what it can (the migration of replies sent from outside dotz).
 void startupSettled.then(() => reconcileMails(MAIL_RECONCILE_AT_START)).catch(e => log(`mail reconcile failed: ${(e as Error).message}`));
 installLaneHandlers();
@@ -428,7 +434,7 @@ setOrchIdleHandler(() => { queue.redeliverSteered(); laneRelay.flush(); flushQue
 restGuard.blocked = () => queuedTargets().length > 0 || queue.queued().length > 0 || queue.deferredOpen().length > 0;
 setLaneIdleHandler(name => flushQueue(`lane:${name}`));
 // Safety net for what the idle hooks miss: items kept over a gateway restart, a lane that went idle without a turn end.
-setInterval(() => queuedTargets().forEach(flushQueue), QUEUE_SWEEP_MS);
+trackTimer("queue sweep", setInterval(() => queuedTargets().forEach(flushQueue), QUEUE_SWEEP_MS));
 
 const isDeskSocket = (ws: ServerWebSocket<unknown>): ws is ServerWebSocket<DeskWsData> => (ws.data as { kind?: string } | undefined)?.kind === "desk";
 const route = makeRoute({ busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile: reconcileMails });
@@ -536,10 +542,9 @@ onAccountSwitch(s => {
 announceUsedChanges();
 setUsageSource(usageSnapshot);
 void accountTick().catch(e => log(`account check failed: ${(e as Error).message}`));
-setInterval(() => void accountTick().catch(e => log(`account check failed: ${(e as Error).message}`)), 60_000);
-// The usage the pages show (top bar, 사용량, 홈): read in the background while a page is connected and pushed when it changes.
+trackTimer("account tick", setInterval(() => void accountTick().catch(e => log(`account check failed: ${(e as Error).message}`)), 60_000));
 onQuota(q => broadcast({ kind: "quota", quota: q }));
-setInterval(() => void (subscriberCount() > 0 && refreshQuota().catch(e => log(`usage refresh failed: ${(e as Error).message}`))), QUOTA_REFRESH_MS);
+trackTimer("quota refresh", setInterval(() => void (subscriberCount() > 0 && refreshQuota().catch(e => log(`usage refresh failed: ${(e as Error).message}`))), QUOTA_REFRESH_MS));
 startLaneHygiene();
 startWorktreeCleanup();
 startDataCleanup();
@@ -634,7 +639,7 @@ startWatches((w, reason, output, prev, info, down) => {
 // A watch whose check script broke (hub/watch.ts): the fix turn goes quietly to the watch's conversation (or main), and a fix that held is one worklog line.
 setHealHandler((w, turn) => { const target = wakeTarget(w); deliver(turn, target ? { target } : undefined); });
 setHealedHandler((w, note) => void out(discord.status.enabled ? "worklog" : "web", `스스로 고쳤어요: ${watchLabel(w.name)}${note ? `: ${note}` : ""}`, undefined, { source: "gateway", wk: "system" }).catch(e => log(`watch ${w.name} heal notice failed: ${e}`)));
-setInterval(() => lapseStandings(s => void out(`ch:${s.channel}`, `이 채널의 자동 처리 기한이 끝났어요: ${s.standing}\n모니터링은 계속 돌아요. 앞으로 깨어나면 먼저 여쭤볼게요.`, undefined, { source: "gateway", nk: "watch", news: true }).catch(e => log(`standing notice failed: ${e}`))), 60_000);
+trackTimer("standing lapse", setInterval(() => lapseStandings(s => void out(`ch:${s.channel}`, `이 채널의 자동 처리 기한이 끝났어요: ${s.standing}\n모니터링은 계속 돌아요. 앞으로 깨어나면 먼저 여쭤볼게요.`, undefined, { source: "gateway", nk: "watch", news: true }).catch(e => log(`standing notice failed: ${e}`))), 60_000));
 syncFeatureWatches();
 startKakaoLive();
 startPlugins({
@@ -710,19 +715,18 @@ const waitCheck = createWaitCheck({
 		drop: c.queue.dropOpen,
 		busy: () => Boolean(orchBusy(c.o.orch)) || c.o.orch.status === "rate-limited",
 		down: () => c.o.orch.error !== undefined && !c.o.orch.error.probed,
-		workers: () => Math.max(c.bg.running(), c.o.liveWorkers()),
+		workers: () => Math.max(c.bg.running(), c.o.liveWorkers()) + runningCrossWorkers().filter(w => (c.key === MAIN ? w.source === "orchestrator" || w.source === "main" : w.source === c.key || w.source === `conv:${c.key}` || w.source === c.primary)).length,
 		armed: since => allWatches().some(w => w.once && w.to === "orchestrator" && !w.paused && Date.parse(w.created) >= since),
 		lastTurnEndAt: () => c.o.lastTurnEndAt(),
 		wake: (open, last) => void convs.deliverTo(c.key, msg().openRequests(open.map(r => ({ ...r, asked: r.replyTo ? ownerMessage(r.replyTo)?.text : undefined })), last), wakeReply(open[0]!)),
 	})),
 });
-setInterval(waitCheck.tick, WAIT_CHECK_MS);
-// One sweep over the open background-work rows (hub/workrows.ts), for whoever watches: a load reconciles the rest.
+trackTimer("wait check", setInterval(waitCheck.tick, WAIT_CHECK_MS));
 for (const e of recentEvents(300)) workRows.seen(e);
 onEmit(workRows.seen);
-setInterval(() => void (subscriberCount() > 0 && workRows.sweep()), WORK_SWEEP_MS);
+trackTimer("work rows sweep", setInterval(() => void (subscriberCount() > 0 && workRows.sweep()), WORK_SWEEP_MS));
 const sweepWaitlist = waitlistSweep(stateWaitlist, items => broadcast({ kind: "waitlist", items }));
-setInterval(() => void (subscriberCount() > 0 && sweepWaitlist()), WORK_SWEEP_MS);
+trackTimer("waitlist sweep", setInterval(() => void (subscriberCount() > 0 && sweepWaitlist()), WORK_SWEEP_MS));
 // A previous process's wait is over: this one starts work again.
 markRestartPending(DATA_DIR, false);
 const restartGate = createRestartGate({

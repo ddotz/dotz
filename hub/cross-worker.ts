@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { DATA_DIR, DOTZ_ROOT, log, parseSelector, selectorOf, workerModel, writeAtomic } from "./config.ts";
 import { emitEventActivity, statusActivity } from "./activity.ts";
+import { boundedMap } from "./bounded.ts";
+import { cfg, DATA_DIR, DOTZ_ROOT, log, parseSelector, paths, selectorOf, workerModel, writeAtomic } from "./config.ts";
 import { limitsNow, REFRESH_MS } from "./limits.ts";
+import { classifyProviderError } from "./provider-errors.ts";
 import { resolveModelRuntime, runningModelFor, runtimeById, runtimeSupportsModel, splitHyphenThinking } from "./runtime/index.ts";
 import { parseRuntimeId } from "./runtime/runtime-id.ts";
 import type { AgentProcess, RuntimeId } from "./runtime/types.ts";
@@ -27,6 +29,7 @@ export type CrossWorkerRun = {
 	outputFile?: string;
 	tokens?: number;
 	turns?: number;
+	toolCalls?: number;
 	error?: string;
 };
 
@@ -50,21 +53,64 @@ export const CROSS_WORKER_SYSTEM_NOTE =
 export const CROSS_WORKER_READONLY_NOTE =
 	"You are a focused read-only cross-runtime worker. Do NOT modify, create, or delete any files or run mutating commands. Inspect directly and return a conclusion-first, concise summary (under 3KB) with exact file paths and evidence.";
 
+const GUARDRAIL_CAP = 500;
+const BLOCKED_RULE_RE = /\b(?:secret|password|token|api[_ -]?key|credential|cookie)\b/i;
+
+function compactRulesSummary(): string {
+	try {
+		if (!existsSync(paths.rules)) return "";
+		const raw = readFileSync(paths.rules, "utf8");
+		const kept: string[] = [];
+		for (const line of raw.split(/\r?\n/)) {
+			const trimmed = line.trim();
+			if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("<!--") || BLOCKED_RULE_RE.test(trimmed)) continue;
+			if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) kept.push(trimmed.slice(2).trim());
+			if (kept.length >= 6) break;
+		}
+		return kept.join(" | ");
+	} catch (err) {
+		log(`cross-worker rules read skipped: ${(err as Error).message}`);
+		return "";
+	}
+}
+
+export function buildCrossWorkerSystemNote(mode: CrossWorkerMode): string {
+	const base = mode === "readonly" ? CROSS_WORKER_READONLY_NOTE : CROSS_WORKER_SYSTEM_NOTE;
+	const lang = cfg.identity?.language?.trim();
+	const rules = compactRulesSummary();
+	const parts: string[] = [];
+	if (lang) parts.push(`Reply language: ${lang}.`);
+	if (rules) parts.push(`Core rules: ${rules}`);
+	if (!parts.length) return base;
+	const suffix = `\n\nGuardrails: ${parts.join(" ")}`.slice(0, GUARDRAIL_CAP);
+	return `${base}${suffix}`;
+}
+
 type ActiveRun = CrossWorkerRun & { proc?: AgentProcess };
 type SessionEntry = { sessionRef: string; runtime: string; model: string; cwd: string; savedAt: number };
+type QueuedLaunch = {
+	run: ActiveRun;
+	sessionKey?: string;
+	launch: () => Promise<CrossWorkerRun>;
+	resolve: (result: CrossWorkerRun) => void;
+	cancel: (reason: string) => void;
+};
 
 const runs = new Map<string, ActiveRun>();
-const sessions = new Map<string, SessionEntry>();
+const sessions = boundedMap<string, SessionEntry>(32, { lru: true });
 const inFlightSessions = new Set<string>();
+const waitQueue: QueuedLaunch[] = [];
 let notifier: ((run: CrossWorkerRun) => void) | undefined;
 
 const MAX_HISTORY = 40;
 const MAX_CONCURRENT = 4;
-const MAX_SESSIONS = 16;
-const SESSION_TTL_MS = 270_000;
+const MAX_QUEUED = 16;
+const SESSION_TTL_MS = 30 * 60_000;
 const MAX_OUTPUT_BYTES = 64 * 1024;
 const DEFAULT_INLINE_CHARS = 4000;
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
+const DEFAULT_IDLE_WATCHDOG_MS = 3 * 60_000;
+const TRANSIENT_RETRY_DELAY_MS = 1_500;
 const DEFAULT_MAX_TURNS = 25;
 const DEFAULT_MAX_TOKENS = 250_000;
 
@@ -138,26 +184,20 @@ function lookupSession(key: string, runtime: string, model: string, cwd: string)
 	}
 	const hit = sessions.get(key);
 	if (!hit || hit.runtime !== runtime || hit.model !== model || hit.cwd !== cwd) return undefined;
-	sessions.delete(key);
-	sessions.set(key, hit);
 	return hit.sessionRef;
 }
 
 function saveSession(key: string, sessionRef: string, runtime: string, model: string, cwd: string): void {
-	sessions.delete(key);
 	sessions.set(key, { sessionRef, runtime, model, cwd, savedAt: Date.now() });
-	while (sessions.size > MAX_SESSIONS) {
-		const oldest = sessions.keys().next().value;
-		if (oldest === undefined) break;
-		sessions.delete(oldest);
-	}
 }
 
 function cleanupOmpOverlay(runtimeId: RuntimeId, id: string): void {
 	if (runtimeId !== "omp") return;
 	try {
 		rmSync(join(DATA_DIR, "conv-sessions", `cross-worker-${id}`), { recursive: true, force: true });
-	} catch {}
+	} catch (err) {
+		log(`cross-worker ${id} overlay cleanup failed: ${(err as Error).message}`);
+	}
 }
 
 function validateCwd(cwd: string): void {
@@ -185,16 +225,34 @@ export function runningCrossWorkers(): CrossWorkerRun[] {
 	return [...runs.values()].filter(r => r.status === "running").map(snapshot);
 }
 
+function activeSlotRuns(): ActiveRun[] {
+	return [...runs.values()].filter(r => r.status === "running" && r.proc !== undefined);
+}
+
 export function maxConcurrentCrossWorkers(): number {
 	const now = Date.now();
-	const active = [...runs.values()].filter(r => r.status === "running");
+	const active = activeSlotRuns();
 	const running = active.length;
 	const ramping = active.filter(r => now - r.startedAt < REFRESH_MS).length;
 	const { spare } = limitsNow({ lanes: 0, workers: running, ramping });
 	return Math.max(1, Math.min(MAX_CONCURRENT, running + spare));
 }
 
+function drainQueue(): void {
+	while (waitQueue.length > 0 && activeSlotRuns().length < maxConcurrentCrossWorkers()) {
+		const next = waitQueue.shift()!;
+		if (next.run.status !== "running") continue;
+		void next.launch().then(next.resolve);
+	}
+}
+
 export function abortCrossWorker(id: string, reason?: string): boolean {
+	const idx = waitQueue.findIndex(q => q.run.id === id);
+	if (idx >= 0) {
+		const queued = waitQueue.splice(idx, 1)[0]!;
+		queued.cancel(reason || "aborted while queued");
+		return true;
+	}
 	const run = runs.get(id);
 	if (!run || run.status !== "running" || !run.proc) return false;
 	run.status = "aborted";
@@ -205,6 +263,9 @@ export function abortCrossWorker(id: string, reason?: string): boolean {
 }
 
 export function shutdownCrossWorkers(): void {
+	for (const queued of waitQueue.splice(0)) {
+		queued.cancel("gateway shutting down");
+	}
 	for (const run of runs.values()) {
 		if (run.status === "running" && run.proc) {
 			run.status = "aborted";
@@ -226,7 +287,9 @@ export type CrossWorkerOpts = {
 	mode?: CrossWorkerMode;
 	sessionKey?: string;
 	timeoutMs?: number;
+	idleTimeoutMs?: number;
 	maxTurns?: number;
+	maxToolCalls?: number;
 	maxTokens?: number;
 	notifyOnDone?: boolean;
 	signal?: AbortSignal;
@@ -234,7 +297,7 @@ export type CrossWorkerOpts = {
 
 type DriveCtx = {
 	run: ActiveRun;
-	proc: AgentProcess;
+	spawnProc: (resume?: string) => AgentProcess;
 	text: string;
 	runtimeId: RuntimeId;
 	selector: string;
@@ -242,14 +305,32 @@ type DriveCtx = {
 	sessionKey?: string;
 	resume?: string;
 	timeoutMs: number;
+	idleTimeoutMs: number;
 	maxTurns: number;
+	maxToolCalls: number;
 	maxTokens: number;
 	notifyOnDone: boolean;
 	signal?: AbortSignal;
 };
 
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+	if (ms <= 0 || signal?.aborted) return;
+	await new Promise<void>(resolve => {
+		const t = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		t.unref?.();
+		const onAbort = () => {
+			clearTimeout(t);
+			resolve();
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
-	const { run, proc, text, runtimeId, selector, cwd, sessionKey, resume, timeoutMs, maxTurns, maxTokens, notifyOnDone, signal } = ctx;
+	const { run, spawnProc, text, runtimeId, selector, cwd, sessionKey, resume, timeoutMs, idleTimeoutMs, maxTurns, maxToolCalls, maxTokens, notifyOnDone, signal } = ctx;
 	const actSource = activitySource(run.source);
 	const thinking = parseSelector(selector).thinking;
 	const emitSubagent = (status: CrossWorkerStatus, extra: { transcript?: string; tool?: string; intent?: string } = {}) =>
@@ -262,14 +343,16 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 	let settled = false;
 	let capturedSession = resume;
 	let turns = 0;
+	let toolCalls = 0;
 	let spendTokens = 0;
 	let peakUsageTokens = 0;
+	const deadlineAt = Date.now() + timeoutMs;
 
 	const timer = setTimeout(() => {
 		if (settled) return;
 		lastError = `timed out after ${Math.round(timeoutMs / 1000)}s`;
 		run.status = "aborted";
-		proc.kill(true);
+		run.proc?.kill(true);
 	}, timeoutMs);
 	timer.unref?.();
 
@@ -277,70 +360,124 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 		if (settled || run.status !== "running") return;
 		lastError = "aborted by caller";
 		run.status = "aborted";
-		proc.kill(true);
+		run.proc?.kill(true);
 	};
 	signal?.addEventListener("abort", onAbort, { once: true });
 
 	try {
-		if (signal?.aborted) {
-			onAbort();
-		} else {
-			proc.refreshSession();
-			proc.send(text, "prompt");
-			for await (const ev of proc.events) {
-				if (ev.type === "session" && ev.ref) {
-					capturedSession = ev.ref;
-					emitSubagent("running", { transcript: capturedSession });
-				} else if (ev.type === "activity" && ev.row.type === "tool_call") {
-					turns++;
-					emitSubagent("running", {
-						...(capturedSession ? { transcript: capturedSession } : {}),
-						...(ev.row.tool ? { tool: ev.row.tool } : {}),
-						...(ev.row.intent ? { intent: ev.row.intent } : {}),
-					});
-					if (turns > maxTurns) {
-						lastError = `exceeded max turns (${maxTurns})`;
-						run.status = "aborted";
-						proc.kill(true);
-						break;
-					}
-				} else if (ev.type === "assistant") {
-					if (ev.stop === "error") {
-						lastError = ev.error.text;
-					} else if (ev.text) {
-						finalText = ev.text;
-					}
-				} else if (ev.type === "spend") {
-					spendTokens += ev.tokens;
-				} else if (ev.type === "usage") {
-					if (typeof ev.tokens === "number") {
-						peakUsageTokens = Math.max(peakUsageTokens, ev.tokens);
-						if (peakUsageTokens > maxTokens) {
-							lastError = `exceeded max tokens (${maxTokens})`;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			if (signal?.aborted) {
+				onAbort();
+				break;
+			}
+			if (attempt > 0) {
+				const remaining = deadlineAt - Date.now();
+				if (remaining <= 5_000) break;
+				log(`cross-worker ${run.id} transient error (${lastError.slice(0, 120)}); retrying once`);
+				await sleepAbortable(Math.min(TRANSIENT_RETRY_DELAY_MS, remaining - 1_000), signal);
+				if (signal?.aborted || run.status !== "running") break;
+				lastError = "";
+				finalText = "";
+				settled = false;
+				turns = 0;
+				toolCalls = 0;
+			}
+			let proc: AgentProcess;
+			try {
+				proc = spawnProc(attempt === 0 ? resume : undefined);
+			} catch (err) {
+				lastError = (err as Error).message;
+				break;
+			}
+			run.proc = proc;
+			if (attempt === 0) {
+				emitSubagent("running");
+				statusActivity(actSource, `cross-worker ${run.id} started on ${runtimeId} (${run.model})`);
+				log(`cross-worker ${run.id} started (${runtimeId}, ${run.model}, mode=${run.mode}, cwd=${cwd}${resume ? ", resumed" : ""})`);
+			}
+			let lastEventAt = Date.now();
+			const watchInterval = Math.min(15_000, Math.max(25, Math.floor(idleTimeoutMs / 3)));
+			const idleWatch = setInterval(() => {
+				if (settled || run.status !== "running") return;
+				if (Date.now() - lastEventAt >= idleTimeoutMs) {
+					lastError = `stuck/idle watchdog: no activity for ${Math.round(idleTimeoutMs / 1000)}s`;
+					run.status = "aborted";
+					proc.kill(true);
+				}
+			}, watchInterval);
+			idleWatch.unref?.();
+			try {
+				proc.refreshSession();
+				proc.send(text, "prompt");
+				for await (const ev of proc.events) {
+					lastEventAt = Date.now();
+					if (ev.type === "session" && ev.ref) {
+						capturedSession = ev.ref;
+						emitSubagent("running", { transcript: capturedSession });
+					} else if (ev.type === "activity" && ev.row.type === "tool_call") {
+						toolCalls++;
+						emitSubagent("running", {
+							...(capturedSession ? { transcript: capturedSession } : {}),
+							...(ev.row.tool ? { tool: ev.row.tool } : {}),
+							...(ev.row.intent ? { intent: ev.row.intent } : {}),
+						});
+						if (toolCalls > maxToolCalls) {
+							lastError = `exceeded max tool calls (${maxToolCalls})`;
 							run.status = "aborted";
 							proc.kill(true);
 							break;
 						}
+					} else if (ev.type === "assistant") {
+						if (ev.stop === "error") {
+							lastError = ev.error.text;
+						} else {
+							turns++;
+							if (ev.text) finalText = ev.text;
+							if (turns > maxTurns) {
+								lastError = `exceeded max turns (${maxTurns})`;
+								run.status = "aborted";
+								proc.kill(true);
+								break;
+							}
+						}
+					} else if (ev.type === "spend") {
+						spendTokens += ev.tokens;
+					} else if (ev.type === "usage") {
+						if (typeof ev.tokens === "number") {
+							peakUsageTokens = Math.max(peakUsageTokens, ev.tokens);
+							if (peakUsageTokens > maxTokens) {
+								lastError = `exceeded max tokens (${maxTokens})`;
+								run.status = "aborted";
+								proc.kill(true);
+								break;
+							}
+						}
+					} else if (ev.type === "turn_end") {
+						if (turns === 0) turns = 1;
+						settled = true;
+						break;
 					}
-				} else if (ev.type === "turn_end") {
-					if (turns === 0) turns = 1;
-					settled = true;
-					break;
 				}
+			} catch (err) {
+				if (!lastError) lastError = (err as Error).message;
+			} finally {
+				clearInterval(idleWatch);
+				proc.kill();
+				cleanupOmpOverlay(runtimeId, run.id);
+				run.proc = undefined;
 			}
+			const canRetry = attempt === 0 && run.status === "running" && Boolean(lastError) && classifyProviderError(lastError) === "transient" && !signal?.aborted && deadlineAt - Date.now() > 5_000;
+			if (!canRetry) break;
 		}
-	} catch (err) {
-		if (!lastError) lastError = (err as Error).message;
 	} finally {
 		clearTimeout(timer);
 		signal?.removeEventListener("abort", onAbort);
 		if (sessionKey) inFlightSessions.delete(sessionKey);
-		proc.kill();
-		cleanupOmpOverlay(runtimeId, run.id);
 		run.proc = undefined;
 		run.endedAt = Date.now();
 		const totalTokens = Math.max(spendTokens, peakUsageTokens);
 		if (turns > 0) run.turns = turns;
+		if (toolCalls > 0) run.toolCalls = toolCalls;
 		if (totalTokens > 0) run.tokens = totalTokens;
 		if (run.status === "running") {
 			if (lastError || !settled) {
@@ -359,6 +496,7 @@ async function driveCrossWorker(ctx: DriveCtx): Promise<CrossWorkerRun> {
 		if (run.output && run.output.length > DEFAULT_INLINE_CHARS) formatCrossWorkerResult(run);
 		emitSubagent(run.status, capturedSession ? { transcript: capturedSession } : {});
 		log(`cross-worker ${run.id} ${run.status} (${runtimeId}, ${run.model})`);
+		drainQueue();
 	}
 
 	const result = snapshot(run);
@@ -391,13 +529,16 @@ export function startCrossWorker(opts: CrossWorkerOpts): { run: CrossWorkerRun; 
 		throw new Error(`runtime "${runtimeId}" does not support model "${parsed.model}"`);
 	}
 	const maxConcurrent = maxConcurrentCrossWorkers();
-	if (runningCrossWorkers().length >= maxConcurrent) throw new CrossWorkerBusyError(maxConcurrent);
+	const busy = activeSlotRuns().length >= maxConcurrent;
+	if (busy && waitQueue.length >= MAX_QUEUED) throw new CrossWorkerBusyError(maxConcurrent);
 	const sessionKey = opts.sessionKey?.trim() || undefined;
 	if (sessionKey && inFlightSessions.has(sessionKey)) throw new CrossWorkerConflictError(sessionKey);
 	const mode: CrossWorkerMode = opts.mode === "readonly" ? "readonly" : "edit";
 	const maxTurns = Math.max(1, Math.min(Math.round(opts.maxTurns ?? DEFAULT_MAX_TURNS), 80));
+	const maxToolCalls = Math.max(1, Math.min(Math.round(opts.maxToolCalls ?? maxTurns * 6), 500));
 	const maxTokens = Math.max(10_000, Math.min(Math.round(opts.maxTokens ?? DEFAULT_MAX_TOKENS), 1_000_000));
 	const timeoutMs = Math.max(10_000, Math.min(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS, 30 * 60_000));
+	const idleTimeoutMs = Math.max(50, Math.min(opts.idleTimeoutMs ?? DEFAULT_IDLE_WATCHDOG_MS, timeoutMs));
 	const adapter = runtimeById(runtimeId);
 	const id = `cw_${randomUUID().slice(0, 8)}`;
 	const source = opts.source?.trim() || "orchestrator";
@@ -420,27 +561,107 @@ export function startCrossWorker(opts: CrossWorkerOpts): { run: CrossWorkerRun; 
 	trimHistory();
 
 	const env: Record<string, string> = { DOTZ_ROOT, DOTZ_CROSS_WORKER: id, DOTZ_CROSS_WORKER_MODE: mode, PI_CACHE_RETENTION: "short" };
-	let proc: AgentProcess;
-	try {
-		proc = adapter.start({
+	const systemNote = buildCrossWorkerSystemNote(mode);
+	const spawnProc = (resumeRef?: string): AgentProcess =>
+		adapter.start({
 			role: "lane",
 			crossWorker: true,
 			crossWorkerMode: mode,
 			maxTurns,
 			cwd,
 			model: selector,
-			...(resume ? { resume } : {}),
+			...(resumeRef ? { resume: resumeRef } : {}),
 			env,
-			systemNote: mode === "readonly" ? CROSS_WORKER_READONLY_NOTE : CROSS_WORKER_SYSTEM_NOTE,
+			systemNote,
 		});
-		run.proc = proc;
-		const actSource = activitySource(source);
-		emitEventActivity(actSource, {
-			type: "subagent",
-			update: { id, agent: runtimeId, description: label, status: "running", model: run.model, thinking: parseSelector(selector).thinking, name: label },
+
+	const launchNow = (remainingMs: number): Promise<CrossWorkerRun> =>
+		driveCrossWorker({
+			run,
+			spawnProc,
+			text,
+			runtimeId,
+			selector,
+			cwd,
+			sessionKey,
+			resume,
+			timeoutMs: Math.max(1_000, remainingMs),
+			idleTimeoutMs: Math.min(idleTimeoutMs, Math.max(50, remainingMs)),
+			maxTurns,
+			maxToolCalls,
+			maxTokens,
+			notifyOnDone: opts.notifyOnDone !== false,
+			signal: opts.signal,
 		});
-		statusActivity(actSource, `cross-worker ${id} started on ${runtimeId} (${run.model})`);
-		log(`cross-worker ${id} started (${runtimeId}, ${run.model}, mode=${mode}, cwd=${cwd}${resume ? ", resumed" : ""})`);
+
+	if (busy) {
+		const enqueuedAt = Date.now();
+		const deferred = Promise.withResolvers<CrossWorkerRun>();
+		let settledQueue = false;
+		const cancel = (reason: string): void => {
+			if (settledQueue) return;
+			settledQueue = true;
+			clearTimeout(queueTimer);
+			opts.signal?.removeEventListener("abort", onQueueAbort);
+			if (sessionKey) inFlightSessions.delete(sessionKey);
+			run.status = "aborted";
+			run.endedAt = Date.now();
+			run.error = reason;
+			const result = snapshot(run);
+			if (opts.notifyOnDone !== false && notifier) {
+				try {
+					notifier(result);
+				} catch (err) {
+					log(`cross-worker ${run.id} notify failed: ${(err as Error).message}`);
+				}
+			}
+			deferred.resolve(result);
+		};
+		const onQueueAbort = () => {
+			const idx = waitQueue.indexOf(entry);
+			if (idx >= 0) waitQueue.splice(idx, 1);
+			cancel("aborted by caller while queued");
+		};
+		const queueTimer = setTimeout(() => {
+			const idx = waitQueue.indexOf(entry);
+			if (idx >= 0) waitQueue.splice(idx, 1);
+			cancel(`timed out while queued after ${Math.round(timeoutMs / 1000)}s`);
+		}, timeoutMs);
+		queueTimer.unref?.();
+		opts.signal?.addEventListener("abort", onQueueAbort, { once: true });
+		const entry: QueuedLaunch = {
+			run,
+			sessionKey,
+			launch: () => {
+				settledQueue = true;
+				clearTimeout(queueTimer);
+				opts.signal?.removeEventListener("abort", onQueueAbort);
+				const remaining = timeoutMs - (Date.now() - enqueuedAt);
+				if (remaining <= 0 || opts.signal?.aborted) {
+					run.status = "aborted";
+					run.endedAt = Date.now();
+					run.error = opts.signal?.aborted ? "aborted by caller" : `timed out while queued after ${Math.round(timeoutMs / 1000)}s`;
+					if (sessionKey) inFlightSessions.delete(sessionKey);
+					return Promise.resolve(snapshot(run));
+				}
+				return launchNow(remaining);
+			},
+			resolve: deferred.resolve,
+			cancel,
+		};
+		if (opts.signal?.aborted) {
+			cancel("aborted by caller");
+		} else {
+			waitQueue.push(entry);
+			log(`cross-worker ${id} queued (position ${waitQueue.length}/${MAX_QUEUED})`);
+		}
+		return { run: snapshot(run), done: deferred.promise };
+	}
+
+	let initialProc: AgentProcess;
+	try {
+		initialProc = spawnProc(resume);
+		run.proc = initialProc;
 	} catch (err) {
 		if (sessionKey) inFlightSessions.delete(sessionKey);
 		run.proc?.kill(true);
@@ -452,9 +673,16 @@ export function startCrossWorker(opts: CrossWorkerOpts): { run: CrossWorkerRun; 
 		throw err;
 	}
 
+	let firstUsed = false;
 	const done = driveCrossWorker({
 		run,
-		proc,
+		spawnProc: resumeRef => {
+			if (!firstUsed) {
+				firstUsed = true;
+				return initialProc;
+			}
+			return spawnProc(resumeRef);
+		},
 		text,
 		runtimeId,
 		selector,
@@ -462,7 +690,9 @@ export function startCrossWorker(opts: CrossWorkerOpts): { run: CrossWorkerRun; 
 		sessionKey,
 		resume,
 		timeoutMs,
+		idleTimeoutMs,
 		maxTurns,
+		maxToolCalls,
 		maxTokens,
 		notifyOnDone: opts.notifyOnDone !== false,
 		signal: opts.signal,

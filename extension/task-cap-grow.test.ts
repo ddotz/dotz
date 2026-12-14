@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { capReason, handoffPath, installTaskCap } from "./task-cap.ts";
-import { type GitDelta, createGrowth, gitDelta, judge, parseEstimate, readGit, startingCap, stepFor, usageLeft } from "./task-cap-grow.ts";
+import { type GitDelta, createGrowth, gitDelta, judge, parseEstimate, ProgressWindow, readGit, startingCap, stepFor, usageLeft } from "./task-cap-grow.ts";
 
 const NOW = Date.parse("2026-11-01T12:00:00Z");
 const M = 1_000_000;
@@ -274,4 +274,35 @@ test("omp: the growth judges the git state of the subagent's own cwd (its isolat
 	worktree.commit();
 	omo.turn(3 * M);
 	expect(omo.growth.cap()).toBe(4 * M);
+});
+
+test("ProgressWindow recognizes all mutating tools and tracks uniqueFilesRead for read-only audit progress", () => {
+	const mutators = [
+		["edit", { path: "a.ts" }],
+		["write", { path: "b.ts" }],
+		["apply_patch", { patch: "*** Update File: c.ts\n" }],
+		["patch", { input: "+++ b/d.ts\n" }],
+		["ast_edit", { path: "e.ts" }],
+		["multi_edit", { path: "f.ts" }],
+		["edit_file", { Path: "g.ts" }],
+		["write_file", { file_path: "h.ts" }],
+	] as const;
+	const win = new ProgressWindow();
+	for (const [tool, input] of mutators) {
+		win.note("read", { path: `idle-${tool}.ts` });
+		expect(win.snapshot().idle).toBe(1);
+		win.note(tool, input);
+		expect(win.snapshot().idle).toBe(0);
+	}
+	expect(win.snapshot().files).toBe(mutators.length);
+
+	const research = new ProgressWindow();
+	for (let i = 1; i <= 6; i++) research.note("read", { path: `/src/f${i}.ts` });
+	const sig = research.snapshot();
+	expect(sig.uniqueFilesRead).toBe(6);
+	expect(judge(sig).progress).toBe(true);
+
+	expect(judge({ commits: 0, files: 0, done: 0, calls: 5, repeats: 0, idle: 5, uniqueFilesRead: 5 }).progress).toBe(false);
+	expect(judge({ commits: 0, files: 0, done: 0, calls: 10, repeats: 3, idle: 10, uniqueFilesRead: 6 }).progress).toBe(false);
+	expect(judge({ commits: 0, files: 0, done: 0, calls: 40, repeats: 0, idle: 40, uniqueFilesRead: 10 }).progress).toBe(false);
 });

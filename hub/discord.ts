@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { askComponentsFor } from "./askbuttons.ts";
+import { boundedMap, boundedSet } from "./bounded.ts";
 import { hasDecisionHead, parseDecisions } from "./choices.ts";
 import { cfg, DATA_DIR, expand, log, paths, writeAtomic } from "./config.ts";
 import { type Channels, createDiscordChannels, type LaneRecords, type Thread } from "./discord-channels.ts";
@@ -174,9 +175,9 @@ export async function interactionCallback(d: Interaction, type: number, data?: u
 	}
 }
 
-const sentAt = new Map<string, number>();
+const sentAt = boundedMap<string, number>(500, { lru: true });
 export const lastSendAt = (target: string): number => sentAt.get(target) ?? 0;
-const unplaced = new Set<string>();
+const unplaced = boundedSet<string>(500);
 
 export function isRetryable(error: unknown): boolean {
 	const m = /^Error: discord \S+ \S+: (\d{3})/.exec(String(error));

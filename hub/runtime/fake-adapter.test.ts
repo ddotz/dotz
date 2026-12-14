@@ -131,7 +131,7 @@ test("orchestrator: idle -> working -> final -> idle, then a rate limit pauses a
 	await advance(4000);
 	await agent.push({ type: "session", ref: join(DATA, "fake-session.jsonl") });
 	expect(o.orch.status).toBe("idle");
-	expect(agent.calls).toEqual([expect.stringMatching(/^send:prompt:\[dotz gateway\]/), "watchSubagents", "refreshSession"]);
+	expect(agent.calls).toEqual([expect.stringMatching(/^send:prompt:\[dotz gateway\]/), "watchSubagents", "refreshSession", "refreshSession"]);
 
 	agent.calls.length = 0;
 	o.deliver("hello");
@@ -219,7 +219,7 @@ test("lane: launch -> working -> report -> idle, then a rate limit holds owner m
 	const lane = l.launch("fk", cwd, "Build it.\nDone when: tests pass");
 	const { opts, agent } = started.at(-1)!;
 	expect(opts).toMatchObject({ role: "lane", cwd, model: "anthropic/test-lane:medium", resume: undefined, env: { DOTZ_LANE: "fk" }, lane: { name: "fk", workerModel: "anthropic/test-worker:high", compactAt: 300000, keepRecent: 30000 } });
-	expect(agent.calls).toEqual(["watchSubagents", expect.stringMatching(/^send:prompt:Build it\./)]);
+	expect(agent.calls).toEqual(["watchSubagents", "refreshSession", expect.stringMatching(/^send:prompt:Build it\./)]);
 	await advance(3000);
 	await agent.push({ type: "session", ref: join(DATA, "fake-lane-session.jsonl") });
 	expect(lane.sessionFile).toBe(join(DATA, "fake-lane-session.jsonl"));

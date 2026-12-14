@@ -13,7 +13,8 @@ import { mailUnreplied } from "./unreplied.ts";
 export type NewMail = { to: string; cc?: string[]; subject?: string; body: string; files?: string[]; at: string };
 export type ComposeAnsweredCallback = (mailId: string, sentAt: number, subject?: string) => void;
 export type AnswerJudge = { call: ModelCall; sentRefs: () => ReadonlySet<string>; tell?: (target: string, text: string) => void; onComposeAnswered?: ComposeAnsweredCallback };
-export type AnsweredByNewMailDeps = { onComposeAnswered?: ComposeAnsweredCallback };
+export type AnsweredByNewMailDeps = { onComposeAnswered?: ComposeAnsweredCallback; prefetched?: { waiting?: MailRecord[]; compose?: DraftRec[] } };
+export const MAX_WAITING_CANDIDATES = 8;
 
 let judge: AnswerJudge | undefined;
 export const setAnswerJudge = (j: AnswerJudge | undefined): void => void (judge = j);
@@ -99,10 +100,17 @@ function flipComposeSuggest(d: DraftRec, at: string): void {
 	}
 }
 
+async function closeWaitingMail(key: string, sent: NewMail): Promise<void> {
+	setMailReply(key, "sent", sent.at);
+	for (const id of answerDrafts(key, { at: sent.at, how: "external" })) await emitClosedDraft(id);
+	broadcast({ kind: "mail_unreplied", target: mailTarget(key) });
+	judge?.tell?.(mailTarget(key), ANSWERED_NOTE(sent.subject ?? ""));
+}
+
 export async function closeAnsweredByNewMail(sent: NewMail, deps?: AnsweredByNewMailDeps): Promise<string[]> {
 	const onCompose = deps?.onComposeAnswered ?? judge?.onComposeAnswered;
 	const sentMs = Date.parse(sent.at);
-	const composeAll = pendingComposeCandidates({ to: sent.to, cc: sent.cc?.join(", "), at: sent.at });
+	const composeAll = deps?.prefetched?.compose ?? pendingComposeCandidates({ to: sent.to, cc: sent.cc?.join(", "), at: sent.at });
 	const sentBase = baseSubject(sent.subject ?? "");
 	const fastSubj = sentBase && sentBase !== "(제목 없음)" ? sentBase : "";
 	const fastClosed: string[] = [];
@@ -120,9 +128,25 @@ export async function closeAnsweredByNewMail(sent: NewMail, deps?: AnsweredByNew
 		}
 	}
 
-	const waiting = judge ? waitingFrom({ to: sent.to, cc: sent.cc?.join(", "), at: sent.at }, judge.sentRefs()) : [];
-	if (!judge || (!waiting.length && !remCompose.length)) return fastClosed;
+	const waitingAll = deps?.prefetched?.waiting ?? (judge ? waitingFrom({ to: sent.to, cc: sent.cc?.join(", "), at: sent.at }, judge.sentRefs()) : []);
+	const fastClosedWaiting: string[] = [];
+	const remWaiting: MailRecord[] = [];
+	for (const m of waitingAll) {
+		const mBase = baseSubject(m.subject ?? "");
+		if (fastSubj && mBase === fastSubj) {
+			await closeWaitingMail(m.key, sent);
+			fastClosedWaiting.push(m.key);
+		} else {
+			remWaiting.push(m);
+		}
+	}
 
+	if (!judge || (!remWaiting.length && !remCompose.length)) return [...fastClosedWaiting, ...fastClosed];
+
+	const waiting =
+		remWaiting.length > MAX_WAITING_CANDIDATES
+			? [...remWaiting].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, MAX_WAITING_CANDIDATES)
+			: remWaiting;
 	const candidates = [
 		...waiting.map(m => ({ subject: m.subject, text: textOf(m) })),
 		...remCompose.map(d => ({ subject: d.subject ?? subjectKey(d.item?.subject ?? "") ?? "", text: composePromptText(d) })),
@@ -135,10 +159,7 @@ export async function closeAnsweredByNewMail(sent: NewMail, deps?: AnsweredByNew
 		if (n <= waiting.length) {
 			const key = waiting[n - 1]!.key;
 			closedWaiting.push(key);
-			setMailReply(key, "sent", sent.at);
-			for (const id of answerDrafts(key, { at: sent.at, how: "external" })) await emitClosedDraft(id);
-			broadcast({ kind: "mail_unreplied", target: mailTarget(key) });
-			judge.tell?.(mailTarget(key), ANSWERED_NOTE(sent.subject ?? ""));
+			await closeWaitingMail(key, sent);
 		} else {
 			const d = remCompose[n - 1 - waiting.length]!;
 			if (answerDraftById(d.id, { at: sent.at, how: "external" })) {
@@ -150,9 +171,9 @@ export async function closeAnsweredByNewMail(sent: NewMail, deps?: AnsweredByNew
 		}
 	}
 	const total = waiting.length + remCompose.length;
-	const summary = [...closedWaiting, ...fastClosed, ...closedCompose];
+	const summary = [...fastClosedWaiting, ...closedWaiting, ...fastClosed, ...closedCompose];
 	log(`new mail to ${total} waiting item(s) of its recipient: ${summary.length ? `answers ${summary.join(", ")}, now answered` : "answers none"}`);
-	return [...closedWaiting, ...fastClosed, ...closedCompose];
+	return summary;
 }
 
 /** Triggers non-blocking answered-by-new-mail matching (with lazy body read if needed) when outgoing recipient matches waiting mails or pending compose drafts. */
@@ -161,12 +182,12 @@ export function triggerOutgoingCheck(
 	readBody: (source: string, id: string, account?: string) => Promise<string | undefined>,
 	deps?: AnsweredByNewMailDeps,
 ): void {
-	const hasWaiting = judge ? waitingFrom({ to: out.to, cc: out.cc, at: out.at }, judge.sentRefs()).length > 0 : false;
-	const hasCompose = pendingComposeCandidates({ to: out.to, cc: out.cc, at: out.at }).length > 0;
-	if (!hasWaiting && !hasCompose) return;
+	const waiting = judge ? waitingFrom({ to: out.to, cc: out.cc, at: out.at }, judge.sentRefs()) : [];
+	const compose = pendingComposeCandidates({ to: out.to, cc: out.cc, at: out.at });
+	if (!waiting.length && !compose.length) return;
 	void (async () => {
 		let body = out.body?.trim() ? out.body : storedBodyText(out.key) ?? "";
 		if (!body) body = (await readBody(out.source, out.id, out.account).catch(e => { log(`outgoing ${out.key}: body read failed: ${(e as Error).message}`); return undefined; })) ?? out.summary ?? "";
-		await closeAnsweredByNewMail({ to: out.to ?? "", ...(out.cc ? { cc: out.cc.split(",").map(s => s.trim()).filter(Boolean) } : {}), subject: out.subject, body, at: out.at }, deps);
+		await closeAnsweredByNewMail({ to: out.to ?? "", ...(out.cc ? { cc: out.cc.split(",").map(s => s.trim()).filter(Boolean) } : {}), subject: out.subject, body, at: out.at }, { ...deps, prefetched: { waiting, compose } });
 	})().catch(e => log(`outgoing ${out.key}: answered-by-new-mail check failed: ${(e as Error).message}`));
 }

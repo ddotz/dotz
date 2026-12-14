@@ -264,7 +264,7 @@ function chatReuse(s) {
   return true;
 }
 function onActivity(a) {
-  if (a.source === "orchestrator" || a.type === "turn_start" || a.type === "turn_end" || a.type === "status") scheduleState();
+  if (a.type === "turn_start" || a.type === "turn_end" || a.type === "status" || a.type === "error" || (a.source === "orchestrator" && S && S.orchestrator && S.orchestrator.status !== "working")) scheduleState();
   ingestAct(a); todoActivity(a);
   if (a.type === "turn_end" && isLaneT(targetOfSource(a.source))) noteDone(targetOfSource(a.source), a.ts, true);
 }

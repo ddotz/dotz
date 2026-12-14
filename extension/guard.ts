@@ -25,7 +25,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { writeAtomic } from "../firstrun/atomic.ts";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -191,11 +191,32 @@ function statePath(cwd: string, lane?: string): string {
 	return stateFile(stateDir(host), cwd, lane);
 }
 
+function quarantineCorrupt(file: string, error: unknown): void {
+	debug({ phase: "state-corrupt", file, message: String(error) });
+	try {
+		renameSync(file, `${file}.corrupt-${Date.now()}`);
+	} catch (renameErr) {
+		debug({ phase: "state-quarantine-error", file, message: String(renameErr) });
+	}
+}
+
 function loadState(cwd: string): ProjectState {
 	const lane = stateOwner();
+	const file = statePath(cwd, lane);
+	let raw: string;
 	try {
-		return { ...JSON.parse(readFileSync(statePath(cwd, lane), "utf8")), cwd, lane };
-	} catch {
+		raw = readFileSync(file, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") debug({ phase: "state-read-error", file, message: String(error) });
+		return { cwd, lane, workers: {} };
+	}
+	try {
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("worker state is not a JSON object");
+		const workers = parsed.workers && typeof parsed.workers === "object" && !Array.isArray(parsed.workers) ? parsed.workers : {};
+		return { ...parsed, cwd, lane, workers };
+	} catch (error) {
+		quarantineCorrupt(file, error);
 		return { cwd, lane, workers: {} };
 	}
 }
@@ -207,21 +228,30 @@ function saveState(state: ProjectState): void {
 		const finished = worker.status !== "running" && (!worker.patch || worker.applied);
 		if (finished || worker.spawnedAt < cutoff) {
 			delete state.workers[id];
-			// Tombstone: old task-result blocks in the session history would otherwise recreate the worker as unapplied.
-			// A lost worker never produced a result block, so it gets none: if it does finish after all, its result is tracked.
 			if (worker.status !== "lost") (state.settled ??= {})[id] = now;
 		}
 	}
-	// Another omp process (a second session in this lane) may have written tombstones since this one loaded the file.
+	const file = statePath(state.cwd, state.lane);
 	try {
-		const onDisk: ProjectState = JSON.parse(readFileSync(statePath(state.cwd, state.lane), "utf8"));
-		for (const [id, at] of Object.entries(onDisk.settled ?? {})) if (!state.workers[id]) (state.settled ??= {})[id] ??= at;
-	} catch {}
+		const onDisk: ProjectState = JSON.parse(readFileSync(file, "utf8"));
+		if (onDisk && typeof onDisk === "object" && !Array.isArray(onDisk)) {
+			for (const [id, at] of Object.entries(onDisk.settled ?? {})) if (!state.workers[id]) (state.settled ??= {})[id] ??= at;
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+			if (error instanceof SyntaxError) quarantineCorrupt(file, error);
+			else debug({ phase: "state-merge-error", file, message: String(error) });
+		}
+	}
 	if (state.settled) {
 		for (const [id, at] of Object.entries(state.settled)) if (at < now - SETTLED_MAX_AGE_MS) delete state.settled[id];
 	}
-	mkdirSync(stateDir(host), { recursive: true });
-	writeAtomic(statePath(state.cwd, state.lane), `${JSON.stringify(state, null, 2)}\n`);
+	try {
+		mkdirSync(stateDir(host), { recursive: true });
+		writeAtomic(file, `${JSON.stringify(state, null, 2)}\n`);
+	} catch (error) {
+		debug({ phase: "state-save-error", file, message: String(error) });
+	}
 }
 
 export function stateSummary(state: ProjectState, previousSession: boolean, projects = OMO_PROJECTS): string | undefined {
@@ -307,6 +337,33 @@ function stripEffort(pi: { on(name: string, handler: (event: RepeatEvent) => unk
 	return () => false;
 }
 
+function hasOrchState(ctx: any): boolean {
+	const sm = ctx?.sessionManager;
+	const entries: unknown = sm?.getBranch?.() ?? sm?.getEntries?.();
+	if (Array.isArray(entries)) {
+		let from = 0;
+		for (let i = entries.length - 1; i >= 0; i--) {
+			if ((entries[i] as { type?: string } | undefined)?.type === "compaction") {
+				from = i + 1;
+				break;
+			}
+		}
+		return entries.slice(from).some((e: any) => e?.customType === "orchestrator-state" || e?.message?.customType === "orchestrator-state");
+	}
+	const file = sm?.getSessionFile?.();
+	if (typeof file === "string" && file && existsSync(file)) {
+		try {
+			const raw = readFileSync(file, "utf8");
+			const lastCompact = raw.lastIndexOf('"type":"compaction"');
+			const tail = lastCompact >= 0 ? raw.slice(lastCompact) : raw;
+			return tail.includes('"customType":"orchestrator-state"');
+		} catch (error) {
+			debug({ phase: "session-read-error", file, message: String(error) });
+		}
+	}
+	return false;
+}
+
 /** Installs the worker guard and returns whether the guard knows a worker as running (a write to its agent:// steers it, not revives it). Off or deferred to an installed copy, it knows none. The payload of a coding lane (DOTZ_CODING_HARNESS) is the exception: its own orchestrator-guard covers the generic checks, so dotz keeps only the rules it lacks (guard-dotz.ts) and reads the payload's worker state. */
 export function installGuard(pi: any, config: GuardConfig = loadGuardConfig()): WorkerRunning {
 	if (!config.enabled) return stripEffort(pi);
@@ -340,11 +397,11 @@ export function installGuard(pi: any, config: GuardConfig = loadGuardConfig()): 
 	const injectState = (ctx: any, previousSession: boolean) => {
 		const current = projectState(ctx);
 		if (refreshApplied(current, [], true)) saveState(current);
-		const state = stateSummary(current, previousSession), summary = [callRules(config), state].filter(Boolean).join("\n");
+		const state = stateSummary(current, previousSession);
+		const rules = previousSession && hasOrchState(ctx) ? "" : callRules(config);
+		const summary = [rules, state].filter(Boolean).join("\n");
 		debug({ phase: "state-inject", previousSession, summary });
-		pi.sendMessage({ customType: "orchestrator-state", content: summary, display: Boolean(state) }, { deliverAs: "nextTurn" });
-		// A worker still "running" from an earlier omp process died with it: report it once above, then settle it so it
-		// does not reappear as an open worker at every later session start.
+		if (summary) pi.sendMessage({ customType: "orchestrator-state", content: summary, display: Boolean(state) }, { deliverAs: "nextTurn" });
 		if (previousSession) {
 			let lost = false;
 			for (const worker of Object.values(current.workers)) {

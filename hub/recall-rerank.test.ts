@@ -123,4 +123,43 @@ describe("rerankHits", () => {
 		expect(await rerankHits(db, "q", [], dataDir, never)).toEqual({ hits: [] });
 		expect((await rerankHits(db, "q", [hit("a")], dataDir, never)).hits.map(h => h.id)).toEqual(["a"]);
 	});
+
+	test("rerankDocs prepends compact [project/room/date] header when metadata is present", () => {
+		const tsMs = Date.parse("2026-12-10T03:00:00Z");
+		db.query("INSERT INTO docs(id, file, line, off, ts_ms, room, project, owner, answer) VALUES (?, 'f.jsonl', 1, 0, ?, 'web', 'alpha', ?, ?)").run("m1", tsMs, "owner q", "bot a");
+		expect(rerankDocs(db, ["m1"])).toEqual(["[alpha/web/2026-12-10]\nowner q\nbot a"]);
+	});
+
+	test("rerankHits blends normalized reranker score with project boost and 14-day recency decay", async () => {
+		const nowMs = Date.parse("2026-12-14T12:00:00Z");
+		const oldMs = nowMs - 60 * 86_400_000;
+		const freshMs = nowMs - 86_400_000;
+		db.query("INSERT INTO docs(id, file, line, off, ts_ms, room, project, owner, answer) VALUES (?, 'f.jsonl', 1, 0, ?, 'web', 'other', ?, ?)").run("stale", oldMs, "stale doc", "ans");
+		db.query("INSERT INTO docs(id, file, line, off, ts_ms, room, project, owner, answer) VALUES (?, 'f.jsonl', 2, 0, ?, 'web', 'alpha', ?, ?)").run("recentProj", freshMs, "recent alpha", "ans");
+		db.query("INSERT INTO docs(id, file, line, off, ts_ms, room, project, owner, answer) VALUES (?, 'f.jsonl', 3, 0, ?, 'web', 'other', ?, ?)").run("irrelevant", oldMs, "noise", "ans");
+		const hits = [
+			{ ...hit("stale"), project: "other", room: "web" },
+			{ ...hit("recentProj"), project: "alpha", room: "web" },
+			{ ...hit("irrelevant"), project: "other", room: "web" },
+		];
+		const out = await rerankHits(
+			db,
+			"q",
+			hits,
+			dataDir,
+			loaded(scorer(docs => docs.map(d => (d.includes("stale doc") ? 2.1 : d.includes("recent alpha") ? 2.0 : 0.0)))),
+			{ project: "alpha", now: nowMs },
+		);
+		expect(out.hits.map(h => h.id)).toEqual(["recentProj", "stale", "irrelevant"]);
+
+		const dominant = await rerankHits(
+			db,
+			"q",
+			hits,
+			dataDir,
+			loaded(scorer(docs => docs.map(d => (d.includes("stale doc") ? 5.0 : 0.0)))),
+			{ project: "alpha", now: nowMs },
+		);
+		expect(dominant.hits[0]!.id).toBe("stale");
+	});
 });

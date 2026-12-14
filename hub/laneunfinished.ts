@@ -8,6 +8,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type BgWork, DEAD_WORK_MS, deadOmoWork, OMP_SOURCE } from "./bgwork.ts";
+import { boundedSet } from "./bounded.ts";
 import { log } from "./config.ts";
 import { msg } from "./i18n.ts";
 import { dir, hooks, type Lane, persist } from "./lanestate.ts";
@@ -43,7 +44,7 @@ export function staleSession(file: string, now = Date.now()): boolean {
 /** When the process now running the lane started (ms), undefined with none: an omp worker spawned since is that process's own. */
 export const liveSince = (lane: Lane): number | undefined => (lane.proc ? (lane.spawnedAt ?? 0) : undefined);
 /** Dead workers a resume already named. omp keeps no record a resume could close, so one is named once, not again for the same death (OmO's are closed by the resume). */
-export const named = new Set<string>();
+export const named = boundedSet<string>(1000);
 /** The lane's workers whose process died: OmO's still listed as running, omp's with no result after them and not named by an earlier resume. */
 export const deadWork = (lane: Lane): BgWork[] => deadOmoWork(lane.sessionFile, liveSince(lane)).filter(w => w.source !== OMP_SOURCE || !named.has(w.id));
 function workOf(file: string | undefined, workers: string[]): Unfinished {

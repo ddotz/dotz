@@ -3,12 +3,12 @@
 // first such message and parked after it sat idle; everything the gateway starts itself stays on `main`, the session that also
 // oversees the others. This module is the registry and the only one that knows the flag: with it off, every key is `main` and
 // nothing is ever spawned here. outbound.ts wires each instance's prompt queue and background-work view (setWiring).
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ledgerIn } from "./recall-parts.ts";
 import type { createBgWork } from "./bgwork.ts";
 import { quietOmoWork, runningOmoWorkers } from "./bgwork.ts";
-import { convIdleStopMin, convKinds, convMaxLive, convQuickChatOn, convSessionsOn, DATA_DIR, log as hubLog, NAME, orchestratorModel, selectorOf, writeAtomic } from "./config.ts";
+import { convIdleStopMin, convKinds, convMaxLive, convQuickChatOn, convSessionsOn, DATA_DIR, log as hubLog, NAME, orchestratorModel, readJsonOrQuarantine, selectorOf, writeAtomic } from "./config.ts";
 import { historyEvents, type HubEvent } from "./events.ts";
 import { readJson } from "./json-update.ts";
 import { mailByThread } from "./mail.ts";
@@ -311,10 +311,8 @@ export function createConvSessions(d: ConvDeps) {
 			const dir = join(root, name);
 			const stored = readMeta(join(dir, "state.json")) as Partial<ConvMeta>;
 			const pendingFile = join(dir, "pending.json");
-			let pending: Pending[] = [];
-			try {
-				if (existsSync(pendingFile)) pending = JSON.parse(readFileSync(pendingFile, "utf8"));
-			} catch {}
+			const rawPending = readJsonOrQuarantine<unknown>(pendingFile, () => [], { keepGood: false });
+			const pending: Pending[] = Array.isArray(rawPending) ? (rawPending as Pending[]) : [];
 			if (typeof stored.key !== "string" || !stored.key) continue;
 			if (!d.on()) {
 				if (pending.length) writeAtomic(pendingFile, "[]\n");

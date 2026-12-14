@@ -6,9 +6,10 @@
 // never on Fable and never at max or xhigh effort. State (last review, last cost) is kept in <DATA_DIR>/prompt-review.json.
 // `bun hub/prompt-review.ts --dry` builds the real prompt from the real data dir, prints its size and calls no model.
 import { createHash } from "node:crypto";
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { writeAtomic } from "./atomic.ts";
 import { type DoctorCheck, EVIDENCE_LINES, evidenceLines, type Finding, lineSubject } from "./doctor-types.ts";
 import { ENFORCED_RULES } from "./enforced-rules.ts";
 import { featurePrompt } from "./featuredirs.ts";
@@ -27,9 +28,9 @@ const LINE_MAX = 2_000;
 const KINDS = ["conflict", "duplicate", "outdated", "contradicts-code"] as const;
 export type ReviewKind = (typeof KINDS)[number];
 
-export type ReviewState = { lastReviewAt: number; lastTokens: { input: number; output: number } };
+export type ReviewState = { lastReviewAt: number; lastTokens: { input: number; output: number }; lastReviewHash?: string };
 export type ReviewCall = (prompt: string, opts: { maxOutputTokens: number; model?: string }) => Promise<{ text: string; usage: { input: number; output: number } }>;
-export type ReviewSkip = "budget" | "model" | "not-due";
+export type ReviewSkip = "budget" | "model" | "not-due" | "unchanged";
 export type ReviewResult = { findings: Finding[]; tokens: { input: number; output: number }; skipped?: ReviewSkip };
 export type ReviewContext = {
 	now: number;
@@ -39,6 +40,7 @@ export type ReviewContext = {
 	budgetTight: boolean | (() => boolean | Promise<boolean>);
 	/** The install's ordinary model selector ("<model>" or "<model>:<effort>"); undefined = the helper's default small model. */
 	model: string | undefined;
+	force?: boolean;
 	log?: (line: string) => void;
 };
 
@@ -56,16 +58,19 @@ export const reviewFile = (dataDir: string): string => join(dataDir, "prompt-rev
 export function readReviewState(dataDir: string): ReviewState | undefined {
 	try {
 		const raw = JSON.parse(readFileSync(reviewFile(dataDir), "utf8"));
-		return raw && typeof raw.lastReviewAt === "number" ? { lastReviewAt: raw.lastReviewAt, lastTokens: { input: Number(raw.lastTokens?.input) || 0, output: Number(raw.lastTokens?.output) || 0 } } : undefined;
+		if (!raw || typeof raw.lastReviewAt !== "number") return undefined;
+		return {
+			lastReviewAt: raw.lastReviewAt,
+			lastTokens: { input: Number(raw.lastTokens?.input) || 0, output: Number(raw.lastTokens?.output) || 0 },
+			...(typeof raw.lastReviewHash === "string" && raw.lastReviewHash ? { lastReviewHash: raw.lastReviewHash } : {}),
+		};
 	} catch {
-		return undefined; // no review yet, or an unreadable file: the first-run rule applies
+		return undefined;
 	}
 }
 
 function writeReviewState(dataDir: string, state: ReviewState): void {
-	const tmp = `${reviewFile(dataDir)}.tmp`;
-	writeFileSync(tmp, JSON.stringify(state));
-	renameSync(tmp, reviewFile(dataDir));
+	writeAtomic(reviewFile(dataDir), JSON.stringify(state));
 }
 
 /** Weekly; early (but never within 3 days of the last one) when the text really grew; the first run is due. */
@@ -205,18 +210,24 @@ function reviewContract(dataDir: string, pkg: string): ReturnType<typeof recallC
 	return { text, parts: { identity, mode, rules, features, lessons, owner: "", boundaries, setups: "", state: "" }, modeFile: read.modeFile };
 }
 
+const contractHashOf = (contract: string): string => createHash("sha256").update(contract).digest("hex");
+
 export async function runPromptReview(ctx: ReviewContext): Promise<ReviewResult> {
 	const log = ctx.log ?? ((line: string) => console.error(line));
 	const growth = (() => {
 		const health = readState(ctx.dataDir);
 		return health ? promptGrowth(health) : false;
 	})();
-	if (!reviewDue(readReviewState(ctx.dataDir), ctx.now, growth)) return { findings: [], tokens: none, skipped: "not-due" };
+	const prevState = readReviewState(ctx.dataDir);
+	if (!ctx.force && !reviewDue(prevState, ctx.now, growth)) return { findings: [], tokens: none, skipped: "not-due" };
 	if (modelRefused(ctx.model)) return { findings: [], tokens: none, skipped: "model" };
+
+	const pkg = join(import.meta.dir, ".."), read = reviewContract(ctx.dataDir, pkg), contract = fitContract(read);
+	const contractHash = contractHashOf(contract);
+	if (!ctx.force && prevState?.lastReviewHash && prevState.lastReviewHash === contractHash) return { findings: [], tokens: none, skipped: "unchanged" };
 	const tight = typeof ctx.budgetTight === "function" ? await ctx.budgetTight() : ctx.budgetTight;
 	if (tight) return { findings: [], tokens: none, skipped: "budget" };
 
-	const pkg = join(import.meta.dir, ".."), read = reviewContract(ctx.dataDir, pkg), contract = fitContract(read);
 	const rules = ruleSources(ctx.dataDir, pkg, read.parts, read.modeFile), sources = [...rules, { path: join(ctx.dataDir, "identity", "IDENTITY.md"), file: join("identity", "IDENTITY.md") }];
 	const ownPkg = new RegExp(`${pkg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\w)`, "g");
 	let reply: Awaited<ReturnType<ReviewCall>>;
@@ -227,8 +238,7 @@ export async function runPromptReview(ctx: ReviewContext): Promise<ReviewResult>
 		return { findings: [], tokens: none };
 	}
 	const tokens = { input: reply.usage.input, output: reply.usage.output };
-	// The call is spent whatever it answered: the next review is due after the interval, not at the next run.
-	writeReviewState(ctx.dataDir, { lastReviewAt: ctx.now, lastTokens: tokens });
+	writeReviewState(ctx.dataDir, { lastReviewAt: ctx.now, lastTokens: tokens, lastReviewHash: contractHash });
 	const items = parseReview(reply.text.slice(0, 20_000));
 	if (!items) {
 		log("prompt review: the reply was not a JSON list; no findings");

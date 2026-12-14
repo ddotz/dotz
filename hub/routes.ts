@@ -1,6 +1,7 @@
 // HTTP routing of the hub: the install files, the identity check and the first part of the route chain; the rest is routes-settings.ts and routes-lanes.ts.
 // Split out of main.ts; the restart hooks come from main as plumbing, so this module never imports it.
 import { readFileSync } from "node:fs";
+import { boundedMap } from "./bounded.ts";
 import { dropAnsweredMailDraft } from "./draft-drop.ts";
 import { approvalRoute, webAnswer } from "./approval-wire.ts";
 import { replies, setReplyBot } from "./reply-wire.ts";
@@ -150,7 +151,7 @@ const compactingNow = (ctx: { compaction?: { state?: string } } | undefined): bo
 // Every 30 s: a conversation (main, a conversation session or a session) resting with plan tasks left and nothing to wait for is told to go on
 // (runstate.ts stallStep); `nudge` delivers the prompt into that conversation's own session.
 export function startStallSweep(nudge: (conversation: string, r: RunState) => void): void {
-	const told = new Map<string, StallMemo>();
+	const told = boundedMap<string, StallMemo>(500);
 	const timer = setInterval(() => {
 		try {
 			const runs = stateRuns(), now = Date.now();
@@ -177,9 +178,8 @@ function liveConvWorks(): Map<string, ConvWork> {
 	return works;
 }
 // The run state of every conversation (/api/state `runs`): what each session is doing, and when it is idle with plan tasks left, why.
-function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks()): Record<string, RunState> {
+function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = bgWork.list()): Record<string, RunState> {
 	const nowMs = Date.now();
-	const works = bgWork.list();
 	const running = works.filter(w => w.status === "running");
 	const deferred = queue.deferredOpen();
 	const asks = openDecisionNotices()
@@ -295,11 +295,11 @@ async function cancelWorkOfAnySession(id: string, source?: string): Promise<Canc
 	for (const lane of lanes.values()) if (!stopped.ok && stopped.status === 404) stopped = await cancelInSession(id, `lane:${lane.name}`);
 	return stopped;
 }
-export const stateWaitlist = (convWorks?: Map<string, ConvWork>) => buildWaitlist({
+export const stateWaitlist = (convWorks?: Map<string, ConvWork>, summary = laneSummary(), mainWorks?: ReturnType<typeof bgWork.list>) => buildWaitlist({
 	deferred: limitWaits(join(DATA_DIR, "state.json")),
-	lanes: laneSummary(),
+	lanes: summary,
 	work: [
-		...bgWork.queuedWork(),
+		...(mainWorks ? mainWorks.filter(w => w.status === "running" && w.queued) : bgWork.queuedWork()),
 		...(convWorks
 			? [...convWorks.values()].flatMap(({ conv: c, list }) => list.filter(w => w.status === "running" && w.queued).map(w => ({ ...w, target: c.primary })))
 			: convs.conversations().filter(c => convs.live(c)).flatMap(c => c.bg.queuedWork().map(w => ({ ...w, target: c.primary })))),
@@ -380,10 +380,101 @@ async function peerDenied(req: Request, url: URL, srv: Server<unknown> | undefin
 	return devices ? devices.denied(req, url) : webAccess.mode() === "local" ? localLogin.hint(req, srv?.requestIP(req)?.address) : new Response("forbidden", { status: 403 });
 }
 
+function publicPreambleRoute(req: Request, url: URL, tailnet: boolean): Response | Promise<Response> | undefined {
+	const appFile = req.method === "GET" || req.method === "HEAD" ? APP_FILES[url.pathname] : undefined;
+	if (appFile && url.pathname === "/manifest.webmanifest") {
+		return new Response(req.method === "HEAD" ? null : manifestBody(appFile[0]), { headers: { "Content-Type": appFile[1], "Cache-Control": "no-cache" } });
+	}
+	if (appFile) return new Response(req.method === "HEAD" ? null : url.pathname === "/sw.js" ? swScript(committedText(appFile[0]) ?? readFileSync(join(import.meta.dir, "..", "web", appFile[0]), "utf8")) : committedText(appFile[0]) ?? Bun.file(join(import.meta.dir, "..", "web", appFile[0])), { headers: { "Content-Type": appFile[1], "Cache-Control": url.pathname === "/sw.js" || url.pathname.endsWith(".webmanifest") ? "no-cache" : "public, max-age=86400" } });
+	if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/api/peer-info") return json({ name: resolveName(cfg.web?.machine_name, machineHost()) });
+	if (req.method === "POST" && url.pathname === PAIR_PATH) return tailnet ? (ambientWrite(req, url.pathname) ?? handlePair(req, { ownLogin })) : refuse("pairing outside the tailnet", req);
+	return undefined;
+}
+
+async function webAccessOnboardRoute(req: Request): Promise<Response> {
+	if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+	const b = await body(req);
+	if (b.mode === "local") {
+		try {
+			await webAccess.change({ mode: "local" });
+		} catch (error) {
+			if (error instanceof WebAccessError) return json({ error: error.message }, 400);
+			throw error;
+		}
+		return json(onboardingService().markDone("web-access"));
+	}
+	if (b.mode !== "cloudflare") return json({ error: "mode must be cloudflare or local" }, 400);
+	const hostname = typeof b.hostname === "string" ? b.hostname.trim() : "";
+	if (hostname) saveWebAccessInput(DATA_DIR, { hostname });
+	return json(onboardingService().start("web-access"));
+}
+
+async function projectsAndKeysRoute(req: Request, url: URL, parts: string[]): Promise<Response | undefined> {
+	if (url.pathname === "/api/projects" && (req.method === "PUT" || req.method === "POST")) {
+		try {
+			const b = await body(req);
+			return json(req.method === "PUT" ? saveProject(b).record : await createProject(b, createDeps((key, model) => changeTarget(key, { req, model, ownerMessage: b.owner_message }), resolveModel), isAgentRequest(req)));
+		} catch (error) {
+			return json({ error: (error as Error).message }, error instanceof ProjectCreateError || error instanceof ControlError ? error.status : 400);
+		}
+	}
+	if (url.pathname === "/api/projects" && req.method === "GET") return json({ projects: loadProjects() });
+	const projectDelete = /^\/api\/projects\/([^/]+)(\/delete-plan)?$/.exec(url.pathname);
+	if (projectDelete && ((projectDelete[2] && req.method === "GET") || (!projectDelete[2] && req.method === "DELETE"))) {
+		const key = decodeURIComponent(projectDelete[1]!);
+		try {
+			if (projectDelete[2]) return json(planDelete(key));
+			return json(await deleteProject(key, { archive: (await body(req)).archive !== false }));
+		} catch (error) {
+			return json({ error: (error as Error).message }, error instanceof ProjectDeleteError ? error.status : 400);
+		}
+	}
+	if (url.pathname === "/api/todo" && req.method === "GET") {
+		const target = url.searchParams.get("target") ?? "main";
+		if (target !== "main" && target !== QUICK && !target.startsWith("lane:") && !isProjectTarget(target)) return json({ error: "target must be main, quick, lane:<name> or ch:<id>" }, 400);
+		const lane = target.startsWith("lane:") ? lanes.get(target.slice(5)) : undefined;
+		if (target.startsWith("lane:") && !lane) return json({ error: `no lane ${target.slice(5)}` }, 404);
+		return json(lane ? laneTodo(lane) : readTodo(target === QUICK ? convs.get(QUICK)?.o.orch.sessionFile : orch.sessionFile));
+	}
+	if (parts[0] === "api" && parts[1] === "apikeys") {
+		try {
+			if (req.method === "GET" && parts.length === 2) return json(keysView());
+			if (req.method === "PUT" && parts.length === 2) {
+				const b = await body(req);
+				return json(b.from === "omo" ? await importOmoKey() : await saveKey(String(b.provider ?? ""), String(b.key ?? "")));
+			}
+			if (req.method === "DELETE" && parts.length === 3) return json(deleteKey(parts[2]));
+			return json({ error: "not found" }, 404);
+		} catch (error) {
+			return json({ error: (error as Error).message }, error instanceof ControlError ? error.status : 400);
+		}
+	}
+	return undefined;
+}
+
+async function workerActionRoute(req: Request, url: URL, peer: PeerCheck, id: string, action: string): Promise<Response> {
+	if (action === "cancel") {
+		const r = await cancelWorkOfAnySession(id, url.searchParams.get("source") ?? undefined);
+		if (r.ok) workRows.stopped(id);
+		return r.ok ? json({ ok: true, item: bgWork.list().find(w => w.id === id) }) : json({ error: r.error }, r.status);
+	}
+	const w = bgWork.list().find(x => x.id === id);
+	if (!w) return json({ error: "이 작업을 찾을 수 없어요" }, 404);
+	if (w.status !== "failed") return json({ error: w.status === "running" ? "아직 하고 있는 작업이에요" : "이미 끝난 작업이에요" }, 409);
+	const to = workConversation(w.target, thread => mailByThread(thread)?.key);
+	const mail = to.startsWith("mail:") ? mailByKey(to.slice(5)) : undefined;
+	try {
+		const project = to.startsWith("ch:") ? projectTarget(to, discord.channels.work) : undefined;
+		await sendWeb({ mail, project, settings: to.startsWith("settings:") ? to.slice(9) : undefined, channel: "web", text: retryText(w, w.reply_to ? ownerMessage(w.reply_to)?.text : undefined), mode: "default", login: callerLogin(req, peer) });
+	} catch (error) {
+		return json({ error: (error as Error).message }, 409);
+	}
+	return json({ ok: true, to });
+}
+
 export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGateway, restartGatewayNow, mailDeps, mailReconcile }: RestartHooks): (req: Request, srv?: Server<unknown>) => Promise<Response> {
 	lastCardSync = 0;
 	const setupGate = createSetupGate({ dir: DATA_DIR, localHeaders: () => localLogin.sessionHeaders(), restart: () => void restartGatewayNow(), providers: routeSettings, log });
-	// Before any onboarding route can run: the real browser/exec, a gateway restart only after a flow changed config, and the live web-access switch.
 	setOnboardDeps(
 		defaultOnboardDeps(DATA_DIR, {
 			restart: async () => void restartGateway(),
@@ -394,58 +485,28 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 	);
 	const handle = async (req: Request, srv?: Server<unknown>): Promise<Response> => {
 		const url = new URL(req.url);
-		const tailnet = await entryHost(req, srv?.port ?? PORT, tailnetName, webAccess.hostname()); if (tailnet instanceof Response) return tailnet; // entry check (hub/entry-check.ts); true: this came through tailscale serve, so a tailnet login counts
-		// The install files (manifest, service worker, icons) are public and secret-free, like any app store listing: a browser
-		// or OS fetch that carries no tailnet identity (icon or manifest fetch, SW update check) must still get them, or the
-		// phone falls back to a plain shortcut. Everything else stays behind the identity check.
-		const appFile = req.method === "GET" || req.method === "HEAD" ? APP_FILES[url.pathname] : undefined;
-		// The install name is the owner's assistant name, not the project's; `gateway` is what another computer recognises a gateway by (hub/peers.ts).
-		if (appFile && url.pathname === "/manifest.webmanifest") {
-			return new Response(req.method === "HEAD" ? null : manifestBody(appFile[0]), { headers: { "Content-Type": appFile[1], "Cache-Control": "no-cache" } });
-		}
-		if (appFile) return new Response(req.method === "HEAD" ? null : url.pathname === "/sw.js" ? swScript(committedText(appFile[0]) ?? readFileSync(join(import.meta.dir, "..", "web", appFile[0]), "utf8")) : committedText(appFile[0]) ?? Bun.file(join(import.meta.dir, "..", "web", appFile[0])), { headers: { "Content-Type": appFile[1], "Cache-Control": url.pathname === "/sw.js" || url.pathname.endsWith(".webmanifest") ? "no-cache" : "public, max-age=86400" } });
-		// The other gateways read this computer's chosen name here (hub/peers.ts); it is a display name, no secret, so it is public like the manifest.
-		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/api/peer-info") return json({ name: resolveName(cfg.web?.machine_name, machineHost()) });
-		// Pairing gates itself (only this node's own tailscale login gets a token, hub/peer-pair.ts) but still passes the write check first (another site's page, a non-JSON body).
-		if (req.method === "POST" && url.pathname === PAIR_PATH) return tailnet ? (ambientWrite(req, url.pathname) ?? handlePair(req, { ownLogin })) : refuse("pairing outside the tailnet", req);
-		// A request with the peer header gets only the peer paths (hub/peer-auth.ts); a good one skips the owner check, a bad one never reaches it.
+		const tailnet = await entryHost(req, srv?.port ?? PORT, tailnetName, webAccess.hostname()); if (tailnet instanceof Response) return tailnet;
+		const pub = publicPreambleRoute(req, url, tailnet);
+		if (pub) return pub;
 		const devices = webAccess.devices();
 		const cfAccess = webAccess.cfAccess();
 		const pairing = await devices?.pairRoute(req, url, cfAccess ? r => cfAccess.verifyRequest(r) : undefined);
 		if (pairing) return pairing;
 		const peer = checkPeer(req, undefined, tailnet);
 		if (peer === "denied") return new Response("forbidden", { status: 403 });
-		// The login link and the login page's request are answered before the owner check (they are how a browser becomes the owner); a peer request never gets here (checkPeer above).
 		if (peer === "none" && req.method === "GET" && url.pathname === "/local-login") return localLogin.page(req, url, webAccess.mode(), srv?.requestIP(req)?.address);
 		if (peer === "none" && req.method === "POST" && url.pathname === "/local-login/request") return localLogin.request(req, url, webAccess.mode(), srv?.requestIP(req)?.address);
 		if (peer === "none" && req.method === "GET" && url.pathname === "/local-login/status") return localLogin.status(req, url, webAccess.mode(), srv?.requestIP(req)?.address);
 		if (peer === "none") { const r = await setupGate.route(req, url, srv?.requestIP(req)?.address); if (r) return r; }
 		if (peer === "none") { const r = await peerDenied(req, url, srv, tailnet, cfAccess, devices); if (r) return r; }
-		if (peer === "none") { const r = ambientWrite(req, url.pathname); if (r) return r; } // a cookie or tailnet login writes only from its own page
+		if (peer === "none") { const r = ambientWrite(req, url.pathname); if (r) return r; }
 		const deviceApi = peer === "none" ? await devices?.apiRoute(req, url) : undefined;
 		if (deviceApi) return deviceApi;
 		const accessApi = peer === "none" ? await webAccessRoute(req, url, webAccess) : undefined;
 		if (accessApi) return accessApi;
 		const loginLink = peer === "none" ? localLogin.loginLink(req, url, { port: PORT, tokenOk: tokenOk(req), local: localBrowser(req, srv?.requestIP(req)?.address) }) : undefined;
 		if (loginLink) return loginLink;
-		// 설정 → 웹 접속: Cloudflare starts the onboarding flow, 이 컴퓨터만 records the mode and is done at once. Neither answer carries a secret.
-		if (peer === "none" && url.pathname === "/api/web-access/onboard") {
-			if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
-			const b = await body(req);
-			if (b.mode === "local") {
-				try {
-					await webAccess.change({ mode: "local" });
-				} catch (error) {
-					if (error instanceof WebAccessError) return json({ error: error.message }, 400);
-					throw error;
-				}
-				return json(onboardingService().markDone("web-access"));
-			}
-			if (b.mode !== "cloudflare") return json({ error: "mode must be cloudflare or local" }, 400);
-			const hostname = typeof b.hostname === "string" ? b.hostname.trim() : "";
-			if (hostname) saveWebAccessInput(DATA_DIR, { hostname });
-			return json(onboardingService().start("web-access"));
-		}
+		if (peer === "none" && url.pathname === "/api/web-access/onboard") return webAccessOnboardRoute(req);
 		const peerResponse = (await peers.route(req, url)) ?? (await fleet.route(req, url));
 		if (peerResponse) return peerResponse;
 		// 화면 공유 (hub/remote-desktop.ts): /desk/, /api/desk/*, the peer's Chrome opener; null = upgraded to a websocket.
@@ -486,48 +547,8 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		if (harnessUpdateResponse) return harnessUpdateResponse;
 		const customResponse = await customRoute(req, url, { lanes: () => withHomes(laneSummary(), discord.channels), channels: () => discord.channels, work: () => bgWork.list(), send: (target, text, login) => sendWeb({ ...(target === "main" ? {} : { lane: target.slice(5) }), channel: "web", text, mode: "default", login }), caller: callerLogin(req, peer), machine: () => resolveName(cfg.web?.machine_name, machineHost()), peerProjects });
 		if (customResponse) return customResponse;
-		// Project records (hub/projects.ts) and the todo strip (hub/todo.ts), docs/layers.md §4.
-		if (url.pathname === "/api/projects" && (req.method === "PUT" || req.method === "POST")) {
-			try {
-				const b = await body(req);
-				return json(req.method === "PUT" ? saveProject(b).record : await createProject(b, createDeps((key, model) => changeTarget(key, { req, model, ownerMessage: b.owner_message }), resolveModel), isAgentRequest(req)));
-			} catch (error) {
-				return json({ error: (error as Error).message }, error instanceof ProjectCreateError || error instanceof ControlError ? error.status : 400);
-			}
-		}
-		if (url.pathname === "/api/projects" && req.method === "GET") return json({ projects: loadProjects() });
-		// Deleting a project (hub/projectdelete.ts): GET .../delete-plan lists what would go, DELETE {archive?: false} does it.
-		const projectDelete = /^\/api\/projects\/([^/]+)(\/delete-plan)?$/.exec(url.pathname);
-		if (projectDelete && ((projectDelete[2] && req.method === "GET") || (!projectDelete[2] && req.method === "DELETE"))) {
-			const key = decodeURIComponent(projectDelete[1]!);
-			try {
-				if (projectDelete[2]) return json(planDelete(key));
-				return json(await deleteProject(key, { archive: (await body(req)).archive !== false }));
-			} catch (error) {
-				return json({ error: (error as Error).message }, error instanceof ProjectDeleteError ? error.status : 400);
-			}
-		}
-		if (url.pathname === "/api/todo" && req.method === "GET") {
-			const target = url.searchParams.get("target") ?? "main";
-			if (target !== "main" && target !== QUICK && !target.startsWith("lane:") && !isProjectTarget(target)) return json({ error: "target must be main, quick, lane:<name> or ch:<id>" }, 400);
-			const lane = target.startsWith("lane:") ? lanes.get(target.slice(5)) : undefined;
-			if (target.startsWith("lane:") && !lane) return json({ error: `no lane ${target.slice(5)}` }, 404);
-			return json(lane ? laneTodo(lane) : readTodo(target === QUICK ? convs.get(QUICK)?.o.orch.sessionFile : orch.sessionFile));
-		}
-		// API keys for fallback entries (hub/apikey-store.ts): GET shows masks only; PUT {provider, key} or {from: "omo"}; DELETE /api/apikeys/<provider>.
-		if (parts[0] === "api" && parts[1] === "apikeys") {
-			try {
-				if (req.method === "GET" && parts.length === 2) return json(keysView());
-				if (req.method === "PUT" && parts.length === 2) {
-					const b = await body(req);
-					return json(b.from === "omo" ? await importOmoKey() : await saveKey(String(b.provider ?? ""), String(b.key ?? "")));
-				}
-				if (req.method === "DELETE" && parts.length === 3) return json(deleteKey(parts[2]));
-				return json({ error: "not found" }, 404);
-			} catch (error) {
-				return json({ error: (error as Error).message }, error instanceof ControlError ? error.status : 400);
-			}
-		}
+		const projKeyRes = await projectsAndKeysRoute(req, url, parts);
+		if (projKeyRes) return projKeyRes;
 		if (url.pathname === "/api/health") return json({ ok: true });
 		if (req.method === "POST" && url.pathname === "/api/chart") return chartRoute(req);
 		if (url.pathname === "/api/peers" && (req.method === "GET" || req.method === "DELETE")) return req.method === "GET" ? json([...(await listPeers()), ...(await relayRows())]) : forgetRoute(url);
@@ -545,30 +566,13 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		if (req.method === "GET" && url.pathname === "/api/workers") return json({ items: bgWork.list() });
 		// 중단 (the worker's process ends; a lane's worker too) and 다시 맡기기 (its request goes to the orchestrator again, in its own conversation).
 		const workerAct = req.method === "POST" ? /^\/api\/workers\/([\w.~-]{1,80})\/(cancel|retry)$/.exec(url.pathname) : null;
-		if (workerAct) {
-			const id = workerAct[1]!;
-			if (workerAct[2] === "cancel") {
-				const r = await cancelWorkOfAnySession(id, url.searchParams.get("source") ?? undefined);
-				if (r.ok) workRows.stopped(id);
-				return r.ok ? json({ ok: true, item: bgWork.list().find(w => w.id === id) }) : json({ error: r.error }, r.status);
-			}
-			const w = bgWork.list().find(x => x.id === id);
-			if (!w) return json({ error: "이 작업을 찾을 수 없어요" }, 404);
-			if (w.status !== "failed") return json({ error: w.status === "running" ? "아직 하고 있는 작업이에요" : "이미 끝난 작업이에요" }, 409);
-			const to = workConversation(w.target, thread => mailByThread(thread)?.key);
-			const mail = to.startsWith("mail:") ? mailByKey(to.slice(5)) : undefined;
-			try {
-				const project = to.startsWith("ch:") ? projectTarget(to, discord.channels.work) : undefined;
-				await sendWeb({ mail, project, settings: to.startsWith("settings:") ? to.slice(9) : undefined, channel: "web", text: retryText(w, w.reply_to ? ownerMessage(w.reply_to)?.text : undefined), mode: "default", login: callerLogin(req, peer) });
-			} catch (error) {
-				return json({ error: (error as Error).message }, 409);
-			}
-			return json({ ok: true, to });
-		}
+		if (workerAct) return workerActionRoute(req, url, peer, workerAct[1]!, workerAct[2]!);
 		if (req.method === "POST" && url.pathname === "/api/gateway/restart") return json({ ok: true, output: restartGateway({ auto: (await body(req)).now !== true }) });
 		if (url.pathname === "/api/state") {
 			const convWorks = liveConvWorks();
-			return json({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(laneSummary(), discord.channels), runs: stateRuns(convWorks), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(Number(url.searchParams.get("limit") ?? 100)).map(shownEvent), notices_unread: unreadCount(), work: bgWork.list(), convs: stateConvs(convWorks), waitlist: stateWaitlist(convWorks), work_now: Date.now(), web_build: webBuild(), desk: desk.summary() });
+			const mainWorks = bgWork.list();
+			const summary = laneSummary();
+			return json({ name: NAME, address: ADDRESS, upload_max: UPLOAD_MAX_BYTES, discord: discord.status, channels: discord.channels, orchestrator: { ...orch, activeModel: runningModel("orchestrator", orch.activeModel), lastText: orch.lastText.slice(0, 600), key_fallback: keyedSelector(orch.activeModel) }, terminals: Object.fromEntries(terminals), lanes: withHomes(summary, discord.channels), runs: stateRuns(convWorks, mainWorks), capacity: laneCapacity(), schedules: listSchedules(), auth: pendingAuth(), events: recentEvents(Number(url.searchParams.get("limit") ?? 100)).map(shownEvent), notices_unread: unreadCount(), work: mainWorks, convs: stateConvs(convWorks), waitlist: stateWaitlist(convWorks, summary, mainWorks), work_now: Date.now(), web_build: webBuild(), desk: desk.summary() });
 		}
 		maybeSyncCardFiles(req, url);
 		if (req.method === "GET" && url.pathname === "/api/notices") return json({ ...listNotices(Number(url.searchParams.get("limit") ?? 100), true), gone: dismissedAlertAts() });

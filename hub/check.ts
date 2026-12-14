@@ -28,10 +28,6 @@ const FILE_LINE_LIMIT = 800;
 const FN_LINE_LIMIT = 300;
 // Modules that import each other cannot be loaded, tested or replaced one by one; these are the cycles that exist today (members, sorted).
 const IMPORT_CYCLES = [
-	"features/youtube-instagram/lib/quota.ts features/youtube-instagram/lib/watchkit.ts",
-	"hub/account-rules.ts hub/account-sticky.ts",
-	"hub/api-budget.ts hub/fallback.ts hub/providers.ts",
-	"hub/app-features.ts hub/monitors.ts hub/watch-scope.ts",
 	"hub/laneevents.ts hub/lanefailover.ts hub/laneprompt.ts hub/lanereport.ts hub/lanerun.ts",
 ];
 // Import edges (file to file) that cross a layer: the hub is the core, so a new edge into it from outside, or out of it into a feature, is a new coupling.

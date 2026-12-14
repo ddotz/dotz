@@ -89,10 +89,17 @@ export function parseRows(text: string): Row[] {
 	return rows;
 }
 
-/** Every process below the given pids (children, their children, ...), not the pids themselves. */
-export function descendantsOf<T extends { pid: number; ppid: number }>(rows: readonly T[], roots: readonly number[]): T[] {
+function childrenMap<T extends { ppid: number }>(rows: readonly T[]): Map<number, T[]> {
 	const kids = new Map<number, T[]>();
-	for (const r of rows) kids.set(r.ppid, [...(kids.get(r.ppid) ?? []), r]);
+	for (const r of rows) {
+		const list = kids.get(r.ppid);
+		if (list) list.push(r);
+		else kids.set(r.ppid, [r]);
+	}
+	return kids;
+}
+
+function descendantsFrom<T extends { pid: number; ppid: number }>(kids: Map<number, T[]>, roots: readonly number[]): T[] {
 	const out: T[] = [];
 	const seen = new Set(roots);
 	for (const todo = [...roots]; todo.length; ) {
@@ -106,6 +113,10 @@ export function descendantsOf<T extends { pid: number; ppid: number }>(rows: rea
 	return out;
 }
 
+export function descendantsOf<T extends { pid: number; ppid: number }>(rows: readonly T[], roots: readonly number[]): T[] {
+	return descendantsFrom(childrenMap(rows), roots);
+}
+
 export function treeRss(ps: string, roots: readonly number[]): number[] {
 	const kids = new Map<number, number[]>();
 	const rss = new Map<number, number>();
@@ -113,7 +124,9 @@ export function treeRss(ps: string, roots: readonly number[]): number[] {
 		const [pid, ppid, kb] = line.trim().split(/\s+/).map(Number);
 		if (!pid || !Number.isFinite(kb)) continue;
 		rss.set(pid, kb! * 1024);
-		kids.set(ppid!, [...(kids.get(ppid!) ?? []), pid]);
+		const list = kids.get(ppid!);
+		if (list) list.push(pid);
+		else kids.set(ppid!, [pid]);
 	}
 	return roots.map(root => {
 		let sum = 0;
@@ -214,8 +227,7 @@ async function endKept(owner: string, why: KeptEnd): Promise<void> {
 	tell(owner, msg().keptEnded(k.what, why));
 }
 
-/** A listing arrived: kept processes follow their rows (gone ones drop out) and the ones whose owner ended or that sat idle too long end. */
-function sweepKept(rows: readonly Row[], now: number): Promise<void> {
+function sweepKept(rows: readonly Row[], now: number, kids: Map<number, Row[]>): Promise<void> {
 	const byPid = new Map(rows.map(r => [r.pid, r]));
 	const ends: Promise<void>[] = [];
 	for (const [owner, k] of kept) {
@@ -224,7 +236,7 @@ function sweepKept(rows: readonly Row[], now: number): Promise<void> {
 			kept.delete(owner);
 			continue;
 		}
-		const below = descendantsOf(rows, present.map(r => r.pid)).filter(r => !live.has(r.pid) && r.pid !== process.pid);
+		const below = descendantsFrom(kids, present.map(r => r.pid)).filter(r => !live.has(r.pid) && r.pid !== process.pid);
 		k.kids = withCpu(k.kids, [...present, ...below].slice(0, MAX_KEPT), now);
 		const lastUse = Math.max(k.at, ...k.kids.map(x => x.busyAt ?? 0));
 		const why: KeptEnd | undefined = ownerEnded(owner) ? "ended" : now - lastUse > IDLE_BOUND_MS ? "idle" : undefined;
@@ -233,18 +245,18 @@ function sweepKept(rows: readonly Row[], now: number): Promise<void> {
 	return Promise.all(ends).then(() => undefined);
 }
 
-/** A listing arrived: each live agent's record becomes the processes below it now, and the kept processes are looked after. */
 export function observe(rows: readonly Row[], now = Date.now()): Promise<void> {
 	const byPid = new Map(rows.map(r => [r.pid, r]));
+	const kids = childrenMap(rows);
 	const self = byPid.get(process.pid);
 	if (self) gateway = { pid: self.pid, start: self.start };
 	for (const [pid, a] of live) {
 		const row = byPid.get(pid);
-		if (!row || ending.has(pid)) continue; // gone: the exit handler has the last record
+		if (!row || ending.has(pid)) continue;
 		a.start ??= row.start;
-		a.kids = withCpu(a.kids, descendantsOf(rows, [pid]), now);
+		a.kids = withCpu(a.kids, descendantsFrom(kids, [pid]), now);
 	}
-	const swept = rows.length ? sweepKept(rows, now) : Promise.resolve();
+	const swept = rows.length ? sweepKept(rows, now, kids) : Promise.resolve();
 	save();
 	return swept;
 }

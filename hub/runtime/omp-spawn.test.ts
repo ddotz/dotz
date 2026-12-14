@@ -422,16 +422,24 @@ test("with API keys allowed the key variables and the API-key entry still work: 
 	expect(writes.map(w => JSON.parse(w))).toEqual([{ id: "h1", type: "set_model", provider: "anthropic-apikey", modelId: "test-key" }]);
 });
 
-test("every omp process is marked DOTZ_RUNTIME=omp and asks for the 1h prompt cache unless the gateway's own environment says otherwise", () => {
+test("omp marks DOTZ_RUNTIME=omp and uses 1h cache only for keepalive orchestrators while lanes and quick/mail/ephemeral sessions use short cache", () => {
 	delete process.env.PI_CACHE_RETENTION;
 	omp.start(orchestrator());
 	omp.start(lane("alpha"));
+	omp.start(conversation("quick"));
+	omp.start(conversation("mail:acme-1"));
 	process.env.PI_CACHE_RETENTION = "short";
 	omp.start(conversation("th:42"));
-	expect(started.map(s => [s.env.DOTZ_RUNTIME, s.env.PI_CACHE_RETENTION])).toEqual([["omp", "long"], ["omp", "long"], ["omp", "short"]]);
+	expect(started.map(s => [s.env.DOTZ_RUNTIME, s.env.PI_CACHE_RETENTION])).toEqual([
+		["omp", "long"],
+		["omp", "short"],
+		["omp", "short"],
+		["omp", "short"],
+		["omp", "short"],
+	]);
 	expect(started[0]!.env.DOTZ_ORCHESTRATOR).toBe("1");
 	expect(started[1]!.env.DOTZ_LANE).toBe("alpha");
-	expect(started.map(s => s.cwd)).toEqual([DATA_DIR, join(root, "alpha", "work"), DATA_DIR]);
+	expect(started.map(s => s.cwd)).toEqual([DATA_DIR, join(root, "alpha", "work"), DATA_DIR, DATA_DIR, DATA_DIR]);
 });
 
 const frames = (call: (p: OmpProcess) => void): Record<string, unknown>[] => {

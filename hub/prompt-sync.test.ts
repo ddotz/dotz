@@ -143,20 +143,21 @@ test("planPromptSync matches every runtime's resume semantics and never leaks or
 	expect(agyContractOnly.pending?.text).not.toContain(AGY_ORCHESTRATOR_ASYNC);
 	expect(agyContractOnly.pending?.next.system).toEqual(agyFresh.baseline?.system);
 
-	expect(planPromptSync({ runtime: omp, contract, imageNote: "", resume: false })).toEqual({});
-	expect(planPromptSync({ runtime: omp, contract, imageNote: "", resume: true })).toEqual({});
-	expect(planPromptSync({ runtime: omp, contract, imageNote: "", resume: true, prior: { contract: "stale" } })).toEqual({});
-
-	for (const rt of [omo, claude]) {
-		const fresh = planPromptSync({ runtime: rt, contract, imageNote: "", resume: false });
-		expect(fresh.baseline?.contract).toBeTruthy();
-		expect(fresh.baseline?.runtime).toBeUndefined();
-		expect(planPromptSync({ runtime: rt, contract, imageNote: "", resume: true, prior: fresh.baseline })).toEqual({});
-		expect(planPromptSync({ runtime: rt, contract, imageNote: "", resume: true })).toEqual({ baseline: fresh.baseline });
-		const changed = planPromptSync({ runtime: rt, contract: "MODE-V2", imageNote: "", resume: true, prior: fresh.baseline });
-		expect(changed.pending?.text).toContain("MODE-V2");
-		expect(changed.pending?.text).not.toContain(AGY_ORCHESTRATOR_ASYNC);
+	for (const rt of [omp, omo, claude]) {
+		expect(planPromptSync({ runtime: rt, contract, imageNote: "", resume: false })).toEqual({});
+		expect(planPromptSync({ runtime: rt, contract, imageNote: "", resume: true })).toEqual({});
+		expect(planPromptSync({ runtime: rt, contract, imageNote: "", resume: true, prior: { contract: "stale" } })).toEqual({});
 	}
+
+	const firstPromptRt = { ...omo, caps: { ...omo.caps, modeInSystem: undefined } };
+	const fresh = planPromptSync({ runtime: firstPromptRt, contract, imageNote: "", resume: false });
+	expect(fresh.baseline?.contract).toBeTruthy();
+	expect(fresh.baseline?.runtime).toBeUndefined();
+	expect(planPromptSync({ runtime: firstPromptRt, contract, imageNote: "", resume: true, prior: fresh.baseline })).toEqual({});
+	expect(planPromptSync({ runtime: firstPromptRt, contract, imageNote: "", resume: true })).toEqual({ baseline: fresh.baseline });
+	const changed = planPromptSync({ runtime: firstPromptRt, contract: "MODE-V2", imageNote: "", resume: true, prior: fresh.baseline });
+	expect(changed.pending?.text).toContain("MODE-V2");
+	expect(changed.pending?.text).not.toContain(AGY_ORCHESTRATOR_ASYNC);
 
 	const combined = `[dotz inbox] web msg=m1\n안녕하세요\n\n${agyLegacy.pending!.text}`;
 	expect(ownerView(combined)).toBe("안녕하세요");

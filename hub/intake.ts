@@ -45,6 +45,8 @@ import { cancelAuth, pendingWaits } from "./auth.ts";
 import { authHolds, bareText, cancelReply, waitNotice, type WaitDeps } from "./auth-wait.ts";
 import { ownerWantsUltrathink } from "./ultrathink.ts";
 import { directRelay } from "./direct-relay.ts";
+import { boundedMap } from "./bounded.ts";
+import { buildProactiveContext } from "./proactive-recall.ts";
 import { MAIN } from "./session-key.ts";
 
 export { ownerWantsUltrathink };
@@ -142,13 +144,15 @@ function inboxBody(e: Record<string, any>): string {
 	if (e.kind === "lane_report") return `${m.inboxLaneReport(e.lane)}\n${e.text}`;
 	if (e.kind === "watch") {
 		const ch = e.channels?.[0];
-		if (e.wakeOnly) return [m.inboxWatchOnce(e.watch, e.reason, ch), e.text, ch ? channelContext(ch) : ""].filter(Boolean).join("\n");
+		const target = typeof e.channel === "string" && e.channel ? e.channel : ch ? `ch:${ch}` : "";
+		if (e.wakeOnly) return [m.inboxWatchOnce(e.watch, e.reason, ch), e.text, ch ? deltaChannelContext(target, ch) : ""].filter(Boolean).join("\n");
 		if (!ch) return `${m.inboxWatchNoChannel(e.watch, e.reason)}\n${e.text}`;
-		return `${m.inboxWatch(e.watch, e.reason, ch)}\n${e.text}\n${channelContext(ch)}`;
+		return [m.inboxWatch(e.watch, e.reason, ch), e.text, deltaChannelContext(target, ch)].filter(Boolean).join("\n");
 	}
 	if (e.kind === "mail") {
-		const home = typeof e.parent === "string" && e.parent.startsWith("ch:") ? channelContext(e.parent.slice(3)) : "";
-		return [MAIL_TURN_MARK, m.inboxMail(e.thread ? `th:${e.thread}` : e.channel), e.text, home].filter(Boolean).join("\n");
+		const target = e.thread ? `th:${e.thread}` : e.channel;
+		const home = typeof e.parent === "string" && e.parent.startsWith("ch:") ? deltaChannelContext(target, e.parent.slice(3)) : "";
+		return [MAIL_TURN_MARK, m.inboxMail(target), e.text, home].filter(Boolean).join("\n");
 	}
 	if (e.kind === "schedule" && e.quiet) return `${m.inboxCheck(e.ids, e.channel)}\n${e.text}`;
 	if (e.kind === "schedule") return `${m.inboxSchedule(e.id, e.every, e.channel)}\n${e.text}`;
@@ -172,6 +176,16 @@ function inboxBody(e: Record<string, any>): string {
 	}
 	if (e.plugin_note) lines.push(e.plugin_note);
 	const home = e.parent?.startsWith("ch:") ? e.parent : e.channel;
+	if (!isPeerMessage(e as HubEvent)) {
+		const ownerText = parts.map(p => String(p.text ?? "")).join(" ").trim();
+		const proactive = buildProactiveContext({
+			text: ownerText,
+			project: home?.startsWith("ch:") ? home : typeof e.channel_name === "string" ? e.channel_name : undefined,
+			dataDir: DATA_DIR,
+			convKey: convs.keyOf(e.channel),
+		});
+		if (proactive) lines.push(proactive);
+	}
 	const ctx = home?.startsWith("ch:") ? deltaChannelContext(e.channel, home.slice(3)) : "";
 	if (ctx) lines.push(ctx);
 	if (["chat", "dm", "web", "web:alert", "web:worklog", "worklog", "alert", "brief"].includes(e.channel)) {
@@ -190,7 +204,7 @@ onEmit(e => recordCorrection(e));
 type Burst = { events: Record<string, any>[]; replyTo?: string; first: number; timer?: ReturnType<typeof setTimeout>; cardsRead?: true };
 export const bursts = new Map<string, Burst>();
 
-const lastAsked = new Map<string, number>();
+const lastAsked = boundedMap<string, number>(500);
 const quietMs = (target: string, gathering: number, last: number | undefined): number =>
 	COALESCE_MS && (gathering > 1 || (last !== undefined && Date.now() - last <= BURST_GAP_MS && Boolean(awaiting.get(target)?.length))) ? Math.max(COALESCE_MS, BURST_WAIT_MS) : coalesceFor(target, COALESCE_MS);
 
@@ -295,7 +309,7 @@ export function flush(target: string): void {
 	rateLimitNotice(target, b.replyTo);
 	const merged = b.events.length > 1 ? { ...head, message_id: refOf(b.events.at(-1)!), parts: b.events } : head;
 	const was = convs.stateOf(target);
-	digest.note(convs.keyOf(target), "owner", String(merged.text ?? ""));
+	digest.note(convs.keyOf(target), "owner", b.events.map(e => String(e.text ?? "")).join(" / "));
 	// After a tap on the update bar: kept for the restart, acknowledged on the message (and in a Discord channel's progress line).
 	const heldRefs = b.events.flatMap(e => refOf(e) ?? []), quoted = quotedIdsOf(b.events);
 	const promptText = inboxText(merged);
@@ -455,7 +469,7 @@ export function flushQueue(target: string): void {
 	const status = lane ? lanes.get(lane)?.status : orch.status;
 	if (lane && !lanes.has(lane)) {
 		const gone = drain(target);
-		void out("web", `세션 ${lane}이(가) 없어서 대기 중이던 메시지 ${gone.length}개를 전달하지 못했어요:\n${gone.map(i => i.text).join("\n---\n")}`, undefined, { source: "gateway", nk: "undelivered" }).catch(() => undefined);
+		void out("web", `세션 ${lane}이(가) 없어서 대기 중이던 메시지 ${gone.length}개를 전달하지 못했어요:\n${gone.map(i => i.text).join("\n---\n")}`, undefined, { source: "gateway", nk: "undelivered" }).catch(e => log(`undelivered lane queue notice failed: ${e}`));
 		return;
 	}
 	if (status !== "idle" && status !== (lane ? "exited" : "stopped")) return;

@@ -19,6 +19,16 @@ test("a run of a few named files, a worker or another command is free", () => {
 		expect(isFullSuite(words(line))).toBe(false);
 });
 
+test("a single-file run with spaces inside -t or --test-name-pattern is free even after ps word-splitting", () => {
+	expect(isFullSuite(["bun", "test", "foo.test.ts", "-t", "a b"])).toBe(false);
+	expect(isFullSuite(words("bun test foo.test.ts -t a b"))).toBe(false);
+	expect(isFullSuite(words("bun test -t a b foo.test.ts"))).toBe(false);
+	expect(isFullSuite(words("bun test --test-name-pattern=a b foo.test.ts"))).toBe(false);
+	expect(isFullSuite(words("bun test -t a b --timeout 5000 foo.test.ts"))).toBe(false);
+	expect(isFullSuite(words("bun test -t a b"))).toBe(true);
+	expect(isFullSuite(words("bun test hub -t a b"))).toBe(true);
+});
+
 test("the update gate's named script is free, so it never queues past its own time limit", () => {
 	expect(isFullSuite(gate.cmd)).toBe(false);
 });

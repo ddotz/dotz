@@ -1,13 +1,14 @@
 // Session and channel names for a notice title (live map, lane record, launch event). A part of the notice store split out of hub/notices.ts, code unchanged.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { boundedMap } from "./bounded.ts";
 import { paths } from "./config.ts";
 import type { HubEvent } from "./events.ts";
 import type { Notice } from "./notices-types.ts";
 import { convNameOf, laneTitleOf, watchLabelOf } from "./notices-wiring.ts";
 
 // The title a lane was launched with, from its lane_start event (live or replayed): the fallback once lane.json is gone.
-export const launchTitles = new Map<string, string>();
+export const launchTitles = boundedMap<string, string>(500, { lru: true });
 // A stopped lane is no longer in the live map: its title lives in the lane record the hub keeps (lanes/<name>/lane.json) and
 // in the title its lane_start event carries.
 function laneRecord(name: string): Record<string, unknown> | undefined {
