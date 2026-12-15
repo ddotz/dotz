@@ -457,20 +457,13 @@ const enterImageEditMode = async (p) => {
   const canvas = p.locator("canvas").first();
   await canvas.waitFor({ state: "visible", timeout: 15000 });
   const editBox = p.getByRole("textbox", { name: /어떤 내용을 변경하려 하시나요|What would you like to change/i }).first();
-  const doneEditBtn = p.locator('button[aria-label="수정 완료"], button[aria-label="Done editing" i]').first();
-  const alreadyOpen =
-    (await editBox.isVisible().catch(() => false)) ||
-    (await doneEditBtn.isVisible().catch(() => false));
-  if (alreadyOpen) return true;
+  if (await editBox.isVisible().catch(() => false)) return true;
   await canvas.hover().catch(() => false);
   await sleep(400);
   const editBtn = p.locator("button").filter({ hasText: /수정|Edit/i }).filter({ hasNotText: /완료|Done/i }).first();
   await editBtn.click({ force: true }).catch(() => false);
   await sleep(700);
-  const openedAfterFirst =
-    (await editBox.isVisible().catch(() => false)) ||
-    (await doneEditBtn.isVisible().catch(() => false));
-  if (!openedAfterFirst) {
+  if (!(await editBox.isVisible().catch(() => false))) {
     const box = await canvas.boundingBox().catch(() => false);
     if (box) await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await sleep(300);

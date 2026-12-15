@@ -569,6 +569,7 @@ describe("repl-scripts", () => {
 		expect(imgScript).toContain("{ force: true }");
 		expect(imgScript).toContain("^선택$|^Select$");
 		expect(imgScript).toContain("어떤 내용을 변경하려 하시나요|What would you like to change");
+		expect(imgScript).not.toContain("const doneEditBtn =");
 		expect(imgScript).toContain("detectPolicyRefusal");
 		expect(imgScript).toContain("collectTileSignatures");
 		expect(imgScript).toContain("collectHistoryCount");

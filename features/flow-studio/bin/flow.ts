@@ -424,6 +424,11 @@ function handleEdit(flags: Record<string, string | boolean>, dataDir: string): v
 	const replTimeoutMs = Math.min(Math.max(timeoutMs - 15_000, 15_000), 105_000);
 	const asJson = boolFlag(flags, "json");
 
+	const effectiveRegion =
+		region ??
+		(!deleteObject && !moveBbox && srcBbox
+			? { ...(objectName ? { label: objectName } : {}), bbox: srcBbox }
+			: undefined);
 	const retryOut = runWithPolicyRetry({
 		initialPrompt: compiled.prompt,
 		kind: parent.kind,
@@ -433,7 +438,7 @@ function handleEdit(flags: Record<string, string | boolean>, dataDir: string): v
 				editUrl: parent.editUrl,
 				kind: parent.kind,
 				prompt: attemptPrompt,
-				region,
+				region: effectiveRegion,
 				aspect: parent.aspect,
 				transform,
 				objectAction,
