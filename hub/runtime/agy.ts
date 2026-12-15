@@ -260,15 +260,18 @@ class AgyProcess implements AgentProcess {
 			}
 			const rawTool = kind === "tool_call" ? String(u.name ?? u.kind ?? "") : "";
 			if (rawTool === "run_command" && u.toolCallId) this.runCallBytes.set(String(u.toolCallId), this.currentTranscriptSize());
-			const sendRecipient = rawTool === "send_message" ? String(u.rawInput?.Recipient ?? "") : "";
+			const sendRecipient = rawTool === "send_message" ? String(u.rawInput?.Recipient ?? "").trim() : "";
+			const prevSendSid = sendRecipient ? this.updates.subByConv.get(sendRecipient) : undefined;
+			const prevSendSub = prevSendSid ? this.updates.subagents.get(prevSendSid) : undefined;
+			const reviving = Boolean(sendRecipient && (!prevSendSub || prevSendSub.status !== "running" || (prevSendSub.convId && this.parentSub.replied.has(prevSendSub.convId))));
+			const events = this.updates.update(u);
 			const sendSid = sendRecipient ? this.updates.subByConv.get(sendRecipient) : undefined;
 			const sendSub = sendSid ? this.updates.subagents.get(sendSid) : undefined;
-			const reviving = Boolean(sendSub && (sendSub.status === "done" || (sendSub.convId && this.parentSub.replied.has(sendSub.convId))));
-			const events = this.updates.update(u);
 			if (rawTool === "invoke_subagent") {
 				const sub = this.updates.subagents.get(String(u.toolCallId ?? ""));
 				if (sub) sub.afterBytes = this.currentTranscriptSize();
 			} else if (reviving && sendSub) {
+				if (!sendSub.transcript && sendSub.convId) sendSub.transcript = transcriptOf(sendSub.convId, this.geminiDir);
 				const parentSize = this.currentTranscriptSize();
 				sendSub.revivedAtBytes = parentSize;
 				sendSub.afterBytes = parentSize;

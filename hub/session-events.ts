@@ -7,7 +7,7 @@ export type SessionEvent =
 	| { kind: "compaction"; ts: number; tokens?: number; cr?: number; out?: number }
 	| { kind: "model_change"; ts: number; model?: string; fallback?: boolean; original?: string }
 	| { kind: "thinking_change"; ts: number; level: string }
-	| { kind: "custom"; ts: number; name: string; injected: boolean; warming?: boolean }
+	| { kind: "custom"; ts: number; name: string; injected: boolean; warming?: boolean; subagentErrorId?: string }
 	| { kind: "ttsr"; ts: number }
 	| {
 		kind: "turn";
@@ -208,7 +208,8 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 		}
 		if (type === "SYSTEM_MESSAGE") {
 			const name = /\bsender=system\b/.test(content) ? "agy:system" : /\bsender=[0-9a-f]{8}-[0-9a-f-]{27}\b/.test(content) ? "agy:subagent-msg" : "agy:system-message";
-			onEvent({ kind: "custom", ts, name, injected: true });
+			const subagentErrorId = name === "agy:system" ? /The subagent .+ with id "([0-9a-f]{8}-[0-9a-f-]{27})" encountered an error/.exec(content)?.[1] : undefined;
+			onEvent({ kind: "custom", ts, name, injected: true, ...(subagentErrorId ? { subagentErrorId } : {}) });
 			return;
 		}
 		if (type === "CHECKPOINT") {

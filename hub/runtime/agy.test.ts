@@ -437,6 +437,17 @@ test("AgyUpdates emits workers_spawned, workers_steered and workers_done, and fa
 	const killed = u.update({ sessionUpdate: "tool_call_update", toolCallId: "kill-1", status: "completed", rawOutput: "killed" });
 	expect(killed).toContainEqual({ type: "subagent", update: { id: "sub-1", status: "aborted" } });
 	expect(killed).toContainEqual({ type: "workers_done", ids: ["sub-1"] });
+
+	const revivedKnown = u.update({ sessionUpdate: "tool_call", toolCallId: "msg-2", name: "send_message", rawInput: { Recipient: "11111111-1111-1111-1111-111111111111", Message: "retry" } });
+	expect(revivedKnown).toContainEqual({ type: "workers_steered", ids: ["sub-1"] });
+	expect(revivedKnown).toContainEqual({ type: "subagent", update: { id: "sub-1", status: "running", name: "11111111-1111-1111-1111-111111111111" } });
+
+	const resumed = new AgyUpdates();
+	resumed.sessionId = "99999999-9999-9999-9999-999999999999";
+	const revivedUnknown = resumed.update({ sessionUpdate: "tool_call", toolCallId: "msg-3", name: "send_message", rawInput: { Recipient: "22222222-2222-2222-2222-222222222222", Message: "resume" } });
+	expect(revivedUnknown).toContainEqual({ type: "workers_spawned", workers: [{ id: "msg-3" }] });
+	expect(revivedUnknown).toContainEqual({ type: "subagent", update: { id: "msg-3", agent: "subagent", name: "22222222-2222-2222-2222-222222222222", status: "running" } });
+	expect(resumed.subByConv.get("22222222-2222-2222-2222-222222222222")).toBe("msg-3");
 });
 
 test("parent transcript discovery, subagent terminal status polling and activity transcriptItems work on agy JSONL", async () => {

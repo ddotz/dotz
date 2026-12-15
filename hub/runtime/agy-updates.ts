@@ -13,6 +13,7 @@ const AGY_QUOTA_BANNER_RE = /^⚠\ufe0f?\s*(?:individual\s+)?quota\s+reached\b/i
 const AGY_QUOTA_LINE1_MULTI_RE = /^⚠\ufe0f?\s*(?:individual\s+)?quota\s+reached(?:\.|!|:|\s+for\b|$)/i;
 const AGY_QUOTA_LINE2_RE = /^(?:please\s+upgrade|resets?\s+in\b|try\s+again\b|upgrade\s+your\b|your\s+(?:quota|limit)\b)/i;
 export const BG_TASK_RE = /(?:Tool is running as a background task with task id:|background task with task id:)\s*([^\s\n]+)/i;
+const SUBAGENT_CONV_RE = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
 
 export function isQuotaBanner(text: string): boolean {
 	if (!text || text.length >= 300 || !AGY_QUOTA_BANNER_RE.test(text)) return false;
@@ -182,15 +183,24 @@ export class AgyUpdates {
 					out.push({ type: "subagent", update: { id, agent, description, model, status: "running" } });
 					out.push({ type: "workers_spawned", workers: [{ id, ...(description ? { description } : {}) }] });
 				} else if (row.tool === "send_message") {
-					const sid = this.subByConv.get(String(args.Recipient ?? ""));
+					const recipient = String(args.Recipient ?? "").trim();
+					const sid = this.subByConv.get(recipient);
 					const sub = sid ? this.subagents.get(sid) : undefined;
 					if (sub) {
 						out.push({ type: "workers_steered", ids: [sub.id] });
-						if (sub.status === "done") {
+						if (sub.status !== "running") {
 							sub.status = "running";
 							sub.mtime = undefined;
 							out.push({ type: "subagent", update: { id: sub.id, status: "running", ...(sub.convId ? { name: sub.convId } : {}) } });
 						}
+					} else if (SUBAGENT_CONV_RE.test(recipient) && recipient !== this.sessionId) {
+						const subId = id || recipient;
+						const revived: TrackedSubagent = { id: subId, agent: "subagent", convId: recipient, status: "running" };
+						this.subagents.set(subId, revived);
+						this.subByConv.set(recipient, subId);
+						this.claimedConvs.add(recipient);
+						out.push({ type: "subagent", update: { id: subId, agent: "subagent", name: recipient, status: "running" } });
+						out.push({ type: "workers_spawned", workers: [{ id: subId }] });
 					}
 				}
 				break;

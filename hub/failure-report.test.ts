@@ -362,6 +362,35 @@ describe("shadow Claude sessions, merged wake labels and agy worker completion",
 		expect(r.errorTurns).toEqual([]);
 	});
 
+	test("agy parent subagent error and manage_subagents kill reclassify workers from 도구 도중 끊김 into 오류로 끊김 and 취소됨", () => {
+		const home = join(root, "agy-parent-err-kill");
+		const parentId = "01a1a03d-89dd-74a5-a67c-02759cfe1bdf";
+		const errSub = "aaaa1111-0000-0000-0000-000000000001";
+		const killSub = "bbbb2222-0000-0000-0000-000000000002";
+		const mkAgy = (id: string, rows: object[]) =>
+			write(join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl"), ...rows.map(r => `${JSON.stringify(r)}\n`));
+		const sys = { type: "SYSTEM_MESSAGE", status: "DONE", created_at: iso(6), content: `[Message] sender=${parentId} run task` };
+		mkAgy(errSub, [
+			sys,
+			{ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(5), model: "gemini-4-neon-high", input_tokens: 1000, cache_read_tokens: 9000, output_tokens: 100, tool_calls: [{ name: "read_file", args: { Path: "/tmp/a" } }] },
+			{ type: "GENERIC", status: "DONE", created_at: iso(5), content: "file text" },
+		]);
+		mkAgy(killSub, [
+			sys,
+			{ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(4), model: "gemini-4-neon-high", input_tokens: 500, cache_read_tokens: 4500, output_tokens: 100, tool_calls: [{ name: "run_command", args: { CommandLine: "bun test" } }] },
+			{ type: "GENERIC", status: "DONE", created_at: iso(4), content: "ok" },
+		]);
+		mkAgy(parentId, [
+			{ type: "USER_INPUT", status: "DONE", created_at: iso(7), content: "<USER_REQUEST>\n[dotz gateway] go\n</USER_REQUEST>" },
+			{ type: "SYSTEM_MESSAGE", status: "DONE", created_at: iso(4), content: `[Message] timestamp=${iso(4)} sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent worker (dotz-worker) with id "${errSub}" encountered an error and has either stopped or failed to start execution: RESOURCE_EXHAUSTED (code 429)` },
+			{ type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(3), model: "gemini-4-neon-high", input_tokens: 500, cache_read_tokens: 1500, output_tokens: 50, tool_calls: [{ name: "manage_subagents", args: { Action: '"kill"', ConversationIds: JSON.stringify([killSub]) } }] },
+		]);
+		const r = run(home);
+		expect(cls(r.workers, "오류로 끊김")).toMatchObject({ count: 1, tokens: 10100 });
+		expect(cls(r.workers, "취소됨")).toMatchObject({ count: 1, tokens: 5100 });
+		expect(cls(r.workers, "도구 도중 끊김")).toBeUndefined();
+	});
+
 	test("single-turn wake that executes tool calls is not counted as an empty wake, and worktree/hook blocks classify as 정책 차단", () => {
 		const home = join(root, "agy-subagent-calls");
 		const subId = "44444444-0000-0000-0000-000000000004";

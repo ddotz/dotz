@@ -15,6 +15,7 @@ test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step, subagent model, and rese
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("owner_message");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<250K");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("dotz_lane");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("run_workflow");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain(`TypeName: "${WORKER_AGENT}"`);
 	expect(AGY_ORCHESTRATOR_ASYNC.length).toBeLessThanOrEqual(860);
 });

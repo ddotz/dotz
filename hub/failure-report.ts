@@ -16,7 +16,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DATA_DIR, HOME, writeAtomic } from "./config.ts";
-import { collectSessions, eachSessionEvent, type Src } from "./session-sources.ts";
+import { collectSessions, eachSessionEvent, sessionIdOf, type Src } from "./session-sources.ts";
 
 export type Row = { name: string; count: number; tokens: number; share: number; chars?: number; noop?: number; lost?: number; top?: string; sample?: string };
 type Entry = { count: number; tokens: number; chars: number; noop: number; lost: number; sample: string; tools: Map<string, number> };
@@ -28,7 +28,7 @@ export type Report = {
 };
 
 const DAY = 86400e3;
-const FRESH_WORKER = "끝냄", CAP = "토큰 상한", ERR_CUT = "오류로 끊김", TOOL_CUT = "도구 도중 끊김";
+const FRESH_WORKER = "끝냄", CAP = "토큰 상한", ERR_CUT = "오류로 끊김", KILLED_WORKER = "취소됨", TOOL_CUT = "도구 도중 끊김";
 
 // Tool error causes, first match wins: the anchored phrases of dotz's own guards come before the loose words of the runtimes.
 const TOOL_ERR: [string, RegExp][] = [
@@ -152,8 +152,20 @@ const rows = (t: Tally, total: number): Row[] =>
 		};
 	}).sort((a, b) => b.tokens - a.tokens || b.count - a.count);
 
-type Acc = { tokens: number; turns: number; roles: Tally; workers: Tally; toolErrors: Tally; repeats: Tally; errorTurns: Tally; toolOutput: Tally; wakes: Tally; skipped: number; emptyWorkers: number };
+type Acc = { tokens: number; turns: number; roles: Tally; workers: Tally; toolErrors: Tally; repeats: Tally; errorTurns: Tally; toolOutput: Tally; wakes: Tally; skipped: number; emptyWorkers: number; agySubErrors: Set<string>; agySubKilled: Set<string> };
 const roleOf = (src: Src): string => (src.child ? "워커" : src.file.includes(".dotz-projects") ? "프로젝트" : src.target === "orchestrator" || src.label.startsWith("orchestrator") ? "오케스트레이터" : src.target?.startsWith("lane:") || src.label.startsWith("lane") ? "레인" : "기타");
+const unquoteJson = (v: unknown): unknown => {
+	if (typeof v !== "string") return v;
+	try { return JSON.parse(v); } catch { return v; }
+};
+const agyKillIds = (args: unknown): string[] => {
+	if (!args || typeof args !== "object") return [];
+	const a = args as Record<string, unknown>;
+	const act = String(unquoteJson(a.Action ?? a.action) ?? "").toLowerCase();
+	if (act !== "kill") return [];
+	const ids = unquoteJson(a.ConversationIds ?? a.conversationIds);
+	return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
+};
 
 function scanFile(src: Src, since: number, acc: Acc) {
 	const role = roleOf(src);
@@ -174,6 +186,7 @@ function scanFile(src: Src, since: number, acc: Acc) {
 	};
 	eachSessionEvent(src, ev => {
 		if (ev.kind === "custom") {
+			if (ev.subagentErrorId) acc.agySubErrors.add(ev.subagentErrorId);
 			if (ev.injected && ev.name !== "agy:error") trigger(`cm:${ev.name}`);
 			return;
 		}
@@ -210,6 +223,9 @@ function scanFile(src: Src, since: number, acc: Acc) {
 				const rec = { name: String(c.name ?? "?"), share };
 				lastCall = rec;
 				if (c.id) calls.set(c.id, rec);
+				if (src.runtime === "agy" && c.name === "manage_subagents") {
+					for (const kid of agyKillIds(c.arguments)) acc.agySubKilled.add(kid);
+				}
 				const sig = `${c.name}${JSON.stringify(c.arguments ?? {})}`;
 				if (sig === lastSig) bump(acc.repeats, String(c.name ?? "?"), share, { sample: sig.slice(0, 120) });
 				else lastSig = sig;
@@ -227,11 +243,13 @@ function scanFile(src: Src, since: number, acc: Acc) {
 	}, { includeToolResults: true });
 	endGroup();
 	if (!src.child) return;
+	const subId = src.runtime === "agy" ? sessionIdOf(src.file) : undefined;
+	const cutKind = lastStop === "error" || (subId && acc.agySubErrors.has(subId)) ? ERR_CUT : subId && acc.agySubKilled.has(subId) ? KILLED_WORKER : TOOL_CUT;
 	if (!turns) acc.emptyWorkers++;
 	else if (!cap && stopped && lastStop !== "stop" && !lastTurnReported) {
 		bump(acc.workers, FRESH_WORKER, stopTokens);
-		if (fileTokens > stopTokens) bump(acc.workers, lastStop === "error" ? ERR_CUT : TOOL_CUT, fileTokens - stopTokens);
-	} else bump(acc.workers, cap ? CAP : lastStop === "stop" || lastTurnReported ? FRESH_WORKER : lastStop === "error" ? ERR_CUT : TOOL_CUT, fileTokens);
+		if (fileTokens > stopTokens) bump(acc.workers, cutKind, fileTokens - stopTokens);
+	} else bump(acc.workers, cap ? CAP : lastStop === "stop" || lastTurnReported ? FRESH_WORKER : cutKind, fileTokens);
 }
 
 // OmO keeps task workers in <home>/.omo/agent/projects/<project>/senpi-task/children/**, and the collector only knows the stores listed in task-stores.json,
@@ -313,8 +331,8 @@ export function failureReport(opts: { home?: string; dataDir?: string; days?: nu
 	const words = { orchestrator: "orchestrator", lane: "lane", worker: "worker" };
 	const files = new Map<string, Src>();
 	for (const s of [...collectSessions(since, { home, dataDir, words }), ...workerFiles(home, since)]) if (!files.has(s.file)) files.set(s.file, s);
-	const acc: Acc = { tokens: 0, turns: 0, roles: new Map(), workers: new Map(), toolErrors: new Map(), repeats: new Map(), errorTurns: new Map(), toolOutput: new Map(), wakes: new Map(), skipped: 0, emptyWorkers: 0 };
-	for (const src of files.values()) {
+	const acc: Acc = { tokens: 0, turns: 0, roles: new Map(), workers: new Map(), toolErrors: new Map(), repeats: new Map(), errorTurns: new Map(), toolOutput: new Map(), wakes: new Map(), skipped: 0, emptyWorkers: 0, agySubErrors: new Set(), agySubKilled: new Set() };
+	for (const src of [...files.values()].sort((a, b) => Number(a.child) - Number(b.child))) {
 		try {
 			scanFile(src, since, acc);
 			Bun.gc(true); // the parsed lines of a big file are garbage once it is done; without this the peak grows past 300 MB
