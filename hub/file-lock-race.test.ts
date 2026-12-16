@@ -75,3 +75,17 @@ test("a stale lock is not removed while another waiter's fresh takeover guard st
 	expect(() => lock(file, { budgetMs: 300 })).toThrow("잠겨 있어요");
 	expect(existsSync(`${file}.lock`)).toBe(true);
 });
+
+test("a fresh lock left by a child process that exited without releasing is reclaimed immediately via dead-PID detection", async () => {
+	const file = join(root, "dead-holder");
+	const lockMod = join(import.meta.dir, "file-lock.ts");
+	const child = Bun.spawn(["bun", "-e", `const { lock } = await import(${JSON.stringify(lockMod)}); lock(${JSON.stringify(file)}); process.exit(0);`], { stdout: "ignore", stderr: "pipe" });
+	expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+	expect(existsSync(`${file}.lock`)).toBe(true);
+	expect(existsSync(join(`${file}.lock`, "pid"))).toBe(true);
+
+	const release = lock(file, { budgetMs: 400 });
+	expect(Number.parseInt(readFileSync(join(`${file}.lock`, "pid"), "utf8").trim(), 10)).toBe(process.pid);
+	release();
+	expect(existsSync(`${file}.lock`)).toBe(false);
+});

@@ -331,10 +331,19 @@ export async function deliverAnswer(a: Parameters<DecisionSend>[0] & { login: st
 		if (!res?.ok) throw new Error("로그인 요청을 처리하지 못했어요");
 		return;
 	}
-	// A card asked in the main Discord chat, its alert or worklog channel is stored with conv `ch:<that channel's id>`: it answers that conversation.
-	const to = a.to.startsWith("ch:") ? (discord.fixedConversation(a.to.slice(3)) ?? a.to) : a.to;
+	// A card asked in the main Discord chat, DM, lane channel, alert or worklog channel stored with conv `ch:<that channel's id>` answers that conversation.
+	const rawId = a.to.startsWith("ch:") ? a.to.slice(3) : undefined;
+	const laneByCh = rawId ? Object.entries(discord.channels.lanes).find(([, cid]) => cid === rawId)?.[0] : undefined;
+	const to = rawId ? (discord.fixedConversation(rawId) ?? (rawId === discord.channels.dm ? "chat" : laneByCh ? `lane:${laneByCh}` : a.to)) : a.to;
 	const lane = to.startsWith("lane:") ? to.slice(5) : undefined;
-	const project = to.startsWith("ch:") ? projectTarget(to, discord.channels.work) : undefined;
+	let project: { target: string; name: string } | undefined;
+	if (to.startsWith("ch:")) {
+		try {
+			project = projectTarget(to, discord.channels.work);
+		} catch {
+			throw new Error("이 카드를 물어본 채널을 찾을 수 없어요");
+		}
+	}
 	const conv = to === "alert" || to === "worklog" || to === "quick" ? to : undefined;
 	const mail = to.startsWith("mail:") ? mailByKey(to.slice(5)) : undefined;
 	if (to.startsWith("mail:") && !mail) throw new Error("이 메일 대화를 찾을 수 없어요");

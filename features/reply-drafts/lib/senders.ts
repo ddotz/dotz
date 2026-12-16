@@ -222,10 +222,14 @@ const STALE = /newer message|latest message|new messages? (?:in|on) (?:the|this)
 const BAD_RECIPIENT = /recipient|invalid (?:to|address|email)|address.{0,20}invalid/i;
 const REFUSED = /\b4\d\d\b|\bInvalid\b|Bad Request|Forbidden|not allowed|rejected|\b552\b|too (?:large|big)|size (?:exceeds|limit)/i;
 const PLUGIN_REJECTED = /\bInvalid threadId\b|API call failed:\s*Error:\s*Invalid\b|Invalid id value/i;
+const ACCOUNT_AMBIGUOUS = /\bMultiple accounts matched\b/i;
+const BEFORE_SEND = /\bModule not found\b|\bCannot find (?:module|package)\b|\bERR_MODULE_NOT_FOUND\b|\bcommand not found\b|\bspawn\b[^\n]*\b(?:ENOENT|EACCES)\b|\b(?:ENOENT|EACCES):\s*no such file|\bSyntaxError\b|\bunknown option\b|\bmissing required (?:argument|option)\b/i;
 function zeleVerdict(said: string): Verdict {
 	const raw = spoken(said);
 	if (LOGIN_LOST.test(raw)) return { sent: "no", code: "login_expired" };
 	if (NO_CONNECT.test(raw)) return { sent: "no", code: "offline" };
+	if (ACCOUNT_AMBIGUOUS.test(raw)) return { sent: "no", code: "account_needed" };
+	if (BEFORE_SEND.test(raw)) return { sent: "no", code: "tool_before_send" };
 	if (CUT.test(raw)) return { sent: "maybe", code: "net_cut" };
 	if (STALE.test(raw)) return { sent: "no", code: "stale" };
 	if (BAD_RECIPIENT.test(raw)) return { sent: "no", code: "recipient_invalid" };
@@ -457,6 +461,10 @@ export async function sendWith(rec: DraftRec, run: Runner, opts?: { precheckedLo
 		if (sent.sent === "no") return { ...sent, message, sent: "no", code: "rejected", vars: { said: maskSecrets(message).text.slice(0, 300) } };
 		if (sent.sent === "maybe") return { ...sent, message, sent: "maybe", code: "unknown" };
 		const said = spoken(message);
+		if (LOGIN_LOST.test(said)) return { ...sent, message, sent: "no", code: "login_expired" };
+		if (NO_CONNECT.test(said)) return { ...sent, message, sent: "no", code: "offline" };
+		if (ACCOUNT_AMBIGUOUS.test(said)) return { ...sent, message, sent: "no", code: "account_needed" };
+		if (BEFORE_SEND.test(said)) return { ...sent, message, sent: "no", code: "tool_before_send" };
 		if (PLUGIN_REJECTED.test(said)) return { ...sent, message, sent: "no", code: "rejected", vars: { said: maskSecrets(message).text.slice(0, 300) } };
 		return { ...sent, message, sent: "maybe", code: "unknown" };
 	}

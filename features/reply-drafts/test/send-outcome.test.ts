@@ -81,6 +81,11 @@ describe("sendWith: the mail table", () => {
 		const reply = (stderr: string) => where(rec(), zele({ reply: [1, stderr] }));
 		expect(await reply("Error: invalid_grant")).toBe("fail no login_expired");
 		expect(await reply("connect ECONNREFUSED 127.0.0.1:443")).toBe("fail no offline");
+		expect(await reply("Multiple accounts matched 'me'. Specify full email.")).toBe("fail no account_needed");
+		expect(await reply("Error: Cannot find module './missing-helper.js'")).toBe("fail no tool_before_send");
+		expect(await reply("Error [ERR_MODULE_NOT_FOUND]: Module not found")).toBe("fail no tool_before_send");
+		expect(await reply("Error: spawn zele ENOENT")).toBe("fail no tool_before_send");
+		expect(await reply("SyntaxError: Unexpected token '}'")).toBe("fail no tool_before_send");
 		expect(await reply("read ECONNRESET")).toBe("fail maybe net_cut");
 		expect(await reply("fetch failed")).toBe("fail maybe net_cut");
 		expect(await reply("the thread has a newer message; read it first")).toBe("fail no stale");

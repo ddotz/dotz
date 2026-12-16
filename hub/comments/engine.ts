@@ -438,7 +438,7 @@ export function createEngine(deps: EngineDeps) {
 		return [...all, ...all].slice(start, start + RECHECK_CAP);
 	}
 
-	async function reconcile(opts: { recheck?: boolean | "drafts" } = {}): Promise<ReconcileResult> {
+	async function reconcile(opts: { recheck?: boolean | "drafts"; skip?: ReadonlySet<string> } = {}): Promise<ReconcileResult> {
 		const out: ReconcileResult = { answered: 0, gone: 0, draftsClosed: 0 };
 		const cfg = store.config();
 		if (!cfg.enabled) return out;
@@ -449,7 +449,7 @@ export function createEngine(deps: EngineDeps) {
 			const draftsOnly = opts.recheck === "drafts";
 			await mapLimit(Object.values(cfg.sources), SOURCE_CONCURRENCY, async src => {
 				const adapter = deps.adapters[src.kind];
-				if (!adapter?.recheck || !src.watch.length) return;
+				if (!adapter?.recheck || !src.watch.length || opts.skip?.has(src.key)) return;
 				const parentsKey = `${src.key}#parents`;
 				const orphans = !draftsOnly && src.kind === "instagram" && !store.cursors()[parentsKey] ? store.comments().filter(c => c.source === src.key && c.mine && !c.parent && !c.gone && watches(src, c.thread)) : [];
 				const open = recheckBatch(src, draftsOnly);
@@ -459,8 +459,8 @@ export function createEngine(deps: EngineDeps) {
 				const waiting = batch.filter(c => (!c.parent || drafted.has(c.id)) && !c.mine && !answeredBy(c, replies));
 				try {
 					const res = await adapter.recheck(src, batch);
-					absorbComments(store, deps.collector, UNKNOWN_USER, src, res.comments, editFollower(store, deps.mail, emit));
-					const at = deps.now(), gone = new Set(res.gone);
+					absorbComments(store, deps.collector, UNKNOWN_USER, src, Array.isArray(res?.comments) ? res.comments : [], editFollower(store, deps.mail, emit));
+					const at = deps.now(), gone = new Set(Array.isArray(res?.gone) ? res.gone : []);
 					if (orphans.length) store.setCursor(parentsKey, { ranAt: at });
 					const marks = Object.fromEntries(batch.filter(c => (!c.parent || drafted.has(c.id)) && !c.mine && gone.has(c.native)).map(c => [c.id, { gone: at }]));
 					store.patchComments(marks);
@@ -482,8 +482,8 @@ export function createEngine(deps: EngineDeps) {
 		const c = find(commentId), src = c && sourceOf(c.source), adapter = src && deps.adapters[src.kind];
 		if (!c || !src || !adapter?.recheck || c.mine || c.gone) { settle(); return; }
 		const res = await adapter.recheck(src, [c]);
-		absorbComments(store, deps.collector, UNKNOWN_USER, src, res.comments, editFollower(store, deps.mail, emit));
-		if ((!c.parent || pendingCommentIds(store.drafts()).has(c.id)) && res.gone.includes(c.native)) store.patchComments({ [c.id]: { gone: deps.now() } });
+		absorbComments(store, deps.collector, UNKNOWN_USER, src, Array.isArray(res?.comments) ? res.comments : [], editFollower(store, deps.mail, emit));
+		if ((!c.parent || pendingCommentIds(store.drafts()).has(c.id)) && Array.isArray(res?.gone) && res.gone.includes(c.native)) store.patchComments({ [c.id]: { gone: deps.now() } });
 		settle();
 	}
 
@@ -540,7 +540,7 @@ export function createEngine(deps: EngineDeps) {
 		const draftDue = !fullDue && hasPending && deps.now() - draftLast >= DRAFT_RECHECK_MS;
 		if (fullDue) store.setCursor("reconcile", { ranAt: deps.now() });
 		else if (draftDue) store.setCursor("reconcile#drafts", { ranAt: deps.now() });
-		const rec = await reconcile({ recheck: fullDue ? true : draftDue ? "drafts" : false });
+		const rec = await reconcile({ recheck: fullDue ? true : draftDue ? "drafts" : false, skip: new Set(Object.keys(out.errors)) });
 		for (const [k, v] of Object.entries(rec.errors ?? {})) out.errors[`${k}#recheck`] = v;
 		if (rec.settled?.length) out.settled = rec.settled;
 		return out;

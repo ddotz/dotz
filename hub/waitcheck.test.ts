@@ -148,3 +148,44 @@ test("a wake is delivered under the hand-over labels of the request it names, an
 	expect(wakeReply({ target: "ch:A", replyTo: "m1", bookkeeping: true, at: 1, workers: [] })).toEqual({ target: "ch:A", replyTo: "m1", bookkeeping: true });
 	expect(wakeReply({ target: "ch:A", replyTo: "m1", at: 1, workers: [] })).toEqual({ target: "ch:A", replyTo: "m1" });
 });
+
+test("an empty-string replyTo from a button pick or persisted replay is normalized so waitcheck drops it cleanly after MAX_WAKES", () => {
+	const state = { working: false };
+	const q = createPrompts({
+		deliver: () => {},
+		steer: () => false,
+		working: () => state.working,
+		note: (_t, _r, text) => text,
+		isNote: () => false,
+		post: async () => ({ delivered: true }),
+		clearProgress: () => {},
+		persist: () => {},
+		log: () => {},
+	});
+	q.deliver("결정 답: 카드 1", { target: "chat", replyTo: "" });
+	state.working = true;
+	q.onPrompt("결정 답: 카드 1");
+	q.onAnswer("[later]");
+	state.working = false;
+	q.settleTurn();
+	q.replay([{ text: "결정 답: 카드 2", target: "chat", replyTo: "", open: true }]);
+	expect(q.openRequests().map(r => r.replyTo)).toEqual([undefined, undefined]);
+
+	let t = Date.now();
+	const wakes: number[] = [];
+	const session: WaitSession = {
+		key: "main",
+		open: q.openRequests,
+		busy: () => false,
+		down: () => false,
+		workers: () => 0,
+		armed: () => false,
+		lastTurnEndAt: () => 0,
+		wake: list => void wakes.push(list.length),
+		drop: q.dropOpen,
+	};
+	const check = createWaitCheck({ sessions: () => [session], restarting: () => false, log: () => {}, now: () => t });
+	for (const end = t + QUIET_MS + RETRY_MS * 6; t < end; t += TICK) check.tick();
+	expect(wakes).toHaveLength(MAX_WAKES);
+	expect(q.openRequests()).toEqual([]);
+});

@@ -1,7 +1,7 @@
 // Mail reconcile (hub/mail-reconcile.ts): a mail that waits and was answered outside dotz becomes 답장함 and its drafts close; zele is never really called.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mailDraftHandled } from "./draft-handled.ts";
-import { createOpenDraftReconciler, createReconciler, movedOn, reconcileMails, reconcileSummary, resetReconcile, type OpenReconcileDraft, type ReconcileDeps, type ReconcileMail } from "./mail-reconcile.ts";
+import { createOpenDraftReconciler, createReconciler, movedOn, reconcileMails, reconcileSummary, resetReconcile, zeleCategoryThread, type OpenReconcileDraft, type ReconcileDeps, type ReconcileMail } from "./mail-reconcile.ts";
 import { threadDate } from "./zele.ts";
 import { resetOwnAddresses, setOwnAddresses } from "./mail-state.ts";
 import { mailByKey, postMail, setMailReply, type MailDeps } from "./mail.ts";
@@ -382,5 +382,36 @@ describe("createOpenDraftReconciler (60s open-draft tick)", () => {
 		drafts.push({ id: "RINC2", ref: "zele-T2", kind: "mail", source: "zele", mailId: "T2", to: KIM, created: "2026-10-30T01:00:00.000Z", status: "pending" });
 		expect(await rec.tick(159_000)).toBeUndefined();
 		expect(await rec.tick(160_000)).toMatchObject({ checked: 1, replied: 0 });
+	});
+});
+
+describe("zeleCategoryThread fallback for Gmail-backed category sources", () => {
+	const HEX1 = "18f4a2b3c4d5e6f7";
+	const HEX2 = "18f4a2b3c4d5e6f8";
+
+	test("reads <gmailHex>.<count> threads for score/general via to-matched or configured account and skips non-Gmail/webmail sources", async () => {
+		const toByKey: Record<string, string> = {
+			[`general-${HEX1}.2`]: "list@example.org",
+			[`general-${HEX2}.1`]: `Owner <${A2}>`,
+			[`score-${HEX1}.3`]: "team@example.org",
+		};
+		const mails: Mem[] = [
+			pluginMail(`${HEX1}.2`, { source: "general", key: `general-${HEX1}.2` }),
+			pluginMail(`${HEX2}.1`, { source: "general", key: `general-${HEX2}.1` }),
+			pluginMail(`${HEX1}.3`, { source: "score", key: `score-${HEX1}.3` }),
+			pluginMail("WM-9", { source: "corpweb", key: "corpweb-WM-9" }),
+		];
+		const s = setup(mails, { accounts: [A1, A2], owner: [ME, A1, A2], threads: { [HEX1]: gmailReply, [HEX2]: gmailReply } });
+		s.deps.pluginThread = async m => zeleCategoryThread(
+			{ ...m, to: toByKey[`${m.source}-${m.id}`] },
+			{ accounts: s.deps.accounts, read: s.deps.read, appAccount: src => (src === "score" ? A1 : undefined), isWebmail: src => src === "corpweb" },
+		);
+		const res = await reconcileMails(s.deps, { limit: 10 });
+		// general-HEX1.2 has ambiguous account -> per-mail notChecked (1), WITHOUT blocking general-HEX2.1 (checked & replied)!
+		// score-HEX1.3 uses appAccount A1 (checked & replied); corpweb-WM-9 is skipped (1).
+		expect(res).toEqual({ checked: 2, replied: 2, notChecked: 1, skipped: 1, skippedBySource: { corpweb: 1 } });
+		expect([...s.reads].sort((a, b) => a[0].localeCompare(b[0]))).toEqual([[HEX1, A1], [HEX2, A2]]);
+		expect(mails.find(m => m.key === `general-${HEX2}.1`)?.reply).toBe("replied");
+		expect(mails.find(m => m.key === `score-${HEX1}.3`)?.reply).toBe("replied");
 	});
 });

@@ -181,9 +181,12 @@ const unshield = (t: string): string => t.replace(/@\u200B/g, "@").replace(/^(\s
  * zero-width space after each `@` and before a leading `/` (callModel removes it from the reply).
  * Shared by the translation below and hub/summaries.ts; both read the same json event stream (message_end).
  */
+const agyPromptArg = (p: string): string => (p.startsWith("-") ? `\n${p}` : p);
+const AGY_QUOTA_REPLY = /^\s*(?:[⚠!]\s*)?(?:Individual quota reached|Quota exceeded|Usage limit reached|Rate limit exceeded)\b/i;
+
 export function modelArgv(system: string, selector: string | undefined, runtime: OneShot = oneShotRuntime()): string[] {
 	const { model, thinking = "off" } = selector ? splitThinking(selector) : { model: undefined };
-	if (runtime === "agy") return [agyBin(), "--output-format", "json", "--disable-slash-commands", "--agent", ONESHOT_AGENT, "--model", agyCliModel(effectiveRoleModel(selector, "outlang", "orchestrator")), "--print-timeout", `${Math.max(1, Math.ceil(timeoutMs() / 1000))}s`, "-p", system];
+	if (runtime === "agy") return [agyBin(), "--output-format", "json", "--disable-slash-commands", "--agent", ONESHOT_AGENT, "--model", agyCliModel(effectiveRoleModel(selector, "outlang", "orchestrator")), "--print-timeout", `${Math.max(1, Math.ceil(timeoutMs() / 1000))}s`, "-p", agyPromptArg(system)];
 	if (runtime === "omp") return [OMP, "-p", "--mode", "json", ...ompFlags(), "--thinking", thinking, "--model", ompModel(model), "--system-prompt", system];
 	return [OMO, "-p", "--mode", "json", ...OMO_FLAGS, "--thinking", thinking, "--model", omoModel(model), "--system-prompt", system, "-"];
 }
@@ -580,10 +583,11 @@ async function callAgyAcpWarm(prompt: string, target: string, timeout: number, s
 	clearTimeout(timer);
 
 	if (timedOut) throw new Error(`model call timed out after ${Math.round(timeout / 1000)}s`);
-	if (rpcError && LIMIT_ERROR.test(rpcError)) {
+	const quotaErr = rpcError && LIMIT_ERROR.test(rpcError) ? rpcError : AGY_QUOTA_REPLY.test(text) ? text.trim().slice(0, 200) : undefined;
+	if (quotaErr) {
 		killAgyWorker(w);
 		invalidateHealth();
-		throw new Error(rpcError);
+		throw new Error(quotaErr);
 	}
 	if (!ok || !text.trim()) {
 		killAgyWorker(w);
@@ -607,7 +611,7 @@ async function callAgyOneShot(system: string, text: string, selector: string | u
 	const acp = await callAgyAcpWarm(prompt, target, timeout, started);
 	if (acp) return acp;
 	ensureOwnerOneshotPlugin();
-	const argv = [agyBin(), "--output-format", "json", "--disable-slash-commands", "--agent", ONESHOT_AGENT, "--model", target, "--print-timeout", `${Math.max(1, Math.ceil(timeout / 1000))}s`, "-p", prompt];
+	const argv = [agyBin(), "--output-format", "json", "--disable-slash-commands", "--agent", ONESHOT_AGENT, "--model", target, "--print-timeout", `${Math.max(1, Math.ceil(timeout / 1000))}s`, "-p", agyPromptArg(prompt)];
 	const env: Record<string, string | undefined> = { ...process.env, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
 	if (env.DOTZ_DIR) env.DOTZ_AGY_DATA_DIR = env.DOTZ_DIR;
 	delete env.DOTZ_DIR;
@@ -635,6 +639,10 @@ async function callAgyOneShot(system: string, text: string, selector: string | u
 	if (parsed?.status === "ERROR" || parsed?.error) throw new Error(parsed.error || "model call failed");
 	const reply = String(parsed?.response ?? "").trim();
 	if (!reply) throw new Error(code === 0 ? "empty reply" : `model call exited ${code}${errLines.length ? `: ${errLines.at(-1)}` : ""}`);
+	if (AGY_QUOTA_REPLY.test(reply)) {
+		invalidateHealth();
+		throw new Error(reply.slice(0, 200));
+	}
 	const u = parsed?.usage ?? {};
 	return logCall({ text: reply, inputTokens: (u.input_tokens ?? 0) + (u.cache_read_tokens ?? 0), outputTokens: u.output_tokens ?? 0, ms: Date.now() - started }, `agy/${target}`, "one-shot");
 }

@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { createAskFollowup, isCardRelevant } from "./ask-followup.ts";
 import { emit } from "./events.ts";
-import { flush, sendWeb } from "./intake.ts";
+import { flush, intake, sendWeb } from "./intake.ts";
 import { allNotices, resetNoticesForTest } from "./notices.ts";
 import { queue } from "./outbound.ts";
 
@@ -94,4 +94,30 @@ test("per-(cardId, msgId) dedup prevents firing duplicate follow-up turns for th
 	waiting = [];
 	af.turnEnded("main");
 	expect(fired).toHaveLength(1);
+});
+
+test("a structured card button pick on a multi-card [ask] does not trigger openQuestionsLeft follow-up turns for sibling cards", () => {
+	const SIBLING = "남은 형제 카드 질문도 처리할까요?";
+	emit("outbox", { ts: new Date(new Date().getTime() - 20 * 60_000).toISOString(), kind: "out", source: "orchestrator", target: "web", text: `[ask] ${SIBLING}\n결정: ${SIBLING}\n**1) 지금 처리**\n**2) 나중에**` });
+	const firstCard = open()[0]!;
+	const pickEvent = {
+		ts: new Date().toISOString(),
+		kind: "message",
+		source: "web",
+		channel: "web",
+		author: "owner",
+		text: `결정 답: ${TITLE} → 2) 분리와 창 순서만`,
+		decision: firstCard.id,
+		picks: [{ q: TITLE, n: 2, label: "분리와 창 순서만" }],
+	};
+	emit("inbox", pickEvent);
+	intake(pickEvent, "web", "");
+	flush("web");
+	const p = queue.queued().at(-1)!;
+	expect(p.text).not.toContain(SIBLING);
+	queue.onPrompt(p.text);
+	queue.onAnswer("2번 선택을 반영했어요.");
+	queue.settleTurn();
+	expect(queue.queued().filter(q => q.text.startsWith("[dotz gateway]"))).toHaveLength(0);
+	expect(allNotices().filter(n => n.kind === "decision" && n.title === SIBLING && n.decision?.state === "open")).toHaveLength(1);
 });

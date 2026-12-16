@@ -739,4 +739,33 @@ describe("draft recheck cadence, child comment recheck, IG child/direct reply, a
 		expect(closed.mailKept).toBeUndefined();
 		expect(owedMails).toEqual([]);
 	});
+
+	test("collect skips recheck for a source whose list just errored (preventing 429 amplification) and tolerates malformed recheck shapes", async () => {
+		config([source("youtube", "youtube")]);
+		let failList = false;
+		let rechecks = 0;
+		const yt: CommentAdapter = {
+			kind: "youtube",
+			list: async () => {
+				if (failList) throw new TransientError("429 Too Many Requests");
+				return { comments: [raw("c429", { at: NOW - DAY })] };
+			},
+			reply: async () => ({ ok: true }),
+			recheck: async () => {
+				rechecks++;
+				return {} as unknown as { comments: RawComment[]; gone: string[] };
+			},
+		};
+		const { engine } = engineWith({ youtube: yt });
+		await engine.collect({ force: true });
+		rechecks = 0;
+		failList = true;
+		const failed = await engine.collect({ force: true });
+		expect(failed.errors.youtube).toContain("429");
+		expect(rechecks).toBe(0);
+
+		expect(await engine.reconcile()).toMatchObject({ answered: 0, gone: 0, draftsClosed: 0 });
+		expect(await engine.recheckComment("cm:youtube:c429")).toBeUndefined();
+		expect(rechecks).toBeGreaterThanOrEqual(1);
+	});
 });

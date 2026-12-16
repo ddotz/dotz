@@ -509,3 +509,18 @@ test("an oversized correction over 300 chars triggers compactCorrections and com
 	expect(m2.asked).toHaveLength(1);
 	expect(profileBullets(ROOM, HEADINGS.corrections)).toEqual(["2030-01-01: 안내 문구 A는 빠짐없이 적는다"]);
 });
+
+test("compactCorrections automatically retries once with a shorten prompt when attempt 1 exceeds the 288-char line ceiling", async () => {
+	const oversized = `2030-01-01: ${"첨부 파일 이름과 버전 번호를 본문 첫 문단에 명시해 주세요. ".repeat(14)}`;
+	write([oversized]);
+	let attempt = 0;
+	const m = model(() => {
+		attempt++;
+		if (attempt === 1) return answer([{ text: "첨부 파일 이름과 버전 번호를 본문 첫 문단에 반드시 명시한다. ".repeat(11).trim(), sources: ["C1"] }], []);
+		return answer([{ text: "첨부 파일 이름과 버전 번호를 본문 첫 문단에 명시한다", sources: ["C1"] }], []);
+	});
+	expect(await compactCorrections(ROOM, { learnCall: m.learnCall, now: day("2030-02-01") })).toEqual({ before: 1, after: 1 });
+	expect(m.asked).toHaveLength(2);
+	expect(m.asked[1]!.user).toContain("MUST be at most 288 characters");
+	expect(profileBullets(ROOM, HEADINGS.corrections)).toEqual(["2030-01-01: 첨부 파일 이름과 버전 번호를 본문 첫 문단에 명시한다"]);
+});

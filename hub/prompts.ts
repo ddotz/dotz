@@ -177,11 +177,11 @@ export function createPrompts(deps: PromptDeps) {
 		if (cards) text = `${cards}\n\n${text}`;
 		const told = reply?.owner && !gather ? deps.askerNotes?.() : undefined;
 		if (told) text = `${told}\n\n${text}`;
-		const prompt: Prompt = { key: text.slice(0, 300), text, at: Date.now(), target: reply?.target, replyTo: reply?.replyTo, ...(reply?.refs?.length ? { refs: reply.refs } : {}), ...(reply?.quoted?.length ? { quoted: reply.quoted } : {}), sent: [], steered, ...(reply?.owner ? { owner: true } : {}), ...(reply?.deep ? { deep: true } : {}), ...(gather ? { gathered: true } : {}), ...labels(reply ?? {}) };
+		const prompt: Prompt = { key: text.slice(0, 300), text, at: Date.now(), target: reply?.target, replyTo: reply?.replyTo || undefined, ...(reply?.refs?.length ? { refs: reply.refs } : {}), ...(reply?.quoted?.length ? { quoted: reply.quoted } : {}), sent: [], steered, ...(reply?.owner ? { owner: true } : {}), ...(reply?.deep ? { deep: true } : {}), ...(gather ? { gathered: true } : {}), ...labels(reply ?? {}) };
 		prompts.push(prompt);
 		if (prompts.length > MAX_PROMPTS) prompts.splice(0, prompts.length - MAX_PROMPTS);
 		if (reply?.owner) {
-			owners.push({ target: reply.target, replyTo: reply.replyTo, at: prompt.at, prompt });
+			owners.push({ target: reply.target, replyTo: reply.replyTo || undefined, at: prompt.at, prompt });
 			if (owners.length > MAX_RECENT) owners.splice(0, owners.length - MAX_RECENT);
 		}
 		save();
@@ -743,10 +743,10 @@ export function createPrompts(deps: PromptDeps) {
 		const dead = inProcess ? again.flatMap(linksOf).filter(l => !l.delivered && !l.cancelled) : [];
 		for (const l of dead) l.delivered = true;
 		if (dead.length) saveLinks();
-		for (const p of kept) deferred.push({ key: p.text.slice(0, 300), text: p.text, at: p.at ?? Date.now(), target: p.target, replyTo: p.replyTo, ...(p.refs?.length ? { refs: p.refs } : {}), ...(p.quoted?.length ? { quoted: p.quoted } : {}), sent: [], deferred: true, ...labels(p) });
+		for (const p of kept) deferred.push({ key: p.text.slice(0, 300), text: p.text, at: p.at ?? Date.now(), target: p.target, replyTo: p.replyTo || undefined, ...(p.refs?.length ? { refs: p.refs } : {}), ...(p.quoted?.length ? { quoted: p.quoted } : {}), sent: [], deferred: true, ...labels(p) });
 		if (kept.length) { deps.log(`${kept.length} request(s) keep waiting on their workers after the restart`); save(); }
 		if (again.length) deps.log(`replaying ${again.length} unanswered prompt(s) from before the restart`);
-		for (const p of again) deliver(wrap(rejoin(deps, p)), p.target ? { target: p.target, replyTo: p.replyTo, refs: p.refs, ...(p.quoted?.length ? { quoted: p.quoted } : {}), ...labels(p) } : undefined);
+		for (const p of again) deliver(wrap(rejoin(deps, p)), p.target ? { target: p.target, replyTo: p.replyTo || undefined, refs: p.refs, ...(p.quoted?.length ? { quoted: p.quoted } : {}), ...labels(p) } : undefined);
 		return again.length;
 	}
 
@@ -773,11 +773,11 @@ export function createPrompts(deps: PromptDeps) {
 	const waitingOnWorkers = () => openDeferred().filter(p => Date.now() - p.at <= DEFER_BLOCKS_RESTART_MS).length;
 
 	/** The deferred prompts still waiting for their worker's answer (bgwork.ts ties a worker to one of them). */
-	const deferredOpen = () => openDeferred().flatMap(p => (p.target ? [{ target: p.target, replyTo: p.replyTo, at: p.at }] : []));
+	const deferredOpen = () => openDeferred().flatMap(p => (p.target ? [{ target: p.target, replyTo: p.replyTo || undefined, at: p.at }] : []));
 
 	/** The silent-wait check gave up on these after its last reminder (hub/waitcheck.ts): they stop being listed and are not replayed. */
 	function dropOpen(list: { target: string; replyTo?: string; at: number }[]): void {
-		for (const r of list) for (const d of openDeferred()) if (d.target === r.target && d.replyTo === r.replyTo && d.at === r.at) closeDropped(deps, d);
+		for (const r of list) for (const d of openDeferred()) if (d.target === r.target && (d.replyTo || undefined) === (r.replyTo || undefined) && d.at === r.at) closeDropped(deps, d);
 		save();
 	}
 

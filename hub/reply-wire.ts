@@ -15,11 +15,11 @@ import { zeleMailSearch } from "./comments/mail-match.ts";
 import { kakaoReply } from "./kakao/gateway.ts";
 import { linkedComment } from "./comments/linked.ts";
 import { isCommentPlace } from "./comments/reply-adapter.ts";
-import { claimFile, draftViews, type DraftRec, getDraft, listDrafts, mailAdapter, mailLane, proveZeleDetail, proveZeleMail, readWebmailSentPage1, replyLearning, setStatus, unlessUnreadable, webmailSite } from "./reply-mail.ts";
+import { appAccountOf, claimFile, draftViews, type DraftRec, getDraft, listDrafts, mailAdapter, mailLane, proveZeleDetail, proveZeleMail, readWebmailSentPage1, replyLearning, setStatus, unlessUnreadable, webmailSite } from "./reply-mail.ts";
 import { parseThread, zeleAccounts, zeleRead, zeleState } from "./zele.ts";
 import { mailByKey, mailTarget, setMailNoReply, setMailReply } from "./mail.ts";
 import { addressKey, ownAddresses, subjectKey } from "./mail-state.ts";
-import { answerIn, type OpenReconcileDraft } from "./mail-reconcile.ts";
+import { addressedZeleAccount, answerIn, isGmailThreadId, type OpenReconcileDraft, stripGmailThreadId } from "./mail-reconcile.ts";
 import { addressesOf } from "./reply-draft.ts";
 import { mailKeyOfRef } from "./draft-handled.ts";
 import { claimHolder } from "./draft-claim.ts";
@@ -48,25 +48,28 @@ export async function proveMailExternal(
 	const orig = !rec.compose ? mailByKey(rec.ref) : undefined;
 	const to = rec.to?.trim() ? rec.to : orig?.from ?? "";
 	const subject = rec.subject ?? orig?.subject;
-	if (rec.source === "zele") {
+	const site = rec.source === "zele" ? undefined : webmailSite(rec.source);
+	const zeleBacked = rec.source === "zele" || (!site && (!rec.compose ? isGmailThreadId(rec.mailId) : Boolean(rec.account?.trim() || appAccountOf("mail", rec.source))));
+	if (zeleBacked) {
 		if (zeleState() !== "on") return { state: "unknown" };
-		if (!rec.compose) {
-			try {
-				const known = await zeleAccounts();
-				const account = rec.account?.trim() || orig?.account?.trim() || (known.length === 1 ? known[0] : undefined);
-				if (account) {
-					const own = ownAddresses(known);
-					const baseAt = orig?.at ?? rec.created;
-					const ansAt = own.size ? answerIn(parseThread(await zeleRead(rec.mailId, account)), own, baseAt) : undefined;
-					if (ansAt !== undefined) return { state: "sent", at: ansAt ? Date.parse(ansAt) : Date.now() };
-				}
-			} catch {
-				// Fall through to `in:sent` search when direct thread read fails.
+		const threadId = rec.source === "zele" ? rec.mailId : stripGmailThreadId(rec.mailId);
+		let resolved = rec.account?.trim() || orig?.account?.trim() || (rec.source !== "zele" ? appAccountOf("mail", rec.source)?.trim() : undefined);
+		try {
+			const known = await zeleAccounts();
+			const origRcpts = [orig?.to, ...(orig?.cc ?? [])].filter(Boolean).join(", ");
+			const matched = resolved ? (known.find(a => addressKey(a) === addressKey(resolved!)) ?? resolved) : (known.length === 1 ? known[0] : addressedZeleAccount(origRcpts, known));
+			if (matched) resolved = matched;
+			if (!rec.compose && resolved) {
+				const own = ownAddresses(known);
+				const baseAt = orig?.at ?? rec.created;
+				const ansAt = own.size ? answerIn(parseThread(await zeleRead(threadId, resolved)), own, baseAt) : undefined;
+				if (ansAt !== undefined) return { state: "sent", at: ansAt ? Date.parse(ansAt) : Date.now() };
 			}
+		} catch {
+			// Fall through to `in:sent` search when direct thread read fails.
 		}
-		return proveZeleDetail({ ...rec, to, subject }, (q, account) => zeleMailSearch(zeleAccounts).search(q, account));
+		return proveZeleDetail({ ...rec, source: "zele", mailId: threadId, ...(resolved ? { account: resolved } : {}), to, subject }, (q, account) => zeleMailSearch(zeleAccounts).search(q, account));
 	}
-	const site = webmailSite(rec.source);
 	if (!site) return { state: "unknown" };
 	const createdMs = Date.parse(rec.created);
 	if (!Number.isFinite(createdMs)) return { state: "unknown" };

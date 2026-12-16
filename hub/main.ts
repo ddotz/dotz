@@ -86,7 +86,7 @@ import { blockedByOff, newsMuted, watchOff } from "./app-off.ts";
 import { loadPlugins, pluginClaim, pluginMailThread, pluginThread, startPlugins } from "./plugins.ts";
 import { cardCovers, createDoctorFix, doctorPost, startDoctor } from "./doctor.ts";
 import { startZele, zeleAccounts, zeleRead, zeleReplyTo, zeleState } from "./zele.ts";
-import { createOpenDraftReconciler, createReconciler, reconcileSummary, type ReconcileResult } from "./mail-reconcile.ts";
+import { createOpenDraftReconciler, createReconciler, reconcileSummary, type ReconcileResult, zeleCategoryThread } from "./mail-reconcile.ts";
 import { createUnansweredWatch } from "./mail-unanswered.ts";
 import { backfillMailSummaries, mailSummarizer, registerMailDeadlineForKey } from "./mail-summary-live.ts";
 import { placeMail } from "./routes-mailbox.ts";
@@ -94,7 +94,7 @@ import { mailByKey, mailDraftBrief, mailByThread, mailRecords, mailTarget, migra
 import { ownAddresses, ownAddressesFor, replyExpected } from "./mail-state.ts";
 import { offerMailDraft, requestMailDraft, resumeOffers, type OfferDeps } from "../features/reply-drafts/lib/offer.ts";
 import { answerDraftById, answerDrafts, DRAFT_ID, draftHeads, draftStoreIntact, draftViews, listDrafts, unlessUnreadable } from "../features/reply-drafts/lib/store.ts";
-import { readMailBody, zeleHistory } from "../features/reply-drafts/lib/senders.ts";
+import { appAccountOf, readMailBody, webmailSite, zeleHistory } from "../features/reply-drafts/lib/senders.ts";
 import { installSentMail, realRunner, refreshPairs } from "../features/reply-drafts/lib/tone.ts";
 import { defaultCall } from "./reply-mail.ts";
 import { gatewayAnswerJudge, setAnswerJudge, triggerOutgoingCheck } from "./answered-by-new-mail.ts";
@@ -199,7 +199,15 @@ setManualReplyHook({ held: id => useReplies()?.held(id), revising: id => useRepl
 const MAIL_RECONCILE_PER_RUN = 20, MAIL_RECONCILE_EVERY_MS = 10 * 60_000, OPEN_DRAFT_RECONCILE_MS = 60_000, MAIL_RECONCILE_AT_START = 100;
 const reconcileDeps = {
 	mails: mailRecords, draftRefs: () => new Set(draftHeads().filter(d => d.status === "pending" || d.status === "held").map(d => d.ref)),
-	accounts: zeleAccounts, read: zeleRead, own: (accounts: readonly string[]) => ownAddresses(accounts), pluginThread: pluginMailThread, ownOf: ownAddressesFor,
+	accounts: zeleAccounts, read: zeleRead, own: (accounts: readonly string[]) => ownAddresses(accounts),
+	pluginThread: async (m: Parameters<typeof pluginMailThread>[0]) => {
+		const direct = await pluginMailThread(m);
+		if (direct || zeleState() !== "on") return direct;
+		const rec = mailByKey(`${m.source}-${m.id}`) ?? mailRecords().find(r => r.source === m.source && r.id === m.id);
+		const to = [rec?.to, ...(rec?.cc ?? [])].filter(Boolean).join(", ");
+		return zeleCategoryThread({ ...m, ...(to ? { to } : {}) }, { accounts: async () => { const a = await zeleAccounts(); ownAddresses(a); return a; }, read: zeleRead, appAccount: s => appAccountOf("mail", s), isWebmail: s => Boolean(webmailSite(s)) });
+	},
+	ownOf: (source: string) => { const own = ownAddressesFor(source); return own.size ? own : ownAddresses(); },
 	markReplied: (key: string, at: string) => { const ok = setMailReply(key, "sent", at); if (ok) broadcast({ kind: "mail_unreplied", target: mailTarget(key) }); return ok; },
 	answerDrafts, answerDraftById, openDrafts: draftViews, checkExternalDraft: checkOpenDraftExternal, onDraftsClosed: notifyClosedMailDrafts,
 };
@@ -285,13 +293,13 @@ const onOwner = (m: discord.Incoming) => {
 		const mail = mailByThread(m.channel.thread);
 		const threadEvent = { ...event, channel: `th:${m.channel.thread}`, kind: "message", thread_name: m.channel.name, parent: info?.parentTarget, parent_name: extra?.parentName ?? info?.parentName, ...(mail ? { conv: mailTarget(mail.key) } : {}) };
 		emit("inbox", threadEvent);
-		intake(extra?.note ? { ...threadEvent, plugin_note: extra.note } : threadEvent, threadEvent.channel, m.id);
+		intake(extra?.note ? { ...threadEvent, plugin_note: extra.note } : threadEvent, threadEvent.channel, m.id || undefined);
 		return;
 	}
 	if (typeof m.channel === "object" && "work" in m.channel) {
 		const workEvent = { ...event, kind: "message", channel_name: m.channel.name, ...(m.channel.first ? { first: true } : {}) };
 		emit("inbox", workEvent);
-		intake(workEvent, target, m.id);
+		intake(workEvent, target, m.id || undefined);
 		return;
 	}
 	if (typeof m.channel === "object") {
@@ -315,7 +323,7 @@ const onOwner = (m: discord.Incoming) => {
 		return;
 	}
 	emit("inbox", { ...event, kind: "message" });
-	intake({ ...event, kind: "message" }, target, m.id);
+	intake({ ...event, kind: "message" }, target, m.id || undefined);
 };
 discord.setClaimHandler(pluginClaim);
 discord.connect(onOwner);

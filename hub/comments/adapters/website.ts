@@ -53,6 +53,7 @@ export function parseSiteJson(text: string): { comments: RawComment[]; cursor?: 
 	const body = JSON.parse(text) as { comments?: Record<string, unknown>[]; cursor?: unknown };
 	if (!body || !Array.isArray(body.comments)) throw new Error("읽기 결과에 comments 목록이 없어요");
 	const comments = body.comments.flatMap((c): RawComment[] => {
+		if (!c || typeof c !== "object") return [];
 		const native = str(c.id);
 		if (!native || !str(c.text).trim()) return [];
 		return [{ native, thread: str(c.thread) || "site", ...(c.parent ? { parent: str(c.parent) } : {}), author: str(c.author) || "익명", text: str(c.text), postTitle: str(c.postTitle) || "웹사이트 글", ...(c.postLink ? { postLink: str(c.postLink) } : {}), at: atOf(c.at), ...(c.mine === true ? { mine: true } : {}) }];
@@ -99,6 +100,7 @@ export function parseDmJson(text: string): { comments: RawComment[]; cursor?: st
 	const body = JSON.parse(text) as { messages?: Record<string, unknown>[]; cursor?: unknown };
 	if (!body || !Array.isArray(body.messages)) throw new Error("쪽지 읽기 결과에 messages 목록이 없어요");
 	const comments = body.messages.flatMap((m): RawComment[] => {
+		if (!m || typeof m !== "object") return [];
 		const room = str(m.room), id = str(m.id);
 		if (!room || !id || !str(m.text).trim()) return [];
 		return [{ native: `${DM_THREAD}${room}:${id}`, thread: `${DM_THREAD}${room}`, author: str(m.author) || "익명", text: str(m.text), postTitle: str(m.title) || "쪽지", at: atOf(m.at), ...(m.mine === true ? { mine: true } : {}) }];

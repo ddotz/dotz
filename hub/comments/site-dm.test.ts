@@ -160,3 +160,14 @@ test("website platformStop detects external website/DM reply before posting and 
 	expect(posted).toEqual([]);
 	expect(engine.store.drafts().find(d => d.code === dd.draft.code)).toMatchObject({ status: "answered", closedReason: "answered-on-platform", closedAt: NOW, closedHow: "external" });
 });
+
+test("website adapter skips null and primitive items in comments and dm messages arrays without throwing", async () => {
+	const exec: Exec = async argv => {
+		const out = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+		if (argv[0] === "read-comments") return out({ comments: [null, "bad", { id: "c1", thread: "post-1", author: "A", text: "ok", at: iso(NOW - 2000) }], cursor: "c-2" });
+		if (argv[0] === "read-dm") return out({ messages: [null, 42, { room: "r1", id: "m1", author: "Buyer", text: "hi", at: iso(NOW - 1000) }], cursor: "d-2" });
+		return out({ ok: true });
+	};
+	const res = await websiteAdapter({ exec }).list(SITE, undefined);
+	expect(res.comments.map(c => c.native)).toEqual(["c1", "dm:r1:m1"]);
+});

@@ -193,7 +193,10 @@ export async function routeSend(req: Request, url: URL, parts: string[], { peer 
 	}
 	if (req.method === "POST" && url.pathname === "/api/send") {
 		const b = await body(req);
-		const target = String(b.target ?? "chat");
+		const rawTarget = String(b.target ?? "chat");
+		const chId = rawTarget.startsWith("ch:") ? rawTarget.slice(3) : undefined;
+		const laneForCh = chId ? Object.entries(discord.channels.lanes).find(([, cid]) => cid === chId)?.[0] : undefined;
+		const target = chId ? (discord.fixedConversation(chId) ?? (chId === discord.channels.dm ? "dm" : laneForCh ? `lane:${laneForCh}` : rawTarget)) : rawTarget;
 		// Text for the owner only: a brief to a session (lane:<name>) may quote the listed words to forbid them.
 		const banned = target.startsWith("lane:") ? [] : bannedHits(String(b.text ?? ""));
 		if (banned.length) return json({ error: bannedNote(banned) }, 422);

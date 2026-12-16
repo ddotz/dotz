@@ -7,9 +7,10 @@
 // new. The zele account is the mail's own (`MailRecord.account`); with no account recorded the install's single zele account is used, and with
 // several accounts the mail is skipped and counted as not checked, never guessed. Everything outside (zele, the stores) is injected.
 import type { MailRecord } from "./mail.ts";
-import { isOwnAddress } from "./mail-state.ts";
+import { addressKey, isOwnAddress } from "./mail-state.ts";
 import { mapLimit } from "./map-limit.ts";
 import type { MailThreadMessage, MailThreadRequest } from "./plugins.ts";
+import { addressesOf } from "./reply-draft.ts";
 import { parseThread, threadDate } from "./zele.ts";
 
 export type ReconcileResult = { checked: number; replied: number; notChecked: number; skipped: number; skippedBySource: Record<string, number> };
@@ -92,6 +93,43 @@ export function movedOn(messages: readonly MailThreadMessage[], own: ReadonlySet
 	return messages.some(m => !isOwnAddress(m.from, own) && threadDate(m.date, now) > createdAt) ? "newer" : undefined;
 }
 
+const GMAIL_THREAD_ID = /^[0-9a-f]{12,24}(?:\.\d+)?$/i;
+export const isGmailThreadId = (id: string): boolean => GMAIL_THREAD_ID.test(id.trim());
+export const stripGmailThreadId = (id: string): string => id.trim().replace(/\.\d+$/, "");
+
+/** Finds the single zele account matching an address in `to` (or undefined when none or several match). */
+export function addressedZeleAccount(to: string | undefined, known: readonly string[]): string | undefined {
+	if (!to?.trim() || !known.length) return undefined;
+	const rcpts = new Set(addressesOf(to).map(addressKey).filter(Boolean));
+	if (!rcpts.size) return undefined;
+	const hits = known.filter(a => rcpts.has(addressKey(a)));
+	return hits.length === 1 ? hits[0] : undefined;
+}
+
+/**
+ * Fallback reader for category mail sources (`general`, `score`, `work`, ...) backed by Gmail thread IDs (`<hex>` or `<hex>.<count>`)
+ * when no external plugin implements `mailThread`. Never guesses across multiple accounts.
+ */
+export async function zeleCategoryThread(
+	mail: MailThreadRequest & { to?: string },
+	deps: {
+		accounts: () => Promise<string[]>;
+		read: (threadId: string, account: string) => Promise<string>;
+		appAccount?: (source: string) => string | undefined;
+		isWebmail?: (source: string) => boolean;
+	},
+): Promise<MailThreadMessage[] | undefined> {
+	if (mail.source === "zele" || deps.isWebmail?.(mail.source) || !isGmailThreadId(mail.id)) return undefined;
+	const known = await deps.accounts().catch(() => [] as string[]);
+	if (!known.length) return undefined;
+	const configured = mail.account?.trim() || deps.appAccount?.(mail.source)?.trim();
+	const account = (configured && known.find(a => addressKey(a) === addressKey(configured)))
+		|| configured
+		|| (known.length === 1 ? known[0] : addressedZeleAccount(mail.to, known));
+	if (!account) throw Object.assign(new Error("no account to read it with"), { perMail: true });
+	return parseThread(await deps.read(stripGmailThreadId(mail.id), account));
+}
+
 /** One round: reads at most `limit` waiting mails (oldest looked-at first) and closes the ones the owner answered. */
 export async function reconcileMails(deps: ReconcileDeps, opts: { limit: number; onlyKeys?: ReadonlySet<string> }): Promise<ReconcileResult> {
 	const now = deps.now ?? Date.now;
@@ -165,10 +203,10 @@ export async function reconcileMails(deps: ReconcileDeps, opts: { limit: number;
 			try {
 				thread = await (r.source === "zele" ? zeleThread(r) : pluginThread(r));
 				if (thread) at = answerIn(thread.messages, thread.own, r.at, now());
-			} catch {
-				// Unreadable thread or failing plugin is counted as notChecked; non-zele source fails once per round.
+			} catch (err) {
+				// Unreadable thread or failing plugin is counted as notChecked; source-wide failures halt the source for this round.
 				result.notChecked++;
-				if (r.source !== "zele") failing.add(r.source);
+				if (r.source !== "zele" && !(err as { perMail?: boolean })?.perMail) failing.add(r.source);
 				if (doneProbe) { probing.delete(r.source); doneProbe(); }
 				continue;
 			}

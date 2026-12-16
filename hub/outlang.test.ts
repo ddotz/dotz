@@ -341,3 +341,31 @@ for await (const chunk of Bun.stdin.stream()) {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("agy one-shot shields a leading-dash prompt after -p and treats Individual quota reached banners as limit errors", async () => {
+	Reflect.set(cfg, "runtime", "agy");
+	stopAgyWarmPool();
+	let capturedArgv: string[] = [];
+	modelDeps.spawn = ((argv: string[]) => {
+		capturedArgv = argv;
+		const payload = JSON.stringify({ status: "SUCCESS", response: "정리 완료", usage: { input_tokens: 10, output_tokens: 4 } });
+		return { stdout: new Response(`${payload}\n`).body, stderr: new Response("").body, exited: Promise.resolve(0), signalCode: null };
+	}) as unknown as typeof modelDeps.spawn;
+	const ok = await callModel("", "- 2030-01-01: 첫 줄이 하이픈으로 시작하는 프롬프트");
+	expect(ok.text).toBe("정리 완료");
+	const pIdx = capturedArgv.indexOf("-p");
+	expect(pIdx).toBeGreaterThanOrEqual(0);
+	expect(capturedArgv[pIdx + 1]?.startsWith("-")).toBe(false);
+	expect(capturedArgv[pIdx + 1]).toBe("\n- 2030-01-01: 첫 줄이 하이픈으로 시작하는 프롬프트");
+	expect(flag(modelArgv("- dash-text", undefined, "agy"), "-p")).toBe("\n- dash-text");
+
+	let spawns = 0;
+	modelDeps.spawn = (() => {
+		spawns++;
+		const payload = JSON.stringify({ status: "SUCCESS", response: "⚠ Individual quota reached for gemini-3-flash-preview" });
+		return { stdout: new Response(`${payload}\n`).body, stderr: new Response("").body, exited: Promise.resolve(0), signalCode: null };
+	}) as unknown as typeof modelDeps.spawn;
+	await expect(callModel("sys", "hello")).rejects.toThrow(/Individual quota reached/);
+	expect(spawns).toBe(1);
+	expect(LIMIT_ERROR.test("⚠ Individual quota reached for gemini-3-flash-preview")).toBe(true);
+});

@@ -127,9 +127,10 @@ function decisionLines(p: Record<string, any>): string[] {
 	return out;
 }
 
-// The owner's message holds no answer by itself when it lands in a conversation with open choice questions: the bot is told which, judges whether the message answers one, and closes it at once with `resolves` or a closing `<resolves>` line.
+// The owner's message holds no answer by itself when it lands in a conversation with open choice questions: the bot is told which, judges whether the message answers one, and closes it at once with `resolves` or a closing `<resolves>` line. An explicit button/card pick already settles its own card and never triggers follow-up judging against sibling cards.
 const openQuestionLines = (listed: ListedChoice[]): string[] => (listed.length ? [msg().openQuestions(listed.map(q => q.title))] : []);
-const askedIn = (e: HubEvent): ListedChoice[] => (e.kind === "message" && !isPeerMessage(e) && !(Array.isArray(e.parts) ? e.parts : [e]).every((p: { text?: unknown }) => isDoctorLook(String(p.text ?? ""))) ? openChoices(eventTarget(e) ?? "main") : []);
+const isButtonPick = (p: Record<string, unknown>): boolean => Boolean(p.decision || (Array.isArray(p.picks) && p.picks.length));
+const askedIn = (e: HubEvent): ListedChoice[] => (e.kind === "message" && !isPeerMessage(e) && !(Array.isArray(e.parts) ? e.parts : [e]).every((p: Record<string, unknown>) => isDoctorLook(String(p.text ?? "")) || isButtonPick(p)) ? openChoices(eventTarget(e) ?? "main") : []);
 
 // Only owner messages in main chat (web / chat / dm / terminal / main) consume main's direct lane reports;
 // project channels, mail threads, quick chat, alert/worklog, settings and lanes never steal main's context.
@@ -216,9 +217,10 @@ export function intake(event: Record<string, any>, target: string, replyTo?: str
 		bursts.set(target, b);
 	}
 	clearTimeout(b.timer);
+	const ref = replyTo || undefined;
 	b.events.push(event);
-	b.replyTo = replyTo ?? b.replyTo;
-	if (replyTo) lastOwner.set(target, replyTo);
+	b.replyTo = ref ?? b.replyTo;
+	if (ref) lastOwner.set(target, ref);
 	const quiet = quietMs(target, b.events.length, lastAsked.get(target));
 	lastAsked.set(target, Date.now());
 	b.timer = setTimeout(() => flush(target), Math.max(0, Math.min(quiet, b.first + COALESCE_MAX_MS - Date.now())));
@@ -409,7 +411,7 @@ export async function sendWeb(s: WebSend): Promise<void> {
 		try {
 			const byOwner = s.login !== AGENT_AUTHOR;
 			if (byOwner && approvesBudget(name, s.text)) sendToLane(name, "/budget-ok");
-			const listed = openChoices(channel).filter(q => q.id !== s.decision);
+			const listed = isButtonPick(s) ? [] : openChoices(channel).filter(q => q.id !== s.decision);
 			const how = sendToLane(name, [`${byOwner ? "[owner via web]" : "[agent via web]"} ${s.text}`, ...(s.picks?.length || s.decision ? decisionLines({ picks: s.picks, reply_to: s.replyTo, decision: s.decision }) : []), ...openQuestionLines(listed), s.reply ? replyLine(s.reply) : "", s.files?.length ? attachmentLines(s.files) : "", s.elements?.length ? pickedLines(s.elements) : "", ...(s.refs ?? [])].filter(Boolean).join("\n"), mid, false, ownerWantsUltrathink(s.text));
 			if (s.decision) emit("inbox", heard);
 			else if (byOwner && listed.length) markJudging(listed, { ts: heard.ts, text: s.text });
