@@ -641,7 +641,6 @@ function defaultExecLines(argv: string[], onLine: (line: string) => void): Promi
 
 export function defaultOnboardDeps(dir: string = DATA_DIR, overrides: Partial<OnboardDeps> = {}): OnboardDeps {
 	return {
-		dir,
 		fetch,
 		browser: createAsideBrowser(),
 		exec: defaultExec,

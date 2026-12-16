@@ -57,7 +57,7 @@ const MAX_GET_RETRIES = 2;
 async function fetchGetWithRetry(ctx: Ctx, url: string, init: RequestInit): Promise<Response> {
 	const canRetry = (init.method ?? "GET").toUpperCase() === "GET";
 	for (let attempt = 0; ; attempt++) {
-		const r = await ctx.fetch(url, init);
+		const r = await ctx.fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
 		if (!canRetry || (r.status !== 429 && r.status !== 503) || attempt >= MAX_GET_RETRIES) return r;
 		const retryAfterMs = retryAfterFrom(r.headers.get("retry-after"), ctx.now());
 		const base = retryAfterMs ?? 1_000 * 2 ** attempt;

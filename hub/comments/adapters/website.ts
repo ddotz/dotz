@@ -180,7 +180,7 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 		const token = secret(post.secret);
 		let res: Response;
 		try {
-			res = await deps.fetch(post.url, { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body });
+			res = await deps.fetch(post.url, { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body, signal: AbortSignal.timeout(30_000) });
 		} catch (e) {
 			return fetchFailure(e);
 		}
@@ -202,7 +202,7 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 		const url = new URL(dm.read.url);
 		if (since) url.searchParams.set("since", since);
 		if (room) url.searchParams.set("room", room);
-		const res = await deps.fetch(url, { headers: { accept: "application/json" } });
+		const res = await deps.fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(30_000) });
 		if (!res.ok) throw new Error(`사이트가 ${res.status}로 답했어요`);
 		return parseDmJson(await res.text());
 	};
@@ -216,7 +216,7 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 		if (!read.url || !/^https?:\/\//.test(read.url)) throw new Error("읽을 주소가 올바르지 않아요");
 		const url = new URL(read.url);
 		if (read.kind === "json" && cursor) url.searchParams.set("since", cursor);
-		const res = await deps.fetch(url, { headers: { accept: read.kind === "rss" ? "application/rss+xml, application/xml, text/xml" : "application/json" } });
+		const res = await deps.fetch(url, { headers: { accept: read.kind === "rss" ? "application/rss+xml, application/xml, text/xml" : "application/json" }, signal: AbortSignal.timeout(timeoutMs ?? 30_000) });
 		if (!res.ok) throw new Error(`사이트가 ${res.status}로 답했어요`);
 		if (read.kind === "json") return parseSiteJson(await res.text());
 		const comments = parseRss(await res.text(), site.owner);
