@@ -10,8 +10,10 @@ const MAC = process.platform === "darwin";
 /** Accounts zele is signed in with; none when zele is missing. */
 export async function zeleAccounts(): Promise<string[]> {
 	if (!Bun.which("zele")) return [];
-	const out = (await Bun.$`zele whoami`.nothrow().quiet()).stdout.toString();
-	return /not authenticated/i.test(out) ? [] : [...new Set(out.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) ?? [])];
+	const proc = Bun.spawn(["zele", "whoami"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 10_000, killSignal: "SIGKILL" });
+	const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+	if (proc.signalCode) return [];
+	return /not authenticated/i.test(out) ? [] : [...new Set<string>(out.match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) ?? [])];
 }
 
 export async function scanMachine() {

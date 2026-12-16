@@ -110,6 +110,8 @@ const allowedShell = [
 	"bun --cwd features/reply-drafts/bin draft show A1",
 	"bun --cwd=features/reply-drafts/bin draft revise A1 \"짧게\"",
 	"rg -l sendDraft features | xargs wc -l",
+	"parallel echo ::: draft",
+	"parallel echo ::: comments",
 	`bun -e 'const { reviseDraft } = await import("./features/reply-drafts/lib/flow"); console.log(typeof reviseDraft)'`,
 ];
 

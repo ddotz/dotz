@@ -84,7 +84,7 @@ export function createSetupGate(deps: SetupDeps) {
 	const secretValues = (): string[] => [tokenFile(dir), peerTokenFile(dir)].map(read);
 	const jobs = createJobs({ text, secrets: secretValues, log: deps.log, ...(deps.jobs ? { jobs: deps.jobs } : {}) });
 	const terms = createTerms(deps.terms);
-	let applying: ReturnType<typeof runApply> | undefined;
+	let applying: Promise<Awaited<ReturnType<typeof runApply>> | undefined> | undefined;
 	let finished = false;
 
 	async function apply(): Promise<Response> {
@@ -150,7 +150,8 @@ export function createSetupGate(deps: SetupDeps) {
 		const post = req.method === "POST";
 		const body = async (): Promise<Record<string, unknown>> => ((await req.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
 		if (name === "state" && get) {
-			const f = readFirstRun(dir)!;
+			const f = readFirstRun(dir);
+			if (!f) return notFound();
 			return reply({ step: f.step, draft: f.draft, saved: savedSecrets(dir), scan: await (url.searchParams.has("fresh") ? scanNow() : (scanned ?? scanNow())), lang: draftLang(f.draft), text: text(), jobs: jobs.snapshot(), web: webLine() });
 		}
 		if (name === "draft" && req.method === "PUT") {

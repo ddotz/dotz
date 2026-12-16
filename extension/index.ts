@@ -138,7 +138,16 @@ async function call(path: string, init: RequestInit & { timeoutMs?: number } = {
 	let r = await send(h).catch(e => { h = hub(true); if (!h) throw e; return send(h); });
 	if ((r.status === 401 || r.status === 403) && (h = hub(true))) r = await send(h);
 	const text = await r.text();
-	const data = text ? JSON.parse(text) : {};
+	let data: any = {};
+	if (text) {
+		try {
+			data = JSON.parse(text);
+		} catch {
+			// Non-JSON gateway or proxy response: preserve HTTP status for callers like authTool
+			if (!r.ok) throw Object.assign(new Error(text.slice(0, 200) || `${r.status}`), { status: r.status });
+			throw new Error(`Invalid JSON response from gateway (${r.status}): ${text.slice(0, 200)}`);
+		}
+	}
 	if (!r.ok) throw Object.assign(new Error(data.error ?? data.reason ?? `${r.status}`), { status: r.status });
 	return data;
 }
