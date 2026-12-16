@@ -96,7 +96,7 @@ export async function listDrafts(deps: SendDeps): Promise<Draft[]> {
 
 function newCode(taken: Set<string>): string {
 	for (;;) {
-		const code = `K${Array.from(randomBytes(4), b => ALPHABET[b % 32]).join("")}`;
+		const code = `K${Array.from(randomBytes(4), (b: number) => ALPHABET[b % 32]).join("")}`;
 		if (!taken.has(code)) return code;
 	}
 }
@@ -497,7 +497,7 @@ const sendTextNow = async (input: { chatId: string; roomName: string; text: stri
 	// The database lists rooms newest first, the same order as KakaoTalk's chat list: the row index is a hint that saves reading ~100 rows.
 	const hint = all.findIndex(r => r.chatId === input.chatId);
 	const left = readLeft(deps.paths)[input.chatId];
-	let memo = readRowMemo(deps.paths)[input.chatId];
+	let memo: number | undefined = readRowMemo(deps.paths)[input.chatId];
 	const priorPressed = left?.pressed ? [left.text] : [];
 	// Text dotz may have left in this room's input (a failed attempt, a kept window) is dotz's, not the owner's: unwrap it. An owner text is
 	// any other value, and JXA then refuses to touch it.
@@ -663,7 +663,7 @@ export function editDraft(code: string, text: string, deps: Pick<SendDeps, "path
 		if (d.pressing || claimHolder(claimFile(deps.paths, code)) === "live") return refuse("보내는 중인 초안이라 고칠 수 없어요", "already_sending");
 		const bad = draftTextError(text);
 		if (bad) return refuse(bad, textCode(text));
-		if (ownerLint({ body: text }, { kind: "chat", app: "kakao", from: "", text: "" }, { rules: [], corrections: [], forbidden: [], samples: [] }).length) return refuse(reasonOf("placeholder").text, "placeholder");
+		if (ownerLint({ to: "", body: text }, { kind: "chat", app: "kakao", from: "", text: "" }, { rules: [], corrections: [], forbidden: [], samples: [] }).length) return refuse(reasonOf("placeholder").text, "placeholder");
 		updateDraftStatus(deps.paths, code, "pending", { text, editedFrom: d.editedFrom ?? d.text });
 		return { ok: true };
 	});
