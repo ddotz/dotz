@@ -61,7 +61,11 @@ export type MailDeps = {
 };
 
 export class MailError extends Error {
-	status = 400;
+	status: number;
+	constructor(message: string, status = 400) {
+		super(message);
+		this.status = status;
+	}
 }
 
 const FILE = join(DATA_DIR, "mail-conversations.json");

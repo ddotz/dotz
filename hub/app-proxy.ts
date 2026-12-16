@@ -184,9 +184,10 @@ export const appProxySocket = {
 	message(ws: ServerWebSocket<AppWsData>, msg: string | Uint8Array) {
 		const up = ws.data.up;
 		if (up && up.readyState === WebSocket.OPEN) up.send(msg);
-		else ws.data.queue.push(msg);
+		else if (ws.data.queue.length < 256) ws.data.queue.push(msg);
 	},
 	close(ws: ServerWebSocket<AppWsData>) {
+		ws.data.queue.length = 0;
 		try {
 			ws.data.up?.close();
 		} catch {}

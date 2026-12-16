@@ -23,10 +23,8 @@ export async function compressResponse(req: Request, res: Response, key?: string
 	headers.set("Vary", vary ? `${vary}, Accept-Encoding` : "Accept-Encoding");
 	headers.delete("content-length");
 	const k = key && `${key}:${raw.length}:${br ? "br" : "gz"}`;
-	let z = k ? memo.get(k) : undefined;
-	if (!z) {
-		z = br ? brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }) : gzipSync(raw, { level: key ? 9 : 6 });
-		if (k) { if (memo.size > 16) memo.clear(); memo.set(k, z); }
-	}
+	const cached = k ? memo.get(k) : undefined;
+	const z = cached ?? (br ? brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }) : gzipSync(raw, { level: key ? 9 : 6 }));
+	if (k && !cached) { if (memo.size > 16) memo.clear(); memo.set(k, z); }
 	return new Response(req.method === "HEAD" ? null : z, { status: 200, headers });
 }

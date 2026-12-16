@@ -230,7 +230,7 @@ export async function draftAttachRoute(req: Request, url: URL, ref: string, tail
 				} else return { status: 400, error: "upload, library, or name and data required" } as const;
 				return { ok: true, cur } as const;
 			});
-			if ("response" in result) return result.response;
+			if ("response" in result && result.response) return result.response;
 			if ("conflict" in result) return json({ error: "첨부 파일이 바뀌었어요. 목록을 다시 불러왔어요", code: "changed", ...(await view(result.cur, ref)) }, 409);
 			if ("error" in result) return json({ ...(result.code ? { ok: false, code: result.code } : {}), error: result.error }, result.status);
 			syncCardFiles();

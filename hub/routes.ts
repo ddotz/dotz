@@ -64,7 +64,7 @@ import { actSurface, agentCall, ambientWrite, callerLogin, entryHost, ownTailnet
 import { peerProjects } from "./peer-projects.ts";
 import { relayRoute, relayRows } from "./relay-route.ts";
 import { handlePair, PAIR_PATH } from "./peer-pair.ts";
-import { checkPeer } from "./peer-auth.ts";
+import { checkPeer, type PeerCheck } from "./peer-auth.ts";
 import { activatePeerMonitor, createPeerMonitor } from "./peer-monitor.ts";
 import { activateFleet, createFleet, loadCore } from "./fleet.ts";
 import { peerLimitNotice } from "./limit-peer.ts";

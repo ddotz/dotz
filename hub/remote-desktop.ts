@@ -530,8 +530,8 @@ export function defaultDeps(): DeskDeps {
 		featureOn: () => {
 			const mtime = statSync(personal, { throwIfNoEntry: false })?.mtimeMs;
 			if (mtime === undefined) return false; // shipped off
-			if (seen?.mtime !== mtime) seen = { mtime, on: loadFeatureDirs(DATA_DIR).features.find(f => f.id === "remote-desktop")?.enabled === true };
-			return seen.on;
+			const next = seen?.mtime === mtime ? seen : (seen = { mtime, on: loadFeatureDirs(DATA_DIR).features.find(f => f.id === "remote-desktop")?.enabled === true });
+			return next.on;
 		},
 		spawn: (argv, env) => Bun.spawn(argv, { env, stdin: "ignore", stdout: "ignore", stderr: "pipe" }),
 		watch: pid => {
