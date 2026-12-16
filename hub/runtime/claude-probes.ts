@@ -2,7 +2,6 @@
 // real `claude` process through the adapter in a temp cwd on a cheap model and checks one thing the hub relies on.
 // A probe that cannot run here answers `unsupported`/`disabled` with the reason instead of a guess.
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { writeAtomic } from "../../firstrun/atomic.ts";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { writeAtomic } from "../config.ts";

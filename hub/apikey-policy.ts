@@ -46,7 +46,8 @@ function pinnedAccount(): string | undefined {
 	} catch {
 		return undefined;
 	}
-	if (cache?.file === file && cache.stamp === stamp) return cache.pinned;
+	const hit = cache;
+	if (hit && hit.file === file && hit.stamp === stamp) return hit.pinned;
 	let pinned: string | undefined;
 	try {
 		const p = JSON.parse(readFileSync(file, "utf8"))?.["anthropic-subscription"]?.pinned;
@@ -88,7 +89,8 @@ function guardRules(): { names: Set<string>; allow: boolean } {
 	} catch {
 		return { names: new Set(), allow: false };
 	}
-	if (banCache?.file === file && banCache.stamp === stamp) return banCache;
+	const hit = banCache;
+	if (hit && hit.file === file && hit.stamp === stamp) return hit;
 	let names = new Set<string>();
 	let allow = false;
 	try {

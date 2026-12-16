@@ -606,7 +606,7 @@ export function runEphemeral(opts: EphemeralOpts): EphemeralRun {
 		},
 	);
 	o.setErrorHandler(e => {
-		opts.onAlert?.(e.error);
+		opts.onAlert?.(e.text || e.raw);
 		dispose("error");
 	});
 	o.setAlertHandler(text => opts.onAlert?.(text));

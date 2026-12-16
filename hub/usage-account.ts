@@ -150,7 +150,7 @@ export function usedAccount(chosen: string | undefined, names: string[], isBlock
 export function subscriptionAccount(file = authFile(), now = Date.now(), prefer?: string, hard = false): SubscriptionAccount | undefined {
 	const { sub, accounts } = tokenAccounts(file, now);
 	if (!accounts.length) return undefined;
-	const pin = typeof sub.pinned === "string" ? accounts.find(a => a.name === sub.pinned) : undefined;
+	const pin = typeof sub?.pinned === "string" ? accounts.find(a => a.name === sub.pinned) : undefined;
 	const slots: Json = readJson(join(dirname(file), "credential-pool-state.json"))?.providers?.["anthropic-subscription"]?.lanes?.stored?.slots ?? {};
 	const usable = (a: Json) => !blockOf(a, slots[a.name], now);
 	const last = (a: Json) => Number(slots[a.name]?.lastSuccessAt ?? 0);

@@ -249,7 +249,7 @@ export function startHarnessUpdate(post: (text: string) => void, restart: () => 
 
 if (import.meta.main) {
 	if (process.argv.includes("--check-now")) {
-		const t = { run: defaultRun, latest: npmLatest };
+		const t = { run: defaultRun, latest: npmLatest, locate: defaultLocate };
 		const ids = activeHarness().ids.filter(id => SPECS[id]);
 		for (const id of ids) console.log(describe(await SPECS[id].check(t), SPECS[id].label));
 		if (!ids.length) console.log("업데이트를 확인할 작업 프로그램이 없어요.");

@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { writeAtomic } from "../../firstrun/atomic.ts";
 import { basename, dirname, join } from "node:path";
 import { transcriptItems } from "../activity.ts";
 import { ompEnv, withoutApiKeys } from "../apikey-policy.ts";
