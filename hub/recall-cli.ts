@@ -28,7 +28,8 @@ export const sessionDirs = (env: NodeJS.ProcessEnv = process.env, home: string =
 };
 const fail = (msg: string): never => {
 	console.error(`recall: ${msg}`);
-	return process.exit(1);
+	process.exit(1);
+	throw new Error(msg);
 };
 
 interface Args { pos: string[]; flags: Map<string, string[]> }
