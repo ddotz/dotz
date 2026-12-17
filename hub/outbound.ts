@@ -406,7 +406,7 @@ export const replies = createInflight<OutJob>(j => {
 });
 // One send-approval card at a time per conversation, and no second post of an open card (hub/approval-queue.ts).
 const HELD = join(DATA_DIR, "approval-queue.json");
-export const convOfTarget = (target: string) => eventTarget(outEvent({ ts: "", kind: "out", source: "orchestrator", target, text: "" } as HubEvent, threadHome, threadMail)) ?? "main";
+export const convOfTarget = (target: string) => eventTarget(outEvent({ ts: "", kind: "out", source: "orchestrator", target, text: "" }, threadHome, threadMail)) ?? "main";
 // Whether the item behind a card was handled elsewhere (hub/main.ts wires the apps' facts, as it does for notices.ts settleHandledDrafts).
 let refHandled: (ref: string, conv: string) => boolean | Promise<boolean> = () => false;
 export const setRefHandled = (fn: typeof refHandled): void => void (refHandled = fn);
@@ -560,7 +560,7 @@ export async function out(target: string, text: string, replyTo?: string, extra:
 	if (said && !stripProjectInfo(text)) return { delivered: true };
 	// A gateway post to the alert conversation (a failing watch) is gated like alert() below.
 	if (target === "alert" && extra.source === "gateway" && !extra.update_key && repeatAlert(text)) extra = { ...extra, repeat: true };
-	if (target === "alert" && answersOwner && extra.nk === undefined && !["fail", "ask"].includes(splitTone(text).tone)) extra = { ...extra, nk: "answer" };
+	if (target === "alert" && answersOwner && extra.nk === undefined && !["fail", "ask"].includes(splitTone(text).tone ?? "")) extra = { ...extra, nk: "answer" };
 	// The assistant's send-approval card waits its turn in its conversation (a held card is posted later by the queue, marked `queued`).
 	const routed = answersOwner && !extra.update_key && !extra.queued;
 	// Every answer and dotz_send of every conversation passes here: a list of options becomes a decision card whoever wrote it (hub/ask-normalize.ts).

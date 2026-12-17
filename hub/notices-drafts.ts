@@ -275,7 +275,7 @@ export async function settleHandledDrafts(at = now()): Promise<number> {
 const isDraftCard = (i: Notice) => !!i.decision && !i.decision.to.startsWith("auth:") && !!openDraftRef(i);
 export const draftCardCounts = (): { all: number; open: number } => {
 	const all = items.filter(isDraftCard);
-	return { all: all.length, open: all.filter(isOpenDecision).length };
+	return { all: all.length, open: all.filter(i => isOpenDecision(i)).length };
 };
 /** The re-read of the load, on the live cards: an open card's title follows its draft's ref, so its 보내기 passes the send gate, and a card
  * stored without the version it shows keeps it now, when it shows the store's. */

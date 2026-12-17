@@ -239,7 +239,7 @@ export function messagePush(cards: readonly [Notice, ...Notice[]], lead: string)
 	return { kind, title: webText("notice.push.decisions", { n: cards.length }), body: lines.join("\n"), url, ...(ts ? { ts } : {}), ...(id ? { id } : {}), tag: `decision-msg:${msgKey(cards[0])}` };
 }
 function pushHeld(): void {
-	const cards = held.filter(isOpenDecision);
+	const cards = held.filter(i => isOpenDecision(i));
 	held = [];
 	for (const [k, [first, ...rest]] of Map.groupBy(cards, n => (!n.decision?.draft && opening.has(msgKey(n)) ? msgKey(n) : n.id))) {
 		const lead = opening.get(k);

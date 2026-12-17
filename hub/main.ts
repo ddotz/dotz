@@ -489,7 +489,7 @@ if (process.env.DOTZ_NO_ORCHESTRATOR !== "1") {
 	startOrchestrator();
 	replayed = replayPending();
 	// Messages held for an update go in after the open prompts, in arrival order.
-	void updateNow()?.boot().catch(e => log(`held messages not delivered: ${e}`));
+	void Promise.resolve(updateNow()?.boot()).catch((e: unknown) => log(`held messages not delivered: ${e}`));
 }
 sends.resume();
 // Cards from before a restart: a bot-written mail card gives way to the app draft of the same mail that waits under it (older installs), then a

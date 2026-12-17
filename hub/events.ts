@@ -331,7 +331,7 @@ export function eventTarget(e: HubEvent): string | undefined {
 	if (mail) return mail;
 	const settings = [e.conv, e.channel, e.target].find((v): v is string => typeof v === "string" && v.startsWith("settings:"));
 	if (settings) return settings;
-	const lane = typeof e.lane === "string" ? e.lane : [e.source, e.target, e.channel].find(v => typeof v === "string" && v.startsWith("lane:"))?.slice(5);
+	const lane = typeof e.lane === "string" ? e.lane : [e.source, e.target, e.channel].find((v): v is string => typeof v === "string" && v.startsWith("lane:"))?.slice(5);
 	if (lane) return `lane:${lane}`;
 	// A project's work channel is its own conversation (hub/projectchat.ts): the owner's message there and the answers to it.
 	const project = [e.channel, e.target].find((v): v is string => typeof v === "string" && /^ch:\d+$/.test(v));
@@ -467,7 +467,8 @@ export function recentOwnerMessages(): { target: string; replyTo?: string; at: n
 	return tailEvents(paths.inbox).flatMap(e => {
 		const at = Date.parse(String(e.ts));
 		if (e.kind !== "message" || typeof e.channel !== "string" || Number.isNaN(at) || /^\s*[/!]/.test(String(e.text ?? ""))) return [];
-		return [{ target: e.channel, replyTo: typeof (e.message_id ?? e.mid) === "string" ? (e.message_id ?? e.mid) : undefined, at }];
+		const replyTo = e.message_id ?? e.mid;
+		return [{ target: e.channel, replyTo: typeof replyTo === "string" ? replyTo : undefined, at }];
 	});
 }
 

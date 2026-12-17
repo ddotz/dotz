@@ -71,7 +71,7 @@ export const openDecisionNotices = (): Notice[] => sortedNotices().filter(i => i
 export function listNotices(limit = 100, keepOpen = false): { items: Notice[]; unread: number } {
 	const sorted = sortedNotices();
 	const base = Math.max(1, Math.min(Math.floor(limit) || 100, NOTICE_CAP));
-	const n = keepOpen ? Math.max(base, sorted.filter(isOpenDecision).length + 100) : base;
+	const n = keepOpen ? Math.max(base, sorted.filter(i => isOpenDecision(i)).length + 100) : base;
 	return { items: sorted.slice(0, n).map(i => withClass(i, readable(i))), unread: unreadCount() };
 }
 

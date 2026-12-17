@@ -7,7 +7,7 @@ import type { Decision, DecisionOpt, HeldAnswer, Notice, OwnerSaid } from "./not
 import { msg } from "./i18n.ts";
 import { tellAsker } from "./notices-tell.ts";
 import { closedHooks, decisionHooks, reopenedHooks } from "./notices-wiring.ts";
-import { TEXT_MAX, clean, closedInfo, editChainCard, isOpenDecision, laterOn, needsAnswer, twinOf } from "./notices-rules.ts";
+import { TEXT_MAX, clean, closedInfo, editChainCard, isOpenDecision, laterOn, needsAnswer, twinOf, waitsOf } from "./notices-rules.ts";
 import { broadcast } from "./notices-read.ts";
 import { cardKind, expiresAtOf, holds, plainCard, sending } from "./notices-decisions.ts";
 import { finishOnStop } from "./shutdown.ts";
@@ -199,8 +199,8 @@ async function answerInWords(item: Notice, said: string, send: DecisionSend, han
 
 // A login request (dotz_auth) waits on the owner: approve / cancel here, the form for typed values stays the page's own.
 export function authRequested(a: { id: string; kind: "secret" | "otp" | "approve" | "form"; title: string; site: string; purpose: string }): void {
-	const first: DecisionOpt = a.kind === "approve" ? { n: 1, label: "승인", desc: "", rec: true, action: "approve" } : { n: 1, label: "입력하기", desc: "", rec: true, action: "form" };
-	putDecision({ key: `auth:${a.id}`, title: a.title, detail: `${a.purpose}\n사이트: ${a.site}`.slice(0, TEXT_MAX), to: `auth:${a.id}`, open: "main", options: [first, { n: 2, label: "취소", desc: "", rec: false, action: "cancel" }], group: 1 }, now());
+	const first: DecisionOpt = a.kind === "approve" ? { n: 1, label: "승인", desc: "", action: "approve" } : { n: 1, label: "입력하기", desc: "", action: "form" };
+	putDecision({ key: `auth:${a.id}`, title: a.title, detail: `${a.purpose}\n사이트: ${a.site}`.slice(0, TEXT_MAX), to: `auth:${a.id}`, open: "main", options: [first, { n: 2, label: "취소", desc: "", action: "cancel" }], group: 1 }, now());
 }
 const AUTH_DONE_WORDS: Record<string, string> = { approved: "승인했어요", entered: "입력했어요", cancelled: "취소했어요", timeout: "시간이 지나 닫혔어요", failed: "저장하지 못했어요" };
 export function authSettled(id: string, status: string): void {
@@ -274,7 +274,7 @@ export function ignoreNotice(id: unknown): { status: number; body: Record<string
 	if (item.ignored) return { status: 200, body: { ok: true, already: true, item, unread: unreadCount() } };
 	if (!needsAnswer(item) && !(isOpenDecision(item) && laterOn(item.decision))) return { status: 409, body: { error: "not waiting" } };
 	// A login request ends by logging in (or its request finishing), never by being set aside: its asker would wait on a login no one gives.
-	if ((item.decision && cardKind(item.decision) === "auth") || item.waits === "login") return { status: 409, body: { code: "login", error: msg().auth.noIgnoreLogin } };
+	if ((item.decision && cardKind(item.decision) === "auth") || waitsOf(item) === "login") return { status: 409, body: { code: "login", error: msg().auth.noIgnoreLogin } };
 	const at = now(), group = askGroup(item, false);
 	for (const n of group) {
 		cancelHold(n);

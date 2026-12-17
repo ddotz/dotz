@@ -35,7 +35,7 @@ const HARNESS_TAILS = [HARNESS_ASK_TAIL, HARNESS_BLOCKED_TAIL, HARNESS_RESTART_T
 const isHarnessLine = (t: string): boolean => HARNESS_TAILS.some(tail => t.includes(tail));
 const isAccountLine = (t: string): boolean => t.startsWith(ACCOUNT_LEAD) && (t.includes(ACCOUNT_CHANGED) || t.includes(ACCOUNT_PICKED));
 
-type Posted = { wk?: unknown; wst?: unknown; text?: unknown; source?: unknown; update_key?: unknown };
+type Posted = { kind?: unknown; wk?: unknown; wst?: unknown; text?: unknown; source?: unknown; update_key?: unknown };
 const kindOf = (v: unknown): WorklogKind | undefined => WORKLOG_KINDS.find(k => k === v);
 const stateOf = (v: unknown): Tone | undefined => STATES.find(s => s === v);
 

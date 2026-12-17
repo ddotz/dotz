@@ -69,7 +69,7 @@ export function createWorkRows(deps: Deps) {
 	const key = (r: WorkRow) => `${r.status}|${r.cancelled ? 1 : 0}|${r.result_at ?? ""}`;
 
 	/** A row was written: follow its job (a job that takes over a used id starts over). */
-	function seen(e: { system?: unknown; worker?: unknown; target?: unknown; reply_to?: unknown }): void {
+	function seen(e: Record<string, unknown>): void {
 		if (!e.system || typeof e.worker !== "string") return;
 		settled.delete(e.worker);
 		open.set(e.worker, { ...(typeof e.target === "string" ? { target: e.target } : {}), ...(typeof e.reply_to === "string" ? { replyTo: e.reply_to } : {}) });
