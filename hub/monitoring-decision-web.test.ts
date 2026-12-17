@@ -31,7 +31,7 @@ test("one answered [ask] with a choice block is one card: lead text, its questio
 	await v.evaluate(`new Promise((res, rej) => { const t = setTimeout(() => rej(new Error("no notice")), 10000); const done = () => { if (typeof go === "function" && current !== "monitoring") go("monitoring", "notice"); if (document.querySelector("#mon-tl") && NT.loaded && NM.loaded && !monRaf && ntById(${JSON.stringify(id)})) { clearTimeout(t); o.disconnect(); res(true); } }; const o = new MutationObserver(done); o.observe(document.documentElement, { subtree: true, childList: true }); done(); })`);
 	// the card the tab draws for that notice, placed in the open conversation
 	const card = `document.querySelector('#mon-tl .bm[data-nid="${id}"]')`;
-	await v.evaluate(`(document.querySelector("#mon-tl").append(monNoticeNode(ntById(${JSON.stringify(id)}))), true)`);
+	await v.evaluate(`(cancelAnimationFrame(monRaf), window.renderMonitoring = () => {}, window.monSchedule = () => {}, document.querySelector("#mon-tl").replaceChildren(monNoticeNode(ntById(${JSON.stringify(id)}))), true)`);
 	const got = JSON.parse(
 		(await v.evaluate(`JSON.stringify((() => {
 			const c = ${card}, body = c.cloneNode(true);

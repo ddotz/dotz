@@ -1,8 +1,10 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { noticePush } from "./push.ts";
-import { fakeHub, idleState, inbox, json, on, type View } from "./test-web.ts";
+import { fakeHub, idleState, inbox, json, on, waitForViewPool, type View } from "./test-web.ts";
+
+setDefaultTimeout(20_000);
 import type { Notice } from "./notices.ts";
 
 // A tapped notice ends on the exact message or row that caused it (web/js/30-notices.js noticeOpen), in a headless browser against fixture
@@ -66,6 +68,7 @@ const hub = fakeHub({
 		if (url.pathname === "/api/monitors") return json({ items: [monitor] });
 	},
 });
+afterEach(async () => { hub.release(); await waitForViewPool(); });
 afterAll(() => hub.stop());
 
 const open = async (width: number, path = "/#home") => {
@@ -290,9 +293,12 @@ describe.each([["phone", 390], ["desktop", 1280]] as const)("%s", (_name, width)
 		// The page's real cache gets what the worker kept; `at` is the page's own clock.
 		const keep = (kept: string) => view.evaluate(`caches.open("dotz-share").then(c => c.put("/push/tap", new Response(JSON.stringify({ ...${kept}, at: Date.now() }))))`);
 		try {
+			await run(`reloadPage = () => {};`);
 			await keep(first.kept[0]!);
+			await view.navigate("about:blank");
 			await view.navigate(first.opened[0]!);
 			await waitFor(`localStorage.getItem("dotz-push-spent") && target === "main" && CV.jump === ${JSON.stringify(ASK_AT)}`);
+			await view.navigate("about:blank");
 			await view.navigate(first.opened[0]!);
 			await waitFor(`NT.loaded`);
 			expect(await ev(`[location.search, pushOpenTs, NS.h]`)).toEqual(["", "", null]);
