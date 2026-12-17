@@ -538,7 +538,7 @@ export function runAutoPostprocessPlugins(
 			projectId,
 			{ version: asset.version, assetId: asset.assetId },
 			variant,
-		);
+		) ?? currentAsset;
 	}
 	return { deliveredPath: currentSource, asset: currentAsset, results };
 }

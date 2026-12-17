@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { UNKNOWN_USER } from "../../youtube-instagram/lib/ig-owner.ts";
+import type { ReplyStyle } from "../../../hub/reply-draft.ts";
 
 export const dataDir = () => process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
 const root = (dir = dataDir()) => join(dir, "custom", "reply-drafts");

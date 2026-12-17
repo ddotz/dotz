@@ -9,8 +9,8 @@ import { readJson } from "../../../hub/json-update.ts";
 import { appEntries } from "../../../hub/integrations.ts";
 import { banBullet, parseBan, type ShapeBan } from "../../../hub/ban.ts";
 import type { ReplyStyle } from "../../../hub/reply-draft.ts";
-import { bulletLines, bullets, dataDir, HEADINGS, INSTALL, levelsOf, normText, paths, recipientApp, recipientFile, roomFile, unknownSections, validApp, writeAtomic, type ToneKey, type ToneLevel } from "./tone-key.ts";
-export { bulletLines, bullets, dataDir, HEADINGS, INSTALL, levelsOf, normText, paths, recipientApp, recipientFile, recipientOf, roomFile, unknownSections, validApp, writeAtomic, type ToneKey, type ToneLevel } from "./tone-key.ts";
+import { bulletLines, bullets, dataDir, HEADINGS, INSTALL, levelsOf, normText, paths, recipientApp, recipientFile, roomFile, unknownSections, validApp, writeAtomic, type LoadedStyle, type ToneKey, type ToneLevel } from "./tone-key.ts";
+export { bulletLines, bullets, dataDir, HEADINGS, INSTALL, levelsOf, normText, paths, recipientApp, recipientFile, recipientOf, roomFile, unknownSections, validApp, writeAtomic, type LoadedStyle, type ToneKey, type ToneLevel } from "./tone-key.ts";
 export { effectiveTexts, migrateLedger, moveHandRules, setEffective, setLines, textsAt, toAskAbout, undoLedger } from "./ledger.ts";
 import { addRecord, banKind, type LedgerKind, removeMatching, rulesFor, scopeOfKey, textsAt } from "./ledger.ts";
 
@@ -199,7 +199,7 @@ export const markLearned = (marks: string[], now: Date): void => writeAtomic(pat
 
 /** The profiles a style is merged from, narrowest level first, each with the app it belongs to and its file. The app level of a key with a `base`: its own file and, when that holds no identity or samples (only lessons, or nothing), the base's file under it. */
 export function styleSources(key: ToneKey): { level: ToneLevel; app: string; file: string; md: string }[] {
-	return levelsOf(key).flatMap(([level, k]) => {
+	return levelsOf(key).flatMap(([level, k]): { level: ToneLevel; app: string; file: string; md: string }[] => {
 		if (level !== "app") return [{ level, app: k.app, ...profileAt(k) }];
 		const own = profileAt({ app: k.app });
 		const under = k.base && !bullets(own.md, HEADINGS.identity).length && !bullets(own.md, HEADINGS.samples).length ? [{ level, app: k.base, ...profileAt({ app: k.base }) }] : [];

@@ -89,7 +89,7 @@ function kit(cfg: { scheme: string; touch: boolean; narrow: boolean }): any {
 	}
 
 	// ---- 색 도구
-	const cv = D.createElement("canvas").getContext("2d", { willReadFrequently: true } as any);
+	const cv = D.createElement("canvas").getContext("2d", { willReadFrequently: true });
 	const pcache = new Map<string, number[] | null>();
 	const parse = (s: string): number[] | null => {
 		s = (s || "").trim();
@@ -285,7 +285,7 @@ function measureA(K: any): void {
 		const hg = (s: string) => (s.match(/[\uAC00-\uD7A3]/g) || []).length;
 		const rowOf = (x: Element, k: Element) => { const r = x.closest('li,tr,[role="listitem"],[role="row"]'); return r && k.contains(r) && r !== k ? r : null; };
 		const seen = new Set<string>();
-		for (const k of els.filter((e) => e.matches(CR))) {
+		for (const k of els.filter((e: Element) => e.matches(CR))) {
 			const inn = ch.filter((x) => k.contains(x.p)).slice(0, 80);
 			for (let i = 0; i < inn.length; i++) for (let j = i + 1; j < inn.length; j++) {
 				const a = inn[i], b = inn[j], sh = a.n.length <= b.n.length ? a : b, lg = sh === a ? b : a;
@@ -353,7 +353,7 @@ function measureA(K: any): void {
 		let area = 0;
 		for (const e of els) {
 			const s = cs(e), uses: string[] = [];
-			if (Array.from(e.childNodes).some((n) => n.nodeType === 3 && !!n.nodeValue && !!n.nodeValue.trim()) && isAc(parse(s.color))) uses.push("글자");
+			if (Array.from<ChildNode>(e.childNodes).some((n) => n.nodeType === 3 && !!n.nodeValue && !!n.nodeValue.trim()) && isAc(parse(s.color))) uses.push("글자");
 			if (isAc(parse(s.backgroundColor))) {
 				uses.push("바탕");
 				let top = true;
@@ -388,7 +388,7 @@ function measureB(K: any): void {
 		for (const e of els) {
 			if (e.closest(USERC)) continue;
 			const s = cs(e);
-			if (Array.from(e.childNodes).some((n) => n.nodeType === 3 && !!n.nodeValue && !!n.nodeValue.trim())) note(parse(s.color), e, false, "글자");
+			if (Array.from<ChildNode>(e.childNodes).some((n) => n.nodeType === 3 && !!n.nodeValue && !!n.nodeValue.trim())) note(parse(s.color), e, false, "글자");
 			note(parse(s.backgroundColor), e, true, "바탕");
 			for (const side of ["Top", "Right", "Bottom", "Left"]) if ((s as any)["border" + side + "Style"] !== "none" && parseFloat((s as any)["border" + side + "Width"]) > 0) note(parse((s as any)["border" + side + "Color"]), e, false, "테두리");
 			if (e instanceof SVGSVGElement) for (const d of [e, ...Array.from(e.querySelectorAll("*"))]) { const q = cs(d); note(parse(q.fill), e, false, "svg"); note(parse(q.stroke), e, false, "svg"); }
@@ -481,7 +481,7 @@ function measureB(K: any): void {
 		for (const it of items) {
 			if (it.p.closest("pre,code,textarea,input,sub,sup") || it.t.trim().length < 1) continue;
 			rg.selectNodeContents(it.n);
-			const tops = new Set(Array.from(rg.getClientRects()).filter((q) => q.width > 1).map((q) => Math.round(q.top)));
+			const tops = new Set(Array.from<DOMRect>(rg.getClientRects()).filter((q) => q.width > 1).map((q) => Math.round(q.top)));
 			linesOf.set(it.p, Math.max(linesOf.get(it.p) || 0, tops.size));
 			const txt = it.t.replace(/\s+/g, " ").trim();
 			if (txt.length < 60) continue;

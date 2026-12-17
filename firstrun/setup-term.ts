@@ -15,7 +15,7 @@ const assertNever = (x: never): never => {
 
 /** The argv for an id, or undefined when its program is not installed. */
 export function termArgv(id: TermId): string[] | undefined {
-	const bin = (name: string): string | undefined => Bun.which(name, { PATH: process.env.PATH });
+	const bin = (name: string): string | undefined => Bun.which(name, { PATH: process.env.PATH }) ?? undefined;
 	switch (id) {
 		case "aside-login":
 			return bin("aside") ? [bin("aside")!, "login"] : undefined;
