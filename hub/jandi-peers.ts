@@ -297,11 +297,12 @@ export function createPeerChats(deps: PeerChatDeps) {
 			return { detail: k?.detail ?? null, ...(k?.received_at ? { received_at: k.received_at } : {}), ...(asked ? { asked_at: asked } : {}), supported: statusOf(peer, c.peers!, recs)?.snapshot.detail === true };
 		},
 
-		/** Posts `<keyword> #<chat> #dotz-project.v1 <json>` as the owner: a get at most once a minute per project, a write every time. Only to a computer whose
-		 *  snapshot says it answers and lists that project: an older one would take the line as chat for its agent. */
+		/** Posts `<keyword> #<chat> #dotz-project.v1 <json>` as the owner: a get at most once a minute per project, a write every time; a new project goes
+		 *  to the computer's own key, with no tag. Only to a computer whose snapshot says it answers (and, for a new, hidden or deleted project, that it makes
+		 *  and removes them) and lists that project: an older one would take the line as chat for its agent. */
 		async ask(key: string, ask: ProjectAsk): Promise<{ sent: boolean }> {
 			const { c, peer, chat } = await lookup(key);
-			if (!chat) throw new RelayError(msg().relay.gone, 404);
+			if (!chat !== (ask.op === "create")) throw new RelayError(msg().relay.gone, 404);
 			const t = now();
 			if (ask.op === "get" && t - (askedAt.get(key) ?? -Infinity) < ASK_GAP_MS) return { sent: false };
 			let recs: Rec[];
@@ -311,7 +312,8 @@ export function createPeerChats(deps: PeerChatDeps) {
 				return fail(peer, e);
 			}
 			const snap = statusOf(peer, c.peers!, recs)?.snapshot;
-			if (snap?.detail !== true || !snap.projects.some(p => p.chat === chat)) throw new RelayError(msg().relay.project_old, 409);
+			const manages = ask.op === "create" || ask.op === "delete" || (ask.op === "set" && ask.field === "hidden");
+			if (snap?.detail !== true || (manages && snap.manage !== true) || (chat && !snap.projects.some(p => p.chat === chat))) throw new RelayError(msg().relay.project_old, 409);
 			try {
 				await deps.client()!.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, messageBody(`${peer.keyword} ${projectAskText(chat, ask)}`));
 				cache = undefined;

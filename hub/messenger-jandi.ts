@@ -343,13 +343,14 @@ const replyTagOf = (target: string): Promise<string | undefined> =>
 		});
 type StatusShare = ReturnType<typeof createSnapshotSender>;
 /** Where a self-chat command goes: `#<tag> <text>` (hub/relay-snapshot.ts) to the conversation of this computer's project with that tag, anything else to the main one.
- *  A request about one project (`#<tag> #dotz-project.v1 …`, hub/relay-project.ts) goes to `project` and never into a conversation; a malformed one is dropped. */
+ *  A request about one project (`#<tag> #dotz-project.v1 …`, hub/relay-project.ts) or for a new one (the same with no tag) goes to `project` and never into a
+ *  conversation; a malformed one is dropped. */
 // The projects are read only for a tagged line: the gateway's state modules are not this adapter's imports (see runSelfChat).
 export function selfChatTo(text: string, enter: (to: { target: string; text: string }) => void, log: (m: string) => void, project: (tag: string, ask: ProjectAsk) => void): void {
 	const { tag, text: rest } = splitChatTag(text);
 	if (isProjectText(text)) {
-		const ask = tag ? parseProjectAsk(rest) : undefined;
-		if (tag && ask) project(tag, ask);
+		const ask = parseProjectAsk(rest);
+		if (ask && (ask.op === "create") === !tag) project(tag ?? "", ask);
 		else log("jandi self-chat: a project request that is not one was dropped");
 		return;
 	}
@@ -371,6 +372,8 @@ function runSelfChat(dataDir: string, sc: SelfChatConfig, chat: SelfChat, log: (
 		build: async () => (await import("./relay-snapshot-source.ts")).currentSnapshot(Date.now()),
 		detail: async tag => (await import("./relay-snapshot-source.ts")).projectDetailOf(tag),
 		write: async (tag, field, value) => (await import("./relay-snapshot-source.ts")).writeProject(tag, field, value),
+		create: async ask => (await import("./relay-snapshot-source.ts")).createProjectHere(ask),
+		remove: async (tag, archive) => (await import("./relay-snapshot-source.ts")).deleteProjectOf(tag, archive),
 		post: async (text, room) => {
 			// A status room is checked to be the owner's alone before the first post; the self chat (no status room set) is the room the chat already checked.
 			if (room !== sc.room_id && checked !== room) await checkStatusRoomOf(chat.get, sc, room);

@@ -4,9 +4,10 @@ function npModels(err) {
   const hit = TV.get("main");
   (hit ? Promise.resolve(hit) : fetchTV("main")).then(T => { NP.models = T.models || []; }, e => { err.textContent = TX("conv.np.models_failed", { why: e.message }); });
 }
-function npOpen() {
+// `relay`: a computer reached through a messenger (44-relay-views.js); the project is made there, asked for over the room with no model of this computer's.
+function npOpen(relay) {
   const err = usErr();
-  npModels(err);
+  if (!relay) npModels(err);
   const name = input({ type: "text", maxlength: "40", "data-np": "name", placeholder: TX("conv.np.name_ph") });
   const purpose = el("textarea", { id: "np-purpose", class: "fi pmv-ta", rows: 3, "data-np": "purpose", placeholder: TX("conv.np.purpose_ph") });
   let model = "", made = "", shut = false;
@@ -16,6 +17,11 @@ function npOpen() {
     if (!title) { err.textContent = TX("conv.np.need_name"); name.focus(); return; }
     const aim = purpose.value.trim();
     return usRun(btn, err, async () => {
+      if (relay) {
+        await rvEnsure(() => api(`${relayApi(relay)}/project`, "POST", { op: "create", title, ...(aim ? { purpose: aim } : {}) }));
+        toast(TX("relay.new_sent", { pc: targetName(relay), name: title }));
+        return close();
+      }
       const r = await api("/api/projects", "POST", { title, ...(aim ? { purpose: aim } : {}), ...(model ? { model } : {}) }).catch(e => {
         if (shut) toast(TX("conv.np.failed", { name: title, why: noticeKo(String(e.message ?? e), { ...NK, error: true }) }), true);
         throw e;
@@ -33,8 +39,8 @@ function npOpen() {
     body: el("div", { class: "col np" },
       textField(TX("conv.np.name"), name),
       textField(TX("conv.np.purpose"), purpose),
-      selectField(TX("conv.np.model"), v => (v ? modelName(v) : TX("conv.np.model_default")), models, "", v => { model = v; }),
-      S && S.discord && S.discord.enabled ? el("p", { class: "sup", "data-np": "discord", text: TX("conv.np.discord") }) : null,
+      relay ? null : selectField(TX("conv.np.model"), v => (v ? modelName(v) : TX("conv.np.model_default")), models, "", v => { model = v; }),
+      !relay && S && S.discord && S.discord.enabled ? el("p", { class: "sup", "data-np": "discord", text: TX("conv.np.discord") }) : null,
       err),
     actions: [{ label: TX("common.cancel"), onclick: close => close() }, { label: TX("conv.np.create"), kind: "pri", onclick: create }],
   });

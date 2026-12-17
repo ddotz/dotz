@@ -8,7 +8,8 @@ import { json as baseJson } from "./routes-util.ts";
 //   POST /api/relay/<adapter>/<key>/send     { text, files? } -> { ok: true }   (files: this computer's uploads, POST /api/upload; text may be empty with files)
 //   GET  /api/relay/<adapter>/<key>/status   -> { snapshot: Snapshot | null, received_at? } (the computer's last status snapshot, hub/relay-snapshot.ts)
 //   GET  /api/relay/<adapter>/<key>/project  -> { detail, received_at?, asked_at?, supported } (one project's last detail, hub/relay-project.ts; <key> names its chat)
-//   POST /api/relay/<adapter>/<key>/project  { op: "get" } | { op: "set", field: "title" | "purpose" | "pinned" | "next", value } -> { sent }   (asks that computer over the room)
+//   POST /api/relay/<adapter>/<key>/project  { op: "get" } | { op: "set", field: "title" | "purpose" | "pinned" | "next" | "hidden", value } | { op: "delete", archive? }
+//                                            -> { sent }   (asks that computer over the room; on the computer's own key, { op: "create", title, purpose? } makes a new project there)
 // and the old chat page's address, which now only leads to the app's chat view. hub/routes.ts calls this after the owner / device gate and only for a
 // request that is not a peer's; these paths are not in the peer path lists of hub/peer-auth.ts.
 
@@ -61,7 +62,7 @@ export async function relayRoute(req: Request, url: URL): Promise<Response | und
 			} catch {
 				ask = undefined;
 			}
-			return ask ? noStore(await relay.ask!(key, ask)) : noStore({ error: "이름이나 설명만 바꿀 수 있어요" }, 400);
+			return ask ? noStore(await relay.ask!(key, ask)) : noStore({ error: "그 컴퓨터에 보낼 수 없는 프로젝트 요청이에요" }, 400);
 		}
 		if (!isSend) return noStore(await relay.lines(key));
 		if (!(req.headers.get("content-type") ?? "").includes("application/json")) return noStore({ error: "JSON으로 보내 주세요" }, 415);

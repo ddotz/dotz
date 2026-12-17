@@ -519,8 +519,14 @@ describe("a project request in the self chat", () => {
 		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"pinned","value":false}`).asked).toEqual([["a1b2c3d4", { op: "set", field: "pinned", value: false }]]);
 		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"next","value":[" 테스트 ",""]}`).asked).toEqual([["a1b2c3d4", { op: "set", field: "next", value: ["테스트"] }]]);
 	});
+	test("a new project is asked for with no tag; a delete and a hide go behind the project's tag, as the web app's own create, delete and hide", () => {
+		expect(route(`${PROJECT_MARK} {"op":"create","title":" 프로젝트A ","purpose":"정리"}`)).toEqual({ entered: [], asked: [["", { op: "create", title: "프로젝트A", purpose: "정리" }]], logs: [] });
+		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"delete","archive":false}`).asked).toEqual([["a1b2c3d4", { op: "delete", archive: false }]]);
+		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"delete"}`).asked).toEqual([["a1b2c3d4", { op: "delete", archive: true }]]);
+		expect(route(`#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"hidden","value":true}`).asked).toEqual([["a1b2c3d4", { op: "set", field: "hidden", value: true }]]);
+	});
 	test("a request line that is untagged, broken or asks for another write is dropped with a log line, and nothing enters a conversation", () => {
-		for (const text of [`${PROJECT_MARK} {"op":"get"}`, `#a1b2c3d4 ${PROJECT_MARK} {broken`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"delete"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"paused","value":"true"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"pinned","value":"true"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"next","value":"하나"}`]) {
+		for (const text of [`${PROJECT_MARK} {"op":"get"}`, `${PROJECT_MARK} {"op":"delete"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"create","title":"프로젝트A"}`, `${PROJECT_MARK} {"op":"create","title":" "}`, `#a1b2c3d4 ${PROJECT_MARK} {broken`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"delete","archive":"no"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"paused","value":"true"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"pinned","value":"true"}`, `#a1b2c3d4 ${PROJECT_MARK} {"op":"set","field":"next","value":"하나"}`]) {
 			const got = route(text);
 			expect([got.entered, got.asked, got.logs.length]).toEqual([[], [], 1]);
 		}

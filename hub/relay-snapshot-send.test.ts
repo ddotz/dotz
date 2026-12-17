@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Project, projectChat, projectState } from "./custom.ts";
 import { normalizeSelfChat, type SelfChatConfig } from "./jandi-selfchat.ts";
-import { decodeDetail, PROJECT_MARK } from "./relay-project.ts";
+import { decodeDetail, isRelayData, PROJECT_MARK } from "./relay-project.ts";
 import { buildSnapshot, createSnapshotSender, DETAIL_GAP_MS, type DetailSources, HEARTBEAT_MS, MIN_GAP_MS, type SnapshotSources, snapshotFileStore, TICK_MS, WATCH_MS } from "./relay-snapshot-send.ts";
 import { chatTag, decodeSnapshot, encodeSnapshot, MAX_SNAPSHOT_CHARS, normalizeSnapshot, SNAPSHOT_MARK, type Snapshot, snapshotChanged, splitChatTag } from "./relay-snapshot.ts";
 
@@ -297,14 +297,22 @@ describe("one project's detail, asked over the room", () => {
 	});
 
 	function rig(config: () => SelfChatConfig | undefined = () => cfg()) {
-		const state = { now: 1_000_000, src: detailSrc() as DetailSources | undefined, posts: [] as string[], rooms: [] as number[], writes: [] as unknown[][], refuse: "", logs: [] as string[] };
+		const state = { now: 1_000_000, src: detailSrc() as DetailSources | undefined, list: undefined as SnapshotSources | undefined, posts: [] as string[], rooms: [] as number[], writes: [] as unknown[][], refuse: "", logs: [] as string[] };
 		const sender = createSnapshotSender({
 			config,
-			build: () => undefined,
+			build: () => (state.list ? buildSnapshot(state.list, state.now) : undefined),
 			detail: tag => (tag === TAG ? state.src : undefined),
 			write: (tag, field, value) => {
 				if (state.refuse) throw new Error(state.refuse);
 				state.writes.push([tag, field, value]);
+			},
+			create: ask => {
+				if (state.refuse) throw new Error(state.refuse);
+				state.writes.push(["create", ask.title, ask.purpose]);
+			},
+			remove: (tag, archive) => {
+				if (state.refuse) throw new Error(state.refuse);
+				state.writes.push([tag, "delete", archive]);
 			},
 			post: async (text, room) => {
 				state.posts.push(text);
@@ -411,6 +419,74 @@ describe("one project's detail, asked over the room", () => {
 		state.src = report("2026-01-03T00:00:00Z");
 		await sender.tick();
 		expect(state.posts).toHaveLength(2);
+	});
+
+	// The list as the reader last got it, then as it is after the request: one project more or less.
+	const listed = (...names: string[]) => sources({ projects: names.map(n => ({ key: `dir:~/${n}`, name: n })) });
+	const lastList = (state: { posts: string[] }) => decodeSnapshot(state.posts.at(-1)!.slice("[b] ".length))!.projects.map(p => p.name);
+
+	test("a new project asked with no tag is made through the web app's own create, and the list goes out at once, not 30 minutes later", async () => {
+		const { state, sender } = rig();
+		state.list = listed("프로젝트B");
+		await sender.tick();
+		state.now += TICK_MS;
+		state.list = listed("프로젝트B", "프로젝트A");
+		await sender.answer("", { op: "create", title: "프로젝트A", purpose: "정리" });
+		expect(state.writes).toEqual([["create", "프로젝트A", "정리"]]);
+		expect(state.posts).toHaveLength(2);
+		expect(lastList(state)).toEqual(["프로젝트B", "프로젝트A"]);
+		expect(state.rooms).toEqual([9, 9]);
+	});
+
+	test("a refused new project is answered in the self chat with the reason, where the reader shows that computer's chat; the list is not re-sent", async () => {
+		const { state, sender } = rig();
+		state.list = listed("프로젝트A");
+		await sender.tick();
+		state.refuse = "같은 이름의 프로젝트가 이미 있어요";
+		await sender.answer("", { op: "create", title: "프로젝트A" });
+		expect(state.writes).toEqual([]);
+		expect(state.rooms).toEqual([9, 2]);
+		expect(state.posts[1]!.startsWith("[b] ")).toBe(true);
+		expect(state.posts[1]).toContain("같은 이름의 프로젝트가 이미 있어요");
+		expect(isRelayData(state.posts[1]!.slice("[b] ".length))).toBe(false);
+	});
+
+	test("a delete goes through the web app's own delete and the list without it goes out at once; a refused one is answered on its detail with the reason", async () => {
+		const { state, sender } = rig();
+		state.list = listed("프로젝트A", "프로젝트B");
+		await sender.tick();
+		state.refuse = "실행 중인 세션이 있어서 지울 수 없어요: s-one";
+		await sender.answer(TAG, { op: "delete", archive: true });
+		expect(answered(state.posts[1]!).error).toBe("실행 중인 세션이 있어서 지울 수 없어요: s-one");
+		state.refuse = "";
+		state.now += TICK_MS;
+		state.list = listed("프로젝트B");
+		await sender.answer(TAG, { op: "delete", archive: false });
+		expect(state.writes).toEqual([[TAG, "delete", false]]);
+		expect(state.posts).toHaveLength(3);
+		expect(lastList(state)).toEqual(["프로젝트B"]);
+	});
+
+	test("a hide goes through the same write as the pin and the list without it goes out at once", async () => {
+		const { state, sender } = rig();
+		state.list = listed("프로젝트A", "프로젝트B");
+		await sender.tick();
+		state.list = listed("프로젝트B");
+		await sender.answer(TAG, { op: "set", field: "hidden", value: true });
+		expect(state.writes).toEqual([[TAG, "hidden", true]]);
+		expect(lastList(state)).toEqual(["프로젝트B"]);
+	});
+
+	test("the detail says whether the project has a work channel, so the reader offers delete for one and hide for one without", async () => {
+		const { state, sender } = rig();
+		state.src = detailSrc({ channel: true });
+		await sender.answer(TAG, { op: "get" });
+		expect(answered(state.posts[0]!).channel).toBe(true);
+		state.src = detailSrc({ channel: false });
+		state.now += DETAIL_GAP_MS;
+		await sender.answer(TAG, { op: "get" });
+		expect(answered(state.posts[1]!).channel).toBeUndefined();
+		expect(buildSnapshot(sources(), 1).manage).toBe(true);
 	});
 
 	test("the snapshot says this computer answers detail requests, so a reader knows to ask", () => {

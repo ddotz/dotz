@@ -1,8 +1,9 @@
 /* ---------- a relayed computer's other screens: its last snapshot, read-only (hub/relay-snapshot.ts, docs/messengers/jandi.ko.md 8) ---------- */
 // A computer reached only through a messenger has no gateway to ask, so while it is the chosen one (RELAY.cur, 42-relay-chat.js relayPaint) 홈, 프로젝트 and
 // 모니터링 draw what it last posted about itself instead of this computer's data: GET /api/relay/<adapter>/<key>/status -> {snapshot, received_at?}, kept per
-// target in RV.by and read again every 30s while one of those screens is visible. 설정 (and its pages) give way to one note. Nothing here changes anything:
-// its buttons open that computer's chat, or one of its projects' chats (relayOpenProject). Each render function of those screens asks rvPaint(name) first and stops when it returns true.
+// target in RV.by and read again every 30s while one of those screens is visible. 설정 (and its pages) give way to one note. 프로젝트 makes a project there
+// (새 프로젝트, 31-new-project.js) and its project screen edits, hides and deletes it (19-project-main.js), each asked over the room (hub/relay-project.ts) when
+// that computer's snapshot says it takes them (`manage`); the rest is read-only: its buttons open that computer's chat, or one of its projects' chats (relayOpenProject). Each render function of those screens asks rvPaint(name) first and stops when it returns true.
 // The drawing goes into a `.rv` child of the screen's section and `.rv-on` hides the section's own children (css/11-relay-views.css), so leaving the
 // mode is removing the child: the screen's own markup was never touched.
 // Function declarations, not arrows: 33-peers.js, 42-relay-chat.js and the render functions call these before a const of this file exists.
@@ -97,6 +98,8 @@ function rvpAsk(t, body) {
   return api(`${relayApi(t)}/project`, "POST", body).then(() => { RVP.fail[t] = ""; RVP.out[t] = false; }, e => { RVP.fail[t] = e.message; RVP.out[t] = false; throw e; });
 }
 async function rvpDetail(t) {
+  const pc = relayPc(t);
+  if (!(RV.by[pc] || {}).loaded) await rvLoad(pc, true);   // its snapshot says whether it takes a new, hidden or deleted project (rvpView)
   const r = await api(`${relayApi(t)}/project`);
   if (r.supported && pmShown() && Date.now() - (RVP.asked[t] || 0) > RVP_ASK_MS) rvpAsk(t, { op: "get" }).then(() => rvpLater(t), () => { if (PM.key === t) pmPaint(); });
   const waiting = !!r.asked_at && !(r.received_at >= r.asked_at - 2000);
@@ -107,8 +110,8 @@ async function rvpDetail(t) {
 // Silent only when no answer ever came: with one kept, an unanswered request (the sender skips a repeat within a minute, or the clocks differ) is just older.
 // A refused write's reason is shown until a request goes out after it.
 function rvpView(t, r, waiting) {
-  const d = r.detail;
-  const relay = { pc: relayPc(t), supported: !!r.supported, at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
+  const d = r.detail, snap = (RV.by[relayPc(t)] || {}).snap;
+  const relay = { pc: relayPc(t), supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;
   return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}), ...(d.pinned ? { pinned: true } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
@@ -121,6 +124,12 @@ function rvpNotes(D) {
   const r = D.relay;
   if (!r.supported || r.silent) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
   return [r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
+}
+// 프로젝트 삭제 of one of its projects (19-project-main.js pmDeleteAsk): what this screen knows of it, its live sessions blocking as on this computer;
+// that computer checks again when it deletes (hub/projectdelete.ts).
+function rvpDeletePlan(p) {
+  const D = PM.D || {};
+  return { relay: true, pc: targetName(relayPc(p.key)), name: p.name, running: (D.lanes || []).filter(l => l.live).map(l => l.title || l.name) };
 }
 // Its threads, each opening that project's chat (their answers come back there, hub/relay-snapshot.ts replyTag).
 function rvpThreads(D) {
@@ -151,13 +160,13 @@ function rvBody(name, t, c) {
   const s = c.snap;
   const head = el("div", { class: "rv-head" }, name === "home" ? null : el("span", { class: "rv-n", text: who }), el("span", { class: "sup", text: TX("relay.updated", { when: rvWhen(c) }) }));
   const body = name === "projects" ? rvProjects(t, s) : name === "monitoring" ? rvMonitors(s) : rvHome(s);
-  return [head, ...body, rvFoot(t, s)];
+  return [head, ...body, rvFoot(t, s, name === "projects" && !!s.manage)];
 }
 
-function rvFoot(t, s) {
+function rvFoot(t, s, editable) {
   return el("div", { class: "rv-foot" },
     s && s.cut ? el("div", { class: "sup", text: TX("relay.cut") }) : null,
-    el("div", { class: "sup", text: TX("relay.readonly") }),
+    editable ? null : el("div", { class: "sup", text: TX("relay.readonly") }),
     el("button", { class: "btn tonal sm", type: "button", "data-k": "relay-chat", onclick: () => relayOpenChat(t), text: TX("relay.open_chat") }));
 }
 
@@ -184,11 +193,12 @@ function rvHome(s) {
   return nodes;
 }
 function rvProjects(t, s) {
-  if (!s.projects.length) return [emptyNode(TX("relay.no_projects"))];
-  return [el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayProjectScreen(t, p) },
+  const add = s.manage ? el("div", { class: "sec sec-act" }, el("span", { text: TX("common.projects") }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen(t)) }, icon("add"), TX("conv.pj.new"))) : null;
+  if (!s.projects.length) return [add, emptyNode(TX("relay.no_projects"))].filter(Boolean);
+  return [add, el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayProjectScreen(t, p) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: p.name })), p.note ? el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: p.note })) : null),
-    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))))];
+    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))))].filter(Boolean);
 }
 function rvMonitor(m) {
   const key = m.conn === "disconnected" ? "disconnected" : m.paused ? "off" : m.result || "", tag = MON_PTAG[key], times = [m.last ? TX("relay.mon_last", { when: rvTime(m.last) }) : "", m.next ? TX("relay.mon_next", { when: rvTime(m.next) }) : ""].filter(Boolean).join(" · ");

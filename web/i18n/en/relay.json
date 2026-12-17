@@ -27,5 +27,9 @@
   "relay.mon_next": "Next {when}",
   "relay.project_old": "This computer runs an older dotz that doesn't send its project screen. Update it to see it here; ask in chat meanwhile.",
   "relay.project_asking": "Asking that computer for this project…",
-  "relay.threads": "Threads"
+  "relay.threads": "Threads",
+  "relay.new_sent": "Asked {pc} to make '{name}'. It shows here once made",
+  "relay.hide_sent": "Asked {pc} to hide {name}",
+  "relay.del_there": "Deleted on {pc}, which decides what goes with it",
+  "relay.del_sent": "Asked {pc} to delete {name}"
 }

@@ -591,7 +591,7 @@ describe("a project's detail", () => {
 		const { chat } = chats();
 		const ok = (await call(chat, PROJECT))!;
 		expect([ok.status, (await ok.json()).detail.name]).toEqual([200, "결제"]);
-		for (const bad of [{ op: "delete" }, { op: "set", field: "pinned", value: "true" }, { op: "set", field: "paused", value: true }, { op: "set", field: "next", value: ["a", 3] }, { op: "set", field: "next", value: Array(9).fill("a") }, { op: "set", field: "next", value: ["x".repeat(201)] }, { op: "set", field: "title", value: 5 }, { op: "set", field: "title", value: "x".repeat(501) }, "get"]) expect((await post(chat, bad))!.status).toBe(400);
+		for (const bad of [{ op: "delete", archive: "no" }, { op: "create", title: " " }, { op: "set", field: "pinned", value: "true" }, { op: "set", field: "paused", value: true }, { op: "set", field: "next", value: ["a", 3] }, { op: "set", field: "next", value: Array(9).fill("a") }, { op: "set", field: "next", value: ["x".repeat(201)] }, { op: "set", field: "title", value: 5 }, { op: "set", field: "title", value: "x".repeat(501) }, "get"]) expect((await post(chat, bad))!.status).toBe(400);
 		expect(posted).toEqual([]);
 		const sent = (await post(chat, { op: "set", field: "title", value: " 결제2 " }))!;
 		expect([sent.status, await sent.json()]).toEqual([200, { sent: true }]);
@@ -599,6 +599,34 @@ describe("a project's detail", () => {
 		expect(posted.map(p => p.body.text)).toEqual([`work #${TAG} ${PROJECT_MARK} {"op":"set","field":"title","value":"결제2"}`, `work #${TAG} ${PROJECT_MARK} {"op":"set","field":"pinned","value":true}`, `work #${TAG} ${PROJECT_MARK} {"op":"set","field":"next","value":["배포"]}`]);
 		expect((await call(chat, "/api/relay/jandi/work/project"))!.status).toBe(404);
 		expect((await call(chat, PROJECT, { method: "PUT" }))!.status).toBe(405);
+	});
+
+	const snapManage = (id: number): Msg => ({ ...snapLine(id, true), body: snapLine(id, true).body.replace(`"detail":true`, `"detail":true,"manage":true`) });
+	const COMPUTER = "/api/relay/jandi/work/project";
+
+	test("a new project posts `<keyword> #dotz-project.v1 <create>` on the computer's own key; a delete and a hide go behind the project's tag", async () => {
+		messages.push(snapManage(5));
+		const { chat } = chats();
+		const made = (await post(chat, { op: "create", title: " 프로젝트A ", purpose: "정리" }, COMPUTER))!;
+		expect([made.status, await made.json()]).toEqual([200, { sent: true }]);
+		expect((await post(chat, { op: "delete", archive: false }))!.status).toBe(200);
+		expect((await post(chat, { op: "set", field: "hidden", value: true }))!.status).toBe(200);
+		expect(posted.map(p => p.body.text)).toEqual([
+			`work ${PROJECT_MARK} {"op":"create","title":"프로젝트A","purpose":"정리"}`,
+			`work #${TAG} ${PROJECT_MARK} {"op":"delete","archive":false}`,
+			`work #${TAG} ${PROJECT_MARK} {"op":"set","field":"hidden","value":true}`,
+		]);
+	});
+
+	test("a computer whose snapshot does not say it makes and removes projects is sent no create, delete or hide; a create goes only to the computer's key, a project request only to a project's", async () => {
+		messages.push(snapLine(5, true));
+		const { chat } = chats();
+		expect((await post(chat, { op: "create", title: "프로젝트A" }, COMPUTER))!.status).toBe(409);
+		for (const body of [{ op: "delete" }, { op: "set", field: "hidden", value: true }]) expect((await post(chat, body))!.status).toBe(409);
+		messages.push(snapManage(6));
+		expect((await post(chat, { op: "create", title: "프로젝트A" }))!.status).toBe(404);
+		expect((await post(chat, { op: "set", field: "title", value: "프로젝트A" }, COMPUTER))!.status).toBe(404);
+		expect(posted).toEqual([]);
 	});
 
 	test("a computer whose snapshot does not offer the detail, or does not list that project, is sent no request (an older one would take it as chat)", async () => {
