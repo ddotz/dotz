@@ -173,7 +173,7 @@ export async function readWindow(runner: Runner, deep = false, name?: string): P
 export const closeWindow = async (runner: Runner, name?: string) => {
 	try {
 		await osascript(runner, { action: "close", ...(name === undefined ? {} : { name }) }, 10_000);
-	} catch {}
+	} catch { /* best-effort window close */ }
 };
 
 // Types the text into the open window of the room and presses 전송, by Accessibility only (room.jxa.js send). The text goes on stdin,
@@ -211,7 +211,7 @@ async function call(runner: Runner, req: object, timeoutMs: number): Promise<{ o
 	try {
 		const r = await osascript(runner, req, timeoutMs);
 		out = JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "") as Out;
-	} catch {}
+	} catch { /* non-JSON or timed-out osascript leaves out empty; timedOut detects timeout below */ }
 	const ms = Math.round(performance.now() - t);
 	return { out, ms, timedOut: out.ok === undefined && ms >= timeoutMs - 50 };
 }
@@ -233,7 +233,7 @@ export async function openRoom(room: RoomFact, all: RoomFact[], runner: Runner, 
 	const shared = namesakes > 0;
 	const twins = twinsOf(room, all);
 	let focus: Focus | undefined;
-	const stop = (reason: string): Opened => ({ ok: false, reason, steps, ...(focus ? { focus } : {}) });
+	const stop = (reason: string): Extract<Opened, { ok: false }> => ({ ok: false, reason, steps, ...(focus ? { focus } : {}) });
 	const named = `'${room.name}'`;
 	const timedOut = () => `${named} ${REFUSE.timeout}(${Math.round((performance.now() - t0) / 100) / 10}초)`;
 	const openFailed = (step: string) => `카카오톡 목록에서 ${named} 방을 찾았지만 ${REFUSE.openFailed}(${OPEN_STEP[step] ?? step})`;

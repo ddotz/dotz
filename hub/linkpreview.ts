@@ -148,7 +148,9 @@ export function parsePreview(html: string, pageUrl: URL): { site?: string; title
 		try {
 			const u = new URL(imageRaw, pageUrl);
 			if (u.protocol === "http:" || u.protocol === "https:") image = u.href;
-		} catch {}
+		} catch {
+			// ignore malformed og:image URL
+		}
 	}
 	return { ...(site ? { site } : {}), ...(title ? { title } : {}), ...(description ? { description } : {}), ...(image ? { image } : {}) };
 }
@@ -167,7 +169,7 @@ async function readCapped(res: Response, max: number): Promise<{ text: string; c
 			const room = max - total;
 			if (value.byteLength >= room) {
 				chunks.push(value.subarray(0, room));
-				await reader.cancel().catch(() => {});
+				await reader.cancel().catch(() => { /* best-effort stream cancel after cap */ });
 				return { text: new TextDecoder("utf-8", { fatal: false }).decode(Buffer.concat(chunks)), cut: true };
 			}
 			chunks.push(value);
@@ -200,7 +202,9 @@ export function createLinkPreview(deps: PreviewDeps = {}) {
 		try {
 			const raw = JSON.parse(readFileSync(cacheFile, "utf8")) as LinkPreview[];
 			for (const p of Array.isArray(raw) ? raw : []) if (p && typeof p.url === "string" && p.at) mem.set(p.url, p);
-		} catch {}
+		} catch {
+			// missing or corrupt disk cache starts empty
+		}
 	};
 	const save = () => {
 		if (!cacheFile) return;
@@ -210,7 +214,9 @@ export function createLinkPreview(deps: PreviewDeps = {}) {
 			const tmp = `${cacheFile}.${process.pid}.tmp`;
 			writeFileSync(tmp, `${JSON.stringify(list, null, 1)}\n`, { mode: 0o600 });
 			renameSync(tmp, cacheFile);
-		} catch {}
+		} catch {
+			// disk cache write is best-effort; memory cache still holds the preview
+		}
 	};
 	const remembered = (url: string): LinkPreview | undefined => {
 		load();
@@ -259,7 +265,7 @@ export function createLinkPreview(deps: PreviewDeps = {}) {
 			}
 			if (up.status >= 300 && up.status < 400) {
 				const loc = up.headers.get("location");
-				await up.body?.cancel().catch(() => {});
+				await up.body?.cancel().catch(() => { /* best-effort redirect body cancel */ });
 				if (!loc || hop === MAX_HOPS) return { ok: false, error: "미리 보기를 가져오지 못했어요" };
 				let next: string;
 				try {
@@ -274,7 +280,7 @@ export function createLinkPreview(deps: PreviewDeps = {}) {
 			}
 			const type = (up.headers.get("content-type") ?? "").toLowerCase();
 			if (!up.ok || !up.body || !/^(?:text\/html|application\/xhtml\+xml)/.test(type)) {
-				await up.body?.cancel().catch(() => {});
+				await up.body?.cancel().catch(() => { /* best-effort non-HTML body cancel */ });
 				return { ok: false, error: "미리 볼 수 있는 페이지가 아니에요" };
 			}
 			const body = await readCapped(up, maxBytes);
@@ -314,12 +320,12 @@ export function createLinkPreview(deps: PreviewDeps = {}) {
 		}
 		const type = (up.headers.get("content-type") ?? "").toLowerCase();
 		if (!up.ok || !up.body || !type.startsWith("image/")) {
-			await up.body?.cancel().catch(() => {});
+			await up.body?.cancel().catch(() => { /* best-effort non-image body cancel */ });
 			return json({ error: "이미지가 아니에요" }, 404);
 		}
 		const len = Number(up.headers.get("content-length"));
 		if (Number.isFinite(len) && len > IMAGE_MAX_BYTES) {
-			await up.body.cancel().catch(() => {});
+			await up.body.cancel().catch(() => { /* best-effort oversized image body cancel */ });
 			return json({ error: "이미지가 너무 커요" }, 413);
 		}
 		let seen = 0;

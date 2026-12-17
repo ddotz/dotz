@@ -29,22 +29,18 @@
 | **P2** | `extension/index.ts`, `firstrun/setup-gate.ts`, `hub/runtime/test-slot.ts` | `8fb0d764` | 비-JSON HTTP 오류 파싱 보강, `setup-gate` null 가드/타입 정합성, `test-slot.ts` `/bin/ps` `EPERM` 샌드박스 폴백 추가 |
 | **P2** | `hub/remote-desktop.ts`, `hub/draft-attach.ts`, `hub/compress.ts`, `hub/routes.ts` | `286972e8` | 라우트/첨부/압축/원격데스크톱 경계 타입 안전성 보강 |
 | **P2** | `hub/providers.ts`, `hub/apikey-policy.ts`, `hub/usage-account.ts`, `hub/memguard.ts`, `hub/runtime/{claude,omp}-probes.ts` | `20b7b3db` | `providers.ts` TDZ 선언 분리, `apikey-policy` 캐시 내로잉, `usage-account`/`memguard` optional chaining, `*-probes.ts` 중복 `writeAtomic` import 제거 |
-| **P2** | `hub/kakao/{web,send,make-draft}.ts`, `hub/recall-cli.ts` | `752c5bc0` (+최종 커밋) | `config.userId` 문자열 변환, `ownerLint` 필수 `to` 필드 보완, `memo: number \| undefined` 선언, `fail(): never` 종료 보장 |
+| **P2** | `hub/kakao/{web,send,make-draft}.ts`, `hub/recall-cli.ts` | `752c5bc0`, `708b2f60` | `config.userId` 문자열 변환, `ownerLint` 필수 `to` 필드 보완, `memo: number \| undefined` 선언, `fail(): never` 종료 보장 |
 | **P2** | `hub/onboarding-slack.ts`, `hub/comments/{engine,draft-run}.ts` | `43a1f026` | `SUFFIXES`에 `project` 키 추가, `ownerLint` 필수 `to` 보완, `draft-run.ts` `previous` null 내로잉 |
+| **P2** | `hub/providers.ts`, `hub/kakao/room.ts`, `hub/kakao/send.ts`, `hub/linkpreview.ts`, `hub/engineering-ceilings.json`, `tsconfig.json`, `env.d.ts`, `package.json` | 후속 개선 커밋 | `buildQuota` `QuotaReport` 유니온 정합화 및 불필요한 타입 단언 제거, `openRoom` `stop` 반환 타입 `Extract<Opened, { ok: false }>` 축소, 핵심 경로 빈 `catch {}` 19건 로깅/사유 명시 및 `swallowedErrors.hub` 상한 `176 → 156` 하향, 루트 `tsconfig.json`·`env.d.ts`·`typecheck` 스크립트 추가 |
 
-### 2. [사람 확인 필요] 목록
+### 2. [사람 확인 필요] 목록 (잔여 호스트 실행 항목)
 
-1. **프로젝트 루트 `tsconfig.json` 및 `@types/bun` / `@types/node` 부재**
-   - 현재 `dotz`에는 `tsconfig.json`과 `@types/bun`, `@types/node`가 설치되어 있지 않아 `bunx tsc --noEmit` 단독 실행 시 `ImportMeta.dir`, `Bun.*`, `setTimeout().unref()`, `node:*` 관련 타입 노이즈가 대량 발생함.
-   - CI/로컬에서 정적 타입체크를 공식 게이트로 편입하려면 `tsconfig.json` 추가 및 `@types/bun` devDependency 도입 결정이 필요함.
-2. **`hub/engineering-rules.ts`의 `swallowedErrors` 래칫 (현재 `hub` 175건 / 상한 176건)**
-   - 본 감사에서는 래칫 상한을 단 1건도 올리지 않고 175건을 유지했으나, `hub/` 전반에 걸친 빈 `catch {}` 블록 175건 중 일부는 디버깅 가시성을 떨어뜨릴 수 있어 점진적 로깅/구체 예외 분기 리팩터링 계획 수립 권장.
-3. **`hub/providers.ts` 리포트 유니온 타입 (`AccountReport[] | OmpUsageReport[]`)**
-   - `hub/providers.ts:745,783`에서 `AccountReport`와 `OmpUsageReport` 배열이 혼용되어 `OmpUsageReport[]` 파라미터로 전달됨. 실제 런타임 구조 통합 여부는 프로바이더 사용량 스키마 기획 확인 후 정리 필요.
-4. **`hub/kakao/room.ts` 반환 유니온 정합성**
-   - `openRoom` 반환 타입의 `final` / `found` 프로퍼티가 일부 분기에서 유니온 타입과 미세하게 어긋남(`hub/kakao/room.ts:249,288,308,310`). JXA UI 자동화 계약과 맞물려 있어 동작 변경 없는 타입 좁히기 시 실기기 KakaoTalk 테스트 병행 권장.
-5. **macOS 샌드박스 제한으로 미실행된 소켓 바인딩 / PID 생존 테스트**
-   - `Bun.serve` 로컬 소켓 바인딩 테스트(예: `features/webmail-no-api/` 일부)와 `process.kill(pid, 0)` `EPERM` 영향을 받는 dead-claim 테스트(`hub/kakao/send.test.ts` 2건, `hub/comments/outcome.test.ts` 2건)는 네트워크·프로세스 접근이 허용된 일반 호스트 환경에서 `bun test`로 전체 최종 확인 권장.
+> 기존 5건 중 1~4번 항목(`tsconfig.json`·`env.d.ts`·`typecheck` 추가, `providers.ts` `QuotaReport` 유니온 정합화, `kakao/room.ts` `stop` 반환 타입 축소, 핵심 경로 빈 `catch {}` 19건 정리 및 `swallowedErrors.hub` 상한 `176 → 156` 하향)은 모두 반영 완료됨.
+
+1. **호스트 터미널에서 `@types/bun` 설치 및 전체 테스트·타입체크 실행**
+   - 오프라인 샌드박스 제약으로 네트워크 패키지 설치(`bun add -d @types/bun`) 및 로컬 소켓 바인딩(`Bun.serve({ port: 0 })`)·`process.kill(pid, 0)` `EPERM` 영향 테스트(`hub/linkpreview.test.ts`, `features/webmail-no-api/`, `hub/kakao/send.test.ts` 2건, `hub/comments/outcome.test.ts` 2건)는 일반 macOS 터미널에서 아래 2줄로 최종 확인 필요:
+     - `bun add -d @types/bun && bun run typecheck`
+     - `bun test`
 
 ### 3. 남은 최상위 리스크 Top 5
 
@@ -60,7 +56,7 @@
 
 | 항목 | 명령어 | 베이스라인 결과 | 최종 결과 |
 |---|---|---|---|
-| 정적/아키텍처 린트 | `bun run check` (`bun hub/check.ts`) | **PASS (28/28)** (`swallowedErrors` 175/176) | **PASS (28/28)** (`swallowedErrors` 175/176 유지) |
+| 정적/아키텍처 린트 | `bun run check` (`bun hub/check.ts`) | **PASS (28/28)** (`swallowedErrors` 175/176) | **PASS (28/28)** (`swallowedErrors` **156/156** 하향 완료) |
 | 타입 체크 (`tsc`) | `tsc --noEmit` (non-test 862개 파일) | 수정 대상 핵심 파일들에서 실질 오류 다수 검출 | 수정한 26개 파일의 실질 타입/런타임 오류 전량 해소 (환경 `@types` 부재 노이즈만 잔존) |
 | 단위 테스트 | `bun test` (비-소켓 모듈별 단위 테스트) | `test-slot.ts` `/bin/ps` EPERM으로 실행 차단 | `test-slot.ts` 폴백 복구 후 전 배치 단위 테스트 통과 (extension, draft-attach, mail, reflect, update, apikey-policy, memguard, usage, recall-index, kakao/db, onboarding, comments/history 등) |
 

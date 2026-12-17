@@ -217,7 +217,7 @@ const maybe = (reason: string, code: SendCode): SendResult => ({ ok: false, reas
 let sendChain: Promise<unknown> = Promise.resolve();
 const oneAtATime = <T>(job: () => Promise<T>): Promise<T> => {
 	const run = sendChain.then(job, job);
-	sendChain = run.catch(() => undefined);
+	sendChain = run.catch(() => { /* keep the serialized send chain alive after a rejected job */ });
 	return run;
 };
 
@@ -243,7 +243,7 @@ async function frontState(runner: Runner): Promise<Front> {
 			out.id = id;
 			out.kakaoShown = shown === "1";
 		}
-	} catch {}
+	} catch { /* best-effort frontmost lookup: failure only skips focus restore and window keep */ }
 	out.ms = Math.round(performance.now() - t0);
 	return out;
 }
@@ -393,7 +393,7 @@ async function activateKakao(runner: Runner): Promise<AxStep> {
 	try {
 		const r = await runner(["osascript", "-e", `tell application id "${KAKAO_BUNDLE}" to activate`], { timeoutMs: 4_000 });
 		ok = r.code === 0;
-	} catch {}
+	} catch { /* ok remains false and is recorded on the activate AxStep */ }
 	return { step: "activate", ms: Math.round(performance.now() - t), ok };
 }
 
@@ -401,7 +401,7 @@ async function restoreFront(runner: Runner, front: Front) {
 	if (!front.id || front.id === KAKAO_BUNDLE) return;
 	try {
 		await runner(["osascript", "-e", `tell application "System Events" to set frontmost of (first application process whose bundle identifier is "${front.id}") to true`], { timeoutMs: 4_000 });
-	} catch {}
+	} catch { /* best-effort focus restore: failure must not fail the send */ }
 }
 
 const simMs = (ms: SendMs): number => ms.pick + ms.send;
@@ -433,7 +433,7 @@ async function settle(deps: SendDeps & { roomNames?: RoomNames }, r: SendOut, in
 	let confirmed: boolean | undefined;
 	try {
 		confirmed = await confirmerOf(deps)({ chatId: input.chatId, text: input.text, since });
-	} catch {}
+	} catch { /* unreadable confirmation DB leaves confirmed undefined so pressed sends stay unconfirmed */ }
 	if (confirmed === true) return { state: "sent" };
 	if (confirmed === false) return { state: "unconfirmed" };
 	return r.ok ? { state: "sent" } : { state: "unconfirmed" };
@@ -552,7 +552,7 @@ const sendTextNow = async (input: { chatId: string; roomName: string; text: stri
 			let sent: boolean | undefined;
 			try {
 				sent = await confirmerOf(deps)({ chatId: input.chatId, text: leftPressed.text, since: leftPressed.at, once: true });
-			} catch {}
+			} catch { /* unreadable confirmation DB leaves sent undefined so leftover text is not overwritten */ }
 			if (sent === true) {
 				const done = leftPressed.text;
 				keepLeft(undefined);
