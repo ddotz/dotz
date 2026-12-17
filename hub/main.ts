@@ -497,7 +497,7 @@ sends.resume();
 const startupCards = startupSettled.then(async closed => {
 	const replaced = await reconcileMailCards().catch(e => (log(`mail card reconcile failed: ${(e as Error).message}`), 0));
 	if (replaced) log(`approval cards: ${replaced} bot mail card(s) replaced by their waiting draft`);
-	await approvals.releaseAll().catch(e => log(`approval queue release failed: ${(e as Error).message}`));
+	await Promise.resolve(approvals.releaseAll()).catch((e: unknown) => log(`approval queue release failed: ${(e as Error).message}`));
 	return { closed, replaced };
 });
 // The first machine reading lands before any restored lane asks for room (later ones refresh in the background).

@@ -56,7 +56,7 @@ export function liveModelsInUse(): InUseRow[] {
 	const s = loadSettings();
 	const running = [...lanes.values()].filter(l => l.proc);
 	const replies = appEntries(installDir())
-		.filter(e => !e.gone && fieldsOf(e.key).some(f => f.key === "reply_model") && (appOn(s, e.app) || Boolean(s.models?.[e.key])))
+		.filter(e => !e.gone && fieldsOf(e.key).some(f => f.key === "reply_model") && ((e.app ? appOn(s, e.app) : false) || Boolean(s.models?.[e.key])))
 		.map(e => ({ key: e.key, label: e.label, model: pickReplyModel(s, e.key) }));
 	const orchRt = runtimeFor("orchestrator").id;
 	const lanesRt = runtimeFor("lane").id;

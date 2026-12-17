@@ -26,7 +26,7 @@ export type OrchSpawnDeps = {
 	carriesAsks: boolean;
 	tickMs: number;
 	s: OrchState;
-	chosen: () => { model: string; thinking?: string };
+	chosen: () => { model: string; thinking: string };
 	workersFor: (model: string) => string;
 	saved: () => Saved;
 	promptSync: ReturnType<typeof createPromptSync>;

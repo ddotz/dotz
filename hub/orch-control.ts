@@ -11,7 +11,7 @@ export type OrchControlDeps = {
 	opts: OrchOpts;
 	who: string;
 	s: OrchState;
-	chosen: () => { model: string; thinking?: string };
+	chosen: () => { model: string; thinking: string };
 	workersFor: (model: string) => string;
 	compacting: () => boolean;
 	save: (patch: Saved) => void;

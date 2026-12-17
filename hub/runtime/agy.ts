@@ -224,6 +224,7 @@ class AgyProcess implements AgentProcess {
 	private async drainStderr(): Promise<void> {
 		const decoder = new TextDecoder();
 		try {
+			if (!this.proc.stderr) return;
 			for await (const chunk of this.proc.stderr) this.stderr = (this.stderr + decoder.decode(chunk, { stream: true })).slice(-4000);
 		} catch (e) {
 			if (!this.done) this.stderr = `${this.stderr}\n${e instanceof Error ? e.message : String(e)}`.slice(-4000);

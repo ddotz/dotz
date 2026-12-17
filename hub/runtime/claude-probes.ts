@@ -5,12 +5,12 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { writeAtomic } from "../config.ts";
-import type { AgentEvent, AgentProcess, RuntimeAdapter } from "./types.ts";
+import type { AgentEvent, AgentProcess, Role, RuntimeAdapter } from "./types.ts";
 import type { CheckResult, ProbeCtx } from "./verify.ts";
 
 export type ProbeOutcome = { result: CheckResult; note: string };
 export type Probes = Record<string, (ctx: ProbeCtx) => Promise<ProbeOutcome>>;
-type StartOpts = { model: string; resume?: string; env?: Record<string, string>; fallback?: string[]; codingHarness?: string };
+type StartOpts = { role?: Role; model: string; resume?: string; env?: Record<string, string>; fallback?: string[]; codingHarness?: string };
 export type ProbeStart = (o?: Partial<StartOpts>) => Run;
 
 const fail = (note: string): ProbeOutcome => ({ result: "fail", note });
@@ -39,7 +39,7 @@ export class Run {
 	constructor(adapter: RuntimeAdapter, ctx: ProbeCtx, id: string, o: StartOpts) {
 		if (!realProbesAllowed()) throw new Error("real runtime probes start only in a requested runtime check (POST /api/runtimes/<id>/verify {real:true}) or with DOTZ_E2E=1");
 		const proc = adapter.start({
-			role: "lane",
+			role: o.role ?? "lane",
 			cwd: ctx.cwd,
 			model: o.model,
 			resume: o.resume,

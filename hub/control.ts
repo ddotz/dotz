@@ -482,7 +482,10 @@ async function execute(text: string, from?: string, by = "owner"): Promise<Comma
 		case "quota": {
 			const q = await quota();
 			const facts = [
-				...q.providers.flatMap(p => p.limits.map(l => ({ label: `${p.provider}${p.account ? ` (${label(p.account)})` : ""} · ${l.label}`, value: [l.remaining === null ? t.none : t.left(l.unit === "percent" || l.limit === 100 ? `${Math.round(l.remaining)}%` : kTokens(l.remaining)), l.resets_at ? t.resets(clock(l.resets_at)) : ""].filter(Boolean).join(" · ") }))),
+				...q.providers.flatMap(p => {
+					const acct = "account" in p && typeof p.account === "string" ? p.account : undefined;
+					return p.limits.map(l => ({ label: `${p.provider}${acct ? ` (${label(acct)})` : ""} · ${l.label}`, value: [l.remaining === null ? t.none : t.left(l.unit === "percent" || l.limit === 100 ? `${Math.round(l.remaining)}%` : kTokens(l.remaining)), l.resets_at ? t.resets(clock(l.resets_at)) : ""].filter(Boolean).join(" · ") }));
+				}),
 				...q.unavailable.map(u => ({ label: u.provider, value: u.reason })),
 			];
 			return card(t.quotaTitle, facts, { note: facts.length ? undefined : t.noQuota });
