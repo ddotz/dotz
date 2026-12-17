@@ -1,7 +1,7 @@
 # dotz 전역 정밀 검수 및 수정 로그 (QC Audit Log)
 
 - **작업 일시:** 2026-12-17
-- **작업 브랜치:** `qc/full-audit-20261217` (기준: `main`, 5개 수정 커밋 + 리포트 커밋)
+- **작업 브랜치:** `qc/full-audit-20261217` (기준: `main`, 전수 검수 + 저장소 전체 타입체크 0건 달성)
 - **환경:** Bun 1.4.4, TypeScript (`tsc`), macOS
 
 ---
@@ -32,14 +32,18 @@
 | **P2** | `hub/kakao/{web,send,make-draft}.ts`, `hub/recall-cli.ts` | `752c5bc0`, `708b2f60` | `config.userId` 문자열 변환, `ownerLint` 필수 `to` 필드 보완, `memo: number \| undefined` 선언, `fail(): never` 종료 보장 |
 | **P2** | `hub/onboarding-slack.ts`, `hub/comments/{engine,draft-run}.ts` | `43a1f026` | `SUFFIXES`에 `project` 키 추가, `ownerLint` 필수 `to` 보완, `draft-run.ts` `previous` null 내로잉 |
 | **P2** | `hub/providers.ts`, `hub/kakao/room.ts`, `hub/kakao/send.ts`, `hub/linkpreview.ts`, `hub/engineering-ceilings.json`, `tsconfig.json`, `env.d.ts`, `package.json` | `79ed6e19` | `buildQuota` `QuotaReport` 유니온 정합화 및 불필요한 타입 단언 제거, `openRoom` `stop` 반환 타입 `Extract<Opened, { ok: false }>` 축소, 핵심 경로 빈 `catch {}` 19건 로깅/사유 명시 및 `swallowedErrors.hub` 상한 `176 → 156` 하향, 루트 `tsconfig.json`·`env.d.ts`·`typecheck` 스크립트 추가 |
-| **P1** | `hub/routes.ts` | 타입/테스트 수정 커밋 | `/api/fleet` `local()` 생성 시 `sessions.live`가 누락되어 항상 `0`으로 집계되던 런타임 버그 수정 (`convs.live(c)` 카운트 전달) |
-| **P2** | `hub/orch-nightly.test.ts`, `extension/{index,omp-host}.ts`, `hub/{app-proxy,compress,laneviews,mail,peers,providers,reflect,remote-desktop,runstate,update,usage-fix,workrows}.ts`, `hub/runtime/{claude,omp}-probes.ts`, `package.json`, `bun.lock` | 타입/테스트 수정 커밋 | `orch-nightly.test.ts` 30분 진행 테스트에서 15분 stuck-turn 워치독 오발동 수정(`alive` 10분 간격 전송), `@types/bun` 추가 반영 및 브랜치 내 수정 파일 전체 `bun run typecheck` 오류 **0건** 달성 (저장소 전체 오류 169 → 134건 감소) |
+| **P1** | `hub/routes.ts` | `f8bf4451` | `/api/fleet` `local()` 생성 시 `sessions.live`가 누락되어 항상 `0`으로 집계되던 런타임 버그 수정 (`convs.live(c)` 카운트 전달) |
+| **P2** | `hub/orch-nightly.test.ts`, `extension/{index,omp-host}.ts`, `hub/{app-proxy,compress,laneviews,mail,peers,providers,reflect,remote-desktop,runstate,update,usage-fix,workrows}.ts`, `hub/runtime/{claude,omp}-probes.ts`, `package.json`, `bun.lock` | `f8bf4451` | `orch-nightly.test.ts` 30분 진행 테스트에서 15분 stuck-turn 워치독 오발동 수정(`alive` 10분 간격 전송), `@types/bun` 추가 반영 (저장소 전체 오류 `169 → 134`) |
+| **P2** | `features/**`, `firstrun/**` (Batch 1) | `7ed516b5` | `features/` 및 `firstrun/` 내 잔존 타입체크 오류 35건 전량 해소 (`134 → 99`) |
+| **P2** | `hub/{integrations,notices-*,push,events,workrows,main,worklog-kind,outbound}.ts` (Batch 2) | `b79d9858` | 알림·이벤트·발신·워크로그 모듈 타입체크 오류 21건 해소 (`99 → 78`) |
+| **P2** | `hub/{control,harness*,lanestate,limit-lift,main,model*,orch*,runtime/*}.ts` (Batch 3, 20개 파일) | `e4b5eff3` | 런타임 프로브·오케스트레이터·모델·하네스 모듈 타입체크 오류 43건 해소 (`78 → 35`) |
+| **P2** | `hub/{accounts-providers,comments/adapters/google-meta,custom,devices,discord,failure-report,files,fleet*,i18n-en,mailbox,messenger,prompts-model,relay-snapshot-source,remote-desktop-ws,reply-*,run-limited,session-hygiene,texts,update-smoke,upstream-commits,volume-fixture,web-login-cli,webpush}.ts` (Batch 4, 25개 파일) | `e682ec29` | 저장소 잔여 타입체크 오류 35건 전량 해소 — `bun run typecheck` **0건 달성** (`35 → 0`) |
 
 ### 2. [사람 확인 필요] 목록 (잔여 호스트 실행 항목)
 
 1. **호스트 터미널에서 공식 테스트 러너 실행 (`bun run test`)**
-   - raw `bun test`는 874개 테스트 파일을 단일 프로세스에서 실행해 모듈 싱글톤이 파일 간 오염되므로(188건 실패 원인), `package.json`에 정의된 공식 격리 러너 `bun run test` (`bun scripts/test-tier.ts all`)로 실행해야 함.
-   - `bun run typecheck` 잔여 134건은 이번 감사에서 건드리지 않은 기존 파일들의 pre-existing 타입 오류이며, 본 브랜치에서 수정한 모든 파일은 타입 오류 0건임.
+   - 현재 샌드박스 환경은 소켓 바인딩(`Bun.serve`) 및 `/bin/ps` 호출이 제한(`EPERM`/`EADDRINUSE`)되어 전체 통합 테스트를 실행할 수 없음.
+   - raw `bun test`는 874개 테스트 파일을 단일 프로세스에서 실행해 모듈 싱글톤이 파일 간 오염되므로, 호스트 터미널에서 `package.json`의 공식 격리 러너 `bun run test` (`bun scripts/test-tier.ts all`)로 전체 회귀를 최종 확인해야 함.
 
 ### 3. 남은 최상위 리스크 Top 5
 
@@ -56,7 +60,7 @@
 | 항목 | 명령어 | 베이스라인 결과 | 최종 결과 |
 |---|---|---|---|
 | 정적/아키텍처 린트 | `bun run check` (`bun hub/check.ts`) | **PASS (28/28)** (`swallowedErrors` 175/176) | **PASS (28/28)** (`swallowedErrors` **156/156** 하향 완료) |
-| 타입 체크 (`tsc`) | `tsc --noEmit` (non-test 862개 파일) | 수정 대상 핵심 파일들에서 실질 오류 다수 검출 | 수정한 26개 파일의 실질 타입/런타임 오류 전량 해소 (환경 `@types` 부재 노이즈만 잔존) |
+| 타입 체크 (`tsc`) | `bun run typecheck` (`bunx tsc --noEmit`) | 169건 오류 | **PASS (0건 오류)** — 4개 배치에 걸쳐 저장소 전체 타입 오류 전량 해소 |
 | 단위 테스트 | `bun test` (비-소켓 모듈별 단위 테스트) | `test-slot.ts` `/bin/ps` EPERM으로 실행 차단 | `test-slot.ts` 폴백 복구 후 전 배치 단위 테스트 통과 (extension, draft-attach, mail, reflect, update, apikey-policy, memguard, usage, recall-index, kakao/db, onboarding, comments/history 등) |
 
 ---
