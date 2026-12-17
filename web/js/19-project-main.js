@@ -84,7 +84,7 @@ function pmPaint() {
   // Not read yet is not empty: what is already known (확인 필요, the sessions) shows, and under it a pending load says so, a failed one offers 다시 시도.
   const o = pmOverview(q, D, rows);
   if (!D) o.append(emptyNode(PM.fail ? TX("project.rest_failed") : TX("common.loading"), PM.fail ? () => { PM.fail = false; pmPaint(); pmLoad(); } : null));
-  clear(root).append(pmHead(q, !alone), o, pmStructureEntry(q));
+  clear(root).append(...[pmHead(q, !alone), o, pmStructureEntry(q)].filter(Boolean));   // another computer's project has no structure entry
   pmSheetsPaint();
 }
 // An open drill-in page follows the detail: a save or a 20 s refresh repaints it from the re-fetched data, never under a field being typed in.
@@ -256,18 +256,19 @@ const pmRoot = () => current === "project" ? $("#v-project") : pvShown() ? pvBox
 const pmShown = () => !!pmRoot();
 
 // 프로젝트 삭제 (hub/projectdelete.ts): the ⋯ menu opens a sheet that lists what goes; 삭제 sends DELETE /api/projects/<ch:id>,
-// or POST /api/peer/act {action:"project"} for a project of another computer (q.pc = {name, url}).
+// or POST /api/peer/act {action:"project"} for a project of another computer (q.pc = {name, url}), or a request over the room for a computer reached
+// through a messenger (44-relay-views.js), when its snapshot says it takes one.
 function pmMenuButton(q, cls = "pmv-more") {
   const b = el("button", { class: `ib ${cls}`, type: "button", "aria-label": TX("project.menu"), title: TX("project.menu"), "aria-haspopup": "listbox", "aria-expanded": "false" }, icon("more"));
   b.addEventListener("click", () => {
     const p = typeof q === "function" ? q() : q;
     if (!p) return toast(TX("project.not_found"));
-    // Another computer's project is deleted on that computer: its menu pins and edits only.
-    const relay = isRelayT(p.key), hasChat = !!prjChat(p);
+    // A project with a work channel is deleted, one without is hidden; another computer's the same way once it has said which it is.
+    const r = isRelayT(p.key) ? p.relay : null, gone = p.builtin ? "" : r ? (r.manage && p.record ? (r.channel ? "delete" : "hide") : "") : prjChat(p) ? "delete" : "hide";
     showMenu(b, [
       p.builtin ? null : { value: "pin", label: TX(p.pinned ? "project.unpin" : "project.pin") },
       { value: "edit", label: TX("project.edit.title") },
-      relay || p.builtin ? null : hasChat ? { value: "delete", label: TX("project.del.title"), danger: true } : { value: "hide", label: TX("project.hide.title"), danger: true },
+      gone === "delete" ? { value: "delete", label: TX("project.del.title"), danger: true } : gone === "hide" ? { value: "hide", label: TX("project.hide.title"), danger: true } : null,
     ].filter(Boolean), { onPick: v => {
       if (v === "pin") return pmPin(p);
       if (v === "delete") return pmDeleteAsk(p);
@@ -278,10 +279,11 @@ function pmMenuButton(q, cls = "pmv-more") {
   return b;
 }
 async function pmHide(p) {
+  const relay = isRelayT(p.key);
   try {
-    await api("/api/projects", "PUT", { key: p.recordKey || p.key, hidden: true });
+    await (relay ? rvEnsure(() => rvpAsk(p.key, { op: "set", field: "hidden", value: true })) : api("/api/projects", "PUT", { key: p.recordKey || p.key, hidden: true }));
   } catch (e) { toast(TX("project.save_failed", { error: e.message }), true); return; }
-  toast(TX("project.hide.done", { name: prjTitle(p) }));
+  toast(relay ? TX("relay.hide_sent", { pc: targetName(relayPc(p.key)), name: prjTitle(p) }) : TX("project.hide.done", { name: prjTitle(p) }));
   PM = pmReset();
   go("projects");
   await prjLoad(true);
@@ -297,11 +299,12 @@ async function pmPin(p) {
   await (pmShown() && PM.key === p.key ? pmReload() : prjLoad(true));
 }
 function pmDeleteCall(q, op, args = {}) {
+  if (isRelayT(q.key)) return op === "delete-plan" ? Promise.resolve(rvpDeletePlan(q)) : rvEnsure(() => rvpAsk(q.key, { op: "delete", archive: args.archive !== false }));
   const key = prjChat(q);
   if (q.pc) return api(pqProxy(q.pc, "/api/peer/act"), "POST", { action: "project", args: { op, key, ...args } });
   return op === "delete-plan" ? api(`/api/projects/${enc(key)}/delete-plan`) : api(`/api/projects/${enc(key)}`, "DELETE", args);
 }
-const pmDeleteLines = p => [
+const pmDeleteLines = p => p.relay ? [TX("relay.del_there", { pc: p.pc })] : [
   TX("project.del.channel", { name: p.name }),
   p.monitors.length ? TX("project.del.monitors", { n: p.monitors.length, list: p.monitors.join(", ") }) : "",
   p.logins.length ? TX("project.del.logins", { n: p.logins.length, list: p.logins.map(l => l.name).join(", ") }) : "",
@@ -323,7 +326,7 @@ async function pmDeleteAsk(q) {
     try {
       const r = await pmDeleteCall(q, "delete", { archive: !st.drop });
       h.close(false);
-      toast(r && r.discord && !r.discord.ok ? TX("project.del.partial", { error: r.discord.error }) : TX("project.del.done", { name: (r && r.name) || p.name }), !!(r && r.discord && !r.discord.ok));
+      toast(p.relay ? TX("relay.del_sent", { pc: p.pc, name: p.name }) : r && r.discord && !r.discord.ok ? TX("project.del.partial", { error: r.discord.error }) : TX("project.del.done", { name: (r && r.name) || p.name }), !!(r && r.discord && !r.discord.ok));
       PM = pmReset();
       if (!fromChat) go("projects");
       else if (narrowChat()) { pvClose(); setTarget(MAIN, true); go("chat", "list"); }

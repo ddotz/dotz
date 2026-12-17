@@ -41,10 +41,12 @@ let statusHits = 0;
 let sent: Array<{ path: string; text: string }> = [];
 let detail: Record<string, unknown> | null;
 let asks: unknown[] = [];
+let made: unknown[] = [];
 let askedAt = 0;
 const hub = fakeHub({
 	api: async (req, url) => {
 		const p = url.pathname;
+		if (p === `${RELAY}/project` && req.method === "POST") { made.push(await req.json()); return json({ sent: true }); }
 		if (p === `${PROJ_API}/project` && req.method === "POST") { asks.push(await req.json()); askedAt = Date.now(); return json({ sent: true }); }
 		if (p === `${PROJ_API}/project`) return json({ detail, ...(detail ? { received_at: Date.now() - 1000 } : {}), ...(askedAt ? { asked_at: askedAt } : {}), supported: !!(snap && (snap as { detail?: boolean }).detail) });
 		if (p === `${PROJ_API}/messages`) return json([{ id: 1, at: Date.now() - 60_000, me: false, text: "회사 사이트 배포 준비했어요" }]);
@@ -67,6 +69,7 @@ beforeEach(() => {
 	snap = snapshot();
 	detail = projectDetail();
 	asks = [];
+	made = [];
 	askedAt = 0;
 	sent = [];
 	groups = [{ name: "맥미니", self: true, online: true, keys: ["dir:~/Code/own"], remote: [] }];
@@ -100,6 +103,73 @@ const inProjectChat = `current === "chat" && target === ${JSON.stringify(PROJ_T)
 // That project's screen is open, the line `s` drawn on it, no dialog over it.
 const onScreen = (s: string) => `current === "project" && PM.key === ${JSON.stringify(PROJ_T)} && !document.querySelector("dialog[open]") && document.querySelector("#v-project").textContent.includes(${JSON.stringify(s)})`;
 const buttons = (name: string) => ev<string[]>(`[...document.querySelectorAll("#v-${name} > .rv button")].map(b => b.dataset.k)`);
+
+// A computer whose snapshot says it makes, hides and deletes its projects on request (hub/relay-snapshot.ts manage): its 프로젝트 and project screen
+// offer what this computer's own do, and each goes to that computer over the room.
+describe("a relayed computer that takes project changes", () => {
+	const still = () => ({ ...projectDetail(), channel: true, sessions: projectDetail().sessions.map(s => ({ ...s, live: false, waiting: undefined })) });
+	beforeEach(() => {
+		snap = { ...snapshot(), manage: true };
+		detail = still();
+	});
+	const menu = async () => {
+		await run(`document.querySelector("#v-project .pmv-more").click()`);
+		await waitFor(`document.querySelector(".menu .mi")`);
+		return ev<string[]>(`[...document.querySelectorAll(".menu .mi")].map(m => m.textContent.trim())`);
+	};
+	const pick = (label: string) => run(`[...document.querySelectorAll(".menu .mi")].find(m => m.textContent.trim() === ${JSON.stringify(label)}).click()`);
+
+	test("프로젝트 offers 새 프로젝트, and the name and purpose typed go to that computer as a create on its own key", async () => {
+		await relayOpen();
+		await show("projects");
+		expect(await ev<string[]>(`[...document.querySelectorAll("#v-projects > .rv button:not(.pl-row)")].map(b => b.dataset.k)`)).toEqual(["new-project", "relay-chat"]);
+		await run(`document.querySelector('#v-projects > .rv [data-k="new-project"]').click()`);
+		await waitFor(`document.querySelector("[data-np=name]")`);
+		expect(await ev(`!!document.querySelector(".np .sel, .np select")`)).toBe(false);   // no model of this computer's to pick for that one
+		await run(`(() => { document.querySelector("[data-np=name]").value = "프로젝트A"; document.querySelector("[data-np=purpose]").value = "정리"; document.querySelector("dialog[open] .dact .btn.pri").click(); })()`);
+		await waitFor(`!document.querySelector("dialog[open]")`);
+		expect(made).toEqual([{ op: "create", title: "프로젝트A", purpose: "정리" }]);
+		expect(asks.filter(a => (a as { op: string }).op !== "get")).toEqual([]);
+		expect(await ev(`target`)).toBe("relay:jandi:work");
+	});
+
+	test("its project's menu offers 삭제; the sheet says it is deleted on that computer, and 삭제 sends the delete there", async () => {
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("메인 페이지 개편 중"));
+		expect(await ev(`[...document.querySelector("#v-project").childNodes].some(n => n.nodeType === 3 && n.textContent === "null")`)).toBe(false);   // nothing left over where this computer's structure entry would go
+		expect(await menu()).toEqual([TX_PIN, "프로젝트 수정", "프로젝트 삭제"]);
+		await pick("프로젝트 삭제");
+		await waitFor(`document.querySelector(".pmd [data-k=delete], .pmd-ft [data-k=delete]")`);
+		expect(await ev<string>(`document.querySelector(".pmd").textContent`)).toContain("work에서");
+		await run(`document.querySelector("[data-k=drop-archive]").closest(".li").click(); document.querySelector(".pmd-ft [data-k=delete]").click()`);
+		await waitFor(`current === "projects"`);
+		expect(asks).toContainEqual({ op: "delete", archive: false });
+	});
+
+	test("with a live session there the delete sheet holds 삭제, as this computer's own does", async () => {
+		detail = { ...projectDetail(), channel: true };
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("메인 페이지 개편 중"));
+		expect(await menu()).toEqual([TX_PIN, "프로젝트 수정", "프로젝트 삭제"]);
+		await pick("프로젝트 삭제");
+		await waitFor(`document.querySelector(".pmd-ft [data-k=delete]")`);
+		expect(await ev(`document.querySelector(".pmd-ft [data-k=delete]").disabled`)).toBe(true);
+		expect(await ev<string>(`document.querySelector(".pmd").textContent`)).toContain("빌드 세션");
+	});
+
+	test("a project without a work channel there offers 목록에서 숨기기 instead, which sends a hide there", async () => {
+		detail = { ...still(), channel: undefined };
+		await relayOpen();
+		await run(`go("project", ${JSON.stringify(PROJ_T)})`);
+		await waitFor(onScreen("메인 페이지 개편 중"));
+		expect(await menu()).toEqual([TX_PIN, "프로젝트 수정", "목록에서 숨기기"]);
+		await pick("목록에서 숨기기");
+		await waitFor(`current === "projects"`);
+		expect(asks).toContainEqual({ op: "set", field: "hidden", value: true });
+	});
+});
 
 describe("a relayed computer chosen, read-only screens", () => {
 	test("the screens that read the snapshot again (채팅 and the four drawn from it) are named by the relay column of the SCREENS table", async () => {

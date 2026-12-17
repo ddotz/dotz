@@ -4,7 +4,8 @@ import type { SelfChatConfig } from "./jandi-selfchat.ts";
 import { selfChatReady } from "./jandi-selfchat.ts";
 import type { Monitor } from "./monitors.ts";
 import type { Notice } from "./notices-types.ts";
-import { encodeDetail, type ProjectAsk, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
+import { msg } from "./i18n.ts";
+import { encodeDetail, type ProjectAsk, type ProjectCreate, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
 import { chatTag, encodeSnapshot, normalizeSnapshot, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-snapshot.ts: a computer reached only through the JANDI self chat (hub/jandi-peers.ts) posts a short summary of itself into
@@ -36,6 +37,8 @@ export type DetailSources = {
 	name: string;
 	purpose?: string;
 	pinned?: boolean;
+	/** It has a work channel, so a delete removes it (hub/projectdelete.ts); one without is hidden instead. */
+	channel?: boolean;
 	state?: ProjectState;
 	info?: { summary?: string; next?: string[]; blocked?: string[] };
 	lanes: Array<Record<string, unknown>>;
@@ -77,6 +80,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 		todos: { open: src.todos.open, items: src.todos.items.map(t => plain(t) ?? "") },
 		notices: src.notices.map(n => ({ at: n.at ?? n.updated ?? "", tone: n.tone ?? "", title: plain(n.title) ?? "" })),
 		detail: true,
+		manage: true,
 	};
 }
 
@@ -90,6 +94,7 @@ export function buildDetail(src: DetailSources, now: number): ProjectDetail {
 		name: src.name,
 		...(src.purpose ? { purpose: plain(src.purpose) } : {}),
 		...(src.pinned ? { pinned: true as const } : {}),
+		...(src.channel ? { channel: true as const } : {}),
 		...(src.state ? { state: src.state } : {}),
 		...(src.info?.summary ? { summary: plain(src.info.summary) } : {}),
 		next: lines(src.info?.next),
@@ -138,6 +143,10 @@ export type SnapshotSenderDeps = {
 	detail?: (tag: string) => DetailSources | undefined | Promise<DetailSources | undefined>;
 	/** Applies one write to that project through the project screen's own check (PUT /api/projects); throws its message when refused. */
 	write?: (tag: string, field: ProjectWrite["field"], value: ProjectWrite["value"]) => void | Promise<void>;
+	/** Makes a new project through POST /api/projects' own check (createProject); throws its message when refused. */
+	create?: (ask: ProjectCreate) => unknown | Promise<unknown>;
+	/** Deletes the project with tag `tag` through DELETE /api/projects' own check (deleteProject); throws its message when refused. */
+	remove?: (tag: string, archive: boolean) => unknown | Promise<unknown>;
 	/** Posts `text` into JANDI room `room` (the status room, or the self chat when none is set). */
 	post: (text: string, room: number) => Promise<void>;
 	now: () => number;
@@ -148,6 +157,8 @@ export type SnapshotSenderDeps = {
 export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	const log = deps.log ?? (() => {});
 	let busy = false;
+	// A project was made, hidden or deleted on request: the next tick posts the changed list without waiting out MIN_GAP_MS.
+	let listChanged = false;
 	let first: ReturnType<typeof setTimeout> | undefined;
 	let every: ReturnType<typeof setInterval> | undefined;
 	// Per project tag: when the reader last asked, when the detail last went out and the newest report it carried.
@@ -172,12 +183,33 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 		return true;
 	}
 
+	/** The project list changed on request: posted now, the way the reader would see it on this computer's own screen. */
+	async function listNow(): Promise<void> {
+		listChanged = true;
+		await tick();
+	}
+
+	/** A new project asked for in the self chat (untagged): made through createProject, then the list goes out at once; a refused one is answered in the
+	 *  self chat with the reason, where the reader shows that computer's chat. */
+	async function create(c: SelfChatConfig, ask: ProjectCreate): Promise<void> {
+		try {
+			if (!deps.create) throw new Error("no create here");
+			await deps.create(ask);
+		} catch (e) {
+			await deps.post(`${c.reply_prefix} ${msg().relay.create_failed(ask.title, (e as Error)?.message || "refused")}`, c.room_id);
+			return;
+		}
+		await listNow();
+	}
+
 	/** The owner's request about one project (hub/relay-project.ts), read from the self chat: a get is answered at most once a minute, a write is applied
-	 *  and answered at once. A tag of none of this computer's projects is neither answered nor written. Never throws. */
+	 *  and answered at once, a new project (no tag) or a delete changes the list that goes out next. A tag of none of this computer's projects is neither
+	 *  answered nor written. Never throws. */
 	async function answer(tag: string, ask: ProjectAsk): Promise<void> {
 		try {
 			const c = sharing();
 			if (!c || !deps.detail) return;
+			if (ask.op === "create") return await create(c, ask);
 			const now = deps.now();
 			const w = watched.get(tag);
 			if (ask.op === "get") {
@@ -192,12 +224,21 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 			}
 			let error: string | undefined;
 			try {
-				if (!deps.write) throw new Error("no write here");
-				await deps.write(tag, ask.field, ask.value);
+				if (ask.op === "delete") {
+					if (!deps.remove) throw new Error("no delete here");
+					await deps.remove(tag, ask.archive);
+				} else {
+					if (!deps.write) throw new Error("no write here");
+					await deps.write(tag, ask.field, ask.value);
+				}
 			} catch (e) {
 				error = (e as Error)?.message || "refused";
 			}
-			await postDetail(c, tag, error);
+			const gone = !error && (ask.op === "delete" || ask.field === "hidden");
+			if (gone) {
+				watched.delete(tag);
+				await listNow();
+			} else await postDetail(c, tag, error);
 		} catch (e) {
 			log(`jandi: project detail not sent (${(e as Error)?.message || "error"})`);
 		}
@@ -225,6 +266,9 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 	async function tick(): Promise<void> {
 		if (busy) return;
 		busy = true;
+		// Taken before the list is read, so a change asked for while this tick runs keeps its flag for the next one.
+		const forced = listChanged;
+		listChanged = false;
 		try {
 			const c = sharing();
 			if (!c) return;
@@ -236,13 +280,14 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 			const now = deps.now();
 			const last = deps.store.load();
 			const since = last ? now - last.sentAt : Infinity;
-			if (last && since < MIN_GAP_MS) return;
+			if (last && since < MIN_GAP_MS && !forced) return;
 			if (last && since < HEARTBEAT_MS && !snapshotChanged(last.snap, snap)) return;
 			const body = encodeSnapshot(c.reply_prefix, snap);
 			if (!body) return;
 			await deps.post(body, c.status_room_id ?? c.room_id);
 			deps.store.save({ sentAt: now, snap });
 		} catch (e) {
+			if (forced) listChanged = true;
 			log(`jandi: status snapshot not sent (${(e as Error)?.message || "error"})`);
 		} finally {
 			busy = false;

@@ -3,19 +3,24 @@ import { cleanText, isSnapshotText, MAX_SNAPSHOT_CHARS, PROJECT_STATES, type Pro
 
 // One project of a computer reached only through the messenger room, opened on the same project screen as this computer's projects (web/js/19-project-main.js).
 // The reader asks with the owner's line `<keyword> #<chat> #dotz-project.v1 {"op":"get"}` (or a write, `{"op":"set","field":"title"|"purpose","value":"…"}`,
-// `{"op":"set","field":"pinned","value":true|false}` or `{"op":"set","field":"next","value":["…"]}`);
+// `{"op":"set","field":"pinned","value":true|false}`, `{"op":"set","field":"next","value":["…"]}`, `{"op":"set","field":"hidden","value":true}` or
+// `{"op":"delete","archive":true|false}`); a new project is asked for without a tag, `<keyword> #dotz-project.v1 {"op":"create","title":"…","purpose":"…"}`;
 // the sender answers with `<reply_prefix> #<chat> #dotz-project.v1 <detail json>` where its snapshot goes (hub/relay-snapshot-send.ts). Neither line is a chat
 // message or a notification. Only what the project screen shows goes in, cleaned and cut like the snapshot (hub/relay-snapshot.ts).
 
 export const PROJECT_MARK = "#dotz-project.v1";
 
-/** The writes the project screen makes (PUT /api/projects: its name, its purpose, its pin and its next steps); the sender checks them again with that route's own check. */
+/** The writes the project screens make on this computer (POST, PUT and DELETE /api/projects: a new project, its name, purpose, pin, next steps, hiding
+ *  one without a work channel, deleting one with it); the sender checks them again with those routes' own checks. */
 export type ProjectAsk =
 	| { op: "get" }
 	| { op: "set"; field: "title" | "purpose"; value: string }
-	| { op: "set"; field: "pinned"; value: boolean }
-	| { op: "set"; field: "next"; value: string[] };
+	| { op: "set"; field: "pinned" | "hidden"; value: boolean }
+	| { op: "set"; field: "next"; value: string[] }
+	| { op: "delete"; archive: boolean }
+	| { op: "create"; title: string; purpose?: string };
 export type ProjectWrite = Extract<ProjectAsk, { op: "set" }>;
+export type ProjectCreate = Extract<ProjectAsk, { op: "create" }>;
 const VALUE_MAX = 500;
 const NEXT = { steps: INFO_MAX.next, line: INFO_MAX.line };
 
@@ -24,6 +29,12 @@ export function toProjectAsk(raw: unknown): ProjectAsk | undefined {
 	const o = raw as Record<string, unknown> | null;
 	if (!o || typeof o !== "object") return undefined;
 	if (o.op === "get") return { op: "get" };
+	if (o.op === "delete") return o.archive === undefined || typeof o.archive === "boolean" ? { op: "delete", archive: o.archive !== false } : undefined;
+	if (o.op === "create") {
+		if (typeof o.title !== "string" || (o.purpose !== undefined && typeof o.purpose !== "string")) return undefined;
+		const title = o.title.trim(), purpose = typeof o.purpose === "string" ? o.purpose.trim() : "";
+		return title && title.length <= VALUE_MAX && purpose.length <= VALUE_MAX ? { op: "create", title, ...(purpose ? { purpose } : {}) } : undefined;
+	}
 	if (o.op !== "set") return undefined;
 	const v = o.value;
 	switch (o.field) {
@@ -34,7 +45,8 @@ export function toProjectAsk(raw: unknown): ProjectAsk | undefined {
 			return value.length <= VALUE_MAX ? { op: "set", field: o.field, value } : undefined;
 		}
 		case "pinned":
-			return typeof v === "boolean" ? { op: "set", field: "pinned", value: v } : undefined;
+		case "hidden":
+			return typeof v === "boolean" ? { op: "set", field: o.field, value: v } : undefined;
 		case "next": {
 			if (!Array.isArray(v) || v.some(x => typeof x !== "string")) return undefined;
 			const value = (v as string[]).map(x => x.trim()).filter(Boolean);
@@ -54,8 +66,8 @@ export function parseProjectAsk(text: string): ProjectAsk | undefined {
 		return undefined;
 	}
 }
-/** What the reader posts behind `<keyword> `. */
-export const projectAskText = (chat: string, ask: ProjectAsk): string => withChatTag(chat, `${PROJECT_MARK} ${JSON.stringify(ask)}`);
+/** What the reader posts behind `<keyword> `: behind the project's tag, or with none for a new project. */
+export const projectAskText = (chat: string | undefined, ask: ProjectAsk): string => (chat ? withChatTag(chat, `${PROJECT_MARK} ${JSON.stringify(ask)}`) : `${PROJECT_MARK} ${JSON.stringify(ask)}`);
 /** A line's text (behind the keyword or the reply prefix, its tag included) is a request or a detail: never a chat line. */
 export const isProjectText = (text: string): boolean => splitChatTag(text).text.startsWith(PROJECT_MARK);
 /** A reply's text that carries data for the reader's screens (a snapshot or a project detail), not something to show or notify. */
@@ -70,6 +82,8 @@ export type ProjectDetail = {
 	purpose?: string;
 	/** Pinned on that computer (an older sender leaves it out). */
 	pinned?: true;
+	/** It has a work channel on that computer, so it is deleted; one without is hidden instead (an older sender leaves it out). */
+	channel?: true;
 	state?: ProjectState;
 	summary?: string;
 	next: string[];
@@ -100,6 +114,7 @@ export function normalizeDetail(raw: unknown): ProjectDetail | undefined {
 		name,
 		...opt("purpose", str(o.purpose, 300)),
 		...opt("pinned", o.pinned === true ? (true as const) : undefined),
+		...opt("channel", o.channel === true ? (true as const) : undefined),
 		...opt("state", PROJECT_STATES.includes(o.state as ProjectState) ? (o.state as ProjectState) : undefined),
 		...opt("summary", str(o.summary, 240)),
 		next: lines(o.next, LIMITS.next),

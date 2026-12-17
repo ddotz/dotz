@@ -8,10 +8,11 @@ import { resolveName } from "./machine-name.ts";
 import { listMonitors } from "./monitors.ts";
 import { listNotices } from "./notices.ts";
 import { orch } from "./orchestrator.ts";
-import type { ProjectWrite } from "./relay-project.ts";
+import { deleteProject } from "./projectdelete.ts";
+import type { ProjectCreate, ProjectWrite } from "./relay-project.ts";
 import { chatTag, replyTag, type Snapshot } from "./relay-snapshot.ts";
 import { buildSnapshot, type DetailSources } from "./relay-snapshot-send.ts";
-import { saveProject } from "./projects.ts";
+import { createDeps, createProject, saveProject } from "./projects.ts";
 import { readTodo } from "./todo.ts";
 
 // What the running gateway posts about itself when its JANDI status sharing is on (hub/relay-snapshot-send.ts): its own projects (as a peer reads them),
@@ -37,7 +38,7 @@ export async function projectDetailOf(tag: string): Promise<DetailSources | unde
 		const r = rows.find(x => x.name === l.name);
 		return { ...l, title: r?.title, ask: (r?.pendingAsk as { text?: unknown } | undefined)?.text };
 	});
-	return { name: p.name, purpose: p.purpose ?? p.note, pinned: p.pinned, state: projectState(p), info: view.info, lanes, results: view.results, threads: view.linked.threads };
+	return { name: p.name, purpose: p.purpose ?? p.note, pinned: p.pinned, channel: !!p.channel, state: projectState(p), info: view.info, lanes, results: view.results, threads: view.linked.threads };
 }
 
 /** One write of the project screen (its name, purpose, pin or next steps) to the project with tag `tag`, through PUT /api/projects' own check (saveProject). */
@@ -45,6 +46,23 @@ export function writeProject(tag: string, field: ProjectWrite["field"], value: P
 	const p = projectOf(tag);
 	if (!p) throw new Error("project not found");
 	saveProject({ key: p.recordKey ?? p.key, [field]: value });
+}
+
+// A request over the room carries no model (hub/relay-project.ts toProjectAsk), so createProject never resolves or applies one.
+const noModel = () => {
+	throw new Error("a model is not chosen over the room");
+};
+/** A new project, made the way the web app's 새 프로젝트 makes it (POST /api/projects: the owner's own name, no agent title rule). */
+export async function createProjectHere(ask: ProjectCreate): Promise<void> {
+	await createProject({ title: ask.title, ...(ask.purpose ? { purpose: ask.purpose } : {}) }, createDeps(noModel, noModel), false);
+}
+
+/** Deletes the project with tag `tag` the way the web app's 삭제 does (DELETE /api/projects/<ch:id>); only a project with a work channel is deleted. */
+export async function deleteProjectOf(tag: string, archive: boolean): Promise<void> {
+	const p = projectOf(tag);
+	if (!p) throw new Error("project not found");
+	if (!p.channel) throw new Error("작업 채널이 없는 프로젝트는 지울 수 없어요");
+	await deleteProject(`ch:${p.channel.id}`, { archive });
 }
 
 export function currentSnapshot(now: number): Snapshot {

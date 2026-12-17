@@ -51,6 +51,7 @@ export const ko: Catalog = {
 		note: "잔디로 주고받아요",
 		gone: "이 컴퓨터는 이제 목록에 없어요",
 		project_old: "이 컴퓨터의 dotz가 예전 버전이라 프로젝트 요청을 받지 않아요",
+		create_failed: (name: string, why: string) => `프로젝트 ${name}을(를) 만들지 못했어요: ${why}`,
 		label: "잔디로 닿는 컴퓨터",
 		hint: "같은 나와의 대화 방을 쓰는 다른 컴퓨터를 넣으면 컴퓨터 목록에 나오고, 고르면 평소 채팅 화면에서 주고받아요. 스위치를 켜 두면 새 답을 휴대폰으로 알려요.",
 		notify: "새 답 알림",
