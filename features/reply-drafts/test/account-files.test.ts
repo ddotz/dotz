@@ -176,13 +176,15 @@ describe("zele argv with several accounts", () => {
 		expect(out).toEqual({ ok: false, message: "보내지 못했어요: API call failed: Error: Invalid", sent: "no", code: "rejected", vars: { said: "보내지 못했어요: API call failed: Error: Invalid" } });
 	});
 
-	test("plugin failures without sent: \"no\" only classify unmistakable pre-send invalid-arg/thread errors as not sent and keep ambiguous or auto-retryable ones unsure", async () => {
+	test("plugin failures without sent: \"no\" classify pre-send auth/offline/account/tool/invalid-thread errors as not sent and keep ambiguous ones unsure", async () => {
 		const cases: [string, { sent: "no" | "maybe"; code: string }][] = [
 			["API call failed: Error: Invalid threadId", { sent: "no", code: "rejected" }],
 			["API call failed: Error: Invalid id value", { sent: "no", code: "rejected" }],
 			["API call failed: Error: Invalid", { sent: "no", code: "rejected" }],
-			["invalid_grant: token expired", { sent: "maybe", code: "unknown" }],
-			["connect ECONNREFUSED 127.0.0.1:443", { sent: "maybe", code: "unknown" }],
+			["invalid_grant: token expired", { sent: "no", code: "login_expired" }],
+			["connect ECONNREFUSED 127.0.0.1:443", { sent: "no", code: "offline" }],
+			["Multiple accounts matched", { sent: "no", code: "account_needed" }],
+			["Module not found: ./missing.ts", { sent: "no", code: "tool_before_send" }],
 			["Invalid recipient address", { sent: "maybe", code: "unknown" }],
 			["400 Bad Request", { sent: "maybe", code: "unknown" }],
 			["404 Not Found", { sent: "maybe", code: "unknown" }],

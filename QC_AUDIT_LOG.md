@@ -38,6 +38,7 @@
 | **P2** | `hub/{integrations,notices-*,push,events,workrows,main,worklog-kind,outbound}.ts` (Batch 2) | `b79d9858` | 알림·이벤트·발신·워크로그 모듈 타입체크 오류 21건 해소 (`99 → 78`) |
 | **P2** | `hub/{control,harness*,lanestate,limit-lift,main,model*,orch*,runtime/*}.ts` (Batch 3, 20개 파일) | `e4b5eff3` | 런타임 프로브·오케스트레이터·모델·하네스 모듈 타입체크 오류 43건 해소 (`78 → 35`) |
 | **P2** | `hub/{accounts-providers,comments/adapters/google-meta,custom,devices,discord,failure-report,files,fleet*,i18n-en,mailbox,messenger,prompts-model,relay-snapshot-source,remote-desktop-ws,reply-*,run-limited,session-hygiene,texts,update-smoke,upstream-commits,volume-fixture,web-login-cli,webpush}.ts` (Batch 4, 25개 파일) | `e682ec29` | 저장소 잔여 타입체크 오류 35건 전량 해소 — `bun run typecheck` **0건 달성** (`35 → 0`) |
+| **P2** | `features/reply-drafts/test/account-files.test.ts` | 테스트 회귀 수정 커밋 | `main` 커밋 `76c9cd01`의 플러그인 사전 오류 분류(`login_expired`, `offline`, `account_needed`, `tool_before_send`) 추가 이후 미갱신 상태로 남아 실패하던 테스트 기대값 정합화 (`bun run test:unit` 전수 8,939건 중 유일한 실제 테스트 실패 해소) |
 
 ### 2. [사람 확인 필요] 목록 (잔여 호스트 실행 항목)
 
