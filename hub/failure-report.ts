@@ -371,8 +371,9 @@ export type Baseline = { version: 2; at: string; tokens: number; turns: number; 
 const M = (n: number) => `${(n / 1e6).toFixed(1)}M`;
 const P = (s: number) => `${(s * 100).toFixed(2)}%`;
 export const isBaseline = (b: unknown): b is Baseline => {
-	const o = b as Json | null, c = o?.classes;
-	return o?.version === 2 && Number.isFinite(o.tokens) && Number.isFinite(o.turns) && !!c && typeof c === "object" && Object.values(c).every((v: any) => Number.isFinite(v?.count) && Number.isFinite(v?.tokens));
+	const o = b && typeof b === "object" ? (b as Record<string, unknown>) : null;
+	const c = o?.classes;
+	return o?.version === 2 && typeof o.tokens === "number" && Number.isFinite(o.tokens) && typeof o.turns === "number" && Number.isFinite(o.turns) && !!c && typeof c === "object" && Object.values(c).every(v => !!v && typeof v === "object" && typeof (v as Record<string, unknown>).count === "number" && Number.isFinite((v as Record<string, unknown>).count as number) && typeof (v as Record<string, unknown>).tokens === "number" && Number.isFinite((v as Record<string, unknown>).tokens as number));
 };
 function loadBaseline(file: string): Baseline | undefined {
 	if (!existsSync(file)) return undefined;

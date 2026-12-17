@@ -90,7 +90,10 @@ export async function proveMailExternal(
 	}
 	return { state: "unknown" };
 }
-const proveSentExternal = (rec: DraftRec) => proveMailExternal(rec);
+const proveSentExternal = async (rec: DraftRec) => {
+	const r = await proveMailExternal(rec);
+	return r.state === "unknown" ? ("unknown" as const) : r;
+};
 const mail = mailAdapter(undefined, mailByKey, setMailNoReply, proveSentExternal, (rec, atIso) => {
 	if (!rec.compose && setMailReply(rec.ref, "sent", atIso)) broadcast({ kind: "mail_unreplied", target: mailTarget(rec.ref) });
 	notifyClosedMailDrafts([rec.id]);

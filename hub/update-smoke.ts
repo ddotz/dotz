@@ -60,7 +60,7 @@ export async function smokeOmpModel(dataDir: string): Promise<string> {
 }
 
 async function runBounded(argv: readonly string[], limitMs: number, opts: { cwd?: string; env?: Record<string, string | undefined>; stdin?: string } = {}): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
-	let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
+	let proc: Bun.Subprocess<Buffer<ArrayBuffer>, "pipe", "pipe">;
 	try {
 		proc = Bun.spawn([...argv], { cwd: opts.cwd, env: opts.env, stdin: Buffer.from(opts.stdin ?? ""), stdout: "pipe", stderr: "pipe", timeout: limitMs, killSignal: "SIGKILL" });
 	} catch (e) {

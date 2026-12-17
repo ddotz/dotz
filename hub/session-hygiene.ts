@@ -59,7 +59,7 @@ function agentProcess(pid: number): boolean {
 	} catch {
 		return true;
 	}
-	return AGENT_COMMAND.test(basename(r.stdout.toString().trim()));
+	return AGENT_COMMAND.test(basename((r.stdout?.toString() ?? "").trim()));
 }
 // <folder>/extensions/terminal/<session id>.lease holds {"pid": ...} while an OmO process has the session open.
 function leased(dir: string, file: string): boolean {

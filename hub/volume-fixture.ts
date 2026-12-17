@@ -84,7 +84,7 @@ export function conversations() {
 	return { items };
 }
 export const state = (unread: number) => ({ name: "dotz", orchestrator: { status: "idle" }, lanes: LANES, terminals: {}, channels: { work: Object.fromEntries(PROJECTS.map(p => [p.id, p.name])) }, discord: {}, notices_unread: unread });
-export const custom = () => ({ projects: [{ key: "builtin:custom", name: "커스텀", builtin: true }, ...PROJECTS.map((p, i) => ({ key: `ch:${p.id}`, name: p.name, lanes: LANES.filter(l => l.home === `ch:${p.id}`).map(l => ({ name: l.name, title: l.title, live: true, status: l.status, waiting: !!l.pendingAsk })), ...(i % 13 === 5 ? { paused: true } : {}) }))] });
+export const custom = () => ({ projects: [{ key: "builtin:custom", name: "커스텀", builtin: true }, ...PROJECTS.map((p, i) => ({ key: `ch:${p.id}`, name: p.name, lanes: LANES.filter(l => l.home === `ch:${p.id}`).map(l => ({ name: l.name, title: l.title, live: true, status: l.status, waiting: "pendingAsk" in l && !!l.pendingAsk })), ...(i % 13 === 5 ? { paused: true } : {}) }))] });
 
 export type Store = { notices: FixNotice[]; reads: string[][]; answers: { id: string; n: number }[]; runs: string[]; readPosts: { target: string; ts: string }[]; failRead: boolean };
 

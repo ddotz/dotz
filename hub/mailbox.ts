@@ -108,7 +108,7 @@ export const hasBoxes = (dir: string): boolean => Object.values(loadMailboxes(di
 /** What the rules read of a mail: its source, sender, subject, and the summary and body the post carried. */
 export type MailFacts = { src: string; from: string; subj: string; body: string };
 const lc = (s: string) => s.trim().toLowerCase();
-const addrs = (from: string) => from.toLowerCase().match(/[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,}/g) ?? [];
+const addrs = (from: string): string[] => from.toLowerCase().match(/[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,}/g) ?? [];
 /** `a@b.c` = that address, `@b.c` = any address of the domain, anything else = a part of the sender text (a name). */
 const fromHit = (from: string, pattern: string): boolean => {
 	const p = lc(pattern);

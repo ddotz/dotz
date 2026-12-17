@@ -64,7 +64,7 @@ export function contentFindings(dir: string, revs: readonly string[], refs: read
 	return found;
 }
 
-export type SubjectFinding = { sha: string; subject: string; rules: string[] };
+export type SubjectFinding = { sha: string; subject: string; rules: (keyof typeof SUBJECT_RULE_TEXT)[] };
 
 const CONVENTIONAL_PREFIX = /^[A-Za-z][\w()/-]*:\s/;
 const isPlainEnding = (subject: string): boolean => {
