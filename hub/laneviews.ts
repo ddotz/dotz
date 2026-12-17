@@ -18,7 +18,7 @@ function laneRunModel(l: { runtime?: string; targetRuntime?: string; model: stri
 }
 
 function laneRunWorkerModel(l: { runtime?: string; targetRuntime?: string; workerRuntime?: string; model: string; activeModel?: string; workerModel?: string; proc?: unknown; activeWorkerModel?: string }): string {
-	const raw = (l.proc && l.activeWorkerModel) || laneWorkerModel(l);
+	const raw = (l.proc ? l.activeWorkerModel : undefined) || laneWorkerModel(l);
 	const rt = runtimeForWorker(l).id;
 	if (rt === "agy" && !/^(agy|google)\//.test(raw)) return laneRunModel(l);
 	return (rt && adapters[rt]?.runsOn?.(raw)) || raw;
@@ -26,7 +26,9 @@ function laneRunWorkerModel(l: { runtime?: string; targetRuntime?: string; worke
 
 export const laneModels = () => [...lanes.values()].map(l => ({ name: l.name, ...parseSelector(l.model), runtime: runtimeForLane(l).id, worker_runtime: runtimeForWorker(l).id, status: l.status, live: laneLive(l), running: Boolean(l.proc), worker_model: laneRunWorkerModel(l), worker_model_override: l.workerModel, ...(l.proc ? { active_model: l.activeModel, active_worker_model: l.activeWorkerModel } : {}) }));
 
-export function laneSummary(): Array<Record<string, unknown>> {
+export type LaneSummary = { name: string; title?: string; waiting?: string; live: boolean; startedAt: string; status: string; [key: string]: unknown };
+
+export function laneSummary(): LaneSummary[] {
 	return [...lanes.values()].map(l => {
 		const live = laneLive(l);
 		const runModel = laneRunModel(l);
@@ -74,7 +76,7 @@ const LANE_LIST_ENDED_CAP = 12;
 export function laneList(): Array<Record<string, unknown>> {
 	const rows = laneSummary().map(s => {
 		const lane = lanes.get(String(s.name))!;
-		return { name: s.name, status: s.status, workers: workersOf(`lane:${lane.name}`), last_report_at: lane.lastReportAt ?? null, last_report_kst: lane.lastReportAt ? kstClock(lane.lastReportAt) : null, ...s };
+		return { workers: workersOf(`lane:${lane.name}`), last_report_at: lane.lastReportAt ?? null, last_report_kst: lane.lastReportAt ? kstClock(lane.lastReportAt) : null, ...s };
 	});
 	const liveRows = rows.filter(r => r.live);
 	const endedRows = rows

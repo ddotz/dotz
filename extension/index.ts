@@ -121,7 +121,8 @@ function hub(refresh = false): { url: string; token: string } | undefined {
 	if (!refresh && hubCache && hubCache.dir === DATA) return hubCache;
 	try {
 		const cfg = JSON.parse(readFileSync(join(DATA, "config.json"), "utf8"));
-		return (hubCache = { dir: DATA, url: `http://127.0.0.1:${process.env.DOTZ_PORT ?? cfg.web?.port ?? 7420}`, token: readFileSync(join(DATA, "secrets", "hub-token"), "utf8").trim() });
+		hubCache = { dir: DATA, url: `http://127.0.0.1:${process.env.DOTZ_PORT ?? cfg.web?.port ?? 7420}`, token: readFileSync(join(DATA, "secrets", "hub-token"), "utf8").trim() };
+		return hubCache;
 	} catch {
 		return (hubCache = undefined);
 	}
@@ -186,7 +187,7 @@ function authTool(pi: any, lane?: string): void {
 					(m: { ok?: boolean; id?: string; take?: string; reason?: string; detail?: string }) => (m.ok && m.id ? { take: m.take ?? `/api/auth/${m.id}/take` } : { why: m.detail ?? m.reason ?? "no result" }),
 					(e: unknown) => ({ why: e instanceof Error ? e.message : "unavailable" }),
 				);
-				if ("take" in miss) return takeText(`${p.site} (from mail)`, miss.take);
+				if ("take" in miss && typeof miss.take === "string") return takeText(`${p.site} (from mail)`, miss.take);
 				purpose = `${purpose} (메일에서 못 찾음: ${miss.why})`;
 			}
 			const body: Record<string, unknown> = { site: p.site, kind: p.kind, purpose, target: lane ? `lane:${lane}` : (p.target ?? "chat"), ...(lane ? {} : { session: process.env.DOTZ_CONV ?? "main" }) };

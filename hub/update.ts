@@ -40,7 +40,7 @@ const defaultLocate: Locate = bin => {
 	try {
 		return p ? realpathSync(p) : undefined;
 	} catch {
-		return p;
+		return p ?? undefined;
 	}
 };
 

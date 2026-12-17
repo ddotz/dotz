@@ -111,7 +111,7 @@ export function withMailBatch<T>(fn: () => T): T {
 	batchDepth++;
 	try {
 		const r = fn();
-		if (r && typeof (r as PromiseLike<unknown>).then === "function") return (r as unknown as Promise<unknown>).finally(finishBatch) as unknown as T;
+		if (r && typeof (r as unknown as PromiseLike<unknown>).then === "function") return (r as unknown as Promise<unknown>).finally(finishBatch) as unknown as T;
 		finishBatch();
 		return r;
 	} catch (e) { finishBatch(); throw e; }

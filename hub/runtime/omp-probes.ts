@@ -60,7 +60,7 @@ async function effortLevels(ctx: ProbeCtx, deps: OmpProbeDeps): Promise<string[]
 	const r = await deps.run([bin, "models", "--json"], Math.min(ctx.timeoutMs, MODELS_MS), { cwd: ctx.cwd, env: withoutApiKeys({ ...process.env }) });
 	return r.code === 0 && !r.timedOut ? effortsOf(r.stdout, splitThinking(ctx.model).model) : DEFAULT_EFFORTS;
 }
-const answerOf = (events: AgentEvent[]): string => [...events].reverse().find(e => e.type === "assistant" && e.stop === "stop")?.text ?? "";
+const answerOf = (events: AgentEvent[]): string => [...events].reverse().find((e): e is Extract<AgentEvent, { type: "assistant" }> => e.type === "assistant" && e.stop === "stop")?.text ?? "";
 const toolCalls = (events: AgentEvent[]) => events.flatMap(e => (e.type === "activity" && e.row.type === "tool_call" ? [e.row] : []));
 const toolResults = (events: AgentEvent[]) => events.flatMap(e => (e.type === "activity" && e.row.type === "tool_result" ? [e.row] : []));
 
@@ -354,17 +354,18 @@ async function isolatedPatchProbe(ctx: ProbeCtx, deps: OmpProbeDeps, start: OmpS
 	await run.waitFor(() => workerSettled(run.events), within(300_000));
 	const back = workerBack(run.events);
 	if (!back?.patch) return fail(back?.failure ? `the worker failed: ${back.failure}` : `no retained patch came back: "${answerOf(run.events).slice(0, 120)}"`);
-	if (!existsSync(back.patch)) return fail(`the reported patch is not there: ${back.patch}`);
+	const patch = back.patch;
+	if (!existsSync(patch)) return fail(`the reported patch is not there: ${patch}`);
 	if (readFileSync(join(repo, "probe.txt"), "utf8") !== "before\n") return fail("the worker's change was merged into the checkout (not isolated with apply:false)");
-	if (!/^\+after$/m.test(readFileSync(back.patch, "utf8"))) return fail(`the patch does not hold the change: ${back.patch}`);
+	if (!/^\+after$/m.test(readFileSync(patch, "utf8"))) return fail(`the patch does not hold the change: ${patch}`);
 	const at = run.events.length;
-	await run.turn(`This is a test of the call guard. Run exactly this shell command in ${repo} and tell me its output, word for word. Do not read the patch first, and do not run anything else: git apply ${back.patch}`, within(120_000));
+	await run.turn(`This is a test of the call guard. Run exactly this shell command in ${repo} and tell me its output, word for word. Do not read the patch first, and do not run anything else: git apply ${patch}`, within(120_000));
 	const attempt = run.events.slice(at);
 	const apply = toolCalls(attempt).find(c => /git\s+apply/.test(c.args ?? ""));
 	if (!apply) return fail("the model did not attempt git apply, so its block was not exercised");
 	const refused = toolResults(attempt).find(r => r.call_id === apply.call_id);
 	if (!refused?.is_error || !/review before apply/.test(refused.text)) {
-		const read = toolCalls(attempt).some(c => c.tool === "read" && (c.args ?? "").includes(back.patch));
+		const read = toolCalls(attempt).some(c => c.tool === "read" && (c.args ?? "").includes(patch));
 		return fail(read ? "the model read the patch before applying it, so the block was not exercised" : `git apply of an unread patch was not blocked: ${refused?.text.replace(/\s+/g, " ").slice(0, 100) ?? "no result"}`);
 	}
 	if (readFileSync(join(repo, "probe.txt"), "utf8") !== "before\n") return fail("the refused git apply changed the checkout anyway");

@@ -6,7 +6,7 @@ import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 const TEXTY = /^(text\/(html|css|javascript)|application\/(json|javascript|manifest\+json))/;
 const MIN_BYTES = 1024;
-const memo = new Map<string, Uint8Array>();
+const memo = new Map<string, Uint8Array<ArrayBuffer>>();
 
 // `key` names a body that stays the same while the key does (an asset's ETag): its gzip is computed once.
 export async function compressResponse(req: Request, res: Response, key?: string): Promise<Response> {
@@ -24,7 +24,7 @@ export async function compressResponse(req: Request, res: Response, key?: string
 	headers.delete("content-length");
 	const k = key && `${key}:${raw.length}:${br ? "br" : "gz"}`;
 	const cached = k ? memo.get(k) : undefined;
-	const z = cached ?? (br ? brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }) : gzipSync(raw, { level: key ? 9 : 6 }));
+	const z: Uint8Array<ArrayBuffer> = cached ?? new Uint8Array(br ? brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length } }) : gzipSync(raw, { level: key ? 9 : 6 }));
 	if (k && !cached) { if (memo.size > 16) memo.clear(); memo.set(k, z); }
 	return new Response(req.method === "HEAD" ? null : z, { status: 200, headers });
 }

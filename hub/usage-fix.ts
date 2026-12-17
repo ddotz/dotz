@@ -43,7 +43,7 @@ const realDeps: FixDeps = {
 	markApplied,
 	watches: allWatches,
 	patchWatch,
-	contextTokens: async target => (await targetView(target))?.context.tokens ?? 0,
+	contextTokens: async target => (await targetView(target))?.context?.tokens ?? 0,
 	currentWorkerModel: target => (target === "workers" ? workerModel() : laneWorkerModel(lanes.get(target.slice(5)) ?? { workerModel: undefined })),
 	change: changeTarget,
 	now: Date.now,

@@ -108,8 +108,8 @@ async function cached<K extends keyof typeof cache>(key: K, load: () => Promise<
 	if (stale && Date.now() - hit!.at < (key === "models" ? MODELS_TTL_MS : TTL_MS)) return hit!.value;
 	const pending = loading.get(key);
 	if (pending && pending.stamp === stamp) return stale ? hit!.value : (pending.run as Promise<V>);
-	let run: Promise<V>;
-	run = (async (): Promise<V> => {
+	let run: Promise<V> | undefined;
+	const pendingRun: Promise<V> = (async (): Promise<V> => {
 		const value = await load();
 		if (value !== undefined && loading.get(key)?.run === run) {
 			cache = { ...cache, [key]: { at: Date.now(), value, stamp } };
@@ -119,6 +119,7 @@ async function cached<K extends keyof typeof cache>(key: K, load: () => Promise<
 	})().finally(() => {
 		if (loading.get(key)?.run === run) loading.delete(key);
 	});
+	run = pendingRun;
 	loading.set(key, { run, stamp });
 	if (stale) { void run.catch(e => log(`provider ${key} refresh failed: ${(e as Error).message}`)); return hit!.value; }
 	return run;
@@ -505,7 +506,8 @@ export async function completeLogin(provider: string, loginId: string, rawCode: 
 	} else {
 		await settle(l, Number.MAX_SAFE_INTEGER, LOGIN_COMPLETE_MS, false);
 	}
-	if (l.status === "done") return { provider, status: "done" };
+	const statusAfter: Login["status"] = (l as Login).status;
+	if (statusAfter === "done") return { provider, status: "done" };
 	if (l.exited) throw new ControlError(l.error ?? "로그인에 실패했어요", 400);
 	const view = parseLoginOutput(l.out);
 	if (view.needs_code && wantsCode) return { provider, status: "waiting", ...view };

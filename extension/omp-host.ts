@@ -1,7 +1,7 @@
 import { isSubagent } from "./guard-config.ts";
 import { RECALL_TOOL } from "./recall-tool.ts";
 
-type Handler = (event: unknown, ctx: unknown, ...rest: unknown[]) => unknown;
+type Handler<E = unknown, C = unknown> = (event: E, ctx: C, ...rest: unknown[]) => unknown;
 type ToolDef = { name: string; defaultInactive?: boolean; loadMode?: "essential" };
 
 // why(usage): 0 calls ever of merge/connect/escalate/ledger and 3 of auth (last 2026-10-24) across all OmO and omp session logs, against 15 of dotz_conv (2026-11-06, stays top-level); their schemas leave the always-sent tool list and the models reach them as `xd://<tool>` devices (the tool_call event still carries the tool's own name, so the guards keyed on it fire)
@@ -11,7 +11,7 @@ const REFUSED = "dotz: this tool belongs to the session that started you, not to
 
 /** The part of omp's extension API the install functions of this extension use. */
 export interface Host {
-	on(name: string, handler: Handler, ...options: unknown[]): unknown;
+	on<E = unknown, C = unknown>(name: string, handler: Handler<E, C>, ...options: unknown[]): unknown;
 	registerTool(tool: ToolDef): unknown;
 	sendMessage(message: unknown, options?: unknown): unknown;
 	getActiveTools?(): string[];
@@ -24,8 +24,8 @@ export interface Host {
 // why(platform): omp reruns an extension's factory in every task subagent and sets ctx.agent only for hooks and tools, so no install function can tell its agent while the factory runs (omp@18.22.0)
 const gated = (pi: Host, allow: (ctx: unknown) => boolean, registerTool?: (tool: ToolDef) => unknown): Host =>
 	Object.assign(Object.create(pi) as Host, {
-		on: (name: string, handler: Handler, ...options: unknown[]) =>
-			pi.on(name, (event: unknown, ctx: unknown, ...rest: unknown[]) => (allow(ctx) ? handler(event, ctx, ...rest) : undefined), ...options),
+		on: <E = unknown, C = unknown>(name: string, handler: Handler<E, C>, ...options: unknown[]) =>
+			pi.on<E, C>(name, (event, ctx, ...rest) => (allow(ctx) ? handler(event, ctx, ...rest) : undefined), ...options),
 		...(registerTool && { registerTool }),
 	});
 

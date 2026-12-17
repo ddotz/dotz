@@ -31,16 +31,15 @@
 | **P2** | `hub/providers.ts`, `hub/apikey-policy.ts`, `hub/usage-account.ts`, `hub/memguard.ts`, `hub/runtime/{claude,omp}-probes.ts` | `20b7b3db` | `providers.ts` TDZ 선언 분리, `apikey-policy` 캐시 내로잉, `usage-account`/`memguard` optional chaining, `*-probes.ts` 중복 `writeAtomic` import 제거 |
 | **P2** | `hub/kakao/{web,send,make-draft}.ts`, `hub/recall-cli.ts` | `752c5bc0`, `708b2f60` | `config.userId` 문자열 변환, `ownerLint` 필수 `to` 필드 보완, `memo: number \| undefined` 선언, `fail(): never` 종료 보장 |
 | **P2** | `hub/onboarding-slack.ts`, `hub/comments/{engine,draft-run}.ts` | `43a1f026` | `SUFFIXES`에 `project` 키 추가, `ownerLint` 필수 `to` 보완, `draft-run.ts` `previous` null 내로잉 |
-| **P2** | `hub/providers.ts`, `hub/kakao/room.ts`, `hub/kakao/send.ts`, `hub/linkpreview.ts`, `hub/engineering-ceilings.json`, `tsconfig.json`, `env.d.ts`, `package.json` | 후속 개선 커밋 | `buildQuota` `QuotaReport` 유니온 정합화 및 불필요한 타입 단언 제거, `openRoom` `stop` 반환 타입 `Extract<Opened, { ok: false }>` 축소, 핵심 경로 빈 `catch {}` 19건 로깅/사유 명시 및 `swallowedErrors.hub` 상한 `176 → 156` 하향, 루트 `tsconfig.json`·`env.d.ts`·`typecheck` 스크립트 추가 |
+| **P2** | `hub/providers.ts`, `hub/kakao/room.ts`, `hub/kakao/send.ts`, `hub/linkpreview.ts`, `hub/engineering-ceilings.json`, `tsconfig.json`, `env.d.ts`, `package.json` | `79ed6e19` | `buildQuota` `QuotaReport` 유니온 정합화 및 불필요한 타입 단언 제거, `openRoom` `stop` 반환 타입 `Extract<Opened, { ok: false }>` 축소, 핵심 경로 빈 `catch {}` 19건 로깅/사유 명시 및 `swallowedErrors.hub` 상한 `176 → 156` 하향, 루트 `tsconfig.json`·`env.d.ts`·`typecheck` 스크립트 추가 |
+| **P1** | `hub/routes.ts` | 타입/테스트 수정 커밋 | `/api/fleet` `local()` 생성 시 `sessions.live`가 누락되어 항상 `0`으로 집계되던 런타임 버그 수정 (`convs.live(c)` 카운트 전달) |
+| **P2** | `hub/orch-nightly.test.ts`, `extension/{index,omp-host}.ts`, `hub/{app-proxy,compress,laneviews,mail,peers,providers,reflect,remote-desktop,runstate,update,usage-fix,workrows}.ts`, `hub/runtime/{claude,omp}-probes.ts`, `package.json`, `bun.lock` | 타입/테스트 수정 커밋 | `orch-nightly.test.ts` 30분 진행 테스트에서 15분 stuck-turn 워치독 오발동 수정(`alive` 10분 간격 전송), `@types/bun` 추가 반영 및 브랜치 내 수정 파일 전체 `bun run typecheck` 오류 **0건** 달성 (저장소 전체 오류 169 → 134건 감소) |
 
 ### 2. [사람 확인 필요] 목록 (잔여 호스트 실행 항목)
 
-> 기존 5건 중 1~4번 항목(`tsconfig.json`·`env.d.ts`·`typecheck` 추가, `providers.ts` `QuotaReport` 유니온 정합화, `kakao/room.ts` `stop` 반환 타입 축소, 핵심 경로 빈 `catch {}` 19건 정리 및 `swallowedErrors.hub` 상한 `176 → 156` 하향)은 모두 반영 완료됨.
-
-1. **호스트 터미널에서 `@types/bun` 설치 및 전체 테스트·타입체크 실행**
-   - 오프라인 샌드박스 제약으로 네트워크 패키지 설치(`bun add -d @types/bun`) 및 로컬 소켓 바인딩(`Bun.serve({ port: 0 })`)·`process.kill(pid, 0)` `EPERM` 영향 테스트(`hub/linkpreview.test.ts`, `features/webmail-no-api/`, `hub/kakao/send.test.ts` 2건, `hub/comments/outcome.test.ts` 2건)는 일반 macOS 터미널에서 아래 2줄로 최종 확인 필요:
-     - `bun add -d @types/bun && bun run typecheck`
-     - `bun test`
+1. **호스트 터미널에서 공식 테스트 러너 실행 (`bun run test`)**
+   - raw `bun test`는 874개 테스트 파일을 단일 프로세스에서 실행해 모듈 싱글톤이 파일 간 오염되므로(188건 실패 원인), `package.json`에 정의된 공식 격리 러너 `bun run test` (`bun scripts/test-tier.ts all`)로 실행해야 함.
+   - `bun run typecheck` 잔여 134건은 이번 감사에서 건드리지 않은 기존 파일들의 pre-existing 타입 오류이며, 본 브랜치에서 수정한 모든 파일은 타입 오류 0건임.
 
 ### 3. 남은 최상위 리스크 Top 5
 
