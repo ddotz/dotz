@@ -77,7 +77,7 @@ const ASKED = /부탁|주세요|주시|요청|신청|받을 수|받고 싶|\b(?:
 export const ownWords = (text: string): string => text.split(/-{3,}\s*Original Message/i)[0]!.split("\n").filter(l => !l.trimStart().startsWith(">")).join("\n");
 const SENDER_ATTACHED = /첨부(?:한|하여|해\s*드린|드린|된|했)|\b(?:attached|enclosed)\b/i;
 const askedKinds = (request: string): Set<FileKind> => kindsIn(sentences(ownWords(request)).filter(s => ASKED.test(s) && !(SENDER_ATTACHED.test(s) && !SEND_ASKED.test(s))).join("\n"));
-const SEND_ASKED = /보내\s*(?:주|줘|달)|송부\s*(?:를\s*)?(?:부탁|요청|바랍|해\s*주)|(?:전달|공유|발송|전송|첨부)\s*(?:을\s*)?(?:부탁|해\s*주|해\s*줘|바랍)|받을 수|받고 싶|\b(?:please|kindly|could you|can you|would you|will you)\s+(?:\w+\s+)?(?:send|share|forward)\b|\b(?:send|share|forward)\s+(?:me|us)\b/i;
+const SEND_ASKED = /보내\s*(?:주(?!신(?!다면)|셨|셔서|었|어서)|줘|달)|송부\s*(?:를\s*)?(?:부탁|요청|바랍|해\s*주(?!신(?!다면)|셨|셔서|었|어서))|(?:전달|공유|발송|전송|첨부)\s*(?:을\s*)?(?:부탁|해\s*주(?!신(?!다면)|셨|셔서|었|어서)|해\s*줘|바랍)|받을 수|받고 싶|\b(?:please|kindly|could you|can you|would you|will you)\s+(?:\w+\s+)?(?:send|share|forward)\b|\b(?:send|share|forward)\s+(?:me|us)\b/i;
 const sendAskedKinds = (request: string): Set<FileKind> => kindsIn(sentences(ownWords(request)).filter(s => SEND_ASKED.test(s)).join("\n"));
 
 // "1탄, 2탄, 3탄", "1,2,3부": the numbered parts a sentence names. Names do not always carry the number, so parts are compared with a count of files, per kind.

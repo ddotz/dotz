@@ -212,7 +212,7 @@ const fileWords = withFileWords(({ document, audio, english: own }) => {
 	const english = `${ENGLISH_NOUN}${own}`;
 	return { noun: new RegExp(noun, "i"), askEn: new RegExp(`\\b(?:please|could you|can you|would you)\\b[^.\\n]{0,40}\\b(?:send|share|attach|forward)\\b[^.\\n]{0,40}\\b(?:${english}|copy)s?\\b`, "i") };
 });
-const ASK = /요청|신청(?!서)|받을 수|받고 싶|부탁|보내\s*주|보내\s*줘|보내\s*달|(?:공유|전달)\s*해?\s*(?:주|달)|주세요|주시면|주실 수|주실래/;
+const ASK = /요청|신청(?!서)|받을 수|받고 싶|부탁|보내\s*주(?!신(?!다면)|셨|셔서|었|어서)|보내\s*줘|보내\s*달|(?:공유|전달)\s*해?\s*(?:주(?!신(?!다면)|셨|셔서|었|어서)|달)|주세요|주시면|주실 수|주실래/;
 
 // A comment reply and the mail that rides on its card (hub/comments/engine.ts) are checked against each other after either one changes, without a
 // model: what the reply says about the mail (a file goes, an address, a file name, a mail at all) must be what the mail does. Each finding is one

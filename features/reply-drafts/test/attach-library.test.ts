@@ -7,6 +7,7 @@ import { claimsAttachment } from "../../../hub/attach-claim.ts";
 import { ATTACH_REFUSED, asksForFile, LIBRARY_MISS, NO_ATTACHMENT_WARNING, parseDraftApproval } from "../../../hub/draft-approval.ts";
 import { loadPlugins } from "../../../hub/plugins.ts";
 import { listLibrary, matchLibrary } from "../lib/library.ts";
+import { mailAsksFile } from "../lib/flow.ts";
 import { offerMailDraft } from "../lib/offer.ts";
 import { canAttach, sendWith } from "../lib/senders.ts";
 import { addStagedFile, EVICTED, EVICTED_LATER, removeStagedFile, stagedFiles } from "../lib/staged.ts";
@@ -52,6 +53,9 @@ describe("the warning heuristic", () => {
 		expect(asksForFile("Could you please send the PDF?")).toBe(true);
 		expect(asksForFile("수업 시간 문의드립니다. 감사합니다.")).toBe(false);
 		expect(asksForFile("문서 잘 받았습니다")).toBe(false);
+		expect(mailAsksFile({ subject: "문서 요청드립니다", text: "1탄, 2탄 다 받을 수 있을까요?" })).toBe(true);
+		expect(mailAsksFile({ subject: "Re: 안녕하세요 선생님, 문서와 음원 부탁드립니다.", text: "지난 번 공유해 주신 문서로 잘 마쳤습니다. 정말 감사합니다." })).toBe(false);
+		expect(mailAsksFile({ subject: "답장: 계약서 부탁드립니다", text: "잘 받았습니다 감사합니다!" })).toBe(false);
 	});
 	test("the Discord block says 첨부: 없음 with the reason, and the parser raises the warning from it", async () => {
 		enable(env);

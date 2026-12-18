@@ -148,6 +148,20 @@ test("a file the mail asked for and the draft leaves off is skipped, a kind of i
 	expect(attachIssues({ body: "확인했습니다.", files: [], request: "계약서 보내 주세요." }).map(i => i.kind)).toEqual(["skipped"]);
 });
 
+test("past-tense gratitude for a previously shared file is not treated as a new file request", () => {
+	for (const request of [
+		"지난 번 공유해 주신 문서로 잘 마쳤습니다. 정말 감사합니다.",
+		"보내주신 계약서 덕분에 잘 처리했습니다.",
+		"자료 전달해 주셔서 감사합니다.",
+		"보내주셨던 보고서 잘 참고했습니다.",
+		"문서 보내주어서 고맙습니다.",
+	]) expect([request, kinds({ body: "감사합니다^^", files: [], request })]).toEqual([request, []]);
+	for (const request of [
+		"계약서 보내주신다면 감사하겠습니다.",
+		"문서 공유해 주실 수 있을까요?",
+	]) expect([request, kinds({ body: "확인했습니다.", files: [], request })]).toEqual([request, ["skipped"]]);
+});
+
 test("a numbers, key, pages, rtf, odt, rar or 7z file counts as the document the draft promises", () => {
 	for (const ext of ["numbers", "key", "pages", "rtf", "odt", "rar", "7z"]) expect([ext, kinds({ subject: "Re: 견적", body: "견적 문서 보내드립니다.", files: [`견적서.${ext}`] })]).toEqual([ext, []]);
 });

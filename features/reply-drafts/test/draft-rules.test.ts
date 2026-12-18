@@ -279,6 +279,11 @@ describe("an offer drafted by a rule", () => {
 		expect(await requestMailDraft({ ...askMail, key: "r-skip-3", needs: false }, { send: sink().send, call: keepReq.call })).toBe("offered");
 		expect(keepReq.calls).toHaveLength(2);
 	});
+	test("matchMail instructs the model not to match a request rule from an inherited Re:/Fwd: subject alone", async () => {
+		const m = fakeModel(["0"]);
+		await matchMail({ subject: "Re: 문서 부탁드립니다", text: "지난번 자료 감사합니다!" }, [{ id: "r1", ...RULE, on: true }], [], m.call);
+		expect(m.calls[0]!.system).toContain("Re:/Fwd:");
+	});
 	test("normalizeUrls replaces long and tracking-query URLs with [URL] before slicing while keeping short links intact", async () => {
 		const shortUrl = "https://example.com/docs/v2";
 		const utmUrl = "https://example.com/p?utm_source=mail";
