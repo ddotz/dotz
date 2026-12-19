@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { QuotaLimit } from "./usage-account.ts";
-import { parseModelTarget, withPrimaryQuota } from "./usage-primary.ts";
+import { parseModelTarget, quotaPressureForModel, quotaPressureOf, withPrimaryQuota } from "./usage-primary.ts";
 
 const lim = (id: string, label: string, window: string, remaining: number, extra: Partial<QuotaLimit> = {}): QuotaLimit => ({
 	id, label, window, used: 100 - remaining, limit: 100, remaining, unit: "percent", resets_at: null, status: remaining <= 0 ? "exhausted" : "ok", ...extra,
@@ -79,4 +79,25 @@ test("empty selector leaves quota unchanged and bare model ids infer provider", 
 	const googleOnAgy = withPrimaryQuota({ providers: [ANTHROPIC, AGY], unavailable: [] }, "google/gemini-4-neon:high");
 	expect(googleOnAgy.providers[0]!.provider).toBe("agy");
 	expect(googleOnAgy.primary?.limit_ids).toEqual(["agy:gemini:5h", "agy:gemini:7d"]);
+});
+
+test("quotaPressureOf and quotaPressureForModel classify normal, tight (low % or high burn-rate), and critical per provider bucket", () => {
+	const now = Date.parse("2026-12-19T12:00:00Z");
+	expect(quotaPressureOf([lim("a:5h", "5h", "5h", 80, { resets_at: now + 3 * 3600_000 })], now)).toBe("normal");
+	expect(quotaPressureOf([lim("a:7d", "7d", "7d", 18, { resets_at: now + 2 * 86400_000 })], now)).toBe("tight");
+	// 30% remaining with 6 days left on 7d window -> remaining/timeLeftShare = 0.30 / 0.857 = 0.35 < 0.6 -> tight
+	expect(quotaPressureOf([lim("a:7d", "7d", "7d", 30, { resets_at: now + 6 * 86400_000 })], now)).toBe("tight");
+	// Expired window is ignored
+	expect(quotaPressureOf([lim("a:5h", "5h", "5h", 0, { resets_at: now - 1000 })], now)).toBe("normal");
+	expect(quotaPressureOf([lim("a:7d", "7d", "7d", 2, { resets_at: now + 18 * 3600_000 })], now)).toBe("critical");
+
+	const agyLowGemini = {
+		provider: "agy",
+		limits: [
+			lim("agy:gemini:7d", "Gemini 7d", "7d", 2, { resets_at: now + 18 * 3600_000 }),
+			lim("agy:claude-and-gpt:7d", "Claude 7d", "7d", 100, { resets_at: now + 6 * 86400_000 }),
+		],
+	};
+	expect(quotaPressureForModel([agyLowGemini], "agy/gemini-4-neon:high", now)).toBe("critical");
+	expect(quotaPressureForModel([agyLowGemini], "agy/claude-opus-5-5:medium", now)).toBe("normal");
 });

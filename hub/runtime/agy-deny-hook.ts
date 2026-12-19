@@ -348,11 +348,30 @@ function restartHoldReason(dataDir: string, lane?: string): string | undefined {
 	return lane ? RESTART_HOLD_LANE : RESTART_HOLD_MAIN;
 }
 
-function subagentModelDenyReason(args?: Record<string, unknown>): string | undefined {
+const ABSTRACT_SUBAGENT_MODEL = /^(?:flash_lite|flash|pro)$/i;
+
+function parseAllowedWorkerModels(raw: string | undefined): string[] {
+	if (!raw?.trim()) return [];
+	try {
+		const parsed = JSON.parse(raw);
+		return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map(x => x.trim()) : [];
+	} catch {
+		// malformed env falls back to strict inherit-only
+		return [];
+	}
+}
+
+function subagentModelDenyReason(args?: Record<string, unknown>, allowedRaw = process.env.DOTZ_AGY_WORKER_MODELS): string | undefined {
 	const raw = args?.Model ?? args?.model;
 	if (raw === undefined || raw === null) return undefined;
 	const value = String(raw).trim();
 	if (!value || value.toLowerCase() === "inherit") return undefined;
+	if (ABSTRACT_SUBAGENT_MODEL.test(value)) return subagentModelDeny(value);
+	const allowed = parseAllowedWorkerModels(allowedRaw);
+	if (allowed.some(a => a.toLowerCase() === value.toLowerCase())) return undefined;
+	if (allowed.length) {
+		return `invoke_subagent의 Model "${value}"은(는) 허용된 워커 라우트(${allowed.map(a => `"${a}"`).join(", ")}, "inherit")에 없어요. 배정된 라우트 모델 또는 "inherit"만 사용하세요.`;
+	}
 	return subagentModelDeny(value);
 }
 

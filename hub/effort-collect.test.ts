@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
 import { readFileSync } from "node:fs";
-import { BOARD_URL, boardRows, boardWeight, collectFromBoard, fetchCapped } from "./effort-collect.ts";
+import { BOARD_URL, boardRows, boardWeight, collectAllFromBoard, collectFromBoard, fetchCapped } from "./effort-collect.ts";
 import { benchmarkEffort, cleanRows } from "./effort-knee.ts";
 
 const PAGE = readFileSync(new URL("./fixtures/aa-board-cut.html", import.meta.url), "utf8");
@@ -44,6 +44,13 @@ test("the collector returns the rows with the board url as the source, and nothi
 	expect(await collectFromBoard(async () => undefined)("claude-opus-5-5")).toBeUndefined();
 	expect(boardWeight(PAGE, "claude-opus-5-5")).toEqual({ priceClass: "high", inputPer1m: 4, outputPer1m: 20 });
 	expect(got?.weight).toEqual({ priceClass: "high", inputPer1m: 4, outputPer1m: 20 });
+
+	const batchSeen: string[] = [];
+	const batch = await collectAllFromBoard(async url => (batchSeen.push(url), PAGE))(["claude-opus-5-5", "claude-haiku-5-5", "gpt-9-nothing"]);
+	expect(batchSeen).toEqual([BOARD_URL]);
+	expect([...batch!.keys()]).toEqual(["claude-opus-5-5", "claude-haiku-5-5"]);
+	expect(cleanRows(batch!.get("claude-opus-5-5")?.rows).length).toBe(3);
+	expect(batch!.get("claude-haiku-5-5")?.rows).toHaveLength(1);
 });
 
 const streamOf = (chunks: string[]): Response => new Response(new ReadableStream({ start(c) { for (const x of chunks) c.enqueue(new TextEncoder().encode(x)); c.close(); } }), { status: 200 });

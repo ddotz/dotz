@@ -21,6 +21,7 @@ import { createBgTaskGuard, type StalledBgTask } from "./agy-bg-tasks.ts";
 import { createFinalGuard, transcriptSize } from "./agy-final-guard.ts";
 import { BORN_IN, fileLoginBlocked, ownerGeminiDir } from "./agy-home.ts";
 import { AGY_DEFAULT_MODEL, AGY_IMAGE_MODEL, AGY_ORCHESTRATOR_ASYNC, AGY_TOOL_HYGIENE, agyLaunch, agyModel, agySystemAppend, installPlugin, mcpServers } from "./agy-launch.ts";
+import { agyWorkerRoutePlan } from "./agy-routes.ts";
 import { makeAgyProbes } from "./agy-probes.ts";
 import { promptBlocks, textOf } from "./agy-prompt.ts";
 import { readLastCompactionSummary, readRecentExchanges, readSummaryStale, seedParentSubagents, subagentToolConvId, syncAndPollSubagents, type ParentSubState } from "./agy-subagents.ts";
@@ -459,7 +460,8 @@ class AgyProcess implements AgentProcess {
 	private openSession(init: Json): void {
 		const caps = init.agentCapabilities ?? {};
 		this.promptImages = Boolean(caps.promptCapabilities?.image);
-		const append = this.o.crossWorker ? (this.o.systemNote ?? "") : [this.o.systemNote, agySystemAppend(this.o.role, this.o)].filter(Boolean).join("\n\n");
+		const routeLine = agyWorkerRoutePlan(this.o.role, this.o)?.line;
+		const append = this.o.crossWorker ? (this.o.systemNote ?? "") : [this.o.systemNote, agySystemAppend(this.o.role, this.o, routeLine)].filter(Boolean).join("\n\n");
 		const common = { cwd: this.o.cwd, mcpServers: this.o.crossWorker ? [] : mcpServers(this.o) };
 		this.newSessionParams = { ...common, ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}) };
 		const resume = this.o.resume && sessionIdOf(this.o.resume);
@@ -719,10 +721,10 @@ class AgyProcess implements AgentProcess {
 const base: RuntimeAdapter = {
 	id: "agy",
 	caps: { steer: "native", subagents: "live", contextNumbers: "exact", compact: "slash", sessionTranscript: true, promptCacheKeepalive: false, contextLimit: "rotate", ownerHooks: true, modeInSystem: true, resumeKeepsSystem: true, doneGate: "agy-plugin", imageGen: { model: AGY_IMAGE_MODEL } },
-	systemAppend: agySystemAppend,
+	systemAppend: (role, opts) => agySystemAppend(role, opts, agyWorkerRoutePlan(role, opts)?.line),
 	start(o) {
 		if (o.role === "lane" && !o.lane && !o.crossWorker) throw new Error("a lane needs its lane options");
-		const { cmd, env, geminiDir } = agyLaunch(o);
+		const { cmd, env, geminiDir } = agyLaunch(o, agyWorkerRoutePlan(o.role, o)?.allowed);
 		return new AgyProcess(spawnAgent(cmd, { cwd: o.cwd, env }), o, geminiDir);
 	},
 	classifyError: classifyProviderError,

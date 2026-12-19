@@ -109,3 +109,12 @@ export function weightsOf(state: EffortState): Map<string, ModelWeight> {
 	}
 	return out;
 }
+
+/** Stored per-effort benchmark rows by model id; only verified benchmark entries are included. */
+export function rowsOf(state: EffortState): Map<string, EffortRow[]> {
+	const out = new Map<string, EffortRow[]>();
+	for (const e of Object.values(state.entries)) {
+		if (e.status === "benchmark" && e.rows.length) out.set(e.id, e.rows);
+	}
+	return out;
+}

@@ -7,6 +7,7 @@
 // nearest earlier row of that family, else the nearest later one: fable-5-3 takes fable-5-2), then medium. Never above high.
 // Evidence is on each row, read 2026-11-11. AA = Artificial Analysis leaderboard, index / cost per task.
 
+export type LearnedRow = { effort: Effort; score: number; cost: number; minutes?: number };
 export const EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORT_ORDER)[number];
 export type SweetSource = "table" | "benchmark" | "provisional" | "default";
@@ -44,6 +45,8 @@ function familyOf(id: string): { family: string; version: number[] } | undefined
 	if (m) return { family: `${m[1]}-${m[3]}`, version: numbers(m[2]) };
 	m = /^gemini-(\d+(?:\.\d+)?)-([a-z]+(?:-lite(?=-|$))?)/.exec(id);
 	if (m) return { family: `gemini-${m[2]}`, version: numbers(m[1]) };
+	m = /^gemini-([a-z]+(?:-lite(?=-|$))?)(?:$|-)/.exec(id);
+	if (m && m[1] !== "pro" && m[1] !== "orchestrator") return { family: `gemini-${m[1]}`, version: [4] };
 	return undefined;
 }
 const compare = (a: number[], b: number[]): number => {
@@ -61,12 +64,16 @@ export type PriceClass = "low" | "medium" | "high";
 export type ModelWeight = { priceClass?: PriceClass; inputPer1m?: number; outputPer1m?: number; cost?: number; score?: number };
 let learnedNow: () => ReadonlyMap<string, Learned> | undefined = () => undefined;
 let weightsNow: () => ReadonlyMap<string, ModelWeight> | undefined = () => undefined;
+let rowsNow: () => ReadonlyMap<string, readonly LearnedRow[]> | undefined = () => undefined;
 /** Where `sweetSpot` reads the install's learned values; the gateway sets it once, and the reader answers undefined while the setting is off. */
 export const useLearned = (read: () => ReadonlyMap<string, Learned> | undefined): void => {
 	learnedNow = read;
 };
 export const useWeights = (read: () => ReadonlyMap<string, ModelWeight> | undefined): void => {
 	weightsNow = read;
+};
+export const useRows = (read: () => ReadonlyMap<string, readonly LearnedRow[]> | undefined): void => {
+	rowsNow = read;
 };
 /** Whether a bare id is this table id or a dated or suffixed version of it (`claude-opus-5-5-20261001` is `claude-opus-5-5`). */
 const ID_SUFFIX_RE = /^(?:(?:preview|exp)(?:-[\d-]+)?|\d{4,8}|\d{4}-\d{2}-\d{2}|latest|off|minimal|low|medium|high|xhigh|max)(?:-(?:off|minimal|low|medium|high|xhigh|max))?$/;
@@ -78,6 +85,15 @@ export const learnedWeight = (id: string): ModelWeight | undefined => {
 	const exact = map.get(bare);
 	if (exact) return exact;
 	for (const [k, v] of map) if (isId(bare, k)) return v;
+	return undefined;
+};
+export const learnedRowsOf = (id: string): readonly LearnedRow[] | undefined => {
+	const bare = bareId(id);
+	const map = rowsNow();
+	if (!map) return undefined;
+	const exact = map.get(bare);
+	if (exact?.length) return exact;
+	for (const [k, v] of map) if (isId(bare, k) && v.length) return v;
 	return undefined;
 };
 const benchmarked = (): [string, Effort][] => [...(learnedNow() ?? [])].filter(([id, l]) => l.status === "benchmark" && !ROWS.some(r => r.id === id)).map(([id, l]) => [id, l.effort]);

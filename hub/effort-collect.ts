@@ -143,3 +143,18 @@ export const collectFromBoard = (fetchPage: (url: string) => Promise<string | un
 	const weight = boardWeight(html, id);
 	return { rows, sources: [{ url: BOARD_URL }], ...(weight ? { weight } : {}) };
 };
+
+/** Single-fetch batch collector: reads the leaderboard page once and extracts rows and weights for every requested model id present on it. */
+export const collectAllFromBoard = (fetchPage: (url: string) => Promise<string | undefined> = url => fetchCapped(url)) => async (ids: readonly string[]): Promise<Map<string, Collected> | undefined> => {
+	if (!ids.length) return new Map();
+	const html = await fetchPage(BOARD_URL);
+	if (!html) return undefined;
+	const out = new Map<string, Collected>();
+	for (const id of ids) {
+		const rows = boardRows(html, id);
+		if (!rows.length) continue;
+		const weight = boardWeight(html, id);
+		out.set(id, { rows, sources: [{ url: BOARD_URL }], ...(weight ? { weight } : {}) });
+	}
+	return out;
+};

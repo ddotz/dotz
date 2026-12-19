@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { shippedRows } from "./effort-points.ts";
 import { type EffortRow } from "./effort-knee.ts";
-import { ROUTE_MIN_GAIN, workerRoutes } from "./effort-route.ts";
+import { ROUTE_MIN_GAIN, paretoFrontier, workerRoutes } from "./effort-route.ts";
 import { EFFORT_ORDER, type Effort } from "./model-effort.ts";
 
 const OPUS = "anthropic/claude-opus-5-5";
@@ -112,6 +112,33 @@ describe("routes on the shipped rows", () => {
 		const r = workerRoutes({ rowsOf, ownerOnly: () => undefined, anchor: "p/a:medium", candidates: ["p/b"] });
 		expect(r.hard).toEqual(r.standard);
 		expect(r.light).toEqual(r.standard);
+	});
+
+	test("paretoFrontier drops dominated Gemini Carbon/Neon-low points and quota pressure shifts standard/hard down", () => {
+		const frontier = paretoFrontier([
+			{ id: "carbon:high", score: 55.12, cost: 8.8, minutes: 25.83 },
+			{ id: "neon:high", score: 56.83, cost: 4.39, minutes: 14.14 },
+			{ id: "neon:low", score: 38.8, cost: 1.02, minutes: 3.48 },
+			{ id: "helium:medium", score: 39.92, cost: 0.91, minutes: 2.89 },
+		]);
+		expect(frontier.map(p => p.id)).toEqual(["neon:high", "helium:medium"]);
+
+		const normal = workerRoutes({
+			...shipped,
+			anchor: "agy/gemini-4-neon:medium",
+			candidates: ["agy/gemini-4-neon", "agy/gemini-4-carbon", "agy/gemini-helium", "agy/gemini-pro-orchestrator-neon"],
+		});
+		expect(normal.hard.selector).toBe("agy/gemini-4-neon:high");
+		expect(normal.light.selector).toBe("agy/gemini-helium:medium");
+
+		const critical = workerRoutes({
+			...shipped,
+			anchor: "agy/gemini-4-neon:medium",
+			candidates: ["agy/gemini-4-neon", "agy/gemini-helium"],
+			pressure: "critical",
+		});
+		expect(critical.standard.selector).toBe("agy/gemini-helium:medium");
+		expect(critical.hard.selector).toBe("agy/gemini-helium:medium");
 	});
 });
 

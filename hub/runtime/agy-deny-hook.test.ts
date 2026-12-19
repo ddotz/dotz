@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agyDenyReason } from "./agy-deny-hook.ts";
 import { AGY_ORCHESTRATOR_ASYNC, installPlugin, WORKER_AGENT } from "./agy-launch.ts";
+import { agySubagentModelLabel, agyWorkerRoutePlan } from "./agy-routes.ts";
 
 test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step, subagent model, and research-split delegation rules concisely", () => {
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<=4 tool steps");
@@ -188,6 +189,31 @@ test("agyDenyReason blocks flash_lite, flash, pro, and arbitrary non-inherit Mod
 	]) {
 		expect(await agyDenyReason({ name: "invoke_subagent", args }, data, data, ""), JSON.stringify(args)).toBeUndefined();
 	}
+
+	// Dynamic worker routing: routed agy display labels in DOTZ_AGY_WORKER_MODELS are allowed, while abstract tiers and unrouted models remain blocked.
+	const prev = process.env.DOTZ_AGY_WORKER_MODELS;
+	process.env.DOTZ_AGY_WORKER_MODELS = JSON.stringify(["Gemini Helium (Medium)", "Gemini Helium (High)", "Gemini Neon (High)"]);
+	try {
+		expect(await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W", Prompt: "x", Model: "Gemini Helium (High)" } }, data, data, "demo")).toBeUndefined();
+		expect(await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "research", Role: "R", Prompt: "x", Model: "Gemini Helium (Medium)" } }, data, data, "")).toBeUndefined();
+		expect(await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W", Prompt: "x", Model: "flash" } }, data, data, "demo")).toContain("flash_lite/flash/pro");
+		expect(await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W", Prompt: "x", Model: "Gemini Carbon (High)" } }, data, data, "demo")).toContain("허용된 워커 라우트");
+	} finally {
+		if (prev === undefined) delete process.env.DOTZ_AGY_WORKER_MODELS;
+		else process.env.DOTZ_AGY_WORKER_MODELS = prev;
+	}
+
+	const catalog = [
+		{ selector: "agy/gemini-4-neon", name: "Gemini Neon", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"] },
+		{ selector: "agy/gemini-helium", name: "Gemini Helium", provider: "agy", reasoning: true, thinking: ["low", "medium", "high", "xhigh"] },
+		{ selector: "agy/gemini-lithium", name: "Gemini Lithium", provider: "agy", reasoning: true, thinking: ["medium", "high"] },
+	];
+	expect(agySubagentModelLabel("agy/gemini-helium:high", catalog)).toBe("Gemini Helium (High)");
+	expect(agySubagentModelLabel("agy/gemini-lithium:high", catalog)).toBe("Gemini Lithium (High)");
+	const plan = agyWorkerRoutePlan("lane", { model: "agy/gemini-4-neon:high", env: {}, lane: { name: "l1", dir: data, workerModel: "agy/gemini-helium:high", compactAt: 300_000, keepRecent: 30_000 } }, catalog);
+	expect(plan?.standard).toBe("Gemini Helium (High)");
+	expect(plan?.allowed).toContain("Gemini Helium (High)");
+	expect(plan?.line).toContain("AGY worker routing");
 });
 
 test("agyDenyReason allows standalone rg/grep/find/ls in subagents while keeping sleep, curl, and policy denies enforced", async () => {

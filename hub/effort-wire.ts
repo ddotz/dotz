@@ -4,13 +4,13 @@
 // touched. A session that is running keeps its effort unless OmO keeps the prompt cache across an effort change (hub/mid-effort.ts); otherwise
 // it takes the new value at its next fresh start.
 import { cfg, DATA_DIR, fallbackChain, type FallbackTarget, log, splitThinking } from "./config.ts";
-import { collectFromBoard } from "./effort-collect.ts";
+import { collectAllFromBoard, collectFromBoard } from "./effort-collect.ts";
 import { learnTick } from "./effort-learn.ts";
-import { type EffortEntry, learnedOf, loadState, weightsOf } from "./effort-store.ts";
+import { type EffortEntry, learnedOf, loadState, rowsOf, weightsOf } from "./effort-store.ts";
 import { midConvoEffort } from "./mid-effort.ts";
-import { bareId, useLearned, useWeights } from "./model-effort.ts";
+import { bareId, useLearned, useRows, useWeights } from "./model-effort.ts";
 import { applyModelChange } from "./orchestrator.ts";
-import { availableModels } from "./providers.ts";
+import { availableModels, onModelsLoaded } from "./providers.ts";
 import { runtimeFor } from "./runtime/index.ts";
 
 const TARGETS: readonly FallbackTarget[] = ["orchestrator", "lanes", "workers"];
@@ -46,13 +46,20 @@ const namedModels = (): string[] => TARGETS.flatMap(t => [cfg.models?.[t]?.model
 /** Starts the background collection; `enabled` is read at every use, so turning the setting off stops both the fetching and the use of what was learned. */
 export function startEffortLearning(o: { enabled: () => boolean; say: (model: string, effort: string, evidence: string) => void }): void {
 	const initial = loadState(DATA_DIR);
-	let learned = learnedOf(initial), weights = weightsOf(initial), busy = false;
+	let learned = learnedOf(initial), weights = weightsOf(initial), rows = rowsOf(initial), busy = false;
 	useLearned(() => (o.enabled() ? learned : undefined));
 	useWeights(() => (o.enabled() ? weights : undefined));
+	useRows(() => (o.enabled() ? rows : undefined));
 	const io: ApplyIo = {
 		stored: t => cfg.models?.[t],
 		cacheSurvives: model => runtimeFor("orchestrator").id === "omo" && midConvoEffort(model, /(?!)/),
 		switchOrchestrator: () => void applyModelChange(),
+	};
+	const reload = (): void => {
+		const st = loadState(DATA_DIR);
+		learned = learnedOf(st);
+		weights = weightsOf(st);
+		rows = rowsOf(st);
 	};
 	const run = async (): Promise<void> => {
 		if (busy) return;
@@ -64,24 +71,22 @@ export function startEffortLearning(o: { enabled: () => boolean; say: (model: st
 				listed: async () => (await availableModels()).map(m => m.selector),
 				named: namedModels,
 				collect: collectFromBoard(),
+				collectBatch: collectAllFromBoard(),
 				now: Date.now,
 				learned: e => {
-					const st = loadState(DATA_DIR);
-					learned = learnedOf(st);
-					weights = weightsOf(st);
+					reload();
 					o.say(e.id, e.effort, evidenceOf(e));
 					applyLearned(e, io);
 				},
 			});
-			const st = loadState(DATA_DIR);
-			learned = learnedOf(st);
-			weights = weightsOf(st);
+			reload();
 		} catch (e) {
 			log(`effort learning failed: ${(e as Error).message}`);
 		} finally {
 			busy = false;
 		}
 	};
+	onModelsLoaded("effort-learn", () => void run());
 	setTimeout(() => void run(), FIRST_TICK_MS);
 	setInterval(() => void run(), TICK_MS);
 }

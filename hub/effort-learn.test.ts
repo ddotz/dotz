@@ -2,8 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Collected, type LearnDeps, learnTick, MAX_PER_DAY, RETRY_DAYS } from "./effort-learn.ts";
-import { loadState, weightsOf } from "./effort-store.ts";
+import { type Collected, type LearnDeps, learnTick, MAX_PER_DAY, REFRESH_DAYS, RETRY_DAYS } from "./effort-learn.ts";
+import { loadState, rowsOf, weightsOf } from "./effort-store.ts";
 
 const HOUR = 3600_000, DAY = 24 * HOUR;
 const SONNET_ROWS = [
@@ -148,4 +148,35 @@ test("with the setting off nothing is listed, fetched or written", async () => {
 	expect(listed).toBe(0);
 	expect(calls).toEqual([]);
 	expect(loadState(dir).baseline).toBeUndefined();
+});
+
+test("collectBatch refreshes all listed models in one fetch, skips synthetic orchestrators, and re-syncs when a new model appears or entries age out", async () => {
+	const batches: string[][] = [];
+	models = ["agy/gemini-helium", "agy/gemini-4-neon", "agy/gemini-pro-orchestrator-neon"];
+	const runBatch = () =>
+		learnTick({
+			...deps(),
+			collectBatch: async ids => {
+				batches.push([...ids]);
+				return new Map(ids.map(id => [id, FOUND]));
+			},
+		});
+	await runBatch();
+	expect(batches).toEqual([["gemini-helium", "gemini-4-neon"]]);
+	expect(rowsOf(loadState(dir)).has("gemini-helium")).toBe(true);
+	expect(rowsOf(loadState(dir)).has("gemini-4-neon")).toBe(true);
+	expect(loadState(dir).entries["gemini-pro-orchestrator-neon"]).toBeUndefined();
+	// Second immediate tick does nothing because all entries are fresh
+	await runBatch();
+	expect(batches).toHaveLength(1);
+	// New model arrives -> single fetch syncs both the new model and existing models onto the same leaderboard version
+	models.push("agy/gemini-lithium");
+	await runBatch();
+	expect(batches).toHaveLength(2);
+	expect(batches[1]).toEqual(["gemini-helium", "gemini-4-neon", "gemini-lithium"]);
+	expect(rowsOf(loadState(dir)).has("gemini-lithium")).toBe(true);
+	// After REFRESH_DAYS, stale entries re-sync automatically
+	clock += REFRESH_DAYS * DAY;
+	await runBatch();
+	expect(batches).toHaveLength(3);
 });

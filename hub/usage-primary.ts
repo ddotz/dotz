@@ -1,8 +1,43 @@
 import type { QuotaLimit } from "./usage-account.ts";
 
+export type QuotaPressure = "normal" | "tight" | "critical";
 export type QuotaPrimary = { model: string; provider: string; limit_ids: string[] };
 export type QuotaProviderLike = { provider: string; name?: string; account?: string; account_label?: string; limits: QuotaLimit[] };
 type QuotaLike<P extends QuotaProviderLike> = { providers: P[]; unavailable: { provider: string; name?: string; reason: string }[] };
+
+const WINDOW_DURATION_MS: Record<string, number> = { "5h": 5 * 3600_000, "7d": 7 * 24 * 3600_000 };
+
+/** Derives account quota pressure from active percent-based limits (remaining % and burn-rate relative to time until reset). */
+export function quotaPressureOf(limits: readonly QuotaLimit[], now = Date.now()): QuotaPressure {
+	let pressure: QuotaPressure = "normal";
+	for (const l of limits) {
+		if (l.unit !== "percent" || typeof l.remaining !== "number" || !Number.isFinite(l.remaining)) continue;
+		if (l.resets_at !== null && l.resets_at <= now) continue;
+		if (l.remaining <= 5) return "critical";
+		if (l.remaining <= 20) {
+			pressure = "tight";
+			continue;
+		}
+		const duration = l.window ? WINDOW_DURATION_MS[l.window] : undefined;
+		if (duration && l.resets_at !== null && l.remaining < 40) {
+			const timeLeftShare = Math.min(1, Math.max(0.05, (l.resets_at - now) / duration));
+			if ((l.remaining / 100) / timeLeftShare < 0.6) pressure = "tight";
+		}
+	}
+	return pressure;
+}
+
+/** Account quota pressure for a target model selector across any connected provider. */
+export function quotaPressureForModel(providers: readonly QuotaProviderLike[] | undefined, selector: string, now = Date.now()): QuotaPressure {
+	if (!providers?.length) return "normal";
+	const { provider: rawProvider, model: modelId } = parseModelTarget(selector);
+	if (!rawProvider) return "normal";
+	const exact = providers.filter(p => p.provider.toLowerCase() === rawProvider);
+	const matched = exact.length ? exact : providers.filter(p => providerMatches(p.provider, rawProvider));
+	if (!matched.length) return "normal";
+	const limits = matched.flatMap(p => primaryLimitsFor(p.provider, p.limits, modelId));
+	return quotaPressureOf(limits, now);
+}
 
 let activeModelReader: (() => string) | undefined;
 export const setActiveModelReader = (fn: (() => string) | undefined): void => {

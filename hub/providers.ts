@@ -17,8 +17,8 @@ import { apiBudget, budgetSettings } from "./api-budget.ts";
 import { runLimited } from "./run-limited.ts";
 import { agyModels, agyUsage, withAgy } from "./agy-usage.ts";
 import { codexUsage, withCodex } from "./codex-usage.ts";
-import { setModelsReader } from "./role-defaults.ts";
-import { activeModelForQuota, withPrimaryQuota } from "./usage-primary.ts";
+import { setModelsReader, setQuotaReader } from "./role-defaults.ts";
+import { activeModelForQuota, type QuotaProviderLike, withPrimaryQuota } from "./usage-primary.ts";
 import { type CredentialStore, hasCredentialStore, loginVia, OMP_LOGIN_BLOCKED, usesOmo, usesOmp } from "./credential-stores.ts";
 import { heldLimits, readReports, readUsageJson } from "./usage-last.ts";
 import { useField } from "./usage-share.ts";
@@ -223,6 +223,8 @@ export const availableModels = async (): Promise<ModelInfo[]> =>
 	})) ?? [];
 export const heldModels = (): readonly ModelInfo[] | undefined => cache.models?.value;
 setModelsReader(heldModels);
+export const heldQuota = (): readonly QuotaProviderLike[] | undefined => quotaSnap?.providers;
+setQuotaReader(heldQuota);
 
 // What omp itself has stored (`omp auth export`): only provider ids, credential types and masked key tails are kept.
 type AuthInfo = { provider: string; type: string; label?: string; masked?: string; accounts?: number; pool?: boolean };

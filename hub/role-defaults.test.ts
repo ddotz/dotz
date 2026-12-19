@@ -3,9 +3,9 @@ import { parseAgyModels } from "./agy-usage.ts";
 import { cfg } from "./config.ts";
 import { callModel, modelDeps, oneShotStore, outlangModel } from "./outlang.ts";
 import { replyDefault } from "./reply-model.ts";
-import { agyCliModel, defaultForRole, effectiveRoleModel, fitsRuntime, modelChoices, modelHeaviness, modelName, roleDefault, setModelsReader } from "./role-defaults.ts";
+import { agyCliModel, defaultForRole, effectiveRoleModel, fitsRuntime, modelChoices, modelHeaviness, modelName, roleDefault, setModelsReader, setQuotaReader } from "./role-defaults.ts";
 import { agyModel } from "./runtime/agy-launch.ts";
-import { useWeights } from "./model-effort.ts";
+import { useRows, useWeights } from "./model-effort.ts";
 
 const was = { runtime: cfg.runtime, orchestrator: cfg.orchestrator, lanes: cfg.lanes, models: cfg.models };
 const realSpawn = modelDeps.spawn;
@@ -17,7 +17,9 @@ afterEach(() => {
 	cfg.models = was.models;
 	modelDeps.spawn = realSpawn;
 	setModelsReader(undefined);
+	setQuotaReader(undefined);
 	useWeights(() => undefined);
+	useRows(() => undefined);
 });
 
 const AGY_MODELS_OUT = `
@@ -51,10 +53,10 @@ test("roleDefault adapts to agy, claude, anthropic, and non-anthropic connected 
 	const agyList = parseAgyModels(AGY_MODELS_OUT);
 	expect(roleDefault("primary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:medium");
 	expect(roleDefault("worker", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:medium");
-	expect(roleDefault("lookup", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:low");
+	expect(roleDefault("lookup", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:medium");
 	expect(roleDefault("reply", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-neon:medium");
 	expect(roleDefault("outlang", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:low");
-	expect(roleDefault("summary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:low");
+	expect(roleDefault("summary", { runtime: "agy", models: agyList })).toBe("agy/gemini-4-hydrogen:medium");
 
 	expect(roleDefault("primary", { runtime: "claude" })).toBe("anthropic/claude-opus-5-5:medium");
 	expect(roleDefault("reply", { runtime: "claude" })).toBe("anthropic/claude-sonnet-5-5:high");
@@ -75,12 +77,12 @@ test("effectiveRoleModel replaces incompatible Claude defaults on agy while pres
 	setModelsReader(() => parseAgyModels(AGY_MODELS_OUT));
 	expect(fitsRuntime("anthropic/claude-haiku-5-5:medium", "agy")).toBe(false);
 	expect(fitsRuntime("agy/claude-opus-5-5:high", "agy")).toBe(true);
-	expect(effectiveRoleModel("anthropic/claude-haiku-5-5:medium", "lookup", "orchestrator")).toBe("agy/gemini-4-hydrogen:low");
+	expect(effectiveRoleModel("anthropic/claude-haiku-5-5:medium", "lookup", "orchestrator")).toBe("agy/gemini-4-hydrogen:medium");
 	expect(effectiveRoleModel("anthropic/claude-sonnet-5-5:high", "worker", "lane")).toBe("agy/gemini-4-neon:medium");
 	expect(effectiveRoleModel("agy/claude-opus-5-5:high", "primary", "orchestrator")).toBe("agy/claude-opus-5-5:high");
 	expect(replyDefault({})).toBe("agy/gemini-4-neon:medium");
 	expect(outlangModel()).toBe("agy/gemini-4-hydrogen:low");
-	expect(defaultForRole("summary")).toBe("agy/gemini-4-hydrogen:low");
+	expect(defaultForRole("summary")).toBe("agy/gemini-4-hydrogen:medium");
 	expect(oneShotStore()).toBe("agy");
 	expect(agyCliModel("agy/gemini-4-hydrogen:low")).toBe("gemini-4-hydrogen-low");
 	expect(agyCliModel("anthropic/claude-sonnet-5-5:high")).toBe("gemini-4-neon-high");
@@ -193,4 +195,39 @@ test("Flash-Lite stays distinct from Flash in modelName, modelChoices, and worke
 
 	expect(roleDefault("worker", { runtime: "omp", models: googleModels })).toBe("google/gemini-2.5-flash:medium");
 	expect(roleDefault("worker", { runtime: "omp", models: [googleModels[0]!, googleModels[2]!] })).toBe("google/gemini-2.5-pro:medium");
+});
+
+test("Pareto selection promotes Gemini Helium, adapts to unknown future models via learned rows, and responds to quota pressure", () => {
+	const withHelium = parseAgyModels(`${AGY_MODELS_OUT}
+gemini-helium-low              Gemini Helium (Low)
+gemini-helium-medium           Gemini Helium (Medium)
+gemini-helium-high             Gemini Helium (High)
+gemini-helium-xhigh            Gemini Helium (XHigh)
+`);
+	expect(modelName("agy/gemini-helium")).toBe("Helium");
+	expect(roleDefault("primary", { runtime: "agy", models: withHelium })).toBe("agy/gemini-4-neon:medium");
+	expect(roleDefault("worker", { runtime: "agy", models: withHelium })).toBe("agy/gemini-helium:high");
+	expect(roleDefault("lookup", { runtime: "agy", models: withHelium })).toBe("agy/gemini-helium:medium");
+	expect(roleDefault("outlang", { runtime: "agy", models: withHelium })).toBe("agy/gemini-helium:low");
+	expect(roleDefault("worker", { runtime: "agy", models: withHelium, pressure: "critical" })).toBe("agy/gemini-helium:medium");
+
+	// Brand-new future model learned at runtime (no source edits) automatically beats older models on the Pareto frontier
+	useRows(() => new Map([
+		["gemini-lithium", [
+			{ effort: "low", score: 35, cost: 0.15, minutes: 0.8 },
+			{ effort: "medium", score: 52, cost: 0.7, minutes: 2.0 },
+			{ effort: "high", score: 62, cost: 1.9, minutes: 5.0 },
+		]],
+		["gemini-4-neon", [
+			{ effort: "medium", score: 50.51, cost: 2.18, minutes: 7.79 },
+			{ effort: "high", score: 56.83, cost: 4.39, minutes: 14.14 },
+		]],
+	]));
+	const future = [
+		...withHelium,
+		{ selector: "agy/gemini-lithium", name: "Gemini Lithium", provider: "agy", reasoning: true, thinking: ["low", "medium", "high"] },
+	];
+	expect(roleDefault("primary", { runtime: "agy", models: future })).toBe("agy/gemini-lithium:medium");
+	expect(roleDefault("worker", { runtime: "agy", models: future })).toBe("agy/gemini-lithium:medium");
+	expect(roleDefault("lookup", { runtime: "agy", models: future })).toBe("agy/gemini-lithium:medium");
 });

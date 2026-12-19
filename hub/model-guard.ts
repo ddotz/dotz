@@ -32,13 +32,13 @@ export function convOfTarget(target: string | undefined): string | undefined {
 	return `lane:${target}`;
 }
 
-// Family of a model id or the owner's short name for it: "anthropic/claude-opus-5-5:high" -> "opus", "agy/gemini-4-neon:high" -> "neon".
-const GEMINI_VARIANTS = new Set(["neon", "carbon", "hydrogen", "argon"]);
+// Family of a model id or the owner's short name for it: "anthropic/claude-opus-5-5:high" -> "opus", "agy/gemini-4-neon:high" -> "neon", "agy/gemini-helium:high" -> "helium".
+const GEMINI_GENERIC = new Set(["gemini", "pro", "flash", "lite", "ultra", "exp", "preview", "latest", "orchestrator", "thinking"]);
 const familyOf = (input: string): string | undefined => {
 	const id = splitThinking(input.trim().toLowerCase()).model.split("/").pop() ?? "";
 	const words = id.split(/[^a-z]+/).filter(w => w.length > 1);
 	if (words[0] === "gemini") {
-		const variant = words.find(w => GEMINI_VARIANTS.has(w));
+		const variant = words.slice(1).find(w => !GEMINI_GENERIC.has(w));
 		if (variant) return variant;
 	}
 	return words.find(w => w !== "claude");
@@ -53,6 +53,7 @@ const ALIASES: Record<string, string[]> = {
 	gemini: ["제미나이", "제미니"],
 	neon: ["네온"],
 	carbon: ["카본"],
+	helium: ["헬륨"],
 	hydrogen: ["하이드로젠", "수소"],
 	argon: ["아르곤"],
 };

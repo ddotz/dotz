@@ -44,9 +44,9 @@ export const AGY_TOOL_HYGIENE =
 export const AGY_ORCHESTRATOR_ASYNC =
 	"AGY delegation: handle <=4 tool steps directly without `[later]`. Delegate bug investigations, multi-file work, or 5+ tool-step tasks via `invoke_subagent` (`TypeName: \"dotz-worker\"`, `\"research\"` read-only, `\"self\"` for `dotz_*` MCP; omit `Model`/use `\"inherit\"`, never `flash_lite`/`flash`/`pro`; split heavy research so workers stay <250K; `Workspace: \"share\"`/`\"branch\"` for parallel edits; use `run_workflow` (`parallel`) for 3+ independent fan-outs to avoid per-worker wakeups; `dotz_lane` with `model`+`owner_message` for owner-specified models) + `[later]`. Never poll `manage_subagents list`.";
 
-export function agySystemAppend(role: SpawnOpts["role"], opts?: Pick<SpawnOpts, "env">): string {
+export function agySystemAppend(role: SpawnOpts["role"], opts?: Pick<SpawnOpts, "env">, workerLine?: string): string {
 	const light = opts?.env?.DOTZ_CONV === "quick" || Boolean(opts?.env?.DOTZ_CONV_SCOPE) || opts?.env?.DOTZ_LIGHT === "1";
-	return [AGY_TOOL_HYGIENE, role === "orchestrator" && !light ? AGY_ORCHESTRATOR_ASYNC : undefined].filter(Boolean).join("\n\n");
+	return [AGY_TOOL_HYGIENE, role === "orchestrator" && !light ? AGY_ORCHESTRATOR_ASYNC : undefined, !light ? workerLine : undefined].filter(Boolean).join("\n\n");
 }
 
 function writeTextIfChanged(file: string, text: string): void {
@@ -77,9 +77,16 @@ export function installOneshotAgent(geminiDir: string): void {
 	writeTextIfChanged(join(dir, "agents", `${ONESHOT_AGENT}.md`), ONESHOT_AGENT_MD);
 }
 
-function agyChildEnv(o: SpawnOpts, extra: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+function agyChildEnv(o: SpawnOpts, extra: Record<string, string | undefined> = {}, workerModels?: readonly string[]): Record<string, string | undefined> {
 	const dataDir = o.env.DOTZ_DIR ?? process.env.DOTZ_DIR;
-	const env: Record<string, string | undefined> = { ...withoutPayloadEnv(process.env), ...o.env, ...extra, DOTZ_AGY_HOOK: "1", DOTZ_RUNTIME: "agy" };
+	const env: Record<string, string | undefined> = {
+		...withoutPayloadEnv(process.env),
+		...o.env,
+		...extra,
+		DOTZ_AGY_HOOK: "1",
+		DOTZ_RUNTIME: "agy",
+		...(workerModels?.length ? { DOTZ_AGY_WORKER_MODELS: JSON.stringify(workerModels) } : {}),
+	};
 	if (o.crossWorker && o.crossWorkerMode) env.DOTZ_CROSS_WORKER_MODE = o.crossWorkerMode;
 	delete env.DOTZ_DIR;
 	if (dataDir) env.DOTZ_AGY_DATA_DIR = dataDir;
@@ -87,18 +94,18 @@ function agyChildEnv(o: SpawnOpts, extra: Record<string, string | undefined> = {
 	return env;
 }
 
-export function agyLaunch(o: SpawnOpts): { cmd: string[]; env: Record<string, string | undefined>; geminiDir?: string } {
+export function agyLaunch(o: SpawnOpts, workerModels?: readonly string[]): { cmd: string[]; env: Record<string, string | undefined>; geminiDir?: string } {
 	const geminiDir = geminiDirOf(o);
 	if (!geminiDir) {
 		installPlugin();
-		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry"], env: agyChildEnv(o) };
+		return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry"], env: agyChildEnv(o, {}, workerModels) };
 	}
 	const dataDir = o.env.DOTZ_DIR ?? DATA_DIR;
 	const withHarness = Boolean(o.codingHarness && !o.crossWorker);
 	installPlugin(join(geminiDir, "config", "plugins", "dotz"));
 	if (withHarness) installHarnessPlugin(o.codingHarness!, geminiDir);
 	reconcilePlugins(geminiDir, withHarness ? new Set(["dotz", HARNESS_PLUGIN]) : new Set(["dotz"]), dataDir);
-	const env = agyChildEnv(o, withHarness ? { ...gateRulesEnv(), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {});
+	const env = agyChildEnv(o, withHarness ? { ...gateRulesEnv(), PATH: withBunOnPath(o.env.PATH ?? process.env.PATH) } : {}, workerModels);
 	return { cmd: [agyBin(), "acp", "--dangerously-skip-permissions", "--include-default-customizations=false", "--disable-telemetry", "--gemini-dir", geminiDir], env, geminiDir };
 }
 
