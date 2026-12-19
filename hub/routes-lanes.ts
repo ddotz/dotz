@@ -26,6 +26,7 @@ import { ledger } from "./ledger.ts";
 import { ledgerApi } from "./ledger-api.ts";
 import { addSchedule, checksSharingSlot, listScheduleRuns, listSchedules, patchSchedule, removeSchedule, runNow } from "./schedule.ts";
 import { clearChannel, endStanding, listSetups, setupChannel, standingLabelKo } from "./workchannels.ts";
+import { MAX_TITLE, saveProject } from "./projects.ts";
 import { readWatchSettings, writeWatchSettings } from "./watch-settings.ts";
 import { readScheduleSettings, writeScheduleSettings } from "./schedule-settings.ts";
 import { addWatch, allWatches, approveWatch, listWatches, patchWatch, putWatchScript, removeWatch, runWatch, watchScript } from "./watch.ts";
@@ -515,6 +516,8 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 				const plain = titleProblem(wanted);
 				if (plain) return json({ error: plain.replace(/^title/, "channel name") }, 409);
 				const c = await discord.createWorkChannel(wanted);
+				// Its project record, as the web's 새 프로젝트 writes one (hub/projects.ts createProject): the title as asked and the time it was made.
+				saveProject({ key: `ch:${c.id}`, title: wanted.trim().slice(0, MAX_TITLE) });
 				return json({ ok: true, channel: `ch:${c.id}`, name: c.name });
 			}
 			if (req.method === "POST" && parts[2] === "thread_status") {

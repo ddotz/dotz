@@ -677,6 +677,15 @@ test("a record's pinned pins a project from its screen, and pinned: false unpins
 	expect(listed.filter(p => !p.pinned && p.key !== "dir:~/Code/quiet")).toHaveLength(12);
 });
 
+test("a project made with no session yet sorts by its record's last save, ahead of older sessions, so a list cut short keeps it", () => {
+	const lanes = Array.from({ length: 13 }, (_, i) => lane(`l${i}`, `${HOME}/Code/p${i}`, `2026-10-${String(i + 1).padStart(2, "0")}T00:00:00Z`));
+	const channels = { work: { "7": "새 일" } };
+	const made = view({ lanes, channels, pins: noPins, records: { "ch:7": { title: "새 프로젝트", updated: "2026-10-20T00:00:00Z" } } });
+	expect(made[0]).toMatchObject({ key: "ch:7", name: "새 프로젝트" });
+	// With no record and no session it has no time at all and stays last.
+	expect(view({ lanes, channels, pins: noPins }).at(-1)!.key).toBe("ch:7");
+});
+
 test("project detail adds the record, the monitors of its channel and the routines and schedules scoped to it", () => {
 	const channels = { work: { "9": "작업" }, homes: { a: "9" } };
 	const lanes = [lane("a", "/h/Code/proj", "2026-10-01T00:00:00Z")];
