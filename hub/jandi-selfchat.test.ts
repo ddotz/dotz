@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { commandOf, createSelfChat, normalizeSelfChat, type SelfChatConfig, type SelfChatDeps, type SelfChatPeer } from "./jandi-selfchat.ts";
 import type { Upload } from "./files.ts";
 import { readSecretFile, setSecretKey } from "./secretbox.ts";
+import { advance } from "./runtime/test-clock.ts";
 import fileRecord from "./fixtures/jandi-file-message.json";
 
 const TEAM = 7;
@@ -340,6 +341,30 @@ test("a stalled file does not hold the turn or the poll: the message's deadline 
 	expect(got.map(g => g.text.split("\n").length)).toEqual([3, 1]);
 	expect(got.map(g => g.files)).toEqual([[], []]);
 	expect(got[1]!.text).toBe("다음");
+});
+
+test("a file host that never answers costs that file only its answer time, and the image's preview on jandi-box.com is saved instead", async () => {
+	const got: Got[] = [];
+	const logs: string[] = [];
+	const hop = outside({ "https://jandi-box.com/files-thumb/1/k": () => new Response(PNG) });
+	let hung!: () => void;
+	const asked = new Promise<void>(r => (hung = r));
+	const fetcher = ((url: string | URL, init?: RequestInit) => {
+		if (String(url) !== "https://files.jandi.com/files-private/1/k") return hop.fetcher(url, init);
+		hung();
+		return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)));
+	}) as typeof fetch;
+	const sc = makeFiles(got, { fetch: fetcher, answerTimeoutMs: 30, filesTimeoutMs: 5000, log: m => logs.push(m) });
+	await sc.tick();
+	messages.push(fileMsg(2, ME, undefined, { fileUrl: "https://files.jandi.com/files-private/1/k", name: "image.png", extraInfo: { thumbnailUrl: "https://jandi-box.com/files-thumb/1/k" } }));
+	const ticked = sc.tick();
+	await asked;
+	await advance(30);
+	await ticked;
+	expect(hop.seen).toEqual([["https://jandi-box.com/files-thumb/1/k", "bearer at"]]);
+	expect(got[0]!.files.map(f => f.name)).toEqual(["preview-image.png"]);
+	expect(got[0]!.text).toContain("[attachment] image.png");
+	expect(logs).toContain("jandi self-chat: file image.png of message 2 not saved (files.jandi.com did not answer); its preview was saved instead");
 });
 
 test("a text before a file waits for the download, so both land in one burst; stop() during a download leaves the rest to the next reader", async () => {
