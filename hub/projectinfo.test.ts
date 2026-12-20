@@ -91,3 +91,40 @@ test("a blocked line is said on day 3 and every 7th day, not in between, and a p
 	expect([0, 1, 2, 4, 5, 6, 8, 13, 15].flatMap(told)).toEqual([]);
 	expect([7, 14, 21].map(d => told(d).length)).toEqual([2, 2, 2]);
 });
+
+test("forbid_write and allow_write preserve URLs, sheet IDs, and path patterns without scrubDecisionLine stripping them", () => {
+	const homePath = ["", "Users", "alice", "docs", "prod", "**"].join("/");
+	const allowPath = ["", "Users", "alice", "docs", "prod", "drafts", "**"].join("/");
+	const i = mergeProjectInfo(
+		undefined,
+		[
+			`forbid_write: https://docs.example.com/spreadsheets/d/1SheetIdProd999`,
+			`forbid_write: ${homePath}`,
+			`forbid_write: 1SheetIdProd999`,
+			`allow_write: ${allowPath}`,
+			`verify: bun verify.ts`,
+		].join("\n"),
+		"t1",
+	);
+	expect(i.forbid_write).toEqual([
+		"https://docs.example.com/spreadsheets/d/1SheetIdProd999",
+		homePath,
+		"1SheetIdProd999",
+	]);
+	expect(i.allow_write).toEqual([allowPath]);
+	expect(i.verify).toBe("bun verify.ts");
+
+	// drop removes a guard entry without touching others
+	const afterDrop = mergeProjectInfo(i, "drop: forbid_write: 1SheetIdProd999", "t2");
+	expect(afterDrop.forbid_write).toEqual([
+		"https://docs.example.com/spreadsheets/d/1SheetIdProd999",
+		homePath,
+	]);
+
+	// recorded guards appear in projectInfoContext
+	recordProjectInfo("ch:109", block("forbid_write: SHEET_LOCKED_1", "allow_write: /tmp/drafts/**"));
+	const ctx = projectInfoContext("ch:109");
+	expect(ctx).toContain("forbid_write: SHEET_LOCKED_1");
+	expect(ctx).toContain("allow_write: /tmp/drafts/**");
+	removeProjectInfo("ch:109");
+});

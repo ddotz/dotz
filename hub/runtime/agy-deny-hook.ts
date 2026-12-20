@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { codeLockReason } from "../codeguard.ts";
+import { projectWriteBlock } from "../project-write-guard.ts";
 import { loadPlugins } from "../plugins.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
 import { EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagents.ts";
@@ -481,6 +482,8 @@ export async function agyDenyReason(
 	}
 	if (!EDIT_TOOLS.includes(call.name ?? "")) return undefined;
 	if (process.env.DOTZ_CROSS_WORKER_MODE === "readonly") return CROSS_WORKER_READONLY_DENY;
+	const projWrite = projectWriteBlock({ tool: call.name ?? "", input: args, cwd, dataDir, lane });
+	if (projWrite) return projWrite;
 	if (locked) {
 		const raw = PATH_ARGS.map(k => args[k]).find(v => typeof v === "string");
 		const lock = typeof raw === "string" ? codeLockReason("write", { path: isAbsolute(raw) ? raw : resolve(cwd, raw) }, cwd, locked) : undefined;

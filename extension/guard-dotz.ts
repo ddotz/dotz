@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { codeLockReason, scopeReaches, writeScopes, writtenPaths } from "../hub/codeguard.ts";
+import { codeLockReason, projectWriteBlock, scopeReaches, writeScopes, writtenPaths } from "../hub/codeguard.ts";
 import { dataDir, expensiveMatch, type GuardConfig, isMain, laneShareReason, payloadStateDir, statePath } from "./guard-config.ts";
 import { debug } from "./guard-debug.ts";
 import { grantedHere, ownerPickedHere, ownerPickedWorker } from "./guard-expensive.ts";
@@ -10,7 +10,7 @@ import { pipedStatusBlock } from "./guard-pipe.ts";
 import { expandShellVars, shellText } from "./guard-shell.ts";
 import { evalSpawnBlock, evalSpawnProblem } from "./guard-spawn.ts";
 import { assignRoutes, readRoutes, routeSpawn, sessionFileOf, takeDifficulty } from "./worker-route.ts";
-export { codeLockReason };
+export { codeLockReason, projectWriteBlock };
 
 /** Whether the guard knows worker `id` of the session `ctx` as running: a write to its agent:// steers it, where one to a finished worker would revive it. */
 export type WorkerRunning = (ctx: unknown, id: string) => boolean;
@@ -152,11 +152,17 @@ export function dotzCallBlock(tool: string, input: unknown, cwd?: string): strin
 		debug({ phase: "shared-write-block", tool });
 		return shared;
 	}
+	const projWrite = projectWriteBlock({ tool, input, cwd, dataDir: dataDir() });
+	if (projWrite) {
+		debug({ phase: "project-write-block", tool });
+		return projWrite;
+	}
 	return evalSpawnProblem(tool, input) ?? limitStopProblem(tool, input);
 }
 
-/** The reason a task subagent's call breaks a rule only dotz has, or undefined: the quick chat's reach, a stop line tied to a usage limit, workers started from an eval cell without a done-condition. */
-export const subagentCallBlock = (tool: string, input: unknown): string | undefined => quickChatBlock(tool, input) ?? limitStopProblem(tool, input) ?? evalSpawnProblem(tool, input);
+/** The reason a task subagent's call breaks a rule only dotz has, or undefined: the quick chat's reach, a project write guard, a stop line tied to a usage limit, workers started from an eval cell without a done-condition. */
+export const subagentCallBlock = (tool: string, input: unknown, cwd?: string): string | undefined =>
+	quickChatBlock(tool, input) ?? projectWriteBlock({ tool, input, cwd, dataDir: dataDir() }) ?? limitStopProblem(tool, input) ?? evalSpawnProblem(tool, input);
 
 /** Registers what the full guard and a coding lane's dotz rules share: the `before_subagent_spawn` refusals (a writing worker started from an eval cell, a worker on an expensive model without the owner's ask). Returns the owner's expensive-model gate for the hooks that read it. */
 export function installDotzGate(pi: RuleHost, config: GuardConfig) {

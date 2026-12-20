@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { blockedByFeatures } from "../featuredirs.ts";
 import { codeLockReason } from "../codeguard.ts";
+import { projectWriteBlock } from "../project-write-guard.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
 import { prepareCommitIdentity, publicPostDeny, systemDeny } from "../systemdeny.ts";
 import { loadPlugins, pluginDeny } from "../plugins.ts";
@@ -32,6 +33,8 @@ export function readonlyDenyReason(toolName: string | undefined, mode = process.
 export function denyReason(command: string, dataDir: string, cwd = process.cwd()): string | undefined {
 	const system = systemDeny(command);
 	if (system) return `Blocked by dotz: ${system}.`;
+	const projWrite = projectWriteBlock({ tool: "bash", input: { command }, cwd, dataDir });
+	if (projWrite) return projWrite;
 	const post = publicPostDeny(command, dataDir, cwd);
 	if (post) return `Blocked by dotz: ${post}.`;
 	const plugin = pluginDeny(command, dataDir);
@@ -67,6 +70,9 @@ if (import.meta.main) {
 			const dataDir = process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
 			const locked = lockedCodeDir(dataDir);
 			reason = locked && input.tool_name ? codeLockReason(input.tool_name, input.tool_input, input.cwd ?? process.cwd(), locked) : undefined;
+			if (!reason && input.tool_name) {
+				reason = projectWriteBlock({ tool: input.tool_name, input: input.tool_input, cwd: input.cwd ?? process.cwd(), dataDir });
+			}
 			if (command && !reason) {
 				await loadPlugins(dataDir);
 				reason = denyReason(command, dataDir, input.cwd);

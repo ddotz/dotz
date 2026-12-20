@@ -43,7 +43,7 @@ import { createRepeatGuard, type RepeatCtx, type RepeatEvent } from "./guard-rep
 import { dotzCallBlock, installDotzGate, installDotzRules, subagentCallBlock, type WorkerRunning } from "./guard-dotz.ts";
 import { assignRoutes, readRoutes, sessionFileOf } from "./worker-route.ts";
 import { evalSpawnBlock, reviveBrief } from "./guard-spawn.ts";
-export { codeLockReason, laneMergeBlock, quickChatBlock, sharedWriteBlock } from "./guard-dotz.ts";
+export { codeLockReason, laneMergeBlock, projectWriteBlock, quickChatBlock, sharedWriteBlock } from "./guard-dotz.ts";
 export type { WorkerRunning } from "./guard-dotz.ts";
 
 // Active configuration: the defaults until installGuard() loads <DOTZ_DIR>/config.json. The exported checks take their
@@ -680,7 +680,7 @@ export function installSubagentGuard(pi: { on(name: string, handler: (event: Rep
 	pi.on("tool_call", async (event, ctx) => {
 		const tool = String(event?.toolName ?? "");
 		const generic = repeat ? (broadSearchProblem(tool, event?.input) ?? deletionBlock(tool, event?.input, (ctx as { cwd?: string } | undefined)?.cwd)) : undefined;
-		const reason = generic ?? subagentCallBlock(tool, event?.input);
+		const reason = generic ?? subagentCallBlock(tool, event?.input, (ctx as { cwd?: string } | undefined)?.cwd);
 		if (!reason) return (await repeat?.check(event, ctx)) ?? (tool === "task" ? { input: assignRoutes(event?.input, undefined) } : undefined);
 		debug({ phase: "sub-check-block", agent: ctx?.agent?.id, tool });
 		return { block: true, reason };

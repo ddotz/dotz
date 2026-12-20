@@ -276,6 +276,7 @@ export function ruleCard(c: { rule: string; guard: string; shown: string; change
 		"session-min-hours": m.promptGuardSessionMinHours,
 		"recommend-mark": m.promptGuardRecommendMark,
 		"telemetry-off": m.promptGuardTelemetryOff,
+		"project-forbid-write": m.promptGuardProjectForbidWrite,
 	};
 	return {
 		evidence: evidenceLines([...editLines(t.ruleKind, c.shown, c.change), m.promptGuard(words[c.rule] ?? c.guard, c.guard)], t.more),

@@ -23,4 +23,6 @@ export const ENFORCED_RULES: EnforcedRule[] = [
 	{ id: "recommend-mark", match: /(추천|recommend\w*)[^\n]{0,30}(표시|mark|badge)[^\n]{0,30}(금지|never|don't|do not|말|않)|(never|don't|do not|금지|말)[^\n]{0,30}(추천|recommend\w*)[^\n]{0,20}(표시|mark|badge)/i, guard: "hub/choices.ts:67" },
 	// Telemetry of the agent runtime is switched off at start.
 	{ id: "telemetry-off", match: /(telemetry|텔레메트리)[^\n]{0,40}(off|disable|끄|꺼)|(turn off|disable|끄)[^\n]{0,20}(telemetry|텔레메트리)/i, guard: "hub/update.ts:180" },
+	// Per-project write guards (`forbid_write` / `allow_write`) are enforced before tool execution across all runtimes.
+	{ id: "project-forbid-write", match: /(forbid_write|allow_write)[^\n]{0,60}(금지|차단|쓰지|않|never|block|forbid|deny)|(금지|차단|쓰기\s*금지|읽기\s*전용\s*대상|never\s+write|block|forbid|deny)[^\n]{0,40}(forbid_write|allow_write)/i, guard: "hub/project-write-guard.ts:210" },
 ];

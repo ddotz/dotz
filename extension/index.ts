@@ -31,7 +31,7 @@ import { connectText, type ConnectView } from "./connect-view.ts";
 import { staysInTerminal } from "./terminal-input.ts";
 import { installCompactKept } from "./compact-kept.ts";
 import { defaultDataDir, dryRun, hubPid, liveDataDir, liveWrite, throwawayReason } from "../hub/live-guard.ts";
-import { codeLockReason, installGuard, installSubagentGuard } from "./guard.ts";
+import { codeLockReason, installGuard, installSubagentGuard, projectWriteBlock } from "./guard.ts";
 import { replySendDeny } from "./guard-send.ts";
 import { installHarnessTools } from "./harness-tools.ts";
 import { installOutputCap } from "./output-cap.ts";
@@ -93,6 +93,8 @@ function enforceRules(pi: any): void {
 			const refused = locked && codeLockReason(String(event?.toolName ?? ""), event?.input, process.cwd(), locked);
 			if (refused) return { block: true, reason: refused };
 		}
+		const projWrite = projectWriteBlock({ tool: String(event?.toolName ?? ""), input: event?.input, cwd: process.cwd(), dataDir: DATA });
+		if (projWrite) return { block: true, reason: refusals.say(projWrite) };
 		const command = shellText(event);
 		if (command === undefined) return;
 		const system = systemDeny(command);

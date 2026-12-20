@@ -9,11 +9,23 @@ import { maskSecrets } from "./public-scrub.ts";
 import { PROJECT_INFO_BLOCK } from "./tone.ts";
 
 type Item = { text: string; at: string };
-export type ProjectInfo = { summary?: string; decided: Item[]; next: string[]; blocked: string[]; results: Item[]; files: { label: string; path: string; at: string }[]; prefs: Item[]; updated: string };
+export type ProjectInfo = {
+	summary?: string;
+	decided: Item[];
+	next: string[];
+	blocked: string[];
+	results: Item[];
+	files: { label: string; path: string; at: string }[];
+	prefs: Item[];
+	forbid_write?: string[];
+	allow_write?: string[];
+	verify?: string;
+	updated: string;
+};
 
-export const MAX = { line: 200, summary: 240, decided: 30, next: 8, blocked: 8, results: 20, files: 12, prefs: 12 };
+export const MAX = { line: 200, summary: 240, decided: 30, next: 8, blocked: 8, results: 20, files: 12, prefs: 12, forbid_write: 20, allow_write: 20 };
 // What a turn hands the next one, in characters: this goes into every message of the project.
-const CONTEXT_MAX = { state: 600, prefs: 800 };
+const CONTEXT_MAX = { state: 600, prefs: 800, guards: 400 };
 const TECH = /https?:\/\/|(?:^|[\s("'])~?\/[\w.-]+\/|\b[\w-]+\/[\w.-]+\.\w{1,5}\b|\b[\w-]+\.(?:md|ts|js|json|toml|ya?ml|sh|py|html|css)\b|`/i;
 const HOME_PATH = /(?<=^|[\s("'])(?:~|\/(?:Users|home)\/[^/\s"'`]+)\/[^\s"'`)]*/g;
 const EXTRA_TOKEN = /\b(?:Bearer\s+[A-Za-z0-9._-]{12,}|(?:token|secret|apikey|api_key|password)\s*[:=]\s*[^\s,;]+)/gi;
@@ -25,6 +37,13 @@ function scrubDecisionLine(value: string): string {
 	s = s.replace(EXTRA_TOKEN, "[REDACTED]");
 	s = maskSecrets(s).text;
 	return s.replace(/\s+/g, " ").trim();
+}
+
+// Preserves URLs, sheet IDs, and path/glob patterns for structured write guards while still redacting secrets/tokens.
+function sanitizeGuardPattern(value: string): string {
+	let s = value.replace(EXTRA_TOKEN, "[REDACTED]");
+	s = maskSecrets(s).text;
+	return s.replace(/\s+/g, " ").trim().slice(0, MAX.line);
 }
 const file = () => join(DATA_DIR, "project-info.json");
 
@@ -58,7 +77,7 @@ export function mergeProjectInfo(cur: ProjectInfo | undefined, body: string, at:
 	const info: ProjectInfo = { ...EMPTY, ...cur, updated: cur?.updated ?? at };
 	const replaced = new Set<"next" | "blocked">();
 	for (const raw of body.split("\n")) {
-		const m = /^\s*(?:[-*]\s+)?(summary|decided|next|blocked|result|file|pref|drop)\s*:\s*(.*)$/i.exec(raw);
+		const m = /^\s*(?:[-*]\s+)?(summary|decided|next|blocked|result|file|pref|forbid_write|allow_write|verify|drop)\s*:\s*(.*)$/i.exec(raw);
 		if (!m) continue;
 		const field = m[1]!.toLowerCase(), value = m[2]!.trim();
 		if (field === "file") {
@@ -66,6 +85,19 @@ export function mergeProjectInfo(cur: ProjectInfo | undefined, body: string, at:
 			if (!label || !path || TECH.test(label) || !/^[~/]/.test(path)) { log(`project info: file line skipped: ${value.slice(0, 80)}`); continue; }
 			const full = path.replace(/^~(?=\/)/, homedir());
 			info.files = [...info.files.filter(f => f.path !== full), { label: label.slice(0, MAX.line), path: full, at }].slice(-MAX.files);
+			continue;
+		}
+		if (field === "forbid_write" || field === "allow_write") {
+			const pattern = sanitizeGuardPattern(value);
+			if (!pattern) continue;
+			const curList = info[field] ?? [];
+			if (!curList.includes(pattern)) info[field] = [...curList, pattern].slice(-MAX[field]);
+			continue;
+		}
+		if (field === "verify") {
+			const cmd = sanitizeGuardPattern(value);
+			if (cmd) info.verify = cmd;
+			else delete info.verify;
 			continue;
 		}
 		const cleaned = field === "decided" || field === "pref" || field === "drop" ? scrubDecisionLine(value) : value;
@@ -80,8 +112,17 @@ export function mergeProjectInfo(cur: ProjectInfo | undefined, body: string, at:
 		else if (field === "result") info.results = added(info.results, text, at, MAX.results);
 		else if (field === "pref") info.prefs = added(info.prefs, text, at, MAX.prefs);
 		else {
+			const rawPattern = sanitizeGuardPattern(value.replace(/^(?:forbid_write|allow_write)\s*:\s*/i, ""));
 			info.decided = info.decided.filter(x => x.text !== text);
 			info.prefs = info.prefs.filter(x => x.text !== text);
+			if (info.forbid_write) {
+				info.forbid_write = info.forbid_write.filter(x => x !== rawPattern && x !== text);
+				if (!info.forbid_write.length) delete info.forbid_write;
+			}
+			if (info.allow_write) {
+				info.allow_write = info.allow_write.filter(x => x !== rawPattern && x !== text);
+				if (!info.allow_write.length) delete info.allow_write;
+			}
 		}
 	}
 	return info;
@@ -129,9 +170,19 @@ export function projectInfoContext(key: string): string {
 	const info = loadProjectInfo()[key];
 	const state = info ? fit([info.summary ? `now: ${info.summary}` : "", ...info.blocked.map(x => `blocked: ${x}`), ...info.next.map(x => `next: ${x}`)].filter(Boolean), CONTEXT_MAX.state) : [];
 	const prefs = info ? fit(info.prefs.map(x => x.text).toReversed(), CONTEXT_MAX.prefs) : [];
+	const guards = info
+		? fit(
+				[
+					...(info.forbid_write?.length ? [`forbid_write: ${info.forbid_write.join(", ")}`] : []),
+					...(info.allow_write?.length ? [`allow_write: ${info.allow_write.join(", ")}`] : []),
+				],
+				CONTEXT_MAX.guards,
+			)
+		: [];
 	return [
 		state.length ? `Project info: ${state.join("; ")}.` : "",
 		prefs.length ? `Owner preferences here: ${prefs.join("; ")}.` : "",
+		guards.length ? `Write guards (enforced): ${guards.join("; ")}.` : "",
 		"If this turn settled something, end the answer with a <project-info> block.",
 		// blocked lines stay until a block names blocked again: a session that saw them unstuck must know the bare line clears them.
 		info?.blocked.length ? "Once nothing is blocked any more, put a bare `blocked:` line in it to clear the blocked list." : "",

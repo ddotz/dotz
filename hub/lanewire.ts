@@ -23,6 +23,7 @@ import { askedMainThisTurn } from "./lanereport.ts";
 import { useKeptHooks } from "./agent-tree.ts";
 import { clipKeepingAsk, normalizeAsk, plainBareAsk } from "./ask-normalize.ts";
 import { withDoneLive } from "./done-live-wire.ts";
+import { attachDraftPreviews } from "./draft-preview.ts";
 import { activeFleetLaunch } from "./fleet-launch.ts";
 import { errorKo } from "./notice.ts";
 import { route } from "./notify-route.ts";
@@ -162,7 +163,7 @@ export function installLaneHandlers(): void {
 		}
 		const directPost = how === "direct" && (tone === "done" || tone === "fail");
 		void inOrder(channel, async () => {
-			const local = await localize(body, channel, "lane");
+			const local = attachDraftPreviews(await localize(body, channel, "lane"));
 			const kept = local === body ? shownText : [local, forLines(text)].filter(Boolean).join("\n\n");
 			// `answering`: the report answers an owner message (the bell and push treat it as the session's answer, hub/notices.ts, hub/push.ts).
 			// An ask's event carries the ask's own time: the docked card (pendingAsk) and the decision notice (this event) must name one message, or an answer on one leaves the other open (pilot-stage1 2026-11-05: tapped twice, 2 ms apart).

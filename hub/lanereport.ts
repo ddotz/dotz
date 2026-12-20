@@ -14,6 +14,7 @@ import { lang, msg } from "./i18n.ts";
 import { languageName } from "./language.ts";
 import { reportLanguage } from "./outlang.ts";
 import { checkDone, doneChecks, type Check } from "./donesignals.ts";
+import { resolveProjectVerify, runProjectVerify } from "./project-verify.ts";
 import { unlanded } from "./lanetree.ts";
 import { prompt } from "./laneprompt.ts";
 import { attachNote } from "./attach-lines.ts";
@@ -192,9 +193,24 @@ async function gatewayCheck(lane: Lane, text: string, answering: boolean): Promi
 	const briefFile = join(dir(lane.name), "brief.md");
 	const brief = claim && existsSync(briefFile) ? readFileSync(briefFile, "utf8") : "";
 	const signals = brief ? doneChecks(brief) : undefined;
-	if (!claim || !signals) return hooks.report(lane, text, answering);
-	const checks: Check[] = await checkDone(signals, lane.cwd).catch(e => [{ signal: "Done when", ok: false, detail: `check failed: ${e}` }]);
-	if (lane.worktree && !keepsUnmerged(brief)) {
+	const projectKey = lane.home ? `ch:${lane.home.replace(/^ch:/, "")}` : undefined;
+	const hasVerify = Boolean(claim && resolveProjectVerify({ projectKey, cwd: lane.cwd }));
+	if (!claim || (!signals && !hasVerify)) return hooks.report(lane, text, answering);
+	const checks: Check[] = signals
+		? await checkDone(signals, lane.cwd).catch(e => [{ signal: "Done when", ok: false, detail: `check failed: ${e}` }])
+		: [];
+	if (hasVerify) {
+		const verified = await runProjectVerify({ projectKey, cwd: lane.cwd, trigger: "done", reportText: text }).catch(e => ({
+			ok: false,
+			exitCode: 1,
+			timedOut: false,
+			source: "verify",
+			summary: `verify error: ${e instanceof Error ? e.message : String(e)}`,
+			durationMs: 0,
+		}));
+		if (verified) checks.push({ signal: `project verify (${verified.source})`, ok: verified.ok, detail: verified.summary });
+	}
+	if (signals && lane.worktree && !keepsUnmerged(brief)) {
 		const open = unlanded(lane.worktree);
 		checks.push({ signal: `landed ${lane.worktree.branch} in ${lane.worktree.base}`, ok: !open, detail: open ?? "merged" });
 	}

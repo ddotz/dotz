@@ -229,6 +229,7 @@ const samples: Record<string, string> = {
 	"session-min-hours": "A session under 1 hour is refused.",
 	"recommend-mark": "Never put a recommended mark on an option.",
 	"telemetry-off": "Turn off telemetry at start.",
+	"project-forbid-write": "Never write to forbid_write targets.",
 };
 
 test("every enforced rule names an existing guard and matches its sample line", () => {
@@ -252,6 +253,7 @@ test("every enforced rule's card names in plain words what already enforces it, 
 		"session-min-hours": m.promptGuardSessionMinHours,
 		"recommend-mark": m.promptGuardRecommendMark,
 		"telemetry-off": m.promptGuardTelemetryOff,
+		"project-forbid-write": m.promptGuardProjectForbidWrite,
 	};
 	expect(new Set(Object.values(words)).size).toBe(ENFORCED_RULES.length);
 	for (const rule of ENFORCED_RULES) {

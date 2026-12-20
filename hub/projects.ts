@@ -12,7 +12,18 @@ import { clearChannel, setSetupPurpose, setupChannel } from "./workchannels.ts";
 
 // A record saved before the project page lost its 단계 can still hold goal and milestones: they stay in the file, nothing reads them, and a write that sends them is ignored.
 // pinned: set from the project screen, it wins over pins.json (hub/custom.ts).
-export type ProjectRecord = { title?: string; purpose?: string; paused?: boolean; pinned?: boolean; hidden?: boolean; skill_packs?: SkillPackSpec[]; updated: string };
+export type ProjectRecord = {
+	title?: string;
+	purpose?: string;
+	paused?: boolean;
+	pinned?: boolean;
+	hidden?: boolean;
+	skill_packs?: SkillPackSpec[];
+	forbid_write?: string[];
+	allow_write?: string[];
+	verify?: string;
+	updated: string;
+};
 
 export const MAX_TITLE = 40;
 const KEY = /^(ch:\d+|dir:.+)$/;
@@ -103,6 +114,28 @@ export function saveProject(input: Record<string, unknown>): { key: string; reco
 	if (input.skill_packs !== undefined) {
 		if (input.skill_packs === null) delete next.skill_packs;
 		else next.skill_packs = validateSkillPackSpecs(input.skill_packs);
+	}
+	for (const fieldName of ["forbid_write", "allow_write"] as const) {
+		if (input[fieldName] === undefined) continue;
+		if (input[fieldName] === null) {
+			delete next[fieldName];
+			continue;
+		}
+		if (!Array.isArray(input[fieldName]) || (input[fieldName] as unknown[]).some(x => typeof x !== "string")) {
+			throw new Error(`${fieldName} must be a list of strings`);
+		}
+		const patterns = [...new Set((input[fieldName] as string[]).map(x => text(x, fieldName, INFO_MAX.line)).filter(Boolean))];
+		if (patterns.length > INFO_MAX[fieldName]) throw new Error(`${fieldName} must be at most ${INFO_MAX[fieldName]} entries`);
+		if (patterns.length) next[fieldName] = patterns;
+		else delete next[fieldName];
+	}
+	if (input.verify !== undefined) {
+		if (input.verify === null) delete next.verify;
+		else {
+			const cmd = text(input.verify, "verify", INFO_MAX.line);
+			if (cmd) next.verify = cmd;
+			else delete next.verify;
+		}
 	}
 	all[key] = next;
 	writeAtomic(file(), `${JSON.stringify({ projects: all }, null, 2)}\n`);

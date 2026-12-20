@@ -67,7 +67,9 @@ import { repeatAlert } from "./alert-gate.ts";
 import { pendingWaits } from "./auth.ts";
 import { leadWith } from "./stuck.ts";
 import { withDoneLive } from "./done-live-wire.ts";
+import { attachDraftPreviews } from "./draft-preview.ts";
 import { postprocessMediaLines } from "./media-postprocess.ts";
+import { checkProjectPostVerify } from "./project-verify.ts";
 
 // Prompt queue: see prompts.ts. Unanswered prompts are kept on disk, so a restart mid-turn replays them on boot.
 const PENDING = join(DATA_DIR, "pending.json");
@@ -582,15 +584,15 @@ export async function out(target: string, text: string, replyTo?: string, extra:
 	let sent: string;
 	try {
 		sent = await inOrder(target, async () => {
-			let t = await postprocessMediaLines(withDoneLive(await localize(job.text, target, typeof extra.source === "string" ? extra.source : "orchestrator")));
+			let t = attachDraftPreviews(await postprocessMediaLines(withDoneLive(await localize(job.text, target, typeof extra.source === "string" ? extra.source : "orchestrator"))));
 			if (extra.source === undefined || extra.source === "orchestrator") t = cleanBanned(t);
-			if (asksPersonalInChat(t)) {
-				log(`personal-data ask in chat to ${target}: the form (dotz_auth) is the only way to ask`);
-				steerOrchestrator(msg().personalAskNote);
-			}
-			if ((extra.source === undefined || extra.source === "orchestrator") && asksLimitStopInChat(t)) {
-				log(`limit-stop ask in chat to ${target}: the gateway applies the owner's setting at a real limit`);
-				steerOrchestrator(msg().limitStopAskNote);
+			if (asksPersonalInChat(t)) (log(`personal-data ask in chat to ${target}: the form (dotz_auth) is the only way to ask`), steerOrchestrator(msg().personalAskNote));
+			if ((extra.source === undefined || extra.source === "orchestrator") && asksLimitStopInChat(t)) (log(`limit-stop ask in chat to ${target}: the gateway applies the owner's setting at a real limit`), steerOrchestrator(msg().limitStopAskNote));
+			const failedVerify = answersOwner && !extra.update_key ? await checkProjectPostVerify({ projectKey: convOfTarget(target), trigger: splitTone(t).tone === "done" ? "done" : cardDraft(t) ? "outbound" : undefined, reportText: t }) : undefined;
+			if (failedVerify) {
+				log(`project verify failed for ${convOfTarget(target)} (${failedVerify.source}): ${failedVerify.summary}`);
+				const sk = typeof extra.session === "string" && extra.session ? extra.session : convs.keyOf(target);
+				if (sk === MAIN) steerOrchestrator(failedVerify.bounce); else convs.deliverTo(sk, failedVerify.bounce, { target });
 			}
 			const card = routed ? await approvals.route(target, t, extra) : undefined;
 			routing.card = card;
