@@ -13,6 +13,10 @@ const events = [
 	answer(4, "| 시각 | 일 |\n|---|---|\n| 10:00 | 회의 |\n| 13:30 | 치과 |"),
 	{ ts: ts(5), kind: "in", source: "web", target: "web", text: "- 10:00 팀 주간 회의\n- 13:30 치과 예약" },
 	answer(6, "아침 브리핑이에요.\n\n- 09:00 스탠드업\n- 11:00 리뷰\n\n메일 3통이 왔어요."),
+	answer(7, "12.21 월요일 아침 브리핑이에요.\n\n오늘 일정 0개\n\n새 메일 5통, 답장할 메일 0통이에요.\n\n장부 마감/할 일\n- 12.22 마감: 회의"),
+	answer(8, "12.21 월요일 아침 브리핑이에요.\n\n오늘 일정 1개\n- 10:00 회의\n\n새 메일 5통, 답장할 메일 0통이에요."),
+	answer(9, "12.21 월요일 아침 브리핑이에요.\n\n새 메일 5통, 답장할 메일 0통이에요.\n\n장부 마감/할 일\n- 12.22 마감: 회의"),
+	answer(10, "아침 브리핑을 보냈어요.\n\n- 10:00 팀 주간 회의"),
 ];
 const hub = fakeHub({
 	api: (_req, url) => {
@@ -67,4 +71,68 @@ test("the owner's bubble keeps its list", async () => {
 test("a morning briefing keeps its tag and mail chip around the same rows", async () => {
 	expect(await shape(6)).toMatchObject({ cards: 1, rows: 2, lis: 0 });
 	expect(await page<string[]>(`(m => [m.querySelector(".hcb-hd .tag")?.textContent, m.querySelector(".hcb-chip")?.textContent])(${msg(6)})`)).toEqual(["아침 브리핑", "메일 3통이 왔어요."]);
+});
+
+test("a zero-event morning briefing renders a briefing card, mail chip, and ledger items without overflow", async () => {
+	expect(await shape(7)).toMatchObject({ cards: 1, rows: 0, lis: 1 });
+	const got = await page<{ hcb: number; rcRows: number; tag: string | null; head: string | null; chip: string | null; li: string | null; padSame: boolean; over: boolean }>(`(m => {
+		const hd = m.querySelector(".hcb-hd");
+		const cs = hd ? getComputedStyle(hd) : null;
+		return {
+			hcb: m.querySelectorAll(".hcb").length,
+			rcRows: m.querySelectorAll(".rc-rows").length,
+			tag: m.querySelector(".hcb-hd .tag")?.textContent ?? null,
+			head: m.querySelector(".hcb-h")?.textContent ?? null,
+			chip: m.querySelector(".hcb-chip")?.textContent ?? null,
+			li: m.querySelector("li")?.textContent ?? null,
+			padSame: !!cs && cs.paddingTop === cs.paddingBottom && parseFloat(cs.paddingBottom) > 0,
+			over: document.documentElement.scrollWidth > innerWidth,
+		};
+	})(${msg(7)})`);
+	expect(got).toEqual({
+		hcb: 1,
+		rcRows: 0,
+		tag: "아침 브리핑",
+		head: "오늘 일정 0개",
+		chip: "새 메일 5통, 답장할 메일 0통이에요.",
+		li: "12.22 마감: 회의",
+		padSame: true,
+		over: false,
+	});
+});
+
+test("a one-event morning briefing renders one schedule row inside the briefing card", async () => {
+	expect(await shape(8)).toMatchObject({ cards: 1, rows: 1, lis: 0 });
+	const got = await page<{ tag: string | null; head: string | null; k: string[]; w: string[]; chip: string | null }>(`(m => ({
+		tag: m.querySelector(".hcb-hd .tag")?.textContent ?? null,
+		head: m.querySelector(".hcb-h")?.textContent ?? null,
+		k: [...m.querySelectorAll(".rc-k")].map(e => e.textContent),
+		w: [...m.querySelectorAll(".rc-w b")].map(e => e.textContent),
+		chip: m.querySelector(".hcb-chip")?.textContent ?? null,
+	}))(${msg(8)})`);
+	expect(got).toEqual({
+		tag: "아침 브리핑",
+		head: "오늘 일정 1개",
+		k: ["10:00"],
+		w: ["회의"],
+		chip: "새 메일 5통, 답장할 메일 0통이에요.",
+	});
+});
+
+test("a calendar-free morning briefing renders a briefing card and mail chip", async () => {
+	expect(await shape(9)).toMatchObject({ cards: 1, rows: 0, lis: 1 });
+	expect(await page<{ tag: string | null; head: string | null; chip: string | null }>(`(m => ({
+		tag: m.querySelector(".hcb-hd .tag")?.textContent ?? null,
+		head: m.querySelector(".hcb-h")?.textContent ?? null,
+		chip: m.querySelector(".hcb-chip")?.textContent ?? null,
+	}))(${msg(9)})`)).toEqual({
+		tag: "아침 브리핑",
+		head: null,
+		chip: "새 메일 5통, 답장할 메일 0통이에요.",
+	});
+});
+
+test("a casual morning-briefing mention with a single time line stays a plain list", async () => {
+	expect(await shape(10)).toMatchObject({ cards: 0, rows: 0, lis: 1 });
+	expect(await page<number>(`${msg(10)}.querySelectorAll(".hcb").length`)).toBe(0);
 });

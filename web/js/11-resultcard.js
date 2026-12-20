@@ -112,25 +112,60 @@ const HCB_ROW = /^\s*[-*\u2022]\s+\d{1,2}:\d{2}\s+\S/;
 const HCB_ITEM = /^\s*(?:[-*\u2022]|\d+[.)])\s/;
 const HCB_MAIL = /메일\s*\d+통/;
 const HCB_COUNT = /\d+\s*(?:개|통|건|명)/;
+const HCB_BRIEF = /아침\s*브리핑/;
+const HCB_SCHED = /^\s*(?:#{1,6}\s*)?(?:\*\*)?오늘\s*일정(?:\s*[:·(]?\s*\d+\s*[개건]\)?|\s*없음)?(?:\*\*)?\s*$/;
+const hcbHead = s => String(s).trim().replace(/^#{1,6}\s*/, "").replace(/^\*\*|\*\*$/g, "").trim();
 const hcbNums = s => { const out = []; String(s).split(/(\d+)/).forEach((p, i) => out.push(i % 2 ? el("span", { class: "hcb-n", text: p }) : p)); return out; };
 function hcBriefParse(text) {
   const lines = String(text ?? "").replace(/\r/g, "").split("\n");
   if (!/브리핑|아침/.test(text) && !HCB_MAIL.test(text)) return null;
-  let a = -1, b = -1, fence = false;
+  let a = -1, b = -1, s1 = -1, sched = -1, mail = -1, brief = false, fence = false;
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s*```/.test(lines[i])) fence = !fence;
-    if (fence || !HCB_ROW.test(lines[i])) continue;
-    let j = i;
-    while (j + 1 < lines.length && HCB_ROW.test(lines[j + 1])) j++;
-    if (j > i && !HCB_ITEM.test(lines[i - 1] ?? "") && !HCB_ITEM.test(lines[j + 1] ?? "")) { a = i; b = j; break; }
-    i = j;
+    if (/^\s*```/.test(lines[i])) { fence = !fence; continue; }
+    if (fence) continue;
+    if (!brief && HCB_BRIEF.test(lines[i])) brief = true;
+    if (sched < 0 && HCB_SCHED.test(lines[i])) sched = i;
+    if (mail < 0 && !HCB_ITEM.test(lines[i]) && HCB_MAIL.test(lines[i])) mail = i;
+    if (a < 0 && HCB_ROW.test(lines[i])) {
+      let j = i;
+      while (j + 1 < lines.length && HCB_ROW.test(lines[j + 1])) j++;
+      const solo = !HCB_ITEM.test(lines[i - 1] ?? "") && !HCB_ITEM.test(lines[j + 1] ?? "");
+      if (j > i && solo) { a = i; b = j; }
+      else if (j === i && solo && s1 < 0) s1 = i;
+      i = j;
+    }
   }
-  if (a < 0) return null;
-  let h = a - 1;
-  while (h >= 0 && !lines[h].trim()) h--;
-  const head = h >= 0 && lines[h].trim().length <= 24 && !/[.!?요]$/.test(lines[h].trim()) ? lines[h].trim() : "";
-  const pre = lines.slice(0, head ? h : a).join("\n").trim();
-  return { pre, head, rows: lines.slice(a, b + 1).map(l => ({ text: l.replace(/^\s*[-*\u2022]\s+/, "").trim() })), post: lines.slice(b + 1) };
+  if (a >= 0) {
+    let h = a - 1;
+    while (h >= 0 && !lines[h].trim()) h--;
+    const head = h >= 0 && lines[h].trim().length <= 24 && !/[.!?요]$/.test(lines[h].trim()) ? hcbHead(lines[h]) : "";
+    const pre = lines.slice(0, head ? h : a).join("\n").trim();
+    return { pre, head, rows: lines.slice(a, b + 1).map(l => ({ text: l.replace(/^\s*[-*\u2022]\s+/, "").trim() })), post: lines.slice(b + 1) };
+  }
+  if (!brief || (mail < 0 && sched < 0)) return null;
+  if (sched >= 0) {
+    let r = sched + 1;
+    while (r < lines.length && !lines[r].trim()) r++;
+    const hasOne = r < lines.length && HCB_ROW.test(lines[r]) && !HCB_ITEM.test(lines[r + 1] ?? "");
+    return {
+      pre: lines.slice(0, sched).join("\n").trim(),
+      head: hcbHead(lines[sched]),
+      rows: hasOne ? [{ text: lines[r].replace(/^\s*[-*\u2022]\s+/, "").trim() }] : [],
+      post: lines.slice(hasOne ? r + 1 : sched + 1),
+    };
+  }
+  if (s1 >= 0 && (mail < 0 || s1 < mail)) {
+    let h = s1 - 1;
+    while (h >= 0 && !lines[h].trim()) h--;
+    const head = h >= 0 && lines[h].trim().length <= 24 && !/[.!?요]$/.test(lines[h].trim()) ? hcbHead(lines[h]) : "";
+    return {
+      pre: lines.slice(0, head ? h : s1).join("\n").trim(),
+      head,
+      rows: [{ text: lines[s1].replace(/^\s*[-*\u2022]\s+/, "").trim() }],
+      post: lines.slice(s1 + 1),
+    };
+  }
+  return { pre: lines.slice(0, mail).join("\n").trim(), head: "", rows: [], post: lines.slice(mail) };
 }
 function hcBriefNode(text) {
   const p = hcBriefParse(text);
@@ -138,15 +173,15 @@ function hcBriefNode(text) {
   const kids = [];
   if (p.pre) kids.push(answerNode(p.pre));
   const tag = /브리핑|아침/.test(text) ? el("span", { class: "tag pri", text: TX("home.result.morning") }) : null;
-  const card = el("div", { class: "hcb-card", safeHtml: timeRowsHtml(p.rows) });
+  const card = el("div", { class: "hcb-card", ...(p.rows.length ? { safeHtml: timeRowsHtml(p.rows) } : {}) });
   if (tag || p.head) card.prepend(el("div", { class: "hcb-hd" }, tag, p.head ? el("span", { class: "hcb-h" }, ...hcbNums(p.head)) : null));
   kids.push(card);
   let plain = [];
   const flush = () => { const s = plain.join("\n").trim(); plain = []; if (s) kids.push(answerNode(s)); };
   for (const l of p.post) {
     if (!l.trim()) { plain.push(l); continue; }
-    if (HCB_MAIL.test(l)) { flush(); kids.push(el("div", { class: "hcb-chip" }, icon("mail"), el("span", {}, ...hcbNums(l.trim())))); }
-    else if (HCB_COUNT.test(l) && l.trim().length <= 40) { flush(); kids.push(el("div", { class: "hcb-ln" }, ...hcbNums(l.trim()))); }
+    if (!HCB_ITEM.test(l) && HCB_MAIL.test(l)) { flush(); kids.push(el("div", { class: "hcb-chip" }, icon("mail"), el("span", {}, ...hcbNums(l.trim())))); }
+    else if (!HCB_ITEM.test(l) && HCB_COUNT.test(l) && l.trim().length <= 40) { flush(); kids.push(el("div", { class: "hcb-ln" }, ...hcbNums(l.trim()))); }
     else plain.push(l);
   }
   flush();
