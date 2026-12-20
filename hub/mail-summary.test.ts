@@ -175,6 +175,7 @@ describe("hub-made mail summaries", () => {
 		expect(trimmed).not.toContain("서명 텍스트");
 		expect(trimmed).not.toContain("이전 스레드 인용 내용");
 		expect(trimSummaryBody("가".repeat(4000)).length).toBe(2500);
+		expect(trimSummaryBody("첫\u200B줄   공백\t\t많음\r\n\r\n\r\n\r\n둘째줄")).toBe("첫줄 공백 많음\n\n둘째줄");
 
 		const t = setup(async () => GOOD);
 		await post(t.deps, { body: raw });

@@ -241,14 +241,16 @@ function oneshotCwd(): string {
 
 export const AGY_WARM_MAX = 2;
 export const AGY_WARM_IDLE_MS = 180_000;
+export const AGY_WARM_PRIMARY_IDLE_MS = 20 * 60_000;
+export const AGY_WARM_MAX_USES = 50;
 const AGY_STAGE_TIMEOUT_MS = 30_000;
 
 type AgyRpcMsg = {
 	id?: number;
 	method?: string;
-	result?: { sessionId?: string; models?: { currentModelId?: string } };
+	result?: { sessionId?: string; models?: { currentModelId?: string }; usage?: { inputTokens?: number; input_tokens?: number; outputTokens?: number; output_tokens?: number } };
 	error?: { code?: number; message?: string };
-	params?: { update?: { sessionUpdate?: string; content?: { text?: string }; used?: number } };
+	params?: { update?: { sessionUpdate?: string; content?: { text?: string }; used?: number; output?: number; outputTokens?: number } };
 };
 
 type AgyWarmWorker = {
@@ -259,6 +261,7 @@ type AgyWarmWorker = {
 	busy: boolean;
 	closed: boolean;
 	seq: number;
+	uses: number;
 	currentModelId?: string;
 	readySid?: string;
 	readyModelId?: string;
@@ -277,9 +280,11 @@ function notifyAgyWaiter(): void {
 	agyWaiters.shift()?.();
 }
 
+export const agyWarmIdleMs = (w: AgyWarmWorker): number => (agyWarmPool[0] === w ? AGY_WARM_PRIMARY_IDLE_MS : AGY_WARM_IDLE_MS);
+
 function armIdleTimer(w: AgyWarmWorker): void {
 	clearTimeout(w.idleTimer);
-	w.idleTimer = setTimeout(() => killAgyWorker(w), AGY_WARM_IDLE_MS);
+	w.idleTimer = setTimeout(() => killAgyWorker(w), agyWarmIdleMs(w));
 	w.idleTimer.unref?.();
 }
 
@@ -300,6 +305,7 @@ function killAgyWorker(w: AgyWarmWorker): void {
 	w.readyModelId = undefined;
 	const idx = agyWarmPool.indexOf(w);
 	if (idx >= 0) agyWarmPool.splice(idx, 1);
+	if (idx === 0 && agyWarmPool[0] && !agyWarmPool[0].busy && !agyWarmPool[0].closed) armIdleTimer(agyWarmPool[0]);
 	killAgent(w.proc);
 	if (w.isolated) rmSync(w.dir, { recursive: true, force: true });
 	w.onClose?.();
@@ -335,6 +341,7 @@ function spawnAgyWorker(): AgyWarmWorker {
 		busy: true,
 		closed: false,
 		seq: 0,
+		uses: 0,
 		send: obj => {
 			if (!w.closed) writeQuietly(proc.stdin, `${JSON.stringify(obj)}\n`);
 		},
@@ -482,6 +489,7 @@ async function callAgyAcpWarm(prompt: string, target: string, timeout: number, s
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let text = "";
 	let inputTokens = 0;
+	let outputTokens = 0;
 	let firstTokenMs: number | undefined;
 	let rpcError: string | undefined;
 	let timedOut = false;
@@ -554,10 +562,17 @@ async function callAgyAcpWarm(prompt: string, target: string, timeout: number, s
 				if (u?.sessionUpdate === "agent_message_chunk" && typeof u.content?.text === "string") {
 					if (firstTokenMs === undefined) firstTokenMs = Date.now() - started;
 					text += u.content.text;
-				} else if (u?.sessionUpdate === "usage_update" && typeof u.used === "number") {
-					inputTokens = Math.max(inputTokens, u.used);
+				} else if (u?.sessionUpdate === "usage_update") {
+					if (typeof u.used === "number") inputTokens = Math.max(inputTokens, u.used);
+					const out = typeof u.outputTokens === "number" ? u.outputTokens : typeof u.output === "number" ? u.output : 0;
+					if (out > 0) outputTokens = Math.max(outputTokens, out);
 				}
 			} else if (promptId && msg.id === promptId) {
+				const ru = msg.result?.usage;
+				const inp = ru?.inputTokens ?? ru?.input_tokens;
+				const out = ru?.outputTokens ?? ru?.output_tokens;
+				if (typeof inp === "number" && inp > 0) inputTokens = Math.max(inputTokens, inp);
+				if (typeof out === "number" && out > 0) outputTokens = Math.max(outputTokens, out);
 				finish(true);
 			}
 		};
@@ -593,12 +608,18 @@ async function callAgyAcpWarm(prompt: string, target: string, timeout: number, s
 		killAgyWorker(w);
 		return undefined;
 	}
-	w.busy = false;
-	armIdleTimer(w);
-	void stageAgyWorker(w, target);
-	notifyAgyWaiter();
+	w.uses++;
+	if (w.uses >= AGY_WARM_MAX_USES) {
+		killAgyWorker(w);
+		prewarmAgyPool();
+	} else {
+		w.busy = false;
+		armIdleTimer(w);
+		void stageAgyWorker(w, target);
+		notifyAgyWaiter();
+	}
 	return logCall(
-		{ text: text.trim(), inputTokens, outputTokens: 0, ms: Date.now() - started, ...(firstTokenMs !== undefined ? { firstTokenMs } : {}) },
+		{ text: text.trim(), inputTokens, outputTokens, ms: Date.now() - started, ...(firstTokenMs !== undefined ? { firstTokenMs } : {}) },
 		`agy/${target}`,
 		reused ? "warm" : "one-shot",
 	);

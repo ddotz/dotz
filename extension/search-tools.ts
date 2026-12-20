@@ -676,20 +676,20 @@ export function searchTools(dataDir: string, home = homedir(), opts?: { rgBin?: 
 	return [
 		{
 			name: "dotz_search",
-			description: "Read-only fast code/text search (ripgrep) across files or directories. Prefer this over `run_command` with `rg`/`grep`. Skips `.git`, `node_modules`, and secret paths.",
+			description: "Fast ripgrep search (prefer over shell rg/grep). Skips .git/node_modules/secrets.",
 			parameters: {
 				type: "object",
 				properties: {
-					pattern: { type: "string", description: "Regex pattern (or literal string when literal=true) to search for." },
-					path: { type: "string", description: "Directory or file to search (defaults to current working directory)." },
-					paths: { type: "array", items: { type: "string" }, description: "Multiple directories or files to search." },
-					glob: { type: "string", description: "Optional file glob filter, e.g. '*.ts' or '!*.test.ts'." },
-					literal: { type: "boolean", description: "Treat pattern as a fixed literal string instead of regex." },
-					ignore_case: { type: "boolean", description: "Case-insensitive search." },
-					context: { type: "integer", description: "Context lines before/after each match (0-20, like rg -C)." },
-					files_only: { type: "boolean", description: "Return matching file paths only (like rg -l)." },
-					count: { type: "boolean", description: "Return match count per file (like rg -c)." },
-					max_results: { type: "integer", description: "Max matches/files to return (default 50, max 200)." },
+					pattern: { type: "string", description: "Regex (or literal if literal=true)." },
+					path: { type: "string", description: "File or dir (def cwd)." },
+					paths: { type: "array", items: { type: "string" }, description: "Multiple paths." },
+					glob: { type: "string", description: "File glob, e.g. '*.ts', '!*.test.ts'." },
+					literal: { type: "boolean", description: "Fixed string match." },
+					ignore_case: { type: "boolean", description: "Case-insensitive." },
+					context: { type: "integer", description: "Context lines 0-20." },
+					files_only: { type: "boolean", description: "Matching paths only (-l)." },
+					count: { type: "boolean", description: "Match count per file (-c)." },
+					max_results: { type: "integer", description: "Max hits (def 50, max 200)." },
 				},
 				required: ["pattern"],
 			},
@@ -699,15 +699,15 @@ export function searchTools(dataDir: string, home = homedir(), opts?: { rgBin?: 
 		},
 		{
 			name: "dotz_find",
-			description: "Read-only fast file and directory listing/search. Prefer this over `run_command` with `find`/`fd`/`ls` (and use max_depth=1 to list a directory). Skips `.git`, `node_modules`, and secret paths.",
+			description: "Fast file/dir listing (prefer over shell find/fd/ls; max_depth=1 for ls). Skips .git/node_modules/secrets.",
 			parameters: {
 				type: "object",
 				properties: {
-					path: { type: "string", description: "Root directory to scan (defaults to current working directory)." },
-					pattern: { type: "string", description: "Optional glob pattern matched against relative path or filename, e.g. '*.ts' or '*agy*'." },
-					type: { type: "string", enum: ["file", "dir", "all"], description: "Entry type filter (default 'all')." },
-					max_depth: { type: "integer", description: "Maximum directory depth to descend (default 6, max 12; use 1 for ls)." },
-					max_results: { type: "integer", description: "Max entries to return (default 100, max 300)." },
+					path: { type: "string", description: "Root dir (def cwd)." },
+					pattern: { type: "string", description: "Glob against rel path or name." },
+					type: { type: "string", enum: ["file", "dir", "all"], description: "Type filter (def all)." },
+					max_depth: { type: "integer", description: "Max depth 1-12 (def 6; 1=ls)." },
+					max_results: { type: "integer", description: "Max entries (def 100, max 300)." },
 				},
 			},
 			async execute(_id, p) {

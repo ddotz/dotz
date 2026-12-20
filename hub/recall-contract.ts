@@ -67,35 +67,40 @@ export function recallContract(data: string, pkg: string, opts: { modeInSystem?:
 	const light = opts.light === true;
 	const nowMs = opts.now ?? Date.now();
 	const tz = typeof cfgObj.identity?.timezone === "string" && cfgObj.identity.timezone.trim() ? cfgObj.identity.timezone.trim() : undefined;
+	const scopedConv = Boolean(opts.conv && opts.conv !== "main");
+	const scopedChannel = opts.conv?.startsWith("ch:") ? opts.conv : undefined;
 	const slimRecipes = opts.conv === "quick" || Boolean(opts.conv?.startsWith("mail:"));
+	const slimExtra = scopedConv && opts.conv !== "quick";
 	const chain = [...(base === "en" ? [] : [join(data, `MODE.${base}.md`), join(pkg, `MODE.${base}.md`)]), join(data, "MODE.md"), join(pkg, "MODE.md")];
 	const zeleOn = cfgObj.zele?.enabled !== false;
 	const modeFile = chain.find(existsSync) ?? join(pkg, "MODE.md");
 	const modeText = file(modeFile, 30000);
 	const fullMode = zeleOn ? modeText : dropSection(modeText, "## Mail and calendar");
 	const mode = light ? quickMode(fullMode) : fullMode;
-	const features = featurePrompt(data, "orchestrator", undefined, undefined, { off: !light, recipes: !slimRecipes });
+	const features = featurePrompt(data, "orchestrator", undefined, undefined, { off: !light && !scopedConv, recipes: !slimRecipes, compact: light || scopedConv });
 	const stateFile = join(data, "state.json");
 	const setupsFile = join(data, "channel-setups.json");
 	const rules = sessionRules(file(join(data, "RULES.md"), Number.POSITIVE_INFINITY)).slice(0, 12000);
 	const ownerFile = join(data, "memory", "owner.md");
 	const owner = newestLines(file(ownerFile, Number.POSITIVE_INFINITY), ownerFile);
 	const boundaries = boundaryEntries(file(join(data, "memory", "boundaries.md"), Number.POSITIVE_INFINITY));
-	const extraMemory = renderExtraMemory(join(data, "memory"));
+	const extraMemory = renderExtraMemory(join(data, "memory"), slimExtra ? { indexOnly: true } : undefined);
 	const urgentLedger = renderUrgentLedger(data, nowMs, 360, { tz });
 	const recentCorrections = renderRecentCorrections(data, nowMs, 360, { convKey: opts.conv, tz });
 	const memory = [owner, boundaries, extraMemory, urgentLedger, recentCorrections].filter(Boolean).join("\n\n");
 	const note = yesterdayNoteIn(data, cfgObj, nowMs);
-	const parts = { identity: identityText(data), rules: rules + (features ? `\n\n${features}` : ""), lessons: file(join(data, "LESSONS.md"), 3000), setups: !light && existsSync(setupsFile) ? renderSetups(readFileSync(setupsFile, "utf8")) : "", state: light ? "" : (existsSync(stateFile) && renderState(readFileSync(stateFile, "utf8"), stateFile)) || "{}" };
+	const includeSetups = !light && (!scopedConv || Boolean(scopedChannel));
+	const includeState = !light && !scopedConv;
+	const parts = { identity: identityText(data), rules: rules + (features ? `\n\n${features}` : ""), lessons: file(join(data, "LESSONS.md"), 3000), setups: includeSetups && existsSync(setupsFile) ? renderSetups(readFileSync(setupsFile, "utf8"), undefined, scopedChannel) : "", state: includeState ? (existsSync(stateFile) && renderState(readFileSync(stateFile, "utf8"), stateFile)) || "{}" : "" };
 	const split: RecallParts = { identity: parts.identity, mode, rules, features, lessons: parts.lessons, owner, boundaries, setups: parts.setups, state: parts.state };
 	const sys = opts.modeInSystem === true;
 	if (base === "ko") {
-		const tail = light ? "" : `\n\n작업 채널 설정 (자세한 건 dotz_channel list):\n${parts.setups || "(없음)"}\n\n현재 state.json:\n${parts.state}`;
+		const tail = `${includeSetups ? `\n\n작업 채널 설정 (자세한 건 dotz_channel list):\n${parts.setups || "(없음)"}` : ""}${includeState ? `\n\n현재 state.json:\n${parts.state}` : ""}`;
 		const dayLine = note ? `\n어제의 하루 기억은 ${note}에 있어요. dotz_recall로 줄을 찾을 수 있어요.` : "";
 		return { text: `[dotz] 컨텍스트 압축 뒤 계약을 다시 읽어요${sys ? " (정체성과 계약은 시스템 프롬프트에 있어요)" : ""}:\n\n${sys ? "" : `정체성:\n${parts.identity}\n\n${mode}\n\n`}오너 규칙:\n${parts.rules}\n\n교훈:\n${parts.lessons}\n\n오너 메모리:\n${memory || "(없음)"}${tail}${dayLine}`, parts: split, modeFile };
 	}
 	const reply = base === "en" ? "" : `\n\nReply to the owner in ${languageName(code)} (${code}).`;
-	const tail = light ? "" : `\n\nWork channel setups (dotz_channel list for details):\n${parts.setups || "(none)"}\n\nCurrent state.json:\n${parts.state}`;
+	const tail = `${includeSetups ? `\n\nWork channel setups (dotz_channel list for details):\n${parts.setups || "(none)"}` : ""}${includeState ? `\n\nCurrent state.json:\n${parts.state}` : ""}`;
 	const dayLine = note ? `\nYesterday's day note is ${note}; dotz_recall finds its lines.` : "";
 	return { text: `[dotz] Contract re-read after compaction${sys ? " (your identity and the contract are in your system prompt)" : ""}:\n\n${sys ? "" : `Identity:\n${parts.identity}\n\n${mode}\n\n`}Owner rules:\n${parts.rules}\n\nLessons:\n${parts.lessons}\n\nOwner memory:\n${memory || "(none)"}${tail}${reply}${dayLine}`, parts: split, modeFile };
 }

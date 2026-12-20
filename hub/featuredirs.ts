@@ -221,15 +221,16 @@ const CAP = 12_000;
 export const INLINE_MAX = 400;
 const onDemand = (f: FeatureDir) => `${f.what.replace(/\.?\s*$/, ".")} Read that file before use.`;
 // Enabled bodies for one audience, one heading per feature, cut like the RULES.md block (marker names where to read the rest).
-export function featurePrompt(dataDir: string, role: "orchestrator" | "lanes", warn?: (msg: string) => void, max = CAP, opts: { off?: boolean; recipes?: boolean } = {}): string {
+export function featurePrompt(dataDir: string, role: "orchestrator" | "lanes", warn?: (msg: string) => void, max = CAP, opts: { off?: boolean; recipes?: boolean; compact?: boolean } = {}): string {
 	const all = loadFeatureDirs(dataDir, warn).features;
 	const mine = all.filter(f => f.enabled && f.body && (f.appliesTo === "all" || f.appliesTo === role || (role === "lanes" && f.appliesTo === "workers")));
-	// Off features cost one line each, so a request like "connect X" finds its setup without the full body in every prompt.
 	const off = (opts.off ?? true) && role === "orchestrator" ? all.filter(f => !f.enabled && f.setup) : [];
 	const offText = off.length ? `\n\nOff until the owner asks (then run the setup; it is the whole onboarding):\n${off.map(f => `- ${f.name}: ${f.what.replace(/\.?\s*$/, ".")} Setup: ${(f.rawSetupLen ?? f.setup!.length) <= INLINE_MAX ? f.setup : `the setup line of ${f.file}`}`).join("\n")}` : "";
 	const recipes = (opts.recipes ?? true) ? recipeIndex(dataDir) : "";
 	if (!mine.length && !offText) return recipes;
-	const text = mine.map(f => `### ${f.name} (${f.file}${f.appliesTo === "workers" ? "; pass this to your task workers in their briefs" : ""})\n${f.body.length <= INLINE_MAX ? f.body : onDemand(f)}`).join("\n\n");
+	const text = opts.compact
+		? mine.map(f => `- ${f.name} (${f.file}): ${f.body.length <= 120 ? f.body.replace(/\s+/g, " ").trim() : f.what.replace(/\.?\s*$/, ".")}`).join("\n")
+		: mine.map(f => `### ${f.name} (${f.file}${f.appliesTo === "workers" ? "; pass this to your task workers in their briefs" : ""})\n${f.body.length <= INLINE_MAX ? f.body : onDemand(f)}`).join("\n\n");
 	const body = (text.length > max ? `${text.slice(0, max)}\n[... cut at ${max} characters; read the feature.md named in each heading for the rest]` : text) + offText;
 	return `## Features (shipped ones from ${SHIPPED_ROOT}, the owner's own from ${featuresRoot(dataDir)}; same weight as the owner rules above)\n\n${body.trim()}${recipes ? `\n\n${recipes}` : ""}`;
 }

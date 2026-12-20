@@ -101,7 +101,7 @@ export function workerTool(pi: any, call: HubCall): void {
 		name: "dotz_worker",
 		label: "Dotz worker",
 		description:
-			"Run a worker on a DIFFERENT model or runtime (for same-runtime work, use native subagents). Async by default: returns id immediately and delivers results when done; pass wait=true (max 120s) only for short blocking checks. action=run requires model or runtime; mode=readonly|edit (use readonly for reviews/questions); session_key ONLY for follow-up turns on the exact same task (omit for independent tasks). action=list; action=abort {id}.",
+			"Cross-model/runtime worker (same-runtime->native subagent). Async by default (wait=true <=120s only for short checks). run {model|runtime, prompt, mode? readonly|edit, session_key? (same-task follow-up only)}; list; abort {id}.",
 		parameters: z.object({
 			action: z.enum(["run", "list", "abort"]),
 			id: z.string().optional(),

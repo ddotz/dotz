@@ -16,6 +16,7 @@ import { transcriptItems } from "../activity.ts";
 import { adapters } from "./index.ts";
 import { en } from "../i18n-en.ts";
 import { ko } from "../i18n-ko.ts";
+import { markSteers } from "../steer-mark.ts";
 import type { AgentEvent, AgentProcess, SpawnOpts } from "./types.ts";
 
 const FAKE = join(import.meta.dir, "fixtures", "fake-agy.ts");
@@ -751,4 +752,16 @@ test("scanParentTranscript marks pre-stop subagents aborted, ignores shell stdou
 	const late = u.update({ sessionUpdate: "tool_call_update", toolCallId: "sub-late", status: "completed", content: [], rawOutput: `Created the following subagent:\n{"conversationId":"${afterStop}","logAbsoluteUri":"file:///tmp/s4.jsonl"}` });
 	expect(u.isToolOpen("sub-late")).toBe(false);
 	expect(late.some(e => e.type === "subagent" && e.update.status === "running")).toBe(false);
+});
+
+test("early queued steers on a fresh agy process receive [dotz-steer] exactly once when flushed", async () => {
+	const run = start();
+	markSteers(run.proc, "deadbeef12345678");
+	run.proc.send("first prompt", "prompt");
+	run.proc.send("early steer", "steer");
+	await run.until(e => e.type === "turn_end");
+	const entries = readFileSync(run.log, "utf8").trim().split("\n").map(l => JSON.parse(l) as { method?: string; params?: { prompt?: { text?: string }[] } });
+	const sent = entries.filter(e => e.method === "session/prompt").map(e => e.params?.prompt?.[0]?.text ?? "").join("\n");
+	const marks = sent.match(/\[dotz-steer:deadbeef12345678\]/g) ?? [];
+	expect(marks).toHaveLength(1);
 });

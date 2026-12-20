@@ -176,9 +176,9 @@ const formatSize = (bytes: number): string => (bytes < 1024 ? `${bytes}B` : `${(
 
 const isFsNoise = (e: unknown): boolean => typeof e === "object" && e !== null && ["ENOENT", "EACCES", "ENOTDIR"].includes(String((e as { code?: unknown }).code ?? ""));
 
-export function renderExtraMemory(memoryDir: string, opts: { maxChars?: number; smallBytes?: number } = {}): string {
+export function renderExtraMemory(memoryDir: string, opts: { maxChars?: number; smallBytes?: number; indexOnly?: boolean } = {}): string {
 	const maxChars = opts.maxChars ?? EXTRA_MEMORY_CAP;
-	const smallBytes = opts.smallBytes ?? EXTRA_MEMORY_SMALL_BYTES;
+	const smallBytes = opts.indexOnly ? 0 : (opts.smallBytes ?? EXTRA_MEMORY_SMALL_BYTES);
 	if (!memoryDir || !existsSync(memoryDir)) return "";
 	let names: string[];
 	try {
@@ -266,7 +266,7 @@ export function keepSections(mode: string, headings: readonly string[]): string 
 // Not a list: the old raw slice.
 const PURPOSE_MAX = 120;
 const cut = (s: unknown): string => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > PURPOSE_MAX ? `${t.slice(0, PURPOSE_MAX)}…` : t; };
-export function renderSetups(raw: string, max = 3000): string {
+export function renderSetups(raw: string, max = 3000, channelFilter?: string): string {
 	let list: unknown;
 	try {
 		list = JSON.parse(raw);
@@ -274,8 +274,9 @@ export function renderSetups(raw: string, max = 3000): string {
 		return raw.slice(0, max);
 	}
 	if (!Array.isArray(list)) return raw.slice(0, max);
+	const want = channelFilter?.replace(/^ch:/, "");
 	const text = list
-		.filter(s => s && typeof s === "object")
+		.filter(s => s && typeof s === "object" && (!want || String((s as { channel?: unknown }).channel ?? "") === want))
 		.map(s => `- #${s.name} (ch:${s.channel}): ${cut(s.purpose)}${s.standing ? ` | standing: ${cut(s.standing)} (${s.scope ?? "no limit set"}${s.expires ? `, until ${s.expires}` : ""})` : ""} | logins: ${(s.logins ?? []).join(", ") || "none"} | monitors: ${(s.monitors ?? []).length}`)
 		.join("\n");
 	return text.length > max ? `${text.slice(0, max)}\n[... cut at ${max} characters; dotz_channel list]` : text;

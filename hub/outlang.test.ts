@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { cfg, DATA_DIR, IDENTITY_FILE, OMP } from "./config.ts";
 import { draftApprovalBlock } from "./draft-approval.ts";
 import { isTextEvent, LIMIT_ERROR, OMO_FLAGS, ompFlags, ompOverlay, runnerDeps } from "./model-runner.ts";
-import { AGY_WARM_IDLE_MS, AGY_WARM_MAX, callModel, languageMismatch, lookupModel, modelArgv, modelDeps, needsRewrite, stopAgyWarmPool, tone } from "./outlang.ts";
+import { AGY_WARM_IDLE_MS, AGY_WARM_MAX, AGY_WARM_MAX_USES, AGY_WARM_PRIMARY_IDLE_MS, callModel, languageMismatch, lookupModel, modelArgv, modelDeps, needsRewrite, stopAgyWarmPool, tone } from "./outlang.ts";
 import { ONESHOT_AGENT } from "./runtime/agy-launch.ts";
 import { OMO } from "./runtime/omo-hosts.ts";
 import { clock, flush } from "./runtime/test-clock.ts";
@@ -219,7 +219,7 @@ for await (const chunk of Bun.stdin.stream()) {
 		else if (m.method === "session/set_model") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: {} }) + "\\n");
 		else if (m.method === "session/prompt") {
 			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "reply-" + m.params.sessionId } } } }) + "\\n");
-			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } }) + "\\n");
+			process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 17 } } }) + "\\n");
 		}
 	}
 }
@@ -232,6 +232,8 @@ for await (const chunk of Bun.stdin.stream()) {
 	try {
 		const r1 = await callModel("sys", "first", { timeoutMs: 5000 });
 		expect(r1.text).toBe("reply-s-1");
+		expect(r1.inputTokens).toBe(120);
+		expect(r1.outputTokens).toBe(17);
 		const r2 = await callModel("sys", "second", { timeoutMs: 5000 });
 		expect(r2.text).toBe("reply-s-2");
 		const entries = readFileSync(logFile, "utf8").trim().split("\n").map(l => JSON.parse(l));
@@ -275,6 +277,8 @@ test("tone() caches IDENTITY.md by mtime/size and updates when the file changes"
 test("agy warm pool caps at 2 workers with 3-minute idle TTL and cleans up child process group on stop", async () => {
 	expect(AGY_WARM_MAX).toBe(2);
 	expect(AGY_WARM_IDLE_MS).toBe(180_000);
+	expect(AGY_WARM_PRIMARY_IDLE_MS).toBe(20 * 60_000);
+	expect(AGY_WARM_MAX_USES).toBe(50);
 	Reflect.set(cfg, "runtime", "agy");
 	const dir = mkdtempSync(join(tmpdir(), "dotz-fake-agy-pg-"));
 	const script = join(dir, "fake-agy-pg.ts");

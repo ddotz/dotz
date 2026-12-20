@@ -263,7 +263,7 @@ export function createSelfChat(cfg: SelfChatConfig, deps: SelfChatDeps) {
 		for (let hops = 0; hops <= MAX_REDIRECTS; ) {
 			// Also on every redirect: fetch would read a file: or s3: address too.
 			if (url.protocol !== "https:" && url.origin !== apiOrigin) throw new SelfChatError("not https");
-			const headers = trusted(url) ? { Authorization: `bearer ${await token()}` } : {};
+			const headers: Record<string, string> = trusted(url) ? { Authorization: `bearer ${await token()}` } : {};
 			const answer = new AbortController();
 			const timer = setTimeout(() => answer.abort(), deps.answerTimeoutMs ?? ANSWER_TIMEOUT_MS);
 			let res: Response;

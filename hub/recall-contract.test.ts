@@ -129,3 +129,24 @@ test("recallContract includes yesterday day note, urgent ledger items and today 
 	expect(read.text).toContain("법인카드 정산");
 	expect(read.text).toContain("영어 단어 빼고 써줘");
 });
+
+test("recallContract scopes ch:* sessions to their own channel setup, omits global state and personal memory bodies, and compacts features", () => {
+	const { data, pkg } = install("scoped-ch", "ko");
+	mkdirSync(join(data, "memory"), { recursive: true });
+	mkdirSync(join(data, "features", "f-long"), { recursive: true });
+	writeFileSync(join(data, "memory", "personal.md"), "# 개인 메모\n비밀 간식 7c19\n");
+	writeFileSync(join(data, "channel-setups.json"), JSON.stringify([
+		{ name: "alpha", channel: "111", purpose: "alpha-only-44a1", logins: [], monitors: [] },
+		{ name: "beta", channel: "222", purpose: "beta-other-99b2", logins: [], monitors: [] },
+	]));
+	writeFileSync(join(data, "features", "f-long", "feature.md"), `---\nname: 긴기능\nwhat: 핵심 설명 한 줄\ntrigger: 메시지 도착\nstage: s\napplies_to: orchestrator\ncustom: true\n---\n${"자세한 본문 ".repeat(40)}\n`);
+
+	const ch = recallContract(data, pkg, { conv: "ch:111", modeInSystem: true });
+	expect(ch.text).toContain("alpha-only-44a1");
+	expect(ch.text).not.toContain("beta-other-99b2");
+	expect(ch.text).not.toContain("state marker 5e10");
+	expect(ch.text).toContain("personal.md");
+	expect(ch.text).not.toContain("비밀 간식 7c19");
+	expect(ch.text).toContain("- 긴기능 (");
+	expect(ch.text).not.toContain("### 긴기능 (");
+});

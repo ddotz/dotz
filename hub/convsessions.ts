@@ -26,6 +26,7 @@ import { CONV_KINDS, MAIN, primaryTarget, QUICK, safeDir, sessionKeyOf } from ".
 import type { ResumeSession } from "./sessionresume.ts";
 import { trackTimer } from "./shutdown.ts";
 import { markPark } from "./agent-tree.ts";
+import { headTail } from "./runtime/handover-files.ts";
 
 export type Prompts = ReturnType<typeof createPrompts>;
 export type BgWork = ReturnType<typeof createBgWork>;
@@ -57,7 +58,9 @@ export type ConvDeps = {
 };
 
 const SEED_EVENTS = 20;
-const SEED_CHARS = 6000;
+const SEED_CHARS = 3600;
+const SEED_LINE_MAX = 700;
+const SEED_NOISE_RE = /^(?:(?:서브에이전트|워커)를 시작했어요:|Started (?:subagent|worker):)/i;
 const SWEEP_MS = 60_000;
 
 const readMeta = (file: string): Record<string, unknown> => readJson<Record<string, unknown>>(file) ?? {};
@@ -78,7 +81,9 @@ function forgetSession(c: Conv): void {
 export function seedText(primary: string, events: HubEvent[], max = SEED_CHARS, joined = false): string {
 	const lines = events
 		.filter(e => (e.kind === "message" || (e.kind === "out" && !e.update_key)) && typeof e.text === "string" && e.text.trim())
-		.map(e => `[${String(e.ts).slice(0, 16)}] ${e.kind === "message" ? `owner${e.author ? ` (${e.author})` : ""}` : NAME}: ${String(e.text).replace(/\s+/g, " ").trim()}`);
+		.map(e => ({ e, flat: String(e.text).replace(/\s+/g, " ").trim() }))
+		.filter(({ e, flat }) => !(e.kind === "out" && SEED_NOISE_RE.test(flat)))
+		.map(({ e, flat }) => `[${String(e.ts).slice(0, 16)}] ${e.kind === "message" ? `owner${e.author ? ` (${e.author})` : ""}` : NAME}: ${headTail(flat, SEED_LINE_MAX)}`);
 	const wait = joined ? "This is context, not a request: the incoming message follows in this same turn, and you answer it." : "This is context, not a request: reply with exactly - now. Any new message from the owner comes next as its own turn.";
 	if (!lines.length) return `[dotz gateway] This conversation (${primary}) is new. ${wait}`;
 	let body = lines.join("\n");

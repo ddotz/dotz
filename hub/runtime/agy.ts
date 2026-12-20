@@ -490,10 +490,10 @@ class AgyProcess implements AgentProcess {
 			const merged = [queued[0]!.text];
 			let i = 1;
 			while (i < queued.length && queued[i]!.mode === "steer") merged.push(queued[i++]!.text);
-			this.send(merged.join("\n\n"), "prompt");
-			for (; i < queued.length; i++) this.send(queued[i]!.text, queued[i]!.mode);
+			this.deliver(merged.join("\n\n"), "prompt");
+			for (; i < queued.length; i++) this.deliver(queued[i]!.text, queued[i]!.mode);
 		} else {
-			for (const { text, mode } of queued) this.send(text, mode);
+			for (const { text, mode } of queued) this.deliver(text, mode);
 		}
 	}
 
@@ -539,11 +539,15 @@ class AgyProcess implements AgentProcess {
 		this.activePrompts.add(id);
 	}
 
-	send(text: string, mode: SendMode): void {
+	private deliver(text: string, mode: SendMode): void {
 		if (this.sessionError) return this.refuse(text);
 		if (!this.session) return void this.early.push({ text, mode });
 		if (mode === "followUp" && this.updates.busy && !this.updates.silent) return void this.followUps.push(text);
 		this.prompt(text);
+	}
+
+	send(text: string, mode: SendMode): void {
+		this.deliver(text, mode);
 	}
 	abort(clearQueue?: boolean): void {
 		if (clearQueue) {

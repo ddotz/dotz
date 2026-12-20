@@ -159,26 +159,29 @@ export function createPromptSync(save: (promptSync: PromptSync | undefined) => v
 // `modeInSystem`: identity and MODE are in the system note (modeContract), so the prompt leaves them out and says where they are.
 export function recallText(scope: string, ledger = "", light = false, modeInSystem = false, conv?: string): string {
 	const resolvedConv = conv ?? process.env.DOTZ_CONV ?? (light && scope === quickScope(NAME) ? "quick" : light && /\(mail:[^)\s]+\)/.test(scope) ? "mail:" : undefined);
+	const scopedConv = Boolean(resolvedConv && resolvedConv !== "main");
+	const scopedChannel = resolvedConv?.startsWith("ch:") ? resolvedConv : undefined;
 	const slimRecipes = resolvedConv === "quick" || Boolean(resolvedConv?.startsWith("mail:"));
+	const slimExtra = scopedConv && resolvedConv !== "quick";
 	const stateFile = join(DATA_DIR, "state.json");
-	const state = !light && existsSync(stateFile) ? renderState(readFileSync(stateFile, "utf8"), stateFile) : "{}";
-	// A cut file says so: RULES.md outgrew the old 6000-character cap and silently lost its last lines (blocked commands).
+	const state = !light && !scopedConv && existsSync(stateFile) ? renderState(readFileSync(stateFile, "utf8"), stateFile) : "{}";
 	const whole = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
 	const file = (p: string, max: number) => {
 		const t = whole(p);
 		return t.length > max ? `${t.slice(0, max)}\n[... cut at ${max} characters; read ${p} for the rest]` : t;
 	};
-	const features = featurePrompt(DATA_DIR, "orchestrator", log, undefined, { off: !light, recipes: !slimRecipes });
+	const features = featurePrompt(DATA_DIR, "orchestrator", log, undefined, { off: !light && !scopedConv, recipes: !slimRecipes, compact: light || scopedConv });
 	const rulesBody = sessionRules(whole(paths.rules));
 	const rules = (rulesBody.length > 12000 ? `${rulesBody.slice(0, 12000)}\n[... cut at 12000 characters; read ${paths.rules} for the rest]` : rulesBody) + (features ? `\n\n${features}` : "");
 	const memory = [
 		newestLines(whole(paths.owner), paths.owner),
 		boundaryEntries(whole(paths.boundaries)),
-		renderExtraMemory(join(DATA_DIR, "memory")),
+		renderExtraMemory(join(DATA_DIR, "memory"), slimExtra ? { indexOnly: true } : undefined),
 		renderUrgentLedger(DATA_DIR, undefined, 360, { tz: TZ }),
 		renderRecentCorrections(DATA_DIR, undefined, 360, { convKey: resolvedConv, tz: TZ }),
 	].filter(Boolean).join("\n\n");
-	const text = withReplyLine(msg().recall({ contract: modeInSystem ? undefined : modeContract(light), rules, lessons: file(paths.lessons, LESSONS_MAX_BYTES), memory, ...(light ? {} : { setups: setupsSummary(), state }) }) + (ledger ? `\n\n${ledger}` : "") + (scope ? `\n\n${scope}` : ""));
+	const setupsOpt = light ? {} : scopedChannel ? { setups: setupsSummary(undefined, scopedChannel) } : scopedConv ? {} : { setups: setupsSummary(), state };
+	const text = withReplyLine(msg().recall({ contract: modeInSystem ? undefined : modeContract(light), rules, lessons: file(paths.lessons, LESSONS_MAX_BYTES), memory, ...setupsOpt }) + (ledger ? `\n\n${ledger}` : "") + (scope ? `\n\n${scope}` : ""));
 	const note = yesterdayNote();
 	return note ? `${text}\n${msg().dayNote.line(note)}` : text;
 }

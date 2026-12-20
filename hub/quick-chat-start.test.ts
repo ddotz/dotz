@@ -260,6 +260,19 @@ test("the seed tells the model the message comes in the same turn only when it d
 	expect(sameTurn).not.toContain("reply with exactly -");
 });
 
+test("seedText strips subagent launch noise and head-tail clips oversized entries so conclusions survive", () => {
+	const longReport = `START-MARKER ${"중간내용 ".repeat(250)} END-CONCLUSION-7f9a`;
+	const events = [
+		{ kind: "out", text: "서브에이전트를 시작했어요: Worker A", ts: "2026-12-20T01:00:00Z" },
+		{ kind: "out", text: longReport, ts: "2026-12-20T01:05:00Z" },
+	] as Parameters<typeof seedText>[1];
+	const out = seedText("ch:123", events);
+	expect(out).not.toContain("서브에이전트를 시작했어요: Worker A");
+	expect(out).toContain("START-MARKER");
+	expect(out).toContain("END-CONCLUSION-7f9a");
+	expect(out.length).toBeLessThan(1200);
+});
+
 test("the quick chat waits less than the default before it starts a turn, and no other target does", () => {
 	const coalesceFor = (quick as unknown as { coalesceFor: (target: string, base: number) => number }).coalesceFor;
 	const wait = (quick as unknown as { QUICK_COALESCE_MS: number }).QUICK_COALESCE_MS;

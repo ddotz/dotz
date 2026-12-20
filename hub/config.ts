@@ -265,7 +265,7 @@ export const rotateTokensFor = (runtimeId: string): number => {
 // messages arriving after the turn starts are steered in natively.
 export const DEFAULTS = {
 	rotate_tokens: 400_000, nightly_fresh: true, effort_learn: true, nightly_at: "04:30", nightly_compact_at: 400_000, keep_recent: 40_000, rotate_mb: 50, max_rss_gb: 8, idle_stop_min: 20, worker_idle_min: 5,
-	conv_idle_stop_min: 20,
+	conv_idle_stop_min: 45,
 	orch_keep_recent: 10_000, // orchestrator.keep_recent, in the runtime's own estimate (4 characters per token): 10000 keeps about 40,000 characters of recent conversation at a compaction
 	coalesce_ms: 400, restart_cap_min: 90, stuck_turn_min: 15, reflect_at: "04:40", day_note_at: "04:36", token_audit_at: "04:30", doctor_at: "auto", doctor_mode: "fix", update_at: "04:20", zele_poll_sec: 120, zele_brief_hour: 8, outlang_timeout_s: 30, web_port: 7420,
 } as const;
