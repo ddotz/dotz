@@ -2,7 +2,7 @@ import { APP_FEATURES } from "./app-feature-flags.ts";
 import { appBase, type IntegrationEntry, named } from "./integrations.ts";
 import type { WatchOwner } from "./watch.ts";
 
-export type WatchLike = { name: string; label?: string; command?: string; script?: string; owner?: WatchOwner; session?: { url: string }; approval_minutes?: number };
+export type WatchLike = { name: string; label?: string; command?: string; script?: string; owner?: WatchOwner; session?: { url: string }; approval_minutes?: number; state?: { paused?: string } };
 
 const hostOf = (url: string): string => {
 	try {

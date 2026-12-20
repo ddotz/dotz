@@ -66,9 +66,10 @@ function hubCollectApprovals() {
 function hubQuestionFromNotice(n, subkind = "decision") {
   const parts = ntParts(n), title = parts.title || ntPlain(n.title) || hcLine(n), d = n.decision || null;
   const options = d && Array.isArray(d.options) ? d.options : [];
-  const rawBody = d && options.length ? choiceBody(parts.rest, ntPlain(n.title)) : parts.rest;
-  const fl = typeof fileLines === "function" ? fileLines(rawBody || "") : { text: rawBody || "", files: [] };
+  const fl = typeof fileLines === "function" ? fileLines(parts.rest || "") : { text: parts.rest || "", files: [] };
+  const rawBody = d && options.length ? choiceBody(fl.text, ntPlain(n.title)) : fl.text;
   const extraFiles = Array.isArray(n.files) ? n.files.filter(f => f && f.path) : [];
+  const allFiles = [...fl.files, ...extraFiles].map(f => (n.pc && !f.pc ? { ...f, pc: n.pc } : f));
   const ctx = d ? ntDecCtx(n) : (ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : ""));
   const loginId = ntLoginOf(n) || (d && d.to && d.to.startsWith("auth:") ? d.to.slice(5) : "");
   const isAuth = !!(d && d.to && d.to.startsWith("auth:") && options.length);
@@ -77,8 +78,8 @@ function hubQuestionFromNotice(n, subkind = "decision") {
     id: `q:n:${n.id}`, kind: "question", subkind: isLogin ? "login" : subkind, notice: n, isAuth,
     target: (d && d.to) || n.src || n.open || "", at: ntAt(n), title, rowTitle: title,
     rowSub: [isLogin || isAuth ? TX("home.hub.kind_login") : TX("home.hub.kind_question"), ctx].filter(Boolean).join(" · "),
-    meta: [ctx, ntWhen(n)].filter(Boolean).join(" · "), body: fl.text.trim(),
-    options, files: [...fl.files, ...extraFiles], loginId,
+    meta: [ctx, ntWhen(n)].filter(Boolean).join(" · "), body: rawBody.trim(),
+    options, files: allFiles, loginId,
   };
 }
 
@@ -643,10 +644,7 @@ function hubDetailQuestion(entry, idx, total) {
     HUB.detailText = ""; HUB.fieldVals = [];
   }
   const head = hubHeadNode("pri", TX("home.hub.badge_question", { i: idx, n: total }), entry);
-  const fileChips = entry.files && entry.files.length ? el("div", { class: "hub-atts" }, ...entry.files.map(f => {
-    const name = f.name || String(f.path || "").split("/").pop();
-    return el("div", { class: "hub-att hub-att-ok" }, icon("clip"), el("span", { class: "hub-att-tx", text: [name, f.size].filter(Boolean).join(" · ") }));
-  })) : null;
+  const fileChips = entry.files && entry.files.length ? (typeof filesNode === "function" ? filesNode(entry.files) : el("div", { class: "hub-atts" }, ...entry.files.map(f => el("div", { class: "hub-att hub-att-ok" }, icon("clip"), el("span", { class: "hub-att-tx", text: [f.name || String(f.path || "").split("/").pop(), f.size].filter(Boolean).join(" · ") }))))) : null;
   const bodyNodes = hubBodyNodes(entry.body, entry.notice, entry.id);
   const ctxBlock = bodyNodes.length || fileChips ? el("div", { class: "hub-q-ctx" }, ...bodyNodes, fileChips) : null;
 

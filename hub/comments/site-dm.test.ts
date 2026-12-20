@@ -171,3 +171,70 @@ test("website adapter skips null and primitive items in comments and dm messages
 	const res = await websiteAdapter({ exec }).list(SITE, undefined);
 	expect(res.comments.map(c => c.native)).toEqual(["c1", "dm:r1:m1"]);
 });
+
+test("websiteAdapter.recheck marks deleted comments inside the snapshot window as gone without dropping older windowed ones", async () => {
+	const DAY = 86_400_000;
+	let siteComments = [
+		{ id: "c-old", thread: "post-0", author: "Old", text: "from 20d ago", at: iso(NOW - 20 * DAY) },
+		{ id: "c-anchor", thread: "post-1", author: "Anchor", text: "from 10d ago", at: iso(NOW - 10 * DAY) },
+		{ id: "c-del", thread: "post-2", author: "Deleted", text: "deleted later", at: iso(NOW - 2 * DAY) },
+		{ id: "c-new", thread: "post-2", author: "Live", text: "still here", at: iso(NOW - DAY) },
+	];
+	const exec: Exec = async argv => {
+		const out = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+		if (argv[0] === "read-comments") return out({ comments: siteComments, cursor: "c-1" });
+		if (argv[0] === "read-dm") return out({ messages: [], cursor: "d-1" });
+		return out({ ok: true });
+	};
+	const engine = engineWith(exec);
+	await engine.collect({ force: true });
+	const delDraft = await engine.addDraft(commentId(SITE.key, "c-del"), "답장 초안");
+	if (!delDraft.ok) throw new Error("draft failed");
+
+	// Full 30-day snapshot: c-old aged out of the window, c-del was deleted on the site.
+	siteComments = [
+		{ id: "c-anchor", thread: "post-1", author: "Anchor", text: "from 10d ago", at: iso(NOW - 10 * DAY) },
+		{ id: "c-new", thread: "post-2", author: "Live", text: "still here", at: iso(NOW - DAY) },
+	];
+	const rec = await engine.reconcile({ recheck: true });
+	expect(rec).toMatchObject({ answered: 0, gone: 1, draftsClosed: 1 });
+	const byId = (n: string) => engine.store.comments().find(c => c.native === n)!;
+	expect(byId("c-del").gone).toBe(NOW);
+	expect(engine.unreplied(byId("c-del"))).toBe(false);
+	expect(byId("c-old").gone).toBeUndefined();
+	expect(engine.unreplied(byId("c-old"))).toBe(true);
+	expect(engine.store.drafts().find(d => d.code === delDraft.draft.code)).toMatchObject({ status: "answered", closedReason: "deleted" });
+});
+
+test("websiteAdapter.recheck honors explicit gone and complete:true even when comments array is empty", async () => {
+	let payload: Record<string, unknown> = {
+		comments: [
+			{ id: "c1", thread: "post-1", author: "A", text: "first", at: iso(NOW - 5000) },
+			{ id: "c2", thread: "post-1", author: "B", text: "second", at: iso(NOW - 4000) },
+		],
+		cursor: "c-1",
+	};
+	const exec: Exec = async argv => {
+		const out = (v: unknown) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" });
+		if (argv[0] === "read-comments") return out(payload);
+		if (argv[0] === "read-dm") return out({ messages: [], cursor: "d-1" });
+		return out({ ok: true });
+	};
+	const engine = engineWith(exec);
+	await engine.collect({ force: true });
+
+	// Empty snapshot without complete:true does NOT false-positive.
+	payload = { comments: [], cursor: "c-2" };
+	expect(await engine.reconcile({ recheck: true })).toMatchObject({ gone: 0 });
+
+	// Explicit gone marks c1 even with empty comments.
+	payload = { comments: [], gone: ["c1"], cursor: "c-3" };
+	expect(await engine.reconcile({ recheck: true })).toMatchObject({ gone: 1 });
+	expect(engine.store.comments().find(c => c.native === "c1")?.gone).toBe(NOW);
+	expect(engine.store.comments().find(c => c.native === "c2")?.gone).toBeUndefined();
+
+	// complete:true marks remaining absent c2 gone.
+	payload = { comments: [], complete: true, cursor: "c-4" };
+	expect(await engine.reconcile({ recheck: true })).toMatchObject({ gone: 1 });
+	expect(engine.store.comments().find(c => c.native === "c2")?.gone).toBe(NOW);
+});

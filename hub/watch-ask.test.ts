@@ -77,6 +77,21 @@ test("reconnecting a watch with no approval gate runs its check once", async () 
 	expect([outcome.approved, readFileSync(counter, "utf8").trim().split("\n")]).toEqual([false, ["run"]]);
 });
 
+test("reconnecting an auto-paused watch without approval_minutes unpauses it and runs its check", async () => {
+	const counter = join(DATA_DIR, "paused-reconnect.txt");
+	writeFileSync(counter, "");
+	addWatch({ name: "paused-site", command: `echo ok >> '${counter}'`, every_minutes: 10, on: "fail", to: "alert" }, "");
+	const w = allWatches().find(x => x.name === "paused-site")!;
+	w.state.paused = "generic";
+	w.state.fails = 5;
+	const outcome = reconnectWatch(w);
+	await outcome.done;
+	expect(outcome.approved).toBe(false);
+	expect(w.state.paused).toBeUndefined();
+	expect(w.state.fails).toBe(0);
+	expect(readFileSync(counter, "utf8").trim().split("\n")).toEqual(["ok"]);
+});
+
 const posted = (w: Watch, n: Note) => ({ ...issueEvent(w, n), card_ids: [`watches:${w.name}`] });
 const cardOf = (name: string) => listNotices(300).items.find(n => n.decision?.card_id === `watches:${name}`)!;
 

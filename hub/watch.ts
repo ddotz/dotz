@@ -532,9 +532,14 @@ const clearTimers = () => { for (const t of timers.values()) clearTimeout(t); ti
 // Shutdown: no watch runs again.
 export function stopWatches(): void { stopped = true; clearTimers(); }
 
-export function runWatch(idOrName: string): Promise<void> {
+export function runWatch(idOrName: string, unpause = false): Promise<void> {
 	const w = items.find(x => x.id === idOrName || x.name === idOrName);
-	return w ? run(w) : Promise.resolve();
+	if (!w) return Promise.resolve();
+	if (unpause && w.state.paused) {
+		if (w.state.fails) w.state.failSince = Date.now();
+		w.state.paused = w.state.approvalAskedAt = w.state.nextAt = w.state.skipAlerts = undefined; w.state.kindFails = 0; save();
+	}
+	return run(w);
 }
 
 // The owner said yes: write the approval file (valid for approval_minutes), start a fresh round of retries, run now. A yes while

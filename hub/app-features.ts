@@ -129,9 +129,13 @@ export function setFeature(dataDir: string, app: string, id: unknown, on: unknow
 }
 
 /** Runs one watch the app owns (다시 시도 / 다시 연결). Not the app's = 404. The owner's tap is his yes: a watch behind an approval gate
- * (approval_minutes, e.g. a login that sends a push to his phone) is approved, which runs it with the approval; a plain run would only report that it waits. */
-export async function retryInternal(dataDir: string, app: string, watch: unknown, watches: readonly WatchLike[], run: (name: string) => Promise<void>, approve?: (name: string) => void): Promise<void> {
+ * (approval_minutes, e.g. a login that sends a push to his phone) is approved, which runs it with the approval; any other watch (including one auto-paused) unpauses and runs once. */
+export async function retryInternal(dataDir: string, app: string, watch: unknown, watches: readonly WatchLike[], run: (name: string, unpause?: boolean) => Promise<void>, approve?: (name: string) => void): Promise<{ approved: boolean }> {
 	if (typeof watch !== "string" || !(ownedWatches(dataDir, watches).get(app) ?? []).includes(watch)) throw new SettingsError(`${String(watch)}: 이 앱의 내부 기능이 아니에요`, 404);
-	if (approve && watches.find(w => w.name === watch)?.approval_minutes) approve(watch);
-	else await run(watch);
+	if (approve && watches.find(w => w.name === watch)?.approval_minutes) {
+		approve(watch);
+		return { approved: true };
+	}
+	await run(watch, true);
+	return { approved: false };
 }

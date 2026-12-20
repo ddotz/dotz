@@ -256,7 +256,7 @@ const offChip = (f, why) => fileChip(f.name, why, { cls: "off" });
 const imgNo = n => el("span", { class: "tag img-no", text: typeof n === "number" ? TX("chat.att.image_n", { n }) : n });
 // sibs: the images of the same message, the lightbox pages through them.
 // What a press on a file's chip opens, one rule for every chip of a made or attached file: the reader for a text file, the canvas for this computer's HTML page, else the file in a tab.
-const fileOpen = (f, name = f.name) => VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) } : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) } : { href: fileUrl(f.path, false, f.pc) };
+const fileOpen = (f, name = f.name) => VID_RE.test(name) ? { onclick: () => lightbox(f.path, name, f.pc) } : VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) } : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) } : { href: fileUrl(f.path, false, f.pc) };
 function fileItem(f, n = 0, sibs = null) {
   const name = f.name || f.path;
   const img = IMG_RE.test(name), vid = !img && VID_RE.test(name);
@@ -270,7 +270,7 @@ function fileItem(f, n = 0, sibs = null) {
     main = el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, sibs) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }));
     fbox = el("div", { class: "fbox" }, main, dlLink, editBtn);
   } else if (vid) {
-    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, preload: "metadata", muted: true, src: fileUrl(f.path, false, f.pc) });
+    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, "webkit-playsinline": "", preload: "metadata", muted: true, src: fileUrl(f.path, false, f.pc) });
     vEl.addEventListener("loadedmetadata", () => {
       try { if (vEl.currentTime === 0 && vEl.duration > 0.1) vEl.currentTime = 0.05; } catch { return; }
     }, { once: true });
@@ -286,6 +286,7 @@ function fileItem(f, n = 0, sibs = null) {
   const off = why => { if (item.isConnected || item.parentNode) item.replaceWith(offChip(f, why)); };
   const head = fetch(fileUrl(f.path, false, f.pc), { method: "HEAD" });
   if (img) main.querySelector("img").onerror = () => head.then(r => off(r.ok ? TX("chat.att.cant_open") : refusedNote(r)), () => off(TX("chat.att.cant_check")));
+  if (vid) main.querySelector("video").onerror = () => head.then(r => { if (!r.ok) off(refusedNote(r)); }, () => off(TX("chat.att.cant_check")));
   head.then(r => {
     if (!r.ok) return off(refusedNote(r));
     const len = Number(r.headers.get("content-length") || 0), m = !img && !vid && main.querySelector(".fi-m");
@@ -372,7 +373,7 @@ function lightbox(path, name, pc, list) {
 // only while it shows. Esc is the dialog's own, the back gesture is dialogHist's.
 function lightboxAt(items, start) {
   const many = items.length > 1, title = el("span", { class: "lb-n" }), tab = el("a", { target: "_blank", rel: "noopener" }, TX("chat.att.new_tab")), dl = el("a", {}, TX("chat.att.download")), where = el("div");
-  const img = el("img", { draggable: "false" }), vid = el("video", { class: "lb-vid", controls: true, playsinline: true, autoplay: true, hidden: true }), pts = new Map(), navs = [];
+  const img = el("img", { draggable: "false" }), vid = el("video", { class: "lb-vid", controls: true, playsinline: true, "webkit-playsinline": "", preload: "metadata", hidden: true }), pts = new Map(), navs = [];
   let i = 0, blob = "", z = 1, x = 0, y = 0, pinch = null, drag = null, tapAt = 0;
   const box = el("div", { class: "lb-img", tabindex: "-1", autofocus: true, onclick: ev => { if (ev.target === ev.currentTarget) d.close(); } }, img, vid);
   const stopVid = () => { vid.pause(); vid.removeAttribute("src"); vid.load(); };
@@ -388,6 +389,7 @@ function lightboxAt(items, start) {
     if (isVid) {
       img.hidden = true; img.removeAttribute("src");
       vid.hidden = false; vid.src = src;
+      try { const p = vid.play(); if (p && typeof p.catch === "function") p.catch(() => { /* autoplay blocked */ }); } catch { /* autoplay blocked */ }
     } else {
       vid.hidden = true;
       img.hidden = false; img.src = src; img.alt = f.name;

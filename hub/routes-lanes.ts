@@ -577,7 +577,7 @@ export async function routeLanes(req: Request, url: URL, parts: string[], agent 
 			// Run one watch now (the peer action `watch run`, hub/peer-monitor.ts); the round runs behind the request.
 			if (req.method === "POST" && parts[2] && parts[3] === "run") {
 				if (!allWatches().some(w => w.id === parts[2] || w.name === parts[2])) return json({ error: `no watch ${parts[2]}` }, 404);
-				void runWatch(parts[2]).catch(e => log(`watch run failed: ${(e as Error).message}`));
+				void runWatch(parts[2], true).catch(e => log(`watch run failed: ${(e as Error).message}`));
 				return json({ ok: true });
 			}
 			if (req.method === "POST") return json({ ok: true, watch: addWatch(await body(req), existsSync(paths.rules) ? readFileSync(paths.rules, "utf8") : "") });

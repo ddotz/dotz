@@ -136,18 +136,18 @@ describe("features view", () => {
 			rmSync(flag, { force: true });
 		}
 	});
-	test("다시 시도 runs only a watch the app owns", async () => {
-		const ran: string[] = [];
-		await retryInternal(data, "instagram", "ig-site-login", W, async n => void ran.push(n));
-		expect(ran).toEqual(["ig-site-login"]);
-		await expect(retryInternal(data, "instagram", "kakao-new", W, async n => void ran.push(n))).rejects.toThrow("내부 기능이 아니에요");
-		expect(ran).toEqual(["ig-site-login"]);
+	test("다시 시도 runs only a watch the app owns and requests unpause", async () => {
+		const ran: [string, boolean | undefined][] = [];
+		const r = await retryInternal(data, "instagram", "ig-site-login", W, async (n, u) => void ran.push([n, u]));
+		expect([r.approved, ran]).toEqual([false, [["ig-site-login", true]]]);
+		await expect(retryInternal(data, "instagram", "kakao-new", W, async (n, u) => void ran.push([n, u]))).rejects.toThrow("내부 기능이 아니에요");
+		expect(ran).toEqual([["ig-site-login", true]]);
 	});
 	test("다시 연결 of a watch behind an approval gate approves it (the tap is the owner's yes) instead of a plain run that only waits", async () => {
 		const ran: string[] = [], approved: string[] = [];
 		const gated = W.map(w => (w.name === "ig-site-login" ? { ...w, approval_minutes: 30 } : w));
-		await retryInternal(data, "instagram", "ig-site-login", gated, async n => void ran.push(n), n => void approved.push(n));
-		expect([ran, approved]).toEqual([[], ["ig-site-login"]]);
+		const r = await retryInternal(data, "instagram", "ig-site-login", gated, async n => void ran.push(n), n => void approved.push(n));
+		expect([r.approved, ran, approved]).toEqual([true, [], ["ig-site-login"]]);
 	});
 	test("a watch that exits 0 but says it is logged out (DOTZ_DISCONNECTED) is a down row with 다시 연결, not 정상", () => {
 		const w = watch("acme-login");

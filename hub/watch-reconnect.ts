@@ -5,13 +5,13 @@ import { watchCardId, watchSubject } from "./watch-ask.ts";
 import { watchConnection } from "./watch-status.ts";
 import { watchLabel } from "./workchannels.ts";
 
-/** 다시 연결: a disconnected watch behind an approval gate (a login that sends a push to the owner's phone) is approved, which runs it; any other watch runs once. `done` is the run. */
+/** 다시 연결: a disconnected watch behind an approval gate (a login that sends a push to the owner's phone) is approved, which runs it; any other watch (including one auto-paused after failures) unpauses and runs once. `done` is the run. */
 export function reconnectWatch(w: Watch): { approved: boolean; done: Promise<void> } {
 	if (w.approval_minutes && watchConnection(w).state === "disconnected") {
 		approveWatch(w.id);
 		return { approved: true, done: Promise.resolve() };
 	}
-	return { approved: false, done: runWatch(w.name) };
+	return { approved: false, done: runWatch(w.name, true) };
 }
 
 /** The owner pressed 다시 연결 on the card `notice` (its id in the notice store) of the watch issue `question`: the watch it names reconnects, no model
