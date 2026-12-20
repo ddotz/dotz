@@ -116,11 +116,31 @@ function loadConfig(): Config {
 export const cfg: Config = loadConfig();
 // Model + thinking level a section of config.json selects; omp takes them as one `--model <model>:<thinking>` selector.
 export const DEFAULT_MODEL = { model: "anthropic/claude-opus-5-5", thinking: "medium" };
+export type DefaultModelResolver = (role: "primary" | "worker", runtimeRole: "orchestrator" | "lane", rtOverride?: string) => string;
+let defaultModelResolver: DefaultModelResolver | undefined;
+export const setDefaultModelResolver = (fn: DefaultModelResolver | undefined): void => {
+	defaultModelResolver = fn;
+};
 const targetOf = (t: FallbackTarget): TargetModels => cfg.models?.[t] ?? {};
+const defaultForTarget = (t: FallbackTarget): { model: string; thinking: string } => {
+	const runtimeRole: "orchestrator" | "lane" = t === "orchestrator" ? "orchestrator" : "lane";
+	const rtOverride = t === "workers" ? workerRuntime() : undefined;
+	if (defaultModelResolver) {
+		return parseSelector(defaultModelResolver(t === "workers" ? "worker" : "primary", runtimeRole, rtOverride));
+	}
+	const rt = rtOverride ?? cfg[runtimeRole === "lane" ? "lanes" : "orchestrator"]?.runtime ?? cfg.runtime;
+	if (rt === "agy") return { model: "agy/gemini-4-neon", thinking: "medium" };
+	return t === "workers" ? parseSelector(DEFAULT_WORKER_MODEL) : DEFAULT_MODEL;
+};
 // A target that names a model but no thinking level runs that model at its sweet spot (hub/model-effort.ts); a level in config.json wins.
 const modelOf = (t: FallbackTarget) => {
-	const c = targetOf(t), model = c.model ?? DEFAULT_MODEL.model;
-	return { model, thinking: c.thinking ?? sweetSpot(model).effort };
+	const c = targetOf(t);
+	if (c.model) {
+		const p = splitThinking(c.model);
+		return { model: p.model, thinking: c.thinking ?? p.thinking ?? sweetSpot(p.model).effort };
+	}
+	const d = defaultForTarget(t);
+	return { model: d.model, thinking: c.thinking ?? d.thinking };
 };
 export const orchestratorModel = () => modelOf("orchestrator");
 export const lanesModel = () => modelOf("lanes");
@@ -128,9 +148,15 @@ export const selectorOf = (m: { model: string; thinking: string }) => `${m.model
 // Model the lanes' task workers (implementation, tests, renders, grind) run on: a "<model>:<thinking>" selector, set per run through an omp overlay.
 export const DEFAULT_WORKER_MODEL = "anthropic/claude-sonnet-5-5:high";
 export function workerModel(): string {
-	const w = targetOf("workers"), d = splitThinking(DEFAULT_WORKER_MODEL);
-	const model = w.model ?? d.model, thinking = w.thinking ?? (w.model ? (splitThinking(w.model).thinking ? undefined : sweetSpot(w.model).effort) : d.thinking);
-	return thinking ? `${model}:${thinking}` : model;
+	const w = targetOf("workers");
+	if (w.model) {
+		const p = splitThinking(w.model);
+		const thinking = w.thinking ?? p.thinking ?? sweetSpot(p.model).effort;
+		return thinking ? `${p.model}:${thinking}` : p.model;
+	}
+	const d = defaultForTarget("workers");
+	const thinking = w.thinking ?? d.thinking;
+	return thinking ? `${d.model}:${thinking}` : d.model;
 }
 export const workerRuntime = (): string | undefined => targetOf("workers").runtime || undefined;
 export const modelRuntimes = (): Record<string, string> => ({ ...(cfg.models?.model_runtimes ?? {}) });

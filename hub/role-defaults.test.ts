@@ -231,3 +231,22 @@ gemini-helium-xhigh            Gemini Helium (XHigh)
 	expect(roleDefault("worker", { runtime: "agy", models: future })).toBe("agy/gemini-lithium:medium");
 	expect(roleDefault("lookup", { runtime: "agy", models: future })).toBe("agy/gemini-lithium:medium");
 });
+
+test("claude runtime and single-model anthropic catalog pick dynamically instead of hardcoded unavailable models", () => {
+	const singleSonnet = [
+		{ selector: "anthropic/claude-sonnet-5-5", provider: "anthropic", reasoning: true, thinking: ["low", "medium", "high"] },
+	];
+	expect(roleDefault("primary", { runtime: "claude", models: singleSonnet })).toBe("anthropic/claude-sonnet-5-5:high");
+	expect(roleDefault("primary", { runtime: "omp", models: singleSonnet })).toBe("anthropic/claude-sonnet-5-5:high");
+	expect(roleDefault("lookup", { runtime: "omp", models: singleSonnet })).toBe("anthropic/claude-sonnet-5-5:medium");
+
+	const codexWithPressure = [
+		{ selector: "openai-codex/gpt-5.5", provider: "openai-codex", reasoning: true, thinking: ["low", "medium", "high"] },
+		{ selector: "openai-codex/gpt-5.5-mini", provider: "openai-codex", reasoning: true, thinking: ["low", "medium", "high"] },
+	];
+	cfg.orchestrator = { runtime: "omp" };
+	cfg.models = {};
+	setModelsReader(() => codexWithPressure);
+	setQuotaReader(() => [{ provider: "openai-codex", limits: [{ id: "codex:5h", amount: { remaining: 5 } }] }]);
+	expect(defaultForRole("primary", "orchestrator")).toBe("openai-codex/gpt-5.5:medium");
+});

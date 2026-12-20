@@ -6,6 +6,7 @@ import { boundedMap } from "./bounded.ts";
 import { cfg, DATA_DIR, DOTZ_ROOT, log, parseSelector, paths, selectorOf, workerModel, writeAtomic } from "./config.ts";
 import { limitsNow, REFRESH_MS } from "./limits.ts";
 import { classifyProviderError } from "./provider-errors.ts";
+import { defaultForRole } from "./role-defaults.ts";
 import { resolveModelRuntime, runningModelFor, runtimeById, runtimeSupportsModel, splitHyphenThinking } from "./runtime/index.ts";
 import { parseRuntimeId } from "./runtime/runtime-id.ts";
 import type { AgentProcess, RuntimeId } from "./runtime/types.ts";
@@ -120,10 +121,12 @@ function activitySource(source: string): string {
 }
 
 export function defaultCrossWorkerModel(explicitRuntime?: RuntimeId): string {
-	if (explicitRuntime === "agy") return "agy/gemini-4-neon:medium";
-	const wm = workerModel();
-	if (!explicitRuntime || runtimeSupportsModel(explicitRuntime, wm)) return wm;
-	return "anthropic/claude-sonnet-5-5:high";
+	if (explicitRuntime) {
+		const wm = workerModel();
+		if (cfg.models?.workers?.model && runtimeSupportsModel(explicitRuntime, wm)) return wm;
+		return defaultForRole("worker", "lane", explicitRuntime);
+	}
+	return workerModel();
 }
 
 export function setCrossWorkerNotifier(fn: ((run: CrossWorkerRun) => void) | undefined): void {

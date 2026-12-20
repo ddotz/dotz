@@ -148,11 +148,9 @@ export const modelDeps = { spawn: defaultSpawn };
 // The small model of an OmO call: OmO has no model roles, and its `anthropic` provider bills the API key while dotz's
 // `anthropic` selectors mean the subscription (as in hub/runtime/omo.ts omoSelector). Never Haiku (owner rule), with one exception: the day note
 // (hub/day-note.ts) follows OmO's own quick chain, which is Haiku when no GPT login comes first; that call passes its model as `opts.model`.
-const OMO_SMALL = "anthropic-subscription/claude-sonnet-5-5";
-// The model of a rewrite or a card summary as its selector (dotz names; the effort, if any, after a colon): the setting, else OMO_SMALL thinking off.
 export const outlangModel = (): string => effectiveRoleModel(setting().model, "outlang", "orchestrator");
 export const lookupModel = (): string => effectiveRoleModel(undefined, "lookup", "orchestrator");
-const omoModel = (m: string | undefined) => ((!m || m.startsWith("@") ? splitThinking(outlangModel()).model || OMO_SMALL : m).replace(/^anthropic\//, "anthropic-subscription/"));
+const omoModel = (m: string | undefined) => (!m || m.startsWith("@") ? splitThinking(outlangModel()).model : m).replace(/^anthropic\//, "anthropic-subscription/");
 const ompModel = (m: string | undefined) => (m ? m.replace(/^anthropic-subscription\//, "anthropic/") : splitThinking(outlangModel()).model);
 export function oneShotStore(): OneShot | undefined {
 	const id = runtimeIdOf("orchestrator");

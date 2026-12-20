@@ -53,10 +53,18 @@ export function smokeRuntime(dataDir: string): "omp" | undefined {
  * `bun test`, whose preload points config.ts at a test config with made-up models, and omp refused that model (2026-11-18, every update failed).
  */
 export async function smokeOmpModel(dataDir: string): Promise<string> {
-	const [{ DEFAULT_MODEL, selectorOf }, { sweetSpot }] = await Promise.all([import("./config.ts"), import("./model-effort.ts")]);
+	const [{ parseSelector, selectorOf }, { defaultForRole }, { sweetSpot }] = await Promise.all([
+		import("./config.ts"),
+		import("./role-defaults.ts"),
+		import("./model-effort.ts"),
+	]);
 	const set = readDisk(dataDir)?.models?.orchestrator;
-	const model = set?.model ?? DEFAULT_MODEL.model;
-	return selectorOf({ model, thinking: set?.thinking ?? (set?.model ? sweetSpot(model).effort : DEFAULT_MODEL.thinking) });
+	if (set?.model) {
+		const base = parseSelector(set.model);
+		return selectorOf({ model: base.model, thinking: set.thinking ?? (set.model.includes(":") ? base.thinking : sweetSpot(base.model).effort) });
+	}
+	const d = parseSelector(defaultForRole("primary", "orchestrator", "omp"));
+	return selectorOf({ model: d.model, thinking: set?.thinking ?? d.thinking });
 }
 
 async function runBounded(argv: readonly string[], limitMs: number, opts: { cwd?: string; env?: Record<string, string | undefined>; stdin?: string } = {}): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean }> {
@@ -73,16 +81,16 @@ async function runBounded(argv: readonly string[], limitMs: number, opts: { cwd?
 // `model`: the owner's orchestrator model (smokeOmpModel); the shipped default without one.
 async function ompSmoke(bin: string | undefined, limitMs: number, model: string | undefined): Promise<string> {
 	if (!bin) throw new Error("the runtime is omp but omp is not on PATH");
-	const [{ omp, ompArgv }, { makeOmpProbes }, { removeSessionsFor }, { DEFAULT_MODEL, selectorOf }] = await Promise.all([
+	const [{ omp, ompArgv }, { makeOmpProbes }, { removeSessionsFor }, { defaultForRole }] = await Promise.all([
 		import("./runtime/omp.ts"),
 		import("./runtime/omp-probes.ts"),
 		import("./cleanup.ts"),
-		import("./config.ts"),
+		import("./role-defaults.ts"),
 	]);
 	const cwd = mkdtempSync(join(tmpdir(), "dotz-smoke-omp-"));
 	try {
 		const probes = makeOmpProbes(omp, { argv: o => [bin, ...ompArgv(o).slice(1)], run: runBounded, forget: removeSessionsFor });
-		const r = await probes.guard_extension!({ cwd, model: model ?? selectorOf(DEFAULT_MODEL), log: () => {}, timeoutMs: limitMs });
+		const r = await probes.guard_extension!({ cwd, model: model ?? defaultForRole("primary", "orchestrator", "omp"), log: () => {}, timeoutMs: limitMs });
 		if (r.result !== "ok") throw new Error(`omp from this version does not load the dotz extension: ${r.note}`);
 		return "omp:guard_extension";
 	} finally {

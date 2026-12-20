@@ -138,22 +138,30 @@ export function expensiveMatch(value: unknown, g: GuardConfig): string | undefin
 const DEFAULT_LOOKUP = { model: "anthropic/claude-sonnet-5-5", thinking: "medium" };
 export const DEFAULT_LOOKUP_MODEL = `${DEFAULT_LOOKUP.model}:${DEFAULT_LOOKUP.thinking}`;
 const LOOKUP_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"];
-export function lookupModelFrom(raw: unknown, warn: (message: string) => void = () => {}): string {
-	if (raw === undefined || raw === null) return DEFAULT_LOOKUP_MODEL;
+const splitLookupFallback = (fallback: string): { model: string; thinking: string } => {
+	const i = fallback.lastIndexOf(":");
+	const tail = i > 0 ? fallback.slice(i + 1) : "";
+	return i > 0 && LOOKUP_THINKING.includes(tail) ? { model: fallback.slice(0, i), thinking: tail } : { model: fallback || DEFAULT_LOOKUP.model, thinking: "" };
+};
+export function lookupModelFrom(raw: unknown, warn: (message: string) => void = () => {}, fallback = DEFAULT_LOOKUP_MODEL): string {
+	const fb = splitLookupFallback(fallback);
+	const fbSelector = fb.thinking ? `${fb.model}:${fb.thinking}` : fb.model;
+	if (raw === undefined || raw === null) return fbSelector;
 	const o = typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined;
 	const model = o?.model ?? "", thinking = o?.thinking ?? "";
 	const good = o && typeof model === "string" && typeof thinking === "string" && (!model || /^[^\s/:]+\/[^\s:]+$/.test(model)) && (!thinking || LOOKUP_THINKING.includes(thinking));
 	if (!good) {
-		warn(`dotz: models.lookups in config.json is not { model: "<provider>/<id>", thinking: <level> }; lookups use ${DEFAULT_LOOKUP_MODEL}`);
-		return DEFAULT_LOOKUP_MODEL;
+		warn(`dotz: models.lookups in config.json is not { model: "<provider>/<id>", thinking: <level> }; lookups use ${fbSelector}`);
+		return fbSelector;
 	}
-	return `${model || DEFAULT_LOOKUP.model}:${thinking || DEFAULT_LOOKUP.thinking}`;
+	const resolvedThinking = thinking || fb.thinking;
+	return resolvedThinking ? `${model || fb.model}:${resolvedThinking}` : (model || fb.model);
 }
-export function loadLookupModel(dir = dataDir(), warn?: (message: string) => void): string {
+export function loadLookupModel(dir = dataDir(), warn?: (message: string) => void, fallback = process.env.DOTZ_LOOKUP_MODEL?.trim() || DEFAULT_LOOKUP_MODEL): string {
 	try {
-		return lookupModelFrom(JSON.parse(readFileSync(join(dir, "config.json"), "utf8")).models?.lookups, warn);
+		return lookupModelFrom(JSON.parse(readFileSync(join(dir, "config.json"), "utf8")).models?.lookups, warn, fallback);
 	} catch {
-		return DEFAULT_LOOKUP_MODEL;
+		return fallback;
 	}
 }
 // In OmO `anthropic` is the API-key provider (billed per token) and `anthropic-subscription` the Claude subscription login, which is

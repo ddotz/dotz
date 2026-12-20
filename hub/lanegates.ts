@@ -1,4 +1,5 @@
 import { cfg, DATA_DIR, log, workerModel } from "./config.ts";
+import { defaultForRole } from "./role-defaults.ts";
 import { blockedBy, DEFAULT_LOOKUP_MODEL, expensiveMatch, laneWorkersPick, loadGuardConfig, lookupModelFrom, SUB_COMPACT_STOP, SUB_COMPACT_WRAP_UP } from "../extension/guard-config.ts";
 // The hub reads the guard config through here only (one hub->extension edge, hub/engineering-rules.test.ts).
 export { blockedBy, DEFAULT_LOOKUP_MODEL, expensiveMatch, laneWorkersPick, loadGuardConfig, SUB_COMPACT_STOP, SUB_COMPACT_WRAP_UP };
@@ -68,7 +69,7 @@ export const isExpensive = (selector: string) => expensiveMatch(selector, loadGu
 // The model lookup work runs on, "<model>:<thinking>": config.json models.lookups, the default when it is missing or malformed (one log line).
 // Read from the in-memory config where the orchestrator's profile is written and the models screen is built; the warning is logged once per process.
 let lookupWarned = false;
-export const lookupModel = () => lookupModelFrom(cfg.models?.lookups, m => { if (!lookupWarned) log(m); lookupWarned = true; });
+export const lookupModel = () => lookupModelFrom(cfg.models?.lookups, m => { if (!lookupWarned) log(m); lookupWarned = true; }, defaultForRole("lookup", "orchestrator"));
 
 // The model task workers run on under a main `main`: it follows the main model, except an expensive main, whose workers use models.workers.
 export const workersOf = (main: string) => (isExpensive(main) ? workerModel() : main);

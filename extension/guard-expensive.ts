@@ -10,7 +10,7 @@ const splitLevel = (selector: string): { model: string; thinking?: string } => {
 	const i = selector.lastIndexOf(":");
 	return i > 0 && /^[a-z]+$/i.test(selector.slice(i + 1)) ? { model: selector.slice(0, i), thinking: selector.slice(i + 1) } : { model: selector };
 };
-export function workerPin(): string {
+export function workerPin(fallback = process.env.DOTZ_WORKER_MODEL?.trim() || DEFAULT_WORKER_MODEL): string {
 	let configured: { model?: unknown; thinking?: unknown } = {};
 	try {
 		const w = JSON.parse(readFileSync(join(dataDir(), "config.json"), "utf8"))?.models?.workers;
@@ -18,7 +18,7 @@ export function workerPin(): string {
 	} catch {
 		// No readable config: the default worker model.
 	}
-	const d = splitLevel(DEFAULT_WORKER_MODEL);
+	const d = splitLevel(fallback);
 	const own = typeof configured.model === "string" && configured.model ? splitLevel(configured.model) : undefined;
 	const model = own?.model ?? d.model;
 	const thinking = typeof configured.thinking === "string" && configured.thinking ? configured.thinking : own ? own.thinking : d.thinking;

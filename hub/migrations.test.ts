@@ -254,3 +254,33 @@ describe("rules inbox", () => {
 		expect(woke).toEqual([]);
 	});
 });
+
+describe("model-picks-baseline migration", () => {
+	const only = () => MIGRATIONS.filter(m => m.id === "model-picks-baseline");
+	const picksFile = () => join(dir, "state", "model-picks.json");
+
+	test("does not fabricate anthropic/opus defaults when config.json only sets thinking or leaves models unset", async () => {
+		put(join(dir, "config.json"), JSON.stringify({ runtime: "agy", models: { orchestrator: { thinking: "high" }, lanes: {}, workers: { thinking: "low" } } }));
+		const s = spy();
+		const r = await runMigrations(s.deps(only()));
+		expect(r.ran).toEqual([]);
+		expect(existsSync(picksFile())).toBe(false);
+	});
+
+	test("records explicit configured models with their thinking or sweet spot across providers", async () => {
+		put(join(dir, "config.json"), JSON.stringify({
+			runtime: "omp",
+			models: {
+				orchestrator: { model: "openai-codex/gpt-5.5", thinking: "high" },
+				workers: { model: "agy/gemini-4-neon" },
+			},
+		}));
+		const s = spy();
+		const r = await runMigrations(s.deps(only()));
+		expect(r.ran).toHaveLength(1);
+		const picks = JSON.parse(readFileSync(picksFile(), "utf8"));
+		expect(picks.orchestrator).toMatchObject({ model: "openai-codex/gpt-5.5", thinking: "high", by: "owner" });
+		expect(picks.workers).toMatchObject({ model: "agy/gemini-4-neon", thinking: "medium", by: "owner" });
+		expect(picks.lanes).toBeUndefined();
+	});
+});

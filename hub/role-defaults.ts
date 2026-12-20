@@ -1,4 +1,4 @@
-import { cfg, parseSelector, splitThinking } from "./config.ts";
+import { cfg, parseSelector, setDefaultModelResolver, splitThinking } from "./config.ts";
 import { cleanRows } from "./effort-knee.ts";
 import { shippedRows, shippedWeight } from "./effort-points.ts";
 import { paretoFrontier } from "./effort-route.ts";
@@ -30,7 +30,7 @@ const AGY_DEFAULTS: Record<DefaultRole, string> = {
 };
 
 const PROVIDER_ORDER = ["openai-codex", "chatgpt-subscription", "openai", "google", "agy"];
-const FAST_RE = /(?:mini|flash|nano|lite|haiku|helium|hydrogen|small)/i;
+const FAST_RE = /(?:^|[-_/.])(?:mini|flash|nano|lite|haiku|helium|hydrogen|small)(?=$|[-_/.:\d])/i;
 const PRIMARY_RE = /(?:opus|pro|codex|gpt-5|carbon|neon|max|ultra|sonnet)/i;
 const WORK_RE = /(?:sonnet|codex|gpt-5|neon|helium|flash(?!-lite)|pro|carbon)/i;
 const SYNTHETIC_RE = /-orchestrator(?:-|$)/i;
@@ -177,20 +177,23 @@ function pickFromProvider(role: DefaultRole, list: readonly RoleModelLike[], pre
 export function roleDefault(role: DefaultRole, input: RoleDefaultsInput): string {
 	const pressure = input.pressure ?? "normal";
 	if (input.runtime === "agy") return pickAgy(role, input.models, pressure);
-	if (input.runtime === "claude") return ANTHROPIC_DEFAULTS[role];
+	if (input.runtime === "claude") {
+		const anth = (input.models ?? []).filter(m => baseProvider(m.selector) === "anthropic");
+		return anth.length ? pickFromProvider(role, anth, pressure) : ANTHROPIC_DEFAULTS[role];
+	}
 	const list = (input.models ?? []).filter(m => m.provider !== "agy");
 	const pref = input.preferredProvider;
 	if (pref) {
 		if (pref === "anthropic" && (!list.length || list.some(m => baseProvider(m.selector) === "anthropic"))) {
 			const anth = list.filter(m => baseProvider(m.selector) === "anthropic");
-			return anth.length >= 2 ? pickFromProvider(role, anth, pressure) : ANTHROPIC_DEFAULTS[role];
+			return anth.length ? pickFromProvider(role, anth, pressure) : ANTHROPIC_DEFAULTS[role];
 		}
 		const prefList = list.filter(m => baseProvider(m.selector) === pref || m.provider === pref);
 		if (prefList.length) return pickFromProvider(role, prefList, pressure);
 	}
 	if (!list.length || list.some(m => baseProvider(m.selector) === "anthropic")) {
 		const anth = list.filter(m => baseProvider(m.selector) === "anthropic");
-		return anth.length >= 2 ? pickFromProvider(role, anth, pressure) : ANTHROPIC_DEFAULTS[role];
+		return anth.length ? pickFromProvider(role, anth, pressure) : ANTHROPIC_DEFAULTS[role];
 	}
 	const provider = PROVIDER_ORDER.find(p => list.some(m => m.provider === p)) ?? list[0]!.provider;
 	return pickFromProvider(role, list.filter(m => m.provider === provider), pressure);
@@ -218,8 +221,19 @@ function preferredSubscriptionProvider(runtime: string, runtimeRole: "orchestrat
 function activePressure(runtime: string, runtimeRole: "orchestrator" | "lane"): QuotaPressure {
 	const providers = quotaReader?.();
 	if (!providers?.length) return "normal";
+	const models = modelsReader?.();
 	const configured = (runtimeRole === "lane" ? cfg.models?.lanes?.model : cfg.models?.orchestrator?.model) ?? cfg.models?.orchestrator?.model;
-	const probe = configured && fitsRuntime(configured, runtime) ? configured : runtime === "agy" ? "agy/gemini-4-neon" : "anthropic/claude-opus-5-5";
+	let probe: string;
+	if (configured && fitsRuntime(configured, runtime, models)) {
+		probe = configured;
+	} else if (runtime === "agy") {
+		probe = models?.find(m => m.provider === "agy")?.selector ?? "agy/gemini-4-neon";
+	} else {
+		const nonAgy = models?.filter(m => m.provider !== "agy") ?? [];
+		const anth = nonAgy.find(m => baseProvider(m.selector) === "anthropic");
+		const ordered = !anth && nonAgy.length ? PROVIDER_ORDER.find(p => nonAgy.some(m => m.provider === p)) : undefined;
+		probe = anth?.selector ?? (ordered ? nonAgy.find(m => m.provider === ordered)?.selector : nonAgy[0]?.selector) ?? "anthropic/claude-opus-5-5";
+	}
 	return quotaPressureForModel(providers, probe);
 }
 
@@ -228,6 +242,7 @@ export function defaultForRole(role: DefaultRole, runtimeRole: "orchestrator" | 
 	const models = modelsReader?.();
 	return roleDefault(role, { runtime, models, preferredProvider: preferredSubscriptionProvider(runtime, runtimeRole, models), pressure: activePressure(runtime, runtimeRole) });
 }
+setDefaultModelResolver(defaultForRole);
 
 export function effectiveRoleModel(configured: string | undefined, role: DefaultRole, runtimeRole: "orchestrator" | "lane" = role === "worker" ? "lane" : "orchestrator", rtOverride?: string): string {
 	const runtime = rtOverride ?? runtimeIdOf(runtimeRole);

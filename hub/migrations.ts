@@ -10,7 +10,7 @@ import { createApp } from "./app-off.ts";
 import { cardAnswer, cardsEn, cardsKo } from "./card-text.ts";
 import { cardBlock } from "./choices.ts";
 import { commentsDir, createStore } from "./comments/store.ts";
-import { DEFAULT_MODEL, DEFAULT_WORKER_MODEL, log as hubLog, parseSelector, readJsonOrQuarantine, writeAtomic } from "./config.ts";
+import { log as hubLog, parseSelector, readJsonOrQuarantine, writeAtomic } from "./config.ts";
 import { APPS_FILE, srcKey } from "./integrations.ts";
 import { msg } from "./i18n.ts";
 import { migrateLedger, moveHandRules, toAskAbout } from "./rule-ledger.ts";
@@ -116,10 +116,10 @@ const modelPicks: Migration = {
 		const picks = readJsonOrQuarantine<Record<string, unknown>>(file, () => ({}), { keepGood: false });
 		const models = readJsonOrQuarantine<any>(join(dataDir, "config.json"), () => ({}), { keepGood: false })?.models ?? {};
 		const found: [string, string][] = [];
-		for (const [target, d] of [["orchestrator", `${DEFAULT_MODEL.model}:${DEFAULT_MODEL.thinking}`], ["lanes", `${DEFAULT_MODEL.model}:${DEFAULT_MODEL.thinking}`], ["workers", DEFAULT_WORKER_MODEL]]) {
+		for (const target of ["orchestrator", "lanes", "workers"] as const) {
 			const m = models[target], model = typeof m?.model === "string" && m.model ? m.model : undefined, thinking = typeof m?.thinking === "string" && m.thinking ? m.thinking : undefined;
-			if (!model && !thinking) continue;
-			const base = parseSelector(model ?? d);
+			if (!model) continue;
+			const base = parseSelector(model);
 			found.push([target, `${base.model}:${thinking ?? base.thinking}`]);
 		}
 		const sessions = join(dataDir, "conv-sessions");

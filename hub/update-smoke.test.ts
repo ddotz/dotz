@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gateIn } from "./selfupdate-parse.ts";
 import { DEFAULT_MODEL, selectorOf } from "./config.ts";
+import { setModelsReader } from "./role-defaults.ts";
 import { pageAssets, smoke, smokeOmpModel, smokeRuntime } from "./update-smoke.ts";
 
 const repo = join(import.meta.dir, "..");
@@ -76,6 +77,16 @@ test("smokeOmpModel: the owner's orchestrator model from the data dir, never the
 	expect(await smokeOmpModel(join(tmp, "missing"))).toBe(selectorOf(DEFAULT_MODEL));
 	expect(await at({ models: { orchestrator: { model: "anthropic/claude-sonnet-5-5" } } })).toMatch(/^anthropic\/claude-sonnet-5-5:\w+$/);
 	expect(await at({})).not.toContain("test-orch");
+	setModelsReader(() => [
+		{ selector: "openai-codex/gpt-5.5", provider: "openai-codex", reasoning: true, thinking: ["low", "medium", "high"] },
+		{ selector: "openai-codex/gpt-5.5-mini", provider: "openai-codex", reasoning: true, thinking: ["low", "medium", "high"] },
+	]);
+	try {
+		expect(await at({ runtime: "omp" })).toBe("openai-codex/gpt-5.5:medium");
+		expect(await at({ runtime: "omp", models: { orchestrator: { thinking: "high" } } })).toBe("openai-codex/gpt-5.5:high");
+	} finally {
+		setModelsReader(undefined);
+	}
 });
 
 test("with omp as the runtime the smoke also starts omp from this tree and passes when the dotz extension loads", async () => {
