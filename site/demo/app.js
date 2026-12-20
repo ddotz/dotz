@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "f2989cd80790";
+const WEB_BUILD = "9c2780f06ac8";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -2054,11 +2054,11 @@ function ansLeadHtml(para) {
   if (!one || one.split("**").length % 2 === 0 || one.split("`").length % 2 === 0) return "";
   return `<p><span class="ans-lead">${inline(one)}</span>${[inline(first.slice(one.length)), ...para.slice(1).map(inline)].join("<br>")}</p>`;
 }
-// An answer's files as rows in one card, the name first and selectable; a picture keeps its thumbnail.
+// An answer's files as rows in one card, the name first and selectable; pictures and videos keep their media previews.
 function ansFiles(files) {
-  const isImg = f => IMG_RE.test(f.name || f.path), box = filesNode(files.filter(f => !isImg(f)).map(f => ({ ...f, row: true })));
+  const isMedia = f => IMG_RE.test(f.name || f.path) || VID_RE.test(f.name || f.path), box = filesNode(files.filter(f => !isMedia(f)).map(f => ({ ...f, row: true })));
   if (box) box.classList.add("ans-card", "ans-files");
-  return [box, filesNode(files.filter(isImg))];
+  return [box, filesNode(files.filter(isMedia))];
 }
 
 /* ---------- the spec as html ---------- */
@@ -4178,9 +4178,10 @@ function hubCollectApprovals() {
 function hubQuestionFromNotice(n, subkind = "decision") {
   const parts = ntParts(n), title = parts.title || ntPlain(n.title) || hcLine(n), d = n.decision || null;
   const options = d && Array.isArray(d.options) ? d.options : [];
-  const rawBody = d && options.length ? choiceBody(parts.rest, ntPlain(n.title)) : parts.rest;
-  const fl = typeof fileLines === "function" ? fileLines(rawBody || "") : { text: rawBody || "", files: [] };
+  const fl = typeof fileLines === "function" ? fileLines(parts.rest || "") : { text: parts.rest || "", files: [] };
+  const rawBody = d && options.length ? choiceBody(fl.text, ntPlain(n.title)) : fl.text;
   const extraFiles = Array.isArray(n.files) ? n.files.filter(f => f && f.path) : [];
+  const allFiles = [...fl.files, ...extraFiles].map(f => (n.pc && !f.pc ? { ...f, pc: n.pc } : f));
   const ctx = d ? ntDecCtx(n) : (ntLaneNote(n) || (n.src ? pcTargetName(n.src, n.pc) : ""));
   const loginId = ntLoginOf(n) || (d && d.to && d.to.startsWith("auth:") ? d.to.slice(5) : "");
   const isAuth = !!(d && d.to && d.to.startsWith("auth:") && options.length);
@@ -4189,8 +4190,8 @@ function hubQuestionFromNotice(n, subkind = "decision") {
     id: `q:n:${n.id}`, kind: "question", subkind: isLogin ? "login" : subkind, notice: n, isAuth,
     target: (d && d.to) || n.src || n.open || "", at: ntAt(n), title, rowTitle: title,
     rowSub: [isLogin || isAuth ? TX("home.hub.kind_login") : TX("home.hub.kind_question"), ctx].filter(Boolean).join(" · "),
-    meta: [ctx, ntWhen(n)].filter(Boolean).join(" · "), body: fl.text.trim(),
-    options, files: [...fl.files, ...extraFiles], loginId,
+    meta: [ctx, ntWhen(n)].filter(Boolean).join(" · "), body: rawBody.trim(),
+    options, files: allFiles, loginId,
   };
 }
 
@@ -4755,10 +4756,7 @@ function hubDetailQuestion(entry, idx, total) {
     HUB.detailText = ""; HUB.fieldVals = [];
   }
   const head = hubHeadNode("pri", TX("home.hub.badge_question", { i: idx, n: total }), entry);
-  const fileChips = entry.files && entry.files.length ? el("div", { class: "hub-atts" }, ...entry.files.map(f => {
-    const name = f.name || String(f.path || "").split("/").pop();
-    return el("div", { class: "hub-att hub-att-ok" }, icon("clip"), el("span", { class: "hub-att-tx", text: [name, f.size].filter(Boolean).join(" · ") }));
-  })) : null;
+  const fileChips = entry.files && entry.files.length ? (typeof filesNode === "function" ? filesNode(entry.files) : el("div", { class: "hub-atts" }, ...entry.files.map(f => el("div", { class: "hub-att hub-att-ok" }, icon("clip"), el("span", { class: "hub-att-tx", text: [f.name || String(f.path || "").split("/").pop(), f.size].filter(Boolean).join(" · ") }))))) : null;
   const bodyNodes = hubBodyNodes(entry.body, entry.notice, entry.id);
   const ctxBlock = bodyNodes.length || fileChips ? el("div", { class: "hub-q-ctx" }, ...bodyNodes, fileChips) : null;
 
@@ -11688,7 +11686,7 @@ const offChip = (f, why) => fileChip(f.name, why, { cls: "off" });
 const imgNo = n => el("span", { class: "tag img-no", text: typeof n === "number" ? TX("chat.att.image_n", { n }) : n });
 // sibs: the images of the same message, the lightbox pages through them.
 // What a press on a file's chip opens, one rule for every chip of a made or attached file: the reader for a text file, the canvas for this computer's HTML page, else the file in a tab.
-const fileOpen = (f, name = f.name) => VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) } : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) } : { href: fileUrl(f.path, false, f.pc) };
+const fileOpen = (f, name = f.name) => VID_RE.test(name) ? { onclick: () => lightbox(f.path, name, f.pc) } : VIEW_RE.test(name) ? { onclick: () => viewer(f.path, name, f.pc) } : !f.pc && canvasIsHtml(name) ? { onclick: () => canvasOpen(f.path, name) } : { href: fileUrl(f.path, false, f.pc) };
 function fileItem(f, n = 0, sibs = null) {
   const name = f.name || f.path;
   const img = IMG_RE.test(name), vid = !img && VID_RE.test(name);
@@ -11702,7 +11700,7 @@ function fileItem(f, n = 0, sibs = null) {
     main = el("button", { class: "thumb", type: "button", "aria-label": TX("chat.att.enlarge", { name: f.name }), onclick: () => lightbox(f.path, f.name, f.pc, sibs) }, el("img", { src: thumbUrl(f.path, f.pc), alt: f.name, loading: "lazy", decoding: "async" }));
     fbox = el("div", { class: "fbox" }, main, dlLink, editBtn);
   } else if (vid) {
-    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, preload: "metadata", muted: true, src: fileUrl(f.path, false, f.pc) });
+    const vEl = el("video", { class: "vthumb", controls: true, playsinline: true, "webkit-playsinline": "", preload: "metadata", muted: true, src: fileUrl(f.path, false, f.pc) });
     vEl.addEventListener("loadedmetadata", () => {
       try { if (vEl.currentTime === 0 && vEl.duration > 0.1) vEl.currentTime = 0.05; } catch { return; }
     }, { once: true });
@@ -11718,6 +11716,7 @@ function fileItem(f, n = 0, sibs = null) {
   const off = why => { if (item.isConnected || item.parentNode) item.replaceWith(offChip(f, why)); };
   const head = fetch(fileUrl(f.path, false, f.pc), { method: "HEAD" });
   if (img) main.querySelector("img").onerror = () => head.then(r => off(r.ok ? TX("chat.att.cant_open") : refusedNote(r)), () => off(TX("chat.att.cant_check")));
+  if (vid) main.querySelector("video").onerror = () => head.then(r => { if (!r.ok) off(refusedNote(r)); }, () => off(TX("chat.att.cant_check")));
   head.then(r => {
     if (!r.ok) return off(refusedNote(r));
     const len = Number(r.headers.get("content-length") || 0), m = !img && !vid && main.querySelector(".fi-m");
@@ -11804,7 +11803,7 @@ function lightbox(path, name, pc, list) {
 // only while it shows. Esc is the dialog's own, the back gesture is dialogHist's.
 function lightboxAt(items, start) {
   const many = items.length > 1, title = el("span", { class: "lb-n" }), tab = el("a", { target: "_blank", rel: "noopener" }, TX("chat.att.new_tab")), dl = el("a", {}, TX("chat.att.download")), where = el("div");
-  const img = el("img", { draggable: "false" }), vid = el("video", { class: "lb-vid", controls: true, playsinline: true, autoplay: true, hidden: true }), pts = new Map(), navs = [];
+  const img = el("img", { draggable: "false" }), vid = el("video", { class: "lb-vid", controls: true, playsinline: true, "webkit-playsinline": "", preload: "metadata", hidden: true }), pts = new Map(), navs = [];
   let i = 0, blob = "", z = 1, x = 0, y = 0, pinch = null, drag = null, tapAt = 0;
   const box = el("div", { class: "lb-img", tabindex: "-1", autofocus: true, onclick: ev => { if (ev.target === ev.currentTarget) d.close(); } }, img, vid);
   const stopVid = () => { vid.pause(); vid.removeAttribute("src"); vid.load(); };
@@ -11820,6 +11819,7 @@ function lightboxAt(items, start) {
     if (isVid) {
       img.hidden = true; img.removeAttribute("src");
       vid.hidden = false; vid.src = src;
+      try { const p = vid.play(); if (p && typeof p.catch === "function") p.catch(() => { /* autoplay blocked */ }); } catch { /* autoplay blocked */ }
     } else {
       vid.hidden = true;
       img.hidden = false; img.src = src; img.alt = f.name;
@@ -13129,7 +13129,7 @@ function pmPaint() {
   // Not read yet is not empty: what is already known (확인 필요, the sessions) shows, and under it a pending load says so, a failed one offers 다시 시도.
   const o = pmOverview(q, D, rows);
   if (!D) o.append(emptyNode(PM.fail ? TX("project.rest_failed") : TX("common.loading"), PM.fail ? () => { PM.fail = false; pmPaint(); pmLoad(); } : null));
-  clear(root).append(pmHead(q, !alone), o, pmStructureEntry(q));
+  clear(root).append(...[pmHead(q, !alone), o, pmStructureEntry(q)].filter(Boolean));   // another computer's project has no structure entry
   pmSheetsPaint();
 }
 // An open drill-in page follows the detail: a save or a 20 s refresh repaints it from the re-fetched data, never under a field being typed in.
@@ -13301,18 +13301,19 @@ const pmRoot = () => current === "project" ? $("#v-project") : pvShown() ? pvBox
 const pmShown = () => !!pmRoot();
 
 // 프로젝트 삭제 (hub/projectdelete.ts): the ⋯ menu opens a sheet that lists what goes; 삭제 sends DELETE /api/projects/<ch:id>,
-// or POST /api/peer/act {action:"project"} for a project of another computer (q.pc = {name, url}).
+// or POST /api/peer/act {action:"project"} for a project of another computer (q.pc = {name, url}), or a request over the room for a computer reached
+// through a messenger (44-relay-views.js), when its snapshot says it takes one.
 function pmMenuButton(q, cls = "pmv-more") {
   const b = el("button", { class: `ib ${cls}`, type: "button", "aria-label": TX("project.menu"), title: TX("project.menu"), "aria-haspopup": "listbox", "aria-expanded": "false" }, icon("more"));
   b.addEventListener("click", () => {
     const p = typeof q === "function" ? q() : q;
     if (!p) return toast(TX("project.not_found"));
-    // Another computer's project is deleted on that computer: its menu pins and edits only.
-    const relay = isRelayT(p.key), hasChat = !!prjChat(p);
+    // A project with a work channel is deleted, one without is hidden; another computer's the same way once it has said which it is.
+    const r = isRelayT(p.key) ? p.relay : null, gone = p.builtin ? "" : r ? (r.manage && p.record ? (r.channel ? "delete" : "hide") : "") : prjChat(p) ? "delete" : "hide";
     showMenu(b, [
       p.builtin ? null : { value: "pin", label: TX(p.pinned ? "project.unpin" : "project.pin") },
       { value: "edit", label: TX("project.edit.title") },
-      relay || p.builtin ? null : hasChat ? { value: "delete", label: TX("project.del.title"), danger: true } : { value: "hide", label: TX("project.hide.title"), danger: true },
+      gone === "delete" ? { value: "delete", label: TX("project.del.title"), danger: true } : gone === "hide" ? { value: "hide", label: TX("project.hide.title"), danger: true } : null,
     ].filter(Boolean), { onPick: v => {
       if (v === "pin") return pmPin(p);
       if (v === "delete") return pmDeleteAsk(p);
@@ -13323,10 +13324,11 @@ function pmMenuButton(q, cls = "pmv-more") {
   return b;
 }
 async function pmHide(p) {
+  const relay = isRelayT(p.key);
   try {
-    await api("/api/projects", "PUT", { key: p.recordKey || p.key, hidden: true });
+    await (relay ? rvEnsure(() => rvpAsk(p.key, { op: "set", field: "hidden", value: true })) : api("/api/projects", "PUT", { key: p.recordKey || p.key, hidden: true }));
   } catch (e) { toast(TX("project.save_failed", { error: e.message }), true); return; }
-  toast(TX("project.hide.done", { name: prjTitle(p) }));
+  toast(relay ? TX("relay.hide_sent", { pc: targetName(relayPc(p.key)), name: prjTitle(p) }) : TX("project.hide.done", { name: prjTitle(p) }));
   PM = pmReset();
   go("projects");
   await prjLoad(true);
@@ -13342,11 +13344,12 @@ async function pmPin(p) {
   await (pmShown() && PM.key === p.key ? pmReload() : prjLoad(true));
 }
 function pmDeleteCall(q, op, args = {}) {
+  if (isRelayT(q.key)) return op === "delete-plan" ? Promise.resolve(rvpDeletePlan(q)) : rvEnsure(() => rvpAsk(q.key, { op: "delete", archive: args.archive !== false }));
   const key = prjChat(q);
   if (q.pc) return api(pqProxy(q.pc, "/api/peer/act"), "POST", { action: "project", args: { op, key, ...args } });
   return op === "delete-plan" ? api(`/api/projects/${enc(key)}/delete-plan`) : api(`/api/projects/${enc(key)}`, "DELETE", args);
 }
-const pmDeleteLines = p => [
+const pmDeleteLines = p => p.relay ? [TX("relay.del_there", { pc: p.pc })] : [
   TX("project.del.channel", { name: p.name }),
   p.monitors.length ? TX("project.del.monitors", { n: p.monitors.length, list: p.monitors.join(", ") }) : "",
   p.logins.length ? TX("project.del.logins", { n: p.logins.length, list: p.logins.map(l => l.name).join(", ") }) : "",
@@ -13368,7 +13371,7 @@ async function pmDeleteAsk(q) {
     try {
       const r = await pmDeleteCall(q, "delete", { archive: !st.drop });
       h.close(false);
-      toast(r && r.discord && !r.discord.ok ? TX("project.del.partial", { error: r.discord.error }) : TX("project.del.done", { name: (r && r.name) || p.name }), !!(r && r.discord && !r.discord.ok));
+      toast(p.relay ? TX("relay.del_sent", { pc: p.pc, name: p.name }) : r && r.discord && !r.discord.ok ? TX("project.del.partial", { error: r.discord.error }) : TX("project.del.done", { name: (r && r.name) || p.name }), !!(r && r.discord && !r.discord.ok));
       PM = pmReset();
       if (!fromChat) go("projects");
       else if (narrowChat()) { pvClose(); setTarget(MAIN, true); go("chat", "list"); }
@@ -25997,7 +26000,8 @@ function monDecisionNode(n) {
   const d = n.decision, open = d.state === "open", said = d.state === "answered" ? String(d.answer || "") : "";
   if (d.draft) return ntRevising(n) && ntSuccessor(n) ? null : draftCardNode(n, { split: true });   // the rewritten draft replaces the one that was sent back
   // The buttons show the options and the card's head the question (10-decision-card.js choiceBody).
-  const fl = fileLines(d.options.length ? choiceBody(n.text, ntPlain(n.title)) : n.text);
+  const fl0 = fileLines(n.text);
+  const fl = { text: d.options.length ? choiceBody(fl0.text, ntPlain(n.title)) : fl0.text, files: n.pc ? fl0.files.map(f => ({ ...f, pc: n.pc })) : fl0.files };
   const rows = d.options.map(o => el("button", { class: `dcm-row${said.startsWith(`${o.n})`) ? " on" : ""}`, type: "button", disabled: !open || dcSending.has(n.id), "data-n": o.n,
     onclick: () => (d.draft || o.action === "form" ? noticeSheetOpen(n.pc ? n : n.id) : answerInline(n, o)) },
     el("span", { class: "dc-key", text: String(o.n) }),
@@ -26031,6 +26035,12 @@ function monItemNode(n) {
   if (monNeed(n)) node.append(el("div", { class: "btns cc-act" }, el("button", { class: "btn tonal", type: "button", onclick: () => noticeOpen(n), text: TX("mon.reply_go") })));
   return node;
 }
+// Why a watch stayed disconnected after a manual check/reconnect: short summary if meaningful, else the plain still-down copy.
+const monStillDown = (item, reason) => {
+  const raw = String(reason || (item && (item.last_summary || item.last_output)) || "").replace(/\s+/g, " ").trim();
+  const why = raw && !MON_CMD.test(raw) ? (raw.length > 90 ? `${raw.slice(0, 89)}…` : raw) : "";
+  return why ? `${TX("mon.run.still_down")} · ${why}` : TX("mon.run.still_down");
+};
 // Runs the monitor once now, on the computer that owns it (a peer's through /api/peer/act). The route answers after the check with the new
 // row, so the bar's right edge moves at once; a peer has no row to read here, so its list is re-read through pqSoon.
 const monRunNow = (btn, m) => {
@@ -26047,7 +26057,8 @@ const monRunNow = (btn, m) => {
       }
       await loadMonitors();
       if (m.pc) pqSoon();
-      toast(r && r.approved ? MON_RECONNECT : r && r.item && r.item.connection === "disconnected" ? TX("mon.run.still_down") : TX("mon.run.checked"));
+      const still = !!(r && !r.approved && r.item && r.item.connection === "disconnected");
+      toast(r && r.approved ? MON_RECONNECT : still ? monStillDown(r.item) : TX("mon.run.checked"), still);
     } finally {
       MON.running.delete(m.watch); monDirty(true);
       if (btn) btn.textContent = was;
@@ -26062,15 +26073,25 @@ const monRecheckApp = (btn, it, names) => {
   return busy(btn, async () => {
     for (const n of names) MON.running.add(n);
     monDirty(true);
-    // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
-    // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
-    const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
-    const res = await Promise.allSettled(names.map(runOne));
-    for (const n of names) MON.running.delete(n);
-    await Promise.allSettled([loadMonitors(), it.pc ? pqLoad() : loadIntegrations()]);
-    monDirty(true);
-    const bad = res.filter(r => r.status === "rejected").length, asked = res.some(r => r.status === "fulfilled" && r.value && r.value.approved);
-    toast(bad ? TX("mon.recheck.partial", { total: names.length, n: bad }) : asked ? MON_RECONNECT : TX("mon.recheck.done"), !!bad);
+    const was = btn && btn.textContent;
+    if (btn) btn.textContent = TX("mon.running");
+    try {
+      // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
+      // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
+      const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
+      const res = await Promise.allSettled(names.map(runOne));
+      for (const n of names) MON.running.delete(n);
+      await Promise.allSettled([loadMonitors(), it.pc ? pqLoad() : loadIntegrations()]);
+      monDirty(true);
+      const bad = res.filter(r => r.status === "rejected").length, asked = res.some(r => r.status === "fulfilled" && r.value && r.value.approved);
+      const returned = res.map(r => (r.status === "fulfilled" && r.value && r.value.item) || null).filter(Boolean);
+      const still = returned.find(x => x.connection === "disconnected") || (!it.pc && NM.items.find(x => x.kind === "watch" && names.includes(x.watch) && x.connection === "disconnected")) || null;
+      toast(bad ? TX("mon.recheck.partial", { total: names.length, n: bad }) : asked ? MON_RECONNECT : still ? monStillDown(still) : TX("mon.recheck.done"), !!(bad || (!asked && still)));
+    } finally {
+      for (const n of names) MON.running.delete(n);
+      if (btn) btn.textContent = was;
+      monDirty(true);
+    }
   });
 };
 // An item reads like a chat: its reports and mails oldest to newest, a monitor's latest run last. The 감시 소식 feed is a list, not a chat: newest on top.
@@ -27154,7 +27175,7 @@ function ntEditNode(n, ed) {
 }
 // A notice sheet's body: the text without its `[file]` lines, then those files as the same image / file chips a chat message shows (15-attachments.js).
 function ntBody(n, text) {
-  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntQuotes(n) ? fl.text : ntCode(noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
+  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntQuotes(n) ? fl.text : ntCode(noticeKo(fl.text, NK)), files: n.pc ? fl.files.map(f => ({ ...f, pc: n.pc })) : fl.files }, { cls: "md ds-md", lead: false });
   const imgs = parts[0] ? pathFiles(parts[0], n.pc) : null;
   if (imgs) parts.splice(parts.at(-1)?.classList?.contains("ans-ev") ? -1 : parts.length, 0, imgs);
   return parts;
@@ -27219,8 +27240,8 @@ function ntFold(text) {
     const empty = !text.slice(last, m.index).trim();
     last = end;
     if (empty || ++seen < NT_HEAD_SENTENCES) continue;
-    const cut = m[0].length === 1 ? end : m.index, rest = text.slice(cut).trim();
-    return rest.length >= NT_FOLD_REST ? { head: text.slice(0, cut).trim(), rest } : { head: text, rest: "" };
+    const cut = m[0].length === 1 ? end : m.index, fl = fileLines(text.slice(cut).trim()), rest = fl.text.trim();
+    return rest.length >= NT_FOLD_REST ? { head: [text.slice(0, cut).trim(), ...fl.files.map(f => `[file] ${f.path}`)].filter(Boolean).join("\n"), rest } : { head: text, rest: "" };
   }
   return { head: text, rest: "" };
 }
@@ -29172,9 +29193,10 @@ function npModels(err) {
   const hit = TV.get("main");
   (hit ? Promise.resolve(hit) : fetchTV("main")).then(T => { NP.models = T.models || []; }, e => { err.textContent = TX("conv.np.models_failed", { why: e.message }); });
 }
-function npOpen() {
+// `relay`: a computer reached through a messenger (44-relay-views.js); the project is made there, asked for over the room with no model of this computer's.
+function npOpen(relay) {
   const err = usErr();
-  npModels(err);
+  if (!relay) npModels(err);
   const name = input({ type: "text", maxlength: "40", "data-np": "name", placeholder: TX("conv.np.name_ph") });
   const purpose = el("textarea", { id: "np-purpose", class: "fi pmv-ta", rows: 3, "data-np": "purpose", placeholder: TX("conv.np.purpose_ph") });
   let model = "", made = "", shut = false;
@@ -29184,6 +29206,11 @@ function npOpen() {
     if (!title) { err.textContent = TX("conv.np.need_name"); name.focus(); return; }
     const aim = purpose.value.trim();
     return usRun(btn, err, async () => {
+      if (relay) {
+        await rvEnsure(() => api(`${relayApi(relay)}/project`, "POST", { op: "create", title, ...(aim ? { purpose: aim } : {}) }));
+        toast(TX("relay.new_sent", { pc: targetName(relay), name: title }));
+        return close();
+      }
       const r = await api("/api/projects", "POST", { title, ...(aim ? { purpose: aim } : {}), ...(model ? { model } : {}) }).catch(e => {
         if (shut) toast(TX("conv.np.failed", { name: title, why: noticeKo(String(e.message ?? e), { ...NK, error: true }) }), true);
         throw e;
@@ -29201,8 +29228,8 @@ function npOpen() {
     body: el("div", { class: "col np" },
       textField(TX("conv.np.name"), name),
       textField(TX("conv.np.purpose"), purpose),
-      selectField(TX("conv.np.model"), v => (v ? modelName(v) : TX("conv.np.model_default")), models, "", v => { model = v; }),
-      S && S.discord && S.discord.enabled ? el("p", { class: "sup", "data-np": "discord", text: TX("conv.np.discord") }) : null,
+      relay ? null : selectField(TX("conv.np.model"), v => (v ? modelName(v) : TX("conv.np.model_default")), models, "", v => { model = v; }),
+      !relay && S && S.discord && S.discord.enabled ? el("p", { class: "sup", "data-np": "discord", text: TX("conv.np.discord") }) : null,
       err),
     actions: [{ label: TX("common.cancel"), onclick: close => close() }, { label: TX("conv.np.create"), kind: "pri", onclick: create }],
   });
@@ -29623,8 +29650,14 @@ const asFeatSet = (app, id, on) => asTurn(app, `feat:${id}=${on}`, async () => {
   try { asFeatSave(app, await api(asFeatUrl(app, "features"), "PATCH", { id, on })); asLoad(app, true); } catch (e) { toast(e.message || TX("appset.feat.fail"), true); }
 });
 // A row that is logged out (i.down) asks to reconnect: the hub approves a gated login, which may send a push to the owner's phone.
-const asRetry = (app, watch, down) => asTurn(app, `retry:${watch}`, async () => {
-  try { asFeatSave(app, await api(asFeatUrl(app, "retry"), "POST", { watch })); toast(down ? MON_RECONNECT : TX("appset.retry.done")); } catch (e) { toast(e.message || TX("appset.retry.fail"), true); }
+const asRetry = (app, watch) => asTurn(app, `retry:${watch}`, async () => {
+  try {
+    const r = await api(asFeatUrl(app, "retry"), "POST", { watch });
+    asFeatSave(app, r);
+    const row = Array.isArray(r && r.internal) ? r.internal.find(x => x.id === watch) : null;
+    const still = !!(row && (row.down || row.dot === "fail"));
+    toast(r && r.approved ? MON_RECONNECT : still ? monStillDown(null, row.reason) : TX("appset.retry.done"), !!(still && !(r && r.approved)));
+  } catch (e) { toast(e.message || TX("appset.retry.fail"), true); }
   monDirty();
 });
 // 승인 대기 is one row: the count and a chevron that opens 답장 대기 (30-replies.js rqOpen) on this app's own drafts. The answers live there, not in a settings screen.
@@ -33446,8 +33479,9 @@ screenHooks("chat", { leave: paneStash });
 /* ---------- a relayed computer's other screens: its last snapshot, read-only (hub/relay-snapshot.ts, docs/messengers/jandi.ko.md 8) ---------- */
 // A computer reached only through a messenger has no gateway to ask, so while it is the chosen one (RELAY.cur, 42-relay-chat.js relayPaint) 홈, 프로젝트 and
 // 모니터링 draw what it last posted about itself instead of this computer's data: GET /api/relay/<adapter>/<key>/status -> {snapshot, received_at?}, kept per
-// target in RV.by and read again every 30s while one of those screens is visible. 설정 (and its pages) give way to one note. Nothing here changes anything:
-// its buttons open that computer's chat, or one of its projects' chats (relayOpenProject). Each render function of those screens asks rvPaint(name) first and stops when it returns true.
+// target in RV.by and read again every 30s while one of those screens is visible. 설정 (and its pages) give way to one note. 프로젝트 makes a project there
+// (새 프로젝트, 31-new-project.js) and its project screen edits, hides and deletes it (19-project-main.js), each asked over the room (hub/relay-project.ts) when
+// that computer's snapshot says it takes them (`manage`); the rest is read-only: its buttons open that computer's chat, or one of its projects' chats (relayOpenProject). Each render function of those screens asks rvPaint(name) first and stops when it returns true.
 // The drawing goes into a `.rv` child of the screen's section and `.rv-on` hides the section's own children (css/11-relay-views.css), so leaving the
 // mode is removing the child: the screen's own markup was never touched.
 // Function declarations, not arrows: 33-peers.js, 42-relay-chat.js and the render functions call these before a const of this file exists.
@@ -33542,6 +33576,8 @@ function rvpAsk(t, body) {
   return api(`${relayApi(t)}/project`, "POST", body).then(() => { RVP.fail[t] = ""; RVP.out[t] = false; }, e => { RVP.fail[t] = e.message; RVP.out[t] = false; throw e; });
 }
 async function rvpDetail(t) {
+  const pc = relayPc(t);
+  if (!(RV.by[pc] || {}).loaded) await rvLoad(pc, true);   // its snapshot says whether it takes a new, hidden or deleted project (rvpView)
   const r = await api(`${relayApi(t)}/project`);
   if (r.supported && pmShown() && Date.now() - (RVP.asked[t] || 0) > RVP_ASK_MS) rvpAsk(t, { op: "get" }).then(() => rvpLater(t), () => { if (PM.key === t) pmPaint(); });
   const waiting = !!r.asked_at && !(r.received_at >= r.asked_at - 2000);
@@ -33552,8 +33588,8 @@ async function rvpDetail(t) {
 // Silent only when no answer ever came: with one kept, an unanswered request (the sender skips a repeat within a minute, or the clocks differ) is just older.
 // A refused write's reason is shown until a request goes out after it.
 function rvpView(t, r, waiting) {
-  const d = r.detail;
-  const relay = { pc: relayPc(t), supported: !!r.supported, at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
+  const d = r.detail, snap = (RV.by[relayPc(t)] || {}).snap;
+  const relay = { pc: relayPc(t), supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;
   return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}), ...(d.pinned ? { pinned: true } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
@@ -33566,6 +33602,12 @@ function rvpNotes(D) {
   const r = D.relay;
   if (!r.supported || r.silent) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
   return [r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
+}
+// 프로젝트 삭제 of one of its projects (19-project-main.js pmDeleteAsk): what this screen knows of it, its live sessions blocking as on this computer;
+// that computer checks again when it deletes (hub/projectdelete.ts).
+function rvpDeletePlan(p) {
+  const D = PM.D || {};
+  return { relay: true, pc: targetName(relayPc(p.key)), name: p.name, running: (D.lanes || []).filter(l => l.live).map(l => l.title || l.name) };
 }
 // Its threads, each opening that project's chat (their answers come back there, hub/relay-snapshot.ts replyTag).
 function rvpThreads(D) {
@@ -33596,13 +33638,13 @@ function rvBody(name, t, c) {
   const s = c.snap;
   const head = el("div", { class: "rv-head" }, name === "home" ? null : el("span", { class: "rv-n", text: who }), el("span", { class: "sup", text: TX("relay.updated", { when: rvWhen(c) }) }));
   const body = name === "projects" ? rvProjects(t, s) : name === "monitoring" ? rvMonitors(s) : rvHome(s);
-  return [head, ...body, rvFoot(t, s)];
+  return [head, ...body, rvFoot(t, s, name === "projects" && !!s.manage)];
 }
 
-function rvFoot(t, s) {
+function rvFoot(t, s, editable) {
   return el("div", { class: "rv-foot" },
     s && s.cut ? el("div", { class: "sup", text: TX("relay.cut") }) : null,
-    el("div", { class: "sup", text: TX("relay.readonly") }),
+    editable ? null : el("div", { class: "sup", text: TX("relay.readonly") }),
     el("button", { class: "btn tonal sm", type: "button", "data-k": "relay-chat", onclick: () => relayOpenChat(t), text: TX("relay.open_chat") }));
 }
 
@@ -33629,11 +33671,12 @@ function rvHome(s) {
   return nodes;
 }
 function rvProjects(t, s) {
-  if (!s.projects.length) return [emptyNode(TX("relay.no_projects"))];
-  return [el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayProjectScreen(t, p) },
+  const add = s.manage ? el("div", { class: "sec sec-act" }, el("span", { text: TX("common.projects") }), el("button", { class: "btn text sm", type: "button", "data-k": "new-project", onclick: () => loadChunk("new-project").then(() => npOpen(t)) }, icon("add"), TX("conv.pj.new"))) : null;
+  if (!s.projects.length) return [add, emptyNode(TX("relay.no_projects"))].filter(Boolean);
+  return [add, el("div", { class: "pl-list" }, ...s.projects.map(p => el("button", { class: "pl-row", type: "button", "data-key": p.key, "aria-label": [p.name, TX("project.open")].join(" · "), onclick: () => relayProjectScreen(t, p) },
     el("span", { class: "ico" }, icon("projects")),
     el("span", { class: "pl-b" }, el("span", { class: "pl-1" }, el("span", { class: "pl-n", text: p.name })), p.note ? el("span", { class: "pl-s" }, el("span", { class: "pl-sw", text: p.note })) : null),
-    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))))];
+    el("span", { class: "li-end" }, prjStateTag(p.state) || (p.live > 0 ? el("span", { class: "tag pri", text: TX("relay.live", { n: p.live }) }) : null), icon("chev", "chev")))))].filter(Boolean);
 }
 function rvMonitor(m) {
   const key = m.conn === "disconnected" ? "disconnected" : m.paused ? "off" : m.result || "", tag = MON_PTAG[key], times = [m.last ? TX("relay.mon_last", { when: rvTime(m.last) }) : "", m.next ? TX("relay.mon_next", { when: rvTime(m.next) }) : ""].filter(Boolean).join(" · ");
