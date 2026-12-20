@@ -1,5 +1,5 @@
 // HTTP routes of the apps and integrations (list, switches, features, settings). Split out of routes.ts, called there at the same place of the chain.
-import { cfg, DATA_DIR } from "./config.ts";
+import { cfg, DATA_DIR, log } from "./config.ts";
 import { UnreadableFileError } from "./json-update.ts";
 import { convs } from "./convsessions.ts";
 import { unreadOf } from "./conversations.ts";
@@ -33,7 +33,7 @@ export async function routeApps(req: Request, url: URL, unrepliedMailList: () =>
 		const own = ownedWatches(DATA_DIR, watches);
 		const sentTodayByApp: Record<string, number> = { ...commentSentToday(now) };
 		const mailEntries = (ctx.entries ?? []).filter(e => (e.app ?? e.key) === "mail");
-		for (const d of unlessUnreadable(() => draftViews(), [])) {
+		for (const d of unlessUnreadable(() => draftViews(), [], line => log(`apps: drafts unreadable: ${line}`))) {
 			if (d.kind !== "mail" || d.status !== "sent" || !d.sentAt) continue;
 			const at = Date.parse(d.sentAt);
 			if (!Number.isFinite(at) || !sinceMidnight(at, now)) continue;

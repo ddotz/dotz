@@ -126,7 +126,7 @@ export class Bridge {
 				if (f.got === f.len) this.finish(f);
 				continue;
 			}
-			const h = (this.hd = this.hd.length ? cat(this.hd, c) : c);
+			const h = (this.hd = this.hd.length ? cat(this.hd, c) : new Uint8Array(c));
 			if (h.length < 2) return void (this.hd = h.slice());
 			const l7 = h[1]! & 0x7f;
 			const hl = 2 + (l7 === 126 ? 2 : l7 === 127 ? 8 : 0);

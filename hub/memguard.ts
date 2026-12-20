@@ -58,7 +58,7 @@ export function guardedAgents(): Agent[] {
 		if (pid && c.o.orch.status !== "rate-limited") list.push({ key: `conv:${c.key}`, pid, busy: c.o.orch.status === "working", restart: note => c.o.restartSafe(`memory guard: ${note}`), held: () => heldWorkers(c.o) });
 	}
 	for (const lane of lanes.values()) {
-		if (!lane.proc || lane.status === "rate-limited") continue;
+		if (!lane.proc?.pid || lane.status === "rate-limited") continue;
 		list.push({ key: `lane:${lane.name}`, pid: lane.proc.pid, busy: lane.status === "working" || lane.status === "starting", restart: note => restartLane(lane.name, note), held: () => ((lane.runtime === "omp" || lane.runtime === "agy") && lane.proc && laneLive(lane) > 0 ? runningNames(lane) : []) });
 	}
 	for (const cw of runningCrossWorkers()) {

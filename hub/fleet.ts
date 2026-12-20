@@ -171,7 +171,7 @@ export function createFleet(deps: FleetDeps): Fleet {
 
 	async function fleet(): Promise<FleetRow[]> {
 		const list = await computers();
-		const others = list.filter(c => !c.self && !c.via && !c.public);
+		const others = list.filter(c => !c.self && !("via" in c && c.via) && !c.public);
 		for (const url of reads.keys()) if (!others.some(c => c.url === url)) { reads.delete(url); last.delete(url); }
 		const self = list.find(c => c.self);
 		const mine = load();

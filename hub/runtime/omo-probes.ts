@@ -12,7 +12,7 @@ import type { ProbeCtx } from "./verify.ts";
 const CHEAP = "anthropic/claude-sonnet-5-5:low";
 const fail = (note: string): ProbeOutcome => ({ result: "fail", note });
 const ok = (note: string): ProbeOutcome => ({ result: "ok", note });
-const answerOf = (events: AgentEvent[]): string => [...events].reverse().find(e => e.type === "assistant" && e.stop === "stop")?.text ?? "";
+const answerOf = (events: AgentEvent[]): string => [...events].reverse().find((e): e is Extract<AgentEvent, { type: "assistant" }> => e.type === "assistant" && e.stop === "stop")?.text ?? "";
 const toolCalls = (events: AgentEvent[]) => events.flatMap(e => (e.type === "activity" && e.row.type === "tool_call" ? [e.row] : []));
 const toolResults = (events: AgentEvent[]) => events.flatMap(e => (e.type === "activity" && e.row.type === "tool_result" ? [e.row] : []));
 const PONG = "Reply with exactly the single word PONG and nothing else.";

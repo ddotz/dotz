@@ -134,7 +134,8 @@ export async function orchestratorScenario(): Promise<Trace> {
 	rmSync(limitAlertsFile(), { force: true });
 	// The activity buffer is shared by everything running in this process; only rows added by this scenario count.
 	const rowsBefore = activityItems("orchestrator", 300).length;
-	const o = await import("../orchestrator.ts?scenario");
+	const orchMod = "../orchestrator.ts?scenario";
+	const o = (await import(orchMod)) as typeof import("../orchestrator.ts");
 	o.setAlertHandler(t => T("alert", digits(t)));
 	o.setIdleHandler(() => T("idle"));
 	o.setAnswerHandlers(

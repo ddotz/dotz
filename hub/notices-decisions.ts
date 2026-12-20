@@ -14,8 +14,8 @@ import { ALERT_ANSWER_WINDOW_MS, ANSWER_WINDOW_MS, DRAFT_TEXT_MAX, TEXT_MAX, aut
 import { say } from "./notices-read.ts";
 
 const BUDGET_OPTIONS: DecisionOpt[] = [
-	{ n: 1, label: "네, 진행해 주세요", desc: "", rec: true, say: "진행해" },
-	{ n: 2, label: "아니요, 하지 마세요", desc: "", rec: false, say: "하지 마" },
+	{ n: 1, label: "네, 진행해 주세요", desc: "", say: "진행해" },
+	{ n: 2, label: "아니요, 하지 마세요", desc: "", say: "하지 마" },
 ];
 const hashOf = (s: string) => {
 	let h = 5381;

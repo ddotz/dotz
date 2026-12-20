@@ -37,12 +37,12 @@ export function replyModelChoices(models: readonly ModelInfo[], global?: string)
 	const options = [""];
 	const globalDef = replyDefault({ model: global });
 	const labels: Record<string, string> = { "": `답장 기본값 · ${replyModelLabel(globalDef)}` };
-	const kakaoDef = pickReplyModel({ enabled: true, apps: {}, ...(global ? { model: global } : {}) }, "kakao");
+	const kakaoDef = pickReplyModel({ enabled: true, decided: true, auto: false, apps: {}, senders: { only: [], skip: [] }, ...(global ? { model: global } : {}) }, "kakao");
 	const appDefaultLabels = kakaoDef !== globalDef ? { kakao: `카톡 기본값 · ${replyModelLabel(kakaoDef)}` } : undefined;
 	// Every connected model is offered (owner 2026-10-27: "리스트를 다 보여줘야지"): older generations, every Haiku, mini/flash/lite, and every
 	// effort of a reasoning model, the subscription's first. What the owner picks is used as picked (reply-model.ts pickReplyModel).
 	const all = (list: readonly ModelInfo[]) => {
-		const named = modelChoices(list);
+		const named = modelChoices([...list]);
 		const seen = new Set(named.map(x => x.selector));
 		return [...named, ...list.filter(x => !seen.has(x.selector)).map(x => ({ ...x, name: /claude-haiku-/.test(x.selector) ? friendlyHaiku(x.selector) : friendly(x.selector) }))];
 	};

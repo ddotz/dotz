@@ -89,7 +89,7 @@ function foldTarget(i: Input, at: string): Notice | undefined {
 	let head: Notice | undefined;
 	for (const n of items) if (n.kind === "watch" && !n.dismissed && (n.watch ?? n.title) === name && (!head || n.updated > head.updated)) head = n;
 	if (!head || head.item || head.key || head.tone !== i.tone || Math.abs(Date.parse(at) - Date.parse(head.updated)) >= FOLD_MS) return undefined;
-	const mine = classOfNotice({ kind: i.kind, tone: i.tone, text: i.text }).cls, theirs = classOfNotice(head).cls;
+	const mine = noticeClass({ kind: i.kind, tone: i.tone, text: i.text, nk: i.nk }).cls, theirs = classOfNotice(head).cls;
 	return mine === "log" || theirs === "log" || mine !== theirs || waitKind(head) !== waitKind({ ...head, text: i.text }) ? undefined : head;
 }
 // A failure or lost login closes by this time (hub signals: a rerun that passed, a watch or the provider back).
@@ -359,7 +359,7 @@ function fromAnswer(e: HubEvent): void {
 	const { tone, text } = clean(e.text);
 	if (!text || /^(?:ok|-)$/i.test(text) || isSilent(String(e.text ?? "")) || (lane && LOUD.has(tone))) return;
 	// A [run] report only edits the session's progress line on Discord, unless it answers the owner (hub/lanewire.ts `running`).
-	if (e.kind === "lane_report" && parkedTone(tone) && e.answering !== true) return;
+	if (e.kind === "lane_report" && parkedTone(tone || undefined) && e.answering !== true) return;
 	const conv = eventTarget(e) ?? "main";
 	if (isViewing(conv)) return;
 	const preview = text.replace(/\s+/g, " ");

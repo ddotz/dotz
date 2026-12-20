@@ -64,7 +64,7 @@ import { actSurface, agentCall, ambientWrite, callerLogin, entryHost, ownTailnet
 import { peerProjects } from "./peer-projects.ts";
 import { relayRoute, relayRows } from "./relay-route.ts";
 import { handlePair, PAIR_PATH } from "./peer-pair.ts";
-import { checkPeer } from "./peer-auth.ts";
+import { checkPeer, type PeerCheck } from "./peer-auth.ts";
 import { activatePeerMonitor, createPeerMonitor } from "./peer-monitor.ts";
 import { activateFleet, createFleet, loadCore } from "./fleet.ts";
 import { peerLimitNotice } from "./limit-peer.ts";
@@ -306,7 +306,7 @@ export const stateWaitlist = (convWorks?: Map<string, ConvWork>, summary = laneS
 	],
 });
 // Fleet (hub/fleet.ts): this computer's load for its peers, and GET /api/fleet for the computer sheet.
-const fleet = createFleet({ name: () => resolveName(cfg.web?.machine_name, machineHost()), sent: () => activeFleetLaunch()?.sent() ?? [], local: () => loadCore({ sessions: maxLiveView(), capacity: laneCapacity(), waitlist: stateWaitlist().length, orchestrator: orch.status, lanes: laneSummary(), convs: convs.conversations().filter(c => convs.live(c)).map(c => ({ status: c.o.orch.status })) }) });
+const fleet = createFleet({ name: () => resolveName(cfg.web?.machine_name, machineHost()), sent: () => activeFleetLaunch()?.sent() ?? [], local: () => { const liveConvs = convs.conversations().filter(c => convs.live(c)); return loadCore({ sessions: { live: liveConvs.length, ...maxLiveView() }, capacity: laneCapacity(), waitlist: stateWaitlist().length, orchestrator: orch.status, lanes: laneSummary(), convs: liveConvs.map(c => ({ status: c.o.orch.status })) }); } });
 activateFleet(fleet);
 const machine = () => resolveName(cfg.web?.machine_name, machineHost());
 // A session started on another paired computer (hub/fleet-launch.ts, docs/fleet.md).

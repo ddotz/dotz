@@ -2,7 +2,7 @@
 	"fileLines": {},
 	"functionLines": { "hub/comments/engine.ts createEngine": 625, "hub/kakao/web.ts createKakaoWeb": 650, "hub/prompts.ts createPrompts": 725, "web/js/07-board.js makeBoard": 375 },
 	"boundaries": { "hub->features": 50, "hub->onboard": 6, "hub->extension": 2, "extension->hub": 13, "onboard->hub": 1, "features->onboard": 2, "feature->feature": 12 },
-	"swallowedErrors": { "extension": 10, "features": 27, "hub": 176, "onboard": 4, "setup.ts": 1, "web": 69 },
+	"swallowedErrors": { "extension": 10, "features": 27, "hub": 156, "onboard": 4, "setup.ts": 1, "web": 69 },
 	"nonAtomicWrites": { "extension": 0, "features": 0, "hub": 0, "onboard": 0, "setup.ts": 0 },
 	"unboundedCalls": { "extension": 1, "features": 1, "hub": 8, "onboard": 1, "setup.ts": 0 },
 	"testTiming": { "fixedSleeps": 0, "budgetFiles": 0 },

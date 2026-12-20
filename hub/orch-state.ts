@@ -10,7 +10,7 @@ export const RESTART_WINDOW_MS = 10 * 60_000;
 export const FALLBACK_GRACE_MS = 3000;
 export const WATCHDOG_MS = 120_000;
 export const PROBE_TEXT = "[dotz gateway] 연결 확인입니다. 아무 작업도 하지 말고 '-' 한 글자로만 답하세요.";
-export const keepaliveErrorDropped = (kind: ProviderErrorKind): boolean => kind !== "rate" && kind !== "owner";
+export const keepaliveErrorDropped = (kind: ProviderErrorKind | undefined): boolean => kind !== "rate" && kind !== "owner";
 export const KEEPALIVE_FROM_MS = Number(process.env.DOTZ_KEEPALIVE_FROM_MS ?? 50 * 60_000);
 export const KEEPALIVE_TO_MS = Number(process.env.DOTZ_KEEPALIVE_TO_MS ?? 58 * 60_000);
 export const KEEPALIVE_MAX = 4;

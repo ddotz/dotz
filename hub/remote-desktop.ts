@@ -13,7 +13,7 @@ import { grantPermission, realHost, type Host } from "../onboard/selfserve.ts";
 import { DATA_DIR, log } from "./config.ts";
 import { loadFeatureDirs } from "./featuredirs.ts";
 import { PEER_HEADER, peerHeaders, peerTokenFor } from "./peer-auth.ts";
-import { knownComputers, tailscaleStatus } from "./peers.ts";
+import { knownComputers, tailscaleStatus, type TsStatus } from "./peers.ts";
 import { Bridge } from "./remote-desktop-ws.ts";
 import { peerFetch } from "./tailnet-fetch.ts";
 import { json, sameOrigin } from "./routes-util.ts";
@@ -30,7 +30,6 @@ export type Child = { pid: number; exited: Promise<number>; kill(sig?: NodeJS.Si
 export type Clock = { now(): number; after(ms: number, fn: () => void): () => void };
 export type Settings = { on: boolean; allow_public: boolean };
 type Computer = { name: string; host: string; url: string; self: boolean };
-type TsStatus = { Self?: { TailscaleIPs?: string[] }; Peer?: Record<string, { TailscaleIPs?: string[]; DNSName?: string }> };
 export type PeerDesk = { available: boolean; on?: boolean; public_blocked?: boolean; unsupported?: boolean; old?: boolean; ticket?: string };
 export type Viewer = { self: true } | { unknown: true } | { dns: string; name?: string; url?: string };
 type Ensure = "ok" | "rebuilding" | "failed";
@@ -530,8 +529,8 @@ export function defaultDeps(): DeskDeps {
 		featureOn: () => {
 			const mtime = statSync(personal, { throwIfNoEntry: false })?.mtimeMs;
 			if (mtime === undefined) return false; // shipped off
-			if (seen?.mtime !== mtime) seen = { mtime, on: loadFeatureDirs(DATA_DIR).features.find(f => f.id === "remote-desktop")?.enabled === true };
-			return seen.on;
+			const next = seen?.mtime === mtime ? seen : (seen = { mtime, on: loadFeatureDirs(DATA_DIR).features.find(f => f.id === "remote-desktop")?.enabled === true });
+			return next.on;
 		},
 		spawn: (argv, env) => Bun.spawn(argv, { env, stdin: "ignore", stdout: "ignore", stderr: "pipe" }),
 		watch: pid => {

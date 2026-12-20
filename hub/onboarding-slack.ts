@@ -62,7 +62,7 @@ function mapping(channels: Listed[]): SlackChannel[] {
 	return out;
 }
 
-const SUFFIXES: Record<SlackChannel["kind"], string> = { main: "main", alert: "alert", worklog: "worklog" };
+const SUFFIXES: Record<SlackChannel["kind"], string> = { main: "main", alert: "alert", worklog: "worklog", project: "project" };
 const channelBase = (): string => NAME.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "dotz";
 
 /** The channels the bot works in: the ones it picks among the visible channels (public ones it is not in yet are joined), or three new ones (main, alert, worklog) when there are none. */

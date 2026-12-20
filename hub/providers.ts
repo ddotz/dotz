@@ -67,6 +67,7 @@ type OmpModel = { kind?: string; selector: string; id?: string; name?: string; p
 type OmpCredential = { provider: string; credential?: Record<string, unknown> };
 type OmpLimit = { id: string; label?: string; window?: { id?: string; label?: string; resetsAt?: number }; amount?: { used?: number; limit?: number; remaining?: number; unit?: string }; status?: string; scope?: unknown; active?: boolean };
 type OmpUsageReport = { provider: string; limits?: OmpLimit[]; metadata?: { email?: string }; account?: string; plan?: string; resets?: ClaudeResets; problem?: "failed"; fetchedAt?: number };
+type QuotaReport = OmpUsageReport | AccountReport;
 
 // A local credential store write or read: seconds.
 const OMP_AUTH_MS = 30_000;
@@ -107,7 +108,8 @@ async function cached<K extends keyof typeof cache>(key: K, load: () => Promise<
 	if (stale && Date.now() - hit!.at < (key === "models" ? MODELS_TTL_MS : TTL_MS)) return hit!.value;
 	const pending = loading.get(key);
 	if (pending && pending.stamp === stamp) return stale ? hit!.value : (pending.run as Promise<V>);
-	const run = (async (): Promise<V> => {
+	let run: Promise<V> | undefined;
+	const pendingRun: Promise<V> = (async (): Promise<V> => {
 		const value = await load();
 		if (value !== undefined && loading.get(key)?.run === run) {
 			cache = { ...cache, [key]: { at: Date.now(), value, stamp } };
@@ -117,6 +119,7 @@ async function cached<K extends keyof typeof cache>(key: K, load: () => Promise<
 	})().finally(() => {
 		if (loading.get(key)?.run === run) loading.delete(key);
 	});
+	run = pendingRun;
 	loading.set(key, { run, stamp });
 	if (stale) { void run.catch(e => log(`provider ${key} refresh failed: ${(e as Error).message}`)); return hit!.value; }
 	return run;
@@ -267,7 +270,7 @@ export async function usageSnapshot(): Promise<Record<string, { five_hour_left?:
 	const out: Record<string, { five_hour_left?: number; seven_day_left?: number }> = {};
 	await Promise.all(
 		subscriptionAccounts().map(async acct => {
-			const r = await accountUsage.report(acct).catch(() => undefined);
+			const r = await accountUsage.report(acct).catch(e => { log(`usage snapshot failed for ${acct.name}: ${(e as Error).message}`); return undefined; });
 			if (!r) return;
 			const five = r.limits.find(l => l.id === "anthropic:5h")?.amount.remaining;
 			const week = r.limits.find(l => l.id === "anthropic:7d")?.amount.remaining;
@@ -505,7 +508,8 @@ export async function completeLogin(provider: string, loginId: string, rawCode: 
 	} else {
 		await settle(l, Number.MAX_SAFE_INTEGER, LOGIN_COMPLETE_MS, false);
 	}
-	if (l.status === "done") return { provider, status: "done" };
+	const statusAfter: Login["status"] = (l as Login).status;
+	if (statusAfter === "done") return { provider, status: "done" };
 	if (l.exited) throw new ControlError(l.error ?? "로그인에 실패했어요", 400);
 	const view = parseLoginOutput(l.out);
 	if (view.needs_code && wantsCode) return { provider, status: "waiting", ...view };
@@ -705,10 +709,10 @@ const ompHasCredential = async (provider: string): Promise<boolean> => ((await o
 
 // Pure: maps the usage reports to the API shape; providers holding credentials but absent from the reports
 // (or reporting no limits) are listed as unavailable with a plain reason.
-export function buildQuota(reports: OmpUsageReport[], credentialed: string[], now = Date.now(), names: Record<string, string> = {}): { providers: { provider: string; name?: string; account?: string; account_label?: string; plan?: string; resets?: ClaudeResets; read_at?: number; stale?: boolean; limits: QuotaLimit[] }[]; unavailable: { provider: string; reason: string }[] } {
+export function buildQuota(reports: readonly QuotaReport[], credentialed: string[], now = Date.now(), names: Record<string, string> = {}): { providers: { provider: string; name?: string; account?: string; account_label?: string; plan?: string; resets?: ClaudeResets; read_at?: number; stale?: boolean; limits: QuotaLimit[] }[]; unavailable: { provider: string; reason: string }[] } {
 	const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 	const providers = reports
-		.filter((r): r is OmpUsageReport & { limits: OmpLimit[] } => Array.isArray(r.limits) && r.limits.length > 0)
+		.filter((r): r is QuotaReport & { limits: OmpLimit[] } => Array.isArray(r.limits) && r.limits.length > 0)
 		.map(r => {
 			// a failed read that shows its last good value: marked with the read time, and a window that has reset since is no number
 			const stale = !!r.problem && typeof r.fetchedAt === "number";
@@ -717,7 +721,7 @@ export function buildQuota(reports: OmpUsageReport[], credentialed: string[], no
 				used: num(l.amount?.used), limit: num(l.amount?.limit), remaining: num(l.amount?.remaining), unit: String(l.amount?.unit ?? ""),
 				resets_at: num(l.window?.resetsAt), status: String(l.status ?? "unknown"), ...(scopeOf(l.scope) ? { scope: scopeOf(l.scope) } : {}), ...(typeof l.active === "boolean" ? { active: l.active } : {}),
 			}));
-			const acct = r.account ?? r.metadata?.email;
+			const acct = r.account ?? ("metadata" in r ? r.metadata?.email : undefined);
 			return {
 				provider: r.provider,
 				...(acct ? { account: acct, account_label: label(acct), ...(reports.filter(x => x.provider === r.provider).length > 1 ? { name: `${names[r.provider] ?? r.provider} · ${label(acct)}` } : {}) } : {}), ...(r.plan ? { plan: r.plan } : {}), ...(r.resets ? { resets: r.resets } : {}),
@@ -728,7 +732,7 @@ export function buildQuota(reports: OmpUsageReport[], credentialed: string[], no
 	const reported = new Set(providers.map(p => p.provider));
 	// A report with no numbers but a problem says why (an OmO login whose token no longer works read as "does not report usage", Mac mini 2026-10-26).
 	const why = (provider: string): string => {
-		const problem = (reports.find(r => r.provider === provider) as { problem?: string } | undefined)?.problem;
+		const problem = reports.find(r => r.provider === provider)?.problem;
 		return problem === "expired" ? `로그인이 풀려서 사용량을 읽지 못해요. 이 컴퓨터에서 /login ${provider}를 실행해 주세요` : problem === "rate_limited" ? "사용량 조회가 잠시 막혔어요. 조금 뒤 다시 읽어요" : problem === "failed" ? "사용량을 읽지 못했어요. 조금 뒤 다시 읽어요" : "사용량 정보를 제공하지 않아요";
 	};
 	const unavailable = credentialed.filter(p => !reported.has(p)).map(provider => ({ provider, reason: why(provider) }));
@@ -742,7 +746,7 @@ async function readQuota() {
 	const anthropic = !claudeOn ? [] : orchId === "omo" || orchId === "claude" || (usesOmo() && !usesOmp()) ? [await anthropicUsage("orchestrator", orchId === "claude" ? "claude" : "omo")].filter(r => r !== undefined) : ompAccounts(read);
 	const reports = [...anthropic, ...read.filter(r => r.provider !== "anthropic")], bs = budgetSettings();
 	const wantBudget = claudeOn || rows.some(r => r.id === "anthropic" && r.auth !== "none") || bs.monthly_usd !== null || bs.admin_key.present;
-	const [budget, codex, agy] = await Promise.all([wantBudget ? apiBudget().catch(() => undefined) : undefined, usesOmo() || usesOmp() || rolesOn("codex") ? codexUsage() : undefined, agyUsage()]);
+	const [budget, codex, agy] = await Promise.all([wantBudget ? apiBudget().catch(e => { log(`api budget read failed: ${(e as Error).message}`); return undefined; }) : undefined, usesOmo() || usesOmp() || rolesOn("codex") ? codexUsage() : undefined, agyUsage()]);
 	return { fetched_at: Date.now(), ...withPrimaryQuota(withAgy(withCodex(buildQuota(reports, rows.filter(r => r.auth !== "none").map(r => r.id), Date.now(), Object.fromEntries(rows.map(r => [r.id, r.name]))), codex), agy), activeModelForQuota()), ...(budget ? { budget } : {}), ...useField(), ...(orchId === "omo" || rolesOn("omo") ? { account: labeledAccountView() } : {}) };
 }
 
@@ -780,6 +784,6 @@ export const resetQuotaForTest = (): void => {
 
 setRateLimitQuotaReader(async (provider, role, id) => {
 	invalidate();
-	const reports = provider === "anthropic" ? [await anthropicUsage(role, id, true).catch(() => undefined)].filter(r => r !== undefined) : await usageReports(id === "omp").catch(() => []);
+	const reports = provider === "anthropic" ? [await anthropicUsage(role, id, true).catch(e => { log(`rate-limit quota read failed: ${(e as Error).message}`); return undefined; })].filter(r => r !== undefined) : await usageReports(id === "omp").catch(() => []);
 	return buildQuota(reports, []).providers.find(p => p.provider === provider)?.limits ?? [];
 });

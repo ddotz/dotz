@@ -106,7 +106,7 @@ const npmLatest: Registry = async pkg => {
 export const tools = (o: { busy: () => string[]; restart: () => string; dataDir?: string }): Tools => ({
 	run: defaultRun,
 	registry: npmLatest,
-	which: bin => (bin.includes("/") ? (existsSync(bin) ? bin : undefined) : Bun.which(bin)),
+	which: bin => (bin.includes("/") ? (existsSync(bin) ? bin : undefined) : Bun.which(bin) ?? undefined),
 	realpath: path => {
 		try {
 			return realpathSync(path);

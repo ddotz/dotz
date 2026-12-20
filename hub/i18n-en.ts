@@ -529,7 +529,7 @@ Do this, briefly:
 				workChannels: "Work channels", laneThreads: "Session threads", token: "Bot token", owner: "Owner", guild: "Server",
 			},
 			web: {
-				label: "Web app", summary: (tailnet: boolean) => (tailnet ? "This screen · reachable only inside the tailnet" : "This screen · this computer only"),
+				label: "Web app", summary: (tailnet: boolean): string => (tailnet ? "This screen · reachable only inside the tailnet" : "This screen · this computer only"),
 				desc: (host: string, tailnet: boolean) => `The screen you are looking at. See chats, projects, sessions and settings; a message you send goes through the gateway to the orchestrator. The server listens only on this computer (${host})${tailnet ? "; from outside, Tailscale attaches the login identity and lets you in." : ". Tailscale is not set up, so it does not open from other devices."}`,
 				access: "Access", accessValue: (tailnet: boolean, logins: number) => (tailnet ? `Only logins allowed through Tailscale (${logins})` : "This computer only"),
 				port: "Port", tailscalePort: "Tailscale HTTPS port", logins: "Allowed logins", loginCount: (n: number) => `${n}`,
@@ -593,8 +593,8 @@ Do this, briefly:
 			workers: {
 				label: "Subagents", running: (n: number) => ` · ${n} running`,
 				desc: "Hands that sessions split implementation, testing and exploration across. A session plans and reviews with its own model while subagents run in parallel on a cheaper one. How writing subagents are isolated is under Isolation.",
-				kinds: "Kinds", kindsValue: (omo: boolean) => (omo ? "task categories (implement, test), explore and librarian (look up)" : "task (implement, test, render), scout (explore)"), limit: "Concurrency limit", limitValue: (n: number) => `${n} per session (based on this computer's specs)`,
-				runningFact: "Running", isolation: "Isolation", isolationValue: (on: boolean) => (on ? "Parallel writing subagents: own worktree + patch applied after review (in place when one runs alone or outside a git repository)" : "Not enforced (the work guard is off)"),
+				kinds: "Kinds", kindsValue: (omo: boolean): string => (omo ? "task categories (implement, test), explore and librarian (look up)" : "task (implement, test, render), scout (explore)"), limit: "Concurrency limit", limitValue: (n: number) => `${n} per session (based on this computer's specs)`,
+				runningFact: "Running", isolation: "Isolation", isolationValue: (on: boolean): string => (on ? "Parallel writing subagents: own worktree + patch applied after review (in place when one runs alone or outside a git repository)" : "Not enforced (the work guard is off)"),
 				expensive: "Expensive model", expensiveValue: (models: string) => `${models} only when I ask for it myself`,
 			},
 			outlang: {

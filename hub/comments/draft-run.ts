@@ -324,7 +324,7 @@ export function createDraftRun({ deps, store, ownerOf, styleOf, contextOf, code,
 					(lines): MatchRun => ({ kind: "lines", lines }),
 					(e: unknown): MatchRun => ({ kind: "failed", line: `메일 대조: 확인 실패 - ${e instanceof Error ? clip(e.message, 160) : "알 수 없는 이유"}` }),
 				);
-		const matched = reuse
+		const matched = reuse && previous
 			? previous.notes.filter(n => MATCH_NOTE.test(n))
 			: search?.kind === "lines"
 				? search.lines

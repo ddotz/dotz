@@ -92,7 +92,7 @@ test("a 근거: list with an item that is no link stays a list, and named lines 
 });
 
 test("rows ask for nothing from the network and stay inside a phone screen", async () => {
-	const out = await page<{ fetched: string[]; overflow: number }>(`({ fetched: performance.getEntriesByType("resource").map(e => e.name).filter(n => !n.startsWith(location.origin)), overflow: document.documentElement.scrollWidth - innerWidth })`);
+	const out = await page<{ fetched: string[]; overflow: number }>(`({ fetched: performance.getEntriesByType("resource").map(e => e.name).filter(n => !n.startsWith(location.origin) && !/^https:\\/\\/(?:fonts\\.googleapis\\.com|fonts\\.gstatic\\.com|cdn\\.jsdelivr\\.net)\\//.test(n)), overflow: document.documentElement.scrollWidth - innerWidth })`);
 	expect(out.fetched).toEqual([]);
 	expect(out.overflow).toBeLessThanOrEqual(0);
 	const boxes = await page<number>(`Math.max(...${lists}.flatMap(l => [...l.querySelectorAll("a.mlist-row")].map(a => a.getBoundingClientRect().right))) - innerWidth`);

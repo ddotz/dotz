@@ -206,7 +206,7 @@ export function resolveSendReplyTo(
 			if (w.in || Date.now() - w.at > ORPHAN_MAX_AGE_MS) continue;
 			const l = s.links.get(w.id);
 			if (!l || l.delivered || l.cancelled || !sameConv(l.target, target)) continue;
-			const hit = s.tiedOpen(l).find(d => !d.from && d.quoted?.includes(replyTo) && d.replyTo && !s.isAnswered(d.replyTo));
+			const hit: Prompt | undefined = s.tiedOpen(l).find(d => !d.from && d.quoted?.includes(replyTo) && d.replyTo && !s.isAnswered(d.replyTo));
 			if (hit?.replyTo && hit.replyTo !== replyTo) return { replyTo: hit.replyTo, correctedFrom: replyTo, reason: "quoted" };
 		}
 		const rebound = openIn.findLast(p => p.quoted?.includes(replyTo) && p.replyTo && !s.isAnswered(p.replyTo))?.replyTo;

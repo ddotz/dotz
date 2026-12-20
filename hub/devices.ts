@@ -59,7 +59,7 @@ const enc = new TextEncoder();
 const b64u = (b: Uint8Array): string => Buffer.from(b).toString("base64url");
 const unb64u = (s: string): Uint8Array<ArrayBuffer> => new Uint8Array(Buffer.from(s, "base64url"));
 const hex = (b: Uint8Array): string => Buffer.from(b).toString("hex");
-const sha256 = async (d: Uint8Array | string): Promise<Uint8Array<ArrayBuffer>> => new Uint8Array(await crypto.subtle.digest("SHA-256", typeof d === "string" ? enc.encode(d) : d));
+const sha256 = async (d: Uint8Array | string): Promise<Uint8Array<ArrayBuffer>> => new Uint8Array(await crypto.subtle.digest("SHA-256", typeof d === "string" ? enc.encode(d) : new Uint8Array(d)));
 const randomBytes = (n: number): Uint8Array<ArrayBuffer> => crypto.getRandomValues(new Uint8Array(n));
 const equal = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 const sameText = (a: string, b: string): boolean => {
@@ -184,7 +184,7 @@ async function verifyAssertionSig(dev: Device, sig: string, adBytes: Uint8Array,
 		const s = unb64u(sig);
 		if (dev.alg === -7) {
 			const raw = derToRaw(s);
-			return !!raw && (await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, raw, signed));
+			return !!raw && (await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, new Uint8Array(raw), signed));
 		}
 		return await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, s, signed);
 	} catch {

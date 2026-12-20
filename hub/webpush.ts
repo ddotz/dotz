@@ -60,7 +60,7 @@ export async function sendPush(sub: Subscription, payload: unknown, keys: VapidK
 	const res = await (opts.fetchFn ?? fetch)(sub.endpoint, {
 		method: "POST",
 		headers: { Authorization: vapidAuth(sub.endpoint, keys, subject), "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", TTL: String(opts.ttl ?? 3600), Urgency: opts.urgency ?? "high" },
-		body,
+		body: new Uint8Array(body),
 	});
 	await res.arrayBuffer().catch(() => {});
 	return res.status;

@@ -174,11 +174,11 @@ export function builtinDetail() {
 		if (raw && typeof raw === "object" && !Array.isArray(raw)) ruleTitles = raw;
 	} catch {}
 	const feats = loadFeatureDirs(DATA_DIR).features.filter(f => f.origin === "personal" && !f.switchFile);
-	const id = cfg.identity ?? {};
+	const id = cfg.identity;
 	const said: OverviewItem[] = [];
-	if (id.name?.trim()) said.push({ title: "이름", line: id.name.trim() });
-	if (id.tone?.trim()) said.push({ title: "말투", line: clip(id.tone.trim().replace(/\s+/g, " "), 80) });
-	if (id.character?.trim()) said.push({ title: "성격", line: clip(id.character.trim().replace(/\s+/g, " "), 80) });
+	if (id?.name?.trim()) said.push({ title: "이름", line: id.name.trim() });
+	if (id?.tone?.trim()) said.push({ title: "말투", line: clip(id.tone.trim().replace(/\s+/g, " "), 80) });
+	if (id?.character?.trim()) said.push({ title: "성격", line: clip(id.character.trim().replace(/\s+/g, " "), 80) });
 	const groups: OverviewGroup[] = [
 		{ id: "cards", label: "홈 카드", empty: "아직 만든 카드가 없어요", items: cards.map(c => ("error" in c ? { title: c.id, line: "파일에 문제가 있어서 카드가 안 보여요", bad: true } : { title: c.spec.title, line: c.spec.note || `홈에 ${VIEW_KO[c.spec.view]}로 보여 줘요` })) },
 		{ id: "pins", label: "고정 항목", empty: "사이드바에 고정한 게 없어요", items: [...pins.projects.map(p => ({ title: p.name, line: p.note || "사이드바에 고정한 프로젝트예요" })), ...pins.links.map(l => ({ title: l.name, line: "사이드바에 고정한 링크예요" }))] },

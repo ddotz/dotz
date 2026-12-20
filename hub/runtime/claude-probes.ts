@@ -2,16 +2,15 @@
 // real `claude` process through the adapter in a temp cwd on a cheap model and checks one thing the hub relies on.
 // A probe that cannot run here answers `unsupported`/`disabled` with the reason instead of a guess.
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
-import { writeAtomic } from "../../firstrun/atomic.ts";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { writeAtomic } from "../config.ts";
-import type { AgentEvent, AgentProcess, RuntimeAdapter } from "./types.ts";
+import type { AgentEvent, AgentProcess, Role, RuntimeAdapter } from "./types.ts";
 import type { CheckResult, ProbeCtx } from "./verify.ts";
 
 export type ProbeOutcome = { result: CheckResult; note: string };
 export type Probes = Record<string, (ctx: ProbeCtx) => Promise<ProbeOutcome>>;
-type StartOpts = { model: string; resume?: string; env?: Record<string, string>; fallback?: string[]; codingHarness?: string };
+type StartOpts = { role?: Role; model: string; resume?: string; env?: Record<string, string>; fallback?: string[]; codingHarness?: string };
 export type ProbeStart = (o?: Partial<StartOpts>) => Run;
 
 const fail = (note: string): ProbeOutcome => ({ result: "fail", note });
@@ -39,8 +38,8 @@ export class Run {
 	private closed = false;
 	constructor(adapter: RuntimeAdapter, ctx: ProbeCtx, id: string, o: StartOpts) {
 		if (!realProbesAllowed()) throw new Error("real runtime probes start only in a requested runtime check (POST /api/runtimes/<id>/verify {real:true}) or with DOTZ_E2E=1");
-		this.proc = adapter.start({
-			role: "lane",
+		const proc = adapter.start({
+			role: o.role ?? "lane",
 			cwd: ctx.cwd,
 			model: o.model,
 			resume: o.resume,
@@ -49,8 +48,9 @@ export class Run {
 			env: o.env ?? {},
 			lane: { name: "probe", dir: join(ctx.cwd, `.dotz-probe-${id}`), workerModel: o.model, compactAt: 100_000, keepRecent: 10_000 },
 		});
+		this.proc = proc;
 		void (async () => {
-			for await (const ev of this.proc.events) {
+			for await (const ev of proc.events) {
 				this.events.push(ev);
 				this.waiters = this.waiters.filter(w => {
 					const hit = this.events.slice(w.from).find(w.pred);
@@ -111,7 +111,7 @@ export function writePayload(dir: string): void {
 	}
 }
 
-const answerOf = (events: AgentEvent[]): string => [...events].reverse().find(e => e.type === "assistant" && e.stop === "stop")?.text ?? "";
+const answerOf = (events: AgentEvent[]): string => [...events].reverse().find((e): e is Extract<AgentEvent, { type: "assistant" }> => e.type === "assistant" && e.stop === "stop")?.text ?? "";
 const toolResults = (events: AgentEvent[]) => events.flatMap(e => (e.type === "activity" && e.row.type === "tool_result" ? [e.row] : []));
 const toolCalls = (events: AgentEvent[]) => events.flatMap(e => (e.type === "activity" && e.row.type === "tool_call" ? [e.row] : []));
 

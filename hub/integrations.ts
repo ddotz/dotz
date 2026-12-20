@@ -201,7 +201,7 @@ export function integrationContext(dataDir: string, flags: Iterable<string> = []
 export const integrationOn = (e: IntegrationEntry, ctx: IntegrationContext): boolean =>
 	!ctx.off.has(e.key) && !!(e.created || e.on.features?.some(f => ctx.features.has(f)) || e.on.files?.some(f => ctx.files(f)) || e.on.flags?.some(f => ctx.flags.has(f)));
 
-export const whereOf = (n: NoticeLike): string[] => [n.src, n.open, n.decision?.to].filter((s): s is string => typeof s === "string");
+export const whereOf = (n: Pick<NoticeLike, "src" | "open" | "decision">): string[] => [n.src, n.open, n.decision?.to].filter((s): s is string => typeof s === "string");
 
 // The account a stored mail came to, by mail key: hub/mail.ts registers its store when it loads (it cannot be imported here: mail.ts reaches this module).
 let storedAccount: (key: string) => string | undefined = () => undefined;

@@ -307,18 +307,18 @@ export function mergeSameAccount(provider: string, keep: string, copy: string, n
 export function deletePoolAccount(provider: string, name: string, now = Date.now()): "deleted" | "missing" | "last" {
 	const file = authFile();
 	if (!existsSync(file)) return "missing";
-	let outcome: "deleted" | "missing" | "last" = "missing";
+	const res: { outcome: "deleted" | "missing" | "last" } = { outcome: "missing" };
 	rewriteAuth(provider, entry => {
 		const accounts: Json[] = Array.isArray(entry.accounts) ? entry.accounts : [];
 		if (!accounts.some(a => a?.name === name)) return;
 		if (accounts.length <= 1) {
-			outcome = "last";
+			res.outcome = "last";
 			return;
 		}
 		entry.accounts = accounts.filter(a => a?.name !== name);
 		if (entry.pinned === name) delete entry.pinned;
-		outcome = "deleted";
+		res.outcome = "deleted";
 	}, now);
-	if (outcome === "deleted") log(`OmO account deleted (${provider}): ${name}`);
-	return outcome;
+	if (res.outcome === "deleted") log(`OmO account deleted (${provider}): ${name}`);
+	return res.outcome;
 }

@@ -15,9 +15,16 @@ const COOKIES_DB = join(homedir(), "Library", "Application Support", "Aside", "D
 let cachedKey: Buffer | null = null;
 async function keychainKey(): Promise<Buffer | null> {
 	if (cachedKey) return cachedKey;
-	const r = await Bun.$`/usr/bin/security find-generic-password -w -s ${"Aside Safe Storage"} -a Aside`.quiet().nothrow();
-	if (r.exitCode !== 0) return null;
-	cachedKey = pbkdf2Sync(r.stdout.toString().trim(), "saltysalt", 1003, 16, "sha1");
+	const proc = Bun.spawn(["/usr/bin/security", "find-generic-password", "-w", "-s", "Aside Safe Storage", "-a", "Aside"], {
+		stdout: "pipe",
+		stderr: "ignore",
+		stdin: "ignore",
+		timeout: 10_000,
+		killSignal: "SIGKILL",
+	});
+	const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+	if (exitCode !== 0) return null;
+	cachedKey = pbkdf2Sync(stdout.trim(), "saltysalt", 1003, 16, "sha1");
 	return cachedKey;
 }
 
@@ -34,17 +41,24 @@ export async function cookieHeaderFromAside(spec: SiteSpec): Promise<string> {
 	try {
 		for (const ext of ["", "-wal", "-journal"]) if (existsSync(COOKIES_DB + ext)) copyFileSync(COOKIES_DB + ext, join(dir, `Cookies${ext}`));
 		const db = new Database(join(dir, "Cookies"), { readonly: true });
-		const version = Number((db.query("select value from meta where key='version'").get() as any)?.value ?? 0);
-		const { sql, params } = hostClause(spec.cookieHosts);
-		const rows = db.query(sql).all(...params) as { name: string; encrypted_value: Uint8Array }[];
-		db.close();
+		let version: number;
+		let rows: { name: string; encrypted_value: Uint8Array }[];
+		try {
+			version = Number(db.query<{ value: string }, []>("select value from meta where key='version'").get()?.value ?? 0);
+			const { sql, params } = hostClause(spec.cookieHosts);
+			rows = db.query<{ name: string; encrypted_value: Uint8Array }, string[]>(sql).all(...params);
+		} finally {
+			db.close();
+		}
 		return rows
 			.map(({ name, encrypted_value }) => {
+				if (!encrypted_value || encrypted_value.length <= 3) return "";
 				const d = createDecipheriv("aes-128-cbc", key, Buffer.alloc(16, 0x20));
 				let plain = Buffer.concat([d.update(Buffer.from(encrypted_value).subarray(3)), d.final()]);
 				if (version >= 24) plain = plain.subarray(32);
 				return `${name}=${plain.toString("utf8")}`;
 			})
+			.filter(Boolean)
 			.join("; ");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

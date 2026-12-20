@@ -33,7 +33,7 @@ import { isAnthropicProvider, parseModelTarget, primaryLimitsFor } from "./usage
 type Role = "orchestrator" | "lane";
 type Session = { liftLimit: () => boolean; limitPaused: () => boolean; limitModel: () => string };
 // What the check after a lift reads of a session (the Orchestrator has all of it).
-export type Rest = { orch: { status: string; pauseKind: string; resuming: boolean; error?: unknown; ctx: { compaction: { state: string } } }; heldCount: () => number; resumeNow: (why: string) => unknown };
+export type Rest = { orch: { status: string; pauseKind: string; resuming: boolean; error?: unknown; ctx: { compaction: { state?: string } } }; heldCount: () => number; resumeNow: (why: string) => unknown };
 export type Resumed = { sessions: number; lanes: number };
 // Swapped by the tests; nothing else reads it.
 export const liftEnv = {

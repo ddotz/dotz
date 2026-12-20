@@ -87,7 +87,7 @@ export function invalidateHealth(): void {
 type Blocked = { until?: number; reason: string };
 
 // OmO's records for one subscription account: a block (auth.json entry and/or its pool slot) or a spent usage window.
-function blockedAt(account: Json, slot: Json | undefined, usage: Json | undefined, now: number): Blocked | undefined {
+function blockedAt(account: Json | undefined, slot: Json | undefined, usage: Json | undefined, now: number): Blocked | undefined {
 	const block = blockOf(account, slot, now);
 	if (block) return block;
 	const windows: Json[] = Array.isArray(usage?.windows) ? usage.windows : [];

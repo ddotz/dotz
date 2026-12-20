@@ -486,6 +486,7 @@ export function startDemoServer(opts: { now?: number } = {}) {
 			if (p === "/__demo/fixtures.js" || p === "/__demo/demo-api.js") return new Response(Bun.file(join(DEMO, p.slice("/__demo/".length))), { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" } });
 			if (p === "/__test/kakao-fixture.js") return new Response(Bun.file(join(ROOT, "hub", "layout-measure-kakao-fixture.js")), { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" } });
 			if (p === "/custom.js") return new Response("/* layout-measure: no custom layer */\n", { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
+			if (p.startsWith("/apps/")) return new Response(`<!doctype html><title>app</title><p>${p}</p>`, { headers: { "Content-Type": "text/html; charset=utf-8" } });
 			const asset = appAsset(req, p);
 			if (asset) return asset;
 			// the demo answers /api/* in the page; one that reaches the server is a leak, reported by the runner

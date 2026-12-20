@@ -34,8 +34,8 @@ export type RelayStatus = { snapshot: Snapshot | null; received_at?: number };
 export type RelayProject = { detail: ProjectDetail | null; received_at?: number; asked_at?: number; supported: boolean };
 /** What a relay refuses or cannot reach; the route answers with `status` and the message. */
 export class RelayError extends Error {
-	status: 404 | 502;
-	constructor(message: string, status: 404 | 502 = 502) {
+	status: 404 | 409 | 502;
+	constructor(message: string, status: 404 | 409 | 502 = 502) {
 		super(message);
 		this.status = status;
 	}
@@ -123,7 +123,7 @@ export function kindOf(target: string): Kind | undefined {
 	if (target === "web:worklog") return "worklog";
 	if (target.startsWith("ch:") || target.startsWith("th:")) return "project";
 	const k = postKind(target);
-	return k === "chat" ? "main" : k === "lanes" ? "lane" : k;
+	return k === "chat" ? "main" : k === "lanes" ? "lane" : k === "alert" || k === "worklog" ? k : undefined;
 }
 
 const registry = new Map<string, Adapter>();

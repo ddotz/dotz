@@ -268,7 +268,7 @@ async function deleteMessage(target: string, messageId: string): Promise<void> {
 const progressIds = new Map<string, Map<string, string>>();
 const PROGRESS_FILE = join(DATA_DIR, "discord-progress.json");
 const saveProgress = () => writeAtomic(PROGRESS_FILE, `${JSON.stringify(Object.fromEntries([...progressIds].map(([t, m]) => [t, Object.fromEntries(m)])))}\n`);
-export async function progress(target: string, key: string, text: string, replyTo?: string): Promise<{ delivered: boolean; reason?: string; edited?: boolean }> {
+export async function progress(target: string, key: string, text: string, replyTo?: string): Promise<{ delivered: boolean; reason?: string; edited?: boolean; ids?: string[] }> {
 	text = ownerText(text);
 	const prev = progressIds.get(target)?.get(key);
 	if (prev) return { ...(await edit(target, prev, text)), edited: true };

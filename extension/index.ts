@@ -121,7 +121,8 @@ function hub(refresh = false): { url: string; token: string } | undefined {
 	if (!refresh && hubCache && hubCache.dir === DATA) return hubCache;
 	try {
 		const cfg = JSON.parse(readFileSync(join(DATA, "config.json"), "utf8"));
-		return (hubCache = { dir: DATA, url: `http://127.0.0.1:${process.env.DOTZ_PORT ?? cfg.web?.port ?? 7420}`, token: readFileSync(join(DATA, "secrets", "hub-token"), "utf8").trim() });
+		hubCache = { dir: DATA, url: `http://127.0.0.1:${process.env.DOTZ_PORT ?? cfg.web?.port ?? 7420}`, token: readFileSync(join(DATA, "secrets", "hub-token"), "utf8").trim() };
+		return hubCache;
 	} catch {
 		return (hubCache = undefined);
 	}
@@ -138,7 +139,16 @@ async function call(path: string, init: RequestInit & { timeoutMs?: number } = {
 	let r = await send(h).catch(e => { h = hub(true); if (!h) throw e; return send(h); });
 	if ((r.status === 401 || r.status === 403) && (h = hub(true))) r = await send(h);
 	const text = await r.text();
-	const data = text ? JSON.parse(text) : {};
+	let data: any = {};
+	if (text) {
+		try {
+			data = JSON.parse(text);
+		} catch {
+			// Non-JSON gateway or proxy response: preserve HTTP status for callers like authTool
+			if (!r.ok) throw Object.assign(new Error(text.slice(0, 200) || `${r.status}`), { status: r.status });
+			throw new Error(`Invalid JSON response from gateway (${r.status}): ${text.slice(0, 200)}`);
+		}
+	}
 	if (!r.ok) throw Object.assign(new Error(data.error ?? data.reason ?? `${r.status}`), { status: r.status });
 	return data;
 }
@@ -177,7 +187,7 @@ function authTool(pi: any, lane?: string): void {
 					(m: { ok?: boolean; id?: string; take?: string; reason?: string; detail?: string }) => (m.ok && m.id ? { take: m.take ?? `/api/auth/${m.id}/take` } : { why: m.detail ?? m.reason ?? "no result" }),
 					(e: unknown) => ({ why: e instanceof Error ? e.message : "unavailable" }),
 				);
-				if ("take" in miss) return takeText(`${p.site} (from mail)`, miss.take);
+				if ("take" in miss && typeof miss.take === "string") return takeText(`${p.site} (from mail)`, miss.take);
 				purpose = `${purpose} (메일에서 못 찾음: ${miss.why})`;
 			}
 			const body: Record<string, unknown> = { site: p.site, kind: p.kind, purpose, target: lane ? `lane:${lane}` : (p.target ?? "chat"), ...(lane ? {} : { session: process.env.DOTZ_CONV ?? "main" }) };

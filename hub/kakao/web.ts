@@ -272,7 +272,7 @@ export function createKakaoWeb(deps: WebDeps) {
 		const config = readConfig(paths), list = pendingOf(config, skip);
 		if (!list.length) return [];
 		const db = await getDb(config!).catch(() => undefined);
-		return mapLimit(list, 4, d => pendingRow(d, db, config!.userId ?? "", roomsCache?.names.get(d.chatId) ?? d.roomName));
+		return mapLimit(list, 4, d => pendingRow(d, db, String(config!.userId ?? ""), roomsCache?.names.get(d.chatId) ?? d.roomName));
 	};
 	/** How many reply drafts wait in the watched rooms (the app row's 답장 확인 count): the drafts file only, no database read. */
 	const pendingCount = (skip?: ReadonlySet<string>): number => pendingOf(readConfig(paths), skip).length;
@@ -413,7 +413,7 @@ export function createKakaoWeb(deps: WebDeps) {
 					const missing = list.map(replySource).filter((id): id is string => !!id && !names.has(id));
 					if (missing.length) for (const [id, name] of await peopleNames(db, chatId, missing).catch(() => new Map<string, string>())) names.set(id, name);
 					if (isWatched && before === undefined && after === undefined && around === undefined) warmVoice(chatId, config!);
-					return json(chatView({ chatId, name: found.name, room, isWatched, list, names, marks, ownerId: config!.userId ?? "", now, collector, read: readJsonFile<Record<string, string>>(readsFile, {})[chatId] ?? null, since,
+					return json(chatView({ chatId, name: found.name, room, isWatched, list, names, marks, ownerId: String(config!.userId ?? ""), now, collector, read: readJsonFile<Record<string, string>>(readsFile, {})[chatId] ?? null, since,
 						drafts: isWatched ? await listDrafts({ paths, runner: deps.runner }) : [], ask, sends: sendList() }));
 				} catch {
 					return json({ error: "카톡 데이터를 읽지 못했어요" }, 502);
@@ -635,7 +635,7 @@ export function createKakaoWeb(deps: WebDeps) {
 			const config = readConfig(paths);
 			if (!config?.enabled || !d.basisLogId) return undefined;
 			const db = await getDb(config).catch(() => undefined);
-			return db ? (await pendingRow(d, db, config.userId ?? "", d.roomName)).original : undefined;
+			return db ? (await pendingRow(d, db, String(config.userId ?? ""), d.roomName)).original : undefined;
 		},
 		revise: async (chatId: string, revise: { code: string; draft: string; change: string; intent?: string }) => {
 			const config = readConfig(paths);

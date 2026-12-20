@@ -95,6 +95,16 @@ function waitLine(dir: string, heldBy: string): string {
 	return `[dotz] this test run has not started: a heavy test run holds the slot (${(info?.label ?? heldBy).slice(0, 80)}${held}); waiting for it`;
 }
 
+function runPs(args: string[]): string | undefined {
+	try {
+		return Bun.spawnSync(["/bin/ps", ...args], { timeout: 10_000 }).stdout.toString().trim();
+	} catch (e) {
+		// Sandboxed macOS environments block setuid /bin/ps with EPERM; fall back gracefully.
+		if ((e as NodeJS.ErrnoException).code === "EPERM") return undefined;
+		throw e;
+	}
+}
+
 function commandLine(pid: number): string[] {
 	const proc = `/proc/${pid}/cmdline`;
 	if (existsSync(proc)) {
@@ -102,15 +112,19 @@ function commandLine(pid: number): string[] {
 			const parts = readFileSync(proc, "utf8").split("\0").filter(Boolean);
 			if (parts.length) return parts;
 		} catch {
-			return Bun.spawnSync(["/bin/ps", "-o", "command=", "-p", String(pid)], { timeout: 10_000 }).stdout.toString().trim().split(/\s+/);
+			// /proc entry unreadable or vanished: fall through to /bin/ps
 		}
 	}
-	return Bun.spawnSync(["/bin/ps", "-o", "command=", "-p", String(pid)], { timeout: 10_000 }).stdout.toString().trim().split(/\s+/);
+	const out = runPs(["-o", "command=", "-p", String(pid)]);
+	if (out === undefined) return pid === process.pid ? process.argv : [];
+	return out ? out.split(/\s+/) : [];
 }
 
 // The pid and everything above it, read from one process table.
 function ancestors(pid: number): number[] {
-	const parent = new Map(Bun.spawnSync(["/bin/ps", "-axo", "pid=,ppid="], { timeout: 10_000 }).stdout.toString().trim().split("\n").map(l => l.trim().split(/\s+/).map(Number) as [number, number]));
+	const outText = runPs(["-axo", "pid=,ppid="]);
+	if (!outText) return [pid];
+	const parent = new Map(outText.split("\n").map(l => l.trim().split(/\s+/).map(Number) as [number, number]));
 	const out: number[] = [];
 	for (let p = pid; p > 1 && out.length < 32; p = parent.get(p) ?? 0) out.push(p);
 	return out;

@@ -8,7 +8,7 @@ import { cardBlock } from "./choices.ts";
 import { cfg, DATA_DIR, DEFAULTS, log, paths, writeAtomic } from "./config.ts";
 import { liveRuleTitles } from "./custom-text.ts";
 import { CORRECTION, type Correction, SCAN_CHARS, TOPIC_NAMES, type Topic, topicOf } from "./corrections.ts";
-import { isPeerMessage } from "./events.ts";
+import { type HubEvent, isPeerMessage } from "./events.ts";
 import { yesterdayNote } from "./day-note-format.ts";
 import { isLoud } from "./handed.ts";
 import { msg, withReplyLine } from "./i18n.ts";
@@ -27,7 +27,7 @@ import { isSilent, laterParts } from "./tone.ts";
 const DAY = 24 * 3600_000;
 const WEEK = 7 * DAY;
 
-function jsonl(file: string, since: number): Record<string, any>[] {
+function jsonl<T = Record<string, any>>(file: string, since: number): T[] {
 	if (!existsSync(file)) return [];
 	return readFileSync(file, "utf8").split("\n").flatMap(l => {
 		try {
@@ -98,7 +98,7 @@ export function scheduleBlock(items: Schedule[], now: number): string[] {
 
 export function digest(sessionFile: string, now = Date.now()): string | undefined {
 	const since = now - DAY;
-	const inbox = jsonl(paths.inbox, since);
+	const inbox = jsonl<HubEvent>(paths.inbox, since);
 	const outbox = jsonl(paths.outbox, since);
 	const owner = inbox.filter(e => (e.kind === "message" || e.kind === "lane_message") && !isPeerMessage(e));
 	const laneTrouble = inbox.filter(e => e.kind === "lane_report" && /^\[lane (error|exited|paused)\]/.test(String(e.text)));
@@ -606,7 +606,7 @@ export function runEphemeral(opts: EphemeralOpts): EphemeralRun {
 		},
 	);
 	o.setErrorHandler(e => {
-		opts.onAlert?.(e.error);
+		opts.onAlert?.(e.text || e.raw);
 		dispose("error");
 	});
 	o.setAlertHandler(text => opts.onAlert?.(text));

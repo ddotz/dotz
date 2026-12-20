@@ -184,7 +184,10 @@ test("a night that starts while a turn runs waits, then replaces the session on 
 	const old = s.agent();
 	await old.push({ type: "session", ref: join(s.dir, "session.jsonl") }, { type: "turn_start" });
 	expect(s.o.nightlyHandover(50e6)).toBeUndefined();
-	await advance(30 * 60_000);
+	for (let i = 0; i < 3; i++) {
+		await advance(10 * 60_000);
+		await old.push({ type: "alive" });
+	}
 	expect(s.agent()).toBe(old);
 	await old.push({ type: "turn_end" });
 	await advance(REST_QUIET_MS - 60_000);

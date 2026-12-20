@@ -69,13 +69,13 @@ export function createWorkRows(deps: Deps) {
 	const key = (r: WorkRow) => `${r.status}|${r.cancelled ? 1 : 0}|${r.result_at ?? ""}`;
 
 	/** A row was written: follow its job (a job that takes over a used id starts over). */
-	function seen(e: { system?: unknown; worker?: unknown; target?: unknown; reply_to?: unknown }): void {
+	function seen(e: Record<string, unknown>): void {
 		if (!e.system || typeof e.worker !== "string") return;
 		settled.delete(e.worker);
 		open.set(e.worker, { ...(typeof e.target === "string" ? { target: e.target } : {}), ...(typeof e.reply_to === "string" ? { replyTo: e.reply_to } : {}) });
 	}
 	/** The events of a load with each row's state on it. Reconciles what ended while the gateway was down; a job still going is followed. */
-	function stamp<T extends { worker?: unknown; system?: unknown; target?: unknown; reply_to?: unknown }>(events: T[]): (T & { work?: WorkRow })[] {
+	function stamp<T extends Record<string, unknown>>(events: T[]): (T & { work?: WorkRow })[] {
 		return events.map(e => {
 			if (!e.system || typeof e.worker !== "string") return e;
 			const work = row(e.worker, typeof e.target === "string" ? e.target : undefined, typeof e.reply_to === "string" ? e.reply_to : undefined);

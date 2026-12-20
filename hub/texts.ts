@@ -70,7 +70,7 @@ export function applyTexts<T extends object>(base: T, dataDir: string, locked: R
 	const stamp = `${dataDir}|${st.mtimeMs}|${st.size}`;
 	const hit = cache.get(base);
 	if (hit?.stamp === stamp) return hit.out as T;
-	const out: Record<string, unknown> = { ...base };
+	const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
 	for (const [key, e] of Object.entries(readTexts(dataDir))) {
 		if (defaultTemplate(base, key, locked) === undefined) continue;
 		out[key] = typeof (base as Record<string, unknown>)[key] === "function" ? (...args: unknown[]) => fill(e.text, args) : e.text;

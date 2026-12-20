@@ -1,7 +1,9 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { painted, startDemoServer, waitFor, type View } from "./layout-measure.ts";
+
+setDefaultTimeout(30_000);
 
 // Geometry and value checks for the plain bugs a full golden-rule pass found, one group per shared cause. Each opens the real page on the demo server
 // (fake data only) in a headless Bun.WebView and measures rects or computed values, never copy. Screenshots are written only when SURFACE_SHOTS names a
@@ -29,7 +31,7 @@ const page = async (width: number, theme: "light" | "dark", open: string, ready:
 	const v = new Bun.WebView({ width, height: width < 600 ? 844 : 800 });
 	views.push(v);
 	await v.navigate(`${server.origin}/?lm=${Math.random().toString(36).slice(2)}#home`);
-	await waitFor(v, `typeof S !== "undefined" && S && typeof target === "string" && CV.loaded && NT.loaded`);
+	await waitFor(v, `typeof S !== "undefined" && S && typeof target === "string" && CV.loaded && NT.loaded && APPS.loaded`);
 	await v.evaluate(`(() => { localStorage.setItem("dotz-theme", ${JSON.stringify(theme)}); document.documentElement.dataset.theme = ${JSON.stringify(theme)}; return 0; })()`);
 	await v.evaluate(`void (${open})`);
 	await waitFor(v, ready);

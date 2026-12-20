@@ -78,7 +78,7 @@ async function runCmd(args: string[], engine: Engine, inbox: string): Promise<Ou
 			if (!found) return { ...fail("그 초안을 찾지 못했어요"), send: [sendLine("no", "reply", "gone")] };
 			// A mail that rode on the reply and has gone (sent on its own, dropped) is off the card already (the view and its hash read none), so the
 			// draft lets it go: a pick made on the card with the mail names another version and is refused below; one made on the reply alone posts it.
-			const d = found.status === "pending" && found.mail && !engine.mailView(found) ? (({ mail: gone, mailAt: _at, ...rest }) => { const next = engine.mailState(gone!) === "sent" ? { ...rest, mailKept: gone } : rest; engine.store.putDraft(next); return next; })(found) : found;
+			const d: typeof found = found.status === "pending" && found.mail && !engine.mailView(found) ? (({ mail: gone, mailAt: _at, ...rest }) => { const next = engine.mailState(gone!) === "sent" ? { ...rest, mailKept: gone } : rest; engine.store.putDraft(next); return next; })(found) : found;
 			const only = flag(args, "--only");
 			// The parts this command answers for, each told in one line; a refusal before anything went out tells them all "no".
 			const parts: Part[] = only === "reply" || only === "mail" ? [only] : d.mail ? ["reply", "mail"] : ["reply"];

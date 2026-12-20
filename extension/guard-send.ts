@@ -78,7 +78,7 @@ function segmentSend(words: ShellWord[], depth: number): string | undefined {
 	// GNU parallel runs its command once per argument after `:::`: a send script anywhere in it may be handed `send`.
 	if (name === "parallel") {
 		const cut = args.findIndex(a => a === ":::" || a === "::::");
-		const hit = args.map(sendScript).find(Boolean);
+		const hit = args.map(a => sendScript(a)).find(Boolean);
 		return hit ?? segmentSend(words.slice(start + 1, cut < 0 ? undefined : start + 1 + cut), depth + 1);
 	}
 	if (name === "find") {

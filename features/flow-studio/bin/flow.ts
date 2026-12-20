@@ -194,7 +194,7 @@ function handlePrefs(positionals: string[], flags: Record<string, string | boole
 	console.log(JSON.stringify(loadPrefs(dataDir), null, 2));
 }
 
-function configuredFlowModel(dataDir: string, kind: MediaKind): string | undefined {
+function configuredFlowModel(dataDir: string, kind: "image" | "video"): string | undefined {
 	const raw = loadJsonFile<Record<string, unknown>>(join(dataDir, "media-models.json"));
 	if (!raw) return undefined;
 	const key = kind === "video" ? "flowVideoModel" : "flowImageModel";

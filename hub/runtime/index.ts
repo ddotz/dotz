@@ -10,7 +10,7 @@ import { claude } from "./claude.ts";
 import { omo } from "./omo.ts";
 import { omp } from "./omp.ts";
 import { configuredRuntime, DEFAULT_RUNTIME, RUNTIME_IDS, runtimeIdOf, setRuntimeIdResolver, workerRuntimeId } from "./runtime-id.ts";
-import type { Role, RuntimeAdapter } from "./types.ts";
+import type { Role, RuntimeAdapter, RuntimeId } from "./types.ts";
 
 export const adapters: Record<string, RuntimeAdapter> = { omo, omp, claude, agy };
 setRuntimeIdResolver(name => (Object.hasOwn(adapters, name) ? adapters[name]!.id : undefined));
@@ -78,19 +78,22 @@ export function runtimeSupportsModel(runtimeId: string, selector: string): boole
 export function resolveModelRuntime(
 	selector: string,
 	opts: { explicit?: string; explicitModel?: boolean; laneRuntime?: string; role?: Role | "worker"; availableRuntimes?: readonly string[] } = {},
-): string {
-	if (opts.explicit && Object.hasOwn(adapters, opts.explicit)) return opts.explicit;
-	const preferred =
-		(opts.laneRuntime && Object.hasOwn(adapters, opts.laneRuntime) ? opts.laneRuntime : undefined) ??
+): RuntimeId {
+	const adapterId = (id: string | undefined): RuntimeId | undefined => (id && Object.hasOwn(adapters, id) ? adapters[id]!.id : undefined);
+	const explicit = adapterId(opts.explicit);
+	if (explicit) return explicit;
+	const preferred: RuntimeId =
+		adapterId(opts.laneRuntime) ??
 		(opts.role === "worker" ? workerRuntimeId() : runtimeIdOf(opts.role ?? "orchestrator"));
 	if (!opts.explicitModel) return preferred;
 	const avail = opts.availableRuntimes;
-	const ok = (id: string | undefined): id is string => Boolean(id && Object.hasOwn(adapters, id) && runtimeSupportsModel(id, selector));
-	const bound = modelRuntimeOf(selector);
+	const ok = (id: string | undefined): id is RuntimeId => Boolean(id && Object.hasOwn(adapters, id) && runtimeSupportsModel(id, selector));
+	const bound = adapterId(modelRuntimeOf(selector));
 	if (ok(bound) && (!avail || avail.includes(bound))) return bound;
 	if (ok(preferred)) return preferred;
 	const pool = avail?.length ? avail : RUNTIME_IDS;
-	return pool.find(id => ok(id)) ?? preferred;
+	const picked = pool.find(id => ok(id));
+	return picked ? adapterId(picked) ?? preferred : preferred;
 }
 
 const HYPHEN_THINKING = /^(.+)-(low|medium|high|xhigh|max)$/i;

@@ -96,7 +96,7 @@ export async function listDrafts(deps: SendDeps): Promise<Draft[]> {
 
 function newCode(taken: Set<string>): string {
 	for (;;) {
-		const code = `K${Array.from(randomBytes(4), b => ALPHABET[b % 32]).join("")}`;
+		const code = `K${Array.from(randomBytes(4), (b: number) => ALPHABET[b % 32]).join("")}`;
 		if (!taken.has(code)) return code;
 	}
 }
@@ -217,7 +217,7 @@ const maybe = (reason: string, code: SendCode): SendResult => ({ ok: false, reas
 let sendChain: Promise<unknown> = Promise.resolve();
 const oneAtATime = <T>(job: () => Promise<T>): Promise<T> => {
 	const run = sendChain.then(job, job);
-	sendChain = run.catch(() => undefined);
+	sendChain = run.catch(() => { /* keep the serialized send chain alive after a rejected job */ });
 	return run;
 };
 
@@ -243,7 +243,7 @@ async function frontState(runner: Runner): Promise<Front> {
 			out.id = id;
 			out.kakaoShown = shown === "1";
 		}
-	} catch {}
+	} catch { /* best-effort frontmost lookup: failure only skips focus restore and window keep */ }
 	out.ms = Math.round(performance.now() - t0);
 	return out;
 }
@@ -393,7 +393,7 @@ async function activateKakao(runner: Runner): Promise<AxStep> {
 	try {
 		const r = await runner(["osascript", "-e", `tell application id "${KAKAO_BUNDLE}" to activate`], { timeoutMs: 4_000 });
 		ok = r.code === 0;
-	} catch {}
+	} catch { /* ok remains false and is recorded on the activate AxStep */ }
 	return { step: "activate", ms: Math.round(performance.now() - t), ok };
 }
 
@@ -401,7 +401,7 @@ async function restoreFront(runner: Runner, front: Front) {
 	if (!front.id || front.id === KAKAO_BUNDLE) return;
 	try {
 		await runner(["osascript", "-e", `tell application "System Events" to set frontmost of (first application process whose bundle identifier is "${front.id}") to true`], { timeoutMs: 4_000 });
-	} catch {}
+	} catch { /* best-effort focus restore: failure must not fail the send */ }
 }
 
 const simMs = (ms: SendMs): number => ms.pick + ms.send;
@@ -433,7 +433,7 @@ async function settle(deps: SendDeps & { roomNames?: RoomNames }, r: SendOut, in
 	let confirmed: boolean | undefined;
 	try {
 		confirmed = await confirmerOf(deps)({ chatId: input.chatId, text: input.text, since });
-	} catch {}
+	} catch { /* unreadable confirmation DB leaves confirmed undefined so pressed sends stay unconfirmed */ }
 	if (confirmed === true) return { state: "sent" };
 	if (confirmed === false) return { state: "unconfirmed" };
 	return r.ok ? { state: "sent" } : { state: "unconfirmed" };
@@ -497,7 +497,7 @@ const sendTextNow = async (input: { chatId: string; roomName: string; text: stri
 	// The database lists rooms newest first, the same order as KakaoTalk's chat list: the row index is a hint that saves reading ~100 rows.
 	const hint = all.findIndex(r => r.chatId === input.chatId);
 	const left = readLeft(deps.paths)[input.chatId];
-	let memo = readRowMemo(deps.paths)[input.chatId];
+	let memo: number | undefined = readRowMemo(deps.paths)[input.chatId];
 	const priorPressed = left?.pressed ? [left.text] : [];
 	// Text dotz may have left in this room's input (a failed attempt, a kept window) is dotz's, not the owner's: unwrap it. An owner text is
 	// any other value, and JXA then refuses to touch it.
@@ -552,7 +552,7 @@ const sendTextNow = async (input: { chatId: string; roomName: string; text: stri
 			let sent: boolean | undefined;
 			try {
 				sent = await confirmerOf(deps)({ chatId: input.chatId, text: leftPressed.text, since: leftPressed.at, once: true });
-			} catch {}
+			} catch { /* unreadable confirmation DB leaves sent undefined so leftover text is not overwritten */ }
 			if (sent === true) {
 				const done = leftPressed.text;
 				keepLeft(undefined);
@@ -663,7 +663,7 @@ export function editDraft(code: string, text: string, deps: Pick<SendDeps, "path
 		if (d.pressing || claimHolder(claimFile(deps.paths, code)) === "live") return refuse("보내는 중인 초안이라 고칠 수 없어요", "already_sending");
 		const bad = draftTextError(text);
 		if (bad) return refuse(bad, textCode(text));
-		if (ownerLint({ body: text }, { kind: "chat", app: "kakao", from: "", text: "" }, { rules: [], corrections: [], forbidden: [], samples: [] }).length) return refuse(reasonOf("placeholder").text, "placeholder");
+		if (ownerLint({ to: "", body: text }, { kind: "chat", app: "kakao", from: "", text: "" }, { rules: [], corrections: [], forbidden: [], samples: [] }).length) return refuse(reasonOf("placeholder").text, "placeholder");
 		updateDraftStatus(deps.paths, code, "pending", { text, editedFrom: d.editedFrom ?? d.text });
 		return { ok: true };
 	});

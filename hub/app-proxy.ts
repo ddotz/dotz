@@ -151,6 +151,9 @@ export async function proxyRequest(req: Request, url: URL, app: UserApp, match: 
 	return new Response(req.method === "HEAD" ? null : fixed, { status: upstream.status, statusText: upstream.statusText, headers: out });
 }
 
+const toWsPayload = (m: string | Uint8Array): string | Uint8Array<ArrayBuffer> =>
+	typeof m === "string" ? m : m.buffer instanceof ArrayBuffer ? (m as Uint8Array<ArrayBuffer>) : new Uint8Array(m);
+
 /** The Bun.serve websocket handlers that bridge an upgraded app connection to its upstream websocket. */
 export const appProxySocket = {
 	open(ws: ServerWebSocket<AppWsData>) {
@@ -163,7 +166,7 @@ export const appProxySocket = {
 		}
 		ws.data.up = up;
 		up.onopen = () => {
-			for (const m of ws.data.queue.splice(0)) up.send(m);
+			for (const m of ws.data.queue.splice(0)) up.send(toWsPayload(m));
 		};
 		up.onmessage = m => {
 			try {
@@ -183,10 +186,11 @@ export const appProxySocket = {
 	},
 	message(ws: ServerWebSocket<AppWsData>, msg: string | Uint8Array) {
 		const up = ws.data.up;
-		if (up && up.readyState === WebSocket.OPEN) up.send(msg);
-		else ws.data.queue.push(msg);
+		if (up && up.readyState === WebSocket.OPEN) up.send(toWsPayload(msg));
+		else if (ws.data.queue.length < 256) ws.data.queue.push(msg);
 	},
 	close(ws: ServerWebSocket<AppWsData>) {
+		ws.data.queue.length = 0;
 		try {
 			ws.data.up?.close();
 		} catch {}

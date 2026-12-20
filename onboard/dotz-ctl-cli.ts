@@ -58,10 +58,13 @@ const deps: Deps = {
 		try {
 			const size = statSync(file).size;
 			const fd = openSync(file, "r");
-			const buf = Buffer.alloc(Math.min(size, 64 * 1024));
-			readSync(fd, buf, 0, buf.length, size - buf.length);
-			closeSync(fd);
-			return buf.toString("utf8").trimEnd().split("\n").slice(-lines);
+			try {
+				const buf = Buffer.alloc(Math.min(size, 64 * 1024));
+				readSync(fd, buf, 0, buf.length, size - buf.length);
+				return buf.toString("utf8").trimEnd().split("\n").slice(-lines);
+			} finally {
+				closeSync(fd);
+			}
 		} catch {
 			return []; // a log that does not exist yet has no lines to show
 		}
@@ -82,4 +85,5 @@ if (parsed.cmd === "usage") {
 	for (const line of USAGE) console.error(line);
 	process.exit(EXIT.usage);
 }
-process.exit(parsed.cmd === "status" ? await statusCommand(deps) : await restartCommand(deps, parsed));
+if (parsed.cmd === "status") process.exit(await statusCommand(deps));
+process.exit(await restartCommand(deps, parsed));

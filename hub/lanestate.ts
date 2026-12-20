@@ -56,7 +56,7 @@ export type Lane = Record_ & {
 	timer?: ReturnType<typeof setTimeout>;
 	watchdog?: ReturnType<typeof setTimeout>;
 	compactTimer?: ReturnType<typeof setTimeout>;
-	resumeTimer?: ReturnType<typeof setTimeout>;
+	resumeTimer?: Timer;
 	bootstrapping?: boolean;
 	onBootstrapFlush?: () => void;
 	quiet?: boolean;

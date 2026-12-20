@@ -309,7 +309,7 @@ async function fileThumb(res: Response, path: string): Promise<Response> {
 		const bytes = await Bun.file(path).image().resize(480, 480, { fit: "inside" }).webp({ quality: 75 }).bytes();
 		const headers = new Headers(res.headers);
 		headers.set("Content-Type", "image/webp"); headers.set("Content-Length", String(bytes.length)); headers.set("Cache-Control", "private, max-age=86400"); headers.delete("Accept-Ranges");
-		return new Response(bytes, { headers });
+		return new Response(new Uint8Array(bytes), { headers });
 	} catch {
 		return res;
 	}

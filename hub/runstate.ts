@@ -8,7 +8,7 @@ export type RunKind = "working" | "waiting" | "idle" | "limited" | "error" | "st
 export type RunReason = "ask" | "standby" | "work" | "recover" | "child" | "later" | "capacity" | "resume" | "unfinished" | "interrupted" | "unknown" | "rate" | "owner";
 // work: the background worker the line is about (중단 while it runs, 다시 맡기기 after it failed); cancelled: the owner stopped it.
 // queued: every worker the line could name is still waiting to start, so nothing runs for this conversation yet.
-export type RunState = { kind: RunKind; reason?: RunReason; since?: string; detail?: string; todos?: number; work?: string; cancelled?: boolean; queued?: boolean };
+export type RunState = { kind: RunKind; reason?: RunReason; since?: string; detail?: string; todos?: number; work?: string; cancelled?: boolean; queued?: boolean; acted?: boolean };
 
 export type RunInput = {
 	status: string;
@@ -19,7 +19,7 @@ export type RunInput = {
 	stoppedBy?: "owner";
 	error?: { text?: string; since?: string };
 	ask?: { text?: string; at?: string };
-	work?: { id?: string; description?: string; started_at?: number; model?: string }[];
+	work?: { id?: string; description?: string; started_at?: number; model?: string; queued?: boolean }[];
 	/** The conversation's latest finished background worker when it failed (or was stopped): shown until a turn ends after it. */
 	failed?: WorkLike;
 	children?: { name?: string; description?: string }[];
@@ -173,7 +173,7 @@ export function openTodos(t: TodoLike): { open: number; current?: string } {
 	return { open: live.length, ...(cur?.content ? { current: cur.content } : {}) };
 }
 
-export type WorkLike = { id?: string; description?: string; status: "running" | "done" | "failed"; queued?: boolean; started_at?: number; ended_at?: number; target?: string; error?: string; model?: string; reason?: string; cancelled?: boolean; handled?: boolean };
+export type WorkLike = { id?: string; description?: string; status: "running" | "done" | "failed" | "stalled"; queued?: boolean; started_at?: number; ended_at?: number; target?: string; error?: string; model?: string; reason?: string; cancelled?: boolean; handled?: boolean };
 /** A running worker's line: what it does, then the model it runs on, so the owner sees which model works for him ("<설명> · Opus 5.5 medium"). */
 export const workDetail = (w: { description?: string; model?: string }): string => [short(w.description || "백그라운드 작업"), short(w.model, 40)].filter(Boolean).join(" · ");
 

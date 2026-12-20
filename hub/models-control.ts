@@ -16,6 +16,7 @@ import { availableModels, ControlError, listProviders, type ModelInfo } from "./
 import { defaultForRole, effectiveRoleModel, modelChoices } from "./role-defaults.ts";
 import { HARNESS_NAMES, resolveModelRuntime, runningModel, runningModelFor, runningParts, runningPartsFor, runsAs, runsAsFor, runtimeFor, runtimeForLane, runtimeForWorker, RUNTIME_PROVIDERS, runtimeSupportsModel, splitHyphenThinking } from "./runtime/index.ts";
 import { DEFAULT_RUNTIME, parseRuntimeId, runtimeIdOf, workerRuntimeId } from "./runtime/runtime-id.ts";
+import type { RuntimeId } from "./runtime/types.ts";
 import { detectAll, lastReport, LOGIN_REFUSAL, loginView, refusalFor, runtimesView } from "./runtime/verify.ts";
 import { MAIN, QUICK } from "./session-key.ts";
 import { applyChainChange as applyLaneChain } from "./lanes.ts";
@@ -326,7 +327,7 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 	const curRunning = runningPartsFor(curRtId, selectorOf(current));
 	const from = curRunning.model ? curRunning : current;
 	let picked = resolved.model ?? from.model;
-	let availableRuntimes: string[] | undefined;
+	let availableRuntimes: RuntimeId[] | undefined;
 	if (!isConv && !explicitRuntime && resolved.model) {
 		const detectedList = await detectAll(false);
 		const readyChecks = await Promise.all(
@@ -338,7 +339,7 @@ export async function setModel(target: string, modelInput?: string, thinkingInpu
 				return active || d.id === DEFAULT_RUNTIME || !refusalFor(d.id, d, lastReport(d.id), login) ? d.id : undefined;
 			}),
 		);
-		const avail = readyChecks.filter((id): id is string => Boolean(id));
+		const avail = readyChecks.filter((id): id is RuntimeId => Boolean(id));
 		if (avail.length) availableRuntimes = avail;
 	}
 	const nextRtId = isConv

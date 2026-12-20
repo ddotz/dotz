@@ -19,7 +19,7 @@ import { hubChain, Chain, Reverter } from "./fallback.ts";
 import { runtimeForLane, runtimeSupportsModel } from "./runtime/index.ts";
 import { codingHarnessDir, ensureCodingHarness } from "./dotz-core-install.ts";
 import { statusActivity, runningSubagents, quietSubagents } from "./activity.ts";
-import { laneLive, restartWhenFree, runningNames } from "./lanehold.ts";
+import { laneLive as laneWorkersLive, restartWhenFree, runningNames } from "./lanehold.ts";
 import { quietOmoWork, runningOmoWorkers, STALL_IDLE_MS } from "./bgwork.ts";
 import { laneClosed, unfinishedWork, withWorkers } from "./laneunfinished.ts";
 import { backgroundWork, openMonitor } from "./todo.ts";
@@ -329,7 +329,7 @@ export function resumeByName(name: string, text?: string): void {
 /** Restarts the omp process of a lane, resuming its session; a turn that was running is told to continue, with `note` when the caller knows why. The lane's omp subagents die with the process: the owner's own restart is refused while they run, any other waits for them (at most WORKER_HOLD_MS, hub/lanehold.ts) and returns at once. */
 export async function restartLane(name: string, note = msg().laneOwnerRestarted, byOwner = false): Promise<void> {
 	const lane = known(name);
-	const live = (lane.runtime === "omp" || lane.runtime === "agy") && lane.proc ? laneLive(lane) : 0;
+	const live = (lane.runtime === "omp" || lane.runtime === "agy") && lane.proc ? laneWorkersLive(lane) : 0;
 	if (live > 0 && byOwner) throw new Error(`lane ${name} has ${live} omp subagent(s) running (${runningNames(lane).join(", ") || "background work"}); a restart would cut them. Wait for them to finish, or stop the lane.`);
 	if (byOwner) lane.ownerStopped = undefined;
 	if (live > 0 && !lane.restarting) {
@@ -379,7 +379,7 @@ export async function setLaneModel(name: string, selector: string, targetRuntime
 	const desiredRt = runtimeForLane(lane);
 	const desiredRuntime = desiredRt.id;
 	if (lane.runtime && lane.runtime !== desiredRuntime) {
-		if ((lane.runtime === "omp" || lane.runtime === "agy") && laneLive(lane) > 0) {
+		if ((lane.runtime === "omp" || lane.runtime === "agy") && laneWorkersLive(lane) > 0) {
 			lane.accountStale = true;
 			return "next-start";
 		}
@@ -398,7 +398,7 @@ export async function setLaneModel(name: string, selector: string, targetRuntime
 		return "restarted";
 	}
 	if (switchLaneInPlace(lane)) return "live";
-	if ((lane.runtime === "omp" || lane.runtime === "agy") && laneLive(lane) > 0) {
+	if ((lane.runtime === "omp" || lane.runtime === "agy") && laneWorkersLive(lane) > 0) {
 		lane.accountStale = true;
 		return "next-start";
 	}
@@ -495,7 +495,7 @@ export async function rotateLane(name: string, why: string): Promise<void> {
 	const lane = known(name);
 	if (!lane.proc || lane.status !== "idle") throw new Error(`lane ${name} is not idle`);
 	if (lane.restarting) throw new Error(`lane ${name} is being restarted`);
-	if ((lane.runtime === "omp" || lane.runtime === "agy") && laneLive(lane) > 0) throw new Error(`lane ${name} has ${lane.runtime} subagent(s) running (${runningNames(lane).join(", ") || "background work"}); a rotation would cut them`);
+	if ((lane.runtime === "omp" || lane.runtime === "agy") && laneWorkersLive(lane) > 0) throw new Error(`lane ${name} has ${lane.runtime} subagent(s) running (${runningNames(lane).join(", ") || "background work"}); a rotation would cut them`);
 	return rotateLaneSession(lane, why);
 }
 

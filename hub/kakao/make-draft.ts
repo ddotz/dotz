@@ -42,7 +42,7 @@ export type Made = { ok: true; code?: string; learned?: Learned } | { ok: false;
 
 /** What a KakaoTalk text fails before it is stored: empty, a blank left to fill, a phrase the room's profile forbids, or over 3000 characters. */
 export function kakaoLint(text: string, style: StyleHint | undefined): string[] {
-	return ownerLint({ body: text }, { kind: "chat", app: "kakao", from: "", text: "" }, style ?? { rules: [], corrections: [], forbidden: [], samples: [] });
+	return ownerLint({ to: "", body: text }, { kind: "chat", app: "kakao", from: "", text: "" }, style ?? { rules: [], corrections: [], forbidden: [], samples: [] });
 }
 
 export function voiceSourceFor(db: KakaoDb, config: KakaoConfig, all: Room[], chatId: string, ask?: DraftModel): VoiceSource {

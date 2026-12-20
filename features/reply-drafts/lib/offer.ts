@@ -466,7 +466,7 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		}
 		const built = await buildDraft(item, { ...(box ? { box: box.id, instance } : {}), source: m.source, mailId: m.id, ref: m.key, ...(m.account ? { account: m.account } : {}), ...(m.attachments?.length ? { origAttachments: m.attachments.length } : {}) }, flow);
 		if (built.action !== "draft") {
-			log(`reply draft: mail ${m.key} skipped: ${built.reason}`);
+			log(`reply draft: mail ${m.key} skipped: ${built.action === "skip" ? built.reason : built.question}`);
 			markDrafted(looked);
 			return "skipped";
 		}

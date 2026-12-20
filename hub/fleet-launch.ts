@@ -375,7 +375,7 @@ export function createFleetLaunch(deps: FleetLaunchDeps): FleetLaunch {
 	const pickable = async (computer: unknown): Promise<string | undefined> => {
 		const want = typeof computer === "string" ? computer.trim().toLowerCase() : "";
 		if (!want || isSelf(want)) return undefined;
-		return (await computers()).find(c => !c.self && !c.via && !c.public && c.name.toLowerCase() === want)?.name;
+		return (await computers()).find(c => !c.self && !("via" in c && c.via) && !c.public && c.name.toLowerCase() === want)?.name;
 	};
 	return { placeLaunch, placeAuto, isSelf, pickable, receive, report, receiveReport, sent, idle };
 }
