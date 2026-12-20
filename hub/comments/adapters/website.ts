@@ -49,8 +49,8 @@ export const bunExec = async (argv: string[], stdin?: string, timeoutMs = 60_000
 const atOf = (v: unknown): number => (typeof v === "number" ? v : Date.parse(String(v ?? "")) || 0);
 const str = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : String(v));
 
-export function parseSiteJson(text: string): { comments: RawComment[]; cursor?: string } {
-	const body = JSON.parse(text) as { comments?: Record<string, unknown>[]; cursor?: unknown };
+export function parseSiteJson(text: string): { comments: RawComment[]; cursor?: string; gone?: string[]; complete?: boolean } {
+	const body = JSON.parse(text) as { comments?: Record<string, unknown>[]; cursor?: unknown; gone?: unknown; complete?: unknown };
 	if (!body || !Array.isArray(body.comments)) throw new Error("읽기 결과에 comments 목록이 없어요");
 	const comments = body.comments.flatMap((c): RawComment[] => {
 		if (!c || typeof c !== "object") return [];
@@ -58,7 +58,8 @@ export function parseSiteJson(text: string): { comments: RawComment[]; cursor?: 
 		if (!native || !str(c.text).trim()) return [];
 		return [{ native, thread: str(c.thread) || "site", ...(c.parent ? { parent: str(c.parent) } : {}), author: str(c.author) || "익명", text: str(c.text), postTitle: str(c.postTitle) || "웹사이트 글", ...(c.postLink ? { postLink: str(c.postLink) } : {}), at: atOf(c.at), ...(c.mine === true ? { mine: true } : {}) }];
 	});
-	return { comments, ...(body.cursor != null ? { cursor: str(body.cursor) } : {}) };
+	const gone = Array.isArray(body.gone) ? body.gone.map(str).filter(Boolean) : undefined;
+	return { comments, ...(body.cursor != null ? { cursor: str(body.cursor) } : {}), ...(gone?.length ? { gone } : {}), ...(body.complete === true ? { complete: true } : {}) };
 }
 
 const unescape = (s: string) =>
@@ -206,7 +207,7 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 		if (!res.ok) throw new Error(`사이트가 ${res.status}로 답했어요`);
 		return parseDmJson(await res.text());
 	};
-	const readComments = async (site: SiteConfig, cursor: string | undefined, timeoutMs?: number): Promise<{ comments: RawComment[]; cursor?: string }> => {
+	const readComments = async (site: SiteConfig, cursor: string | undefined, timeoutMs?: number): Promise<{ comments: RawComment[]; cursor?: string; gone?: string[]; complete?: boolean }> => {
 		const { read } = site;
 		if (read.kind === "script") {
 			const r = await deps.exec([...command(read.command), ...(cursor ? ["--since", cursor] : [])], undefined, timeoutMs);
@@ -240,16 +241,27 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 			const c = read.cursor ?? at.c, d = dms.cursor ?? at.d;
 			return { comments: [...read.comments, ...dms.comments], cursor: JSON.stringify({ ...(c !== undefined ? { c } : {}), ...(d !== undefined ? { d } : {}) }), ...(error ? { error } : {}) };
 		},
-		// Re-reads open comments or DM rooms on the site so external owner replies close waiting drafts and platformStop guards before posting.
+		// Re-reads open comments or DM rooms on the site so external owner replies close waiting drafts and deleted comments leave the unanswered list.
 		async recheck(src, open) {
 			const site = siteOf(src);
 			const webOpen = open.filter(c => !c.thread.startsWith(DM_THREAD));
 			const dmOpen = open.filter(c => c.thread.startsWith(DM_THREAD));
 			const comments: RawComment[] = [];
+			const gone: string[] = [];
 			if (webOpen.length) {
 				const threads = new Set(webOpen.map(c => c.thread));
 				const read = await readComments(site, undefined);
 				comments.push(...read.comments.filter(r => r.mine === true && threads.has(r.thread)));
+				// A deleted comment leaves the snapshot: trust explicit `gone`, `complete: true`, or absence when strictly newer than
+				// the oldest fan comment returned (which proves the comment falls inside the snapshot's time/page window).
+				const seen = new Set(read.comments.map(r => r.native));
+				const explicit = new Set(read.gone ?? []);
+				const fanTimes = read.comments.filter(r => !r.mine && r.at > 0).map(r => r.at);
+				const oldest = fanTimes.length ? Math.min(...fanTimes) : undefined;
+				for (const c of webOpen) {
+					if (explicit.has(c.native)) gone.push(c.native);
+					else if (!seen.has(c.native) && (read.complete === true || (oldest !== undefined && c.at > oldest))) gone.push(c.native);
+				}
 			}
 			if (dmOpen.length && site.dm) {
 				for (const room of new Set(dmOpen.map(c => c.thread.slice(DM_THREAD.length)))) {
@@ -257,7 +269,7 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 					comments.push(...dm.comments.filter(r => r.mine === true && r.thread === `${DM_THREAD}${room}`));
 				}
 			}
-			return { comments, gone: [] };
+			return { comments, gone };
 		},
 		// Past replies for the pair file: one read from the beginning. The DM inbox is not read (reading a room can mark it read on the site). A failure throws.
 		async history(src, opts) {

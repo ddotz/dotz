@@ -120,9 +120,11 @@ export async function routeApps(req: Request, url: URL, unrepliedMailList: () =>
 				const b = await body(req);
 				setFeature(DATA_DIR, app!, b.id, b.on);
 			}
-			if (op === "retry" && req.method === "POST") await retryInternal(DATA_DIR, app!, (await body(req)).watch, allWatches(), runWatch, approveWatch);
+			let approved = false;
+			if (op === "retry" && req.method === "POST") approved = (await retryInternal(DATA_DIR, app!, (await body(req)).watch, allWatches(), runWatch, approveWatch)).approved;
 			else if (op === "retry" || (req.method !== "GET" && req.method !== "PATCH")) return json({ error: "not found" }, 404);
-			return json(featuresOf(DATA_DIR, app!, allWatches(), allNotices()));
+			const view = featuresOf(DATA_DIR, app!, allWatches(), allNotices());
+			return json(approved ? { ...view, approved: true } : view);
 		} catch (error) {
 			return json({ error: (error as Error).message }, error instanceof SettingsError ? error.status : 400);
 		}

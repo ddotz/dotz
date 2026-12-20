@@ -45,8 +45,14 @@ const asFeatSet = (app, id, on) => asTurn(app, `feat:${id}=${on}`, async () => {
   try { asFeatSave(app, await api(asFeatUrl(app, "features"), "PATCH", { id, on })); asLoad(app, true); } catch (e) { toast(e.message || TX("appset.feat.fail"), true); }
 });
 // A row that is logged out (i.down) asks to reconnect: the hub approves a gated login, which may send a push to the owner's phone.
-const asRetry = (app, watch, down) => asTurn(app, `retry:${watch}`, async () => {
-  try { asFeatSave(app, await api(asFeatUrl(app, "retry"), "POST", { watch })); toast(down ? MON_RECONNECT : TX("appset.retry.done")); } catch (e) { toast(e.message || TX("appset.retry.fail"), true); }
+const asRetry = (app, watch) => asTurn(app, `retry:${watch}`, async () => {
+  try {
+    const r = await api(asFeatUrl(app, "retry"), "POST", { watch });
+    asFeatSave(app, r);
+    const row = Array.isArray(r && r.internal) ? r.internal.find(x => x.id === watch) : null;
+    const still = !!(row && (row.down || row.dot === "fail"));
+    toast(r && r.approved ? MON_RECONNECT : still ? monStillDown(null, row.reason) : TX("appset.retry.done"), !!(still && !(r && r.approved)));
+  } catch (e) { toast(e.message || TX("appset.retry.fail"), true); }
   monDirty();
 });
 // 승인 대기 is one row: the count and a chevron that opens 답장 대기 (30-replies.js rqOpen) on this app's own drafts. The answers live there, not in a settings screen.

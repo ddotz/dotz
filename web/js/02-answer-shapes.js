@@ -23,11 +23,11 @@ function ansLeadHtml(para) {
   if (!one || one.split("**").length % 2 === 0 || one.split("`").length % 2 === 0) return "";
   return `<p><span class="ans-lead">${inline(one)}</span>${[inline(first.slice(one.length)), ...para.slice(1).map(inline)].join("<br>")}</p>`;
 }
-// An answer's files as rows in one card, the name first and selectable; a picture keeps its thumbnail.
+// An answer's files as rows in one card, the name first and selectable; pictures and videos keep their media previews.
 function ansFiles(files) {
-  const isImg = f => IMG_RE.test(f.name || f.path), box = filesNode(files.filter(f => !isImg(f)).map(f => ({ ...f, row: true })));
+  const isMedia = f => IMG_RE.test(f.name || f.path) || VID_RE.test(f.name || f.path), box = filesNode(files.filter(f => !isMedia(f)).map(f => ({ ...f, row: true })));
   if (box) box.classList.add("ans-card", "ans-files");
-  return [box, filesNode(files.filter(isImg))];
+  return [box, filesNode(files.filter(isMedia))];
 }
 
 /* ---------- the spec as html ---------- */

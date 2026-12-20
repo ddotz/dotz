@@ -21,6 +21,7 @@ const cases: Record<string, object> = {
 	version: answer(`v1.2 버전에서 고쳤어요. 끝이에요.\n\n${LABELS}`),
 	files: answer("가계부를 정리했어요. 식비가 늘었어요.\n\n[file] /files/가계부.xlsx\n[file] /files/요약.pdf\n\n근거: 카드 212건 대조 · 빠진 건 없음"),
 	picture: answer("사진이에요.\n\n[file] /files/앨범.png"),
+	video: answer("6초 영상이에요.\n\n[file] /files/장면.jpg\n[file] /files/테스트3_6초.mp4"),
 	evidence: answer("고쳤어요. 끝이에요.\n\n근거: `a1b2c3d` · 테스트 24개 통과"),
 	evidenceMid: answer("고쳤어요. 끝이에요.\n\n근거: 로그를 봤어요.\n\n내일 다시 볼게요."),
 	bundle: answer("문의를 묶어 봤어요. 둘은 남았어요.\n\n**아직 남음**\n- **배송 늦음 (6회):** 주말 주문이 몰렸어요.\n\n**처리함**\n- **영수증 재발급 (4회):** 바로 받을 수 있어요.\n- **비밀번호 찾기:** 스팸함으로 갔어요.\n\n오늘 안에 볼게요."),
@@ -158,9 +159,17 @@ test("[file] lines are rows in one card with the name first, the evidence line u
 	expect(await lead("files")).toBe("가계부를 정리했어요.");
 });
 
-test("a picture keeps its thumbnail", async () => {
+test("a picture and a video stay out of .ans-files and share one media preview container", async () => {
 	expect(await count("picture", ".ans-files")).toBe(0);
 	expect(await count("picture", ".mfiles")).toBe(1);
+	expect(await count("video", ".ans-files")).toBe(0);
+	expect(await count("video", ".mfiles")).toBe(1);
+	expect(await count("video", ".mfiles video.vthumb")).toBe(1);
+	expect(await count("video", ".mfiles .fitem, .mfiles .fatt.off")).toBe(2);
+	// ntFold keeps [file] lines in head so long decision notices never hide video/image attachments behind 더 보기.
+	const folded = await page<{ head: string; rest: string }>(`ntFold("첫 문장이에요. 둘째 문장이에요. 셋째 문장이에요. " + "아주 긴 설명이에요. ".repeat(20) + "\\n\\n[file] /files/테스트3_6초.mp4")`);
+	expect(folded.head).toContain("[file] /files/테스트3_6초.mp4");
+	expect(folded.rest).not.toContain("[file]");
 });
 
 test("a last 근거: line is small pieces and turns the lead on; with text after it, it stays a meta line", async () => {

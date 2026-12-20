@@ -335,7 +335,8 @@ function monDecisionNode(n) {
   const d = n.decision, open = d.state === "open", said = d.state === "answered" ? String(d.answer || "") : "";
   if (d.draft) return ntRevising(n) && ntSuccessor(n) ? null : draftCardNode(n, { split: true });   // the rewritten draft replaces the one that was sent back
   // The buttons show the options and the card's head the question (10-decision-card.js choiceBody).
-  const fl = fileLines(d.options.length ? choiceBody(n.text, ntPlain(n.title)) : n.text);
+  const fl0 = fileLines(n.text);
+  const fl = { text: d.options.length ? choiceBody(fl0.text, ntPlain(n.title)) : fl0.text, files: n.pc ? fl0.files.map(f => ({ ...f, pc: n.pc })) : fl0.files };
   const rows = d.options.map(o => el("button", { class: `dcm-row${said.startsWith(`${o.n})`) ? " on" : ""}`, type: "button", disabled: !open || dcSending.has(n.id), "data-n": o.n,
     onclick: () => (d.draft || o.action === "form" ? noticeSheetOpen(n.pc ? n : n.id) : answerInline(n, o)) },
     el("span", { class: "dc-key", text: String(o.n) }),
@@ -369,6 +370,12 @@ function monItemNode(n) {
   if (monNeed(n)) node.append(el("div", { class: "btns cc-act" }, el("button", { class: "btn tonal", type: "button", onclick: () => noticeOpen(n), text: TX("mon.reply_go") })));
   return node;
 }
+// Why a watch stayed disconnected after a manual check/reconnect: short summary if meaningful, else the plain still-down copy.
+const monStillDown = (item, reason) => {
+  const raw = String(reason || (item && (item.last_summary || item.last_output)) || "").replace(/\s+/g, " ").trim();
+  const why = raw && !MON_CMD.test(raw) ? (raw.length > 90 ? `${raw.slice(0, 89)}…` : raw) : "";
+  return why ? `${TX("mon.run.still_down")} · ${why}` : TX("mon.run.still_down");
+};
 // Runs the monitor once now, on the computer that owns it (a peer's through /api/peer/act). The route answers after the check with the new
 // row, so the bar's right edge moves at once; a peer has no row to read here, so its list is re-read through pqSoon.
 const monRunNow = (btn, m) => {
@@ -385,7 +392,8 @@ const monRunNow = (btn, m) => {
       }
       await loadMonitors();
       if (m.pc) pqSoon();
-      toast(r && r.approved ? MON_RECONNECT : r && r.item && r.item.connection === "disconnected" ? TX("mon.run.still_down") : TX("mon.run.checked"));
+      const still = !!(r && !r.approved && r.item && r.item.connection === "disconnected");
+      toast(r && r.approved ? MON_RECONNECT : still ? monStillDown(r.item) : TX("mon.run.checked"), still);
     } finally {
       MON.running.delete(m.watch); monDirty(true);
       if (btn) btn.textContent = was;
@@ -400,15 +408,25 @@ const monRecheckApp = (btn, it, names) => {
   return busy(btn, async () => {
     for (const n of names) MON.running.add(n);
     monDirty(true);
-    // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
-    // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
-    const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
-    const res = await Promise.allSettled(names.map(runOne));
-    for (const n of names) MON.running.delete(n);
-    await Promise.allSettled([loadMonitors(), it.pc ? pqLoad() : loadIntegrations()]);
-    monDirty(true);
-    const bad = res.filter(r => r.status === "rejected").length, asked = res.some(r => r.status === "fulfilled" && r.value && r.value.approved);
-    toast(bad ? TX("mon.recheck.partial", { total: names.length, n: bad }) : asked ? MON_RECONNECT : TX("mon.recheck.done"), !!bad);
+    const was = btn && btn.textContent;
+    if (btn) btn.textContent = TX("mon.running");
+    try {
+      // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
+      // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
+      const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
+      const res = await Promise.allSettled(names.map(runOne));
+      for (const n of names) MON.running.delete(n);
+      await Promise.allSettled([loadMonitors(), it.pc ? pqLoad() : loadIntegrations()]);
+      monDirty(true);
+      const bad = res.filter(r => r.status === "rejected").length, asked = res.some(r => r.status === "fulfilled" && r.value && r.value.approved);
+      const returned = res.map(r => (r.status === "fulfilled" && r.value && r.value.item) || null).filter(Boolean);
+      const still = returned.find(x => x.connection === "disconnected") || (!it.pc && NM.items.find(x => x.kind === "watch" && names.includes(x.watch) && x.connection === "disconnected")) || null;
+      toast(bad ? TX("mon.recheck.partial", { total: names.length, n: bad }) : asked ? MON_RECONNECT : still ? monStillDown(still) : TX("mon.recheck.done"), !!(bad || (!asked && still)));
+    } finally {
+      for (const n of names) MON.running.delete(n);
+      if (btn) btn.textContent = was;
+      monDirty(true);
+    }
   });
 };
 // An item reads like a chat: its reports and mails oldest to newest, a monitor's latest run last. The 감시 소식 feed is a list, not a chat: newest on top.

@@ -631,7 +631,7 @@ function ntEditNode(n, ed) {
 }
 // A notice sheet's body: the text without its `[file]` lines, then those files as the same image / file chips a chat message shows (15-attachments.js).
 function ntBody(n, text) {
-  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntQuotes(n) ? fl.text : ntCode(noticeKo(fl.text, NK)), files: fl.files }, { cls: "md ds-md", lead: false });
+  const fl = fileLines(text == null ? n.text : text), parts = answerParts({ text: ntQuotes(n) ? fl.text : ntCode(noticeKo(fl.text, NK)), files: n.pc ? fl.files.map(f => ({ ...f, pc: n.pc })) : fl.files }, { cls: "md ds-md", lead: false });
   const imgs = parts[0] ? pathFiles(parts[0], n.pc) : null;
   if (imgs) parts.splice(parts.at(-1)?.classList?.contains("ans-ev") ? -1 : parts.length, 0, imgs);
   return parts;
@@ -696,8 +696,8 @@ function ntFold(text) {
     const empty = !text.slice(last, m.index).trim();
     last = end;
     if (empty || ++seen < NT_HEAD_SENTENCES) continue;
-    const cut = m[0].length === 1 ? end : m.index, rest = text.slice(cut).trim();
-    return rest.length >= NT_FOLD_REST ? { head: text.slice(0, cut).trim(), rest } : { head: text, rest: "" };
+    const cut = m[0].length === 1 ? end : m.index, fl = fileLines(text.slice(cut).trim()), rest = fl.text.trim();
+    return rest.length >= NT_FOLD_REST ? { head: [text.slice(0, cut).trim(), ...fl.files.map(f => `[file] ${f.path}`)].filter(Boolean).join("\n"), rest } : { head: text, rest: "" };
   }
   return { head: text, rest: "" };
 }
