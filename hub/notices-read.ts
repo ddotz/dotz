@@ -41,7 +41,15 @@ export const say = (s: string): string => noticeKo(s, { lane: name => dep(() => 
 type Shown = { kind: Notice["kind"]; key: string | undefined; title: string; text: string; evidence: string[] | undefined; draft: boolean; engine: unknown; day: string; deps: Dep[]; outTitle: string; outText: string; outEvidence: string[] | undefined };
 const shown = new WeakMap<Notice, Shown>();
 let dayOf: Intl.DateTimeFormat | undefined;
-const today = (): string => (dayOf ??= new Intl.DateTimeFormat("en-CA", { timeZone: TZ })).format(Date.now());
+let cachedDay = "";
+let cachedDayAt = 0;
+const today = (): string => {
+	const nowMs = Date.now();
+	if (cachedDay && nowMs - cachedDayAt < 10_000) return cachedDay;
+	cachedDay = (dayOf ??= new Intl.DateTimeFormat("en-CA", { timeZone: TZ })).format(nowMs);
+	cachedDayAt = nowMs;
+	return cachedDay;
+};
 export function readable(n: Notice): Notice {
 	const engine = noticeFor(webView()), day = today(), draft = !!n.decision?.draft, evidence = n.decision?.evidence;
 	let c = shown.get(n);

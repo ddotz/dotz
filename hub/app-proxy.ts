@@ -89,7 +89,19 @@ function rewriteSetCookie(value: string, base: string): string {
 const TEXTUAL = /(?:^text\/html|^text\/css|^application\/xhtml\+xml)/i;
 
 // The gateway's own credentials and the owner's identity stay at the gateway; the app gets only the browser's request.
-const PRIVATE = (k: string): boolean => k === "x-dotz-token" || k === "x-dotz-peer" || k.startsWith("tailscale-");
+const PRIVATE = (k: string): boolean => k === "x-dotz-token" || k === "x-dotz-peer" || k === "cf-access-jwt-assertion" || k.startsWith("tailscale-");
+const GATEWAY_COOKIES = new Set(["dotz_local", "dotz_dev", "dotz_setup"]);
+function stripGatewayCookies(raw: string): string {
+	return raw
+		.split(";")
+		.map(p => p.trim())
+		.filter(p => {
+			const eq = p.indexOf("=");
+			const name = (eq >= 0 ? p.slice(0, eq) : p).trim();
+			return Boolean(name) && !GATEWAY_COOKIES.has(name);
+		})
+		.join("; ");
+}
 
 /** The proxied answer, streaming, with only the headers a browser needs. */
 export async function proxyRequest(req: Request, url: URL, app: UserApp, match: { id: string; rest: string }, srv?: Server<unknown>): Promise<Response | undefined> {
@@ -109,6 +121,12 @@ export async function proxyRequest(req: Request, url: URL, app: UserApp, match: 
 	}
 	const headers = stripHops(new Headers(req.headers));
 	for (const k of [...headers.keys()]) if (PRIVATE(k.toLowerCase())) headers.delete(k);
+	const rawCookie = headers.get("cookie");
+	if (rawCookie) {
+		const cleaned = stripGatewayCookies(rawCookie);
+		if (cleaned) headers.set("cookie", cleaned);
+		else headers.delete("cookie");
+	}
 	if (app.web.mode === "rewrite") headers.delete("accept-encoding");
 	headers.set("x-forwarded-host", url.host);
 	headers.set("x-forwarded-proto", "http");

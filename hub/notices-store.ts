@@ -44,6 +44,7 @@ export const { save, flush: flushNotices } = coalescedWrite(() => writeAtomic(pa
 const unlisted = (i: Notice) => classOfNotice(i).cls === "log";
 let unreadBatch: <T>(fn: () => T) => T = fn => fn();
 export const setUnreadBatch = (fn: <T>(run: () => T) => T): void => void (unreadBatch = fn);
+export const runUnreadBatch = <T>(fn: () => T): T => unreadBatch(fn);
 export const unreadCount = () =>
 	unreadBatch(() => {
 		const at = now();

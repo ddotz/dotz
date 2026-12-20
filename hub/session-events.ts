@@ -406,6 +406,7 @@ function readClaudeEvents(file: string, onEvent: (ev: SessionEvent) => void, inc
 				return;
 			}
 			const txt = blockText(content);
+			if (/^(?:Tool result \(|\[Image: source:)/.test(txt.trimStart())) return;
 			buffered.push({ kind: "user", ts, watch: watchOf(txt), textPrefix: txt.slice(0, 60) });
 			return;
 		}

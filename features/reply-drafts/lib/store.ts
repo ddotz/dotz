@@ -85,7 +85,7 @@ export const DRAFT_ID = new RegExp(`^R[${ALPHABET}]{6}$`);
 
 // The parsed file is kept while its identity (path, inode, mtime, size) is the same: every write is an atomic rename, so a write by the CLI in another
 // process changes the inode. Every public read hands out a copy of what it returns; `read()` (the write paths) works on a copy too.
-let cached: { id: string; file: File; heads?: readonly DraftHead[]; views?: readonly DraftRec[] } | undefined;
+let cached: { id: string; file: File; heads?: readonly DraftHead[]; views?: readonly DraftRec[]; byId?: Map<string, DraftRec> } | undefined;
 
 /** drafts.json exists but could not be read (EACCES, EMFILE, ...): no reader may take it for an empty store and no writer may write over it. */
 export class DraftStoreUnreadable extends Error {}
@@ -168,9 +168,31 @@ function locked<T>(fn: () => T): T {
 
 // Only closed drafts (sent, dropped, stale, answered) are trimmed, oldest first: a pending or held draft still has a card, so it always stays.
 // A key of a kept draft is never forgotten either (the mail would be drafted twice); other keys beyond MAX_KEYS go oldest first.
+const CLOSED_TEXT_MAX = 400;
+const CLOSED_CTX_MAX = 200;
+
+function compactClosed(d: DraftRec): DraftRec {
+	if (d.status === "pending" || d.status === "held") return d;
+	const item = d.item;
+	if (!item || typeof item.text !== "string") return d;
+	const slimText = item.text.length > CLOSED_TEXT_MAX;
+	const slimCtx = !!item.context && item.context.length > CLOSED_CTX_MAX;
+	const slimCfg = !!item.configured && item.configured.length > CLOSED_CTX_MAX;
+	if (!slimText && !slimCtx && !slimCfg) return d;
+	return {
+		...d,
+		item: {
+			...item,
+			...(slimText ? { text: item.text.slice(0, CLOSED_TEXT_MAX) } : {}),
+			...(slimCtx ? { context: item.context!.slice(0, CLOSED_CTX_MAX) } : {}),
+			...(slimCfg ? { configured: item.configured!.slice(0, CLOSED_CTX_MAX) } : {}),
+		},
+	};
+}
+
 function trimmed(f: File): File {
 	let skip = f.drafts.reduce((n, d) => n + (d.status === "pending" || d.status === "held" ? 0 : 1), 0) - MAX_DRAFTS;
-	const drafts = skip > 0 ? f.drafts.filter(d => d.status === "pending" || d.status === "held" || skip-- <= 0) : f.drafts;
+	const drafts = (skip > 0 ? f.drafts.filter(d => d.status === "pending" || d.status === "held" || skip-- <= 0) : f.drafts).map(compactClosed);
 	let over = f.keys.length - MAX_KEYS;
 	if (over <= 0) return { drafts, keys: f.keys };
 	const kept = new Set(drafts.map(d => d.ref));
@@ -179,7 +201,7 @@ function trimmed(f: File): File {
 
 const write = (f: File) => writeAtomic(paths.drafts(), `${JSON.stringify(trimmed(f), null, 1)}\n`);
 
-export function newId(taken: Set<string> = new Set(listDrafts().map(d => d.id))): string {
+export function newId(taken: Set<string> = new Set(parsed().drafts.map(d => d.id))): string {
 	for (;;) {
 		const id = `R${Array.from(randomBytes(6), b => ALPHABET[b % 32]).join("")}`;
 		if (!taken.has(id)) return id;
@@ -200,14 +222,24 @@ export function draftHeads(): readonly DraftHead[] {
 	if (cached?.file !== file) return file.drafts.map(({ id, ref, status, created }) => ({ id, ref, status, created }));
 	return (cached.heads ??= file.drafts.map(({ id, ref, status, created }) => ({ id, ref, status, created })));
 }
-/** Read-only view of all stored drafts built once per version of the file without cloning. Do not mutate returned objects. */
 export function draftViews(): readonly DraftRec[] {
 	const file = parsed();
 	if (cached?.file !== file) return file.drafts;
 	return (cached.views ??= file.drafts);
 }
+export function getDraftView(id: string): DraftRec | undefined {
+	const file = parsed();
+	if (cached?.file !== file) return file.drafts.find(x => x.id === id);
+	let map = cached.byId;
+	if (!map) {
+		map = new Map<string, DraftRec>();
+		for (const d of file.drafts) map.set(d.id, d);
+		cached.byId = map;
+	}
+	return map.get(id);
+}
 export const getDraft = (id: string): DraftRec | undefined => {
-	const d = parsed().drafts.find(x => x.id === id);
+	const d = getDraftView(id);
 	return d && structuredClone(d);
 };
 export const isDrafted = (ref: string): boolean => parsed().keys.includes(ref);
@@ -221,14 +253,16 @@ export function markDrafted(ref: string): void {
 
 const waiting = (d: DraftRec, ref: string) => d.ref === ref && (d.status === "pending" || d.status === "held");
 // A newer draft for the same mail makes every older pending (or held) one stale.
-function withDraft(f: File, rec: DraftRec): File {
+function withDraft(f: File, rec: DraftRec, extraKey?: string): File {
 	const older = (d: DraftRec) => d.id === rec.replaces || d.created <= rec.created;
 	const newer = f.drafts.some(d => waiting(d, rec.ref) && !older(d));
 	for (const d of f.drafts) if (waiting(d, rec.ref) && older(d)) d.status = "stale";
-	return { drafts: [...f.drafts, newer ? { ...rec, status: "stale" } : rec], keys: f.keys.includes(rec.ref) ? f.keys : [...f.keys, rec.ref] };
+	const keys = f.keys.includes(rec.ref) ? [...f.keys] : [...f.keys, rec.ref];
+	if (extraKey && !keys.includes(extraKey)) keys.push(extraKey);
+	return { drafts: [...f.drafts, newer ? { ...rec, status: "stale" } : rec], keys };
 }
-export function addDraft(rec: DraftRec): void {
-	locked(() => write(withDraft(read(), rec)));
+export function addDraft(rec: DraftRec, extraKey?: string): void {
+	locked(() => write(withDraft(read(), rec, extraKey)));
 }
 
 /** Why a revision of draft `id` is not stored: that draft is gone or left `pending` while the model worked, or a newer draft of its mail waits. */

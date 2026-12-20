@@ -58,10 +58,18 @@ function jsonAt<V>(file: string): V | undefined {
 }
 
 // A stack trace is a line followed by indented `at ...` frames; one trace counts once however many frames it has.
+const REQUEST_ERR_TAIL = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+-\s+https?:\/\/\S+\s+failed$/;
+
 export function countTraces(text: string): number {
 	const lines = text.split("\n");
 	let n = 0;
-	for (let i = 1; i < lines.length; i++) if (/^\s+at\s/.test(lines[i]!) && !/^\s+at\s/.test(lines[i - 1]!)) n++;
+	for (let i = 1; i < lines.length; i++) {
+		if (!/^\s+at\s/.test(lines[i]!) || /^\s+at\s/.test(lines[i - 1]!)) continue;
+		let end = i;
+		while (end + 1 < lines.length && /^\s+at\s/.test(lines[end + 1]!)) end++;
+		if (REQUEST_ERR_TAIL.test((lines[end + 1] ?? "").trim())) continue;
+		n++;
+	}
 	return n;
 }
 

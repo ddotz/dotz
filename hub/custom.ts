@@ -38,6 +38,7 @@ export type CustomDeps = {
 	work?: () => BgWork[];
 	send: (target: "main" | `lane:${string}`, text: string, login: string) => Promise<void>;
 	caller: string;
+	agent?: boolean;
 	machine?: () => string;
 	peerProjects?: () => Promise<PeerProjects[]>;
 };
@@ -425,6 +426,8 @@ export async function customRoute(req: Request, url: URL, deps: CustomDeps): Pro
 		if ((req.method === "POST" && cid === undefined) || (req.method === "PUT" && cid !== undefined)) {
 			const b = (await req.json().catch(() => null)) as Record<string, unknown> | null;
 			if (!isObj(b)) return jsonOf({ error: "카드는 JSON 객체여야 해요" }, 400);
+			const hasCmd = (typeof b.command === "string" && b.command.trim().length > 0) || (Array.isArray(b.actions) && b.actions.some(a => isObj(a) && typeof a.command === "string" && a.command.trim().length > 0));
+			if (deps.agent && hasCmd) return jsonOf({ ok: false, code: "owner_only", error: "명령을 실행하는 카드는 주인만 만들 수 있어요" }, 403);
 			const wantId = cid ?? (typeof b.id === "string" && b.id.trim() ? b.id.trim() : undefined);
 			const r = saveCardFile(wantId, b, req.method === "POST");
 			if (!r.ok) return jsonOf({ error: r.error }, r.status);
@@ -454,6 +457,7 @@ export async function customRoute(req: Request, url: URL, deps: CustomDeps): Pro
 		const action = c && !("error" in c) && Number.isInteger(body.index) ? c.spec.actions[body.index as number] : undefined;
 		if (!c || "error" in c || !action) return jsonOf({ error: `card ${id} action ${String(body.index)} not found` }, 404);
 		if (action.prompt !== undefined) return sent("main", `[카드 ${c.spec.title}] ${action.prompt}`);
+		if (deps.agent) return jsonOf({ ok: false, code: "owner_only", error: "명령 액션은 주인만 실행할 수 있어요" }, 403);
 		const r = await runAction(action.command!, c.spec);
 		return jsonOf({ ok: r.code === 0 && !r.timedOut, code: r.code, output: r.output, card: await cardView(c, true) });
 	}

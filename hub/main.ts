@@ -228,8 +228,15 @@ const unansweredWatch = createUnansweredWatch({
 	target: mailTarget,
 	log,
 }, { file: join(DATA_DIR, "mail-unanswered.json"), everyMs: MAIL_RECONCILE_EVERY_MS });
-let lastSkippedReconcile = "";
-const reconcileLog = (r: ReconcileResult | undefined) => { const line = r && reconcileSummary(r); if (!line || (!r.checked && !r.notChecked && r.skipped && line === lastSkippedReconcile)) return; lastSkippedReconcile = !r.checked && !r.notChecked && r.skipped ? line : ""; log(line); };
+let lastReconcileLine = "";
+const reconcileLog = (r: ReconcileResult | undefined) => {
+	const line = r && reconcileSummary(r);
+	if (!line) return;
+	const noop = r.replied === 0;
+	if (noop && line === lastReconcileLine) return;
+	lastReconcileLine = noop ? line : "";
+	log(line);
+};
 const reconcileMails = (limit: number) => withMailBatch(() => mailReconciler.run(limit)).then(r => (reconcileLog(r), r));
 const settleSweep = () => {
 	settleSends();
@@ -352,8 +359,10 @@ void syncAllRooms().then(() => startAll(
 		const id = m.target.slice(m.target.indexOf(":") + 1);
 		const thread = m.target.startsWith("th:") ? mailByThread(id) : undefined;
 		const mail = m.target.startsWith("mail:") ? mailByKey(id) : thread;
-		const conv = m.target === "alert" || m.target === "worklog" ? m.target : undefined;
-		await sendWeb({ source: m.adapter, channel: "web", text: m.text, mode: "default", login: m.author, ...(m.target.startsWith("lane:") ? { lane: id } : {}), ...(m.target.startsWith("ch:") ? { project: projectTarget(m.target, discord.channels.work) } : {}), ...(mail ? { mail } : {}), ...(conv ? { conv } : {}), ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.files?.length ? { files: m.files } : {}), ...(m.quoted ? { quoted: true } : {}) });
+		const fixed = m.target.startsWith("ch:") ? discord.fixedConversation(id) : undefined;
+		const conv = m.target === "alert" || m.target === "worklog" ? m.target : fixed === "alert" || fixed === "worklog" ? fixed : undefined;
+		const project = m.target.startsWith("ch:") && !fixed ? projectTarget(m.target, discord.channels.work) : undefined;
+		await sendWeb({ source: m.adapter, channel: "web", text: m.text, mode: "default", login: m.author, ...(m.target.startsWith("lane:") ? { lane: id } : {}), ...(project ? { project } : {}), ...(mail ? { mail } : {}), ...(conv ? { conv } : {}), ...(m.replyTo ? { replyTo: m.replyTo } : {}), ...(m.files?.length ? { files: m.files } : {}), ...(m.quoted ? { quoted: true } : {}) });
 	}, m => void pushNotify(m), alert),
 )).catch(e => log(`messengers failed to start: ${e}`));
 

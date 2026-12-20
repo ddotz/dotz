@@ -1,7 +1,7 @@
 // Sending an approved draft. Routed by the mail's source: the mail CLI replies to that mail id; a webmail-no-api site goes through
 // that feature's own draft/approve/send commands; anything else is refused with a plain message (the user sends it by hand).
 // Comment replies are not sent from here (the youtube-instagram job flow posts them). The runner is injected.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { MailSearch } from "../../../hub/comments/mail-match.ts";
 import { log } from "../../../hub/config.ts";
@@ -49,19 +49,33 @@ export const replyArgv = (mailId: string, to: string, body: string, files: strin
 // data so the CLI process needs no gateway), else the account of the app instance (custom/apps.json filter.account). A new mail takes the account
 // of the mail it follows. Never guessed: settleAccount goes on from here with what zele itself can tell.
 type StoredMail = { key?: string; source?: string; account?: string; to?: string; cc?: string; subject?: string; at?: string; dir?: string; id?: string; card?: unknown; reply?: string; sentAt?: string };
-// undefined: the file is there but unreadable, so it can say nothing either way.
+let storedMailsCache: { id: string; byKey: Map<string, StoredMail>; list: StoredMail[] } | undefined;
+
 function storedMails(): StoredMail[] | undefined {
+	const file = join(dataDir(), "mail-conversations.json");
 	try {
-		const all: unknown = JSON.parse(readFileSync(join(dataDir(), "mail-conversations.json"), "utf8"));
+		const st = statSync(file, { bigint: true });
+		const id = `${file}|${st.ino}|${st.mtimeNs}|${st.size}`;
+		if (storedMailsCache?.id === id) return storedMailsCache.list;
+		const all: unknown = JSON.parse(readFileSync(file, "utf8"));
 		if (!Array.isArray(all)) throw new Error("not a list");
-		return all as StoredMail[];
+		const list = all as StoredMail[];
+		const byKey = new Map<string, StoredMail>();
+		for (const r of list) if (r?.key) byKey.set(r.key, r);
+		storedMailsCache = { id, byKey, list };
+		return list;
 	} catch (e) {
+		storedMailsCache = undefined;
 		if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
 		console.error(`reply draft: stored mails not read: ${(e as Error).message}`);
 		return undefined;
 	}
 }
-const storedMail = (ref: string): StoredMail | undefined => storedMails()?.find(r => r.key === ref);
+const storedMail = (ref: string): StoredMail | undefined => {
+	const list = storedMails();
+	if (!list) return undefined;
+	return storedMailsCache?.list === list ? storedMailsCache.byKey.get(ref) : list.find(r => r.key === ref);
+};
 export const mailAccountOf = (ref: string): string | undefined => storedMail(ref)?.account || undefined;
 export const mailRepliedAlready = (ref: string, manualAfter?: string): boolean => {
 	const m = storedMail(ref);

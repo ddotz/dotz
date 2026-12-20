@@ -33,14 +33,36 @@ export async function readCommentsSince(ctx: Ctx, channelId: string, since: stri
 		const inner = await (o.read ?? hooks.read ?? innertubeComments)(ctx, channelId);
 		const known = new Set(loadSeen()[o.scope] ?? []);
 		const first = since === undefined || known.size === 0;
-		remember(o.scope, inner.map(c => c.id));
+		const seenIds = inner.map(c => c.id);
 		const now = ctx.now().toISOString();
-		if (first) return { comments: [], newest: now, overflow: false };
-		const fresh = inner.filter(c => !known.has(c.id) && c.authorChannelId !== channelId && c.replyCount === 0);
-		const comments: YtComment[] = fresh
-			.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
-			.map(c => ({ id: c.id, videoId: c.videoId, videoTitle: c.videoTitle, author: c.author, authorChannelId: c.authorChannelId, text: c.text, publishedAt: c.publishedAt, replied: false }));
-		return { comments, newest: now, overflow: false };
+		if (first) {
+			remember(o.scope, seenIds);
+			return { comments: [], newest: now, overflow: false };
+		}
+		const byId = new Map<string, YtComment>();
+		for (const c of inner) {
+			if (known.has(c.id) || c.authorChannelId === channelId || c.replyCount !== 0) continue;
+			byId.set(c.id, { id: c.id, videoId: c.videoId, videoTitle: c.videoTitle, author: c.author, authorChannelId: c.authorChannelId, text: c.text, publishedAt: c.publishedAt, replied: false });
+		}
+		let newest = now;
+		let overflow = false;
+		if (o.allowApi && !o.read && !hooks.read) {
+			try {
+				const sup = await commentThreadsSince(ctx, channelId, since, Math.min(maxPages, 2), o.answered === true);
+				if (sup.newest && Date.parse(sup.newest) > Date.parse(newest)) newest = sup.newest;
+				overflow = sup.overflow;
+				for (const c of sup.comments) {
+					seenIds.push(c.id);
+					if (known.has(c.id) && !c.replied) continue;
+					if (!byId.has(c.id)) byId.set(c.id, c);
+				}
+			} catch (err) {
+				void err;
+			}
+		}
+		remember(o.scope, seenIds);
+		const comments = [...byId.values()].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+		return { comments, newest, overflow };
 	} catch (e) {
 		if (!(e instanceof InnerTubeError)) throw e;
 		if (!o.allowApi) return undefined;

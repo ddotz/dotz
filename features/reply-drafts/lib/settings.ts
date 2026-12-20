@@ -25,6 +25,7 @@ const CACHE_MAX = 64;
 type StatEntry<T> = { mtimeNs: bigint; size: bigint; ino: bigint; value: T };
 const settingsCache = new Map<string, StatEntry<Settings>>();
 const pairsCache = new Map<string, StatEntry<Pair[]>>();
+const profileCache = new Map<string, StatEntry<string>>();
 
 const fileStat = (file: string): { mtimeNs: bigint; size: bigint; ino: bigint } | undefined => {
 	try {
@@ -167,11 +168,24 @@ const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : 
 const unique = (xs: string[]) => [...new Set(xs)];
 const SNS_APPS = new Set(["youtube", "instagram"]);
 
-// One profile's markdown and the file it is read from; the mail app profile falls back to the old single style.md until tone/mail.md exists.
+function readCachedText(file: string): string {
+	const st = fileStat(file);
+	if (!st) {
+		profileCache.delete(file);
+		return "";
+	}
+	const hit = profileCache.get(file);
+	if (hit && hit.mtimeNs === st.mtimeNs && hit.size === st.size && hit.ino === st.ino) return hit.value;
+	const value = readFileSync(file, "utf8");
+	if (!profileCache.has(file) && profileCache.size >= CACHE_MAX) profileCache.delete(profileCache.keys().next().value!);
+	profileCache.set(file, { mtimeNs: st.mtimeNs, size: st.size, ino: st.ino, value });
+	return value;
+}
+
 function profileAt(key: ToneKey | "install"): { file: string; md: string } {
 	const file = toneFile(key);
-	if (existsSync(file)) return { file, md: readFileSync(file, "utf8") };
-	return key !== INSTALL && key.app === "mail" && file === toneFile({ app: "mail" }) ? { file: paths.legacyStyle(), md: read(paths.legacyStyle()) } : { file, md: "" };
+	if (fileStat(file)) return { file, md: readCachedText(file) };
+	return key !== INSTALL && key.app === "mail" && file === toneFile({ app: "mail" }) ? { file: paths.legacyStyle(), md: readCachedText(paths.legacyStyle()) } : { file, md: "" };
 }
 const profile = (key: ToneKey | "install"): string => profileAt(key).md;
 
@@ -349,15 +363,15 @@ export type Pair = { received: string; reply: string; at: number; from?: string;
 
 export const MAX_PAIRS = 1000;
 
-export function loadPairs(app: string): Pair[] {
+export function loadPairsView(app: string): readonly Pair[] {
 	const file = paths.pairs(app);
 	const st = fileStat(file);
 	if (!st) {
 		pairsCache.delete(file);
 		return [];
 	}
-	const hit = cacheHit(pairsCache, file, st);
-	if (hit) return hit;
+	const hit = pairsCache.get(file);
+	if (hit && hit.mtimeNs === st.mtimeNs && hit.size === st.size && hit.ino === st.ino) return hit.value;
 	const out: Pair[] = [];
 	let unreadable = 0;
 	for (const line of readFileSync(file, "utf8").split("\n")) {
@@ -372,6 +386,10 @@ export function loadPairs(app: string): Pair[] {
 	if (unreadable) console.error(`reply draft: ${unreadable} unreadable line(s) in ${file} skipped`);
 	else cachePut(pairsCache, file, st, out);
 	return out;
+}
+
+export function loadPairs(app: string): Pair[] {
+	return structuredClone(loadPairsView(app) as Pair[]);
 }
 
 // Deduped by reply + received (the newest of a repeat stays, but takes the sender, the edited mark, the post and the mailbox facts from a copy that has one, so a re-read upgrades an old pair and never drops a mark),

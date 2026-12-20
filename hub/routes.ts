@@ -190,6 +190,9 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 	};
 	const turnStart = (source: string, fallback: string) => lastTurnStart(activityItems(source)) ?? fallback;
 	const mainItems = activityItems("orchestrator");
+	const subs = subagentLists();
+	const childrenOf = (source: string) =>
+		(subs[source] || []).filter(s => s.status === "running").map(s => ({ name: s.id, description: s.description || s.agent }));
 	const main = runState({
 		status: orch.status,
 		since: (orch.status === "stopped" ? orch.stoppedAt || orch.startedAt : turnStart("orchestrator", orch.startedAt)) || undefined,
@@ -202,7 +205,7 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 		work: running.filter(w => mainWork(w.target)),
 		// a failure a later turn took up (bgwork.ts handled) is over: the line no longer shows it
 		failed: (w => (w && !w.handled ? w : undefined))(works.find(w => w.status !== "running" && mainWork(w.target))),
-		children: runningChildren("orchestrator"),
+		children: childrenOf("orchestrator"),
 		later: deferred.filter(d => d.target === "web" || d.target === "terminal").length,
 		lastTurnEnd: lastTurnEnd(mainItems),
 		turnFailed: lastTurnFailed(mainItems),
@@ -225,7 +228,7 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 			intent: runIntent(items),
 			ask: lane.pendingAsk ? { text: lane.pendingAsk.text, at: lane.pendingAsk.at } : undefined,
 			work: workers,
-			children: runningChildren(source),
+			children: childrenOf(source),
 			later: deferred.filter(d => d.target === source).length,
 			capacity: lane.waiting, resumeDue: lane.resumeDue,
 			lastTurnEnd: lastTurnEnd(items),
@@ -254,7 +257,7 @@ function stateRuns(convWorks: Map<string, ConvWork> = liveConvWorks(), works = b
 			ask: askFor(c.primary),
 			work: own.filter(w => w.status === "running"),
 			failed: (w => (w && !w.handled ? w : undefined))(own.find(w => w.status !== "running")),
-			children: runningChildren(source),
+			children: childrenOf(source),
 			later: c.queue.deferredOpen().length,
 			lastTurnEnd: lastTurnEnd(items),
 			turnFailed: lastTurnFailed(items),
@@ -396,7 +399,7 @@ function publicPreambleRoute(req: Request, url: URL, tailnet: boolean): Response
 	}
 	if (appFile) return new Response(req.method === "HEAD" ? null : url.pathname === "/sw.js" ? swScript(committedText(appFile[0]) ?? readFileSync(join(import.meta.dir, "..", "web", appFile[0]), "utf8")) : committedText(appFile[0]) ?? Bun.file(join(import.meta.dir, "..", "web", appFile[0])), { headers: { "Content-Type": appFile[1], "Cache-Control": url.pathname === "/sw.js" || url.pathname.endsWith(".webmanifest") ? "no-cache" : "public, max-age=86400" } });
 	if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/api/peer-info") return json({ name: resolveName(cfg.web?.machine_name, machineHost()) });
-	if (req.method === "POST" && url.pathname === PAIR_PATH) return tailnet ? (ambientWrite(req, url.pathname) ?? handlePair(req, { ownLogin })) : refuse("pairing outside the tailnet", req);
+	if (req.method === "POST" && url.pathname === PAIR_PATH) return tailnet && webAccess.mode() === "tailscale" ? (ambientWrite(req, url.pathname) ?? handlePair(req, { ownLogin })) : refuse("pairing outside the tailnet", req);
 	return undefined;
 }
 
@@ -473,8 +476,10 @@ async function workerActionRoute(req: Request, url: URL, peer: PeerCheck, id: st
 	const to = workConversation(w.target, thread => mailByThread(thread)?.key);
 	const mail = to.startsWith("mail:") ? mailByKey(to.slice(5)) : undefined;
 	try {
-		const project = to.startsWith("ch:") ? projectTarget(to, discord.channels.work) : undefined;
-		await sendWeb({ mail, project, settings: to.startsWith("settings:") ? to.slice(9) : undefined, channel: "web", text: retryText(w, w.reply_to ? ownerMessage(w.reply_to)?.text : undefined), mode: "default", login: callerLogin(req, peer) });
+		const fixed = to.startsWith("ch:") ? discord.fixedConversation(to.slice(3)) : undefined;
+		const project = to.startsWith("ch:") && !fixed ? projectTarget(to, discord.channels.work) : undefined;
+		const conv = fixed === "alert" || fixed === "worklog" ? fixed : undefined;
+		await sendWeb({ mail, project, ...(conv ? { conv } : {}), settings: to.startsWith("settings:") ? to.slice(9) : undefined, channel: "web", text: retryText(w, w.reply_to ? ownerMessage(w.reply_to)?.text : undefined), mode: "default", login: callerLogin(req, peer) });
 	} catch (error) {
 		return json({ error: (error as Error).message }, 409);
 	}
@@ -536,6 +541,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		const mailCode = mailCodeRoute(req, url.pathname, { peer, hubToken: tokenOk(req) }); if (mailCode) return mailCode;
 		const authResponse = authRoute(req, url, agentCall(req, peer));
 		if (authResponse) return authResponse;
+		if (url.pathname.startsWith("/api/pty/") && agentCall(req, peer)) return json({ ok: false, code: "owner_only", error: "터미널은 주인만 열 수 있어요" }, 403);
 		const ptyResponse = await ptyRoute(req, url);
 		if (ptyResponse) return ptyResponse;
 		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/") return indexPage(req);
@@ -554,7 +560,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		// Settings → 업데이트 → 실행 하네스 (hub/harness-update.ts): the harness binary itself, from the package registry.
 		const harnessUpdateResponse = await harnessUpdateRoute(req, url, { busy: busyNow, restartIdle: restartGateway });
 		if (harnessUpdateResponse) return harnessUpdateResponse;
-		const customResponse = await customRoute(req, url, { lanes: () => withHomes(laneSummary(), discord.channels), channels: () => discord.channels, work: () => bgWork.list(), send: (target, text, login) => sendWeb({ ...(target === "main" ? {} : { lane: target.slice(5) }), channel: "web", text, mode: "default", login }), caller: callerLogin(req, peer), machine: () => resolveName(cfg.web?.machine_name, machineHost()), peerProjects });
+		const customResponse = await customRoute(req, url, { lanes: () => withHomes(laneSummary(), discord.channels), channels: () => discord.channels, work: () => bgWork.list(), send: (target, text, login) => sendWeb({ ...(target === "main" ? {} : { lane: target.slice(5) }), channel: "web", text, mode: "default", login }), caller: callerLogin(req, peer), agent: agentCall(req, peer), machine: () => resolveName(cfg.web?.machine_name, machineHost()), peerProjects });
 		if (customResponse) return customResponse;
 		const projKeyRes = await projectsAndKeysRoute(req, url, parts);
 		if (projKeyRes) return projKeyRes;
@@ -677,13 +683,15 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 			return canvasRoute(req, url, fileRoots(), sentFiles());
 		}
 		if (req.method === "GET" && url.pathname === "/api/flow/asset") return flowAssetRoute(url);
-		if (url.pathname.startsWith("/api/flow/plugins")) { const r = await flowPluginsRoute(req, url); if (r) return r; }
+		if (url.pathname.startsWith("/api/flow/plugins")) {
+			if (req.method === "POST" && url.pathname === "/api/flow/plugins/import" && agentCall(req, peer)) return json({ ok: false, code: "owner_only", error: "플러그인 설치는 주인만 할 수 있어요" }, 403);
+			const r = await flowPluginsRoute(req, url);
+			if (r) return r;
+		}
 		if (url.pathname === "/api/media-models") { const r = await mediaModelsRoute(req, url); if (r) return r; }
-		// A file of a conversation of this computer, opened from the other one: an upload the owner attached (the chip in the sent bubble),
-		// or a result file the bot posted or wrote ([file] lines, paths), under the same rules as this computer's own /api/file.
 		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/api/peer/file") {
 			const [f] = messageFiles([{ path: url.searchParams.get("path") ?? "" }]);
-			if (!f) return listedFileRoute(req, url, fileRoots(), () => bgWork.list());
+			if (!f) return listedFileRoute(req, url, fileRoots(), () => bgWork.list(), { noLoose: true });
 			const res = serveFile(f.path, req, url.searchParams.get("download") === "1");
 			return req.method === "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
 		}

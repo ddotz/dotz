@@ -3,15 +3,15 @@
 // The newest VOICE_MAX of a mailbox go into one model call, once, and again only when many of them changed; a mailbox with fewer than VOICE_MIN keeps the account's voice, and says so
 // (voiceOf: the 말투 item of the mailbox settings, onboard.ts status). The result is the mailbox's tone file tone/<instance>/<box>.md, which a draft already reads (flow.ts toneKey);
 // its own 고친 점 and hand-written sections stay, and a mailbox's 기본 지시 still goes over the voice (box.ts boxLines).
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { boxesOf, loadMailboxes, type Box } from "../../../hub/mailbox.ts";
 import { mapLimit } from "../../../hub/map-limit.ts";
 import type { ModelCall } from "../../../hub/reply-draft.ts";
 import { pastPass } from "../../../hub/routes-mailbox.ts";
 import { defaultCall } from "./flow.ts";
 import { analyzeTone, backupTone, corpusFile, corpusOf, safeTemplates } from "./persona.ts";
-import { dataDir, HEADINGS, hasSamples, identityOf, isTuned, loadPairs, loadSettings, markLearned, normText, paths, readLearned, templatesOf, type Pair, type ToneKey, writeAtomic, writeSections } from "./settings.ts";
-import { listDrafts } from "./store.ts";
+import { dataDir, HEADINGS, hasSamples, identityOf, isTuned, loadPairsView, loadSettings, markLearned, normText, paths, readLearned, templatesOf, type Pair, type ToneKey, writeAtomic, writeSections } from "./settings.ts";
+import { draftViews } from "./store.ts";
 import { isBotDraft, pickExamples, realRunner, refreshPairs, SWEEP_LIMIT } from "./tone.ts";
 
 export const VOICE_MIN = 20; // fewer replies than this show the mail they answered, not how he writes there: the account's voice is the better guess
@@ -24,12 +24,21 @@ type Learned = { at: string; texts: number; seen: string[] };
 /** single: one mailbox, the account's voice as ever. few / ready: the account's voice for now, too few replies / enough, waiting for its turn. own: learned here. kept: a voice this file already had, never rewritten by itself. */
 export type Voice = { state: "single" | "few" | "ready" | "own" | "kept"; count: number; need: number; at?: string; texts?: number };
 
+let voicesCache: { id: string; value: Record<string, Learned> } | undefined;
+
 function readVoices(): Record<string, Learned> {
-	if (!existsSync(paths.voices())) return {};
+	const file = paths.voices();
 	try {
-		return JSON.parse(readFileSync(paths.voices(), "utf8")) ?? {};
+		const st = statSync(file, { bigint: true });
+		const id = `${file}|${st.ino}|${st.mtimeNs}|${st.size}`;
+		if (voicesCache?.id === id) return voicesCache.value;
+		const value = (JSON.parse(readFileSync(file, "utf8")) ?? {}) as Record<string, Learned>;
+		voicesCache = { id, value };
+		return value;
 	} catch (e) {
-		console.error(`reply draft: ${paths.voices()} unreadable: ${(e as Error).message}`);
+		voicesCache = undefined;
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
+		console.error(`reply draft: ${file} unreadable: ${(e as Error).message}`);
 		return {};
 	}
 }
@@ -39,11 +48,10 @@ const seenOf = (p: Pair): string => Bun.hash(normText(p.reply)).toString(36);
 // What the sweep reads (persona.ts corpusOf): his words, then what they answered as a quote.
 const asText = (p: Pair): string => `${p.reply}\n${p.received.split("\n").map(l => `> ${l}`).join("\n")}`;
 
-/** His own replies of an account by mailbox, newest first. Not his words, so left out: a sent draft of ours, also one he only asked to change, and a pair marked edited. */
 export function ownPairs(instance: string): Map<string, Pair[]> {
-	const place = pastPass(dataDir(), instance), out = new Map<string, Pair[]>(), all = loadPairs("mail"), learned = new Map<string, string>();
+	const place = pastPass(dataDir(), instance), out = new Map<string, Pair[]>(), all = [...loadPairsView("mail")], learned = new Map<string, string>();
 	for (const [id, v] of Object.entries(readVoices())) if (id.startsWith(`${instance}/`)) for (const s of v.seen) learned.set(s, id.slice(instance.length + 1));
-	const ours = [...listDrafts().filter(d => d.status === "sent").map(d => d.body), ...all.filter(p => p.edited).map(p => p.reply)].map(normText).filter(Boolean);
+	const ours = [...draftViews().filter(d => d.status === "sent").map(d => d.body), ...all.filter(p => p.edited).map(p => p.reply)].map(normText).filter(Boolean);
 	for (const p of all.sort((a, b) => b.at - a.at)) {
 		const box = isBotDraft(normText(p.reply), ours) ? undefined : place({ ...p, source: p.source ?? "zele" }, learned.get(seenOf(p)));
 		if (box) (out.get(box) ?? out.set(box, []).get(box)!).push(p);

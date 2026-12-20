@@ -7,13 +7,13 @@ import { asksForFile } from "../draft-approval.ts";
 
 export type PrefetchedMail = {
 	matched: Awaited<ReturnType<typeof resolveLinkMailFiles>>;
+	wroteBody?: boolean;
 	body?: string;
 	writeNote?: string;
 };
 
 const clipText = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
 
-/** Prefetch library file matching and mail body writing while comment reply generation runs, without mutating store or composing a draft. */
 export function prefetchLinkedMail(
 	c: Comment,
 	src: SourceConfig,
@@ -27,17 +27,16 @@ export function prefetchLinkedMail(
 	if (!to) return undefined;
 	const mailApp = src.mailApp;
 	const fixed = templateText(src, asked, "mail");
-	// Avoid speculative mail.write() LLM calls before comment run() confirms a draft will not skip.
-	if (mail.write && !fixed) return undefined;
 	return (async (): Promise<PrefetchedMail> => {
 		const title = postTitleOf(c);
 		const matched = await resolveLinkMailFiles(mail, mailApp, to, title, asked.text);
+		if (mail.write && !fixed) return { matched, wroteBody: false };
 		let writeNote: string | undefined;
 		const body = (await mail.write?.({ app: mailApp, to, author: c.author, text: asked.text, postTitle: title, ...(fixed ? { fixed } : {}), ...(matched ? { files: matched.files.map(f => f.name) } : {}) }).catch(e => {
 			writeNote = `확인: 메일 본문을 쓰지 못해 기본 문구로 했어요 - ${e instanceof Error && e.message ? clipText(e.message, 160) : "알 수 없는 이유"}`;
 			return undefined;
 		}))?.trim();
-		return { matched, body, writeNote };
+		return { matched, wroteBody: true, body, writeNote };
 	})().catch(() => undefined);
 }
 

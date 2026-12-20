@@ -179,12 +179,21 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 		}
 		if (!post.url || !/^https?:\/\//.test(post.url)) return no("config", CONFIG, `bad post url ${post.url ?? ""}`);
 		const token = secret(post.secret);
+		try {
+			const parsed = new URL(post.url);
+			const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+			const isLocal = host === "127.0.0.1" || host === "localhost" || host === "::1";
+			if (token && parsed.protocol === "http:" && !isLocal) return no("config", CONFIG, "bearer token requires https");
+		} catch {
+			return no("config", CONFIG, `bad post url ${post.url}`);
+		}
 		let res: Response;
 		try {
-			res = await deps.fetch(post.url, { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body, signal: AbortSignal.timeout(30_000) });
+			res = await deps.fetch(post.url, { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body, redirect: "manual", signal: AbortSignal.timeout(30_000) });
 		} catch (e) {
 			return fetchFailure(e);
 		}
+		if (res.status >= 300 && res.status < 400) return no("rejected", REJECTED, `http ${res.status} redirect refused`);
 		if (res.status === 401 || res.status === 403) return no("login_expired", "사이트 로그인이 풀렸어요", `http ${res.status}`);
 		if (res.status === 429) return no("rate_limited", LIMITED, "http 429");
 		if (res.status >= 400 && res.status < 500) return no("rejected", REJECTED, `http ${res.status}`, `HTTP ${res.status}`);

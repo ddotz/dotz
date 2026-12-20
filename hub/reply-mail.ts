@@ -2,7 +2,7 @@
 // implementation ("record, then refine"). It is the hub's single door into the reply-drafts feature: it imports exactly flow.ts and store.ts,
 // and re-exports what the gateway's other modules read of it, so no other hub file needs a feature edge for them.
 import { appAccountOf, askText, defaultCall, draftRules, dropDraft, editDraft, flipLearnt, learn, learningSettled, learnSentEdit, lessonOfEdit, mailView, readMailBody, readWebmailSentPage1, realFlowDeps, restoreDraft, reviseDraft, saveDraftBundle, sendAccountOf, shownLearnt, type FlowDeps, type MailOf, webmailSite } from "../features/reply-drafts/lib/flow.ts";
-import { answerDraftById, answerDrafts, claimAfter, claimFile, DRAFT_ID, draftStoreIntact, draftViews, getDraft, listDrafts, patchDraft, setStatus, unlessUnreadable, type DraftRec } from "../features/reply-drafts/lib/store.ts";
+import { answerDraftById, answerDrafts, claimAfter, claimFile, DRAFT_ID, draftStoreIntact, draftViews, getDraft, getDraftView, listDrafts, patchDraft, setStatus, unlessUnreadable, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { pairedMails, ridingMails } from "./comments/linked.ts";
 import type { MailItem } from "./comments/mail-match.ts";
 import { messageFiles } from "./files.ts";
@@ -14,14 +14,14 @@ import { reasonOf } from "./reply-reasons.ts";
 import type { DraftView, EditBundle, LearnFlip, LearnInput, ReasonCode, ReplyAdapter } from "./reply-types.ts";
 
 export { dataDir, validApp } from "../features/reply-drafts/lib/flow.ts";
-export { answerDraftById, answerDrafts, appAccountOf, claimAfter, claimFile, defaultCall, DRAFT_ID, draftRules, draftStoreIntact, draftViews, getDraft, learningSettled, lessonOfEdit, listDrafts, patchDraft, readMailBody, readWebmailSentPage1, sendAccountOf, setStatus, unlessUnreadable, webmailSite };
+export { answerDraftById, answerDrafts, appAccountOf, claimAfter, claimFile, defaultCall, DRAFT_ID, draftRules, draftStoreIntact, draftViews, getDraft, getDraftView, learningSettled, lessonOfEdit, listDrafts, patchDraft, readMailBody, readWebmailSentPage1, sendAccountOf, setStatus, unlessUnreadable, webmailSite };
 export type { DraftRec };
 
 /** What the owner's edit of sent mail draft `id` teaches, learned with `deps` (the real flow deps by default; flow.ts learnSentEdit, counted by `learningSettled`): the mail that rode on a comment card, which the comment engine learns (hub/comments/real.ts). Never rejects. */
 export const learnMailEdit = (id: string, deps: () => FlowDeps = realFlowDeps): Promise<void> => learnSentEdit(id, deps());
 
 const known = (ref: string): DraftRec | undefined => {
-	const rec = getDraft(ref);
+	const rec = getDraftView(ref);
 	return rec?.kind === "mail" ? rec : undefined;
 };
 const done = (r: { ok: boolean; text: string }, code: ReasonCode = "not_pending") => (r.ok ? { ok: true as const } : { ok: false as const, reason: { code, text: r.text } });
@@ -126,7 +126,7 @@ export function mailAdapter(deps: () => FlowDeps = realFlowDeps, mailOf: MailOf 
 		// A mail riding on a waiting comment reply is part of that reply's card (one item, one 보내기); once the reply is gone it is listed on its own.
 		list: async () => {
 			const riding = ridingMails(), paired = pairedMails();
-			return listDrafts().filter(d => d.kind === "mail" && ((d.status === "pending" && !riding.has(d.id)) || (!paired.has(d.id) && sinceMidnight(sentInfoOf(d)?.at ?? Number.NEGATIVE_INFINITY)))).map(viewOf);
+			return draftViews().filter(d => d.kind === "mail" && ((d.status === "pending" && !riding.has(d.id)) || (!paired.has(d.id) && sinceMidnight(sentInfoOf(d)?.at ?? Number.NEGATIVE_INFINITY)))).map(viewOf);
 		},
 		target: ref => {
 			const rec = known(ref);

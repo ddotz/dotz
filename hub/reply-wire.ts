@@ -363,8 +363,11 @@ export function notifyAnsweredDraft(id: string): void {
 	notifyClosedMailDrafts([id]);
 }
 /** Checks an open compose/webmail draft against external sent history (shared across 60s open-draft reconcile). */
-export const checkOpenDraftExternal = async (d: OpenReconcileDraft): Promise<{ at?: string } | undefined> => {
-	const r = await proveMailExternal(d);
+export const checkOpenDraftExternal = async (
+	d: OpenReconcileDraft,
+	webmailCache?: Map<string, Promise<{ id: string; to?: string; subject: string; time: string }[]>>,
+): Promise<{ at?: string } | undefined> => {
+	const r = await proveMailExternal(d, webmailCache);
 	return r.state === "sent" ? { ...(r.at !== undefined ? { at: new Date(r.at).toISOString() } : {}) } : undefined;
 };
 onCommentAnsweredMail(key => {

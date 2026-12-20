@@ -154,6 +154,12 @@ export function sweepSnapshots(now = Date.now(), opts: { keepDays?: number; maxB
 }
 
 // Queues the copy of each path; `check` returns the real path of a file that may be kept (a regular file, not a secret), else undefined.
+const isEvictedError = (e: unknown): boolean => {
+	const code = (e as NodeJS.ErrnoException | undefined)?.code;
+	if (code === "EDEADLK") return true;
+	return e instanceof Error && /\bEDEADLK\b/.test(e.message);
+};
+
 export function queueSnapshots(paths: string[], check: (path: string) => string | undefined): void {
 	for (const original of new Set(paths)) {
 		chain = chain.then(async () => {
@@ -161,6 +167,7 @@ export function queueSnapshots(paths: string[], check: (path: string) => string 
 				const real = check(original);
 				if (real) await snapOne(original, real);
 			} catch (error) {
+				if (isEvictedError(error)) return;
 				log(`file snapshot failed for ${original}: ${(error as Error).message}`);
 			}
 		});

@@ -193,7 +193,15 @@ export function indexPage(req: Request): Promise<Response> {
 	const html = raw === undefined ? undefined : page(raw);
 	const st = html === undefined ? statSync(file) : undefined;
 	const etag = st ? `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}-${createHash("sha1").update(`${appName ?? ""}#${key}`).digest("hex").slice(0, 6)}"` : `W/"${createHash("sha1").update(html!).digest("hex").slice(0, 16)}"`;
-	const headers = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", ETag: etag };
+	const headers = {
+		"Content-Type": "text/html; charset=utf-8",
+		"Cache-Control": "no-cache",
+		ETag: etag,
+		"X-Frame-Options": "DENY",
+		"X-Content-Type-Options": "nosniff",
+		"Referrer-Policy": "no-referrer",
+		"Content-Security-Policy": "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+	};
 	if (notModified(req, etag)) return Promise.resolve(new Response(null, { status: 304, headers }));
 	return compressResponse(req, new Response(req.method === "HEAD" ? null : html ?? page(readFileSync(file, "utf8")), { headers }), etag);
 }

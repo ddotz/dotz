@@ -47,7 +47,7 @@ export type ReconcileDeps = {
 	/** Closes a single waiting draft by id when answered externally. */
 	answerDraftById?: (id: string, opts?: { at?: string; how?: "external" | "new-mail" }) => boolean;
 	/** Checks an open compose or unplugin'd mail draft against local/channel sent history. */
-	checkExternalDraft?: (d: OpenReconcileDraft) => Promise<{ at?: string } | undefined>;
+	checkExternalDraft?: (d: OpenReconcileDraft, webmailCache?: Map<string, Promise<{ id: string; to?: string; subject: string; time: string }[]>>) => Promise<{ at?: string } | undefined>;
 	/** Notifies listeners (e.g. reply SSE + notice settleSoon) when drafts close as answered. */
 	onDraftsClosed?: (ids: readonly string[]) => void;
 	now?: () => number;
@@ -242,11 +242,12 @@ export async function reconcileOpenDrafts(deps: ReconcileDeps, opts: { limit: nu
 		const stillOpen = (deps.openDrafts?.() ?? []).filter(d => d.kind === "mail" && (d.status === "pending" || d.status === "held"));
 		const targets = stillOpen.filter(d => d.compose || Boolean(result.skippedBySource[d.source])).slice(0, opts.limit - result.checked);
 		const extraClosed: string[] = [];
-		for (const d of targets) {
+		const webmailCache = new Map<string, Promise<{ id: string; to?: string; subject: string; time: string }[]>>();
+		await mapLimit(targets, 3, async d => {
 			try {
-				const hit = await deps.checkExternalDraft(d);
+				const hit = await deps.checkExternalDraft!(d, webmailCache);
 				result.checked++;
-				if (!hit) continue;
+				if (!hit) return;
 				const atIso = hit.at?.trim() ? hit.at : new Date(now()).toISOString();
 				if (deps.answerDraftById?.(d.id, { at: atIso, how: "external" })) {
 					extraClosed.push(d.id);
@@ -254,10 +255,9 @@ export async function reconcileOpenDrafts(deps: ReconcileDeps, opts: { limit: nu
 					result.replied++;
 				}
 			} catch {
-				// Transient external check failure leaves draft open for the next tick.
 				result.notChecked++;
 			}
-		}
+		});
 		if (extraClosed.length) deps.onDraftsClosed?.(extraClosed);
 	}
 	return result;

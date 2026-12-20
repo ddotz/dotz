@@ -301,15 +301,41 @@ function clipLine(text: string, max: number): string {
 	return flat.length > max ? `${flat.slice(0, Math.max(1, max - 1))}…` : flat;
 }
 
+const ledgerStatCache = new Map<string, { sig: string; items: unknown[] }>();
+const corrTailCache = new Map<string, { sig: string; tail: string }>();
+
+function fileSig(file: string): string | undefined {
+	try {
+		const st = statSync(file, { bigint: true });
+		return st.isFile() ? `${st.ino}|${st.mtimeNs}|${st.size}` : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 export function renderUrgentLedger(dataDir: string, now = Date.now(), max = URGENT_LEDGER_CAP, opts: { project?: string; tz?: string } = {}): string {
 	const file = join(dataDir, "ledger.json");
-	if (!dataDir || !existsSync(file)) return "";
+	if (!dataDir) return "";
+	const sig = fileSig(file);
+	if (!sig) {
+		ledgerStatCache.delete(file);
+		return "";
+	}
 	let raw: unknown;
-	try {
-		raw = JSON.parse(readFileSync(file, "utf8"));
-	} catch (e) {
-		if (e instanceof SyntaxError || isFsNoise(e)) return "";
-		throw e;
+	const hit = ledgerStatCache.get(file);
+	if (hit && hit.sig === sig) {
+		raw = hit.items;
+	} else {
+		try {
+			raw = JSON.parse(readFileSync(file, "utf8"));
+		} catch (e) {
+			ledgerStatCache.delete(file);
+			if (e instanceof SyntaxError || isFsNoise(e)) return "";
+			throw e;
+		}
+		if (!Array.isArray(raw)) return "";
+		if (ledgerStatCache.size >= 16) ledgerStatCache.clear();
+		ledgerStatCache.set(file, { sig, items: raw });
 	}
 	if (!Array.isArray(raw)) return "";
 	const today = ymdOf(now, 0, opts.tz);
@@ -359,13 +385,26 @@ function readTail(file: string, maxBytes: number): string {
 
 export function renderRecentCorrections(dataDir: string, now = Date.now(), max = CORRECTIONS_CAP, opts: { convKey?: string; tz?: string; limit?: number } = {}): string {
 	const file = join(dataDir, "corrections.jsonl");
-	if (!dataDir || !existsSync(file)) return "";
+	if (!dataDir) return "";
+	const sig = fileSig(file);
+	if (!sig) {
+		corrTailCache.delete(file);
+		return "";
+	}
 	let tail = "";
-	try {
-		tail = readTail(file, CORRECTIONS_TAIL_BYTES);
-	} catch (e) {
-		if (isFsNoise(e)) return "";
-		throw e;
+	const hit = corrTailCache.get(file);
+	if (hit && hit.sig === sig) {
+		tail = hit.tail;
+	} else {
+		try {
+			tail = readTail(file, CORRECTIONS_TAIL_BYTES);
+		} catch (e) {
+			corrTailCache.delete(file);
+			if (isFsNoise(e)) return "";
+			throw e;
+		}
+		if (corrTailCache.size >= 16) corrTailCache.clear();
+		corrTailCache.set(file, { sig, tail });
 	}
 	if (!tail.trim()) return "";
 	const today = ymdOf(now, 0, opts.tz);

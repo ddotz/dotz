@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { budgetedLines, CORRECTION_MAX, CORRECTIONS_BUDGET } from "../../../hub/reply-draft.ts";
 import { journalAdd, profileOf } from "./curate.ts";
 import type { FlowDeps } from "./flow.ts";
-import { replaceRecords, scopeOfKey } from "./ledger.ts";
+import { applyCompaction, scopeOfKey } from "./ledger.ts";
 import { HEADINGS, INSTALL, levelsOf, loadStyle, paths, profileBullets, writeAtomic, type ToneKey } from "./settings.ts";
 
 /** A profile with more `## 고친 점` lines than this is compacted on its own after a correction. */
@@ -15,8 +15,22 @@ export const COMPACT_TIMEOUT_MS = 60_000;
 /** How long a profile whose compaction failed waits before a draft tries it again; the next correction tries it at once. */
 export const COMPACT_RETRY_MS = 24 * 3600_000;
 
-/** A profile whose last compaction failed (paths.compactFailed): when, why and how many lines it held. The next compaction that works takes it out. */
 export type CompactFailure = { profile: string; at: string; why: string; lines: number };
+const SOFT_LINE_MAX = 420;
+
+function clipCompactText(text: string): string {
+	const pts = [...text];
+	if (pts.length <= LINE_MAX) return text;
+	const head = pts.slice(0, LINE_MAX);
+	let cut = -1;
+	for (let i = head.length - 1; i >= Math.floor(LINE_MAX * 0.7); i--) {
+		if (/[.!?。,;:/·)\]」』\s]/.test(head[i]!)) {
+			cut = /[.!?。,;:/·)\]」』]/.test(head[i]!) ? i + 1 : i;
+			break;
+		}
+	}
+	return head.slice(0, cut > 0 ? cut : LINE_MAX).join("").trimEnd();
+}
 const failedFile = () => paths.compactFailed();
 function readFailures(): Record<string, Omit<CompactFailure, "profile">> {
 	if (!existsSync(failedFile())) return {};
@@ -84,7 +98,7 @@ function answerOf(text: string): { lines: unknown[]; dropped: unknown[] } | unde
 }
 
 /** Checks a compaction answer against `count` listed corrections: at least one and at most 8 lines, each one line of 1..288 code points (300 with its date; a leading date is cut) with at least one source, every id an existing `C<n>`, each of them exactly once across all sources and dropped, a drop with a known reason. */
-export function checkCompaction(text: string, count: number): Checked {
+export function checkCompaction(text: string, count: number, opts: { clipLong?: boolean } = {}): Checked {
 	const refused = (why: string): Checked => ({ kind: "refused", why });
 	const answer = answerOf(text);
 	if (!answer) return refused(`the answer is not usable: ${flat(text).slice(0, 120)}`);
@@ -104,8 +118,12 @@ export function checkCompaction(text: string, count: number): Checked {
 	for (const l of answer.lines) {
 		if (!l || typeof l !== "object" || !("text" in l) || !("sources" in l) || typeof l.text !== "string" || !Array.isArray(l.sources)) return refused("a line without text or sources");
 		if (BREAK.test(l.text.trim())) return refused("a line of more than one line");
-		const text = flat(l.text.replace(DATE_LEAD, ""));
-		const points = [...text].length;
+		let text = flat(l.text.replace(DATE_LEAD, ""));
+		let points = [...text].length;
+		if (opts.clipLong && points > LINE_MAX && points <= SOFT_LINE_MAX) {
+			text = clipCompactText(text);
+			points = [...text].length;
+		}
 		if (points < 1 || points > LINE_MAX) return refused(`a line of ${points} characters`);
 		if (!l.sources.length) return refused(`"${text.slice(0, 80)}" has no source`);
 		const sources: number[] = [];
@@ -168,22 +186,31 @@ export async function compactCorrections(key: ToneKey | "install", deps: Pick<Fl
 		return counts;
 	};
 	const app = key === INSTALL ? INSTALL : key.app;
-	const late = Promise.withResolvers<never>();
-	const timer = setTimeout(() => late.reject(new Error(`no answer within ${COMPACT_TIMEOUT_MS / 1000}s`)), COMPACT_TIMEOUT_MS);
+	const callTimed = async (prompt: string): Promise<string> => {
+		const late = Promise.withResolvers<never>();
+		const timer = setTimeout(() => late.reject(new Error(`no answer within ${COMPACT_TIMEOUT_MS / 1000}s`)), COMPACT_TIMEOUT_MS);
+		try {
+			return await Promise.race([Promise.resolve().then(() => learnCall(app)(SYSTEM, prompt)), late.promise]);
+		} finally {
+			clearTimeout(timer);
+		}
+	};
 	let checked: Checked;
 	try {
 		const basePrompt = compactPrompt(listed);
-		const text = await Promise.race([Promise.resolve().then(() => learnCall(app)(SYSTEM, basePrompt)), late.promise]);
+		const text = await callTimed(basePrompt);
 		checked = checkCompaction(text, listed.length);
 		if (checked.kind === "refused" && /^a line of \d+ characters$/.test(checked.why)) {
 			const retryPrompt = `${basePrompt}\n\nYour previous answer had ${checked.why}: every line's "text" MUST be at most ${LINE_MAX} characters. Shorten any longer line while keeping its core rule and exact C1..C${listed.length} coverage.`;
-			const retried = await Promise.race([Promise.resolve().then(() => learnCall(app)(SYSTEM, retryPrompt)), late.promise]);
-			checked = checkCompaction(retried, listed.length);
+			try {
+				const retried = await callTimed(retryPrompt);
+				checked = checkCompaction(retried, listed.length);
+			} catch {
+				checked = checkCompaction(text, listed.length, { clipLong: true });
+			}
 		}
 	} catch (e) {
 		return failed((e as Error).message);
-	} finally {
-		clearTimeout(timer);
 	}
 	if (checked.kind === "refused") return failed(checked.why);
 	const kept = compactedLines(listed, checked.compaction);
@@ -194,16 +221,24 @@ export async function compactCorrections(key: ToneKey | "install", deps: Pick<Fl
 		return undefined;
 	}
 	const scope = scopeOfKey(key), kind = "correction" as const, base = { at, profile, heading: HEADINGS.corrections };
-	for (const k of kept) {
-		const add = { text: k.line, kind, scope, by: "compact", at: new Date(at) };
-		replaceRecords(scope, k.sources.filter(i => listed[i] !== k.line).map(i => ({ kind, text: listed[i]! })), add, undefined, (taken, into) => journalAdd(taken.map(t => ({ ...base, line: t.text, id: t.id, by: "compact" as const, why: "merged" as const, newLine: into?.text ?? k.line }))));
-	}
-	const dropped = checked.compaction.dropped.map(d => ({ kind, text: listed[d.at]! }));
-	replaceRecords(scope, dropped, undefined, undefined, taken => journalAdd(taken.map(t => ({ ...base, line: t.text, id: t.id, by: "compact" as const, why: "dropped" as const, newLine: "" as const }))));
-	return worked({ before: all.length, after: profileBullets(key, HEADINGS.corrections).length });
+	const merges = kept.map(k => ({
+		take: k.sources.filter(i => listed[i] !== k.line).map(i => listed[i]!),
+		add: { text: k.line, kind, scope, by: "compact", at: new Date(at) },
+	}));
+	const drops = checked.compaction.dropped.map(d => listed[d.at]!);
+	const { remaining } = applyCompaction(scope, kind, merges, drops, undefined, entries => {
+		const rows = entries.flatMap(({ taken, into }) =>
+			taken.map(t =>
+				into
+					? { ...base, line: t.text, id: t.id, by: "compact" as const, why: "merged" as const, newLine: into.text }
+					: { ...base, line: t.text, id: t.id, by: "compact" as const, why: "dropped" as const, newLine: "" as const },
+			),
+		);
+		if (rows.length) journalAdd(rows);
+	});
+	return worked({ before: all.length, after: remaining });
 }
 
-/** Before a draft of `key` (offer.ts, the draft CLI), so a long 고친 점 is folded even when no new correction comes: every level profile of the draft (settings.ts levelsOf) with more than 12 corrections is compacted, then, while the corrections of all levels together pass the prompt's budget (hub/reply-draft.ts promptCorrections), the other levels with at least 2 lines too, the longest first. A profile whose compaction failed less than a day ago waits (compactFailures). What still does not fit is left out of the prompt oldest first: that count (the one hub/reply-draft.ts budgetedLines gives the prompt) is logged and returned. */
 export async function compactForPrompt(key: ToneKey, deps: Pick<FlowDeps, "learnCall" | "now">, budget = CORRECTIONS_BUDGET): Promise<number> {
 	const levels = levelsOf(key).flatMap(([, k]): ToneKey[] => [k, ...(k.base ? [{ app: k.base }] : [])]);
 	const count = (k: ToneKey) => profileBullets(k, HEADINGS.corrections).length;

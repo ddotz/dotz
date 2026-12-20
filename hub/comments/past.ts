@@ -68,11 +68,17 @@ export function mergePast(...lists: PastPair[][]): PastPair[] {
 	return [...seen.values()];
 }
 
-// Character bigrams without URLs, addresses and punctuation: works for Korean and English without a tokenizer.
+const GRAMS_CACHE_MAX = 4096;
+const gramsCache = new Map<string, Set<string>>();
+
 function grams(s: string): Set<string> {
+	const hit = gramsCache.get(s);
+	if (hit) return hit;
 	const t = s.replace(/https?:\/\/\S+/gi, " ").replace(/[\w.+-]+@[\w.-]+/g, " ").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
 	const g = new Set<string>();
 	for (let i = 0; i + 1 < t.length; i++) g.add(t.slice(i, i + 2));
+	if (gramsCache.size >= GRAMS_CACHE_MAX) gramsCache.delete(gramsCache.keys().next().value!);
+	gramsCache.set(s, g);
 	return g;
 }
 
@@ -124,9 +130,16 @@ const top = (xs: string[], n = 4): [string, number][] => {
 };
 const shown = (xs: [string, number][]) => xs.map(([x, n]) => `${x} x${n}`).join(", ");
 
-// Measured lines about the replies (newest first; only the newest HABIT_REPLIES count), with no message text beyond short marks; none under MIN_HABITS replies.
+const HABITS_CACHE_MAX = 32;
+const habitsCache = new Map<string, string[]>();
+
 export function habitsOf(replies: string[]): string[] {
-	const rs = replies.slice(0, HABIT_REPLIES).map(r => r.trim()).filter(Boolean);
+	const slice = replies.slice(0, HABIT_REPLIES);
+	if (slice.length < MIN_HABITS) return [];
+	const sig = `${slice.length}|${Bun.hash(slice.join("\0")).toString(36)}`;
+	const hit = habitsCache.get(sig);
+	if (hit) return [...hit];
+	const rs = slice.map(r => r.trim()).filter(Boolean);
 	if (rs.length < MIN_HABITS) return [];
 	const pct = (n: number) => `${Math.round((100 * n) / rs.length)}%`;
 	const share = (re: RegExp) => rs.filter(r => re.test(r)).length;
@@ -140,7 +153,9 @@ export function habitsOf(replies: string[]): string[] {
 	out.push(`Replies with an emoji: ${pct(share(/\p{Extended_Pictographic}/u))}${emoji.length ? `; most used: ${shown(top(emoji))}` : ""}`);
 	out.push(`Share of replies containing: ${["^^", "~", "!", "ㅠ", "ㅎ", "ㅋ"].map(m => `${m} ${pct(rs.filter(r => r.includes(m)).length)}`).join(", ")}`);
 	out.push(`Share of replies ending with a period: ${pct(share(/\.$/))}`);
-	return out;
+	if (habitsCache.size >= HABITS_CACHE_MAX) habitsCache.delete(habitsCache.keys().next().value!);
+	habitsCache.set(sig, out);
+	return [...out];
 }
 
 const clip = (s: string) => s.trim().slice(0, SIDE_MAX);

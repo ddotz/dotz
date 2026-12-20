@@ -559,7 +559,7 @@ Lines older than 90 days are dropped; a pattern seen twice moves to owner.md or 
 `,
 };
 
-mkdirSync(join(DATA_DIR, "secrets"), { recursive: true });
+mkdirSync(join(DATA_DIR, "secrets"), { recursive: true, mode: 0o700 });
 mkdirSync(paths.memory, { recursive: true });
 mkdirSync(paths.lanes, { recursive: true });
 for (const [file, text] of Object.entries(TEMPLATES)) if (!existsSync(file)) writeAtomic(file, text);

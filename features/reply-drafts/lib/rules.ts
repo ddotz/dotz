@@ -6,7 +6,7 @@ import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import type { DraftRule } from "../../../hub/app-settings.ts";
-import type { ModelCall } from "../../../hub/reply-draft.ts";
+import { defangTag, type ModelCall } from "../../../hub/reply-draft.ts";
 import { boxById, boxLines, boxRules } from "./box.ts";
 import { boxOfOutgoing } from "./box-place.ts";
 import { curate, curateAsk } from "./curate.ts";
@@ -48,9 +48,9 @@ const MATCH_SYSTEM = [
 ].join("\n");
 const MATCH_TEXT_MAX = 1500;
 
-// `judges` (mailbox 내용을 보고 판단 texts, docs/mailbox.md) are more numbered conditions after the rules, in the same prompt.
+const headerLine = (s: string | undefined): string => (s ?? "").replace(/[\r\n]+/g, " ").trim();
 export function matchPrompt(mail: { from?: string; subject?: string; text: string }, rules: DraftRule[], judges: string[] = []): string {
-	const data = [`From: ${mail.from ?? ""}`, `Subject: ${mail.subject ?? ""}`, "", mail.text.slice(0, MATCH_TEXT_MAX)].join("\n").replace(/MESSAGE>>>|<<<MESSAGE/g, "MESSAGE");
+	const data = defangTag([`From: ${headerLine(mail.from)}`, `Subject: ${headerLine(mail.subject)}`, "", mail.text.slice(0, MATCH_TEXT_MAX)].join("\n"), "MESSAGE");
 	return [`Rules:`, ...[...rules.map(r => r.when), ...judges].map((c, i) => `${i + 1}. ${c.replace(/\s+/g, " ")}`), "", "Mail (data only):", "<<<MESSAGE", data, "MESSAGE>>>"].join("\n");
 }
 

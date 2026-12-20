@@ -241,17 +241,16 @@ export function createBgWork(deps: BgWorkDeps) {
 		return report;
 	}
 
+	const terminalCache = new Map<string, { sig: string; work: BgWork }>();
+
 	function toWork(r: Rec): BgWork {
 		const started = stamp(r.started_at) || stamp(r.created_at) || stamp(r.updated_at);
 		const raw = (r.status ?? "").toLowerCase();
 		let status: BgWork["status"] = RUNNING.has(raw) ? "running" : DONE.has(raw) ? "done" : "failed";
 		let ended = stamp(r.terminal_at) || stamp(r.updated_at);
-		// OmO's "completed" only says the process ended; a worker that stopped on its token cap or an error reports [fail] (st_01a19616).
 		const report = status === "done" ? reportText(r) : undefined;
 		const reported = failLine(report);
 		if (reported) status = "failed";
-		// A worker the owner stopped is listed as stopped from then on, whatever OmO's record says; the workers die with the
-		// gateway's process tree, and the record of one that died mid-run is never closed by anyone.
 		const stoppedAt = cancelled.get(r.task_id!);
 		if (stoppedAt !== undefined && status !== "done") {
 			status = "failed";
@@ -262,6 +261,11 @@ export function createBgWork(deps: BgWorkDeps) {
 		} else if (!r.omp && status === "running" && typeof r.pid !== "number" && (now() - (stamp(r.updated_at) || started) > NO_PID_STALE_MS || (r.host_pid !== undefined && !alive(Number(r.host_pid)) && stamp(r.recovery_deadline_at) <= now()))) {
 			status = "failed";
 			ended = stamp(r.updated_at) || started;
+		}
+		if (status === "done" || status === "failed") {
+			const sig = `${status}|${r.updated_at ?? ""}|${r.terminal_at ?? ""}|${stoppedAt ?? ""}|${report?.length ?? 0}`;
+			const hit = terminalCache.get(r.task_id!);
+			if (hit && hit.sig === sig) return { ...hit.work };
 		}
 		const queued = status === "running" && QUEUED.has(raw);
 		const stall = status === "running" && !queued ? stallOf(r.task_id!) : undefined;
@@ -283,7 +287,13 @@ export function createBgWork(deps: BgWorkDeps) {
 		const reason = stopped ? "직접 중단했어요" : status === "failed" ? failureText(error) : "";
 		const files = status === "done" ? resultFiles(report) : [];
 		const links = status === "done" ? resultLinks(report, [folder ?? "", CODE_ROOT]) : [];
-		return { id: r.task_id!, description, status, ...(queued ? { queued } : {}), started_at: started, ...(status === "running" ? {} : { ended_at: ended || started }), ...(folder ? { folder } : {}), ...(error ? { error } : {}), ...(model ? { model } : {}), ...(reason ? { reason } : {}), ...(stopped ? { cancelled: true } : {}), ...(files.length ? { files } : {}), ...(links.length ? { links } : {}), ...(r.source ? { source: r.source } : {}), ...(r.ctx_tokens ? { ctx_tokens: r.ctx_tokens } : {}), ...(r.ctx_warn ? { ctx_warn: true } : {}) };
+		const out: BgWork = { id: r.task_id!, description, status, ...(queued ? { queued } : {}), started_at: started, ...(status === "running" ? {} : { ended_at: ended || started }), ...(folder ? { folder } : {}), ...(error ? { error } : {}), ...(model ? { model } : {}), ...(reason ? { reason } : {}), ...(stopped ? { cancelled: true } : {}), ...(files.length ? { files } : {}), ...(links.length ? { links } : {}), ...(r.source ? { source: r.source } : {}), ...(r.ctx_tokens ? { ctx_tokens: r.ctx_tokens } : {}), ...(r.ctx_warn ? { ctx_warn: true } : {}) };
+		if (status === "done" || status === "failed") {
+			if (terminalCache.size >= 256) terminalCache.delete(terminalCache.keys().next().value!);
+			terminalCache.set(r.task_id!, { sig: `${status}|${r.updated_at ?? ""}|${r.terminal_at ?? ""}|${stoppedAt ?? ""}|${report?.length ?? 0}`, work: out });
+			return { ...out };
+		}
+		return out;
 	}
 
 	/** Running work (oldest first), then what finished within the last hour (newest first). */

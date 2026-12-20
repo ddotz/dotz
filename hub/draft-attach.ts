@@ -17,7 +17,7 @@ export { askText, withRecipient } from "../features/reply-drafts/lib/flow.ts";
 import { libraryFile, listLibraries, rankLibrary } from "../features/reply-drafts/lib/library.ts";
 import { canAttach } from "../features/reply-drafts/lib/senders.ts";
 import { addStagedBytes, addStagedFile, cloudFile, cloudPlaceholder, EMPTY_FILE, fileDigest, removeStagedFile, resumeWantedFiles, retryWanted, STAGED_MAX, STAGED_TOTAL_MAX, stagedFiles, stagedName, stageFiles, type StageOpts, TOTAL_LIMIT } from "../features/reply-drafts/lib/staged.ts";
-import { claimFile, getDraft, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
+import { claimFile, getDraft, getDraftView, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
 import { type DraftApproval, type DraftFileIn, fileSizeText, parseDraftApproval } from "./draft-approval.ts";
 import { withLock } from "./file-lock.ts";
 import { loadPlugins, pluginsLoaded } from "./plugins.ts";
@@ -115,26 +115,20 @@ export async function stageCardFiles(rec: DraftRec, files: string[], opts: Stage
 	}
 	return getDraft(rec.id) ?? rec;
 }
-// The files staged for a pending mail draft that can carry files; undefined for any other draft, whose card is left as posted.
 export function pendingDraftFiles(id: string): DraftFileIn[] | undefined {
-	const rec = getDraft(id);
+	const rec = getDraftView(id);
 	return rec && rec.kind === "mail" && rec.status === "pending" && canAttach(rec.source) ? stagedFiles(rec.id).map(f => ({ name: f.name, size: f.size })) : undefined;
 }
-// Where a pending mail draft's words and files disagree (flow.ts draftAttachIssues), beside its files; undefined for any other draft.
 export function pendingDraftIssues(id: string): string[] | undefined {
-	const rec = getDraft(id);
+	const rec = getDraftView(id);
 	return rec && rec.kind === "mail" && rec.status === "pending" && canAttach(rec.source) ? draftAttachIssues(rec) : undefined;
 }
-// Every open card re-checked against its staged files and the findings on them (hub/notices.ts refreshDraftFiles): on start, after a file changes here,
-// and when the approvals or the bell are read, so a file staged by another process (draft.ts revise, attach, a rule) shows too.
-// A draft of such a process that still waits for a file (wantFiles) gets its background retry here: that process is gone.
 export const syncCardFiles = (): number => {
 	resumeWantedFiles({ changed: syncCardFiles });
 	return syncDraftFiles(pendingDraftFiles, pendingDraftIssues);
 };
-// A ref dotz holds a draft record for (its files are staged, not named by [file] lines).
-export const isDotzDraft = (ref: string): boolean => !!getDraft(ref);
-export const askedFile = (ref: string, n: number): { path: string; name: string } | undefined => (getDraft(ref) ? undefined : askedFiles(ref)?.[n]);
+export const isDotzDraft = (ref: string): boolean => !!getDraftView(ref);
+export const askedFile = (ref: string, n: number): { path: string; name: string } | undefined => (getDraftView(ref) ? undefined : askedFiles(ref)?.[n]);
 
 async function view(rec: DraftRec | undefined, ref: string) {
 	const editable = !!rec && rec.kind === "mail" && rec.status === "pending";

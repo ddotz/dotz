@@ -299,19 +299,15 @@ export function recentEvents(limit = 150): HubEvent[] {
 	return limit > 0 ? recent.slice(-limit) : []; // slice(-0) is the whole list, and the page asks /api/state for limit=0 meaning none
 }
 
-// The text of the assistant message posted at `ts` (the message a decision answer replies to): the live ring first, then the outbox tail.
 export function askedText(ts: string): string | undefined {
-	const find = (list: HubEvent[]) => list.findLast(e => e.ts === ts && (e.kind === "out" || e.kind === "lane_report") && typeof e.text === "string");
-	return (find(recent) ?? find(tailEvents(paths.outbox)))?.text;
+	const find = (list: readonly HubEvent[]) => list.findLast(e => e.ts === ts && (e.kind === "out" || e.kind === "lane_report") && typeof e.text === "string");
+	return (find(recent) ?? find(tailEventsView(paths.outbox)))?.text;
 }
 
-// The message that carries a finished worker's result: the session's answer to the request the worker served (`exact`), else its first answer in that
-// conversation after the worker ended (a worker with no request, or one whose answer has not gone out yet). The live ring first; the outbox tail only
-// when the ring no longer reaches back to the worker's end.
 export function workAnswer(w: { target?: string; reply_to?: string; ended_at?: number }): { at: string; conv: string; exact: boolean } | undefined {
 	const since = new Date(w.ended_at ?? 0).toISOString(), home = eventTarget({ ts: since, kind: "out", source: "", text: "", ...(w.target ? { target: w.target } : {}) });
 	let first: HubEvent | undefined;
-	for (const e of (recent[0]?.ts ?? "") > since ? tailEvents(paths.outbox) : recent) {
+	for (const e of (recent[0]?.ts ?? "") > since ? tailEventsView(paths.outbox) : recent) {
 		if (e.ts < since || e.kind !== "out" || e.source !== "orchestrator" || e.system || e.update_key || e.direct_lane) continue;
 		if (w.reply_to && e.reply_to === w.reply_to) return { at: e.ts, conv: eventTarget(e) ?? "main", exact: true };
 		if (!first && (e.target === w.target || eventTarget(e) === home)) first = e;
@@ -348,8 +344,9 @@ export function eventTarget(e: HubEvent): string | undefined {
 // the bytes appended since are read (the logs only grow by appendFileSync; a smaller size or another inode is a rewrite: read afresh).
 // Each kept line remembers its byte offset, so the window moves exactly as a fresh read of the last HISTORY_TAIL bytes would.
 const HISTORY_TAIL = 4 * 1024 * 1024;
-type Line = { start: number; event: HubEvent; conv?: string };
-type Tail = { ino: number; size: number; mtime: number; lines: Line[]; byConv: Map<string, HubEvent[]> };
+const TAIL_COMPACT_AT = 512;
+type Line = { start: number; event: HubEvent; conv?: string; files?: string[] };
+type Tail = { ino: number; size: number; mtime: number; lines: Line[]; linesHead: number; byConv: Map<string, HubEvent[]>; sentCounts: Map<string, number>; eventsCache?: HubEvent[] };
 const tails = new Map<string, Tail>();
 const parsed = (text: string): HubEvent | undefined => {
 	try {
@@ -364,6 +361,13 @@ function insertSorted(list: HubEvent[], event: HubEvent): void {
 	list.splice(at, 0, event);
 }
 function indexLine(tail: Tail, line: Line): void {
+	if (typeof line.event.text === "string" && line.event.text.includes("[file]")) {
+		const pathsFound = fileLinePaths(line.event.text);
+		if (pathsFound.length) {
+			line.files = pathsFound;
+			for (const p of pathsFound) tail.sentCounts.set(p, (tail.sentCounts.get(p) ?? 0) + 1);
+		}
+	}
 	const conv = typeof line.event.ts === "string" ? eventTarget(line.event) : undefined;
 	if (conv === undefined) return;
 	line.conv = conv;
@@ -372,9 +376,17 @@ function indexLine(tail: Tail, line: Line): void {
 	else tail.byConv.set(conv, [line.event]);
 }
 function unindexLine(tail: Tail, line: Line): void {
+	if (line.files) {
+		for (const p of line.files) {
+			const next = (tail.sentCounts.get(p) ?? 0) - 1;
+			if (next > 0) tail.sentCounts.set(p, next);
+			else tail.sentCounts.delete(p);
+		}
+	}
 	if (line.conv === undefined) return;
 	const list = tail.byConv.get(line.conv)!;
-	list.splice(list.indexOf(line.event), 1);
+	const idx = list.indexOf(line.event);
+	if (idx >= 0) list.splice(idx, 1);
 	if (!list.length) tail.byConv.delete(line.conv);
 }
 function syncTail(file: string): { tail?: Tail; partial?: HubEvent } {
@@ -387,10 +399,11 @@ function syncTail(file: string): { tail?: Tail; partial?: HubEvent } {
 	const kept = (start: number) => windowStart === 0 || start > windowStart;
 	let tail = tails.get(file);
 	const rewritten = tail && (tail.ino !== ino || size < tail.size || (size === tail.size && mtimeMs !== tail.mtime));
-	if (!tail || rewritten || tail.size < windowStart) tail = { ino, size: windowStart, mtime: mtimeMs, lines: [], byConv: new Map() };
+	if (!tail || rewritten || tail.size < windowStart) tail = { ino, size: windowStart, mtime: mtimeMs, lines: [], linesHead: 0, byConv: new Map(), sentCounts: new Map() };
 	tail.mtime = mtimeMs;
 	tails.set(file, tail);
 	let partial: HubEvent | undefined;
+	let mutated = false;
 	if (size > tail.size) {
 		const from = tail.size;
 		const buf = Buffer.alloc(size - from);
@@ -408,27 +421,41 @@ function syncTail(file: string): { tail?: Tail; partial?: HubEvent } {
 			const line: Line = { start: from + at, event };
 			tail.lines.push(line);
 			indexLine(tail, line);
+			mutated = true;
 		}
 		tail.size = from + at;
 		if (at < buf.length && kept(from + at)) partial = parsed(buf.toString("utf8", at));
 	}
-	const drop = tail.lines.findIndex(l => kept(l.start));
-	if (drop !== 0) for (const line of tail.lines.splice(0, drop === -1 ? tail.lines.length : drop)) unindexLine(tail, line);
+	while (tail.linesHead < tail.lines.length && !kept(tail.lines[tail.linesHead]!.start)) {
+		unindexLine(tail, tail.lines[tail.linesHead++]!);
+		mutated = true;
+	}
+	if (tail.linesHead >= TAIL_COMPACT_AT && tail.linesHead * 2 >= tail.lines.length) {
+		tail.lines = tail.lines.slice(tail.linesHead);
+		tail.linesHead = 0;
+	}
+	if (mutated) tail.eventsCache = undefined;
 	return { tail, partial };
 }
-export function tailEvents(file: string): HubEvent[] {
+function tailEventsView(file: string): readonly HubEvent[] {
 	const { tail, partial } = syncTail(file);
 	if (!tail) return [];
-	const out = tail.lines.map(l => l.event);
-	if (partial) out.push(partial);
-	return out;
+	if (!tail.eventsCache) {
+		const out: HubEvent[] = [];
+		for (let i = tail.linesHead; i < tail.lines.length; i++) out.push(tail.lines[i]!.event);
+		tail.eventsCache = out;
+	}
+	return partial ? [...tail.eventsCache, partial] : tail.eventsCache;
+}
+export function tailEvents(file: string): HubEvent[] {
+	return [...tailEventsView(file)];
 }
 
 // Ids of the owner messages the outbox log shows as answered, from its tail: the `answered` delivery state of a message (what
 // the owner sees, also for the other messages of a burst or ones a reply_to-less answer settled) and the reply_to of the
 // orchestrator's `out` events (a gateway notice replying to a message did not answer it).
 export function answeredIds(): string[] {
-	return tailEvents(paths.outbox).flatMap(e => {
+	return tailEventsView(paths.outbox).flatMap(e => {
 		if (e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && e.ref) return [e.ref];
 		if (e.kind !== "out" || e.source !== "orchestrator") return [];
 		const ids: string[] = [];
@@ -442,7 +469,7 @@ export function answeredIds(): string[] {
 // names it, so a late answer can quote it (hub/outbound.ts). `conv`: the conversation it was written in.
 export function ownerMessage(id: string): { text: string; ts: string; author?: string; conv: string; notOwner?: true } | undefined {
 	const is = (e: HubEvent) => (e.kind === "message" || e.kind === "lane_message") && (e.mid === id || e.message_id === id);
-	const e = recent.findLast(is) ?? tailEvents(paths.inbox).findLast(is);
+	const e = recent.findLast(is) ?? tailEventsView(paths.inbox).findLast(is);
 	return e ? { text: String(e.text ?? ""), ts: e.ts, ...(typeof e.author === "string" ? { author: e.author } : {}), conv: eventTarget(e) ?? "main", ...(ownerWrote(e) ? {} : { notOwner: true as const }) } : undefined;
 }
 /** Did the owner himself write in conversation `conv`, after his message `id` of `ts`, a message that was answered already (its "answered" delivery; the live ring and the
@@ -451,20 +478,19 @@ export function ownerMessage(id: string): { text: string; ts: string; author?: s
 export function ownerAnsweredSince(conv: string, id: string, ts: string): boolean {
 	const at = Date.parse(ts);
 	const mine = (e: HubEvent) => (e.kind === "message" || e.kind === "lane_message") && (typeof e.mid === "string" || typeof e.message_id === "string") && ownerWrote(e) && (eventTarget(e) ?? "main") === conv && (e.mid ?? e.message_id) !== id && Date.parse(e.ts) >= at;
-	const ids = new Set([...recent, ...tailEvents(paths.inbox)].filter(mine).map(e => String(e.mid ?? e.message_id)));
+	const ids = new Set<string>();
+	for (const e of recent) if (mine(e)) ids.add(String(e.mid ?? e.message_id));
+	for (const e of tailEventsView(paths.inbox)) if (mine(e)) ids.add(String(e.mid ?? e.message_id));
 	const answered = (e: HubEvent) => e.kind === "delivery" && e.state === "answered" && typeof e.ref === "string" && ids.has(e.ref);
-	return ids.size > 0 && (recent.some(answered) || tailEvents(paths.outbox).some(answered));
+	return ids.size > 0 && (recent.some(answered) || tailEventsView(paths.outbox).some(answered));
 }
 
-// Did the orchestrator answer in `target` after `at` (ms)? An out event with a different explicit `reply_to` does not settle another prompt.
 export function answeredSince(target: string, at: number, replyTo?: string): boolean {
-	return tailEvents(paths.outbox).some(e => e.kind === "out" && e.source === "orchestrator" && e.target === target && !e.update_key && !e.direct_lane && (!e.reply_to || (replyTo !== undefined && e.reply_to === replyTo)) && Date.parse(String(e.ts)) > at);
+	return tailEventsView(paths.outbox).some(e => e.kind === "out" && e.source === "orchestrator" && e.target === target && !e.update_key && !e.direct_lane && (!e.reply_to || (replyTo !== undefined && e.reply_to === replyTo)) && Date.parse(String(e.ts)) > at);
 }
 
-// The owner's messages in the inbox log tail (oldest first), for an answer that has no prompt after a restart (prompts.ts).
-// A slash/bang command is answered by the gateway itself and is no work for the orchestrator.
 export function recentOwnerMessages(): { target: string; replyTo?: string; at: number }[] {
-	return tailEvents(paths.inbox).flatMap(e => {
+	return tailEventsView(paths.inbox).flatMap(e => {
 		const at = Date.parse(String(e.ts));
 		if (e.kind !== "message" || typeof e.channel !== "string" || Number.isNaN(at) || /^\s*[/!]/.test(String(e.text ?? ""))) return [];
 		const replyTo = e.message_id ?? e.mid;
@@ -472,15 +498,13 @@ export function recentOwnerMessages(): { target: string; replyTo?: string; at: n
 	});
 }
 
-// The paths written in [file] lines of the messages the gateway sent (the outbox log tail, the window history shows; newer
-// than the cached size is rescanned). The file route serves these to the web even outside the lanes' folders (files.ts).
-let sentCache: { size: number; paths: Set<string> } | undefined;
 export function sentFiles(): ReadonlySet<string> {
-	const size = [paths.outbox, paths.inbox].reduce((n, f) => n + (existsSync(f) ? statSync(f).size : 0), 0);
-	if (sentCache?.size === size) return sentCache.paths;
 	const found = new Set<string>();
-	for (const e of [...tailEvents(paths.outbox), ...tailEvents(paths.inbox)]) if (typeof e.text === "string" && e.text.includes("[file]")) for (const p of fileLinePaths(e.text)) found.add(p);
-	sentCache = { size, paths: found };
+	for (const file of [paths.outbox, paths.inbox]) {
+		const { tail, partial } = syncTail(file);
+		if (tail) for (const p of tail.sentCounts.keys()) found.add(p);
+		if (partial && typeof partial.text === "string" && partial.text.includes("[file]")) for (const p of fileLinePaths(partial.text)) found.add(p);
+	}
 	return found;
 }
 
@@ -503,9 +527,27 @@ function conversationEvents(target: string, before?: string): HubEvent[] {
 	}
 	return all;
 }
-// `before` (an ISO ts) pages backwards: the newest `limit` events older than it.
 export function historyEvents(target: string, limit: number, before?: string): HubEvent[] {
-	return conversationEvents(target, before).slice(-limit).map(e => withWorklogKind(shownEvent(e)));
+	const conv = target === "web" ? "main" : FIXED_CONV.exec(target)?.[1] ?? target;
+	if (conv === "alert" || conv === "worklog") return conversationEvents(target, before).slice(-limit).map(e => withWorklogKind(shownEvent(e)));
+	const side = (file: string): HubEvent[] => {
+		const { tail, partial } = syncTail(file);
+		let list = tail?.byConv.get(conv) ?? [];
+		if (partial && typeof partial.ts === "string" && eventTarget(partial) === conv) insertSorted((list = [...list]), partial);
+		return list;
+	};
+	const inbox = side(paths.inbox), outbox = side(paths.outbox);
+	let i = inbox.length - 1, j = outbox.length - 1;
+	if (before) {
+		while (i >= 0 && inbox[i]!.ts >= before) i--;
+		while (j >= 0 && outbox[j]!.ts >= before) j--;
+	}
+	const picked: HubEvent[] = [];
+	while (picked.length < limit && (i >= 0 || j >= 0)) {
+		picked.push(j < 0 || (i >= 0 && inbox[i]!.ts.localeCompare(outbox[j]!.ts) > 0) ? inbox[i--]! : outbox[j--]!);
+	}
+	picked.reverse();
+	return picked.map(e => withWorklogKind(shownEvent(e)));
 }
 // A page that need not touch what the page already has: `around` centres it on one message (its mid, message_id or ts), `after` starts it past a ts.
 // `at` is the ts of the `around` message (no `at`: the window of history does not hold it), `prev` and `next` the ts just outside the page, absent at
@@ -523,9 +565,11 @@ export function historyPage(target: string, limit: number, where: { around: stri
 // (a row stored before the producer named it, a session that has ended). Read from the parsed log tails, only when the page did not find the message where the row said.
 export function locateMessage(at: string): string[] {
 	const found = new Set<string>();
-	for (const e of [...tailEvents(paths.inbox), ...tailEvents(paths.outbox)]) {
-		const t = e.ts === at && e.kind !== "delivery" ? eventTarget(e) : undefined;
-		if (t) found.add(t);
+	for (const list of [tailEventsView(paths.inbox), tailEventsView(paths.outbox)]) {
+		for (const e of list) {
+			const t = e.ts === at && e.kind !== "delivery" ? eventTarget(e) : undefined;
+			if (t) found.add(t);
+		}
 	}
 	return [...found].filter(t => conversationEvents(t).some(e => e.ts === at));
 }

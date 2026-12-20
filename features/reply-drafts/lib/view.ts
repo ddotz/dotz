@@ -9,7 +9,7 @@ import { readCheck } from "./check-draft.ts";
 import { ownerWarning } from "./lint-findings.ts";
 import { canAttach, webmailSite, zeleAccountOf } from "./senders.ts";
 import { fileDigest, stagedFiles, stagedName } from "./staged.ts";
-import { getDraft, type DraftRec } from "./store.ts";
+import { getDraftView, type DraftRec } from "./store.ts";
 
 const STATE: Record<DraftRec["status"], DraftView["draft"]["state"]> = { pending: "pending", dropped: "dropped", stale: "stale", sent: "sent", answered: "closed", held: "closed" };
 const kindOf = (rec: DraftRec): ReplyKind => (webmailSite(rec.source) ? "webmail" : "mail");
@@ -44,28 +44,28 @@ export const FILE_CHANGE_MISSED = "고쳐 달라고 한 파일을 첨부 파일 
 // What the owner confirms before this draft goes, as he reads it on the card and in the refused send (a pick of 이대로 보내기 lets it through): what its words and its files
 // disagree on (hub/attach-check.ts), the files chosen for it that are not on it yet (mail only; a source that cannot carry files has none), and what the stored check warns
 // of (check-draft.ts: a ban the text still holds, the style judge's notes).
-export function draftAttachIssues(rec: DraftRec): string[] {
+export function draftAttachIssues(rec: DraftRec, staged?: readonly { name: string }[]): string[] {
 	const held = readCheck(rec).warn.map(ownerWarning);
 	if (rec.kind !== "mail" || !canAttach(rec.source)) return held;
-	const files = stagedFiles(rec.id).map(f => f.name);
-	const want = notYetStaged(rec);
+	const files = (staged ?? stagedFiles(rec.id)).map(f => f.name);
+	const want = notYetStaged(rec, files);
 	const found = files.length || !want.length ? attachIssues({ subject: rec.subject, body: rec.body, files, request: rec.compose ? rec.request : rec.item.text }).map(i => i.text) : [];
 	if (rec.fileChangeMissed && sortedNames(rec.fileChangeMissed) === sortedNames(files)) found.push(rec.fileChangeWhy === "no_folder" ? FILE_CHANGE_NO_FOLDER : rec.fileChangeWhy === "undecided" ? FILE_CHANGE_UNDECIDED : FILE_CHANGE_MISSED);
 	return [...found, ...(want.length ? [`아직 못 붙인 파일: ${want.join(", ")}`] : []), ...held];
 }
 export const sortedNames = (names: readonly string[]): string => [...names].sort().join("\n");
-// The files chosen for a draft that are not on it yet (an iCloud file still downloading).
-export const notYetStaged = (rec: DraftRec): string[] => {
-	const files = stagedFiles(rec.id).map(f => f.name);
+export const notYetStaged = (rec: DraftRec, fileNames?: readonly string[]): string[] => {
+	const files = fileNames ?? stagedFiles(rec.id).map(f => f.name);
 	return (rec.wantFiles ?? []).map(f => f.name).filter(n => !files.includes(stagedName(n)));
 };
 
 export function mailView(rec: DraftRec, mailOf: MailOf = () => undefined): DraftView {
 	const pending = rec.status === "pending";
-	const before = rec.replaces ? getDraft(rec.replaces) : undefined;
-	const attachments = stagedFiles(rec.id).map(f => ({ name: f.name, size: fileSizeText(f.size), digest: fileDigest(f.path) }));
+	const before = rec.replaces ? getDraftView(rec.replaces) : undefined;
+	const staged = stagedFiles(rec.id);
+	const attachments = staged.map(f => ({ name: f.name, size: fileSizeText(f.size), digest: fileDigest(f.path) }));
 	const sendsFrom = sendAccountOf(rec);
-	const issues = pending ? draftAttachIssues(rec) : [];
+	const issues = pending ? draftAttachIssues(rec, staged) : [];
 	return {
 		item: `mail:${rec.ref}`,
 		ref: rec.id,

@@ -7,7 +7,7 @@ import { NOTICE_CAP, hasChoice, isOpenDecision, shownBy, waitsOf } from "./notic
 import { channelLanes, laneOfNotice } from "./notices-lanes.ts";
 import { broadcast, readable, withClass } from "./notices-read.ts";
 import { viewers } from "./notices-viewing.ts";
-import { items, markNoticesRead, readConversationNotices, retire, save, unreadCount } from "./notices-store.ts";
+import { items, markNoticesRead, readConversationNotices, retire, runUnreadBatch, save, unreadCount } from "./notices-store.ts";
 import { readNoticesByOwner, readSources } from "./notices-sources.ts";
 
 // The alert / message twin of a decision: an [ask] item made by the same asking event, or by a repeat of the same text (a session's mid-turn line and its
@@ -55,17 +55,32 @@ export function dropChannelNotices(conv: string, messagesOnly = false): number {
 // How many notices dropChannelNotices(conv) would retire (the project delete sheet lists it).
 export const countChannelNotices = (conv: string): number => channelNotices(conv, false).length;
 
-// Open decisions first, then unread, then the most recently updated.
-const sortedNotices = (): Notice[] => {
-	const shown = items.filter(i => !i.dismissed && !appBlocked(i));
+const blockKey = (i: Notice) => (i.app ? `${i.kind}|a:${i.app}|${i.watch ?? ""}` : `${i.kind}|${i.watch ?? ""}|${i.src ?? ""}|${i.open ?? ""}|${i.decision?.to ?? ""}`);
+
+const filterUnblocked = (list: readonly Notice[]): Notice[] =>
+	runUnreadBatch(() => {
+		const blocked = new Map<string, boolean>();
+		return list.filter(i => {
+			const k = blockKey(i);
+			let skip = blocked.get(k);
+			if (skip === undefined) {
+				skip = appBlocked(i);
+				blocked.set(k, skip);
+			}
+			return !skip;
+		});
+	});
+
+const sortShown = (shown: Notice[]): Notice[] => {
 	const order = new Map(shown.map((i, idx) => [i, idx]));
-	return [...shown].sort((a, b) => Number(isOpenDecision(b)) - Number(isOpenDecision(a)) || Number(a.read) - Number(b.read) || b.updated.localeCompare(a.updated) || order.get(b)! - order.get(a)!);
+	return shown.sort((a, b) => Number(isOpenDecision(b)) - Number(isOpenDecision(a)) || Number(a.read) - Number(b.read) || b.updated.localeCompare(a.updated) || order.get(b)! - order.get(a)!);
 };
-// The same list with no limit: what a lookup or a scan inside the hub reads (a limit would hide a card past it).
+
+const sortedNotices = (): Notice[] => sortShown(filterUnblocked(items.filter(i => !i.dismissed)));
 export const allNotices = (): Notice[] => sortedNotices().map(i => withClass(i, readable(i)));
 
-/** The open decisions in the order of allNotices, converted without converting the rest of the list. */
-export const openDecisionNotices = (): Notice[] => sortedNotices().filter(i => i.kind === "decision" && i.decision?.state === "open").map(i => withClass(i, readable(i)));
+export const openDecisionNotices = (): Notice[] =>
+	sortShown(filterUnblocked(items.filter(i => !i.dismissed && i.kind === "decision" && i.decision?.state === "open"))).map(i => withClass(i, readable(i)));
 
 // `keepOpen` (GET /api/notices): never fewer rows than the open decisions plus 100, so no open card falls off the page.
 export function listNotices(limit = 100, keepOpen = false): { items: Notice[]; unread: number } {

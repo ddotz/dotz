@@ -98,7 +98,8 @@ export const mailTarget = (key: string) => `mail:${key.replace(/^(?:mail:)+/, ""
 // An unreadable history is moved aside as a .corrupt-<time> file (readJsonOrQuarantine), so the first save cannot overwrite it with the empty list.
 let records: MailRecord[] = readJsonOrQuarantine<MailRecord[]>(FILE, () => [], { keepGood: false });
 const byKey = new Map(records.map(r => [r.key, r]));
-for (const r of records) trackBox(r);
+const byThread = new Map<string, MailRecord>();
+for (const r of records) { trackBox(r); if (r.thread) byThread.set(r.thread, r); }
 const aliases = cfg as unknown as { mail?: { own_addresses?: unknown }; zele?: { aliases?: unknown } };
 setOwnAddresses("config", [aliases.mail?.own_addresses, aliases.zele?.aliases].flatMap(v => (Array.isArray(v) ? v : [])).filter((v): v is string => typeof v === "string"));
 setToOnlyDir(DATA_DIR);
@@ -150,13 +151,15 @@ export function setMailSuggest(key: string, suggest: MailSuggest | undefined): b
 // draft chip off the row. False when the mail is not recorded.
 // `by: "owner"` = his own mark, kept with the time (reply_by / reply_at). 답장 안 함 (skip / fyi) is his alone: without `by` it changes nothing,
 // so no automatic judgment can ever close a mail as his mark. Any other change of the state drops the mark.
+const sameReply = (a: MailRecord, b: MailRecord): boolean =>
+	a.reply === b.reply && a.sentAt === b.sentAt && a.reply_by === b.reply_by && a.reply_at === b.reply_at && a.suggest === b.suggest && a.needsReply === b.needsReply && a.noReply === b.noReply;
 export function setMailReply(key: string, event: MailReplyEvent, at = new Date().toISOString(), by?: ReplyBy): boolean {
 	const r = byKey.get(key);
 	if (!r) return false;
 	if (r.dir === "out") return true;
 	if ((event === "skip" || event === "fyi" || (event === "need" && selfSent(r))) && by !== "owner") return true;
 	const next = replyNext(r, event, at, by);
-	if (JSON.stringify(next) !== JSON.stringify(r)) recordMail(next);
+	if (!sameReply(next, r)) recordMail(next);
 	return true;
 }
 function replyNext(r: MailRecord, event: MailReplyEvent, at: string, by?: ReplyBy): MailRecord {
@@ -189,7 +192,7 @@ export function sentReplyRefs(drafts: ReadonlyArray<{ ref: string; status: strin
 	return new Set(drafts.filter(d => d.status === "sent" && !(d.created < (byKey.get(d.ref)?.reopenedAt ?? ""))).map(d => d.ref));
 }
 export const mailRecords = (): readonly MailRecord[] => records;
-export const mailByThread = (thread: string): MailRecord | undefined => records.find(r => r.thread === thread);
+export const mailByThread = (thread: string): MailRecord | undefined => byThread.get(thread);
 // 미답장 (hub/unreplied.ts): the mails still waiting for a reply, given the keys whose reply draft was sent. 답장 안 함 (`noReply`) is the owner's own mark.
 export const unrepliedMails = (sentRefs: ReadonlySet<string>, now = Date.now()): MailRecord[] => records.filter(r => mailUnreplied(r, sentRefs, now));
 // The owner's marks (the routes POST / DELETE /api/mail/<key>/no-reply|fyi, also when another computer forwards his tap): 답장 안 함 and 답장 필요로 표시.
@@ -202,10 +205,10 @@ export function setMailsFyi(keys: readonly string[], on: boolean, at = new Date(
 		const r = byKey.get(k)!;
 		if (r.dir === "out") continue;
 		const next = replyNext(r, on ? "fyi" : "reopen", at, "owner");
-		if (JSON.stringify(next) !== JSON.stringify(r)) changed.set(k, next);
+		if (!sameReply(next, r)) changed.set(k, next);
 	}
 	if (!changed.size) return found;
-	for (const [k, r] of changed) byKey.set(k, r);
+	for (const [k, r] of changed) { byKey.set(k, r); if (r.thread) byThread.set(r.thread, r); }
 	records = records.map(r => changed.get(r.key) ?? r);
 	saveRecords();
 	return found;
@@ -231,6 +234,7 @@ export function deleteMail(key: string): boolean {
 	const r = byKey.get(key);
 	if (!r) return false;
 	byKey.delete(key);
+	if (r.thread && byThread.get(r.thread) === r) byThread.delete(r.thread);
 	records = records.filter(x => x.key !== key);
 	markRecordsDirty();
 	delete deleted[key];
@@ -292,22 +296,19 @@ function settleNotMine(): string[] {
 }
 // The reply states of the mails (the 모니터링 app lines count them: hub/integrations.ts).
 export const mailSuggests = (): Array<{ target: string; state?: string; at: string }> => records.flatMap(r => r.suggest ? [{ target: mailTarget(r.key), state: r.suggest.state ?? "draft", at: r.suggest.at ?? r.at }] : []);
-export const mailTargets = (): string[] => [...records].sort((a, b) => b.at.localeCompare(a.at)).map(r => mailTarget(r.key));
+export const mailTargets = (): string[] => { const out: string[] = []; for (let i = records.length - 1; i >= 0; i--) out.push(mailTarget(records[i]!.key)); return out; };
 
-// One add is O(n): the list stays sorted by time (a tie goes after the older ones, as a stable sort would), the old copy is cut out, the new one is
-// inserted from the end (a new mail is nearly always the newest), and the surplus is taken from the oldest end.
 export function recordMail(r: MailRecord): void {
 	const old = byKey.get(r.key);
 	if (old) {
-		const i = records.indexOf(old);
-		if (i >= 0) records.splice(i, 1);
+		if (old.thread && byThread.get(old.thread) === old) byThread.delete(old.thread);
+		const i = records.indexOf(old); if (i >= 0) records.splice(i, 1);
 	}
-	byKey.set(r.key, r), trackBox(r);
+	byKey.set(r.key, r), trackBox(r); if (r.thread) byThread.set(r.thread, r);
 	if (r.dir === "out") noteOwnSender(r.source, r.from);
-	let at = records.length;
-	while (at > 0 && records[at - 1]!.at.localeCompare(r.at) > 0) at--;
+	let at = records.length; while (at > 0 && records[at - 1]!.at.localeCompare(r.at) > 0) at--;
 	records.splice(at, 0, r);
-	records = evictSurplus(records, mailKeep(), KEEP_MAX, k => byKey.delete(k));
+	records = evictSurplus(records, mailKeep(), KEEP_MAX, k => { const e = byKey.get(k); byKey.delete(k); if (e?.thread && byThread.get(e.thread) === e) byThread.delete(e.thread); });
 	markRecordsDirty();
 }
 

@@ -9,6 +9,7 @@ import { ownAddresses } from "../../../hub/mail-state.ts";
 import { threadIdOf, webmailSite } from "./senders.ts";
 import { existsSync, readFileSync, renameSync } from "node:fs";
 import { basename, join } from "node:path";
+import { withLock } from "../../../hub/file-lock.ts";
 import { retryWanted, stagedName, stageFiles, type StageOpts, type Want } from "./staged.ts";
 import { askText, attachFolder, buildDraft, callOf, candidatesFor, chosenFrom, draftTrace, lookupCall, mailAsksFile, settleDraft, stageForReply, traceLine, type DraftTrace } from "./flow.ts";
 import { COMPACT_TIMEOUT_MS, compactForPrompt } from "./compact.ts";
@@ -166,6 +167,8 @@ const RETRY_MS = [60_000, 30 * 60_000];
 const OFFER_TRIES = RETRY_MS.length + 1;
 const RESET_MARGIN_MS = 60_000;
 const limitEnd = new WeakMap<OfferMail, number>();
+let pausedUntil = 0;
+let pauseTimer: ReturnType<typeof setTimeout> | undefined;
 const retrying = new Set<string>();
 const compacting = new Set<string>();
 type Queued = { mail: OfferMail; tries: number };
@@ -200,9 +203,11 @@ function readQueue(log: (line: string) => void): QueueFile {
 
 function changeQueue(log: (line: string) => void, change: (queue: QueueFile) => void): void {
 	try {
-		const queue = readQueue(log);
-		change(queue);
-		writeAtomic(queueFile(), `${JSON.stringify(queue, null, 1)}\n`);
+		withLock(queueFile(), "답장 대기열", () => {
+			const queue = readQueue(log);
+			change(queue);
+			writeAtomic(queueFile(), `${JSON.stringify(queue, null, 1)}\n`);
+		});
 	} catch (e) {
 		log(`reply draft: offer queue file not updated: ${(e as Error).message}`);
 	}
@@ -226,7 +231,27 @@ function markFailed(m: OfferMail, deps: OfferDeps): void {
 
 function noteLimit(e: unknown, m: OfferMail): void {
 	const resetAt = (e as { resetAt?: unknown }).resetAt;
-	if (typeof resetAt === "number") limitEnd.set(m, resetAt);
+	if (typeof resetAt === "number") {
+		limitEnd.set(m, resetAt);
+		if (resetAt + RESET_MARGIN_MS > pausedUntil) pausedUntil = resetAt + RESET_MARGIN_MS;
+	}
+}
+
+function scheduleResume(ms: number, deps: OfferDeps): void {
+	if (pauseTimer) clearTimeout(pauseTimer);
+	if (deps.later) {
+		deps.later(() => {
+			pausedUntil = 0;
+			pump();
+		}, ms);
+		return;
+	}
+	pauseTimer = setTimeout(() => {
+		pauseTimer = undefined;
+		pausedUntil = 0;
+		pump();
+	}, ms);
+	pauseTimer.unref?.();
 }
 
 function retryLater(j: Job, ms: number): void {
@@ -295,12 +320,19 @@ function runJob(j: Job, isUrgent: boolean): void {
 
 function pump(): void {
 	if (!urgentBusy) {
-		const head = urgent.first(1)[0];
-		if (head && !activeThreads.has(head.thread)) runJob(urgent.shift()!, true);
+		const next = urgent.shiftWhere(j => !activeThreads.has(j.thread));
+		if (next) runJob(next, true);
 	}
 	if (!waitingBusy) {
 		const head = waiting.first(1)[0];
-		if (head && !activeThreads.has(head.thread)) runJob(waiting.shift()!, false);
+		const now = head ? (head.deps.now ?? Date.now)() : Date.now();
+		if (pausedUntil > now) {
+			if (head && !pauseTimer) scheduleResume(pausedUntil - now, head.deps);
+		} else {
+			pausedUntil = 0;
+			const next = waiting.shiftWhere(j => !activeThreads.has(j.thread));
+			if (next) runJob(next, false);
+		}
 	}
 	for (const j of waiting.first(READ_AHEAD)) {
 		if (readingAhead >= READ_AHEAD) break;
@@ -455,8 +487,8 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		const cands = !given.length && (ruleFiles || asked) ? await candidatesFor(item, { source: m.source, ref: m.key }, rule, boxFolders(box), box?.alone).catch(e => (log(`reply draft: files for mail ${m.key} not matched: ${(e as Error).message}`), undefined)) : undefined;
 		if (cands?.files.length) item.candidates = cands.files.map(f => f.rel);
 		else if (cands && asked) item.files = [];
-		// A long 고친 점 is folded in the background (compact.ts), on the lookup model; budgetedLines already trims corrections to budget for this draft.
 		const compactKey = draftRules({ ...item, ...(box ? { box: box.id, instance } : {}) }, item).key;
+		const built = await buildDraft(item, { ...(box ? { box: box.id, instance } : {}), source: m.source, mailId: m.id, ref: m.key, ...(m.account ? { account: m.account } : {}), ...(m.attachments?.length ? { origAttachments: m.attachments.length } : {}) }, flow);
 		const pk = profileOf(compactKey);
 		if (!compacting.has(pk)) {
 			compacting.add(pk);
@@ -464,7 +496,6 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 				.catch(e => log(`reply draft: corrections for mail ${m.key} not compacted: ${(e as Error).message}`))
 				.finally(() => void compacting.delete(pk));
 		}
-		const built = await buildDraft(item, { ...(box ? { box: box.id, instance } : {}), source: m.source, mailId: m.id, ref: m.key, ...(m.account ? { account: m.account } : {}), ...(m.attachments?.length ? { origAttachments: m.attachments.length } : {}) }, flow);
 		if (built.action !== "draft") {
 			log(`reply draft: mail ${m.key} skipped: ${built.action === "skip" ? built.reason : built.question}`);
 			markDrafted(looked);
@@ -496,8 +527,7 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 			if (missing.length) warnings.push(ruleFileMissing(missing));
 		} else warnings.push(...(await stageForReply(built.rec, flow).catch(notStaged)));
 		await settleDraft(built.rec, deps.run);
-		addDraft(built.rec);
-		markDrafted(looked);
+		addDraft(built.rec, looked);
 		if (built.rec.wantFiles?.length) retryWanted(built.rec.id, flow.stage);
 		deps.suggest?.(m.key, { kind: "reply-draft", label: "답장 초안", ref: built.rec.id, ...(rule ? { rule: rule.name } : {}) });
 		try {

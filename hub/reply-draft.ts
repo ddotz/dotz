@@ -67,7 +67,7 @@ export type ReplyResult =
 export type AskResult = { action: "ask"; question: string; choices: string[] };
 
 export type SenderFilter = { only: string[]; skip: string[] };
-export type PromptExtras = { previous?: DraftOut; change?: string; failures?: string[] };
+export type PromptExtras = { previous?: DraftOut; change?: string; failures?: string[]; failedDraft?: DraftOut };
 export type ModelJson = { recipient?: Recipient; once?: boolean; forbid?: string[]; scope?: LessonScope; action: "skip" | "draft" | "ask"; reason: string; to: string; subject?: string; body: string; questions: string[]; question?: string; choices?: string[]; files?: string[]; edits?: StructuredEdits; mailAction?: MailAction; mailChange?: string };
 export type { LessonScope };
 /** The scope a model answer gives its lesson: its `scope` (a string other than "recipient" or "everywhere" is "channel"), else an older answer's `everywhere` boolean (true is "everywhere", false "channel"); undefined when it gives neither. */
@@ -233,14 +233,18 @@ export type FrameBlock =
 	| { list: string; items: string[]; chars?: number; empty?: string } // a title and "- " lines (each cut to `chars`); `empty`: what no lines show instead of the channel's
 	| { data: string; tag?: string }; // received text between <<<TAG and TAG>>>, the tag inside it defanged
 
+export function defangTag(s: string, tag: string): string {
+	const re = new RegExp(`${tag}>>>|<<<${tag}`, "g");
+	for (let cur = s, next = cur.replace(re, tag); ; cur = next, next = cur.replace(re, tag)) if (next === cur) return cur;
+}
+
 export function renderFrame(channel: ChannelSettings, blocks: FrameBlock[]): string {
 	return blocks
 		.flatMap(b => {
 			if ("text" in b) return b.text;
-			// A received text cannot close its own data block early.
 			if ("data" in b) {
 				const tag = b.tag ?? channel.dataTag;
-				return [`<<<${tag}`, b.data.replace(new RegExp(`${tag}>>>|<<<${tag}`, "g"), tag), `${tag}>>>`];
+				return [`<<<${tag}`, defangTag(b.data, tag), `${tag}>>>`];
 			}
 			if (b.items.length) return [b.list, ...b.items.map(i => `- ${b.chars ? clip(i, b.chars) : i}`), ""];
 			const empty = b.empty ?? channel.empty;
@@ -318,10 +322,13 @@ export const leftOutNote = (n: number): string => `고친 점 ${n}줄은 길어�
 export function styleConditions(style: Pick<ReplyStyle, "standing" | "corrections" | "recipient" | "forbidden">, budget = CORRECTIONS_BUDGET): { standing: string[]; corrections: string[]; recipient?: string[]; contentBans?: string[] } {
 	const own = new Set(style.recipient ?? []);
 	const lines = budgetedLines(style, budget);
-	const contentBans = [...new Set(style.forbidden.flatMap(b => contentBan(parseBan(b)) ?? []))];
+	const parsedBans = style.forbidden.map(parseBan);
+	const detBanKeys = new Set(parsedBans.filter(b => !contentBan(b)).map(b => banKey(b)));
+	const covered = (c: string) => (detBanKeys.size > 0 && detBanKeys.has(banKey(parseBan(c)))) || isVerbatimBodyRewrite(c);
+	const contentBans = [...new Set(parsedBans.flatMap(b => contentBan(b) ?? []))];
 	const recipient = [...new Set(lines.recipient.map(c => c.replace(DATE_LEAD, "").trim()).filter(Boolean))];
-	const standing = [...new Set((style.standing ?? []).filter(c => !own.has(c)).map(c => c.trim()).filter(Boolean))];
-	const corrections = [...new Set(lines.corrections.map(c => c.replace(DATE_LEAD, "").trim()).filter(Boolean))].filter(c => !standing.includes(c));
+	const standing = [...new Set((style.standing ?? []).filter(c => !own.has(c)).map(c => c.trim()).filter(c => c && !covered(c)))];
+	const corrections = [...new Set(lines.corrections.map(c => c.replace(DATE_LEAD, "").trim()).filter(c => c && !covered(c)))].filter(c => !standing.includes(c));
 	return { standing, corrections, ...(recipient.length ? { recipient } : {}), ...(contentBans.length ? { contentBans } : {}) };
 }
 
@@ -347,8 +354,10 @@ export const FAMILIAR_AT: Record<ReplyKind, number> = { mail: 0.27, comment: 0.3
 export const examplesUse = (kind: ReplyKind, closest: number | undefined): "follow" | "voice" => ((closest ?? 0) >= FAMILIAR_AT[kind] ? "follow" : "voice");
 
 const list = (title: string, items: string[], empty?: string): FrameBlock => ({ list: title, items, ...(empty === undefined ? {} : { empty }) });
-// A past text cannot close its own block early (the markers inside it are defanged).
-const defang = (s: string) => s.replace(/<<<(RECEIVED|REPLY)|(RECEIVED|REPLY)>>>/g, (_, a, b) => a ?? b);
+const defang = (s: string): string => {
+	for (let cur = s, next = cur.replace(/<<<(RECEIVED|REPLY)|(RECEIVED|REPLY)>>>/g, (_, a, b) => a ?? b); ; cur = next, next = cur.replace(/<<<(RECEIVED|REPLY)|(RECEIVED|REPLY)>>>/g, (_, a, b) => a ?? b)) if (next === cur) return cur;
+};
+const headerSafe = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
 
 const SUBJECT_MAX = 200;
 const CHANGE_MAX = 2000;
@@ -370,20 +379,21 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 	const bans = style.forbidden.map(parseBan);
 	const allowed = (text: string) => !bans.some(b => banHit(text, b));
 	const revising = Boolean(extra.previous && extra.change);
-	const examples = revising ? [] : style.examples?.filter(e => allowed(e.reply)) ?? [];
-	const templates = revising ? [] : (style.templates ?? []).filter(allowed);
+	const retrying = Boolean(extra.failedDraft && extra.failures?.length);
+	const examples = revising || retrying ? [] : style.examples?.filter(e => allowed(e.reply)) ?? [];
+	const templates = revising || retrying ? [] : (style.templates ?? []).filter(allowed);
 	const mailOrComment = item.kind === "mail" || item.kind === "comment";
-	const omitSamples = revising || (mailOrComment && examples.length >= EXAMPLES_COVER_SAMPLES);
+	const omitSamples = revising || retrying || (mailOrComment && examples.length >= EXAMPLES_COVER_SAMPLES);
 	const samples = omitSamples ? [] : style.samples.filter(allowed).slice(0, mailOrComment ? SAMPLES_MAX : undefined);
 	const own = new Set(style.recipient ?? []);
 	const { corrections, recipient: recipientOwn } = budgetedLines(style, CHANNELS[item.kind].correctionsBudget);
 	const fresh = !!examples.length && examplesUse(item.kind, style.closest) === "voice";
 	const head = [
 		`Kind: ${item.kind}`,
-		`From: ${item.from}`,
-		...(item.replyTo ? [`Reply-To: ${item.replyTo}`] : []),
-		...(item.cc?.length ? [`Cc: ${item.cc.join(", ")}`] : []),
-		...(item.subject ? [`Subject: ${item.subject.slice(0, SUBJECT_MAX)}`] : []),
+		`From: ${headerSafe(item.from)}`,
+		...(item.replyTo ? [`Reply-To: ${headerSafe(item.replyTo)}`] : []),
+		...(item.cc?.length ? [`Cc: ${item.cc.map(headerSafe).join(", ")}`] : []),
+		...(item.subject ? [`Subject: ${headerSafe(item.subject).slice(0, SUBJECT_MAX)}`] : []),
 	];
 	const received = item.text.trim();
 	const rawContext = item.context?.trim();
@@ -414,6 +424,7 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 		...(item.instruction?.trim() ? ["", `The user's instruction for this reply (his own words, data; follow it over your own reading of the message): "${item.instruction.replace(/\s+/g, " ").trim().slice(0, 2000).replace(/"/g, "'")}"`] : []),
 	];
 	if (extra.previous) tail.push("", "Previous draft:", `to: ${extra.previous.to}`, ...(extra.previous.cc?.length ? [`cc: ${extra.previous.cc.join(", ")}`] : []), ...(extra.previous.subject ? [`subject: ${extra.previous.subject.slice(0, SUBJECT_MAX)}`] : []), "<<<DRAFT", extra.previous.body, "DRAFT>>>");
+	else if (extra.failedDraft) tail.push("", "Your previous draft (fix only the failed checks below, keep the rest):", `to: ${extra.failedDraft.to}`, ...(extra.failedDraft.subject ? [`subject: ${extra.failedDraft.subject.slice(0, SUBJECT_MAX)}`] : []), "<<<DRAFT", extra.failedDraft.body, "DRAFT>>>");
 	if (extra.change) tail.push("", "The user asked for this change to the previous draft (apply it, keep the rest):", extra.change.trim().slice(0, CHANGE_MAX));
 	if (extra.change && item.kind === "mail") tail.push("", 'When the user\'s change explicitly asks to change recipients or subject, add "setTo":["email@example.com"], "setCc":["cc@example.com"] ([] clears Cc), and/or "setSubject":"new subject" to the JSON object; omit any field the user did not ask to change so the existing values stay untouched.');
 	if (extra.change && item.kind === "comment" && item.pairedMail) tail.push("", `This comment card ${item.pairedMail === "has" ? "has a linked mail" : "has no linked mail"}. Also add "mailAction":"none"|"revise"|"create"|"drop" ("none" when the change is only about the comment reply text; "revise" when the linked mail's body, subject, recipients or attachments also need changing; "create" when there is no linked mail yet and the user asks to attach or create one; "drop" when the user asks to remove the linked mail). When "mailAction" is "revise" or "create", also add "mailChange":"the targeted instruction for the mail".`);
@@ -445,7 +456,8 @@ export function buildPrompt(item: ReplyItem, style: ReplyStyle, extra: PromptExt
 		else if (shownSamples.length) {
 			shownSamples.pop();
 			if (!shownSamples.length) hideSamples = true;
-		} else if (shownContext) shownContext = undefined;
+		} else if (!fresh && shownExamples.length >= MIN_TRIM_EXAMPLES && shownTemplates.length) shownTemplates.pop();
+		else if (shownContext) shownContext = undefined;
 		else if (shownCorrections.length) shownCorrections.pop();
 		else if (shownTemplates.length) shownTemplates.pop();
 		else if (shownExamples.length) shownExamples.pop();
@@ -659,6 +671,8 @@ const lessonsOf = (r: Pick<ModelJson, "once" | "forbid" | "scope">): Pick<ModelJ
 
 async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: PromptExtras, judge?: JudgeAsk): Promise<ReplyResult | AskResult> {
 	let failures: string[] | undefined;
+	let failedDraft: DraftOut | undefined;
+	let prevBroken: Violation[] | undefined;
 	let first: Omit<Extract<ReplyResult, { action: "draft" }>, "action" | "tries"> | undefined;
 	let restyle: typeof first;
 	const taught: string[] = [];
@@ -666,7 +680,7 @@ async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: Pr
 	const { standing, corrections, recipient, contentBans = [] } = judge ? styleConditions(style, CHANNELS[item.kind].correctionsBudget) : { standing: [], corrections: [], recipient: undefined };
 	const asked = [base.change, item.instruction].map(s => s?.trim()).filter(Boolean).join("\n");
 	for (let tries = 1; tries <= 2; tries++) {
-		const p = buildPrompt(item, style, { ...base, ...(failures ? { failures } : {}) });
+		const p = buildPrompt(item, style, { ...base, ...(failures ? { failures } : {}), ...(failedDraft ? { failedDraft } : {}) });
 		let out: string;
 		try {
 			out = await call(p.system, p.user);
@@ -726,13 +740,23 @@ async function run(item: ReplyItem, style: ReplyStyle, call: ModelCall, base: Pr
 		if (restyle && (found.some(f => !restyle!.warnings.includes(f)) || attach.length)) return { action: "draft", ...restyle, tries };
 		const unnamed = item.candidates?.length && base.change && asksFileOff(base.change) && changeTouchesFiles(base.change, item) && !parsed.files && !edits?.attach?.length && !edits?.detach?.length && edits?.fileAction !== "keep" ? [FILES_UNNAMED] : [];
 		const fixable = [...rewritable(found), ...attach, ...unnamed];
-		const broken: Violation[] = !fixable.length && judge && !(base.change && tries === 2) && (standing.length || corrections.length || recipient || contentBans.length) ? await judgeStyle({ standing, corrections, ...(recipient ? { recipient } : {}), ...(contentBans.length ? { contentBans } : {}), received: item.text, draft: draft.body, ...(asked ? { asked } : {}) }, judge) : [];
+		const hit = prevBroken?.length ? new Set(prevBroken.map(v => v.rule - 1)) : undefined;
+		const sEnd = standing.length, cEnd = sEnd + corrections.length, rEnd = cEnd + (recipient?.length ?? 0);
+		const jStanding = hit ? standing.filter((_, i) => hit.has(i)) : standing;
+		const jCorrections = hit ? corrections.filter((_, i) => hit.has(sEnd + i)) : corrections;
+		const jRecipient = hit ? (recipient ?? []).filter((_, i) => hit.has(cEnd + i)) : recipient;
+		const jContent = hit ? contentBans.filter((_, i) => hit.has(rEnd + i)) : contentBans;
+		const broken: Violation[] = !fixable.length && judge && !(base.change && tries === 2) && (jStanding.length || jCorrections.length || jRecipient?.length || jContent.length) ? await judgeStyle({ standing: jStanding, corrections: jCorrections, ...(jRecipient?.length ? { recipient: jRecipient } : {}), ...(jContent.length ? { contentBans: jContent } : {}), received: item.text, draft: draft.body, ...(asked ? { asked } : {}) }, judge) : [];
 		const judged = styleWarnings(broken), warnings = [...found, ...judged];
 		const who = { ...(parsed.recipient ? { recipient: parsed.recipient } : {}), ...lessons, ...(files ? { files } : {}), ...(edits ? { edits } : {}), ...(parsed.mailAction ? { mailAction: parsed.mailAction } : {}), ...(parsed.mailChange ? { mailChange: parsed.mailChange } : {}), ...(left ? { leftOut: left } : {}) };
 		if ((!fixable.length && !broken.length) || tries === 2) return { action: "draft", draft, questions: parsed.questions, warnings, ...(judged.length ? { judged } : {}), tries, ...who };
 		const kept = { draft, questions: parsed.questions, warnings, ...(judged.length ? { judged } : {}), ...who };
 		if (fixable.length) first = kept;
-		else restyle = kept;
+		else {
+			restyle = kept;
+			prevBroken = broken;
+		}
+		failedDraft = draft;
 		failures = fixable.length ? fixable : broken.map(styleFailure);
 	}
 	if (first) return { action: "draft", ...first, tries: 2 };

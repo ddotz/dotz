@@ -37,6 +37,28 @@ export class FairQueue<T extends object> {
 		return item;
 	}
 
+	shiftWhere(pred: (item: T) => boolean): T | undefined {
+		const count = this.ring.length - this.ringHead;
+		for (let step = 0; step < count; step++) {
+			const idx = this.ringHead + step;
+			const name = this.ring[idx]!;
+			const lane = this.lanes.get(name)!;
+			const item = lane.items[lane.head]!;
+			if (!pred(item)) continue;
+			lane.head++;
+			this.size--;
+			if (idx === this.ringHead) this.ringHead++;
+			else this.ring.splice(idx, 1);
+			if (lane.head < lane.items.length) {
+				this.ring.push(name);
+				[lane.items, lane.head] = compacted(lane.items, lane.head);
+			} else this.lanes.delete(name);
+			[this.ring, this.ringHead] = compacted(this.ring, this.ringHead);
+			return item;
+		}
+		return undefined;
+	}
+
 	/** The next `n` items in the order shift() would give them, left in the queue. */
 	first(n: number): T[] {
 		const out: T[] = [];

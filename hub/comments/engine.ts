@@ -262,7 +262,7 @@ export function createEngine(deps: EngineDeps) {
 			const title = postTitleOf(c), fixed = templateText(src, asked, "mail");
 			const matched = prefetched ? prefetched.matched : await resolveLinkMailFiles(deps.mail, src.mailApp, to, title, asked.text);
 			if (prefetched?.writeNote) addNote(prefetched.writeNote);
-			const wrote = prefetched
+			const wrote = prefetched?.wroteBody
 				? prefetched.body
 				: (await deps.mail.write?.({ app: src.mailApp, to, author: c.author, text: asked.text, postTitle: title, ...(fixed ? { fixed } : {}), ...(matched ? { files: matched.files.map(f => f.name) } : {}) }).catch(e => (addNote(`확인: 메일 본문을 쓰지 못해 기본 문구로 했어요 - ${e instanceof Error && e.message ? clip(e.message, 160) : "알 수 없는 이유"}`), undefined)))?.trim();
 			const subjectTitle = title.length > 80 ? title.slice(0, 80).trim() : title;

@@ -141,7 +141,7 @@ export async function uploadsFrom(req: Request, dir = UPLOADS, max = UPLOAD_MAX_
 }
 
 // Names that never leave the machine through this route, even inside an allowed root.
-const DENY = /(^|\/)(secrets?|\.ssh|\.gnupg|\.aws|\.git)(\/|$)|(^|\/)\.env(\.|$)|api[-_]?key|token|password|credential|id_(rsa|ed25519|ecdsa)|\.(pem|key|p12|pfx|keychain|keychain-db|db|sqlite)$|(^|\/)(Keychains|\.kube)(\/|$)|(^|\/)\.(netrc|npmrc|zsh_history|bash_history)$/i;
+const DENY = /(^|\/)(secrets?|\.ssh|\.gnupg|\.aws|\.git|\.docker|\.kube|\.claude|\.codex|\.omp|Keychains)(\/|$)|(^|\/)\.config\/gh(\/|$)|(^|\/)Library\/Application Support\/[^/]+\/(?:[^/]+\/)?(?:Cookies|Login Data|Local State)$|(^|\/)\.env(\.|$)|api[-_]?key|token|password|credential|id_(rsa|ed25519|ecdsa)|\.(pem|key|p12|pfx|keychain|keychain-db|db|sqlite)$|(^|\/)\.(netrc|npmrc|pgpass|pypirc|my\.cnf|zsh_history|bash_history|zshrc|zprofile|bashrc|bash_profile)$/i;
 
 const real = (p: string): string | undefined => {
 	try {
@@ -204,21 +204,19 @@ const expand = (input: string) => (input.startsWith("~/") ? join(HOME, input.sli
 // this, in a [file] line of a message the gateway sent (events.ts sentFiles). A listed file still has to be a regular file,
 // off the secret deny-list and outside the data dir (except uploads, lanes, qa/ and projects/); a listed relative path is looked up
 // under the data dir and the roots. Otherwise a FileError (400/403/404).
-export function resolveAllowed(input: string, roots: string[], listed: ReadonlySet<string> = new Set()): string {
+export function resolveAllowed(input: string, roots: string[], listed: ReadonlySet<string> = new Set(), opts: { noLoose?: boolean } = {}): string {
 	if (!input || input.includes("\0")) throw new FileError("path required", 400);
 	const copy = snapshotFor(expand(input));
 	if (copy.path) return copy.path;
 	try {
-		return resolveLive(input, roots, listed);
+		return resolveLive(input, roots, listed, opts);
 	} catch (error) {
 		if (error instanceof FileError && error.status === 404 && copy.tooBig) throw new FileError(`${LOST} (${Math.round(copy.tooBig / 1048576)}MB라서 복사해 두지 않았어요)`, 404);
 		throw error;
 	}
 }
 
-// The original file only (no stored copy). The chip must open for any regular file under the home folder or a temp dir, so those are served
-// unlisted too; the secret deny-list and the data dir (except files/) stay shut.
-function resolveLive(input: string, roots: string[], listed: ReadonlySet<string>): string {
+function resolveLive(input: string, roots: string[], listed: ReadonlySet<string>, opts: { noLoose?: boolean } = {}): string {
 	const isListed = listed.has(input);
 	let p = expand(input);
 	if (!p.startsWith("/")) {
@@ -232,7 +230,8 @@ function resolveLive(input: string, roots: string[], listed: ReadonlySet<string>
 		const data = real(DATA_DIR) ?? DATA_DIR;
 		const inData = r === data || under(r, data);
 		const inStore = listedDataDirs().some(d => under(r, d)) || (inData && dataArtifact(r, data));
-		const fine = (isListed && (!inData || inStore)) || (looseRoots().some(root => under(r, root)) && (!inData || under(r, real(FILES) ?? FILES)));
+		const looseOk = !opts.noLoose && looseRoots().some(root => under(r, root)) && (!inData || under(r, real(FILES) ?? FILES));
+		const fine = (isListed && (!inData || inStore)) || looseOk;
 		if (!fine) throw new FileError("열 수 없는 파일이에요", 403);
 	}
 	if (DENY.test(r)) throw new FileError("열 수 없는 파일이에요", 403);
@@ -316,9 +315,9 @@ async function fileThumb(res: Response, path: string): Promise<Response> {
 }
 
 // GET/HEAD /api/file?path=...[&download=1][&thumb=1]: the whole route (main.ts adds the web auth in front). `listed` = events.ts sentFiles.
-export function fileRoute(req: Request, url: URL, roots: string[], listed: ReadonlySet<string>): Response | Promise<Response> {
+export function fileRoute(req: Request, url: URL, roots: string[], listed: ReadonlySet<string>, opts: { noLoose?: boolean } = {}): Response | Promise<Response> {
 	try {
-		const input = url.searchParams.get("path") ?? "", path = resolveAllowed(input, roots, listed);
+		const input = url.searchParams.get("path") ?? "", path = resolveAllowed(input, roots, listed, opts);
 		// An original served live (an old message, sent before its copy was made) is copied now, so it still opens once it is deleted.
 		if (expand(input).startsWith("/") && !kept().some(d => under(path, d))) queueSnapshots([expand(input)], () => path);
 		const res = serveFile(path, req, url.searchParams.get("dl") === "1" || url.searchParams.get("download") === "1");

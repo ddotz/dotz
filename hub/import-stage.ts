@@ -213,6 +213,40 @@ function locateExtractedRoot(stageDir: string): { dir: string; unwrappedName: st
 	return { dir: stageDir, unwrappedName: "" };
 }
 
+const MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES = 2000;
+
+function inspectArchiveMeta(fmt: "zip" | "tar", tmpArchive: string): { ok: true } | { ok: false; status: number; error: string } {
+	const metaCmd = fmt === "zip" ? ["unzip", "-Z", "-s", tmpArchive] : ["tar", "-tvzf", tmpArchive];
+	const proc = Bun.spawnSync(metaCmd, { stdout: "pipe", stderr: "pipe", timeout: SPAWN_TIMEOUT_MS });
+	if (proc.exitCode !== 0) return { ok: false, status: 400, error: "failed to inspect archive entries" };
+	const lines = proc.stdout.toString("utf8").split(/\r?\n/).filter(Boolean);
+	let totalBytes = 0;
+	let count = 0;
+	for (const line of lines) {
+		const trimmed = line.trim();
+		if (fmt === "zip" && (/^Archive:/i.test(trimmed) || /^\d+\s+files?,/i.test(trimmed) || /^Empty zipfile/i.test(trimmed))) continue;
+		const mode = trimmed[0];
+		if (!mode) continue;
+		if (mode === "l" || mode === "h" || mode === "b" || mode === "c" || mode === "p") {
+			return { ok: false, status: 400, error: "archive contains forbidden link or special file" };
+		}
+		if (fmt === "tar" && (trimmed.includes(" -> ") || trimmed.includes(" link to "))) {
+			return { ok: false, status: 400, error: "archive contains forbidden link entry" };
+		}
+		count++;
+		if (count > MAX_ARCHIVE_ENTRIES) return { ok: false, status: 400, error: "archive has too many entries" };
+		const parts = trimmed.split(/\s+/);
+		const sizeToken = fmt === "zip" ? parts[3] : parts[4];
+		const bytes = Number(sizeToken);
+		if (Number.isFinite(bytes) && bytes > 0) {
+			totalBytes += bytes;
+			if (totalBytes > MAX_UNCOMPRESSED_BYTES) return { ok: false, status: 413, error: "uncompressed archive exceeds size limit" };
+		}
+	}
+	return { ok: true };
+}
+
 function stageArchive(payload: ImportArchivePayload, stagingParentDir: string, stamp: string, tmpStageDir: string): { ok: true; unwrappedName: string; displayHint: string } | { ok: false; status: number; error: string } {
 	const fmt = archiveFormat(payload.name);
 	if (!fmt) return { ok: false, status: 400, error: "only .zip, .tar.gz, or .tgz archives are supported" };
@@ -224,9 +258,12 @@ function stageArchive(payload: ImportArchivePayload, stagingParentDir: string, s
 		if (listProc.exitCode !== 0) return { ok: false, status: 400, error: "failed to read archive entries" };
 		const entries = listProc.stdout.toString("utf8").split(/\r?\n/).filter(Boolean);
 		if (entries.length === 0) return { ok: false, status: 400, error: "archive is empty" };
+		if (entries.length > MAX_ARCHIVE_ENTRIES) return { ok: false, status: 400, error: "archive has too many entries" };
 		for (const entry of entries) {
 			if (!isSafeRelativeEntryPath(entry)) return { ok: false, status: 400, error: "unsafe archive entry path rejected" };
 		}
+		const meta = inspectArchiveMeta(fmt, tmpArchive);
+		if (!meta.ok) return meta;
 		mkdirSync(tmpStageDir, { recursive: true });
 		const extractCmd = fmt === "zip" ? ["unzip", "-q", tmpArchive, "-d", tmpStageDir] : ["tar", "-xzf", tmpArchive, "-C", tmpStageDir];
 		const extractProc = Bun.spawnSync(extractCmd, { stdout: "pipe", stderr: "pipe", timeout: SPAWN_TIMEOUT_MS });

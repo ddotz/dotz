@@ -274,8 +274,8 @@ test("tone() caches IDENTITY.md by mtime/size and updates when the file changes"
 	}
 });
 
-test("agy warm pool caps at 2 workers with 3-minute idle TTL and cleans up child process group on stop", async () => {
-	expect(AGY_WARM_MAX).toBe(2);
+test("agy warm pool caps at 4 workers with 3-minute idle TTL and cleans up child process group on stop", async () => {
+	expect(AGY_WARM_MAX).toBe(4);
 	expect(AGY_WARM_IDLE_MS).toBe(180_000);
 	expect(AGY_WARM_PRIMARY_IDLE_MS).toBe(20 * 60_000);
 	expect(AGY_WARM_MAX_USES).toBe(50);

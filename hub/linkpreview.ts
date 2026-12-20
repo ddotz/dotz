@@ -98,10 +98,11 @@ async function checked(raw: string, resolve: Resolver, allowed?: Set<string>): P
 	return { ok: true, url: u, addresses };
 }
 
+const safeCodePoint = (raw: string, cp: number): string => (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : raw);
 const entity = (s: string) =>
 	s
-		.replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(Number.parseInt(h, 16)))
-		.replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+		.replace(/&#x([0-9a-f]+);/gi, (m, h: string) => safeCodePoint(m, Number.parseInt(h, 16)))
+		.replace(/&#(\d+);/g, (m, d: string) => safeCodePoint(m, Number(d)))
 		.replace(/&lt;/g, "<")
 		.replace(/&gt;/g, ">")
 		.replace(/&quot;/g, '"')

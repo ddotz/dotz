@@ -11,6 +11,7 @@ import { featuresOf, ownedWatches, retryInternal, setFeature } from "./app-featu
 import { fieldsOf, readSettings, SettingsError, writeSettings } from "./app-settings.ts";
 import { refreshReplyModelChoices } from "./reply-model-choices.ts";
 import { mailSuggests, mailTarget, mailTargets, type unrepliedMails } from "./mail.ts";
+import { hasZeleBin } from "./zele.ts";
 import { withBoxes } from "./routes-mailbox.ts";
 import { allNotices } from "./notices.ts";
 import { json, body } from "./routes-util.ts";
@@ -21,14 +22,13 @@ import { appHealth, loadUserApps, PROXY_ROOT, removeUserApp, setUserAppOff, user
 import { kakaoPendingCount, kakaoUnreplied } from "./kakao/gateway.ts";
 
 export async function routeApps(req: Request, url: URL, unrepliedMailList: () => ReturnType<typeof unrepliedMails>): Promise<Response | undefined> {
-	// A draft a send-approval notice already shows (its `> 참조:` ref) is that notice's card; the store's own list leaves it out, so nothing counts twice.
-	const noticeDraftRefs = (): Set<string> => new Set(allNotices().flatMap(n => (n.decision?.state === "open" && !n.ignored && typeof n.decision.draft?.ref === "string" ? [n.decision.draft.ref] : [])));
-	// The KakaoTalk reply drafts waiting in watched rooms count as the kakao app's drafts beside the comment apps' (hub/integrations.ts needs.drafts).
-	const draftNeeds = () => withStoreDrafts(commentNeeds(), "kakao", kakaoPendingCount(noticeDraftRefs()));
+	const noticeDraftRefs = (notices: ReturnType<typeof allNotices>): Set<string> => new Set(notices.flatMap(n => (n.decision?.state === "open" && !n.ignored && typeof n.decision.draft?.ref === "string" ? [n.decision.draft.ref] : [])));
+	const draftNeeds = (notices: ReturnType<typeof allNotices>) => withStoreDrafts(commentNeeds(), "kakao", kakaoPendingCount(noticeDraftRefs(notices)));
 	const integrationView = () => {
 		const now = Date.now();
+		const notices = allNotices();
 		const convUnread = Object.fromEntries(mailTargets().map(t => [t, unreadOf(t)]));
-		const ctx = integrationContext(DATA_DIR, (cfg as { zele?: { enabled?: boolean } }).zele?.enabled !== false && Bun.which("zele") ? ["zele", ...commentFlags()] : commentFlags());
+		const ctx = integrationContext(DATA_DIR, (cfg as { zele?: { enabled?: boolean } }).zele?.enabled !== false && hasZeleBin() ? ["zele", ...commentFlags()] : commentFlags());
 		const watches = allWatches();
 		const own = ownedWatches(DATA_DIR, watches);
 		const sentTodayByApp: Record<string, number> = { ...commentSentToday(now) };
@@ -48,7 +48,7 @@ export async function routeApps(req: Request, url: URL, unrepliedMailList: () =>
 			if (!issue) return item;
 			return { ...item, state: "disconnected", ...(issue.since ? { since: issue.since } : {}), hint: issue.hint };
 		};
-		const items = integrationItems({ ...ctx, own }, allNotices(), convUnread, 100, undefined, mailSuggests(), now, draftNeeds(), { targets: unrepliedMailList().map(m => mailTarget(m.key)), apps: { kakao: kakaoUnreplied() } }, sentTodayByApp).map(i => withBoxes(withCommentConnection(withConnection({ ...i, own: own.get(i.key) ?? [] }, watches)), DATA_DIR));
+		const items = integrationItems({ ...ctx, own }, notices, convUnread, 100, undefined, mailSuggests(), now, draftNeeds(notices), { targets: unrepliedMailList().map(m => mailTarget(m.key)), apps: { kakao: kakaoUnreplied() } }, sentTodayByApp).map(i => withBoxes(withCommentConnection(withConnection({ ...i, own: own.get(i.key) ?? [] }, watches)), DATA_DIR));
 		return { items, available: integrationAvailable(items, ctx) };
 	};
 	if (req.method === "GET" && url.pathname === "/api/integrations") return json(integrationView());

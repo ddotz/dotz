@@ -5,7 +5,7 @@ import { writeAtomic } from "../../../firstrun/atomic.ts";
 import { basename, dirname, extname, join, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { dataDir } from "./settings.ts";
-import { getDraft, listDrafts, patchDraft } from "./store.ts";
+import { draftViews, getDraft, getDraftView, patchDraft } from "./store.ts";
 export { unclaimAfter } from "./store.ts";
 
 export const STAGED_MAX = 10;
@@ -252,16 +252,15 @@ export function retryWanted(id: string, opts: StageOpts = {}): void {
 		for (let n = 0; n < RETRY_TRIES; n++) {
 			await nap(RETRY_WAIT_MS);
 			if (await stageWanted(id, opts)) opts.changed?.();
-			const rec = getDraft(id);
+			const rec = getDraftView(id);
 			if (!rec?.wantFiles?.length || rec.status !== "pending") return;
 		}
 		spent.add(id);
 	})().catch(e => void console.error(`reply draft: files of draft ${id} not retried: ${(e as Error).message}`)).finally(() => void retrying.delete(id));
 }
 
-// Every pending draft that still waits for files gets the retry (one at a time per draft).
 export function resumeWantedFiles(opts: StageOpts = {}): void {
-	for (const d of listDrafts()) if (d.status === "pending" && d.wantFiles?.length && !spent.has(d.id)) retryWanted(d.id, opts);
+	for (const d of draftViews()) if (d.status === "pending" && d.wantFiles?.length && !spent.has(d.id)) retryWanted(d.id, opts);
 }
 
 // Bytes that came over the wire (a file added to a peer's draft).

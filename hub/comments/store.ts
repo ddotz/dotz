@@ -192,7 +192,7 @@ export function createStore(dir: string) {
 		setDraftStatus: (code: string, status: DraftStatus) => locked(f("drafts.json"), () => writeAtomic(f("drafts.json"), drafts().map(d => (d.code === code ? { ...d, status } : d)))),
 		claimEditLearned: (code: string): boolean => {
 			const d = drafts().find(x => x.code === code);
-			return d?.status === "sent" && locked(f("edit-learned.json"), () => claimLearned(f("edit-learned.json"), `${d.code}:${d.created}`, marks => writeAtomic(f("edit-learned.json"), marks)));
+			return d?.status === "sent" && claimLearned(f("edit-learned.json"), `${d.code}:${d.created}`, marks => writeAtomic(f("edit-learned.json"), marks));
 		},
 		replies,
 		putReply: (r: Reply) => locked(f("replies.json"), () => writeAtomic(f("replies.json"), upsert(replies(), r, "id", MAX_REPLIES, x => x.state !== "sent"))),

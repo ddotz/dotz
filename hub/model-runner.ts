@@ -41,7 +41,7 @@ export const runnerDeps = {
 	// A draft process that has been quiet this long is stopped; the next call starts a fresh one.
 	idleMs: 10 * 60_000,
 	// keyed by model + system prompt + account: mail, kakao prompt shapes, and background voice learning stay warm side by side.
-	maxRunners: 5,
+	maxRunners: 8,
 	which: (bin: string): string | null => Bun.which(bin),
 	usage: usageLast,
 	loginReadable: (): boolean => {

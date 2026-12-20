@@ -24,19 +24,60 @@ const sameScope = (a: LedgerScope, b: LedgerScope): boolean => a.app === b.app &
 const lines = (text: string): string[] => text.split("\n").map(oneLine).filter(Boolean);
 export const banKind = (text: string): "ban" | "content-ban" => (contentBan(parseBan(text)) !== undefined ? "content-ban" : "ban");
 
+const LEDGER_CACHE_MAX = 16;
+const ledgerCache = new Map<string, { id: string; doc: Doc }>();
+
+function ledgerStatId(file: string): string | undefined {
+	try {
+		const st = statSync(file, { bigint: true });
+		return `${st.ino}|${st.mtimeNs}|${st.size}`;
+	} catch {
+		return undefined;
+	}
+}
+
+function readDocFresh(dir: string): Doc {
+	const file = paths.ledger(dir);
+	const v = readJsonOrQuarantine<Partial<Doc>>(file, () => ({}));
+	const doc: Doc = { records: Array.isArray(v?.records) ? v.records : [], asked: v?.asked && typeof v.asked === "object" ? v.asked : {} };
+	const id = ledgerStatId(file);
+	if (id) {
+		if (!ledgerCache.has(file) && ledgerCache.size >= LEDGER_CACHE_MAX) ledgerCache.delete(ledgerCache.keys().next().value!);
+		ledgerCache.set(file, { id, doc });
+	} else {
+		ledgerCache.delete(file);
+	}
+	return doc;
+}
+
 function readDoc(dir: string): Doc {
-	const v = readJsonOrQuarantine<Partial<Doc>>(paths.ledger(dir), () => ({}));
-	return { records: Array.isArray(v?.records) ? v.records : [], asked: v?.asked && typeof v.asked === "object" ? v.asked : {} };
+	const file = paths.ledger(dir);
+	const id = ledgerStatId(file);
+	if (!id) {
+		ledgerCache.delete(file);
+		return { records: [], asked: {} };
+	}
+	const hit = ledgerCache.get(file);
+	if (hit && hit.id === id) return hit.doc;
+	return readDocFresh(dir);
 }
 export const readLedger = (dir: string = dataDir()): LedgerRecord[] => readDoc(dir).records;
 
-/** One locked edit of the ledger; the file is written only when `edit` changed something. */
 function change<T>(dir: string, edit: (doc: Doc) => T): T {
 	return withLock(paths.ledger(dir), "답장 규칙", () => {
-		const doc = readDoc(dir);
+		const doc = structuredClone(readDocFresh(dir));
 		const before = JSON.stringify(doc);
 		const out = edit(doc);
-		if (JSON.stringify(doc) !== before) writeAtomic(paths.ledger(dir), `${JSON.stringify(doc, null, 1)}\n`);
+		const after = JSON.stringify(doc);
+		if (after !== before) {
+			const file = paths.ledger(dir);
+			const payload = `${JSON.stringify(doc, null, 1)}\n`;
+			writeAtomic(file, payload);
+			writeAtomic(`${file}.good`, payload);
+			const id = ledgerStatId(file);
+			if (id) ledgerCache.set(file, { id, doc });
+			else ledgerCache.delete(file);
+		}
 		return out;
 	});
 }
@@ -76,6 +117,53 @@ export function replaceRecords(scope: LedgerScope, take: { kind: LedgerKind; tex
 		if (draft && !same) doc.records.push(draft);
 		for (const r of taken) Object.assign(r, { state: record ? "merged" : "off", ...(record ? { into: record.id } : {}) });
 		return { taken, record, added: !!draft && !same };
+	});
+}
+
+export function applyCompaction(
+	scope: LedgerScope,
+	kind: LedgerKind,
+	merges: { take: string[]; add: Draft }[],
+	drops: string[],
+	dir: string = dataDir(),
+	onTaken?: (entries: { taken: LedgerRecord[]; into?: LedgerRecord }[]) => void,
+): { remaining: number } {
+	return change(dir, doc => {
+		const journal: { taken: LedgerRecord[]; into?: LedgerRecord }[] = [];
+		const used = new Set<LedgerRecord>();
+		const findLive = (text: string) => doc.records.find(x => x.state === "on" && x.kind === kind && sameScope(x.scope, scope) && x.text === text && !used.has(x));
+		for (const m of merges) {
+			const taken: LedgerRecord[] = [];
+			for (const t of m.take) {
+				const r = findLive(t);
+				if (r) {
+					used.add(r);
+					taken.push(r);
+				}
+			}
+			const draft = oneLine(m.add.text) ? fresh({ ...m.add, scope }) : undefined;
+			const same = draft && doc.records.find(x => x.state === "on" && x.kind === draft.kind && sameScope(x.scope, scope) && textKey(x.kind, x.text) === textKey(draft.kind, draft.text));
+			if (!taken.length && (!draft || same)) continue;
+			const record = same ?? draft;
+			if (draft && !same) doc.records.push(draft);
+			for (const r of taken) Object.assign(r, { state: record ? "merged" : "off", ...(record ? { into: record.id } : {}) });
+			if (taken.length) journal.push({ taken, into: record });
+		}
+		if (drops.length) {
+			const dropped: LedgerRecord[] = [];
+			for (const t of drops) {
+				const r = findLive(t);
+				if (r) {
+					used.add(r);
+					dropped.push(r);
+				}
+			}
+			for (const r of dropped) Object.assign(r, { state: "off" });
+			if (dropped.length) journal.push({ taken: dropped });
+		}
+		if (journal.length) onTaken?.(journal);
+		const remaining = doc.records.filter(r => r.state === "on" && r.kind === kind && sameScope(r.scope, scope)).length;
+		return { remaining };
 	});
 }
 

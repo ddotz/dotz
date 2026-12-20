@@ -65,8 +65,15 @@ const calendarList = (): string[] => (calendarWatching.length ? calendarWatching
 const accountFlags = (accounts: readonly string[]): string[] => accounts.flatMap(a => ["--account", a]);
 export const watchFlags = (): string[] => accountFlags(watchList());
 const BRIEF_HOUR = Number(zcfg.brief_hour ?? DEFAULTS.zele_brief_hour);
-// Whether mail and calendar run on this install: on in config and the zele CLI is here (mail may live on another machine).
-export const zeleState = (): "on" | "off" | "missing" => (zcfg.enabled === false ? "off" : Bun.which("zele") ? "on" : "missing");
+let zeleBinCache: { at: number; ok: boolean } | undefined;
+export const hasZeleBin = (): boolean => {
+	const t = Date.now();
+	if (zeleBinCache && t - zeleBinCache.at < 60_000) return zeleBinCache.ok;
+	const ok = Boolean(Bun.which("zele"));
+	zeleBinCache = { at: t, ok };
+	return ok;
+};
+export const zeleState = (): "on" | "off" | "missing" => (zcfg.enabled === false ? "off" : hasZeleBin() ? "on" : "missing");
 const MAIL_NOISE = [/coderabbitai\[bot\]/i, /^\s*[[(]광고[\])]/, /\[AntiSpam\]/i, /개인정보\s*이용\s*내역/i, /약관\s*(?:변경|개정)\s*안내/i, /수신\s*동의\s*여부/i, /mkt@/i, /no-?reply@.*(newsletter|marketing)/i, ...(zcfg.mail_noise ?? []).map(s => new RegExp(s, "i"))];
 const isNoise = (m: Item) => MAIL_NOISE.some(r => r.test(String(m.from ?? "")) || r.test(String(m.subject ?? "")));
 const isHoliday = (ev: Item) => String(ev.calendar ?? "").endsWith("@virtual") || /holiday/i.test(String(ev.calendar ?? ""));
