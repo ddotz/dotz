@@ -166,7 +166,6 @@ test("a picture and a video stay out of .ans-files and share one media preview c
 	expect(await count("video", ".mfiles")).toBe(1);
 	expect(await count("video", ".mfiles video.vthumb")).toBe(1);
 	expect(await count("video", ".mfiles .fitem, .mfiles .fatt.off")).toBe(2);
-	// ntFold keeps [file] lines in head so long decision notices never hide video/image attachments behind 더 보기.
 	const folded = await page<{ head: string; rest: string }>(`ntFold("첫 문장이에요. 둘째 문장이에요. 셋째 문장이에요. " + "아주 긴 설명이에요. ".repeat(20) + "\\n\\n[file] /files/테스트3_6초.mp4")`);
 	expect(folded.head).toContain("[file] /files/테스트3_6초.mp4");
 	expect(folded.rest).not.toContain("[file]");

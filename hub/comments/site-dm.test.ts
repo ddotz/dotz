@@ -191,7 +191,6 @@ test("websiteAdapter.recheck marks deleted comments inside the snapshot window a
 	const delDraft = await engine.addDraft(commentId(SITE.key, "c-del"), "답장 초안");
 	if (!delDraft.ok) throw new Error("draft failed");
 
-	// Full 30-day snapshot: c-old aged out of the window, c-del was deleted on the site.
 	siteComments = [
 		{ id: "c-anchor", thread: "post-1", author: "Anchor", text: "from 10d ago", at: iso(NOW - 10 * DAY) },
 		{ id: "c-new", thread: "post-2", author: "Live", text: "still here", at: iso(NOW - DAY) },
@@ -223,17 +222,14 @@ test("websiteAdapter.recheck honors explicit gone and complete:true even when co
 	const engine = engineWith(exec);
 	await engine.collect({ force: true });
 
-	// Empty snapshot without complete:true does NOT false-positive.
 	payload = { comments: [], cursor: "c-2" };
 	expect(await engine.reconcile({ recheck: true })).toMatchObject({ gone: 0 });
 
-	// Explicit gone marks c1 even with empty comments.
 	payload = { comments: [], gone: ["c1"], cursor: "c-3" };
 	expect(await engine.reconcile({ recheck: true })).toMatchObject({ gone: 1 });
 	expect(engine.store.comments().find(c => c.native === "c1")?.gone).toBe(NOW);
 	expect(engine.store.comments().find(c => c.native === "c2")?.gone).toBeUndefined();
 
-	// complete:true marks remaining absent c2 gone.
 	payload = { comments: [], complete: true, cursor: "c-4" };
 	expect(await engine.reconcile({ recheck: true })).toMatchObject({ gone: 1 });
 	expect(engine.store.comments().find(c => c.native === "c2")?.gone).toBe(NOW);

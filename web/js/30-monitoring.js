@@ -370,7 +370,6 @@ function monItemNode(n) {
   if (monNeed(n)) node.append(el("div", { class: "btns cc-act" }, el("button", { class: "btn tonal", type: "button", onclick: () => noticeOpen(n), text: TX("mon.reply_go") })));
   return node;
 }
-// Why a watch stayed disconnected after a manual check/reconnect: short summary if meaningful, else the plain still-down copy.
 const monStillDown = (item, reason) => {
   const raw = String(reason || (item && (item.last_summary || item.last_output)) || "").replace(/\s+/g, " ").trim();
   const why = raw && !MON_CMD.test(raw) ? (raw.length > 90 ? `${raw.slice(0, 89)}…` : raw) : "";
@@ -411,8 +410,6 @@ const monRecheckApp = (btn, it, names) => {
     const was = btn && btn.textContent;
     if (btn) btn.textContent = TX("mon.running");
     try {
-      // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
-      // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
       const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
       const res = await Promise.allSettled(names.map(runOne));
       for (const n of names) MON.running.delete(n);

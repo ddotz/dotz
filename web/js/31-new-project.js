@@ -4,7 +4,6 @@ function npModels(err) {
   const hit = TV.get("main");
   (hit ? Promise.resolve(hit) : fetchTV("main")).then(T => { NP.models = T.models || []; }, e => { err.textContent = TX("conv.np.models_failed", { why: e.message }); });
 }
-// `relay`: a computer reached through a messenger (44-relay-views.js); the project is made there, asked for over the room with no model of this computer's.
 function npOpen(relay) {
   const err = usErr();
   if (!relay) npModels(err);

@@ -1,12 +1,3 @@
-/* ---------- a relayed computer's other screens: its last snapshot, read-only (hub/relay-snapshot.ts, docs/messengers/jandi.ko.md 8) ---------- */
-// A computer reached only through a messenger has no gateway to ask, so while it is the chosen one (RELAY.cur, 42-relay-chat.js relayPaint) 홈, 프로젝트 and
-// 모니터링 draw what it last posted about itself instead of this computer's data: GET /api/relay/<adapter>/<key>/status -> {snapshot, received_at?}, kept per
-// target in RV.by and read again every 30s while one of those screens is visible. 설정 (and its pages) give way to one note. 프로젝트 makes a project there
-// (새 프로젝트, 31-new-project.js) and its project screen edits, hides and deletes it (19-project-main.js), each asked over the room (hub/relay-project.ts) when
-// that computer's snapshot says it takes them (`manage`); the rest is read-only: its buttons open that computer's chat, or one of its projects' chats (relayOpenProject). Each render function of those screens asks rvPaint(name) first and stops when it returns true.
-// The drawing goes into a `.rv` child of the screen's section and `.rv-on` hides the section's own children (css/11-relay-views.css), so leaving the
-// mode is removing the child: the screen's own markup was never touched.
-// Function declarations, not arrows: 33-peers.js, 42-relay-chat.js and the render functions call these before a const of this file exists.
 const RV_POLL_MS = 30_000, RV_FRESH_MS = 10_000;
 const RV = { by: {} };
 
@@ -99,7 +90,7 @@ function rvpAsk(t, body) {
 }
 async function rvpDetail(t) {
   const pc = relayPc(t);
-  if (!(RV.by[pc] || {}).loaded) await rvLoad(pc, true);   // its snapshot says whether it takes a new, hidden or deleted project (rvpView)
+  if (!(RV.by[pc] || {}).loaded) await rvLoad(pc, true);
   const r = await api(`${relayApi(t)}/project`);
   if (r.supported && pmShown() && Date.now() - (RVP.asked[t] || 0) > RVP_ASK_MS) rvpAsk(t, { op: "get" }).then(() => rvpLater(t), () => { if (PM.key === t) pmPaint(); });
   const waiting = !!r.asked_at && !(r.received_at >= r.asked_at - 2000);
@@ -125,8 +116,6 @@ function rvpNotes(D) {
   if (!r.supported || r.silent) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
   return [r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
 }
-// 프로젝트 삭제 of one of its projects (19-project-main.js pmDeleteAsk): what this screen knows of it, its live sessions blocking as on this computer;
-// that computer checks again when it deletes (hub/projectdelete.ts).
 function rvpDeletePlan(p) {
   const D = PM.D || {};
   return { relay: true, pc: targetName(relayPc(p.key)), name: p.name, running: (D.lanes || []).filter(l => l.live).map(l => l.title || l.name) };

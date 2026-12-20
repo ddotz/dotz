@@ -241,7 +241,6 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 			const c = read.cursor ?? at.c, d = dms.cursor ?? at.d;
 			return { comments: [...read.comments, ...dms.comments], cursor: JSON.stringify({ ...(c !== undefined ? { c } : {}), ...(d !== undefined ? { d } : {}) }), ...(error ? { error } : {}) };
 		},
-		// Re-reads open comments or DM rooms on the site so external owner replies close waiting drafts and deleted comments leave the unanswered list.
 		async recheck(src, open) {
 			const site = siteOf(src);
 			const webOpen = open.filter(c => !c.thread.startsWith(DM_THREAD));
@@ -252,8 +251,6 @@ export function websiteAdapter(deps: WebsiteDeps): CommentAdapter {
 				const threads = new Set(webOpen.map(c => c.thread));
 				const read = await readComments(site, undefined);
 				comments.push(...read.comments.filter(r => r.mine === true && threads.has(r.thread)));
-				// A deleted comment leaves the snapshot: trust explicit `gone`, `complete: true`, or absence when strictly newer than
-				// the oldest fan comment returned (which proves the comment falls inside the snapshot's time/page window).
 				const seen = new Set(read.comments.map(r => r.native));
 				const explicit = new Set(read.gone ?? []);
 				const fanTimes = read.comments.filter(r => !r.mine && r.at > 0).map(r => r.at);

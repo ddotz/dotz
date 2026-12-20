@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "9c2780f06ac8";
+const WEB_BUILD = "528640856b58";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -2054,7 +2054,6 @@ function ansLeadHtml(para) {
   if (!one || one.split("**").length % 2 === 0 || one.split("`").length % 2 === 0) return "";
   return `<p><span class="ans-lead">${inline(one)}</span>${[inline(first.slice(one.length)), ...para.slice(1).map(inline)].join("<br>")}</p>`;
 }
-// An answer's files as rows in one card, the name first and selectable; pictures and videos keep their media previews.
 function ansFiles(files) {
   const isMedia = f => IMG_RE.test(f.name || f.path) || VID_RE.test(f.name || f.path), box = filesNode(files.filter(f => !isMedia(f)).map(f => ({ ...f, row: true })));
   if (box) box.classList.add("ans-card", "ans-files");
@@ -11819,7 +11818,8 @@ function lightboxAt(items, start) {
     if (isVid) {
       img.hidden = true; img.removeAttribute("src");
       vid.hidden = false; vid.src = src;
-      try { const p = vid.play(); if (p && typeof p.catch === "function") p.catch(() => { /* autoplay blocked */ }); } catch { /* autoplay blocked */ }
+      const ignoreAutoplayBlock = e => { if (e && e.name !== "NotAllowedError" && e.name !== "AbortError") throw e; };
+      try { const p = vid.play(); if (p && typeof p.catch === "function") p.catch(ignoreAutoplayBlock); } catch (e) { ignoreAutoplayBlock(e); }
     } else {
       vid.hidden = true;
       img.hidden = false; img.src = src; img.alt = f.name;
@@ -13129,7 +13129,7 @@ function pmPaint() {
   // Not read yet is not empty: what is already known (확인 필요, the sessions) shows, and under it a pending load says so, a failed one offers 다시 시도.
   const o = pmOverview(q, D, rows);
   if (!D) o.append(emptyNode(PM.fail ? TX("project.rest_failed") : TX("common.loading"), PM.fail ? () => { PM.fail = false; pmPaint(); pmLoad(); } : null));
-  clear(root).append(...[pmHead(q, !alone), o, pmStructureEntry(q)].filter(Boolean));   // another computer's project has no structure entry
+  clear(root).append(...[pmHead(q, !alone), o, pmStructureEntry(q)].filter(Boolean));
   pmSheetsPaint();
 }
 // An open drill-in page follows the detail: a save or a 20 s refresh repaints it from the re-fetched data, never under a field being typed in.
@@ -13300,15 +13300,11 @@ const pmOfTarget = t => ((PRJ && PRJ.projects) || []).find(x => !x.builtin && pr
 const pmRoot = () => current === "project" ? $("#v-project") : pvShown() ? pvBox : null;
 const pmShown = () => !!pmRoot();
 
-// 프로젝트 삭제 (hub/projectdelete.ts): the ⋯ menu opens a sheet that lists what goes; 삭제 sends DELETE /api/projects/<ch:id>,
-// or POST /api/peer/act {action:"project"} for a project of another computer (q.pc = {name, url}), or a request over the room for a computer reached
-// through a messenger (44-relay-views.js), when its snapshot says it takes one.
 function pmMenuButton(q, cls = "pmv-more") {
   const b = el("button", { class: `ib ${cls}`, type: "button", "aria-label": TX("project.menu"), title: TX("project.menu"), "aria-haspopup": "listbox", "aria-expanded": "false" }, icon("more"));
   b.addEventListener("click", () => {
     const p = typeof q === "function" ? q() : q;
     if (!p) return toast(TX("project.not_found"));
-    // A project with a work channel is deleted, one without is hidden; another computer's the same way once it has said which it is.
     const r = isRelayT(p.key) ? p.relay : null, gone = p.builtin ? "" : r ? (r.manage && p.record ? (r.channel ? "delete" : "hide") : "") : prjChat(p) ? "delete" : "hide";
     showMenu(b, [
       p.builtin ? null : { value: "pin", label: TX(p.pinned ? "project.unpin" : "project.pin") },
@@ -26035,7 +26031,6 @@ function monItemNode(n) {
   if (monNeed(n)) node.append(el("div", { class: "btns cc-act" }, el("button", { class: "btn tonal", type: "button", onclick: () => noticeOpen(n), text: TX("mon.reply_go") })));
   return node;
 }
-// Why a watch stayed disconnected after a manual check/reconnect: short summary if meaningful, else the plain still-down copy.
 const monStillDown = (item, reason) => {
   const raw = String(reason || (item && (item.last_summary || item.last_output)) || "").replace(/\s+/g, " ").trim();
   const why = raw && !MON_CMD.test(raw) ? (raw.length > 90 ? `${raw.slice(0, 89)}…` : raw) : "";
@@ -26076,8 +26071,6 @@ const monRecheckApp = (btn, it, names) => {
     const was = btn && btn.textContent;
     if (btn) btn.textContent = TX("mon.running");
     try {
-      // allSettled: one watch failing to run still lets the others finish, the data reload and the owner hear how it went.
-      // A peer's app: its watches run (and a gated login is approved) on the computer that owns them.
       const runOne = n => it.pc ? api(pqProxy(it.pc, "/api/peer/act"), "POST", { action: "watch", args: { op: "run", name: n } }) : api(`/api/watches/${enc(n)}/run`, "POST", {});
       const res = await Promise.allSettled(names.map(runOne));
       for (const n of names) MON.running.delete(n);
@@ -29193,7 +29186,6 @@ function npModels(err) {
   const hit = TV.get("main");
   (hit ? Promise.resolve(hit) : fetchTV("main")).then(T => { NP.models = T.models || []; }, e => { err.textContent = TX("conv.np.models_failed", { why: e.message }); });
 }
-// `relay`: a computer reached through a messenger (44-relay-views.js); the project is made there, asked for over the room with no model of this computer's.
 function npOpen(relay) {
   const err = usErr();
   if (!relay) npModels(err);
@@ -33476,15 +33468,6 @@ function paneStash() {
 }
 screenHooks("chat", { leave: paneStash });
 
-/* ---------- a relayed computer's other screens: its last snapshot, read-only (hub/relay-snapshot.ts, docs/messengers/jandi.ko.md 8) ---------- */
-// A computer reached only through a messenger has no gateway to ask, so while it is the chosen one (RELAY.cur, 42-relay-chat.js relayPaint) 홈, 프로젝트 and
-// 모니터링 draw what it last posted about itself instead of this computer's data: GET /api/relay/<adapter>/<key>/status -> {snapshot, received_at?}, kept per
-// target in RV.by and read again every 30s while one of those screens is visible. 설정 (and its pages) give way to one note. 프로젝트 makes a project there
-// (새 프로젝트, 31-new-project.js) and its project screen edits, hides and deletes it (19-project-main.js), each asked over the room (hub/relay-project.ts) when
-// that computer's snapshot says it takes them (`manage`); the rest is read-only: its buttons open that computer's chat, or one of its projects' chats (relayOpenProject). Each render function of those screens asks rvPaint(name) first and stops when it returns true.
-// The drawing goes into a `.rv` child of the screen's section and `.rv-on` hides the section's own children (css/11-relay-views.css), so leaving the
-// mode is removing the child: the screen's own markup was never touched.
-// Function declarations, not arrows: 33-peers.js, 42-relay-chat.js and the render functions call these before a const of this file exists.
 const RV_POLL_MS = 30_000, RV_FRESH_MS = 10_000;
 const RV = { by: {} };
 
@@ -33577,7 +33560,7 @@ function rvpAsk(t, body) {
 }
 async function rvpDetail(t) {
   const pc = relayPc(t);
-  if (!(RV.by[pc] || {}).loaded) await rvLoad(pc, true);   // its snapshot says whether it takes a new, hidden or deleted project (rvpView)
+  if (!(RV.by[pc] || {}).loaded) await rvLoad(pc, true);
   const r = await api(`${relayApi(t)}/project`);
   if (r.supported && pmShown() && Date.now() - (RVP.asked[t] || 0) > RVP_ASK_MS) rvpAsk(t, { op: "get" }).then(() => rvpLater(t), () => { if (PM.key === t) pmPaint(); });
   const waiting = !!r.asked_at && !(r.received_at >= r.asked_at - 2000);
@@ -33603,8 +33586,6 @@ function rvpNotes(D) {
   if (!r.supported || r.silent) return [emptyNode(TX("relay.project_old"), null, { compact: true })];
   return [r.error ? el("div", { class: "note err", text: TX("project.save_failed", { error: r.error }) }) : null, !D.record && r.waiting ? emptyNode(TX("relay.project_asking"), null, { compact: true }) : null].filter(Boolean);
 }
-// 프로젝트 삭제 of one of its projects (19-project-main.js pmDeleteAsk): what this screen knows of it, its live sessions blocking as on this computer;
-// that computer checks again when it deletes (hub/projectdelete.ts).
 function rvpDeletePlan(p) {
   const D = PM.D || {};
   return { relay: true, pc: targetName(relayPc(p.key)), name: p.name, running: (D.lanes || []).filter(l => l.live).map(l => l.title || l.name) };

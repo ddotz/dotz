@@ -389,7 +389,8 @@ function lightboxAt(items, start) {
     if (isVid) {
       img.hidden = true; img.removeAttribute("src");
       vid.hidden = false; vid.src = src;
-      try { const p = vid.play(); if (p && typeof p.catch === "function") p.catch(() => { /* autoplay blocked */ }); } catch { /* autoplay blocked */ }
+      const ignoreAutoplayBlock = e => { if (e && e.name !== "NotAllowedError" && e.name !== "AbortError") throw e; };
+      try { const p = vid.play(); if (p && typeof p.catch === "function") p.catch(ignoreAutoplayBlock); } catch (e) { ignoreAutoplayBlock(e); }
     } else {
       vid.hidden = true;
       img.hidden = false; img.src = src; img.alt = f.name;
