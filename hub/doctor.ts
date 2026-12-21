@@ -94,6 +94,8 @@ export type Deps = {
 	mode?: () => string;
 	/** Starts the assistant's quiet own-check turn with the morning item's text; without it "fix" falls back to telling the owner. */
 	fix?: (text: string) => void;
+	/** When true in `doctor_mode: "fix"`, defers starting the assistant session until the next retry (e.g. closed laptop lid on battery where DarkWake cuts TCP streams after ~45s). */
+	deferFix?: () => boolean;
 };
 
 // Runs the checks; a check that throws keeps its previous findings (named `<check name>:...`) so a broken check never reads as a fixed problem.
@@ -374,8 +376,23 @@ async function tellOwnerPartFirst(d: Deps, part: { text: string; commit: () => v
  * covers it), and posts the one item (or only a log line). The owner's part (ledgerPart) goes out first as news of its own, the doctor's item
  * after it. With the doctor off only the owner's part is left.
  */
-export async function runMorning(d: Deps): Promise<void> {
-	if (off(d) && !d.ledgerPart) return;
+const DEFER_RETRY_MS = 10 * 60_000;
+
+/** On macOS laptops, DarkWake with the lid closed on battery sleeps again after ~45s and resets long-running LLM TCP streams; detect that state so `doctor-fix` can wait until the lid opens or AC connects. */
+export function isClamshellOnBattery(): boolean {
+	if (process.platform !== "darwin") return false;
+	try {
+		const lid = Bun.spawnSync(["ioreg", "-r", "-k", "AppleClamshellState", "-d", "4"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
+		if (lid.exitCode !== 0 || !/"AppleClamshellState"\s*=\s*Yes\b/.test(lid.stdout.toString())) return false;
+		const batt = Bun.spawnSync(["pmset", "-g", "batt"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
+		return batt.exitCode === 0 && /Battery Power/.test(batt.stdout.toString());
+	} catch {
+		return false;
+	}
+}
+
+export async function runMorning(d: Deps): Promise<boolean> {
+	if (off(d) && !d.ledgerPart) return false;
 	if (!off(d) && d.now() - loadStore(d.dataDir).lastRun > FRESH_MS) await (d.refresh ? d.refresh() : runNight(d));
 	const now = d.now(), store = off(d) ? undefined : await recheck(d.checks ?? CHECKS, d, loadStore(d.dataDir), now);
 	const held = new Set(store && d.covered ? Object.values(store.findings).filter(d.covered).map(f => f.key) : []);
@@ -384,14 +401,21 @@ export async function runMorning(d: Deps): Promise<void> {
 	const save = () => store && writeAtomic(storeFile(d.dataDir), `${JSON.stringify(store, null, 2)}\n`);
 	if (!notice && !extra) {
 		save();
-		return store ? d.log("doctor: nothing notable, nothing posted") : undefined;
+		if (store) d.log("doctor: nothing notable, nothing posted");
+		return false;
 	}
 	if (extra) await tellOwnerPartFirst(d, extra);
 	if (!notice || !store) {
 		save();
-		return d.log("doctor: only the owner's part had something, told as news");
+		d.log("doctor: only the owner's part had something, told as news");
+		return false;
 	}
 	const fix = d.mode?.() === "fix" ? d.fix : undefined;
+	if (fix && d.deferFix?.()) {
+		save();
+		d.log("doctor: deferring doctor-fix while MacBook lid is closed on battery");
+		return true;
+	}
 	if (fix) fix(notice.text);
 	else {
 		const sent = await d.send(notice.text, notice.decision, notice.open, notice.ids);
@@ -400,14 +424,29 @@ export async function runMorning(d: Deps): Promise<void> {
 	for (const k of notice.keys) store.told[k] = { at: now, level: store.findings[k]!.level };
 	save();
 	d.log(`doctor: ${fix ? "handed the assistant" : "told"} ${notice.keys.length} finding(s)${notice.decisions ? ` with ${notice.decisions} decision(s)` : ""}${extra ? " after the owner's part" : ""}`);
+	return false;
 }
 
 // Local-time scheduling like the other nightly jobs: one timer per job, re-armed after each run. "off" arms nothing.
-function loop(name: string, time: () => string | undefined, act: () => Promise<void>, log: Deps["log"]): void {
+function loop(name: string, time: () => string | undefined, act: () => Promise<boolean | void>, log: Deps["log"]): void {
 	const t = time();
 	if (!t) return;
-	const arm = () => loop(name, time, act, log);
-	trackTimer(`doctor ${name}`, setTimeout(() => void act().catch(e => log(`doctor ${name} failed: ${e}`)).finally(arm), nextAt(t, Date.now()) - Date.now()));
+	const schedule = (delayMs: number) =>
+		trackTimer(`doctor ${name}`, setTimeout(() => {
+			void act()
+				.then(deferred => {
+					const next = time();
+					if (!next) return;
+					const untilNext = nextAt(next, Date.now()) - Date.now();
+					schedule(deferred ? Math.min(DEFER_RETRY_MS, untilNext) : untilNext);
+				})
+				.catch(e => {
+					log(`doctor ${name} failed: ${e}`);
+					const next = time();
+					if (next) schedule(nextAt(next, Date.now()) - Date.now());
+				});
+		}, delayMs));
+	schedule(nextAt(t, Date.now()) - Date.now());
 }
 
 /** `send` posts the one morning item (decision: a choice block is in it). `briefHour`: the zele brief hour when zele is on, else undefined. `ledgerOut`: delivers the ledger's notices and counts the approvals still waiting (hub/ledger-tick.ts), which start here too and use the doctor's morning time ("off" still gives the "auto" time). */
@@ -469,7 +508,7 @@ export function createDoctorFix(opts: DoctorFixOpts): (findings: string) => Ephe
 
 /** `covered`: whether another gateway card covers a finding's matter (cardCovers over the notice store). */
 export function startDoctor(send: Deps["send"], log: Deps["log"], briefHour: () => number | undefined, ledgerOut?: { send: Send; waiting: () => number; stalled?: () => string[] }, covered?: Deps["covered"], fix?: Deps["fix"]): void {
-	const d: Deps = { now: Date.now, dataDir: DATA_DIR, home: HOME, at: () => String(conf.doctor_at ?? DEFAULTS.doctor_at), mode: () => String(conf.doctor_mode ?? DEFAULTS.doctor_mode), send, log, refresh: () => nightChild(log), ...(covered ? { covered } : {}), ...(fix ? { fix } : {}) };
+	const d: Deps = { now: Date.now, dataDir: DATA_DIR, home: HOME, at: () => String(conf.doctor_at ?? DEFAULTS.doctor_at), mode: () => String(conf.doctor_mode ?? DEFAULTS.doctor_mode), send, log, refresh: () => nightChild(log), deferFix: isClamshellOnBattery, ...(covered ? { covered } : {}), ...(fix ? { fix } : {}) };
 	if (ledgerOut) d.ledgerPart = { morning: now => morningExtra(ledger, ledgerOut.waiting, now, ledgerOut.stalled), news: ledgerOut.send };
 	loop("night", () => (off(d) ? undefined : nightTime(String(conf.token_audit_at ?? DEFAULTS.token_audit_at))), () => nightChild(log), log);
 	// With the doctor "off" the morning loop still runs for the ledger, at the "auto" time.

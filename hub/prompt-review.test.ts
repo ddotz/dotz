@@ -420,6 +420,8 @@ describe("prompt and parsing", () => {
 		expect(prompt).not.toContain('"proposal"');
 		expect(prompt).toContain(`at most ${MAX_OUTPUT_TOKENS} tokens`);
 		expect(prompt).toContain("Copy each line whole and exactly as it is in CONTRACT, one line, never a part or a summary.");
+		expect(prompt).toContain("POST /api/gateway/restart");
+		expect(prompt).toContain("blocks launchctl");
 	});
 
 	test("an install's own wording of a moved card text applies", () => {

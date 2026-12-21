@@ -442,4 +442,19 @@ describe("shadow Claude sessions, merged wake labels and agy worker completion",
 		expect(inputErr?.top).toContain("edit_file 1");
 		expect(inputErr?.top).not.toContain("run_command");
 	});
+
+	test("agy PLANNER_RESPONSE ERROR followed by matching ERROR_MESSAGE counts once while standalone ERROR_MESSAGE still counts", () => {
+		const home = join(root, "agy-dedup-stream-err");
+		const err = "stream reading error: read tcp 192.168.0.1:50000->172.217.1.1:443: read: connection reset by peer";
+		write(
+			join(home, ".gemini", "antigravity-cli", "brain", "77777777-0000-0000-0000-000000000007", ".system_generated", "logs", "transcript.jsonl"),
+			`${JSON.stringify({ type: "USER_INPUT", status: "DONE", created_at: iso(8), content: "<USER_REQUEST>\nfix\n</USER_REQUEST>" })}\n`,
+			`${JSON.stringify({ type: "PLANNER_RESPONSE", status: "ERROR", error: err, created_at: iso(7), model: "gemini-4-neon-medium", input_tokens: 1000, cache_read_tokens: 4000, output_tokens: 50 })}\n`,
+			`${JSON.stringify({ type: "ERROR_MESSAGE", status: "DONE", error: `API error (attempt 1): ${err}`, created_at: iso(6) })}\n`,
+			`${JSON.stringify({ type: "ERROR_MESSAGE", status: "DONE", error: "API error (attempt 1): request failed: 503 overloaded", created_at: iso(5) })}\n`,
+		);
+		const r = run(home);
+		expect(cls(r.errorTurns, "프로세스·스트림")).toMatchObject({ count: 1, tokens: 5050 });
+		expect(cls(r.errorTurns, "과부하·5xx")).toMatchObject({ count: 1, tokens: 0 });
+	});
 });

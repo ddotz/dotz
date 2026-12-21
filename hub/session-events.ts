@@ -187,6 +187,7 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 	let lastModel = "";
 	let turnIdx = 0;
 	let pendingCalls: { id: string; name?: string }[] = [];
+	let lastPlannerErr: string | undefined;
 	eachLine(file, line => {
 		if (line.length < 20) return;
 		const o = parseRec(line);
@@ -202,17 +203,20 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 			}
 		}
 		if (type === "USER_INPUT") {
+			lastPlannerErr = undefined;
 			const req = content.match(/<USER_REQUEST>\n?([\s\S]*?)(?:\n?<\/USER_REQUEST>|$)/)?.[1] ?? content;
 			onEvent({ kind: "user", ts, watch: watchOf(req), textPrefix: req.slice(0, 60) });
 			return;
 		}
 		if (type === "SYSTEM_MESSAGE") {
+			lastPlannerErr = undefined;
 			const name = /\bsender=system\b/.test(content) ? "agy:system" : /\bsender=[0-9a-f]{8}-[0-9a-f-]{27}\b/.test(content) ? "agy:subagent-msg" : "agy:system-message";
 			const subagentErrorId = name === "agy:system" ? /The subagent .+ with id "([0-9a-f]{8}-[0-9a-f-]{27})" encountered an error/.exec(content)?.[1] : undefined;
 			onEvent({ kind: "custom", ts, name, injected: true, ...(subagentErrorId ? { subagentErrorId } : {}) });
 			return;
 		}
 		if (type === "CHECKPOINT") {
+			lastPlannerErr = undefined;
 			const inp = asNum(o.input_tokens), cr = asNum(o.cache_read_tokens), out = asNum(o.output_tokens);
 			onEvent({ kind: "compaction", ts, tokens: inp + cr + out, cr, out });
 			return;
@@ -220,6 +224,9 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 		if (type === "ERROR_MESSAGE") {
 			const err = asStr(o.error) ?? "";
 			onEvent({ kind: "custom", ts, name: "agy:error", injected: true });
+			const dup = Boolean(lastPlannerErr && err.includes(lastPlannerErr));
+			lastPlannerErr = undefined;
+			if (dup) return;
 			onEvent({
 				kind: "turn",
 				ts,
@@ -241,6 +248,7 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 			return;
 		}
 		if (type === "GENERIC") {
+			lastPlannerErr = undefined;
 			const call = pendingCalls.shift();
 			if (includeToolResults && (o.status === "ERROR" || o.status === "INVALID" || o.error)) {
 				onEvent({ kind: "tool_result", ts, toolCallId: call?.id, toolName: call?.name, isError: true, text: asStr(o.error) ?? content });
@@ -267,6 +275,8 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 		pendingCalls = calls.map(c => ({ id: c.id, name: c.name }));
 		const st = (asStr(o.status) ?? "").toUpperCase();
 		const stopReason = st === "ERROR" || st === "FAILED" ? "error" : st === "CANCELED" || st === "CANCELLED" ? "aborted" : calls.length ? "toolUse" : "stop";
+		const errMsg = asStr(o.error);
+		lastPlannerErr = stopReason === "error" && errMsg ? errMsg : undefined;
 		onEvent({
 			kind: "turn",
 			ts,
@@ -281,7 +291,8 @@ function readAgyEvents(file: string, onEvent: (ev: SessionEvent) => void, includ
 			cr,
 			out,
 			stopReason,
-			errorMessage: asStr(o.error),
+			errorMessage: errMsg,
+			statusCode: stopReason === "error" ? httpStatusCodeOf(errMsg) : undefined,
 			calls,
 			text: includeToolResults ? content : undefined,
 		});

@@ -217,6 +217,27 @@ describe("doctor_mode fix: the assistant fixes quietly instead of telling the ow
 		expect(r.handed).toEqual([]);
 	});
 
+	test("fix: defers doctor-fix without marking told while deferFix is true, then runs once it clears", async () => {
+		const r = fixRig("fix");
+		let closed = true, committed = false;
+		r.deps.deferFix = () => closed;
+		r.deps.ledgerPart = {
+			morning: () => (committed ? undefined : { text: "LEDGER-PART", commit: () => { committed = true; } }),
+			news: text => (r.news.push(text), Promise.resolve({ delivered: true })),
+		};
+		await runNight(r.deps);
+		expect(await runMorning(r.deps)).toBe(true);
+		expect(r.handed).toEqual([]);
+		expect(r.news).toEqual(["LEDGER-PART"]);
+		expect(loadStore(dir).told["gateway:restarts"]).toBeUndefined();
+
+		closed = false;
+		expect(await runMorning(r.deps)).toBe(false);
+		expect(r.handed).toHaveLength(1);
+		expect(r.news).toEqual(["LEDGER-PART"]);
+		expect(loadStore(dir).told["gateway:restarts"]?.level).toBe(4);
+	});
+
 	test("createDoctorFix runs in an isolated ephemeral session (not main), keeps quietNote vs [ask]/[fail] escalation, and disposes after turn_end", async () => {
 		const spawned: { opts: OrchOpts; delivered: string[]; stopped: number; workers: number; handlers?: { prompt: (t: string) => void; answer: (t: string) => void; end: (f: boolean) => void } }[] = [];
 		const escalated: string[] = [];

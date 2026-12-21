@@ -47,7 +47,7 @@ export type ReviewContext = {
 // Machine-facing prompt text: English, short.
 export const REVIEW_SYSTEM = "You review the standing instructions of an AI agent. Reply with a JSON array only.";
 const REVIEW_TASK = [
-	"Below are (1) CONTRACT: the text the agent re-reads after every compaction and (2) CODE: rules the code already enforces (id: guard).",
+	"Below are (1) CONTRACT: the text the agent re-reads after every compaction and (2) CODE: rules the code already enforces (id: what it enforces (guard)).",
 	"Find lines in CONTRACT that: conflict with another line (kind conflict), say the same thing as another line, often in another file (kind duplicate), are outdated or no longer meaningful (kind outdated), or contradict a CODE rule (kind contradicts-code).",
 	'For each, give the exact edit. Reply with a JSON array of at most 3 items {"kind": "conflict"|"duplicate"|"outdated"|"contradicts-code", "line": "<the one CONTRACT line to change; kind duplicate: the copy to remove or fold in>", "to": "<the full new text of that line; \\"\\" deletes it>", "other": "<kind conflict or duplicate: the CONTRACT line it conflicts with or repeats; else \\"\\">", "why": "<one plain sentence>"}.',
 	"Copy each line whole and exactly as it is in CONTRACT, one line, never a part or a summary. An item without an exact edit is not used. Report only real problems; reply [] if there are none. Output at most 2000 tokens and nothing but the JSON.",
@@ -82,7 +82,7 @@ export function reviewDue(state: Pick<ReviewState, "lastReviewAt"> | undefined, 
 
 /** The model call input: the contract text (capped) and the enforced rules as the code side. */
 export function buildReviewPrompt(contract: string, language = languageName(lang())): string {
-	const code = ENFORCED_RULES.map(r => `${r.id}: ${r.guard}`).join("\n");
+	const code = ENFORCED_RULES.map(r => `${r.id}: ${r.desc} (${r.guard})`).join("\n");
 	return `${REVIEW_TASK}\nWrite "why" in ${language}: the owner reads it as written. Write "to" in the language of the line it replaces.\n\nCODE:\n${code}\n\nCONTRACT:\n${contract.slice(0, CONTRACT_MAX_CHARS)}`;
 }
 
