@@ -7,7 +7,7 @@ import type { Correction } from "./corrections.ts";
 import type { Schedule } from "./schedule.ts";
 import { fitSubject } from "./card-text.ts";
 import { msg } from "./i18n.ts";
-import { activeEphemeralKeys, admitLessons, correctionBlock, CORRECTIONS_MAX_CHARS, digest, dueAlerts, gateLessons, lessonCandidates, lessonChecks, lessonScore, proseClosedTopics, scheduleBlock, reflectPrompt, repeatedLessons, runEphemeral, runReflectionOnce, sendRepeatAlerts, snapshot } from "./reflect.ts";
+import { activeEphemeralKeys, admitLessons, correctionBlock, CORRECTIONS_MAX_CHARS, digest, dueAlerts, gateLessons, lessonCandidates, lessonChecks, lessonScore, proseClosedTopics, scheduleBlock, reflectPrompt, repeatedLessons, runEphemeral, runReflectionOnce, runReflectionTick, sendRepeatAlerts, snapshot } from "./reflect.ts";
 import { advance, clock } from "./runtime/test-clock.ts";
 import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 
@@ -469,4 +469,22 @@ test("runEphemeral uses lighter reply model on agy, tracks activeEphemeralKeys, 
 	} finally {
 		cfg.orchestrator = savedOrch;
 	}
+});
+
+test("runReflectionTick defers while clamshell-on-battery is true and runs once it clears", async () => {
+	let closed = true, digestCalls = 0;
+	const deps = {
+		sessionFile: () => "",
+		post: async () => {},
+		recipe: () => "",
+		snapshot: async () => undefined,
+		digest: () => { digestCalls++; return undefined; },
+		sendRepeatAlerts: async () => {},
+		defer: () => closed,
+	};
+	expect(await runReflectionTick(deps)).toBe(true);
+	expect(digestCalls).toBe(0);
+	closed = false;
+	expect(await runReflectionTick(deps)).toBe(false);
+	expect(digestCalls).toBe(1);
 });

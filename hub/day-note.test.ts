@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attempt, buildNote, chainVariant, collectInput, dayNoteEnabled, type Known, latestNote, mainSessionFiles, noteWindow, resolveQuick, type Resolution, runDayNote, type RunDeps, validate } from "./day-note.ts";
+import { attempt, buildNote, chainVariant, collectInput, dayNoteEnabled, type Known, latestNote, mainSessionFiles, noteWindow, resolveQuick, type Resolution, runDayNote, runDayNoteTick, type RunDeps, validate } from "./day-note.ts";
 import { cfg } from "./config.ts";
 import { daysDir, kstDay, NOTE_MAX_CHARS, noteFile, parseNote, yesterdayNote } from "./day-note-format.ts";
 import { recallText } from "./orchestrator-parts.ts";
@@ -443,5 +443,29 @@ describe("the pointer to yesterday's note in a new session's first prompt", () =
 		rmSync(file());
 		expect(recallText("")).toBe(plain);
 		expect(yesterdayNote(Date.now(), daysDir())).toBeUndefined();
+	});
+
+	test("runDayNoteTick defers while clamshell-on-battery is true and runs once it clears", async () => {
+		let closed = true, onCalls = 0;
+		const logs: string[] = [];
+		const deps: RunDeps = {
+			now: () => NOW,
+			on: () => { onCalls++; return false; },
+			pinned: () => "",
+			fallback: () => "",
+			dir,
+			stateFile,
+			files: () => [],
+			secrets: () => [],
+			call: async () => ({ text: "", inputTokens: 0, outputTokens: 0 }),
+			language: () => "ko",
+			log: l => logs.push(l),
+		};
+		expect(await runDayNoteTick(deps, async () => {}, () => closed)).toBe(true);
+		expect(onCalls).toBe(0);
+		expect(logs.some(l => l.includes("deferring"))).toBe(true);
+		closed = false;
+		expect(await runDayNoteTick(deps, async () => {}, () => closed)).toBe(false);
+		expect(onCalls).toBe(1);
 	});
 });

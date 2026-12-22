@@ -441,7 +441,7 @@ describe("promptReviewCheck", () => {
 
 	test("uses the gateway helpers it is given", async () => {
 		const { call, prompts } = answer(GOOD);
-		Object.assign(reviewDeps, { call, model: async () => undefined, budgetTight: async () => false });
+		Object.assign(reviewDeps, { call, model: async () => undefined, budgetTight: async () => false, defer: () => false });
 		const findings = await promptReviewCheck({ now: NOW, dataDir: dir, home: root });
 		expect(prompts).toHaveLength(1);
 		expect(findings).toHaveLength(1);
@@ -449,9 +449,17 @@ describe("promptReviewCheck", () => {
 
 	test("a tight budget from the reader means no call", async () => {
 		const { call, prompts } = answer(GOOD);
-		Object.assign(reviewDeps, { call, model: async () => undefined, budgetTight: async () => true });
+		Object.assign(reviewDeps, { call, model: async () => undefined, budgetTight: async () => true, defer: () => false });
 		expect(await promptReviewCheck({ now: NOW, dataDir: dir, home: root })).toEqual([]);
 		expect(prompts).toHaveLength(0);
+	});
+
+	test("clamshell-on-battery defer skips the model call without recording lastReviewAt", async () => {
+		const { call, prompts } = answer(GOOD);
+		const r = await runPromptReview(ctx(call, { defer: () => true }));
+		expect(r.skipped).toBe("battery");
+		expect(prompts).toHaveLength(0);
+		expect(readReviewState(dir)).toBeUndefined();
 	});
 
 	test("review omits owner memory, extraMemory, setups, state, off-features, and recipes while keeping identity, rules, boundaries, lessons, enabled features, and --dry parity", async () => {

@@ -657,6 +657,31 @@ export async function runReflectionOnce(deps: ReflectRunDeps): Promise<Ephemeral
 	return run;
 }
 
+export const DEFER_RETRY_MS = 10 * 60_000;
+
+/** On macOS laptops, DarkWake with the lid closed on battery sleeps again after ~45s and resets long-running LLM TCP streams; detect that state so background LLM jobs can wait until the lid opens or AC connects. */
+export function isClamshellOnBattery(): boolean {
+	if (process.platform !== "darwin") return false;
+	try {
+		const lid = Bun.spawnSync(["ioreg", "-r", "-k", "AppleClamshellState", "-d", "4"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
+		if (lid.exitCode !== 0 || !/"AppleClamshellState"\s*=\s*Yes\b/.test(lid.stdout.toString())) return false;
+		const batt = Bun.spawnSync(["pmset", "-g", "batt"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
+		return batt.exitCode === 0 && /Battery Power/.test(batt.stdout.toString());
+	} catch {
+		return false;
+	}
+}
+
+/** Runs one scheduled reflection tick; returns true when deferred while the laptop lid is closed on battery. */
+export async function runReflectionTick(deps: ReflectRunDeps & { defer?: () => boolean }): Promise<boolean> {
+	if (deps.defer?.()) {
+		log("reflection: deferring self-review while MacBook lid is closed on battery");
+		return true;
+	}
+	await runReflectionOnce(deps);
+	return false;
+}
+
 // `note` tells a running turn what the lessons gate refused (steers the active ephemeral reflect session first, not main). It starts no turn: the 7 turns the refusal started in 7 days (2026-11-05, 1.7M tokens) all answered "-".
 export function startReflection(make: ((o: OrchOpts) => Orchestrator) | undefined, sessionFile: () => string, post: (text: string) => Promise<unknown>, note: (text: string) => void, recipe: () => string, alert?: (text: string) => void): void {
 	let active: EphemeralRun | undefined;
@@ -683,9 +708,22 @@ export function startReflection(make: ((o: OrchOpts) => Orchestrator) | undefine
 		return d.getTime() - Date.now();
 	};
 	const run = async () => {
-		active?.stop();
-		await runReflectionOnce({ make, sessionFile, post, recipe, alert, onActive: (r, who) => { if (r) active = r; else if (active === who) active = undefined; } });
-		trackTimer("reflection", setTimeout(run, next()));
+		const deferred = await runReflectionTick({
+			make,
+			sessionFile,
+			post,
+			recipe,
+			alert,
+			defer: isClamshellOnBattery,
+			onActive: (r, who) => {
+				if (r) {
+					active?.stop();
+					active = r;
+				} else if (active === who) active = undefined;
+			},
+		});
+		const untilNext = next();
+		trackTimer("reflection", setTimeout(run, deferred ? Math.min(DEFER_RETRY_MS, untilNext) : untilNext));
 	};
 	trackTimer("reflection", setTimeout(run, next()));
 }

@@ -43,7 +43,7 @@ const TOOL_ERR: [string, RegExp][] = [
 export const classifyToolError = (text: string): string => TOOL_ERR.find(([, re]) => re.test(text.slice(0, 400)))?.[0] ?? "기타";
 
 const MODEL_ERR: [string, RegExp][] = [
-	["429·한도", /429|rate.?limit|usage limit|quota/i], ["과부하·5xx", /overload|\b5\d\d\b|internal/i], ["중단", /abort|cancel/i],
+	["429·한도", /429|rate.?limit|usage limit|quota/i], ["과부하·5xx", /overload|\b5\d\d\b|\binternal\b/i], ["중단", /abort|cancel/i],
 	["프로세스·스트림", /exited|stream|socket|ECONN|connection|terminated|closed|EPIPE/i], ["시간 초과", /timeout|timed out/i], ["컨텍스트", /context|too long|prompt is too/i],
 ];
 export const classifyModelError = (msg: string): string => MODEL_ERR.find(([, re]) => re.test(msg))?.[0] ?? "기타";

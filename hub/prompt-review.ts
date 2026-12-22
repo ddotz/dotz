@@ -17,6 +17,7 @@ import { lang, msg } from "./i18n.ts";
 import { languageName } from "./language.ts";
 import { bareLine, type Change, editLines, enforcedFindings, type Located, locate, notOne, type PromptCard, promptGrowth, readState, ruleSources, withUndo } from "./prompt-health.ts";
 import { recallContract } from "./recall-contract.ts";
+import { isClamshellOnBattery } from "./reflect.ts";
 
 const DAY_MS = 86_400_000;
 export const REVIEW_EVERY_MS = 7 * DAY_MS;
@@ -30,7 +31,7 @@ export type ReviewKind = (typeof KINDS)[number];
 
 export type ReviewState = { lastReviewAt: number; lastTokens: { input: number; output: number }; lastReviewHash?: string };
 export type ReviewCall = (prompt: string, opts: { maxOutputTokens: number; model?: string }) => Promise<{ text: string; usage: { input: number; output: number } }>;
-export type ReviewSkip = "budget" | "model" | "not-due" | "unchanged";
+export type ReviewSkip = "battery" | "budget" | "model" | "not-due" | "unchanged";
 export type ReviewResult = { findings: Finding[]; tokens: { input: number; output: number }; skipped?: ReviewSkip };
 export type ReviewContext = {
 	now: number;
@@ -40,6 +41,8 @@ export type ReviewContext = {
 	budgetTight: boolean | (() => boolean | Promise<boolean>);
 	/** The install's ordinary model selector ("<model>" or "<model>:<effort>"); undefined = the helper's default small model. */
 	model: string | undefined;
+	/** True while the laptop lid is closed on battery so the review skips its network call and tries again on the next run. */
+	defer?: boolean | (() => boolean);
 	force?: boolean;
 	log?: (line: string) => void;
 };
@@ -225,6 +228,8 @@ export async function runPromptReview(ctx: ReviewContext): Promise<ReviewResult>
 	const pkg = join(import.meta.dir, ".."), read = reviewContract(ctx.dataDir, pkg), contract = fitContract(read);
 	const contractHash = contractHashOf(contract);
 	if (!ctx.force && prevState?.lastReviewHash && prevState.lastReviewHash === contractHash) return { findings: [], tokens: none, skipped: "unchanged" };
+	const deferred = typeof ctx.defer === "function" ? ctx.defer() : ctx.defer;
+	if (!ctx.force && deferred) return { findings: [], tokens: none, skipped: "battery" };
 	const tight = typeof ctx.budgetTight === "function" ? await ctx.budgetTight() : ctx.budgetTight;
 	if (tight) return { findings: [], tokens: none, skipped: "budget" };
 
@@ -280,6 +285,7 @@ export const reviewDeps = {
 		const { estimateOf } = await import("./lanes.ts");
 		return (await budgetProblem("prompt-review", estimateOf(undefined), false)) !== undefined;
 	},
+	defer: isClamshellOnBattery,
 	call: (async (prompt, opts) => {
 		const { callModel } = await import("./outlang.ts");
 		const r = await callModel(REVIEW_SYSTEM, prompt, { model: opts.model, timeoutMs: 180_000 });
@@ -290,7 +296,7 @@ export const reviewDeps = {
 /** The doctor check: the review with the gateway's model, budget reader and ordinary model. */
 // A dry doctor run (`bun hub/doctor.ts --dry`) never spends a model call.
 export const promptReviewCheck: DoctorCheck = async ctx =>
-	ctx.dry ? [] : (await runPromptReview({ now: ctx.now, dataDir: ctx.dataDir, call: reviewDeps.call, budgetTight: reviewDeps.budgetTight, model: await reviewDeps.model() })).findings;
+	ctx.dry ? [] : (await runPromptReview({ now: ctx.now, dataDir: ctx.dataDir, call: reviewDeps.call, budgetTight: reviewDeps.budgetTight, defer: reviewDeps.defer, model: await reviewDeps.model() })).findings;
 
 if (import.meta.main && process.argv.includes("--dry")) {
 	const dataDir = process.env.DOTZ_DIR ?? join(homedir(), ".dotz");

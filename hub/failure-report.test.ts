@@ -457,4 +457,10 @@ describe("shadow Claude sessions, merged wake labels and agy worker completion",
 		expect(cls(r.errorTurns, "프로세스·스트림")).toMatchObject({ count: 1, tokens: 5050 });
 		expect(cls(r.errorTurns, "과부하·5xx")).toMatchObject({ count: 1, tokens: 0 });
 	});
+
+	test("classifyModelError does not match v1internal URLs as 5xx while still matching real internal errors", () => {
+		expect(classifyModelError('API error (attempt 1): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": read tcp 192.168.0.1:59962->172.217.116.4:443: read: connection reset by peer')).toBe("프로세스·스트림");
+		expect(classifyModelError("Internal Server Error")).toBe("과부하·5xx");
+		expect(classifyModelError("API error: INTERNAL error while generating response")).toBe("과부하·5xx");
+	});
 });

@@ -16,7 +16,7 @@ import { type Send, morningExtra, startLedger } from "./ledger-tick.ts";
 import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 import { promptHealth, runPromptHealth } from "./prompt-health.ts";
 import { promptReviewCheck } from "./prompt-review.ts";
-import { type EphemeralRun, runEphemeral } from "./reflect.ts";
+import { DEFER_RETRY_MS, type EphemeralRun, isClamshellOnBattery, runEphemeral } from "./reflect.ts";
 import { trackTimer } from "./shutdown.ts";
 import { watchSubject } from "./watch-ask.ts";
 import { HARNESS_RETRY_TITLE, SELF_UPDATE_CARD_TITLE } from "./worklog-kind.ts";
@@ -376,20 +376,7 @@ async function tellOwnerPartFirst(d: Deps, part: { text: string; commit: () => v
  * covers it), and posts the one item (or only a log line). The owner's part (ledgerPart) goes out first as news of its own, the doctor's item
  * after it. With the doctor off only the owner's part is left.
  */
-const DEFER_RETRY_MS = 10 * 60_000;
-
-/** On macOS laptops, DarkWake with the lid closed on battery sleeps again after ~45s and resets long-running LLM TCP streams; detect that state so `doctor-fix` can wait until the lid opens or AC connects. */
-export function isClamshellOnBattery(): boolean {
-	if (process.platform !== "darwin") return false;
-	try {
-		const lid = Bun.spawnSync(["ioreg", "-r", "-k", "AppleClamshellState", "-d", "4"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
-		if (lid.exitCode !== 0 || !/"AppleClamshellState"\s*=\s*Yes\b/.test(lid.stdout.toString())) return false;
-		const batt = Bun.spawnSync(["pmset", "-g", "batt"], { stdout: "pipe", stderr: "ignore", timeout: 2_000 });
-		return batt.exitCode === 0 && /Battery Power/.test(batt.stdout.toString());
-	} catch {
-		return false;
-	}
-}
+export { isClamshellOnBattery };
 
 export async function runMorning(d: Deps): Promise<boolean> {
 	if (off(d) && !d.ledgerPart) return false;

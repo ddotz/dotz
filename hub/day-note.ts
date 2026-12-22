@@ -12,6 +12,7 @@ import { maskSecrets, secretFileValues } from "./public-scrub.ts";
 import { extractPairs, type Pair, sessionHeader } from "./recall-extract.ts";
 import { readLines } from "./recall-index.ts";
 import { renderState } from "./recall-parts.ts";
+import { DEFER_RETRY_MS, isClamshellOnBattery } from "./reflect.ts";
 import { defaultForRole } from "./role-defaults.ts";
 import { OMO } from "./runtime/omo-hosts.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
@@ -413,6 +414,20 @@ const realDeps = (): RunDeps => ({
 	log,
 });
 
+/** Runs one scheduled day-note tick; returns true when deferred while the laptop lid is closed on battery. */
+export async function runDayNoteTick(deps: RunDeps, sleep: (ms: number) => Promise<void>, defer: () => boolean = isClamshellOnBattery): Promise<boolean> {
+	if (defer()) {
+		deps.log("day note: deferring while MacBook lid is closed on battery");
+		return true;
+	}
+	try {
+		await runDayNote(deps, sleep, deps.now() + RETRY_WINDOW_MS);
+	} catch (e) {
+		deps.log(`day note: skipped (${(e as Error).message})`);
+	}
+	return false;
+}
+
 /** Arms the nightly timer (day_note.at, default 04:36, "off" = none). Whether it writes is read at each run, so the switch needs no restart. */
 export function startDayNote(): void {
 	const at = String(conf().at ?? DEFAULTS.day_note_at);
@@ -426,12 +441,9 @@ export function startDayNote(): void {
 	};
 	const sleep = (ms: number) => new Promise<void>(r => trackTimer("day-note-retry", setTimeout(r, ms)));
 	const run = async () => {
-		try {
-			await runDayNote(realDeps(), sleep, Date.now() + RETRY_WINDOW_MS);
-		} catch (e) {
-			log(`day note: skipped (${(e as Error).message})`);
-		}
-		trackTimer("day-note", setTimeout(run, next()));
+		const deferred = await runDayNoteTick(realDeps(), sleep);
+		const untilNext = next();
+		trackTimer("day-note", setTimeout(run, deferred ? Math.min(DEFER_RETRY_MS, untilNext) : untilNext));
 	};
 	trackTimer("day-note", setTimeout(run, next()));
 }
