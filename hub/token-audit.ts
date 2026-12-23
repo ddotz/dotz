@@ -342,11 +342,11 @@ export function findingsOf(results: Stats[], exhaust: Exhaust[] = [], asked: (s:
 				sortedWakes[0]?.[0] === "agy:subagent-msg" || Boolean(subWake && (subWake.n * 2 >= wakeN || (tokens > 0 && subWake.tokens * 2 >= tokens)));
 			F.push({
 				flag: wakeN >= 10 || cost >= 5, kind: "헛깨움", who,
-				tip: subagentWakePrimary ? "병렬 워커를 run_workflow(parallel)로 묶기" : "알림을 소스에서 거르기",
+				tip: subagentWakePrimary ? "3+·합류형 병렬 워커를 run_workflow(parallel)로 묶기" : "알림을 소스에서 거르기",
 				what: `할 일 없이 깨어난 턴 ${wakeN}회`, amount: `${M(tokens)} tok, ${usd(cost)}`, save: cost, cost, tokens,
 				evidence: sortedWakes.map(([k, w]) => (w.cost > 0 ? `${k} ${w.n}회 ${usd(w.cost)}` : `${k} ${w.n}회 ${M(w.tokens)} tok (${usd(w.cost)})`)).join(", "),
 				fix: subagentWakePrimary
-					? `제안: 병렬 invoke_subagent(2개 이상) 대신 run_workflow(parallel)로 묶어 워커별 개별 헛깨움을 없애세요 - 예상 절감 ~${M(tokens)} tok (${usd(cost)}). 병렬 실행 자체는 그대로라 성능 영향 없음`
+					? `제안: 3개 이상 대형 팬아웃이나 합류형 병렬 작업은 invoke_subagent 대신 run_workflow(parallel)로 묶어 워커별 개별 헛깨움을 없애세요 - 예상 절감 ~${M(tokens)} tok (${usd(cost)}). 병렬 실행 자체는 그대로라 성능 영향 없음`
 					: `제안: 반응할 필요 없는 알림(모니터링 라인·완료 알림 중복)을 소스에서 걸러 세션을 깨우지 않게 - 예상 절감 ~${usd(cost)}. 실제 일을 시키는 이벤트는 그대로라 성능 영향 없음`,
 			});
 		}

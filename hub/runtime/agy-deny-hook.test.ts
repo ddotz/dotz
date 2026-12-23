@@ -18,8 +18,8 @@ test("AGY_ORCHESTRATOR_ASYNC encodes the 4/5 tool-step, subagent model, and rese
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("<250K");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("dotz_lane");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain("run_workflow");
-	expect(AGY_ORCHESTRATOR_ASYNC).toContain("2+ independent parallel fan-outs");
-	expect(AGY_ORCHESTRATOR_ASYNC).toContain("ONLY for a single worker");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("1-2 independent workers");
+	expect(AGY_ORCHESTRATOR_ASYNC).toContain("3+ parallel fan-outs or join-all fan-outs");
 	expect(AGY_ORCHESTRATOR_ASYNC).toContain(`TypeName: "${WORKER_AGENT}"`);
 	expect(AGY_ORCHESTRATOR_ASYNC.length).toBeLessThanOrEqual(860);
 });
@@ -371,7 +371,7 @@ test("agyDenyReason warns a subagent once at 260K, allows 300K-379K wrap-up, and
 	}
 });
 
-test("agyDenyReason blocks parallel invoke_subagent fan-out in orchestrator while preventing false positives across requests, pipelines, retries, image-generator, lanes, and subagents", async () => {
+test("agyDenyReason allows up to 2 parallel invoke_subagent calls per orchestrator turn and blocks 3+ fan-out while preserving exemptions", async () => {
 	const data = mkdtempSync(join(tmpdir(), "agy-par-sub-data-"));
 	const geminiDir = mkdtempSync(join(tmpdir(), "agy-par-sub-gemini-"));
 	const writeTx = (convId: string, lines: Record<string, unknown>[]) => {
@@ -400,37 +400,76 @@ test("agyDenyReason blocks parallel invoke_subagent fan-out in orchestrator whil
 		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W1", Prompt: "x" } }, data, data, "", false, t0, { conversationId: "orch-single", geminiDir }),
 	).toBeUndefined();
 
-	writeTx("orch-batch", [
+	writeTx("orch-batch-2", [
 		{ type: "USER_INPUT", status: "DONE", content: "audit two modules" },
 		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("research")] },
 	]);
-	const batchDeny = await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W1", Prompt: "x" } }, data, data, "", false, t0, {
-		conversationId: "orch-batch",
-		geminiDir,
-	});
-	expect(batchDeny).toContain("run_workflow(parallel)");
+	expect(
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W1", Prompt: "x" } }, data, data, "", false, t0, { conversationId: "orch-batch-2", geminiDir }),
+	).toBeUndefined();
 
-	writeTx("orch-self-batch", [
+	writeTx("orch-self-batch-2", [
 		{ type: "USER_INPUT", status: "DONE", content: "run two mcp workers" },
 		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("self"), subCall("self")] },
 	]);
 	expect(
-		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "self", Role: "M1", Prompt: "x" } }, data, data, "", false, t0, { conversationId: "orch-self-batch", geminiDir }),
-	).toContain("run_workflow(parallel)");
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "self", Role: "M1", Prompt: "x" } }, data, data, "", false, t0, { conversationId: "orch-self-batch-2", geminiDir }),
+	).toBeUndefined();
 
-	writeTx("orch-seq-same-turn", [
-		{ type: "USER_INPUT", status: "DONE", content: "do two things" },
+	writeTx("orch-seq-2", [
+		{ type: "USER_INPUT", status: "DONE", content: "do two things sequentially" },
 		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker")] },
 		createdStep("sub-1"),
 		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker")] },
 	]);
 	expect(
-		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W2", Prompt: "y" } }, data, data, "", false, t0, { conversationId: "orch-seq-same-turn", geminiDir }),
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W2", Prompt: "y" } }, data, data, "", false, t0, { conversationId: "orch-seq-2", geminiDir }),
+	).toBeUndefined();
+
+	writeTx("orch-batch-3", [
+		{ type: "USER_INPUT", status: "DONE", content: "audit three modules" },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("research"), subCall("dotz-worker")] },
+	]);
+	const batchDeny = await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W1", Prompt: "x" } }, data, data, "", false, t0, {
+		conversationId: "orch-batch-3",
+		geminiDir,
+	});
+	expect(batchDeny).toContain("3개 이상");
+	expect(batchDeny).toContain("run_workflow(parallel)");
+
+	writeTx("orch-self-batch-3", [
+		{ type: "USER_INPUT", status: "DONE", content: "run three mcp workers" },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("self"), subCall("self"), subCall("self")] },
+	]);
+	expect(
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "self", Role: "M1", Prompt: "x" } }, data, data, "", false, t0, { conversationId: "orch-self-batch-3", geminiDir }),
+	).toContain("run_workflow(parallel)");
+
+	writeTx("orch-seq-3", [
+		{ type: "USER_INPUT", status: "DONE", content: "do three things" },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("research")] },
+		createdStep("sub-1"),
+		createdStep("sub-2"),
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker")] },
+	]);
+	expect(
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W3", Prompt: "z" } }, data, data, "", false, t0, { conversationId: "orch-seq-3", geminiDir }),
+	).toContain("run_workflow(parallel)");
+
+	writeTx("orch-seq-1-then-2", [
+		{ type: "USER_INPUT", status: "DONE", content: "one then two" },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker")] },
+		createdStep("sub-1"),
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("research")] },
+	]);
+	expect(
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W2", Prompt: "y" } }, data, data, "", false, t0, { conversationId: "orch-seq-1-then-2", geminiDir }),
 	).toContain("run_workflow(parallel)");
 
 	writeTx("orch-retry-single", [
-		{ type: "USER_INPUT", status: "DONE", content: "do two things" },
-		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("dotz-worker")] },
+		{ type: "USER_INPUT", status: "DONE", content: "do three things then retry one" },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("dotz-worker"), subCall("dotz-worker")] },
+		deniedStep(),
 		deniedStep(),
 		deniedStep(),
 		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker")] },
@@ -439,22 +478,36 @@ test("agyDenyReason blocks parallel invoke_subagent fan-out in orchestrator whil
 		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W1", Prompt: "x" } }, data, data, "", false, t0, { conversationId: "orch-retry-single", geminiDir }),
 	).toBeUndefined();
 
+	writeTx("orch-retry-pair", [
+		{ type: "USER_INPUT", status: "DONE", content: "do three things then retry two" },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("dotz-worker"), subCall("dotz-worker")] },
+		deniedStep(),
+		deniedStep(),
+		deniedStep(),
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("research")] },
+	]);
+	expect(
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W1", Prompt: "x" } }, data, data, "", false, t0, { conversationId: "orch-retry-pair", geminiDir }),
+	).toBeUndefined();
+
 	writeTx("orch-two-requests", [
 		{ type: "USER_INPUT", status: "DONE", content: "request 1" },
-		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker")] },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("research")] },
 		createdStep("sub-1"),
+		createdStep("sub-2"),
 		{ type: "PLANNER_RESPONSE", status: "DONE", content: "[later]" },
-		{ type: "USER_INPUT", status: "DONE", content: "request 2 while sub-1 is running" },
+		{ type: "USER_INPUT", status: "DONE", content: "request 2 while sub-1/2 are running" },
 		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("research")] },
 	]);
 	expect(
-		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "research", Role: "R2", Prompt: "y" } }, data, data, "", false, t0, { conversationId: "orch-two-requests", geminiDir }),
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "research", Role: "R3", Prompt: "y" } }, data, data, "", false, t0, { conversationId: "orch-two-requests", geminiDir }),
 	).toBeUndefined();
 
 	writeTx("orch-pipeline", [
 		{ type: "USER_INPUT", status: "DONE", content: "stage 1 then stage 2" },
-		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("research")] },
-		createdStep("sub-stage1"),
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("research"), subCall("research")] },
+		createdStep("sub-stage1a"),
+		createdStep("sub-stage1b"),
 		{ type: "PLANNER_RESPONSE", status: "DONE", content: "[later]" },
 		{ type: "SYSTEM_MESSAGE", status: "DONE", content: "[Message] sender=01a1a03d-89dd-74a5-a67c-02759cfe1bde stage 1 done" },
 		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker")] },
@@ -464,28 +517,28 @@ test("agyDenyReason blocks parallel invoke_subagent fan-out in orchestrator whil
 	).toBeUndefined();
 
 	writeTx("orch-img-parallel", [
-		{ type: "USER_INPUT", status: "DONE", content: "draw two images" },
-		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("image-generator"), subCall("image-generator")] },
+		{ type: "USER_INPUT", status: "DONE", content: "draw three images" },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("image-generator"), subCall("image-generator"), subCall("image-generator")] },
 	]);
 	expect(
 		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "image-generator", Role: "Img1", Prompt: "a" } }, data, data, "", false, t0, { conversationId: "orch-img-parallel", geminiDir }),
 	).toBeUndefined();
 
-	writeTx("orch-img-plus-worker", [
-		{ type: "USER_INPUT", status: "DONE", content: "draw one image and fix one bug" },
+	writeTx("orch-img-plus-workers", [
+		{ type: "USER_INPUT", status: "DONE", content: "draw one image and run two workers" },
 		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("image-generator")] },
 		createdStep("sub-img"),
-		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker")] },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker"), subCall("research")] },
 	]);
 	expect(
-		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "Fix", Prompt: "b" } }, data, data, "", false, t0, { conversationId: "orch-img-plus-worker", geminiDir }),
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "Fix", Prompt: "b" } }, data, data, "", false, t0, { conversationId: "orch-img-plus-workers", geminiDir }),
 	).toBeUndefined();
 
 	expect(
-		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "LaneW", Prompt: "x" } }, data, data, "demo", false, t0, { conversationId: "orch-batch", geminiDir }),
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "LaneW", Prompt: "x" } }, data, data, "demo", false, t0, { conversationId: "orch-batch-3", geminiDir }),
 	).toBeUndefined();
 	expect(
-		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "NestedW", Prompt: "x" } }, data, data, "", true, t0, { conversationId: "orch-batch", geminiDir }),
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "NestedW", Prompt: "x" } }, data, data, "", true, t0, { conversationId: "orch-batch-3", geminiDir }),
 	).toBeUndefined();
 
 	writeTx("orch-unflushed", [{ type: "USER_INPUT", status: "DONE", content: "first turn before planner flush" }]);
@@ -494,14 +547,32 @@ test("agyDenyReason blocks parallel invoke_subagent fan-out in orchestrator whil
 	).toBeUndefined();
 	expect(
 		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W2", Prompt: "y" } }, data, data, "", false, t0 + 100, { conversationId: "orch-unflushed", geminiDir }),
+	).toBeUndefined();
+	expect(
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W3", Prompt: "z" } }, data, data, "", false, t0 + 200, { conversationId: "orch-unflushed", geminiDir }),
 	).toContain("run_workflow(parallel)");
+	expect(
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W3-after-ttl", Prompt: "z" } }, data, data, "", false, t0 + 5_100, { conversationId: "orch-unflushed", geminiDir }),
+	).toBeUndefined();
 	writeTx("orch-unflushed", [
 		{ type: "USER_INPUT", status: "DONE", content: "first turn before planner flush" },
 		{ type: "USER_INPUT", status: "DONE", content: "second owner request immediately" },
 	]);
 	expect(
-		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W3", Prompt: "z" } }, data, data, "", false, t0 + 200, { conversationId: "orch-unflushed", geminiDir }),
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W4", Prompt: "w" } }, data, data, "", false, t0 + 300, { conversationId: "orch-unflushed", geminiDir }),
 	).toBeUndefined();
+
+	writeTx("orch-unflushed-after-1", [
+		{ type: "USER_INPUT", status: "DONE", content: "first turn" },
+		{ type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [subCall("dotz-worker")] },
+		createdStep("sub-1"),
+	]);
+	expect(
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W2", Prompt: "y" } }, data, data, "", false, t0, { conversationId: "orch-unflushed-after-1", geminiDir }),
+	).toBeUndefined();
+	expect(
+		await agyDenyReason({ name: "invoke_subagent", args: { TypeName: "dotz-worker", Role: "W3", Prompt: "z" } }, data, data, "", false, t0 + 100, { conversationId: "orch-unflushed-after-1", geminiDir }),
+	).toContain("run_workflow(parallel)");
 
 	const hookDir = mkdtempSync(join(tmpdir(), "agy-par-hook-"));
 	installPlugin(hookDir);
@@ -514,6 +585,16 @@ test("agyDenyReason blocks parallel invoke_subagent fan-out in orchestrator whil
 		});
 		return JSON.parse(await new Response(p.stdout).text());
 	};
-	expect(await runHook("orch-batch", { TypeName: "dotz-worker", Role: "W1", Prompt: "x" })).toMatchObject({ decision: "deny", reason: expect.stringContaining("run_workflow(parallel)") });
+	expect(await runHook("orch-batch-3", { TypeName: "dotz-worker", Role: "W1", Prompt: "x" })).toMatchObject({ decision: "deny", reason: expect.stringContaining("run_workflow(parallel)") });
+	expect(await runHook("orch-batch-2", { TypeName: "dotz-worker", Role: "W1", Prompt: "x" })).toEqual({ decision: "allow" });
 	expect(await runHook("orch-single", { TypeName: "dotz-worker", Role: "W1", Prompt: "x" })).toEqual({ decision: "allow" });
+
+	writeTx("orch-unflushed-race", [{ type: "USER_INPUT", status: "DONE", content: "concurrent unflushed 3-way burst" }]);
+	const raceResults = await Promise.all([
+		runHook("orch-unflushed-race", { TypeName: "dotz-worker", Role: "W1", Prompt: "a" }),
+		runHook("orch-unflushed-race", { TypeName: "dotz-worker", Role: "W2", Prompt: "b" }),
+		runHook("orch-unflushed-race", { TypeName: "dotz-worker", Role: "W3", Prompt: "c" }),
+	]);
+	expect(raceResults.filter(r => r.decision === "allow")).toHaveLength(2);
+	expect(raceResults.filter(r => r.decision === "deny" && String(r.reason).includes("run_workflow(parallel)"))).toHaveLength(1);
 });

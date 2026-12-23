@@ -476,7 +476,7 @@ test("findingsOf recommends run_workflow(parallel) when agy:subagent-msg is the 
 	expect(agyWakeFinding).toBeDefined();
 	expect(agyWakeFinding?.flag).toBe(true);
 	expect(agyWakeFinding?.tip).toContain("run_workflow(parallel)");
-	expect(agyWakeFinding?.fix).toContain("병렬 invoke_subagent(2개 이상) 대신 run_workflow(parallel)");
+	expect(agyWakeFinding?.fix).toContain("3개 이상 대형 팬아웃이나 합류형 병렬 작업은 invoke_subagent 대신 run_workflow(parallel)");
 	expect(agyWakeFinding?.fix).not.toContain("모니터링 라인");
 	expect(agyWakeFinding?.evidence).toContain("agy:subagent-msg 10회");
 

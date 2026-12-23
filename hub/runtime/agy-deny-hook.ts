@@ -28,8 +28,9 @@ const TASK_POLL_FILE = "agy-task-poll.json";
 const SUBAGENT_CTX_WARN_TTL_MS = 2 * 60 * 60_000;
 const SUBAGENT_CTX_WARN_FILE = "agy-subagent-ctx-warn.json";
 const SUBAGENT_CTX_TAIL_BYTES = 32_768;
+const PARALLEL_SUBAGENT_MAX = 2;
 const PARALLEL_SUBAGENT_DENY =
-	"같은 턴에서 invoke_subagent를 2개 이상 병렬로 띄우면 워커별 개별 완료 알림으로 [later] 헛깨움이 반복돼요. 2개 이상 독립 병렬 작업은 run_workflow(parallel)로 묶어 한 번에 완료 알림을 받으세요. 단일 워커 위임만 invoke_subagent를 사용하세요.";
+	"같은 턴에서 invoke_subagent를 3개 이상 병렬로 띄우면 워커별 개별 완료 알림으로 [later] 헛깨움이 반복돼요. 3개 이상 병렬 팬아웃은 run_workflow(parallel)로 묶어 한 번에 완료 알림을 받으세요. (서로 독립된 2개 병렬이나 먼저 끝난 결과를 즉시 보고해야 하는 경우는 invoke_subagent 가능)";
 const PARALLEL_SUBAGENT_TAIL_BYTES = 65_536;
 const PARALLEL_SUBAGENT_BURST_MS = 5_000;
 const PARALLEL_SUBAGENT_TTL_MS = 5 * 60_000;
@@ -489,15 +490,7 @@ function pruneBurstLocks(dir: string, now: number): void {
 	}
 }
 
-function claimParallelTurnBurst(dataDir: string, key: string, now: number): boolean {
-	const dir = join(dataDir, "state", PARALLEL_SUBAGENT_DIR);
-	const safe = key.replace(/[^A-Za-z0-9_.-]/g, "_");
-	const file = join(dir, `${safe}.lock`);
-	try {
-		mkdirSync(dir, { recursive: true });
-	} catch {
-		return false;
-	}
+function tryClaimBurstSlot(dir: string, file: string, now: number): boolean {
 	try {
 		const fd = openSync(file, "wx");
 		try {
@@ -506,26 +499,41 @@ function claimParallelTurnBurst(dataDir: string, key: string, now: number): bool
 			closeSync(fd);
 		}
 		pruneBurstLocks(dir, now);
-		return false;
+		return true;
 	} catch (e) {
-		if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return false;
+		if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return true;
 	}
 	let prev = Number.NaN;
 	try {
 		const raw = readFileSync(file, "utf8").trim();
 		prev = raw ? Number(raw) : now;
 	} catch {
-		return false;
+		return true;
 	}
-	if (Number.isFinite(prev) && now - prev < PARALLEL_SUBAGENT_BURST_MS) return true;
+	if (Number.isFinite(prev) && now - prev < PARALLEL_SUBAGENT_BURST_MS) return false;
 	try {
 		const tmp = `${file}.${process.pid}.tmp`;
 		writeFileSync(tmp, String(now));
 		renameSync(tmp, file);
 	} catch {
+		return true;
+	}
+	return true;
+}
+
+function claimParallelTurnBurst(dataDir: string, key: string, now: number, maxSlots: number): boolean {
+	if (maxSlots <= 0) return true;
+	const dir = join(dataDir, "state", PARALLEL_SUBAGENT_DIR);
+	const safe = key.replace(/[^A-Za-z0-9_.-]/g, "_");
+	try {
+		mkdirSync(dir, { recursive: true });
+	} catch {
 		return false;
 	}
-	return false;
+	for (let slot = 0; slot < maxSlots; slot++) {
+		if (tryClaimBurstSlot(dir, join(dir, `${safe}.${slot}.lock`), now)) return false;
+	}
+	return true;
 }
 
 function parallelSubagentDenyReason(
@@ -592,8 +600,10 @@ function parallelSubagentDenyReason(
 		priorCreated += Math.max(0, Math.min(g.nonExemptCalls, g.created - g.exemptCalls));
 	}
 	const currentBatch = inFlight ? last!.nonExemptCalls : 1;
-	if (priorCreated + currentBatch >= 2) return PARALLEL_SUBAGENT_DENY;
-	if (!inFlight && claimParallelTurnBurst(dataDir, `${conversationId}:${boundaryBytes}`, now)) return PARALLEL_SUBAGENT_DENY;
+	if (priorCreated + currentBatch > PARALLEL_SUBAGENT_MAX) return PARALLEL_SUBAGENT_DENY;
+	if (!inFlight && claimParallelTurnBurst(dataDir, `${conversationId}:${boundaryBytes}:${priorCreated}`, now, PARALLEL_SUBAGENT_MAX - priorCreated)) {
+		return PARALLEL_SUBAGENT_DENY;
+	}
 	return undefined;
 }
 
