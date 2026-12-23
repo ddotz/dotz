@@ -254,7 +254,11 @@ export function createSnapshotSender(deps: SnapshotSenderDeps) {
 			}
 			try {
 				const src = await deps.detail?.(tag);
-				if (src && newestReport(buildDetail(src, now)) > w.report && now - w.sentAt >= DETAIL_GAP_MS) await postDetail(c, tag);
+				if (!src) {
+					watched.delete(tag);
+					continue;
+				}
+				if (newestReport(buildDetail(src, now)) > w.report && now - w.sentAt >= DETAIL_GAP_MS) await postDetail(c, tag);
 			} catch (e) {
 				log(`jandi: project detail not re-sent (${(e as Error)?.message || "error"})`);
 			}

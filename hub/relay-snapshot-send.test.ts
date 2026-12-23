@@ -490,6 +490,39 @@ describe("one project's detail, asked over the room", () => {
 		expect(lastList(state)).toEqual(["프로젝트B"]);
 	});
 
+	test("when a project watched under an old chat tag is hidden or deleted by its project tag, refreshWatched evicts the stale chat tag immediately", async () => {
+		const PTAG = projectTag("dir:~/a");
+		const queried: string[] = [];
+		let gone = false;
+		let now = 1_000_000;
+		const posts: string[] = [];
+		const sender = createSnapshotSender({
+			config: () => cfg(),
+			build: () => buildSnapshot(gone ? listed("프로젝트B") : listed("프로젝트A", "프로젝트B"), now),
+			detail: tag => {
+				queried.push(tag);
+				return !gone && (tag === TAG || tag === PTAG) ? detailSrc() : undefined;
+			},
+			write: () => {
+				gone = true;
+			},
+			post: async text => {
+				posts.push(text);
+			},
+			now: () => now,
+			store: snapshotFileStore(join(dir, "snapshot.json")),
+		});
+		await sender.answer(TAG, { op: "get" });
+		queried.length = 0;
+		await sender.answer(PTAG, { op: "set", field: "hidden", value: true });
+		expect(queried).toEqual([PTAG, TAG]);
+		queried.length = 0;
+		now += TICK_MS;
+		await sender.tick();
+		expect(queried).toEqual([]);
+		expect(posts.length).toBeGreaterThanOrEqual(2);
+	});
+
 	test("the detail says whether the project has a work channel, so the reader offers delete for one and hide for one without", async () => {
 		const { state, sender } = rig();
 		state.src = detailSrc({ channel: true });

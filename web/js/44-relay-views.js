@@ -8,7 +8,10 @@ async function rvLoad(t, quiet) {
     try {
       const r = await api(`${relayApi(t)}/status`);
       c.snap = r && r.snapshot ? r.snapshot : null; c.rcv = (r && r.received_at) || 0; c.err = "";
-      for (const p of c.snap ? [...c.snap.projects, ...c.snap.sessions.map(rvSessChat)] : []) if (p.chat) relayProjT(t, p);   // its projects' and sessions' chats are named before one of them is drawn
+      for (const p of c.snap ? [...c.snap.projects, ...c.snap.sessions.map(rvSessChat)] : []) {
+        if (p.chat) relayProjT(t, p);
+        if (p.tag) relayProjT(t, p, p.tag);
+      }
     } catch (e) { c.err = e.message; }
     c.loaded = true; c.at = Date.now();
   })().finally(() => { c.flight = null; });
@@ -106,7 +109,7 @@ async function rvpDetail(t) {
 function rvpView(t, r, waiting) {
   const d = r.detail, pc = relayPc(t), snap = (RV.by[pc] || {}).snap, tag = t.slice(pc.length + 1);
   // Its chat: that project's conversation there, or that computer's chat for one with none (a screen asked by a chat tag is that chat itself).
-  const sp = snap && snap.projects.find(p => (p.tag || p.chat) === tag), chat = !sp ? t : sp.chat ? relayProjT(pc, sp) : pc;
+  const sp = snap && snap.projects.find(p => p.tag === tag || p.chat === tag), chat = !sp ? t : sp.chat ? relayProjT(pc, sp) : pc;
   const relay = { pc, chat, supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;

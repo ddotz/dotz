@@ -325,6 +325,16 @@ describe("a relayed computer chosen, read-only screens", () => {
 		await waitFor(`current === "chat" && target === "relay:jandi:work" && !document.querySelector("dialog[open]")`);
 	});
 
+	test("opening a project screen directly by its project tag shows the project name from the snapshot before detail arrives", async () => {
+		snap = { ...snapshot(), projects: [{ key: "dir:~/Code/site", name: "회사 사이트", tag: PTAG }] };
+		detail = null;
+		await open();
+		await waitFor(`typeof S !== "undefined" && S`);
+		await run(`go("project", ${JSON.stringify(PTAG_T)})`);
+		await waitFor(`current === "project" && PM.key === ${JSON.stringify(PTAG_T)} && RV.by["relay:jandi:work"]?.loaded && document.querySelector("#v-project .pmv-title")?.textContent === "회사 사이트"`);
+		expect(await ev<string>(`document.querySelector("#v-project .pmv-title")?.textContent`)).toBe("회사 사이트");
+	});
+
 	test("모니터링 lists its monitors, not this computer's, without run or pause buttons", async () => {
 		await relayOpen();
 		const text = await show("monitoring");
@@ -463,6 +473,17 @@ describe("a relayed computer chosen, the chat list", () => {
 		await waitFor(`chatList && document.querySelector('#chat-convo .cv-row[data-t="relay:jandi:work"]')`);
 		await run(`document.querySelector('#chat-convo .cv-row[data-t="relay:jandi:work"]').click()`);
 		await waitFor(`!chatList && current === "chat" && target === "relay:jandi:work"`);
+	});
+
+	test("in the chat list a project with a project tag and no conversation opens its project screen", async () => {
+		snap = { ...snapshot(), projects: [{ key: "dir:~/Code/site", name: "회사 사이트", tag: PTAG }] };
+		await relayOpen();
+		await run(`go("chat", "list")`);
+		const row = `document.querySelector('#chat-convo .cv-row[data-k="rv:p:dir:~/Code/site"]')`;
+		await waitFor(`chatList && RV.by["relay:jandi:work"]?.loaded && !!${row}`);
+		expect(await ev<boolean>(`!!${row}.dataset.t`)).toBe(false);
+		await run(`${row}.click()`);
+		await waitFor(`current === "project" && PM.key === ${JSON.stringify(PTAG_T)} && document.querySelector("#v-project").textContent.includes("메인 페이지 개편 중")`);
 	});
 
 	test("a live session in 진행 중 opens that session's chat, and what is written there goes to that session; one without a chat tag opens its 홈", async () => {
