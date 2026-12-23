@@ -123,7 +123,7 @@ export function ownerGate(agent: boolean, ask: Ask, ownerMessage: unknown, now =
 	if (!id) return denied("send owner_message with the mid, message_id or exact text of the owner's message in the inbox");
 	const text = id.normalize("NFC").replace(/\s+/g, " ");
 	const events = tailEvents(paths.inbox);
-	const isMsg = (x: Record<string, any>) => x.kind === "message" || x.kind === "lane_message";
+	const isMsg = (x: (typeof events)[number]) => x.kind === "message" || x.kind === "lane_message";
 	const e =
 		events.findLast(x => isMsg(x) && (x.mid === id || x.message_id === id)) ??
 		(ask.conv ? events.findLast(x => isMsg(x) && ownerWrote(x) && eventTarget(x) === ask.conv && sameText(x.text, text)) : undefined) ??
