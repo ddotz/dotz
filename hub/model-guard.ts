@@ -112,21 +112,26 @@ function missing(text: string, ask: Ask): string[] {
 	return out;
 }
 
-// Owner requests pass. An agent request passes only with `owner_message`: the id (mid or message_id) of a message of the owner in the inbox that is
-// fresh, in the right conversation and names what is asked for.
+// Owner requests pass. An agent request passes only with `owner_message`: the id (mid or message_id) or the exact text of a message of the owner in
+// the inbox that is fresh, in the right conversation and names what is asked for. Agents often see only the text (a relayed or steered message carries
+// no id into the turn), so the text matches too, compared with whitespace collapsed.
+const sameText = (a: unknown, b: string): boolean => typeof a === "string" && a.normalize("NFC").replace(/\s+/g, " ").trim() === b;
 export function ownerGate(agent: boolean, ask: Ask, ownerMessage: unknown, now = Date.now()): Gate {
 	if (!agent) return { by: "owner" };
 	const id = typeof ownerMessage === "string" ? ownerMessage.trim() : "";
 	const denied = (why: string): Gate => ({ denied: `an agent changes models only for what the owner just said: ${why}` });
-	if (!id) return denied("send owner_message with the mid or message_id of the owner's message in the inbox");
-	const e = tailEvents(paths.inbox).findLast(x => (x.kind === "message" || x.kind === "lane_message") && (x.mid === id || x.message_id === id));
+	if (!id) return denied("send owner_message with the mid, message_id or exact text of the owner's message in the inbox");
+	const text = id.normalize("NFC").replace(/\s+/g, " ");
+	const e = tailEvents(paths.inbox).findLast(
+		x => (x.kind === "message" || x.kind === "lane_message") && (x.mid === id || x.message_id === id || (ownerWrote(x) && sameText(x.text, text))),
+	);
 	if (!e) return denied(`no owner message ${id} in the inbox`);
 	if (!ownerWrote(e)) return denied(`${id} is not a message the owner wrote`);
 	const age = now - Date.parse(e.ts);
 	if (Number.isNaN(age) || age > DAY_MS) return denied(`${id} is older than 24 hours`);
 	if (ask.conv && eventTarget(e) !== ask.conv) return denied(`${id} was written in another conversation than ${ask.conv}`);
 	const why = missing(String(e.text ?? ""), ask);
-	return why.length ? denied(`${id}: ${why.join("; ")}`) : { by: `owner-message:${id}` };
+	return why.length ? denied(`${id}: ${why.join("; ")}`) : { by: `owner-message:${e.mid ?? e.message_id ?? id}` };
 }
 
 const readState = (file: string): Record<string, any> => {

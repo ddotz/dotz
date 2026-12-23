@@ -68,6 +68,14 @@ describe("I1: a model change by an agent names an owner message", () => {
 		expect(stored().model).toBe(SONNET);
 	});
 
+	test("the owner's exact text works like its mid, for a message relayed into the web chat", async () => {
+		emit("inbox", { ts: new Date(Date.now()).toISOString(), kind: "message", source: "relay", channel: "web", author: "relay:1001", mid: "rl-1", text: "run opus until 9:29." });
+		const r = await asAgent("PUT", "/api/models", { target: "orchestrator", model: OPUS, owner_message: " run opus  until 9:29.\n" });
+		expect(r.status).toBe(200);
+		expect(stored().model).toBe(OPUS);
+		expect(readModelPicks().orchestrator?.by).toBe("owner-message:rl-1");
+	});
+
 	test("owner without a token needs no owner_message", async () => {
 		const r = await asOwner("PUT", "/api/models", { target: "orchestrator", model: SONNET });
 		expect(r.status).toBe(200);
