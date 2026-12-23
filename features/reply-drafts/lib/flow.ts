@@ -391,7 +391,8 @@ export async function candidatesFor(item: ReplyItem, meta: { source: string; ref
 		return narrow ? narrowMatched(raw, narrow, MIN_SCORE, CANDIDATE_MAX) : raw;
 	};
 	const asked = own === item.text ? [] : rankQuery({ subject: "", text: withoutKindWords(own) });
-	for (const r of [...asked, ...rankQuery(work), ...rankQuery(q)]) add(r.file);
+	const ctx = item.context ? rankQuery({ subject: "", text: withoutKindWords(item.context) }) : [];
+	for (const r of [...asked, ...rankQuery(work), ...rankQuery(q), ...ctx]) add(r.file);
 	return { files, missing };
 }
 
@@ -585,7 +586,7 @@ async function reviseClaimed(id: string, change: string, deps: FlowDeps, opts: {
 	const restageNotes: string[] = [];
 	const notStaged = await restageForRevision(rec, change, traced, fileChoice, skipLibraryScan, restageNotes).catch(e => [(e as Error).message]);
 	if (r.edits?.missingFiles?.length) notStaged.push(`첨부 파일 폴더에서 찾지 못했어요: ${r.edits.missingFiles.join(", ")}`);
-	if (rec.kind === "mail" && canAttach(rec.source) && ((hasFileChange && r.edits?.fileAction !== "keep") || !!r.edits?.missingFiles?.length) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && hasFileOff ? { fileChangeWhy: "undecided" } : (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" });
+	if (rec.kind === "mail" && canAttach(rec.source) && ((hasFileChange && (r.edits?.fileAction !== "keep" || (hasFileOff && held.length > 0))) || !!r.edits?.missingFiles?.length) && heldAndWanted(rec) === before) Object.assign(rec, { fileChangeMissed: stagedFiles(rec.id).map(f => f.name) }, rev && !r.files && hasFileOff ? { fileChangeWhy: "undecided" } : (await attachFolders(old)).length ? {} : { fileChangeWhy: "no_folder" });
 	await checkDraft(rec, undefined, r.judged ?? []);
 	keepCallNotes(rec, r.warnings, old.notes);
 	for (const n of restageNotes) if (!rec.notes?.includes(n)) rec.notes = [...(rec.notes ?? []), n];

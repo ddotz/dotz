@@ -468,3 +468,99 @@ describe("(g) phrases that ask for or promise a file", () => {
 		expect(asksForFile(t)).toBe(false);
 	});
 });
+
+describe("(h) follow-up thread candidates and file removal revisions", () => {
+	test("a Re: follow-up in a file-request thread surfaces candidates to the model and never auto-stages ambiguous series folders", async () => {
+		const seriesDir = mkdtempSync(join(tmpdir(), "rd-choice-series-"));
+		try {
+			for (const [d, name] of [
+				["곡A 1탄/문서", "곡A_1탄.pdf"],
+				["곡A 2탄/문서", "곡A_2탄.pdf"],
+				["곡A 3탄/문서", "곡A_3탄.pdf"],
+			] as const) {
+				mkdirSync(join(seriesDir, d), { recursive: true });
+				writeFileSync(join(seriesDir, d, name), "bytes");
+			}
+			enable(env, { attachFolders: { mail: seriesDir } });
+			const followMail = {
+				...mailFixture,
+				key: "c-follow-1",
+				subject: "Re: 곡A 문서 요청드립니다",
+				from: "Kim <kim@example.com>",
+				body: "[image: IMG_0001.jpeg]\n이 버전이요! 감사합니다\n\n-----Original Message-----\n곡A가 여러 버전이 있어서 어떤 문서를 원하시는지 알려주세요.",
+			};
+			const m1 = fakeModel([j(answer({ subject: "Re: 곡A 문서 요청드립니다", body: "어느 버전인지 알려주시면 보내드리겠습니다.", files: [], questions: ["이미지 버전 확인 필요"] }))]);
+			expect(await offerMailDraft(followMail, { send: sink().send, call: m1.call })).toBe("offered");
+			expect(m1.calls.filter(c => c.user.includes('"곡A 1탄/문서/곡A_1탄.pdf"'))).toHaveLength(1);
+			expect(m1.calls[0]!.user).toContain('"곡A 2탄/문서/곡A_2탄.pdf"');
+			expect(names(listDrafts().at(-1)!.id)).toEqual([]);
+
+			const m2 = fakeModel([j(answer({ subject: "Re: 곡A 문서 요청드립니다", body: "요청주신 곡A 문서 보내드립니다." }))]);
+			expect(await offerMailDraft({ ...followMail, key: "c-follow-2" }, { send: sink().send, call: m2.call })).toBe("offered");
+			expect(names(listDrafts().at(-1)!.id)).toEqual([]);
+
+			const thanksMail = {
+				...mailFixture,
+				key: "c-thanks-1",
+				subject: "Re: 곡A 문서 요청드립니다",
+				from: "Kim <kim@example.com>",
+				body: "지난 번 공유해 주신 문서로 잘 마쳤습니다. 감사합니다!",
+			};
+			const m3 = fakeModel([j(answer({ subject: "Re: 곡A 문서 요청드립니다", body: "잘 활용하셨다니 기쁩니다!", files: [] }))]);
+			expect(await offerMailDraft(thanksMail, { send: sink().send, call: m3.call })).toBe("offered");
+			const thanksRec = listDrafts().at(-1)!;
+			expect(names(thanksRec.id)).toEqual([]);
+			expect(thanksRec.asksFile).toBeUndefined();
+			expect(thanksRec.libraryMiss).toBeUndefined();
+		} finally {
+			rmSync(seriesDir, { recursive: true, force: true });
+		}
+	});
+
+	test("reviseDraft on '상관없는 첨부파일은 삭제' retries when model responds fileAction:keep, detaches on files:[], and warns undecided if still kept", async () => {
+		enable(env, { attachFolders: { mail: lib } });
+		const makeDraft = (id: string) => {
+			const rec: DraftRec = {
+				id,
+				kind: "mail",
+				app: "mail",
+				source: "zele",
+				mailId: id,
+				ref: `zele-${id}`,
+				to: "kim@example.com",
+				subject: "Re: 시리즈 문서 요청",
+				body: "요청주신 시리즈 문서 보내드립니다.",
+				status: "pending",
+				created: new Date().toISOString(),
+				changes: [],
+				questions: [],
+				item: { kind: "mail", from: "Kim <kim@example.com>", self: ["me@example.net"], subject: "Re: 시리즈 문서 요청", text: "[image: IMG_0001.jpeg]\n이 버전이요!" },
+			};
+			addDraft(rec);
+			addStagedFile(rec.id, join(lib, "시리즈_1부.pdf"));
+			addStagedFile(rec.id, join(lib, "시리즈_2부.pdf"));
+			addStagedFile(rec.id, join(lib, "시리즈_3부.pdf"));
+			return rec;
+		};
+
+		const d1 = makeDraft("RDEL01");
+		const m1 = fakeModel([
+			j(answer({ body: "요청주신 시리즈 문서 보내드립니다.", fileAction: "keep" })),
+			j(answer({ body: "이미지 확인 후 맞는 문서로 보내드리겠습니다.", files: [], questions: ["이미지 버전 확인 필요"] })),
+		]);
+		const r1 = await reviseDraft(d1.id, "상관없는 첨부파일은 삭제. 잘 모르겠으면 나한테 이미지 보여줘", { call: m1.call });
+		expect(r1.ok).toBe(true);
+		expect(m1.calls).toHaveLength(2);
+		expect(names(r1.id!)).toEqual([]);
+
+		const d2 = makeDraft("RDEL02");
+		const m2 = fakeModel([
+			j(answer({ body: "요청주신 시리즈 문서 보내드립니다.", fileAction: "keep" })),
+			j(answer({ body: "요청주신 시리즈 문서 보내드립니다.", fileAction: "keep" })),
+		]);
+		const r2 = await reviseDraft(d2.id, "첨부파일 삭제해줘", { call: m2.call });
+		expect(r2.ok).toBe(true);
+		expect(m2.calls).toHaveLength(2);
+		expect(draftAttachIssues(getDraft(r2.id!)!)).toContain(FILE_CHANGE_UNDECIDED);
+	});
+});

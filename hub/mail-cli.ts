@@ -23,7 +23,7 @@ import { attachMail, linkedComment, mailPartOf } from "./comments/linked.ts";
 import { commentsDir, createStore } from "./comments/store.ts";
 import { accountHold, askText, attachFolders, boxOfOutgoing, checkDraft, draftAttachIssues, judgeOf, learningSettled, ownerWarning, realFlowDeps, realRunner, sendAccountOf, sendDraft, settleDraft, type FlowDeps } from "../features/reply-drafts/lib/flow.ts";
 import { appAccountOf, canAttach, zeleLogins } from "../features/reply-drafts/lib/senders.ts";
-import { AUTO_ATTACH_ERR, isWithheld, LIBRARY_PICK_MAX, listLibraries, MIN_SCORE, NARROW_MISS_NOTE, narrowMatched, narrowRuleOf, rankLibrary } from "../features/reply-drafts/lib/library.ts";
+import { AUTO_ATTACH_ERR, isAmbiguousTie, isWithheld, LIBRARY_PICK_MAX, listLibraries, MIN_SCORE, NARROW_MISS_NOTE, narrowMatched, narrowRuleOf, rankLibrary } from "../features/reply-drafts/lib/library.ts";
 import { cloudFile, cloudPlaceholder, retryWanted, STAGED_MAX, stageFiles, type Want } from "../features/reply-drafts/lib/staged.ts";
 import { dataDir } from "../features/reply-drafts/lib/settings.ts";
 import { addDraft, getDraft, newId, patchDraft, type DraftRec } from "../features/reply-drafts/lib/store.ts";
@@ -87,7 +87,8 @@ export async function matchComposeFiles(i: { app: string; fromLibrary: string; r
 	// Only the best-scoring files, and only when the best is a real match: three different songs on one mail were never asked for.
 	const top = ranked[0]?.score ?? 0;
 	const topFull = ranked[0]?.full ?? 0;
-	let found = top >= MIN_SCORE ? ranked.filter(r => r.score === top && r.full === topFull).slice(0, LIBRARY_PICK_MAX) : [];
+	const tied = top >= MIN_SCORE ? ranked.filter(r => r.score === top && r.full === topFull) : [];
+	let found = tied.length > LIBRARY_PICK_MAX || isAmbiguousTie(tied.map(r => r.file), i.fromLibrary) ? [] : tied;
 	const narrow = narrowRuleOf(i.request, rules);
 	if (narrow) {
 		// Only the files of the one work he names; a weak match or files of several works is a guess, so nothing is attached.

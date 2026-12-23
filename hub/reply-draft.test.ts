@@ -714,3 +714,16 @@ test("fitCorrections and budgetedLines surface clipped count and cut oversized c
 	expect(budgeted.left).toBe(0);
 	expect(budgeted.clipped).toBe(1);
 });
+
+test("asksFileOff recognizes 삭제/지우 and reviseReply retries once if model responds fileAction:keep while files are attached", async () => {
+	expect(asksFileOff("첨부파일 삭제해줘")).toBe(true);
+	expect(asksFileOff("첨부 다 지우고 보내줘")).toBe(true);
+	const withFiles: ReplyItem = { ...item, files: ["시리즈_1부.pdf", "시리즈_2부.pdf"], candidates: ["시리즈_1부.pdf", "시리즈_2부.pdf"] };
+	const m = fake([
+		j({ ...good, body: "시리즈 문서 보내드립니다.", fileAction: "keep" }),
+		j({ ...good, body: "버전 확인 후 보내드리겠습니다.", files: [] }),
+	]);
+	const r = await reviseReply(withFiles, style, { to: "kim@example.com", subject: "Re: 시리즈 문서 요청", body: "시리즈 문서 보내드립니다." }, "상관없는 첨부파일은 삭제해줘", m.call);
+	expect(m.calls).toHaveLength(2);
+	expect(r).toMatchObject({ action: "draft", tries: 2, files: [] });
+});

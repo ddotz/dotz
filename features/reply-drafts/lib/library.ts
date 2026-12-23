@@ -132,17 +132,27 @@ export function listLibraries(folders: readonly string[]): LibraryFile[] {
 
 export type Query = { subject: string; text: string };
 type Term = { exact: string; variants: string[] };
-const toTerms = (words: string[]): Term[] =>
-	words.map(w => {
+const KO_PARTICLE = /^(?:은|는|이|가|을|를|의|도|만|에|서|로|와|과|랑|으로|에서|까지|부터|이나|처럼|하고|이랑|에게|한테)$/;
+const isGenericParticle = (exact: string, own: ReadonlySet<string>): boolean => {
+	for (const cut of [1, 2]) {
+		if (exact.length - cut < 2) continue;
+		const stem = exact.slice(0, -cut), tail = exact.slice(-cut);
+		if ((GENERIC.has(stem) || own.has(stem)) && KO_PARTICLE.test(tail)) return true;
+	}
+	return false;
+};
+const toTerms = (words: string[], own: ReadonlySet<string>): Term[] =>
+	words.flatMap(w => {
 		const exact = norm(w);
-		return { exact, variants: wordVariants(exact).slice(1).filter(x => x.length >= 2) };
-	}).filter(t => t.exact.length >= 2);
+		if (exact.length < 2 || isGenericParticle(exact, own)) return [];
+		return [{ exact, variants: wordVariants(exact).slice(1).filter(x => x.length >= 2 && !GENERIC.has(x) && !own.has(x)) }];
+	});
 const termScore = (hay: string, terms: readonly Term[]): number =>
 	terms.reduce((sum, t) => sum + (hay.includes(t.exact) ? EXACT_WEIGHT : t.variants.some(v => hay.includes(v)) ? VARIANT_WEIGHT : 0), 0);
 
 function prepareQuery(q: Query): { subject: Term[]; text: Term[] } {
 	const own = new Set(autoAttach().genericWords);
-	return { subject: toTerms(keywordsWith(q.subject, own)), text: toTerms(keywordsWith(q.text.slice(0, 1500), own)) };
+	return { subject: toTerms(keywordsWith(q.subject, own), own), text: toTerms(keywordsWith(q.text.slice(0, 1500), own), own) };
 }
 
 export function scoreOf(file: LibraryFile, q: Query): number {
@@ -185,6 +195,17 @@ export function narrowMatched<T extends { file: LibraryFile; score: number; full
 	return onlyTop >= minScore && new Set(best.map(r => posixDirname(r.file.rel))).size === 1 ? best.slice(0, max) : [];
 }
 
+const SERIES_PART = /(\d+)\s*(?:탄|부|권|편)/g;
+const seriesParts = (s: string): string[] => [...new Set([...s.normalize("NFC").matchAll(SERIES_PART)].map(m => `${m[1]}${m[2]}`))];
+export const workDirOf = (rel: string): string => (rel.includes("/") ? rel.split("/")[0]! : ".");
+export function isAmbiguousTie(files: readonly LibraryFile[], queryText = ""): boolean {
+	if (files.length <= 1) return false;
+	if (new Set(files.map(f => workDirOf(f.rel))).size > 1) return true;
+	const asked = new Set(seriesParts(queryText));
+	const unaskedParts = new Set(files.flatMap(f => seriesParts(f.rel)).filter(p => !asked.has(p)));
+	return unaskedParts.size > 1;
+}
+
 // `pick` is asked only when more than LIBRARY_PICK_MAX files tie for the best score; it sees names, never contents. No pick, or an empty one, means no files.
 export async function matchLibrary(
 	folder: string | readonly string[],
@@ -210,7 +231,7 @@ export async function matchLibrary(
 		best = ranked.filter(r => r.score === top).map(r => r.file);
 	}
 	if (!best.length) return [];
-	if (best.length <= LIBRARY_PICK_MAX) return best;
+	if (best.length <= LIBRARY_PICK_MAX && !isAmbiguousTie(best, `${q.subject}\n${q.text}`)) return best;
 	const named = await pick?.(best.slice(0, 30).map(f => f.rel)).catch((): string[] => []);
 	return best.filter(f => named?.includes(f.rel)).slice(0, LIBRARY_PICK_MAX);
 }

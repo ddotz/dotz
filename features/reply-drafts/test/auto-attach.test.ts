@@ -120,10 +120,12 @@ describe("the install's own file words", () => {
 		expect(asksForFile("쿼크회 부탁드립니다")).toBe(false);
 	});
 
-	test("a generic word of the install ranks no library file", () => {
+	test("a generic word of the install ranks no library file", async () => {
 		expect(keywords("쿼크본 alpha")).toEqual(["쿼크본", "alpha"]);
 		setRules({ genericWords: ["쿼크본"] });
 		expect(keywords("쿼크본 alpha")).toEqual(["alpha"]);
+		const { scoreOf } = await import("../lib/library.ts");
+		expect(scoreOf({ rel: "곡A/쿼크본/곡A.pdf", path: "/x/곡A/쿼크본/곡A.pdf", size: 10 }, { subject: "", text: "어떤 쿼크본을 원하시는지" })).toBe(0);
 	});
 });
 

@@ -100,3 +100,26 @@ test("composeMail populates item.self from configured app account so recipient_s
 	expect(made.ok).toBe(true);
 	if (made.ok) expect(made.rec.item.self).toContain("owner@example.net");
 });
+
+test("composeMail --from-library does not auto-attach tied files across multiple top-level work directories", async () => {
+	const works = mkdtempSync(join(tmpdir(), "mail-cli-ambig-"));
+	try {
+		for (const [d, name] of [
+			["곡A 1탄/문서", "곡A_1탄.pdf"],
+			["곡A 2탄/문서", "곡A_2탄.pdf"],
+			["곡A 3탄/문서", "곡A_3탄.pdf"],
+		] as const) {
+			mkdirSync(join(works, d), { recursive: true });
+			writeFileSync(join(works, d, name), "bytes");
+		}
+		writeFileSync(join(dir, "custom", "reply-drafts", "config.json"), JSON.stringify({ enabled: true, attachFolders: { mail: works } }));
+		const made = await compose({ fromLibrary: "곡A" });
+		expect(made.ok).toBe(true);
+		if (made.ok) {
+			expect(stagedFiles(made.rec.id)).toEqual([]);
+			expect(made.rec.libraryMiss).toBe(true);
+		}
+	} finally {
+		rmSync(works, { recursive: true, force: true });
+	}
+});

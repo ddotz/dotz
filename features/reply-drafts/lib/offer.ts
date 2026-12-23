@@ -1,6 +1,7 @@
 // The gateway's hook for a new mail: when this install turned the feature on (and auto), a mail that warrants a reply gets a draft in
 // the user's tone, offered as a send-approval [ask] (hub/draft-approval.ts). Never throws; nothing is sent from here.
 import { addressesOf, precheck, usableReplyTo, withSenderAddress, type ReplyItem } from "../../../hub/reply-draft.ts";
+import { asksForFile } from "../../../hub/draft-approval.ts";
 import type { ModelCall } from "../../../hub/reply-draft.ts";
 import type { DraftBrief } from "../../../hub/mail-lines.ts";
 import { hasBoxes } from "../../../hub/mailbox.ts";
@@ -484,7 +485,8 @@ async function offerOne(m: OfferMail, deps: OfferDeps, { body, history, replyTo 
 		const ruleFiles = !!rule?.files.length;
 		// The model chooses among candidates (the rule's files first, then the library matches); no model call picks them.
 		const asked = mailAsksFile(item);
-		const cands = !given.length && (ruleFiles || asked) ? await candidatesFor(item, { source: m.source, ref: m.key }, rule, boxFolders(box), box?.alone).catch(e => (log(`reply draft: files for mail ${m.key} not matched: ${(e as Error).message}`), undefined)) : undefined;
+		const threadAsked = asked || asksForFile(item.subject ?? "") || asksForFile(item.context ?? "");
+		const cands = !given.length && (ruleFiles || threadAsked) ? await candidatesFor(item, { source: m.source, ref: m.key }, rule, boxFolders(box), box?.alone).catch(e => (log(`reply draft: files for mail ${m.key} not matched: ${(e as Error).message}`), undefined)) : undefined;
 		if (cands?.files.length) item.candidates = cands.files.map(f => f.rel);
 		else if (cands && asked) item.files = [];
 		const compactKey = draftRules({ ...item, ...(box ? { box: box.id, instance } : {}) }, item).key;

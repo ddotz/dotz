@@ -396,3 +396,45 @@ describe("listLibrary cache invalidation", () => {
 		}
 	});
 });
+
+describe("ambiguous multi-work ties and generic particle variants", () => {
+	test("matchLibrary refuses to auto-attach tied files across multiple top-level work directories without pick", async () => {
+		const root = mkdtempSync(join(tmpdir(), "rd-ambig-dirs-"));
+		try {
+			for (const [d, name] of [
+				["곡A 1탄/문서", "곡A_1탄.pdf"],
+				["곡A 2탄/문서", "곡A_2탄.pdf"],
+				["곡A 3탄/문서", "곡A_3탄.pdf"],
+				["곡A 1탄/음원", "곡A_1탄.mp3"],
+				["곡A 2탄/음원", "곡A_2탄.mp3"],
+				["곡A 3탄/음원", "곡A_3탄.mp3"],
+			] as const) {
+				mkdirSync(join(root, d), { recursive: true });
+				writeFileSync(join(root, d, name), "bytes");
+			}
+			const q = { subject: "Re: 곡A 문서 요청드립니다", text: "[image: IMG_0001.jpeg]\n이 버전이요!\n\n-----Original Message-----\n곡A가 여러 곡 있어서 어떤 문서를 원하시는지 알려주세요." };
+			expect(await matchLibrary(root, q)).toEqual([]);
+			const seen: string[][] = [];
+			const picked = await matchLibrary(root, q, async names => {
+				seen.push(names);
+				return [];
+			});
+			expect(picked).toEqual([]);
+			expect(seen).toHaveLength(1);
+			expect(seen[0]).toHaveLength(6);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("matchLibrary refuses to auto-attach tied flat files of different unasked numbered series parts", async () => {
+		const root = mkdtempSync(join(tmpdir(), "rd-ambig-parts-"));
+		try {
+			for (const name of ["시리즈_1부.pdf", "시리즈_2부.pdf", "시리즈_3부.pdf"]) writeFileSync(join(root, name), "bytes");
+			expect(await matchLibrary(root, { subject: "시리즈 문서 요청", text: "이 버전이요!" })).toEqual([]);
+			expect((await matchLibrary(root, { subject: "시리즈 1부 2부 문서 요청", text: "1부, 2부 부탁드립니다" })).map(f => f.rel)).toEqual(["시리즈_1부.pdf", "시리즈_2부.pdf"]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+});
