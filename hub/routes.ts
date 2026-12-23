@@ -58,7 +58,7 @@ import { updateRoute } from "./selfupdate.ts";
 import { updateNow } from "./update-now.ts";
 import { harnessUpdateRoute } from "./harness-update.ts";
 import { appAsset, committedText, indexPage, manifestI18n, setAppLang, setAppName, swScript, webBuild } from "./webapp.ts";
-import { forgetRoute, listPeers, ownLogin } from "./peers.ts";
+import { forgetRoute, listPeers, ownLogin, peerFrameOrigins } from "./peers.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
 import { actSurface, agentCall, ambientWrite, callerLogin, entryHost, ownTailnetName, refuse, tokenOk } from "./entry-check.ts";
 import { peerProjects } from "./peer-projects.ts";
@@ -544,7 +544,7 @@ export function makeRoute({ tailnetName = ownTailnetName, busyNow, restartGatewa
 		if (url.pathname.startsWith("/api/pty/") && agentCall(req, peer)) return json({ ok: false, code: "owner_only", error: "터미널은 주인만 열 수 있어요" }, 403);
 		const ptyResponse = await ptyRoute(req, url);
 		if (ptyResponse) return ptyResponse;
-		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/") return indexPage(req);
+		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/") return indexPage(req, peerFrameOrigins());
 		const asset = appAsset(req, url.pathname);
 		if (asset) return asset;
 		if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/custom.js") {

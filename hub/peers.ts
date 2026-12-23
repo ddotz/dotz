@@ -14,7 +14,7 @@ import { peerFetch } from "./tailnet-fetch.ts";
 import { cfg, log } from "./config.ts";
 import { friendlyName, label, peerInfoName, resolveName } from "./machine-name.ts";
 import { PEER_HEADER, peerTokenFor } from "./peer-auth.ts";
-import { bindPeer, bindPublic, boundPeer, boundPeers, unbindPeer, type Bound } from "./peer-pair.ts";
+import { bindPeer, bindPublic, boundPeer, boundPeers, originOf, unbindPeer, type Bound } from "./peer-pair.ts";
 import { runJson } from "./run-limited.ts";
 import { webBase } from "./weblink.ts";
 
@@ -81,7 +81,7 @@ export function countsFrom(body: unknown): { unread: number; need: number } | un
 
 // One-slot cache with a time limit; concurrent callers share the load in flight. A failed load is not kept.
 // With `staleMs`, an answer up to that old is handed out at once while a new one loads behind it, so the page's request never waits on the probes.
-export function cached<T>(ttlMs: number, load: () => Promise<T>, clock: () => number = Date.now, staleMs = 0): (() => Promise<T>) & { reset: () => void } {
+export function cached<T>(ttlMs: number, load: () => Promise<T>, clock: () => number = Date.now, staleMs = 0): (() => Promise<T>) & { reset: () => void; peek: () => T | undefined } {
 	let value: { at: number; v: T } | undefined;
 	let inflight: Promise<T> | undefined;
 	let gen = 0;
@@ -94,7 +94,7 @@ export function cached<T>(ttlMs: number, load: () => Promise<T>, clock: () => nu
 		return inflight;
 	};
 	// Drops the kept answer and any load in flight (it may predate a change), so the next call loads anew.
-	return Object.assign(get, { reset: () => { gen++; value = undefined; inflight = undefined; } });
+	return Object.assign(get, { reset: () => { gen++; value = undefined; inflight = undefined; }, peek: () => value?.v });
 }
 
 // Runs fn over items, at most `limit` at a time; a throwing item yields undefined.
@@ -274,6 +274,38 @@ export async function discover(): Promise<Found[]> {
 }
 
 const discovered = cached(DISCOVERY_TTL_MS, () => discover().catch(error => { log(`peers: discovery failed: ${(error as Error).message}`); return [] as Found[]; }), Date.now, STALE_OK_MS);
+export function peerFrameOrigins(o: { bound?: Record<string, Bound>; found?: readonly Found[]; extra?: unknown } = {}): string[] {
+	const bound = o.bound ?? boundPeers();
+	const found = o.found ?? discovered.peek() ?? [];
+	const selfUrls = new Set<string>();
+	for (const f of found) {
+		if (!f.self) continue;
+		const origin = originOf(f.url);
+		if (origin) selfUrls.add(origin);
+	}
+	if (o.found === undefined) {
+		const own = webBase();
+		const origin = own ? originOf(own) : undefined;
+		if (origin) selfUrls.add(origin);
+	}
+	const out = new Set<string>();
+	const add = (u: string | undefined) => {
+		if (!u) return;
+		const origin = originOf(u);
+		if (origin && !origin.includes("*") && !selfUrls.has(origin)) out.add(origin);
+	};
+	for (const b of Object.values(bound)) {
+		add(b.url);
+		add(b.public);
+	}
+	for (const f of found) {
+		if (f.self) continue;
+		add(f.url);
+		add(f.alt);
+	}
+	for (const u of extraUrls(o.extra ?? cfg.web?.peers)) add(u);
+	return [...out].sort();
+}
 // The discovered computers (self first), from the same cache as the switcher. hub/push.ts relays notices to them and accepts relays only from them.
 // Public computers are left out: what the callers send to these (a notice relay, a peer-token request) must never reach a public address.
 export const knownComputers = async (): Promise<Found[]> => (await discovered()).filter(f => !f.public);

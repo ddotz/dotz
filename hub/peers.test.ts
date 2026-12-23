@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bindPeer, bindPublic, boundPeer } from "./peer-pair.ts";
 import { cfg } from "./config.ts";
-import { baseUrl, cached, forgetPeer, forgetRoute, candidatePorts, countsFrom, discover, extraUrls, friendlyName, isDotz, isPublicHost, joinPublic, knownComputers, listPeers, peerName, pool, publicPeer, refreshCounts, resolveNode, sameUserNodes, selfFound, tailscaleCoalescer, uniqueNames } from "./peers.ts";
+import { baseUrl, cached, forgetPeer, forgetRoute, candidatePorts, countsFrom, discover, extraUrls, friendlyName, isDotz, isPublicHost, joinPublic, knownComputers, listPeers, peerFrameOrigins, peerName, pool, publicPeer, refreshCounts, resolveNode, sameUserNodes, selfFound, tailscaleCoalescer, uniqueNames } from "./peers.ts";
 import { setWebBase } from "./weblink.ts";
 
 const roots: string[] = [];
@@ -300,13 +300,46 @@ test("a reset cache loads anew and ignores a load that began before the reset", 
 	let n = 0;
 	const gates: Array<(v: number) => void> = [];
 	const get = cached(60_000, () => new Promise<number>(r => { n++; gates.push(r); }));
+	expect(get.peek()).toBeUndefined();
 	const first = get();
 	get.reset();
 	const second = get();
 	gates[1]!(2);
 	gates[0]!(1);
 	expect([await first, await second, n]).toEqual([1, 2, 2]);
+	expect(get.peek()).toBe(2);
 	expect(await get()).toBe(2);
+	get.reset();
+	expect(get.peek()).toBeUndefined();
+});
+
+test("peerFrameOrigins collects bound, discovered, and extra peer origins without self or wildcards", () => {
+	expect(
+		peerFrameOrigins({
+			bound: {},
+			found: [{ name: "self", host: "self.ts.net.", url: "https://self.ts.net:8443", self: true }],
+			extra: [],
+		}),
+	).toEqual([]);
+
+	expect(
+		peerFrameOrigins({
+			bound: {
+				"bound-only.ts.net": { url: "https://bound-only.ts.net:8443", public: "https://bound-pub.example", at: 1 },
+			},
+			found: [
+				{ name: "self", host: "self.ts.net.", url: "https://self.ts.net:8443", self: true },
+				{ name: "disc", host: "disc-only.ts.net.", url: "https://disc-only.ts.net:8445", alt: "https://disc-alt.example", self: false },
+			],
+			extra: ["https://extra.example/app", "https://self.ts.net:8443", "https://*.example.com", "https://bound-only.ts.net:8443"],
+		}),
+	).toEqual([
+		"https://bound-only.ts.net:8443",
+		"https://bound-pub.example",
+		"https://disc-alt.example",
+		"https://disc-only.ts.net:8445",
+		"https://extra.example",
+	]);
 });
 
 const PC_A = { name: "pcA", host: "a.ts.net.", url: "https://a.ts.net:8443", self: false };

@@ -118,11 +118,72 @@ describe("security hardening regressions", () => {
 		expect(res?.status).toBe(403);
 	});
 
-	test("indexPage sets anti-clickjacking and CSP headers", async () => {
+	test("indexPage sets anti-clickjacking and CSP headers when no peer origins exist", async () => {
 		const res = await indexPage(new Request("http://local/"));
 		expect(res.headers.get("x-frame-options")).toBe("DENY");
 		expect(res.headers.get("x-content-type-options")).toBe("nosniff");
-		expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+		expect(res.headers.get("content-security-policy")).toBe("frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+
+		const empty = await indexPage(new Request("http://local/"), []);
+		expect(empty.headers.get("x-frame-options")).toBe("DENY");
+		expect(empty.headers.get("content-security-policy")).toBe("frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+	});
+
+	test("indexPage allows validated peer origins in frame-ancestors, omits X-Frame-Options, and varies ETag", async () => {
+		const denyRes = await indexPage(new Request("http://local/"));
+		const allowRes = await indexPage(new Request("http://local/"), [
+			"https://peer-b.example:8443/path",
+			"http://127.0.0.1:8445",
+			"https://peer-a.example/",
+			"https://peer-b.example:8443",
+		]);
+		expect(allowRes.headers.get("x-frame-options")).toBeNull();
+		expect(allowRes.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(allowRes.headers.get("content-security-policy")).toBe(
+			"frame-ancestors 'self' http://127.0.0.1:8445 https://peer-a.example https://peer-b.example:8443; object-src 'none'; base-uri 'self'",
+		);
+		const denyEtag = denyRes.headers.get("etag") ?? "";
+		const allowEtag = allowRes.headers.get("etag") ?? "";
+		expect(allowEtag).not.toBe(denyEtag);
+
+		const stale304Check = await indexPage(new Request("http://local/", { headers: { "if-none-match": denyEtag } }), ["https://peer-a.example"]);
+		expect(stale304Check.status).toBe(200);
+		expect(stale304Check.headers.get("x-frame-options")).toBeNull();
+
+		const hit304 = await indexPage(new Request("http://local/", { headers: { "if-none-match": allowEtag } }), [
+			"https://peer-a.example",
+			"https://peer-b.example:8443",
+			"http://127.0.0.1:8445",
+		]);
+		expect(hit304.status).toBe(304);
+		expect(hit304.headers.get("x-frame-options")).toBeNull();
+		expect(hit304.headers.get("content-security-policy")).toBe(allowRes.headers.get("content-security-policy"));
+	});
+
+	test("indexPage ignores invalid and wildcard frame-ancestors origins", async () => {
+		const invalid = [
+			"",
+			"   ",
+			"*",
+			"https://*",
+			"https://*.example.com",
+			"ftp://peer.example",
+			"javascript:alert(1)",
+			"data:text/html,hi",
+			"https://user:pass@peer.example",
+			"https://peer.example; script-src 'unsafe-inline'",
+			"'unsafe-inline'",
+			"not-a-url",
+		];
+		const onlyInvalid = await indexPage(new Request("http://local/"), invalid);
+		expect(onlyInvalid.headers.get("x-frame-options")).toBe("DENY");
+		expect(onlyInvalid.headers.get("content-security-policy")).toBe("frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+
+		const mixed = await indexPage(new Request("http://local/"), [...invalid, "https://valid-peer.example:8443"]);
+		expect(mixed.headers.get("x-frame-options")).toBeNull();
+		expect(mixed.headers.get("content-security-policy")).toBe(
+			"frame-ancestors 'self' https://valid-peer.example:8443; object-src 'none'; base-uri 'self'",
+		);
 	});
 
 	test("styleConditions filters deterministically banned lines and judgePrompt caps total size", () => {

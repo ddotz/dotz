@@ -185,23 +185,43 @@ export const named = (html: string, name = appName): string => {
 		.replace('<span id="brand-name">dotz</span>', `<span id="brand-name">${n}</span>`)
 		.replace('<h1 id="title">dotz</h1>', `<h1 id="title">${n}</h1>`);
 };
-export function indexPage(req: Request): Promise<Response> {
+function normalizeFrameAncestors(origins?: Iterable<string>): string[] {
+	if (!origins) return [];
+	const out = new Set<string>();
+	for (const raw of origins) {
+		if (typeof raw !== "string") continue;
+		const trimmed = raw.trim();
+		if (!trimmed || /[\s;,'"*]/.test(trimmed)) continue;
+		const u = URL.parse(trimmed);
+		if (!u || (u.protocol !== "https:" && u.protocol !== "http:")) continue;
+		if (!u.hostname || u.username || u.password || u.origin === "null") continue;
+		if (!/^https?:\/\/[^\s/;,'"*]+$/.test(u.origin)) continue;
+		out.add(u.origin);
+	}
+	return [...out].sort();
+}
+export function indexPage(req: Request, frameAncestors?: Iterable<string>): Promise<Response> {
 	const file = join(WEB_DIR, "index.html");
 	const raw = committedText("index.html");
 	const { view, key } = i18nView();
 	const page = (s: string) => fillPage(named(s), view.lang, view.catalog);
 	const html = raw === undefined ? undefined : page(raw);
 	const st = html === undefined ? statSync(file) : undefined;
-	const etag = st ? `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}-${createHash("sha1").update(`${appName ?? ""}#${key}`).digest("hex").slice(0, 6)}"` : `W/"${createHash("sha1").update(html!).digest("hex").slice(0, 16)}"`;
-	const headers = {
+	const ancestors = normalizeFrameAncestors(frameAncestors);
+	const frameKey = ancestors.join(" ");
+	const csp = ancestors.length
+		? `frame-ancestors 'self' ${frameKey}; object-src 'none'; base-uri 'self'`
+		: "frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
+	const etag = st ? `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}-${createHash("sha1").update(`${appName ?? ""}#${key}#${frameKey}`).digest("hex").slice(0, 6)}"` : `W/"${createHash("sha1").update(html!).update(`#${frameKey}`).digest("hex").slice(0, 16)}"`;
+	const headers: Record<string, string> = {
 		"Content-Type": "text/html; charset=utf-8",
 		"Cache-Control": "no-cache",
 		ETag: etag,
-		"X-Frame-Options": "DENY",
 		"X-Content-Type-Options": "nosniff",
 		"Referrer-Policy": "no-referrer",
-		"Content-Security-Policy": "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+		"Content-Security-Policy": csp,
 	};
+	if (!ancestors.length) headers["X-Frame-Options"] = "DENY";
 	if (notModified(req, etag)) return Promise.resolve(new Response(null, { status: 304, headers }));
 	return compressResponse(req, new Response(req.method === "HEAD" ? null : html ?? page(readFileSync(file, "utf8")), { headers }), etag);
 }
