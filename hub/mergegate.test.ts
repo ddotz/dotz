@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mergeGate, recordReview, reviewedUniversal, type Run } from "./mergegate.ts";
+import { clearReview, mergeGate, recordReview, reviewedUniversal, type Run } from "./mergegate.ts";
 
 let root = "";
 let repo = "";
@@ -31,9 +31,17 @@ test("lane: a commit after the review refuses the ff-merge; the re-reviewed head
 	expect(sh("git rev-parse main")).not.toBe(later);
 	await recordReview({ cwd: lane, verdict: "BLOCK" }, { dir });
 	await expect(mergeGate({ cwd: lane }, { dir })).rejects.toThrow("is BLOCK");
-	await recordReview({ cwd: lane, verdict: "CLEAR", sha: later.slice(0, 10) }, { dir });
+	await expect(recordReview({ cwd: lane, verdict: "CLEAR", sha: later.slice(0, 10) }, { dir })).rejects.toThrow("full 40-hex commit id");
+	await recordReview({ cwd: lane, verdict: "CLEAR", sha: later }, { dir });
 	expect(await mergeGate({ cwd: lane }, { dir })).toContain("MERGED branch work -> main");
 	expect(sh("git rev-parse main")).toBe(later);
+});
+
+test("clearReview removes a prior CLEAR receipt so merge stays refused until re-reviewed", async () => {
+	commit(lane, "a");
+	await recordReview({ cwd: lane, verdict: "CLEAR" }, { dir });
+	expect(await clearReview({ cwd: lane }, { dir })).toContain("REVIEW CLEARED branch work");
+	await expect(mergeGate({ cwd: lane }, { dir })).rejects.toThrow("no review recorded");
 });
 
 test("lane: no review refuses, and a base that is not checked out still only fast-forwards", async () => {
@@ -81,10 +89,18 @@ test("lane: a lane record of another branch, or no lane at all, leaves the targe
 });
 
 // A fake gh: the PR head and the check list are set per test; every call is recorded.
-function fakeGh(state: { head: string; checks: unknown; url?: string }) {
+type FakeRun = { id?: number; workflow_id?: number; name?: string; run_number?: number; status?: string; conclusion?: string | null; updated_at?: string };
+function fakeGh(state: { head: string; checks: unknown; url?: string; runs?: FakeRun[]; runsPages?: Record<number, { total_count: number; workflow_runs: FakeRun[] }>; runsRes?: { code: number; stdout: string; stderr: string } }) {
 	const calls: string[][] = [];
 	const gh: Run = async args => {
 		calls.push(args);
+		if (args[0] === "api" && args[1]?.includes("/actions/runs")) {
+			if (state.runsRes) return state.runsRes;
+			const page = Number(/[?&]page=(\d+)/.exec(args[1])?.[1] ?? "1");
+			if (state.runsPages) return { code: 0, stdout: JSON.stringify(state.runsPages[page] ?? { total_count: 0, workflow_runs: [] }), stderr: "" };
+			const list = state.runs ?? [{ id: 1, workflow_id: 1, name: "ci", run_number: 1, status: "completed", conclusion: "success" }];
+			return { code: 0, stdout: JSON.stringify({ total_count: list.length, workflow_runs: list }), stderr: "" };
+		}
 		if (args[1] === "view") return { code: 0, stdout: `${state.head}\t${state.url ?? "https://github.com/acme/app/pull/7"}\n`, stderr: "" };
 		if (args[1] === "checks") return { code: 1, stdout: JSON.stringify(state.checks), stderr: "" };
 		return { code: 0, stdout: "", stderr: "" };
@@ -160,4 +176,46 @@ test("PR: malformed gh pr checks output fails explicitly instead of pretending n
 	};
 	await recordReview({ cwd: repo, pr: "7", verdict: "CLEAR", scope: "universal" }, { dir, gh });
 	await expect(mergeGate({ cwd: repo, pr: "7" }, { dir, gh })).rejects.toThrow("could not parse CI checks");
+});
+
+test("PR: workflow runs gate blocks action_required, all-skipped runs, paginated failures, and API errors, while allowing rerun success", async () => {
+	const head = "a".repeat(40);
+	const state: Parameters<typeof fakeGh>[0] = {
+		head,
+		checks: [{ name: "cla", bucket: "pass" }],
+		runs: [{ id: 1, workflow_id: 10, name: "CI", run_number: 1, status: "completed", conclusion: "action_required" }],
+	};
+	const { gh, calls } = fakeGh(state);
+	await recordReview({ cwd: repo, pr: "7", verdict: "CLEAR", scope: "universal" }, { dir, gh });
+	await expect(mergeGate({ cwd: repo, pr: "7" }, { dir, gh })).rejects.toThrow("CI=action_required");
+
+	state.runs = [{ id: 2, workflow_id: 10, name: "CI", run_number: 1, status: "in_progress", conclusion: null }];
+	await expect(mergeGate({ cwd: repo, pr: "7" }, { dir, gh })).rejects.toThrow("CI=in_progress");
+
+	state.runs = [
+		{ id: 3, workflow_id: 10, name: "CI", run_number: 1, status: "completed", conclusion: "skipped" },
+		{ id: 4, workflow_id: 11, name: "Lint", run_number: 1, status: "completed", conclusion: "neutral" },
+	];
+	await expect(mergeGate({ cwd: repo, pr: "7" }, { dir, gh })).rejects.toThrow("skipped or neutral");
+
+	state.runsRes = { code: 1, stdout: "", stderr: "rate limit exceeded" };
+	await expect(mergeGate({ cwd: repo, pr: "7" }, { dir, gh })).rejects.toThrow("could not read workflow runs");
+	state.runsRes = { code: 0, stdout: "{bad-json", stderr: "" };
+	await expect(mergeGate({ cwd: repo, pr: "7" }, { dir, gh })).rejects.toThrow("could not parse workflow runs");
+	state.runsRes = undefined;
+
+	const page1 = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, workflow_id: i + 1, name: `w${i + 1}`, run_number: 1, status: "completed", conclusion: "success" }));
+	state.runsPages = {
+		1: { total_count: 101, workflow_runs: page1 },
+		2: { total_count: 101, workflow_runs: [{ id: 101, workflow_id: 101, name: "late-check", run_number: 1, status: "completed", conclusion: "failure" }] },
+	};
+	await expect(mergeGate({ cwd: repo, pr: "7" }, { dir, gh })).rejects.toThrow("late-check=failure");
+	state.runsPages = undefined;
+
+	state.runs = [
+		{ id: 10, workflow_id: 10, name: "CI", run_number: 1, status: "completed", conclusion: "failure" },
+		{ id: 11, workflow_id: 10, name: "CI", run_number: 2, status: "completed", conclusion: "success" },
+	];
+	expect(await mergeGate({ cwd: repo, pr: "7" }, { dir, gh })).toBe(`MERGED PR 7 head=${head.slice(0, 12)}`);
+	expect(calls.some(c => c[0] === "api" && c[1]?.includes("page=2"))).toBe(true);
 });

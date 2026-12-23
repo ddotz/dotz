@@ -38,6 +38,7 @@ export type Rec = {
 	resolved_model?: RecModel;
 	effective_model?: RecModel;
 	omp?: true;
+	transcript?: string;
 	source?: string;
 	ctx_tokens?: number;
 	ctx_warn?: boolean;

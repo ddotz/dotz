@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isSealed, readSecretFile, sealPlainSecrets, setSecretKey, systemKey, writeSecretFile } from "./secretbox.ts";
@@ -84,6 +84,20 @@ test("an older plain file still reads as it was written", () => {
 	const file = join(mkdtempSync(join(tmpdir(), "dotz-sbox-")), "token");
 	writeFileSync(file, "plain-token\n");
 	expect(readSecretFile(file)).toBe("plain-token\n");
+});
+
+test("readSecretFile refuses symlinks, directories, and overly permissive files under strictMode", () => {
+	const dir = mkdtempSync(join(tmpdir(), "dotz-sbox-fd-"));
+	const real = join(dir, "real-secret");
+	writeFileSync(real, "s3cr3t", { mode: 0o600 });
+	chmodSync(real, 0o600);
+	const link = join(dir, "sym-secret");
+	symlinkSync(real, link);
+	expect(readSecretFile(real, { strictMode: true })).toBe("s3cr3t");
+	expect(() => readSecretFile(link)).toThrow();
+	expect(() => readSecretFile(dir)).toThrow();
+	chmodSync(real, 0o644);
+	expect(() => readSecretFile(real, { strictMode: true })).toThrow("permissions");
 });
 
 test("the CLI hands one field to a pipe and refuses a path outside the secrets folder", async () => {

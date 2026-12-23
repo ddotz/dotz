@@ -45,14 +45,16 @@ const UNMAPPED_MODULES = CEILINGS.moduleMap?.hub ?? 0;
 const PASTED_BLOCKS = CEILINGS.pastedBlocks?.blocks ?? 0;
 // Child entries that reach hub/config.ts today; fix one by giving the child an env (or dropping the import), then remove it. Never add one to get a change past this check.
 const CONFIG_IMPORTERS: string[] = [];
+const MODULE_MOCKS: string[] = [];
 
-const notes: string[] = [];
 const over = (what: string, measured: Counts, ceilings: Counts) =>
 	Object.entries(measured).filter(([k, n]) => n > (ceilings[k] ?? 0)).map(([k, n]) => `${what} ${k} is ${n}, ceiling ${ceilings[k] ?? 0}`);
-const overCeilings = (what: string, measured: Counts, ceilings: Counts): string[] => {
-	for (const [k, ceil] of Object.entries(ceilings)) if ((measured[k] ?? 0) < ceil) notes.push(`ratchet: ${what} ${k} is ${measured[k] ?? 0}, ceiling ${ceil}`);
-	return over(what, measured, ceilings);
-};
+const overCeilings = (what: string, measured: Counts, ceilings: Counts): string[] => [
+	...over(what, measured, ceilings),
+	...Object.entries(ceilings)
+		.filter(([k, ceil]) => (measured[k] ?? 0) < ceil)
+		.map(([k, ceil]) => `ratchet: ${what} ${k} dropped to ${measured[k] ?? 0}, ceiling ${ceil} — lower hub/engineering-ceilings.json in this change`),
+];
 // Size rules list only what is over the limit: a listed entry that is no longer over must go. Their ceilings are rounded up, so no ratchet note.
 const sizeErrors = (what: string, measured: Counts, ceilings: Counts, limit: number): string[] => [
 	...over(what, measured, ceilings),
@@ -110,6 +112,7 @@ function ruleChecks(): Check[] {
 		{ name: "14 pasted blocks", run: () => overCeilings("blocks", { blocks: M.pastedBlocks.length }, { blocks: PASTED_BLOCKS }) },
 		{ name: "15 a module a test starts as a child without an env does not reach hub/config.ts", run: () => listErrors("child entry importing hub/config.ts", configImporters(tree, graph), CONFIG_IMPORTERS) },
 		{ name: "16 every Orchestrator handler wired on main is also wired on conv:* sessions (or in MAIN_ONLY_SETTERS)", run: () => handlerParityFindings(tree) },
+		{ name: "17 no mock.module / vi.mock in tests", run: () => listErrors("module mock", M.moduleMocks, MODULE_MOCKS) },
 		{ name: "no messenger adapter imports hub/discord.ts: they read the stored event, and Discord has its own sender", run: () => prodOf(tree).filter(f => /^hub\/messenger-(?!discord)/.test(f.path) && /from "\.\/discord\.ts"/.test(f.text)).map(f => `${f.path} imports ./discord.ts`) },
 		// The repo is public; the owner's private term list is read from an untracked file and a failure names the file and the term's line number, never the term.
 		{ name: "no term from the owner's local privacy list is in the tree", run: () => privacyFindings(tree, ROOT) },
@@ -155,7 +158,6 @@ async function main(args: string[]): Promise<number> {
 		console.log(`FAIL ${check.name}`);
 		for (const line of found) console.log(`  ${line}`);
 	}
-	for (const note of notes) console.log(note);
 	console.log(failed ? `check: ${failed} of ${ran} checks failed` : `check: ${ran} checks passed`);
 	return failed ? 1 : 0;
 }

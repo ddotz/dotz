@@ -9,6 +9,7 @@ import { basename, join } from "node:path";
 import { cfg, DATA_DIR, entryId, entryOn, type FallbackEntry, fallbackChain, isPlain, log, OMP, parseSelector, readJsonOrQuarantine, writeAtomic } from "./config.ts";
 import { API_KEY_OFF, apiKeyBan } from "./apikey-policy.ts";
 import { rateLimitDelay } from "./rate-limit-delay.ts";
+import { readSecretFile } from "./secretbox.ts";
 
 // A chain the hub switches itself: any entry omp cannot walk.
 const hubOwned = (entries: FallbackEntry[]) => entries.some(e => !isPlain(e));
@@ -107,7 +108,14 @@ const capReached = (e: FallbackEntry, at: number) => {
 const KEY_FILE_NAME = /^(?!\.)[\w.-]*api[-_]?key[\w.-]*$/i;
 export const keyPath = (file: string) => join(DATA_DIR, "secrets", basename(file));
 export const keyFileOk = (file: string) => KEY_FILE_NAME.test(file) && existsSync(keyPath(file));
-const readKey = (file: string) => (keyFileOk(file) ? readFileSync(keyPath(file), "utf8").trim() : "");
+const readKey = (file: string) => {
+	if (!keyFileOk(file)) return "";
+	try {
+		return readSecretFile(keyPath(file)).trim();
+	} catch {
+		return "";
+	}
+};
 
 // Provider ids omp has no key-only endpoint for need `base_url` and `api` on the entry.
 const KEY_APIS: Record<string, { api: string; baseUrl: string }> = {

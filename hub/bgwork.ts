@@ -11,6 +11,7 @@
 //
 // A worker's report is its last substantive message, not always OmO's final_response: OmO's todo-owed reminder fires after the report
 // when the worker's todo list is still open, the worker closes the list, and that one line becomes the final_response (reportOf).
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { scrub, subagentsOf, type SubagentFile } from "./activity.ts";
 import { cancelOmp, ompRecs, type OmpRec, type StoppedWork } from "./bgwork-omp.ts";
@@ -230,6 +231,22 @@ export function createBgWork(deps: BgWorkDeps) {
 	}
 
 	const stallOf = (id: string) => stallOfStore(storeOf.get(id), id, now(), stallMs, STALL_ERROR_MS);
+	const ompStallOf = (r: Rec): { reason: string; error?: string; since: number } | undefined => {
+		let seen = Math.max(stamp(r.updated_at), stamp(r.started_at));
+		if (!seen) return undefined;
+		const t = now();
+		if (t - seen < stallMs) return undefined;
+		if (r.transcript) {
+			try {
+				seen = Math.max(seen, statSync(r.transcript).mtimeMs);
+			} catch (e) {
+				const code = (e as NodeJS.ErrnoException)?.code;
+				if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EACCES") throw e;
+			}
+		}
+		const idle = t - seen;
+		return idle >= stallMs ? { reason: `${Math.round(idle / 60_000)}분째 활동이 없어요`, since: seen } : undefined;
+	};
 
 	function reportText(r: Rec): string | undefined {
 		const last = r.final_response;
@@ -268,7 +285,7 @@ export function createBgWork(deps: BgWorkDeps) {
 			if (hit && hit.sig === sig) return { ...hit.work };
 		}
 		const queued = status === "running" && QUEUED.has(raw);
-		const stall = status === "running" && !queued ? stallOf(r.task_id!) : undefined;
+		const stall = status === "running" && !queued ? (r.omp ? ompStallOf(r) : stallOf(r.task_id!)) : undefined;
 		if (stall) {
 			status = "stalled";
 			ended = stall.since;
@@ -380,7 +397,7 @@ export function createBgWork(deps: BgWorkDeps) {
 
 	/** The stalled workers no wake named yet, marked as named: what the usage-limit resume note lists. */
 	function takeStalled(file = deps.sessionFile()): BgWork[] {
-		const out = file ? records(file).map(toWork).filter(w => w.status === "stalled" && !woken.has(w.id)) : [];
+		const out = recordsOf(file).map(toWork).filter(w => w.status === "stalled" && !woken.has(w.id));
 		for (const w of out) woken.add(w.id);
 		return out;
 	}

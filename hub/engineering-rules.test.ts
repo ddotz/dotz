@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	boundaryEdges, ceilingsRaised, configImporters, cycles, deadExports, deadWebGlobals, duplicateGlobals, entryModules, freezeReport, handlerParityFindings, helperCopies, hubWebImports, importGraph, longFunctions,
-	MAIN_ONLY_SETTERS, nonAtomicWrites, oversizeFiles, pastedBlocks, prodOf, swallowedErrors, testTiming, treeDocs, unboundedCalls, unmappedModules, webJs, webStaticImports, type Src,
+	MAIN_ONLY_SETTERS, moduleMocks, nonAtomicWrites, oversizeFiles, pastedBlocks, prodOf, swallowedErrors, testTiming, treeDocs, unboundedCalls, unmappedModules, webJs, webStaticImports, type Src,
 } from "./engineering-rules.ts";
 
 // The detectors of hub/engineering-rules.ts proven on seeded violations. The same detectors measure the real tree in `bun hub/check.ts` (ceilings, lists, docs/engineering-standards.md).
@@ -186,6 +186,15 @@ describe("detectors can fail", () => {
 		expect(handlerParityFindings(tree(baseMain, baseOutbound.replace("c.o.setErrorHandler(() => {});", "// c.o.setErrorHandler(() => {});")))).toEqual([
 			"setErrorHandler is wired on main (hub/main.ts) but missing from conv:* wiring (wireAnswers/setWiring) and MAIN_ONLY_SETTERS",
 		]);
+	});
+	test("17 mock.module and vi.mock in tests are flagged while comments and prod files are ignored", () => {
+		const files: Src[] = [
+			{ path: "hub/a.test.ts", text: 'mock.module("./x.ts", () => ({}));' },
+			{ path: "hub/b.test.ts", text: 'vi.mock("./x.ts", () => ({}));' },
+			{ path: "hub/c.test.ts", text: '// mock.module("./x.ts", () => ({}));\nexpect(1).toBe(1);' },
+			{ path: "hub/prod.ts", text: 'mock.module("./x.ts", () => ({}));' },
+		];
+		expect(moduleMocks(files)).toEqual(["hub/a.test.ts", "hub/b.test.ts"]);
 	});
 });
 

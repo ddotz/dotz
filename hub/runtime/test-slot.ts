@@ -260,6 +260,11 @@ export async function takeSuiteSlot(env: Record<string, string | undefined>): Pr
 			ticker = setInterval(() => console.error(waitLine(dir, heldBy)), NOTE_MS);
 		},
 	}).finally(() => clearInterval(ticker));
+	if (slot.aborted || slot.timedOut) {
+		slot.release();
+		console.error(`[dotz] ${slot.note ?? "heavy test slot unavailable"}`);
+		process.exit(124);
+	}
 	env.TEST_SLOT_DECISION = `${run}:free`;
 	const limit = limitOf(env);
 	env.TEST_SLOT_HELD = `${run}:${limit}`;

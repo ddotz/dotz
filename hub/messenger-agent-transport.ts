@@ -65,14 +65,27 @@ function tgRaw(m: any): Polled {
 	const own = str(m.text) || str(m.caption);
 	const forwarded = !!(m.forward_origin || m.forward_date);
 	const quoted = forwarded ? own : str(m.quote?.text);
+	const topicId = m.is_topic_message && m.message_thread_id !== undefined ? String(m.message_thread_id) : undefined;
+	const replyId = m.reply_to_message?.forum_topic_created ? undefined : m.reply_to_message?.message_id ? String(m.reply_to_message.message_id) : undefined;
+	const threadId = topicId ?? replyId;
 	return {
 		chat: String(m.chat?.id),
 		id: String(m.message_id),
 		author: String(m.from?.id ?? ""),
 		text: forwarded ? "" : own,
-		...(m.reply_to_message?.message_id ? { threadId: String(m.reply_to_message.message_id) } : {}),
+		...(threadId ? { threadId } : {}),
 		...(quoted ? { quoted } : {}),
 	};
+}
+
+const HOOK_TIMEOUT_MS = 10_000;
+async function runPreSendHook(conn: AgentConn, chat: string, text: string, threadId?: string): Promise<void> {
+	const hook = process.env.AGENT_MESSENGER_PRE_SEND_HOOK?.trim();
+	if (!hook) return;
+	const payload = JSON.stringify({ platform: conn.platform, connectionId: conn.id, chat, text, ...(threadId ? { threadId } : {}) });
+	const p = Bun.spawn([hook], { stdin: Buffer.from(payload), stdout: "pipe", stderr: "pipe", env: process.env, timeout: HOOK_TIMEOUT_MS });
+	const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+	if (code !== 0) throw new Error(`pre-send hook refused outbound message (exit ${code}): ${scrub(err.trim() || "blocked", conn)}`);
 }
 const tgChat = (chat: string): string | number => (/^-?\d+$/.test(chat) ? Number(chat) : chat);
 const EMOJI: Record<string, Record<Emoji, string>> = { slack: { eyes: "eyes" }, telegram: { eyes: "\u{1F440}" } };
@@ -118,6 +131,7 @@ export function createSdkTransport(): AgentTransport {
 			return { messages: cursor === undefined ? [] : updates.filter(u => u.message).map(u => tgRaw(u.message)), cursor: next };
 		},
 		async send(conn, chat, text, threadId) {
+			await runPreSendHook(conn, chat, text, threadId);
 			const c = await client(conn);
 			if (conn.platform === "slack") return String((await (slackBot(conn) ? c.postMessage(chat, text, threadId ? { thread_ts: threadId } : undefined) : c.sendMessage(chat, text, threadId))).ts);
 			return String((await c.sendMessage(tgChat(chat), text, threadId ? { reply_parameters: { message_id: Number(threadId) } } : undefined)).message_id);
@@ -164,6 +178,7 @@ export function createCliTransport(): AgentTransport {
 			return slackPoll(conn, cursor, async (chat, limit) => list(await run(conn, ["message", "list", "--limit", String(limit), "--", chat]), "messages"));
 		},
 		async send(conn, chat, text, threadId) {
+			await runPreSendHook(conn, chat, text, threadId);
 			const j = await run(conn, ["message", "send", ...(threadId ? [isTg(conn) ? "--reply-to" : "--thread", threadId] : []), "--", chat, text]);
 			const id = j?.ts ?? j?.message?.ts ?? j?.message?.message_id ?? j?.message_id ?? j?.id;
 			if (id === undefined) throw new Error("agent-messenger CLI returned no message id");

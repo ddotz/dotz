@@ -99,3 +99,48 @@ test("stdout~ on output past the cap says the output was cut", async () => {
 	expect(c!.detail).toMatch(/^exit 0 but output does not match/);
 	expect(c!.detail).toContain("output was cut to");
 });
+
+test("extended signals: file sha256/json, closed issue, published npm, argv command, and malformed gh JSON isolation", async () => {
+	const { createHash } = await import("node:crypto");
+	const cwd = mkdtempSync(join(tmpdir(), "dotz-done-ext-"));
+	const payload = JSON.stringify({ meta: { version: "1.2.3", count: 4 }, ok: true });
+	writeFileSync(join(cwd, "out.json"), payload);
+	const digest = createHash("sha256").update(payload).digest("hex");
+
+	expect(doneProblem(`Ship.\nDone when: file out.json sha256=${digest} json:.meta.version="1.2.3"; closed me/app#9; published @acme/pkg@1.2.3; command ["echo","ok"] stdout~"^ok$"`, false)).toBeUndefined();
+	expect(doneProblem(`Ship.\nDone when: file out.json sha256=short`, true)).toContain("64-hex");
+	expect(doneProblem(`Ship.\nDone when: file out.json json:.__proto__.x=1`, true)).toContain("invalid path");
+
+	const io = {
+		fetch: async (u: string) => {
+			if (u.includes("%40acme%2Fpkg/1.2.3")) return { status: 200, text: async () => JSON.stringify({ version: "1.2.3" }) };
+			return { status: 404, text: async () => "not found" };
+		},
+		gh: async (args: string[]) => {
+			if (args[0] === "issue" && args[2] === "9") return { code: 0, out: JSON.stringify({ state: "CLOSED", stateReason: "COMPLETED" }), err: "" };
+			if (args[0] === "issue" && args[2] === "10") return { code: 0, out: "{not-json", err: "" };
+			return { code: 0, out: JSON.stringify({ state: "OPEN" }), err: "" };
+		},
+	};
+	const checks = await checkDone(
+		[
+			`file out.json sha256=${digest}`,
+			`file out.json sha256=${"0".repeat(64)}`,
+			'file out.json json:.meta.version="1.2.3"',
+			"file out.json json:.meta.count=4",
+			"file out.json json:.meta.count=99",
+			"closed me/app#9",
+			"closed me/app#10",
+			"published @acme/pkg@1.2.3",
+			"published @acme/pkg@9.9.9",
+			'command ["echo","hello;world"] stdout~"hello;world"',
+		],
+		cwd,
+		io,
+	);
+	expect(checks.map(c => c.ok)).toEqual([true, false, true, true, false, true, false, true, false, true]);
+	expect(checks[1]!.detail).toContain("sha256");
+	expect(checks[4]!.detail).toContain(".meta.count");
+	expect(checks[6]!.detail).toContain("invalid gh JSON");
+	expect(checks[8]!.detail).toContain("404");
+});

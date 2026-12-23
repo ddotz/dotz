@@ -12,7 +12,7 @@
 // function of the notice, so every request carries the same text and the prompt cache holds. A cut says where the whole
 // text is: OmO's own [Full output: ...] line when the result has one, else a file saved under a name made from its hash.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isSubagent } from "./guard-config.ts";
@@ -43,8 +43,8 @@ function spill(t: string): string | undefined {
 		const file = join(dir, `${createHash("sha1").update(t).digest("hex").slice(0, 16)}.txt`);
 		if (existsSync(file)) {
 			// Reused: a fresh transcript points to it, so its age starts again (the temp sweep removes files by mtime).
-			const now = new Date();
-			utimesSync(file, now, now);
+			const now = Date.now();
+			if (now - statSync(file).mtimeMs > 3_600_000) utimesSync(file, new Date(now), new Date(now));
 		} else {
 			mkdirSync(dir, { recursive: true, mode: 0o700 });
 			const tmp = `${file}.${process.pid}.tmp`;
@@ -94,8 +94,9 @@ function cutText(tool: string, input: Record<string, unknown>, t: string): strin
 }
 
 // The capped content of one tool result, or undefined when it stays as it is.
-export function capToolResult(tool: string, input: unknown, content: unknown): Block[] | undefined {
-	if (!Array.isArray(content) || !(SHELL.has(tool) || SEARCH.has(tool) || tool === "read")) return undefined;
+export function capToolResult(tool: string, input: unknown, content: unknown, options: { capRead?: boolean } = {}): Block[] | undefined {
+	const capRead = options.capRead !== false;
+	if (!Array.isArray(content) || !(SHELL.has(tool) || SEARCH.has(tool) || (capRead && tool === "read"))) return undefined;
 	const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
 	if (tool === "read" && args.limit !== undefined) return undefined;
 	const blocks = content as Block[];
@@ -132,10 +133,11 @@ export function capNotices(messages: Msg[]): Msg[] | undefined {
 }
 
 export function installOutputCap(pi: { on: (name: string, fn: (event: any) => any, options?: { mutatesMessages?: boolean }) => void }, env: Record<string, string | undefined> = process.env, worker = isSubagent(undefined, env)): void {
-	// The orchestrator itself (DOTZ_ORCHESTRATOR without OMO_SENPI_TASK_DEPTH) stays uncapped.
-	if (!env.DOTZ_LANE && !env.DOTZ_CROSS_WORKER && !(env.DOTZ_ORCHESTRATOR === "1" && worker)) return;
+	const orchestrator = env.DOTZ_ORCHESTRATOR === "1";
+	if (!env.DOTZ_LANE && !env.DOTZ_CROSS_WORKER && !orchestrator) return;
+	const capRead = Boolean(env.DOTZ_LANE || env.DOTZ_CROSS_WORKER || worker);
 	pi.on("tool_result", (event: any) => {
-		const content = capToolResult(String(event?.toolName ?? ""), event?.input, event?.content);
+		const content = capToolResult(String(event?.toolName ?? ""), event?.input, event?.content, { capRead });
 		return content ? { content } : undefined;
 	});
 	pi.on(

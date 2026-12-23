@@ -140,3 +140,13 @@ test("vmStatAvailableBytes discounts reclaimable pages by compressor occupancy a
 	expect(swapUsedBytes("vm.swapusage: total = 2048.00M  used = 886.50M  free = 1161.50M  (encrypted)")).toBe(Math.round(886.5 * 1024 ** 2));
 	expect(vmStatAvailableBytes(vm, "vm.swapusage: total = 2048.00M  used = 512.00M  free = 1536.00M")).toBe(100000 * 16384 + Math.max(0, 40000 * 16384 - 512 * 1024 ** 2));
 });
+
+test("owner-priority lanes get +1 slot headroom above lanes cap when resources allow, while still respecting memory and CPU overload", () => {
+	expect(agentLimits(mac, { lanes: 2, workers: 0 }, { lanes: 2 })).toMatchObject({ lanes: 2, reason: "cap" });
+	const boosted = agentLimits(mac, { lanes: 2, workers: 0 }, { lanes: 2, priority: true });
+	expect(boosted.lanes).toBe(3);
+	expect(boosted.reason).toBeUndefined();
+	expect(agentLimits(mac, { lanes: 3, workers: 0 }, { lanes: 2, priority: true })).toMatchObject({ lanes: 3, reason: "cap" });
+	expect(agentLimits({ ...mac, availableGb: 7.7 }, { lanes: 2, workers: 0 }, { lanes: 2, priority: true })).toMatchObject({ lanes: 2, reason: "memory" });
+	expect(agentLimits({ ...mac, load1: 14 }, { lanes: 2, workers: 0 }, { lanes: 2, priority: true })).toMatchObject({ lanes: 2, reason: "cpu" });
+});

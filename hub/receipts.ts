@@ -27,7 +27,7 @@ type Receipt = { key: string; command: string; cwd: string; head: string; exitCo
 type ReceiptResult = Receipt & { reused: boolean; slotNote?: string };
 // signal: the owner's stop reaches the tool call as an abort; the run and the wait for a slot end with it.
 // whole: the caller matches a pattern against the output, so a stored tail cannot answer it.
-type ReceiptRequest = { command: string; cwd: string; env?: string[]; dir?: string; signal?: AbortSignal; whole?: boolean };
+type ReceiptRequest = { command: string; argv?: string[]; cwd: string; env?: string[]; dir?: string; signal?: AbortSignal; whole?: boolean; slotTimeoutMs?: number };
 
 const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 
@@ -44,11 +44,11 @@ function worktreeState(cwd: string): { head: string; tree: string; cacheable: bo
 	return { head, tree: sha256(parts.join("\0")), cacheable: untracked !== undefined && parts.every(p => p !== undefined) };
 }
 
-function receiptKey(command: string, cwd: string, env: string[] = []): { key: string; cwd: string; head: string; cacheable: boolean } {
+function receiptKey(command: string, cwd: string, env: string[] = [], argv?: string[]): { key: string; cwd: string; head: string; cacheable: boolean } {
 	const real = realpathSync(resolve(cwd));
 	const { head, tree, cacheable } = worktreeState(real);
 	const vars = Object.fromEntries([...env].sort().map(name => [name, process.env[name] ?? null]));
-	return { key: sha256(JSON.stringify({ command, cwd: real, head, tree, env: vars })), cwd: real, head, cacheable };
+	return { key: sha256(JSON.stringify({ command, ...(argv ? { argv } : {}), cwd: real, head, tree, env: vars })), cwd: real, head, cacheable };
 }
 
 function load(file: string, key: string): Receipt | undefined {
@@ -107,10 +107,12 @@ function capture(headCap: number, tailCap: number) {
 
 type RunResult = { exitCode: number; stdout: string; stderr: string; cut?: Cut; aborted?: boolean };
 
-function run(command: string, cwd: string, whole: boolean, signal?: AbortSignal): Promise<RunResult> {
+function run(command: string, cwd: string, whole: boolean, signal?: AbortSignal, argv?: string[]): Promise<RunResult> {
 	const { promise, resolve: done } = Promise.withResolvers<RunResult>();
 	// Own process group, so a hung check is killed with everything it started.
-	const child = spawn("bash", ["-lc", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true, timeout: RUN_TIMEOUT_MS + 5_000 });
+	const child = argv?.length
+		? spawn(argv[0]!, argv.slice(1), { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true, timeout: RUN_TIMEOUT_MS + 5_000 })
+		: spawn("bash", ["-lc", command], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true, timeout: RUN_TIMEOUT_MS + 5_000 });
 	let timedOut = false;
 	const timer = setTimeout(() => {
 		timedOut = true;
@@ -145,7 +147,7 @@ function run(command: string, cwd: string, whole: boolean, signal?: AbortSignal)
 }
 
 export async function runWithReceipt(req: ReceiptRequest): Promise<ReceiptResult> {
-	const { key, cwd, head, cacheable } = receiptKey(req.command, req.cwd, req.env);
+	const { key, cwd, head, cacheable } = receiptKey(req.command, req.cwd, req.env, req.argv);
 	const base = req.dir ?? process.env.DOTZ_DIR ?? join(homedir(), ".dotz");
 	const dir = join(base, "receipts");
 	const file = join(dir, `${key}.json`);
@@ -157,13 +159,17 @@ export async function runWithReceipt(req: ReceiptRequest): Promise<ReceiptResult
 	const stopped = (): ReceiptResult => ({ key, command: req.command, cwd, head, exitCode: 130, stdout: "", stderr: "stopped by the owner", ranAt: Date.now(), durationMs: 0, reused: false });
 	if (req.signal?.aborted) return stopped();
 	// A stop while waiting for the slot ends the wait now.
-	const slot = await acquireHeavySlot({ dir: join(base, "heavy"), label: `${cwd}: ${req.command}`, signal: req.signal });
+	const slot = await acquireHeavySlot({ dir: join(base, "heavy"), label: `${cwd}: ${req.command}`, signal: req.signal, ...(req.slotTimeoutMs !== undefined ? { timeoutMs: req.slotTimeoutMs } : {}) });
 	if (slot.aborted || req.signal?.aborted) {
 		slot.release();
 		return stopped();
 	}
+	if (slot.timedOut) {
+		slot.release();
+		return { key, command: req.command, cwd, head, exitCode: 124, stdout: "", stderr: slot.note ?? "heavy slot wait timed out", ranAt: Date.now(), durationMs: 0, reused: false, slotNote: slot.note };
+	}
 	const started = performance.now();
-	const { aborted, ...out } = await run(req.command, cwd, req.whole === true, req.signal).finally(slot.release);
+	const { aborted, ...out } = await run(req.command, cwd, req.whole === true, req.signal, req.argv).finally(slot.release);
 	const receipt: Receipt = { key, command: req.command, cwd, head, ...out, ...(req.whole ? { whole: true } : {}), ranAt: Date.now(), durationMs: Math.round(performance.now() - started) };
 	if (aborted) return { ...receipt, reused: false };
 	if (!cacheable) return { ...receipt, reused: false, slotNote: slot.note };

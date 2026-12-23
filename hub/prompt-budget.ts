@@ -37,3 +37,5 @@ export const BOUNDARIES_TEMPLATE_MAX_BYTES = 240; // measured 217
 // The one size of the lessons: the gate on the file (hub/reflect.ts admitLessons), the nightly prompt and the injection cut all read it. 3000 is
 // what the injection always carried, about 30 lines of 100 bytes; the 1400 here was already passed by the live file (2121, 2026-11-04).
 export const LESSONS_MAX_BYTES = 3000;
+export const MAIN_DOTZ_TOOL_DESCRIPTION_MAX_CHARS = 5860;
+export const MAIN_DOTZ_TOOL_SCHEMA_MAX_BYTES = 13310;

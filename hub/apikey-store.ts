@@ -11,6 +11,7 @@ import { keyPath } from "./fallback.ts";
 import { ControlError } from "./providers.ts";
 import { runJson } from "./run-limited.ts";
 import { rolesOn } from "./runtime/runtime-id.ts";
+import { readSecretFile } from "./secretbox.ts";
 
 type Check = { url: string; headers: (key: string) => Record<string, string> };
 const bearer = (key: string) => ({ authorization: `Bearer ${key}` });
@@ -29,7 +30,12 @@ function providerOf(provider: string) {
 }
 const stored = (provider: string) => {
 	const file = keyPath(keyFileFor(provider));
-	return existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+	if (!existsSync(file)) return "";
+	try {
+		return readSecretFile(file).trim();
+	} catch {
+		return "";
+	}
 };
 const omoKey = (): string => {
 	try {

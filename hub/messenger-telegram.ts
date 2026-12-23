@@ -67,7 +67,13 @@ export function saveTelegramConfig(cfg: TelegramConfig, dataDir: string = DATA_D
 const scrub = (e: unknown, token = ""): string => {
 	let s = e instanceof Error ? e.message : typeof e === "string" ? e : "Telegram 오류";
 	if (token) s = s.split(token).join("***");
-	return s.replace(/\d{5,}:[A-Za-z0-9_-]{10,}/g, "***").replace(/\s+/g, " ").trim().slice(0, 200) || "Telegram 오류";
+	return s
+		.replace(/\/bot[^/\s?]+/gi, "/bot***")
+		.replace(/([?&](?:token|access_token|key|secret)=)[^&\s]+/gi, "$1***")
+		.replace(/\d{5,}:[A-Za-z0-9_-]{10,}/g, "***")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, 200) || "Telegram 오류";
 };
 
 const targetOf = (c: TelegramChat): string | undefined => (c.kind === "main" ? "main" : c.kind === "project" ? c.project : c.kind);
@@ -129,7 +135,8 @@ export function createTelegramAdapter(dataDir: string = DATA_DIR, opts: { fetch?
 				const chat = s.chats.find(c => c.id === chatId);
 				const target = chat && targetOf(chat);
 				if (!target) continue;
-				const quoted = m.forward_origin || m.forward_date ? m.text : (m.quote?.text ?? m.reply_to_message?.text);
+				const replyText = m.reply_to_message?.forum_topic_created ? undefined : m.reply_to_message?.text;
+				const quoted = m.forward_origin || m.forward_date ? m.text : (m.quote?.text ?? replyText);
 				ctx?.receive({ adapter: "telegram", target, text: m.text.trim(), author, ...(m.message_id !== undefined ? { messageId: String(m.message_id) } : {}), ...(quoted ? { quoted } : {}) });
 			}
 			if (cursor > before) {

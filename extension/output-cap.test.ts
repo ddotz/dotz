@@ -139,11 +139,17 @@ test("the hook is installed for lane processes only and returns the capped conte
 	const r = handlers.tool_result!({ toolName: "read", input: { path: "/x" }, content: text(lines(1000)) });
 	expect((r.content[0].text as string).length).toBeLessThan(READ_CAP + 400);
 	expect(handlers.tool_result!({ toolName: "read", input: { path: "/x" }, content: text("short") })).toBeUndefined();
-	// The context hook cuts notices in the same processes and leaves the orchestrator itself alone.
 	expect(((handlers.context!({ messages: [notice(lines(800))] }) as any).messages[0].content as string).length).toBeLessThan(CAP_CHARS + 600);
 	const orch: Record<string, (e: any) => any> = {};
 	installOutputCap({ on: (name: string, fn: (e: any) => any) => (orch[name] = fn) }, { DOTZ_ORCHESTRATOR: "1" });
-	expect(orch.context).toBeUndefined();
+	expect(orch.tool_result).toBeDefined();
+	expect(orch.context).toBeDefined();
+	expect(orch.tool_result!({ toolName: "read", input: { path: "/x/big.ts" }, content: text(lines(1000)) })).toBeUndefined();
+	const cappedOrchShell = orch.tool_result!({ toolName: "bash", input: { command: "cat big" }, content: text(lines(600)) });
+	expect((cappedOrchShell.content[0].text as string).length).toBeLessThan(CAP_CHARS + 400);
+	const cappedOrchSearch = orch.tool_result!({ toolName: "grep", input: { pattern: "x" }, content: text(lines(600)) });
+	expect((cappedOrchSearch.content[0].text as string).length).toBeLessThan(CAP_CHARS + 400);
+	expect(((orch.context!({ messages: [notice(lines(800))] }) as any).messages[0].content as string).length).toBeLessThan(CAP_CHARS + 600);
 
 	const cw: Record<string, (e: any) => any> = {};
 	installOutputCap({ on: (name: string, fn: (e: any) => any) => (cw[name] = fn) }, { DOTZ_CROSS_WORKER: "cw-1" });

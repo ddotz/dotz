@@ -45,7 +45,7 @@ export const QUEUE_TELL_MS = 30 * 60_000;
 export function startQueuedLanes(): string[] {
 	const started: string[] = [];
 	for (const lane of waitingLanes()) {
-		const why = launchWait(lane.cwd);
+		const why = launchWait(lane.cwd, Boolean(lane.priority));
 		if (why) {
 			if (lane.waiting !== why) {
 				lane.waiting = why;
@@ -85,19 +85,19 @@ export function startLaneQueue(): void {
 	trackTimer("machine sampler", startMachineSampler());
 }
 
-export function launch(name: string, cwd: string, brief: string, model?: string, worker?: string, fableOk?: boolean, title?: string, from?: string, peer?: Lane["peer"], mode?: LaneMode, targetRuntime?: string, workerRuntime?: string): Lane {
+export function launch(name: string, cwd: string, brief: string, model?: string, worker?: string, fableOk?: boolean, title?: string, from?: string, peer?: Lane["peer"], mode?: LaneMode, targetRuntime?: string, workerRuntime?: string, priority?: boolean): Lane {
 	if (!NAME_RE.test(name)) throw new Error("lane name must match [a-z0-9][a-z0-9-]{0,31}");
 	if (!cwd.startsWith("/") || !existsSync(cwd)) throw new Error(`cwd must be an existing absolute path: ${cwd}`);
 	const prior = lanes.get(name);
 	if (prior?.proc) throw new Error(`lane ${name} is already running; use send`);
 	const problem = checkBrief(brief);
 	if (problem) throw new Error(problem);
-	const why = launchWait(cwd) ?? waitingLanes()[0]?.waiting;
+	const why = launchWait(cwd, Boolean(priority)) ?? (priority ? waitingLanes().find(l => l.priority)?.waiting : waitingLanes()[0]?.waiting);
 	const selector = model ?? selectorOf(lanesModel());
 	mkdirSync(dir(name), { recursive: true });
 	const place = laneWorktree(name, cwd);
 	if (!existsSync(place.cwd)) throw new Error(`lane ${name}: working directory does not exist: ${place.cwd}`);
-	const lane: Lane = { name, ...(title ? { title } : {}), cwd: place.cwd, worktree: place.worktree, mode: laneMode({ mode, worktree: place.worktree }), model: selector, workerModel: worker || undefined, ...(targetRuntime ? { targetRuntime } : {}), ...(workerRuntime ? { workerRuntime } : {}), fableOk: fableOk || undefined, status: "starting", startedAt: now(), lastText: "", reports: 0, ctx: newCtx(), orchAsked: true, ...(from ? { from } : {}), ...(peer ? { peer } : {}), ...(why ? { waiting: why } : {}) };
+	const lane: Lane = { name, ...(title ? { title } : {}), cwd: place.cwd, worktree: place.worktree, mode: laneMode({ mode, worktree: place.worktree }), model: selector, workerModel: worker || undefined, ...(targetRuntime ? { targetRuntime } : {}), ...(workerRuntime ? { workerRuntime } : {}), fableOk: fableOk || undefined, status: "starting", startedAt: now(), lastText: "", reports: 0, ctx: newCtx(), orchAsked: true, ...(from ? { from } : {}), ...(peer ? { peer } : {}), ...(priority ? { priority: true } : {}), ...(why ? { waiting: why } : {}) };
 	lanes.set(name, lane);
 	try {
 		persist(lane);

@@ -5,6 +5,7 @@ import type { SubagentFile } from "./activity.ts";
 export type OmpRec = {
 	task_id: string;
 	omp: true;
+	transcript?: string;
 	name: string;
 	source?: string;
 	status: "running" | "completed" | "failed" | "cancelled";
@@ -151,6 +152,7 @@ export const ompRecs = (subagents: readonly SubagentFile[], source?: string): Om
 		return {
 			task_id: s.id,
 			omp: true,
+			...(s.transcript ? { transcript: s.transcript } : {}),
 			name,
 			...(source ? { source } : {}),
 			status: STATUS[s.status],

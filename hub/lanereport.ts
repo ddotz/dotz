@@ -128,6 +128,16 @@ export function report(lane: Lane, written: string, notice: boolean | "pause" = 
 		}
 		text = withDoneLive(text);
 	}
+	const claimsDoneEarly = !notice && (parseTone(text).tone === "done" || (!parseTone(text).tone && /\[(done|완료)\]/i.test(text)));
+	if (claimsDoneEarly && lane.held?.length && lane.proc && lane.status !== "rate-limited" && lane.ctx.compaction.state !== "compacting" && !lane.heldDoneRefused) {
+		const pending = lane.held.splice(0);
+		lane.heldDoneRefused = true;
+		lane.claim = undefined;
+		persist(lane);
+		log(`lane ${lane.name} [done] bounced back (${pending.length} held owner message(s) waiting)`);
+		return prompt(lane, msg().heldMessages("[gateway check] Your [done] was held back because unread owner messages arrived before completion. Address them first, then report [done] again.", pending));
+	}
+	if (!notice) lane.heldDoneRefused = undefined;
 	// The turn's final text answers every owner message still open (a gateway notice does not).
 	const answering = !notice && ownerNotes.reported(lane.name, text);
 	lane.reports++;

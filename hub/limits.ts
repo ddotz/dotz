@@ -23,7 +23,7 @@ const GB = 2 ** 30;
 
 export type Machine = { totalGb: number; availableGb: number; cpus: number; /** 1-minute load average; unset = not measured (a pinned test machine). */ load1?: number };
 export type Running = { lanes: number; workers: number; ramping?: number };
-export type Caps = { lanes?: number; workers?: number };
+export type Caps = { lanes?: number; workers?: number; priority?: boolean };
 export type WaitReason = "memory" | "cpu" | "cap";
 export type Limits = {
 	/** Most lanes that may run at once right now (the running ones included); a launch waits while running >= lanes. */
@@ -51,7 +51,8 @@ export function agentLimits(m: Machine, running: Running, caps: Caps = {}): Limi
 	const busy = overloaded(m.load1, m.cpus);
 	const byCpu = busy ? 0 : Math.max(0, Math.floor(m.cpus) - running.lanes - running.workers);
 	const spare = Math.min(byMemory, byCpu);
-	const laneCap = Math.min(whole(caps.lanes) ?? MAX_LANES, MAX_LANES);
+	const baseLaneCap = Math.min(whole(caps.lanes) ?? MAX_LANES, MAX_LANES);
+	const laneCap = caps.priority ? Math.min(baseLaneCap + 1, MAX_LANES + 1) : baseLaneCap;
 	const workerCap = Math.min(whole(caps.workers) ?? MAX_WORKERS, MAX_WORKERS);
 	// A lane and its planned workers per spare agent group; one lane still starts when only its own agent fits.
 	const fresh = spare >= 1 ? Math.max(1, Math.floor(spare / (1 + TYPICAL_WORKERS))) : 0;

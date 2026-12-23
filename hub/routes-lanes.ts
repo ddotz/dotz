@@ -343,7 +343,8 @@ async function launchLaneRoute(req: Request, agent: boolean): Promise<Response> 
 		deferForLimit(STATE_FILE(), String(b.name), String(b.title ?? "").trim(), resumeAt, progress, log);
 		return json({ error: `budget gate: ${tight.text}. Ask the owner (now / after reset / smaller); relaunch with force=true only after they say now, or with a smaller est.`, resume_at: resumeAt }, 409);
 	}
-	const placedAuto = b.peer ? undefined : await fleetLaunch?.placeAuto(toPlace(), launchWait(cwdStr) ?? waitingLanes()[0]?.waiting);
+	const priority = Boolean(b.owner_asked_for_lane);
+	const placedAuto = b.peer ? undefined : await fleetLaunch?.placeAuto(toPlace(), launchWait(cwdStr, priority) ?? (priority ? waitingLanes().find(l => l.priority)?.waiting : waitingLanes()[0]?.waiting));
 	if (placedAuto?.ok) return json({ ok: true, placed: placedAuto.computer, lane: placedAuto.lane });
 	const peer = b.peer && typeof b.peer.name === "string" && typeof b.peer.conv === "string" ? { name: b.peer.name, conv: b.peer.conv } : undefined;
 	const home = b.home ? String(b.home) : undefined;
@@ -357,7 +358,7 @@ async function launchLaneRoute(req: Request, agent: boolean): Promise<Response> 
 	if ((mode ?? "coding") === "coding" && runtimeById(effectiveLaneRuntime).caps.doneGate && !codingHarnessDir(DATA_DIR)) {
 		for (const line of await ensureCodingHarness(DATA_DIR).catch(e => [`coding harness install failed: ${(e as Error).message}`])) log(line);
 	}
-	const lane = launch(String(b.name), cwdStr, String(b.brief ?? ""), launchModel, workerModelSelector, asked || (ownerAskedModel && Boolean(laneModelSelector && isExpensive(laneModelSelector))) || (ownerAskedWorkerModel && Boolean(workerModelSelector && isExpensive(workerModelSelector))), String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode, targetRtForLaunch, targetWorkerRtForLaunch);
+	const lane = launch(String(b.name), cwdStr, String(b.brief ?? ""), launchModel, workerModelSelector, asked || (ownerAskedModel && Boolean(laneModelSelector && isExpensive(laneModelSelector))) || (ownerAskedWorkerModel && Boolean(workerModelSelector && isExpensive(workerModelSelector))), String(b.title).trim(), typeof b.session === "string" && b.session && b.session !== MAIN ? b.session : undefined, peer, mode, targetRtForLaunch, targetWorkerRtForLaunch, priority);
 	if (relay) {
 		lane.relay = relay;
 		persist(lane);

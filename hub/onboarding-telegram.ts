@@ -19,15 +19,32 @@ function normalizeToken(value: string): string {
 	return TELEGRAM_TOKEN.test(s) ? s : "";
 }
 
+function scrubTelegramError(e: unknown, token: string): string {
+	let s = e instanceof Error ? e.message : String(e ?? "Telegram 오류");
+	if (token) s = s.split(token).join("***");
+	return s
+		.replace(/\/bot[^/\s?]+/gi, "/bot***")
+		.replace(/([?&](?:token|access_token|key|secret)=)[^&\s]+/gi, "$1***")
+		.replace(/\d{5,}:[A-Za-z0-9_-]{10,}/g, "***")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, 200);
+}
+
 async function call(ctx: OnboardFlowContext, token: string, method: string, body: Record<string, unknown> = {}): Promise<any> {
-	const res = await ctx.deps.fetch(`${API}/bot${token}/${method}`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(body),
-		signal: AbortSignal.timeout(15_000),
-	});
+	let res: Response;
+	try {
+		res = await ctx.deps.fetch(`${API}/bot${token}/${method}`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+			signal: AbortSignal.timeout(15_000),
+		});
+	} catch (e) {
+		throw new Error(`Telegram ${method}: ${scrubTelegramError(e, token)}`);
+	}
 	const json = await res.json().catch(() => undefined);
-	if (!res.ok || !json?.ok) throw new Error(`Telegram ${method}: ${String(json?.description ?? `HTTP ${res.status}`)}`);
+	if (!res.ok || !json?.ok) throw new Error(`Telegram ${method}: ${scrubTelegramError(json?.description ?? `HTTP ${res.status}`, token)}`);
 	return json.result;
 }
 

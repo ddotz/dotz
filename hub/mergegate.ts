@@ -5,7 +5,7 @@
 // Node builtins only: extension/index.ts imports this (like receipts.ts). One small file per reviewed target.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -15,12 +15,15 @@ type Review = { target: string; sha: string; verdict: Verdict; at: number; scope
 type Out = { code: number; stdout: string; stderr: string };
 export type Run = (args: string[], cwd: string) => Promise<Out>;
 type Deps = { gh?: Run; dir?: string };
-type Target = { key: string; label: string; head: string; pr?: string; repo?: string; branch?: string };
+type Target = { key: string; label: string; head: string; pr?: string; repoSlug?: string; repo?: string; branch?: string };
 
 export class Refusal extends Error {}
 
+const FULL_SHA = /^[0-9a-f]{40}$/;
+const MAX_RUN_PAGES = 20;
+const ALLOWED_RUN_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
 const runner = (bin: string): Run => (args, cwd) =>
-	new Promise(done => execFile(bin, args, { cwd, maxBuffer: 16 * 1024 * 1024 }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) || (e ? String(e) : "") })));
+	new Promise(done => execFile(bin, args, { cwd, maxBuffer: 16 * 1024 * 1024, timeout: 60_000 }, (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, stdout: String(stdout), stderr: String(stderr) || (e ? String(e) : "") })));
 const runGit = runner("git");
 const short = (sha: string) => sha.slice(0, 12);
 const AGAIN = "review the current head again (dotz_merge action=review)";
@@ -39,11 +42,14 @@ async function target(cwd: string, pr: string | undefined, gh: Run): Promise<Tar
 		const [head = "", url = ""] = (await must(gh, ["pr", "view", pr, "--json", "headRefOid,url", "-q", "[.headRefOid,.url]|@tsv"], cwd, `gh pr view ${pr}`)).split("\t");
 		const id = /\/\/[^/]+\/(.+)\/pull\/(\d+)/.exec(url);
 		if (!id) throw new Refusal(`gh pr view ${pr} gave no PR address`);
-		return { key: prKey(id[1]!, id[2]!), label: `PR ${pr}`, head, pr };
+		const fullHead = head.toLowerCase();
+		if (!FULL_SHA.test(fullHead)) throw new Refusal(`gh pr view ${pr} gave invalid head sha`);
+		return { key: prKey(id[1]!, id[2]!), label: `PR ${pr}`, head: fullHead, pr, repoSlug: id[1]! };
 	}
 	const branch = await must(runGit, ["symbolic-ref", "--short", "HEAD"], cwd, "reading the branch (detached HEAD?)");
 	const common = resolve(cwd, await must(runGit, ["rev-parse", "--git-common-dir"], cwd, "git rev-parse"));
-	const head = await must(runGit, ["rev-parse", "HEAD"], cwd, "git rev-parse HEAD");
+	const head = (await must(runGit, ["rev-parse", "HEAD"], cwd, "git rev-parse HEAD")).toLowerCase();
+	if (!FULL_SHA.test(head)) throw new Refusal("git rev-parse HEAD gave invalid sha");
 	return { key: `branch ${realpathSync(common)}:${branch}`, label: `branch ${branch}`, head, repo: dirname(realpathSync(common)), branch };
 }
 
@@ -77,24 +83,78 @@ export function reviewedUniversal(repo: string, pr: string, d: Deps = {}): boole
 	return r?.verdict === "CLEAR" && r.scope === "universal";
 }
 
-/** Records a verdict for the commit the reviewer read: `sha` (7-40 hex, a prefix of the current head or another commit) or the current head. */
+/** Removes any stored review for the target so an in-progress re-review cannot fall back to an older CLEAR receipt. */
+export async function clearReview(p: { cwd: string; pr?: string }, d: Deps = {}): Promise<string> {
+	const t = await target(p.cwd, p.pr, d.gh ?? runner("gh"));
+	rmSync(fileOf(d, t.key), { force: true });
+	return `REVIEW CLEARED ${t.label}`;
+}
+
+/** Records a verdict for the exact 40-hex commit the reviewer read (defaults to the current head). */
 export async function recordReview(p: { cwd: string; verdict: Verdict; pr?: string; sha?: string; scope?: Scope }, d: Deps = {}): Promise<string> {
 	if (p.pr && !p.scope) throw new Refusal(`review of PR ${p.pr} needs scope: universal or personal (dotz_merge description)`);
 	const t = await target(p.cwd, p.pr, d.gh ?? runner("gh"));
 	const sha = (p.sha ?? t.head).toLowerCase();
-	if (!/^[0-9a-f]{7,40}$/.test(sha)) throw new Refusal(`sha ${p.sha} is not a commit id (7-40 hex)`);
+	if (!FULL_SHA.test(sha)) throw new Refusal(`sha ${p.sha} is not a full 40-hex commit id`);
 	const review: Review = { target: t.key, sha, verdict: p.verdict, at: Date.now(), ...(p.pr ? { scope: p.scope } : {}) };
 	const file = fileOf(d, t.key);
 	mkdirSync(store(d), { recursive: true });
 	const tmp = `${file}.${process.pid}.tmp`;
 	writeFileSync(tmp, JSON.stringify(review));
 	renameSync(tmp, file);
-	return `REVIEW ${p.verdict} ${t.label}${p.pr ? ` scope=${p.scope}` : ""} at ${short(sha)}${t.head.startsWith(sha) ? "" : ` (head is ${short(t.head)}: merge stays refused until the head is reviewed)`}`;
+	return `REVIEW ${p.verdict} ${t.label}${p.pr ? ` scope=${p.scope}` : ""} at ${short(sha)}${t.head === sha ? "" : ` (head is ${short(t.head)}: merge stays refused until the head is reviewed)`}`;
 }
 
 type Check = { name: string; bucket: string };
+type WorkflowRun = { id?: number; workflow_id?: number; name?: string; run_number?: number; status?: string; conclusion?: string | null; updated_at?: string; created_at?: string };
 
-/** Merges only the exact CLEAR-reviewed head: a PR also needs a non-empty, all-green check list (skips alone are not green). */
+const newerRun = (a: WorkflowRun, b: WorkflowRun): boolean => {
+	const na = a.run_number ?? 0, nb = b.run_number ?? 0;
+	if (na !== nb) return na > nb;
+	const ta = a.updated_at ?? a.created_at ?? "", tb = b.updated_at ?? b.created_at ?? "";
+	if (ta !== tb) return ta > tb;
+	return (a.id ?? 0) > (b.id ?? 0);
+};
+
+async function verifyWorkflowRuns(gh: Run, cwd: string, t: Target): Promise<void> {
+	if (!t.repoSlug) return;
+	const runs: WorkflowRun[] = [];
+	let totalCount = 0;
+	for (let page = 1; page <= MAX_RUN_PAGES; page++) {
+		const res = await gh(["api", `repos/${t.repoSlug}/actions/runs?head_sha=${t.head}&event=pull_request&per_page=100&page=${page}`], cwd);
+		if (res.code !== 0) throw new Refusal(`could not read workflow runs for ${t.label}: ${(res.stderr || res.stdout).trim().slice(0, 200)}`);
+		let parsed: { total_count?: unknown; workflow_runs?: unknown };
+		try {
+			parsed = JSON.parse(res.stdout.trim());
+		} catch (e) {
+			throw new Refusal(`could not parse workflow runs for ${t.label}: ${(e as Error).message}`);
+		}
+		if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.workflow_runs)) throw new Refusal(`could not parse workflow runs for ${t.label}: missing workflow_runs array`);
+		const batch = parsed.workflow_runs as WorkflowRun[];
+		totalCount = typeof parsed.total_count === "number" ? parsed.total_count : Math.max(totalCount, runs.length + batch.length);
+		runs.push(...batch);
+		if (batch.length === 0 || runs.length >= totalCount || batch.length < 100) break;
+		if (page === MAX_RUN_PAGES && runs.length < totalCount) throw new Refusal(`too many workflow runs (${totalCount}) to verify for ${t.label}`);
+	}
+	if (runs.length === 0) return;
+	const latest = new Map<string, WorkflowRun>();
+	runs.forEach((run, i) => {
+		const key = String(run.workflow_id ?? run.name ?? run.id ?? i);
+		const prev = latest.get(key);
+		if (!prev || newerRun(run, prev)) latest.set(key, run);
+	});
+	const latestRuns = [...latest.values()];
+	const bad: string[] = [];
+	for (const run of latestRuns) {
+		const name = run.name || String(run.workflow_id ?? run.id ?? "workflow");
+		if (run.status !== "completed") bad.push(`${name}=${run.status || "unknown"}`);
+		else if (!ALLOWED_RUN_CONCLUSIONS.has(run.conclusion ?? "")) bad.push(`${name}=${run.conclusion || "none"}`);
+	}
+	if (bad.length) throw new Refusal(`workflow runs not green for ${t.label}: ${bad.join(", ")}; fix or wait, then ${AGAIN}`);
+	if (!latestRuns.some(run => run.conclusion === "success")) throw new Refusal(`every workflow run of ${t.label} was skipped or neutral; ${AGAIN} once one runs`);
+}
+
+/** Merges only the exact CLEAR-reviewed head: a PR also needs a non-empty, all-green check list and green workflow runs (skips alone are not green). */
 export async function mergeGate(p: { cwd: string; pr?: string; into?: string; dryRun?: boolean }, d: Deps = {}): Promise<string> {
 	const gh = d.gh ?? runner("gh");
 	const t = await target(p.cwd, p.pr, gh);
@@ -102,7 +162,7 @@ export async function mergeGate(p: { cwd: string; pr?: string; into?: string; dr
 	if (!r) throw new Refusal(`no review recorded for ${t.label}; ${AGAIN} at ${short(t.head)}`);
 	if (t.pr && r.scope === "personal") throw new Refusal(`${t.label} was reviewed as personal, so it stays out of what every install gets: tell the author it belongs in their custom layer (docs/customization.md). A mixed PR's universal part lands alone, in a new commit`);
 	if (t.pr && r.scope !== "universal") throw new Refusal(`no universal scope recorded for ${t.label}; ${AGAIN} with scope`);
-	if (!t.head.startsWith(r.sha)) throw new Refusal(`${t.label} was reviewed at ${short(r.sha)} but its head is now ${short(t.head)} (commits after the review); ${AGAIN}`);
+	if (!FULL_SHA.test(r.sha) || t.head !== r.sha) throw new Refusal(`${t.label} was reviewed at ${short(r.sha)} but its head is now ${short(t.head)} (commits after the review); ${AGAIN}`);
 	if (r.verdict !== "CLEAR") throw new Refusal(`the review of ${t.label} at ${short(r.sha)} is ${r.verdict}; fix it and ${AGAIN}`);
 	if (t.pr) {
 		// gh exits non-zero for failing (1) or pending (8) checks but still prints the JSON; only the list decides.
@@ -121,6 +181,7 @@ export async function mergeGate(p: { cwd: string; pr?: string; into?: string; dr
 		const bad = checks.filter(c => c.bucket !== "pass" && c.bucket !== "skipping");
 		if (bad.length) throw new Refusal(`CI not green for ${t.label}: ${bad.map(c => `${c.name}=${c.bucket}`).join(", ")}; fix or wait, then ${AGAIN}`);
 		if (!checks.some(c => c.bucket === "pass")) throw new Refusal(`every CI check of ${t.label} was skipped; ${AGAIN} once one runs`);
+		await verifyWorkflowRuns(gh, p.cwd, t);
 		if (p.dryRun) return `MERGE_OK ${t.label} head=${short(t.head)} (dry run)`;
 		// --match-head-commit: GitHub itself refuses if a commit lands between this check and the merge.
 		await must(gh, ["pr", "merge", t.pr, "--squash", "--match-head-commit", t.head], p.cwd, `gh pr merge ${t.pr}`);

@@ -286,3 +286,35 @@ test("an orchestrator hands a worker's cancel to its running process, and to non
 		cfg.orchestrator = saved;
 	}
 });
+
+test("an omp/agy subagent silent past stallMs is marked stalled and wakes the session once, while transcript growth keeps it running", () => {
+	const log = join(dir, "stall-sub.jsonl");
+	writeFileSync(log, '{"type":"init"}\n');
+	const old = new Date(T0);
+	const { utimesSync } = require("node:fs") as typeof import("node:fs");
+	utimesSync(log, old, old);
+
+	let clock = T0 + 20 * 60_000;
+	const woken: string[] = [];
+	const work = bgOf(() => [sub({ id: "StuckSub", status: "running", started_at: T0, updated_at: T0, transcript: log })], {
+		now: () => clock,
+		stallMs: 15 * 60_000,
+		stalled: w => woken.push(w.id),
+	});
+	const stalledList = work.list();
+	expect(stalledList[0]).toMatchObject({ id: "StuckSub", status: "stalled" });
+	expect(stalledList[0]!.reason).toContain("활동이 없어요");
+	expect(woken).toEqual(["StuckSub"]);
+
+	const fresh = new Date(clock - 10_000);
+	utimesSync(log, fresh, fresh);
+	expect(work.list()[0]).toMatchObject({ id: "StuckSub", status: "running" });
+
+	clock += 20 * 60_000;
+	const workForResume = bgOf(() => [sub({ id: "ResumeSub", status: "running", started_at: T0, updated_at: T0, transcript: log })], {
+		now: () => clock,
+		stallMs: 15 * 60_000,
+	});
+	expect(workForResume.takeStalled().map(w => w.id)).toEqual(["ResumeSub"]);
+	expect(workForResume.takeStalled()).toEqual([]);
+});

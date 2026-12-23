@@ -21,7 +21,7 @@ import { openRequestsBlock } from "../hub/recall-parts.ts";
 import { laneContract, recallContract } from "../hub/recall-contract.ts";
 import { blockedByFeatures } from "../hub/featuredirs.ts";
 import { runWithReceipt, summarize } from "../hub/receipts.ts";
-import { mergeGate, recordReview, Refusal, type Scope } from "../hub/mergegate.ts";
+import { clearReview, mergeGate, recordReview, Refusal, type Scope } from "../hub/mergegate.ts";
 import { MAIL_TURN_MARK, mailTurnDeny, prepareCommitIdentity, publicPostDeny, systemDeny } from "../hub/systemdeny.ts";
 import { lockedCodeDir } from "../hub/selfupdate-local.ts";
 import { loadPlugins, pluginDeny } from "../hub/plugins.ts";
@@ -301,10 +301,11 @@ function mergeTool(pi: any): void {
 		name: "dotz_merge",
 		label: "Dotz merge",
 		exposure: "search",
-		description: "Land reviewed work. review {cwd, verdict CLEAR|BLOCK, pr?, sha?, scope? (with pr: universal|personal; personal refused->custom)}; merge {cwd, pr?, into?}: pr->gh squash-merge (CLEAR+CI); else ff into `into` (CLEAR).",
-		parameters: z.object({ action: z.enum(["review", "merge"]), cwd: z.string(), verdict: z.enum(["CLEAR", "BLOCK"]).optional(), pr: z.string().optional(), sha: z.string().optional(), scope: z.enum(["universal", "personal"]).optional(), into: z.string().optional() }),
-		async execute(_id: string, p: { action: "review" | "merge"; cwd: string; verdict?: "CLEAR" | "BLOCK"; pr?: string; sha?: string; scope?: Scope; into?: string }) {
+		description: "Land reviewed work. review {cwd, verdict CLEAR|BLOCK, pr?, sha?, scope? (with pr: universal|personal; personal refused->custom)}; clear {cwd, pr?}; merge {cwd, pr?, into?}: pr->gh squash-merge (CLEAR+CI); else ff into `into` (CLEAR).",
+		parameters: z.object({ action: z.enum(["review", "merge", "clear"]), cwd: z.string(), verdict: z.enum(["CLEAR", "BLOCK"]).optional(), pr: z.string().optional(), sha: z.string().optional(), scope: z.enum(["universal", "personal"]).optional(), into: z.string().optional() }),
+		async execute(_id: string, p: { action: "review" | "merge" | "clear"; cwd: string; verdict?: "CLEAR" | "BLOCK"; pr?: string; sha?: string; scope?: Scope; into?: string }) {
 			try {
+				if (p.action === "clear") return { content: [{ type: "text", text: await clearReview({ cwd: p.cwd, pr: p.pr }) }] };
 				if (p.action === "review" && !p.verdict) throw new Refusal("action=review needs verdict");
 				const text = p.action === "review" ? await recordReview({ cwd: p.cwd, verdict: p.verdict!, pr: p.pr, sha: p.sha, scope: p.scope }) : await mergeGate({ cwd: p.cwd, pr: p.pr, into: p.into });
 				return { content: [{ type: "text", text }] };
@@ -699,7 +700,11 @@ function ompSession(pi: Host): void {
 	workerGuard(workers);
 	installSubagentGuard(workers);
 	installSubagentBrief(workers);
-	installOutputCap(lane ? pi : workers, process.env, true);
+	if (lane) installOutputCap(pi, process.env, true);
+	else {
+		installOutputCap(main, process.env, false);
+		installOutputCap(workers, process.env, true);
+	}
 	installCompactKept(pi);
 	if (lane) laneSession(main, false);
 	else { installEffortBound(main, join(DATA, "effort-bound.json")); orchestratorTools(main, false); }
@@ -754,6 +759,7 @@ export default function dotz(host: any) {
 		keepClaudeAiConnectorsOff();
 		holdOnRestart(pi, DATA, undefined, running);
 		enforceRules(pi);
+		installOutputCap(pi);
 		installCompactKept(pi);
 		installEffortBound(pi, join(DATA, "effort-bound.json"));
 		orchestratorTools(pi, false);

@@ -12,6 +12,7 @@ import { boundaryEntries, sessionRules, splitOwnerTiers } from "./recall-parts.t
 import { loadProjectInfo } from "./projectinfo.ts";
 import { dir, type Lane, laneWorkerModel } from "./lanestate.ts";
 import { laneLimits } from "./lanelimits.ts";
+import { renderLaneLessons } from "./lessons.ts";
 import { HARNESS_NAMES, runningModelFor, runtimeForLane, runtimeForWorker } from "./runtime/index.ts";
 import { worktreeNote } from "./lanetree.ts";
 
@@ -64,11 +65,12 @@ export function footer(lane: Lane): string {
 	const rules = existsSync(paths.rules) ? sessionRules(readFileSync(paths.rules, "utf8")).slice(0, 12000) : "";
 	const boundaries = existsSync(paths.boundaries) ? boundaryEntries(readFileSync(paths.boundaries, "utf8")) : "";
 	const projectCtx = projectOwnerContext(lane);
+	const scopedLessons = renderLaneLessons(DATA_DIR, lane.worktree?.repo ?? lane.cwd);
 	const rt = runtimeForLane(lane).id;
 	const wRt = runtimeForWorker(lane).id;
 	const rawWorker = laneWorkerModel(lane);
 	const workerModel = rt === "agy" && wRt === "agy" && !/^(agy|google)\//.test(rawWorker) ? runningModelFor(rt, lane.model) : runningModelFor(wRt, rawWorker);
-	return withReplyLine(msg().footer({ lane: lane.name, language: languageName(lang()), mode: modeFile(), workerModel, slots: lane.workerSlots ?? laneLimits(lane).workers, worktree: worktreeNote(lane.worktree), identity: identityText(DATA_DIR).trim(), rules, harness: HARNESS_NAMES[rt], agy: rt === "agy" })) + (projectCtx ? `\n\n${projectCtx}` : "") + (boundaries ? `\n\n${boundaries}` : "") + (features ? `\n\n${features}` : "");
+	return withReplyLine(msg().footer({ lane: lane.name, language: languageName(lang()), mode: modeFile(), workerModel, slots: lane.workerSlots ?? laneLimits(lane).workers, worktree: worktreeNote(lane.worktree), identity: identityText(DATA_DIR).trim(), rules, harness: HARNESS_NAMES[rt], agy: rt === "agy" })) + (projectCtx ? `\n\n${projectCtx}` : "") + (scopedLessons ? `\n\n${scopedLessons}` : "") + (boundaries ? `\n\n${boundaries}` : "") + (features ? `\n\n${features}` : "");
 }
 
 /** Writes the footer into the lane's dir and returns the path (the extension gets it as DOTZ_LANE_CONTRACT). */

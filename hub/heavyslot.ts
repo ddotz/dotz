@@ -3,31 +3,113 @@
 // half-written. A slot whose holder died (or that outlived any run) is reclaimed. Waiting wakes on the directory's change
 // events (a release in this process wakes its waiters directly: the OS watch can start too late to see it); a slow
 // recheck only covers holders that die without releasing and a watch that missed a release. Only node builtins: hub/receipts.ts imports it.
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { linkSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { join } from "node:path";
 
 const RECHECK_MS = 2000;
-const localWaiters = new Set<() => void>();
+const localWaiters = new Map<string, Set<() => void>>();
+const addWaiter = (dir: string, fn: () => void) => {
+	let set = localWaiters.get(dir);
+	if (!set) {
+		set = new Set();
+		localWaiters.set(dir, set);
+	}
+	set.add(fn);
+};
+const removeWaiter = (dir: string, fn: () => void) => {
+	const set = localWaiters.get(dir);
+	if (!set) return;
+	set.delete(fn);
+	if (set.size === 0) localWaiters.delete(dir);
+};
+const wakeWaiters = (dir: string) => {
+	const set = localWaiters.get(dir);
+	if (!set) return;
+	for (const wake of [...set]) wake();
+};
 const WAIT_MS = 20 * 60_000;
 // Longer than the 15 min run limit in hub/receipts.ts: a slot this old belongs to no live run, even if its pid was reused.
 export const MAX_HOLD_MS = 20 * 60_000;
+const WARMUP_MS = 120_000;
+const MIN_FREE_MEM_PCT = 20;
 
-// aborted: the signal ended the wait (the owner's stop); no slot is held and the caller does not run.
-export type HeavySlot = { release: () => void; waitedMs: number; note?: string; aborted?: boolean };
-type SlotOptions = { dir: string; label: string; slots?: number; timeoutMs?: number; maxHoldMs?: number; onWait?: (heldBy: string) => void; pid?: number; family?: number[]; signal?: AbortSignal };
+export type HeavySlot = { release: () => void; waitedMs: number; note?: string; aborted?: boolean; timedOut?: boolean };
+type SlotOptions = {
+	dir: string;
+	label: string;
+	slots?: number;
+	timeoutMs?: number;
+	maxHoldMs?: number;
+	warmupMs?: number;
+	minFreeMemPct?: number;
+	memoryFreePct?: () => number | undefined;
+	onWait?: (heldBy: string) => void;
+	pid?: number;
+	family?: number[];
+	signal?: AbortSignal;
+};
 
 export const heavySlots = (): number => Math.max(1, Math.floor(Number(process.env.DOTZ_HEAVY_SLOTS) || cpus().length / 4));
 
-export function pidAlive(pid: number): boolean {
+const STAT_TTL_MS = 1000;
+const MEM_TTL_MS = 2000;
+const statCache = new Map<number, { at: number; stat: string | undefined }>();
+let memCache: { at: number; pct: number | undefined } | undefined;
+
+function readProcessStat(pid: number): string | undefined {
+	if (process.platform === "win32") return undefined;
+	const now = Date.now();
+	const hit = statCache.get(pid);
+	if (hit && now - hit.at < STAT_TTL_MS) return hit.stat;
+	let stat: string | undefined;
+	try {
+		stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+	} catch (e) {
+		if (!(e instanceof Error)) throw e;
+		stat = undefined;
+	}
+	if (statCache.size >= 64) statCache.delete(statCache.keys().next().value!);
+	statCache.set(pid, { at: now, stat });
+	return stat;
+}
+
+export function pidAlive(pid: number, readStat: (p: number) => string | undefined = readProcessStat): boolean {
 	if (!Number.isInteger(pid) || pid <= 0) return false;
 	try {
 		process.kill(pid, 0);
-		return true;
 	} catch (e) {
-		return (e as NodeJS.ErrnoException).code === "EPERM";
+		if ((e as NodeJS.ErrnoException).code !== "EPERM") return false;
 	}
+	if (readStat === readProcessStat && pid === process.pid) return true;
+	const stat = readStat(pid);
+	if (stat && /^Z/i.test(stat)) return false;
+	return true;
+}
+
+function systemFreeMemoryPct(): number | undefined {
+	const now = Date.now();
+	if (memCache && now - memCache.at < MEM_TTL_MS) return memCache.pct;
+	let pct: number | undefined;
+	try {
+		if (process.platform === "darwin") {
+			const raw = execFileSync("sysctl", ["-n", "kern.memorystatus_level"], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+			const n = Number(raw);
+			pct = Number.isFinite(n) && n >= 0 && n <= 100 ? n : undefined;
+		} else if (process.platform === "linux") {
+			const text = readFileSync("/proc/meminfo", "utf8");
+			const total = Number(/^MemTotal:\s+(\d+)/m.exec(text)?.[1]);
+			const avail = Number(/^MemAvailable:\s+(\d+)/m.exec(text)?.[1]);
+			pct = total > 0 && Number.isFinite(avail) ? (avail / total) * 100 : undefined;
+		}
+	} catch (e) {
+		if (!(e instanceof Error)) throw e;
+		pct = undefined;
+	}
+	memCache = { at: now, pct };
+	return pct;
 }
 
 const read = (file: string): string | undefined => {
@@ -82,6 +164,9 @@ function reap(dir: string, slot: string, holder: string, me: string): void {
 export async function acquireHeavySlot(o: SlotOptions): Promise<HeavySlot> {
 	const slots = o.slots ?? heavySlots();
 	const maxHoldMs = o.maxHoldMs ?? MAX_HOLD_MS;
+	const warmupMs = o.warmupMs ?? WARMUP_MS;
+	const minFreeMemPct = o.minFreeMemPct ?? MIN_FREE_MEM_PCT;
+	const freeMem = o.memoryFreePct ?? systemFreeMemoryPct;
 	mkdirSync(o.dir, { recursive: true });
 	const owner = `${o.pid ?? process.pid} ${Date.now()} ${randomUUID()} ${o.label.replace(/\s+/g, " ").slice(0, 120)}`;
 	const tmp = join(o.dir, `.${randomUUID()}.tmp`);
@@ -97,14 +182,43 @@ export async function acquireHeavySlot(o: SlotOptions): Promise<HeavySlot> {
 	}
 	let heldBy = "";
 	const attempt = (): string | undefined => {
+		let activeLive = 0;
+		let warming = false;
+		const free: string[] = [];
+		const now = Date.now();
 		for (let n = 1; n <= slots; n++) {
 			const slot = join(o.dir, `slot.${n}`);
+			let holder = read(slot);
+			if (holder !== undefined && o.family?.some(pid => holder!.startsWith(`${pid} `))) return slot;
+			if (holder !== undefined && stale(holder, maxHoldMs)) {
+				reap(o.dir, slot, holder, tmp);
+				holder = read(slot);
+			}
+			if (holder === undefined) {
+				free.push(slot);
+				continue;
+			}
+			activeLive++;
+			const at = Number(holder.split(" ")[1]);
+			if (warmupMs > 0 && Number.isFinite(at) && now - at < warmupMs) warming = true;
+			heldBy ||= holder.split(" ").slice(3).join(" ");
+		}
+		if (free.length === 0) return undefined;
+		if (activeLive > 0 && warming) {
+			const pct = freeMem();
+			if (pct !== undefined && pct < minFreeMemPct) {
+				heldBy ||= `warming slot (mem ${Math.round(pct)}%)`;
+				return undefined;
+			}
+		}
+		for (const slot of free) {
 			if (link(tmp, slot)) return slot;
 			const holder = read(slot);
-			if (o.family?.some(pid => holder?.startsWith(`${pid} `))) return slot; // held by this run or by what started it: waiting would wait for itself
-			if (holder !== undefined && stale(holder, maxHoldMs)) reap(o.dir, slot, holder, tmp);
-			else if (holder) heldBy ||= holder.split(" ").slice(3).join(" ");
-			if (link(tmp, slot)) return slot;
+			if (holder !== undefined && o.family?.some(pid => holder.startsWith(`${pid} `))) return slot;
+			if (holder !== undefined && stale(holder, maxHoldMs)) {
+				reap(o.dir, slot, holder, tmp);
+				if (link(tmp, slot)) return slot;
+			} else if (holder) heldBy ||= holder.split(" ").slice(3).join(" ");
 		}
 		return undefined;
 	};
@@ -129,7 +243,7 @@ export async function acquireHeavySlot(o: SlotOptions): Promise<HeavySlot> {
 				if (s) finish(s);
 			};
 			const watcher = watch(o.dir, check);
-			localWaiters.add(check);
+			addWaiter(o.dir, check);
 			const tick = setInterval(check, RECHECK_MS);
 			const limit = setTimeout(() => finish(undefined), o.timeoutMs ?? WAIT_MS);
 			const onAbort = () => {
@@ -141,7 +255,7 @@ export async function acquireHeavySlot(o: SlotOptions): Promise<HeavySlot> {
 			slot = await promise;
 			o.signal?.removeEventListener("abort", onAbort);
 			watcher.close();
-			localWaiters.delete(check);
+			removeWaiter(o.dir, check);
 			clearInterval(tick);
 			clearTimeout(limit);
 		}
@@ -149,17 +263,19 @@ export async function acquireHeavySlot(o: SlotOptions): Promise<HeavySlot> {
 		unlinkSync(tmp);
 	}
 	const waitedMs = Date.now() - started;
+	const timedOut = !aborted && !slot;
 	const who = heldBy ? ` (held by ${heldBy.slice(0, 80)})` : "";
-	const note = aborted ? undefined : !heldBy && slot ? undefined : slot ? `waited ${(waitedMs / 1000).toFixed(1)}s for heavy slot${who}` : `heavy slot wait timed out after ${Math.round(waitedMs / 1000)}s${who}; ran anyway`;
+	const note = aborted ? undefined : !heldBy && slot ? undefined : slot ? `waited ${(waitedMs / 1000).toFixed(1)}s for heavy slot${who}` : `heavy slot wait timed out after ${Math.round(waitedMs / 1000)}s${who}; refused to run unguarded`;
 	const held = slot;
 	return {
 		waitedMs,
 		note,
 		...(aborted ? { aborted } : {}),
+		...(timedOut ? { timedOut } : {}),
 		release: () => {
 			if (!held || read(held) !== owner) return;
 			unlinkSync(held);
-			for (const wake of [...localWaiters]) wake();
+			wakeWaiters(o.dir);
 		},
 	};
 }

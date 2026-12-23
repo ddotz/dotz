@@ -489,6 +489,16 @@ export function privacyFindings(tree: readonly Src[], root: string): string[] {
 	});
 }
 
+const MODULE_MOCK = /(?<![\w$.])(?:mock\.module|vi\.mock)\(/;
+export function moduleMocks(files: readonly Src[]): string[] {
+	const out: string[] = [];
+	for (const { path, text } of files) {
+		if (!isTest(path) || !PROD_ROOT.test(path) || path === SELF_TEST) continue;
+		if ([...hits(text, MODULE_MOCK)].length) out.push(path);
+	}
+	return out.sort();
+}
+
 export function metrics(files: readonly Src[], graph?: Map<string, string[]>) {
 	const prod = prodOf(files);
 	graph ??= importGraph(prod);
@@ -509,6 +519,7 @@ export function metrics(files: readonly Src[], graph?: Map<string, string[]>) {
 		unmappedModules: unmappedModules(prod, files.find(f => f.path === ARCH)?.text ?? ""),
 		helperCopies: helperCopies(prod),
 		pastedBlocks: pastedBlocks(prod),
+		moduleMocks: moduleMocks(files),
 	};
 }
 

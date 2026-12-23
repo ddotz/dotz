@@ -80,6 +80,21 @@ describe("telegram messenger", () => {
 		expect(bad.status.error).not.toContain(TOKEN);
 		bad.stop();
 
+		const urlLeakDir = tempDir();
+		const urlLeak = createTelegramAdapter(urlLeakDir, {
+			fetch: (async () => {
+				throw new Error(`ECONNRESET https://api.telegram.org/bot${TOKEN}/getMe?token=secret123`);
+			}) as unknown as typeof fetch,
+			pollMs: 60_000,
+		});
+		urlLeak.saveSettings!({ enabled: true, values: { token: TOKEN, main: "123456789" }, allow: ["42"] });
+		await urlLeak.start(ctx([]));
+		expect(urlLeak.status.state).toBe("error");
+		expect(urlLeak.status.error).not.toContain(TOKEN);
+		expect(urlLeak.status.error).not.toContain("secret123");
+		expect(urlLeak.status.error).toContain("/bot***/getMe?token=***");
+		urlLeak.stop();
+
 		const apiDir = tempDir();
 		const refused = createTelegramAdapter(apiDir, { fetch: telegramFetch({ apiError: true }).fetch, pollMs: 60_000 });
 		refused.saveSettings!({ enabled: true, values: { token: TOKEN, main: "123456789" } });

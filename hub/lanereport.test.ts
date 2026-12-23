@@ -70,3 +70,26 @@ test("gatewayCheck exception is caught and falls back to delivering the [done] r
 	l.stopLane("rep-gw-catch");
 	await flush();
 });
+
+test("[done] is bounced back once when unread owner messages sit in lane.held, delivering them before completion", async () => {
+	reports.length = 0;
+	const lane = l.launch("rep-held-done", CWD, "Ship it.\nDone when: tests pass");
+	const proc = lane.proc as unknown as FakeAgent;
+	proc.sent.length = 0;
+	lane.held = ["[owner via web] 하나 더 확인해주세요"];
+	lane.lastText = "[done] 작업을 마쳤어요.";
+	lane.unreported = true;
+	scheduleReport(lane);
+	await flush();
+	expect(reports).toEqual([]);
+	expect(lane.held).toEqual([]);
+	expect(proc.sent.some(s => s.text.includes("하나 더 확인해주세요"))).toBe(true);
+
+	lane.lastText = "[done] 추가 요청까지 반영했어요.";
+	lane.unreported = true;
+	scheduleReport(lane);
+	await flush();
+	expect(reports).toEqual(["[done] 추가 요청까지 반영했어요."]);
+	l.stopLane("rep-held-done");
+	await flush();
+});

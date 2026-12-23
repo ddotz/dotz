@@ -8,10 +8,24 @@
 // sealed with one key never meet another. Reading goes
 // through readSecretFile (the gateway) or `bun hub/secrets-cli.ts get <name>` (the bot's scripts), which also read an older plain file.
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { writeAtomicExclusive } from "./atomic.ts";
+
+function readRegularSecret(file: string, strictMode = false): string {
+	const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
+	const fd = openSync(file, flags);
+	try {
+		const st = fstatSync(fd);
+		if (!st.isFile()) throw new Error(`secret path ${file} is not a regular file`);
+		if (typeof process.getuid === "function" && st.uid !== process.getuid()) throw new Error(`secret file ${file} is not owned by the current user`);
+		if (strictMode && process.platform !== "win32" && (st.mode & 0o077) !== 0) throw new Error(`secret file ${file} permissions are too open (${(st.mode & 0o777).toString(8)})`);
+		return readFileSync(fd, "utf8");
+	} finally {
+		closeSync(fd);
+	}
+}
 
 const SERVICE = "dotz.secrets";
 const ACCOUNT = "key";
@@ -61,7 +75,7 @@ export function systemKey(create: boolean, env: KeyEnv = hostEnv()): Buffer {
 function fileKey({ keyFile: file, keyring }: KeyEnv, create: boolean): Buffer {
 	const read = (): Buffer | undefined => {
 		if (!existsSync(file)) return undefined;
-		const text = readFileSync(file, "utf8").trim();
+		const text = readRegularSecret(file, true).trim();
 		if (HEX.test(text)) return Buffer.from(text, "hex");
 		if (text !== MARK) throw new Error(`the secrets key file ${file} is damaged (not a key)`);
 		const hex = keyring?.lookup();
@@ -118,9 +132,9 @@ export function unseal(name: string, text: string): string {
 	return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString("utf8");
 }
 
-/** The value of a secrets file: decrypted when sealed, as written when an older plain file. */
-export function readSecretFile(file: string): string {
-	const text = readFileSync(file, "utf8");
+/** The value of a secrets file: opened via single-FD O_NOFOLLOW|O_NONBLOCK regular-file check, decrypted when sealed, as written when an older plain file. */
+export function readSecretFile(file: string, opts: { strictMode?: boolean } = {}): string {
+	const text = readRegularSecret(file, opts.strictMode === true);
 	return isSealed(text) ? unseal(basename(file), text) : text;
 }
 

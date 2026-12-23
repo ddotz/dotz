@@ -14,6 +14,7 @@ import { isLoud } from "./handed.ts";
 import { msg, withReplyLine } from "./i18n.ts";
 import type { Orchestrator, OrchOpts } from "./orchestrator.ts";
 import { LESSONS_MAX_BYTES } from "./prompt-budget.ts";
+import { lessonsGraduationNote } from "./lessons.ts";
 import { OWNER_CAP, OWNER_CORE_CAP, splitOwnerTiers } from "./recall-parts.ts";
 import { defaultForRole } from "./role-defaults.ts";
 import { runtimeIdOf } from "./runtime/runtime-id.ts";
@@ -273,7 +274,7 @@ export function pruneRuleTitles(): number {
 }
 
 // Local history of the files the bot edits itself (rules, lessons, identity, schedules), so a bad edit can be undone.
-const SNAPSHOT = ["RULES.md", "RULES.history.md", "rule-titles.json", "rules", "LESSONS.md", "memory", "identity", "features", "schedules.json", "watches.json", "channel-setups.json", "config.json", "channels.json"];
+const SNAPSHOT = ["RULES.md", "RULES.history.md", "rule-titles.json", "rules", "LESSONS.md", "lessons.jsonl", "memory", "identity", "features", "schedules.json", "watches.json", "channel-setups.json", "config.json", "channels.json"];
 export async function snapshot(): Promise<string | undefined> {
 	const git = (...a: string[]) => runLimited(["git", "-C", DATA_DIR, ...a], 60_000 /* a local snapshot: seconds */);
 	const ignore = ["*", ...SNAPSHOT.flatMap(f => [`!${f}`, `!${f}/**`]), "!.gitignore", ""].join("\n");
@@ -478,7 +479,7 @@ function candidateBlock(now: number, corrections: readonly string[] = []): strin
 	const checks = lessonsText ? lessonChecks(lessonsText, corrections) : [];
 	const shown = corrections.length ? checks.filter(c => c.broken >= 1 || c.score >= LIKELY) : checks.filter(c => c.broken >= 2);
 	const closed = lessonsText ? proseClosedTopics(lessonsText) : [];
-	return lessonBlock(now, lessonsText) + ownerMemoryBlock(paths.owner) + (closed.length ? msg().lessonGate(closed) : "") + (shown.length ? msg().lessonRepeats(shown.map(c => ({ ...c, likely: c.score >= LIKELY })), localMd(now)) : "") + (stale.length ? msg().staleObservations(stale) : "");
+	return lessonBlock(now, lessonsText) + lessonsGraduationNote() + ownerMemoryBlock(paths.owner) + (closed.length ? msg().lessonGate(closed) : "") + (shown.length ? msg().lessonRepeats(shown.map(c => ({ ...c, likely: c.score >= LIKELY })), localMd(now)) : "") + (stale.length ? msg().staleObservations(stale) : "");
 }
 
 function lessonBlock(now: number, text: string): string {

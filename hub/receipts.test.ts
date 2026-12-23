@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireHeavySlot } from "./heavyslot.ts";
 import { runWithReceipt } from "./receipts.ts";
-import { clock } from "./runtime/test-clock.ts";
+import { advance, clock } from "./runtime/test-clock.ts";
 
 let root = "";
 let repo = "";
@@ -153,6 +153,25 @@ test("an abort while waiting for the slot ends the wait and never runs the comma
 		const r = await p;
 		expect(r.exitCode).not.toBe(0);
 		expect(runs()).toBe(0);
+	} finally {
+		held.release();
+		delete process.env.DOTZ_HEAVY_SLOTS;
+	}
+	expect(readdirSync(join(dir, "heavy"))).toEqual([]);
+}, 10_000);
+
+test("a heavy slot timeout refuses to run unguarded and leaves no cached receipt", async () => {
+	process.env.DOTZ_HEAVY_SLOTS = "1";
+	const held = await acquireHeavySlot({ dir: join(dir, "heavy"), label: "busy run" });
+	try {
+		const p = runWithReceipt({ command: counted(), cwd: repo, dir, slotTimeoutMs: 60_000 });
+		await advance(60_000);
+		const r = await p;
+		expect(r.exitCode).toBe(124);
+		expect(r.stderr).toContain("timed out");
+		expect(r.reused).toBe(false);
+		expect(runs()).toBe(0);
+		expect(existsSync(join(dir, "receipts"))).toBe(false);
 	} finally {
 		held.release();
 		delete process.env.DOTZ_HEAVY_SLOTS;
