@@ -10,7 +10,7 @@ import { listNotices } from "./notices.ts";
 import { orch } from "./orchestrator.ts";
 import { deleteProject } from "./projectdelete.ts";
 import type { ProjectCreate, ProjectWrite } from "./relay-project.ts";
-import { chatTag, replyTag, type Snapshot } from "./relay-snapshot.ts";
+import { chatTag, isProjectTag, replyTag, type Snapshot } from "./relay-snapshot.ts";
 import { buildSnapshot, type DetailSources } from "./relay-snapshot-send.ts";
 import { createDeps, createProject, saveProject } from "./projects.ts";
 import { readTodo } from "./todo.ts";
@@ -26,9 +26,9 @@ export const chatTargetOf = (tag: string): string | undefined => [...ownChats(de
 /** The tag a reply to `target` goes out behind (hub/relay-snapshot.ts replyTag): a thread's parent is the work channel it hangs from. */
 export const replyTagOf = (target: string): string | undefined => replyTag(target, [...ownChats(deps()).values(), ...sessionChats(false)], id => discord.threadInfo(id)?.parentTarget);
 
-const projectOf = (tag: string) => ownRows(deps()).rows.find(p => { const t = projectChat(p); return !!t && chatTag(t) === tag; });
+const projectOf = (tag: string) => ownRows(deps()).rows.find(p => isProjectTag(tag, p.key, projectChat(p)));
 
-/** The screen of this computer's project with conversation tag `tag` (hub/relay-project.ts), as its own project page reads it, or undefined. */
+/** The screen of this computer's project with tag `tag` (its own or its conversation's) (hub/relay-project.ts), as its own project page reads it, or undefined. */
 export async function projectDetailOf(tag: string): Promise<DetailSources | undefined> {
 	const p = projectOf(tag);
 	const view = p && (await projectDetail(p.key, deps(), { git: false }));

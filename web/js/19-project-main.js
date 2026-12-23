@@ -233,7 +233,7 @@ function pmStructureEntry(q) {
       el("span", { class: "li-end" }, icon("chev", "chev"))));
 }
 function pmHead(q, inChat) {
-  const relay = q.relay, chat = inChat ? "" : relay ? q.key : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
+  const relay = q.relay, chat = inChat ? "" : relay ? relay.chat : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
   const open = () => relay ? rvEnsure(() => relayOpenChat(chat)) : openTarget(chat, lastChatView());
   // A computer that does not take project requests (an older dotz) shows its name and purpose as text: nothing to send a change to.
   const ed = o => relay && !relay.supported ? (o.shown || o.value ? el("div", { class: o.cls, text: o.shown || o.value }) : null) : pmEditable(o);
@@ -443,7 +443,7 @@ function pmRoutine(x) {
 
 // The same session row as home (sessionRow, 18-lanes.js).
 // A session of another computer's project is reached through that project's chat on it, never a session of this computer by the same name.
-const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(PM.key)) : openTarget(`lane:${name}`, lastChatView());
+const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(PM.D && PM.D.relay ? PM.D.relay.chat : PM.key)) : openTarget(`lane:${name}`, lastChatView());
 const pmSessionRow = (r, open) => sessionRow({ name: r.name, title: r.title, status: r.status, live: r.live, pendingAsk: r.waiting }, { project: r.project, line: r.line, ...(typeof open === "function" ? { open } : {}) });
 // The prototype's session row (s-work.js project 세션): a state dot, the title, the lane name, and the state tag at the right.
 function pmLaneRow(r) {

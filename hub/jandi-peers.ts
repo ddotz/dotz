@@ -313,7 +313,7 @@ export function createPeerChats(deps: PeerChatDeps) {
 			}
 			const snap = statusOf(peer, c.peers!, recs)?.snapshot;
 			const manages = ask.op === "create" || ask.op === "delete" || (ask.op === "set" && ask.field === "hidden");
-			if (snap?.detail !== true || (manages && snap.manage !== true) || (chat && !snap.projects.some(p => p.chat === chat))) throw new RelayError(msg().relay.project_old, 409);
+			if (snap?.detail !== true || (manages && snap.manage !== true) || (chat && !snap.projects.some(p => p.tag === chat || p.chat === chat))) throw new RelayError(msg().relay.project_old, 409);
 			try {
 				await deps.client()!.post(`message-api/v3/teams/${c.team_id}/rooms/${c.room_id}/messages`, 3, messageBody(`${peer.keyword} ${projectAskText(chat, ask)}`));
 				cache = undefined;

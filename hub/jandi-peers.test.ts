@@ -9,7 +9,7 @@ import { setViewing } from "./notices-bell.ts";
 import { shouldNotify } from "./push.ts";
 import { createPeerChats, isOnline, linesOf, messageBody, ONLINE_MS, peerReplyPush, STATUS_FILE } from "./jandi-peers.ts";
 import { isRelayData, normalizeDetail, PROJECT_MARK, projectAskText } from "./relay-project.ts";
-import { chatTag, replyTag, SNAPSHOT_MARK, type Snapshot, withChatTag } from "./relay-snapshot.ts";
+import { chatTag, projectTag, replyTag, SNAPSHOT_MARK, type Snapshot, withChatTag } from "./relay-snapshot.ts";
 import { createSelfChat, normalizeSelfChat, type SelfChatConfig } from "./jandi-selfchat.ts";
 import { get, register, RelayError, unregister } from "./messenger.ts";
 import { loadJandiConfig, saveJandiConfig } from "./messenger-jandi.ts";
@@ -616,6 +616,15 @@ describe("a project's detail", () => {
 			`work #${TAG} ${PROJECT_MARK} {"op":"delete","archive":false}`,
 			`work #${TAG} ${PROJECT_MARK} {"op":"set","field":"hidden","value":true}`,
 		]);
+	});
+
+	test("a project that computer lists with its project tag (one with no conversation there too) is asked and written behind that tag", async () => {
+		const PTAG = projectTag("dir:b");
+		messages.push({ id: 5, fromEntity: OTHER, body: `[work] ${SNAPSHOT_MARK} ${JSON.stringify({ v: 1, at: 1, projects: [{ key: "dir:b", name: "b", tag: PTAG }], sessions: [], monitors: [], todos: { open: 0, items: [] }, notices: [], detail: true, manage: true })}`, time: NOW - HOUR });
+		const { chat } = chats();
+		expect(await chat.ask!(`work@${PTAG}`, { op: "get" })).toEqual({ sent: true });
+		expect(await chat.ask!(`work@${PTAG}`, { op: "set", field: "hidden", value: true })).toEqual({ sent: true });
+		expect(posted.map(p => p.body.text)).toEqual([`work #${PTAG} ${PROJECT_MARK} {"op":"get"}`, `work #${PTAG} ${PROJECT_MARK} {"op":"set","field":"hidden","value":true}`]);
 	});
 
 	test("a computer whose snapshot does not say it makes and removes projects is sent no create, delete or hide; a create goes only to the computer's key, a project request only to a project's", async () => {

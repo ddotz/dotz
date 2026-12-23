@@ -13,8 +13,9 @@ export const MAX_SNAPSHOT_CHARS = 3500;
 /** The one word a project row shows (hub/custom.ts projectState): a session asks, one is working, they rest, it has none, it is paused. */
 export const PROJECT_STATES = ["ask", "run", "idle", "none", "paused"] as const;
 export type ProjectState = (typeof PROJECT_STATES)[number];
-/** `chat`: the project's conversation tag (chatTag), present when the sender reads a line addressed to that project (CHAT_TAG). `state`: its row's word. */
-export type SnapProject = { key: string; name: string; note?: string; live?: number; chat?: string; state?: ProjectState };
+/** `chat`: the project's conversation tag (chatTag), present when the sender reads a line addressed to that project (CHAT_TAG). `tag`: the project's own
+ *  tag (projectTag), which its project screen is asked by (an older sender leaves it out). `state`: its row's word. */
+export type SnapProject = { key: string; name: string; note?: string; live?: number; chat?: string; tag?: string; state?: ProjectState };
 /** `chat`: the session's conversation tag (chatTag of `lane:<name>`), present for a live session the sender reads a line addressed to. */
 export type SnapSession = { name: string; title?: string; status: string; live: boolean; waiting?: boolean; at?: string; chat?: string };
 export type SnapMonitor = { name: string; kind: "watch" | "schedule"; result?: "ok" | "changed" | "fail"; paused?: boolean; conn?: "connected" | "disconnected"; last?: string; next?: string; summary?: string };
@@ -44,6 +45,12 @@ const TAG_LEN = 8;
 export const isChatTag = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}$/.test(v);
 /** The tag of the conversation `target`. */
 export const chatTag = (target: string): string => createHash("sha256").update(target).digest("hex").slice(0, TAG_LEN);
+// A project is asked about (hub/relay-project.ts) by a tag of its key, which every project has and which a new session or a work channel never changes;
+// its conversation's tag moves to the newest session and a pinned folder with no session has none.
+/** The tag of the project with key `key`. */
+export const projectTag = (key: string): string => chatTag(`project:${key}`);
+/** `tag` names the project with key `key`: its own tag, or its conversation `conv`'s, which an older reader asks by. */
+export const isProjectTag = (tag: string, key: string, conv?: string): boolean => projectTag(key) === tag || (!!conv && chatTag(conv) === tag);
 const TAGGED = /^#([0-9a-f]{8})(?:\s+([\s\S]*))?$/;
 /** A line's text behind its project tag: `{ tag, text }`, or `{ text }` untouched when it carries none. */
 export function splitChatTag(text: string): { tag?: string; text: string } {
@@ -86,7 +93,7 @@ export function normalizeSnapshot(raw: unknown): Snapshot | undefined {
 		v: 1,
 		at: o.at,
 		projects: arr(o.projects)
-			.map(p => ({ key: str(p.key, 200) ?? "", name: str(p.name, 80) ?? "", ...opt("note", str(p.note)), ...opt("live", typeof p.live === "number" && p.live > 0 ? Math.floor(p.live) : undefined), ...opt("chat", isChatTag(p.chat) ? p.chat : undefined), ...opt("state", oneOf(p.state, PROJECT_STATES)) }))
+			.map(p => ({ key: str(p.key, 200) ?? "", name: str(p.name, 80) ?? "", ...opt("note", str(p.note)), ...opt("live", typeof p.live === "number" && p.live > 0 ? Math.floor(p.live) : undefined), ...opt("chat", isChatTag(p.chat) ? p.chat : undefined), ...opt("tag", isChatTag(p.tag) ? p.tag : undefined), ...opt("state", oneOf(p.state, PROJECT_STATES)) }))
 			.filter(p => p.key && p.name)
 			.slice(0, LIMITS.projects),
 		sessions: arr(o.sessions)
