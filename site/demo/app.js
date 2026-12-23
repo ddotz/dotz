@@ -1,5 +1,5 @@
 "use strict";
-const WEB_BUILD = "528640856b58";
+const WEB_BUILD = "9d92a4ab2193";
 // Screen text and number/date locale. The server puts `const I18N_LANG = "ko", I18N = {...};` right after the WEB_BUILD line (hub/webapp.ts);
 // this file reads those two constants and nothing else, and touches no DOM, so hub/web-i18n.ts runs the same source on the server.
 // A catalog value is a string with {name} placeholders, {name+이/가} Korean particles (picked from the word's last letter), or an
@@ -9124,25 +9124,60 @@ const HCB_ROW = /^\s*[-*\u2022]\s+\d{1,2}:\d{2}\s+\S/;
 const HCB_ITEM = /^\s*(?:[-*\u2022]|\d+[.)])\s/;
 const HCB_MAIL = /메일\s*\d+통/;
 const HCB_COUNT = /\d+\s*(?:개|통|건|명)/;
+const HCB_BRIEF = /아침\s*브리핑/;
+const HCB_SCHED = /^\s*(?:#{1,6}\s*)?(?:\*\*)?오늘\s*일정(?:\s*[:·(]?\s*\d+\s*[개건]\)?|\s*없음)?(?:\*\*)?\s*$/;
+const hcbHead = s => String(s).trim().replace(/^#{1,6}\s*/, "").replace(/^\*\*|\*\*$/g, "").trim();
 const hcbNums = s => { const out = []; String(s).split(/(\d+)/).forEach((p, i) => out.push(i % 2 ? el("span", { class: "hcb-n", text: p }) : p)); return out; };
 function hcBriefParse(text) {
   const lines = String(text ?? "").replace(/\r/g, "").split("\n");
   if (!/브리핑|아침/.test(text) && !HCB_MAIL.test(text)) return null;
-  let a = -1, b = -1, fence = false;
+  let a = -1, b = -1, s1 = -1, sched = -1, mail = -1, brief = false, fence = false;
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s*```/.test(lines[i])) fence = !fence;
-    if (fence || !HCB_ROW.test(lines[i])) continue;
-    let j = i;
-    while (j + 1 < lines.length && HCB_ROW.test(lines[j + 1])) j++;
-    if (j > i && !HCB_ITEM.test(lines[i - 1] ?? "") && !HCB_ITEM.test(lines[j + 1] ?? "")) { a = i; b = j; break; }
-    i = j;
+    if (/^\s*```/.test(lines[i])) { fence = !fence; continue; }
+    if (fence) continue;
+    if (!brief && HCB_BRIEF.test(lines[i])) brief = true;
+    if (sched < 0 && HCB_SCHED.test(lines[i])) sched = i;
+    if (mail < 0 && !HCB_ITEM.test(lines[i]) && HCB_MAIL.test(lines[i])) mail = i;
+    if (a < 0 && HCB_ROW.test(lines[i])) {
+      let j = i;
+      while (j + 1 < lines.length && HCB_ROW.test(lines[j + 1])) j++;
+      const solo = !HCB_ITEM.test(lines[i - 1] ?? "") && !HCB_ITEM.test(lines[j + 1] ?? "");
+      if (j > i && solo) { a = i; b = j; }
+      else if (j === i && solo && s1 < 0) s1 = i;
+      i = j;
+    }
   }
-  if (a < 0) return null;
-  let h = a - 1;
-  while (h >= 0 && !lines[h].trim()) h--;
-  const head = h >= 0 && lines[h].trim().length <= 24 && !/[.!?요]$/.test(lines[h].trim()) ? lines[h].trim() : "";
-  const pre = lines.slice(0, head ? h : a).join("\n").trim();
-  return { pre, head, rows: lines.slice(a, b + 1).map(l => ({ text: l.replace(/^\s*[-*\u2022]\s+/, "").trim() })), post: lines.slice(b + 1) };
+  if (a >= 0) {
+    let h = a - 1;
+    while (h >= 0 && !lines[h].trim()) h--;
+    const head = h >= 0 && lines[h].trim().length <= 24 && !/[.!?요]$/.test(lines[h].trim()) ? hcbHead(lines[h]) : "";
+    const pre = lines.slice(0, head ? h : a).join("\n").trim();
+    return { pre, head, rows: lines.slice(a, b + 1).map(l => ({ text: l.replace(/^\s*[-*\u2022]\s+/, "").trim() })), post: lines.slice(b + 1) };
+  }
+  if (!brief || (mail < 0 && sched < 0)) return null;
+  if (sched >= 0) {
+    let r = sched + 1;
+    while (r < lines.length && !lines[r].trim()) r++;
+    const hasOne = r < lines.length && HCB_ROW.test(lines[r]) && !HCB_ITEM.test(lines[r + 1] ?? "");
+    return {
+      pre: lines.slice(0, sched).join("\n").trim(),
+      head: hcbHead(lines[sched]),
+      rows: hasOne ? [{ text: lines[r].replace(/^\s*[-*\u2022]\s+/, "").trim() }] : [],
+      post: lines.slice(hasOne ? r + 1 : sched + 1),
+    };
+  }
+  if (s1 >= 0 && (mail < 0 || s1 < mail)) {
+    let h = s1 - 1;
+    while (h >= 0 && !lines[h].trim()) h--;
+    const head = h >= 0 && lines[h].trim().length <= 24 && !/[.!?요]$/.test(lines[h].trim()) ? hcbHead(lines[h]) : "";
+    return {
+      pre: lines.slice(0, head ? h : s1).join("\n").trim(),
+      head,
+      rows: [{ text: lines[s1].replace(/^\s*[-*\u2022]\s+/, "").trim() }],
+      post: lines.slice(s1 + 1),
+    };
+  }
+  return { pre: lines.slice(0, mail).join("\n").trim(), head: "", rows: [], post: lines.slice(mail) };
 }
 function hcBriefNode(text) {
   const p = hcBriefParse(text);
@@ -9150,15 +9185,15 @@ function hcBriefNode(text) {
   const kids = [];
   if (p.pre) kids.push(answerNode(p.pre));
   const tag = /브리핑|아침/.test(text) ? el("span", { class: "tag pri", text: TX("home.result.morning") }) : null;
-  const card = el("div", { class: "hcb-card", safeHtml: timeRowsHtml(p.rows) });
+  const card = el("div", { class: "hcb-card", ...(p.rows.length ? { safeHtml: timeRowsHtml(p.rows) } : {}) });
   if (tag || p.head) card.prepend(el("div", { class: "hcb-hd" }, tag, p.head ? el("span", { class: "hcb-h" }, ...hcbNums(p.head)) : null));
   kids.push(card);
   let plain = [];
   const flush = () => { const s = plain.join("\n").trim(); plain = []; if (s) kids.push(answerNode(s)); };
   for (const l of p.post) {
     if (!l.trim()) { plain.push(l); continue; }
-    if (HCB_MAIL.test(l)) { flush(); kids.push(el("div", { class: "hcb-chip" }, icon("mail"), el("span", {}, ...hcbNums(l.trim())))); }
-    else if (HCB_COUNT.test(l) && l.trim().length <= 40) { flush(); kids.push(el("div", { class: "hcb-ln" }, ...hcbNums(l.trim()))); }
+    if (!HCB_ITEM.test(l) && HCB_MAIL.test(l)) { flush(); kids.push(el("div", { class: "hcb-chip" }, icon("mail"), el("span", {}, ...hcbNums(l.trim())))); }
+    else if (!HCB_ITEM.test(l) && HCB_COUNT.test(l) && l.trim().length <= 40) { flush(); kids.push(el("div", { class: "hcb-ln" }, ...hcbNums(l.trim()))); }
     else plain.push(l);
   }
   flush();
@@ -13278,7 +13313,7 @@ function pmStructureEntry(q) {
       el("span", { class: "li-end" }, icon("chev", "chev"))));
 }
 function pmHead(q, inChat) {
-  const relay = q.relay, chat = inChat ? "" : relay ? q.key : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
+  const relay = q.relay, chat = inChat ? "" : relay ? relay.chat : prjChat(q), can = !!chat && validTarget(chat), st = prjState(q), tone = st.tone === "att" ? "warn" : st.tone, at = relay ? relay.at : prjLastAt(q);
   const open = () => relay ? rvEnsure(() => relayOpenChat(chat)) : openTarget(chat, lastChatView());
   // A computer that does not take project requests (an older dotz) shows its name and purpose as text: nothing to send a change to.
   const ed = o => relay && !relay.supported ? (o.shown || o.value ? el("div", { class: o.cls, text: o.shown || o.value }) : null) : pmEditable(o);
@@ -13488,7 +13523,7 @@ function pmRoutine(x) {
 
 // The same session row as home (sessionRow, 18-lanes.js).
 // A session of another computer's project is reached through that project's chat on it, never a session of this computer by the same name.
-const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(PM.key)) : openTarget(`lane:${name}`, lastChatView());
+const pmLaneGo = name => isRelayT(PM.key) ? rvEnsure(() => relayOpenChat(PM.D && PM.D.relay ? PM.D.relay.chat : PM.key)) : openTarget(`lane:${name}`, lastChatView());
 const pmSessionRow = (r, open) => sessionRow({ name: r.name, title: r.title, status: r.status, live: r.live, pendingAsk: r.waiting }, { project: r.project, line: r.line, ...(typeof open === "function" ? { open } : {}) });
 // The prototype's session row (s-work.js project 세션): a state dot, the title, the lane name, and the state tag at the right.
 function pmLaneRow(r) {
@@ -32479,11 +32514,9 @@ function introStart() {
 const RELAY_POLL_MS = 4000, RELAY_PEND_MS = 90_000;
 function relayTargetOf(p) { return `relay:${p.via}:${p.key}`; }
 function isRelayRow(p) { return !p.self && !!p.via && typeof p.key === "string"; }
-// One of its projects has a conversation of its own over the same room: relay:<adapter>:<key>@<chat>, where <chat> is the tag that project carries in the
-// computer's snapshot (hub/relay-snapshot.ts chatTag; the gateway posts `<keyword> #<chat> <text>` and reads back that project's replies only).
 function relayPc(t) { return t.replace(/@[0-9a-f]{8}$/, ""); }
-function relayProjT(t, p) {
-  const pt = `${t}@${p.chat}`;
+function relayProjT(t, p, tag = p.chat) {
+  const pt = `${t}@${tag}`;
   RELAY.name[pt] = p.name; RELAY.note[pt] = [targetName(t), RELAY.note[t]].filter(Boolean).join(" · ");
   return pt;
 }
@@ -33478,7 +33511,10 @@ async function rvLoad(t, quiet) {
     try {
       const r = await api(`${relayApi(t)}/status`);
       c.snap = r && r.snapshot ? r.snapshot : null; c.rcv = (r && r.received_at) || 0; c.err = "";
-      for (const p of c.snap ? [...c.snap.projects, ...c.snap.sessions.map(rvSessChat)] : []) if (p.chat) relayProjT(t, p);   // its projects' and sessions' chats are named before one of them is drawn
+      for (const p of c.snap ? [...c.snap.projects, ...c.snap.sessions.map(rvSessChat)] : []) {
+        if (p.chat) relayProjT(t, p);
+        if (p.tag) relayProjT(t, p, p.tag);
+      }
     } catch (e) { c.err = e.message; }
     c.loaded = true; c.at = Date.now();
   })().finally(() => { c.flight = null; });
@@ -33533,15 +33569,14 @@ function rvConvRows(t) {
 }
 
 function relayOpenChat(t) { go("chat", t); relayLoad(t, true); }
-// A project of a computer whose dotz does not read a line addressed to it yet (no chat tag in its snapshot) is asked about in that computer's chat.
 function relayOpenProject(t, p) {
-  if (!p.chat) { relayOpenChat(t); return; }
+  if (!p.chat) { relayProjectScreen(t, p); return; }
   relayOpenChat(relayProjT(t, p));
 }
-// A tap on one of its projects in a list opens the same project screen as this computer's (19-project-main.js, PM.key = that project's chat target).
 function relayProjectScreen(t, p) {
-  if (!p.chat) { relayOpenChat(t); return; }
-  go("project", relayProjT(t, p));
+  const tag = p.tag || p.chat;
+  if (!tag) { relayOpenChat(t); return; }
+  go("project", relayProjT(t, p, tag));
 }
 
 /* ---------- one of its projects on the project screen (hub/relay-project.ts) ---------- */
@@ -33571,8 +33606,9 @@ async function rvpDetail(t) {
 // Silent only when no answer ever came: with one kept, an unanswered request (the sender skips a repeat within a minute, or the clocks differ) is just older.
 // A refused write's reason is shown until a request goes out after it.
 function rvpView(t, r, waiting) {
-  const d = r.detail, snap = (RV.by[relayPc(t)] || {}).snap;
-  const relay = { pc: relayPc(t), supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
+  const d = r.detail, pc = relayPc(t), snap = (RV.by[pc] || {}).snap, tag = t.slice(pc.length + 1);
+  const sp = snap && snap.projects.find(p => p.tag === tag || p.chat === tag), chat = !sp ? t : sp.chat ? relayProjT(pc, sp) : pc;
+  const relay = { pc, chat, supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;
   return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}), ...(d.pinned ? { pinned: true } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
@@ -33593,7 +33629,7 @@ function rvpDeletePlan(p) {
 // Its threads, each opening that project's chat (their answers come back there, hub/relay-snapshot.ts replyTag).
 function rvpThreads(D) {
   const list = (D.linked && D.linked.threads) || [];
-  return list.map(x => el("button", { class: "li tap", type: "button", onclick: () => relayOpenChat(PM.key) }, el("span", { class: "tx" }, el("div", { class: "hd", text: x.name }))));
+  return list.map(x => el("button", { class: "li tap", type: "button", onclick: () => relayOpenChat(D.relay.chat) }, el("span", { class: "tx" }, el("div", { class: "hd", text: x.name }))));
 }
 
 function rvWhen(c) {
