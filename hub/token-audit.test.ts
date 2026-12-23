@@ -459,3 +459,34 @@ test("unpriced agy expensive-effort findings carry tokens so material() alerts o
 		else writeFileSync(cfgFile, prevCfg);
 	}
 });
+
+test("findingsOf recommends run_workflow(parallel) when agy:subagent-msg is the primary idle wake cause and preserves source filtering for other wakes", () => {
+	const agyFile = join(DATA_DIR, "audit-agy-sub-wake.jsonl");
+	const agyRows = [
+		{ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: at(0), content: "run tasks" },
+		{ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(0), model: "gemini-4-neon-high", input_tokens: 100_000, cache_read_tokens: 0, output_tokens: 400 },
+		...Array.from({ length: 10 }, (_, i) => [
+			{ source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: at(i + 1), content: `[Message] sender=01a1a03d-89dd-74a5-a67c-02759cfe1bd${i} done` },
+			{ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: at(i + 1), model: "gemini-4-neon-high", input_tokens: 1_000, cache_read_tokens: 120_000, output_tokens: 20 },
+		]).flat(),
+	];
+	writeFileSync(agyFile, `${agyRows.map(r => JSON.stringify(r)).join("\n")}\n`);
+	const agyStats = analyze({ file: agyFile, label: "오케스트레이터 agy-wake [agy]", child: false, runtime: "agy" }, T0 - 1);
+	const agyWakeFinding = findingsOf([agyStats]).find(x => x.kind === "헛깨움");
+	expect(agyWakeFinding).toBeDefined();
+	expect(agyWakeFinding?.flag).toBe(true);
+	expect(agyWakeFinding?.tip).toContain("run_workflow(parallel)");
+	expect(agyWakeFinding?.fix).toContain("병렬 invoke_subagent(2개 이상) 대신 run_workflow(parallel)");
+	expect(agyWakeFinding?.fix).not.toContain("모니터링 라인");
+	expect(agyWakeFinding?.evidence).toContain("agy:subagent-msg 10회");
+
+	const omoSrc = session("audit-omo-wake-tip", [
+		user(0),
+		turn(0, 0, 60_000),
+		custom(1, "omo-senpi:wake"),
+		turn(1, 60_000, 1_000, { out: 50 }),
+	]);
+	const omoWakeFinding = findingsOf([analyze(omoSrc, T0 - 1)]).find(x => x.kind === "헛깨움");
+	expect(omoWakeFinding?.tip).toBe("알림을 소스에서 거르기");
+	expect(omoWakeFinding?.fix).toContain("모니터링 라인·완료 알림 중복");
+});

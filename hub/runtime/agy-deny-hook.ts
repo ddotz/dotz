@@ -4,14 +4,14 @@
 // session through before this file runs). agy hands the reason back to the model as
 // the failed tool call ("tool call denied by pre-tool hook: <reason>") and blocks the call itself when the hook exits non-zero
 // or times out, so an error here blocks too. `decision` is required: an answer without one (`{}`) is a deny with no reason.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { codeLockReason } from "../codeguard.ts";
 import { projectWriteBlock } from "../project-write-guard.ts";
 import { loadPlugins } from "../plugins.ts";
 import { lockedCodeDir } from "../selfupdate-local.ts";
-import { EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagents.ts";
+import { decodedArg, EDIT_TOOLS, latestSubagentContextTokens, readTailLines, subagentCtxHardLimit, subagentCtxWarnLimit } from "./agy-subagents.ts";
 import { denyReason, HOOK_DEADLINE_MS } from "./claude-deny-hook.ts";
 
 export { EDIT_TOOLS };
@@ -28,6 +28,14 @@ const TASK_POLL_FILE = "agy-task-poll.json";
 const SUBAGENT_CTX_WARN_TTL_MS = 2 * 60 * 60_000;
 const SUBAGENT_CTX_WARN_FILE = "agy-subagent-ctx-warn.json";
 const SUBAGENT_CTX_TAIL_BYTES = 32_768;
+const PARALLEL_SUBAGENT_DENY =
+	"같은 턴에서 invoke_subagent를 2개 이상 병렬로 띄우면 워커별 개별 완료 알림으로 [later] 헛깨움이 반복돼요. 2개 이상 독립 병렬 작업은 run_workflow(parallel)로 묶어 한 번에 완료 알림을 받으세요. 단일 워커 위임만 invoke_subagent를 사용하세요.";
+const PARALLEL_SUBAGENT_TAIL_BYTES = 65_536;
+const PARALLEL_SUBAGENT_BURST_MS = 5_000;
+const PARALLEL_SUBAGENT_TTL_MS = 5 * 60_000;
+const PARALLEL_SUBAGENT_DIR = "agy-subagent-turn";
+const PARALLEL_SUBAGENT_EXEMPT_TYPES = new Set(["image-generator"]);
+const CREATED_SUBAGENT_RE = /^(?:(?:Created|Completed) At:[^\n]*\n)*Created the following subagent:/;
 const subagentCtxWarnDeny = (curK: number, capK: number) =>
 	`서브에이전트 컨텍스트가 ${curK}K로 상한(${capK}K)을 넘었어요. 새 탐색을 멈추고 지금까지의 수정·검증을 마무리하거나 현재 상태와 남은 일을 부모에게 보고한 뒤 새 워커로 넘기세요. (마무리·검증 호출은 다음 호출부터 계속할 수 있어요)`;
 const subagentCtxHardDeny = (curK: number, capK: number) =>
@@ -449,6 +457,146 @@ function subagentCtxWarnReason(
 	return subagentCtxWarnDeny(Math.round(ctxTokens / 1000), Math.round(ctxWarnLimit / 1000));
 }
 
+type TurnGroup = { nonExemptCalls: number; exemptCalls: number; created: number; settled: number; totalCalls: number };
+
+function subagentTypeName(args?: Record<string, unknown>): string {
+	const raw = decodedArg(args?.TypeName ?? args?.typeName);
+	return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+}
+
+function isParallelExemptSubagent(args?: Record<string, unknown>): boolean {
+	return PARALLEL_SUBAGENT_EXEMPT_TYPES.has(subagentTypeName(args));
+}
+
+function pruneBurstLocks(dir: string, now: number): void {
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	if (names.length <= 8) return;
+	for (const name of names) {
+		if (!name.endsWith(".lock")) continue;
+		const full = join(dir, name);
+		try {
+			const raw = readFileSync(full, "utf8").trim();
+			const ts = raw ? Number(raw) : statSync(full).mtimeMs;
+			if (Number.isFinite(ts) && now - ts >= PARALLEL_SUBAGENT_TTL_MS) unlinkSync(full);
+		} catch {
+			continue;
+		}
+	}
+}
+
+function claimParallelTurnBurst(dataDir: string, key: string, now: number): boolean {
+	const dir = join(dataDir, "state", PARALLEL_SUBAGENT_DIR);
+	const safe = key.replace(/[^A-Za-z0-9_.-]/g, "_");
+	const file = join(dir, `${safe}.lock`);
+	try {
+		mkdirSync(dir, { recursive: true });
+	} catch {
+		return false;
+	}
+	try {
+		const fd = openSync(file, "wx");
+		try {
+			writeSync(fd, String(now));
+		} finally {
+			closeSync(fd);
+		}
+		pruneBurstLocks(dir, now);
+		return false;
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") return false;
+	}
+	let prev = Number.NaN;
+	try {
+		const raw = readFileSync(file, "utf8").trim();
+		prev = raw ? Number(raw) : now;
+	} catch {
+		return false;
+	}
+	if (Number.isFinite(prev) && now - prev < PARALLEL_SUBAGENT_BURST_MS) return true;
+	try {
+		const tmp = `${file}.${process.pid}.tmp`;
+		writeFileSync(tmp, String(now));
+		renameSync(tmp, file);
+	} catch {
+		return false;
+	}
+	return false;
+}
+
+function parallelSubagentDenyReason(
+	args: Record<string, unknown> | undefined,
+	conversationId: string | undefined,
+	dataDir: string,
+	lane: string | undefined,
+	isSubagent: boolean,
+	isCrossWorker: boolean,
+	geminiDir: string | undefined,
+	now: number,
+): string | undefined {
+	if (lane || isSubagent || isCrossWorker || !conversationId) return undefined;
+	if (isParallelExemptSubagent(args)) return undefined;
+	const transcript = subagentTranscriptPath(conversationId, dataDir, lane, geminiDir);
+	const tail = readTailLines(transcript, PARALLEL_SUBAGENT_TAIL_BYTES);
+	const parsed: { step: Record<string, unknown>; endBytes: number }[] = [];
+	if (tail) {
+		for (const entry of tail.lines) {
+			try {
+				parsed.push({ step: JSON.parse(entry.raw) as Record<string, unknown>, endBytes: entry.endBytes });
+			} catch {
+				continue;
+			}
+		}
+	}
+	let turnStart = 0;
+	let boundaryBytes = 0;
+	for (let i = parsed.length - 1; i >= 0; i--) {
+		const t = parsed[i]!.step.type;
+		if (t === "USER_INPUT" || t === "SYSTEM_MESSAGE") {
+			turnStart = i + 1;
+			boundaryBytes = parsed[i]!.endBytes;
+			break;
+		}
+	}
+	const groups: TurnGroup[] = [];
+	for (let i = turnStart; i < parsed.length; i++) {
+		const step = parsed[i]!.step;
+		if (step.type === "PLANNER_RESPONSE") {
+			const calls = Array.isArray(step.tool_calls) ? (step.tool_calls as Call[]) : [];
+			let nonExemptCalls = 0;
+			let exemptCalls = 0;
+			for (const c of calls) {
+				if (c.name !== "invoke_subagent") continue;
+				if (isParallelExemptSubagent(c.args)) exemptCalls++;
+				else nonExemptCalls++;
+			}
+			groups.push({ nonExemptCalls, exemptCalls, created: 0, settled: 0, totalCalls: calls.length });
+		} else if (step.type === "GENERIC" && groups.length > 0) {
+			const g = groups.at(-1)!;
+			g.settled++;
+			const status = String(step.status ?? "").toUpperCase();
+			if (status !== "ERROR" && status !== "CANCELED" && status !== "CANCELLED" && CREATED_SUBAGENT_RE.test(String(step.content ?? ""))) {
+				g.created++;
+			}
+		}
+	}
+	const last = groups.at(-1);
+	const inFlight = Boolean(last && last.nonExemptCalls > 0 && last.settled < last.totalCalls);
+	const completed = inFlight ? groups.slice(0, -1) : groups;
+	let priorCreated = 0;
+	for (const g of completed) {
+		priorCreated += Math.max(0, Math.min(g.nonExemptCalls, g.created - g.exemptCalls));
+	}
+	const currentBatch = inFlight ? last!.nonExemptCalls : 1;
+	if (priorCreated + currentBatch >= 2) return PARALLEL_SUBAGENT_DENY;
+	if (!inFlight && claimParallelTurnBurst(dataDir, `${conversationId}:${boundaryBytes}`, now)) return PARALLEL_SUBAGENT_DENY;
+	return undefined;
+}
+
 export async function agyDenyReason(
 	call: Call,
 	cwd: string,
@@ -458,7 +606,14 @@ export async function agyDenyReason(
 	now = Date.now(),
 	subagentCtx?: { conversationId?: string; geminiDir?: string; limit?: number; hardLimit?: number },
 ): Promise<string | undefined> {
-	if (call.name === "invoke_subagent") return restartHoldReason(dataDir, lane) ?? subagentModelDenyReason(call.args);
+	const isCrossWorker = Boolean(process.env.DOTZ_CROSS_WORKER?.trim());
+	if (call.name === "invoke_subagent") {
+		return (
+			restartHoldReason(dataDir, lane) ??
+			subagentModelDenyReason(call.args) ??
+			parallelSubagentDenyReason(call.args, subagentCtx?.conversationId, dataDir, lane, isSubagent, isCrossWorker, subagentCtx?.geminiDir, now)
+		);
+	}
 	if (call.name === "manage_subagents") {
 		if (lane) return undefined;
 		const action = String(call.args?.Action ?? call.args?.action ?? "").trim().toLowerCase();
@@ -471,7 +626,6 @@ export async function agyDenyReason(
 		isSubagent && subagentCtx?.conversationId
 			? subagentCtxWarnReason(subagentCtx.conversationId, dataDir, lane, subagentCtx.geminiDir, now, subagentCtx.limit, subagentCtx.hardLimit)
 			: undefined;
-	const isCrossWorker = Boolean(process.env.DOTZ_CROSS_WORKER?.trim());
 	if (call.name === "run_command") {
 		const command = String(args.CommandLine ?? "");
 		const at = typeof args.Cwd === "string" ? resolve(cwd, args.Cwd) : cwd;
@@ -508,7 +662,7 @@ if (import.meta.main) {
 			process.env.DOTZ_LANE,
 			isSubagent,
 			Date.now(),
-			isSubagent ? { conversationId: input.conversationId } : undefined,
+			input.conversationId ? { conversationId: input.conversationId } : undefined,
 		);
 		if (reason) deny(reason);
 		console.log(JSON.stringify({ decision: "allow" }));
