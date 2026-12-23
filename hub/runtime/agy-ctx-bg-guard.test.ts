@@ -7,7 +7,7 @@ import { DEFAULTS } from "../config.ts";
 import { workerHeaderLabel, workersOf } from "../lanevis.ts";
 import { agy } from "./agy.ts";
 import { AGY_BG_TASK_STALL_MS, bgTaskLogFile, createBgTaskGuard } from "./agy-bg-tasks.ts";
-import { AGY_SUBAGENT_CTX_WARN_TOKENS, latestSubagentContextTokens, pollSubagentTranscript, syncAndPollSubagents, type ParentSubState, type TrackedSubagent } from "./agy-subagents.ts";
+import { AGY_SUBAGENT_CTX_HARD_TOKENS, AGY_SUBAGENT_CTX_WARN_TOKENS, latestSubagentContextTokens, pollSubagentTranscript, syncAndPollSubagents, type ParentSubState, type TrackedSubagent } from "./agy-subagents.ts";
 import { advance } from "./test-clock.ts";
 import type { AgentEvent, AgentProcess, SpawnOpts } from "./types.ts";
 
@@ -170,6 +170,7 @@ const mkTranscript = (id: string) => {
 test("main rotate_tokens stays 400K while agy subagent context tracking flags soft cap without killing workers", () => {
 	expect(DEFAULTS.rotate_tokens).toBe(400_000);
 	expect(AGY_SUBAGENT_CTX_WARN_TOKENS).toBe(260_000);
+	expect(AGY_SUBAGENT_CTX_HARD_TOKENS).toBe(380_000);
 
 	const dir = mkdtempSync(join(tmpdir(), "agy-sub-ctx-"));
 	const parentFile = join(dir, "parent.jsonl");

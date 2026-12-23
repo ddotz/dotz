@@ -8,7 +8,7 @@ type Json = Record<string, unknown>;
 type ToolCall = { name?: unknown; args?: Record<string, unknown> };
 
 export const AGY_SUBAGENT_CTX_WARN_TOKENS = 260_000;
-export const AGY_SUBAGENT_CTX_HARD_TOKENS = 300_000;
+export const AGY_SUBAGENT_CTX_HARD_TOKENS = 380_000;
 const CTX_UPDATE_STEP_TOKENS = 10_000;
 
 export function subagentCtxWarnLimit(): number {
