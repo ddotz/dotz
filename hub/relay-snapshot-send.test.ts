@@ -6,7 +6,7 @@ import { type Project, projectChat, projectState } from "./custom.ts";
 import { normalizeSelfChat, type SelfChatConfig } from "./jandi-selfchat.ts";
 import { decodeDetail, isRelayData, PROJECT_MARK } from "./relay-project.ts";
 import { buildSnapshot, createSnapshotSender, DETAIL_GAP_MS, type DetailSources, HEARTBEAT_MS, MIN_GAP_MS, type SnapshotSources, snapshotFileStore, TICK_MS, WATCH_MS } from "./relay-snapshot-send.ts";
-import { chatTag, decodeSnapshot, encodeSnapshot, MAX_SNAPSHOT_CHARS, normalizeSnapshot, SNAPSHOT_MARK, type Snapshot, snapshotChanged, splitChatTag } from "./relay-snapshot.ts";
+import { chatTag, decodeSnapshot, encodeSnapshot, isProjectTag, MAX_SNAPSHOT_CHARS, normalizeSnapshot, projectTag, SNAPSHOT_MARK, type Snapshot, snapshotChanged, splitChatTag } from "./relay-snapshot.ts";
 
 const TOKEN = `sk-${"a1B2c3D4".repeat(4)}`;
 const HOME = homedir();
@@ -33,7 +33,7 @@ describe("buildSnapshot", () => {
 	test("copies no path, address or channel field, and a token or home path in a title is masked once encoded", () => {
 		const snap = buildSnapshot(sources(), 1000);
 		expect(snap).toMatchObject({ v: 1, at: 1000, todos: { open: 3, items: ["write tests"] } });
-		expect(snap.projects).toEqual([{ key: "ch:1", name: "결제", note: "payments", live: 2 }]);
+		expect(snap.projects).toEqual([{ key: "ch:1", name: "결제", note: "payments", live: 2, tag: projectTag("ch:1") }]);
 		expect(snap.sessions.map(s => s.name)).toEqual(["s-one", "s-two"]);
 		expect(snap.sessions[0]).toMatchObject({ live: true, waiting: true, at: "2026-01-01T00:00:00Z" });
 		expect(snap.sessions[1]!.at).toBe("2025-12-30T00:00:00Z");
@@ -52,12 +52,25 @@ describe("buildSnapshot", () => {
 
 	test("a project with a conversation of its own carries its tag, never the conversation's target", () => {
 		const snap = buildSnapshot(sources({ projects: [{ key: "dir:a", name: "프로젝트A", target: "ch:42" }, { key: "dir:b", name: "프로젝트B" }] }), 1);
-		expect(snap.projects).toEqual([{ key: "dir:a", name: "프로젝트A", chat: chatTag("ch:42") }, { key: "dir:b", name: "프로젝트B" }]);
+		expect(snap.projects).toEqual([{ key: "dir:a", name: "프로젝트A", chat: chatTag("ch:42"), tag: projectTag("dir:a") }, { key: "dir:b", name: "프로젝트B", tag: projectTag("dir:b") }]);
 		expect(chatTag("ch:42")).toMatch(/^[0-9a-f]{8}$/);
 		const text = encodeSnapshot("[b]", snap)!;
 		expect(text).not.toContain("ch:42");
 		expect(decodeSnapshot(text.slice("[b] ".length))!.projects[0]!.chat).toBe(chatTag("ch:42"));
 		expect(normalizeSnapshot({ ...snap, projects: [{ key: "k", name: "n", chat: "ch:42" }] })!.projects[0]).toEqual({ key: "k", name: "n" });   // only a tag passes
+	});
+
+	test("every project carries the tag its project screen is asked by, from its key: one with no conversation too, and a new session or a work channel does not change it", () => {
+		const one = (target?: string) => buildSnapshot(sources({ projects: [{ key: "dir:~/a", name: "a", ...(target ? { target } : {}) }] }), 1).projects[0]!;
+		expect(one()).toEqual({ key: "dir:~/a", name: "a", tag: projectTag("dir:~/a") });
+		expect([one("lane:s1").tag, one("lane:s2").tag, one("ch:42").tag]).toEqual([one().tag, one().tag, one().tag]);
+		expect(projectTag("ch:42")).not.toBe(chatTag("ch:42"));   // a project keyed by its channel is not taken for that channel's chat
+		expect(decodeSnapshot(encodeSnapshot("[b]", buildSnapshot(sources({ projects: [{ key: "dir:~/a", name: "a" }] }), 1))!.slice("[b] ".length))!.projects[0]!.tag).toBe(projectTag("dir:~/a"));
+		// The sender finds the project by that tag, and still by its conversation's for a reader that asks the older way; a tag of an earlier session is no one's.
+		expect(isProjectTag(projectTag("dir:~/a"), "dir:~/a", "lane:s2")).toBe(true);
+		expect(isProjectTag(chatTag("lane:s2"), "dir:~/a", "lane:s2")).toBe(true);
+		expect(isProjectTag(chatTag("lane:s1"), "dir:~/a", "lane:s2")).toBe(false);
+		expect(isProjectTag(projectTag("dir:~/b"), "dir:~/a")).toBe(false);
 	});
 
 	test("a project without a channel is reached through its session, as this computer's own project screen does: the live one, else the newest", () => {
@@ -80,7 +93,7 @@ describe("buildSnapshot", () => {
 		expect(projectState(prj([]))).toBe("none");
 		expect(projectState(prj([lane("s", { live: true, waiting: true })], true))).toBe("paused");
 		const snap = buildSnapshot(sources({ projects: [{ key: "dir:a", name: "A", state: "ask" }, { key: "dir:b", name: "B" }] }), 1);
-		expect(snap.projects).toEqual([{ key: "dir:a", name: "A", state: "ask" }, { key: "dir:b", name: "B" }]);
+		expect(snap.projects).toEqual([{ key: "dir:a", name: "A", tag: projectTag("dir:a"), state: "ask" }, { key: "dir:b", name: "B", tag: projectTag("dir:b") }]);
 		const text = encodeSnapshot("[b]", snap)!;
 		expect(decodeSnapshot(text.slice("[b] ".length))!.projects[0]!.state).toBe("ask");
 		expect(normalizeSnapshot({ ...snap, projects: [{ key: "k", name: "n", state: "바빠요" }] })!.projects[0]).toEqual({ key: "k", name: "n" });

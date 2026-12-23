@@ -6,7 +6,7 @@ import type { Monitor } from "./monitors.ts";
 import type { Notice } from "./notices-types.ts";
 import { msg } from "./i18n.ts";
 import { encodeDetail, type ProjectAsk, type ProjectCreate, type ProjectDetail, type ProjectWrite } from "./relay-project.ts";
-import { chatTag, encodeSnapshot, normalizeSnapshot, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
+import { chatTag, encodeSnapshot, projectTag, normalizeSnapshot, type ProjectState, type Snapshot, snapshotChanged } from "./relay-snapshot.ts";
 
 // The sending side of hub/relay-snapshot.ts: a computer reached only through the JANDI self chat (hub/jandi-peers.ts) posts a short summary of itself into
 // its status room (`status_room_id`, a private topic only the owner is in, out of the chat the owner reads; without one, the self chat as before) when it changed (at most every 30 minutes, and once in 6 hours even when it did not), so the computer that reads the room can show it.
@@ -57,7 +57,7 @@ export function buildSnapshot(src: SnapshotSources, now: number): Snapshot {
 	return {
 		v: 1,
 		at: now,
-		projects: src.projects.map(p => ({ key: p.key, name: p.name, ...(p.note ? { note: plain(p.note) } : {}), ...(p.live ? { live: p.live } : {}), ...(p.target ? { chat: chatTag(p.target) } : {}), ...(p.state ? { state: p.state } : {}) })),
+		projects: src.projects.map(p => ({ key: p.key, name: p.name, ...(p.note ? { note: plain(p.note) } : {}), ...(p.live ? { live: p.live } : {}), ...(p.target ? { chat: chatTag(p.target) } : {}), tag: projectTag(p.key), ...(p.state ? { state: p.state } : {}) })),
 		sessions: sessions.map(s => ({
 			name: String(s.name ?? ""),
 			...(text(s.title) ? { title: plain(s.title) } : {}),

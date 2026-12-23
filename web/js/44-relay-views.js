@@ -63,15 +63,18 @@ function rvConvRows(t) {
 }
 
 function relayOpenChat(t) { go("chat", t); relayLoad(t, true); }
-// A project of a computer whose dotz does not read a line addressed to it yet (no chat tag in its snapshot) is asked about in that computer's chat.
+// A project with no conversation there (a folder with no session) opens its project screen; one of a computer whose dotz takes neither (no tag in its
+// snapshot) is asked about in that computer's chat.
 function relayOpenProject(t, p) {
-  if (!p.chat) { relayOpenChat(t); return; }
+  if (!p.chat) { relayProjectScreen(t, p); return; }
   relayOpenChat(relayProjT(t, p));
 }
-// A tap on one of its projects in a list opens the same project screen as this computer's (19-project-main.js, PM.key = that project's chat target).
+// A tap on one of its projects in a list opens the same project screen as this computer's (19-project-main.js, PM.key = that project's target by its
+// own tag, or by its chat tag from an older computer).
 function relayProjectScreen(t, p) {
-  if (!p.chat) { relayOpenChat(t); return; }
-  go("project", relayProjT(t, p));
+  const tag = p.tag || p.chat;
+  if (!tag) { relayOpenChat(t); return; }
+  go("project", relayProjT(t, p, tag));
 }
 
 /* ---------- one of its projects on the project screen (hub/relay-project.ts) ---------- */
@@ -101,8 +104,10 @@ async function rvpDetail(t) {
 // Silent only when no answer ever came: with one kept, an unanswered request (the sender skips a repeat within a minute, or the clocks differ) is just older.
 // A refused write's reason is shown until a request goes out after it.
 function rvpView(t, r, waiting) {
-  const d = r.detail, snap = (RV.by[relayPc(t)] || {}).snap;
-  const relay = { pc: relayPc(t), supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
+  const d = r.detail, pc = relayPc(t), snap = (RV.by[pc] || {}).snap, tag = t.slice(pc.length + 1);
+  // Its chat: that project's conversation there, or that computer's chat for one with none (a screen asked by a chat tag is that chat itself).
+  const sp = snap && snap.projects.find(p => (p.tag || p.chat) === tag), chat = !sp ? t : sp.chat ? relayProjT(pc, sp) : pc;
+  const relay = { pc, chat, supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };
   if (!d) return base;
   return { ...base, record: { title: d.name, ...(d.purpose ? { purpose: d.purpose } : {}), ...(d.pinned ? { pinned: true } : {}) }, state: d.state, info: { summary: d.summary, next: d.next, blocked: d.blocked },
@@ -123,7 +128,7 @@ function rvpDeletePlan(p) {
 // Its threads, each opening that project's chat (their answers come back there, hub/relay-snapshot.ts replyTag).
 function rvpThreads(D) {
   const list = (D.linked && D.linked.threads) || [];
-  return list.map(x => el("button", { class: "li tap", type: "button", onclick: () => relayOpenChat(PM.key) }, el("span", { class: "tx" }, el("div", { class: "hd", text: x.name }))));
+  return list.map(x => el("button", { class: "li tap", type: "button", onclick: () => relayOpenChat(D.relay.chat) }, el("span", { class: "tx" }, el("div", { class: "hd", text: x.name }))));
 }
 
 function rvWhen(c) {

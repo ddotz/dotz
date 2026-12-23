@@ -16,6 +16,10 @@ const SESS = "b2c3d4e5";
 const SESS_T = `relay:jandi:work@${SESS}`;
 const SESS_API = `${RELAY}%40${SESS}`;
 const TX_PIN = "고정하기";
+// The project's own tag (hub/relay-snapshot.ts projectTag), which a newer computer lists beside its chat tag: its project screen is asked by it.
+const PTAG = "c3d4e5f6";
+const PTAG_T = `relay:jandi:work@${PTAG}`;
+const PTAG_API = `${RELAY}%40${PTAG}`;
 
 const snapshot = () => ({
 	at: Date.now() - 120_000,
@@ -48,7 +52,8 @@ const hub = fakeHub({
 		const p = url.pathname;
 		if (p === `${RELAY}/project` && req.method === "POST") { made.push(await req.json()); return json({ sent: true }); }
 		if (p === `${PROJ_API}/project` && req.method === "POST") { asks.push(await req.json()); askedAt = Date.now(); return json({ sent: true }); }
-		if (p === `${PROJ_API}/project`) return json({ detail, ...(detail ? { received_at: Date.now() - 1000 } : {}), ...(askedAt ? { asked_at: askedAt } : {}), supported: !!(snap && (snap as { detail?: boolean }).detail) });
+		if (p === `${PTAG_API}/project` && req.method === "POST") { asks.push({ tag: PTAG, ...(await req.json()) }); askedAt = Date.now(); return json({ sent: true }); }
+		if (p === `${PROJ_API}/project` || p === `${PTAG_API}/project`) return json({ detail, ...(detail ? { received_at: Date.now() - 1000 } : {}), ...(askedAt ? { asked_at: askedAt } : {}), supported: !!(snap && (snap as { detail?: boolean }).detail) });
 		if (p === `${PROJ_API}/messages`) return json([{ id: 1, at: Date.now() - 60_000, me: false, text: "회사 사이트 배포 준비했어요" }]);
 		if (p === `${SESS_API}/messages`) return json([{ id: 2, at: Date.now() - 60_000, me: false, text: "[done] 빌드가 끝났어요" }]);
 		if (p.endsWith("/send") && req.method === "POST") { sent.push({ path: p, text: ((await req.json()) as { text: string }).text }); return json({ ok: true }); }
@@ -309,6 +314,17 @@ describe("a relayed computer chosen, read-only screens", () => {
 		await waitFor(`current === "chat" && target === "relay:jandi:work" && !document.querySelector("dialog[open]")`);
 	});
 
+	test("a project with no conversation there still opens its own project screen, asked by its project tag, and its chat button opens that computer's chat", async () => {
+		snap = { ...snapshot(), projects: [{ key: "dir:~/Code/site", name: "회사 사이트", tag: PTAG }] };
+		await relayOpen();
+		await show("projects");
+		await run(`document.querySelector('#v-projects > .rv .pl-row[data-key="dir:~/Code/site"]').click()`);
+		await waitFor(`current === "project" && PM.key === ${JSON.stringify(PTAG_T)} && document.querySelector("#v-project").textContent.includes("메인 페이지 개편 중")`);
+		expect(asks).toEqual([{ tag: PTAG, op: "get" }]);
+		await run(`document.querySelector("#v-project [data-k=chat]").click()`);
+		await waitFor(`current === "chat" && target === "relay:jandi:work" && !document.querySelector("dialog[open]")`);
+	});
+
 	test("모니터링 lists its monitors, not this computer's, without run or pause buttons", async () => {
 		await relayOpen();
 		const text = await show("monitoring");
@@ -361,6 +377,28 @@ describe("a relayed computer chosen, read-only screens", () => {
 		await waitFor(`[...document.querySelectorAll("#pl-list .pl-row .pl-n")].some(n => n.textContent === "회사 사이트")`);
 		await run(`[...document.querySelectorAll("#pl-list .pl-row")].find(r => r.querySelector(".pl-n")?.textContent === "회사 사이트").click()`);
 		await waitFor(onScreen("메인 페이지 개편 중"));   // the project tapped is the one that opens, on the project screen, not the computer's own chat or its list
+	});
+
+	test("from the 프로젝트 list a project of a newer computer opens by its project tag: a name typed goes there, and its chat button opens that project's chat", async () => {
+		snap = { ...snapshot(), manage: true, projects: [{ ...snapshot().projects[0], tag: PTAG }] };
+		groups = [
+			{ name: "맥미니", self: true, online: true, keys: ["dir:~/Code/own"], remote: [] },
+			{ name: "work", self: false, online: true, relay: "relay:jandi:work", status_at: Date.now() - 60_000, keys: [], remote: [{ key: "dir:~/Code/site", name: "회사 사이트", note: "홈페이지를 고쳐요" }] },
+		];
+		await open();
+		await waitFor(`typeof S !== "undefined" && S`);
+		await run(`go("projects")`);
+		await waitFor(`[...document.querySelectorAll("#pl-list .pl-row .pl-n")].some(n => n.textContent === "회사 사이트")`);
+		await run(`[...document.querySelectorAll("#pl-list .pl-row")].find(r => r.querySelector(".pl-n")?.textContent === "회사 사이트").click()`);
+		await waitFor(`current === "project" && PM.key === ${JSON.stringify(PTAG_T)} && document.querySelector("#v-project .pmv-title")?.textContent === "회사 사이트"`);
+		await run(`document.querySelector("#v-project .pmv-title").click()`);
+		await waitFor(`document.querySelector("#v-project .pmv-ed input")`);
+		detail = { ...projectDetail(), name: "새 사이트" };
+		await run(`(() => { const f = document.querySelector("#v-project .pmv-ed input"); f.value = "새 사이트"; [...document.querySelectorAll("#v-project .pmv-acts .btn")].at(-1).click(); })()`);
+		await waitFor(`document.querySelector("#v-project .pmv-title")?.textContent === "새 사이트"`);
+		expect(asks).toContainEqual({ tag: PTAG, op: "set", field: "title", value: "새 사이트" });
+		await run(`document.querySelector("#v-project [data-k=chat]").click()`);
+		await waitFor(inProjectChat);
 	});
 
 	test("a relay computer's project row shows the state word its computer sent, the way this computer's own row does; an older sender's row keeps its arrow", async () => {
