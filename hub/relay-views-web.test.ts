@@ -16,7 +16,6 @@ const SESS = "b2c3d4e5";
 const SESS_T = `relay:jandi:work@${SESS}`;
 const SESS_API = `${RELAY}%40${SESS}`;
 const TX_PIN = "고정하기";
-// The project's own tag (hub/relay-snapshot.ts projectTag), which a newer computer lists beside its chat tag: its project screen is asked by it.
 const PTAG = "c3d4e5f6";
 const PTAG_T = `relay:jandi:work@${PTAG}`;
 const PTAG_API = `${RELAY}%40${PTAG}`;

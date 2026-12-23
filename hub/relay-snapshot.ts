@@ -45,8 +45,6 @@ const TAG_LEN = 8;
 export const isChatTag = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}$/.test(v);
 /** The tag of the conversation `target`. */
 export const chatTag = (target: string): string => createHash("sha256").update(target).digest("hex").slice(0, TAG_LEN);
-// A project is asked about (hub/relay-project.ts) by a tag of its key, which every project has and which a new session or a work channel never changes;
-// its conversation's tag moves to the newest session and a pinned folder with no session has none.
 /** The tag of the project with key `key`. */
 export const projectTag = (key: string): string => chatTag(`project:${key}`);
 /** `tag` names the project with key `key`: its own tag, or its conversation `conv`'s, which an older reader asks by. */

@@ -66,14 +66,10 @@ function rvConvRows(t) {
 }
 
 function relayOpenChat(t) { go("chat", t); relayLoad(t, true); }
-// A project with no conversation there (a folder with no session) opens its project screen; one of a computer whose dotz takes neither (no tag in its
-// snapshot) is asked about in that computer's chat.
 function relayOpenProject(t, p) {
   if (!p.chat) { relayProjectScreen(t, p); return; }
   relayOpenChat(relayProjT(t, p));
 }
-// A tap on one of its projects in a list opens the same project screen as this computer's (19-project-main.js, PM.key = that project's target by its
-// own tag, or by its chat tag from an older computer).
 function relayProjectScreen(t, p) {
   const tag = p.tag || p.chat;
   if (!tag) { relayOpenChat(t); return; }
@@ -108,7 +104,6 @@ async function rvpDetail(t) {
 // A refused write's reason is shown until a request goes out after it.
 function rvpView(t, r, waiting) {
   const d = r.detail, pc = relayPc(t), snap = (RV.by[pc] || {}).snap, tag = t.slice(pc.length + 1);
-  // Its chat: that project's conversation there, or that computer's chat for one with none (a screen asked by a chat tag is that chat itself).
   const sp = snap && snap.projects.find(p => p.tag === tag || p.chat === tag), chat = !sp ? t : sp.chat ? relayProjT(pc, sp) : pc;
   const relay = { pc, chat, supported: !!r.supported, manage: !!(snap && snap.manage), channel: !!(d && d.channel), at: d ? d.at : 0, waiting, silent: !d && waiting && Date.now() - r.asked_at >= RVP_SILENT_MS, error: (!waiting && d && d.error) || RVP.fail[t] || "" };
   const base = { relay, monitors: [], routines: [], schedules: [], work: [], tasks: [], lanes: [], results: [], linked: { threads: [] } };

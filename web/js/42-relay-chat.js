@@ -9,9 +9,6 @@
 const RELAY_POLL_MS = 4000, RELAY_PEND_MS = 90_000;
 function relayTargetOf(p) { return `relay:${p.via}:${p.key}`; }
 function isRelayRow(p) { return !p.self && !!p.via && typeof p.key === "string"; }
-// One of its projects has a conversation of its own over the same room: relay:<adapter>:<key>@<chat>, where <chat> is the tag that project carries in the
-// computer's snapshot (hub/relay-snapshot.ts chatTag; the gateway posts `<keyword> #<chat> <text>` and reads back that project's replies only). Its project
-// screen is relay:<adapter>:<key>@<tag>, its own tag (projectTag) when the snapshot lists one, which stays while its sessions come and go.
 function relayPc(t) { return t.replace(/@[0-9a-f]{8}$/, ""); }
 function relayProjT(t, p, tag = p.chat) {
   const pt = `${t}@${tag}`;

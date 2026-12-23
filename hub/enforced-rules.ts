@@ -13,7 +13,6 @@ export const ENFORCED_RULES: EnforcedRule[] = [
 	{ id: "limit-stop", desc: "blocks briefs or follow-ups that tell agents to stop because a usage/quota limit is low", match: /(한도|사용량|할당량|quota|usage|limit)[^\n]{0,60}(멈추|중단|그만|\bstop|\bpause|\bhalt)|(멈추|중단|\bstop|\bpause|\bhalt)[^\n]{0,60}(한도|사용량|할당량|quota|usage limit|rate limit)/i, guard: "extension/guard-limit.ts:6" },
 	// Expensive models and max effort only when the owner asked.
 	{ id: "expensive-model", desc: "blocks Fable or max/xhigh effort unless the owner explicitly asked", match: /^(?![^\n]*(?:묻지\s*않고|without\s+asking|except\b|제외하고|빼고))[^\n]*(fable|xhigh|\bmax\b[^\n]{0,15}effort)[^\n]{0,80}(only|ask|요청|때만|물어)/i, guard: "extension/guard.ts:16" },
-	// Never restart the gateway from a shell via launchctl / pkill / dotz restart --force (POST /api/gateway/restart and plain `dotz restart` stay allowed).
 	{ id: "gateway-restart", desc: "blocks launchctl kickstart/stop/kill, pkill, and dotz restart --force on the gateway; POST /api/gateway/restart and plain dotz restart stay allowed", match: /launchctl\s+(kickstart|stop|kill|bootout|unload|remove)/i, guard: "hub/systemdeny.ts:12" },
 	// A brief without a done-condition is refused.
 	{ id: "brief-done-when", desc: "blocks worker briefs missing a Done when condition", match: /(brief|브리프)[^\n]{0,80}(without|has no|missing|없|빠)[^\n]{0,40}(done when|done-condition|완료 조건)|(must|always|반드시|꼭)[^\n]{0,30}(done when|완료 조건)/i, guard: "extension/guard-brief.ts:10" },

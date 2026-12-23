@@ -64,9 +64,8 @@ describe("buildSnapshot", () => {
 		const one = (target?: string) => buildSnapshot(sources({ projects: [{ key: "dir:~/a", name: "a", ...(target ? { target } : {}) }] }), 1).projects[0]!;
 		expect(one()).toEqual({ key: "dir:~/a", name: "a", tag: projectTag("dir:~/a") });
 		expect([one("lane:s1").tag, one("lane:s2").tag, one("ch:42").tag]).toEqual([one().tag, one().tag, one().tag]);
-		expect(projectTag("ch:42")).not.toBe(chatTag("ch:42"));   // a project keyed by its channel is not taken for that channel's chat
+		expect(projectTag("ch:42")).not.toBe(chatTag("ch:42"));
 		expect(decodeSnapshot(encodeSnapshot("[b]", buildSnapshot(sources({ projects: [{ key: "dir:~/a", name: "a" }] }), 1))!.slice("[b] ".length))!.projects[0]!.tag).toBe(projectTag("dir:~/a"));
-		// The sender finds the project by that tag, and still by its conversation's for a reader that asks the older way; a tag of an earlier session is no one's.
 		expect(isProjectTag(projectTag("dir:~/a"), "dir:~/a", "lane:s2")).toBe(true);
 		expect(isProjectTag(chatTag("lane:s2"), "dir:~/a", "lane:s2")).toBe(true);
 		expect(isProjectTag(chatTag("lane:s1"), "dir:~/a", "lane:s2")).toBe(false);
