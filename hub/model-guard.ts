@@ -122,9 +122,12 @@ export function ownerGate(agent: boolean, ask: Ask, ownerMessage: unknown, now =
 	const denied = (why: string): Gate => ({ denied: `an agent changes models only for what the owner just said: ${why}` });
 	if (!id) return denied("send owner_message with the mid, message_id or exact text of the owner's message in the inbox");
 	const text = id.normalize("NFC").replace(/\s+/g, " ");
-	const e = tailEvents(paths.inbox).findLast(
-		x => (x.kind === "message" || x.kind === "lane_message") && (x.mid === id || x.message_id === id || (ownerWrote(x) && sameText(x.text, text))),
-	);
+	const events = tailEvents(paths.inbox);
+	const isMsg = (x: Record<string, any>) => x.kind === "message" || x.kind === "lane_message";
+	const e =
+		events.findLast(x => isMsg(x) && (x.mid === id || x.message_id === id)) ??
+		(ask.conv ? events.findLast(x => isMsg(x) && ownerWrote(x) && eventTarget(x) === ask.conv && sameText(x.text, text)) : undefined) ??
+		events.findLast(x => isMsg(x) && ownerWrote(x) && sameText(x.text, text));
 	if (!e) return denied(`no owner message ${id} in the inbox`);
 	if (!ownerWrote(e)) return denied(`${id} is not a message the owner wrote`);
 	const age = now - Date.parse(e.ts);

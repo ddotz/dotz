@@ -5,7 +5,7 @@ import { CONFIG_FILE, DATA_DIR, HUB_TOKEN, paths, updateModels } from "./config.
 import { emit, tailEvents } from "./events.ts";
 import type { MailDeps } from "./mail.ts";
 import { AGENT_AUTHOR } from "./agent-author.ts";
-import { activeGrant, noteModelChange, readModelPicks } from "./model-guard.ts";
+import { activeGrant, noteModelChange, ownerGate, readModelPicks } from "./model-guard.ts";
 import { makeRoute } from "./routes.ts";
 import { routeSettings } from "./routes-settings.ts";
 
@@ -74,6 +74,19 @@ describe("I1: a model change by an agent names an owner message", () => {
 		expect(r.status).toBe(200);
 		expect(stored().model).toBe(OPUS);
 		expect(readModelPicks().orchestrator?.by).toBe("owner-message:rl-1");
+	});
+
+	test("exact text matching ignores non-owner messages and prefers the requested conversation over a newer copy elsewhere", async () => {
+		const ts = new Date(Date.now()).toISOString();
+		emit("inbox", { ts, kind: "message", source: "gateway", channel: "web", mid: "gw-text", text: "switch to sonnet now" });
+		const refused = await asAgent("PUT", "/api/models", { target: "orchestrator", model: SONNET, owner_message: "switch to sonnet now" });
+		expect(refused.status).toBe(403);
+
+		emit("inbox", { ts, kind: "lane_message", lane: "alpha", mid: "ln-a", text: "워커를 소넷으로 바꿔줘" });
+		emit("inbox", { ts, kind: "lane_message", lane: "beta", mid: "ln-b", text: "워커를 소넷으로 바꿔줘" });
+		expect(ownerGate(true, { model: SONNET, conv: "lane:alpha" }, "워커를 소넷으로 바꿔줘")).toEqual({ by: "owner-message:ln-a" });
+		expect(ownerGate(true, { model: SONNET, conv: "lane:beta" }, "워커를 소넷으로 바꿔줘")).toEqual({ by: "owner-message:ln-b" });
+		expect(ownerGate(true, { model: SONNET, conv: "lane:gamma" }, "워커를 소넷으로 바꿔줘")).toMatchObject({ denied: expect.stringContaining("another conversation") });
 	});
 
 	test("owner without a token needs no owner_message", async () => {
