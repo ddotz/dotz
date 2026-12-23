@@ -551,4 +551,17 @@ describe("the sent folder and the reply state", () => {
 		expect(calls).toContainEqual({ key: k, opts: { at, how: "external" } });
 		expect(outgoing).toContainEqual({ key: mailKey("zele", outId), repliedKeys: [k], closedRefs: [`DR_${k}`] });
 	});
+
+	test("incoming mail with reply_files marks reply needs and passes needs true to offerDraft unless excluded", async () => {
+		const { deps } = fakes(false);
+		const offered: { key: string; needs?: boolean }[] = [];
+		deps.offerDraft = m => offered.push({ key: m.key, needs: m.needs });
+		const file = { path: import.meta.filename };
+		const a = await postMail({ source: "score", id: uid("rf"), subject: "자료 공유 부탁드립니다", from: "Kim <kim@example.com>", todo: ["첨부 확인"], reply_files: [file] }, deps);
+		expect(mailByKey(a.key)?.reply).toBe("needs");
+		expect(offered).toContainEqual({ key: a.key, needs: true });
+		const b = await postMail({ source: "score", id: uid("rf-bot"), subject: "자동 알림", from: "noreply@example.com", todo: ["첨부 확인"], reply_files: [file] }, deps);
+		expect(mailByKey(b.key)?.reply).toBeUndefined();
+		expect(offered).toContainEqual({ key: b.key, needs: false });
+	});
 });

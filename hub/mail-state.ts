@@ -65,7 +65,7 @@ const ASKS = /요청|부탁|회신\s*(?:바랍|부탁|주|요망|해)|답변\s*(
 const TODO = /할\s*일[\s\S]*/;
 const TODO_NONE = /^할\s*일\W*\s*(?:•|-|·)?\s*없음/;
 // Making something for the sender counts (작성, 견적, 해설, 자료 준비...): what is made goes back to him.
-const REPLY_TODO = /회신|답장|답변|제출|작성|송부|보내|알려|의견|참석\s*여부|견적|해설|자료\s*(?:준비|정리|제공|전달)|reply|respond|send/i;
+const REPLY_TODO = /회신|답장|답변|제출|작성|송부|발송|보내|알려|의견|초안|참석\s*여부|견적|해설|자료\s*(?:준비|정리|제공|전달)|reply|respond|send/i;
 const ANSWERS = /답변\s*(?:전달|드립니다|드려요|입니다)|회신\s*(?:드립니다|드려요|입니다)|감사합니다\.?\s*$/i;
 /** `list` = the poster saw a List-Id / List-Unsubscribe header (a mailing list or group mail). */
 export type ReplyCue = { source?: string; account?: string; from?: string; to?: string; cc?: string; subject: string; text?: string; list?: boolean };

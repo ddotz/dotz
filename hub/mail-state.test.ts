@@ -187,6 +187,12 @@ describe("migration", () => {
 
 describe("does an incoming mail expect a reply", () => {
 	const m = (subject: string, text = "", more: Partial<{ from: string; to: string; cc: string }> = {}) => replyExpected({ from: "Kim <kim@example.com>", subject, text, ...more }, own);
+	test("a 할 일 asking to check/confirm a draft or send owes a reply", () => {
+		expect(m("자료 요청", "할 일: 초안 확인 후 발송 컨펌")).toBe(true);
+		expect(m("자료 요청", "할 일: 초안과 첨부 파일을 확인하고 컨펌해 주세요.")).toBe(true);
+		expect(m("자료 요청", "할 일: 곡이 맞는지 확인하고 초안을 컨펌해 주세요.")).toBe(true);
+		expect(m("자료 요청", "할 일: 없음")).toBe(false);
+	});
 	test("the summary's 할 일 decides: a thing to send back owes a reply; 없음 or only reading owes none", () => {
 		expect(m("견적 요청 드립니다", "**요약** • 내년 자문 견적 요청 **할 일** • 견적서 작성·회신 — 10/27까지")).toBe(true);
 		expect(m("회의 개최 안내", "**요약** • 10.29 회의 **할 일** • 참석자 명단·식사 여부 회신 — 10.27")).toBe(true);
