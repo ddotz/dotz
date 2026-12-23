@@ -217,3 +217,34 @@ test("sections allow trailing italic notes in headings and full-width labels up 
 	expect(specChildren(spec!).map(e => e.type)).toEqual(["Text", "Section"]);
 	expect(specChildren(spec!)[1]!.props.title).toBe("그룹 1. 정형 자료 배포 — 18건 · (자동 처리 후보)");
 });
+
+test("a Choice block with bullet evidence stays a single Choice element and round-trips, while bullets without options stay Bullets", () => {
+	const withBulletEvidence = [
+		"정리했어요.",
+		"",
+		"결정: 병렬 위임 가드 · 적용 방식 선택",
+		"현재 `cb8cfd81` 기준 변경(전 → 후):",
+		"- 차단 기준: 2+ → 3+",
+		"- 대상 파일: `hub/a.ts`",
+		"**1) 3개 이상만 차단**",
+		"2개 병렬은 허용해요.",
+		"**2) 현행 유지**",
+		"그대로 둬요.",
+	].join("\n");
+	const spec = deriveSpec(withBulletEvidence, "", "ask");
+	expect(spec).not.toBeNull();
+	const els = specChildren(spec!);
+	expect(els.map(e => e.type)).toEqual(["Status", "Text", "Choice"]);
+	expect(els[2]!.props).toEqual({
+		question: "병렬 위임 가드 · 적용 방식 선택",
+		evidence: ["현재 `cb8cfd81` 기준 변경(전 → 후):", "- 차단 기준: 2+ → 3+", "- 대상 파일: `hub/a.ts`"],
+		options: [
+			{ n: 1, label: "3개 이상만 차단", desc: "2개 병렬은 허용해요." },
+			{ n: 2, label: "현행 유지", desc: "그대로 둬요." },
+		],
+	});
+	expect(deriveSpec(specPlain(spec!).replace(/^\[ask\] /, ""), "", "ask")).toEqual(spec);
+
+	const noOptions = "결정: 참고 사항\n- 항목 A\n- 항목 B";
+	expect(specChildren(deriveSpec(noOptions) ?? specOfElements([])).some(e => e.type === "Choice")).toBe(false);
+});

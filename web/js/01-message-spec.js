@@ -369,6 +369,18 @@ function blocks(text, last, shape, meta) {
     add(mk("Table", { rows: rest, ...head ? { head } : {} }));
     table = null;
   };
+  const choiceBullet = (at) => {
+    if (!shape || list || !para.length || !/^결정: \S/.test(para[0]))
+      return false;
+    const probe = para.slice();
+    for (let k = at;k < src.length; k++) {
+      const l = src[k];
+      if (!l.trim() || sources.has(k) || FILE_LINE.test(l) || /^\s*\|.*\|\s*$/.test(l) || meta.test(l) || /^\s*-#\s/.test(l) || /^\s*>/.test(l) || /^#{1,6}\s+/.test(l) || RULE_LINE.test(l))
+        break;
+      probe.push(l);
+    }
+    return choiceOf(probe) !== null;
+  };
   for (let i = 0;i < src.length; i++) {
     const line = src[i], run = sources.get(i);
     let m;
@@ -412,7 +424,7 @@ function blocks(text, last, shape, meta) {
         add(mk("Meta", { text: line.replace(/^\s*-#?\s+/, "") }));
       continue;
     }
-    if (m = line.match(/^(\s*)(?:[-*•]|(\d+)[.)])\s+(.*)/)) {
+    if ((m = line.match(/^(\s*)(?:[-*•]|(\d+)[.)])\s+(.*)/)) && !choiceBullet(i)) {
       const head = shape && para.length === 1 && ANS_HEAD.test(para[0].trim()) ? para.pop().trim() : "";
       flushP();
       const t = m[2] ? "ol" : "ul", sub = m[1].length >= 2 && !!list;

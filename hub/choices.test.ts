@@ -40,6 +40,52 @@ test("bullet evidence, a blank line, then numbered options: the numbered list is
 	expect(normalizeAsk(text)).toContain("- 지금 앱은 하나예요.");
 });
 
+test("bullet evidence followed directly by bulleted numbered options keeps the bullets as evidence and parses only the numbered options", () => {
+	const body = [
+		"병렬 위임 가드의 변경 내용과 트레이드오프를 정리했어요.",
+		"",
+		"결정: 병렬 위임 가드 · 적용 방식 선택",
+		"현재 `cb8cfd81` 기준 변경(전 → 후):",
+		"- 차단 기준: 2개 이상 병렬 차단 → **1번** 3개 이상만 차단 / **2번** 차단 해제 / **3번** 현행 유지",
+		"- 대상 파일: `hub/a.ts`, `hub/b.ts` (모두 되돌릴 수 있음)",
+		"- **1) 3개 이상 팬아웃만 차단 (추천)** — 2개 병렬은 즉시 보고를 허용해요.",
+		"- **2) 하드 차단 빼고 권고만 유지** — 차단을 없애고 안내만 남겨요.",
+		"- **3) 현행 2개 이상 차단 유지** — 코드 변경 없이 그대로 둬요.",
+	].join("\n");
+	for (const input of [`[ask] ${body}`, body]) {
+		const norm = normalizeAsk(input);
+		const [hubBlock] = parseDecisions(norm).blocks;
+		const [webBlock] = web.parseChoices(norm).blocks;
+		expect(hubBlock?.title).toBe("병렬 위임 가드 · 적용 방식 선택");
+		expect(hubBlock?.evidence).toEqual([
+			"현재 `cb8cfd81` 기준 변경(전 → 후):",
+			"- 차단 기준: 2개 이상 병렬 차단 → **1번** 3개 이상만 차단 / **2번** 차단 해제 / **3번** 현행 유지",
+			"- 대상 파일: `hub/a.ts`, `hub/b.ts` (모두 되돌릴 수 있음)",
+		]);
+		expect(hubBlock?.options.map(o => [o.n, o.label])).toEqual([
+			[1, "3개 이상 팬아웃만 차단"],
+			[2, "하드 차단 빼고 권고만 유지"],
+			[3, "현행 2개 이상 차단 유지"],
+		]);
+		expect(webBlock?.evidence).toEqual(hubBlock?.evidence);
+		expect(webBlock?.options.map(o => [o.n, o.label])).toEqual(hubBlock?.options.map(o => [o.n, o.label]));
+	}
+
+	const withBlank = "결정: 배포 방식 선택\n- 대상: 웹앱\n\n- 1) 지금 배포 — 바로 올려요\n- 2) 내일 배포 — 미뤄요";
+	const [blankBlock] = parseDecisions(normalizeAsk(withBlank)).blocks;
+	expect(blankBlock?.evidence).toEqual(["- 대상: 웹앱"]);
+	expect(blankBlock?.options.map(o => o.label)).toEqual(["지금 배포", "내일 배포"]);
+
+	const subBullets = "[ask] 일정을 정해요.\n\n결정: 일정 확정\n- **1) 지금 바로 정하기 …**\n  - 공개일: 2026-12-31\n  - 담당자: 홍길동\n- **2) 나중에 정하기**\n  보류해요.";
+	const [subBlock] = parseDecisions(normalizeAsk(subBullets)).blocks;
+	expect(subBlock?.options.map(o => o.label)).toEqual(["지금 바로 정하기", "나중에 정하기"]);
+	expect(optionFields(subBlock!.options[0]!)).toEqual(["공개일: 2026-12-31", "담당자: 홍길동"]);
+
+	const falseStart = "[ask] 어느 쪽으로 할까요?\n\n결정: 선택\n- 1) 특이한 이름\n- 일반 항목";
+	const [falseBlock] = parseDecisions(normalizeAsk(falseStart)).blocks;
+	expect(falseBlock?.options.map(o => o.label)).toEqual(["특이한 이름", "일반 항목"]);
+});
+
 const alertOf = (text: string) => decisionsOf({ ts: "2026-11-24T00:00:00.000Z", kind: "out", source: "gateway", target: "alert", text });
 
 test("three cards of one message each store their own evidence lines, then the shared lead, with no 결정: head line", () => {

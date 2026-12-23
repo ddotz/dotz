@@ -8,7 +8,7 @@ const ASK_AT = "2026-11-05T03:47:48.784Z";
 const ask = (text: string) => ({ ts: ASK_AT, kind: "out", source: "orchestrator", target: "chat", text });
 const bot = (ts: string, text: string) => ({ ts, kind: "out", source: "orchestrator", target: "web", text });
 const peer = { ts: "2026-11-05T03:51:10.699Z", ...PEER_STATUS };
-const noticesOf = (e: ReturnType<typeof ask>) => decisionsOf(e).map((d, i) => ({ id: `n${i}`, ts: e.ts, updated: e.ts, kind: "decision", tone: "ask", title: d.title, text: d.detail, open: d.to, src: d.to, at: e.ts, key: d.key, by: "orchestrator", read: false, decision: { options: d.options, to: d.to, reply_to: e.ts, group: d.group, state: "open" } }));
+const noticesOf = (e: ReturnType<typeof ask>) => decisionsOf(e).map((d, i) => ({ id: `n${i}`, ts: e.ts, updated: e.ts, kind: "decision", tone: "ask", title: d.title, text: d.detail, open: d.to, src: d.to, at: e.ts, key: d.key, by: "orchestrator", read: false, decision: { options: d.options, ...(d.evidence ? { evidence: d.evidence } : {}), to: d.to, reply_to: e.ts, group: d.group, state: "open" } }));
 
 let events: unknown[] = [];
 type Notice = ReturnType<typeof noticesOf>[number];
@@ -70,5 +70,36 @@ describe("an open [ask] followed by other messages", () => {
 		items = [];
 		await open(0);
 		expect(await view.evaluate(`document.querySelector("#dcard").hidden`)).toBe(true);
+	});
+
+	test("a folded dock shows live options in the message inline card, unfolding moves them to the dock with evidence, and follow-up bot messages preserve evidence and in-place updates", async () => {
+		const evText = [
+			"[ask] 변경 전 → 후를 정리했어요.",
+			"",
+			"결정: 병렬 위임 가드 · 차단 기준 선택",
+			"대상 파일은 `hub/a.ts`이며 되돌릴 수 있어요.",
+			"**1) 3개 이상만 차단**",
+			"2개 병렬은 허용해요.",
+			"**2) 현행 유지**",
+			"그대로 둬요.",
+		].join("\n");
+		const e = ask(evText);
+		events = [e, bot("2026-11-05T03:51:15.377Z", "방금 올린 카드에서 골라 주세요.")];
+		items = noticesOf(e);
+		const foldedView = await hub.view({ foldedCards: true });
+		const f = on(foldedView);
+		await foldedView.navigate(`${hub.origin}/`);
+		await f.waitFor(`typeof openTarget === "function" && S`);
+		await foldedView.evaluate(`(openTarget("main", "chat"), 0)`);
+		await f.waitFor(`!$("#dcard").hidden && $("#dcard").classList.contains("fold") && document.querySelectorAll("#timeline .dc-inl .dc-row").length === 2`, 2000);
+		expect(await f.ev<string[]>(`[...document.querySelectorAll("#timeline .dc-inl .dc-row")].map(b => b.querySelector(".dc-lb").textContent)`)).toEqual(["3개 이상만 차단", "현행 유지"]);
+		expect(await f.ev<number>(`document.querySelectorAll("#dcard .dc-row").length`)).toBe(0);
+		await foldedView.evaluate(`($(".dc-fold").click(), 0)`);
+		await f.waitFor(`!$("#dcard").classList.contains("fold") && document.querySelectorAll("#dcard .dc-row").length === 2`, 2000);
+		expect(await f.ev<number>(`document.querySelectorAll("#timeline .dc-inl .dc-row").length`)).toBe(0);
+		expect(await f.ev<string>(`document.querySelector("#dcard .dc-ev")?.textContent ?? ""`)).toContain("hub/a.ts");
+		await foldedView.evaluate(`(() => { const n = NT.items[0]; ntApply({ ...n, title: "병렬 위임 가드 · 상세 수정", decision: { ...n.decision, evidence: ["갱신된 전 → 후: 2+ → 3+"], options: [{ n: 1, label: "3+ 적용", desc: "바로 반영" }, { n: 2, label: "보류", desc: "유지" }] } }, 1); })()`);
+		await f.waitFor(`document.querySelector("#dcard .dc-ev")?.textContent.includes("갱신된 전 → 후")`, 2000);
+		expect(await f.ev<string[]>(`[...document.querySelectorAll("#dcard .dc-row")].map(b => b.querySelector(".dc-lb").textContent)`)).toEqual(["3+ 적용", "보류"]);
 	});
 });

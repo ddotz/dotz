@@ -181,11 +181,12 @@ const HEAD_DRESS = /^\s*(?:#{1,6}\s+)?(?:\*\*)?\s*(?:(?:\d[.)]|[-*•])\s+)?(결
 const BARE_HEADING = /^\s*(?:#{1,6}\s+|\*\*)\s*(?:결정\s*(?:이\s*)?필요(?:해요|합니다)?|decision needed)\s*(?:\*\*)?\s*[:：]?\s*(?:\*\*)?\s*(.*)$/i;
 const CIRCLED = "①②③④⑤⑥⑦⑧⑨";
 const HEADED_OPTION = new RegExp(`^\\s*(?:\\*\\*)?\\s*(?:\\((\\d{1,2})\\)|(\\d{1,2})(?:\\)|\\.(?!\\d))|([${CIRCLED}]))\\s*(.+)$`);
-const headedMatch = (line: string): { num: number; body: string } | undefined => {
-	const m = HEADED_OPTION.exec(line);
+const headedMatch = (line: string, allowBullet = false): { num: number; body: string; bullet: boolean } | undefined => {
+	const b = allowBullet ? BULLET.exec(line) : null;
+	const m = HEADED_OPTION.exec(b ? b[1]! : line);
 	if (!m) return undefined;
 	const num = m[1] ? Number(m[1]) : m[2] ? Number(m[2]) : CIRCLED.indexOf(m[3]!) + 1;
-	return { num, body: m[4]! };
+	return { num, body: m[4]!, bullet: !!b };
 };
 const CANON_OPTION = /^\s*(?:\*\*)?\s*\d{1,2}\)\s*[^*\s][^*]*(?:\*\*)?\s*$/;
 const QUOTED = /^\s*[>|]/;
@@ -308,10 +309,10 @@ function boldOption(line: string): Option | undefined {
 
 // The options under a "결정:" line in any list style: numbers in a row, or bullets at one indent; a line under an option, or a deeper bullet, is its description.
 // Up to MAX_LEAD context lines may stand between the head and the first option (no blank line after the first of them); they stay under the head as written.
-function readHeaded(lines: string[], fenced: boolean[], from: number): { list: Headed[]; lead: string[]; numbered: boolean; end: number } | undefined {
+function readHeaded(lines: string[], fenced: boolean[], from: number, allowBullet = true): { list: Headed[]; lead: string[]; numbered: boolean; end: number } | undefined {
 	const list: Headed[] = [];
 	const lead: string[] = [];
-	let numbered = false, indent = -1, end = from;
+	let numbered = false, bulleted = false, indent = -1, end = from;
 	for (let i = from; i < lines.length; i++) {
 		const line = lines[i]!;
 		if (!line.trim()) {
@@ -319,14 +320,20 @@ function readHeaded(lines: string[], fenced: boolean[], from: number): { list: H
 			continue;
 		}
 		if (fenced[i] || QUOTED.test(line) || HEAD_DRESS.test(line) || D_CLOSE.test(line) || META.test(line) || RECOMMEND_LINE.test(line)) break;
-		const n = headedMatch(line), b = n ? null : BULLET.exec(line);
 		const at = line.length - line.trimStart().length;
+		const rawN = headedMatch(line, allowBullet && (!list.length || !numbered || at <= indent));
+		if (rawN?.bullet && !numbered && list.length && rawN.num === 1) {
+			const after = readHeaded(lines, fenced, i, true);
+			if (after?.numbered) return { ...after, lead: [...lines.slice(from, end).filter(l => l.trim()).map(l => l.trim()), ...after.lead] };
+		}
+		const n = rawN && (!rawN.bullet || (numbered ? rawN.num === list.length + 1 : !list.length && rawN.num === 1)) ? rawN : undefined;
+		const b = n ? null : BULLET.exec(line);
 		const num = n ? n.num : 0;
 		const isNext = list.length ? (numbered ? num === list.length + 1 : !!b && at <= indent) : !!n ? num === 1 : !!b;
 		if (isNext) {
 			const option = boldOption(line) ?? optionOf(n ? n.body : b![1]!.replace(LETTERED, "").replace(/^(?:\(\d{1,2}\)|\d{1,2}[.)])\s+/, ""), true);
 			if (!option || /^\d{1,2}[.)]?$/.test(option.label)) return undefined;
-			if (!list.length) [numbered, indent] = [!!n, at];
+			if (!list.length) [numbered, bulleted, indent] = [!!n, !!n?.bullet, at];
 			list.push({ option, raw: line, sameLine: !!option.desc });
 			end = i + 1;
 			continue;
@@ -347,10 +354,11 @@ function readHeaded(lines: string[], fenced: boolean[], from: number): { list: H
 		prev.option.desc = numbered && b ? line.trim() : line.trim().replace(/^[-*•]\s+/, "");
 		end = i + 1;
 	}
+	if (bulleted && list.length < 2 && allowBullet) return readHeaded(lines, fenced, from, false);
 	let j = end;
 	while (!numbered && list.length && j < lines.length && !lines[j]!.trim()) j++;
-	if (!numbered && list.length && j < lines.length && !fenced[j] && headedMatch(lines[j]!)?.num === 1) {
-		const after = readHeaded(lines, fenced, j);
+	if (!numbered && list.length && j < lines.length && !fenced[j] && headedMatch(lines[j]!, allowBullet)?.num === 1) {
+		const after = readHeaded(lines, fenced, j, allowBullet);
 		if (after?.numbered) return { ...after, lead: [...lines.slice(from, end).filter(l => l.trim()).map(l => l.trim()), ...after.lead] };
 	}
 	return list.length >= 2 && list.length <= MAX_HEADED ? { list, lead, numbered, end } : undefined;

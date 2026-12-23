@@ -94,7 +94,7 @@ function decisionGroup(t) {
   // A lone question keeps the key its message gave it (decisionOne): a later message hands the card over to here, and the reason being typed
   // (DC.edit/note, per key) stays, so its field is not rebuilt and the phone keyboard does not go down.
   const m = lone && ts(t).msgs.find(e => e.ts === at && !e.update_key);
-  return { key: m ? `${t}|${hashOf(parseTone(noHandoff(String(m.text ?? ""))).text.trim())}` : `${t}|g:${at}`, t, sig: `g:${at}`, at, each: true, lone, question: mine.length === 1 ? ntPlain(mine[0].title) : "", blocks: mine.map(n => ({ title: ntPlain(n.title), options: n.decision.options, nd: n })) };
+  return { key: m ? `${t}|${hashOf(parseTone(noHandoff(String(m.text ?? ""))).text.trim())}` : `${t}|g:${at}`, t, sig: `g:${at}`, at, each: true, lone, question: mine.length === 1 ? ntPlain(mine[0].title) : "", blocks: mine.map(n => ({ title: ntPlain(n.title), ...(n.decision.evidence ? { evidence: n.decision.evidence } : {}), options: n.decision.options, nd: n })) };
 }
 function decisionOf(t) {
   if (isRelayT(t)) return null;   // another computer's text never becomes a card to answer here
@@ -514,7 +514,7 @@ function renderSheet(box, dc, picks, step) {
     else foot.append(el("div", { class: "dc-acts" }, ...opts.map((o, i) => el("button", { class: `dc-act${i === 0 ? " main" : o.label === DRAFT_EDIT ? " alt" : ""}${picks[0] && picks[0].n === o.n ? " on" : ""}`, type: "button", "data-n": String(o.n), disabled: !!st, onclick: () => pickOption(dc, 0, o) }, o.label))));
   } else if (dc.blocks.length > 1) foot.append(...multiNodes(dc, picks, st));
   else {
-    const blk = dc.blocks[step]; if (blk) { if (blk.title && dc.blocks.length > 1) foot.append(el("div", { class: "dc-sub", text: blk.title })); for (const o of blk.options) foot.append(choiceRow(dc, step, o, picks, st)); }
+    const blk = dc.blocks[step]; if (blk) { if (blk.title && dc.blocks.length > 1) foot.append(el("div", { class: "dc-sub", text: blk.title })); const ev = dcEvNode(blk); if (ev) foot.append(ev); for (const o of blk.options) foot.append(choiceRow(dc, step, o, picks, st)); }
   }
   const sn = mail && st ? null : dcStNode(dc, st); if (sn) foot.append(sn);
   if (org) col.append(body);   // the button row stays outside the sliding column: it is the same under 초안 and 원문
@@ -560,7 +560,7 @@ function renderDecision(box, dc, picks, step) {
     else if (dc.blocks.length > 1) { body.append(...multiNodes(dc, picks, st)); kids.push(body); }
     else {
       const blk = dc.blocks[step];
-      if (blk) { if (blk.title && dc.blocks.length > 1) body.append(el("div", { class: "dc-sub", text: blk.title })); for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(choiceRow(dc, step, o, picks, st)); }
+      if (blk) { if (blk.title && dc.blocks.length > 1) body.append(el("div", { class: "dc-sub", text: blk.title })); const ev = dcEvNode(blk); if (ev) body.append(ev); for (const o of st && !dc.draft && picks[step] ? blk.options.filter(x => x.n === picks[step].n) : blk.options) body.append(choiceRow(dc, step, o, picks, st)); }
       kids.push(body);
     }
   }
@@ -658,7 +658,7 @@ function closedPicks(i) {
 }
 function paintInline(box, live) {
   const i = DCI.get(box), dc = inlineDc(i, live), picks = dc ? DC.picks[dc.key] || [] : closedPicks(i), st = dc ? DC.st[dc.key] || "" : "closed";
-  const docked = !!dc && dc === live && dc.at === i.e.ts, edit = dc && !docked ? DC.edit[dc.key] : null, sig = [dc ? dc.key : "", st, picks.map(p => (p ? p.n : 0)).join(), edit ? edit.opt.n : "", docked].join("|");
+  const docked = !!dc && dc === live && dc.at === i.e.ts && (!dcFolded(dc.t) || !!DC.edit[dc.key]), edit = dc && !docked ? DC.edit[dc.key] : null, sig = [dc ? dc.key : "", st, picks.map(p => (p ? p.n : 0)).join(), edit ? edit.opt.n : "", docked].join("|");
   if (box.dataset.sig === sig) return;
   // Answered: the owner's message is drawn as the record of it (dc-rec), options live only in the card.
   const hide = !dc && picks.some(Boolean), kids = [];
@@ -772,7 +772,7 @@ function dcPointer(box, n) {
 // a phone the keyboard closes and reopens while the owner types (owner 2026-10-22), so a live update that changes none of it leaves the card alone.
 function dcSig(dc, picks, step) {
   const dr = dc.draft ? hashOf(JSON.stringify(dc.draft)) : 0;
-  return JSON.stringify([dc.key, dc.question, dc.each ? dc.blocks.map(b => b.nd.id) : 0, picks.map(o => o && o.n), step, dcFolded(dc.t), DC.st[dc.key] || "", DC.edit[dc.key] ? DC.edit[dc.key].opt.n : 0, dr, dcGoneKey(), askSig(dc)]);
+  return JSON.stringify([dc.key, dc.at || "", dc.question, dc.blocks.map(b => [b.title || "", b.evidence || 0, b.options.map(o => [o.n, o.label, o.desc || ""])]), dc.each ? dc.blocks.map(b => b.nd.id) : 0, picks.map(o => o && o.n), step, dcFolded(dc.t), DC.st[dc.key] || "", DC.edit[dc.key] ? DC.edit[dc.key].opt.n : 0, dr, dcGoneKey(), askSig(dc)]);
 }
 // What was decided stays in the conversation once the card is gone (owner 2026-11-03): the owner's answer message already carries the
 // question and the chosen option (hub/intake.ts decisionLines, `picks`), so the record is drawn from it here and from history after a
