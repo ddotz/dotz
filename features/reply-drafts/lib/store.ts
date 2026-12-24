@@ -284,7 +284,7 @@ export function addRevision(rec: DraftRec, id: string): RevisionConflict | undef
 	});
 }
 
-export function patchDraft(id: string, patch: Partial<Pick<DraftRec, "to" | "cc" | "mode" | "ownerRecipients" | "ownerCc" | "item" | "questions" | "body" | "wantFiles" | "editedFrom" | "subject" | "subjectEdited" | "account" | "check" | "manual">>): void {
+export function patchDraft(id: string, patch: Partial<Pick<DraftRec, "to" | "cc" | "mode" | "ownerRecipients" | "ownerCc" | "item" | "questions" | "body" | "wantFiles" | "libraryMiss" | "editedFrom" | "subject" | "subjectEdited" | "account" | "check" | "manual">>): void {
 	locked(() => {
 		const f = read();
 		write({ ...f, drafts: f.drafts.map(d => (d.id === id ? { ...d, ...patch } : d)) });

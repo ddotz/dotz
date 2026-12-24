@@ -12,7 +12,7 @@ import { addressesOf, type ReplyItem } from "../../../hub/reply-draft.ts";
 import type { LearnInput } from "../../../hub/reply-types.ts";
 import { ensureKakaoRoom, defaultKakaoReader, KAKAO_APP, type OwnerReader } from "../lib/kakao-tone.ts";
 import type { Room } from "../../../hub/kakao/types.ts";
-import { askText, attachFolders, buildDraft, candidatesFor, chosenFrom, dropDraft, kindOf, learningSettled, mailAsksFile, realFlowDeps, reviseDraft, sendDraft, settleDraft, stageForReply, type FlowDeps, type Outcome } from "../lib/flow.ts";
+import { askText, attachFolders, buildDraft, candidatesFor, chosenFrom, dropDraft, kindOf, learningSettled, mailAsksFile, realFlowDeps, reviseDraft, sendDraft, settleDraft, stageForReply, withoutNoFileClaims, type FlowDeps, type Outcome } from "../lib/flow.ts";
 import { compactCorrections, compactForPrompt } from "../lib/compact.ts";
 import { keysOf, learn } from "../lib/learn.ts";
 import { replay } from "../lib/replay.ts";
@@ -352,6 +352,8 @@ export async function runDraft(args: string[], stdin: string, deps: DraftDeps = 
 				if (!want.some(w => w.path === src)) patchDraft(rec.id, { wantFiles: [...want, { name: basename(src), path: src }] });
 				return { lines: [askText(getDraft(rec.id)!, [], EVICTED_LATER(basename(src)))], code: 0 };
 			}
+			const cleaned = withoutNoFileClaims(rec);
+			if (rec.libraryMiss || cleaned.length !== (rec.questions ?? []).length) patchDraft(rec.id, { ...(rec.libraryMiss ? { libraryMiss: undefined } : {}), ...(cleaned.length !== (rec.questions ?? []).length ? { questions: cleaned } : {}) });
 			return { lines: [askText(getDraft(rec.id)!, [], "파일을 붙였어요")], code: 0 };
 		}
 		case "detach": {

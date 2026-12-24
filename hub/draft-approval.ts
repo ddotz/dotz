@@ -213,6 +213,7 @@ const fileWords = withFileWords(({ document, audio, english: own }) => {
 	return { noun: new RegExp(noun, "i"), askEn: new RegExp(`\\b(?:please|could you|can you|would you)\\b[^.\\n]{0,40}\\b(?:send|share|attach|forward)\\b[^.\\n]{0,40}\\b(?:${english}|copy)s?\\b`, "i") };
 });
 const ASK = /요청|신청(?!서)|받을 수|받고 싶|부탁|보내\s*주(?!신(?!다면)|셨|셔서|었|어서)|보내\s*줘|보내\s*달|(?:공유|전달)\s*해?\s*(?:주(?!신(?!다면)|셨|셔서|었|어서)|달)|주세요|주시면|주실 수|주실래/;
+const NON_FILE_ASK = /(?:참고|검토|확인|양해|이해|협조|연락|회신|답변|답장|주의|유념)\s*(?:을\s*|를\s*)?부탁|(?:확인|검토|참고|말씀|회신|답변|답장|연락|이해|양해|체크|고려|수정|반영)\s*해\s*(?:주(?:세요|시면|실\s*수|실래)|줘)|(?:알려|봐|보아|살펴봐?)\s*(?:주(?:세요|시면|실\s*수|실래)|줘)/g;
 
 // A comment reply and the mail that rides on its card (hub/comments/engine.ts) are checked against each other after either one changes, without a
 // model: what the reply says about the mail (a file goes, an address, a file name, a mail at all) must be what the mail does. Each finding is one
@@ -236,7 +237,7 @@ export function pairCheck(reply: string, mail: { to: string; attachments: { name
 // The mail being answered asks for a file ("문서 부탁드립니다", "견적서 보내주세요").
 export const asksForFile = (text: string): boolean => {
 	const own = ownWords(text);
-	return fileWords().askEn.test(own) || own.split(/[.!?\n]+/).some(sentence => fileWords().noun.test(sentence) && ASK.test(sentence));
+	return fileWords().askEn.test(own) || own.split(/[.!?\n]+/).some(sentence => fileWords().noun.test(sentence) && ASK.test(sentence.replace(NON_FILE_ASK, " ")));
 };
 
 const quote = (s: string) => s.split("\n").map(l => (l ? `> ${l}` : ">"));

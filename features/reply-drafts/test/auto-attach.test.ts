@@ -254,4 +254,26 @@ describe("withhold, narrow, and fail-closed auto-attach enforcement in flow.ts",
 		expect(r2.ok).toBe(true);
 		expect(getDraft(r2.id!)?.notes?.join(" ")).toContain("auto-attach.json");
 	});
+
+	test("candidatesFor keeps lower-ranked and tied narrow.only files instead of collapsing to one top score", async () => {
+		const { candidatesFor } = await import("../lib/flow.ts");
+		const root = mkdtempSync(join(tmpdir(), "rd-narrow-cands-"));
+		try {
+			mkdirSync(join(root, "항목A/소리"), { recursive: true });
+			mkdirSync(join(root, "항목B/소리"), { recursive: true });
+			mkdirSync(join(root, "항목B/문서"), { recursive: true });
+			writeFileSync(join(root, "항목A/소리/항목A_샘플_안내.mp3"), "bytes");
+			writeFileSync(join(root, "항목B/소리/항목B_트랙.mp3"), "bytes");
+			writeFileSync(join(root, "항목B/문서/항목B_문서.pdf"), "bytes");
+			enable(env, { attachFolders: { mail: root } });
+			setRules({ narrow: { when: ["샀어요"], only: "\\.mp3$" } });
+			const item = { kind: "mail" as const, from: "fan@example.com", subject: "Re: 샘플 음원 요청", text: "항목B 음원 부탁드립니다\n\n이전에 문서를 샀어요 샘플 음원 부탁드려요 안내" };
+			const cand = await candidatesFor(item, { source: "zele", ref: "zele-narrow-cands" });
+			const rels = cand?.files.map(f => f.rel) ?? [];
+			expect(rels).toContain("항목B/소리/항목B_트랙.mp3");
+			expect(rels).not.toContain("항목B/문서/항목B_문서.pdf");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 });

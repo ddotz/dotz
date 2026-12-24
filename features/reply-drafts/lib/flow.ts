@@ -13,7 +13,7 @@ import { addressesOf, asksFileOff, asksRecipientChange, changeDirective, fileNam
 import { lintCode, ownerWarning } from "./lint-findings.ts";
 import { styleJudgeOn } from "../../../hub/config.ts";
 import { judgeAsk, type JudgeAsk } from "../../../hub/style-judge.ts";
-import { AUTO_ATTACH_ERR, isWithheld, listLibraries, matchLibrary, MIN_SCORE, narrowMatched, narrowRuleOf, rankLibrary, type LibraryFile } from "./library.ts";
+import { AUTO_ATTACH_ERR, isWithheld, listLibraries, matchLibrary, MIN_SCORE, narrowRuleOf, rankLibrary, type LibraryFile } from "./library.ts";
 import { basename, relative, sep } from "node:path";
 import { boxById, boxFolders } from "./box.ts";
 import { checkDraft, checkText, readCheck } from "./check-draft.ts";
@@ -221,7 +221,7 @@ async function revisionCandidates(old: DraftRec, change: string): Promise<Revisi
 	const narrow = narrowRuleOf([change, old.request, old.subject, old.item.subject, old.item.text].filter(Boolean).join("\n"), rules);
 	const rankFor = (q: { subject: string; text: string }) => {
 		const raw = rankLibrary(library, q).filter(r => r.score > 0);
-		return narrow ? narrowMatched(raw, narrow, MIN_SCORE, CANDIDATE_MAX) : raw;
+		return narrow ? raw.filter(r => narrow.only.test(r.file.rel.normalize("NFC"))) : raw;
 	};
 	const fromChange = library.length ? [...rankFor({ subject: withoutKindWords(change), text: withoutKindWords(change) }), ...rankFor({ subject: change, text: change })] : [];
 	const changeHits = fromChange.some(r => r.score >= MIN_SCORE) || held.some(h => { const stem = h.replace(/\.[^.]+$/, "").toLowerCase(); return stem.length >= 2 && change.toLowerCase().includes(stem); });
@@ -234,7 +234,7 @@ async function revisionCandidates(old: DraftRec, change: string): Promise<Revisi
 	const names = [...held, ...lib.map(f => f.rel)];
 	return names.length || roots.length ? { lib, names, hasFolder: roots.length > 0, changeHits } : undefined;
 }
-const withoutNoFileClaims = (rec: DraftRec): string[] => {
+export const withoutNoFileClaims = (rec: DraftRec): string[] => {
 	const all = rec.questions ?? [];
 	return stagedFiles(rec.id).length ? all.filter(q => !claimsNoFile(q)) : all;
 };
@@ -388,7 +388,7 @@ export async function candidatesFor(item: ReplyItem, meta: { source: string; ref
 	const own = ownWords(item.text);
 	const rankQuery = (qq: { subject: string; text: string }) => {
 		const raw = rankLibrary(library, qq).filter(r => r.score > 0);
-		return narrow ? narrowMatched(raw, narrow, MIN_SCORE, CANDIDATE_MAX) : raw;
+		return narrow ? raw.filter(r => narrow.only.test(r.file.rel.normalize("NFC"))) : raw;
 	};
 	const asked = own === item.text ? [] : rankQuery({ subject: "", text: withoutKindWords(own) });
 	const ctx = item.context ? rankQuery({ subject: "", text: withoutKindWords(item.context) }) : [];
@@ -461,7 +461,13 @@ async function restageForRevision(rec: DraftRec, change: string, deps: FlowDeps,
 		}
 		return failed;
 	}
-	if (skipLibraryScan) return [];
+	if (skipLibraryScan) {
+		if (stagedFiles(rec.id).length) {
+			delete rec.libraryMiss;
+			rec.questions = withoutNoFileClaims(rec);
+		}
+		return [];
+	}
 	const rules = autoAttach();
 	if (rules.error) {
 		notesOut?.push(AUTO_ATTACH_ERR(rules.error));

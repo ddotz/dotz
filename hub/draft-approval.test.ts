@@ -360,6 +360,13 @@ test("asksForFile reads the mail's own words, not a quote of an older one; pairC
 	expect(asksForFile("보내주셨던 보고서 잘 참고했습니다.")).toBe(false);
 	expect(asksForFile("문서 보내주신다면 감사하겠습니다.")).toBe(true);
 	expect(asksForFile("자료 공유해 주실 수 있을까요?")).toBe(true);
+	expect(asksForFile("확인해 주시면 다음주에 바로 음원 제작 시작하겠습니다.")).toBe(false);
+	expect(asksForFile("또한 영상 관련 제작은 모두 해주셔야 하니 참고 부탁드립니다.")).toBe(false);
+	expect(asksForFile("첨부한 문서 검토 부탁드립니다.")).toBe(false);
+	expect(asksForFile("첨부 파일 확인해 주세요.")).toBe(false);
+	expect(asksForFile("문서 확인해 주시고 음원 보내주세요.")).toBe(true);
+	expect(asksForFile("음원 주시면 감사하겠습니다.")).toBe(true);
+	expect(asksForFile("자료 부탁드립니다.")).toBe(true);
 	const mail = { to: "kim@example.com", attachments: [] };
 	expect(pairCheck("영상 링크 공유드립니다: https://youtu.be/abc", mail)).toEqual([]);
 	expect(pairCheck("확인 후 내일 따로 자료 보내드릴게요", mail)).toEqual([]);

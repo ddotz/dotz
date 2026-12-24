@@ -336,6 +336,23 @@ describe("draft.ts attach / detach", () => {
 		expect((await runDraft(["detach", rec.id, "9"], "")).code).toBe(1);
 		expect((await runDraft(["attach", "NOPE", "alpha-song.pdf"], "")).code).toBe(1);
 	});
+
+	test("attach and revise clear stale libraryMiss once a file is staged", async () => {
+		const { reviseDraft } = await import("../lib/flow.ts");
+		const { fakeModel, goodReply, j } = await import("./helpers.ts");
+		const rec = draft(PROMISE, { asksFile: true, libraryMiss: true, questions: ["첨부 가능한 파일 목록에 파일이 없어 파일 없이 초안을 만들었습니다."] });
+		const on = await runDraft(["attach", rec.id, "alpha-song.pdf"], "");
+		expect(on.code).toBe(0);
+		expect(getDraft(rec.id)?.libraryMiss).toBeUndefined();
+		expect(getDraft(rec.id)?.questions).toEqual([]);
+
+		const rec2 = draft(PROMISE, { asksFile: true, libraryMiss: true });
+		addStagedFile(rec2.id, join(lib, "alpha-song.pdf"));
+		const m = fakeModel([j({ ...goodReply, body: "문구만 다듬어 보내드립니다." })]);
+		const rev = await reviseDraft(rec2.id, "말투만 부드럽게 고쳐줘", { call: m.call });
+		expect(rev.ok).toBe(true);
+		expect(getDraft(rev.id!)?.libraryMiss).toBeUndefined();
+	});
 });
 
 describe("narrowed send-as-is safety", () => {
