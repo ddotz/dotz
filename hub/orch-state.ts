@@ -9,6 +9,8 @@ export const MAX_RESTARTS = 3;
 export const RESTART_WINDOW_MS = 10 * 60_000;
 export const FALLBACK_GRACE_MS = 3000;
 export const WATCHDOG_MS = 120_000;
+/** How long a delivery waits for its turn: doubled per restart in a row that led to no turn (a busy machine starts a process slowly), up to 16 minutes. */
+export const startWaitMs = (unstartedRestarts: number): number => WATCHDOG_MS * 2 ** Math.min(unstartedRestarts, 3);
 export const PROBE_TEXT = "[dotz gateway] 연결 확인입니다. 아무 작업도 하지 말고 '-' 한 글자로만 답하세요.";
 export const keepaliveErrorDropped = (kind: ProviderErrorKind | undefined): boolean => kind !== "rate" && kind !== "owner";
 export const KEEPALIVE_FROM_MS = Number(process.env.DOTZ_KEEPALIVE_FROM_MS ?? 50 * 60_000);
@@ -82,6 +84,7 @@ export type OrchState = {
 	probeAfterStart: boolean;
 	currentModel: string;
 	watchdog: ReturnType<typeof setTimeout> | undefined;
+	unstartedRestarts: number;
 	rotateWhenIdle: boolean;
 	ticker: Timer | undefined;
 	turnHeader: () => string;
@@ -140,6 +143,7 @@ export function createOrchState(): OrchState {
 		probeAfterStart: false,
 		currentModel: "",
 		watchdog: undefined,
+		unstartedRestarts: 0,
 		rotateWhenIdle: false,
 		ticker: undefined,
 		turnHeader: () => "",
