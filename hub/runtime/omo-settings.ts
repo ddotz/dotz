@@ -37,6 +37,7 @@ export function syncKeepRecent(cwd: string, value = orchestratorKeepRecent()): b
 }
 
 // OmO's bundled catalog for the Claude login (`anthropic-subscription`) has no Mythos models, so they never reach a model picker.
+// The one in the newest omo-ai (5.1.164, senpi 2026.12.19-12) has no Opus 5.6 either: a worker category pinned to it was refused. Its row is senpi 2026.12.23-7's.
 // OmO takes extra models from <agent dir>/models.json; these entries are complete (an entry without `api` stops OmO loading any
 // model, for every provider: MacBook 2026-11-25). Costs and limits are omp's Anthropic catalog rows (read 2026-11-26); the shape is
 // the Claude-login entry that ran claude-mythos-5-2. supportsMidConvoEffort follows those rows' supportsPerMessageEffort.
@@ -57,6 +58,7 @@ export const SUBSCRIPTION_MODELS = [
 	subscriptionModel("claude-mythos-5", "Claude Mythos 5", [10, 50, 1, 12.5], false),
 	subscriptionModel("claude-mythos-5-1", "Claude Mythos 5.1", [10, 50, 0.25, 12.5], true),
 	subscriptionModel("claude-mythos-5-2", "Claude Mythos 5.2", [8, 40, 0.2, 10], true),
+	subscriptionModel("claude-opus-5-6", "Claude Opus 5.6", [4, 20, 0.2, 5], true),
 ];
 const SUBSCRIPTION = "anthropic-subscription";
 const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
