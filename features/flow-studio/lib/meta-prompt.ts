@@ -23,7 +23,7 @@ export type FlowTransform = {
 	dy?: number;
 };
 
-export type FlowObjectAction = "move_resize" | "delete" | "edit";
+export type FlowObjectAction = "move_resize" | "delete" | "edit" | "remove_bg" | "extract_object";
 
 export type FlowPrefs = {
 	defaultImageAspect?: AspectRatio;
@@ -296,33 +296,60 @@ export function compileImagePrompt(spec: {
 	framing?: string;
 	avoid?: string[];
 	resolution?: "1K" | "2K";
+	transparent?: boolean;
 }): CompiledPrompt & { aspect: AspectRatio; resolution: "1K" | "2K"; style: ImageStyle } {
 	const aspect: AspectRatio = spec.aspect ?? "16:9";
 	const style: ImageStyle = spec.style ?? "photoreal";
 	const resolution: "1K" | "2K" = spec.resolution ?? "2K";
+	const transparent = Boolean(spec.transparent);
 	const styleInfo = STYLE_DIRECTIONS[style];
-	const framing = spec.framing?.trim() || "Balanced rule-of-thirds composition with clear foreground-background separation";
-	const lighting = spec.lighting?.trim() || spec.mood?.trim() || "Soft directional natural light with gentle shadow falloff and rich tonal range";
+	const framing =
+		spec.framing?.trim() ||
+		(transparent
+			? "Centered single isolated subject with generous margin around all edges and crisp silhouette separation"
+			: "Balanced rule-of-thirds composition with clear foreground-background separation");
+	const lighting =
+		spec.lighting?.trim() ||
+		spec.mood?.trim() ||
+		(transparent
+			? "Even, shadowless soft studio lighting with clean subject contours and crisp edge contrast"
+			: "Soft directional natural light with gentle shadow falloff and rich tonal range");
 	const avoidList = [
 		"garbled or misspelled text",
 		"extra limbs or distorted anatomy",
 		"unintended background clutter",
 		"oversaturated plastic artifacts",
+		...(transparent
+			? [
+				"cast shadows",
+				"drop shadows",
+				"floor reflections",
+				"background props or scenery",
+				"background gradients or vignettes",
+				"cropped subject edges",
+			]
+			: []),
 		...(spec.avoid ?? []).map(v => v.trim()).filter(Boolean),
 	];
 
-	const prompt = [
+	const promptLines = [
 		`Subject: ${spec.subject.trim()}.`,
 		`Framing & Composition: ${framing}, composed specifically for a ${aspect} frame.`,
+		...(transparent
+			? [
+				"Background & Cutout Isolation: Single isolated subject on a completely flat, uniform solid pure white (#FFFFFF) studio background with zero shadows, zero props, and clean cutout edges.",
+			]
+			: []),
 		`Visual Style: ${styleInfo.en}.`,
 		`Lighting & Palette: ${lighting}.`,
 		"Materials & Detail: Crisp micro-textures, physically believable reflections, coherent depth of field.",
 		`Constraints: Avoid ${avoidList.join(", ")}.`,
-	].join("\n");
+	];
+	const prompt = promptLines.join("\n");
 
 	const koSummary = [
-		`주제: ${spec.subject.trim()} (${aspect}, ${resolution}, ${styleInfo.ko})`,
-		`연출: ${spec.mood?.trim() || spec.lighting?.trim() || "자연광과 정돈된 구도 중심으로 디테일을 살려 구성"}`,
+		`주제: ${spec.subject.trim()} (${aspect}, ${resolution}, ${styleInfo.ko}${transparent ? ", 투명 컷아웃" : ""})`,
+		`연출: ${spec.mood?.trim() || spec.lighting?.trim() || (transparent ? "단일 피사체·균일 단색 배경(그림자·소품 배제)" : "자연광과 정돈된 구도 중심으로 디테일을 살려 구성")}`,
 	].join("\n");
 
 	return { prompt, koSummary, aspect, resolution, style };

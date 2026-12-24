@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { measureMobile, measureMotion, measureRaw, prepCss } from "./measure-more.ts";
+import { decodePng, measureRegionContrast, type Rect, type Rgb } from "../lib/png-contrast.ts";
 
 export const RULES: Record<string, { w: number; label: string }> = {
 	contrast: { w: 1.5, label: "글자 대비" },
@@ -42,7 +43,8 @@ export const RULES: Record<string, { w: number; label: string }> = {
 	"raw-value": { w: 1.5, label: "화면에 샌 값" },
 };
 type Hit = { rule: string; sel: string; val: string };
-type PageOut = { swapped: number; unread: number; hits: Hit[] };
+type ImageBackedText = { sel: string; text: string; rect: Rect; fg: Rgb; alpha: number; big: boolean };
+type PageOut = { swapped: number; unread: number; hits: Hit[]; imageBackedTexts: ImageBackedText[] };
 
 // 페이지 안에서 도는 측정 코드예요. kit, measureA, measureB를 String()으로 한 식에 넣어 K를 넘기니 바깥 값을 쓰지 않는 덩어리여야 해요.
 function kit(cfg: { scheme: string; touch: boolean; narrow: boolean }): any {
@@ -216,15 +218,83 @@ function kit(cfg: { scheme: string; touch: boolean; narrow: boolean }): any {
 
 function measureA(K: any): void {
 	const { W, D, root, add, hits, cs, parse, over, lum, hex, chroma, hsl, bgOf, opacityOf, seg, path, r1, vis, svgInner, els, items, textEls, vw, vh, PRESS, ACCOK, USERC, CTRL, SHEET, CX, CR, cardish, cfg, uniq } = K;
-	// ---- 글자 대비 (3:1은 18px 이상 또는 굵은 14px 이상)
+	const imageBackedTexts: { sel: string; text: string; rect: { x: number; y: number; width: number; height: number }; fg: [number, number, number]; alpha: number; big: boolean }[] = [];
+	K.imageBackedTexts = imageBackedTexts;
+	const mediaEls = els
+		.filter((e: Element) => /^(IMG|CANVAS|SVG|VIDEO)$/.test(e.tagName))
+		.map((e: Element) => ({ e, r: e.getBoundingClientRect() }))
+		.filter((m: { e: Element; r: DOMRect }) => m.r.width > 1 && m.r.height > 1);
+	const itemsByEl = new Map<Element, { n: Text; p: Element; t: string }[]>();
+	for (const it of items) {
+		const list = itemsByEl.get(it.p);
+		if (list) list.push(it);
+		else itemsByEl.set(it.p, [it]);
+	}
+	const rgT = D.createRange();
+	const textRectOf = (p: Element) => {
+		const list = itemsByEl.get(p) || [];
+		let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+		for (const it of list) {
+			rgT.selectNodeContents(it.n);
+			for (const q of Array.from<DOMRect>(rgT.getClientRects())) {
+				if (q.width <= 0.5 || q.height <= 0.5) continue;
+				if (q.left < l) l = q.left;
+				if (q.top < t) t = q.top;
+				if (q.right > r) r = q.right;
+				if (q.bottom > b) b = q.bottom;
+			}
+		}
+		if (l < r && t < b) return { left: l, top: t, right: r, bottom: b, width: r - l, height: b - t };
+		const pr = p.getBoundingClientRect();
+		return { left: pr.left, top: pr.top, right: pr.right, bottom: pr.bottom, width: pr.width, height: pr.height };
+	};
+	const isShielded = (p: Element, m: Element) => {
+		for (let e: Element | null = p; e && !e.contains(m); e = e.parentElement) {
+			const st = cs(e);
+			if (st.backgroundImage !== "none") return false;
+			const c = parse(st.backgroundColor);
+			if (c && c[3] >= 0.999) return true;
+		}
+		return false;
+	};
+	const hasMediaBehind = (p: Element, tr: { left: number; top: number; right: number; bottom: number; width: number; height: number }) => {
+		const area = tr.width * tr.height;
+		if (area <= 0) return false;
+		for (const m of mediaEls) {
+			if (m.e === p) continue;
+			const ix = Math.min(tr.right, m.r.right) - Math.max(tr.left, m.r.left);
+			const iy = Math.min(tr.bottom, m.r.bottom) - Math.max(tr.top, m.r.top);
+			if (ix <= 1 || iy <= 1) continue;
+			if (ix < 4 && iy < 4 && ix * iy < area * 0.1) continue;
+			if (!isShielded(p, m.e)) return true;
+		}
+		return false;
+	};
 	for (const p of textEls) {
 		if (p.closest(":disabled,[disabled],[aria-disabled='true']")) continue;
-		const s = cs(p), fg = parse(s.color), bg = bgOf(p);
-		if (!fg || !bg || fg[3] * opacityOf(p) < 0.02) continue;
-		const col = over([fg[0], fg[1], fg[2], fg[3] * opacityOf(p)], bg);
-		const L1 = lum(col), L2 = lum(bg), ratio = (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
-		const f = parseFloat(s.fontSize), bold = parseInt(s.fontWeight) >= 600, need = f >= 18 || (bold && f >= 14) ? 3 : 4.5;
-		if (ratio + 0.005 < need) add("contrast", path(p), (Math.round(ratio * 100) / 100) + "<" + need + " " + hex(col) + "/" + hex(bg));
+		const s = cs(p), fg = parse(s.color), alpha = fg ? fg[3] * opacityOf(p) : 0;
+		if (!fg || alpha < 0.02) continue;
+		if ((s.getPropertyValue("-webkit-background-clip") === "text" || s.backgroundClip === "text") && String(s.backgroundImage || "").includes("gradient")) continue;
+		const f = parseFloat(s.fontSize), bold = parseInt(s.fontWeight) >= 600, big = f >= 18 || (bold && f >= 14), need = big ? 3 : 4.5;
+		const bg = bgOf(p);
+		const tr = !bg || mediaEls.length > 0 ? textRectOf(p) : null;
+		const backed = !bg || (tr !== null && hasMediaBehind(p, tr));
+		if (backed) {
+			if (tr && tr.width > 1 && tr.height > 1 && tr.right > 0 && tr.bottom > 0 && tr.left < vw && tr.top < vh && imageBackedTexts.length < 40) {
+				imageBackedTexts.push({
+					sel: path(p),
+					text: (p.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40),
+					rect: { x: tr.left, y: tr.top, width: tr.width, height: tr.height },
+					fg: [fg[0], fg[1], fg[2]],
+					alpha,
+					big,
+				});
+			}
+			continue;
+		}
+		const col = over([fg[0], fg[1], fg[2], alpha], bg!);
+		const L1 = lum(col), L2 = lum(bg!), ratio = (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
+		if (ratio + 0.005 < need) add("contrast", path(p), (Math.round(ratio * 100) / 100) + "<" + need + " " + hex(col) + "/" + hex(bg!));
 	}
 
 	// ---- 누르는 곳 (폰 폭에서 44px)
@@ -545,6 +615,42 @@ export function scoreOf(n: Record<string, number>) {
 	return Math.max(0, Math.round(100 - pen));
 }
 
+function rgbHex(c: Rgb): string {
+	return "#" + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+}
+
+function checkImageBackedContrast(pngBuf: Uint8Array, viewportWidth: number, list: ImageBackedText[]): Hit[] {
+	if (list.length === 0) return [];
+	const pngWidth = new DataView(pngBuf.buffer, pngBuf.byteOffset, pngBuf.byteLength).getUint32(16);
+	const scale = pngWidth / viewportWidth;
+	let maxBottom = 0;
+	for (const item of list) {
+		const bottom = item.rect.y + item.rect.height;
+		if (bottom > maxBottom) maxBottom = bottom;
+	}
+	const decoded = decodePng(pngBuf, Math.ceil(maxBottom * scale) + 4);
+	const out: Hit[] = [];
+	for (const item of list) {
+		const res = measureRegionContrast(decoded, item.rect, item.fg, scale, item.alpha);
+		if (!res) continue;
+		const need = item.big ? 3 : 4.5;
+		if (res.ratio + 0.005 < need) {
+			const a = item.alpha;
+			const eff: Rgb = a >= 0.999 ? item.fg : [
+				item.fg[0] * a + res.bgRgb[0] * (1 - a),
+				item.fg[1] * a + res.bgRgb[1] * (1 - a),
+				item.fg[2] * a + res.bgRgb[2] * (1 - a),
+			];
+			out.push({
+				rule: "contrast",
+				sel: item.sel,
+				val: `${Math.round(res.ratio * 100) / 100}<${need} ${rgbHex(eff)}/${rgbHex(res.bgRgb)} (픽셀)`,
+			});
+		}
+	}
+	return out;
+}
+
 async function main() {
 	let args;
 	try { args = parseArgs({ allowPositionals: true, options: { json: { type: "boolean" }, shots: { type: "string" } } }); } catch (e) { return die(2, String(e)); }
@@ -589,17 +695,26 @@ async function main() {
 				await withTimeout(view.evaluate("document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1)))))"), 10000, "글꼴 기다리기");
 				for (const c of COMBOS.filter((x) => x.w === w)) {
 					const cfg = { scheme: c.scheme, touch: w === 390 && c.scheme === "light", narrow: w === 390 };
-					const raw = await withTimeout(view.evaluate(`(() => { const K = (${kit})(${JSON.stringify(cfg)}); (${measureA})(K); (${measureB})(K); (${prepCss})(K); (${measureMobile})(K); (${measureMotion})(K); (${measureRaw})(K); return JSON.stringify({ swapped: K.swapped, unread: K.unread, hits: K.hits }); })()`), 60000, "측정");
+					const raw = await withTimeout(view.evaluate(`(() => { const K = (${kit})(${JSON.stringify(cfg)}); (${measureA})(K); (${measureB})(K); (${prepCss})(K); (${measureMobile})(K); (${measureMotion})(K); (${measureRaw})(K); return JSON.stringify({ swapped: K.swapped, unread: K.unread, hits: K.hits, imageBackedTexts: K.imageBackedTexts || [] }); })()`), 60000, "측정");
 					const out = JSON.parse(String(raw)) as PageOut;
 					swappedMax = Math.max(swappedMax, out.swapped);
 					unreadMax = Math.max(unreadMax, out.unread);
 					const tag = `${w} ${c.scheme === "light" ? "라이트" : "다크"}`;
 					ran.push(tag);
+					const needShot = Boolean(shots) || out.imageBackedTexts.length > 0;
+					let shotBuf: Uint8Array | null = null;
+					if (needShot) {
+						const shotRaw = await view.screenshot();
+						shotBuf = shotRaw instanceof Blob ? new Uint8Array(await shotRaw.arrayBuffer()) : new Uint8Array(shotRaw);
+						if (out.imageBackedTexts.length > 0) {
+							out.hits.push(...checkImageBackedContrast(shotBuf, w, out.imageBackedTexts));
+						}
+					}
 					for (const x of out.hits) {
 						const k = x.rule + "|" + x.sel + "|" + x.val;
 						(merged.get(k) || merged.set(k, { ...x, at: new Set() }).get(k)!).at.add(tag);
 					}
-					if (shots) { const png = join(shots, `${w}-${c.scheme}.png`); await Bun.write(png + ".tmp", await view.screenshot()); renameSync(png + ".tmp", png); }
+					if (shots && shotBuf) { const png = join(shots, `${w}-${c.scheme}.png`); await Bun.write(png + ".tmp", shotBuf); renameSync(png + ".tmp", png); }
 				}
 			} catch (e) {
 				blocked("페이지를 열거나 재지 못했어요: " + (e instanceof Error ? e.message : String(e)));

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { ensureVerifiedTransparentPng } from "./alpha.ts";
 import type { FlowRegion, MediaKind } from "./meta-prompt.ts";
 import type {
 	CreateLocalPluginSpec,
@@ -10,7 +11,7 @@ import type {
 } from "./plugin-manifest.ts";
 import { getPlugin, listPlugins, runAutoPostprocessPlugins, runPostprocessPlugin, type PostprocessPluginResult } from "./plugins.ts";
 import type { PolicyRetryAttempt } from "./retry.ts";
-import { flowRoot, getProject, listProjects, nextAssetPath, recordAsset, type FlowAsset, type FlowDetectedObject, type FlowProject } from "./store.ts";
+import { flowRoot, getProject, listProjects, nextAssetPath, recordAsset, recordDeliveredVariant, type FlowAsset, type FlowDetectedObject, type FlowProject } from "./store.ts";
 
 type ParsedArgs = {
 	command: string;
@@ -48,7 +49,18 @@ export type ReplResult = {
 	attempts?: PolicyRetryAttempt[];
 };
 
-const BOOLEAN_FLAGS = new Set(["json", "raw", "stdin-json", "delete-object", "overwrite", "help", "h"]);
+const BOOLEAN_FLAGS = new Set([
+	"json",
+	"raw",
+	"stdin-json",
+	"delete-object",
+	"overwrite",
+	"help",
+	"h",
+	"transparent",
+	"remove-bg",
+	"allow-paid-export",
+]);
 
 export function parseArgv(argv: string[]): ParsedArgs {
 	const command = argv[0] && !argv[0].startsWith("-") ? argv[0] : "";
@@ -598,11 +610,47 @@ export function runStandalonePostprocess(opts: {
 	};
 }
 
+export type AlphaSummary = {
+	rgbaVerified: boolean;
+	hasTransparency: boolean;
+	transparentRatio: number;
+};
+
 export type FinalizedGeneratedAsset = {
 	asset: FlowAsset;
 	deliveredPath: string;
+	alpha?: AlphaSummary;
 	postprocess?: PostprocessPluginResult[];
 };
+
+export function normalizeTransparentDelivery(
+	dataDir: string,
+	projectId: string,
+	recorded: FlowAsset,
+): { asset: FlowAsset; deliveredPath: string; alpha: AlphaSummary } {
+	const ensured = ensureVerifiedTransparentPng(recorded.localPath);
+	const alpha: AlphaSummary = {
+		rgbaVerified: ensured.alpha.rgbaVerified,
+		hasTransparency: ensured.alpha.hasTransparency,
+		transparentRatio: ensured.alpha.transparentRatio,
+	};
+	let asset = recorded;
+	if (ensured.converted) {
+		const updated = recordDeliveredVariant(
+			dataDir,
+			projectId,
+			{ version: recorded.version, assetId: recorded.assetId },
+			{
+				pluginId: "transparent-png",
+				localPath: ensured.outputPath,
+				meta: alpha,
+				createdAt: new Date().toISOString(),
+			},
+		);
+		if (updated) asset = updated;
+	}
+	return { asset, deliveredPath: ensured.outputPath, alpha };
+}
 
 export function finalizeGeneratedAssets(opts: {
 	dataDir: string;
@@ -614,6 +662,7 @@ export function finalizeGeneratedAssets(opts: {
 	koSummary: string;
 	aspect: string;
 	resolution: string;
+	transparent?: boolean;
 }): FinalizedGeneratedAsset[] {
 	const projectId = opts.result.projectId!;
 	const projectUrl = opts.result.projectUrl ?? `https://flow.google.com/project/${projectId}`;
@@ -643,7 +692,7 @@ export function finalizeGeneratedAssets(opts: {
 				: item.outputPath || opts.stagingPath;
 		const localPath = moveToFinalPath(sourceFile, nextAssetPath(opts.dataDir, projectId, opts.kind, version, realExt));
 		const detectedObjects = Array.isArray(item.objects) && item.objects.length > 0 ? item.objects : undefined;
-		const recorded = recordAsset(
+		let recorded = recordAsset(
 			opts.dataDir,
 			{ projectId, projectUrl, title: opts.title },
 			{
@@ -659,10 +708,24 @@ export function finalizeGeneratedAssets(opts: {
 				...(detectedObjects ? { objects: detectedObjects } : {}),
 			},
 		);
-		const post = runAutoPostprocessPlugins(opts.dataDir, projectId, recorded);
+		let alpha: AlphaSummary | undefined;
+		let baseDeliveredPath = recorded.localPath;
+		if (opts.transparent && opts.kind === "image") {
+			const norm = normalizeTransparentDelivery(opts.dataDir, projectId, recorded);
+			recorded = norm.asset;
+			baseDeliveredPath = norm.deliveredPath;
+			alpha = norm.alpha;
+		}
+		const post = runAutoPostprocessPlugins(
+			opts.dataDir,
+			projectId,
+			baseDeliveredPath !== recorded.localPath ? { ...recorded, localPath: baseDeliveredPath } : recorded,
+		);
+		const finalAsset = getProject(opts.dataDir, projectId)?.assets.find(a => a.version === recorded.version) ?? post.asset;
 		outcomes.push({
-			asset: post.asset,
-			deliveredPath: post.deliveredPath,
+			asset: finalAsset,
+			deliveredPath: post.results.length > 0 ? post.deliveredPath : baseDeliveredPath,
+			...(alpha ? { alpha } : {}),
 			...(post.results.length ? { postprocess: post.results } : {}),
 		});
 	}

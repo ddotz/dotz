@@ -1,4 +1,5 @@
 import type { FlowObjectAction, FlowRegion, FlowTransform, MediaKind } from "./meta-prompt.ts";
+import { configureSettingsHelperSource, generatePromptHelpersSource, nativeExtractHelpersSource } from "./repl-extract.ts";
 import { capReplTimeout, deriveFlowProjectTitle, renameProjectTitleHelperSource, replCatchFinallySource, sharedHelpersSource } from "./repl-helpers.ts";
 
 export { buildLoginScript } from "./repl-login.ts";
@@ -18,82 +19,6 @@ export function mapNormPointToBox(
 
 function wrapRepl(body: string): string {
 	return `await (async () => {\n${body.trim()}\n})();`;
-}
-
-function configureSettingsHelperSource(): string {
-	return `const configureSettings = async (p) => {
-  await dismissFlowOverlays(p);
-  const trigger = p.getByRole("button", { name: /설정 트리거|Settings/i }).first();
-  if (!(await clickIfVisible(trigger, 4000))) return;
-  await sleep(400);
-
-  const pickModel = async (modelId) => {
-    if (!modelId) return;
-    const labels = {
-      "nano-banana-3": /Nano Banana 3/i,
-      "nano-banana-2": /Nano Banana 2/i,
-      "imagen-4": /Imagen 4/i,
-      "veo-3.1-fast": /Veo 3\\.1\\s*[-–]?\\s*Fast/i,
-      "veo-3.1-quality": /Veo 3\\.1\\s*[-–]?\\s*Quality/i,
-      "omni-1.2-flash": /Omni 1\\.2/i,
-    };
-    const re = labels[modelId] || new RegExp(modelId.replace(/[-/\\\\^$*+?.()|[\\]{}]/g, "\\\\$&"), "i");
-    const modelBtn = p.getByRole("button", { name: /모델|Model|Nano Banana|Imagen|Veo|Omni/i }).first();
-    if (await clickIfVisible(modelBtn, 1200)) {
-      await sleep(200);
-      const picked =
-        (await clickIfVisible(p.getByRole("menuitemradio", { name: re }), 1200)) ||
-        (await clickIfVisible(p.getByRole("option", { name: re }), 1200)) ||
-        (await clickIfVisible(p.getByRole("menuitem", { name: re }), 1200)) ||
-        (await clickIfVisible(p.getByText(re).first(), 1200));
-      if (!picked) await p.keyboard.press("Escape").catch(() => false);
-      await sleep(200);
-    }
-  };
-
-  if (CFG.kind === "video") {
-    await clickIfVisible(p.getByRole("radio", { name: /동영상|Video/i }), 2500);
-    await sleep(300);
-    const subRe = CFG.videoMode === "ingredients" ? /소재|Ingredients/i : /프레임|Frames/i;
-    await clickIfVisible(p.getByRole("radio", { name: subRe }), 2000);
-    if (CFG.aspect) {
-      await clickIfVisible(p.getByRole("radio", { name: CFG.aspect, exact: true }), 2000);
-    }
-    if (CFG.resolution) {
-      await clickIfVisible(p.getByRole("radio", { name: CFG.resolution, exact: true }), 2000);
-    }
-  } else {
-    await clickIfVisible(p.getByRole("radio", { name: /이미지|Image/i }), 2500);
-    await sleep(300);
-    if (CFG.aspect) {
-      const aspectBtn = p.getByRole("button", { name: /가로세로 비율|Aspect ratio/i });
-      if (await clickIfVisible(aspectBtn, 2000)) {
-        await sleep(250);
-        const clickedOption =
-          (await clickIfVisible(p.getByRole("menuitemradio", { name: CFG.aspect }), 1500)) ||
-          (await clickIfVisible(p.getByRole("option", { name: CFG.aspect }), 1500)) ||
-          (await clickIfVisible(p.getByRole("radio", { name: CFG.aspect }), 1500)) ||
-          (await clickIfVisible(p.getByText(CFG.aspect, { exact: true }), 1500));
-        if (!clickedOption) {
-          await p.keyboard.press("Escape").catch(() => false);
-        }
-      }
-    }
-    if (CFG.resolution) {
-      await clickIfVisible(p.getByRole("radio", { name: CFG.resolution, exact: true }), 2000);
-    }
-    if (CFG.thinking) {
-      const map = { low: /낮음|Low/i, medium: /보통|Medium/i, high: /높음|High/i };
-      const re = map[CFG.thinking.toLowerCase()];
-      if (re) await clickIfVisible(p.getByRole("radio", { name: re }), 2000);
-    }
-  }
-
-  await pickModel(CFG.model);
-  await clickIfVisible(p.getByRole("radio", { name: "x" + CFG.count, exact: true }), 2000);
-  await p.keyboard.press("Escape").catch(() => false);
-  await sleep(250);
-};`;
 }
 
 export function buildGenerateScript(opts: {
@@ -137,6 +62,8 @@ ${sharedHelpersSource()}
 
 ${configureSettingsHelperSource()}
 
+${generatePromptHelpersSource()}
+
 let tab;
 try {
   tab = await openTab(CFG.projectUrl || "https://flow.google.com/");
@@ -177,11 +104,12 @@ ${renameProjectTitleHelperSource()}
 
   await configureSettings(tab);
 
-  const promptBox = tab.getByRole("textbox", { name: /무엇을 만들고 싶으신가요|What would you like to create/i }).first();
-  await fillFlowTextbox(tab, promptBox, CFG.prompt);
+  const promptTarget = await locateGeneratePromptBox(tab);
+  const promptBox = promptTarget.box;
+  await fillGeneratePrompt(tab, promptTarget, CFG.kind, CFG.prompt);
   await sleep(300);
 
-  const genBtn = tab.getByRole("button", { name: /생성 시작|Generate|Create/i }).first();
+  const genBtn = await resolveGenerateSubmitButton(tab);
   await genBtn.waitFor({ state: "visible", timeout: 10000 });
   await dismissFlowOverlays(tab);
   await genBtn.click();
@@ -343,6 +271,7 @@ export function buildEditScript(opts: {
 	aspect?: string;
 	transform?: FlowTransform;
 	objectAction?: FlowObjectAction;
+	objectName?: string;
 	hasUserInstruction?: boolean;
 	exportResolution?: string;
 	allowPaidExport?: boolean;
@@ -358,6 +287,7 @@ export function buildEditScript(opts: {
 		aspect: opts.aspect ?? "",
 		transform: opts.transform ?? null,
 		objectAction: opts.objectAction ?? "edit",
+		objectName: opts.objectName ?? "",
 		hasUserInstruction: Boolean(opts.hasUserInstruction),
 		exportResolution: opts.exportResolution ?? "",
 		allowPaidExport: Boolean(opts.allowPaidExport),
@@ -368,6 +298,7 @@ export function buildEditScript(opts: {
 	return wrapRepl(`
 const CFG = ${cfg};
 ${sharedHelpersSource()}
+${nativeExtractHelpersSource()}
 
 const mapPt = (pt, box) => {
   const nx = Math.max(0, Math.min(1000, pt[0]));
@@ -471,13 +402,15 @@ try {
   const floatingDoneBtn = tab.locator('button:not([aria-label="수정 완료"]):not([aria-label="Done editing" i])').filter({ hasText: /^완료$|^Done$/i }).first();
 
   const submitPendingEdit = async () => {
-    beforeHistoryCount = await collectHistoryCount(tab);
-    beforeCanvasSig = await snapshotCanvasSig(tab);
     if ((await applyChangesBtn.isVisible().catch(() => false)) && !(await applyChangesBtn.isDisabled().catch(() => true))) {
+      beforeHistoryCount = await collectHistoryCount(tab);
+      beforeCanvasSig = await snapshotCanvasSig(tab);
       await applyChangesBtn.click();
       return true;
     }
     if ((await genBtn.isVisible().catch(() => false)) && !(await genBtn.isDisabled().catch(() => true))) {
+      beforeHistoryCount = await collectHistoryCount(tab);
+      beforeCanvasSig = await snapshotCanvasSig(tab);
       await genBtn.click();
       return true;
     }
@@ -491,7 +424,28 @@ try {
       CFG.region ||
       (CFG.transform && CFG.transform.srcBbox ? { label: CFG.transform.objectName, bbox: CFG.transform.srcBbox } : false);
 
-    if (CFG.objectAction === "delete") {
+    if (CFG.objectAction === "remove_bg" || CFG.objectAction === "extract_object") {
+      beforeHistoryCount = await collectHistoryCount(tab);
+      beforeCanvasSig = await snapshotCanvasSig(tab);
+      const extRes = await runNativeExtractAction(
+        tab,
+        CFG.objectAction,
+        {
+          objectName: CFG.objectName || (CFG.transform && CFG.transform.objectName) || (CFG.region && CFG.region.label) || "",
+          srcBbox: (CFG.transform && CFG.transform.srcBbox) || (CFG.region && CFG.region.bbox) || false,
+          aspect: CFG.aspect,
+          fallbackRegion,
+        },
+        floatingDoneBtn,
+        submitPendingEdit,
+      );
+      if (!extRes.ok) {
+        emitResult({ ok: false, reason: extRes.reason, message: extRes.message, url: tab.url() });
+        return;
+      }
+      transformApplied = Boolean(extRes.transformApplied);
+      submitted = Boolean(extRes.submitted);
+    } else if (CFG.objectAction === "delete") {
       const sel = await selectNativeObject(
         tab,
         {

@@ -41,6 +41,13 @@ bun {repo}/features/flow-studio/bin/flow.ts <command> [options]
        --text "비 오는 서울 골목을 걷는 우산 쓴 사람" \
        --aspect 9:16 --camera slow_zoom --audio ambient_sfx --video-mode frames --json
      ```
+   - **투명 PNG 생성 (`--transparent`)**: 이미지 생성에 `--transparent`를 붙이면 단일 피사체·균일 단색 배경(그림자·배경 소품 배제)으로 프롬프트를 보강하고, 다운로드 후 PNG 알파를 검사해 불투명이면 원본을 보존한 채 검증된 4채널 RGBA PNG(`-transparent.png`)를 생성해요(JSON에 `alpha: { rgbaVerified, hasTransparency, transparentRatio }` 포함).
+   ```bash
+   bun {repo}/features/flow-studio/bin/flow.ts generate \
+     --kind image --transparent \
+     --title "세라믹 머그컵 컷아웃" \
+     --text "미니멀한 세라믹 머그컵" --aspect 1:1 --json
+   ```
    - 이미 완성된 영문 프롬프트를 그대로 보낼 때만 `--raw --prompt "..."`를 붙여요.
 
 3. **결과 보고**
@@ -109,6 +116,26 @@ bun {repo}/features/flow-studio/bin/flow.ts edit \
 - 다각형 영역 지정: `--polygon "380,460;560,460;560,720;380,720"`
 - `--asset`을 생략하면 해당 프로젝트의 최신 에셋을 자동으로 대상으로 잡아요.
 - 영상 에셋도 같은 `edit` 명령으로 Flow 영상 편집 프롬프트를 실행할 수 있어요.
+
+### 2-4. 네이티브 배경 삭제·객체 추출 (`--remove-bg`, `--extract-object`) 및 다중 레이어 분리 (`layers`)
+
+Flow 이미지 편집 툴바의 네이티브 NB3 추출(`배경 삭제 NB3` / `추출 NB3`, 무료 기본 내보내기 정책 준수)을 실행하고, 다운로드 결과를 검증된 4채널 RGBA PNG로 정규화해요(원본 보존).
+
+```bash
+# Flow 네이티브 배경 삭제 NB3
+bun {repo}/features/flow-studio/bin/flow.ts edit \
+  --project <projectId> --remove-bg --json
+
+# Flow 네이티브 단일 객체 추출 NB3
+bun {repo}/features/flow-studio/bin/flow.ts edit \
+  --project <projectId> --extract-object "Teapot" --json
+
+# 객체별 투명 PNG + 배경 인페인팅(delete-object) + layers.json 매니페스트 생성
+bun {repo}/features/flow-studio/bin/flow.ts layers \
+  --project <projectId> [--asset <assetId>] [--objects "Teapot,Mug"] [--out-dir <dir>] --json
+```
+
+- `layers`는 저장된 `objects`를 사용하거나 없으면 자동으로 `inspect`를 실행해 수집한 뒤, `background.png`, 각 객체 RGBA PNG, `layers.json`(`projectId`, `assetId`, `layers: [{ id, role, name, bbox, path, rgbaVerified, transparentRatio }]`)을 출력해요.
 
 ## 3. 이미지 → 영상 애니메이션 (`animate`)
 
